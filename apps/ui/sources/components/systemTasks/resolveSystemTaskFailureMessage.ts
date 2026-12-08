@@ -1,4 +1,6 @@
 import { t, type TranslationKey } from '@/text';
+import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { VERCEL_BOOTSTRAP_STOPPED_REASON, VERCEL_RESOURCE_STOPPED_CODE } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveCliAcquisitionFailureMessage } from './cliAcquisitionPresentation';
 
 /**
@@ -6,7 +8,13 @@ import { resolveCliAcquisitionFailureMessage } from './cliAcquisitionPresentatio
  * Setup decisions and admission failures name their remedy in the user's language.
  */
 const SYSTEM_TASK_FAILURE_TRANSLATION_KEYS: Readonly<Record<string, TranslationKey>> = {
+    tailscale_operator_authorization_refused: 'settings.relayAccess.tailscaleOperatorAuthorizationRefused',
     managed_controller_request_failed: 'managedMachines.detail.controllerRequestFailed',
+    [VERCEL_RESOURCE_STOPPED_CODE]: 'managedMachines.creation.vercelSessionEnded',
+    [VERCEL_BOOTSTRAP_STOPPED_REASON]: 'managedMachines.creation.vercelSessionEnded',
+    home_not_guest_reachable: 'managedMachines.creation.homeNotGuestReachable',
+    preset_limit_reached: 'machinePresets.limitWaits',
+    pool_no_available_machine: 'machinePresets.poolNoMachine',
     remote_cli_update_required: 'setupOnboarding.remoteSshChecklist.remoteCliUpdateRequired',
     system_task_setup_in_progress: 'machine.thisComputer.setupAlreadyRunning',
     service_reconciliation_declined: 'machine.backgroundServicePrompt.replaceDeclined',
@@ -18,13 +26,16 @@ const SYSTEM_TASK_FAILURE_TRANSLATION_KEYS: Readonly<Record<string, TranslationK
 
 /** The message to show for a failed system task: app copy for known codes, else the task's own message. */
 export function resolveSystemTaskFailureMessage(
-    error: Readonly<{ code?: string | null; message?: string | null }>,
+    error: Readonly<{ code?: string | null; message?: string | null; details?: ActionOperationFailureV1['details'] }>,
 ): string | undefined {
-    const acquisitionFailure = error.code ? resolveCliAcquisitionFailureMessage(error.code) : undefined;
+    const code = error.code === 'bootstrap.home_not_guest_reachable' ? 'home_not_guest_reachable' : error.code;
+    const acquisitionFailure = code ? resolveCliAcquisitionFailureMessage(code) : undefined;
     if (acquisitionFailure) return acquisitionFailure;
-    const key = error.code ? SYSTEM_TASK_FAILURE_TRANSLATION_KEYS[error.code] : undefined;
+    const key = code ? SYSTEM_TASK_FAILURE_TRANSLATION_KEYS[code] : undefined;
     if (key) {
-        return t(key);
+        const details = error.details;
+        return code === 'home_not_guest_reachable' && details && 'kind' in details && details.kind === 'managedGuestHome'
+            ? `${t(details.reason === 'authored_network' ? 'managedMachines.creation.homeAuthoredNetworkNotReachable' : key)} (${details.homeOrigin})` : t(key);
     }
     const message = typeof error.message === 'string' ? error.message.trim() : '';
     return message.length > 0 ? message : undefined;

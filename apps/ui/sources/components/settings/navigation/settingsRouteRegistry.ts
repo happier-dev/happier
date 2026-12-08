@@ -1,21 +1,26 @@
-import { Ionicons } from '@expo/vector-icons';
 import * as React from 'react';
-import { Platform, Pressable } from 'react-native';
+import { ownChromeHeaderLeft } from '@/components/navigation/ownChromeHeaderItems';
 import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import { useLocalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import type { TranslationKeyNoParams } from '@/text';
-import { Typography } from '@/constants/Typography';
-import { Text } from '@/components/ui/text/Text';
+import { t, type TranslationKeyNoParams } from '@/text';
+import { DefaultBackButton } from '@/components/navigation/Header';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { LEGACY_PROMPT_STACKS_ROUTE, PROMPTS_CONTEXT_ROUTE } from '@/components/settings/prompts/context/promptsContextNavigation';
 import { MACHINE_RETENTION_CATEGORIES_V1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
+import { memoryDocumentHref } from '@/components/memory/memoryDocumentRoutes';
+import { readMachineAddRoutePath } from '@/components/machines/add/machineAddPaths';
+import { hasNewSessionPickerContinuation } from '@/components/sessions/new/navigation/setNewSessionPickerReturnParams';
+import { useNavigationLeavesLargeTitle } from '@/components/ui/layout/navigationTitleChrome';
 
 type Translate = (key: TranslationKeyNoParams) => string;
 
 /** A result opened from the retained Settings-page search returns to that page on Back. */
 export const SETTINGS_SEARCH_RETURN_QUERY_PARAM = 'settingsSearch';
+
+/** A Settings page opened from another surface returns through the existing navigation history. */
+export const SETTINGS_RETURN_QUERY_PARAM = 'settingsReturn';
 
 export type SettingsStackScreenDefinition = Readonly<{
     name: string;
@@ -96,14 +101,40 @@ function isMountedSettingsRoute(segments: readonly string[]): boolean {
  * route. Organizational segments with no screen of their own (a Team's Home segment, `pools`,
  * `github-apps`, a skill's `files`) are skipped, so back never lands on "Unmatched Route".
  */
-export function resolveSettingsRouteParentPathname(
+type SettingsParentRouteParams = Readonly<{
+    category?: string | string[];
+    source?: string | string[];
+    serverId?: string | string[];
+    topic?: string | string[];
+    fact?: string | string[];
+    edit?: string | string[];
+    path?: string | string[];
+}>;
+
+type SettingsParentRoutePresentation = Readonly<{ machineAddPushesWays: boolean }>;
+
+export function resolveSettingsRouteParentHref(
     pathname: string | null | undefined,
-    params?: Readonly<{ category?: string | string[]; source?: string | string[] }>,
+    params?: SettingsParentRouteParams,
+    presentation?: SettingsParentRoutePresentation,
 ): string | null {
     if (typeof pathname !== 'string') return null;
     const normalizedPathname = pathname.trim().replace(/\/+$/, '') || '/';
     if (normalizedPathname === '/settings') return null;
     if (!normalizedPathname.startsWith('/settings/')) return null;
+
+    // A phone opens a fact (or its editor) within the document's query-state pages.
+    // Keep the qualified document and topic when closing it; then close the topic to the index.
+    const memoryDocument = /^\/settings\/prompts\/memory\/([^/]+)$/.exec(normalizedPathname);
+    const first = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value;
+    const topic = first(params?.topic);
+    const hasFact = first(params?.fact) || first(params?.edit);
+    if (memoryDocument && (hasFact || topic)) {
+        return memoryDocumentHref({ artifactId: decodeURIComponent(memoryDocument[1]!) }, {
+            serverId: first(params?.serverId),
+            ...(hasFact && topic ? { topic } : {}),
+        });
+    }
 
     // Phone Defaults categories are pushed as query-state pages. Leaving one removes the
     // category first; leaving Defaults itself still returns to the Machines collection.
@@ -113,12 +144,19 @@ export function resolveSettingsRouteParentPathname(
         return normalizedPathname;
     }
 
+    // A phone pushes the chosen way to add a machine as Add a machine's query state: Back returns to the ways first.
+    if (presentation?.machineAddPushesWays && normalizedPathname === '/settings/machines/add'
+        && readMachineAddRoutePath(params?.path)) return normalizedPathname;
+
     // A phone pushes an open plugin source as the Sources page's query state: Back closes it to the list first.
     if (normalizedPathname === '/settings/plugins/sources' && params?.source !== undefined) return normalizedPathname;
 
     // Custom ACP agents live in the Agents collection; `custom` alone is the new-agent draft, not
     // the parent of a saved agent, although it is a mounted route.
     if (/^\/settings\/agents\/custom(?:\/[^/]+)?$/.test(normalizedPathname)) return '/settings/agents';
+
+    // A preset is a row of the Machines collection; `presets` alone only forwards to the Presets index.
+    if (/^\/settings\/machines\/presets\/[^/]+$/.test(normalizedPathname)) return '/settings/machines';
 
     const segments = normalizedPathname.slice('/settings/'.length).split('/');
     for (let length = segments.length - 1; length > 0; length -= 1) {
@@ -133,6 +171,15 @@ export function resolveSettingsRouteParentPathname(
         if (isMountedSettingsRoute(ancestor)) return parentPathname;
     }
     return '/settings';
+}
+
+/** Path-only projection for chrome visibility and title lookup; navigation retains query state. */
+export function resolveSettingsRouteParentPathname(
+    pathname: string | null | undefined,
+    params?: SettingsParentRouteParams,
+    presentation?: SettingsParentRoutePresentation,
+): string | null {
+    return resolveSettingsRouteParentHref(pathname, params, presentation)?.split('?')[0] ?? null;
 }
 
 /**
@@ -160,20 +207,44 @@ export function shouldShowSettingsParentBackButton(params: Readonly<{
  * a search query, a scroll position); only when it is not there (a deep link) does the parent
  * replace the current screen. `navigate` would stack a second copy of the parent instead.
  */
-export function useSettingsParentBack(tag: string): Readonly<{ parentPathname: string | null; goToParent: () => void }> {
+export function useSettingsParentBack(tag: string, presentation?: SettingsParentRoutePresentation): Readonly<{ parentPathname: string | null; goToParent: () => void }> {
     const pathname = usePathname();
     const router = useRouter();
-    const params = useLocalSearchParams<{ settingsSearch?: string | string[]; category?: string | string[]; source?: string | string[] }>();
+    const phoneSettings = useNavigationLeavesLargeTitle();
+    const params = useLocalSearchParams<SettingsParentRouteParams & {
+        settingsSearch?: string | string[];
+        settingsReturn?: string | string[];
+    }>();
     const searchOrigin = params[SETTINGS_SEARCH_RETURN_QUERY_PARAM];
-    const parentPathname = searchOrigin === '1' ? '/settings' : resolveSettingsRouteParentPathname(pathname, params);
+    const returnToOrigin = params[SETTINGS_RETURN_QUERY_PARAM] === '1';
+    const pickerContinuation = hasNewSessionPickerContinuation(params);
+    const parentHref = searchOrigin === '1' ? '/settings' : resolveSettingsRouteParentHref(pathname, params,
+        presentation ?? { machineAddPushesWays: phoneSettings });
+    const parentPathname = parentHref?.split('?')[0] ?? null;
     const goToParent = React.useCallback(() => {
-        if (!parentPathname) return;
-        const result = runGuardedNavigation(() => router.dismissTo(parentPathname as never));
+        if (!parentHref) return;
+        const result = runGuardedNavigation(() => {
+            if ((returnToOrigin || pickerContinuation) && router.canGoBack()) {
+                router.back();
+            } else {
+                router.dismissTo(parentHref as never);
+            }
+        });
         if (result !== true) {
             fireAndForget(result, { tag });
         }
-    }, [parentPathname, router, tag]);
+    }, [parentHref, returnToOrigin, pickerContinuation, router, tag]);
     return { parentPathname, goToParent };
+}
+
+/**
+ * The name a settings page's Back gives the page it returns to: its registry title (one Team's own page is "Team",
+ * since the page under the Back already names the Team). Every settings Back (the phone bar's and the floating
+ * one) takes it from here.
+ */
+export function useSettingsParentTitle(parentPathname: string | null, translate: Translate = t): string | undefined {
+    const parentTitleKey = resolveSettingsRouteTitleKey(parentPathname);
+    return parentTitleKey ? translate(parentTitleKey) : undefined;
 }
 
 function SettingsParentBackButton({
@@ -185,38 +256,25 @@ function SettingsParentBackButton({
     accessibilityLabel: string;
     tintColor?: string;
     hideOnTopLevel: boolean;
-    /** Names the parent screen beside the arrow, for a page whose own large title is the only title. */
+    /** Names the parent screen beside the arrow: the page's own large title is the only title. */
     parentLabel?: Translate;
 }>): React.ReactElement | null {
     const pathname = usePathname();
-    const { parentPathname, goToParent } = useSettingsParentBack('SettingsParentBackButton.back');
+    const { parentPathname, goToParent } = useSettingsParentBack('SettingsParentBackButton.back', { machineAddPushesWays: true });
+    const parentTitle = useSettingsParentTitle(parentLabel ? parentPathname : null, parentLabel);
 
     if (!shouldShowSettingsParentBackButton({ pathname, hideOnTopLevel })) {
         return null;
     }
 
-    const parentTitleKey = parentLabel ? resolveSettingsRouteTitleKey(parentPathname) : null;
-    return React.createElement(Pressable, {
+    // The one Back of a phone on every platform: Android and the web draw it in the app's bar, iPhone stands it
+    // in the native bar as its own item (`unstable_headerLeftItems`, without the shared glass background).
+    return React.createElement(DefaultBackButton, {
         accessibilityLabel,
-        accessibilityRole: 'button',
-        hitSlop: 8,
+        ...(tintColor ? { tintColor } : {}),
         onPress: goToParent,
-        style: {
-            alignItems: 'center',
-            flexDirection: 'row',
-            justifyContent: 'center',
-            marginLeft: Platform.select({ ios: -8, default: 0 }) as number,
-            paddingHorizontal: 8,
-            paddingVertical: 6,
-        },
-    }, React.createElement(Ionicons, {
-        color: tintColor,
-        name: Platform.OS === 'ios' ? 'chevron-back' : 'arrow-back',
-        size: 28,
-    }), parentLabel && parentTitleKey ? React.createElement(Text, {
-        numberOfLines: 1,
-        style: [Typography.default(), { color: tintColor, fontSize: 16, marginLeft: 4, flexShrink: 1 }],
-    }, parentLabel(parentTitleKey)) : null);
+        ...(parentLabel && parentTitle ? { label: parentTitle } : {}),
+    });
 }
 
 export function getSettingsStackScreenDefinitions(
@@ -235,18 +293,25 @@ export function getSettingsStackScreenDefinitions(
             options.headerShown = false;
             return { name: definition.name, options };
         }
+        // One rule for every subpage on a phone: the bar names the parent, the page names itself
+        // (a large title, `app/(app)/settings/_layout`). The hub is not a subpage: it has no parent in Settings to name.
+        const isHub = definition.name === 'index' && !definition.navigator;
         if (definition.titleKey) {
-            options.headerTitle = definition.headsItself ? '' : t(definition.titleKey);
+            options.headerTitle = isHub ? t(definition.titleKey) : '';
         }
+        // The hub is a main screen (owner 11-10): its own title row (`SettingsPageSearch`) carries the title on the
+        // left and the search beside it, so no bar is drawn above it.
+        if (isHub) options.headerShown = false;
         if ((definition.name !== 'index' || definition.navigator) && options.headerShown !== false) {
             const accessibilityLabel = t('common.back');
-            options.headerLeft = ({ tintColor }) => React.createElement(SettingsParentBackButton, {
+            const renderBack = (tintColor: string | undefined) => React.createElement(SettingsParentBackButton, {
                 accessibilityLabel,
                 tintColor,
                 hideOnTopLevel: false,
-                // A page that heads itself leaves the bar untitled, so its back names the parent.
-                ...(definition.headsItself ? { parentLabel: t } : {}),
+                parentLabel: t,
             });
+            // The app's Back paints no iOS shared item glass (lab p5).
+            Object.assign(options, ownChromeHeaderLeft(({ tintColor }) => renderBack(tintColor)));
         }
         return {
             name: definition.name,

@@ -288,6 +288,9 @@ describe("Automation Event HTTP routes", () => {
 
     it("binds Event admission to the signed exact caller and the canonical server writer", async () => {
         const app = createFakeRouteApp();
+        const machineDaemonPresence = { server: { sockets: new Map() } };
+        const forwardRpcForUser = vi.fn();
+        Object.assign(app, { machineDaemonPresence, forwardRpcForUser });
         const admitEvent = vi.fn(async () => ({
             results: [{ kind: "admitted" as const, runId: "run-1", checkpointSafe: true as const }],
             continuation: {
@@ -309,6 +312,14 @@ describe("Automation Event HTTP routes", () => {
                 expectedBodySha256Base64Url: "signed-body-hash",
             })),
             verifyPublisherBodyBinding: vi.fn(() => ADMIT_PUBLISHER),
+            verifyPublisherRequesterOperation: vi.fn(async () => ({
+                ...ADMIT_PUBLISHER,
+                requesterOperation: {
+                    accountId: "requester-account",
+                    custodianAccountId: "installed-account",
+                    requestId: "request-1",
+                },
+            })),
             admitEvent,
         };
         registerAutomationEventRoutes(app as never, dependencies);
@@ -323,7 +334,7 @@ describe("Automation Event HTTP routes", () => {
 
         const reply = createReplyStub();
         await getRouteHandler(app, "POST", ADMIT_PATH)({
-            userId: "account-1",
+            userId: "installed-account",
             method: "POST",
             url: ADMIT_PATH,
             headers: {},
@@ -331,8 +342,11 @@ describe("Automation Event HTTP routes", () => {
         }, reply);
 
         expect(admitEvent).toHaveBeenCalledWith({
-            accountId: "account-1",
+            accountId: "requester-account",
+            io: machineDaemonPresence,
+            forwardRpcForUser,
             caller: {
+                materializationAccountId: "installed-account",
                 pluginId: "com.acme.github",
                 machineId: "machine-1",
                 machineInstallationId: "installation-1",

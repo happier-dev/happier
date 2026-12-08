@@ -74,6 +74,7 @@ describe('Gemini native runtime migration', () => {
       'agents',
       'connectedAccountDescriptors',
       'hooks',
+      'resources',
       'systemTools',
       'ui',
     ]);
@@ -120,9 +121,20 @@ describe('Gemini native runtime migration', () => {
         classifyRuntimeAuthFailure: expect.any(Function),
         verifyProviderOutcome: expect.any(Function),
       });
-      expect(launch?.continuity?.verifyResumeReachable).toBeUndefined();
+      expect(launch?.continuity?.verifyResumeReachable).toBeTypeOf('function');
+      const requests: Array<{ method: string; params: unknown }> = [];
+      expect(await launch?.continuity?.verifyResumeReachable?.({ vendorResumeId: 'native-session', sessionFiles: {
+        async verifyDeclaredPaths() { return { found: false }; },
+        async findDeclaredCandidate() { return { found: false }; },
+      }, nativeInspection: { cwd: '/real/gemini/workspace', withDeclaredJsonRpcClient: async (_command, inspect) => await inspect({
+        request: async (method, params) => { requests.push({ method, params }); return {}; },
+        notify: async () => undefined, onNotification: () => () => undefined, onRequest: () => () => undefined,
+      }, new AbortController().signal) } })).toEqual({ ok: true, proof: 'native_session' });
+      expect(requests.map(request => request.method)).toEqual(['initialize', 'session/load']);
+      expect(requests[1]?.params).toMatchObject({ sessionId: 'native-session', cwd: '/real/gemini/workspace' });
       expect(launch?.stateSharingDescriptor).toEqual({
-        providerSupportStatus: 'unsupported',
+        nativeHome: { environmentKey: 'GEMINI_CLI_HOME', defaultRelativePath: '.' },
+        providerSupportStatus: 'supported',
         config: {
           supported: false,
           modes: ['isolated'],
@@ -130,11 +142,14 @@ describe('Gemini native runtime migration', () => {
           unavailableReason: 'not_implemented',
         },
         state: {
-          supported: false,
-          modes: ['isolated'],
-          entries: [],
+          supported: true,
+          modes: ['isolated', 'shared'],
+          entries: [
+            { path: '.gemini/tmp', mode: 'linked', createIfMissing: 'directory' },
+            { path: '.gemini/projects.json', mode: 'linked' },
+          ],
+          sharedStatePrivacyRiskAcknowledgementRequired: true,
           symlinkUnavailableDegradePolicy: 'block_continuity',
-          unavailableReason: 'not_implemented',
         },
         authIsolation: {
           mode: 'process_env',
@@ -279,7 +294,6 @@ describe('Gemini native runtime migration', () => {
       }),
       definition: expect.objectContaining({
         mcp: { policy: 'pass_through' },
-        modelConfigOptionId: 'model',
         toolNameInference: GEMINI_ACP_RUNTIME_DEFINITION.toolNameInference,
         stderrRules: GEMINI_ACP_RUNTIME_DEFINITION.stderrRules,
       }),

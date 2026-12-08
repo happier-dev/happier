@@ -3,17 +3,20 @@
   "identifier": "default",
   "description": "enables the default permissions",
   "windows": [
-    "main"
+    "main",
+    "destination_*"
   ],
   "permissions": [
     "core:default",
+    "allow-desktop-capture",
+    "allow-desktop-recording-trim",
     "deep-link:default",
-    "http:default",
     "notification:default",
     "core:window:allow-set-badge-count",
     "core:window:allow-set-badge-label",
     "dialog:allow-open",
     "allow-desktop-download-cache",
+    "allow-desktop-handoff-workspace-file",
     {
       "identifier": "opener:allow-open-path",
       "allow": [{ "path": "$TEMP/happier-downloads/**" }]
@@ -32,12 +35,14 @@
     "allow-desktop-pick-personal-home-backup-archive",
     "allow-desktop-save-personal-home-backup-archive",
     "allow-desktop-finish-shutdown",
+    "allow-desktop-read-shutdown-state",
     "allow-desktop-set-tray-state",
     "allow-sync-desktop-pet-overlay-state",
     "allow-desktop-pet-overlay-read-window-state",
     "allow-desktop-pet-overlay-set-input-locked",
     "allow-desktop-pet-overlay-reset-position",
     "allow-emit-desktop-pet-overlay-interaction-result",
+    "allow-desktop-uninstall-components",
     "allow-start-system-task",
     "allow-cancel-system-task",
     "allow-get-system-task-snapshot",
@@ -45,6 +50,7 @@
     "allow-system-tasks-reveal-output-path",
     "allow-respond-system-task-prompt",
     "allow-desktop-get-window-chrome-policy",
+                "allow-desktop-set-native-title-bar",
     "allow-desktop-get-window-state",
     "allow-desktop-set-window-title",
     "allow-desktop-get-glass-state",
@@ -54,13 +60,23 @@
     "allow-desktop-toggle-window-maximize",
     "allow-desktop-close-window",
     "allow-desktop-show-main-window",
+    "allow-desktop-main-window-content-rendered",
     "allow-desktop-start-window-dragging",
     "allow-desktop-set-window-mode",
     "allow-desktop-read-stack-boot-credentials",
+    "allow-desktop-notification-show",
+    "allow-desktop-notification-remove",
+    "allow-desktop-notification-list",
+    "allow-desktop-notification-take-responses",
     "allow-desktop-secure-storage-read",
     "allow-desktop-secure-storage-write",
     "allow-desktop-secure-storage-remove",
+    "allow-desktop-http-fetch",
+    "allow-desktop-http-read-body",
+    "allow-desktop-http-cancel",
     "allow-desktop-browser-get-availability",
+    "allow-desktop-browser-apply-login-cookies",
+    "allow-desktop-browser-get-native-passkey-availability",
     "allow-desktop-browser-open-view",
     "allow-desktop-browser-navigate",
     "allow-desktop-browser-set-bounds",
@@ -86,13 +102,26 @@
     "allow-desktop-hosted-artifact-post-message",
     "allow-desktop-hosted-artifact-go-back",
     "allow-desktop-hosted-artifact-close-view",
+    "allow-desktop-displays-list",
     "allow-desktop-activity-overlay-sync",
     "allow-desktop-activity-overlay-get-window-state",
-    "allow-desktop-activity-overlay-set-expanded",
-    "allow-desktop-activity-overlay-set-input-locked",
-    "allow-desktop-activity-overlay-reset-position",
-    "allow-desktop-activity-overlay-emit-interaction",
-    "allow-desktop-activity-overlay-emit-interaction-result",
+    "allow-desktop-host-get-availability",
+    "allow-desktop-activity-overlay-move",
+    "allow-desktop-window-emit-action-result",
+    "allow-desktop-window-emit-action",
+    "allow-desktop-app-window-open",
+    "allow-desktop-app-window-ready",
+    "allow-desktop-app-window-read",
+    "allow-desktop-app-window-restore",
+    "allow-desktop-app-window-responders",
+    "allow-desktop-app-window-surface",
+    "allow-desktop-app-window-surfaces",
+    "allow-desktop-app-window-placement",
+    "allow-desktop-app-window-update",
+    "allow-desktop-app-window-close",
+    "allow-desktop-app-windows-teardown",
+    "allow-desktop-app-windows-auth-changed",
+    "allow-desktop-capture-window-hide",
     "allow-iroh-ensure-home-tunnel",
     "allow-iroh-release-home-tunnel",
     "allow-iroh-get-tunnel-status",
@@ -101,23 +130,6 @@
     "allow-iroh-start-machine-tunnel",
     "allow-iroh-start-machine-http-tunnel",
     "allow-iroh-stop-machine-tunnel",
-    "allow-iroh-wait-machine-tunnel-closed",
-    {
-      "identifier": "http:default",
-      "allow": [
-        {
-          "url": "https://*"
-        },
-        {
-          "url": "https://*:*"
-        },
-        {
-          "url": "http://*"
-        },
-        {
-          "url": "http://*:*"
-        }
-      ]
-    }
+    "allow-iroh-wait-machine-tunnel-closed"
   ]
 }

@@ -56,6 +56,98 @@ beforeEach(() => {
 });
 
 describe('project manifest editor model', () => {
+  it('edits typed runtime and port settings while preserving unrelated declaration fields', () => {
+    const model = createProjectManifestEditorModel({ workspace, expectedAccountId: 'alice',
+      definition: present('{"version":1,"services":{"web":{"source":{"kind":"command","command":"serve"},"future":true}}}'), actions: boundary().actions });
+    expect(model.getSnapshot()).toMatchObject({ worktreePortSlots: null });
+    expect(model.setWorktreePorts({ enabled: true, slots: 2 })).toBe(true);
+    expect(model.getSnapshot()).toMatchObject({ worktreePortSlots: 2 });
+    expect(model.setServiceRuntime('web', { portSlot: 0, primary: true, terminal: true, title: 'Web', autostart: true })).toBe(true);
+    expect(model.getSnapshot().draft).toMatchObject({ status: 'valid', manifest: { worktreePorts: { enabled: true, slots: 2 },
+      services: { web: { runtime: { portSlot: 0, primary: true, terminal: true, title: 'Web', autostart: true } } } } });
+    expect(model.setWorktreePorts({ enabled: false })).toBe(true);
+    expect(model.getSnapshot()).toMatchObject({ worktreePortSlots: null });
+    expect(JSON.parse(model.getSnapshot().draft.bytes).services.web.future).toBe(true);
+    expect(model.setServiceRuntime('missing', { terminal: true })).toBe(false);
+    expect(model.setServiceRuntime('web', undefined)).toBe(true);
+    expect(model.setWorktreePorts(undefined)).toBe(true);
+    expect(JSON.parse(model.getSnapshot().draft.bytes).services.web.future).toBe(true);
+    const draft = model.getSnapshot().draft;
+    expect(draft.status === 'valid' ? draft.manifest.services?.web.runtime : null).toBeUndefined();
+  });
+  it('keeps personal drafts separate from repo drafts and saves against the actual row revision', async () => {
+    const writes: Array<{ expectedRevision: number | 'absent'; bytes: string }> = [];
+    const personalInput = { target: 'personal' as const, workspace, expectedAccountId: 'alice',
+      projectRef: { serverId: workspace.serverId, projectKey: 'project' },
+      inheritedRequirements: [{ name: 'DATABASE_URL', kind: 'secret', required: true }] as const,
+      definition: { basis: { kind: 'personal', revision: 8 }, document: readProjectManifestDocument('{"version":1}') },
+      actions: { async update(request) {
+        writes.push(request);
+        const document = readProjectManifestDocument(request.bytes);
+        if (document.status !== 'valid') throw new Error('Invalid save');
+        return { status: 'saved', basis: { kind: 'personal', revision: request.expectedRevision === 'absent' ? 1 : request.expectedRevision + 1 }, document };
+      } } } satisfies Parameters<typeof createProjectManifestEditorModel>[0] & { inheritedRequirements: readonly unknown[] };
+    const personal = createProjectManifestEditorModel(personalInput);
+    personal.importEnvironmentRequirements([
+      { name: 'TOKEN', kind: 'secret', required: true }, { name: 'DATABASE_URL', kind: 'config', required: false },
+    ]);
+    expect(personal.getSnapshot().draft).toMatchObject({ manifest: { environmentVariables: [
+      { name: 'TOKEN', kind: 'secret', required: true },
+    ] } });
+    const repository = createProjectManifestEditorModel({ workspace, expectedAccountId: 'alice',
+      definition: present(initialBytes), actions: boundary().actions });
+    expect(repository.getSnapshot().draft.bytes).toBe(initialBytes);
+    expect((await personal.save())?.status).toBe('saved');
+    expect(writes).toHaveLength(1);
+    expect(writes[0].expectedRevision).toBe(8);
+    personal.importEnvironmentRequirements([{ name: 'PORT', kind: 'config', required: false }]);
+    await personal.save();
+    expect(writes[1].expectedRevision).toBe(9);
+    personal.importEnvironmentRequirements([{ name: 'NEXT', kind: 'config', required: false }]);
+    personal.receiveDefinition({ basis: { kind: 'personal', revision: 11 }, document: readProjectManifestDocument('{"version":1}') });
+    expect(personal.getSnapshot().conflict?.basis).toEqual({ kind: 'personal', revision: 11 });
+    expect(await personal.save()).toBeNull();
+    personal.reviewCurrentBasis();
+    await personal.save();
+    expect(writes[2].expectedRevision).toBe(11);
+  });
+
+  it('imports names without replacing authored requirement choices or accepting values', async () => {
+    const definition = present(JSON.stringify({ version: 1, environmentVariables: [
+      { name: 'TOKEN', kind: 'secret', required: true },
+    ] }));
+    const transport = boundary(definition);
+    const model = createProjectManifestEditorModel({ workspace, expectedAccountId: 'alice', definition, actions: transport.actions });
+    expect(model.importEnvironmentRequirements([
+      { name: 'TOKEN', kind: 'config', required: false },
+      { name: 'PORT', kind: 'config', required: false },
+      { name: 'PORT', kind: 'config', required: false },
+    ])).toBe(true);
+    expect(model.getSnapshot().draft).toMatchObject({ manifest: { environmentVariables: [
+      { name: 'TOKEN', kind: 'secret', required: true }, { name: 'PORT', kind: 'config', required: false },
+    ] } });
+    expect(model.importEnvironmentRequirements([{ name: 'VALUE', kind: 'config', required: false, value: 'secret-sentinel' }])).toBe(false);
+    await model.save();
+    expect(transport.writes).toHaveLength(1);
+    expect(transport.writes[0].bytes).not.toContain('sentinel');
+  });
+
+  it('lets the person classify an imported name as a secret and decide whether it is required', async () => {
+    const definition = present(JSON.stringify({ version: 1, environmentVariables: [
+      { name: 'TOKEN', kind: 'config', required: false }, { name: 'PORT', kind: 'config', required: false },
+    ] }));
+    const transport = boundary(definition);
+    const model = createProjectManifestEditorModel({ workspace, expectedAccountId: 'alice', definition, actions: transport.actions });
+    expect(model.setEnvironmentRequirement('TOKEN', { kind: 'secret', required: true })).toBe(true);
+    expect(model.setEnvironmentRequirement('MISSING', { required: true })).toBe(false);
+    expect(model.getSnapshot().draft).toMatchObject({ manifest: { environmentVariables: [
+      { name: 'TOKEN', kind: 'secret', required: true }, { name: 'PORT', kind: 'config', required: false },
+    ] } });
+    expect(model.removeEnvironmentRequirement('PORT')).toBe(true);
+    await model.save();
+    expect(JSON.parse(transport.writes[0].bytes).environmentVariables).toEqual([{ name: 'TOKEN', kind: 'secret', required: true }]);
+  });
+
   it('restores a compact persisted draft against its matching disk basis without persisting original bytes', () => {
     const persisted: unknown[] = [];
     const draftBytes = '{"version":1,"future":"restored"}';
@@ -140,9 +232,9 @@ describe('project manifest editor model', () => {
         target: 'deploy',
       },
     });
-    model.importEnvironment({
+    model.importToolchain({
       kind: 'pluginToolchain',
-      adapter: { pluginId: 'example.pixi', localId: 'environment' },
+      adapter: { pluginId: 'example.pixi', localId: 'toolchain' },
       configPath: 'pixi.toml',
     });
     model.removeDeclaration('scripts', 'test');
@@ -182,9 +274,9 @@ describe('project manifest editor model', () => {
       file: 'pixi.toml',
       target: 'deploy',
     });
-    expect(document.manifest.environment).toEqual({
+    expect(document.manifest.toolchain).toEqual({
       kind: 'pluginToolchain',
-      adapter: { pluginId: 'example.pixi', localId: 'environment' },
+      adapter: { pluginId: 'example.pixi', localId: 'toolchain' },
       configPath: 'pixi.toml',
     });
     expect(
@@ -529,7 +621,7 @@ describe('project manifest editor model', () => {
       configPath: '.devcontainer/devcontainer.json',
     });
     // The namespace stays independent of the toolchain selection, and clearing it removes only it.
-    expect(model.importEnvironment({ kind: 'toolchain', tool: 'mise' })).toBe(
+    expect(model.importToolchain({ kind: 'toolchain', tool: 'mise' })).toBe(
       true,
     );
     expect(model.selectDevcontainer(null)).toBe(true);
@@ -537,7 +629,7 @@ describe('project manifest editor model', () => {
     if (document.status !== 'valid')
       throw new Error('Expected usable document');
     expect(document.manifest.devcontainer).toBeUndefined();
-    expect(document.manifest.environment).toEqual({
+    expect(document.manifest.toolchain).toEqual({
       kind: 'toolchain',
       tool: 'mise',
     });
@@ -571,5 +663,24 @@ describe('project manifest editor model', () => {
       draft: { bytes: '{"version":' },
       dirty: true,
     });
+  });
+
+  it('keeps the typed cause of a refused save so Details can show its phase', async () => {
+    const { HappyError } = await import('@/utils/errors/errors');
+    const { createProjectManifestActionClient } = await import('./projectManifestActionClient');
+    const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 };
+    // The Action front door is the client's boundary; the client and editor model below it are real.
+    const client = createProjectManifestActionClient({ workspace, expectedAccountId: 'alice',
+      execute: (async () => ({ ok: false, errorCode: 'RPC_FORBIDDEN', error: 'Forbidden', failureCause })) as never });
+    const thrown = await client.update({ expectedBasis: { kind: 'present', hash: originalHash }, bytes: initialBytes })
+      .catch((error: unknown) => error);
+    expect(thrown).toBeInstanceOf(HappyError);
+    expect((thrown as InstanceType<typeof HappyError>).failureCause).toMatchObject({ phase: 'rpc.admission.machine', errorCode: 'custodian_only' });
+    const model = createProjectManifestEditorModel({ workspace, expectedAccountId: 'alice', definition: present(initialBytes),
+      actions: { async update() { throw thrown; } } });
+    model.setRaw('{"version":1}');
+    await model.save();
+    expect(model.getSnapshot().error).toMatchObject({ code: 'RPC_FORBIDDEN',
+      failureCause: { phase: 'rpc.admission.machine', errorCode: 'custodian_only' } });
   });
 });

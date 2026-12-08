@@ -9,7 +9,7 @@ function asStatic(s: SelectionListSectionDescriptor): StaticDescriptor {
     return s;
 }
 
-function makeSection(id: string, options: ReadonlyArray<{ id: string; label: string; subtitle?: string }>): SelectionListSectionDescriptor {
+function makeSection(id: string, options: ReadonlyArray<{ id: string; label: string; subtitle?: string }>): StaticDescriptor {
     return {
         kind: 'static',
         id,
@@ -62,6 +62,18 @@ describe('filterSelectionListSections', () => {
         expect(out.map((s) => s.id)).toEqual(sectionIds);
         // Option order inside a section is the ranker's decision; this owner decides membership.
         expect(out.map((s) => asStatic(s).options.map((o) => o.id).sort())).toEqual(optionIds);
+    });
+
+    it('keeps an actions group whole, drops a browse-only section and narrows a count while a search is typed', () => {
+        const out = filterSelectionListSections([
+            { ...makeSection('machines', [{ id: 'nl1', label: 'nl1' }, { id: 'nl3', label: 'nl3' }, { id: 'mac', label: 'mac' }]), count: 3 },
+            { ...makeSection('presets', []), resultHint: 'Save the choices you use', whileSearching: 'hide' },
+            { ...makeSection('actions', [{ id: 'one-off', label: 'One-off machine…' }]), whileSearching: 'keep' },
+        ], 'nl');
+        expect(out.map((s) => s.id)).toEqual(['machines', 'actions']);
+        expect(asStatic(out[0]!).count).toBe(2);
+        expect(asStatic(out[1]!).options.map((o) => o.id)).toEqual(['one-off']);
+        expect(filterSelectionListSections(out, 'zzz').map((s) => s.id)).toEqual(['actions']);
     });
 
     it('does not mutate the input sections or their options', () => {

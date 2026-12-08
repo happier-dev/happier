@@ -1,20 +1,23 @@
+import type { LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
+
+import { ACTIVITY_SURFACE_TARGETS } from '@/activity/actions/activitySurfaceTargets';
+import { resolveActivitySurfaceRoute } from '@/activity/actions/parseActivityInteraction';
 import { buildActivityOverviewSnapshot } from '@/activity/attention/buildActivityOverviewSnapshot';
-import type { ActivityOverviewSnapshot } from '@/activity/attention/activityAttentionTypes';
-import { resolveActivitySurfacePolicy, type ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
+import type { ActivityAttentionItem, ActivityOverviewSnapshot } from '@/activity/attention/activityAttentionTypes';
+import { resolveActivitySurfacePolicy, type ActivitySurfacePolicy, type ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { buildActivitySurfaceCountsViewModel } from '@/activity/presentation/buildActivitySurfaceCountsViewModel';
 import {
-    buildActivitySurfaceViewModels,
+    buildActivitySurfaceItemViewModels,
+    buildActivitySurfaceViewModel,
+    resolvePrimaryActivitySurfaceTarget,
     type ActivitySurfaceCandidatePrivacyModeResolver,
+    type ActivitySurfaceItemViewModel,
+    type ActivitySurfaceWidgetSessionViewModel,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
-import type {
-    ActivitySurfaceCountsViewModel,
-    ActivitySurfaceSessionViewModel,
-} from '@/activity/presentation/activitySurfaceViewModels';
-import {
-    createWidgetSelectionSpec,
-} from '@/activity/selection/activitySurfaceSelectionTypes';
-import { resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
-import { resolvePrimaryActivitySurfaceTarget } from '@/activity/presentation/buildActivitySurfaceViewModel';
+import type { ActivitySurfaceCountsViewModel } from '@/activity/presentation/activitySurfaceViewModels';
+import { createWidgetSelectionSpec } from '@/activity/selection/activitySurfaceSelectionTypes';
+import { buildOtherActivityItemForms, resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
+import { DEFAULT_ACTIVITY_SURFACE_TIMING } from '@/activity/source/buildActivityOverviewFromSource';
 import type { SessionPresentationRecord as Session } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { t } from '@/text';
 
@@ -22,6 +25,8 @@ export type ActivitySurfaceSnapshotLabels = Readonly<{
     focusTitle: string;
     sessionsTitle: string;
     emptyTitle: string;
+    emptyLine: string;
+    staleLabel: 'liveActivity.stale';
     openLabel: string;
     inboxLabel: string;
     attentionLabel: string;
@@ -29,14 +34,19 @@ export type ActivitySurfaceSnapshotLabels = Readonly<{
     permissionLabel: string;
 }>;
 
-export type ActivitySurfaceSnapshot = Readonly<{
+export type ActivitySurfaceSnapshot = Pick<LocalActivityPresentationFacts, 'otherItems'> & Readonly<{
     version: 1;
     generatedAt: number;
+    staleAt: number;
     counts: ReturnType<typeof buildActivityOverviewSnapshot>['counts'];
     summaryCounts: ActivitySurfaceCountsViewModel;
-    primary: ActivitySurfaceSessionViewModel | null;
-    sessions: readonly ActivitySurfaceSessionViewModel[];
+    primary: ActivitySurfaceWidgetSessionViewModel | null;
+    sessions: readonly ActivitySurfaceWidgetSessionViewModel[];
+    items?: readonly ActivitySurfaceItemViewModel[];
+    primaryItem?: ActivitySurfaceItemViewModel;
     defaultTarget: string;
+    defaultRoute: string | null;
+    inboxRoute: string | null;
     labels: ActivitySurfaceSnapshotLabels;
 }>;
 
@@ -57,6 +67,8 @@ function buildActivitySurfaceSnapshotLabels(policy: ActivitySurfacePolicy): Acti
         focusTitle: t('settingsNotifications.activitySurfaces.liveActivities.focusedTitle'),
         sessionsTitle,
         emptyTitle: t('tabs.sessions'),
+        emptyLine: t('inbox.work.empty.title'),
+        staleLabel: 'liveActivity.stale',
         openLabel: t('common.open'),
         inboxLabel: t('tabs.inbox'),
         attentionLabel: t('settingsNotifications.activitySurfaces.widgets.attentionTitle'),
@@ -71,6 +83,7 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
     policy?: ActivitySurfacePolicy;
     nowMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
+    resolveItemPrivacyMode?: (item: ActivityAttentionItem) => ActivitySurfacePrivacyMode | null;
 }>): ActivitySurfaceSnapshot {
     const nowMs = params.nowMs ?? Date.now();
     const policy = params.policy ?? resolveActivitySurfacePolicy({});
@@ -82,27 +95,39 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
         overview,
         selection: createWidgetSelectionSpec(policy),
     });
-    const sessions = buildActivitySurfaceViewModels({
-        candidates: slots.selectedSessions,
+    const sessions = slots.selectedSessions.map((candidate, index) => buildActivitySurfaceViewModel({
+        candidate,
         policy,
         showMachinePath: policy.widgets.showMachinePath,
         showPreviewText: policy.widgets.showPreviewText,
+        isPrimary: index === 0,
         nowMs,
         resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
-    });
+        widget: true,
+    }));
+    const primary = sessions[0] ?? null;
+    const staleAfterMs = slots.selectedSessions[0]?.surfaceTiming?.homeWidget.staleAfterMs
+        ?? DEFAULT_ACTIVITY_SURFACE_TIMING.homeWidget.staleAfterMs;
+    const defaultTarget = resolvePrimaryActivitySurfaceTarget(policy, primary?.sessionId ?? null, primary?.serverId);
+    const items = buildActivitySurfaceItemViewModels({ selectedCandidates: slots.selectedCandidates, policy,
+        resolveItemPrivacyMode: params.resolveItemPrivacyMode, showPreviewText: policy.widgets.showPreviewText });
+    const primaryItem = slots.selectedCandidates[0]?.kind === 'item' ? items[0] : undefined;
+    const otherItems = buildOtherActivityItemForms(slots, slots.selectedCandidates[0]);
 
     return {
         version: 1,
         generatedAt: nowMs,
+        staleAt: nowMs + staleAfterMs,
         counts: overview.counts,
         summaryCounts: buildActivitySurfaceCountsViewModel(overview.counts),
-        primary: sessions[0] ?? null,
+        primary,
         sessions,
-        defaultTarget: resolvePrimaryActivitySurfaceTarget(
-            policy,
-            sessions[0]?.sessionId ?? null,
-            sessions[0]?.serverId ?? null,
-        ),
+        ...(items.length ? { items } : {}),
+        ...(primaryItem ? { primaryItem } : {}),
+        ...(otherItems && { otherItems }),
+        defaultTarget,
+        defaultRoute: resolveActivitySurfaceRoute(defaultTarget, null),
+        inboxRoute: resolveActivitySurfaceRoute(ACTIVITY_SURFACE_TARGETS.openInbox, null),
         labels: buildActivitySurfaceSnapshotLabels(policy),
     };
 }

@@ -9,6 +9,7 @@ import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buil
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
 import { useSetting } from '@/sync/domains/state/storage';
+import { useTranscriptSetting } from '@/components/sessions/transcript/density/useTranscriptDensity';
 import { ToolTimelineRowHeader } from '@/components/tools/shell/views/timeline/ToolTimelineRowHeader';
 import { resolveToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import {
@@ -20,6 +21,7 @@ import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOut
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { t } from '@/text';
 import { resolveToolPermissionTerminalErrorMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
+import { formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { readTranscriptProjectCommandCall } from '@/components/sessions/transcript/references/transcriptProjectCommandReference';
 import { ProjectCommandToolTimelineRowHeader } from './ProjectCommandToolTimelineRowHeader';
@@ -32,7 +34,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const { theme } = useUnistyles();
     const historicalAgentId = useHistoricalTranscriptAgentId(props.toolMessage.seq ?? null);
 
-    const toolViewDetailLevelDefault = useSetting('toolViewDetailLevelDefault');
+    const toolViewDetailLevelDefault = useTranscriptSetting('toolViewDetailLevelDefault');
     const toolViewDetailLevelDefaultLocalControl = useSetting('toolViewDetailLevelDefaultLocalControl');
     const toolViewDetailLevelByToolName = useSetting('toolViewDetailLevelByToolName');
 
@@ -59,6 +61,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
         const resolvedDetailLevelDefault = resolveToolViewDetailLevelDefaultForChromeMode({
             chromeMode: 'activity_feed',
             setting: normalizedToolViewDetailLevelDefaultSetting,
+            toolName: model.normalizedToolName,
         });
 
         const toolForRendering = model.toolForRendering;
@@ -84,21 +87,17 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
 
     const statusKind = resolveToolStatusIndicatorKind(model.toolForRendering);
     const actionFailure = statusKind === 'error' ? resolveToolActionFailure(model.toolForRendering) : null;
-    const isRefusal = actionFailure?.outcome === 'refused';
+    const isRefusal = actionFailure?.outcome === 'refused'
+        || formatToolPermissionDecisionLabel(model.toolForRendering.permission) !== null;
     const headerSubtitle = collapsedDetailLevel === 'title' ? null : model.subtitle;
     const headerStatusText = collapsedDetailLevel === 'title' ? null : model.statusText;
     const { density, iconSize } = deriveToolTimelineDensity(collapsedDetailLevel);
     const icon = React.useMemo(() => {
         if (iconSize === 18) return model.icon;
-        return buildToolHeaderModel({
-            tool: props.toolMessage.tool,
-            metadata: props.metadata,
-            iconSize,
-            iconColorPrimary: theme.colors.text.primary,
-            iconColorSecondary: theme.colors.text.secondary,
-            historicalAgentId,
-        }).icon;
-    }, [historicalAgentId, iconSize, model.icon, props.metadata, props.toolMessage.tool, theme.colors.text.primary, theme.colors.text.secondary]);
+        return React.isValidElement<{ size?: number }>(model.icon)
+            ? React.cloneElement(model.icon, { size: iconSize })
+            : model.icon;
+    }, [iconSize, model.icon]);
 
     // Optional: a Run page renders tool previews without a transcript source.
     const transcriptSource = useOptionalSessionTranscriptSource();
@@ -117,15 +116,15 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
                         historicalAgentId,
                     }) ?? t('errors.permissionDenied')
                 )
-                : null;
+                : statusKind === 'stopped' ? t('machineGuard.session.stopped') : null;
     const terminalStatus = terminalStatusSummary ? (
         <ToolOutcomeStatus
-            testID={statusKind === 'permission_blocked'
+            testID={statusKind === 'stopped' ? 'tool-timeline-preview-row-stopped' : statusKind === 'permission_blocked'
                 ? 'tool-timeline-preview-row-permission-blocked'
                 : 'tool-timeline-preview-row-error'}
             label={terminalStatusSummary}
-            glyph={statusKind === 'permission_blocked' || isRefusal ? 'minus-circle' : 'warning-circle'}
-            tone={isRefusal ? 'quiet' : 'danger'}
+            glyph={statusKind === 'stopped' || statusKind === 'permission_blocked' || isRefusal ? 'minus-circle' : 'warning-circle'}
+            tone={statusKind === 'stopped' || isRefusal ? 'quiet' : 'danger'}
         />
     ) : null;
 

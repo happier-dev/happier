@@ -1,5 +1,5 @@
 import tweetnacl from 'tweetnacl';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
@@ -45,6 +45,6 @@ export function sealSessionFollowRuleContentV1(input: Readonly<{
     return { t: 'plain', v: binding.definition };
   }
   if (!input.material) throw new Error('encryption-material-unavailable');
-  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
+  return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
     material: input.material, payload: binding, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }

@@ -2,6 +2,7 @@ import type { PluginDaemonConnectionStateSource } from '../pluginConnectionState
 import type { HostProviderCliAttachRequest } from '@/session/attach/providerCliAttach';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import type { RetainedAgentRuntimePreparation } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
     AgentSessionOpenRequest,
@@ -62,6 +63,10 @@ export type RunnerAgentExternalSessionProviderOps = Required<Pick<
 >>;
 
 export type RunnerAgentSessionRuntimeSource = Readonly<{
+    /** Host SCM over the existing daemon invocation channel, not plugin Exec. */
+    scmCommandRunner?: import('@/scm/runtime').ScmCommandRunner;
+    /** One repository checkpoint phase as one operation on the same daemon invocation channel. */
+    scmCheckpointPhaseRunner?: import('@/scm/checkpoints/repositoryCheckpointPhaseWire').RepositoryCheckpointPhaseRunner;
     /** Captured launch choice; grants no Agent/session authority. */
     startupRuntimeDescriptorV1?: AgentSessionOpenRequest['runtimeDescriptorV1'];
     /** Captured placement owner; does not admit a retained terminal. */
@@ -134,6 +139,7 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
     }>>;
     createRuntime(params: Readonly<{
         signal: AbortSignal;
+        onFactoryInvoked?: (preparation?: RetainedAgentRuntimePreparation) => void;
     }>): Promise<AgentRuntime>;
     createInvocationServices: CreateAgentInvocationServices;
     authorizeNewTurn: (
@@ -144,6 +150,8 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
     retire?(): Promise<void>;
     attestSessionOpen?(params: Readonly<{
         phase: 'prepare' | 'commit' | 'refused';
+        failure?: import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol')
+            .AgentRuntimeDaemonServiceSessionOpenAttestationV1['failure'];
         request: AgentSessionOpenRequest;
         providerSessionId: string | null;
         signal: AbortSignal;
@@ -185,6 +193,8 @@ export type ResolveEngineRegistryParams = Readonly<{
     requireRunnerAgentSessionRuntimeSource?: boolean;
     /** Private admitted source. It constructs one real Agent runtime in this runner and is not a daemon proxy. */
     runnerAgentSessionRuntimeSource?: RunnerAgentSessionRuntimeSource | null;
+    /** Additional exact sources retained by the same execution-run snapshot. */
+    runnerAgentSessionRuntimeSources?: readonly RunnerAgentSessionRuntimeSource[];
     /**
      * Exact host-owned Team credential preparation for a direct, already
      * generation-pinned plugin runtime. Standalone scoped hosts use this

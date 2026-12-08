@@ -1,0 +1,4 @@
+# The static search index is exported without an extension, so the asset layer
+# cannot infer its type and serves it uncompressed (9.5 MB instead of ~1.6 MB).
+/api/search
+  Content-Type: application/json; charset=utf-8

@@ -1,8 +1,7 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createMachineTransferRouteCache } from '@/machines/transfer/transferRouteCache';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { runSessionHandoffPrepareTargetJob } from './prepareTargetRunJob';
@@ -17,12 +16,14 @@ describe('existing native state target acquisition', () => {
       const nativePath = join(activeServerDir, 'native-state'); await writeFile(nativePath, 'native bytes');
       const pendingStatus = { handoffId, jobId, status: 'pending' as const, phase: 'staging_target' as const, recoveryActions: [] };
       await prepareJobStore.write(buildPrepareJobRecord({ handoffId, jobId, createdAtMs: 1, status: pendingStatus }));
-      const request = { handoffId, sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target', targetPath: '/target',
+      const targetPath = join(activeServerDir, 'absent-cwd');
+      const request = { handoffId, sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target', targetPath,
+        workspaceRootPath: activeServerDir, workspaceSessionRelativeCwd: 'absent-cwd',
         stateTransfer: 'existing' as const, sourceSessionStorageMode: 'persisted' as const, negotiatedTransportStrategy: 'direct_peer' as const, endpointCandidates: [] };
-      await runSessionHandoffPrepareTargetJob({ activeServerDir, runtimeConfig: { activeServerDir }, handoffId, jobId, createdAtMs: 1,
+      await runSessionHandoffPrepareTargetJob({ activeServerDir, handoffId, jobId, createdAtMs: 1,
         request, pendingStatus, actualTransportStrategy: 'direct_peer', prepareJobStore,
-        sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }), prepareTargetJobLeaseOwnerId: 'target-test', prepareTargetJobLeaseTtlMs: 5_000,
-        machineTransferChannel: undefined, directPeerTransfer: undefined,
+        sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }), prepareTargetJobLeaseOwnerId: 'target-test',
+
         importSessionBundle: async () => { throw new Error('No-transfer target attempted native import'); },
         resolveExistingSessionState: async () => {
           if (outcome === 'missing') throw Object.assign(new Error('Native state absent'), { code: 'existing_session_state_unavailable' });
@@ -31,7 +32,6 @@ describe('existing native state target acquisition', () => {
           return { remoteSessionId: 'native', directSource: { kind: 'claudeConfig' as const, configDir: activeServerDir },
             resume: { agent: 'claude', directory: '/target', resume: 'native', approvedNewDirectoryCreation: true as const, transcriptStorage: 'persisted' as const } };
         },
-        getTransferRouteCache: () => createMachineTransferRouteCache({ serverId: 'test' }), invalidateDirectPeerRouteCacheForHandoffMachines: () => undefined,
       });
       const record = await prepareJobStore.read(jobId);
       expect(record?.prepareTargetRequest).toMatchObject({ sessionId: 'session', stateTransfer: 'existing' });
@@ -44,6 +44,8 @@ describe('existing native state target acquisition', () => {
         expect(record?.status.status).toBe(outcome === 'cancelled' ? 'aborted' : 'failed');
         if (outcome === 'missing') expect(record?.lastErrorCode).toBe('existing_session_state_unavailable');
       }
+      if (outcome === 'missing') await expect(access(targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      if (outcome === 'ready') await expect(access(targetPath)).resolves.toBeUndefined();
       expect(await readFile(nativePath, 'utf8')).toBe('native bytes');
     } finally { await rm(activeServerDir, { recursive: true, force: true }); }
   });

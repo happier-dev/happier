@@ -3,6 +3,7 @@ import type {
   ConversationDeliveryReconcileInputV1,
   ConversationDeliveryReplyContextV1,
   ConversationDeliveryResultV1,
+  ConversationResolvedEndpointV1,
 } from '@happier-dev/channels-protocol/v1';
 import {
   ConversationBindingTargetV1Schema,
@@ -12,7 +13,7 @@ import {
   countConversationTextUnits,
 } from '@happier-dev/channels-protocol/v1';
 import { sha256 } from '@noble/hashes/sha256';
-import type { TargetedContributionsService } from '@happier-dev/plugin-sdk';
+import { isPluginError, type TargetedContributionsService } from '@happier-dev/plugin-sdk';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
   isPluginActionHandlerInvocationNotStartedAdvisory,
@@ -21,6 +22,7 @@ import {
   type PluginMachineExecutionRoutingV1,
 } from '@happier-dev/plugin-sdk/actions';
 import { isConversationDeliveryAutomaticTerminal } from './deliveryCustody.js';
+import { classifySupervisorFailure, type SupervisorFailureClassification } from './supervisorFailure.js';
 import { encodeUnpaddedBase64Url } from './privateRowIdentity.js';
 import { ConversationProviderContributionNotCurrentError, readCurrentProviderContributionForPersistedSelection } from './providerContributions.js';
 import { getConversationConnectionExecutionRouting } from './connectionLifecycle.js';
@@ -28,6 +30,8 @@ import type {
   ConversationSessionProjectionBinding,
   ConversationSessionProjectionSource,
 } from './sessionProjection.js';
+import { createConversationSessionProjectionFrontierRowId } from './sessionProjection.js';
+import type { ConversationDiscussionProjectionBinding, ConversationDiscussionProjectionSource } from './discussionProjection.js';
 import {
   type ChannelStateCollection,
   type StoredCollectionRow,
@@ -39,6 +43,7 @@ import {
   readBindingFacts,
   checkConversationOutwardDeliveryRouteCurrentness,
   normalizeConversationOutwardDeliveryCurrentnessResult,
+  normalizeConversationStartedThreadResult,
   isConversationOutwardDeliveryPreEffectSuppression,
   redriveConversationOutwardDelivery,
   deliverConversationOutwardDelivery,
@@ -79,6 +84,8 @@ async function prepareConversationOutwardDeliveryProviderActionInvocation(input:
   record: ConversationOutwardDeliveryRecord;
   signal: AbortSignal;
   operation: 'deliver' | 'reconcile';
+  admittedConnectionRow?: StoredCollectionRow | null;
+  admittedBindingRow?: StoredCollectionRow | null;
 }>): Promise<
   | Readonly<{ kind: 'ready'; invocation: ConversationOutwardDeliveryProviderActionInvocation }>
   | ConversationOutwardDeliveryCurrentnessResult
@@ -90,7 +97,8 @@ async function prepareConversationOutwardDeliveryProviderActionInvocation(input:
     stateCollection: input.stateCollection,
     signal: input.signal,
     obligation: input.record.obligation,
-    requireBindingRevision: false,
+    ...(input.admittedConnectionRow === undefined ? {} : { admittedConnectionRow: input.admittedConnectionRow }),
+    ...(input.admittedBindingRow === undefined ? {} : { admittedBindingRow: input.admittedBindingRow }),
   });
   if (currentness.kind !== 'current') return normalizeConversationOutwardDeliveryCurrentnessResult(currentness);
   const provider = currentness.connection.providerAction;
@@ -128,7 +136,7 @@ async function prepareConversationOutwardDeliveryProviderActionInvocation(input:
       ...(input.record.obligation.replyContext === undefined
         ? {}
         : { replyContext: input.record.obligation.replyContext }),
-      mentionPolicy: input.record.obligation.mentionPolicy,
+
       linkPreviewPolicy: input.record.obligation.linkPreviewPolicy,
     })
     : ConversationDeliveryReconcileInputV1Schema.safeParse({
@@ -226,20 +234,29 @@ function createConversationOutwardDeliveryProviderActionBoundary(input: Readonly
   targetedContributions: TargetedContributionsService;
   actions: ActionsService;
   operation: 'deliver' | 'reconcile';
+  admittedConnectionRow?: StoredCollectionRow | null;
+  admittedBindingRow?: StoredCollectionRow | null;
 }>): ConversationOutwardDeliveryProviderActionBoundary {
   let invocation: ConversationOutwardDeliveryProviderActionInvocation | undefined;
   let record: ConversationOutwardDeliveryRecord | undefined;
+  let consumedAdmittedRows = false;
   return {
     authority: {
       async checkCurrentness(check) {
         invocation = undefined;
         record = check.record;
+        const useAdmittedRows = !consumedAdmittedRows;
+        consumedAdmittedRows = true;
         const prepared = await prepareConversationOutwardDeliveryProviderActionInvocation({
           stateCollection: input.stateCollection,
           targetedContributions: input.targetedContributions,
           record: check.record,
           signal: check.signal,
           operation: input.operation,
+          ...(useAdmittedRows && input.admittedConnectionRow !== undefined
+            ? { admittedConnectionRow: input.admittedConnectionRow } : {}),
+          ...(useAdmittedRows && input.admittedBindingRow !== undefined
+            ? { admittedBindingRow: input.admittedBindingRow } : {}),
         });
         if (prepared.kind !== 'ready') return prepared;
         invocation = prepared.invocation;
@@ -247,26 +264,27 @@ function createConversationOutwardDeliveryProviderActionBoundary(input: Readonly
       },
     },
     async invoke(signal) {
-      let current = invocation;
+      const current = invocation;
       const currentRecord = record;
-      if (current === undefined || currentRecord === undefined) return { kind: 'outcomeUnknown', code: 'providerInvocationUnavailable' };
+      if (current === undefined || currentRecord === undefined) return { kind: 'outcomeUnknown' };
       const invoke = async (
         target: ConversationOutwardDeliveryProviderActionInvocation,
         actionInput: typeof target.input,
-      ): Promise<ConversationDeliveryResultV1> => {
+      ): Promise<ConversationDeliveryResultV1 & Readonly<{ failureCause?: SupervisorFailureClassification }>> => {
         try {
           const execution = await input.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
             target.action, actionInput, { signal, expectedExecutionRouting: target.expectedExecutionRouting },
           );
-          // The host checks routing before the effect and exact invocation currentness afterward.
+          // The host checks routing once, before the effect, and reports the settled result.
           const result = ConversationDeliveryResultV1Schema.safeParse(execution.result);
-          return result.success ? result.data : { kind: 'outcomeUnknown', code: 'providerResultInvalid' };
+          return result.success ? result.data : { kind: 'outcomeUnknown' };
         } catch (error) {
           // A missing delivery handler proves no send started. A missing
           // reconciliation handler says nothing about the earlier send.
-          return input.operation === 'deliver' && isPluginActionHandlerInvocationNotStartedAdvisory(error)
-            ? { kind: 'notDelivered', retry: 'safe', code: 'submissionNotStarted' }
-            : { kind: 'outcomeUnknown', code: 'providerInvocationFailed' };
+          const result: ConversationDeliveryResultV1 = input.operation === 'deliver' && isPluginActionHandlerInvocationNotStartedAdvisory(error)
+            ? { kind: 'notDelivered', retry: 'safe' }
+            : { kind: 'outcomeUnknown' };
+          return { ...result, failureCause: classifySupervisorFailure(error) };
         }
       };
       const limit = current.outboundTextLimit;
@@ -276,45 +294,63 @@ function createConversationOutwardDeliveryProviderActionBoundary(input: Readonly
       }
       const content = current.input.content;
       const chunks = splitConversationOutboundText(content.text, limit);
-      if (chunks === null) return { kind: 'notDelivered', retry: 'never', code: 'contentUnrepresentable' };
+      if (chunks === null) return { kind: 'notDelivered', retry: 'never' };
       const providerMessageIds: string[] = [];
+      const startsThread = current.input.newThread !== undefined;
+      let createdEndpoint: ConversationResolvedEndpointV1 | undefined;
+      let failureCause: SupervisorFailureClassification | undefined;
+      // Partial starts already created an external conversation. Preserve that
+      // endpoint in the existing resolve flow, without recreating it on retry.
+      const incomplete = (failedChunk: number): ConversationDeliveryResultV1 & Readonly<{ failureCause?: SupervisorFailureClassification }> => ({
+        ...(startsThread ? { kind: 'outcomeUnknown', providerMessageIds,
+          ...(createdEndpoint === undefined ? {} : { endpoint: createdEndpoint }) } as const
+          : { kind: 'partial', providerMessageIds, failedChunk } as const),
+        ...(failureCause === undefined ? {} : { failureCause }),
+      });
       for (const [index, text] of chunks.entries()) {
         if (signal.aborted) return index === 0
           ? { kind: 'suppressedBeforeProviderEffect', reason: 'cancelled' }
-          : { kind: 'partial', providerMessageIds, failedChunk: index, retrySafe: false };
-        if (index > 0) {
-          // Each later native message is a new effect. Reuse the same Account
-          // and provider currentness owner, retaining any accepted evidence.
-          const prepared = await prepareConversationOutwardDeliveryProviderActionInvocation({
-            ...input, record: currentRecord, signal,
-          }).catch(() => null);
-          if (prepared === null || prepared.kind !== 'ready' || signal.aborted) {
-            return { kind: 'partial', providerMessageIds, failedChunk: index, retrySafe: false };
-          }
-          current = prepared.invocation;
-        }
+          : incomplete(index);
+        // Owner settings are checked at the send claim. Every native chunk
+        // still crosses host Action admission and respects cancellation.
         // Provider idempotency (such as Discord nonces) must distinguish chunks.
         // Hash the complete custody key so every allowed key remains bounded.
         const deliveryKey = `channels:chunk:v1:${encodeUnpaddedBase64Url(sha256(new TextEncoder().encode(
           JSON.stringify([current.input.deliveryKey, index]),
         )))}`;
-        const result = await invoke(current, { ...current.input,
+        if (!('content' in current.input)) return incomplete(index);
+        const { newThread, ...continuation } = current.input;
+        const invocation = await invoke(current, {
+          ...continuation, ...(index === 0 && newThread !== undefined ? { newThread } : {}),
+          ...(createdEndpoint === undefined ? {} : { endpoint: createdEndpoint }),
           content: { ...content, text }, deliveryKey, chunkIndex: index,
         });
+        failureCause = invocation.failureCause;
+        const result = { ...normalizeConversationStartedThreadResult(currentRecord.obligation, invocation),
+          ...(failureCause === undefined ? {} : { failureCause }) };
         if (result.kind === 'delivered') {
           providerMessageIds.push(...result.providerMessageIds);
+          if (startsThread && index === 0) {
+            createdEndpoint = result.endpoint;
+            // Without the returned child, another chunk could create another
+            // thread or disclose text in the parent. Stop with known receipts.
+            if (createdEndpoint === undefined) return incomplete(index);
+          }
           continue;
         }
         if (result.kind === 'outcomeUnknown') return { ...result,
           providerMessageIds: [...providerMessageIds, ...(result.providerMessageIds ?? [])],
+          ...(createdEndpoint === undefined ? {} : { endpoint: createdEndpoint }),
         };
-        if (result.kind === 'partial') return { ...result,
-          providerMessageIds: [...providerMessageIds, ...result.providerMessageIds], failedChunk: index,
-        };
+        if (result.kind === 'partial') {
+          providerMessageIds.push(...result.providerMessageIds);
+          return startsThread ? incomplete(index) : { ...result, providerMessageIds, failedChunk: index };
+        }
         return index === 0 ? result
-          : { kind: 'partial', providerMessageIds, failedChunk: index, retrySafe: false };
+          : incomplete(index);
       }
-      return { kind: 'delivered', providerMessageIds };
+      return { kind: 'delivered', providerMessageIds,
+        ...(createdEndpoint === undefined ? {} : { endpoint: createdEndpoint }) };
     },
   };
 }
@@ -364,6 +400,8 @@ export async function deliverConversationOutwardDeliveryThroughProviderAction(in
   store: ConversationOutwardDeliveryStore;
   obligation: ConversationOutwardDeliveryObligation;
   outboundTextLimit?: ConversationOutboundTextLimit;
+  admittedConnectionRow?: StoredCollectionRow | null;
+  admittedBindingRow?: StoredCollectionRow | null;
   attemptId: string;
   now: () => number;
   signal: AbortSignal;
@@ -373,6 +411,8 @@ export async function deliverConversationOutwardDeliveryThroughProviderAction(in
     targetedContributions: input.targetedContributions,
     actions: input.actions,
     operation: 'deliver',
+    ...(input.admittedConnectionRow === undefined ? {} : { admittedConnectionRow: input.admittedConnectionRow }),
+    ...(input.admittedBindingRow === undefined ? {} : { admittedBindingRow: input.admittedBindingRow }),
   });
   return await deliverConversationOutwardDelivery({
     store: input.store,
@@ -387,7 +427,7 @@ export async function deliverConversationOutwardDeliveryThroughProviderAction(in
 }
 
 /**
- * The Session projection source reaches custody only here. It re-reads the
+ * Session and Discussion projections reach custody only here. It re-reads the
  * current binding to construct the binding-scoped authority arm, derives the
  * bounded external delivery key from the incumbent opaque custody identity,
  * and then enters the same provider/currentness path as every other source.
@@ -397,10 +437,12 @@ export async function deliverConversationSessionProjectionOutwardDelivery(input:
   targetedContributions: TargetedContributionsService;
   actions: ActionsService;
   store: ConversationOutwardDeliveryStore;
-  binding: ConversationSessionProjectionBinding;
-  source: ConversationSessionProjectionSource;
+  binding: ConversationSessionProjectionBinding | ConversationDiscussionProjectionBinding;
+  frontierRowRevision: number;
+  source: ConversationSessionProjectionSource | ConversationDiscussionProjectionSource;
   content: string;
   replyContext?: ConversationDeliveryReplyContextV1;
+  admittedConnectionRow?: StoredCollectionRow | null;
   attemptId: string;
   now: () => number;
   signal: AbortSignal;
@@ -409,52 +451,66 @@ export async function deliverConversationSessionProjectionOutwardDelivery(input:
   let accountLocalBindingPolicy: ConversationAccountLocalBindingPolicyModule;
   try {
     accountLocalBindingPolicy = await loadConversationAccountLocalBindingPolicyModule();
-  } catch {
-    return { kind: 'notAttempted', reason: 'custodyUnavailable' };
+  } catch (error) {
+    return { kind: 'notAttempted', reason: 'custodyUnavailable', failureCause: classifySupervisorFailure(error) };
   }
   let bindingRow: StoredCollectionRow | null;
   try {
     bindingRow = await input.stateCollection.get(input.binding.bindingId, {
       signal: input.signal,
     }) as unknown as StoredCollectionRow | null;
-  } catch {
+  } catch (error) {
     return {
       kind: 'notAttempted',
       reason: input.signal.aborted ? 'cancelled' : 'custodyUnavailable',
+      failureCause: classifySupervisorFailure(error),
     };
   }
   if (bindingRow === null) return { kind: 'notAttempted', reason: 'custodyChangedBeforeAttempt' };
-  const binding = readBindingFacts({
-    accountLocalBindingPolicy,
-    row: bindingRow,
-    bindingId: input.binding.bindingId,
-  });
+  let binding: ReturnType<typeof readBindingFacts>;
+  try {
+    binding = readBindingFacts({ accountLocalBindingPolicy, row: bindingRow, bindingId: input.binding.bindingId });
+  } catch (error) {
+    if (isPluginError(error) && error.code === 'channels_binding_target_unavailable') {
+      return { kind: 'notAttempted', reason: 'custodyChangedBeforeAttempt', failureCause: classifySupervisorFailure(error) };
+    }
+    throw error;
+  }
   const target = binding === null
     ? { success: false as const }
     : ConversationBindingTargetV1Schema.safeParse(binding.target);
+  const matchesTarget = target.success && (
+    (target.data.kind === 'session' && input.source.kind === 'sessionProjection'
+      && 'sessionId' in input.binding.target
+      && target.data.sessionId === input.binding.target.sessionId
+      && target.data.sessionId === input.source.sessionId
+      && target.data.policy.deliveryMode === input.binding.target.deliveryMode)
+    || (target.data.kind === 'discussion' && input.source.kind === 'discussionProjection'
+      && 'discussionId' in input.binding.target
+      && target.data.discussionId === input.binding.target.discussionId
+      && target.data.discussionId === input.source.discussionId
+      && target.data.policy.deliveryMode === input.binding.target.deliveryMode));
   if (binding === null
-    || !target.success
-    || target.data.kind !== 'session'
-    || binding.revision !== input.binding.revision
+    || !matchesTarget
     || binding.connectionId !== input.binding.connectionId
-    || target.data.sessionId !== input.binding.target.sessionId
-    || target.data.sessionId !== input.source.sessionId
-    || target.data.policy.deliveryMode !== input.binding.target.deliveryMode
-    || !binding.enabled
-    || binding.deletionState !== 'none'
     || binding.linkPreviewPolicy === undefined) {
     return { kind: 'notAttempted', reason: 'custodyChangedBeforeAttempt' };
   }
   let connectionRow: StoredCollectionRow | null;
-  try {
-    connectionRow = await input.stateCollection.get(binding.connectionId, {
-      signal: input.signal,
-    }) as unknown as StoredCollectionRow | null;
-  } catch {
-    return {
-      kind: 'notAttempted',
-      reason: input.signal.aborted ? 'cancelled' : 'custodyUnavailable',
-    };
+  if (input.admittedConnectionRow !== undefined) {
+    connectionRow = input.admittedConnectionRow;
+  } else {
+    try {
+      connectionRow = await input.stateCollection.get(binding.connectionId, {
+        signal: input.signal,
+      }) as unknown as StoredCollectionRow | null;
+    } catch (error) {
+      return {
+        kind: 'notAttempted',
+        reason: input.signal.aborted ? 'cancelled' : 'custodyUnavailable',
+        failureCause: classifySupervisorFailure(error),
+      };
+    }
   }
   if (connectionRow === null) return { kind: 'notAttempted', reason: 'connectionUnavailable' };
   const connection = readConnectionFacts({
@@ -465,21 +521,32 @@ export async function deliverConversationSessionProjectionOutwardDelivery(input:
   if (connection === null) {
     return { kind: 'notAttempted', reason: 'connectionCorrupt' };
   }
+  // Content reads may outlive unlink and reattach of this deterministic ID.
+  // The existing frontier revision admits this page without rejecting harmless
+  // binding edits. Work admitted here may finish across a later unlink.
+  try {
+    const frontier = await input.stateCollection.get(createConversationSessionProjectionFrontierRowId(input.binding.bindingId), {
+      signal: input.signal,
+    });
+    if (frontier === null || frontier.revision !== input.frontierRowRevision) {
+      return { kind: 'notAttempted', reason: 'custodyChangedBeforeAttempt' };
+    }
+  } catch (error) {
+    return { kind: 'notAttempted', reason: input.signal.aborted ? 'cancelled' : 'custodyUnavailable', failureCause: classifySupervisorFailure(error) };
+  }
   const provisional: ConversationOutwardDeliveryObligation = {
     connectionId: binding.connectionId,
     bindingId: input.binding.bindingId,
-    routeAuthority: {
-      connectionAuthorityEpoch: connection.authorityEpoch,
-      bindingRevision: binding.revision,
-      bindingAuthorityEpoch: binding.authorityEpoch,
-    },
+    routeAuthority: { bindingAuthorityEpoch: binding.authorityEpoch },
     source: input.source,
-    endpoint: binding.endpoint,
+    endpoint: input.replyContext !== undefined && 'threadId' in input.replyContext && binding.endpoint.kind !== 'thread'
+      ? { kind: 'thread', audience: binding.endpoint.audience, id: input.replyContext.threadId, parentId: binding.endpoint.id }
+      : binding.endpoint,
     content: { text: input.content },
     ...(input.replyContext === undefined ? {} : { replyContext: input.replyContext }),
     // The persistent identity deliberately excludes this derived public key.
     deliveryKey: 'channels:delivery:v1:pending',
-    mentionPolicy: 'suppress',
+
     linkPreviewPolicy: binding.linkPreviewPolicy,
   };
   const custodyId = await deriveConversationOutwardDeliveryCustodyId({
@@ -497,6 +564,8 @@ export async function deliverConversationSessionProjectionOutwardDelivery(input:
       deliveryKey: `channels:delivery:v1:${custodyId}`,
     },
     outboundTextLimit: connection.outboundTextLimit,
+    admittedConnectionRow: connectionRow,
+    admittedBindingRow: bindingRow,
     attemptId: input.attemptId,
     now: input.now,
     signal: input.signal,
@@ -515,8 +584,6 @@ export async function reconcileConversationOutwardDeliveryAttemptThroughProvider
   actions: ActionsService;
   store: ConversationOutwardDeliveryStore;
   record: ConversationOutwardDeliveryRecord;
-  recoveryAttemptId: string;
-  staleAfterMs: number;
   now: () => number;
   signal: AbortSignal;
 }>): Promise<ConversationOutwardDeliveryRecoveryResult> {
@@ -529,8 +596,6 @@ export async function reconcileConversationOutwardDeliveryAttemptThroughProvider
   return await reconcileConversationOutwardDeliveryAttempt({
     store: input.store,
     record: input.record,
-    recoveryAttemptId: input.recoveryAttemptId,
-    staleAfterMs: input.staleAfterMs,
     now: input.now,
     signal: input.signal,
     authority: boundary.authority,

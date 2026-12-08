@@ -1,10 +1,11 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import type { RuntimeActionIdV1 } from '../actionIds.js';
 import {
   LocalServiceActionRequestV1Schema,
   LocalServiceActionResultV1Schema,
+  LocalServiceCopyUrlResultV1Schema,
   type LocalServiceActionKindV1,
   type LocalServiceActionRequestV1,
   type ProjectServiceDeclarationRefV1,
@@ -34,6 +35,7 @@ import {
   LocalServicePreviewServiceTargetV1Schema,
 } from '../../local/services/preview/v1.js';
 import {
+  DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema,
   DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema,
   DaemonLocalServicePublicPreviewCreateResponseV1Schema,
   DaemonLocalServicePublicPreviewCreateRequestV1Schema,
@@ -46,6 +48,8 @@ import {
 import type { RuntimeActionSpecFamily } from './common.js';
 import { ProjectServiceRelocateInputV1Schema, ProjectServiceRelocateResultV1Schema } from '../../workspaces/projectServiceRelocationV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
+import { LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION, LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '../../local/services/actionIdsV1.js';
+export { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '../../local/services/actionIdsV1.js';
 import { actionCliDerivedDefault, type ActionCliProjection } from '../actionCliProjection.js';
 
 const RuntimeLocalServiceMachineInputSchema = lazyZodSchema(() => z.looseObject({
@@ -65,34 +69,14 @@ const RuntimeLocalServicePreviewActionInputSchema = lazyZodSchema(() => (<T exte
   targetId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
 })));
 
-const RuntimeLocalServicePublicPreviewActionInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(RuntimeLocalServicePreviewActionInputSchema, {
-  exposureId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-  mode: z.optional(z.enum(['authenticated', 'secret_link', 'public'])),
-  ttlMs: z.optional(z.number().check(z.int(), z.positive())),
-})));
+const RuntimeLocalServiceBoundPreviewActionInputSchema = lazyZodSchema(() => z.looseObject({
+  ...RuntimeLocalServicePreviewActionInputSchema.shape,
+  serviceTarget: DaemonLocalServicePreviewOpenOrCreateRequestV1Schema.shape.serviceTarget,
+}));
 
 type LocalServicesRuntimeActionId = Extract<RuntimeActionIdV1, `localServices.${string}` | 'projects.service.relocate'>;
 
-const LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION = Object.freeze({
-  'localServices.actions.copyUrl': 'copy_url',
-  'localServices.actions.openPreview': 'open_preview',
-  'localServices.actions.forget': 'forget',
-  'localServices.actions.stopManaged': 'stop_managed',
-  'localServices.actions.restartManaged': 'restart_managed',
-  'localServices.actions.terminateDetected': 'terminate_detected',
-} as const satisfies Readonly<Partial<Record<RuntimeActionIdV1, LocalServiceActionKindV1>>>);
-
 type LocalServiceActionRuntimeActionId = keyof typeof LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION;
-
-/** Distinct methods let the ordinary Action RPC owner enforce each control's current policy. */
-export const LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS = Object.freeze({
-  'localServices.actions.copyUrl': RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_COPY_URL,
-  'localServices.actions.openPreview': RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_OPEN_PREVIEW,
-  'localServices.actions.forget': RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_FORGET,
-  'localServices.actions.stopManaged': RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_STOP_MANAGED,
-  'localServices.actions.restartManaged': RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_RESTART_MANAGED,
-  'localServices.actions.terminateDetected': RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED,
-} satisfies Readonly<Record<LocalServiceActionRuntimeActionId, string>>);
 
 /** Existing raw daemon leaves, distinct from the targeted Start/control Action RPCs. */
 export const LOCAL_SERVICE_DOMAIN_ACTION_RPC_BINDINGS = Object.freeze({
@@ -102,6 +86,8 @@ export const LOCAL_SERVICE_DOMAIN_ACTION_RPC_BINDINGS = Object.freeze({
     requestSchema: DaemonLocalServiceInventoryRefreshRequestV1Schema, snapshotResponseSchema: DaemonLocalServiceInventorySnapshotResponseV1Schema },
   'localServices.launcher.snapshot': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
     requestSchema: DaemonLocalServiceLauncherSnapshotRequestV1Schema, snapshotResponseSchema: DaemonLocalServiceLauncherSnapshotResponseV1Schema },
+  'localServices.launcher.openPreview': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_OPEN_PREVIEW,
+    requestSchema: DaemonLocalServiceLauncherLeafRequestV1Schema },
   'localServices.launcher.registerPreview': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_REGISTER_PREVIEW,
     requestSchema: DaemonLocalServiceLauncherLeafRequestV1Schema },
   'localServices.launcher.history.clear': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_HISTORY_CLEAR,
@@ -152,6 +138,9 @@ const LOCAL_SERVICE_CLI_PATHS = {
   'localServices.inventory.refresh': ['services', 'inventory', 'refresh'],
   'localServices.launcher.snapshot': ['services', 'launcher', 'snapshot'],
   'localServices.launcher.start': ['services', 'start'],
+  'localServices.launcher.openPreview': ['services', 'launcher', 'open'],
+  'localServices.actions.openPreview': ['services', 'open'],
+  'localServices.actions.copyUrl': ['services', 'copy-url'],
   'localServices.launcher.registerPreview': ['services', 'launcher', 'register-preview'],
   'localServices.launcher.history.clear': ['services', 'launcher', 'history', 'clear'],
   'localServices.preview.openOrCreate': ['services', 'preview', 'create'],
@@ -226,7 +215,7 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<Runti
 });
 
 export const LOCAL_SERVICES_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<RuntimeActionIdV1, string>>> = Object.freeze({
-  'projects.service.relocate': 'Stop the exact current service, prepare current files, then start on the reviewed destination. A failed start leaves the service stopped; sharing must be reviewed again.',
+  'projects.service.relocate': 'Stop the exact current service, prepare current files, then start on the reviewed destination. Supply sourceMachineId from the reviewed source checkout, independently of currentTarget and selectedTarget. A failed start leaves the service stopped; sharing must be reviewed again.',
   'localServices.inventory.list': 'List the local services detected on a machine.',
   'localServices.inventory.refresh': 'Refresh the detected local services inventory.',
   'localServices.launcher.snapshot': 'Read the current local service launcher state.',
@@ -237,11 +226,11 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record
   'localServices.preview.openOrCreate': 'Open an existing or create a new private local service preview.',
   'localServices.preview.status': 'Read the status of a local service preview.',
   'localServices.preview.revoke': 'Revoke a local service preview.',
-  'localServices.publicPreview.create': 'Create a public exposure for a local service preview (asks first by default; the user can change approval policy).',
-  'localServices.publicPreview.status': 'Read the status of a local service public exposure.',
+  'localServices.publicPreview.create': 'Share an admitted local service preview. Choose people with an audience of Accounts, Teams or Groups, a secret link, or select an offered temporaryProvider in public mode. Cloudflare Quick Tunnel is public and test only. Tailscale Serve is tailnet only.',
+  'localServices.publicPreview.status': 'Read active local service shares and available temporary address offers.',
   'localServices.publicPreview.revoke': 'Revoke a local service public exposure.',
   'localServices.publicPreview.copyUrl': 'Copy the public URL of a local service exposure.',
-  'localServices.actions.copyUrl': 'Copy the URL of a local service.',
+  'localServices.actions.copyUrl': 'Copy the stable destination URL of a local service. The CLI writes it to stdout; JSON output includes destinationUrl.',
   'localServices.actions.openPreview': 'Open a browser preview for a local service.',
   'localServices.actions.forget': 'Forget a detected local service.',
   'localServices.actions.stopManaged': 'Stop a Happier-managed local service.',
@@ -267,13 +256,13 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'localServices.launcher.openPreview': RuntimeLocalServiceLauncherActionInputSchema,
   'localServices.launcher.registerPreview': RuntimeLocalServiceLauncherActionInputSchema,
   'localServices.launcher.history.clear': RuntimeLocalServiceLauncherActionInputSchema,
-  'localServices.preview.openOrCreate': RuntimeLocalServicePreviewActionInputSchema,
+  'localServices.preview.openOrCreate': RuntimeLocalServiceBoundPreviewActionInputSchema,
   'localServices.preview.status': RuntimeLocalServicePreviewActionInputSchema,
-  'localServices.preview.revoke': RuntimeLocalServicePreviewActionInputSchema,
-  'localServices.publicPreview.create': RuntimeLocalServicePublicPreviewActionInputSchema,
-  'localServices.publicPreview.status': RuntimeLocalServicePublicPreviewActionInputSchema,
-  'localServices.publicPreview.revoke': RuntimeLocalServicePublicPreviewActionInputSchema,
-  'localServices.publicPreview.copyUrl': RuntimeLocalServicePublicPreviewActionInputSchema,
+  'localServices.preview.revoke': RuntimeLocalServiceBoundPreviewActionInputSchema,
+  'localServices.publicPreview.create': DaemonLocalServicePublicPreviewCreateRequestV1Schema,
+  'localServices.publicPreview.status': DaemonLocalServicePublicPreviewStatusRequestV1Schema,
+  'localServices.publicPreview.revoke': DaemonLocalServicePublicPreviewRevokeRequestV1Schema,
+  'localServices.publicPreview.copyUrl': DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema,
   'localServices.actions.copyUrl': localServiceActionRequestSchema('localServices.actions.copyUrl'),
   'localServices.actions.openPreview': localServiceActionRequestSchema('localServices.actions.openPreview'),
   'localServices.actions.forget': localServiceActionRequestSchema('localServices.actions.forget'),
@@ -298,7 +287,7 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS = Object.freeze({
   'localServices.publicPreview.status': LocalServicePublicPreviewSnapshotV1Schema,
   'localServices.publicPreview.revoke': DaemonLocalServicePublicPreviewRevokeResponseV1Schema,
   'localServices.publicPreview.copyUrl': DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema,
-  'localServices.actions.copyUrl': LocalServiceActionResultV1Schema,
+  'localServices.actions.copyUrl': LocalServiceCopyUrlResultV1Schema,
   'localServices.actions.openPreview': DaemonLocalServicePreviewOpenOrCreateResponseV1Schema,
   'localServices.actions.forget': LocalServiceActionResultV1Schema,
   'localServices.actions.stopManaged': LocalServiceActionResultV1Schema,
@@ -338,6 +327,14 @@ function describeLocalServiceControlApprovalSummary(verb: 'Stop' | 'Restart') {
 }
 
 export const LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
+  originalExecution: {
+    'localServices.actions.copyUrl': { daemonIngressSurfaces: ['cli'] },
+    'localServices.actions.stopManaged': { requesterCredentials: 'none' },
+    'localServices.actions.restartManaged': { daemonIngressSurfaces: ['cli', 'ui'] },
+    // The SOURCE admits, reviews and confirms the person's Move; the UI forwards its carried
+    // review and the person's CLI enters the same SOURCE ingress.
+    'projects.service.relocate': { daemonIngressSurfaces: ['cli', 'ui'] },
+  },
   confirmationFacts: {
     'localServices.publicPreview.revoke': { irreversible: true },
     'localServices.actions.terminateDetected': { irreversible: true },

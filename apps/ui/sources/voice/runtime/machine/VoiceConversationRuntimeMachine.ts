@@ -66,10 +66,19 @@ export type VoiceConversationRuntimeMachine = Readonly<{
     setReconnecting: (args: TransitionArgs & {
         reconnecting: boolean;
         retryAvailable?: boolean;
+        recoveryNotice?: VoiceMachineError | null;
     }) => void;
+    setLocalCaptureNotice: (args: Readonly<{ controlSessionId: string; notice: VoiceMachineError }>) => void;
     setMuted: (args: MuteArgs) => void;
     setInUseVoice: (args: TransitionArgs & { inUseVoice: VoiceConversationInUseVoice | null }) => void;
+    setHostedLeaseWarning: (args: Readonly<{
+        controlSessionId: string;
+        adapterId: string;
+        attemptId: number;
+        minutes: number;
+    }>) => void;
     setPreparedInstructionsFor: (args: TransitionArgs & { preparedInstructionsFor: SessionAddress | null }) => void;
+    setAgentRuntime: (args: TransitionArgs & { agentRuntime: VoiceConversationRuntimeSnapshot['agentRuntime'] | null }) => void;
     setError: (args: TransitionArgs & { error: VoiceMachineError }) => void;
     reset: () => void;
 }>;
@@ -253,7 +262,9 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
                     ? (transition.attemptId ?? null)
                     : (transition.attemptId ?? activeAttemptId);
 
-            const nextError = transition.clearError
+            const endingAfterCaptureNotice = transition.toState === 'ending'
+                && (current.error?.reason === 'voice_capture_recovered' || current.error?.reason === 'empty_transcript');
+            const nextError = transition.clearError || endingAfterCaptureNotice
                 ? null
                 : transition.error !== undefined
                     ? transition.error
@@ -286,7 +297,10 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
                     ? false
                     : current.micMuted,
                 inUseVoice: terminalState || (isEntryTransition && !sameOwner) ? undefined : current.inUseVoice,
+                hostedLeaseWarningMinutes: terminalState || (isEntryTransition && !sameOwner)
+                    ? undefined : current.hostedLeaseWarningMinutes,
                 preparedInstructionsFor: terminalState || (isEntryTransition && !sameOwner) ? undefined : current.preparedInstructionsFor,
+                agentRuntime: terminalState || (isEntryTransition && !sameOwner) ? undefined : current.agentRuntime,
                 endingBeforeConnect: transition.toState === 'ending'
                     // Stop preserves an existing connected edge; teardown from
                     // startup or failure must never manufacture one.
@@ -304,7 +318,7 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
         patchSnapshot((current) => {
             const isCurrentListeningOwner =
                 current.controlSessionId === controlSessionId
-                && (current.state === 'acquiring_mic' || current.state === 'listening');
+                && (current.state === 'acquiring_mic' || current.state === 'connected' || current.state === 'listening');
             if (!isCurrentListeningOwner) {
                 return current;
             }
@@ -320,7 +334,8 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
     /**
      * Write a `mic_error` for a rearm failure only when this attempt still owns
      * the snapshot: the attempt token is current AND the snapshot is still the
-     * `acquiring_mic` state for the same control session. A slow start that
+     * initial `acquiring_mic` or established `connected` state for the same
+     * control session. A slow start that
      * resolves/rejects after the user disconnected, switched sessions, or began a
      * newer rearm must not stomp `mic_error` onto the live snapshot.
      */
@@ -335,7 +350,7 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
         patchSnapshot((current) => {
             const isCurrentRearmOwner =
                 current.controlSessionId === controlSessionId
-                && current.state === 'acquiring_mic';
+                && (current.state === 'acquiring_mic' || current.state === 'connected');
             if (!isCurrentRearmOwner) {
                 return current;
             }
@@ -350,9 +365,14 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
 
     const rearmListening = async ({ controlSessionId, startListening }: RearmListeningArgs): Promise<void> => {
         const token = listeningAttemptGuard.next();
+        const current = getVoiceConversationRuntimeSnapshot();
+        const isConnected = current.controlSessionId === controlSessionId
+            && deriveLocalVoiceRuntimeProjection(current).sessionStatus === 'connected';
         applyStateTransition({
             controlSessionId,
-            toState: 'acquiring_mic',
+            // Rearming capture does not reconnect an established call. Keep
+            // input unavailable until its producer confirms readiness below.
+            toState: isConnected ? 'connected' : 'acquiring_mic',
             clearError: true,
         });
 
@@ -404,6 +424,7 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
         },
         confirmListeningStarted,
         transitionToConnected: ({ controlSessionId, adapterId, attemptId }) => {
+            cancelActiveListeningAttemptIfOwned({ controlSessionId, adapterId, attemptId });
             applyStateTransition({ controlSessionId, toState: 'connected', clearError: true, adapterId, attemptId });
         },
         transitionToListening: ({ controlSessionId, adapterId, attemptId }) => {
@@ -422,7 +443,7 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
             cancelActiveListeningAttemptIfOwned({ controlSessionId, adapterId, attemptId });
             applyStateTransition({ controlSessionId, toState: 'disconnected', error, adapterId: adapterId ?? null, attemptId });
         },
-        setReconnecting: ({ controlSessionId, adapterId, attemptId, reconnecting, retryAvailable }) => {
+        setReconnecting: ({ controlSessionId, adapterId, attemptId, reconnecting, retryAvailable, recoveryNotice }) => {
             patchSnapshot((current) => {
                 const ownsSnapshot = current.controlSessionId === controlSessionId
                     && current.adapterId === (adapterId ?? null)
@@ -435,16 +456,26 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
                 if (
                     !ownsSnapshot
                     || (
-                        current.reconnecting === reconnecting
+                        (recoveryNotice === undefined || current.error === recoveryNotice)
+                        && current.reconnecting === reconnecting
                         && (current.reconnectRetryAvailable === true) === nextRetryAvailable
                     )
                 ) {
                     return current;
                 }
                 return withReconnectRetryAvailability(
-                    { ...current, reconnecting },
+                    { ...current, reconnecting, error: recoveryNotice === undefined ? current.error : recoveryNotice },
                     nextRetryAvailable,
                 );
+            });
+        },
+        setLocalCaptureNotice: ({ controlSessionId, notice }) => {
+            patchSnapshot(current => {
+                if (current.controlSessionId !== controlSessionId || current.adapterId !== null
+                    || (current.state !== 'connected' && current.state !== 'listening') || current.error) {
+                    return current;
+                }
+                return { ...current, error: notice };
             });
         },
         setMuted: ({ controlSessionId, adapterId, attemptId, micMuted }) => {
@@ -469,6 +500,23 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
                     || current.state === 'disconnected' || current.state === 'ending'
                     || current.state === 'error' || current.state === 'mic_error') return current;
                 return { ...current, inUseVoice: inUseVoice ?? undefined };
+            });
+        },
+        setHostedLeaseWarning: ({ controlSessionId, adapterId, attemptId, minutes }) => {
+            patchSnapshot(current => {
+                if (current.controlSessionId !== controlSessionId || current.adapterId !== adapterId
+                    || activeAttemptId !== attemptId || current.state === 'ending'
+                    || deriveLocalVoiceRuntimeProjection(current).sessionStatus !== 'connected') return current;
+                return { ...current, hostedLeaseWarningMinutes: minutes };
+            });
+        },
+        setAgentRuntime: ({ controlSessionId, adapterId, attemptId, agentRuntime }) => {
+            patchSnapshot(current => {
+                if (current.controlSessionId !== controlSessionId || current.adapterId !== (adapterId ?? null)
+                    || (attemptId !== undefined && activeAttemptId !== attemptId)
+                    || current.state === 'disconnected' || current.state === 'ending'
+                    || current.state === 'error' || current.state === 'mic_error') return current;
+                return { ...current, agentRuntime: agentRuntime ?? undefined };
             });
         },
         setPreparedInstructionsFor: ({ controlSessionId, adapterId, attemptId, preparedInstructionsFor }) => {

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { access, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import {
     getModelPackCatalogEntry,
@@ -280,7 +280,7 @@ describe('voiceInferenceWorker', () => {
             speed: 1,
             output: { codec: 'wav', mimeType: 'audio/wav' },
         });
-        await expect(readFile(synthesized.filePath)).resolves.toEqual(Buffer.from('tts-audio'));
+        expect(synthesized.bytes).toEqual(Buffer.from('tts-audio'));
 
         const { resolveVoiceInferencePaths } = await import('./voiceInferencePaths');
         const { tempDir } = resolveVoiceInferencePaths();
@@ -320,7 +320,14 @@ describe('voiceInferenceWorker', () => {
         await expect(access(uploadedFilePath)).rejects.toThrow();
 
         await worker.removeModel(ttsPackId);
+        await expect(worker.getModelsStatus([ttsPackId, sttPackId])).resolves.toEqual([
+            expect.objectContaining({ packId: ttsPackId, installState: 'not_installed' }),
+            expect.objectContaining({ packId: sttPackId, installState: 'installed' }),
+        ]);
         await worker.removeModel(sttPackId);
+        await expect(worker.getModelsStatus([sttPackId])).resolves.toEqual([
+            expect.objectContaining({ packId: sttPackId, installState: 'not_installed' }),
+        ]);
         await worker.stop();
     });
 
@@ -1237,7 +1244,7 @@ describe('voiceInferenceWorker', () => {
             speed: null,
             output: { codec: 'wav', mimeType: 'audio/wav' },
         });
-        await expect(readFile(firstSynthesis.filePath, 'utf8')).resolves.toBe('tts-model-v1');
+        expect(Buffer.from(firstSynthesis.bytes).toString('utf8')).toBe('tts-model-v1');
 
         modelBytes = Buffer.from('tts-model-v2');
         await worker.installModel({ packId });
@@ -1250,7 +1257,7 @@ describe('voiceInferenceWorker', () => {
             speed: null,
             output: { codec: 'wav', mimeType: 'audio/wav' },
         });
-        await expect(readFile(secondSynthesis.filePath, 'utf8')).resolves.toBe('tts-model-v2');
+        expect(Buffer.from(secondSynthesis.bytes).toString('utf8')).toBe('tts-model-v2');
 
         expect(warmStates).toEqual(['tts-model-v1', 'tts-model-v2']);
         expect(releaseCalls).toEqual([packId]);
@@ -1751,7 +1758,7 @@ describe('voiceInferenceWorker', () => {
         await worker.stop();
     });
 
-    it('rejects STT uploads that exceed the configured max upload bytes', async () => {
+    it('transcribes admitted STT input without applying the file-transfer upload limit again', async () => {
         const packId = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
         const sttModelBytes = Buffer.from('stt-model');
         const server = createServer();
@@ -1836,8 +1843,8 @@ describe('voiceInferenceWorker', () => {
                 strategy: 'daemon_decode',
                 systemFfmpegAllowed: false,
             },
-        })).rejects.toMatchObject({
-            code: 'invalid_audio_input',
+        })).resolves.toMatchObject({
+            text: 'unused',
         });
 
         await worker.stop();
@@ -2027,7 +2034,7 @@ describe('voiceInferenceWorker', () => {
         });
 
         expect(synthesized.name).toBe('voice-inference-tts-wav.wav');
-        expect(synthesized.filePath).toContain('.wav');
+        expect(synthesized.bytes.byteLength).toBeGreaterThan(0);
         await worker.stop();
     });
 
@@ -2274,12 +2281,11 @@ describe('voiceInferenceWorker', () => {
         });
 
         expect(synthesized.name).toBe('evil.wav');
-        expect(synthesized.filePath).not.toContain('..');
-        expect(synthesized.filePath).toContain('evil.wav');
+        expect(synthesized.bytes.byteLength).toBeGreaterThan(0);
         await worker.stop();
     });
 
-    it('sanitizes requestId when staging synthesized temp files so traversal cannot escape the temp directory', async () => {
+    it('returns audio in memory for request IDs containing path separators', async () => {
         const packId = 'kokoro-82m-v1.0-onnx-q8-wasm';
         const modelBytes = Buffer.from('tts-model');
         const server = createServer();
@@ -2349,7 +2355,6 @@ describe('voiceInferenceWorker', () => {
 
         const { resolveVoiceInferencePaths } = await import('./voiceInferencePaths');
         const { tempDir } = resolveVoiceInferencePaths();
-        const resolvedTempDirPrefix = resolve(tempDir) + sep;
 
         const synthesized = await worker.synthesizeTts({
             requestId: '../../evil',
@@ -2360,7 +2365,8 @@ describe('voiceInferenceWorker', () => {
             output: { codec: 'wav', mimeType: 'audio/wav' },
         });
 
-        expect(resolve(synthesized.filePath).startsWith(resolvedTempDirPrefix)).toBe(true);
+        expect(synthesized.bytes.byteLength).toBeGreaterThan(0);
+        expect(await readdir(tempDir)).toEqual([]);
         await worker.stop();
     });
 
@@ -2463,7 +2469,7 @@ describe('voiceInferenceWorker', () => {
         reloadConfiguration();
         const { getFirstPartyComponentCatalogEntry, resolveFirstPartyVersionInstallPath } = await import('@happier-dev/cli-common/firstPartyRuntime');
         const { BUILT_IN_INSTALLABLES_REGISTRY } = await import('@happier-dev/protocol/installables');
-        const { INSTALLABLE_KEYS } = await import('@happier-dev/protocol/installables/codexAcp');
+        const { INSTALLABLE_KEYS } = await import('@happier-dev/protocol/installables/keys');
         const source = BUILT_IN_INSTALLABLES_REGISTRY.descriptorsByKey[INSTALLABLE_KEYS.LOCAL_VOICE_RUNTIME]?.descriptor.source;
         if (source?.kind !== 'first_party_runtime') throw new Error('Voice worker fixture requires its canonical runtime component');
         const entry = getFirstPartyComponentCatalogEntry(source.componentId).nodeEntrypointRelativePath;

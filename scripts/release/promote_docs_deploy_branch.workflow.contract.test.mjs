@@ -20,8 +20,11 @@ test('promote-docs records the deploy branch and publishes the validated artifac
   assert.doesNotMatch(raw, /node scripts\/pipeline\/deploy\/trigger-webhooks\.mjs/);
   assert.doesNotMatch(raw, /Wait for deploy workflow/i);
   const workflow = parse(raw);
+  const checkout = workflow.jobs.validate_candidate.steps.find((step) => step.name === 'Checkout exact candidate');
   const upload = workflow.jobs.validate_candidate.steps.find((step) => step.name === 'Upload the exact built site');
   const download = workflow.jobs.deploy_cloudflare.steps.find((step) => step.name === 'Download the exact built site');
-  assert.equal(upload.with.name, 'docs-out-${{ inputs.environment }}-${{ github.sha }}');
+  assert.equal(checkout.with.ref, '${{ needs.resolve_source.outputs.candidate_sha }}');
+  assert.equal(upload.with.name, `docs-out-\${{ inputs.environment }}-${checkout.with.ref}`);
   assert.equal(download.with.name, upload.with.name);
+  assert.equal(download.with.path, upload.with.path);
 });

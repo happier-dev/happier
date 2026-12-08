@@ -2,23 +2,21 @@
 import { testResetsForTests } from './vitestTestResets';
 import '@/boot/configureZodLocale';
 import './vitestDomTextEncoding';
+import './vitestDomBlob';
 import * as React from 'react';
 import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 
-import { loadVitestModuleForNodeRequire } from './vitestRnShim';
+import { installVitestRnShim, loadVitestModuleForNodeRequire } from './vitestRnShim';
 import { getVitestNodeBuiltin } from './vitestNodeBuiltins';
-import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { standardCleanup } from './testkit/cleanup/standardCleanup';
+import { resetPersistentUiStateForTest } from './testkit/cleanup/persistentUiState';
 import { createReanimatedModuleMock } from './testkit/mocks/reanimated';
 import { createReactNavigationNativeMock } from './testkit/mocks/reactNavigation';
 import { installShippedNativeFrameScheduler } from './testkit/legend/shippedNativeLegendRuntime';
-
-// Install the existing Node bridge before static cleanup/render helpers import
-// external renderers, whose private React peer must share this run's dispatcher.
-await vi.hoisted(async () => {
-    const { installVitestRnShim } = await import('./vitestRnShim');
-    installVitestRnShim({ traceFile: process.env.VITEST_TRACE_LOAD ?? null });
-});
+import {
+    hasBundledPluginUiArtifactsConsumer,
+    loadBundledPluginUiArtifacts,
+} from '@/sync/domains/plugins/availability/bundledPluginUiArtifactsLoader';
 
 // Native lists and frame-deferred controls need the same timer-backed platform
 // boundary in every Node suite, before their modules or effects can schedule work.
@@ -256,6 +254,8 @@ if (process.env.HAPPIER_VITEST_ENABLE_SIGNAL_DUMP === '1') {
     });
 }
 
+installVitestRnShim({ traceFile: process.env.VITEST_TRACE_LOAD ?? null });
+
 // `react-native` includes Flow syntax. Even with Vite aliases, some dependencies still
 // resolve it via Node's CJS loader, so we mock it explicitly here as well.
 vi.mock('react-native', async () => await import('./reactNativeStub'));
@@ -268,6 +268,12 @@ const localStorageBacking = new Map<string, string>();
 const sessionStorageBacking = new Map<string, string>();
 
 vi.mock('expo-notifications', async () => await import('./expoNotificationsStub'));
+
+// One Socket.IO SDK boundary for every suite, registered before any test file import so
+// static transport consumers (the sync-client barrel, auth storage) reach it. It stays
+// real until a suite calls installDisconnectedServerSocketBoundary.
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('./testkit/harness/serverAccountConnectionHarness')).createDormantSocketIoClientBoundary(importOriginal));
 
 // AsyncStorage's web adapter reads `window.localStorage` during module evaluation. Most UI tests
 // run in a pure Node environment, so keep that native persistence boundary deterministic and
@@ -301,9 +307,9 @@ beforeEach(async () => {
     // shape before each test so server seeding/runtime heuristics stay deterministic.
     restoreDomGlobalsToOriginal();
 
-    // Reset this shared physical backing only; native SDK overrides need not
-    // implement a test-only export that the real MMKV package does not expose.
-    (await vi.importActual<typeof import('./reactNativeMmkvStub')>('./reactNativeMmkvStub')).resetMmkvStoresForTests();
+    // Device isolation includes keyed projections, not just their physical backing.
+    // The testkit resets the native boundary without opening an unused adapter.
+    await resetPersistentUiStateForTest();
     asyncStorageBacking.clear();
     secureStoreBacking.clear();
     localStorageBacking.clear();
@@ -315,9 +321,18 @@ beforeEach(async () => {
     vi.stubGlobal('localStorage', createMemoryStorage(localStorageBacking) as unknown as Storage);
     vi.stubGlobal('sessionStorage', createMemoryStorage(sessionStorageBacking) as unknown as Storage);
 
+    // Ensure each test's mocked or aliased bundled plugin UI inventory is loaded
+    // when a synchronous availability/brand consumer is in the test graph.
+    if (hasBundledPluginUiArtifactsConsumer()) {
+        await loadBundledPluginUiArtifacts();
+    }
+
     // Process-global state a prior test left behind (for example Machine presence its
     // real Socket teardown withdrew) is reset by the modules that loaded it.
-    for (const reset of testResetsForTests.values()) reset();
+    for (const [name, reset] of testResetsForTests) {
+        // HTTP fixtures can rebind their transport here. Release it after the case.
+        if (name !== 'runtimeFetch') reset();
+    }
 
     if (process.env.HAPPIER_VITEST_FORBID_FETCH === '1') {
         vi.stubGlobal('fetch', (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -344,9 +359,8 @@ afterEach(() => {
     // exiting and hang the suite.
     standardCleanup();
 
-    // Tests may override `runtimeFetch` via `setRuntimeFetch(...)`. Reset it after each test to
-    // prevent cross-test pollution (module state can persist across files in the same Vitest fork).
-    resetRuntimeFetch();
+    testResetsForTests.get('runtimeFetch')?.();
+    testResetsForTests.delete('runtimeFetch');
 
     // Many tests use `vi.stubGlobal('fetch', ...)` and other globals. Ensure they don't leak across
     // test files (Vitest workers may reuse the same global between sequential test files).
@@ -443,10 +457,7 @@ vi.mock('expo-modules-core', async () => await import('./expoModulesCoreStub'));
 // Modern Expo File/Directory constructors depend on native classes unavailable
 // in Node. Keep filesystem behavior at the shared platform boundary; suites
 // exercising picked/exported bytes can override it with the same factory.
-vi.mock('expo-file-system', async () => {
-    const { createExpoFileSystemFileMock } = await import('./testkit/mocks/expoFileSystem');
-    return createExpoFileSystemFileMock().module;
-});
+vi.mock('expo-file-system', async () => await import('./testkit/mocks/expoFileSystemModule'));
 
 // `expo-updates` is native-oriented and pulls in platform-specific modules that Node/Vitest can't parse.
 vi.mock('expo-updates', async () => {

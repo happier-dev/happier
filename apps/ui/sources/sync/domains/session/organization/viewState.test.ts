@@ -16,10 +16,11 @@ import {
 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import { buildSessionWorkspaceOrderScopeKey } from '@/sync/domains/session/listing/sessionWorkspaceOrderStateV1';
 import { sessionAddressKey } from '../sessionAddress';
-import type { SessionOrganizationProjection } from './types';
+import type { SessionOrganizationProjection, UiSessionOrganizationFolder } from './types';
 import { buildSessionOrganizationProjection } from './projection';
 import { buildSessionOrganizationSessionKey } from './keys';
 import type { SessionOrganizationOrderItemAddress } from './viewState';
+import { resolveSessionSectionChoiceLabel } from './sections';
 import {
     buildSessionFolderWorkspaceTargets,
     selectAvailableSessionFolders,
@@ -46,12 +47,161 @@ function projectOrganizationPins(
         tagsByTagKey: {},
         tagAssignmentsBySessionKey: {},
         attentionStandingsBySessionKey: {},
+        appearancesBySessionKey: {},
+        sessionAppearancesSupportedByServerId: {},
         orderEntriesByScopeKey: {},
         labelsByLabelKey: {},
     }, serverId);
 }
 
 describe('buildSessionOrganizationListViewState', () => {
+    it('retains private assignment evidence without projecting an internal membership as a locked tag chip', () => {
+        const value = { kind: 'space_membership', spaceId: 'a', spaceSettingsTarget: { serverId: 'catalog', accountId: 'owner' } };
+        const internal = { tagId: 'private', tagKey: 'private', display: { t: 'plain' as const, v: value },
+            displayState: { status: 'available' as const, value }, sortKey: null, archivedAt: null, createdAt: 1, updatedAt: 1 };
+        const projection = { ...projectOrganizationPins('home-a'), tagsById: { private: internal },
+            tagAssignmentsBySessionId: { session: ['private'], empty: [] } };
+        const state = buildSessionOrganizationListViewState({ serverId: 'home-a', projection });
+        const key = buildSessionOrganizationSessionKey('home-a', 'session');
+        expect(state.sessionTagsV1[key]).toEqual([]);
+        expect(state.sessionTagIdsBySessionKey[key]).toBe(projection.tagAssignmentsBySessionId.session);
+        expect(state.sessionTagIdsBySessionKey[buildSessionOrganizationSessionKey('home-a', 'empty')]).toEqual([]);
+    });
+    it('retains readable colour-only workspace labels without classifying them as locked', () => {
+        const color = { kind: 'custom', hex: '#123456' } as const;
+        const value = { color };
+        const label = { labelKind: 'workspace' as const, scopeKey: 'colour-only', display: { t: 'plain' as const, v: value },
+            displayState: { status: 'available' as const, value }, archivedAt: null, createdAt: 1, updatedAt: 1 };
+        const state = buildSessionOrganizationListViewState({ serverId: 'color-only-home', projection: {
+            ...projectOrganizationPins('color-only-home'), labelsByLabelKey: { opened: label,
+                locked: { ...label, scopeKey: 'locked', displayState: { status: 'locked', reason: 'content_unreadable' } } },
+        } });
+        expect(state).toMatchObject({ workspaceColorsV1: { 'colour-only': color },
+            workspaceLabelsV1: { 'colour-only': { status: 'available', value: '' } } });
+        expect(state).not.toHaveProperty('workspaceColorsV1.locked');
+    });
+
+    it.each([
+        { reason: null, expected: 'Unavailable section' },
+        { reason: 'invalid_stored_display', expected: 'Unavailable section' },
+        { reason: 'content_unreadable', expected: 'Unavailable section' },
+        { reason: 'storage_mode_mismatch', expected: 'Unavailable section' },
+        { reason: 'account_key_unavailable', expected: 'Locked section' },
+    ] as const)('labels an unreadable Section from its admitted display state without inventing a name ($reason)', ({ reason, expected }) => {
+        const folder: UiSessionOrganizationFolder = {
+            folderId: 'retained-section', folderKey: 'retained-section', parentFolderId: null, parentFolderKey: null,
+            sortKey: 'a0', display: reason === null ? null : { t: 'plain', v: { name: 'Do not disclose' } },
+            displayState: reason === null ? { status: 'available', value: null } : { status: 'locked', reason },
+            archivedAt: null, createdAt: 1, updatedAt: 1,
+        };
+        const state = buildSessionOrganizationListViewState({ serverId: 'home-a', projection: {
+            ...projectOrganizationPins('home-a'), foldersById: { [folder.folderId]: folder },
+        } });
+        const section = state.sections[0]!;
+        expect(resolveSessionSectionChoiceLabel(section, { unavailableLabel: 'Unavailable' }).title).toBe(expected);
+        expect(section.display).toEqual({ status: 'locked', reason: reason ?? 'invalid_stored_display' });
+        expect(section.address).toEqual({ serverId: 'home-a', sectionId: folder.folderId });
+        expect(folder.display).toEqual(reason === null ? null : { t: 'plain', v: { name: 'Do not disclose' } });
+    });
+
+    it('retains controlled legacy breadcrumbs and same-name workspace context without disclosing locked ancestors', () => {
+        const legacyFolder = (folderId: string, name: string, rootPath: string, parentFolderId: string | null = null): UiSessionOrganizationFolder => {
+            const value = { name, workspace: { t: 'workspaceScope' as const, serverId: 'home-a', machineId: rootPath, rootPath } };
+            return { folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId,
+                sortKey: 'a0', display: { t: 'plain', v: value }, displayState: { status: 'available', value },
+                archivedAt: null, createdAt: 1, updatedAt: 1 };
+        };
+        const state = buildSessionOrganizationListViewState({ serverId: 'home-a', projection: {
+            ...projectOrganizationPins('home-a'), foldersById: {
+                first: legacyFolder('first', 'Queue', '/first'),
+                second: legacyFolder('second', 'Queue', '/second'),
+                parent: legacyFolder('parent', 'Reviews', '/first'),
+                nested: legacyFolder('nested', 'Queue', '/first', 'parent'),
+                locked: { ...legacyFolder('locked', 'Do not disclose', '/first'),
+                    displayState: { status: 'locked', reason: 'account_key_unavailable' } },
+                child: legacyFolder('child', 'Queue', '/first', 'locked'),
+            },
+        } });
+        const byId = new Map(state.sections.map(section => [section.address.sectionId, section]));
+        expect(byId.get('first')?.legacyContext?.workspace).toMatchObject({ rootPath: '/first' });
+        expect(byId.get('second')?.legacyContext?.workspace).toMatchObject({ rootPath: '/second' });
+        expect(byId.get('nested')?.legacyContext?.ancestors).toEqual([{
+            address: { serverId: 'home-a', sectionId: 'parent' },
+            display: { status: 'available', value: { name: 'Reviews', icon: null } },
+        }]);
+        expect(byId.get('child')?.legacyContext?.ancestors).toEqual([{
+            address: { serverId: 'home-a', sectionId: 'locked' },
+            display: { status: 'locked', reason: 'account_key_unavailable' },
+        }]);
+        expect(byId.get('locked')?.legacyContext).toBeUndefined();
+        const label = (id: string) => resolveSessionSectionChoiceLabel(byId.get(id)!, { unavailableLabel: 'Unavailable' });
+        expect(label('first')).toEqual({ title: 'Queue', contextLabel: '/first', choiceLabel: 'Queue — /first' });
+        expect(label('second').choiceLabel).toBe('Queue — /second');
+        expect(label('nested').choiceLabel).toBe('Queue — /first · Reviews');
+        expect(label('child').choiceLabel).toBe('Queue — /first · Locked section');
+        expect(label('locked').title).toBe('Locked section');
+        const opaqueWorkspace = { ...byId.get('first')!, legacyContext: {
+            ancestors: [], workspace: { t: 'workspaceRef' as const, serverId: 'home-a', workspaceRefId: 'opaque' },
+        } };
+        expect(resolveSessionSectionChoiceLabel(opaqueWorkspace, { unavailableLabel: 'Unavailable' }).choiceLabel)
+            .toBe('Queue — Unavailable');
+        expect(resolveSessionSectionChoiceLabel(opaqueWorkspace, { unavailableLabel: 'Unavailable',
+            workspaceDisplayByKey: { 'workspaceRef:home-a:opaque': 'Held project name' } }).choiceLabel)
+            .toBe('Queue — Held project name');
+        expect(resolveSessionSectionChoiceLabel(byId.get('first')!, { unavailableLabel: 'Unavailable',
+            workspaceDisplayByKey: { 'workspaceScope:home-a:/first:/first': null } }).choiceLabel)
+            .toBe('Queue — Unavailable');
+        expect(resolveSessionSectionChoiceLabel(opaqueWorkspace, { unavailableLabel: 'Unavailable',
+            workspaceDisplayByKey: { 'workspaceRef:home-a:opaque': ' ' } }).choiceLabel)
+            .toBe('Queue — Unavailable');
+    });
+
+    it('omits predecessor folder mixed-order entries from the current Session order', () => {
+        const state = buildSessionOrganizationListViewState({ serverId: 'home-a', projection: {
+            ...projectOrganizationPins('home-a'), orderEntriesByScopeKey: { group: [
+                { scopeKind: 'group', scopeKey: 'group', itemKind: 'folder', itemKey: 'legacy-folder', sortKey: '0001' },
+                { scopeKind: 'group', scopeKey: 'group', itemKind: 'session', itemKey: 'one', sortKey: '0002' },
+            ] },
+        } });
+        expect(state.sessionListGroupOrderV1.group).toEqual([sessionAddressKey({ serverId: 'home-a', sessionId: 'one' })]);
+    });
+    it('projects Account sections with private icons and preserves unloaded assignment membership', () => {
+        const projection = projectOrganizationPins('home-a');
+        const state = buildSessionOrganizationListViewState({
+            serverId: 'home-a',
+            projection: {
+                ...projection,
+                folderAssignmentsComplete: true,
+                foldersById: {
+                    launch: {
+                        folderId: 'launch', folderKey: 'launch', parentFolderId: null, parentFolderKey: null,
+                        sortKey: '0002', display: { t: 'plain', v: { name: 'Launch', icon: 'rocket-outline' } },
+                        displayState: { status: 'available', value: { name: 'Launch', icon: 'rocket-outline' } },
+                        archivedAt: null, createdAt: 1, updatedAt: 1,
+                    },
+                    locked: {
+                        folderId: 'locked', folderKey: 'locked', parentFolderId: null, parentFolderKey: null,
+                        sortKey: '0001', display: { t: 'encrypted', c: 'sealed' },
+                        displayState: { status: 'locked', reason: 'account_key_unavailable' },
+                        archivedAt: null, createdAt: 1, updatedAt: 1,
+                    },
+                },
+                folderAssignmentsBySessionId: { 'off-window': 'launch', 'filed-child-under-lead': 'launch' },
+            },
+        });
+        expect(state.sections).toEqual([
+            { address: { serverId: 'home-a', sectionId: 'locked' }, sortKey: '0001',
+                display: { status: 'locked', reason: 'account_key_unavailable' } },
+            { address: { serverId: 'home-a', sectionId: 'launch' }, sortKey: '0002',
+                display: { status: 'available', value: { name: 'Launch', icon: 'rocket-outline' } } },
+        ]);
+        expect(state.sectionMemberSessionKeysBySectionKey['["home-a","launch"]']).toEqual([
+            sessionAddressKey({ serverId: 'home-a', sessionId: 'off-window' }),
+            sessionAddressKey({ serverId: 'home-a', sessionId: 'filed-child-under-lead' }),
+        ]);
+        expect(state.sectionMemberSessionKeysBySectionKey['["home-a","locked"]']).toEqual([]);
+        expect(state.sectionMembershipCompleteByServerId).toEqual({ 'home-a': true });
+    });
     it('composes exact per-Home organization state without allowing the active Home to overwrite another Home', () => {
         const makeProjection = (serverId: string, label: string, pinned: boolean): SessionOrganizationProjection => ({
             ...projectOrganizationPins(serverId, pinned
@@ -450,9 +600,7 @@ describe('buildSessionOrganizationListViewState', () => {
         expect(state.sessionFolderAssignmentsBySessionKey).toEqual({
             [sessionKey]: 'folder-private-id',
         });
-        expect(state.sessionListGroupOrderV1).toEqual({
-            group: [folderKey('server-a', 'folder-private-id')],
-        });
+        expect(state.sessionListGroupOrderV1).toEqual({});
         expect(state.sessionTagsV1).toEqual({
             [sessionKey]: [{
                 tagId: 'tag-private-id',
@@ -667,14 +815,11 @@ describe('multi-Home organization order writes', () => {
             { itemKind: 'folder', serverId: 'home-a', folderId: 'same-folder' },
             { itemKind: 'folder', serverId: 'home-b', folderId: 'same-folder' },
         ]));
-        expect(state.sessionListGroupOrderV1['shared-order']).toHaveLength(2);
+        expect(state.sessionListGroupOrderV1['shared-order']).toBeUndefined();
         expect(partitionSessionOrganizationGroupOrderByServerId({
             next: state.sessionListGroupOrderV1,
             orderItemAddressByItemKey: state.orderItemAddressByItemKey,
-        })).toEqual({
-            'home-a': { 'shared-order': [folderEntries.find(([, address]) => address.serverId === 'home-a')![0]] },
-            'home-b': { 'shared-order': [folderEntries.find(([, address]) => address.serverId === 'home-b')![0]] },
-        });
+        })).toEqual({});
     });
 
     it('never hands one Home a request built from another Home items', () => {
@@ -682,9 +827,7 @@ describe('multi-Home organization order writes', () => {
         const sharedOrder = state.sessionListGroupOrderV1['shared-order'] ?? [];
         expect(sharedOrder).toEqual([
             homeAKey,
-            folderKey('home-a', 'folder-home-a'),
             homeBKey,
-            folderKey('home-b', 'folder-home-b'),
         ]);
 
         const homeARequest = buildSessionOrganizationReorderRequestFromGroupOrder({
@@ -702,11 +845,9 @@ describe('multi-Home organization order writes', () => {
 
         expect(homeARequest?.entries).toEqual([
             { itemKind: 'session', itemKey: 'same-session', sortKey: '00000001' },
-            { itemKind: 'folder', itemKey: 'folder-home-a', sortKey: '00000002' },
         ]);
         expect(homeBRequest?.entries).toEqual([
             { itemKind: 'session', itemKey: 'same-session', sortKey: '00000001' },
-            { itemKind: 'folder', itemKey: 'folder-home-b', sortKey: '00000002' },
         ]);
     });
 
@@ -770,11 +911,11 @@ describe('multi-Home organization order writes', () => {
         })).toEqual({
             'home-a': {
                 [PINNED_GROUP_KEY_V1]: [homeAKey],
-                'shared-order': [homeAKey, folderKey('home-a', 'folder-home-a')],
+                'shared-order': [homeAKey],
             },
             'home-b': {
                 [PINNED_GROUP_KEY_V1]: [homeBKey],
-                'shared-order': [homeBKey, folderKey('home-b', 'folder-home-b')],
+                'shared-order': [homeBKey],
             },
         });
     });

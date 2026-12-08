@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationDefinitionDetailSchema,
-    AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+    AutomationDefinitionListResponseSchema, AutomationDefinitionDetailsRequestSchema,
+    AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { backfillAutomationManagedTargetsV1 } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { db } from '@/storage/db';
+import { logger } from '@/utils/logging/log';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -25,31 +27,26 @@ async function createManagedTargetBackfillBoundary(app: FastifyInstance) {
         templateVersion: 1, templateCiphertext: JSON.stringify(recipe), managedTargetIndexed: false,
         createdAt: new Date(1), updatedAt: new Date(1) })) });
     const lists: Array<{ cursor?: string; nextCursor: string | null; ids: string[] }> = [];
-    const reads: string[] = [];
     const attempts: string[] = [];
     const writes: string[] = [];
     let conflictId: string | undefined;
     const lostAcknowledgements = new Set<string>();
     const headers = { 'x-test-user-id': accountId };
     const automations: Parameters<typeof backfillAutomationManagedTargetsV1>[0]['automations'] = {
-        list: async input => {
-            const query = AutomationDefinitionListRequestSchema.parse(input);
-            const previous = lists.at(-1);
+        listDetails: async input => {
+            const query = AutomationDefinitionDetailsRequestSchema.parse({ ...input, details: true });
             // This is a request-cost contract: each pass consumes the previous
             // server-issued continuation once, including after a row conflict.
             const response = await app.inject({ method: 'POST', url: '/v3/automations/query', headers, payload: query });
             expect(response.statusCode, response.body).toBe(200);
-            const page = AutomationDefinitionListResponseSchema.parse(response.json());
-            lists.push({ ...(query.cursor ? { cursor: query.cursor } : {}), nextCursor: page.nextCursor,
-                ids: page.automations.map(row => row.id) });
-            if (previous && previous.nextCursor !== null) expect(query.cursor).toBe(previous.nextCursor);
+            const page = AutomationDefinitionDetailsResponseSchema.parse(response.json());
+            if (query.managedTargetUnindexed) {
+                const previous = lists.at(-1);
+                if (previous && previous.nextCursor !== null) expect(query.cursor).toBe(previous.nextCursor);
+                lists.push({ ...(query.cursor ? { cursor: query.cursor } : {}), nextCursor: page.nextCursor,
+                    ids: page.automations.map(row => row.id) });
+            }
             return page;
-        },
-        get: async id => {
-            reads.push(id);
-            const response = await app.inject({ method: 'GET', url: `/v3/automations/${id}`, headers });
-            expect(response.statusCode, response.body).toBe(200);
-            return AutomationDefinitionDetailSchema.parse(response.json());
         },
         patch: async (id, input, beforeWrite) => {
             await beforeWrite?.();
@@ -70,7 +67,7 @@ async function createManagedTargetBackfillBoundary(app: FastifyInstance) {
             return row;
         },
     };
-    return { accountId, ids, lists, reads, attempts, writes,
+    return { accountId, ids, lists, attempts, writes,
         params: { automations, resolveEncryption: async () => ({ kind: 'available' as const,
             witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } }),
             randomBytes: (length: number) => new Uint8Array(length).fill(3) },
@@ -81,7 +78,7 @@ async function createManagedTargetBackfillBoundary(app: FastifyInstance) {
 
 describe('managed Automation target custody (SQLite)', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'automgt1-' }); });
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'automgt1-', env: { HAPPIER_WEB_LATENCY_TRACE: '1' } }); });
     afterAll(async () => { await harness?.close(); });
 
     it('pages all unknown definitions through real cursors once and writes zero on the second startup', async () => {
@@ -90,7 +87,6 @@ describe('managed Automation target custody (SQLite)', () => {
             expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: f.ids.length, unresolved: 0 });
             expect(f.lists.map(page => page.ids.length)).toEqual([100, 100, 2]);
             expect(f.lists.flatMap(page => page.ids)).toEqual(f.ids);
-            expect(f.reads).toEqual(f.ids);
             expect(f.attempts).toEqual(f.ids);
             expect(f.writes).toEqual(f.ids);
             expect(new Set(f.writes).size).toBe(f.ids.length);
@@ -100,7 +96,6 @@ describe('managed Automation target custody (SQLite)', () => {
             expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: 0, unresolved: 0 });
             expect(f.lists.at(-1)?.ids).toEqual([]);
             expect(f.lists).toHaveLength(4);
-            expect(f.reads).toEqual(f.ids);
             expect(f.attempts).toEqual(f.ids);
             expect(f.writes).toEqual(f.ids);
         });
@@ -118,7 +113,6 @@ describe('managed Automation target custody (SQLite)', () => {
             expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: f.ids.length - 3, unresolved: 3 });
             expect(f.lists.map(page => page.ids.length)).toEqual([100, 100, 2]);
             expect(f.lists.flatMap(page => page.ids)).toEqual(f.ids);
-            expect(f.reads).toEqual(f.ids);
             expect(f.attempts).toEqual(f.ids);
             expect(f.writes).toEqual(f.ids.filter(id => id !== conflicted));
             expect(await db.automation.count({ where: { accountId: f.accountId, managedTargetIndexed: false } })).toBe(1);
@@ -130,7 +124,6 @@ describe('managed Automation target custody (SQLite)', () => {
             f.conflictOn(undefined);
             f.loseAcknowledgementsFor([]);
             expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: 1, unresolved: 0 });
-            expect(f.reads).toEqual([...f.ids, conflicted]);
             expect(f.attempts).toEqual([...f.ids, conflicted]);
             expect(f.writes).toEqual([...f.ids.filter(id => id !== conflicted), conflicted]);
             expect(new Set(f.writes).size).toBe(f.ids.length);
@@ -216,12 +209,12 @@ describe('managed Automation target custody (SQLite)', () => {
         const input = { automationId: randomUUID(), name: 'Custody', enabled: false, assignments: [], triggers: [],
             executionRecipe: { ...recipe(1), managedTarget } };
         const created = await createAutomation({ accountId: account.id, input });
-        expect(toAutomationDefinitionListItemApiDto(created)).toMatchObject({ managedTarget });
+        expect(toAutomationDefinitionListItemApiDto(created, null)).toMatchObject({ managedTarget });
         expect((await createAutomation({ accountId: account.id, input })).templateVersion).toBe(1);
         const legacyRewrite = await updateAutomation({ accountId: account.id, automationId: created.id,
             expectedTemplateVersion: 1, input: { executionRecipe: recipe(2) } });
         expect(legacyRewrite).toMatchObject({ managedTargetIndexed: false, managedTargetHomeId: managedTarget.homeId, managedTargetManagedId: managedTarget.managedId });
-        expect(toAutomationDefinitionListItemApiDto(legacyRewrite!)).not.toHaveProperty('managedTarget');
+        expect(toAutomationDefinitionListItemApiDto(legacyRewrite!, null)).not.toHaveProperty('managedTarget');
         expect((await listAutomationDefinitionsPage({ accountId: account.id, managedTarget })).automations).toEqual([]);
         expect((await listAutomationDefinitionsPage({ accountId: account.id, managedTarget, includeUnindexedManagedTargets: true })).automations.map(item => item.id)).toEqual([created.id]);
         await expect(updateAutomation({ accountId: account.id, automationId: created.id,
@@ -231,12 +224,12 @@ describe('managed Automation target custody (SQLite)', () => {
             executionRecipe: { ...recipe(3), managedTarget: null },
         } });
         expect(current).toMatchObject({ managedTargetIndexed: true, managedTargetHomeId: null, managedTargetManagedId: null });
-        expect(toAutomationDefinitionListItemApiDto(current!)).toHaveProperty('managedTarget', null);
+        expect(toAutomationDefinitionListItemApiDto(current!, null)).toHaveProperty('managedTarget', null);
         expect((await listAutomationDefinitionsPage({ accountId: account.id, managedTargetUnindexed: true })).automations).toEqual([]);
         const replacement = { homeId: 'home-next', managedId: 'managed-next' };
         const replaced = await updateAutomation({ accountId: account.id, automationId: created.id,
             expectedTemplateVersion: 3, input: { executionRecipe: { ...recipe(4), managedTarget: replacement } } });
-        expect(toAutomationDefinitionListItemApiDto(replaced!)).toMatchObject({ managedTarget: replacement });
+        expect(toAutomationDefinitionListItemApiDto(replaced!, null)).toMatchObject({ managedTarget: replacement });
     });
 
     it('recipe-only backfill preserves a newer metadata edit and every assignment and trigger', async () => {
@@ -264,5 +257,96 @@ describe('managed Automation target custody (SQLite)', () => {
             .toEqual([{ id: triggerId, revision: 0, enabled: true }]);
         await expect(updateAutomation({ accountId, automationId: created.id, expectedTemplateVersion: 1,
             input: { executionRecipe: { ...recipe(2), managedTarget: null } } })).rejects.toThrow();
+    });
+
+    it('reports legacyBackfillPending accurately on /v3/automations/worker/assignments for indexed, unindexed, and legacy sessionLifecycle definitions', async () => {
+        const accountId = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/private', prompt: 'private' });
+        const indexed = await createAutomation({ accountId, input: {
+            automationId: randomUUID(), name: 'Current', enabled: true, executionRecipe: { ...recipe, managedTarget: null },
+            assignments: [{ machineId, enabled: true, priority: 0 }], triggers: [],
+        } });
+
+        await withAuthenticatedTestApp((app) => registerAutomationV3Routes(app, {
+            verifyPublisher: async () => ({
+                machineId,
+                installationId: 'inst-backfill-route-test',
+                requestNonce: 'nonce-1',
+                proofExpiresAt: new Date(Date.now() + 60_000),
+            }),
+        }), async app => {
+            const headers = { 'x-test-user-id': accountId };
+            const fetchAssignments = async (includeLegacyBackfillPending?: boolean) => {
+                const query = new URLSearchParams({ machineId });
+                if (includeLegacyBackfillPending !== undefined) {
+                    query.set('includeLegacyBackfillPending', String(includeLegacyBackfillPending));
+                }
+                const previousLogLevel = logger.level;
+                logger.level = 'trace';
+                let legacyExistenceReads = 0;
+                const trace = vi.spyOn(logger, 'trace').mockImplementation((record: unknown) => {
+                    if (typeof record === 'object' && record !== null && 'phase' in record
+                        && record.phase === 'db.Automation.findFirst') legacyExistenceReads++;
+                });
+                try {
+                    const response = await app.inject({
+                        method: 'GET',
+                        url: `/v3/automations/worker/assignments?${query}`,
+                        headers,
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(legacyExistenceReads).toBe(includeLegacyBackfillPending === false ? 0 : 2);
+                    return response.json() as Record<string, unknown>;
+                } finally {
+                    trace.mockRestore();
+                    logger.level = previousLogLevel;
+                }
+            };
+
+            // Indexed current definition only -> no boot backfill scan needed.
+            expect((await fetchAssignments()).legacyBackfillPending).toBe(false);
+
+            // An unindexed Automation flips legacyBackfillPending -> true.
+            const unindexedId = randomUUID();
+            await db.automation.create({
+                data: {
+                    id: unindexedId, accountId, name: 'Unindexed', enabled: true,
+                    templateVersion: 1, templateCiphertext: JSON.stringify(recipe), managedTargetIndexed: false,
+                },
+            });
+            const startup = await fetchAssignments(true);
+            expect(startup.legacyBackfillPending).toBe(true);
+            expect(await fetchAssignments()).toEqual(startup);
+            const { legacyBackfillPending: _pending, ...projection } = startup;
+            expect(await fetchAssignments(false)).toEqual(projection);
+
+            // Resolve unindexed row -> back to false.
+            await db.automation.update({ where: { id: unindexedId }, data: { managedTargetIndexed: true } });
+            expect((await fetchAssignments()).legacyBackfillPending).toBe(false);
+
+            // A legacy sessionLifecycle trigger (definitionEnvelope === null) flips legacyBackfillPending -> true.
+            const legacyTriggerId = randomUUID();
+            await db.automationTrigger.create({
+                data: {
+                    id: legacyTriggerId,
+                    automationId: indexed.id,
+                    kind: 'sessionLifecycle',
+                    enabled: true,
+                    revision: 1,
+                    definitionEnvelope: null,
+                    sessionLifecycleEventsJson: JSON.stringify(['parentTurnCompleted']),
+                    sessionLifecyclePolicyKind: 'nextMatches',
+                    sessionLifecycleMatchCount: 1,
+                    remainingOccurrences: 1,
+                    sourceSessionId: 'legacy-session-1',
+                },
+            });
+            expect((await fetchAssignments()).legacyBackfillPending).toBe(true);
+
+            await db.automationTrigger.update({ where: { id: legacyTriggerId }, data: { definitionEnvelope: '{"migrated":true}' } });
+            expect((await fetchAssignments()).legacyBackfillPending).toBe(false);
+        });
     });
 });

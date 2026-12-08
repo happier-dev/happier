@@ -10,11 +10,11 @@ import {
   resolveManagedCliToolNameForRing,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { readCachedCliUpdateState, resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
-import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { configuration } from '@/configuration';
 
-import packageJson from '../../../../package.json';
+import packageJson from '../../../../package.json' with { type: 'json' };
 
 function comparablePath(path: string, platform: NodeJS.Platform): string {
   let resolved = path;
@@ -39,7 +39,10 @@ function resolveRunningCliInstallSource(params: Readonly<{
   invokedPath: string;
   platform: NodeJS.Platform;
   npmPackageName: string;
-}>): Readonly<{ installSource: CliInstallSource; packageManagerCommand: string | null }> {
+}>): Readonly<
+  | { installSource: 'managed'; installedVersion: string }
+  | { installSource: Exclude<CliInstallSource, 'managed'>; packageManagerCommand: string | null }
+> {
   const layout = resolveFirstPartyInstallLayout({
     componentId: 'happier-cli',
     releaseRing: params.publicReleaseRing,
@@ -48,7 +51,7 @@ function resolveRunningCliInstallSource(params: Readonly<{
   const { currentVersionId } = readInstalledVersionMarkersSync(layout);
   const versionsDir = `${comparablePath(layout.versionsDir, params.platform)}/`;
   if (currentVersionId && comparablePath(params.execPath, params.platform).startsWith(versionsDir)) {
-    return { installSource: 'managed', packageManagerCommand: null };
+    return { installSource: 'managed', installedVersion: currentVersionId };
   }
   const origin = resolveRunningCliPackageManagerOrigin(params);
   return origin
@@ -99,7 +102,7 @@ export function resolveRunningCliPackageManagerOrigin(params: Readonly<{
  */
 export function readCliUpdateFacts(params: Readonly<{
   homeDir: string;
-  publicReleaseRing: PublicReleaseRingId;
+  publicReleaseRing: Exclude<PublicReleaseRingId, 'alpha'>;
   currentVersion: string;
   execPath: string;
   invokedPath: string;
@@ -112,18 +115,24 @@ export function readCliUpdateFacts(params: Readonly<{
     publicReleaseRing: params.publicReleaseRing,
     currentVersion: params.currentVersion,
   });
-  const { installSource, packageManagerCommand } = resolveRunningCliInstallSource(params);
-  const managed = installSource === 'managed';
+  const installation = resolveRunningCliInstallSource(params);
+  const managed = installation.installSource === 'managed';
+  const lastUpdate = managed
+    ? readLastCliUpdateResult({ channel: params.publicReleaseRing, processEnv: { ...process.env, HAPPIER_HOME_DIR: params.homeDir } })
+    : null;
+  // The attempt record can outlive an install or rollback performed outside self update.
+  const restartRequired = managed && lastUpdate?.outcome === 'succeeded'
+    && lastUpdate.targetVersion === installation.installedVersion
+    && installation.installedVersion !== params.currentVersion;
   return {
     currentVersion: params.currentVersion,
     latestVersion: cached?.latestVersion ?? null,
-    channel: getReleaseRingCatalogEntry(params.publicReleaseRing).publicLabel,
-    installSource,
-    updateCommand: managed ? `${resolveManagedCliToolNameForRing(params.publicReleaseRing)} self update` : packageManagerCommand,
+    channel: params.publicReleaseRing === 'publicdev' ? 'dev' : params.publicReleaseRing,
+    installSource: installation.installSource,
+    updateCommand: managed ? `${resolveManagedCliToolNameForRing(params.publicReleaseRing)} self update` : installation.packageManagerCommand,
     canUpdateRemotely: managed && params.platform !== 'win32',
-    lastUpdate: managed
-      ? readLastCliUpdateResult({ channel: params.publicReleaseRing, processEnv: { ...process.env, HAPPIER_HOME_DIR: params.homeDir } })
-      : null,
+    lastUpdate,
+    ...(restartRequired ? { restartRequiredVersion: installation.installedVersion } : {}),
   };
 }
 
@@ -136,10 +145,13 @@ export function resolveThisCliNpmPackageName(): string {
 }
 
 /** The running CLI's own K5 facts. */
-export function readCliUpdateFactsForThisCli(): CliUpdateFacts {
+export function readCliUpdateFactsForThisCli(): CliUpdateFacts | undefined {
+  const ring = configuration.publicReleaseRing;
+  // The shared K5 wire schema has no alpha value. Local CLI updates use the release catalog.
+  if (ring === 'alpha') return undefined;
   return readCliUpdateFacts({
     homeDir: configuration.happyHomeDir,
-    publicReleaseRing: configuration.publicReleaseRing,
+    publicReleaseRing: ring,
     currentVersion: configuration.currentCliVersion,
     execPath: process.execPath,
     invokedPath: process.argv[1] ?? process.execPath,

@@ -1,3 +1,5 @@
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import type { AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   RequestError,
   type AgentApp,
@@ -72,10 +74,6 @@ function parseExtensionParams<Params>(parser: ParamsParser<Params>, value: unkno
   }
 }
 
-function wrapExtensionParamsParser<Params>(parser: ParamsParser<Params>): ParamsParser<Params> {
-  return { parse: (value) => parseExtensionParams(parser, value) };
-}
-
 export function defineAcpExtensionRequest<Params, Response>(
   definition: Readonly<{
     method: string;
@@ -90,7 +88,7 @@ export function defineAcpExtensionRequest<Params, Response>(
     kind: 'request',
     method: definition.method,
     register: (app, createContext) => {
-      app.onRequest(definition.method, wrapExtensionParamsParser(definition.params), (context) => (
+      app.onRequest(definition.method, { parse: value => parseExtensionParams(definition.params, value) }, (context) => (
         definition.handler(
           context.params,
           createContext(definition.method, context.signal, context.requestId ?? undefined),
@@ -112,7 +110,7 @@ export function defineAcpExtensionNotification<Params>(definition: Readonly<{
     kind: 'notification',
     method: definition.method,
     register: (app, createContext) => {
-      app.onNotification(definition.method, wrapExtensionParamsParser(definition.params), (context) => (
+      app.onNotification(definition.method, { parse: value => parseExtensionParams(definition.params, value) }, (context) => (
         definition.handler(context.params, createContext(definition.method, context.signal))
       ));
     },
@@ -127,4 +125,9 @@ export type AcpClientConnectionOptions = Readonly<{
   createExtensionContext?: AcpExtensionContextFactory;
   /** Fixed provider classification extracted before arbitrary error data is stripped. */
   isAuthenticationSetupFailure?: (failure: Readonly<{ code: unknown; data: unknown }>) => boolean;
+  /** Agent projection of native terminal evidence, run before arbitrary error data is stripped. */
+  projectTerminalEvidence?: AcpTerminalEvidenceProjector;
 }>;
+
+/** Returns a validated, redacted diagnostic or null; never throws. */
+export type AcpTerminalEvidenceProjector = (evidence: AgentAcpTerminalEvidence) => PluginDiagnosticData | null;

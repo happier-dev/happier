@@ -1,3 +1,4 @@
+import { publishSessionDraftPickerFixture, useSessionDraftPickerPresentation } from '@/dev/testkit/harness/sessionDraftPickerPresentation';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,16 +26,26 @@ import type {
 } from './resolveSessionAgentContinuationEligibility';
 import { prepareArmedAgentContinuation } from '@/sync/domains/session/input/continueSessionWithArmedAgent';
 import { MetadataSchema } from '@happier-dev/session-core/state';
+import { Modal } from '@/modal';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import 'fake-indexeddb/auto';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storage';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
+
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
 
 const announceAccessibilityMessage = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScope = vi.hoisted(() => vi.fn());
@@ -99,6 +110,7 @@ const supportedSource: SessionAgentContinuationSourceState = {
     storageKind: 'persisted',
     canEditSession: true,
     machinePresence: 'online',
+    namesNoMachine: false,
     hasConversationToCarry: true,
 };
 
@@ -130,7 +142,9 @@ type HookProps = Readonly<{
 }>;
 
 async function renderControls(props: HookProps = {}) {
-    const hook = await renderHook((hookProps: HookProps) => useInSessionAgentPickerControls({
+    publishSessionDraftPickerFixture(SCOPE, 'session-1');
+    const hook = await renderHook((hookProps: HookProps) => {
+        const controls = useInSessionAgentPickerControls({
         sessionId: 'session-1',
         accountScope: SCOPE,
         currentAgentId: hookProps.currentAgentId ?? 'claude',
@@ -141,24 +155,28 @@ async function renderControls(props: HookProps = {}) {
             ? { state: 'enabled' }
             : hookProps.featureDecision,
         source: hookProps.source ?? supportedSource,
-        machine: hookProps.machine ?? onlineMachine,
+        machine: { ...(hookProps.machine ?? onlineMachine), serverId: SCOPE.serverId },
         detail: {
             capabilityServerId: 'server-1',
             machineId: 'machine-1',
             cwd: '/repo',
         },
-    }), { initialProps: props });
+    });
+        useSessionDraftPickerPresentation(controls, SCOPE, 'session-1');
+        return controls;
+    }, { initialProps: props });
     // Let the inspections answer so the rail decision is settled.
     await act(async () => { await Promise.resolve(); });
     await act(async () => { await Promise.resolve(); });
     return hook;
 }
 
-/** Let the preflight answer, then select a target row. */
+/** Open the picker, let its demanded inspection answer, then select a target row. */
 async function armTarget(
     hook: Awaited<ReturnType<typeof renderControls>>,
     optionId: string,
 ): Promise<void> {
+    await act(async () => { hook.getCurrent().onAgentPickerVisibilityChange(true); });
     await act(async () => { await Promise.resolve(); });
     await act(async () => { await Promise.resolve(); });
     await act(async () => {
@@ -166,7 +184,7 @@ async function armTarget(
             .composeAgentPickerOptions([CURRENT_AGENT_ROW])
             .find((candidate) => candidate.id === optionId);
         if (!option?.onSelectImmediate) throw new Error(`Missing armable Agent row ${optionId}`);
-        option.onSelectImmediate();
+        await option.onSelectImmediate();
     });
 }
 
@@ -211,14 +229,25 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         syncBridge = await loadSyncSingletonForTests();
         const purposes = createConnectedPurposeCatalogHttpBoundary();
         const http = createHomeHubArtifactHttpBoundary('account-1');
+        const sessions = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: true } } } });
         accountConnection = await restoreServerAccountForTest({
             serverUrl: 'https://session-arm-draft.test', accountId: 'account-1',
-            request: async (input, init) => await purposes.handle(input, init) ?? http.request(input, init),
+            request: async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+                // Let the connection harness compose the real Session read-batch response.
+                if (path === '/v2/sessions/read-batch') return null;
+                return await purposes.handle(input, init) ?? sessions.handle(input, init) ?? http.request(input, init);
+            },
         });
         SCOPE = { serverId: accountConnection.home.id, accountId: 'account-1' };
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId: SCOPE.serverId, snapshot: { status: 'ready', features } });
         await purposes.hydrate(SCOPE);
         resetSessionDraftValueCachesForTests();
         announceAccessibilityMessage.mockClear();
+        vi.mocked(Modal.alert).mockClear();
         machineRpcWithServerScope.mockReset();
         machineRpcWithServerScope.mockImplementation((params: { payload: { selections: readonly unknown[] } }) => (
             Promise.resolve({
@@ -246,6 +275,65 @@ describe('useInSessionAgentPickerControls arm draft', () => {
 
         expect(second.getCurrent().armedContinuation).toEqual(armedIntentFor('codex'));
         expect(second.getCurrent().agentPickerSelectedOptionId).toBe('agent:happier.agent.codex/codex');
+    });
+
+    it('retains Account and Team sources through armed continuation inspection and remount', async () => {
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const hook = await renderControls();
+        await armTarget(hook, agentTargetKey);
+        expect(readPersistedArm()?.intent.selection.agentId).toBe('codex');
+        const providerConnectionId = ProviderConnectionIdSchema.parse('pc_work');
+        await act(async () => {
+            expect(await hook.getCurrent().applyDraftModelIntent({
+                kind: 'selection',
+                ref: { source: 'account_provider_connection', agentTargetKey, providerConnectionId, modelId: 'account-model' },
+            })).toBe(true);
+        });
+        expect(readPersistedArm()?.intent.selection).toMatchObject({ modelSelection: {
+            source: 'account_provider_connection', agentTargetKey, providerConnectionId, modelId: 'account-model',
+        } });
+        const teamRef = { source: 'team_resource' as const, agentTargetKey, modelId: 'default', teamId: 'team-1',
+            resourceId: 'resource-1', expectedResourceRevision: 1, deliveryMode: 'brokered' as const };
+        await act(async () => {
+            expect(await hook.getCurrent().applyDraftModelIntent({
+                kind: 'selection',
+                ref: teamRef,
+            })).toBe(true);
+        });
+        expect(readPersistedArm()?.intent.selection).toMatchObject({ modelSelection: teamRef });
+        expect(machineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({ selections: [expect.objectContaining({ modelSelection: teamRef })] }),
+        }));
+        await hook.unmount();
+        const remounted = await renderControls();
+        expect(remounted.getCurrent().armedContinuation?.selection.modelSelection).toEqual(teamRef);
+        await act(async () => {
+            expect(await remounted.getCurrent().applyDraftModelIntent({
+                kind: 'team',
+                selection: { kind: 'team_credential_provider_model', agentTargetKey, modelId: 'team-model', teamId: 'team-1',
+                    resourceId: 'resource-1', expectedResourceRevision: 1, deliveryMode: 'brokered' },
+            })).toBe(true);
+        });
+        expect(readPersistedArm()?.intent.selection.modelSelection).toEqual({ ...teamRef, modelId: 'team-model' });
+        expect(Modal.alert).not.toHaveBeenCalled();
+        await remounted.unmount();
+    });
+
+    it('preserves the qualified installed Agent through inspection and the armed selection', async () => {
+        const pi = entry('pi');
+        const agentId = 'happier.agent.pi/pi';
+        const hook = await renderControls({ entries: [entry('claude'), {
+            ...pi,
+            agentId,
+            agentCatalogEntry: { ...pi.agentCatalogEntry, agentId },
+        }] });
+        await armTarget(hook, pi.backendTargetKey);
+
+        expect(machineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({ selections: [expect.objectContaining({ agentId })] }),
+        }));
+        expect(hook.getCurrent().armedContinuation?.selection.agentId).toBe(agentId);
+        await hook.unmount();
     });
 
     // The identity is the daemon's dedupe key and the divider correlation key.
@@ -355,10 +443,8 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         expect(hook.getCurrent().armedContinuationLocalId).not.toBe(submittedLocalId);
     });
 
-    it('asks the machine for a Session that is already armed, without waiting for the chip', async () => {
-        // The reader armed this Session in an earlier mount. Waiting for them to
-        // reach for the Agent chip again would leave the composer promising a
-        // continuation whose rail has not been decided.
+    it('retains a restored arm without inspecting a closed picker', async () => {
+        // Opening the picker owns the label refresh; Send independently owns admission.
         writeSessionDraftValue(SCOPE, 'session-1', 'routing.agentContinuation', {
             backendTargetKey: 'agent:happier.agent.codex/codex',
             intent: armedIntentFor('codex'),
@@ -366,14 +452,14 @@ describe('useInSessionAgentPickerControls arm draft', () => {
 
         const hook = await renderControls();
 
-        expect(machineRpcWithServerScope).toHaveBeenCalled();
+        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
         expect(hook.getCurrent().armedContinuation).toEqual(armedIntentFor('codex'));
     });
 
-    it('preflights an unarmed Session without arming anything', async () => {
+    it('leaves a closed unarmed Session idle', async () => {
         const hook = await renderControls();
 
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
+        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
         expect(hook.getCurrent().armedContinuation).toBeNull();
         expect(readPersistedArm()).toBeUndefined();
     });
@@ -383,7 +469,7 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         await armTarget(first, 'agent:happier.agent.codex/codex');
         // Selecting the running Agent is the cancel gesture.
         await act(async () => {
-            first.getCurrent()
+            await first.getCurrent()
                 .composeAgentPickerOptions([CURRENT_AGENT_ROW])
                 .find((option) => option.id === 'engine:claude')
                 ?.onSelectImmediate?.();
@@ -395,7 +481,7 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         expect(second.getCurrent().armedContinuation).toBeNull();
     });
 
-    it('clears a persisted arm whose target Agent is no longer eligible instead of restoring it', async () => {
+    it('keeps a restored choice cancellable when another target still sustains the rail', async () => {
         writeSessionDraftValue(SCOPE, 'session-1', 'routing.agentContinuation', {
             backendTargetKey: 'agent:happier.agent.codex/codex',
             intent: armedIntentFor('codex'),
@@ -411,8 +497,29 @@ describe('useInSessionAgentPickerControls arm draft', () => {
 
         const hook = await renderControls({ entries: [entry('claude'), entry('codex'), entry('gemini')] });
 
+        expect(hook.getCurrent().armedContinuation).toEqual(armedIntentFor('codex'));
+        await act(async () => { hook.getCurrent().onAgentPickerVisibilityChange(true); });
+        // Opening refreshes availability; it does not discard a cancellable choice.
+        expect(hook.getCurrent().armedContinuation).toEqual(armedIntentFor('codex'));
+        await act(async () => {
+            await hook.getCurrent().composeAgentPickerOptions([CURRENT_AGENT_ROW])[0]?.onSelectImmediate?.();
+        });
         expect(hook.getCurrent().armedContinuation).toBeNull();
         expect(readPersistedArm()).toBeNull();
+    });
+
+    it('clears an arm from the running row when its Agent is no longer in the catalog', async () => {
+        writeSessionDraftValue(SCOPE, 'session-1', 'routing.agentContinuation', {
+            backendTargetKey: 'agent:happier.agent.codex/codex',
+            intent: armedIntentFor('codex'),
+        });
+        const hook = await renderControls({ entries: [entry('codex')] });
+        expect(hook.getCurrent().armedContinuation).toEqual(armedIntentFor('codex'));
+        await act(async () => {
+            await hook.getCurrent().composeAgentPickerOptions([CURRENT_AGENT_ROW])[0]?.onSelectImmediate?.();
+        });
+        await vi.waitFor(() => expect(readPersistedArm()).toBeNull());
+        expect(hook.getCurrent().armedContinuation).toBeNull();
     });
 
     it('clears a persisted arm formed against an Agent the Session no longer runs', async () => {
@@ -518,6 +625,28 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         ]);
     });
 
+    it('keeps the armed choice editable after the refused submission is released', async () => {
+        const hook = await renderControls();
+        await armTarget(hook, 'agent:happier.agent.codex/codex');
+        const localId = hook.getCurrent().armedContinuationLocalId;
+        const submission = SessionArmedAgentContinuationSubmissionSchema.parse({
+            localId,
+            input: { localId, text: 'Keep this message', meta: {} },
+            currentness: { text: 'Keep this message', mentions: [], composerAttachments: [], attachmentDraftIds: [] },
+        });
+        await act(async () => {
+            expect(hook.getCurrent().recordArmedContinuationSubmission(submission)).toBe(true);
+        });
+        await act(async () => {
+            expect(hook.getCurrent().clearArmedContinuationSubmissionIfCurrent(submission, 'keep')).toBe(true);
+        });
+
+        expect(readPersistedArm()?.intent).toEqual(armedIntentFor('codex'));
+        expect(readPersistedArm()?.submission).toBeUndefined();
+        expect(hook.getCurrent().armedContinuation).toEqual(armedIntentFor('codex'));
+        expect(hook.getCurrent().armedContinuationSubmission).toBeNull();
+    });
+
     it('leaves a newer arm alone when custody consumes the submission it replaced', async () => {
         const hook = await renderControls({ entries: [entry('claude'), entry('codex'), entry('gemini')] });
         await armTarget(hook, 'agent:happier.agent.codex/codex');
@@ -616,20 +745,30 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         });
         await act(async () => { await Promise.resolve(); });
 
+        // The open rail retains its cancel gesture; its next closed decision
+        // clears the choice once no target can sustain that rail.
+        await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(false));
         expect(hook.getCurrent().armedContinuation).toBeNull();
         expect(hook.getCurrent().armedContinuationLocalId).toBeNull();
         expect(readPersistedArm()).toBeNull();
     });
 
-    it('drops the persisted arm with the live one when the rail that could cancel it goes', async () => {
+    it('keeps the persisted arm cancellable while its machine is offline', async () => {
         const hook = await renderControls({ entries: [entry('claude'), entry('codex'), entry('gemini')] });
         await armTarget(hook, 'agent:happier.agent.codex/codex');
         expect(readPersistedArm()).toBeDefined();
 
-        // Every target refused: the rail is gone, and with it the only gesture that
-        // could cancel the arm. A persisted arm here would come back uncancellable.
+        // Offline does not establish a target refusal, so closing and reopening
+        // must retain both the candidates and the existing cancellation gesture.
         await hook.rerender({ source: { ...supportedSource, machinePresence: 'offline' } });
+        await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(false));
 
+        expect(hook.getCurrent().armedContinuation).toEqual(armedIntentFor('codex'));
+        expect(readPersistedArm()).toBeDefined();
+        await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(true));
+        await act(async () => {
+            await hook.getCurrent().composeAgentPickerOptions([CURRENT_AGENT_ROW])[0]?.onSelectImmediate?.();
+        });
         expect(hook.getCurrent().armedContinuation).toBeNull();
         expect(readPersistedArm()).toBeNull();
     });

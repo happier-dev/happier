@@ -1,17 +1,32 @@
-import { createContext, createElement, useContext, type ReactElement, type ReactNode, type RefObject } from 'react';
+import type { HappierCodeEditorRequest } from '../presentation/content/CodeEditor.js';
+import type { ShareSheetHost } from '../components/shareSheetHost.js';
+import type { ShareGrantRowPresentation } from '../components/ShareGrantRow.js';
+import type { PluginUiActionBindingCommit } from './actionBindingPresentation.js';
+import type { WorkflowRunsForSubjectProps } from '../components/WorkflowRunsForSubject.js';
+import type { AutomationsSectionProps, AutomationSubjectPickerProps } from '../components/Automations.js';
+import type { IconButtonProps } from '../components/Button.js';
+import type { ToggleProps } from '../components/Form.js';
+import type { FormProps } from '../components/Form.js';
+import type { PropertyListProps } from '../components/PropertyList.js';
+import { createContext, createElement, useContext, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginUiTargetedContributionSurfaceV1 } from '@happier-dev/plugin-sdk/ui';
+import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
+import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
+import type { PluginUiActionControl, PluginUiActionControlPresentation, PluginUiHostApi, PluginUiTargetedContributionSurfaceV1 } from '@happier-dev/plugin-sdk/ui';
 import type { NavigationListDestination } from '../components/NavigationList.js';
 import type { ItemProps } from '../components/List.js';
 import type { HappierUiPalette, HappierUiTypography } from '../environment/types.js';
 import type { HappierFocusable, HappierStyleProp } from '../presentation/portableTypes.js';
 import type { HappierMaterialRole } from '../presentation/layout/material.js';
 import type { HappierDiffViewerRequest } from '../presentation/content/DiffViewer.js';
+import type { HappierChangedFilesReviewRequest } from '../presentation/content/ChangedFilesReview.js';
+import type { HappierMarkdownEditorModeControl, HappierMarkdownEditorRequest } from '../presentation/content/MarkdownEditor.js';
 import type { HappierMarkdownRenderInput } from '../presentation/content/Markdown.js';
 import type { HappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 import type { HappierCollectionMotionDriver } from '../presentation/collection/collectionMotion.js';
 import type { CollectionVirtualizer } from '../presentation/collection/collectionVirtualizer.js';
 import type { HappierDisclosureMotionDriver } from '../presentation/collection/Disclosure.js';
+import type { HappierDisclosureCaretDensity } from '../presentation/collection/DisclosureToggle.js';
 import type { HappierStateSize } from '../presentation/state/InfoState.js';
 import type { HappierSceneRenderRequest } from '../presentation/state/scenes.js';
 import type { HappierCapsuleHost } from '../presentation/status/capsuleHost.js';
@@ -20,24 +35,52 @@ import type { HappierLiveStreamProps } from '../presentation/media/LiveStream.js
 import type { HappierFloatingFramePointerBinding, HappierFloatingFrameNativeBindingProps } from '../presentation/layout/FloatingFrame.js';
 import type { HappierStoredImageHost } from '../presentation/content/StoredImage.js';
 import type { DragSourceProps, DropTargetProps } from '../components/EntityDragDrop.js';
+import type { EntityFlatReorderListProps } from '../components/EntityFlatReorderList.js';
 import type { PluginUiWidgetAreaPortV1 } from '../hostApi/widgetArea.public.js';
+import type { HostTaskShareSheet } from '../hostApi/taskShareSheet.public.js';
+import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '../hostApi/peopleDirectory.public.js';
+import type { HostDatabaseWorkbench } from '../hostApi/databaseWorkbench.public.js';
+import type { DeploymentInsightsPresentation } from '../hostApi/deploymentInsights.public.js';
 import type { SetupBlockGridProps, SetupBlockTileProps } from '../components/Setup.js';
 import type { DictationButtonProps, StatusCellProps, VoiceMarkArtProps } from '../components/Voice.js';
-import type { VoicePresenceProps, VoiceMarkProps, VoiceStatusLineProps, VoiceTransportProps } from '../components/Voice.js';
+import type { VoicePresenceProps, VoiceMarkProps, VoiceStatusLineProps, VoiceTransportProps, VoiceCompactTranscriptProps, VoiceReadAloudPhase } from '../components/Voice.js';
 import type { VoiceAttemptPresentation } from '@happier-dev/plugin-sdk/voice';
 import type { PluginUiScrollActivityTracker } from './scrollActivity.js';
 import type { FindSurfaceRegistrationHost } from '../presentation/find/useFindSurfaceRegistration.js';
 import type { ExecutableParticipantPickerProps } from '../components/ExecutableParticipantPicker.js';
+import type { ReviewRunnerPickerProps } from '../components/ReviewRunnerPicker.js';
+import type { ConnectedAccountPurposeTargetChooserProps } from '../components/ConnectedAccountPurposeTargetChooser.js';
+import type { SecretValueControlsProps, SecretValueTextProps } from '../components/SecretValueDisclosure.js';
+import type { SavedSecretChoiceListProps } from '../components/SavedSecretChoiceList.js';
 import type { DetailsPaneOpenAsPageButtonProps } from '../components/DetailsPaneOpenAsPageButton.js';
+import type { HappierCollectionAddMenuHost } from '../presentation/collection/CollectionAddMenu.js';
+import type { BotFaceProps } from '../components/BotFace.js';
+import type { PlanChecklistCardProps } from '../components/PlanChecklistCard.js';
+import type { PageAsideColumnsProps, PagePinnedBarProps, KeyboardStickyFooterProps } from '../components/PageLayout.js';
+import type { MenuProps } from '../components/Overlay.js';
+
+/** Submenu trees project through the host's existing menu navigation and phone-sheet owner. */
+export type PluginUiMenuPresentation = Pick<MenuProps, 'items' | 'groups' | 'radioGroups' | 'showGroupLabels' | 'search' | 'onSelect'> & Readonly<{
+  accessibilityLabel: string;
+  /** A SheetMenu applies choices in place until its explicit close control is used. */
+  keepOpen: boolean;
+  /** Captured on selection from the author Menu lifetime, which survives popup closure. */
+  getPreparationSignal?(): AbortSignal;
+}>;
 
 export type PluginUiPopoverPresentation = 'popover' | 'menu' | 'dropdown' | 'context';
+
+/** Optional positioning context for an action that opens another anchored surface. */
+export type PluginUiMenuSelection = Readonly<{ anchorRef?: RefObject<unknown> }>;
 
 /**
  * Minimal Popover facts exposed to plugin-owned content. Pointer dismissal and
  * the viewport calculation remain inside the incumbent app Popover.
  */
-export type PluginUiPopoverContentControls = Readonly<{
+export type PluginUiPopoverContentControls = PluginUiMenuSelection & Readonly<{
   requestClose(reason: 'selection' | 'escape'): void;
+  /** Host-only physical Menu row commit; never supplied to author callbacks. */
+  commitActionBinding?: PluginUiActionBindingCommit;
   /** Current viewport height computed by the incumbent host Popover. */
   maxHeight: number;
   /**
@@ -81,6 +124,8 @@ export type PluginUiTargetedSurfacePresentation = Readonly<{
   input: JsonValue;
   instanceKey?: string;
   fallback?: ReactNode;
+  /** The placement the child is mounted into (`TargetedSurfaceProps.size`). */
+  size?: 'line';
 }>;
 
 /**
@@ -113,6 +158,15 @@ export type PluginUiWidgetAreaPresentation = Readonly<{
 }>;
 
 /**
+ * Why an item is asking for its reader, said once as the first fact of its header's line: one word in the attention
+ * ink (needs you) or the danger ink (failed), with its dot. Absent when the reason is already said by another fact.
+ */
+export type PluginUiDetailAttentionFact = Readonly<{ text: string; tone: 'attention' | 'danger' }>;
+
+/** How a details band draws its title: the page's title (default), or the last crumb after its `leading` control. */
+export type PluginUiDetailTitlePresentation = 'title' | 'crumb';
+
+/**
  * What a plugin's `DetailsPane` asks the host to show in the page's app details pane: the pane's header
  * band (title, subtitle, actions, close) and the detail itself. The host owns the pane's geometry,
  * persisted width, docked/overlay decision, Escape and focus return.
@@ -123,11 +177,21 @@ export type PluginUiDetailsPanePresentation = Readonly<{
   title?: string;
   /** Private semantic binding to the incumbent pane header, never an author DOM/native-ref API. */
   headingRef?: (target: HappierFocusable | null) => void;
-  subtitle?: string;
+  /**
+   * The line under the title. Separate facts (where it lives, who opened it, its branches) go as segments: the
+   * header joins them and wraps whole facts, never inside one.
+   */
+  subtitle?: string | readonly string[];
+  /** Where the item lives, outermost first: the band draws it above the title, with its actions on that row. */
+  breadcrumb?: readonly string[];
   /** The item's identity mark beside the title (a kind glyph); it stands on its own, with no tile. */
   leading?: ReactNode;
   /** A mark leading the subtitle line (the source's brand mark). */
   subtitleLeading?: ReactNode;
+  /** The one fact that needs the reader, leading the line before its mark (a detail's "Review requested"). */
+  subtitleAttention?: PluginUiDetailAttentionFact;
+  /** `crumb`: the title is the last crumb after `leading`, at the line's size in secondary ink. */
+  titlePresentation?: PluginUiDetailTitlePresentation;
   actions?: ReactNode;
   onClose(): void;
   children?: ReactNode;
@@ -158,14 +222,23 @@ export type PluginUiPaneHeaderPresentation = Readonly<{
   line: readonly PluginUiPaneHeaderLineSegment[] | null;
   /** The trailing actions (a "+" and its menu), rendered in the header with this plugin's context. */
   actions: ReactNode | null;
+  /** A widget frame's name for what this body shows, in place of the widget's generic name; tab headers ignore it. */
+  title?: string | null;
+  /** A widget frame's quiet source beside its title, in place of the plugin's name; tab headers ignore it. */
+  caption?: string | null;
+  /** A widget frame's footer link, "Open <caption>": the page the glance comes from. Tab headers ignore it. */
+  open?: (() => void) | null;
+  /** Attention fact inside the widget’s Open link. Tab headers ignore it. */
+  openAttention?: string | null;
 }>;
 
 /** Bounded presentation facts: attention styles the fact, never grants authority. */
 export type PluginUiPaneHeaderLineSegment = string | Readonly<{ text: string; attention: true }>;
 
 /**
- * The pane header of the tab the host mounted this surface in; absent where the surface has no
- * header of its own (a page, a widget). Package-private: authors use the public `PaneHeaderContent`.
+ * The pane header of the tab the host mounted this surface in, or the header of its widget frame;
+ * absent where the surface has no such header (a page). Package-private: authors use the public
+ * `PaneHeaderContent`.
  */
 export type PluginUiPaneHeaderHost = Readonly<{
   /** Publishes the header content from where it is declared; renders nothing in place. */
@@ -180,6 +253,54 @@ export type PluginUiPaneHeaderHost = Readonly<{
  * navigation roots, or modal/portal infrastructure.
  */
 export type PluginUiPresentationHost = Readonly<{
+  /** Same-realm checkout events for the mounted Project's repository catalog. */
+  subscribeProjectRepositoryCatalog?(
+    catalog: Readonly<{ directory: string; manifest: string }>,
+    onChange: () => void,
+  ): () => void;
+  /** Presentation and recovery of a Machine prerequisite already classified by the Resource owner. */
+  readMachineResourceRecovery?(): Readonly<{
+    description: string;
+    action?: Readonly<{ label: string; onPress(): void; testID?: string }>;
+  }> | undefined;
+  /** The same selected-subject controller core resource pages use; no plugin-only attachment owner. */
+  renderAutomationsSection?(props: AutomationsSectionProps): ReactNode;
+  /** The selected subject uses the same mounted Run window owner as core Workflows. */
+  renderWorkflowRunsForSubject?(props: WorkflowRunsForSubjectProps): ReactNode;
+  /** The incumbent picker owns demand and contributed list reads. */
+  renderAutomationSubjectPicker?(props: AutomationSubjectPickerProps): ReactNode;
+  /** Host-created editors retain the package's existing drafts and notice owner. Absent in hosted HTML. */
+  renderActionPropertyList?(props: PropertyListProps): ReactElement;
+  renderActionIconButton?(props: IconButtonProps): ReactElement;
+  renderActionForm?(props: FormProps): ReactElement;
+  renderActionToggle?(props: ToggleProps): ReactElement;
+  /**
+   * Same-realm hosts draw an `Action.Control` where the author declared it, so it stays inside the
+   * presentation (dialog, sheet or pane) that hosts it. `control` is the bound registration, `null`
+   * until the host admits it; the host button keeps the only physical gesture. Absent where the
+   * author tree is framed: the control stays in the mount's slot.
+   */
+  renderActionControl?(input: Readonly<{
+    control: PluginUiActionControl | null;
+    presentation: PluginUiActionControlPresentation;
+    reviewedInput?: JsonValue;
+  }>): ReactElement | null;
+  /** Host-private synchronous press scope; never carried by public Host API requests. */
+  runPress?(event: unknown, invoke: () => unknown): unknown;
+  /** Same-realm presentation capability; task reads and grants remain with the incumbent ShareSheet. */
+  taskShareSheet?: HostTaskShareSheet;
+  /** Same-realm hook: the app retains source acquisition, Action lifetime and per-path observation. */
+  useScmFileViewed?(params: ScmFileViewedRequest, executeAction?: PluginUiHostApi['executeAction']): ScmFileViewedSource | null;
+  /** Existing Account preference, read through the host's Setting owner. */
+  useScmIncludeCoAuthoredBy?(): boolean;
+  /** Same-realm hook: the app's collaboration people directory (the share sheet's), read only while demanded. */
+  useShareGrantRowPresentation?(): ShareGrantRowPresentation;
+  shareSheet?: ShareSheetHost;
+  renderCodeEditor?(request: HappierCodeEditorRequest): ReactNode;
+  usePeopleDirectory?(request: HostPeopleDirectoryRequest): HostPeopleDirectory | null;
+  /** Same-realm factories reuse the app's Activity and viewer-device last-look owners. */
+  databaseWorkbench?: HostDatabaseWorkbench;
+  renderDeploymentInsights?(input: DeploymentInsightsPresentation): ReactNode;
   /** Device-local collection widths, already scoped to this plugin by the host. */
   panelSizing?: Readonly<{
     useWidth(resizeKey: string): Readonly<{
@@ -197,13 +318,25 @@ export type PluginUiPresentationHost = Readonly<{
    * distance from the top through the hook's reporter; nested and horizontal scrollers never do. The hook
    * is stable for the host's life and returns null outside a header-owning pane. Presentation only.
    */
-  paneHeaderScroll?: Readonly<{ useReporter(): ((distancePx: number) => void) | null }>;
+  paneHeaderScroll?: Readonly<{
+    useReporter(): ((distancePx: number) => void) | null;
+    /**
+     * A fixed band inside the pane that bounded scrollers sit beneath (a tab strip over its panels): the primary
+     * scrollers under it report to the band's own shade instead of the pane header's. `passThrough` keeps the
+     * enclosing scope (the band is not standing over its panels now); toggling it keeps the tree.
+     */
+    renderBandScope?(input: Readonly<{ passThrough: boolean; children: ReactNode }>): ReactNode;
+    /** The scroll-linked shade beneath that band, drawn at the top edge of what scrolls under it. */
+    renderBandShade?(): ReactNode;
+  }>;
   renderVoiceMarkArt?(input: Omit<VoiceMarkArtProps, 'fallback'>): ReactNode;
   renderVoicePresence?(input: Omit<VoicePresenceProps, 'fallback' | 'presented'>): ReactNode;
   useVoiceAttempt?(): VoiceAttemptPresentation | null;
+  useVoiceReadAloudPhase?(): VoiceReadAloudPhase | null;
   renderVoiceMark?(input: Omit<VoiceMarkProps, 'fallback'>): ReactNode;
   renderVoiceStatusLine?(input: Omit<VoiceStatusLineProps, 'fallback'>): ReactNode;
   renderVoiceTransport?(input: Omit<VoiceTransportProps, 'fallback'>): ReactNode;
+  renderVoiceCompactTranscript?(input: Omit<VoiceCompactTranscriptProps, 'fallback'>): ReactNode;
   /**
    * Draw one Daybreak empty-state scene through the host's scene renderer, which owns the ink, line
    * widths, the planet, motion and theme. Absent, a state keeps its glyph.
@@ -213,25 +346,107 @@ export type PluginUiPresentationHost = Readonly<{
   renderSetupBlockTile?(input: Omit<SetupBlockTileProps, 'fallback'>): ReactNode;
   renderSetupBlockGrid?(input: Omit<SetupBlockGridProps, 'fallback'>): ReactNode;
   renderDictationButton?(input: Omit<DictationButtonProps, 'fallback'> & Readonly<{ presented: boolean }>): ReactNode;
+  /**
+   * The host's leaves for `CollectionSavedViewsStrip`, so a plugin's strip is the host's strip. Absent (a hosted-web
+   * realm), the public page tabs draw it and the gestures and digit shortcuts have no host owner to reach.
+   */
+  collectionSpacesStrip?: Readonly<{
+    renderTabs: (input: import('../presentation/collection/CollectionSpacesStrip.js').HappierCollectionSpacesStripTabsInput) => ReactNode;
+    useEdgeMask: () => import('../presentation/collection/CollectionSpacesStrip.js').HappierCollectionSpacesStripEdgeMask;
+    useReducedMotion?: () => boolean;
+    useOrdinalLabel?: () => (ordinal: number) => string | undefined;
+    useOrdinalCommands?: (input: Readonly<{ enabled: boolean; selectOrdinal: (ordinal: number) => boolean }>) => void;
+    useReorder?: (input: Readonly<{
+      testID: string;
+      items: readonly Readonly<{ id: string; name: string }>[];
+      onReorder?: (id: string, beforeId: string | null) => Promise<boolean>;
+    }>) => Readonly<{ wrapList: (tabs: ReactNode) => ReactNode; wrapTab: (id: string, tab: import('react').ReactElement) => ReactNode }>;
+    SwipeZone?: import('react').ComponentType<Readonly<{
+      testID: string;
+      canPrevious: boolean;
+      canNext: boolean;
+      onCommit: (direction: -1 | 1) => void;
+      children: ReactNode;
+    }>>;
+  }>;
+  /**
+   * The person's Columns choice for a Collection that opts in (`CollectionProps.columns`): the field keys it draws,
+   * in order, read from the host's one column-preference owner. `null` while the person has made no choice (or the
+   * host cannot read it): the Collection draws its declared default. Absent (a hosted-web realm), the same default.
+   */
+  collectionColumns?: Readonly<{
+    useShownFieldKeys(input: Readonly<{
+      collectionId: string;
+      fields: readonly Readonly<{ key: string; defaultHidden: boolean }>[];
+    }>): Readonly<{ shownKeys: readonly string[]; pinnedKeys: readonly string[] }> | null;
+  }>;
+  /** The person's needs-you highlight facts for `CollectionRowNeedsYouHighlight`; read only by a row that needs them. */
+  collectionRowNeedsYou?: Readonly<{ useFacts(): Readonly<{ preference: import('../presentation/collection/needsYouHighlight.js').HappierNeedsYouHighlightPreference; reducedMotion: boolean; presented: boolean }> }>;
   /** Thin presentation requests; the existing mounted host owns identity, gestures and Actions. */
   renderDragSource?(input: DragSourceProps): ReactNode;
   renderDropTarget?(input: DropTargetProps): ReactNode;
+  /** Same flat-list gestures and chooser as core; callers retain membership and the receiving write. */
+  renderEntityFlatReorderList?(input: EntityFlatReorderListProps): ReactNode;
   /** The incumbent host material owner; no settings or platform policy enters the author API. */
   renderMaterialSurface?: import('../presentation/layout/Surface.js').HappierMaterialSurfaceRender;
+  /** Same-realm app menu and hints, shared with the app's own selection bars. */
+  selectionBarHost?: Pick<import('../presentation/interaction/SelectionActionBar.js').HappierSelectionActionBarHost, 'OverflowMenu' | 'ActionHint' | 'VerbStrip'> & Readonly<{
+    /** The shell's existing page-bar claim; its result also selects the phone capsule. */
+    useClaimsPhoneBottom?(shown: boolean): boolean;
+    /**
+     * Where the bar stands, as a core page bar does: the phone's bottom slot while `active` (claimed), else pinned over
+     * the enclosing page bar frame on a wide layout, its seat keeping room under the list while `shown`.
+     */
+    BarFrame?: ComponentType<Readonly<{ active: boolean; shown: boolean; testID?: string; children: ReactNode }>>;
+  }>;
+  /**
+   * The material the one selection bar floats on over its page (the floating edge and lift), the same the host hands
+   * its own bars, so a plugin's bar and core's are one surface. Absent, the bar paints `renderMaterialSurface`.
+   */
+  renderSelectionBarMaterialSurface?: import('../presentation/layout/Surface.js').HappierMaterialSurfaceRender;
   /** Concrete paint from the same host material owner, for native secondary controls. */
   resolveMaterialColor?(input: Readonly<{ color: string; role?: HappierMaterialRole; nested: boolean; translucentColor?: string }>): string;
   /** Incumbent platform image decoder; Session-media acquisition remains in the mounted host API. */
   storedImageHost?: HappierStoredImageHost;
+  /** Mounted Files presenter for a by-value document. Carries no file-read or host bridge. */
+  renderPassiveDocument?(input: import('../components/PassiveDocument.js').PassiveDocumentProps): ReactNode;
   /** Same-realm presentation of an already admitted image; no read or modal authority crosses this port. */
   mediaStage?: Readonly<{
     open(items: readonly Readonly<{ kind: 'image'; uri: string; title: string; mimeType?: string }>[], index: number): void;
   }>;
   /**
    * Keep a pushed detail's pinned footer above the on-screen keyboard through the host's keyboard
-   * owner. `openedOffset` is how much of the footer's bottom padding (its home-indicator inset) may
+   * owner. `offset` is how much of the footer's bottom padding (its home-indicator inset) may
    * tuck under the open keyboard. Absent (web, a hosted frame), the footer stays at the page's foot.
    */
-  renderKeyboardStickyFooter?(input: Readonly<{ openedOffset: number; children: ReactNode }>): ReactNode;
+  renderKeyboardStickyFooter?(input: KeyboardStickyFooterProps): ReactNode;
+  /** Existing app presentation owners; no Session read or layout policy crosses these ports. */
+  renderBotFace?(input: Omit<BotFaceProps, 'fallback'>): ReactNode;
+  /**
+   * The app's one Run report card for an exact Run in the mount's Account. The host reads the retained report;
+   * `fallback` is drawn while it has none. No report content crosses this port.
+   */
+  renderWorkerUpdateCard?(input: import('../components/WorkerUpdateCard.js').WorkerUpdateCardProps): ReactNode;
+  /**
+   * The app's one Discussion timeline and composer for an item-anchored thread in the mount's Account.
+   * Keys, decryption, audience and admission stay with the Discussions owner.
+   */
+  renderAnchoredDiscussionThread?(input: Omit<import('../components/AnchoredDiscussionThread.js').AnchoredDiscussionThreadProps, 'fallback'>): ReactNode;
+  /** One incumbent checklist owns selection, disclosure and log-body presentation. */
+  renderPlanChecklistCard?(input: Omit<PlanChecklistCardProps, 'fallback'>): ReactNode;
+  renderPageAsideColumns?(input: Omit<PageAsideColumnsProps, 'fallback'>): ReactNode;
+  renderPagePinnedBar?(input: Omit<PagePinnedBarProps, 'fallback'>): ReactNode;
+  /** The existing native alpha-mask leaf; web uses the shared CSS mask directly. */
+  renderHorizontalScrollEdgeMask?(input: import('../components/HorizontalScrollEdgeMask.js').HorizontalScrollEdgeMaskProps): ReactNode;
+  /** Hook into the containing card's existing phone-sheet binding. */
+  useModalCardPhoneSheet?(): boolean;
+  /** The incumbent host modal; absent, FlowSheet renders its open content in place. */
+  renderFlowSheet?(input: import('../components/FlowSheet.js').FlowSheetProps): ReactElement | null;
+  /**
+   * The containing host card's footer, when that card hosts a plugin form: footer actions placed here stay pinned
+   * beside the card's edge instead of scrolling with the form. Null where the card keeps its own footer.
+   */
+  useModalCardFooterSlot?(): ((footer: ReactNode | null, captureDraft?: () => unknown) => void) | null;
   /** The host's own date and time picker for `LocalDateTimeField`; absent, the field is typed alone. */
   localDateTimePicker?: import('../presentation/form/LocalDateTimeField.js').HappierLocalDateTimePickerHost;
   /** Qualified row destinations use the incumbent workspace owner; absent hosts keep ordinary activation. */
@@ -252,6 +467,12 @@ export type PluginUiPresentationHost = Readonly<{
   /** Same-realm platform rendering only; List/Collection retain their state and semantics. */
   collectionVirtualizer?: CollectionVirtualizer;
   /**
+   * Same-realm: a List that owns its scroller offers it to what its rows disclose (a diff), so that content windows
+   * its lines against the List's one vertical scroller instead of nesting a capped scroller of its own (QB-81).
+   * `getScrollNode` returns the platform scroll node; the binding stays host-private.
+   */
+  renderCollectionScrollRoot?(input: Readonly<{ getScrollNode(): unknown; children: ReactNode }>): ReactNode;
+  /**
    * The container the surface is mounted in, as Happier's own states size themselves (`pane` in a
    * session sidebar tab, `phone` on a phone surface, `details` in a details drawer). A plugin state
    * that passes no `size` takes this one, so a plugin tab's empty and loading states match the host's
@@ -259,6 +480,11 @@ export type PluginUiPresentationHost = Readonly<{
    * (a section of an inspector such as Session Info, a narrow companion column).
    */
   stateSize?: HappierStateSize | 'line';
+  /**
+   * `quiet`: the container never owns its page's one primary action (a widget card among cards), so every state
+   * inside it offers its way forward quiet, as Happier's own states there do. Absent, a state's step keeps its tone.
+   */
+  stateActions?: 'quiet';
   /** The page's app details pane; absent where the surface is not placed in a pane host. */
   detailsPane?: PluginUiDetailsPaneHost;
   /** The pane header of the tab this surface fills; absent where it has none. */
@@ -346,6 +572,22 @@ export type PluginUiPresentationHost = Readonly<{
   renderSessionPart?(input: PluginUiSessionPartPresentation): ReactNode;
   /** One controlled choice/search presenter; no participant inventory or execution authority. */
   renderExecutableParticipantPicker?(input: ExecutableParticipantPickerProps): ReactNode;
+  /** Shared Review runner rows; admission and the selected model/account controls stay with their owners. */
+  renderReviewRunnerPicker?(input: ReviewRunnerPickerProps): ReactNode;
+  renderReviewFindingExtensions?(input: Readonly<{
+    reviewId: string;
+    commentId: string;
+    extensions: NonNullable<ReviewFinding['extensions']>;
+  }>): ReactNode;
+  /** The existing purpose-target chooser returns references, never credentials. */
+  renderConnectedAccountPurposeTargetChooser?(input: ConnectedAccountPurposeTargetChooserProps): ReactNode;
+  /** The one secret value text and its reveal/Copy controls; the author's own value and callbacks, no host secret. */
+  renderSecretValueText?(input: SecretValueTextProps): ReactNode;
+  renderSecretValueControls?(input: SecretValueControlsProps): ReactNode;
+  /** The one saved-secret choice list over the host's own catalog; the author receives the chosen reference, never a value. */
+  renderSavedSecretChoiceList?(input: SavedSecretChoiceListProps): ReactNode;
+  /** Incumbent collection menu primitives; the shared presentation owns the composition. */
+  collectionAddMenu?: HappierCollectionAddMenuHost;
   /**
    * Render one declared widget area of this page through the host's one widget area owner (the
    * public `WidgetSurface`). Absent where the host cannot present widgets (isolated tests, a
@@ -362,7 +604,11 @@ export type PluginUiPresentationHost = Readonly<{
   renderCodeBlock(input: Readonly<{
     code: string;
     language?: string;
+    /** 1-based lines drawn on a failure band (the line that threw). */
+    markedLines?: readonly number[];
     selectable: boolean;
+    /** Wrap long lines instead of scrolling sideways. */
+    wrap?: boolean;
     testID?: string;
   }>): ReactNode;
   /**
@@ -370,6 +616,27 @@ export type PluginUiPresentationHost = Readonly<{
    * Parsing, syntax highlighting, settings, and virtualization remain host-owned.
    */
   renderDiffViewer?(input: HappierDiffViewerRequest): ReactNode;
+  /**
+   * Render a source's changed files through the product's one changed-files review (Session review tab):
+   * file index, tree/list modes, continuous diffs, prefetch and find. The host decides which diffs to read.
+   */
+  renderChangedFilesReview?(input: HappierChangedFilesReviewRequest): ReactNode;
+  /**
+   * Render editable Markdown through the product's one Markdown editor (Documents, Prompts, Skills, Board notes):
+   * its Raw/Rich modes and formatting. The host decides whether Rich is offered.
+   */
+  renderMarkdownEditor?(input: HappierMarkdownEditorRequest): ReactNode;
+  /** The Rich / Raw toggle of the Markdown editor that holds the same control, drawn where its author places it. */
+  renderMarkdownEditorModeToggle?(input: Readonly<{ control: HappierMarkdownEditorModeControl; testID?: string }>): ReactNode;
+  /** Draw the host's passive tooltip for a projected control and its optional shortcut. */
+  renderPassiveControlTooltip?(input: Readonly<{
+    anchorRef: React.RefObject<unknown>;
+    label: string;
+    shortcut?: string;
+    activationKey: string;
+    hovered?: boolean;
+    focused?: boolean;
+  }>): ReactNode;
   renderPopover(input: Readonly<{
     open: boolean;
     anchorRef: RefObject<unknown>;
@@ -383,6 +650,11 @@ export type PluginUiPresentationHost = Readonly<{
     /** Semantic disposition selects the host's established portal sizing contract. */
     presentation?: PluginUiPopoverPresentation;
     /**
+     * A menu's semantic rows (every Menu, Dropdown and ContextMenu): the host draws them through its one menu
+     * (material, rows, search, keyboard, phone panel) rather than `content`, which stays for a host without a menu.
+     */
+    menu?: PluginUiMenuPresentation;
+    /**
      * `anchor` (a field box's choice list) matches the trigger's width. `content` (every other trigger)
      * sizes to the content, with the trigger's width only as a minimum. Hosts that do not size by content
      * ignore it.
@@ -395,7 +667,12 @@ export type PluginUiPresentationHost = Readonly<{
      * scrolling rows (the content then receives `presentation: 'sheet'`). Wider viewports, and hosts without a
      * sheet, keep the anchored popover.
      */
-    sheet?: Readonly<{ title: string; footer?: ReactNode }>;
+    sheet?: Readonly<{
+      title: string;
+      footer?: ReactNode;
+      /** `none`: the content leads with its own title, so the sheet draws no title band; `title` only names it. */
+      header?: 'none';
+    }>;
     onRequestClose(): void;
     content(controls: PluginUiPopoverContentControls): ReactNode;
   }>): ReactNode;
@@ -406,6 +683,24 @@ export type PluginUiPresentationHost = Readonly<{
     accessibilityLabel?: string;
     testID?: string;
   }>): ReactNode;
+  /**
+   * The caret the host's own disclosure rows end on (it turns down while open), so a package row that folds a body
+   * reads like the host's. `density` is `row` (the default) at the end of a row and `compact` beside a meta label.
+   * Absent, the package draws its shared chevron.
+   */
+  renderDisclosureCaret?(input: Readonly<{ expanded: boolean; density?: HappierDisclosureCaretDensity }>): ReactNode;
+  /**
+   * The checkbox mark the host's own list and tree rows draw (checked, unchecked, or a partly checked group), so a
+   * package checkbox reads like the host's. Decorative: the package control owns the press and checked state.
+   * Absent, the package draws its own box.
+   */
+  renderCheckboxMark?(input: Readonly<{ state: 'checked' | 'unchecked' | 'mixed'; size: 'regular' | 'compact' }>): ReactNode;
+  /**
+   * The host product's own mark (Happier), for content the host itself holds rather than a package's source (a
+   * personal task). Decorative: an adjacent label names the content. Absent, `BrandMark host` draws the mounted
+   * plugin's brand.
+   */
+  renderHostMark?(input: Readonly<{ pixelSize: number; testID?: string }>): ReactNode;
   /** The incumbent pane action; navigation stays with the caller. */
   renderDetailsPaneOpenAsPageButton?(input: DetailsPaneOpenAsPageButtonProps): ReactNode;
   /**

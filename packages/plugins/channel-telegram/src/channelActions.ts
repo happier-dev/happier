@@ -1,3 +1,8 @@
+import type { NotificationSendRequest, NotificationSendResult } from '@happier-dev/plugin-sdk/notifications';
+import {
+  ConversationNotificationDestinationV1Schema, ConversationNotificationDestinationSetupInputV1Schema,
+  type ConversationNotificationDestinationSetupResultV1,
+} from '@happier-dev/channels-protocol/v1';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
@@ -19,6 +24,7 @@ import {
   ConversationProviderSetupOutcomeV1Schema,
   ConversationProviderSetupRemediationResultV1Schema,
   ConversationProviderSetupResultV1Schema,
+  ConversationProvidersContributionProtocolV1,
   ConversationProviderConnectionsSnapshotV1Schema,
   hasCurrentConversationProviderConnectionV1,
   type ConversationConnectionTestResultV1,
@@ -41,6 +47,8 @@ import {
   type ConversationResolvedEndpointV1,
 } from '@happier-dev/channels-protocol/v1';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema } from '@happier-dev/plugin-sdk/webhooks';
+import { sendTelegramText } from './telegramDelivery.js';
 import {
   QualifiedConnectedAccountRefSchema,
   type ConnectedAccountRef,
@@ -52,12 +60,15 @@ import {
   defineProtocolNumber,
   defineProtocolObject,
   defineProtocolString,
+  defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 
 import {
   createTelegramBotApi,
   isTelegramUpdateOffset,
+  TELEGRAM_MAX_GET_UPDATES_LIMIT,
   TELEGRAM_MAX_LONG_POLL_TIMEOUT_SECONDS,
+  TELEGRAM_MAX_TOPIC_NAME_CODE_POINTS,
   type TelegramBotApi,
   type TelegramBotIdentity,
   type TelegramChat,
@@ -79,17 +90,18 @@ import {
   TELEGRAM_BOT_CREDENTIAL_PURPOSE,
   TELEGRAM_BOT_TOKEN_ENVIRONMENT_KEY,
   TELEGRAM_CHANNEL_PLUGIN_ID,
+  TELEGRAM_UPDATES_WEBHOOK_ID,
 } from './constants.js';
 
 const TELEGRAM_CONNECTION_KEY_PREFIX = 'telegram-bot:';
-// Telegram documents getUpdates retention as no more than 24 hours. This only
-// records provider evidence in an opaque checkpoint; core owns the resulting
-// history-gap status, reset, and persisted checkpoint transition.
+// Telegram documents getUpdates retention as no more than 24 hours. An old
+// cursor triggers inspection; age alone is not evidence of lost updates.
 const TELEGRAM_UPDATE_RETENTION_MS = 24 * 60 * 60 * 1_000;
+// After a week without new updates, Telegram may randomize update_id.
+// https://core.telegram.org/bots/api#update
+const TELEGRAM_UPDATE_SEQUENCE_IDLE_MS = 7 * TELEGRAM_UPDATE_RETENTION_MS;
 
-type TelegramSetupInput = Readonly<{
-  credentialRef: ConnectedAccountRef;
-}>;
+type TelegramObservationIdentity = Pick<TelegramBotIdentity, 'id' | 'username'>;
 type ReadyTelegramConnection = Readonly<{
   api: TelegramBotApi;
   identity: TelegramBotIdentity;
@@ -129,13 +141,14 @@ function isNonEmptyString(value: unknown): value is string {
  * before the handler runs, so this is the typed read of an already-admitted
  * value — not a second validator that can disagree with the declaration.
  */
+const telegramCredentialRefInput = { credentialRef: QualifiedConnectedAccountRefSchema };
+export const TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA = defineProtocolObject(telegramCredentialRefInput, { policy: 'closed' });
 export const TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA = defineProtocolObject({
-  credentialRef: QualifiedConnectedAccountRefSchema,
+  ...telegramCredentialRefInput,
+  transport: defineProtocolUnion([defineProtocolLiteral('checkpointedPull'), defineProtocolLiteral('durablePush')]).optional(),
+  directChatId: defineProtocolString({ pattern: '^[1-9][0-9]*$(?![\\s\\S])' }).optional(),
+  telegramStatusNoticeSecret: PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
-
-function readSetupInput(input: unknown): TelegramSetupInput {
-  return TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.parse(input);
-}
 
 function isTelegramCredential(credentialRef: ConnectedAccountRef | null): credentialRef is ConnectedAccountRef {
   return credentialRef !== null
@@ -183,19 +196,14 @@ function readTelegramCheckpoint(
   if (value === null) return null;
   const parsed = storedTelegramCheckpointSchema.safeParse(value);
   if (!parsed.success || !isTelegramUpdateOffset(parsed.data.offset)) {
-    return historyGap('The persisted Telegram checkpoint cannot be safely continued; an authenticated baseline reset is required.');
+    return historyGap('The persisted Telegram offset is invalid.');
   }
   return parsed.data;
 }
 
-function checkpointHistoryGap(checkpoint: TelegramCheckpoint, nowMs: number): ConversationPollHistoryGapResultV1 | null {
-  if (
-    checkpoint.caughtUpAtMs > nowMs
-    || nowMs - checkpoint.caughtUpAtMs >= TELEGRAM_UPDATE_RETENTION_MS
-  ) {
-    return historyGap('Telegram can no longer prove continuity from the committed checkpoint; an authenticated baseline reset is required.');
-  }
-  return null;
+function checkpointNeedsQueueInspection(checkpoint: TelegramCheckpoint, nowMs: number): boolean {
+  return checkpoint.caughtUpAtMs > nowMs
+    || nowMs - checkpoint.caughtUpAtMs >= TELEGRAM_UPDATE_RETENTION_MS;
 }
 
 function parseConnectionKey(providerConnectionKey: string): string | null {
@@ -239,9 +247,12 @@ async function finalizeTelegramPollResult(
   return result;
 }
 
+type TelegramPollIdentityCache = Map<string, Readonly<{ fingerprint: string; identity: TelegramBotIdentity }>>;
+
 async function createExactTelegramBotApi(
   context: PluginInvocationContext,
   credentialRef: ConnectedAccountRef,
+  identities?: TelegramPollIdentityCache,
 ): Promise<TelegramBotApi | ConversationProviderFailureV1> {
   try {
     const materialized = await context.services.connectedAccounts.materialize(
@@ -258,28 +269,70 @@ async function createExactTelegramBotApi(
     if (!token) {
       return { kind: 'notReady', reason: 'credentialInvalid', diagnostic: 'The Telegram bot token is unavailable.' };
     }
-    return createTelegramBotApi({ token, http: context.services.http });
+    const api = createTelegramBotApi({ token, http: context.services.http, logger: context.services.logger });
+    if (identities === undefined) return api;
+    // The activation retains public bot identity only. Each poll still asks the
+    // host for its current credential; a changed token cannot reuse old identity.
+    const key = credentialRef.accountId;
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+    const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    return {
+      ...api,
+      async getMe(options) {
+        const cached = identities.get(key);
+        if (cached !== undefined && cached.fingerprint === fingerprint) return cached.identity;
+        const identity = await api.getMe(options);
+        if (!('kind' in identity)) identities.set(key, { fingerprint, identity });
+        return identity;
+      },
+      async getUpdates(input, options) {
+        const result = await api.getUpdates(input, options);
+        // Keep the provider's failure visible; the next ordinary poll probes
+        // identity again, without a second attempt inside this operation.
+        if (result.kind === 'notReady' && result.reason === 'credentialInvalid') identities.delete(key);
+        return result;
+      },
+    };
   } catch (error) {
     return classifyConversationProviderMaterializationFailureV1(error, context.signal,
       'The selected Telegram bot account could not be materialized.');
   }
 }
 
-async function readyConnection(
+async function connectionApi(
   context: PluginInvocationContext,
   input: ConversationProviderConnectionInputV1,
-): Promise<ReadyTelegramConnection | ConversationProviderFailureV1> {
+  identities?: TelegramPollIdentityCache,
+): Promise<TelegramBotApi | ConversationProviderFailureV1> {
   const invalid = readConnectionConfig(input);
   if (invalid) return invalid;
-  const api = await createExactTelegramBotApi(context, input.credentialRef!);
-  if ('kind' in api) return api;
-  const identity = await api.getMe({ signal: context.signal });
-  context.signal.throwIfAborted();
+  return await createExactTelegramBotApi(context, input.credentialRef!, identities);
+}
+
+async function readConnectionIdentity(
+  api: TelegramBotApi,
+  input: Pick<ConversationProviderConnectionInputV1, 'providerConnectionKey'>,
+  signal: AbortSignal,
+): Promise<TelegramBotIdentity | ConversationProviderFailureV1> {
+  const identity = await api.getMe({ signal });
+  signal.throwIfAborted();
   if ('kind' in identity) return readFailure(identity);
   const configuredIdentity = parseConnectionKey(input.providerConnectionKey);
   if (configuredIdentity !== identity.id) {
     return invalidConfiguration('The selected Telegram bot no longer matches this Channel connection.');
   }
+  return identity;
+}
+
+async function readyConnection(
+  context: PluginInvocationContext,
+  input: ConversationProviderConnectionInputV1,
+  identities?: TelegramPollIdentityCache,
+): Promise<ReadyTelegramConnection | ConversationProviderFailureV1> {
+  const api = await connectionApi(context, input, identities);
+  if ('kind' in api) return api;
+  const identity = await readConnectionIdentity(api, input, context.signal);
+  if ('kind' in identity) return identity;
   return { api, identity };
 }
 
@@ -301,7 +354,7 @@ async function inspectTelegramPollingPrerequisite(
 }
 
 function endpointFromChat(
-  message: Pick<TelegramIncomingMessage, 'chatId' | 'chatType' | 'messageThreadId' | 'isTopicMessage'>,
+  message: Pick<TelegramIncomingMessage, 'chatId' | 'chatType' | 'messageThreadId' | 'isTopicMessage' | 'topicLabel'>,
   label?: string | null,
 ): ConversationResolvedEndpointV1 | null {
   if (
@@ -314,6 +367,7 @@ function endpointFromChat(
       audience: message.chatType === 'private' ? 'direct' : 'shared',
       id: `${message.chatId}:${message.messageThreadId}`,
       parentId: message.chatId,
+      ...(message.topicLabel === undefined ? {} : { label: message.topicLabel }),
       ...(label ? { parentLabel: label } : {}),
     };
   }
@@ -332,7 +386,7 @@ type TelegramMessageAddressing =
 
 const telegramTextEncoder = new TextEncoder();
 
-function addressingFromMessage(message: TelegramIncomingMessage, identity: TelegramBotIdentity): TelegramMessageAddressing {
+function addressingFromMessage(message: TelegramIncomingMessage, identity: TelegramObservationIdentity): TelegramMessageAddressing {
   const username = `@${identity.username}`.toLocaleLowerCase('en-US');
   const hasDirectIntegrationMention = message.textEntities.some((entity) => (
     (entity.type === 'text_mention' && entity.userId === identity.id)
@@ -351,7 +405,7 @@ function addressingFromMessage(message: TelegramIncomingMessage, identity: Teleg
  * entity and the current bot identity. Core still owns the command grammar;
  * this boundary removes only Telegram's addressed-command suffix.
  */
-function commandTextFromMessage(message: TelegramIncomingMessage, identity: TelegramBotIdentity): string | null {
+function commandTextFromMessage(message: TelegramIncomingMessage, identity: TelegramObservationIdentity): string | null {
   if (message.text === null) return null;
   const entity = message.textEntities.find((candidate) => candidate.type === 'bot_command' && candidate.offset === 0);
   if (entity === undefined) return message.text;
@@ -364,7 +418,8 @@ function commandTextFromMessage(message: TelegramIncomingMessage, identity: Tele
 
 function normalizedIngressFromUpdate(
   update: TelegramUpdate,
-  identity: TelegramBotIdentity,
+  identity: TelegramObservationIdentity,
+  transport: 'poll' | 'webhook',
 ): ConversationNormalizedIngressV1 | null {
   if (update.message === null) return null;
   const message = update.message;
@@ -375,11 +430,11 @@ function normalizedIngressFromUpdate(
     v: 1,
     occurrenceId: `telegram:update:${update.updateId}`,
     occurredAt: message.sentAtMs,
-    transport: { kind: 'poll', providerDeliveryId: update.updateId },
+    transport: { kind: transport, providerDeliveryId: update.updateId },
     endpoint,
     actor: {
       principalId: message.senderId,
-      ...(message.senderId === null ? {} : { label: message.senderId }),
+      ...(message.senderLabel === undefined ? {} : { label: message.senderLabel }),
       kind: message.senderId === null ? 'unknown' : (message.senderIsBot ? 'bot' : 'human'),
       isIntegrationSelf: message.senderId === identity.id,
     },
@@ -421,6 +476,29 @@ function normalizedIngressFromUpdate(
   };
 }
 
+function observationEntryFromUpdate(
+  update: TelegramUpdate,
+  identity: TelegramObservationIdentity,
+  transport: 'poll' | 'webhook',
+): ConversationIngressObservedEntryV1 | null {
+  const observation = normalizedIngressFromUpdate(update, identity, transport);
+  return observation === null ? null : {
+    observation,
+    eventCandidate: createTelegramAutomationEventCandidate({ identity, update, observation }),
+  };
+}
+
+/** Project a signed update under the bot identity bound by connection setup. */
+export function readTelegramWebhookObservation(
+  update: TelegramUpdate,
+  connection: ConversationProviderConnectionInputV1,
+): ConversationIngressObservedEntryV1 | null {
+  if (!isRecord(connection.providerConfig) || !isNonEmptyString(connection.providerConfig.botUsername)) return null;
+  const id = parseConnectionKey(connection.providerConnectionKey);
+  if (id === null) return null;
+  return observationEntryFromUpdate(update, { id, username: connection.providerConfig.botUsername }, 'webhook');
+}
+
 function telegramAttachmentId(botId: string, messageId: string, file: TelegramIncomingAttachment): string {
   return createConversationAttachmentIdV1('telegram', [botId, messageId, file.fileId, file.byteLength ?? null]);
 }
@@ -438,15 +516,49 @@ export async function fetchTelegramAttachments(input: unknown, context: PluginIn
   assertTelegramChannelsCoreCaller(context);
   context.signal.throwIfAborted();
   const request = ConversationAttachmentFetchInputV1Schema.parse(input);
-  const ready = await readyConnection(context, request);
-  if ('kind' in ready) return ready;
-  const files = request.attachmentIds.map(id => readTelegramAttachmentId(id, ready.identity.id, request.messageId));
+  const api = await connectionApi(context, request);
+  if ('kind' in api) return api;
+  const botId = parseConnectionKey(request.providerConnectionKey)!;
+  const files = request.attachmentIds.map(id => readTelegramAttachmentId(id, botId, request.messageId));
   if (files.some(file => file === null)) return { kind: 'notReady', reason: 'unsupported', diagnostic: 'The Telegram attachment does not belong to this bot and message.' };
+  const validatedFiles = files as NonNullable<typeof files[number]>[];
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(context.signal.reason);
+  if (context.signal.aborted) {
+    controller.abort(context.signal.reason);
+  } else {
+    context.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const outcomes = new Array<Awaited<ReturnType<typeof api.downloadFile>> | undefined>(validatedFiles.length);
+  let nextIndex = 0;
+  try {
+    const workerCount = Math.min(4, validatedFiles.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (!controller.signal.aborted) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= validatedFiles.length) return;
+        try {
+          const result = await api.downloadFile(validatedFiles[index]!, { signal: controller.signal });
+          outcomes[index] = result;
+          if (result.kind !== 'downloaded') {
+            controller.abort();
+            return;
+          }
+        } catch (error) {
+          if (controller.signal.aborted && !context.signal.aborted) return;
+          controller.abort();
+          throw error;
+        }
+      }
+    }));
+  } finally {
+    context.signal.removeEventListener('abort', onParentAbort);
+  }
+  context.signal.throwIfAborted();
   const attachments: { attachmentId: string; base64: string }[] = [];
-  for (const [index, file] of files.entries()) {
-    if (file === null) throw new Error('Validated Telegram attachment is missing');
-    const result = await ready.api.downloadFile(file, { signal: context.signal });
-    context.signal.throwIfAborted();
+  for (const [index, result] of outcomes.entries()) {
+    if (result === undefined) continue;
     if (result.kind !== 'downloaded') return ConversationAttachmentFetchResultV1Schema.parse(result);
     attachments.push({ attachmentId: request.attachmentIds[index]!, base64: encodeConversationAttachmentBytesV1(result.bytes) });
   }
@@ -483,23 +595,18 @@ function telegramEndpointAddress(endpoint: ConversationResolvedEndpointV1): Tele
   return address !== null && endpoint.parentId === address.chatId ? address : null;
 }
 
-function chatSupportsTopics(chat: TelegramChat, identity: TelegramBotIdentity): boolean {
-  return (chat.type === 'supergroup' && chat.isForum)
-    || (chat.type === 'private' && identity.hasTopicsEnabled);
-}
-
-function endpointMatches(endpoint: ConversationResolvedEndpointV1, chat: Awaited<ReturnType<TelegramBotApi['getChat']>>, identity: TelegramBotIdentity): boolean {
-  if ('kind' in chat) return false;
-  const audience = chat.type === 'private'
-    ? 'direct'
-    : (chat.type === 'group' || chat.type === 'supergroup' ? 'shared' : null);
-  if (audience === null || endpoint.audience !== audience) return false;
-  const address = telegramEndpointAddress(endpoint);
-  return address?.chatId === chat.id
-    && ((endpoint.kind === 'direct' && chat.type === 'private')
-      || (endpoint.kind === 'shared' && (chat.type === 'group' || chat.type === 'supergroup'))
-      || (endpoint.kind === 'thread' && chatSupportsTopics(chat, identity)
-        && (chat.type !== 'supergroup' || address.messageThreadId !== '1')));
+async function chatSupportsTopics(
+  chat: TelegramChat,
+  api: TelegramBotApi,
+  input: ConversationProviderConnectionInputV1,
+  signal: AbortSignal,
+): Promise<boolean | ConversationProviderFailureV1> {
+  if (chat.type === 'supergroup') return chat.isForum;
+  if (chat.type !== 'private') return false;
+  // Private topics depend on a live bot capability, unlike forum topology
+  // returned by getChat or ordinary destinations' stored bot identity.
+  const identity = await readConnectionIdentity(api, input, signal);
+  return 'kind' in identity ? identity : identity.hasTopicsEnabled;
 }
 
 function preSendFailureResult(result: ConversationProviderFailureV1): ConversationDeliveryResultV1 {
@@ -516,14 +623,6 @@ function preSendFailureResult(result: ConversationProviderFailureV1): Conversati
   // No outbound side effect has started, so transient provider uncertainty is
   // safe to retry. A rate limit without an authoritative delay remains safe.
   return { kind: 'notDelivered', retry: 'safe' };
-}
-
-function retryResult(result: Extract<Awaited<ReturnType<TelegramBotApi['sendMessage']>>, { kind: 'notSent' }>): ConversationDeliveryResultV1 {
-  return {
-    kind: 'notDelivered',
-    retry: result.retry,
-    ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
-  };
 }
 
 /**
@@ -555,19 +654,57 @@ export const TELEGRAM_SETUP_GUIDANCE: NonNullable<ConversationProviderSetupResul
       externalUrl: 'https://core.telegram.org/bots/tutorial#obtain-your-bot-token',
       copyableValues: [{ label: 'BotFather command', value: '/newbot' }] },
     { title: 'Paste the bot token into a Telegram Bot Connected Account, then select it and test the connection' },
+    { title: 'Only for workflow-started conversations: in a forum group, make the bot an administrator with Manage Topics' },
   ],
 };
+
+async function verifyTelegramDurablePushChat(
+  api: TelegramBotApi,
+  chatId: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const chat = await api.getChat({ chatId }, { signal });
+  signal.throwIfAborted();
+  if ('kind' in chat) {
+    const failure = readFailure(chat);
+    throw new PluginError({
+      code: `telegram_bot_${failure.reason}`,
+      message: failure.diagnostic ?? 'The selected Telegram bot could not look up the chat.',
+    });
+  }
+  if (chat.type !== 'private' || chat.id !== chatId) {
+    throw new PluginError({
+      code: 'telegram_durable_push_direct_chat_unverified',
+      message: 'Telegram did not verify the selected private chat for this bot.',
+    });
+  }
+  return chat.id;
+}
 
 export async function setupTelegramChannels(
   input: unknown,
   context: PluginInvocationContext,
 ): Promise<ConversationProviderSetupOutcomeV1> {
   assertTelegramChannelsCoreCaller(context);
-  const setupInput = readSetupInput(input);
+  const setupInput = TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.parse(input);
+  const { directChatId, telegramStatusNoticeSecret } = setupInput;
+  const transport = setupInput.transport ?? 'checkpointedPull';
+  if (telegramStatusNoticeSecret && transport !== 'durablePush') {
+    throw new PluginError({
+      code: 'telegram_status_notice_requires_durable_push',
+      message: 'A Home-managed status notice secret requires Telegram durable push.',
+    });
+  }
   if (!isTelegramCredential(setupInput.credentialRef)) {
     throw new PluginError({
       code: 'telegram_setup_credential_invalid',
       message: 'Telegram setup requires a Telegram bot Connected Account.',
+    });
+  }
+  if (transport === 'durablePush' && directChatId === undefined) {
+    throw new PluginError({
+      code: 'telegram_durable_push_direct_chat_required',
+      message: 'Enter the private Telegram chat ID that should be allowed to send messages to this connection.',
     });
   }
   const api = await createExactTelegramBotApi(context, setupInput.credentialRef);
@@ -580,15 +717,18 @@ export async function setupTelegramChannels(
     const failure = readFailure(identity);
     throw new PluginError({ code: `telegram_bot_${failure.reason}`, message: failure.diagnostic ?? 'Telegram is unavailable.' });
   }
-  const pollingPrerequisite = await inspectTelegramPollingPrerequisite(api, context.signal);
-  if (pollingPrerequisite.kind === 'notReady') {
-    const failure = pollingPrerequisite.failure;
-    throw new PluginError({ code: `telegram_bot_${failure.reason}`, message: failure.diagnostic ?? 'Telegram is unavailable.' });
-  }
-  if (pollingPrerequisite.kind === 'requiresRemediation') {
-    return ConversationProviderSetupOutcomeV1Schema.parse({
-      kind: 'requiresRemediation',
-    });
+  const verifiedDirectChatId = transport === 'durablePush' && directChatId !== undefined
+    ? await verifyTelegramDurablePushChat(api, directChatId, context.signal)
+    : undefined;
+  if (transport === 'checkpointedPull') {
+    const pollingPrerequisite = await inspectTelegramPollingPrerequisite(api, context.signal);
+    if (pollingPrerequisite.kind === 'notReady') {
+      const failure = pollingPrerequisite.failure;
+      throw new PluginError({ code: `telegram_bot_${failure.reason}`, message: failure.diagnostic ?? 'Telegram is unavailable.' });
+    }
+    if (pollingPrerequisite.kind === 'requiresRemediation') {
+      return ConversationProviderSetupOutcomeV1Schema.parse({ kind: 'requiresRemediation' });
+    }
   }
   return ConversationProviderSetupResultV1Schema.parse({
     v: 1,
@@ -600,12 +740,27 @@ export async function setupTelegramChannels(
       canReadAllGroupMessages: identity.canReadAllGroupMessages,
     },
     integrationPrincipal: { id: identity.id, label: identity.displayName },
-    supportedTransports: ['checkpointedPull'],
-    recommendedTransport: 'checkpointedPull',
-    overlapSafety: 'providerExclusive',
-    replayContinuity: 'checkpointed',
-    // Bot API update retention: https://core.telegram.org/bots/api#getting-updates
-    recommendedMaximumObservationAgeMs: 86_400_000,
+    supportedTransports: [transport],
+    recommendedTransport: transport,
+    ...(verifiedDirectChatId !== undefined ? {
+      overlapSafety: 'safe',
+      replayContinuity: 'none',
+      webhookContributionRef: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_UPDATES_WEBHOOK_ID },
+      webhookEndpointBinding: {
+        kind: 'accountEndpointV1',
+        credential: 'serverGenerated',
+        // In a private Telegram chat the authenticated human sender has the chat's ID.
+        routingPolicy: {
+          kind: 'telegramSenderAllowListV1',
+          chatId: verifiedDirectChatId,
+          messageThreadId: null,
+          allowedSenderIds: [verifiedDirectChatId],
+        },
+        ...(telegramStatusNoticeSecret
+          ? { telegramStatusNoticeBinding: { ...telegramStatusNoticeSecret, botId: identity.id } }
+          : {}),
+      },
+    } : { overlapSafety: 'providerExclusive', replayContinuity: 'checkpointed' }),
     outboundTextLimit: { maximum: TELEGRAM_MAX_MESSAGE_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
     // The authenticated delivery truth travels with the connection instead of
     // being discarded into the opaque provider configuration.
@@ -613,6 +768,24 @@ export async function setupTelegramChannels(
     setupGuidance: TELEGRAM_SETUP_GUIDANCE,
     pairingDeepLinkTemplate: `https://t.me/${identity.username}?start={{token}}`,
   });
+}
+
+/** Register only the verified bot selected by the durable-push setup continuation. */
+export async function registerTelegramWebhook(input: unknown, context: PluginInvocationContext) {
+  assertTelegramChannelsCoreCaller(context);
+  context.signal.throwIfAborted();
+  const request = ConversationProvidersContributionProtocolV1.operations.webhookRegistration.declaration.input.schema.parse(input);
+  if (!isTelegramCredential(request.credentialRef)) {
+    return { kind: 'notReady', reason: 'credentialInvalid' } as const;
+  }
+  const api = await createExactTelegramBotApi(context, request.credentialRef);
+  if ('kind' in api) return api;
+  const identity = await readConnectionIdentity(api, request, context.signal);
+  if ('kind' in identity) return identity;
+  const result = await api.setWebhook({ url: request.publicUrl, secretToken: request.secretToken }, { signal: context.signal });
+  if (result.kind === 'configured') return { kind: 'registered' } as const;
+  if (result.kind === 'outcomeUnknown') return result;
+  return readFailure(result);
 }
 
 /**
@@ -630,7 +803,7 @@ export async function remediateTelegramWebhook(
   // dispatch a remote delete. The host also carries cancellation through the
   // request itself once it has admitted this Action.
   context.signal.throwIfAborted();
-  const setupInput = readSetupInput(input);
+  const setupInput = TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA.parse(input);
   if (!isTelegramCredential(setupInput.credentialRef)) {
     throw new PluginError({
       code: 'telegram_setup_credential_invalid',
@@ -654,23 +827,25 @@ export async function remediateTelegramWebhook(
 export async function testTelegramConnection(input: unknown, context: PluginInvocationContext): Promise<ConversationConnectionTestResultV1> {
   assertTelegramChannelsCoreCaller(context);
   const connection = ConversationConnectionTestInputV1Schema.parse(input);
-  if (connection.selectedTransport !== 'checkpointedPull') {
+  if (connection.selectedTransport === 'socket') {
     return ConversationConnectionTestResultV1Schema.parse({
       kind: 'notReady',
       reason: 'unsupported',
-      diagnostic: 'Telegram Channels supports checkpointed polling only.',
+      diagnostic: 'Telegram does not provide a socket transport.',
     });
   }
   const ready = await readyConnection(context, connection);
   if ('kind' in ready) return ready;
-  const pollingPrerequisite = await inspectTelegramPollingPrerequisite(ready.api, context.signal);
-  if (pollingPrerequisite.kind === 'notReady') return pollingPrerequisite.failure;
-  if (pollingPrerequisite.kind === 'requiresRemediation') {
-    return ConversationConnectionTestResultV1Schema.parse({
-      kind: 'notReady',
-      reason: 'invalidConfiguration',
-      diagnostic: 'Telegram has an active webhook. Remove it before using checkpointed polling.',
-    });
+  if (connection.selectedTransport === 'checkpointedPull') {
+    const pollingPrerequisite = await inspectTelegramPollingPrerequisite(ready.api, context.signal);
+    if (pollingPrerequisite.kind === 'notReady') return pollingPrerequisite.failure;
+    if (pollingPrerequisite.kind === 'requiresRemediation') {
+      return ConversationConnectionTestResultV1Schema.parse({
+        kind: 'notReady',
+        reason: 'invalidConfiguration',
+        diagnostic: 'Telegram has an active webhook. Remove it before using checkpointed polling.',
+      });
+    }
   }
   return ConversationConnectionTestResultV1Schema.parse({
     kind: 'ready',
@@ -685,6 +860,11 @@ export async function testTelegramConnection(input: unknown, context: PluginInvo
 
 export async function resolveTelegramEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
   assertTelegramChannelsCoreCaller(context);
+  return resolveTelegramHostEndpoint(input, context);
+}
+
+/** Shared provider transport; the caller admits either a Channels operation or a host notification. */
+export async function resolveTelegramHostEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
   const request = ConversationEndpointResolveInputV1Schema.parse(input);
   const query = request.query.trim();
   const threadAddress = parseCanonicalTelegramThreadIdentity(query);
@@ -696,15 +876,17 @@ export async function resolveTelegramEndpoint(input: unknown, context: PluginInv
       diagnostic: 'Telegram cannot search chats by name. Enter a numeric chat ID, a public @username, or chatId:topicId for a topic.',
     };
   }
-  const ready = await readyConnection(context, request);
-  if ('kind' in ready) return ready;
-  const chat = await ready.api.getChat({
+  const api = await connectionApi(context, request);
+  if ('kind' in api) return api;
+  const chat = await api.getChat({
     chatId: threadAddress?.chatId ?? query,
   }, { signal: context.signal });
   context.signal.throwIfAborted();
   if ('kind' in chat) return readFailure(chat);
-  if (threadAddress !== null && !chatSupportsTopics(chat, ready.identity)) {
-    return { kind: 'resolved', candidates: [] };
+  if (threadAddress !== null) {
+    const supportsTopics = await chatSupportsTopics(chat, api, request, context.signal);
+    if (typeof supportsTopics !== 'boolean') return supportsTopics;
+    if (!supportsTopics) return { kind: 'resolved', candidates: [] };
   }
   const candidate = endpointFromChat({
     chatId: chat.id,
@@ -802,7 +984,7 @@ export async function setupTelegramChatEventSource(
   if (chat.type === 'channel') {
     throw new PluginError({
       code: 'telegram_automation_chat_type_unsupported',
-      message: 'Telegram channel posts are not supported as Automation message sources.',
+      message: 'Telegram channel posts are not supported as Workflow message sources.',
     });
   }
   return buildTelegramChatEventSourceSetupResult({
@@ -812,7 +994,31 @@ export async function setupTelegramChatEventSource(
   });
 }
 
-export async function pollTelegramObservations(input: unknown, context: PluginInvocationContext): Promise<ConversationPollResultV1> {
+/** The activated plugin owns identity reuse; credential acquisition stays invocation-scoped. */
+export function createTelegramObservationPoller() {
+  const identities: TelegramPollIdentityCache = new Map();
+  return {
+    poll: (input: unknown, context: PluginInvocationContext) => pollTelegramObservations(input, context, identities),
+    async setup(input: unknown, context: PluginInvocationContext) {
+      const result = await setupTelegramChannels(input, context);
+      identities.clear();
+      return result;
+    },
+    async testConnection(input: unknown, context: PluginInvocationContext) {
+      // Explicit probes keep their fresh bot configuration and privacy read.
+      const result = await testTelegramConnection(input, context);
+      identities.clear();
+      return result;
+    },
+    dispose() { identities.clear(); },
+  };
+}
+
+export async function pollTelegramObservations(
+  input: unknown,
+  context: PluginInvocationContext,
+  identities?: TelegramPollIdentityCache,
+): Promise<ConversationPollResultV1> {
   assertTelegramChannelsCoreCaller(context);
   const request = ConversationPollInputV1Schema.parse(input);
   context.signal.throwIfAborted();
@@ -820,42 +1026,49 @@ export async function pollTelegramObservations(input: unknown, context: PluginIn
   if (invalid) return finalizeTelegramPollResult(request, invalid, context);
   const checkpoint = readTelegramCheckpoint(request.checkpoint);
   if (checkpoint !== null && 'kind' in checkpoint) return finalizeTelegramPollResult(request, checkpoint, context);
-  if (checkpoint !== null) {
-    // Anchor retention before materializing credentials or making provider
-    // effects, so an already-expired checkpoint cannot enter a new poll.
-    const continuityFailure = checkpointHistoryGap(checkpoint, Date.now());
-    if (continuityFailure) return finalizeTelegramPollResult(request, continuityFailure, context);
-  }
-  const ready = await readyConnection(context, request);
+  const nowMs = Date.now();
+  const ready = await readyConnection(context, request, identities);
   if ('kind' in ready) return finalizeTelegramPollResult(request, ready, context);
-  const poll = await ready.api.getUpdates({
-    offset: checkpoint?.offset ?? '-1',
+  // A successful empty read cannot prove the update sequence stayed the same.
+  // Once continuity is uncertain, offset zero inspects without acknowledging
+  // a lower randomized sequence. The saved offset still selects new updates.
+  const inspectQueue = checkpoint !== null && checkpointNeedsQueueInspection(checkpoint, nowMs);
+  const timeoutSeconds = Math.min(TELEGRAM_MAX_LONG_POLL_TIMEOUT_SECONDS, Math.ceil(request.waitMs / 1_000));
+  let poll = await ready.api.getUpdates({
+    offset: inspectQueue ? '0' : checkpoint?.offset ?? '-1',
     initialBaseline: checkpoint === null,
-    limit: request.limit,
-    timeoutSeconds: Math.min(TELEGRAM_MAX_LONG_POLL_TIMEOUT_SECONDS, Math.ceil(request.waitMs / 1_000)),
+    limit: inspectQueue ? TELEGRAM_MAX_GET_UPDATES_LIMIT : request.limit,
+    timeoutSeconds,
   }, { signal: context.signal });
   context.signal.throwIfAborted();
   if (poll.kind !== 'updates') return finalizeTelegramPollResult(request, readFailure(poll), context);
-  // An underfull page proves Telegram had no further update at this point. A
-  // full page proves only forward progress, so it must retain the prior proof
-  // until a later underfull page catches up.
-  const caughtUpAtMs = checkpoint === null || poll.updates.length < request.limit
-    ? Date.now()
-    : checkpoint.caughtUpAtMs;
+  if (inspectQueue && checkpoint !== null) {
+    if (nowMs - checkpoint.caughtUpAtMs >= TELEGRAM_UPDATE_SEQUENCE_IDLE_MS
+      && poll.updates.length > 0
+      && poll.updates.every(update => Number(update.updateId) < Number(checkpoint.offset) - 1)) {
+      return finalizeTelegramPollResult(request, historyGap(
+        'Telegram started a new update sequence.',
+      ), context);
+    }
+    const updates = poll.updates.filter(update => Number(update.updateId) >= Number(checkpoint.offset)).slice(0, request.limit);
+    if (updates.length === 0 && poll.updates.some(update => Number(update.updateId) === Number(checkpoint.offset) - 1)) {
+      // A legacy full page may still await acknowledgement. Its last committed
+      // update proves this is the saved sequence; acknowledge it to see beyond.
+      poll = await ready.api.getUpdates({ offset: checkpoint.offset, limit: request.limit, timeoutSeconds }, { signal: context.signal });
+      context.signal.throwIfAborted();
+      if (poll.kind !== 'updates') return finalizeTelegramPollResult(request, readFailure(poll), context);
+    } else {
+      const last = updates.at(-1);
+      poll = { kind: 'updates', updates, checkpointAfter: last === undefined ? checkpoint.offset : String(Number(last.updateId) + 1) };
+    }
+  }
+  // Preserve the existing idle anchor until a native update actually arrives.
+  const caughtUpAtMs = checkpoint !== null && poll.updates.length === 0 ? checkpoint.caughtUpAtMs : Date.now();
   const observations: ConversationIngressObservedEntryV1[] = [];
   if (checkpoint !== null) {
     for (const update of poll.updates) {
-      const observation = normalizedIngressFromUpdate(update, ready.identity);
-      if (observation !== null) {
-        observations.push({
-          observation,
-          eventCandidate: createTelegramAutomationEventCandidate({
-            identity: ready.identity,
-            update,
-            observation,
-          }),
-        });
-      }
+      const observation = observationEntryFromUpdate(update, ready.identity, 'poll');
+      if (observation !== null) observations.push(observation);
     }
   }
   const checkpointAfterBatch = {
@@ -882,18 +1095,24 @@ export async function pollTelegramObservations(input: unknown, context: PluginIn
 
 export async function deliverTelegramMessage(input: unknown, context: PluginInvocationContext): Promise<ConversationDeliveryResultV1> {
   assertTelegramChannelsCoreCaller(context);
+  return deliverTelegramHostMessage(input, context);
+}
+
+/** Shared provider transport; the caller admits either a Channels operation or a host notification. */
+export async function deliverTelegramHostMessage(input: unknown, context: PluginInvocationContext,
+  attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[]): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
-  if (request.newThread !== undefined) return { kind: 'notReady', reason: 'unsupported' };
-  const ready = await readyConnection(context, request);
-  if ('kind' in ready) return preSendFailureResult(ready);
+  if (attachments?.some(attachment => !attachment.mime.startsWith('image/'))) return { kind: 'notReady', reason: 'unsupported' };
+  if (request.newThread !== undefined && (request.endpoint.kind !== 'shared' || request.endpoint.audience !== 'shared')) {
+    return { kind: 'notReady', reason: 'unsupported' };
+  }
+  const api = await connectionApi(context, request);
+  if ('kind' in api) return preSendFailureResult(api);
   const address = telegramEndpointAddress(request.endpoint);
   if (address === null) return { kind: 'notDelivered', retry: 'never' };
   const { chatId, messageThreadId } = address;
   const requestedThreadId = request.replyContext !== undefined && 'threadId' in request.replyContext
     ? request.replyContext.threadId
-    : undefined;
-  const replyToMessageId = request.replyContext !== undefined && 'replyToMessageId' in request.replyContext
-    ? request.replyContext.replyToMessageId
     : undefined;
   if (
     (messageThreadId === undefined && requestedThreadId !== undefined)
@@ -904,30 +1123,112 @@ export async function deliverTelegramMessage(input: unknown, context: PluginInvo
   ) {
     return { kind: 'notDelivered', retry: 'never' };
   }
-  const chat = await ready.api.getChat({ chatId }, { signal: context.signal });
-  context.signal.throwIfAborted();
-  if ('kind' in chat) return preSendFailureResult(readFailure(chat));
-  if (!endpointMatches(request.endpoint, chat, ready.identity)) return { kind: 'notDelivered', retry: 'never' };
-  if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
-  let result: Awaited<ReturnType<TelegramBotApi['sendMessage']>>;
-  try {
-    result = await ready.api.sendMessage({
-      chatId,
-      // Telegram creates @username entities server-side even without entities
-      // or parse_mode. Fullwidth @ stays readable without growing the native
-      // Unicode-code-point chunk selected by core.
-      text: request.content.text.replaceAll('@', '＠'),
-      suppressLinkPreview: request.linkPreviewPolicy === 'suppress',
-      ...((request.chunkIndex ?? 0) === 0 && replyToMessageId !== undefined
-        ? { replyToMessageId }
-        : {}),
-      ...(messageThreadId === undefined ? {} : { messageThreadId }),
-    }, { signal: context.signal });
-  } catch {
-    // Cancellation or transport loss after sending has no proof of absence.
-    return { kind: 'outcomeUnknown' };
+  const expectedAudience = chatId.startsWith('-') ? 'shared' : 'direct';
+  if (
+    request.endpoint.audience !== expectedAudience
+    || (request.endpoint.kind === 'direct' && expectedAudience !== 'direct')
+    || (request.endpoint.kind === 'shared' && expectedAudience !== 'shared')
+    || (request.endpoint.kind === 'thread' && chatId.startsWith('-100') && messageThreadId === '1')
+  ) {
+    return { kind: 'notDelivered', retry: 'never' };
   }
-  if (result.kind === 'sent') return { kind: 'delivered', providerMessageIds: [result.messageId] };
-  if (result.kind === 'outcomeUnknown') return { kind: 'outcomeUnknown' };
-  return retryResult(result);
+  if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
+  if (request.newThread !== undefined) {
+    if (request.replyContext !== undefined) {
+      return { kind: 'notReady', reason: 'unsupported' };
+    }
+    const chat = await api.getChat({ chatId }, { signal: context.signal });
+    context.signal.throwIfAborted();
+    if ('kind' in chat) return preSendFailureResult(readFailure(chat));
+    if (chat.id !== chatId || chat.type !== 'supergroup' || !chat.isForum) {
+      return { kind: 'notReady', reason: 'unsupported' };
+    }
+    if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
+    // Only the native topic title is shortened; the complete text goes through
+    // the existing Channels splitter and native send owner.
+    const name = Array.from(request.newThread.subject.trim()).slice(0, TELEGRAM_MAX_TOPIC_NAME_CODE_POINTS).join('');
+    let created: Awaited<ReturnType<TelegramBotApi['createForumTopic']>>;
+    try {
+      created = await api.createForumTopic({ chatId, name }, { signal: context.signal });
+    } catch {
+      return { kind: 'outcomeUnknown' };
+    }
+    if (created.kind === 'outcomeUnknown') return created;
+    if (created.kind === 'notSent') return { kind: 'notDelivered', retry: created.retry,
+      ...(created.retryAfterMs === undefined ? {} : { retryAfterMs: created.retryAfterMs }) };
+    const endpoint: ConversationResolvedEndpointV1 = {
+      kind: 'thread', audience: 'shared', id: `${chatId}:${created.messageThreadId}`, parentId: chatId,
+      label: name, ...(chat.label ? { parentLabel: chat.label } : {}),
+    };
+    if (context.signal.aborted) return { kind: 'outcomeUnknown', endpoint };
+    const result = await sendTelegramText({ api, request, chatId,
+      messageThreadId: created.messageThreadId, signal: context.signal });
+    if (result.kind !== 'delivered') return { kind: 'outcomeUnknown', endpoint };
+    const withPhotos = await sendTelegramNotificationPhotos(api, result, chatId, created.messageThreadId, attachments, context.signal);
+    return withPhotos.kind === 'delivered' ? { ...withPhotos, endpoint } : { kind: 'outcomeUnknown', endpoint };
+  }
+  const textResult = await sendTelegramText({ api, request, chatId, messageThreadId, signal: context.signal });
+  return sendTelegramNotificationPhotos(api, textResult, chatId, messageThreadId, attachments, context.signal);
+}
+
+async function sendTelegramNotificationPhotos(api: TelegramBotApi, textResult: ConversationDeliveryResultV1,
+  chatId: string, messageThreadId: string | undefined,
+  attachments: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[] | undefined,
+  signal: AbortSignal): Promise<ConversationDeliveryResultV1> {
+  if (textResult.kind !== 'delivered' || !attachments?.length) return textResult;
+  const providerMessageIds = [...textResult.providerMessageIds];
+  for (const [index, attachment] of attachments.entries()) {
+    let photo: Awaited<ReturnType<TelegramBotApi['sendPhoto']>>;
+    try { photo = await api.sendPhoto({ chatId, filename: attachment.filename, mime: attachment.mime,
+      bytes: attachment.bytes, ...(messageThreadId === undefined ? {} : { messageThreadId }) }, { signal }); }
+    catch { return { kind: 'partial', providerMessageIds, failedChunk: index + 1 }; }
+    if (photo.kind !== 'sent') return { kind: 'partial', providerMessageIds, failedChunk: index + 1 };
+    providerMessageIds.push(photo.messageId);
+  }
+  return { kind: 'delivered', providerMessageIds };
+}
+
+/** Reads the exact selected connection through the Channels-owned current connection boundary. */
+async function readTelegramNotificationConnection(connectionId: string, context: PluginInvocationContext): Promise<ConversationProviderConnectionInputV1 | null> {
+  const connections = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute(
+    { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead },
+    { connectionId }, { signal: context.signal }));
+  const current = connections[connectionId];
+  if (!current || !hasCurrentConversationProviderConnectionV1({ connections: { [connectionId]: current },
+    providerConnectionKey: current.providerConnectionKey, credentialRef: current.credentialRef })) return null;
+  return { v: current.v, connectionId: current.connectionId, providerConnectionKey: current.providerConnectionKey,
+    providerConfigVersion: current.providerConfigVersion, providerConfig: current.providerConfig, credentialRef: current.credentialRef };
+}
+
+export async function setupTelegramNotificationDestination(input: unknown, context: PluginInvocationContext): Promise<ConversationNotificationDestinationSetupResultV1> {
+  const request = ConversationNotificationDestinationSetupInputV1Schema.parse(input);
+  const connection = await readTelegramNotificationConnection('destination' in request ? request.destination.connectionId : request.connectionId, context);
+  if (!connection) return { kind: 'unavailable', reason: 'notification_connection_unavailable' };
+  const config = readConnectionConfig(connection);
+  if (config !== null) return { kind: 'unavailable', reason: 'notification_connection_unavailable' };
+  if ('destination' in request) {
+    return request.destination.newThread === undefined && (/^-?[0-9]+$/.test(request.destination.endpoint.id) || parseCanonicalTelegramThreadIdentity(request.destination.endpoint.id) !== null)
+      ? { kind: 'ready' } : { kind: 'unavailable', reason: 'notification_destination_unavailable' };
+  }
+  const result = await resolveTelegramHostEndpoint({ ...connection, query: request.query }, context);
+  return result.kind === 'resolved'
+    ? { kind: 'resolved', destinations: result.candidates.map(endpoint => ({ connectionId: connection.connectionId, endpoint })) }
+    : { kind: 'unavailable', reason: result.reason };
+}
+
+/** Host notification effect uses the same provider transport after Channels admits current custody. */
+export async function sendTelegramNotification(request: NotificationSendRequest, context: PluginInvocationContext): Promise<NotificationSendResult> {
+  const selected = ConversationNotificationDestinationV1Schema.safeParse(request.destination);
+  const identity = { deliveryId: request.deliveryId, channelId: request.channelId };
+  if (!selected.success) return { ...identity, status: 'failed', code: 'notification_destination_unavailable' };
+  const connection = await readTelegramNotificationConnection(selected.data.connectionId, context);
+  if (!connection) return { ...identity, status: 'failed', code: 'notification_connection_unavailable' };
+  const result = await deliverTelegramHostMessage({ ...connection, endpoint: selected.data.endpoint,
+    ...(selected.data.newThread ? { newThread: selected.data.newThread } : {}), deliveryKey: request.deliveryId,
+    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context,
+  request.attachments);
+  if (result.kind === 'delivered') return { ...identity, status: 'accepted', evidence: 'provider' };
+  if (result.kind === 'outcomeUnknown' || result.kind === 'partial') return { ...identity, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' };
+  return { ...identity, status: 'failed', code: 'notification_delivery_unavailable',
+    retryable: result.kind === 'notDelivered' && result.retry !== 'never' };
 }

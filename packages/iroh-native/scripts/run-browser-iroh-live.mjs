@@ -698,7 +698,7 @@ async function main() {
 
     const machineHandshakeJson = JSON.stringify({
       probe: 'a7.4-browser-machine-alpn',
-      flow: 'file_transfer',
+      flow: 'finite_transfer',
     });
     Object.assign(
       outcome,

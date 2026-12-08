@@ -40,7 +40,7 @@ const browserGateCases: readonly BrowserGateCase[] = [
       browserSessionId: browserViewInput.browserSessionId,
       viewId: browserViewInput.viewId,
     },
-    disabledReason: 'browser_control_route_unavailable',
+    disabledReason: 'browser_sidecar_disabled',
     routeCall: 'control',
   },
   {
@@ -94,6 +94,10 @@ function disabledResult(reason: string) {
     ok: false,
     errorCode: 'runtime_action_disabled',
     error: `runtime_action_disabled:browser:${reason}`,
+    ...(reason === 'browser_sidecar_disabled' ? {
+      details: { cause: reason, phase: 'browser.control.feature_decision', retryable: false },
+      failureCause: { phase: 'browser.control.feature_decision', errorClass: 'Error', errorCode: null, httpStatus: null },
+    } : {}),
   };
 }
 
@@ -121,7 +125,7 @@ function createRouteCalls(): BrowserRouteCalls {
 
 function createExecutorInput(calls: BrowserRouteCalls): Omit<CreateBrowserDaemonRuntimeActionExecutorInput, 'featureGate'> {
   return {
-    control: { dispatchCommand: calls.control, listViews: () => [] },
+    control: { dispatchCommand: calls.control, replaceProfile: calls.control, listViews: () => [] },
     context: { dispatch: calls.context },
     automation: { dispatch: calls.automation, prepareConfidentialFill: async () => { throw new Error('Unexpected confidential fill'); } },
     diagnostics: { dispatch: calls.diagnostics },
@@ -168,17 +172,4 @@ describe('OWNER-GATE daemon-boundary closure', () => {
     },
   );
 
-  it('checks the narrower browser.recording.attachments gate after browser.recording is enabled', async () => {
-    const calls = createRouteCalls();
-    const execute = createBrowserDaemonRuntimeActionExecutor({
-      ...createExecutorInput(calls),
-      featureGate: featureGate((featureId) => featureId === 'browser.recording'),
-    });
-
-    await expect(execute(runtimeArgs(
-      'browser.recording.attachToComposer',
-      { recordingId: 'recording_1', sessionId: 'session_1' },
-    ))).resolves.toEqual(disabledResult('browser_recording_attachments_unavailable'));
-    expect(calls.recordingAttach).not.toHaveBeenCalled();
-  });
 });

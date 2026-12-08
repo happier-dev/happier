@@ -1,19 +1,19 @@
 import type { AgentId, BundledAgentId, CanonicalAgentId } from './types.js';
 import { AGENT_IDS } from './types.js';
 import { mergeAuthoredWithGeneratedAgentFacts, readBundledAgentFact } from './definitions/generatedFacts.js';
-import type { AgentRuntimeModeSwitchKind } from './advancedModes.js';
+import type { AgentSessionModeDescriptor } from '@happier-dev/protocol/plugins/contributions/v2';
+import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { areSameAgentRoutingIdentity } from './agentRoutingIdentity.js';
+import { normalizeBundledAgentRoutingId, resolveAgentIdFromSessionMetadata } from './resolveAgentIdFromSessionMetadata.js';
+import { readAcpSessionModeIntentFromMetadata } from './session/state/bindings/intent.js';
+import type { SessionMetadata } from '@happier-dev/protocol';
+export type { AgentSessionModeDescriptor } from '@happier-dev/protocol/plugins/contributions/v2';
 
 export type AgentSessionModesKind = 'none' | 'acpPolicyPresets' | 'acpAgentModes' | 'staticAgentModes';
 
-export type AgentSessionModeSource = 'none' | 'acp' | 'provider-native';
+export type AgentSessionModeSource = AgentSessionModeDescriptor['source'];
 
-export type AgentSessionModeSemantics = 'none' | 'policy-presets' | 'agent-modes';
-
-export type AgentSessionModeDescriptor = Readonly<{
-  source: AgentSessionModeSource;
-  semantics: AgentSessionModeSemantics;
-  runtimeSwitch: AgentRuntimeModeSwitchKind;
-}>;
+export type AgentSessionModeSemantics = AgentSessionModeDescriptor['semantics'];
 
 /**
  * Session mode surfacing intent for each agent.
@@ -69,4 +69,36 @@ export function getAgentSessionModesKind(agentId: AgentId): AgentSessionModesKin
 export function getAgentSessionModesKind(agentId: AgentId): AgentSessionModesKind | null {
   const descriptor = getAgentSessionModeDescriptor(agentId);
   return descriptor == null ? null : descriptorToSessionModesKind(descriptor);
+}
+
+/**
+ * Happier's agent mode for a native mode id. A descriptor that declares `agentModeIds` keeps only
+ * those ids; any other id (an approval level the permission mapping owns, a persisted override from
+ * an earlier build, or a clear) is Build, returned as null. Other agents keep raw native ids.
+ */
+export function resolveSessionAgentModeId(
+  descriptor: AgentSessionModeDescriptor | null | undefined,
+  modeId: string | null | undefined,
+): string | null {
+  const id = typeof modeId === 'string' ? modeId.trim() : '';
+  if (!id) return null;
+  return !descriptor?.agentModeIds || descriptor.agentModeIds.includes(id) ? id : null;
+}
+
+export function resolveSessionModeKind(
+  metadata: SessionMetadata | null | undefined,
+  readDescriptor?: (agentId: string) => AgentSessionModeDescriptor | null | undefined,
+): 'plan' | null {
+  if (!metadata) return null;
+  const intent = readAcpSessionModeIntentFromMetadata(metadata);
+  const observed = intent === null ? readSessionModesMetadata(metadata) : null;
+  const modeId = intent === null ? observed?.currentModeId : intent.modeId;
+  if (!modeId) return null;
+
+  const agentId = resolveAgentIdFromSessionMetadata(metadata);
+  if (!agentId || (observed && !areSameAgentRoutingIdentity(observed.agentId, agentId))) return null;
+  const routingId = normalizeBundledAgentRoutingId(agentId);
+  const retained = readDescriptor?.(routingId);
+  const descriptor = retained === undefined ? getAgentSessionModeDescriptor(routingId) : retained;
+  return descriptor?.planModeId === modeId ? 'plan' : null;
 }

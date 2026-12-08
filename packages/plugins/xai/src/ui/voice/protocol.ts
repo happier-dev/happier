@@ -1,8 +1,12 @@
 /** xAI Realtime Voice protocol translation. */
 import {
+  createOpenAiRealtimeTurnMapper,
   createVoiceTranscriptLadderMapper,
-  VoiceRealtimeJsonValueSchema,
-  VoiceRealtimeToolCallV1Schema,
+  decodeOpenAiRealtimeToolCall,
+  normalizeOpenAiRealtimeEventType,
+  readOpenAiRealtimeIdentity,
+  describeVoiceToolJsonArguments,
+  projectVoiceRealtimeToolResultOutput,
   type VoiceRealtimeJsonValue,
   type VoiceRealtimeToolResult as VoiceRealtimeToolResultV1,
 } from '@happier-dev/plugin-sdk/voice/client';
@@ -15,11 +19,6 @@ import type {
 import { z } from 'zod/mini';
 
 import type { XaiRealtimeSettingsV1 } from '../../protocol/voice/settings.js';
-import { normalizeXaiRealtimeEventType } from './wire.js';
-
-const MAX_PENDING_TOOL_RESPONSES = 128;
-const MAX_COMPLETED_TOOL_RESPONSES = 512;
-const MAX_PROCESSED_EVENT_IDS = 4_096;
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -44,18 +43,8 @@ function providerEventId(value: unknown): string | null {
   return typeof value === 'string' && value && value.trim() === value ? value : null;
 }
 
-function parseArguments(value: unknown): VoiceRealtimeJsonValue {
-  if (typeof value !== 'string') return null;
-  try { return VoiceRealtimeJsonValueSchema.parse(JSON.parse(value)); } catch { return null; }
-}
-
 function optionalEntries(input: Readonly<Record<string, unknown>>): Record<string, VoiceRealtimeJsonValue> {
   return Object.fromEntries(Object.entries(input).filter((entry): entry is [string, VoiceRealtimeJsonValue] => entry[1] !== null && entry[1] !== undefined));
-}
-
-function deleteOldest<T>(setOrMap: Set<T> | Map<T, unknown>): void {
-  const oldest = setOrMap.keys().next();
-  if (!oldest.done) setOrMap.delete(oldest.value);
 }
 
 export type XaiRealtimeClientToolDefinition = Readonly<{
@@ -96,7 +85,12 @@ export function createXaiSessionUpdate(
         type: 'function',
         name: tool.name,
         description: tool.description,
-        parameters: tool.parameters,
+        // xAI rejects the recursive Workflow branches in spawnSession with
+        // internal_error. Preserve the full host contract as encoded arguments,
+        // using the same codec as other restricted realtime tool providers.
+        parameters: { type: 'object', required: ['arguments_json'], properties: {
+          arguments_json: { type: 'string', description: describeVoiceToolJsonArguments(tool.parameters) },
+        } },
       })),
       turn_detection: turnDetection,
       resumption: { enabled: settings.resumptionEnabled },
@@ -121,15 +115,28 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
   releasePrepared?: RealtimeVoiceProviderProtocol['releasePrepared'];
 }>): RealtimeVoiceProviderProtocol {
   const transcriptLadder = createVoiceTranscriptLadderMapper();
-  const pendingToolCalls = new Map<string, Map<string, ReturnType<typeof VoiceRealtimeToolCallV1Schema.parse>>>();
-  const completedToolResponses = new Set<string>();
-  const processedEventIds = new Set<string>();
-  const activeOutputItems = new Map<string, string>();
+  const pendingToolCalls = new Map<string, Map<string, NonNullable<ReturnType<typeof decodeOpenAiRealtimeToolCall>>>>();
+  const activeOutputItems = new Set<string>();
+  const turn = createOpenAiRealtimeTurnMapper({
+    xai: {
+      takeToolCalls(responseId) {
+        const calls = pendingToolCalls.get(responseId);
+        pendingToolCalls.delete(responseId);
+        return calls;
+      },
+    },
+    stopOutput() {
+      const wasPlaying = activeOutputItems.size > 0;
+      activeOutputItems.clear();
+      return wasPlaying;
+    },
+  });
   let conversationId: string | null = null;
 
   const transcriptEvent = (
     observation: VoiceTranscriptLadderObservation,
   ): VoiceRealtimeCanonicalEvent | null => {
+    if (!transcriptLadder.admitProviderEvent(observation.eventId, false)) return null;
     const event = transcriptLadder.map(observation);
     return event ? { type: 'transcript', event } : null;
   };
@@ -142,65 +149,32 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
     decodeControl(raw: VoiceRealtimeJsonValue): readonly VoiceRealtimeCanonicalEvent[] {
       const event = record(raw);
       if (!event || typeof event.type !== 'string') return [];
-      // Provider identity is the only identity this adapter has. Synthesizing
-      // one from arrival order would be unstable across replay, reconnect and
-      // resumption — and, because only a provider id can be a dedupe key, it
-      // would also let the very events most likely to be resent walk straight
-      // past the duplicate filter and concatenate their text twice. An event
-      // without `event_id` therefore fails closed rather than being admitted
-      // under an id that cannot mean the same thing twice.
       const eventId = providerEventId(event.event_id);
       if (!eventId) return [];
-      const eventType = normalizeXaiRealtimeEventType(event.type);
+      const turnEvents = turn.decodeControl(event, eventId);
+      if (turnEvents) return Object.freeze(turnEvents);
+      const eventType = normalizeOpenAiRealtimeEventType(event.type);
       const result: VoiceRealtimeCanonicalEvent[] = [];
-      if (event.type === 'conversation.created') {
-        const nextConversationId = text(record(event.conversation)?.id);
+      const identity = readOpenAiRealtimeIdentity(event);
+      if (identity?.kind === 'conversation' || (identity?.kind === 'session' && conversationId === null)) {
+        const nextConversationId = identity.id;
         if (nextConversationId && conversationId !== nextConversationId) {
           conversationId = nextConversationId;
           transcriptLadder.beginConversation();
           pendingToolCalls.clear();
-          completedToolResponses.clear();
-          processedEventIds.clear();
           activeOutputItems.clear();
         }
       }
-      if (processedEventIds.has(eventId)) return Object.freeze(result);
-      processedEventIds.add(eventId);
-      while (processedEventIds.size > MAX_PROCESSED_EVENT_IDS) deleteOldest(processedEventIds);
-      if (event.type === 'error') {
-        const code = text(record(event.error)?.code) ?? '';
-        if (/(?:client_secret|auth|token).*(?:expired|invalid)|(?:expired|invalid).*(?:client_secret|auth|token)/iu.test(code)) {
-          result.push({ type: 'auth_expired' });
-        } else {
-          // Provider messages and unknown codes are not safe diagnostics.
-          // Recovery remains with the host's canonical provider-error policy.
-          result.push({ type: 'provider_error',
-            code: code === 'rate_limit_exceeded' ? 'rate_limited' : 'provider_response_invalid',
-            terminal: false });
-        }
-      }
       const itemId = text(event.item_id) ?? text(event.response_id);
-      if (event.type === 'input_audio_buffer.speech_started') {
-        result.push({ type: 'input_speech_started' });
-      } else if (event.type === 'input_audio_buffer.speech_stopped') {
-        result.push({ type: 'input_speech_stopped' });
-      }
       const outputAudioDelta = text(event.delta);
       if (itemId && eventType === 'response.output_audio.delta' && outputAudioDelta) {
         if (!activeOutputItems.has(itemId)) {
           const wasIdle = activeOutputItems.size === 0;
-          activeOutputItems.set(itemId, text(event.response_id) ?? itemId);
+          activeOutputItems.add(itemId);
           result.push(wasIdle
             ? { type: 'assistant_output_started', itemId }
             : { type: 'assistant_output_started' });
         }
-      } else if (
-        itemId
-        && event.type === 'response.output_audio.done'
-        && activeOutputItems.delete(itemId)
-        && activeOutputItems.size === 0
-      ) {
-        result.push({ type: 'assistant_output_stopped' });
       }
       // A missing/blank provider transcript is not an empty transcript: it is an
       // event that carries no text of its own. Passing it through as `null`
@@ -210,7 +184,12 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
         if (mapped) result.push(mapped);
       } else if (itemId && event.type === 'conversation.item.input_audio_transcription.completed') {
         const mapped = transcriptEvent({ itemId, eventId, role: 'user', incoming: text(event.transcript), mode: 'final' });
-        if (mapped) result.push(mapped);
+        if (mapped) {
+          if (mapped.type === 'transcript' && mapped.event.text.trim()) {
+            result.push({ type: 'input_transcript_finished', itemId });
+          }
+          result.push(mapped);
+        }
       } else if (itemId && event.type === 'response.output_audio_transcript.delta') {
         const mapped = transcriptEvent({ itemId, eventId, role: 'assistant', incoming: text(event.delta), mode: 'delta' });
         if (mapped) result.push(mapped);
@@ -224,55 +203,21 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
         const responseId = text(event.response_id);
         const callId = text(event.call_id);
         const toolName = text(event.name);
-        if (responseId && callId && toolName && !completedToolResponses.has(responseId)) {
+        if (responseId && callId && toolName) {
           const calls = pendingToolCalls.get(responseId) ?? new Map();
           if (!calls.has(callId)) {
             const order = typeof event.output_index === 'number' && Number.isInteger(event.output_index) && event.output_index >= 0
               ? event.output_index
               : calls.size;
-            const parsed = VoiceRealtimeToolCallV1Schema.safeParse({
-              v: 1, responseId, callId, toolName, order, arguments: parseArguments(event.arguments),
-            });
-            if (parsed.success) calls.set(callId, parsed.data);
+            const call = decodeOpenAiRealtimeToolCall(event, responseId, order, true);
+            if (call) calls.set(callId, call);
           }
           pendingToolCalls.set(responseId, calls);
-          while (pendingToolCalls.size > MAX_PENDING_TOOL_RESPONSES) deleteOldest(pendingToolCalls);
-        }
-      }
-      if (event.type === 'response.done') {
-        const response = record(event.response);
-        const responseId = text(response?.id) ?? text(event.response_id);
-        // xAI documents `response.done` as the completed response edge and
-        // currently omits `status`; preserve that documented wire while
-        // refusing an explicitly unsuccessful OpenAI-compatible status.
-        const completed = response?.status === undefined || response.status === 'completed';
-        if (responseId) {
-          let stopped = false;
-          for (const [activeItemId, activeResponseId] of activeOutputItems) {
-            if (activeResponseId !== responseId) continue;
-            activeOutputItems.delete(activeItemId);
-            stopped = true;
-          }
-          if (stopped && activeOutputItems.size === 0) result.push({ type: 'assistant_output_stopped' });
-        }
-        const calls = responseId ? pendingToolCalls.get(responseId) : null;
-        if (responseId && calls?.size && !completedToolResponses.has(responseId)) {
-          completedToolResponses.add(responseId);
-          while (completedToolResponses.size > MAX_COMPLETED_TOOL_RESPONSES) deleteOldest(completedToolResponses);
-          pendingToolCalls.delete(responseId);
-          if (completed) {
-            result.push({
-              type: 'tool_calls', responseId,
-              calls: Object.freeze([...calls.values()].sort((left, right) => left.order - right.order || left.callId.localeCompare(right.callId))),
-            });
-          }
         }
       }
       return Object.freeze(result);
     },
     encodeTurnControl(action: VoiceTurnControlAction, payload?: VoiceRealtimeJsonValue): VoiceRealtimeJsonValue | null {
-      if (action === 'cancel_response') return { type: 'response.cancel' };
-      if (action === 'clear_input') return { type: 'input_audio_buffer.clear' };
       if (action === 'send_exact_message') {
         const value = record(payload);
         const content = text(value?.text);
@@ -282,7 +227,7 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
           item: { type: 'force_message', role: 'assistant', interruptible, content: [{ type: 'output_text', text: content }] },
         } : null;
       }
-      return null;
+      return turn.encodeTurnControl(action, payload);
     },
   });
 }
@@ -293,7 +238,7 @@ export function encodeXaiToolResult(result: VoiceRealtimeToolResultV1): VoiceRea
     item: {
       type: 'function_call_output',
       call_id: result.callId,
-      output: JSON.stringify(result.status === 'success' ? result.output : { ok: false, errorCode: result.errorCode }),
+      output: JSON.stringify(projectVoiceRealtimeToolResultOutput(result)),
     },
   };
 }

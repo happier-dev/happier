@@ -3,19 +3,28 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { isDeploymentBackupEvidenceActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isMachineSetupOperationActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { TriageFailureSubjectV1 } from '@happier-dev/triage-protocol/v1';
+import { FailureInvestigationActions } from '@/components/inbox/detail/FailureInvestigationActions';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 
 import type { CustomModalInjectedProps } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
+import { ProjectSetupConsentReviewCard } from '@/components/projects/projectSetup/ProjectSetupSessionReview';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useActionOperation, useFailedActionOperationAttempts } from '@/sync/domains/actionOperations/useActionOperations';
 import { actionOperationAddress } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import {
-    useServerScopedMachine,
-    useSessionListRenderableWithServerScope,
+  useServerScopedMachine,
+  useSessionListRenderableWithServerScope,
 } from '@/sync/domains/state/storage';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -25,503 +34,783 @@ import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
-import { useSessionListHomeObservations } from '@/sync/store/hooks';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { useSessionListHomeObservations, useWorkspaceRefsSelector } from '@/sync/store/hooks';
+import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
+import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useManagedMachineName } from '@/components/approvals/approvalReferenceReading';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 
 import {
-    describeActionOperationStatusLabel,
-    formatActionOperationAge,
-    readActionOperationDestinationSessionId,
-    readActionOperationDestinationServerId,
-    readActionOperationPluginIdentity,
-    resolveActionOperationStatus,
+  describeActionOperationStatusLabel,
+  formatActionOperationAge,
+  readActionOperationDestinationSessionId,
+  readActionOperationDestinationServerId,
+  readActionOperationPluginIdentity,
+  resolveActionOperationStatus,
 } from './actionOperationPresentation';
 import {
-    projectActionOperationDetail,
-    readActionOperationOutputAttachment,
-    type ActionOperationDetailField,
-    type ActionOperationDetailProjection,
+  presentFailure,
+  projectActionOperationDetail,
+  readActionOperationOutputAttachment,
+  type ActionOperationDetailField,
+  type ActionOperationDetailProjection,
 } from './actionOperationDetailPresentation';
 import { resumeActionOperationHandoff } from './resumeActionOperationHandoff';
 import { ActionOperationDetailControls } from './ActionOperationDetailControls';
+import { ActionOperationRecoveryButton } from './ActionOperationRecoveryButton';
+import { OpenDeploymentBackupsButton } from './OpenDeploymentBackupsButton';
+import {
+  AgentIsolationRecovery,
+  AgentIsolationReview,
+} from './AgentIsolationReview';
+import {
+  isAgentIsolationOutcomeUnknown,
+  useAgentIsolationRecovery,
+} from './useAgentIsolationRecovery';
 import { ProjectCommandOutputPane } from './ProjectCommandOutputPane';
+import { MachineSetupStepsChecklist } from './MachineSetupStepsChecklist';
+import { MachineFirewallRecovery } from '@/components/machines/security/network/MachineFirewallRecovery';
 import { projectActionOperationSourceContext } from './actionOperationSourceContext';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { ActionOperationSudoQuestion } from './ActionOperationSudoQuestion';
+import { ActionOperationSshQuestion } from './ActionOperationSshQuestion';
+import { readActionOperationSudoPrompt } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
 
 function translateDetailField(field: ActionOperationDetailField): string {
-    switch (field.id) {
-        case 'strategy': return t('inbox.actionOperations.detailFields.strategy');
-        case 'result': return t('inbox.actionOperations.detailFields.result');
-        case 'session': return t('inbox.actionOperations.detailFields.createdSession');
-        case 'phase': return t('inbox.actionOperations.detailFields.phase');
-        case 'reference': return t('inbox.actionOperations.reference');
-    }
+  switch (field.id) {
+    case 'strategy':
+      return t('inbox.actionOperations.detailFields.strategy');
+    case 'result':
+      return t('inbox.actionOperations.detailFields.result');
+    case 'session':
+      return t('inbox.actionOperations.detailFields.createdSession');
+    case 'phase':
+      return t('inbox.actionOperations.detailFields.phase');
+    case 'reference':
+      return t('inbox.actionOperations.reference');
+  }
 }
 
 function translateDetailFieldValue(
-    field: ActionOperationDetailField,
-    kind: ActionOperationDetailProjection['kind'],
+  field: ActionOperationDetailField,
+  kind: ActionOperationDetailProjection['kind'],
 ): string {
-    if (field.id === 'strategy') {
-        switch (field.value) {
-            case 'native': return t('inbox.actionOperations.forkStrategies.native');
-            case 'provider_native': return t('inbox.actionOperations.forkStrategies.providerNative');
-            case 'acp_fork_latest': return t('inbox.actionOperations.forkStrategies.acpNative');
-            case 'replay': return t('inbox.actionOperations.forkStrategies.replay');
-            case 'auto': return t('inbox.actionOperations.forkStrategies.auto');
-        }
+  if (field.id === 'strategy') {
+    switch (field.value) {
+      case 'native':
+        return t('inbox.actionOperations.forkStrategies.native');
+      case 'provider_native':
+        return t('inbox.actionOperations.forkStrategies.providerNative');
+      case 'acp_fork_latest':
+        return t('inbox.actionOperations.forkStrategies.acpNative');
+      case 'replay':
+        return t('inbox.actionOperations.forkStrategies.replay');
+      case 'auto':
+        return t('inbox.actionOperations.forkStrategies.auto');
     }
-    if (field.id === 'result' && kind === 'spawn') {
-        if (field.value === 'created') return t('inbox.actionOperations.spawnResults.created');
-        if (field.value === 'rejoined') return t('inbox.actionOperations.spawnResults.rejoined');
-    }
-    if (field.id === 'result' && kind === 'handoff' && field.value === 'completed') {
-        return t('inbox.actionOperations.handoffResults.completed');
-    }
-    return field.value;
+  }
+  if (field.id === 'result' && kind === 'spawn') {
+    if (field.value === 'created')
+      return t('inbox.actionOperations.spawnResults.created');
+    if (field.value === 'rejoined')
+      return t('inbox.actionOperations.spawnResults.rejoined');
+  }
+  if (
+    field.id === 'result' &&
+    kind === 'handoff' &&
+    field.value === 'completed'
+  ) {
+    return t('inbox.actionOperations.handoffResults.completed');
+  }
+  return field.value;
 }
 
-function translateRecovery(detail: ActionOperationDetailProjection): string | null {
-    switch (detail.recovery?.kind) {
-        case 'fork_lineage': return t('inbox.actionOperations.recovery.forkLineage');
-        case 'spawn_custody': return t('inbox.actionOperations.recovery.spawnCustody');
-        case 'handoff': return t('inbox.actionOperations.recovery.handoff', {
-            actions: detail.recovery.actions.join(', '),
-        });
-        case undefined: return null;
-    }
+function translateRecovery(
+  detail: ActionOperationDetailProjection,
+): string | null {
+  switch (detail.recovery?.kind) {
+    case 'fork_lineage':
+      return t('inbox.actionOperations.recovery.forkLineage');
+    case 'spawn_custody':
+      return t('inbox.actionOperations.recovery.spawnCustody');
+    case 'handoff':
+      return t('inbox.actionOperations.recovery.handoff', {
+        actions: detail.recovery.actions.join(', '),
+      });
+    case undefined:
+      return null;
+  }
 }
 
-function describeProjectCommandPurpose(purpose: 'setup' | 'teardown' | 'script' | 'exec'): string {
-    switch (purpose) {
-        case 'setup': return t('projects.scripts.output.purpose.setup');
-        case 'teardown': return t('projects.scripts.output.purpose.teardown');
-        case 'exec': return t('projects.scripts.output.purpose.exec');
-        case 'script': return t('projects.scripts.output.purpose.script');
-    }
+function describeProjectCommandPurpose(
+  purpose: 'setup' | 'teardown' | 'script' | 'exec',
+): string {
+  switch (purpose) {
+    case 'setup':
+      return t('projects.scripts.output.purpose.setup');
+    case 'teardown':
+      return t('projects.scripts.output.purpose.teardown');
+    case 'exec':
+      return t('projects.scripts.output.purpose.exec');
+    case 'script':
+      return t('projects.scripts.output.purpose.script');
+  }
 }
 
-export type ActionOperationDetailModalProps = CustomModalInjectedProps & Readonly<{
+export type ActionOperationDetailModalProps = CustomModalInjectedProps &
+  Readonly<{
     serverId: string | null;
     operationId: string;
-}>;
+  }>;
 
-export const ActionOperationDetailModal = React.memo(function ActionOperationDetailModal(
-    props: ActionOperationDetailModalProps,
-) {
+export const ActionOperationDetailModal = React.memo(
+  function ActionOperationDetailModal(props: ActionOperationDetailModalProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
     useServerProfilesGeneration();
-    const operation = useActionOperation(actionOperationAddress(props.serverId, props.operationId));
+    const operation = useActionOperation(
+      actionOperationAddress(props.serverId, props.operationId),
+    );
+    // The Inbox folds a work item's repeated failures into one row; its detail lists each attempt.
+    const attempts = useFailedActionOperationAttempts(
+      props.serverId ? actionOperationAddress(props.serverId, props.operationId) : null,
+    );
+    const isRecordingVisible = useSessionRecordingVisibility();
+    const isolationCheck = useAgentIsolationRecovery(operation);
     const sessionId = operation?.snapshot.scope.sessionId ?? null;
     const exactServerId = operation?.serverId ?? null;
+    const { binding: setupReviewBinding } = useServerCredentialAccountScopeBinding(
+      operation?.snapshot.setupReview ? exactServerId : null,
+    );
+    const setupReviewScope = setupReviewBinding?.isCurrent()
+      && setupReviewBinding.accountId === operation?.snapshot.scope.accountId ? setupReviewBinding.scope : null;
+    // An open setup review is the one decision this operation waits on: it leads, named after its project, and
+    // nothing above it restates the status or the Machine its question already names.
+    const reviewLeads = Boolean(operation?.snapshot.setupReview && setupReviewScope);
+    const reviewWorkspace = reviewLeads && operation?.snapshot.domainRef?.kind === 'projectCommand'
+      ? operation.snapshot.domainRef.sourceWorkspace ?? null : null;
+    const reviewWorkspaceRef = useWorkspaceRefsSelector(React.useCallback((refs) => reviewWorkspace
+      ? refs.find((ref) => ref.id === reviewWorkspace.workspaceId) ?? null : null, [reviewWorkspace?.workspaceId]));
+    const reviewProject = reviewWorkspaceRef ? resolveWorkspaceRefDisplayName(reviewWorkspaceRef)
+      : reviewWorkspace ? resolveWorkspacePathBasenameV1(reviewWorkspace.rootPath) ?? null : null;
     const session = useSessionListRenderableWithServerScope(
-        exactServerId,
-        exactServerId && sessionId ? sessionId : '',
+      exactServerId,
+      exactServerId && sessionId ? sessionId : '',
     );
-    const projectCommandRef = operation ? readActionOperationOutputAttachment(operation.snapshot) : null;
+    const projectCommandRef = operation
+      ? readActionOperationOutputAttachment(operation.snapshot)
+      : null;
     const machine = useServerScopedMachine(
-        projectCommandRef?.serverId ?? exactServerId,
-        projectCommandRef?.machineId ?? (exactServerId ? operation?.snapshot.scope.machineId ?? '' : ''),
+      projectCommandRef?.serverId ?? exactServerId,
+      projectCommandRef?.machineId ??
+        (exactServerId ? (operation?.snapshot.scope.machineId ?? '') : ''),
     );
-    const sessionAddresses = React.useMemo(() => exactServerId && sessionId
-        ? [{ serverId: exactServerId, sessionId }]
-        : [], [exactServerId, sessionId]);
+    const sessionAddresses = React.useMemo(
+      () =>
+        exactServerId && sessionId
+          ? [{ serverId: exactServerId, sessionId }]
+          : [],
+      [exactServerId, sessionId],
+    );
     const audienceContext = useSessionAudienceContext(sessionAddresses);
     const homeObservations = useSessionListHomeObservations();
-    const projectCommandMachineName = projectCommandRef && machine ? getMachineDisplayName(machine) ?? null : null;
+    const projectCommandMachineName =
+      projectCommandRef && machine
+        ? (getMachineDisplayName(machine) ?? null)
+        : null;
     // A managed power operation runs on its controller but concerns the managed guest, which the Machine row names.
-    const managedMachineName = useManagedMachineName(exactServerId,
-        operation?.snapshot.domainRef?.kind === 'managedMachine' ? operation.snapshot.domainRef.id : null);
+    const managedMachineName = useManagedMachineName(
+      exactServerId,
+      operation?.snapshot.domainRef?.kind === 'managedMachine'
+        ? operation.snapshot.domainRef.id
+        : null,
+    );
     const [resumePending, setResumePending] = React.useState(false);
-    const [resumeFeedback, setResumeFeedback] = React.useState<string | null>(null);
+    const [resumeFeedback, setResumeFeedback] = React.useState<string | null>(
+      null,
+    );
     const resumeControllerRef = React.useRef<AbortController | null>(null);
 
     React.useEffect(() => {
-        setResumePending(false);
-        setResumeFeedback(null);
-        return () => {
-            resumeControllerRef.current?.abort();
-        };
+      setResumePending(false);
+      setResumeFeedback(null);
+      return () => {
+        resumeControllerRef.current?.abort();
+      };
     }, [props.operationId, props.serverId]);
 
     React.useEffect(() => {
-        props.setChrome?.({
-            kind: 'card',
-            title: operation?.snapshot.title ?? t('inbox.actionOperations.unavailableTitle'),
-            testID: 'action-operation-detail',
-            titleTestID: 'action-operation-detail-heading',
-            dimensions: { size: 'dialog' },
-        });
-        return () => props.setChrome?.(null);
-    }, [operation?.snapshot.title, props.setChrome]);
+      props.setChrome?.({
+        kind: 'card',
+        title: reviewProject
+          ? t('inbox.actionOperations.setupReviewTitle', { project: reviewProject })
+          : operation?.snapshot.title ?? t('inbox.actionOperations.unavailableTitle'),
+        testID: 'action-operation-detail',
+        titleTestID: 'action-operation-detail-heading',
+        // The dialog preset's own height bound holds the card in the window; its body scrolls inside (FIN P4).
+        scrollHost: 'bounded',
+        bodyScroll: 'auto',
+        dimensions: { size: 'dialog' },
+        // A decision on a phone sits in thumb reach, as every approval review does.
+        ...(reviewLeads ? { phonePresentation: 'sheet' as const } : {}),
+      });
+      return () => props.setChrome?.(null);
+    }, [operation?.snapshot.title, props.setChrome, reviewLeads, reviewProject]);
 
+    const previousOperation = React.useRef(operation);
     React.useEffect(() => {
-        if (operation && isActionOperationTerminal(operation.snapshot.state)) {
-            acknowledgeActionOperationPresented(operation.snapshot, operation.serverId);
-        }
+      const previous = previousOperation.current;
+      previousOperation.current = operation;
+      if (operation && previous && previous.serverId === operation.serverId
+        && previous.snapshot.operationId === operation.snapshot.operationId
+        && !isActionOperationTerminal(previous.snapshot.state)
+        && isActionOperationTerminal(operation.snapshot.state)) {
+        acknowledgeActionOperationPresented(operation.snapshot, operation.serverId);
+      }
     }, [operation]);
 
     if (!operation) {
-        return (
-            <View style={styles.body}>
-                <Text style={styles.message}>{t('inbox.actionOperations.unavailableDescription')}</Text>
-                <RoundButton title={t('common.done')} onPress={props.onClose} testID="action-operation-done" />
-            </View>
-        );
+      return (
+        <View style={styles.body}>
+          <Text style={styles.message}>
+            {t('inbox.actionOperations.unavailableDescription')}
+          </Text>
+          <RoundButton
+            title={t('common.done')}
+            onPress={props.onClose}
+            testID="action-operation-done"
+          />
+        </View>
+      );
     }
 
     const { snapshot, observation } = operation;
     const sourceContext = projectActionOperationSourceContext({
-        serverId: operation.serverId,
-        snapshot,
-        session,
-        machine,
-        managedMachineName,
-        serverProfile: operation.serverId ? getServerProfileById(operation.serverId) : null,
-        audienceScope: operation.serverId ? audienceContext.scopes.get(operation.serverId) : null,
-        homeObservation: operation.serverId ? homeObservations[operation.serverId] ?? null : null,
+      isRecordingVisible,
+      serverId: operation.serverId,
+      snapshot,
+      session,
+      machine,
+      managedMachineName,
+      serverProfile: operation.serverId
+        ? getServerProfileById(operation.serverId)
+        : null,
+      audience: operation.serverId && sessionId
+        ? audienceContext.presentationsBySessionKey.get(sessionAddressKey({ serverId: operation.serverId, sessionId }))
+        : null,
+      homeObservation: operation.serverId
+        ? (homeObservations[operation.serverId] ?? null)
+        : null,
     });
     const status = resolveActionOperationStatus(snapshot, observation);
     const statusLabel = describeActionOperationStatusLabel(status.label);
-    const destinationSessionId = readActionOperationDestinationSessionId(snapshot);
+    const destinationSessionId =
+      readActionOperationDestinationSessionId(snapshot);
     const terminal = isActionOperationTerminal(snapshot.state);
+    const sudoPrompt = readActionOperationSudoPrompt(snapshot);
+    const managedPrompt = readManagedInstallationPromptSnapshot(snapshot);
+    const isolationUnknown = isAgentIsolationOutcomeUnknown(operation);
+    // The receipt only states what happened, as one quiet line; the CHECK's row beneath is the one status
+    // (checking, can't check yet, still applying, nothing left, or what to apply again).
+    const isolationReceipt = isolationUnknown
+      ? { quiet: true, text: t('inbox.actionOperations.isolationRecovery.receiptChecked') }
+      : null;
+    const failedAddress = snapshot.state === 'failed' && operation.serverId ? {
+      serverId: operation.serverId, machineId: snapshot.scope.machineId, operationId: snapshot.operationId,
+    } : null;
+    const isMachineSetup = isMachineSetupOperationActionIdV1(snapshot.actionId);
+    const investigationSubject: TriageFailureSubjectV1 | null = !failedAddress ? null
+      : isDeploymentBackupEvidenceActionIdV1(snapshot.actionId) ? { kind: 'backupRun', operation: failedAddress }
+      : snapshot.domainRef?.kind === 'managedMachine' || isMachineSetup
+        ? { kind: 'managedMachineOperation', operation: failedAddress } : null;
     const pluginIdentity = readActionOperationPluginIdentity(snapshot.actionId);
     const detail = projectActionOperationDetail(snapshot, observation);
+    const recoveryAction = failedAddress ? detail.failure?.recoveryAction : undefined;
     const recoveryDescription = translateRecovery(detail);
-    const showStatusDetail = status.label.kind === 'producer'
-        || status.label.value === 'reconnecting'
-        || status.label.value === 'unavailable';
-    const openSessionId = detail.nextAction?.kind === 'open_session'
+    const showStatusDetail =
+      status.label.kind === 'producer' ||
+      status.label.value === 'reconnecting' ||
+      status.label.value === 'unavailable';
+    const openSessionId =
+      detail.nextAction?.kind === 'open_session'
         ? detail.nextAction.sessionId
         : destinationSessionId;
 
     const requestHandoffResume = () => {
-        if (detail.nextAction?.kind !== 'resume_handoff' || resumePending) return;
-        setResumePending(true);
-        setResumeFeedback(null);
-        const controller = new AbortController();
-        resumeControllerRef.current?.abort();
-        resumeControllerRef.current = controller;
-        const isCurrentRequest = () => !controller.signal.aborted && resumeControllerRef.current === controller;
-        void resumeActionOperationHandoff({
-            serverId: operation.serverId,
-            handoffId: detail.nextAction.handoffId,
-            sessionId: detail.nextAction.sessionId,
-            targetMachineId: detail.nextAction.targetMachineId,
-            signal: controller.signal,
-        }).then((result) => {
-            if (!isCurrentRequest()) return;
-            setResumeFeedback(result.kind === 'requested'
-                ? t('inbox.actionOperations.recovery.resumeRequested')
-                : result.kind === 'not_available'
-                    ? t('inbox.actionOperations.recovery.resumeNoLongerAvailable')
-                    : result.message);
-        }).catch(() => {
-            if (isCurrentRequest()) {
-                setResumeFeedback(t('inbox.actionOperations.recovery.resumeFailed'));
-            }
-        }).finally(() => {
-            if (isCurrentRequest()) setResumePending(false);
+      if (detail.nextAction?.kind !== 'resume_handoff' || resumePending) return;
+      setResumePending(true);
+      setResumeFeedback(null);
+      const controller = new AbortController();
+      resumeControllerRef.current?.abort();
+      resumeControllerRef.current = controller;
+      const isCurrentRequest = () =>
+        !controller.signal.aborted &&
+        resumeControllerRef.current === controller;
+      void resumeActionOperationHandoff({
+        serverId: operation.serverId,
+        handoffId: detail.nextAction.handoffId,
+        sessionId: detail.nextAction.sessionId,
+        targetMachineId: detail.nextAction.targetMachineId,
+        signal: controller.signal,
+      })
+        .then((result) => {
+          if (!isCurrentRequest()) return;
+          setResumeFeedback(
+            result.kind === 'requested'
+              ? t('inbox.actionOperations.recovery.resumeRequested')
+              : result.kind === 'not_available'
+                ? t('inbox.actionOperations.recovery.resumeNoLongerAvailable')
+                : result.message,
+          );
+        })
+        .catch(() => {
+          if (isCurrentRequest()) {
+            setResumeFeedback(
+              t('inbox.actionOperations.recovery.resumeFailed'),
+            );
+          }
+        })
+        .finally(() => {
+          if (isCurrentRequest()) setResumePending(false);
         });
     };
 
+    const setupReviewCard = reviewLeads && setupReviewScope ? (
+      <ProjectSetupConsentReviewCard
+        operation={operation}
+        scope={setupReviewScope}
+        decided={null}
+        canApprovePermissions
+        onDecided={props.onClose}
+      />
+    ) : null;
+    const hasDetailRows = !reviewLeads || Boolean(pluginIdentity) || Boolean(sessionId) || detail.fields.length > 0;
+
     return (
-        <View style={styles.body}>
-            <View accessibilityLiveRegion="polite" style={styles.hero}>
-                {!terminal && observation === 'available' && status.label.kind === 'host' && status.label.value !== 'outcome_uncertain' ? (
-                    <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                ) : (
-                    <Icon
-                        name={snapshot.state === 'succeeded' ? 'check-circle' : snapshot.state === 'failed' ? 'warning-circle' : 'clock'}
-                        size={18}
-                        color={status.tone === 'danger' ? theme.colors.status.error : theme.colors.text.secondary}
-                    />
-                )}
-                <View style={styles.heroCopy}>
-                    <Text style={[styles.status, status.tone === 'danger' ? styles.danger : undefined]}>
-                        {describeActionOperationStatusLabel(status.label.kind === 'host' && status.label.value === 'outcome_uncertain'
-                            ? status.label : { kind: 'host', value: snapshot.state })}
-                    </Text>
-                    {showStatusDetail ? <Text style={styles.progress}>{statusLabel}</Text> : null}
-                    {snapshot.progress?.kind === 'determinate' ? (
-                        <Text style={styles.numeric}>
-                            {t('inbox.actionOperations.progress', {
-                                current: snapshot.progress.current,
-                                total: snapshot.progress.total,
-                            })}
-                        </Text>
-                    ) : null}
-                </View>
-            </View>
-
-            <ItemGroup title={t('inbox.actionOperations.details')}>
-                {pluginIdentity ? (
-                    <Item
-                        mode="info"
-                        title={t('inbox.actionOperations.pluginAction')}
-                        subtitle={pluginIdentity}
-                    />
-                ) : null}
-                <Item
-                    mode="info"
-                    title={t('inbox.actionOperations.machine')}
-                    subtitle={joinHappierFacts(
-                        sourceContext.machineTitle ?? projectCommandRef?.machineId ?? snapshot.scope.machineId,
-                        sessionId ? null : sourceContext.contextLine,
-                    )}
-                />
-                {sessionId ? (
-                    <Item
-                        mode="info"
-                        title={t('inbox.actionOperations.session')}
-                        subtitle={joinHappierFacts(
-                            sourceContext.sessionTitle ?? sessionId,
-                            sourceContext.contextLine,
-                        )}
-                    />
-                ) : null}
-                <Item
-                    mode="info"
-                    title={terminal ? t('inbox.actionOperations.settled') : t('inbox.actionOperations.elapsed')}
-                    subtitle={formatActionOperationAge(snapshot)}
-                />
-                {detail.fields.map((field) => (
-                    <Item
-                        key={field.id}
-                        testID={`action-operation-field.${field.id}`}
-                        mode="info"
-                        title={translateDetailField(field)}
-                        subtitle={translateDetailFieldValue(field, detail.kind)}
-                    />
-                ))}
-            </ItemGroup>
-
-            {detail.projectCommand || detail.machineEnvironment ? (
-                <ItemGroup title={t('projects.scripts.output.title')}>
-                    <Item
-                        testID="action-operation-project-command.target"
-                        mode="info"
-                        title={t('projects.scripts.output.ranOn')}
-                        subtitle={detail.projectCommand ? joinHappierFacts(projectCommandMachineName ?? detail.projectCommand.machineId, detail.projectCommand.cwd)
-                            : projectCommandMachineName ?? detail.machineEnvironment!.machineId}
-                    />
-                    <View style={styles.output}>
-                        <ProjectCommandOutputPane operation={operation} ownerStatesExit title={detail.projectCommand ? describeProjectCommandPurpose(detail.projectCommand.purpose)
-                            : t('managedMachines.creation.setup')} height={280} />
-                    </View>
-                </ItemGroup>
-            ) : null}
-
-            {detail.warning ? (
-                <View
-                    testID="action-operation-warning"
-                    accessibilityLiveRegion="polite"
-                    role="status"
-                    style={styles.warning}
-                >
-                    <Icon name="warning" size={18} color={theme.colors.state.warning.foreground} />
-                    <View style={styles.noticeCopy}>
-                        <Text style={styles.warningTitle}>{t('inbox.actionOperations.warning.cleanupTitle')}</Text>
-                        <Text style={styles.warningBody}>{t('inbox.actionOperations.warning.cleanupDescription')}</Text>
-                        <Text style={styles.warningDetail}>{detail.warning.message}</Text>
-                    </View>
-                </View>
-            ) : null}
-
-            {operation.followUpAttention ? (
-                <View
-                    testID="action-operation-follow-up-attention"
-                    accessibilityLiveRegion="polite"
-                    role="status"
-                    style={styles.warning}
-                >
-                    <Icon name="warning" size={18} color={theme.colors.state.warning.foreground} />
-                    <View style={styles.noticeCopy}>
-                        <Text style={styles.warningTitle}>{operation.followUpAttention}</Text>
-                    </View>
-                </View>
-            ) : null}
-
-            {recoveryDescription ? (
-                <View
-                    testID="action-operation-recovery"
-                    accessibilityLiveRegion="polite"
-                    role="status"
-                    style={styles.recovery}
-                >
-                    <Icon name="info" size={18} color={theme.colors.text.secondary} />
-                    <View style={styles.noticeCopy}>
-                        <Text style={styles.recoveryTitle}>{t('inbox.actionOperations.recovery.title')}</Text>
-                        <Text style={styles.recoveryBody}>{recoveryDescription}</Text>
-                    </View>
-                </View>
-            ) : null}
-
-            {resumeFeedback ? (
-                <Text
-                    testID="action-operation-resume-feedback"
-                    accessibilityLiveRegion="polite"
-                    role="status"
-                    style={styles.cancelFeedback}
-                >
-                    {resumeFeedback}
-                </Text>
-            ) : null}
-
-            {detail.resultSummary.length > 0 ? (
-                <ItemGroup title={t('inbox.actionOperations.resultSummary')}>
-                    {detail.resultSummary.map((row) => (
-                        <Item
-                            key={row.label}
-                            testID={`action-operation-result.${row.label}`}
-                            mode="info"
-                            title={row.label}
-                            subtitle={row.value}
-                            subtitleLines={0}
-                        />
-                    ))}
-                </ItemGroup>
-            ) : null}
-
-            {detail.failure ? (
-                <ItemGroup title={t('common.error')}>
-                    <Item
-                        testID="action-operation-failure"
-                        mode="info"
-                        title={detail.failure.reason}
-                        titleLines={0}
-                    />
-                    {detail.failure.technicalLines.length > 0 ? (
-                        <TechnicalDetailsDisclosure
-                            testID="action-operation-technical-details"
-                            title={t('approvals.technicalDetails')}
-                            lines={detail.failure.technicalLines}
-                        />
-                    ) : null}
-                </ItemGroup>
-            ) : null}
-
-            <ActionOperationDetailControls
-                operation={operation}
-                terminal={terminal}
-                canCancel={Boolean(operation.serverId) && detail.canCancel}
-                onClose={props.onClose}
-                leading={(
-                    <>
-                        {operation.serverId && detail.nextAction?.kind === 'resume_handoff' ? (
-                            <RoundButton
-                                title={t('inbox.actionOperations.recovery.resumeAction')}
-                                testID="action-operation-resume-handoff"
-                                loading={resumePending}
-                                disabled={resumePending || resumeFeedback === t('inbox.actionOperations.recovery.resumeRequested')}
-                                onPress={requestHandoffResume}
-                            />
-                        ) : null}
-                        {openSessionId && readActionOperationDestinationServerId(snapshot, operation.serverId) ? (
-                            <RoundButton
-                                title={t('runs.openSession')}
-                                testID="action-operation-open-session"
-                                onPress={() => {
-                                    router.push(createActivitySurfaceSessionRoute(
-                                        openSessionId,
-                                        readActionOperationDestinationServerId(snapshot, operation.serverId),
-                                    ));
-                                    props.onClose();
-                                }}
-                            />
-                        ) : null}
-                    </>
-                )}
+      <View style={styles.body}>
+        {reviewLeads ? setupReviewCard : <View
+          accessibilityLiveRegion="polite"
+          style={[
+            styles.hero,
+            // Red on the glyph only (FIN ruling, as the Inbox row draws it): a failure reads as glyph + ink word, no band.
+            isolationReceipt?.quiet || status.tone === 'danger' ? styles.heroQuiet : undefined,
+          ]}
+        >
+          {!terminal &&
+          observation === 'available' &&
+          status.label.kind === 'host' &&
+          status.label.value !== 'outcome_uncertain' &&
+          status.label.value !== 'needs_review' ? (
+            <ActivitySpinner size="small" color={theme.colors.text.secondary} />
+          ) : (
+            <Icon
+              name={
+                snapshot.state === 'succeeded'
+                  ? 'check-circle'
+                  : snapshot.state === 'failed'
+                    ? 'warning-circle'
+                    : 'clock'
+              }
+              size={18}
+              color={
+                status.tone === 'danger'
+                  ? theme.colors.status.error
+                  : theme.colors.text.secondary
+              }
             />
-        </View>
+          )}
+          <View style={styles.heroCopy}>
+            <Text
+              testID={
+                isolationReceipt
+                  ? 'action-operation-isolation-receipt'
+                  : undefined
+              }
+              style={[
+                styles.status,
+                isolationReceipt?.quiet ? styles.statusQuiet : undefined,
+              ]}
+            >
+              {isolationReceipt
+                ? isolationReceipt.text
+                : describeActionOperationStatusLabel(
+                    status.label.kind === 'host' &&
+                      (status.label.value === 'outcome_uncertain' ||
+                        status.label.value === 'needs_review')
+                      ? status.label
+                      : { kind: 'host', value: snapshot.state },
+                  )}
+            </Text>
+            {showStatusDetail ? (
+              <Text style={styles.progress}>{statusLabel}</Text>
+            ) : null}
+            {snapshot.progress?.kind === 'determinate' ? (
+              <Text style={styles.numeric}>
+                {t('inbox.actionOperations.progress', {
+                  current: snapshot.progress.current,
+                  total: snapshot.progress.total,
+                })}
+              </Text>
+            ) : null}
+          </View>
+        </View>}
+
+        {isolationUnknown ? (
+          <AgentIsolationRecovery
+            operation={operation}
+            check={isolationCheck}
+          />
+        ) : null}
+
+        {/* Keyed by the Machine's question: a new question never inherits a draft, error or receipt. */}
+        {sudoPrompt ? (
+          <ActionOperationSudoQuestion key={sudoPrompt.id} operation={operation} />
+        ) : null}
+        {snapshot.domainRef?.kind === 'systemTask' && snapshot.domainRef.prompt ? (
+          <ActionOperationSshQuestion key={snapshot.domainRef.id} operation={operation} />
+        ) : null}
+        {managedPrompt ? (
+          <ItemGroup>
+            <Item testID="action-operation-managed-question" mode="info" title={managedPrompt.message}
+              titleLines={0} showChevron={false} />
+          </ItemGroup>
+        ) : null}
+
+        {hasDetailRows ? (
+          <ItemGroup title={t('inbox.actionOperations.details')}>
+          {pluginIdentity ? (
+            <Item
+              mode="info"
+              title={t('inbox.actionOperations.pluginAction')}
+              subtitle={pluginIdentity}
+            />
+          ) : null}
+          {reviewLeads ? null : (
+            <Item
+              mode="info"
+              title={t('inbox.actionOperations.machine')}
+              subtitle={joinHappierFacts(
+                sourceContext.machineTitle ??
+                  projectCommandRef?.machineId ??
+                  snapshot.scope.machineId,
+                sessionId ? null : sourceContext.contextLine,
+              )}
+            />
+          )}
+          {sessionId ? (
+            <Item
+              mode="info"
+              title={t('inbox.actionOperations.session')}
+              subtitle={joinHappierFacts(
+                sourceContext.sessionTitle ?? sessionId,
+                sourceContext.contextLine,
+              )}
+            />
+          ) : null}
+          {/* A held review is waiting, not running: an elapsed time would read as work in progress. */}
+          {reviewLeads ? null : (
+            <Item
+              mode="info"
+              title={
+                terminal
+                  ? t('inbox.actionOperations.settled')
+                  : t('inbox.actionOperations.elapsed')
+              }
+              subtitle={formatActionOperationAge(snapshot)}
+            />
+          )}
+          {detail.fields.map((field) => (
+            <Item
+              key={field.id}
+              testID={`action-operation-field.${field.id}`}
+              mode="info"
+              title={translateDetailField(field)}
+              subtitle={translateDetailFieldValue(field, detail.kind)}
+            />
+          ))}
+          </ItemGroup>
+        ) : null}
+
+        {attempts.length > 1 ? (
+          <ItemGroup title={t('inbox.actionOperations.attempts')}>
+            {/* Newest first, each by its ordinal ("Attempt 3"), the way a Run names its attempts. */}
+            {attempts.map((attempt, index) => (
+              <Item
+                key={attempt.snapshot.operationId}
+                testID={`action-operation-attempt.${attempt.snapshot.operationId}`}
+                mode="info"
+                title={t('workflows.run.attempt', { attempt: String(attempts.length - index) })}
+                subtitle={joinHappierFacts(presentFailure(attempt.snapshot)?.reason
+                  ?? describeActionOperationStatusLabel({ kind: 'host', value: 'failed' }), formatActionOperationAge(attempt.snapshot))}
+              />
+            ))}
+          </ItemGroup>
+        ) : null}
+
+        {detail.agentIsolationReview ? (
+          <AgentIsolationReview
+            operation={operation}
+            detail={detail.agentIsolationReview}
+          />
+        ) : null}
+
+        {detail.machineSetup ? <MachineSetupStepsChecklist operation={operation} attachment={detail.machineSetup} /> : null}
+        {/* The open review already lists the reviewed steps, and nothing has run to show output for. */}
+        {!reviewLeads && detail.projectCommand?.steps?.length ? (
+          <MachineSetupStepsChecklist operation={operation} attachment={detail.projectCommand} stepOutput
+            title={describeProjectCommandPurpose(detail.projectCommand.purpose)} />
+        ) : null}
+        {detail.machineFirewallRecovery ? <MachineFirewallRecovery recovery={detail.machineFirewallRecovery} /> : null}
+
+        {/* Setup without attached output would only restate the status and Machine shown above. */}
+        {!reviewLeads && (detail.projectCommand || detail.machineSetup?.terminalId) ? (
+          <ItemGroup title={t('projects.scripts.output.title')}>
+            <Item
+              testID="action-operation-project-command.target"
+              mode="info"
+              title={t('projects.scripts.output.ranOn')}
+              subtitle={
+                detail.projectCommand
+                  ? joinHappierFacts(
+                      projectCommandMachineName ??
+                        detail.projectCommand.machineId,
+                      detail.projectCommand.cwd,
+                    )
+                  : (projectCommandMachineName ??
+                    detail.machineSetup!.machineId)
+              }
+            />
+            <View style={styles.output}>
+              <ProjectCommandOutputPane
+                operation={operation}
+                ownerStatesExit
+                title={
+                  detail.projectCommand
+                    ? describeProjectCommandPurpose(
+                        detail.projectCommand.purpose,
+                      )
+                    : t('managedMachines.creation.setup')
+                }
+                height={280}
+              />
+            </View>
+          </ItemGroup>
+        ) : null}
+
+        {/* Attention and recovery notices are the page's one tinted notice owner, never a local tile. */}
+        {detail.warning ? (
+          <AttentionBanner
+            testID="action-operation-warning"
+            tone="warning"
+            announce="status"
+            title={detail.warning.title ?? t('inbox.actionOperations.warning.cleanupTitle')}
+            description={detail.warning.description ?? t('inbox.actionOperations.warning.cleanupDescription')}
+            details={detail.warning.description ? undefined : [detail.warning.message]}
+          />
+        ) : null}
+
+        {operation.followUpAttention ? (
+          <AttentionBanner
+            testID="action-operation-follow-up-attention"
+            tone="warning"
+            announce="status"
+            title={operation.followUpAttention}
+          />
+        ) : null}
+
+        {recoveryDescription ? (
+          <AttentionBanner
+            testID="action-operation-recovery"
+            tone="neutral"
+            announce="status"
+            iconName="info"
+            title={t('inbox.actionOperations.recovery.title')}
+            description={recoveryDescription}
+          />
+        ) : null}
+
+        {resumeFeedback ? (
+          <Text
+            testID="action-operation-resume-feedback"
+            accessibilityLiveRegion="polite"
+            role="status"
+            style={styles.cancelFeedback}
+          >
+            {resumeFeedback}
+          </Text>
+        ) : null}
+
+        {detail.resultSummary.length > 0 || detail.resultTechnicalLines.length > 0 ? (
+          <ItemGroup title={t('inbox.actionOperations.resultSummary')}>
+            {detail.resultSummary.map((row) => (
+              <Item
+                key={row.label}
+                testID={`action-operation-result.${row.label}`}
+                mode="info"
+                title={row.label}
+                subtitle={row.value}
+                subtitleLines={0}
+              />
+            ))}
+            {detail.resultTechnicalLines.length > 0 ? (
+              <TechnicalDetailsDisclosure
+                testID="action-operation-result-technical-details"
+                title={t('approvals.technicalDetails')}
+                lines={detail.resultTechnicalLines}
+              />
+            ) : null}
+          </ItemGroup>
+        ) : null}
+
+        {detail.failure ? (
+          <ItemGroup title={t('common.error')}>
+            <Item
+              testID="action-operation-failure"
+              mode="info"
+              title={detail.failure.reason}
+              titleLines={0}
+            />
+            {projectCommandRef?.kind === 'machineSetup' && projectCommandRef.operationId ? (
+              <CountedDisclosureItem
+                testID="action-operation-setup-output"
+                title={t('teams.join.setupPage.seeWhatRan')}
+              >
+                <View style={styles.output}>
+                  <ProjectCommandOutputPane operation={operation} ownerStatesExit
+                    title={t('managedMachines.creation.setup')} height={280} />
+                </View>
+              </CountedDisclosureItem>
+            ) : null}
+            {detail.failure.technicalLines.length > 0 ? (
+              <TechnicalDetailsDisclosure
+                testID="action-operation-technical-details"
+                title={t('approvals.technicalDetails')}
+                lines={detail.failure.technicalLines}
+              />
+            ) : null}
+          </ItemGroup>
+        ) : null}
+
+        {investigationSubject && operation.serverId ? <SectionContentRow>
+          {/* Setup evidence is on the guest. Its Agent actions use the Account's receiver. */}
+          <FailureInvestigationActions subject={investigationSubject} serverId={operation.serverId}
+            controllerMachineId={isMachineSetup ? undefined : snapshot.scope.machineId}
+            compact={false} emphasis={recoveryAction?.kind === 'setup_retry' ? 'secondary' : undefined}
+            testID="action-operation-investigate" />
+        </SectionContentRow> : null}
+
+        {/* The review's own Run setup and Deny are this dialog's actions; Collapse would only repeat its close. */}
+        {reviewLeads ? null : <ActionOperationDetailControls
+          operation={operation}
+          terminal={terminal}
+          canCancel={Boolean(operation.serverId) && detail.canCancel && !setupReviewScope}
+          onClose={props.onClose}
+          leading={
+            <>
+              {recoveryAction && failedAddress ? (
+                <ActionOperationRecoveryButton recovery={recoveryAction} serverId={failedAddress.serverId} onOpened={props.onClose} />
+              ) : null}
+              {detail.nextAction?.kind === 'open_deployment_backups' ? (
+                <OpenDeploymentBackupsButton
+                  serverId={detail.nextAction.serverId}
+                  environmentId={detail.nextAction.environmentId}
+                  onOpened={props.onClose}
+                />
+              ) : null}
+              {operation.serverId &&
+              detail.nextAction?.kind === 'resume_handoff' ? (
+                <RoundButton
+                  title={t('inbox.actionOperations.recovery.resumeAction')}
+                  testID="action-operation-resume-handoff"
+                  loading={resumePending}
+                  disabled={
+                    resumePending ||
+                    resumeFeedback ===
+                      t('inbox.actionOperations.recovery.resumeRequested')
+                  }
+                  onPress={requestHandoffResume}
+                />
+              ) : null}
+              {openSessionId &&
+              readActionOperationDestinationServerId(
+                snapshot,
+                operation.serverId,
+              ) ? (
+                <RoundButton
+                  title={t('runs.openSession')}
+                  testID="action-operation-open-session"
+                  onPress={() => {
+                    router.push(
+                      createActivitySurfaceSessionRoute(
+                        openSessionId,
+                        readActionOperationDestinationServerId(
+                          snapshot,
+                          operation.serverId,
+                        ),
+                      ),
+                    );
+                    props.onClose();
+                  }}
+                />
+              ) : null}
+            </>
+          }
+        />}
+      </View>
     );
-});
+  },
+);
 
 const styles = StyleSheet.create((theme) => ({
-    body: {
-        paddingHorizontal: theme.space.s20,
-        paddingTop: theme.space.s12,
-        paddingBottom: theme.space.s20,
-        gap: theme.space.s12,
-    },
-    hero: {
-        borderRadius: 14,
-        paddingHorizontal: theme.space.s16,
-        paddingVertical: theme.space.s12,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s12,
-        backgroundColor: theme.colors.surface.elevated,
-    },
-    heroCopy: {
-        flex: 1,
-        minWidth: 0,
-        gap: 3,
-    },
-    status: {
-        color: theme.colors.text.primary,
-        fontWeight: '700',
-    },
-    danger: {
-        color: theme.colors.status.error,
-    },
-    progress: {
-        color: theme.colors.text.secondary,
-    },
-    numeric: {
-        color: theme.colors.text.secondary,
-        fontVariant: ['tabular-nums'],
-    },
-    message: {
-        color: theme.colors.text.secondary,
-    },
-    warning: {
-        minHeight: 44,
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: theme.space.s10,
-        padding: theme.space.s16,
-        borderRadius: 14,
-        borderWidth: 1,
-        borderColor: theme.colors.state.warning.border,
-        backgroundColor: theme.colors.state.warning.background,
-    },
-    recovery: {
-        minHeight: 44,
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: theme.space.s10,
-        padding: theme.space.s16,
-        borderRadius: 14,
-        backgroundColor: theme.colors.surface.elevated,
-    },
-    noticeCopy: {
-        flex: 1,
-        gap: 3,
-    },
-    warningTitle: {
-        color: theme.colors.state.warning.foreground,
-        fontWeight: '700',
-    },
-    warningBody: {
-        color: theme.colors.text.primary,
-    },
-    warningDetail: {
-        color: theme.colors.text.secondary,
-    },
-    recoveryTitle: {
-        color: theme.colors.text.primary,
-        fontWeight: '700',
-    },
-    recoveryBody: {
-        color: theme.colors.text.secondary,
-    },
-    output: {
-        paddingHorizontal: theme.space.s12,
-        paddingBottom: theme.space.s12,
-    },
-    cancelFeedback: {
-        color: theme.colors.text.primary,
-    },
+  body: {
+    paddingHorizontal: theme.space.s20,
+    paddingTop: theme.space.s12,
+    paddingBottom: theme.space.s20,
+    gap: theme.space.s12,
+  },
+  hero: {
+    borderRadius: 14,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s12,
+    backgroundColor: theme.colors.surface.elevated,
+  },
+  heroQuiet: {
+    backgroundColor: 'transparent',
+    paddingVertical: 0,
+  },
+  heroCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  status: {
+    color: theme.colors.text.primary,
+    fontWeight: '700',
+  },
+  statusQuiet: {
+    color: theme.colors.text.secondary,
+    fontWeight: '400',
+  },
+  progress: {
+    color: theme.colors.text.secondary,
+  },
+  numeric: {
+    color: theme.colors.text.secondary,
+    fontVariant: ['tabular-nums'],
+  },
+  message: {
+    color: theme.colors.text.secondary,
+  },
+  output: {
+    paddingHorizontal: theme.space.s12,
+    paddingBottom: theme.space.s12,
+  },
+  cancelFeedback: {
+    color: theme.colors.text.primary,
+  },
 }));

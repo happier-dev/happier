@@ -1,14 +1,19 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
-import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { StackedSeriesChart, type HappierSeries } from '@happier-dev/plugin-ui/presentation';
 import { pressTestInstance, renderScreen } from '@/dev/testkit';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { lightTheme } from '@/theme';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { fillUsageMixCalendar, fillUsageTrendCalendar, usageAxisTicks, usageSeriesFrame, usageSourceTimelineSeries, usageVolumeSeries, useUsageSeriesLens, type UsageSeriesChoice } from './usageSeriesPresentation';
-import type { UsageAnalyticsCoverage } from '@happier-dev/protocol';
+import { fillUsageMixCalendar, fillUsageTrendCalendar, usageAxisTicks, usageSeriesValueFormatters, usageSourceTimelineSeries, usageVolumeSeries, useUsageSeriesLens } from './usageSeriesPresentation';
+import { aggregateUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsCoverage, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts';
+import { buildUsageLeaderList } from '@happier-dev/protocol/usage/usageLeaderProjection';
+import { projectUsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageSummary';
+import { ScrubLens, type ScrubLensContent } from './UsageScrubLens';
 
 const coverage = (startMs: number, endMs: number, complete: boolean): UsageAnalyticsCoverage => ({
     status: complete ? 'complete' : 'partial', reasons: complete ? [] : ['incomplete_history'], sources: [],
@@ -19,17 +24,12 @@ const lensSeries = [
     { id: 'claude', label: 'Claude Code', color: '#111', points: [{ id: 'mon', x: 1, label: 'Mon', y: 1200 }, { id: 'tue', x: 2, label: 'Tue', y: 300 }] },
     { id: 'codex', label: 'Codex', color: '#222', points: [{ id: 'mon', x: 1, label: 'Mon', y: 800 }, { id: 'tue', x: 2, label: 'Tue', y: null }] },
 ];
-function LensChart(props: Readonly<{ choice?: (seriesId: string) => UsageSeriesChoice | null }>) {
-    const lens = useUsageSeriesLens({ series: lensSeries, format: (value) => `${value} tok`, accentColor: lightTheme.colors.text.primary,
-        footer: 'API-equivalent', testID: 'lens', ...(props.choice ? { choice: props.choice } : {}) });
-    return <StackedSeriesChart theme={projectPluginUiTheme(lightTheme)} label="Tokens" series={lensSeries} variant="bar" size="full"
+function LensChart(props: Readonly<{ series?: readonly HappierSeries[] }>) {
+    const series = props.series ?? lensSeries;
+    const lens = useUsageSeriesLens({ series, gapLabel: t('usage.board.howYouWork.notRecorded'), gapBucketIds: ['tue'], format: (value) => `${value} tok`, accentColor: lightTheme.colors.text.primary,
+        footer: 'API-equivalent', testID: 'lens' });
+    return <StackedSeriesChart theme={projectPluginUiTheme(lightTheme)} label="Tokens" series={series} variant="bar" size="full"
         width={320} showReadout={false} testID="chart" {...lens} />;
-}
-type StubGesture = Readonly<{ __handlers: Record<string, (event: { x: number }) => void>; __config: Record<string, unknown> }>;
-function lensTap(screen: Awaited<ReturnType<typeof renderScreen>>): StubGesture {
-    const detector = screen.findByType('GestureDetector' as never);
-    const [, exclusive] = (detector.props.gesture as { gestures: readonly [StubGesture, { gestures: readonly StubGesture[] }] }).gestures;
-    return exclusive.gestures[1]!;
 }
 
 describe('the all-series lens', () => {
@@ -53,40 +53,224 @@ describe('the all-series lens', () => {
         expect(lens).toBeTruthy();
         // Read only the painted lens: a fabricated partial total would add another value here.
         const lensText = lens.findAllByType(Text).map(node => node.props.children);
-        expect(lensText).toContain(t('common.unavailable'));
+        expect(lensText).toContain(t('usage.board.howYouWork.notRecorded'));
         expect(lensText.filter(value => typeof value === 'string' && value.endsWith(' tok'))).toEqual(['300 tok']);
-    });
-    it('lets a held lens narrow to one series, and only while it is held', async () => {
-        const chosen: string[] = [];
-        const choice = (seriesId: string): UsageSeriesChoice => ({ onPress: () => chosen.push(seriesId), pressLabel: `Show only ${seriesId}`, selected: false });
-        const screen = await renderScreen(<LensChart choice={choice} />);
-        act(() => pressTestInstance(screen.findByTestId('chart-bucket-mon'), 'bucket'));
-        // Following the reader is passive: nothing in the lens takes a press.
-        expect(screen.findAllHostsByTestId('lens-lens-row-codex')).toHaveLength(0);
-        act(() => lensTap(screen).__handlers.onEnd!({ x: 10 }));
-        const row = screen.findByTestId('lens-lens-row-codex')!;
-        expect(row.props.accessibilityLabel).toBe('Show only codex');
-        act(() => pressTestInstance(row, 'row'));
-        expect(chosen).toEqual(['codex']);
-        // Tapping the held bucket again lets it go.
-        act(() => lensTap(screen).__handlers.onEnd!({ x: 10 }));
-        expect(screen.findAllHostsByTestId('lens-lens-row-codex')).toHaveLength(0);
     });
 });
 
 describe('usage projection into the shared series renderer', () => {
+    it.each(['tokens', 'cost'] as const)('keeps the five leading %s series and conserves everything else in Other', (metric) => {
+        const leader = (key: string, value: number) => {
+            const tokens = { input: value, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: value };
+            const cost = { reportedUsd: value, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' as const };
+            return { key, eventCount: 1, tokens, cost, sources: [{ source: 'runtime', path: 'runtime' as const,
+                execution: 'happier' as const, eventCount: 1, tokens, cost }] };
+        };
+        const { series } = usageSourceTimelineSeries({
+            timeline: [
+                { bucketStartMs: 0, bucketEndMs: 10, leaders: [leader('a', 1), leader('b', 2), leader('c', 3), leader('d', 4), leader('e', 5), leader('f', 6)] },
+                { bucketStartMs: 10, bucketEndMs: 20, leaders: [leader('a', 10), leader('g', 11)] },
+                { bucketStartMs: 20, bucketEndMs: 30, leaders: [leader('f', 1)] },
+            ],
+            range: null, metric, costSelection: { kind: 'reported', currency: 'USD' },
+            dimensionKey: key => key, label: key => key, color: () => 'ink', bucketLabel: String,
+        });
+        expect(series.map(entry => entry.id)).toEqual(['a', 'g', 'f', 'e', 'd', '__other__']);
+        expect(series.at(-1)?.points.map(point => point.y)).toEqual([5, null, null]);
+        expect(series.at(-1)?.sourceDetails?.['0']?.map(part => part.value).sort()).toEqual([2, 3]);
+        expect([0, 1, 2].map(index => series.reduce((sum, entry) => sum + (entry.points[index]?.y ?? 0), 0))).toEqual([21, 21, 1]);
+    });
+    it('shows zero for a recorded bucket without the selected Agent and leaves unread buckets unknown', () => {
+        const day = 86_400_000;
+        const tokens = { input: 12, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 };
+        const cost = { reportedUsd: 1, estimatedUsd: null, currency: 'USD' };
+        const { series } = usageSourceTimelineSeries({
+            timeline: [{ bucketStartMs: 0, bucketEndMs: day, leaders: [
+                { key: 'codex', eventCount: 1, tokens, cost, sources: [
+                    { source: 'runtime', path: 'runtime', execution: 'happier', eventCount: 1, tokens, cost },
+                ] },
+            ] }],
+            range: { startMs: 0, endMs: 3 * day, granularity: 'day', timeZoneOffsetMinutes: 0 },
+            coverage: coverage(0, 3 * day, false), recordedBucketStarts: new Set([0, day]),
+            metric: 'tokens', costSelection: null, dimensionKey: key => key, label: key => key,
+            color: () => 'ink', bucketLabel: String,
+        });
+        expect(series[0]?.points.map(point => point.y)).toEqual([12, 0, null]);
+    });
+    it('retains known source measurements beside unknown source partitions', () => {
+        const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+        const unknown = { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
+        const known = { ...unknown, total: 12 };
+        const { series } = usageSourceTimelineSeries({ timeline: [{ bucketStartMs: 0, bucketEndMs: 10, leaders: [
+            { key: 'claude:local', eventCount: 1, tokens: unknown, cost, sources: [
+                { source: 'native', path: 'native', execution: 'outside', eventCount: 1, tokens: unknown, cost },
+                { source: 'runtime', path: 'runtime', execution: 'happier', eventCount: 1, tokens: known, cost },
+            ] },
+        ] }], range: null, metric: 'tokens', costSelection: null, dimensionKey: key => key.split(':')[0]!,
+            label: key => key, color: () => 'ink', bucketLabel: String });
+        expect(series[0]?.points[0]?.y).toBe(12);
+        expect(series[0]?.sourceDetails?.['0']?.map(part => part.value)).toEqual([null, 12]);
+    });
+
+    it('tells apart captures that share a title by how each was counted (lab fidelity D14)', () => {
+        const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+        const tokens = (total: number) => ({ input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total });
+        // A live capture and its log replay are both "usage" for the same Agent and execution.
+        const project = (paths: readonly ('runtime' | 'native')[]) => usageSourceTimelineSeries({ timeline: [{ bucketStartMs: 0, bucketEndMs: 10,
+            leaders: [{ key: 'codex:local', eventCount: 2, tokens: tokens(63_400), cost, sources: paths.map((path, index) => (
+                { source: path, path, execution: 'happier' as const, eventCount: 1, tokens: tokens(index === 0 ? 63_400 : 0), cost })) }] }],
+            range: null, metric: 'tokens', costSelection: null, dimensionKey: key => key.split(':')[0]!,
+            label: key => key, color: () => 'ink', bucketLabel: String }).series[0]!.sourceDetails!['0']!;
+        const both = project(['native', 'runtime']);
+        expect(new Set(both.map(part => part.label)).size).toBe(2);
+        expect(both.map(part => part.label).join('\n')).toContain(t('usage.board.page.sourceKindFromLogs'));
+        // A capture with no look-alike keeps its plain name.
+        expect(project(['native'])[0]!.label).not.toContain(t('usage.board.page.sourceKindFromLogs'));
+    });
+
+    it.each(['tokens', 'cost'] as const)('combines repeated engine source partitions with unique stable lens keys for %s', async (metric) => {
+        const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
+        const cost = { reportedUsd: 0, estimatedUsd: 9, currency: 'USD' };
+        // These distinct raw sources can share a title (native/runtime both say Usage).
+        const sources = ['claude-assistant-usage', 'claude-sdk-result', 'native', 'runtime'].map(source => ({
+            source, path: 'unknown' as const, execution: 'unknown' as const, eventCount: 1, tokens, cost,
+        }));
+        const leaders = ['claude:local', 'claude:remote', 'codex:local'].map(key => ({ key, eventCount: 4,
+            tokens: { ...tokens, input: 20, total: 20 }, cost: { ...cost, estimatedUsd: 36 }, sources }));
+        const project = (entries: typeof leaders) => usageSourceTimelineSeries({
+            timeline: [{ bucketStartMs: 0, bucketEndMs: 10, leaders: entries }], range: null, metric,
+            costSelection: { kind: 'estimated', currency: 'USD', mode: 'auto' },
+            dimensionKey: key => key.split(':')[0]!, label: key => key, color: () => 'ink', bucketLabel: String,
+        }).series;
+        const series = project(leaders);
+        const claude = series.find(entry => entry.id === 'claude')!;
+        const screen = await renderScreen(<LensChart series={series} />);
+        const rows: ScrubLensContent['rows'] = screen.findByType(ScrubLens).props.resolveContent(0)!.rows;
+        expect(new Set(rows.map(row => row.id ?? row.label)).size).toBe(rows.length);
+        expect(rows.every(row => row.id !== undefined)).toBe(true);
+        expect(claude.sourceDetails?.['0']).toHaveLength(sources.length);
+        expect(claude.sourceDetails?.['0']?.map(part => part.value)).toEqual(sources.map(() => metric === 'tokens' ? 10 : 18));
+        const before = rows.map(row => ({ id: row.id, label: row.label, value: row.value }));
+        await screen.update(<LensChart series={project([...leaders].reverse())} />);
+        const nextRows: ScrubLensContent['rows'] = screen.findByType(ScrubLens).props.resolveContent(0)!.rows;
+        expect(nextRows.map(row => ({ id: row.id, label: row.label, value: row.value })))
+            .toEqual(expect.arrayContaining(before));
+    });
+    it.each([
+        { name: 'unpriced', amount: null, currency: 'USD', label: 'usage.board.page.costRowPartUnpriced' },
+        { name: 'other-currency', amount: 4, currency: 'EUR', label: 'usage.board.page.costBasisUnavailable' },
+    ] as const)('keeps the $name explanation in either engine order after rich or compact delivery', async ({ amount, currency, label }) => {
+        const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
+        const contribution = (backendMode: string, reportedUsd: number | null, currency: string) => ({
+            id: backendMode, eventCount: 1, observedAtMs: 1, agentId: 'codex', backendMode,
+            sessionId: null, turnId: null, modelId: null, machineId: null, projectKey: null, workspaceId: null,
+            source: 'runtime', sourceContext: { path: 'runtime' as const, execution: 'happier' as const },
+            tokens, cost: { reportedUsd, estimatedUsd: null, currency },
+        });
+        const contributions = [contribution('local', 3, 'USD'), contribution('remote', amount, currency)];
+        const rich: UsageAnalyticsQueryResponse = { v: 1, contributions,
+            totals: { eventCount: contributions.length, tokens: { ...tokens, input: 10, total: 10 },
+                cost: aggregateUsageContributionCosts(contributions, 'reported') },
+            engineTimeline: [{ bucketStartMs: 0, bucketEndMs: 10,
+                leaders: buildUsageLeaderList(contributions, 'engine', 2, 'reported', new Map(), true)! }],
+        };
+        const { selection, accounting } = projectUsagePageCost(rich, 'reported');
+        expect(selection).toMatchObject({ kind: 'reported', currency: 'USD', mode: 'reported' });
+        const request = UsageAnalyticsQueryRequestSchema.parse({ costMode: 'reported' });
+        const compact = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify(projectUsageAnalyticsSummary(accounting, request))));
+
+        for (const [delivery, response] of [['rich', accounting], ['compact', compact]] as const) {
+            const bucket = response.engineTimeline![0]!;
+            const project = (leaders: typeof bucket.leaders) => usageSourceTimelineSeries({
+                timeline: [{ ...bucket, leaders }], range: null, metric: 'cost', costSelection: selection,
+                dimensionKey: key => key.split(':')[0]!, label: key => key, color: () => 'ink', bucketLabel: String,
+            }).series;
+            const screen = await renderScreen(<LensChart series={project(bucket.leaders)} />);
+            const readSource = () => {
+                const rows: ScrubLensContent['rows'] = screen.findByType(ScrubLens).props.resolveContent(0)!.rows;
+                expect(rows).toHaveLength(2);
+                return rows[1]!;
+            };
+            const forward = readSource();
+            await screen.update(<LensChart series={project([...bucket.leaders].reverse())} />);
+            const reverse = readSource();
+
+            expect(forward).toMatchObject({ value: '3 tok' });
+            expect(reverse).toEqual(forward);
+            expect.soft(forward.label, delivery).toContain(t(label));
+            await screen.unmount();
+        }
+    });
+
     it('retains known cost from older unpartitioned buckets beside source-partitioned buckets', () => {
         const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
         const cost = { reportedUsd: 0, estimatedUsd: 9, currency: 'USD', costSource: 'pricing_estimate' as const };
-        const series = usageSourceTimelineSeries({ timeline: [
+        const { series } = usageSourceTimelineSeries({ timeline: [
             { bucketStartMs: 0, bucketEndMs: 10, leaders: [{ key: 'claude', eventCount: 1, tokens, cost }] },
             { bucketStartMs: 10, bucketEndMs: 20, leaders: [{ key: 'claude', eventCount: 1, tokens, cost,
                 sources: [{ source: 'native', path: 'native', execution: 'outside', eventCount: 1, tokens, cost }] }] },
-        ], range: null, metric: 'cost', costMode: 'auto', costSelection: { kind: 'estimated', currency: 'USD', mode: 'auto' },
+        ], range: null, metric: 'cost', costSelection: { kind: 'estimated', currency: 'USD', mode: 'auto' },
         dimensionKey: key => key, label: key => key, color: () => 'ink', bucketLabel: String });
         expect(series[0]?.points.map(point => point.y)).toEqual([9, 9]);
         expect(series[0]?.fillPattern).toBeUndefined();
     });
+    it('keeps the token value unavailable for an unpartitioned bucket without token measurements', () => {
+        const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
+        const cost = { reportedUsd: 0, estimatedUsd: 9, currency: 'USD', costSource: 'pricing_estimate' as const };
+        const { series, bucketFacts } = usageSourceTimelineSeries({ timeline: [
+            { bucketStartMs: 0, bucketEndMs: 10, leaders: [{ key: 'claude', eventCount: 1, cost }] },
+            { bucketStartMs: 10, bucketEndMs: 20, leaders: [{ key: 'claude', eventCount: 1, tokens, cost,
+                sources: [{ source: 'native', path: 'native', execution: 'outside', eventCount: 1, tokens, cost }] }] },
+        ], range: null, metric: 'tokens', costSelection: null, collectBucketFacts: true,
+        dimensionKey: key => key, label: key => key, color: () => 'ink', bucketLabel: String });
+        expect(series[0]?.points.map(point => point.y)).toEqual([null, 5]);
+        expect(bucketFacts?.incompleteBucketStarts.has(0)).toBe(true);
+    });
+    it.each(['tokens', 'cost'] as const)('fills an absent Agent with zero only in recorded %s buckets', (metric) => {
+        const day = 86_400_000;
+        const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
+        const cost = { reportedUsd: 2, estimatedUsd: null, currency: 'USD' as const, costSource: 'provider_reported' as const };
+        const source = { source: 'runtime', path: 'runtime' as const, execution: 'happier' as const, eventCount: 1, tokens, cost };
+        const bucket = (index: number, key: string, partitioned = true) => ({
+            bucketStartMs: index * day, bucketEndMs: (index + 1) * day,
+            leaders: [{ key, eventCount: 1, tokens, cost, ...(partitioned ? { sources: [source] } : {}) }],
+        });
+        const partial = coverage(0, 4 * day, false);
+        const project = (evidence: UsageAnalyticsCoverage) => usageSourceTimelineSeries({
+            timeline: [bucket(0, 'claude'), bucket(1, 'codex'), bucket(3, 'codex', false)],
+            range: { startMs: 0, endMs: 4 * day, granularity: 'day', timeZoneOffsetMinutes: 0 },
+            coverage: evidence, metric, costSelection: { kind: 'reported', currency: 'USD' }, collectBucketFacts: true,
+            dimensionKey: key => key, label: key => key, color: () => 'ink', bucketLabel: String,
+        });
+        const actual = project(partial);
+        const amount = metric === 'tokens' ? 5 : 2;
+        expect(Object.fromEntries(actual.series.map(series => [series.id, series.points.map(point => point.y)]))).toEqual({
+            claude: [amount, 0, null, null], codex: [0, amount, null, amount],
+        });
+        expect([...actual.bucketFacts!.incompleteBucketStarts]).toEqual([]);
+        const truncated = project({ ...partial, reasons: [...partial.reasons, 'ranked_truncation'] });
+        expect(truncated.series.find(series => series.id === 'claude')?.points[1]?.y).toBeNull();
+    });
+
+    it('keeps outside execution in the lens without marking measured spans as partial', () => {
+        const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
+        const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
+        const { series, bucketFacts } = usageSourceTimelineSeries({
+            timeline: [0, 10].map(bucketStartMs => ({
+                bucketStartMs, bucketEndMs: bucketStartMs + 10, leaders: [{
+                    key: 'codex', eventCount: 1, tokens, cost,
+                    sources: [{ source: 'native', path: 'native', execution: 'outside', eventCount: 1, tokens, cost }],
+                }],
+            })),
+            coverage: coverage(0, 20, false), range: null, metric: 'tokens', collectBucketFacts: true,
+            costSelection: null, dimensionKey: key => key, label: key => key, color: () => 'ink', bucketLabel: String,
+        });
+        expect(series[0]?.points.map(point => point.y)).toEqual([5, 5]);
+        expect(series[0]?.fillPattern).toBeUndefined();
+        expect(series[0]?.sourceDetails?.['0']?.[0]?.execution).toBe('outside');
+        expect([...bucketFacts!.incompleteBucketStarts]).toEqual([]);
+    });
+
     it('keeps source appearance orthogonal to dimension hue and missing calendar evidence', () => {
         const day = 86_400_000;
         const tokens = { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 5 };
@@ -95,14 +279,14 @@ describe('usage projection into the shared series renderer', () => {
             { source: 'runtime', path: 'runtime' as const, execution: 'happier' as const, eventCount: 1, tokens, cost },
             { source: 'native', path: 'native' as const, execution: 'outside' as const, eventCount: 1, tokens, cost },
         ];
-        const series = usageSourceTimelineSeries({ timeline: [
+        const { series } = usageSourceTimelineSeries({ timeline: [
             { bucketStartMs: 0, bucketEndMs: day, leaders: [
                 { key: 'model:local', eventCount: 1, tokens, cost, sources: [sources[0]!] },
                 { key: 'model:remote', eventCount: 1, tokens, cost, sources: [sources[1]!] },
             ] },
             { bucketStartMs: day * 2, bucketEndMs: day * 3, leaders: [{ key: 'model:local', eventCount: 1, tokens, cost, sources: [sources[0]!] }] },
         ], range: { startMs: 0, endMs: day * 3, granularity: 'day', timeZoneOffsetMinutes: 0 }, coverage: coverage(0, day * 3, false),
-        metric: 'tokens', costMode: 'auto', dimensionKey: key => key.split(':')[0]!, label: key => key, color: index => `hue-${index}`, bucketLabel: String });
+        metric: 'tokens', costSelection: null, dimensionKey: key => key.split(':')[0]!, label: key => key, color: index => `hue-${index}`, bucketLabel: String });
         expect(series.map(entry => ({ color: entry.color, values: entry.points.map(point => point.y) }))).toEqual([
             { color: 'hue-0', values: [10, null, 5] },
         ]);
@@ -112,19 +296,17 @@ describe('usage projection into the shared series renderer', () => {
         ]);
         expect(series[0]!.sourceDetails?.['0']?.every(part => !part.label.includes('runtime'))).toBe(true);
         expect(usageSourceTimelineSeries({ timeline: [{ bucketStartMs: 0, bucketEndMs: day, leaders: [{ key: 'old', eventCount: 1, tokens, cost }] }],
-            range: null, metric: 'tokens', costMode: 'auto', dimensionKey: key => key, label: key => key, color: () => 'ink', bucketLabel: String })).toEqual([]);
+            range: null, metric: 'tokens', costSelection: null, dimensionKey: key => key, label: key => key, color: () => 'ink', bucketLabel: String }).series).toEqual([]);
     });
     it('retains older accounting buckets and the current currency in exact selected values', async () => {
         const points = Array.from({ length: 40 }, (_, index) => ({ timestamp: 1_710_000_000 + index * 86_400, tokens: index, cost: index === 0 ? 0.00004 : index, reportCount: 1 }));
         const screen = await renderScreen(<StackedSeriesChart theme={projectPluginUiTheme(lightTheme)} label="Cost"
-            series={usageVolumeSeries(points, 'cost', 'Cost EUR', lightTheme.colors.text.link)} variant="bar" size="full" testID="volume"
-            renderFrame={usageSeriesFrame(points.length)} />);
+            series={usageVolumeSeries(points, 'cost', 'Cost EUR', lightTheme.colors.text.link)} variant="bar" size="full" testID="volume" />);
         expect(screen.findAllHostsByTestId('volume-bar-0-0')).toHaveLength(1);
         expect(screen.findByTestId('volume')?.props.accessibilityLabel).toContain('Cost EUR 0.00004');
         const first = screen.findByTestId(`volume-bucket-${points[0]!.timestamp}`);
         act(() => pressTestInstance(first, 'volume-bucket'));
         expect(screen.getTextContent()).toContain('0.00004');
-        expect(screen.findByType('ScrollView' as never).props.horizontal).toBe(true);
     });
     it('keeps missing request counts unavailable while a witnessed zero remains zero', () => {
         const series = usageVolumeSeries([
@@ -201,4 +383,19 @@ describe('usage axis ticks', () => {
         expect(month.map((tick) => tick.bucket)).toEqual([0, 7, 15, 22, 29]);
         expect(month.every((tick) => tick.label === `d${tick.bucket}`)).toBe(true);
     });
+});
+
+// The cost scale read "$12.00 · $6.00 · $0.00" on Costs (M33): a round scale step is a whole amount, and the lab's money
+// says whole amounts without cents ("$200", "$130") while a fractional amount keeps its cents ("$4.80").
+describe('usageSeriesValueFormatters', () => {
+  it('says a whole amount without cents and keeps the cents of a fractional one', () => {
+    const { valueFormatter: format, formattedReadings } = usageSeriesValueFormatters('cost', 'USD');
+    expect(format(12)).toBe('$12');
+    expect(formattedReadings?.(12)).toBe('$12.00');
+    expect(format(0)).toBe('$0');
+    expect(format(1200)).toBe('$1,200');
+    expect(format(4.8)).toBe('$4.80');
+    expect(format(27.16)).toBe('$27.16');
+    expect(format(0.0042)).toBe('$0.0042');
+  });
 });

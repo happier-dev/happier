@@ -16,9 +16,22 @@ import type {
 import { teamCredentialResourcesQueryKeyV1, mergeTeamCredentialUsagePages } from '@happier-dev/protocol/teams';
 import type { HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { homeDomainFailureFromSnapshotError } from '@/sync/domains/teams/teamSnapshotFailure';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
-import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
+import { getUsagePeriodDefinition, type UsagePeriod } from '@/sync/api/account/usagePeriods';
+import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import {
+    areServerAccountScopesEqual,
+    readServerAccountScopeOwnerLifetime,
+    serverAccountScopedResourceKey,
+    type ServerAccountScope,
+    type ServerAccountScopeLifetime,
+} from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
+import { serverAccountScopedTeamResourceKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
 import {
     loadMoreTeamCredentialResources,
     observeTeamCredentialResource,
@@ -42,9 +55,15 @@ import {
     getTeamCredentialResourcesSnapshot,
     readTeamCredentialResource,
     subscribeTeamsSnapshots,
+    teamCredentialActivityPages,
+    teamCredentialLimitObservations,
+    teamCredentialLimitsObservationKey,
+    teamCredentialSourceCandidateObservations,
+    teamCredentialUsageObservations,
 } from '@/sync/store/teams/teamsSnapshots';
 
-import { useTeamPagedList, type TeamPagedList } from './useTeamPagedList';
+import { useTeamObservedPagedList } from './useTeamObservedPagedList';
+import type { TeamPagedList } from './useTeamPagedList';
 import {
     composeTeamCredentialProviderSourceOffer,
     type TeamCredentialSourceCandidatePresentationV1,
@@ -104,8 +123,10 @@ export function useTeamCredentialResource(params: Readonly<{
         return observeTeamCredentialResource({ serverId, accountId }, { serverId: addressServerId, teamId }, resourceId);
     }, [active, serverId, accountId, addressServerId, teamId, resourceId]);
 
+    const subscribe = React.useCallback((listener: () => void) =>
+        subscribeTeamsSnapshots(listener, { scopes: scope ? [scope] : [], slices: ['credentialResources'] }), [scope]);
     const snapshot = React.useSyncExternalStore(
-        subscribeTeamsSnapshots,
+        subscribe,
         () => (active ? getTeamCredentialResourceSnapshot(scope, address, resourceId) : null),
         () => null,
     );
@@ -136,31 +157,37 @@ export type TeamCredentialResourceCatalogProjection = Readonly<{
     reload: () => Promise<void>;
 }>;
 
-/** The independent least-privilege recipient catalog used by read-only detail. */
+/** The independent least-privilege recipient catalog used by inventory and exact read-only detail. */
 export function useTeamCredentialResourceCatalog(params: Readonly<{
     scope: ServerAccountScope | null;
     address: TeamAddress | null;
     enabled: boolean;
+    /** Requires only this row and its recipient envelope. */
+    resourceId?: string;
 }>): TeamCredentialResourceCatalogProjection {
-    const { scope, address } = params;
+    const { scope, address, resourceId } = params;
     const serverId = scope?.serverId ?? '';
     const accountId = scope?.accountId ?? '';
     const addressServerId = address?.serverId ?? '';
     const teamId = address?.teamId ?? '';
-    const active = params.enabled && scope !== null && address !== null;
+    const active = params.enabled && scope !== null && address !== null && resourceId !== '';
     React.useEffect(() => {
         if (!active) return;
-        return observeTeamCredentialResourceCatalog({ serverId, accountId }, { serverId: addressServerId, teamId });
-    }, [active, serverId, accountId, addressServerId, teamId]);
+        return observeTeamCredentialResourceCatalog({ serverId, accountId }, { serverId: addressServerId, teamId }, undefined, undefined, resourceId);
+    }, [active, serverId, accountId, addressServerId, teamId, resourceId]);
+    const subscribeCatalog = React.useCallback((listener: () => void) => subscribeTeamsSnapshots(listener, {
+        scope: active ? { serverId, accountId } : null,
+        credentialCatalogs: [{ address: { serverId: addressServerId, teamId }, resourceId }],
+    }), [active, serverId, accountId, addressServerId, teamId, resourceId]);
     const snapshot = React.useSyncExternalStore(
-        subscribeTeamsSnapshots,
-        () => (active ? getTeamCredentialResourceCatalogSnapshot(scope, address) : null),
+        subscribeCatalog,
+        () => (active ? getTeamCredentialResourceCatalogSnapshot(scope, address, undefined, undefined, resourceId) : null),
         () => null,
     );
     const reload = React.useCallback(async () => {
         if (!active) return;
-        await refreshTeamCredentialResourceCatalog({ serverId, accountId }, { serverId: addressServerId, teamId });
-    }, [active, serverId, accountId, addressServerId, teamId]);
+        await refreshTeamCredentialResourceCatalog({ serverId, accountId }, { serverId: addressServerId, teamId }, undefined, undefined, resourceId);
+    }, [active, serverId, accountId, addressServerId, teamId, resourceId]);
     return React.useMemo(() => Object.freeze({
         resources: snapshot?.data ?? NO_CATALOG,
         isCurrent: snapshot?.status === 'ready' && snapshot.stale === false,
@@ -175,49 +202,49 @@ export function useTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope | null;
     address: TeamAddress | null;
     enabled: boolean;
-    search?: string;
     filter?: TeamCredentialResourceListFilterV1;
 }>): TeamCredentialResourcesProjection {
-    const { scope, address, enabled, search, filter = 'all' } = params;
+    const { scope, address, enabled, filter = 'all' } = params;
     const serverId = scope?.serverId ?? '';
     const accountId = scope?.accountId ?? '';
     const addressServerId = address?.serverId ?? '';
     const teamId = address?.teamId ?? '';
     const active = enabled && scope !== null && address !== null;
-    const queryKey = address && (search || filter !== 'all')
+    const queryKey = address && filter !== 'all'
         ? teamCredentialResourcesQueryKeyV1({
             teamId: address.teamId,
             filter,
-            ...(search ? { search } : {}),
         })
         : '';
 
     React.useEffect(() => {
         if (!active) return;
-        return observeTeamCredentialResources({ serverId, accountId }, { serverId: addressServerId, teamId }, search, filter);
-    }, [active, serverId, accountId, addressServerId, teamId, search, filter]);
+        return observeTeamCredentialResources({ serverId, accountId }, { serverId: addressServerId, teamId }, filter);
+    }, [active, serverId, accountId, addressServerId, teamId, filter]);
 
+    const subscribe = React.useCallback((listener: () => void) =>
+        active ? subscribeTeamsSnapshots(listener, { scopes: [scope], slices: ['credentialResources'] }) : () => {}, [active, scope]);
     const snapshot = React.useSyncExternalStore(
-        subscribeTeamsSnapshots,
+        subscribe,
         () => (active ? getTeamCredentialResourcesSnapshot(scope, address, queryKey) : null),
         () => null,
     );
 
     const reload = React.useCallback(async () => {
         if (!active) return;
-        await refreshTeamCredentialResources({ serverId, accountId }, { serverId: addressServerId, teamId }, search, filter);
-    }, [active, serverId, accountId, addressServerId, teamId, search, filter]);
+        await refreshTeamCredentialResources({ serverId, accountId }, { serverId: addressServerId, teamId }, filter);
+    }, [active, serverId, accountId, addressServerId, teamId, filter]);
 
     const [loadingMore, setLoadingMore] = React.useState(false);
     const loadMore = React.useCallback(async () => {
         if (!active) return;
         setLoadingMore(true);
         try {
-            await loadMoreTeamCredentialResources({ serverId, accountId }, { serverId: addressServerId, teamId }, search, filter);
+            await loadMoreTeamCredentialResources({ serverId, accountId }, { serverId: addressServerId, teamId }, filter);
         } finally {
             setLoadingMore(false);
         }
-    }, [active, serverId, accountId, addressServerId, teamId, search, filter]);
+    }, [active, serverId, accountId, addressServerId, teamId, filter]);
     const hasMore = (snapshot?.nextCursor ?? null) !== null;
     const retry = hasMore && snapshot?.data
         ? loadMore
@@ -245,9 +272,8 @@ export function useTeamCredentialResources(params: Readonly<{
 /**
  * One resource's administrative history.
  *
- * This stays a paged read rather than a shared projection: activity is only
- * ever read by the open Activity route, so promoting it would add retained
- * state with no second consumer. It is requested only once that route opens.
+ * The Activity route reads the history on demand, showing its previously
+ * observed range while the fresh read is pending.
  */
 export function useTeamCredentialActivity(params: Readonly<{
     scope: ServerAccountScope | null;
@@ -276,7 +302,9 @@ export function useTeamCredentialActivity(params: Readonly<{
         [serverId, accountId, resourceId],
     );
 
-    return useTeamPagedList<TeamCredentialResourceActivityEventV1>({
+    return useTeamObservedPagedList<TeamCredentialResourceActivityEventV1>({
+        scope: params.scope,
+        observations: teamCredentialActivityPages,
         key: params.scope
             ? serverAccountScopedResourceKey(params.scope, 'team-credential-activity', resourceId)
             : '',
@@ -295,6 +323,7 @@ export type TeamCredentialSourceCandidatesProjection = Readonly<{
     supportedKinds: readonly TeamCredentialSourceCandidateV1['source']['kind'][];
     brokerPresentation: TeamCredentialSourceCandidateListOutputV1['brokerPresentation'];
     status: 'loading' | 'ready' | 'error';
+    hasObservation: boolean;
     error: HomeDomainFailure | null;
     reload: () => Promise<void>;
 }>;
@@ -305,14 +334,7 @@ const NO_BROKER_PRESENTATION: TeamCredentialSourceCandidateListOutputV1['brokerP
     selectedTarget: null, eligibleTargets: [], selectedPool: null, eligiblePools: [],
 });
 
-/**
- * The sources this viewer may offer, read when the create surface opens.
- *
- * It is deliberately not part of the retained Team projection: only the offer
- * surface needs it, and a retained copy would age against Pools and Accounts the
- * owner changes in Connected Services, so a stale pin could be offered as
- * current.
- */
+/** Source choices retain the Home answer for display while the picker revalidates it. */
 export function useTeamCredentialSourceCandidates(params: Readonly<{
     scope: ServerAccountScope | null;
     address: TeamAddress | null;
@@ -322,41 +344,49 @@ export function useTeamCredentialSourceCandidates(params: Readonly<{
     const requestEpoch = React.useRef(0);
     const request = React.useRef<AbortController | null>(null);
     const [state, setState] = React.useState<Readonly<{
-        candidates: readonly TeamCredentialSourceCandidateV1[];
-        supportedKinds: readonly TeamCredentialSourceCandidateV1['source']['kind'][];
-        brokerPresentation: TeamCredentialSourceCandidateListOutputV1['brokerPresentation'];
+        key: string;
+        lifetime: ServerAccountScopeLifetime;
+        result: TeamCredentialSourceCandidateListOutputV1 | null;
         status: TeamCredentialSourceCandidatesProjection['status'];
         error: HomeDomainFailure | null;
-    }>>({ candidates: NO_CANDIDATES, supportedKinds: NO_KINDS, brokerPresentation: NO_BROKER_PRESENTATION, status: 'loading', error: null });
+    }> | null>(null);
     const { scope, address } = params;
-    const active = params.enabled && scope !== null && address !== null;
+    const active = params.enabled && scope !== null && address !== null && scope.serverId === address.serverId;
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(active ? scope.serverId : null);
+    const currentBinding = binding?.isCurrent() && areServerAccountScopesEqual(binding.scope, scope) ? binding : null;
+    const key = active ? serverAccountScopedTeamResourceKey(scope, address, 'credential-source-candidates') : '';
+    const mounted = active && state?.key === key && state.lifetime.isCurrent() ? state : null;
+    const retained = active && (currentBinding || resolution.kind === 'resolving')
+        ? teamCredentialSourceCandidateObservations.get(key) : undefined;
+    const result = currentBinding && mounted ? mounted.result : retained;
+    const status = currentBinding && mounted ? mounted.status : 'loading';
+    const error = currentBinding && mounted ? mounted.error : null;
 
     const load = React.useCallback(async () => {
-        if (!active || !scope || !address) return;
+        if (!active || !currentBinding?.isCurrent() || !address) return;
         const epoch = ++requestEpoch.current;
         request.current?.abort();
         const controller = new AbortController();
         request.current = controller;
-        setState((previous) => ({ ...previous, status: 'loading', error: null }));
-        const outcome = await listTeamCredentialSourceCandidates({ scope, address, signal: controller.signal }).catch(error => {
+        const lifetime = readServerAccountScopeOwnerLifetime(currentBinding);
+        const previous = teamCredentialSourceCandidateObservations.get(key) ?? null;
+        setState({ key, lifetime, result: previous, status: 'loading', error: null });
+        const outcome = await listTeamCredentialSourceCandidates({ scope: currentBinding.scope, address, signal: controller.signal }).catch(error => {
             if (controller.signal.aborted) return null;
             throw error;
         });
-        if (!outcome || epoch !== requestEpoch.current) return;
+        if (!outcome || epoch !== requestEpoch.current || !currentBinding.isCurrent()) return;
         if (outcome.kind === 'succeeded') {
-            setState({
-                candidates: outcome.value.candidates,
-                supportedKinds: outcome.value.supportedKinds,
-                brokerPresentation: outcome.value.brokerPresentation,
-                status: 'ready',
-                error: null,
-            });
+            teamCredentialSourceCandidateObservations.apply(key, currentBinding, outcome.value);
+            setState({ key, lifetime, result: outcome.value, status: 'ready', error: null });
             return;
         }
-        // Sources already read stay selectable through a failed refresh; the
-        // Home's refusal is reported beside them rather than replacing them.
-        setState((previous) => ({ ...previous, status: 'error', error: outcome.failure }));
-    }, [active, address, scope]);
+        const withdrawn = isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind)
+            || outcome.failure.code === 'feature_disabled'
+            || outcome.failure.code === 'team_authentication_policy_unavailable';
+        if (withdrawn) teamCredentialSourceCandidateObservations.apply(key, currentBinding, null);
+        setState({ key, lifetime, result: withdrawn ? null : previous, status: 'error', error: outcome.failure });
+    }, [active, address, currentBinding, key]);
 
     React.useEffect(() => {
         void load();
@@ -364,15 +394,19 @@ export function useTeamCredentialSourceCandidates(params: Readonly<{
     }, [load]);
 
     return React.useMemo(() => Object.freeze({
-        ...state,
         candidates: composeTeamCredentialProviderSourceOffer(
-            state.candidates,
-            state.supportedKinds.includes('provider_connection')
+            result?.candidates ?? NO_CANDIDATES,
+            result?.supportedKinds.includes('provider_connection')
                 ? params.providerSourceOffers ?? []
                 : [],
         ),
+        supportedKinds: result?.supportedKinds ?? NO_KINDS,
+        brokerPresentation: result?.brokerPresentation ?? NO_BROKER_PRESENTATION,
+        hasObservation: result != null,
+        status,
+        error,
         reload: load,
-    }), [load, params.providerSourceOffers, state]);
+    }), [error, load, params.providerSourceOffers, result, status]);
 }
 
 export type TeamCredentialLimitsProjection = Readonly<{
@@ -431,7 +465,7 @@ export function useTeamCredentialRequestPolicySupport(params: Readonly<{
     return React.useMemo(() => ({ ...state, reload: load }), [load, state]);
 }
 
-/** Limits are an on-demand resource read; they are not part of the list cache. */
+/** Limits are an on-demand read. Pending reviews can name a limit from the same observed revision. */
 export function useTeamCredentialUsageLimits(params: Readonly<{
     scope: ServerAccountScope | null;
     resourceId: string;
@@ -447,8 +481,11 @@ export function useTeamCredentialUsageLimits(params: Readonly<{
     }>>({ rows: Object.freeze([]), status: 'loading', error: null });
     const scope = params.scope;
     const active = params.enabled && scope !== null && params.resourceId !== '';
+    const { binding } = useServerCredentialAccountScopeBinding(active ? scope.serverId : null);
+    const currentBinding = binding?.isCurrent() && areServerAccountScopesEqual(binding.scope, scope) ? binding : null;
     const load = React.useCallback(async () => {
-        if (!active || !scope) return;
+        if (!currentBinding) return;
+        const scope = currentBinding.scope;
         const epoch = ++requestEpoch.current;
         request.current?.abort();
         const controller = new AbortController();
@@ -458,13 +495,18 @@ export function useTeamCredentialUsageLimits(params: Readonly<{
             if (controller.signal.aborted) return null;
             throw error;
         });
-        if (!outcome || epoch !== requestEpoch.current) return;
+        if (!outcome || epoch !== requestEpoch.current || !currentBinding.isCurrent()) return;
+        const key = teamCredentialLimitsObservationKey(scope, params.resourceId);
         if (outcome.kind === 'succeeded') {
+            if (params.resourceRevision !== null) {
+                teamCredentialLimitObservations.apply(key, currentBinding, { resourceRevision: params.resourceRevision, limits: outcome.value.limits });
+            }
             setState({ rows: outcome.value.limits, status: 'ready', error: null });
         } else {
+            if (isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind)) teamCredentialLimitObservations.apply(key, currentBinding, null);
             setState((previous) => ({ ...previous, status: 'error', error: outcome.failure }));
         }
-    }, [active, params.resourceId, params.resourceRevision, scope]);
+    }, [currentBinding, params.resourceId, params.resourceRevision]);
     React.useEffect(() => {
         void load();
         return () => { requestEpoch.current += 1; request.current?.abort(); };
@@ -472,11 +514,50 @@ export function useTeamCredentialUsageLimits(params: Readonly<{
     return React.useMemo(() => Object.freeze({ ...state, reload: load }), [load, state]);
 }
 
+type TeamCredentialUsageSelection = Readonly<{
+    period: UsagePeriod;
+    costMode: TeamCredentialUsageQueryInputV1['costMode'];
+    breakdown: NonNullable<TeamCredentialUsageQueryInputV1['breakdown']> | null;
+    endMs: number;
+}>;
+export type TeamCredentialUsageReadOrigin = Readonly<{
+    signal?: AbortSignal;
+    presentUser: boolean;
+    executeRead: NonNullable<Parameters<typeof queryTeamCredentialUsage>[0]['executeRead']>;
+}>;
+type TeamCredentialUsageTarget = Pick<TeamCredentialUsageQueryInputV1, 'resourceId' | 'subject'>;
+
+/** Team Usage requires explicit numeric bounds; its All range keeps the existing epoch contract. */
+export function resolveTeamCredentialUsageStartTimeSeconds(period: UsagePeriod, nowMs: number): number {
+    if (period === 'all') return 0;
+    if (period === 'today') {
+        const today = new Date(nowMs);
+        today.setHours(0, 0, 0, 0);
+        return Math.floor(today.getTime() / 1000);
+    }
+    return resolveUsageQueryPeriod({ period: { relative: period }, timeZoneOffsetMinutes: 0 }, nowMs).startMs! / 1000;
+}
+
+function teamCredentialUsageInput(target: TeamCredentialUsageTarget, selection: TeamCredentialUsageSelection): TeamCredentialUsageQueryInputV1 {
+    return {
+        ...target,
+        startMs: resolveTeamCredentialUsageStartTimeSeconds(selection.period, selection.endMs) * 1000,
+        endMs: selection.endMs,
+        granularity: getUsagePeriodDefinition(selection.period).granularity,
+        costMode: selection.costMode,
+        ...(selection.breakdown === null ? {} : { breakdown: selection.breakdown }),
+    };
+}
+
 export type TeamCredentialUsageProjection = Readonly<{
+    input: TeamCredentialUsageQueryInputV1;
+    selection: TeamCredentialUsageSelection;
+    select: (selection: Partial<TeamCredentialUsageSelection>, origin?: TeamCredentialUsageReadOrigin) => Promise<ActionExecuteResult>;
     result: TeamCredentialUsageQueryResultV1 | null;
     status: 'loading' | 'ready' | 'error';
     /** A later page failed; the rows already shown are still authoritative. */
     partial: boolean;
+    failedContinuation: boolean;
     /**
      * Whether `result` was produced by the query currently being asked.
      *
@@ -490,126 +571,185 @@ export type TeamCredentialUsageProjection = Readonly<{
     hasMore: boolean;
     loadingMore: boolean;
     error: HomeDomainFailure | null;
-    reload: () => Promise<void>;
-    loadMore: () => Promise<void>;
+    recover: (mode: 'reload' | 'more', origin?: TeamCredentialUsageReadOrigin) => Promise<ActionExecuteResult>;
+    loadMore: (origin?: TeamCredentialUsageReadOrigin) => Promise<ActionExecuteResult>;
 }>;
 
 /** Resource usage keeps the query shape local to the route and reuses the canonical UsageEvent query owner. */
 export function useTeamCredentialUsage(params: Readonly<{
     scope: ServerAccountScope | null;
-    input: TeamCredentialUsageQueryInputV1;
+    target: TeamCredentialUsageTarget;
     resourceRevision: number | null;
     enabled: boolean;
 }>): TeamCredentialUsageProjection {
+    const [selection, setSelection] = React.useState<TeamCredentialUsageSelection>(() => ({
+        period: '30days', costMode: 'auto', breakdown: null, endMs: Date.now(),
+    }));
+    const selectionRef = React.useRef(selection);
     const requestEpoch = React.useRef(0);
     const request = React.useRef<AbortController | null>(null);
     const [state, setState] = React.useState<Readonly<{
         key: string;
         continuityKey: string;
+        lifetime: ServerAccountScopeLifetime | null;
         /** The query identity `result` actually came from. */
         resultKey: string;
         result: TeamCredentialUsageQueryResultV1 | null;
         status: TeamCredentialUsageProjection['status'];
         partial: boolean;
+        failedContinuation: boolean;
         nextCursor: string | null;
         loadingMore: boolean;
         error: HomeDomainFailure | null;
-    }>>({ key: '', continuityKey: '', resultKey: '', result: null, status: 'loading', partial: false, nextCursor: null, loadingMore: false, error: null });
-    const scope = params.scope;
-    const inputKey = JSON.stringify(params.input);
-    const input = React.useMemo(() => params.input, [inputKey]);
+    }>>({ key: '', continuityKey: '', lifetime: null, resultKey: '', result: null, status: 'loading', partial: false, failedContinuation: false, nextCursor: null, loadingMore: false, error: null });
+    const { scope, resourceRevision } = params;
+    const targetKey = JSON.stringify(params.target);
+    const target = React.useMemo(() => params.target, [targetKey]);
+    const input = React.useMemo(() => teamCredentialUsageInput(target, selection), [selection, target]);
     const active = params.enabled && scope !== null;
-    const key = scope
-        ? serverAccountScopedResourceKey(scope, 'team-credential-usage', `${params.resourceRevision ?? -1}:${inputKey}`)
-        : '';
-    const continuityKey = scope
-        ? serverAccountScopedResourceKey(
-            scope,
-            'team-credential-usage-resource',
-            `${params.resourceRevision ?? -1}:${params.input.resourceId}`,
-        )
-        : '';
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(active ? scope.serverId : null);
+    const currentBinding = binding?.isCurrent() && areServerAccountScopesEqual(binding.scope, scope) ? binding : null;
+    const keyOf = React.useCallback((query: TeamCredentialUsageQueryInputV1) => scope
+        ? serverAccountScopedResourceKey(scope, 'team-credential-usage', `${resourceRevision ?? -1}:${JSON.stringify(query)}`)
+        : '', [scope?.serverId, scope?.accountId, resourceRevision]);
+    const continuityKey = scope ? serverAccountScopedResourceKey(scope, 'team-credential-usage-resource',
+        `${resourceRevision ?? -1}:${targetKey}`) : '';
+    // A returning view asks for a new end instant. Only the same selector and
+    // scope may display its previous result, and the old range cannot be exported.
+    const observationKeyOf = React.useCallback((filter: TeamCredentialUsageSelection, query: TeamCredentialUsageQueryInputV1) => scope
+        ? serverAccountScopedResourceKey(scope, 'team-credential-usage-observation', JSON.stringify([
+            resourceRevision, target.resourceId, target.subject, filter.period, query.granularity, query.costMode, query.breakdown,
+        ])) : '', [scope?.serverId, scope?.accountId, resourceRevision, target]);
+    const key = keyOf(input);
+    const observationKey = observationKeyOf(selection, input);
     const stateRef = React.useRef(state);
     stateRef.current = state;
 
-    const load = React.useCallback(async (mode: 'reload' | 'more') => {
-        if (!active || !scope) return;
+    const load = React.useCallback(async (mode: 'reload' | 'more', filter: TeamCredentialUsageSelection,
+        origin?: TeamCredentialUsageReadOrigin, recovering = false): Promise<ActionExecuteResult> => {
+        const cancelled = { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+        if (origin?.signal?.aborted) return cancelled;
+        if (!currentBinding?.isCurrent()) return { ok: false, errorCode: 'action_account_scope_unavailable', error: 'action_account_scope_unavailable' };
+        const query = teamCredentialUsageInput(target, filter);
+        const key = keyOf(query);
+        const observationKey = observationKeyOf(filter, query);
+        const lifetime = readServerAccountScopeOwnerLifetime(currentBinding);
         const current = stateRef.current;
-        const continuing = mode === 'more' && current.key === key;
+        const continuing = mode === 'more' && current.key === key && current.lifetime?.isCurrent();
         const cursor = continuing ? current.nextCursor : null;
-        if (mode === 'more' && (cursor === null || current.loadingMore)) return;
+        if (mode === 'more' && (cursor === null || current.loadingMore)) return { ok: true, result: current.result };
+        const showSelection = () => {
+            selectionRef.current = filter;
+            setSelection(filter);
+        };
+        // Ambient refreshes retain the current selection while an agent's
+        // proposed selection is awaiting its own admitted result.
+        if (!origin || origin.presentUser) showSelection();
         const epoch = ++requestEpoch.current;
         request.current?.abort();
         const controller = new AbortController();
         request.current = controller;
-        setState((previous) => continuing
-            ? { ...previous, loadingMore: true, error: null }
-            : {
+        setState((previous) => {
+            // Keep the failed action's mounted command alive until its retry settles.
+            const recovery = recovering && previous.key === key && previous.lifetime?.isCurrent() ? previous : null;
+            if (continuing) return { ...previous, loadingMore: true,
+                failedContinuation: recovery?.failedContinuation ?? false, error: recovery?.error ?? null };
+            const keepPrevious = previous.continuityKey === continuityKey && previous.lifetime?.isCurrent();
+            return {
                 key,
                 continuityKey,
-                resultKey: previous.continuityKey === continuityKey ? previous.resultKey : '',
-                result: previous.continuityKey === continuityKey ? previous.result : null,
+                lifetime,
+                resultKey: keepPrevious ? previous.resultKey : '',
+                result: keepPrevious ? previous.result : teamCredentialUsageObservations.get(observationKey) ?? null,
                 status: 'loading',
-                partial: false,
+                partial: false, failedContinuation: recovery?.failedContinuation ?? false,
                 nextCursor: null,
                 loadingMore: false,
-                error: null,
-            });
-        const outcome = await queryTeamCredentialUsage({
-            scope,
-            input: cursor === null ? input : { ...input, cursor },
-            signal: controller.signal,
-        }).catch(error => {
-            if (controller.signal.aborted) return null;
-            throw error;
+                error: recovery?.error ?? null,
+            };
         });
-        if (!outcome || epoch !== requestEpoch.current) return;
+        const cancellation = mergeAbortSignals([controller.signal, origin?.signal]);
+        const outcome = await queryTeamCredentialUsage({
+            scope: currentBinding.scope,
+            input: cursor === null ? query : { ...query, cursor },
+            signal: cancellation.signal,
+            executeRead: origin?.executeRead,
+        }).catch(error => {
+            if (cancellation.signal.aborted) return null;
+            throw error;
+        }).finally(cancellation.dispose);
+        if (epoch !== requestEpoch.current || !currentBinding.isCurrent()) return cancelled;
+        if (!outcome || cancellation.signal.aborted) {
+            setState({ ...current, loadingMore: false, status: current.result === null ? 'error' : 'ready',
+                error: current.result === null ? homeDomainFailureFromActionFailure(cancelled) : null });
+            return cancelled;
+        }
         if (outcome.kind === 'succeeded') {
-            setState((previous) => ({
+            const result = continuing && current.result
+                ? mergeTeamCredentialUsagePages(current.result, outcome.value)
+                : outcome.value;
+            teamCredentialUsageObservations.apply(observationKey, currentBinding, result);
+            showSelection();
+            setState({
                 key,
                 continuityKey,
+                lifetime,
                 resultKey: key,
-                result: continuing && previous.key === key && previous.result
-                    ? mergeTeamCredentialUsagePages(previous.result, outcome.value)
-                    : outcome.value,
+                result,
                 status: 'ready',
-                partial: false,
+                partial: false, failedContinuation: false,
                 nextCursor: outcome.value.nextCursor,
                 loadingMore: false,
                 error: null,
-            }));
+            });
+            return { ok: true, result };
         } else {
+            if (!outcome.failure.retryable) teamCredentialUsageObservations.apply(observationKey, currentBinding, null);
             setState((previous) => previous.key !== key
                 ? previous
                 : {
                     ...previous,
+                    ...(outcome.failure.retryable ? {} : { result: null, resultKey: '', nextCursor: null }),
                     status: 'error',
-                    partial: continuing && previous.result !== null,
+                    partial: outcome.failure.retryable && continuing && previous.result !== null,
+                    failedContinuation: continuing,
                     loadingMore: false,
                     error: outcome.failure,
                 });
+            return homeDomainActionFailureFromDomainFailure(TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1, outcome.failure);
         }
-    }, [active, continuityKey, input, key, scope]);
+    }, [continuityKey, currentBinding, keyOf, observationKeyOf, target]);
     React.useEffect(() => {
-        void load('reload');
+        void load('reload', selectionRef.current);
         return () => { requestEpoch.current += 1; request.current?.abort(); };
     }, [load]);
-    const reload = React.useCallback(() => load('reload'), [load]);
-    const loadMore = React.useCallback(() => load('more'), [load]);
-    const current = state.key === key || state.continuityKey === continuityKey
+    const select = React.useCallback((next: Partial<TeamCredentialUsageSelection>, origin?: TeamCredentialUsageReadOrigin) =>
+        load('reload', { ...selectionRef.current, ...next }, origin), [load]);
+    const recover = React.useCallback((mode: 'reload' | 'more', origin?: TeamCredentialUsageReadOrigin) =>
+        load(mode, selectionRef.current, origin, true), [load]);
+    const loadMore = React.useCallback((origin?: TeamCredentialUsageReadOrigin) =>
+        load('more', selectionRef.current, origin), [load]);
+    const retained = active && (currentBinding !== null || resolution.kind === 'resolving')
+        ? teamCredentialUsageObservations.get(observationKey) ?? null
+        : null;
+    const current = active && state.lifetime?.isCurrent() && (state.key === key || state.continuityKey === continuityKey)
         ? state
-        : { resultKey: '', result: null, status: 'loading' as const, partial: false, nextCursor: null, loadingMore: false, error: null };
+        : { resultKey: '', result: retained, status: 'loading' as const, partial: false, failedContinuation: false, nextCursor: null, loadingMore: false, error: null };
     return React.useMemo(() => Object.freeze({
+        input,
+        selection,
+        select,
         result: current.result,
         status: current.status,
         partial: current.partial,
+        failedContinuation: current.failedContinuation,
         resultIsCurrentQuery: current.result !== null && current.resultKey === key,
         hasMore: current.nextCursor !== null,
         loadingMore: current.loadingMore,
         error: current.error,
-        reload,
+        recover,
         loadMore,
-    }), [current.error, current.loadingMore, current.nextCursor, current.partial, current.result, current.resultKey, current.status, key, loadMore, reload]);
+    }), [current.error, current.failedContinuation, current.loadingMore, current.nextCursor, current.partial, current.result, current.resultKey, current.status, input, key, loadMore, recover, select, selection]);
 }
 
 /**
@@ -623,7 +763,8 @@ export function useTeamCredentialUsage(params: Readonly<{
  */
 export function useTeamCredentialUsageWriteRefresh(params: Readonly<{
     scope: ServerAccountScope | null;
-    resourceId: string;
+    resourceId?: string;
+    subject?: TeamCredentialUsageQueryInputV1['subject'];
     enabled: boolean;
     reading: boolean;
     refresh: () => void;
@@ -635,14 +776,14 @@ export function useTeamCredentialUsageWriteRefresh(params: Readonly<{
     React.useEffect(() => {
         if (serverId === null) return;
         pending.current = false;
-        return subscribeTeamCredentialUsageChanged({ serverId, resourceId: params.resourceId }, () => {
+        return subscribeTeamCredentialUsageChanged({ serverId, resourceId: params.resourceId, subject: params.subject }, () => {
             if (latest.current.reading) {
                 pending.current = true;
                 return;
             }
             latest.current.refresh();
         });
-    }, [params.resourceId, serverId]);
+    }, [params.resourceId, params.subject?.kind, params.subject?.kind === 'team' ? params.subject.teamId : null, serverId]);
     React.useEffect(() => {
         if (params.reading || !pending.current) return;
         pending.current = false;

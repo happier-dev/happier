@@ -1,11 +1,20 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { PixelRatio, StyleSheet } from 'react-native';
 
 import { renderScreen } from '@/dev/testkit';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
+import { BrowserPresenceCapsule } from '@/components/browser/copresence/BrowserPresenceCapsule';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createComputerControlClient, getComputerSessionProjection, publishComputerStreamInputFailure } from '@/sync/domains/computer/computerControlClient';
+import { projectComputerCopresence } from '@/sync/domains/computer/presence';
 
 import {
   ComputerScreenViewer,
@@ -40,6 +49,16 @@ vi.mock('@/text', async () => {
       params ? `${key}:${JSON.stringify(params)}` : key,
   });
 });
+// The browser's primary-pointer media queries are the platform boundary: the remote-control bar
+// stands over the picture only for a finger (a precise pointer by default here).
+const pointer = vi.hoisted(() => ({ coarse: false }));
+Object.defineProperty(globalThis, 'matchMedia', { configurable: true, value: (query: string) => ({
+  matches: query === '(pointer: coarse)' || query === '(hover: none)' ? pointer.coarse
+    : query === '(pointer: fine)' || query === '(hover: hover)' ? !pointer.coarse : false,
+  media: query, onchange: null, addListener: () => {}, removeListener: () => {},
+  addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => true,
+}) });
+afterEach(() => { pointer.coarse = false; });
 
 function props(
   overrides: Partial<ComputerScreenViewerProps> = {},
@@ -63,7 +82,304 @@ function props(
   };
 }
 
+function pictureStage(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  // The viewport belongs to the picture's ancestor, not the first measured
+  // control in the chrome surrounding it.
+  let stage = screen.findHostByTestId('v-picture')?.parent ?? null;
+  while (stage && (typeof stage.type !== 'string' || typeof stage.props.onLayout !== 'function')) {
+    stage = stage.parent;
+  }
+  if (!stage) throw new Error('Expected the picture viewport layout owner');
+  return stage;
+}
+
 describe('ComputerScreenViewer', () => {
+  it.each(['computer_element_stale', 'point_outside_capture'] as const)('routes native %s through the Action client to fresh capture', async code => {
+    // The remote daemon is the boundary; Action parsing, the client and viewer recovery stay real.
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: async () =>
+      ({ ok: false, errorCode: code, error: code }) }));
+    const client = createComputerControlClient({ machineId: 'native-failure-machine', sessionId: 'native-failure-session' }, executor.execute);
+    const result = await client.observe();
+    expect(result).toMatchObject({ ok: false, code });
+    if (result.ok) throw new Error('Expected the daemon refusal');
+    const onCheckAgain = vi.fn();
+    const onChooseWindow = vi.fn();
+    const onRefresh = vi.fn();
+    const screen = await renderScreen(<ComputerScreenViewer {...props({ failure: result.code, onCheckAgain, onChooseWindow, onRefresh })} />);
+    await screen.pressByTestIdAsync('v-recovery-action');
+    expect(onCheckAgain).toHaveBeenCalledTimes(1);
+    expect(onChooseWindow).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'phone'] as const)('offers a soft keyboard only on phone surfaces (size=%s)', async size => {
+    pointer.coarse = true;
+    const screen = await renderScreen(<SurfaceStateSizeProvider size={size}>
+      <ComputerScreenViewer {...props({ presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+        stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
+          playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+            lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } })} />
+    </SurfaceStateSizeProvider>);
+    await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
+    try {
+      const keyboard = screen.root.findByType(RemoteViewerControlBar).props.actions.keyboard;
+      if (size === 'phone') {
+        expect(keyboard).toMatchObject({ available: true, showKeyboard: expect.any(Function), hideKeyboard: expect.any(Function) });
+        expect(screen.findByTestId('v-input-controls-keyboard')?.props.disabled).toBe(false);
+      } else {
+        expect(keyboard).toBeUndefined();
+        expect(screen.findByTestId('v-input-controls-keyboard')).toBeNull();
+      }
+    } finally { await screen.unmount(); }
+  });
+
+  it('retains the native background refusal through the input failure bus while control stays unconfirmed', async () => {
+    const scope = { machineId: 'background-machine', sessionId: 'background-session' };
+    const target = { kind: 'window', displayId: ':73', pid: 42, windowId: 123 } as const;
+    const sourceId = 'background-source';
+    // The daemon is the boundary; the projection, failure bus, recovery and viewer remain real.
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: async ({ actionId }) => {
+      if (actionId === 'computer.target.get') return { sourceId, selectedTarget: target, access: 'use', consentGranted: true,
+        approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: false, target: { kind: 'window', title: 'Editor' } } };
+      if (actionId === 'computer.control.status') return { sourceId, target, controller: 'human', controlEpoch: 2, stopping: false, uncertain: true };
+      throw new Error(`Unexpected Computer Action: ${actionId}`);
+    } }));
+    const projection = getComputerSessionProjection(scope, executor.execute);
+    const onCheckAgain = vi.fn();
+    function ProjectedViewer({ pictureUp = true }: { pictureUp?: boolean }) {
+      const snapshot = React.useSyncExternalStore(projection.subscribe, projection.getSnapshot);
+      return <ComputerScreenViewer {...props({ onCheckAgain, failure: snapshot.failure,
+        presence: projectComputerCopresence({ status: snapshot.status, stopRequested: false }),
+        stream: pictureUp ? { machineName: 'Studio', input: { sourceId, streamId: 'background-stream', send: vi.fn() },
+          playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+            lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } : null })} />;
+    }
+    const screen = await renderScreen(<ProjectedViewer />);
+    try {
+      await act(async () => { await projection.refresh(); });
+      await act(async () => { publishComputerStreamInputFailure(scope, sourceId, 'background_unavailable'); });
+      expect(projection.getSnapshot()).toMatchObject({ failure: 'background_unavailable',
+        status: { controller: 'human', uncertain: true } });
+      expect(screen.getTextContent()).toContain('background_unavailable');
+      expect(screen.getTextContent()).toContain('computerUse.presentation.inputUnknown');
+      expect(screen.findHostByTestId('v-picture')).not.toBeNull();
+      expect(screen.findByTestId('v-input')).toBeNull();
+      expect(screen.root.findByType(BrowserPresenceCapsule).props.presence.kind).toBe('unconfirmed');
+      await screen.pressByTestIdAsync('v-recovery-action');
+      expect(onCheckAgain).toHaveBeenCalledTimes(1);
+      expect(projection.getSnapshot().status?.uncertain).toBe(true);
+      await screen.update(<ProjectedViewer pictureUp={false} />);
+      expect(screen.root.findByType(SurfaceStateCard).props.reason).toContain('background_unavailable');
+      expect(screen.getTextContent()).toContain('computerUse.presentation.inputUnknown');
+      expect(screen.root.findByType(BrowserPresenceCapsule).props.presence.kind).toBe('unconfirmed');
+    } finally { await screen.unmount(); }
+  });
+
+  it('reveals the typed refusal reason while retaining the last picture and Check again', async () => {
+    const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+    const browser = await installBrowserRuntimeForTests({ url: 'https://computer-viewer.test/' });
+    const { installReactDomPortalBoundaryForTests } = await import('@/dev/testkit/mocks/reactDom');
+    const portal = installReactDomPortalBoundaryForTests();
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      const { ModalProvider } = await import('@/modal');
+      const onRefresh = vi.fn();
+      const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error',
+        errorCode: 'machine_unavailable', httpStatus: 403 } as const;
+      const actionFailure = { ok: false, errorCode: 'RPC_FORBIDDEN', error: 'Forbidden', failureCause, requestId: 'screen-request',
+        effectAttempted: false, details: { reason: 'machine_offline', privatePath: '/private/test-data' } } as const;
+      screen = await renderScreen(<ModalProvider><ComputerScreenViewer {...props({
+        failure: actionFailure.errorCode, actionFailure, onRefresh,
+        stream: { machineName: 'machine', playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } },
+      })} /></ModalProvider>);
+      expect(screen.findHostByTestId('v-picture')).not.toBeNull();
+      await screen.pressByTestIdAsync('v-recovery-action');
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(screen.getTextContent()).not.toContain('rpc.admission.machine');
+      await screen.pressByTestIdAsync('v-recovery-action-1');
+      const revealed = screen.getTextContent();
+      expect(revealed).toContain('RPC_FORBIDDEN');
+      expect(revealed).toContain('rpc.admission.machine');
+      expect(revealed).toContain('machine_unavailable');
+      expect(revealed).toContain('screen-request');
+      expect(revealed).toContain('machine_offline');
+      expect(revealed).toContain('false');
+      expect(revealed).not.toContain('/private/test-data');
+      expect(screen.findHostByTestId('v-picture')).not.toBeNull();
+    } finally {
+      await screen?.unmount();
+      portal.restore();
+      browser.restore();
+    }
+  });
+
+  it.each(['returned', 'thrown'] as const)('reveals a %s recording-list refusal without hiding the picture or deciding Start availability', async delivery => {
+    const { useSessionComputerRecording } = await import('./useSessionComputerRecording');
+    const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+    const browser = await installBrowserRuntimeForTests({ url: 'https://computer-recording.test/' });
+    const { installReactDomPortalBoundaryForTests } = await import('@/dev/testkit/mocks/reactDom');
+    const portal = installReactDomPortalBoundaryForTests();
+    const refusal = { ok: false, errorCode: 'RPC_FORBIDDEN', error: 'PRIVATE_RECORDING_MESSAGE', requestId: 'recording-list-refusal',
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } } as const;
+    const { createUiActionExecutorBoundary } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
+    const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({ runtimeActionExecute: async () => {
+      if (delivery === 'thrown') throw refusal;
+      return refusal;
+    } }), 'recording-list-person');
+    const { ModalProvider } = await import('@/modal');
+    function RecorderViewer() {
+      const recording = useSessionComputerRecording({ sessionId: 'recording-list-session', machineId: 'recording-list-machine',
+        serverId: 'recording-list-server', sourceId: 'recording-list-source', enabled: true,
+        execute: (actionId, input, context) => executor.execute(actionId, input, { ...context, surface: 'ui' }) });
+      return <ComputerScreenViewer {...props({ recording,
+        stream: { machineName: 'machine', playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } },
+      })} />;
+    }
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      screen = await renderScreen(<ModalProvider><RecorderViewer /></ModalProvider>);
+      await act(async () => { await import('@/dev/testkit/hooks/flushHookEffects').then(({ flushHookEffects }) => flushHookEffects()); });
+      expect(screen.findHostByTestId('v-picture')).not.toBeNull();
+      expect(screen.root.findByType(DropdownMenu).props.items.some((item: { id: string }) => item.id === 'record')).toBe(true);
+      expect(screen.findByTestId('v-recording-failure')).not.toBeNull();
+      expect(screen.getTextContent()).not.toContain('rpc.admission.machine');
+      await screen.pressByTestIdAsync('v-recording-failure-action');
+      expect(screen.getTextContent()).toContain('recording-list-refusal');
+      expect(screen.getTextContent()).toContain('rpc.admission.machine');
+      expect(screen.getTextContent()).not.toContain('PRIVATE_RECORDING_MESSAGE');
+      expect(screen.findHostByTestId('v-picture')).not.toBeNull();
+    } finally { await screen?.unmount(); portal.restore(); browser.restore(); }
+  });
+
+  it('keeps presence outside the input viewport and uses the inline footer layout', async () => {
+    pointer.coarse = true;
+    const viewerProps = props({ compact: true,
+      presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+      stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
+        playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } });
+    const screen = await renderScreen(<SurfaceStateSizeProvider size="phone"><ComputerScreenViewer {...viewerProps} /></SurfaceStateSizeProvider>);
+    const stage = pictureStage(screen);
+    await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 320, height: 380 } } }));
+    await screen.pressByTestIdAsync('v-input-controls-tabs:touch');
+
+    // The viewport owns picture/input geometry; the existing inline primitive owns the footer's
+    // reserved space. Actual browser hit testing remains a loaded-runtime QA check.
+    expect(stage.findAllByType(BrowserPresenceCapsule).length).toBe(0);
+    // A finger in control: the touch bar rests as the presence capsule, never a band of its own.
+    expect(screen.root.findAllByType(BrowserPresenceCapsule).length).toBe(0);
+    expect(screen.findByTestId('v-input-controls-surface-hand-back')).not.toBeNull();
+    // Touch unfolded Escape's row above the capsule; the keyboard stays in the capsule itself.
+    expect(screen.findByTestId('v-input-controls-key-Escape')?.props.disabled).toBe(false);
+    expect(screen.findByTestId('v-input-controls-keyboard')?.props.disabled).toBe(false);
+
+    // The floating/Session host owns its own footer, so the embedded body must not add another.
+    await screen.update(<SurfaceStateSizeProvider size="phone"><ComputerScreenViewer {...viewerProps} chrome="none" /></SurfaceStateSizeProvider>);
+    expect(screen.findByTestId('v-presence-frame')).toBeNull();
+    await screen.unmount();
+  });
+  it('keeps the whole stage for the picture under the floating touch bar, and lets the picture\'s foot be lifted clear of it', async () => {
+    const viewerProps = props({ presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+      stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
+        playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } });
+    const pictureBottom = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+      const picture = StyleSheet.flatten(screen.findHostByTestId('v-picture')!.props.style) as { top: number; height: number };
+      return picture.top + picture.height;
+    };
+    // A mouse drives the picture directly: no bar, and the picture has the whole stage.
+    const mouse = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
+    await act(async () => pictureStage(mouse).props.onLayout({ nativeEvent: { layout: { width: 800, height: 400 } } }));
+    expect(mouse.findHostByTestId('v-input-controls')).toBeNull();
+    const whole = pictureBottom(mouse);
+    expect(whole).toBeGreaterThan(300);
+    await mouse.unmount();
+
+    pointer.coarse = true;
+    const touch = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
+    await act(async () => pictureStage(touch).props.onLayout({ nativeEvent: { layout: { width: 800, height: 400 } } }));
+    // The bar's box stands on the stage's foot and is 100 tall, floating over the picture: the picture keeps the
+    // whole stage (no band cut off its foot), and the gesture owner may lift the foot by what the bar covers.
+    await act(async () => touch.findHostByTestId('v-input-controls')!.props.onLayout({
+      nativeEvent: { layout: { x: 0, y: 300, width: 800, height: 100 } } }));
+    expect(pictureBottom(touch)).toBe(whole);
+    expect(touch.findByTestId('v-input')!.props.coveredBottom).toBe(100);
+    await touch.unmount();
+  });
+  it('folds "You have control · Hand back" into the touch bar, so the controlling phone reads one band (DESIGN-ACCEPT-142 4)', async () => {
+    pointer.coarse = true;
+    const onHandBack = vi.fn();
+    const viewerProps = props({ onHandBack, presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+      stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
+        playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } });
+    const screen = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
+    await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 390, height: 600 } } }));
+    expect(screen.findHostByTestId('v-input-controls')).not.toBeNull();
+    // No second band: the presence footer steps aside while the bar carries its control.
+    expect(screen.findByTestId('v-presence-frame')).toBeNull();
+    // The capsule's state and Hand back stand at rest, no drawer to open first.
+    expect(screen.findByTestId('v-input-controls-state')).not.toBeNull();
+    await screen.pressByTestIdAsync('v-input-controls-surface-hand-back');
+    expect(onHandBack).toHaveBeenCalledTimes(1);
+    await screen.unmount();
+
+    // A mouse has no bar: the footer keeps its capsule and its Hand back.
+    pointer.coarse = false;
+    const mouse = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
+    await act(async () => pictureStage(mouse).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
+    expect(mouse.findByTestId('v-presence-frame')).not.toBeNull();
+    await mouse.unmount();
+  });
+  it('mounts remote control panels on the live Machine viewer and sends keys and clipboard through its input owner', async () => {
+    pointer.coarse = true;
+    const send = vi.fn();
+    const clipboardShortcut = vi.fn(async (_action: 'copy' | 'cut' | 'paste') => ({ ok: true as const }));
+    const viewerProps = props({ presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+      stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send, clipboardShortcut },
+        playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } });
+    const screen = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
+    await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
+    expect(screen.findByTestId('v-input-controls')).not.toBeNull();
+    // The person holds the picture, so the bar rests as the presence capsule; Touch unfolds the keys.
+    await screen.pressByTestIdAsync('v-input-controls-tabs:touch');
+    await screen.pressByTestIdAsync('v-input-controls-tabs:modifiers');
+    await screen.pressByTestIdAsync('v-input-controls-modifier-control');
+    // A held modifier waits across drawers for the next key: Escape stands in the unfolded keys row.
+    await screen.pressByTestIdAsync('v-input-controls-tabs:arrows');
+    await screen.pressByTestIdAsync('v-input-controls-key-Escape');
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'keyboard_key', key: 'Escape', modifiers: ['control'] }));
+    await screen.pressByTestIdAsync('v-input-controls-key-ArrowLeft');
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'keyboard_key', key: 'ArrowLeft' }));
+    await screen.pressByTestIdAsync('v-input-controls-tabs:clipboard');
+    await screen.pressByTestIdAsync('v-input-controls-paste');
+    await screen.pressByTestIdAsync('v-input-controls-copy');
+    expect(clipboardShortcut.mock.calls.map(call => call[0])).toEqual(['paste', 'copy']);
+    expect(screen.findByTestId('v-input-controls-keyboard')).toBeNull();
+    await screen.update(<ComputerScreenViewer {...viewerProps} presence={{ kind: 'agent', activity: null, target: null, controlEpoch: 2 }} />);
+    // Once the agent has the screen again, the person watches: the bar leaves with their control.
+    expect(screen.findHostByTestId('v-input-controls')).toBeFalsy();
+    await screen.unmount();
+  });
+  it('allows hover only while this source is controlled by the person, preserving tap takeover', async () => {
+    const inputProps = props({ stream: { machineName: 'machine',
+      input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
+      playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+        lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 },
+    } });
+    const screen = await renderScreen(<ComputerScreenViewer {...inputProps} />);
+    await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
+    const supports = () => screen.root.findByType(LiveStreamInputLayer).props.supports;
+    expect(supports()('tap')).toBe(true);
+    expect(supports()('move')).toBe(false);
+    await screen.update(<ComputerScreenViewer {...inputProps} presence={{ kind: 'human', controlEpoch: 1, interruptedCompletion: null }} />);
+    expect(supports()('move')).toBe(true);
+    await screen.update(<ComputerScreenViewer {...inputProps} />);
+    expect(supports()('move')).toBe(false);
+  });
   it('shows connecting while the share selection is unread, then shows a confirmed empty selection', async () => {
     const screen = await renderScreen(<ComputerScreenViewer {...props({ shared: false, selectionPending: true })} />);
     expect(screen.findByTestId('v-not-shared')).toBeNull();
@@ -76,6 +392,27 @@ describe('ComputerScreenViewer', () => {
     expect(screen.findByTestId('v-title')).toBeNull();
     expect(screen.findByTestId('v-machine')).not.toBeNull();
     expect(screen.getTextContent()).not.toContain('computerUse.presentation.onMachine');
+  });
+
+  it('names no stand-in agent mid-sentence on a Machine with no Session agent (stop hint, picker card)', async () => {
+    const machine = await renderScreen(<ComputerScreenViewer {...props({ failure: 'MACHINE_RPC_TIMEOUT', agentless: true })} />);
+    const card = machine.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'v-recovery');
+    expect(card?.props.reason).toBe('computerUse.presentation.unavailableBodyMachine');
+    const { computerTargetPickerChrome } = await import('./showComputerTargetPicker');
+    const chrome = computerTargetPickerChrome({ agentName: 'The agent', agentless: true, machineName: 'mac-vm-1' });
+    if (chrome.kind !== 'card') throw new Error('Expected card chrome');
+    expect(chrome.title).toBe('computerUse.picker.titleMachine');
+    expect(chrome.subtitle).toBe('computerUse.picker.descriptionMachine');
+    const session = computerTargetPickerChrome({ agentName: 'Claude', machineName: 'mac-vm-1' });
+    expect(session.title).toBe('computerUse.picker.title:{"agent":"Claude"}');
+  });
+
+  it('asks for a window for agents on the Machine when there is no Session agent to name', async () => {
+    const machine = await renderScreen(<ComputerScreenViewer {...props({ shared: false, selectionPending: false, agentless: true })} />);
+    expect(machine.getTextContent()).toContain('computerUse.presentation.notSharedBodyMachine');
+    expect(machine.getTextContent()).not.toContain('computerUse.presentation.notSharedBody:');
+    const session = await renderScreen(<ComputerScreenViewer {...props({ shared: false, selectionPending: false })} />);
+    expect(session.getTextContent()).toContain('computerUse.presentation.notSharedBody:{"agent":"Claude"}');
   });
 
   it('keeps a removed-access refusal visible after the owner retires the selection, with no choose or repair bypass', async () => {
@@ -96,6 +433,9 @@ describe('ComputerScreenViewer', () => {
         <ComputerScreenViewer
           {...props({ shared: false })}
           failure={failure}
+          actionFailure={{ ok: false, errorCode: failure, error: failure, details: {
+            installHint: { actionId: 'machines.capabilities.install', capabilityId: 'dep.computer-agent-desktop' },
+          } }}
           onRepairDriver={onRepairDriver}
         />,
       );
@@ -251,9 +591,7 @@ describe('ComputerScreenViewer', () => {
     );
     expect(paused.findByTestId('v-paused-scrim')).toBeTruthy();
     // Only the held picture dims; the empty stage around a small window keeps its own paint.
-    const stage = paused.findAll(
-      (node) => typeof node.props?.onLayout === 'function' && node.props.onLayout.length === 1 && typeof node.type === 'string',
-    )[0]!;
+    const stage = pictureStage(paused);
     await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 1600, height: 1200 } } }));
     const picture = StyleSheet.flatten(paused.findByTestId('v-picture')!.props.style);
     expect(StyleSheet.flatten(paused.findByTestId('v-paused-scrim')!.props.style)).toMatchObject({
@@ -395,12 +733,63 @@ describe('ComputerScreenViewer', () => {
       />,
     );
     expect(denied.getTextContent()).toContain(
-      'computerUse.permission.captureTitle:{"machine":"mac-\u2060vm-\u20601"}',
+      'computerUse.permission.title:{"machine":"mac-\u2060vm-\u20601"}',
     );
     // Nobody acts on a screen that cannot be seen: no presence capsule beside the card.
     expect(denied.findByTestId('v-presence')).toBeNull();
     await denied.pressByTestIdAsync('v-permission-card-open-settings');
     expect(onOpenSettings).toHaveBeenCalledWith('capture');
+  });
+
+  it('uses the canonical reachability explanation in the offline card', async () => {
+    const screen = await renderScreen(<ComputerScreenViewer {...props({
+      machineOnline: false,
+      offlineReason: 'NLDW4-5-40-40 is out of reach',
+    })} />);
+    expect(screen.getTextContent()).toContain('NLDW4-5-40-40 is out of reach');
+    expect(screen.getTextContent()).not.toContain('computerUse.presentation.offlineBody');
+    await screen.update(<ComputerScreenViewer {...props({
+      machineOnline: false, failure: 'machine_unreachable',
+      offlineReason: 'NLDW4-5-40-40 is out of reach',
+    })} />);
+    expect(screen.getTextContent()).toContain('NLDW4-5-40-40 is out of reach');
+    expect(screen.getTextContent()).not.toContain('computerUse.presentation.offlineBody');
+  });
+
+  it('keeps the known Machine cause when a shared stream refresh fails with a generic timeout', async () => {
+    const screen = await renderScreen(<ComputerScreenViewer {...props({
+      machineOnline: false, failure: 'MACHINE_RPC_TIMEOUT',
+      offlineReason: 'Studio is out of reach',
+    })} />);
+    const card = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'v-recovery');
+    expect(card?.props.title).toBe('Studio is out of reach');
+    expect(card?.props.reason).toBeUndefined();
+  });
+
+  // The menu's popover portal is a platform boundary; its items and selection are this viewer's own.
+  const viewMenu = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+    screen.tree.root.findByType(DropdownMenu).props;
+
+  it('offers Record in the view menu, and while recording shows the capsule and Discard instead', async () => {
+    const onStart = vi.fn();
+    const onStop = vi.fn();
+    const onDiscard = vi.fn();
+    const idle = await renderScreen(
+      <ComputerScreenViewer {...props({ shared: true, recording: { recording: null, onStart, onStop, onDiscard } })} />,
+    );
+    expect(viewMenu(idle).items.map((item) => item.id)).toContain('record');
+    await act(async () => { viewMenu(idle).onSelect('record'); });
+    expect(onStart).toHaveBeenCalledTimes(1);
+
+    const running = { recordingId: 'recording-1', status: 'recording', startedAtMs: Date.now(), durationMs: 0 } as never;
+    const active = await renderScreen(
+      <ComputerScreenViewer {...props({ shared: true, recording: { recording: running, onStart, onStop, onDiscard } })} />,
+    );
+    await active.pressByTestIdAsync('v-recording-stop');
+    expect(onStop).toHaveBeenCalledWith(running);
+    expect(viewMenu(active).items.map((item) => item.id)).not.toContain('record');
+    await act(async () => { viewMenu(active).onSelect('discard-recording'); });
+    expect(onDiscard).toHaveBeenCalledTimes(1);
   });
 
   it('leaves identity to the floating frame when the picture is the viewer', async () => {
@@ -453,12 +842,7 @@ describe('ComputerScreenViewer', () => {
         })}
       />,
     );
-    const stage = live.findAll(
-      (node) =>
-        typeof node.props?.onLayout === 'function' &&
-        node.props.onLayout.length === 1 &&
-        typeof node.type === 'string',
-    )[0]!;
+    const stage = pictureStage(live);
     // The mocked frame is 800x600 device pixels; the stage is twice that. One device pixel per image pixel.
     const native = {
       width: 800 / PixelRatio.get(),
@@ -502,4 +886,111 @@ describe('ComputerScreenViewer', () => {
     expect(await reservedBy('bar')).toBe(84);
     expect(await reservedBy('none')).toBe(0);
   });
+});
+
+
+it('publishes only the visible stream retry and existing diagnostic disclosure, retiring stale addresses', async () => {
+  const { serveActionHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+  const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+  const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+  const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+  const { executeCurrentUiContextAction } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+  const home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://computer-retry.test', accountId: 'owner', currentAccount: true }],
+    route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+  const server = home.homes.a!;
+  publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+  let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+  let retries = 0;
+  function Viewer({ held = false, diagnostic = false }) {
+    reader = useOptionalCurrentUiContextReader();
+    const [retrying, setRetrying] = React.useState(false);
+    return <ComputerScreenViewer {...props({ stream: {
+      machineName: 'mac-vm-1', onRetry: () => { retries++; setRetrying(true); },
+      playerState: { phase: retrying ? 'reconnecting' : 'error', selectedCodec: null, activeRenderer: null,
+        avccChunks: held ? [new Uint8Array([0])] : [], decodedFrames: held ? 1 : 0, droppedFrames: 0, bufferedBytes: 0,
+        ...(held ? { lastFrameUrl: 'blob:last-frame', lastFrameAtMs: 1 } : {}),
+        ...(diagnostic ? { diagnostic: { reasonCode: 'stream_encryption_material_unavailable', effectAttempted: false,
+          failureCause: { phase: 'computer.source.view', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null } } } : {}) },
+    } })} />;
+  }
+  const screen = await renderMountedCurrentUiContext(<Viewer diagnostic />);
+  const commands = () => reader!.readCurrentUiContext()!.commands;
+  const invoke = (id: string) => executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke', input: { commandId: id }, context: { surface: 'agent' } });
+  try {
+    // Existing diagnostic disclosure is the control for this exact mounted fixture.
+    const control = commands().find(row => row.title.endsWith(': approvals.technicalDetails'));
+    expect(control).toBeDefined();
+    await act(async () => { expect(await invoke(control!.id)).toMatchObject({ ok: true }); });
+    expect(screen.findByTestId('v-unavailable-card-details-code')).toBeTruthy();
+    await screen.update(<Viewer key="retry" />);
+    expect(commands().map(row => row.title)).toEqual(['common.retry']);
+    const retry = commands()[0]!;
+    await act(async () => { expect(await invoke(retry.id)).toMatchObject({ ok: true }); });
+    expect(retries).toBe(1);
+    expect(screen.findByTestId('v-connecting')).toBeTruthy();
+    expect(commands()).toEqual([]);
+    await act(async () => { expect(await invoke(retry.id)).toMatchObject({ ok: false }); });
+    await screen.update(<Viewer key="held" held />);
+    expect(commands().map(row => row.title)).toEqual(['common.retry']);
+    await screen.pressByTestIdAsync('v-stalled-action');
+    expect(retries).toBe(2);
+    expect(commands()).toEqual([]);
+    await screen.update(<Viewer key="diagnostic" diagnostic />);
+    const titles = commands().map(row => row.title);
+    expect(titles.sort()).toEqual(['common.retry', 'computerUse.presentation.unavailableTitle: approvals.technicalDetails'].sort());
+    const details = commands().find(row => row.title.endsWith(': approvals.technicalDetails'))!;
+    await act(async () => { expect(await invoke(details.id)).toMatchObject({ ok: true }); });
+    expect(screen.getTextContent()).toContain('stream_encryption_material_unavailable');
+    expect(screen.getTextContent()).toContain('computer.source.view');
+    expect(screen.getTextContent()).toContain('ECONNREFUSED');
+    expect(screen.getTextContent()).toContain('approvals.failureTechnicalLabels.effectAttempted: false');
+    await screen.pressByTestIdAsync('v-unavailable-card-details-toggle');
+    expect(screen.getTextContent()).not.toContain('stream_encryption_material_unavailable');
+    await screen.update(<Viewer key="gone" held />);
+    await act(async () => { expect(await invoke(details.id)).toMatchObject({ ok: false }); });
+  } finally { await screen.unmount(); await home.dispose(); }
+});
+
+
+it('opens the retained-picture failure Details through its visible mounted control', async () => {
+  const { serveActionHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+  const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+  const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+  const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+  const { executeCurrentUiContextAction } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+  const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+  const { installReactDomPortalBoundaryForTests } = await import('@/dev/testkit/mocks/reactDom');
+  const browser = await installBrowserRuntimeForTests({ url: 'https://computer-details.test/' });
+  const portal = installReactDomPortalBoundaryForTests();
+  const home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://computer-details-home.test', accountId: 'owner', currentAccount: true }],
+    route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+  const server = home.homes.a!;
+  publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+  const { Modal } = await import('@/modal');
+  let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+  function Reader() { reader = useOptionalCurrentUiContextReader(); return null; }
+  const failure = { ok: false, errorCode: 'RPC_FORBIDDEN', error: 'Forbidden', requestId: 'details-reference',
+    effectAttempted: false, details: { reason: 'machine_offline' } } as const;
+  const viewer = <ComputerScreenViewer {...props({ failure: failure.errorCode, actionFailure: failure,
+    stream: { machineName: 'machine', playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+      lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } },
+  })} />;
+  const screen = await renderMountedCurrentUiContext(<><Reader />{viewer}</>, { withModalProvider: true });
+  try {
+    const inventory = () => reader!.readCurrentUiContext()!.commands;
+    expect(inventory().map(row => row.title)).toEqual(['common.details']);
+    await screen.pressByTestIdAsync('v-recovery-action-1');
+    expect(screen.getTextContent()).toContain('details-reference');
+    await act(async () => { Modal.hideAll(); });
+    expect(screen.getTextContent()).not.toContain('details-reference');
+    const details = inventory()[0]!;
+    await act(async () => { expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId: details.id }, context: { surface: 'agent' } })).toMatchObject({ ok: true }); });
+    expect(screen.getTextContent()).toContain('details-reference');
+    await act(async () => { Modal.hideAll(); });
+    await screen.update(<Reader />);
+    expect(inventory()).toEqual([]);
+    expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId: details.id }, context: { surface: 'agent' } })).toMatchObject({ ok: false });
+  } finally { await act(async () => { Modal.hideAll(); }); await screen.unmount(); await home.dispose(); portal.restore(); browser.restore(); }
 });

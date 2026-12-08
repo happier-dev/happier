@@ -16,10 +16,20 @@ Open **Settings → Voice → Voice conversations → Local voice** to configure
 The pipeline and settings layout described here target 0.3 development source.
 Conversation controls require the Voice feature; a dedicated Voice agent also needs
 the Voice agent feature and Subagents. In 0.3 development, the Voice agent and
-Machine speech preferences default on and are independent of Experiments;
-stored choices are preserved. Subagents remains an experimental opt-in under
-**Settings → Features**. Dictation has independent settings and remains available
+Machine speech preferences, along with Subagents, default on independently of
+Experiments; stored choices are preserved in **Settings → Features**.
+Dictation has independent settings and remains available
 with the conversation service Off. Opening these pages does not start recording.
+
+## Choose a Voice agent
+
+In 0.3 development, Local Voice can use Codex, Claude, Muse, Pi, OpenCode or a
+configured ACP Agent. They reach the same Happier Actions used by coding Sessions,
+including the Inbox, Session creation, settings and request decisions.
+
+Choose **Same as Session** to follow your coding Agent, or select a dedicated
+Agent in **Settings → Voice → Conversations**. The model's Provider, such as
+OpenRouter, does not change which Happier Actions are available.
 
 ## Where "local" actually runs
 
@@ -32,7 +42,7 @@ which before you choose one.
 | **Device STT (experimental)** / **Device TTS (experimental)** | The browser or operating system speech service. Depending on the platform and the configured service, that can be off-device. |
 | **OpenAI-compatible endpoint** | Whatever endpoint you configured — your own server, or a remote one. |
 | Google Gemini STT / Google Cloud TTS | Google, reached through the selected execution machine using that machine's Google credential. |
-| **Local neural (beta)** | On web, the daemon, which needs the **Machine speech** feature. On native, downloadable on-device model packs. |
+| **Local speech and voice models** | On web, the daemon, which needs the **Machine speech** feature. On native, downloadable on-device model packs. |
 
 Happier shows the exact processing disclosure for whatever you have selected under
 **Settings → Voice → Privacy & data**. Genuinely on-device speech means a native build
@@ -48,7 +58,7 @@ You can choose one of these speech-to-text providers:
 - **Device STT (experimental)**: browser or platform speech recognition
 - **OpenAI-compatible endpoint**: your own `/v1/audio/transcriptions` endpoint
 - **Google Gemini Speech-to-Text**: Google Gemini audio transcription
-- **Local neural (beta)**: daemon-backed on web; native Sherpa streaming packs where supported
+- **Local speech model**: daemon-backed on web, with native Sherpa streaming packs where supported
 
 ### TTS providers
 
@@ -57,7 +67,7 @@ You can choose one of these text-to-speech providers:
 - **Device TTS (experimental)**: browser or platform speech synthesis
 - **OpenAI-compatible endpoint**: your own `/v1/audio/speech` endpoint
 - **Google Cloud Text-to-Speech**
-- **Local neural (beta)**: Kokoro — daemon-backed on web, native model packs on device
+- **Local voice model**: Kokoro, daemon-backed on web or downloadable on device
 
 You can mix providers freely. For example:
 
@@ -105,8 +115,12 @@ This mode is useful when you want voice to feel like a colleague instead of a di
 
 In the current development pipeline, a Voice agent runs through Happier's daemon on
 the selected Voice computer. Choose an Agent and its model configuration through the
-same Agent/Provider selection used for sessions. A configured model provider is a
-model source for that Agent, not a second Voice-owned chat-completions runtime.
+same Agent/Provider selection used for sessions. Choose the Agent's model and
+effort independently of **Hear** and **Speak**.
+
+New Voice Agent configurations ask for confirmation before file edits. **Read only**
+keeps write access restricted. Existing 0.2 read-only settings keep their restricted
+access on upgrade.
 
 Following a session's model requires an exact current model selection. In 0.3
 development, a dedicated Voice agent cannot inherit a Team credential model and
@@ -127,7 +141,11 @@ For machine-backed speech and Voice agent work, you can choose where it runs:
 
 Auto does **not** mean “follow whichever machine became active most recently.”
 
-The selection is stored with your account and reused by your signed-in clients.
+In 0.3 development, the initial choice uses the newest registration among reachable
+Machines, with the Machine ID breaking ties. Recent session activity and inventory order do
+not change that choice. Once Voice selects a Machine for use, this client remembers
+it for the current Account; this remembered choice is not an Account preference
+shared across clients.
 An offline selected machine is reported as unavailable; Happier does not silently
 substitute another machine. Selecting Automatic again clears the sticky selection;
 selecting a particular machine makes it fixed.
@@ -183,16 +201,12 @@ Important rules:
 
 This is useful when you started globally from voice home and later want the agent to inspect the current project more deeply.
 
-## Warm roots
+## Starting a conversation
 
-The local voice agent can either keep a single working-root runtime or keep multiple roots warm:
+In 0.3 development, **When you start Voice** controls which conversation opens.
 
-- **Single**: keep one root active
-- **Keep warm**: retain several recent roots for faster return/resume
-
-When using **Keep warm**, you can choose the maximum number of warm roots to retain.
-
-Use **Single** for the simplest behavior. Use **Keep warm** when you regularly bounce between a small number of projects and want faster reuse.
+- **Continue my last conversation** picks up where you left off.
+- **Start a new conversation each time** starts fresh and keeps earlier saved conversations in Voice history.
 
 ## Persistence and resumability
 
@@ -222,6 +236,11 @@ Local voice agent mode also separates:
 
 - **Follow session**: use the session’s agent/backend context
 - **Fixed agent**: choose a specific executable Agent
+
+In 0.3 development, switching to a different fixed Agent clears the previous
+Agent’s custom Voice model and Account selections. Choose a model and Account
+for the new Agent if you want to override its defaults. Saved Connected Accounts
+and Team offerings remain available to select again.
 
 ### Model source
 
@@ -361,6 +380,12 @@ Google Cloud TTS is batched separately by its
 [5,000-byte UTF-8 limit](https://docs.cloud.google.com/text-to-speech/quotas), so
 multibyte text is measured in bytes rather than estimated from character count.
 
+For long Read Aloud messages, buffered speech starts with the first sentence
+when it fits. Later batches group sentences using the Voice streaming chunk
+size while respecting the service’s input limit. Happier requests the next
+batch during playback. You may still hear a pause if the service takes longer
+than the current audio clip.
+
 ## Google providers
 
 ### Google Gemini STT
@@ -393,7 +418,7 @@ The Google Cloud voice picker is searchable and lets you choose from the voices 
 
 ## Local neural TTS: Kokoro
 
-Happier’s **Local neural (beta)** TTS currently uses **Kokoro**. Where it runs depends
+The **Local voice model** currently uses **Kokoro**. Where it runs depends
 on the platform, and the two paths do not offer the same controls.
 
 ### On web and desktop web
@@ -441,7 +466,7 @@ The Kokoro voice dropdown includes inline preview playback so you can audition a
 
 ## Local neural STT: Sherpa streaming STT
 
-**Local neural (beta)** speech-to-text uses **Sherpa** streaming packs. On a native
+**Local speech model** uses **Sherpa** streaming packs. On a native
 build these download to the device, where you can configure:
 
 - **Model pack**
@@ -452,16 +477,19 @@ build these download to the device, where you can configure:
 
 That is Local voice's genuinely on-device speech-to-text option: no external server, and
 no audio leaving the device. On web the same provider runs on the daemon instead, under
-the **Machine speech** feature, and only offers an execution choice and a
-daemon-side model pack.
+the **Machine speech** feature, with an execution choice, model picker and
+daemon-side download controls.
 
-In 0.3 development, the default Machine speech-to-text pack is the June 2023
+In 0.3 development, choosing Local speech model for a new daemon Dictation setup selects
+Parakeet v3 (0.6B, int8). It supports 25 languages including French, with a
+487.2 MB archive and about 670.5 MB of model files. Models download only when you
+choose to install them through the existing download controls.
+
+Streaming Voice conversations and native-device recognition retain June 2023
 English Zipformer (chunk-16/left-128, int8), about 72.7 MB including notices.
-It supports both streaming Voice conversations and batch dictation. Models download
-only when you choose to install them. Existing explicit model selections, including
-the smaller February 2023 20M pack, stay selected; changing the default does not
-replace an installed model. Parakeet packs remain optional catalog entries, rather
-than the default, and require a published pack and runtime support before use.
+June stays selectable as the smaller Dictation option. Existing June setups,
+including those without an explicit model choice, and other saved model choices
+stay selected; this change does not replace or download an installed model.
 
 ## Model downloads, updates, and storage
 

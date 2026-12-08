@@ -29,8 +29,12 @@ class HappierCryptoWorkerModule : Module() {
       return@AsyncFunction HappierCryptoWorker.echoBatchForDiagnostics(values)
     }.runOnQueue(Queues.DEFAULT)
 
-    AsyncFunction("decryptDataKeyEnvelopeV1Batch") { items: List<Map<String, String>> ->
-      return@AsyncFunction HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(items)
+    AsyncFunction("decryptDataKeyEnvelopeV1SharedMaterialBatch") { envelopes: List<String>, material: Map<String, String> ->
+      return@AsyncFunction HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(envelopes, material)
+    }.runOnQueue(Queues.DEFAULT)
+
+    AsyncFunction("decryptOtherDataKeyEnvelopeV1Batch") { bodies: List<String>, material: Map<String, String> ->
+      return@AsyncFunction HappierCryptoWorker.decryptOtherDataKeyEnvelopeV1Batch(bodies, material)
     }.runOnQueue(Queues.DEFAULT)
 
     AsyncFunction("decryptSecretboxJsonBatch") { items: List<Map<String, String>> ->
@@ -39,6 +43,24 @@ class HappierCryptoWorkerModule : Module() {
 
     AsyncFunction("decryptAesGcmJsonBatch") { items: List<Map<String, String>> ->
       return@AsyncFunction HappierCryptoWorker.decryptAesGcmJsonBatch(items)
+    }.runOnQueue(Queues.DEFAULT)
+
+    AsyncFunction("encodeContentValueBase64") { jsonBase64: String ->
+      return@AsyncFunction HappierCryptoWorker.encodeContentValueBase64(jsonBase64)
+    }.runOnQueue(Queues.DEFAULT)
+
+    AsyncFunction("decodeContentValueBase64") { frameBase64: String ->
+      return@AsyncFunction HappierCryptoWorkerBase64.decode(frameBase64)?.let {
+        HappierCryptoWorkerContentCodec.decodeLegacy(it)?.let { bytes -> HappierCryptoWorkerContentCodec.json(bytes) }
+      }
+    }.runOnQueue(Queues.DEFAULT)
+
+    AsyncFunction("openAesGcmContentBatch") { items: List<Map<String, String>> ->
+      return@AsyncFunction HappierCryptoWorker.openAesGcmContentBatch(items)
+    }.runOnQueue(Queues.DEFAULT)
+
+    AsyncFunction("encryptAesGcmContentBatch") { items: List<Map<String, String>> ->
+      return@AsyncFunction HappierCryptoWorker.encryptAesGcmContentBatch(items)
     }.runOnQueue(Queues.DEFAULT)
   }
 }

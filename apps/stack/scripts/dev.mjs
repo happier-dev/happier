@@ -1,23 +1,27 @@
+import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
 import './utils/env/env.mjs';
+import { emitSourceReloadRefusal, formatSourceReloadRefusal } from './runtime/shared/source_reload_refusal.mjs';
 import { watchStackRunnerLogRetention } from './utils/stack/runner_log_retention.mjs';
 import { parseArgs } from './utils/cli/args.mjs';
 import { killProcessTree } from './utils/proc/proc.mjs';
 import { spawnProc } from './utils/proc/proc.mjs';
 import { getComponentDir, getDefaultAutostartPaths, getRepoDir, getRootDir } from './utils/paths/paths.mjs';
 import { killPortListeners, observeTcpPortAvailability } from './utils/net/ports.mjs';
-import { fetchHappierHealth, getServerComponentName } from './utils/server/server.mjs';
+import { beginPendingSourceStart } from './runtime/shared/pending_source_start.mjs';
+import { fetchHappierHealth, getServerComponentName, resolveServerReadyTimeoutMs, waitForServerReady } from './utils/server/server.mjs';
+import { prepareStackRelay } from './utils/server/infra/iroh/runtime.mjs';
 import { resolveServerShutdownGraceMs } from './utils/server/shutdown_grace.mjs';
 import { ensureDepsInstalled, requireDir } from './utils/proc/pm.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { checkDaemonStatePingAware, getDaemonEnv, stopLocalDaemon } from './daemon.mjs';
+import { checkDaemonState, checkDaemonStatePingAware, getDaemonEnv, stopLocalDaemon } from './daemon.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { assertServerComponentDirMatches, assertServerPrismaProviderMatches } from './utils/server/validate.mjs';
 import { getExpoStatePaths, isStateProcessRunning } from './utils/expo/expo.mjs';
 import {
   captureStackRuntimeStopSnapshot,
-  finalizeStackRuntimeStop,
+  finalizeStackRuntimeOwnerShutdown,
   readStackRuntimeStateFile,
   recordStackRuntimeServerPids,
   recordStackRuntimeStart,
@@ -99,6 +103,8 @@ import {
   resolveServicePlansAfterTargetPreflight,
 } from './utils/dev_targets/service_placement.mjs';
 import { resolveRemoteServerRuntimeConfig } from './utils/dev_targets/remote_commands.mjs';
+import { createSourceRuntimeProducerReload } from './utils/dev_targets/source_runtime_producer.mjs';
+import { resolveEffectiveDbProvider } from './utils/server/effective_db_provider.mjs';
 import {
   planRequiresRemoteCliWorkspacePreparation,
   resolvePreservedDaemonTargetPlans,
@@ -110,7 +116,8 @@ import {
   hasExplicitMobileReachableHost,
   resolveMobileReachableServerUrl,
 } from './utils/server/mobile_api_url.mjs';
-import { hasExplicitStackRuntimeModeArg, resolveStackRuntimeMode } from './runtime/shared/runtime_mode.mjs';
+import { hasExplicitStackRuntimeModeArg, isCommittedSourceMode, resolveStackRuntimeMode } from './runtime/shared/runtime_mode.mjs';
+import { startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv } from './runtime/shared/borrowed_expo.mjs';
 
  /**
@@ -125,6 +132,7 @@ async function main() {
   delete process.env.HAPPIER_STACK_RUNNER_LOG_PATH;
   const argv = process.argv.slice(2);
   const { flags, kv } = parseArgs(argv);
+  if (flags.has('--server-cpu-prof')) process.env.HAPPIER_STACK_SERVER_CPU_PROF = '1';
   const json = wantsJson(argv, { flags });
   if (hasExplicitStackRuntimeModeArg(argv)) {
     throw new Error('[dev] hstack dev does not support runtime mode flags. Use hstack start for runtime snapshots.');
@@ -145,6 +153,7 @@ async function main() {
 		          '--server-flavor=light|full',
               '--server-url=http(s)://host[:port]',
               '--server-public-url=http(s)://host[:port]',
+              '--server-cpu-prof',
               '--no-server',
 		          '--no-ui',
 		          '--no-daemon',
@@ -247,6 +256,7 @@ async function main() {
 
 	  const cliBin = join(cliDir, 'bin', 'happier.mjs');
   const autostart = getDefaultAutostartPaths();
+  if (!json) assertStackTestLifecycleScope(process.env, { baseDir: autostart.baseDir });
   let baseEnv = { ...process.env };
   baseEnv.HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS = '1';
   const repoDir = getRepoDir(rootDir, baseEnv);
@@ -254,6 +264,10 @@ async function main() {
     baseEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE ?? '',
   ).trim() === '1';
   delete baseEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE;
+  const preparedServerIdentity = String(baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY ?? '').trim();
+  const preparedServerRequest = String(baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST ?? '').trim();
+  delete baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY;
+  delete baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST;
   const stackCtx = resolveStackContext({ env: baseEnv, autostart });
   const { stackMode, runtimeStatePath, stackName, envPath, ephemeral } = stackCtx;
   const borrowedExpoProducerStackName = String(baseEnv.HAPPIER_STACK_EXPO_SOURCE_STACK ?? '').trim();
@@ -343,7 +357,7 @@ async function main() {
         + 'set runtime placement to local or use --no-dev-targets for this run',
     );
   }
-  const remoteServerRuntimeConfig = configuredServicePlans.targets.some((plan) => plan.services.server)
+  let remoteServerRuntimeConfig = configuredServicePlans.targets.some((plan) => plan.services.server)
     ? resolveRemoteServerRuntimeConfig({ serverComponentName, env: baseEnv })
     : null;
   let servicePlans = configuredServicePlans;
@@ -436,6 +450,7 @@ async function main() {
   };
   process.on('SIGINT', () => dispatchShutdown('SIGINT'));
   process.on('SIGTERM', () => dispatchShutdown('SIGTERM'));
+  process.on('SIGHUP', () => dispatchShutdown('SIGHUP'));
   installExitCleanup({ label: 'local', children });
 
   // Watch mode (interactive only by default): rebuild happier-cli and restart daemon when code changes.
@@ -473,6 +488,18 @@ async function main() {
     : false;
 
   // Expo dev server state (worktree-scoped): single Expo process per stack/worktree.
+  const reportStartupFailure = (component, error) => {
+    emitSourceReloadRefusal(error, baseEnv);
+    console.error(`[local] ${component} startup failed; keeping other components running. `
+      + (error instanceof Error ? error.message : String(error)).replaceAll('\n', ' ') + formatSourceReloadRefusal(error, baseEnv));
+    return { ok: false, skipped: true, reason: 'startup_failed' };
+  };
+  // Admit dependencies before observing an incumbent's Metro inputs. The
+  // no-watch adopted-runtime decision must also see any initial refresh.
+  await ensureDepsInstalled(repoDir, 'development stack', {
+    env: baseEnv, prepareComponentOutputs: false,
+  }).catch(error => reportStartupFailure('dependencies', error));
+
   const expoPaths = getExpoStatePaths({
     baseDir: autostart.baseDir,
     kind: 'expo-dev',
@@ -483,7 +510,7 @@ async function main() {
   let expoAlreadyRunning = Boolean(expoRunning.running);
   if (expoAlreadyRunning) {
     try {
-      const metroConfig = await inspectExpoMetroConfigState({ projectDir: uiDir, state: expoRunning.state });
+      const metroConfig = await inspectExpoMetroConfigState({ projectDir: uiDir, state: expoRunning.state, env: baseEnv });
       expoAlreadyRunning = metroConfig.current;
     } catch {
       // Config inspection must not make an otherwise available Stack fail closed.
@@ -492,6 +519,7 @@ async function main() {
   const startupDecision = decideDevStartupTopology({
     serverRequested: startServer,
     serverTopology,
+    serverTopologyReason: serverTopologyObservation?.reason,
     daemonRequested: startDaemon,
     daemonRunning: daemonAlreadyRunning,
     expoRequested: startExpo,
@@ -507,17 +535,6 @@ async function main() {
         serverComponentName,
       })
     : { admitted: false, reason: 'not_requested', detail: null };
-
-  const reportStartupFailure = (component, error) => {
-    console.error(`[local] ${component} startup failed; keeping other components running. `
-      + (error instanceof Error ? error.message : String(error)));
-    return { ok: false, skipped: true, reason: 'startup_failed' };
-  };
-  // Admit dependencies even when startup adopts an already-running Stack,
-  // and before cold source preparation can wait for those inputs.
-  await ensureDepsInstalled(repoDir, 'development stack', {
-    env: baseEnv, prepareComponentOutputs: false,
-  }).catch(error => reportStartupFailure('dependencies', error));
 
   if (shouldExitAdoptedDevRuntime({
     serviceTargetCount: servicePlans.targets.length,
@@ -568,7 +585,7 @@ async function main() {
       ...(initialRemoteExpoProjection ? { expo: initialRemoteExpoProjection } : {}),
       runtimeSnapshotId: null,
       serveUi: null,
-    });
+    }, { continueOwner: true });
     spawnStackOwnerDeathWatchdog({
       rootDir,
       stackName,
@@ -580,6 +597,12 @@ async function main() {
       env: baseEnv,
     });
   }
+
+  // One persistent host relay, not a child of this stack's teardown lifecycle.
+  baseEnv = (await prepareStackRelay({ repoDir, env: baseEnv, runtimeStatePath,
+    signal: startupAbort.signal, serverTarget: servicePlans.targets.find(plan => plan.services.server)?.target,
+    stackBaseDir: loadedDevTargets.path ? dirname(loadedDevTargets.path) : autostart.baseDir })).env;
+  if (remoteServerRuntimeConfig) remoteServerRuntimeConfig = resolveRemoteServerRuntimeConfig({ serverComponentName, env: baseEnv });
 
   // Start server (only if not already healthy)
   // NOTE: In stack mode we avoid killing arbitrary port listeners (fail-closed instead).
@@ -657,8 +680,33 @@ async function main() {
     });
     return expoResEarly;
   };
+  // Dependency publication replaces Metro through its existing lifecycle owner.
+  // Other source refreshes keep the serving process until an explicit restart.
   // A cold or broken component must not gate admission of another component's
   // last-green output. Retain this single Expo operation for auth and UI readers.
+  const dependencyReload = await createDevDependencyReload({
+    repoDir, env: baseEnv,
+    reloadExpo: startExpo ? async () => {
+      await expoStartup;
+      console.log('[local] dependency publication: replacing Expo for the current installed generation');
+      // Retire the old crash supervisor before the lifecycle owner replaces its child.
+      await expoResEarly?.close?.();
+      expoResEarly = null;
+      return await ensureExpoAvailable();
+    } : null,
+  });
+  // Installation publication is runtime maintenance, independent of optional
+  // source watching. Admit it before server/daemon startup can wait on builds.
+  if (dependencyReload.expo) {
+    const publicationWatcher = startDevReloadCoordinator({
+      descriptors: [dependencyReload.expo.descriptor],
+      executors: [dependencyReload.expo.executor],
+      isShuttingDown: () => shuttingDown || startupAbort.signal.aborted,
+      logger: console,
+    });
+    if (publicationWatcher) watchers.push(publicationWatcher);
+    console.log(`[local] Expo dependency publications: observing ${dependencyReload.expo.descriptor.paths[0]}`);
+  }
   const expoStartup = startExpo ? ensureExpoAvailable().catch(error => {
     expoResEarly = reportStartupFailure('expo', error);
     return expoResEarly;
@@ -683,48 +731,59 @@ async function main() {
         assertServerPrismaProviderMatches({ serverComponentName, serverDir });
         await requireDir(serverComponentName, serverDir);
       }
-      return await startDevServer({
-      serverComponentName,
-      serverDir,
-      autostart,
-      baseEnv: parentServerRestartPreflightAlreadyDone
-        ? { ...baseEnv, HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE: '1' }
-        : baseEnv,
-      serverPort,
-      serverBindPort,
-      internalServerUrl: serverBackendInternalUrl,
-      canonicalServerUrl,
-      publicServerUrl,
-      envPath,
-      stackMode,
-      runtimeStatePath,
-      serverAlreadyRunning,
-      restart,
-      admitPriorBuildsImmediately: true,
-      sourceRuntimeOptions: sourceRuntimeOptions,
-      priorRuntimeServerLaunchSpec: priorRuntimeServer.admitted
-        ? priorRuntimeServer.launchSpec
-        : null,
-      children,
-      serverProxyRuntime: proxyPlan.mode === 'proxy'
-        ? {
-            enabled: true,
-            proxyPid: proxyPlan.proxyController?.pid,
-            mode: 'proxy',
-          }
-        : proxyPlan.mode === 'directFallback'
-          ? {
-              enabled: true,
-              proxyPid: null,
-              mode: 'directFallback',
-              fallbackReason: proxyPlan.fallbackReason,
-            }
-          : null,
+      const preparedSource = preparedServerRequest && await beginPendingSourceStart({ repoDir,
+        stackBaseDir: autostart.baseDir, requestId: preparedServerRequest, activation: true, env: baseEnv });
+      try {
+        return await startDevServer({
+          serverComponentName,
+          serverDir,
+          autostart,
+          cliHomeDir,
+          baseEnv: parentServerRestartPreflightAlreadyDone
+            ? { ...baseEnv, HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE: '1' }
+            : baseEnv,
+          serverPort,
+          serverBindPort,
+          internalServerUrl: serverBackendInternalUrl,
+          canonicalServerUrl,
+          publicServerUrl,
+          envPath,
+          stackMode,
+          runtimeStatePath,
+          serverAlreadyRunning,
+          restart,
+          admitPriorBuildsImmediately: true,
+          sourceRuntimeOptions,
+          preparedSourceIdentity: preparedServerIdentity,
+          priorRuntimeServerLaunchSpec: priorRuntimeServer.admitted
+            ? priorRuntimeServer.launchSpec
+            : null,
+          children,
+          serverProxyRuntime: proxyPlan.mode === 'proxy'
+            ? {
+                enabled: true,
+                proxyPid: proxyPlan.proxyController?.pid,
+                mode: 'proxy',
+              }
+            : proxyPlan.mode === 'directFallback'
+              ? {
+                  enabled: true,
+                  proxyPid: null,
+                  mode: 'directFallback',
+                  fallbackReason: proxyPlan.fallbackReason,
+                }
+              : null,
+        });
+      } finally {
+        if (preparedSource) await preparedSource.dispose();
+      }
+    })());
+  }
+  if (!startupDecision.startServer && !localDaemonWaitsForRemoteServer) {
+    await waitForServerReady(internalServerUrl, {
+      env: baseEnv, cliHomeDir, signal: startupAbort.signal,
+      timeoutMs: resolveServerReadyTimeoutMs({ serverComponentName, env: baseEnv }),
     });
-    })().catch(error => {
-      reportStartupFailure('server', error);
-      return { serverEnv: baseEnv, serverScript: null, serverProc: null };
-    }));
   }
   if (!startServer) {
     console.log(`${green('✓')} server: external ${cyan(internalServerUrl)}`);
@@ -833,7 +892,7 @@ async function main() {
   }
 
   if (startDaemon && stackMode && runtimeStatePath) {
-    const daemonRuntimeEnv = getDaemonEnv({
+    const daemonRuntimeEnv = await getDaemonEnv({
       baseEnv,
       cliHomeDir,
       internalServerUrl,
@@ -843,12 +902,14 @@ async function main() {
     });
     const daemonLifecycleReconciler = startOwnerDaemonLifecycleReconciler({
       enabled: true,
+      runtimeStatePath,
       isShuttingDown: () => shuttingDown,
       observe: () => checkDaemonStatePingAware(cliHomeDir, {
         serverUrl: internalServerUrl,
         env: daemonRuntimeEnv,
         stackName,
       }),
+      observePresence: () => checkDaemonState(cliHomeDir, { serverUrl: internalServerUrl, env: daemonRuntimeEnv }),
       onObservationIntervalMs: STACK_RUNTIME_DAEMON_MEMBERSHIP_INTERVAL_MS,
       onObservation: (daemonState) => syncStackRuntimeDaemonPidFromDaemonState({
         runtimeStatePath,
@@ -886,9 +947,23 @@ async function main() {
     }
   }
 
-  const dependencyReload = await createDevDependencyReload({ repoDir, env: baseEnv });
   const reloadDescriptors = [dependencyReload.descriptor];
   const reloadExecutors = [dependencyReload.executor];
+  const localProducerProvider = resolveEffectiveDbProvider({ serverComponentName, env: serverEnv });
+  const remoteProducerServer = remoteServerRuntimeConfig
+    ?? resolveRemoteServerRuntimeConfig({ serverComponentName: 'happier-server-light' });
+  const sourceProducerReload = stackMode && localProducerProvider.ok ? await createSourceRuntimeProducerReload({
+    repoDir, stackBaseDir: autostart.baseDir, stackName, servicePlans: servicePlans.targets, localServicePlan: servicePlans.local,
+    localComponents: [{ component: 'server', serverComponent: serverComponentName, dbProvider: localProducerProvider.provider },
+      { component: 'daemon' }],
+    remoteComponents: [{ component: 'server', serverComponent: remoteProducerServer.serverComponentName,
+      dbProvider: remoteProducerServer.dbProvider }, { component: 'daemon' }],
+    env: baseEnv, signal: startupAbort.signal,
+  }) : null;
+  if (sourceProducerReload) {
+    reloadDescriptors.push(...sourceProducerReload.descriptors);
+    reloadExecutors.push(sourceProducerReload.executor);
+  }
   const daemonReloadEnabled =
     startDaemon
     && daemonStartGate({ env: baseEnv, cliHomeDir, serverUrl: internalServerUrl }).ok;
@@ -917,6 +992,7 @@ async function main() {
         env: baseEnv,
         stackName,
         sourceRuntimeOptions,
+        workspacePreparation: remoteWorkspacePreparationExecutor,
       })
       : remoteWorkspacePreparationExecutor;
     reloadExecutors.push(daemonRefreshExecutor);
@@ -959,6 +1035,7 @@ async function main() {
       internalServerUrl: serverBackendInternalUrl,
       serverScript,
       serverEnv,
+      cliHomeDir,
       runtimeStatePath,
       stackName,
       envPath,
@@ -985,12 +1062,20 @@ async function main() {
     logger: console,
   });
   if (reloadWatcher) watchers.push(reloadWatcher);
+  // Committed mode: these same live watchers run on a committed worktree, which the
+  // follower fast-forwards to the newest HEAD of its primary checkout.
+  if (stackMode && isCommittedSourceMode(baseEnv)) {
+    if (!watchEnabled) console.warn('[local] committed mode without --watch: the worktree advances, but nothing reloads');
+    watchers.push(await startCommittedStackFollower({ worktreeDir: repoDir, stackName, runtimeStatePath, env: baseEnv,
+      isShuttingDown: () => shuttingDown }));
+  }
   const initialRefreshes = requestInitialDevRefreshes({
     reloadWatcher,
     dependencyReloadEnabled: true,
     serverReloadEnabled,
     daemonReloadEnabled: daemonRefreshEnabled,
   });
+  if (sourceProducerReload) initialRefreshes.push(reloadWatcher.requestReload('source-runtime'));
   if (!watchEnabled && reloadWatcher) {
     void Promise.allSettled(initialRefreshes).then(() => reloadWatcher.close());
   }
@@ -1114,7 +1199,9 @@ async function main() {
   };
   if (devTargetsStartOptions) {
     const remoteWorkspacePreparation = remoteWorkspacePreparationExecutor
-      ? () => remoteWorkspacePreparationExecutor.build()
+      ? Object.assign(() => remoteWorkspacePreparationExecutor.prepare(), {
+          waitForBuild: options => remoteWorkspacePreparationExecutor.waitForBuild(options),
+        })
       : null;
     if (remoteWorkspacePreparation) {
       void remoteWorkspacePreparation().catch((error) => {
@@ -1242,11 +1329,9 @@ async function main() {
       }
     }
     if (runtimeStatePath && expectedStopState) {
-      await finalizeStackRuntimeStop(runtimeStatePath, {
-        expected: expectedStopState,
+      await finalizeStackRuntimeOwnerShutdown(runtimeStatePath, expectedStopState, {
         preserveDaemon: preserveDaemonOnShutdown,
         cleanupResults,
-        requireNoStopRequest: true,
       }).catch(() => {});
     }
   };
@@ -1257,6 +1342,7 @@ async function main() {
 }
 
 main().catch((err) => {
+  emitSourceReloadRefusal(err);
   if (err?.name === 'AbortError') process.exit(0);
   console.error('[local] failed:', err);
   process.exit(1);

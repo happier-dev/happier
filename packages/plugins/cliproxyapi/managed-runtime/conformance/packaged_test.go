@@ -44,13 +44,19 @@ func TestPackagedWrapper(t *testing.T) {
 
 	port := reservePort(t)
 	command := exec.Command(executable)
+	// The host keeps stdin open for the managed wrapper's starter lifetime.
+	starter, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer starter.Close()
 	command.Env = append(commandEnvironment,
 		"HOST=127.0.0.1",
 		"PORT="+strconv.Itoa(port),
 		managedruntime.DownstreamBearerEnvironmentVariable+"="+downstreamBearer,
 		managedruntime.ConsumerAccessPathEnvironmentVariable+"="+capabilityPath,
 		managedruntime.ManagedPurposeConfigurationEnvironmentVariable+"="+
-			`{"v":3,"modelListEnabled":true,"purposes":[{"id":"codex","provider":"codex","consumer":{"pluginId":"happier.provider.cliproxyapi","localId":"cliproxyapi"},"purpose":"openai-upstream","allowedHttpsOrigin":"https://chatgpt.com","protocols":["openai-chat","openai-responses"]},{"id":"claude","provider":"claude","consumer":{"pluginId":"happier.provider.cliproxyapi","localId":"cliproxyapi"},"purpose":"anthropic-upstream","allowedHttpsOrigin":"https://api.anthropic.com","protocols":["anthropic"]}]}`,
+			`{"v":3,"modelListEnabled":true,"purposes":[{"id":"codex","provider":"codex","consumer":{"pluginId":"happier.provider.cliproxyapi","localId":"cliproxyapi"},"purpose":"openai-upstream","allowedHttpsOrigins":["https://chatgpt.com"],"protocols":["openai-chat","openai-responses"]},{"id":"claude","provider":"claude","consumer":{"pluginId":"happier.provider.cliproxyapi","localId":"cliproxyapi"},"purpose":"anthropic-upstream","allowedHttpsOrigins":["https://api.anthropic.com"],"protocols":["anthropic"]}]}`,
 	)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -115,6 +121,7 @@ func TestPackagedWrapper(t *testing.T) {
 	// authority cannot publish a consumer catalog or borrow credentials.
 	assertStatus(t, port, "/v1/models", downstreamBearer, http.StatusServiceUnavailable)
 	assertStatus(t, port, "/v0/management/config", downstreamBearer, http.StatusNotFound)
+	assertStatus(t, port, "/v8/management/config", downstreamBearer, http.StatusNotFound)
 	assertModelRequestFailsClosed(t, port, downstreamBearer)
 	if _, err := os.Stat(filepath.Join(runtimeDir, "request-auth", "cliproxyapi-runtime")); !os.IsNotExist(err) {
 		t.Fatalf("wrapper created a private child directory beneath the host-owned root: %v", err)
@@ -200,7 +207,7 @@ func assertModelRequestFailsClosed(t *testing.T, port int, bearer string) {
 	request, err := http.NewRequest(
 		http.MethodPost,
 		fmt.Sprintf("http://127.0.0.1:%d/v1/responses", port),
-		bytes.NewBufferString(`{"model":"gpt-5.5","input":"must fail before capability activation"}`),
+		bytes.NewBufferString(`{"model":"gpt-6.1-sol","input":"must fail before capability activation"}`),
 	)
 	if err != nil {
 		t.Fatal(err)

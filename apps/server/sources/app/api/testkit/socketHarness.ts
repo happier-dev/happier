@@ -1,9 +1,14 @@
 import { vi } from "vitest";
+import { EventEmitter } from 'node:events';
 import type { Server } from 'socket.io';
 
 /** Socket.IO room discovery is a network boundary, including its timed form. */
 export function createSocketRoomDiscoveryHarness(resolveSockets: (room: string) => Promise<readonly unknown[]>): Server {
-    return { sockets: { sockets: new Map(), adapter: { rooms: new Map() } }, in: (room: string) => {
+    return { sockets: { sockets: new Map(), adapter: Object.assign(new EventEmitter(), { rooms: new Map() }) },
+        // Domain mutations may publish or evict after commit while RPC peers
+        // are substituted. Keep those Socket.IO boundary operations available.
+        to: () => ({ emit: () => {}, disconnectSockets: () => {} }),
+        in: (room: string) => {
         const discovery = { fetchSockets: () => resolveSockets(room), timeout: (_timeoutMs: number) => discovery };
         return discovery;
     } } as unknown as Server;
@@ -28,6 +33,8 @@ export type FakeSocket = {
 
 type FakeSocketOverrides = Partial<Omit<FakeSocket, "handlers" | "on">>;
 
+export function createFakeSocket(overrides: FakeSocketOverrides & Required<Pick<FakeSocket, "data">>): FakeSocket & Required<Pick<FakeSocket, "data">>;
+export function createFakeSocket(overrides?: FakeSocketOverrides): FakeSocket;
 export function createFakeSocket(overrides: FakeSocketOverrides = {}): FakeSocket {
     const handlers = new Map<string, SocketHandler>();
     const socket: FakeSocket = {
@@ -51,7 +58,7 @@ export function createFakeSocket(overrides: FakeSocketOverrides = {}): FakeSocke
 }
 
 /** An authenticated present-user socket at the verified transport boundary. */
-export function createAuthenticatedFakeSocket(overrides: FakeSocketOverrides = {}): FakeSocket {
+export function createAuthenticatedFakeSocket(overrides: FakeSocketOverrides = {}) {
     return createFakeSocket({
         ...overrides,
         data: {
@@ -59,21 +66,6 @@ export function createAuthenticatedFakeSocket(overrides: FakeSocketOverrides = {
             ...(overrides.data ?? {}),
         },
     });
-}
-
-/**
- * Admits the connect-time credential re-verification the authority-bearing
- * socket handlers run before they mutate Machine state or disclose stored
- * Artifact content.
- *
- * `socketCredentialCurrentness` is the adapter over the token verifier and the
- * Account row — a system boundary these module-mocked specs deliberately do not
- * stand up, and a fake socket carries no handshake token. The refusal itself is
- * proven against a real database in the `*.currentness.sqlite.integration.spec`
- * files, so admitting it here keeps each spec's subject its own behaviour.
- */
-export function createCurrentSocketCredentialModuleMock() {
-    return { hasCurrentSocketCredential: async () => true };
 }
 
 export function getSocketHandler(

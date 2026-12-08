@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
@@ -24,9 +24,6 @@ installAutomationComponentCommonModuleMocks({
     },
 });
 
-vi.mock('@/components/plugins/shared/InstalledPluginBrandMark', () => ({
-    InstalledPluginBrandMark: () => null,
-}));
 vi.mock('@/components/plugins/shared/installedPluginBrandPresentation', () => ({
     useInstalledPluginBrandPresentation: () => null,
 }));
@@ -134,6 +131,7 @@ describe('PluginEventAutomationComposerContent interactive targets', () => {
             eventCatalogStatus: 'ready',
             selectedEvent: event,
             selectEvent: vi.fn(),
+            getEventPresentation: (candidate: { event: { title: string; description: string | null } }) => ({ title: candidate.event.title, description: candidate.event.description }),
             getPluginPresentation: () => ({
                 eventKey: 'acme.github:events/repository',
                 displayName: 'Acme GitHub',
@@ -167,7 +165,7 @@ describe('PluginEventAutomationComposerContent interactive targets', () => {
             },
             selectWatcher: vi.fn(),
             payloadBrowser: {
-                fields: [{ pointer: '/action', scalarKind: 'string', sampleValue: 'opened' }],
+                fields: [{ pointer: '/action', label: 'Action', scalarKind: 'string', sampleValue: 'opened' }],
                 samplePayload: { action: 'opened' },
             },
             filterClauses: [{ id: 'filter-0', field: '/action', op: 'eq', valueText: '"opened"' }],
@@ -201,9 +199,9 @@ describe('PluginEventAutomationComposerContent interactive targets', () => {
             'automation-event-filter-clause-filter-0-operator-picker',
             'automation-event-filter-clause-filter-0-remove',
         ];
-        // The filter value and maximum-age fields are `FieldTextInput`s: their touch floor is that
+        // The filter value field is a `FieldTextInput`: its touch floor is that
         // owner's (native 44/48, none on web; `FieldTextInput` owner tests), not a second one here.
-        for (const testID of ['automation-event-filter-clause-filter-0-value', 'automation-event-maximum-observation-age-input']) {
+        for (const testID of ['automation-event-filter-clause-filter-0-value']) {
             expect(screen.findByProps({ testID }).type).toBe(FieldTextInput);
         }
 

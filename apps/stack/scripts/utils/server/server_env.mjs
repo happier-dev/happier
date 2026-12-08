@@ -14,39 +14,45 @@ function resolveStackServerLogLevel({ baseEnv }) {
   return 'warn';
 }
 
+/** QA stacks share storage infrastructure, but each owns its Socket.IO cluster. */
+export function resolveStackSocketAdapterScope(env) {
+  const stackName = String(env.HAPPIER_STACK_STACK ?? '').trim();
+  return /^(?:repo-dev-|agent-qa-)/.test(stackName)
+    ? `hstack:${stackName}`
+    : env.HAPPIER_SOCKET_ADAPTER_SCOPE;
+}
+
+/**
+ * Environment every development or QA server gets: these are not self-hosted installs, so they stay
+ * out of the anonymous instance heartbeat count. An explicit operator value still wins.
+ */
+export function projectDevelopmentServerEnvironment(env = {}) {
+  return { HAPPIER_INSTANCE_PING: env.HAPPIER_INSTANCE_PING ?? '0' };
+}
+
 export function buildServerRuntimeEnv({
   baseEnv,
   serverPort,
-  canonicalServerUrl = '',
+  canonicalServerUrl,
   publicServerUrl,
   serveUi = false,
   uiRequired = false,
   uiBuildDir = '',
   uiBuildDirExists = false,
   uiPrefix = '/',
+  // True for `hstack dev`, source-snapshot QA and smoke servers; false for prod-like/built starts.
+  development = false,
 }) {
-  // Canonical identity is never derived from the public ingress URL: that value is inferred per start
-  // (Tailscale/relay/LAN) and would rotate the server's signed auth audience. Operator configuration
-  // wins, then the stack-owned canonical origin resolved by the stack URL owner, then the bounded
-  // explicit legacy public URL, then the local listener origin.
-  const operatorCanonicalServerUrl = String(baseEnv.HAPPIER_CANONICAL_SERVER_URL || '').trim();
-  const stackCanonicalServerUrl = String(canonicalServerUrl || '').trim();
-  const explicitLegacyPublicServerUrl = String(
-    baseEnv.HAPPIER_PUBLIC_SERVER_URL_INFERRED === '1'
-      ? ''
-      : baseEnv.HAPPIER_PUBLIC_SERVER_URL || '',
-  ).trim();
-  const stableCanonicalServerUrl = operatorCanonicalServerUrl
-    || stackCanonicalServerUrl
-    || explicitLegacyPublicServerUrl
-    || `http://localhost:${serverPort}`;
+  // The Stack URL owner has already selected the signing identity. Project it unchanged.
   const nextEnv = {
     ...baseEnv,
+    HAPPIER_SOCKET_ADAPTER_SCOPE: resolveStackSocketAdapterScope(baseEnv),
     PORT: String(serverPort),
-    HAPPIER_CANONICAL_SERVER_URL: stableCanonicalServerUrl,
+    HAPPIER_CANONICAL_SERVER_URL: canonicalServerUrl,
     HAPPIER_PUBLIC_SERVER_URL: publicServerUrl,
     PUBLIC_URL: publicServerUrl,
     METRICS_ENABLED: baseEnv.METRICS_ENABLED ?? 'false',
+    ...(development ? projectDevelopmentServerEnvironment(baseEnv) : {}),
     ...(!String(baseEnv.HAPPIER_WEBAPP_URL ?? '').trim() && serveUi
       ? { HAPPIER_WEBAPP_URL: publicServerUrl }
       : {}),

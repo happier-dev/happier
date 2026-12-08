@@ -7,12 +7,19 @@ import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { t } from '@/text';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
+import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { useDeviceType } from '@/utils/platform/responsive';
 import type { FilesystemBrowserRowActionsControl } from '@/components/ui/filesystemBrowser/FilesystemBrowserRow';
 import { useWorkspaceOpenActions } from '@/components/appShell/workspace/useWorkspaceOpenActions';
 import { resolveFileMenuItems, type FileMenuContext } from '@/components/workspaces/files/file/fileMenus';
 import { useWorkspaceFileShareActions, type WorkspaceFileShareActionsInput } from '@/components/workspaces/files/file/useWorkspaceFileShareActions';
 import type { WorkspaceFileTarget } from '@happier-dev/protocol/actions/workspaceActionFamily';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
+import { useOpenSaveFileAsArtifactDialog } from '@/components/workspaces/files/file/SaveFileAsArtifactDialog';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { artifactPublicationWorkspaceFromScope } from '@/sync/ops/actions/artifactWorkspaceSource';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 
 /** What a tree row's Share items act on: the canonical share owner runs them for the row's own path. */
 export type RepositoryTreeRowShareTarget = Readonly<{
@@ -40,6 +47,7 @@ type RepositoryTreeRowActionItem = Omit<ItemAction, 'onPress'>;
 const FILE_MENU_ITEM_ICONS: Readonly<Record<string, ItemAction['icon']>> = {
     open: 'eye',
     openBeside: 'square-split-horizontal',
+    openAsGallery: 'squares-four',
     openWithBlame: 'clock-counter-clockwise',
     copyPath: 'copy',
     copyLink: 'link',
@@ -47,8 +55,9 @@ const FILE_MENU_ITEM_ICONS: Readonly<Record<string, ItemAction['icon']>> = {
     saveAsArtifact: 'file-arrow-up',
     download: 'download',
     shareFile: 'share-network',
-    rename: 'pencil',
+    rename: 'pencil-simple',
     openInDefaultApp: 'arrow-square-out',
+    revealInFileManager: 'folder-open',
     restoreBeforeTurn: 'clock-counter-clockwise',
     discard: 'arrow-arc-left',
 };
@@ -79,6 +88,29 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
     const machineReachable = props.fileMenuContext?.machineReachable ?? !props.disableWriteActions;
     const unavailableReason = props.fileMenuContext?.unavailableReason ?? t('errors.daemonUnavailableBody');
     const file = props.kind === 'file';
+    const router = useRouter();
+    // A folder publishes as one HTML Artifact (V-OP-01): the same Save as Artifact… and Action as a file,
+    // naming the page it opens with. The File page owns the single-file entry.
+    const actionScope = props.share?.actionScope ?? null;
+    const workspaceScope = props.share?.workspaceScope ?? null;
+    const linkTarget = props.share?.linkTarget ?? null;
+    const openSaveFileAsArtifactDialog = useOpenSaveFileAsArtifactDialog();
+    const saveFolderAsArtifact = React.useMemo(() => {
+        const publicationWorkspace = workspaceScope && artifactPublicationWorkspaceFromScope(workspaceScope);
+        if (props.kind !== 'directory' || !actionScope || !publicationWorkspace) return undefined;
+        return () => {
+            if (!areServerAccountScopesEqual(actionScope, getActiveServerAccountScope())) return;
+            const sourceSessionId = linkTarget?.kind === 'session' ? linkTarget.sessionId : null;
+            openSaveFileAsArtifactDialog({
+                source: { scope: actionScope, sourceSessionId, filePath: props.path, entrypoint: 'index.html',
+                    sourceWorkspace: sourceSessionId ? null : publicationWorkspace },
+                sourceFacts: props.path,
+                onOpenArtifact: (artifactId: string) => {
+                    if (areServerAccountScopesEqual(actionScope, getActiveServerAccountScope())) router.push(artifactViewRoute(artifactId) as never);
+                },
+            });
+        };
+    }, [actionScope, linkTarget, openSaveFileAsArtifactDialog, props.kind, props.path, router, workspaceScope]);
     // The File page's share owner, for this row's path: Copy path / Happier link, Attach and Open in go through it.
     const share = useWorkspaceFileShareActions({
         workspaceScope: props.share?.workspaceScope ?? null,
@@ -95,20 +127,22 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
         machineReachable,
         unavailableReason,
         hasCachedContent: props.fileMenuContext?.hasCachedContent ?? false,
-        platform: props.fileMenuContext?.platform ?? (Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web'),
+        platform: props.fileMenuContext?.platform ?? (Platform.OS === 'ios' || Platform.OS === 'android' ? Platform.OS : desktopHostKind() === 'tauri' ? 'tauri' : 'web'),
         isDirectory: props.kind === 'directory',
         copyPath: props.fileMenuContext?.copyPath ?? (share.copyPath ? () => share.copyPath?.()
             : () => props.onSelect('repository-tree-menuitem-copy-path')),
         copyLink: props.fileMenuContext?.copyLink ?? share.copyLink,
         mentionInComposer: props.fileMenuContext?.mentionInComposer ?? share.mentionInComposer,
         openInDefaultApp: props.fileMenuContext?.openInDefaultApp ?? (file ? share.openInDefaultApp : undefined),
+        originalFile: share.originalFile,
+        saveAsArtifact: props.fileMenuContext?.saveAsArtifact ?? saveFolderAsArtifact,
         shareFile: props.fileMenuContext?.shareFile ?? (file ? share.shareFile : undefined),
         rename: props.fileMenuContext?.rename ?? (() => props.onSelect('repository-tree-menuitem-rename')),
         download: props.fileMenuContext?.download ?? (props.kind === 'file' && props.downloadActionsEnabled ? () => props.onSelect('repository-tree-menuitem-download') : undefined),
         openBeside: props.fileMenuContext?.openBeside ?? (workspaceOpen.items.some(item => item.id === 'workspace.open.right')
             ? () => { workspaceOpen.open('splitRight'); } : undefined),
-    }), [file, machineReachable, props.downloadActionsEnabled, props.fileMenuContext, props.kind, props.onSelect, share.mentionInComposer,
-        share.copyLink, share.copyPath, share.openInDefaultApp, share.shareFile, unavailableReason, workspaceOpen]);
+    }), [file, machineReachable, saveFolderAsArtifact, props.downloadActionsEnabled, props.fileMenuContext, props.kind, props.onSelect, share.mentionInComposer,
+        share.copyLink, share.copyPath, share.openInDefaultApp, share.originalFile, share.shareFile, unavailableReason, workspaceOpen]);
     const sharedItems = React.useMemo(() => resolveFileMenuItems(sharedContext, 'treeRow'), [sharedContext]);
     const sharedActions = React.useMemo(() => sharedItems.map(item => ({
         id: `repository-tree-menuitem-${item.id === 'copyPath' ? 'copy-path' : item.id}`,
@@ -124,7 +158,7 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
         // Delete is last and reads as destructive (lab p-code ACTIONS); it still asks first.
         const deleteItem: RepositoryTreeRowActionItem = {
             id: 'repository-tree-menuitem-delete',
-            title: t('common.delete'),
+            title: t('files.repositoryTree.actions.deleteEllipsis'),
             icon: 'trash',
             destructive: true,
             disabled: props.disableWriteActions,
@@ -137,7 +171,7 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
                         {
                             id: 'repository-tree-menuitem-zip',
                             title: t('files.repositoryTree.actions.downloadAsZip'),
-                            icon: 'archive',
+                            icon: 'download',
                             color: theme.colors.text.secondary,
                         },
                     ] satisfies RepositoryTreeRowActionItem[])
@@ -152,21 +186,21 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
                     {
                         id: 'repository-tree-menuitem-zip',
                         title: t('files.repositoryTree.actions.downloadAsZip'),
-                        icon: 'archive',
+                        icon: 'download',
                         color: theme.colors.text.secondary,
                     },
                 ] satisfies RepositoryTreeRowActionItem[])
                 : []),
             ...(props.folderCreation?.newFolder ? [{
                 id: 'repository-tree-menuitem-new-folder',
-                title: t('files.pane.newFolder'),
+                title: t('files.repositoryTree.actions.newFolderEllipsis'),
                 icon: 'folder-plus',
                 color: theme.colors.text.secondary,
                 disabled: props.disableWriteActions,
             } satisfies RepositoryTreeRowActionItem] : []),
             ...(props.folderCreation?.upload ? [{
                 id: 'repository-tree-menuitem-upload',
-                title: t('files.toolbar.uploadFiles'),
+                title: t('files.repositoryTree.actions.uploadFilesEllipsis'),
                 icon: 'upload',
                 color: theme.colors.text.secondary,
             } satisfies RepositoryTreeRowActionItem] : []),
@@ -186,10 +220,16 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
             ...workspaceOpen.items.filter(item => item.id !== 'workspace.open.right' || !sharedItems.some(shared => shared.id === 'openBeside'))
                 .map(item => inGroup('open', openTitle)({ id: item.id, title: item.title, icon: item.icon, onPress: () => { workspaceOpen.select(item.id); } })),
             ...sharedActions.filter((_, index) => sharedItems[index].group !== 'open' && sharedItems[index].group !== 'change').map(inGroup('share')),
-            ...items.map(item => inGroup('file')({ ...item, onPress: () => props.onSelect(item.id as RepositoryTreeRowActionMenuItemId) })),
+            ...items.filter(item => !item.destructive).map(item => inGroup('file')({ ...item, onPress: () => props.onSelect(item.id as RepositoryTreeRowActionMenuItemId) })),
             ...sharedActions.filter((_, index) => sharedItems[index].group === 'change').map(inGroup('change')),
+            // Delete closes the menu, set apart with the other changes that drop work; a phone sheet says what it removes.
+            ...items.filter(item => item.destructive).map(item => inGroup('change')({
+                ...item,
+                ...(phone ? { subtitle: t(file ? 'files.repositoryTree.actions.deleteFileConsequence' : 'files.repositoryTree.actions.deleteFolderConsequence') } : {}),
+                onPress: () => props.onSelect(item.id as RepositoryTreeRowActionMenuItemId),
+            })),
         ];
-    }, [items, menuTitle, phone, props.onSelect, sharedActions, sharedItems, workspaceOpen]);
+    }, [file, items, menuTitle, phone, props.onSelect, sharedActions, sharedItems, workspaceOpen]);
 
     // Room for the whole menu (its title row, every item, each group's padding), so no item is cut at the
     // menu's foot on a desktop window (lab FB1k); the popover still shrinks to a shorter window and scrolls.

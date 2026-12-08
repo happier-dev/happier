@@ -29,15 +29,123 @@ vi.mock('@/utils/logging/log', () => ({ log: vi.fn() }));
 
 import { forwardRpcCall } from './forwardRpcCall';
 import { buildRpcMethodRoom } from './rpcMethodRoom';
+import { registerSocketRoomDiscovery } from '../socketRoomDiscovery';
 import { log } from '@/utils/logging/log';
+import { discoverRpcTargets, readMachineRpcTargetPresence, readRegisteredRpcTargetPresence } from './rpcTargetDiscovery';
+import { cancelRpcTarget } from './cancelRpcTarget';
+import { projectRpcFailureDiagnostic } from './rpcFailureDiagnostic';
+import { registerUiFocusSocketEvent } from '../registerUiFocusSocketEvent';
 
 describe('forwardRpcCall', () => {
+    it('keeps arbitrary remote cause strings outside the host log projection', () => {
+        const diagnostic = projectRpcFailureDiagnostic(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
+            { ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, failureCause: {
+                phase: 'rpc.remote', errorClass: 'RangeError', errorCode: 'private_remote_code', httpStatus: 503,
+            } }, 'rpc.forward');
+        expect(diagnostic?.failureCause).toEqual({ phase: 'rpc.remote' });
+        expect(JSON.stringify(diagnostic)).not.toMatch(/private_remote_code|RangeError|503/u);
+    });
+
     it.each([
-        { status: 'received', cancellable: true }, { status: 'disconnected', cancellable: true },
-        { status: 'received', cancellable: false }, { status: 'disconnected', cancellable: false },
-    ] as const)('joins target lookup, submission and $status ACK without content (cancellable=$cancellable)', async ({ status, cancellable }) => {
+        { error: Object.assign(new TypeError('private RPC boundary failure'), { code: 'EIO' }), errorCode: 'EIO', errorClass: 'TypeError' },
+        { error: Object.assign(new RangeError('private RPC boundary failure'), { code: 'private_arbitrary_code' }), errorCode: null, errorClass: 'RangeError' },
+    ])('retains a closed $errorClass ACK cause in one host diagnostic without changing JSON', async ({ error, errorCode, errorClass }) => {
+        const io = new Server();
+        // Socket.IO is the network boundary; discovery, forwarding and diagnostics stay real.
+        const target = { id: 'diagnostic-target', connected: true, data: {},
+            timeout: () => ({ emitWithAck: async () => { throw error; } }) };
+        const fetchSockets = async () => [target];
+        vi.spyOn(io, 'in').mockReturnValue({ fetchSockets, timeout: () => ({ fetchSockets }) } as unknown as ReturnType<Server['in']>);
+        vi.mocked(log).mockClear();
+        try {
+            const response = await forwardRpcCall({ io, targetUserId: 'user',
+                method: `diagnostic-session:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT}`, callParams: {}, traceId: 'diagnostic-request' });
+            expect(JSON.parse(JSON.stringify(response))).toEqual({ ok: false, error: 'private RPC boundary failure' });
+            const failures = vi.mocked(log).mock.calls.filter(([data]) => data.event === 'rpc-failed');
+            expect(failures).toEqual([[expect.objectContaining({ failureCause: {
+                phase: 'rpc.forward', errorClass, errorCode, httpStatus: null,
+            } }), expect.any(String)]]);
+            expect(JSON.stringify(failures)).not.toMatch(/private RPC boundary failure|private_arbitrary_code/u);
+        } finally { vi.restoreAllMocks(); }
+    });
+
+    it('retains failed presence census causes while both observations stay unknown', async () => {
+        const io = new Server();
+        vi.spyOn(io.sockets.adapter, 'fetchSockets').mockRejectedValue(Object.assign(new Error('private census failure'), { code: 'EIO' }));
+        vi.mocked(log).mockClear();
+        try {
+            const method = `diagnostic-machine:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT}`;
+            expect(await readRegisteredRpcTargetPresence({ io, userId: 'user', method })).toBe('unknown');
+            expect(await readMachineRpcTargetPresence({ io, userId: 'user', method,
+                machineAdmission: { actorAccountId: 'user', custodianAccountId: 'user', machineId: 'diagnostic-machine',
+                    installationId: 'diagnostic-installation', role: 'use', encryptionMode: 'plain' } })).toBe('unknown');
+            expect(await discoverRpcTargets({ io, userId: 'user', method })).toMatchObject({
+                targets: [], methodRoomEmpty: false, failureCause: { errorCode: 'EIO' },
+            });
+            expect(vi.mocked(log).mock.calls.map(([data]) => data.failureCause)).toEqual([
+                { phase: 'rpc.discovery.presence', errorClass: 'Error', errorCode: 'EIO', httpStatus: null },
+                { phase: 'rpc.discovery.machine_presence', errorClass: 'Error', errorCode: 'EIO', httpStatus: null },
+                { phase: 'rpc.discovery.target', errorClass: 'Error', errorCode: 'EIO', httpStatus: null },
+            ]);
+            expect(JSON.stringify(vi.mocked(log).mock.calls)).not.toContain('private census failure');
+        } finally { vi.restoreAllMocks(); }
+    });
+
+    it('preserves unknown discovery codes in transport JSON while withholding them from the host log', async () => {
+        const io = new Server();
+        vi.spyOn(io.sockets.adapter, 'fetchSockets').mockRejectedValue(Object.assign(new Error('private discovery exception'), { code: 'private_native_code' }));
+        vi.mocked(log).mockClear();
+        try {
+            const response = await discoverRpcTargets({ io, userId: 'user', method: 'diagnostic-machine:read' });
+            expect(JSON.parse(JSON.stringify(response))).toEqual({ targets: [], methodRoomEmpty: false,
+                failureCause: { phase: 'rpc.discovery.target', errorClass: 'Error', errorCode: 'private_native_code', httpStatus: null } });
+            expect(vi.mocked(log).mock.calls).toEqual([[expect.objectContaining({ failureCause: {
+                phase: 'rpc.discovery.target', errorClass: 'Error', errorCode: null, httpStatus: null,
+            } }), expect.any(String)]]);
+            expect(JSON.stringify(vi.mocked(log).mock.calls)).not.toMatch(/private_native_code|private discovery exception/u);
+        } finally { vi.restoreAllMocks(); }
+    });
+
+    it('retains a target cancellation transport cause without exposing exception prose', async () => {
+        const io = new Server();
+        vi.spyOn(io.sockets.adapter, 'broadcast').mockImplementation(() => { throw Object.assign(new Error('private cancellation failure'), { code: 'EIO' }); });
+        vi.mocked(log).mockClear();
+        try {
+            expect(cancelRpcTarget({ io, targetSocketId: 'diagnostic-target', targetRequestId: 'diagnostic-request' })).toBeUndefined();
+            expect(vi.mocked(log).mock.calls).toEqual([[expect.objectContaining({ failureCause: {
+                phase: 'rpc.cancel.target', errorClass: 'Error', errorCode: 'EIO', httpStatus: null,
+            } }), expect.any(String)]]);
+            expect(JSON.stringify(vi.mocked(log).mock.calls)).not.toContain('private cancellation failure');
+        } finally { vi.restoreAllMocks(); }
+    });
+
+    it('records an ordinary unavailable upload-init once with safe correlation and failure facts', async () => {
+        const io = new Server();
+        const method = `private-session:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT}`;
+        vi.mocked(log).mockClear();
+        const response = await forwardRpcCall({ io, targetUserId: 'user', method,
+            traceId: 'private-token/path', callParams: { token: 'never-log-secret' } });
+        expect(response).toMatchObject({ ok: false });
+        const failures = vi.mocked(log).mock.calls.filter(([metadata]) =>
+            typeof metadata === 'object' && metadata.event === 'rpc-failed');
+        expect(failures).toEqual([[expect.objectContaining({
+            method: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, errorCode: expect.any(String),
+            requestId: expect.stringMatching(/^sha256:/), failureCause: { phase: 'rpc.forward' },
+            effectAttempted: null,
+        }), expect.any(String)]]);
+        expect(JSON.stringify(failures)).not.toMatch(/private-token|private-session|never-log/);
+    });
+
+    it.each([
+        { status: 'received', cancellable: true, level: 'info' }, { status: 'disconnected', cancellable: true, level: 'warn' },
+        { status: 'cancelled', cancellable: true, level: 'info' }, { status: 'timeout', cancellable: true, level: 'warn' },
+        { status: 'request_error', cancellable: true, level: 'warn' },
+        { status: 'received', cancellable: false, level: 'info' }, { status: 'disconnected', cancellable: false, level: 'warn' },
+    ] as const)('joins target lookup, submission and $status ACK without content (cancellable=$cancellable)', async ({ status, cancellable, level }) => {
         const io = new Server();
         const method = 'machine-1:daemon.vitals.get';
+        const outerRequestId = 'bf2c794c-a17c-4d92-8e02-a94d86fea3c9';
+        const operationId = '438625fa-da22-42c1-8fc9-2bf9d1114c39';
         const controller = new AbortController();
         let acknowledge!: (value: unknown) => void;
         let rejectAcknowledgement!: (error: Error) => void;
@@ -45,7 +153,7 @@ describe('forwardRpcCall', () => {
         const issued = new Promise<void>(resolve => { submitted = resolve; });
         const response = new Promise<unknown>((resolve, reject) => { acknowledge = resolve; rejectAcknowledgement = reject; });
         const emitWithAck = vi.fn((_event: string, _payload: unknown) => { submitted(); return response; });
-        const target = { id: 'daemon-namespace', connected: true, data: {}, timeout: () => ({ emitWithAck }) };
+        const target = { id: 'daemon-namespace', connected: true, data: { machineId: 'machine-1' }, timeout: () => ({ emitWithAck }) };
         // Only the socket network boundary is synthetic; lookup, selection and forwarding are real.
         io.sockets.sockets.set(target.id, target as unknown as Socket);
         io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: 'user-1', method }), new Set([target.id]));
@@ -53,6 +161,7 @@ describe('forwardRpcCall', () => {
         try {
             const input = { io, targetUserId: 'user-1', method,
                 callerSocketId: 'browser-namespace', callParams: { secret: 'private-request-content' },
+                outerRequestId, operationId,
                 ...(cancellable
                     ? { cancellation: { targetRequestId: 'relay-trace-1', signal: controller.signal, onTargetSelected() {} } }
                     : { traceId: 'relay-trace-1' }),
@@ -74,14 +183,22 @@ describe('forwardRpcCall', () => {
                 acknowledge({ secret: 'private-response-content' });
                 await expect(forwarded).resolves.toMatchObject({ ok: true });
             } else {
-                rejectAcknowledgement(Object.assign(new Error('private-transport-detail'), { code: 'SOCKET_DISCONNECTED' }));
-                await expect(forwarded).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+                if (status === 'cancelled') controller.abort();
+                const error = new Error(status === 'timeout' ? 'operation has timed out' : 'private-transport-detail');
+                rejectAcknowledgement(status === 'disconnected' ? Object.assign(error, { code: 'SOCKET_DISCONNECTED' }) : error);
+                await expect(forwarded).resolves.toMatchObject({ ok: false });
             }
-            expect(events()).toHaveLength(3);
-            expect(events()[2]).toMatchObject({ event: 'rpc-target-ack', requestId: 'relay-trace-1',
-                callerSocketId: 'browser-namespace', targetSocketId: 'daemon-namespace',
+            expect(events()).toHaveLength(status === 'received' ? 3 : 4);
+            expect(events().filter(event => event.event === 'rpc-target-ack')).toEqual([expect.objectContaining({
+                event: 'rpc-target-ack', level, requestId: 'relay-trace-1', outerRequestId, operationId, method,
+                callerSocketId: 'browser-namespace', targetSocketId: 'daemon-namespace', targetMachineId: 'machine-1',
                 status: status === 'received' ? 'received' : 'failed',
-                ...(status === 'disconnected' ? { failure: 'disconnected' } : {}) });
+                ...(status === 'received' ? {} : { failure: status }),
+            })]);
+            if (status === 'disconnected') expect(events()[3]).toMatchObject({
+                event: 'rpc-failed', requestId: 'relay-trace-1', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN,
+                effectAttempted: null,
+            });
             expect(JSON.stringify(events())).not.toContain('private-');
         } finally { acknowledge?.({}); io.sockets.sockets.clear(); }
     });
@@ -103,8 +220,12 @@ describe('forwardRpcCall', () => {
             ]);
             const phases = vi.mocked(log).mock.calls.map(([facts]) => facts)
                 .filter(facts => typeof facts === 'object' && facts !== null && 'event' in facts);
-            expect(phases).toEqual([expect.objectContaining({ event: 'rpc-target-lookup',
-                requestId: 'relay-trace-2', status: 'not-available', discoveryFailed: true })]);
+            expect(phases).toEqual([
+                expect.objectContaining({ event: 'rpc-target-lookup',
+                    requestId: 'relay-trace-2', status: 'not-available', discoveryFailed: true }),
+                expect.objectContaining({ event: 'rpc-failed', requestId: 'relay-trace-2',
+                    errorCode: 'RPC_TRANSPORT_UNAVAILABLE', failureCause: { phase: 'rpc.discovery.target' }, effectAttempted: null }),
+            ]);
         } finally { vi.restoreAllMocks(); }
     });
 
@@ -112,12 +233,14 @@ describe('forwardRpcCall', () => {
         vi.useFakeTimers();
         const io = new Server();
         const emitWithAck = vi.fn().mockResolvedValue('recovered-result');
+        registerSocketRoomDiscovery(io);
         const target = { id: 'remote-app', data: { clientType: 'user-scoped' }, timeout: () => ({ emitWithAck }) };
         const fetchSockets = vi.fn().mockRejectedValueOnce(new Error('cluster unavailable')).mockResolvedValue([target]);
         vi.spyOn(io, 'in').mockReturnValue({ fetchSockets, timeout: () => ({ fetchSockets }) } as unknown as ReturnType<Server['in']>);
         try {
             const result = forwardRpcCall({ io, targetUserId: 'user-1', method: 'machine-1:read', callParams: {} });
-            await vi.runAllTimersAsync();
+            await vi.advanceTimersByTimeAsync(0);
+            io.sockets.adapter.emit('join-room', buildRpcMethodRoom({ userId: 'user-1', method: 'machine-1:read' }), target.id);
             await expect(result).resolves.toMatchObject({ ok: true, result: 'recovered-result' });
             expect(emitWithAck).toHaveBeenCalledOnce();
         } finally { vi.restoreAllMocks(); vi.useRealTimers(); }
@@ -159,22 +282,56 @@ describe('forwardRpcCall', () => {
             Object.assign(target.data, { clientType: 'machine-scoped', machineId: 'revoked-machine' });
             machineFindFirstMock.mockResolvedValue({ revokedAt: new Date(), replacedByMachineId: null });
             expect(await forwardRpcCall({ io, targetUserId: 'user-1', method, callParams: {} }))
-                .toMatchObject({ ok: false, errorCode: 'RPC_TRANSPORT_UNAVAILABLE' });
+                .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
             expect(emitWithAck).toHaveBeenCalledOnce();
         } finally { io.sockets.sockets.clear(); vi.restoreAllMocks(); }
     });
+    it.each(['unfocused-holder', 'focused-holder', 'no-holder'] as const)(
+        'routes Session-scoped calls only to a holding window (%s)', async (scenario) => {
+            const delivered: string[] = [];
+            const makeWindow = (id: string, sessionIds: string[], focused: boolean) => {
+                let receive!: (input: unknown) => void;
+                const socket = { id, connected: true,
+                    data: { clientType: 'user-scoped', clientPurpose: 'sync' } as Record<string, unknown>,
+                    on: (_event: string, listener: typeof receive) => { receive = listener; },
+                    timeout: () => ({ emitWithAck: async () => { delivered.push(id); return id; } }) };
+                registerUiFocusSocketEvent(socket as unknown as Socket);
+                receive({ computer: true, focused, sessionIds });
+                return socket;
+            };
+            const targets = [
+                makeWindow('unfocused', scenario === 'unfocused-holder' ? ['session-a'] : ['session-b'], false),
+                makeWindow('focused', scenario === 'focused-holder' ? ['session-a'] : ['session-b'], true),
+            ];
+            // Socket.IO delivery is the network boundary; focus admission, discovery and selection stay real.
+            const io = { sockets: { sockets: new Map(), adapter: { rooms: new Map() } }, in: () => ({
+                fetchSockets: async () => targets, timeout: () => ({ fetchSockets: async () => targets }),
+            }) } as unknown as Server;
+            const result = await forwardRpcCall({ io, targetUserId: 'user-1',
+                method: `machine-1:${RPC_METHODS.UI_ACTION_EXECUTE}`, callParams: 'sealed-action',
+                answeringClient: { requireSingle: true, sessionId: 'session-a' } });
+            if (scenario === 'no-holder') {
+                expect(result).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE });
+                expect(delivered).toEqual([]);
+            } else {
+                const id = scenario === 'unfocused-holder' ? 'unfocused' : 'focused';
+                expect(result).toMatchObject({ ok: true, result: id, answeringClientId: id });
+                expect(delivered).toEqual([id]);
+            }
+        });
+
     it('refuses an ambiguous answering-client mutation before either app receives it', async () => {
         const emitWithAck = vi.fn(async () => 'applied');
-        const targets = ['app-a', 'app-b'].map(id => ({ id, data: { clientType: 'user-scoped' }, timeout: () => ({ emitWithAck }) }));
+        const targets = ['app-a', 'app-b'].map(id => ({ id, data: { clientType: 'user-scoped', rpcDeviceLabel: id === 'app-a' ? 'My phone' : null }, timeout: () => ({ emitWithAck }) }));
         const io = { sockets: { sockets: new Map(), adapter: { rooms: new Map() } }, in: () => ({ fetchSockets: async () => targets,
             timeout: () => ({ fetchSockets: async () => targets }) }) } as unknown as Server;
         const args = { io, targetUserId: 'user-1', method: `machine-1:${RPC_METHODS.UI_ACTION_EXECUTE}`,
             callParams: 'sealed-action', answeringClient: { requireSingle: true as const } };
         expect(await forwardRpcCall(args)).toMatchObject({ ok: false, errorCode: 'RPC_CLIENT_AMBIGUOUS',
-            answeringClients: [{ id: 'app-a', deviceLabel: null }, { id: 'app-b', deviceLabel: null }] });
+            answeringClients: [{ id: 'app-a', deviceLabel: 'My phone' }, { id: 'app-b', deviceLabel: null }] });
         expect(emitWithAck).not.toHaveBeenCalled();
-        expect(await forwardRpcCall({ ...args, answeringClient: { clientId: 'app-b' } }))
-            .toMatchObject({ ok: true, answeringClientId: 'app-b' });
+        expect(await forwardRpcCall({ ...args, answeringClient: { clientId: 'app-b', includeCandidates: true } }))
+            .toMatchObject({ ok: true, answeringClientId: 'app-b', answeringClients: [{ id: 'app-a', deviceLabel: 'My phone' }, { id: 'app-b', deviceLabel: null }] });
         expect(emitWithAck).toHaveBeenCalledOnce();
         expect(await forwardRpcCall({ ...args, answeringClient: { clientId: 'disconnected-app' } }))
             .toMatchObject({ ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' });

@@ -1,26 +1,28 @@
 import { loadProviderConnectionsCatalogV1, listProviderConnectionsCatalogSavedSecretRefsV1,
-    readRetainedProviderConnectionsCatalogV1, type ProviderConnectionImportIntentV1,
+    providerConnectionsSourceNeedsCleanupV1, readRetainedProviderConnectionsCatalogV1, type ProviderConnectionImportIntentV1,
     type ProviderConnectionsCatalogImportInputV1, type ProviderConnectionsCatalogImportResultV1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema,
     ProviderConnectionsRowMutationV1Schema, ProviderConnectionsRowMutationResponseV1Schema, sealProviderConnectionsContentV1,
     type ProviderConnectionsCatalogV1, type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsRowMutationV1,
     type ProviderConnectionsCatalogRowReadResultV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ProviderCatalogCryptoAdmission } from '@/sync/store/settings/providerCatalogSnapshot';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
+import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { importLegacySavedSecretsInContext } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { captureSavedSecretReferenceRevisionsInContext } from './apiSavedSecretCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { applyAcknowledgedProviderCatalog } from '@/sync/store/settings/providerCatalogSnapshot';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export type ProviderCatalogMutationResponse = ReturnType<typeof ProviderConnectionsRowMutationResponseV1Schema.parse>;
 export class ProviderCatalogOperationError extends Error {
@@ -28,8 +30,11 @@ export class ProviderCatalogOperationError extends Error {
 }
 async function admit<T>(context: LazyActionAccountContext, usage: 'identity' | 'fresh-authority',
     operation: (mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null) => Promise<T>): Promise<T> {
-    const { encryption } = await context.resolveAccountEncryption();
-    const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage });
+    const { encryption, identity } = await context.resolveAccountEncryption();
+    const storage = await resolveAccountStorageContext(context.credentials, {
+        encryption, request: context.request, serverId: context.serverId, usage,
+        ...(identity ? { readIdentity: async () => identity } : {}),
+    });
     context.assertCurrent();
     return operation(storage.mode, storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials));
 }
@@ -48,13 +53,17 @@ async function projectCatalogForCurrentMode<TCatalog extends ProviderConnections
     context: LazyActionAccountContext, catalog: TCatalog, mode: 'plain' | 'e2ee',
 ) {
     const { encryption } = await context.resolveAccountEncryption();
-    const current = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage: 'fresh-authority' });
+    const current = await resolveAccountStorageContextForDisclosure(context.credentials, {
+        encryption, request: context.request, serverId: context.serverId,
+    });
     context.assertCurrent();
     return current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' } as const;
 }
 type ReadPublication = Readonly<{
     onReady?: (catalog: ProviderConnectionsCatalogSnapshotV1, isCurrent: () => boolean) => void;
     hasPendingCleanup?: () => boolean;
+    /** This Account's previous read left its source or history cleanup pending. */
+    sourceCleanupPending?: boolean;
     onCryptoAdmission?: (admission: ProviderCatalogCryptoAdmission | null) => void;
     importConnection?: never;
 }>;
@@ -85,43 +94,60 @@ export async function readProviderCatalogInContext(context: LazyActionAccountCon
     publication?: ReadPublication | ProviderCatalogImportOptions): Promise<ProviderConnectionsCatalogSnapshotV1 | ProviderConnectionsCatalogImportResultV1> {
     try {
         return await admit(context, 'identity', async (mode, material) => {
-            publication?.onCryptoAdmission?.(mode === 'e2ee' && material ? {
-                contentPublicKeyFingerprint: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode, material }).contentPublicKeyFingerprint,
+            publication?.onCryptoAdmission?.(mode === 'e2ee' ? {
+                contentPublicKeyFingerprint: deriveAccountScopedCryptoMaterialSnapshot(context.credentials, context.serverId).contentPublicKeyFingerprint,
             } : null);
             const scope = { serverId: context.serverId, accountId: context.accountId };
             const project = <TCatalog extends ProviderConnectionsCatalogSnapshotV1>(catalog: TCatalog) =>
                 projectCatalogForCurrentMode(context, catalog, mode);
+            const readSource = async () => {
+                const { encryption } = await context.resolveAccountEncryption();
+                const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
+                    request: (path, init) => context.request(path, init, { retry: 'none' }) });
+                context.assertCurrent();
+                return { raw: source.raw ?? {}, version: source.version };
+            };
+            const hasPersonalReferences = (catalog: ProviderConnectionsCatalogV1) =>
+                listProviderConnectionsCatalogSavedSecretRefsV1(catalog)
+                    .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal');
+            const prepareSource = async (source: Awaited<ReturnType<typeof readSource>>) => {
+                const retained = readRetainedProviderConnectionsCatalogV1(source.raw);
+                if (retained.status !== 'ready' || !hasPersonalReferences(retained.catalog)) return source;
+                await importLegacySavedSecretsInContext(context, mode, scope);
+                const normalized = await readSource();
+                const catalog = readRetainedProviderConnectionsCatalogV1(normalized.raw);
+                if (catalog.status === 'ready' && hasPersonalReferences(catalog.catalog)) {
+                    throw new ProviderCatalogOperationError('saved-secret-import-pending');
+                }
+                return normalized;
+            };
             const loadInput: Omit<ProviderConnectionsCatalogImportInputV1, 'importConnection'> = { mode, material, signal,
                 readRow: () => readProviderCatalogRowInContext(context, signal),
                 hasPendingCleanup: publication?.hasPendingCleanup,
+                ...(publication?.onReady && !publication.importConnection && !isLaunchUsable() ? {
+                    beforeActivation: async catalog => {
+                        if (isLaunchUsable()) return true;
+                        const projection = await project(catalog);
+                        const pending = publication.hasPendingCleanup?.();
+                        publication.onReady?.(projection, context.accountLifetime.isCurrent);
+                        if (pending || projection.status === 'unavailable') return false;
+                        await whenLaunchUsable();
+                        throwIfAborted(signal);
+                        context.assertCurrent();
+                        return true;
+                    },
+                } : {}),
                 ...(publication?.onReady ? { onReadyBeforeCleanup: async ready => {
                     publication.onReady!(await project(ready), context.accountLifetime.isCurrent);
                 } } : {}),
                 transfer: {
-                    readSourceSnapshot: async () => {
-                        const readSource = async () => {
-                            const { encryption } = await context.resolveAccountEncryption();
-                            const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
-                                request: (path, init) => context.request(path, init, { retry: 'none' }) });
-                            context.assertCurrent(); return source;
-                        };
-                        const hasPersonalReferences = (catalog: ProviderConnectionsCatalogV1) =>
-                            listProviderConnectionsCatalogSavedSecretRefsV1(catalog)
-                                .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal');
-                        let source = await readSource();
-                        const retained = readRetainedProviderConnectionsCatalogV1(source.raw ?? {});
-                        if (retained.status === 'ready' && hasPersonalReferences(retained.catalog)) {
-                            // Only this inactive source's actual personal bindings require S2.
-                            // Unrelated import/history maintenance cannot veto a usable row.
-                            await importLegacySavedSecretsInContext(context, mode, scope);
-                            source = await readSource();
-                            const normalized = readRetainedProviderConnectionsCatalogV1(source.raw ?? {});
-                            if (normalized.status === 'ready' && hasPersonalReferences(normalized.catalog)) {
-                                throw new ProviderCatalogOperationError('saved-secret-import-pending');
-                            }
-                        }
-                        context.assertCurrent(); return { raw: source.raw ?? {}, version: source.version };
+                    needsSourceCleanup: () => providerConnectionsSourceNeedsCleanupV1({
+                        rawSettings: readRetainedAccountSettingsRaw(scope), cleanupPending: publication?.sourceCleanupPending === true }),
+                    readSourceSnapshot: async purpose => {
+                        const source = await readSource();
+                        return purpose === 'cleanup' ? prepareSource(source) : source;
                     },
+                    prepareActivationSource: prepareSource,
                     initializeCatalog: input => writeProviderCatalogInContext(context, input, signal),
                     replaceSource: async input => {
                         context.assertCurrent();
@@ -177,7 +203,14 @@ export function prepareProviderCatalogMutationInContext(context: LazyActionAccou
     return admit(context, 'fresh-authority', async (mode, material) => {
         const references = listProviderConnectionsCatalogSavedSecretRefsV1(input.catalog).map(reference => reference.secretId);
         const captures = await captureSavedSecretReferenceRevisionsInContext(context, { references, signal,
-            savedSecretRevisions: input.savedSecretRevisions, pendingResourceIds: input.pendingResourceIds });
+            savedSecretRevisions: input.savedSecretRevisions, pendingResourceIds: input.pendingResourceIds }).catch(error => {
+                // The shared Saved Secret capture refuses before the Provider
+                // row write. Preserve that domain failure through Action dispatch.
+                if (error instanceof Error && error.message === 'saved-secret-unavailable') {
+                    throw createProviderErrorV1('provider_secret_unavailable');
+                }
+                throw error;
+            });
         context.assertCurrent();
         return ProviderConnectionsRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
             content: sealProviderConnectionsContentV1({ mode, material, catalog: input.catalog, randomBytes: getRandomBytes }), ...captures,
@@ -196,17 +229,22 @@ export async function writeProviderCatalogInContext(context: LazyActionAccountCo
     } catch (error) { throw new ProviderCatalogOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error); }
     const payload: unknown = await response.json().catch(() => null);
     if (response.status === 503 && payload && typeof payload === 'object'
-        && 'error' in payload && payload.error === 'database_transaction_conflict_exhausted') {
-        throw createProviderErrorV1('provider_catalog_unavailable');
+        && 'error' in payload && (payload.error === 'database_transaction_conflict_exhausted'
+            || payload.error === 'database_transaction_timeout')) {
+        // Keep the server's transaction refusal; an intentional retry still uses catalog CAS.
+        throw createProviderErrorV1('provider_catalog_unavailable', { failureCause: {
+            phase: 'providers.connections.save', errorClass: 'Error', errorCode: payload.error, httpStatus: response.status,
+        } });
     }
     const result = ProviderConnectionsRowMutationResponseV1Schema.safeParse(payload);
     if (!result.success) throw new ProviderCatalogOperationError(response.ok ? 'outcome_unknown' : `provider_catalog_http_${response.status}`);
     if (result.data.status === 'updated') {
         try {
-            const admission = mutation.content?.t === 'encrypted' ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-                material: resolveAccountScopedCryptoMaterialFromCredentials(context.credentials) }) : null;
+            const admission = mutation.content?.t === 'encrypted'
+                ? { contentPublicKeyFingerprint: deriveAccountScopedCryptoMaterialSnapshot(context.credentials, context.serverId).contentPublicKeyFingerprint }
+                : null;
             applyAcknowledgedProviderCatalog(context.accountLifetime.scope, input.catalog, result.data.revision,
-                context.accountLifetime.isCurrent(), admission?.contentPublicKeyFingerprint ? { contentPublicKeyFingerprint: admission.contentPublicKeyFingerprint } : null);
+                context.accountLifetime.isCurrent(), admission);
         } catch { /* Display publication cannot retract the durable row receipt. */ }
     }
     return result.data;
@@ -218,9 +256,10 @@ export async function writeProviderCatalogAndPublishInContext(context: LazyActio
     signal?: AbortSignal): Promise<ProviderCatalogMutationResponse> {
     const result = await writeProviderCatalogInContext(context, input, signal);
     if (result.status === 'updated') {
-        const { invalidateProviderCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/providerCatalogEngine');
-        try { fireAndForget(invalidateProviderCatalogAfterAcknowledgedMutation(context.accountLifetime.scope, context.assertAccountCurrent),
-            { tag: 'providerCatalog.afterAcknowledgedMutation' }); }
+        try {
+            const { retainAcknowledgedProviderCatalog } = await import('@/sync/engine/settings/providerCatalogEngine');
+            if (context.accountLifetime.isCurrent()) retainAcknowledgedProviderCatalog(context.accountLifetime.scope);
+        }
         catch { /* A projection failure cannot erase the durable row receipt. */ }
     }
     return result;

@@ -5,11 +5,20 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
+import { formatRelativeTime, formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
+import { applyWorkflowDefinitionEditsV1, WorkflowDefinitionEditOpV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
+import { storage } from '@/sync/domains/state/storage';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key, params) => params ? `${key}:${JSON.stringify(params)}` : key });
+});
+// Radix owns the DOM boundary; Compare's modal custody and chrome stay real.
+vi.mock('@/utils/web/radixCjs', async () => {
+    const { createRadixCjsModuleMock } = await import('@/dev/testkit/mocks/radixCjs');
+    return createRadixCjsModuleMock();
 });
 
 // Module transform is paid once, outside any single case's time budget.
@@ -37,12 +46,55 @@ const draft = {
 };
 
 describe('WorkflowSaveStatus', () => {
+    it.each(['local', 'current', 'identical', 'non-role'] as const)(
+        'compares canonical authored definitions after a %s edit', async (change) => {
+            const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
+            const role = { roleId: 'reviewer', name: 'Reviewer', instructions: 'Review', runsAs: { kind: 'session' } };
+            const base = applyWorkflowDefinitionEditsV1<WorkflowEditorDraft>(draft, [WorkflowDefinitionEditOpV1Schema.parse({ kind: 'upsert_role', role })]);
+            if (!base.ok) throw new Error('role_edit_failed');
+            const edited = applyWorkflowDefinitionEditsV1(base.draft, [WorkflowDefinitionEditOpV1Schema.parse(change === 'non-role'
+                ? { kind: 'rename', name: 'Changed' }
+                : { kind: 'upsert_role', role: { ...role, instructions: 'Check' } })]);
+            if (!edited.ok) throw new Error('role_edit_failed');
+            const localDraft = change === 'local' || change === 'identical' ? edited.draft : base.draft;
+            const currentDraft = { ...(change === 'local' ? base.draft : edited.draft), draftId: 'current' };
+            const { ModalProvider } = await import('@/modal/ModalProvider');
+            // Compare opens the two documents in the canonical card, which the modal host renders.
+            const screen = await renderScreen(<ModalProvider><WorkflowSaveStatus
+                state={{ kind: 'conflict', conflict: { currentDraft, currentRevision: { headerVersion: 2, bodyVersion: 2 } } }}
+                localDraft={localDraft} onSaveAsCopy={() => {}} testIDPrefix="roles" /></ModalProvider>);
+            const documents = () => screen.findAll(node => typeof node.type === 'string' && node.props.selectable === true)
+                .map(node => String(node.props.children)).filter(text => text.startsWith('{'));
+            // Comparison content is only materialized while the person asks to inspect it.
+            expect(documents()).toHaveLength(0);
+            await screen.pressByTestIdAsync('roles-compare');
+            // The exact documents sit behind the sheet's Technical details.
+            await screen.pressByTestIdAsync('roles-comparison-sheet-technical');
+            const panes = documents();
+            expect(panes).toHaveLength(2);
+            const local: unknown = JSON.parse(panes[0]!);
+            const current: unknown = JSON.parse(panes[1]!);
+            const rolesMatch = (value: unknown, expected: unknown) => value !== null && typeof value === 'object'
+                && 'roles' in value && JSON.stringify(value.roles) === JSON.stringify(expected);
+            // Boolean assertions keep authored content out of failure diagnostics.
+            if (change === 'local' || change === 'current') {
+                expect(rolesMatch(local, localDraft.roles)).toBe(true);
+                expect(rolesMatch(current, currentDraft.roles)).toBe(true);
+            }
+            expect(panes[0] === panes[1]).toBe(change === 'identical');
+            if (change === 'non-role') {
+                expect(typeof current === 'object' && current !== null && 'name' in current && current.name === edited.draft.name).toBe(true);
+            }
+            // Closing the card is WorkflowSaveStatus.compare.test's toggle case.
+        },
+    );
+
     it('installs no saved-age clock while its retained editor is hidden, then resumes current age on presentation', async () => {
         const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
         vi.useFakeTimers();
-        const now = Date.UTC(2026, 9, 23, 12);
+        const now = Math.ceil(Date.now() / 60_000) * 60_000;
         vi.setSystemTime(now);
-        const census = installTimerCensus(stack => stack.includes('WorkflowSaveStatus.tsx') ? 'save-age' : null);
+        const census = installTimerCensus(stack => /sessionListRuntimeClock\.ts/.test(stack) ? 'save-age' : null);
         const content = <WorkflowSaveStatus state={{ kind: 'saved', savedAtMs: now - 120_000 }} localDraft={draft}
             onSave={() => {}} onSaveAsCopy={() => {}} testIDPrefix="clock" />;
         const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active={false}>{content}</PluginSurfaceFocusEligibilityProvider>);
@@ -53,7 +105,7 @@ describe('WorkflowSaveStatus', () => {
             // A visible second pane still ages even when it does not own keyboard focus.
             await screen.update(<PluginSurfaceFocusEligibilityProvider active={false} presentationActive>{content}</PluginSurfaceFocusEligibilityProvider>);
             expect(census.read().filter(timer => timer.consumer === 'save-age')).toEqual([
-                { kind: 'interval', delayMs: 60_000, consumer: 'save-age' },
+                { kind: 'timeout', delayMs: 60_000, consumer: 'save-age' },
             ]);
             expect(screen.getTextContent()).toContain('workflows.page.saveStatus.savedAge');
             expect(screen.getTextContent()).toContain(JSON.stringify({ age: formatRelativeTimeShort(now - 120_000, now + 60_000) }));
@@ -61,6 +113,28 @@ describe('WorkflowSaveStatus', () => {
             await screen.update(<PluginSurfaceFocusEligibilityProvider active={false}>{content}</PluginSurfaceFocusEligibilityProvider>);
             expect(census.read().filter(timer => timer.consumer === 'save-age')).toEqual([]);
             expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            await screen.unmount();
+            census.stop();
+            vi.useRealTimers();
+        }
+    });
+
+    it('stops the saved-age clock when discarding edits keeps the saved timestamp', async () => {
+        const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
+        vi.useFakeTimers();
+        const now = Math.ceil(Date.now() / 60_000) * 60_000;
+        vi.setSystemTime(now);
+        const census = installTimerCensus(stack => /WorkflowSaveStatus\.tsx|sessionListRuntimeClock\.ts/.test(stack) ? 'save-age' : null);
+        const status = (discarded: boolean) => <WorkflowSaveStatus
+            state={{ kind: 'saved', savedAtMs: now - 120_000, discarded }} localDraft={draft}
+            onSaveAsCopy={() => {}} testIDPrefix="clock" />;
+        const screen = await renderScreen(status(false));
+        try {
+            expect(census.read().filter(timer => timer.consumer === 'save-age')).toHaveLength(1);
+            await screen.update(status(true));
+            expect(screen.getTextContent()).toBe('workflows.page.saveStatus.discarded');
+            expect(census.read().filter(timer => timer.consumer === 'save-age')).toEqual([]);
         } finally {
             await screen.unmount();
             census.stop();
@@ -142,21 +216,112 @@ describe('WorkflowSaveStatus', () => {
         const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
         const saveAsCopy = vi.fn();
         const currentDraft = { ...draft, draftId: 'current-draft', blocks: [{ ...draft.blocks[0], document: { ...draft.blocks[0].document, text: 'Review remote changes' } }] };
-        const screen = await renderScreen(React.createElement(WorkflowSaveStatus, {
+        const { ModalProvider } = await import('@/modal/ModalProvider');
+        const screen = await renderScreen(<ModalProvider>{React.createElement(WorkflowSaveStatus, {
             state: { kind: 'conflict', conflict: { currentDraft, currentRevision: { headerVersion: 3, bodyVersion: 3 } } },
             localDraft: draft,
             onSave: vi.fn(),
             onSaveAsCopy: saveAsCopy,
             testIDPrefix: 'workflow-editor',
-        }));
+        })}</ModalProvider>);
 
         expect(screen.getTextContent()).toContain('workflows.save.conflictTitle');
         expect(screen.getTextContent()).toContain('workflows.save.conflictBody');
         await screen.pressByTestIdAsync('workflow-editor-compare');
+        await screen.pressByTestIdAsync('workflow-editor-comparison-sheet-technical');
         expect(screen.getTextContent()).toContain('Review local changes');
         expect(screen.getTextContent()).toContain('Review remote changes');
         await screen.pressByTestIdAsync('workflow-editor-save-as-copy');
         expect(saveAsCopy).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['both facts', 'no author', 'no timestamp'] as const)('opens Compare with %s for the newer revision', async (facts) => {
+        const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
+        const { ModalProvider } = await import('@/modal/ModalProvider');
+        const now = Date.UTC(2026, 8, 30, 12);
+        const savedAt = now - 20_000;
+        const person = UserProfileSchema.parse({ id: 'compare-saver', name: 'Mara Novak', firstName: 'Mara', lastName: 'Novak',
+            avatar: null, username: 'mara', bio: null, status: 'friend', publicKey: null });
+        storage.getState().applyUsers({ [person.id]: person });
+        const attribution = {
+            ...(facts === 'no author' ? {} : { savedBy: { kind: 'person' as const, accountId: person.id } }),
+            ...(facts === 'no timestamp' ? {} : { savedAt }),
+        };
+        const screen = await renderScreen(<ModalProvider><WorkflowSaveStatus
+            state={{ kind: 'conflict', conflict: { ...attribution, currentDraft: { ...draft, name: 'Newer name' },
+                currentRevision: { headerVersion: 2, bodyVersion: 1 } } }}
+            localDraft={draft} onSaveAsCopy={() => {}} nowMs={now} testIDPrefix="compare-author" /></ModalProvider>);
+        await screen.pressByTestIdAsync('compare-author-compare');
+        // The shared relative-time phrase: a save seconds ago reads "just now", not the compact "now".
+        expect(formatRelativeTime(savedAt, now)).toBe('time.justNow');
+        const label = `workflows.page.saveStatus.compareSavedBy:${JSON.stringify({ name: 'Mara Novak', age: formatRelativeTime(savedAt, now) })}`;
+        if (facts === 'both facts') {
+            expect(screen.getTextContent()).toContain(label);
+        } else {
+            expect(screen.getTextContent()).toContain('workflows.page.saveStatus.compareIntro');
+            expect(screen.getTextContent()).not.toContain('workflows.page.saveStatus.compareSavedBy');
+        }
+        await screen.unmount();
+    });
+
+    it('says what differs in step names and words, with the exact documents only behind Technical details (R14 MUST 5)', async () => {
+        const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
+        const step = (id: string, name: string, text: string) => ({ kind: 'step' as const, id, name,
+            document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
+        const localDraft = { ...draft, blocks: [step('review', 'Check the diff', 'Look closely'), step('notify', 'Tell the team', 'Post it'),
+            step('tag', 'Tag the release', 'Tag it')] };
+        const currentDraft = { ...draft, draftId: 'current-draft', name: 'Review v2',
+            blocks: [step('review', 'Check the diff', 'Skim it'), step('archive', 'Archive the branch', 'Archive'), step('tag', 'Tag the release', 'Tag it')] };
+        const { ModalProvider } = await import('@/modal/ModalProvider');
+        const screen = await renderScreen(<ModalProvider><WorkflowSaveStatus
+            state={{ kind: 'conflict', conflict: { currentDraft, currentRevision: { headerVersion: 7, bodyVersion: 9 } } }}
+            localDraft={localDraft} onSaveAsCopy={() => {}} testIDPrefix="diff" /></ModalProvider>);
+        await screen.pressByTestIdAsync('diff-compare');
+        const text = screen.getTextContent();
+        // The differing parts, named as the editor names them, each with what differs about it.
+        for (const expected of ['workflows.page.saveStatus.compareName', 'Check the diff', 'workflows.page.saveStatus.compareChanged',
+            'Tell the team', 'workflows.page.saveStatus.compareOnlyYours', 'Archive the branch', 'workflows.page.saveStatus.compareOnlyNewer']) {
+            expect(text).toContain(expected);
+        }
+        // An unchanged step is not listed; no raw definition or revision at rest.
+        expect(text).not.toContain('Tag the release');
+        expect(text).not.toContain('"kind"');
+        expect(text).not.toContain('h7');
+        // The exact documents and revision stay one press away.
+        await screen.pressByTestIdAsync('diff-comparison-sheet-technical');
+        expect(screen.getTextContent()).toContain('"kind"');
+        expect(screen.getTextContent()).toContain('h7 · b9');
+    });
+
+    it('names a renamed lane and shows yours against saved (R15 SHOULD 3)', async () => {
+        const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
+        const step = (id: string) => ({ kind: 'step' as const, id, name: id,
+            document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
+        const group = (laneName?: string) => ({ kind: 'parallel' as const, id: 'group', failurePolicy: 'fail_stop' as const,
+            branches: [{ id: 'lane-1', ...(laneName ? { name: laneName } : {}), blocks: [step('draft')] },
+                { id: 'lane-2', blocks: [step('wait')] }] });
+        const longName = 'R18 Alpha renamed locally to describe both the original review and its follow-up';
+        const localDraft = { ...draft, blocks: [group(longName)] };
+        const currentDraft = { ...draft, draftId: 'current-draft', blocks: [group()] };
+        const { ModalProvider } = await import('@/modal/ModalProvider');
+        const screen = await renderScreen(<ModalProvider><WorkflowSaveStatus
+            state={{ kind: 'conflict', conflict: { currentDraft, currentRevision: { headerVersion: 2, bodyVersion: 3 } } }}
+            localDraft={localDraft} onSaveAsCopy={() => {}} testIDPrefix="lane" /></ModalProvider>);
+        await screen.pressByTestIdAsync('lane-compare');
+        const text = screen.getTextContent();
+        expect(text).toContain(`workflows.page.saveStatus.compareFieldOf:${JSON.stringify({ part: 'workflows.editor.addParallel',
+            field: 'workflows.page.saveStatus.compareLaneName:{"position":1}' })}`);
+        expect(text).toContain(`workflows.page.saveStatus.compareYours:${JSON.stringify({ value: longName })}`);
+        expect(text).toContain(`workflows.page.saveStatus.compareSaved:${JSON.stringify({ value: 'workflows.page.inspector.lane:{"position":1}' })}`);
+        // The values say the difference, so the bare "Different" does not repeat it.
+        expect(text).not.toContain('workflows.page.saveStatus.compareChanged');
+        // Both values can wrap in the body of Compare.
+        for (const side of ['yours', 'saved']) {
+            const values = screen.findAllByTestId(`lane-comparison-sheet-block:group-${side}`);
+            expect(values.length).toBeGreaterThan(0);
+            expect(values.every(node => node.props.numberOfLines !== 1)).toBe(true);
+        }
+        await screen.unmount();
     });
 
     it('omits Compare when the current Artifact cannot be read while keeping save-as-copy available', async () => {

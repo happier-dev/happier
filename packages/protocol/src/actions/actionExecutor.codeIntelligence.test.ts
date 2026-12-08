@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { getActionSpec } from './actionSpecs.js';
@@ -9,6 +9,7 @@ import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { DaemonWorkspaceFileSearchRequestSchema, DaemonWorkspaceFileSearchResponseSchema } from '../machines/workspaceFiles.js';
 import { bindContextualActionToolInput } from './actionToolContext.js';
 import { DaemonLspApplyRequestSchema, DaemonLspQueryRequestSchema } from '../machines/languageIntelligence.js';
+import { CodeIntelligenceRestartActionInputSchema } from './codeIntelligenceActionFamily.js';
 
 describe('search-backed code Actions', () => {
   it('binds the new editing intelligence reads to the session and preserves query operands', async () => {
@@ -61,7 +62,7 @@ describe('search-backed code Actions', () => {
       approvalsCreate: async ({ request }) => { approvals.push(request); return { artifactId: 'edit-approval' }; },
       approvalsUpdate: async () => ({ ok: true }),
       approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request }),
-      isActionApprovalRequired: (id, context, input) => isApprovalRequiredByActionsSettings(id, { v: 1, actions: {} }, context, undefined, undefined, input),
+      readActionsSettings: () => ({ v: 1, actions: {} }),
     });
     for (const name of ['code.format.apply', 'code.imports.organize'] as const) {
       const id = ActionIdSchema.parse(name);
@@ -81,8 +82,8 @@ describe('search-backed code Actions', () => {
       expect(await admittedExecutor.execute(id, { ...target, operation: { kind: 'preview' } }, context))
         .toEqual({ ok: true, result: { status: 'loading' } });
       const input = { ...target, operation: { kind: 'apply', files } };
-      expect(await admittedExecutor.execute(id, input, context)).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
-      expect(approvals.at(-1)).toMatchObject({ actionId: id, actionArgs: input });
+      expect(await admittedExecutor.execute(id, input, context)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'edit-approval', actionId: id } });
+      expect(approvals.at(-1)).toMatchObject({ actionId: id, actionArgs: input, status: 'open' });
     }
     expect(requests).toHaveLength(4);
     expect(approvals).toHaveLength(2);
@@ -116,10 +117,9 @@ describe('search-backed code Actions', () => {
       let request: ApprovalRequest | undefined;
       const executor = createActionExecutor({
         approvalsCreate: async ({ request: value }) => { request = value; return { artifactId: 'approval' }; },
-        isActionApprovalRequired: (id, context, input) => isApprovalRequiredByActionsSettings(id,
-          { v: 1, actions: { [item.id]: { approvalRequiredSurfaces: ['ui'] } } }, context, undefined, undefined, input),
+        readActionsSettings: () => ({ v: 1, actions: { [item.id]: { approvalRequiredSurfaces: ['agent'] } } }),
       });
-      await executor.execute(item.id, item.input, { surface: 'ui', authority: 'present_user', actionRequestId: 'review-request',
+      await executor.execute(item.id, item.input, { surface: 'agent', authority: 'account_automation', actionRequestId: 'review-request',
         serverId: 'home', runtimeAccountId: 'account', externalActionTarget: { kind: 'machine', machineId: 'machine' } });
       if (!request) throw new Error(`Expected actual approval for ${item.id}`);
       const admission = resolveApprovalRequestApproveAdmission(request);
@@ -136,13 +136,13 @@ describe('search-backed code Actions', () => {
       approvalsCreate: async ({ request }) => { requests.push(request); return { artifactId: 'rename-approval' }; },
       approvalsUpdate: async () => ({ ok: true }),
       approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request }),
-      isActionApprovalRequired: (id, context, input) => isApprovalRequiredByActionsSettings(id, { v: 1, actions: {} }, context, undefined, undefined, input),
+      readActionsSettings: () => ({ v: 1, actions: {} }),
     });
     const input = { machineId: 'machine', rootPath: '/repo', path: 'a.ts', files: [{ path: 'a.ts', expectedHash: 'a'.repeat(64), edits: [] }] };
     expect(await executor.execute('code.rename.apply', input, { surface: 'agent', authority: 'account_automation',
       actionRequestId: 'rename-request', serverId: 'home', runtimeAccountId: 'account', externalActionTarget: { kind: 'machine', machineId: 'machine' },
-    })).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
-    expect(requests).toMatchObject([{ actionId: 'code.rename.apply', actionArgs: input }]);
+    })).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'rename-approval', actionId: 'code.rename.apply' } });
+    expect(requests).toMatchObject([{ actionId: 'code.rename.apply', actionArgs: input, status: 'open' }]);
     expect(applied).toBe(false);
   });
   it('retains the Machine-side durable approval receipt for a semantic edit without parsing it as completed writes', async () => {
@@ -194,7 +194,9 @@ describe('search-backed code Actions', () => {
       { status: 'error', errorCode: 'unsaved_editor_changes', diskHash: fileHash },
       { status: 'error', errorCode: 'symbol_not_found', candidates: ['Other'] }]) {
       response = outcome;
-      expect(await executor.execute(id, input, { surface: 'mcp' })).toEqual({ ok: true, result: outcome });
+      expect(await executor.execute(id, input, { surface: 'mcp' })).toMatchObject(outcome.status === 'error'
+        ? { ok: false, errorCode: 'errorCode' in outcome ? outcome.errorCode : undefined, details: outcome }
+        : { ok: true, result: outcome });
     }
   });
 
@@ -228,7 +230,7 @@ describe('search-backed code Actions', () => {
       result: { status: 'unavailable', reason: 'root_not_found' } });
     expect(getActionSpec(id).inputSchema.safeParse({ ...input, symbol: undefined, character: 0 }).success).toBe(true);
     expect(await executor.execute(id, { ...input, symbol: undefined }, { surface: 'agent' }))
-      .toEqual({ ok: true, result: { status: 'error', errorCode: 'invalid_position' } });
+      .toMatchObject({ ok: false, errorCode: 'invalid_position', details: { status: 'error', errorCode: 'invalid_position' } });
     expect(await executor.execute(id, { ...input, symbol: undefined, character: 0 }, { surface: 'agent' }))
       .toEqual({ ok: true, result: { status: 'unavailable', reason: 'no_capable_server' } });
   });
@@ -254,8 +256,20 @@ describe('search-backed code Actions', () => {
       languageIntelligenceRestart: async (args: unknown, context: unknown) => { requests.push({ args, context }); return { status: 'ok' }; },
       languageIntelligenceQuery: async () => ({ status: 'ok', kind: 'hover', sections: [] }),
     } as unknown as ActionExecutorDeps);
-    expect(await executor.execute('code.restart', { machineId: 'machine', rootPath: '/repo', serverId: 'language.definition' },
-      { surface: 'ui', authority: 'present_user', serverId: 'home' })).toEqual({ ok: true, result: { status: 'ok' } });
+    expect(getActionSpec('code.restart').inputSchema).toBe(CodeIntelligenceRestartActionInputSchema);
+    const prepared = await executor.prepare('code.restart', { machineId: 'machine', rootPath: '/repo', serverId: 'language.definition' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home' });
+    expect(prepared.kind).toBe('ready');
+    if (prepared.kind !== 'ready') throw new Error('Valid restart input was not admitted');
+    // Count the real schema call-through after admission; the Machine boundary
+    // still receives the request, but unchanged input needs no dispatch reparse.
+    const repeatedInputParse = vi.spyOn(CodeIntelligenceRestartActionInputSchema, 'parse');
+    try {
+      expect(await prepared.invocation.run()).toEqual({ ok: true, result: { status: 'ok' } });
+      expect(repeatedInputParse).not.toHaveBeenCalled();
+    } finally {
+      repeatedInputParse.mockRestore();
+    }
     expect(requests).toMatchObject([{ args: { machineId: 'machine', request: { rootPath: '/repo', serverId: 'language.definition' } }, context: { serverId: 'home' } }]);
     expect(await executor.execute('code.hover.get', { machineId: 'machine', rootPath: '/repo', path: 'a.ts', line: 1, character: 0 },
       { surface: 'agent' })).toMatchObject({ ok: false, errorCode: 'invalid_response' });

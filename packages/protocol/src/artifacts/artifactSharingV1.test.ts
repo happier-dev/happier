@@ -1,20 +1,38 @@
 import { describe, expect, it } from 'vitest';
+import { readdirSync } from 'node:fs';
+import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { ARTIFACT_KIND_REGISTRY_V1 } from './artifactKindRegistryV1.js';
+import { PluginManifestActivationV2Schema } from '../plugins/manifest/v2.js';
+import { DESIGN_ARTIFACT_KINDS_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+  DESIGN_WORK_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
 import { prepareArtifactHeaderForBodyV1, prepareArtifactHeaderForRevisionV1 } from './artifactHeaderRestorationV1.js';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { buildWorkBoardArtifactHeaderV1 } from '../boards/workBoardArtifactV1.js';
 import { createWorkBoardV1 } from '../boards/workBoardV1.js';
 import { WidgetInstanceV1Schema } from '../widgets/widgetInstanceV1.js';
 import { WidgetDefinitionV1Schema } from '../widgets/widgetDefinitionV1.js';
+import { MemoryDocBodyV1Schema } from '../prompts/library/memoryDocV1.js';
+import { REPOSITORY_REVIEW_WORKFLOW_V1 } from '../workflows/builtins/repositoryReview.js';
 import { ArtifactDocumentV1Schema, projectArtifactHeaderV1 } from './artifactActionsV1.js';
+import { ArtifactAccessGrantsListResponseV1Schema } from './artifactAccessV1.js';
 import { ArtifactHtmlBundleV1Schema, ARTIFACT_HTML_BUNDLE_MIME_V1 } from './artifactHtmlV1.js';
 import { withArtifactExcerptV1 } from './artifactExcerptV1.js';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projects/projectSetupV1.js';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+  DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
 
 import {
   filterArtifactSharingResourcesByKindV1,
   workflowDefinitionArtifactSharingAdapterV1,
   getArtifactUseTargetV1,
+  getArtifactKindPolicyV1,
+  isStorePublishAllowedRegistryKindV1,
+  hasExplicitArtifactKindPolicyV1,
   artifactKindRequiresTextBodyV1,
+  artifactKindIsTextDocumentV1,
+  artifactSupportsProseCollaborationV1,
   readArtifactSharedAudienceV1,
+  readArtifactAudienceFactsV1,
   readArtifactPublicNetworkPolicyV1,
 } from './artifactSharingV1.js';
 
@@ -26,6 +44,80 @@ const artifact = {
   },
 };
 describe('Document sharing kind owner', () => {
+  it('distinguishes Store publication from sharing or having a viewer', () => {
+    expect(getArtifactKindPolicyV1(DESIGN_SYSTEM_ARTIFACT_KIND_V1)).toMatchObject({
+      registryKind: 'designSystem', storePublishAllowed: true,
+    });
+    expect(getArtifactKindPolicyV1(DESIGN_PREVIEW_ARTIFACT_KIND_V1)).toMatchObject({
+      registryKind: 'designTemplate', storePublishAllowed: true, peopleSharingAllowed: false,
+    });
+    expect(getArtifactKindPolicyV1(DESIGN_WORK_ARTIFACT_KIND_V1)).toMatchObject({ storePublishAllowed: false });
+    expect(getArtifactKindPolicyV1('unregistered_kind')).toMatchObject({ storePublishAllowed: false });
+  });
+
+  it('admits Store asset packs without making their source Artifact public', () => {
+    expect(isStorePublishAllowedRegistryKindV1('asset')).toBe(true);
+    expect(getArtifactKindPolicyV1('asset_pack.v1')).toMatchObject({ registryKind: 'asset', storePublishAllowed: true,
+      publicLinkAllowed: false, peopleSharingAllowed: true, addressedReadAllowed: true, bodyPreviewAllowed: false });
+  });
+
+  it('assigns every registered or bundled Artifact kind an explicit sharing policy', () => {
+    const directory = new URL('../../../../apps/cli/assets/bundled-plugin-manifests/', import.meta.url);
+    const manifests = readdirSync(directory).filter(name => name.endsWith('.json'));
+    expect(manifests.length).toBeGreaterThan(0);
+    const bundled = manifests.flatMap(name => {
+      const { activation } = readIndexedBundledDeclarationManifest(new URL(name, directory));
+      if (activation === undefined) return [];
+      return PluginManifestActivationV2Schema.parse(activation).configuration?.artifactKinds ?? [];
+    });
+    const kinds = new Set([...ARTIFACT_KIND_REGISTRY_V1, ...bundled]);
+    expect([...kinds].filter(kind => !hasExplicitArtifactKindPolicyV1(kind))).toEqual([]);
+  });
+  it('keeps project deployment defaults addressable by their named audience but ineligible for links', () => {
+    expect(getArtifactKindPolicyV1(PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1)).toMatchObject({
+      peopleSharingAllowed: true, addressedReadAllowed: true, publicLinkAllowed: false,
+    });
+    expect(getArtifactKindPolicyV1(PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1, 'signed_in').publicLinkAllowed).toBe(false);
+  });
+  it.each(DESIGN_ARTIFACT_KINDS_V1)('applies the publication policy for %s and excludes prose editing', kind => {
+    const resource = { artifactId: 'design', header: { kind }, body: '{}' };
+    expect(getArtifactUseTargetV1(resource)).toMatchObject({
+      browserListed: true, publicLinkAllowed: kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    });
+    expect(artifactKindIsTextDocumentV1(kind)).toBe(false);
+    expect(artifactSupportsProseCollaborationV1(resource)).toBe(false);
+    expect(withArtifactExcerptV1(resource.header, resource.body)).toEqual(resource.header);
+  });
+  it.each([DESIGN_WORK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1])('admits a signed-in link for %s without allowing anonymous publication', kind => {
+    const resource = { artifactId: 'design', header: { kind }, body: '{}' };
+    expect(getArtifactUseTargetV1(resource, 'signed_in').publicLinkAllowed).toBe(true);
+    expect(getArtifactUseTargetV1(resource, 'anonymous').publicLinkAllowed).toBe(false);
+  });
+  it('keeps private theme documents out of browsing, sharing, legacy delivery, and body excerpts', () => {
+    const header = { kind: 'theme_profile.v1', title: 'Private theme', excerpt: 'stale private content' };
+    expect(getArtifactKindPolicyV1(header.kind)).toMatchObject({
+      browserListed: false, ownerDeleteAllowed: true, publicLinkAllowed: false,
+      peopleSharingAllowed: false, legacySocketPublication: false, bodyPreviewAllowed: false,
+    });
+    expect(getArtifactUseTargetV1({ artifactId: 'theme', header, body: '.private { color: red; }' }))
+      .toMatchObject({ browserListed: false, publicLinkAllowed: false, canShare: false });
+    expect(withArtifactExcerptV1(header, '.private { color: red; }')).toEqual({ kind: header.kind, title: header.title });
+    expect(withArtifactExcerptV1({ kind: 'markdown' }, 'Ordinary document')).toMatchObject({ excerpt: 'Ordinary document' });
+  });
+  it('opens a released Bot template in its recipient owner while keeping drafts private and generic', () => {
+    const header = { v: 1, kind: 'bot_template.v1', state: 'released', title: 'Garden', description: 'Garden advice', version: '1.0.0', changelog: '' };
+    expect(getArtifactUseTargetV1({ artifactId: 'template', header, body: null }))
+      .toMatchObject({ kind: 'bot_template', browserListed: false, publicLinkAllowed: false, canShare: false });
+    expect(getArtifactUseTargetV1({ artifactId: 'draft', header: { v: 1, kind: header.kind, state: 'draft', title: 'Garden', description: '' } }))
+      .toMatchObject({ kind: 'open', browserListed: false, publicLinkAllowed: false, canShare: false });
+    expect(getArtifactUseTargetV1({ artifactId: 'malformed', header: { ...header, version: 'broken' } }).kind).toBe('open');
+  });
+  it('keeps deployment content unlisted and private to authenticated grants needed by Source Move', () => {
+    for (const kind of [DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_KIND_V1]) {
+      expect(getArtifactUseTargetV1({ artifactId: 'deployment-content', header: { kind }, body: '{}' }))
+        .toMatchObject({ browserListed: false, publicLinkAllowed: false, canShare: true });
+    }
+  });
   it('reports the saved HTML or definition policy and never opens egress from arbitrary header metadata', () => {
     const bundle = ArtifactHtmlBundleV1Schema.parse({ v: 1, entrypoint: 'index.html', requestedCapabilities: { networkOrigins: ['https://assets.example.test'] },
       files: { 'index.html': { mime: 'text/html', contentBase64: 'PGgxPkhlbGxvPC9oMT4=' } } });
@@ -115,6 +207,12 @@ describe('Document sharing kind owner', () => {
     await expect(readArtifactSharedAudienceV1({ current,
       readGrants: async () => ({ artifactId: 'board', ownerAccountId: 'owner', access: 'owner', grants: [] }) })).resolves.toBe(true);
   });
+  it('recognizes a commenter’s addressed read as shared without requiring a grants roster', async () => {
+    const current = { ...artifact, access: 'comment' as const };
+    const readGrants = async (): Promise<never> => { throw Object.assign(new Error('Owner-only roster'), { code: 'forbidden' }); };
+    await expect(readArtifactSharedAudienceV1({ current, readGrants })).resolves.toBe(true);
+    await expect(readArtifactAudienceFactsV1({ current, readGrants })).resolves.toEqual({ shared: true, othersCanWrite: true });
+  });
   it('includes retained public publications in the actual Artifact audience until expiry or deletion, not use exhaustion', async () => {
     const current = { artifactId: 'board', ownerAccountId: 'owner', access: 'owner' as const,
       publicAudience: 'retained' as 'retained' | 'none' | 'unknown' | undefined, header: { kind: 'work-board.v1' } };
@@ -135,12 +233,47 @@ describe('Document sharing kind owner', () => {
     await expect(readArtifactSharedAudienceV1({ current, readGrants: async () => { throw Object.assign(new Error('unavailable'), { code: 'artifact_access_unavailable' }); } }))
       .rejects.toMatchObject({ code: 'artifact_access_unavailable' });
   });
+  it('recognizes folder sharing without exposing the folder roster', async () => {
+    const current = { ...artifact, publicAudience: 'none' as const };
+    for (const [level, othersCanWrite] of [['comment', false], ['edit', true]] as const) {
+      const readGrants = async () => ArtifactAccessGrantsListResponseV1Schema.parse({
+        artifactId: current.artifactId, ownerAccountId: current.ownerAccountId, access: 'owner', grants: [],
+        writtenByOthers: false, inheritedAudienceAccess: level,
+      });
+      await expect(readArtifactSharedAudienceV1({ current, readGrants })).resolves.toBe(true);
+      await expect(readArtifactAudienceFactsV1({ current, readGrants })).resolves.toEqual({ shared: true, othersCanWrite });
+    }
+  });
+  it('says whether someone besides the owner can write, from the same roster that says it is shared', async () => {
+    const current = { artifactId: 'board', ownerAccountId: 'owner', access: 'owner' as const,
+      publicAudience: 'none' as 'retained' | 'none' | 'unknown', header: { kind: 'work-board.v1' } };
+    const grant = (accessLevel: 'view' | 'edit' | 'admin') => ({ principal: { kind: 'team' as const, teamId: 'studio' }, accessLevel,
+      createdByAccountId: 'owner', createdAt: 1, display: { name: 'Studio' } });
+    const facts = (grants: readonly ReturnType<typeof grant>[], overrides: Partial<typeof current> = {}, writtenByOthers: boolean | 'missing' = false) => readArtifactAudienceFactsV1({
+      current: { ...current, ...overrides }, readGrants: async () => ({ artifactId: 'board', ownerAccountId: 'owner', access: 'owner', grants,
+        ...(writtenByOthers === 'missing' ? {} : { writtenByOthers }) }) });
+    // Private, view-only and public-link shares: only the owner can change it.
+    expect(await facts([])).toEqual({ shared: false, othersCanWrite: false });
+    expect(await facts([grant('view')])).toEqual({ shared: true, othersCanWrite: false });
+    expect(await facts([], { publicAudience: 'retained' })).toEqual({ shared: true, othersCanWrite: false });
+    // Any edit or admin grant lets someone else write it.
+    expect(await facts([grant('view'), grant('edit')])).toEqual({ shared: true, othersCanWrite: true });
+    expect(await facts([grant('admin')], { publicAudience: 'retained' })).toEqual({ shared: true, othersCanWrite: true });
+    // Content someone else already wrote stays theirs after a downgrade or a revoke; a roster that does not say fails closed.
+    expect(await facts([grant('view')], {}, true)).toEqual({ shared: true, othersCanWrite: true });
+    expect(await facts([], {}, true)).toEqual({ shared: false, othersCanWrite: true });
+    expect(await facts([], {}, 'missing')).toEqual({ shared: false, othersCanWrite: true });
+    // A recipient's read is someone else's surface; an unprovable or unreadable roster fails closed.
+    expect(await facts([], { access: 'view' } as Partial<typeof current>)).toEqual({ shared: true, othersCanWrite: true });
+    await expect(facts([], { publicAudience: 'unknown' })).rejects.toMatchObject({ code: 'content_unavailable' });
+    await expect(readArtifactAudienceFactsV1({ current, readGrants: async () => { throw new Error('unavailable'); } })).rejects.toThrow('unavailable');
+  });
   it('admits memory documents through the document kind owner and refuses malformed facts', () => {
     const resource = { artifactId: 'memory', header: { v: 1, kind: 'memory_doc.v1', title: 'Memory' },
-      body: JSON.stringify({ v: 1, facts: [], archive: [] }) };
+      body: JSON.stringify(MemoryDocBodyV1Schema.parse({ v: 1, index: [], topics: [] })) };
     expect(artifactKindRequiresTextBodyV1('memory_doc.v1')).toBe(true);
     expect(getArtifactUseTargetV1(resource)).toMatchObject({ kind: 'memory', canShare: true, publicLinkAllowed: true, browserListed: true });
-    expect(getArtifactUseTargetV1({ ...resource, body: JSON.stringify({ v: 1, facts: [{ text: 'no identity' }], archive: [] }) })).toMatchObject({ canShare: false, publicLinkAllowed: false });
+    expect(getArtifactUseTargetV1({ ...resource, body: JSON.stringify({ v: 1, index: [{ text: 'no identity' }], topics: [] }) })).toMatchObject({ canShare: false, publicLinkAllowed: false });
   });
   it('keeps internal layouts and approvals out of the browser and public links while ordinary documents remain shareable', () => {
     const target = (kind?: string) => getArtifactUseTargetV1({ artifactId: 'doc', header: kind ? { kind } : {} });
@@ -252,6 +385,15 @@ describe('Document sharing kind owner', () => {
     expect(getArtifactUseTargetV1({ ...resource, body: JSON.stringify({ v: 1, surface, items: [{ kind: 'widget', instance: safe }] }) }).canShare).toBe(true);
     expect(getArtifactUseTargetV1({ ...saved, body: JSON.stringify(safe.definition.definition) }))
       .toMatchObject({ canShare: true, publicLinkAllowed: true });
+  });
+  it('projects repository Review scopes for generic Workflow writes and revision restores', () => {
+    const header = { kind: 'workflow-definition.v1', definitionId: 'definition-1',
+      revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Routine' } };
+    const body = JSON.stringify({ kind: 'workflow-definition.v1', definition: REPOSITORY_REVIEW_WORKFLOW_V1 });
+    const written = prepareArtifactHeaderForBodyV1(header, body);
+    const restored = prepareArtifactHeaderForRevisionV1({ artifactId: 'definition-1', header, body,
+      expectedRevision: header.revision, nextRevision: { headerVersion: 2, bodyVersion: 2 } });
+    for (const projected of [written, restored]) expect(projected).toMatchObject({ previewReviewScopes: ['repository'] });
   });
   it('restores unknown stored Workflow body fields through the canonical header projection', () => {
     const header = { kind: 'workflow-definition.v1', definitionId: 'definition-1',

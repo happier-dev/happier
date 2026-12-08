@@ -1,0 +1,106 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { z } from 'zod/v4';
+
+import { designTreeHasBlockProvenance, stripDesignTreeBlockProvenance } from './designMarkup.js';
+import { decodeDesignWorkContent } from './decodeDesignWorkContent.js';
+import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from './designPackageV1.js';
+import type { DesignParameterMedia } from './designParameters.js';
+import { DesignSystemV1Schema, type DesignSystemV1 } from './designSystemV1.js';
+import { DesignPreviewV1Schema, type DesignWorkV1 } from './designWorkV1.js';
+import { freezeDesignPreview } from './freezeDesignPreview.js';
+import { openDesignSystemSnapshot } from './projectDesignPrompt.js';
+
+export { DesignPreviewV1Schema } from './designWorkV1.js';
+
+export const PublishedDesignSystemV1Schema = DesignSystemV1Schema.safeExtend({ provenance: z.tuple([]) })
+    .refine(system => !system.specimens.some(specimen => designTreeHasBlockProvenance(specimen.layerTree))
+        && !system.blocks?.some(block => designTreeHasBlockProvenance(block.layerTree)), {
+        message: 'A published Design System cannot contain source block provenance.',
+    });
+
+const readUtf8 = new TextDecoder('utf-8', { fatal: true });
+
+function invalidSnapshot(): never {
+    throw new PluginError({ code: 'design_invalid_snapshot', message: 'The published Design snapshot is invalid.' });
+}
+
+/** Admit selected Store bytes using the Design Artifact content owners. */
+export function decodePublishedDesignContentV1(kind: 'designTemplate' | 'designSystem', bytes: Uint8Array) {
+    return openPublishedDesignContentV1(kind, bytes, false).content;
+}
+
+export function openPublishedDesignContentV1(kind: 'designTemplate' | 'designSystem', bytes: Uint8Array, includeAssets: boolean) {
+    // Inline bodies come from JSON.stringify. Packages start with a newline-terminated manifest.
+    const media = bytes.includes(10) ? decodeDesignPackageV1(bytes, { includeAssets }) : undefined;
+    let snapshot: string;
+    let value: unknown;
+    try {
+        snapshot = media?.snapshot ?? readUtf8.decode(bytes);
+        value = JSON.parse(snapshot);
+    }
+    catch { invalidSnapshot(); }
+    const schema = kind === 'designTemplate' ? DesignPreviewV1Schema : PublishedDesignSystemV1Schema;
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) invalidSnapshot();
+
+    const assets = new Set(parsed.data.assets);
+    const bundled = media?.mimeByAssetId;
+    if (assets.size !== parsed.data.assets.length || assets.size !== (bundled?.size ?? 0)
+        || parsed.data.assets.some(id => !bundled?.has(id))) invalidSnapshot();
+    return { content: parsed.data, snapshot, media };
+}
+
+/**
+ * Selected Store bytes as the shared read-only viewer reads them: the exact snapshot text, and for a Template the
+ * frozen `design_preview.v1` Artifact the Design preview viewer opens. A System has no viewer, so only its text.
+ */
+export function openPublishedDesignPreviewV1(kind: 'designTemplate' | 'designSystem', bytes: Uint8Array) {
+    const { snapshot, media } = openPublishedDesignContentV1(kind, bytes, false);
+    if (kind === 'designSystem') return { snapshot, preview: null };
+    const header = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 };
+    return {
+        snapshot,
+        preview: media ? { header, body: { mime: DESIGN_PACKAGE_MIME_V1 }, bytes } : { header, body: snapshot, bytes: undefined },
+    };
+}
+
+export function freezePublishedDesignTemplateV1(work: DesignWorkV1, media: DesignParameterMedia | undefined): Uint8Array {
+    const frozen = freezeDesignPreview(work, media);
+    const bytes = frozen.media ? encodeDesignPackageV1({
+        snapshot: frozen.snapshot, assets: [...frozen.media.assets.values()], fontFaces: frozen.media.fontFaces,
+    }) : new TextEncoder().encode(frozen.snapshot);
+    decodePublishedDesignContentV1('designTemplate', bytes);
+    return bytes;
+}
+
+export function freezePublishedDesignSystemV1(system: DesignSystemV1, media: DesignParameterMedia | undefined): Uint8Array {
+    const strip = <T extends { layerTree: DesignSystemV1['specimens'][number]['layerTree'] }>(item: T): T =>
+        ({ ...item, layerTree: stripDesignTreeBlockProvenance(item.layerTree) });
+    const snapshot = JSON.stringify({
+        ...system, provenance: [], specimens: system.specimens.map(strip),
+        ...(system.blocks ? { blocks: system.blocks.map(strip) } : {}),
+    });
+    const assetIds = new Set(system.assets);
+    const bytes = assetIds.size > 0 ? encodeDesignPackageV1({
+        snapshot,
+        assets: [...media?.assets.values() ?? []].filter(asset => assetIds.has(asset.assetId)),
+        fontFaces: media?.fontFaces.filter(face => assetIds.has(face.assetId)),
+    }) : new TextEncoder().encode(snapshot);
+    decodePublishedDesignContentV1('designSystem', bytes);
+    return bytes;
+}
+
+/** Freeze the saved content through the same decoders used by Design. */
+export function freezePublishedDesignArtifactV1(
+    kind: 'designTemplate' | 'designSystem',
+    artifact: Readonly<{ header: Readonly<Record<string, unknown>>; body: unknown }>,
+    bytes?: Uint8Array,
+): Uint8Array {
+    if (kind === 'designTemplate') {
+        const { work, media } = decodeDesignWorkContent(artifact, bytes, { admit: 'work-or-preview' });
+        return freezePublishedDesignTemplateV1(work, media);
+    }
+    const { system, media } = openDesignSystemSnapshot(artifact.body, bytes);
+    return freezePublishedDesignSystemV1(system, media);
+}

@@ -1,23 +1,32 @@
+import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
+import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
-import type { LoggerService, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { isPluginError, readPluginErrorRequestIdV1, type LoggerService, type PluginCancellationOptions, type TargetedContributionSnapshot } from '@happier-dev/plugin-sdk';
 import type { AdmittedTargetedOperationExecutionHandle } from '@happier-dev/plugin-sdk/actions';
 import {
-    admitTriageSourceDescriptorV1,
     TriageListScopeUnitsResultV1Schema,
+    TriageSourceFailureV1Schema,
+    projectTriageDisplayTextV1,
     type TriageListScopeUnitsInputV1,
     type TriageListScopeUnitsResultV1,
     type TriageScanInputV1,
     type TriageScanResultV1,
+    type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
+import { readPassInternalTaskList, projectInternalTaskScan, projectInternalTaskSessionLinks, internalTaskLocalRefV1, type TaskList } from '../internalTasks/source.js';
+import { isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
+import type { InternalTaskListProjection } from '../internalTasks/listProjection.js';
+import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from '../internalTasks/failure.js';
+import { entryReferenceComponents } from '../corpus/identity/components.js';
 import {
     readActiveConfiguredSourceRowPage,
     readActiveConfiguredSourceRows,
+    readSelectedActiveConfiguredSourceRows,
 } from '../corpus/configuration/readConfiguredSourceRows.js';
 import type { CorpusCollectionHandleV1 } from '../corpus/collections/handles.js';
-import { renderSourceQualifiedId } from '../corpus/identity/components.js';
 import {
     CORPUS_DEFAULT_SMART_POLICY_V1,
     parseCorpusSmartPolicy,
@@ -31,11 +40,12 @@ import {
     type TriageListWindowV1,
 } from '../projection/listWindow.js';
 import { toTriageListWireRows } from '../projection/listWindowWire.js';
+import { readTriageListSortFieldsV1, selectTriageListSourcesV1 } from '../projection/listSort.js';
 import {
     runTriageScanPass,
     type TriageScanLaneV1,
 } from '../projection/scanPass.js';
-import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../manifest.js';
+import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
 import {
     MAX_TRIAGE_LIST_SOURCE_BATCH_V1,
     triageListRowBudgetV1,
@@ -60,35 +70,21 @@ import {
 export type TriageAdmittedSourceV1 =
     NonNullable<(typeof TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1)['__targetedContribution']>;
 
+/** Keep admission diagnostics beside the contributions that share their snapshot. */
+export type TriageSourceSnapshotV1 = Pick<TargetedContributionSnapshot<TriageAdmittedSourceV1>,
+    'contributions' | 'unavailablePlugins'>;
+
+export function indexTriageSourceAvailabilityFailuresV1(snapshot: TriageSourceSnapshotV1, requestId?: string): ReadonlyMap<string, TriageSourceFailureV1> {
+    return new Map((snapshot.unavailablePlugins ?? []).map(cause => [cause.pluginId, {
+        class: 'unknown' as const, code: cause.code, detail: cause.pluginId,
+        ...(requestId === undefined ? {} : { requestId }),
+    }]));
+}
+
 /**
  * The host-owned execution of one admitted operation handle. Only the original
  * host-created handle carries authority, so it is passed through untouched.
  */
-/**
- * The admitted view, keyed the one way this plugin addresses a source.
- *
- * Three readers ask the same question — the aggregate list binds each configured
- * connection to its contribution, the Composer resolves an attached entry
- * through its own source's `get`, and the detail read names that source in the
- * source's own words — and each spelled the join itself. One of them indexing
- * on `contributor.pluginId` alone would mount one source's contribution under
- * another's contribution id, so the key is the same qualified id the configured
- * row is stored under and there is one owner of it.
- */
-export function indexTriageAdmittedSourcesV1(
-    admitted: readonly TriageAdmittedSourceV1[],
-): ReadonlyMap<string, TriageAdmittedSourceV1> {
-    const byQualifiedId = new Map<string, TriageAdmittedSourceV1>();
-    for (const contribution of admitted) {
-        if (!admitTriageSourceDescriptorV1(contribution.descriptor).ok) continue;
-        byQualifiedId.set(renderSourceQualifiedId({
-            pluginId: contribution.contributor.pluginId,
-            localId: contribution.contributor.contributionId,
-        }), contribution);
-    }
-    return byQualifiedId;
-}
-
 export type TriageAdmittedOperationExecutorV1 = (
     operation: AdmittedTargetedOperationExecutionHandle<TriageScanInputV1, TriageScanResultV1, 'scan'>,
     input: TriageScanInputV1,
@@ -96,11 +92,13 @@ export type TriageAdmittedOperationExecutorV1 = (
 ) => Promise<TriageScanResultV1>;
 
 export type TriageListEntriesDepsV1 = Readonly<{
+    requestId?: string;
     /** The `source-instances` Collection. This Action never writes it. */
-    sourceInstances: Pick<CorpusCollectionHandleV1, 'query'>;
+    sourceInstances: Pick<CorpusCollectionHandleV1, 'query' | 'get' | 'identityTag'>;
     /** The current admitted view of this target's own sources point. */
-    readAdmittedSources: (options?: PluginCancellationOptions) => Promise<readonly TriageAdmittedSourceV1[]>;
+    readSourceSnapshot: (options?: PluginCancellationOptions) => Promise<TriageSourceSnapshotV1>;
     executeScan: TriageAdmittedOperationExecutorV1;
+    readInternalTasks?: () => Promise<TaskList | null>;
     executeScopeUnits?: (
         operation: AdmittedTargetedOperationExecutionHandle<TriageListScopeUnitsInputV1, TriageListScopeUnitsResultV1, 'listScopeUnits'>,
         input: TriageListScopeUnitsInputV1,
@@ -122,24 +120,24 @@ function lensFrom(
     return {
         ...(!taskOnly || input.tasks === undefined ? {} : { tasks: input.tasks }),
         order: input.order,
+        ...(input.sort === undefined ? {} : { sort: input.sort }),
         // The one closed policy owner decides. An omitted or unrecognized
         // ladder resolves to the retained default rather than to no order at
         // all, and it is never repaired into a nearby one.
         smartPolicy: parseCorpusSmartPolicy(input.smartPolicy) ?? CORPUS_DEFAULT_SMART_POLICY_V1,
         query: input.query ?? '',
         filters: input.filters ?? TRIAGE_LIST_NO_FILTERS_V1,
-        // The explicit row bound of one result, applied by its owner.
-        // The projection bounds by the lens it is given — a mounted store folds
-        // its whole accumulated page through the same owner and crosses no wire
-        // — so the per-invocation contract is enforced here, beside the array
-        // whose `maxItems` would otherwise be the only thing that noticed.
+        // The requested share stays within the finite wire maximum. The scan
+        // owner decides the capacity needed for its first atomic native page;
+        // the result projection below consumes that decision without cutting
+        // rows behind the returned provider frontier.
         limit: Math.max(0, Math.min(input.limit, triageListRowBudgetV1(laneCount))),
     };
 }
 
 function selectionAdmits(input: TriageListEntriesInputV1, sourceInstanceId: string): boolean {
     return input.sources.kind === 'allConfigured'
-        || input.sources.sourceInstanceIds.includes(sourceInstanceId);
+        || input.sources.sourceInstances.some(source => source.sourceInstanceId === sourceInstanceId);
 }
 
 function walkAdmits(input: TriageListEntriesInputV1, sourceInstanceId: string): boolean {
@@ -179,10 +177,12 @@ function resumeByInstanceId(
  * other, and neither owns a second scan, fold, order or matcher.
  */
 export type TriageAssembledListPassV1 = Readonly<{
+    admittedSources: ReadonlyMap<string, TriageAdmittedSourceV1>;
     configuredSources: TriageListEntriesResultV1['configuredSources'];
     configuredSourcesStatus: 'complete' | 'truncated';
     configuredSourcesNextCursor?: string;
     window: TriageListWindowV1;
+    taskProjection?: InternalTaskListProjection;
     /** Absent when no walked lane stopped with more to give. */
     continuations?: TriageListEntriesResultV1['window']['continuations'];
 }>;
@@ -191,104 +191,128 @@ export async function assembleTriageListPass(
     input: TriageListEntriesInputV1,
     deps: TriageListEntriesDepsV1,
 ): Promise<TriageAssembledListPassV1> {
-    const options: PluginCancellationOptions | undefined = deps.signal ? { signal: deps.signal } : undefined;
+    const sourceSnapshot = await deps.readSourceSnapshot(deps.signal ? { signal: deps.signal } : undefined);
+    const admittedByQualifiedId = indexTriageAdmittedSourcesV1(sourceSnapshot.contributions);
+    const options = { ...(deps.signal ? { signal: deps.signal } : {}),
+        accountDataSources: readAccountDataSourceRecordsV1(admittedByQualifiedId) };
     const resumeByInstance = resumeByInstanceId(input);
     const sources = input.sources;
-    // Own both rejections before yielding: admission can fail during plugin
-    // retirement while Account storage is pending, and either read can fail first.
-    const [configured, admitted] = await Promise.all([
+    const configured = await (
         sources.kind === 'allConfigured'
-            ? readActiveConfiguredSourceRowPage(deps.sourceInstances, {
+            ? input.sort !== undefined && input.limit > 0
+                ? readActiveConfiguredSourceRows(deps.sourceInstances, options)
+                : readActiveConfiguredSourceRowPage(deps.sourceInstances, {
                 limit: MAX_TRIAGE_LIST_SOURCE_BATCH_V1,
                 ...(sources.cursor === undefined ? {} : { cursor: sources.cursor }),
             }, options)
-            : readActiveConfiguredSourceRows(deps.sourceInstances, options),
-        deps.readAdmittedSources(options),
-    ]);
-    const configuredRows = sources.kind === 'allConfigured'
-        ? configured.rows
-        : configured.rows.filter((row) => sources.sourceInstanceIds.includes(
-            row.configured.instance.sourceInstanceId,
-        ));
-    const configuredRecords = sources.kind === 'allConfigured'
-        ? configured.records
-        : configured.records.filter((record) => sources.sourceInstanceIds.includes(
-            record.value.configured.instance.sourceInstanceId,
-        ));
+            : readSelectedActiveConfiguredSourceRows(deps.sourceInstances, sources.sourceInstances, options)
+    );
+    const configuredRows = configured.rows.flatMap(row => {
+        const contribution = admittedByQualifiedId.get(row.sourceQualifiedId);
+        const selectedKindIds = deps.taskOnly
+            ? contribution?.descriptor.kinds.filter(kind => kind.task === true).map(kind => kind.id)
+            : undefined;
+        if (selectedKindIds?.length === 0) return [];
+        const declaredKindIds = contribution?.descriptor?.kinds.map((kind) => kind.id) ?? [];
+        // Missing contribution admission cannot invoke a source or retire its configured row.
+        return [{ row, contribution, selectedKindIds, declaredKindIds,
+            available: contribution !== undefined && declaredKindIds.length > 0 }];
+    });
+    const selectedSortSourceIds = input.sort === undefined ? undefined : new Set(selectTriageListSourcesV1(
+        configured.rows.map(row => row.configured.instance), input.filters ?? TRIAGE_LIST_NO_FILTERS_V1,
+    ).map(source => source.sourceInstanceId));
+    const configuredRecords = configured.records;
     const configuredSourcesStatus = configured.status;
     const configuredSourcesNextCursor = 'nextCursor' in configured ? configured.nextCursor : undefined;
 
-    const admittedByQualifiedId = indexTriageAdmittedSourcesV1(admitted);
+    const availabilityFailures = indexTriageSourceAvailabilityFailuresV1(sourceSnapshot, deps.requestId);
 
-    const configuredSources: TriageListEntriesResultV1['configuredSources'][number][] = [];
     /** Every instance this request set out to cover, invocable or not. */
     const intended: TriageListIntendedSourceV1[] = [];
     const lanes: TriageScanLaneV1[] = [];
+    let taskList: TaskList | null = null;
+    let taskReadFailure: Readonly<{ error: unknown }> | undefined;
+    let taskListPromise: Promise<TaskList | null> | undefined;
     const unknownCompletedCoverage = new Set<string>();
-    const configurationRevisionBySourceInstanceId = new Map(configuredRecords.map((record) => [
+    const configurationBySourceInstanceId = new Map(configuredRecords.map((record) => [
         record.value.configured.instance.sourceInstanceId,
-        record.revision,
+        record,
     ]));
-    const contributionGenerationBySourceInstanceId = new Map<string, string>();
+    const includeConfiguredScope = input.includeConfiguredScope !== false || input.sort !== undefined;
     const configuredScopes = new Map<string, NonNullable<TriageListEntriesResultV1['configuredSources'][number]['scope']>>();
-    await Promise.all(configuredRows.map(async (row) => {
-        const contribution = admittedByQualifiedId.get(row.sourceQualifiedId);
-        if (contribution === undefined) return;
+    const scopeReadByInstanceId = new Map<string, Promise<void>>();
+    const configuredSourcesRead = Promise.all(configuredRows.map(({ row, contribution }) => {
+        if (!includeConfiguredScope || contribution === undefined) return Promise.resolve();
         const sourceInstanceId = row.configured.instance.sourceInstanceId;
-        contributionGenerationBySourceInstanceId.set(sourceInstanceId, contribution.contributor.occurrenceId);
         const unit = contribution.descriptor.scopeUnit;
         const operation = contribution.operations.listScopeUnits;
-        if (unit === undefined || operation === undefined || deps.executeScopeUnits === undefined) return;
+        if (unit === undefined || operation === undefined || deps.executeScopeUnits === undefined) return Promise.resolve();
         const configured = row.configured;
-        let projection: TriageListScopeUnitsResultV1;
-        try {
-            // Decode only retained source-owned bytes. No fabricated discovery
-            // locator/stability, provider directory read or aggregate token parser.
-            const result = await deps.executeScopeUnits(operation, { v: 1, mode: 'configured', draft: {
-                v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
-                configuration: configured.configuration,
-                ...(configured.locator === undefined ? {} : { locator: configured.locator }),
-            } }, options);
-            const parsed = TriageListScopeUnitsResultV1Schema.safeParse(result);
-            projection = parsed.success ? parsed.data : { kind: 'failed',
-                failure: { class: 'unsupportedContract', code: 'scope_projection_invalid' } };
-        } catch (error) {
-            if (deps.signal?.aborted) throw error;
-            projection = { kind: 'failed', failure: { class: 'unknown', code: 'scope_projection_unavailable' } };
-        }
-        configuredScopes.set(sourceInstanceId, { unit, projection });
-    }));
-    for (const row of configuredRows) {
-        const contribution = admittedByQualifiedId.get(row.sourceQualifiedId);
+        const readPromise = (async () => {
+            let projection: TriageListScopeUnitsResultV1;
+            try {
+                // Decode only retained source-owned bytes. No fabricated discovery
+                // locator/stability, provider directory read or aggregate token parser.
+                const result = await deps.executeScopeUnits!(operation, { v: 1, mode: 'configured', draft: {
+                    v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
+                    configuration: configured.configuration,
+                    ...(configured.locator === undefined ? {} : { locator: configured.locator }),
+                } }, options);
+                const parsed = TriageListScopeUnitsResultV1Schema.safeParse(result);
+                projection = parsed.success ? parsed.data : { kind: 'failed',
+                    failure: { class: 'unsupportedContract', code: 'scope_projection_invalid' } };
+            } catch (error) {
+                if (deps.signal?.aborted) throw error;
+                const requestId = readPluginErrorRequestIdV1(error);
+                const failure = isPluginError(error)
+                    ? TriageSourceFailureV1Schema.safeParse({ class: 'unknown', code: error.code,
+                        ...(requestId === undefined ? {} : { requestId }) })
+                    : undefined;
+                projection = { kind: 'failed', failure: failure?.success ? failure.data
+                    : { class: 'unknown', code: 'scope_projection_unavailable' } };
+            }
+            configuredScopes.set(sourceInstanceId, { unit, projection });
+        })();
+        scopeReadByInstanceId.set(sourceInstanceId, readPromise);
+        return readPromise;
+    })).then(() => configuredRows.map(({ row, contribution, available }): TriageListEntriesResultV1['configuredSources'][number] => {
         const source = {
             pluginId: row.configured.instance.source.pluginId,
             localId: row.configured.instance.source.localId,
         };
-        const declaredKindIds = contribution?.descriptor?.kinds.map((kind) => kind.id) ?? [];
-        // A source with no admitted contribution, or one whose descriptor
-        // declares no kind, cannot be invoked at all — and its configured row
-        // stays exactly as it is, because absence from the admitted view is
-        // never retirement evidence.
-        const available = contribution !== undefined && declaredKindIds.length > 0;
-        const configurationRevision = configurationRevisionBySourceInstanceId.get(
+        const configuration = configurationBySourceInstanceId.get(
             row.configured.instance.sourceInstanceId,
-        );
-        configuredSources.push({
+        )!;
+        const connectionLabel = row.configured.locator?.displayLabel;
+        const sourceName = contribution?.descriptor?.displayName;
+        const displayLabel = connectionLabel === undefined
+            ? (sourceName === undefined ? undefined : projectTriageDisplayTextV1(sourceName))
+            : projectTriageDisplayTextV1(sourceName === undefined || sourceName === connectionLabel
+                ? connectionLabel : `${sourceName} · ${connectionLabel}`);
+        const configuredScope = configuredScopes.get(row.configured.instance.sourceInstanceId);
+        // Source-owned configuration metadata can refine a static declaration.
+        // A failed projection cannot establish a configured capability.
+        const sortFields = configuredScope?.projection.kind === 'failed' ? undefined
+            : configuredScope?.projection.sortFields ?? contribution?.descriptor.sortFields;
+        const availabilityFailure = available ? undefined : availabilityFailures.get(source.pluginId);
+        return {
             sourceInstanceId: row.configured.instance.sourceInstanceId,
+            configurationRowId: configuration.rowId,
             source,
-            ...(configurationRevision === undefined ? {} : { configurationRevision }),
-            ...(row.configured.locator === undefined
+            configurationRevision: configuration.revision,
+            ...(displayLabel === undefined
                 ? {}
-                : { displayLabel: row.configured.locator.displayLabel }),
+                : { displayLabel: displayLabel.value, ...(displayLabel.truncated ? { projectionTruncated: true as const } : {}) }),
             available,
-            ...(configuredScopes.has(row.configured.instance.sourceInstanceId)
-                ? { scope: configuredScopes.get(row.configured.instance.sourceInstanceId) } : {}),
-        });
-        if (input.limit === 0 || !walkAdmits(input, row.configured.instance.sourceInstanceId)) continue;
-        const selectedKindIds = deps.taskOnly
-            ? contribution?.descriptor.kinds.filter((kind) => kind.task === true).map((kind) => kind.id)
-            : undefined;
-        if (selectedKindIds?.length === 0) continue;
+            ...(availabilityFailure === undefined ? {} : { availabilityFailure }),
+            ...(sortFields === undefined ? {} : { sortFields }),
+            ...(configuredScope === undefined ? {} : { scope: configuredScope }),
+        };
+    }));
+    for (const { row, contribution, selectedKindIds, declaredKindIds, available } of configuredRows) {
+        const source = row.configured.instance.source;
+        if (input.limit === 0 || !walkAdmits(input, row.configured.instance.sourceInstanceId)
+            || selectedSortSourceIds !== undefined && !selectedSortSourceIds.has(row.configured.instance.sourceInstanceId)) continue;
         // Selected, so this window is answering for it either way. A source that
         // cannot be invoked becomes an unfinished lane rather than a silent
         // absence, which is what keeps the coverage claim about what was asked.
@@ -305,28 +329,62 @@ export async function assembleTriageListPass(
             sourceInstanceId: row.configured.instance.sourceInstanceId,
             source,
             declaredKindIds,
+            ...(input.sort === undefined ? {} : { sort: input.sort }),
+            ...(contribution.descriptor.minimumScanPageSize === undefined ? {} : {
+                minimumScanPageSize: contribution.descriptor.minimumScanPageSize,
+            }),
             ...(selectedKindIds === undefined ? {} : { selectedKindIds }),
             ...(completedKindIds.length === 0 || input.tasks === undefined ? {} : {
                 completed: { kindIds: completedKindIds, sinceMs: input.tasks.completedSinceMs },
             }),
             configured: row.configured,
+            ...(input.query?.trim() ? { query: input.query.trim() } : {}),
             ...(resume === undefined
                 ? {}
-                : { resume: resume.continuation, pageLimit: resume.pageLimit }),
-            scan: (scanInput, scanOptions) => deps.executeScan(
-                contribution.operations.scan,
-                scanInput,
-                scanOptions,
-            ),
+                : { resume: resume.continuation, retained: resume.retained, pageLimit: resume.pageLimit }),
+            scan: async (scanInput, scanOptions) => {
+                if (deps.readInternalTasks !== undefined && isInternalTaskConfiguredInstanceV1(scanInput.instance)) {
+                    if (taskListPromise !== undefined) await taskListPromise;
+                    if (taskReadFailure !== undefined) throw taskReadFailure.error;
+                    return projectInternalTaskScan(scanInput, taskList);
+                }
+                return await deps.executeScan(contribution.operations.scan, scanInput, scanOptions);
+            },
         });
     }
 
-    const lens = lensFrom(input, lanes.length, deps.taskOnly);
+    // Admission owns the selected-source capability decision. An agent cannot
+    // request a field that the same lens would not offer in the UI.
+    // Only selected sort sources that declare listScopeUnits need to settle before scan.
+    let sortSupported = true;
+    if (input.sort !== undefined) {
+        const selectedForSort = configuredRows.filter(({ row }) =>
+            selectionAdmits(input, row.configured.instance.sourceInstanceId)
+            && selectedSortSourceIds?.has(row.configured.instance.sourceInstanceId),
+        );
+        const pendingSelectedScopes = selectedForSort.flatMap(({ row }) => {
+            const read = scopeReadByInstanceId.get(row.configured.instance.sourceInstanceId);
+            return read === undefined ? [] : [read];
+        });
+        if (pendingSelectedScopes.length > 0) await Promise.all(pendingSelectedScopes);
+        sortSupported = readTriageListSortFieldsV1(selectedForSort.map(({ row, contribution }) => {
+            const configuredScope = configuredScopes.get(row.configured.instance.sourceInstanceId);
+            const sortFields = configuredScope?.projection.kind === 'failed' ? undefined
+                : configuredScope?.projection.sortFields ?? contribution?.descriptor.sortFields;
+            return { sortFields };
+        })).includes(input.sort.field);
+    }
+    const admittedLanes = sortSupported ? lanes : lanes.map(lane => ({ ...lane,
+        scan: async (): Promise<TriageScanResultV1> => ({ kind: 'failed', failure: {
+            class: 'unsupportedContract', code: 'triage/sortUnsupported',
+        } }),
+    }));
+    const lens = lensFrom(input, admittedLanes.length, deps.taskOnly);
     // One transport page walks every admitted lane fairly without fetching rows
     // the result cannot carry. The shared per-lane geometry is the largest whole
-    // share whose first round fits the result row budget; a short lane may yield
-    // unused capacity, but no later fold is allowed to advance a provider cursor
-    // past rows the wire drops.
+    // share whose first round fits the result row budget. The pass honors a
+    // source-declared native minimum, promoting capacity for the first lane's
+    // atomic page. Later pages that cannot fit retain their ordered frontier.
     const pageLimit = Math.max(
         1,
         Math.floor(lens.limit / Math.max(lanes.length, 1)),
@@ -334,113 +392,62 @@ export async function assembleTriageListPass(
     // An explicitly selected new lane starts before existing walks deepen.
     // Other unfinished lanes keep the rotation order returned by scanPass;
     // configured-row ordering must not restart the rotation on every window.
-    const orderedLanes = input.resume === undefined ? lanes : [
-        ...lanes.filter((lane) => !resumeByInstance.has(lane.sourceInstanceId)),
+    const orderedLanes = input.resume === undefined ? admittedLanes : [
+        ...admittedLanes.filter((lane) => !resumeByInstance.has(lane.sourceInstanceId)),
         ...[...resumeByInstance.keys()].flatMap((sourceInstanceId) => {
-            const lane = lanes.find((candidate) => candidate.sourceInstanceId === sourceInstanceId);
+            const lane = admittedLanes.find((candidate) => candidate.sourceInstanceId === sourceInstanceId);
             return lane === undefined ? [] : [lane];
         }),
     ];
-    const pass = await runTriageScanPass({
-        lanes: orderedLanes,
-        pageLimit,
-        observationBudget: lens.limit,
-        nowMs: deps.nowMs,
-        logger: deps.logger,
-        ...(deps.signal ? { signal: deps.signal } : {}),
-    });
-
-    /**
-     * Re-read both currentness owners after provider work settles.
-     *
-     * A configured row can be removed or rewritten under the same stable
-     * `sourceInstanceId` while an admitted source is answering. The initial row
-     * granted authority to start that call; it does not grant authority to
-     * publish after its Collection revision or admitted immutable generation
-     * changed. No durable scan generation is needed: compare the two canonical
-     * identities at this one result boundary and discard only stale lanes.
-     */
-    // Both independent authorities fence the settled provider work. Start
-    // them together, as at initial admission, rather than serializing I/O.
-    const [currentConfigured, currentAdmittedByQualifiedId] = input.limit === 0 && configuredScopes.size === 0
-        ? [null, admittedByQualifiedId] as const
-        : await Promise.all([
-            readActiveConfiguredSourceRows(deps.sourceInstances, options),
-            deps.readAdmittedSources(options).then(indexTriageAdmittedSourcesV1),
-        ]);
-    const initialSourceInstanceIds = new Set(
-        configuredRows.map((row) => row.configured.instance.sourceInstanceId),
-    );
-    const currentRecords = currentConfigured === null
-        ? configuredRecords
-        : currentConfigured.records.filter((record) => (
-            initialSourceInstanceIds.has(record.value.configured.instance.sourceInstanceId)
-            && selectionAdmits(input, record.value.configured.instance.sourceInstanceId)
-        ));
-    const currentRecordBySourceInstanceId = new Map(currentRecords.map((record) => [
-        record.value.configured.instance.sourceInstanceId,
-        record,
-    ]));
-    const currentGenerationMatches = (sourceInstanceId: string): boolean => {
-        const record = currentRecordBySourceInstanceId.get(sourceInstanceId);
-        const initialRevision = configurationRevisionBySourceInstanceId.get(sourceInstanceId);
-        if (record === undefined || initialRevision === undefined || record.revision !== initialRevision) return false;
-        const currentContribution = currentAdmittedByQualifiedId.get(record.value.sourceQualifiedId);
-        return currentContribution !== undefined
-            && currentContribution.contributor.occurrenceId
-                === contributionGenerationBySourceInstanceId.get(sourceInstanceId);
-    };
-
-    const settledConfiguredSources: TriageListEntriesResultV1['configuredSources'][number][] = [];
-    const settledIntended: TriageListIntendedSourceV1[] = [];
-    for (const record of currentRecords) {
-        const row = record.value;
-        const contribution = currentAdmittedByQualifiedId.get(row.sourceQualifiedId);
-        const declaredKindIds = contribution?.descriptor?.kinds.map((kind) => kind.id) ?? [];
-        const available = contribution !== undefined && declaredKindIds.length > 0;
-        const source = {
-            pluginId: row.configured.instance.source.pluginId,
-            localId: row.configured.instance.source.localId,
-        };
-        settledConfiguredSources.push({
-            sourceInstanceId: row.configured.instance.sourceInstanceId,
-            source,
-            configurationRevision: record.revision,
-            ...(row.configured.locator === undefined
-                ? {}
-                : { displayLabel: row.configured.locator.displayLabel }),
-            available,
-            ...(currentGenerationMatches(row.configured.instance.sourceInstanceId)
-                && configuredScopes.has(row.configured.instance.sourceInstanceId)
-                ? { scope: configuredScopes.get(row.configured.instance.sourceInstanceId) } : {}),
-        });
-        const hasSelectedKinds = !deps.taskOnly || contribution === undefined
-            || contribution.descriptor.kinds.some((kind) => kind.task === true);
-        if (hasSelectedKinds && input.limit > 0 && walkAdmits(input, row.configured.instance.sourceInstanceId)) {
-            settledIntended.push({ sourceInstanceId: row.configured.instance.sourceInstanceId, source });
-        }
+    const taskLane = deps.readInternalTasks === undefined ? undefined
+        : lanes.find(lane => isInternalTaskConfiguredInstanceV1(lane.configured));
+    if (taskLane !== undefined && lens.limit > 0) {
+        taskListPromise = (async (): Promise<TaskList | null> => {
+            try { taskList = await deps.readInternalTasks!(); }
+            catch (error) {
+                if (deps.signal?.aborted) throw error;
+                // The scan pass projects the native refusal on its lane while peers remain readable.
+                taskReadFailure = { error };
+                return null;
+            }
+            return taskList;
+        })();
     }
-    const settledLanes = pass.lanes.filter((lane) => currentGenerationMatches(lane.sourceInstanceId)).map(lane => (
+    const [{ pass, loadedTaskList }, configuredSources] = await Promise.all([
+        (async () => {
+            const pass = await runTriageScanPass({
+                lanes: orderedLanes,
+                pageLimit,
+                observationBudget: lens.limit,
+                nowMs: deps.nowMs,
+                logger: deps.logger,
+                ...(deps.signal ? { signal: deps.signal } : {}),
+            });
+            const loadedTaskList: TaskList | null = taskListPromise === undefined ? null : await taskListPromise;
+            return { pass, loadedTaskList };
+        })(),
+        configuredSourcesRead,
+    ]);
+
+    const settledLanes = pass.lanes.map(lane => (
         unknownCompletedCoverage.has(lane.sourceInstanceId) ? { ...lane, exhausted: false,
             health: lane.health.kind === 'walkFinished'
                 ? { kind: 'partial' as const, reason: 'completedScanUnavailable' } : lane.health,
         } : lane
     ));
-    const settledObservations = pass.observations.filter(
-        (observation) => currentGenerationMatches(observation.sourceInstanceId),
-    );
 
+    // This Action is stateless. Retained callers reconcile its admitted wire output at their mounted fold baseline.
     const window: TriageListWindowV1 = foldTriageListWindow({
-        observations: settledObservations,
+        observations: pass.observations,
         lanes: triageListCoverageLanes({
-            intended: currentConfigured === null ? intended : settledIntended,
+            intended,
             walked: settledLanes,
         }),
         configuredSourcesStatus,
-        activeSourceInstanceIds: settledConfiguredSources
+        activeSourceInstanceIds: configuredSources
             .filter((summary) => summary.available)
             .map((summary) => summary.sourceInstanceId),
-        lens,
+        lens: { ...lens, limit: pass.observationBudget },
         assembledAtMs: deps.nowMs(),
     });
 
@@ -449,13 +456,69 @@ export async function assembleTriageListPass(
     // frontier per walked lane, so there is nothing here to cut — and cutting
     // is what starved the tail of the rotation on every page (`PLAN.md` §0a
     // A9a).
-    const continuations = pass.stopped.filter((stop) => currentGenerationMatches(stop.sourceInstanceId));
+    const continuations = pass.stopped;
+
+    let taskProjection: InternalTaskListProjection | undefined;
+    if (taskLane !== undefined) {
+        const refs = window.rows.filter(row => row.content?.sourceInstanceId === taskLane.sourceInstanceId).map(row => row.entryRef);
+        const keyOf = (ref: typeof refs[number]) => JSON.stringify(entryReferenceComponents(ref));
+        const relation = loadedTaskList === null ? { kind: 'failed' as const,
+            failure: INTERNAL_TASK_DATA_UNAVAILABLE_V1 }
+            : projectInternalTaskSessionLinks({}, loadedTaskList);
+        // A partial inventory says which retained entries could not be opened.
+        // Publish those facts even though this scan cannot produce their rows.
+        const refKeys = new Set(refs.map(keyOf));
+        if (relation.kind === 'partial') for (const localRef of relation.unavailableRefs) {
+            const entryRef = { source: taskLane.source, ...localRef };
+            if (!refKeys.has(keyOf(entryRef))) { refs.push(entryRef); refKeys.add(keyOf(entryRef)); }
+        }
+        const selectedIds = new Set(refs.filter(ref => ref.collisionScope === 'personal').map(ref => ref.entryId));
+        const claimsByEntry = new Map<string, NonNullable<InternalTaskListProjection['entries'][number]['claim']>>();
+        if (loadedTaskList !== null) for (const task of loadedTaskList.todos) {
+            if (!task.attemptBinding || task.version === undefined) continue;
+            const owner = task.ownerAccountId === loadedTaskList.scope.accountId ? undefined : task.ownerAccountId;
+            const key = keyOf({ source: taskLane.source, ...internalTaskLocalRefV1(task.id, owner) });
+            if (refKeys.has(key)) claimsByEntry.set(key, { attemptBinding: task.attemptBinding, version: task.version,
+                ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) });
+        }
+        const linksByEntry = new Map<string, Array<InternalTaskListProjection['entries'][number]['result']['links'][number]>>();
+        if (relation.kind !== 'failed') for (const { localRef, ...link } of relation.links) {
+            const entryRef = { source: taskLane.source, ...localRef };
+            const key = keyOf(entryRef);
+            const links = linksByEntry.get(key) ?? [];
+            links.push({ ...link, entryRef, sourceInstanceId: taskLane.sourceInstanceId });
+            linksByEntry.set(key, links);
+        }
+        const unavailableKeys = new Set(relation.kind === 'partial'
+            ? relation.unavailableRefs.map(ref => keyOf({ source: taskLane.source, ...ref })) : []);
+        taskProjection = {
+            sourceInstanceId: taskLane.sourceInstanceId,
+            ...(loadedTaskList === null ? {} : { order: { scope: loadedTaskList.scope,
+                undoneOrder: loadedTaskList.undoneOrder.filter(id => selectedIds.has(id)) } }),
+            ...(relation.kind === 'failed' ? { failure: relation.failure } : {}),
+            entries: refs.map(entryRef => {
+                const key = keyOf(entryRef);
+                const unavailable = relation.kind === 'failed' || unavailableKeys.has(key);
+                const claim = unavailable ? undefined : claimsByEntry.get(key);
+                const health = relation.kind === 'failed' ? relation : unavailable
+                    ? { kind: 'partial' as const, unavailableRefs: [entryRef] } : { kind: 'complete' as const };
+                return { entryRef, ...(claim === undefined ? {} : { claim }),
+                    result: { kind: relation.kind === 'failed' ? 'failed' as const : unavailable ? 'partial' as const : 'complete' as const,
+                    links: linksByEntry.get(key) ?? [],
+                    lanes: [{ source: taskLane.source, sourceInstanceId: taskLane.sourceInstanceId,
+                        displayLabel: taskLane.configured.localInstanceKey, kindIds: ['task'], health }],
+                } };
+            }),
+        };
+    }
 
     return {
-        configuredSources: currentConfigured === null ? configuredSources : settledConfiguredSources,
+        admittedSources: admittedByQualifiedId,
+        configuredSources,
         configuredSourcesStatus,
         ...(configuredSourcesNextCursor === undefined ? {} : { configuredSourcesNextCursor }),
         window,
+        ...(taskProjection === undefined ? {} : { taskProjection }),
         ...(continuations.length === 0 ? {} : { continuations }),
     };
 }
@@ -475,6 +538,7 @@ export async function listTriageEntries(
             : { configuredSourcesNextCursor: pass.configuredSourcesNextCursor }),
         window: {
             v: 1,
+            ...(pass.taskProjection === undefined ? {} : { taskProjection: pass.taskProjection }),
             rows: toTriageListWireRows(pass.window),
             lanes: pass.window.lanes,
             coverage: pass.window.coverage,
@@ -491,30 +555,40 @@ export async function listTriageEntries(
  * invocation context the host supplies and adds no dispatch, cache or registry
  * of its own.
  */
-export function createTriageListEntriesActionHandler(lens?: Readonly<{ taskOnly?: boolean }>): TriageDataActionHandler<
-    TriageListEntriesInputV1,
-    TriageListEntriesResultV1
-> {
-    return async (input, context: TriageDataActionContext) => await listTriageEntries(input, {
+export function createTriageListEntriesDeps(
+    context: Pick<TriageDataActionContext, 'signal' | 'requestId'> & Readonly<{
+        services: Pick<TriageDataActionContext['services'], 'storage' | 'targetedContributions' | 'actions'>;
+    }>,
+    lens?: Readonly<{ taskOnly?: boolean }>,
+): TriageListEntriesDepsV1 {
+    return {
         sourceInstances: bindCorpusCollections(requireTriageAccountStorage(context)).sourceInstances,
-        readAdmittedSources: async (options) => {
+        readInternalTasks: () => readPassInternalTaskList(context),
+        readSourceSnapshot: async (options) => {
             const observation = context.services.targetedContributions.observeForSelf(
                 TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1,
                 { onInvalidated: () => {} },
             );
             try {
-                const snapshot = await observation.readCurrent(options);
-                return snapshot.contributions;
+                return await observation.readCurrent(options);
             } finally {
                 observation.dispose();
             }
         },
-        executeScan: async (operation, scanInput, options) => await context.services.actions
-            .executeAdmittedTargetedOperation(operation, scanInput, options ?? {}),
+        executeScan: async (operation, scanInput, options) => admitSourceFacts(await context.services.actions
+            .executeAdmittedTargetedOperation(operation, scanInput, { ...options, machineAvailability: 'current' })),
         executeScopeUnits: async (operation, scopeInput, options) => await context.services.actions
-            .executeAdmittedTargetedOperation(operation, scopeInput, options ?? {}),
+            .executeAdmittedTargetedOperation(operation, scopeInput, { ...options, machineAvailability: 'current' }),
         nowMs: () => Date.now(),
         taskOnly: lens?.taskOnly,
+        requestId: context.requestId,
         signal: context.signal,
-    });
+    };
+}
+
+export function createTriageListEntriesActionHandler(lens?: Readonly<{ taskOnly?: boolean }>): TriageDataActionHandler<
+    TriageListEntriesInputV1,
+    TriageListEntriesResultV1
+> {
+    return async (input, context) => await listTriageEntries(input, createTriageListEntriesDeps(context, lens));
 }

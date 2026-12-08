@@ -1,6 +1,7 @@
 import * as React from 'react';
+import type { IModal } from '@/modal';
 import { act } from 'react-test-renderer';
-import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol';
+import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -9,7 +10,7 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const confirmDisclosure = vi.hoisted(() => vi.fn(async () => true));
+const confirmDisclosure = vi.hoisted(() => vi.fn<IModal['confirm']>(async () => true));
 
 installSettingsViewCommonModuleMocks({
     storage: 'real',
@@ -23,12 +24,15 @@ installSettingsViewCommonModuleMocks({
 vi.mock('expo-crypto', async importOriginal => ({ ...await importOriginal<typeof import('expo-crypto')>(),
     randomUUID: (await import('node:crypto')).randomUUID }));
 const { serveSavedSecretEditorHomes, savedSecretGrantsPath, savedSecretPromotePath } = await import('@/dev/testkit/harness/savedSecretEditorHttpHarness');
+// Collect the real executor before the per-test Home fixture's setup budget starts.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { teamSummaryFixture, teamGroupFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
 let home: Awaited<ReturnType<typeof serveSavedSecretEditorHomes>> | null = null;
 let testScope = { serverId: '', accountId: 'account-owner' };
 beforeEach(async () => {
     home = await serveSavedSecretEditorHomes({
-        homes: [{ key: 'home-a', serverUrl: 'https://saved-secret-access.test', accountId: 'account-owner' }],
+        homes: [{ key: 'home-a', serverUrl: 'https://saved-secret-access.test',
+            accountId: 'account-owner', serverIdentityId: 'srv_saved_secret_access' }],
         route: request => {
             if (request.path === '/v1/user/search') return Response.json({ users: [
                 { id: 'account-new', firstName: 'New', lastName: 'Person', username: 'new-person', avatar: null, bio: null, status: 'none', publicKey: null },
@@ -40,6 +44,9 @@ beforeEach(async () => {
         },
     });
     testScope = { serverId: home.homes['home-a']!.id, accountId: 'account-owner' };
+    home.resources.get('home-a')!.set('resource-1', { resourceId: 'resource-1', encryptionMode: 'plain',
+        recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 1, name: entry.name, kind: entry.kind, value: 'private-inline-value' } },
+        entry });
 });
 
 const entry = {
@@ -83,6 +90,85 @@ const grantWrites = () => home!.mutations.filter(request => request.path === sav
 const promotionWrites = () => home!.mutations.filter(request => request.path === savedSecretPromotePath);
 
 describe('SavedSecretAccessEditor', () => {
+    it('publishes only its visible approval navigation and retires the address when the link disappears', async () => {
+        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+        const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
+        const { t } = await import('@/text');
+        const onOpenApproval = vi.fn();
+        function Publication() {
+            const commands = useCurrentUiContextComposedCommands();
+            const enrichment = React.useMemo(() => ({ commands }), [commands]);
+            usePublishCurrentUiContext(enrichment);
+            return null;
+        }
+        function Surface({ visible }: { visible: boolean }) {
+            return <CurrentUiContextCommandsProvider authority={captureActiveServerAccountScopeLifetime()}>
+                <Publication />
+                <SavedSecretAccessEditor target={{ kind: 'shared', entry }} scope={testScope}
+                    approvalId={visible ? 'approval-1' : null} onOpenApproval={onOpenApproval}
+                    onClose={() => {}} onSaved={async () => {}} />
+            </CurrentUiContextCommandsProvider>;
+        }
+        const screen = await renderMountedCurrentUiContext(<Surface visible />);
+        const executor = createDefaultActionExecutor();
+        const commands = async () => {
+            const read = await executor.execute('ui.current_context.read', {}, { surface: 'agent' });
+            if (!read.ok) throw new Error('Expected Saved Secret approval context');
+            return CurrentUiContextSnapshotV1Schema.parse(read.result).commands;
+        };
+        expect(screen.findByTestId('saved-secret-access-approval')).not.toBeNull();
+        const inventory = await commands();
+        expect(inventory.map(command => command.title)).toEqual([t('approvals.title')]);
+        const review = inventory[0]!;
+        await act(async () => { expect(await executor.execute('ui.current_context.command.invoke',
+            { commandId: review.id }, { surface: 'agent' })).toMatchObject({ ok: true }); });
+        expect(onOpenApproval).toHaveBeenCalledTimes(1);
+        const button = screen.findAllByType(RoundButton).find(node => node.props.title === t('approvals.title'))!;
+        await act(async () => { invokeTestInstanceHandler(button, 'onPress'); });
+        expect(onOpenApproval).toHaveBeenCalledTimes(2);
+        expect(home!.mutations).toEqual([]);
+        await screen.update(<Surface visible={false} />);
+        expect(screen.findByTestId('saved-secret-access-approval')).toBeNull();
+        expect(await commands()).toEqual([]);
+        expect(await executor.execute('ui.current_context.command.invoke', { commandId: review.id }, { surface: 'agent' }))
+            .toMatchObject({ ok: false });
+        expect(onOpenApproval).toHaveBeenCalledTimes(2);
+        await screen.unmount();
+    });
+
+    it.each(['external', 'value'] as const)('discloses vault metadata before granting Team access even with a %s catalog descriptor', async storageKind => {
+        const source = { kind: 'external' as const,
+            contribution: { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' },
+            account: 'my-team.1password.com', reference: 'op://Deploy/Token/credential',
+            metadata: { vault: { id: 'vault', name: 'Deploy vault' }, item: { id: 'item', title: 'Deploy token' },
+                field: { id: 'field', title: 'Credential field', kind: 'CONCEALED' } } };
+        const linkedEntry = { ...entry, storage: storageKind === 'external'
+            ? { kind: 'external' as const, provider: source.contribution, providerLabel: '1Password' }
+            : { kind: 'value' as const } };
+        home!.resources.get('home-a')!.set('resource-1', { resourceId: 'resource-1', encryptionMode: 'plain',
+            recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 2, name: entry.name, kind: entry.kind, source } },
+            entry: linkedEntry });
+        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
+        const screen = await renderScreen(<SavedSecretAccessEditor target={{ kind: 'shared', entry: linkedEntry }}
+            scope={testScope} onClose={() => {}} onSaved={async () => {}} />);
+        await startAdding(screen);
+        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-access-candidate-team:team-new')).toBeTruthy());
+        await screen.pressByTestIdAsync('saved-secret-access-candidate-team:team-new');
+        await screen.pressByTestIdAsync('saved-secret-access-save');
+        await vi.waitFor(() => expect(grantWrites()).toHaveLength(1));
+        const disclosure = confirmDisclosure.mock.calls[0]?.[1];
+        for (const detail of ['my-team.1password.com', source.reference, 'Deploy vault', 'Deploy token', 'Credential field']) {
+            expect(disclosure).toContain(detail);
+        }
+        expect(home!.requests.filter(request => request.path === '/v1/account/saved-secrets/resources/materials')).toHaveLength(1);
+        expect(SharedSavedSecretGrantsSetInputV1Schema.parse(grantWrites()[0]!.body).teamGrants).toEqual(['team-new']);
+    });
     it('requires a changed audience and disables Save again when the selection is reverted', async () => {
         const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
@@ -202,12 +288,13 @@ describe('SavedSecretAccessEditor', () => {
         expect(onClose).toHaveBeenCalledOnce();
     });
 
-    it('does not let a late save response close a different resource revision', async () => {
+    it.each([false, true])('settles an acknowledged grant after its own catalog revision arrives unless the resource changed (%s)', async differentResource => {
         const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
         const request = createDeferred<Response>();
+        const refresh = createDeferred<void>();
         home!.respondToMutations(() => request.promise);
         const onClose = vi.fn();
-        const onSaved = vi.fn(async () => {});
+        const onSaved = vi.fn(async () => { await refresh.promise; });
         const scope = testScope;
         const screen = await renderScreen(
             <SavedSecretAccessEditor target={{ kind: 'shared', entry }} scope={scope} onClose={onClose} onSaved={onSaved} />,
@@ -221,7 +308,8 @@ describe('SavedSecretAccessEditor', () => {
         expect(SharedSavedSecretGrantsSetInputV1Schema.parse(grantWrites()[0]!.body)).toMatchObject({ expectedRevision: 3, accountGrants: ['account-new'] });
         await screen.update(
             <SavedSecretAccessEditor
-                target={{ kind: 'shared', entry: { ...entry, revision: 4 } }}
+                target={{ kind: 'shared', entry: { ...entry, revision: 4,
+                    ...(differentResource ? { ref: 'happier:shared-secret:v1:resource-2' } : {}) } }}
                 scope={scope}
                 onClose={onClose}
                 onSaved={onSaved}
@@ -232,9 +320,14 @@ describe('SavedSecretAccessEditor', () => {
         await vi.waitFor(() => expect(response.bodyUsed).toBe(true));
         await flushHookEffects();
 
-        expect(onSaved).not.toHaveBeenCalled();
-        expect(onClose).not.toHaveBeenCalled();
-        expect(screen.findByTestId('saved-secret-access-save')).toBeTruthy();
+        try {
+            expect(onSaved).toHaveBeenCalledTimes(differentResource ? 0 : 1);
+            expect(onClose).not.toHaveBeenCalled();
+            expect(screen.getTextContent()).not.toContain('secrets.catalog.operationFailed');
+        } finally {
+            await act(async () => { refresh.resolve(); });
+        }
+        expect(onClose).toHaveBeenCalledTimes(differentResource ? 0 : 1);
     });
 
     it('keeps an unsaved recipient choice when the catalog revision moves underneath', async () => {
@@ -272,6 +365,9 @@ describe('SavedSecretAccessEditor', () => {
 
         await screen.pressByTestIdAsync('saved-secret-access-reload');
         expect(screen.findByTestId('saved-secret-access-save')?.props.disabled).toBe(true);
+        const retained = home!.resources.get('home-a')!.get('resource-1')!;
+        if (!('resourceId' in retained)) throw new Error('Expected healthy retained resource');
+        home!.resources.get('home-a')!.set('resource-1', { ...retained, entry: { ...entry, revision: 4 } });
         await vi.waitFor(() => expect(screen.findByTestId('saved-secret-access-candidate-account:account-new')).toBeTruthy());
         await screen.pressByTestIdAsync('saved-secret-access-candidate-account:account-new');
         await screen.pressByTestIdAsync('saved-secret-access-save');
@@ -300,6 +396,7 @@ describe('SavedSecretAccessEditor', () => {
         await screen.pressByTestIdAsync('saved-secret-access-save');
 
         expect(confirmDisclosure).toHaveBeenCalledOnce();
+        expect(confirmDisclosure).toHaveBeenCalledWith(expect.any(String), 'secretsSettings.sharingDescription', expect.any(Object));
         expect(grantWrites()).toHaveLength(0);
         expect(screen.findByTestId('saved-secret-access-save')).toBeTruthy();
     });
@@ -327,14 +424,10 @@ describe('SavedSecretAccessEditor', () => {
         // Someone who already has access is listed once, never offered again as a candidate.
         expect(screen.findByTestId('saved-secret-access-candidate-account:account-old')).toBeNull();
 
-        // One level, locked: a secret is only ever used by runs, so there is nothing to choose.
-        expect(screen.findByTestId('saved-secret-access-level:team:team-old')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('shareSheet.secrets.levels.canUse');
-        await screen.pressByTestIdAsync('saved-secret-access-level:team:team-old');
-        expect(screen.getTextContent()).toContain('shareSheet.secrets.oneLevel');
-
-        await screen.pressByTestIdAsync('saved-secret-access-grant-team:team-old');
-        expect(screen.findByTestId('saved-secret-access-level:team:team-old:edit')).toBeNull();
+        // One level for everyone: there is nothing to choose, so the row's one control is Remove, visible at
+        // rest, and the sheet adds no second paragraph about what a grant gives.
+        expect(screen.findByTestId('saved-secret-access-level:team:team-old')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('shareSheet.secrets.help.use');
         await screen.pressByTestIdAsync('saved-secret-access-remove:team:team-old');
         // Removing changes the draft only; nothing is written until Save.
         expect(grantWrites()).toHaveLength(0);

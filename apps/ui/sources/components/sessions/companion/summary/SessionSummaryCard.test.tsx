@@ -8,7 +8,6 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
-import type { SessionPendingPermission } from '@/sync/ops/sessionPendingPermissions';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -19,16 +18,6 @@ import { SessionSummaryCard } from './SessionSummaryCard';
 import type { SessionSummaryCardModel } from './sessionSummaryProjection';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-const ASK: SessionPendingPermission = {
-    requestId: 'req-1',
-    toolName: 'Bash',
-    summary: 'Run yarn test:ui',
-    command: 'yarn test:ui',
-    createdAtMs: 1_000,
-    policy: { protocol: 'standard', usePermissionUpdates: false },
-    answers: ['allowOnce', 'allowForSession', 'deny'],
-};
 
 function model(overrides: Partial<SessionSummaryCardModel> = {}): SessionSummaryCardModel {
     return {
@@ -44,7 +33,6 @@ function model(overrides: Partial<SessionSummaryCardModel> = {}): SessionSummary
         rows: [],
         needsYou: null,
         sinceMs: null,
-        progress: null,
         plan: null,
         facts: [],
         ...overrides,
@@ -71,6 +59,42 @@ describe('SessionSummaryCard (the Companion hero)', () => {
         expect(screen.findByTestId('session-companion-summary-more')).toBeNull();
         expect(screen.findByTestId('session-companion-summary-row-approvals')).not.toBeNull();
     });
+    it('presents a native permission with the offered choices of the shared prompt card and answers the exact choice', async () => {
+        const respondToPermission = vi.fn(async () => {});
+        const nativeChoices = {
+            requirementId: 'occurrence', source: 'native',
+            choices: [
+                { id: 'once', label: 'Allow once', decision: 'approved' as const, scope: 'once' as const, response: { approved: true } },
+                { id: 'reject', label: 'Reject', decision: 'denied' as const, scope: 'once' as const, response: { approved: false } },
+            ],
+        };
+        const request = { id: 'permission', kind: 'permission' as const, tool: 'Shell', arguments: { command: 'pwd' }, createdAt: 100, nativeChoices };
+        const screen = await renderWithSessionTranscriptSource(
+            <AppPaneProvider>
+                <SessionSummaryCard
+                    model={model({ needsYou: { request, moreCount: 0 } })}
+                    density="compact"
+                    session={createSessionFixture({ id: 'session-1', active: true, presence: 'online', serverId: 'home-a' })}
+                    serverId="home-a"
+                />
+            </AppPaneProvider>,
+            createTestSessionTranscriptSource({
+                sessionId: 'session-1', serverId: 'home-a',
+                agentState: { requests: { permission: { tool: request.tool, arguments: request.arguments, createdAt: 100, nativeChoices } } },
+                interaction: { canSendMessages: true, canApprovePermissions: true },
+                actions: { respondToPermission, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
+            }),
+        );
+        expect(screen.findByTestId('permission-prompt-card')).not.toBeNull();
+        expect(screen.findByTestId('session-companion-summary-allow')).toBeNull();
+        const once = screen.findAll((node) => typeof node.type === 'string' && node.props.testID === 'permission-footer.choice.once')[0];
+        expect(once?.props.accessibilityState?.disabled).not.toBe(true);
+        await act(async () => { once?.props.onPress(); });
+        expect(respondToPermission).toHaveBeenCalledWith(expect.objectContaining({
+            id: 'permission', nativeChoice: expect.objectContaining({ requirementId: 'occurrence', choiceId: 'once' }),
+        }));
+    });
+
     it('renders a pending question through the shared prompt controls instead of permission answers', async () => {
         const answerUserAction = vi.fn(async () => {});
         const request = {
@@ -158,77 +182,33 @@ describe('SessionSummaryCard (the Companion hero)', () => {
         expect(screen.findByTestId('session-companion-summary-status')).toBeNull();
     });
 
-    it('says the present in words: waiting for you, and the plan step the agent paused before', async () => {
+    it('titles itself with what it is and says the state on the line beneath, never the state as its title', async () => {
         const screen = await renderScreen(
             <SessionSummaryCard
-                model={model({ needsYou: { request: ASK, moreCount: 0 }, sinceMs: Date.now(), progress: { step: 4, total: 5 } })}
+                model={model({ status: { state: 'disconnected', statusText: 'Offline', quiet: false } })}
+                density="compact"
+            />,
+        );
+        try {
+            expect(screen.findByTestId('session-companion-summary-title')?.props.children)
+                .toBe('sessionBoard.companion.summary.title');
+            expect(screen.findByTestId('session-companion-summary-status')?.props.children).toBe('Offline');
+        } finally { await screen.unmount(); }
+    });
+
+    it('shows the waiting-for-you status and its timer', async () => {
+        const screen = await renderScreen(
+            <SessionSummaryCard
+                model={model({ needsYou: { request: { id: 'req-1', kind: 'permission', tool: 'Bash', arguments: {}, createdAt: 1_000 }, moreCount: 0 },
+                    sinceMs: Date.now() })}
                 density="compact"
             />,
         );
 
         expect(screen.findByTestId('session-companion-summary-status')?.props.children)
             .toBe('sessionCompanion.status.waitingForYou');
-        expect(screen.findByTestId('session-companion-summary-what')?.props.children)
-            .toBe('sessionCompanion.status.pausedBeforeStep(agent=Claude,step=4,total=5)');
         expect(screen.findByTestId('session-companion-summary-timer')).not.toBeNull();
-    });
-
-    it('answers the ask in place through the shared answer owner, then folds into one confirmation', async () => {
-        let resolveAnswer: () => void = () => {};
-        const answerPermission = vi.fn(() => new Promise<void>((resolve) => { resolveAnswer = resolve; }));
-        const screen = await renderScreen(
-            <SessionSummaryCard
-                model={model({ needsYou: { request: ASK, moreCount: 0 } })}
-                density="compact"
-                answerPermission={answerPermission}
-            />,
-        );
-
-        await act(async () => { screen.findByTestId('session-companion-summary-allow')?.props.onPress(); });
-        expect(answerPermission).toHaveBeenCalledWith(ASK, 'allowOnce');
-        // One answer at a time: the ask cannot be answered twice while the first is in flight.
-        expect(screen.findByTestId('session-companion-summary-deny')?.props.disabled).toBe(true);
-
-        await act(async () => { resolveAnswer(); });
-        // The Session state the chat card reads drops the answered ask.
-        await act(async () => {
-            await screen.update(<SessionSummaryCard model={model()} density="compact" answerPermission={answerPermission} />);
-        });
-        expect(screen.findByTestId('session-companion-summary-ask')).toBeNull();
-        expect(screen.findByTestId('session-companion-summary-answered')).not.toBeNull();
-    });
-
-    it('keeps the ask when the answer does not reach the session, and says so', async () => {
-        const answerPermission = vi.fn(async () => { throw new Error('offline'); });
-        const screen = await renderScreen(
-            <SessionSummaryCard
-                model={model({ needsYou: { request: ASK, moreCount: 0 } })}
-                density="compact"
-                answerPermission={answerPermission}
-            />,
-        );
-
-        await act(async () => { screen.findByTestId('session-companion-summary-deny')?.props.onPress(); });
-        expect(screen.findByTestId('session-companion-summary-ask-reason')?.props.children).toBe('sessionCompanion.ask.failed');
-        expect(screen.findByTestId('session-companion-summary-allow')?.props.disabled).toBe(false);
-    });
-
-    it('keeps an unanswerable ask disabled without inventing machine reachability from Session status', async () => {
-        const screen = await renderScreen(
-            <SessionSummaryCard
-                model={model({
-                    status: { state: 'disconnected', statusText: 'Disconnected', quiet: false },
-                    needsYou: { request: { ...ASK, answers: [] }, moreCount: 0 },
-                })}
-                density="compact"
-                answerPermission={vi.fn(async () => {})}
-                machineName="MacBook Pro"
-            />,
-        );
-
-        expect(screen.findByTestId('session-companion-summary-allow')?.props.disabled).toBe(true);
-        expect(screen.findByTestId('session-companion-summary-ask-reason')?.props.children)
-            .toBe('sessionCompanion.ask.notAllowed');
+        await screen.unmount();
     });
 
     it('opens each fact and the dedicated Recap row at its existing owner in a compact card', async () => {
@@ -239,6 +219,7 @@ describe('SessionSummaryCard (the Companion hero)', () => {
         const screen = await renderScreen(
             <SessionSummaryCard
                 model={model({
+                    nowLine: 'Testing the next change',
                     rows: [
                         { kind: 'work', label: 'Testing the next change', status: null, destination: 'work' },
                         { kind: 'approvals', count: 1, destination: 'approvals' },
@@ -246,7 +227,7 @@ describe('SessionSummaryCard (the Companion hero)', () => {
                         { kind: 'recap', text: 'Wrapped up the resize test', source: 'synopsis', destination: 'workTab' },
                     ],
                     facts: [
-                        { kind: 'subagents', live: 2, total: 3, destination: 'workTab' },
+                        { kind: 'runningWork', count: 2, destination: 'workTab' },
                         { kind: 'changes', count: 14, destination: 'git' },
                         { kind: 'context', percent: 62, stale: false, destination: 'usage' },
                     ],
@@ -257,7 +238,7 @@ describe('SessionSummaryCard (the Companion hero)', () => {
             />,
         );
 
-        screen.findByTestId('session-companion-summary-fact-subagents')?.props.onPress();
+        screen.findByTestId('session-companion-summary-fact-runningWork')?.props.onPress();
         screen.findByTestId('session-companion-summary-fact-changes')?.props.onPress();
         screen.findByTestId('session-companion-summary-row-approvals')?.props.onPress();
         expect(openWorkTab).toHaveBeenCalledTimes(1);

@@ -1,4 +1,4 @@
-import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
 import * as privacyKit from "privacy-kit";
 
 import { assertPublicGenericKvKey } from "./accountScopedKv";
@@ -19,14 +19,22 @@ export async function kvGet(
 ): Promise<KVGetResult> {
     assertPublicGenericKvKey(key);
 
-    const result = await db.userKVStore.findUnique({
-        where: {
-            accountId_key: {
-                accountId: ctx.uid,
-                key
-            }
-        }
-    });
+    const result = await inReadSnapshot(
+        tx => tx.userKVStore.findUnique({
+            where: {
+                accountId_key: {
+                    accountId: ctx.uid,
+                    key,
+                },
+            },
+            select: {
+                key: true,
+                value: true,
+                version: true,
+            },
+        }),
+        { singleStatementRead: true },
+    );
 
     // Treat missing records and null values as "not found"
     if (!result || result.value === null) {

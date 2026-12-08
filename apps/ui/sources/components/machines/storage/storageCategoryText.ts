@@ -24,6 +24,7 @@ export function describeStorageCategoryFacts(category: StorageCategory, policy: 
                     : t('machineStorage.facts.logsKeptDays', { days: days ?? 30 });
             }
             case 'agentHomes': return t('machineStorage.facts.agentHomes');
+            case 'agentSessions': return t('machineStorage.localHistory.count', { count });
             case 'temporary':
                 if (count === 0) return t('machineStorage.facts.nothing');
                 return canGo === count ? t('machineStorage.facts.temporaryUnused') : t('machineStorage.facts.temporaryInUse', { count: count - canGo });

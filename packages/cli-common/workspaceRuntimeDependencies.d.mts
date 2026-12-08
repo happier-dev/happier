@@ -42,7 +42,20 @@ export function collectBundledPrepublicationAuthorPackageNames(packageJson: unkn
 
 export function omitWorkspaceSourceCondition(value: unknown): unknown;
 
+export function projectCliRuntimeDependencyManifest<T>(manifest: T): T & Readonly<{
+  optionalDependencies?: Readonly<Record<string, unknown>>;
+}>;
+
 export function collectExternalRuntimeDependencies(packageJson: any): ReadonlyArray<RuntimeDependency>;
+
+export function collectRuntimeDependencyEdges(params: Readonly<{
+  packageJson: Record<string, unknown>;
+  resolveFromPackageJsonPath: string;
+  dereferenceRootDir?: string;
+}>): ReadonlyArray<Readonly<{
+  dependency: RuntimeDependency;
+  resolveFromPackageJsonPath: string;
+}>>;
 
 export function assertResolvedRuntimeDependencyMatchesDeclaration(params: Readonly<{
   dependency: RuntimeDependency;
@@ -63,6 +76,12 @@ export function resolveInstalledRuntimePackage(params: Readonly<{
   resolveFromPackageJsonPath: string;
   dereferenceRootDir?: string;
 }>): ResolvedRuntimePackage;
+
+export function resolveInstalledRuntimeDependency(params: Readonly<{
+  dependency: RuntimeDependency;
+  resolveFromPackageJsonPath: string;
+  dereferenceRootDir?: string;
+}>): ResolvedRuntimePackage | null;
 
 export function copyDirDereferenceContainedSync(params: Readonly<{
   sourceDir: string;

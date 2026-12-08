@@ -14,6 +14,7 @@ import { Typography } from '@/constants/Typography';
 
 import {
   describeManagedLifecycleState,
+  isManagedLifecycleActionDestructive,
   managedLifecycleActionLabel,
   type ManagedLifecycleAction,
   type ManagedLifecycleState,
@@ -39,8 +40,21 @@ export const ManagedMachineStateRow = React.memo(
       /** The provider's name, for "Open Hetzner". */
       provider?: string;
       handlers: ManagedLifecycleHandlers;
+      /** The action its owner is running now; its button shows the work. */
+      pendingAction?: ManagedLifecycleAction;
       /** Mute an ended resource's name and mark; its cause stays readable and its recovery actions stay primary. */
       ended?: boolean;
+      /**
+       * The page header already says the state's word (an enrolled machine's power word): the row leads with its
+       * line instead, so the word is said once.
+       */
+      leadWithLine?: boolean;
+      /** When the state was observed ("As of 4:45 PM"): quiet meta on the row's own line, or the banner's last words. */
+      asOf?: string;
+      /** What the state means for the bill, said in the row's own description rather than a row of its own (TH D-J). */
+      consequence?: string;
+      /** A banner's on-demand diagnostics (the last check's own message), behind its quiet Details. */
+      details?: readonly string[];
       testID: string;
     }>,
   ) {
@@ -50,10 +64,15 @@ export const ManagedMachineStateRow = React.memo(
       (action) => props.handlers[action] !== undefined,
     );
     if (presentation.banner) {
-      const [first, ...rest] = actions.map((action) => ({
+      // One lead way forward, the others quiet, and the destructive way last in its own colour (TH MB-3).
+      const ordered = [...actions.filter(action => !isManagedLifecycleActionDestructive(action)),
+        ...actions.filter(isManagedLifecycleActionDestructive)];
+      const [first, ...rest] = ordered.map((action) => ({
         label: managedLifecycleActionLabel(action, props.provider),
         onPress: props.handlers[action]!,
+        loading: props.pendingAction === action,
         testID: `${props.testID}:${action}`,
+        ...(isManagedLifecycleActionDestructive(action) ? { display: 'quietDestructive' as const } : {}),
       }));
       return (
         <AttentionBanner
@@ -66,7 +85,9 @@ export const ManagedMachineStateRow = React.memo(
                 : 'neutral'
           }
           title={presentation.banner.title}
-          description={presentation.detail}
+          // The cause and what it means, then when it was seen: one body, said once (TH D-J).
+          description={[presentation.line, props.asOf].filter(Boolean).join(' ') || undefined}
+          details={props.details}
           // The bordered next step leads; a way out of the app (Open Hetzner) stays quiet beside it.
           action={first ?? null}
           secondaryAction={rest[0] ?? null}
@@ -76,23 +97,27 @@ export const ManagedMachineStateRow = React.memo(
     }
     const tint =
       presentation.tone === 'warning'
-        ? theme.colors.state.warning.foreground
+        ? theme.colors.state.warning.textForeground
         : presentation.tone === 'danger'
-          ? theme.colors.state.danger.foreground
+          ? theme.colors.state.danger.textForeground
           : null;
+    const leadWithLine = props.leadWithLine === true && !tint && Boolean(presentation.line);
     return (
       <Item
         testID={props.testID}
-        title={props.name}
+        title={leadWithLine ? presentation.line : props.name}
         titleStyle={props.ended ? styles.ended : undefined}
         subtitle={
-          tint && presentation.cause ? (
+          leadWithLine ? props.asOf
+          : tint && presentation.cause ? (
             <Text style={styles.line}>
               <Text style={{ color: tint }}>{presentation.cause}</Text>
               {presentation.detail ? ` ${presentation.detail}` : null}
+              {props.consequence ? ` ${props.consequence}` : null}
+              {props.asOf ? ` · ${props.asOf}` : null}
             </Text>
           ) : (
-            presentation.line
+            [[presentation.line, props.consequence].filter(Boolean).join(' '), props.asOf].filter(Boolean).join(' · ') || undefined
           )
         }
         subtitleLines={0}
@@ -108,6 +133,8 @@ export const ManagedMachineStateRow = React.memo(
         icon={props.ended && props.mark ? <View style={styles.ended}>{props.mark}</View> : props.mark}
         mode="info"
         showChevron={false}
+        // Two actions don't fit beside the row on a phone; they move beneath it.
+        accessoryLayout={actions.length > 1 ? 'adaptive' : undefined}
         rightElement={
           actions.length > 0 ? (
             <View style={styles.actions}>
@@ -118,6 +145,7 @@ export const ManagedMachineStateRow = React.memo(
                   size="small"
                   display={index === 0 ? 'secondary' : 'inverted'}
                   title={managedLifecycleActionLabel(action, props.provider)}
+                  loading={props.pendingAction === action}
                   onPress={props.handlers[action]!}
                 />
               ))}

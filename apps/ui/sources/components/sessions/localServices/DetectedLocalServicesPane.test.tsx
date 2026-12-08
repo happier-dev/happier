@@ -1,6 +1,12 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
+import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
+import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
+import { renderSurface as renderDatabases } from '../../../../../../packages/plugins/database-workbench/src/ui/surface/DatabasesPanel';
+
 import {
     applyLocalServiceInventoryRefreshStarted,
     applyLocalServiceInventorySnapshot,
@@ -8,6 +14,7 @@ import {
 import {
     buildLocalServiceInventoryRow,
     buildLocalServiceInventoryState,
+    changeTextTestInstance,
     createMachineFixture,
     flushHookEffects,
     pressTestInstanceAsync,
@@ -33,15 +40,36 @@ import {
 
 import { ProjectPageBackProvider } from '@/components/projects/detail/projectPageBack';
 import { DetectedLocalServicesPane } from './DetectedLocalServicesPane';
-import type { UserProfile } from '@happier-dev/protocol';
+import { ServicesSpecimen } from '@/components/dev/services/ServicesSpecimen';
+import type { UserProfile } from '@happier-dev/protocol/social/friends';
 import { LocalServiceLaunchTargetV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredLanguage';
+import { t } from '@/text';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { getLocalServiceInventoryState, resetLocalServiceInventoryStoreForTests,
+    subscribeLocalServiceInventoryStore } from '@/sync/domains/local/services/inventory/sharedStore';
 
 function collectText(node: ReactTestInstance): string {
     return node.children.map((child) => typeof child === 'string' ? child : collectText(child)).join(' ');
 }
+
+it('distinguishes matching script names and commands by their checkout', async () => {
+    const targets = ['/repo/checkout-a', '/repo/checkout-b'].map((cwd, index) => LocalServiceLaunchTargetV1Schema.parse({
+        id: `script-${index}`, source: 'package_script', machineId: 'machine-a', title: 'web:dev',
+        cwd, confidence: 'high', state: 'available', actions: ['start'],
+        workspace: { serverId: 'home-a', machineId: 'machine-a', workspaceId: `checkout-${index}`, rootPath: cwd },
+        declaration: { workspaceRefId: `checkout-${index}`, selection: { kind: 'native',
+            source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'dev' } } },
+        commandPreview: 'pnpm run dev',
+    }));
+    const screen = await renderScreen(<DetectedLocalServicesPane inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+        launcherState={launcherStateWith(targets)} scope="machine" machine={MACBOOK_ONLINE} testID="collision" />);
+    expect(screen.getTextContent()).toContain('/repo/checkout-a');
+    expect(screen.getTextContent()).toContain('/repo/checkout-b');
+});
 
 const deviceState = vi.hoisted(() => ({ type: 'tablet' as 'phone' | 'tablet' }));
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
@@ -78,6 +106,15 @@ function inHeaderHost(children: React.ReactNode): React.ReactElement {
 const MACBOOK_ONLINE = { name: 'MacBook Pro', homeDir: null, reachability: 'reachable' as const };
 const MACBOOK_OFFLINE = { name: 'MacBook Pro', homeDir: null, reachability: 'unreachable' as const };
 
+it('renders the remote Services specimen with sharing instead of a private Open', async () => {
+    const screen = await renderScreen(<ServicesSpecimen phone={false} remote />);
+    expect(screen.getTextContent()).toContain('web');
+    await expandRow(screen, 'services-specimen-pane-row:inventory:storybook');
+    expect(screen.findAllByTestId('services-specimen-pane-row:inventory:storybook-share').length).toBeGreaterThan(0);
+    expect(screen.findAllByTestId('services-specimen-pane-row:inventory:web-open')).toHaveLength(0);
+    expect(screen.findAllByTestId('services-specimen-pane-row:inventory:storybook-open')).toHaveLength(0);
+});
+
 async function expandRow(screen: Awaited<ReturnType<typeof renderScreen>>, rowTestID: string): Promise<void> {
     await pressTestInstanceAsync(screen.findByTestId(`${rowTestID}-item`), `${rowTestID}-item`);
 }
@@ -112,6 +149,99 @@ const openableTarget = {
 };
 
 describe('DetectedLocalServicesPane', () => {
+    it('keeps an open database connection draft through the picker and a reachability drop during submission', async () => {
+        const savedRef = 'saved-database';
+        let refuseConnect!: () => void;
+        const connect = vi.fn(() => new Promise<{ ok: false; errorCode: string; error: string }>(resolve => {
+            refuseConnect = () => resolve({ ok: false, errorCode: 'database_target_unavailable', error: 'Database is offline.' });
+        }));
+        const control = createPluginUiActionControlTestHost(connect);
+        const transport = await createPluginUiTestkit({
+            identity: { instanceId: 'db-services', mountNonce: 'db-services' },
+            authorPlugin: { id: 'happier.database', version: '0.0.0' },
+            launchInput: { scope: { kind: 'worktree', accountId: 'account', installationId: 'installation',
+                projectKey: 'project', workspace: { serverId: 'home', machineId: 'machine-a', workspaceId: 'work', rootPath: '/repo' } } },
+            surface: null,
+            surfaceContext: createSurfaceContextFixture({ target: { kind: 'services' } }),
+            adapter: { async mount() { return {
+                async snapshot() { return { revision: 1, nodes: [] }; }, async update() {}, async invoke() {}, async dispose() {},
+            }; } },
+            handlers: { executeAction: async () => ({ ok: true, targets: [], looked: [] }), actionControl: control.handler },
+        });
+        function ConnectWhileScanning(props: { ready: boolean; offline?: boolean }) {
+            type Connect = (ref: string) => void;
+            const [picker, setPicker] = React.useState<{ deliver: Connect } | null>(null);
+            const [choice, setChoice] = React.useState<string | null>(null);
+            const privateHost: PluginUiPresentationHost = {
+                renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+                // The external picker is hosted beside the Services pane and delivers its selected reference.
+                renderSavedSecretChoiceList: input => <Text testID="add-saved-key" onPress={() => {
+                    if (!input.onSelect) throw new Error('Missing Saved Secret hand-back');
+                    const select = input.onSelect;
+                    setChoice(input.selectedRef);
+                    setPicker({ deliver: ref => select({ ref, resourceRevision: 1 }) });
+                }}>{input.selectedRef ?? 'Add a key'}</Text>,
+            };
+            const footer = <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(transport.context.surface)}
+                presentationHost={privateHost}>{renderDatabases(transport.context)}</PluginUiHostPresentationScope>;
+            return <>
+                <DetectedLocalServicesPane
+                    inventoryState={buildLocalServiceInventoryState({
+                        rows: props.ready ? [buildLocalServiceInventoryRow({ id: 'openable-row' })] : [],
+                        generatedAt: props.ready ? 3000 : 0,
+                        refreshState: props.ready ? 'idle' : 'refreshing',
+                    })}
+                    launcherState={props.ready ? launcherStateWith([openableTarget]) : createLocalServiceLauncherState()}
+                    machine={props.offline ? MACBOOK_OFFLINE : MACBOOK_ONLINE}
+                    footer={footer}
+                />
+                {picker ? <>
+                    <Text testID="saved-database-radio" accessibilityRole="radio" accessibilityState={{ checked: choice === savedRef }}
+                        onPress={() => setChoice(savedRef)}>Saved database URL</Text>
+                    <Text accessibilityRole="radio" accessibilityState={{ checked: choice === 'other-key' }}
+                        onPress={() => setChoice('other-key')}>Other saved key</Text>
+                    <Text testID="use-saved-key" onPress={() => {
+                        if (!choice) throw new Error('Select a Saved Secret first');
+                        picker.deliver(choice);
+                        setPicker(null);
+                    }}>Use</Text>
+                </> : null}
+            </>;
+        }
+        const screen = await renderScreen(<ConnectWhileScanning ready={false} />);
+        try {
+            await pressTestInstanceAsync(screen.findByTestId('database.panel.connect'), 'Connect a database');
+            await pressTestInstanceAsync(screen.findByTestId('add-saved-key'), 'Add a key');
+            await pressTestInstanceAsync(screen.findByTestId('saved-database-radio'), 'Saved database URL');
+            await screen.update(<ConnectWhileScanning ready />);
+            expect(screen.findByTestId('detected-local-services-pane-row:inventory:openable-row-item')).toBeTruthy();
+            await pressTestInstanceAsync(screen.findByTestId('use-saved-key'), 'Use');
+            expect(screen.findAllByProps({ accessibilityLabel: 'Connection name' }).length).toBeGreaterThan(0);
+            expect(collectText(screen.findByTestId('add-saved-key')!)).toBe(savedRef);
+            expect(control.presentation('Test and connect')?.disabled).toBe(false);
+            const name = screen.findAllByProps({ accessibilityLabel: 'Connection name' })
+                .find(node => typeof node.props.onChangeText === 'function' || typeof node.props.onChange === 'function');
+            await act(async () => { changeTextTestInstance(name, 'Keep this draft', 'Connection name'); });
+            let submitted!: Promise<unknown>;
+            await act(async () => { submitted = control.press('Test and connect'); });
+            expect(connect).toHaveBeenCalledWith(expect.objectContaining({
+                input: expect.objectContaining({ savedSecretRef: savedRef, label: 'Keep this draft' }),
+            }));
+            await screen.update(<ConnectWhileScanning ready={false} offline />);
+            expect(screen.findByTestId('detected-local-services-pane-offline-card')).toBeTruthy();
+            await act(async () => { refuseConnect(); });
+            await screen.update(<ConnectWhileScanning ready={false} />);
+            expect(screen.findAllByProps({ accessibilityLabel: 'Connection name' })
+                .some(node => node.props.value === 'Keep this draft')).toBe(true);
+            expect(collectText(screen.findByTestId('add-saved-key')!)).toBe(savedRef);
+            await act(async () => { await submitted; });
+            expect(control.presentation('Try again')?.disabled).toBe(false);
+        } finally {
+            await screen.unmount();
+            await transport.dispose();
+        }
+    });
+
     it.each(['tablet', 'phone'] as const)('commits no unchanged Service row details across repeated scan observations, then renders a real change (%s)', async device => {
         deviceState.type = device;
         const originalLanguage = getPreferredLanguage();
@@ -231,6 +361,7 @@ describe('DetectedLocalServicesPane', () => {
         const previous = storage.getState();
         const source = createMachineFixture({ id: 'machine-a', active: false, activeAt: 0 });
         const worker = createMachineFixture({ id: 'worker', activeAt: Date.now(), metadata: { ...source.metadata!, displayName: 'Build worker' } });
+        publishMachineActivity(worker, worker, []);
         storage.setState({ machines: { 'machine-a': source, worker }, machineListByServerId: { [serverId]: [source, worker] } });
         const target = { id: 'worker-jobs', source: 'managed_service' as const,
             sourceClass: { kind: 'managed_service' as const, managedServiceId: 'worker-jobs' },
@@ -246,6 +377,7 @@ describe('DetectedLocalServicesPane', () => {
             expect(collectText(screen.findByTestId('worker-pane-row:worker-jobs')!)).not.toContain('Last known');
             await act(async () => {
                 const offlineWorker = { ...worker, active: false, activeAt: 0 };
+                publishMachineActivity(worker, offlineWorker, []);
                 storage.setState({ machines: { 'machine-a': source, worker: offlineWorker }, machineListByServerId: { [serverId]: [source, offlineWorker] } });
             });
             await vi.waitFor(() => expect(collectText(screen.findByTestId('worker-pane-row:worker-jobs')!)).toContain('Last known'));
@@ -254,6 +386,10 @@ describe('DetectedLocalServicesPane', () => {
     });
 
     it('observes worker public policy and create/revoke snapshots without inheriting Source exposures', async () => {
+        const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const accountId = 'worker-public-account';
+        const home = await createPlainArtifactHomeFixture('https://worker-public-services.test', { accountId });
+        const serverId = home.home.id;
         const { resetLocalServicePublicPreviewStoreForTests, publishLocalServicePublicPreviewSnapshot } =
             await import('@/sync/domains/local/services/publicPreview/sharedStore');
         resetLocalServicePublicPreviewStoreForTests();
@@ -275,11 +411,12 @@ describe('DetectedLocalServicesPane', () => {
             exposures: [{ ...exposure, machineId: 'machine-a', sessionId: undefined, publicUrl: 'https://source.test/share' }],
         });
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
-        const actions = createLocalServicePublicPreviewActions({ machineId: 'machine-a', serverId: 'home',
+        const actions = createLocalServicePublicPreviewActions({ machineId: 'machine-a', serverId,
+            copyToClipboard: async () => false,
             runtimeActionExecute: async (request) => {
                 expect(request.input).toMatchObject({ machineId: 'worker', sessionId: 'worker-session' });
                 const exposures = request.actionId === 'localServices.publicPreview.create' ? [exposure] : [];
-                publishLocalServicePublicPreviewSnapshot({ machineId: 'worker', serverId: 'home', sessionId: 'worker-session' }, {
+                publishLocalServicePublicPreviewSnapshot({ machineId: 'worker', serverId, accountId, sessionId: 'worker-session' }, {
                     ...workerSnapshot, exposures,
                 });
                 return { ok: true };
@@ -287,7 +424,7 @@ describe('DetectedLocalServicesPane', () => {
         try {
             const screen = await renderScreen(<DetectedLocalServicesPane
                 inventoryState={buildLocalServiceInventoryState({ rows: [] })} launcherState={launcherStateWith([workerTarget])}
-                sourceMachineId="machine-a" serverId="home" publicPreviewState={sourceState}
+                sourceMachineId="machine-a" serverId={serverId} publicPreviewState={sourceState}
                 publicPreviewEnabled publicPreviewStatusClient={async ({ request }) => {
                     expect(request.machineId).toBe('worker');
                     return { ok: true, snapshot: workerSnapshot };
@@ -305,7 +442,7 @@ describe('DetectedLocalServicesPane', () => {
             expect(screen.findAllByTestId(`${prefix}-exposure:same-exposure`)).toHaveLength(0);
             expect(screen.findByTestId(shareId)).toBeTruthy();
             await screen.unmount();
-        } finally { resetLocalServicePublicPreviewStoreForTests(); }
+        } finally { resetLocalServicePublicPreviewStoreForTests(); await home.dispose(); }
     });
     it('renders loading state before the first inventory snapshot', async () => {
         const screen = await renderScreen(
@@ -317,6 +454,88 @@ describe('DetectedLocalServicesPane', () => {
         expect(screen.findByTestId('local-services-pane-loading')).toBeTruthy();
         expect(screen.findByTestId('local-services-pane-loading-card')).toBeTruthy();
         expect(screen.findByTestId('local-services-pane-loading-loading-spinner')).toBeTruthy();
+    });
+
+    it('says nothing about what runs while the body still scans: one settled decision for header and body', async () => {
+        const screen = await renderScreen(inHeaderHost(
+            <DetectedLocalServicesPane
+                inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+                launcherState={createLocalServiceLauncherState()}
+                machine={MACBOOK_ONLINE}
+                testID="local-services-pane"
+            />,
+        ));
+        expect(screen.findByTestId('local-services-pane-loading')).toBeTruthy();
+        expect(screen.getTextContent()).not.toContain('Nothing running');
+    });
+
+    // A scan can take minutes at Machine scope: the person must still be able to switch back, and the
+    // page keeps saying what it is for, while the whole-pane state stands in for the rows.
+    it('keeps the page purpose and the scope control through every whole-pane state', async () => {
+        const states = [
+            buildLocalServiceInventoryState({ rows: [], generatedAt: 0, refreshState: 'refreshing' }),
+            buildLocalServiceInventoryState({ rows: [] }),
+        ];
+        for (const inventoryState of states) {
+            const onChangeScope = vi.fn();
+            const screen = await renderScreen(
+                <DetectedLocalServicesPane
+                    inventoryState={inventoryState}
+                    machine={MACBOOK_ONLINE}
+                    presentation="page"
+                    scope="machine"
+                    onChangeScope={onChangeScope}
+                    testID="local-services-pane"
+                />,
+            );
+            expect(screen.findAllByTestId('local-services-pane-scope-toggle').length).toBeGreaterThan(0);
+            expect(screen.findAllByTestId('local-services-pane-header').length).toBeGreaterThan(0);
+            await screen.unmount();
+        }
+    });
+
+    // The purpose names what the rows cover: at Machine scope that is every Project's services on the machine.
+    it('says what the page covers for the scope it shows', async () => {
+        const purposes: string[] = [];
+        for (const scope of ['workspace', 'machine'] as const) {
+            const screen = await renderScreen(
+                <DetectedLocalServicesPane
+                    inventoryState={buildLocalServiceInventoryState({ rows: [buildLocalServiceInventoryRow({ id: 'row' })] })}
+                    machine={MACBOOK_ONLINE}
+                    presentation="page"
+                    scope={scope}
+                    onChangeScope={vi.fn()}
+                    testID="local-services-pane"
+                />,
+            );
+            purposes.push(collectText(screen.findByTestId('local-services-pane-header')!));
+            await screen.unmount();
+        }
+        expect(purposes[1]).not.toEqual(purposes[0]);
+        expect(purposes[1]).toContain('this machine');
+    });
+
+    // The page promises sharing only where it can share: this Home allows links and the page has the share Actions.
+    it('promises sharing in its purpose only when the page can share', async () => {
+        const purpose = async (sharing: boolean) => {
+            const screen = await renderScreen(
+                <DetectedLocalServicesPane
+                    inventoryState={buildLocalServiceInventoryState({ rows: [buildLocalServiceInventoryRow({ id: 'row' })] })}
+                    machine={MACBOOK_ONLINE}
+                    presentation="page"
+                    scope="workspace"
+                    onChangeScope={vi.fn()}
+                    publicPreviewEnabled={sharing}
+                    publicPreviewActions={sharing ? { create: vi.fn(), revoke: vi.fn() } as never : undefined}
+                    testID="local-services-pane"
+                />,
+            );
+            const text = collectText(screen.findByTestId('local-services-pane-header')!);
+            await screen.unmount();
+            return text;
+        };
+        expect(await purpose(false)).toContain(t('localServices.pane.purposeNoShare'));
+        expect(await purpose(true)).toContain(t('localServices.pane.purpose'));
     });
 
     it('renders empty state after an idle empty snapshot as an invitation (pane-states E)', async () => {
@@ -336,6 +555,41 @@ describe('DetectedLocalServicesPane', () => {
         expect(text).toContain('Dev servers started in this workspace show up here');
         await pressTestInstanceAsync(screen.findByTestId('local-services-pane-empty-action'), 'empty action');
         expect(onRefresh).toHaveBeenCalledTimes(1);
+    });
+
+    // C89 visual acceptance P2: under a pane header the header's refresh is the one re-read; the empty state does not
+    // offer a second, louder "Check again" (a page without that header keeps its only re-read on the card).
+    it('leaves re-reading to the pane header’s refresh instead of a second Check again in the empty state', async () => {
+        const onRefresh = vi.fn();
+        const onAddService = vi.fn();
+        const screen = await renderScreen(inHeaderHost(
+            <DetectedLocalServicesPane
+                inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+                machine={MACBOOK_ONLINE}
+                onRefresh={onRefresh}
+                testID="local-services-pane"
+            />,
+        ));
+        expect(screen.findByTestId('local-services-pane-empty-card')).toBeTruthy();
+        expect(screen.findAllByTestId('local-services-pane-empty-action')).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain(t('localServices.pane.checkAgain'));
+        await pressTestInstanceAsync(screen.findByTestId('local-services-pane-refresh'), 'header refresh');
+        expect(onRefresh).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+
+        const withAdd = await renderScreen(inHeaderHost(
+            <DetectedLocalServicesPane
+                inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+                machine={MACBOOK_ONLINE}
+                onRefresh={onRefresh}
+                onAddService={onAddService}
+                testID="local-services-pane"
+            />,
+        ));
+        expect(withAdd.findAllByTestId('local-services-pane-empty-secondary-action')).toHaveLength(0);
+        await pressTestInstanceAsync(withAdd.findByTestId('local-services-pane-empty-action'), 'add a service');
+        expect(onAddService).toHaveBeenCalledTimes(1);
+        await withAdd.unmount();
     });
 
     it('leads the empty state to where a service is declared, with re-reading as the second move', async () => {
@@ -358,6 +612,33 @@ describe('DetectedLocalServicesPane', () => {
         expect(onRefresh).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        { reason: 'unavailable' as const, reasonCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, empty: true },
+        { reason: 'request_failed' as const, reasonCode: RPC_ERROR_CODES.FORBIDDEN, empty: false },
+        { reason: 'request_failed' as const, reasonCode: 'ECONNRESET', empty: false },
+    ])('composes settled empty requester Services with inventory $reasonCode without hiding genuine failures', async ({ reason, reasonCode, empty }) => {
+        const key = { machineId: 'machine-a', serverId: 'home-a', accountId: 'guest', credentialKey: 'guest-key' };
+        // The inventory snapshot client is the daemon transport boundary; its store and pane remain real.
+        const release = subscribeLocalServiceInventoryStore(key, () => {}, {
+            snapshotClient: async () => ({ ok: false, reason, reasonCode }),
+            watchClient: async () => new Promise(() => {}),
+        });
+        try {
+            await vi.waitFor(() => expect(getLocalServiceInventoryState(key).refreshState).toMatch(/error|unavailable/));
+            const onRefresh = vi.fn();
+            const screen = await renderScreen(<DetectedLocalServicesPane
+                inventoryState={getLocalServiceInventoryState(key)} launcherState={launcherStateWith([])}
+                machine={MACBOOK_ONLINE} onRefresh={onRefresh} testID="scope-read" />);
+            expect(screen.findAllByTestId('scope-read-error-card')).toHaveLength(empty ? 0 : 1);
+            expect(screen.findAllByTestId('scope-read-empty-card')).toHaveLength(empty ? 1 : 0);
+            if (!empty) {
+                await pressTestInstanceAsync(screen.findByTestId('scope-read-error-action'), 'retry failed read');
+                expect(onRefresh).toHaveBeenCalledTimes(1);
+            }
+            expect(getLocalServiceInventoryState(key).generatedAt).toBeNull();
+        } finally { release(); resetLocalServiceInventoryStoreForTests(); }
+    });
+
     it('says the machine is offline instead of an empty or failed scan when it cannot be reached', async () => {
         const onRefresh = vi.fn();
         const screen = await renderScreen(inHeaderHost(
@@ -371,9 +652,10 @@ describe('DetectedLocalServicesPane', () => {
         expect(screen.findByTestId('local-services-pane-offline-card')).toBeTruthy();
         expect(screen.findAllByTestId('local-services-pane-error-card')).toHaveLength(0);
         expect(screen.findByTestId('probe-header.subtitle')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('MacBook Pro is offline');
+        expect(screen.getTextContent()).toContain('MacBook Pro is out of reach');
         await pressTestInstanceAsync(screen.findByTestId('local-services-pane-offline-action'), 'offline action');
-        expect(onRefresh).toHaveBeenCalledTimes(1);
+        // The shared checkout recovery owns Retry; an unreachable Machine is not scanned.
+        expect(onRefresh).not.toHaveBeenCalled();
     });
 
     it('keeps last-known rows under one offline line while the machine is unreachable', async () => {
@@ -427,6 +709,57 @@ describe('DetectedLocalServicesPane', () => {
         expect(text).not.toContain('linux_procfs_scan_failed');
     });
 
+    it.each([
+        { retainedRows: true, root: '/tmp/QAR90S-R3', displayedRoot: '/tmp/QAR90S-R3' },
+        { retainedRows: true, root: '/home/alice/project', displayedRoot: '~/project' },
+        { retainedRows: false, root: '/tmp/QAR90S-R3', displayedRoot: '/tmp/QAR90S-R3' },
+    ])('names the unreadable root and permission cause, then clears on recovery ($retainedRows, $root)', async ({ retainedRows, root, displayedRoot }) => {
+        const onRefresh = vi.fn();
+        const rows = retainedRows ? [buildLocalServiceInventoryRow({ id: 'openable-row', state: 'listening' })] : [];
+        const launcherState = launcherStateWith(retainedRows ? [openableTarget] : []);
+        const machine = { ...MACBOOK_ONLINE, homeDir: '/home/alice' };
+        const render = (failed: boolean) => <DetectedLocalServicesPane
+            inventoryState={buildLocalServiceInventoryState({
+                rows,
+                refreshState: failed ? 'error' : 'idle',
+                diagnostics: failed ? [{
+                    code: 'local_services_declaration_observation_unavailable', severity: 'warning',
+                    message: JSON.stringify({ root, role: 'project_root', syscall: 'watch', code: 'EACCES' }),
+                }] : [],
+            })}
+            launcherState={launcherState} machine={machine} onRefresh={onRefresh} testID="scan-root"
+        />;
+        const screen = await renderScreen(render(true));
+        expect(screen.getTextContent()).toContain(displayedRoot);
+        expect(screen.getTextContent().toLowerCase()).toContain('no permission');
+        expect(screen.getTextContent()).not.toContain('EACCES');
+        expect(screen.getTextContent()).not.toContain('project_root');
+        if (retainedRows) {
+            expect(screen.findByTestId('scan-root-row:inventory:openable-row')).toBeTruthy();
+            await pressTestInstanceAsync(screen.findByTestId('scan-root-error-check-again'), 'check again');
+            expect(onRefresh).toHaveBeenCalledTimes(1);
+        }
+        await screen.update(render(false));
+        expect(screen.getTextContent()).not.toContain(displayedRoot);
+        expect(screen.getTextContent().toLowerCase()).not.toContain('no permission');
+    });
+
+    it.each([
+        'native error: private diagnostic text',
+        JSON.stringify({ root: 42, code: 'EACCES', message: 'private diagnostic text' }),
+    ])('keeps unstructured or invalid observation metadata out of the scan banner (%s)', async message => {
+        const screen = await renderScreen(<DetectedLocalServicesPane
+            inventoryState={buildLocalServiceInventoryState({
+                rows: [buildLocalServiceInventoryRow({ id: 'openable-row' })], refreshState: 'error',
+                diagnostics: [{ code: 'local_services_declaration_observation_unavailable', severity: 'warning', message }],
+            })}
+            launcherState={launcherStateWith([openableTarget])} testID="scan-root"
+        />);
+        expect(screen.getTextContent()).toContain('Local service scan needs attention');
+        expect(screen.getTextContent()).not.toContain('private diagnostic text');
+        expect(screen.getTextContent()).not.toContain('EACCES');
+    });
+
     it('renders error diagnostics without clearing cached row state', async () => {
         const screen = await renderScreen(
             <DetectedLocalServicesPane
@@ -456,6 +789,33 @@ describe('DetectedLocalServicesPane', () => {
         expect(screen.findByTestId('local-services-pane-error-code-scanner_permission_denied')).toBeTruthy();
     });
 
+    it('keeps declared rows under one typed scan reason that can check again', async () => {
+        const onRefresh = vi.fn();
+        const screen = await renderScreen(
+            <DetectedLocalServicesPane
+                inventoryState={buildLocalServiceInventoryState({
+                    refreshState: 'error',
+                    rows: [buildLocalServiceInventoryRow({ id: 'openable-row', state: 'listening' })],
+                    diagnostics: [
+                        { code: 'local_services_accepted_workspaces_unavailable', severity: 'warning' },
+                        { code: 'local_services_inventory_scan_failed', severity: 'error' },
+                    ],
+                })}
+                launcherState={launcherStateWith([openableTarget], 'session-a')}
+                onRefresh={onRefresh}
+                testID="local-services-pane"
+            />,
+        );
+        expect(screen.findByTestId(`local-services-pane-row:${openableTarget.id}`)).toBeTruthy();
+        // One cause, one line: the failed scan leads; the code stays on the diagnostics-only marker.
+        expect(screen.findByTestId('local-services-pane-error-code-local_services_inventory_scan_failed')).toBeTruthy();
+        expect(screen.findAllByTestId('local-services-pane-error-code-local_services_accepted_workspaces_unavailable')).toHaveLength(0);
+        expect(screen.getTextContent()).toContain("This machine couldn't list its running processes");
+        expect(screen.getTextContent()).not.toContain('local_services_inventory_scan_failed');
+        await act(async () => { screen.pressByTestId('local-services-pane-error-check-again'); });
+        expect(onRefresh).toHaveBeenCalledTimes(1);
+    });
+
     it('publishes how many run on which machine and a refresh to the pane header, with no count in the body', async () => {
         const onRefresh = vi.fn();
         const screen = await renderScreen(inHeaderHost(
@@ -471,7 +831,7 @@ describe('DetectedLocalServicesPane', () => {
             />,
         ));
         expect(screen.findByTestId('probe-header.subtitle')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('1 running on MacBook Pro');
+        expect(screen.getTextContent()).toContain('1 running in this workspace');
         // The body no longer draws its own "N services · M running" strip.
         expect(screen.findAllByTestId('local-services-pane-count-badge')).toHaveLength(0);
         await pressTestInstanceAsync(screen.findByTestId('local-services-pane-refresh'), 'header refresh');
@@ -515,6 +875,23 @@ describe('DetectedLocalServicesPane', () => {
             expect(collectText(header)).not.toContain('Nothing running');
             await screen.unmount();
         }
+    });
+
+    it('a running Machine scope names the Machine; a workspace scope names the workspace', async () => {
+        const screen = await renderScreen(inHeaderHost(
+            <DetectedLocalServicesPane
+                inventoryState={buildLocalServiceInventoryState({
+                    rows: [buildLocalServiceInventoryRow({ id: 'openable-row', state: 'listening' })],
+                })}
+                launcherState={launcherStateWith([openableTarget], 'session-a')}
+                machine={MACBOOK_ONLINE}
+                sessionId="session-a"
+                scope="machine"
+                testID="local-services-pane"
+            />,
+        ));
+        expect(screen.getTextContent()).toContain('1 running on MacBook Pro');
+        expect(screen.getTextContent()).not.toContain('in this workspace');
     });
 
     it('an empty workspace scope says nothing runs in this workspace, never on the whole machine', async () => {
@@ -822,6 +1199,34 @@ describe('DetectedLocalServicesPane', () => {
         }
     });
 
+    /** Phone detail under a pane header (the Session cockpit): the header's line is the way back, so no lone arrow row sits under it. */
+    it('puts Back on the pane header line instead of an arrow row of its own', async () => {
+        deviceState.type = 'phone';
+        try {
+            const screen = await renderScreen(inHeaderHost(
+                <DetectedLocalServicesPane
+                    inventoryState={buildLocalServiceInventoryState({
+                        rows: [buildLocalServiceInventoryRow({ id: 'openable-row', state: 'listening' })],
+                    })}
+                    launcherState={launcherStateWith([openableTarget], 'session-a')}
+                    sessionId="session-a"
+                    onOpenServiceInBrowser={vi.fn()}
+                    renderServicePlacement={() => <PlacementProbe />}
+                    testID="local-services-pane"
+                />,
+            ));
+            expect(screen.findAllByTestId('local-services-pane-header-back')).toHaveLength(0);
+            await expandRow(screen, 'local-services-pane-row:inventory:openable-row');
+            expect(screen.findByTestId('local-services-pane-detail')).toBeTruthy();
+            expect(screen.findAllByTestId('local-services-pane-detail-back')).toHaveLength(0);
+            await pressTestInstanceAsync(screen.findByTestId('local-services-pane-header-back'), 'back');
+            expect(screen.findAllByTestId('local-services-pane-detail')).toHaveLength(0);
+            expect(screen.findAllByTestId('local-services-pane-header-back')).toHaveLength(0);
+        } finally {
+            deviceState.type = 'tablet';
+        }
+    });
+
     /**
      * Phone detail inside a Project: the Project's own top bar is the one Back. The pane hands it the
      * way out while the detail is open and draws no second arrow; with no such host it keeps its own.
@@ -916,8 +1321,43 @@ describe('DetectedLocalServicesPane', () => {
         expect(screen.getTextContent()).toContain('Happier services (1)');
         // Closed by default: its rows are not mounted until the person opens the group.
         expect(screen.findAllByTestId('local-services-pane-row:inventory:happier-ui')).toHaveLength(0);
-        expect(screen.getTextContent()).toContain('1 running on MacBook Pro');
+        expect(screen.getTextContent()).toContain('1 running in this workspace');
         await pressTestInstanceAsync(screen.findByTestId('local-services-pane-happier-item'), 'happier group');
         expect(screen.findByTestId('local-services-pane-row:inventory:happier-ui')).toBeTruthy();
+    });
+
+    it('reads the Home credential once for the pane, not once for every Service row', async () => {
+        const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const home = await createPlainArtifactHomeFixture('https://services-credential-reads.test');
+        const serverId = home.home.id;
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const previous = storage.getState();
+        const source = createMachineFixture({ id: 'machine-a', activeAt: Date.now() });
+        storage.setState({ machines: { 'machine-a': source }, machineListByServerId: { [serverId]: [source] } });
+        // Secure credential storage is the boundary: count reads, keep the real read.
+        const reads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        const readsFor = async (count: number): Promise<number> => {
+            const targets = Array.from({ length: count }, (_, index) => ({ ...openableTarget, id: `inventory:row-${index}`,
+                sourceClass: { kind: 'inventory_entry' as const, inventoryEntryId: `row-${index}` },
+                title: `Service ${index}`,
+                browserTarget: { ...openableTarget.browserTarget, targetId: `inventory-loopback:row-${index}` } }));
+            reads.mockClear();
+            const screen = await renderScreen(<DetectedLocalServicesPane
+                inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+                launcherState={launcherStateWith(targets)} machine={MACBOOK_ONLINE}
+                sourceMachineId="machine-a" serverId={serverId} testID={`reads-${count}`} />);
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId(`reads-${count}-row:inventory:row-${count - 1}`)).toBeTruthy());
+                await flushHookEffects();
+                return reads.mock.calls.length;
+            } finally { await screen.unmount(); }
+        };
+        try {
+            const one = await readsFor(1);
+            const many = await readsFor(24);
+            expect(one).toBeGreaterThan(0);
+            expect(many).toBe(one);
+        } finally { reads.mockRestore(); storage.setState(previous); await home.dispose(); }
     });
 });

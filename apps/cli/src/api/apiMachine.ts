@@ -1,43 +1,109 @@
+import { readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
+import type { AccountChangesCheckpoint } from './client/accountChangesCheckpoint';
+import { cliRequestOrigin } from '@/api/client/requestOrigin';
+import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
+import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRepositoryHookFromHome';
+import { createAccountDeliveryPresence, isAccountDeliveryPresenceEntity } from '@/notifications/activity/accountDeliveryPresence';
+import type { SessionHostDeliveryPresenceFrame } from '@/session/transport/rpc/localSessionRpcChannel';
+import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
+import { readMachinePresenceAutomationOccurrenceV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1, refreshCliActionAutomationsFromChangesV1 } from './actionAutomations';
+import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import { ensureAcceptedManagedWorkspaceTarget, resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { readAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
+import { z } from 'zod/mini';
+import type { CapabilitiesDetectRequest } from '@/capabilities/types';
+import { acquireDeploymentRestoreUpload } from '@/transfers/targets/deploymentRestoreUpload';
 /**
  * WebSocket client for machine/daemon communication with Happy server
  * Similar to ApiSessionClient but for machine-scoped connections
  */
 
-import axios from 'axios';
-import { readConnectedServicesAccountChangeV1, readProviderAccountUsageRefreshRecordIdV1 } from '@happier-dev/protocol/changes';
-import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import axios from '@/api/client/credentialAxios';
+import { settleMachineCaddyFirewallForHost, settleMachinePrivateWorkloadFirewallForHost } from '@/machines/reachability/machineReachabilityHost';
+import { observeOwnDaemonReachability } from '@/machines/reachability/observeOwnDaemonReachability';
+import { PluginWebhookHeartbeatReceiptEphemeralV1Schema, type PluginWebhookHeartbeatReceiptHintV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import type { AutomationEventSourcesInvalidatedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
+import { join } from 'node:path';
+import { admitDeploymentArchiveFilesystemForHost } from '@/deployments/targets/ownServer/archiveFilesystemAdmission';
+import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
+import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
+import type { ExecutionRunResumeMaterializationAuthority } from '@/agent/runtime/bridges/executionRun/resumeBackendController';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
-import { sameProviderConnectionsDirectMaterial } from '@/providers/lifecycle/currentAccountSettingsSnapshot';
+import type { AutomationAssignmentChanges } from '@/daemon/automation/automationTypes';
+import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, AUTOMATION_SETTINGS_CHANGE_ENTITY_ID, AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID, changeRowsAlreadyHeld, isAutomationDefinitionChangeV1, isChangesPageFull, readAutomationRunSummaryAutomationIdV1, readConnectedServicesAccountChangeV1, readPushedAccountChangesPageV1, readProviderAccountUsageRefreshRecordIdV1, readSessionWorkflowOriginChangedV1, readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/pluginDomain';
 import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
-import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
+import { projectManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
+import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
+import { readDiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMachinePublicationV2Schema,
     DiscussionAgentApprovedReplayResponseV1Schema, type DiscussionAgentPostPublicationV1,
     type DiscussionAgentPostResponseV1, type DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
 import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, PendingResetStartReleaseResponseV1Schema, type PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { MachineUpdateStateResponseSchema } from '@happier-dev/protocol/machines/metadataUpdate';
-import { publishMachineMetadataOnce, readOpenedMachineMetadataSnapshot } from './machine/machineMetadataPublication';
+import { createMachineDaemonStatePublication, projectMachineDaemonRunningState } from './machine/machineDaemonStatePublication';
+import { projectMachineSetupAppliedObservation, projectMachineSetupUpdatesObservation } from './machine/machineSetupObservation';
+import { projectMachineMetadataChange, publishMachineMetadataOnce, publishMachineMetadataUpdate, readOpenedMachineMetadataSnapshot, type MachineMetadataChange } from './machine/machineMetadataPublication';
+import { createApiMachineServicesBinding } from './machine/machineServicesBinding';
+import { machineServiceAdmissionFailure } from '@/daemon/local/services/launch/machineServiceFailure';
+import type { MachineServiceActionDirectTargetInvocation } from '@/session/actions/createCliActionDeps';
+import { readAgentIsolationSnapshot, type AgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
+import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/daemonMachineAgentIsolation';
+import { registerDaemonCommittedServiceHealthDeliveryRpcHandler } from '@/notifications/activity/committedServiceHealthDelivery';
+import type { AgentIsolationEffectDependencies } from '@/daemon/agentIsolation/agentIsolationProvisioner';
+import { readAgentIsolationMemberLaunchIdentity } from '@/daemon/agentIsolation/memberBindings';
+import { observeAgentIsolationMemberLaunchReadiness, observeUnqualifiedAgentIsolationNativeReadiness } from '@/daemon/agentIsolation/agentIsolationReadiness';
+import { readMachineAgentIsolationPolicyV1, type MachineAgentIsolationOwnStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { createAgentIsolationMemberOperations, type AgentIsolationMemberOperations } from '@/daemon/agentIsolation/createAgentIsolationMemberOperations';
+import type { HostAgentIsolationLaunchContext, HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { prepareRequesterNativeOperation, type PrepareRequesterNativeOperationInput } from '@/daemon/agentIsolation/prepareNativeOperation';
+import { createSessionAgentIsolationMemberPreparation } from '@/daemon/agentIsolation/sessionPreparation';
+import { prepareDaemonAgentIsolationIdentity } from '@/daemon/spawn/prepareDaemonAgentIsolationIdentity';
+import { registerDaemonMachineAdminAccessRpcHandlers, type DaemonMachineAdminAccessRoutes } from '@/rpc/handlers/daemonMachineAdminAccess';
+import { MACHINE_ADMIN_ACCESS_ACTION_IDS } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
+import { MACHINE_ROLES_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machineRolesActionIdsV1';
+import { MACHINE_ISOLATION_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
+import { MACHINE_AGENT_ISOLATION_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
+import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
+import { MACHINE_GUARD_ACTION_IDS } from '@happier-dev/protocol/machines/guard/actionIdsV1';
+import { MACHINE_SETUP_PLAN_ACTION_ID_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { registerDaemonMachineReachabilityRpcHandlers, executeDaemonMachineReachabilityAction,
+    prepareDaemonMachineReachabilityReviewedChildren, type DaemonMachineReachabilityRoutes } from '@/machines/reachability/createDaemonMachineReachabilityRoutes';
+import type { MachineDaemonRightsV1 } from '@happier-dev/protocol';
+import type { MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
+import { resolveMachineEffectCli } from '@/machines/adminAccess/machineEffectCli';
+import { createMachineRebootAction, type DaemonMachineRebootRoutes, type MachineRebootDirectTargetInvocation } from '@/daemon/lifecycle/machineReboot';
+import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
+import { MachineSecurityInspectInputV1Schema } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
 import type { MachineMetadataFieldReadV1, MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
+import { getMachineSetupDesiredV1, mutateMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
+import { getMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { MountedAccountPluginExecutionSelectionResolver } from '@/plugins/runtime/invocation/mountedPluginInvocationCaller';
 import { registerDaemonMachineResourcesPolicyRpcHandlers, type DaemonMachineResourcesPolicyRoutes } from '@/rpc/handlers/daemonMachineResourcesPolicy';
+import { registerDaemonMachineRolesRpcHandlers, type DaemonMachineRolesRoutes } from '@/rpc/handlers/daemonMachineRoles';
+import { registerDaemonMachineIsolationRpcHandlers, type DaemonMachineIsolationRoutes } from '@/rpc/handlers/daemonMachineIsolation';
 import { registerDaemonMachineGuardRpcHandlers, type DaemonMachineGuardRoutes } from '@/rpc/handlers/daemonMachineGuard';
 import { createMachineAgentInventoryPublication, type MachineAgentInventoryObservation } from '@/capabilities/snapshots/machineAgentInventory';
 import { dispatchActionFromRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { registerDaemonStorageRpcHandlers, type DaemonStorageRoutes } from '@/rpc/handlers/storage';
-import { parseMachinePublishedMetadataV1, parseMachinePublishedDaemonStateV1, StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, TeamCredentialExternalProviderOperationRetireV1Schema, TeamCredentialExternalProviderOperationRetireResponseV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
-import { randomBytes } from 'node:crypto';
 import { MachineLiveStreamDecodedEnvelopeV1Schema, MachineLiveStreamRelayEnvelopeV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { hasMachineLiveStreamSensitiveContentV1, sealMachineLiveStreamEnvelopeV1, openMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 import type { MachineLiveStreamPayloadErrorCodeV1, MachineLiveStreamWireEnvelopeV1 } from '@happier-dev/protocol';
 import { isDeepStrictEqual } from 'node:util';
+import { sameProviderConnectionsDirectMaterial } from '@/providers/lifecycle/currentAccountSettingsSnapshot';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
+import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { latestMachineOutcomeSummaries, retainMachineOutcomeSummary, type MachineResourceOutcomeV1 } from '@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1';
+import { createCliAccountKvJsonCollectionTransport } from './client/accountKvJsonTransport';
 import { readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
@@ -47,18 +113,18 @@ import {
     readCurrentMessageActionReferenceRowV1,
     resolveMessageActionReferenceSnapshotV1,
 } from '@/api/session/messageActionReference';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { FeaturesResponse, IrohEndpointDescriptorV1, ActionOperationRevisionEphemeralV1, ConnectedServiceExecutionAuthorityV1, ExternalSessionSourceUnavailableOccurrenceV1 } from '@happier-dev/protocol';
-import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, projectActionOperationSnapshotForV1Reader } from '@happier-dev/protocol/actions/operations/v1';
+import type { MachineSetupTargetUnavailableFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { fetchAccountProfile } from './accountProfile';
 import { fetchAccountEncryptionCurrentness, AccountEncryptionCurrentnessUnavailableError } from './client/connectedServiceCredentialApi';
-import { readAccountEncryptionModeOnce } from './client/accountEncryptionMode';
-import { acquireRequesterAccountEncryptionCurrentness, waitForObservation } from './client/accountEncryptionCurrentnessObservation';
-import { resolveConnectedServicesServerApiTimeoutMs } from './client/connectedServicesServerApiTimeout';
+import { acquireRequesterAccountEncryptionCurrentness, peekObservedAccountEncryptionCurrentness, waitForObservation } from './client/accountEncryptionCurrentnessObservation';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { logger } from '@/ui/logger';
+import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { configuration } from '@/configuration';
 import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -68,28 +134,47 @@ import { createCurrentMachineExecutionOriginContextResolver } from './machine/re
 import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { MachineInstallationPublicIdentityV1Schema, type MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
+import { isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, WorkspaceSyncSeedCarrierV1Schema,
+    type WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
+import { WorkspaceSyncCommittedCopyPreviewResultV1Schema, WorkspaceSyncCommittedCopyTargetResultV1Schema, WorkspaceSyncCommittedCopyInspectV1Schema, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
+import { sealRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { randomBytes } from 'node:crypto';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, type UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readHostAdmittedReviewedChildRoleV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, readManagedWorkflowProjectFilesPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { prepareAcquiredFileDownload } from '@/machines/transfer/prepareWorkspaceFileExport';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
+import { isV2ChangesSyncEnabled } from '@/api/session/sessionChangesSyncOnConnect';
 import { createMachineSkillHostService, resolveMachineSkillInstallTarget } from '@/prompts/skills/machineInstall/machineSkillHost';
 import { createMachineSkillActionExecutor } from '@/prompts/skills/machineInstall/machineSkillActionExecutor';
 import { createExternalActionMachineRpcExecution, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
-import { externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readEffectiveSystemJournalAccess, readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGroups';
+import { rejectUnavailableSessionInputV1, PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, SessionPendingRequesterBootstrapRequestV1Schema,
+    SessionPendingRequesterBootstrapResponseV1Schema, type SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMachineMutationV1Schema,
     SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { recoverSessionMessageRepliesForMachine } from '@/session/services/sessionMessageReply';
 
 import { MachineMetadata, DaemonState, Machine, Update, UpdateMachineBody } from './types';
-import { callSocketRpc, isSocketIoAckTimeoutError, type SocketRpcContent } from '@happier-dev/sync-client';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, callSocketRpc, isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError, markRpcRequestDisposition, type RpcRequestDisposition, type SocketRpcContent } from '@happier-dev/sync-client';
 import type { SessionActionRpcTransport } from '@/session/actions/createCliActionDeps';
 import { readRpcErrorCode, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema,
     WorkspaceSyncSeedRoutingV1Schema, type WorkspaceSyncSeedRoutingV1,
     WorkspaceSyncSourceWriterTargetRoutingV1Schema, type WorkspaceSyncSourceWriterTargetRoutingV1,
+    isWorkspaceSyncSourceWriterTargetMethodV1, isWorkspaceSyncTargetReadMethodV1,
     type WorkspaceSyncSourceRoutingV1, type WorkspaceSyncTargetRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import { createWorkspaceSyncTargetContent } from './rpc/workspaceSyncTargetContent';
+import { createWorkspaceSyncSourceOperationContinuation } from './rpc/workspaceSyncOperationContinuation';
 import { WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncHandoffSourcePhaseResultV1Schema,
     HandoffTargetReplacementPreflightResultV1Schema, WorkspaceSyncTargetBootstrapPrepareResultV1Schema,
     WorkspaceSyncTargetBootstrapReleaseResultV1Schema,
@@ -98,16 +183,20 @@ import { WorkspaceSyncSeedExportPrepareV1Schema, type WorkspaceSyncSeedExportPre
 import { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFromActionContext, type RpcActionExecutor, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isWorkspaceSyncRelationshipWriteActionId, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncPrepareBetweenResultV1Schema, type WorkspaceSyncPrepareBetweenRequestV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { decodeBase64 } from './encryption';
+import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { resolveWorkspaceSyncTransportAddress } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceSyncTargetAuthority';
+import { readWorkspaceSyncSourceAdmissionV1, deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/actions/externalActionApi';
 import type { WorkspaceSyncTargetPhaseDescriptor } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers';
 import { applyWorkspaceFileReplace, previewWorkspaceFileReplace } from '@/rpc/handlers/workspaceFileReplace';
 import { registerLanguageIntelligenceHandlers } from '@/rpc/handlers/languageIntelligence';
+import { createMachineSharedProviderGatewayResolver } from '@/providers/lifecycle/sharedGatewayIdentity';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import { registerAutomationReplyHandoffRpcHandler } from '@/rpc/handlers/automationReplyHandoff';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
@@ -136,13 +225,17 @@ import {
     registerDaemonMachineVitalsRpcHandlers,
     type DaemonMachineVitalsRoutes,
 } from '@/rpc/handlers/daemonMachineVitals';
+import { registerDaemonScheduledRpcHandlers } from '@/rpc/handlers/daemonScheduled';
 import { registerDaemonProcessesRpcHandlers, type DaemonProcessesRoutes } from '@/rpc/handlers/daemonProcesses';
+import { registerDaemonDeploymentChildRpcHandler } from '@/deployments/daemonDeploymentChildRpc';
 import {
     registerDaemonBrowserControlHandler,
+    registerDaemonBrowserViewWatchHandler,
 } from '@/rpc/handlers/daemonBrowserControl';
 import { registerDaemonComputerHandler } from '@/rpc/handlers/daemonComputer';
+import { registerMachineLiveStreamSourceAdmissionHandler } from '@/daemon/peer/mediation/stream/sourceAdmission';
 import { registerManagedFiniteWake } from '@/rpc/handlers/managedFiniteWake';
-import type { ComputerRoutes } from '@/daemon/computer/routes';
+import { registerManagedRepositoryPresence } from '@/rpc/handlers/managedRepositoryPresence';
 import {
     registerDaemonBrowserContextHandler,
 } from '@/rpc/handlers/daemonBrowserContext';
@@ -161,19 +254,32 @@ import {
 } from '@/rpc/handlers/daemonLiveStreamRelay';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { registerFileSystemHandlers } from '@/rpc/handlers/fileSystem';
+import { prepareNativeFilesystemEffect } from '@/rpc/handlers/fileSystem/prepareNativeFilesystemEffect';
+import { randomUUID } from 'node:crypto';
+import { createFilesystemEffectRpcOwner, createFilesystemEffectTransferAdapter } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
+import type { FilesystemEffectRequester } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import type { NativeTransferSessionOwner } from '@happier-dev/transfers/node';
+import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost, resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { resolveServerRoutedTransferMaxBytes } from '@/transfers/policy/serverRoutedTransferPolicy';
 import { createProjectDefinitionAction, registerProjectDefinitionHandlers } from '@/rpc/handlers/projectDefinitions';
+import { PROJECT_DEFINITION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
+import { isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
+import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { projectNativeSystemIo } from '@/workspaces/projectSetup/projectNativeSystemIo';
 import { executeFilesystemMutationAction } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
+import { projectVerifiedExternalActionRequesterContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createReadFileRpcActionExecutor } from '@/rpc/handlers/fileSystem/readFileHandler';
+import { currentWorkspaceSource, runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSource';
 import { createWriteFileRpcActionExecutor } from '@/rpc/handlers/fileSystem/writeFileHandler';
 import { createDirectoryRpcActionExecutor } from '@/rpc/handlers/fileSystem/directoryHandlers';
-import { FILESYSTEM_MUTATION_ACTION_IDS } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1, FILESYSTEM_MUTATION_ACTION_IDS } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { createPreparedFilesystemTransferActionExecutor, projectPreparedFilesystemActionResult } from '@/machines/transfer/createPreparedFilesystemTransferActionExecutor';
 import type { DirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { deliverScmFileAtRevision, prepareScmFileBytesExport } from '@/scm/actions/deliverScmFileAtRevision';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { registerMachineFileBrowserHandlers } from '@/rpc/handlers/machineFileBrowser/registerMachineFileBrowserHandlers';
+import { browseManagedWorkspaceDirectory } from '@/rpc/handlers/machineFileBrowser/browseManagedWorkspaceDirectory';
 import { registerWorkspaceAnchorHandlers } from '@/rpc/handlers/workspaceAnchors/registerWorkspaceAnchorHandlers';
 import { registerWorkspaceFaviconHandlers } from '@/rpc/handlers/workspaceFavicon/registerWorkspaceFaviconHandlers';
 import { backoff } from '@/utils/time';
@@ -181,27 +287,31 @@ import { createConnectedServicesProjectionRetryScheduler } from './connectedServ
 import { isConnectedServiceGenerationReconciliationNotAcknowledgeableError } from '@/daemon/connectedServices/accountGroups/generation/reconcileConnectedServiceAuthGroupGenerations';
 import {
     RpcHandlerManager,
+    type RpcTransportDisconnect,
     type RpcHandlerRegistrationReadiness,
 } from './rpc/RpcHandlerManager';
 import type { RpcHandlerActiveExecution, RpcHandlerContext, RpcLocalActionContext } from './rpc/types';
 import type { PeerMachineRpcDirectHandlerManager } from '@/daemon/peer/mediation/rpc/registerRoutes';
 import { SOCKET_RPC_EVENTS, type SocketRpcAnsweringClientV1 } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SocketRpcAnsweringClientCandidatesV1Schema, type SocketRpcAnsweringClientCandidateV1 } from '@happier-dev/protocol/socketRpc';
 import { isCurrentUiContextClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
-import { TRANSFER_RELAY_V2_SOCKET_EVENT } from '@happier-dev/protocol/transfers/relay/v2/socketEvents';
-import type { ExternalSessionTranscriptInvalidationV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamRelayEnvelopeV1, MachineTransferReceiveEnvelope, MachineTransferSendEnvelope, PeerTcpTunnelRelayEnvelope, ExactSessionTurnEndMutationV1, TransferRelayV2SendEnvelope } from '@happier-dev/protocol';
+import type { ExternalSessionTranscriptInvalidationV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamRelayEnvelopeV1, MachineTransferReceiveEnvelope, MachineTransferSendEnvelope, PeerTcpTunnelRelayEnvelope, ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
 import { fetchChanges, fetchChangesAccountId } from './changes';
-import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowChangeHintV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { hasUsablePushedChangesPage, MACHINE_ACCOUNT_CHANGE_KINDS, takePushedChangesPage, type QueuedPushedChangesPage } from './machine/machineAccountChangePages';
+import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowChangeHintV1Schema, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { readAccountChangesCursor, writeAccountChangesCursor } from '@/persistence';
 import {
     publishPluginAccountCollectionWatchInvalidation,
     publishPluginAccountAvailabilityChanges,
+    publishPluginAccountKvChanges,
     publishPluginAccountSettingsWatchInvalidation,
+    notePluginAccountSettingsChangeFeedRunning,
     readPluginAccountCollectionWatchInvalidations,
     readPluginAccountSettingsWatchInvalidations,
     retirePluginAccountCollectionWatchScope,
@@ -213,18 +323,15 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import { createExecutionRunAccountSettingsSnapshotResolver } from './machine/resolveExecutionRunAccountSettingsSnapshot';
-import { changesRequireSavedSecretCatalogRefresh } from '@/settings/secrets/savedSecretCatalogChangeInvalidation';
-import { isProfileCatalogAccountChangeEntityIdV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { refreshDemandedActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
-import { parsePromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { readSavedSecretCatalogInvalidation } from '@/settings/secrets/savedSecretCatalogChangeInvalidation';
+import { refreshDemandedActiveProfileCatalog, refreshDemandedActiveApprovalProfileCatalog, readApprovalProfileCatalogInvalidation } from '@/settings/profiles/hydrateProfileCatalog';
+import { refreshDemandedSessionApprovalConsents } from '@/settings/profiles/sessionApprovalConsentsCatalog';
 import { prepareActivePromptLibraryRecord, readActiveMachineSkillInstallArtifactIds, refreshDemandedActivePromptLibraryCatalog,
     type MachineSkillInstallCatalogDemand } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
     isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { refreshDemandedActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
-import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { refreshDemandedActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCatalog';
-import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { refreshDemandedActiveNotificationChannelCatalog } from '@/settings/notifications/hydrateNotificationChannelCatalog';
 import { ACP_CATALOG_ACCOUNT_ROW_KEY_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { refreshDemandedActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
@@ -233,12 +340,14 @@ import { parseConnectedAccountCatalogPhysicalKeyV1 } from '@happier-dev/protocol
 import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { refreshDemandedActiveConnectedMetadataCatalog } from '@/settings/connected/hydrateConnectedMetadataCatalog';
 import {
+    captureServerHttpBaseUrl,
+    normalizeServerHttpBaseUrl,
     resolveServerHttpBaseUrl,
     resolveServerSocketIoTransports,
     runWithServerHttpBaseUrl,
 } from './client/serverHttpBaseUrl';
 import { createAuthenticationHttpStatusError, isAuthenticationError, isAuthenticationStatus, readHttpStatus } from './client/httpStatusError';
-import { classifyServerEndpointError } from './client/classifyServerEndpointError';
+import { classifyServerEndpointError, type ServerEndpointErrorClassification } from './client/classifyServerEndpointError';
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
 import { handleRequestAuthenticationFailure } from '@/api/connection/requestSupervision/reportRequestOutcomeToSupervisor';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
@@ -246,19 +355,26 @@ import {
     createSessionSyncPendingInputServerContractController,
     type SessionSyncPendingInputServerContractResult,
 } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
+import { MACHINE_HEARTBEAT_INTERVAL_MS } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { createTransientSessionMediaReadAllowance } from '@/session/media/readAllowance';
 import type { LocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
-import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
-import type { BrowserContextRoutes } from '@/daemon/browser/context/routes';
-import type { BrowserDiagnosticsRoutes } from '@/daemon/browser/diagnostics/routes';
-import type { BrowserRecordingRoutes } from '@/daemon/browser/recording/routes';
-import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
+import type { DevicesRoleMachineRoutes } from '@/daemon/roles/devices/types';
 import type { ConnectedAccountDaemonRuntime } from '@/daemon/connectedServices/ConnectedAccountDaemonRuntime';
 import type { DaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
+import { prepareRequesterOperationMaterial } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
+import {
+    hasBoundDeclaredSystemToolLaunchPurposes,
+    prepareFiniteConnectedAccountProcessEnvironment,
+    type SessionConnectedAccountProcessEnvironmentProducer,
+} from '@/daemon/connectedServices/materialize/processConnectedAccountEnvironment';
+import { resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
+import { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import type { AgentProviderCatalogObservationService } from '@/providers/probe/agentCatalogObservation';
 
 import type { DaemonToServerEvents, ServerToDaemonEvents } from './machine/socketTypes';
-import { readAuthoritativeSessionDeletionChangeV1, readSessionTranscriptChangeHintV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
+import { isMachineProjectionChangeKindV1, readAuthoritativeSessionDeletionChangeV1, readSessionTranscriptChangeHintV1, readSessionTranscriptRevisedV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionUsageLimitWaitChangedV1, readSessionMemoryInputsChangedV1, readSessionMemoryPushedFactsV1, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import {
     registerMachineRpcHandlers,
     type MachineRpcHandlerDeps,
@@ -270,17 +386,22 @@ import {
     createMachineContentCodec,
     type MachineContentCodec,
 } from './machine/machineStoredContent';
+import type { MachineLiveStreamProducerEgress } from '@/daemon/peer/mediation/stream/relay';
+import { resolveMachineLiveStreamFramePayloadByteLimit } from './machine/liveStreamFrameBudget';
 import {
     registerMachineConnectedAccountRpcHandlers,
     type ConnectedServicePoolSelectionRead,
+    type TeamCredentialQuotaRead,
 } from './machine/rpcHandlers.connectedAccounts';
-import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent, verifyManagedActivityTargetCurrent,
-    readMachineRpcAdmissionCurrent, doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterTargetRootMatchRouting,
+import { authorizeMachineRpcRequest,
+    readMachineRpcAdmissionCurrent, doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterTargetRootMatchRouting, doesWorkspaceSyncSeedRootMatchRouting,
+    type MachineRpcAdmissionVerificationFailure,
     doesWorkspaceSyncTargetRequestMatchRouting, doesWorkspaceSyncTargetRoutingMatchWriterTarget,
-    readWorkspaceSyncTargetMethod, type MachineRpcAdmissionBoundary } from './machine/machineRpcAuthorization';
+    readWorkspaceSyncTargetMethod, admitSameMachineWorkspaceSyncTargetPhase, type MachineRpcAdmissionBoundary } from './machine/machineRpcAuthorization';
 import type { MachineTerminalAccountReadRuntime, MachineTerminalOwnSessionReadRuntime } from './machine/rpcHandlers.terminal';
+import { resolvePrivateWorkspaceSyncTargetExecution } from './machine/rpcHandlers.workspaceSync';
 import { resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { inspectProjectSetupFromRuntime } from '@/workspaces/projectSetup/projectSetupReadiness';
+import { withProjectMemberWorkspaceSource, inspectProjectSetupFromRuntime, readProjectEffectiveDefinitionFromRuntime } from '@/workspaces/projectSetup/projectSetupReadiness';
 import type { ManagedActivityRpcOwner } from './machine/rpcHandlers.managedActivity';
 import type { MachineWorkSummaryRpcOwner } from './machine/rpcHandlers.machineWorkSummary';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
@@ -295,9 +416,8 @@ import {
     resolveFilesystemAccessPolicy,
     type FilesystemAccessPolicy,
 } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
-import { createTransferSessionLifecycle } from '@happier-dev/transfers/node';
+import { addressesManagedBrowseDirectory, isAgentInventoryRead, assertFilesystemEffectCurrent, createFilesystemEffectAdmission, createFilesystemEffectRpcRegistrar, readFilesystemEffectRequesterAccountId } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createActiveDaemonComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
-import type { TransferRelayV2DownloadSessionOwner } from '@/machines/transfer/transferRelayV2DownloadSessionTransport';
 import type { Socket } from 'socket.io-client';
 import {
     createManagedConnectionSupervisor,
@@ -308,11 +428,13 @@ import {
 } from '@happier-dev/connection-supervisor';
 import { createLoopbackReadinessProbe } from '@/api/connection/createLoopbackReadinessProbe';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
+import { observeOffTailnetHomeRoute } from '@/api/machine/connection/observeOffTailnetHomeRoute';
 import {
     CURRENT_SESSION_RUNTIME_OPERATION_PROTOCOL_CAPABILITIES_V1,
     publishMachineOperationProtocolCapabilitiesOnSocket,
 } from '@/api/machine/publishMachineOperationProtocolCapabilities';
-import { publishSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
+import { publishSessionFollowWakeInvalidation, publishSessionWorkflowOriginInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
+import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { readMachineOwnerConflictFromSocketError, type MachineOwnerConflictDetails } from '@/api/machine/machineOwnerConflict';
 import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/accountSettingsVersion';
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
@@ -338,19 +460,10 @@ import type { SessionPendingExecutionRunEnqueueByMachineRequestV2, MachineOperat
 import type { SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ACCOUNT_STORED_CONTENT_SESSION_SPAWN_PLACEMENT_ORIGIN_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
-export type AccountSettingsVersionHintSource = 'changes' | 'cursor-gone' | 'page-limit';
+import { createActionOperationSnapshotPublisher, emitActionOperationSnapshotV1 } from './machine/actionOperationSnapshotPublisher';
+export { createActionOperationSnapshotPublisher, emitActionOperationSnapshotV1 } from './machine/actionOperationSnapshotPublisher';
 
-export function emitActionOperationSnapshotV1(params: Readonly<{
-    socket: Pick<Socket<ServerToDaemonEvents, DaemonToServerEvents>, 'emit'> | null;
-    machineId: string;
-    content: import('@happier-dev/protocol/actions/operations/v1').ActionOperationRevisionEphemeralV1['content'];
-}>): void {
-    params.socket?.emit(ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, {
-        type: ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1,
-        machineId: params.machineId,
-        content: params.content,
-    });
-}
+export type AccountSettingsVersionHintSource = 'changes' | 'cursor-gone' | 'page-limit';
 
 const REQUIRED_MACHINE_CONTROL_RPC_METHODS = Object.freeze([
     RPC_METHODS.SPAWN_HAPPY_SESSION,
@@ -373,10 +486,10 @@ export const CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1:
         // Session/reconnect -> process Follow wake consumer. AccountChange adds
         // completeness invalidation when its optional feed is enabled.
         sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
-        sessionInputAdmission: { protocolVersions: [1, 2] as const },
+        sessionInputAdmission: { protocolVersions: [1, 2, 3] as const },
         sessionSpawn: { protocolVersions: [1, 2] as const },
-        pluginWebhookClaim: { protocolVersions: [1] },
-        externalActionExecutionAuthorization: { protocolVersions: [1] },
+        pluginWebhookClaim: { protocolVersions: [1] as const },
+        externalActionExecutionAuthorization: { protocolVersions: [1] as const },
     });
 
 export type AccountSettingsVersionHintNotification = Readonly<{
@@ -387,6 +500,8 @@ export type AccountSettingsVersionHintNotification = Readonly<{
 export type AccountProjectRowsChangeNotification = Readonly<{
     source: 'changes' | 'connect' | 'reconnect' | 'cursor-gone' | 'page-limit';
     signal: AbortSignal;
+    /** Present only for complete live pages; recovery notifications require a complete read. */
+    keys?: readonly ProjectAccountRowKeyV1[];
 }>;
 
 export type PendingSessionActivationHintNotification = Readonly<{
@@ -408,6 +523,17 @@ export type SessionTranscriptRevisionNotification = Readonly<{
 export type SessionChangeNotification = Readonly<{
     sessionId: string;
     cursor: number;
+    /** The consumed Account range proves that only a non-source projection changed. */
+    followSourceChanged?: false;
+    /** Absent on older servers; false excludes unrelated receiver publications. */
+    followReceiverAvailabilityChanged?: boolean;
+    usageLimitWaitChanged?: true;
+    /** The consumed Account range proves daemon Memory inputs unchanged (activity/presence/ready only). */
+    memoryInputsChanged?: false;
+    /** Memory facts the change row carries (`readSessionMemoryPushedFactsV1`). */
+    pushed?: Readonly<{ transcriptSeq?: number; localityUnchanged?: true }>;
+    /** A removal callback in this batch owns derived-state cleanup. */
+    removed?: true;
 }>;
 
 export type SessionDeletedChangeNotification = Readonly<{
@@ -461,21 +587,43 @@ export type ConnectedServicesProjectionNotification = Readonly<{
 }>;
 
 export type ApiMachineClientLifecycleDependencies = Readonly<{
+    readMachineSecurityAgentUse?: () => boolean;
+    readMachineSecurityPrivateRoutes?: (admission: NonNullable<RpcHandlerContext['machineAdmission']>) =>
+        import('@/machines/security/projectMachineSecurity').MachineSecurityPrivateRoutes;
+    machineSecurityNative?: import('@/machines/security/inspectMachineSecurityHost').MachineSecurityNativeSystem;
+    acquireServiceExportForward?: import('@/deployments/targets/ownServer/ownServerDeploymentHostRuntime').OwnServerDeploymentRuntimeHostInput['acquireServiceExportForward'];
+    /** The operation owner retains Project Open receipts in its existing device-local storage. */
+    projectOpenReceiptPersistence?: Parameters<typeof createHostActionOperationRuntime>[0]['projectOpenReceiptPersistence'];
+    /** The authenticated daemon's captured credential owner for admitted deployment children. */
+    installedCredentials?: StoredCredentials;
     /** Current daemon control listener port, published only after machine-control readiness. */
     controlPort?: number;
+    /** Publish this client’s acknowledged control readiness to daemon-local status. */
+    onMachineControlReadinessChange?: (ready: boolean) => void;
+    /** A committed Workflow original return wakes the incumbent custody reader. */
+    onWorkflowReplyReturned?: (workflowRunId: string) => Promise<void>;
     /** The daemon's one outside-install copy owner consumes current Prompt Library reads. */
     machineSkillInstalls?: MachineSkillInstallCatalogDemand & Readonly<{
         refresh(input: Readonly<{ signal: AbortSignal; artifactIds?: readonly string[] }>): Promise<void>;
     }>;
     readSpawnFailureLimits?: MachineRpcHandlerDeps['readSpawnFailureLimits'];
     ownerRemainder?: MachineRpcHandlerDeps['ownerRemainder'];
+    agentIsolation?: MachineRpcHandlerDeps['agentIsolation'];
     readMachineEffectiveCores?: MachineRpcHandlerDeps['readMachineEffectiveCores'];
     requesterSessionRuntime?: MachineRpcHandlerDeps['requesterSessionRuntime'];
+    /** Machine core's requester custody: a guest Session's reads run as that Session's own Account. */
+    withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext'];
     requesterBootstrapBoundary?: MachineRpcHandlerDeps['requesterBootstrapBoundary'];
     managedActivity?: Pick<ManagedActivityRpcOwner, 'activity' | 'admissionDrain'>;
+    /** Same installed lifecycle owners. Policy and installation remain ApiMachine-owned. */
+    machineReboot?: Omit<DaemonMachineRebootRoutes, 'target' | 'inventory' | 'admissionDrain'> & Readonly<{
+        spawnElevation?: MachineElevationDependencies['spawn'];
+    }>;
     /** Pure observation of the daemon's incumbent Project admission. */
     readProjectFiniteLoad?: MachineWorkSummaryRpcOwner['readFiniteLoad'];
     createProjectFiniteRuntime?: MachineRpcHandlerDeps['createProjectFiniteRuntime'];
+    readRequesterNativeOfferedModel?: MachineRpcHandlerDeps['readRequesterNativeOfferedModel'];
+    multiProviderPoolLaunch?: NonNullable<MachineRpcHandlerDeps['sessionServerStart']>['multiProviderPoolLaunch'];
     /** Reference to the daemon's incumbent prepared-transfer lifecycle, never a second owner. */
     directPeerServerLifecycle?: DirectTransferServerLifecycle;
     /** The authenticated ApiClient owns published-key resolution and decoding. */
@@ -487,8 +635,17 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     liveStreamCaptureRegistry?: import('@/daemon/peer/mediation/stream/captureRegistry').MachineLiveStreamCaptureRegistry;
     resolveHostedSessionWorkingDirectory?: (sessionId: string) => Promise<string | null>;
     isDaemonQuiescing?: () => boolean;
+    /** Pure read of the incumbent daemon feature store; projection pages never refresh it. */
+    getServerFeaturesSnapshot?: () => Awaited<ReturnType<typeof fetchServerFeaturesSnapshot>> | undefined;
     resolveServerFeaturesSnapshot?: () => Promise<Awaited<ReturnType<typeof fetchServerFeaturesSnapshot>> | undefined>;
+    onHomeGovernanceChanged?: () => Promise<void>;
+    /** Existing authenticated connection projection; never fetch or infer Home per input frame. */
+    resolveCurrentServerIdentityId?: () => string | null;
+    /** Application address of the daemon's resolved authenticated Home, separate from its transport listener. */
+    homeApplicationUrl?: string;
     createCapabilitiesApiClient?: MachineRpcHandlerDeps['createCapabilitiesApiClient'];
+    readWorkspaceSyncParentMachine?: (credentials: StoredCredentials, machineId: string,
+        options?: Readonly<{ signal?: AbortSignal }>) => Promise<Machine | null>;
     /** Test seam for the canonical Resource lifecycle owner. */
     resourceSessionLifecycle?: Pick<
         PluginReloadController,
@@ -498,6 +655,7 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     workspaceSyncHandoffAdapter?: WorkspaceSyncHandoffAdapter;
     /** Daemon-owned workspace-sync controller and target-local RPC authority. */
     workspaceSync?: MachineRpcHandlerDeps['workspaceSync'];
+    openManagedProjectWorkspace?: NonNullable<MachineRpcHandlerDeps['projectOpen']>['openManagedProjectWorkspace'];
 }>;
 
 export type ApiMachineDaemonStatePublicationOptions = Readonly<{
@@ -508,7 +666,18 @@ export type MachinePublicationOutcome = 'published' | 'unchanged' | 'suppressed'
 
 /** Host-local classification; Machine activity is not a new policy scheduling fact. */
 export type ManagedMachinePolicyInvalidation = Readonly<{ kind: 'currentness' }>
-    | Readonly<{ kind: 'machines'; machineIds: readonly string[] }>;
+    | Readonly<{ kind: 'machines'; machineIds: readonly string[]; currentness?: true }>
+    | Readonly<{ kind: 'managed'; managedIds: readonly string[]; machineIds?: readonly string[]; currentness?: true }>;
+
+/** Same Machine content keys and owner write envelope: the basis a codec, and an admitted write, may keep. */
+function sameMachineContentKeyBasis(left: Machine, right: Machine): boolean {
+    return (left.encryptionMode ?? 'e2ee') === (right.encryptionMode ?? 'e2ee')
+        && left.encryptionVariant === right.encryptionVariant
+        && isDeepStrictEqual(left.encryptionKey, right.encryptionKey)
+        && (left.dataEncryptionKey ?? null) === (right.dataEncryptionKey ?? null)
+        && (left.keyBasis ? left.keyBasis.dataEncryptionKey : left.dataEncryptionKey ?? null)
+            === (right.keyBasis ? right.keyBasis.dataEncryptionKey : right.dataEncryptionKey ?? null);
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
     return value && typeof value === 'object' && !Array.isArray(value)
@@ -536,107 +705,65 @@ function readSocketConnectErrorDiagnostic(error: unknown): Readonly<{
     };
 }
 
-type SessionFollowSourceInvalidation = Readonly<{ full: boolean; workflowRunIds: readonly string[]; discussionIds?: readonly string[] }>;
+type SessionFollowSourceInvalidation = Readonly<{ full: boolean; workflowRunIds: readonly string[]; discussionIds?: readonly string[];
+    receiverSessionIds?: readonly string[]; continuityReset?: true; replayedReceivers?: true; receiverContinuityLost?: true }>;
 
-function isMachineReplacedSocketError(error: unknown): boolean {
+function readMachineSocketRetirementReason(error: unknown): 'replaced' | 'revoked' | null {
     const record = asRecord(error);
     const data = asRecord(record?.data);
     const errorCode = typeof data?.error === 'string' ? data.error.trim() : '';
     const message = typeof record?.message === 'string' ? record.message.trim() : '';
     const statusRaw = data?.statusCode ?? data?.status;
     const statusCode = typeof statusRaw === 'number' && Number.isFinite(statusRaw) ? statusRaw : null;
-    return statusCode === 410 && (errorCode === 'machine-replaced' || errorCode === 'machine_replaced' || message === 'machine-replaced');
-}
-
-/** Serialize the consumed machine activity stream through one Account encryption boundary. */
-export function createActionOperationSnapshotPublisher(input: Readonly<{
-    resolveAccountId(): Promise<string | null>;
-    serverBaseUrl: string;
-    readCredentials: typeof readStoredCredentials;
-    publishContent(content: import('@happier-dev/protocol/actions/operations/v1').ActionOperationRevisionEphemeralV1['content']): void;
-}>) {
-    type Snapshot = import('@happier-dev/protocol/actions').ActionOperationSnapshotV1;
-    const queued = new Map<string, Snapshot>();
-    let draining: Promise<void> | null = null;
-    const publishBatch = async (snapshots: readonly Snapshot[]): Promise<void> => {
-        const credentials = await input.readCredentials().catch(() => null);
-        if (!credentials) return;
-        const accountId = await input.resolveAccountId();
-        if (!accountId || readAccountIdFromToken(credentials.token) !== accountId) {
-            logger.warn('Withheld Action operation snapshot because the credential Account differs from the machine connection Account');
-            return;
-        }
-        const admitted = snapshots.filter(snapshot => snapshot.scope.accountId === accountId);
-        if (admitted.length !== snapshots.length) {
-            logger.warn('Withheld Action operation snapshot because the credential Account differs from the machine connection Account');
-        }
-        if (admitted.length === 0) return;
-        const accountMode = await readAccountEncryptionModeOnce({ scope: { token: credentials.token, serverBaseUrl: input.serverBaseUrl }, request: () => axios.get(
-            `${input.serverBaseUrl.replace(/\/+$/, '')}/v1/account/encryption`, {
-                headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` },
-                timeout: resolveConnectedServicesServerApiTimeoutMs(), validateStatus: () => true,
-            },
-        ) });
-        if (accountMode.kind !== 'resolved') return;
-        const currentCredentials = await input.readCredentials().catch(() => null);
-        if (!isDeepStrictEqual(currentCredentials, credentials)) {
-            if (currentCredentials && readAccountIdFromToken(currentCredentials.token) !== accountId) {
-                logger.warn('Withheld Action operation snapshot because the credential Account differs from the machine connection Account');
-            }
-            return;
-        }
-        if (accountMode.mode === 'plain') {
-            for (const snapshot of admitted) {
-                input.publishContent({ t: 'plain', v: projectActionOperationSnapshotForV1Reader(snapshot) });
-            }
-            return;
-        }
-        if (!credentials.encryption) return;
-        const material = credentials.encryption.type === 'legacy'
-            ? { type: 'legacy' as const, secret: credentials.encryption.secret }
-            : { type: 'dataKey' as const, machineKey: credentials.encryption.machineKey };
-        for (const snapshot of admitted) {
-            input.publishContent({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                kind: 'action_operation_snapshot', material, payload: projectActionOperationSnapshotForV1Reader(snapshot),
-                randomBytes: (length) => new Uint8Array(randomBytes(length)),
-            }) });
-        }
-    };
-    const drain = async (): Promise<void> => {
-        while (queued.size > 0) {
-            const batch = [...queued.values()];
-            queued.clear();
-            try {
-                await publishBatch(batch);
-            } catch (error) {
-                logger.warn('Failed to publish Action operation snapshot', { error: serializeAxiosErrorForLog(error) });
-            }
-        }
-    };
-    const ensureDrain = (): Promise<void> => {
-        if (draining) return draining;
-        draining = drain().then(async () => {
-            draining = null;
-            // A revision queued between the drain's final empty check and this
-            // continuation belongs to the same publication promise.
-            if (queued.size > 0) await ensureDrain();
-        });
-        return draining;
-    };
-    return (snapshot: import('@happier-dev/protocol/actions').ActionOperationSnapshotV1): Promise<void> => {
-        const queuedSnapshot = queued.get(snapshot.operationId);
-        if (!queuedSnapshot || snapshot.revision > queuedSnapshot.revision) queued.set(snapshot.operationId, snapshot);
-        return ensureDrain();
-    };
+    if (statusCode !== 410) return null;
+    if (errorCode === 'machine_revoked') return 'revoked';
+    return errorCode === 'machine-replaced' || errorCode === 'machine_replaced' || message === 'machine-replaced'
+        ? 'replaced' : null;
 }
 
 type AccountChangesSyncDemand = {
     reason: 'connect' | 'reconnect' | 'live';
     requestedCursor?: number;
+    /**
+     * Transport whose connect/reconnect recovery this demand already completed.
+     * Retries of the same demand on that transport retry only the feed; a new
+     * transport (the next natural boundary) recovers again.
+     */
+    recoveredTransportGeneration?: number;
+    /** Pages the server read for this socket at fan-out; applied only from a matching cursor. */
+    pushedPages?: QueuedPushedChangesPage[];
 };
+
+type ActiveProjectSourceRequesterEncryption = {
+    binding: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1['binding'];
+    resolveEncryption: import('@/daemon/externalActions/executeExternalAction').ResolveExternalActionEncryption;
+    refCount: number;
+};
+
+type DeferredPromise<T> = {
+    promise: Promise<T>;
+    resolve(value: T | PromiseLike<T>): void;
+    reject(reason?: unknown): void;
+};
+
+/** `update-machine` fields the live handler applies to held Machine content. */
+const UPDATE_MACHINE_CONTENT_FIELDS_APPLIED_LIVE: ReadonlySet<string> = new Set([
+    't', 'machineId', 'metadata', 'daemonState', 'devcontainerChild', 'keyBasis', 'dataEncryptionKey',
+]);
+
+type AutomationWorkInvalidation =
+    | Readonly<{ kind: 'catch-up' }>
+    | (AutomationAssignmentChanges & Readonly<{ kind: 'exact'; runIds: readonly string[] }>);
 
 export class ApiMachineClient {
     private socket: Socket<ServerToDaemonEvents, DaemonToServerEvents> | null = null;
+    private accountDeliveryPresence: ReturnType<typeof createAccountDeliveryPresence> | undefined;
+    private readonly deliveryPresenceListeners = new Set<(frame: SessionHostDeliveryPresenceFrame) => void>();
+    private readonly subscribeSessionHostDeliveryPresence = (listener: (frame: SessionHostDeliveryPresenceFrame) => void) => {
+        this.deliveryPresenceListeners.add(listener);
+        listener({ presence: this.accountDeliveryPresence?.read() ?? null });
+        return () => { this.deliveryPresenceListeners.delete(listener); };
+    };
     private keepAliveInterval: NodeJS.Timeout | null = null;
     private rpcHandlerManager: RpcHandlerManager;
     private readonly machineRpcAdmissionBoundary: MachineRpcAdmissionBoundary;
@@ -648,11 +775,14 @@ export class ApiMachineClient {
     private pendingChangesSyncDemand: AccountChangesSyncDemand | null = null;
     private projectionSchedulingClosed = false;
     private accountChangesObserverTransportGeneration: number | null = null;
-    private updateListeners = new Set<(update: Update) => boolean | void>();
+    private accountChangesCheckpoint: AccountChangesCheckpoint | undefined;
+    private updateListeners = new Set<(update: Update, managedWakeId?: string) => boolean | void>();
     private accountSettingsVersionHintListeners = new Set<(hint: AccountSettingsVersionHintNotification) => void | Promise<void>>();
     private readonly sessionFollowRulesChangedListeners = new Set<(change?: SessionFollowSourceInvalidation) => void | Promise<void>>();
     private accountProjectRowsChangeListeners = new Set<(change: AccountProjectRowsChangeNotification) => void | Promise<void>>();
-    private automationEventSourcesInvalidationListeners = new Set<() => void | Promise<void>>();
+    private automationEventSourcesInvalidationListeners = new Set<(payload: AutomationEventSourcesInvalidatedHostEventV1) => void | Promise<void>>();
+    private readonly healthCheckHeartbeatReceiptListeners = new Set<(receipt: PluginWebhookHeartbeatReceiptHintV1) => void>();
+    private automationWorkInvalidationListeners = new Set<(change: AutomationWorkInvalidation) => void | Promise<void>>();
     private pluginWebhookInvalidationListeners = new Set<() => void | Promise<void>>();
     private managedMachinePolicyInvalidationListeners = new Set<(change?: ManagedMachinePolicyInvalidation) => void | Promise<void>>();
     private pendingSessionActivationHintListeners = new Set<(
@@ -663,6 +793,9 @@ export class ApiMachineClient {
     ) => void | Promise<void>>();
     private sessionTranscriptRevisionListeners = new Set<(
         change: SessionTranscriptRevisionNotification,
+    ) => void | Promise<void>>();
+    private sessionChangePageListeners = new Set<(
+        changes: readonly SessionChangeNotification[], signal: AbortSignal,
     ) => void | Promise<void>>();
     private sessionChangeListeners = new Set<(
         change: SessionChangeNotification,
@@ -678,29 +811,141 @@ export class ApiMachineClient {
     ) => void | Promise<void>>();
     private connectedServicesProjectionListener: ((notification: ConnectedServicesProjectionNotification) => void | Promise<void>) | null = null;
     private machineTransferListeners = new Set<(payload: MachineTransferReceiveEnvelope) => void>();
-    private transferRelayV2Listeners = new Set<(payload: TransferRelayV2SendEnvelope) => void>();
     private peerTcpTunnelRelayListeners = new Set<(payload: PeerTcpTunnelRelayEnvelope) => void>();
     private machineLiveStreamRelayListeners = new Set<(payload: MachineLiveStreamRelayEnvelopeV1) => void>();
+    private liveStreamRelayRoutes: DaemonLiveStreamRelayRoutes | null = null;
     private externalSessionStatusDemandListeners = new Set<(payload: ExternalSessionStatusDemandDaemonMessageV1) => void>();
     private connectionStateListeners = new Set<(state: ManagedConnectionState) => void>();
+    private readonly tailnetReconnectListeners = new Set<() => void>();
     private connectionSupervisor: ManagedConnectionSupervisor | null = null;
-    private daemonTerminalSessionMutationOutboxes = new Map<string, DaemonSessionClientDurableMutationOutbox>();
+    private readonly daemonTerminalSessionMutationOutboxes = new Map<string, {
+        outbox: DaemonSessionClientDurableMutationOutbox;
+        pendingAdmissions: number;
+    }>();
     private readonly machineRpcWorkingDirectory: string;
     private readonly filesystemAccessPolicy: FilesystemAccessPolicy;
     private externalActionIngressOwner: ExternalActionIngressOwner | null = null;
+    private readonly activeProjectSourceRequesterEncryptions = new Map<string, ActiveProjectSourceRequesterEncryption>();
     private machineGuardLocalAction: ActionExecutorDeps['machineGuardAction'] | null = null;
     private additionalAllowedReadDirs: string[] = [];
     private additionalAllowedWriteDirs: string[] = [];
     private readonly transientSessionMediaReadAllowance = createTransientSessionMediaReadAllowance();
-    private readonly fileSystemTransferRelayOwner: TransferRelayV2DownloadSessionOwner;
+    private readonly fileSystemTransferSessionStore: ReturnType<typeof registerFileSystemHandlers>['transferSessionStore'];
     private readonly hostLocalUploadRpc: import('./rpc/types').RpcHandlerInvoker;
+    private readonly rawTransferHandlers: ReturnType<typeof registerFileSystemHandlers>['rawTransferHandlers'];
     private readonly rpcLifecycleRegistrations: MachineRpcLifecycleRegistration[] = [];
     private executionRunAccountSnapshots: ReturnType<typeof createExecutionRunAccountSettingsSnapshotResolver> | null = null;
     private readonly executionBudgetRegistry = createExecutionBudgetRegistry();
-    private readonly machineRuntimeServerHttpBaseUrl: string;
+    private readonly readMachineRuntimeServerHttpBaseUrl: () => string;
+
+    private get machineRuntimeServerHttpBaseUrl(): string {
+        return this.readMachineRuntimeServerHttpBaseUrl();
+    }
     private readonly machineRuntimeServerId = configuration.activeServerId;
+    private readonly filesystemEffectAdmission = createFilesystemEffectAdmission({
+        readAgentIsolation: () => this.lifecycleDependencies.agentIsolation?.read(),
+        // Sessions placed on a target: their Files/Git run in the target, never on this Machine's disk.
+        resolveWorkspaceTarget: resolveSessionTargetWorkspace,
+        restoreManagedWorkspaceTarget: async (workspace, context) => {
+            const openTarget = this.lifecycleDependencies.openManagedProjectWorkspace;
+            const accountId = readFilesystemEffectRequesterAccountId(context);
+            if (!openTarget || !accountId) return null;
+            const signal = context?.signal ?? new AbortController().signal;
+            const runtime = await this.resolveInstalledAccountRuntime(signal, accountId);
+            if (!runtime || !await readAcceptedManagedWorkspaceRef(runtime, workspace, signal)) return null;
+            return ensureAcceptedManagedWorkspaceTarget({ workspace, requesterAccountId: accountId, openTarget, signal });
+        },
+        // A Session's workspace is read as the Session's own Account. Requester custody
+        // decides that Account: a guest Session resolves its requester context (a
+        // withdrawn guest is refused by it); only a Session it attributes to no other
+        // Account is read with the installed Account. The installed credential is never
+        // a fallback for a guest's Session.
+        readRetainedSessionWorkspace: async (sessionId, signal) => {
+            const custody = this.lifecycleDependencies.withSessionAccountContext;
+            if (!custody) return null;
+            const { readOwnSessionMachineWorkspace } = await import('@/session/machineControlLocality');
+            return await custody(sessionId, async requester => {
+                const runtime = requester ? requester.bootstrap
+                    : await this.resolveInstalledAccountRuntime(signal ?? new AbortController().signal);
+                if (!runtime) return null;
+                return await readOwnSessionMachineWorkspace({
+                    sessionId, signal, credentials: runtime.credentials, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+                    machineId: this.machine.id, currentMachineHost: this.machine.metadata?.host ?? '',
+                    currentMachineHomeDir: this.machine.metadata?.homeDir ?? '',
+                }).catch(() => null);
+            }, undefined, signal);
+        },
+        // Filesystem effects consume the receiving connection's authenticated
+        // Home, like generic Machine admission, not an advisory saved descriptor.
+        resolveHomeServerIdentityId: () => this.machineRpcAdmissionBoundary.resolveHomeServerIdentityId?.()
+            ?? Promise.resolve(null),
+        resolveHostIdentity: async signal => {
+            const installationId = this.machineRpcAdmissionBoundary.resolveInstallationId();
+            const custodianAccountId = await this.machineRpcAdmissionBoundary.resolveCustodianAccountId(signal);
+            return installationId && custodianAccountId ? { machineId: this.machine.id, installationId, custodianAccountId } : null;
+        },
+        resolveSessionRequester: async (sessionId, signal) => {
+            const owner = this.lifecycleDependencies.requesterSessionRuntime;
+            if (!owner || owner.serverId !== this.machineRuntimeServerId) return null;
+            const runtime = await owner.resolve(sessionId, undefined, signal);
+            if (!runtime) return null;
+            const birth = runtime.bootstrap;
+            if (birth.getBoundSessionId() !== sessionId || birth.attribution.machineId !== this.machine.id
+                || birth.attribution.installationId !== this.machineRuntimeInstallationId
+                || signal?.aborted) { await owner.release(runtime); return null; }
+            return { bootstrap: birth, dispose: () => owner.release(runtime) };
+        },
+        executeNativeRpc: async ({ method, input, context, requester, identity }) => {
+            // Parse explicit launch intent before native preparation can mutate.
+            // The same folder RPC without intent remains a background read.
+            const preparation = method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT
+                ? SessionCreationTargetPreparationRequestV1Schema.parse(input) : undefined;
+            // The capability service already expanded the effective request.
+            // Agent inventory consumes an existing member binding; other native
+            // capabilities retain their established preparation behavior.
+            const agentInventoryRead = isAgentInventoryRead(method, input);
+            const channel = await this.openNativeFilesystemChannel({ requester, identity,
+                operationKey: context.localActionContext?.operationAcceptance?.operationId
+                    ?? context.localActionContext?.actionRequestId ?? context.transportRequestId ?? '',
+                signal: context.signal, ingress: context,
+                ...(agentInventoryRead || preparation && preparation.prepareAgentIsolationMember !== true
+                    ? { allowMemberPreparation: false as const } : {}) });
+            try { return await channel.request({ kind: 'filesystem.rpc', method, input }); }
+            finally { await channel.dispose(); }
+        },
+    });
     private readonly machineRuntimeInstallationId = readInstallationIdentityIfExistsSync()?.installationId ?? null;
     private managedActivityPublicationCleanup: (() => void) | null = null;
+    private machineSecurityHostObservation: Readonly<{
+        transportGeneration: number;
+        adminMode: import('@happier-dev/protocol/machines/adminAccessV1').MachineAdminAccessV1['mode'] | undefined;
+        adminObservation: MachineDaemonRightsV1['observation'];
+        reachability: ReturnType<ApiMachineClient['getMachineReachabilitySnapshot']>;
+        fact: import('@/machines/security/projectMachineSecurity').MachineSecurityHostObservation;
+    }> | undefined;
+    private readonly publishDaemonState = createMachineDaemonStatePublication({
+        getMachine: () => this.machine,
+        shouldSuppress: allowWhileQuiescing => this.shouldSuppressMachinePublication(allowWhileQuiescing),
+        prepareWrite: async () => {
+            if (!this.machineContentReady) {
+                await this.refreshMachineFromServer();
+                if (!this.machineContentReady) throw new Error('Machine content key is unavailable');
+            }
+            if (!this.socket) throw new Error('Machine socket is not connected');
+            const codec = this.machineContentCodec;
+            return { socket: this.socket, codec, expectedDataEncryptionKey: this.readOwnerEnvelopeForWrite(),
+                isCurrent: () => this.machineContentReady && this.machineContentCodec === codec };
+        },
+        retireAndRefreshContent: async () => { this.retireMachineContent(); await this.refreshMachineFromServer(); },
+        needsPersistedIrohEndpointWithdrawal: () => this.pendingPersistedIrohEndpointWithdrawal,
+        acknowledgeDaemonStatePublication: () => { this.pendingPersistedIrohEndpointWithdrawal = false; },
+        discardUnverifiedIrohEndpoint: state => this.discardUnverifiedIrohEndpoint(state),
+        synchronizeIrohMachineEndpointAuthority: (state, hadEndpoint) => this.synchronizeIrohMachineEndpointAuthority(state, hadEndpoint),
+    });
+    private machineServicesBinding: ReturnType<typeof createApiMachineServicesBinding> | null = null;
+    private scheduledObservation: ReturnType<typeof registerDaemonScheduledRpcHandlers> | null = null;
+    private machineRebootAction: ReturnType<typeof createMachineRebootAction> | null = null;
+    private localServiceStartObservationCleanup: (() => void) | null = null;
     private readonly liveWorkProducer = createLiveWorkProducerGroup(() => {
         const registration = this.rpcLifecycleRegistrations.at(-1);
         return registration?.liveWorkProducers
@@ -709,6 +954,27 @@ export class ApiMachineClient {
     });
 
     getLiveWorkProducer() { return this.liveWorkProducer; }
+
+    /** Borrow the requester already held by this installed Workflow controller. */
+    captureExecutionRunWorkflowRequester(runId: string): ReturnType<NonNullable<MachineRpcLifecycleRegistration['captureExecutionRunWorkflowRequester']>> {
+        if (this.projectionSchedulingClosed) return null;
+        const registration = this.rpcLifecycleRegistrations.at(-1);
+        const requester = registration?.captureExecutionRunWorkflowRequester?.(runId);
+        return requester ? Object.freeze({ ...requester,
+            isCurrent: () => !this.projectionSchedulingClosed && this.rpcLifecycleRegistrations.at(-1) === registration
+                && requester.isCurrent() }) : null;
+    }
+
+    /** Project the installed detached Run owner's exact active resume attempt. */
+    captureExecutionRunResumeMaterialization(runId: string, occurrenceId: string): ExecutionRunResumeMaterializationAuthority | null {
+        if (this.projectionSchedulingClosed) return null;
+        const registration = this.rpcLifecycleRegistrations.at(-1);
+        const authority = registration?.captureExecutionRunResumeMaterialization?.(runId, occurrenceId);
+        if (!authority) return null;
+        return Object.freeze({ occurrenceId: authority.occurrenceId,
+            isCurrent: () => !this.projectionSchedulingClosed
+                && this.rpcLifecycleRegistrations.at(-1) === registration && authority.isCurrent() });
+    }
 
     /** Host-private port to the installed terminal/output owner. */
     getFiniteTerminalSessions() {
@@ -742,69 +1008,90 @@ export class ApiMachineClient {
     }
 
     /** Host-private setup custody. The Action owner, not this port, admits effects. */
-    async resolveMachineEnvironmentRuntime(ingress: RpcHandlerContext): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCustodyCurrent(): Promise<boolean> }>) | null> {
+    async resolveMachineSetupRuntime(ingress: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'> & Readonly<{
+        signal?: AbortSignal;
+        onUnavailable?: (reason: NonNullable<MachineSetupTargetUnavailableFailureV1['reason']>) => void;
+    }>): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCustodyCurrent(): Promise<boolean> }>) | null> {
         return this.resolveInstalledMachineAccountRuntime(ingress);
     }
 
     /** Private Session/Project reads never borrow an installed custodian's Account. */
     async resolveOwnSessionRuntime(ingress: RpcHandlerContext): Promise<MachineTerminalOwnSessionReadRuntime | null> {
         if (ingress.callerInputAuthorization) {
-            if (!this.machineRuntimeInstallationId) return null;
-            return await resolveAdmittedRequesterAccountReadRuntime({ ingress, serverId: this.machineRuntimeServerId,
-                machineId: this.machine.id, installationId: this.machineRuntimeInstallationId,
-                isInstalledCurrent: () => !this.projectionSchedulingClosed
-                    && configuration.activeServerId === this.machineRuntimeServerId
-                    && readInstallationIdentityIfExistsSync()?.installationId === this.machineRuntimeInstallationId });
+            try {
+                if (!this.machineRuntimeInstallationId
+                    || readInstallationIdentityIfExistsSync()?.installationId !== this.machineRuntimeInstallationId) return null;
+                return await resolveAdmittedRequesterAccountReadRuntime({ ingress, serverId: this.machineRuntimeServerId,
+                    machineId: this.machine.id, installationId: this.machineRuntimeInstallationId,
+                    isInstalledCurrent: () => !this.projectionSchedulingClosed
+                        && configuration.activeServerId === this.machineRuntimeServerId });
+            } catch { return null; }
         }
         if (ingress.machineAdmission?.actorAccountId !== ingress.machineAdmission?.custodianAccountId) return null;
         return this.resolveInstalledMachineAccountRuntime(ingress);
     }
 
-    private async resolveInstalledMachineAccountRuntime(ingress: RpcHandlerContext): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCustodyCurrent(): Promise<boolean> }>) | null> {
+    private async resolveInstalledMachineAccountRuntime(ingress: Parameters<ApiMachineClient['resolveMachineSetupRuntime']>[0]): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCustodyCurrent(): Promise<boolean> }>) | null> {
+        const unavailable = (reason: Parameters<NonNullable<typeof ingress.onUnavailable>>[0]) => {
+            ingress.onUnavailable?.(reason);
+            return null;
+        };
         const admission = ingress.machineAdmission;
         if (!admission || !ingress.verifyMachineAdmissionCurrent
             || admission.machineId !== this.machine.id
             || !this.machineRuntimeInstallationId
-            || admission.installationId !== this.machineRuntimeInstallationId) return null;
+            || admission.installationId !== this.machineRuntimeInstallationId) return unavailable('admission');
         try {
-            if (ingress.signal.aborted || !await ingress.verifyMachineAdmissionCurrent()) return null;
-            const runtime = await this.resolveInstalledAccountRuntime(ingress.signal, admission.custodianAccountId);
+            if (!ingress.signal || ingress.signal.aborted) return unavailable('lifetime');
+            const runtime = await this.resolveInstalledAccountRuntime(ingress.signal, admission.custodianAccountId, ingress.onUnavailable);
             if (!runtime) return null;
-            const isCurrent = async () => await runtime.isCurrent() && await ingress.verifyMachineAdmissionCurrent!()
-                && await runtime.isCurrent();
-            if (!await isCurrent()) return null;
-            return { ...runtime, isCurrent };
-        } catch { return null; }
+            if (!await runtime.isCurrent()) return unavailable('runtime_closed');
+            // The ingress already admitted this finite operation. Retain its
+            // local lifetime without re-reading Home admission.
+            return runtime;
+        } catch { return unavailable('exception'); }
     }
 
-    private async resolveInstalledAccountRuntime(signal: AbortSignal, expectedAccountId?: string): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCurrent(): Promise<boolean>; isCustodyCurrent(): Promise<boolean> }>) | null> {
-        if (!this.machineRuntimeInstallationId) return null;
+    private async resolveInstalledAccountRuntime(signal: AbortSignal, expectedAccountId?: string,
+        onUnavailable?: Parameters<ApiMachineClient['resolveMachineSetupRuntime']>[0]['onUnavailable'],
+        capturedCredentials?: StoredCredentials): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCurrent(): Promise<boolean>; isCustodyCurrent(): Promise<boolean> }>) | null> {
+        const unavailable = (reason: Parameters<NonNullable<typeof onUnavailable>>[0]) => {
+            onUnavailable?.(reason);
+            return null;
+        };
+        if (!this.machineRuntimeInstallationId) return unavailable('installation');
         const ownerCurrent = () => !this.projectionSchedulingClosed
-            && configuration.activeServerId === this.machineRuntimeServerId
-            && readInstallationIdentityIfExistsSync()?.installationId === this.machineRuntimeInstallationId;
+            && configuration.activeServerId === this.machineRuntimeServerId;
         try {
-            if (signal.aborted || !ownerCurrent()) return null;
+            if (signal.aborted) return unavailable('lifetime');
+            if (!ownerCurrent()) return unavailable('runtime_closed');
+            if (readInstallationIdentityIfExistsSync()?.installationId !== this.machineRuntimeInstallationId) return unavailable('installation');
             const accountId = await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl,
                 () => this.getAccountId(signal));
-            if (!accountId || !ownerCurrent() || expectedAccountId !== undefined && accountId !== expectedAccountId) return null;
-            const credentials = await readStoredCredentialsForServerId(this.machineRuntimeServerId);
-            if (!credentials || credentials.token !== this.token) return null;
+            if (!accountId || expectedAccountId !== undefined && accountId !== expectedAccountId) return unavailable('account');
+            if (!ownerCurrent()) return unavailable('runtime_closed');
+            const credentials = capturedCredentials ?? await readStoredCredentialsForServerId(this.machineRuntimeServerId);
+            // Credentials are admitted once for this finite operation. Effects
+            // that require current installed custody use isCustodyCurrent.
+            if (!credentials || credentials.token !== this.token) return unavailable('credentials');
+            if (signal.aborted) return unavailable('lifetime');
+            if (!ownerCurrent()) return unavailable('runtime_closed');
             const credentialsCurrent = async () => ownerCurrent() && sameStoredCredentials(credentials,
                 await readStoredCredentialsForServerId(this.machineRuntimeServerId).catch(() => null)) && ownerCurrent();
-            const isCurrent = async () => !signal.aborted && await credentialsCurrent() && !signal.aborted;
-            if (!await isCurrent()) return null;
+            const isCurrent = async () => !signal.aborted && ownerCurrent();
             return { serverId: this.machineRuntimeServerId, machineId: this.machine.id, accountId,
                 credentials, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, isCurrent, isCustodyCurrent: credentialsCurrent };
-        } catch { return null; }
+        } catch { return unavailable('exception'); }
     }
 
     /** Both mounted Action ingresses read the same current installed Account custody. */
-    readonly resolveAccountPluginExecutionSelection: MountedAccountPluginExecutionSelectionResolver = async (pluginId, registry, signal) => {
+    readonly resolveAccountPluginExecutionSelection = async (pluginId: string, signal?: AbortSignal, principalAccountId?: string):
+        ReturnType<MountedAccountPluginExecutionSelectionResolver> => {
         const unavailable = { kind: 'unavailable' as const, code: 'plugin_account_execution_unavailable' as const };
-        const runtime = await this.resolveInstalledAccountRuntime(signal ?? new AbortController().signal);
+        const runtime = await this.resolveInstalledAccountRuntime(signal ?? new AbortController().signal, principalAccountId);
         if (!runtime || !await runtime.isCurrent()) return unavailable;
         const { readCurrentMountedAccountPluginExecutionSelection } = await import('@/plugins/runtime/accountPluginActivationSource');
-        return await readCurrentMountedAccountPluginExecutionSelection({ pluginId, registry, runtime, ...(signal ? { signal } : {}) });
+        return await readCurrentMountedAccountPluginExecutionSelection({ pluginId, runtime, ...(signal ? { signal } : {}) });
     };
 
     /** Trusted host custody delegates to the actual registered PTY owners. */
@@ -818,10 +1105,12 @@ export class ApiMachineClient {
     }
     private connectedAccountDaemonRuntime: ConnectedAccountDaemonRuntime | null = null;
     private connectedServicePoolSelectionRead: ConnectedServicePoolSelectionRead | null = null;
+    private teamCredentialQuotaRead: TeamCredentialQuotaRead | null = null;
     private connectedAccountPurposeBindingRuntime: Pick<
         DaemonConnectedAccountPurposeBindingRuntime,
-        'activatePurposeBindings' | 'listActionFormConnectedAccountOptions'
-    > | null = null;
+        'activatePurposeBindings' | 'listActionFormConnectedAccountOptions' | 'owner' | 'readSessionPurposeBindingSnapshot'
+        | 'resolveCurrentSessionPurposeBindingSnapshot' | 'admitActionPurposeBindings'
+    > & Readonly<{ materializeSessionProcessEnvironment?: SessionConnectedAccountProcessEnvironmentProducer }> | null = null;
     private readonly activateCapabilitiesPurposeBindings: DaemonConnectedAccountPurposeBindingRuntime['activatePurposeBindings'] = (input) => {
         const runtime = this.connectedAccountPurposeBindingRuntime;
         if (!runtime) {
@@ -833,21 +1122,33 @@ export class ApiMachineClient {
     private sessionPendingResetStartInstalled = false;
     private externalActionExecutionAuthorizationV1OutcomeRequired = false;
     private currentIrohMachineEndpoint: IrohEndpointDescriptorV1 | null = null;
+    private readonly operationProtocolCapabilitiesPublications =
+        new WeakMap<Socket<ServerToDaemonEvents, DaemonToServerEvents>, Promise<void>>();
     private localServicePreviewNativeAccessLive = false;
     private projectFiniteExecutionLive = false;
     private pendingPersistedIrohEndpointWithdrawal = false;
+    private pendingIrohEndpointCapabilityWithdrawal = false;
     /** Reflects only an installed provider-broker application handler; the
      * composition root owns the fact, this client only publishes it. */
     private providerBrokerIngressAdvertised = false;
     private providerBrokerAccountConnectionIngressLive = false;
+    private providerBrokerActionOperationIngressLive = false;
+    private providerBrokerQuotaReadIngressLive = false;
     private agentCatalogObservation: AgentProviderCatalogObservationService | null = null;
     private readonly projectAgentInventoryPublication = createMachineAgentInventoryPublication();
     private activeTransportGeneration = 0;
+    private enrollmentRecoveryPublication?: Readonly<{
+        recovery: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED | null;
+        generation: number;
+        completion: Promise<void>;
+    }>;
+    private machineAdminAccessRoutes: DaemonMachineAdminAccessRoutes | null = null;
+    private machineAdminAccessInspectedTransport: Readonly<{ generation: number; codec: MachineContentCodec }> | null = null;
     private sessionMessageReplyRecovery: {
         socket: Socket<ServerToDaemonEvents, DaemonToServerEvents>;
         generation: number;
         controller: AbortController;
-        requested: Set<string | null>;
+        requested: Map<string | null, boolean>;
         promise: Promise<void> | null;
         isCurrent?: () => Promise<boolean>;
     } | null = null;
@@ -886,18 +1187,266 @@ export class ApiMachineClient {
         serviceLabel?: string;
     }>;
     private readonly lifecycleDependencies: ApiMachineClientLifecycleDependencies;
+    private readonly wakeMachineContentRootUpgrades: (own: 'enrolled' | 'delivered' | 'reconnect', signal: AbortSignal) => void;
     private readonly prepareMachineRecipientEnvelopes: (machineIds: readonly string[], signal: AbortSignal) => Promise<void>;
+    private readonly prepareSessionRecipientEnvelopes: (sessionIds: readonly string[], signal: AbortSignal) => Promise<void>;
     private machineContentContext: Readonly<{ codec: MachineContentCodec; ready: boolean }>;
     private get machineContentCodec(): MachineContentCodec { return this.machineContentContext.codec; }
     private get machineContentReady(): boolean { return this.machineContentContext.ready; }
+    /**
+     * Highest Account change cursor of an `update-machine` for this Machine that its
+     * content already holds. The Home coalesces one change row per Machine at its
+     * latest cursor, so the feed's row for a write this client already applied
+     * (its own, echoed back) carries nothing new and needs no Machine re-read.
+     */
+    private heldOwnMachineChangeCursor: number | undefined;
     private readonly actionOperationRuntime: HostActionOperationRuntime;
+    private agentIsolationMemberOperations: AgentIsolationMemberOperations | null = null;
+    private agentIsolationEffects: AgentIsolationEffectDependencies | null = null;
+    private startupAgentIsolation: {
+        settlement: DeferredPromise<boolean>;
+        controller: AbortController;
+        started: boolean;
+    } | null = null;
+
+    /** Member whose own folder holds this path; null off a separate-users Machine or outside member folders. */
+    async readMemberFolderOwner(path: string, ownHomeAccountId?: string) {
+        return await this.agentIsolationMemberOperations?.readWorkspaceOwner(path, ownHomeAccountId) ?? null;
+    }
+
+    async readAgentIsolationMember(input: Parameters<NonNullable<HostAgentIsolationLaunchContext['readMember']>>[0]) {
+        if (!this.agentIsolationMemberOperations) throw Object.assign(new PluginError({
+            code: 'agent_isolation_unavailable', message: 'Member execution requires owner setup', retryable: false,
+            details: { reason: 'member_setup_required', phase: 'native_identity_binding' },
+        }), { rpcErrorCode: 'agent_isolation_unavailable' });
+        return this.agentIsolationMemberOperations.read(input);
+    }
+
+    async prepareAgentIsolationMember(input: Parameters<NonNullable<HostAgentIsolationLaunchContext['prepareMember']>>[0]) {
+        const result = await this.agentIsolationMemberOperations?.prepare(input);
+        const readinessCode = result?.kind === 'not_ready' ? result.readinessCode : undefined;
+        if (result?.kind !== 'ready') throw Object.assign(new PluginError({
+            code: 'agent_isolation_unavailable', message: readinessCode
+                ? 'Member execution launch qualification failed' : 'Member execution requires owner setup', retryable: false,
+            details: { reason: readinessCode ?? 'member_setup_required', phase: 'native_execution_preparation',
+                ...(!readinessCode ? { remedy: (input.requesterMachineRole ?? input.rpcContext?.machineAdmission?.role) === 'manage'
+                    ? { kind: 'open_machine_security', target: { serverId: input.requesterIdentity.requester.serverId,
+                        machineId: input.requesterIdentity.requester.machineId } }
+                    : { kind: 'ask_machine_manager' } } : {}),
+                ...(result?.kind === 'not_ready' ? { outcome: result.result.outcome,
+                    ...('reasonCode' in result.result ? { reasonCode: result.result.reasonCode } : {}),
+                    ...('failure' in result.result && result.result.failure ? { nativeFailure: result.result.failure } : {}),
+                    ...(result.probeFailure ? { probeFailure: result.probeFailure } : {}),
+                    ...(result.readinessCode ? { readinessCode: result.readinessCode } : {}),
+                    ...(result.operationErrorCode ? { operationErrorCode: result.operationErrorCode } : {}) } : {}),
+            },
+        }), { rpcErrorCode: 'agent_isolation_unavailable' });
+        return { identity: result.identity, daemonObservation: result.daemonObservation,
+            ...(result.repaired ? { repaired: result.repaired } : {}) };
+    }
+
+    /** Source acquisition consumes the incumbent physical filesystem requester owner. */
+    async resolveDeploymentSourceRequesterIdentity(context: import('@happier-dev/protocol').ActionExecutorContext):
+        ReturnType<import('@/deployments/readDeploymentSourceIntentForHost').DeploymentSourceRequesterIdentityResolver> {
+        if (!this.filesystemEffectAdmission.resolveActionRequester) {
+            throw Object.assign(new Error('agent_isolation_unavailable'), { code: 'agent_isolation_unavailable' });
+        }
+        const requester = await this.filesystemEffectAdmission.resolveActionRequester(context);
+        try {
+            return { ...requester.identity, canExecuteWorkspaceOnDaemon: requester.canExecuteWorkspaceOnDaemon };
+        } finally { await requester.dispose(); }
+    }
+
+    /** Session preparation retains the exact requester/native fact selected at
+     * birth. The incumbent filesystem owner supplies its existing policy. */
+    prepareNativeSessionFilesystemEffect(input: Readonly<{
+        preparedIdentity: import('@/daemon/agentIsolation/prepareNativeOperation').PreparedRequesterNativeIdentity;
+        operationKey: string;
+        signal: AbortSignal;
+        memberTranscript?: Readonly<{ home: string; path: string }>;
+    }>) {
+        return prepareNativeFilesystemEffect({ prepareNativeOperation: args => this.prepareNativeOperation(args),
+            identity: input.preparedIdentity.requesterIdentity, preparedIdentity: input.preparedIdentity,
+            operationKey: input.operationKey, signal: input.signal,
+            configuration: input.memberTranscript ? {
+                workingDirectory: input.memberTranscript.home,
+                accessPolicy: { kind: 'restrictedRoots', roots: [input.memberTranscript.home] },
+                memberTranscript: input.memberTranscript,
+            } : this.filesystemEffectConfiguration(input.preparedIdentity.requesterIdentity.requester.accountId) });
+    }
+
+    /** Recording media: Record START's requester placement from the incumbent filesystem-effect owner.
+     * A separated requester's Session files are then written in that requester's native process. */
+    async resolveRecordingMediaPlacement(context: import('@/daemon/recording/sessionMediaHost').RecordingOperationContext | undefined,
+        workingDirectory: string, signal: AbortSignal): Promise<import('@/daemon/recording/sessionMediaHost').RecordingMediaPlacement> {
+        const { selectRecordingMediaPlacement } = await import('@/daemon/recording/sessionMediaHost');
+        return await selectRecordingMediaPlacement({ admission: this.filesystemEffectAdmission, context, workingDirectory,
+            openNative: (identity, confined) => prepareNativeFilesystemEffect({
+                prepareNativeOperation: args => this.prepareNativeOperation(args), identity, operationKey: randomUUID(), signal,
+                configuration: { ...this.filesystemEffectConfiguration(identity.requester.accountId), ...confined,
+                    additionalAllowedReadDirs: [], additionalAllowedWriteDirs: [], additionalAllowedReadFiles: [] } }) });
+    }
+
+    /** Consumes the already admitted requester and existing selected-material lease. */
+    async prepareNativeOperation(input: PrepareRequesterNativeOperationInput) {
+        return prepareRequesterNativeOperation(input, {
+            machine: this.lifecycleDependencies.agentIsolation,
+            homeServerIdentityId: this.lifecycleDependencies.resolveCurrentServerIdentityId?.(),
+            homeApplicationUrl: this.lifecycleDependencies.homeApplicationUrl,
+            machineId: this.machine.id,
+            installationId: this.machineRpcAdmissionBoundary.resolveInstallationId(),
+            reloadController: pluginReloadController,
+        });
+    }
+
+    /** Diagnostic selection metadata uses the same Account-purpose defaults as launch.
+     * It neither opens credentials nor promises that selected material is available. */
+    async readSignInConnectedDefaultSelection(agentId: string, ingress: RpcHandlerContext) {
+        const authorization = ingress.callerInputAuthorization ?? ingress.localActionContext?.externalActionExecutionAuthorization;
+        const requester = readRequesterAccountActionContext(authorization);
+        // An external requester without installed private Account custody cannot
+        // inherit the daemon's defaults, regardless of their Machine role.
+        if (authorization && !requester) return null;
+        const admission = ingress.machineAdmission;
+        if (!requester && admission?.actorAccountId !== admission?.custodianAccountId) return null;
+        const installed = requester ? null : await this.resolveInstalledAccountRuntime(ingress.signal,
+            admission?.actorAccountId);
+        const credentials = requester?.credentials ?? installed?.credentials;
+        const snapshot = requester ? requester.savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
+        if (!credentials || !snapshot || snapshot.scopeKey !== resolveAccountSettingsScopeKeyForToken(credentials.token)) return null;
+        const { readAgentConnectedDefaultRoutes } = await import('@/session/services/agentConnectedDefaultRoutes');
+        const result = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? installed!.serverHttpBaseUrl, () =>
+            readAgentConnectedDefaultRoutes({ credentials, agentIds: [agentId],
+                signal: ingress.signal, ...(requester ? { operationContext: requester.savedSecretOperationContext } : {}) }));
+        return result.selections.get(agentId) ?? null;
+    }
+
+    /** Host-private process admission; no credential value enters an Action operand. */
+    async prepareConnectedAccountProcessEnvironment(input: Readonly<{
+        authorization?: import('@happier-dev/protocol').ExternalActionExecutionAuthorizationV1;
+        sessionId?: string;
+        requesterAccountId: string;
+        requesterMaterial?: Pick<Awaited<ReturnType<typeof prepareRequesterOperationMaterial>>, 'readRuntime'>
+            & Partial<Pick<Awaited<ReturnType<typeof prepareRequesterOperationMaterial>>, 'operationContext'>>;
+        operationId: string;
+        actionId: import('@happier-dev/protocol/actions').ActionId;
+        signal: AbortSignal;
+    }>) {
+        const installed = this.connectedAccountPurposeBindingRuntime;
+        if (input.sessionId) {
+            const materialize = installed?.materializeSessionProcessEnvironment;
+            if (!materialize) throw new PluginError({ code: 'credential_unavailable', message: 'Session credential bindings are unavailable', retryable: false });
+            return { produce: async (environment: Readonly<Record<string, string>>, signal: AbortSignal) =>
+                await materialize({ sessionId: input.sessionId!, requesterAccountId: input.requesterAccountId, environment, signal }),
+                dispose: async () => {} };
+        }
+        const registry = pluginReloadController.getState().activeRegistry;
+        const declarations = registry ? resolveSystemToolLaunchPurposeDeclarations(registry.contributes) : [];
+        const noop = () => ({ produce: async (environment: Readonly<Record<string, string>>) => ({ environment, secretValues: [] as readonly string[] }), dispose: async () => {} });
+        if (!declarations.length) return noop();
+        const account = readRequesterAccountActionContext(input.authorization);
+        const requesterOperationContext = input.requesterMaterial?.operationContext ?? account?.savedSecretOperationContext;
+        if (account && requesterOperationContext) {
+            // Fast-path: when the requester's already-admitted purposes catalog has
+            // 0 bound declared tool purposes (including team resource selections),
+            // skip prepareRequesterOperationMaterial + GET /v1/features/authenticated.
+            // Fails closed (falls through to the full path) whenever the catalog is
+            // absent/unavailable, any declared purpose is bound, or custody retired.
+            const snapshot = requesterOperationContext.readSnapshot();
+            let bound = hasBoundDeclaredSystemToolLaunchPurposes(snapshot?.connectedPurposeCatalog, declarations);
+            if (bound === false && await requesterOperationContext.isCurrent(input.signal)) {
+                return noop();
+            }
+            if (bound === null && snapshot) {
+                const catalog = await readActiveConnectedAccountCatalog({
+                    credentials: account.credentials,
+                    key: 'purposes',
+                    signal: input.signal,
+                    operationContext: requesterOperationContext,
+                });
+                bound = hasBoundDeclaredSystemToolLaunchPurposes(catalog, declarations);
+                if (bound === false && await requesterOperationContext.isCurrent(input.signal)) {
+                    return noop();
+                }
+            }
+        }
+        const material = account && !input.requesterMaterial ? await prepareRequesterOperationMaterial({ requesterAccount: account,
+            reloadController: pluginReloadController, signal: input.signal }) : undefined;
+        try {
+            const requesterMaterial = input.requesterMaterial ?? material;
+            const runtime = requesterMaterial ? (await requesterMaterial.readRuntime(input.signal)).purposes : installed;
+            if (!runtime) throw new PluginError({ code: 'credential_unavailable', message: 'Process credential bindings are unavailable', retryable: false });
+            if (!account && input.requesterAccountId !== readAccountIdFromToken(this.token)) throw new PluginError({ code: 'credential_unavailable', message: 'Requester credential bindings are unavailable', retryable: false });
+            const prepared = await prepareFiniteConnectedAccountProcessEnvironment({ runtime, declarations,
+                subject: { kind: 'action_operation', operationId: input.operationId, actionId: input.actionId,
+                    pluginVersion: configuration.currentCliVersion, isCurrent: () => !input.signal.aborted }, signal: input.signal,
+                ...(input.authorization ? { actionContext: { serverId: this.machineRuntimeServerId, signal: input.signal,
+                    externalActionExecutionAuthorization: input.authorization } } : {}) });
+            return { produce: prepared.produce, dispose: async () => { prepared.dispose(); await material?.dispose(); } };
+        } catch (error) { await material?.dispose(); throw error; }
+    }
 
     observeActionExecution(request: Parameters<HostActionOperationRuntime['observeExecution']>[0]) {
         return this.actionOperationRuntime.observeExecution(request);
     }
 
+    waitForActionOperationCompletion(...args: Parameters<HostActionOperationRuntime['runner']['waitForCompletion']>) {
+        return this.actionOperationRuntime.runner.waitForCompletion(...args);
+    }
+
+    findActionOperationByRequestIdentity(...args: Parameters<HostActionOperationRuntime['store']['findByRequestIdentity']>) {
+        return this.actionOperationRuntime.store.findByRequestIdentity(...args);
+    }
+
+    settleCombinedSetupRun(run: Parameters<HostActionOperationRuntime['store']['settleCombinedSetupRun']>[0]): void {
+        this.actionOperationRuntime.store.settleCombinedSetupRun(run);
+    }
+
     runActionOperation(request: Parameters<HostActionOperationRuntime['runActionOperation']>[0]) {
         return runHostActionOperation(observed => this.observeActionExecution(observed), request);
+    }
+
+    preparePendingDeploymentObservation(request: Parameters<HostActionOperationRuntime['preparePendingDeploymentObservation']>[0]) {
+        return this.actionOperationRuntime.preparePendingDeploymentObservation(request);
+    }
+
+    readRestorePreparation(request: Parameters<HostActionOperationRuntime['readRestorePreparation']>[0]) {
+        return this.actionOperationRuntime.readRestorePreparation(request);
+    }
+
+    readDeploymentBackupOperations(request: Parameters<HostActionOperationRuntime['readDeploymentBackupOperations']>[0]) {
+        return this.actionOperationRuntime.readDeploymentBackupOperations(request);
+    }
+
+    async publishMachineResourceOutcome(payload: MachineResourceOutcomeV1): Promise<void> {
+        const isCurrent = () => !this.projectionSchedulingClosed && configuration.activeServerId === this.machineRuntimeServerId;
+        if (!isCurrent()) return;
+        publishDaemonHostEvent({ eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1,
+            scope: { kind: 'account' }, payload }, () => !isCurrent());
+        const credentials = await readStoredCredentialsForServerId(this.machineRuntimeServerId);
+        if (!isCurrent()) return;
+        if (!credentials || credentials.token !== this.token) throw new PluginError({ code: 'credential_unavailable',
+            message: 'Machine outcome Account credentials are unavailable.', retryable: false });
+        const transport = createCliAccountKvJsonCollectionTransport({ credentials,
+            serverBaseUrl: this.machineRuntimeServerHttpBaseUrl, shouldContinue: isCurrent,
+            resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${credentials.token}` }) });
+        await retainMachineOutcomeSummary(transport, payload);
+    }
+
+    async replayMachineResourceOutcomes(pressure: readonly MachineResourceOutcomeV1[] = []): Promise<void> {
+        const accountId = await this.getAccountId();
+        if (!accountId) return;
+        const retained = this.actionOperationRuntime.store.list({ accountId, machineId: this.machine.id, machineOutcomes: true });
+        for (const outcome of latestMachineOutcomeSummaries([...(retained.machineOutcomes ?? []), ...pressure])) {
+            await this.publishMachineResourceOutcome(outcome);
+        }
+    }
+
+    async acquireDeploymentRestoreUpload(input: Readonly<{ transferId: string; environmentId: string }>,
+        context: import('@happier-dev/protocol').ActionExecutorContext) {
+        const accountId = context.externalActionExecutionAuthorization?.binding.accountId ?? context.runtimeAccountId;
+        if (!accountId) return null;
+        return acquireDeploymentRestoreUpload(this.fileSystemTransferSessionStore, { ...input, accountId });
     }
 
     /** Installed content transport facts, independent of the invoking Account's mode. */
@@ -905,16 +1454,18 @@ export class ApiMachineClient {
         return this.machine.encryptionMode === 'plain' ? 'plain' : 'e2ee';
     }
 
-    cleanupRequesterMachineOperations(input: Parameters<HostActionOperationRuntime['cleanupRequesterMachineOperations']>[0]) {
-        return this.actionOperationRuntime.cleanupRequesterMachineOperations(input);
-    }
-
     private shouldSuppressMachinePublication(allowWhileQuiescing = false): boolean {
         return !allowWhileQuiescing
             && this.lifecycleDependencies.isDaemonQuiescing?.() === true;
     }
 
-    private teardownActiveSocket(): void {
+    private teardownActiveSocket(transportReason?: string): void {
+        this.accountDeliveryPresence?.dispose();
+        this.accountDeliveryPresence = undefined;
+        this.machineAdminAccessInspectedTransport = null;
+        this.startupAgentIsolation?.controller.abort();
+        this.startupAgentIsolation?.settlement.resolve(false);
+        this.startupAgentIsolation = null;
         this.sessionMessageReplyRecovery?.controller.abort();
         this.sessionMessageReplyRecovery = null;
         this.sessionMessageReplyRecoverySupported = false;
@@ -928,33 +1479,36 @@ export class ApiMachineClient {
                 sessionConnectionEpoch: this.activeTransportGeneration,
                 socket: this.socket,
             });
-        this.rpcHandlerManager.onSocketDisconnect();
+        this.rpcHandlerManager.onSocketDisconnect(transportReason);
         this.machineControlReadinessRetry.cancel();
         this.stopKeepAlive();
+        const wasReady = this.isMachineControlRegistrationReady();
         this.socket = null;
+        if (wasReady) this.lifecycleDependencies.onMachineControlReadinessChange?.(false);
     }
 
     /** The existing requester visitor reopens only its retained exact Session custody. */
-    async requestSessionMessageReplyRecoveryForSession(sessionId: string): Promise<void> {
+    async requestSessionMessageReplyRecoveryForSession(sessionId: string,
+        options?: Readonly<{ retryFailedPublications?: boolean }>): Promise<void> {
         const socket = this.socket;
         if (!socket) return;
-        await this.requestSessionMessageReplyRecovery(socket, this.activeTransportGeneration, sessionId);
+        await this.requestSessionMessageReplyRecovery(socket, this.activeTransportGeneration, sessionId, options?.retryFailedPublications);
     }
 
     private requestSessionMessageReplyRecovery(socket: Socket<ServerToDaemonEvents, DaemonToServerEvents>, generation: number,
-        requesterSessionId: string | null = null): Promise<void> | undefined {
+        requesterSessionId: string | null = null, retryFailedPublications = false): Promise<void> | undefined {
         if (this.projectionSchedulingClosed || this.socket !== socket || !socket.connected
             || !this.isActiveTransportGeneration(generation)
             || this.machineControlRunningGeneration !== generation) return;
         let recovery = this.sessionMessageReplyRecovery;
         if (!recovery || recovery.socket !== socket || recovery.generation !== generation) {
             recovery?.controller.abort();
-            recovery = { socket, generation, controller: new AbortController(), requested: new Set(), promise: null };
+            recovery = { socket, generation, controller: new AbortController(), requested: new Map(), promise: null };
             this.sessionMessageReplyRecovery = recovery;
         }
         // Coalesce read invalidations, never payloads or delivery custody. Null is
         // the installed Account; requester scopes must resolve their own lifetime.
-        recovery.requested.add(requesterSessionId);
+        recovery.requested.set(requesterSessionId, retryFailedPublications || recovery.requested.get(requesterSessionId) === true);
         if (recovery.promise) return recovery.promise;
         const active = recovery;
         const transportCurrent = () => !this.projectionSchedulingClosed && !active.controller.signal.aborted
@@ -962,9 +1516,9 @@ export class ApiMachineClient {
             && this.isActiveTransportGeneration(generation);
         active.promise = (async () => {
             while (active.requested.size && transportCurrent()) {
-                const next = active.requested.values().next();
+                const next = active.requested.entries().next();
                 if (next.done) break;
-                const scope = next.value;
+                const [scope, retryFailedPublications] = next.value;
                 active.requested.delete(scope);
                 const requesterPort = this.lifecycleDependencies.requesterSessionRuntime;
                 let requester: Awaited<ReturnType<NonNullable<typeof requesterPort>['resolve']>> = null;
@@ -993,6 +1547,7 @@ export class ApiMachineClient {
                     if (scope === null) active.isCurrent = isCurrent;
                     await runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl, () => recoverSessionMessageRepliesForMachine({
                         machineId: this.machine.id, serverId: runtime.serverId, credentials: runtime.credentials,
+                        retryFailedPublications,
                         ...(scope === null ? {} : { requesterSessionId: scope }),
                         signal: active.controller.signal, isCurrent,
                         onSupported: async () => {
@@ -1047,22 +1602,23 @@ export class ApiMachineClient {
         transportGeneration: number;
         timeoutMs: number;
     }>): Promise<Readonly<{
-        ready: boolean;
+        retryPublication: boolean;
         readiness: RpcHandlerRegistrationReadiness;
     }>> {
         const { socket, transportGeneration, timeoutMs } = params;
-        const missingCoreHandlers = REQUIRED_MACHINE_CONTROL_RPC_METHODS.filter(
+        const requiredMethods = this.requiredMachineControlRpcMethods();
+        const missingCoreHandlers = requiredMethods.filter(
             (method) => !this.rpcHandlerManager.hasHandler(method),
         );
         if (missingCoreHandlers.length > 0) {
             return {
-                ready: false,
+                retryPublication: false,
                 readiness: { status: 'disconnected', missingMethods: missingCoreHandlers },
             };
         }
 
         const readiness = await this.rpcHandlerManager.waitForRegisteredHandlers(
-            REQUIRED_MACHINE_CONTROL_RPC_METHODS,
+            requiredMethods,
             { timeoutMs },
         );
         if (
@@ -1071,14 +1627,14 @@ export class ApiMachineClient {
             || this.activeTransportGeneration !== transportGeneration
             || socket.connected !== true
         ) {
-            return { ready: false, readiness };
+            return { retryPublication: false, readiness };
         }
         if (this.machineControlRunningGeneration === transportGeneration) {
-            return { ready: true, readiness };
+            return { retryPublication: false, readiness };
         }
         if (this.machineControlReadinessPublication?.generation === transportGeneration) {
-            const published = await this.machineControlReadinessPublication.promise;
-            return { ready: published, readiness };
+            const retryPublication = await this.machineControlReadinessPublication.promise;
+            return { retryPublication, readiness };
         }
 
         // A successful core registration receipt proves that the server has
@@ -1090,18 +1646,27 @@ export class ApiMachineClient {
         this.rpcHandlerManager.replayUnacknowledgedHandlerRegistrations();
 
         const promise = (async () => {
-            const capabilities = await this.resolveCurrentMachineOperationProtocolCapabilitiesForPublication();
-            if (
-                capabilities !== null
-                && this.advertisedOperationProtocolCapabilitiesGeneration !== transportGeneration
-            ) {
+            if (!this.machineContentReady) {
+                const failure = await this.refreshMachineFromServer();
+                if (!this.machineContentReady) return failure?.retryable === true;
+                if (
+                    this.socket !== socket
+                    || this.activeTransportGeneration !== transportGeneration
+                    || socket.connected !== true
+                ) return false;
+            }
+            await this.withOperationProtocolCapabilitiesPublication(socket, async publish => {
+                if (this.advertisedOperationProtocolCapabilitiesGeneration === transportGeneration) return;
+                const capabilities = await timeWebLatencyPhase('machine.startup.resolveCapabilities',
+                    () => this.resolveCurrentMachineOperationProtocolCapabilitiesForPublication());
+                if (capabilities === null) return;
                 // A rejected publication leaves the server's projection unknown, so it is
                 // deliberately not recorded as advertised and is allowed to reject this
                 // whole publication: without the running mark, the next registration
                 // acknowledgement re-enters here and publishes the capabilities again.
-                await this.publishOperationProtocolCapabilitiesOnSocket(socket, capabilities);
+                await timeWebLatencyPhase('machine.startup.publishCapabilities', () => publish(capabilities));
                 this.advertisedOperationProtocolCapabilitiesGeneration = transportGeneration;
-            }
+            });
             if (
                 this.socket !== socket
                 || this.activeTransportGeneration !== transportGeneration
@@ -1109,44 +1674,59 @@ export class ApiMachineClient {
             ) {
                 return false;
             }
-            await this.updateDaemonState((state) => ({
-                ...state,
-                status: 'running',
-                pid: process.pid,
+            await timeWebLatencyPhase('machine.startup.publishRunning', () => this.updateDaemonState((state) => ({
+                ...projectMachineDaemonRunningState(state, this.ownershipMetadata.runtimeId, this.getAgentIsolationSnapshot().enabled),
+                ...(this.ownershipMetadata.cliVersion !== undefined ? { cliVersion: this.ownershipMetadata.cliVersion } : {}),
                 contributionRegistryProjectionRevision: state?.contributionRegistryProjectionRevision ?? 0,
-                httpPort: this.lifecycleDependencies.controlPort ?? state?.httpPort,
-                // A socket reconnect of this process is not a restart; readers treat a new startedAt as a replaced daemon.
-                startedAt: state?.pid === process.pid && typeof state.startedAt === 'number' ? state.startedAt : Date.now(),
-            }));
+                ...(this.lifecycleDependencies.controlPort !== undefined ? { httpPort: this.lifecycleDependencies.controlPort } : {}),
+            })));
+            const recoveredSetup = this.actionOperationRuntime.store.hasRecoveredSetupRestarts();
+            const groupsRefreshed = recoveredSetup && this.rpcHandlerManager.hasHandler(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)
+                ? await readRefreshedUserServiceGroups().catch(() => false) : false;
+            const journalAccess = groupsRefreshed && this.actionOperationRuntime.store.hasRecoveredSetupJournalProof()
+                ? await readEffectiveSystemJournalAccess().catch(() => 'unavailable' as const) : undefined;
             if (
                 this.socket === socket
                 && this.activeTransportGeneration === transportGeneration
                 && socket.connected === true
             ) {
+                if (recoveredSetup) {
+                    try { this.actionOperationRuntime.store.settleRecoveredSetupRestarts(groupsRefreshed, journalAccess); }
+                    catch { logger.warn('[API MACHINE] Could not save the recovered Setup operation outcome'); }
+                }
                 this.machineControlRunningGeneration = transportGeneration;
+                this.lifecycleDependencies.onMachineControlReadinessChange?.(true);
+                this.observeStartupMachineAdminAccess();
+                this.qualifyStartupAgentIsolation();
+                const legacyKeptDueAtMs = this.machine.daemonState?.keptDueAtMs;
+                if (typeof legacyKeptDueAtMs === 'number' && this.machine.metadata && this.machine.metadata.keptDueAtMs === undefined) {
+                    void this.publishKeptReviewDate(legacyKeptDueAtMs, { onlyIfMissing: true }).catch(() => {
+                        logger.warn('[API MACHINE] Could not publish the retained Kept review date');
+                    });
+                }
                 // Connect precedes server-side asynchronous admission. Existing
                 // registration readiness proves its Machine listeners are mounted.
-                this.requestSessionMessageReplyRecovery(socket, transportGeneration);
+                this.requestSessionMessageReplyRecovery(socket, transportGeneration, null, true);
                 // Pairs with the unready warning below: an operator reading the daemon log
                 // can tell a connection that recovered from one that never did.
                 logger.info('[API MACHINE] Core machine-control RPC registration ready', {
-                    advertisesOperationProtocolCapabilities: capabilities !== null,
+                    advertisesOperationProtocolCapabilities: this.advertisedOperationProtocolCapabilitiesGeneration === transportGeneration,
                 });
             }
-            return true;
+            return false;
         })().catch((error) => {
             logger.warn('[API MACHINE] Failed to publish machine-control readiness; session spawn stays unadvertised until the retry on this connection lands', {
                 message: error instanceof Error ? error.message : String(error),
             });
-            return false;
+            return true;
         }).finally(() => {
             if (this.machineControlReadinessPublication?.generation === transportGeneration) {
                 this.machineControlReadinessPublication = null;
             }
         });
         this.machineControlReadinessPublication = { generation: transportGeneration, promise };
-        const published = await promise;
-        return { ready: published, readiness };
+        const retryPublication = await promise;
+        return { retryPublication, readiness };
     }
 
     private isCurrentConnectionState(state: ManagedConnectionState): boolean {
@@ -1179,8 +1759,8 @@ export class ApiMachineClient {
             });
             // Unready registrations are driven by their own acknowledgements; only a
             // publication that failed after readiness was proven is retried here.
-            if (result.readiness.status === 'ready' && !result.ready && isCurrentTransport()) {
-                throw new Error('Machine capability publication did not establish readiness');
+            if (result.retryPublication && isCurrentTransport()) {
+                throw new Error('Machine control readiness publication needs retry');
             }
         });
     }
@@ -1189,12 +1769,22 @@ export class ApiMachineClient {
         return generation === this.activeTransportGeneration;
     }
 
-    private handleTransportSocketDisconnect(socket: Socket<ServerToDaemonEvents, DaemonToServerEvents>, generation: number): void {
-        logger.debug('[API MACHINE] Disconnected from server');
+    private handleTransportSocketDisconnect(socket: Socket<ServerToDaemonEvents, DaemonToServerEvents>, generation: number, reason: string, description?: unknown): void {
+        const detail = asRecord(description);
+        const context = asRecord(detail?.context);
+        const closeCode = reason === 'transport close' ? context?.code : undefined;
+        const errorCode = asRecord(context?.error)?.code ?? context?.code ?? detail?.code;
+        // Native codes identify the departure without logging peer text, request details, or errors wholesale.
+        logger.debug('[API MACHINE] Disconnected from server', {
+            reason,
+            transportGeneration: generation,
+            ...(typeof closeCode === 'number' && Number.isInteger(closeCode) ? { closeCode } : {}),
+            ...(typeof errorCode === 'string' && /^[A-Z][A-Z0-9_]*$/.test(errorCode) ? { errorCode } : {}),
+        });
         if (!this.isActiveTransportGeneration(generation) || this.socket !== socket) {
             return;
         }
-        this.teardownActiveSocket();
+        this.teardownActiveSocket(reason);
     }
 
     private normalizeMachineScopedRpcMethod(method: string): string | null {
@@ -1231,35 +1821,128 @@ export class ApiMachineClient {
         this.ownershipMetadata = ownershipMetadata ?? {};
         this.lifecycleDependencies = lifecycleDependencies ?? {};
         const machineRuntimeServerId = configuration.activeServerId;
-        const machineRuntimeServerHttpBaseUrl = resolveServerHttpBaseUrl();
-        this.prepareMachineRecipientEnvelopes = async (machineIds, signal) => {
-            if (machineIds.length === 0) return;
+        this.readMachineRuntimeServerHttpBaseUrl = captureServerHttpBaseUrl();
+        const readMachineRuntimeServerHttpBaseUrl = this.readMachineRuntimeServerHttpBaseUrl;
+        const captureRecipientPreparationAuthority = async (signal: AbortSignal) => {
             const transportGeneration = this.activeTransportGeneration;
             const credential = await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null);
             const accountId = readAccountIdFromToken(this.token);
-            if (!credential || credential.token !== this.token || !accountId || signal.aborted || this.projectionSchedulingClosed) return;
-            const isCurrent = async () => !signal.aborted && !this.projectionSchedulingClosed
+            if (!credential || credential.token !== this.token || !accountId || signal.aborted || this.projectionSchedulingClosed) return null;
+            const isCurrent = () => !signal.aborted && !this.projectionSchedulingClosed
                 && this.isActiveTransportGeneration(transportGeneration)
-                && configuration.activeServerId === machineRuntimeServerId
-                && isDeepStrictEqual(await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null), credential);
+                && configuration.activeServerId === machineRuntimeServerId;
+            const stillCurrent = isCurrent();
+            return stillCurrent ? { credential, accountId, isCurrent, transportGeneration } : null;
+        };
+        this.wakeMachineContentRootUpgrades = (wake, signal) => {
+            if (this.machine.encryptionMode !== 'e2ee') return;
+            void (async () => {
+                const authority = await captureRecipientPreparationAuthority(signal);
+                if (!authority || !await authority.isCurrent()) return;
+                const homeId = await resolveServerProfileHomeIdentityId(machineRuntimeServerId);
+                if (!homeId || !await authority.isCurrent()) return;
+                const { readCurrentMachineInstallation } = await import('@/daemon/identity/currentMachineInstallation');
+                const { upgradeOwnMachineContentRoot } =
+                    await import('@/daemon/identity/upgradeMachineContentRoot');
+                const { runSessionDataKeyPreparationDetached } =
+                    await import('@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass');
+                const input = {
+                    homeId, serverId: machineRuntimeServerId, serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
+                    credentials: authority.credential, signal,
+                };
+                const installation = await readCurrentMachineInstallation();
+                if (installation?.machineId !== this.machine.id || !await authority.isCurrent()) return;
+                await runSessionDataKeyPreparationDetached(
+                    JSON.stringify([homeId, authority.accountId, 'machine-root-ack', this.machine.id, wake, authority.transportGeneration]),
+                    () => upgradeOwnMachineContentRoot({ ...input, installation }),
+                );
+            })().catch(error => {
+                if (!signal.aborted) logger.warn('[API MACHINE] Machine content-root provisioning stopped', {
+                    code: error instanceof Error && 'code' in error ? error.code : 'unknown',
+                });
+            });
+        };
+        this.prepareMachineRecipientEnvelopes = async (machineIds, signal) => {
+            if (machineIds.length === 0) return;
+            const authority = await captureRecipientPreparationAuthority(signal);
+            // Without encryption material this daemon cannot deliver a recipient key.
+            if (!authority?.credential.encryption) return;
+            const { credential, accountId, isCurrent } = authority;
+            const serverHttpBaseUrl = readMachineRuntimeServerHttpBaseUrl();
+            const response = await axios.post<unknown>(`${serverHttpBaseUrl}/v1/machines/read-batch`,
+                MachineReadBatchRequestV1Schema.parse({ machineIds: [...new Set(machineIds)] }), {
+                    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credential.token}` },
+                    timeout: configuration.sessionControlHttpTimeoutMs, signal,
+                });
             if (!await isCurrent()) return;
+            const { results } = MachineReadBatchResponseV1Schema.parse(response.data);
             const [{ prepareMachineAccessKeyEnvelopes }, { runSessionDataKeyPreparationDetached }] = await Promise.all([
                 import('./machineAccessGrantEnvelopeHost'),
                 import('@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass'),
             ]);
-            for (const machineId of new Set(machineIds)) {
-                if (!await isCurrent()) return;
-                await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'machine-data-key-envelopes', machineId]),
-                    () => prepareMachineAccessKeyEnvelopes({ credentials: credential, serverId: machineRuntimeServerId,
-                        serverHttpBaseUrl: machineRuntimeServerHttpBaseUrl, machineId, signal, isCredentialCurrent: isCurrent }));
-            }
+            const eligibleMachines = results.filter(result => {
+                if (result.status !== 'found') return false;
+                const { machine } = result;
+                const access = machine.access;
+                // The Home owns recipient-work projection and inherited Manage access.
+                // Keep custodian recovery eligible when the normal projection has no work fact.
+                return !(machine.recipientWorkPending === false || access?.role !== 'manage'
+                    || (access.custodian.accountId !== accountId && (access.accessState !== 'ready' || access.resourceMode !== 'e2ee')));
+            });
+            const machineConcurrency = Math.min(4, eligibleMachines.length);
+            let nextMachineIndex = 0;
+            await Promise.all(Array.from({ length: machineConcurrency }, async () => {
+                while (nextMachineIndex < eligibleMachines.length) {
+                    if (!isCurrent()) return;
+                    const result = eligibleMachines[nextMachineIndex++]!;
+                    if (result.status !== 'found') continue;
+                    const { machineId, machine } = result;
+                    await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'machine-data-key-envelopes', machineId]),
+                        () => prepareMachineAccessKeyEnvelopes({ credentials: credential, serverId: machineRuntimeServerId,
+                            serverHttpBaseUrl, machineId, signal, initialMachineRow: machine,
+                            isCredentialCurrent: isCurrent, settleOnEmptyFirstPage: true }));
+                }
+            }));
         };
-        this.machineRuntimeServerHttpBaseUrl = machineRuntimeServerHttpBaseUrl;
+        this.prepareSessionRecipientEnvelopes = async (sessionIds, signal) => {
+            if (sessionIds.length === 0) return;
+            const authority = await captureRecipientPreparationAuthority(signal);
+            // A Plain Account holds no content key, so it has nothing to deliver.
+            if (!authority?.credential.encryption) return;
+            const { credential, accountId, isCurrent, transportGeneration } = authority;
+            const [{ prepareSessionRecipientEnvelopes }, { runSessionDataKeyPreparationDetached }] = await Promise.all([
+                import('./sessionAccessGrantEnvelopeHost'),
+                import('@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass'),
+            ]);
+            const uniqueSessionIds = [...new Set(sessionIds)];
+            const sessionConcurrency = Math.min(4, uniqueSessionIds.length);
+            let nextSessionIndex = 0;
+            await Promise.all(Array.from({ length: sessionConcurrency }, async () => {
+                while (nextSessionIndex < uniqueSessionIds.length) {
+                    if (!isCurrent()) return;
+                    const sessionId = uniqueSessionIds[nextSessionIndex++]!;
+                    try {
+                        await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'session-data-key-envelopes', sessionId]),
+                            () => prepareSessionRecipientEnvelopes({ credentials: credential, sessionId, signal,
+                                serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
+                                isScopeCurrent: () => !this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration) }));
+                    } catch (error) {
+                        signal.throwIfAborted();
+                        // Delivery never holds the Account cursor: a queued `share` can outlive this
+                        // holder's Manage access, and an undelivered key stays visibly pending.
+                        logger.warn('[API MACHINE] Session recipient key delivery stopped', {
+                            sessionId, code: error instanceof Error && 'code' in error ? error.code : 'unknown',
+                        });
+                    }
+                }
+            }));
+        };
         this.machineContentContext = { codec: createMachineContentCodec(this.machine), ready: true };
         this.sessionSyncPendingInputServerContractController =
             createSessionSyncPendingInputServerContractController({
-                serverUrl: resolveServerHttpBaseUrl(),
+                get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                 token: this.token,
+                readHomeFeaturesSnapshot: this.lifecycleDependencies.getServerFeaturesSnapshot,
             });
         const rpcTransportConfig = this.machine.encryptionMode === 'plain'
             ? { encryptionMode: 'plain' as const }
@@ -1268,15 +1951,31 @@ export class ApiMachineClient {
                 encryptionKey: this.machine.encryptionKey,
                 encryptionVariant: this.machine.encryptionVariant,
             };
+        const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
+            get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); }, resolveCurrentMachineId: () => this.machine.id,
+            ...(this.lifecycleDependencies.resolveCurrentServerIdentityId
+                ? { resolveCurrentServerIdentityId: this.lifecycleDependencies.resolveCurrentServerIdentityId } : {}),
+        });
         this.machineRpcAdmissionBoundary = {
             machineId: this.machine.id,
-            resolveCustodianAccountId: (signal) => runWithServerHttpBaseUrl(machineRuntimeServerHttpBaseUrl, () => this.getAccountId(signal)),
+            isDaemonShuttingDown: this.lifecycleDependencies.managedActivity?.admissionDrain.isFinalShutdown,
+            readAgentIsolation: () => this.getAgentIsolationSnapshot(),
+            resolvePrivateWorkspaceSyncTargetExecution: input => {
+                const adapter = this.lifecycleDependencies.workspaceSyncHandoffAdapter;
+                return resolvePrivateWorkspaceSyncTargetExecution({
+                    resolvePrivateExecution: adapter?.resolvePrivateExecution,
+                    listPrivateExecutions: adapter?.listPrivateExecutions,
+                    hasRetainedRecoveryAdmission: this.lifecycleDependencies.workspaceSync?.hasRetainedRecoveryAdmission,
+                }, input);
+            },
+            resolveHomeServerIdentityId: async signal => (await resolveCurrentMachineExecutionOriginContext(signal))?.serverIdentityId ?? null,
+            resolveCustodianAccountId: (signal) => runWithServerHttpBaseUrl(readMachineRuntimeServerHttpBaseUrl(), () => this.getAccountId(signal)),
             resolveInstallationId: () => readInstallationIdentityIfExistsSync()?.installationId ?? null,
             verifyMachineAdmission: async ({ context, method, signal, custodySubjectAccountId, workspaceSyncSourceRouting, workspaceSyncSourceExecution, workspaceSyncTargetRouting, workspaceSyncSourceWriterTargetRouting, workspaceSyncSeedRouting, callerInputAuthorization }) => {
                 const installation = readInstallationIdentityIfExistsSync();
                 if (!installation || !workspaceSyncSourceRouting && !workspaceSyncTargetRouting && !workspaceSyncSourceWriterTargetRouting && !workspaceSyncSeedRouting
                     && installation.installationId !== context.installationId) return false;
-                return verifyMachineRpcAdmissionCurrent({ context, method,
+                return readMachineRpcAdmissionCurrent({ context, method,
                     ...(workspaceSyncSeedRouting ? { workspaceSyncSeedRouting,
                         workspaceSyncSeedReceiver: { machineId: this.machine.id, installationId: installation.installationId,
                             accountId: readAccountIdFromToken(this.token) ?? '' },
@@ -1285,17 +1984,19 @@ export class ApiMachineClient {
                     ...(workspaceSyncSourceExecution?.originalActionEnvelope && callerInputAuthorization ? { callerInputAuthorization } : {}),
                     ...(custodySubjectAccountId !== undefined ? { custodySubjectAccountId } : {}),
                     ...(workspaceSyncSourceRouting ? { workspaceSyncSourceRouting,
-                        workspaceSyncSourceReceiver: { machineId: this.machine.id, installationId: installation.installationId },
+                        workspaceSyncSourceReceiver: { machineId: this.machine.id, installationId: installation.installationId,
+                            accountId: readAccountIdFromToken(this.token) ?? '' },
                         ...(callerInputAuthorization ? { callerInputAuthorization } : {}) } : {}),
                     ...(workspaceSyncTargetRouting ? { workspaceSyncTargetRouting,
-                        workspaceSyncTargetReceiver: { machineId: this.machine.id, installationId: installation.installationId } } : {}),
+                        workspaceSyncTargetReceiver: { machineId: this.machine.id, installationId: installation.installationId,
+                            accountId: readAccountIdFromToken(this.token) ?? '' } } : {}),
                     ...(workspaceSyncSourceWriterTargetRouting ? { workspaceSyncSourceWriterTargetRouting,
                         ...(!workspaceSyncTargetRouting ? { workspaceSyncSourceWriterTargetReceiver: {
                             machineId: this.machine.id, installationId: installation.installationId,
                             accountId: readAccountIdFromToken(this.token) ?? '' } } : {}),
                         ...(callerInputAuthorization ? { callerInputAuthorization } : {}) } : {}),
                     privateKey: installation.privateKey, daemonToken: this.token,
-                    serverHttpBaseUrl: machineRuntimeServerHttpBaseUrl,
+                    serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
                     ...(signal ? { signal } : {}),
                 });
             },
@@ -1311,28 +2012,46 @@ export class ApiMachineClient {
                 const installation = readInstallationIdentityIfExistsSync();
                 if (!credentials || credentials.token !== this.token || !accountId || !installation || !authorization.authentication || signal.aborted
                     || this.projectionSchedulingClosed) return null;
-                const context = { actorAccountId: accountId, custodianAccountId: accountId, machineId: this.machine.id,
-                    installationId: installation.installationId, role: 'manage' as const, encryptionMode: this.machine.encryptionMode ?? 'e2ee' };
-                const sessionDecision = { sessionId: authorization.sessionId, actor: authorization.actor,
-                    authentication: authorization.authentication };
+                // Home admitted this decision request (its approver and Session) before relaying it over
+                // the authenticated Machine socket; the daemon keeps only its own binding facts here.
                 const isCurrent = async () => !signal.aborted && !this.projectionSchedulingClosed
                     && sameStoredCredentials(credentials, await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null))
-                    && readInstallationIdentityIfExistsSync()?.installationId === installation.installationId
-                    && await verifyMachineRpcAdmissionCurrent({ context,
-                        method: `${authorization.sessionId}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`, sessionDecision,
-                        privateKey: installation.privateKey, daemonToken: credentials.token,
-                        serverHttpBaseUrl: machineRuntimeServerHttpBaseUrl, signal });
+                    && readInstallationIdentityIfExistsSync()?.installationId === installation.installationId;
                 if (!await isCurrent()) return null;
-                const transport = await runWithServerHttpBaseUrl(machineRuntimeServerHttpBaseUrl, () => resolveSessionTransportContext({
+                const transport = await runWithServerHttpBaseUrl(readMachineRuntimeServerHttpBaseUrl(), () => resolveSessionTransportContext({
+                    reason: 'session-control',
                     credentials, idOrPrefix: authorization.sessionId, signal,
                 }));
                 if (!transport.ok || transport.sessionId !== authorization.sessionId) return null;
                 return { content: resolveSessionRpcContent(transport), isCurrent };
             },
+            resolveSessionBrowserContent: async ({ authorization, signal }) => {
+                if (signal.aborted || this.projectionSchedulingClosed) return null;
+                const requesterOwner = this.lifecycleDependencies.requesterSessionRuntime;
+                const requester = requesterOwner?.serverId === machineRuntimeServerId
+                    ? await requesterOwner.resolve(authorization.sessionId, undefined, signal) : null;
+                try {
+                    const birth = requester?.bootstrap;
+                    if (birth && (birth.getBoundSessionId() !== authorization.sessionId
+                        || birth.attribution.serverId !== machineRuntimeServerId
+                        || birth.attribution.machineId !== this.machine.id
+                        || birth.attribution.installationId !== this.machineRuntimeInstallationId
+                        || birth.serverHttpBaseUrl !== readMachineRuntimeServerHttpBaseUrl())) return null;
+                    const credentials = birth?.credentials ?? await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null);
+                    if (!credentials || !birth && credentials.token !== this.token) return null;
+                    const transport = await runWithServerHttpBaseUrl(birth?.serverHttpBaseUrl ?? readMachineRuntimeServerHttpBaseUrl(), () => resolveSessionTransportContext({
+                        reason: 'session-control', credentials, idOrPrefix: authorization.sessionId, exact: true, signal,
+                    }));
+                    return !transport.ok ? null : createMachineContentCodec(transport.mode === 'plain'
+                        ? { encryptionMode: 'plain' } : transport.ctx);
+                } finally {
+                    if (requester) await requesterOwner!.release(requester);
+                }
+            },
             prepareRequesterAccountContext: (input) => this.externalActionIngressOwner?.prepareRequesterAccountContext?.(input)
                 ?? Promise.resolve(null),
             resolveExternalActionEncryption: (signal, authorization) => this.resolveExternalActionEncryption(signal, authorization),
-            authorizeRequest: (request) => authorizeMachineRpcRequest(request, this.machineRpcAdmissionBoundary),
+            authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, this.machineRpcAdmissionBoundary, source),
             projectTransportAcknowledgement: projectMachineRpcTransportAcknowledgement,
             onRegistrationError: (error) => {
                 const probe = classifyTransportErrorToProbeResult(error);
@@ -1353,14 +2072,57 @@ export class ApiMachineClient {
                     transportGeneration,
                     timeoutMs: 0,
                 }).then((result) => {
-                    if (result.readiness.status === 'ready' && !result.ready) {
+                    if (result.retryPublication) {
                         this.retryMachineControlReadinessPublication({ socket, transportGeneration });
                     }
                 });
             },
         });
+        registerMachineLiveStreamSourceAdmissionHandler(this.rpcHandlerManager, {
+            machineId: this.machine.id,
+            resolveComputer: () => this.devicesRoleRoutes?.resolveComputer?.() ?? null,
+            resolveBrowser: () => this.devicesRoleRoutes?.browserControl ?? null,
+            resolveCaptureRegistry: () => this.lifecycleDependencies.liveStreamCaptureRegistry ?? null,
+            readHomeServerIdentityId: () => this.lifecycleDependencies.resolveCurrentServerIdentityId?.(),
+            readInstallationIdentity: readInstallationIdentityIfExistsSync,
+        });
+        registerDaemonMachineAgentIsolationRpcHandlers(this.rpcHandlerManager, {
+            runActionOperation: request => this.runActionOperation(request),
+            read: () => this.getAgentIsolationSnapshot(),
+            readCanonicalHomeServerIdentityId: () => this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? null,
+            target: () => {
+                const custodianAccountId = readAccountIdFromToken(this.token);
+                const installationId = this.machineRuntimeInstallationId;
+                return custodianAccountId && installationId ? { serverId: this.machineRuntimeServerId,
+                    machineId: this.machine.id, installationId, custodianAccountId } : null;
+            },
+        });
+        registerDaemonCommittedServiceHealthDeliveryRpcHandler(this.rpcHandlerManager, {
+            target: () => {
+                const custodianAccountId = readAccountIdFromToken(this.token);
+                const installationId = this.machineRuntimeInstallationId;
+                return custodianAccountId && installationId ? { serverId: this.machineRuntimeServerId,
+                    machineId: this.machine.id, installationId, custodianAccountId } : null;
+            },
+            resolveRuntime: async ingress => {
+                const runtime = await this.resolveOwnSessionRuntime(ingress);
+                const isCurrent = runtime?.isCurrent;
+                return runtime?.credentials && isCurrent ? { credentials: runtime.credentials, accountId: runtime.accountId,
+                    serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+                    machineId: runtime.machineId, isCurrent } : null;
+            },
+        });
         const operationInstallation = readInstallationIdentityIfExistsSync();
+        const actionOperationPublisher = createActionOperationSnapshotPublisher({
+            resolveAccountId: async () => await this.getAccountId(),
+            get serverBaseUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
+            readCredentials: async () => this.projectionSchedulingClosed || configuration.activeServerId !== machineRuntimeServerId
+                ? null : await readStoredCredentialsForServerId(machineRuntimeServerId),
+            publishContent: content => { emitActionOperationSnapshotV1({ socket: this.socket, machineId: this.machine.id, content }); },
+        });
         this.actionOperationRuntime = createHostActionOperationRuntime({
+            ...(this.lifecycleDependencies.projectOpenReceiptPersistence !== undefined
+                ? { projectOpenReceiptPersistence: this.lifecycleDependencies.projectOpenReceiptPersistence } : {}),
             serverId: configuration.activeServerId,
             machineId: this.machine.id,
             ...(operationInstallation ? { custodyBinding: {
@@ -1369,15 +2131,14 @@ export class ApiMachineClient {
             resolveAccountId: async () => await this.getAccountId(),
             ...(this.lifecycleDependencies.onProjectOperationInspection
                 ? { onInspection: this.lifecycleDependencies.onProjectOperationInspection } : {}),
-            publishSnapshot: createActionOperationSnapshotPublisher({
-                resolveAccountId: async () => await this.getAccountId(),
-                serverBaseUrl: machineRuntimeServerHttpBaseUrl,
-                readCredentials: async () => this.projectionSchedulingClosed || configuration.activeServerId !== machineRuntimeServerId
-                    ? null : await readStoredCredentialsForServerId(machineRuntimeServerId),
-                publishContent: (content) => emitActionOperationSnapshotV1({
-                    socket: this.socket, machineId: this.machine.id, content,
-                }),
-            }),
+            onBackupOutcome: (payload, scope) => {
+                // Account-scoped broker facts must stay with the connection Account.
+                void this.getAccountId().then(async accountId => {
+                    if (accountId !== scope.accountId) return;
+                    await this.publishMachineResourceOutcome(payload);
+                }).catch(error => logger.warn('Backup outcome event publication failed', error));
+            },
+            publishSnapshot: actionOperationPublisher,
             supportsCoreCancellation: (actionId, input) => {
                 if (actionId !== 'session.spawn_new') return true;
                 if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
@@ -1391,12 +2152,86 @@ export class ApiMachineClient {
             },
         });
 
-        this.machineRpcWorkingDirectory = resolveMachineRpcWorkingDirectory();
-        this.filesystemAccessPolicy = resolveFilesystemAccessPolicy();
-        const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
-            serverUrl: resolveServerHttpBaseUrl(),
-            resolveCurrentMachineId: () => this.machine.id,
+        this.scheduledObservation = registerDaemonScheduledRpcHandlers(this.rpcHandlerManager, {
+            machineId: this.machine.id, accountId: readAccountIdFromToken(this.token) ?? undefined,
         });
+        this.machineRpcWorkingDirectory = resolveMachineRpcWorkingDirectory();
+        const reboot = this.lifecycleDependencies.machineReboot;
+        const managedActivity = this.lifecycleDependencies.managedActivity;
+        if (reboot && managedActivity) {
+            const routes: DaemonMachineRebootRoutes = { ...reboot,
+                inventory: managedActivity.activity, admissionDrain: managedActivity.admissionDrain,
+                target: () => {
+                    const installationId = this.machineRuntimeInstallationId;
+                    const custodianAccountId = readAccountIdFromToken(this.token);
+                    return !this.projectionSchedulingClosed && this.machineContentReady && installationId && custodianAccountId
+                        && configuration.activeServerId === this.machineRuntimeServerId
+                        && readInstallationIdentityIfExistsSync()?.installationId === installationId
+                        ? { serverId: this.machineRuntimeServerId, machineId: this.machine.id, installationId, custodianAccountId } : null;
+                },
+            };
+            this.machineRebootAction = createMachineRebootAction({ routes, operations: this.actionOperationRuntime,
+                captureElevation: () => {
+                    const installationId = routes.target()?.installationId;
+                    if (!installationId) throw new Error('admission_unavailable');
+                    return { ...this.captureMachineAdminAccess(), installationId, ...resolveMachineEffectCli(),
+                        ...(reboot.spawnElevation ? { spawn: reboot.spawnElevation } : {}) };
+                },
+            });
+        }
+        // Always register independently of service observation/launcher presence.
+        // Resolution is late through the incumbent receiving credential factory;
+        // no raw power handler or self-invocation is installed alongside it.
+        registerActionSpecRpcHandlers<'machines.reboot'>({
+            rpcHandlerManager: this.rpcHandlerManager, actionIds: ['machines.reboot'],
+            targetMachineId: this.machine.id, defaultMachineTarget: true,
+            observeExecution: this.actionOperationRuntime.observeExecution,
+            resolveActionExecutor: request => this.hostResourceRoutes?.resolveLauncherActionExecutor?.(request)
+                ?? { execute: async () => ({ ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' }) },
+        });
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.MACHINES_SECURITY_INSPECT, async (raw, context) => {
+            const request = MachineSecurityInspectInputV1Schema.safeParse(raw);
+            if (!request.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+            const admission = context?.machineAdmission;
+            if (!admission) return { ok: false, errorCode: 'machine_access_denied', error: 'machine_access_denied' };
+            if (admission.machineId !== this.machine.id || request.data.machineId !== admission.machineId) {
+                return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
+            }
+            const { projectMachineSecurity } = await import('@/machines/security/projectMachineSecurity');
+            const canManage = admission.role === 'manage';
+            const generation = this.activeTransportGeneration;
+            const settled = request.data.observation === 'settled';
+            const adminMode = this.machine.metadata?.adminAccess?.mode;
+            const reachability = this.getMachineReachabilitySnapshot();
+            const prior = this.machineSecurityHostObservation;
+            const cachedHost = settled && prior?.transportGeneration === generation && prior.adminMode === adminMode
+                    && sameStrictJsonValue(prior.adminObservation, this.getMachineAdminAccessRights().observation)
+                    && sameStrictJsonValue(prior.reachability, reachability) ? prior.fact : undefined;
+            const [updates, host] = await Promise.all([
+                settled ? this.getMachineSetupObservationSnapshot()?.updates
+                    ?? { status: 'unavailable' as const, reason: 'required_fact_unavailable' as const }
+                    : this.refreshMachineSetupUpdates({ signal: context.signal }),
+                cachedHost ?? this.inspectMachineSecurityHost(context.signal),
+            ]);
+            context.signal.throwIfAborted();
+            if (!cachedHost && host && generation === this.activeTransportGeneration) {
+                this.machineSecurityHostObservation = { transportGeneration: generation, adminMode,
+                    adminObservation: this.getMachineAdminAccessRights().observation, reachability, fact: host };
+            }
+            const { heldPackages, ...publicUpdates } = updates;
+            const agentUse = this.lifecycleDependencies.readMachineSecurityAgentUse?.();
+            const isolationStatus = agentUse === true ? this.getAgentIsolationSnapshot().status : undefined;
+            const isolation = agentUse === false ? { kind: 'not_applicable' as const }
+                : isolationStatus?.kind === 'effective' ? { kind: 'effective' as const }
+                    : isolationStatus?.kind === 'disabled' || isolationStatus?.kind === 'enable_required'
+                        ? { kind: 'ineffective' as const } : undefined;
+            return projectMachineSecurity({
+                machineId: admission.machineId, canManage, host, isolation,
+                updates: canManage && heldPackages ? { ...publicUpdates, heldPackages } : publicUpdates,
+                privateRoutes: this.lifecycleDependencies.readMachineSecurityPrivateRoutes?.(admission),
+            });
+        });
+        this.filesystemAccessPolicy = resolveFilesystemAccessPolicy();
         const resolveWorkspaceMutationActionExecutor = (): RpcActionExecutor | null => this.externalActionIngressOwner && !this.projectionSchedulingClosed ? {
                 execute: async (actionId, input, context) => {
                     const owner = this.externalActionIngressOwner;
@@ -1412,6 +2247,7 @@ export class ApiMachineClient {
                         ok: false, errorCode: 'workspace_file_replace_requester_unavailable', error: 'The verified workspace replacement requester is unavailable',
                     };
                     // The owner admits signed-root Actions only; a human-secret or internal Action id is refused here.
+                    const { SignedRootActionIdSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
                     const signedRootActionId = SignedRootActionIdSchema.safeParse(actionId);
                     if (!signedRootActionId.success) return {
                         ok: false, errorCode: 'workspace_action_not_admitted', error: 'The Action is not admitted on this Machine',
@@ -1421,6 +2257,12 @@ export class ApiMachineClient {
                 },
             } : null;
         registerSessionHandlers(this.rpcHandlerManager, this.machineRpcWorkingDirectory, {
+            // The devices Machine role owns these families here (`replaceDevicesRoleRoutes`).
+            registerDeviceFamilies: false,
+            nativeOperationRuntime: { prepareNativeOperation: input => this.prepareNativeOperation(input) },
+            readAgentIsolation: () => this.getAgentIsolationSnapshot(),
+            resolveHostHomeServerIdentityId: async signal => (await resolveCurrentMachineExecutionOriginContext(signal))?.serverIdentityId ?? null,
+            filesystemEffectAdmission: this.filesystemEffectAdmission,
             workspaceFileReplaceMachineId: this.machine.id,
             resolveWorkspaceFileReplaceActionExecutor: resolveWorkspaceMutationActionExecutor,
             executionBudgetRegistry: this.executionBudgetRegistry,
@@ -1446,7 +2288,29 @@ export class ApiMachineClient {
                 resolveCurrentTarget: async ({ signal }) => await resolveCurrentMachineExecutionOriginContext(signal),
             },
             daemonContributionRegistryProjection: {
+                readMachineMetadataSnapshot: machineId => machineId === this.machine.id
+                    ? this.getMachineMetadataSnapshot() : undefined,
+                resolveHostActionExecutor: request => this.hostResourceRoutes?.resolveLauncherActionExecutor?.(request)
+                    ?? { execute: async () => ({ ok: false as const, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' }) },
+                readHostResourceAccountId: () => this.hostResourceRoutes?.accountId ?? null,
                 resolveAccountPluginExecutionSelection: this.resolveAccountPluginExecutionSelection,
+                resolveActionAutomationContext: async ({ machineAdmission, signal }) => {
+                    if (!machineAdmission || machineAdmission.machineId !== this.machine.id
+                        || machineAdmission.installationId !== this.machineRuntimeInstallationId) return undefined;
+                    const runtime = await this.resolveInstalledAccountRuntime(signal, machineAdmission.actorAccountId);
+                    if (!runtime) return undefined;
+                    const origin = await resolveCurrentMachineExecutionOriginContext(signal);
+                    if (!origin) return undefined;
+                    const { createCliActionDeps } = await import('@/session/actions/createCliActionDeps');
+                    const { actionAutomations } = createCliActionDeps({
+                        credentials: runtime.credentials, token: runtime.credentials.token,
+                        serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+                        serverIdentityId: origin.serverIdentityId, isCredentialCurrent: runtime.isCurrent,
+                        sessionId: '', mode: 'plain', ctx: null,
+                    });
+                    return { actionAutomationPort: actionAutomations, serverId: runtime.serverId,
+                        serverIdentityId: origin.serverIdentityId, externalActionTarget: { kind: 'machine', machineId: runtime.machineId } };
+                },
                 requestCurrentIntent: async request => {
                     const reportUnavailable: NonNullable<typeof request.reportUnavailable> = reason => {
                         logger.debug('[RPC] Target Action current intent unavailable', {
@@ -1469,10 +2333,11 @@ export class ApiMachineClient {
                 },
                 resolveCaptureRegistry: () => this.lifecycleDependencies.liveStreamCaptureRegistry ?? null,
                 observePluginExecution: this.actionOperationRuntime.observePluginExecution,
-                resolveServerFeaturesSnapshot: async () => (
-                    await this.lifecycleDependencies.resolveServerFeaturesSnapshot?.()
-                    ?? await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() })
-                ),
+                createFileDownloadPublisher: context => this.createFileDownloadPublisher(this.machineRuntimeServerId,
+                    buildActionExecutorContextForRpc({ ...context, serverId: this.machineRuntimeServerId,
+                        externalActionTarget: { kind: 'machine', machineId: this.machine.id } })),
+                resolveServerFeaturesSnapshot: () => this.readObservedServerFeaturesSnapshot(
+                    () => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() })),
                 resolvePluginProjectionExecutionOriginContext: async () =>
                     await resolveCurrentMachineExecutionOriginContext(),
                 resolveMessageActionReference: async ({ reference, signal }) => {
@@ -1499,9 +2364,17 @@ export class ApiMachineClient {
             },
         });
         registerLanguageIntelligenceHandlers(this.rpcHandlerManager, this.machineRpcWorkingDirectory, {
+            effectAdmission: this.filesystemEffectAdmission,
             accessPolicy: this.filesystemAccessPolicy,
             serverId: this.machineRuntimeServerId,
+            resolveHomeServerIdentityId: this.machineRpcAdmissionBoundary.resolveHomeServerIdentityId,
             machineId: this.machine.id, resolveActionExecutor: resolveWorkspaceMutationActionExecutor,
+            inlineSuggestionDependencies: {
+                getServerFeaturesSnapshot: () => this.readObservedServerFeaturesSnapshot(
+                    () => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() })),
+                resolveSharedGateway: createMachineSharedProviderGatewayResolver({ machineId: this.machine.id,
+                    readAccountId: () => readAccountIdFromToken(this.token), readOrigin: resolveCurrentMachineExecutionOriginContext }),
+            },
         });
         registerAutomationReplyHandoffRpcHandler(this.rpcHandlerManager, {
             machineId: this.machine.id,
@@ -1546,6 +2419,8 @@ export class ApiMachineClient {
             machineId: this.machine.id,
         });
         const fileSystemHandlers = registerFileSystemHandlers(this.rpcHandlerManager, this.machineRpcWorkingDirectory, {
+            effectAdmission: this.filesystemEffectAdmission,
+            prepareNativeTransfer: context => this.prepareNativeFilesystemTransfer(context),
             resolveSessionWorkingDirectory: this.lifecycleDependencies.resolveHostedSessionWorkingDirectory,
             accessPolicy: this.filesystemAccessPolicy,
             getAdditionalAllowedReadDirs: () => this.additionalAllowedReadDirs,
@@ -1559,7 +2434,7 @@ export class ApiMachineClient {
                         ok: false, errorCode: 'filesystem_action_owner_unavailable',
                         error: 'The current filesystem Action owner is unavailable',
                     };
-                    if (context?.serverId && context.serverId !== owner.currentServerId) return {
+                    if (context?.serverId && !await this.isNativeWorkspaceHomeCurrent(owner.currentServerId, context)) return {
                         ok: false, errorCode: 'target_unavailable', error: 'Filesystem target is unavailable',
                     };
                     const requesterAccountId = context?.runtimeAccountId?.trim()
@@ -1584,37 +2459,76 @@ export class ApiMachineClient {
             },
         });
         this.hostLocalUploadRpc = fileSystemHandlers.localUploadRpc;
-        this.fileSystemTransferRelayOwner = {
-            store: fileSystemHandlers.transferSessionStore,
-            lifecycle: createTransferSessionLifecycle({
-                store: fileSystemHandlers.transferSessionStore,
-                chunkSizeBytes: configuration.filesTransferChunkBytes,
-            }),
-        };
+        this.rawTransferHandlers = fileSystemHandlers.rawTransferHandlers;
+        this.fileSystemTransferSessionStore = fileSystemHandlers.transferSessionStore;
         registerMachineFileBrowserHandlers({
             rpcHandlerManager: this.rpcHandlerManager,
+            effectAdmission: this.filesystemEffectAdmission,
             workingDirectory: this.machineRpcWorkingDirectory,
             accessPolicy: this.filesystemAccessPolicy,
+            deps: { openManagedProjectWorkspace: this.lifecycleDependencies.openManagedProjectWorkspace },
         });
-        registerWorkspaceAnchorHandlers(this.rpcHandlerManager, {
+        registerWorkspaceAnchorHandlers(createFilesystemEffectRpcRegistrar(this.rpcHandlerManager, this.filesystemEffectAdmission), {
             defaultDirectory: this.machineRpcWorkingDirectory,
             accessPolicy: this.filesystemAccessPolicy,
         });
-        registerWorkspaceFaviconHandlers(this.rpcHandlerManager, {
+        registerWorkspaceFaviconHandlers(createFilesystemEffectRpcRegistrar(this.rpcHandlerManager, this.filesystemEffectAdmission), {
             defaultDirectory: this.machineRpcWorkingDirectory,
             accessPolicy: this.filesystemAccessPolicy,
+        });
+        registerManagedRepositoryHookFromHome({
+            rpc: this.rpcHandlerManager,
+            readCredentials: async () => {
+                if (configuration.activeServerId !== machineRuntimeServerId || this.projectionSchedulingClosed) return null;
+                const credentials = await readStoredCredentialsForServerId(machineRuntimeServerId);
+                return credentials?.token === this.token ? credentials : null;
+            },
         });
         registerMachineConnectedAccountRpcHandlers({
             rpcHandlerManager: this.rpcHandlerManager,
             machineId: this.machine.id,
             getRuntime: () => this.connectedAccountDaemonRuntime,
             getPoolSelectionRead: () => this.connectedServicePoolSelectionRead,
+            getTeamCredentialQuotaRead: () => this.teamCredentialQuotaRead,
         });
         // SCM must be machine-scoped so the UI can view diffs/logs and perform staging/commit operations
         // even when no session is currently active.
         registerScmHandlers(this.rpcHandlerManager, this.machineRpcWorkingDirectory, {
+            resolveProjectRuntime: ingress => this.resolveProjectFiniteRuntime(ingress),
+            readManagedProjectRepository: async (workspace, ingress) => {
+                const accountId = ingress.machineAdmission?.actorAccountId;
+                if (!accountId) return { kind: 'unavailable' };
+                const runtime = await this.resolveInstalledAccountRuntime(ingress.signal, accountId);
+                if (!runtime) return { kind: 'unavailable' };
+                const accepted = await readAcceptedManagedWorkspaceRef(runtime, workspace, ingress.signal, 'project').catch(() => null);
+                if (!accepted) return { kind: 'unavailable' };
+                const { projectWorkspaceRefV1 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
+                const { resolveProjectContextSourceV1 } = await import('@happier-dev/protocol/projects/projectListProjectionV1');
+                const source = resolveProjectContextSourceV1({ projectRef: projectWorkspaceRefV1(accepted.ref),
+                    workspaceRefs: accepted.workspaceRefs, organizationPresent: false });
+                if (source.kind === 'personal') return { kind: 'missing' };
+                if (source.kind !== 'source') return { kind: 'unavailable' };
+                const { createCliProjectSourceActionDeps } = await import('@/session/actions/projectSourceActionDeps');
+                const projectSources = createCliProjectSourceActionDeps({ serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+                    admitAccount: async serverId => serverId === runtime.serverId && await runtime.isCurrent() ? null
+                        : { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' },
+                    resolveRequestHeaders: () => ({ Authorization: `Bearer ${runtime.credentials.token}` }),
+                });
+                const result = await projectSources.projectSourcesRead!({ serverId: runtime.serverId, sourceId: source.sourceId },
+                    { authority: ingress.callerAuthority, signal: ingress.signal });
+                if (!result.ok) return { kind: 'unavailable' };
+                const repository = result.source.repository;
+                return repository ? { kind: 'recorded', repository } : { kind: 'missing' };
+            },
             accessPolicy: this.filesystemAccessPolicy,
             machineId: this.machine.id,
+            selectWorkspaceSource: (context, input) => this.filesystemEffectAdmission.selectWorkspaceSource(context, input),
+            admitWorkspaceSource: this.filesystemEffectAdmission.rpc,
+            resolveRequester: this.filesystemEffectAdmission.resolveRpcRequester,
+            nativeOperationRuntime: { prepareNativeOperation: input => this.prepareNativeOperation(input),
+                readMemberFolderOwner: (path, ownHomeAccountId) => this.readMemberFolderOwner(path, ownHomeAccountId) },
+            prepareRequesterCredentials: async (requesterAccount, signal) => await prepareRequesterOperationMaterial({
+                requesterAccount, reloadController: pluginReloadController, signal }),
             deliverFileAtRevision: async (request, response, signal) => await deliverScmFileAtRevision({ request, response, signal,
                 ...(this.lifecycleDependencies.directPeerServerLifecycle ? { lifecycle: this.lifecycleDependencies.directPeerServerLifecycle } : {}) }),
             prepareFileBytesExport: async input => {
@@ -1635,10 +2549,8 @@ export class ApiMachineClient {
         requestShutdown,
         memory,
         daemonServerWorkScheduler,
-        voiceInference,
         machineTransferChannel,
-        transferRelayV2Channel,
-        directPeerTransfer,
+        clearHandoffExport,
         directTransferImport,
         directTransferExport,
         preparedMachineTransfer,
@@ -1646,6 +2558,7 @@ export class ApiMachineClient {
         externalActionIngressOwner?: ExternalActionIngressOwner;
         sessionPendingResetStartInstalled?: boolean;
     }>): MachineRpcLifecycleRegistration {
+        const readMachineRuntimeServerHttpBaseUrl = this.readMachineRuntimeServerHttpBaseUrl;
         const executionRunRuntimeAccountId = readAccountIdFromToken(this.token) ?? undefined;
         const executionRunServerId = this.machineRuntimeServerId;
         const executionRunAccountOwnerCurrent = () => !this.projectionSchedulingClosed
@@ -1663,30 +2576,70 @@ export class ApiMachineClient {
                 : null;
         };
         const callHandoffMachine: typeof callMachineRpc = async input => {
-            const preflight = input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET
-                || input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3;
+            const privateBootstrap = input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3
+                || input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3;
+            const preflight = privateBootstrap || input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET;
             // Native preflight bootstrap needs Home-stamped admission even for a local target.
-            if (input.machineId === this.machine.id && !input.externalAction
-                && input.method !== RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3) {
+            if (input.machineId === this.machine.id && !input.externalAction && !privateBootstrap) {
                 return await this.rpcHandlerManager.invokeLocal(input.method, input.request,
                     input.signal ? { signal: input.signal } : undefined);
             }
             return preflight ? await callExactMachineRpc(input) : await callMachineRpc(input);
         };
         let executionRunAccountSettings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'] | null = null;
+        // Qualify the physical host once for this transport lifetime. An admitted
+        // Run still selects its own requester from its private Account holder.
+        const readExecutionRunHomeIdentity = () => this.lifecycleDependencies.resolveCurrentServerIdentityId
+            ? this.lifecycleDependencies.resolveCurrentServerIdentityId()
+            : resolveServerProfileHomeIdentityId(executionRunServerId);
+        const executionRunHomeIdentity = readExecutionRunHomeIdentity();
+        let hostExecutionCustody: Promise<import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostRequesterExecutionIdentity> | undefined;
+        let hostExecutionCredentials: StoredCredentials | null = null;
+        const hostExecutionCurrent = async () => executionRunAccountOwnerCurrent()
+            && Boolean(await executionRunHomeIdentity) && await readExecutionRunHomeIdentity() === await executionRunHomeIdentity
+            && readInstallationIdentityIfExistsSync()?.installationId === this.machineRuntimeInstallationId
+            && hostExecutionCredentials !== null
+            && sameStoredCredentials(hostExecutionCredentials, await readExecutionRunAccountCredentials());
+        const readHostAgentExecutionContext: NonNullable<import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver['readAgentExecutionContext']> = async signal => {
+            signal?.throwIfAborted();
+            if (!hostExecutionCustody) {
+                hostExecutionCustody = (async () => {
+                    hostExecutionCredentials = await readExecutionRunAccountCredentials();
+                    // Load only after host initialization: this owner reaches the
+                    // public SDK and must not introduce a transport import cycle.
+                    const { readHostAccountExecutionIdentity } = await import('@/daemon/agentIsolation/agentIsolationAccountCustody');
+                    return await readHostAccountExecutionIdentity({ kind: 'agent', credentials: hostExecutionCredentials,
+                        catalogCredentials: hostExecutionCredentials, machineId: this.machine.id,
+                        hostHomeServerIdentityId: await executionRunHomeIdentity,
+                        serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+                        isCurrent: hostExecutionCurrent, signal });
+                })();
+            }
+            const requesterIdentity = await hostExecutionCustody.catch(error => {
+                hostExecutionCustody = undefined;
+                throw error;
+            });
+            signal?.throwIfAborted();
+            if (requesterIdentity.kind === 'unknown') { hostExecutionCustody = undefined; return null; }
+            if (!await hostExecutionCurrent()) return null;
+            if (requesterIdentity.kind === 'owner_person') return null;
+            return { requesterIdentity, isolationEnabled: this.getAgentIsolationSnapshot().enabled };
+        };
         const resolveExecutionRunAccountSettingsSnapshot = createExecutionRunAccountSettingsSnapshotResolver({
-            machineId: this.machine.id, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+            machineId: this.machine.id, get serverHttpBaseUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
             readCredentials: readExecutionRunAccountCredentials, isOwnerCurrent: executionRunAccountOwnerCurrent,
+            readHostAgentExecutionContext,
             onSettings: settings => { executionRunAccountSettings = settings; },
         });
         const previousAccountSnapshots = this.executionRunAccountSnapshots;
         this.executionRunAccountSnapshots = resolveExecutionRunAccountSettingsSnapshot;
         void previousAccountSnapshots?.dispose();
         const workSummaryInstallation = readInstallationIdentityIfExistsSync();
-        const workSummaryAccess = createAccountServerActionDeps({ token: this.token,
-            serverId: executionRunServerId, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+        const readMachineAccess = (signal: AbortSignal) => createAccountServerActionDeps({ token: this.token,
+            serverId: executionRunServerId, serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
             isCredentialCurrent: async () => (await readStoredCredentialsForServerId(executionRunServerId).catch(() => null))?.token === this.token,
-        });
+        }).machineAccessAction!({ actionId: 'machines.access.grants.list',
+            input: { serverId: executionRunServerId, machineId: this.machine.id }, context: { surface: 'cli', serverId: executionRunServerId }, signal });
         const executionRunApprovalDeps = createExecutionRunRpcApprovalDeps({ readCredentials: async () => {
             const credentials = await readStoredCredentialsForServerId(executionRunServerId).catch(() => null);
             return credentials?.token === this.token ? credentials : null;
@@ -1700,9 +2653,26 @@ export class ApiMachineClient {
             deps?.externalActionIngressOwner?.externalActionMachineRequestPrivateKey !== undefined;
         this.agentCatalogObservation = deps?.agentCatalogObservation ?? null;
         const resolveExternalActionOrigin = createCurrentMachineExecutionOriginContextResolver({
-            serverUrl: resolveServerHttpBaseUrl(),
+            get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
             resolveCurrentMachineId: () => this.machine.id,
+            ...(this.lifecycleDependencies.resolveCurrentServerIdentityId
+                ? { resolveCurrentServerIdentityId: this.lifecycleDependencies.resolveCurrentServerIdentityId } : {}),
         });
+        // The raw registrar admits through the same physical filesystem owner;
+        // retain that exact ingress through every later byte/mutation phase.
+        const rawFilesystemScope = (rootPath: string, context?: import('./rpc/types').RpcHandlerContext) => {
+            if (!context?.machineAdmission || !context.verifyMachineAdmissionCurrent) throw Object.assign(
+                new Error('Requester-bound filesystem IO is unavailable on this Machine'),
+                { errorCode: 'filesystem_identity_custody_unavailable' });
+            return { rootPath, requesterAccountId: context.machineAdmission.actorAccountId,
+                assertCurrentAuthority: async () => {
+                    context.signal.throwIfAborted();
+                    if (!await context.verifyMachineAdmissionCurrent!()) throw Object.assign(
+                        new Error('Filesystem requester admission is no longer current'),
+                        { errorCode: 'filesystem_identity_custody_unavailable' });
+                    context.signal.throwIfAborted();
+                } };
+        };
         const machineRpcLifecycleRegistration = registerMachineRpcHandlers({
             rpcHandlerManager: this.rpcHandlerManager,
             handlers: {
@@ -1717,13 +2687,13 @@ export class ApiMachineClient {
                 requestShutdown,
                 ...(memory ? { memory } : {}),
                 ...(daemonServerWorkScheduler ? { daemonServerWorkScheduler } : {}),
-                ...(voiceInference ? { voiceInference } : {}),
                 ...(machineTransferChannel ? { machineTransferChannel } : {}),
-                ...(transferRelayV2Channel ? { transferRelayV2Channel } : {}),
-                ...(directPeerTransfer ? { directPeerTransfer } : {}),
+                ...(clearHandoffExport ? { clearHandoffExport } : {}),
                 ...(directTransferImport ? { directTransferImport } : {}),
                 ...(directTransferExport ? { directTransferExport } : {}),
-                ...(preparedMachineTransfer ? { preparedMachineTransfer } : {}),
+                ...(preparedMachineTransfer ? { preparedMachineTransfer: {
+                    ...preparedMachineTransfer, rawTransferHandlers: this.rawTransferHandlers,
+                } } : {}),
             },
             deps: {
                 ...deps,
@@ -1737,7 +2707,7 @@ export class ApiMachineClient {
                 sessionHandoffPreflight: {
                     readCredentials: readExecutionRunAccountCredentials,
                     callMachine: createSessionHandoffPreflightMachineRpc({ callMachine: callHandoffMachine,
-                        authorization: { serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+                        authorization: { get serverHttpBaseUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                             readSourceInstallation: readHandoffSourceInstallation } }),
                 },
                 ...(deps?.deviceLocalSecretStorage && workSummaryInstallation && executionRunRuntimeAccountId ? {
@@ -1745,9 +2715,10 @@ export class ApiMachineClient {
                         authority: { serverId: executionRunServerId, accountId: executionRunRuntimeAccountId, machineId: this.machine.id },
                         installationId: workSummaryInstallation.installationId,
                         activeServerDir: configuration.activeServerDir,
-                        serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+                        get serverHttpBaseUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                         token: this.token,
                         storage: deps.deviceLocalSecretStorage,
+                        waitForExternalSessionIdentityBackfill: deps.waitForExternalSessionIdentityBackfill,
                         readCredentials: async () => this.projectionSchedulingClosed
                             ? null : await readStoredCredentialsForServerId(executionRunServerId),
                         invalidateSources: () => this.emitUsageSourcesInvalidated(),
@@ -1756,6 +2727,34 @@ export class ApiMachineClient {
                 accountReadRuntime: (ingress) => this.resolveOwnSessionRuntime(ingress),
                 readSpawnFailureLimits: this.lifecycleDependencies.readSpawnFailureLimits,
                 ownerRemainder: this.lifecycleDependencies.ownerRemainder,
+                agentIsolation: this.lifecycleDependencies.agentIsolation,
+                prepareManagedSessionHandoffDirectoryPlacement: async (request, context) => {
+                    const signal = context?.signal ?? new AbortController().signal;
+                    const prepareMember = createSessionAgentIsolationMemberPreparation({
+                        machineId: this.machine.id, custodianAccountId: readAccountIdFromToken(this.token),
+                        agentIsolation: this.lifecycleDependencies.agentIsolation,
+                        resolveCurrentMachineExecutionOriginContext: resolveExternalActionOrigin,
+                    })(context?.requesterSessionBootstrap ? { bootstrap: context.requesterSessionBootstrap } : null, signal);
+                    const placement = await prepareDaemonAgentIsolationIdentity({ hasAgentRuntime: true,
+                        prepareAgentIsolationMember: prepareMember,
+                        requesterWorkAttributionV1: context?.requesterSessionBootstrap?.attribution, signal,
+                        managedDirectory: { directory: request.targetPath, workspaceRoots: this.lifecycleDependencies.agentIsolation?.read()?.workspaceRoots ?? [] },
+                    });
+                    if (!placement.ok) throw new PluginError({ code: 'agent_isolation_unavailable',
+                        message: 'Choose an accepted Workspace or path for this Session', retryable: false });
+                    return placement.payloadPlacement;
+                },
+                readSignInConnectedDefaultSelection: (agentId, ingress) => this.readSignInConnectedDefaultSelection(agentId, ingress),
+                readSignInMachineAccess: readMachineAccess,
+                nativeOperationRuntime: { prepareNativeOperation: input => this.prepareNativeOperation(input),
+                    readMemberFolderOwner: path => this.readMemberFolderOwner(path),
+                    prepareConnectedAccountProcessEnvironment: input => this.prepareConnectedAccountProcessEnvironment(input) },
+                resolveHostHomeServerIdentityId: async signal => (await resolveExternalActionOrigin(signal))?.serverIdentityId ?? null,
+                mcpServers: { ...deps?.mcpServers, readCredentials: readExecutionRunAccountCredentials,
+                    nativeOperationRuntime: { prepareNativeOperation: input => this.prepareNativeOperation(input) },
+                    get serverHttpBaseUrl() { return readMachineRuntimeServerHttpBaseUrl(); } },
+                filesystemEffectAdmission: this.filesystemEffectAdmission,
+                createFilesystemTransferScope: rawFilesystemScope,
                 readMachineEffectiveCores: this.lifecycleDependencies.readMachineEffectiveCores,
                 executionBudgetRegistry: this.executionBudgetRegistry,
                 ...(this.lifecycleDependencies.managedActivity && workSummaryInstallation && executionRunRuntimeAccountId ? {
@@ -1763,26 +2762,15 @@ export class ApiMachineClient {
                         target: { serverId: executionRunServerId, machineId: this.machine.id, installationId: workSummaryInstallation.installationId },
                         custodianAccountId: executionRunRuntimeAccountId,
                         activity: this.lifecycleDependencies.managedActivity.activity,
+                        summaryActivity: this.getLiveWorkProducer(),
                         ...(this.lifecycleDependencies.readProjectFiniteLoad
                             ? { readFiniteLoad: this.lifecycleDependencies.readProjectFiniteLoad } : {}),
-                        readAccess: async (signal) => await workSummaryAccess.machineAccessAction!({ actionId: 'machines.access.grants.list',
-                            input: { serverId: executionRunServerId, machineId: this.machine.id }, context: { surface: 'cli', serverId: executionRunServerId }, signal }),
+                        readAccess: readMachineAccess,
                     },
                 } : {}),
                 ...(this.lifecycleDependencies.managedActivity ? {
                     managedActivity: {
                         ...this.lifecycleDependencies.managedActivity,
-                        validateCurrentTarget: async (managedTarget, context, method) => {
-                            const installation = readInstallationIdentityIfExistsSync();
-                            if (!context.machineAdmission || !installation
-                                || installation.installationId !== context.machineAdmission.installationId) return false;
-                            return await verifyManagedActivityTargetCurrent({
-                                context: context.machineAdmission, managedTarget, method,
-                                privateKey: installation.privateKey, daemonToken: this.token,
-                                serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
-                                signal: context.signal,
-                            });
-                        },
                         commitIdleEvidence: (managedTarget, idle, context) => {
                             const installation = readInstallationIdentityIfExistsSync();
                             if (!context.machineAdmission || !installation
@@ -1803,6 +2791,9 @@ export class ApiMachineClient {
                         },
                     } satisfies ManagedActivityRpcOwner,
                 } : {}),
+                ...(this.lifecycleDependencies.readRequesterNativeOfferedModel ? {
+                    readRequesterNativeOfferedModel: this.lifecycleDependencies.readRequesterNativeOfferedModel,
+                } : {}),
                 ...(this.lifecycleDependencies.createProjectFiniteRuntime ? {
                     createProjectFiniteRuntime: this.lifecycleDependencies.createProjectFiniteRuntime,
                     beforeProjectFiniteRetire: async () => {
@@ -1815,10 +2806,12 @@ export class ApiMachineClient {
                 } : {}),
                 actionsSettingsProvider,
                 currentMachineId: this.machine.id,
+                readMachineMetadataSnapshot: () => this.getMachineMetadataSnapshot(),
+                ...(workSummaryInstallation ? { sessionCreationInstallation: workSummaryInstallation } : {}),
                 ...(this.lifecycleDependencies.requesterSessionRuntime ? { requesterSessionRuntime: this.lifecycleDependencies.requesterSessionRuntime } : {}),
                 requesterBootstrapBoundary: this.lifecycleDependencies.requesterBootstrapBoundary ?? {
                     serverId: this.machineRuntimeServerId,
-                    serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+                    get serverHttpBaseUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                     happyHomeDir: configuration.happyHomeDir,
                     getObservedServerIdentityId: async () => (await resolveExternalActionOrigin())?.serverIdentityId ?? null,
                     readInstallation: async () => {
@@ -1833,11 +2826,11 @@ export class ApiMachineClient {
                 ...(executionRunRuntimeAccountId ? { executionRunRuntimeAccountId } : {}),
                 executionRunApprovalDeps,
                 executionRunAccountSettings: {
-                    serverUrl: this.machineRuntimeServerHttpBaseUrl,
+                    get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                     resolveAccountSettings: async () => (await resolveExecutionRunAccountSettingsSnapshot()).settings,
                     resolveAccountSettingsSnapshot: resolveExecutionRunAccountSettingsSnapshot,
                     readModelProjection: createAccountScopedProviderModelProjectionReader({
-                        serverUrl: this.machineRuntimeServerHttpBaseUrl,
+                        get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                         readCredentials: readExecutionRunAccountCredentials,
                         readAccountSettingsSnapshot: resolveExecutionRunAccountSettingsSnapshot,
                         isCurrent: executionRunAccountOwnerCurrent,
@@ -1862,6 +2855,11 @@ export class ApiMachineClient {
                 ...(executionRunRuntimeAccountId ? {
                     projectOpen: {
                         ...deps?.projectOpen,
+                        ...(this.lifecycleDependencies.openManagedProjectWorkspace ? {
+                            openManagedProjectWorkspace: this.lifecycleDependencies.openManagedProjectWorkspace,
+                        } : {}),
+                        privateCheckout: { prepareNativeOperation: input => this.prepareNativeOperation(input) },
+                        readAgentIsolation: () => this.getAgentIsolationSnapshot(),
                         serverId: executionRunServerId,
                         serverHttpBaseUrl: resolveServerHttpBaseUrl(),
                         machineId: this.machine.id,
@@ -1871,8 +2869,14 @@ export class ApiMachineClient {
                             platform: { os: process.platform === 'win32' ? 'windows' : process.platform, arch: process.arch },
                             successHomeDir: configuration.happyHomeDir,
                         },
+                        resolveProjectRuntime: deps?.projectOpen?.resolveProjectRuntime
+                            ?? (context => this.resolveProjectFiniteRuntime(context)),
                         ...(this.lifecycleDependencies.workspaceSyncHandoffAdapter ? {
                             workspaceSyncAdapter: this.lifecycleDependencies.workspaceSyncHandoffAdapter,
+                        } : {}),
+                        ...(this.lifecycleDependencies.workspaceSync?.materializeManagedProjectTarget ? {
+                            materializeManagedProjectTarget: (input, context) =>
+                                this.lifecycleDependencies.workspaceSync!.materializeManagedProjectTarget!(input, context),
                         } : {}),
                         readCredentials: async () => {
                             if (configuration.activeServerId !== executionRunServerId) return null;
@@ -1892,6 +2896,7 @@ export class ApiMachineClient {
                     ? {
                         externalAction: {
                             ...deps.externalActionIngressOwner,
+                            get currentServerHttpBaseUrl() { return deps?.externalActionIngressOwner?.currentServerHttpBaseUrl; },
                             resolveEncryption: (signal, authorization) => this.resolveExternalActionEncryption(signal, authorization),
                             machineId: this.machine.id,
                             resolveAccountId: async (signal) => await this.getAccountId(signal),
@@ -1903,7 +2908,7 @@ export class ApiMachineClient {
                                     ...input,
                                     privateKey: installation.privateKey,
                                     installationId: installation.installationId,
-                                    serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+                                    serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
                                 });
                             },
                         },
@@ -1922,8 +2927,8 @@ export class ApiMachineClient {
                 ...(this.lifecycleDependencies.workspaceSync
                     ? { workspaceSync: this.lifecycleDependencies.workspaceSync }
                     : {}),
-                ...(this.lifecycleDependencies.resolveServerFeaturesSnapshot
-                    ? { resolveServerFeaturesSnapshot: this.lifecycleDependencies.resolveServerFeaturesSnapshot }
+                ...(this.lifecycleDependencies.getServerFeaturesSnapshot || this.lifecycleDependencies.resolveServerFeaturesSnapshot
+                    ? { resolveServerFeaturesSnapshot: () => this.readObservedServerFeaturesSnapshot() }
                     : {}),
                 ...(this.lifecycleDependencies.workspaceSyncHandoffAdapter
                     ? {
@@ -1958,6 +2963,9 @@ export class ApiMachineClient {
                 activateCapabilitiesPurposeBindings: this.activateCapabilitiesPurposeBindings,
                 sessionServerStart: {
                     machineId: this.machine.id,
+                    ...(this.lifecycleDependencies.multiProviderPoolLaunch
+                      ? { multiProviderPoolLaunch: this.lifecycleDependencies.multiProviderPoolLaunch } : {}),
+                    readMachineMetadataSnapshot: () => this.getMachineMetadataSnapshot(),
                     token: this.token,
                     readCredentials: async () => await readStoredCredentials().catch(() => null),
                     resolveAccountId: async (signal) => await this.getAccountId(signal),
@@ -1981,20 +2989,11 @@ export class ApiMachineClient {
                 filesystemAccessPolicy: deps?.filesystemAccessPolicy ?? this.filesystemAccessPolicy,
                 getAdditionalAllowedWriteDirs: deps?.getAdditionalAllowedWriteDirs ?? (() => this.additionalAllowedWriteDirs),
                 transientMediaReadAllowance: deps?.transientMediaReadAllowance ?? this.transientSessionMediaReadAllowance,
-                extraTransferRelayV2DownloadOwners: [
-                    this.fileSystemTransferRelayOwner,
-                    ...(deps?.extraTransferRelayV2DownloadOwners ?? []),
-                ],
             },
         });
         this.rpcLifecycleRegistrations.push(machineRpcLifecycleRegistration);
         this.liveWorkProducer.notifyChanged();
-        if (!this.managedActivityPublicationCleanup && this.lifecycleDependencies.managedActivity) {
-            this.managedActivityPublicationCleanup = this.lifecycleDependencies.managedActivity.activity.subscribe((decision) => {
-                void this.updateDaemonState((state) => ({ ...(state ?? { status: 'running' as const }), managedActivity: decision }))
-                    .catch((error) => logger.debug('[API MACHINE] Managed activity publication failed', { error: serializeAxiosErrorForLog(error) }));
-            });
-        }
+        this.observeManagedActivityPublication();
         void this.setProjectFiniteExecutionLive(machineRpcLifecycleRegistration.projectFiniteExecutionInstalled)
             .catch((error) => logger.warn('[API MACHINE] Finite execution capability publication failed', error));
         this.rpcHandlerManager.replaceOwnedHandlers('machine-project-definitions', () => {
@@ -2008,15 +3007,34 @@ export class ApiMachineClient {
         return machineRpcLifecycleRegistration;
     }
 
+    private observeManagedActivityPublication(): void {
+        if (this.managedActivityPublicationCleanup || !this.lifecycleDependencies.managedActivity) return;
+        const activity = this.lifecycleDependencies.managedActivity.activity;
+        // Busy/idle flips several times per turn and is not Machine content: each real change
+        // rides the content-free beat. Readers fetch exact activity (signed RPC, work summary) on demand.
+        this.managedActivityPublicationCleanup = activity.subscribeChanges(change => {
+            if (this.projectionSchedulingClosed || !this.socket?.connected) return;
+            this.socket.emit('machine-alive', { machineId: this.machine.id, time: Date.now(), ...change,
+                managedActivity: projectManagedActivityPresenceV1(activity.getCurrentDecision()) });
+        });
+    }
+
     /** Effect dependency consumed only after the daemon's full Action admission. */
     createProjectDefinitionAction(serverId: string, ingress?: RpcHandlerContext): ReturnType<typeof createProjectDefinitionAction> {
-        return createProjectDefinitionAction({
-            serverId, machineId: this.machine.id, workingDirectory: this.machineRpcWorkingDirectory,
-            accessPolicy: this.filesystemAccessPolicy,
+        const create = (captured?: Readonly<{ root: string; runtime: ProjectFiniteActionRuntime }>) => createProjectDefinitionAction({
+            serverId, machineId: this.machine.id, workingDirectory: captured?.root ?? this.machineRpcWorkingDirectory,
+            accessPolicy: captured ? { kind: 'restrictedRoots', roots: [captured.root] } : this.filesystemAccessPolicy,
             acquirePluginRuntime: acquireAuthoritativePluginRuntimeRegistryLease,
-            ...(ingress ? { inspectSetup: async ({ workspace, context, reviewSetupConsent }) => {
+            getTerminalSessions: () => this.getFiniteTerminalSessions(),
+            readActiveProjectCommands: () => this.projectionSchedulingClosed ? null
+                : this.rpcLifecycleRegistrations.at(-1)?.readActiveProjectCommands?.() ?? null,
+            ...(ingress ? { readEffectiveDefinition: async ({ workspace, context, repositorySnapshot, reviewSharedSetup }) => {
+                const runtime = captured?.runtime ?? await this.resolveProjectFiniteRuntime(ingress);
+                if (!runtime) throw Object.assign(new Error('project_setup_runtime_unavailable'), { code: 'project_setup_runtime_unavailable' });
+                return await readProjectEffectiveDefinitionFromRuntime({ runtime, ingress, workspace, context, repositorySnapshot, reviewSharedSetup });
+            }, inspectSetup: async ({ workspace, context, reviewSetupConsent }) => {
                 const startedAt = performance.now();
-                const runtime = await this.resolveProjectFiniteRuntime(ingress);
+                const runtime = captured?.runtime ?? await this.resolveProjectFiniteRuntime(ingress);
                 logger.debug('[ProjectSetup] inspection phase', { phase: 'runtime',
                     requestId: context.actionRequestId ?? ingress.transportRequestId,
                     durationMs: Math.round(performance.now() - startedAt), status: runtime ? 'completed' : 'refused' });
@@ -2024,14 +3042,62 @@ export class ApiMachineClient {
                     : { setupReadiness: { kind: 'unknown' as const, code: 'project_setup_runtime_unavailable' } };
             } } : {}),
         });
+        const ordinary = create();
+        return async request => {
+            if (!ingress) return ordinary(request);
+            const parsed = PROJECT_DEFINITION_ACTION_INPUT_SCHEMAS[request.actionId].safeParse(request.input);
+            if (!parsed.success) return ordinary(request);
+            const runtime = await this.resolveProjectFiniteRuntime(ingress);
+            // Placement refusals precede any effect and reach the caller as their typed code.
+            const refused = (code: string) => createActionExecuteFailureError({ ok: false, errorCode: code, error: code, effectAttempted: false });
+            // The runtime builder's custody refusal (a grantee without signed requester custody) keeps its own code.
+            if (!runtime) throw refused((await import('@/workspaces/projectSetup/projectFiniteAction'))
+                .readProjectFiniteIngressRefusal(ingress)?.errorCode ?? 'project_setup_runtime_unavailable');
+            const identity = runtime.requesterIdentity;
+            const isolationUnavailable = () => refused('agent_isolation_unavailable');
+            if (!identity || identity.kind === 'unknown') throw isolationUnavailable();
+            if (isHostRequesterUnrestrictedOwner(identity)) return ordinary(request);
+            // A grantee's own Project work runs on the daemon exactly when the one placement owner
+            // says so (owner ruling 2026-11-23: isolation off); an unread policy never does.
+            const onDaemon = isRequesterOwnWorkPlacedOnDaemonForHost(identity, () => this.lifecycleDependencies.agentIsolation?.read());
+            // Inside isolation a requester reads its accepted member checkout; no member writer
+            // exists for the manifest, so the daemon never writes it on the requester's behalf.
+            if (!onDaemon && !isRequesterProjectDefinitionActionIdV1(request.actionId)) throw isolationUnavailable();
+            // Either placement reaches only a WorkspaceRef in the requester's own Account rows.
+            return withProjectMemberWorkspaceSource({ runtime, ingress, workspace: parsed.data.workspace, context: request.context,
+                ...(onDaemon ? { placement: 'daemon' as const } : {}), read: root => create({ root, runtime })(request) });
+        };
+    }
+
+    private filesystemActionTargetUnavailable(serverId: string, context: RpcActionExecutorContext,
+        heldHome = this.lifecycleDependencies.resolveCurrentServerIdentityId?.()): ActionExecuteFailure {
+        const reason = 'target_binding_mismatch';
+        const target = context.externalActionTarget;
+        logger.debugLocalFile('[filesystem-action] Admitted target does not match this Machine or Home', {
+            reason,
+            requestId: context.actionRequestId,
+            heldMachineId: this.machine.id,
+            admittedMachineId: target?.kind === 'machine' ? target.machineId : undefined,
+            selectedServerProfileId: serverId,
+            heldServerProfileId: this.externalActionIngressOwner?.currentServerId,
+            admittedServerProfileId: context.serverId,
+            heldHomeId: heldHome,
+            admittedHomeId: context.serverIdentityId,
+        });
+        return { ok: false, errorCode: 'target_unavailable', error: 'Filesystem target is unavailable', effectAttempted: false,
+            failureCause: { phase: 'daemon.filesystem.target', errorClass: 'Error', errorCode: 'target_unavailable',
+                nativeErrorReason: reason, httpStatus: null } };
     }
 
     /** Device-local profile ids can differ on an approved replay of this same Home. */
-    private async isNativeWorkspaceHomeCurrent(serverId: string, context: RpcActionExecutorContext): Promise<boolean> {
+    private async isNativeWorkspaceHomeCurrent(serverId: string, context: RpcActionExecutorContext,
+        heldHome = this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? null): Promise<boolean> {
         const owner = this.externalActionIngressOwner;
         if (!owner || this.projectionSchedulingClosed || owner.currentServerId !== serverId) return false;
         context.signal?.throwIfAborted();
-        if (context.serverId === serverId) return true;
+        if (areServerProfileIdentifiersEquivalent(context.serverId, serverId, id =>
+            id === serverId || id === heldHome ? heldHome : undefined)) return true;
+        if (heldHome) return context.serverIdentityId === heldHome;
         if (!context.serverIdentityId || !owner.resolvePluginExecutionOriginContext) return false;
         try {
             // Reuse the ingress owner's canonical fresh Home/Machine witness,
@@ -2046,22 +3112,97 @@ export class ApiMachineClient {
         }
     }
 
+    private filesystemEffectConfiguration(requesterAccountId?: string): import('@/rpc/handlers/fileSystem/filesystemEffectOperation').FilesystemEffectConfiguration {
+        return { machineId: this.machine.id, ...(requesterAccountId === undefined ? {} : { requesterAccountId }), workingDirectory: this.machineRpcWorkingDirectory,
+            accessPolicy: this.filesystemAccessPolicy, additionalAllowedReadDirs: [...this.additionalAllowedReadDirs],
+            additionalAllowedWriteDirs: [...this.additionalAllowedWriteDirs],
+            additionalAllowedReadFiles: [...this.transientSessionMediaReadAllowance.readAllowedReadFiles()],
+            sessionRpcTransferMaxBytes: resolveServerRoutedTransferMaxBytes() };
+    }
+
+    /** File effects keep the already admitted Action's local cancellation signal. */
+    private openNativeFilesystemChannel(input: Readonly<{ requester: FilesystemEffectRequester;
+        identity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>; operationKey: string;
+        signal: AbortSignal; ingress?: RpcHandlerContext; allowMemberPreparation?: false }>) {
+        const account = readRequesterAccountActionContext(input.ingress?.callerInputAuthorization
+            ?? input.ingress?.localActionContext?.externalActionExecutionAuthorization);
+        const releaseAccount = account?.retain();
+        return prepareNativeFilesystemEffect({ prepareNativeOperation: args => this.prepareNativeOperation(args),
+            identity: input.identity, operationKey: input.operationKey, signal: input.signal,
+            ...(input.allowMemberPreparation === false ? { allowMemberPreparation: false as const } : {}),
+            ...(input.ingress ? { ingress: input.ingress } : {}),
+            configuration: { ...this.filesystemEffectConfiguration(input.identity.requester.accountId),
+                ...(input.ingress?.capabilitySessionFactories ? { capabilitySessionFactories: input.ingress.capabilitySessionFactories } : {}),
+                ...(input.ingress?.callerAuthority ? { callerAuthority: input.ingress.callerAuthority } : {}) },
+            releaseRequester: async () => { await input.requester.dispose(); await releaseAccount?.(); } });
+    }
+
+    private async prepareNativeFilesystemTransfer(context?: RpcHandlerContext): Promise<NativeTransferSessionOwner | null> {
+        const requester = await this.filesystemEffectAdmission.resolveRpcRequester?.(context);
+        if (!requester || requester.identity.kind === 'unknown' || !context) {
+            await requester?.dispose();
+            throw Object.assign(new Error('Filesystem requester is unavailable'), { code: 'filesystem_identity_custody_unavailable' });
+        }
+        const identity = requester.identity;
+        if (isHostRequesterUnrestrictedOwner(identity) || identity.kind === 'isolated'
+            && resolveHostRequesterAgentPlacementForHost({ identity,
+                snapshot: this.lifecycleDependencies.agentIsolation?.read() }) === 'daemon') {
+            await requester.dispose(); return null;
+        }
+        if (identity.kind !== 'isolated') { await requester.dispose(); return null; }
+        const controller = new AbortController();
+        const cancelInitialization = () => { controller.abort(context.signal.reason); };
+        context.signal.addEventListener('abort', cancelInitialization, { once: true });
+        if (context.signal.aborted) cancelInitialization();
+        try {
+            const channel = await this.openNativeFilesystemChannel({ requester, identity, signal: controller.signal, ingress: context,
+                operationKey: context.localActionContext?.operationAcceptance?.operationId
+                    ?? context.localActionContext?.actionRequestId ?? context.transportRequestId ?? '' });
+            return createFilesystemEffectRpcOwner({ request: request => channel.request(request), dispose: async () => {
+                context.signal.removeEventListener('abort', cancelInitialization); await channel.dispose();
+            } }, async incoming => {
+                // Both inputs are host-owned transport contexts, never transfer DTOs.
+                const admission: unknown = incoming && typeof incoming === 'object' ? Reflect.get(incoming, 'machineAdmission') : undefined;
+                const scopeUserId: unknown = incoming && typeof incoming === 'object' ? Reflect.get(incoming, 'scopeUserId') : undefined;
+                const sameRpc = admission && typeof admission === 'object'
+                    && Reflect.get(admission, 'actorAccountId') === identity.requester.accountId
+                    && Reflect.get(admission, 'machineId') === identity.requester.machineId
+                    && Reflect.get(admission, 'installationId') === identity.requester.installationId;
+                if (!sameRpc && scopeUserId !== identity.requester.accountId) throw Object.assign(
+                    new Error('Transfer belongs to another requester'), { code: 'FILESYSTEM_TRANSFER_SCOPE_MISMATCH' });
+            }, () => { context.signal.throwIfAborted(); context.signal.removeEventListener('abort', cancelInitialization); });
+        } catch (error) {
+            context.signal.removeEventListener('abort', cancelInitialization);
+            await requester.dispose();
+            throw error;
+        }
+    }
+
+    /** File effects keep the already admitted Action's local cancellation signal. */
+    private captureFilesystemActionCurrentness(context: RpcActionExecutorContext): () => Promise<void> {
+        return () => assertFilesystemEffectCurrent(context);
+    }
+
     /** Preview reads locally after admission rather than re-entering its registered RPC. */
     createWorkspaceFileReplacePreviewActionExecutor(serverId: string): NonNullable<ActionExecutorDeps['workspaceFilesReplacePreview']> {
         return async ({ machineId, ...request }, context) => {
+            const custodyFailure = await this.filesystemEffectAdmission.action(context);
+            if (custodyFailure) return { ok: false, ...custodyFailure };
             const target = context.externalActionTarget;
             if (machineId !== this.machine.id || target?.kind !== 'machine' || target.machineId !== machineId
                 || !await this.isNativeWorkspaceHomeCurrent(serverId, context)) {
                 return { ok: false, errorCode: 'target_unavailable', error: 'Workspace replacement target is unavailable' };
             }
             return previewWorkspaceFileReplace(request, this.machineRpcWorkingDirectory, this.filesystemAccessPolicy,
-                context.signal ? { signal: context.signal } : undefined);
+                { signal: context.signal });
         };
     }
 
     /** Replacement and Undo share this native effect after canonical Action admission. */
     createWorkspaceFileReplaceActionExecutor(serverId: string): NonNullable<ActionExecutorDeps['workspaceFilesReplace']> {
         return async ({ machineId, ...request }, context) => {
+            const custodyFailure = await this.filesystemEffectAdmission.action(context);
+            if (custodyFailure) return { ok: false, ...custodyFailure };
             const target = context.externalActionTarget;
             if (machineId !== this.machine.id || target?.kind !== 'machine' || target.machineId !== machineId
                 || !await this.isNativeWorkspaceHomeCurrent(serverId, context)) {
@@ -2071,24 +3212,90 @@ export class ApiMachineClient {
                 context.operationAcceptance.accept({ operation: { operationId: context.operationAcceptance.operationId } });
             }
             return await applyWorkspaceFileReplace(request, this.machineRpcWorkingDirectory, this.filesystemAccessPolicy,
-                context.signal ? { signal: context.signal } : undefined);
+                { signal: context.signal });
         };
     }
 
     createLanguageIntelligenceApplyActionExecutor(serverId: string): NonNullable<ActionExecutorDeps['languageIntelligenceApply']> {
         return async ({ machineId, request }, context) => {
+            const custodyFailure = await this.filesystemEffectAdmission.action(context);
+            if (custodyFailure) return { ok: false, ...custodyFailure };
             const target = context.externalActionTarget;
             if (machineId !== this.machine.id || target?.kind !== 'machine' || target.machineId !== machineId
                 || !await this.isNativeWorkspaceHomeCurrent(serverId, context)) {
                 return { ok: false, errorCode: 'target_unavailable', error: 'Language Action target is unavailable' };
             }
             const { getLanguageServerHost } = await import('@/lsp/languageServerHost');
+            context.signal?.throwIfAborted();
             const root = authorizeFilesystemPath({ targetPath: request.rootPath, defaultDirectory: this.machineRpcWorkingDirectory, accessPolicy: this.filesystemAccessPolicy });
             if (!root.valid) return { status: 'error', errorCode: 'path_not_allowed' };
             return getLanguageServerHost().apply({ ...request, rootPath: root.resolvedPath }, {
-                signal: context.signal, requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(context, this.machineRuntimeServerId),
+                signal: context.signal, requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(context,
+                    this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? context.serverIdentityId),
             });
         };
+    }
+
+    /** Private byte effect of an admitted provider Action, not a nested filesystem Action. */
+    createFileDownloadPublisher(serverId: string, context: RpcActionExecutorContext): NonNullable<RpcActionExecutorContext['prepareFileDownload']> {
+        return async (input, options) => {
+            const lifecycle = this.lifecycleDependencies.directPeerServerLifecycle;
+            const owner = this.externalActionIngressOwner;
+            const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+            const requesterAccountId = requester?.authorization.binding.accountId;
+            const target = context.externalActionTarget;
+            const acceptance = options.operationAcceptance;
+            const ownerUpdate = options.operationOwnerUpdate;
+            if (!lifecycle || !owner || !requester || !requesterAccountId || !acceptance || !ownerUpdate || target?.kind !== 'machine' || target.machineId !== this.machine.id) {
+                return { success: false, status: 'failed', errorCode: 'filesystem_transfer_custody_required', error: 'File download custody is unavailable.' };
+            }
+            const recordOutcome = (outcome: import('@happier-dev/protocol/actions/filesystemActionFamily').FileDownloadResultV1) => {
+                ownerUpdate.update({ cancellation: 'unsupported', outcome: outcome.success ? { ok: true, result: outcome }
+                    : { ok: false, errorCode: outcome.status === 'cancelled' ? 'cancelled'
+                        : outcome.status === 'unknown' ? 'indeterminate' : outcome.errorCode ?? 'filesystem_transfer_failed', error: outcome.error } });
+                return outcome;
+            };
+            const release = requester.retain();
+            // The RPC receipt caller can end after early acceptance. Per-read
+            // authority follows the retained requester and occurrence instead;
+            // options.signal still carries the actual operation cancellation.
+            const retainedContext = { ...context, signal: undefined };
+            const sourceId = context.actionRequestId ?? acceptance.operationId;
+            const receipt = await prepareAcquiredFileDownload({ lifecycle, input, requesterAccountId,
+                sourceId, operationId: acceptance.operationId,
+                retirementSignal: options.retirementSignal, ...(options.signal ? { signal: options.signal } : {}),
+                onDispose: release, assertCurrentAuthority: async () => {
+                    if (!options.isOccurrenceCurrent() || this.externalActionIngressOwner !== owner || this.projectionSchedulingClosed
+                        || !await requester.isCurrent()
+                        || !await this.isNativeWorkspaceHomeCurrent(serverId, retainedContext)) {
+                        throw new Error('File download authority is no longer current');
+                    }
+                } });
+            if (!receipt.success || receipt.status !== 'accepted') return recordOutcome(receipt);
+            const scope = { kind: 'acquired' as const, sourceId, requesterAccountId, destinationId: input.destination.destinationId };
+            const settlement = lifecycle.waitForFilesystemExportSettlement(receipt.prepared.transferId, scope);
+            const cancel = () => {
+                lifecycle.clearPublishedTransfer(receipt.prepared.transferId, scope);
+                ownerUpdate.update({ cancellation: 'unsupported' });
+            };
+            ownerUpdate.update({ cancellation: 'supported' });
+            options.signal?.addEventListener('abort', cancel, { once: true });
+            if (options.signal?.aborted) cancel();
+            acceptance.accept(receipt);
+            try {
+                const result = await settlement;
+                return recordOutcome(result.success ? { success: true, status: 'completed', transferId: receipt.prepared.transferId,
+                    destinationId: receipt.destinationId, name: receipt.prepared.name, sizeBytes: result.sizeBytes,
+                    sha256: result.manifestHash.slice('sha256:'.length) }
+                    : { success: false, status: result.errorCode === 'cancelled' ? 'cancelled' : result.errorCode === 'indeterminate' ? 'unknown' : 'failed',
+                        error: result.error, ...(result.errorCode ? { errorCode: result.errorCode } : {}) });
+            } finally { options.signal?.removeEventListener('abort', cancel); }
+        };
+    }
+
+    /** The incumbent contributed-Action operation owner, shared by every admitted ingress. */
+    observePluginActionExecution(request: Parameters<HostActionOperationRuntime['observePluginExecution']>[0]) {
+        return this.actionOperationRuntime.observePluginExecution(request);
     }
 
     /** Effect dependency reached only after the canonical Action admission. */
@@ -2096,10 +3303,6 @@ export class ApiMachineClient {
         operationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
     }>): NonNullable<ActionExecutorDeps['skillMachineActionExecute']> {
         return async request => {
-            const accountId = readAccountIdFromToken(params.credentials.token);
-            if (!accountId || accountId !== readAccountIdFromToken(this.token)) {
-                return { ok: false, errorCode: 'machine_skill_custodian_required', error: 'machine_skill_custodian_required' };
-            }
             if (!request.input || typeof request.input !== 'object' || Reflect.get(request.input, 'machineId') !== this.machine.id) {
                 return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
             }
@@ -2150,7 +3353,54 @@ export class ApiMachineClient {
             workingDirectory: this.machineRpcWorkingDirectory, accessPolicy: this.filesystemAccessPolicy,
             getAdditionalAllowedReadDirs: () => this.additionalAllowedReadDirs,
             getAdditionalAllowedWriteDirs: () => this.additionalAllowedWriteDirs }) : null;
-        return async (request) => {
+        // The workspace source is chosen once per admitted Action; every effect below reads it.
+        const executeOnSelectedSource: NonNullable<ActionExecutorDeps['filesystemActionExecute']> = async (request) =>
+            runWithWorkspaceSourceDemand(await this.filesystemEffectAdmission.selectWorkspaceSource(request.context, request.input), async () => {
+            const requester = await this.filesystemEffectAdmission.resolveActionRequester?.(request.context);
+            const source = currentWorkspaceSource();
+            // A member of a target Session is served by the target's source (owner ruling 2026-11-12);
+            // the admission below checks the Session access. Only this Machine's disk uses the native channel.
+            if (requester && source.kind === 'local' && requester.identity.kind === 'isolated' && !isHostRequesterUnrestrictedOwner(requester.identity)
+                && resolveHostRequesterAgentPlacementForHost({ identity: requester.identity,
+                    snapshot: this.lifecycleDependencies.agentIsolation?.read() }) !== 'daemon') {
+                let channel: Awaited<ReturnType<typeof prepareNativeFilesystemEffect>> | undefined;
+                try {
+                    const target = request.context.externalActionTarget;
+                    const owner = this.externalActionIngressOwner;
+                    const heldHome = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
+                    if (target?.kind !== 'machine' || target.machineId !== this.machine.id
+                        || !owner || this.projectionSchedulingClosed || owner.currentServerId !== serverId
+                        || request.context.serverIdentityId && request.context.serverIdentityId !== heldHome
+                        || !request.context.serverIdentityId && request.context.serverId !== serverId)
+                        return this.filesystemActionTargetUnavailable(serverId, request.context, heldHome);
+                    if (request.actionId === 'daemon.filesystem.copy' && request.input && typeof request.input === 'object'
+                        && 'kind' in request.input && request.input.kind === 'target_copy')
+                        return { ok: false, errorCode: 'filesystem_transfer_custody_required', error: 'Target copy requires a mounted caller byte driver' };
+                    const isTransfer = request.actionId === 'daemon.filesystem.upload' || request.actionId === 'daemon.filesystem.download'
+                        || request.actionId === 'daemon.filesystem.transfer.cancel' || request.actionId === 'daemon.filesystem.copy'
+                        && request.input && typeof request.input === 'object' && 'kind' in request.input && request.input.kind === 'prepared_transfer';
+                    if (isTransfer && !transfer) return { ok: false, errorCode: 'machine_carrier_unavailable', error: 'Prepared filesystem transfer owner is unavailable' };
+                    if (request.actionId !== 'daemon.filesystem.transfer.cancel') channel = await this.openNativeFilesystemChannel({
+                        requester, identity: requester.identity,
+                        operationKey: request.context.operationAcceptance?.operationId ?? request.context.actionRequestId ?? '',
+                        signal: request.context.signal ?? new AbortController().signal,
+                        ingress: { ...request.context, signal: request.context.signal ?? new AbortController().signal,
+                            callerAuthority: request.context.authority, callerInputAuthorization: request.context.externalActionExecutionAuthorization },
+                    });
+                    if (request.actionId === 'daemon.filesystem.upload' || request.actionId === 'daemon.filesystem.download'
+                        || request.actionId === 'daemon.filesystem.transfer.cancel' || request.actionId === 'daemon.filesystem.copy' && isTransfer) {
+                        if (!transfer) return { ok: false, errorCode: 'machine_carrier_unavailable', error: 'Prepared filesystem transfer owner is unavailable' };
+                        const result = await transfer({ ...request, actionId: request.actionId,
+                            ...(channel ? { nativeFilesystem: createFilesystemEffectTransferAdapter(channel) } : {}),
+                            assertCurrentAuthority: async () => { request.context.signal?.throwIfAborted(); } });
+                        return result.success ? result : projectPreparedFilesystemActionResult(result);
+                    }
+                    if (!channel) throw new Error('Native filesystem channel is unavailable');
+                    return await channel.request({ kind: 'action', actionId: request.actionId, input: request.input });
+                } finally { await channel?.dispose(); await requester.dispose(); }
+            }
+            await requester?.dispose();
+            const custodyFailure = await this.filesystemEffectAdmission.action(request.context, requester?.identity, currentWorkspaceSource());
             const admittedOwner = this.externalActionIngressOwner;
             if (!admittedOwner || this.projectionSchedulingClosed) {
                 return { ok: false, errorCode: 'filesystem_action_owner_unavailable', error: 'The current filesystem Action owner is unavailable' };
@@ -2158,22 +3408,22 @@ export class ApiMachineClient {
             const target = request.context.externalActionTarget;
             if (target?.kind !== 'machine' || target.machineId !== this.machine.id
                 || !await this.isNativeWorkspaceHomeCurrent(serverId, request.context)) {
-                return { ok: false, errorCode: 'target_unavailable', error: 'Filesystem target is unavailable' };
+                return this.filesystemActionTargetUnavailable(serverId, request.context);
             }
+            // A present physical owner already holds ordinary host IO rights on
+            // every supported platform. Only a protected requester needs the
+            // separately retained exact archive descriptor/typed destination.
+            const deploymentArchive = custodyFailure ? await admitDeploymentArchiveFilesystemForHost({ actionId: request.actionId,
+                value: request.input, context: request.context, machineId: this.machine.id,
+                serverId, happierHomeDir: configuration.happyHomeDir }) : null;
+            try {
+            if (custodyFailure && !deploymentArchive) return { ok: false, ...custodyFailure };
             // The immutable invocation's Home was checked above. Each physical
             // phase retains its owner/target checks without a Home read per file.
+            const assertAdmittedActionCurrent = this.captureFilesystemActionCurrentness(request.context);
             const assertCurrentAuthority = async () => {
-                request.context.signal?.throwIfAborted();
-                const projection = request.context.externalActionExecutionAuthorization?.requesterAccountProjection;
-                if (projection && !await projection.isCurrent()) throw new Error('Filesystem requester admission is no longer current');
-                request.context.signal?.throwIfAborted();
-                if (this.externalActionIngressOwner !== admittedOwner || this.projectionSchedulingClosed) {
-                    throw Object.assign(new Error('The admitted filesystem Action owner is no longer current'), { code: 'filesystem_action_owner_unavailable' });
-                }
-                const currentTarget = request.context.externalActionTarget;
-                if (currentTarget?.kind !== 'machine' || currentTarget.machineId !== this.machine.id) {
-                    throw new Error('Filesystem target is no longer current');
-                }
+                await assertAdmittedActionCurrent();
+                await deploymentArchive?.assertCurrent();
             };
             if (request.actionId === 'daemon.filesystem.copy' && request.input && typeof request.input === 'object'
                 && 'kind' in request.input && request.input.kind === 'target_copy') {
@@ -2184,7 +3434,9 @@ export class ApiMachineClient {
                 || (request.actionId === 'daemon.filesystem.copy' && request.input && typeof request.input === 'object'
                     && 'kind' in request.input && request.input.kind === 'prepared_transfer')) {
                 if (!transfer) return { ok: false, errorCode: 'machine_carrier_unavailable', error: 'Prepared filesystem transfer owner is unavailable' };
-                const result = await transfer({ ...request, actionId: request.actionId, assertCurrentAuthority });
+                const result = await transfer({ ...request, actionId: request.actionId, assertCurrentAuthority,
+                    ...(deploymentArchive ? { requesterAccountId: deploymentArchive.requesterAccountId } : {}),
+                    ...(deploymentArchive?.readFile ? { admittedReadFile: deploymentArchive.readFile } : {}) });
                 return result.success ? result : projectPreparedFilesystemActionResult(result);
             }
             // Reuse the incumbent effects without re-entering full Action admission.
@@ -2194,8 +3446,18 @@ export class ApiMachineClient {
                     ? directory : null;
             if (inline) {
                 await assertCurrentAuthority();
-                const result = await inline.execute(request.actionId, request.input, request.context);
+                const result = await inline.execute(request.actionId, request.input, { ...request.context,
+                    verifyMachineAdmissionCurrent: async () => { await assertCurrentAuthority(); return true; } });
                 return result.ok ? result.result : result;
+            }
+            // The file browser family (folder picker, Code tree, filename search) has one effect owner; this
+            // admitted daemon path reaches it with the same configuration the native channel carries (RU2 19:25Z).
+            if (request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listRoots || request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory
+                || request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles) {
+                await assertCurrentAuthority();
+                const { executeConfiguredFilesystemEffect } = await import('@/rpc/handlers/fileSystem/filesystemEffectOperation');
+                return await executeConfiguredFilesystemEffect(this.filesystemEffectConfiguration(),
+                    { actionId: request.actionId, input: request.input }, request.context.signal);
             }
             const actionId = FILESYSTEM_MUTATION_ACTION_IDS.find(id => id === request.actionId);
             if (!actionId) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
@@ -2209,7 +3471,24 @@ export class ApiMachineClient {
                 return projectPreparedFilesystemActionResult(result);
             }
             return result;
+            } finally {
+                // The source exporter normally closes its retained descriptor;
+                // cover rejection/cancellation before that owner is reached too.
+                await deploymentArchive?.readFile?.handle.close().catch(() => undefined);
+            }
+        });
+        return async (request) => {
+            if (request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory && addressesManagedBrowseDirectory(request.input)) {
+                return await browseManagedWorkspaceDirectory({ raw: request.input, context: request.context,
+                    openTarget: this.lifecycleDependencies.openManagedProjectWorkspace });
+            }
+            return executeOnSelectedSource(request);
         };
+    }
+
+    /** Machine role entries register their RPC families here (daemon/roles/machineRoleRuntime.ts). */
+    getMachineRoleRpcHandlerManager(): RpcHandlerManager {
+        return this.rpcHandlerManager;
     }
 
     getPeerMediationMachineRpcHandlerManager(): PeerMachineRpcDirectHandlerManager {
@@ -2226,27 +3505,34 @@ export class ApiMachineClient {
                 const machineAdmission = Object.freeze({ actorAccountId: options.verifiedPeerAccountId,
                     custodianAccountId, machineId: this.machine.id, installationId,
                     role: 'manage' as const, encryptionMode: this.machineContentCodec.mode });
-                const request = { method: `${this.machine.id}:${method}`, params, machineAdmission, signal };
-                const verifyMachineAdmissionCurrent = async () => {
-                    try {
-                        return !signal.aborted && (await authorizeMachineRpcRequest(request, this.machineRpcAdmissionBoundary)).ok
-                            && !signal.aborted;
-                    } catch { return false; }
-                };
-                if (!await verifyMachineAdmissionCurrent()) return forbidden();
-                return await this.rpcHandlerManager.invokeLocal(method, params, { signal,
-                    rpcContext: { machineAdmission, verifyMachineAdmissionCurrent,
-                        callerAuthority: options.verifiedPeerAuthority ?? 'account_automation' } });
+                const request = { method: `${this.machine.id}:${method}`, params, machineAdmission, signal,
+                    callerAuthority: options.verifiedPeerAuthority ?? 'account_automation' as const,
+                    verifiedCustodianDirectPeer: true as const };
+                // The admission owner turns boundary failures into a typed refusal; anything it
+                // throws is a defect the direct route reports as a handler failure (flow.errored).
+                const admissionResult = await authorizeMachineRpcRequest(request, this.machineRpcAdmissionBoundary);
+                if (signal.aborted) return forbidden();
+                if (!admissionResult.ok) {
+                    // This path refuses before the RPC manager's request log; an unavailable
+                    // admission check is not an access decision, so record it here.
+                    if (admissionResult.admissionPredicate === 'authorization_unavailable') {
+                        logger.warn('[API MACHINE] Direct peer RPC admission unavailable', { method });
+                    }
+                    return { error: admissionResult.error, errorCode: admissionResult.errorCode ?? RPC_ERROR_CODES.FORBIDDEN,
+                        ...(admissionResult.failureCause ? { failureCause: admissionResult.failureCause } : {}) };
+                }
+                return await this.rpcHandlerManager.invokeLocal(method, params, { signal, admissionResult,
+                    rpcContext: { machineAdmission, verifyMachineAdmissionCurrent: async () => !signal.aborted,
+                        callerAuthority: options.verifiedPeerAuthority ?? 'account_automation', verifiedLocalPeer: true } });
             },
         };
     }
 
     registerMachineAccessLossReceiver(options: Omit<Parameters<typeof registerMachineAccessLossReceiver>[1],
-        'machineId' | 'cleanupRequesterMachineActionOperations' | 'cleanupRequesterMachineTerminals'>): void {
+        'machineId' | 'cleanupRequesterMachineTerminals' | 'memberOperations'>): void {
+        const client = this;
         registerMachineAccessLossReceiver(this.rpcHandlerManager, { ...options, machineId: this.machine.id,
-            cleanupRequesterMachineActionOperations: input => this.cleanupRequesterMachineOperations({
-                ...input, serverId: options.serverId,
-            }),
+            get memberOperations() { return client.agentIsolationMemberOperations ?? undefined; },
             cleanupRequesterMachineTerminals: input => this.cleanupRequesterMachineTerminals({
                 ...input, serverId: options.serverId,
             }),
@@ -2284,10 +3570,12 @@ export class ApiMachineClient {
             localActionContext?: RpcLocalActionContext;
             /** Existing requester custody for host-owned exact-daemon replay. */
             rpcContext?: NonNullable<Parameters<RpcHandlerManager['invokeLocal']>[2]>['rpcContext'];
+            admissionResult?: NonNullable<Parameters<RpcHandlerManager['invokeLocal']>[2]>['admissionResult'];
         }>,
     ): Promise<unknown> {
         return await this.rpcHandlerManager.invokeLocal(method, request, {
             ...(options?.signal ? { signal: options.signal } : {}),
+            ...(options?.admissionResult ? { admissionResult: options.admissionResult } : {}),
             ...(options?.rpcContext ? { rpcContext: options.rpcContext } : {}),
             ...(options?.executionRunPermissionRequestStore === undefined
                 && options?.executionRunWorkflowObservationSink === undefined
@@ -2317,20 +3605,440 @@ export class ApiMachineClient {
         });
     }
 
+    private hostResourceRoutes: DaemonLocalServicesMachineRpcRoutes | null = null;
+
     registerLocalServicesRoutes(localServices: DaemonLocalServicesMachineRpcRoutes): void {
+        this.hostResourceRoutes = localServices;
+        this.localServiceStartObservationCleanup?.();
+        this.localServiceStartObservationCleanup = !this.projectionSchedulingClosed && localServices.accountId
+            ? localServices.localServicesLauncher?.bindStartOperations?.(this.actionOperationRuntime.store, localServices.accountId) ?? null : null;
         registerDaemonLocalServicesMachineRpcHandlers(this.rpcHandlerManager, localServices);
+        if (!this.projectionSchedulingClosed) this.getMachineServicesBinding().start();
+    }
+
+    private getMachineServicesBinding() {
+        return this.machineServicesBinding ??= createApiMachineServicesBinding({ profileId: this.machineRuntimeServerId,
+            machineId: this.machine.id, readMetadata: () => this.getMachineMetadataSnapshot(),
+            captureMetadataPort: () => this.captureMachineMetadataFieldPort(),
+            onConnectionStateChange: listener => this.onConnectionStateChange(listener),
+            publishSummary: managedServices => {
+                void this.updateDaemonState(state => ({ ...(state ?? { status: 'running' as const }), managedServices }))
+                    .catch(() => logger.warn('[API MACHINE] Machine service summary publication failed'));
+            },
+            restoreEnvironmentServices: async (owner, signal, observations, environmentId) => {
+                const installationId = this.machineRuntimeInstallationId;
+                const serverId = await resolveServerProfileHomeIdentityId(this.machineRuntimeServerId);
+                if (!installationId || !serverId) throw machineServiceAdmissionFailure(
+                    !installationId ? 'service.installation' : 'service.home_identity');
+                const { restoreOwnServerServicesForHost } = await import('@/deployments/targets/ownServer/restoreOwnServerServicesForHost');
+                return await restoreOwnServerServicesForHost({ ...observations, serverId, machineId: this.machine.id, environmentId, installationId, owner, signal,
+                    acquireServiceExportForward: this.lifecycleDependencies.acquireServiceExportForward,
+                    resolveRuntime: async workSignal => {
+                        let reason = 'unavailable';
+                        const runtime = await this.resolveInstalledAccountRuntime(workSignal, undefined,
+                            unavailable => { reason = unavailable; });
+                        if (!runtime) throw machineServiceAdmissionFailure(`service.account.${reason}`);
+                        return runtime;
+                    },
+                    isCurrent: () => !this.projectionSchedulingClosed && !signal.aborted
+                        && configuration.activeServerId === this.machineRuntimeServerId
+                        && readInstallationIdentityIfExistsSync()?.installationId === installationId });
+            } });
+    }
+
+    /** Read-only first-use adoption joins the same owner as Machine Services. */
+    async ensureEnvironmentServices(scope?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnvironmentServiceRecoveryScope): Promise<void> {
+        if (this.projectionSchedulingClosed) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+        await this.getMachineServicesBinding().ensureEnvironmentServices(scope);
+    }
+
+    async executeMachineServiceAction(request: MachineServiceActionDirectTargetInvocation) {
+        if (this.projectionSchedulingClosed) return machineServiceAdmissionFailure('service.runtime.closed');
+        return await this.getMachineServicesBinding().execute(request);
+    }
+
+    /** Native leaf of the original admitted Session deletion, before its Home row disappears. */
+    async executeSessionDeleteAction(request: import('@/daemon/sessions/sessionDeleteAction').NativeSessionDeleteRequest,
+        ingress: RpcHandlerContext): Promise<unknown> {
+        const registration = this.rpcLifecycleRegistrations.at(-1);
+        if (this.projectionSchedulingClosed || !registration?.isSessionActive) {
+            return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        }
+        const { createNativeSessionDeleteAction } = await import('@/daemon/sessions/sessionDeleteAction');
+        return createNativeSessionDeleteAction({ ingress,
+            resolveRuntime: context => this.resolveProjectFiniteRuntime(context),
+            isSessionActive: registration.isSessionActive,
+            retireRequesterCustody: async sessionId => {
+                const { retireRequesterSessionCredentialCustody } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
+                return retireRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir,
+                    serverId: this.machineRuntimeServerId, sessionId }, 'session_deleted');
+            },
+            nativeOperationRuntime: { prepareNativeOperation: input => this.prepareNativeOperation(input),
+                readMemberFolderOwner: path => this.readMemberFolderOwner(path) },
+        })(request);
+    }
+
+    /** Private installed target port, invoked only after public Action admission. */
+    async executeMachineRebootAction(request: MachineRebootDirectTargetInvocation): Promise<unknown> {
+        if (this.projectionSchedulingClosed || !this.machineRebootAction) return { kind: 'unavailable', reason: 'admission_unavailable' };
+        return await this.machineRebootAction(request);
+    }
+
+    async sampleMachineServiceUsage() {
+        return this.getMachineServicesBinding().sampleUsage();
     }
 
     registerMachineVitalsRoutes(options: DaemonMachineVitalsRoutes): void {
-        registerDaemonMachineVitalsRpcHandlers(this.rpcHandlerManager, options);
+        registerDaemonMachineVitalsRpcHandlers(this.rpcHandlerManager, { ...options, machineId: this.machine.id,
+            canReadServiceHistory: (serviceId, ingress) => this.getMachineServicesBinding().canReadHistory(serviceId, {
+                requesterAccountId: ingress.machineAdmission?.actorAccountId,
+                context: ingress.localActionContext,
+                canReadEnvironments: async environmentIds => {
+                    const visible = await Promise.all(environmentIds.map(async environmentId =>
+                        await this.canReadMachineServiceEnvironment({ serverId: this.machineRuntimeServerId, environmentId }, ingress) ? environmentId : null));
+                    return new Set(visible.filter((id): id is string => id !== null));
+                },
+            }),
+        });
+    }
+
+    registerDeploymentChildRoutes(daemonWorkSignal: AbortSignal,
+        executeManagedSnapshot?: import('@/deployments/daemonDeploymentNativeSnapshot').ExecuteManagedNativeSnapshot): void {
+        registerDaemonDeploymentChildRpcHandler(this.rpcHandlerManager, {
+            machineId: this.machine.id, signal: daemonWorkSignal,
+            resolveServerFeaturesSnapshot: () => this.readObservedServerFeaturesSnapshot(),
+            ...(executeManagedSnapshot ? { executeManagedSnapshot } : {}),
+            acquireServiceExportForward: this.lifecycleDependencies.acquireServiceExportForward,
+            ensureServiceObservations: scope => this.ensureEnvironmentServices(scope),
+            captureNativeSetup: () => {
+                const desired = this.captureMachineSetupDesired();
+                const elevation = this.captureMachineAdminAccess();
+                const custodianAccountId = readAccountIdFromToken(this.token) ?? undefined;
+                return { readDesired: desired.read, elevation,
+                    settleCaddyFirewall: input => settleMachineCaddyFirewallForHost({ ...input,
+                        readDaemonProof: () => observeOwnDaemonReachability({ client: this, custodianAccountId, signal: input.signal }) }),
+                    settlePrivateWorkloadFirewall: input => settleMachinePrivateWorkloadFirewallForHost({ ...input,
+                        readDaemonProof: () => observeOwnDaemonReachability({ client: this, custodianAccountId, signal: input.signal }) }),
+                };
+            },
+            resolveRequesterIdentity: context => this.resolveDeploymentSourceRequesterIdentity(context),
+            resolveProjectRuntime: ingress => this.resolveProjectFiniteRuntime(ingress),
+            resolveRequesterRuntime: async ingress => {
+                if (!this.machineRuntimeInstallationId) return null;
+                return resolveAdmittedRequesterAccountReadRuntime({ ingress, serverId: this.machineRuntimeServerId,
+                    machineId: this.machine.id, installationId: this.machineRuntimeInstallationId,
+                    isInstalledCurrent: () => !this.projectionSchedulingClosed
+                        && configuration.activeServerId === this.machineRuntimeServerId
+                        && readInstallationIdentityIfExistsSync()?.installationId === this.machineRuntimeInstallationId });
+            },
+            resolveInstalledRuntime: (signal, accountId) => {
+                const credentials = this.lifecycleDependencies.installedCredentials;
+                return credentials ? this.resolveInstalledAccountRuntime(signal, accountId, undefined, credentials) : Promise.resolve(null);
+            },
+            acquirePluginRuntimeRegistryLease: () => acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: configuration.happyHomeDir }),
+        });
+    }
+
+    private async canReadMachineServiceEnvironment(target: Readonly<{ serverId: string; environmentId: string }>, ingress: RpcHandlerContext): Promise<boolean> {
+                // Raw app/watch reads use the same admitted requester Account
+                // runtime as other private Machine reads, never a global bearer.
+                const runtime = await this.resolveOwnSessionRuntime(ingress);
+                const verifyCurrent = runtime?.isCurrent;
+                if (!runtime || !verifyCurrent || runtime.machineId !== this.machine.id
+                    || runtime.accountId !== ingress.machineAdmission?.actorAccountId
+                    || !await isServerProfileHomeIdentity(runtime.serverId, target.serverId)) return false;
+                const current = async () => !ingress.signal.aborted && await verifyCurrent() && !ingress.signal.aborted;
+                if (!await current()) return false;
+                const [{ createCliDeploymentActionDeps }, { DeploymentEnvironmentGetResultV1Schema }] = await Promise.all([
+                    import('@/deployments/createCliDeploymentActionDeps'), import('@happier-dev/protocol/deployments/deploymentActionsV1'),
+                ]);
+                const authorization = runtime.accountAuthorization;
+                const failure = () => ({ ok: false as const, errorCode: 'action_forbidden', error: 'action_forbidden' });
+                const { deploymentAction } = createCliDeploymentActionDeps({ serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+                    admitAccount: async serverId => await current() && await isServerProfileHomeIdentity(runtime.serverId, serverId) ? null : failure(),
+                    resolveRequestHeaders: async (_context, actionId, request) => {
+                        if (!await current()) return null;
+                        if (authorization) {
+                            const http = authorization.requesterHttpProjection;
+                            if (!http || !await http.isCurrent()) return null;
+                            const headers = await http.createRequestHeaders({ ...request, effectActionId: actionId, signal: ingress.signal });
+                            return headers && await current() ? { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers } : null;
+                        }
+                        return runtime.credentials ? { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${runtime.credentials.token}` } : null;
+                    },
+                    dispatchReceipt: async () => failure(),
+                });
+                const opened = DeploymentEnvironmentGetResultV1Schema.safeParse(await deploymentAction!('deployments.environments.get', {
+                    serverId: runtime.serverId, environmentId: target.environmentId,
+                }, { signal: ingress.signal, ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}) }));
+                return opened.success && opened.data.ok && opened.data.environment.id === target.environmentId
+                    && opened.data.environment.capabilities.read && await current();
     }
 
     registerMachineProcessesRoutes(options: DaemonProcessesRoutes): void {
-        registerDaemonProcessesRpcHandlers(this.rpcHandlerManager, options);
+        registerDaemonProcessesRpcHandlers(this.rpcHandlerManager, { ...options,
+            readEnvironment: (target, ingress) => this.canReadMachineServiceEnvironment(target, ingress),
+        });
     }
 
     registerMachineResourcesPolicyRoutes(options: DaemonMachineResourcesPolicyRoutes): void {
         registerDaemonMachineResourcesPolicyRpcHandlers(this.rpcHandlerManager, options);
+    }
+
+    registerMachineRolesRoutes(options: DaemonMachineRolesRoutes): void {
+        registerDaemonMachineRolesRpcHandlers(this.rpcHandlerManager, options);
+    }
+
+    registerMachineIsolationRoutes(options: DaemonMachineIsolationRoutes): void {
+        registerDaemonMachineIsolationRpcHandlers(this.rpcHandlerManager, { ...options,
+            captureMetadataPort: () => this.captureMachineMetadataFieldPort(),
+            validateConfiguredSandboxes: async (entries, ingress) => {
+                const runtime = await this.resolveOwnSessionRuntime(ingress);
+                const installationId = ingress.machineAdmission?.installationId;
+                if (!runtime || !installationId) return 'unavailable';
+                const homeId = runtime.accountAuthorization?.binding.serverIdentityId
+                    ?? await resolveServerProfileHomeIdentityId(runtime.serverId);
+                if (!homeId) return 'unavailable';
+                const [{ tryAcquireAuthoritativePluginRuntimeRegistryLease }, { validateMachineIsolationConfiguredSandboxes }] = await Promise.all([
+                    import('@/plugins/runtime/reload/runtimeLease'), import('@/machines/managed/isolationPolicyReferences'),
+                ]);
+                const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: configuration.happyHomeDir });
+                if (!lease) return 'unavailable';
+                try {
+                    return await validateMachineIsolationConfiguredSandboxes({ entries, runtime,
+                        target: { homeId, machineId: this.machine.id, installationId },
+                        provisioners: lease.registry.contributes.machineProvisioners ?? [], signal: ingress.signal });
+                } finally { await lease.release(); }
+            },
+        });
+    }
+
+    private machineReachabilityRoutes: DaemonMachineReachabilityRoutes | null = null;
+
+    private readMachineReachabilityRoutesForRequest(input: unknown, ingress: RpcHandlerContext) {
+        const routes = this.machineReachabilityRoutes;
+        const machineId = input && typeof input === 'object' && 'machineId' in input ? input.machineId : undefined;
+        const verifyMachineAdmissionCurrent = ingress.verifyMachineAdmissionCurrent;
+        if (!routes || this.projectionSchedulingClosed || !ingress.machineAdmission || !verifyMachineAdmissionCurrent
+            || machineId !== this.machine.id) return null;
+        return { routes, verifyMachineAdmissionCurrent };
+    }
+
+    async prepareMachineReachabilityReviewedChildren(request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
+        ingress: RpcHandlerContext): ReturnType<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>> {
+        if (request.actionId !== 'machines.reachability.inspect' && request.actionId !== 'machines.reachability.configure') return null;
+        const admitted = this.readMachineReachabilityRoutesForRequest(request.input, ingress);
+        if (!admitted) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+        return prepareDaemonMachineReachabilityReviewedChildren({ ...admitted.routes,
+            captureMetadataPort: () => this.captureMachineMetadataFieldPort() }, request, ingress);
+    }
+
+    async executeMachineReachabilityAction(request: Parameters<NonNullable<ActionExecutorDeps['machineReachabilityAction']>>[0], ingress: RpcHandlerContext): Promise<unknown> {
+        const admitted = this.readMachineReachabilityRoutesForRequest(request.input, ingress);
+        if (!admitted) {
+            return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+        }
+        return executeDaemonMachineReachabilityAction({ ...admitted.routes,
+            captureMetadataPort: () => this.captureMachineMetadataFieldPort() }, request, ingress);
+    }
+
+    registerMachineReachabilityRoutes(options: DaemonMachineReachabilityRoutes): void {
+        const routes: DaemonMachineReachabilityRoutes = { ...options,
+            target: () => {
+                const target = options.target();
+                return target?.machineId === this.machine.id && target.serverId === this.machineRuntimeServerId ? target : null;
+            },
+        };
+        const installed = this.machineReachabilityRoutes !== null;
+        this.machineReachabilityRoutes = routes;
+        // Preparation and attachment share this receiver; execution reads the current routes above.
+        if (installed) return;
+        registerDaemonMachineReachabilityRpcHandlers(this.rpcHandlerManager, { ...routes,
+            captureMetadataPort: () => this.captureMachineMetadataFieldPort(),
+            observeExecution: this.actionOperationRuntime.observeExecution,
+            resolveActionExecutor: () => ({ execute: async (actionId, input, context) => {
+                const owner = this.externalActionIngressOwner;
+                const { SignedRootActionIdSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+                const signed = SignedRootActionIdSchema.safeParse(actionId);
+                const heldHome = this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? null;
+                if (!owner || this.projectionSchedulingClosed || !signed.success
+                    || context?.serverId && !await this.isNativeWorkspaceHomeCurrent(owner.currentServerId, context, heldHome)
+                    || !context?.runtimeAccountId) return {
+                        ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable',
+                    };
+                return owner.executor.execute(signed.data, input, { ...context, serverId: owner.currentServerId,
+                    ...(heldHome ? { serverIdentityId: heldHome } : {}),
+                    externalActionTarget: { kind: 'machine', machineId: this.machine.id } });
+            } }),
+        });
+    }
+
+    registerMachineAdminAccessRoutes(options: DaemonMachineAdminAccessRoutes): void {
+        if (this.machineAdminAccessRoutes !== options) this.machineAdminAccessInspectedTransport = null;
+        this.machineAdminAccessRoutes = options;
+        registerDaemonMachineAdminAccessRpcHandlers(this.rpcHandlerManager, { ...options,
+            runActionOperation: request => this.runActionOperation(request),
+            target: () => {
+                const target = options.target();
+                return target?.machineId === this.machine.id && target.serverId === this.machineRuntimeServerId ? target : null;
+            },
+            captureMetadataPort: () => this.captureMachineMetadataFieldPort(),
+            observer: { ...options.observer, inspect: () => this.inspectMachineAdminAccess(options) },
+        });
+        this.observeStartupMachineAdminAccess();
+    }
+
+    private observeStartupMachineAdminAccess(): void {
+        const routes = this.machineAdminAccessRoutes;
+        if (!routes || !this.socket?.connected
+            || this.machineControlRunningGeneration !== this.activeTransportGeneration
+            || this.getMachineAdminAccessRights().freshness === 'current') return;
+        // Optional native facts settle independently of ordinary daemon readiness.
+        // The observer owns coalescing and publishes only changed facts.
+        void this.inspectMachineAdminAccess(routes).catch(() => {
+            logger.warn('[API MACHINE] Startup administrator observation publication unavailable');
+        });
+    }
+
+    /** Wait for this guest connection's startup observation to settle. The
+     * launch owner still decides whether the resulting isolation status admits work. */
+    async waitForStartupAgentIsolation(): Promise<boolean> {
+        const startup = this.startupAgentIsolation;
+        if (!startup || !await startup.settlement.promise) return false;
+        return this.startupAgentIsolation === startup;
+    }
+
+    private qualifyStartupAgentIsolation(): void {
+        const startup = this.startupAgentIsolation;
+        const effects = this.agentIsolationEffects;
+        const socket = this.socket;
+        const generation = this.activeTransportGeneration;
+        if (!startup || startup.started || !effects || !socket?.connected || this.machineControlRunningGeneration !== generation) return;
+        startup.started = true;
+        const signal = startup.controller.signal;
+        const snapshot = this.getAgentIsolationSnapshot();
+        void observeUnqualifiedAgentIsolationNativeReadiness({ snapshot, effects, signal }).then(async status => {
+            if (!status || signal.aborted) return;
+            await this.publishAgentIsolationStatus(status, () => {
+                const current = this.getAgentIsolationSnapshot();
+                // Startup proof cannot overwrite a later Apply, policy change,
+                // or another connection's publication.
+                return this.socket === socket && this.activeTransportGeneration === generation
+                    && this.agentIsolationEffects === effects && current.enabled === snapshot.enabled
+                    && current.memberProvisioning === snapshot.memberProvisioning
+                    && isDeepStrictEqual(current.status, snapshot.status);
+            });
+        }).catch(() => {
+            if (!signal.aborted) logger.warn('[API MACHINE] Startup Agent isolation qualification unavailable');
+        }).finally(() => startup.settlement.resolve(!signal.aborted));
+    }
+
+    private async inspectMachineAdminAccess(options: DaemonMachineAdminAccessRoutes) {
+        const generation = this.activeTransportGeneration;
+        const codec = this.machineContentCodec;
+        this.machineAdminAccessInspectedTransport = null;
+        const result = await options.observer.inspect();
+        if (this.machineAdminAccessRoutes === options && this.activeTransportGeneration === generation
+            && this.machineContentCodec === codec && this.machineContentReady && this.socket?.connected
+            && !this.projectionSchedulingClosed) this.machineAdminAccessInspectedTransport = { generation, codec };
+        return result;
+    }
+
+    registerMachineAgentIsolationRoutes(effects: AgentIsolationEffectDependencies): void {
+        this.agentIsolationEffects = effects;
+        this.agentIsolationMemberOperations = createAgentIsolationMemberOperations({
+            effects, activeServerDir: configuration.activeServerDir, serverId: this.machineRuntimeServerId,
+            operations: this.actionOperationRuntime,
+            observeExecution: request => this.observeActionExecution(request),
+            readActivityInventory: () => this.lifecycleDependencies.managedActivity?.activity ?? null,
+            captureMetadataPort: () => this.captureMachineMetadataFieldPort(),
+            target: () => {
+                const custodianAccountId = readAccountIdFromToken(this.token);
+                const homeServerIdentityId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
+                return custodianAccountId && homeServerIdentityId && this.machineRuntimeInstallationId
+                    && !this.projectionSchedulingClosed ? {
+                        custodianAccountId, homeServerIdentityId, machineId: this.machine.id,
+                        installationId: this.machineRuntimeInstallationId, encryptionMode: this.getMachineEncryptionMode(),
+                    } : null;
+            },
+        });
+        registerDaemonMachineAgentIsolationRpcHandlers(this.rpcHandlerManager, {
+            runActionOperation: request => this.runActionOperation(request),
+            read: () => this.getAgentIsolationSnapshot(), effects,
+            readCanonicalHomeServerIdentityId: () => this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? null,
+            captureMetadataPort: () => this.captureMachineMetadataFieldPort(),
+            inspectOwn: async ({ requesterIdentity, homeServerIdentityId, signal }) => {
+                const unavailable = (code: 'metadata_unavailable' | 'provisioning_unavailable' | 'agent_user_missing') => ({
+                    protection: 'unavailable' as const, status: { kind: 'unavailable' as const, code },
+                });
+                signal?.throwIfAborted();
+                // Admission supplied the held canonical Home once. The field
+                // port supplies only current local transport/content custody.
+                const metadata = await this.captureMachineMetadataFieldPort().read();
+                if (metadata.status !== 'ready') return unavailable('metadata_unavailable');
+                const policy = readMachineAgentIsolationPolicyV1(metadata.metadata);
+                if (policy.status !== 'ready') return unavailable('metadata_unavailable');
+                if (!policy.policy.enabled) return { protection: 'setup_pending', status: { kind: 'disabled' } };
+                const snapshot = this.getAgentIsolationSnapshot();
+                if (snapshot.status.kind === 'unavailable'
+                    && (snapshot.status.code === 'metadata_unavailable' || snapshot.status.code === 'unsupported_platform'))
+                    return { protection: 'unavailable', status: snapshot.status };
+                if (snapshot.status.kind === 'applying') return { protection: 'setup_pending', status: snapshot.status };
+                const shared = (): Exclude<MachineAgentIsolationOwnStatusV1, { protection: 'trusted_administrator' }> =>
+                    snapshot.status.kind === 'effective' ? { protection: 'shared_user', status: snapshot.status }
+                        : snapshot.status.kind === 'unavailable' ? { protection: 'unavailable', status: snapshot.status }
+                            : { protection: 'setup_pending', status: snapshot.status };
+                // Historical enablement is not owner consent to create users
+                // and cannot be upgraded to private readiness by this read.
+                if (policy.policy.memberProvisioning !== 'linuxUsersV1') return shared();
+                if (effects.platform !== 'linux') return { protection: 'unavailable',
+                    status: { kind: 'unavailable', code: 'unsupported_platform' } };
+                if (this.projectionSchedulingClosed || requesterIdentity.requester.machineId !== this.machine.id
+                    || requesterIdentity.requester.installationId !== this.machineRuntimeInstallationId)
+                    return unavailable('provisioning_unavailable');
+                const daemon = effects.readDaemonObservation?.();
+                if (!daemon || daemon.daemonIdentity !== 'nonRoot' || daemon.daemonUid === null || daemon.daemonUid <= 0
+                    || !daemon.daemonUsername || !daemon.daemonPrimaryGroup) return unavailable('provisioning_unavailable');
+                try {
+                    const memberIdentity = await readAgentIsolationMemberLaunchIdentity({
+                        activeServerDir: configuration.activeServerDir,
+                        requesterIdentity: { ...requesterIdentity, homeServerIdentityId }, signal,
+                    }, effects.backend);
+                    const ready = await observeAgentIsolationMemberLaunchReadiness({ installedCli: effects.installedCli,
+                        memberCliRuntime: effects.memberCliRuntime,
+                        memberIdentity, signal, system: effects.nativeReadiness?.system });
+                    signal?.throwIfAborted();
+                    return ready.kind === 'member_native_ready'
+                        ? { protection: 'member_separated', status: ready.status, directories: ready.directories }
+                        : { protection: 'unavailable', status: ready };
+                } catch (error) {
+                    signal?.throwIfAborted();
+                    if (error instanceof PluginError && error.code === 'member_not_prepared') {
+                        return { protection: 'setup_pending', status: { kind: 'member_not_prepared' } };
+                    }
+                    return unavailable('agent_user_missing');
+                }
+            },
+            target: () => {
+                const custodianAccountId = readAccountIdFromToken(this.token);
+                return custodianAccountId && this.machineRuntimeInstallationId ? {
+                    serverId: this.machineRuntimeServerId, machineId: this.machine.id,
+                    installationId: this.machineRuntimeInstallationId, custodianAccountId,
+                } : null;
+            },
+        });
+        this.qualifyStartupAgentIsolation();
+    }
+
+    /** Held host facts only. A restored projection is never current proof. */
+    getMachineAdminAccessRights(): MachineDaemonRightsV1 {
+        const held = this.machineAdminAccessRoutes?.observer.read() ?? null;
+        const observation = held ?? (this.machineContentReady ? this.machine.daemonState?.adminAccess ?? null : null);
+        const inspected = this.machineAdminAccessInspectedTransport;
+        const current = held !== null && inspected !== null && inspected.generation === this.activeTransportGeneration
+            && inspected.codec === this.machineContentCodec && this.machineContentReady
+            && this.socket?.connected === true && !this.projectionSchedulingClosed;
+        return { observation, freshness: current ? 'current' : 'stale' };
     }
 
     registerMachineGuardRoutes(options: DaemonMachineGuardRoutes): void {
@@ -2363,11 +4071,19 @@ export class ApiMachineClient {
     }
 
     registerStorageRoutes(options: DaemonStorageRoutes): void {
-        registerDaemonStorageRpcHandlers(this.rpcHandlerManager, options);
+        registerDaemonStorageRpcHandlers(this.rpcHandlerManager, { ...options,
+            observeActionExecution: request => this.actionOperationRuntime.observeExecution(request) });
     }
 
     registerConnectedAccountDaemonRuntime(runtime: ConnectedAccountDaemonRuntime): void {
+        if (this.connectedAccountDaemonRuntime === runtime) return;
         this.connectedAccountDaemonRuntime = runtime;
+        void this.refreshOperationProtocolCapabilitiesAdvertisement()
+            .catch((error) => logger.warn('[API MACHINE] Connected Account capability publication failed', { error: serializeAxiosErrorForLog(error) }));
+    }
+
+    registerTeamCredentialQuotaRead(read: TeamCredentialQuotaRead): void {
+        this.teamCredentialQuotaRead = read;
     }
 
     registerConnectedServicePoolSelectionRead(read: ConnectedServicePoolSelectionRead): void {
@@ -2376,56 +4092,57 @@ export class ApiMachineClient {
 
     registerConnectedAccountPurposeBindingRuntime(runtime: Pick<
         DaemonConnectedAccountPurposeBindingRuntime,
-        'activatePurposeBindings' | 'listActionFormConnectedAccountOptions'
-    >): void {
+        'activatePurposeBindings' | 'listActionFormConnectedAccountOptions' | 'owner' | 'readSessionPurposeBindingSnapshot'
+        | 'resolveCurrentSessionPurposeBindingSnapshot' | 'admitActionPurposeBindings'
+    > & Readonly<{ materializeSessionProcessEnvironment?: SessionConnectedAccountProcessEnvironmentProducer }>): void {
         this.connectedAccountPurposeBindingRuntime = runtime;
     }
 
-    registerComputerRoutes(resolveComputer: () => ComputerRoutes | null): void {
-        registerDaemonComputerHandler(this.rpcHandlerManager, { resolveComputer });
+    /**
+     * The `devices` Machine role's RPC families (computer, browser, simulator preview): one owned
+     * set built from the routes the active devices role published, replaced as a whole. `null`
+     * (role inactive or stopped) registers none of them, so their namespaces answer
+     * `machine_role_inactive`.
+     */
+    private devicesRoleRoutes: DevicesRoleMachineRoutes | null = null;
+
+    replaceDevicesRoleRoutes(routes: DevicesRoleMachineRoutes | null): void {
+        this.devicesRoleRoutes = routes;
+        this.rpcHandlerManager.replaceOwnedHandlers('machine-role:devices', () => {
+            if (!routes) return;
+            const resolveBrowserControl = () => this.devicesRoleRoutes?.browserControl ?? null;
+            // Native-view imports are available independently of managed Chromium startup.
+            registerDaemonBrowserControlHandler(this.rpcHandlerManager, {
+                ...(routes.browserControl ? { browserControl: routes.browserControl } : {}),
+                getNativeClient: () => this,
+            });
+            if (routes.resolveComputer) registerDaemonComputerHandler(this.rpcHandlerManager, { resolveComputer: routes.resolveComputer });
+            if (routes.browserViewDiscovery) registerDaemonBrowserViewWatchHandler(this.rpcHandlerManager, routes.browserViewDiscovery);
+            if (routes.browserContext) registerDaemonBrowserContextHandler(this.rpcHandlerManager, { browserContext: routes.browserContext, resolveBrowserControl });
+            if (routes.browserDiagnostics) {
+                registerDaemonBrowserDiagnosticsSnapshotHandler(this.rpcHandlerManager, { browserDiagnostics: routes.browserDiagnostics, resolveBrowserControl });
+            }
+            if (routes.browserRecording) registerDaemonBrowserRecordingHandlers(this.rpcHandlerManager, { browserRecording: routes.browserRecording, resolveBrowserControl });
+            if (routes.simulatorPreview) registerDaemonSimulatorPreviewHandlers(this.rpcHandlerManager, { simulatorPreview: routes.simulatorPreview });
+        });
     }
 
     registerManagedFiniteWake(input: Parameters<typeof registerManagedFiniteWake>[1]): void {
         registerManagedFiniteWake(this.rpcHandlerManager, input);
     }
 
-    registerBrowserControlRoutes(browserControl: BrowserDaemonControlRoutes): void {
-        registerDaemonBrowserControlHandler(this.rpcHandlerManager, {
-            browserControl,
-        });
-    }
-
-    registerBrowserContextRoutes(browserContext: BrowserContextRoutes): void {
-        registerDaemonBrowserContextHandler(this.rpcHandlerManager, {
-            browserContext,
-        });
-    }
-
-    registerBrowserDiagnosticsRoutes(browserDiagnostics: BrowserDiagnosticsRoutes): void {
-        registerDaemonBrowserDiagnosticsSnapshotHandler(this.rpcHandlerManager, {
-            browserDiagnostics,
-        });
-    }
-
-    registerBrowserRecordingRoutes(browserRecording: BrowserRecordingRoutes): void {
-        registerDaemonBrowserRecordingHandlers(this.rpcHandlerManager, {
-            browserRecording,
-        });
-    }
-
-    registerSimulatorPreviewRoutes(simulatorPreview: SimulatorPreviewRoutes): void {
-        registerDaemonSimulatorPreviewHandlers(this.rpcHandlerManager, {
-            simulatorPreview,
-        });
+    registerManagedRepositoryPresence(input: Parameters<typeof registerManagedRepositoryPresence>[1]): void {
+        registerManagedRepositoryPresence(this.rpcHandlerManager, input);
     }
 
     registerLiveStreamRelayRoutes(relay: DaemonLiveStreamRelayRoutes): void {
+        this.liveStreamRelayRoutes = relay;
         registerDaemonLiveStreamRelayHandlers(this.rpcHandlerManager, {
             relay,
         });
     }
 
-    onUpdate(listener: (update: Update) => boolean | void): () => void {
+    onUpdate(listener: (update: Update, managedWakeId?: string) => boolean | void): () => void {
         this.updateListeners.add(listener);
         return () => {
             this.updateListeners.delete(listener);
@@ -2446,7 +4163,14 @@ export class ApiMachineClient {
     }
 
     private async notifySessionFollowRulesChanged(change: SessionFollowSourceInvalidation): Promise<void> {
-        for (const listener of this.sessionFollowRulesChangedListeners) await listener(change);
+        // Start synchronous projection invalidations before any subscriber's
+        // awaited recovery resumes. One failed consumer must not prevent a
+        // later cache from observing the same committed change.
+        const outcomes = await Promise.allSettled([...this.sessionFollowRulesChangedListeners]
+            .map(async listener => listener(change)));
+        // Keep cursor acknowledgement behind every subscriber, including when
+        // an earlier listener failed. Preserve the first registered failure.
+        for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
     }
 
     onAccountProjectRowsChanged(listener: (change: AccountProjectRowsChangeNotification) => void | Promise<void>): () => void {
@@ -2454,15 +4178,34 @@ export class ApiMachineClient {
         return () => { this.accountProjectRowsChangeListeners.delete(listener); };
     }
 
-    onAutomationEventSourcesInvalidated(listener: () => void | Promise<void>): () => void {
+    onAutomationEventSourcesInvalidated(listener: (payload: AutomationEventSourcesInvalidatedHostEventV1) => void | Promise<void>): () => void {
         this.automationEventSourcesInvalidationListeners.add(listener);
         return () => { this.automationEventSourcesInvalidationListeners.delete(listener); };
     }
 
-    private async notifyAutomationEventSourcesInvalidated(signal: AbortSignal): Promise<void> {
+    private async notifyAutomationEventSourcesInvalidated(signal: AbortSignal, payload: AutomationEventSourcesInvalidatedHostEventV1 = {}): Promise<void> {
         for (const listener of this.automationEventSourcesInvalidationListeners) {
             signal.throwIfAborted();
-            await listener();
+            await listener(payload);
+        }
+    }
+
+    /** Content-free receipt delivered only to this source's current observation Machine. */
+    onHealthCheckHeartbeatReceived(listener: (receipt: PluginWebhookHeartbeatReceiptHintV1) => void): () => void {
+        this.healthCheckHeartbeatReceiptListeners.add(listener);
+        return () => { this.healthCheckHeartbeatReceiptListeners.delete(listener); };
+    }
+
+    /** Queued-work recovery, distinct from broad source/catalog invalidation. */
+    onAutomationWorkInvalidated(listener: (change: AutomationWorkInvalidation) => void | Promise<void>): () => void {
+        this.automationWorkInvalidationListeners.add(listener);
+        return () => { this.automationWorkInvalidationListeners.delete(listener); };
+    }
+
+    private async notifyAutomationWorkInvalidated(signal: AbortSignal, change: AutomationWorkInvalidation): Promise<void> {
+        for (const listener of this.automationWorkInvalidationListeners) {
+            signal.throwIfAborted();
+            await listener(change);
         }
     }
 
@@ -2486,10 +4229,32 @@ export class ApiMachineClient {
     }
 
     private async notifyManagedMachinePolicyInvalidated(signal?: AbortSignal, change?: ManagedMachinePolicyInvalidation): Promise<void> {
-        for (const listener of this.managedMachinePolicyInvalidationListeners) {
+        // Retained targets apply their own policy and lifetime. The other subscribers
+        // synchronously wake their own work, so none needs another subscriber's result.
+        const outcomes = await Promise.allSettled([...this.managedMachinePolicyInvalidationListeners].map(async listener => {
             signal?.throwIfAborted();
-            await listener(change);
-        }
+            return listener(change);
+        }));
+        // Keep replay and checkpointing behind every entered listener, even on failure.
+        for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
+    }
+
+    async listPendingRequesterSessionBootstraps(sessionId?: string): Promise<readonly SessionPendingRequesterBootstrapV1[]> {
+        if (!this.socket?.connected) throw new Error('Machine socket is unavailable for Pending requester recovery.');
+        const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'list', ...(sessionId ? { sessionId } : {}) });
+        const response = await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
+            .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request);
+        const result = SessionPendingRequesterBootstrapResponseV1Schema.parse(response);
+        if (!result.ok || !('bootstraps' in result)) throw new Error('Pending requester recovery was not authorized.');
+        return result.bootstraps;
+    }
+
+    async consumePendingRequesterSessionBootstrap(input: Readonly<{ sessionId: string; requestId: string }>): Promise<void> {
+        if (!this.socket?.connected) throw new Error('Machine socket is unavailable for Pending requester consumption.');
+        const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'consume', ...input });
+        const response = await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
+            .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request);
+        if (!SessionPendingRequesterBootstrapResponseV1Schema.parse(response).ok) throw new Error('Pending requester consumption was not authorized.');
     }
 
     onPendingSessionActivationHint(
@@ -2519,6 +4284,14 @@ export class ApiMachineClient {
         return () => { this.sessionTranscriptRevisionListeners.delete(listener); };
     }
 
+    /** Consume Session facts together within one applied Account cursor page. */
+    onSessionChangePage(
+        listener: (changes: readonly SessionChangeNotification[], signal: AbortSignal) => void | Promise<void>,
+    ): () => void {
+        this.sessionChangePageListeners.add(listener);
+        return () => { this.sessionChangePageListeners.delete(listener); };
+    }
+
     onSessionChanged(
         listener: (change: SessionChangeNotification) => void | Promise<void>,
     ): () => void {
@@ -2546,6 +4319,7 @@ export class ApiMachineClient {
             try {
                 await Promise.resolve(listener(hint));
             } catch (error) {
+                if (hint.source === 'changes') throw error;
                 logger.warn('[API MACHINE] Pending session activation listener failed; Pending custody retained', {
                     sessionId: hint.sessionId,
                     requestId: hint.requestId,
@@ -2647,12 +4421,21 @@ export class ApiMachineClient {
         });
     }
 
-    /** A retained inventory requires the live, supported changes reader and its consumer. */
-    hasCurrentAccountChangesObserver(): boolean {
+    /** Read reuse requires a live, supported AccountChange feed on the current transport. */
+    hasCurrentAccountChangesFeed(): boolean {
         return !this.projectionSchedulingClosed
-            && this.connectedServicesProjectionListener !== null
             && this.socket?.connected === true
             && this.accountChangesObserverTransportGeneration === this.activeTransportGeneration;
+    }
+
+    /** Borrow the materialized feed position only while its connection still owns that prefix. */
+    readAccountChangesCheckpoint(): AccountChangesCheckpoint | undefined {
+        return configuration.activeServerId === this.machineRuntimeServerId && this.hasCurrentAccountChangesFeed()
+            ? this.accountChangesCheckpoint : undefined;
+    }
+
+    hasCurrentAccountChangesObserver(): boolean {
+        return this.connectedServicesProjectionListener !== null && this.hasCurrentAccountChangesFeed();
     }
 
     onConnectedServicesProjection(
@@ -2733,13 +4516,6 @@ export class ApiMachineClient {
         };
     }
 
-    onTransferRelayV2Envelope(listener: (payload: TransferRelayV2SendEnvelope) => void): () => void {
-        this.transferRelayV2Listeners.add(listener);
-        return () => {
-            this.transferRelayV2Listeners.delete(listener);
-        };
-    }
-
     onPeerTcpTunnelRelayEnvelope(listener: (payload: PeerTcpTunnelRelayEnvelope) => void): () => void {
         this.peerTcpTunnelRelayListeners.add(listener);
         return () => {
@@ -2777,8 +4553,8 @@ export class ApiMachineClient {
      *
      * This is the only fact that separated a working daemon from the 56-minute pid-26058
      * outage — the process, its heartbeat, its control-server ping and its socket were all
-     * healthy while every machine RPC was unreachable. It is read by the heartbeat so
-     * `happier daemon status` and `happier doctor` can report it instead of a PID probe.
+     * healthy while every machine RPC was unreachable. Registration transitions publish
+     * it to local status immediately; the heartbeat also samples this same owner.
      */
     isMachineControlRegistrationReady(): boolean {
         return this.machineContentReady && this.socket !== null
@@ -2806,17 +4582,23 @@ export class ApiMachineClient {
         return available;
     }
 
-    sendTransferRelayV2Envelope(payload: TransferRelayV2SendEnvelope): void {
-        if (!this.socket) return;
-        this.socket.emit(TRANSFER_RELAY_V2_SOCKET_EVENT, payload);
-    }
-
     sendPeerTcpTunnelRelayEnvelope(payload: PeerTcpTunnelRelayEnvelope): void {
         if (!this.socket) return;
         this.socket.emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, payload);
     }
 
-    async sendMachineLiveStreamRelayEnvelope(payload: MachineLiveStreamRelayEnvelopeV1): Promise<
+    private readLiveStreamContentCodec(envelope: MachineLiveStreamRelayEnvelopeV1 | MachineLiveStreamWireEnvelopeV1): MachineContentCodec {
+        const message = envelope.message;
+        const streamId = message.kind === 'frame' ? message.frame.streamId
+            : message.kind === 'sideband_control' ? message.control.streamId : undefined;
+        return (streamId ? this.liveStreamRelayRoutes?.getContentCodec?.(streamId) : undefined) ?? this.machineContentCodec;
+    }
+
+    getMachineLiveStreamFramePayloadByteLimit(envelope: MachineLiveStreamRelayEnvelopeV1, maxFrameBytes: number): number {
+        return resolveMachineLiveStreamFramePayloadByteLimit({ envelope, maxFrameBytes, codec: this.readLiveStreamContentCodec(envelope) });
+    }
+
+    async sendMachineLiveStreamRelayEnvelope(payload: MachineLiveStreamRelayEnvelopeV1, producerEgress?: MachineLiveStreamProducerEgress): Promise<
         Readonly<{ ok: true } | { ok: false; code: MachineLiveStreamPayloadErrorCodeV1 }>
     > {
         const socket = this.socket;
@@ -2827,7 +4609,8 @@ export class ApiMachineClient {
             socket.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, MachineLiveStreamRelayEnvelopeV1Schema.parse(parsed.data));
             return { ok: true };
         }
-        const codec = this.machineContentCodec;
+        const machineCodec = this.machineContentCodec;
+        const codec = this.readLiveStreamContentCodec(parsed.data);
         const sealed = await sealMachineLiveStreamEnvelopeV1(parsed.data, {
             mode: codec.mode,
             ...(codec.mode === 'e2ee' ? { cipher: {
@@ -2839,7 +4622,16 @@ export class ApiMachineClient {
             this.failMachineLiveStreamPayload(parsed.data, sealed.code);
             return sealed;
         }
-        if (this.socket !== socket || codec !== this.machineContentCodec || !this.machineContentReady) return { ok: false, code: 'stream_transport_unavailable' };
+        if (this.socket !== socket || machineCodec !== this.machineContentCodec || !this.machineContentReady) return { ok: false, code: 'stream_transport_unavailable' };
+        if (producerEgress && parsed.data.message.kind === 'frame') {
+            const frame = parsed.data.message.frame;
+            const ageMs = Date.now() - frame.timestampMs;
+            producerEgress.producerFramesEmitted = (producerEgress.producerFramesEmitted ?? 0) + 1;
+            if (producerEgress.producerMaxEgressAgeMs === null || ageMs > producerEgress.producerMaxEgressAgeMs) {
+                producerEgress.producerMaxEgressAgeMs = ageMs;
+                producerEgress.producerMaxEgressAgeSequence = frame.sequence;
+            }
+        }
         socket.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, sealed.value);
         return { ok: true };
     }
@@ -2876,6 +4668,24 @@ export class ApiMachineClient {
             installationId,
         };
         this.socket.emit(USAGE_SOURCES_INVALIDATION_EVENT_V1, payload);
+    }
+
+    emitExecutionRunSourceUpdated(runId: string, executionAuthorizationToken?: ExecutionRunMachineActivityV1['executionAuthorizationToken']): void {
+        const installationId = this.machineRuntimeInstallationId;
+        if (!this.socket?.connected || this.projectionSchedulingClosed
+            || configuration.activeServerId !== this.machineRuntimeServerId || !installationId
+            || readInstallationIdentityIfExistsSync()?.installationId !== installationId) return;
+        const payload: ExecutionRunMachineActivityV1 = { machineId: this.machine.id, installationId, runId,
+            ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}) };
+        this.socket.emit('execution-run-updated', payload);
+    }
+
+    emitScmDiffSummaryResultUpdated(change: ScmDiffSummaryResultPublisherHint): void {
+        const installationId = this.machineRuntimeInstallationId;
+        if (!this.socket?.connected || this.projectionSchedulingClosed
+            || configuration.activeServerId !== this.machineRuntimeServerId || !installationId
+            || readInstallationIdentityIfExistsSync()?.installationId !== installationId) return;
+        this.socket.emit(SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, { ...change, machineId: this.machine.id, installationId });
     }
 
     emitExternalSessionSourceUnavailableOccurrence(
@@ -2935,9 +4745,17 @@ export class ApiMachineClient {
     async callConnectedClientRpc<TResult = unknown>(
         method: string,
         params: unknown,
-        options?: Readonly<{ timeoutMs?: number | null; signal?: AbortSignal; onIssued?: () => void;
-            answeringClient?: SocketRpcAnsweringClientV1 }>,
-    ): Promise<Readonly<{ ok: true; result: TResult; answeringClientId?: string; answeringClientIds?: readonly string[] }> | Readonly<{ ok: false; error?: string; errorCode?: string; answeringClients?: readonly SocketRpcAnsweringClientCandidateV1[] }>> {
+        options: Readonly<{ timeoutMs?: number | null; signal?: AbortSignal; onIssued?: () => void;
+            answeringClient?: SocketRpcAnsweringClientV1;
+            /** Who the call acts for; this socket reaches only this daemon Account's Apps. */
+            principalAccountId: string | undefined }>,
+    ): Promise<Readonly<{ ok: true; result: TResult; answeringClientId?: string; answeringClientIds?: readonly string[]; answeringClients?: readonly SocketRpcAnsweringClientCandidateV1[] }> | Readonly<{ ok: false; error?: string; errorCode?: string; answeringClients?: readonly SocketRpcAnsweringClientCandidateV1[] }>> {
+        // A hosted member's Action (shared Machine) never runs in the owner's Apps, and an
+        // unattributed call cannot prove it is not one: both are refused before anything is sent.
+        const principal = options?.principalAccountId;
+        if (!principal || principal !== readAccountIdFromToken(this.token)) {
+            return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+        }
         const socket = this.socket;
         if (!socket || !this.machineContentReady) {
             return { ok: false, errorCode: 'machine_socket_unavailable' };
@@ -2997,7 +4815,7 @@ export class ApiMachineClient {
             });
             // The decoded ACK is already a known receipt. A later socket state
             // cannot turn that completion back into an uncertain effect.
-            return { ok: true, result, ...(answeringClientId ? { answeringClientId } : {}), ...(answeringClientIds ? { answeringClientIds } : {}) };
+            return { ok: true, result, ...(answeringClientId ? { answeringClientId } : {}), ...(answeringClientIds ? { answeringClientIds } : {}), ...(answeringClients ? { answeringClients } : {}) };
         } catch (error) {
             if (resultDecodeFailed) return { ok: false, errorCode: 'machine_rpc_result_decrypt_failed' };
             const errorCode = readRpcErrorCode(error);
@@ -3025,6 +4843,7 @@ export class ApiMachineClient {
             throw Object.assign(new Error('role_rpc_origin_unavailable'), { code: 'role_rpc_origin_unavailable' });
         }
         return await callSocketRpc({
+            origin: cliRequestOrigin(),
             socket, target: { kind: 'session', id: request.sessionId }, method: request.method,
             params: request.input, content: request.content,
             ...(request.origin ? { authorization: { kind: 'session.action' as const, sessionId: request.sessionId, origin: request.origin } } : {}),
@@ -3051,50 +4870,88 @@ export class ApiMachineClient {
         const authorization = input.context.callerInputAuthorization;
         const envelope = ExternalActionRequestEnvelopeSchema.safeParse(input.context.originalActionEnvelope);
         const preparation = input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN;
-        const actionId = authorization?.binding.actionId;
         const serverId = input.sourceWorkspace.serverId;
         if (!authorization || !envelope.success || !input.context.machineAdmission
-            || (preparation ? !isProjectWorkspaceSyncPreparationActionV1(actionId) : actionId !== 'projects.open')
+            || (preparation ? !isProjectWorkspaceSyncPreparationActionV1(authorization.binding.actionId) : !isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId))
             || input.context.machineAdmission.machineId !== this.machine.id
             || !isExternalActionAuthorizationBoundToEnvelope(authorization.binding,
                 { actionId: authorization.binding.actionId, machineId: this.machine.id, envelope: envelope.data })) {
-            throw Object.assign(new Error('Original Project SOURCE envelope is unavailable'), { code: 'peer_unavailable' });
+            throw markRpcRequestDisposition(Object.assign(new Error('Original Project SOURCE envelope is unavailable'),
+                { code: 'peer_unavailable' }), 'notSent');
         }
-        const { ApiClient } = await import('./api');
-        const source = await ApiClient.getRequesterMachine(input.sourceWorkspace.machineId,
-            { authorization, effectActionId: authorization.binding.actionId, signal: input.context.signal });
-        if (!source?.installationId || !source.access || source.access.accessState !== 'ready') {
-            throw Object.assign(new Error('Original Project SOURCE access is unavailable'), { code: 'peer_unavailable' });
+        const syncAction = 'materialization' in input.request && input.request.materialization.kind === 'sync'
+            ? input.request.materialization.workspaceAction : undefined;
+        const admitted = readWorkspaceSyncSourceAdmissionV1(authorization.binding, { serverId,
+            relationshipId: preparation ? authorization.binding.workspaceSyncAdmission?.relationshipId ?? ''
+                : syncAction?.kind === 'relationship' ? syncAction.relationshipId
+                : deriveWorkspaceSyncRelationshipId(input.operationId),
+            machineId: input.sourceWorkspace.machineId, workspaceRefId: input.sourceWorkspace.id });
+        if (!admitted) {
+            throw markRpcRequestDisposition(Object.assign(new Error('Original Project SOURCE admission is unavailable'),
+                { code: 'workspace_sync_source_admission_unavailable' }), 'notSent');
         }
-        const facts = await readWorkspaceSyncChildMachineFacts({ serverId,
-            serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, machineIds: [source.id], purpose: 'admitted_mapping',
-            authorization, effectActionId: authorization.binding.actionId, signal: input.context.signal });
-        const address = resolveWorkspaceSyncTransportAddress({ namespace: input.sourceWorkspace, childMachines: facts });
-        if (!preparation && (!address.ok || address.address.machineId !== input.machineId)) {
-            throw Object.assign(new Error('Original Project SOURCE controller is unavailable'), { code: 'peer_unavailable' });
+        const source = admitted.source;
+        const facts = preparation ? undefined : await readWorkspaceSyncChildMachineFacts({ serverId,
+            serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, machineIds: [source.machineId], purpose: 'admitted_mapping',
+            relationshipId: admitted.relationshipId,
+            authorization, effectActionId: authorization.binding.actionId, signal: input.context.signal })
+            .catch(error => { throw markRpcRequestDisposition(error, 'notSent'); });
+        const address = facts ? resolveWorkspaceSyncTransportAddress({ namespace: input.sourceWorkspace, childMachines: facts }) : undefined;
+        if (!preparation && (!address?.ok || address.address.machineId !== input.machineId)) {
+            throw markRpcRequestDisposition(Object.assign(new Error('Original Project SOURCE controller is unavailable'),
+                { code: 'peer_unavailable' }), 'notSent');
         }
         const context = buildActionExecutorContextForRpc({ ...input.context, serverId,
             externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target });
         const workspaceSyncSourceRouting = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare',
-            operationId: input.operationId, accountServerId: serverId, sourceMachineId: source.id,
+            operationId: input.operationId, accountServerId: serverId, sourceMachineId: source.machineId,
             sourceRootPath: input.sourceWorkspace.rootPath, originalActionEnvelope: envelope.data,
-            sourceContext: { ...projectWorkspaceSyncPhysicalContextFromActionContext(context), machineAdmission: {
-                actorAccountId: authorization.binding.accountId, custodianAccountId: source.access.custodian.accountId,
-                machineId: source.id, installationId: source.installationId, role: source.access.role,
-                encryptionMode: source.access.resourceMode } } });
-        const result = await this.callWorkspaceSyncPhysicalMachineRpc({
-            machineId: input.machineId, context, credentials: input.credentials, request: input.request,
-            originalMachineId: this.machine.id, accountServerId: serverId, requireCurrentAdmission: true,
-            signedEffectActionId: authorization.binding.actionId, method: input.method ?? RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN,
-            ...(!preparation && address.ok && address.address.installationId ? { physicalEndpointInstallationId: address.address.installationId } : {}),
-            routing: { workspaceSyncSourceRouting }, signal: input.context.signal,
-        });
-        return preparation ? WorkspaceSyncPrepareBetweenResultV1Schema.parse(result) : ProjectOpenSyncMaterializationResultV1Schema.parse(result);
+            sourceContext: { ...projectWorkspaceSyncPhysicalContextFromActionContext(context), machineAdmission: source } });
+        const requesterResolveEncryption = !preparation && envelope.data.v === 2
+            && authorization.binding.accountId !== authorization.binding.custodianAccountId
+            && authorization.binding.target.kind === 'machine'
+            ? readRequesterAccountActionTransportContext(authorization)?.resolveEncryption
+            : undefined;
+        let registeredRequesterEncryption: Readonly<{ token: string; entry: ActiveProjectSourceRequesterEncryption }> | null = null;
+        if (requesterResolveEncryption) {
+            const existing = this.activeProjectSourceRequesterEncryptions.get(authorization.token);
+            if (existing && sameStrictJsonValue(existing.binding, authorization.binding)) {
+                existing.refCount += 1;
+                registeredRequesterEncryption = { token: authorization.token, entry: existing };
+            } else if (!existing) {
+                const entry: ActiveProjectSourceRequesterEncryption = {
+                    binding: authorization.binding,
+                    resolveEncryption: requesterResolveEncryption,
+                    refCount: 1,
+                };
+                this.activeProjectSourceRequesterEncryptions.set(authorization.token, entry);
+                registeredRequesterEncryption = { token: authorization.token, entry };
+            }
+        }
+        try {
+            const result = await this.callWorkspaceSyncPhysicalMachineRpc({
+                machineId: input.machineId, context, credentials: input.credentials, request: input.request,
+                originalMachineId: this.machine.id, accountServerId: serverId, requireCurrentAdmission: true,
+                signedEffectActionId: authorization.binding.actionId, method: input.method ?? RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN,
+                ...(!preparation && address?.ok && address.address.installationId ? { physicalEndpointInstallationId: address.address.installationId } : {}),
+                routing: { workspaceSyncSourceRouting }, signal: input.context.signal,
+            });
+            return preparation ? WorkspaceSyncPrepareBetweenResultV1Schema.parse(result) : ProjectOpenSyncMaterializationResultV1Schema.parse(result);
+        } finally {
+            if (registeredRequesterEncryption) {
+                registeredRequesterEncryption.entry.refCount -= 1;
+                if (registeredRequesterEncryption.entry.refCount <= 0
+                    && this.activeProjectSourceRequesterEncryptions.get(registeredRequesterEncryption.token) === registeredRequesterEncryption.entry) {
+                    this.activeProjectSourceRequesterEncryptions.delete(registeredRequesterEncryption.token);
+                }
+            }
+        }
     }
 
     /** The installed child's existing socket attests its admitted workspace effect, never parent Account authority. */
     async callWorkspaceSyncHandoffSourcePhase(input: Readonly<{
         machineId: string;
+        physicalEndpoint?: MachineInstallationPublicIdentityV1;
         credentials: import('@/persistence').StoredCredentials;
         context: RpcActionExecutorContext;
         request: WorkspaceSyncHandoffSourcePhaseRequestV1;
@@ -3115,6 +4972,20 @@ export class ApiMachineClient {
         }));
     }
 
+    async readRequesterWorkspaceScope(context: RpcHandlerContext): Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncRequesterAvailabilityV1> {
+        const read = this.lifecycleDependencies.workspaceSync?.readRequesterWorkspaceScope;
+        return read ? await read(context) : { kind: 'unavailable', reason: 'requester_authority_unavailable' };
+    }
+
+    async preflightWorkspaceSyncRelationshipTarget(
+        request: import('@happier-dev/protocol').HandoffTargetReplacementPreflightV1,
+        context: RpcHandlerContext,
+    ): Promise<import('@happier-dev/protocol').HandoffTargetReplacementPreflightResultV1> {
+        const preflight = this.lifecycleDependencies.workspaceSync?.preflightRelationshipTarget;
+        if (!preflight) throw Object.assign(new Error('Workspace Sync source preflight is unavailable'), { code: 'workspace_sync_unavailable' });
+        return preflight(request, context);
+    }
+
     /** Only the installed chosen target can attest its own admitted namespace to the physical writer. */
     async callWorkspaceSyncTargetPhase(input: WorkspaceSyncTargetPhaseDescriptor & Readonly<{
         credentials: import('@/persistence').StoredCredentials;
@@ -3123,6 +4994,11 @@ export class ApiMachineClient {
         if (input.context.workspaceSyncSourceWriterTargetRouting) {
             const workspaceSyncSourceWriterTargetRouting = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(
                 input.context.workspaceSyncSourceWriterTargetRouting);
+            if (isWorkspaceSyncSourceWriterCleanupPhaseV1(input.routing.phase) && input.routing.phase !== 'release') {
+                return await this.callWorkspaceSyncPhysicalMachineRpc({ ...input,
+                    originalMachineId: this.machine.id, accountServerId: input.routing.accountServerId,
+                    requireCurrentAdmission: false, routing: { workspaceSyncSourceWriterTargetRouting } });
+            }
             if (input.routing.phase === 'release' && input.physicalEndpoint) {
                 const physicalEndpoint = MachineInstallationPublicIdentityV1Schema.parse(input.physicalEndpoint);
                 if (input.method !== RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE
@@ -3167,13 +5043,41 @@ export class ApiMachineClient {
                     targetContext: workspaceSyncSourceWriterTargetRouting.source.sourceContext })) {
                 throw Object.assign(new Error('Workspace target authority is unavailable'), { code: 'peer_unavailable' });
             }
-            const result = await this.callWorkspaceSyncPhysicalMachineRpc({ ...input,
+            // Home never routes a daemon's signed call back to its own socket: a
+            // same-Machine TARGET phase is admitted in-process by the ingress owner.
+            const admitted = input.routing.targetMachineId === this.machine.id ? admitSameMachineWorkspaceSyncTargetPhase({
+                routing: workspaceSyncSourceWriterTargetRouting,
+                callerInputAuthorization: isWorkspaceSyncSourceWriterCleanupPhaseV1(input.routing.phase)
+                    ? input.callerInputAuthorization : input.context.callerInputAuthorization,
+                request: input.request,
+                resolvePrivateCapture: admission => this.machineRpcAdmissionBoundary.resolvePrivateWorkspaceSyncTargetExecution?.(admission)
+                    ?? { kind: 'no_private_capture' } }) : null;
+            if (admitted && !admitted.ok) {
+                throw Object.assign(new Error(admitted.error), { code: admitted.errorCode ?? 'peer_unavailable' });
+            }
+            const result = admitted?.ok
+                ? await this.rpcHandlerManager.invokeLocal(input.method, input.request, {
+                    ...(input.signal ?? input.context.signal ? { signal: input.signal ?? input.context.signal } : {}),
+                    ...(input.operationContext ? { localActionContext: input.operationContext } : {}),
+                    admissionResult: { ok: true, ...(admitted.workspaceSyncPrivateExecution
+                        ? { workspaceSyncPrivateExecution: admitted.workspaceSyncPrivateExecution } : {}) },
+                    rpcContext: { machineAdmission: admitted.machineAdmission,
+                        verifyMachineAdmissionCurrent: input.context.verifyMachineAdmissionCurrent,
+                        ...(input.retainedCheckoutTeardown ? { retainedCheckoutTeardown: input.retainedCheckoutTeardown } : {}),
+                        ...(admitted.callerInputAuthorization ? { callerInputAuthorization: admitted.callerInputAuthorization } : {}),
+                        callerAuthority: input.context.authority ?? 'account_automation',
+                        ...(input.context.callerInputConstraints ? { callerInputConstraints: input.context.callerInputConstraints } : {}),
+                        ...(input.context.sessionActionOrigin ? { sessionActionOrigin: input.context.sessionActionOrigin } : {}),
+                        ...(input.context.originalActionEnvelope ? { originalActionEnvelope: input.context.originalActionEnvelope } : {}),
+                        workspaceSyncSourceWriterTargetRouting } })
+                : await this.callWorkspaceSyncPhysicalMachineRpc({ ...input,
                 originalMachineId: workspaceSyncSourceWriterTargetRouting.source.sourceMachineId,
                 accountServerId: input.routing.accountServerId, requireCurrentAdmission: input.routing.phase !== 'release',
                 signedEffectActionId: input.context.callerInputAuthorization.binding.actionId, routing: { workspaceSyncSourceWriterTargetRouting } });
+            // Copy and dependency phases return to their owner's result reader unparsed.
             return input.routing.phase === 'preflight' ? HandoffTargetReplacementPreflightResultV1Schema.parse(result)
                 : input.routing.phase === 'prepare' ? WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse(result)
-                : WorkspaceSyncTargetBootstrapReleaseResultV1Schema.parse(result);
+                : input.routing.phase === 'release' ? WorkspaceSyncTargetBootstrapReleaseResultV1Schema.parse(result) : result;
         }
         const workspaceSyncTargetRouting = WorkspaceSyncTargetRoutingV1Schema.parse({ ...input.routing,
             targetContext: projectWorkspaceSyncPhysicalContextFromActionContext(input.context) });
@@ -3192,6 +5096,10 @@ export class ApiMachineClient {
             case 'preflight': return HandoffTargetReplacementPreflightResultV1Schema.parse(result);
             case 'prepare': return WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse(result);
             case 'release': return WorkspaceSyncTargetBootstrapReleaseResultV1Schema.parse(result);
+            case 'inspect': return 'kind' in WorkspaceSyncCommittedCopyInspectV1Schema.parse(input.request)
+                ? WorkspaceSyncCommittedCopyPreviewResultV1Schema.parse(result) : WorkspaceSyncCommittedCopyTargetResultV1Schema.parse(result);
+            case 'dependencies': return z.array(ProjectWorkerDependencyV1Schema).parse(result);
+            case 'remove': return WorkspaceSyncCommittedCopyTargetResultV1Schema.parse(result);
         }
     }
 
@@ -3200,6 +5108,12 @@ export class ApiMachineClient {
         : Promise<Awaited<ReturnType<import('@/daemon/externalActions/executeExternalAction').ResolveExternalActionEncryption>>> {
         if (authorization && authorization.binding.accountId !== authorization.binding.custodianAccountId
             && authorization.binding.target.kind === 'machine') {
+            const active = this.activeProjectSourceRequesterEncryptions.get(authorization.token);
+            if (active) {
+                return sameStrictJsonValue(active.binding, authorization.binding)
+                    ? await active.resolveEncryption(signal, authorization)
+                    : null;
+            }
             const context = this.machineContentContext;
             const machine = this.machine;
             if (!context.ready || machine.encryptionMode === 'plain' || machine.encryptionVariant !== 'dataKey') return null;
@@ -3234,7 +5148,7 @@ export class ApiMachineClient {
         return assertResolvedHomeTargetIdentity(target, observed.serverIdentityId);
     }
 
-    /** This installed target consumes the already Home-admitted root through its registered owner. */
+    /** Consume an admitted Project Open or an exact reviewed Session Project-files child. */
     async callProjectOpen(input: Readonly<{
         input: OpenProjectInputV1;
         context: RpcActionExecutorContext;
@@ -3248,11 +5162,26 @@ export class ApiMachineClient {
         const envelope = context.originalActionEnvelope;
         const installation = readInstallationIdentityIfExistsSync();
         const socket = this.socket;
-        const unavailable = () => Object.assign(new Error('Installed Project root authority is unavailable'), { code: 'peer_unavailable' });
+        // These checks run before the Project handler can attempt any effect.
+        const unavailable = (phase: string) => ({
+            kind: 'refused', code: 'project_open_unavailable', effectAttempted: false,
+            failureCause: { phase, errorClass: 'Error', errorCode: 'project_open_unavailable', httpStatus: null },
+        } as const);
+        const { source, target } = SESSION_PROJECT_FILES_OPEN_CHILDREN_V1;
+        const parentActionId = authorization?.binding.actionId;
+        const childRole = parentActionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || parentActionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1
+            || readManagedWorkflowProjectFilesPlacementV1(authorization?.binding)
+            ? readHostAdmittedReviewedChildRoleV1(context, source.action, request) : null;
+        const reviewedAuthorization = childRole === source.role || childRole === target.role
+            ? readHostReviewedChildOriginalAuthorizationV1(context) : undefined;
+        const isSessionProjectFilesOpen = reviewedAuthorization !== undefined && authorization !== undefined
+            && reviewedAuthorization.token === authorization.token
+            && isDeepStrictEqual(reviewedAuthorization.binding, authorization.binding);
+        const rootActionId = isSessionProjectFilesOpen ? authorization.binding.actionId : 'projects.open';
         if (!socket?.connected || !installation || !authorization || !requesterAuthorization || !admission || !envelope
             || requesterAuthorization.token !== authorization.token || !isDeepStrictEqual(requesterAuthorization.binding, authorization.binding)
             || !requesterAuthorization.requesterAccountProjection || !requesterAuthorization.requesterHttpProjection
-            || request.machineId !== this.machine.id || authorization.binding.actionId !== 'projects.open'
+            || request.machineId !== this.machine.id || authorization.binding.actionId !== rootActionId
             || authorization.binding.machineId !== this.machine.id
             || authorization.binding.installationId !== installation.installationId
             || admission.machineId !== this.machine.id || admission.installationId !== installation.installationId
@@ -3260,18 +5189,33 @@ export class ApiMachineClient {
             || admission.custodianAccountId !== readAccountIdFromToken(this.token)
             || configuration.activeServerId !== this.machineRuntimeServerId
             || !isExternalActionAuthorizationBoundToEnvelope(authorization.binding,
-                { actionId: 'projects.open', machineId: this.machine.id, envelope })
-            || envelope.v === 1 && !sameStrictJsonValue(envelope.input, request)
-            || !context.verifyMachineAdmissionCurrent || !await context.verifyMachineAdmissionCurrent()) throw unavailable();
+                { actionId: rootActionId, machineId: this.machine.id, envelope })
+            || !isSessionProjectFilesOpen && envelope.v === 1 && !sameStrictJsonValue(envelope.input, request)) return unavailable('projects.open.admission');
+        const sessionAccount = isSessionProjectFilesOpen ? readRequesterAccountActionTransportContext(authorization) : null;
+        if (isSessionProjectFilesOpen && !sessionAccount) return unavailable('projects.open.requester_custody');
+        if (!context.verifyMachineAdmissionCurrent || !await context.verifyMachineAdmissionCurrent()) {
+            return unavailable('projects.open.admission_currentness');
+        }
         const homeId = await this.readWorkspaceSyncHomeIdentity({ effectful: true, ...(context.signal ? { signal: context.signal } : {}) });
-        if (homeId !== authorization.binding.serverIdentityId
-            || !await isServerProfileHomeIdentity(this.machineRuntimeServerId, request.serverId)
-            || this.socket !== socket || !socket.connected
+        if (homeId !== authorization.binding.serverIdentityId) return unavailable('projects.open.target_home');
+        if (!await isServerProfileHomeIdentity(this.machineRuntimeServerId, request.serverId)) {
+            return unavailable('projects.open.target_profile');
+        }
+        if (this.socket !== socket || !socket.connected
             || configuration.activeServerId !== this.machineRuntimeServerId
-            || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
+            || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) {
+            return unavailable('projects.open.target_currentness');
+        }
         return OpenProjectResultV1Schema.parse(await this.rpcHandlerManager.invokeLocal(RPC_METHODS.PROJECTS_OPEN, request, {
             ...(context.signal ? { signal: context.signal } : {}), localActionContext: context,
-            rpcContext: { ...input.rpcContext, originalActionEnvelope: envelope },
+            admissionResult: { ok: true },
+            rpcContext: { ...input.rpcContext, originalActionEnvelope: envelope,
+                ...(sessionAccount ? { sessionProjectOpenRows: {
+                    credentials: sessionAccount.credentials, serverId: request.serverId,
+                    sessionCustody: { serverId: this.machineRuntimeServerId, accountId: admission.actorAccountId,
+                        serverHttpBaseUrl: sessionAccount.serverHttpBaseUrl, isCurrent: sessionAccount.isCurrent },
+                } } : {}),
+            },
         }));
     }
 
@@ -3279,6 +5223,7 @@ export class ApiMachineClient {
     async callWorkspaceSyncSeedExport(input: Readonly<{
         machineId: string;
         request: WorkspaceSyncSeedExportPrepareV1;
+        carrier?: Readonly<{ publicKey: string; onGranted: (carrier: WorkspaceSyncSeedCarrierV1) => void }>;
         credentials: StoredCredentials;
         context: RpcActionExecutorContext;
         signal?: AbortSignal;
@@ -3286,15 +5231,21 @@ export class ApiMachineClient {
         const request = WorkspaceSyncSeedExportPrepareV1Schema.parse(input.request);
         const b = input.context.workspaceSyncSourceWriterTargetRouting;
         const target = input.context.workspaceSyncTargetRouting;
-        if (!b || !target || request.operationId !== b.target.operationId
+        if (!b || !target
             || request.targetMachineId !== this.machine.id || input.machineId !== b.sourceWriter.machineId) {
             throw Object.assign(new Error('Workspace seed authority is unavailable'), { code: 'peer_unavailable' });
         }
         const workspaceSyncSeedRouting = WorkspaceSyncSeedRoutingV1Schema.parse({ v: 1, sourceWriterTarget: b, target });
+        if (!input.context.callerInputAuthorization || !doesWorkspaceSyncSeedRootMatchRouting(
+            input.context.callerInputAuthorization, workspaceSyncSeedRouting,
+            input.context.workspaceSyncSourceExecution, request.operationId)) {
+            throw Object.assign(new Error('Workspace seed authority is unavailable'), { code: 'peer_unavailable' });
+        }
         return await this.callWorkspaceSyncPhysicalMachineRpc({ ...input, request,
             method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
             originalMachineId: b.source.sourceMachineId, accountServerId: b.source.accountServerId,
-            requireCurrentAdmission: true, routing: { workspaceSyncSeedRouting } });
+            requireCurrentAdmission: true, routing: { workspaceSyncSeedRouting },
+            ...(input.carrier ? { seedCarrier: input.carrier } : {}) });
     }
 
     private async callWorkspaceSyncPhysicalMachineRpc(input: Readonly<{
@@ -3309,6 +5260,9 @@ export class ApiMachineClient {
         signedEffectActionId?: string;
         physicalEndpoint?: MachineInstallationPublicIdentityV1;
         physicalEndpointInstallationId?: string;
+        seedCarrier?: Readonly<{ publicKey: string; onGranted: (carrier: WorkspaceSyncSeedCarrierV1) => void }>;
+        operationContext?: WorkspaceSyncTargetPhaseDescriptor['operationContext'];
+        retainedCheckoutTeardown?: WorkspaceSyncTargetPhaseDescriptor['retainedCheckoutTeardown'];
         routing: Readonly<{ workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1 }>
             | Readonly<{ workspaceSyncSeedRouting: WorkspaceSyncSeedRoutingV1 }>
             | Readonly<{ workspaceSyncTargetRouting: WorkspaceSyncTargetRoutingV1 }>
@@ -3320,6 +5274,10 @@ export class ApiMachineClient {
         const admission = input.context.machineAdmission;
         const installation = readInstallationIdentityIfExistsSync();
         const custodianAccountId = readAccountIdFromToken(this.token);
+        const removalContinuation = input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE
+            && input.operationContext
+            ? { onContinuation: createWorkspaceSyncSourceOperationContinuation(input.operationContext), waitForResultOnCancel: true }
+            : {};
         const forwardWork = input.requireCurrentAdmission;
         const seedRouting = 'workspaceSyncSeedRouting' in input.routing ? input.routing.workspaceSyncSeedRouting : undefined;
         const writerTarget = 'workspaceSyncSourceWriterTargetRouting' in input.routing ? input.routing.workspaceSyncSourceWriterTargetRouting : undefined;
@@ -3337,19 +5295,44 @@ export class ApiMachineClient {
         const retainedWriterRelease = !forwardWork && writerTarget !== undefined && !targetRouting && writerTarget.target.phase === 'release'
             && input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE && input.physicalEndpoint !== undefined
             && !signedAuthorization && !input.context.externalActionExecutionAuthorization;
+        const signedWriterRelease = !forwardWork && !targetRouting
+            && isSignedWorkspaceSyncHandoffReleaseV1(writerTarget, signedAuthorization)
+            && input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE;
+        const retainedWriterCopyPhase = !forwardWork && writerTarget !== undefined
+            && isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase) && writerTarget.target.phase !== 'release' && !targetRouting
+            && isWorkspaceSyncSourceWriterTargetMethodV1(writerTarget.target.phase, input.method);
         const signedBinding = signedAuthorization?.binding;
-        const unavailable = () => Object.assign(new Error('Workspace source authority is unavailable'), { code: 'peer_unavailable' });
+        const admittedWriterSource = forwardWork && writerTarget && !jointTarget && signedBinding
+            ? readWorkspaceSyncSourceAdmissionV1(signedBinding, { serverId: writerTarget.source.accountServerId,
+                relationshipId: signedBinding.workspaceSyncAdmission?.relationshipId ?? '',
+                machineId: writerTarget.source.sourceMachineId }) : null;
+        const sourceAlreadyAdmitted = admittedWriterSource !== null
+            && isDeepStrictEqual(admittedWriterSource.source, admission);
+        // Admission/signing refusals precede dispatch. A failed response binding
+        // below explicitly retains uncertainty about effects on the receiver.
+        const unavailable = (disposition: RpcRequestDisposition = 'notSent', diagnostic?: Readonly<{
+            stage: string; reason: string; status?: number; transportCode?: string;
+        }>) => {
+            const message = 'Workspace source authority is unavailable';
+            const error = writerTarget?.target.phase === 'preflight' && diagnostic
+                ? createActionExecuteFailureError({ ok: false, errorCode: 'peer_unavailable', error: message,
+                    failureCause: { phase: `workspace_sync.target_preflight.${diagnostic.stage}`,
+                        errorClass: 'Error', errorCode: 'peer_unavailable', httpStatus: diagnostic.status ?? null,
+                        nativeErrorReason: diagnostic.reason,
+                        ...(diagnostic.transportCode ? { nativeErrorCode: diagnostic.transportCode } : {}) } })
+                : Object.assign(new Error(message), { code: 'peer_unavailable' });
+            return markRpcRequestDisposition(error, disposition);
+        };
         if (!socket?.connected || !admission || !installation || !custodianAccountId
             || forwardWork && input.context.callerInputAuthorization && !writerTarget && !seedRouting && !admittedSourceRoot
+            || forwardWork && writerTarget && !jointTarget && signedBinding
+                && isProjectWorkspaceSyncOpenActionV1(signedBinding.actionId) && !sourceAlreadyAdmitted
             || seedRouting && (!forwardWork || input.method !== RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE
-                || !signedAuthorization || signedAuthorization.binding.actionId !== 'projects.open'
-                || !doesWorkspaceSyncSourceWriterTargetRootMatchRouting(signedAuthorization, seedRouting.sourceWriterTarget)
+                || !signedAuthorization
                 || !isDeepStrictEqual(admission, seedRouting.target.targetContext.machineAdmission)
                 || !isDeepStrictEqual(input.context.workspaceSyncSourceWriterTargetRouting, seedRouting.sourceWriterTarget)
-                || !isDeepStrictEqual(input.context.workspaceSyncTargetRouting, seedRouting.target)
-                || !input.context.workspaceSyncSourceExecution
-                || !isDeepStrictEqual(input.context.workspaceSyncSourceExecution.externalActionExecution.authorization, signedAuthorization))
-            || writerTarget && (retainedWriterRelease
+                || !isDeepStrictEqual(input.context.workspaceSyncTargetRouting, seedRouting.target))
+            || writerTarget && (retainedWriterRelease || retainedWriterCopyPhase
                 ? writerTarget.sourceWriter.machineId !== this.machine.id || writerTarget.sourceWriter.installationId !== installation.installationId
                     || admission.machineId !== this.machine.id || admission.installationId !== installation.installationId
                     || admission.actorAccountId !== custodianAccountId || admission.role !== 'manage'
@@ -3369,8 +5352,9 @@ export class ApiMachineClient {
             || !seedRouting && admission.custodianAccountId !== custodianAccountId
             || readAccountIdFromToken(input.credentials.token) !== custodianAccountId
             || configuration.activeServerId !== this.machineRuntimeServerId
-            || forwardWork && (!input.context.verifyMachineAdmissionCurrent || !await input.context.verifyMachineAdmissionCurrent())) {
-            throw unavailable();
+            || forwardWork && !sourceAlreadyAdmitted
+                && (!input.context.verifyMachineAdmissionCurrent || !await input.context.verifyMachineAdmissionCurrent())) {
+            throw unavailable('notSent', { stage: 'source_admission', reason: 'installed_source_admission_unavailable' });
         }
         try {
             const homeId = await this.readWorkspaceSyncHomeIdentity(forwardWork
@@ -3379,7 +5363,7 @@ export class ApiMachineClient {
             if (homeId !== input.accountServerId || configuration.activeServerId !== this.machineRuntimeServerId
                 || this.socket !== socket || !socket.connected
                 || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
-        } catch { throw unavailable(); }
+        } catch { throw unavailable('notSent', { stage: 'source_currentness', reason: 'source_home_or_installation_changed' }); }
         if (forwardWork && signedBinding && !writerTarget && !seedRouting && (signedBinding.actionId !== input.signedEffectActionId
             || signedBinding.machineId !== admission.machineId || signedBinding.installationId !== installation.installationId
             || signedBinding.accountId !== admission.actorAccountId || signedBinding.custodianAccountId !== custodianAccountId
@@ -3388,10 +5372,10 @@ export class ApiMachineClient {
         }
         if (seedRouting) {
             const packet = input.context.workspaceSyncSourceExecution;
-            if (!signedAuthorization || !packet) throw unavailable();
+            if (!signedAuthorization) throw unavailable();
             const verified = await readMachineRpcAdmissionCurrent({ context: seedRouting.sourceWriterTarget.source.sourceContext.machineAdmission,
                 method: `${input.machineId}:${input.method}`, workspaceSyncSeedRouting: seedRouting,
-                callerInputAuthorization: signedAuthorization, workspaceSyncSourceExecution: packet,
+                callerInputAuthorization: signedAuthorization, ...(packet ? { workspaceSyncSourceExecution: packet } : {}),
                 workspaceSyncSeedReceiver: { machineId: this.machine.id, installationId: installation.installationId,
                     accountId: custodianAccountId, destinationMachineId: input.machineId },
                 privateKey: installation.privateKey, daemonToken: this.token, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
@@ -3402,18 +5386,25 @@ export class ApiMachineClient {
                 || destination.installationId !== seedRouting.sourceWriterTarget.sourceWriter.installationId
                 || this.socket !== socket || !socket.connected || configuration.activeServerId !== this.machineRuntimeServerId
                 || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
-            return await callSocketRpc({ socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
+            return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
                 params: input.request, content: createWorkspaceSyncTargetContent({ destination, method: `${input.machineId}:${input.method}`, routing: seedRouting }),
-                workspaceSyncSeedRouting: seedRouting, workspaceSyncSourceExecution: packet, timeoutMs: null,
+                workspaceSyncSeedRouting: input.seedCarrier ? { ...seedRouting, carrierPublicKey: input.seedCarrier.publicKey } : seedRouting,
+                ...(packet ? { workspaceSyncSourceExecution: packet } : {}), timeoutMs: null,
+                ...(input.seedCarrier ? { onResponse: (ack: unknown) => {
+                    if (!ack || typeof ack !== 'object' || !('workspaceSyncSeedCarrier' in ack)) return;
+                    const parsed = WorkspaceSyncSeedCarrierV1Schema.safeParse(ack.workspaceSyncSeedCarrier);
+                    if (parsed.success) input.seedCarrier?.onGranted(parsed.data);
+                } } : {}),
                 createExternalActionExecution: wire => {
                     const execution = createExternalActionMachineRpcExecution({ context: { ...input.context,
                         externalActionExecutionAuthorization: signedAuthorization, externalActionTarget: signedAuthorization.binding.target },
-                        effectActionId: 'projects.open', installationId: installation.installationId,
+                        effectActionId: signedAuthorization.binding.actionId, installationId: installation.installationId,
                         method: wire.method, requestId: wire.requestId, params: wire.params,
-                        workspaceSyncSeedRouting: seedRouting, privateKey: installation.privateKey });
+                        workspaceSyncSeedRouting: input.seedCarrier ? { ...seedRouting, carrierPublicKey: input.seedCarrier.publicKey } : seedRouting,
+                        privateKey: installation.privateKey });
                     if (!execution) throw unavailable();
                     return execution;
-                }, ...(input.signal ? { signal: input.signal } : {}) });
+                }, ...(input.signal ? { signal: input.signal } : {}) }));
         }
         if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN
             || input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN) {
@@ -3437,7 +5428,7 @@ export class ApiMachineClient {
                     installationPublicKey: decodeBase64(destination.installationPublicKey, 'base64url') })
                 : signedAuthorization;
             if (!forwardedAuthorization || !await input.context.verifyMachineAdmissionCurrent?.()) throw unavailable();
-            return await callSocketRpc({ socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
+            return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
                 params: input.request, content: createWorkspaceSyncTargetContent({ destination,
                     method: `${input.machineId}:${input.method}`, routing: originalSourceRouting }),
                 workspaceSyncSourceRouting: originalSourceRouting, timeoutMs: null,
@@ -3448,7 +5439,7 @@ export class ApiMachineClient {
                         workspaceSyncSourceRouting: originalSourceRouting, privateKey: installation.privateKey });
                     if (!execution) throw unavailable();
                     return execution;
-                }, ...(input.signal ? { signal: input.signal } : {}) });
+                }, ...(input.signal ? { signal: input.signal } : {}) }));
         }
         if (writerTarget) {
             const projectSourceExecution = forwardWork && signedAuthorization?.binding.actionId === 'projects.open'
@@ -3457,6 +5448,7 @@ export class ApiMachineClient {
             // Key discovery is an effectful first-hop purpose. Cleanup already
             // holds its Home-witnessed recipient; the current installed source
             // socket and the recipient's signed Home proof authenticate release.
+            let refusal: MachineRpcAdmissionVerificationFailure | undefined;
             const verified = retainedWriterRelease ? null : await readMachineRpcAdmissionCurrent({ context: admission,
                 method: `${input.machineId}:${input.method}`, workspaceSyncSourceWriterTargetRouting: writerTarget,
                 ...(signedAuthorization ? { callerInputAuthorization: signedAuthorization } : {}),
@@ -3467,29 +5459,54 @@ export class ApiMachineClient {
                     : { workspaceSyncSourceWriterTargetReceiver: { machineId: this.machine.id, installationId: installation.installationId,
                         accountId: custodianAccountId, destinationMachineId: input.machineId } }),
                 privateKey: installation.privateKey, daemonToken: this.token, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
-                ...(input.signal ? { signal: input.signal } : {}) });
+                ...(input.signal ? { signal: input.signal } : {}) },
+                writerTarget.target.phase === 'preflight' ? failure => { refusal = failure; } : undefined);
             const destination = retainedWriterRelease ? input.physicalEndpoint : verified?.destinationInstallation;
-            if (!retainedWriterRelease && !verified || !destination || destination.machineId !== input.machineId
-                || !retainedWriterRelease && input.machineId === writerTarget.target.targetMachineId
+            if (!retainedWriterRelease && !verified) {
+                const denied = refusal?.status === 401 || refusal?.status === 403;
+                throw unavailable('notSent', { stage: 'home_admission',
+                    reason: denied ? 'home_admission_denied' : refusal?.stage ?? 'home_admission_unavailable',
+                    status: refusal?.status, transportCode: refusal?.transportCode });
+            }
+            if (!destination || destination.machineId !== input.machineId
+                || !retainedWriterRelease && !retainedWriterCopyPhase && input.machineId === writerTarget.target.targetMachineId
+                    && !isWorkspaceSyncRelationshipWriteActionId(signedAuthorization?.binding.actionId)
                     && destination.installationId !== (signedAuthorization?.binding.actionId === 'projects.open'
                         ? signedAuthorization.binding.installationId : signedAuthorization?.binding.handoffAdmission?.targetInstallationId)
                 || configuration.activeServerId !== this.machineRuntimeServerId || this.socket !== socket || !socket.connected
-                || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
+                || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) {
+                throw unavailable('notSent', { stage: 'destination_binding', reason: 'verified_destination_unavailable' });
+            }
             const content = createWorkspaceSyncTargetContent({ destination, method: `${input.machineId}:${input.method}`, routing: writerTarget });
-            const result = await callSocketRpc({ socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
+            const teardown = input.retainedCheckoutTeardown;
+            if (teardown && (!signedAuthorization || !retainedWriterCopyPhase || writerTarget.target.phase !== 'remove')) throw unavailable();
+            const authorizationForTarget = teardown && signedAuthorization ? sealRetainedCheckoutTeardownV1({
+                authorization: signedAuthorization, routing: writerTarget, request: WorkspaceSyncCommittedCopyTargetV1Schema.parse(input.request),
+                machineId: destination.machineId, installationId: destination.installationId,
+                installationPublicKey: decodeBase64(destination.installationPublicKey, 'base64url'), randomBytes, data: teardown.data,
+            }) : signedAuthorization;
+            const result = readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
                 params: input.request, content, workspaceSyncSourceWriterTargetRouting: writerTarget,
+                ...removalContinuation,
                 ...(projectSourceExecution ? { workspaceSyncSourceExecution: projectSourceExecution } : {}),
                 ...(jointTarget ? { workspaceSyncTargetRouting: targetRouting } : {}), timeoutMs: null,
-                ...(forwardWork && signedAuthorization ? { createExternalActionExecution: wire => {
+                ...((forwardWork || retainedWriterCopyPhase || signedWriterRelease) && authorizationForTarget ? { createExternalActionExecution: wire => {
                     const execution = createExternalActionMachineRpcExecution({ context: { ...input.context,
-                        externalActionExecutionAuthorization: signedAuthorization, externalActionTarget: signedAuthorization.binding.target },
-                        effectActionId: signedAuthorization.binding.actionId, installationId: installation.installationId,
+                        externalActionExecutionAuthorization: authorizationForTarget, externalActionTarget: authorizationForTarget.binding.target },
+                        effectActionId: authorizationForTarget.binding.actionId, installationId: installation.installationId,
                         method: wire.method, requestId: wire.requestId, params: wire.params,
                         workspaceSyncSourceWriterTargetRouting: writerTarget, privateKey: installation.privateKey });
-                    if (!execution) throw unavailable();
+                    if (!execution) throw unavailable('notSent', { stage: 'request_signing', reason: 'signed_preflight_unavailable' });
                     return execution;
-                } } : {}), ...(input.signal ? { signal: input.signal } : {}) });
+                } } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
             if (writerTarget.target.phase === 'release') return WorkspaceSyncTargetBootstrapReleaseResultV1Schema.parse(result);
+            if (writerTarget.target.phase === 'dependencies') return z.array(ProjectWorkerDependencyV1Schema).parse(result);
+            if (writerTarget.target.phase === 'remove') return WorkspaceSyncCommittedCopyTargetResultV1Schema.parse(result);
+            if (writerTarget.target.phase === 'inspect') {
+                if (isWorkspaceSyncTargetReadMethodV1(input.method)) return result;
+                return 'kind' in WorkspaceSyncCommittedCopyInspectV1Schema.parse(input.request)
+                    ? WorkspaceSyncCommittedCopyPreviewResultV1Schema.parse(result) : WorkspaceSyncCommittedCopyTargetResultV1Schema.parse(result);
+            }
             const parsed = writerTarget.target.phase === 'preflight'
                 ? HandoffTargetReplacementPreflightResultV1Schema.parse(result)
                 : WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse(result);
@@ -3497,25 +5514,42 @@ export class ApiMachineClient {
             // only when D owns the admitted workspace; a bound D must retain
             // its independently verified P2 result instead.
             if (!jointTarget && parsed.targetWorkspace?.machineId !== destination.machineId) return parsed;
-            if (parsed.physicalEndpoint && !isDeepStrictEqual(parsed.physicalEndpoint, destination)) throw unavailable();
+            if (parsed.physicalEndpoint && !isDeepStrictEqual(parsed.physicalEndpoint, destination)) {
+                throw unavailable('outcomeUnknown', { stage: 'response_binding', reason: 'destination_witness_mismatch' });
+            }
             return { ...parsed, physicalEndpoint: destination };
         }
-        const { ApiClient } = await import('./api');
-        const parent = await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, async () =>
-            await (await ApiClient.create(input.credentials)).getMachine(input.machineId,
-                input.signal ? { signal: input.signal } : undefined));
-        if (!parent || this.socket !== socket || !socket.connected
-            || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
-        const codec = createMachineContentCodec(parent);
-        const content: SocketRpcContent = codec.mode === 'plain' ? { mode: 'plain' } : {
-            mode: 'e2ee', cipher: {
-                encryptRaw: async value => codec.encodeRpc(value),
-                decryptRaw: async value => codec.decodeRpc(value),
-            },
-        };
-        return await callSocketRpc({ socket,
+        let content: SocketRpcContent;
+        if (input.physicalEndpoint) {
+            const destination = MachineInstallationPublicIdentityV1Schema.parse(input.physicalEndpoint);
+            const routing = 'workspaceSyncSourceRouting' in input.routing ? input.routing.workspaceSyncSourceRouting
+                : 'workspaceSyncTargetRouting' in input.routing ? input.routing.workspaceSyncTargetRouting : null;
+            if (!routing || destination.machineId !== input.machineId
+                || input.physicalEndpointInstallationId && destination.installationId !== input.physicalEndpointInstallationId) throw unavailable();
+            // This public identity is retained by the existing prepared operation.
+            // Its codec supplies confidentiality, never authority: Home verifies the
+            // exact logical child route at the receiving installed controller.
+            content = createWorkspaceSyncTargetContent({ destination, method: `${input.machineId}:${input.method}`, routing });
+        } else {
+            const options = input.signal ? { signal: input.signal } : undefined;
+            const parent = await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, async () => {
+                if (this.lifecycleDependencies.readWorkspaceSyncParentMachine) {
+                    return this.lifecycleDependencies.readWorkspaceSyncParentMachine(input.credentials, input.machineId, options);
+                }
+                const { ApiClient } = await import('./api');
+                return (await ApiClient.create(input.credentials)).getMachine(input.machineId, options);
+            });
+            if (!parent || this.socket !== socket || !socket.connected
+                || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
+            const codec = createMachineContentCodec(parent);
+            content = codec.mode === 'plain' ? { mode: 'plain' } : { mode: 'e2ee', cipher: {
+                encryptRaw: async value => codec.encodeRpc(value), decryptRaw: async value => codec.decodeRpc(value),
+            } };
+        }
+        return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket,
             target: { kind: 'machine', id: input.machineId }, method: input.method,
             params: input.request, content, ...input.routing, timeoutMs: null,
+            ...removalContinuation,
             // Forward work exercises the original signed credential. Cleanup releases retained custody
             // under the current installed child's socket and exact captured context, even after borrower revocation.
             ...(forwardWork && signedAuthorization ? { createExternalActionExecution: (wire) => {
@@ -3526,14 +5560,22 @@ export class ApiMachineClient {
                 return execution;
             } } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
-        });
+        }));
     }
 
     private dispatchUpdate(update: Update): boolean {
+        const body = update.body;
+        let managedWakeId: string | undefined;
+        if ((body.t === 'pending-changed' || body.t === 'automation-run-updated') && body.managedWakeTargetV1 !== undefined) {
+            const target = ManagedWakeTargetV1Schema.safeParse(body.managedWakeTargetV1);
+            if (target.success && (!target.data.controller || target.data.controller.machineId === this.machine.id)) {
+                managedWakeId = target.data.managedId;
+            }
+        }
         let handled = false;
         for (const listener of this.updateListeners) {
             try {
-                if (listener(update) === true) {
+                if (listener(update, managedWakeId) === true) {
                     handled = true;
                 }
             } catch (error) {
@@ -3561,7 +5603,7 @@ export class ApiMachineClient {
             v: operation === 'terminal_return' ? 2 : 1, operation,
             machineId: this.machine.id, publication,
         });
-        if (!request.success) return { v: 1 as const, ok: false as const, error: 'discussion_post_denied' as const };
+        if (!request.success) return { v: 1 as const, ok: false as const, error: 'discussion_machine_publication_invalid' as const };
         const raw = await emitSocketWithAck({ socket, event: DISCUSSION_AGENT_POST_EVENT_V1,
             payload: request.data, timeoutMs: null, ...(options?.signal ? { signal: options.signal } : {}) });
         const result = DiscussionAgentApprovedReplayResponseV1Schema.parse(raw);
@@ -3570,6 +5612,14 @@ export class ApiMachineClient {
             // converted into a no-effect refusal or left awaiting a lost ACK.
             throw Object.assign(new Error('outcome_unknown'), { code: 'outcome_unknown' });
         }
+        if (result.ok && 'replyReturn' in publication && publication.replyReturn?.workflow
+            && !this.projectionSchedulingClosed && this.socket === socket) {
+            // Approval replay may finish after the coordinator and its last
+            // recovery pass exited. Never await recovery from its own publisher.
+            void this.lifecycleDependencies.onWorkflowReplyReturned?.(publication.replyReturn.workflow.runId).catch(error => {
+                logger.warn('[API MACHINE] Workflow return recovery failed; pending custody retained', serializeAxiosErrorForLog(error));
+            });
+        }
         return result;
     }
 
@@ -3577,7 +5627,7 @@ export class ApiMachineClient {
         sessionId: string,
     ): Promise<MachineSessionTerminalCaptureResponseV1> {
         if (!this.socket) {
-            return { v: 1, status: 'rejected', sessionId, reason: 'unsupported' };
+            throw new Error('Machine socket is not connected');
         }
         const raw = await emitSocketWithAck({
             socket: this.socket,
@@ -3594,12 +5644,7 @@ export class ApiMachineClient {
         target: Readonly<{ sessionId: string; authority: MachineSessionTerminalAuthorityV1 }>,
     ): Promise<MachineSessionTerminalFinalizeResponseV1> {
         if (!this.socket) {
-            return {
-                v: 1,
-                status: 'rejected',
-                sessionId: target.sessionId,
-                reason: 'unsupported',
-            };
+            throw new Error('Machine socket is not connected');
         }
         const raw = await emitSocketWithAck({
             socket: this.socket,
@@ -3625,10 +5670,7 @@ export class ApiMachineClient {
         if (!socket) {
             throw new Error('Machine socket is not connected');
         }
-        return await this.publishOperationProtocolCapabilitiesOnSocket(
-            socket,
-            capabilities,
-        );
+        return await this.withOperationProtocolCapabilitiesPublication(socket, publish => publish(capabilities));
     }
 
     async releasePendingResetStart(request: Readonly<{ sessionId: string; localId: string; reset: PendingResetStartBindingV1 }>): Promise<void> {
@@ -3653,10 +5695,7 @@ export class ApiMachineClient {
         }
         const socket = this.socket;
         if (!socket) {
-            return {
-                status: 'rejected',
-                code: 'session_input_target_unavailable',
-            };
+            return rejectUnavailableSessionInputV1('session.message.machine_admission_socket');
         }
         const parsed = request.v === 2
             ? SessionPendingExecutionRunEnqueueByMachineRequestV2Schema.parse(request)
@@ -3669,7 +5708,9 @@ export class ApiMachineClient {
         const authorization = options?.callerInputAuthorization;
         const installation = authorization ? readInstallationIdentityIfExistsSync() : null;
         if (authorization && (!installation || authorization.binding.machineId !== this.machine.id)) {
-            return { status: 'rejected', code: 'session_input_unauthorized' };
+            // Two local causes share the published code; the phase names which one refused.
+            return { status: 'rejected', code: 'session_input_unauthorized', failureCause: projectActionFailureCauseV1(undefined,
+                installation ? 'session.message.machine_admission_root_machine' : 'session.message.machine_admission_installation') };
         }
         const target = { kind: 'session' as const, sessionId: unsignedPayload.sessionId };
         const externalAction = authorization && installation ? {
@@ -3719,7 +5760,7 @@ export class ApiMachineClient {
                 };
         } catch (error) {
             if (error instanceof SocketAckError && error.code === 'socket_not_connected') {
-                return { status: 'rejected', code: 'session_input_target_unavailable' };
+                return rejectUnavailableSessionInputV1('session.message.machine_admission_disconnected', error);
             }
             const code = error instanceof SocketAckAbortError
                 ? 'machine_admission_cancelled_after_emit'
@@ -3792,17 +5833,40 @@ export class ApiMachineClient {
         }
     }
 
-    private async publishOperationProtocolCapabilitiesOnSocket(
+    private withOperationProtocolCapabilitiesPublication<T>(
         socket: Socket<ServerToDaemonEvents, DaemonToServerEvents>,
-        capabilities: MachineOperationProtocolCapabilitiesV1,
-    ): Promise<number> {
-        const revision = await publishMachineOperationProtocolCapabilitiesOnSocket({
-            socket,
-            machineId: this.machine.id,
-            capabilities,
-        });
-        this.pendingPersistedIrohEndpointWithdrawal = false;
-        return revision;
+        operation: (publish: (capabilities: MachineOperationProtocolCapabilitiesV1) => Promise<number>) => Promise<T>,
+    ): Promise<T> {
+        // Home replaces the whole projection. Let each write settle before
+        // preparing the next one so an older snapshot cannot withdraw a live leaf.
+        const previous = this.operationProtocolCapabilitiesPublications.get(socket) ?? Promise.resolve();
+        const publication = previous.then(() => operation(capabilities => {
+            if (this.socket !== socket) throw new Error('Machine socket is not connected');
+            return publishMachineOperationProtocolCapabilitiesOnSocket({
+                socket, machineId: this.machine.id, capabilities,
+            });
+        }));
+        this.operationProtocolCapabilitiesPublications.set(socket, publication.then(() => undefined, () => undefined));
+        return publication;
+    }
+
+    /**
+     * Machine-control methods that must be registered before the Machine reports running. Methods
+     * owned by an inactive Machine role are refused by design (`machine_role_inactive`), not missing.
+     */
+    private requiredMachineControlRpcMethods(): readonly string[] {
+        // Managed enrollment consumes this same readiness fact before its Setup
+        // children. Installed Setup receivers must be acknowledged, including on
+        // server-role Machines whose Session creation namespaces are inactive.
+        const setupMethods: string[] = [
+            ...MACHINE_ADMIN_ACCESS_ACTION_IDS, ...MACHINE_ROLES_ACTION_IDS, ...MACHINE_ISOLATION_ACTION_IDS,
+            ...MACHINE_AGENT_ISOLATION_ACTION_IDS, ...MACHINE_REACHABILITY_ACTION_IDS_V1, ...MACHINE_GUARD_ACTION_IDS,
+            MACHINE_SETUP_PLAN_ACTION_ID_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1,
+        ].filter(method => this.rpcHandlerManager.hasHandler(method));
+        if (this.actionOperationRuntime.store.hasRecoveredSetupRestarts()
+            && this.rpcHandlerManager.hasHandler(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)) setupMethods.push(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1);
+        return [...REQUIRED_MACHINE_CONTROL_RPC_METHODS, ...setupMethods]
+            .filter(method => !this.rpcHandlerManager.inactiveRoleIdFor(method));
     }
 
     private currentMachineOperationProtocolCapabilities(
@@ -3810,12 +5874,17 @@ export class ApiMachineClient {
     ): MachineOperationProtocolCapabilitiesV1 | null {
         const {
             externalActionExecutionAuthorization: _externalActionExecutionAuthorization,
+            sessionSpawn,
             ...sessionCapabilities
         } = CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1;
         const capabilities: MachineOperationProtocolCapabilitiesV1 = {
             ...(this.sessionMessageReplyRecoverySupported ? { sessionMessageReply: { protocolVersions: [1] } } : {}),
             ...(includeSessionCapabilities && this.sessionSpawnV1OutcomeRequired
-                ? sessionCapabilities
+                ? {
+                    ...sessionCapabilities,
+                    // A Machine whose sessions role is off starts no Session, so placement never picks it.
+                    ...(this.rpcHandlerManager.inactiveRoleIdFor(RPC_METHODS.SPAWN_HAPPY_SESSION) ? {} : { sessionSpawn }),
+                }
                 : {}),
             ...(this.externalActionExecutionAuthorizationV1OutcomeRequired
                 ? { externalActionExecutionAuthorization: { protocolVersions: [1] } }
@@ -3841,32 +5910,75 @@ export class ApiMachineClient {
         return Object.keys(capabilities).length > 0 ? capabilities : null;
     }
 
+    /** The installed Home snapshot remains authoritative, including its absence. */
+    private async readObservedServerFeaturesSnapshot(acquire?: () => ReturnType<typeof fetchServerFeaturesSnapshot>) {
+        if (this.lifecycleDependencies.getServerFeaturesSnapshot) {
+            return this.lifecycleDependencies.getServerFeaturesSnapshot();
+        }
+        return await this.lifecycleDependencies.resolveServerFeaturesSnapshot?.() ?? await acquire?.();
+    }
+
     private async resolveCurrentMachineOperationProtocolCapabilitiesForPublication(
         includeSessionCapabilities = true,
         currentServerFeatures?: FeaturesResponse,
     ): Promise<MachineOperationProtocolCapabilitiesV1 | null> {
+        // Resolve Home support before sampling the live handlers. A delayed
+        // feature read must not later replace a newly admitted reply target
+        // with the capability snapshot from before that target became ready.
+        const snapshot = currentServerFeatures
+            ? { status: 'ready' as const, features: currentServerFeatures }
+            : await this.readObservedServerFeaturesSnapshot();
         let capabilities = this.currentMachineOperationProtocolCapabilities(includeSessionCapabilities);
-        if (!capabilities) return null;
 
-        if (capabilities.sessionMessageReply && !await this.sessionMessageReplyRecovery?.isCurrent?.()) {
+        if (capabilities?.sessionMessageReply && !await this.sessionMessageReplyRecovery?.isCurrent?.()) {
             const { sessionMessageReply: _retiredReply, ...currentCapabilities } = capabilities;
             capabilities = Object.keys(currentCapabilities).length > 0 ? currentCapabilities : null;
         }
-        if (!capabilities) return null;
 
         // The Home's resolved server feature bit is both product enablement and
         // proof that its strict Machine projection accepts this new leaf. Older,
         // malformed, disabled, or dependency-disabled Homes therefore keep the
         // handler installed locally but receive no incompatible advertisement.
-        const snapshot = currentServerFeatures
-            ? { status: 'ready' as const, features: currentServerFeatures }
-            : await this.lifecycleDependencies.resolveServerFeaturesSnapshot?.();
+        // The common requester guards enforce or refuse independently of native
+        // readiness. Publish only to a Home that accepts this protocol leaf.
+        if (snapshot?.status === 'ready'
+            && snapshot.features.capabilities?.machines?.requesterExecutionIsolation?.protocolVersions.includes(1) === true) {
+            capabilities = { ...capabilities, requesterExecutionIsolation: { protocolVersions: [1] } };
+        }
+        if (this.connectedAccountDaemonRuntime
+            && snapshot?.status === 'ready'
+            && snapshot.features.capabilities.machines.connectedAccountAuthentication?.protocolVersions.includes(1) === true) {
+            capabilities = { ...capabilities, connectedAccountAuthentication: { protocolVersions: [1] } };
+        }
+        // SCM handlers are installed by this client. Publish their paging support
+        // only when Home accepts the leaf in its strict complete projection.
+        if (snapshot?.status === 'ready'
+            && snapshot.features.capabilities.machines.scmComparisonIndexPaging?.protocolVersions.includes(1) === true) {
+            capabilities = { ...capabilities, scmComparisonIndexPaging: { protocolVersions: [1] } };
+        }
+        if (snapshot?.status === 'ready'
+            && snapshot.features.capabilities.machines.scmStatusSnapshotPaging?.protocolVersions.includes(1) === true) {
+            capabilities = { ...capabilities, scmStatusSnapshotPaging: { protocolVersions: [1] } };
+        }
+        if (!capabilities) return null;
         const personalBroker = this.providerBrokerAccountConnectionIngressLive
             && snapshot?.status === 'ready'
             && readServerEnabledBit(snapshot.features, 'providers') === true
             && snapshot.features.capabilities.providerBroker?.protocolVersions.includes(2) === true;
-        if (capabilities.providerBrokerIngress && personalBroker) {
-            capabilities = { ...capabilities, providerBrokerIngress: { protocolVersions: [1, 2] } };
+        const actionBroker = this.providerBrokerActionOperationIngressLive
+            && snapshot?.status === 'ready'
+            && readServerEnabledBit(snapshot.features, 'teams.credentialResources') === true
+            && snapshot.features.capabilities.providerBroker?.actionProtocolVersions?.includes(3) === true;
+        const quotaBroker = this.providerBrokerQuotaReadIngressLive
+            && snapshot?.status === 'ready'
+            && readServerEnabledBit(snapshot.features, 'teams.credentialResources') === true
+            && snapshot.features.capabilities.providerBroker?.quotaProtocolVersions?.includes(4) === true;
+        if (capabilities.providerBrokerIngress && quotaBroker) {
+            capabilities = { ...capabilities, providerBrokerIngress: { protocolVersions: actionBroker
+                ? personalBroker ? [1, 2, 3, 4] : [1, 3, 4] : personalBroker ? [1, 2, 4] : [1, 4] } };
+        } else if (capabilities.providerBrokerIngress && (personalBroker || actionBroker)) {
+            capabilities = { ...capabilities, providerBrokerIngress: { protocolVersions: actionBroker
+                ? personalBroker ? [1, 2, 3] : [1, 3] : [1, 2] } };
         }
         if (
             capabilities.providerBrokerIngress
@@ -3882,10 +5994,19 @@ export class ApiMachineClient {
         }
         if (!capabilities) return null;
         if (!capabilities?.sessionSpawn) return capabilities;
+        // The Home validates complete Machine publications strictly. Older Homes
+        // retain the ordinary spawn epochs instead of receiving an unknown one.
+        if (snapshot?.status === 'ready'
+            && snapshot.features.capabilities.machines?.sessionSpawn?.protocolVersions.some(version => version === 4) === true) {
+            capabilities = { ...capabilities, sessionSpawn: { protocolVersions: [1, 2, 3, 4] } };
+        } else if (snapshot?.status === 'ready'
+            && snapshot.features.capabilities.machines?.sessionSpawn?.protocolVersions.some(version => version === 3) === true) {
+            capabilities = { ...capabilities, sessionSpawn: { protocolVersions: [1, 2, 3] } };
+        }
 
-        // Capability publication consumes only the daemon-wide cache supplied by
-        // composition. Absence is unknown and must not trigger a per-publication
-        // feature request or advertise a target route an older server cannot own.
+        // Reuse the snapshot already resolved through daemon composition's
+        // feature-refresh owner. Absence is unknown; do not issue an independent
+        // request or advertise a target route an older server cannot own.
         const sessionInputAdmission = resolveMachineSessionInputAdmissionCapability(snapshot);
         const sessionPendingResetStart = resolveMachinePendingResetStartCapability(snapshot, this.sessionPendingResetStartInstalled);
         const requirements = snapshot?.status === 'ready'
@@ -3915,7 +6036,7 @@ export class ApiMachineClient {
     ): Promise<void> {
         const nextEndpoint = state?.peerMediation?.iroh?.endpoint ?? null;
         if (isDeepStrictEqual(nextEndpoint, this.currentIrohMachineEndpoint)
-            && !((withdrewPersistedEndpoint || this.pendingPersistedIrohEndpointWithdrawal)
+            && !((withdrewPersistedEndpoint || this.pendingIrohEndpointCapabilityWithdrawal)
                 && nextEndpoint === null)) return;
         const previousEndpoint = this.currentIrohMachineEndpoint;
         this.currentIrohMachineEndpoint = nextEndpoint;
@@ -3926,14 +6047,16 @@ export class ApiMachineClient {
         // therefore have to republish the complete capability set; publishing
         // only the endpoint while readiness is still being established would
         // silently withdraw session and plugin capabilities.
-        const capabilities = await this.resolveCurrentMachineOperationProtocolCapabilitiesForPublication() ?? {};
         try {
-            await this.publishOperationProtocolCapabilitiesOnSocket(socket, capabilities);
+            await this.withOperationProtocolCapabilitiesPublication(socket, async publish => {
+                await publish(await this.resolveCurrentMachineOperationProtocolCapabilitiesForPublication() ?? {});
+            });
         } catch (error) {
             this.currentIrohMachineEndpoint = previousEndpoint;
             throw error;
         }
         if (this.socket === socket && socket.connected === true) {
+            this.pendingIrohEndpointCapabilityWithdrawal = false;
             this.advertisedOperationProtocolCapabilitiesGeneration = this.activeTransportGeneration;
         }
     }
@@ -3945,6 +6068,7 @@ export class ApiMachineClient {
         // A stored endpoint is not proof of this process's live acceptor. This
         // also applies when a version-mismatch reloads older server state.
         this.pendingPersistedIrohEndpointWithdrawal = true;
+        this.pendingIrohEndpointCapabilityWithdrawal = true;
         return { ...state, peerMediation: { ...peerMediation, iroh: undefined } };
     }
 
@@ -3954,17 +6078,25 @@ export class ApiMachineClient {
      * is installed; absence keeps the leaf withdrawn so every Machine stays
      * ineligible as a broker (fail closed).
      */
-    async setProviderBrokerIngressLive(live: boolean, accountConnectionIngress = false): Promise<void> {
-        if (this.providerBrokerIngressAdvertised === live && this.providerBrokerAccountConnectionIngressLive === (live && accountConnectionIngress)) return;
+    async setProviderBrokerIngressLive(live: boolean, accountConnectionIngress = false, actionOperationIngress = false, quotaReadIngress = false): Promise<void> {
+        if (this.providerBrokerIngressAdvertised === live && this.providerBrokerAccountConnectionIngressLive === (live && accountConnectionIngress)
+            && this.providerBrokerActionOperationIngressLive === (live && actionOperationIngress)
+            && this.providerBrokerQuotaReadIngressLive === (live && quotaReadIngress)) return;
         const previous = this.providerBrokerIngressAdvertised;
         const previousPersonal = this.providerBrokerAccountConnectionIngressLive;
+        const previousAction = this.providerBrokerActionOperationIngressLive;
+        const previousQuota = this.providerBrokerQuotaReadIngressLive;
         this.providerBrokerIngressAdvertised = live;
         this.providerBrokerAccountConnectionIngressLive = live && accountConnectionIngress;
+        this.providerBrokerActionOperationIngressLive = live && actionOperationIngress;
+        this.providerBrokerQuotaReadIngressLive = live && quotaReadIngress;
         try {
             await this.refreshProviderBrokerIngressAdvertisement();
         } catch (error) {
             this.providerBrokerIngressAdvertised = previous;
             this.providerBrokerAccountConnectionIngressLive = previousPersonal;
+            this.providerBrokerActionOperationIngressLive = previousAction;
+            this.providerBrokerQuotaReadIngressLive = previousQuota;
             throw error;
         }
     }
@@ -3979,6 +6111,11 @@ export class ApiMachineClient {
         // Local adapter availability remains truthful even if Home acknowledgement
         // fails; reconnect publishes this same complete projection again.
         this.localServicePreviewNativeAccessLive = live;
+        await this.refreshOperationProtocolCapabilitiesAdvertisement();
+    }
+
+    async setSessionPendingResetStartInstalled(installed: boolean): Promise<void> {
+        this.sessionPendingResetStartInstalled = installed;
         await this.refreshOperationProtocolCapabilitiesAdvertisement();
     }
 
@@ -3997,11 +6134,12 @@ export class ApiMachineClient {
         if (!socket || socket.connected !== true) return;
         // Replace-all projection: republish the complete capability set so the
         // readiness changes never withdraw unrelated session or endpoint capabilities.
-        const capabilities = await this.resolveCurrentMachineOperationProtocolCapabilitiesForPublication(
-            true,
-            currentServerFeatures,
-        ) ?? {};
-        await this.publishOperationProtocolCapabilitiesOnSocket(socket, capabilities);
+        await this.withOperationProtocolCapabilitiesPublication(socket, async publish => {
+            await publish(await this.resolveCurrentMachineOperationProtocolCapabilitiesForPublication(
+                true,
+                currentServerFeatures,
+            ) ?? {});
+        });
         if (this.socket === socket && socket.connected === true) {
             this.advertisedOperationProtocolCapabilitiesGeneration = this.activeTransportGeneration;
         }
@@ -4015,37 +6153,33 @@ export class ApiMachineClient {
             return 'suppressed';
         }
         this.readOwnerEnvelopeForWrite();
-        return await backoff(async () => {
-            if (this.shouldSuppressMachinePublication()) {
-                return 'suppressed';
-            }
-            if (!this.socket) {
-                throw new Error('Machine socket is not connected');
-            }
-            if (!this.machineContentReady) {
-                await this.refreshMachineFromServer();
-                if (!this.machineContentReady) throw new Error('Machine content key is unavailable');
-            }
-            const expectedVersion = this.machine.metadataVersion;
-            const currentMetadata = this.machine.metadata === null ? null : StoredMachinePublishedMetadataV1Schema.parse(this.machine.metadata);
+        const outcome = await publishMachineMetadataUpdate({
+            getMachine: () => this.machine,
+            shouldSuppress: () => this.shouldSuppressMachinePublication(),
+            prepareWrite: async () => {
+                if (!this.socket) throw new Error('Machine socket is not connected');
+                if (!this.machineContentReady) {
+                    await this.refreshMachineFromServer();
+                    if (!this.machineContentReady) throw new Error('Machine content key is unavailable');
+                }
+            },
+            publishAttempt: input => this.publishMachineMetadataAttempt(input),
+        }, currentMetadata => {
             let candidate = handler(currentMetadata);
             if (options?.agentInventoryObservation) candidate = { ...candidate,
                 agentInventory: this.projectAgentInventoryPublication(options.agentInventoryObservation, currentMetadata?.agentInventory) };
-            const updated = parseMachinePublishedMetadataV1(candidate);
+            return candidate;
+        });
+        if (outcome === 'published') logger.debug('[API MACHINE] Metadata updated successfully');
+        return outcome;
+    }
 
-            // No-op: don't write if nothing changed.
-            if (this.machine.metadata && isDeepStrictEqual(updated, this.machine.metadata)) {
-                return 'unchanged';
-            }
-
-            const answer = await this.publishMachineMetadataAttempt({ metadata: updated, expectedMetadataVersion: expectedVersion });
-            if (answer.status === 'applied') {
-                logger.debug('[API MACHINE] Metadata updated successfully');
-                return 'published';
-            } else if (answer.status === 'conflict') {
-                throw new Error('Metadata version mismatch'); // Triggers retry
-            }
-            throw new Error('Unexpected machine metadata update acknowledgement');
+    async publishKeptReviewDate(keptDueAtMs: number | null, options?: Readonly<{ onlyIfMissing?: boolean }>): Promise<MachinePublicationOutcome> {
+        return this.updateMachineMetadata(metadata => {
+            if (!metadata) throw new Error('Machine metadata is unavailable');
+            // A live Keep or Let Go can settle while the retained date is being promoted.
+            if (options?.onlyIfMissing && metadata.keptDueAtMs !== undefined) return metadata;
+            return { ...metadata, keptDueAtMs };
         });
     }
 
@@ -4053,13 +6187,225 @@ export class ApiMachineClient {
         return readOpenedMachineMetadataSnapshot(this.machine, this.machineContentReady);
     }
 
+    getMachineReachabilitySnapshot(): import('@happier-dev/protocol').MachineReachabilityObservationV1 | undefined {
+        return this.machine.daemonState?.reachability;
+    }
+
+    private async inspectMachineSecurityHost(signal: AbortSignal) {
+        const { inspectMachineSecurityHost } = await import('@/machines/security/inspectMachineSecurityHost');
+        return inspectMachineSecurityHost({ administrator: this.captureMachineAdminAccess(),
+            native: this.lifecycleDependencies.machineSecurityNative, signal });
+    }
+
+    getMachineSetupObservationSnapshot(): import('@happier-dev/protocol').MachineSetupObservationV1 | undefined {
+        return this.machine.daemonState?.setup;
+    }
+
+    /** One publication consumes the settled Apply; current reads never rerun native effects. */
+    async publishMachineSetupApplied(plans: readonly import('@happier-dev/protocol/machines/setup/machineRecipeV1').MachineSetupEffectPlanV1[]): Promise<MachinePublicationOutcome> {
+        return this.updateDaemonState(state => {
+            if (!state) throw new Error('Machine daemon state is unavailable');
+            return { ...state, setup: projectMachineSetupAppliedObservation(state.setup, this.machine.metadata, plans) };
+        });
+    }
+
+    /** Setup-native observations are published through the Machine state owner. */
+    async publishMachineSetupUpdates(
+        updates: NonNullable<import('@happier-dev/protocol').MachineSetupObservationV1['updates']>,
+    ): Promise<MachinePublicationOutcome> {
+        return this.updateDaemonState(state => {
+            if (!state) throw new Error('Machine daemon state is unavailable');
+            return { ...state, setup: projectMachineSetupUpdatesObservation(state.setup, this.machine.metadata, updates) };
+        });
+    }
+
+    /** Native demand produces facts; the existing publisher suppresses equal observations. */
+    async refreshMachineSetupUpdates(options: Readonly<{
+        signal?: AbortSignal;
+        runNative?: (command: import('@happier-dev/cli-common/machineSetup').MachineSetupNativeCommand)
+            => Promise<import('@happier-dev/cli-common/machineSetup').MachineSetupNativeCommandResult>;
+    }> = {}): Promise<NonNullable<import('@happier-dev/protocol').MachineSetupObservationV1['updates']>> {
+        const { observeNativeUpdates, runMachineSetupNativeCommand } = await import('@happier-dev/cli-common/machineSetup');
+        const { observation } = await observeNativeUpdates({ run: (executable, args, env) => {
+            options.signal?.throwIfAborted();
+            return (options.runNative ?? runMachineSetupNativeCommand)({ executable, args,
+                ...(env ? { env } : {}), ...(options.signal ? { signal: options.signal } : {}) });
+        } });
+        options.signal?.throwIfAborted();
+        await this.publishMachineSetupUpdates(observation);
+        return observation;
+    }
+
+    getMachineSetupDesiredSnapshot(): ReturnType<typeof getMachineSetupDesiredV1> {
+        return getMachineSetupDesiredV1(this.captureMachineMetadataFieldPort());
+    }
+
+    /** Setup uses the same captured policy and fresh P10 observer as its routes. */
+    captureMachineAdminAccess(): Readonly<Pick<MachineElevationDependencies, 'readPolicy' | 'observe'>> {
+        const port = this.captureMachineMetadataFieldPort();
+        const routes = this.machineAdminAccessRoutes;
+        const unavailable = () => Object.assign(new Error('admin_access_unavailable'), { code: 'admin_access_unavailable' });
+        const assertCurrent = async () => {
+            if (!routes || this.machineAdminAccessRoutes !== routes || (await port.read()).status !== 'ready') throw unavailable();
+        };
+        return {
+            readPolicy: async () => {
+                await assertCurrent();
+                const current = await getMachineAdminAccessV1(port);
+                if (current.status !== 'ready') throw unavailable();
+                return current.policy;
+            },
+            observe: async () => {
+                await assertCurrent();
+                const result = await this.inspectMachineAdminAccess(routes!);
+                await assertCurrent();
+                return result.observation;
+            },
+        };
+    }
+
+    /** Setup preparation and publication share the incumbent captured field port.
+     * `current` hands confirmed work to the port of a later transport only while the
+     * content keys are unchanged; a key rotation or revocation returns null. */
+    captureMachineSetupDesired(): Readonly<{
+        read(): ReturnType<typeof getMachineSetupDesiredV1>;
+        apply(input: Parameters<typeof mutateMachineSetupDesiredV1>[0],
+            options?: Parameters<typeof mutateMachineSetupDesiredV1>[2]): ReturnType<typeof mutateMachineSetupDesiredV1>;
+        current(): Readonly<{ apply(input: Parameters<typeof mutateMachineSetupDesiredV1>[0],
+            options?: Parameters<typeof mutateMachineSetupDesiredV1>[2]): ReturnType<typeof mutateMachineSetupDesiredV1> }> | null;
+    }> {
+        const port = this.captureMachineMetadataFieldPort();
+        const admittedMachine = this.machine;
+        return {
+            read: () => getMachineSetupDesiredV1(port),
+            apply: (input: Parameters<typeof mutateMachineSetupDesiredV1>[0],
+                options?: Parameters<typeof mutateMachineSetupDesiredV1>[2]) => mutateMachineSetupDesiredV1(input, port, options),
+            current: () => {
+                if (!sameMachineContentKeyBasis(admittedMachine, this.machine)) return null;
+                const currentPort = this.captureMachineMetadataFieldPort();
+                return { apply: (input: Parameters<typeof mutateMachineSetupDesiredV1>[0],
+                    options?: Parameters<typeof mutateMachineSetupDesiredV1>[2]) => mutateMachineSetupDesiredV1(input, currentPort, options) };
+            },
+        };
+    }
+
+    /** Installed native owners arm this at the dispatch edge of their admitted tailnet effect. */
+    async admitTailnetMembershipReconnect(ingress: Pick<RpcHandlerContext, 'signal' | 'verifyMachineAdmissionCurrent'>, signal: AbortSignal) {
+        const socket = this.socket;
+        if (!socket?.connected || this.currentConnectionState.phase !== 'online') return undefined;
+        if (!await observeOffTailnetHomeRoute(this.machineRuntimeServerHttpBaseUrl, signal)) return undefined;
+        if (signal.aborted || socket !== this.socket || !socket.connected) return undefined;
+        return this.captureTailnetMembershipReconnect(ingress);
+    }
+
+    captureTailnetMembershipReconnect(ingress: Pick<RpcHandlerContext, 'signal' | 'verifyMachineAdmissionCurrent'>) {
+        const admittedMachine = this.machine;
+        const transportSignal = this.rpcHandlerManager.captureOriginalTransportSignal(ingress);
+        let recovery: Promise<MachineMetadataFieldPortV1> | undefined;
+        let release = () => {};
+        const forget = this.rpcHandlerManager.retainTransportDisconnect(transportSignal, (reason, abort) => {
+            if (recovery || (reason.transportReason !== 'transport close'
+                && reason.transportReason !== 'transport error' && reason.transportReason !== 'ping timeout')) return false;
+            const stateAtLoss = this.currentConnectionState;
+            const firstAttempt = stateAtLoss.attempt + (stateAtLoss.phase === 'online' ? 1 : 0);
+            const result = Promise.withResolvers<MachineMetadataFieldPortV1>();
+            recovery = result.promise;
+            // Native confirmation can arrive after the connection settles.
+            void result.promise.catch(() => {});
+            const finish = (failure?: RpcTransportDisconnect) => {
+                release();
+                if (failure) result.reject(failure);
+                else if (!this.machineContentReady || !sameMachineContentKeyBasis(admittedMachine, this.machine)) {
+                    result.reject(Object.assign(new Error('machine_setup_record_not_saved'), { code: 'machine_setup_record_not_saved' }));
+                } else result.resolve(this.captureMachineMetadataFieldPort());
+            };
+            const onRefresh = () => finish();
+            const onState = (state: ManagedConnectionState) => {
+                if (state.phase === 'auth_failed' || state.phase === 'shutting_down' || state.phase === 'idle'
+                    || state.failure || state.attempt > firstAttempt) {
+                    finish(reason);
+                    abort();
+                }
+            };
+            release = () => {
+                this.tailnetReconnectListeners.delete(onRefresh);
+                this.connectionStateListeners.delete(onState);
+            };
+            this.tailnetReconnectListeners.add(onRefresh);
+            this.connectionStateListeners.add(onState);
+            onState(this.currentConnectionState);
+            return true;
+        });
+        return {
+            currentPort: async (signal: AbortSignal) => {
+                signal.throwIfAborted();
+                transportSignal.throwIfAborted();
+                return recovery ? waitForObservation(recovery, AbortSignal.any([signal, transportSignal])) : undefined;
+            },
+            dispose: () => { forget(); release(); },
+        };
+    }
+
+    /** One action's read and CAS remain on its receiving transport/content basis. */
+    private captureMachineMetadataFieldPort(): MachineMetadataFieldPortV1 {
+        const codec = this.machineContentCodec;
+        const generation = this.activeTransportGeneration;
+        const socket = this.socket;
+        const retired = () => {
+            if (!this.machineContentReady || this.machineContentCodec !== codec) return { status: 'locked' as const };
+            if (this.projectionSchedulingClosed || this.activeTransportGeneration !== generation
+                || this.socket !== socket || !socket?.connected) return { status: 'unavailable' as const };
+            return null;
+        };
+        return {
+            read: async () => retired() ?? this.getMachineMetadataSnapshot(),
+            compareAndSwap: async input => retired() ?? this.compareAndSwapMachineMetadata(input),
+        };
+    }
+
+    private agentIsolationPublicationFailed = false;
+
+    getAgentIsolationSnapshot(): AgentIsolationSnapshot {
+        // Ingress already admitted these blobs. Launch reads only the isolation
+        // leaf instead of reparsing unrelated Machine fields on every spawn.
+        const metadata: MachineMetadataFieldReadV1 = !this.machineContentReady ? { status: 'locked' }
+            : this.machine.metadata === null ? { status: 'unavailable' }
+            : { status: 'ready', metadata: this.machine.metadata, metadataVersion: this.machine.metadataVersion };
+        return readAgentIsolationSnapshot({ metadata, daemonState: this.machine.daemonState,
+            runtimeId: this.ownershipMetadata.runtimeId, platform: process.platform,
+            publicationFailed: this.agentIsolationPublicationFailed });
+    }
+
+    async publishAgentIsolationStatus(
+        status: AgentIsolationSnapshot['status'],
+        shouldPublish?: (state: DaemonState) => boolean,
+    ): Promise<void> {
+        let accepted = false;
+        try {
+            const outcome = await this.updateDaemonState(state => {
+                if (!state) throw new Error('machine_agent_isolation_publication_unavailable');
+                accepted = shouldPublish?.(state) ?? true;
+                if (!accepted) return state;
+                return { ...state, agentIsolation: status };
+            });
+            if (outcome === 'suppressed') throw new Error('machine_agent_isolation_publication_unavailable');
+            if (accepted) this.agentIsolationPublicationFailed = false;
+        } catch (error) {
+            // Settle public own-status without inventing a successful receipt or
+            // changing the last acknowledged CAS basis. A later status write recovers.
+            this.agentIsolationPublicationFailed = true;
+            throw error;
+        }
+    }
+
     async compareAndSwapMachineMetadata(
         input: Parameters<MachineMetadataFieldPortV1['compareAndSwap']>[0],
     ): Promise<Awaited<ReturnType<MachineMetadataFieldPortV1['compareAndSwap']>>> {
         if (this.shouldSuppressMachinePublication() || !this.socket) return { status: 'unavailable' };
         if (!this.machineContentReady) return { status: 'locked' };
+        const codec = this.machineContentCodec;
         try { return await this.publishMachineMetadataAttempt(input); }
-        catch { return { status: this.machineContentReady ? 'outcomeUnknown' : 'locked' }; }
+        catch { return { status: this.machineContentReady && this.machineContentCodec === codec ? 'outcomeUnknown' : 'locked' }; }
     }
 
     private async publishMachineMetadataAttempt(input: Parameters<MachineMetadataFieldPortV1['compareAndSwap']>[0]) {
@@ -4069,7 +6415,7 @@ export class ApiMachineClient {
             getMachine: () => this.machine, socket: this.socket, codec, expectedDataEncryptionKey: this.readOwnerEnvelopeForWrite(),
             isContentCurrent: () => this.machineContentReady && this.machineContentCodec === codec,
             retireAndRefreshContent: async () => { this.retireMachineContent(); await this.refreshMachineFromServer(); },
-            notifyMetadataChanged: () => this.notifyMachineMetadataChanged(),
+            notifyMetadataChanged: change => this.notifyMachineMetadataChanged(change),
         }, input);
     }
 
@@ -4078,10 +6424,7 @@ export class ApiMachineClient {
         return this.machine.daemonState?.contributionRegistryProjectionRevision ?? 0;
     }
 
-    /**
-     * Update daemon state (runtime info) - similar to session updateAgentState
-     * Simplified without lock - relies on backoff for retry
-     */
+    /** Publish daemon-owned facts through the Machine's single in-flight drain. */
     async updateDaemonState(
         handler: (state: DaemonState | null) => DaemonState,
         options?: ApiMachineDaemonStatePublicationOptions,
@@ -4090,76 +6433,13 @@ export class ApiMachineClient {
             return 'suppressed';
         }
         this.readOwnerEnvelopeForWrite();
-        return await backoff(async () => {
-            if (this.shouldSuppressMachinePublication(options?.allowWhileQuiescing)) {
-                return 'suppressed';
-            }
-            if (!this.socket) {
-                throw new Error('Machine socket is not connected');
-            }
-            const previousIrohEndpoint = this.machine.daemonState?.peerMediation?.iroh?.endpoint ?? null;
-            if (!this.machineContentReady) {
-                await this.refreshMachineFromServer();
-                if (!this.machineContentReady) throw new Error('Machine content key is unavailable');
-            }
-            const codec = this.machineContentCodec;
-            const expectedVersion = this.machine.daemonStateVersion;
-            const expectedDataEncryptionKey = this.readOwnerEnvelopeForWrite();
-            const currentState = this.machine.daemonState === null ? null : StoredMachinePublishedDaemonStateV1Schema.parse(this.machine.daemonState);
-            const updated = parseMachinePublishedDaemonStateV1(handler(currentState));
-            if (isDeepStrictEqual(currentState, updated)) {
-                return 'unchanged';
-            }
-
-            const answer = MachineUpdateStateResponseSchema.parse(await emitSocketWithAck({
-                socket: this.socket,
-                event: 'machine-update-state',
-                timeoutMs: null,
-                payload: {
-                    machineId: this.machine.id,
-                    daemonState: codec.encodeStored(updated),
-                    expectedVersion,
-                    expectedDataEncryptionKey,
-                },
-            }));
-
-            if ((codec !== this.machineContentCodec || !this.machineContentReady)
-                && !('result' in answer && answer.result === 'key-mismatch')) {
-                throw Object.assign(new Error('Machine content key changed during publication'), { retryable: false });
-            }
-            if (!('result' in answer)) throw Object.assign(new Error('Machine content publication requires a client update'), { code: answer.error, retryable: false });
-            if (answer.result === 'key-mismatch') {
-                this.retireMachineContent();
-                await this.refreshMachineFromServer();
-                throw new Error('Machine content key mismatch');
-            }
-            if (answer.result === 'success') {
-                if (answer.version >= this.machine.daemonStateVersion) {
-                    this.machine.daemonState = answer.daemonState === null ? null : StoredMachinePublishedDaemonStateV1Schema.parse(codec.decodeStored(answer.daemonState));
-                    this.machine.daemonStateVersion = answer.version;
-                    if (this.machine.keyBasis) this.machine.keyBasis = { ...this.machine.keyBasis, daemonStateVersion: answer.version };
-                    await this.synchronizeIrohMachineEndpointAuthority(this.machine.daemonState, previousIrohEndpoint !== null);
-                }
-                logger.debug('[API MACHINE] Daemon state updated successfully');
-                return 'published';
-            } else if (answer.result === 'version-mismatch') {
-                if (answer.version > this.machine.daemonStateVersion) {
-                    this.machine.daemonStateVersion = answer.version;
-                    this.machine.daemonState = this.discardUnverifiedIrohEndpoint(
-                        answer.daemonState === null ? null : StoredMachinePublishedDaemonStateV1Schema.parse(codec.decodeStored(answer.daemonState)),
-                    );
-                    if (this.machine.keyBasis) this.machine.keyBasis = { ...this.machine.keyBasis, daemonStateVersion: answer.version };
-                }
-                throw new Error('Daemon state version mismatch'); // Triggers retry
-            }
-            throw new Error('Unexpected machine daemon-state update acknowledgement');
-        });
+        return await this.publishDaemonState(handler, options);
     }
 
     private getDaemonTerminalSessionMutationOutbox(
         sessionId: string,
         isShuttingDown: (() => boolean) | undefined = this.lifecycleDependencies.isDaemonQuiescing,
-    ): DaemonSessionClientDurableMutationOutbox {
+    ) {
         const existing = this.daemonTerminalSessionMutationOutboxes.get(sessionId);
         if (existing) return existing;
 
@@ -4171,14 +6451,34 @@ export class ApiMachineClient {
                 this.getSessionSyncPendingInputServerContractResult()?.mode ?? null
             ),
             requestReconnect: () => undefined,
+            onDrained: () => this.retireDaemonTerminalSessionMutationOutbox(sessionId),
             ...(isShuttingDown ? { isShuttingDown } : {}),
         });
-        this.daemonTerminalSessionMutationOutboxes.set(sessionId, outbox);
-        return outbox;
+        const entry = { outbox, pendingAdmissions: 0 };
+        this.daemonTerminalSessionMutationOutboxes.set(sessionId, entry);
+        return entry;
     }
 
     async enqueueDaemonTerminalExactTurnEnd(mutation: ExactSessionTurnEndMutationV1): Promise<void> {
-        await this.getDaemonTerminalSessionMutationOutbox(mutation.sessionId).enqueueExactTurnEnd(mutation);
+        const entry = this.getDaemonTerminalSessionMutationOutbox(mutation.sessionId);
+        entry.pendingAdmissions += 1;
+        try {
+            await entry.outbox.enqueueExactTurnEnd(mutation);
+        } finally {
+            entry.pendingAdmissions -= 1;
+            this.retireDaemonTerminalSessionMutationOutbox(mutation.sessionId);
+        }
+    }
+
+    retireDaemonTerminalSessionMutationOutbox(sessionId: string): void {
+        const entry = this.daemonTerminalSessionMutationOutboxes.get(sessionId);
+        if (!entry || entry.pendingAdmissions > 0 || !entry.outbox.isDrained()) return;
+        this.daemonTerminalSessionMutationOutboxes.delete(sessionId);
+        void entry.outbox.close().catch((error) => {
+            logger.debug('[API MACHINE] Failed to close drained session-end mutation outbox', {
+                error: serializeAxiosErrorForLog(error),
+            });
+        });
     }
 
     async recoverDaemonTerminalSessionMutationJournals(params: Readonly<{
@@ -4204,7 +6504,7 @@ export class ApiMachineClient {
         retainedSessionIds = usageBindings.retainedSessionIds;
         for (const sessionId of sessionIds) {
             if (isShuttingDown()) break;
-            const outbox = this.getDaemonTerminalSessionMutationOutbox(sessionId, isShuttingDown);
+            const { outbox } = this.getDaemonTerminalSessionMutationOutbox(sessionId, isShuttingDown);
             if (isShuttingDown()) break;
             await outbox.awaitReady();
             if (isShuttingDown()) break;
@@ -4220,8 +6520,9 @@ export class ApiMachineClient {
     connect(params?: {
         takeover?: boolean;
         onConnect?: () => void | Promise<void>;
+        onAuthFailed?: () => void;
         onOwnershipConflict?: (conflict: { owner: MachineOwnerConflictDetails }) => void;
-        onMachineReplaced?: (event: { machineId: string }) => void;
+        onMachineReplaced?: (event: { machineId: string; reason?: 'revoked' }) => void;
         prepareServerTransportForReconnect?: () => Promise<ReadinessProbeResult>;
     }) {
         logger.debug(`[API MACHINE] Connecting to ${resolveServerHttpBaseUrl()}`);
@@ -4232,7 +6533,7 @@ export class ApiMachineClient {
                 ...DEFAULT_MANAGED_CONNECTION_POLICY,
                 classifyTransportErrorToProbeResult,
                 createTransport: () => {
-                    const serverUrl = resolveServerHttpBaseUrl();
+                    const serverUrl = this.machineRuntimeServerHttpBaseUrl;
                     const transportGeneration = this.activeTransportGeneration + 1;
                     this.activeTransportGeneration = transportGeneration;
                     const installationIdentity = configuration.installationIdentityFile
@@ -4263,13 +6564,15 @@ export class ApiMachineClient {
                     });
                     this.connectedClientRpcMethods.clear();
                     this.socket = socket;
+                    this.startupAgentIsolation = { settlement: Promise.withResolvers<boolean>(),
+                        controller: new AbortController(), started: false };
                     this.installSocketEventHandlers(
                         socket,
                         transportGeneration,
                         params,
                     );
-                    socket.on('disconnect', () => {
-                        this.handleTransportSocketDisconnect(socket, transportGeneration);
+                    socket.on('disconnect', (reason, description) => {
+                        this.handleTransportSocketDisconnect(socket, transportGeneration, reason, description);
                     });
                     return transport;
                 },
@@ -4291,24 +6594,42 @@ export class ApiMachineClient {
                     logger.debug('[API MACHINE] Connected to server');
                     const isReconnect = this.hasConnectedOnce;
                     this.hasConnectedOnce = true;
+                    if (isReconnect) reconnectCliActionAutomationsV1({ token: this.token,
+                        serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
                     takeoverOnNextConnect = false;
 
                     const socket = this.socket;
                     const transportGeneration =
                         this.activeTransportGeneration;
-                    // Account observation is connection-owned, including when the optional
-                    // changes feed is disabled and no foreground Action has requested identity.
-                    if (readAccountIdFromToken(this.token)) await this.getAccountId();
+                    if (!isReconnect && this.machine.operationProtocolCapabilities?.enrollmentRecovery === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
+                        this.publishEnrollmentRecovery(null);
+                    }
                     if (isReconnect && this.lifecycleDependencies.loadMachine) {
                         this.retireMachineContent();
-                        await this.refreshMachineFromServer();
-                        if (!this.machineContentReady || this.socket !== socket || this.activeTransportGeneration !== transportGeneration) return;
+                        const failure = await timeWebLatencyPhase('machine.startup.refreshContent', () => this.refreshMachineFromServer());
+                        if (
+                            this.socket !== socket
+                            || this.activeTransportGeneration !== transportGeneration
+                        ) return;
+                        for (const listener of this.tailnetReconnectListeners) listener();
+                        if (!this.machineContentReady && failure?.retryable !== true) return;
+                        // A transient snapshot failure leaves RPC content locked.
+                        // Registration can proceed and the readiness owner will recover content.
+                    } else if (isReconnect) {
+                        for (const listener of this.tailnetReconnectListeners) listener();
                     }
-                    const missingCoreHandlers = REQUIRED_MACHINE_CONTROL_RPC_METHODS.filter(
+                    // Registration carries no execution authority. The server holds early
+                    // packets through admission; request authority checks stay unchanged.
+                    if (socket) this.rpcHandlerManager.onSocketConnect(socket, { offerRegistrationBatch: true });
+                    // Account observation remains connection-owned, including without a
+                    // changes-feed consumer, but does not serialize RPC registration.
+                    if (readAccountIdFromToken(this.token)) {
+                        await timeWebLatencyPhase('machine.startup.accountIdentity', () => this.getAccountId());
+                    }
+                    const missingCoreHandlers = this.requiredMachineControlRpcMethods().filter(
                         (method) => !this.rpcHandlerManager.hasHandler(method),
                     );
                     if (socket) {
-                        this.rpcHandlerManager.onSocketConnect(socket);
                         // A persisted projection replaces rather than merges, so publishing an
                         // empty one withdraws sessionSpawn until something republishes it.
                         // Publish it only when it is true of this daemon — the exact-target
@@ -4322,23 +6643,21 @@ export class ApiMachineClient {
                             missingCoreHandlers.length > 0
                             || this.currentMachineOperationProtocolCapabilities() === null
                         ) {
-                            const failClosedCapabilities =
-                                this.currentMachineOperationProtocolCapabilities(false) ?? {};
                             await this
-                                .publishOperationProtocolCapabilitiesOnSocket(socket, failClosedCapabilities)
+                                .withOperationProtocolCapabilitiesPublication(socket, publish =>
+                                    publish(this.currentMachineOperationProtocolCapabilities(false) ?? {}))
                                 .catch(() => {
                                     logger.warn('[API MACHINE] Failed to publish the fail-closed operation protocol capability projection on connect');
                                 });
                         }
                         const contractResult =
-                            await this
-                                .sessionSyncPendingInputServerContractController
-                                .resolve({
+                            await timeWebLatencyPhase('machine.startup.pendingInputContract', () => this
+                                .sessionSyncPendingInputServerContractController.resolve({
                                     sessionConnectionEpoch:
                                         transportGeneration,
                                     socket,
                                     machineId: this.machine.id,
-                                });
+                                }));
                         if (
                             this.socket === socket
                             && this.activeTransportGeneration
@@ -4347,7 +6666,7 @@ export class ApiMachineClient {
                         ) {
                             this.sessionSyncPendingInputServerContractResult =
                                 contractResult;
-                            for (const outbox of this.daemonTerminalSessionMutationOutboxes.values()) {
+                            for (const { outbox } of this.daemonTerminalSessionMutationOutboxes.values()) {
                                 void outbox.flush('connect').catch((error) => {
                                     logger.warn('[API MACHINE] Daemon terminal mutation reconnect flush failed', {
                                         error: serializeAxiosErrorForLog(error),
@@ -4369,11 +6688,11 @@ export class ApiMachineClient {
                         // it here would only delay keep-alive and changes sync by the deadline.
                         void (async () => {
                             let registrationResult =
-                                await this.publishMachineControlReadinessWhenReady({
+                                await timeWebLatencyPhase('machine.startup.coreRegistration', () => this.publishMachineControlReadinessWhenReady({
                                     socket,
                                     transportGeneration,
                                     timeoutMs: MACHINE_CONTROL_RPC_REGISTRATION_TIMEOUT_MS,
-                                });
+                                }));
                             const isCurrentTransport = () => (
                                 this.socket === socket
                                 && this.activeTransportGeneration === transportGeneration
@@ -4385,15 +6704,14 @@ export class ApiMachineClient {
                             ) {
                                 this.rpcHandlerManager.replayUnacknowledgedHandlerRegistrations();
                                 registrationResult =
-                                    await this.publishMachineControlReadinessWhenReady({
+                                    await timeWebLatencyPhase('machine.startup.coreRegistrationReplay', () => this.publishMachineControlReadinessWhenReady({
                                         socket,
                                         transportGeneration,
                                         timeoutMs: MACHINE_CONTROL_RPC_REGISTRATION_TIMEOUT_MS,
-                                    });
+                                    }));
                             }
                             if (
-                                registrationResult.readiness.status === 'ready'
-                                && !registrationResult.ready
+                                registrationResult.retryPublication
                                 && isCurrentTransport()
                             ) {
                                 this.retryMachineControlReadinessPublication({
@@ -4418,11 +6736,25 @@ export class ApiMachineClient {
                         });
                     }
 
+                    if (socket && this.socket === socket && socket.connected && readAccountIdFromToken(this.token)) {
+                        this.accountDeliveryPresence?.dispose();
+                        this.accountDeliveryPresence = createAccountDeliveryPresence({
+                            token: this.token, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+                        }, presence => {
+                            const frame = { presence: presence ?? null };
+                            for (const listener of this.deliveryPresenceListeners) listener(frame);
+                        });
+                        void this.accountDeliveryPresence.refresh();
+                    }
                     this.startChangesSyncWithRetry({ reason: isReconnect ? 'reconnect' : 'connect' });
                     this.startKeepAlive();
 
                     if (params?.onConnect) {
-                        await Promise.resolve(params.onConnect()).catch(() => {});
+                        await Promise.resolve(params.onConnect()).catch((error: unknown) => {
+                            logger.warn('[API MACHINE] Machine connect hook failed', {
+                                message: error instanceof Error ? error.message : String(error),
+                            });
+                        });
                     }
                 },
                 onDisconnected: async () => {
@@ -4436,6 +6768,7 @@ export class ApiMachineClient {
                         return;
                     }
                     this.teardownActiveSocket();
+                    params?.onAuthFailed?.();
                 },
             });
         }
@@ -4445,6 +6778,10 @@ export class ApiMachineClient {
                 message: error instanceof Error ? error.message : String(error),
             });
         });
+    }
+
+    readServerTransportIdentity(): object | null {
+        return this.socket?.connected ? this.socket : null;
     }
 
     requestServerTransportReconnect(): boolean {
@@ -4458,6 +6795,22 @@ export class ApiMachineClient {
         return true;
     }
 
+    private warnRetiredRpcTransport(
+        request: { method: string; requestId?: unknown; traceId?: unknown },
+        phase: 'before-handler' | 'after-handler',
+        socket: Socket<ServerToDaemonEvents, DaemonToServerEvents>,
+        transportGeneration: number,
+    ): void {
+        logger.warnLocalFile('[API MACHINE] RPC transport retired before acknowledgement', {
+            ...this.rpcHandlerManager.projectRequestDiagnostic(request),
+            phase,
+            transportGeneration,
+            activeTransportGeneration: this.activeTransportGeneration,
+            connected: socket.connected === true,
+            sameSocket: socket === this.socket,
+        });
+    }
+
     private installSocketEventHandlers(
         socket: Socket<ServerToDaemonEvents, DaemonToServerEvents>,
         transportGeneration: number,
@@ -4465,7 +6818,7 @@ export class ApiMachineClient {
             takeover?: boolean;
             onConnect?: () => void | Promise<void>;
             onOwnershipConflict?: (conflict: { owner: MachineOwnerConflictDetails }) => void;
-            onMachineReplaced?: (event: { machineId: string }) => void;
+            onMachineReplaced?: (event: { machineId: string; reason?: 'revoked' }) => void;
         },
     ) {
         socket.on('connect_error', (error: unknown) => {
@@ -4476,9 +6829,11 @@ export class ApiMachineClient {
             if (!ownershipConflict) {
                 const diagnostic = readSocketConnectErrorDiagnostic(error);
                 logger.warn('[API MACHINE] Machine socket connect error', diagnostic);
-                if (isMachineReplacedSocketError(error)) {
+                const retirementReason = readMachineSocketRetirementReason(error);
+                if (retirementReason) {
                     void this.connectionSupervisor?.stop().catch(() => {});
-                    params?.onMachineReplaced?.({ machineId: this.machine.id });
+                    params?.onMachineReplaced?.({ machineId: this.machine.id,
+                        ...(retirementReason === 'revoked' ? { reason: 'revoked' } : {}) });
                 }
                 return;
             }
@@ -4492,17 +6847,21 @@ export class ApiMachineClient {
                 && socket === this.socket
             );
             if (!isCurrentTransport()) {
+                this.warnRetiredRpcTransport(data, 'before-handler', socket, transportGeneration);
                 return;
             }
             logger.debugLargeJson(
                 `[API MACHINE] Received RPC request:`,
                 projectIncomingMachineRpcDebugPayload(data),
             );
-            const response = await this.rpcHandlerManager.handleRequest(data);
+            // Only this authenticated, current Home socket can supply transport
+            // provenance. Direct/peer ingress retains its own Home verification.
+            await this.rpcHandlerManager.handleRequest(data, callback, 'authenticated_home_socket');
             if (!isCurrentTransport()) {
-                return;
+                this.warnRetiredRpcTransport(data, 'after-handler', socket, transportGeneration);
             }
-            callback(response);
+            // The manager retains the admitted transport's callback and suppresses
+            // abandoned replies without transferring custody to a newer connection.
         });
 
         socket.on(SOCKET_RPC_EVENTS.REGISTERED, (data: { method: string }) => {
@@ -4513,7 +6872,7 @@ export class ApiMachineClient {
             const separatorIndex = data.method.indexOf(':');
             const rpcMethod = separatorIndex === -1 ? data.method : data.method.slice(separatorIndex + 1);
             if (isCurrentUiContextClientRpcMethod(rpcMethod)) {
-                logger.warn('[API MACHINE] Current UI RPC availability received', {
+                logger.debug('[API MACHINE] Current UI RPC availability received', {
                     machineId: this.machine.id,
                     method: data.method,
                     accepted: method !== null,
@@ -4547,18 +6906,6 @@ export class ApiMachineClient {
             }
         });
 
-        socket.on(TRANSFER_RELAY_V2_SOCKET_EVENT, (data: TransferRelayV2SendEnvelope) => {
-            for (const listener of this.transferRelayV2Listeners) {
-                try {
-                    listener(data);
-                } catch (error) {
-                    logger.warn('[API MACHINE] Transfer relay v2 listener threw (ignored)', {
-                        message: error instanceof Error ? error.message : String(error),
-                    });
-                }
-            }
-        });
-
         socket.on(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, (data: PeerTcpTunnelRelayEnvelope) => {
             for (const listener of this.peerTcpTunnelRelayListeners) {
                 try {
@@ -4578,7 +6925,8 @@ export class ApiMachineClient {
                 logger.warn('[API MACHINE] Live-stream payload rejected', { code: 'stream_payload_invalid' });
                 return;
             }
-            const codec = this.machineContentCodec;
+            const machineCodec = this.machineContentCodec;
+            const codec = this.readLiveStreamContentCodec(parsed.data);
             const opened = hasMachineLiveStreamSensitiveContentV1(parsed.data)
                 ? await openMachineLiveStreamEnvelopeV1(parsed.data, {
                     mode: codec.mode,
@@ -4589,7 +6937,7 @@ export class ApiMachineClient {
                 })
                 : { ok: true as const, value: MachineLiveStreamDecodedEnvelopeV1Schema.parse(parsed.data) };
             if (!this.isActiveTransportGeneration(transportGeneration) || socket !== this.socket
-                || codec !== this.machineContentCodec || !this.machineContentReady) return;
+                || machineCodec !== this.machineContentCodec || !this.machineContentReady) return;
             if (!opened.ok) {
                 this.failMachineLiveStreamPayload(parsed.data, opened.code);
                 return;
@@ -4626,10 +6974,31 @@ export class ApiMachineClient {
 
         socket.on('ephemeral', (raw: unknown) => {
             if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration) || socket !== this.socket) return;
+            const receipt = PluginWebhookHeartbeatReceiptEphemeralV1Schema.safeParse(raw);
+            if (receipt.success) {
+                const { type: _type, ...payload } = receipt.data;
+                for (const listener of this.healthCheckHeartbeatReceiptListeners) {
+                    try {
+                        listener(payload);
+                    } catch (error) {
+                        logger.warn('[API MACHINE] Health-check heartbeat listener threw (ignored)', {
+                            message: error instanceof Error ? error.message : String(error),
+                        });
+                    }
+                }
+                return;
+            }
             const replyHint = SessionMessageReplyPendingHintV1Schema.safeParse(raw);
             if (replyHint.success) {
                 this.requestSessionMessageReplyRecovery(socket, transportGeneration);
                 this.requestSessionMessageReplyRecovery(socket, transportGeneration, replyHint.data.sessionId);
+                if (replyHint.data.workflowRunId) {
+                    // A real approval decision can retire publication custody
+                    // without appending a reply or changing its native outcome.
+                    void this.lifecycleDependencies.onWorkflowReplyReturned?.(replyHint.data.workflowRunId).catch(error => {
+                        logger.warn('[API MACHINE] Workflow return recovery failed; pending custody retained', serializeAxiosErrorForLog(error));
+                    });
+                }
                 return;
             }
             const hint = PendingActivationRequestedEphemeralV1Schema.safeParse(raw);
@@ -4643,6 +7012,11 @@ export class ApiMachineClient {
             if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration) || socket !== this.socket) {
                 return;
             }
+            if (data.body.t === 'account-change' && data.body.entityIds?.some(isAccountDeliveryPresenceEntity)) {
+                void this.accountDeliveryPresence?.refresh();
+            }
+            applyCliActionAutomationUpdateV1({ token: this.token,
+                serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, body: data.body });
             if (data.body.t === 'update-machine' && (data.body as UpdateMachineBody).machineId === this.machine.id) {
                 const update = data.body as UpdateMachineBody;
 
@@ -4667,10 +7041,12 @@ export class ApiMachineClient {
 
                 if (update.metadata && update.metadata.version > this.machine.metadataVersion) {
                     logger.debug('[API MACHINE] Received external metadata update');
-                    this.machine.metadata = projectMachinePublishedMetadataFromRowV1(StoredMachinePublishedMetadataV1Schema.parse(this.machineContentCodec.decodeStored(update.metadata.value)), update.devcontainerChild);
+                    const publication = projectMachineMetadataChange(this.machine.metadata,
+                        projectMachinePublishedMetadataFromRowV1(StoredMachinePublishedMetadataV1Schema.parse(this.machineContentCodec.decodeStored(update.metadata.value)), update.devcontainerChild));
+                    this.machine.metadata = publication.metadata;
                     this.machine.metadataVersion = update.metadata.version;
                     if (this.machine.keyBasis) this.machine.keyBasis = { ...this.machine.keyBasis, metadataVersion: update.metadata.version };
-                    this.notifyMachineMetadataChanged();
+                    this.notifyMachineMetadataChanged(publication.change);
                 }
 
                 // A blob CAS acknowledgement can precede its same-version
@@ -4679,7 +7055,7 @@ export class ApiMachineClient {
                     const metadata = projectMachinePublishedMetadataFromRowV1(this.machine.metadata, update.devcontainerChild);
                     if (metadata !== this.machine.metadata) {
                         this.machine.metadata = metadata;
-                        this.notifyMachineMetadataChanged();
+                        this.notifyMachineMetadataChanged({ serviceWatchesChanged: false });
                     }
                 }
 
@@ -4690,19 +7066,17 @@ export class ApiMachineClient {
                     this.machine.daemonStateVersion = update.daemonState.version;
                     if (this.machine.keyBasis) this.machine.keyBasis = { ...this.machine.keyBasis, daemonStateVersion: update.daemonState.version };
                 }
+                // Same key and ready content: when this publication carries only fields applied
+                // above, this write (or a newer one) is now held. Lifecycle fields (revocation,
+                // replacement, managed runtime) still reach the Machine read through the feed.
+                if (Number.isSafeInteger(data.seq) && data.seq > (this.heldOwnMachineChangeCursor ?? -1)
+                    && Object.keys(update).every(field => UPDATE_MACHINE_CONTENT_FIELDS_APPLIED_LIVE.has(field))) {
+                    this.heldOwnMachineChangeCursor = data.seq;
+                }
                 return;
             }
 
             const handled = this.dispatchUpdate(data);
-            if ((data.body.t === 'pending-changed' || data.body.t === 'automation-run-updated')
-                && data.body.managedWakeTargetV1 !== undefined) {
-                const target = ManagedWakeTargetV1Schema.safeParse(data.body.managedWakeTargetV1);
-                if (target.success && target.data.controller.machineId === this.machine.id) {
-                    void this.notifyManagedMachinePolicyInvalidated().catch(() => {
-                        logger.warn('[API MACHINE] Managed policy wake listener failed');
-                    });
-                }
-            }
             if (data.body.t === 'pending-changed') {
                 const requestId = typeof data.body.pendingActivationRequestId === 'string'
                     ? data.body.pendingActivationRequestId.trim()
@@ -4727,9 +7101,12 @@ export class ApiMachineClient {
                     && data.body.connectedServices !== undefined
                 )
             ) {
+                const pushed = data.body.t === 'account-change' ? readPushedAccountChangesPageV1(data.body) : undefined;
+                if (pushed === null) logger.warn('[API MACHINE] Malformed pushed Account change page; reading the feed');
                 this.startChangesSyncWithRetry({ reason: 'live',
                     ...(data.body.t === 'account-change' && Number.isSafeInteger(data.seq) && data.seq >= 0
                         ? { requestedCursor: data.seq } : {}),
+                    ...(pushed ? { pushedPages: [{ transportGeneration, pushed }] } : {}),
                 });
             }
             if (!handled && process.env.DEBUG) {
@@ -4746,14 +7123,16 @@ export class ApiMachineClient {
             }
             const payload = {
                 machineId: this.machine.id,
-                time: Date.now()
+                time: Date.now(),
+                ...(this.lifecycleDependencies.managedActivity ? { managedActivity: projectManagedActivityPresenceV1(
+                    this.lifecycleDependencies.managedActivity.activity.getCurrentDecision()) } : {}),
             };
             if (process.env.DEBUG) { // too verbose for production
                 logger.debugLargeJson(`[API MACHINE] Emitting machine-alive`, payload);
             }
             this.socket.emit('machine-alive', payload);
-        }, 20000);
-        logger.debug('[API MACHINE] Keep-alive started (20s interval)');
+        }, MACHINE_HEARTBEAT_INTERVAL_MS);
+        logger.debug('[API MACHINE] Keep-alive started (60s interval)');
     }
 
     private stopKeepAlive() {
@@ -4788,6 +7167,11 @@ export class ApiMachineClient {
         // retention and active local observers.
         retirePluginAccountCollectionWatchScope(resolveAccountSettingsScopeKeyForToken(this.token));
         this.projectionSchedulingClosed = true;
+        this.localServiceStartObservationCleanup?.();
+        this.localServiceStartObservationCleanup = null;
+        this.scheduledObservation?.dispose();
+        this.scheduledObservation = null;
+        await this.machineServicesBinding?.dispose();
         await this.accountEncryptionCurrentness?.dispose();
         this.accountEncryptionCurrentness = null;
         await this.executionRunAccountSnapshots?.dispose();
@@ -4803,10 +7187,10 @@ export class ApiMachineClient {
         await this.connectedServicesProjectionRetry.waitForIdle();
         await this.rpcHandlerManager.waitForIdle();
         await this.disposeRpcLifecycleRegistrations();
-        await this.fileSystemTransferRelayOwner.store.dispose();
+        await this.fileSystemTransferSessionStore.dispose();
         const daemonTerminalOutboxes = Array.from(this.daemonTerminalSessionMutationOutboxes.values());
         this.daemonTerminalSessionMutationOutboxes.clear();
-        await Promise.all(daemonTerminalOutboxes.map(async (outbox) => {
+        await Promise.all(daemonTerminalOutboxes.map(async ({ outbox }) => {
             try {
                 await outbox.close();
             } catch (error) {
@@ -4818,6 +7202,7 @@ export class ApiMachineClient {
     }
 
     private async disposeRpcLifecycleRegistrations(): Promise<void> {
+        this.machineRebootAction = null;
         this.managedActivityPublicationCleanup?.();
         this.managedActivityPublicationCleanup = null;
         this.liveWorkProducer.dispose();
@@ -4886,6 +7271,34 @@ export class ApiMachineClient {
         });
     }
 
+    async resolveAuthenticatedAccountIdForBearer(input: Readonly<{
+        token: string; serverId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
+    }>): Promise<string | null | undefined> {
+        const ownsBearer = () => !this.projectionSchedulingClosed && configuration.activeServerId === this.machineRuntimeServerId
+            && input.serverId === this.machineRuntimeServerId && input.token === this.token
+            && normalizeServerHttpBaseUrl(input.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl);
+        if (!ownsBearer()) return undefined;
+        const accountId = await this.resolveAuthenticatedAccountId(input.signal);
+        return ownsBearer() ? accountId : null;
+    }
+
+    /** The Profile-verified Account id this Machine connection admitted; one read per lifetime. */
+    async resolveAuthenticatedAccountId(signal?: AbortSignal): Promise<string | null> {
+        return await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, () => this.getAccountId(signal));
+    }
+
+    readSessionHostAccountCurrentnessSource(account: { accountId: string; credentialEpoch: number }) {
+        const observation = this.accountEncryptionCurrentness;
+        if (!observation || configuration.activeServerId !== this.machineRuntimeServerId
+            || readAccountIdFromToken(this.token) !== account.accountId
+            || readCredentialEpochFromToken(this.token) !== account.credentialEpoch) return undefined;
+        return {
+            scope: { accountId: account.accountId, credentialEpoch: account.credentialEpoch, serverId: this.machineRuntimeServerId },
+            subscribe: observation.subscribeWitness,
+            subscribeDeliveryPresence: this.subscribeSessionHostDeliveryPresence,
+        };
+    }
+
     private async getAccountId(signal?: AbortSignal): Promise<string | null> {
         signal?.throwIfAborted();
         if (this.accountIdPromise) {
@@ -4920,7 +7333,31 @@ export class ApiMachineClient {
                 const observation = acquireRequesterAccountEncryptionCurrentness({ accountId, token: this.token,
                     serverBaseUrl: this.machineRuntimeServerHttpBaseUrl });
                 this.accountEncryptionCurrentness = observation;
-                try { await observation.read(signal); }
+                // This catch-up already reads every follow-relevant kind of this Account feed per wake;
+                // the shared observation consumes its pages instead of a second read per wake.
+                if (isV2ChangesSyncEnabled(process.env.HAPPY_ENABLE_V2_CHANGES)) observation.attachFeedOwner();
+                try {
+                    const currentness = await observation.read(signal);
+                    if (pqcWriterActivationEnabled && currentness.mode === 'e2ee' && !currentness.pqEnrollmentAvailable) {
+                        const homeId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
+                        if (homeId) {
+                            const token = this.token;
+                            const serverId = this.machineRuntimeServerId;
+                            const serverBaseUrl = this.machineRuntimeServerHttpBaseUrl;
+                            const isCurrent = () => !signal?.aborted && !this.projectionSchedulingClosed
+                                && this.accountEncryptionCurrentness === observation && this.token === token
+                                && configuration.activeServerId === serverId && this.machineRuntimeServerHttpBaseUrl === serverBaseUrl
+                                && this.lifecycleDependencies.resolveCurrentServerIdentityId?.() === homeId;
+                            void import('@/auth/enrollAccountPqFromStoredCredentials').then(({ enrollAccountPqFromStoredCredentials }) =>
+                                enrollAccountPqFromStoredCredentials({ accountId, homeId, serverId, serverBaseUrl, token, signal, isCurrent }),
+                            ).catch(error => {
+                                if (isCurrent()) logger.warn('[API MACHINE] Account proof enrollment did not complete', {
+                                    code: error instanceof Error && 'code' in error ? error.code : 'unknown',
+                                });
+                            });
+                        }
+                    }
+                }
                 catch (error) {
                     // A missing route on older Homes retains existing HTTP readers. Transient
                     // failures stay unknown at the observer and recover on its next read/reconnect.
@@ -4949,7 +7386,8 @@ export class ApiMachineClient {
         return await (signal ? waitForObservation(result, signal) : result);
     }
 
-    private notifyMachineMetadataChanged(): void {
+    private notifyMachineMetadataChanged(change: MachineMetadataChange): void {
+        this.machineServicesBinding?.notifyMetadataChanged(change);
         try {
             this.lifecycleDependencies.onMachineMetadataChanged?.();
         } catch {
@@ -4957,10 +7395,30 @@ export class ApiMachineClient {
         }
     }
 
-    private retireMachineContent(): void {
+    private publishEnrollmentRecovery(recovery: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED | null): void {
+        const socket = this.socket;
+        if (!socket?.connected) return;
+        const generation = this.activeTransportGeneration;
+        const previous = this.enrollmentRecoveryPublication;
+        if (previous?.generation === generation && previous.recovery === recovery) return;
+        // Order the refusal and its clear on the same authenticated transport.
+        const completion = (previous?.generation === generation ? previous.completion : Promise.resolve()).then(async () => {
+            if (this.socket !== socket || this.activeTransportGeneration !== generation || !socket.connected) return;
+            await publishMachineOperationProtocolCapabilitiesOnSocket({ socket, machineId: this.machine.id, enrollmentRecovery: recovery });
+        }).catch(error => {
+            if (this.enrollmentRecoveryPublication?.completion === completion) this.enrollmentRecoveryPublication = undefined;
+            logger.debug('[API MACHINE] Enrollment recovery publication failed', { error: serializeAxiosErrorForLog(error) });
+        });
+        this.enrollmentRecoveryPublication = { recovery, generation, completion };
+    }
+
+    private retireMachineContent(refusal?: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED): void {
+        const serviceWatchesChanged = this.machineContentReady;
+        this.heldOwnMachineChangeCursor = undefined;
         this.machineContentContext = { codec: this.machineContentCodec, ready: false };
-        this.rpcHandlerManager.retireEncryptionContext();
-        this.notifyMachineMetadataChanged();
+        this.rpcHandlerManager.retireEncryptionContext(refusal);
+        if (refusal) this.publishEnrollmentRecovery(refusal);
+        this.notifyMachineMetadataChanged({ serviceWatchesChanged });
     }
 
     private readOwnerEnvelopeForWrite(): string | null {
@@ -4971,9 +7429,9 @@ export class ApiMachineClient {
         return this.machine.dataEncryptionKey ?? null;
     }
 
-    private async refreshMachineFromServer(signal?: AbortSignal): Promise<void> {
+    private async refreshMachineFromServer(signal?: AbortSignal): Promise<ServerEndpointErrorClassification | undefined> {
         const loadMachine = this.lifecycleDependencies.loadMachine;
-        if (!loadMachine) return;
+        if (!loadMachine) return undefined;
         const previousContext = this.machineContentContext;
         const transportGeneration = this.activeTransportGeneration;
         try {
@@ -4987,36 +7445,40 @@ export class ApiMachineClient {
                 })
                 : await request();
             signal?.throwIfAborted();
-            if (previousContext !== this.machineContentContext || transportGeneration !== this.activeTransportGeneration) return;
+            if (previousContext !== this.machineContentContext || transportGeneration !== this.activeTransportGeneration) return undefined;
             if (!next || next.id !== this.machine.id) {
                 this.retireMachineContent();
-                return;
+                return undefined;
             }
-            if (next.metadataVersion < this.machine.metadataVersion || next.daemonStateVersion < this.machine.daemonStateVersion) return;
-            const retainCodec = this.machineContentReady
-                && (this.machine.encryptionMode ?? 'e2ee') === (next.encryptionMode ?? 'e2ee')
-                && this.machine.encryptionVariant === next.encryptionVariant
-                && isDeepStrictEqual(this.machine.encryptionKey, next.encryptionKey)
-                && (this.machine.dataEncryptionKey ?? null) === (next.dataEncryptionKey ?? null)
-                && (this.machine.keyBasis ? this.machine.keyBasis.dataEncryptionKey : this.machine.dataEncryptionKey ?? null)
-                    === (next.keyBasis ? next.keyBasis.dataEncryptionKey : next.dataEncryptionKey ?? null);
+            if (next.metadataVersion < this.machine.metadataVersion || next.daemonStateVersion < this.machine.daemonStateVersion) return undefined;
+            const retainCodec = this.machineContentReady && sameMachineContentKeyBasis(this.machine, next);
             // A fresh same-key snapshot must not retire admitted publication ACKs.
             // Still replace the snapshot context so older refreshes cannot install it.
             const codec = retainCodec ? this.machineContentCodec : createMachineContentCodec(next);
+            const publication = projectMachineMetadataChange(this.machine.metadata, next.metadata);
             // Install decoded content, owner write basis, and RPC codec as one context.
-            this.machine = { ...next, daemonState: this.discardUnverifiedIrohEndpoint(next.daemonState) };
+            this.machine = { ...next, metadata: publication.metadata, daemonState: this.discardUnverifiedIrohEndpoint(next.daemonState) };
             this.machineContentContext = { codec, ready: true };
             this.rpcHandlerManager.adoptEncryptionContext(this.machine);
-            this.notifyMachineMetadataChanged();
+            if (this.enrollmentRecoveryPublication?.recovery === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
+                || next.operationProtocolCapabilities?.enrollmentRecovery === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
+                this.publishEnrollmentRecovery(null);
+            }
+            this.notifyMachineMetadataChanged({ serviceWatchesChanged: !previousContext.ready || publication.change.serviceWatchesChanged });
+            return undefined;
         } catch (error) {
             // Transient reads provide no contrary key/owner evidence. Preserve
             // the admitted context; an already retired context stays retired.
-            if (!classifyServerEndpointError(error).retryable
+            const failure = classifyServerEndpointError(error);
+            if (!failure.retryable
                 && previousContext === this.machineContentContext
-                && transportGeneration === this.activeTransportGeneration) this.retireMachineContent();
+                && transportGeneration === this.activeTransportGeneration) {
+                this.retireMachineContent(isAccountModeDowngradeUnverifiedError(error) ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED : undefined);
+            }
             logger.debug('[API MACHINE] Failed to refresh machine snapshot', {
                 error: serializeAxiosErrorForLog(error),
             });
+            return failure;
         }
     }
 
@@ -5034,12 +7496,12 @@ export class ApiMachineClient {
      * It does not consume features; refreshing them here would also invoke
      * authenticated-ready hydration before repeating the same resource read.
      */
-    private async synchronizeSavedSecretCatalog(signal: AbortSignal): Promise<void> {
+    private async synchronizeSavedSecretCatalog(signal: AbortSignal, resourceIds?: readonly string[]): Promise<void> {
         signal.throwIfAborted();
         await hydrateSavedSecretCatalog({
             token: this.token,
-            serverFeatures: null,
             signal,
+            ...(resourceIds ? { resourceIds } : {}),
         });
     }
 
@@ -5084,21 +7546,32 @@ export class ApiMachineClient {
         serverHttpBaseUrl: string;
     }): Promise<void> {
         input.signal.throwIfAborted();
-        await refreshDemandedActiveProfileCatalog(input);
-        await this.refreshDemandedPromptLibraryCatalog({ signal: input.signal, initializeMachineInstallDemand: true });
-        await refreshDemandedActiveProviderConnectionsCatalog(input);
-        await refreshDemandedActiveMcpServerCatalog(input);
-        await refreshDemandedActiveAcpCatalog(input);
-        await refreshDemandedActiveConnectedAccountCatalogs(input);
-        await refreshDemandedActiveConnectedMetadataCatalog(input);
-        await refreshDemandedActiveNotificationChannelCatalog(input);
+        const results = await Promise.allSettled([
+            refreshDemandedActiveProfileCatalog(input),
+            refreshDemandedActiveApprovalProfileCatalog(input),
+            this.refreshDemandedPromptLibraryCatalog({ signal: input.signal, initializeMachineInstallDemand: true }),
+            refreshDemandedActiveProviderConnectionsCatalog(input),
+            refreshDemandedActiveMcpServerCatalog(input),
+            refreshDemandedActiveAcpCatalog(input),
+            refreshDemandedActiveConnectedAccountCatalogs(input),
+            refreshDemandedActiveConnectedMetadataCatalog(input),
+            refreshDemandedActiveNotificationChannelCatalog(input),
+        ]);
         input.signal.throwIfAborted();
+        const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+        if (rejected) {
+            logger.debug('[API MACHINE] Demanded account catalog refresh failed for one or more catalogs', {
+                error: rejected.reason instanceof Error ? rejected.reason.message : String(rejected.reason),
+            });
+            throw rejected.reason;
+        }
     }
 
     private async syncChangesOnConnect(
         opts: AccountChangesSyncDemand,
         signal: AbortSignal = new AbortController().signal,
     ): Promise<void> {
+        notePluginAccountSettingsChangeFeedRunning();
         // Startup/reconnect recover the full projection; live wakes classify the changes page first.
         const executionAuthority = opts.reason === 'live'
             ? 'runtime_recovery' as const
@@ -5106,12 +7579,14 @@ export class ApiMachineClient {
         const requestSupervisionScope = this.connectionSupervisor?.captureProbeReportScope?.();
         const transportGeneration = this.activeTransportGeneration;
         signal.throwIfAborted();
-        if (opts.reason !== 'live') {
+        const transportRecovered = opts.recoveredTransportGeneration === transportGeneration;
+        if (opts.reason !== 'live' && !transportRecovered) {
             try {
                 await this.reconcileConnectedServicesProjection({
                     source: opts.reason === 'connect' ? 'startup' : 'reconnect',
                     executionAuthority,
                 }, signal);
+                opts.recoveredTransportGeneration = transportGeneration;
             } catch (error) {
                 if (handleRequestAuthenticationFailure({
                     supervisor: this.connectionSupervisor,
@@ -5125,14 +7600,12 @@ export class ApiMachineClient {
             }
         }
 
-        const enabled = (() => {
-            const raw = process.env.HAPPY_ENABLE_V2_CHANGES;
-            if (!raw) return true;
-            return ['true', '1', 'yes'].includes(raw.toLowerCase());
-        })();
-        if (!enabled) {
+        if (!isV2ChangesSyncEnabled(process.env.HAPPY_ENABLE_V2_CHANGES)) {
             if (this.isActiveTransportGeneration(transportGeneration)) {
                 this.accountChangesObserverTransportGeneration = null;
+            }
+            if (opts.reason === 'reconnect') {
+                await this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverContinuityLost: true });
             }
             if (opts.reason !== 'live') {
                 await this.notifyAccountProjectRowsChanged({ source: opts.reason, signal });
@@ -5148,149 +7621,232 @@ export class ApiMachineClient {
         signal.throwIfAborted();
         if (!accountId) throw new Error('account_changes_account_id_unavailable');
         const accountScopeKey = resolveAccountSettingsScopeKeyForToken(this.token);
+        if (opts.reason !== 'live' && !transportRecovered && peekObservedAccountEncryptionCurrentness({
+            token: this.token, serverBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+        })?.pqEnrollmentAvailable) {
+            this.wakeMachineContentRootUpgrades('reconnect', signal);
+        }
 
-        const CHANGES_PAGE_LIMIT = 200;
+        const CHANGES_PAGE_LIMIT = ACCOUNT_CHANGES_PAGE_LIMIT_V1;
         let after = await readAccountChangesCursor(accountId);
         // The post-commit producer's seq is this durable cursor, not a domain
         // event count. An equal acknowledged wake has no remaining feed work.
         // Lower values still query: a restore can rebase the cursor domain.
         if (opts.reason === 'live' && opts.requestedCursor === after
             && this.accountChangesObserverTransportGeneration === transportGeneration) return;
+        const persistedCursor = after;
+        let consumedPage = false;
+        let automationWorkNeedsCatchUp = false;
+        const automationWorkRunIds = new Set<string>();
+        const automationWorkIds = new Set<string>();
+        const automationDefinitionIds = new Set<string>();
         let reason = opts.reason;
-        while (!this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration)) {
-            signal.throwIfAborted();
-            const result = await fetchChanges({ token: this.token, after, limit: CHANGES_PAGE_LIMIT, signal });
-            signal.throwIfAborted();
-            if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration)) return;
-            if (result.status !== 'ok' && result.status !== 'cursor-gone'
-                && this.isActiveTransportGeneration(transportGeneration)) {
-                this.accountChangesObserverTransportGeneration = null;
-            }
-
-            if (result.status === 'cursor-gone') {
-                void this.notifySessionFollowRulesChanged({ full: true, workflowRunIds: [] });
-                publishSessionFollowWakeInvalidation();
-                this.applyResourceSessionAccessWitness({ accountId });
+        try {
+            while (!this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration)) {
                 signal.throwIfAborted();
-                await this.notifySessionAccessReset({ cursor: result.currentCursor });
+                // The server authorized this socket's page at fan-out: apply it directly. Reconnect
+                // catch-up, a gap, a full page or no pushed page reads the feed.
+                const pushed = reason === 'live'
+                    ? takePushedChangesPage(opts.pushedPages ?? [], after, transportGeneration) : null;
+                const result = pushed ? { status: 'ok' as const, response: pushed.page }
+                    : await fetchChanges({ token: this.token, after, limit: CHANGES_PAGE_LIMIT,
+                        kinds: MACHINE_ACCOUNT_CHANGE_KINDS, signal });
                 signal.throwIfAborted();
-                await this.refreshMachineFromServer(signal);
-                signal.throwIfAborted();
-                await this.prepareMachineRecipientEnvelopes([this.machine.id], signal);
-                signal.throwIfAborted();
-                await this.notifyAccountProjectRowsChanged({ source: 'cursor-gone', signal });
-                await this.notifyAccountSettingsVersionHint({ settingsVersion: null, source: 'cursor-gone' });
-                await this.refreshAllDemandedAccountCatalogs({ token: this.token, signal, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
-                signal.throwIfAborted();
-                publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
-                publishPluginAccountCollectionWatchInvalidation({
-                    accountScopeKey,
-                    kind: 'reset',
-                    changeCursor: result.currentCursor,
-                });
-                await this.reconcileConnectedServicesProjection({ source: 'cursor-gone', executionAuthority }, signal);
-                signal.throwIfAborted();
-                await this.synchronizeSavedSecretCatalog(signal);
-                signal.throwIfAborted();
-                await this.notifyManagedProviderRetainedCurrentnessInvalidation({
-                    source: 'cursor-gone',
-                    signal,
-                    facts: ['all'],
-                });
-                await this.notifyAutomationEventSourcesInvalidated(signal);
-                await this.notifyPluginWebhookInvalidated(signal);
-                await this.notifyManagedMachinePolicyInvalidated(signal);
-                signal.throwIfAborted();
-                await writeAccountChangesCursor(accountId, result.currentCursor);
-                signal.throwIfAborted();
-                if (this.isActiveTransportGeneration(transportGeneration)) {
-                    this.accountChangesObserverTransportGeneration = transportGeneration;
-                }
-                return;
-            }
-            if (result.status !== 'ok') {
-                if (handleRequestAuthenticationFailure({
-                    supervisor: this.connectionSupervisor,
-                    error: result.error,
-                    hadAuth: true,
-                    scope: requestSupervisionScope,
-                })) {
-                    return;
+                if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration)) return;
+                if (result.status !== 'ok' && result.status !== 'cursor-gone'
+                    && this.isActiveTransportGeneration(transportGeneration)) {
+                    this.accountChangesObserverTransportGeneration = null;
                 }
 
-                // Backwards compatibility: old servers may not support /v2/changes yet (e.g. 404).
-                // On reconnect, fall back to a snapshot refresh.
-                const changesEndpointUnavailable = asRecord(result.error)?.status === 404;
-                if (changesEndpointUnavailable) {
+                if (result.status === 'cursor-gone') {
+                    void this.accountDeliveryPresence?.refresh();
+                    await this.notifySessionFollowRulesChanged({ full: true, workflowRunIds: [], continuityReset: true, receiverContinuityLost: true });
+                    publishSessionFollowWakeInvalidation();
                     this.applyResourceSessionAccessWitness({ accountId });
                     signal.throwIfAborted();
-                }
-                if (opts.reason === 'reconnect' || opts.reason === 'live') {
+                    await this.notifySessionAccessReset({ cursor: result.currentCursor });
+                    signal.throwIfAborted();
                     await this.refreshMachineFromServer(signal);
-                }
-                if (changesEndpointUnavailable) {
-                    await this.notifyAccountProjectRowsChanged({
-                        source: opts.reason === 'live' ? 'changes' : opts.reason,
-                        signal,
-                    });
+                    signal.throwIfAborted();
+                    await this.prepareMachineRecipientEnvelopes([this.machine.id], signal);
+                    signal.throwIfAborted();
+                    await this.notifyAccountProjectRowsChanged({ source: 'cursor-gone', signal });
+                    await this.notifyAccountSettingsVersionHint({ settingsVersion: null, source: 'cursor-gone' });
                     await this.refreshAllDemandedAccountCatalogs({ token: this.token, signal, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
+                    signal.throwIfAborted();
+                    publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
+                    publishPluginAccountCollectionWatchInvalidation({
+                        accountScopeKey,
+                        kind: 'reset',
+                        changeCursor: result.currentCursor,
+                    });
+                    await this.reconcileConnectedServicesProjection({ source: 'cursor-gone', executionAuthority }, signal);
+                    signal.throwIfAborted();
+                    await this.synchronizeSavedSecretCatalog(signal);
+                    signal.throwIfAborted();
+                    await this.notifyManagedProviderRetainedCurrentnessInvalidation({
+                        source: 'cursor-gone',
+                        signal,
+                        facts: ['all'],
+                    });
+                    await this.notifyAutomationEventSourcesInvalidated(signal, opts.reason === 'reconnect' ? { reason: 'reconnect' } : {});
                     await this.notifyPluginWebhookInvalidated(signal);
                     await this.notifyManagedMachinePolicyInvalidated(signal);
+                    signal.throwIfAborted();
+                    after = result.currentCursor;
+                    consumedPage = true;
+                    automationWorkNeedsCatchUp = true;
                     return;
                 }
+                if (result.status !== 'ok') {
+                    if (handleRequestAuthenticationFailure({
+                        supervisor: this.connectionSupervisor,
+                        error: result.error,
+                        hadAuth: true,
+                        scope: requestSupervisionScope,
+                    })) {
+                        return;
+                    }
 
-                // A snapshot does not acknowledge a transient changes-feed failure.
-                // Let the canonical retry owner retain and retry the current work.
-                throw result.error;
-            }
+                    // Backwards compatibility: old servers may not support /v2/changes yet (e.g. 404).
+                    // On reconnect, fall back to a snapshot refresh.
+                    const changesEndpointUnavailable = asRecord(result.error)?.status === 404;
+                    if (changesEndpointUnavailable) {
+                        if (opts.reason !== 'live') {
+                            await this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverContinuityLost: true });
+                        }
+                        this.applyResourceSessionAccessWitness({ accountId });
+                        signal.throwIfAborted();
+                        // Older Homes only have the snapshot route for these invalidations.
+                        if (opts.reason === 'reconnect' && !transportRecovered || opts.reason === 'live') {
+                            await this.refreshMachineFromServer(signal);
+                        }
+                        await this.notifyAccountProjectRowsChanged({
+                            source: opts.reason === 'live' ? 'changes' : opts.reason,
+                            signal,
+                        });
+                        await this.refreshAllDemandedAccountCatalogs({ token: this.token, signal, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
+                        await this.notifyPluginWebhookInvalidated(signal);
+                        await this.notifyManagedMachinePolicyInvalidated(signal);
+                        return;
+                    }
 
-            const changes = result.response.changes;
-            const nextCursor = result.response.nextCursor;
-            if (changes.length >= CHANGES_PAGE_LIMIT && nextCursor <= after) {
-                throw new Error('account_changes_cursor_not_advanced');
-            }
-            const followSourcesFull = reason !== 'live' || changes.some(change => change.kind === 'account'
-                && asRecord(change.hint)?.sessionFollows === true);
-            const workflowRunIds = changes.flatMap(change => change.kind === 'account' && change.entityId.startsWith('workflow-run:')
-                ? [change.entityId.slice('workflow-run:'.length)] : []);
-            const discussionIds = changes.flatMap(change => change.kind === 'discussion' ? [change.entityId] : []);
-            if (followSourcesFull || workflowRunIds.length || discussionIds.length)
-                await this.notifySessionFollowRulesChanged({ full: followSourcesFull, workflowRunIds, discussionIds });
-            if (reason !== 'live' || changes.some((change) => change.kind === 'session')) {
-                publishSessionFollowWakeInvalidation();
-            }
-            this.applyResourceSessionAccessWitness({
-                accountId,
-                ...(result.response.sessionAccessWitness === undefined
-                    ? {}
-                    : { witness: result.response.sessionAccessWitness }),
-            });
-            signal.throwIfAborted();
-            const pluginAccountSettingsInvalidations = readPluginAccountSettingsWatchInvalidations(changes);
-            const pluginAccountCollectionInvalidations = readPluginAccountCollectionWatchInvalidations(changes);
+                    // A snapshot does not acknowledge a transient changes-feed failure.
+                    // Let the canonical retry owner retain and retry the current work.
+                    throw result.error;
+                }
 
-            const hasRelevantMachineChange = changes.some(
-                (c) => c.kind === 'machine' && c.entityId === this.machine.id,
-            );
-            const hasManagedPolicyChange = changes.some(change => {
-                if (change.kind !== 'account' || asRecord(change.hint)?.managedMachinePolicy !== true) return false;
-                const hint = ManagedMachinePolicyChangeHintV1Schema.safeParse(change.hint);
-                return hint.success && hint.data.machineId === this.machine.id;
-            });
-            const accountSettingsVersions = changes
-                .filter((c) => c.kind === 'account' && c.entityId === 'self')
-                .map((c) => readAccountSettingsVersionFromHint(c.hint))
-                .filter((version): version is number => version !== null);
-            const highestAccountSettingsVersion = accountSettingsVersions.length > 0
-                ? Math.max(...accountSettingsVersions)
-                : null;
-            const connectedServicesChanges = changes.flatMap(change => {
-                const scope = readConnectedServicesAccountChangeV1(change);
+                const changes = result.response.changes;
+                // A pushed page arrived in the Account wake that already refreshed presence.
+                if (!pushed && changes.some(change => change.kind === 'account' && isAccountDeliveryPresenceEntity(change.entityId))) {
+                    void this.accountDeliveryPresence?.refresh();
+                }
+                const machinePresenceOccurrences = changes.flatMap(change => {
+                    if (change.kind !== 'machine') return [];
+                    const occurrence = readMachinePresenceAutomationOccurrenceV1(change.hint);
+                    return occurrence ? [occurrence] : [];
+                });
+                await refreshCliActionAutomationsFromChangesV1({ token: this.token,
+                    serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, changes });
+                const nextCursor = result.response.nextCursor;
+                const pageFull = pushed ? pushed.full : isChangesPageFull(result.response, CHANGES_PAGE_LIMIT);
+                if (pageFull && nextCursor <= after) {
+                    throw new Error('account_changes_cursor_not_advanced');
+                }
+                publishPluginAccountKvChanges(accountScopeKey, changes);
+                const followSourcesFull = reason !== 'live' || changes.some(change => change.kind === 'account'
+                    && asRecord(change.hint)?.sessionFollows === true);
+                const workflowRunIds = changes.flatMap(change => {
+                    if (change.kind !== 'account' || !change.entityId.startsWith('workflow-run:')) return [];
+                    if (reason === 'live') {
+                        const hint = readWorkflowRunChangeHintV1(change.hint);
+                        // Intermediate non-attention step progress writes cannot produce a
+                        // Follow occurrence. Unknown/absent hints or coalesced windows that
+                        // replaced an unseen cursor retain the canonical Follow route read.
+                        if (hint !== null && hint.summary === null && hint.attentionChanged === false
+                            && (hint.previousCursor === null || (hint.previousCursor < change.cursor && hint.previousCursor <= after))) {
+                            return [];
+                        }
+                    }
+                    return [change.entityId.slice('workflow-run:'.length)];
+                });
+                const discussionIds = changes.flatMap(change => {
+                    if (change.kind !== 'discussion') return [];
+                    const hint = readDiscussionChangeHintV1(change.hint);
+                    // A private read cursor cannot make source custody or a
+                    // message available. Unknown/coalesced resource hints keep
+                    // the existing canonical reread behavior.
+                    return hint?.changes.readState === true && hint.changes.resource !== true ? [] : [change.entityId];
+                });
+                // The manager notice owner consumes retained relation changes.
+                // Follow's reconnect Pending read still owns Follow work recovery.
+                const receiverSessionIds = changes.flatMap(change => {
+                    const receiver = readSessionFollowReceiverChangeV1(change);
+                    return receiver === null ? [] : [receiver];
+                });
+                if (followSourcesFull || workflowRunIds.length || discussionIds.length || receiverSessionIds.length)
+                    await this.notifySessionFollowRulesChanged({ full: followSourcesFull, workflowRunIds, discussionIds,
+                        ...(reason !== 'live' ? { continuityReset: true as const } : {}),
+                        ...(receiverSessionIds.length ? {
+                            receiverSessionIds,
+                            ...(opts.reason !== 'live' ? { replayedReceivers: true as const } : {}),
+                        } : {}) });
+                if (reason !== 'live' || pageFull) {
+                    publishSessionFollowWakeInvalidation();
+                } else {
+                    const sessionChanges = changes.filter(change => change.kind === 'session');
+                    const workflowOriginChanges = sessionChanges.map(change => readSessionWorkflowOriginChangedV1(change, after));
+                    if (sessionChanges.length > 0) {
+                        const hasUnknownWorkflowOriginChange = workflowOriginChanges.includes(null);
+                        publishSessionFollowWakeInvalidation(undefined, hasUnknownWorkflowOriginChange);
+                        if (!hasUnknownWorkflowOriginChange) {
+                            for (const [index, change] of sessionChanges.entries()) {
+                                if (workflowOriginChanges[index]) publishSessionWorkflowOriginInvalidation(change.entityId);
+                            }
+                        }
+                    }
+                }
+                this.applyResourceSessionAccessWitness({
+                    accountId,
+                    ...(result.response.sessionAccessWitness === undefined
+                        ? {}
+                        : { witness: result.response.sessionAccessWitness }),
+                });
+                signal.throwIfAborted();
+                const pluginAccountSettingsInvalidations = readPluginAccountSettingsWatchInvalidations(changes);
+                const pluginAccountCollectionInvalidations = readPluginAccountCollectionWatchInvalidations(changes);
+
+                const ownMachineChanges = changes.filter(c => c.kind === 'machine' && c.entityId === this.machine.id);
+                const enrollmentWake = changes.some(change => change.kind === 'account' && change.entityId === 'self'
+                    && asRecord(change.hint)?.pqEnrollmentAvailable === true);
+                const deliveryWake = ownMachineChanges.some(change => asRecord(change.hint)?.contentRootUpgradePhase === 'delivered');
+                if (deliveryWake || enrollmentWake) {
+                    this.wakeMachineContentRootUpgrades(deliveryWake ? 'delivered' : 'enrolled', signal);
+                }
+                const hasRelevantMachineChange = ownMachineChanges.length > 0 && !changeRowsAlreadyHeld(
+                    ownMachineChanges.map(change => change.entityId),
+                    Object.fromEntries(ownMachineChanges.map(change => [change.entityId, change.cursor])),
+                    () => true, () => this.heldOwnMachineChangeCursor,
+                );
+                const managedPolicyIds = changes.flatMap(change => {
+                    if (change.kind !== 'account' || asRecord(change.hint)?.managedMachinePolicy !== true) return [];
+                    const hint = ManagedMachinePolicyChangeHintV1Schema.safeParse(change.hint);
+                    return hint.success && (hint.data.machineId === undefined || hint.data.machineId === this.machine.id) ? [change.entityId] : [];
+                });
+                const accountSettingsVersions = changes
+                    .filter((c) => c.kind === 'account' && c.entityId === 'self')
+                    .map((c) => readAccountSettingsVersionFromHint(c.hint))
+                    .filter((version): version is number => version !== null);
+                const highestAccountSettingsVersion = accountSettingsVersions.length > 0
+                    ? Math.max(...accountSettingsVersions)
+                    : null;
+                const connectedServicesChanges = changes.flatMap(change => {
+                    const scope = readConnectedServicesAccountChangeV1(change);
                     return scope ? [{ ...scope, cursor: change.cursor }] : [];
-            });
-            const hasConnectedServicesChange = connectedServicesChanges.length > 0;
-            const connectedServiceRefs = connectedServicesChanges.some(change => change.scope === 'all') ? undefined
-                : connectedServicesChanges.flatMap(change => change.scope === 'service' ? [change.ref] : []);
+                });
+                const hasConnectedServicesChange = connectedServicesChanges.length > 0;
+                const connectedServiceRefs = connectedServicesChanges.some(change => change.scope === 'all') ? undefined
+                    : connectedServicesChanges.flatMap(change => change.scope === 'service' ? [change.ref] : []);
                 // Classification is not acknowledgement. Keep these payload-free
                 // witnesses paired so replay can be distinguished from a new fact
                 // without logging Account/credential identities or feed bodies.
@@ -5307,293 +7863,424 @@ export class ApiMachineClient {
                         phase: 'classified', ...connectedServicesPageDiagnostic,
                     });
                 }
-            const quotaRefreshRecordIds = [...new Set(changes.flatMap(change => {
-                const recordId = readProviderAccountUsageRefreshRecordIdV1(change);
-                return recordId === null ? [] : [recordId];
-            }))];
-            const hasAutomationSourceChange = changes.some(change => change.kind === 'automation'
-                && change.entityId !== 'automation-source-status');
-            const hasWebhookAdmissionChange = changes.some(change => {
-                const parsed = PluginDomainChangeEntrySchema.safeParse(change);
-                return parsed.success && (parsed.data.hint.pluginDomain === 'webhook'
-                    || parsed.data.hint.pluginDomain === 'availability');
-            });
-            const hasProjectRowsChange = changes.some((change) => {
-                if (change.kind !== 'account') return false;
-                const hint = ProjectAccountRowChangeHintV1Schema.safeParse(change.hint);
-                return hint.success
-                    && change.entityId === buildProjectAccountRowPhysicalKeyV1(hint.data.key);
-            });
-            const hasSavedSecretCatalogChange = changesRequireSavedSecretCatalogRefresh(changes);
-            const hasConnectedMetadataCatalogChange = changes.some(change => change.kind === 'account'
-                && (change.entityId === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1
-                    || change.entityId === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1));
-            const hasNotificationChannelCatalogChange = changes.some(change => change.kind === 'account'
-                && change.entityId === NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1);
-            const hasProfileCatalogChange = changes.some((change) => change.kind === 'account'
-                && isProfileCatalogAccountChangeEntityIdV1(change.entityId));
-            const hasPromptLibraryRowChange = changes.some((change) => change.kind === 'account'
-                && parsePromptLibraryPhysicalKeyV1(change.entityId) !== null);
-            const machineSkillInstalls = this.lifecycleDependencies.machineSkillInstalls;
-            const installedArtifactIds = new Set(machineSkillInstalls?.target.machineId === this.machine.id
-                ? readActiveMachineSkillInstallArtifactIds({ token: this.token, machineInstallDemand: machineSkillInstalls }) : []);
-            const changedInstalledArtifactIds = [...new Set(changes.filter(change => change.kind === 'artifact'
-                && installedArtifactIds.has(change.entityId)).map(change => change.entityId))];
-            const hasPromptLibraryChange = hasPromptLibraryRowChange || changedInstalledArtifactIds.length > 0;
-            const hasProviderConnectionsChange = changes.some((change) => change.kind === 'account'
-                && change.entityId === PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1);
-            const hasAcpCatalogChange = changes.some((change) => change.kind === 'account'
-                && change.entityId === ACP_CATALOG_ACCOUNT_ROW_KEY_V1);
-            const hasMcpServerCatalogChange = changes.some((change) => change.kind === 'account'
-                && change.entityId === MCP_SERVER_CATALOG_ACCOUNT_KEY_V1);
-            const hasConnectedAccountCatalogChange = changes.some((change) => change.kind === 'account'
-                && parseConnectedAccountCatalogPhysicalKeyV1(change.entityId) !== null);
-            const hasTeamChange = changes.some((change) => (
-                change.kind === 'account'
-                && change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
-            ));
-            const pendingActivationHints = changes.flatMap((change): PendingSessionActivationHintNotification[] => {
-                if (change.kind !== 'session') return [];
-                const hint = asRecord(change.hint);
-                if (!hint) return [];
-                const requestId = typeof hint.pendingActivationRequestId === 'string'
-                    ? hint.pendingActivationRequestId.trim()
-                    : '';
-                const sessionId = change.entityId.trim();
-                const pendingVersion = hint.pendingVersion;
-                if (
-                    !requestId
-                    || !sessionId
-                    || typeof pendingVersion !== 'number'
-                    || !Number.isSafeInteger(pendingVersion)
-                    || pendingVersion < 0
-                ) return [];
-                return [{ sessionId, requestId, pendingVersion, source: 'changes' }];
-            });
-            const deletedSessionChangeNotifications = changes.flatMap((change) => {
-                const deletion = readAuthoritativeSessionDeletionChangeV1(change);
-                if (!deletion) return [];
-                // A durable Session-deletion fact is delivered only by the
-                // authenticated Account whose changes feed produced it. Pin that
-                // Account's operation scope onto the notification so cleanup
-                // targets exactly the partition owning the deleted Session's
-                // operation records, even if the ambient credentials rotate
-                // before the listener runs. Fail closed when the delivering
-                // Account cannot be established: the cursor stays untouched and
-                // the fact replays.
-                const accountScope = resolveExternalSessionOperationAccountScope(
-                    configuration.activeServerDir,
-                    this.token,
-                );
-                if (!accountScope) {
-                    throw new Error('account_changes_account_scope_unavailable');
-                }
-                return [{ ...deletion, accountScope }];
-            });
+                const quotaRefreshRecordIds = [...new Set(changes.flatMap(change => {
+                    const recordId = readProviderAccountUsageRefreshRecordIdV1(change);
+                    return recordId === null ? [] : [recordId];
+                }))];
+                const hasAutomationSourceChange = changes.some(isAutomationDefinitionChangeV1);
+                const webhookAdmissionPluginIds = [...new Set(changes.flatMap(change => {
+                    const parsed = PluginDomainChangeEntrySchema.safeParse(change);
+                    return parsed.success && (parsed.data.hint.pluginDomain === 'webhook'
+                        || parsed.data.hint.pluginDomain === 'availability') ? [parsed.data.hint.pluginId] : [];
+                }))];
+                const hasWebhookAdmissionChange = webhookAdmissionPluginIds.length > 0;
+                const changedProjectRowKeys = changes.flatMap((change) => {
+                    if (change.kind !== 'account') return [];
+                    const hint = ProjectAccountRowChangeHintV1Schema.safeParse(change.hint);
+                    return hint.success
+                        && change.entityId === buildProjectAccountRowPhysicalKeyV1(hint.data.key) ? [hint.data.key] : [];
+                });
+                const savedSecretCatalogChange = readSavedSecretCatalogInvalidation(changes);
+                const hasConnectedMetadataCatalogChange = changes.some(change => change.kind === 'account'
+                    && (change.entityId === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1
+                        || change.entityId === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1));
+                const catalogPlan = readAccountCatalogChangePlan(changes);
+                const hasNotificationChannelCatalogChange = catalogPlan.includes('notificationChannels');
+                const hasProfileCatalogChange = catalogPlan.includes('profiles');
+                const approvalProfileChange = readApprovalProfileCatalogInvalidation(changes);
+                const hasPromptLibraryRowChange = catalogPlan.includes('promptLibrary');
+                const machineSkillInstalls = this.lifecycleDependencies.machineSkillInstalls;
+                const installedArtifactIds = new Set(machineSkillInstalls?.target.machineId === this.machine.id
+                    ? readActiveMachineSkillInstallArtifactIds({ token: this.token, machineInstallDemand: machineSkillInstalls }) : []);
+                const changedInstalledArtifactIds = [...new Set(changes.filter(change => change.kind === 'artifact'
+                    && installedArtifactIds.has(change.entityId)).map(change => change.entityId))];
+                const hasPromptLibraryChange = hasPromptLibraryRowChange || changedInstalledArtifactIds.length > 0;
+                const hasProviderConnectionsChange = catalogPlan.includes('providerConnections');
+                const hasAcpCatalogChange = changes.some((change) => change.kind === 'account'
+                    && change.entityId === ACP_CATALOG_ACCOUNT_ROW_KEY_V1);
+                const hasMcpServerCatalogChange = catalogPlan.includes('mcpServers');
+                const hasConnectedAccountCatalogChange = changes.some((change) => change.kind === 'account'
+                    && parseConnectedAccountCatalogPhysicalKeyV1(change.entityId) !== null);
+                const hasTeamChange = changes.some((change) => (
+                    change.kind === 'account'
+                    && change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
+                ));
+                const hasTeamCredentialMaterialChange = changes.some(change => change.kind === 'account'
+                    && change.entityId === TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1);
+                const unavailableSessions = new Set((result.response.sessionAccessWitness?.entries ?? [])
+                    .filter(entry => entry.status === 'unavailable').map(entry => entry.sessionId));
+                const pendingActivationHints = changes.flatMap((change): PendingSessionActivationHintNotification[] => {
+                    if (change.kind !== 'session' || unavailableSessions.has(change.entityId)
+                        || readAuthoritativeSessionDeletionChangeV1(change)) return [];
+                    const hint = asRecord(change.hint);
+                    if (!hint) return [];
+                    const retained = SessionPendingActivationCoalescedHintV1Schema.safeParse(hint.pendingActivationHint);
+                    if (retained.success && (retained.data.afterCursor <= after || retained.data.afterCursor > change.cursor)) return [];
+                    const requestId = retained.success ? retained.data.requestId.trim()
+                        : typeof hint.pendingActivationRequestId === 'string' ? hint.pendingActivationRequestId.trim() : '';
+                    const sessionId = change.entityId.trim();
+                    const pendingVersion = retained.success ? retained.data.pendingVersion : hint.pendingVersion;
+                    if (
+                        !requestId
+                        || !sessionId
+                        || typeof pendingVersion !== 'number'
+                        || !Number.isSafeInteger(pendingVersion)
+                        || pendingVersion < 0
+                    ) return [];
+                    return [{ sessionId, requestId, pendingVersion, source: 'changes' }];
+                });
+                const deletedSessionChangeNotifications = changes.flatMap((change) => {
+                    const deletion = readAuthoritativeSessionDeletionChangeV1(change);
+                    if (!deletion) return [];
+                    // A durable Session-deletion fact is delivered only by the
+                    // authenticated Account whose changes feed produced it. Pin that
+                    // Account's operation scope onto the notification so cleanup
+                    // targets exactly the partition owning the deleted Session's
+                    // operation records, even if the ambient credentials rotate
+                    // before the listener runs. Fail closed when the delivering
+                    // Account cannot be established: the cursor stays untouched and
+                    // the fact replays.
+                    const accountScope = resolveExternalSessionOperationAccountScope(
+                        configuration.activeServerDir,
+                        this.token,
+                    );
+                    if (!accountScope) {
+                        throw new Error('account_changes_account_scope_unavailable');
+                    }
+                    return [{ ...deletion, accountScope }];
+                });
 
-            if (hasRelevantMachineChange) {
-                await this.refreshMachineFromServer(signal);
-                signal.throwIfAborted();
-            }
-            // The existing grant/Team Account-change producer wakes current Manage holders. The
-            // worklist reauthorizes these exact resources; a wake never grants key or access authority.
-            await this.prepareMachineRecipientEnvelopes([
-                ...(reason !== 'live' ? [this.machine.id] : []),
-                ...changes.filter(change => change.kind === 'machine').map(change => change.entityId),
-            ], signal);
-            signal.throwIfAborted();
-            if (reason !== 'live' || hasProjectRowsChange) {
-                await this.notifyAccountProjectRowsChanged({
-                    source: reason === 'live' ? 'changes' : reason,
-                    signal,
-                });
-            }
-            if (reason !== 'live' || hasProfileCatalogChange) {
-                await refreshDemandedActiveProfileCatalog({ token: this.token, signal });
-                signal.throwIfAborted();
-            }
-            const sourceSnapshotBeforeSettings = getActiveAccountSettingsSnapshot();
-            const providerCatalogBeforeSettings = sourceSnapshotBeforeSettings?.providerConnectionsCatalog;
-            const providerAccountLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-            if (highestAccountSettingsVersion !== null) {
-                await this.notifyAccountSettingsVersionHint({
-                    settingsVersion: highestAccountSettingsVersion,
-                    source: 'changes',
-                });
-            }
-            if (reason !== 'live' || hasPromptLibraryChange || highestAccountSettingsVersion !== null) {
-                await this.refreshDemandedPromptLibraryCatalog({ signal, initializeMachineInstallDemand: reason !== 'live',
-                    ...(reason === 'live' && !hasPromptLibraryRowChange && highestAccountSettingsVersion === null
-                        ? { artifactIds: changedInstalledArtifactIds } : {}) });
-                signal.throwIfAborted();
-            }
-            if (reason !== 'live' || hasProviderConnectionsChange || highestAccountSettingsVersion !== null) {
-                await refreshDemandedActiveProviderConnectionsCatalog({ token: this.token, signal });
-                signal.throwIfAborted();
-            }
-            if (reason !== 'live' || hasAcpCatalogChange || highestAccountSettingsVersion !== null) {
-                await refreshDemandedActiveAcpCatalog({ token: this.token, signal });
-                signal.throwIfAborted();
-            }
-            if (reason !== 'live' || hasMcpServerCatalogChange || highestAccountSettingsVersion !== null) {
-                await refreshDemandedActiveMcpServerCatalog({ token: this.token, signal });
-                try {
-                    await this.executionRunAccountSnapshots?.refreshDemandedMcpCatalog(signal);
-                } catch (error) {
+                if (hasRelevantMachineChange) {
+                    await this.refreshMachineFromServer(signal);
                     signal.throwIfAborted();
-                    if (asRecord(error)?.code === 'provider_authorization_changed') throw error;
-                    logger.debug('[API MACHINE] Captured MCP catalog refresh unavailable');
+                }
+                // Grant and Team changes wake current Manage holders. Content changes can also
+                // make pending keys deliverable. The batch projects current recipient work for both.
+                // An own `machine` row this daemon already holds is its own content write (the same
+                // proof that skips the refresh above): it changed no recipient.
+                await this.prepareMachineRecipientEnvelopes([
+                    ...(reason !== 'live' ? [this.machine.id] : []),
+                    ...changes.filter(change => isMachineProjectionChangeKindV1(change.kind)
+                        && !(change.kind === 'machine' && change.entityId === this.machine.id && !hasRelevantMachineChange))
+                        .map(change => change.entityId),
+                ], signal);
+                signal.throwIfAborted();
+                await this.prepareSessionRecipientEnvelopes(
+                    changes.filter(change => change.kind === 'share').map(change => change.entityId), signal);
+                signal.throwIfAborted();
+                if (reason !== 'live' || changedProjectRowKeys.length > 0) {
+                    await this.notifyAccountProjectRowsChanged({
+                        source: reason === 'live' ? 'changes' : reason,
+                        signal,
+                        ...(reason === 'live' ? { keys: changedProjectRowKeys } : {}),
+                    });
+                }
+                if (reason !== 'live' || hasProfileCatalogChange) {
+                    await refreshDemandedActiveProfileCatalog({ token: this.token, signal });
+                    signal.throwIfAborted();
+                }
+                if (reason !== 'live' || approvalProfileChange) {
+                    await refreshDemandedActiveApprovalProfileCatalog({ token: this.token, signal,
+                        ...(reason === 'live' ? approvalProfileChange : {}) });
+                    signal.throwIfAborted();
+                }
+                // Session Actions forwarded to this daemon admit the calling Session's held
+                // "allow for this Session" rows here; this feed is their change wake.
+                if (reason !== 'live' || catalogPlan.includes('sessionApprovalConsents')) {
+                    const credentials = await readStoredCredentialsForServerId(this.machineRuntimeServerId).catch(() => null);
+                    if (credentials?.token === this.token) await refreshDemandedSessionApprovalConsents({ credentials });
+                    signal.throwIfAborted();
+                }
+                const sourceSnapshotBeforeSettings = getActiveAccountSettingsSnapshot();
+                const providerCatalogBeforeSettings = sourceSnapshotBeforeSettings?.providerConnectionsCatalog;
+                const providerAccountLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+                if (highestAccountSettingsVersion !== null) {
+                    await this.notifyAccountSettingsVersionHint({
+                        settingsVersion: highestAccountSettingsVersion,
+                        source: 'changes',
+                    });
+                }
+                if (reason !== 'live' || hasPromptLibraryChange || highestAccountSettingsVersion !== null) {
+                    await this.refreshDemandedPromptLibraryCatalog({ signal, initializeMachineInstallDemand: reason !== 'live',
+                        ...(reason === 'live' && !hasPromptLibraryRowChange && highestAccountSettingsVersion === null
+                            ? { artifactIds: changedInstalledArtifactIds } : {}) });
+                    signal.throwIfAborted();
+                }
+                const providerSource = getActiveAccountSettingsSnapshot()?.rawSettings;
+                if (reason !== 'live' || hasProviderConnectionsChange
+                    || providerAccountLifetime !== getActiveAccountSettingsSnapshotLifetimeToken()
+                    || highestAccountSettingsVersion !== null && providerSource && Object.hasOwn(providerSource, 'providerSettingsV1')) {
+                    await refreshDemandedActiveProviderConnectionsCatalog({ token: this.token, signal });
+                    signal.throwIfAborted();
+                }
+                if (reason !== 'live' || hasAcpCatalogChange || highestAccountSettingsVersion !== null) {
+                    await refreshDemandedActiveAcpCatalog({ token: this.token, signal });
+                    signal.throwIfAborted();
+                }
+                if (reason !== 'live' || hasMcpServerCatalogChange || highestAccountSettingsVersion !== null) {
+                    await refreshDemandedActiveMcpServerCatalog({ token: this.token, signal });
+                    try {
+                        await this.executionRunAccountSnapshots?.refreshDemandedMcpCatalog(signal);
+                    } catch (error) {
+                        signal.throwIfAborted();
+                        if (asRecord(error)?.code === 'provider_authorization_changed') throw error;
+                        logger.debug('[API MACHINE] Captured MCP catalog refresh unavailable');
+                    }
+                    signal.throwIfAborted();
+                }
+                if (reason !== 'live' || hasConnectedAccountCatalogChange || highestAccountSettingsVersion !== null) {
+                    await refreshDemandedActiveConnectedAccountCatalogs({ token: this.token, signal });
+                    signal.throwIfAborted();
+                }
+                publishPluginAccountAvailabilityChanges(accountScopeKey, changes,
+                    reason === 'live' ? undefined : { accountReadable: true });
+                for (const invalidation of pluginAccountSettingsInvalidations) {
+                    publishPluginAccountSettingsWatchInvalidation(invalidation);
+                }
+                for (const invalidation of pluginAccountCollectionInvalidations) {
+                    publishPluginAccountCollectionWatchInvalidation({
+                        ...invalidation,
+                        accountScopeKey,
+                    });
                 }
                 signal.throwIfAborted();
-            }
-            if (reason !== 'live' || hasConnectedAccountCatalogChange || highestAccountSettingsVersion !== null) {
-                await refreshDemandedActiveConnectedAccountCatalogs({ token: this.token, signal });
-                signal.throwIfAborted();
-            }
-            publishPluginAccountAvailabilityChanges(accountScopeKey, changes);
-            for (const invalidation of pluginAccountSettingsInvalidations) {
-                publishPluginAccountSettingsWatchInvalidation(invalidation);
-            }
-            for (const invalidation of pluginAccountCollectionInvalidations) {
-                publishPluginAccountCollectionWatchInvalidation({
-                    ...invalidation,
-                    accountScopeKey,
-                });
-            }
-            signal.throwIfAborted();
 
-            if (hasConnectedServicesChange || quotaRefreshRecordIds.length > 0) {
-                await this.reconcileConnectedServicesProjection({
-                    source: 'changes',
-                    executionAuthority,
-                    ...(hasConnectedServicesChange && connectedServiceRefs ? { connectedServiceRefs } : {}),
-                    ...(quotaRefreshRecordIds.length > 0 ? { quotaRefreshRecordIds } : {}),
-                    quotaRefreshOnly: !hasConnectedServicesChange && !hasConnectedAccountCatalogChange,
-                }, signal);
-            }
-            if (reason !== 'live' || hasSavedSecretCatalogChange) {
-                await this.synchronizeSavedSecretCatalog(signal);
-                signal.throwIfAborted();
-            }
-            if (reason !== 'live' || hasNotificationChannelCatalogChange || highestAccountSettingsVersion !== null) {
-                await refreshDemandedActiveNotificationChannelCatalog({ token: this.token, signal });
-                signal.throwIfAborted();
-            }
-            if (reason !== 'live' || hasConnectedMetadataCatalogChange || highestAccountSettingsVersion !== null) {
-                await refreshDemandedActiveConnectedMetadataCatalog({ token: this.token, signal, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
-                signal.throwIfAborted();
-            }
-            for (const activationHint of pendingActivationHints) {
-                signal.throwIfAborted();
-                await this.notifyPendingSessionActivationHint(activationHint);
-            }
-            for (const change of changes) {
-                const sessionId = change.entityId.trim();
-                if (change.kind === 'session' && sessionId) {
+                if (hasConnectedServicesChange || quotaRefreshRecordIds.length > 0) {
+                    await this.reconcileConnectedServicesProjection({
+                        source: 'changes',
+                        executionAuthority,
+                        ...(hasConnectedServicesChange && connectedServiceRefs ? { connectedServiceRefs } : {}),
+                        ...(quotaRefreshRecordIds.length > 0 ? { quotaRefreshRecordIds } : {}),
+                        quotaRefreshOnly: !hasConnectedServicesChange && !hasConnectedAccountCatalogChange,
+                    }, signal);
+                }
+                if (reason !== 'live' || savedSecretCatalogChange) {
+                    const resourceIds = reason === 'live' && getActiveAccountSettingsSnapshot()?.savedSecretCatalogState === 'ready'
+                        ? savedSecretCatalogChange?.resourceIds : undefined;
+                    await this.synchronizeSavedSecretCatalog(signal, resourceIds);
                     signal.throwIfAborted();
-                    // Consume this exact durable invalidation before advancing the
-                    // Account cursor. Failure replays it through the existing feed.
-                    for (const listener of this.sessionChangeListeners) {
-                        await listener({ sessionId, cursor: change.cursor });
+                }
+                if (reason !== 'live' || hasNotificationChannelCatalogChange || highestAccountSettingsVersion !== null) {
+                    await refreshDemandedActiveNotificationChannelCatalog({ token: this.token, signal });
+                    signal.throwIfAborted();
+                }
+                if (reason !== 'live' || hasConnectedMetadataCatalogChange || highestAccountSettingsVersion !== null) {
+                    await refreshDemandedActiveConnectedMetadataCatalog({ token: this.token, signal, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
+                    signal.throwIfAborted();
+                }
+                for (const activationHint of pendingActivationHints) {
+                    signal.throwIfAborted();
+                    await this.notifyPendingSessionActivationHint(activationHint);
+                }
+                const removedSessionIds = new Set([
+                    ...deletedSessionChangeNotifications.map(change => change.sessionId),
+                    ...unavailableSessions,
+                ]);
+                const sessionChanges = new Map<(typeof changes)[number], SessionChangeNotification>();
+                if (this.sessionChangePageListeners.size || this.sessionChangeListeners.size) {
+                    for (const change of changes) {
+                        if (change.kind !== 'session') continue;
+                        const sessionId = change.entityId.trim();
+                        if (!sessionId) continue;
+                        const availabilityChanged = readSessionFollowReceiverAvailabilityChangedV1(change, after);
+                        sessionChanges.set(change, { sessionId, cursor: change.cursor,
+                            ...(availabilityChanged === undefined ? {} : { followReceiverAvailabilityChanged: availabilityChanged }),
+                            ...(removedSessionIds.has(sessionId) ? { removed: true as const }
+                                : {
+                                    ...(readSessionFollowSourceChangedV1(change, after) ? {} : { followSourceChanged: false as const }),
+                                    ...(readSessionUsageLimitWaitChangedV1(change, after) ? { usageLimitWaitChanged: true as const } : {}),
+                                    ...(readSessionMemoryInputsChangedV1(change, after) ? { pushed: readSessionMemoryPushedFactsV1(change, after) }
+                                        : { memoryInputsChanged: false as const }),
+                                }) });
+                    }
+                }
+                for (const change of changes) {
+                    const sessionId = change.entityId.trim();
+                    const sessionChange = sessionChanges.get(change);
+                    if (sessionChange) {
+                        for (const listener of this.sessionChangeListeners) {
+                            signal.throwIfAborted();
+                            await listener(sessionChange);
+                            signal.throwIfAborted();
+                        }
+                    }
+                    const transcript = readSessionTranscriptChangeHintV1(change);
+                    if (!transcript || !sessionId || removedSessionIds.has(sessionId)) continue;
+                    // A plain append reaches Memory through its Session change (pushed
+                    // transcript seq). Only a row revision since this read invalidates
+                    // retained rows; coalescing keeps that revision's own cursor.
+                    if (!readSessionTranscriptRevisedV1(change, after)) continue;
+                    signal.throwIfAborted();
+                    for (const listener of this.sessionTranscriptRevisionListeners) {
+                        await listener({ sessionId, ...transcript, cursor: change.cursor });
+                    }
+                }
+                const deliveredRemovalIds = new Set<string>();
+                for (const deletion of deletedSessionChangeNotifications) {
+                    if (deliveredRemovalIds.has(deletion.sessionId)) continue;
+                    signal.throwIfAborted();
+                    // Cleanup is part of consuming this durable deletion fact. A
+                    // listener failure leaves the Account cursor untouched so the
+                    // incumbent changes retry owner replays the exact same deletion.
+                    await this.notifySessionDeletedChange(deletion);
+                    deliveredRemovalIds.add(deletion.sessionId);
+                }
+                for (const entry of result.response.sessionAccessWitness?.entries ?? []) {
+                    if (entry.status !== 'unavailable' || deliveredRemovalIds.has(entry.sessionId)) continue;
+                    signal.throwIfAborted();
+                    // Same custody rule as deletion: derived local state for a Session
+                    // the Account can no longer reach is cleared before the cursor
+                    // advances, so a failed purge replays instead of being lost.
+                    await this.notifySessionAccessRevoked({
+                        sessionId: entry.sessionId,
+                        cursor: entry.cursor,
+                    });
+                    deliveredRemovalIds.add(entry.sessionId);
+                }
+
+                const sourceSnapshot = getActiveAccountSettingsSnapshot();
+                const facts: ProviderBrokerRetainedCurrentnessInvalidation['facts'][number][] = [];
+                if (reason !== 'live'
+                    || providerAccountLifetime !== getActiveAccountSettingsSnapshotLifetimeToken()
+                    || !isDeepStrictEqual(sourceSnapshotBeforeSettings?.settingsSecretsReadKeys, sourceSnapshot?.settingsSecretsReadKeys)
+                    || !isDeepStrictEqual(sourceSnapshotBeforeSettings?.settings.secrets, sourceSnapshot?.settings.secrets)) {
+                    facts.push('all');
+                }
+                // Keep Home-owned facts explicit even when material authority also
+                // changed: direct delivery consumes those facts independently of
+                // its snapshot subscription, while retained checks consume `all`.
+                if (hasTeamChange || connectedServicesChanges.some(change => change.sharedSource === true)) facts.push('teams');
+                if (hasTeamCredentialMaterialChange) facts.push('team-credential-material');
+                if (hasConnectedServicesChange) facts.push('connected-services');
+                if (!facts.includes('all')) {
+                    if (hasConnectedAccountCatalogChange) facts.push('connected-catalog');
+                    if (savedSecretCatalogChange && (sourceSnapshotBeforeSettings?.savedSecretResources !== sourceSnapshot?.savedSecretResources
+                        || sourceSnapshotBeforeSettings?.savedSecretCatalogState !== sourceSnapshot?.savedSecretCatalogState)) facts.push('saved-secrets');
+                    if (hasProviderConnectionsChange && (providerCatalogBeforeSettings?.status !== 'ready'
+                        || !sameProviderConnectionsDirectMaterial(providerCatalogBeforeSettings,
+                            sourceSnapshot?.providerConnectionsCatalog))) facts.push('provider-connections');
+                }
+                if (facts.length > 0) {
+                    signal.throwIfAborted();
+                    await this.notifyManagedProviderRetainedCurrentnessInvalidation({
+                        source: reason === 'live' ? 'changes' : reason,
+                        signal,
+                        facts,
+                        ...(hasConnectedServicesChange && connectedServiceRefs ? { connectedServiceRefs } : {}),
+                    });
+                }
+
+                if (reason !== 'live'
+                    || hasAutomationSourceChange || hasConnectedServicesChange || hasConnectedAccountCatalogChange
+                    || hasWebhookAdmissionChange
+                    || highestAccountSettingsVersion !== null || machinePresenceOccurrences.length > 0) {
+                    // Credential/settings wakes can unpark observers without changing
+                    // the admitted definition set. Only the feed owner classifies this.
+                    // A plugin's availability/webhook change can change only that plugin's
+                    // admitted definitions; every other observer keeps its adopted catalog.
+                    const onlyPluginScopedChange = reason === 'live' && hasWebhookAdmissionChange
+                        && !hasAutomationSourceChange && !hasConnectedServicesChange
+                        && !hasConnectedAccountCatalogChange && highestAccountSettingsVersion === null;
+                    await this.notifyAutomationEventSourcesInvalidated(signal, {
+                        ...(reason === 'reconnect' ? { reason: 'reconnect' as const } : {}),
+                        ...(reason === 'live' && !hasAutomationSourceChange && !hasWebhookAdmissionChange
+                            ? { definitionsChanged: false } : {}),
+                        ...(onlyPluginScopedChange ? { pluginIds: webhookAdmissionPluginIds } : {}),
+                        ...(machinePresenceOccurrences.length ? { machinePresenceOccurrences } : {}),
+                    });
+                }
+                if (changes.some(change => change.kind === 'account'
+                    && change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)) {
+                    await this.lifecycleDependencies.onHomeGovernanceChanged?.();
+                }
+                if (reason !== 'live'
+                    || hasWebhookAdmissionChange || hasTeamChange) {
+                    await this.notifyPluginWebhookInvalidated(signal);
+                }
+                const machineIds = changes.filter(change => isMachineProjectionChangeKindV1(change.kind)
+                    && (change.kind !== 'machine' || change.entityId !== this.machine.id)).map(change => change.entityId);
+                const currentness = hasRelevantMachineChange ? { currentness: true as const } : {};
+                if (reason !== 'live' || hasTeamChange) {
+                    await this.notifyManagedMachinePolicyInvalidated(signal);
+                } else if (managedPolicyIds.length) {
+                    await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'managed', managedIds: managedPolicyIds,
+                        ...(machineIds.length ? { machineIds } : {}), ...currentness });
+                } else if (machineIds.length) {
+                    await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'machines', machineIds, ...currentness });
+                } else if (hasRelevantMachineChange) {
+                    await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'currentness' });
+                }
+                signal.throwIfAborted();
+                if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration)) return;
+                if (this.sessionChangePageListeners.size && sessionChanges.size) {
+                    const page = [...sessionChanges.values()];
+                    // Explicit withdrawals and the other page consumers run first.
+                    // Memory acknowledges the durable receipt of deferred work here.
+                    // It need not finish background eligibility before the next page.
+                    for (const listener of this.sessionChangePageListeners) {
+                        signal.throwIfAborted();
+                        await listener(page, signal);
                         signal.throwIfAborted();
                     }
                 }
-                const transcript = readSessionTranscriptChangeHintV1(change);
-                if (!transcript || !sessionId) continue;
-                signal.throwIfAborted();
-                // Append hints also invalidate retained rows: Account changes can
-                // coalesce a revision followed by an append into the latter hint.
-                for (const listener of this.sessionTranscriptRevisionListeners) {
-                    await listener({ sessionId, ...transcript, cursor: change.cursor });
+                const entities = projectAccountEntitiesInvalidationForHost({ t: 'account-change',
+                    entityIds: [...new Set(changes.map(change => change.entityId))],
+                    rows: { v: 1, after, page: result.response } });
+                if (entities) publishDaemonHostEvent(entities, () => this.projectionSchedulingClosed);
+                this.accountEncryptionCurrentness?.consumeOwnedFeedPage({ after, changes, nextCursor });
+                after = nextCursor;
+                consumedPage = true;
+                for (const change of changes) {
+                    if (change.kind !== 'automation' || change.entityId === AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID) continue;
+                    if (opts.reason !== 'live' || change.entityId === AUTOMATION_SETTINGS_CHANGE_ENTITY_ID) {
+                        automationWorkNeedsCatchUp = true;
+                        break;
+                    }
+                    if (isAutomationDefinitionChangeV1(change)) {
+                        automationDefinitionIds.add(change.entityId);
+                        automationWorkIds.add(change.entityId);
+                    } else {
+                        const id = readAutomationRunSummaryAutomationIdV1(change.entityId);
+                        if (!id) {
+                            automationWorkNeedsCatchUp = true;
+                            break;
+                        }
+                        automationWorkIds.add(id);
+                    }
                 }
-            }
-            for (const deletion of deletedSessionChangeNotifications) {
-                signal.throwIfAborted();
-                // Cleanup is part of consuming this durable deletion fact. A
-                // listener failure leaves the Account cursor untouched so the
-                // incumbent changes retry owner replays the exact same deletion.
-                await this.notifySessionDeletedChange(deletion);
-            }
-            for (const entry of result.response.sessionAccessWitness?.entries ?? []) {
-                if (entry.status !== 'unavailable') continue;
-                signal.throwIfAborted();
-                // Same custody rule as deletion: derived local state for a Session
-                // the Account can no longer reach is cleared before the cursor
-                // advances, so a failed purge replays instead of being lost.
-                await this.notifySessionAccessRevoked({
-                    sessionId: entry.sessionId,
-                    cursor: entry.cursor,
-                });
-            }
-
-            const sourceSnapshot = getActiveAccountSettingsSnapshot();
-            const facts: ProviderBrokerRetainedCurrentnessInvalidation['facts'][number][] = [];
-            if (reason !== 'live'
-                || providerAccountLifetime !== getActiveAccountSettingsSnapshotLifetimeToken()
-                || !isDeepStrictEqual(sourceSnapshotBeforeSettings?.settingsSecretsReadKeys, sourceSnapshot?.settingsSecretsReadKeys)
-                || !isDeepStrictEqual(sourceSnapshotBeforeSettings?.settings.secrets, sourceSnapshot?.settings.secrets)) {
-                facts.push('all');
-            }
-            // Keep Home-owned facts explicit even when material authority also
-            // changed: direct delivery consumes those facts independently of
-            // its snapshot subscription, while retained checks consume `all`.
-            if (hasTeamChange) facts.push('teams');
-            if (hasConnectedServicesChange) facts.push('connected-services');
-            if (!facts.includes('all')) {
-                if (hasConnectedAccountCatalogChange) facts.push('connected-catalog');
-                if (hasSavedSecretCatalogChange && (sourceSnapshotBeforeSettings?.savedSecretResources !== sourceSnapshot?.savedSecretResources
-                    || sourceSnapshotBeforeSettings?.savedSecretCatalogState !== sourceSnapshot?.savedSecretCatalogState)) facts.push('saved-secrets');
-                if (hasProviderConnectionsChange && (providerCatalogBeforeSettings?.status !== 'ready'
-                    || !sameProviderConnectionsDirectMaterial(providerCatalogBeforeSettings,
-                        sourceSnapshot?.providerConnectionsCatalog))) facts.push('provider-connections');
-            }
-            if (facts.length > 0) {
-                signal.throwIfAborted();
-                await this.notifyManagedProviderRetainedCurrentnessInvalidation({
-                    source: reason === 'live' ? 'changes' : reason,
-                    signal,
-                    facts,
-                    ...(hasConnectedServicesChange && connectedServiceRefs ? { connectedServiceRefs } : {}),
-                });
-            }
-
-            if (reason !== 'live'
-                || hasAutomationSourceChange || hasConnectedServicesChange || hasConnectedAccountCatalogChange
-                || highestAccountSettingsVersion !== null) {
-                await this.notifyAutomationEventSourcesInvalidated(signal);
-            }
-            if (reason !== 'live'
-                || hasWebhookAdmissionChange || hasTeamChange) {
-                await this.notifyPluginWebhookInvalidated(signal);
-            }
-            if (reason !== 'live' || hasManagedPolicyChange || hasTeamChange) {
-                await this.notifyManagedMachinePolicyInvalidated(signal);
-            } else {
-                const machineIds = changes.filter(change => change.kind === 'machine' && change.entityId !== this.machine.id)
-                    .map(change => change.entityId);
-                if (machineIds.length) await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'machines', machineIds });
-                // A controller Machine change can retire held native/currentness
-                // work (including a moved controller). Its own operation/activity
-                // publications cannot create a new automatic policy operation.
-                if (hasRelevantMachineChange) await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'currentness' });
-            }
-            signal.throwIfAborted();
-            if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration)) return;
-            await writeAccountChangesCursor(accountId, nextCursor);
-            signal.throwIfAborted();
-            if (this.isActiveTransportGeneration(transportGeneration)) {
-                this.accountChangesObserverTransportGeneration = transportGeneration;
-            }
+                if (opts.reason !== 'live' && workflowRunIds.length > 0) automationWorkNeedsCatchUp = true;
+                for (const runId of workflowRunIds) automationWorkRunIds.add(runId);
                 if (connectedServicesPageDiagnostic) {
                     logger.debug('[API MACHINE] Connected service Account page', {
                         phase: 'settled', ...connectedServicesPageDiagnostic,
                     });
                 }
-            if (changes.length < CHANGES_PAGE_LIMIT) return;
-            // Each page is consumed before its cursor is acknowledged. Subsequent
-            // pages classify exact changes instead of repeating reconnect recovery.
-            after = nextCursor;
-            reason = 'live';
+                if (!pageFull
+                    && !hasUsablePushedChangesPage(opts.pushedPages ?? [], after, transportGeneration)) return;
+                // Classify subsequent pages without repeating reconnect recovery.
+                reason = 'live';
+            }
+        } finally {
+            // Retain work demand before acknowledging a consumed prefix, even
+            // when a later page fails. The incumbent feed retry owns refusal.
+            if ((automationWorkNeedsCatchUp || automationWorkRunIds.size > 0 || automationWorkIds.size > 0)
+                && !signal.aborted && !this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration)) {
+                await this.notifyAutomationWorkInvalidated(signal, automationWorkNeedsCatchUp ? { kind: 'catch-up' } : {
+                    kind: 'exact',
+                    runIds: [...automationWorkRunIds],
+                    automationIds: [...automationWorkIds],
+                    definitionIds: [...automationDefinitionIds],
+                });
+            }
+            // Publish once at the operation boundary, including on failure or
+            // cancellation, and never acknowledge a partially materialized page.
+            // A crash before publication replays from the previous checkpoint.
+            if (after !== persistedCursor) await writeAccountChangesCursor(accountId, after);
+            signal.throwIfAborted();
+            if (consumedPage && this.isActiveTransportGeneration(transportGeneration)) {
+                this.accountChangesCheckpoint = { accountId, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, after };
+                this.accountChangesObserverTransportGeneration = transportGeneration;
+            }
         }
     }
 
@@ -5608,6 +8295,7 @@ export class ApiMachineClient {
                 // genuine catch-up, never equality suppression.
                 delete demand.requestedCursor;
             } else demand.requestedCursor = Math.max(demand.requestedCursor, opts.requestedCursor);
+            if (opts.pushedPages) demand.pushedPages = [...demand.pushedPages ?? [], ...opts.pushedPages];
         }
         this.pendingChangesSyncDemand = demand;
         this.connectedServicesProjectionRetry.schedule(async (signal) => {
@@ -5622,6 +8310,8 @@ export class ApiMachineClient {
                     const retryDemand = this.pendingChangesSyncDemand ?? demand;
                     if (demand.reason !== 'live') retryDemand.reason = demand.reason;
                     delete retryDemand.requestedCursor;
+                    // A retry reads the feed: a held page's snapshot may predate the failure.
+                    delete retryDemand.pushedPages;
                     this.pendingChangesSyncDemand = retryDemand;
                 }
                 if (!signal.aborted) {

@@ -1,3 +1,4 @@
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionAccessEncryptionPrepareInputV1Schema, SessionAccessEncryptionReprepareInputV1Schema, SessionAccessEncryptionPrepareResultV1Schema, SessionAccessLayoutUpdateResultV1Schema } from '../../../sessions/access/sessionAccessActionsV1.js';
 import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
@@ -5,14 +6,18 @@ import { sameStrictJsonValue } from '../../../json/strictJsonValue.js';
 import { SessionAccessGrantsListRequestV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantRequestV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessContextResponseV1Schema } from '../../../sessions/access/sessionAccessOperationsV1.js';
 import { SessionAccessGrantSetActionInputV1Schema, SessionPublicLinkCreateActionInputV1Schema, SessionPublicLinkCreateActionResultV1Schema, SessionPublicLinkGetActionResultV1Schema, SessionPublicLinkRemoveActionResultV1Schema } from '../../../sessions/access/sessionAccessActionsV1.js';
 import { SetSessionResponsibilityRequestSchema, SetSessionResponsibilityResponseSchema, SessionResponsibilityCandidatesRequestSchema, SessionResponsibilityCandidatesResponseSchema } from '../../../sessions/access/sessionResponsibilityV1.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { SessionManagerSetActionInputV1Schema, SessionManagerSetResultV1Schema } from '../../../sessions/follow/sessionManagerV1.js';
-import { projectPublicLinkCreationObservation } from '../artifacts.js';
+import { projectPublicLinkCreationObservation, resolvePublicLinkCreationPlacement } from '../artifacts.js';
 import { SessionIdRequiredInputSchema } from '../common.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 
 
-export const SESSION_ACCESS_ACTION_SPECS = Object.freeze([
+function createSessionAccessActionSpecs() {
+  const removePublicLinkSummary = 'Turn off a session\'s public link. People who have it can no longer open the session.';
+  const createPublicLinkSummary = 'Make a link that lets anyone who has it read a session.';
+  const teamContextSummary = 'Set or clear the primary Team. Existing grants stay in place, and the selected Team gains access if its policy requires it.';
+  return Object.freeze([
   {
     id: 'session.access.grants.list', approval: {result: 'none'},
     title: 'List Session access',
@@ -103,7 +108,8 @@ export const SESSION_ACCESS_ACTION_SPECS = Object.freeze([
     bindings: { mcpToolName: 'session_access_context_set' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     sideEffectClass: 'danger',
-    inputHints: { description: 'Choose the Team a session is part of, which decides who sees it by default.', fields: [] },
+    approvalPresentation: { summary: () => teamContextSummary },
+    inputHints: { description: teamContextSummary, fields: [] },
     inputSchema: SetSessionAccessContextRequestV1Schema,
     outputSchema: SetSessionAccessContextResponseV1Schema,
     serverTransport: { method: 'POST', path: '/v2/sessions/access-context/set' },
@@ -195,12 +201,15 @@ export const SESSION_ACCESS_ACTION_SPECS = Object.freeze([
     safety: 'danger',
     requiredAuthority: 'account_automation',
     executionPlacement: 'account',
+    executionPlacements: ['account', 'client'],
+    executionPlacementForInput: resolvePublicLinkCreationPlacement,
     cli: { commands: [{ path: ['session', 'public-link', 'create'], visibility: 'canonical' }] },
     placements: [],
     bindings: { mcpToolName: 'session_public_link_create' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     sideEffectClass: 'danger',
-    inputHints: { description: 'Make a link that lets anyone who has it read a session.', fields: [] },
+    approvalPresentation: { summary: () => createPublicLinkSummary },
+    inputHints: { description: createPublicLinkSummary, fields: [] },
     inputSchema: SessionPublicLinkCreateActionInputV1Schema,
     outputSchema: SessionPublicLinkCreateActionResultV1Schema,
     serverTransport: { method: 'POST', path: '/v1/public-shares' },
@@ -217,10 +226,14 @@ export const SESSION_ACCESS_ACTION_SPECS = Object.freeze([
     bindings: { mcpToolName: 'session_public_link_remove' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     sideEffectClass: 'danger',
-    inputHints: { description: 'Turn off a session\'s public link. People who have it can no longer open the session.', fields: [] },
+    approvalPresentation: { summary: () => removePublicLinkSummary },
+    inputHints: { description: removePublicLinkSummary, fields: [] },
     inputSchema: SessionAccessGrantsListRequestV1Schema,
     outputSchema: SessionPublicLinkRemoveActionResultV1Schema,
     serverTransport: { method: 'DELETE', path: '/v1/sessions/:sessionId/public-share' },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const SESSION_ACCESS_ACTION_SPECS: ReturnType<typeof createSessionAccessActionSpecs> = lazyActionSpecArray(createSessionAccessActionSpecs);
 

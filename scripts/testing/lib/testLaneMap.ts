@@ -1,4 +1,5 @@
 import { FEATURE_IDS } from './protocolFeatureIds.ts';
+import { TEST_FILE_RE as UNIT_TEST_RE } from './testFileNames.mjs';
 import {
   matchesWorkspaceScriptTarget,
   resolveRootScriptWorkspaceTargets,
@@ -115,7 +116,6 @@ const KNOWN_FEATURE_MATCHES = [...FEATURE_IDS]
 const UI_INTEGRATION_RE = /\.(?:integration\.(?:test|spec)|real\.integration\.test|e2e\.test)\.[jt]sx?$/;
 const CLI_INTEGRATION_RE = /\.(?:integration\.(?:test|spec)|real\.integration\.test|e2e\.test)\.ts$/;
 const SERVER_INTEGRATION_RE = /\.(?:integration\.(?:test|spec)|real\.integration\.test)\.ts$/;
-const UNIT_TEST_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 /**
  * Files each workspace's vitest configs can actually collect.

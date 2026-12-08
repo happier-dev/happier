@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import ExternalSessionsSettingsView from '@/components/settings/externalSessions/ExternalSessionsSettingsView';
+import { ExternalSessionsSettingsView } from '@/components/settings/externalSessions/ExternalSessionsSettingsView';
 import { ExternalSessionsBrowseRouteGate } from '@/components/sessions/external/browse/ExternalSessionsBrowseRouteGate';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
@@ -20,13 +20,14 @@ const ExternalSessionsSettingsRouteContent = React.memo(function ExternalSession
         machineId?: string | string[];
     }>();
     const router = useRouter();
-    const targetSelection = useMachineAdministrationTargetSelection(
-        MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,
-    );
     const requestedTarget = React.useMemo(() => readMachineAdministrationTargetRouteParams(params), [
         params.machineId,
         params.serverIdentityId,
     ]);
+    const targetSelection = useMachineAdministrationTargetSelection(
+        MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,
+        { rows: requestedTarget ? 'choices' : 'selected' },
+    );
     const hasRequestedTargetParams = params.machineId !== undefined || params.serverIdentityId !== undefined;
     const requestedCandidate = requestedTarget
         ? targetSelection.candidates.find((candidate) => (

@@ -1,8 +1,9 @@
 import * as React from 'react';
+import { SESSION_PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 
 import type { PaneSurfaceScope } from '@/components/appShell/panes/types';
 import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
-import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionMachineDisplayTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
 import type { LocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/url';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -53,8 +54,11 @@ export function useSessionPluginRuntime(params: Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
     platform?: LocalServicePreviewPlatform;
 }>): SessionPluginRuntimeState {
-    const machineTarget = useSessionMachineTarget(params.address);
     const hasRegisteredPaneScope = params.paneSurfaceScope !== undefined;
+    const machineTarget = useSessionMachineDisplayTarget(
+        hasRegisteredPaneScope ? '' : params.address?.sessionId ?? '',
+        hasRegisteredPaneScope ? null : params.address?.serverId,
+    );
     const registeredPaneScope = admitSessionPaneSurfaceScopeForAddress(
         params.address,
         params.paneSurfaceScope,
@@ -66,9 +70,9 @@ export function useSessionPluginRuntime(params: Readonly<{
     // currentness owner cannot subscribe, describe, or settle a second local
     // snapshot. Every registered-pane fact below instead comes from the exact
     // driver snapshot AppPane admitted.
-    const scopedProjection = useScopedPluginUiProjection(hasRegisteredPaneScope
+    const scopedProjection = useScopedPluginUiProjection(hasRegisteredPaneScope || params.address === null
         ? { machineId: null, serverId: null, enabled: false }
-        : { machineId: directMachineId, serverId: directServerId });
+        : { machineId: directMachineId, serverId: directServerId, sections: SESSION_PLUGIN_UI_SECTIONS });
     const machineId = hasRegisteredPaneScope
         ? registeredPaneScope?.machineId ?? null
         : directMachineId;

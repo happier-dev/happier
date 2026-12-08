@@ -1,7 +1,11 @@
 import { Platform, Linking } from 'react-native';
 import { Modal } from '@/modal';
-import { AudioModule } from 'expo-audio';
 import { t } from '@/text';
+
+async function loadExpoAudioModule() {
+  const { AudioModule } = await import('expo-audio');
+  return AudioModule;
+}
 
 export interface MicrophonePermissionResult {
   granted: boolean;
@@ -99,6 +103,7 @@ export async function requestMicrophonePermission(): Promise<MicrophonePermissio
       }
     } else {
       // iOS and Android: Use expo-audio (SDK 52+)
+      const AudioModule = await loadExpoAudioModule();
       const result = await AudioModule.requestRecordingPermissionsAsync();
 
       if (result.granted) {
@@ -133,6 +138,7 @@ export async function checkMicrophonePermission(): Promise<MicrophonePermissionR
       return { granted: false, canAskAgain: true };
     } else {
       // iOS and Android: Use expo-audio (SDK 52+)
+      const AudioModule = await loadExpoAudioModule();
       const result = await AudioModule.getRecordingPermissionsAsync();
       return { granted: result.granted, canAskAgain: result.canAskAgain };
     }

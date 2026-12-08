@@ -7,6 +7,11 @@ import {
   type QualifiedConnectedServiceUsageSourceV4,
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import {
+  readQualifiedProviderAccountUsageRecordV4,
+  resolveQualifiedProviderAccountUsageSourceV4,
+} from '@/api/client/qualifiedConnectedAccountApi';
 
 import {
   hydrateProviderAccountUsageStoreFromCurrentSources,
@@ -70,6 +75,58 @@ function v4HydrationSource(): ProviderAccountUsageHydrationSource {
 }
 
 describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
+  it('finishes empty startup hydration without an Account encryption mode request', async () => {
+    const getAccountEncryptionMode = vi.fn(async () => 'plain' as const);
+    const result = await hydrateProviderAccountUsageStoreFromCurrentSources({
+      sources: [],
+      resolveRecordIdForSource: async () => null,
+      api: { getAccountEncryptionMode, readProviderAccountUsageRecord: async () => null },
+      credentials: { token: 'token', encryption: null },
+      store: createProviderAccountUsageStore(),
+      nowMs: 1_000,
+    });
+    expect(result).toEqual({ hydratedRecordIds: [], dispositions: [] });
+    expect(getAccountEncryptionMode).not.toHaveBeenCalled();
+  });
+
+  it('withdraws an actually refused exact source while preserving accepted siblings and recovers on the next read', async () => {
+    const snapshot = createSnapshot();
+    const store = createProviderAccountUsageStore();
+    const siblingSource: ConnectedServiceUsageSourceV1 = { ...localGroupSource, groupId: 'accepted-team' };
+    let refused = false;
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      if (String(url).includes('/sources/resolve?')) return refused
+        ? { status: 409, data: { error: 'ownership_unproven' } }
+        : { status: 200, data: { source: qualifiedGroupSource, recordId: snapshot.recordId,
+          providerAccountId: 'acct-work', fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs } };
+      return { status: 200, data: { content: { t: 'plain', v: snapshot },
+        metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' }, sources: [qualifiedGroupSource] } };
+    });
+    const hydrate = () => hydrateProviderAccountUsageStoreFromCurrentSources({
+      sources: [v4HydrationSource()],
+      resolveRecordIdForSource: source => resolveQualifiedProviderAccountUsageSourceV4({ token: 'token', source }),
+      api: { getAccountEncryptionMode: async () => 'plain',
+        readProviderAccountUsageRecord: ({ recordId }) => readQualifiedProviderAccountUsageRecordV4({ token: 'token', recordId }) },
+      credentials: { token: 'token', encryption: null }, store, nowMs: snapshot.fetchedAtMs + 1,
+    });
+    try {
+      expect((await hydrate()).dispositions[0]?.status).toBe('hydrated_fresh');
+      store.recordSnapshot(snapshot, { sources: [siblingSource] });
+      refused = true;
+      await expect(resolveQualifiedProviderAccountUsageSourceV4({ token: 'token', source: qualifiedGroupSource }))
+        .rejects.toMatchObject({ code: 'ownership_unproven', status: 409 });
+      expect((await hydrate()).dispositions).toEqual([{ source: localGroupSource, status: 'ownership_unproven' }]);
+      expect(store.resolveBySource(localGroupSource)).toBeNull();
+      expect(store.resolveBySource(siblingSource)?.recordId).toBe(snapshot.recordId);
+      expect(store.resolveRecordId(snapshot.recordId)?.recordId).toBe(snapshot.recordId);
+      refused = false;
+      expect((await hydrate()).dispositions[0]?.status).toBe('hydrated_fresh');
+      expect(store.resolveBySource(localGroupSource)?.recordId).toBe(snapshot.recordId);
+    } finally {
+      get.mockRestore();
+    }
+  });
+
   it.each([
     ['plain', undefined, 'org-current', false, undefined, undefined],
     ['e2ee', undefined, 'org-current', false, undefined, undefined],
@@ -107,7 +164,6 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       credentials: { token: 'token', encryption: { type: 'legacy', secret } }, store, nowMs: 1_001,
     });
     expect(store.resolveBySource(localGroupSource)?.recordId ?? null).toBe(expectedHydrated ? snapshot.recordId : null);
-    expect(result.refreshSources).toEqual(expectedHydrated ? [] : [localGroupSource]);
     expect(result.dispositions[0]?.status).toBe(expectedHydrated ? 'hydrated_fresh' : 'ownership_unproven');
   });
 
@@ -149,7 +205,6 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
         status: 'hydrated_fresh',
         recordId: snapshot.recordId,
       }],
-      refreshSources: [],
     });
     expect(readProviderAccountUsageRecord).toHaveBeenCalledWith({
       recordId: snapshot.recordId,
@@ -191,11 +246,10 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       source: localGroupSource,
       status: 'ownership_unproven',
     }]);
-    expect(result.refreshSources).toEqual([localGroupSource]);
     expect(store.listSnapshots()).toEqual([]);
   });
 
-  it('opens the V4 encrypted record envelope through the account-scoped cipher', async () => {
+  it.each(['before', 'after'] as const)('opens the V4 encrypted record %s recovery rotation', async rotation => {
     const snapshot = {
       ...createSnapshot(),
       recoveryCreditDetails: { grant: { remainingCount: 2, appliesToProviderLimitIds: ['weekly'], unavailableReason: 'cooldown' as const } },
@@ -238,7 +292,10 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
           sources: [qualifiedGroupSource],
         }),
       },
-      credentials: { token: 'token', encryption },
+      credentials: { token: 'token', encryption: rotation === 'before' ? encryption : {
+        type: 'legacy', secret: new Uint8Array(32).fill(9), recoveryLocator: new Uint8Array(32).fill(10),
+        legacyContentKey: encryption.machineKey,
+      } },
       store,
       nowMs: snapshot.fetchedAtMs + 1,
     });
@@ -293,11 +350,5 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       status: 'hydrated_stale',
       recordId: snapshot.recordId,
     }]);
-    expect(result.refreshSources).toEqual([expect.objectContaining({
-      profileId: 'work',
-      bindingKind: 'group_member',
-      groupId: 'team',
-      groupGeneration: 4,
-    })]);
   });
 });

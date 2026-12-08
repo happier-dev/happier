@@ -36,7 +36,7 @@ export function createSessionExecutionRuns<TOptions extends ActionExecutionOptio
   const { sessionId, execute, optionsForSession } = params;
   // Caller fields first, bound identity last: an untyped JavaScript object can
   // never retarget the handle's Session, recipient or reply mode.
-  const sendInput = (
+  const sendInput = async (
     runId: string,
     message: string,
     input: HappierSessionExecutionRunSendInput,
@@ -44,7 +44,7 @@ export function createSessionExecutionRuns<TOptions extends ActionExecutionOptio
     requestId?: string,
   ) => {
     const { wait: _legacyWait, ...fields } = { ...input, wait: undefined };
-    return bindPublicActionInput('session.message.send', {
+    return await bindPublicActionInput('session.message.send', {
       ...fields, sessionId, message, recipient: { kind: 'execution_run', runId }, reply,
     }, requestId);
   };
@@ -57,12 +57,12 @@ export function createSessionExecutionRuns<TOptions extends ActionExecutionOptio
       // same way an Action failure does, never as a synchronous throw.
       send: async (message, input = {}, options) => await execute(
         'session.message.send',
-        sendInput(runId, message, input, 'none', options?.requestId),
+        await sendInput(runId, message, input, 'none', options?.requestId),
         optionsForSession(options),
       ),
       sendAndWait: async (message, input = {}, options) => await execute(
         'session.message.send',
-        sendInput(runId, message, input, 'wait', options?.requestId),
+        await sendInput(runId, message, input, 'wait', options?.requestId),
         optionsForSession(options),
       ),
       history: async (input = {}, options) => {
@@ -99,18 +99,18 @@ export function createSessionExecutionRuns<TOptions extends ActionExecutionOptio
           }
           throw error;
         });
-        return execute('session.transcript.get', bindPublicActionInput('session.transcript.get', {
+        return execute('session.transcript.get', await bindPublicActionInput('session.transcript.get', {
           ...input, sessionId, scope: 'sidechain', sidechainId: run.sidechainId,
         }, options?.requestId), routing);
       },
       wait: async (input = {}, options) => await execute(
         'execution.run.wait',
-        bindPublicActionInput('execution.run.wait', { ...input, sessionId, runId }, options?.requestId),
+        await bindPublicActionInput('execution.run.wait', { ...input, sessionId, runId }, options?.requestId),
         optionsForSession(options),
       ),
       stop: async (options) => await execute(
         'execution.run.stop',
-        bindPublicActionInput('execution.run.stop', { sessionId, runId }, options?.requestId),
+        await bindPublicActionInput('execution.run.stop', { sessionId, runId }, options?.requestId),
         optionsForSession(options),
       ),
     }),

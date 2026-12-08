@@ -6,12 +6,75 @@ import {
   SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
   SHARED_SAVED_SECRET_ACTION_PATHS_V1,
 } from '../account/settings/savedSecretResourceActionsV1.js';
+import { isSharedSavedSecretHomeActionIdV1 } from '../account/settings/savedSecretResourceActionIdsV1.js';
 import { ActionIdSchema } from './actionIds.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { getActionSpec, listActionSpecs } from './actionSpecs.js';
+import { getActionSpec, listActionSpecs, PublicActionIdSchema, SignedRootActionIdSchema } from './actionSpecs.js';
 import { bindHomeDomainActionHttpRequestV1 } from './homeDomainActionFamily.js';
+import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { normalizeActionsSettingsV1 } from './actionSettings.js';
 
 describe('Shared Saved Secret Action contracts', () => {
+  it.each(['agent', 'mcp'] as const)('offers a value-free reveal request on %s with configurable default Ask', surface => {
+    const spec = getActionSpec('secrets.shared.reveal');
+    const input = { ref: 'happier:shared-secret:v1:resource', expectedRevision: 3 };
+    const context = { surface, authority: 'account_automation' } as const;
+    expect(resolveActionApprovalRouting({ actionId: spec.id, spec, input, context,
+      settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(true);
+    expect(resolveActionApprovalRouting({ actionId: spec.id, spec, input, context,
+      settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [spec.id]: [surface] } }) }).required).toBe(false);
+    expect(spec.outputSchema.safeParse({ status: 'hidden', historyEntryId: 'event', value: 'must-not-disclose' }).success).toBe(false);
+    expect(spec.surfaces[surface]).toBe(true);
+    if (surface === 'mcp') expect(spec.bindings?.mcpToolName).toBe('secrets_shared_reveal');
+  });
+  it('offers Reveal to the app and as a value-free default-Ask request to Agent/MCP; never to tokens', () => {
+    const reveal = listActionSpecs().find(spec => spec.id === 'secrets.shared.reveal');
+    expect(reveal).toBeDefined();
+    expect(reveal?.surfaces).toMatchObject({ ui: true, cli: false, agent: true, mcp: true, rpc: false, voice: false, plugin: false, api: false });
+    expect(SignedRootActionIdSchema.safeParse('secrets.shared.reveal').success).toBe(true);
+    expect(PublicActionIdSchema.safeParse('secrets.shared.reveal').success).toBe(false);
+    for (const id of ['account.password.enroll', 'account.password.change', 'account.password.remove', 'account.email.change.request']) {
+      expect(SignedRootActionIdSchema.safeParse(id).success, id).toBe(false);
+      expect(PublicActionIdSchema.safeParse(id).success, id).toBe(false);
+    }
+    expect(reveal?.serverTransport).toBeUndefined();
+    expect(reveal?.inputSchema.safeParse({ ref: 'happier:shared-secret:v1:resource', expectedRevision: 3 }).success).toBe(true);
+    expect(reveal?.inputSchema.safeParse({ ref: 'resource', expectedRevision: 3 }).success).toBe(false);
+    expect(reveal?.outputSchema.safeParse({ status: 'hidden', historyEntryId: 'event' }).success).toBe(true);
+    expect(reveal?.outputSchema.safeParse({ status: 'hidden', historyEntryId: 'event', value: 'secret-sentinel' }).success).toBe(false);
+  });
+  it.each([
+    ['secrets.shared.disclosures.list', { resourceId: 'resource', cursor: 'cursor-1' }],
+    ['secrets.shared.recipients.list', { resourceId: 'resource' }],
+  ] as const)('offers %s to the app, Agent and MCP as a value-free answering-app read without default Ask', (id, input) => {
+    const spec = getActionSpec(id);
+    expect(spec).toMatchObject({ executionPlacement: 'client', safety: 'safe', sideEffectClass: 'read' });
+    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: false, rpc: false, voice: false });
+    expect(spec.serverTransport).toBeUndefined();
+    expect(spec.bindings?.mcpToolName).toBe(id.replaceAll('.', '_'));
+    expect(spec.inputSchema.parse(input)).toEqual(input);
+    expect(spec.inputSchema.safeParse({ ...input, value: 'secret-sentinel' }).success).toBe(false);
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(resolveActionApprovalRouting({ actionId: spec.id, spec, input,
+        context: { surface, authority: 'account_automation' }, settings: normalizeActionsSettingsV1({ v: 1 }) }).required, surface).toBe(false);
+    }
+  });
+  it('keeps disclosure history and recipient readiness results free of values and key material', () => {
+    const history = getActionSpec('secrets.shared.disclosures.list').outputSchema;
+    const entry = { id: 'event', ref: 'happier:shared-secret:v1:resource', resourceRevision: 3, actorDisplayName: 'Ada',
+      deviceId: 'device', createdAt: '2026-11-20T00:00:00.000Z', actorIsSelf: false, outcome: 'displayed',
+      copyOutcome: null, copyRequestedAt: null };
+    expect(history.safeParse({ items: [entry], nextCursor: null }).success).toBe(true);
+    expect(history.safeParse({ items: [{ ...entry, value: 'secret-sentinel' }], nextCursor: null }).success).toBe(false);
+    const recipients = getActionSpec('secrets.shared.recipients.list').outputSchema;
+    const account = { kind: 'account', accountId: 'recipient', firstName: null, lastName: null, username: null, avatarUrl: null };
+    expect(recipients.safeParse({ resourceId: 'resource', revision: 3, recipients: [
+      { account, readiness: { status: 'available' }, envelopeStatus: 'prepared' },
+      { account: { ...account, accountId: 'plain' }, readiness: { status: 'unavailable', reason: 'plain_account' }, envelopeStatus: 'missing' },
+    ] }).success).toBe(true);
+    expect(recipients.safeParse({ resourceId: 'resource', revision: 3, recipients: [{ account,
+      readiness: { status: 'available', contentPublicKey: 'key', contentPublicKeyFingerprint: 'fingerprint' }, envelopeStatus: 'prepared' }] }).success).toBe(false);
+  });
   it('declares canonical approval behavior for the complete action family', () => {
     const expectedApprovalByActionId = {
       'secrets.shared.list': { result: 'required' },
@@ -20,6 +83,10 @@ describe('Shared Saved Secret Action contracts', () => {
       'secrets.shared.grants.set': { result: 'required', flow: 'deferred' },
       'secrets.shared.update': { result: 'required', flow: 'deferred' },
       'secrets.shared.delete': { result: 'required', flow: 'deferred' },
+      'secrets.shared.reveal': { result: 'optional', flow: 'deferred' },
+      'secrets.shared.repair': { result: 'required', flow: 'deferred' },
+      'secrets.shared.disclosures.list': { result: 'required', flow: 'blocking' },
+      'secrets.shared.recipients.list': { result: 'required', flow: 'blocking' },
     } as const;
 
     expect(Object.keys(expectedApprovalByActionId)).toEqual(SHARED_SAVED_SECRET_ACTION_IDS_V1);
@@ -36,23 +103,44 @@ describe('Shared Saved Secret Action contracts', () => {
       'secrets.shared.grants.set',
       'secrets.shared.update',
       'secrets.shared.delete',
+      'secrets.shared.reveal',
+      'secrets.shared.repair',
+      'secrets.shared.disclosures.list',
+      'secrets.shared.recipients.list',
     ]);
     for (const id of SHARED_SAVED_SECRET_ACTION_IDS_V1) {
       expect(ActionIdSchema.parse(id)).toBe(id);
       expect(listActionSpecs().filter((spec) => spec.id === id)).toHaveLength(1);
       const spec = getActionSpec(id);
+      if (!isSharedSavedSecretHomeActionIdV1(id)) {
+        expect(spec.executionPlacement).toBe('client');
+        expect(spec.serverTransport).toBeUndefined();
+        continue;
+      }
       expect(spec.inputSchema).toBe(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id]);
       expect(spec.outputSchema).toBe(SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id]);
       expect(spec.executionPlacement).toBe('account');
       expect(spec.serverTransport?.path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1[id]);
       expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, api: true, plugin: true });
-      const exposedOnMcp = id === 'secrets.shared.promote' || id === 'secrets.shared.grants.set';
-      expect(spec.surfaces.mcp).toBe(exposedOnMcp);
-      expect(spec.bindings?.mcpToolName).toBe(exposedOnMcp ? id.replaceAll('.', '_') : undefined);
+      expect(spec.surfaces.mcp).toBe(true);
+      expect(spec.bindings?.mcpToolName).toBe(id.replaceAll('.', '_'));
       expect(spec.approval).toEqual(id === 'secrets.shared.list'
         ? { result: 'required' }
         : { result: 'required', flow: 'deferred' });
     }
+  });
+
+  it('offers explicit recovery without accepting secret material or a new audience', () => {
+    const spec = getActionSpec('secrets.shared.repair');
+    const input = { resourceId: 'resource', expectedRevision: 3 };
+    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: false });
+    expect(spec.inputSchema.parse(input)).toEqual(input);
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(resolveActionApprovalRouting({ actionId: spec.id, spec, input,
+        context: { surface, authority: 'account_automation' }, settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(true);
+    }
+    expect(spec.inputSchema.safeParse({ resourceId: 'resource', expectedRevision: 3, accountGrants: ['new-person'] }).success).toBe(false);
+    expect(spec.outputSchema.safeParse({ resourceId: 'resource', revision: 3, status: 'complete', value: 'secret' }).success).toBe(false);
   });
 
   it('binds raw V1 list and mutation requests from the source-owned row', () => {

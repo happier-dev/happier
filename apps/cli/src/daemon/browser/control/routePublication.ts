@@ -1,4 +1,3 @@
-import type { BrowserStoragePartitionOwner } from '@/daemon/browser/storage/partitions';
 import { invalidateProcessLaunchDiscovery } from "@/processes/launchNotification";
 import { join, resolve } from "node:path";
 import type { ApiMachineClient } from "@/api/apiMachine";
@@ -16,6 +15,7 @@ import { createSidecarCdpBrowserContextSource } from "@/daemon/browser/context/c
 import { createBrowserContextDiagnosticsSummarySource, type BrowserContextDiagnosticsSummarySource } from "@/daemon/browser/context/diagnostics/summary";
 import { createSidecarCdpDiagnosticsRuntime } from "@/daemon/browser/sidecar/diagnostics/runtime";
 import { createTransferPathAllowanceRegistry } from "@/transfers/targets/createTransferPathAllowanceRegistry";
+import { createSessionImageMediaWriter } from "@/session/media/createSessionImageMediaWriter";
 import { createBrowserAutomationDaemonService, type BrowserAutomationDaemonService } from "@/daemon/browser/automation/service";
 import { createBrowserAutomationRuntimeProvisioner } from "@/daemon/browser/sidecar/provisioning";
 import type { ProvisionBrowserAutomationRuntime } from "@/daemon/browser/actions/runtimeActionExecutor";
@@ -26,6 +26,7 @@ import { createBrowserAutomationOwnerRegistry } from "@/daemon/browser/automatio
 import { createControlAdapterAutomationTransport } from "@/daemon/browser/automation/adapters/controlBridge";
 import { createBrowserRecordingDaemonRuntime, type BrowserRecordingDaemonRuntime, type BrowserRecordingDaemonRuntimeOptions } from "@/daemon/browser/recording/runtime";
 import { resolveBrowserRecordingStartContext as resolveBrowserRecordingStartContextForProducers } from "@/daemon/browser/recording/startContext";
+import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '@/daemon/recording/ffmpegStreamEncoder';
 import { createBrowserRecordingNativeViewCaptureCommand } from "@/daemon/browser/recording/adapters/nativeViewCommand";
 import { createBrowserRecordingCdpScreencastTransport } from "@/daemon/browser/recording/adapters/cdpScreencastTransport";
 import { createBrowserCdpScreencastProducer, type BrowserCdpScreencastProducer } from "@/daemon/browser/capture/cdpScreencast";
@@ -33,39 +34,52 @@ import { registerBrowserLiveCapture } from "@/daemon/browser/capture/registratio
 import { createDesktopBrowserRecordingNativeViewCaptureTransport, type DesktopBrowserRecordingFrameCaptureInvoke } from "@/daemon/browser/recording/adapters/nativeViewTransport";
 import { createReverseDesktopBrowserRecordingNativeViewCaptureInvoke } from "@/daemon/browser/recording/adapters/reverseCaptureInvoke";
 import { createDesktopReverseBrowserRecordingCaptureUiCall } from "@/daemon/browser/recording/reverseChannel/desktopReverseCaptureUiCall";
-import { createBrowserAutomationReverseDispatcher } from "@/daemon/browser/automation/reverseDispatch";
+import { createBrowserAutomationReverseDispatcher, createMountedRenderReverseDispatcher } from "@/daemon/browser/automation/reverseDispatch";
+import { createDaemonDesignRenderRoute, type DaemonDesignRenderRoute } from "@/daemon/browser/sidecar/designRenderRoute";
 import type { BrowserUiAutomationRouteOwner } from "@/daemon/runtimeActionExecutor";
 import type { BrowserRecordingRoutes } from "@/daemon/browser/recording/routes";
-import { createBrowserProfileStore, type BrowserProfileStore } from "@/daemon/browser/profiles/store";
-import { createBrowserStoragePartitionOwner } from "@/daemon/browser/storage/partitions";
+import type { BrowserProfileStore } from "@/daemon/browser/profiles/store";
+import { createConfiguredBrowserProfileStore } from "@/daemon/browser/profiles/configuredStore";
+import { createBrowserExtensionService } from "@/daemon/browser/extensions/service";
+import { createBrowserProfilePasskeyImporter } from "@/daemon/browser/profiles/importPasskeys";
+import { createBrowserProfileCookieImporter } from "@/daemon/browser/profiles/importCookies";
+import { createBrowserProfilePasskeyAuthenticator } from "@/daemon/browser/profiles/passkeys";
 import type { BrowserSidecarContextCaptureSurface, BrowserSidecarControlAdapterFactory, BrowserSidecarControlAdapterFactoryInput, BrowserSidecarControlAdapterFactoryResult } from "@/daemon/browser/sidecar/controlAdapter";
 import { createProductBrowserSidecarControlAdapterFactory } from "@/daemon/browser/sidecar/productSource";
+import { createBrowserDaemonViewDiscovery, type BrowserDaemonViewDiscovery } from './viewDiscovery';
 import { createBrowserDaemonFeatureGate, type BrowserDaemonFeatureGate } from "@/daemon/browser/featureGate";
 import type { MachineLiveStreamCaptureRegistry } from "@/daemon/peer/mediation/stream";
 import { type CliServerFeaturesSnapshot } from "@/features/serverFeaturesClient";
-import type { TrackedSession } from "@/daemon/types";
+import type { StoredCredentials } from '@/persistence';
+import { createRecordingSessionMediaHost } from '../../recording/sessionMediaHost';
 import type { DaemonSessionMutationCustody } from "@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody";
 
 export type DaemonBrowserStoragePurgeOwner = Readonly<{
   store: BrowserProfileStore;
-  partitionOwner: BrowserStoragePartitionOwner;
   purgeForSessionDeleted: (sessionId: string) => Promise<void>;
   purgeForLogout: () => Promise<void>;
 }>;
 
 export function createBrowserRoutePublication({
   params, runtimeActionRouteProviderTarget, resolveServerFeaturesSnapshot,
-  findTrackedSessionByHappySessionId, setGuardBrowserResourceOwner, shutdownSignal,
+  setGuardBrowserResourceOwner, shutdownSignal, readSessionAccountId, sessionAccounts,
 }: Readonly<{
+  readSessionAccountId: (sessionId: string) => string | null;
+  /** Machine core's requester custody: a recording saves with the named Session's own Account custody. */
+  sessionAccounts?: Parameters<typeof createRecordingSessionMediaHost>[0]['sessionAccounts'];
   params: Readonly<{
 readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
 machineId: string;
+serverId?: string;
+credentials: StoredCredentials;
+serverBaseUrl: string;
+currentMachineHost?: string | null;
+currentMachineHomeDir?: string | null;
 daemonSessionMutationCustody: Pick<
       DaemonSessionMutationCustody,
       'stageTranscriptEvent' | 'stageTranscriptMessage'
     > &
       Partial<Pick<DaemonSessionMutationCustody, 'stage'>>;
-pidToTrackedSession: Map<number, TrackedSession>;
 getApiMachineForSessions: () => ApiMachineClient | null;
 onBrowserDiagnosticsRoutesReady?: (
       routes: BrowserDiagnosticsRoutes,
@@ -73,6 +87,7 @@ onBrowserDiagnosticsRoutesReady?: (
 onBrowserRecordingRoutesReady?: (routes: BrowserRecordingRoutes) => void;
 onBrowserRecordingRuntimeReady?: (runtime: BrowserRecordingDaemonRuntime | null) => void;
 onBrowserControlRoutesReady?: (routes: BrowserDaemonControlRoutes) => void;
+onBrowserViewDiscoveryReady?: (discovery: BrowserDaemonViewDiscovery) => void;
 onBrowserContextRoutesReady?: (routes: BrowserContextRoutes) => void;
 onBrowserAutomationRoutesReady?: (routes: BrowserAutomationRoutes) => void;
 liveStreamCaptureRegistry?: MachineLiveStreamCaptureRegistry;
@@ -113,9 +128,10 @@ setBrowserDiagnosticsActionRoutesProvider?: (
 setBrowserRecordingRoutesProvider?: (
       provider: (() => BrowserRecordingRoutes | null) | null,
     ) => void;
+setDesignRenderRouteProvider?: (provider: (() => DaemonDesignRenderRoute | null) | null) => void;
+setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRuntime['attachToComposer'] | undefined) => void;
 }>;
   resolveServerFeaturesSnapshot: () => Promise<CliServerFeaturesSnapshot | undefined> | CliServerFeaturesSnapshot | undefined;
-  findTrackedSessionByHappySessionId: (trackedSessions: Iterable<TrackedSession>, sessionIdRaw: string) => TrackedSession | null;
   setGuardBrowserResourceOwner: (owner: Pick<Extract<BrowserSidecarControlAdapterFactoryResult, { ok: true }>, 'adapter' | 'readProcessRoots' | 'readResourceTargets'>) => void;
   shutdownSignal: AbortSignal;
 }>): Readonly<{
@@ -124,9 +140,10 @@ setBrowserRecordingRoutesProvider?: (
     publishBrowserAutomationRuntimeProvisioner: () => void;
     retire: () => void;
     dispose: () => Promise<void>;
-    stopRecording: () => void;
+    stopRecording: () => Promise<void>;
     purgeBrowserStorageForSessionDeleted: (sessionId: string) => Promise<void>;
     purgeBrowserStorageForLogout: () => Promise<void>;
+    purgeBrowserStorageForRoleDeactivation: () => Promise<void>;
 }> {
   let controlRuntimeResourcesDisposed = false;
   // OWNER-GATE: one daemon-boundary browser feature gate. The first startup pass keeps the daemon
@@ -170,6 +187,8 @@ setBrowserRecordingRoutesProvider?: (
     null;
   let browserDiagnosticsActionRoutesHasInteraction = false;
   const browserControlBroker = createBrowserDaemonControlBroker();
+  const browserViewDiscovery = createBrowserDaemonViewDiscovery({ broker: browserControlBroker,
+    captureRegistry: params.liveStreamCaptureRegistry });
   const browserAutomationOwners = createBrowserAutomationOwnerRegistry();
   let browserAutomationCdpTransport: BrowserAutomationCdpTransport | null =
     null;
@@ -188,7 +207,10 @@ setBrowserRecordingRoutesProvider?: (
   let unregisterBrowserSidecarControlAdapter: (() => void) | null = null;
   let disposeBrowserSidecarControlAdapter: (() => void | Promise<void>) | null =
     null;
-  let disposeBrowserSidecarDiagnosticsRuntime: (() => void) | null = null;
+  let stopBrowserSidecarSession: ((browserSessionId: string) => Promise<void>) | undefined;
+  let renderFiniteBatch: Extract<BrowserSidecarControlAdapterFactoryResult, { ok: true }>['renderFiniteBatch'];
+  let browserProfilePasskeys: ReturnType<typeof createBrowserProfilePasskeyAuthenticator> | null = null;
+  let browserSidecarDiagnosticsRuntime: ReturnType<typeof createSidecarCdpDiagnosticsRuntime> | null = null;
   let browserControlRoutes: BrowserDaemonControlRoutes | null = null;
   let browserContextRoutes: BrowserContextRoutes | null = null;
   let browserAutomationRoutes: BrowserAutomationRoutes | null = null;
@@ -204,6 +226,7 @@ setBrowserRecordingRoutesProvider?: (
   let browserCdpScreencastProducer: BrowserCdpScreencastProducer | null = null;
   let browserRecordingRuntimeHasCdpScreencast = false;
   let browserRecordingCdpScreencastAvailable = false;
+  let browserViewDiscoveryPublished = false;
   let browserControlRoutesPublished = false;
   let browserContextRoutesPublished = false;
   let browserAutomationRoutesPublished = false;
@@ -211,15 +234,16 @@ setBrowserRecordingRoutesProvider?: (
   let browserRecordingRoutesPublished = false;
   let refreshBrowserRouteOwnersInFlight: Promise<void> | null = null;
   const publishBrowserRouteOwners = (): void => {
+    if (!browserViewDiscoveryPublished) {
+      browserViewDiscoveryPublished = true;
+      params.onBrowserViewDiscoveryReady?.(browserViewDiscovery);
+    }
     if (browserControlRoutes && !browserControlRoutesPublished) {
       browserControlRoutesPublished = true;
       runtimeActionRouteProviderTarget.setBrowserDaemonControlRoutesProvider?.(
         () => browserControlRoutes,
       );
       params.onBrowserControlRoutesReady?.(browserControlRoutes);
-      params
-        .getApiMachineForSessions()
-        ?.registerBrowserControlRoutes(browserControlRoutes);
     }
     if (browserContextRoutes && !browserContextRoutesPublished) {
       browserContextRoutesPublished = true;
@@ -227,9 +251,6 @@ setBrowserRecordingRoutesProvider?: (
         () => browserContextRoutes,
       );
       params.onBrowserContextRoutesReady?.(browserContextRoutes);
-      params
-        .getApiMachineForSessions()
-        ?.registerBrowserContextRoutes?.(browserContextRoutes);
     }
     if (browserAutomationRoutes && !browserAutomationRoutesPublished) {
       browserAutomationRoutesPublished = true;
@@ -241,9 +262,6 @@ setBrowserRecordingRoutesProvider?: (
     if (browserDiagnosticsRoutes && !browserDiagnosticsRoutesPublished) {
       browserDiagnosticsRoutesPublished = true;
       params.onBrowserDiagnosticsRoutesReady?.(browserDiagnosticsRoutes);
-      params
-        .getApiMachineForSessions()
-        ?.registerBrowserDiagnosticsRoutes(browserDiagnosticsRoutes);
     }
     if (browserDiagnosticsActionRoutes) {
       runtimeActionRouteProviderTarget.setBrowserDiagnosticsActionRoutesProvider?.(
@@ -256,10 +274,8 @@ setBrowserRecordingRoutesProvider?: (
       runtimeActionRouteProviderTarget.setBrowserRecordingRoutesProvider?.(
         () => browserRecordingRoutes,
       );
+      runtimeActionRouteProviderTarget.setBrowserRecordingComposerAttachHandler?.(browserRecordingRuntime.attachToComposer);
       params.onBrowserRecordingRoutesReady?.(browserRecordingRoutes);
-      params
-        .getApiMachineForSessions()
-        ?.registerBrowserRecordingRoutes(browserRecordingRoutes);
     }
   };
   const refreshBrowserRouteOwners = async (): Promise<void> => {
@@ -275,6 +291,8 @@ setBrowserRecordingRoutesProvider?: (
       if (browserDiagnosticsEnabled && !browserDiagnosticsRoutes) {
         browserDiagnosticsRoutes = createBrowserDiagnosticsRoutes({
           store: browserDiagnosticsStore,
+          readRequestDetail: async request => browserSidecarDiagnosticsRuntime?.readRequestDetail(request)
+            ?? { status: 'unavailable', reason: 'unsupported_engine' },
         });
       }
       if (
@@ -312,22 +330,9 @@ setBrowserRecordingRoutesProvider?: (
         const browserSidecarControlAdapterFactory =
           params.browserSidecarControlAdapterFactory ??
           createProductBrowserSidecarControlAdapterFactory({
-            featureEnabled: browserSidecarEnabled,
             profileStore: browserProfileStore,
+            readSessionAccountId,
             readMachineResourcesPolicy: params.readMachineResourcesPolicy,
-            // OPEN PRODUCT DECISION (E2-F1, awaiting a user ruling — see
-            // `.project/plans/2026-08-23-ru2-surfaces-finalization/lanes/A1.md`).
-            // `autoInstallWhenMissing` defaults to `true`, and MCH-2's lazy install is
-            // the ONLY production path that can ever place the managed
-            // Chrome-for-Testing artifact on disk (`getArchiveDownloadInstallableAdapter`
-            // has zero non-test callers). Leaving it defaulted here would make every
-            // daemon fetch ~150 MB of third-party Chromium at startup, because
-            // `browser.sidecar` is default-ALLOW and this refresh runs on every start.
-            // That is a cost/trust change no user has agreed to, so it stays explicitly
-            // off: the daemon wires browser control/context/automation the moment a
-            // managed Chromium exists on disk, and provisioning it stays a separate,
-            // explicit decision. Flip this to `true` to adopt the lazy install.
-            autoInstallWhenMissing: false,
           });
         const browserSidecarControlAdapterResult =
           await browserSidecarControlAdapterFactory({
@@ -351,15 +356,32 @@ setBrowserRecordingRoutesProvider?: (
             );
           disposeBrowserSidecarControlAdapter =
             browserSidecarControlAdapterResult.dispose ?? null;
-          if (
-            browserControlBroker.hasExecutableAdapters() &&
-            !browserControlRoutes
-          ) {
+          stopBrowserSidecarSession = browserSidecarControlAdapterResult.stopSession;
+          renderFiniteBatch = browserSidecarControlAdapterResult.renderFiniteBatch;
+          if (browserControlBroker.hasExecutableAdapters()) {
+            if (browserSidecarControlAdapterResult.contextCapture) {
+              browserProfilePasskeys = createBrowserProfilePasskeyAuthenticator({
+                capture: browserSidecarControlAdapterResult.contextCapture,
+                listViews: browserControlBroker.listViews,
+              });
+            }
             browserControlRoutes = createBrowserDaemonControlRoutes({
+              profiles: browserProfileStore,
+              extensions: createBrowserExtensionService({ profileStore: browserProfileStore,
+                runtime: browserSidecarControlAdapterResult.extensions }),
+              importCookies: createBrowserProfileCookieImporter(browserSidecarControlAdapterResult.contextCapture, {
+                getNativeClient: params.getApiMachineForSessions,
+              }),
+              importPasskeys: request => createBrowserProfilePasskeyImporter(browserSidecarControlAdapterResult.contextCapture, {
+                activateManaged: browserProfilePasskeys?.activate,
+                getNativeClient: params.getApiMachineForSessions,
+              })({ browserSessionId: request.browserSessionId, viewId: request.viewId, profileId: request.profileId,
+                credentials: request.credentials }, request.signal, request.principalAccountId),
               broker: browserControlBroker,
               captureRegistry: params.liveStreamCaptureRegistry,
               automation: () => browserAutomationServiceForCapture,
             });
+            browserControlRoutesPublished = false;
           }
           if (
             browserControlBroker.hasExecutableAdapters() &&
@@ -396,7 +418,7 @@ setBrowserRecordingRoutesProvider?: (
               ownerAccountId: params.machineId,
               source: browserContextSource,
               resolveInputControl: resolveBrowserInputControl,
-              // Recheck the live feature and active Session profile. The capture source
+              // Recheck the live feature and active bound profile. The capture source
               // supplies privacy facts to the shared Protocol export decision.
               resolveGate: (view) => {
                 const profile =
@@ -406,11 +428,9 @@ setBrowserRecordingRoutesProvider?: (
                 return {
                   featureEnabled:
                     browserDaemonFeatureGate.isEnabled('browser.context'),
-                  // Privacy intent is Session ownership, not storage retention.
-                  policyAllowed:
-                    profile?.owner.kind === 'session' &&
-                    profile.owner.id === view.browserSessionId &&
-                    profile.lifecycleState === 'active',
+                  // Profile access is admitted by the control broker; persistent
+                  // profiles are valid context sources for their admitted Session.
+                  policyAllowed: profile?.lifecycleState === 'active',
                   runtimeAvailable: Boolean(
                     browserSidecarControlAdapterResult.contextCapture?.resolvePageHandle(
                       view,
@@ -505,15 +525,17 @@ setBrowserRecordingRoutesProvider?: (
           }
           if (
             browserDiagnosticsEnabled &&
-            !disposeBrowserSidecarDiagnosticsRuntime &&
+            !browserSidecarDiagnosticsRuntime &&
             browserSidecarContextCapture?.subscribeCdpEvents &&
-            browserSidecarContextCapture.subscribeViewLifecycle
+            browserSidecarContextCapture.subscribeViewLifecycle &&
+            browserSidecarContextCapture.getNavigationState
           ) {
             const subscribeCdpEvents =
               browserSidecarContextCapture.subscribeCdpEvents;
             const subscribeViewLifecycle =
               browserSidecarContextCapture.subscribeViewLifecycle;
-            const diagnosticsRuntime = createSidecarCdpDiagnosticsRuntime({
+            const getNavigationState = browserSidecarContextCapture.getNavigationState;
+            browserSidecarDiagnosticsRuntime = createSidecarCdpDiagnosticsRuntime({
               ownerAccountId: params.machineId,
               store: browserDiagnosticsStore,
               resolveInputControl: resolveBrowserInputControl,
@@ -523,6 +545,7 @@ setBrowserRecordingRoutesProvider?: (
                   browserSidecarContextCapture.resolvePageHandle(view),
                 subscribeCdpEvents,
                 subscribeViewLifecycle,
+                getNavigationState,
               },
               isEnabled: () =>
                 browserDaemonFeatureGate.isEnabled('browser.diagnostics'),
@@ -533,8 +556,6 @@ setBrowserRecordingRoutesProvider?: (
                 );
               },
             });
-            disposeBrowserSidecarDiagnosticsRuntime = () =>
-              diagnosticsRuntime.dispose();
           }
           if (
             browserDiagnosticsEnabled &&
@@ -601,22 +622,25 @@ setBrowserRecordingRoutesProvider?: (
         browserSidecarContextCaptureForRecording?.subscribeCdpEvents &&
         !browserRecordingRuntimeHasCdpScreencast
       ) {
-        browserRecordingRuntime.stop();
+        await browserRecordingRuntime.stop();
         browserRecordingRuntime = null;
         params.onBrowserRecordingRuntimeReady?.(null);
         browserRecordingRoutesPublished = false;
         runtimeActionRouteProviderTarget.setBrowserRecordingRoutesProvider?.(
           null,
         );
+        runtimeActionRouteProviderTarget.setBrowserRecordingComposerAttachHandler?.(undefined);
         browserRecordingRuntimeHasCdpScreencast = false;
       }
       if (
         browserDaemonFeatureGate.isEnabled('browser.recording') &&
         !browserRecordingRuntime
       ) {
-        const cdpScreencastTransport = browserCdpScreencastProducer
+        const cdpScreencastTransport = browserCdpScreencastProducer && browserSidecarContextCaptureForRecording
           ? createBrowserRecordingCdpScreencastTransport({
               producer: browserCdpScreencastProducer,
+              contextCapture: browserSidecarContextCaptureForRecording,
+              resolveInputControl: resolveBrowserInputControl,
             })
           : null;
         browserRecordingCdpScreencastAvailable = Boolean(
@@ -625,35 +649,16 @@ setBrowserRecordingRoutesProvider?: (
         browserRecordingRuntime = createBrowserRecordingDaemonRuntime({
           workingDirectory: configuration.happyHomeDir,
           resolveInputControl: resolveBrowserInputControl,
-          resolveWorkingDirectory: ({ sessionId }) => {
-            const tracked = findTrackedSessionByHappySessionId(
-              params.pidToTrackedSession.values(),
-              sessionId,
-            );
-            const directory =
-              tracked?.spawnOptions?.directory ??
-              tracked?.happySessionMetadataFromLocalWebhook?.path;
-            if (!directory)
-              throw new Error(
-                'Browser recording session working directory is unavailable.',
-              );
-            return directory;
-          },
-          commitAttachment: async ({ sessionId, localId, meta }) => {
-            await params.daemonSessionMutationCustody.stageTranscriptMessage({
-              sessionId,
-              localId,
-              messageRole: 'user',
-              payload: {
-                role: 'user',
-                content: { type: 'text', text: 'Browser recording' },
-                meta,
-              },
-            });
-          },
+          ...createRecordingSessionMediaHost({
+            credentials: params.credentials, serverHttpBaseUrl: params.serverBaseUrl,
+            machineId: params.machineId, currentMachineHost: params.currentMachineHost ?? '',
+            currentMachineHomeDir: params.currentMachineHomeDir ?? '', signal: shutdownSignal,
+            mutationCustody: params.daemonSessionMutationCustody, sessionAccounts, title: 'Browser recording',
+            resolveMediaPlacement: (context, workingDirectory) => params.getApiMachineForSessions()
+              ?.resolveRecordingMediaPlacement(context, workingDirectory, shutdownSignal),
+          }),
           liveStreamCaptureRegistry: params.liveStreamCaptureRegistry,
-          streamFrameEncoderFactory:
-            params.browserRecordingStreamFrameEncoderFactory,
+          streamFrameEncoderFactory: recordingEncoderFactory,
           ...(browserRecordingNativeViewCapture
             ? { nativeViewCapture: browserRecordingNativeViewCapture }
             : {}),
@@ -699,37 +704,50 @@ setBrowserRecordingRoutesProvider?: (
         transport: createDesktopBrowserRecordingNativeViewCaptureTransport({
           invokeRecordingFrameCapture:
             desktopBrowserRecordingNativeViewCaptureInvoke,
-          workingDirectory: configuration.happyHomeDir,
         }),
       }),
     };
+  const recordingEncoderFactory = params.browserRecordingStreamFrameEncoderFactory
+    ?? createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory: configuration.happyHomeDir });
   const resolveBrowserRecordingStartContext =
     params.resolveBrowserRecordingStartContext ??
-    ((startInput) =>
-      resolveBrowserRecordingStartContextForProducers({
+    (async (startInput) => {
+      const mimeType = recordingEncoderFactory.resolveOutputMimeType
+        ? await recordingEncoderFactory.resolveOutputMimeType() : 'video/webm';
+      return resolveBrowserRecordingStartContextForProducers({
+        frameMimeType: mimeType ?? undefined,
         hasLiveStreamCaptureRegistry: Boolean(params.liveStreamCaptureRegistry),
         hasNativeViewCapture: browserRecordingNativeViewCapture.isPlatformCaptureSupported?.() !== false,
         hasCdpScreencast: browserRecordingCdpScreencastAvailable,
-      })(startInput));
+        hasFrameEncoder: mimeType !== null,
+      })(startInput);
+    });
   // BRW-6 privacy: daemon-side owner of on-disk browser profile/partition purge. Subscribed
   // to the session-deleted signal (purges session profiles and cleanup-on-close ephemeral profiles) and the
   // logout transition (purges `ephemeral` profiles + partitions). Fail-closed: a failed disk
   // purge marks the profile `unusable` and emits an audit; it is never silently reused.
-  const browserStoragePartitionOwner = createBrowserStoragePartitionOwner({
-    storageRootDirectory: configuration.happyHomeDir,
-  });
-  const browserProfileStore: BrowserProfileStore = createBrowserProfileStore({
-    storageRootDirectory: configuration.happyHomeDir,
-    partitionOwner: browserStoragePartitionOwner,
+  const browserProfileStore: BrowserProfileStore = createConfiguredBrowserProfileStore({
     emitAudit: (record) => {
       logger.debug('[DAEMON RUN] Browser profile purge audit', record);
     },
+  });
+  // Saved profiles and extension records belong to the disk store, even before
+  // managed Chromium is installed. The adapter success path upgrades these same routes.
+  browserControlRoutes = createBrowserDaemonControlRoutes({
+    profiles: browserProfileStore,
+    extensions: createBrowserExtensionService({ profileStore: browserProfileStore }),
+    broker: browserControlBroker,
+    captureRegistry: params.liveStreamCaptureRegistry,
+    automation: () => browserAutomationServiceForCapture,
   });
   const purgeBrowserStorageForSessionDeleted = async (
     sessionId: string,
   ): Promise<void> => {
     const trimmed = sessionId.trim();
     if (!trimmed) return;
+    // Engine custody is Session-scoped even when its profile storage is retained.
+    // Retire through the launch owner without depending on a discoverable view.
+    await stopBrowserSidecarSession?.(trimmed);
     const outcome = await browserProfileStore.purgeForSessionDeleted({
       sessionId: trimmed,
     });
@@ -741,6 +759,17 @@ setBrowserRecordingRoutesProvider?: (
           failedProfileIds: outcome.failedProfileIds,
         },
       );
+    }
+  };
+  // The devices role was turned off: no Session can reach its Session/ephemeral profiles until it
+  // is on again, and this in-memory registry goes with the role, so purge them now.
+  const purgeBrowserStorageForRoleDeactivation = async (): Promise<void> => {
+    const outcome = await browserProfileStore.purgeForExplicitRequest({ profileIds: browserProfileStore.listProfiles()
+      .filter(profile => profile.storageMode === 'session' || profile.storageMode === 'ephemeral')
+      .map(profile => profile.profileId) });
+    if (outcome.failedProfileIds.length > 0) {
+      logger.debug('[DAEMON RUN] Browser storage role-deactivation purge failed for profiles',
+        { failedProfileIds: outcome.failedProfileIds });
     }
   };
   const purgeBrowserStorageForLogout = async (): Promise<void> => {
@@ -756,13 +785,11 @@ setBrowserRecordingRoutesProvider?: (
   };
   params.onBrowserStoragePurgeOwnerReady?.({
     store: browserProfileStore,
-    partitionOwner: browserStoragePartitionOwner,
     purgeForSessionDeleted: purgeBrowserStorageForSessionDeleted,
     purgeForLogout: purgeBrowserStorageForLogout,
   });
-  const publishBrowserAutomationRuntimeProvisioner = (): void => {
   // Install-on-first-automation-attempt (user ruling, 2026-08-23). Startup deliberately does NOT
-  // fetch the ~150MB managed Chromium (`autoInstallWhenMissing: false` above); the provisioner is
+  // fetch the ~150MB managed Chromium; the provisioner is
   // published so the FIRST `browser.automation.*` dispatch that finds no route can start the
   // fetch and, when it lands, refresh these same route owners. No feature check here: the browser
   // action executor already refuses the family when `browser.automation` is server-disabled, and a
@@ -777,12 +804,39 @@ setBrowserRecordingRoutesProvider?: (
         );
       },
     });
-  runtimeActionRouteProviderTarget.setBrowserAutomationRuntimeProvisionerProvider?.(
-    () => browserAutomationRuntimeProvisioner.provision,
-  );
+  const designRenderRoute = createDaemonDesignRenderRoute({
+    credentials: params.credentials, serverId: params.serverId ?? configuration.activeServerId, serverHttpBaseUrl: params.serverBaseUrl,
+    readSessionAccountId,
+    sessionImages: createSessionImageMediaWriter({ workingDirectory: configuration.happyHomeDir, storage: 'daemon',
+      pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
+    reverse: createMountedRenderReverseDispatcher({ getMachineClient: params.getApiMachineForSessions }),
+    async render(frames, signal) {
+      const unavailable = { ok: false, errorCode: 'design_renderer_unavailable' } as const;
+      signal.throwIfAborted();
+      if (controlRuntimeResourcesDisposed || shutdownSignal.aborted) return unavailable;
+      await browserDaemonFeatureGate.refresh();
+      if (!browserDaemonFeatureGate.isEnabled('browser.sidecar')) return unavailable;
+      signal.throwIfAborted();
+      if (controlRuntimeResourcesDisposed || shutdownSignal.aborted) return unavailable;
+      if (!renderFiniteBatch) {
+        const outcome = await browserAutomationRuntimeProvisioner.provision();
+        if (outcome === 'failed') return { ok: false, errorCode: 'browser_runtime_provisioning_failed' };
+      }
+      signal.throwIfAborted();
+      if (controlRuntimeResourcesDisposed || shutdownSignal.aborted) return unavailable;
+      return renderFiniteBatch?.(frames, { signal: AbortSignal.any([signal, shutdownSignal]) }) ?? unavailable;
+    },
+  });
+  const publishBrowserAutomationRuntimeProvisioner = (): void => {
+    runtimeActionRouteProviderTarget.setBrowserAutomationRuntimeProvisionerProvider?.(
+      () => browserAutomationRuntimeProvisioner.provision,
+    );
+    runtimeActionRouteProviderTarget.setDesignRenderRouteProvider?.(() =>
+      controlRuntimeResourcesDisposed || shutdownSignal.aborted ? null : designRenderRoute);
   };
   const retire = (): void => { controlRuntimeResourcesDisposed = true; };
   const dispose = async (): Promise<void> => {
+    await stopRecording();
     if (browserControlRoutes) {
       runtimeActionRouteProviderTarget.setBrowserDaemonControlRoutesProvider?.(
         null,
@@ -802,6 +856,7 @@ setBrowserRecordingRoutesProvider?: (
       null,
     );
     runtimeActionRouteProviderTarget.setBrowserUiAutomationProvider?.(null);
+    runtimeActionRouteProviderTarget.setDesignRenderRouteProvider?.(null);
     if (browserDiagnosticsActionRoutes) {
       runtimeActionRouteProviderTarget.setBrowserDiagnosticsActionRoutesProvider?.(
         null,
@@ -819,7 +874,8 @@ setBrowserRecordingRoutesProvider?: (
     disposeBrowserAutomationService?.();
     disposeBrowserAutomationService = null;
     browserAutomationServiceForCapture = null;
-    disposeBrowserSidecarDiagnosticsRuntime?.();
+    browserSidecarDiagnosticsRuntime?.dispose();
+    browserSidecarDiagnosticsRuntime = null;
     unregisterBrowserSidecarControlAdapter?.();
     await browserCdpScreencastProducer?.dispose().catch((error: unknown) => {
       logger.debug(
@@ -828,13 +884,17 @@ setBrowserRecordingRoutesProvider?: (
       );
     });
     browserCdpScreencastProducer = null;
+    await browserProfilePasskeys?.dispose();
+    browserProfilePasskeys = null;
     await disposeBrowserSidecarControlAdapter?.();
   };
-  const stopRecording = (): void => {
-    browserRecordingRuntime?.stop();
+  const stopRecording = async (): Promise<void> => {
+    await browserRecordingRuntime?.stop();
     browserRecordingRuntime = null;
+    runtimeActionRouteProviderTarget.setBrowserRecordingComposerAttachHandler?.(undefined);
     params.onBrowserRecordingRuntimeReady?.(null);
   };
   return { refreshBrowserRouteOwners, publishBrowserRouteOwners, publishBrowserAutomationRuntimeProvisioner,
-    retire, dispose, stopRecording, purgeBrowserStorageForSessionDeleted, purgeBrowserStorageForLogout };
+    retire, dispose, stopRecording, purgeBrowserStorageForSessionDeleted, purgeBrowserStorageForLogout,
+    purgeBrowserStorageForRoleDeactivation };
 }

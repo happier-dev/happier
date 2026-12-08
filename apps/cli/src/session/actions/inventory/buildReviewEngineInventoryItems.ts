@@ -1,19 +1,30 @@
 import { isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { AccountSettings } from '@happier-dev/protocol';
-import { ReviewEngineListItemSchema, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { ReviewEngineListItemSchema, ReviewEngineScopeSchema, REVIEW_ENGINE_SCOPE_UNSUPPORTED, type ReviewEngineListItem, type ReviewEngineProfileSelection, type ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AGENT_IDS, isBundledAgentId } from '@happier-dev/agents/agent-ids';
+import type { MachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { isAgentStartReadinessBlockingV1 } from '@happier-dev/protocol/actions/executor/agents/agentBackendReadiness';
 
 import { readAgentContributionDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { resolveExecutionRunAgentDefaultSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
-import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/selection/v1';
+import { isNativeAutomaticModelSelectionInputV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
+import { resolveModelStructuredOutputSupport, type AgentModelDescriptor } from '@happier-dev/protocol/models/descriptor';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
-import { readAgentExecutionRunCapabilities, readAgentStructuredOutputCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import {
+  resolveExecutionRunProfileSelectionForAgent,
+  resolveExecutionRunProfileContributionDescriptor,
+  type ExecutionRunProfileContributionCatalog,
+} from '@/agent/executionRuns/profiles/intentRegistry';
+import { readAgentExecutionRunCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import type { ExecutionRunManagerStartParams } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type {
   ResolvedAgentContribution,
 } from '@/plugins/projection/registry/types';
 
+import { readReviewProfileCostConsent } from '@/agent/executionRuns/profiles/review/costConsent';
 import { buildConfiguredAcpBackendInventoryItems } from './buildAgentBackendInventoryItems';
 
 export type ActionReviewEngineInventoryItem = ReviewEngineListItem & Readonly<{
@@ -21,14 +32,14 @@ export type ActionReviewEngineInventoryItem = ReviewEngineListItem & Readonly<{
   backendId: string;
 }>;
 
-export type ReviewEngineScope = 'worktree' | 'paths';
+export type { ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
 
 type ReviewAgentCatalog = Pick<ReturnType<typeof readAgentCatalogSnapshot>, 'agentDefinitionsById' | 'executionRunProfiles'>;
 
 function normalizeLimit(value: unknown): number | null {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  return Math.max(1, Math.min(200, Math.floor(parsed)));
+  return Math.max(1, Math.floor(parsed));
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -57,84 +68,103 @@ function readReviewEngineDescription(
   return undefined;
 }
 
-/** Shared selector for the Action inventory and machine-capability projection. */
-export function selectReviewEngineAgentIds(
+function selectReviewEngineAgents(
   registry: ReviewAgentCatalog,
-  scope: ReviewEngineScope = 'worktree',
-): ReadonlySet<string> {
-  const agentIdByQualifiedIdentity = new Map(
-    [...registry.agentDefinitionsById.values()].flatMap((agent) => (
-      agent.identity
-        ? [[`${agent.identity.pluginId}\0${agent.identity.localId}`, agent.id] as const]
-        : []
-    )),
-  );
-  const reviewProfileAgentIds = new Set<string>();
-  const exactPathProfileAgentIds = new Set<string>();
-  for (const profile of registry.executionRunProfiles ?? []) {
-    if (profile.definition.intent !== 'review') continue;
-    const declaredScopes = profile.definition.metadata?.reviewScopes;
-    const supportsExactPaths = !Array.isArray(declaredScopes) || declaredScopes.includes('paths');
-    for (const reference of profile.definition.compatibleAgents) {
-        const localId = typeof reference === 'string' ? reference : reference.localId;
-        const pluginId = typeof reference === 'string' ? profile.pluginId : reference.pluginId;
-        const qualifiedAgentId = pluginId
-          ? agentIdByQualifiedIdentity.get(`${pluginId}\0${localId}`)
-          : undefined;
-        const agentId = qualifiedAgentId ?? (registry.agentDefinitionsById.has(localId) ? localId : null);
-        if (!agentId) continue;
-        reviewProfileAgentIds.add(agentId);
-        if (supportsExactPaths) exactPathProfileAgentIds.add(agentId);
-    }
-  }
-  const reviewAgentIds = new Set<string>();
+  scope?: ReviewEngineScope,
+  profileCatalog?: ExecutionRunProfileContributionCatalog,
+) {
+  const agents = new Map<string, ReturnType<typeof resolveReviewProfileFacts>>();
   for (const agent of registry.agentDefinitionsById.values()) {
     if (agent.identity && listAgentExecutionTargetsV1(agent.identity).length === 0) continue;
     const definition = agent.richDefinition?.definition;
-    if (
-      readAgentExecutionRunCapabilities(definition)?.open.includes('create')
-      && (scope !== 'paths' || !reviewProfileAgentIds.has(agent.id) || exactPathProfileAgentIds.has(agent.id))
-    ) {
-      reviewAgentIds.add(agent.id);
-    }
+    if (!readAgentExecutionRunCapabilities(definition)?.open.includes('create')) continue;
+    const facts = resolveReviewProfileFacts(agent.id, profileCatalog);
+    if (scope && !facts.reviewScopes.includes(scope)) continue;
+    agents.set(agent.id, facts);
   }
-  return reviewAgentIds;
+  return agents;
+}
+
+function resolveReviewProfileFacts(
+  agentId: string,
+  catalog?: ExecutionRunProfileContributionCatalog,
+  selection?: ReviewEngineProfileSelection,
+): Pick<ReviewEngineListItem, 'retentionPolicy' | 'profileId' | 'profileSourceCustody' | 'costConsent'> & {
+  reviewScopes: ReviewEngineScope[];
+  sessionTranscript: boolean;
+} {
+  const selected = catalog ? resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId, ...selection }) : null;
+  const profile = selected && catalog ? resolveExecutionRunProfileContributionDescriptor(catalog, selected.profileId) : null;
+  const costConsent = readReviewProfileCostConsent(profile);
+  const declaredScopes = profile?.metadata?.reviewScopes;
+  const reviewScopes = Array.isArray(declaredScopes)
+    ? declaredScopes.filter((scope): scope is ReviewEngineScope => ReviewEngineScopeSchema.safeParse(scope).success)
+    : [...ReviewEngineScopeSchema.options];
+  return { reviewScopes, retentionPolicy: profile?.defaults.retention ?? 'resumable',
+    ...(costConsent ? { costConsent } : {}),
+    sessionTranscript: profile?.metadata?.reviewInstructionsInput !== 'unsupported',
+    ...(selected ? { profileId: selected.profileId,
+      ...(selected.profileSourceCustody ? { profileSourceCustody: selected.profileSourceCustody } : {}) } : {}) };
+}
+
+/** Shared selector; contributed behavior comes only from the selected catalog profile. */
+export function selectReviewEngineAgentIds(
+  registry: ReviewAgentCatalog,
+  scope?: ReviewEngineScope,
+  profileCatalog?: ExecutionRunProfileContributionCatalog,
+): ReadonlySet<string> {
+  return new Set(selectReviewEngineAgents(registry, scope, profileCatalog).keys());
 }
 
 export async function buildReviewEngineInventoryItems(params: Readonly<{
   limit?: unknown;
   includeDisabled?: boolean;
+  includeNarrationCapabilities?: boolean;
+  engineIds?: readonly string[];
   accountSettings?: AccountSettings | null;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   scope?: ReviewEngineScope;
   registrySnapshot?: ReviewAgentCatalog;
+  profileCatalog?: ExecutionRunProfileContributionCatalog;
+  cwd?: string;
+  signal?: AbortSignal;
+  readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
+  readProviderOfferedModel?: (ref: ProviderBoundModelRef) => Promise<AgentModelDescriptor | undefined>;
+  /** One batched observation from the existing Machine inventory readiness owner. */
+  readReadiness?: (targetKeys: readonly string[]) => Promise<readonly (MachineAgentExecutionStateV1 | undefined)[] | null>;
 }>): Promise<readonly ActionReviewEngineInventoryItem[]> {
   const accountSettings = params.accountSettings ?? null;
   const includeDisabled = params.includeDisabled === true;
   const limit = normalizeLimit(params.limit);
   const registry = params.registrySnapshot ?? readAgentCatalogSnapshot();
-  const reviewAgentIds = selectReviewEngineAgentIds(registry, params.scope);
+  const reviewAgents = selectReviewEngineAgents(registry, includeDisabled ? undefined : params.scope, params.profileCatalog);
   // Match the shared Agent catalog's display/default order; installed Agents retain their registry order.
   const orderedReviewAgentIds = [
-    ...AGENT_IDS.filter((agentId) => reviewAgentIds.has(agentId)),
-    ...[...reviewAgentIds].filter((agentId) => !isBundledAgentId(agentId)),
+    ...AGENT_IDS.filter((agentId) => reviewAgents.has(agentId)),
+    ...[...reviewAgents.keys()].filter((agentId) => !isBundledAgentId(agentId)),
   ];
   const agentItems = orderedReviewAgentIds
     .flatMap((agentId) => {
       const agent = registry.agentDefinitionsById.get(agentId);
       if (!agent) return [];
       const description = readReviewEngineDescription(agent);
+      const { sessionTranscript, ...profileFacts } = reviewAgents.get(agent.id)!;
       return [{
         engineId: agent.id,
-        value: agent.id,
+        value: buildBackendTargetKeyV2(agent.identity
+          ? { kind: 'agent', identity: agent.identity }
+          : { kind: 'backend', backendId: agent.id }),
         label: readAgentContributionDisplayTitle(agent, agent.id) ?? agent.id,
         ...(description ? { description } : {}),
         enabled: !isBackendTargetDisabledByAccountSettings(accountSettings, { kind: 'backend', backendId: agent.id }),
         backendId: agent.id,
-        capabilities: { structuredNarration: readAgentStructuredOutputCapabilities(agent.richDefinition?.definition)?.formats.includes('json') === true },
+        ...(agent.richDefinition?.definition.runnerAgents ? { runnerAgents: agent.richDefinition.definition.runnerAgents } : {}),
+        ...(agent.richDefinition?.definition.runnerSelection ? { runnerSelection: agent.richDefinition.definition.runnerSelection } : {}),
+        ...profileFacts,
+        capabilities: { structuredNarration: false, sessionTranscript },
       }];
     });
-  const configuredItems = (await buildConfiguredAcpBackendInventoryItems(accountSettings, params.acpCatalogSnapshot))
+  const configuredItems = (await buildConfiguredAcpBackendInventoryItems(accountSettings, params.acpCatalogSnapshot, registry))
     .filter((item): item is typeof item & { backendId: string } => typeof item.backendId === 'string')
     .map((item): ActionReviewEngineInventoryItem => ({
       engineId: item.targetKey,
@@ -142,20 +172,70 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
       label: item.label,
       enabled: item.enabled,
       backendId: item.backendId,
-      capabilities: { structuredNarration: false },
+      capabilities: { structuredNarration: false, sessionTranscript: true },
+      retentionPolicy: 'resumable',
+      reviewScopes: [...ReviewEngineScopeSchema.options],
       ...(item.description ? { description: item.description } : {}),
     }));
-  const items = [...agentItems, ...configuredItems]
-    .map((item): ActionReviewEngineInventoryItem => {
-      const selection = resolveExecutionRunAgentDefaultSelection({
-        backendTarget: item.engineId === item.backendId ? { kind: 'backend', backendId: item.backendId } : item.value,
-        accountSettings,
-      });
-      const launchModelId = selection && !isNativeAutomaticModelSelectionInputV1(selection) ? selection.modelId : undefined;
-      return { ...ReviewEngineListItemSchema.parse({ ...item, ...(launchModelId ? { launchModelId } : {}) }),
-        value: item.value, backendId: item.backendId };
-    })
-    .filter((item) => includeDisabled || item.enabled !== false);
+  const roster = [...agentItems, ...configuredItems]
+    .filter(item => !params.engineIds || params.engineIds.includes(item.engineId) || params.engineIds.includes(item.value));
+  const readiness = roster.length > 0 ? await params.readReadiness?.(roster.map(item => item.value)) : null;
+  const visible = roster
+    .map((item, index) => ({ item, state: readiness?.[index] }))
+    .filter(({ item }) => includeDisabled || item.enabled);
+  const items = limit ? visible.slice(0, limit) : visible;
+  return await Promise.all(items.map(async ({ item, state }): Promise<ActionReviewEngineInventoryItem> => {
+    const backendTarget = item.engineId === item.backendId ? { kind: 'backend' as const, backendId: item.backendId } : item.value;
+    const selection = resolveExecutionRunAgentDefaultSelection({ backendTarget, accountSettings });
+    const launchModelId = selection && !isNativeAutomaticModelSelectionInputV1(selection) ? selection.modelId : undefined;
+    const unavailableCode = params.scope && !item.reviewScopes?.includes(params.scope) ? REVIEW_ENGINE_SCOPE_UNSUPPORTED
+      : !item.enabled ? 'account_disabled' : isAgentStartReadinessBlockingV1(state) ? state : undefined;
+    let model: AgentModelDescriptor | undefined;
+    if (!unavailableCode && params.includeNarrationCapabilities !== false) {
+      try {
+        if (selection?.providerConnectionId) {
+          model = await params.readProviderOfferedModel?.(selection);
+        } else if (params.readNativeOfferedModel) {
+          const { readExecutionRunOfferedModel } = await import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission');
+          model = await readExecutionRunOfferedModel({
+            backendTarget, modelSelection: selection, cwd: params.cwd, accountSettings,
+            readNativeOfferedModel: params.readNativeOfferedModel, signal: params.signal,
+          });
+        }
+      } catch {
+        // A failed model read still leaves a findings-only reviewer.
+        params.signal?.throwIfAborted();
+      }
+    }
+    const structuredNarration = resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model) }) === 'supported';
+    return { ...ReviewEngineListItemSchema.parse({ ...item, enabled: !unavailableCode, available: !unavailableCode,
+      capabilities: { ...item.capabilities, structuredNarration },
+      ...(state ? { readiness: state } : {}), ...(unavailableCode ? { unavailableCode } : {}),
+      ...(launchModelId ? { launchModelId } : {}) }),
+      value: item.value, backendId: item.backendId };
+  }));
+}
 
-  return limit ? items.slice(0, limit) : items;
+export async function buildReviewEngineInventory(
+  params: Parameters<typeof buildReviewEngineInventoryItems>[0] & Readonly<{
+    profileSelections?: readonly ReviewEngineProfileSelection[];
+  }>,
+): Promise<Readonly<{ items: readonly ActionReviewEngineInventoryItem[]; selectionItems?: readonly ActionReviewEngineInventoryItem[] }>> {
+  if (!params.profileSelections?.length) return { items: await buildReviewEngineInventoryItems(params) };
+  // An authored profile can support a scope that this Agent's default profile does not.
+  // Read Machine facts once for the roster, then project each selection's own scope.
+  const roster = await buildReviewEngineInventoryItems({ ...params, scope: undefined });
+  const forScope = (item: ActionReviewEngineInventoryItem): ActionReviewEngineInventoryItem[] => {
+    if (!params.scope || item.reviewScopes?.includes(params.scope)) return [item];
+    return params.includeDisabled ? [{ ...item, enabled: false, available: false, unavailableCode: REVIEW_ENGINE_SCOPE_UNSUPPORTED }] : [];
+  };
+  const items = roster.flatMap(forScope);
+  const selectionItems = params.profileSelections.flatMap(selection => {
+    const item = roster.find(row => row.engineId === selection.engineId || row.value === selection.engineId);
+    if (!item) return [];
+    const { sessionTranscript, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
+    const { costConsent: _defaultCostConsent, ...selectionItem } = item;
+    return forScope({ ...selectionItem, ...facts, capabilities: { ...item.capabilities, sessionTranscript } });
+  });
+  return { items, selectionItems };
 }

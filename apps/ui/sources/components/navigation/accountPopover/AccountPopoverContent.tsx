@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { Platform } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
@@ -14,9 +15,9 @@ import { ThisComputerServersMenuSection } from '@/components/settings/machines/l
 import { useServerAuthStatusByServerId } from '@/components/settings/server/hooks/useServerAuthStatusByServerId';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { Icon } from '@/components/ui/icons/Icon';
 import { HomeMark } from '@/components/homes/HomeMark';
 import { ActionListSection, type ActionListItem } from '@/components/ui/lists/ActionListSection';
@@ -73,7 +74,7 @@ export function AccountPopoverContent(props: Readonly<{
     onStepChange: (step: AccountPopoverStep) => void;
     servers: readonly ServerProfile[];
     targets: readonly ConnectionTarget[];
-    activeTargetKey: string;
+    activeGroupId: string | null;
     activeServerId: string;
     displayServerId: string;
     displayServerProfile: ServerProfile | null;
@@ -86,12 +87,14 @@ export function AccountPopoverContent(props: Readonly<{
     runtimeOrigin: string | null;
     homeCarrier: HomeCarrier | null;
     switchServer: SwitchServer;
-    /** Starts recovery in place; the promise covers preparation and retryBusy follows the connection owner. */
+    /** Starts recovery in place and supersedes a pending dial; retryBusy only keeps the glyph while the owner is connecting. */
     onRetry: () => Promise<unknown>;
     retryBusy: boolean;
     onRestore: () => void;
     onAddHome: () => void;
     onManageHomes: () => void;
+    /** Settings, the popover's first row (owner R3, 2026-11-09): the phone avatar opens this popover, not Settings. */
+    onOpenSettings: () => void;
     onClose: () => void;
     /** The Connection details step's facts (owned by the connection-status control). */
     renderDetails: () => React.ReactNode;
@@ -157,12 +160,22 @@ function RootStep(props: React.ComponentProps<typeof AccountPopoverContent> & Re
     const { theme } = useUnistyles();
     const { service } = props;
     const homeRows = useAccountPopoverHomeRows(props);
+    const homePolicy = readOrganizationPolicyFieldState('home');
     const secondaryIconColor = theme.colors.text.secondary;
     const linkOffer = service.linkOffer;
     const serviceName = service.namedService ?? t('welcome.yourSignInService');
 
     return (
         <>
+            <ActionListSection
+                actions={[{
+                    id: 'settings',
+                    testID: 'connection-popover-settings',
+                    label: t('settings.title'),
+                    icon: <Icon name="gear" size={16} color={secondaryIconColor} />,
+                    onPress: props.onOpenSettings,
+                }]}
+            />
             <IdentitySection
                 service={service}
                 homeUnreachable={props.homeSummary.kind === 'unavailable'}
@@ -170,6 +183,7 @@ function RootStep(props: React.ComponentProps<typeof AccountPopoverContent> & Re
                 onOpenAccount={() => props.onStepChange('account')}
             />
 
+            <OrganizationPolicyFieldNotice field="home" />
             <ActionListSection
                 separatorAbove
                 title={t('accountPopover.homesTitle')}
@@ -178,6 +192,8 @@ function RootStep(props: React.ComponentProps<typeof AccountPopoverContent> & Re
                     {
                         id: 'add-home-or-sign-in',
                         testID: 'connection-popover-add-home',
+                        disabled: homePolicy.disabled,
+                        subtitle: homePolicy.accessibilityHint,
                         label: t('accountPopover.addHome'),
                         icon: <Icon name="plus" size={16} color={secondaryIconColor} />,
                         onPress: props.onAddHome,
@@ -269,7 +285,7 @@ function IdentitySection(props: Readonly<{
     const displayName = resolveViewerAccountDisplayName(formatAccountDisplayName(profile));
     const identity = resolveAccountServiceIdentity({
         entryStatus: props.service.entry.status,
-        signedIn: props.service.signedIn,
+        credentialReadKind: props.service.credentialReadKind,
         serviceName: props.service.namedService,
         selfService: props.service.selfService,
         policyReady: props.service.policyReady,
@@ -293,7 +309,7 @@ function IdentitySection(props: Readonly<{
         icon: (
             <Avatar
                 id={profile.id}
-                size={32}
+                size={MENU_ROW_METRICS.identityMarkPx}
                 imageUrl={getAvatarUrl(profile)}
                 thumbhash={profile.avatar?.thumbhash}
             />
@@ -375,6 +391,7 @@ function AccountStep(props: Readonly<{
 
 /** One row per Home (and Home group): its mark, name, one health line and the fix that applies. */
 function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPopoverContent>): ActionListItem[] {
+    const homePolicy = readOrganizationPolicyFieldState('home');
     const { theme } = useUnistyles();
     const router = useRouter();
     const { setHomeViewSelectionSettings } = useHomeViewSelectionSettingsMutable();
@@ -434,7 +451,7 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
         const labelFor = (target: ConnectionTarget) => {
             if (target.kind !== 'server') return getServerSelectionTargetName(target);
             const profile = serverById.get(target.serverId);
-            return resolveHomeDisplayLabel(profile, target.serverId);
+            return resolveHomeDisplayLabel(profile, target.serverId, props.activeServerId);
         };
         for (const target of props.targets) {
             const key = labelFor(target).trim().toLocaleLowerCase();
@@ -454,28 +471,29 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
         };
 
         return props.targets.map((target): ActionListItem => {
-            const targetKey = `${target.kind}:${target.id}`;
-            const selected = targetKey === props.activeTargetKey;
+            const selected = target.kind === 'server'
+                ? areServerProfileIdentifiersEquivalent(target.serverId, props.activeServerId)
+                : target.groupId === props.activeGroupId;
             const label = labelFor(target);
             const profile = target.kind === 'server' ? serverById.get(target.serverId) ?? null : null;
             // "All Homes" is a view, not a Home or a group someone made: a plain stack glyph, no monogram.
             const mark = isAllHomesSelectionTarget(target) ? (
                 <Icon name="stack" size={16} color={theme.colors.text.secondary} />
             ) : (
+                // The menu's glyph column, like every row beside it: the bare glyph, not the entity mark's box.
                 <HomeMark
                     serverUrl={profile ? profile.canonicalServerUrl ?? profile.serverUrl : null}
                     glyph={target.kind === 'server' ? 'house' : 'stack'}
+                    size="list"
                 />
             );
-            const onPress = () => {
-                if (selected) return;
-                void switchTarget(target);
-            };
+            const onPress = () => switchTarget(target);
             if (target.kind !== 'server') {
                 const subtitle = getServerSelectionTargetSubtitle(target);
                 return {
                     id: `target-use-${target.kind}-${target.id}`,
                     testID: `connection-popover-home-${target.kind}-${target.id}`,
+                    disabled: homePolicy.disabled,
                     label,
                     subtitle,
                     accessibilityLabel: [label, subtitle].join(', '),
@@ -504,6 +522,7 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
             return {
                 id: `target-use-${target.kind}-${target.id}`,
                 testID: `connection-popover-home-${target.kind}-${target.id}`,
+                disabled: homePolicy.disabled,
                 label,
                 subtitle: health.label,
                 subtitleLeading: health.tone === 'attention'
@@ -514,7 +533,7 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
                 selected,
                 // Retry is a glyph (a failed Home keeps its row quiet); Sign in stays a labelled action.
                 right: fix === 'retry' ? (
-                    <RetryIconButton testID={`connection-popover-home-${target.kind}-${target.id}-fix`} onPress={fixPress} busy={isCurrent && props.retryBusy} />
+                    <RetryIconButton testID={`connection-popover-home-${target.kind}-${target.id}-fix`} onPress={fixPress} />
                 ) : fix ? (
                     <ToolbarButton
                         testID={`connection-popover-home-${target.kind}-${target.id}-fix`}
@@ -527,9 +546,11 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
             };
         });
     }, [
+        homePolicy.disabled,
         authStatusByServerId,
         machineListStatusByServerId,
-        props.activeTargetKey,
+        props.activeGroupId,
+        props.activeServerId,
         props.displayServerId,
         props.homeSummary,
         props.machineSummary,
@@ -544,17 +565,14 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
     ]);
 }
 
-const minimumInteractiveTargetSize = resolveMinimumInteractiveTargetSize(Platform.OS);
-
 const RETRY_GLYPH_PX = 18;
 
 /** The inline retry of a failed row: the refresh glyph, no chrome, named and explained on hover. */
-function RetryIconButton(props: Readonly<{ testID: string; onPress: () => unknown; busy?: boolean }>) {
+function RetryIconButton(props: Readonly<{ testID: string; onPress: () => unknown }>) {
     return (
         <IconButton
             testID={props.testID}
             iconName="arrow-clockwise"
-            busy={props.busy}
             variant="plain"
             // A chromeless square just larger than its glyph, so the glyph's edge sits on the row's
             // trailing edge where a labelled action (Sign in) ends; the press frame grows vertically.
@@ -562,7 +580,6 @@ function RetryIconButton(props: Readonly<{ testID: string; onPress: () => unknow
             iconSize={RETRY_GLYPH_PX}
             accessibilityLabel={t('common.retry')}
             tooltip={t('common.retry')}
-            minimumInteractiveTargetSize={minimumInteractiveTargetSize}
             onPress={props.onPress}
         />
     );

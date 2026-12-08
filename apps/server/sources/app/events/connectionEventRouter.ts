@@ -1,8 +1,8 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { log } from "@/utils/logging/log";
 import { recordEventFanoutDrop, recordEventFanoutEmit } from "@/app/monitoring/metrics/index";
 import { readAccountStoredContentCompatibilityForSocket } from "@/app/clientCompatibility/accountStoredContentCompatibility";
-import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
-import { getAccountStoredContentV3SocketRoom } from "@/app/api/socketRooms";
+import { getAccountStoredContentV3SocketRoom, getLegacySignInRevocationSocketRoom, getSignInRevocationSocketRoom } from "@/app/api/socketRooms";
 import {
     type ClientConnection,
     type RecipientFilter,
@@ -10,29 +10,43 @@ import {
     type EphemeralPayload,
 } from "./eventPayloadTypes";
 import {
+    ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT,
+    CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT,
+    parseAccountChangeRowsDelivery,
     parseCredentialQualifiedSessionDelivery,
+    type AccountChangeRowsDeliveryV1,
     type CredentialQualifiedSessionDeliveryV1,
     type LocalSocketRoomEmitter,
     type SocketRoomBroadcastOperator,
     type SocketRoomEmitter,
     type SocketRoomEventName,
 } from "./socketRoomEmitter";
-import { buildSessionAccessProjectionSelect, resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
+import { buildSessionAccessProjectionSelect, resolveSessionAccessForOperation, type SessionDeliveryAccess, type SessionDeliveryAccessRow } from "@/app/session/access/sessionAccess";
 import type { Socket } from "socket.io";
+import type { Prisma } from "@prisma/client";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
-import { inTx } from "@/storage/inTx";
-import { readSnapshotWithCurrentAdmission } from "@/storage/readSnapshotWithCurrentAdmission";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import type { SessionBroadcastContainer } from '@happier-dev/protocol/updates';
 import type { VerifiedApiTokenPrincipal } from "@/app/auth/auth";
 import type { forwardRpcCall, RpcForwardResult } from '@/app/api/socket/rpc/forwardRpcCall';
 import { cancelRpcTarget } from '@/app/api/socket/rpc/cancelRpcTarget';
-import { buildSessionMessageObservationFactsV1, classifySessionEventDelivery, type SessionMessageV1 } from '@happier-dev/protocol';
-import { readSessionSocketConsumption } from '@/app/api/socket/sessionConsumption';
+import { classifyLiveSessionDelivery, projectSessionDeliveryForSocket, socketConsumesSessionDelivery } from './sessionDeliveryProjection';
+import { admitLiveSessionDelivery, withdrawSessionConsumption } from '@/app/api/socket/sessionConsumption';
+import { MACHINE_ACCESS_LOSS_EVENT, type MachineAccessLoss } from './machineAccessLoss';
+import { ACCOUNT_SIGN_IN_REVOKED_EVENT, SIGN_IN_POLICY_CHANGED_EVENT } from './signInPolicyChange';
+import { PRESENCE_DEADLINE_EVENT, type PresenceDeadlineNotification } from '@/app/presence/presenceDeadlineNotification';
+import { getDbProviderFromEnv } from '@/storage/db';
+import {
+    cutAccountChangesPage, isAccountChangeRowVisibleToCompatibility, projectAccountChangesPage, readAccountChangeRowsPendingRunIds,
+    readAccountChangeRowsSessionAccess, withAccountChangesReads, type AccountChangeRowFacts,
+} from '@/app/changes/readAccountChangesPage';
+import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, type PushedAccountChangesPageV1 } from '@happier-dev/protocol/changes';
 
 import {
+    getAccountChangeRowsSocketRoom,
     getAccountRevocationSocketRoom,
     getApiTokenRevocationSocketRoom,
-    getAccountTerminalSocketRoom,
     getAccountSessionSocketRoom,
     getMachineBoundSessionSocketRoom,
     getMachineSocketRoom,
@@ -74,47 +88,29 @@ function shouldSampleEventFanoutPayloadBytes(): boolean {
     return Math.random() < EVENT_FANOUT_PAYLOAD_BYTES_SAMPLE_RATE;
 }
 
-function projectPayloadForSocket(data: Socket['data'], payload: unknown): unknown {
-    payload = projectSessionTurnWaitingCompatibility(payload, readAccountStoredContentCompatibilityForSocket({ data }));
-    if (data.authTokenKind !== "api_token" || !payload || typeof payload !== "object") return payload;
-    const container = payload as Readonly<Record<string, unknown>>;
-    const body = container.body;
-    if (!body || typeof body !== "object" || Array.isArray(body)) return payload;
-    const update = body as Readonly<Record<string, unknown>>;
-    if (update.t !== "update-session" || !("access" in update)) return payload;
-    const { access: _access, ...viewerBody } = update;
-    return { ...container, body: viewerBody };
-}
+type AccountChangeRowsRecipient = Readonly<{ socket: Pick<Socket, 'id' | 'data'>; clientType: unknown }>;
+type SendAccountChangeRows = (recipients: readonly AccountChangeRowsRecipient[], payload: UpdatePayload) => void;
+type AccountChangeRowsDemandDelivery = {
+    skipped?: Readonly<{ after: number; through: number }>;
+    sessionCredentialKey?: string;
+};
 
-function projectSessionDeliveryForSocket(data: Socket['data'], sessionId: string, eventName: SocketRoomEventName, payload: unknown): unknown | null {
-    if (!payload || typeof payload !== 'object') return projectPayloadForSocket(data, payload);
-    const record = payload as Readonly<Record<string, unknown>>;
-    if (eventName === 'ephemeral' && (record.type === 'transcript-stream-segment' || record.type === 'transcript-stream-segment-delta')) {
-        const event = record.type === 'transcript-stream-segment' ? 'checkpoint' : 'delta';
-        return classifySessionEventDelivery({ event, consumption: readSessionSocketConsumption(data, sessionId) }).delivery === 'skip' ? null : payload;
-    }
-    if (eventName === 'update' && record.body && typeof record.body === 'object') {
-        const body = record.body as Readonly<Record<string, unknown>>;
-        if (body.t === 'new-message' || body.t === 'message-updated') {
-            if (body.delivery !== 'full' && body.delivery !== 'hint') {
-                log({ module: 'websocket', level: 'warn', sessionId }, 'Session message delivery discriminant unavailable');
-                return null;
-            }
-            const decision = classifySessionEventDelivery({ event: body.t, consumption: readSessionSocketConsumption(data, sessionId) });
-            if (decision.delivery === 'hint' && body.delivery === 'full') {
-                // Protected forwarding carries the canonical producer's already-serialized full row.
-                return { ...record, body: { ...body, delivery: 'hint', message: buildSessionMessageObservationFactsV1(body.message as SessionMessageV1) } };
-            }
-        }
-    }
-    return projectPayloadForSocket(data, payload);
-}
+/** Row-demand sockets that see the same page: equal demand, compatibility and credential facts. */
+type AccountChangeRowsGroup = {
+    recipients: AccountChangeRowsRecipient[];
+    socket: Pick<Socket, 'data'>;
+    compatibility: ReturnType<typeof readAccountStoredContentCompatibilityForSocket>;
+    visibleKindKey: string;
+    visibleRows: AccountChangeRowFacts[];
+};
 
 class EventRouter {
+    private accountChangeRowsTails = new Map<string, Promise<void>>();
+    private accountChangeRowsDemandDelivery = new WeakMap<object, AccountChangeRowsDemandDelivery>();
     private userConnections = new Map<string, Set<ClientConnection>>();
     private io: SocketRoomEmitter | null = null;
     private serverOwnedRpcForwarder: ServerOwnedRpcForwarder | null = null;
-    private broadcastSessionDelivery: ((delivery: CredentialQualifiedSessionDeliveryV1) => void) | null = null;
+    private broadcastServerSideEvent: NonNullable<SocketRoomEmitter['serverSideEmit']> | null = null;
     private machineAccessLossListeners = new Set<(input: Readonly<{ accountId: string; machineId: string }>) => void>();
     private warnedNoIo = false;
 
@@ -141,7 +137,34 @@ class EventRouter {
         return this.userConnections.get(userId);
     }
 
+    /** Whether any connected user-scoped or machine-scoped socket lacks Account Stored Content V3. */
+    async hasLegacyAccountProfileRecipients(userId: string): Promise<boolean> {
+        if (this.io?.in) {
+            try {
+                const rooms = [`user-scoped:${userId}`, getUserMachinesSocketRoom(userId)];
+                const sockets = await this.io.in(rooms).fetchSockets();
+                return sockets.some(socket => !readAccountStoredContentCompatibilityForSocket(socket).supportsPluginDataProtocol);
+            } catch {
+                // Unknown cluster room membership preserves legacy 0.2 delivery rather than dropping it.
+                return true;
+            }
+        }
+        const connections = this.userConnections.get(userId);
+        if (!connections || connections.size === 0) return false;
+        for (const connection of connections) {
+            if (this.shouldSendToConnection(connection, { type: 'legacy-account-profile' })) return true;
+        }
+        return false;
+    }
+
     async hasFocusedComputerUi(userId: string): Promise<boolean> {
+        return (await this.hasFocusedComputerUiForAccounts([userId])).has(userId);
+    }
+
+    async hasFocusedComputerUiForAccounts(accountIds: readonly string[]): Promise<Set<string>> {
+        const requested = new Set(accountIds);
+        const focused = new Set<string>();
+        if (requested.size === 0) return focused;
         const isFocused = (data: Record<string, unknown>) => {
             const focus = data.uiFocus;
             return data.clientType === 'user-scoped'
@@ -153,36 +176,48 @@ class EventRouter {
         };
         if (this.io?.in) {
             try {
-                const sockets = await this.io.in(`user-scoped:${userId}`).fetchSockets();
-                return sockets.some((socket) => isFocused(socket.data));
+                const rooms = [...requested].map(userId => `user-scoped:${userId}`);
+                const sockets = await this.io.in(rooms.length === 1 ? rooms[0]! : rooms).fetchSockets();
+                for (const { data } of sockets) {
+                    if (typeof data.userId === 'string' && requested.has(data.userId) && isFocused(data)) focused.add(data.userId);
+                }
             } catch (error) {
                 // Unknown focus must preserve phone delivery rather than silently mute it.
                 log({ module: 'ui-focus', error }, 'Unable to query focused computer UI; preserving push delivery');
-                return false;
+            }
+            return focused;
+        }
+        for (const accountId of requested) {
+            for (const connection of this.userConnections.get(accountId) ?? []) {
+                if (connection.connectionType === 'user-scoped' && connection.socket.connected === true && isFocused(connection.socket.data)) {
+                    focused.add(accountId);
+                    break;
+                }
             }
         }
-        return [...(this.userConnections.get(userId) ?? [])].some((connection) => (
-            connection.connectionType === 'user-scoped'
-            && connection.socket.connected === true
-            && isFocused(connection.socket.data)
-        ));
+        return focused;
     }
 
     // === SOCKET.IO ADAPTER (ROOM-BASED FANOUT) ===
 
     setIo(io: SocketRoomEmitter, options: Readonly<{
         forwardRpc?: ServerOwnedRpcForwarder;
-        broadcastSessionDelivery?: (delivery: CredentialQualifiedSessionDeliveryV1) => void;
+        broadcastServerSideEvent?: NonNullable<SocketRoomEmitter['serverSideEmit']>;
     }> = {}): void {
         this.io = io;
         this.serverOwnedRpcForwarder = options.forwardRpc ?? null;
-        this.broadcastSessionDelivery = options.broadcastSessionDelivery ?? null;
+        this.broadcastServerSideEvent = options.broadcastServerSideEvent ?? io.serverSideEmit?.bind(io) ?? null;
     }
 
     clearIo(): void {
         this.io = null;
         this.serverOwnedRpcForwarder = null;
-        this.broadcastSessionDelivery = null;
+        this.broadcastServerSideEvent = null;
+    }
+
+    /** Recovery enrolls peer deadlines without replaying content or heartbeat fanout. */
+    broadcastPresenceDeadline(observation: PresenceDeadlineNotification): void {
+        this.broadcastServerSideEvent?.(PRESENCE_DEADLINE_EVENT, observation);
     }
 
     /** The live Socket.IO adapter only; domain owners supply their currentness guard. */
@@ -199,6 +234,49 @@ class EventRouter {
         return () => { this.machineAccessLossListeners.delete(listener); };
     }
 
+    receiveMachineAccessLoss(input: MachineAccessLoss): void {
+        for (const listener of this.machineAccessLossListeners) listener(input);
+    }
+
+    private readonly signInPolicyChangeListeners = new Set<() => void>();
+
+    onSignInPolicyChange(listener: () => void): () => void {
+        this.signInPolicyChangeListeners.add(listener);
+        return () => { this.signInPolicyChangeListeners.delete(listener); };
+    }
+
+    receiveSignInPolicyChange(): void {
+        for (const listener of [...this.signInPolicyChangeListeners]) listener();
+    }
+
+    /** The Home sign-in policy changed: every node re-decides its connected Accounts. */
+    announceSignInPolicyChange(): void {
+        this.receiveSignInPolicyChange();
+        this.broadcastServerSideEvent?.(SIGN_IN_POLICY_CHANGED_EVENT, { v: 1 });
+    }
+
+    private readonly accountSignInRevokedListeners = new Set<(accountId: string) => void>();
+
+    onAccountSignInRevoked(listener: (accountId: string) => void): () => void {
+        this.accountSignInRevokedListeners.add(listener);
+        return () => { this.accountSignInRevokedListeners.delete(listener); };
+    }
+
+    receiveAccountSignInRevoked(accountId: string): void {
+        for (const listener of [...this.accountSignInRevokedListeners]) listener(accountId);
+    }
+
+    /**
+     * An offboarding verdict revoked this Account's sign-in: every node drops its cached sign-in
+     * result for it (local listeners plus the cluster notice, sent before the disconnect so a
+     * reconnect cannot reuse it), then its live sockets are disconnected cluster-wide.
+     */
+    revokeAccountSignIn(accountId: string): void {
+        this.receiveAccountSignInRevoked(accountId);
+        this.broadcastServerSideEvent?.(ACCOUNT_SIGN_IN_REVOKED_EVENT, { accountId });
+        this.disconnectAccountSockets(accountId);
+    }
+
     disconnectAccountSockets(accountId: string): void {
         if (this.io) {
             this.io.to([
@@ -213,13 +291,23 @@ class EventRouter {
         }
     }
 
-    disconnectAccountTerminalSockets(accountId: string): void {
+    disconnectSignInSockets(accountId: string, signInId: string): void {
         if (this.io) {
-            this.io.to(getAccountTerminalSocketRoom(accountId)).disconnectSockets(true);
+            this.io.to(getSignInRevocationSocketRoom(accountId, signInId)).disconnectSockets(true);
             return;
         }
         for (const connection of this.userConnections.get(accountId) ?? []) {
-            if (connection.socket.data.authTokenKind === "terminal") connection.socket.disconnect(true);
+            if (connection.socket.data.signInId === signInId) connection.socket.disconnect(true);
+        }
+    }
+
+    disconnectLegacySignInSockets(accountId: string): void {
+        if (this.io) {
+            this.io.to(getLegacySignInRevocationSocketRoom(accountId)).disconnectSockets(true);
+            return;
+        }
+        for (const connection of this.userConnections.get(accountId) ?? []) {
+            if (connection.socket.data.signedCredential?.legacySignIn) connection.socket.disconnect(true);
         }
     }
 
@@ -238,16 +326,53 @@ class EventRouter {
         }
     }
 
+    /** Presentation changes wake only this token and its children, after commit. */
+    emitApiTokenEmbedConfigChanged(params: Readonly<{ accountId: string; tokenId: string }>): void {
+        const payload = { type: 'api-token-embed-config-changed' } as const;
+        if (this.io) {
+            this.io.to(getApiTokenRevocationSocketRoom(params.tokenId)).emit('ephemeral', payload);
+            return;
+        }
+        for (const connection of this.userConnections.get(params.accountId) ?? []) {
+            const principal: VerifiedApiTokenPrincipal | undefined = connection.socket.data.apiTokenPrincipal;
+            if (principal && (principal.credentialId === params.tokenId || principal.parentTokenId === params.tokenId)) {
+                connection.socket.emit('ephemeral', payload);
+            }
+        }
+    }
+
+    /** Disconnects the Session-scoped sockets bound to these exact Machine/Session tuples, cluster-wide. */
+    disconnectSessionBoundSockets(bindings: readonly Readonly<{ accountId: string; machineId: string; sessionId: string }>[]): void {
+        if (bindings.length === 0) return;
+        if (this.io) {
+            this.io.to([...new Set(bindings.map(binding => getMachineBoundSessionSocketRoom(
+                binding.accountId, binding.sessionId, binding.machineId)))]).disconnectSockets(true);
+            return;
+        }
+        for (const binding of bindings) {
+            for (const connection of this.userConnections.get(binding.accountId) ?? []) {
+                if (connection.connectionType === "session-scoped" && connection.sessionId === binding.sessionId
+                    && connection.machineId === binding.machineId) connection.socket.disconnect(true);
+            }
+        }
+    }
+
     /** Disconnects exact-resource sockets through the configured cross-node adapter. */
     disconnectMachineAndSessionSockets(params: Readonly<{
         accountId: string;
         machineId: string;
+        signInId?: string | null;
         sessionBindings: readonly Readonly<{ accountId: string; sessionId: string }>[];
     }>): void {
-        for (const listener of this.machineAccessLossListeners) listener({ accountId: params.accountId, machineId: params.machineId });
+        const accessLoss = { accountId: params.accountId, machineId: params.machineId };
+        this.receiveMachineAccessLoss(accessLoss);
+        // RU2-SEC C2: clustered Homes must sweep previews on the node holding the in-flight mint or viewer.
+        this.broadcastServerSideEvent?.(MACHINE_ACCESS_LOSS_EVENT, accessLoss);
         if (this.io) {
             this.io.to([...new Set([
                 getMachineSocketRoom(params.accountId, params.machineId),
+                ...(params.signInId ? [getSignInRevocationSocketRoom(
+                    params.accountId, params.signInId)] : []),
                 ...params.sessionBindings.map((binding) => getMachineBoundSessionSocketRoom(
                     binding.accountId,
                     binding.sessionId,
@@ -266,6 +391,8 @@ class EventRouter {
             for (const connection of this.userConnections.get(accountId) ?? []) {
                 if (
                     (accountId === params.accountId && connection.connectionType === "machine-scoped" && connection.machineId === params.machineId)
+                    || (accountId === params.accountId && !!params.signInId
+                        && connection.socket.data.signInId === params.signInId)
                     || (
                         connection.connectionType === "session-scoped"
                         && connection.machineId === params.machineId
@@ -285,13 +412,24 @@ class EventRouter {
         payload: UpdatePayload;
         recipientFilter?: RecipientFilter;
         skipSenderConnection?: ClientConnection;
+        /** An Account wake: the first cursor its transaction committed (row-demand sockets get their page). */
+        accountChangeFromCursor?: number;
+        /** The rows that transaction stored for the Account; row-demand sockets receive them authorized. */
+        accountChangeRows?: readonly AccountChangeRowFacts[];
+        /** A Session write's committed access facts by recipient: this node's sockets are decided from them. */
+        deliveryAccess?: SessionDeliveryAccess;
     }): void | Promise<void> {
+        if (params.accountChangeFromCursor !== undefined && params.recipientFilter?.type === 'account-stored-content-v3') {
+            return this.emitAccountChangeWake({ userId: params.userId, fromCursor: params.accountChangeFromCursor,
+                rows: params.accountChangeRows, payload: params.payload, recipientFilter: params.recipientFilter });
+        }
         return this.emit({
             userId: params.userId,
             eventName: 'update',
             payload: params.payload,
             recipientFilter: params.recipientFilter || { type: 'all-user-authenticated-connections' },
-            skipSenderConnection: params.skipSenderConnection
+            skipSenderConnection: params.skipSenderConnection,
+            committedAccess: params.deliveryAccess?.get(params.userId),
         });
     }
 
@@ -361,8 +499,14 @@ class EventRouter {
             case 'user-machine-scoped-only':
                 return connection.connectionType === 'machine-scoped';
 
+            case 'legacy-account-profile':
+                return connection.connectionType !== 'session-scoped'
+                    && !readAccountStoredContentCompatibilityForSocket(connection.socket).supportsPluginDataProtocol;
+
             case 'account-stored-content-v3':
-                return readAccountStoredContentCompatibilityForSocket(connection.socket).supportsPluginDataProtocol;
+                return readAccountStoredContentCompatibilityForSocket(connection.socket).supportsPluginDataProtocol
+                    && (!filter.exceptSessionCurrentView || !this.shouldSendToConnection(connection,
+                        { type: 'all-interested-in-session', sessionId: filter.exceptSessionCurrentView }));
 
             case 'all-user-authenticated-connections':
                 // Send to all connection types (default behavior)
@@ -379,6 +523,9 @@ class EventRouter {
         payload: any;
         recipientFilter: RecipientFilter;
         skipSenderConnection?: ClientConnection;
+        /** Row-demand sockets receive their own authorized page from `emitAccountChangeWake`. */
+        exceptAccountChangeRowsSockets?: boolean;
+        committedAccess?: SessionDeliveryAccessRow;
     }): void | Promise<void> {
         if (params.recipientFilter.type === "all-interested-in-session") {
             return this.emitToCredentialQualifiedSessionConnections({
@@ -393,7 +540,22 @@ class EventRouter {
         if (this.io) {
             const skipSocketId = params.skipSenderConnection?.socket?.id;
             const target = this.getEmitterTargetForFilter(params.userId, params.recipientFilter);
-            const emitter = this.getEmitterForFilter(params.userId, params.recipientFilter);
+            let emitter = this.getEmitterForFilter(params.userId, params.recipientFilter);
+            if (params.recipientFilter.type === 'legacy-account-profile') {
+                emitter = emitter.except!(getAccountStoredContentV3SocketRoom(params.userId));
+            }
+            if (params.recipientFilter.type === 'account-stored-content-v3' && params.recipientFilter.exceptSessionCurrentView) {
+                // Use the very same audience as the current-view publication.
+                // Machines and other Session sockets retain their Account wake.
+                const coveredRooms = this.getEmitterTargetForFilter(params.userId,
+                    { type: 'all-interested-in-session', sessionId: params.recipientFilter.exceptSessionCurrentView });
+                for (const room of Array.isArray(coveredRooms) ? coveredRooms : [coveredRooms]) {
+                    if (emitter.except) emitter = emitter.except(room);
+                }
+            }
+            if (params.exceptAccountChangeRowsSockets && emitter.except) {
+                emitter = emitter.except(getAccountChangeRowsSocketRoom(params.userId));
+            }
             if (skipSocketId && typeof (emitter as any).except === "function") {
                 (emitter as any).except(skipSocketId).emit(params.eventName, params.payload);
             } else {
@@ -444,6 +606,9 @@ class EventRouter {
             if (!this.shouldSendToConnection(connection, params.recipientFilter)) {
                 continue;
             }
+            if (params.exceptAccountChangeRowsSockets && connection.socket.data?.accountChangeRows) {
+                continue;
+            }
 
             connection.socket.emit(params.eventName, params.payload);
             deliveredCount += 1;
@@ -467,6 +632,231 @@ class EventRouter {
     }
 
     /**
+     * The committed Account wake. The server is the authority for what each recipient may see, so a
+     * socket that declared change-row demand receives the rows this wake's transaction stored,
+     * authorized for that socket's own credential here at fan-out; every other socket keeps the bare
+     * wake. The rows come from the write itself: nothing re-reads the feed per wake.
+     */
+    private emitAccountChangeWake(params: {
+        userId: string;
+        /** First cursor the wake's transaction committed. */
+        fromCursor: number;
+        rows: readonly AccountChangeRowFacts[] | undefined;
+        payload: UpdatePayload;
+        recipientFilter: Extract<RecipientFilter, { type: 'account-stored-content-v3' }>;
+    }): void {
+        this.emit({ userId: params.userId, eventName: 'update', payload: params.payload,
+            recipientFilter: params.recipientFilter, exceptAccountChangeRowsSockets: true });
+        const delivery: AccountChangeRowsDeliveryV1 = {
+            v: 1, accountId: params.userId, fromCursor: params.fromCursor, toCursor: params.payload.seq,
+            ...(params.rows ? { rows: params.rows.map(row => ({ ...row, changedAt: row.changedAt.getTime() })) } : {}),
+            payload: params.payload,
+            recipientFilter: params.recipientFilter as AccountChangeRowsDeliveryV1['recipientFilter'],
+        };
+        if (this.io?.sessionDeliveryMode === "forward_only") {
+            // A headless publisher holds no sockets: every API node delivers to its own.
+            void Promise.resolve(this.broadcastServerSideEvent?.(ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, delivery)).catch((error: unknown) => {
+                log({ module: "websocket", level: "warn", error }, "Account change-row forwarding unavailable");
+            });
+            return;
+        }
+        if (this.io?.in) {
+            const localIo = this.io.local ?? { in: this.io.in.bind(this.io), to: this.io.to.bind(this.io) };
+            try {
+                this.broadcastServerSideEvent?.(ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, delivery);
+            } finally {
+                void this.receiveAccountChangeRowsDelivery(localIo, delivery);
+            }
+            return;
+        }
+        void this.enqueueAccountChangeRowsDelivery(delivery, async () => [...this.userConnections.get(params.userId) ?? []]
+            .filter(connection => connection.socket.data?.accountChangeRows)
+            .map(connection => ({ socket: connection.socket, clientType: connection.connectionType })), (recipients, payload) => {
+            for (const { socket } of recipients) (socket as Socket).emit('update', payload);
+        });
+    }
+
+    /** Each receiving node authorizes the wake's rows for its own row-demand sockets. */
+    async receiveAccountChangeRowsDelivery(localIo: LocalSocketRoomEmitter, rawDelivery: unknown): Promise<void> {
+        const delivery = parseAccountChangeRowsDelivery(rawDelivery);
+        if (!delivery) {
+            recordEventFanoutDrop({ eventName: "update", reason: "no_matching_connections" });
+            return;
+        }
+        await this.enqueueAccountChangeRowsDelivery(delivery, async () => {
+            const sockets = await localIo.in(getAccountChangeRowsSocketRoom(delivery.accountId)).fetchSockets();
+            return sockets.filter(socket => socket.data.userId === delivery.accountId && socket.data.accountChangeRows)
+                .map(socket => ({ socket, clientType: socket.data.clientType }));
+        }, (recipients, payload) => localIo.to(recipients.map(({ socket }) => socket.id)).emit('update', payload));
+    }
+
+    /**
+     * Per Account on this node, wakes are delivered in arrival order, recipients resolved in turn,
+     * so each socket's pages stay contiguous.
+     */
+    private enqueueAccountChangeRowsDelivery(delivery: AccountChangeRowsDeliveryV1,
+        resolveRecipients: () => Promise<readonly AccountChangeRowsRecipient[]>, send: SendAccountChangeRows): Promise<void> {
+        const previous = this.accountChangeRowsTails.get(delivery.accountId) ?? Promise.resolve();
+        const tail = previous.then(async () => this.deliverAccountChangeRows(delivery, await resolveRecipients(), send)).catch((error: unknown) => {
+            recordEventFanoutDrop({ eventName: "update", reason: "no_matching_connections" });
+            log({ module: "websocket", level: "warn", error }, "Account change-row delivery failed");
+        });
+        this.accountChangeRowsTails.set(delivery.accountId, tail);
+        void tail.then(() => {
+            if (this.accountChangeRowsTails.get(delivery.accountId) === tail) this.accountChangeRowsTails.delete(delivery.accountId);
+        });
+        return tail;
+    }
+
+    /**
+     * One wake for this node's row-demand sockets. The Account-wide facts of the rows (queued run ids)
+     * are read once per wake, and each distinct credential's Session access once per wake, through
+     * the feed's own owner; sockets sharing a credential share its page. A page covers its wake and
+     * any contiguous range proven empty for that socket's demand. A consumer still reads any gap
+     * the server couldn't cover (a wake the socket was excluded from, a settings-only allocation). A failed
+     * authorization sends the bare wake: the consumer reads the feed, whose own refusal stays the feed's.
+     */
+    private async deliverAccountChangeRows(
+        delivery: AccountChangeRowsDeliveryV1, recipients: readonly AccountChangeRowsRecipient[], send: SendAccountChangeRows,
+    ): Promise<void> {
+        const included: AccountChangeRowsRecipient[] = [];
+        // A socket the bare wake skips because that Session's current view reaches it still needs this
+        // wake's page, or its cursor gaps and it re-reads the feed; the page says the facts were pushed.
+        const coveredByView = new Set<AccountChangeRowsRecipient>();
+        const viewedSessionId = delivery.recipientFilter.exceptSessionCurrentView;
+        for (const recipient of recipients) {
+            const state = recipient.socket.data.accountChangeRows;
+            if (!state) continue;
+            // The canonical recipient filter decides exclusions; it reads only these connection facts.
+            const connection = { connectionType: recipient.clientType, machineId: recipient.socket.data.machineId,
+                sessionId: recipient.socket.data.sessionId, socket: recipient.socket } as unknown as ClientConnection;
+            if (this.shouldSendToConnection(connection, delivery.recipientFilter as RecipientFilter)) included.push(recipient);
+            else if (viewedSessionId && this.shouldSendToConnection(connection,
+                { ...delivery.recipientFilter, exceptSessionCurrentView: undefined } as RecipientFilter)) {
+                included.push(recipient);
+                coveredByView.add(recipient);
+            }
+        }
+        if (included.length === 0) return;
+        const payload = delivery.payload as UpdatePayload;
+        // A socket covered by the current view needs no bare wake: its consumer would only re-read.
+        const sendBare = (targets: readonly AccountChangeRowsRecipient[], includesOtherRows = false) => {
+            const eligible = includesOtherRows ? targets : targets.filter(target => !coveredByView.has(target));
+            if (eligible.length > 0) send(eligible, payload);
+        };
+        if (!delivery.rows) return sendBare(included);
+
+        // The feed's order and page boundary: a pushed page always carries `full` (its schema is the
+        // current page schema), so it is cut as the feed cuts a V4 read; a full page acknowledges only its last row.
+        const sorted = delivery.rows.map(row => ({ ...row, changedAt: new Date(row.changedAt) }))
+            .sort((left, right) => left.cursor - right.cursor || (left.kind < right.kind ? -1 : left.kind > right.kind ? 1 : 0)
+                || (left.entityId < right.entityId ? -1 : left.entityId > right.entityId ? 1 : 0));
+        const { rows, full } = cutAccountChangesPage(sorted, ACCOUNT_CHANGES_PAGE_LIMIT_V1, { supportsFull: true });
+        const nextCursor = full ? rows[rows.length - 1]!.cursor : delivery.toCursor;
+        const beforeWake = delivery.fromCursor - 1;
+
+        const groups = new Map<string, AccountChangeRowsGroup>();
+        const laterRows = full ? sorted.slice(rows.length) : [];
+        const selections = new Map<string, { visibleKindKey: string; visibleRows: AccountChangeRowFacts[]; hasLaterRows: boolean; hasSessions: boolean }>();
+        const afterByRecipient = new Map<AccountChangeRowsRecipient, number>();
+        const requiresCatchUp: AccountChangeRowsRecipient[] = [];
+        for (const recipient of included) {
+            const compatibility = readAccountStoredContentCompatibilityForSocket(recipient.socket);
+            const demand = recipient.socket.data.accountChangeRows!;
+            const visibleKinds = new Set<string>(demand.kinds.filter(kind => isAccountChangeRowVisibleToCompatibility({ kind }, compatibility)));
+            const selectionKey = [...visibleKinds].sort().join(',');
+            let selection = selections.get(selectionKey);
+            if (!selection) {
+                const visibleRows = rows.filter(row => visibleKinds.has(row.kind));
+                selection = { visibleRows, visibleKindKey: [...new Set(visibleRows.map(row => row.kind))].sort().join(','),
+                    hasLaterRows: laterRows.some(row => visibleKinds.has(row.kind)),
+                    hasSessions: visibleRows.some(row => row.kind === 'session') };
+                selections.set(selectionKey, selection);
+            }
+            let demandDelivery = this.accountChangeRowsDemandDelivery.get(demand);
+            if (!demandDelivery) this.accountChangeRowsDemandDelivery.set(demand, demandDelivery = {});
+            const skipped = demandDelivery.skipped;
+            const after = skipped?.through === beforeWake ? skipped.after : beforeWake;
+            if (selection.visibleRows.length === 0 && !selection.hasLaterRows) {
+                demandDelivery.skipped = { after, through: delivery.toCursor };
+                continue;
+            }
+            delete demandDelivery.skipped;
+            if (selection.visibleRows.length === 0) {
+                requiresCatchUp.push(recipient);
+                continue;
+            }
+            afterByRecipient.set(recipient, after);
+            const supportsWitness = compatibility.supportsSessionAccessWitnessProtocol;
+            let credentialKey = '';
+            if (supportsWitness && selection.hasSessions) {
+                // Row-demand admission belongs to an unrestricted socket. The
+                // verified credential facts are fixed for that demand's lifetime.
+                if (demandDelivery.sessionCredentialKey === undefined) {
+                    const { env: _env, ...credential } = readSessionAccessAuthenticationFromSocket(recipient.socket);
+                    demandDelivery.sessionCredentialKey = JSON.stringify(credential);
+                }
+                credentialKey = demandDelivery.sessionCredentialKey;
+            }
+            // Only an access-bearing page needs the socket's credential facts in its group key.
+            const key = `${selection.visibleKindKey}:${supportsWitness}:${credentialKey}`;
+            const group = groups.get(key);
+            if (group) group.recipients.push(recipient);
+            else groups.set(key, { recipients: [recipient], compatibility, socket: recipient.socket,
+                visibleKindKey: selection.visibleKindKey, visibleRows: selection.visibleRows });
+        }
+        const needsReads = [...groups.values()].some(group => group.visibleRows.some(row => row.kind === 'session'));
+        const pages = new Map<AccountChangeRowsGroup, ReturnType<typeof projectAccountChangesPage>>();
+        try {
+            const project = async (read?: <R>(operation: (tx: Tx) => Promise<R>, singleStatement?: boolean) => Promise<R>) => {
+                const pendingRunIdsBySessionId = read
+                    ? await read(tx => readAccountChangeRowsPendingRunIds(tx, delivery.accountId,
+                        [...groups.values()].flatMap(group => group.visibleRows)), true)
+                    : new Map<string, string[]>();
+                for (const group of groups.values()) {
+                    const sessionAccessResolutions = !group.compatibility.supportsSessionAccessWitnessProtocol ? undefined
+                        : read && group.visibleRows.some(row => row.kind === 'session')
+                            ? await read(tx => readAccountChangeRowsSessionAccess(tx, delivery.accountId, group.visibleRows,
+                                () => readSessionAccessAuthenticationFromSocket(group.socket)))
+                            : [];
+                    pages.set(group, projectAccountChangesPage({ visibleRows: group.visibleRows, after: beforeWake, nextCursor, full,
+                        pendingRunIdsBySessionId, sessionAccessResolutions }));
+                }
+            };
+            if (needsReads) await withAccountChangesReads(project);
+            else await project();
+        } catch (error) {
+            log({ module: "websocket", level: "warn", error }, "Account change-row authorization failed; sending the bare wake");
+            requiresCatchUp.push(...[...groups.values()].flatMap(group => group.recipients.filter(target => !coveredByView.has(target))));
+            return sendBare(requiresCatchUp, true);
+        }
+        const broadcasts = new Map<string, Readonly<{ payload: UpdatePayload; recipients: AccountChangeRowsRecipient[] }>>();
+        for (const [group, page] of pages) {
+            if (page.status !== 'ok') {
+                requiresCatchUp.push(...group.recipients.filter(target => !coveredByView.has(target)));
+                continue;
+            }
+            // Every other field comes from the same committed row set. The
+            // projected witness is the only credential-specific fact in a page.
+            const projectionKey = `${group.visibleKindKey}:${JSON.stringify(page.page.sessionAccessWitness)}`;
+            for (const recipient of group.recipients) {
+                const after = afterByRecipient.get(recipient)!;
+                const covered = coveredByView.has(recipient);
+                const key = `${after}:${covered}:${projectionKey}`;
+                const batch = broadcasts.get(key);
+                if (batch) batch.recipients.push(recipient);
+                else {
+                    const pushed: PushedAccountChangesPageV1 = { v: 1, after, page: page.page };
+                    broadcasts.set(key, { recipients: [recipient], payload: { ...payload, body: { ...payload.body, rows: pushed,
+                        ...(covered ? { rowFactsPushedSessionId: viewedSessionId } : {}) } } });
+                }
+            }
+        }
+        sendBare(requiresCatchUp, true);
+        for (const batch of broadcasts.values()) send(batch.recipients, batch.payload);
+    }
+
+    /**
      * Session content/effects are authorized per admitted socket credential. Account rooms are
      * deliberately not an authorization boundary: one Account may hold two differently-qualified
      * credentials. The Lane 03 owner re-evaluates current provider/link/connection state here.
@@ -477,6 +867,8 @@ class EventRouter {
         eventName: SocketRoomEventName;
         payload: unknown;
         skipSenderConnection?: ClientConnection;
+        /** The write's committed access row for this Account; only this node's own sockets use it. */
+        committedAccess?: SessionDeliveryAccessRow;
     }): Promise<void> {
         const payloadType = resolveEventFanoutPayloadType(params.payload);
         const payloadBytes = shouldSampleEventFanoutPayloadBytes()
@@ -489,12 +881,12 @@ class EventRouter {
                 // publisher still requires a live Session before forwarding routing intent.
                 const exists = await inTx(tx => tx.session.findUnique({
                     where: { id: params.sessionId }, select: { id: true },
-                }), { readOnly: true });
+                }), { readOnly: true, singleStatementRead: true });
                 if (!exists) return;
-                if (!this.io.forwardCredentialQualifiedSessionDelivery) {
+                if (!this.broadcastServerSideEvent) {
                     throw new Error("Protected Session forwarding is unavailable");
                 }
-                await this.io.forwardCredentialQualifiedSessionDelivery({
+                await this.broadcastServerSideEvent(CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT, {
                     v: 1,
                     accountId: params.userId,
                     sessionId: params.sessionId,
@@ -520,9 +912,9 @@ class EventRouter {
                     to: this.io.to.bind(this.io),
                 };
                 try {
-                    this.broadcastSessionDelivery?.(delivery);
+                    this.broadcastServerSideEvent?.(CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT, delivery);
                 } finally {
-                    await this.receiveCredentialQualifiedSessionDelivery(localIo, delivery);
+                    await this.receiveCredentialQualifiedSessionDelivery(localIo, delivery, params.committedAccess);
                 }
                 return;
             }
@@ -530,13 +922,15 @@ class EventRouter {
             const deliveredCount = await this.emitToQualifiedSessionSockets({
                 accountId: params.userId,
                 sessionId: params.sessionId,
+                committedAccess: params.committedAccess,
+                live: classifyLiveSessionDelivery(params.eventName, params.payload),
                 sockets: [...this.userConnections.get(params.userId) ?? []]
                     .filter(connection => connection !== params.skipSenderConnection && this.shouldSendToConnection(connection, {
                         type: "all-interested-in-session", sessionId: params.sessionId,
-                    }))
+                    }) && socketConsumesSessionDelivery(connection.socket.data, params.eventName, params.payload))
                     .map(connection => connection.socket),
-                emit: socket => {
-                    const payload = projectSessionDeliveryForSocket(socket.data, params.sessionId, params.eventName, params.payload);
+                emit: (socket, isSessionOwner, metadataLayoutVersion) => {
+                    const payload = projectSessionDeliveryForSocket(socket.data, params.sessionId, params.eventName, params.payload, isSessionOwner, metadataLayoutVersion);
                     if (payload === null) return false;
                     socket.emit(params.eventName, payload);
                     return true;
@@ -565,6 +959,8 @@ class EventRouter {
     async receiveCredentialQualifiedSessionDelivery(
         localIo: LocalSocketRoomEmitter,
         rawDelivery: unknown,
+        /** Publishing node only: its own write's committed access row (never part of the envelope). */
+        committedAccess?: SessionDeliveryAccessRow,
     ): Promise<void> {
         const delivery = parseCredentialQualifiedSessionDelivery(rawDelivery);
         if (!delivery) {
@@ -572,7 +968,7 @@ class EventRouter {
             return;
         }
         try {
-            await this.emitToQualifiedSocketsOnReceivingNode(localIo, delivery);
+            await this.emitToQualifiedSocketsOnReceivingNode(localIo, delivery, committedAccess);
         } catch (error) {
             recordEventFanoutDrop({ eventName: delivery.eventName, reason: "no_matching_connections" });
             log(
@@ -585,31 +981,48 @@ class EventRouter {
     private async emitToQualifiedSocketsOnReceivingNode(
         localIo: LocalSocketRoomEmitter,
         delivery: CredentialQualifiedSessionDeliveryV1,
+        committedAccess?: SessionDeliveryAccessRow,
     ): Promise<void> {
         const sockets = await localIo.in([
             `session:${delivery.sessionId}:${delivery.accountId}`,
             `user-scoped:${delivery.accountId}`,
         ]).fetchSockets();
+        const live = classifyLiveSessionDelivery(delivery.eventName, delivery.payload);
+        // Socket.IO encodes once per emit, so sockets sharing a projected payload share one emit.
+        // Live events keep their per-socket emit, in admission order.
+        const socketIdsByPayload = new Map<unknown, string[]>();
         const deliveredCount = await this.emitToQualifiedSessionSockets({
             accountId: delivery.accountId,
             sessionId: delivery.sessionId,
+            committedAccess,
+            live,
             sockets: sockets.filter(socket => socket.id !== delivery.skipSocketId
                 && socket.data.userId === delivery.accountId
                 && socket.data.clientType !== "machine-scoped"
                 && (socket.data.clientType !== "session-scoped"
                     || socket.data.sessionId === delivery.sessionId
-                    || socket.data.sessionScopedBinding?.sessionId === delivery.sessionId)),
-            emit: socket => {
+                    || socket.data.sessionScopedBinding?.sessionId === delivery.sessionId)
+                && socketConsumesSessionDelivery(socket.data, delivery.eventName, delivery.payload)),
+            emit: (socket, isSessionOwner, metadataLayoutVersion) => {
                 try {
-                    const payload = projectSessionDeliveryForSocket(socket.data, delivery.sessionId, delivery.eventName, delivery.payload);
+                    const payload = projectSessionDeliveryForSocket(socket.data, delivery.sessionId, delivery.eventName, delivery.payload, isSessionOwner, metadataLayoutVersion);
                     if (payload === null) return false;
-                    localIo.to(socket.id).emit(delivery.eventName, payload);
+                    if (live) {
+                        localIo.to(socket.id).emit(delivery.eventName, payload);
+                        return true;
+                    }
+                    const socketIds = socketIdsByPayload.get(payload);
+                    if (socketIds) socketIds.push(socket.id);
+                    else socketIdsByPayload.set(payload, [socket.id]);
                     return true;
                 } catch {
                     return false;
                 }
             },
         });
+        for (const [payload, socketIds] of socketIdsByPayload) {
+            localIo.to(socketIds).emit(delivery.eventName, payload);
+        }
         recordEventFanoutEmit({
             eventName: delivery.eventName,
             filterType: "all-interested-in-session",
@@ -620,25 +1033,41 @@ class EventRouter {
         });
     }
 
-    /** One delivery snapshot shares structural facts, never a credential's access decision. */
+    /**
+     * One delivery snapshot shares structural facts, never a credential's access decision.
+     * A publisher's live event is admitted by the consumption owner, which holds each
+     * socket's answer until the Session access-change push retires it, so only durable
+     * deliveries are decided here, and a refusal here withdraws that socket's live delivery
+     * too. The publisher's held audience names the Accounts. A write that hands over its committed
+     * access row (`SessionDeliveryAccess`) is decided from that row, with no Session read here.
+     */
     private async emitToQualifiedSessionSockets<S extends SessionDeliverySocket>(params: Readonly<{
         accountId: string;
         sessionId: string;
+        committedAccess?: SessionDeliveryAccessRow;
+        live: ReturnType<typeof classifyLiveSessionDelivery>;
         sockets: readonly S[];
-        emit: (socket: S) => boolean;
+        emit: (socket: S, isSessionOwner: boolean, metadataLayoutVersion: number) => boolean;
     }>): Promise<number> {
+        if (params.live) {
+            let deliveredCount = 0;
+            for (const socket of params.sockets) {
+                if (await admitLiveSessionDelivery(socket, params.accountId, params.sessionId, params.live) && params.emit(socket, false, 0)) {
+                    deliveredCount += 1;
+                }
+            }
+            return deliveredCount;
+        }
         if (params.sockets.length === 0) return 0;
-        const qualifiedSockets = await readSnapshotWithCurrentAdmission(async tx => {
-            const row = await tx.session.findUnique({
-                where: { id: params.sessionId },
-                select: buildSessionAccessProjectionSelect(params.accountId),
-            });
-            const qualified: S[] = [];
-            if (!row) return qualified;
+        const select = { ...buildSessionAccessProjectionSelect(params.accountId), metadataLayoutVersion: true } as const;
+        const decide = async (reader: Tx, row: Prisma.SessionGetPayload<{ select: typeof select }> | null) => {
+            const qualified: { socket: S; isSessionOwner: boolean; metadataLayoutVersion: number }[] = [];
+            const refused: S[] = [];
+            if (!row) return { qualified, refused };
             for (const socket of params.sockets) {
                 let decision: Awaited<ReturnType<typeof resolveSessionAccessForOperation>>;
                 try {
-                    decision = await resolveSessionAccessForOperation(tx, {
+                    decision = await resolveSessionAccessForOperation(reader, {
                         accountId: params.accountId,
                         sessionId: params.sessionId,
                         authentication: readSessionAccessAuthenticationFromSocket(socket),
@@ -648,30 +1077,35 @@ class EventRouter {
                     // One malformed or stale credential cannot suppress another socket's delivery.
                     continue;
                 }
-                if (decision.status !== "allowed" || !decision.access.capabilities.readTranscript) continue;
-                qualified.push(socket);
-            }
-            return qualified;
-        }, async (tx, captured) => {
-            const current: S[] = [];
-            for (const socket of captured) {
-                try {
-                    const decision = await resolveSessionAccessForOperation(tx, {
-                        accountId: params.accountId, sessionId: params.sessionId,
-                        authentication: readSessionAccessAuthenticationFromSocket(socket), capability: "readTranscript",
-                    });
-                    if (decision.status === "allowed") current.push(socket);
-                } catch {
-                    // A stale credential only suppresses its own delivery.
+                if (decision.status !== "allowed" || !decision.access.capabilities.readTranscript) {
+                    refused.push(socket);
+                    continue;
                 }
+                qualified.push({ socket, isSessionOwner: decision.access.level === "owner", metadataLayoutVersion: row.metadataLayoutVersion });
             }
-            return current;
-        });
-        let deliveredCount = 0;
-        for (const socket of qualifiedSockets) {
-            if (params.emit(socket)) deliveredCount += 1;
-        }
-        return deliveredCount;
+            return { qualified, refused };
+        };
+        // Most deliveries are decided from the Session row alone, and one statement is its own
+        // snapshot: no transaction frame. A decision that reads anything more (a runtime principal,
+        // Team qualification, content disclosure) discards this pass, even if its reader swallowed
+        // the refusal, and the whole delivery is decided again inside one read snapshot.
+        let readBeyondRow = false;
+        const rowOnlyReader = new Proxy({}, { get() {
+            readBeyondRow = true;
+            throw new Error("Session delivery decision needs a read snapshot");
+        } }) as Tx;
+        const rowOnly = await decide(rowOnlyReader, params.committedAccess ?? await inReadSnapshot(tx => tx.session.findUnique({
+            where: { id: params.sessionId }, select: withSessionContentSelect(select),
+        }).then(decodeSessionStoredContent), {
+            // The access row loads relations: one joined statement where Prisma's relationJoins exist,
+            // separate queries on SQLite, which keeps their shared snapshot.
+            singleStatementRead: getDbProviderFromEnv(process.env, "postgres") !== "sqlite",
+        }));
+        const decided = !readBeyondRow ? rowOnly : await captureReadSnapshot(async tx => decide(tx,
+            await tx.session.findUnique({ where: { id: params.sessionId }, select: withSessionContentSelect(select) }).then(decodeSessionStoredContent)));
+        for (const socket of decided.refused) withdrawSessionConsumption(socket, params.sessionId);
+        return decided.qualified.filter(({ socket, isSessionOwner, metadataLayoutVersion }) =>
+            params.emit(socket, isSessionOwner, metadataLayoutVersion)).length;
     }
 
     private getEmitterTargetForFilter(userId: string, filter: RecipientFilter): string | string[] {
@@ -686,6 +1120,8 @@ class EventRouter {
                 return `machine:${filter.machineId}:${userId}`;
             case "user-machine-scoped-only":
                 return getUserMachinesSocketRoom(userId);
+            case "legacy-account-profile":
+                return [`user-scoped:${userId}`, getUserMachinesSocketRoom(userId)];
             case "account-stored-content-v3":
                 return getAccountStoredContentV3SocketRoom(userId);
             case "all-user-authenticated-connections":

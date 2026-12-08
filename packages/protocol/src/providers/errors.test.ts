@@ -2,9 +2,86 @@ import { describe, expect, it } from 'vitest';
 
 import { ProviderBindingCompatibilityV1Schema } from './compatibility/v1.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
+import { RPC_ERROR_CODES, RpcError } from '../rpc/errors.js';
 
 describe('provider stable errors and compatibility envelopes', () => {
+  it('retains the exact Connected Account target and connection context through failure normalization', () => {
+    const target = { kind: 'account' as const,
+      account: { service: { pluginId: 'acme.native', localId: 'login' }, accountId: 'account-a' } };
+    const error = { ...createProviderErrorV1('agent_error'), connectedAccountTarget: target };
+    expect(ProviderErrorV1Schema.parse(error)).toEqual(error);
+    expect(providerErrorFromRpcFailure(error)).toEqual(error);
+    expect(providerErrorFromRpcFailure(createProviderErrorV1('agent_error', { sourceProfileId: 'launch-profile' }), { connectionId: 'pc_actual' }))
+      .toMatchObject({ connectionId: 'pc_actual', sourceProfileId: 'launch-profile' });
+  });
+  it('preserves a required model choice and its existing recovery through the wire reader', () => {
+    const error = { v: 1, code: 'model_selection_required', retryable: false, action: 'choose_model' };
+    expect(ProviderErrorV1Schema.parse(error)).toEqual(error);
+    expect(providerErrorFromRpcFailure(error)).toEqual(error);
+  });
+  it('retains the shared Action cause and request identity through Provider failure normalization', () => {
+    const failure = { ok: false, errorCode: 'action_failed', error: 'private vendor prose', requestId: 'request-provider-read',
+      failureCause: { phase: 'providers.connections.describe', errorClass: 'Error', errorCode: 'provider_endpoint_unreachable', httpStatus: null } };
+    expect(providerErrorFromRpcFailure(failure, { connectionId: 'pc_a', machineId: 'machine-a' })).toMatchObject({
+      code: 'provider_endpoint_unreachable', requestId: failure.requestId, connectionId: 'pc_a', machineId: 'machine-a', retryable: true,
+    });
+    expect(JSON.stringify(providerErrorFromRpcFailure(failure))).not.toContain(failure.error);
+  });
+
+  it('retains an Action request ID alongside the typed Provider detail and transport cause', () => {
+    const failure = { ok: false, errorCode: 'provider_connection_invalid', error: 'private text', requestId: 'request-provider-detail',
+      details: createProviderErrorV1('provider_connection_invalid', { connectionId: 'pc_a', reason: 'managed_purpose_bindings_missing' }) };
+    expect(providerErrorFromRpcFailure(failure)).toMatchObject({ ...failure.details, requestId: failure.requestId });
+    expect(providerErrorFromRpcFailure({ ...failure, details: undefined, errorCode: 'ECONNREFUSED' })).toMatchObject({
+      code: 'machine_offline', requestId: failure.requestId,
+    });
+  });
+
+  it('keeps a typed daemon cause that has no Provider recovery code in the shared failure carrier', () => {
+    const caught = Object.assign(new Error('private daemon prose'), {
+      code: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', requestId: 'request-daemon-provider',
+    });
+    const error = providerErrorFromRpcFailure(caught);
+    expect(error).toMatchObject({ code: 'agent_error', requestId: caught.requestId,
+      failureCause: { errorCode: caught.code, phase: 'dispatch' } });
+    expect(providerErrorFromRpcFailure({ ok: false, errorCode: 'agent_error', error: 'unavailable',
+      requestId: 'request-action-provider', details: error,
+      failureCause: { phase: 'providers.connections.describe', errorClass: 'Error', errorCode: 'agent_error', httpStatus: null },
+    })).toMatchObject({ requestId: 'request-action-provider', failureCause: { errorCode: caught.code } });
+    expect(JSON.stringify(error)).not.toContain(caught.message);
+  });
+
+  it('keeps a Machine RPC access refusal distinct from an Agent failure', () => {
+    const context = { connectionId: 'pc_a', machineId: 'machine-a' };
+    expect(providerErrorFromRpcFailure(new RpcError('private refusal text', RPC_ERROR_CODES.FORBIDDEN), context))
+      .toMatchObject(createProviderErrorV1('provider_machine_grant_stale', context));
+  });
+  it('offers Retry when Machine transport discovery cannot reach a Provider read', () => {
+    const failure = new RpcError('transport unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
+    expect(providerErrorFromRpcFailure(failure, { machineId: 'machine-a' })).toMatchObject(
+      createProviderErrorV1('provider_machine_unavailable', { machineId: 'machine-a' }),
+    );
+  });
+  it('offers transport recovery for a control socket connect timeout before Agent dispatch', () => {
+    const cause = { phase: 'dispatch', errorClass: 'Error', errorCode: 'socket_connect_timeout', httpStatus: null };
+    const caught = Object.assign(new Error('Socket connect timeout after 10000ms'), { code: cause.errorCode });
+    const context = { machineId: 'machine-a' };
+    for (const failure of [caught, { ok: false, errorCode: 'action_failed', error: 'unavailable', failureCause: cause }]) {
+      expect(providerErrorFromRpcFailure(failure, context)).toMatchObject({
+        code: 'provider_machine_unavailable', machineId: context.machineId, retryable: true, action: 'retry',
+        failureCause: { errorCode: cause.errorCode },
+      });
+    }
+  });
+  it('keeps an explicit unsupported model option refusal non-retryable through the wire reader', () => {
+    const error = { v: 1, code: 'provider_model_config_option_unsupported',
+      retryable: false, action: 'choose_model', connectionId: 'pc_a' };
+    expect(ProviderErrorV1Schema.safeParse(error).success).toBe(true);
+    expect(providerErrorFromRpcFailure(error)).toEqual(error);
+    expect(ProviderErrorV1Schema.safeParse({ ...error, retryable: true }).success).toBe(false);
+  });
   it('keeps an unavailable Account catalog retryable without treating it as an Agent failure', () => {
     const failure = Object.assign(new Error('provider_catalog_unavailable'), {
       code: 'provider_catalog_unavailable', details: { status: 'unavailable', reason: 'unreachable' },
@@ -13,6 +90,22 @@ describe('provider stable errors and compatibility envelopes', () => {
       code: 'provider_catalog_unavailable', connectionId: 'pc_a', retryable: true, action: 'retry',
     });
   });
+  it.each([
+    ['provider_catalog_unavailable', 'database_transaction_timeout', 'provider_catalog_unavailable', 'retry', true],
+    ['provider_catalog_outcome_unknown', 'ECONNRESET', 'provider_rpc_mutation_outcome_unknown', 'review_current_state', false],
+    ['provider_rpc_mutation_outcome_unknown', 'agent_timeout', 'provider_rpc_mutation_outcome_unknown', 'review_current_state', false],
+  ])('preserves %s recovery with %s in the Action diagnostic', (errorCode, causeCode, code, action, retryable) => {
+    const failureCause = { phase: 'providers.connections.save', errorClass: 'Error', errorCode: causeCode, httpStatus: 503 };
+    const error = createActionExecuteFailureError({
+      ok: false, errorCode, error: 'private upstream prose', requestId: 'provider-request', failureCause,
+    });
+    const presented = providerErrorFromRpcFailure(error, { connectionId: 'pc_actual' });
+    expect(presented).toMatchObject({
+      code, action, retryable, connectionId: 'pc_actual', requestId: 'provider-request', failureCause,
+    });
+    expect(JSON.stringify(presented)).not.toContain(error.message);
+  });
+
   it('classifies unwrapped machine transport failures without hiding unknown causes', () => {
     for (const failure of [new Error('offline'), new Error('machine_offline')]) {
       expect(providerErrorFromRpcFailure(failure)).toMatchObject({ code: 'machine_offline', retryable: true, action: 'retry' });
@@ -52,6 +145,29 @@ describe('provider stable errors and compatibility envelopes', () => {
     expect(createProviderErrorV1('provider_connection_invalid')).toMatchObject({
       code: 'provider_connection_invalid', retryable: false, action: 'review_connection',
     });
+  });
+
+  it('preserves a closed invalid-connection reason through the wire reader without changing recovery', () => {
+    const error = { ...createProviderErrorV1('provider_connection_invalid', { connectionId: 'pc_gateway' }),
+      reason: 'managed_purpose_bindings_missing' };
+    expect(ProviderErrorV1Schema.parse(error)).toEqual(error);
+    expect(providerErrorFromRpcFailure(error)).toEqual(error);
+    expect(ProviderErrorV1Schema.safeParse({ ...error, reason: 'raw provider failure' }).success).toBe(false);
+    expect(ProviderErrorV1Schema.safeParse({ ...error, code: 'provider_connection_not_found', action: 'choose_connection' }).success).toBe(false);
+  });
+
+  it('carries the Saved Secret owner admission reason only on Saved Secret refusals', () => {
+    const error = { ...createProviderErrorV1('provider_secret_missing', { connectionId: 'pc_gateway' }),
+      savedSecretReason: 'reference_deleted' };
+    expect(ProviderErrorV1Schema.parse(error)).toEqual(error);
+    expect(providerErrorFromRpcFailure(error)).toEqual(error);
+    expect(createProviderErrorV1('provider_secret_unavailable', { savedSecretReason: 'reference_unavailable' }))
+      .toMatchObject({ code: 'provider_secret_unavailable', savedSecretReason: 'reference_unavailable' });
+    expect(createProviderErrorV1('provider_binding_changed', { savedSecretReason: 'reference_stale' }))
+      .toMatchObject({ code: 'provider_binding_changed', savedSecretReason: 'reference_stale' });
+    expect(ProviderErrorV1Schema.safeParse({ ...error, savedSecretReason: 'raw failure' }).success).toBe(false);
+    expect(ProviderErrorV1Schema.safeParse({ ...createProviderErrorV1('provider_endpoint_unreachable'),
+      savedSecretReason: 'reference_deleted' }).success).toBe(false);
   });
 
   it('keeps a temporarily unavailable Provider credential distinct from authoritative absence', () => {
@@ -104,13 +220,13 @@ describe('provider stable errors and compatibility envelopes', () => {
   it('preserves uncertain Account catalogue writes as non-retryable current-state review', () => {
     const code = 'provider_catalog_outcome_unknown';
     expect(providerErrorFromRpcFailure(Object.assign(new Error(code), { code }), { connectionId: 'pc_a' }))
-      .toEqual(createProviderErrorV1('provider_rpc_mutation_outcome_unknown', { connectionId: 'pc_a' }));
+      .toMatchObject(createProviderErrorV1('provider_rpc_mutation_outcome_unknown', { connectionId: 'pc_a' }));
   });
 
   it('keeps an Account catalogue CAS conflict distinct from an Agent failure', () => {
     expect(providerErrorFromRpcFailure(Object.assign(new Error('provider_catalog_conflict'), {
       code: 'provider_catalog_conflict',
-    }), { connectionId: 'pc_a' })).toEqual(createProviderErrorV1('provider_connection_changed', { connectionId: 'pc_a' }));
+    }), { connectionId: 'pc_a' })).toMatchObject(createProviderErrorV1('provider_connection_changed', { connectionId: 'pc_a' }));
   });
 
   it('represents an Agent runtime prerequisite refusal without overloading binding continuity', () => {
@@ -208,7 +324,7 @@ describe('provider stable errors and compatibility envelopes', () => {
     }).success).toBe(false);
     expect(ProviderErrorV1Schema.safeParse({
       v: 1, code: 'provider_endpoint_rate_limited', retryable: true, action: 'retry', retryAfterMs: 86_400_001,
-    }).success).toBe(false);
+    }).success).toBe(true);
     expect(ProviderErrorV1Schema.safeParse({
       v: 1, code: 'provider_endpoint_unreachable', retryable: true, action: 'retry', retryAfterMs: 10,
     }).success).toBe(false);

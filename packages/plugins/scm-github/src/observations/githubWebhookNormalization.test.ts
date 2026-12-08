@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   GithubWebhookPayloadError,
+  normalizeGithubPullRequestLifecycle,
   normalizeGithubWebhookDelivery,
 } from './githubWebhookNormalization.js';
 
@@ -18,8 +19,97 @@ const issueCommentPayload = {
   },
 };
 const defaultReceivedAtMs = Date.parse('2026-08-10T12:10:00Z');
+const pullRequestSourceFacts = {
+  user: { id: 99, login: 'octocat', type: 'User' },
+  head: { sha: 'a'.repeat(40), ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
+  base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } },
+};
 
 describe('GitHub webhook normalization', () => {
+  it('carries explicit draft status to project automation without guessing when GitHub omits it', () => {
+    const facts = { ...pullRequestSourceFacts, id: 455, number: 33 };
+    const draft = normalizeGithubPullRequestLifecycle({ ...facts, draft: true }, 'opened');
+    const ready = normalizeGithubPullRequestLifecycle({ ...facts, draft: false }, 'ready_for_review');
+    const unavailable = normalizeGithubPullRequestLifecycle(facts, 'opened');
+
+    expect(draft).toHaveProperty('draft', true);
+    expect(ready).toMatchObject({ draft: false, action: 'synchronize' });
+    expect(unavailable).not.toHaveProperty('draft');
+  });
+
+  it.each([
+    ['OWNER', 'internal'], ['MEMBER', 'internal'], ['COLLABORATOR', 'internal'],
+    ['CONTRIBUTOR', 'external'], ['FIRST_TIMER', 'external'], ['FIRST_TIME_CONTRIBUTOR', 'external'], ['NONE', 'external'],
+    [undefined, 'unknown'], ['NEW_PROVIDER_VALUE', 'unknown'],
+  ])('projects author association %s without inferring membership from repository or actor kind', (association, expected) => {
+    const pullRequest = normalizeGithubPullRequestLifecycle({
+      ...pullRequestSourceFacts, id: 455, number: 33, author_association: association,
+    }, 'opened');
+    expect(pullRequest).toMatchObject({ authorAssociation: expected });
+  });
+  it.each([['opened', 33], ['reopened', 33], ['synchronize', 34], ['closed', 33], ['merged', 33]] as const)(
+    'projects %s PR %s with its exact target and head without using the sender as author', (action, number) => {
+      const delivery = normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: `pr-${action}`, receivedAtMs: defaultReceivedAtMs,
+        rawBody: new TextEncoder().encode(JSON.stringify({ action: action === 'merged' ? 'closed' : action,
+          repository: { id: 77, full_name: 'acme/widgets' },
+          sender: { id: 999, login: 'other-person', type: 'User' },
+          pull_request: { id: 455, number, title: 'Preview', merged: action === 'merged',
+            created_at: '2026-08-10T12:04:05Z', updated_at: '2026-08-10T12:05:06Z',
+            closed_at: '2026-08-10T12:05:06Z', merged_at: '2026-08-10T12:05:06Z', merge_commit_sha: 'c'.repeat(40),
+            user: { id: 99, login: 'octocat', type: 'User' },
+            head: { sha: 'a'.repeat(40), ref: 'preview', repo: { id: 78, full_name: 'Octocat/Widgets' } },
+            base: { ref: 'main', repo: { id: 77, full_name: 'Acme/Widgets' } },
+          } })) });
+      expect(delivery.automationEvents).toContainEqual(expect.objectContaining({
+        eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' },
+        payload: { repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' }, pullRequest: {
+          id: '455', number, title: 'Preview', action, headSha: 'a'.repeat(40), headRef: 'preview', baseRef: 'main',
+          baseRepository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' },
+          headRepository: { kind: 'github', deployment: 'https://github.com', repository: 'octocat/widgets' },
+          author: { id: '99', login: 'octocat', kind: 'human' },
+          authorAssociation: 'unknown',
+        }, reviewTarget: { entryRef: { source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' },
+          kindId: 'pull-request', collisionScope: 'github:77', entryId: String(number) },
+          lastKnownLocator: { v: 1, routingToken: 'acme/widgets', displayPath: `acme/widgets#${number}` },
+          comparisonSource: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/widgets',
+            number, headOid: 'a'.repeat(40) } } } },
+      }));
+    },
+  );
+  it('retains a closed pull request with a deleted source repository and rejects a shortened head SHA', () => {
+    const delivery = (sha: string) => normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'deleted-head', receivedAtMs: defaultReceivedAtMs,
+      rawBody: new TextEncoder().encode(JSON.stringify({ action: 'closed', repository: { id: 77, full_name: 'acme/widgets' },
+        pull_request: { ...pullRequestSourceFacts, id: 455, number: 33, merged: false, closed_at: '2026-08-10T12:05:06Z',
+          head: { ...pullRequestSourceFacts.head, repo: null, sha } } })) });
+    expect(delivery('a'.repeat(40)).automationEvents).toEqual([expect.objectContaining({ payload: expect.objectContaining({
+      pullRequest: expect.objectContaining({ action: 'closed', headRepository: null, headSha: 'a'.repeat(40) }),
+    }) })]);
+    expect(() => delivery('a'.repeat(7))).toThrow();
+  });
+  it.each(['repository', 'author'] as const)('keeps webhook %s facts mandatory despite the shorter Events API shape', missing => {
+    const { user: _user, ...withoutUser } = pullRequestSourceFacts;
+    const pullRequest = { id: 455, number: 33,
+      ...(missing === 'author' ? withoutUser : { ...pullRequestSourceFacts,
+        base: { ref: 'main', repo: { id: 77, name: 'widgets', url: 'https://api.github.com/repos/acme/widgets' } } }),
+    };
+    expect(() => normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'short-webhook',
+      receivedAtMs: defaultReceivedAtMs, rawBody: new TextEncoder().encode(JSON.stringify({ action: 'reopened',
+        repository: { id: 77, full_name: 'acme/widgets' }, sender: { id: 99, login: 'fixture-actor', type: 'User' }, pull_request: pullRequest,
+      })) })).toThrow(GithubWebhookPayloadError);
+  });
+  it.each(['requested', 'approved', 'rejected'])('projects deployment_review/%s only to its exact delivered run', action => {
+    const delivery = normalizeGithubWebhookDelivery({ eventType: 'deployment_review', providerDeliveryId: 'review-1', receivedAtMs: defaultReceivedAtMs,
+      rawBody: new TextEncoder().encode(JSON.stringify({ action, repository: { id: 77, full_name: 'acme/widgets' }, workflow_run: { id: 81 } })) });
+    expect(delivery).toHaveProperty('deploymentRun', { repositoryId: '77', repositoryNameWithOwner: 'acme/widgets', runId: '81' });
+    expect(delivery.automationEvent).toBeNull();
+  });
+
+  it('projects workflow_run completion to the same exact-run wake and ignores a nullable deployment run', () => {
+    const normalize = (eventType: string, workflow_run: unknown) => normalizeGithubWebhookDelivery({ eventType, providerDeliveryId: 'run-1', receivedAtMs: defaultReceivedAtMs,
+      rawBody: new TextEncoder().encode(JSON.stringify({ action: 'completed', repository: { id: 77, full_name: 'acme/widgets' }, workflow_run })) });
+    expect(normalize('workflow_run', { id: 81 })).toHaveProperty('deploymentRun', { repositoryId: '77', repositoryNameWithOwner: 'acme/widgets', runId: '81' });
+    expect(normalize('deployment_review', null).automationEvent).toBeNull();
+  });
   it('parses a verified delivery exactly once and exposes one top-level pull-request discussion comment', () => {
     const parseJson = vi.fn(() => issueCommentPayload);
     const rawBody = new TextEncoder().encode('{"not":"reparsed"}');
@@ -89,6 +179,7 @@ describe('GitHub webhook normalization', () => {
       providerDeliveryId: 'delivery-push',
       eventType: 'push',
       comment: null,
+      automationEvents: [normalized.automationEvent],
       automationEvent: {
         eventRef: {
           pluginId: 'happier.scm.forge.github',
@@ -159,6 +250,7 @@ describe('GitHub webhook normalization', () => {
         action: 'opened',
         repository: { id: 77, full_name: 'acme/widgets' },
         pull_request: {
+          ...pullRequestSourceFacts,
           id: 455,
           number: 33,
           title: 'Add semantic GitHub Events',
@@ -175,6 +267,7 @@ describe('GitHub webhook normalization', () => {
         action: 'closed',
         repository: { id: 77, full_name: 'acme/widgets' },
         pull_request: {
+          ...pullRequestSourceFacts,
           id: 456,
           number: 34,
           merged: true,
@@ -231,10 +324,12 @@ describe('GitHub webhook normalization', () => {
         action: 'closed',
         repository: { id: 77, full_name: 'acme/widgets' },
         pull_request: {
+          ...pullRequestSourceFacts,
           id: 457,
           number: 35,
           merged: false,
           merged_at: null,
+          closed_at: '2026-08-10T12:05:06Z',
           merge_commit_sha: null,
         },
       })),
@@ -303,6 +398,7 @@ describe('GitHub webhook normalization', () => {
       eventType: 'issue_comment',
       comment: null,
       automationEvent: null,
+      automationEvents: [],
     });
   });
 

@@ -1,7 +1,9 @@
-import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
 import * as privacyKit from "privacy-kit";
 
 import { assertPublicGenericKvKey } from "./accountScopedKv";
+
+export const ACCOUNT_KV_BULK_READ_MAX = 100;
 
 export interface KVBulkGetResult {
     values: Array<{
@@ -19,21 +21,30 @@ export async function kvBulkGet(
     ctx: { uid: string },
     keys: string[]
 ): Promise<KVBulkGetResult> {
-    for (const key of keys) {
+    const uniqueKeys = Array.from(new Set(keys));
+    for (const key of uniqueKeys) {
         assertPublicGenericKvKey(key);
     }
 
-    const results = await db.userKVStore.findMany({
-        where: {
-            accountId: ctx.uid,
-            key: {
-                in: keys
+    const results = await inReadSnapshot(
+        tx => tx.userKVStore.findMany({
+            where: {
+                accountId: ctx.uid,
+                key: {
+                    in: uniqueKeys,
+                },
+                value: {
+                    not: null, // Exclude deleted entries
+                },
             },
-            value: {
-                not: null  // Exclude deleted entries
-            }
-        }
-    });
+            select: {
+                key: true,
+                value: true,
+                version: true,
+            },
+        }),
+        { singleStatementRead: true },
+    );
 
     return {
         values: results

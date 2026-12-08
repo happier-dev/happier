@@ -1,11 +1,13 @@
+import { admitReportedSessionMode } from '@happier-dev/sync-client';
 import { deriveSessionMutationEqualityTagV1, SESSION_INPUT_EQUALITY_HKDF_LABEL_V1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { openAdmittedSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { resolveUnavailableSessionEnvelopeCause } from '@happier-dev/protocol/sessions/awareness/availability';
 import { serializeSessionInputRequestEqualityIntentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1, AccountRecipientEnvelopeReadiness, SessionContentAvailabilityInputV1, SessionOwnerMetadataV1 } from '@happier-dev/protocol';
-import type { Credentials, StoredCredentials } from '../../../persistence';
+import type { StoredCredentials } from '../../../persistence';
 import type { SessionMessageContent } from '../../../api/types';
 import {
   decodeBase64,
@@ -16,6 +18,7 @@ import {
 } from '../../../api/encryption';
 import { openSessionDataEncryptionKey } from '../../../api/client/openSessionDataEncryptionKey';
 import { tryParseJsonRecord } from '../../../utils/tryParseJsonRecord';
+import { resolveSessionOwnerContentReadScope, withSessionOwnerContentMaterial } from '../../metadata/sessionOwnerContentMaterial';
 import {
   readSessionMetadataLayoutVersion,
   tryReadSessionMetadataRecordForLayout,
@@ -23,8 +26,10 @@ import {
 import {
   decryptSessionPayload,
   encryptSessionPayload,
+  encryptSessionMessagePayload,
   openSessionStoredContent,
   sealSessionStoredContent,
+  sealSessionMessageContent,
   SessionStoredContentError,
   type SessionEncryptionContext,
   type SessionStoredContentCryptoContext,
@@ -34,8 +39,10 @@ import {
 export {
   decryptSessionPayload,
   encryptSessionPayload,
+  encryptSessionMessagePayload,
   openSessionStoredContent,
   sealSessionStoredContent,
+  sealSessionMessageContent,
   SessionStoredContentError,
 };
 export type {
@@ -95,14 +102,16 @@ type SessionEncryptionContextResolution =
   | Readonly<{ ctx: SessionEncryptionContext }>
   | Readonly<{ ctx: null; failure: 'missing_envelope' | 'unopenable_envelope' | 'unknown' }>;
 
-export function resolveSessionStoredContentEncryptionMode(rawSession?: Readonly<{ encryptionMode?: unknown }>): SessionStoredContentEncryptionMode {
+export function resolveSessionStoredContentEncryptionMode(rawSession?: Readonly<{ encryptionMode?: unknown; dataEncryptionKey?: unknown }>): SessionStoredContentEncryptionMode {
   if (rawSession && Object.prototype.hasOwnProperty.call(rawSession, 'encryptionMode')
     && rawSession.encryptionMode !== undefined
     && rawSession.encryptionMode !== 'plain'
     && rawSession.encryptionMode !== 'e2ee') {
     throw new SessionStoredContentError('session_content_mode_mismatch');
   }
-  return rawSession?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+  // This process keeps no Session mode record, so the row's own envelope is the admitted-E2EE witness.
+  return admitReportedSessionMode({ reported: rawSession?.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+    dataEncryptionKey: rawSession?.dataEncryptionKey, admittedE2ee: false });
 }
 
 function createSessionDataKeyEncryptionContext(dataEncryptionKey: Uint8Array): SessionEncryptionContext | null {
@@ -160,30 +169,43 @@ export function resolveExactSessionOrCredentialCryptoContext(
     if (!resolved.ok) return null;
     return resolved.mode === 'e2ee' ? { mode: 'e2ee', ctx: resolved.ctx } : { mode: 'plain', ctx: null };
   }
+  return resolveCredentialSessionContentCrypto(options.credentials, rawSession).crypto;
+}
+
+export function resolveCredentialSessionContentCrypto(
+  credentials: StoredCredentials,
+  rawSession?: SessionEncryptionContextSource,
+  recipientReadiness?: AccountRecipientEnvelopeReadiness,
+): Readonly<{ crypto: SessionStoredContentCryptoContext }> | Readonly<{ crypto: null; errorCode: string }> {
   let mode: SessionStoredContentEncryptionMode;
   try {
     mode = resolveSessionStoredContentEncryptionMode(rawSession ?? {});
   } catch (error) {
-    if (error instanceof SessionStoredContentError) return null;
+    if (error instanceof SessionStoredContentError) return { crypto: null, errorCode: error.code };
     throw error;
   }
-  const ctx = mode === 'e2ee' ? resolveSessionEncryptionContextFromCredentials(options.credentials, rawSession) : null;
-  if (mode === 'e2ee' && !ctx) return null;
-  return ctx ? { mode: 'e2ee', ctx } : { mode: 'plain', ctx: null };
+  if (mode === 'plain') return { crypto: { mode: 'plain', ctx: null } };
+  const resolved = resolveSessionEncryptionContext(credentials, rawSession);
+  if (resolved.ctx) return { crypto: { mode: 'e2ee', ctx: resolved.ctx } };
+  const errorCode = resolved.failure === 'unknown' ? 'encryption_material_unavailable'
+    : resolveUnavailableSessionEnvelopeCause(resolved.failure, recipientReadiness);
+  return { crypto: null, errorCode };
 }
 
-export function resolveSessionEncryptionContextFromCredentials(
-  credentials: Credentials,
-): SessionEncryptionContext;
-export function resolveSessionEncryptionContextFromCredentials(
-  credentials: StoredCredentials,
-  rawSession?: SessionEncryptionContextSource,
-): SessionEncryptionContext | null;
 export function resolveSessionEncryptionContextFromCredentials(
   credentials: StoredCredentials,
   rawSession?: SessionEncryptionContextSource,
 ): SessionEncryptionContext | null {
   return resolveSessionEncryptionContext(credentials, rawSession).ctx;
+}
+
+export type SessionMetadataCryptoContext = SessionStoredContentCryptoContext | Readonly<{ mode: 'e2ee'; ctx: null }>;
+
+/** A host may have Account E2EE custody without a key for any unbound Session. */
+export function resolveSessionMetadataCryptoFromCredentials(credentials: StoredCredentials | null): SessionMetadataCryptoContext {
+  return credentials?.encryption
+    ? { mode: 'e2ee', ctx: resolveSessionEncryptionContextFromCredentials(credentials) }
+    : { mode: 'plain', ctx: null };
 }
 
 function resolveSessionEncryptionContext(
@@ -211,7 +233,10 @@ function resolveSessionEncryptionContext(
     return { ctx: null, failure: 'missing_envelope' };
   }
 
-  if (!credentials.encryption) return { ctx: null, failure: 'unknown' };
+  if (!credentials.encryption || credentials.encryption.type === 'rotatedContent'
+    || credentials.encryption.type === 'legacy' && credentials.encryption.recoveryLocator) {
+    return { ctx: null, failure: 'unknown' };
+  }
 
   // Retain the cli-v0.2.11 owner-only absent-envelope readers. These Account
   // keys are historical content material, never transferable Session DEKs.
@@ -287,32 +312,27 @@ function readSessionMetadataContent(params: Readonly<{
   }
 }
 
-export function tryDecryptSessionOwnerMetadata(params: Readonly<{
+export function tryOpenSessionOwnerMetadata(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: 'plain' | 'e2ee';
   rawSession: Readonly<{
     metadataLayoutVersion?: unknown;
     ownerMetadata?: unknown;
   }>;
-}>): SessionOwnerMetadataV1 | null {
+}>) {
   if (params.rawSession.metadataLayoutVersion !== 1) return null;
-  const material = !params.credentials.encryption
-    ? null
-    : params.credentials.encryption.type === 'legacy'
-      ? {
-          type: 'legacy' as const,
-          secret: params.credentials.encryption.secret,
-        }
-      : {
-          type: 'dataKey' as const,
-          machineKey: params.credentials.encryption.machineKey,
-        };
-  const opened = openSessionOwnerMetadataEnvelopeV1({
-    accountMode: params.accountEncryptionMode,
-    envelope: params.rawSession.ownerMetadata,
-    material,
+  const parsed = StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(params.rawSession.ownerMetadata);
+  if (!parsed.success) return null;
+  const envelope = parsed.data;
+  const scope = resolveSessionOwnerContentReadScope(params.accountEncryptionMode, envelope);
+  return withSessionOwnerContentMaterial(params.credentials, scope, material => {
+    const opened = openAdmittedSessionOwnerMetadataEnvelopeV1({ accountMode: params.accountEncryptionMode, envelope, material });
+    return opened.ok ? { ownerMetadata: opened.ownerMetadata, ownerMetadataEnvelope: envelope } : null;
   });
-  return opened.ok ? opened.ownerMetadata : null;
+}
+
+export function tryDecryptSessionOwnerMetadata(params: Parameters<typeof tryOpenSessionOwnerMetadata>[0]): SessionOwnerMetadataV1 | null {
+  return tryOpenSessionOwnerMetadata(params)?.ownerMetadata ?? null;
 }
 
 export function tryDecryptSessionOwnerMetadataView(params: SessionPresentationContentInput): Record<string, unknown> | null {
@@ -361,12 +381,24 @@ function projectSessionOwnerMetadataView(
 }
 
 export function readSessionPresentationContent(params: SessionPresentationContentInput): SessionPresentationContent {
+  return readSessionMetadataViews(params).presentation;
+}
+
+/** One metadata opening for callers that consume both presentation and owner facts. */
+export function readSessionMetadataViews(params: SessionPresentationContentInput): Readonly<{
+  presentation: SessionPresentationContent;
+  ownerMetadata: Record<string, unknown> | null;
+}> {
   const result = readSessionMetadataContent(params);
+  const ownerMetadata = projectSessionOwnerMetadataView(params, result.metadata);
   return {
-    ...result,
-    // Owner-private metadata is independent Account content. Its absence or
-    // failure cannot invalidate successfully authenticated shared metadata.
-    metadata: projectSessionOwnerMetadataView(params, result.metadata) ?? result.metadata,
+    presentation: {
+      ...result,
+      // Owner-private metadata is independent Account content. Its absence or
+      // failure cannot invalidate successfully authenticated shared metadata.
+      metadata: ownerMetadata ?? result.metadata,
+    },
+    ownerMetadata,
   };
 }
 

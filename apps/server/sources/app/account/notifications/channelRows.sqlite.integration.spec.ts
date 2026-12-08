@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
+import { pushRoutes } from '@/app/api/routes/push/pushRoutes';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import type { Fastify } from '@/app/api/types';
@@ -37,7 +39,14 @@ describe('notification channel row authority (SQLite)', () => {
     const url = '/v1/account/entity-rows/notification-channels';
     const headers = { 'x-test-user-id': account.id };
     const content = { t: 'plain', v: { v: 1, channels: [] } };
+    pushRoutes(app);
+    const readPresence = async () => {
+      const response = await app.inject({ method: 'GET', url: ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1, headers });
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
     try {
+      expect(await readPresence()).toMatchObject({ emptyNotificationChannelCatalogRevision: null });
       expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'absent' });
       expect((await app.inject({ method: 'POST', url, headers, payload: { expectedRevision: 'absent', sourceSettingsVersion: 6, content } })).json())
         .toEqual({ status: 'settings-conflict', revision: 7 });
@@ -45,6 +54,7 @@ describe('notification channel row authority (SQLite)', () => {
       expect((await app.inject({ method: 'POST', url, headers, payload: { expectedRevision: 'absent', sourceSettingsVersion: 7, content } })).json())
         .toMatchObject({ status: 'updated', revision: 0 });
       expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'present', revision: 0, content });
+      expect(await readPresence()).toMatchObject({ emptyNotificationChannelCatalogRevision: 0 });
       expect((await app.inject({ method: 'GET', url, headers: { 'x-test-user-id': other.id } })).json()).toEqual({ status: 'absent' });
       expect((await app.inject({ method: 'POST', url, headers, payload: { expectedRevision: 1, content: null } })).json())
         .toEqual({ status: 'conflict', revision: 0 });
@@ -53,6 +63,7 @@ describe('notification channel row authority (SQLite)', () => {
       expect((await app.inject({ method: 'POST', url, headers, payload: { expectedRevision: 0, content: null } })).json())
         .toMatchObject({ status: 'updated', revision: 1 });
       expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'deleted', revision: 1 });
+      expect(await readPresence()).toMatchObject({ emptyNotificationChannelCatalogRevision: 1 });
     } finally { await app.close(); }
   });
   it('commits signing material and its channel reference together, with no Settings or history write', async () => {

@@ -1,8 +1,14 @@
-import { teamGroupNameKeyV1, validateTeamGroupNameV1 } from "@happier-dev/protocol/teams";
+import { validateTeamGroupNameV1 } from "@happier-dev/protocol/teams";
 
 import type { Tx } from "@/storage/inTx";
+import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
+import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
+import { isSeatedTeamRole } from "./effectiveMembership";
+import { hasActiveTeamPlan } from "./teamGrowth";
+import { sessionHistoryAccessOf } from "./sessionHistory";
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
-import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
+import { acquireTeamMutationAccountAdmissionInTx, hasAdmittedTeamSessionAccessScopeInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
 import {
     TeamExternalGroupBindingMode,
     TeamMembershipStatus,
@@ -14,9 +20,10 @@ import {
     type TeamGroupContributionOutcome,
 } from "../groups/groupContributions";
 import { publishTeamChangedInTx } from "../teamChanges";
-import { admitTeamMemberInTx, setTeamMembershipStatusInTx } from "./membershipService";
+import { admitTeamMemberInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx } from "./membershipService";
 import { revokeTeamCredentialExternalApiKeysForMembershipInTx } from "../credentials/externalApiKey";
 import { revokeTeamCredentialAudienceForMembershipInTx } from "../credentials/resourceAudience";
+import { prepareTeamGroupNameForAutomatedWriteInTx } from "../groups/privateLabels";
 
 /**
  * The external-fact transaction seam.
@@ -71,6 +78,7 @@ export type ExternalMembershipResult =
      * valid Group evidence for that membership.
      */
     | Readonly<{ status: "managed_elsewhere"; teamMembershipId: string }>
+    | Readonly<{ status: "seat_pending"; requestId: string; accountId: string }>
     /** The source's own binding is corrupt — it names somebody else's row. */
     | Readonly<{ status: "management_conflict" }>
     | Readonly<{ status: "team_archived" }>
@@ -118,7 +126,14 @@ export async function applyExternalTeamMembershipInTx(
         publishChange?: boolean;
     }>,
 ): Promise<ExternalMembershipResult> {
-    await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange: { kind: "teamMembership", teamId: input.teamId } });
+    const membershipChange = { kind: "teamMembership" as const, teamId: input.teamId };
+    if (!hasAdmittedTeamSessionAccessScopeInTx(tx, input.sessionAccessImpacts, {
+        teamId: input.teamId, accountIds: [input.accountId], change: membershipChange,
+    })) {
+        await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: input.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange,
+        });
+    }
     if (input.source.kind === "directory_source") {
         if (!await readSourceInTx(tx, {
             teamId: input.teamId,
@@ -133,7 +148,7 @@ export async function applyExternalTeamMembershipInTx(
     }
     const team = await tx.team.findUnique({
         where: { id: input.teamId },
-        select: { defaultSessionHistoryAccess: true },
+        select: { defaultSessionHistoryAccess: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true },
     });
     if (!team) return { status: "source_not_found" };
 
@@ -156,6 +171,8 @@ export async function applyExternalTeamMembershipInTx(
         select: {
             id: true,
             status: true,
+            role: true,
+            sessionAccessStartsAt: true,
             provisionedIdentity: { select: { id: true } },
             identityConnectionManagement: { select: { teamIdentityConnectionId: true } },
         },
@@ -208,7 +225,9 @@ export async function applyExternalTeamMembershipInTx(
                 accountId: input.accountId,
                 actor: { kind: "system" },
             });
+            await endTeamPlanForMemberInTx(tx, input.accountId, input.teamId);
             await tx.teamMembership.delete({ where: { id: existing.id } });
+            if (existing.status === "active" && isSeatedTeamRole(existing.role)) scheduleTeamSeatSyncInTx(tx, input.teamId);
             if (input.publishChange !== false) {
                 await publishTeamChangedInTx(tx, {
                     teamId: input.teamId,
@@ -234,11 +253,18 @@ export async function applyExternalTeamMembershipInTx(
                 role: TeamRole.member,
                 historyAccess: team.defaultSessionHistoryAccess,
                 sessionAccessImpacts,
+                seatRequestContext: input.source.kind === "directory_source"
+                    ? { provisionedIdentityId: identity!.id }
+                    : { teamIdentityConnectionId: input.source.teamIdentityConnectionId },
+                publishSeatRequestChange: input.publishChange,
             });
             if (!admitted.ok) {
                 return admitted.error === "team_archived"
                     ? { status: "team_archived" }
                     : { status: "management_conflict" };
+            }
+            if (admitted.outcome === "seat_pending") {
+                return { status: "seat_pending", requestId: admitted.requestId, accountId: input.accountId };
             }
             if (admitted.outcome !== "added") return { status: "management_conflict" };
             if (input.source.kind === "directory_source") {
@@ -275,6 +301,21 @@ export async function applyExternalTeamMembershipInTx(
             // A replay changes nothing — not the lifetime, not the role, and above
             // all not the retained history horizon.
             return { status: "unchanged", teamMembershipId: existing.id, accountId: input.accountId };
+        }
+        if (desiredStatus === TeamMembershipStatus.active && isSeatedTeamRole(existing.role)
+            && hasActiveTeamPlan(team, await readTransactionDatabaseTime(tx))) {
+            const queued = await queueTeamSeatRequestInTx(tx, {
+                teamId: input.teamId, accountId: input.accountId, requestedRole: existing.role,
+                historyAccess: sessionHistoryAccessOf(existing.sessionAccessStartsAt),
+                autoApproveSeats: team.autoApproveSeats,
+                context: input.source.kind === "directory_source"
+                    ? { provisionedIdentityId: identity!.id }
+                    : { teamIdentityConnectionId: input.source.teamIdentityConnectionId },
+                publishChange: input.publishChange,
+            });
+            return queued.ok
+                ? { status: "seat_pending", requestId: queued.requestId, accountId: input.accountId }
+                : { status: "management_conflict" };
         }
         await setTeamMembershipStatusInTx(tx, {
             teamId: input.teamId,
@@ -403,7 +444,14 @@ export async function applyExternalGroupContributionInTx(
         publishChange?: boolean;
     }>,
 ): Promise<ExternalGroupContributionResult> {
-    await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange: { kind: "teamGroupMembership", teamId: input.teamId, teamGroupIds: [input.groupId] } });
+    const groupChange = { kind: "teamGroupMembership" as const, teamId: input.teamId, teamGroupIds: [input.groupId] };
+    if (!hasAdmittedTeamSessionAccessScopeInTx(tx, input.sessionAccessImpacts, {
+        teamId: input.teamId, accountIds: [input.accountId], change: groupChange,
+    })) {
+        await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: input.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange: groupChange,
+        });
+    }
     const binding = await tx.teamExternalGroupBinding.findUnique({
         where: { id: input.externalGroupBindingId },
         select: {
@@ -515,9 +563,9 @@ export type ExternalManagedGroupResult =
  * restoring it re-enables exactly the grants that are still valid. Nothing here
  * deletes a roster.
  *
- * A rename that would collide with another Group in the Team keeps the current
- * name. An external display name is presentation, and refusing the whole
- * reconciliation over it would be worse than a stale label.
+ * A directory rename uses the label's stored privacy arm rather than a current
+ * or synthetic author. It reseals the transient source name to today's Team
+ * audience and never retains a plaintext comparison or name-derived key.
  */
 export async function applyExternalManagedGroupInTx(
     tx: Tx,
@@ -544,7 +592,7 @@ export async function applyExternalManagedGroupInTx(
 
     const group = await tx.teamGroup.findUnique({
         where: { id: binding.teamGroupId },
-        select: { id: true, name: true, nameKey: true, archivedAt: true },
+        select: { id: true, name: true, archivedAt: true },
     });
     if (!group) return { status: "binding_not_found" };
 
@@ -554,18 +602,18 @@ export async function applyExternalManagedGroupInTx(
 
     let renamed = false;
     let name = group.name;
-    let nameKey = group.nameKey;
-    if (input.sourceDisplayName !== undefined && input.sourceDisplayName !== group.name) {
+    if (input.sourceDisplayName !== undefined) {
         const candidate = validateTeamGroupNameV1(input.sourceDisplayName);
         if (candidate.status === "ok") {
-            const candidateKey = teamGroupNameKeyV1(candidate.name);
-            const collision = await tx.teamGroup.findFirst({
-                where: { teamId: input.teamId, nameKey: candidateKey, id: { not: group.id } },
-                select: { id: true },
-            }) !== null;
-            if (!collision) {
-                name = candidate.name;
-                nameKey = candidateKey;
+            const sealed = await prepareTeamGroupNameForAutomatedWriteInTx({
+                tx,
+                teamId: input.teamId,
+                groupId: group.id,
+                currentSerialized: group.name,
+                nextValue: candidate.name,
+            });
+            if (sealed.kind === "ready") {
+                name = sealed.serialized;
                 renamed = true;
             }
         }
@@ -578,7 +626,7 @@ export async function applyExternalManagedGroupInTx(
     }, async () => {
         await tx.teamGroup.update({
             where: { id: group.id },
-            data: { archivedAt, name, nameKey },
+            data: { archivedAt, name },
         });
         if (input.publishChange !== false) {
             await publishTeamChangedInTx(tx, { teamId: input.teamId });
@@ -681,9 +729,17 @@ export async function readExternalSourceAccountIdsInTx(
 /** Admit retained lifecycle targets with the actor before source/resource writes. */
 export async function acquireExternalSourceAccountAdmissionInTx(
     tx: Tx,
-    input: Readonly<{ owner: ExternalFactOwner; actorAccountIds?: readonly string[] }>,
+    input: Readonly<{
+        owner: ExternalFactOwner;
+        actorAccountIds?: readonly string[];
+        /** Exact native targets of an incremental observation. Omitted for source lifecycle changes. */
+        scope?: Readonly<{
+            accountIds: readonly string[];
+            membershipChange?: TeamMutationAdmissionScope["membershipChange"];
+        }>;
+    }>,
 ): Promise<Readonly<{ teamId: string; recheck: () => Promise<void> }> | null> {
-    const affectedAccountIds = await readExternalSourceAccountIdsInTx(tx, input);
+    const affectedAccountIds = input.scope?.accountIds ?? await readExternalSourceAccountIdsInTx(tx, input);
     const accountIds = [...(input.actorAccountIds ?? []), ...affectedAccountIds];
     const source = input.owner.kind === "directory_source"
         ? await tx.teamDirectorySource.findUnique({ where: { id: input.owner.directorySourceId }, select: { teamId: true } })
@@ -693,15 +749,25 @@ export async function acquireExternalSourceAccountAdmissionInTx(
         // Directory administration subsequently invokes the canonical identity
         // authorizer, whose admission covers every Team-membership effect.
         // Enter that same complete scope before an outer Team guard is taken.
-        const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: source.teamId, accountIds,
-            membershipChange: { kind: "teamMembership", teamId: source.teamId } });
+        const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: source.teamId,
+            accountIds,
+            ...(input.scope
+                ? { affectedAccountIds, membershipChange: input.scope.membershipChange }
+                : { membershipChange: { kind: "teamMembership", teamId: source.teamId } }),
+        });
         admission = { teamId: source.teamId, recheck };
     } else {
         await acquireAccountChangePublicationLocksInTx(tx, accountIds, { includeSingleAccount: true });
     }
-    beforeAccountChangePublication(tx, accountIds, async () => {
-        assertAccountChangePublicationAudienceInTx(tx, await readExternalSourceAccountIdsInTx(tx, input));
-    });
+    // Source-wide lifecycle changes still verify the complete retained
+    // roster. An incremental caller revalidates the exact targets under the
+    // Team lock before mutating them.
+    if (!input.scope) {
+        beforeAccountChangePublication(tx, accountIds, async () => {
+            assertAccountChangePublicationAudienceInTx(tx, await readExternalSourceAccountIdsInTx(tx, input));
+        });
+    }
     return admission;
 }
 
@@ -730,7 +796,7 @@ export async function revokeExternalSourceFactsInTx(
         where: { directorySourceId: input.owner.directorySourceId, teamMembershipId: { not: null } },
         select: {
             boundAccountId: true,
-            teamMembership: { select: { id: true, teamId: true, accountId: true } },
+            teamMembership: { select: { id: true, teamId: true, accountId: true, status: true, role: true } },
         },
     }) : [];
     for (const identity of identities) {
@@ -745,7 +811,7 @@ export async function revokeExternalSourceFactsInTx(
                 teamIdentityConnectionId: input.owner.teamIdentityConnectionId,
             },
             select: {
-                membership: { select: { id: true, teamId: true, accountId: true } },
+                membership: { select: { id: true, teamId: true, accountId: true, status: true, role: true } },
             },
         })
         : [];
@@ -788,9 +854,13 @@ export async function revokeExternalSourceFactsInTx(
                 accountId: membership.accountId,
                 actor: { kind: "system" },
             });
+            await endTeamPlanForMemberInTx(tx, membership.accountId, input.teamId);
             await tx.teamMembership.delete({ where: { id: membership.id } });
             membershipsRemoved += 1;
             affected.add(membership.accountId);
+        }
+        if (memberships.some(member => member.status === "active" && isSeatedTeamRole(member.role))) {
+            scheduleTeamSeatSyncInTx(tx, input.teamId);
         }
 
         if (contributionsRemoved > 0 || membershipsRemoved > 0 || bindings.length > 0) {

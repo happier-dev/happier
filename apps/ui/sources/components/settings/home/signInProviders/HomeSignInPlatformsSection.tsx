@@ -14,7 +14,6 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import {
   ExpandableItem,
-  ExpandableItemCaret,
 } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -23,7 +22,6 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { StatusPill } from '@/components/ui/status/StatusPill';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -31,7 +29,6 @@ import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 import { t } from '@/text';
 
 import type { HomeAdministrationContext } from '../governance/homeAdministrationContext';
-import { homeGovernanceFailureNotice } from '../governance/homeGovernanceLabels';
 import {
   HomeSecretSettingRow,
   KEEP_HOME_SECRET,
@@ -50,6 +47,7 @@ import {
   homeSettingRunningState,
 } from '../governance/HomeSettingRowState';
 import { homeSettingTitle } from '../governance/homeServerSettingsRows';
+import { homeSettingText } from '../governance/homeEmailSettingsForm';
 import {
   homeSettingFieldError,
   homeSettingTextRefusal,
@@ -110,6 +108,7 @@ function platformEntries(
 function platformRowWords(
   platform: HomeSignInPlatform,
   entry: HomeSettingEntryV1,
+  callback: Readonly<{ suggested: boolean; readOnly: boolean }>,
 ): Readonly<{
   title: string;
   hint: string | undefined;
@@ -158,11 +157,16 @@ function platformRowWords(
       tone: null,
     };
   }
+  // An unset callback shows the address this Home answers at, to register on GitHub and save here.
   return {
     title,
-    hint: detail
-      ? t('homeGovernance.signInProviders.callbackAddressHint')
-      : undefined,
+    hint: !detail
+      ? undefined
+      : !callback.suggested
+        ? t('homeGovernance.signInProviders.callbackAddressHint')
+        : callback.readOnly
+          ? t('homeGovernance.signInProviders.callbackAddressSuggestedHintReadOnly')
+          : t('homeGovernance.signInProviders.callbackAddressSuggestedHint'),
     tone: null,
   };
 }
@@ -187,6 +191,8 @@ type RowProps = Readonly<{
   disabled: boolean;
   onStage: HomeSettingStage;
   onSecretChange: (key: string, draft: HomeSecretDraft) => void;
+  /** The address this Home's GitHub OAuth callback answers at, from the settings projection. */
+  githubOAuthCallbackUrl: string | undefined;
   showDivider?: boolean;
 }>;
 
@@ -200,7 +206,15 @@ const PlatformSettingRow = React.memo(function PlatformSettingRow(
   const { entry, onSecretChange } = props;
   const { theme } = useUnistyles();
   const testID = `${ROW_TESTID}:${entry.key}`;
-  const { title, hint, tone } = platformRowWords(props.platform, entry);
+  // The callback address row: its value is copied to the GitHub OAuth app, so it carries Copy.
+  const callbackRow = props.platform.details.includes(entry);
+  const suggestedCallback = callbackRow && !entry.fixed && homeSettingText(entry).trim() === ''
+    ? props.githubOAuthCallbackUrl
+    : undefined;
+  const { title, hint, tone } = platformRowWords(props.platform, entry, {
+    suggested: suggestedCallback !== undefined,
+    readOnly: props.readOnly,
+  });
   const leading = tone ? (
     <StatusDot
       color={
@@ -248,6 +262,8 @@ const PlatformSettingRow = React.memo(function PlatformSettingRow(
         error={props.error ?? null}
         onStage={props.onStage}
         showDivider={props.showDivider}
+        {...(suggestedCallback ? { emptyValue: suggestedCallback } : {})}
+        copyable={callbackRow}
       />
     );
   const setting = declared(entry.key);
@@ -293,8 +309,6 @@ const PlatformKeyDisclosure = React.memo(function PlatformKeyDisclosure(
             detail={t('homeSettings.groupSummary', {
               count: props.entries.length,
             })}
-            rightElement={<ExpandableItemCaret expanded={state.expanded} />}
-            showChevron={false}
           />
         )}
       >
@@ -423,6 +437,7 @@ const SignInPlatformRow = React.memo(function SignInPlatformRow(
           disabled={disabled}
           onStage={onStage}
           onSecretChange={onSecretChange}
+          githubOAuthCallbackUrl={home.settings?.githubOAuthCallbackUrl}
           showDivider={index < entries.length - 1}
         />
       )),
@@ -430,6 +445,7 @@ const SignInPlatformRow = React.memo(function SignInPlatformRow(
       disabled,
       drafts,
       errors,
+      home.settings?.githubOAuthCallbackUrl,
       onSecretChange,
       onStage,
       platform,
@@ -492,10 +508,6 @@ const SignInPlatformRow = React.memo(function SignInPlatformRow(
             subtitle={summary}
             subtitleLeading={leading}
             subtitleLines={0}
-            rightElement={
-              <ExpandableItemCaret expanded={headerState.expanded} />
-            }
-            showChevron={false}
           />
         )}
       >
@@ -504,12 +516,8 @@ const SignInPlatformRow = React.memo(function SignInPlatformRow(
             <SectionContentRow>
               <Text style={styles.purpose}>
                 {platform.id === 'github'
-                  ? t('homeGovernance.signInProviders.githubPurpose', {
-                      home: context.homeName,
-                    })
-                  : t('homeGovernance.signInProviders.workosPurpose', {
-                      home: context.homeName,
-                    })}
+                  ? t('homeGovernance.signInProviders.githubPurpose')
+                  : t('homeGovernance.signInProviders.workosPurpose')}
               </Text>
             </SectionContentRow>
             {rows([...platform.primary, ...platform.details])}
@@ -606,29 +614,21 @@ export const HomeSignInPlatformsSection = React.memo(
           title={t('homeGovernance.signInProviders.platforms')}
           description={
             readOnly
-              ? t('homeGovernance.signInProviders.platformsDescriptionReadOnly', {
-                  home: context.homeName,
-                })
-              : t('homeGovernance.signInProviders.platformsDescription', {
-                  home: context.homeName,
-                })
+              ? t('homeGovernance.signInProviders.platformsDescriptionReadOnly')
+              : t('homeGovernance.signInProviders.platformsDescription')
           }
         >
           {platforms === null ? (
             home.failure ? (
-              <SurfaceStateCard
-                testID="home-sign-in-platforms-error"
-                kind="error"
-                size="line"
-                title={t('homeSettings.page.loadFailed')}
-                reason={
-                  homeGovernanceFailureNotice(home.failure, { effect: 'read' })
-                    .body
-                }
-                action={{
-                  testID: 'home-sign-in-platforms-retry',
-                  label: t('homeGovernance.retry'),
-                  onPress: home.reload,
+              // The People page's failed-read row: what could not be read, quiet while the
+              // page's banner already says the Home is unreachable.
+              <ItemLoadStateRows
+                testID="home-sign-in-platforms"
+                state={{
+                  kind: 'failed',
+                  reason: t('homeSettings.page.loadFailed'),
+                  onRetry: () => { void home.reload(); },
+                  homeServerIds: [context.scope.serverId],
                 }}
               />
             ) : (

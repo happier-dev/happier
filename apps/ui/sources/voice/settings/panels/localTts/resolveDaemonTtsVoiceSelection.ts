@@ -1,8 +1,9 @@
 import type {
-  DaemonVoiceInferenceModelStatus,
+  DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
+import type {
   ModelPackVoiceCatalogEntry,
-} from '@happier-dev/protocol';
-import { resolveCanonicalModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+} from '@happier-dev/protocol/modelPacks/manifest';
+import { resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 
 export type DaemonTtsVoiceSelection = Readonly<{
   voices: readonly ModelPackVoiceCatalogEntry[];

@@ -1,21 +1,49 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { BaseNavigationContainer, createNavigatorFactory, StackRouter, useNavigationBuilder } from '@react-navigation/core';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
-import { WORKSPACE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol';
+import { createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHost';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { WORKSPACE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storage';
-import { hrefForDestinationRef, readDestinationInstanceTitle, resolveCompactAppDestinations, resolveDestinationRefFromHref, useActivateAppDestination, useCompactAppDestinations, useDestinationInstanceTitles, type CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, readDestinationInstanceTitle, resolveCompactAppDestinations, resolveDestinationRefFromHref, useDestinationInstanceTitleSources, useActivateAppDestination, useCompactAppDestinations, useDestinationInstanceTitles, type CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
 import { useHydrateSessionForRoute, useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
-import { AppPaneProvider } from '../panes/AppPaneProvider';
+import { AppPaneProvider, useAppPaneContext } from '../panes/AppPaneProvider';
+import { qualifyPaneScopeId } from '../panes/paneScopeIdentity';
+import { useOpenAppRightSidebarTab } from '../rightSidebar/appScopeRightSidebarNavigation';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ConnectedAccountActionApprovalNotice } from '@/components/settings/connectedServices/ConnectedAccountActionApprovalNotice';
 import { t } from '@/text';
-import { DestinationInstanceHost, useDestinationInstanceKey, useDestinationParams, useDestinationRouter } from './DestinationInstanceHost';
-import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
+import { DestinationInstanceHost, useDestinationInstanceKey, useDestinationPageTitle, useDestinationParams, useDestinationRouter } from './DestinationInstanceHost';
+import { useOptionalWorkspaceNavigation, useWorkspaceNavigationActive, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { WorkspaceProvider } from './WorkspaceProvider';
+import { WorkspaceKeyboardShortcuts } from './useWorkspaceKeyboardShortcuts';
+import { buildBotTemplateRecipientRoute, readBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
+import { buildBotTemplateEditorRoute } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
+import { useCurrentRouteParams, useCurrentRoutePathname, useCurrentRouteSegments } from './currentRouteLocation';
 import { WorkspaceAppShellProvider } from './WorkspaceAppShellProvider';
+import { AppWindowWorkspace } from '@/desktop/window/AppWindowWorkspace';
+import { DesktopDestinationWindow } from '@/desktop/window/DesktopDestinationWindow';
+import { AppWindowRecordContext } from '@/desktop/window/AppWindowRecordContext';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { prepareDesktopAppWindowReturn, registerDesktopAppWindowReturnHandler } from '@/sync/ops/actions/desktopAppWindowActionDispatch';
+import { createSessionDraftRepository, getSessionDraftSnapshot, writeExistingSessionDraft, writeNewSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { createSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { getSessionDraftAuthoringFieldValues, getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
+import { useNewSessionDraftAutoPersist } from '@/components/sessions/new/hooks/useNewSessionDraftAutoPersist';
+import { writeNewSessionAuthoringDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { TEXT_INPUT_LARGE_TEXT_VALUE_LENGTH_LIMIT } from '@/components/ui/forms/largeTextInputPolicy';
+import type { NewSessionDraft } from '@/sync/domains/state/persistence';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { AppShellPluginUiProjectionValueProvider } from '../plugins/AppShellPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import { WorkspaceShell } from './WorkspaceShell';
@@ -24,14 +52,21 @@ import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard, type Acti
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { KeyboardShortcutProvider, useKeyboardCommand, type KeyboardCommandId } from '@/keyboard';
 import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
-import { parseWorkspaceLayout, serializeWorkspaceLayout, workspaceLayoutScopeKey, writeScopedWorkspaceLayout } from './workspacePersistence';
+import { parseWorkspaceLayout, serializeWorkspaceLayout, workspaceLayoutScopeKey } from './workspacePersistence';
+import { clearPersistenceStorage, getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { AppShellTitleStrip } from '@/components/navigation/shell/appRail/AppShellTitleStrip';
+import { useAppShellLocation } from '@/components/navigation/shell/appRail/useAppShellLocation';
+import { useColumnDestinations } from '@/components/appShell/destinations/ColumnDestinationRows';
 import { reconcileWorkspaceSyncedTabs } from './workspaceSyncedTabs';
 import { registerWorkspaceRouteContext } from './workspaceRouteContext';
 import { Redirect, Stack } from './destinationRoute';
 import { WorkspaceRouteEntry } from './createWorkspaceRouteEntry';
+import { usePluginPageDestinationHandler, usePluginPageLaunch } from '@/components/plugins/pages/pluginPageNavigation';
+import { readPluginPageSubPath, resolvePluginPages } from '@/components/plugins/pages/pluginPages';
+import { createPluginSurfaceDestinationNavigationBinding, useRegisterPluginSurfaceDestinationNavigationOwner } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { WorkspaceRootStack } from './WorkspaceRootStack';
 import { openInWorkspace } from './useWorkspaceOpenActions';
 import { applyCloseDetailsTab, applyOpenDetailsTab, createEmptyPaneDetailsState } from '../panes/details/workspace/detailsWorkspaceReducer';
@@ -40,14 +75,18 @@ import { usePhoneWorkspaceTabs } from './usePhoneWorkspaceTabs';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ApprovalRequestV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { createRetainedPresentationSlotsStore, RetainedPresentationSlotBinder, RetainedPresentationSlotsProvider } from '@/components/ui/presentation/retainedPresentationSlots';
+import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 const boundary = vi.hoisted(() => ({ layouts: {} as Record<string, unknown>, mirrors: [] as string[], scope: { serverId: 'home-a', accountId: 'alice' }, dataReady: true,
-    platform: 'ios', pathname: '/session/A1', params: { id: 'A1', serverId: 'home-a' } as Record<string, string | string[]>,
-    renderScene: null as (() => React.ReactNode) | null }));
-// Socket transport is a genuine boundary; this layout-owner suite has no authenticated RPCs.
-vi.mock('@/sync/api/session/apiSocket', () => ({ apiSocket: {} }));
-// Session list surfaces demand content from the sync singleton; the fixture settles that demand without a Home.
-vi.mock('@/sync/sync', async () => ({ sync: (await import('@/dev/testkit/mocks/sync')).createSessionListHydrationSyncBoundary() }));
+    platform: 'ios', tablet: false, pathname: '/session/A1', params: { id: 'A1', serverId: 'home-a' } as Record<string, string | string[]>,
+    segments: null as string[] | null, renderScene: null as (() => React.ReactNode) | null }));
+const nativeWindow = { handlers: new Map<string, (event: { payload: unknown }) => void>() };
+// Keep Sync and record readers real; this layout suite has no connected Home transport.
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal),
+);
 // This navigation journey never renders Markdown; the vendor/native SDK remains a boundary.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: () => { throw new Error('Unexpected vendor Markdown reveal in workspace navigation test'); },
@@ -67,7 +106,7 @@ vi.mock('@/auth/context/AuthContext', () => ({ useOptionalAuth: () => null, useA
 // Native has no browser History; Expo is the genuine platform URL boundary here.
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Platform: { get OS() { return boundary.platform; }, select: (values: Record<string, unknown>) => values[boundary.platform] ?? values.default } });
+    return createReactNativeWebMock({ Platform: { get OS() { return boundary.platform; }, get isPad() { return boundary.tablet; }, select: (values: Record<string, unknown>) => values[boundary.platform] ?? values.default } });
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -80,6 +119,7 @@ vi.mock('@expo/vector-icons', async () => {
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     const module = createExpoRouterMock({ pathname: () => boundary.pathname, params: () => boundary.params,
+        segments: () => boundary.segments ?? boundary.pathname.split('/').filter(Boolean),
         router: { replace: (href: unknown) => { boundary.mirrors.push(String(href)); } } }).module;
     // Expo is the navigator boundary. Observe whether its admitted options mount a modal scene;
     // workspace admission, hydration, route entries and destination resolution remain real.
@@ -100,14 +140,18 @@ vi.mock('@react-navigation/native', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock();
 });
+installDisconnectedServerSocketBoundary();
+await loadSyncSingletonForTests();
 const initialStorageState = storage.getState();
+const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
 // Test inputs use the same store snapshots and selectors as the mounted workspace.
 Object.defineProperties(boundary, {
     layouts: {
-        get: () => storage.getState().localSettings.workspaceLayoutV1,
-        set: (layouts: Record<string, unknown>) => storage.setState({
-            localSettings: { ...storage.getState().localSettings, workspaceLayoutV1: layouts },
-        }),
+        get: () => workspaceLayoutsState.readAll(),
+        set: (layouts: Record<string, unknown>) => {
+            for (const key of Object.keys(workspaceLayoutsState.readAll())) workspaceLayoutsState.remove(key);
+            for (const [key, layout] of Object.entries(layouts)) workspaceLayoutsState.set(key, layout);
+        },
     },
     scope: {
         get: () => storage.getState().profileScope,
@@ -125,15 +169,20 @@ function HostedProbe() {
     return React.createElement('HostedIdentity', { params, next: () => router.push('/session/A2?serverId=home-a') });
 }
 
+function WorkspaceRecordProbe() {
+    const navigation = useOptionalWorkspaceNavigation();
+    return React.createElement('WorkspaceOwner', { navigation });
+}
+
 function RailActivationProbe() {
     const activate = useActivateAppDestination();
     return React.createElement('RailActivation', { activate });
 }
 
-function CapabilityArrivalProbe() {
+function CapabilityArrivalProbe({ passwordHref }: Readonly<{ passwordHref?: string }>) {
     const router = useDestinationRouter();
     return React.createElement('CapabilityArrival', {
-        open: () => router.replace('/settings/teams/home-a/team-1'),
+        open: () => passwordHref ? router.replaceAdmitted(passwordHref) : router.replace('/settings/teams/home-a/team-1'),
     });
 }
 
@@ -150,7 +199,8 @@ function NavigationProbe(props: Readonly<{ navigation: WorkspaceNavigationContex
 
 function ResizeLayout() { return <Stack />; }
 function DestinationTitlesProbe(props: Readonly<{ navigation: WorkspaceNavigationContextValue; catalog: ReturnType<typeof resolveCompactAppDestinations> }>) {
-    const entries = React.useMemo(() => Object.values(props.navigation.state.tabs).map(tab => ({ key: tab.id, ref: tab.target })), [props.navigation.state.tabs]);
+    const entries = React.useMemo(() => Object.values(props.navigation.state.tabs).map(tab => ({ key: tab.id, ref: tab.target,
+        fallbackTitle: props.navigation.state.fallbackTitlesByTabId[tab.id] })), [props.navigation.state.tabs, props.navigation.state.fallbackTitlesByTabId]);
     return React.createElement('DestinationTitles', { titles: useDestinationInstanceTitles(props.catalog, entries) });
 }
 
@@ -183,9 +233,42 @@ function RetainedDirtyEditor(props: Readonly<{ tabId: string; focused: boolean; 
     </DestinationInstanceHost>;
 }
 
+function RetainedWorkspaceResource(props: Readonly<{ acquire: () => () => void }>) {
+    React.useEffect(props.acquire, [props.acquire]);
+    return React.createElement('RetainedWorkspaceResourceView');
+}
+
+const pendingNewSessionPrompt = 'x'.repeat(TEXT_INPUT_LARGE_TEXT_VALUE_LENGTH_LIMIT + 1);
+
+function PendingNewSessionAuthoring(props: Readonly<{ scope: ServerAccountScope; draftId: string }>) {
+    const [profileId, selectProfile] = React.useState<string | null>(null);
+    const draft: NewSessionDraft = { input: pendingNewSessionPrompt, selectedMachineId: 'machine', selectedPath: '/repo',
+        entryIntent: 'session', selectedProfileId: profileId, selectedSecretId: null, agentType: 'codex',
+        permissionMode: 'default', acpSessionModeId: null, updatedAt: 10 };
+    const text = React.useMemo(() => ({ getLength: () => pendingNewSessionPrompt.length,
+        subscribe: () => () => {} }), []);
+    useNewSessionDraftAutoPersist({ focused: true, draftText: text, draftChangeKey: profileId ?? 'initial',
+        persistDraftNow: () => writeNewSessionAuthoringDraftToRepository({ ...props, draft }) });
+    return React.createElement('PendingNewSessionAuthoring', { selectProfile });
+}
+
+function ColdAccountNavigator(props: Readonly<{ children: React.ReactNode }>) {
+    const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, props);
+    return <NavigationContent>{descriptors[state.routes[state.index].key].render()}</NavigationContent>;
+}
+const ColdAccountStack = createNavigatorFactory(ColdAccountNavigator)();
+
 /** Real event dispatch beneath the external browser URL/history fixtures. */
 function installBrowserBoundary(input: Record<string, unknown> & { history: object }) {
     const events = new EventTarget();
+    const location = input.location as Pick<Location, 'pathname' | 'search' | 'hash'> | undefined;
+    if (location && !('href' in location)) {
+        const origin = 'https://happier.test';
+        Object.defineProperties(location, {
+            origin: { value: origin },
+            href: { get: () => origin + location.pathname + location.search + location.hash },
+        });
+    }
     vi.stubGlobal('window', { ...input,
         addEventListener: events.addEventListener.bind(events),
         removeEventListener: events.removeEventListener.bind(events),
@@ -193,7 +276,1146 @@ function installBrowserBoundary(input: Record<string, unknown> & { history: obje
     });
 }
 
+function installFullCloseDesktopBoundary() {
+    boundary.platform = 'web';
+    const { internals } = createDesktopHostInternals(({ command }) => {
+        if (command === 'desktop_app_window_ready') return null;
+        throw new Error(`Unexpected desktop command in full Close fixture: ${command}`);
+    });
+    vi.stubGlobal('__TAURI_INTERNALS__', internals);
+}
+
+/** IndexedDB is the external boundary; repository serialization and dirty-write draining stay real. */
+async function installDelayedDraftRecordBoundary() {
+    const records = new Map<string, string>();
+    let commit!: () => void;
+    let reject!: (error: Error) => void;
+    const pendingCommit = new Promise<void>((resolve, rejectWrite) => { commit = resolve; reject = rejectWrite; });
+    const browserRecords = {
+        list: async () => new Map(records),
+        read: async (key: string) => records.get(key),
+        updateMany: async <T,>(keys: readonly string[], update: (current: ReadonlyMap<string, string | undefined>) => {
+            values: ReadonlyMap<string, string | undefined>; result: T;
+        }): Promise<T> => {
+            await pendingCommit;
+            const next = update(new Map(keys.map((key) => [key, records.get(key)])));
+            for (const [key, value] of next.values) {
+                if (value === undefined) records.delete(key);
+                else records.set(key, value);
+            }
+            return next.result;
+        },
+    };
+    const legacy = { getAllKeys: () => [], getString: () => undefined, delete: () => {} };
+    const drafts = createSessionDraftPersistenceStorage({ legacy, records: browserRecords });
+    await drafts.prepare();
+    const storage = getPersistenceStorage();
+    const set = storage.set.bind(storage);
+    const getString = storage.getString.bind(storage);
+    const remove = storage.delete.bind(storage);
+    const allKeys = storage.getAllKeys.bind(storage);
+    vi.spyOn(storage, 'getAllKeys').mockImplementation(() => [
+        ...allKeys().filter((key) => !key.startsWith('session-drafts-repository-v1:')), ...drafts.getAllKeys()]);
+    vi.spyOn(storage, 'set').mockImplementation((key, value) => key.startsWith('session-drafts-repository-v1:')
+        ? drafts.set(key, String(value)) : set(key, value));
+    vi.spyOn(storage, 'getString').mockImplementation(key => key.startsWith('session-drafts-repository-v1:')
+        ? drafts.getString(key) : getString(key));
+    vi.spyOn(storage, 'delete').mockImplementation(key => key.startsWith('session-drafts-repository-v1:')
+        ? drafts.delete(key) : remove(key));
+    const previousFlush = Object.getOwnPropertyDescriptor(storage, 'flush');
+    Object.defineProperty(storage, 'flush', { configurable: true, value: drafts.flush });
+    onTestFinished(() => {
+        if (previousFlush) Object.defineProperty(storage, 'flush', previousFlush);
+        else Reflect.deleteProperty(storage, 'flush');
+    });
+    return { records, commit, reject, reopen: async () => {
+        const reopened = createSessionDraftPersistenceStorage({ legacy, records: browserRecords });
+        await reopened.prepare();
+        return createSessionDraftRepository({ storage: reopened, syncEnabled: false,
+            cipher: { seal: async () => { throw new Error('Unexpected draft network encryption'); }, open: async () => null } });
+    } };
+}
+
 describe('consumed workspace navigation owner', () => {
+    it('keeps same-input publications silent and publishes a real tab change once', async () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        let renders = 0;
+        let navigation: WorkspaceNavigationContextValue | null = null;
+        function Consumer() {
+            navigation = useOptionalWorkspaceNavigation();
+            renders += 1;
+            return null;
+        }
+        const consumer = <Consumer />;
+        const element = () => <WorkspaceProvider enabled catalog={catalog}>{consumer}</WorkspaceProvider>;
+        const screen = await renderScreen(element());
+        try {
+            const first = navigation;
+            const before = renders;
+            for (let index = 0; index < 5; index += 1) await screen.update(element());
+            expect(renders - before).toBe(0);
+            expect(navigation).toBe(first);
+            await act(async () => { navigation!.dispatch({ type: 'promoteTab', tabId: navigation!.state.groups[navigation!.state.focusedGroupId].activeTabId }); });
+            expect(renders - before).toBe(1);
+        } finally { await screen.unmount(); }
+    });
+    it.each([false, true])('delivers an app-scope page open through the workspace (phone=%s)', async phone => {
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const previousState = storage.getState();
+        const previousSegments = boundary.segments;
+        const runtime = await activateStorageAccountScope({ serverId: 'home-a', accountId: 'alice' }, storage);
+        let unmountScreen: (() => Promise<void>) | undefined;
+        try {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected admitted Account');
+            storage.setState({ isDataReady: true });
+            boundary.platform = 'web';
+            boundary.pathname = phone ? '/' : '/plugins/acme.notes/notes';
+            boundary.params = phone ? {} : { pluginId: 'acme.notes', localId: 'notes' };
+            boundary.segments = phone ? ['index'] : ['plugins', '[pluginId]', '[localId]'];
+            const location = { pathname: boundary.pathname, search: '', hash: '' };
+            let restoreSearchOpenerFocus: (() => void) | undefined;
+            const show = (_state: unknown, _unused: string, href?: string | URL | null) => {
+                if (!href) return;
+                location.pathname = new URL(href, 'https://workspace.test').pathname;
+                if (location.pathname === '/plugins/acme.notes/notes' && restoreSearchOpenerFocus) {
+                    const restoreFocus = restoreSearchOpenerFocus;
+                    restoreSearchOpenerFocus = undefined;
+                    restoreFocus();
+                }
+            };
+            installBrowserBoundary({ innerWidth: phone ? 390 : 1440, location, history: { state: null, pushState: show, replaceState: show, go() {} },
+                sessionStorage: { getItem: () => 'main' } });
+            const declaration = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.notes', destinationId: 'notes',
+                rendererId: 'notes-renderer', container: 'appPage', target: { kind: 'app' } });
+            if (!declaration) throw new Error('Expected admitted app page');
+            const placement: PluginUiSurfacePlacementProjection = {
+                id: 'surface:notes-app', pluginId: 'acme.notes', contributionKind: 'surfacePlacement',
+                descriptorId: 'notes', binding: declaration, target: declaration.target,
+                renderer: { kind: 'hostedWeb', contributionId: 'notes-renderer' },
+                display: { developerFallback: 'Notes' },
+                availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+                hostAccountOrigin: { serverId: 'home-a', accountId: 'alice', custodyId: 'notes-occurrence',
+                    sourceCustody: { kind: 'account_release', pluginId: 'acme.notes', version: '1.0.0',
+                        archiveDigestSha256: `sha256:${'a'.repeat(64)}` } },
+            };
+            const pages = resolvePluginPages({ target: { kind: 'app' }, placements: [placement] });
+            const binding = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app', placements: [placement], accountLifetime: lifetime });
+            function AppPageOwner() {
+                const handler = usePluginPageDestinationHandler({ pages });
+                const owner = React.useMemo(() => ({ container: 'appPage' as const, handler }), [handler]);
+                useRegisterPluginSurfaceDestinationNavigationOwner(owner, binding);
+                return null;
+            }
+            const catalog = resolveCompactAppDestinations({ pages, builtins: {
+                externalSessions: false, inbox: false, workflows: false, friends: false,
+            } });
+            // The real app registers this owner above WorkspaceProvider. Its router
+            // must reach the mounted workspace rather than the unchanged Expo root.
+            const leafHosts = new Map<string, EventTarget>();
+            const screen = await renderScreen(<><AppPageOwner /><WorkspaceProvider enabled={!phone} phone={phone} catalog={catalog}>
+                {navigation => <>{React.createElement('WorkspaceOwner', { navigation })}
+                    {phone ? <WorkspaceShell catalog={catalog} /> : null}</>}
+            </WorkspaceProvider></>, {
+                createNodeMock: element => {
+                    const testId = (element.props as { testID?: string }).testID;
+                    if (!testId?.startsWith('split-canvas-leaf-frame-')) return null;
+                    const node = new EventTarget();
+                    leafHosts.set(testId, node);
+                    return node;
+                },
+            });
+            unmountScreen = () => screen.unmount();
+            const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+            const state = navigation().state;
+            const tabId = state.groups[state.focusedGroupId].activeTabId;
+            if (phone) {
+                const { dispatchPluginResolvedSemanticCommand } = await import('@/components/plugins/surfaces/dispatchPluginResolvedSemanticCommand');
+                const { runUniversalSearchActivation } = await import('../search/runUniversalSearchActivation');
+                const dismiss = vi.fn();
+                const presentFailure = vi.fn();
+                const openerLeaf = leafHosts.get(`split-canvas-leaf-frame-${state.focusedGroupId}`);
+                if (!openerLeaf) throw new Error('Expected the Sessions canvas leaf');
+                // Closing Search returns DOM focus to its opener while the new route is
+                // already selected by WorkspaceProvider but the previous leaf is still rendered.
+                restoreSearchOpenerFocus = () => openerLeaf.dispatchEvent(new Event('focusin'));
+                await act(async () => {
+                    await runUniversalSearchActivation({ dismiss, presentFailure, activate: async () => (
+                        await dispatchPluginResolvedSemanticCommand({
+                            callerPluginId: 'acme.notes', projection: EMPTY_PLUGIN_UI_PROJECTION, accountLifetime: lifetime,
+                            command: { kind: 'openSurface', destination: { pluginId: 'acme.notes', localId: 'notes' } },
+                            scopedLaunchFacts: { serverId: 'home-a', machineId: null, interactionEnabled: true },
+                            openSurface: binding.openSurface,
+                        })
+                    ).ok });
+                });
+                expect(dismiss).toHaveBeenCalled();
+                expect(presentFailure).not.toHaveBeenCalled();
+                expect(location.pathname).toBe('/plugins/acme.notes/notes');
+                expect(restoreSearchOpenerFocus).toBeUndefined();
+                return;
+            }
+            await act(async () => { navigation().navigationForTab(tabId).replace('/plugins/acme.notes/notes/entry/a'); });
+            expect(location.pathname).toBe('/plugins/acme.notes/notes/entry/a');
+            expect(boundary.pathname).toBe('/plugins/acme.notes/notes');
+            await act(async () => {
+                expect(await binding.openSurface({ destination: { pluginId: 'acme.notes', localId: 'notes' } })).toEqual({ ok: true });
+            });
+            await vi.waitFor(() => expect(location.pathname).toBe('/plugins/acme.notes/notes'));
+            expect(navigation().state.tabs[tabId].target.params.subPath).toBeUndefined();
+        } finally {
+            await unmountScreen?.();
+            runtime.dispose();
+            storage.setState(previousState, true);
+            boundary.segments = previousSegments;
+        }
+    });
+
+    it('keeps capability consumers still when only the app destination catalog changes', async () => {
+        boundary.platform = 'web'; boundary.tablet = true; boundary.pathname = '/'; boundary.params = {};
+        installBrowserBoundary({ location: { pathname: '/', search: '', hash: '' },
+            history: { state: null, replaceState() {}, pushState() {}, go() {} } });
+        let activeRenders = 0;
+        const observed: boolean[] = [];
+        function ActiveProbe() { activeRenders++; observed.push(useWorkspaceNavigationActive()); return null; }
+        const child = <><ActiveProbe /><WorkspaceRecordProbe /></>;
+        const value = {
+            interactionEnabled: true, pluginBrowserProjection: null, phase: 'current' as const,
+            machineId: null, serverId: 'home-a', platform: 'web' as const, accountLifetime: null,
+            clientExecutableActivation: { status: 'ready' as const },
+            reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
+            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1 },
+        };
+        const render = (pluginUiProjection: typeof value.pluginUiProjection) => <AppShellPluginUiProjectionValueProvider
+            value={{ ...value, pluginUiProjection }}><WorkspaceAppShellProvider>{child}</WorkspaceAppShellProvider>
+        </AppShellPluginUiProjectionValueProvider>;
+        const screen = await renderScreen(render(value.pluginUiProjection));
+        const before = activeRenders;
+        const catalog = (screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue).catalog;
+        const binding = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.startup', destinationId: 'startup',
+            rendererId: 'startup-renderer', container: 'appPage', target: { kind: 'app' } });
+        if (!binding) throw new Error('Expected admitted app-page binding');
+        const placement: PluginUiSurfacePlacementProjection = {
+            id: 'surface:startup-app', pluginId: 'acme.startup', contributionKind: 'surfacePlacement',
+            descriptorId: 'startup', binding, target: binding.target,
+            renderer: { kind: 'hostedWeb', contributionId: 'startup-renderer' },
+            display: { developerFallback: 'Startup page' },
+            availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+        };
+        await screen.update(render({ ...value.pluginUiProjection, generation: 2, surfacePlacementsById: { [placement.id]: placement } }));
+        const next = (screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue).catalog;
+        expect(next).not.toBe(catalog);
+        expect(next?.some(row => row.kind === 'plugin' && row.destination.pluginId === 'acme.startup')).toBe(true);
+        expect(observed.at(-1)).toBe(true);
+        expect(activeRenders - before).toBe(0);
+    });
+
+    it('keeps the dirty editor decision and pending NewSession authoring durable through full Close', async () => {
+        installFullCloseDesktopBoundary();
+        // Idle is an external browser scheduling boundary; do not let it hide a Close-time loss.
+        vi.stubGlobal('requestIdleCallback', () => 1);
+        vi.stubGlobal('cancelIdleCallback', () => {});
+        const disk = await installDelayedDraftRecordBoundary();
+        const scope = { serverId: 'full-close-authoring-home', accountId: 'alice' };
+        const draftId = '00000000-0000-4000-8000-00000000c105';
+        writeNewSessionDraft({ scope, draftId, patch: { text: pendingNewSessionPrompt }, materializationIntent: 'userEdit' });
+        expect(getSessionDraftDocumentField(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId })?.document ?? null,
+            { kind: 'composer', field: 'text' })?.value).toBe(pendingNewSessionPrompt);
+        const record = { windowId: 'full-close-authoring', chrome: 'full' as const, homeId: scope.serverId,
+            accountId: scope.accountId, layoutId: 'authoring-layout', selectedAddress: { kind: 'home' as const } };
+        let allowClose = false;
+        const dirty = { current: true };
+        const guard: ActiveUnsavedChangesGuard = { isDirtyRef: dirty,
+            requestDecision: async () => allowClose ? 'discard' : 'keepEditing', tag: 'full-close-file-editor' };
+        const screen = await renderScreen(<AppWindowRecordContext.Provider value={record}>
+            <DesktopDestinationWindow full><RetainedDirtyEditor tabId="dirty-file" focused guard={guard} />
+                <PendingNewSessionAuthoring scope={scope} draftId={draftId} />
+            </DesktopDestinationWindow>
+        </AppWindowRecordContext.Provider>);
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType('PendingNewSessionAuthoring')).toHaveLength(1));
+            await act(async () => { invokeTestInstanceHandler(screen.root.findByType('PendingNewSessionAuthoring'), 'selectProfile', 'latest-profile'); });
+            await act(async () => { expect(await prepareDesktopAppWindowReturn('close')).toBe(false); });
+            expect(screen.root.findAllByType('PendingNewSessionAuthoring')).toHaveLength(1);
+            expect(dirty.current).toBe(true);
+            allowClose = true;
+            let closing!: Promise<boolean>;
+            await act(async () => { closing = prepareDesktopAppWindowReturn('close'); });
+            expect(getSessionDraftAuthoringFieldValues(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId })?.document).profileId).toBe('latest-profile');
+            await act(async () => { disk.commit(); expect(await closing).toBe(true); });
+            const reopened = await disk.reopen();
+            const restored = reopened.getSessionDraftSnapshot(scope, { kind: 'newSession', draftId });
+            expect(getSessionDraftAuthoringFieldValues(restored?.document).profileId).toBe('latest-profile');
+        } finally { disk.commit(); await screen.unmount(); }
+    });
+
+    it('keeps pending NewSession authoring durable when its tab unmounts immediately before full Close', async () => {
+        installFullCloseDesktopBoundary();
+        vi.stubGlobal('requestIdleCallback', () => 1);
+        vi.stubGlobal('cancelIdleCallback', () => {});
+        const disk = await installDelayedDraftRecordBoundary();
+        const scope = { serverId: 'full-close-unmounted-authoring', accountId: 'alice' };
+        const draftId = '00000000-0000-4000-8000-00000000c106';
+        writeNewSessionDraft({ scope, draftId, patch: { text: pendingNewSessionPrompt }, materializationIntent: 'userEdit' });
+        expect(getSessionDraftDocumentField(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId })?.document ?? null,
+            { kind: 'composer', field: 'text' })?.value).toBe(pendingNewSessionPrompt);
+        const record = { windowId: 'full-close-unmounted', chrome: 'full' as const, homeId: scope.serverId,
+            accountId: scope.accountId, layoutId: 'unmounted-layout', selectedAddress: { kind: 'home' as const } };
+        function AuthoringTab() {
+            const [visible, setVisible] = React.useState(true);
+            return <>{React.createElement('AuthoringTab', { close: () => setVisible(false) })}
+                {visible && <DestinationInstanceHost tabId="new-session-tab" ref={{ kind: 'newTab', params: {} }}
+                    pathname="/" focused visible><PendingNewSessionAuthoring scope={scope} draftId={draftId} /></DestinationInstanceHost>}</>;
+        }
+        const screen = await renderScreen(<AppWindowRecordContext.Provider value={record}>
+            <DesktopDestinationWindow full><AuthoringTab /></DesktopDestinationWindow>
+        </AppWindowRecordContext.Provider>);
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType('PendingNewSessionAuthoring')).toHaveLength(1));
+            await act(async () => { invokeTestInstanceHandler(screen.root.findByType('PendingNewSessionAuthoring'), 'selectProfile', 'last-tab-profile'); });
+            await act(async () => { invokeTestInstanceHandler(screen.root.findByType('AuthoringTab'), 'close'); });
+            expect(screen.root.findAllByType('PendingNewSessionAuthoring')).toHaveLength(0);
+            expect(getSessionDraftAuthoringFieldValues(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId })?.document).profileId).toBe('last-tab-profile');
+            let closing!: Promise<boolean>;
+            await act(async () => { closing = prepareDesktopAppWindowReturn('close'); });
+            await act(async () => { disk.commit(); expect(await closing).toBe(true); });
+            const reopened = await disk.reopen();
+            const restored = reopened.getSessionDraftSnapshot(scope, { kind: 'newSession', draftId });
+            expect(getSessionDraftAuthoringFieldValues(restored?.document).profileId).toBe('last-tab-profile');
+        } finally { disk.commit(); await screen.unmount(); }
+    });
+
+    it('keeps full Close mounted until every pending local draft write is durable', async () => {
+        installFullCloseDesktopBoundary();
+        const disk = await installDelayedDraftRecordBoundary();
+        const scope = { serverId: 'full-close-home', accountId: 'alice' };
+        const otherScope = { serverId: 'retained-other-home', accountId: 'alice' };
+        const record = { windowId: 'full-close', chrome: 'full' as const, homeId: scope.serverId, accountId: scope.accountId,
+            layoutId: 'full-close-layout', selectedAddress: { kind: 'home' as const } };
+        const screen = await renderScreen(<AppWindowRecordContext.Provider value={record}>
+            <DesktopDestinationWindow full><RetainedWorkspaceResource acquire={() => () => {}} /></DesktopDestinationWindow>
+        </AppWindowRecordContext.Provider>);
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType('RetainedWorkspaceResourceView')).toHaveLength(1));
+            writeExistingSessionDraft({ scope, sessionId: 'closing-session', patch: { text: 'latest local edit' } });
+            writeExistingSessionDraft({ scope: otherScope, sessionId: 'retained-session', patch: { text: 'other Home retained edit' } });
+            expect(getSessionDraftDocumentField(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'closing-session' })!.document,
+                { kind: 'composer', field: 'text' })?.value).toBe('latest local edit');
+            let acknowledged = false;
+            let closing!: Promise<boolean>;
+            await act(async () => { closing = prepareDesktopAppWindowReturn('close').then(result => { acknowledged = true; return result; }); });
+            expect(disk.records.size).toBe(0);
+            expect(acknowledged).toBe(false);
+            expect(screen.root.findAllByType('RetainedWorkspaceResourceView')).toHaveLength(1);
+            await act(async () => { disk.commit(); expect(await closing).toBe(true); });
+            expect(screen.root.findAllByType('RetainedWorkspaceResourceView')).toHaveLength(0);
+            const reopened = await disk.reopen();
+            for (const [draftScope, sessionId, text] of [[scope, 'closing-session', 'latest local edit'],
+                [otherScope, 'retained-session', 'other Home retained edit']] as const) {
+                expect(getSessionDraftDocumentField(reopened.getSessionDraftSnapshot(draftScope, { kind: 'session', sessionId })!.document,
+                    { kind: 'composer', field: 'text' })?.value).toBe(text);
+            }
+        } finally { disk.commit(); await screen.unmount(); }
+    });
+
+    it('keeps a full window live when its local draft durability fails', async () => {
+        installFullCloseDesktopBoundary();
+        const disk = await installDelayedDraftRecordBoundary();
+        const scope = { serverId: 'full-close-failed-home', accountId: 'alice' };
+        const record = { windowId: 'full-close-failed', chrome: 'full' as const, homeId: scope.serverId, accountId: scope.accountId,
+            layoutId: 'full-close-failed-layout', selectedAddress: { kind: 'home' as const } };
+        const screen = await renderScreen(<AppWindowRecordContext.Provider value={record}>
+            <DesktopDestinationWindow full><RetainedWorkspaceResource acquire={() => () => {}} /></DesktopDestinationWindow>
+        </AppWindowRecordContext.Provider>);
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType('RetainedWorkspaceResourceView')).toHaveLength(1));
+            writeExistingSessionDraft({ scope, sessionId: 'failed-session', patch: { text: 'unsaved local edit' } });
+            let rejected!: Promise<unknown>;
+            await act(async () => {
+                rejected = expect(prepareDesktopAppWindowReturn('close')).rejects.toThrow('storage unavailable');
+                disk.reject(new Error('storage unavailable'));
+                await rejected;
+            });
+            expect(disk.records.size).toBe(0);
+            expect(screen.root.findAllByType('RetainedWorkspaceResourceView')).toHaveLength(1);
+            expect(getSessionDraftDocumentField(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'failed-session' })!.document,
+                { kind: 'composer', field: 'text' })?.value).toBe('unsaved local edit');
+        } finally { disk.commit(); await screen.unmount(); }
+    });
+
+    it('shows the existing unavailable surface when a full Home change cannot update its native record', async () => {
+        boundary.platform = 'web'; boundary.pathname = '/desktop/app-window'; boundary.params = {};
+        const home = await upsertServerProfile({ serverUrl: 'https://full-home-update.example.test', name: 'Full', source: 'manual' });
+        const nextHome = await upsertServerProfile({ serverUrl: 'https://full-home-update-next.example.test', name: 'Next', source: 'manual' });
+        const record = { windowId: 'full-home-update', chrome: 'full' as const, accountId: 'alice', homeId: home.id,
+            layoutId: 'full-home-update-layout', selectedAddress: { kind: 'home' as const } };
+        const callbacks = new Map<number, (event: { payload: unknown }) => void>();
+        const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'plugin:event|listen' && typeof args?.event === 'string' && typeof args.handler === 'number') {
+                nativeWindow.handlers.set(args.event, callbacks.get(args.handler)!); return args.handler;
+            }
+            if (command === 'plugin:event|unlisten' && typeof args?.event === 'string') { nativeWindow.handlers.delete(args.event); return null; }
+            if (command === 'desktop_app_window_read') return record;
+            if (command === 'desktop_app_window_update') throw new Error('Native record persistence unavailable');
+            if (command === 'desktop_host_get_availability') return { activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' } };
+            if (command === 'desktop_app_window_restore') return [record];
+            if (command === 'desktop_app_window_responders') return [{ homeId: home.id, accountId: 'alice', windowId: record.windowId }];
+            return null;
+        });
+        installBrowserBoundary({ location: { href: 'https://app.test/desktop/app-window', pathname: '/desktop/app-window', search: '', hash: '' },
+            sessionStorage: globalThis.sessionStorage, history: { state: null, pushState() {}, replaceState() {}, go() {} },
+            __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (event: string) => nativeWindow.handlers.delete(event) },
+            __TAURI_INTERNALS__: { invoke, metadata: { currentWindow: { label: 'destination_full-home-update' } },
+                transformCallback: (callback: (event: { payload: unknown }) => void) => {
+                    const id = callbacks.size + 1; callbacks.set(id, callback); return id;
+                } } });
+        await setActiveServer({ serverId: home.id, scope: 'tab' });
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const screen = await renderScreen(<AppWindowWorkspace catalog={catalog}><WorkspaceRecordProbe /></AppWindowWorkspace>);
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType('WorkspaceOwner')).toHaveLength(1));
+            await act(async () => { await setActiveServer({ serverId: nextHome.id, scope: 'tab' });
+                boundary.scope = { serverId: nextHome.id, accountId: 'alice' }; });
+            await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_app_window_update', { record: {
+                ...record, homeId: nextHome.id, selectedAddress: { kind: 'home' },
+            } }));
+            await vi.waitFor(() => expect(screen.root.findAllByType(SurfaceStateCard).some(node => node.props.kind === 'unavailable')).toBe(true));
+            expect(invoke.mock.calls.some(([command, args]) => command === 'desktop_app_window_ready' && args?.failure)).toBe(false);
+        } finally { await screen.unmount(); }
+    });
+
+    it('hydrates a blank full window with its retained layout, local navigation and ready guard', async () => {
+        boundary.platform = 'web'; boundary.pathname = '/desktop/app-window'; boundary.params = {};
+        const home = await upsertServerProfile({ serverUrl: 'https://full-window.example.test', name: 'Full', source: 'manual' });
+        const record = { windowId: 'full', chrome: 'full' as const, accountId: 'alice', homeId: home.id, layoutId: 'full-layout',
+            selectedAddress: { kind: 'home' as const } };
+        const callbacks = new Map<number, (event: { payload: unknown }) => void>();
+        const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'plugin:event|listen' && typeof args?.event === 'string' && typeof args.handler === 'number') {
+                nativeWindow.handlers.set(args.event, callbacks.get(args.handler)!); return args.handler;
+            }
+            if (command === 'plugin:event|unlisten' && typeof args?.event === 'string') { nativeWindow.handlers.delete(args.event); return null; }
+            if (command === 'desktop_app_window_read') return record;
+            if (command === 'desktop_host_get_availability') return { activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' } };
+            if (command === 'desktop_app_window_restore') return [record];
+            if (command === 'desktop_app_window_responders') return [{ homeId: home.id, accountId: 'alice', windowId: 'full' }];
+            return null;
+        });
+        installBrowserBoundary({ location: { href: 'https://app.test/desktop/app-window', pathname: '/desktop/app-window', search: '', hash: '' },
+            sessionStorage: globalThis.sessionStorage, history: { state: null, pushState() {}, replaceState() {}, go() {} },
+            __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (event: string) => nativeWindow.handlers.delete(event) },
+            __TAURI_INTERNALS__: { invoke, metadata: { currentWindow: { label: 'destination_full' } },
+                transformCallback: (callback: (event: { payload: unknown }) => void) => {
+                    const id = callbacks.size + 1; callbacks.set(id, callback); return id;
+                } } });
+        await setActiveServer({ serverId: home.id, scope: 'tab' });
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const key = workspaceLayoutScopeKey({ ...boundary.scope, windowId: record.layoutId });
+        const saved = createWorkspaceState({ id: 'retained', target: { kind: 'session', params: { id: 'saved-session', serverId: home.id, accountId: 'alice' } }, pinned: true, preview: false });
+        workspaceLayoutsState.set(key, serializeWorkspaceLayout(saved));
+        const screen = await renderScreen(<AppWindowWorkspace catalog={catalog}><WorkspaceRecordProbe /></AppWindowWorkspace>);
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType('WorkspaceOwner')).toHaveLength(1));
+            const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+            expect(navigation().state.tabs.retained.target.params.id).toBe('saved-session');
+            await act(async () => { navigation().navigationForTab('retained').push('/session/local-next'); });
+            expect(navigation().state.tabs[navigation().state.groups[navigation().state.focusedGroupId].activeTabId].target.params.id).toBe('local-next');
+            expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_window_open')).toHaveLength(0);
+            await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_app_window_ready', undefined));
+            expect(boundary.mirrors).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
+    it('reports a hidden presentation failure without mounting a Session over unreadable retained drafts', async () => {
+        boundary.platform = 'web'; boundary.pathname = '/desktop/window'; boundary.params = {};
+        const home = await upsertServerProfile({ serverUrl: 'https://draft-failure-window.example.test', name: 'Destination', source: 'manual' });
+        const record = { windowId: 'draft-failure', accountId: 'alice', homeId: home.id, layoutId: 'draft-failure-layout',
+            selectedAddress: { kind: 'session' as const, sessionId: 'unreadable-session' } };
+        const callbacks = new Map<number, (event: { payload: unknown }) => void>();
+        const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'plugin:event|listen' && typeof args?.event === 'string' && typeof args.handler === 'number') {
+                nativeWindow.handlers.set(args.event, callbacks.get(args.handler)!); return args.handler;
+            }
+            if (command === 'plugin:event|unlisten' && typeof args?.event === 'string') { nativeWindow.handlers.delete(args.event); return null; }
+            if (command === 'desktop_app_window_read') return record;
+            if (command === 'desktop_host_get_availability') return { activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' } };
+            if (command === 'desktop_app_window_restore') return [record];
+            if (command === 'desktop_get_window_chrome_policy') return { strategy: 'none' };
+            return null;
+        });
+        installBrowserBoundary({ location: { href: 'https://app.test/desktop/window', pathname: '/desktop/window', search: '', hash: '' },
+            sessionStorage: globalThis.sessionStorage, history: { state: null, pushState() {}, replaceState() {}, go() {} },
+            __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (event: string) => nativeWindow.handlers.delete(event) },
+            __TAURI_INTERNALS__: { invoke, metadata: { currentWindow: { label: 'destination_draft-failure' } },
+                transformCallback: (callback: (event: { payload: unknown }) => void) => {
+                    const id = callbacks.size + 1; callbacks.set(id, callback); return id;
+                } } });
+        await setActiveServer({ serverId: home.id, scope: 'tab' });
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        const storageKey = `session-drafts-repository-v1:${serverAccountScopeKeySuffix(boundary.scope)}`;
+        getPersistenceStorage().set(storageKey, '{"unreadableRetainedContent":true}');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const screen = await renderScreen(<AppWindowWorkspace catalog={catalog}><DesktopDestinationWindow /></AppWindowWorkspace>);
+        try {
+        await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_app_window_ready', { failure: 'presentation_unavailable' }));
+        expect(invoke).not.toHaveBeenCalledWith('desktop_app_window_ready', undefined);
+        expect(getPersistenceStorage().getString(storageKey)).toBe('{"unreadableRetainedContent":true}');
+        } finally {
+            await screen.unmount();
+            await vi.waitFor(() => expect([...nativeWindow.handlers.keys()].filter(event => event.startsWith('desktopAppWindow://'))).toEqual([]));
+        }
+    });
+    it('restores the destination layout and navigates locally without rewriting its native boot route', async () => {
+        boundary.platform = 'web'; boundary.pathname = '/desktop/window'; boundary.params = {};
+        const location = { pathname: '/desktop/window', search: '', hash: '' };
+        const pushState = vi.fn(); const replaceState = vi.fn();
+        installBrowserBoundary({ location, history: { state: null, pushState, replaceState, go() {} },
+            sessionStorage: { getItem: () => 'different-main-layout' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const initialTarget = { kind: 'session', params: { id: 'A1', serverId: 'home-a', accountId: 'alice' } };
+        const retained = createWorkspaceState({ id: 'saved-tab', target: initialTarget, preview: false, pinned: false });
+        boundary.layouts = { [workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'destination-layout' })]: serializeWorkspaceLayout(retained) };
+        const record = { windowId: 'destination-id', accountId: 'alice', homeId: 'home-a', layoutId: 'destination-layout', selectedAddress: { kind: 'session' as const, sessionId: 'A1' } };
+        const screen = await renderScreen(<WorkspaceProvider enabled appWindow={{ record, initialTarget }} catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        expect(navigation().active).toBe(true);
+        expect(navigation().state.tabs['saved-tab']?.target).toEqual(initialTarget);
+        await act(async () => { navigation().navigationForTab('saved-tab').push('/session/A2?serverId=home-a'); });
+        expect(navigation().state.tabs['saved-tab']?.target.params.id).toBe('A2');
+        expect(pushState).not.toHaveBeenCalled();
+        expect(replaceState).not.toHaveBeenCalled();
+        expect(boundary.mirrors).toEqual([]);
+        expect(location.pathname).toBe('/desktop/window');
+        expect(parseWorkspaceLayout(boundary.layouts[workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'destination-layout' })])?.tabs['saved-tab']?.target.params.id).toBe('A2');
+    });
+    it.each([['ios', false], ['android', false], ['ios', true]] as const)(
+        'keeps offline authenticated %s navigation usable without admitting private tabs (tablet=%s)', async (platform, tablet) => {
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        boundary.platform = platform; boundary.tablet = tablet; boundary.pathname = '/'; boundary.params = {};
+        const runtime = await activateStorageAccountScope(boundary.scope, storage);
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected locally restored Account');
+        boundary.dataReady = false;
+        const retained = createWorkspaceState({ id: 'private-tab', target: { kind: 'session', params: { id: 'private-session' } }, pinned: true, preview: false });
+        boundary.layouts = { [workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'main' })]: serializeWorkspaceLayout(retained) };
+        const savedLayouts = boundary.layouts;
+        const value = {
+            interactionEnabled: false, pluginBrowserProjection: null, phase: 'current' as const,
+            machineId: null, serverId: 'home-a', platform: 'web' as const, accountLifetime: lifetime,
+            clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables: () => {},
+            reloadConnectedAccountProjection: () => {}, pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION,
+        };
+        const SettingsBody = () => React.createElement('OfflineConnectionRecovery');
+        function Home(props: Readonly<{ navigation: { navigate(name: string): void } }>) {
+            return React.createElement('OfflineHomeNavigator', { recover: () => props.navigation.navigate('settings/server') });
+        }
+        function Settings() { return <WorkspaceRouteEntry Body={SettingsBody} />; }
+        const render = () => <AppShellPluginUiProjectionValueProvider value={value}>
+            <BaseNavigationContainer><WorkspaceAppShellProvider>
+                <WorkspaceRecordProbe />
+                <ColdAccountStack.Navigator><ColdAccountStack.Screen name="index" component={Home} />
+                    <ColdAccountStack.Screen name="settings/server" component={Settings} /></ColdAccountStack.Navigator>
+            </WorkspaceAppShellProvider></BaseNavigationContainer>
+        </AppShellPluginUiProjectionValueProvider>;
+        const screen = await renderScreen(render());
+        try {
+            // Expo publishes the native URL as its stack moves to the recovery route.
+            boundary.pathname = '/settings/server';
+            await act(async () => { screen.tree.findByType('OfflineHomeNavigator' as never).props.recover(); });
+            expect(screen.tree.findAllByType('OfflineConnectionRecovery' as never)).toHaveLength(1);
+            const navigation = screen.tree.findByType('WorkspaceOwner' as never).props.navigation as WorkspaceNavigationContextValue;
+            expect(navigation.active).toBe(false);
+            expect(navigation.state.tabs['private-tab']).toBeUndefined();
+            expect(boundary.layouts).toEqual(savedLayouts);
+            expect(storage.getState().isDataReady).toBe(false);
+            await act(async () => { retireActiveServerAccountScopeLifetime(); });
+            await screen.update(render());
+            expect(screen.tree.findAllByType('OfflineConnectionRecovery' as never)).toHaveLength(0);
+            expect(screen.tree.findAllByType('WorkspaceOwner' as never)).toHaveLength(0);
+            expect(boundary.layouts).toEqual(savedLayouts);
+        } finally { await screen.unmount(); runtime.dispose(); }
+    });
+
+    it('retains the nested Settings child when its URL mirror becomes a ready workspace', async () => {
+        boundary.platform = 'web'; boundary.pathname = '/settings/server/add'; boundary.params = {};
+        boundary.dataReady = false;
+        installBrowserBoundary({ location: { pathname: boundary.pathname, search: '', hash: '' },
+            history: { state: null, replaceState() {}, pushState() {}, go() {} }, sessionStorage: { getItem: () => 'join' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        function Overview() { return React.createElement('JoinSettingsOverview'); }
+        function AddHome() { return React.createElement('JoinAddHomeForm'); }
+        function Mirror() { return <ColdAccountStack.Navigator>
+            <ColdAccountStack.Screen name="index" component={Overview} />
+            <ColdAccountStack.Screen name="add" component={AddHome} />
+        </ColdAccountStack.Navigator>; }
+        function Settings() { return <WorkspaceRouteEntry Body={Overview} mirror={<Mirror />} />; }
+        const render = () => <WorkspaceProvider enabled catalog={catalog}>
+            <BaseNavigationContainer initialState={{ routes: [{ name: 'settings', state: { routes: [{ name: 'add' }] } }] }}>
+                <ColdAccountStack.Navigator><ColdAccountStack.Screen name="settings" component={Settings} /></ColdAccountStack.Navigator>
+            </BaseNavigationContainer>
+        </WorkspaceProvider>;
+        const screen = await renderScreen(render());
+        try {
+            expect(screen.tree.findAllByType('JoinAddHomeForm' as never)).toHaveLength(1);
+            boundary.dataReady = true;
+            await screen.update(render());
+            expect(screen.tree.findAllByType('JoinAddHomeForm' as never)).toHaveLength(1);
+            expect(screen.tree.findAllByType('JoinSettingsOverview' as never)).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps the authenticated cold Doc URL pending through first Account establishment before admitting its navigator', async () => {
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const scope = boundary.scope;
+        boundary.platform = 'web';
+        boundary.pathname = '/artifacts/cold-doc';
+        boundary.params = { id: 'cold-doc' };
+        boundary.dataReady = false;
+        storage.setState({ profileScope: null });
+        retireActiveServerAccountScopeLifetime();
+        installBrowserBoundary({ location: { pathname: boundary.pathname, search: '', hash: '' },
+            history: { state: null, replaceState() {}, pushState() {}, go() {} }, sessionStorage: { getItem: () => 'cold-doc' } });
+        const routes: string[] = [];
+        function Home() { return React.createElement('ColdAccountHome'); }
+        function Doc() { return React.createElement('ColdAccountDoc'); }
+        function App() {
+            return <WorkspaceAppShellProvider><ColdAccountStack.Navigator>
+                <ColdAccountStack.Screen name="index" component={Home} />
+                <ColdAccountStack.Screen name="artifacts/[id]" component={Doc} />
+            </ColdAccountStack.Navigator></WorkspaceAppShellProvider>;
+        }
+        const value = {
+            interactionEnabled: false, pluginBrowserProjection: null, phase: 'current' as const,
+            machineId: null, serverId: 'home-a', platform: 'web' as const,
+            clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables: () => {},
+            reloadConnectedAccountProjection: () => {}, pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION,
+        };
+        const render = (accountLifetime: ReturnType<typeof captureActiveServerAccountScopeLifetime>, ready = true) => (
+            <AppShellPluginUiProjectionValueProvider declarationReady={ready} value={{ ...value, accountLifetime }}>
+                <BaseNavigationContainer initialState={{ routes: [{ name: 'app', state: { routes: [{ name: 'artifacts/[id]', params: { id: 'cold-doc' } }] } }] }}
+                    onStateChange={state => {
+                        const app = state?.routes[state.index];
+                        const leaf = app?.state?.routes[app.state.index ?? 0];
+                        if (leaf) routes.push(leaf.name);
+                    }}>
+                    <ColdAccountStack.Navigator><ColdAccountStack.Screen name="app" component={App} /></ColdAccountStack.Navigator>
+                </BaseNavigationContainer>
+            </AppShellPluginUiProjectionValueProvider>
+        );
+        const screen = await renderScreen(render(null));
+        const runtime: { current: Awaited<ReturnType<typeof activateStorageAccountScope>> | null } = { current: null };
+        try {
+            // The first profile can be retired by the supplied-Home refresh before core
+            // readiness. Registering its navigator early loses the parsed child on withdrawal.
+            await act(async () => { runtime.current = await activateStorageAccountScope(scope, storage); });
+            const first = captureActiveServerAccountScopeLifetime();
+            await screen.update(render(first));
+            await act(async () => { retireActiveServerAccountScopeLifetime(); storage.setState({ profileScope: null }); });
+            await screen.update(render(first, false));
+            expect(screen.tree.findAllByType('ColdAccountDoc' as never)).toHaveLength(0);
+            await act(async () => { runtime.current?.dispose(); runtime.current = await activateStorageAccountScope(scope, storage); });
+            const current = captureActiveServerAccountScopeLifetime();
+            await screen.update(render(current, false));
+            await act(async () => { boundary.dataReady = true; });
+            await screen.update(render(current));
+            expect(screen.tree.findAllByType('ColdAccountDoc' as never)).toHaveLength(1);
+            expect(screen.tree.findAllByType('ColdAccountHome' as never)).toHaveLength(0);
+            expect(routes).not.toContain('index');
+        } finally { await screen.unmount(); runtime.current?.dispose(); }
+    });
+
+    it.each(['push', 'replace'] as const)('navigates a hosted entry Home destination in its current tab with %s', async method => {
+        boundary.platform = 'web'; boundary.pathname = '/settings/server/add'; boundary.params = {};
+        const location = { pathname: boundary.pathname, search: '', hash: '' };
+        const entries = [location.pathname];
+        const visit = (href?: string | URL | null) => {
+            if (!href) return;
+            const url = new URL(href, 'https://workspace.test');
+            location.pathname = url.pathname; location.search = url.search;
+        };
+        const history = { state: null as unknown,
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                this.state = state;
+                visit(href);
+                entries[entries.length - 1] = location.pathname;
+            },
+            pushState(state: unknown, _unused: string, href: string) {
+                this.state = state;
+                visit(href);
+                entries.push(location.pathname);
+            },
+            go() {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const screen = await renderScreen(<WorkspaceProvider enabled={false} entry catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const before = navigation().state;
+        const tabId = before.groups[before.focusedGroupId].activeTabId;
+        await act(async () => { navigation().navigationForTab(tabId)[method]('/settings/server/home-a'); });
+        expect(location.pathname).toBe('/settings/server/home-a');
+        expect(navigation().state.groups[before.focusedGroupId].activeTabId).toBe(tabId);
+        expect(Object.keys(navigation().state.tabs)).toEqual(Object.keys(before.tabs));
+        expect(hrefForDestinationRef(catalog, navigation().state.tabs[tabId].target)).toBe('/settings/server/home-a');
+        expect(entries).toEqual(method === 'push'
+            ? ['/settings/server/add', '/settings/server/home-a'] : ['/settings/server/home-a']);
+    });
+
+    it('writes a params-only change to the browser URL without an Expo navigator update', async () => {
+        boundary.platform = 'web'; boundary.pathname = '/session/A1'; boundary.params = { serverId: 'home-a' };
+        const location = { pathname: boundary.pathname, search: '?serverId=home-a', hash: '' };
+        const writes: string[] = [];
+        const visit = (href?: string | URL | null) => {
+            if (!href) return;
+            const url = new URL(href, 'https://workspace.test');
+            location.pathname = url.pathname; location.search = url.search;
+            writes.push(`${url.pathname}${url.search}`);
+        };
+        const history = { state: null as unknown,
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) { this.state = state; visit(href); },
+            pushState(state: unknown, _unused: string, href: string) { this.state = state; visit(href); },
+            go() {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const state = navigation().state;
+        const tabId = state.groups[state.focusedGroupId].activeTabId;
+        boundary.mirrors = []; writes.length = 0;
+        await act(async () => { navigation().navigationForTab(tabId).setParams!({ right: 'files' }); });
+        expect(writes.at(-1)).toBe('/session/A1?serverId=home-a&right=files');
+        expect(navigation().state.tabs[tabId].target.params.right).toBe('files');
+        expect(boundary.mirrors).toEqual([]);
+        // Another hosted route pattern writes the browser URL; Expo's navigator stays a mirror (P03 ORCH W1).
+        await act(async () => { navigation().navigationForTab(tabId).replace('/session/A1/files?serverId=home-a'); });
+        expect(writes.at(-1)).toMatch(/^\/session\/A1\/files\?/);
+        expect(boundary.mirrors).toEqual([]);
+    });
+
+    it('keeps operation and path readers still through a params-only Session pane write', async () => {
+        boundary.platform = 'web'; boundary.pathname = '/session/A1'; boundary.params = { serverId: 'home-a' };
+        const location = { pathname: boundary.pathname, search: '?serverId=home-a', hash: '' };
+        const visit = (href?: string | URL | null) => {
+            if (!href) return;
+            const url = new URL(href, 'https://workspace.test');
+            location.pathname = url.pathname; location.search = url.search;
+        };
+        const history: { state: unknown } & Pick<History, 'replaceState' | 'pushState' | 'go'> = { state: null,
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) { this.state = state; visit(href); },
+            pushState(state: unknown, _unused: string, href: string) { this.state = state; visit(href); },
+            go() {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        // What the shell's narrow readers take from the workspace (a back step, a reuse lookup, a pane dispatch) and the
+        // route's path. A Session side tab writes `right=` into its tab and the URL; none of these facts changes.
+        const renders = { back: 0, find: 0, dispatch: 0, path: 0 };
+        const selectBack = (value: WorkspaceNavigationContextValue | null) => value?.registerBackStep;
+        const selectFind = (value: WorkspaceNavigationContextValue | null) => value?.findOpenHref;
+        const selectDispatch = (value: WorkspaceNavigationContextValue | null) => value?.dispatch;
+        function BackStepReader() { useOptionalWorkspaceNavigation(selectBack); renders.back++; return null; }
+        function ReuseReader() { useOptionalWorkspaceNavigation(selectFind); renders.find++; return null; }
+        function DispatchReader() { useOptionalWorkspaceNavigation(selectDispatch); renders.dispatch++; return null; }
+        function PathReader() { useCurrentRoutePathname(); renders.path++; return null; }
+        const readers = <><BackStepReader /><ReuseReader /><DispatchReader /><PathReader /></>;
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
+            {navigation => <>{React.createElement('WorkspaceOwner', { navigation })}{readers}</>}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const state = navigation().state;
+        const tabId = state.groups[state.focusedGroupId].activeTabId;
+        const before = { ...renders };
+        for (const right of ['files', 'git', 'files']) {
+            await act(async () => { navigation().navigationForTab(tabId).setParams!({ right }); });
+        }
+        expect(navigation().state.tabs[tabId].target.params.right).toBe('files');
+        expect(renders).toEqual(before);
+    });
+
+    it('switches between Sessions with one browser write and no Expo navigator update, keeping back/forward', async () => {
+        boundary.platform = 'web'; boundary.pathname = '/session/A1'; boundary.params = { id: 'A1', serverId: 'home-a' };
+        boundary.segments = ['(app)', 'session', '[id]']; onTestFinished(() => { boundary.segments = null; });
+        const location = { pathname: boundary.pathname, search: '?serverId=home-a', hash: '' };
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: '/session/A1?serverId=home-a' }];
+        let index = 0;
+        const writes: string[] = [];
+        const show = (href: string) => {
+            const url = new URL(href, 'https://workspace.test');
+            location.pathname = url.pathname; location.search = url.search;
+        };
+        const history = {
+            get state() { return entries[index]!.state; },
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                const next = href ? String(href) : entries[index]!.href;
+                entries[index] = { state, href: next }; show(next); writes.push(`replace ${next}`);
+            },
+            pushState(state: unknown, _unused: string, href: string) {
+                entries.splice(index + 1, entries.length, { state, href }); index += 1; show(href); writes.push(`push ${href}`);
+            },
+            go(delta: number) {
+                index += delta; show(entries[index]!.href);
+                window.dispatchEvent(Object.assign(new Event('popstate'), { state: entries[index]!.state }));
+            },
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const routes: Array<Readonly<{ pathname: string; id: unknown }>> = [];
+        function CurrentRouteReader() {
+            const pathname = useCurrentRoutePathname();
+            const params = useCurrentRouteParams<{ id?: string }>();
+            routes.push({ pathname, id: params.id });
+            return null;
+        }
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
+            {navigation => <>{React.createElement('WorkspaceOwner', { navigation })}<CurrentRouteReader /></>}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        boundary.mirrors = []; writes.length = 0;
+
+        await act(async () => { navigation().openHref('/session/A2?serverId=home-a'); });
+        // The workspace adds one browser entry; Expo's mirror keeps its same-pattern route.
+        expect(writes.filter(write => write.startsWith('push '))).toEqual(['push /session/A2?serverId=home-a']);
+        expect(`${location.pathname}${location.search}`).toBe('/session/A2?serverId=home-a');
+        expect(boundary.mirrors).toEqual([]);
+        expect(routes.at(-1)).toEqual({ pathname: '/session/A2', id: 'A2' });
+
+        await act(async () => { history.go(-1); });
+        expect(`${location.pathname}${location.search}`).toBe('/session/A1?serverId=home-a');
+        expect(routes.at(-1)).toEqual({ pathname: '/session/A1', id: 'A1' });
+        await act(async () => { history.go(1); });
+        expect(routes.at(-1)).toEqual({ pathname: '/session/A2', id: 'A2' });
+        const focused = navigation().state;
+        expect(focused.tabs[focused.groups[focused.focusedGroupId].activeTabId].target.params.id).toBe('A2');
+        expect(boundary.mirrors).toEqual([]);
+    });
+
+    it('paints the press before it renders the opened Session: the destination commits after the urgent update', async () => {
+        // P03-JOURNEYS-3: an open rendered the whole Session view in the press's synchronous commit (184–304 ms
+        // input-to-paint live), so neither the press feedback nor the destination's reads could leave before it.
+        boundary.platform = 'web'; boundary.pathname = '/session/A1'; boundary.params = { id: 'A1', serverId: 'home-a' };
+        boundary.segments = ['(app)', 'session', '[id]']; onTestFinished(() => { boundary.segments = null; });
+        const location = { pathname: boundary.pathname, search: '?serverId=home-a', hash: '' };
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: '/session/A1?serverId=home-a' }];
+        let index = 0;
+        const show = (href: string) => { const url = new URL(href, 'https://workspace.test'); location.pathname = url.pathname; location.search = url.search; };
+        const history = {
+            get state() { return entries[index]!.state; },
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                const next = href ? String(href) : entries[index]!.href; entries[index] = { state, href: next }; show(next);
+            },
+            pushState(state: unknown, _unused: string, href: string) { entries.splice(index + 1, entries.length, { state, href }); index += 1; show(href); },
+            go(delta: number) { index += delta; show(entries[index]!.href); },
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const pressed = { current: null as null | ((value: boolean) => void) };
+        const commits: Array<Readonly<{ pressed: boolean; session: unknown }>> = [];
+        function PressAndDestination(props: Readonly<{ navigation: WorkspaceNavigationContextValue }>) {
+            const [isPressed, setPressed] = React.useState(false);
+            pressed.current = setPressed;
+            const state = props.navigation.state;
+            const session = state.tabs[state.groups[state.focusedGroupId].activeTabId].target.params.id;
+            React.useLayoutEffect(() => { commits.push({ pressed: isPressed, session }); });
+            return null;
+        }
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
+            {navigation => <>{React.createElement('WorkspaceOwner', { navigation })}<PressAndDestination navigation={navigation} /></>}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        commits.length = 0;
+        await act(async () => {
+            pressed.current!(true);
+            navigation().openHref('/session/A2?serverId=home-a');
+        });
+        expect(commits[0]).toEqual({ pressed: true, session: 'A1' });
+        expect(commits.at(-1)).toEqual({ pressed: true, session: 'A2' });
+    });
+
+    it.each(['/session/A1?serverId=home-a', '/'])('moves from %s to another hosted route pattern with no Expo navigator update, and every current-route reader follows', async initialHref => {
+        const initialUrl = new URL(initialHref, 'https://workspace.test');
+        boundary.platform = 'web'; boundary.pathname = initialUrl.pathname;
+        boundary.params = initialUrl.search ? { id: 'A1', serverId: 'home-a' } : {};
+        boundary.segments = initialUrl.search ? ['(app)', 'session', '[id]'] : ['(app)'];
+        onTestFinished(() => { boundary.segments = null; });
+        const location = { pathname: boundary.pathname, search: initialUrl.search, hash: '' };
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: initialHref }];
+        let index = 0;
+        const show = (href: string) => {
+            const url = new URL(href, 'https://workspace.test');
+            location.pathname = url.pathname; location.search = url.search;
+        };
+        const history = {
+            get state() { return entries[index]!.state; },
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                const next = href ? String(href) : entries[index]!.href;
+                entries[index] = { state, href: next }; show(next);
+            },
+            pushState(state: unknown, _unused: string, href: string) {
+                entries.splice(index + 1, entries.length, { state, href }); index += 1; show(href);
+            },
+            go(delta: number) {
+                index += delta; show(entries[index]!.href);
+                window.dispatchEvent(Object.assign(new Event('popstate'), { state: entries[index]!.state }));
+            },
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const seen: Record<'shell' | 'hosted', Array<Readonly<{ pathname: string; segments: string }>>> = { shell: [], hosted: [] };
+        function CurrentRouteReader(props: Readonly<{ at: 'shell' | 'hosted' }>) {
+            seen[props.at].push({ pathname: useCurrentRoutePathname(), segments: useCurrentRouteSegments().join('/') });
+            return null;
+        }
+        const screen = await renderScreen(<>
+            <CurrentRouteReader at="shell" />
+            <WorkspaceProvider enabled catalog={catalog}>
+                {navigation => <>{React.createElement('WorkspaceOwner', { navigation })}<CurrentRouteReader at="hosted" /></>}
+            </WorkspaceProvider>
+        </>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        boundary.mirrors = [];
+
+        await act(async () => { navigation().openHref('/machines'); });
+        // The browser URL moved; Expo's navigator (a URL mirror while the workspace hosts the route) did not.
+        expect({ url: location.pathname, mirrors: boundary.mirrors, shell: seen.shell.at(-1), hosted: seen.hosted.at(-1) }).toEqual({
+            url: '/machines', mirrors: [],
+            shell: { pathname: '/machines', segments: 'machines' }, hosted: { pathname: '/machines', segments: 'machines' },
+        });
+
+        await act(async () => { history.go(-1); });
+        expect({ mirrors: boundary.mirrors, shell: seen.shell.at(-1)?.pathname, hosted: seen.hosted.at(-1)?.pathname })
+            .toEqual({ mirrors: [], shell: initialUrl.pathname, hosted: initialUrl.pathname });
+        const state = navigation().state;
+        const selected = state.tabs[state.groups[state.focusedGroupId].activeTabId];
+        expect(hrefForDestinationRef(catalog, selected.target)).toBe(initialHref);
+    });
+
+    it.each([
+        { source: { pluginId: 'happier.posthog', localId: 'posthog-error-tracking' }, kindId: 'error-issue',
+            collisionScope: 'posthog:https://127.0.0.1:42851:00000000-0000-4000-8000-0000000000d1',
+            entryId: '00000000-0000-4000-8000-000000000001' },
+        { source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
+            collisionScope: 'https://127.0.0.1:33087\u001f42', entryId: '101' },
+    ])('preserves the $source.pluginId entry through the hosted root-to-detail location settlement', async entryRef => {
+        boundary.platform = 'web';
+        boundary.pathname = '/plugins/happier.triage/triage';
+        boundary.segments = ['plugins', '[pluginId]', '[localId]'];
+        boundary.params = { pluginId: 'happier.triage', localId: 'triage' };
+        const location = { pathname: boundary.pathname, search: '', hash: '' };
+        const show = (_state: unknown, _unused: string, href?: string | URL | null) => {
+            if (!href) return;
+            const url = new URL(href, 'https://workspace.test');
+            location.pathname = url.pathname; location.search = url.search;
+        };
+        installBrowserBoundary({ location, history: { state: null, pushState: show, replaceState: show, go() {} },
+            sessionStorage: { getItem: () => 'main' } });
+        const catalog: readonly CompactAppDestination[] = [{ kind: 'plugin', container: 'appPage',
+            id: 'plugin:happier.triage:triage', destination: { pluginId: 'happier.triage', localId: 'triage' },
+            title: 'PRs & Issues', icon: 'note', placement: { kind: 'rail', region: 'plugins' },
+            activation: 'navigate', order: 10, routePath: boundary.pathname, availability: 'available' }];
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const state = navigation().state;
+        const tabId = state.groups[state.focusedGroupId].activeTabId;
+        const subPath = buildTriageEntryRouteSegmentV1(entryRef);
+        const href = buildPluginAppPageRoutePath({ pluginId: 'happier.triage', localId: 'triage', subPath });
+        boundary.mirrors = [];
+        await act(async () => { navigation().navigationForTab(tabId).replace(href as never); });
+        const settled = navigation().state.tabs[tabId].target.params.subPath;
+        expect(readTriageEntryRouteSegmentV1(readPluginPageSubPath(settled)!)).toEqual(entryRef);
+        expect(location.pathname).toBe(href);
+        // The hosted plugin page already owns this location. Sending its catch-all through Expo's
+        // serializer drops the host's outer escape layer and a later browser read loses the origin.
+        expect(boundary.mirrors).toEqual([]);
+        const reread = resolveDestinationRefFromHref(catalog, location.pathname)!;
+        expect(readTriageEntryRouteSegmentV1(readPluginPageSubPath(reread.params.subPath)!)).toEqual(entryRef);
+    });
+
+    it('keeps the rebound slot when closing its previous destination in the same commit', async () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const store = createRetainedPresentationSlotsStore();
+        let subscriptions = 0;
+        const acquire = () => { subscriptions += 1; return () => { subscriptions -= 1; }; };
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const tab = navigation.state.tabs[navigation.state.groups[navigation.state.focusedGroupId].activeTabId];
+            return <RetainedPresentationSlotsProvider store={store}>
+                {React.createElement('WorkspaceOwner', { navigation })}
+                <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname="/session/A1"
+                    focused visible navigation={navigation.navigationForTab(tab.id)}>
+                    <RetainedPresentationSlotBinder slotId="rebound-details">
+                        <RetainedWorkspaceResource acquire={acquire} />
+                    </RetainedPresentationSlotBinder>
+                </DestinationInstanceHost>
+            </RetainedPresentationSlotsProvider>;
+        }}</WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const resource = screen.root.findByType(RetainedWorkspaceResource);
+        await act(async () => { navigation().openHref('/session/A2?serverId=home-a', { mode: 'newTab' }); });
+        const group = navigation().state.groups[navigation().state.focusedGroupId];
+        await act(async () => { navigation().closeTab(group.id, group.activeTabId); });
+        expect(store.getPortalSnapshot().map(entry => entry.slotId)).toEqual(['rebound-details']);
+        expect(subscriptions).toBe(1);
+        expect(screen.root.findByType(RetainedWorkspaceResource)).toBe(resource);
+    });
+
+    it('retires a controlled Details destination resource on workspace close after a parked route handoff', async () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const store = createRetainedPresentationSlotsStore();
+        let subscriptions = 0;
+        const acquire = () => { subscriptions += 1; return () => { subscriptions -= 1; }; };
+        let presented = true;
+        let retainedId: string | undefined;
+        const render = () => <WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            retainedId ??= navigation.state.groups[navigation.state.focusedGroupId].activeTabId;
+            const tab = navigation.state.tabs[retainedId];
+            return <RetainedPresentationSlotsProvider store={store}>
+                {React.createElement('WorkspaceOwner', { navigation })}
+                {presented && tab ? <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname="/session/A1"
+                    focused visible navigation={navigation.navigationForTab(tab.id)}>
+                    <RetainedPresentationSlotBinder slotId="controlled-details">
+                        <RetainedWorkspaceResource acquire={acquire} />
+                    </RetainedPresentationSlotBinder>
+                </DestinationInstanceHost> : null}
+            </RetainedPresentationSlotsProvider>;
+        }}</WorkspaceProvider>;
+        const screen = await renderScreen(render());
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const resource = screen.root.findByType(RetainedWorkspaceResource);
+        expect(subscriptions).toBe(1);
+        await act(async () => { navigation().openHref('/session/A2?serverId=home-a', { mode: 'newTab' }); });
+        presented = false;
+        await screen.update(render());
+        expect(screen.root.findByType(RetainedWorkspaceResource)).toBe(resource);
+        expect(subscriptions).toBe(1);
+        presented = true;
+        await screen.update(render());
+        expect(screen.root.findByType(RetainedWorkspaceResource)).toBe(resource);
+        presented = false;
+        await screen.update(render());
+        const group = Object.values(navigation().state.groups).find(candidate => candidate.tabIds.includes(retainedId!))!;
+        await act(async () => { navigation().closeTab(group.id, retainedId!); });
+        expect(navigation().state.tabs[retainedId!]).toBeUndefined();
+        expect(subscriptions).toBe(0);
+        expect(store.getPortalSnapshot()).toEqual([]);
+    });
+
+    it('keeps the selected column across entity routers and changes it only through rail activation', async () => {
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({
+            features: { workflows: { enabled: true } }, capabilities: {},
+        }) } });
+        onTestFinished(resetServerFeaturesClientForTests);
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: true, workflows: true, friends: false,
+        } });
+        function SectionProbe() {
+            const navigation = useOptionalWorkspaceNavigation();
+            const { location } = useAppShellLocation();
+            if (!navigation) throw new Error('Expected workspace');
+            const state = navigation.state;
+            const tab = state.tabs[state.groups[state.focusedGroupId].activeTabId];
+            const pathname = hrefForDestinationRef(catalog, tab.target)!.split(/[?#]/, 1)[0];
+            return <>
+                {React.createElement('SectionProbe', { navigation, section: location.railEntryId })}
+                <RailActivationProbe />
+                <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={pathname}
+                    focused visible navigation={navigation.navigationForTab(tab.id)}><HostedProbe /></DestinationInstanceHost>
+            </>;
+        }
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}><SectionProbe /></WorkspaceProvider>);
+        const probe = () => screen.root.findByType('SectionProbe').props;
+        const router = () => probe().navigation.navigationForTab(
+            probe().navigation.state.groups[probe().navigation.state.focusedGroupId].activeTabId,
+        );
+        expect(probe().section).toBe('sessions');
+        await act(async () => { router().push('/workflows/definition-1'); });
+        expect(probe().section).toBe('sessions');
+        const workflows = catalog.find(destination => destination.id === 'workflows')!;
+        await act(async () => { screen.root.findByType('RailActivation').props.activate(workflows); });
+        expect(probe().section).toBe('workflows');
+        await act(async () => { router().push('/workflows/runs/run-1'); });
+        await act(async () => { router().push('/session/A1?serverId=home-a'); });
+        expect(probe().section).toBe('workflows');
+    });
+
+    it('selects the destination column in the first workspace commit before Expo mirrors its URL', async () => {
+        boundary.pathname = '/search';
+        boundary.params = {};
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({
+            features: { search: { enabled: true } }, capabilities: {},
+        }) } });
+        onTestFinished(resetServerFeaturesClientForTests);
+        storage.getState().applySettingsLocal({ featureToggles: { ...storage.getState().settings.featureToggles, search: true } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false, search: true,
+        } });
+        const columns: Array<{ destination: string; column: string | null; currentId: string | null }> = [];
+        function ShellProbe() {
+            const navigation = useOptionalWorkspaceNavigation();
+            const { location } = useAppShellLocation();
+            const { currentId } = useColumnDestinations('sessions');
+            if (!navigation) throw new Error('Expected workspace');
+            const target = navigation.state.tabs[navigation.state.groups[navigation.state.focusedGroupId].activeTabId].target;
+            React.useLayoutEffect(() => {
+                columns.push({ destination: target.kind, column: location.column.kind === 'builtin' ? location.column.id : null, currentId });
+            }, [target, location, currentId]);
+            return React.createElement('WorkspaceOwner', { navigation });
+        }
+        const element = () => <WorkspaceProvider enabled catalog={catalog}><ShellProbe /></WorkspaceProvider>;
+        const screen = await renderScreen(element());
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        columns.length = 0;
+        await act(async () => { expect(navigation().openHref('/machines/machine-a?serverId=home-a')).toBe(true); });
+        expect(boundary.pathname).toBe('/search');
+        expect.soft(navigation().active).toBe(true);
+        expect(columns).toEqual([{ destination: 'machines', column: 'machines', currentId: 'machines' }]);
+        // Catching up the URL mirror must not select another column or re-layout the same destination.
+        columns.length = 0;
+        boundary.pathname = '/machines/machine-a';
+        boundary.params = { id: 'machine-a', serverId: 'home-a' };
+        await screen.update(element());
+        expect(columns).toEqual([]);
+        // Search is an Expo-owned overlay, not a retained workspace destination.
+        boundary.pathname = '/search';
+        boundary.params = {};
+        await screen.update(element());
+        expect(navigation().active).toBe(false);
+        expect(columns).toEqual([{ destination: 'machines', column: null, currentId: 'search' }]);
+    });
+
+    it('does not carry a pending overlay departure across an Account replacement', async () => {
+        boundary.pathname = '/search';
+        boundary.params = {};
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false, search: true,
+        } });
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        await act(async () => { expect(navigation().openHref('/machines/machine-a?serverId=home-a')).toBe(true); });
+        expect(boundary.pathname).toBe('/search');
+        expect(navigation().active).toBe(true);
+        await act(async () => { boundary.scope = { serverId: 'home-a', accountId: 'bob' }; });
+        expect(navigation().active).toBe(false);
+    });
+
     it('retains the initial settings navigator while its first Account catalog is published, but withdraws a retired Account', async () => {
         const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
         const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -231,6 +1453,53 @@ describe('consumed workspace navigation owner', () => {
             await act(async () => { retireActiveServerAccountScopeLifetime(); });
             await screen.update(render(lifetime, false));
             expect(screen.tree.findAllByType('InitialAccountNavigator' as never)).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+            runtime.dispose();
+        }
+    });
+
+    it('keeps the authenticated public-link navigator through Account runtime readmission', async () => {
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const runtime = await activateStorageAccountScope(boundary.scope, storage);
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected admitted Account');
+        boundary.platform = 'web';
+        boundary.pathname = '/join/invitation';
+        boundary.params = {};
+        boundary.dataReady = false;
+        installBrowserBoundary({ location: { pathname: boundary.pathname, search: '', hash: '' },
+            history: { state: null, replaceState() {}, pushState() {}, go() {} }, sessionStorage: { getItem: () => 'public-entry' } });
+        const value = {
+            interactionEnabled: false, pluginBrowserProjection: null, phase: 'current' as const,
+            machineId: null, serverId: 'home-a', platform: 'web' as const,
+            clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables: () => {},
+            reloadConnectedAccountProjection: () => {}, pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION,
+        };
+        let mounts = 0;
+        function Navigator() {
+            const [admittedTeam, setAdmittedTeam] = React.useState<string | null>(null);
+            React.useEffect(() => { mounts++; }, []);
+            return React.createElement('PublicEntryNavigator', { admittedTeam, setAdmittedTeam });
+        }
+        const render = (accountLifetime: typeof lifetime, ready = true) => (
+            <AppShellPluginUiProjectionValueProvider declarationReady={ready} value={{ ...value, accountLifetime }}>
+                <WorkspaceAppShellProvider><Navigator /></WorkspaceAppShellProvider>
+            </AppShellPluginUiProjectionValueProvider>
+        );
+        const screen = await renderScreen(render(lifetime));
+        const navigator = () => screen.tree.findByType('PublicEntryNavigator' as never);
+        try {
+            await act(async () => { navigator().props.setAdmittedTeam('team-1'); });
+            await act(async () => { retireActiveServerAccountScopeLifetime(); });
+            await screen.update(render(lifetime, false));
+            expect(navigator().props.admittedTeam).toBe('team-1');
+            const readmitted = captureActiveServerAccountScopeLifetime();
+            if (!readmitted) throw new Error('Expected readmitted Account');
+            await screen.update(render(readmitted));
+            expect(navigator().props.admittedTeam).toBe('team-1');
+            expect(mounts).toBe(1);
         } finally {
             await screen.unmount();
             runtime.dispose();
@@ -276,17 +1545,18 @@ describe('consumed workspace navigation owner', () => {
         expect(firstTargets).toEqual([{ kind: 'plugin:acme.notes:notes', params: { pluginId: 'acme.notes', localId: 'notes' } }]);
     });
 
-    it('admits the original plugin URL once when an unscoped navigator receives its first Account catalog', async () => {
+    it('delivers the cold explicit plugin launch after the first Account catalog transfers the route to its retained host', async () => {
         const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const previousState = storage.getState();
         const runtime = await activateStorageAccountScope({ serverId: 'home-a', accountId: 'alice' }, storage);
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected admitted Account');
-        storage.setState({ isDataReady: true, localSettings: { ...storage.getState().localSettings, workspaceLayoutV1: {} } });
+        storage.setState({ isDataReady: true });
         boundary.platform = 'web';
-        boundary.pathname = '/plugins/acme.notes/notes';
-        boundary.params = { pluginId: 'acme.notes', localId: 'notes' };
+        const localSubPath = 'entries/github:1117388084/710';
+        boundary.pathname = '/plugins/acme.notes/notes/entries/github%3A1117388084/710';
+        boundary.params = { pluginId: 'acme.notes', localId: 'notes', subPath: localSubPath.split('/') };
         const href = boundary.pathname;
         const urlWrites: string[] = [];
         const history = { state: null as unknown,
@@ -298,28 +1568,51 @@ describe('consumed workspace navigation owner', () => {
                 history.state = state;
                 if (url != null) urlWrites.push(String(url));
             }, go() {} };
+        const readNavigationTiming = vi.fn(() => [{ type: 'navigate' }]);
         installBrowserBoundary({ location: { pathname: href, search: '', hash: '' }, history,
+            performance: { getEntriesByType: readNavigationTiming },
             sessionStorage: { getItem: () => 'first-account-plugin' } });
         const binding = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.notes', destinationId: 'notes',
             rendererId: 'notes-renderer', container: 'appPage', target: { kind: 'app' } });
         if (!binding) throw new Error('Expected admitted app-page binding');
         const placement: PluginUiSurfacePlacementProjection = {
             id: 'surfacePlacement:acme.notes:notes', pluginId: 'acme.notes', contributionKind: 'surfacePlacement',
-            descriptorId: 'notes', binding, target: binding.target,
+            descriptorId: 'notes', binding, target: binding.target, occurrenceId: 'notes-occurrence',
             renderer: { kind: 'hostedWeb', contributionId: 'notes-renderer' }, display: { developerFallback: 'Notes' },
             availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+            hostAccountOrigin: { serverId: 'home-a', accountId: 'alice', custodyId: 'notes-occurrence',
+                sourceCustody: { kind: 'account_release', pluginId: 'acme.notes', version: '1.0.0',
+                    archiveDigestSha256: `sha256:${'a'.repeat(64)}` } },
         };
+        expect(readPluginUiAccountExecutableOrigin(placement)).not.toBeNull();
         const pluginProjection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
             surfacePlacementsById: { [placement.id]: placement } };
         const admittedKinds: string[] = [];
         let navigatorMounts = 0;
+        let rendererReady = false;
+        const routeReads: Array<Readonly<{ hosted: boolean; explicit: boolean }>> = [];
+        function PageBody() {
+            const params = useDestinationParams<{ subPath?: string | string[] }>();
+            const launch = usePluginPageLaunch({ pluginId: 'acme.notes', localId: 'notes',
+                subPath: readPluginPageSubPath(params.subPath) });
+            const hosted = useDestinationInstanceKey() !== null;
+            React.useEffect(() => { routeReads.push({ hosted, explicit: launch !== null }); }, [hosted, launch]);
+            // The native artifact boundary has not completed loading during
+            // catalog admission. Reading the route is not renderer delivery.
+            return rendererReady ? React.createElement('LoadedPluginArtifact', { launch }) : null;
+        }
         function Probe() {
             const navigation = useOptionalWorkspaceNavigation();
             if (!navigation) throw new Error('Expected workspace');
             const tab = navigation.state.tabs[navigation.state.groups[navigation.state.focusedGroupId].activeTabId];
             React.useLayoutEffect(() => { navigatorMounts++; }, []);
             React.useLayoutEffect(() => { admittedKinds.push(tab.target.kind); }, [tab.target.kind]);
-            return React.createElement('FirstAccountPluginWorkspace', { navigation });
+            return <>
+                {React.createElement('FirstAccountPluginWorkspace', { navigation })}
+                <WorkspaceRouteEntry Body={PageBody} />
+                {navigation.active ? <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={href}
+                    focused visible navigation={navigation.navigationForTab(tab.id)}><PageBody /></DestinationInstanceHost> : null}
+            </>;
         }
         const value = { interactionEnabled: false, pluginBrowserProjection: null, phase: 'current' as const,
             machineId: null, serverId: 'home-a', platform: 'web' as const,
@@ -333,13 +1626,24 @@ describe('consumed workspace navigation owner', () => {
         );
         const screen = await renderScreen(render(null));
         try {
+            expect(readNavigationTiming).toHaveBeenCalledWith('navigation');
+            expect(lifetime.isCurrent()).toBe(true);
             await screen.update(render(lifetime, false));
             expect(navigatorMounts).toBe(1);
+            // Account-owned page declarations precede complete catalog
+            // admission. Renderer custody must not require a Machine supply.
+            await screen.update(render(lifetime, false, true));
+            expect(lifetime.isCurrent()).toBe(true);
             await screen.update(render(lifetime, true, true));
+            rendererReady = true;
+            await screen.update(render(lifetime, true, true));
+            expect(screen.tree.findByType('LoadedPluginArtifact' as never).props.launch,
+                `Cold route reads before artifact delivery: ${JSON.stringify(routeReads)}`)
+                .toMatchObject({ pageId: 'plugin:acme.notes:notes', subPath: localSubPath, input: undefined });
             const navigation: WorkspaceNavigationContextValue = screen.tree.findByType('FirstAccountPluginWorkspace' as never).props.navigation;
             const state = navigation.state;
             expect(state.tabs[state.groups[state.focusedGroupId].activeTabId].target).toEqual({
-                kind: 'plugin:acme.notes:notes', params: { pluginId: 'acme.notes', localId: 'notes' },
+                kind: 'plugin:acme.notes:notes', params: { pluginId: 'acme.notes', localId: 'notes', subPath: localSubPath },
             });
             expect(Object.values(state.tabs).some(tab => tab.target.kind === 'newTab')).toBe(false);
             expect(admittedKinds.filter(kind => kind === 'plugin:acme.notes:notes')).toHaveLength(1);
@@ -468,7 +1772,8 @@ describe('consumed workspace navigation owner', () => {
             {Object.values(navigation.state.tabs).map(tab => <DestinationInstanceHost key={tab.id} tabId={tab.id}
                 ref={tab.target} pathname={hrefForDestinationRef(catalog, tab.target)?.split('?')[0] ?? ''}
                 focused={tab.id === navigation.state.groups[navigation.state.focusedGroupId].activeTabId}
-                visible={tab.id === navigation.state.groups[navigation.state.focusedGroupId].activeTabId}>
+                visible={tab.id === navigation.state.groups[navigation.state.focusedGroupId].activeTabId}
+                navigation={navigation.navigationForTab(tab.id)}>
                 {tab.target.params.id === 'gone' ? <MissingSessionRouteTitle /> : <>
                     {pageTitle ? <PageHeader title={pageTitle} alwaysShowTitle /> : null}
                     <MissingSessionDataReader />
@@ -482,7 +1787,7 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => { navigation().activateTab(navigation().state.focusedGroupId, activeId); });
         const titles = screen.root.findByType('DestinationTitles').props.titles as ReadonlyMap<string, string>;
         expect(titles.get(missingId)).toBe(t('errors.sessionDeleted'));
-        expect(navigation().destinationTitles?.[activeId]?.title).not.toBe(t('errors.sessionDeleted'));
+        expect(navigation().readDestinationTitles?.()[activeId]?.title).not.toBe(t('errors.sessionDeleted'));
         expect(titles.get(activeId)).toBe(expected === 'Home' ? t('common.home') : expected === 'Boards' ? t('boards.title') : expected);
         expect(document.title).toBe(titles.get(activeId));
     });
@@ -511,6 +1816,137 @@ describe('consumed workspace navigation owner', () => {
         if (guard.prepareGuard) expect(guard.prepareGuard).toHaveBeenCalledOnce();
     });
 
+    it.each(['ios', 'web'])('uses the published approval subject with live status, retains it, and isolates strip title renders (%s)', async platform => {
+        boundary.platform = platform;
+        boundary.pathname = '/inbox';
+        boundary.params = {};
+        const location = { pathname: boundary.pathname, search: '', hash: '' };
+        const browser = () => {
+            const history = { state: null as unknown,
+                replaceState(data: unknown, _unused: string, href?: string | URL | null) {
+                    this.state = data;
+                    if (href == null) return;
+                    const next = new URL(String(href), 'https://happier.test');
+                    location.pathname = next.pathname; location.search = next.search; location.hash = next.hash;
+                },
+                pushState(data: unknown, unused: string, href?: string | URL | null) { this.replaceState(data, unused, href); },
+                go() {},
+            };
+            installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        };
+        if (platform === 'web') browser();
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: true, workflows: false, friends: false,
+        } });
+        const request: ApprovalRequestV1 = { v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'system' }, actionId: 'session.title.set',
+            actionArgs: { sessionId: 'A1', title: 'Release notes' }, summary: 'Rename the release session' };
+        const artifact = (status: ApprovalRequestV1['status']): DecryptedArtifact => ({
+            id: 'subject-request', isDecrypted: true, title: request.summary,
+            header: buildApprovalRequestArtifactHeaderV1({ ...request, status }),
+            headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+        storage.setState({ artifacts: { 'subject-request': artifact('open') } });
+        let stripCommits = 0;
+        let unrelatedCommits = 0;
+        let showPage = false;
+        const pageTitle = 'List Machine services · Build Machine';
+        const unrelatedEntries = [{ key: 'unrelated', ref: { kind: 'settings', params: { pageId: 'appearance' } } }];
+        const UnrelatedLeaf = React.memo(function UnrelatedLeaf({ source }: { source: { subscribe: (listener: () => void) => () => void; getSnapshot: () => string | null } }) {
+            React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+            React.useLayoutEffect(() => { unrelatedCommits++; });
+            return null;
+        });
+        function UnrelatedTitle() {
+            const sources = useDestinationInstanceTitleSources(catalog, unrelatedEntries);
+            return <UnrelatedLeaf source={sources.get('unrelated')!} />;
+        }
+        let publishPage: (title: string) => void = () => {};
+        function Page() {
+            const [title, setTitle] = React.useState<string>();
+            publishPage = setTitle;
+            return <><Stack.Screen options={{ title: 'Approval' }} />{title === undefined ? null : <PageHeader title={title} alwaysShowTitle />}</>;
+        }
+        const scene = () => <WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const group = navigation.state.groups[navigation.state.focusedGroupId];
+            const tab = navigation.state.tabs[group.activeTabId];
+            return <>
+                {React.createElement('WorkspaceOwner', { navigation })}
+                <React.Profiler id="strip" onRender={() => { stripCommits++; }}>
+                    <WorkspaceGroupTabs workspace={navigation} group={group} catalog={catalog} focused placement="bar" />
+                </React.Profiler>
+                <UnrelatedTitle />
+                <DestinationTitlesProbe navigation={navigation} catalog={catalog} />
+                {showPage ? <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={boundary.pathname} focused visible><Page /></DestinationInstanceHost> : null}
+            </>;
+        }}</WorkspaceProvider>;
+        const screen = await renderScreen(scene());
+        const nav = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        await act(async () => { nav().openHref('/inbox/approvals/subject-request?serverId=home-a', { mode: 'newTab' }); });
+        const tabId = nav().state.groups[nav().state.focusedGroupId].activeTabId;
+        const title = () => screen.root.findByType('DestinationTitles').props.titles.get(tabId);
+        expect(title()).toBe(`${request.summary} · ${t('approvals.status.open')}`);
+        // Creation saves the subject before any approval page mounts, never its live status.
+        const creationKey = workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'main' });
+        expect(parseWorkspaceLayout(workspaceLayoutsState.readStrict(creationKey))?.fallbackTitlesByTabId[tabId]).toBe(request.summary);
+        await act(async () => storage.setState({ artifacts: {} }));
+        expect(title()).toBe(request.summary);
+        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('open') } }));
+        const beforePresence = [stripCommits, unrelatedCommits];
+        await act(async () => storage.setState({ machines: { presence: createMachineFixture({ id: 'presence', activeAt: 2 }) } }));
+        const presence = [stripCommits - beforePresence[0], unrelatedCommits - beforePresence[1]];
+        expect(presence).toEqual([0, 0]);
+        // A generic route title is not a subject reading.
+        await act(async () => { nav().publishDestinationTitle?.(tabId, nav().state.tabs[tabId].target, 'Approval', 'fallback'); });
+        expect(title()).toBe(`${request.summary} · ${t('approvals.status.open')}`);
+        showPage = true;
+        await screen.update(scene());
+        expect(nav().readDestinationTitles?.()[tabId]?.source).toBe('fallback');
+        const beforePublish = [stripCommits, unrelatedCommits];
+        await act(async () => { publishPage(pageTitle); });
+        const publication = [stripCommits - beforePublish[0], unrelatedCommits - beforePublish[1]];
+        console.info('APPROVAL-TITLE renders', { presence, publication });
+        expect(publication).toEqual([1, 0]);
+        expect(nav().readDestinationTitles?.()[tabId]?.source).toBe('page');
+        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.open')}`);
+        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('executed') } }));
+        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.executed')}`);
+        expect(nav().state.fallbackTitlesByTabId[tabId]).toBe(pageTitle);
+        showPage = false;
+        await screen.update(scene());
+        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.executed')}`);
+        await act(async () => { nav().publishDestinationTitle?.(tabId, nav().state.tabs[tabId].target, 'Approval', 'fallback'); });
+        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.executed')}`);
+        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('failed') } }));
+        expect(title()).toBe(`${pageTitle} · ${t('approvals.status.failed')}`);
+        await act(async () => { nav().openHref('/inbox', { mode: 'newTab' }); });
+        const key = workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'main' });
+        const saved = JSON.parse(JSON.stringify(serializeWorkspaceLayout(nav().state)));
+        expect(parseWorkspaceLayout(saved)?.fallbackTitlesByTabId[tabId]).toBe(pageTitle);
+        const stored = getPersistenceStorage().getAllKeys().filter(entry => entry.startsWith('ui-state:workspace-layout'))
+            .map(entry => [entry, getPersistenceStorage().getString(entry)!] as const);
+        await screen.unmount();
+        clearPersistenceStorage();
+        for (const [entry, raw] of stored) getPersistenceStorage().set(entry, raw);
+        storage.setState({ artifacts: {} });
+        boundary.pathname = '/inbox';
+        boundary.params = {};
+        if (platform === 'web') {
+            location.pathname = '/inbox'; location.search = ''; location.hash = '';
+            browser();
+            boundary.dataReady = false;
+        }
+        const cold = await renderScreen(scene());
+        if (platform === 'web') await act(async () => { boundary.dataReady = true; });
+        const coldNav = cold.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        expect(parseWorkspaceLayout(workspaceLayoutsState.readStrict(key))?.fallbackTitlesByTabId[tabId]).toBe(pageTitle);
+        expect(coldNav.state.groups[coldNav.state.focusedGroupId].activeTabId).not.toBe(tabId);
+        expect(cold.root.findByType('DestinationTitles').props.titles.get(tabId)).toBe(pageTitle);
+        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('failed') } }));
+        expect(cold.root.findByType('DestinationTitles').props.titles.get(tabId)).toBe(`${request.summary} · ${t('approvals.status.failed')}`);
+        expect(parseWorkspaceLayout(workspaceLayoutsState.readStrict(key))?.fallbackTitlesByTabId[tabId]).toBe(pageTitle);
+    });
+
     it.each([false, true])('settles a retained approval tab from the live request lifecycle without mounting its page (phone=%s)', async phone => {
         boundary.pathname = '/inbox/approvals/request-a';
         boundary.params = { id: 'request-a', serverId: 'home-a' };
@@ -529,7 +1965,7 @@ describe('consumed workspace navigation owner', () => {
         });
         storage.setState({ artifacts: { 'request-a': artifact('open') } });
         function PhoneTitles() {
-            return React.createElement('PhoneTitles', { tabs: usePhoneWorkspaceTabs() });
+            return React.createElement('PhoneTitles', { tabs: usePhoneWorkspaceTabs(null) });
         }
         const screen = await renderScreen(<WorkspaceProvider enabled={!phone} phone={phone} catalog={catalog}>
             {navigation => <>
@@ -562,6 +1998,60 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => { boundary.scope = { serverId: 'home-b', accountId: 'alice' }; });
         expect([...screen.root.findByType('DestinationTitles').props.titles.values()]).not.toContain(`${request.summary} · ${t('approvals.status.canceled')}`);
     });
+    it('publishes a page title to its title readers without re-rendering whole-workspace readers', async () => {
+        boundary.platform = 'web';
+        boundary.pathname = '/workflows/wf-typing';
+        boundary.params = { id: 'wf-typing' };
+        installBrowserBoundary({ location: { pathname: boundary.pathname, search: '', hash: '' },
+            history: { state: null, replaceState() {}, pushState() {}, go() {} }, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false } });
+        let broadRenders = 0;
+        let editorTitle = 'Draft';
+        let publishedTitle: string | undefined;
+        const committedTitles: Readonly<{ editor: string; published: string | undefined }>[] = [];
+        // A whole-workspace reader (the shell, the strip host, the composer drop target) reads
+        // tabs, groups and commands; a title is not one of its facts.
+        function BroadReader() { broadRenders++; return React.createElement('WorkspaceOwner', { navigation: useOptionalWorkspaceNavigation() }); }
+        function EditableTitle() {
+            const [title, setTitle] = React.useState('Draft');
+            editorTitle = title;
+            return <PageHeader alwaysShowTitle title={title} titleEditor={{ value: title, onChangeText: setTitle,
+                placeholder: 'Name', accessibilityLabel: 'Name', testID: 'live-page-title' }} />;
+        }
+        function TitleReader() {
+            const workspace = useOptionalWorkspaceNavigation()!;
+            const tab = workspace.state.tabs[workspace.state.groups[workspace.state.focusedGroupId].activeTabId];
+            const entries = React.useMemo(() => [{ key: tab.id, ref: tab.target }], [tab.id, tab.target]);
+            publishedTitle = useDestinationInstanceTitles(catalog, entries).get(tab.id);
+            return null;
+        }
+        function EditingDestination() {
+            const workspace = useOptionalWorkspaceNavigation()!;
+            const tab = workspace.state.tabs[workspace.state.groups[workspace.state.focusedGroupId].activeTabId];
+            return <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={boundary.pathname} focused visible
+                navigation={workspace.navigationForTab(tab.id)}><EditableTitle /></DestinationInstanceHost>;
+        }
+        const screen = await renderScreen(<React.Profiler id="title-publication" onRender={() => {
+            committedTitles.push({ editor: editorTitle, published: publishedTitle });
+        }}>
+            <WorkspaceProvider enabled catalog={catalog}><BroadReader /><TitleReader /><EditingDestination /></WorkspaceProvider>
+        </React.Profiler>);
+        const before = broadRenders;
+        const beforeCommits = committedTitles.length;
+        // One keystroke each: the editor's name is the tab's page title.
+        for (const title of ['p', 'p0', 'p03']) {
+            await act(async () => { screen.changeTextByTestId('live-page-title', title); });
+        }
+        expect(document.title).toBe('p03');
+        expect(broadRenders - before).toBe(0);
+        // Each edit commits its text and the canonical workspace title. A staged
+        // chrome copy adds a passive commit between them and compounds rapid typing.
+        expect(committedTitles.slice(beforeCommits)).toEqual([
+            { editor: 'p', published: 'Draft' }, { editor: 'p', published: 'p' },
+            { editor: 'p0', published: 'p' }, { editor: 'p0', published: 'p0' },
+            { editor: 'p03', published: 'p0' }, { editor: 'p03', published: 'p03' },
+        ]);
+    });
     it('settles a deleted Session in the actual strip and window title without removing the closable tab', async () => {
         boundary.platform = 'web';
         boundary.pathname = '/session/gone';
@@ -585,17 +2075,35 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => { navigation().closeTab(navigation().state.focusedGroupId, tabId); });
         expect(navigation().state.tabs[tabId]).toBeUndefined();
     });
-    it.each([true, false])('retains the exact Team arrival while Expo mounts Settings from a public capability route (ready=%s)', async ready => {
+    it.each([
+        { ready: true, kind: 'invitation' },
+        { ready: false, kind: 'invitation' },
+        { ready: false, kind: 'recovery' },
+        { ready: false, kind: 'source' },
+        { ready: false, kind: 'password' },
+        { ready: false, kind: 'password-shell-replacement' },
+    ])('retains the admitted destination while Expo mounts its parent ($kind, ready: $ready)', async ({ ready, kind }) => {
+        const source = kind === 'source';
+        const password = kind === 'password' || kind === 'password-shell-replacement';
+        const replacesShell = kind === 'password-shell-replacement';
+        const admittedRecovery = source || kind === 'recovery';
         boundary.platform = 'web';
-        boundary.pathname = '/join/invitation';
+        boundary.pathname = admittedRecovery ? '/server' : password ? '/auth/email/verify/disposable' : '/join/invitation';
         boundary.params = {};
         boundary.dataReady = ready;
-        const location = { pathname: boundary.pathname, search: '', hash: '' };
+        const location = {
+            origin: 'https://workspace.test', pathname: boundary.pathname, search: '', hash: '',
+            get href() { return this.origin + this.pathname + this.search + this.hash; },
+        };
+        const navigations: string[] = [];
         const history = { state: null as unknown,
             replaceState: (state: unknown, _unused: string, href?: string | URL | null) => {
                 history.state = state;
                 if (!href) return;
                 const next = new URL(href, 'https://workspace.test');
+                if (next.pathname + next.search !== location.pathname + location.search) {
+                    navigations.push(next.pathname + next.search);
+                }
                 location.pathname = next.pathname; location.search = next.search;
             },
             pushState: (state: unknown, unused: string, href: string) => history.replaceState(state, unused, href),
@@ -605,43 +2113,106 @@ describe('consumed workspace navigation owner', () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
             externalSessions: false, inbox: false, workflows: false, friends: false,
         } });
-        // Public links have no shell, but an authenticated Account can explicitly
-        // enter one. This is the same presentation transition the invitation uses.
-        const entryProps = { entry: true };
-        const element = (enabled: boolean) => <WorkspaceProvider enabled={enabled} {...entryProps} catalog={catalog}>
-            {navigation => <>{React.createElement('WorkspaceOwner', { navigation })}<CapabilityArrivalProbe /></>}
+        const passwordHref = '/settings/account/security?serverId=home-a&verificationToken=disposable';
+        const href = source ? "/projects/setup?source=source-a&target=FO9%20person's%20Home" :
+            admittedRecovery ? '/settings/appearance' : password ? passwordHref : '/settings/teams/home-a/team-1';
+        const leaf = new URL(href, location.origin);
+        const parentPath = source || password ? '/' : '/settings';
+        // The mail verification and saved Home routes have no public workspace
+        // entry until authentication admits their exact destination.
+        const element = (enabled: boolean) => <WorkspaceProvider enabled={enabled} entry={!enabled && kind === 'invitation'} catalog={catalog}>
+            {navigation => <>{React.createElement('WorkspaceOwner', { navigation })}<CapabilityArrivalProbe passwordHref={password ? passwordHref : undefined} /></>}
         </WorkspaceProvider>;
         const screen = await renderScreen(element(false));
         const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
         expect(navigation().active).toBe(false);
-        await act(async () => { screen.root.findByType('CapabilityArrival').props.open(); });
-        // Expo's nested Settings navigator first publishes its index while its
-        // child mounts. Browser custody must already retain the explicit Team.
         await act(async () => {
-            boundary.pathname = '/settings';
-            if (location.pathname.startsWith('/join/')) history.replaceState(history.state, '', boundary.pathname);
+            if (admittedRecovery) expect(navigation().openHref(href, { replace: true, admittedEntry: true })).toBe(true);
+            else screen.root.findByType('CapabilityArrival').props.open();
+        });
+        if (password) {
+            // Expo mirrors the verification continuation before its root index
+            // renders. The authenticated destination should keep the address.
+            await act(async () => history.replaceState(history.state, '', href));
+        }
+        if (replacesShell) {
+            // Replacing the signed-out shell withdraws its workspace binding.
+            // Expo can publish the root before the authenticated shell takes over.
+            await screen.update(<></>);
+            await act(async () => history.replaceState(history.state, '', '/'));
+            expect(location.pathname + location.search).toBe(href);
+        }
+        // The child route can acknowledge Expo's requested pathname before
+        // Account restoration admits it. That acknowledgement must not release
+        // the explicit destination to the parent's following index publication.
+        if (!ready) {
+            boundary.pathname = leaf.pathname;
+            await screen.update(element(false));
+        }
+        if (admittedRecovery || password) {
+            // Once the shell has initialized, Expo can acknowledge the child before
+            // Mounting Settings publishes its index over the same history entry.
+            boundary.pathname = parentPath;
+            boundary.dataReady = true;
+            await screen.update(element(true));
+            boundary.pathname = leaf.pathname;
+            await screen.update(element(true));
+        }
+        if (source) {
+            // The browser normalizes the admitted address on its first write.
+            // Expo then acknowledges the same leaf with different query encoding.
+            await act(async () => {
+                history.replaceState(history.state, '', `${leaf.pathname}?${leaf.searchParams.toString()}`);
+            });
+            await screen.update(element(true));
+        }
+        // Expo's nested Settings navigator publishes its index while its child
+        // mounts. Browser custody must retain the admitted destination.
+        await act(async () => {
+            boundary.pathname = parentPath;
+            history.replaceState(history.state, '', boundary.pathname);
             boundary.dataReady = true;
         });
         await screen.update(element(true));
         const state = navigation().state;
         const target = state.tabs[state.groups[state.focusedGroupId].activeTabId].target;
-        expect(hrefForDestinationRef(catalog, target)).toBe('/settings/teams/home-a/team-1');
-        expect(location.pathname).toBe('/settings/teams/home-a/team-1');
+        expect(hrefForDestinationRef(catalog, target)).toBe(source ? `${leaf.pathname}?${leaf.searchParams.toString()}` : href);
+        const browserHref = leaf.pathname + leaf.search;
+        expect(location.pathname + location.search).toBe(browserHref);
+
+        if (admittedRecovery || password) {
+            expect(navigations).toEqual([browserHref]);
+            await act(async () => { expect(navigation().openHref('/settings', { replace: true })).toBe(true); });
+            expect(location.pathname).toBe('/settings');
+        }
+
+        // A deliberate workspace action supersedes that pending child even
+        // before Expo acknowledges it; the mirror repair must not trap people.
+        await act(async () => { expect(navigation().openHref('/')).toBe(true); });
+        expect(location.pathname).toBe('/');
+        await act(async () => { expect(navigation().openHref('/settings')).toBe(true); });
+        expect(location.pathname).toBe('/settings');
     });
     it('does not promote a generic chrome header over the destination identity', async () => {
         boundary.pathname = '/session/A1/info';
+        storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: {} });
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
             externalSessions: false, inbox: false, workflows: false, friends: false,
         } });
-        let options: React.ComponentProps<typeof Stack.Screen>['options'] = { headerTitle: 'Session info' };
+        let options: React.ComponentProps<typeof Stack.Screen>['options'] = { headerTitle: t('sessionInfo.title') };
+        let pageTitle: string | undefined;
+        let hosted = true;
+        function PageIdentity() { useDestinationPageTitle(pageTitle); return null; }
         const element = () => <WorkspaceProvider enabled catalog={catalog}>{navigation => {
             const group = navigation.state.groups[navigation.state.focusedGroupId];
             const tab = navigation.state.tabs[group.activeTabId];
             return <>
                 <DestinationTitlesProbe navigation={navigation} catalog={catalog} />
-                <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={boundary.pathname} focused visible>
+                {hosted ? <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={boundary.pathname} focused visible
+                    navigation={navigation.navigationForTab(tab.id)}>
                     <Stack.Screen options={options} />
-                </DestinationInstanceHost>
+                    <PageIdentity />
+                </DestinationInstanceHost> : null}
             </>;
         }}</WorkspaceProvider>;
         const screen = await renderScreen(element());
@@ -650,11 +2221,23 @@ describe('consumed workspace navigation owner', () => {
         options = { title: 'A named app page' };
         await screen.update(element());
         expect([...titles().values()]).toEqual(['A named app page']);
+        pageTitle = 'The current page';
+        await screen.update(element());
+        expect([...titles().values()]).toEqual(['The current page']);
+        pageTitle = undefined;
+        await screen.update(element());
+        expect([...titles().values()]).toEqual(['A named app page']);
         options = { title: undefined, headerTitle: 'App page' };
         await screen.update(element());
-        // Withdrawing a declaration preserves the last known name for this
-        // same destination; a chrome-only label does not replace that identity.
+        // The retained destination keeps its last known name when only chrome is supplied.
         expect([...titles().values()]).toEqual(['A named app page']);
+        options = { title: 'Inherited screen identity' };
+        pageTitle = 'Last settled page';
+        await screen.update(element());
+        expect([...titles().values()]).toEqual(['Last settled page']);
+        hosted = false;
+        await screen.update(element());
+        expect([...titles().values()]).toEqual(['Last settled page']);
     });
     it('shares live page identity across tabs, keeps inactive names fresh and retires it before a new route loads without persisting title publication', async () => {
         boundary.pathname = '/workflows/deploy'; boundary.params = { id: 'deploy' };
@@ -730,6 +2313,40 @@ describe('consumed workspace navigation owner', () => {
         expect(sidebar.tabsByKey.board).toBeUndefined();
         expect(sidebar.isOpen).toBe(false);
     });
+    it.each(['/settings', '/settings/skills', '/settings/appearance', '/settings/account'] as const)('presents explicit phone-web navigation to %s after a Session', async href => {
+        boundary.platform = 'web';
+        const location = { pathname: '/session/A1', search: '?serverId=home-a&mobileSurface=collaboration', hash: '' };
+        const history = { state: null as unknown,
+            replaceState: (state: unknown, _unused: string, href?: string | URL | null) => {
+                history.state = state;
+                if (!href) return;
+                const next = new URL(href, 'https://happier.invalid');
+                location.pathname = next.pathname; location.search = next.search; location.hash = next.hash;
+            },
+            pushState: (state: unknown, unused: string, href: string) => history.replaceState(state, unused, href), go() {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const element = () => <WorkspaceProvider enabled={false} phone catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>;
+        const screen = await renderScreen(element());
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        // A direct external URL must replace the previously retained Session.
+        location.pathname = href; location.search = '';
+        boundary.pathname = href; boundary.params = {};
+        await screen.update(element());
+        const selected = () => {
+            const state = navigation().state;
+            return state.tabs[state.groups[state.focusedGroupId].activeTabId].target;
+        };
+        expect(hrefForDestinationRef(catalog, selected())).toBe(href);
+        // The same owner handles a Settings press from inside an admitted Session.
+        await act(async () => { navigation().openHref('/session/A2?serverId=home-a'); });
+        await act(async () => { navigation().navigationForTab(navigation().state.groups[navigation().state.focusedGroupId].activeTabId).push(href); });
+        expect(hrefForDestinationRef(catalog, selected())).toBe(href);
+        expect(location.pathname).toBe(href);
+    });
     it('opens Connected Account approval review beside a dirty preview and preserves it through subsequent preview navigation', async () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
@@ -787,13 +2404,45 @@ describe('consumed workspace navigation owner', () => {
         // Existing navigation fixtures model a native/no-browser runtime unless
         // a test explicitly installs its own web History and location boundary.
         vi.stubGlobal('window', undefined);
+        boundary.layouts = {};
         storage.setState({ ...initialStorageState, profileScope: { serverId: 'home-a', accountId: 'alice' }, isDataReady: true,
-            localSettings: { ...initialStorageState.localSettings, workspaceLayoutV1: {}, titleStripThemeToggleVisible: false } }, true);
+            localSettings: { ...initialStorageState.localSettings, titleStripThemeToggleVisible: false } }, true);
     });
     afterEach(() => { standardCleanup(); storage.setState(initialStorageState, true); boundary.mirrors = [];
-        boundary.platform = 'ios'; boundary.pathname = '/session/A1'; boundary.params = { id: 'A1', serverId: 'home-a' };
-        boundary.renderScene = null;
+        boundary.platform = 'ios'; boundary.tablet = false; boundary.pathname = '/session/A1'; boundary.params = { id: 'A1', serverId: 'home-a' };
+        boundary.segments = null; boundary.renderScene = null;
         clearActiveUnsavedChangesGuard(); vi.unstubAllGlobals(); });
+    it('adopts legacy App Details before the first panel selection in the admitted workspace instance', async () => {
+        boundary.platform = 'web'; boundary.pathname = '/settings'; boundary.params = {};
+        installBrowserBoundary({ location: { pathname: '/settings', search: '', hash: '' },
+            history: { state: null, replaceState() {}, pushState() {}, go() {} },
+            sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        let pane!: ReturnType<typeof useAppPaneContext>;
+        let open!: ReturnType<typeof useOpenAppRightSidebarTab>;
+        function Probe() { pane = useAppPaneContext(); open = useOpenAppRightSidebarTab(); return null; }
+        const screen = await renderScreen(<AppPaneProvider><WorkspaceProvider enabled catalog={catalog}>
+            {navigation => <>{React.createElement('WorkspaceOwner', { navigation })}<Probe /></>}
+        </WorkspaceProvider></AppPaneProvider>);
+        await act(async () => {
+            pane.dispatch({ type: 'openDetailsTab', scopeId: 'app', openAs: 'pinned',
+                tab: { key: 'legacy-board', kind: 'board', title: 'Board', resource: { kind: 'board' } } });
+            pane.dispatch({ type: 'releaseScope', scopeId: 'app' });
+        });
+        const legacyDetails = pane.getReadState().scopes.app.details;
+        await act(async () => { open({ pluginId: 'happier.inspector', localId: 'inspector-panel' }); });
+        const navigation = screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const destination = navigation.findOpenHref?.('/plugins/panels?pluginId=happier.inspector&destinationId=inspector-panel');
+        expect(destination).toBeTruthy();
+        const scopeId = qualifyPaneScopeId('app', destination!.tabId);
+        expect(pane.getReadState().scopes[scopeId].details).toBe(legacyDetails);
+        expect(pane.getReadState().scopes[scopeId].right.selectedDestination).toEqual({ kind: 'plugin',
+            destination: { pluginId: 'happier.inspector', localId: 'inspector-panel' } });
+        expect(pane.getReadState().scopes.app).toBeUndefined();
+        expect((await import('@/sync/domains/state/filePaneUiState')).paneUiState.read('app')).toBeUndefined();
+    });
     it('does not commit a hydration fallback when a ready settings route is re-admitted after remount', async () => {
         boundary.platform = 'web'; boundary.pathname = '/settings'; boundary.params = {};
         const history = { state: null as unknown,
@@ -988,7 +2637,8 @@ describe('consumed workspace navigation owner', () => {
         const run = { kind: 'occurrence' as const, automationId: 'automation-one', runId: 'run-one' };
         const unqualified = createWorkflowRunRoute(run);
         await act(async () => { navigation().openHref(unqualified); });
-        expect(boundary.mirrors.at(-1)).toBe(unqualified);
+        // The hosted Run route is written to the browser; Expo's navigator is not driven (P03 ORCH W1).
+        expect({ url: `${location.pathname}${location.search}`, mirrors: boundary.mirrors }).toEqual({ url: unqualified, mirrors: [] });
 
         // Expo's imperative router changes native history before its query hooks publish.
         await act(async () => { history.pushState({}, '', createWorkflowRunRoute(run, 'unknown-home')); });
@@ -1168,6 +2818,34 @@ describe('consumed workspace navigation owner', () => {
             expect(boundary.layouts).toBe(layouts);
             expect(boundary.mirrors).toEqual([]);
         });
+    // ADEMark A11: a sidebar re-open of a recently previewed Session reveals its parked preview tab instead of
+    // retargeting the one preview tab (a cold Session mount per click). Desktop web, page loaded on a Session route.
+    it('re-opens recently previewed Sessions in their parked preview tabs', async () => {
+        const previous = { platform: boundary.platform, tablet: boundary.tablet, pathname: boundary.pathname, params: boundary.params };
+        onTestFinished(() => { Object.assign(boundary, previous); });
+        boundary.platform = 'web'; boundary.tablet = true;
+        boundary.pathname = '/session/SHORT'; boundary.params = { id: 'SHORT', serverId: 'home-a' };
+        installBrowserBoundary({ location: { pathname: '/session/SHORT', search: '?serverId=home-a', hash: '' },
+            history: { state: null, replaceState() {}, pushState() {}, go() {} } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => React.createElement('WorkspaceOwner', { navigation })}</WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const activeTab = () => { const state = navigation().state; return state.tabs[state.groups[state.focusedGroupId].activeTabId]; };
+        await act(async () => {});
+        expect(activeTab().target.params.id).toBe('SHORT');
+        const shortTab = activeTab().id;
+        await act(async () => { navigation().openHref('/session/LONG?serverId=home-a'); });
+        expect(activeTab().target.params.id).toBe('LONG');
+        const longTab = activeTab().id;
+        const visits: string[] = [];
+        for (const id of ['SHORT', 'LONG', 'SHORT', 'LONG']) {
+            await act(async () => { navigation().openHref(`/session/${id}?serverId=home-a`); });
+            expect(activeTab().target.params.id).toBe(id);
+            visits.push(activeTab().id);
+        }
+        expect({ distinct: longTab !== shortTab, visits }).toEqual({ distinct: true, visits: [shortTab, longTab, shortTab, longTab] });
+    });
+
     it.each(['home', 'back', 'forward'] as const)('continues the title strip %s through the real workspace after one discard decision', async (operation) => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => <>
@@ -1184,6 +2862,113 @@ describe('consumed workspace navigation owner', () => {
         expect(requestDecision).toHaveBeenCalledOnce();
         expect(boundary.mirrors).toEqual([operation === 'home' ? '/' : `/session/${operation === 'back' ? 'A2' : 'A3'}?serverId=home-a`]);
     });
+    it.each([false, true])('opens Bot template Review while retaining its Session (phone=%s)', async phone => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const source = { kind: 'artifact', serverId: 'home-a', artifactId: 'template-release' } as const;
+        const sessionRef = { serverId: 'home-a', sessionId: 'A1' };
+        const destination = buildBotTemplateRecipientRoute(source, 'home-a', sessionRef);
+        const screen = await renderScreen(<WorkspaceProvider enabled={!phone} phone={phone} catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const before = navigation().state;
+        const sessionTabId = before.groups[before.focusedGroupId].activeTabId;
+        await act(async () => { navigation().navigationForTab(sessionTabId).pushRetainingCurrent!(destination); });
+        const after = navigation().state;
+        const review = after.tabs[after.groups[after.focusedGroupId].activeTabId];
+        expect(review.id).not.toBe(sessionTabId);
+        expect(readBotTemplateRecipientRoute(review.target.params)).toEqual({ source, serverId: 'home-a', sessionRef });
+        expect(after.tabs[sessionTabId]).toMatchObject({ target: before.tabs[sessionTabId].target, preview: false });
+        expect(catalog.find(item => item.id === review.target.kind)?.visibility).toBe('hidden');
+    });
+    it.each([false, true])('expands a private template into its page while retaining the Session (phone=%s)', async phone => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const destination = buildBotTemplateEditorRoute({ draftArtifactId: 'private-draft',
+            sourceSessionRef: { serverId: 'home-a', sessionId: 'A1' }, presentation: 'page' });
+        const screen = await renderScreen(<WorkspaceProvider enabled={!phone} phone={phone} catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const before = navigation().state;
+        const sessionTabId = before.groups[before.focusedGroupId].activeTabId;
+        await act(async () => { navigation().navigationForTab(sessionTabId).pushRetainingCurrent!(destination); });
+        const after = navigation().state;
+        const page = after.tabs[after.groups[after.focusedGroupId].activeTabId];
+        expect(page.id).not.toBe(sessionTabId);
+        expect(hrefForDestinationRef(catalog, page.target)).toBe('/session/A1/template?serverId=home-a&artifactId=private-draft');
+        expect(after.tabs[sessionTabId]).toMatchObject({ target: before.tabs[sessionTabId].target, preview: false });
+    });
+    it('reopens the same review once while retaining its editor and permits a distinct review', async () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => React.createElement('WorkspaceOwner', { navigation })}</WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const initial = navigation().state;
+        const editor = initial.groups[initial.focusedGroupId].activeTabId;
+        const open = (id: string) => navigation().navigationForTab(editor).pushRetainingCurrent!(`/inbox/approvals/${id}?serverId=home-a`);
+        await act(async () => { open('request-a'); });
+        const first = navigation().state;
+        const review = first.groups[first.focusedGroupId].activeTabId;
+        await act(async () => { open('request-a'); });
+        const reopened = navigation().state;
+        expect(reopened.groups[reopened.focusedGroupId].activeTabId).toBe(review);
+        expect(Object.keys(reopened.tabs)).toHaveLength(Object.keys(first.tabs).length);
+        expect(reopened.tabs[editor]).toMatchObject({ preview: false });
+        await act(async () => { open('request-b'); });
+        expect(Object.keys(navigation().state.tabs)).toHaveLength(Object.keys(first.tabs).length + 1);
+    });
+    it('returns from retained Environment settings to its original phone browser tab after changing settings params', async () => {
+        boundary.platform = 'web';
+        const initialHref = '/session/A1?serverId=home-a';
+        const location = new URL(initialHref, 'https://workspace.test');
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: initialHref }];
+        let index = 0;
+        const history = {
+            get state() { return entries[index]!.state; },
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                const next = href ? String(href) : entries[index]!.href;
+                entries[index] = { state, href: next };
+                location.href = new URL(next, location).href;
+            },
+            pushState(state: unknown, _unused: string, href: string) {
+                entries.splice(index + 1, entries.length, { state, href });
+                index += 1;
+                location.href = new URL(href, location).href;
+            },
+            go(delta: number) {
+                index += delta;
+                location.href = new URL(entries[index]!.href, location).href;
+                window.dispatchEvent(new PopStateEvent('popstate', { state: entries[index]!.state }));
+            },
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const screen = await renderScreen(<WorkspaceProvider phone enabled={false} catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const activeTab = () => {
+            const { state } = navigation();
+            return state.tabs[state.groups[state.focusedGroupId].activeTabId];
+        };
+        const editor = activeTab();
+        const settingsHref = '/deployments/source-app?deploymentEnvironment=staging&deploymentTab=settings&deploymentSection=database-access';
+        await act(async () => navigation().navigationForTab(editor.id).pushRetainingCurrent!(settingsHref));
+        const settings = activeTab();
+        expect(settings.id).not.toBe(editor.id);
+        const settingsNavigation = navigation().navigationForTab(settings.id);
+        await act(async () => { settingsNavigation.setParams!({ deploymentSection: 'general' }); });
+        await act(async () => { settingsNavigation.returnToRetained?.(); });
+        expect(activeTab()).toMatchObject({ id: editor.id, target: editor.target });
+        expect(location.pathname + location.search).toBe(initialHref);
+        await act(async () => history.go(1));
+        expect(activeTab().id).toBe(settings.id);
+        expect(location.search).toContain('deploymentSection=general');
+        await act(async () => { settingsNavigation.returnToRetained?.(); });
+        expect(activeTab().id).toBe(editor.id);
+        await act(async () => { await navigation().openHref(settingsHref); });
+        expect(navigation().navigationForTab(activeTab().id).returnToRetained?.()).toBe(false);
+    });
+
     it('closes a batch under one discard decision and preserves pinned tabs', async () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => React.createElement('WorkspaceOwner', { navigation })}</WorkspaceProvider>);
@@ -1339,6 +3124,161 @@ describe('consumed workspace navigation owner', () => {
         expect(navigation().state).toBe(before);
         expect(navigation().state.tabs[editorTabId!].target.params.id).toBe('replacement');
     });
+    it.each([true, false])('retains a cold Session Info URL while Expo mirrors its parent (ready=%s)', async ready => {
+        boundary.platform = 'web';
+        const infoPath = '/session/A1/info';
+        boundary.pathname = '/session/A1';
+        boundary.params = { id: 'A1', serverId: 'home-a' };
+        boundary.dataReady = ready;
+        const location = { pathname: infoPath, search: '?serverId=home-a', hash: '',
+            origin: 'https://happier.test',
+            get href() { return this.origin + this.pathname + this.search + this.hash; } };
+        const history = { state: null as unknown,
+            replaceState: (state: unknown, _unused: string, href?: string | URL | null) => {
+                history.state = state;
+                if (!href) return;
+                const next = new URL(href, 'https://happier.test');
+                location.pathname = next.pathname; location.search = next.search; location.hash = next.hash;
+            },
+            pushState: (state: unknown, unused: string, href: string) => history.replaceState(state, unused, href), go: () => {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        let mounts = 0;
+        let disposals = 0;
+        function Info() {
+            React.useEffect(() => { mounts += 1; return () => { disposals += 1; }; }, []);
+            return React.createElement('ColdInfo');
+        }
+        const element = () => <WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const group = navigation.state.groups[navigation.state.focusedGroupId];
+            const tab = navigation.state.tabs[group.activeTabId];
+            const href = hrefForDestinationRef(catalog, tab.target);
+            return <>{React.createElement('WorkspaceProbe', { navigation })}
+                {navigation.active && href?.split('?')[0] === infoPath && <Info />}
+            </>;
+        }}</WorkspaceProvider>;
+        const screen = await renderScreen(element());
+        const navigation = () => screen.root.findByType('WorkspaceProbe').props.navigation as WorkspaceNavigationContextValue;
+        const currentHref = () => {
+            const { state } = navigation();
+            return hrefForDestinationRef(catalog, state.tabs[state.groups[state.focusedGroupId].activeTabId].target);
+        };
+        // The first navigator can serialize its index before the Account and tab owner are ready.
+        if (!ready) {
+            await act(async () => { history.replaceState(history.state, '', '/'); });
+            expect(location.href).toBe(`https://happier.test${infoPath}?serverId=home-a`);
+        }
+        await act(async () => { boundary.dataReady = true; await screen.update(element()); });
+        expect(currentHref()).toBe(`${infoPath}?serverId=home-a`);
+        // The nested navigator emits its parent before acknowledging the cold leaf.
+        await act(async () => { history.replaceState(history.state, '', '/session/A1?serverId=home-a'); });
+        expect(location.pathname).toBe(infoPath);
+        expect(currentHref()).toBe(`${infoPath}?serverId=home-a`);
+        expect(mounts).toBe(1);
+        expect(disposals).toBe(0);
+        // Expo may emit an index after its child rendered, for example on remount during Account bootstrap.
+        await act(async () => { boundary.pathname = infoPath; await screen.update(element()); });
+        await act(async () => { history.replaceState(history.state, '', '/'); });
+        expect(location.href).toBe(`https://happier.test${infoPath}?serverId=home-a`);
+        expect(currentHref()).toBe(`${infoPath}?serverId=home-a`);
+        expect(disposals).toBe(0);
+        // Deliberate workspace navigation can still replace the protected address with its parent.
+        await act(async () => { navigation().openHref('/session/A1?serverId=home-a', { replace: true }); });
+        expect(currentHref()).toBe('/session/A1?serverId=home-a');
+        expect(disposals).toBe(1);
+    });
+    it.each(['screen', 'modal'] as const)('adopts a created Session route when returning from /new in an initialized web workspace (mode=%s)', async mode => {
+        boundary.platform = 'web';
+        boundary.pathname = '/machines/M1';
+        boundary.params = { id: 'M1', serverId: 'home-a' };
+        boundary.dataReady = true;
+        storage.getState().applySettingsLocal({ newSessionPresentationModeV1: mode });
+        const location = { pathname: '/machines/M1', search: '?serverId=home-a', hash: '' };
+        const history = { state: null as unknown,
+            replaceState: (state: unknown, _unused: string, href?: string | URL | null) => {
+                history.state = state;
+                if (!href) return;
+                const next = new URL(href, 'https://happier.test');
+                location.pathname = next.pathname; location.search = next.search; location.hash = next.hash;
+            },
+            pushState: (state: unknown, unused: string, href: string) => history.replaceState(state, unused, href), go: () => {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const element = () => <WorkspaceProvider enabled catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>;
+        const screen = await renderScreen(element());
+        try {
+            const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+            const activeTab = () => {
+                const { state } = navigation();
+                return state.tabs[state.groups[state.focusedGroupId].activeTabId];
+            };
+            expect(activeTab().target.kind).toBe('machines');
+            expect(navigation().active).toBe(true);
+
+            await act(async () => {
+                history.pushState(history.state, '', '/new?machineId=M1');
+                boundary.pathname = '/new';
+                boundary.params = { machineId: 'M1' };
+                await screen.update(element());
+            });
+            expect(navigation().ownsRoute).toBe(false);
+            expect(navigation().active).toBe(mode === 'modal');
+            expect(navigation().overlayActive).toBe(mode === 'modal');
+
+            await act(async () => {
+                history.replaceState(history.state, '', '/session/S1?serverId=home-a');
+                boundary.pathname = '/session/S1';
+                boundary.params = { id: 'S1', serverId: 'home-a' };
+                await screen.update(element());
+            });
+            expect(navigation().active).toBe(true);
+            expect(navigation().overlayActive).toBe(false);
+            expect(activeTab().target).toEqual({ kind: 'session', params: { id: 'S1', serverId: 'home-a' } });
+            expect(location.pathname + location.search).toBe('/session/S1?serverId=home-a');
+        } finally { await screen.unmount(); }
+    });
+    it('releases a pending Account URL when sign-out withdraws workspace hosting', async () => {
+        boundary.platform = 'web';
+        boundary.pathname = '/';
+        boundary.params = {};
+        const location = { pathname: '/settings/account', search: '', hash: '' };
+        const history = { state: null as unknown,
+            replaceState: (state: unknown, _unused: string, href?: string | URL | null) => {
+                history.state = state;
+                if (!href) return;
+                const next = new URL(href, 'https://happier.test');
+                location.pathname = next.pathname; location.search = next.search; location.hash = next.hash;
+            },
+            pushState: (state: unknown, unused: string, href: string) => history.replaceState(state, unused, href), go: () => {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        function CurrentLocation() {
+            return React.createElement('CurrentLocation', { pathname: useCurrentRoutePathname() });
+        }
+        const element = (enabled: boolean) => <WorkspaceProvider enabled={enabled} catalog={catalog}>
+            <CurrentLocation />
+        </WorkspaceProvider>;
+        const screen = await renderScreen(element(true));
+        try {
+            expect(location.pathname).toBe('/settings/account');
+            await screen.update(element(false));
+            // Auth retires the signed-in route to welcome while Expo may still mirror its root.
+            await act(async () => { history.replaceState(history.state, '', '/'); });
+            expect(location.pathname).toBe('/');
+            expect(screen.root.findByType('CurrentLocation').props.pathname).toBe('/');
+        } finally { await screen.unmount(); }
+    });
     it('admits the current browser location when readiness arrives before the Expo URL mirror', async () => {
         boundary.platform = 'web';
         boundary.pathname = '/session/A1';
@@ -1373,6 +3313,92 @@ describe('consumed workspace navigation owner', () => {
         const group = navigation.state.groups[navigation.state.focusedGroupId];
         expect(navigation.state.tabs[group.activeTabId].target.params.id).toBe('A2');
         expect(location.pathname).toBe('/session/A2');
+    });
+    it('titles the Home tab when pasted-link restoration enters the workspace from the public route', async () => {
+        boundary.platform = 'web';
+        boundary.pathname = '/restore';
+        boundary.params = { view: 'link' };
+        const location = { pathname: '/restore', search: '?view=link', hash: '' };
+        const history = { state: null as unknown,
+            pushState(data: unknown) { this.state = data; },
+            replaceState(data: unknown) { this.state = data; },
+            go() {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const app = (enabled: boolean) => <WorkspaceProvider enabled={enabled} catalog={catalog}>{navigation =>
+            navigation.active ? <WorkspaceGroupTabs workspace={navigation} group={navigation.state.groups[navigation.state.focusedGroupId]}
+                catalog={catalog} focused placement="bar" /> : null
+        }</WorkspaceProvider>;
+        const screen = await renderScreen(app(false));
+        try {
+            expect(screen.getTextContent()).not.toContain(t('common.home'));
+
+            // Pairing's post-auth replacement publishes the browser root before Expo's route mirror catches up.
+            location.pathname = '/';
+            location.search = '';
+            await screen.update(app(true));
+
+            expect(screen.getTextContent()).toContain(t('common.home'));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('restores active tabs, focused split and MRU through a durable write and cold reload of an ambiguous URL', async () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        boundary.platform = 'web';
+        boundary.pathname = '/';
+        boundary.params = {};
+        const history = { state: null as unknown,
+            replaceState(data: unknown) { this.state = data; }, pushState(data: unknown) { this.state = data; } };
+        installBrowserBoundary({ location: { pathname: '/', search: '', hash: '' }, history,
+            sessionStorage: { getItem: () => 'r71-window' } });
+        const element = () => <WorkspaceProvider enabled catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>;
+        let screen = await renderScreen(element());
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const blank = (id: string) => ({ id, target: { kind: 'newTab', params: {} }, pinned: true, preview: false });
+        await act(async () => {
+            navigation().dispatch({ type: 'openTab', groupId: 'group:1', tab: blank('left-a') });
+            navigation().dispatch({ type: 'openTab', groupId: 'group:1', tab: blank('left-b') });
+            navigation().dispatch({ type: 'openSplitTab', groupId: 'group:1', tab: blank('right-a'),
+                newGroupId: 'right', axis: 'row', placement: 'after', availableSizePx: 1200,
+                minimumFirstSizePx: 200, minimumSecondSizePx: 200 });
+            navigation().dispatch({ type: 'openTab', groupId: 'right', tab: blank('right-b') });
+            navigation().activateTab('group:1', 'left-a');
+            navigation().activateTab('group:1', 'left-b');
+            navigation().activateTab('right', 'right-a');
+        });
+        const expected = navigation().state;
+        expect(expected.focusedGroupId).toBe('right');
+        expect(expected.groups['group:1'].activeTabId).toBe('left-b');
+        expect(expected.groups.right.mru.slice(0, 2)).toEqual(['right-a', 'right-b']);
+        const key = workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'main' });
+        // The layout is stored in parts (head, frame, one entry per tab); keep exactly those bytes.
+        const stored = getPersistenceStorage().getAllKeys().filter(entry => entry.startsWith('ui-state:workspace-layout'))
+            .map(entry => [entry, getPersistenceStorage().getString(entry)!] as const);
+        // The stored parts read back to the layout, with active/focus/MRU fields preserved.
+        expect(parseWorkspaceLayout(workspaceLayoutsState.readStrict(key, value => value))).toEqual(expected);
+        await screen.unmount();
+        // Simulate process reload at the isolated device-KV boundary, not a warm owner cache.
+        clearPersistenceStorage();
+        for (const [entry, raw] of stored) getPersistenceStorage().set(entry, raw);
+        history.state = null;
+        expect(workspaceLayoutsState.readStrict(key)).toEqual(serializeWorkspaceLayout(expected));
+        screen = await renderScreen(element());
+        expect(navigation().state.groups).toEqual(expected.groups);
+        expect(navigation().state.focusedGroupId).toBe(expected.focusedGroupId);
+        expect(navigation().state.root).toEqual(expected.root);
+        expect(navigation().state.tabs).toEqual(expected.tabs);
+        // Restoring writes nothing back: every stored part keeps its bytes.
+        for (const [entry, raw] of stored) expect(getPersistenceStorage().getString(entry)).toBe(raw);
+        await screen.unmount();
     });
     it('admits the initial route over a restored layout without persisting until an explicit navigation', async () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
@@ -1416,7 +3442,7 @@ describe('consumed workspace navigation owner', () => {
                 pinned: false, preview: true } });
         const key = workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'main' });
         // Use the app's writer, JSON storage round-trip and exact reader, not a copied layout shape.
-        boundary.layouts = JSON.parse(JSON.stringify(writeScopedWorkspaceLayout({}, key, saved)));
+        boundary.layouts = JSON.parse(JSON.stringify({ [key]: serializeWorkspaceLayout(saved) }));
         expect(parseWorkspaceLayout(boundary.layouts[key])).toEqual(saved);
         const persisted = boundary.layouts;
         boundary.platform = 'web';
@@ -1465,7 +3491,7 @@ describe('consumed workspace navigation owner', () => {
         const state = (screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue).state;
         const initialId = state.groups[state.focusedGroupId].activeTabId;
         const remote = { id: 'saved-machine', target: { kind: 'settings', params: { pageId: 'machines/machine-a', id: 'machine-a' } }, pinned: false };
-        const hydrated = reconcileWorkspaceSyncedTabs(state, { v: 1, tabsById: { [remote.id]: remote }, order: [remote.id], pairs: [] }, () => 'blank');
+        const hydrated = reconcileWorkspaceSyncedTabs(state, { v: 1, tabsById: { [remote.id]: remote }, order: [remote.id], pairs: [] });
         expect(hydrated.groups[hydrated.focusedGroupId].activeTabId).toBe(initialId);
         expect(hydrated.tabs[initialId].target.params.id).toBe('A1');
     });
@@ -1476,9 +3502,9 @@ describe('consumed workspace navigation owner', () => {
         let invoke: (command: KeyboardCommandId) => boolean = () => false;
         function Commands() { invoke = useKeyboardCommand(); return null; }
         let enabled = true;
-        const element = () => <KeyboardShortcutProvider handlers={{}}><Commands /><WorkspaceProvider enabled={enabled} catalog={catalog}>
-            {(navigation) => React.createElement('WorkspaceOwner', { navigation })}
-        </WorkspaceProvider></KeyboardShortcutProvider>;
+        const element = () => <WorkspaceProvider enabled={enabled} catalog={catalog}>
+            {navigation => <KeyboardShortcutProvider handlers={{}}><WorkspaceKeyboardShortcuts /><Commands />{React.createElement('WorkspaceOwner', { navigation })}</KeyboardShortcutProvider>}
+        </WorkspaceProvider>;
         const screen = await renderScreen(element());
         const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
         const state = () => navigation().state;
@@ -1499,6 +3525,18 @@ describe('consumed workspace navigation owner', () => {
         expect(state().groups['other-group'].activeTabId).toBe(emptyTabId);
         await act(async () => { expect(invoke('workspace.tab.select9')).toBe(true); });
         expect(state().groups['other-group'].activeTabId).toBe(lastTabId);
+        await act(async () => { expect(invoke('workspace.tab.next')).toBe(true); });
+        expect(state().groups['other-group'].activeTabId).toBe(emptyTabId);
+        await act(async () => { expect(invoke('workspace.tab.previous')).toBe(true); });
+        expect(state().groups['other-group'].activeTabId).toBe(lastTabId);
+        await act(async () => { invoke('workspace.tab.new'); });
+        const thirdTabId = state().groups['other-group'].activeTabId;
+        await act(async () => { invoke('workspace.tab.select1'); });
+        await act(async () => { invoke('workspace.tab.next'); });
+        expect(state().groups['other-group'].activeTabId).toBe(lastTabId);
+        await act(async () => { invoke('workspace.tab.next'); });
+        expect(state().groups['other-group'].activeTabId).toBe(thirdTabId);
+        await act(async () => { invoke('workspace.tab.close'); });
         const beforeOutOfRange = state();
         await act(async () => { invoke('workspace.tab.select8'); });
         expect(state()).toBe(beforeOutOfRange);
@@ -1515,6 +3553,9 @@ describe('consumed workspace navigation owner', () => {
         expect(state().groups[originalGroupId].tabIds).toHaveLength(1);
         expect(state().tabs[state().groups[originalGroupId].activeTabId].target.kind).toBe('newTab');
         const closedState = state();
+        await act(async () => { invoke('workspace.tab.next'); invoke('workspace.tab.previous'); });
+        expect(state()).toBe(closedState);
+
         setActiveUnsavedChangesGuard({ isDirtyRef: { current: true }, requestDecision: async () => 'keepEditing', tag: 'workspace-reopen-test' });
         await act(async () => { expect(invoke('workspace.tab.reopen')).toBe(true); });
         expect(state()).toBe(closedState);
@@ -1524,6 +3565,8 @@ describe('consumed workspace navigation owner', () => {
         expect(state().recentlyClosed).toEqual([]);
         enabled = false;
         await act(async () => { screen.update(element()); });
+        expect(invoke('workspace.tab.next')).toBe(false);
+        expect(invoke('workspace.history.back')).toBe(false);
         expect(invoke('workspace.tab.new')).toBe(false);
         expect(invoke('workspace.tab.close')).toBe(false);
         expect(invoke('workspace.tab.reopen')).toBe(false);
@@ -1628,7 +3671,7 @@ describe('consumed workspace navigation owner', () => {
         expect(newId).not.toBe(originalId);
         await act(async () => {
             expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.pin', input: { tabId: newId, pinned: true } })).toMatchObject({ ok: true });
-            expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: { tabId: originalId, href: '/session/C1?serverId=home-c' } })).toMatchObject({ ok: true });
+            expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: { tabId: originalId, href: '/session/C1?serverId=home-c', mode: 'preview' } })).toMatchObject({ ok: true });
         });
         expect(navigation().state.tabs[newId]).toMatchObject({ pinned: true, target: { params: { id: 'B1', serverId: 'home-b' } } });
         expect(navigation().state.tabs[originalId].target.params).toEqual({ id: 'C1', serverId: 'home-c' });
@@ -1649,18 +3692,30 @@ describe('consumed workspace navigation owner', () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
             externalSessions: false, inbox: false, workflows: false, friends: false,
         } });
+        let invoke: (command: KeyboardCommandId) => boolean = () => false;
+        function Commands() { invoke = useKeyboardCommand(); return null; }
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
-            {(navigation) => <NavigationProbe navigation={navigation} />}
+            {navigation => <KeyboardShortcutProvider handlers={{}}><WorkspaceKeyboardShortcuts /><Commands /><NavigationProbe navigation={navigation} /></KeyboardShortcutProvider>}
         </WorkspaceProvider>);
         const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
         expect(navigation().active).toBe(true);
+        expect(invoke('workspace.history.back')).toBe(false);
         expect(screen.root.findByType('HostedIdentity').props.params).toEqual({ id: 'A1', serverId: 'home-a' });
         await act(async () => { screen.root.findByType('HostedIdentity').props.next(); });
         await act(async () => { navigation().openHref('/session/B1?serverId=home-b', { mode: 'newTab' }); });
         for (const [direction, id, serverId] of [['back', 'A2', 'home-a'], ['back', 'A1', 'home-a'], ['forward', 'A2', 'home-a'], ['forward', 'B1', 'home-b']] as const) {
-            await act(async () => { navigation()[direction](); });
+            await act(async () => { expect(invoke(`workspace.history.${direction}`)).toBe(true); });
             expect(screen.root.findByType('HostedIdentity').props.params).toEqual({ id, serverId });
             expect(boundary.mirrors.at(-1)).toBe(`/session/${id}?serverId=${serverId}`);
         }
+        const before = navigation().state;
+        setActiveUnsavedChangesGuard({ isDirtyRef: { current: true }, requestDecision: async () => 'keepEditing', tag: 'keyboard-history' });
+        await act(async () => { invoke('workspace.history.back'); });
+        expect(navigation().state).toBe(before);
+        clearActiveUnsavedChangesGuard();
+        await act(async () => { invoke('workspace.history.back'); });
+        await act(async () => { navigation().openHref('/session/D1?serverId=home-a', { mode: 'newTab' }); });
+        expect(invoke('workspace.history.forward')).toBe(false);
+        expect(screen.root.findByType('HostedIdentity').props.params.id).toBe('D1');
     });
 });

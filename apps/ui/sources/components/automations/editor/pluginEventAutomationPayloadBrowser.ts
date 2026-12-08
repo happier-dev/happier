@@ -1,20 +1,30 @@
 import type {
     PluginJsonSchemaV2,
     PluginJsonValueV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { humanizeIdentifier } from '@/components/settings/home/governance/homeFeatureLabels';
+
+/** One segment's words: the schema's declared title, else the key in words ("issueFingerprint" → "Issue fingerprint"). */
+function segmentLabel(name: string, schema: PluginJsonSchemaV2): string {
+    const title = typeof schema.title === 'string' ? schema.title.trim() : '';
+    return title || humanizeIdentifier(name);
+}
 
 export type PluginEventAutomationPayloadScalarKind = 'string' | 'number' | 'boolean' | 'null';
 
 export type PluginEventAutomationPayloadField = Readonly<{
-    /** RFC 6901 pointer for one declared scalar payload leaf. */
+    /** RFC 6901 pointer for one declared scalar field or scalar collection. */
     pointer: string;
+    /** What a person reads: each segment's declared title, else its key in words, joined from the root. */
+    label: string;
     scalarKind: PluginEventAutomationPayloadScalarKind;
+    collection?: true;
     /** A conservative display/default value, never a schema-validation result. */
     sampleValue: null | boolean | number | string;
 }>;
 
 export type PluginEventAutomationPayloadBrowser = Readonly<{
-    /** Static, declared scalar leaves only; dynamic and collection paths remain unavailable. */
+    /** Static fields only; dynamic paths remain unavailable. */
     fields: readonly PluginEventAutomationPayloadField[];
     /** A display-only example derived from the declared static object shape. */
     samplePayload: PluginJsonValueV2 | null;
@@ -48,9 +58,17 @@ function declaredScalarSample(schema: PluginJsonSchemaV2): ScalarSample | null {
 }
 
 function readScalarSample(schema: PluginJsonSchemaV2): ScalarSample | null {
-    // Composed schemas and collection schemas can have valid JSON Schema
-    // meanings, but they do not declare one unambiguous scalar Event leaf.
-    if (schema.anyOf || schema.oneOf || schema.allOf || schema.type === 'array') return null;
+    // An optional nullable scalar still declares one editable leaf. Mixed scalar
+    // unions and intersections do not supply one unambiguous control kind.
+    const alternatives = schema.anyOf ?? schema.oneOf;
+    if (alternatives) {
+        if (schema.anyOf && schema.oneOf || schema.allOf || schema.type !== undefined) return null;
+        const samples = alternatives.map(readScalarSample);
+        if (samples.some(sample => sample === null)) return null;
+        const nonNull = samples.filter(sample => sample?.scalarKind !== 'null');
+        return nonNull.length === 1 ? nonNull[0]! : null;
+    }
+    if (schema.allOf || schema.type === 'array') return null;
     const declared = declaredScalarSample(schema);
     if (schema.type === undefined) return declared;
     switch (schema.type) {
@@ -82,6 +100,7 @@ type BrowseObjectResult = Readonly<{
 function browseDeclaredObject(
     schema: PluginJsonSchemaV2,
     pointerPrefix: string,
+    labelPrefix: readonly string[] = [],
 ): BrowseObjectResult | null {
     if (
         schema.type !== 'object'
@@ -97,17 +116,22 @@ function browseDeclaredObject(
     const value: Record<string, PluginJsonValueV2> = {};
     for (const [name, propertySchema] of Object.entries(schema.properties ?? {})) {
         const pointer = `${pointerPrefix}/${escapePointerSegment(name)}`;
-        const scalar = readScalarSample(propertySchema);
+        const labels = [...labelPrefix, segmentLabel(name, propertySchema)];
+        const itemSchema = propertySchema.type === 'array' && !Array.isArray(propertySchema.items)
+            ? propertySchema.items : undefined;
+        const scalar = readScalarSample(itemSchema ?? propertySchema);
         if (scalar) {
             fields.push(Object.freeze({
                 pointer,
+                label: labels.join(' · '),
                 scalarKind: scalar.scalarKind,
                 sampleValue: scalar.value,
+                ...(itemSchema === undefined ? {} : { collection: true as const }),
             }));
-            value[name] = scalar.value;
+            value[name] = itemSchema === undefined ? scalar.value : [scalar.value];
             continue;
         }
-        const nested = browseDeclaredObject(propertySchema, pointer);
+        const nested = browseDeclaredObject(propertySchema, pointer, labels);
         if (!nested) continue;
         fields.push(...nested.fields);
         value[name] = nested.value;

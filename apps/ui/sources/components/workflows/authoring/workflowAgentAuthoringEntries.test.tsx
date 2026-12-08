@@ -24,7 +24,10 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { createSessionFixture, createTestSessionTranscriptSource, renderScreen: renderTestScreen, standardCleanup, wrapWithSessionTranscriptSource } = await import('@/dev/testkit');
 const { ModalProvider, useModal } = await import('@/modal/ModalProvider');
-const { WorkflowAgentAuthoringDraft } = await import('./useWorkflowAgentAuthoring');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+let authCredentials: React.ComponentProps<typeof InjectedAuthProvider>['credentials'] = null;
+const { SideChatContext } = await import('@/components/sessions/sideChat/SideChatProvider');
+const presentSideChatDraft = vi.fn<NonNullable<React.ContextType<typeof SideChatContext>>['openDraft']>(() => true);
 type ModalEntries = ReturnType<typeof useModal>['state']['modals'];
 let modalEntries: ModalEntries = [];
 function ObserveModals() {
@@ -32,7 +35,11 @@ function ObserveModals() {
     return null;
 }
 function ModalCustody({ children }: React.PropsWithChildren) {
-    return <ModalProvider><ObserveModals />{children}</ModalProvider>;
+    return <InjectedAuthProvider credentials={authCredentials}><ModalProvider><ObserveModals />
+        <SideChatContext.Provider value={{ serverId: state.serverId, open: async () => ({ status: 'unavailable', reason: 'not_found' }), openDraft: presentSideChatDraft, toggleSwitcher: () => {} }}>
+            {children}
+        </SideChatContext.Provider>
+    </ModalProvider></InjectedAuthProvider>;
 }
 function renderScreen(content: React.ReactElement) {
     return renderTestScreen(content, { wrapper: ModalCustody });
@@ -61,8 +68,9 @@ const { resolveSelectableMessageText } = await import('@/components/sessions/tra
 const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-const { AUTHORING_MEMORY_ROUTE_V1 } = await import('@happier-dev/protocol');
+const { AUTHORING_MEMORY_ROUTE_V1} = await import('@happier-dev/protocol/account/authoringMemory');
 beforeEach(async () => {
+    presentSideChatDraft.mockClear();
     await home.reset();
     resetSessionDraftRepositoryForTests();
     await prepareSessionDraftPersistenceStorage();
@@ -81,6 +89,7 @@ beforeEach(async () => {
     } });
     const credentials = await TokenStorage.getCredentialsForServerUrl('https://repeatable.test');
     if (!credentials) throw new Error('Test Home must be signed in');
+    authCredentials = credentials;
     await restoreConnectionToActiveServer(credentials);
     modalEntries = [];
     getStorage().setState({ profileScope: { serverId: state.serverId, accountId: 'account-a' }, settings: settingsDefaults });
@@ -89,33 +98,25 @@ beforeEach(async () => {
 });
 afterEach(async () => { await standardCleanup(); await disconnectActiveServerConnection(); vi.unstubAllGlobals(); });
 
-function expectSeededSheet(screen: Awaited<ReturnType<typeof renderScreen>>) {
-    expect(visibleModals()).toHaveLength(1);
-    const modal = visibleModals()[0];
-    if (modal.type !== 'custom') throw new Error('Expected the real custom authoring sheet');
-    expect(modal?.chrome?.testID).toBe('workflow-agent-authoring-sheet');
-    const props = modal?.props as { draftId: string } | undefined;
-    expect(props?.draftId).toBeTruthy();
-    const snapshot = props ? readNewSessionDraftProjectionFromRepository({ draftId: props.draftId, scope: { serverId: state.serverId, accountId: 'account-a' } }) : null;
+function expectSeededSideChat() {
+    expect(visibleModals()).toHaveLength(0);
+    expect(presentSideChatDraft).toHaveBeenCalledTimes(1);
+    const [scope, { params }] = presentSideChatDraft.mock.calls[0]!;
+    expect(scope).toEqual({ serverId: state.serverId, accountId: 'account-a' });
+    expect(typeof params.draftId).toBe('string');
+    const snapshot = readNewSessionDraftProjectionFromRepository({ draftId: String(params.draftId), scope });
     expect(snapshot?.draft.input).toBe(buildWorkflowAgentAuthoringSeed({ kind: 'create' }).prompt);
-    // The sheet states what happens before anything is sent (07 S22).
-    if (modal.chrome?.kind !== 'card') throw new Error('Expected authoring sheet card chrome');
-    expect(modal.chrome.subtitle).toBe('workflows.authoring.description');
-    const composers = screen.findAllByType(WorkflowAgentAuthoringDraft);
-    expect(composers).toHaveLength(1);
-    expect(composers[0].props.draftId).toBe(props?.draftId);
-    expect(screen.findHostByTestId('workflow-agent-authoring-sheet')).not.toBeNull();
 }
 
-it('the column + entry opens the seeded real-composer sheet', async () => {
+it('the column + entry presents the seeded ordinary composer in the shell', async () => {
     const screen = await renderScreen(<WorkflowsColumnActions canCreate />);
     const menu = screen.root.findAllByType(DropdownMenu).find((node) => node.props.testID === 'workflows-column:add:menu');
     expect(menu?.props.items.some((item: { id: string }) => item.id === 'agent')).toBe(true);
     await act(async () => menu?.props.onSelect('agent'));
-    expectSeededSheet(screen);
+    await vi.waitFor(expectSeededSideChat);
 });
 
-it.each([false, true])('the first-visit/home entry opens the same seeded sheet (populated=%s)', async (populated) => {
+it.each([false, true])('the first-visit/home entry opens the same seeded Side Chat (populated=%s)', async (populated) => {
     if (populated) {
         await createWorkflowDefinition({ definitionId: '00000000-0000-4000-8000-000000000005',
             definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review',
@@ -128,7 +129,7 @@ it.each([false, true])('the first-visit/home entry opens the same seeded sheet (
         expect(screen.findByTestId(entryId), screen.getTextContent()).not.toBeNull();
     });
     await screen.pressByTestIdAsync(entryId);
-    expectSeededSheet(screen);
+    await vi.waitFor(expectSeededSideChat);
 });
 
 function MountedComposer(props: Readonly<{
@@ -187,7 +188,7 @@ it.each([
         const settings = getStorage()((current) => current.settings);
         if (entry === 'message') {
             const committed: AgentTextMessage = { ...message, kind: 'agent-text', localId: null, createdAt: 1 };
-            return <CommittedMessageActions message={committed} sessionId={session.id} serverId={server.id}
+            return <CommittedMessageActions message={committed} sessionId={session.id} serverId={server.id} touchRevealKey={null}
                 selectableText={resolveSelectableMessageText({ message: committed, isStructuredOnly: false, hasAttachmentBlockToStrip: false })}
                 copyText={message.text} isStructuredOnly={false} canFork={false} isForkAllowed={() => false}
                 forkCommon={{ sessionReplayEnabled: false, sessionReplayMaxSeedChars: 0, sessionReplayStrategy: 'recent_messages',
@@ -202,8 +203,12 @@ it.each([
     const source = createTestSessionTranscriptSource({ sessionId: session.id, serverId: server.id });
     const content = () => wrapWithSessionTranscriptSource(<><MountedComposer composer={composer} scope={scope} focused={focused} /><HeaderEntry /></>, source);
     const screen = await renderScreen(content());
+    const repeatableMenu = () => screen.root.findAllByType(DropdownMenu)
+        .find(menu => menu.props.testID === 'plugin-message-actions-overflow-menu');
+    const hasRepeatableItem = (messageId: string) => repeatableMenu()?.props.items
+        .some((item: { testID?: string }) => item.testID === `transcript-message-repeatable:${messageId}`) === true;
     if (entry === 'message') {
-        expect(screen.findHostByTestId('transcript-message-repeatable:message-7')).not.toBeNull();
+        expect(hasRepeatableItem('message-7')).toBe(true);
         for (const text of ['The successful audit continued', 'The final successful audit']) {
             const before = bodyRender.mock.calls.length;
             message.text = text;
@@ -214,8 +219,9 @@ it.each([
         message.id = 'recycled-message';
         message.text = 'The recycled successful audit';
         await screen.update(content());
-        expect(screen.findHostByTestId('transcript-message-repeatable:message-7')).toBeNull();
-        await screen.pressByTestIdAsync(`transcript-message-repeatable:${message.id}`);
+        expect(hasRepeatableItem('message-7')).toBe(false);
+        expect(hasRepeatableItem(message.id)).toBe(true);
+        await act(async () => repeatableMenu()!.props.onSelect('makeRepeatable'));
     }
     else {
         expect(screen.root.findByType('button').props.disabled).toBe(false);
@@ -234,7 +240,7 @@ it.each([
     expect(Object.keys(getStorage().getState().sessions)).toEqual([session.id]);
     if (entry === 'message') {
         await act(async () => getStorage().getState().applySettingsLocal({ transcriptMessageMakeRepeatableActionEnabled: false }));
-        expect(screen.findHostByTestId(`transcript-message-repeatable:${message.id}`)).toBeNull();
+        expect(hasRepeatableItem(message.id)).toBe(false);
     }
     // The ordinary composer remains the editable owner after prefilling.
     await act(async () => screen.root.findByType(MultiTextInput).props.onChangeText(`${appended}\nMy change`));

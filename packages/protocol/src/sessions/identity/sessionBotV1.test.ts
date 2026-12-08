@@ -1,8 +1,30 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { readSessionBotV1, SessionBotV1Schema, SessionBotV1StoredSchema } from './sessionBotV1.js';
+import { BotSetInputSchema, readSessionBotV1, SessionBotV1Schema, SessionBotV1StoredSchema, SessionIdentityAdditionsV1Schema,
+  SessionIdentityAdditionsV1StoredSchema } from './sessionBotV1.js';
+
+describe('session.bot.set', () => {
+  it('admits a pause and an explicit resume while preserving the original promotion input', () => {
+    const input = { sessionId: 'c' + 'a'.repeat(24), bot: { kind: 'bot' } };
+    const pausedAt = 1_800_000_000_000;
+    expect(BotSetInputSchema.parse({ ...input, pausedAt })).toMatchObject({ pausedAt });
+    expect(BotSetInputSchema.parse({ ...input, pausedAt: null })).toMatchObject({ pausedAt: null });
+    expect(BotSetInputSchema.parse(input)).not.toHaveProperty('pausedAt');
+    expect(BotSetInputSchema.safeParse({ ...input, bot: null, pausedAt }).success).toBe(false);
+  });
+});
 
 describe('readSessionBotV1', () => {
+  it('admits birth geometry once while stored birth facts retain their coordinates', () => {
+    const shape = { v: 1 as const, fill: ['M20 0 L100 0 L100 80 L20 80 Z'], mouth: [60, 46, 0.8] };
+    const birth = { bot: { kind: 'bot' }, createdAsBot: true, botFace: { body: 'bag', shape } };
+    expect(SessionIdentityAdditionsV1Schema.parse(birth).botFace?.shape?.mouth).toEqual([45, 46, 0.8]);
+    expect(SessionIdentityAdditionsV1StoredSchema.parse(birth).botFace?.shape?.mouth).toEqual(shape.mouth);
+    expect(SessionIdentityAdditionsV1Schema.safeParse({ ...birth, botFace: {
+      shape: { ...shape, fill: ['M0 0 H90 V90 Z'] },
+    } }).success).toBe(false);
+  });
+
   it('does not allocate validation errors for the absent marker on ordinary sessions', () => {
     const parse = vi.spyOn(SessionBotV1StoredSchema, 'safeParse'); // Call-through instrumentation of the hot read boundary.
     try {

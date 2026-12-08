@@ -1,3 +1,5 @@
+import { formatMcpToolWireNameV1, sanitizeOpenCodeStyleMcpName as sanitizeOpenCodeMcpName } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectOpenCodeServerError } from './formatOpenCodeServerPromptErrorMessage.js';
 import { createHash } from 'node:crypto';
 
 import { asRecord, normalizeString, readStringRecord } from './openCodeParsing.js';
@@ -5,6 +7,16 @@ import type { OpenCodeServerClient } from './openCodeServerClient.js';
 import { isOpenCodeServerUnsupportedOperation } from './openCodeServerClient.js';
 import type { OpenCodeRuntimeContext } from './runtimeContext.js';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+
+/** Required bridge failure is a known refusal before any provider dispatch. */
+export class OpenCodeMcpRegistrationError extends Error {
+  readonly code = 'opencode_mcp_registration_failed';
+
+  constructor(cause: unknown) {
+    super(`required Happier MCP registration failed: ${projectOpenCodeServerError(cause).message}`, { cause });
+    this.name = 'OpenCodeMcpRegistrationError';
+  }
+}
 
 export type OpenCodeMcpRegistration = Readonly<{
   originalName: string;
@@ -29,10 +41,6 @@ const OPEN_CODE_MCP_NAMESPACE_MAX_LENGTH = 'happier-session-'.length + OPEN_CODE
 
 export function readOpenCodeMcpToolNameBudget(projectedServerName: string): number {
   return OPEN_CODE_MODEL_TOOL_NAME_MAX_LENGTH - projectedServerName.length - 1;
-}
-
-export function sanitizeOpenCodeMcpName(value: string): string {
-  return value.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
 function projectOpenCodeMcpName(runtimeIdentity: string, originalName: string): string {
@@ -176,7 +184,7 @@ export function canonicalizeOpenCodeProjectedMcpToolName(
     ? Object.keys(policy![registration.originalName]!.tools).filter(name => sanitizeOpenCodeMcpName(name) === suffix)
     : [];
   if (knownTools.length > 1) return rawToolName;
-  return suffix ? `mcp__${registration.originalName}__${knownTools[0] ?? suffix}` : rawToolName;
+  return suffix ? formatMcpToolWireNameV1(registration.originalName, knownTools[0] ?? suffix) : rawToolName;
 }
 
 /** Resolve only transport aliases; ordinary tools retain their local canonical path. */
@@ -189,7 +197,7 @@ export function resolveOpenCodeProjectedMcpToolName(
   const registration = parsed?.registration;
   if (parsed && registration?.resolveToolName && registration.toolAliasPrefix && parsed.suffix.startsWith(registration.toolAliasPrefix)) {
     return registration.resolveToolName(parsed.suffix).then(original =>
-      original === null ? rawToolName : `mcp__${registration.originalName}__${original}`);
+      original === null ? rawToolName : formatMcpToolWireNameV1(registration.originalName, original));
   }
   return canonicalizeOpenCodeProjectedMcpToolName(rawToolName, projection, policy);
 }
@@ -258,7 +266,7 @@ export async function registerOpenCodeMcpServers(params: Readonly<{
           : '[OpenCodeServer] Failed to register MCP server (non-fatal)',
         {
           serverName: registration.projectedName,
-          error,
+          error: projectOpenCodeServerError(error),
         },
       );
     }
@@ -287,7 +295,7 @@ export function scheduleOpenCodeMcpServerRegistration(params: Readonly<{
   })().catch((error: unknown) => {
     params.ctx.logger.debug(
       '[OpenCodeServer] MCP server registration setup failed; prompt admission will fail closed',
-      { error },
+      { error: projectOpenCodeServerError(error) },
     );
     return {
       requiredHappier: { status: 'failed', error },
@@ -308,7 +316,7 @@ export async function disconnectOpenCodeMcpServers(params: Readonly<{
     } catch (error) {
       params.ctx.logger.debug('[OpenCodeServer] Failed to disconnect session-scoped MCP server (non-fatal)', {
         ...server,
-        error,
+        error: projectOpenCodeServerError(error),
       });
     }
   }

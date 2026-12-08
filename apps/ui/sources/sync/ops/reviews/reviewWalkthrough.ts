@@ -1,6 +1,10 @@
-import { ReviewEngineCapabilitiesSchema } from '@happier-dev/protocol/reviews/reviewEngines';
+import type { ReviewEngineInventory, ReviewEngineProfileSelection, ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ReviewWalkthroughResponseSchema, type ReviewFindingIdentity } from '@happier-dev/protocol/reviews/reviewNarration';
-import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecuteFailure, ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -19,13 +23,15 @@ import {
  * door (`review.engines.list`, `review.start`, `review.walkthrough`, `review.explain_findings`), so UI,
  * voice and agents share one validation and permission path. Nothing here calls a model directly.
  */
-type Failure = Readonly<{ ok: false; error: string; errorCode?: string }>;
+type Failure = Readonly<Pick<ActionExecuteFailure, 'ok' | 'error'> & Partial<Omit<ActionExecuteFailure, 'ok' | 'error'>>>;
 
 function failure(result: unknown, fallback: string): Failure {
+    const envelope = readActionFailureEnvelope(result, { treatReturnedErrorEnvelopeAsFailure: true });
+    if (envelope) return envelope;
     const record = result && typeof result === 'object' ? result as { errorCode?: unknown } : {};
     return {
         ok: false,
-        error: resolveActionExecutionFailureMessage(result as never, fallback) ?? fallback,
+        error: resolveActionExecutionFailureMessage(result, fallback) ?? fallback,
         ...(typeof record.errorCode === 'string' ? { errorCode: record.errorCode } : {}),
     };
 }
@@ -48,36 +54,40 @@ function narrationTarget(params: ReviewNarrationTarget & Readonly<{ serverId: st
     return { input: params.sessionId !== null ? { sessionId: params.sessionId } : { target: { kind: 'detached' as const } }, context };
 }
 
-/** The engines that can review this Session, with whether each can write prose. */
-export async function listReviewWalkthroughEngines(params: Readonly<{ sessionId: string | null; machineId?: string; serverId: string | null }>): Promise<
-    Readonly<{ ok: true; engines: readonly ReviewWalkthroughEngine[] }> | Failure
-> {
+/** Exact-target discovery uses the same daemon projection as REST, CLI and voice. */
+export async function listReviewEngines(params: Readonly<{
+    sessionId: string | null;
+    machineId?: string;
+    serverId: string | null;
+    expectedAccountId?: string;
+    includeDisabled?: boolean;
+    scope?: ReviewEngineScope;
+    profileSelections?: readonly ReviewEngineProfileSelection[];
+    signal?: AbortSignal;
+}>): Promise<Readonly<{ ok: true; inventory: ReviewEngineInventory }> | Failure> {
     const result = await executorFor(params.serverId).execute(
         'review.engines.list',
-        { sessionId: params.sessionId, ...(!params.sessionId && params.machineId ? { machineId: params.machineId } : {}) },
+        { sessionId: params.sessionId, ...(!params.sessionId && params.machineId ? { machineId: params.machineId } : {}),
+            ...(params.scope ? { scope: params.scope } : {}),
+            ...(params.includeDisabled !== undefined ? { includeDisabled: params.includeDisabled } : {}),
+            ...(params.profileSelections?.length ? { profileSelections: params.profileSelections } : {}) },
         { ...(params.sessionId ? { defaultSessionId: params.sessionId } : {}), ...(params.serverId ? { serverId: params.serverId } : {}),
+            ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
             ...(!params.sessionId && params.machineId ? { externalActionTarget: { kind: 'machine' as const, machineId: params.machineId },
                 executionRunTargetMachineId: params.machineId } : {}) },
     );
     if (!result.ok) return failure(result, 'review_engines_unavailable');
-    const items = (result.result as { items?: unknown })?.items;
-    const engines = (Array.isArray(items) ? items : []).flatMap((item): ReviewWalkthroughEngine[] => {
-        if (!item || typeof item !== 'object') return [];
-        const record = item as Record<string, unknown>;
-        const engineId = typeof record.engineId === 'string' ? record.engineId : typeof record.value === 'string' ? record.value : null;
-        if (!engineId) return [];
-        // An engine that does not declare narration is findings-only; capability is never guessed.
-        const capabilities = ReviewEngineCapabilitiesSchema.safeParse(record.capabilities);
-        return [{
-            engineId,
-            label: typeof record.label === 'string' ? record.label : engineId,
-            description: typeof record.description === 'string' ? record.description : null,
-            launchModelId: typeof record.launchModelId === 'string' ? record.launchModelId : null,
-            enabled: record.enabled !== false,
-            structuredNarration: capabilities.success && capabilities.data.structuredNarration,
-        }];
-    });
-    return { ok: true, engines };
+    // The shared Action adapter validates ReviewEngineInventorySchema at the transport boundary.
+    return { ok: true, inventory: result.result as ReviewEngineInventory };
+}
+
+/** The narration controls use the same engine row as the launcher. */
+export function projectReviewWalkthroughEngines(inventory: ReviewEngineInventory): readonly ReviewWalkthroughEngine[] {
+    return inventory.items.map(item => ({
+        ...item,
+        structuredNarration: item.capabilities.structuredNarration,
+    }));
 }
 
 async function resolveComparisonId(params: Readonly<{
@@ -131,29 +141,38 @@ export async function startReviewOfComparison(params: Readonly<{
     }
     const captured = await resolveComparisonId(params);
     if (!captured.ok) return captured;
-    const result = await params.start({
-        ...params.launchInput,
-        ...buildReviewStartWithWalkthroughInput({
-            ...(params.sessionId !== null ? { sessionId: params.sessionId }
-                : { sessionId: null, machineId: params.machineId!, cwd: params.cwd }),
-            plan: params.plan,
-            instructions: params.instructions,
-            comparisonId: captured.comparisonId,
-            pending: params.comparison.kind === 'workingTree',
-        }),
+    const walkthroughInput = buildReviewStartWithWalkthroughInput({
+        ...(params.sessionId !== null ? { sessionId: params.sessionId }
+            : { sessionId: null, machineId: params.machineId!, cwd: params.cwd }),
+        plan: params.plan, instructions: params.instructions, comparisonId: captured.comparisonId,
+        pending: params.comparison.kind === 'workingTree',
     });
+    const input = {
+        ...params.launchInput,
+        ...walkthroughInput,
+        reviewers: params.launchInput?.reviewers ?? walkthroughInput.reviewers,
+    };
+    const result = await params.start(input);
     if (!result.ok) return failure(result, 'review_start_failed');
+    const selection = ReviewStartInputSchema.safeParse(input);
+    const reviewStart = selection.success ? readReviewStartActionResultV1(result, selection.data) : null;
+    if (!reviewStart || reviewStart.kind === 'outcome_unknown') return failure(result, 'review_start_failed');
+    // Workflow admission identifies the accepted Review; executable leaf outcomes arrive later.
+    if (reviewStart.kind === 'workflow') return { ok: true,
+        comparisonId: captured.comparisonId, reviewRunIds: [], notStartedEngineIds: [], narrationError: null };
     const output = (result.result ?? {}) as {
-        results?: readonly { key?: unknown; ok?: boolean; result?: { runId?: unknown } }[];
         narration?: { state?: unknown; error?: unknown } | null;
     };
-    const reviewRunIds = (output.results ?? []).flatMap((item) => (item.ok === true && typeof item.result?.runId === 'string' ? [item.result.runId] : []));
-    if (reviewRunIds.length === 0) return failure(result, 'review_start_failed');
+    const reviewRunIds = reviewStart.runs.map(run => run.runId);
+    // The canonical binding also identifies accepted human-only Reviews, which create no agent Runs.
+    if (reviewRunIds.length === 0 && (!reviewStart.reviewRound || reviewStart.failed.length > 0)) {
+        return failure(result, 'review_start_failed');
+    }
     return {
         ok: true,
         comparisonId: captured.comparisonId,
         reviewRunIds,
-        notStartedEngineIds: (output.results ?? []).flatMap((item) => (item.ok === true ? [] : [typeof item.key === 'string' ? item.key : ''])).filter(Boolean),
+        notStartedEngineIds: reviewStart.failed.map(reviewer => reviewer.key),
         narrationError: output.narration?.state === 'failed'
             ? (typeof output.narration.error === 'string' ? output.narration.error : 'review_narration_failed')
             : null,

@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 import {
     AutomationDefinitionDetailSchema,
-    AutomationTriggerIdSchema,
     AutomationDefinitionListItemSchema,
     AutomationV3RunListItemSchema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/automations/automationApiV3';
+import {
+    AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 import {
     createAutomationDefinitionFromDetail,
@@ -20,7 +21,7 @@ import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 import { applyWorkflowTriggerSnapshotReceipt, createAutomationsDomain, createWorkflowTriggerChangeSelector, createWorkflowTriggerSetSelector } from './automations';
-import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol';
+import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import {
     createWorkflowRunsDomain,
     resolveAutomationRunProjections,
@@ -92,6 +93,40 @@ const eventDefinitionDetail = AutomationDefinitionDetailSchema.parse({
 });
 
 describe('automation store publication', () => {
+    it('removes a Library cleanup row when its saved source becomes available and rejects Session receipts', () => {
+        const query = 'account_source_unavailable';
+        const gone: WorkflowTriggerSetV1 = { automationId: 'retained', revision: 1,
+            enabled: true, health: 'source_unavailable', triggers: [] };
+        const workflow = '11111111-1111-4111-8111-111111111111';
+        const restored: WorkflowTriggerSetV1 = { ...gone, revision: 2, health: 'available',
+            target: { kind: 'workflow', ref: workflow } };
+        expect(applyWorkflowTriggerSnapshotReceipt([gone], query, restored)).toEqual([]);
+        expect(applyWorkflowTriggerSnapshotReceipt([], query, { ...gone, scopeSessionId: 'session-one' })).toBeNull();
+        expect(applyWorkflowTriggerSnapshotReceipt([], query, { ...gone,
+            legacy: { editable: false, reason: 'created_in_0_2' } })).toBeNull();
+        expect(applyWorkflowTriggerSnapshotReceipt([], query, gone)).toEqual([gone]);
+        const h = createHarness();
+        h.get().applyWorkflowTriggerSetPage({ queryKey: query, sets: [gone] });
+        h.get().upsertWorkflowTriggerSet({ queryKey: 'account_inline', set: {
+            ...gone, automationId: 'inline-unavailable',
+        } });
+        expect(h.get().workflowTriggerSetIdsByQuery[query]).toEqual([gone.automationId]);
+        h.get().upsertWorkflowTriggerSet({ queryKey: `workflow:${workflow}`, set: restored });
+        expect(h.get().workflowTriggerSetIdsByQuery[query]).toEqual([]);
+        const select = createWorkflowTriggerChangeSelector(null, null, 'account_source_unavailable');
+        const before = select(h.get());
+        h.get().upsertAutomation(createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({
+            ...eventDefinitionSummary, id: 'session-unrelated', scopeSessionId: 'session-one', workflowDefinitionId: workflow,
+        })));
+        h.get().upsertAutomation(createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({
+            ...eventDefinitionSummary, id: 'inline-unrelated', scopeSessionId: null, workflowDefinitionId: null,
+        })));
+        expect(select(h.get())).toBe(before);
+        h.get().upsertAutomation(createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({
+            ...eventDefinitionSummary, id: gone.automationId, scopeSessionId: null, workflowDefinitionId: workflow,
+        })));
+        expect(select(h.get())).not.toBe(before);
+    });
     it('keeps equal definition and Run refreshes quiet while retaining traversal currentness', () => {
         const store = createStore<State>()((set, get) => ({ profileScope,
             ...createWorkflowRunsDomain<State>({ set, get }), ...createAutomationsDomain<State>({ set, get }) }));
@@ -230,7 +265,7 @@ describe('shared workflow trigger observations', () => {
     it('invalidates a managed target for its Session-scoped rule and unknown rows only', () => {
         const h = createHarness();
         const target = { homeId: 'home-one', managedId: 'managed-one' };
-        const select = createWorkflowTriggerChangeSelector(null, null, false, target);
+        const select = createWorkflowTriggerChangeSelector(null, null, 'account_inline', target);
         const before = select(h.get());
         h.get().upsertAutomation(createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({
             ...eventDefinitionSummary, id: 'unrelated', managedTarget: null,
@@ -262,9 +297,56 @@ describe('shared workflow trigger observations', () => {
         })));
         expect(select(h.get())).toBe(before);
         h.get().upsertAutomation({ ...saved, lastRunAt: 10, updatedAt: saved.updatedAt + 1 });
-        expect(select(h.get())).not.toBe(before);
+        const changed = select(h.get());
+        expect(changed).not.toBe(before);
         h.get().removeAutomation(saved.id);
-        expect(select(h.get())).toBe('');
+        expect(select(h.get())).not.toBe(changed);
+    });
+    it('invalidates public trigger progress without moving the Automation timestamp', () => {
+        const h = createHarness();
+        const row = createAutomationDefinitionSummary({ ...eventDefinitionSummary, scopeSessionId: 'session-progress' });
+        h.get().upsertAutomation(row);
+        const select = createWorkflowTriggerChangeSelector('session-progress');
+        const before = select(h.get());
+        const updated = { ...row, triggers: row.triggers.map(trigger => ({ ...trigger, updatedAt: trigger.updatedAt + 1 })) };
+        h.get().upsertAutomation(updated);
+        const after = select(h.get());
+        expect(after).not.toBe(before);
+        h.get().upsertAutomation(structuredClone(updated));
+        expect(select(h.get())).toBe(after);
+    });
+
+    it('does not invalidate an opened query when initial Sync restates its exact trigger revisions', () => {
+        const h = createHarness();
+        const sessionId = 'cold-session';
+        const row = createAutomationDefinitionSummary({ ...eventDefinitionSummary, scopeSessionId: sessionId });
+        const set = WorkflowTriggerSetV1Schema.parse({ automationId: row.id, revision: row.templateVersion, enabled: row.enabled,
+            health: 'available', scopeSessionId: sessionId, triggers: eventDefinitionDetail.triggers });
+        h.get().applyWorkflowTriggerSetPage({ queryKey: `session:${sessionId}`, sets: [set] });
+        const select = createWorkflowTriggerChangeSelector(sessionId);
+        const before = select(h.get());
+        h.get().applyAutomations([row], null);
+        expect(select(h.get())).toBe(before);
+        // Trigger revisions can advance independently of the recipe revision.
+        h.get().upsertAutomation({ ...row, triggers: row.triggers.map(trigger => ({ ...trigger, revision: trigger.revision + 1 })) });
+        const changed = select(h.get());
+        expect(changed).not.toBe(before);
+        h.get().removeAutomation(row.id);
+        expect(select(h.get())).not.toBe(changed);
+    });
+    it.each(['unqueried', 'recipe', 'trigger', 'public-trigger', 'enabled'])('invalidates initial Sync for a %s trigger snapshot', (mismatch) => {
+        const h = createHarness();
+        const sessionId = 'cold-session';
+        const row = createAutomationDefinitionSummary({ ...eventDefinitionSummary, scopeSessionId: sessionId });
+        const set = WorkflowTriggerSetV1Schema.parse({ automationId: row.id, revision: row.templateVersion - (mismatch === 'recipe' ? 1 : 0),
+            enabled: mismatch === 'enabled' ? !row.enabled : row.enabled, health: 'available', scopeSessionId: sessionId,
+            triggers: eventDefinitionDetail.triggers.map(trigger => ({ ...trigger, revision: trigger.revision - (mismatch === 'trigger' ? 1 : 0),
+                updatedAt: trigger.updatedAt - (mismatch === 'public-trigger' ? 1 : 0) })) });
+        h.get().applyWorkflowTriggerSetPage({ queryKey: mismatch === 'unqueried' ? 'account_all' : `session:${sessionId}`, sets: [set] });
+        const select = createWorkflowTriggerChangeSelector(sessionId);
+        const before = select(h.get());
+        h.get().applyAutomations([row], null);
+        expect(select(h.get())).not.toBe(before);
     });
     it('keeps a newer write when a delayed list returns and leaves other queries untouched', () => {
         const h = createHarness();
@@ -282,19 +364,19 @@ describe('shared workflow trigger observations', () => {
         expect(selectOther(h.get())).toBe(otherSelection);
     });
 
-    it('retains manual predecessor sets in the column without restoring deleted current trigger sets', () => {
+    it.each(['account_inline', 'account_all'])('keeps manual predecessor sets without restoring deleted trigger sets in %s', queryKey => {
         const h = createHarness();
         const current: WorkflowTriggerSetV1 = { automationId: 'current', revision: 1, enabled: true, health: 'available', triggers: [] };
         const legacy: WorkflowTriggerSetV1 = { ...current, automationId: 'legacy', legacy: { editable: false, reason: 'created_in_0_2', placements: [] } };
-        h.get().applyWorkflowTriggerSetPage({ queryKey: 'account_inline', sets: [current, legacy] });
-        const select = createWorkflowTriggerSetSelector('account_inline');
+        h.get().applyWorkflowTriggerSetPage({ queryKey, sets: [current, legacy] });
+        const select = createWorkflowTriggerSetSelector(queryKey);
         expect(select(h.get()).map((set) => set.automationId)).toEqual(['legacy']);
         expect(select(h.get())).toBe(select(h.get()));
         // Reviewed conversion keeps a manual Automation's steps without inventing a schedule.
         const converted: WorkflowTriggerSetV1 = { ...current, automationId: 'legacy', revision: 2,
             target: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'prompt',
                 document: { text: 'Manual prompt', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } } };
-        h.get().upsertWorkflowTriggerSet({ queryKey: 'account_inline', set: converted });
+        h.get().upsertWorkflowTriggerSet({ queryKey, set: converted });
         expect(select(h.get()).map((set) => set.automationId)).toEqual(['legacy']);
     });
 
@@ -1089,5 +1171,82 @@ describe('createAutomationsDomain', () => {
         expect(runsOf(harness.get(), 'a1')).toHaveLength(max);
         expect(runsOf(harness.get(), 'a1')[0]?.id).toBe(`r${max + 5}`);
         expect(runsOf(harness.get(), 'a1').at(-1)?.id).toBe('r6');
+    });
+
+    it('keeps prior identities and focused trigger revision on equal applyAutomations, and tracks complete private detail census fail-closed (W8-FIN-02)', () => {
+        const harness = createHarness();
+        const detailRow = createAutomationDefinitionFromDetail(eventDefinitionDetail);
+        let current = true;
+        const lifetime = {
+            scope: profileScope,
+            isCurrent: () => current,
+            onRetire: () => ({ dispose: () => {} }),
+        };
+
+        // Summary-only apply must never satisfy complete private detail census.
+        harness.get().applyAutomations([createAutomationDefinitionSummary(eventDefinitionSummary)], null);
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toBeNull();
+
+        // Complete private-detail apply populates the focused detail census.
+        harness.get().applyAutomations([detailRow], null, { includePrivateDefinitions: true });
+        const firstAutomations = harness.get().automations;
+        const firstRow = firstAutomations[detailRow.id];
+        const firstRevision = harness.get().selectFocusedAccountTriggerRevision(harness.get());
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toEqual([eventDefinitionDetail]);
+
+        // Equal applyAutomations keeps prior identities and does NOT bump selectFocusedAccountTriggerRevision.
+        harness.get().applyAutomations([createAutomationDefinitionFromDetail(structuredClone(eventDefinitionDetail))], null, { includePrivateDefinitions: true });
+        expect(harness.get().automations).toBe(firstAutomations);
+        expect(harness.get().automations[detailRow.id]).toBe(firstRow);
+        expect(harness.get().selectFocusedAccountTriggerRevision(harness.get())).toBe(firstRevision);
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toEqual([eventDefinitionDetail]);
+
+        // Invalidation clears the complete detail census fail-closed.
+        harness.get().invalidateFocusedAccountTriggerRead();
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toBeNull();
+
+        // Multi-page private-detail traversal only publishes on terminal page (nextCursor: null).
+        const token = traversalToken(harness.get().applyAutomations([detailRow], 'page-2', { includePrivateDefinitions: true }));
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toBeNull();
+        expect(harness.get().appendAutomations('page-2', token, [], null, { includePrivateDefinitions: true })).toBe(true);
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toEqual([eventDefinitionDetail]);
+
+        // Retired lifetime or foreign scope fails closed.
+        const foreignLifetime = {
+            scope: { serverId: 'other-home', accountId: 'other-owner' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose: () => {} }),
+        };
+        expect(harness.get().readCompleteFocusedAutomationDetails(foreignLifetime)).toBeNull();
+        current = false;
+        expect(harness.get().readCompleteFocusedAutomationDetails(lifetime)).toBeNull();
+    });
+
+    it('immediately publishes page-1 automations with includePrivateDefinitions unless deferIntermediatePublish is set (SEC68 M2)', () => {
+        const harness = createHarness();
+        const page1Row = automation({ id: 'p1-private-row', updatedAt: 1 });
+        const page2Row = automation({ id: 'p2-private-row', updatedAt: 2 });
+
+        // Single-page private-detail callers (e.g. useConfiguredCheckDefinitions, socket fetchAutomations)
+        // must publish page 1 immediately even when nextCursor is non-null.
+        harness.get().applyAutomations([page1Row], 'cursor-2', { includePrivateDefinitions: true });
+        expect(Object.keys(harness.get().automations)).toEqual(['p1-private-row']);
+
+        // Complete-walk callers explicitly opt into deferIntermediatePublish: true, keeping
+        // state.automations stable mid-walk and publishing atomically on the terminal page.
+        const token = traversalToken(harness.get().applyAutomations(
+            [automation({ id: 'p1-walk', updatedAt: 3 })],
+            'cursor-walk-2',
+            { includePrivateDefinitions: true, deferIntermediatePublish: true },
+        ));
+        expect(Object.keys(harness.get().automations)).toEqual(['p1-private-row']);
+        expect(harness.get().appendAutomations(
+            'cursor-walk-2',
+            token,
+            [page2Row],
+            null,
+            { includePrivateDefinitions: true, deferIntermediatePublish: true },
+        )).toBe(true);
+        expect(Object.keys(harness.get().automations).sort()).toEqual(['p1-walk', 'p2-private-row']);
     });
 });

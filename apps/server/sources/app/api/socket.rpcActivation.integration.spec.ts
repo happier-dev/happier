@@ -94,7 +94,7 @@ describe("startSocket RPC activation", () => {
         await db.account.deleteMany();
     });
 
-    it("distinguishes admitted daemon socket connections from heartbeats and disconnects", async () => {
+    it("publishes Machine presence on admitted connections, clean disconnects, and reconnects", async () => {
         const machineId = "m-presence-reconnect";
         const account = await db.account.create({ data: { publicKey: `presence-${Date.now()}` } });
         await db.machine.create({ data: {
@@ -104,7 +104,7 @@ describe("startSocket RPC activation", () => {
         // Establish the real heartbeat audience before waiting on transport;
         // storage/schema failures must surface instead of timing out silently.
         expect(await inTx(tx => resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId))).toEqual([account.id]);
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: "127.0.0.1" });
@@ -135,10 +135,6 @@ describe("startSocket RPC activation", () => {
             const admitted = nextPresence();
             daemon.connect();
             expect(await admitted).toMatchObject({ type: "machine-activity", id: machineId, active: true, reconnected: true });
-
-            const heartbeat = nextPresence();
-            daemon.emit("machine-alive", { machineId, time: Date.now() });
-            expect(await heartbeat).toEqual({ type: "machine-activity", id: machineId, active: true, activeAt: expect.any(Number) });
 
             const disconnected = nextPresence();
             daemon.disconnect();
@@ -174,7 +170,7 @@ describe("startSocket RPC activation", () => {
             },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);

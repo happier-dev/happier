@@ -1,6 +1,9 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import * as z from 'zod/mini';
 import { ConnectedServiceUsageSourceV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+import { canRetainUsageReadFailure } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { ProviderAccountUsageRecordIdSchema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -19,6 +22,7 @@ import {
 import type { StoredCredentials } from '@/persistence';
 
 import type { ProviderAccountUsageStore } from './store';
+import { isProviderAccountUsageOwnershipRefusalCode } from './persistence';
 
 type ProviderAccountUsageV4Record = Readonly<{
   content:
@@ -63,15 +67,6 @@ export type ProviderAccountUsageCurrentSourceResolution = Readonly<{
   fetchedAt: number | null;
   staleAfterMs: number | null;
 }>;
-
-function accountScopedMaterial(
-  credentials: StoredCredentials,
-): Parameters<typeof openProviderAccountUsageEncryptedContentV4>[0]['material'] | null {
-  if (!credentials.encryption) return null;
-  return credentials.encryption.type === 'legacy'
-    ? { type: 'legacy', secret: credentials.encryption.secret }
-    : { type: 'dataKey', machineKey: credentials.encryption.machineKey };
-}
 
 function parseProviderAccountUsageSnapshot(value: unknown): ProviderAccountUsageSnapshotV1 | null {
   try {
@@ -181,7 +176,7 @@ async function openProviderAccountUsageSnapshotForHydration(input: Readonly<{
       { recordId: input.recordId },
     );
   }
-  const material = accountScopedMaterial(input.credentials);
+  const material = resolveCliAccountScopedPredecessorMaterial(input.credentials);
   if (!material) {
     throw new ConnectedServiceStoredContentUnavailableError(
       'provider_account_usage_snapshot',
@@ -277,14 +272,13 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
   ) => Promise<ProviderAccountUsageCurrentSourceResolution | null>;
   api: ProviderAccountUsageHydrationApi;
   credentials: StoredCredentials;
-  store: Pick<ProviderAccountUsageStore, 'recordSnapshot'>;
+  store: Pick<ProviderAccountUsageStore, 'recordSnapshot' | 'removeSource'>;
   nowMs: number;
   resolveUsageIdentity?: ProviderAccountUsageUsageIdentityResolver;
   resolveCurrentProviderAccountIdentityForSource?: ProviderAccountUsageCurrentSourceIdentityResolver;
 }>): Promise<Readonly<{
   hydratedRecordIds: ProviderAccountUsageRecordId[];
   dispositions: ProviderAccountUsageCurrentSourceHydrationDisposition[];
-  refreshSources: ConnectedServiceUsageSourceV1[];
 }>> {
   const sourcesByKey = new Map<string, ProviderAccountUsageHydrationSource>();
   for (const rawSource of input.sources) {
@@ -303,7 +297,6 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
 
   const hydratedRecordIds = new Set<ProviderAccountUsageRecordId>();
   const dispositions: ProviderAccountUsageCurrentSourceHydrationDisposition[] = [];
-  const refreshSources: ConnectedServiceUsageSourceV1[] = [];
   const snapshotsByRecordId = new Map<
     ProviderAccountUsageRecordId,
     HydratedProviderAccountUsageSnapshot | null
@@ -311,14 +304,29 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
   const nowMs = Number.isFinite(input.nowMs)
     ? Math.max(0, Math.trunc(input.nowMs))
     : 0;
-  const accountEncryptionMode = await resolveAccountEncryptionModeForHydration(
-    input.api,
-  );
+  let accountEncryptionMode: Awaited<ReturnType<typeof resolveAccountEncryptionModeForHydration>> | undefined;
+  const refuseSource = (source: ProviderAccountUsageHydrationSource): void => {
+    input.store.removeSource(source.localSource);
+    dispositions.push({ source: source.localSource, status: 'ownership_unproven' });
+  };
 
   for (const source of sourcesByKey.values()) {
-    const resolved = await input.resolveRecordIdForSource(
-      source.qualifiedSource,
-    ).catch(() => null);
+    let resolved: ProviderAccountUsageCurrentSourceResolution | null;
+    try {
+      resolved = await input.resolveRecordIdForSource(source.qualifiedSource);
+    } catch (error) {
+      const code = readActionErrorCodeV1(error);
+      if (!canRetainUsageReadFailure(code ?? undefined)) {
+        if (!isProviderAccountUsageOwnershipRefusalCode(code)) {
+          input.store.removeSource(source.localSource);
+          throw error;
+        }
+        refuseSource(source);
+        continue;
+      }
+      if (code) throw error;
+      resolved = null;
+    }
     const parsedRecordId = ProviderAccountUsageRecordIdSchema.safeParse(
       resolved?.recordId,
     );
@@ -327,7 +335,6 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
     );
     if (!parsedRecordId.success) {
       dispositions.push({ source: source.localSource, status: 'missing' });
-      refreshSources.push(source.localSource);
       continue;
     }
     if (
@@ -337,16 +344,13 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
         resolvedSource.data,
       )
     ) {
-      dispositions.push({
-        source: source.localSource,
-        status: 'ownership_unproven',
-      });
-      refreshSources.push(source.localSource);
+      refuseSource(source);
       continue;
     }
 
     let hydrated = snapshotsByRecordId.get(parsedRecordId.data);
     if (hydrated === undefined) {
+      accountEncryptionMode ??= await resolveAccountEncryptionModeForHydration(input.api);
       hydrated = await openProviderAccountUsageSnapshotForHydration({
         api: input.api,
         credentials: input.credentials,
@@ -357,7 +361,6 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
     }
     if (!hydrated) {
       dispositions.push({ source: source.localSource, status: 'missing' });
-      refreshSources.push(source.localSource);
       continue;
     }
 
@@ -392,11 +395,7 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
       || !freshnessProven
       || !providerCompatible
     ) {
-      dispositions.push({
-        source: source.localSource,
-        status: 'ownership_unproven',
-      });
-      refreshSources.push(source.localSource);
+      refuseSource(source);
       continue;
     }
 
@@ -416,12 +415,10 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
       status: isFresh ? 'hydrated_fresh' : 'hydrated_stale',
       recordId: parsedRecordId.data,
     });
-    if (!isFresh) refreshSources.push(source.localSource);
   }
 
   return {
     hydratedRecordIds: [...hydratedRecordIds],
     dispositions,
-    refreshSources,
   };
 }

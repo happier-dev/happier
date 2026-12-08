@@ -1,3 +1,5 @@
+export { invokePluginUiActionBinding } from './actionBinding.js';
+export type { PluginUiActionBinding } from './actionBinding.js';
 export { createPluginUiActionControlBinding } from './actionControl.js';
 export type {
     PluginUiActionControl,
@@ -10,6 +12,7 @@ export {
     decodePluginUiClipboardReadResult,
     decodePluginUiConfirmResult,
     decodePluginUiResourceContent,
+    decodePluginUiResourceWatchAdmission,
     encodePluginUiDiagnostic,
 } from './hostApiCodecs.js';
 export type { PluginUiHostApiDecodeResult, ResourceContent } from './hostApiCodecs.js';

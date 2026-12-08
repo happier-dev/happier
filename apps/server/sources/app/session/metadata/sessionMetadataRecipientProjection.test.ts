@@ -13,6 +13,9 @@ import {
     parsePersistedSessionOwnerMetadataEnvelopeV1,
 } from "./sessionOwnerMetadataPersistence";
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { parseProjectedSessionRecord } from '@/app/api/routes/session/sessionRecordResponse';
+import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { getAccountScopedBlobKindByte, readAccountScopedCiphertextKindByte } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 
 const OWNER_CIPHERTEXT =
     "oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==";
@@ -34,24 +37,37 @@ const base = {
 };
 
 describe("projectSessionMetadataForRecipient", () => {
-    it("carries the parsed persisted envelope through readmission and response serialization with one ciphertext scan", () => {
-        const scan = vi.spyOn(String.prototype, 'charCodeAt');
-        try {
-            const projection = projectSessionMetadataForRecipient({ session: base,
-                recipient: { type: "owner", accountId: "owner", accountMode: "e2ee" } });
-            if (!('ownerMetadata' in projection)) throw new Error('Expected owner projection');
-            assertSessionOwnerMetadataCurrentness({ metadataLayoutVersion: 1,
-                ownerMetadata: projection.ownerMetadata, accountMode: "e2ee", isOwner: true });
-            const row = { ...projection, id: "session", seq: 0, createdAt: 1, updatedAt: 1,
-                active: false, activeAt: 1, encryptionMode: "e2ee", share: null, dataEncryptionKey: null };
-            const response = V2SessionRecordSchema.parse(row);
-            expect(V2SessionRecordSchema.parse(response).ownerMetadata).toEqual(OWNER_ENVELOPE);
-            expect(scan.mock.contexts.filter(value => value === OWNER_CIPHERTEXT).length)
-                .toBe(OWNER_CIPHERTEXT.length - 2);
-            expect(() => assertSessionOwnerMetadataCurrentness({ metadataLayoutVersion: 1,
-                ownerMetadata: response.ownerMetadata, accountMode: "plain", isOwner: true }))
-                .toThrow(SessionMetadataPrivacyUpgradeRequiredError);
-        } finally { scan.mockRestore(); }
+    it("carries the parsed persisted envelope through readmission and response serialization", () => {
+        const projection = projectSessionMetadataForRecipient({ session: base,
+            recipient: { type: "owner", accountId: "owner", accountMode: "e2ee" } });
+        if (!('ownerMetadata' in projection)) throw new Error('Expected owner projection');
+        assertSessionOwnerMetadataCurrentness({ metadataLayoutVersion: 1,
+            ownerMetadata: projection.ownerMetadata, accountMode: "e2ee", isOwner: true });
+        const row = { ...projection, id: "session", seq: 0, createdAt: 1, updatedAt: 1,
+            active: false, activeAt: 1, encryptionMode: "e2ee", share: null, dataEncryptionKey: null };
+        const response = parseProjectedSessionRecord(row);
+        expect(response.ownerMetadata).toBe(projection.ownerMetadata);
+        expect(() => assertSessionOwnerMetadataCurrentness({ metadataLayoutVersion: 1,
+            ownerMetadata: response.ownerMetadata ?? null, accountMode: "plain", isOwner: true }))
+            .toThrow(SessionMetadataPrivacyUpgradeRequiredError);
+        expect(V2SessionRecordSchema.parse(response).ownerMetadata).toEqual(OWNER_ENVELOPE);
+    });
+
+    it("normalizes Prisma bigint botPausedAt to a JSON-serializable number for owner and shared recipients", () => {
+        const pausedAt = 1_700_000_000_000;
+        const session = { ...base, botPausedAt: BigInt(pausedAt) };
+        const ownerProjection = projectSessionMetadataForRecipient({
+            session,
+            recipient: { type: "owner", accountId: "owner", accountMode: "e2ee" },
+        });
+        const sharedProjection = projectSessionMetadataForRecipient({
+            session,
+            recipient: { type: "shared", accountId: "recipient", ownerAccountMode: "e2ee" },
+        });
+        expect(() => JSON.stringify(ownerProjection)).not.toThrow();
+        expect(() => JSON.stringify(sharedProjection)).not.toThrow();
+        expect(ownerProjection).toMatchObject({ botPausedAt: pausedAt });
+        expect(sharedProjection).toMatchObject({ botPausedAt: pausedAt });
     });
     it("projects strict plaintext shared metadata without changing its stored bytes", () => {
         const metadata = JSON.stringify({ v: 1 });
@@ -157,8 +173,8 @@ describe("projectSessionMetadataForRecipient", () => {
         });
     });
 
-    it("normalizes the retained canonical ciphertext only for its E2EE Account owner", () => {
-        expect(projectSessionMetadataForRecipient({
+    it("refuses bare ciphertext instead of manufacturing an owner envelope", () => {
+        expect(() => projectSessionMetadataForRecipient({
             session: {
                 ...base,
                 ownerMetadata: OWNER_CIPHERTEXT,
@@ -168,21 +184,19 @@ describe("projectSessionMetadataForRecipient", () => {
                 accountId: "owner",
                 accountMode: "e2ee",
             },
-        })).toMatchObject({ ownerMetadata: OWNER_ENVELOPE });
+        })).toThrow(SessionMetadataPrivacyUpgradeRequiredError);
     });
 
-    it("admits the retained development ciphertext only at the explicit layout-1 E2EE repair boundary", () => {
+    it("requires an explicit envelope at the persisted layout-1 boundary", () => {
         expect(parsePersistedSessionOwnerMetadataEnvelopeV1({
             metadataLayoutVersion: 1,
             accountMode: "e2ee",
             ownerMetadata: OWNER_CIPHERTEXT,
-            allowRetainedDevelopmentCiphertext: true,
-        })).toEqual(OWNER_ENVELOPE);
+        })).toBeNull();
         expect(parsePersistedSessionOwnerMetadataEnvelopeV1({
             metadataLayoutVersion: 1,
             accountMode: "e2ee",
             ownerMetadata: STORED_OWNER_ENVELOPE,
-            allowRetainedDevelopmentCiphertext: false,
         })).toEqual(OWNER_ENVELOPE);
 
         for (const input of [
@@ -190,29 +204,46 @@ describe("projectSessionMetadataForRecipient", () => {
                 metadataLayoutVersion: 1,
                 accountMode: "e2ee" as const,
                 ownerMetadata: OWNER_CIPHERTEXT,
-                allowRetainedDevelopmentCiphertext: false,
             },
             {
                 metadataLayoutVersion: 1,
                 accountMode: "plain" as const,
                 ownerMetadata: OWNER_CIPHERTEXT,
-                allowRetainedDevelopmentCiphertext: true,
             },
             {
                 metadataLayoutVersion: 2,
                 accountMode: "e2ee" as const,
                 ownerMetadata: OWNER_CIPHERTEXT,
-                allowRetainedDevelopmentCiphertext: true,
             },
             {
                 metadataLayoutVersion: 1,
                 accountMode: "e2ee" as const,
                 ownerMetadata: "not-owner-metadata",
-                allowRetainedDevelopmentCiphertext: true,
             },
         ]) {
             expect(parsePersistedSessionOwnerMetadataEnvelopeV1(input))
                 .toBeNull();
+        }
+    });
+
+    it("classifies retained private-draft ciphertext through its canonical kind and refuses owner disclosure", () => {
+        const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
+            kind: 'account_session_draft_private_payload',
+            material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+            payload: { text: 'draft' },
+            randomBytes: length => new Uint8Array(length).fill(3),
+        });
+        expect(readAccountScopedCiphertextKindByte(ciphertext, 'canonical'))
+            .toBe(getAccountScopedBlobKindByte('account_session_draft_private_payload'));
+        for (const ownerMetadata of [ciphertext, JSON.stringify({ t: 'encrypted', c: ciphertext })]) {
+            expect(parsePersistedSessionOwnerMetadataEnvelopeV1({
+                metadataLayoutVersion: 1, accountMode: 'e2ee', ownerMetadata,
+            })).toBeNull();
+            expect(() => projectSessionMetadataForRecipient({
+                session: { ...base, ownerMetadata },
+                recipient: { type: 'owner', accountId: 'owner', accountMode: 'e2ee' },
+            })).toThrow(SessionMetadataPrivacyUpgradeRequiredError);
         }
     });
 

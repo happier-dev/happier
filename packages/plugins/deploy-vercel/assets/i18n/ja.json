@@ -1,0 +1,10 @@
+{
+  "vercel.environment.configured": "構成済み",
+  "vercel.environment.deployed": "デプロイ済み",
+  "vercel.environment.loading": "Vercel プロジェクトを読み込んでいます",
+  "vercel.environment.provisioned": "リンクを完了する準備ができました",
+  "vercel.environment.status": "プロジェクトの状態",
+  "vercel.environment.unavailable": "Vercel プロジェクトの詳細は利用できません",
+  "vercel.environment.unknown": "不明",
+  "vercel.environment.unlinked": "リンクされた Vercel プロジェクトはありません"
+}

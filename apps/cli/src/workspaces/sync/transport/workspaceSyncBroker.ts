@@ -1,14 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { chmod, mkdir, rm } from 'node:fs/promises';
+import { chmod, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { connect as netConnect, createServer, type Server, type Socket } from 'node:net';
+import { createServer, type Server, type Socket } from 'node:net';
 import { readWebLatencyTracePoint, timeWebLatencyPhase, withWebLatencyTrace, type WebLatencyTracePoint } from '@/daemon/externalActions/webLatencyTrace';
 
-import {
-  startProcessCustodySecurePipeRelay,
-  type ProcessCustodySecurePipeRelay,
-  type ProcessCustodySecurePipeRelayStart,
-} from '@/subprocess/supervision/processCustodySecurePipeRelay';
+import type { ProcessCustodySecurePipeRelayStart } from '@/subprocess/supervision/processCustodySecurePipeRelay';
+
+import { createOwnerOnlyLocalEndpoint, type OwnerOnlyLocalEndpoint } from '@/utils/ipc/ownerOnlyLocalEndpoint';
 
 import {
   BrokerControlFrameDecoder,
@@ -19,7 +17,6 @@ import {
   encodeBrokerCommandFrame,
   encodeBrokerControlFrame,
   isBrokerTerminalErrorCode,
-  MAX_CONCURRENT_DATA_STREAMS,
   OPEN_REMOTE_DEADLINE_MS,
   type BrokerControlV1,
   type BrokerTerminalErrorCode,
@@ -29,6 +26,17 @@ import {
   WORKSPACE_SYNC_BROKER_MAX_MESSAGE_BYTES,
   WORKSPACE_SYNC_BROKER_MAX_REQUEST_FRAME_BYTES,
 } from './workspaceSyncBrokerProtocol';
+
+export type WorkspaceSyncBrokerEndpoint = OwnerOnlyLocalEndpoint;
+
+/** Workspace-sync broker endpoint: the shared owner-only endpoint under the workspace-sync pipe prefix. */
+export function createWorkspaceSyncBrokerEndpoint(input: Readonly<{
+  endpointPath: string;
+  platform?: NodeJS.Platform;
+  startWindowsRelay?: ProcessCustodySecurePipeRelayStart;
+}>): WorkspaceSyncBrokerEndpoint {
+  return createOwnerOnlyLocalEndpoint({ ...input, windowsPipePrefix: 'happier-workspace-sync-' });
+}
 
 export interface WorkspaceSyncBrokerOpenContext {
   endpointId: string;
@@ -49,8 +57,6 @@ export interface WorkspaceSyncBrokerConfig {
   brokerInstanceId?: string;
   launchNonce?: string;
   launchSecret: Uint8Array;
-  expectedSidecarPid?: number;
-  maxStreams?: number;
   /** Test/composition override; production is capped by the protocol constant. */
   maxPreauthenticatedControls?: number;
   /** Test/composition override for the bounded HELLO window. */
@@ -62,76 +68,9 @@ export interface WorkspaceSyncBrokerConfig {
   createEndpoint?: (endpointPath: string) => WorkspaceSyncBrokerEndpoint;
 }
 
-export interface WorkspaceSyncBrokerEndpoint {
-  readonly endpointPath: string;
-  readonly kind: 'unix' | 'named_pipe';
-  connect(path?: string): Socket;
-  listen(server: Server, path?: string): Promise<void>;
-  secure(path?: string): Promise<void>;
-  remove(path?: string): Promise<void>;
-  peerPid(socket: Socket): number | undefined;
-}
 
 export const WORKSPACE_SYNC_BROKER_HANDSHAKE_DEADLINE_MS = 15_000;
 export const MAX_PREAUTHENTICATED_CONTROL_CONNECTIONS = 8;
-
-export function createWorkspaceSyncBrokerEndpoint(input: Readonly<{
-  endpointPath: string;
-  platform?: NodeJS.Platform;
-  startWindowsRelay?: ProcessCustodySecurePipeRelayStart;
-}>): WorkspaceSyncBrokerEndpoint {
-  const isWindows = (input.platform ?? process.platform) === 'win32';
-  const startWindowsRelay = input.startWindowsRelay ?? startProcessCustodySecurePipeRelay;
-  const endpointPath = isWindows && !input.endpointPath.startsWith('\\\\.\\pipe\\')
-    ? `\\\\.\\pipe\\happier-workspace-sync-${Buffer.from(input.endpointPath).toString('hex').slice(-48)}`
-    : input.endpointPath;
-  const peerPids = new WeakMap<Socket, number>();
-  let windowsRelay: ProcessCustodySecurePipeRelay | undefined;
-  return {
-    endpointPath,
-    kind: isWindows ? 'named_pipe' : 'unix',
-    connect: (path = endpointPath) => netConnect(path),
-    listen: async (server, path = endpointPath) => {
-      if (isWindows) {
-        if (windowsRelay) throw new Error('workspace-sync named-pipe relay is already listening');
-        windowsRelay = await startWindowsRelay({
-          pipeName: path,
-          onConnection: (socket, peerPid) => {
-            peerPids.set(socket, peerPid);
-            server.emit('connection', socket);
-          },
-        });
-        return;
-      }
-      await new Promise<void>((resolve, reject) => {
-        const onError = (error: Error) => {
-          server.off('listening', onListening);
-          reject(error);
-        };
-        const onListening = () => {
-          server.off('error', onError);
-          resolve();
-        };
-        server.once('error', onError);
-        server.once('listening', onListening);
-        server.listen(path);
-      });
-    },
-    secure: async (path = endpointPath) => {
-      if (!isWindows) await chmod(path, 0o600);
-    },
-    remove: async (path = endpointPath) => {
-      if (isWindows) {
-        const relay = windowsRelay;
-        windowsRelay = undefined;
-        await relay?.close();
-      } else {
-        await rm(path, { force: true });
-      }
-    },
-    peerPid: (socket) => peerPids.get(socket),
-  };
-}
 
 type PendingStream = {
   requestId: string;
@@ -166,11 +105,12 @@ type PendingStream = {
 };
 
 type PendingCommand = {
+  type: MutagenControlCommandV1['t'];
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
   abortCleanup?: () => void;
   endpointIds?: readonly string[];
-  openError?: BrokerProtocolError;
+  endpointFailure?: BrokerProtocolError;
   trace?: WebLatencyTracePoint;
 };
 
@@ -219,19 +159,17 @@ export class WorkspaceSyncBroker {
   readonly socketPath: string;
   readonly whenReady: Promise<void>;
 
-  private launchNonceValue: string;
-  private launchSecret: Buffer;
+  private readonly launchNonceValue: string;
+  private readonly launchSecret: Buffer;
   private readonly server: Server;
   private readonly endpoint: WorkspaceSyncBrokerEndpoint;
   private readonly config: WorkspaceSyncBrokerConfig & {
     now: () => number;
-    maxStreams: number;
     maxPreauthenticatedControls: number;
     handshakeDeadlineMs: number;
   };
   private readonly pending = new Map<string, PendingStream>();
   private readonly attachRequestIds = new Map<string, string>();
-  private readonly activeRequestIds = new Set<string>();
   private readonly commands = new Map<string, PendingCommand>();
   private readonly controlSockets = new Set<Socket>();
   private readonly preauthenticatedControls = new Set<Socket>();
@@ -253,7 +191,6 @@ export class WorkspaceSyncBroker {
     this.config = {
       ...config,
       now: config.now ?? Date.now,
-      maxStreams: Math.min(config.maxStreams ?? MAX_CONCURRENT_DATA_STREAMS, MAX_CONCURRENT_DATA_STREAMS),
       maxPreauthenticatedControls: Math.min(
         config.maxPreauthenticatedControls ?? MAX_PREAUTHENTICATED_CONTROL_CONNECTIONS,
         MAX_PREAUTHENTICATED_CONTROL_CONNECTIONS,
@@ -281,9 +218,6 @@ export class WorkspaceSyncBroker {
 
   static async listen(config: WorkspaceSyncBrokerConfig): Promise<WorkspaceSyncBroker> {
     if (!config.socketPath || config.launchSecret.byteLength !== 32) throw new Error('invalid broker configuration');
-    if (config.expectedSidecarPid !== undefined && (!Number.isSafeInteger(config.expectedSidecarPid) || config.expectedSidecarPid < 1)) {
-      throw new Error('invalid expected sidecar pid');
-    }
     if (process.platform !== 'win32') {
       await mkdir(dirname(config.socketPath), { recursive: true, mode: 0o700 });
       await chmod(dirname(config.socketPath), 0o700);
@@ -313,19 +247,6 @@ export class WorkspaceSyncBroker {
       throw new AggregateError([error, ...cleanupFailures], 'workspace sync broker listener setup failed');
     }
     return broker;
-  }
-
-  rotateLaunchCredential(): Readonly<{ launchNonce: string; launchSecret: Buffer }> {
-    this.launchNonceValue = randomUUID();
-    this.launchSecret.fill(0);
-    this.launchSecret = randomBytes(32);
-    const staleControl = this.authenticatedControl;
-    this.authenticatedControl = undefined;
-    this.authenticatedSidecarPidValue = undefined;
-    this.failCommands(new BrokerProtocolError('indeterminate', 'sidecar command outcome is unknown after launch credential rotation'));
-    for (const stream of [...this.pending.values()]) void this.closePending(stream);
-    staleControl?.destroy();
-    return { launchNonce: this.launchNonceValue, launchSecret: Buffer.from(this.launchSecret) };
   }
 
   hasInFlightCommands(): boolean { return this.commands.size > 0; }
@@ -366,9 +287,9 @@ export class WorkspaceSyncBroker {
         );
         const abortCleanup = options.signal ? () => options.signal?.removeEventListener('abort', abort) : undefined;
         options.signal?.addEventListener('abort', abort, { once: true });
-        this.commands.set(command.requestId, { resolve, reject, abortCleanup,
+        this.commands.set(command.requestId, { type: command.t, resolve, reject, abortCleanup,
           trace: readWebLatencyTracePoint(),
-          ...(options.operationId ? { endpointIds: [
+          ...(options.operationId && (command.t === 'create' || command.t === 'resume' || command.t === 'flush') ? { endpointIds: [
             deriveWorkspaceSyncEndpointId(options.operationId, 'alpha'),
             deriveWorkspaceSyncEndpointId(options.operationId, 'beta'),
           ] } : {}),
@@ -492,7 +413,6 @@ export class WorkspaceSyncBroker {
               || this.authenticatedControl !== undefined
               || message.brokerInstanceId !== this.brokerInstanceId
               || message.launchNonce !== this.launchNonceValue
-              || this.config.expectedSidecarPid !== undefined && message.sidecarPid !== this.config.expectedSidecarPid
               || !await this.validatePeer('control', socket, message.sidecarPid)
               || !verifyBrokerProof(createBrokerHelloProof(this.launchSecret, message), message.proof)) {
               this.sendError(socket, undefined, 'unauthorized', 'hello authentication failed');
@@ -550,10 +470,7 @@ export class WorkspaceSyncBroker {
 
   private openData(socket: Socket, message: Extract<BrokerControlV1, { t: 'open_data' }>): void {
     const now = this.config.now();
-    if (this.pending.size >= this.config.maxStreams) {
-      this.sendError(socket, message.requestId, 'stream_limit', 'stream limit reached'); return;
-    }
-    if (this.activeRequestIds.has(message.requestId)) {
+    if (this.pending.has(message.requestId)) {
       this.sendError(socket, message.requestId, 'protocol_error', 'duplicate request id'); return;
     }
     if (message.expiresAtMs <= now || message.expiresAtMs > now + OPEN_REMOTE_DEADLINE_MS) {
@@ -562,7 +479,6 @@ export class WorkspaceSyncBroker {
     if (!/^ws1_[a-z2-7]{32}$/u.test(message.endpointId)) {
       this.sendError(socket, message.requestId, 'relationship_not_owned', 'unknown opaque endpoint'); return;
     }
-    this.activeRequestIds.add(message.requestId);
     let resolveDataReady!: (accepted: boolean) => void;
     const dataReady = new Promise<boolean>((resolve) => { resolveDataReady = resolve; });
     let resolveSetupDone!: () => void;
@@ -604,16 +520,22 @@ export class WorkspaceSyncBroker {
     const socket = stream.control;
     const failExternal = (failure: BrokerProtocolError): void => {
       if (stream.closed) return;
+      for (const [requestId, command] of this.commands) {
+        if (!command.endpointIds?.includes(message.endpointId)) continue;
+        // Resume tries both endpoints before reporting the first initialization
+        // refusal. Closing the stream lets it finish and report that refusal.
+        if (command.type === 'resume') {
+          command.endpointFailure ??= failure;
+          continue;
+        }
+        // The endpoint failure is terminal for the other transfer commands.
+        this.settleCommand(requestId, undefined, failure);
+        const control = this.authenticatedControl;
+        if (control && !control.destroyed) this.send(control, { t: 'cancel', requestId });
+      }
       if (stream.attached) {
         void this.closePending(stream);
         return;
-      }
-      // Native .11 drops broker refusal codes in brokerResponseError and sends
-      // engine_unavailable from Resume. Retain only this pending operation's
-      // own refusal; no prose parsing or error history survives settlement.
-      // Remove this recovery once supported engines preserve broker codes.
-      for (const command of this.commands.values()) {
-        if (command.endpointIds?.includes(message.endpointId)) command.openError ??= failure;
       }
       this.failPending(stream, failure.code, failure.message);
     };
@@ -803,7 +725,6 @@ export class WorkspaceSyncBroker {
     }
     this.pending.delete(stream.requestId);
     this.attachRequestIds.delete(stream.streamId);
-    this.activeRequestIds.delete(stream.requestId);
   }
 
   private async finishPendingCleanup(stream: PendingStream): Promise<void> {
@@ -815,14 +736,17 @@ export class WorkspaceSyncBroker {
     }
   }
 
-  private settleCommand(requestId: string, result: unknown, error?: Error): void {
+  private settleCommand(requestId: string, result: unknown, error?: BrokerProtocolError): void {
     const command = this.commands.get(requestId);
     if (!command) return;
     this.commands.delete(requestId);
     command.abortCleanup?.();
     if (error) {
-      command.reject(error instanceof BrokerProtocolError && error.code === 'engine_unavailable'
-        ? command.openError ?? error : error);
+      // SendResult's generic code came from a responding native process.
+      // Keep the broker-owned endpoint refusal when one exists, else its native message.
+      command.reject(error.code === 'engine_unavailable'
+        ? command.endpointFailure ?? Object.assign(new Error(error.message, { cause: error }), { code: 'workspace_sync_unavailable' })
+        : error);
     } else command.resolve(result);
   }
 

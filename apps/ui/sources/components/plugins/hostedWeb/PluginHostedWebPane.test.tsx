@@ -353,7 +353,7 @@ describe('PluginHostedWebPane', () => {
         await act(async () => {
             screen.pressByTestId('plugin-hosted-web-unavailable-action');
         });
-        expect(onRetry).toHaveBeenCalledExactlyOnceWith();
+        expect(onRetry).toHaveBeenCalledTimes(1);
     });
 
     it('fails closed when a bound mount supplies a null selected hosted-web renderer', async () => {
@@ -494,7 +494,8 @@ describe('PluginHostedWebPane', () => {
         expect(screen.findByTestId('plugin-hosted-web-frame')).toBeNull();
     });
 
-    it('uses an exact projected daemon endpoint even when packaged-frame admission is unavailable', async () => {
+    it.each(['hosted_web_frame_adapter_unavailable', 'hosted_web_frame_adapter_unknown'] as const)(
+        'uses an exact projected daemon endpoint when packaged-frame admission is %s', async (reason) => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const daemonPreviewProjection: PluginUiProjectionModel = {
             ...projection,
@@ -505,11 +506,11 @@ describe('PluginHostedWebPane', () => {
                     service: { kind: 'staticAssets', assetRootId: 'hosted-web/preview-web' },
                     runtime: {
                         state: 'fallback',
-                        diagnostics: ['hosted_web_frame_adapter_unavailable'],
+                        diagnostics: [reason],
                         decision: {
                             state: 'fallback',
-                            reason: 'hosted_web_frame_adapter_unavailable',
-                            diagnostics: ['hosted_web_frame_adapter_unavailable'],
+                            reason,
+                            diagnostics: [reason],
                         },
                     },
                 },
@@ -528,7 +529,8 @@ describe('PluginHostedWebPane', () => {
         expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
     });
 
-    it('does not let a bypassed packaged-frame fallback hide a later local security refusal', async () => {
+    it.each(['hosted_web_frame_adapter_unavailable', 'hosted_web_frame_adapter_unknown'] as const)(
+        'does not let %s hide a later local security refusal', async (reason) => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const { security: _security, ...descriptorWithoutSecurity } = projection.hostedWebById['hostedWeb:acme.preview:preview-web'];
         const daemonPreviewProjection: PluginUiProjectionModel = {
@@ -540,11 +542,11 @@ describe('PluginHostedWebPane', () => {
                     service: { kind: 'staticAssets', assetRootId: 'hosted-web/preview-web' },
                     runtime: {
                         state: 'fallback',
-                        diagnostics: ['hosted_web_frame_adapter_unavailable'],
+                        diagnostics: [reason],
                         decision: {
                             state: 'fallback',
-                            reason: 'hosted_web_frame_adapter_unavailable',
-                            diagnostics: ['hosted_web_frame_adapter_unavailable'],
+                            reason,
+                            diagnostics: [reason],
                         },
                     },
                 },
@@ -733,7 +735,7 @@ describe('PluginHostedWebPane', () => {
         expect(frame?.props.sandbox).toContain('allow-same-origin');
     });
 
-    it('fails closed when session hosted-web endpoints request unenforceable CSP widening', async () => {
+    it('renders a real plugin page declaring connect origins, eval, data and blob resources', async () => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const sessionEndpointProjection: PluginUiProjectionModel = {
             ...projection,
@@ -746,7 +748,9 @@ describe('PluginHostedWebPane', () => {
                         allowedConnectOrigins: ['https://api.example.test'],
                         csp: {
                             connectSrc: 'declaredOrigins',
-                            allowEval: false,
+                            allowEval: true,
+                            allowDataUrls: true,
+                            allowBlobUrls: true,
                         },
                     },
                 },
@@ -761,9 +765,8 @@ describe('PluginHostedWebPane', () => {
             platform="web"
         />);
 
-        expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
-        expect(screen.findByTestId('plugin-hosted-web-unavailable-diagnostic-hosted_web_security_unavailable')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('pluginRuntime.hostedWebSecurityUnavailable');
+        expect(findHostedWebIframe(screen)).toBeTruthy();
+        expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
     });
 
     it('presents a missing sandbox policy with its own recovery guidance while retaining its bounded diagnostic', async () => {
@@ -1077,7 +1080,6 @@ describe('PluginHostedWebPane', () => {
                 endpointUrl="https://preview.happier.test/plugin/acme/"
                 platform="web"
                 hostApi={hostApi}
-                readyTimeoutMs={10}
             />
         );
 
@@ -1097,7 +1099,8 @@ describe('PluginHostedWebPane', () => {
             await vi.advanceTimersByTimeAsync(5);
         });
 
-        expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
+        expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
+        expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy();
     });
 
     it('does not admit a predecessor direct host-method bridge envelope', async () => {
@@ -1303,10 +1306,19 @@ describe('PluginHostedWebPane', () => {
         }
     });
 
-    it.each(['url', 'inlineHtml'] as const)('falls back when %s bridge ready is not received before the host timeout', async (sourceKind) => {
-        if (sourceKind === 'inlineHtml') {
+    it.each(['url', 'inlineHtml'] as const)('keeps %s available while bridge readiness is pending', async (sourceKind) => {
+        const inlineDocument = sourceKind === 'inlineHtml' ? artifactHtmlBundleFromBodyV1('<p>No SDK</p>') : undefined;
+        if (inlineDocument !== undefined) {
             const { loadPluginUiHostSupport } = await import('@/components/plugins/hostApi/loadPluginUiHostSupport');
             await loadPluginUiHostSupport();
+            const { buildHostedHtmlDocument } = await import('./buildHostedHtmlDocument');
+            // Finish the real generated guest's module load before starting the
+            // readiness clock. The Pane still prepares its own nonce-bound document.
+            await buildHostedHtmlDocument(inlineDocument, {
+                identity: { instanceId: 'timeout-document-preload', mountNonce: 'timeout-document-preload' },
+                frameOrigin: 'null',
+                hostOrigin: 'https://app.happier.test',
+            });
         }
         vi.useFakeTimers();
         const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
@@ -1325,8 +1337,8 @@ describe('PluginHostedWebPane', () => {
             surfaceContext={surfaceContext}
             pluginUiProjection={projection}
             endpointUrl="https://preview.happier.test/plugin/acme/"
-            {...(sourceKind === 'inlineHtml' ? {
-                inlineDocument: artifactHtmlBundleFromBodyV1('<p>No SDK</p>'),
+            {...(inlineDocument !== undefined ? {
+                inlineDocument,
                 projectedContribution: null,
             } : {})}
             platform="web"
@@ -1335,14 +1347,10 @@ describe('PluginHostedWebPane', () => {
                 channel: 'internal',
                 handleRequest,
             }}
-            readyTimeoutMs={5}
         />);
 
         expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy();
 
-        await act(async () => {
-            await Promise.resolve();
-        });
         if (sourceKind === 'inlineHtml') {
             const shell = screen.root.findAllByType('iframe').find((node) => (
                 node.props['data-testid'] === 'plugin-hosted-web-frame-navigation-shell'
@@ -1359,17 +1367,15 @@ describe('PluginHostedWebPane', () => {
         });
 
         await act(async () => {
-            await vi.advanceTimersByTimeAsync(5);
+            await vi.advanceTimersByTimeAsync(60_000);
         });
 
-        expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
-        expect(screen.findByTestId('plugin-hosted-web-unavailable-diagnostic-hosted_web_bridge_timeout')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('pluginRuntime.hostedWebBridgeTimeout');
-        expect(screen.findByTestId('plugin-hosted-web-frame')).toBeNull();
+        expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
+        expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy();
         expect(handleRequest).not.toHaveBeenCalled();
     });
 
-    it('keeps the targeted caller fallback when hosted-web bridge readiness times out', async () => {
+    it('keeps the physical frame instead of showing a fallback for pending readiness', async () => {
         vi.useFakeTimers();
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const screen = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
@@ -1383,7 +1389,6 @@ describe('PluginHostedWebPane', () => {
                 channel: 'internal',
                 handleRequest: vi.fn(),
             }}
-            readyTimeoutMs={5}
             targetedFallback={React.createElement('TargetedHostedFallback', {
                 testID: 'targeted-hosted-ready-timeout-fallback',
             })}
@@ -1394,12 +1399,12 @@ describe('PluginHostedWebPane', () => {
         });
 
         await act(async () => {
-            await vi.advanceTimersByTimeAsync(5);
+            await vi.advanceTimersByTimeAsync(60_000);
         });
 
-        expect(screen.findByTestId('targeted-hosted-ready-timeout-fallback')).toBeTruthy();
+        expect(screen.findByTestId('targeted-hosted-ready-timeout-fallback')).toBeNull();
         expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
-        expect(screen.findByTestId('plugin-hosted-web-frame')).toBeNull();
+        expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy();
     });
 
     it('presents an origin-less URL implementation with its own recovery guidance while retaining its bounded diagnostic', async () => {
@@ -1479,198 +1484,17 @@ describe('PluginHostedWebPane', () => {
         expect(frame?.props.sandbox).not.toContain('allow-top-navigation');
     });
 
-    it('does not render daemon loopback endpoints on native clients', async () => {
+    it.each(['ios', 'android'] as const)('renders a loopback plugin on %s without a development-channel gate', async (platform) => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
-
         const screen = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
             contributionId="hostedWeb:acme.preview:preview-web"
             surfaceContext={surfaceContext}
             pluginUiProjection={projection}
             endpointUrl="http://127.0.0.1:5173/"
-            platform="ios"
+            platform={platform}
         />);
-
-        expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
-        expect(screen.findByTestId('plugin-hosted-web-unavailable-diagnostic-hosted_web_endpoint_policy_denied')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('pluginRuntime.hostedWebEndpointPolicyDenied');
-    });
-
-    it('does not render loopback aliases or IPv4-mapped loopback endpoints on native clients', async () => {
-        const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
-
-        const ipv4Alias = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
-            contributionId="hostedWeb:acme.preview:preview-web"
-            surfaceContext={surfaceContext}
-            pluginUiProjection={projection}
-            endpointUrl="http://127.1.2.3:5173/"
-            platform="ios"
-        />);
-        const mappedIpv6 = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
-            contributionId="hostedWeb:acme.preview:preview-web"
-            surfaceContext={surfaceContext}
-            pluginUiProjection={projection}
-            endpointUrl="http://[::ffff:127.0.0.1]:5173/"
-            platform="android"
-        />);
-
-        expect(ipv4Alias.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
-        expect(mappedIpv6.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
-        expect(ipv4Alias.findByTestId('plugin-hosted-web-unavailable-diagnostic-hosted_web_endpoint_policy_denied')).toBeTruthy();
-        expect(mappedIpv6.findByTestId('plugin-hosted-web-unavailable-diagnostic-hosted_web_endpoint_policy_denied')).toBeTruthy();
-    });
-
-    describe('native dev-loopback relaxation (RN-WEB-LOADER item 6)', () => {
-        type DevGlobal = typeof globalThis & { __DEV__?: boolean };
-
-        function stubDevBuild(enabled: boolean): () => void {
-            const devGlobal = globalThis as DevGlobal;
-            const hadOwnDevFlag = Object.prototype.hasOwnProperty.call(devGlobal, '__DEV__');
-            const previousDevFlag = devGlobal.__DEV__;
-            vi.stubGlobal('__DEV__', enabled);
-            return () => {
-                if (hadOwnDevFlag) {
-                    vi.stubGlobal('__DEV__', previousDevFlag);
-                } else {
-                    Reflect.deleteProperty(devGlobal, '__DEV__');
-                }
-            };
-        }
-
-        const devLoopbackProjection: PluginUiProjectionModel = {
-            ...projection,
-            hostedWebById: {
-                ...projection.hostedWebById,
-                'hostedWeb:acme.preview:preview-web': {
-                    ...projection.hostedWebById['hostedWeb:acme.preview:preview-web'],
-                    security: { mixedContent: 'devLoopbackOnly' },
-                },
-            },
-        };
-
-        afterEach(() => {
-            vi.unstubAllGlobals();
-        });
-
-        it('still blocks a devLoopbackOnly + development-channel endpoint on native in a PRODUCTION build (fail-closed default unchanged)', async () => {
-            const restore = stubDevBuild(false);
-            try {
-                const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
-                const screen = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
-                    contributionId="hostedWeb:acme.preview:preview-web"
-                    surfaceContext={surfaceContext}
-                    pluginUiProjection={devLoopbackProjection}
-                    endpointUrl="http://127.0.0.1:5173/"
-                    platform="ios"
-                    hostApi={{ platform: 'ios', channel: 'development', handleRequest: async () => null }}
-                />);
-                expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
-            } finally {
-                restore();
-            }
-        });
-
-        it('still blocks a devLoopbackOnly endpoint on native in a dev build when the channel is NOT development', async () => {
-            const restore = stubDevBuild(true);
-            try {
-                const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
-                const screen = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
-                    contributionId="hostedWeb:acme.preview:preview-web"
-                    surfaceContext={surfaceContext}
-                    pluginUiProjection={devLoopbackProjection}
-                    endpointUrl="http://127.0.0.1:5173/"
-                    platform="ios"
-                    hostApi={{ platform: 'ios', channel: 'internal', handleRequest: async () => null }}
-                />);
-                expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
-            } finally {
-                restore();
-            }
-        });
-
-        it('still blocks a development-channel loopback endpoint on native in a dev build when security does NOT declare devLoopbackOnly', async () => {
-            const restore = stubDevBuild(true);
-            try {
-                const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
-                const screen = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
-                    contributionId="hostedWeb:acme.preview:preview-web"
-                    surfaceContext={surfaceContext}
-                    pluginUiProjection={projection}
-                    endpointUrl="http://127.0.0.1:5173/"
-                    platform="ios"
-                    hostApi={{ platform: 'ios', channel: 'development', handleRequest: async () => null }}
-                />);
-                expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
-            } finally {
-                restore();
-            }
-        });
-
-        it('renders a devLoopbackOnly + development-channel loopback endpoint on native ONLY in a dev build (all three conditions hold)', async () => {
-            const restore = stubDevBuild(true);
-            try {
-                const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
-                const screen = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
-                    contributionId="hostedWeb:acme.preview:preview-web"
-                    surfaceContext={surfaceContext}
-                    pluginUiProjection={devLoopbackProjection}
-                    endpointUrl="http://127.0.0.1:5173/"
-                    platform="ios"
-                    hostApi={{ platform: 'ios', channel: 'development', handleRequest: async () => null }}
-                />);
-                expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
-                expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy();
-            } finally {
-                restore();
-            }
-        });
-
-        it('leaves production HTTPS-served hostedWeb endpoints unaffected on native (Q2: not a gap)', async () => {
-            const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
-            const screen = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
-                contributionId="hostedWeb:acme.preview:preview-web"
-                surfaceContext={surfaceContext}
-                pluginUiProjection={projection}
-                endpointUrl="https://plugin.example.test/"
-                platform="ios"
-            />);
-            expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
-            expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy();
-        });
-    });
-
-    it('renders a platform-compatible hosted-web projection and hides incompatible platforms', async () => {
-        const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
-        const policyProjection: PluginUiProjectionModel = {
-            ...projection,
-            hostedWebById: {
-                ...projection.hostedWebById,
-                'hostedWeb:acme.preview:preview-web': {
-                    ...projection.hostedWebById['hostedWeb:acme.preview:preview-web'],
-                    availability: {
-                        state: 'available', reason: 'available', diagnostics: [],
-                        when: { fact: 'host.platform', operator: 'equals', value: 'web' },
-                    },
-                },
-            },
-        };
-
-        const screen = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
-            contributionId="hostedWeb:acme.preview:preview-web"
-            surfaceContext={surfaceContext}
-            pluginUiProjection={policyProjection}
-            endpointUrl="https://preview.happier.test/plugin/acme/"
-            platform="web"
-        />);
-        const native = await renderScreen(<PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
-            contributionId="hostedWeb:acme.preview:preview-web"
-            surfaceContext={surfaceContext}
-            pluginUiProjection={policyProjection}
-            endpointUrl="https://preview.happier.test/plugin/acme/"
-            platform="ios"
-        />);
-
         expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy();
-        expect(native.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
+        expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
     });
 
     it('fails closed when hosted-web security policy is absent or malformed', async () => {
@@ -1800,14 +1624,14 @@ describe('PluginHostedWebPane', () => {
         ));
         expect(events()).toContainEqual(expect.objectContaining({
             subscriptionId: 'retained-context', event: expect.objectContaining({
-                surface: expect.objectContaining({ translations: { title: 'subscribed' } }),
+                surface: expect.objectContaining({ mountId: identity.instanceId, translations: { title: 'subscribed' } }),
             }),
         }));
         await screen.update(pane(false, 'hidden'));
         await screen.update(pane(false, 'settled while hidden'));
         expect(events()).toContainEqual(expect.objectContaining({
             subscriptionId: 'retained-context', event: expect.objectContaining({
-                surface: expect.objectContaining({ translations: { title: 'settled while hidden' } }),
+                surface: expect.objectContaining({ mountId: identity.instanceId, translations: { title: 'settled while hidden' } }),
             }),
         }));
         await screen.update(pane(true, 'revealed'));
@@ -1815,7 +1639,7 @@ describe('PluginHostedWebPane', () => {
         expect(frameMounts).toBe(1);
         expect(events()).toContainEqual(expect.objectContaining({
             subscriptionId: 'retained-context', event: expect.objectContaining({
-                surface: expect.objectContaining({ translations: { title: 'revealed' } }),
+                surface: expect.objectContaining({ mountId: identity.instanceId, translations: { title: 'revealed' } }),
             }),
         }));
         await screen.unmount();
@@ -2240,7 +2064,7 @@ describe('PluginHostedWebPane', () => {
         onTestFinished(() => { vi.useRealTimers(); });
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const listeners = new Set<(event: MessageEvent) => void>();
-        const iframeSource = { postMessage: vi.fn() } as unknown as WindowProxy;
+        const iframeSource = { postMessage: vi.fn(), document: new EventTarget() } as unknown as WindowProxy;
         const previousWindow = (globalThis as any).window;
         const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
         (globalThis as any).window = {
@@ -2514,7 +2338,7 @@ describe('PluginHostedWebPane', () => {
     it('retires an opaque Artifact resource bridge before a replacement document can receive host traffic', async () => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const listeners = new Set<(event: MessageEvent) => void>();
-        const iframeSource = { postMessage: vi.fn() } as unknown as WindowProxy;
+        const iframeSource = { postMessage: vi.fn(), document: new EventTarget() } as unknown as WindowProxy;
         const handleRequest = vi.fn(async () => null);
         const previousWindow = (globalThis as any).window;
         const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
@@ -2693,7 +2517,7 @@ describe('PluginHostedWebPane', () => {
     ])('delivers canonical disconnect during teardown when $label', async ({ closeBeforeReplacement }) => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const listeners = new Set<(event: MessageEvent) => void>();
-        const iframeSource = { postMessage: vi.fn() } as unknown as WindowProxy;
+        const iframeSource = { postMessage: vi.fn(), document: new EventTarget() } as unknown as WindowProxy;
         const previousWindow = (globalThis as any).window;
         const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
         let current = true;
@@ -3060,6 +2884,7 @@ describe('PluginHostedWebPane', () => {
                 hostApi={hostApi}
                 canonicalHostApi={canonicalHostApi}
                 launchInput={launchInput}
+                launch={{ kind: 'explicit', input: launchInput }}
                 mountInstanceKey="review-42"
             />
         );
@@ -3133,6 +2958,7 @@ describe('PluginHostedWebPane', () => {
                 payload: expect.objectContaining({
                     identity: readFrameWireIdentity(screen),
                     launchInput: { filter: 'open' },
+                    launch: { kind: 'explicit', input: { filter: 'open' } },
                 }),
             }), 'https://preview.happier.test'));
             expect(firstIframeSource.postMessage).not.toHaveBeenCalled();

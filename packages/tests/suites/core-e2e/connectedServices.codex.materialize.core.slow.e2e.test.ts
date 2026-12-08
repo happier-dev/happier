@@ -83,6 +83,7 @@ describe('core e2e: connected services v2 materialize codex auth.json on spawn',
     });
 
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'connected_service_credential',
       material: { type: 'legacy', secret },
       payload: record,

@@ -1,8 +1,9 @@
 import { scmDiffCache } from '@/scm/diffCache/scmDiffCacheSingleton';
 import { machineScmDiffFile } from '@/sync/ops/scm/machineScm';
 import { buildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { decodeUtf8Base64 } from './fallbackUnifiedDiff';
-import { fetchUnifiedDiffForPath, type UnifiedDiffInput } from './fetchUnifiedDiffForPath';
+import { buildFileDiffRequest, fetchUnifiedDiffForPath, type UnifiedDiffInput } from './fetchUnifiedDiffForPath';
 
 type Input = Omit<UnifiedDiffInput, 'cacheKey' | 'loadDiff' | 'readFileForFallback'> & Readonly<{
     scope: WorkspaceScopeBase;
@@ -14,10 +15,11 @@ export function fetchWorkspaceUnifiedDiffForPath(input: Input): ReturnType<typeo
     return fetchUnifiedDiffForPath({
         ...input,
         cacheKey: input.snapshotSignature ? { sessionId: buildWorkspaceCacheKey(input.scope), snapshotSignature: input.snapshotSignature, diffArea: input.diffArea, path: input.path } : null,
-        loadDiff: () => machineScmDiffFile(input.scope.machineId, { cwd: input.scope.rootPath, path: input.path, area: input.diffArea }, { serverId: input.scope.serverId }),
+        loadDiff: () => machineScmDiffFile(input.scope.machineId, { cwd: input.scope.rootPath, ...buildFileDiffRequest(input) },
+            { serverId: input.scope.serverId, ...(input.scope.workspace ? { workspace: input.scope.workspace } : {}) }),
         readFileForFallback: input.readFileForFallback ?? (async () => {
             const { workspaceReadFile } = await import('@/sync/ops/workspaceFileSystem/fileReadWrite');
-            const response = await workspaceReadFile(input.scope, input.path);
+            const response = await workspaceReadFile(workspaceFileSystemTargetFromScope(input.scope), input.path);
             return response.success && typeof response.content === 'string' ? decodeUtf8Base64(response.content) : null;
         }),
     });

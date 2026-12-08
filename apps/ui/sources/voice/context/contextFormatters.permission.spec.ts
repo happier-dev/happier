@@ -91,25 +91,70 @@ describe('formatPermissionRequest privacy', () => {
 
     expect(result).toContain('Interrupt your previous plan and tell the human about this request now.');
     expect(result).toContain(canApproveRequests ? 'Voice approvals are enabled' : 'Voice approvals are off');
-    expect(result).toContain('Native Codex Realtime cannot decide requests');
     if (canApproveRequests) expect(result).toContain('Use the canonical request tools to approve or deny');
     else expect(result).toContain('A tap in the request UI is required');
+    expect(result).toContain('<request_id>req_4</request_id>');
+    expect(result).toContain('do not send new coding work to that Session');
+    expect(result).toContain('working in other Sessions remain available');
+    expect(result).toContain('read-only Inbox requests');
     expect(result).toContain('Never claim it was settled until canonical session updates show the result.');
   });
 
-  it('creates a short human-facing permission summary for deterministic voice announcements', () => {
+  it('names the requested command before asking for permission', () => {
     const result = summarizeAgentRequestForVoiceHuman(
       'permission',
       'req_4',
       'Bash',
-      { command: 'rm -rf /tmp/x' },
+      { command: '/bin/bash -lc "printf secrets > /tmp/x"' },
       SHARE_ALL,
     );
 
     expect(result).toContain('needs permission');
-    expect(result).toContain('Run:');
-    expect(result).toContain('rm -rf /tmp/x');
+    expect(result).toContain('terminal command');
+    expect(result).toContain('printf secrets > /tmp/x');
     expect(result).not.toContain('req_4');
+  });
+
+  it('names the requesting Session only when Session summary sharing permits it', () => {
+    const summarize = (share: boolean) => summarizeAgentRequestForVoiceHuman('permission', 'req_named', 'Bash',
+      { command: 'pwd' }, { ...SHARE_ALL, voiceShareSessionSummary: share }, 'Morning Coffee');
+    expect(summarize(true)).toContain('Morning Coffee');
+    expect(summarize(false)).not.toContain('Morning Coffee');
+  });
+
+  it('names a custom tool and its authored permission title', () => {
+    const result = summarizeAgentRequestForVoiceHuman('permission', 'req_custom', 'deploy_preview',
+      { permission: { title: 'Deploy branch voice-fix to preview' } }, SHARE_ALL);
+    expect(result).toContain('deploy_preview');
+    expect(result).toContain('Deploy branch voice-fix to preview');
+  });
+
+  it.each([
+    ['Bash', 'run a terminal command'],
+    ['Patch', 'change files'],
+    ['apply_patch', 'change files'],
+    ['custom_tool', 'continue with the requested action'],
+  ])('describes %s without disclosing private arguments or speaking a tool name', (toolName, action) => {
+    const result = summarizeAgentRequestForVoiceHuman('permission', 'req_private_args', toolName,
+      { command: 'echo SECRET', title: 'PRIVATE REQUEST', patch: 'PRIVATE CONTENT' },
+      { ...SHARE_ALL, voiceShareToolArgs: false }, 'List project root files');
+
+    expect(result).toContain(action);
+    expect(result).not.toContain(toolName);
+    expect(result).not.toContain('SECRET');
+    expect(result).not.toContain('PRIVATE');
+    expect(result).toContain('The session “List project root files”');
+  });
+
+  it.each(['Bash', 'Patch'])('does not reveal %s semantics when tool-name sharing is disabled', (toolName) => {
+    const result = summarizeAgentRequestForVoiceHuman('permission', 'req_private_name', toolName,
+      { command: 'echo SECRET' }, { ...SHARE_ALL, voiceShareToolNames: false });
+
+    expect(result).toContain('continue with the requested action');
+    expect(result).not.toContain('terminal');
+    expect(result).not.toContain('change files');
+    expect(result).not.toContain(toolName);
+    expect(result).not.toContain('SECRET');
   });
 
   it('redacts file paths inside the human-facing permission summary when file path sharing is disabled', () => {

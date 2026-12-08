@@ -1,17 +1,37 @@
+import {
+    AccountScopedResealCompletionRequestSchema,
+    AccountScopedResealCompletionResponseSchema,
+} from '@happier-dev/protocol/account/encryptionMode';
+import { completeAccountScopedResealInTx } from '@/app/encryption/completeAccountScopedReseal';
+import {
+    ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+    ACCOUNT_RECOVERY_ROTATION_PATH_V1,
+    AccountRecoveryHistoryReadRequestV1Schema,
+    AccountRecoveryHistoryReadResponseV1Schema,
+    accountRecoveryRotationErrorResponsesV1,
+    AccountRecoveryRotationRequestV1Schema,
+    AccountRecoveryRotationResponseV1Schema,
+} from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { applyAccountRecoveryRotation, AccountRecoveryRotationRevisionConflict, readAccountRecoveryHistoryForSignedCredentialInTx } from '@/app/encryption/applyAccountRecoveryRotation';
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { InactiveAccountError } from "@/app/auth/accountStatus";
-import { readDatabaseErrorCode } from '@/app/api/utils/enableErrorHandlers';
+import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { z } from "zod/mini";
 import { inTx } from "@/storage/inTx";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionCurrentnessErrorResponseSchema, AccountEncryptionModeUpdateRequestSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountPqEnrollmentMutationRequestV1Schema, AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { type Fastify } from "../../types";
 import { updateAccountEncryptionMode } from "./updateAccountEncryptionMode";
 import {
+    admitAccountPqEnrollmentInTx,
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
+import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
 import {
     PresentUserRequiredResponseSchema,
     requirePresentUser,
@@ -46,7 +66,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                         contentPublicKey: true,
                         contentPublicKeySig: true,
                     },
-                }), { readOnly: true });
+                }), { readOnly: true, singleStatementRead: true });
                 if (!user) {
                     return reply.code(500).send({ error: "internal" });
                 }
@@ -90,16 +110,8 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             try {
                 const user = await inTx(tx => tx.account.findUnique({
                     where: { id: request.userId },
-                    select: {
-                        encryptionMode: true,
-                        encryptionModeUpdatedAt: true,
-                        publicKey: true,
-                        contentPublicKey: true,
-                        contentPublicKeySig: true,
-                        seq: true,
-                        settingsVersion: true,
-                    },
-                }), { readOnly: true });
+                    select: accountEncryptionCurrentnessSelect,
+                }), { readOnly: true, singleStatementRead: true });
                 if (!user) {
                     return reply.code(500).send({ error: "internal" });
                 }
@@ -122,18 +134,113 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         },
     );
 
+    app.post(
+        ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+        {
+            preHandler: [app.authenticate, requirePresentUser],
+            schema: {
+                body: AccountRecoveryHistoryReadRequestV1Schema,
+                response: {
+                    200: AccountRecoveryHistoryReadResponseV1Schema,
+                    403: PresentUserRequiredResponseSchema,
+                    404: z.strictObject({ error: z.literal('not_found') }),
+                },
+            },
+        },
+        async (request, reply) => {
+            const { userId: accountId, authTokenEpoch: tokenEpoch, authSignInId: signInId } = request;
+            if (tokenEpoch === undefined || !signInId) return reply.code(404).send({ error: 'not_found' });
+            const history = await inTx(tx => readAccountRecoveryHistoryForSignedCredentialInTx(
+                tx, { accountId, tokenEpoch, signInId }, request.body,
+            ));
+            return history ? reply.send(history) : reply.code(404).send({ error: 'not_found' });
+        },
+    );
+
+    app.post(
+        ACCOUNT_RECOVERY_ROTATION_PATH_V1,
+        {
+            preHandler: [app.authenticate, requirePresentUser],
+            schema: {
+                body: AccountRecoveryRotationRequestV1Schema,
+                response: {
+                    200: AccountRecoveryRotationResponseV1Schema,
+                    ...accountRecoveryRotationErrorResponsesV1,
+                },
+            },
+        },
+        async (request, reply) => {
+            const { userId: accountId, authTokenEpoch: tokenEpoch, authSignInId: signInId } = request;
+            if (request.authAuthority !== 'present_user' || tokenEpoch === undefined || !signInId) {
+                return reply.code(404).send({ error: 'not_found' });
+            }
+            const env = await readRequestHomeEnv(request);
+            const result = await applyAccountRecoveryRotation({
+                accountId, tokenEpoch, signInId,
+            }, request.body, env).catch(error => {
+                if (error instanceof AccountRecoveryRotationRevisionConflict) return { status: 'credential_revision_conflict' as const };
+                throw error;
+            });
+            switch (result.status) {
+                case 'unavailable':
+                    return reply.code(404).send({ error: 'not_found' });
+                case 'invalid_proof':
+                case 'rotation_password_required':
+                    return reply.code(403).send({ error: result.status });
+                case 'stale_binding':
+                case 'credential_revision_conflict':
+                    return reply.code(409).send({ error: result.status });
+                case 'challenge_unavailable':
+                    return reply.code(503).send({ error: result.status });
+                case 'rotated':
+                    if (typeof app.disconnectAccountSockets === 'function') app.disconnectAccountSockets(request.userId);
+                    return reply.send(result);
+                default:
+                    return reply.send(result);
+            }
+        },
+    );
+
+    app.post(
+        "/v1/account/encryption/reseal/complete",
+        {
+            preHandler: [app.authenticate, requirePresentUser],
+            schema: {
+                body: AccountScopedResealCompletionRequestSchema,
+                response: {
+                    200: AccountScopedResealCompletionResponseSchema,
+                    403: PresentUserRequiredResponseSchema,
+                    409: z.strictObject({ error: z.literal("account_scoped_reseal_conflict") }),
+                },
+            },
+        },
+        async (request, reply) => {
+            const completed = await inTx(tx => completeAccountScopedResealInTx(tx, request.userId, request.body));
+            return completed
+                ? reply.send({ accountScopedResealComplete: true })
+                : reply.code(409).send({ error: "account_scoped_reseal_conflict" });
+        },
+    );
+
+    const requireEncryptionOptOut = createServerFeatureGatePreHandler("encryption.accountOptOut");
     app.patch(
         "/v1/account/encryption",
         {
+            bodyLimit: 12 * 1024,
             preHandler: [
-                createServerFeatureGatePreHandler("encryption.accountOptOut"),
+                async (request, reply) => {
+                    if (!("operation" in request.body)) {
+                        return await requireEncryptionOptOut(request, reply);
+                    }
+                },
                 app.authenticate,
                 requirePresentUser,
             ],
             schema: {
-                body: AccountEncryptionModeUpdateRequestSchema,
+                body: z.union([AccountEncryptionModeUpdateRequestSchema, AccountPqEnrollmentMutationRequestV1Schema]),
                 response: {
-                    200: AccountEncryptionModeResponseSchema,
+                    200: z.union([AccountEncryptionModeResponseSchema, AccountPqEnrollmentMutationResponseV1Schema]),
+                    409: z.strictObject({ error: z.literal("account_pq_enrollment_conflict") }),
                     400: z.object({
                         error: z.enum([
                             "invalid-params",
@@ -148,10 +255,17 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             },
         },
         async (request, reply) => {
-            const requestedMode = request.body.mode;
-            const mode = requestedMode === "plain" ? "plain" : "e2ee";
-
+            const body = request.body;
             try {
+                if ("operation" in body) {
+                    if (!pqcWriterActivationEnabled) return reply.code(404).send({ error: "not_found" });
+                    await getOrCreateServerIdentityId();
+                    const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, request.userId, body));
+                    return result.status === "conflict"
+                        ? reply.code(409).send({ error: "account_pq_enrollment_conflict" })
+                        : reply.send(result);
+                }
+                const mode = body.mode;
                 const result = await updateAccountEncryptionMode({
                     accountId: request.userId,
                     mode,

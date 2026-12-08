@@ -49,11 +49,14 @@ function successfulTerminalResult(runId = 'run_1') {
     };
 }
 
+function mockSessionRunResult(result: unknown) {
+    actionExecuteMock.mockResolvedValue(result);
+}
+
 async function generate() {
     const { generateScmCommitMessage } = await import('./commitMessageGenerator');
     return await generateScmCommitMessage({
-        host: { kind: 'session', sessionId: 'sess_1' },
-        backendId: 'claude',
+        host: { kind: 'session', sessionId: 'sess_1', machineId: 'machine_s' },
         instructions: 'use conventional commits',
         scopePaths: ['a.txt', 'b.txt'],
     });
@@ -80,16 +83,14 @@ describe('commitMessageGenerator', () => {
 
         expect(await generateScmCommitMessage({
             host: { kind: 'workspace', workspace: { serverId: 'home_a', workspaceId: 'workspace_a', machineId: 'machine_a', rootPath: '/repo' } },
-            backendId: 'claude', scopePaths: ['file ', ' ', ''],
+            scopePaths: ['file ', ' ', ''],
         })).toMatchObject({ ok: true, message: 'feat: update stuff' });
         expect(executionRunStart).toHaveBeenCalledWith(null, expect.objectContaining({
-            // sessionPermissionModes owns the retained wire alias; the native profile enforces no_tools.
-            cwd: '/repo', kind: 'scm_commit_message.v1', intent: 'scm_commit_message', permissionMode: 'read_only',
+            cwd: '/repo', kind: 'scm_commit_message.v1', intent: 'scm_commit_message', permissionMode: 'no_tools',
             retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
             intentInput: { scope: { kind: 'paths', include: ['file ', ' '] } },
         }), expect.objectContaining({ serverId: 'home_a', targetMachineId: 'machine_a', exactMachineId: 'machine_a' }));
-        expect(executionRunGet).toHaveBeenCalledWith(null, { runId: 'run_1', includeStructured: true },
-            expect.objectContaining({ serverId: 'home_a', targetMachineId: 'machine_a' }));
+        expect(executionRunGet).not.toHaveBeenCalled();
         expect(executionRunWait).toHaveBeenCalledWith(null, expect.objectContaining({ runId: 'run_1' }),
             expect.objectContaining({ serverId: 'home_a', targetMachineId: 'machine_a' }));
         actionExecuteMock.mockReset();
@@ -114,14 +115,12 @@ describe('commitMessageGenerator', () => {
         expect(actionExecuteMock.mock.calls.map(([id]) => id)).toEqual(['execution.run.get', 'execution.run.stop']);
     });
 
-    it('starts scm_commit_message.v1 through the Action front door and reads one canonical terminal result', async () => {
-        actionExecuteMock
-            .mockResolvedValueOnce(startResult({
+    it('starts the commit-message task through the Action front door and reads one canonical terminal result', async () => {
+        mockSessionRunResult(startResult({
                 ok: true,
                 status: 'succeeded',
                 result: successfulTerminalResult().result,
-            }))
-            .mockResolvedValueOnce(successfulTerminalResult());
+            }));
 
         const res = await generate();
 
@@ -135,18 +134,18 @@ describe('commitMessageGenerator', () => {
             'execution.run.start',
             expect.objectContaining({
                 sessionId: 'sess_1',
-                kind: 'scm_commit_message.v1',
-                intent: 'scm_commit_message',
-                backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+                intent: 'task',
                 waitForCompletion: true,
-                waitTimeoutSeconds: 12,
                 permissionMode: 'no_tools',
                 retentionPolicy: 'ephemeral',
                 runClass: 'bounded',
                 ioMode: 'request_response',
                 intentInput: {
-                    instructions: 'use conventional commits',
-                    scope: { kind: 'paths', include: ['a.txt', 'b.txt'] },
+                    taskId: 'scm_commit_message',
+                    input: {
+                        instructions: 'use conventional commits',
+                        scope: { kind: 'paths', include: ['a.txt', 'b.txt'] },
+                    },
                 },
             }),
             {
@@ -158,16 +157,10 @@ describe('commitMessageGenerator', () => {
 
         const startInput = actionExecuteMock.mock.calls[0]?.[1];
         expect(startInput?.intentInput?.patches).toBeUndefined();
-        expect(actionExecuteMock).toHaveBeenNthCalledWith(
-            2,
-            'execution.run.get',
-            { sessionId: 'sess_1', runId: 'run_1', includeStructured: true },
-            {
-                actionCaller: { kind: 'host' },
-                defaultSessionId: 'sess_1',
-                surface: 'ui',
-            },
-        );
+        expect(actionExecuteMock.mock.calls.map(([id]) => id)).toEqual(['execution.run.start']);
+        expect(startInput).not.toHaveProperty('waitTimeoutSeconds');
+        expect(startInput).not.toHaveProperty('backendTarget');
+        expect(startInput).not.toHaveProperty('modelSelection');
     });
 
     it.each([
@@ -179,14 +172,14 @@ describe('commitMessageGenerator', () => {
             timeoutMs: 12_000,
             observedAtMs: 13_000,
             deadlineAtMs: 13_000,
-        }, 'Commit message generation is still running', 'pending'],
-        ['cancelled', { ok: false, code: 'cancelled' }, 'Commit message observation was cancelled', 'unknown'],
-    ] as const)('returns the canonical %s observation result without redispatching or stopping', async (errorCode, wait, error, outcome) => {
-        actionExecuteMock.mockResolvedValueOnce(startResult(wait));
+        }, 'pending'],
+        ['cancelled', { ok: false, code: 'cancelled' }, 'unknown'],
+    ] as const)('returns the canonical %s observation result without redispatching or stopping', async (errorCode, wait, outcome) => {
+        mockSessionRunResult(startResult(wait));
 
-        await expect(generate()).resolves.toMatchObject({ ok: false, error, errorCode, runId: 'run_1', outcome });
+        await expect(generate()).resolves.toMatchObject({ ok: false, errorCode, runId: 'run_1', outcome });
 
-        expect(actionExecuteMock).toHaveBeenCalledTimes(1);
+        expect(actionExecuteMock.mock.calls.map(([id]) => id)).toEqual(['execution.run.start']);
         expect(actionExecuteMock).toHaveBeenCalledWith(
             'execution.run.start',
             expect.objectContaining({ waitForCompletion: true }),
@@ -198,29 +191,30 @@ describe('commitMessageGenerator', () => {
     it.each([
         ['execution_run_protocol_unsupported', 'protocol unavailable'],
         ['execution_run_target_unavailable', 'target unavailable'],
+        ['LLM_TASK_RUNNER_UNAVAILABLE', 'No Agent is ready'],
     ] as const)('preserves the %s Action failure without another dispatch', async (errorCode, error) => {
-        actionExecuteMock.mockResolvedValueOnce({ ok: false, errorCode, error });
+        mockSessionRunResult({ ok: false, errorCode, error });
 
         await expect(generate()).resolves.toEqual({ ok: false, error, errorCode });
 
-        expect(actionExecuteMock).toHaveBeenCalledTimes(1);
+        expect(actionExecuteMock.mock.calls.map(([id]) => id)).toEqual(['execution.run.start']);
     });
 
     it.each([
         ['missing', startResult(undefined)],
         ['malformed', startResult({ ok: false, code: 'not_a_wait_result' })],
     ] as const)('fails closed for a %s wait result without reading or redispatching the run', async (name, result) => {
-        actionExecuteMock.mockResolvedValueOnce(result);
+        mockSessionRunResult(result);
 
         await expect(generate()).resolves.toMatchObject(name === 'missing'
             ? { ok: false, runId: 'run_1', outcome: 'unknown' }
-            : { ok: false, error: 'Commit message generation failed' });
+            : { ok: false });
 
-        expect(actionExecuteMock).toHaveBeenCalledTimes(1);
+        expect(actionExecuteMock.mock.calls.map(([id]) => id)).toEqual(['execution.run.start']);
     });
 
     it('fails closed when the waited terminal run is not the run it started', async () => {
-        actionExecuteMock.mockResolvedValueOnce(startResult({
+        mockSessionRunResult(startResult({
             ok: true,
             status: 'succeeded',
             result: successfulTerminalResult('run_other').result,
@@ -228,15 +222,7 @@ describe('commitMessageGenerator', () => {
 
         await expect(generate()).resolves.toMatchObject({ ok: false, runId: 'run_1', outcome: 'unknown' });
 
-        expect(actionExecuteMock).toHaveBeenCalledTimes(1);
+        expect(actionExecuteMock.mock.calls.map(([id]) => id)).toEqual(['execution.run.start']);
     });
 
-    it('rejects contradictory terminal observation instead of applying a suggestion', async () => {
-        actionExecuteMock.mockResolvedValueOnce(startResult({ ok: true, status: 'succeeded', result: successfulTerminalResult().result }))
-            .mockResolvedValueOnce({ ok: true, result: {
-                ...successfulTerminalResult().result,
-                run: { ...successfulTerminalResult().result.run, status: 'failed' },
-            } });
-        expect(await generate()).toMatchObject({ ok: false, runId: 'run_1', outcome: 'unknown' });
-    });
 });

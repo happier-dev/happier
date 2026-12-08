@@ -32,16 +32,10 @@ export async function runMcpServeCommand(
   reloadConfiguration();
   if (explicitServerSelection) {
     const target = explicitServerSelection.homeTarget;
-    await applyResolvedServerSelection({
-      ...explicitServerSelection,
-      serverUrl: target.canonicalAuthUrl,
-      localServerUrl: target.applicationUrl === target.canonicalAuthUrl
-        ? null
-        : target.applicationUrl,
-    });
+    await applyResolvedServerSelection(explicitServerSelection);
     if (target.homeServerIdentityId) {
       const snapshot = await (deps.observeServerFeaturesSnapshot ?? observeServerFeaturesSnapshot)({
-        serverUrl: target.applicationUrl,
+        serverUrl: resolveServerHttpBaseUrl(),
         projection: 'public',
       });
       const observedIdentity = snapshot.status === 'ready'
@@ -58,46 +52,46 @@ export async function runMcpServeCommand(
   if (!credentials) {
     throw new Error('not_authenticated');
   }
-  const { machineId } = await deps.ensureMachineIdForCredentials(credentials);
-  const accountSettingsContext = await deps.bootstrapAccountSettingsContext({
-    credentials,
-    mode: 'blocking',
-    refresh: 'force',
-    honorAccountSettingsModeEnv: false,
-  });
-
-  try {
-    const actionsSettings = accountSettingsContext.settings.actionsSettingsV1;
-    if (actionsSettings && typeof actionsSettings === 'object') {
-      process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify(actionsSettings);
-    } else {
-      delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    }
-  } catch {
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-  }
-
-  const daemonControlTarget = explicitServerSelection
-    ? await deps.resolveLiveDaemonControlTargetForServer?.(
-        explicitServerSelection.activeServerId,
-      ).catch(() => null) ?? null
-    : undefined;
-  const serverFeaturesSnapshot = deps.fetchServerFeaturesSnapshot
-    ? await deps.fetchServerFeaturesSnapshot({
-        serverUrl: resolveServerHttpBaseUrl(),
-        token: credentials.token,
-      })
-    : undefined;
-  const daemonCatalog = explicitServerSelection && !daemonControlTarget
-    ? { kind: 'unavailable' as const, code: 'daemon_unavailable' }
-    : await deps.readDaemonPluginCatalog?.(
-        { selection: 'tools', ...(daemonControlTarget ? { target: daemonControlTarget } : {}) },
-      ).catch(() => ({
-        kind: 'unavailable' as const,
-        code: 'daemon_unavailable',
-      }));
-  const createExternalMcpServer = deps.createExternalMcpServer
-    ?? (await import('@/mcp/createExternalMcpServer')).createExternalMcpServer;
+  const [
+    { machineId },
+    _accountSettings,
+    serverFeaturesSnapshot,
+    { daemonControlTarget, daemonCatalog },
+    createExternalMcpServer,
+  ] = await Promise.all([
+    deps.ensureMachineIdForCredentials(credentials),
+    deps.bootstrapAccountSettingsContext({
+      credentials,
+      mode: 'blocking',
+      refresh: 'force',
+      honorAccountSettingsModeEnv: false,
+    }),
+    deps.fetchServerFeaturesSnapshot
+      ? deps.fetchServerFeaturesSnapshot({
+          serverUrl: resolveServerHttpBaseUrl(),
+          token: credentials.token,
+        })
+      : Promise.resolve(undefined),
+    (async () => {
+      const target = explicitServerSelection
+        ? await deps.resolveLiveDaemonControlTargetForServer?.(
+            explicitServerSelection.activeServerId,
+          ).catch(() => null) ?? null
+        : undefined;
+      const catalog = explicitServerSelection && !target
+        ? { kind: 'unavailable' as const, code: 'daemon_unavailable' }
+        : await deps.readDaemonPluginCatalog?.(
+            { selection: 'tools', ...(target ? { target } : {}) },
+          ).catch(() => ({
+            kind: 'unavailable' as const,
+            code: 'daemon_unavailable',
+          }));
+      return { daemonControlTarget: target, daemonCatalog: catalog };
+    })(),
+    deps.createExternalMcpServer
+      ? Promise.resolve(deps.createExternalMcpServer)
+      : import('@/mcp/createExternalMcpServer').then((m) => m.createExternalMcpServer),
+  ]);
   const { mcp } = createExternalMcpServer({
     credentials,
     defaultSessionId,

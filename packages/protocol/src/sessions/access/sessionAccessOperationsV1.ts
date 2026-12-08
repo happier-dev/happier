@@ -1,41 +1,28 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { TeamCredentialRouteV1Schema } from '../../teams/credentials/resourceV1.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { TeamCredentialRouteV1Schema } from '../../teams/credentials/deliveryV1.js';
+import { AccountPqEnrollmentFactsV1Schema } from '../../crypto/accountPqEnrollment.js';
+import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
+import { PrivateLabelReadV1Schema } from '../../crypto/privateLabelSchemaV1.js';
 import { PrincipalRefV1Schema, TeamPrincipalRefV1Schema, GroupPrincipalRefV1Schema } from '../../teams/principal.js';
+import { TeamGroupNameProjectionV1Schema } from '../../teams/groupLabel.js';
 import { SessionAccessGrantV1Schema, SessionAccessLevelV1Schema, SessionGrantMutationV1Schema, type SessionAccessLevelV1 } from './sessionAccessGrantV1.js';
 import { SessionAccessAccountSummaryV1Schema } from './sessionAccessPrincipalV1.js';
 import { TeamExternalSharingPolicyV1Schema } from '../../teams/team.js';
+import { TeamAcceptedAuthenticationV1Schema } from '../../auth/teamAuthenticationPolicy.js';
 import {
   gainsSessionAccessDelegationCapabilityV1,
   SessionEffectiveAccessV1Schema,
   type SessionAccessGrantCapabilityValueV1,
 } from './sessionEffectiveAccessV1.js';
-import {
-  SESSION_RESPONSIBILITY_ASSIGNEE_UNAVAILABLE_V1,
-  SESSION_RESPONSIBILITY_CANDIDATES_INVALID_CURSOR_V1,
-} from './sessionResponsibilityV1.js';
+import { SessionAccessErrorCodeV1Schema, type SessionAccessErrorCodeV1 } from './sessionAccessErrorCodeV1.js';
+export { SessionAccessErrorCodeV1Schema, type SessionAccessErrorCodeV1 } from './sessionAccessErrorCodeV1.js';
 
-export const SessionAccessErrorCodeV1Schema = lazyZodSchema(() => z.enum([
-  'session_access_forbidden', 'session_access_session_not_found',
-  'session_access_subject_not_found', 'session_access_subject_ineligible',
-  'session_access_owner_grant_invalid', 'session_access_self_grant_invalid',
-  'session_access_permission_delegation_forbidden', 'session_access_permission_delegation_requires_edit',
-  'session_access_team_policy_required',
-  'session_initial_access_creator_mismatch',
-  'session_access_authentication_required',
-  'session_access_authentication_unavailable',
-  'session_access_external_sharing_requires_team_admin',
-  'session_access_external_sharing_disabled',
-  // The exact Home's `sharing.session` decision is not enabled, so it serves no
-  // access-bearing operation. A Home configuration answer, never an update requirement.
-  'session_access_sharing_unavailable',
-  'session_access_invalid_recipient_envelope',
-  SESSION_RESPONSIBILITY_ASSIGNEE_UNAVAILABLE_V1,
-  SESSION_RESPONSIBILITY_CANDIDATES_INVALID_CURSOR_V1,
-  'invalid_request', 'data_key_not_required',
-  'recipient_envelope_required', 'recipient_key_unavailable',
-]));
-export type SessionAccessErrorCodeV1 = z.infer<typeof SessionAccessErrorCodeV1Schema>;
+/** A Team that can satisfy this member's refused grant inspection. */
+export const SessionAccessGrantListSignInRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('session_access_authentication_required'),
+  signInTeamId: z.string().check(z.minLength(1)),
+}));
 
 /** Manager-only preview of the current context policy; the grant writer rechecks at commit. */
 export const SessionAccessCandidatesInspectRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -56,7 +43,7 @@ export type SessionAccessCandidatesInspectResponseV1 = z.infer<typeof SessionAcc
 export const SessionAccessPrincipalSummaryV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   SessionAccessAccountSummaryV1Schema,
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TeamPrincipalRefV1Schema, { name: z.string() })),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(GroupPrincipalRefV1Schema, { name: z.string(), teamName: z.string() })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(GroupPrincipalRefV1Schema, { name: TeamGroupNameProjectionV1Schema, teamName: z.string() })),
 ]));
 export type SessionAccessPrincipalSummaryV1 = z.infer<typeof SessionAccessPrincipalSummaryV1Schema>;
 
@@ -83,10 +70,26 @@ export const SessionAccessCreationDecisionV1Schema = lazyZodSchema(() => z.stric
 }));
 export type SessionAccessCreationDecisionV1 = z.infer<typeof SessionAccessCreationDecisionV1Schema>;
 
+/**
+ * Why a member cannot start a Session in this Team with their current sign-in:
+ * the same refusal the Session write gives, so the draft says it before the
+ * person tries. Only a member of the Team receives it.
+ */
+export const SessionAccessCreationRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  teamId: z.string().check(z.minLength(1)),
+  teamName: z.string(),
+  code: z.enum(['session_access_authentication_required', 'session_access_authentication_unavailable']),
+  /** The sign-ins this Team accepts, as its members already read them in the Team's policy. */
+  accepted: z.array(TeamAcceptedAuthenticationV1Schema),
+}));
+export type SessionAccessCreationRefusalV1 = z.infer<typeof SessionAccessCreationRefusalV1Schema>;
+
 export const ResolveSessionAccessPrincipalsResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   principals: z.array(SessionAccessPrincipalSummaryV1Schema),
   creationDecision: z.optional(z.nullable(SessionAccessCreationDecisionV1Schema)),
+  creationRefusal: z.optional(SessionAccessCreationRefusalV1Schema),
 }));
 export type ResolveSessionAccessPrincipalsResponseV1 = z.infer<typeof ResolveSessionAccessPrincipalsResponseV1Schema>;
 
@@ -188,6 +191,19 @@ export const SessionAccessGrantsListRequestV1Schema = lazyZodSchema(() => z.stri
 }));
 export type SessionAccessGrantsListRequestV1 = z.infer<typeof SessionAccessGrantsListRequestV1Schema>;
 
+/** Exact private preparation on the access-grants transport, separate from roster inspection. */
+export const PrepareSessionGrantRecipientRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: SessionAccessGrantsListRequestV1Schema.shape.sessionId,
+  recipientAccountId: z.string().check(z.minLength(1)),
+  prepareRecipientEnvelope: z.literal(true),
+}));
+export const PrepareSessionGrantRecipientResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
+  recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
+  pqEnrollment: AccountPqCurrentBindingProofSchema,
+}));
+export type PrepareSessionGrantRecipientResponseV1 = z.infer<typeof PrepareSessionGrantRecipientResponseV1Schema>;
+
 /**
  * One Team credential selection this Session keeps only while the named Team
  * still holds the standing it has now.
@@ -198,15 +214,15 @@ export type SessionAccessGrantsListRequestV1 = z.infer<typeof SessionAccessGrant
  * either confirmation claiming a consequence the other one causes.
  *
  * It is a consequence preview, never an admission fact: the credential admission
- * repeats every decision in its own transaction and still fails closed. Only the
- * resource's display name travels, so an access edit can say what stops working
- * without disclosing the credential itself.
+ * repeats every decision in its own transaction and still fails closed. The
+ * preview carries only the viewer's recipient projection. The UI opens that
+ * label locally under the resource binding; the Home never learns its text.
  */
 export const SessionTeamCredentialBindingConsequenceV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string().check(z.minLength(1)),
   teamId: z.string().check(z.minLength(1)),
-  displayName: z.string(),
   policy: z.enum(['team_visibility_required', 'team_context_required']),
+  displayName: PrivateLabelReadV1Schema,
 }));
 export type SessionTeamCredentialBindingConsequenceV1 = z.infer<typeof SessionTeamCredentialBindingConsequenceV1Schema>;
 
@@ -274,5 +290,11 @@ export const SetSessionAccessContextRequestV1Schema = lazyZodSchema(() => z.stri
 export type SetSessionAccessContextRequestV1 = z.infer<typeof SetSessionAccessContextRequestV1Schema>;
 export const SetSessionAccessContextResponseV1Schema = lazyZodSchema(() => z.strictObject({
   changed: z.boolean(), primaryTeamId: z.nullable(z.string().check(z.minLength(1))),
+  /** Direct Team grants after the operation. Older Homes omit this projection. */
+  teamGrants: z.optional(z.array(z.strictObject({
+    teamId: TeamPrincipalRefV1Schema.shape.teamId,
+    name: z.string(),
+    accessLevel: SessionAccessLevelV1Schema,
+  }))),
 }));
 export type SetSessionAccessContextResponseV1 = z.infer<typeof SetSessionAccessContextResponseV1Schema>;

@@ -1,11 +1,19 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ReviewCommentV1 } from '@happier-dev/protocol';
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { renderScreen, reviewCommentLabelsFixture } from '@/dev/testkit';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 
 import { ReviewCommentsList } from './ReviewCommentsList';
+import { ReviewCommentThreadRow } from './ReviewCommentThread';
+import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
+
+// Native recycler layout is the boundary; the list, threads and cards remain real.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 
 vi.mock('@/components/ui/text/Text', async () => {
     const { createUiTextModuleMock } = await import('@/dev/testkit/mocks/uiText');
@@ -47,6 +55,26 @@ function comment(overrides: Partial<ReviewCommentV1> = {}): ReviewCommentV1 {
 const labels = reviewCommentLabelsFixture;
 
 describe('ReviewCommentsList', () => {
+    it('renders only the expanded thread row and still refreshes changed comments', async () => {
+        const comments = ['first', 'second', 'third'].map(id => comment({ id, body: `${id}\n\nSummary.\n\nDetail for ${id}.` }));
+        const counter = createCommittedFiberRenderCounter();
+        let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        const render = (rows: readonly ReviewCommentV1[]) => <React.Profiler id="comments" onRender={() => {
+            if (readRoot) counter.onCommitRoot(readRoot());
+        }}><ReviewCommentsList comments={rows} labels={labels} /></React.Profiler>;
+        const screen = await renderScreen(render(comments));
+        readRoot = readTestRendererRoot(screen.tree.root);
+        counter.start();
+        await screen.pressByTestIdAsync('review-comment-first-fold');
+        expect(screen.getTextContent()).toContain('Detail for first.');
+        expect(counter.read().rendersFor(ReviewCommentThreadRow)).toBe(1);
+        counter.start();
+        await screen.update(render(comments.map(row => row.id === 'second' ? { ...row, body: 'Updated second comment' } : row)));
+        expect(screen.getTextContent()).toContain('Updated second comment');
+        expect(screen.getTextContent()).toContain('Detail for first.');
+        expect(counter.read().rendersFor(ReviewCommentThreadRow)).toBe(1);
+        await screen.unmount();
+    });
     it('renders durable comments and redacted history state', async () => {
         const screen = await renderScreen(
             <ReviewCommentsList

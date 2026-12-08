@@ -1,6 +1,7 @@
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
@@ -25,8 +26,8 @@ import {
     type WorkflowReferenceOption,
 } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
-import { WorkflowPurposeGlyph } from '@/components/workflows/presentation/WorkflowPurposeGlyph';
-import { WORKFLOW_EDITOR_TOUCH_POINTER, workflowEditorStyles } from './workflowEditorStyles';
+import { WorkflowBuiltinMark } from '@/components/workflows/presentation/WorkflowBuiltinMark';
+import { workflowEditorStyles } from './workflowEditorStyles';
 
 /** What the Add menu asks its list to insert: a structure or Agent step by kind, or a step-kind seed. */
 export type WorkflowAddBlockRequest =
@@ -51,25 +52,85 @@ export function WorkflowAddBlockMenu(props: Readonly<{
      * `row`: the end-of-list "+ Add". `inserter`: the gap between two blocks —
      * a hairline with a centred (+), revealed on hover or keyboard focus, and
      * shown on touch while a block in this list is selected (`revealed`). Both
-     * open the same menu at the exact insertion position the caller binds.
+     * open the same menu at the exact insertion position the caller binds. `connection`: the canvas's
+     * (+) on a line between two cards, always shown while authoring.
      */
-    variant?: 'row' | 'inserter';
+    variant?: 'row' | 'inserter' | 'connection';
     revealed?: boolean;
     /** `row` only: the host's own bar holds Add (a phone), so this row offers only Start from an example. */
     examplesOnly?: boolean;
+    /**
+     * `verb`: what a one-step sentence does (D10 "Automate this…"): Run a command, Send a message to a session,
+     * Start a session, then Another step › with every workflow step Action. The host replaces its one step.
+     */
+    purpose?: 'add' | 'verb';
+    /** A host that draws its own Add (the Sentence view's "Add another step" chip); the menu stays this one. */
+    renderTrigger?: (trigger: Readonly<{ open: boolean; toggle: () => void; anchorRef: React.RefObject<View | null> }>) => React.ReactNode;
     testID?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
+    const touchPrimaryPointer = useHappierTouchPrimaryPointer(Platform.OS);
     const anchorRef = React.useRef<View>(null);
     const examplesAnchorRef = React.useRef<View>(null);
     const [open, setOpen] = React.useState(false);
     const [examplesOpen, setExamplesOpen] = React.useState(false);
     const close = React.useCallback(() => setOpen(false), []);
 
+    if (props.renderTrigger !== undefined) {
+        return (
+            <>
+                {props.renderTrigger({ open, toggle: () => setOpen((value) => !value), anchorRef })}
+                {open ? (
+                    <WorkflowAddBlockMenuPopover
+                        composerScope={props.composerScope}
+                        anchorRef={anchorRef}
+                        onAdd={props.onAdd}
+                        onClose={close}
+                        {...(props.purpose === undefined ? {} : { purpose: props.purpose })}
+                        {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
+                        {...(props.testID === undefined ? {} : { testID: props.testID })}
+                    />
+                ) : null}
+            </>
+        );
+    }
+
+    if (props.variant === 'connection') {
+        return (
+            <View ref={anchorRef} collapsable={false}>
+                <HappierPressable
+                    testID={props.testID}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('workflows.editor.addAccessibility')}
+                    accessibilityHint={props.scopeLabel}
+                    onPress={() => setOpen((value) => !value)}
+                    expanded={open}
+                    hasPopup="menu"
+                    style={(state) => [workflowEditorStyles.connectionAdd,
+                        open || state.hovered ? workflowEditorStyles.connectionTarget : null,
+                        state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
+                        focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
+                >
+                    <Icon name="plus" size={ICON_SIZE.xxs} color={theme.colors.text.secondary} />
+                </HappierPressable>
+                {open ? (
+                    <WorkflowAddBlockMenuPopover
+                        composerScope={props.composerScope}
+                        anchorRef={anchorRef}
+                        onAdd={props.onAdd}
+                        onClose={close}
+                        {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
+                        {...(props.testID === undefined ? {} : { testID: props.testID })}
+                    />
+                ) : null}
+            </View>
+        );
+    }
+
     if (props.variant === 'inserter') {
         // Under a finger a hidden inserter is inert: its target overlaps its neighbours' edges so the
         // gap stays the document's rhythm (lab P1), and it must never take a tap meant for them.
-        const inert = WORKFLOW_EDITOR_TOUCH_POINTER && !open && props.revealed !== true;
+        const inert = touchPrimaryPointer && !open && props.revealed !== true;
         return (
             <View ref={anchorRef} collapsable={false} style={workflowEditorStyles.inserterSlot}
                 pointerEvents={inert ? 'none' : 'auto'}
@@ -148,17 +209,26 @@ export function WorkflowAddBlockMenu(props: Readonly<{
     );
 }
 
-/** The open menu: mounted only while open, so its catalog and library reads happen on demand. */
+/** The root consumes Action presets. Workflow choices are read when their step or root search needs them. */
 function WorkflowAddBlockMenuPopover(props: Readonly<{
     composerScope?: AuthoringComposerScope;
     anchorRef: React.RefObject<View | null>;
     onAdd: (request: WorkflowAddBlockRequest) => void;
     onClose: () => void;
+    purpose?: 'add' | 'verb';
     currentWorkflowRef?: string | null;
     testID?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const library = useWorkflowReferenceLibrary();
+    const [activeStepId, setActiveStepId] = React.useState<string | null>(null);
+    const [searching, setSearching] = React.useState(false);
+    const onActiveStepChange = React.useCallback((step: SelectionListStep) => {
+        setActiveStepId(step.id);
+        setSearching(false);
+    }, []);
+    const onChangeInputValue = React.useCallback((input: string) => setSearching(input.trim().length > 0), []);
+    const searchingRoot = activeStepId === 'add-root' && searching;
+    const library = useWorkflowReferenceLibrary({ enabled: activeStepId === 'add-workflow' || searchingRoot });
     const libraryOptions = library.options;
     const catalog = useWorkflowActionCatalog(props.composerScope);
     const { onAdd, onClose } = props;
@@ -173,9 +243,9 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             return {
                 id: optionId(`workflow:${option.ref}`),
                 label: option.title,
-                icon: () => option.purpose === undefined
+                icon: () => option.icon === undefined
                     ? <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.workflow} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-                    : <WorkflowPurposeGlyph purpose={option.purpose} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+                    : <WorkflowBuiltinMark icon={option.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
                 ...(option.unavailableReason !== undefined ? { subtitle: option.unavailableReason, disabled: true } : self
                     ? { subtitle: t('workflows.page.blocks.selfRef', { workflow: option.title }), disabled: true }
                     : {}),
@@ -215,19 +285,34 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             id: optionId(`action:${spec.id}`),
             label: spec.title,
             searchText: spec.id,
-            subtitle: spec.description?.trim() || spec.plugin?.title,
+            subtitle: spec.projectionError ? t('workflows.page.blocks.actionUnavailable', { action: spec.title }) : spec.description?.trim() || spec.plugin?.title,
+            // A picker row says what the Action does in a glance; its whole description is on the step it adds.
+            subtitleLines: 2,
+            disabled: spec.projectionError !== undefined,
             icon: () => <Icon name={spec.plugin ? resolvePluginContributedActionIconName(spec.plugin.icon) : spec.icon ?? 'lightning'}
                 size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
-            rightAccessory: <Text numberOfLines={1} style={{ ...Typography.variant('meta'), color: theme.colors.text.tertiary }}>
-                {spec.plugin?.title ?? spec.sourceLabel ?? t('workflows.actionTitles.host')}
-            </Text>,
-            onSelect: add({ kind: 'action', actionId: spec.id }),
+            // Host Actions sit under the host's own section title, so a row names its source only when it adds
+            // something (a plugin, or where a host Action reaches: "Phone").
+            ...(spec.plugin || spec.sourceLabel ? { rightAccessory: <Text numberOfLines={1} style={{ ...Typography.variant('meta'), color: theme.colors.text.tertiary }}>
+                {spec.plugin?.title ?? spec.sourceLabel}
+            </Text> } : {}),
+            onSelect: spec.projectionError ? undefined : add({ kind: 'action', actionId: spec.id }),
         });
+        const actionDiscoveryLabel = catalog.phase === 'loading' ? t('common.loading') : undefined;
         const actionsStep: SelectionListStep = {
             id: 'add-action',
             title: t('workflows.page.blocks.menuAction'),
             inputPlaceholder: t('workflows.page.blocks.actionSearch'),
+            emptyStateLabel: actionDiscoveryLabel,
             sections: [
+                ...(catalog.phase === 'error' ? [{
+                    kind: 'static' as const,
+                    id: 'retry-actions',
+                    title: t('workflows.actionTitles.host'),
+                    resultHint: t('workflows.page.blocks.actionCatalogLoadFailed'),
+                    action: { testID: optionId('action-retry'), label: t('common.retry'), onPress: catalog.retry },
+                    options: [],
+                }] : []),
                 { kind: 'static', id: 'host-actions', title: t('workflows.actionTitles.host'),
                     options: catalog.specs.filter((spec) => !spec.plugin).map(actionOption) },
                 ...(catalog.specs.some((spec) => spec.plugin) ? [{
@@ -243,10 +328,52 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             const spec = catalog.specs.find((candidate) => candidate.id === actionId);
             return spec === undefined ? [] : [{ ...actionOption(spec), id: optionId(suffix) }];
         });
+        const actionSearch = {
+            kind: 'dynamic' as const, id: 'action-search', title: t('workflows.page.blocks.menuAction'),
+            resolverKey: JSON.stringify(catalog.specs),
+            visibleWhen: (input: string) => input.trim().length > 0,
+            debounceMs: 0, loadingSkeletonRows: 0,
+            resolve: async () => ({ options: catalog.specs.map(actionOption) }),
+        };
+        if (props.purpose === 'verb') {
+            const verbIcon = (name: React.ComponentProps<typeof Icon>['name']) => () => <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+            // A verb is the Action's own preset. While the catalog doesn't list that Action here (still reading, or this
+            // Machine's Actions unreadable) the verb stays in the menu, unavailable, saying why: verbs never vanish.
+            const verbPreset = (actionId: string, verb: 'command' | 'message', icon: React.ComponentProps<typeof Icon>['name']): SelectionListOption => {
+                const spec = catalog.specs.find((candidate) => candidate.id === actionId);
+                const label = t(`workflows.sentence.verbs.${verb}Menu`);
+                if (spec === undefined || spec.projectionError !== undefined) return { id: optionId(`verb-${verb}`), label, icon: verbIcon(icon),
+                    disabled: true, subtitle: catalog.phase === 'loading' ? t('common.loading')
+                        : t('workflows.page.blocks.actionUnavailable', { action: label }) };
+                const { rightAccessory: _source, ...option } = actionOption(spec);
+                return { ...option, id: optionId(`verb-${verb}`), label, subtitle: t(`workflows.sentence.verbs.${verb}Sub`), icon: verbIcon(icon) };
+            };
+            return {
+                id: 'verb-root',
+                title: t('workflows.sentence.verbs.title'),
+                inputPlaceholder: t('common.search'),
+                emptyStateLabel: actionDiscoveryLabel,
+                searchAcrossSections: true,
+                sections: [
+                    { kind: 'static', id: 'verbs', options: [
+                        verbPreset('machines.command.run', 'command', 'terminal'),
+                        verbPreset('session.message.send', 'message', 'chat-circle'),
+                        { id: optionId('verb-session'), label: t('workflows.sentence.verbs.sessionMenu'), subtitle: t('workflows.sentence.verbs.sessionSub'),
+                            icon: verbIcon('sparkle'), onSelect: add({ kind: 'step' }) },
+                    ] },
+                    { kind: 'static', id: 'another', options: [
+                        { id: optionId('verb-another'), label: t('workflows.sentence.verbs.anotherMenu'), subtitle: t('workflows.sentence.verbs.anotherSub'),
+                            subtitleLines: 2, icon: verbIcon(WORKFLOW_BLOCK_KIND_GLYPH.action), openStep: actionsStep },
+                    ] },
+                    actionSearch,
+                ],
+            };
+        }
         return {
             id: 'add-root',
             title: t('workflows.editor.add'),
             inputPlaceholder: t('common.search'),
+            emptyStateLabel: actionDiscoveryLabel,
             searchAcrossSections: true,
             sections: [
                 {
@@ -271,33 +398,28 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                         { id: optionId('if'), label: t('workflows.editor.addIf'), subtitle: t('workflows.page.blocks.ifSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.if} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'if' }) },
                     ],
                 },
-                {
+                ...(searchingRoot ? [{
                     // Typing a workflow's name finds it here too, not only behind "Run a workflow ›" (DESIGN-9 N45).
-                    kind: 'dynamic', id: 'workflow-search', title: t('workflows.page.blocks.menuRun'),
-                    resolverKey: JSON.stringify(libraryOptions),
-                    visibleWhen: (input) => input.trim().length > 0,
-                    debounceMs: 0, loadingSkeletonRows: 0,
-                    resolve: async () => ({ options: [...listBuiltinWorkflowReferenceOptions(), ...libraryOptions].map(workflowOption) }),
-                },
-                {
-                    kind: 'dynamic', id: 'action-search', title: t('workflows.page.blocks.menuAction'),
-                    resolverKey: JSON.stringify(catalog.specs),
-                    visibleWhen: (input) => input.trim().length > 0,
-                    debounceMs: 0, loadingSkeletonRows: 0,
-                    resolve: async () => ({ options: catalog.specs.map(actionOption) }),
-                },
+                    kind: 'static' as const, id: 'workflow-search', title: t('workflows.page.blocks.menuRun'),
+                    options: [...listBuiltinWorkflowReferenceOptions(), ...libraryOptions].map(workflowOption),
+                }] : []),
+                actionSearch,
             ],
         };
-    }, [libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.retry, library.status,
-        catalog.specs, onAdd, onClose, props.currentWorkflowRef, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
+    }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.retry, library.status,
+        catalog.specs, catalog.phase, catalog.retry, onAdd, onClose, props.currentWorkflowRef, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
 
     return (
         <AgentInputSelectionListPopover
             open
             anchorRef={props.anchorRef}
             rootStep={rootStep}
+            onActiveStepChange={onActiveStepChange}
+            onChangeInputValue={onChangeInputValue}
             optionPresentation="menu"
-            heightBehavior="fixedToMaxHeight"
+            // The editor's Add keeps one steady viewport across its submenus; the sentence's short verb list sizes
+            // to its rows (lab builder:v:verbs) instead of hanging an empty box under four choices.
+            heightBehavior={props.purpose === 'verb' ? 'stabilizedContentHeight' : 'fixedToMaxHeight'}
             onSelect={() => {
                 // Each option's own `onSelect` is the action source and closes the menu.
             }}

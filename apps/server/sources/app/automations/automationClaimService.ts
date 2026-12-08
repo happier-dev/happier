@@ -1,21 +1,40 @@
+import { decodeStoredText } from '@/storage/storedContent';
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
-import { afterTx, inTx, transactionResult, type Tx } from "@/storage/inTx";
-import { isPrismaErrorCode } from "@/storage/prisma";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
+import { db } from "@/storage/db";
+import type { AutomationV3WorkerAssignmentsResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
-import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerClaimReceiptRunSchema, AutomationV3WorkerClaimedAutomationSchema, AutomationV3WorkerClaimedRunSchema, type AutomationV3WorkerClaimResponse, type AutomationV3WorkerClaimedAutomation, type AutomationV3WorkerClaimReceiptRun, type AutomationV3WorkerClaimedRun } from '@happier-dev/protocol/automations/automationApiV3';
+import { projectWorkflowRunKeysFromOwnerInTx } from "@/app/workflows/workflowRunAccess";
+import { projectWorkflowRunSummary } from "@/app/workflows/workflowRunService";
+import type { WorkflowRunSummaryV1 } from "@happier-dev/protocol/workflows/workflowProgressV1";
+import type { WorkflowRunRecipientCensusResponseV1 } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
+import { AutomationV3WorkerClaimReceiptRunSchema, AutomationV3WorkerClaimedAutomationSchema, AutomationV3WorkerClaimedRunSchema, type AutomationV3WorkerClaimResponse, type AutomationV3WorkerClaimedAutomation, type AutomationV3WorkerClaimReceiptRun, type AutomationV3WorkerClaimedRun } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseWorkflowStoredContentEnvelopeV1, validateWorkflowStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
-import { emitAutomationRunTransition, emitAutomationRunUpdatedToMachineOnly } from "./automationChangePublisher";
+import { emitAutomationRunTransition, emitAutomationRunUpdatedToMachineOnly, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
 import { lockScopedAutomationTriggerInTx } from "./automationScopedTrigger";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
-import { captureAutomationAccountCurrentnessAfterPublication, fetchAutomationAccountCurrentnessWitnessTx } from "./automationAccountCurrentness";
+import {
+    buildAutomationRuleOccupancyWhere,
+    buildAutomationRunClaimEligibilityBaseWhere,
+    leasedAutomationRunClaimWhere,
+    readAutomationRunClaimEligibilityWhereInTx,
+} from './automationRunClaimEligibility';
+import { expectedRunTriggerCauseWhere, tryClaimAutomationRunInTx } from './automationRunClaim';
+import {
+    fetchAutomationAccountCurrentnessWitnessTx,
+    projectAutomationAccountCurrentnessWitnessFromFence,
+} from "./automationAccountCurrentness";
 import { freezeAutomationRunInput } from "./automationRunAdmissionService";
 import {
     automationRunCauseSelect,
@@ -45,26 +64,48 @@ import {
     resolveAutomationRecipeFeaturePolicy,
     type AutomationRecipeFeaturePolicy,
 } from "./automationRecipeFeaturePolicy";
+import {
+    resolveWorkerLeaseExpiresAt,
+    workerLeaseActiveWhere,
+} from "@/app/workers/workerLeaseContract";
 
 type ClaimCandidateState = "queued" | "claimed" | "running" | "pause_requested";
+
+const PROJECTED_V3_CLAIM_RESULT = Symbol("projectedAutomationV3ClaimReceiptResult");
+
+type ProjectedAutomationV3ClaimReceiptResult = Readonly<{
+    accountId?: string;
+    run: AutomationV3WorkerClaimedRun | null;
+    automation: AutomationV3WorkerClaimedAutomation | null;
+}>;
 
 type AutomationClaimResult = Readonly<{
     run: AutomationClaimRun | null;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1 | null;
+    workflowSnapshot?: Readonly<{
+        run: WorkflowRunSummaryV1;
+        keyCensus: WorkflowRunRecipientCensusResponseV1;
+        checkpointEnvelope: null;
+        resultEnvelope: null;
+    }>;
     /** Exact frozen V3 wire payload when this result rejoins a receipt. */
     receiptReplay?: Readonly<{
         run: AutomationV3WorkerClaimedRun;
         automation: AutomationV3WorkerClaimedAutomation | null;
     }>;
+    [PROJECTED_V3_CLAIM_RESULT]?: ProjectedAutomationV3ClaimReceiptResult;
 }>;
 
 type AutomationClaimRun = Prisma.AutomationRunGetPayload<{
     select: typeof automationRunWithAutomationSelect;
-}> & Readonly<{ triggerRetired?: boolean; recipeKind?: "legacy" | "workflow-v2"; causeWorkDepth?: number;
-    lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }> }>;
+}> & Readonly<{ triggerRetired?: boolean; recipeKind?: "legacy" | "workflow-v2" | "action-v1"; causeWorkDepth?: number;
+    lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }>;
+    machineAdmission?: AutomationV3WorkerClaimedRun['machineAdmission'] }>;
 
-function recipeKindForClaimRun(run: Pick<AutomationClaimRun, "workflowCustodyState">): "legacy" | "workflow-v2" {
-    return run.workflowCustodyState !== null ? "workflow-v2" : "legacy";
+function recipeKindForClaimRun(run: Pick<AutomationClaimRun, "workflowCustodyState" | "executionInputEnvelope">): "legacy" | "workflow-v2" | "action-v1" {
+    if (run.workflowCustodyState !== null) return "workflow-v2";
+    const recipe = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
+    return recipe.kind === "available" && recipe.recipe.target.kind === "contributedAction" ? "action-v1" : "legacy";
 }
 
 function assertAutomationClaimRun(
@@ -112,6 +153,14 @@ function projectAutomationV3ClaimReceiptResult(
     result: AutomationClaimResult,
     accountId?: string,
 ): Readonly<{ v: 2; run: AutomationV3WorkerClaimedRun | null; automation: AutomationV3WorkerClaimedAutomation | null }> {
+    const cached = result[PROJECTED_V3_CLAIM_RESULT];
+    if (cached && (accountId === undefined || cached.accountId === accountId)) {
+        return {
+            v: 2,
+            run: cached.run,
+            automation: cached.automation,
+        };
+    }
     if (result.receiptReplay) {
         return {
             v: 2,
@@ -121,75 +170,83 @@ function projectAutomationV3ClaimReceiptResult(
     }
     if (!result.run) return { v: 2, run: null, automation: null };
     if (result.run.originKind === "direct") {
-        return {
-            v: 2,
-            run: AutomationV3WorkerClaimedRunSchema.parse({
-                id: result.run.id,
-                automationId: null,
-                leaseExpiresAt: result.run.leaseExpiresAt?.getTime(),
-                attempt: result.run.attempt,
-                revision: result.run.revision,
-                ...(result.run.workflowResumeRequestedRevision === null ? {} : {
-                    workflowResumeRequestedRevision: result.run.workflowResumeRequestedRevision,
-                }),
-                recipeKind: "workflow-v2",
-                origin: {
-                    kind: "direct",
-                    ...(result.run.originSessionId === null ? {} : { originSessionId: result.run.originSessionId }),
-                },
-                workflowAcceptedSnapshotEnvelope: result.run.workflowAcceptedSnapshotEnvelope,
-                triggerId: null,
-                triggerRetired: false,
-            }),
-            automation: null,
-        };
-    }
-    assertAutomationClaimRun(result.run);
-    const cause = decodeAutomationRunCause(result.run);
-    return {
-        v: 2,
-        run: AutomationV3WorkerClaimedRunSchema.parse({
+        if (!result.run.leaseExpiresAt) throw new Error("Direct workflow claim requires leaseExpiresAt");
+        if (result.run.workflowAcceptedSnapshotEnvelope === null) throw new Error("Direct workflow claim requires workflowAcceptedSnapshotEnvelope");
+        const run: AutomationV3WorkerClaimedRun = {
             id: result.run.id,
-            automationId: result.run.automationId,
-            leaseExpiresAt: result.run.leaseExpiresAt?.getTime(),
-            triggerId: result.run.triggerId,
-            triggerRetired: result.run.triggerRetired ?? false,
+            automationId: null,
+            leaseExpiresAt: result.run.leaseExpiresAt.getTime(),
             attempt: result.run.attempt,
             revision: result.run.revision,
             ...(result.run.workflowResumeRequestedRevision === null ? {} : {
                 workflowResumeRequestedRevision: result.run.workflowResumeRequestedRevision,
             }),
-            recipeKind: result.run.recipeKind ?? recipeKindForClaimRun(result.run),
-            executionInputEnvelope: result.run.executionInputEnvelope,
-            ...(result.run.workflowAcceptedSnapshotEnvelope === null ? {} : {
-                workflowAcceptedSnapshotEnvelope: result.run.workflowAcceptedSnapshotEnvelope,
-            }),
-            ...(result.run.workflowCustodyState !== null
-                ? { automationEvidenceEnvelope: result.run.triggerEvidenceEnvelope }
-                : {}),
-            cause,
-            causeWorkDepth: result.run.causeWorkDepth,
-            ...(result.run.lastSucceededRun ? { lastSucceededRun: result.run.lastSucceededRun } : {}),
-            ...(cause.kind === "conversation"
-                && result.run.replyHandoffState === "awaitingResult"
-                && typeof result.run.replyHandoffId === "string"
-                && result.run.replyHandoffId.trim().length > 0
-                ? {
-                    resultDelivery: {
-                        kind: "finalResult" as const,
-                        accountId: accountId ?? result.run.accountId,
-                        handoffId: result.run.replyHandoffId,
-                    },
-                }
-                : {}),
+            recipeKind: "workflow-v2",
+            ...(result.run.machineAdmission ? { machineAdmission: result.run.machineAdmission } : {}),
+            origin: {
+                kind: "direct",
+                ...(result.run.originSessionId === null ? {} : { originSessionId: result.run.originSessionId }),
+            },
+            workflowAcceptedSnapshotEnvelope: result.run.workflowAcceptedSnapshotEnvelope,
+            triggerId: null,
+            triggerRetired: false,
+        };
+        return {
+            v: 2,
+            run,
+            automation: null,
+        };
+    }
+    assertAutomationClaimRun(result.run);
+    if (!result.run.leaseExpiresAt) throw new Error("Automation claim requires leaseExpiresAt");
+    const cause = decodeAutomationRunCause(result.run);
+    const run: AutomationV3WorkerClaimedRun = {
+        id: result.run.id,
+        automationId: result.run.automationId,
+        leaseExpiresAt: result.run.leaseExpiresAt.getTime(),
+        triggerId: result.run.triggerId as AutomationV3WorkerClaimedRun['triggerId'],
+        triggerRetired: result.run.triggerRetired ?? false,
+        attempt: result.run.attempt,
+        revision: result.run.revision,
+        ...(result.run.workflowResumeRequestedRevision === null ? {} : {
+            workflowResumeRequestedRevision: result.run.workflowResumeRequestedRevision,
         }),
-        automation: AutomationV3WorkerClaimedAutomationSchema.parse({
-            id: result.run.automation.id,
-            name: result.run.automation.name,
-            enabled: result.run.automation.enabled,
-            workflowDefinitionId: result.run.automation.workflowDefinitionId,
-            scopeSessionId: result.run.automation.scopeSessionId,
+        recipeKind: result.run.recipeKind ?? recipeKindForClaimRun(result.run),
+        ...(result.run.machineAdmission ? { machineAdmission: result.run.machineAdmission } : {}),
+        executionInputEnvelope: result.run.executionInputEnvelope,
+        ...(result.run.workflowAcceptedSnapshotEnvelope === null ? {} : {
+            workflowAcceptedSnapshotEnvelope: result.run.workflowAcceptedSnapshotEnvelope,
         }),
+        ...(result.run.workflowCustodyState !== null
+            ? { automationEvidenceEnvelope: result.run.triggerEvidenceEnvelope }
+            : {}),
+        cause,
+        causeWorkDepth: result.run.causeWorkDepth,
+        ...(result.run.lastSucceededRun ? { lastSucceededRun: result.run.lastSucceededRun } : {}),
+        ...(cause.kind === "conversation"
+            && result.run.replyHandoffState === "awaitingResult"
+            && typeof result.run.replyHandoffId === "string"
+            && result.run.replyHandoffId.trim().length > 0
+            ? {
+                resultDelivery: {
+                    kind: "finalResult" as const,
+                    accountId: accountId ?? result.run.accountId,
+                    handoffId: result.run.replyHandoffId,
+                },
+            }
+            : {}),
+    };
+    const automation: AutomationV3WorkerClaimedAutomation = {
+        id: result.run.automation.id,
+        name: result.run.automation.name,
+        enabled: result.run.automation.enabled,
+        workflowDefinitionId: result.run.automation.workflowDefinitionId,
+        scopeSessionId: result.run.automation.scopeSessionId,
+    };
+    return {
+        v: 2,
+        run,
+        automation,
     };
 }
 
@@ -203,8 +260,9 @@ function projectAutomationV3ClaimReceiptResult(
  * on replay. Replay therefore re-reads the envelope from the Run row and
  * validates it under the current Account content witness instead.
  */
-function serializeAutomationClaimReceiptResultV2(result: AutomationClaimResult): string {
-    const projected = projectAutomationV3ClaimReceiptResult(result);
+function serializeProjectedAutomationClaimReceiptResultV2(
+    projected: Readonly<{ v: 2; run: AutomationV3WorkerClaimedRun | null; automation: AutomationV3WorkerClaimedAutomation | null }>,
+): string {
     if (projected.run === null) return JSON.stringify(projected);
     if (projected.run.automationId === null) {
         return JSON.stringify({
@@ -265,11 +323,11 @@ export function toAutomationV3WorkerClaimResponse(
     accountId?: string,
 ): AutomationV3WorkerClaimResponse {
     const projected = projectAutomationV3ClaimReceiptResult(result, accountId);
-    return AutomationV3WorkerClaimResponseSchema.parse({
+    return {
         run: projected.run,
         automation: projected.automation,
         accountCurrentness: projected.run ? result.accountCurrentness : null,
-    });
+    };
 }
 
 function isClaimCandidateState(state: string): state is ClaimCandidateState {
@@ -290,7 +348,7 @@ function hasClaimableFrozenRecipe(params: {
     workflowCustodyState?: string | null;
     retainedV2OriginKind?: "scheduled" | "manual";
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-
+    parsedRecipe?: ReturnType<typeof parseAutomationRunExecutionRecipeV1>;
 }): boolean {
     if (params.originKind === "direct") {
         if (params.workflowAcceptedSnapshotEnvelope === null) return false;
@@ -314,7 +372,7 @@ function hasClaimableFrozenRecipe(params: {
             mode: params.accountCurrentness.mode,
         }).kind === "available";
     }
-    const strictRecipe = parseAutomationRunExecutionRecipeV1(params.executionInputEnvelope);
+    const strictRecipe = params.parsedRecipe ?? parseAutomationRunExecutionRecipeV1(params.executionInputEnvelope);
     if (strictRecipe.kind === "available") {
         return validateAutomationRunExecutionRecipeOuterV1({
             recipe: strictRecipe.recipe,
@@ -332,10 +390,11 @@ function hasClaimableFrozenRecipe(params: {
 }
 
 export function resolveClaimLeaseExpiresAt(params: { now: Date; leaseDurationMs: number }): Date {
-    const leaseMs = Number.isFinite(params.leaseDurationMs)
-        ? Math.min(Math.max(Math.floor(params.leaseDurationMs), 5_000), 15 * 60_000)
-        : 30_000;
-    return new Date(params.now.getTime() + leaseMs);
+    return resolveWorkerLeaseExpiresAt({
+        now: params.now,
+        leaseDurationMs: params.leaseDurationMs,
+        defaultDurationMs: 30_000,
+    });
 }
 
 export function isRunClaimableState(params: {
@@ -349,14 +408,34 @@ export function isRunClaimableState(params: {
     return params.leaseExpiresAt.getTime() < params.now.getTime();
 }
 
-function runAssignmentClaimWhere(machineId: string) {
-    return { some: { machineId } };
-}
-
-function expectedRunTriggerCauseWhere(expectedTriggerKind?: AutomationTriggerKind) {
-    return expectedTriggerKind
-        ? { causeKind: "trigger" as const, causeTriggerKind: expectedTriggerKind }
-        : {};
+/**
+ * Retained direct Runs have no Automation assignment row. Expose only their
+ * lease/due wake facts through catch-up; the fresh claim still admits recipe,
+ * Account and current Machine authority before changing custody.
+ */
+export async function listDirectRunClaimDeadlines(params: Readonly<{
+    accountId: string;
+    machineId: string;
+    recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
+}>): Promise<NonNullable<AutomationV3WorkerAssignmentsResponse['directRunClaimDeadlines']>> {
+    const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
+    if (!recipeFeaturePolicy.workflowsEnabled) return [];
+    const runs = await db.automationRun.findMany({
+        where: {
+            accountId: params.accountId,
+            originKind: "direct",
+            workflowCustodyState: { not: null },
+            leaseExpiresAt: { not: null },
+            ...leasedAutomationRunClaimWhere(params.machineId),
+        },
+        select: { id: true, dueAt: true, leaseExpiresAt: true },
+        orderBy: { id: "asc" },
+    });
+    return runs.flatMap(run => run.leaseExpiresAt === null ? [] : [{
+        runId: run.id,
+        // Claim eligibility follows workerLeaseContract: dueAt <= now and leaseExpiresAt <= now.
+        nextClaimAt: Math.max(run.dueAt.getTime(), run.leaseExpiresAt.getTime()),
+    }]);
 }
 
 /**
@@ -368,8 +447,9 @@ function hasExactDerivedAssignmentIndex(
         executionInputEnvelope: string | null;
         assignments: readonly Readonly<{ machineId: string }>[];
     }>,
+    parsedRecipe?: ReturnType<typeof parseAutomationRunExecutionRecipeV1>,
 ): boolean {
-    const parsed = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
+    const parsed = parsedRecipe ?? parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
     if (parsed.kind !== "available") return true;
     const recipeIds = [...parsed.recipe.assignmentMachineIds].sort();
     const indexIds = run.assignments.map((assignment) => assignment.machineId).sort();
@@ -378,94 +458,92 @@ function hasExactDerivedAssignmentIndex(
 }
 
 /**
- * The claim-candidate read: exactly the frozen state, immutable cause, and
- * recipe-derived assignment facts the claim decision consumes. The claimed
- * Run's full shape is re-read through the canonical Run select after the CAS.
+ * The claim-candidate read: frozen state, immutable cause, assignment facts, and
+ * canonical Run projection columns so the winning CAS needs no post-update re-read.
  */
 const automationClaimCandidateSelect = {
-    ...automationRunCauseSelect,
-    id: true,
-    automationId: true,
-    originKind: true,
-    workflowAcceptedSnapshotEnvelope: true,
-    workflowResumeRequestedRevision: true,
-    state: true,
-    revision: true,
-    attempt: true,
-    executionDispatchState: true,
-    executionAttempt: true,
-    executionInputEnvelope: true,
-    workflowCustodyState: true,
-    automation: { select: { scopeSessionId: true } },
-    leaseExpiresAt: true,
-    dueAt: true,
-    assignments: { select: { machineId: true } },
+    ...automationRunWithAutomationSelect,
+    managedCreationId: true,
+    sourceArtifactId: true,
+    visibleTeamId: true,
+    automationScopeCaptured: true,
+    automationScopeSessionId: true,
+    originDeliveryAckRevision: true,
+    attentionSeenFailureAt: true,
+    workflowCheckpointEnvelope: true,
+    workflowCheckpointEnvelopeBytes: true,
+    automation: {
+        select: {
+            ...automationRunWithAutomationSelect.automation.select,
+            maxConcurrentRuns: true,
+        },
+    },
+    assignments: {
+        select: {
+            machineId: true,
+            priority: true,
+            admittedMachineInstallationId: true,
+            admittedMachineRole: true,
+        },
+        orderBy: [{ priority: "desc" as const }, { machineId: "asc" as const }],
+    },
 } satisfies Prisma.AutomationRunSelect;
 
-/** Reads only frozen Run state and the recipe-derived assignment index. */
-async function findClaimCandidates(params: {
+type ClaimCandidateRow = Prisma.AutomationRunGetPayload<{
+    select: typeof automationClaimCandidateSelect;
+}>;
+const CLAIM_CANDIDATE_PAGE_SIZE = 8;
+
+type ClaimCandidateDiscoveryRow = Readonly<{ id: string }>;
+type FindClaimCandidatesParams = Readonly<{
     tx: Tx;
     accountId: string;
     machineId: string;
     now: Date;
-    limit: number;
     runIds?: readonly string[];
+    skip?: number;
+    take?: number;
     expectedTriggerKind?: AutomationTriggerKind;
-
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
-    scope?: "session_scoped" | "workflow";
-}) {
-    if (params.scope === "workflow" && !params.recipeFeaturePolicy.workflowsEnabled) return [];
+    scope?: "session_scoped" | "workflow" | "execution";
+    admittedMachineInstallationId?: string | null;
+    allowUnboundMachineAssignment?: boolean;
+}>;
+
+/** Reads only frozen Run state and the recipe-derived assignment index. */
+async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<{ idsOnly: true }>): Promise<ClaimCandidateDiscoveryRow[]>;
+async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<{ idsOnly?: false }>): Promise<ClaimCandidateRow[]>;
+async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<{ idsOnly?: boolean }>): Promise<ClaimCandidateDiscoveryRow[] | ClaimCandidateRow[]> {
     if (params.runIds?.length === 0) return [];
-    const activeScoped = await params.tx.automationRun.findMany({
-        where: { accountId: params.accountId, triggerId: { not: null },
-            automation: { is: { scopeSessionId: { not: null } } },
-            state: { notIn: ["queued", ...AUTOMATION_RUN_TERMINAL_STATES] } },
-        select: { triggerId: true }, distinct: ["triggerId"],
-    });
-    const activeTriggerIds = activeScoped.flatMap((run) => run.triggerId ? [run.triggerId] : []);
+    const eligibility = params.runIds !== undefined
+        ? buildAutomationRunClaimEligibilityBaseWhere(params)
+        : await readAutomationRunClaimEligibilityWhereInTx(params.tx, params);
+    if (eligibility === null) return [];
+    const where: Prisma.AutomationRunWhereInput = {
+        ...eligibility,
+        ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
+        ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
+    };
+    const orderBy: Prisma.AutomationRunOrderByWithRelationInput[] = [
+        { automation: { priority: { sort: "desc", nulls: "last" } } },
+        { dueAt: "asc" }, { createdAt: "asc" }, { id: "asc" },
+    ];
+    const pagination = {
+        ...(params.skip !== undefined ? { skip: params.skip } : {}),
+        ...(params.take !== undefined ? { take: params.take } : {}),
+    };
+    if (params.idsOnly) {
+        return await params.tx.automationRun.findMany({
+            where,
+            orderBy,
+            ...pagination,
+            select: { id: true },
+        });
+    }
     return await params.tx.automationRun.findMany({
-        where: {
-            accountId: params.accountId,
-            ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
-            ...(params.scope === "session_scoped" ? { automation: { is: { scopeSessionId: { not: null } } } } : {}),
-            ...(params.scope === "workflow" ? { AND: [{ OR: [
-                { workflowCustodyState: { not: null } },
-                { workflowCustodyState: null, originKind: "automation",
-                    ...automationRunWithoutExecutionWhere,
-                    OR: [{ causeKind: "manual" }, { causeKind: "trigger", causeTriggerKind: "schedule" }] },
-            ] }] } : {}),
-            dueAt: { lte: params.now },
-            ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
-            ...(!params.recipeFeaturePolicy.workflowsEnabled
-                ? { workflowCustodyState: null }
-                : {}),
-            OR: [
-                {
-                    state: "queued",
-                    assignments: runAssignmentClaimWhere(params.machineId),
-                    ...(activeTriggerIds.length ? { OR: [{ triggerId: null }, { triggerId: { notIn: activeTriggerIds } }] } : {}),
-                },
-                {
-                    state: "claimed",
-                    leaseExpiresAt: { lt: params.now },
-                    assignments: runAssignmentClaimWhere(params.machineId),
-                },
-                {
-                    state: "running",
-                    leaseExpiresAt: { lt: params.now },
-                    assignments: runAssignmentClaimWhere(params.machineId),
-                },
-                {
-                    state: "pause_requested",
-                    workflowCustodyState: "pending",
-                    leaseExpiresAt: { lt: params.now },
-                    assignments: runAssignmentClaimWhere(params.machineId),
-                },
-            ],
-        },
-        orderBy: [{ dueAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-        take: params.limit,
+        where,
+        orderBy,
+        ...pagination,
         select: automationClaimCandidateSelect,
     });
 }
@@ -506,140 +584,92 @@ async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonly<{
     return frozen;
 }
 
-async function tryClaimRun(params: {
-    tx: Tx;
-    runId: string;
-    previousState: string;
-    expectedRunRevision: number;
-    executionInputEnvelope: string | null;
-    firstFreeze?: Readonly<{ executionInputEnvelope: string; workflowDefinitionEnvelope: string | null }>;
-    now: Date;
-    machineId: string;
-    leaseExpiresAt: Date;
-    normalizeNullExecutionDispatchState?: boolean;
-    expectedTriggerKind?: AutomationTriggerKind;
-}) {
-    if (params.previousState === "queued") {
-        return await params.tx.automationRun.updateMany({
-            where: {
-                ...(params.firstFreeze ? { ...automationRunWithoutExecutionWhere, workflowCustodyState: null } : {}),
-                id: params.runId,
-                state: "queued",
-                revision: params.expectedRunRevision,
-                executionInputEnvelope: params.executionInputEnvelope,
-                ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
-                assignments: runAssignmentClaimWhere(params.machineId),
-            },
-            data: {
-                ...(params.firstFreeze ? { executionInputEnvelope: params.firstFreeze.executionInputEnvelope,
-                    ...(params.firstFreeze.workflowDefinitionEnvelope !== null ? { workflowCustodyState: "pending" } : {}) } : {}),
-                state: "claimed",
-                workflowResumeRequestedRevision: null,
-                claimedAt: params.now,
-                claimedByMachineId: params.machineId,
-                leaseExpiresAt: params.leaseExpiresAt,
-                attempt: { increment: 1 },
-                revision: { increment: 1 },
-            },
-        });
-    }
-
-    const previousState = params.previousState === "pause_requested"
-        ? "pause_requested"
-        : params.previousState === "running" ? "running" : "claimed";
-    return await params.tx.automationRun.updateMany({
-        where: {
-            ...(params.firstFreeze ? { ...automationRunWithoutExecutionWhere, workflowCustodyState: null } : {}),
-            id: params.runId,
-            state: previousState,
-            leaseExpiresAt: { lt: params.now },
-            revision: params.expectedRunRevision,
-            executionInputEnvelope: params.executionInputEnvelope,
-            ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
-            ...(params.normalizeNullExecutionDispatchState
-                ? { executionDispatchState: null }
-                : {}),
-            assignments: runAssignmentClaimWhere(params.machineId),
-        },
-        data: {
-            ...(params.firstFreeze ? { executionInputEnvelope: params.firstFreeze.executionInputEnvelope,
-                ...(params.firstFreeze.workflowDefinitionEnvelope !== null ? { workflowCustodyState: "pending" } : {}) } : {}),
-            state: previousState === "pause_requested" ? "pause_requested" : "claimed",
-            workflowResumeRequestedRevision: null,
-            claimedAt: params.now,
-            claimedByMachineId: params.machineId,
-            leaseExpiresAt: params.leaseExpiresAt,
-            ...(params.normalizeNullExecutionDispatchState
-                ? { executionDispatchState: "notStarted" }
-                : {}),
-            attempt: { increment: 1 },
-            revision: { increment: 1 },
-        },
-    });
-}
-
-async function fetchClaimedRun(tx: Tx, runId: string): Promise<AutomationClaimRun | null> {
-    const row = await tx.automationRun.findUnique({
-        where: { id: runId },
-        select: automationRunWithAutomationSelect,
-    });
-
-    if (!row) return null;
-    return row;
-}
-
 async function projectClaimedRunWithTriggerCurrentness(
     tx: Tx,
     run: AutomationClaimRun,
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null,
 ): Promise<AutomationClaimRun> {
     if (run.originKind === "direct") return { ...run, triggerRetired: false };
     assertAutomationClaimRun(run);
-    const currentTrigger = run.triggerId === null
-        ? null
-        : await tx.automationTrigger.findFirst({
-            where: {
-                id: run.triggerId,
-                automationId: run.automationId,
-                deletedAt: null,
-            },
-            select: { id: true },
-        });
+    const [currentTrigger, lastSucceeded] = await Promise.all([
+        run.triggerId === null
+            ? Promise.resolve(null)
+            : tx.automationTrigger.findFirst({
+                where: {
+                    id: run.triggerId,
+                    automationId: run.automationId,
+                    deletedAt: null,
+                },
+                select: { id: true },
+            }),
+        readLastSucceededTriggerRunTx(tx, run, accountCurrentness),
+    ]);
     return {
         ...run,
         triggerRetired: run.triggerId !== null && currentTrigger === null,
-        ...await readLastSucceededTriggerRunTx(tx, run),
+        ...lastSucceeded,
     };
+}
+
+const succeededCheckpointRowSelect = {
+    id: true,
+    workflowCheckpointEnvelope: true,
+    workflowCheckpointEnvelopeBytes: true,
+} satisfies Prisma.AutomationRunSelect;
+
+async function projectSucceededCheckpointTx(
+    tx: Tx,
+    params: Readonly<{
+        accountId: string;
+        previous: Prisma.AutomationRunGetPayload<{ select: typeof succeededCheckpointRowSelect }>;
+        accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null;
+    }>,
+): Promise<Readonly<{ runId: string; checkpointEnvelope: string }> | undefined> {
+    const checkpointEnvelope = decodeStoredText(params.previous.workflowCheckpointEnvelope, params.previous.workflowCheckpointEnvelopeBytes);
+    if (!checkpointEnvelope) return undefined;
+    const witness = params.accountCurrentness !== undefined
+        ? params.accountCurrentness
+        : await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
+    const parsed = parseWorkflowStoredContentEnvelopeV1(checkpointEnvelope);
+    if (!witness || parsed === null
+        || validateWorkflowStoredEnvelopeOuterForModeV1({ mode: witness.mode,
+            binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.previous.id },
+            envelope: parsed,
+        }).kind !== "available") return undefined;
+    return { runId: params.previous.id, checkpointEnvelope };
 }
 
 /** Private checkpoint bytes always come from their transition-managed Run owner. */
 async function readSucceededCheckpointTx(tx: Tx, params: Readonly<{
     accountId: string; runId: string; triggerId: string;
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null;
 }>): Promise<Readonly<{ runId: string; checkpointEnvelope: string }> | undefined> {
     const previous = await tx.automationRun.findFirst({
         where: { id: params.runId, accountId: params.accountId, triggerId: params.triggerId, state: "succeeded" },
-        select: { id: true, workflowCheckpointEnvelope: true },
+        select: succeededCheckpointRowSelect,
     });
-    if (!previous?.workflowCheckpointEnvelope) return undefined;
-    const witness = await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
-    const parsed = parseWorkflowStoredContentEnvelopeV1(previous.workflowCheckpointEnvelope);
-    if (!witness || parsed === null
-        || validateWorkflowStoredEnvelopeOuterForModeV1({ mode: witness.mode,
-            binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: previous.id },
-            envelope: parsed,
-        }).kind !== "available") return undefined;
-    return { runId: previous.id, checkpointEnvelope: previous.workflowCheckpointEnvelope };
+    return previous
+        ? await projectSucceededCheckpointTx(tx, { accountId: params.accountId, previous, accountCurrentness: params.accountCurrentness })
+        : undefined;
 }
 
-async function readLastSucceededTriggerRunTx(tx: Tx, run: AutomationClaimRun) {
+async function readLastSucceededTriggerRunTx(
+    tx: Tx,
+    run: AutomationClaimRun,
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null,
+) {
     if (run.triggerId === null || run.automation?.scopeSessionId == null) return {};
     // Do not filter missing checkpoints: an uncertified latest success means always review.
     const previous = await tx.automationRun.findFirst({
         where: { accountId: run.accountId, triggerId: run.triggerId, state: "succeeded" },
-        orderBy: [{ finishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }], select: { id: true },
+        orderBy: [{ finishedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+        select: succeededCheckpointRowSelect,
     });
     if (!previous) return {};
-    const lastSucceededRun = await readSucceededCheckpointTx(tx, {
-        accountId: run.accountId, runId: previous.id, triggerId: run.triggerId,
+    const lastSucceededRun = await projectSucceededCheckpointTx(tx, {
+        accountId: run.accountId,
+        previous,
+        accountCurrentness,
     });
     return lastSucceededRun ? { lastSucceededRun } : {};
 }
@@ -695,7 +725,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
     claimRequestNonceDigest: string;
     now: Date;
     expectedTriggerKind?: AutomationTriggerKind;
-    recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null;
 }>): Promise<AutomationClaimResult | undefined> {
     const receipt = await params.tx.automationWorkerClaimReceipt.findUnique({
         where: { id: params.claimRequestNonceDigest },
@@ -726,7 +756,6 @@ async function resolveClaimReceiptTx(params: Readonly<{
     const automation = committedResult.result.automation;
     if (
         !run
-        || (!params.recipeFeaturePolicy.workflowsEnabled && run.recipeKind === "workflow-v2")
         || (run.automationId !== null && !automation)
         || (run.automationId === null && automation !== null)
         || (params.expectedTriggerKind !== undefined && (
@@ -767,10 +796,12 @@ async function resolveClaimReceiptTx(params: Readonly<{
         : run.automationId !== null && run.cause.kind === "trigger" && run.cause.triggerKind === "schedule"
             ? "scheduled" as const
             : undefined;
-    const replayWitness = await fetchAutomationAccountCurrentnessWitnessTx(
-        params.tx,
-        params.accountId,
-    );
+    const replayWitness = params.accountCurrentness !== undefined
+        ? params.accountCurrentness
+        : await fetchAutomationAccountCurrentnessWitnessTx(
+            params.tx,
+            params.accountId,
+        );
     if (!replayWitness || !hasClaimableFrozenRecipe({
         accountId: params.accountId,
         runId: run.id,
@@ -783,7 +814,10 @@ async function resolveClaimReceiptTx(params: Readonly<{
     })) return { run: null, accountCurrentness: null };
     const lastSucceededRun = run.automationId !== null && run.lastSucceededRun && run.triggerId !== null
         ? await readSucceededCheckpointTx(params.tx, {
-            accountId: params.accountId, runId: run.lastSucceededRun.runId, triggerId: run.triggerId,
+            accountId: params.accountId,
+            runId: run.lastSucceededRun.runId,
+            triggerId: run.triggerId,
+            accountCurrentness: replayWitness,
         }) : undefined;
     return {
         run: null,
@@ -819,6 +853,7 @@ async function createClaimReceiptTx(params: Readonly<{
     expiresAt: Date;
     result: AutomationClaimResult;
 }>): Promise<AutomationClaimResult> {
+    const projected = projectAutomationV3ClaimReceiptResult(params.result, params.accountId);
     try {
         await params.tx.automationWorkerClaimReceipt.create({
             data: {
@@ -826,7 +861,7 @@ async function createClaimReceiptTx(params: Readonly<{
                 accountId: params.accountId,
                 machineId: params.machineId,
                 machineInstallationId: params.machineInstallationId,
-                claimResultJson: serializeAutomationClaimReceiptResultV2(params.result),
+                claimResultJson: serializeProjectedAutomationClaimReceiptResultV2(projected),
                 expiresAt: params.expiresAt,
             },
         });
@@ -836,7 +871,14 @@ async function createClaimReceiptTx(params: Readonly<{
         }
         throw error;
     }
-    return params.result;
+    return Object.defineProperty({ ...params.result }, PROJECTED_V3_CLAIM_RESULT, {
+        value: {
+            accountId: params.accountId,
+            run: projected.run,
+            automation: projected.automation,
+        } satisfies ProjectedAutomationV3ClaimReceiptResult,
+        enumerable: false,
+    });
 }
 
 export async function claimAutomationRun(params: {
@@ -847,37 +889,101 @@ export async function claimAutomationRun(params: {
 
     /** Exact signed HTTP claim identity; direct service callers may omit a receipt. */
     claimRequest?: AutomationClaimRequest;
+    /** Pre-verified Machine snapshot from publisher-proof admission to avoid a duplicate Machine read. */
+    verifiedMachine?: Readonly<{
+        accountId: string;
+        kind: string;
+        installationId: string;
+        encryptionMode: string | null;
+    }>;
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
-    scope?: "session_scoped" | "workflow";
+    scope?: "session_scoped" | "workflow" | "execution";
+    /** Project the initial attempt-1 Workflow snapshot inside the same claim transaction. */
+    includeInitialWorkflowSnapshot?: boolean;
 }): Promise<AutomationClaimResult> {
     const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
     const execute = async (): Promise<AutomationClaimResult> => await inTx(async (tx) => {
-        const candidateSearch = {
-            tx,
-            accountId: params.accountId,
-            machineId: params.machineId,
-            limit: 25,
-            expectedTriggerKind: params.expectedTriggerKind,
-            recipeFeaturePolicy,
-            scope: params.scope,
-        };
-        // Discover one bounded page before locking its composed publication
-        // audience, rather than censusing every assigned nonterminal Run
-        // before claim eligibility is known.
-        const discovered = await findClaimCandidates({ ...candidateSearch, now: new Date() });
-        const candidateRunIds = discovered.map(candidate => candidate.id);
+        let machineCustodianAccountId: string | null = null;
+        let machineInstallationId: string | null = null;
+        let machineEncryptionMode: EffectiveAccountEncryptionMode | null = null;
         const readCurrentMachineClaimTime = async () => {
-            const machine = await tx.machine.findFirst({
-                where: { accountId: params.accountId, id: params.machineId, ...persistentMachineWhere,
-                    revokedAt: null, replacedByMachineId: null },
-                select: { id: true, installationId: true },
-            });
             const now = new Date();
+            if (params.verifiedMachine) {
+                if (
+                    params.verifiedMachine.kind !== persistentMachineWhere.kind
+                    || (!(params.scope === "workflow" && params.claimRequest) && params.verifiedMachine.accountId !== params.accountId)
+                ) {
+                    return null;
+                }
+                machineCustodianAccountId = params.verifiedMachine.accountId;
+                machineInstallationId = params.verifiedMachine.installationId;
+                const mode = resolveEffectiveAccountEncryptionModeFromAccountRow({
+                    encryptionMode: params.verifiedMachine.encryptionMode,
+                });
+                machineEncryptionMode = mode.status === "ready" ? mode.mode : null;
+                return !params.claimRequest || (
+                    params.verifiedMachine.installationId === params.claimRequest.machineInstallationId
+                    && params.claimRequest.expiresAt.getTime() > now.getTime()
+                ) ? now : null;
+            }
+            const machine = await tx.machine.findFirst({
+                where: { ...(params.scope === 'workflow' && params.claimRequest ? {} : { accountId: params.accountId }), id: params.machineId, ...persistentMachineWhere,
+                    revokedAt: null, replacedByMachineId: null },
+                select: { id: true, accountId: true, installationId: true,
+                    account: { select: { encryptionMode: true } } },
+            });
+            machineCustodianAccountId = machine?.accountId ?? null;
+            machineInstallationId = machine?.installationId ?? null;
+            const mode = machine?.account && resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
+            machineEncryptionMode = mode?.status === 'ready' ? mode.mode : null;
             return machine && (!params.claimRequest || (
                 machine.installationId === params.claimRequest.machineInstallationId
                 && params.claimRequest.expiresAt.getTime() > now.getTime()
             )) ? now : null;
         };
+        const initialClaimTime = await readCurrentMachineClaimTime();
+        if (!initialClaimTime) return { run: null, accountCurrentness: null };
+        const candidateSearch = {
+            tx,
+            accountId: params.accountId,
+            machineId: params.machineId,
+            expectedTriggerKind: params.expectedTriggerKind,
+            recipeFeaturePolicy,
+            scope: params.scope,
+            admittedMachineInstallationId: machineInstallationId,
+            allowUnboundMachineAssignment: machineCustodianAccountId === params.accountId,
+        };
+        // SQLite serializes writers at BEGIN IMMEDIATE and acquireWorkflowPublicationLocksInTx
+        // is a no-op, so one full candidate read suffices without a second post-lock pass.
+        // Page in bounded chunks so draining a large queued backlog stays O(N) instead of O(N^2),
+        // while continuing to subsequent pages if every candidate in a page is skipped/invalid.
+        const singlePassDiscovery = getDbProviderFromEnv(process.env, "postgres") === "sqlite";
+        let preloadedCandidates: ClaimCandidateRow[] | undefined;
+        let candidateRunIds: string[];
+        let discoveredCount = 0;
+        if (singlePassDiscovery) {
+            preloadedCandidates = await findClaimCandidates({
+                ...candidateSearch,
+                now: initialClaimTime,
+                skip: 0,
+                take: CLAIM_CANDIDATE_PAGE_SIZE,
+            });
+            candidateRunIds = preloadedCandidates.map(candidate => candidate.id);
+            discoveredCount = preloadedCandidates.length;
+        } else {
+            // Discover the first bounded cohort before locking its publication audience.
+            // If every candidate in the first page is skipped/invalid, subsequent pages
+            // continue below so invalid candidates never impose a semantic ceiling.
+            const discovered = await findClaimCandidates({
+                ...candidateSearch,
+                now: new Date(),
+                idsOnly: true,
+                skip: 0,
+                take: CLAIM_CANDIDATE_PAGE_SIZE,
+            });
+            candidateRunIds = discovered.map(candidate => candidate.id);
+            discoveredCount = discovered.length;
+        }
         const claimRequestNonceDigest = params.claimRequest
             ? deriveClaimRequestNonceDigest({
                 machineId: params.machineId,
@@ -907,17 +1013,30 @@ export async function claimAutomationRun(params: {
                 ? await tx.automationWorkerClaimReceipt.findUnique({ where: { id: claimRequestNonceDigest }, select: { id: true } })
                 : null;
             if (!receipt) {
-                if (!await readCurrentMachineClaimTime()) return { run: null, accountCurrentness: null };
                 return await settleClaimRequest({ run: null, accountCurrentness: null });
             }
         }
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: candidateRunIds });
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId: params.accountId,
+            runIds: candidateRunIds,
+            includeWatchers: "if_schedule_cause",
+            includeFollowDestinations: false,
+            includeManagedWakes: false,
+            includeLegacyPendingInputSessions: false,
+            includeWorkflowRunRecipients: false,
+        });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status === "account_not_found") {
             return { run: null, accountCurrentness: null };
         }
-        const now = await readCurrentMachineClaimTime();
-        if (!now) return { run: null, accountCurrentness: null };
+        const fencedCurrentness = projectAutomationAccountCurrentnessWitnessFromFence(accountFence);
+        if (machineCustodianAccountId === params.accountId && fencedCurrentness) {
+            machineEncryptionMode = fencedCurrentness.mode;
+        }
+        const now = new Date();
+        if (params.claimRequest && params.claimRequest.expiresAt.getTime() <= now.getTime()) {
+            return { run: null, accountCurrentness: null };
+        }
         if (claimRequestNonceDigest) {
             const replayed = await resolveClaimReceiptTx({
                 tx,
@@ -927,35 +1046,75 @@ export async function claimAutomationRun(params: {
                 claimRequestNonceDigest,
                 now,
                 expectedTriggerKind: params.expectedTriggerKind,
-                recipeFeaturePolicy,
+                accountCurrentness: fencedCurrentness,
             });
             if (replayed !== undefined) return replayed;
         }
-        if (accountFence.status !== "ready") {
+        if (accountFence.status !== "ready" || !fencedCurrentness) {
             return await settleClaimRequest({ run: null, accountCurrentness: null });
         }
         const leaseExpiresAt = resolveClaimLeaseExpiresAt({ now, leaseDurationMs: params.leaseDurationMs });
 
-        // Discovery preceded the publication and Account-mode fences. Re-read
-        // eligibility under those locks, using only the captured IDs: a new
-        // page could introduce an audience that this transaction never locked.
-        const candidates = await findClaimCandidates({
+        // Discovery preceded the publication and Account-mode fences on row-locking
+        // providers. Re-read eligibility under those locks, using only the captured IDs.
+        let candidates = preloadedCandidates ?? await findClaimCandidates({
             ...candidateSearch,
+            admittedMachineInstallationId: machineInstallationId,
             now,
             runIds: candidateRunIds,
         });
+        const seenCandidateIds = new Set<string>(candidateRunIds);
+        let discoverySkip = discoveredCount;
+        let mayHaveMoreCandidates = discoveredCount === CLAIM_CANDIDATE_PAGE_SIZE;
 
+        const cappedRulesAtCapacity = new Map<string, boolean>();
+        const scopedTriggerState = new Map<string, "unscoped" | "scoped_unchecked" | "scoped_busy" | "scoped_free">();
+        const invalidateCandidateOccupancyCaches = (candidate: ClaimCandidateRow) => {
+            if (candidate.triggerId && scopedTriggerState.get(candidate.triggerId) === "scoped_busy") {
+                scopedTriggerState.set(candidate.triggerId, "scoped_unchecked");
+            }
+            if (candidate.automationId) {
+                cappedRulesAtCapacity.delete(candidate.automationId);
+            }
+        };
+
+        while (candidates.length > 0) {
         for (let candidate of candidates) {
             const candidateState = candidate.state;
             if (candidate.triggerId) {
-                const scoped = await lockScopedAutomationTriggerInTx(tx, params.accountId, candidate.triggerId);
-                if (scoped && candidateState === "queued") {
-                    const active = await tx.automationRun.findFirst({ where: {
-                        accountId: params.accountId, triggerId: candidate.triggerId,
-                        state: { notIn: ["queued", ...AUTOMATION_RUN_TERMINAL_STATES] },
-                    }, select: { id: true } });
-                    if (active) continue;
+                let triggerState = scopedTriggerState.get(candidate.triggerId);
+                if (triggerState === undefined) {
+                    const scoped = await lockScopedAutomationTriggerInTx(tx, params.accountId, candidate.triggerId);
+                    triggerState = scoped ? "scoped_unchecked" : "unscoped";
+                    scopedTriggerState.set(candidate.triggerId, triggerState);
                 }
+                if (candidateState === "queued") {
+                    if (triggerState === "scoped_unchecked") {
+                        const active = await tx.automationRun.findFirst({ where: {
+                            accountId: params.accountId, triggerId: candidate.triggerId,
+                            state: { notIn: ["queued", ...AUTOMATION_RUN_TERMINAL_STATES] },
+                        }, select: { id: true } });
+                        triggerState = active ? "scoped_busy" : "scoped_free";
+                        scopedTriggerState.set(candidate.triggerId, triggerState);
+                    }
+                    if (triggerState === "scoped_busy") continue;
+                }
+            }
+            if (
+                candidateState === "queued"
+                && candidate.automationId !== null
+                && typeof candidate.automation?.maxConcurrentRuns === "number"
+            ) {
+                const maxConcurrentRuns = candidate.automation.maxConcurrentRuns;
+                let atCapacity = cappedRulesAtCapacity.get(candidate.automationId);
+                if (atCapacity === undefined) {
+                    const activeCount = await tx.automationRun.count({
+                        where: buildAutomationRuleOccupancyWhere(params.accountId, candidate.automationId),
+                    });
+                    atCapacity = activeCount >= maxConcurrentRuns;
+                    cappedRulesAtCapacity.set(candidate.automationId, atCapacity);
+                }
+                if (atCapacity) continue;
             }
             if (!isClaimCandidateState(candidateState)) {
                 continue;
@@ -967,13 +1126,10 @@ export async function claimAutomationRun(params: {
             })) {
                 continue;
             }
-            const preclaimCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
-            if (!preclaimCurrentness) {
-                return await settleClaimRequest({ run: null, accountCurrentness: null });
-            }
+            const preclaimCurrentness = fencedCurrentness;
             const originalExecutionInputEnvelope = candidate.executionInputEnvelope;
             let firstFreeze: Awaited<ReturnType<typeof prepareUnstartedPredecessorInputTx>> = null;
-            if (params.scope === "workflow" && candidate.workflowCustodyState === null && candidate.executionInputEnvelope === null) {
+            if ((params.scope === "workflow" || params.scope === "execution") && candidate.workflowCustodyState === null && candidate.executionInputEnvelope === null) {
                 firstFreeze = await prepareUnstartedPredecessorInputTx(tx, {
                     accountId: params.accountId, candidate, accountCurrentness: preclaimCurrentness, recipeFeaturePolicy,
                 });
@@ -984,15 +1140,30 @@ export async function claimAutomationRun(params: {
             // Frozen template bridges may enter the same Workflow admission
             // owner. Retained Session ciphertext stays held without opening or
             // inferring consent from the Automation's now-mutable definition.
-            const predecessorInput = candidate.workflowCustodyState === null && candidate.executionInputEnvelope !== null && params.scope === "workflow"
+            const parsedCandidateRecipe = parseAutomationRunExecutionRecipeV1(candidate.executionInputEnvelope);
+            const candidateRecipeKind: "legacy" | "workflow-v2" | "action-v1" = candidate.workflowCustodyState !== null
+                ? "workflow-v2"
+                : parsedCandidateRecipe.kind === "available" && parsedCandidateRecipe.recipe.target.kind === "contributedAction"
+                    ? "action-v1"
+                    : "legacy";
+            const actionRecipe = candidateRecipeKind === "action-v1";
+            const predecessorInput = !actionRecipe && candidate.workflowCustodyState === null && candidate.executionInputEnvelope !== null
+                && (params.scope === "workflow" || params.scope === "execution")
                 ? readRetainedAutomationRunExecutionInputForWorkflowAdmission({ raw: candidate.executionInputEnvelope,
                     mode: preclaimCurrentness.mode, retainedV2OriginKind: retainedV2OriginKindForRun(candidate) }) : null;
-            if (candidate.workflowCustodyState === null && params.scope === "workflow" && !predecessorInput) continue;
-            const causeWorkDepth = await readAutomationCauseWorkDepthTx(tx, { ...candidate, accountId: params.accountId,
+            if (!actionRecipe && candidate.workflowCustodyState === null
+                && (params.scope === "workflow" || params.scope === "execution") && !predecessorInput) continue;
+            // Causal depth is first-admission input. Once accepted, the Run's
+            // immutable snapshot owns it; reclaim must survive source deletion.
+            // The worker still revalidates accepted authorization before effects.
+            const causeWorkDepth = candidate.workflowCustodyState === "pending"
+                && candidate.workflowAcceptedSnapshotEnvelope !== null
+                ? undefined
+                : await readAutomationCauseWorkDepthTx(tx, { ...candidate, accountId: params.accountId,
                 // Template bridge occurrences were Account-scoped. Their
                 // immutable cause cannot acquire a later mutable Session scope.
                 ...(predecessorInput ? { automation: { scopeSessionId: null } } : {}) });
-            if (causeWorkDepth.kind === "unavailable") {
+            if (causeWorkDepth?.kind === "unavailable") {
                 if (candidateState === "queued" && candidate.automationId !== null
                     && (candidate.workflowCustodyState === null || candidate.workflowCustodyState === "pending")) {
                     await failInvalidAutomationRunBeforeClaimTx({
@@ -1006,7 +1177,7 @@ export async function claimAutomationRun(params: {
                 // Reclaim never terminalizes already-started custody from a missing source.
                 continue;
             }
-            if (!hasExactDerivedAssignmentIndex(candidate)) {
+            if (!hasExactDerivedAssignmentIndex(candidate, parsedCandidateRecipe)) {
                 if (candidateState === "queued" && candidate.automationId !== null) {
                     await failInvalidAutomationRunBeforeClaimTx({
                         tx,
@@ -1023,20 +1194,9 @@ export async function claimAutomationRun(params: {
                 continue;
             }
 
-            const parsedCandidateRecipe = parseAutomationRunExecutionRecipeV1(candidate.executionInputEnvelope);
-            const isExecutionRun = parsedCandidateRecipe.kind === "available"
-                && parsedCandidateRecipe.recipe.target.kind === "executionRun";
-
             if (
                 candidateState !== "queued" && candidateState !== "pause_requested"
-                && (
-                    candidate.executionDispatchState === "dispatchPermitted"
-                    || (
-                        isExecutionRun
-                        && candidateState === "running"
-                        && candidate.executionDispatchState === null
-                    )
-                )
+                && candidate.executionDispatchState === "dispatchPermitted"
             ) {
                 if (!isAutomationCauseRow(candidate)) continue;
                 await markAbandonedAutomationExecutionDispatchOutcomeUnknownTx({
@@ -1049,8 +1209,10 @@ export async function claimAutomationRun(params: {
                     executionInputEnvelope: candidate.executionInputEnvelope,
                     expectedExecutionDispatchState: candidate.executionDispatchState,
                     accountCurrentness: preclaimCurrentness,
+                    accountFence,
                     now,
                 });
+                invalidateCandidateOccupancyCaches(candidate);
                 continue;
             }
             if (
@@ -1065,23 +1227,27 @@ export async function claimAutomationRun(params: {
                         ? retainedV2OriginKindForRun(candidate)
                         : undefined,
                     accountCurrentness: preclaimCurrentness,
+                    parsedRecipe: parsedCandidateRecipe,
                 })
             ) {
-                if (candidate.automationId !== null && candidateState !== "pause_requested") await failInvalidAutomationRunBeforeClaimTx({
-                    tx,
-                    accountId: params.accountId,
-                    automationId: candidate.automationId,
-                    runId: candidate.id,
-                    state: candidateState,
-                    runRevision: candidate.revision,
-                    executionInputEnvelope: candidate.executionInputEnvelope,
-                    accountCurrentness: preclaimCurrentness,
-                    now,
-                });
+                if (candidate.automationId !== null && candidateState !== "pause_requested") {
+                    await failInvalidAutomationRunBeforeClaimTx({
+                        tx,
+                        accountId: params.accountId,
+                        automationId: candidate.automationId,
+                        runId: candidate.id,
+                        state: candidateState,
+                        runRevision: candidate.revision,
+                        executionInputEnvelope: candidate.executionInputEnvelope,
+                        accountCurrentness: preclaimCurrentness,
+                        now,
+                    });
+                    if (candidateState !== "queued") invalidateCandidateOccupancyCaches(candidate);
+                }
                 continue;
             }
 
-            const updated = await tryClaimRun({
+            const updated = await tryClaimAutomationRunInTx({
                 tx,
                 runId: candidate.id,
                 previousState: candidateState,
@@ -1091,20 +1257,27 @@ export async function claimAutomationRun(params: {
                 now,
                 machineId: params.machineId,
                 leaseExpiresAt,
-                normalizeNullExecutionDispatchState: isExecutionRun
-                    && candidateState === "claimed"
-                    && candidate.executionDispatchState === null,
                 expectedTriggerKind: params.expectedTriggerKind,
             });
             if (updated.count !== 1) {
                 continue;
             }
 
-            const run = await fetchClaimedRun(tx, candidate.id);
-            if (!run) {
-                continue;
-            }
-            const projectedRun = await projectClaimedRunWithTriggerCurrentness(tx, run);
+            const nextState = candidateState === "pause_requested" ? "pause_requested" : "claimed";
+            const run: AutomationClaimRun = {
+                ...candidate,
+                state: nextState,
+                workflowResumeRequestedRevision: null,
+                claimedAt: now,
+                claimedByMachineId: params.machineId,
+                leaseExpiresAt,
+                attempt: candidate.attempt + 1,
+                revision: candidate.revision + 1,
+                updatedAt: now,
+                resultEnvelope: decodeStoredText(candidate.resultEnvelope, candidate.resultEnvelopeBytes),
+                resultEnvelopeBytes: null,
+            };
+            const projectedRun = await projectClaimedRunWithTriggerCurrentness(tx, run, preclaimCurrentness);
 
             let cursor: AccountChangePublication;
             if (run.originKind === "direct") {
@@ -1115,18 +1288,13 @@ export async function claimAutomationRun(params: {
                 });
             } else {
                 assertAutomationClaimRun(run);
-                cursor = await markAccountChanged(tx, {
+                cursor = await markAutomationRunSummaryChangedTx(tx, {
                     accountId: params.accountId,
-                    kind: "automation",
-                    entityId: run.automationId,
+                    automationId: run.automationId,
+                    runId: run.id,
                 });
             }
-            const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
-            if (!accountCurrentness) {
-                // Returning after the claim would commit a Run a worker cannot
-                // safely start, so abort the transaction instead.
-                throw new Error("Automation Account currentness became unavailable during claim");
-            }
+            const accountCurrentness = preclaimCurrentness;
 
             if (candidateState === "pause_requested") {
                 // Workflow control states use the existing machine-only
@@ -1151,20 +1319,135 @@ export async function claimAutomationRun(params: {
                 });
             }
 
+            const recipeKind = projectedRun.workflowCustodyState === candidate.workflowCustodyState
+                && projectedRun.executionInputEnvelope === candidate.executionInputEnvelope
+                ? candidateRecipeKind
+                : recipeKindForClaimRun(projectedRun);
+            const assignment = candidate.assignments.find(assignment => assignment.machineId === params.machineId
+                && assignment.admittedMachineInstallationId === machineInstallationId);
+            const role = MachineAccessRoleV1Schema.safeParse(assignment?.admittedMachineRole);
+            const machineAdmission = recipeKind === "workflow-v2" && params.claimRequest
+                && role.success && machineInstallationId && machineCustodianAccountId && machineEncryptionMode ? {
+                    actorAccountId: params.accountId, custodianAccountId: machineCustodianAccountId,
+                    machineId: params.machineId, installationId: machineInstallationId,
+                    role: role.data, encryptionMode: machineEncryptionMode,
+                } : undefined;
+            let workflowSnapshot: AutomationClaimResult["workflowSnapshot"];
+            if (
+                params.includeInitialWorkflowSnapshot === true
+                && run.attempt === 1
+                && run.state === "claimed"
+                && run.workflowCustodyState !== null
+                && run.workflowAcceptedSnapshotEnvelope !== null
+                && candidate.workflowCheckpointEnvelope === null
+                && run.resultEnvelope === null
+            ) {
+                const existingInvocation = await tx.workflowRunInvocation.findFirst({
+                    where: { runId: run.id },
+                    select: { id: true },
+                });
+                if (!existingInvocation) {
+                    const keyCensus = await projectWorkflowRunKeysFromOwnerInTx(tx, {
+                        actorAccountId: params.accountId,
+                        runId: run.id,
+                        row: {
+                            accountId: run.accountId,
+                            sourceArtifactId: candidate.sourceArtifactId,
+                            visibleTeamId: candidate.visibleTeamId,
+                        },
+                        ownerAccount: {
+                            id: params.accountId,
+                            publicKey: accountFence.account.publicKey,
+                            encryptionMode: accountFence.account.encryptionMode,
+                            contentPublicKey: accountFence.account.contentPublicKey,
+                            contentPublicKeySig: accountFence.account.contentPublicKeySig,
+                            seq: accountFence.account.version,
+                        },
+                    });
+                    const ascAssignments = [...candidate.assignments]
+                        .sort((left, right) => left.priority - right.priority)
+                        .slice(0, 1)
+                        .map((item) => ({ machineId: item.machineId }));
+                    const summary = projectWorkflowRunSummary({
+                        ...candidate,
+                        state: "claimed",
+                        revision: run.revision,
+                        attempt: run.attempt,
+                        claimedByMachineId: run.claimedByMachineId,
+                        updatedAt: run.updatedAt,
+                        assignments: ascAssignments,
+                        workflowInvocations: [],
+                        _count: { workflowInvocations: 0 },
+                        invocationAttentionRequired: false,
+                        frontierContinuationAvailable: false,
+                    }, params.accountId);
+                    workflowSnapshot = {
+                        run: summary,
+                        keyCensus,
+                        checkpointEnvelope: null,
+                        resultEnvelope: null,
+                    };
+                }
+            }
             const settled = await settleClaimRequest({
-                run: { ...projectedRun, recipeKind: recipeKindForClaimRun(projectedRun),
+                run: { ...projectedRun, recipeKind, ...(machineAdmission ? { machineAdmission } : {}),
                     // The CAS consumed this request. Keep it only in this exact
                     // claim/receipt, never in the re-read mutable Run row.
                     workflowResumeRequestedRevision: candidate.workflowResumeRequestedRevision,
-                    causeWorkDepth: causeWorkDepth.workDepth },
+                    ...(causeWorkDepth?.kind === "available" ? { causeWorkDepth: causeWorkDepth.workDepth } : {}) },
                 accountCurrentness,
+                ...(workflowSnapshot ? { workflowSnapshot } : {}),
             });
-            const terminalCurrentness = captureAutomationAccountCurrentnessAfterPublication(tx, params.accountId);
-            return transactionResult(() => {
-                const accountCurrentness = terminalCurrentness.resolveResult();
-                if (!accountCurrentness) throw new Error("Automation Account currentness became unavailable during claim publication");
-                return { ...settled, accountCurrentness };
-            });
+            return settled;
+        }
+            if (!mayHaveMoreCandidates) break;
+            if (singlePassDiscovery) {
+                const nextPage = await findClaimCandidates({
+                    ...candidateSearch,
+                    admittedMachineInstallationId: machineInstallationId,
+                    now,
+                    skip: discoverySkip,
+                    take: CLAIM_CANDIDATE_PAGE_SIZE,
+                });
+                discoverySkip += nextPage.length;
+                mayHaveMoreCandidates = nextPage.length === CLAIM_CANDIDATE_PAGE_SIZE;
+                candidates = nextPage.filter((candidate) => !seenCandidateIds.has(candidate.id));
+                for (const candidate of candidates) seenCandidateIds.add(candidate.id);
+            } else {
+                const nextDiscovered = await findClaimCandidates({
+                    ...candidateSearch,
+                    admittedMachineInstallationId: machineInstallationId,
+                    now,
+                    idsOnly: true,
+                    skip: discoverySkip,
+                    take: CLAIM_CANDIDATE_PAGE_SIZE,
+                });
+                discoverySkip += nextDiscovered.length;
+                mayHaveMoreCandidates = nextDiscovered.length === CLAIM_CANDIDATE_PAGE_SIZE;
+                const nextIds = nextDiscovered
+                    .map((candidate) => candidate.id)
+                    .filter((id) => !seenCandidateIds.has(id));
+                for (const id of nextIds) seenCandidateIds.add(id);
+                if (nextIds.length === 0) {
+                    candidates = [];
+                    continue;
+                }
+                await acquireWorkflowPublicationLocksInTx(tx, {
+                    accountId: params.accountId,
+                    runIds: nextIds,
+                    includeWatchers: "if_schedule_cause",
+                    includeFollowDestinations: false,
+                    includeManagedWakes: false,
+                    includeLegacyPendingInputSessions: false,
+                    includeWorkflowRunRecipients: false,
+                });
+                candidates = await findClaimCandidates({
+                    ...candidateSearch,
+                    admittedMachineInstallationId: machineInstallationId,
+                    now,
+                    runIds: nextIds,
+                });
+            }
         }
 
         return await settleClaimRequest({ run: null, accountCurrentness: null });
@@ -1190,7 +1473,6 @@ export async function claimAutomationRun(params: {
                 claimRequestNonceDigest,
                 now: new Date(),
                 expectedTriggerKind: params.expectedTriggerKind,
-                recipeFeaturePolicy,
             });
             // A conflicting request never retries the non-idempotent effect.
             // The winner should be visible after the unique-key conflict; if a
@@ -1209,19 +1491,18 @@ export async function heartbeatAutomationRun(params: {
     expectedTriggerKind?: AutomationTriggerKind;
 
 }): Promise<{ ok: boolean; leaseExpiresAt: Date | null }> {
+    const expectedAttempt = params.attempt;
+    if (expectedAttempt === undefined) {
+        return { ok: false, leaseExpiresAt: null };
+    }
     return await inTx(async (tx) => {
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] });
+        // Lease heartbeats publish zero AccountChanges and touch no encrypted content;
+        // only the Account encryption transition fence is required to fail closed during migration.
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (accountFence.status !== "ready") return { ok: false, leaseExpiresAt: null };
 
         const now = new Date();
         const leaseExpiresAt = resolveClaimLeaseExpiresAt({ now, leaseDurationMs: params.leaseDurationMs });
-
-
-        const expectedAttempt = params.attempt;
-        if (expectedAttempt === undefined) {
-            return { ok: false, leaseExpiresAt: null };
-        }
 
         const updated = await tx.automationRun.updateMany({
             where: {
@@ -1230,7 +1511,7 @@ export async function heartbeatAutomationRun(params: {
                 claimedByMachineId: params.machineId,
                 attempt: expectedAttempt,
                 state: { in: ["claimed", "running", "pause_requested"] },
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
                 ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
             },
             data: {

@@ -1,42 +1,83 @@
-import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { connectedMetadataSourceNeedsCleanupV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
+import { readRetainedAccountSettingsRaw } from './accountSettingsRawSnapshot';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readConnectedMetadataCatalogProjection } from '@/sync/api/account/apiConnectedMetadataCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { applyConnectedMetadataCatalogSnapshot, beginConnectedMetadataCatalogLoad, getConnectedMetadataCatalog,
-    invalidateConnectedMetadataCatalogsForServer } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
+import { accountCatalogSettingsSourceChanged, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { homeAccountChangeAffectsPrivateAccountRows } from '@/sync/runtime/orchestration/changesPlanner';
+import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
+import { applyConnectedMetadataCatalogSnapshot, beginConnectedMetadataCatalogLoad, getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 
-type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
+type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; displayOnly?: boolean }>;
 const targetFor = (scope: ServerAccountScope): Target => ({ key: `connected-metadata:${serverAccountScopeKeySuffix(scope)}`, serverId: scope.serverId, scope });
 const publicationGuards = new Map<string, () => void>();
+/** Targets whose last completed read left source or history cleanup pending. */
+const sourceCleanupPending = new Set<string>();
 const loader = createScopedSnapshotLoader<Target>({
-    load: async ({ key, scope }, context) => {
+    subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
+    load: async ({ key, scope, displayOnly }, context) => {
         const guard = publicationGuards.get(key);
         try { guard?.(); } catch { return; }
         beginConnectedMetadataCatalogLoad(scope);
         return context.readWithMaintenance<Awaited<ReturnType<typeof readConnectedMetadataCatalogProjection>>>({
-            read: publication => readConnectedMetadataCatalogProjection(scope, undefined, guard, publication),
+            read: publication => readConnectedMetadataCatalogProjection(scope, undefined, guard,
+                { ...publication, mayMaintain: () => !displayOnly || context.isObserved(), sourceCleanupPending: sourceCleanupPending.has(key) }),
             publish: (projection, current) => {
+                if (projection.cleanup) {
+                    if (projection.cleanup.status === 'cleanup-pending') sourceCleanupPending.add(key);
+                    else sourceCleanupPending.delete(key);
+                }
                 try { guard?.(); } catch { return; }
                 applyConnectedMetadataCatalogSnapshot(scope, projection, current);
             },
             getPublication: () => getConnectedMetadataCatalog(scope),
         });
     },
-    shouldLoadOnObserve: ({ scope }) => {
+    shouldLoadOnObserve: ({ key, scope, displayOnly }) => {
         const snapshot = getConnectedMetadataCatalog(scope);
-        return snapshot.presentation.status !== 'ready' || snapshot.acknowledgements.status !== 'ready';
+        const isCurrentRevision = (row: typeof snapshot.presentation | typeof snapshot.acknowledgements) =>
+            row.status === 'ready' || (row.status === 'partial' && typeof row.revision === 'number');
+        return !isCurrentRevision(snapshot.presentation) || !isCurrentRevision(snapshot.acknowledgements)
+            || (!displayOnly && connectedMetadataSourceNeedsCleanupV1({
+                rawSettings: readRetainedAccountSettingsRaw(scope), cleanupPending: sourceCleanupPending.has(key),
+            }));
     },
-    invalidateServer: invalidateConnectedMetadataCatalogsForServer,
-    invalidateTarget: ({ scope }) => beginConnectedMetadataCatalogLoad(scope),
-    matchesWake: event => event.entityIds === undefined || event.entityIds.some(id =>
-        id === 'self' || id === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1 || id === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1),
+    // Advisory wakes schedule a read without withdrawing the admitted snapshot.
+    invalidateServer: () => undefined,
+    invalidateTarget: ({ scope }, reason) => beginConnectedMetadataCatalogLoad(scope, reason !== 'reload'),
+    matchesWake: event => event.entityIds === undefined ? homeAccountChangeAffectsPrivateAccountRows(event)
+        : accountCatalogSettingsSourceChanged(event, [
+            ...CONNECTED_PRESENTATION_SOURCE_ROOTS_V1,
+            ...CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
+        ])
+            || event.entityIds.some(id => id === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1
+            || id === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1),
+    // This client's own write echoes back; its acknowledged receipt already holds that revision.
+    prepareWake: (event, { scope }) => !homeAccountChangeRowsAlreadyHeld(event,
+        id => id === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1 || id === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1,
+        id => id === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1 ? getConnectedMetadataCatalog(scope).presentationRevision
+            : getConnectedMetadataCatalog(scope).acknowledgementsRevision)
+        && event.connectedMetadataAffects !== false,
     onCredentialMutation: (_event, { scope }) => {
         applyConnectedMetadataCatalogSnapshot(scope, { presentation: { status: 'unavailable', reason: 'unauthorized' },
-            acknowledgements: { status: 'unavailable', reason: 'unauthorized' }, disclosure: [] }, true);
+            acknowledgements: { status: 'unavailable', reason: 'unauthorized' } }, true);
         return true;
     },
 });
 export function observeConnectedMetadataCatalog(scope: ServerAccountScope): () => void { return loader.observe(targetFor(scope)); }
+export function retainAcknowledgedConnectedMetadataCatalog(scope: ServerAccountScope): void {
+    // The successful write supplies the row. Keep its change subscription without creating a reader.
+    loader.retain(targetFor(scope)).release();
+}
+export async function readConnectedMetadataCatalogSnapshot(scope: ServerAccountScope, signal?: AbortSignal) {
+    const target = { ...targetFor(scope), displayOnly: true };
+    const retention = loader.retain(target);
+    try {
+        await loader.readIfNeeded(target, signal);
+        return getConnectedMetadataCatalog(scope);
+    } finally { retention.release(); }
+}
 export function refreshConnectedMetadataCatalog(scope: ServerAccountScope): Promise<void> { return loader.refresh(targetFor(scope)); }
 export const loadConnectedMetadataCatalog = refreshConnectedMetadataCatalog;
 export function invalidateConnectedMetadataCatalogProjection(scope: ServerAccountScope): Promise<void> { return loader.invalidate(targetFor(scope)); }
@@ -49,4 +90,4 @@ export function invalidateConnectedMetadataCatalogAfterAcknowledgedMutation(scop
         if (publicationGuards.get(target.key) === assertCapturedAccountCurrent) publicationGuards.delete(target.key);
     });
 }
-export function resetConnectedMetadataCatalogEngineForTests(): void { loader.resetForTests(); publicationGuards.clear(); }
+export function resetConnectedMetadataCatalogEngineForTests(): void { loader.resetForTests(); publicationGuards.clear(); sourceCleanupPending.clear(); }

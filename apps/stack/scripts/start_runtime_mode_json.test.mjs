@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import assert from 'node:assert/strict';
 import { appendFile, chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -15,6 +16,7 @@ import { selectActiveProducerRuntimeSnapshot } from './build/activate_runtime_sn
 import { killDetachedProcessGroup } from './testkit/core/spawn_daemon_like_process.mjs';
 import { writeStubCliDistBuildManifest } from './testkit/core/stub_happier_cli_files.mjs';
 import { buildStubHappierServerSetSource } from './testkit/core/stub_happier_cli_server_set.mjs';
+import { waitForProcessExit } from './testkit/stack_stop_sweeps_testkit.mjs';
 
 test('shared QA start composes a local daemon snapshot independently of its Darwin server and command pool', async (t) => {
   const rootDir = stackRootDirFromMeta(import.meta.url);
@@ -40,7 +42,7 @@ test('shared QA start composes a local daemon snapshot independently of its Darw
     producerStackName: 'producer', consumerStackName: 'qa', snapshotId: server.snapshotId,
     target: server.manifest.target, requiredComponents: ['server'] });
   const res = await runNode([join(rootDir, 'scripts/run.mjs'), '--json', '--runtime'], { cwd: rootDir, env: {
-    ...process.env, HAPPIER_STACK_STACK: 'qa', HAPPIER_STACK_STORAGE_DIR: storageDir,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: root }), HAPPIER_STACK_STACK: 'qa', HAPPIER_STACK_STORAGE_DIR: storageDir,
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_ENV_FILE: join(consumer, 'env'),
     HAPPIER_STACK_REPO_DIR: source, HAPPIER_STACK_DAEMON_AUTOSTART: '1',
   } });
@@ -61,7 +63,7 @@ test('source snapshot preview defaults to borrowed dev Expo without owning Metro
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createRuntimeSnapshotFixture(t, { stackName: 'direct-source-qa' });
   await appendFile(join(fixture.stackDir, 'env'), 'HAPPIER_STACK_EXPO_SOURCE_STACK=producer\n');
-  const env = { ...process.env, HAPPIER_STACK_STACK: fixture.stackName,
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir, HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
     HAPPIER_STACK_REPO_DIR: rootDir, HAPPIER_STACK_EXPO_SOURCE_STACK: 'producer' };
   const result = await runNode([join(rootDir, 'scripts/run.mjs'), '--json', '--runtime=source', '--no-dev-targets', '--mobile'], { cwd: rootDir, env });
@@ -89,7 +91,7 @@ for (const placement of ['plain-local', 'prepared-local', 'prepared-remote']) {
       '--ui=borrowed', '--no-dev-targets', `--prepared-borrowed-webapp-origin=${origin}`,
       ...(prepared ? ['--restart', '--reuse-source-runtime'] : []),
     ], { cwd: rootDir, env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
       HAPPIER_STACK_STACK: fixture.stackName,
       HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
       HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
@@ -107,20 +109,20 @@ for (const placement of ['plain-local', 'prepared-local', 'prepared-remote']) {
   });
 }
 
-test('source handoff rejects unprepared local reuse and invalid borrowed origins', async t => {
+test('source recovery accepts local reuse and rejects invalid handoff placement and borrowed origins', async t => {
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createRuntimeSnapshotFixture(t, { stackName: 'handoff-rejections' });
-  const env = { ...process.env, HAPPIER_STACK_STACK: fixture.stackName,
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir, HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
     HAPPIER_STACK_REPO_DIR: rootDir, HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '', HAPPIER_DEV_TARGET_EXECUTION: '' };
   const args = [join(rootDir, 'scripts/run.mjs'), '--json', '--runtime=source'];
   const unprepared = await runNode([...args, '--no-dev-targets', '--reuse-source-runtime'], { cwd: rootDir, env });
-  assert.notEqual(unprepared.code, 0, unprepared.stdout);
-  assert.match(unprepared.stderr, /runtime reuse is restricted/u);
+  assert.equal(unprepared.code, 0, unprepared.stderr);
+  assert.equal(JSON.parse(unprepared.stdout).launchMode, 'source-snapshot');
   const misplaced = await runNode([...args, '--reuse-source-runtime'], { cwd: rootDir,
     env: { ...env, HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1' } });
   assert.notEqual(misplaced.code, 0, misplaced.stdout);
-  assert.match(misplaced.stderr, /runtime reuse is restricted/u);
+  assert.match(misplaced.stderr, /runtime reuse requires/u);
   for (const origin of ['file:///fixture', 'http://fixture.invalid/path', 'http://user:password@fixture.invalid']) {
     const result = await runNode([...args, '--no-dev-targets', `--prepared-borrowed-webapp-origin=${origin}`], { cwd: rootDir, env });
     assert.notEqual(result.code, 0, result.stdout);
@@ -137,7 +139,7 @@ test('source QA frozen export is explicit and headless source workers do not nee
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createRuntimeSnapshotFixture(t, { stackName: 'source-ui-choice' });
   await appendFile(join(fixture.stackDir, 'env'), 'HAPPIER_STACK_EXPO_SOURCE_STACK=producer\n');
-  const env = { ...process.env, HAPPIER_STACK_STACK: fixture.stackName,
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir, HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
     HAPPIER_STACK_REPO_DIR: rootDir, HAPPIER_STACK_EXPO_SOURCE_STACK: 'producer' };
   const args = [join(rootDir, 'scripts/run.mjs'), '--json', '--runtime=source', '--no-dev-targets'];
@@ -163,7 +165,7 @@ test('source QA frozen export is explicit and headless source workers do not nee
 test('source QA admits server and daemon without a configured Expo and leaves UI borrowed', async t => {
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createRuntimeSnapshotFixture(t, { stackName: 'source-ui-unavailable' });
-  const env = { ...process.env, HAPPIER_STACK_STACK: fixture.stackName,
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir, HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
     HAPPIER_STACK_REPO_DIR: rootDir, HAPPIER_STACK_EXPO_SOURCE_STACK: '', HAPPIER_STACK_DAEMON: '1' };
   await appendFile(join(fixture.stackDir, 'env'), 'HAPPIER_STACK_DAEMON=1\n');
@@ -196,7 +198,7 @@ test('source QA with local server honors its pinned remote daemon instead of sta
   await writeFile(join(consumer, 'dev-targets.json'), JSON.stringify({ version: 3, targets,
     runtimePlacement: { qa: { mode: 'local' }, daemon: { mode: 'prefer-target', target: 'worker', fallback: 'local' } } }));
   const result = await runNode([join(rootDir, 'scripts/run.mjs'), '--json', '--runtime=source', '--no-ui'], { cwd: rootDir, env: {
-    ...process.env, HAPPIER_STACK_STACK: 'qa', HAPPIER_STACK_STORAGE_DIR: storageDir,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: root }), HAPPIER_STACK_STACK: 'qa', HAPPIER_STACK_STORAGE_DIR: storageDir,
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_ENV_FILE: join(consumer, 'env'),
     HAPPIER_STACK_REPO_DIR: source, HAPPIER_STACK_DAEMON: '1',
   } });
@@ -223,7 +225,7 @@ test('daemon-only runtime start consumes an external Home without resolving or a
   await new Promise(resolve => home.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => home.close(resolve)));
   const serverUrl = `http://127.0.0.1:${home.address().port}`;
-  const env = { ...process.env, CI: '1', HAPPIER_PUBLIC_SERVER_URL: '', HAPPIER_SERVER_URL: '',
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), CI: '1', HAPPIER_PUBLIC_SERVER_URL: '', HAPPIER_SERVER_URL: '',
     HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'), HAPPIER_STACK_REPO_DIR: rootDir,
   };
@@ -243,7 +245,7 @@ test('hstack start --json --runtime reports runtime-backed launch paths', async 
   const fixture = await createRuntimeSnapshotFixture(t);
 
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
@@ -319,7 +321,7 @@ if (args[0] === 'daemon' && args[1] === 'stop') {
       t.after(() => watcher.close());
     });
     const seed = spawn(process.execPath, [nodeEntrypoint, 'daemon', 'start'], {
-      stdio: 'ignore', env: { ...process.env, HAPPIER_HOME_DIR: cliHome,
+      stdio: 'ignore', env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_HOME_DIR: cliHome,
         HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: serverUrl,
         HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
       },
@@ -331,7 +333,7 @@ if (args[0] === 'daemon' && args[1] === 'stop') {
   // auth scoping, startup verification and owner lifecycle remain real.
   const child = spawn(process.execPath, [join(rootDir, 'scripts/run.mjs'), '--runtime', '--no-dev-targets', '--no-server', `--server-url=${serverUrl}`, '--no-ui'], {
     cwd: rootDir, stdio: ['ignore', 'pipe', 'pipe'], env: {
-      ...process.env, HAPPIER_SERVER_URL: '', HAPPIER_PUBLIC_SERVER_URL: '',
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_SERVER_URL: '', HAPPIER_PUBLIC_SERVER_URL: '',
       HAPPIER_STACK_STACK: fixture.stackName, HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
       HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
       HAPPIER_STACK_REPO_DIR: dirname(dirname(rootDir)), HAPPIER_STACK_SERVICE_MODE: '1',
@@ -349,11 +351,11 @@ if (args[0] === 'daemon' && args[1] === 'stop') {
   let output = '';
   child.stderr.on('data', chunk => { output += String(chunk); });
   child.stdout.on('data', chunk => { output += String(chunk); });
-  await new Promise((resolve, reject) => {
+  const admittedDaemonPid = await new Promise((resolve, reject) => {
     let ready = false;
     const inspect = async () => {
       const state = await readFile(join(fixture.stackDir, 'stack.runtime.json'), 'utf8').then(JSON.parse, () => null);
-      if (state?.processes?.daemonPid) { ready = true; resolve(); }
+      if (state?.processes?.daemonPid) { ready = true; resolve(Number(state.processes.daemonPid)); }
     };
     const watcher = watch(fixture.stackDir, (_event, file) => {
       if (file === 'stack.runtime.json') void inspect();
@@ -365,9 +367,12 @@ if (args[0] === 'daemon' && args[1] === 'stop') {
     }));
     void inspect();
   });
+  assert.ok(Number.isInteger(admittedDaemonPid) && admittedDaemonPid > 1, 'expected a real admitted daemon PID');
+  assert.equal(admittedDaemonPid, Number(await readFile(join(cliHome, '.fixture-daemon.pid'), 'utf8')));
   assert.equal(await Promise.race([exited.then(() => 'exited'), delay(1000).then(() => 'alive')]), 'alive', output);
   child.kill('SIGTERM');
   assert.deepEqual(await exited, { code: 0, signal: null });
+  await waitForProcessExit({ pid: admittedDaemonPid, label: 'admitted custody daemon' });
 });
 }
 
@@ -380,7 +385,7 @@ test('hstack start --mobile does not request an owned Expo process when the stac
     'utf8',
   );
   const env = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
     HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),

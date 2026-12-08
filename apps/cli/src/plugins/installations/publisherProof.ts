@@ -18,6 +18,21 @@ function encodePublisherHeader(value: unknown): string {
     return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
 }
 
+const decodedPrivateKeys = new WeakMap<MachineInstallationIdentityV1, Readonly<{ raw: string; bytes: Uint8Array }>>();
+
+function decodeIdentityPrivateKey(identity: MachineInstallationIdentityV1): Uint8Array {
+    const cached = decodedPrivateKeys.get(identity);
+    if (cached && cached.raw === identity.privateKey) {
+        return cached.bytes;
+    }
+    const bytes = decodeBase64(identity.privateKey, 'base64url');
+    if (bytes.length !== tweetnacl.sign.secretKeyLength) {
+        throw new Error(`Invalid plugin installation publisher private key length: expected ${tweetnacl.sign.secretKeyLength} bytes`);
+    }
+    decodedPrivateKeys.set(identity, { raw: identity.privateKey, bytes });
+    return bytes;
+}
+
 export function signPluginInstallationPublisherHeader(params: Readonly<{
     identity: MachineInstallationIdentityV1;
     machineId: string;
@@ -52,10 +67,7 @@ export function signPluginInstallationPublisherHeader(params: Readonly<{
             bodySha256Base64Url: proof.bodySha256Base64Url,
         },
     });
-    const privateKey = decodeBase64(params.identity.privateKey, 'base64url');
-    if (privateKey.length !== tweetnacl.sign.secretKeyLength) {
-        throw new Error(`Invalid plugin installation publisher private key length: expected ${tweetnacl.sign.secretKeyLength} bytes`);
-    }
+    const privateKey = decodeIdentityPrivateKey(params.identity);
     return encodePublisherHeader({
         proof: {
             ...proof,

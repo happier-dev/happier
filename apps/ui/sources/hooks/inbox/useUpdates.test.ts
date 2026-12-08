@@ -3,17 +3,13 @@ import { act } from 'react-test-renderer';
 import type { UseUpdatesReturnType } from 'expo-updates';
 
 import { createDeferred, createRootLayoutFeaturesResponse, renderHook } from '@/dev/testkit';
+import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 import { flushHookEffects } from '@/hooks/server/serverFeatureHookHarness.testHelpers';
 import { useAppUpdateStatus } from '@/updates/useAppUpdateStatus';
 import { useUpdates } from './useUpdates';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { executeAppUpdateAction } from '@/updates/appUpdateActionRuntime';
-
-const appStateRef = vi.hoisted(() => ({
-    listener: null as ((nextAppState: string) => void) | null,
-    remove: vi.fn(),
-}));
 
 const platformRef = vi.hoisted(() => ({ current: 'ios' }));
 
@@ -54,12 +50,6 @@ vi.mock('react-native', async () => {
 
     return {
         ...base,
-        AppState: {
-            addEventListener: vi.fn((_eventType: string, listener: (nextAppState: string) => void) => {
-                appStateRef.listener = listener;
-                return { remove: appStateRef.remove };
-            }),
-        },
         Platform: Object.defineProperties({ ...base.Platform }, {
             OS: {
                 enumerable: true,
@@ -116,11 +106,6 @@ async function flushMoreInAct(): Promise<void> {
 
 beforeEach(async () => {
     vi.stubGlobal('__DEV__', false);
-    appStateRef.listener = null;
-    appStateRef.remove.mockReset();
-    appStateRef.remove.mockImplementation(() => {
-        appStateRef.listener = null;
-    });
     platformRef.current = 'ios';
     expoUpdatesStateRef.current = {
         currentlyRunning: {
@@ -315,11 +300,9 @@ describe('useUpdates (OTA runtime)', () => {
             expect(harness.getCurrent().otaUpdatesEnabled).toBe(true);
         });
 
-        expect(typeof appStateRef.listener).toBe('function');
-
         checkForUpdateAsyncMock.mockClear();
         await act(async () => {
-            appStateRef.listener?.('active');
+            reactNativeWebAppState.emit('active');
             await flushMore();
         });
 
@@ -337,7 +320,6 @@ describe('useUpdates (OTA runtime)', () => {
         await flushMoreInAct();
         await vi.waitFor(() => {
             expect(firstHarness.getCurrent().otaUpdatesEnabled).toBe(true);
-            expect(typeof appStateRef.listener).toBe('function');
         });
 
         await firstHarness.unmount();
@@ -353,7 +335,7 @@ describe('useUpdates (OTA runtime)', () => {
 
         checkForUpdateAsyncMock.mockClear();
         await act(async () => {
-            appStateRef.listener?.('active');
+            reactNativeWebAppState.emit('active');
             await flushMore();
         });
 

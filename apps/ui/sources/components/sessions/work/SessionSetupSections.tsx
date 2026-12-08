@@ -1,5 +1,8 @@
 import * as React from 'react';
+import { SessionApprovalProfileSection } from './SessionApprovalProfileSection';
+import { BotTemplateSourceWorkflowNeeds, SessionTemplateSection } from '@/components/sessions/bots/templates/SessionTemplateSection';
 import { View } from 'react-native';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
@@ -11,26 +14,71 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SessionTriggerHistoryScope } from '@/components/workflows/triggers/SessionTriggerHistoryScope';
-import { SessionTriggersSection } from '@/components/workflows/triggers/SessionTriggersSection';
+import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { SessionWritesHereSection } from '@/components/workflows/triggers/SessionWritesHereSection';
+import {
+  useResourceAutomationPreview,
+  useResourceAutomationsSectionDeferred,
+  type ResourceAutomationsSectionDeferredRead,
+  type ResourceAutomationsSectionRead,
+} from '@/components/workflows/triggers/useResourceAutomationsSection';
+import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { parseExactTurnAutomationPrefillRoute } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
+import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
+import { projectScheduledWorkflowRows } from '@/components/workflows/triggers/scheduledWorkflowRows';
+import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
+import { buildReviewHabitTriggerRequest, findReviewHabitRow, readReviewHabitReviewers } from '@/components/reviews/habit/reviewHabit';
+import { ReviewHabitControl, ReviewHabitReviewerSetup, alertReviewHabitWriteFailed } from '@/components/reviews/habit/ReviewHabitSetup';
+import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { storage, useActiveServerAccountScope, useLocalSetting } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 
 import { SessionContextSection } from './context/SessionContextSection';
+import { SessionContextLayersScope } from './context/SessionContextLayersScope';
 import { SessionInstructionsSection } from './instructions/SessionInstructionsSection';
 import { SessionMemorySection } from './memory/SessionMemorySection';
 import { SessionNotesSection } from './roles/SessionNotesSection';
 import { SessionRolesSection } from './roles/SessionRolesSection';
 import { SessionVoiceSection } from './voice/SessionVoiceSection';
 import {
+  WorkSection,
   WorkSectionPlacementProvider,
   WorkSectionSetupDisclosureProvider,
-  type WorkSectionSetupDisclosure,
 } from './WorkSection';
+import { SessionPaneLazyLoader } from '@/components/sessions/panes/SessionPaneLazyLoader';
+import { sessionInfoDisclosuresState, useSessionInfoSectionExpanded } from '@/sync/domains/state/disclosureUiState';
+import { useSessionSetupDisclosure } from './useSessionSetupDisclosure';
+import { projectComingUp } from './SessionWorkComingUp';
+import { useSessionSkillCount } from '@/sync/domains/capabilities/session/useSessionCapabilities';
+
+const loadSessionSkillsPane = async () => (await import('@/components/sessions/capabilities/SessionSkillsPane')).SessionSkillsPane;
+
+/**
+ * Skills open in place like every Setup row (owner 11-15 C5), on the same Skills component the rail's Skills
+ * panel hosts (one component, two hosts). The rail owns pinning, so the row carries no pin.
+ */
+function SessionSkillsRow(props: Readonly<{ sessionId: string; serverId: string }>) {
+  const count = useSessionSkillCount(props.sessionId, props.serverId);
+  return (
+    <WorkSection testID="session-setup-skills" nativeID="skills" anatomy="page" icon="lightbulb"
+      title={t('capabilities.skills.title')} count={count ?? 0} summary={count === null ? '—' : String(count)}
+      setupDefaultExpanded={false}>
+      <SessionPaneLazyLoader load={loadSessionSkillsPane} props={{ sessionId: props.sessionId, serverId: props.serverId, presentation: 'embedded' }}
+        testID="session-setup-skills-loading" />
+    </WorkSection>
+  );
+}
 
 /** Where `/session/[id]/triggers` brings the person: the Triggers section of the Session's Info page. */
 export const SESSION_SETUP_TRIGGERS_ANCHOR_ID = 'session-setup-triggers';
@@ -74,6 +122,7 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
   );
   const disclosure = useSessionSetupDisclosure();
   return (
+    <>
     <ItemGroup
       testID="session-setup"
       title={t('sessionPages.info.setupTitle')}
@@ -86,75 +135,246 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
         testID="session-setup-role-value"
         icon={<Icon name="person" />}
       />
-      <WorkSectionPlacementProvider value="setup">
-        <WorkSectionSetupDisclosureProvider value={disclosure}>
-          <SessionInstructionsSection session={session} serverId={serverId} />
-          <SessionMemorySection session={session} serverId={serverId} />
-          {isBot ? null : context}
-          <SessionVoiceSection session={session} serverId={serverId} />
-          {isBot ? context : null}
-          <SessionRolesSection
-            sessionId={session.id}
-            serverId={serverId}
-            copiedAtSpawn={copiedAtSpawn}
-          />
-          <SessionNotesSection sessionId={session.id} serverId={serverId} />
-        </WorkSectionSetupDisclosureProvider>
-      </WorkSectionPlacementProvider>
+      <SessionApprovalProfileSection session={session} serverId={serverId} />
+      <SessionContextLayersScope session={session} serverId={serverId}>
+        <WorkSectionPlacementProvider value="setup">
+          <WorkSectionSetupDisclosureProvider value={disclosure}>
+            <SessionInstructionsSection session={session} serverId={serverId} />
+            <SessionMemorySection session={session} serverId={serverId} />
+            <SessionSkillsRow sessionId={session.id} serverId={serverId} />
+            {isBot ? null : context}
+            <SessionVoiceSection session={session} serverId={serverId} />
+            {isBot ? context : null}
+            <SessionRolesSection
+              sessionId={session.id}
+              serverId={serverId}
+              copiedAtSpawn={copiedAtSpawn}
+            />
+            <SessionNotesSection sessionId={session.id} serverId={serverId} />
+          </WorkSectionSetupDisclosureProvider>
+        </WorkSectionPlacementProvider>
+      </SessionContextLayersScope>
     </ItemGroup>
+    {/* Template follows Setup as its own section (r2 Info Template row). */}
+    <SessionTemplateSection session={session} serverId={serverId} />
+    </>
   );
 });
-
-type SessionSetupSectionKey = keyof NonNullable<ReturnType<typeof useSessionSetupExpandedSections>>;
-
-function useSessionSetupExpandedSections() {
-  return useLocalSetting('sessionInfoExpandedSectionsV1');
-}
-
-/**
- * Which Setup rows are open, remembered on this device for every Session (lab csinfo I2):
- * Instructions starts open, the rest closed. Written only when the person opens or closes a row.
- */
-function useSessionSetupDisclosure(): WorkSectionSetupDisclosure {
-  const remembered = useSessionSetupExpandedSections();
-  return React.useMemo(() => ({
-    isExpanded: (key: string) => remembered[key as SessionSetupSectionKey] ?? key === 'instructions',
-    setExpanded: (key: string, expanded: boolean) => {
-      const current = storage.getState().localSettings.sessionInfoExpandedSectionsV1;
-      storage.getState().applyLocalSettings({
-        sessionInfoExpandedSectionsV1: { ...current, [key]: expanded },
-      });
-    },
-  }), [remembered]);
-}
 
 /**
  * Habits (lab csinfo I2): what starts from this session, then what writes into it, as one section,
  * closing on the way to every automation of the session. `?trigger=` deep links land on its anchor.
  */
-export const SessionHabitsSection = React.memo(function SessionHabitsSection(
-  props: Readonly<{
+type SessionHabitsSectionProps = Readonly<{
     sessionId: string;
     serverId: string;
     onOpenAllAutomations?: () => void;
-  }>,
-) {
-  return (
+    offlineStatedAbove?: boolean;
+    onOpenEditor?: () => void;
+    frame?: React.ComponentType<SessionHabitsFrameProps>;
+}>;
+
+export type SessionHabitsFrameProps = Readonly<{
+    session: Session | null;
+    serverId: string;
+    sessionId: string;
+    title: string;
+    automations: ResourceAutomationsSectionDeferredRead | ResourceAutomationsSectionRead;
+    children: React.ReactNode;
+}>;
+
+export const SessionHabitsSection = React.memo(function SessionHabitsSection(props: SessionHabitsSectionProps) {
+  const scope = useActiveServerAccountScope(props.serverId);
+  // The section reads one Session of one Home: its canonical subject names that Home's portable identity.
+  const homeId = resolvePortableServerIdentityForRoutingId(props.serverId);
+  return scope && homeId && areServerProfileIdentifiersEquivalent(scope.serverId, props.serverId)
+    ? props.onOpenEditor
+      ? <SessionAutomationsSummary sessionId={props.sessionId} homeId={homeId} onPress={props.onOpenEditor} />
+      : <SessionHabitsContent {...props} homeId={homeId} />
+    : null;
+});
+
+function SessionAutomationsSummary(props: Readonly<{ sessionId: string; homeId: string; onPress: () => void }>) {
+  const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: props.homeId, sessionId: props.sessionId }), [props.homeId, props.sessionId]);
+  const { selectedRows, status } = useResourceAutomationPreview(subject, false);
+  const { enabledCount, failedCount } = React.useMemo(() => projectComingUp(selectedRows), [selectedRows]);
+  // A row of its own section, so it takes the section's row inset (in a side pane, the pane's text edge).
+  return <ItemGroup><Item testID="session-info-automations-summary" icon={<Icon name="calendar" />}
+    title={t('sessionWork.comingUp.automations')}
+    detail={status === 'ready' ? joinHappierFacts(t('sessionWork.comingUp.enabledCount', { count: enabledCount }),
+      failedCount > 0 ? t('sessionWork.comingUp.failedCount', { count: failedCount }) : null) : undefined}
+    onPress={props.onPress} /></ItemGroup>;
+}
+
+const NO_SETS: readonly never[] = [];
+const NO_RETRY = () => {};
+
+function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ homeId: string }>) {
+  const { sessionId } = props;
+  const shell = useSessionViewShellSession(sessionId, props.serverId);
+  const ownerMetadata = shell && isSessionContentReadable(readSessionContentAvailability(shell))
+    ? readSessionOwnerMetadataView(shell)
+    : null;
+  const templateWorkflowNeeds = ownerMetadata
+    ? readSessionStateFieldFromMetadata(ownerMetadata, 'intent.templateInstance')?.sourceWorkflowNeeds
+    : undefined;
+  const [title] = useSessionDisplayTitles([{ sessionId, serverId: props.serverId }]);
+  const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: props.homeId, sessionId }), [props.homeId, sessionId]);
+  // W8-FIN-01 / W09: destination runs and Account-wide "Writes here" schedules load only while "Writes here" is expanded.
+  const writesHereExpanded = useSessionInfoSectionExpanded('writesHere') ?? false;
+  const onWritesHereExpandedChange = React.useCallback((next: boolean) => {
+    sessionInfoDisclosuresState.set('writesHere', next);
+  }, []);
+  // One intake for the section and what writes here: the shared hook owns the Session watcher once.
+  const automations = useResourceAutomationsSectionDeferred({
+    subject,
+    subjectName: title ?? '',
+    accountDestinationsDemanded: writesHereExpanded,
+  });
+  const session = automations.session;
+  const sessionSets = session?.sets ?? NO_SETS;
+  const destination = useWorkflowRunWindow(`destination:${sessionId}`, {
+    enabled: writesHereExpanded,
+    demanded: writesHereExpanded,
+  });
+  // Scheduled work that writes here comes from Account-lifetime sets; a row the section already lists stays there.
+  const listed = React.useMemo(() => new Set([...automations.rows, ...automations.also].map(row => row.automationId)),
+    [automations.rows, automations.also]);
+  const scheduledRows = React.useMemo(() => writesHereExpanded
+    ? projectScheduledWorkflowRows(sessionSets, sessionId)
+        .filter(row => row.set.scopeSessionId !== sessionId && !listed.has(row.set.automationId))
+    : NO_SETS, [writesHereExpanded, sessionSets, sessionId, listed]);
+  const sessionStatus = session?.status ?? 'ready';
+  const sessionRetry = session?.retry;
+  const scheduled = React.useMemo(() => ({
+    available: true, rows: scheduledRows, status: sessionStatus, retry: sessionRetry ?? NO_RETRY, serverId: props.serverId,
+  }), [scheduledRows, sessionStatus, sessionRetry, props.serverId]);
+  const read = automations.read;
+  const retry = React.useCallback(() => {
+    read.retry();
+    sessionRetry?.();
+    if (writesHereExpanded) {
+      if (destination.loadMoreFailed) destination.loadMore();
+      else destination.retry();
+    }
+  }, [read.retry, sessionRetry, writesHereExpanded, destination.loadMoreFailed, destination.loadMore, destination.retry]);
+  const status: typeof read.status = read.status === 'failed' || sessionStatus === 'failed'
+    || (writesHereExpanded && (destination.status === 'failed' || destination.loadMoreFailed))
+    ? 'failed'
+    : read.status === 'loading' || sessionStatus === 'loading' || (writesHereExpanded && destination.status === 'loading')
+      ? 'loading'
+      : 'ready';
+  // A read that failed while the Machine was away is read again when it returns, without a Retry tap.
+  const { machineReachable } = useSessionMachineReachability(sessionId, props.serverId);
+  const retryRef = React.useRef({ status, retry });
+  retryRef.current = { status, retry };
+  React.useEffect(() => {
+    if (machineReachable && retryRef.current.status === 'failed') retryRef.current.retry();
+  }, [machineReachable]);
+  // "Review my changes" is one of this Session's own triggers, drawn as its habit control rather than a row.
+  const habitRow = React.useMemo(() => findReviewHabitRow(automations.rows), [automations.rows]);
+  const triggerRows = React.useMemo(() => habitRow ? automations.rows.filter(row => row !== habitRow) : automations.rows,
+    [automations.rows, habitRow]);
+  // Retry and the pending/failed treatment cover the section's own read and the readers of what writes here.
+  const combined = React.useMemo(() => ({ ...automations, rows: triggerRows, read: { ...read, status, retry } }),
+    [automations, triggerRows, read, status, retry]);
+  // Who the habit runs is its own saved trigger's reviewers (the Session's lifetime set).
+  const habitReviewers = React.useMemo(() => readReviewHabitReviewers(habitRow
+    ? sessionSets.find(set => set.automationId === habitRow.automationId) : null), [habitRow, sessionSets]);
+  const habit = useSessionReviewHabit({ sessionId, homeId: props.homeId, serverId: props.serverId, automations, habitRow,
+    reviewers: habitReviewers, ready: read.status === 'ready' });
+  // The standalone Automations route preserves exact-turn prefills and trigger reveals.
+  const params = useLocalSearchParams();
+  const exactTurn = parseExactTurnAutomationPrefillRoute(params);
+  const exactTurnPrefill = exactTurn.kind === 'valid' && exactTurn.prefill.sourceSessionId === sessionId ? exactTurn.prefill : undefined;
+  const content = (
     <WorkSectionPlacementProvider value="page">
       <SessionTriggerHistoryScope>
         <View nativeID={SESSION_SETUP_TRIGGERS_ANCHOR_ID} collapsable={false}>
-          <SessionTriggersSection sessionId={props.sessionId} serverId={props.serverId}>
-            <SessionWritesHereSection sessionId={props.sessionId} serverId={props.serverId} />
+          <SubjectTriggersSection testID="session-automations-editor" subject={subject} subjectName={title ?? ''} automations={combined}
+            showFailedRunLinks={Boolean(props.frame)}
+            exactTurnPrefill={exactTurnPrefill}
+            // Work's "+" › Add a trigger… lands here (`/session/[id]/triggers?addTrigger=<token>`) and opens the builder once.
+            {...(typeof params.addTrigger === 'string' ? { openNewToken: params.addTrigger } : {})}
+            offlineStatedAbove={props.offlineStatedAbove}
+            {...(typeof params.trigger === 'string' ? { revealAutomationId: params.trigger } : {})}
+            {...(typeof params.triggerId === 'string' ? { revealTriggerId: params.triggerId } : {})}
+            leading={<>{habit}
+              {templateWorkflowNeeds?.length ? (
+                <BotTemplateSourceWorkflowNeeds subject={subject} workflows={templateWorkflowNeeds}
+                  pullRequestLinks={session?.pullRequestLinks} accountLifetime={automations.accountLifetime} />
+              ) : null}
+            </>}
+            hasRetainedContent={Boolean(templateWorkflowNeeds?.length) || habitRow !== null || scheduledRows.length > 0 || (writesHereExpanded && destination.runIds.length > 0)}>
             {props.onOpenAllAutomations ? (
               <Item
                 testID="session-habits-all-automations"
+                icon={<Icon name="tree-structure" />}
                 title={t('sessionPages.info.allAutomations')}
                 onPress={props.onOpenAllAutomations}
               />
             ) : null}
-          </SessionTriggersSection>
+          </SubjectTriggersSection>
+          {/* What writes into this Session, under its own quiet label as "Also runs here" is (F1): a schedule and the
+              Run it started read as two things that write here, not one workflow listed twice. */}
+          <SessionWritesHereSection sessionId={sessionId} serverId={props.serverId}
+            scheduled={scheduled} read={destination}
+            expanded={writesHereExpanded} onExpandedChange={onWritesHereExpandedChange} />
         </View>
       </SessionTriggerHistoryScope>
     </WorkSectionPlacementProvider>
   );
-});
+  const Frame = props.frame;
+  return Frame ? <Frame session={shell} sessionId={sessionId} serverId={props.serverId}
+    title={title ?? ''} automations={automations}>{content}</Frame> : content;
+}
+
+/**
+ * The Session's review habit (lab `session-habit`): its one trigger switches through the section's trigger editor;
+ * the first Each turn opens who reviews, then writes the trigger through the same editor's writer.
+ */
+function useSessionReviewHabit(params: Readonly<{
+  sessionId: string;
+  homeId: string;
+  automations: ResourceAutomationsSectionDeferredRead | ResourceAutomationsSectionRead;
+  habitRow: AccountTriggerRow | null;
+  reviewers: ReturnType<typeof readReviewHabitReviewers>;
+  serverId: string | null;
+  ready: boolean;
+}>): React.ReactNode {
+  const { sessionId, homeId, habitRow } = params;
+  const { editor, accountLifetime } = params.automations;
+  const [setupLifetime, setSetupLifetime] = React.useState<ServerAccountScopeLifetime | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  const toggle = React.useCallback((row: AccountTriggerRow, next: boolean) => { void editor.toggle(row, next); }, [editor]);
+  const openReviewers = React.useCallback((row: AccountTriggerRow, anchor: React.RefObject<View | null>) => {
+    void editor.open(row, anchor);
+  }, [editor]);
+  const setUp = React.useCallback(() => {
+    const lifetime = accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime;
+    if (lifetime?.isCurrent()) setSetupLifetime(lifetime);
+  }, [accountLifetime]);
+  const cancel = React.useCallback(() => setSetupLifetime(null), []);
+  const choose = React.useCallback(async (reviewer: ReviewReviewerSelectionV1) => {
+    const lifetime = setupLifetime;
+    setSetupLifetime(null);
+    const request = buildReviewHabitTriggerRequest({ kind: 'session', homeId, sessionId }, [reviewer]);
+    if (!request || !lifetime?.isCurrent()) return;
+    setSaving(true);
+    try {
+      await editor.add(request, lifetime);
+    } catch (error) {
+      alertReviewHabitWriteFailed(error);
+    } finally {
+      setSaving(false);
+    }
+  }, [editor, homeId, sessionId, setupLifetime]);
+  return (
+    <ReviewHabitControl status={params.ready ? 'ready' : 'loading'} row={habitRow}
+      reviewers={params.reviewers} serverId={params.serverId}
+      pending={saving || (habitRow !== null && editor.pending.has(habitRow.automationId))}
+      onToggle={toggle} onSetUp={setUp} onOpenReviewers={openReviewers}
+      setup={setupLifetime ? <ReviewHabitReviewerSetup accountLifetime={setupLifetime} consumerSessionId={sessionId}
+        onChoose={(reviewer) => { void choose(reviewer); }} onCancel={cancel} /> : null} />
+  );
+}

@@ -27,3 +27,9 @@ export type MachineVitalsReaderResult =
 export interface MachineVitalsReader {
     read(input: MachineVitalsReaderInput): Promise<MachineVitalsReaderResult>;
 }
+
+/** Local operating facts available even when telemetry is disabled. */
+export interface MachinePlatformFactsReader {
+    readDisk(): Promise<MachineVitalsSampleV1['disk']>;
+    readOnAC(): Promise<boolean | null>;
+}

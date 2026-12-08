@@ -70,6 +70,7 @@ function projectManifestAgentStaticCatalogEntry(params: Readonly<{
 
 function projectManifestAgentCatalogEntry(params: Readonly<{
     agentId: string;
+    sessionRuntimeId?: string;
     pluginId: string;
     definition: PluginAgentContributionV2;
     cli: PluginAgentContributionV2['cli'] | null;
@@ -86,6 +87,7 @@ function projectManifestAgentCatalogEntry(params: Readonly<{
     if (!base) return null;
     const cliSessionCommand = projectAgentCliSessionCommandCatalogEntry({
         agentId: params.agentId,
+        ...(params.sessionRuntimeId ? { cliSessionCommand: { sessionRuntimeId: params.sessionRuntimeId } } : {}),
     });
     const staticCatalog = projectManifestAgentStaticCatalogEntry({
         definition: params.definition,
@@ -108,6 +110,10 @@ export function projectManifestAgentContribution(params: Readonly<{
     provenance: ResolvedContributionProvenance;
     source: ResolvedContributionSource;
     pluginId: string;
+    /** Preserve the canonical routing identity when reconstructing an admitted Agent. */
+    admittedAgentId?: string;
+    /** The admitted runner's backend identity, when distinct from its manifest-local Agent id. */
+    sessionRuntimeId?: string;
     /**
      * System tools the same plugin declares. The Agent's declared
      * `catalog.agentCliSystemTool` binding is validated against this list by
@@ -127,6 +133,7 @@ export function projectManifestAgentContribution(params: Readonly<{
         ...fields,
         catalogEntry: projectManifestAgentCatalogEntry({
             agentId,
+            sessionRuntimeId: params.sessionRuntimeId,
             pluginId: params.pluginId,
             definition: params.definition,
             cli: cliMetadata,
@@ -152,7 +159,7 @@ export function projectManifestAgentContribution(params: Readonly<{
 export function projectManifestAgentAcpCatalogPreflight(
     definition: PluginAgentContributionV2,
     pluginId: string,
-): Readonly<{ contribution: AgentPreflightSessionControlsContributionV1; environment?: Readonly<Record<string, string>> }> | null {
+): Readonly<{ contribution: AgentPreflightSessionControlsContributionV1; environment?: Readonly<Record<string, string>>; modelConfigOptionId?: string }> | null {
     if (!('runtime' in definition)) return null;
     const runtime = definition.runtime;
     if (runtime.kind !== 'acp' || runtime.transport.kind !== 'stdio') return null;
@@ -172,6 +179,7 @@ export function projectManifestAgentAcpCatalogPreflight(
     if (!command) return null;
     return Object.freeze({
         contribution: Object.freeze({ catalogs: Object.freeze({ kind: 'acp' as const, command: Object.freeze(command) }) }),
+        ...(runtime.definition?.modelConfigOptionId ? { modelConfigOptionId: runtime.definition.modelConfigOptionId } : {}),
         ...(transport.env ? { environment: transport.env } : {}),
     });
 }

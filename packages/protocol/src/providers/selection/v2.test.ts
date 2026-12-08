@@ -2,16 +2,89 @@ import { describe, expect, it } from 'vitest';
 
 import {
   createSessionActiveModelSelection,
+  serializeSessionModelSelection,
+  deserializeSessionModelSelection,
   SessionActiveModelSelectionSchema,
   SessionModelSelectionV2Schema,
   projectSessionModelSelectionV2ToV1,
+  projectSessionModelRefToExecutionModelSelection,
   sessionModelSelectionV2TeamBindingIntent,
+  isSessionModelRefSourceBound,
+  readSessionModelRefProviderConnectionId,
+  SessionModelSelectionSchema,
 } from './v2.js';
 import { readExactSessionActiveModelSelection, readExactSessionActiveModelSelectionV1 } from './activeSelectionValidationV1.js';
 import { SessionActiveModelSelectionV1Schema } from './v1.js';
 import { SessionOwnerMetadataV1Schema, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '../../sessions/metadata/sessionMetadataSchemasV1.js';
 
 describe('SessionModelSelectionV2', () => {
+  it('preserves an authored Connected Account purpose through execution and keeps credential ownership separate', () => {
+    const ref = {
+      source: 'connected_account',
+      purpose: { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'gateway-inference' },
+      endpointTemplateId: 'anthropic-messages',
+      agentTargetKey: 'backend:claude',
+      modelId: 'anthropic/claude-sonnet',
+    };
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, ref, updatedAt: 1 });
+
+    expect(deserializeSessionModelSelection(serializeSessionModelSelection(selection))).toEqual(selection);
+    expect(projectSessionModelRefToExecutionModelSelection(selection.ref)).toEqual({ modelSelection: ref });
+    expect(projectSessionModelSelectionV2ToV1(selection)).toBeNull();
+    expect(isSessionModelRefSourceBound(selection.ref)).toBe(true);
+    expect(readSessionModelRefProviderConnectionId(selection.ref)).toBeNull();
+    expect(SessionModelSelectionV2Schema.safeParse({ ...selection, ref: { ...ref, accountId: 'another-account' } }).success).toBe(false);
+  });
+
+  it('distinguishes credential-backed sources from Account connection identity', () => {
+    const selections = [
+      { selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'backend:codex', providerConnectionId: null, modelId: 'native' } }, bound: false },
+      { selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'backend:codex', providerConnectionId: 'connection', modelId: 'account' } }, bound: true },
+      { selection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: 'backend:codex', modelId: 'native' } }, bound: false },
+      { selection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey: 'backend:codex', providerConnectionId: 'connection', modelId: 'account' } }, bound: true },
+      { selection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', agentTargetKey: 'backend:codex', modelId: 'team',
+        teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1, deliveryMode: 'brokered' } }, bound: true },
+    ];
+    for (const { selection: input, bound } of selections) {
+      const selection = SessionModelSelectionSchema.parse(input);
+      expect(isSessionModelRefSourceBound(selection.ref)).toBe(bound);
+      if (selection.v === 2 && selection.ref.source === 'team_resource') {
+        expect(readSessionModelRefProviderConnectionId(selection.ref)).toBeNull();
+      }
+    }
+  });
+
+  it('retains the exact model source across process transport while accepting retained V1 inputs', () => {
+    const selections = [
+      { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: 'backend:claude', providerConnectionId: null, modelId: 'legacy' } },
+      { v: 2 as const, updatedAt: 2, ref: { source: 'native' as const, agentTargetKey: 'backend:claude', modelId: 'native' } },
+      { v: 2 as const, updatedAt: 3, ref: { source: 'team_resource' as const, teamId: 'team', resourceId: 'resource',
+        expectedResourceRevision: 4, deliveryMode: 'direct' as const, agentTargetKey: 'backend:claude', modelId: 'shared' } },
+    ];
+    for (const selection of selections) {
+      const encoded = serializeSessionModelSelection(selection);
+      expect(deserializeSessionModelSelection(encoded)).toEqual(selection);
+      expect(() => deserializeSessionModelSelection(`${encoded}=`)).toThrow();
+    }
+  });
+
+  it('retains native references only on the native Team route and carries accepted source comparisons', () => {
+    const nativeDelivery = { managedId: 'managed', controllerInstallationId: 'controller', guestInstallationId: 'guest',
+      bindingKey: 'binding', placeholderRef: 'reference', sourceRevision: 'source:1', providerTicket: 'a'.repeat(43) };
+    const input = { v: 2, updatedAt: 1, ref: { source: 'team_resource', resourceId: 'resource', teamId: 'team',
+      expectedResourceRevision: 0, deliveryMode: 'vendor-native', agentTargetKey: 'backend:codex', modelId: 'model', nativeDelivery } };
+    const selection = SessionModelSelectionV2Schema.parse(input);
+    expect(sessionModelSelectionV2TeamBindingIntent(selection, {
+      application: { agentTargetKey: 'backend:codex', implementationIdentity: { pluginId: 'example.gateway', localId: 'gateway' },
+        endpointTemplateId: 'responses', protocol: 'openai-responses' }, executionMachineId: 'guest-machine',
+      nativeSource: { sourceRevision: 'source:1', providerTicket: nativeDelivery.providerTicket },
+    })).toMatchObject({ nativeDelivery, providerModelSelection: { agentTargetKey: 'backend:codex', modelId: 'model',
+      executionMachineId: 'guest-machine', nativeSource: { sourceRevision: 'source:1', providerTicket: nativeDelivery.providerTicket } } });
+    expect(SessionModelSelectionV2Schema.safeParse({ ...input, ref: { ...input.ref, deliveryMode: 'brokered' } }).success).toBe(false);
+    expect(SessionModelSelectionV2Schema.safeParse({ ...input, ref: { ...input.ref,
+      nativeDelivery: { ...nativeDelivery, placeholder: 'private-value' } } }).success).toBe(false);
+  });
+
   it('keeps accepted Team source proof closed, runner-bound and distinct from V1 native proof', () => {
     const teamCredentialModel = { kind: 'team_credential_provider_model' as const, teamId: 'team', resourceId: 'resource',
       expectedResourceRevision: 0, deliveryMode: 'brokered' as const, agentTargetKey: 'backend:codex', modelId: 'shared-model' };
@@ -64,6 +137,7 @@ describe('SessionModelSelectionV2', () => {
       expectedResourceRevision: 7,
       deliveryMode: 'direct',
       teamId: 'team-1',
+      providerModelSelection: { agentTargetKey: 'backend:claude', modelId: 'claude-sonnet' },
     });
   });
 

@@ -2,16 +2,30 @@ import { buildWorktreeRelativePath as canonicalBuildWorktreeRelativePath, hasFor
 import { createScmCapabilities as canonicalCreateScmCapabilities } from '@happier-dev/protocol/scm/capabilities';
 import { evaluateScmRemoteMutationPolicy as canonicalEvaluateScmRemoteMutationPolicy, isScmPatchBoundToPath as canonicalIsScmPatchBoundToPath, normalizeScmOperationOutcome as canonicalNormalizeScmOperationOutcome, SCM_COMMIT_MESSAGE_MAX_LENGTH as canonicalScmCommitMessageMaxLength, SCM_COMMIT_PATCH_MAX_COUNT as canonicalScmCommitPatchMaxCount, SCM_COMMIT_PATCH_MAX_LENGTH as canonicalScmCommitPatchMaxLength, ScmOperationOutcomeSchema as canonicalScmOperationOutcomeSchema } from '@happier-dev/protocol/scm';
 import { normalizeScmBranchSourceRef as canonicalNormalizeScmBranchSourceRef, normalizeScmRemoteName as canonicalNormalizeScmRemoteName, normalizeScmRemoteRequest as canonicalNormalizeScmRemoteRequest, normalizeScmRemoteUrl as canonicalNormalizeScmRemoteUrl } from '@happier-dev/protocol/scm/remoteNormalization';
-import { normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity, gitlabRepositoryEventSourceInstanceId as canonicalGitlabRepositoryEventSourceInstanceId } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { resolveScmScopedChangedPaths as canonicalResolveScmScopedChangedPaths } from '@happier-dev/protocol/scm/pathScope';
-import { SCM_OPERATION_ERROR_CODES as canonicalScmOperationErrorCodes } from '@happier-dev/protocol/scm/operationError';
+import { SCM_OPERATION_ERROR_CODES as canonicalScmOperationErrorCodes } from './operationError.js';
+import type { ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
+export type { ScmCredentialFreeRepositorySelectorV1, ScmRepositoryCloneInput, ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
 import { ScmRepositoryProvisioningFailureResponseSchema as canonicalProvisioningFailure } from '@happier-dev/protocol/scm';
 import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN as canonicalScmWorktreeRemoveAuthorizationToken } from '@happier-dev/protocol/scm/worktrees';
 import { ProviderRefreshPolicySchema as canonicalScmRefreshPolicySchema } from '@happier-dev/protocol/scm/freshness';
 import { ScmCapabilitiesSchema as canonicalScmCapabilitiesSchema, ScmWorkingSnapshotSchema as canonicalScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm/workingSnapshot';
+import type { ScmHostingRepositoryAuthSummary, ScmHostingRepositoryPublishResponse, ScmHostingRepositorySummary, ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
+export type {
+    ScmHostingRepositoryAuthSummary,
+    ScmHostingRepositoryDescribePublishTargetsResponse,
+    ScmHostingRepositoryPublishResponse,
+    ScmHostingRepositoryPublishTarget,
+    ScmHostingRepositorySummary,
+    ScmWorkingSnapshot,
+} from '@happier-dev/protocol/scm';
 import { ScmSelectedMutationPathSchema as canonicalScmSelectedMutationPathSchema } from '@happier-dev/protocol/scm/selectedMutationPath';
 import { SourceControlCloneProtocolSchema as canonicalScmCloneProtocolSchema } from '@happier-dev/protocol/scm/cloneProtocol';
 import { ScmComparisonSourceProtocolSchema as canonicalScmComparisonSourceProtocolSchema, ScmComparisonSchema as canonicalScmComparisonSchema, ScmRevisionRangeV1ProtocolSchema as canonicalRevisionRange } from '@happier-dev/protocol/scm/comparison';
+import { ScmFileViewedReadResultV1Schema as canonicalFileViewedRead, ScmFileViewedSetResultV1Schema as canonicalFileViewedSet, ScmFileViewedStateV1Schema as canonicalFileViewedState } from '@happier-dev/protocol/scm/comparison';
+export type { ScmFileViewedStateV1, ScmFileViewedReadResultV1, ScmFileViewedSetResultV1 } from '@happier-dev/protocol/scm/comparison';
+import type { ScmFileViewedStateV1, ScmFileViewedReadResultV1, ScmFileViewedSetResultV1 } from '@happier-dev/protocol/scm/comparison';
 import { ScmHostingProviderKindProtocolSchema as canonicalScmHostingProviderKindProtocolSchema } from '@happier-dev/protocol/scm/pullRequests';
 import type { ScmComparison, ScmComparisonSource as CanonicalScmComparisonSource } from '@happier-dev/protocol/scm';
 import type { JsonValue, PluginContributionRef } from '../identity.js';
@@ -29,6 +43,9 @@ export const ScmFileAtRevisionResponseSchema: {
 import type { ScmComparisonSource, ScmRevisionRangeV1 } from './comparisonSource.js';
 export type { ScmComparisonSource, ScmRevisionRangeV1 } from './comparisonSource.js';
 import type { ProtocolComposableSchema } from '../protocol/protocolFacade.js';
+export const ScmFileViewedStateV1Schema: ProtocolComposableSchema<ScmFileViewedStateV1> = canonicalFileViewedState;
+export const ScmFileViewedReadResultV1Schema: ProtocolComposableSchema<ScmFileViewedReadResultV1> = canonicalFileViewedRead;
+export const ScmFileViewedSetResultV1Schema: ProtocolComposableSchema<ScmFileViewedSetResultV1> = canonicalFileViewedSet;
 import { ScmHistoryEntriesInputV1Schema as canonicalHistoryInput, ScmHistoryEntriesResponseSchema as canonicalHistoryResponse } from '@happier-dev/protocol/scm/entriesHistoryV1';
 export type { ScmEntryHistoryV1, ScmHistoryEntriesInputV1, ScmHistoryEntriesOutputV1, ScmHistoryEntriesRequest, ScmHistoryEntriesResponse } from '@happier-dev/protocol/scm/entriesHistoryV1';
 import type { ScmHistoryEntriesRequest, ScmHistoryEntriesResponse } from '@happier-dev/protocol/scm/entriesHistoryV1';
@@ -84,6 +101,8 @@ import type {
  */
 import type { ProtocolScmHostingProviderKind, ScmHostingRepositoryIdentityV1 } from '../protocol/hostingRepositoryIdentity.js';
 export type { ProtocolScmHostingProviderKind, ScmHostingRepositoryIdentityV1 } from '../protocol/hostingRepositoryIdentity.js';
+/** Canonical event namespace for an already normalized GitLab deployment. */
+export const gitlabRepositoryEventSourceInstanceId: (baseUrl: string, repositoryId: string) => string = canonicalGitlabRepositoryEventSourceInstanceId;
 type _ScmHostingKindProjectionMustMatchCanonical = AssertScmSourceProjection<
     [ProtocolScmHostingProviderKind] extends [ScmHostingProviderKind]
         ? [ScmHostingProviderKind] extends [ProtocolScmHostingProviderKind] ? true : false
@@ -363,9 +382,8 @@ export type ScmOperationReconciliation =
     | { kind: 'remote_ref'; remote: string; branch?: string; expectedOid?: string }
     | { kind: 'pull_request'; head: string; base?: string; providerId?: string; repository?: string; url?: string };
 
-export type ScmOperationNextAction =
-    | { kind: 'refresh' | 'retry' | 'resolve_conflicts' | 'continue' | 'skip' | 'abort' | 'reconcile_index' | 'choose_dirty_policy' | 'choose_reconcile' | 'configure_upstream' | 'authenticate' }
-    | { kind: 'open_url'; url: string };
+import type { ScmOperationNextAction } from '@happier-dev/protocol/scm';
+export type { ScmOperationNextAction } from '@happier-dev/protocol/scm';
 
 /** Preserve each schema arm as an object rather than an intersection carrier. */
 type ScmShape<T> = T extends object ? { [K in keyof T]: T[K] } : T;
@@ -412,55 +430,6 @@ export type ScmPullRequestStatusProjection = {
         expiresAt?: number;
     };
     refreshPolicy?: ScmRefreshPolicy;
-};
-
-export type ScmWorkingSnapshot = {
-    projectKey: string;
-    fetchedAt: number;
-    // Keep the complete schema-inferred source union; validation narrows the
-    // local-only semantic at runtime.
-    freshness?: {
-        source: 'live-local' | 'cached-local' | 'cached-remote' | 'explicit-remote';
-        observedAt: number;
-        expiresAt?: number;
-    };
-    refreshPolicy?: ScmRefreshPolicy;
-    repo: {
-        isRepo: boolean;
-        rootPath: string | null;
-        backendId: string | null;
-        mode: ScmRepoMode | null;
-        defaultBranch?: string | null;
-        worktrees: ScmWorktree[];
-        remotes: ScmRemoteInfo[];
-    };
-    capabilities: ScmCapabilities;
-    branch: {
-        head: string | null;
-        headOid?: string;
-        upstream: string | null;
-        upstreamOid?: string;
-        ahead: number;
-        behind: number;
-        detached: boolean;
-    };
-    stashCount?: number;
-    operationState?: ScmOperationState | null;
-    operationStateVersion?: 1;
-    hostingProvider?: ScmHostingProviderRef | null;
-    pullRequestStatus?: ScmPullRequestStatusProjection | null;
-    hasConflicts: boolean;
-    entries: ScmWorkingEntry[];
-    totals: {
-        includedFiles: number;
-        pendingFiles: number;
-        untrackedFiles: number;
-        includedAdded: number;
-        includedRemoved: number;
-        pendingAdded: number;
-        pendingRemoved: number;
-        isComplete?: boolean;
-    };
 };
 
 export type ScmBranchListRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & {
@@ -535,6 +504,10 @@ export type ScmStatusSnapshotRequest = {
     includeWorktreeStatus?: boolean;
     operationStateVersion?: 1;
     outcomeVersion?: 1;
+    /** Absent: the full changed-file list. 'summary': counts only. 'facts': no working-copy scan. */
+    detail?: 'summary' | 'facts';
+    entriesPage?: { limit: number; cursor?: number; path?: string };
+    knownListRevision?: string;
 };
 export type ScmWorktreesEnrichmentRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & { worktreePaths: string[] };
 export type ScmWorktreeEnrichmentEntry = { path: string; changeCount?: number; lastActivityAt?: number;
@@ -552,6 +525,7 @@ export type ScmWorktreesEnrichmentResponse = {
 
 export type ScmStatusSnapshotResponse = {
     success: boolean;
+    unchanged?: true;
     snapshot?: ScmWorkingSnapshot;
     freshness?: {
         source: 'live-local' | 'cached-local' | 'cached-remote' | 'explicit-remote';
@@ -565,6 +539,7 @@ export type ScmStatusSnapshotResponse = {
 
 export type ScmDiffFileRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & {
     path: string;
+    previousPath?: string;
     area?: 'included' | 'pending' | 'both';
 };
 
@@ -692,7 +667,10 @@ export type ScmLogEntry = {
     body: string;
 };
 
-export type ScmLogListRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & { limit?: number; skip?: number; query?: string; range?: 'incoming'; revisionRange?: ScmRevisionRangeV1 };
+export type ScmLogListRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & {
+    limit?: number; skip?: number; query?: string; range?: 'incoming'; revisionRange?: ScmRevisionRangeV1;
+    revisionRangeFromRef?: { baseOid: string; headRef: string };
+};
 export type ScmLogListResponse = {
     success: boolean;
     entries?: ScmLogEntry[];
@@ -702,7 +680,7 @@ export type ScmLogListResponse = {
      */
     queryApplied?: boolean;
     rangeApplied?: boolean;
-    revisionRange?: ScmRevisionRangeV1 & { historyComplete: boolean; graphRelation?: 'equal' | 'forward' | 'diverged'; totalCount?: number; nextSkip?: number };
+    revisionRange?: ScmRevisionRangeV1 & { headRef?: string; historyComplete: boolean; graphRelation?: 'equal' | 'forward' | 'diverged'; totalCount?: number; nextSkip?: number };
     error?: string;
     errorCode?: ScmOperationErrorCode;
 };
@@ -885,6 +863,7 @@ export type ScmWorktreeCreateRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'b
 
 export type ScmWorktreeCreateResponse = {
     success: true;
+    reused: boolean;
     outcome?: ScmOperationOutcome;
     worktreePath: string;
     branchName: string;
@@ -904,6 +883,15 @@ export type ScmWorktreeRemoveRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'b
     confirmed: true;
     authorizationToken: 'remove-worktree';
 };
+/** Host-only archive effect; the backend must prove a clean exact linked checkout before removal. */
+export type ScmArchivedCleanWorktreeRequest = Readonly<{
+    worktreePath: string;
+    expectedBranchName: string;
+    expectedRemoteUrl: string;
+}>;
+export type ScmArchivedCleanWorktreeResult = Readonly<{ status: 'removed' }>
+    | Readonly<{ status: 'retained'; reason: 'checkout_mismatch' | 'changed_files' | 'unpublished_commits' | 'in_use' }>
+    | Readonly<{ status: 'unavailable' }>;
 export type ScmWorktreeRetireRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & {
     worktreePath: string;
     targetPath: string;
@@ -932,52 +920,6 @@ export type ScmWorktreePruneResponse = {
 export type ScmHostingRepositoryVisibility = 'private' | 'public' | 'internal';
 export type ScmHostingRepositoryRemoteUrlKind = 'https' | 'ssh';
 
-export type ScmHostingRepositoryAuthSummary = {
-    [key: string]: unknown;
-    state: 'authenticated' | 'authentication_required' | 'unsupported' | 'unknown';
-    profileKind: 'connected_account' | 'provider_cli' | 'no_auth' | 'unknown';
-    profileKey?: string;
-    label?: string;
-    remediation?: {
-        [key: string]: unknown;
-        kind:
-            | 'commit_required'
-            | 'set_url_required'
-            | 'auth_required'
-            | 'install_required'
-            | 'unsupported_provider'
-            | 'confirmation_required'
-            | 'retry';
-        label?: string;
-        action?: string;
-        url?: string;
-    };
-};
-
-export type ScmHostingRepositoryPublishTarget = {
-    [key: string]: unknown;
-    provider: ScmHostingProviderRef;
-    owner: string;
-    ownerKind: 'user' | 'org';
-    label: string;
-    isDefault?: boolean;
-    supportedVisibilities: ScmHostingRepositoryVisibility[];
-    supportedRemoteUrlKinds: ScmHostingRepositoryRemoteUrlKind[];
-    auth?: ScmHostingRepositoryAuthSummary;
-    diagnostics?: string[];
-};
-
-export type ScmHostingRepositorySummary = {
-    [key: string]: unknown;
-    provider: ScmHostingProviderRef;
-    nameWithOwner: string;
-    webUrl: string;
-    cloneUrl?: string;
-    sshUrl?: string;
-    visibility: ScmHostingRepositoryVisibility;
-    defaultBranch?: string | null;
-};
-
 export type ScmHostingRepositoryDescribePublishTargetsRequest = {
     [key: string]: unknown;
     cwd?: string;
@@ -987,39 +929,7 @@ export type ScmHostingRepositoryDescribePublishTargetsRequest = {
     providerKind?: ScmHostingProviderKind;
 };
 
-export type ScmHostingRepositoryDescribePublishTargetsResponse =
-    | ({
-        [key: string]: unknown;
-        success: true;
-        auth: ScmHostingRepositoryAuthSummary;
-        defaultRepositoryName: string;
-        targets: ScmHostingRepositoryPublishTarget[];
-        diagnostics?: string[];
-    })
-    | ({
-        [key: string]: unknown;
-        success: false;
-        outcome?: ScmOperationOutcome;
-        error: string;
-        errorCode?: ScmOperationErrorCode;
-        retryNotBeforeMs?: number;
-        remediation?: {
-            [key: string]: unknown;
-            kind:
-                | 'commit_required'
-                | 'set_url_required'
-                | 'auth_required'
-                | 'install_required'
-                | 'unsupported_provider'
-                | 'confirmation_required'
-                | 'retry';
-            label?: string;
-            action?: string;
-            url?: string;
-        };
-        stdout?: string;
-        stderr?: string;
-    });
+type ScmRepositoryProvisioningFailureResponse = Extract<ScmHostingRepositoryPublishResponse, { success: false }>;
 
 export type ScmHostingRepositoryPublishRequest = {
     [key: string]: unknown;
@@ -1040,43 +950,6 @@ export type ScmHostingRepositoryPublishRequest = {
     pushCurrentBranch?: boolean;
 };
 
-export type ScmHostingRepositoryPublishResponse =
-    | ({
-        [key: string]: unknown;
-        success: true;
-        outcome?: ScmOperationOutcome;
-        repository: ScmHostingRepositorySummary;
-        remote: ScmRemoteInfo;
-        pushed: boolean;
-        snapshot?: ScmWorkingSnapshot;
-        stdout?: string;
-        stderr?: string;
-    })
-    | ({
-        [key: string]: unknown;
-        success: false;
-        outcome?: ScmOperationOutcome;
-        error: string;
-        errorCode?: ScmOperationErrorCode;
-        retryNotBeforeMs?: number;
-        remediation?: {
-            [key: string]: unknown;
-            kind:
-                | 'commit_required'
-                | 'set_url_required'
-                | 'auth_required'
-                | 'install_required'
-                | 'unsupported_provider'
-                | 'confirmation_required'
-                | 'retry';
-            label?: string;
-            action?: string;
-            url?: string;
-        };
-        stdout?: string;
-        stderr?: string;
-    });
-
 export type ScmRepositoryInitRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & {
     [key: string]: unknown;
     initialBranch?: string;
@@ -1092,29 +965,7 @@ export type ScmRepositoryInitResponse =
         stdout?: string;
         stderr?: string;
     })
-    | ({
-        [key: string]: unknown;
-        success: false;
-        outcome?: ScmOperationOutcome;
-        error: string;
-        errorCode?: ScmOperationErrorCode;
-        remediation?: {
-            [key: string]: unknown;
-            kind:
-                | 'commit_required'
-                | 'set_url_required'
-                | 'auth_required'
-                | 'install_required'
-                | 'unsupported_provider'
-                | 'confirmation_required'
-                | 'retry';
-            label?: string;
-            action?: string;
-            url?: string;
-        };
-        stdout?: string;
-        stderr?: string;
-    });
+    | ScmRepositoryProvisioningFailureResponse;
 
 export type ScmRepositoryRemoveIndexLockRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & {
     confirmed: true;
@@ -1133,47 +984,7 @@ export type ScmRepositoryRemoveIndexLockResponse =
         stdout?: string;
         stderr?: string;
     })
-    | ({
-        [key: string]: unknown;
-        success: false;
-        outcome?: ScmOperationOutcome;
-        error: string;
-        errorCode?: ScmOperationErrorCode;
-        remediation?: {
-            [key: string]: unknown;
-            kind:
-                | 'commit_required'
-                | 'set_url_required'
-                | 'auth_required'
-                | 'install_required'
-                | 'unsupported_provider'
-                | 'confirmation_required'
-                | 'retry';
-            label?: string;
-            action?: string;
-            url?: string;
-        };
-        stdout?: string;
-        stderr?: string;
-    });
-
-export type ScmRepositoryCloneInput = {
-    provider: ScmHostingProviderRef;
-    repository: {
-        [key: string]: unknown;
-        nameWithOwner: string;
-        webUrl?: string;
-        cloneUrl?: string;
-        sshUrl?: string;
-        defaultBranch?: string | null;
-        visibility?: ScmHostingRepositoryVisibility;
-    };
-    destinationParentPath: string;
-    destinationDirectoryName: string;
-    protocol: ScmCloneProtocol;
-    confirmed: true;
-    authorizationToken: 'clone-repository';
-};
+    | ScmRepositoryProvisioningFailureResponse;
 
 export type ScmRepositoryCloneTarget = {
     protocol: 'ssh' | 'https';
@@ -1186,45 +997,9 @@ export type ScmRepositoryCloneTargetDescription = {
     auth?: ScmHostingRepositoryAuthSummary;
     repository: ScmHostingRepositorySummary;
     targets: ScmRepositoryCloneTarget[];
+    /** Resolved by the hosting provider when latest-stable was requested. */
+    initialCheckoutRef?: string;
 };
-
-export type ScmRepositoryCloneOutput =
-    | ({
-        [key: string]: unknown;
-        success: true;
-        outcome?: ScmOperationOutcome;
-        destinationPath: string;
-        cloneProtocol: 'ssh' | 'https';
-        cloneUrl: string;
-        repository: ScmHostingRepositorySummary;
-        snapshot?: ScmWorkingSnapshot;
-        stdout?: string;
-        stderr?: string;
-    })
-    | ({
-        [key: string]: unknown;
-        success: false;
-        outcome?: ScmOperationOutcome;
-        error: string;
-        errorCode?: ScmOperationErrorCode;
-        retryNotBeforeMs?: number;
-        remediation?: {
-            [key: string]: unknown;
-            kind:
-                | 'commit_required'
-                | 'set_url_required'
-                | 'auth_required'
-                | 'install_required'
-                | 'unsupported_provider'
-                | 'confirmation_required'
-                | 'retry';
-            label?: string;
-            action?: string;
-            url?: string;
-        };
-        stdout?: string;
-        stderr?: string;
-    });
 
 /** Parse with the Protocol owner; no plugin-owned failure validator. */
 export const ScmRepositoryProvisioningFailureResponseSchema: {
@@ -1628,3 +1403,8 @@ export type ScmReviewWorkspaceCurrentness =
         observedHeadSha: string;
         reason: 'localCommits' | 'dirtyWorktree' | 'unresolvedHead';
     }>;
+
+export { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+export { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
+export { parseScmPatchPaths, ScmSuggestionV1Schema, ScmSuggestionV1ProtocolSchema, ScmSuggestionApplyResponseSchema } from '@happier-dev/protocol/scm';
+export type { ScmSuggestionV1 } from '@happier-dev/protocol/scm';

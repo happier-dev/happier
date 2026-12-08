@@ -1,3 +1,8 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import type { StoredCredentials } from '@/persistence';
+import type { LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import type { ExternalSessionOperationAccountScope } from '@/session/actions/externalSessions/operationRecordStore';
+
 export const HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY =
   'HAPPIER_PERSISTED_TAKEOVER_ADMISSION';
 
@@ -13,19 +18,27 @@ export type PersistedTakeoverAdmissionPhase = 'admit' | 'runtime_bound';
 
 export type PersistedTakeoverAdmissionOutcome =
   | Readonly<{ status: 'committed' }>
-  | Readonly<{ status: 'failed'; errorCode: string }>;
+  | Readonly<{ status: 'failed'; errorCode: string; sourceAdvanced?: true }>;
 
 export type PersistedTakeoverAdmissionWaitRegistration = Readonly<{
+  /** In-memory authority of this exact admitted attempt; never serialized. */
+  context?: PersistedTakeoverAdmissionContext;
   outcome: Promise<PersistedTakeoverAdmissionOutcome>;
   readOutcome(): PersistedTakeoverAdmissionOutcome | null;
   cancel(): void;
+}>;
+
+export type PersistedTakeoverAdmissionContext = Readonly<{
+  credentials?: StoredCredentials;
+  accountScope?: ExternalSessionOperationAccountScope;
+  linked?: LoadedLinkedExternalSession;
 }>;
 
 export type PersistedTakeoverAdmissionWaiter = Readonly<{
   isPending(correlation: HostPrivatePersistedTakeoverAdmission): boolean;
   register(
     correlation: HostPrivatePersistedTakeoverAdmission,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{ signal?: AbortSignal; context?: PersistedTakeoverAdmissionContext }>,
   ): PersistedTakeoverAdmissionWaitRegistration;
   getRegistration(
     correlation: HostPrivatePersistedTakeoverAdmission,
@@ -106,6 +119,7 @@ export function createPersistedTakeoverAdmissionWaiter(): PersistedTakeoverAdmis
         });
       };
       const registration: PersistedTakeoverAdmissionWaitRegistration = Object.freeze({
+        ...(options.context ? { context: options.context } : {}),
         outcome,
         readOutcome: () => pending.settledOutcome,
         cancel,
@@ -199,7 +213,7 @@ export function serializePersistedTakeoverAdmissionForEnv(
 }
 
 export function consumePersistedTakeoverAdmissionFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): HostPrivatePersistedTakeoverAdmission | null {
   const raw = env[HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY];
   if (raw === undefined) return null;

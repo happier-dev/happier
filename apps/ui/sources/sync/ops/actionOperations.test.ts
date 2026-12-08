@@ -1,18 +1,40 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
+import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { apiSocket } from '@/sync/api/session/apiSocket';
 
 import {
     ACTION_OPERATION_RPC_METHODS_V1,
-    ACTION_OPERATION_RPC_METHODS_V2,
+    ACTION_OPERATION_RPC_METHODS_V2} from '@happier-dev/protocol/actions';
+import {
     type ActionOperationSnapshotV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/actions/operations/v1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ActionOperationGetV2RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
+
+// These transport contracts supply their RPC boundary below; importing the
+// live connection graph would add unrelated runtime ownership to this slice.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
+    machineRpcWithServerScope: vi.fn(),
+}));
+const network = vi.hoisted(() => ({ connect: vi.fn() }));
+// Socket.IO is the genuine connection boundary; the reconnect owner remains real.
+vi.mock('socket.io-client', async importOriginal => ({
+    ...await importOriginal<typeof import('socket.io-client')>(),
+    io: (...args: unknown[]) => network.connect(...args),
+}));
 
 import {
     getActionOperation,
     listActionOperations,
     type ActionOperationRpc,
 } from './actionOperations';
+import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
 const accepted: ActionOperationSnapshotV1 = {
     version: 1,
@@ -37,6 +59,89 @@ function createRpc(
 }
 
 describe('action operation transport', () => {
+    afterEach(() => {
+        actionOperationStore.reset();
+        vi.mocked(machineRpcWithServerScope).mockReset();
+    });
+
+    it('rejoins an accepted shared requester operation on Home reconnect without a custodian push', async () => {
+        const boundary = createSocketIoBoundaryStub({ autoConnect: false });
+        network.connect.mockReturnValue(boundary.socket);
+        apiSocket.initialize({ endpoint: 'https://accepted-recovery.example.test', serverId: 'home-1',
+            token: createAccountTokenForTests('account-1'),
+            request: async () => Response.json({ cursor: 0, changesFloor: 0 }),
+        }, null);
+        await vi.waitFor(() => expect(boundary.socket.connect).toHaveBeenCalled());
+        boundary.trigger('connect');
+        const terminal: ActionOperationSnapshotV1 = { ...accepted, actionId: 'machines.setup.updates.apply',
+            state: 'succeeded', revision: 7, startedAt: 1_500, settledAt: 2_000, result: { operationId: accepted.operationId } };
+        vi.mocked(machineRpcWithServerScope)
+            .mockResolvedValueOnce({ error: 'Transport unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE })
+            .mockResolvedValueOnce({ kind: 'found', operation: terminal });
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId: 'home-1', accountId: 'account-1' },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const hook = await renderHook(() => useActionOperation({ serverId: 'home-1', operationId: accepted.operationId },
+            { machineId: 'machine-1', actionId: terminal.actionId, lifetime }));
+        try {
+            await vi.waitFor(() => expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1));
+            expect(hook.getCurrent()).toBeNull();
+            await act(async () => {
+                boundary.trigger('disconnect', 'transport close');
+                boundary.trigger('connect');
+            });
+            await vi.waitFor(() => expect(machineRpcWithServerScope).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ snapshotComplete: true, snapshot: terminal }));
+            expect(machineRpcWithServerScope).toHaveBeenCalledTimes(2);
+            expect(vi.mocked(machineRpcWithServerScope).mock.calls[1]?.[0]).toMatchObject({
+                accountId: 'account-1', serverId: 'home-1', machineId: 'machine-1',
+                payload: { operationId: accepted.operationId, waitForTerminal: true },
+            });
+        } finally { await hook.unmount(); apiSocket.disconnect(); network.connect.mockReset(); }
+    });
+
+    it('reports the owner read refusal code while settling its request observer', async () => {
+        vi.mocked(machineRpcWithServerScope)
+            .mockResolvedValueOnce({ items: [{ ...accepted, actionId: 'deployments.targets.link', requestId: 'created-resource-request' }], nextCursor: null })
+            .mockResolvedValueOnce({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        const onUnavailable = vi.fn();
+        const pending = observeActionOperationByRequestId({ serverId: 'home-1', accountId: 'account-1', machineId: 'machine-1',
+            requestIdentity: { actionId: 'deployments.targets.link', requestId: 'created-resource-request' }, onUnavailable });
+        await expect(pending).resolves.toBeNull();
+        expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(RPC_ERROR_CODES.FORBIDDEN);
+    });
+
+    it('does not publish a late owner refusal after request observation is cancelled', async () => {
+        const response = createDeferred<unknown>();
+        vi.mocked(machineRpcWithServerScope).mockReturnValue(response.promise);
+        const controller = new AbortController();
+        const onUnavailable = vi.fn();
+        const pending = observeActionOperationByRequestId({ serverId: 'home-1', accountId: 'account-1', machineId: 'machine-1',
+            requestIdentity: { actionId: 'deployments.targets.link', requestId: 'created-resource-request' },
+            signal: controller.signal, onUnavailable });
+        controller.abort();
+        response.resolve({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        await expect(pending).resolves.toBeNull();
+        await flushHookEffects();
+        expect(onUnavailable).not.toHaveBeenCalled();
+    });
+
+    it('retains request observation across transport loss until the owner publishes its complete result', async () => {
+        vi.mocked(machineRpcWithServerScope).mockResolvedValue({ error: 'Transport unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE });
+        const onUnavailable = vi.fn();
+        let settled = false;
+        const pending = observeActionOperationByRequestId({ serverId: 'home-1', accountId: 'account-1', machineId: 'machine-1',
+            requestIdentity: { actionId: 'deployments.targets.link', requestId: 'created-resource-request' }, onUnavailable });
+        void pending.then(() => { settled = true; });
+        await flushHookEffects();
+        expect(settled).toBe(false);
+        expect(onUnavailable).not.toHaveBeenCalled();
+        const terminal: ActionOperationSnapshotV1 = { ...accepted, actionId: 'deployments.targets.link',
+            requestId: 'created-resource-request', state: 'failed', settledAt: 2_000 };
+        actionOperationStore.mergeSnapshots({ serverId: 'home-1', snapshots: [terminal], snapshotComplete: true });
+        await expect(pending).resolves.toEqual(terminal);
+        expect(onUnavailable).not.toHaveBeenCalled();
+    });
+
     it('retains current Project review facts through the rich observation reader, not the predecessor projection', async () => {
         const review: ActionOperationSnapshotV1 = { ...accepted, actionId: 'projects.script.run',
             domainRef: { kind: 'projectCommand', purpose: 'script', serverId: 'home', machineId: 'machine-1',
@@ -138,4 +243,33 @@ describe('action operation transport', () => {
         await expect(getActionOperation({ machineId: 'machine-1', operationId: 'operation-1', rpc, waitForTerminal: true }))
             .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
     });
+
+    it('never downgrades a qualified request lookup into an unfiltered predecessor inventory', async () => {
+        const methods: string[] = [];
+        const rpc = createRpc(async ({ method }) => {
+            methods.push(method);
+            return method === ACTION_OPERATION_RPC_METHODS_V2.list
+                ? { error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }
+                : { items: [accepted], nextCursor: null };
+        });
+        await expect(listActionOperations({ machineId: 'machine-1', rpc,
+            request: { requestIdentity: { actionId: 'session.spawn_new', requestId: 'click' } } }))
+            .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+        expect(methods).toEqual([ACTION_OPERATION_RPC_METHODS_V2.list]);
+    });
+
+    it.each([{ actorAccountId: 'account-1' }, { createdAtFromMs: 0 }, { createdAtToMs: 1000 }])(
+        'never downgrades a filtered Activity read into the closed predecessor list (%j)', async request => {
+            const methods: string[] = [];
+            const rpc = createRpc(async ({ method }) => {
+                methods.push(method);
+                return method === ACTION_OPERATION_RPC_METHODS_V2.list
+                    ? { error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }
+                    : { items: [accepted], nextCursor: null };
+            });
+            await expect(listActionOperations({ machineId: 'machine-1', rpc, request }))
+                .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+            expect(methods).toEqual([ACTION_OPERATION_RPC_METHODS_V2.list]);
+        },
+    );
 });

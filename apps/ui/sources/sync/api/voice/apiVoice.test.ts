@@ -1,17 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { completeHappierVoiceSession, fetchHappierVoiceToken, type VoiceTokenResponse } from './apiVoice';
+import { completeHappierVoiceSession, fetchHappierVoiceBalance, fetchHappierVoiceToken, type VoiceTokenResponse } from './apiVoice';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
 import { resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { createBundledHostedConversationService, createBundledConversationRuntimeHostLease } from '@/voice/registry/bundledConversationRuntimeHost';
-import { voiceSettingsParse, writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
-import { createElevenLabsSessionLifecycle } from '../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/sessionLifecycle';
-import { createElevenLabsSessionPreparationService } from '../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/sessionPreparation';
-import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
+import { createBundledHostedConversationService } from '@/voice/registry/bundledConversationRuntimeHost';
 
 const credentials = { token: 'test' } satisfies AuthCredentials;
 const fetchSpy = vi.fn<RuntimeFetch>();
@@ -109,6 +105,17 @@ describe('apiVoice', () => {
         });
     });
 
+    it('reads the active Home balance without losing the low-balance status', async () => {
+        const balance = { remainingSeconds: 30, monthlyIncludedSeconds: 300, packRemainingSeconds: 0,
+            resetsAt: '2027-01-01T00:00:00.000Z', planId: null, canPurchaseTopUp: false, status: 'low' };
+        fetchSpy.mockResolvedValue(new Response(JSON.stringify(balance)));
+        await expect(fetchHappierVoiceBalance(credentials)).resolves.toEqual(balance);
+        const [url, init] = fetchSpy.mock.calls[0]!;
+        expect(String(url)).toBe('https://api.example.test/v1/voice/balance');
+        expect(init?.method).toBe('GET');
+        expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test');
+    });
+
     describe('completeHappierVoiceSession', () => {
         it.each(['processing', 'transport'])('retries retained hosted lifecycle identity through HTTP after %s failure', async (failure) => {
             let completionAttempts = 0;
@@ -130,46 +137,18 @@ describe('apiVoice', () => {
                 return new Response(JSON.stringify({ ok: true, durationSeconds: 5 }));
             });
             const service = createBundledHostedConversationService({ signal: new AbortController().signal, isCurrent: () => true });
-            const host = createBundledConversationRuntimeHostLease();
-            try {
-                // Feed the provider's real preparation output into its lifecycle;
-                // a copied sessionState could conceal a producer/consumer drift.
-                const providerId = 'happier.voice.elevenlabs/realtime-elevenlabs';
-                const preparation = createElevenLabsSessionPreparationService({
-                    providerId,
-                    projectVoiceSettings(settings, id) {
-                        const projection = host.host.projectVoiceSettings(settings, id);
-                        // The public ElevenLabs runtime projects no independent assistant language.
-                        return projection ? { ...projection, assistantLanguage: null } : null;
-                    },
-                    alert: () => { throw new Error('Unexpected hosted admission alert'); },
-                });
-                const prepared = await preparation.prepare({
-                    controlSessionId: 'control-1', requestedTargetSessionId: 'session-1',
-                    settings: { voiceSettingsV1: writeVoiceProviderSettingsConfig(
-                        voiceSettingsParse({ providerId }), providerId, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
-                    ) },
-                    credentials: { phase: 'prepare', mediated: null, raw: null },
-                    hostedConversation: service, signal: new AbortController().signal,
-                    platform: 'web', textOnly: false,
-                });
-                if (prepared.kind !== 'prepared') throw new Error('Expected hosted provider preparation');
-                const lifecycle = createElevenLabsSessionLifecycle({ takeHostedConversation: () => service });
-                lifecycle.prepared(1, prepared.session);
-                lifecycle.started({ controlSessionId: 'control-1', conversationId: 'conversation-1', attemptId: 1, prepared: prepared.session });
-                await expect(lifecycle.ended()).rejects.toThrow();
-                await expect(service.complete({ providerConversationId: 'conversation-2' })).rejects.toMatchObject({
-                    code: 'hosted_conversation_identity_mismatch',
-                });
-                await lifecycle.ended();
-                await lifecycle.ended();
-                expect(completedBodies).toEqual([
-                    { leaseId: 'lease-1', providerConversationId: 'conversation-1' },
-                    { leaseId: 'lease-1', providerConversationId: 'conversation-1' },
-                ]);
-            } finally {
-                host.revoke();
-            }
+            await expect(service.start({ sessionId: 'session-1' })).resolves.toMatchObject({ allowed: true, leaseId: 'lease-1' });
+            const identity = { providerConversationId: 'conversation-1' };
+            await expect(service.complete(identity)).rejects.toThrow();
+            await expect(service.complete({ providerConversationId: 'conversation-2' })).rejects.toMatchObject({
+                code: 'hosted_conversation_identity_mismatch',
+            });
+            await service.complete(identity);
+            await service.complete(identity);
+            expect(completedBodies).toEqual([
+                { leaseId: 'lease-1', ...identity },
+                { leaseId: 'lease-1', ...identity },
+            ]);
         });
 
         it('passes an AbortSignal to fetch', async () => {

@@ -1,3 +1,4 @@
+import { decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { isStoredJsonContentEnvelopeModeCompatible } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { db } from '@/storage/db';
@@ -7,10 +8,11 @@ import type { HomeSearchCanonicalPageReader } from './homeSearchIndexer';
  * Canonical SessionMessage reader feeding Home search reconciliation.
  * Transcript rows remain the only source of truth; this reader never mutates them.
  */
-export const readCanonicalSessionMessagesPage: HomeSearchCanonicalPageReader = async ({ afterId, limit }) => {
+export const readCanonicalSessionMessagesPage: HomeSearchCanonicalPageReader = async ({ sessionIds, afterId, limit }) => {
+    if (sessionIds.length === 0) return { messages: [] };
     const rows = await db.sessionMessage.findMany({
-        where: afterId ? { id: { gt: afterId } } : undefined,
-        select: {
+        where: { sessionId: { in: [...sessionIds] }, ...(afterId ? { id: { gt: afterId } } : {}) },
+        select: { contentBytes: true,
             id: true,
             sessionId: true,
             seq: true,
@@ -22,7 +24,7 @@ export const readCanonicalSessionMessagesPage: HomeSearchCanonicalPageReader = a
         },
         orderBy: { id: 'asc' },
         take: Math.max(1, Math.min(500, Math.trunc(limit))),
-    });
+    }).then(row => decodeStoredSessionMessages(row));
     const messages = rows.flatMap((row) => {
         const content = SessionStoredMessageContentSchema.safeParse(row.content);
         const sessionMode = row.session.encryptionMode;

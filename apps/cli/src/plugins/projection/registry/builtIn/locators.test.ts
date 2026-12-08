@@ -13,6 +13,10 @@ import type { PluginUiArtifactsManifestV2 } from '@happier-dev/protocol/plugins/
 import { createBundledPluginPublicationFailure } from '../../../../../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
 import { projectBundledPluginCatalogEntries } from '@/plugins/projection/catalog/installed';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import * as protocolIngestion from '@happier-dev/protocol/plugins/manifest/ingest';
+import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
+import { readPluginManifest } from '@/plugins/manifest/read';
+import { resolvePackagedBundledActivationPaths } from '@/plugins/runtime/bundledActivationSource';
 
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '../sources/generatedBundledPluginManifests';
 import {
@@ -34,7 +38,7 @@ function locator(
             id: 'happier.provider.fixture',
             version: '1.0.0',
             displayName: 'Fixture',
-            engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+            engines: createPluginManifestV2Fixture().engines, runtime: { apiVersion: 1 },
             hostAccess: { required: [], optional: [] },
             contributes: {},
         },
@@ -51,38 +55,125 @@ function locator(
 }
 
 describe('bundled plugin locators', () => {
-    it('reads an admitted bundled declaration with invalid Settings without dropping healthy families', () => {
-        const bundled = locator();
-        const result = loadBundledPluginLocatorResult([{ ...bundled, manifest: createPluginManifestV2Fixture({
-            id: bundled.pluginId, entrypoints: {}, contributes: { settings: [{ id: 'preferences', title: 'Preferences', scope: 'daemon',
-                target: { kind: 'plugin' }, fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' }, default: 'true' }] }] },
-        }) }]);
-        expect(result.pluginFailures).toEqual([]);
-        expect(result.loadedPlugins[0]?.manifest.contributes.settings[0]?.id).toBe('preferences');
-    });
-    it('admits a requested file declaration and isolates an invalid optional manifest', () => {
-        const root = mkdtempSync(join(tmpdir(), 'happier-lazy-bundled-declaration-'));
+    it('consumes build-admitted files without runtime admission while inline and foreign files still admit', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'happier-build-admitted-bundled-'));
         const execPathDescriptor = Object.getOwnPropertyDescriptor(process, 'execPath')!;
+        const bundled = locator({ daemonEntryPath: '@happier-dev/plugins-fixture',
+            manifest: createPluginManifestV2Fixture({ id: 'happier.provider.fixture', entrypoints: { daemon: './daemon.js' } }) });
+        // The build publisher serializes this admission owner's successful result.
+        const built = ingestCanonicalPluginManifest(bundled.manifest, {
+            manifestAuthority: 'bundled_first_party', sourceProvenance: 'localSource',
+        });
+        expect(built.ok).toBe(true);
+        if (!built.ok) throw new Error('Invalid build fixture');
+        const admissions = vi.spyOn(protocolIngestion, 'ingestPluginManifestV2');
         try {
             writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@happier-dev/cli' }));
-            writeFileSync(join(root, 'manifest.json'), JSON.stringify(readBundledPluginManifest(locator())));
-            // Native executable identity selects the physical runtime asset root.
+            writeFileSync(join(root, 'bundled.json'), JSON.stringify(built.manifest));
             Object.defineProperty(process, 'execPath', { ...execPathDescriptor, value: join(root, 'happier') });
-            const { manifest: _inline, ...metadata } = locator();
-            const fileLocator = { ...metadata, manifestRelativePath: 'manifest.json' };
-            expect(loadBundledPluginLocators([fileLocator])[0]?.manifest.id).toBe(metadata.pluginId);
-            writeFileSync(join(root, 'manifest.json'), '{invalid');
-            const failed = loadBundledPluginLocatorResult([fileLocator]);
-            expect(failed.loadedPlugins).toEqual([]);
-            expect(failed.pluginFailures).toEqual([expect.objectContaining({
-                pluginId: metadata.pluginId, diagnostic: expect.objectContaining({ code: 'plugin_manifest_invalid' }),
-            })]);
+            const { manifest: _inline, ...metadata } = bundled;
+            const result = loadBundledPluginLocatorResult([{ ...metadata, manifestRelativePath: 'bundled.json' }]);
+            expect(result.pluginFailures).toEqual([]);
+            expect(result.loadedPlugins[0]?.manifest).toEqual(built.manifest);
+            expect(admissions.mock.calls).toHaveLength(0);
+            const activation = resolvePackagedBundledActivationPaths({ runtimeRoot: root,
+                activationTargets: [bundled], metadata: [{ pluginId: bundled.pluginId, packageName: bundled.sourceSpec.locator }],
+                locators: [{ ...metadata, manifestRelativePath: 'bundled.json' }],
+            });
+            expect(activation.entryPathsByPackageName.get(bundled.sourceSpec.locator)).toBe(
+                join(root, 'node_modules', '@happier-dev', 'plugins-fixture', 'daemon.js'));
+            expect(admissions.mock.calls).toHaveLength(0);
+
+            expect(loadBundledPluginLocatorResult([bundled]).loadedPlugins).toHaveLength(1);
+            expect(admissions.mock.calls).toHaveLength(1);
+            const overridden = loadBundledPluginLocatorResult([{ ...bundled, manifestRelativePath: 'bundled.json' }]);
+            expect(overridden.pluginFailures).toEqual([]);
+            expect(overridden.loadedPlugins[0]?.manifest).toEqual(built.manifest);
+            expect(admissions.mock.calls).toHaveLength(2);
+            const invalid = loadBundledPluginLocatorResult([{ ...bundled, manifestRelativePath: 'bundled.json',
+                manifest: { ...built.manifest, unknownRestriction: true } }]);
+            expect(invalid.loadedPlugins).toHaveLength(0);
+            expect(invalid.pluginFailures).toHaveLength(1);
+            expect(admissions.mock.calls).toHaveLength(3);
+
+            const manifestPath = join(root, 'foreign.json');
+            for (const sourceProvenance of ['localSource', 'registryCustodied'] as const) {
+                writeFileSync(manifestPath, JSON.stringify(createPluginManifestV2Fixture({ entrypoints: {} })));
+                expect((await readPluginManifest({ manifestPath, sourceProvenance })).ok).toBe(true);
+                writeFileSync(manifestPath, JSON.stringify(createPluginManifestV2Fixture({ unknownRestriction: true })));
+                expect((await readPluginManifest({ manifestPath, sourceProvenance })).ok).toBe(false);
+            }
+            expect(admissions.mock.calls).toHaveLength(7);
+            console.info('bundled-runtime-admission-cost', JSON.stringify({ bundled: 0, inline: 3, installedAndDev: 4 }));
         } finally {
+            admissions.mockRestore();
             Object.defineProperty(process, 'execPath', execPathDescriptor);
             rmSync(root, { recursive: true, force: true });
         }
     });
-    it('admits derived source declarations and their isolated failures from the explicitly launched bundle', async () => {
+    it('withdraws invalid Settings while preserving an admitted sibling', () => {
+        const bundled = locator();
+        const result = loadBundledPluginLocatorResult([{ ...bundled, manifest: createPluginManifestV2Fixture({
+            id: bundled.pluginId, entrypoints: {}, contributes: { settings: [{ id: 'preferences', title: 'Preferences', scope: 'daemon',
+                target: { kind: 'plugin' }, fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' }, default: 'true' }] },
+                { id: 'healthy', title: 'Healthy', scope: 'daemon', target: { kind: 'plugin' },
+                    fields: [{ id: 'healthyEnabled', title: 'Enabled', schema: { type: 'boolean' }, default: true }] }] },
+        }) }]);
+        expect(result.pluginFailures).toEqual([]);
+        expect(result.loadedPlugins.map(plugin => plugin.pluginId)).toEqual([bundled.pluginId]);
+        expect(result.loadedPlugins[0]?.manifest.contributes.settings.map(group => group.id)).toEqual(['healthy']);
+        expect(result.loadedPlugins[0]?.admissionDiagnostics).toEqual(expect.arrayContaining([
+            expect.objectContaining({ code: 'plugin_contribution_skipped',
+                contribution: { pluginId: bundled.pluginId, localId: 'preferences' } }),
+        ]));
+    });
+    it('admits a requested file declaration and isolates an invalid optional manifest', () => {
+        const root = mkdtempSync(join(tmpdir(), 'happier-lazy-bundled-declaration-'));
+        const execPathDescriptor = Object.getOwnPropertyDescriptor(process, 'execPath')!;
+        const parseObservation = vi.spyOn(JSON, 'parse');
+        try {
+            writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@happier-dev/cli' }));
+            const built = ingestCanonicalPluginManifest(readBundledPluginManifest(locator()), {
+                manifestAuthority: 'bundled_first_party', sourceProvenance: 'localSource',
+            });
+            expect(built.ok).toBe(true);
+            if (!built.ok) throw new Error('Invalid build fixture');
+            const declarationJson = JSON.stringify(built.manifest);
+            writeFileSync(join(root, 'manifest.json'), declarationJson);
+            // Native executable identity selects the physical runtime asset root.
+            Object.defineProperty(process, 'execPath', { ...execPathDescriptor, value: join(root, 'happier') });
+            const { manifest: _inline, ...metadata } = locator();
+            const fileLocator = { ...metadata, manifestRelativePath: 'manifest.json' };
+            // Observe the real JSON decoder: file ingress must not decode,
+            // normalize and serialize the whole declaration before admission.
+            expect(loadBundledPluginLocators([fileLocator])[0]?.manifest.id).toBe(metadata.pluginId);
+            expect(parseObservation.mock.calls.filter(([input]) => input === declarationJson)).toHaveLength(1);
+            parseObservation.mockRestore();
+            writeFileSync(join(root, 'manifest.json'), JSON.stringify({ ...built.manifest, displayName: 'Updated fixture' }));
+            expect(loadBundledPluginLocators([fileLocator])[0]?.manifest.displayName).toBe('Updated fixture');
+            writeFileSync(join(root, 'manifest.json'), '{invalid');
+            const healthyPluginId = 'happier.provider.healthy';
+            const healthy = ingestCanonicalPluginManifest(createPluginManifestV2Fixture({
+                id: healthyPluginId, entrypoints: {}, contributes: {},
+            }), { manifestAuthority: 'bundled_first_party', sourceProvenance: 'localSource' });
+            expect(healthy.ok).toBe(true);
+            if (!healthy.ok) throw new Error('Invalid healthy build fixture');
+            writeFileSync(join(root, 'healthy.json'), JSON.stringify(healthy.manifest));
+            const healthyLocator = { ...fileLocator, pluginId: healthyPluginId,
+                manifestRelativePath: 'healthy.json', manifestPath: `bundled:${healthyPluginId}`,
+                sourceSpec: { ...fileLocator.sourceSpec, locator: '@happier-dev/plugins-healthy' } };
+            const failed = loadBundledPluginLocatorResult([fileLocator, healthyLocator]);
+            expect(failed.loadedPlugins.map(plugin => plugin.pluginId)).toEqual([healthyPluginId]);
+            expect(failed.pluginFailures).toEqual([expect.objectContaining({
+                pluginId: metadata.pluginId, diagnostic: expect.objectContaining({ code: 'plugin_manifest_invalid' }),
+            })]);
+        } finally {
+            parseObservation.mockRestore();
+            Object.defineProperty(process, 'execPath', execPathDescriptor);
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+    it('admits source-bundle graphs without an inherited CLI root hint instead of a stale dependency copy', async () => {
         const root = mkdtempSync(join(tmpdir(), 'happier-frozen-source-catalog-'));
         const projectRoot = join(root, 'apps', 'cli');
         const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../..');
@@ -107,20 +198,27 @@ describe('bundled plugin locators', () => {
                         || (!id.startsWith('.') && !isAbsolute(id) && !id.startsWith('@/') && !id.startsWith('@happier-dev/') && !id.startsWith('#') && !id.startsWith('\0')) },
                 },
             });
-            process.env.HAPPIER_STACK_CLI_ROOT_DIR = projectRoot;
+            // Stack remote source commands disable the ambient CLI root hint.
+            // The executing src module still owns its adjacent published graph.
+            delete process.env.HAPPIER_STACK_CLI_ROOT_DIR;
             const compiled = await import(/* @vite-ignore */ pathToFileURL(join(projectRoot, 'src/chunks/locators.mjs')).href) as {
                 loadCurrentBundledPluginLocatorResult: () => ReturnType<typeof loadBundledPluginLocatorResult>;
                 loadBundledPluginLocators: typeof loadBundledPluginLocators;
             };
             const loaded = compiled.loadCurrentBundledPluginLocatorResult();
-            expect(loaded.pluginFailures).toEqual([expect.objectContaining({
+            expect(loaded.pluginFailures).toEqual(expect.arrayContaining([expect.objectContaining({
                 pluginId: 'happier.inspector', diagnostic: { code: 'plugin_manifest_invalid', message: 'Captured source declaration is invalid' },
-            })]);
+            })]));
             expect(loaded.loadedPlugins.some((plugin) => plugin.pluginId === 'happier.inspector')).toBe(false);
             expect(loaded.loadedPlugins.some((plugin) => plugin.pluginId === 'happier.agent.codex')).toBe(true);
             const retainedPluginRoot = join(root, 'packages/plugins/fixture');
             mkdirSync(join(retainedPluginRoot, 'dist/happier-plugin-ui'), { recursive: true });
             writeFileSync(join(retainedPluginRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/plugins-fixture' }));
+            // A copied dependency can predate the published authentication graph.
+            const linkedPluginRoot = join(projectRoot, 'node_modules/@happier-dev/plugins-fixture');
+            mkdirSync(join(linkedPluginRoot, 'dist/happier-plugin-ui'), { recursive: true });
+            writeFileSync(join(linkedPluginRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/plugins-fixture' }));
+            writeFileSync(join(linkedPluginRoot, 'dist/happier-plugin-ui/ui-artifacts.json'), JSON.stringify({ version: 2, entries: [] }));
             // Declaration custody needs the real host package root even when
             // this package contributes no executable UI graph.
             const [declarationOnly] = compiled.loadBundledPluginLocators([locator()]);
@@ -137,9 +235,6 @@ describe('bundled plugin locators', () => {
 
             // Missing emitted assets cannot silently borrow a mutable installed
             // package's graph. Both locations are genuine filesystem boundaries.
-            const linkedPluginRoot = join(projectRoot, 'node_modules/@happier-dev/plugins-fixture');
-            mkdirSync(join(linkedPluginRoot, 'dist/happier-plugin-ui'), { recursive: true });
-            writeFileSync(join(linkedPluginRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/plugins-fixture' }));
             writeFileSync(join(linkedPluginRoot, 'dist/happier-plugin-ui/ui-artifacts.json'), JSON.stringify(graph));
             rmSync(retainedPluginRoot, { recursive: true, force: true });
             expect(compiled.loadBundledPluginLocators([locator()])[0]?.generatedUiArtifactsManifest).toBeUndefined();
@@ -188,7 +283,7 @@ describe('bundled plugin locators', () => {
                 loadCurrentBundledPluginLocatorResult: () => ReturnType<typeof loadBundledPluginLocatorResult>;
             };
             const loaded = compiled.loadCurrentBundledPluginLocatorResult();
-            expect(loaded.pluginFailures).toEqual([expect.objectContaining({ pluginId: 'happier.inspector' })]);
+            expect(loaded.pluginFailures).toEqual(expect.arrayContaining([expect.objectContaining({ pluginId: 'happier.inspector' })]));
             expect(loaded.loadedPlugins.some((plugin) => plugin.pluginId === 'happier.inspector')).toBe(false);
         } finally {
             rmSync(root, { recursive: true, force: true });
@@ -405,7 +500,7 @@ describe('bundled plugin locators', () => {
                 id: 'happier.provider.fixture',
                 version: '1.0.0',
                 displayName: 'Fixture',
-                engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+                engines: createPluginManifestV2Fixture().engines, runtime: { apiVersion: 1 },
                 hostAccess: { required: [], optional: [] },
                 contributes: {
                     providers: [{

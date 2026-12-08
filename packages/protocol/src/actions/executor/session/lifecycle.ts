@@ -1,8 +1,8 @@
 import { isSessionTerminalActionId } from '../../sessionTerminalActionFamily.js';
-import { normalizeActionExecutorThrownError, completeActionResult } from '../resultProjection.js';
+import { normalizeActionExecutorThrownError, completeActionResult, settleActionOutput } from '../resultProjection.js';
 import { resolveActionSessionAddress } from '../sessionTargets.js';
 import { resolveSessionIdFromInput, projectSessionReferenceFailure, resolveServerIdForSession } from '../sessionScope.js';
-import type { PublicActionInputById } from '../../actionSpecs.js';
+import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { SessionResumeRequestV1 } from '../../../sessions/control/sessionResumeRequestV1.js';
 import { SessionForkRpcParamsSchema } from '../../../sessions/fork.js';
 import { readRecord, readNonEmptyString, hasOwn } from '../../../inputs/inputRecords.js';
@@ -15,12 +15,13 @@ import { SessionArchiveResultSchema, SessionArchiveActionInputV1Schema, SessionA
 import { parseSessionListQueryActionResultV1 } from '../../../sessions/awareness/action.js';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '../../../sessions/listing/query.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
+import { withActionFailureCauseDiagnostic } from '../actionFailureDiagnostic.js';
 import { readSessionManagerSessionIdV1 } from '../../../sessions/follow/sessionManagerV1.js';
 import type { ActionExecuteResult, ActionExecutorContext } from '../types.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../../actionExecutionResult.js';
-import { isSessionFollowActionIdV1, SessionFollowActionInputSchemasV1 } from '../../../sessions/follow/actions.js';
+import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
+import { isSessionFollowActionIdV1 } from '../../../sessions/follow/actions.js';
 import { parseSessionFollowActionResponse } from '../../../sessions/follow/actionTransport.js';
-import { isSessionReadStateActionIdV1, SESSION_READ_STATE_ACTION_INPUT_SCHEMAS_V1 } from '../../../sessions/readState/actions.js';
+import { isSessionReadStateActionIdV1 } from '../../../sessions/readState/actions.js';
 import { parseSessionReadStateActionResponse } from '../../../sessions/readState/actionTransport.js';
 import { type ActionId } from '../../actionIds.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
@@ -42,20 +43,32 @@ export async function dispatchSessionLifecycle1(inv: Pick<CoreInvocation, 'actio
 
         if (actionId === 'session.open') {
           // A headless Session-open owner can resume Sessions, but cannot target a client tab.
-          if ((typeof data.tabId === 'string' || data.destination !== undefined) && !deps.workspaceAction) {
+          if (data.presentation !== 'window' && (typeof data.tabId === 'string' || data.destination !== undefined) && !deps.workspaceAction) {
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
           }
           const resolution = await resolveActionSessionAddress(deps, data, ctx, 'session.open');
           if (resolution.kind !== 'unique') return projectSessionReferenceFailure(resolution);
           const { serverId, sessionId } = resolution.address;
-          const destination = (parsed.data as PublicActionInputById['session.open']).destination;
+          const destination = (parsed.data as AdmittedActionInputById['session.open']).destination;
           if (destination && 'sessionId' in destination.comparison && destination.comparison.sessionId
             && destination.comparison.sessionId !== sessionId) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'comparison_session_mismatch' };
           }
+          if (data.presentation === 'window') {
+            if (!deps.desktopWindowsOpen) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:desktop.windows.open' };
+            const accountId = ctx.runtimeAccountId;
+            if (!accountId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+            return settleActionOutput('desktop.windows.open', completeActionResult(await deps.desktopWindowsOpen({
+              input: { target: typeof data.tabId === 'string'
+                ? { kind: 'workspaceTab', accountId, serverId, tabId: data.tabId, ...(destination ? { destination } : {}) }
+                : { kind: 'session', accountId, serverId, sessionId, ...(destination ? { destination } : {}) } }, context: ctx,
+            })));
+          }
+          if (!deps.sessionOpen) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const res = await deps.sessionOpen({
             sessionId,
             serverId,
+            ...(data.presentation === 'main' || data.presentation === 'overlay' ? { presentation: data.presentation } : {}),
             ...(data.intent === 'resume' ? { intent: 'resume' as const } : {}),
             ...(data.resumeRequest ? { resumeRequest: data.resumeRequest as SessionResumeRequestV1 } : {}),
             ...(destination ? { destination } : {}),
@@ -69,6 +82,8 @@ export async function dispatchSessionLifecycle1(inv: Pick<CoreInvocation, 'actio
         }
 
         if (actionId === 'session.fork') {
+          if (!deps.sessionFork) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          const input = parsed.data as AdmittedActionInputById['session.fork'];
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
           const forkRequest = SessionForkRpcParamsSchema.safeParse({
@@ -78,6 +93,7 @@ export async function dispatchSessionLifecycle1(inv: Pick<CoreInvocation, 'actio
             ...(hasOwn(data, 'strategy') ? { strategy: data.strategy } : {}),
             ...(hasOwn(data, 'replaySummaryRunner') ? { replaySummaryRunner: data.replaySummaryRunner } : {}),
             ...(hasOwn(data, 'replayMaxSeedChars') ? { replayMaxSeedChars: data.replayMaxSeedChars } : {}),
+            ...(input.approvalProfileId !== undefined ? { approvalProfileId: input.approvalProfileId } : {}),
             ...(hasOwn(data, 'requestId')
               ? { requestId: data.requestId }
               : ctx.actionRequestId
@@ -100,9 +116,10 @@ export async function dispatchSessionLifecycle1(inv: Pick<CoreInvocation, 'actio
               ? { replayMaxSeedChars: forkRequest.data.replayMaxSeedChars }
               : {}),
             ...(forkRequest.data.requestId ? { requestId: forkRequest.data.requestId } : {}),
+            ...(forkRequest.data.approvalProfileId !== undefined ? { approvalProfileId: forkRequest.data.approvalProfileId } : {}),
             ...(serverId ? { serverId } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
-          });
+          }, ctx);
           return completeActionResult(res);
         }
 
@@ -110,14 +127,16 @@ export async function dispatchSessionLifecycle1(inv: Pick<CoreInvocation, 'actio
           if (!deps.sessionContinueWithReplay) {
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.continue_with_replay' };
           }
+          const input = parsed.data as SessionContinueWithReplayRpcParams;
           const res = await deps.sessionContinueWithReplay({
-            ...(parsed.data as SessionContinueWithReplayRpcParams),
+            ...input,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           return completeActionResult(res);
         }
 
         if (actionId === 'session.rollback') {
+          if (!deps.sessionRollback) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
@@ -177,6 +196,7 @@ export async function dispatchSessionLifecycle1(inv: Pick<CoreInvocation, 'actio
 }
 
 export async function dispatchSessionLifecycle2(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'parsed' | 'ctx' | 'data'> & Readonly<{
+  sameHome: import('../coreInvocation.js').ActionHomeEquivalence;
   isDeferredApprovalResult: (result: ActionExecuteResult) => boolean;
   stopThenArchiveSession: (sessionId: string, childContext: ActionExecutorContext) => Promise<ActionExecuteResult>;
   executeHostChild: (childId: ActionId, childInput: unknown, childContext: ActionExecutorContext) => Promise<ActionExecuteResult>;
@@ -209,7 +229,8 @@ export async function dispatchSessionLifecycle2(inv: Pick<CoreInvocation, 'actio
           }
           const archivedSessionId = readNonEmptyString(native.sessionId) ?? sessionId;
           const result = { success: true as const, sessionId: archivedSessionId,
-            ...(typeof native.archivedAt === 'number' ? { archivedAt: native.archivedAt } : {}) };
+            ...(typeof native.archivedAt === 'number' ? { archivedAt: native.archivedAt } : {}),
+            ...(native.stopOutcome === undefined ? {} : { stopOutcome: native.stopOutcome }) };
           if (SessionArchiveActionInputV1Schema.parse(data).alsoArchiveReports !== true) {
             return completeActionResult(SessionArchiveActionResultV1Schema.parse(result));
           }
@@ -220,12 +241,16 @@ export async function dispatchSessionLifecycle2(inv: Pick<CoreInvocation, 'actio
           let reportsError: { errorCode: string; error: string } | undefined;
           let reportsWithheld = false;
           do {
+            if (!deps.sessionList) {
+              reportsError = { errorCode: 'unsupported_action', error: 'unsupported_action:session.list' };
+              break;
+            }
             let page: ReturnType<typeof parseSessionListQueryActionResultV1>;
             try {
               ctx.signal?.throwIfAborted();
               const rawPage = await deps.sessionList({
                 context: ctx, view: 'summary', query: { v: 1, storage: 'active', includeInactive: true,
-                  scope: 'all_accessible', attention: 'any', audiences: [], tagIds: [],
+                  scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
                   underSessionId: archivedSessionId, limit: SESSION_LIST_PAGE_MAX_LIMIT,
                   ...(cursor ? { cursor } : {}) },
                 ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -234,6 +259,10 @@ export async function dispatchSessionLifecycle2(inv: Pick<CoreInvocation, 'actio
               if (failure) { reportsError = { errorCode: failure.errorCode, error: failure.error }; break; }
               page = parseSessionListQueryActionResultV1(rawPage);
             } catch (error) {
+              try {
+                deps.recordActionOutputDiagnostic?.({ source: 'action.session_archive.reports', phase: 'action.session_archive.reports', issues: [],
+                  failureCause: projectActionFailureCauseV1(error, 'action.session_archive.reports', { allowUnknownErrorCode: false }) });
+              } catch { /* Diagnostics cannot replace the successful archive result. */ }
               const failure = normalizeActionExecutorThrownError(error);
               reportsError = { errorCode: failure.errorCode, error: failure.error };
               break;
@@ -247,7 +276,7 @@ export async function dispatchSessionLifecycle2(inv: Pick<CoreInvocation, 'actio
               if (ctx.signal?.aborted) { reportsError = { errorCode: 'cancelled', error: 'cancelled' }; break; }
               if (report.id === archivedSessionId || seenReports.has(report.id)
                 || readSessionManagerSessionIdV1(report) !== archivedSessionId || ('archivedAt' in report && report.archivedAt != null)
-                || (serverId && typeof report.serverId === 'string' && report.serverId !== serverId)) continue;
+                || (serverId && typeof report.serverId === 'string' && !inv.sameHome(report.serverId, serverId))) continue;
               seenReports.add(report.id);
               const identity = { sessionId: report.id, ...(typeof report.title === 'string' ? { title: report.title } : {}) };
               const childContext = { ...ctx, ...(serverId ? { serverId } : {}),
@@ -263,9 +292,11 @@ export async function dispatchSessionLifecycle2(inv: Pick<CoreInvocation, 'actio
                 archived = { ok: false, ...normalizeActionExecutorThrownError(error) };
               }
               const approval = archived.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(archived.result) : null;
+              const childArchive = archived.ok ? SessionArchiveActionResultV1Schema.safeParse(archived.result) : null;
               reports.push(!archived.ok ? { ...identity, status: 'failed', errorCode: archived.errorCode, error: archived.error }
                 : approval?.success ? { ...identity, status: 'approval_pending', artifactId: approval.data.artifactId }
-                : { ...identity, status: 'archived' });
+                : { ...identity, status: 'archived',
+                  ...(childArchive?.success && childArchive.data.stopOutcome ? { stopOutcome: childArchive.data.stopOutcome } : {}) });
             }
             if (reportsError) break;
             if (!page.hasNext) break;
@@ -297,7 +328,7 @@ export async function dispatchSessionLifecycle2(inv: Pick<CoreInvocation, 'actio
           if (actionId === 'follow.preview') {
             if (!deps.sessionFollowPreview) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
             result = await deps.sessionFollowPreview({ context: ctx,
-              input: SessionFollowActionInputSchemasV1['follow.preview'].parse(data), ...scope });
+              input: parsed.data as AdmittedActionInputById['follow.preview'], ...scope });
           } else {
             if (!deps.sessionFollowAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
             result = await deps.sessionFollowAction({ context: ctx, actionId, input: data, ...scope });
@@ -309,19 +340,20 @@ export async function dispatchSessionLifecycle2(inv: Pick<CoreInvocation, 'actio
 
         if (isSessionReadStateActionIdV1(actionId)) {
           if (!deps.sessionReadStateAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          const parsed = SESSION_READ_STATE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(data);
-          const sessionId = normalizeId(parsed.sessionId);
+          const input = parsed.data as AdmittedActionInputById['session.read_state.set'];
+          const sessionId = normalizeId(input.sessionId);
           if (!sessionId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
-          const result = await deps.sessionReadStateAction({ context: ctx, actionId, input: parsed,
+          const result = await deps.sessionReadStateAction({ context: ctx, actionId, input,
             ...(serverId ? { serverId } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           const failure = readActionFailureEnvelope(result);
           if (failure) return failure;
           try {
-            return completeActionResult(parseSessionReadStateActionResponse(actionId, parsed, result));
-          } catch {
-            return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+            return completeActionResult(parseSessionReadStateActionResponse(actionId, input, result));
+          } catch (error) {
+            return withActionFailureCauseDiagnostic({ ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' },
+              error, 'action.session_read_state.output');
           }
         }
   return null;

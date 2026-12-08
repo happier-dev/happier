@@ -6,6 +6,11 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./happier-plugin-ui/connected-account-authentication": {
+      "happier-source": "./src/connectedAccounts/account.ts",
+      "types": "./dist/connectedAccounts/account.d.ts",
+      "default": "./dist/connectedAccounts/account.js"
+    },
     ".": {
       "happier-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
@@ -20,11 +25,16 @@
       "happier-source": "./src/agent/acp/definition.ts",
       "types": "./dist/agent/acp/definition.d.ts",
       "default": "./dist/agent/acp/definition.js"
+    },
+    "./connected-account-service": {
+      "happier-source": "./src/connectedAccounts/service.ts",
+      "types": "./dist/connectedAccounts/service.d.ts",
+      "default": "./dist/connectedAccounts/service.js"
     }
   },
   "files": [
     "dist",
-    ".happier-plugin",
+    ".happier-plugin", ".happier-plugin-build",
     "package.json",
     "assets"
   ],

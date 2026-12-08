@@ -96,6 +96,29 @@ test('trace rejects missing thread/window, missing task coverage and incomplete 
   assert.equal(summarizeMainThreadTrace([], {}).available, false);
 });
 
+test('browser trace measures sampled renderer heap and browser-wide Viz draw duration', () => {
+  const counter = (ts, bytes, pid = 7, tid = 9) =>
+    ({ name: 'UpdateCounters', ts, pid, tid, args: { data: { jsHeapSizeUsed: bytes } } });
+  const draw = (ts, dur, pid = 8, tid = 10) =>
+    ({ name: 'Display::DrawAndSwap', ph: 'X', ts, dur, pid, tid });
+  const window = { startUs: 1000, endUs: 101000, pid: 7, tid: 9 };
+  assert.equal(typeof profiling.summarizeBrowserTraceObservations, 'function');
+  const samples = [
+    counter(1000, 100000000), counter(100000, 197000000), counter(2000, 'bad'),
+    counter(999, 300000000), counter(2000, 400000000, 8), counter(2000, 500000000, 7, 10),
+    draw(10000, 17000), draw(95000, 10000), draw(0, 5000),
+    { name: 'Display::DrawAndSwap', ph: 'B', ts: 50000, pid: 8, tid: 10 },
+    { name: 'Display::DrawAndSwap', ph: 'E', ts: 90000, pid: 8, tid: 11 },
+    { name: 'Display::DrawAndSwap', ph: 'E', ts: 86000, pid: 8, tid: 10 },
+  ];
+  assert.deepEqual(profiling.summarizeBrowserTraceObservations(samples, window), {
+    rendererHeapSampleCount: 2, peakSampledRendererJsHeapBytes: 197000000,
+    compositorDrawAndSwapCount: 2, maxCompositorDrawAndSwapMs: 36,
+  });
+  assert.equal(profiling.summarizeBrowserTraceObservations(samples, {}).peakSampledRendererJsHeapBytes, null);
+  assert.equal(profiling.summarizeBrowserTraceObservations([], window).maxCompositorDrawAndSwapMs, null);
+});
+
 test('heap walks deep profiles iteratively and projects mapped sources without query secrets', () => {
   const frame = { scriptId: '4', url: 'https://app.test/bundle.js?secret=hidden', functionName: 'allocate', lineNumber: 4, columnNumber: 2 };
   const root = { callFrame: frame, selfSize: 12, children: [] };

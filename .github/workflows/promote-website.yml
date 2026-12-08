@@ -10,6 +10,7 @@ on:
         options:
           - preview
           - production
+          - next
       force_deploy:
         description: "Deploy — Vestigial; Cloudflare is republished on every promotion, so there is nothing to force"
         required: true
@@ -21,7 +22,7 @@ on:
         default: true
         type: boolean
       source_ref:
-        description: "Promotion — Source ref to promote (branch, tag, or SHA). Use 'auto' to default preview→preview, production→main."
+        description: "Promotion — Source ref to promote (branch, tag, or SHA). Use 'auto' to default preview→preview, production→main, next→v0.3."
         required: true
         default: auto
         type: string
@@ -57,7 +58,7 @@ on:
         default: true
         type: boolean
       source_ref:
-        description: "Promotion — Source ref to promote (branch, tag, or SHA). Use 'auto' to default preview→preview, production→main."
+        description: "Promotion — Source ref to promote (branch, tag, or SHA). Use 'auto' to default preview→preview, production→main, next→v0.3."
         required: false
         default: auto
         type: string
@@ -84,7 +85,8 @@ jobs:
     name: Trusted workflow ref guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
     steps:
       - name: Admit trusted workflow control ref
         env:
@@ -96,18 +98,22 @@ jobs:
           set -euo pipefail
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/v0.3"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/dev"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/preview"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   release_actor_guard:
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout trusted workflow control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -123,8 +129,12 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_source:
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -152,6 +162,7 @@ jobs:
           set -euo pipefail
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/promote-website.yml@refs/heads/v0.3"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-website.yml@refs/heads/dev"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-website.yml@refs/heads/preview"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-website.yml@refs/heads/main") ;;
@@ -166,12 +177,21 @@ jobs:
           BUMP: ${{ inputs.bump }}
         run: |
           set -euo pipefail
+          case "$DEPLOY_ENVIRONMENT" in
+            preview) default_source=preview ;;
+            production) default_source=main ;;
+            next) default_source=v0.3 ;;
+            *) echo "Invalid website deployment environment." >&2; exit 1 ;;
+          esac
           src="$SOURCE_REF"
           if [ "$src" = auto ]; then
-            if [ "$DEPLOY_ENVIRONMENT" = preview ]; then src=preview; else src=main; fi
+            src="$default_source"
           fi
-          if [ "$DEPLOY_ENVIRONMENT" = production ] && [ "$src" != main ] && [ "$ALLOW_CROSS_PROMOTE" != true ]; then
+          if { [ "$DEPLOY_ENVIRONMENT" = production ] || [ "$DEPLOY_ENVIRONMENT" = next ]; } && [ "$src" != "$default_source" ] && [ "$ALLOW_CROSS_PROMOTE" != true ]; then
             echo "Refusing cross-promotion without explicit approval." >&2; exit 1
+          fi
+          if [ "$DEPLOY_ENVIRONMENT" = next ] && [ "$BUMP" != none ]; then
+            echo "The next website deploys without a version bump; use bump=none." >&2; exit 1
           fi
           if [ "$BUMP" != none ] && [ "$src" != main ] && [ "$src" != preview ] && [ "$src" != dev ]; then
             echo "Version bumps require a source branch." >&2; exit 1
@@ -183,7 +203,7 @@ jobs:
       - name: Enforce trusted refs for manual dispatch
         run: |
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then exit 0; fi
-          case "$GITHUB_REF_NAME" in dev|preview|main) ;; *) exit 1 ;; esac
+          case "$GITHUB_REF_NAME" in v0.3|dev|preview|main) ;; *) exit 1 ;; esac
       - name: Bind exact authorized source SHA
         id: candidate
         env:
@@ -191,8 +211,13 @@ jobs:
         run: node scripts/pipeline/github/resolve-authorized-release-source.mjs --source-ref "$SOURCE_REF" --remote origin --github-output "$GITHUB_OUTPUT"
 
   apply_bump:
-    needs: [release_actor_guard, resolve_source]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - trusted_ref_guard
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: read
@@ -277,10 +302,13 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   validate_candidate:
+    if: ${{ !cancelled() && needs.apply_bump.result == 'success' }}
     needs: [apply_bump]
-    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Checkout exact candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -297,6 +325,40 @@ jobs:
         env:
           npm_config_production: "false"
         uses: ./.github/actions/install-pnpm-dependencies
+      - name: Load the static Store and changelog exports
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ job.workflow_repository }}
+          REFRESH_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ ! -f apps/website/scripts/export-store.mjs ]; then exit 0; fi
+          run_id=$(gh run list --workflow refresh-website-store.yml --branch "$REFRESH_BRANCH" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" --name website-store-v1 --dir apps/website/public/r11/data/store
+          else
+            # Until the refresh workflow has run on the default branch, ship the
+            # committed export (same exporter, older snapshot) and say so.
+            echo "::notice::No successful Refresh website Store run on $REFRESH_BRANCH yet; publishing the committed Store export."
+          fi
+          test -s apps/website/public/r11/data/store/index.json
+          if [ ! -d apps/website/public/r11/data/store/locations ]; then
+            echo 'Run Refresh website Store with the chunked exporter before promoting this candidate.' >&2
+            exit 1
+          fi
+          if [ -f apps/website/scripts/export-changelog.mjs ]; then
+            has_changelog=false
+            if [ -n "$run_id" ]; then
+              has_changelog=$(gh api "repos/$GH_REPO/actions/runs/$run_id/artifacts?name=website-changelog-v1" --jq '.artifacts | any(.expired | not)')
+            fi
+            if [ "$has_changelog" = true ]; then
+              gh run download "$run_id" --name website-changelog-v1 --dir apps/website/public/r11/data
+            else
+              echo "::notice::No current changelog artifact from Refresh website Store on $REFRESH_BRANCH; publishing the committed changelog export."
+            fi
+            test -s apps/website/public/r11/data/changelog.json
+            test -s apps/website/public/r11/data/changelog-latest.json
+          fi
       # The build is unconditional: deploy_cloudflare publishes exactly these
       # bytes, so `run_build: false` must not be able to produce a promotion
       # with nothing to upload. The build itself is the gate — it runs
@@ -304,12 +366,14 @@ jobs:
       # assert:perf before anything leaves this secret-free job.
       - name: Build website
         env:
+          HAPPIER_NEXT_DEPLOYMENT: ${{ inputs.environment == 'next' }}
           # PostHog project keys are public by design — posthog-js ships this
           # value to every browser — so it is a var, not a secret, and this job
           # stays secret-free. vite.config.ts hard-fails when it is undefined
           # rather than quietly shipping an unmeasured build; set it to the
           # empty string to publish an intentionally blind one.
           VITE_POSTHOG_KEY: ${{ vars.VITE_POSTHOG_KEY }}
+          HAPPIER_WEBSITE_PLANS_URL: ${{ vars.HAPPIER_WEBSITE_PLANS_URL }}
         run: pnpm --filter @happier-dev/website run build
       - name: Upload built site across the trust boundary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -323,8 +387,14 @@ jobs:
           include-hidden-files: true
 
   promote:
-    needs: [release_actor_guard, apply_bump, validate_candidate]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - apply_bump
+      - validate_candidate
+      - trusted_ref_guard
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     environment: release-shared
     steps:
       - name: Checkout trusted promotion control
@@ -339,6 +409,7 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Create GitHub App token
+        if: inputs.environment != 'next'
         id: app_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
         with:
@@ -349,6 +420,7 @@ jobs:
           permission-contents: write
           permission-workflows: write
       - name: Resolve deploy branch SHA before promotion
+        if: inputs.environment != 'next'
         id: before
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
@@ -357,6 +429,7 @@ jobs:
         run: |
           ref="deploy/$DEPLOY_ENVIRONMENT/website"; sha="$(gh api "repos/$GH_REPO/git/ref/heads/$ref" --jq .object.sha 2>/dev/null || true)"; echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Promote exact release SHA
+        if: inputs.environment != 'next'
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           GH_REPO: ${{ github.repository }}
@@ -364,6 +437,7 @@ jobs:
           RELEASE_SHA: ${{ needs.apply_bump.outputs.release_sha }}
         run: node scripts/pipeline/github/promote-deploy-branch.mjs --deploy-environment "$DEPLOY_ENVIRONMENT" --component website --sha "$RELEASE_SHA" --summary-file "$GITHUB_STEP_SUMMARY"
       - name: Resolve deploy branch SHA after promotion
+        if: inputs.environment != 'next'
         id: after
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
@@ -376,19 +450,23 @@ jobs:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
           DEPLOY_SHA: ${{ steps.after.outputs.sha }}
         run: |
+          if [ "$DEPLOY_ENVIRONMENT" = next ]; then
+            echo "next deploys the validated candidate directly; no deploy branch is promoted and bump=none is required." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           echo "deploy/$DEPLOY_ENVIRONMENT/website records what is live; Cloudflare is published by the deploy_cloudflare job." >> "$GITHUB_STEP_SUMMARY"
           echo "- deploy_branch_sha: $DEPLOY_SHA" >> "$GITHUB_STEP_SUMMARY"
 
-  # Publishes the exact bytes validate_candidate built. Kept out of `promote`
-  # because that job owns release-shared (GitHub App) secrets and a job may
-  # only bind one environment; shared Cloudflare credentials live in cloudflare-deploy.
-  #
-  # Cloudflare's Git integration is deliberately NOT connected to this repo.
-  # It would rebuild the whole monorepo in Cloudflare's build container and
-  # would bypass release_actor_guard and trusted_ref_guard entirely.
   deploy_cloudflare:
-    needs: [release_actor_guard, apply_bump, validate_candidate, promote]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && needs.promote.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - apply_bump
+      - validate_candidate
+      - promote
+      - trusted_ref_guard
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
     environment: cloudflare-deploy
     permissions:
       contents: read
@@ -420,6 +498,21 @@ jobs:
           test -f apps/website/dist/sitemap.xml
           test -f apps/website/dist/catalog.json
           node -e "const fs=require('fs');const snapshot=JSON.parse(fs.readFileSync('apps/website/dist/catalog.json','utf8'));if(snapshot?.source?.sourceUrl!=='https://marketplace.happier.dev/catalog.json'||snapshot?.source?.kind!=='curated')throw new Error('catalog source identity mismatch');if(!Array.isArray(snapshot.entries))throw new Error('catalog entries missing');console.log('catalog entries:',snapshot.entries.length);"
+      - name: Verify next indexing policy
+        if: inputs.environment == 'next'
+        working-directory: apps/website/dist
+        run: |
+          set -euo pipefail
+          grep -Fq '<link rel="canonical" href="https://next.happier.dev/"' index.html
+          grep -Fq 'name="robots" content="index, follow,' index.html
+          awk '/^[^[:space:]#]/ { wildcard = ($0 == "/*") }
+               wildcard && tolower($0) ~ /^[[:space:]]+x-robots-tag:.*(noindex|none)/ { exit 1 }' _headers
+          grep -Fx 'Sitemap: https://next.happier.dev/sitemap.xml' robots.txt
+          grep -Fx 'Allow: /' robots.txt
+          if grep -Eq '^Disallow:[[:space:]]*/[[:space:]]*$' robots.txt; then
+            echo 'The next website must allow crawling.' >&2
+            exit 1
+          fi
       - name: Publish to Cloudflare
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -428,20 +521,23 @@ jobs:
           RELEASE_SHA: ${{ needs.apply_bump.outputs.release_sha }}
         working-directory: apps/website
         run: |
-          set -euo pipefail
-          if [ "$DEPLOY_ENVIRONMENT" = production ]; then
-            npx --yes wrangler@4 deploy --message "promote $RELEASE_SHA"
-          else
-            npx --yes wrangler@4 versions upload --preview-alias preview --message "promote $RELEASE_SHA"
-          fi
+          bash ../../scripts/pipeline/cloudflare/publish-worker.sh \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --release-sha "$RELEASE_SHA"
       - name: Cloudflare note
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
           RELEASE_SHA: ${{ needs.apply_bump.outputs.release_sha }}
         run: |
           echo "Published apps/website/dist to Cloudflare ($DEPLOY_ENVIRONMENT) from $RELEASE_SHA." >> "$GITHUB_STEP_SUMMARY"
-      - name: Verify the production curated catalog
-        if: inputs.environment == 'production'
+      - name: Verify the next website
+        if: inputs.environment == 'next'
+        run: |
+          set -euo pipefail
+          status="$(curl --fail --silent --show-error --max-redirs 0 --output /dev/null --write-out '%{http_code}' https://next.happier.dev/)"
+          test "$status" = 200
+      - name: Verify the deployed curated catalog
+        if: inputs.environment == 'production' || inputs.environment == 'next'
         working-directory: apps/website
         run: |
           set -euo pipefail

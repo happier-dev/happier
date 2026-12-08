@@ -1,12 +1,14 @@
+import { readUiSessionAwarenessWorkStatus } from '@/sync/domains/session/attention/runtimePresentation';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { isInProgressAgentActivityStatus, isTerminalAgentActivityStatus, type AgentActivityStatusV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
-import { readSessionAwarenessWorkStatusV1, readSessionManagedSessionsPresentationV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import { readSessionManagedSessionsPresentationV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { SessionAwarenessPresentationFactsV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import type { SessionManagedSessionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { resolveFollowDeliveryV1, type InboxItemAttentionTypeV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { WorkflowInvocationLifecycleV1, WorkflowRunStateV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { classifyWorkerUpdateEventV1, composeSessionWorkerUpdateHeadlineV1, type WorkerUpdateHeadlineFactsV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { classifyWorkerUpdateEventV1, composeExecutionRunWorkerUpdateHeadlineV1, composeSessionWorkerUpdateHeadlineV1, composeWorkflowRunWorkerUpdateHeadlineV1, type WorkerUpdateHeadlineFactsV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { ActionOperationSnapshotV1, ActionOperationStateV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { PluginWorkItemCategoryV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 
@@ -20,13 +22,13 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedMachineV1, ManagedMachineInputRuntimeV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { t } from '@/text';
-import { resolveManagedMachineWakeStateV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { managedCreationState } from '@/components/settings/machines/managed/managedCreationPresentation';
+import { isManagedMachineResourceAbsent, managedCreationState } from '@/components/settings/machines/managed/managedCreationPresentation';
 import type { ExternalSessionRuntimePresentation } from '@/components/sessions/presentation/externalSessionRuntimePresentation';
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { readWorkStatusPresentationRank } from './workStatusRank';
+import type { MachineWorkSummaryState } from '@/components/sharing/machines/machineWorkSummary';
 export { readWorkStatusPresentationRank } from './workStatusRank';
 
 /**
@@ -36,13 +38,22 @@ export { readWorkStatusPresentationRank } from './workStatusRank';
  */
 export type WorkStatusBucket = HappierWorkStatusBucket;
 export type WorkStatusTone = HappierWorkStatusTone;
-export type WorkStatusPresentation = HappierWorkStatusPresentation;
+export type WorkStatusPresentation = HappierWorkStatusPresentation & Readonly<{
+    quietManualStanding?: true;
+    /** Keep the owner's informative status word (e.g. "Trying again") instead of substituting a playful working verb. */
+    informativeWord?: true;
+}>;
+
+/** Attention placement and navigation use the same admitted actionable item type. */
+export function isWorkStatusNeedsYou(status: WorkStatusPresentation): boolean {
+    return status.bucket === 'needs_you' && status.attentionType !== null && inboxItemViewV1(status.attentionType) === 'needs_you';
+}
 
 /** The `StatusPill` variant for a tone, where a surface states its word as a badge (ring and tint: `workStatusTreatment`). */
 export const WORK_STATUS_PILL_VARIANT = HAPPIER_WORK_STATUS_SEMANTIC_TONE satisfies Record<WorkStatusTone, StatusPillVariant>;
 
 /**
- * The state word of a worker update, as its card heads it: "<worker> finished its turn" (lab
+ * The state word of a worker update, as its card heads it: "<worker> finished" (lab
  * `cards-T1`/`T2`). Lower-case and descriptive, because it continues the worker's name. The source
  * outcome distinguishes failure from a current request. A workflow state with no card word of its
  * own keeps the run owner's word.
@@ -54,7 +65,7 @@ export function describeWorkerUpdateState(update: Pick<WorkerUpdateV1, 'workerKi
     switch (update.ownerState) {
         case 'needs_input': return t('sessionWork.workerUpdate.state.needsYou');
         case 'stalled': return t('sessionWork.workerUpdate.state.stalled');
-        case 'settled': return t('sessionWork.workerUpdate.state.settled');
+        case 'settled': return t('sessionWork.workerUpdate.state.finished');
         case 'published': return t('sessionWork.workerUpdate.state.published');
         case 'succeeded': return t('sessionWork.workerUpdate.state.finished');
         case 'failed': return t('sessionWork.workerUpdate.state.failed');
@@ -65,6 +76,15 @@ export function describeWorkerUpdateState(update: Pick<WorkerUpdateV1, 'workerKi
 }
 
 /** Cards and rows state the same outcome once, retaining an authored summary when it adds a fact. */
+/** The producer's own content-free headline: it says only the outcome, which the state word already says. */
+export function isContentFreeWorkerUpdateHeadline(update: WorkerUpdateHeadlineFactsV1): boolean {
+    const headline = update.headline.trim();
+    if (update.workerKind === 'session') return headline === composeSessionWorkerUpdateHeadlineV1(update);
+    if (update.workerKind === 'execution_run') return headline === composeExecutionRunWorkerUpdateHeadlineV1(update.ownerState);
+    if (update.workerKind === 'workflow_run') return headline === composeWorkflowRunWorkerUpdateHeadlineV1(update);
+    return false;
+}
+
 export function describeWorkerUpdateHeadline(
     update: WorkerUpdateHeadlineFactsV1,
     options: Readonly<{ title?: string; stateWord?: string }> = {},
@@ -73,9 +93,8 @@ export function describeWorkerUpdateHeadline(
     const headline = update.headline.trim();
     // Native pre-fix reports embedded identity and an enum. Match the known identity,
     // not arbitrary plugin-authored text that happens to end with a status word.
-    const nativeDefault = update.workerKind === 'session' && (
-        headline === composeSessionWorkerUpdateHeadlineV1(update)
-        || headline === `${options.title ?? update.workerId} · ${update.ownerState}`
+    const nativeDefault = isContentFreeWorkerUpdateHeadline(update) || update.workerKind === 'session' && (
+        headline === `${options.title ?? update.workerId} · ${update.ownerState}`
         || headline === `${update.workerId} · ${update.ownerState}`
     );
     return joinHappierFacts(state, nativeDefault || headline === options.title ? null : headline);
@@ -99,6 +118,8 @@ type WorkflowFacts = Readonly<{
     /** Absent means unknown, not offline. */
     machineReachable?: boolean;
     machineName?: string | null;
+    /** Classified native state from the managed Machine presentation owner. */
+    machineStatus?: WorkStatusPresentation | null;
     workflowCustodyState?: WorkflowRunSummaryV1['workflowCustodyState'];
 }>;
 
@@ -113,6 +134,14 @@ export type WorkStatusInput =
         state: ActionOperationStateV1;
         observation: 'available' | 'reconnecting' | 'unavailable';
         setupReview?: ActionOperationSnapshotV1['setupReview'];
+        /** The owner holds a typed review (Agent isolation) for a person to approve. */
+        reviewRequired?: boolean;
+        word: string;
+    }> }>
+    | Readonly<{ kind: 'deployment'; facts: Readonly<{
+        /** A deployment receipt's state, or one of its steps' states (deployment-protocol owns both vocabularies). */
+        state: 'queued' | 'running' | 'running_unverified' | 'succeeded' | 'failed' | 'cancelled'
+            | 'outcome_unknown' | 'pending' | 'skipped';
         word: string;
     }> }>
     | Readonly<{ kind: 'worker_update'; facts: Readonly<{
@@ -120,7 +149,7 @@ export type WorkStatusInput =
         /** A needs-you notice the transcript has moved past: told in the past tense, no longer asking. */
         earlier?: boolean;
     }> }>
-    | Readonly<{ kind: 'workflow_run'; facts: WorkflowFacts & Readonly<{ state: WorkStatusRunState; cancelRequested?: boolean }> }>
+    | Readonly<{ kind: 'workflow_run'; facts: WorkflowFacts & Readonly<{ state: WorkStatusRunState; cancelRequested?: boolean; viewerCanAct?: boolean }> }>
     | Readonly<{ kind: 'workflow_step'; facts: WorkflowFacts & Readonly<{ lifecycle: WorkStatusStepLifecycle; runStopPending?: boolean }> }>
     | Readonly<{ kind: 'session'; facts: Readonly<{
         word: string;
@@ -130,6 +159,7 @@ export type WorkStatusInput =
         attentionType?: InboxItemAttentionTypeV1 | null;
         requestFollowEvent?: Extract<import('@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1').FollowEventV1, { kind: 'needs_you' }>;
         currentRequest?: import('@/sync/domains/session/pending/listPendingSessionRequests').SessionPendingRequest;
+        currentRequestRef?: import('@/components/ui/lists/collection/collectionRequestRef').CollectionSessionRequestIdentity | null;
         /** Settlement is supplied by the Session owner, not inferred from a word. */
         settled?: boolean;
     }> }>
@@ -141,8 +171,13 @@ export type WorkStatusInput =
         word: string; online: boolean | null; needsYouCount: number; runningSessionCount: number;
         machineId?: string;
         revokedAt?: number | null;
-        /** Protected, Home-qualified inventory row; connectivity alone never establishes sleep. */
+        /** Home-qualified inventory row for allocation, cleanup and storage diagnostics. */
         managedMachine?: ManagedMachineV1 | null;
+        /** Home's recipient-safe lifecycle; it grants no power or wake authority. */
+        nativeState?: ManagedMachineInputRuntimeV1['state'];
+        machineName?: string;
+        /** The owner-or-Manage reader's exact current answer; denied falls back to own work only. */
+        workSummary?: MachineWorkSummaryState;
     }> }>
     | Readonly<{ kind: 'workflow'; facts: Readonly<{
         word: string; needsYouCount: number; hasActiveRun: boolean;
@@ -156,15 +191,50 @@ export type WorkStatusInput =
         attentionReason: 'draft_waiting' | 'approval_pending' | 'mentioned' | null;
         attentionType: InboxItemAttentionTypeV1 | null;
         word?: string;
+        /** Who is waiting (the Session behind the draft or request); the line names them when known. */
+        agentName?: string | null;
     }> }>
     /** An execution run, sub-agent or teammate, in the agent-activity vocabulary. */
-    | Readonly<{ kind: 'agent_activity'; facts: Readonly<{ status: AgentActivityStatusV1; isActive?: boolean; word: string }> }>;
+    /** An open health notice (a failed deploy, a failing service or backup): the problem is still there. */
+    | Readonly<{ kind: 'health_notice'; facts: Readonly<{ word: string }> }>
+    | Readonly<{ kind: 'agent_activity'; facts: Readonly<{ status: AgentActivityStatusV1; isActive?: boolean; machineReachable?: boolean; word: string }> }>;
 
 type StatusShape = Readonly<{ bucket: WorkStatusBucket; tone: WorkStatusTone }>;
 
+/** Native lifecycle overrides connectivity; callers may retain only this rendered result. */
+export function resolveManagedMachineWorkStatus(facts: Pick<Extract<WorkStatusInput, { kind: 'machine' }>['facts'],
+    'online' | 'managedMachine' | 'machineId' | 'revokedAt' | 'nativeState' | 'machineName'>): WorkStatusPresentation | null {
+    const managed = facts.managedMachine;
+    const hasManagedOwner = managed?.creationState === 'active' && managed.archivedAt === undefined
+        && !(typeof facts.revokedAt === 'number' && facts.revokedAt > 0) && facts.machineId
+        && managed.enrolledMachineId === facts.machineId;
+    const nativeState = facts.nativeState;
+    if (!(typeof facts.revokedAt === 'number' && facts.revokedAt > 0)) {
+        if (nativeState === 'stopping') return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, t('managedPower.stopPending'));
+        if (nativeState === 'starting') return workStatus('starting', { bucket: 'working', tone: 'neutral' },
+            t('managedWake.starting', { machine: facts.machineName ?? (managed
+                ? managed.launch?.name ?? getMachineDisplayName({ id: managed.enrolledMachineId ?? managed.id }) : '') }));
+        if (nativeState === 'asleep') return workStatus('stopped', { bucket: 'idle', tone: 'neutral' }, t('managedPower.asleep'));
+    }
+    if (!hasManagedOwner) return null;
+    // Native removal settles the resource even while a retained heartbeat describes its former daemon.
+    if (isManagedMachineResourceAbsent(managed)) {
+        return workStatus('resource_absent', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.resourceAbsent'), 'blocked');
+    }
+    const lifecycle = managedCreationState(managed);
+    if (lifecycle.kind === 'cleanupUnknown') return workStatus('cleanup_unknown', { bucket: 'needs_you', tone: 'attention' }, t('managedMachines.cleanup.unknownCause'), 'blocked');
+    if (!facts.online) {
+        const observation = managed.observation;
+        if (observation?.storage === 'lost') return workStatus('storage_lost', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.volumeLost'), 'blocked');
+        if (!observation || observation.availability !== 'present') return workStatus('unknown', { bucket: 'idle', tone: 'neutral' }, t('status.unknown'));
+    }
+    return null;
+}
+
 /** Semantic tokens only; the shared status renderer owns their drawing. */
 function statusGlyph(state: string, bucket: WorkStatusBucket, tone: WorkStatusTone): WorkStatusPresentation['glyph'] {
-    if (tone === 'danger') return 'failure';
+    // A seen failure turns quiet ink but keeps its shape: it never reads as a finished check.
+    if (tone === 'danger' || state === 'failed' || state === 'dispatch_failed') return 'failure';
     if (state === 'permission_required') return 'review';
     if (state === 'usage_limited') return 'waiting';
     if (state === 'stopped' || state === 'cancelled') return 'pause';
@@ -175,6 +245,8 @@ function statusGlyph(state: string, bucket: WorkStatusBucket, tone: WorkStatusTo
     if (bucket === 'needs_you') return 'attention';
     if (bucket === 'working') return 'refresh';
     if (bucket === 'offline') return 'unavailable';
+    // Settled work that asks for a look (interrupted, expired, an uncertain outcome) carries the alert mark.
+    if (tone === 'attention') return 'failure';
     if (bucket === 'finished') return 'check';
     return undefined;
 }
@@ -248,6 +320,7 @@ export function isWorkflowRunStopping(facts: WorkflowRunStopFacts): boolean {
 }
 
 function presentWorkflowStop(facts: WorkflowFacts): WorkStatusPresentation {
+    if (facts.machineStatus) return facts.machineStatus;
     return facts.machineReachable === false
         ? workStatus('disconnected', { bucket: 'offline', tone: 'neutral' }, facts.machineName
             ? t('workflows.run.stopWhenMachineReconnects', { machine: facts.machineName })
@@ -261,12 +334,13 @@ export function isTerminalWorkflowInvocationLifecycle(lifecycle: WorkflowInvocat
 
 function presentWorkflow(state: string, shape: StatusShape, facts: WorkflowFacts): WorkStatusPresentation {
     if (facts.failureUnseen === true) return workStatus(state,
-        { bucket: facts.inAttentionWindow === true ? 'needs_you' : shape.bucket, tone: 'danger' }, facts.word,
+        { bucket: facts.inAttentionWindow === true && facts.invocationAttentionRequired === true ? 'needs_you' : shape.bucket, tone: 'danger' }, facts.word,
         facts.invocationAttentionRequired === true ? 'decision' : 'update');
     if (facts.inAttentionWindow === true) return workStatus(state,
         { bucket: 'needs_you', tone: 'attention' }, facts.word, 'decision');
     const outcome = facts.outcome;
     const terminal = shape.bucket === 'finished' || outcome === 'source_unavailable';
+    if (!terminal && facts.machineStatus) return facts.machineStatus;
     if (!terminal && facts.machineReachable === false) return workStatus('disconnected', { bucket: 'offline', tone: 'neutral' }, facts.word);
     return workStatus(state, {
         bucket: terminal ? 'finished' : shape.bucket,
@@ -291,12 +365,28 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
                 ?? (category === null ? t('common.unknown') : t(`workStatus.buckets.${bucket}`)));
         }
         case 'action_operation': {
-            const { state, observation, setupReview, word } = input.facts;
+            const { state, observation, setupReview, reviewRequired, word } = input.facts;
             if (state === 'succeeded' || state === 'failed' || state === 'cancelled') {
                 return workStatus(state, { bucket: 'finished', tone: state === 'failed' ? 'danger' : 'neutral' }, word);
             }
-            if (setupReview) return workStatus(state, { bucket: 'needs_you', tone: 'attention' }, word, 'approval');
+            if (setupReview || reviewRequired) return workStatus(state, { bucket: 'needs_you', tone: 'attention' }, word, 'approval');
             return workStatus(state, { bucket: 'working', tone: observation === 'available' ? 'neutral' : 'attention' }, word);
+        }
+        case 'health_notice': return workStatus('failing', { bucket: 'finished', tone: 'danger' }, input.facts.word);
+        case 'deployment': {
+            const { state, word } = input.facts;
+            switch (state) {
+                case 'queued': case 'running': return workStatus(state, { bucket: 'working', tone: 'neutral' }, word);
+                // Uncertain or unverified outcomes ask the person to look; they never read as finished-healthy.
+                case 'outcome_unknown': return workStatus(state, { bucket: 'needs_you', tone: 'attention' }, word);
+                case 'running_unverified': return workStatus(state, { bucket: 'finished', tone: 'attention' }, word);
+                case 'succeeded': return workStatus(state, { bucket: 'finished', tone: 'neutral' }, word);
+                case 'failed': return workStatus(state, { bucket: 'finished', tone: 'danger' }, word);
+                case 'cancelled': return workStatus(state, { bucket: 'finished', tone: 'neutral' }, word);
+                // A step that has not run yet waits; a skipped step is level. Both keep their glyph slot.
+                case 'pending': return { ...workStatus(state, { bucket: 'idle', tone: 'neutral' }, word), glyph: 'waiting' };
+                case 'skipped': return { ...workStatus(state, { bucket: 'finished', tone: 'neutral' }, word), glyph: 'neutral' };
+            }
         }
         case 'worker_update': {
             const { update } = input.facts;
@@ -316,11 +406,18 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
         }
         case 'workflow_run': {
             const facts = input.facts;
-            if (isWorkflowRunStopPending(facts)) return presentWorkflowStop(facts);
+            // The Run lifecycle owns its headline; unresolved physical cleanup
+            // remains separate custody and must not replace a terminal result.
+            if (facts.state !== 'cancelled' && isWorkflowRunStopPending(facts)) return presentWorkflowStop(facts);
             // A stopped Run cannot still ask for a hold answer. A retained
             // attention window can lag the parent's terminal observation.
-            return presentWorkflow(facts.state, RUN_STATUS[facts.state], facts.state === 'cancelled'
+            const status = presentWorkflow(facts.state, RUN_STATUS[facts.state], facts.state === 'cancelled'
                 ? { ...facts, inAttentionWindow: false } : facts);
+            if (facts.viewerCanAct !== false || status.tone !== 'attention') return status;
+            const waiting = facts.state === 'waiting_for_review'
+                || (status.bucket === 'needs_you' && RUN_STATUS[facts.state].bucket === 'working');
+            return workStatus(facts.state, { bucket: waiting ? 'idle' : RUN_STATUS[facts.state].bucket, tone: 'neutral' },
+                waiting ? t('workStatus.words.waiting') : status.word);
         }
         case 'workflow_step': {
             const facts = input.facts;
@@ -333,13 +430,17 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
         case 'session': {
             const { awareness, viewer, settled, word, archiving, requestFollowEvent } = input.facts;
             const attentionType = input.facts.attentionType ?? null;
-            const status = readSessionAwarenessWorkStatusV1({ awareness: { ...awareness, viewer, archiving }, settled });
+            const status = readUiSessionAwarenessWorkStatus({ awareness: { ...awareness, viewer, archiving }, settled });
             const actionable = attentionType !== null && inboxItemViewV1(attentionType) === 'needs_you';
+            if (status.quietManualStanding && !actionable) {
+                return { ...workStatus(status.state, status, t('status.keptInAttention'), attentionType), quietManualStanding: true };
+            }
             const quietRequest = requestFollowEvent && !resolveFollowDeliveryV1({ policies: [{ preset: 'important' }], event: requestFollowEvent }).person.push;
-            return workStatus(status.state, {
+            const presented = workStatus(status.state, {
                 bucket: actionable ? 'needs_you' : status.bucket === 'needs_you' ? 'idle' : status.bucket,
                 tone: status.tone === 'attention' && (!actionable || quietRequest) ? 'neutral' : status.tone,
             }, word, attentionType);
+            return awareness.turnRetry ? { ...presented, informativeWord: true } : presented;
         }
         case 'session_reports': {
             const { reports, word } = input.facts;
@@ -350,37 +451,21 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
         }
         case 'machine': {
             const { online, needsYouCount, runningSessionCount, word } = input.facts;
-            const managed = input.facts.managedMachine;
-            const hasManagedOwner = managed?.creationState === 'active' && managed.archivedAt === undefined
-                && !(typeof input.facts.revokedAt === 'number' && input.facts.revokedAt > 0) && input.facts.machineId
-                && managed.enrolledMachineId === input.facts.machineId;
-            if (hasManagedOwner) {
-                // Consume Lane 12's existing lifecycle projection, including native
-                // refusal/uncertainty; connectivity is not the native intent owner.
-                const lifecycle = managedCreationState(managed);
-                if (lifecycle.kind === 'stopPending') return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, t('managedPower.stopPending'));
-                if (lifecycle.kind === 'cleanupUnknown') return workStatus('cleanup_unknown', { bucket: 'needs_you', tone: 'attention' }, t('managedMachines.cleanup.unknownCause'), 'blocked');
-            }
+            const managed = resolveManagedMachineWorkStatus(input.facts);
+            if (managed) return managed;
             if (!online) {
-                if (hasManagedOwner) {
-                    const observation = managed.observation;
-                    if (managed.allocation === 'confirmed-absent' || observation?.availability === 'absent') {
-                        return workStatus('resource_absent', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.resourceAbsent'), 'blocked');
-                    }
-                    if (observation?.storage === 'lost') return workStatus('storage_lost', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.volumeLost'), 'blocked');
-                    if (!observation || observation.availability !== 'present') return workStatus('unknown', { bucket: 'idle', tone: 'neutral' }, t('status.unknown'));
-                    const wakeState = resolveManagedMachineWakeStateV1(managed, input.facts.machineId);
-                    if (wakeState === 'starting') {
-                        return workStatus('starting', { bucket: 'working', tone: 'neutral' }, t('managedWake.starting', { machine: managed.launch.name }));
-                    }
-                    if (observation.storage === 'retained' && (observation.power === 'stopped' || observation.power === 'suspended')) {
-                        return workStatus(observation.power, { bucket: 'idle', tone: 'neutral' }, wakeState === 'asleep' ? t('managedPower.asleep')
-                            : t(`managedMachines.detail.power.${observation.power}`));
-                    }
-                }
                 return workStatus(online === null ? 'unknown' : 'disconnected', { bucket: online === null ? 'idle' : 'offline', tone: 'neutral' }, word);
             }
             if (needsYouCount > 0) return workStatus('action_required', { bucket: 'needs_you', tone: 'attention' }, word, 'decision');
+            if (runningSessionCount === 0 && input.facts.workSummary && input.facts.workSummary.kind !== 'denied') {
+                const summary = input.facts.workSummary;
+                if (summary.kind !== 'summary' || summary.summary.kind !== 'current' || summary.stale) {
+                    return workStatus('unknown', { bucket: 'idle', tone: 'neutral' }, t('common.unknown'));
+                }
+                if (summary.summary.requesters.some(requester => requester.sessions + requester.tasks + requester.terminals > 0)) {
+                    return workStatus('thinking', { bucket: 'working', tone: 'neutral' }, t('workStatus.buckets.working'));
+                }
+            }
             return workStatus(runningSessionCount > 0 ? 'thinking' : 'waiting', { bucket: runningSessionCount > 0 ? 'working' : 'idle', tone: 'neutral' }, word);
         }
         case 'workflow': {
@@ -404,8 +489,11 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
         case 'discussion': {
             const { attentionReason, attentionType } = input.facts;
             const actionable = attentionType !== null && inboxItemViewV1(attentionType) === 'needs_you';
-            const word = input.facts.word ?? (attentionReason === 'draft_waiting' ? t('session.collaboration.discussion.home.draftWaiting')
-                : attentionReason === 'approval_pending' ? t('session.collaboration.discussion.home.approvalPending')
+            const name = input.facts.agentName?.trim() || null;
+            const word = input.facts.word ?? (attentionReason === 'draft_waiting'
+                ? name ? t('session.collaboration.discussion.home.draftWaitingNamed', { name }) : t('session.collaboration.discussion.home.draftWaiting')
+                : attentionReason === 'approval_pending'
+                    ? name ? t('session.collaboration.discussion.home.approvalPendingNamed', { name }) : t('session.collaboration.discussion.home.approvalPending')
                     : attentionReason === 'mentioned' ? t('session.collaboration.discussion.mentioned') : '');
             return workStatus(attentionReason ?? 'waiting', {
                 bucket: actionable ? 'needs_you' : 'idle', tone: actionable ? 'attention' : 'neutral',
@@ -416,6 +504,9 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             // finished, a failure is danger and a timeout (interrupted, not chosen) is attention, as a
             // worker update's timeout reads; `unknown` claims neither working nor finished.
             const { status, isActive, word } = input.facts;
+            if (input.facts.machineReachable === false && !isTerminalAgentActivityStatus(status)) {
+                return workStatus('disconnected', { bucket: 'offline', tone: 'neutral' }, word);
+            }
             if (status === 'waiting') return workStatus(status, { bucket: 'needs_you', tone: 'attention' }, word, 'decision');
             if (status === 'running' && isActive === false) return workStatus(status, { bucket: 'idle', tone: 'neutral' }, word);
             if (isInProgressAgentActivityStatus(status)) return workStatus(status, { bucket: 'working', tone: 'neutral' }, word);

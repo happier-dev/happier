@@ -17,11 +17,11 @@ enum HappierCryptoWorkerSecretbox {
       else {
         return nil
       }
-      return String(data: opened, encoding: .utf8)
+      return HappierCryptoWorkerContentCodec.decodeLegacy(opened).flatMap { String(data: $0, encoding: .utf8) }
     }
   }
 
-  private static func openSecretbox(ciphertext: Data, key: Data) -> Data? {
+  static func openSecretbox(ciphertext: Data, key: Data) -> Data? {
     guard sodium_init() >= 0 else {
       return nil
     }

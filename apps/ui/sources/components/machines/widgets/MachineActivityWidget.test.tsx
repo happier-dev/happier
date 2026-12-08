@@ -6,19 +6,23 @@ import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import type { MachineGuardActivityRowV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineActivityForTest, publishMachineInventoryForTest as publishTruthMachineInventory } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 installDisconnectedServerSocketBoundary();
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 // Only the Machine network is replaced; credential binding, the Actions front door, the guard store and the rows run for real.
 vi.mock(
   '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc',
@@ -30,6 +34,8 @@ const { machineGuardStore } =
   await import('@/sync/domains/machines/guard/machineGuardStore');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { MachineActivityWidget } = await import('./MachineActivityWidget');
+const { Modal } = await import('@/modal');
+const { t } = await import('@/text');
 
 function machine(id: string, host: string): Machine {
   return createMachineFixture({
@@ -83,12 +89,18 @@ const list = (entries: MachineGuardActivityRowV1[]) => ({
   asOf: Date.now(),
 });
 
+function MetaHost(props: Readonly<{ children: React.ReactNode }>) {
+  const [meta, setMeta] = React.useState<React.ReactNode>(null);
+  return <WidgetFrameBodyMetaContext.Provider value={setMeta}>{meta}{props.children}</WidgetFrameBodyMetaContext.Provider>;
+}
+
 async function mount(
   options: Readonly<{
     size?: WidgetSizeV1;
     bound: boolean;
     machines: Machine[];
     rpc: (method: string, payload: Record<string, unknown>) => unknown;
+    undoOff?: boolean;
   }>,
 ) {
   const serverId = await home.addHome({
@@ -100,11 +112,13 @@ async function mount(
   home.answer(serverId, '/v2/account/settings', {
     body: { content: { t: 'plain', v: {} }, version: 1 },
   });
+  if (options.undoOff) await home.setActionPolicy(serverId, 'machines.guard.activity.undo', 'ui', 'off');
   storage.setState({
     machines: {},
-    machineListByServerId: { [serverId]: options.machines },
-    machineListStatusByServerId: { [serverId]: 'idle' },
+    machineListByServerId: {},
+    machineListStatusByServerId: {},
   });
+  await publishTruthMachineInventory({ serverId, accountId: 'owner' }, options.machines);
   transport.rpc.mockImplementation(
     async ({
       method,
@@ -122,6 +136,7 @@ async function mount(
     ? { machine: { serverId, machineId: options.machines[0]!.id } }
     : {};
   const screen = await renderScreen(
+    <MetaHost>
     <WidgetPresentationProvider
       value={{
         size: options.size ?? 'medium',
@@ -139,7 +154,8 @@ async function mount(
         serverId={serverId}
         testID="activity-widget"
       />
-    </WidgetPresentationProvider>,
+    </WidgetPresentationProvider>
+    </MetaHost>,
   );
   return { screen, serverId };
 }
@@ -158,12 +174,114 @@ afterEach(async () => {
 });
 
 describe('MachineActivityWidget', () => {
-  it('resumes a stopped session through the receipt’s own Undo and then shows what happened', async () => {
+  it.each([['small', 1, 32], ['wide', 4, 64]] as const)(
+    'requests only visible activity rows in a %s widget (%i rows, %i Machines)',
+    async (size, visibleRows, fleetSize) => {
+      const machines = Array.from({ length: fleetSize }, (_, index) => machine(
+        `m-${String(index).padStart(3, '0')}`, `Machine ${index}`,
+      ));
+      // Isolate initial reads from the resulting receipt publications.
+      const answer = createDeferred<ReturnType<typeof list>>();
+      const { screen } = await mount({
+        bound: false,
+        size,
+        machines,
+        rpc: method => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? answer.promise : {},
+      });
+      try {
+        const activityRequests = () => transport.rpc.mock.calls.filter(
+          ([request]) => request.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST,
+        );
+        await vi.waitFor(() => expect(activityRequests().length).toBeGreaterThanOrEqual(visibleRows));
+        await flushHookEffects({ cycles: 20, turns: 2 });
+        expect(activityRequests().length).toBe(visibleRows);
+      } finally {
+        await screen.unmount();
+        answer.resolve(list([]));
+      }
+    },
+  );
+
+  it.each([true, false])('dates retained receipts after a failed refresh (bound: %s)', async (bound) => {
+    const watch = createDeferred<never>();
+    const current = machine('m1', 'leeroy-mbp');
+    const { screen, serverId } = await mount({
+      bound, machines: [current],
+      rpc: method => {
+        if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) {
+          return list([entry({})]);
+        }
+        return watch.promise;
+      },
+    });
+    await act(async () => {
+      publishMachineActivityForTest([current]);
+      await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]);
+    });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-e1')).not.toBeNull()); });
+    expect(screen.findByTestId('activity-widget.asOf')).toBeNull();
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(transport.rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)).toBe(true);
+    });
+    await act(async () => {
+      watch.reject(new Error('watch failed'));
+    });
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId('machine-activity-e1')).not.toBeNull();
+      expect(screen.findByTestId('activity-widget.asOf')).not.toBeNull();
+    });
+  });
+
+  it.each(['manage', 'use'] as const)('offers all-off Set up only for shared Manage (%s)', async (role) => {
+    const shared = machine('m1', 'leeroy-mbp');
+    const { screen } = await mount({
+      bound: true,
+      machines: [{ ...shared, isShared: true, access: { ...shared.access!, role },
+        metadata: { ...shared.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1 }) } }],
+      rpc: (method) => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? list([]) : undefined,
+    });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('activity-widget.notSetUp.empty')).not.toBeNull()); });
+    expect(screen.findByTestId('activity-widget.notSetUp.empty.action') !== null).toBe(role === 'manage');
+  });
+
+  it('keeps shared Use activity visible without Undo controls', async () => {
+    const shared = machine('m1', 'leeroy-mbp');
+    const { screen } = await mount({
+      bound: true,
+      machines: [{ ...shared, isShared: true, access: { ...shared.access!, role: 'use' } }],
+      rpc: (method) => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? list([entry({})]) : undefined,
+    });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-e1')).not.toBeNull()); });
+    expect(screen.findByTestId('machine-activity-e1-resume')).toBeNull();
+  });
+
+  it('explains a refused Resume and keeps the original Activity receipt', async () => {
+    const { screen } = await mount({
+      bound: true,
+      machines: [machine('m1', 'leeroy-mbp')],
+      undoOff: true,
+      rpc: method => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? list([entry({})]) : undefined,
+    });
+    vi.mocked(Modal.alert).mockClear();
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('machine-activity-e1-resume')).not.toBeNull());
+      await screen.pressByTestIdAsync('machine-activity-e1-resume');
+      await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+        t('machineGuard.activity.title'), t('actionConfirmations.turnedOffUnnamedMessage'),
+      ));
+      expect(transport.rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO)).toBe(false);
+      expect(screen.findByTestId('machine-activity-e1-resume')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it.each([false, true])('resumes a stopped session for a manager (shared: %s) and then shows what happened', async (isShared) => {
     const undone: unknown[] = [];
     let entries = [entry({})];
     const { screen } = await mount({
       bound: true,
-      machines: [machine('m1', 'leeroy-mbp')],
+      machines: [{ ...machine('m1', 'leeroy-mbp'), isShared }],
       rpc: (method, payload) => {
         if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)
           return list(entries);
@@ -211,10 +329,11 @@ describe('MachineActivityWidget', () => {
     expect(screen.findByTestId('machine-activity-e1-resume')).toBeNull();
   });
 
-  it('lists every machine’s receipts newest first, each naming its machine, when no machine is bound', async () => {
-    const { screen } = await mount({
+  it('lists answered receipts newest first and qualifies missing fleet answers', async () => {
+    const current = [machine('m1', 'leeroy-mbp'), machine('m2', 'edge-1'), { ...machine('m3', 'studio'), active: false, activeAt: Date.now() - 86_400_000 }];
+    const { screen, serverId } = await mount({
       bound: false,
-      machines: [machine('m1', 'leeroy-mbp'), machine('m2', 'edge-1'), { ...machine('m3', 'studio'), active: false, activeAt: Date.now() - 86_400_000 }],
+      machines: current,
       rpc: (method, payload) => {
         if (method !== RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)
           return undefined;
@@ -231,6 +350,10 @@ describe('MachineActivityWidget', () => {
               }),
             ]);
       },
+    });
+    await act(async () => {
+      publishMachineActivityForTest(current);
+      await publishTruthMachineInventory({ serverId, accountId: 'owner' }, current);
     });
     await act(async () => {
       await vi.waitFor(() =>
@@ -252,6 +375,20 @@ describe('MachineActivityWidget', () => {
     const asked = transport.rpc.mock.calls.map(([call]) => (call as { method: string; payload?: { machineId?: string } }))
       .filter((call) => call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST).map((call) => call.payload?.machineId);
     expect(new Set(asked)).toEqual(new Set(['m1', 'm2']));
+    expect(screen.findByTestId('activity-widget.coverage')).not.toBeNull();
+    // It says how many machines its week comes from, never a second count of the fleet: the Machines header owns that (TH MB-2).
+    const coverage = String(screen.findByTestId('activity-widget.coverage')!.props.children);
+    expect(coverage).toMatch(/2/);
+    expect(coverage).not.toMatch(/3/);
+    await act(async () => {
+      const answered = [machine('m1', 'leeroy-mbp'), machine('m2', 'edge-1'), machine('m3', 'studio')];
+      publishMachineActivityForTest(answered);
+      await publishTruthMachineInventory({ serverId, accountId: 'owner' }, answered);
+    });
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId('activity-widget.coverage')).toBeNull();
+    });
   });
 
   it('says nothing happened this week as one quiet line, never an empty list', async () => {

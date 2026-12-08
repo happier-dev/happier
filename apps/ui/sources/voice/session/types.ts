@@ -1,6 +1,9 @@
-import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol';
+import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
+import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
+import { readConnectedServiceUxDiagnosticFromError, type ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
 import type { VoiceConversationInUseVoice } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import type {
   VoiceOutputFocusApplication,
@@ -11,7 +14,7 @@ export type VoiceAdapterId = string;
 export type VoiceAdapterEngineKind = 'local' | 'realtime';
 export type VoiceSessionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 export type VoiceSessionMode = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
-export type VoiceSessionPresentationState = 'reconnecting' | 'interrupted';
+export type VoiceSessionPresentationState = 'reconnecting' | 'interrupted' | 'ending';
 export type VoiceAdapterTranscriptMode = 'native_session' | 'synthetic';
 export type VoiceInterruptionPolicy = 'disabled' | 'client_two_stage' | 'provider_immediate';
 export type VoiceConversationTargeting = 'route_target' | 'bound_conversation';
@@ -44,7 +47,8 @@ export type VoiceAdapterContextChannel = Readonly<{
   /** Which host-authored context this provider's execution kind authorizes. */
   hostAuthoredContext: VoiceHostAuthoredContextScope;
   sendContextualUpdate(update: string, contextClass: HostAuthoredContextClass): void;
-  sendTextMessage(text: string): void;
+  /** Context reaches the provider without becoming the person's visible request. */
+  sendTextMessage(text: string, context?: string): void;
   announceAssistantText?(text: string): void;
 }>;
 
@@ -74,19 +78,32 @@ export type VoiceSessionSnapshot = Readonly<{
   mode: VoiceSessionMode;
   canStop: boolean;
   canCommitInput?: boolean;
+  /** The capture finishes the turn itself on silence; Send is only an early finish. */
+  inputEndsOnSilence?: boolean;
   canHoldToTalk?: boolean;
   micMuted?: boolean;
   errorCode?: string;
   errorMessage?: string;
+  /** Sanitized provider prose from the runtime error-copy owner. */
+  errorProviderMessage?: string;
+  errorProviderError?: import('@happier-dev/protocol/providers/errors').ProviderErrorV1;
+  errorUsageLimit?: import('@/voice/runtime/machine/voiceConversationRuntimeTypes').VoiceMachineError['usageLimit'];
+  errorFailureCause?: import('@/voice/runtime/voiceRuntimeFailureCode').VoiceRuntimeFailureCause;
+  /** Native/provider turn dispatch only; Pending persistence can remain indeterminate. */
+  errorEffectAttempted?: boolean;
+  errorConnectedServiceDiagnostic?: ConnectedServiceUxDiagnosticV1;
   errorRecoveryAction?: import('@/voice/runtime/machine/voiceConversationRuntimeTypes').VoiceMachineRecoveryAction;
   errorPresentation?: import('@/voice/runtime/machine/voiceConversationRuntimeTypes').VoiceMachineErrorPresentation;
   presentationState?: VoiceSessionPresentationState;
-  /** The owned realtime reconnect scheduler has a pending backoff slot. */
+  /** The owned realtime controller admits Retry throughout reconnecting. */
   reconnectRetryAvailable?: boolean;
   /** The current connected adapter's accepted application snapshot. Unknown is omitted. */
+  inputDeviceLabel?: string;
   inUseVoice?: VoiceConversationInUseVoice;
+  hostedLeaseWarningMinutes?: number;
   /** Exact Session instructions accepted by this attempt's supported carrier; unknown is omitted. */
   preparedInstructionsFor?: SessionAddress;
+  agentRuntime?: import('@/voice/runtime/machine/voiceConversationRuntimeTypes').VoiceAgentRuntimeProjection;
   recoveryTarget?: VoiceAttemptRecoveryTarget | null;
 }>;
 
@@ -102,6 +119,9 @@ export type VoiceAdapterController = Readonly<{
    */
   conversationTargeting?: VoiceConversationTargeting;
   start(input: Readonly<{
+    conversationSelection?: VoiceConversationSelection;
+    onConversationSelection?: (selection: VoiceConversationSelection) => void;
+    onAgentSelection?: VoiceAgentSelectionObserver;
     sessionId: string;
     requestedTargetSessionAddress: SessionAddress | null;
     initialContext?: string;
@@ -130,17 +150,21 @@ export type VoiceAdapterController = Readonly<{
   setMuted(input: Readonly<{ sessionId: string; muted: boolean }>): Promise<void>;
   sendContextUpdate(input: Readonly<{ sessionId: string; update: string }>): void;
   sendContextText?(input: Readonly<{ sessionId: string; text: string }>): void;
-  sendTextTurn?(input: Readonly<{
+  prepareTextTurn?(input: Readonly<{
     controlSessionId: string;
     conversationSessionId: string;
     text: string;
+  }>): (dispatch: Readonly<{
     localId: string;
     deliveryCommand: 'interrupt_and_send';
     onAccepted(): Promise<void>;
-  }>): Promise<void>;
+  }>) => Promise<void>;
   getSnapshot(): VoiceSessionSnapshot;
   subscribe?(listener: () => void): () => void;
   resolveConversationBinding?(input: Readonly<{
+    conversationSelection?: VoiceConversationSelection;
+    onConversationSelection?: (selection: VoiceConversationSelection) => void;
+    onAgentSelection?: VoiceAgentSelectionObserver;
     controlSessionId: string;
     requestedTargetSessionAddress: SessionAddress | null;
     settings: unknown;
@@ -189,11 +213,13 @@ export function createVoiceTextTurnRejectedBeforeEffectError(
   );
   if (error instanceof Error) rejection.name = error.name;
   const rpcErrorCode = readRpcErrorCode(error);
+  const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
   return Object.assign(rejection, {
     code: VOICE_TEXT_TURN_REJECTED_BEFORE_EFFECT,
     pendingDeliveryBlockedReason,
     cause: error,
     ...(rpcErrorCode ? { rpcErrorCode } : {}),
+    ...(uxDiagnostic ? { uxDiagnostic } : {}),
   });
 }
 

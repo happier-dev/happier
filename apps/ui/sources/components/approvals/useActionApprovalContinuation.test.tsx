@@ -1,7 +1,11 @@
+// @vitest-environment jsdom
+
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApprovalRequestV2Schema, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
+import { ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
 // Imported from their owning testkit modules, never the `@/dev/testkit` barrel:
 // the harness installs its network boundaries with `vi.doMock`, which only
@@ -9,13 +13,16 @@ import { ApprovalRequestV2Schema, buildApprovalRequestArtifactHeaderV1 } from '@
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createUiApprovalRequest, decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAgentApprovalRequest, createUiApprovalRequest, decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
     waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createActionApprovalContinuation, type ActionApprovalContinuation } from './actionApprovalContinuation';
@@ -27,7 +34,7 @@ vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testk
 /**
  * The shared result-custody owner, over the real approval lifecycle.
  *
- * Every approval here is one the product writes: a present-user Team rename
+ * Every approval here is one the product writes: an agent's explicit Team rename proposal
  * creates it through the shared Action front door, the Inbox decides it through
  * the generic executor, and the hook observes the outcome through the real
  * `useApprovalArtifact` reading the Home's stateful Artifact store. Only the
@@ -46,10 +53,10 @@ vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mock
 installHomeGovernanceBoundaries(harness);
 const { useActionApprovalContinuation } = await import('./useActionApprovalContinuation');
 const { SplitCanvasHost } = await import('@/components/appShell/splitCanvas/components/SplitCanvasHost');
-const { createIdentityAdministrationClient } = await import('@/components/settings/teams/identity/identityAdministrationClient');
 const { createServerAccountScope } = await import('@/sync/domains/scope/serverAccountScope');
 const { createUsageCoachController } = await import('@/components/settings/usage/widgets/usageCoachController');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { captureActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { normalizeUsageQuery } = await import('@happier-dev/protocol/inputs/usageQuery');
 const { resolveUsagePageAggregation } = await import('@happier-dev/protocol/usage/resolveUsagePageAggregation');
@@ -99,12 +106,11 @@ async function addApprovalHome(): Promise<string> {
     installHomeGovernanceBoundaries(harness);
     const { storage } = await import('@/sync/domains/state/storage');
     await waitForHomeGovernance(() => expect(storage.getState().settingsScope).toEqual({ serverId, accountId: ACCOUNT_ID }));
-    await harness.requireUiApproval(serverId, 'teams.update');
     return serverId;
 }
 
 async function openRenameApproval(serverId: string, requestId: string, name = 'Renamed'): Promise<string> {
-    return await createUiApprovalRequest({
+    return await createAgentApprovalRequest({
         serverId,
         actionId: 'teams.update',
         actionInput: { v: 1, teamId: 'team-1', name },
@@ -126,6 +132,47 @@ async function renderContinuation(serverId: string, onExecuted: () => void = vi.
     }), { initialProps: { scopeKey: `${serverId}:${ACCOUNT_ID}` }, wrapper });
 }
 
+async function nativeDecisionButton(screen: Awaited<ReturnType<typeof renderScreen>>, decision: 'approve' | 'reject') {
+    const testId = `actions.confirmation-review.decision-${decision}`;
+    return await waitForHomeGovernance(() => {
+        if (screen.findByTestId(testId)) return testId;
+        const alertId = decision === 'approve' ? 'web-modal-confirm' : 'web-modal-cancel';
+        expect(screen.findByTestId(alertId)).not.toBeNull();
+        return alertId;
+    });
+}
+
+/** The shared testkit mounts the real review card without the renderer's external DOM portal and exit frames. */
+async function mountActionReviewHost() {
+    const { Modal } = await import('@/modal');
+    const { module } = createModalModuleMock({ renderCustomModals: true });
+    let answerAlert: ((value: boolean) => void) | undefined;
+    const show = vi.spyOn(Modal, 'show').mockImplementation(module.Modal.show);
+    const hide = vi.spyOn(Modal, 'hide').mockImplementation(module.Modal.hide);
+    const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(() => new Promise<boolean>(resolve => {
+        answerAlert = resolve;
+    }));
+    return {
+        Provider: module.ModalProvider,
+        async decision(screen: Awaited<ReturnType<typeof renderScreen>>, approve: boolean) {
+            const answer = await waitForHomeGovernance(() => {
+                const testId = `actions.confirmation-review.decision-${approve ? 'approve' : 'reject'}`;
+                if (screen.findByTestId(testId)) return () => act(() => screen.pressByTestId(testId));
+                expect(answerAlert).toBeDefined();
+                const answer = answerAlert!;
+                return () => { answerAlert = undefined; answer(approve); };
+            });
+            return answer;
+        },
+        dispose() {
+            answerAlert?.(false);
+            show.mockRestore();
+            hide.mockRestore();
+            confirm.mockRestore();
+        },
+    };
+}
+
 describe('useActionApprovalContinuation', () => {
     beforeEach(async () => {
         standardCleanup();
@@ -141,6 +188,32 @@ describe('useActionApprovalContinuation', () => {
         connection = null;
     });
 
+    it('answers a collection approval through the exact existing review owner and never reads a closed peek', async () => {
+        const serverId = await addApprovalHome();
+        answerRename(serverId);
+        const artifactId = await openRenameApproval(serverId, 'collection-approval');
+        const { CollectionRequestPeekBody } = await import('@/components/ui/lists/collection/CollectionRequestPeekBody');
+        const { ApprovalDecisionBar } = await import('./ApprovalDecisionBar');
+        const path = `/v1/artifacts/${artifactId}`;
+        const priorReads = harness.requestsFor(path).length;
+        const body = (open: boolean) => <CollectionRequestPeekBody request={{ kind: 'approval', serverId, artifactId }}
+            open={open} onDismiss={() => {}} renderState={() => null} />;
+        const screen = await renderScreen(body(false));
+        expect(harness.requestsFor(path)).toHaveLength(priorReads);
+        expect(screen.findAllByType(ApprovalDecisionBar)).toHaveLength(0);
+        await screen.update(body(true));
+        await waitForHomeGovernance(() => expect(screen.findAllByType(ApprovalDecisionBar)).toHaveLength(1));
+        expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('"status":"open"');
+        expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(0);
+        await screen.pressByTestIdAsync('approvals.approve');
+        await waitForHomeGovernance(() => expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('"status":"executed"'));
+        expect(harness.requestsFor(TEAM_UPDATE_PATH).map(request => request.input)).toEqual([
+            { v: 1, teamId: 'team-1', name: 'Renamed' },
+        ]);
+        await screen.update(body(false));
+        expect(screen.findAllByType(ApprovalDecisionBar)).toHaveLength(0);
+    });
+
     it('releases a mounted observers native abort subscription without aborting an externally owned signal or its durable approval', async () => {
         const serverId = await addApprovalHome();
         const artifactId = await openRenameApproval(serverId, 'external-interest');
@@ -150,7 +223,7 @@ describe('useActionApprovalContinuation', () => {
         const hook = await renderContinuation(serverId);
         await act(async () => hook.getCurrent().requestApproval(createActionApprovalContinuation({ artifactId,
             actionId: 'teams.update', scope: { serverId, accountId: ACCOUNT_ID }, signal: controller.signal,
-            expectedInput: { v: 1, teamId: 'team-1', name: 'Renamed' }, onSucceeded: vi.fn() })));
+            expectedInput: { v: 1, teamId: 'team-1', name: 'Renamed' }, onSucceeded: vi.fn(), onFailed: vi.fn() })));
         const listener = added.mock.calls.find(call => call[0] === 'abort')?.[1];
         expect(listener).toBeDefined();
         await hook.unmount();
@@ -166,50 +239,44 @@ describe('useActionApprovalContinuation', () => {
         const artifactId = await openRenameApproval(serverId, 'unmounted-approval');
         const request = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
         const { useApprovalDecisionHandler } = await import('@/components/tools/shell/approvals/useApprovalDecisionHandler');
-        const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
         const requester = await renderContinuation(serverId);
         await act(async () => requester.getCurrent().requestApproval(artifactId));
         const decider = await renderHook(() => useApprovalDecisionHandler({ id: artifactId,
             header: buildApprovalRequestArtifactHeaderV1(request) }, request, '', serverId));
-        let releaseApproved!: () => void;
-        const approvedReply = new Promise<void>(resolve => { releaseApproved = resolve; });
-        let approvedWritten = false;
+        let releaseClaim!: () => void;
+        const claimReply = new Promise<void>(resolve => { releaseClaim = resolve; });
+        let claimWritten = false;
         const path = `/v1/artifacts/${artifactId}`;
-        // Home HTTP is the boundary: commit the real CAS, then delay only its acknowledgement.
+        // Home HTTP is the boundary: commit the execution claim, then delay its acknowledgement.
         harness.answer(serverId, `POST ${path}`, { select: async input => {
-            const wire = input && typeof input === 'object' && 'body' in input ? input.body : null;
-            const content = typeof wire === 'string' ? decodePlainArtifactStoredContent(wire) : null;
-            const body = content && typeof content === 'object' && 'body' in content ? content.body : null;
-            const update = ApprovalRequestV2Schema.safeParse(typeof body === 'string' ? JSON.parse(body) : null);
             const pendingResponse = harness.artifacts(serverId).handle(path, { method: 'POST', body: JSON.stringify(input) });
             if (!pendingResponse) throw new Error('Approval Artifact update route unavailable');
             const response = await pendingResponse;
             const responseBody = await response.json();
-            if (update.success && update.data.status === 'approved') {
-                approvedWritten = true;
-                await approvedReply;
+            const retained = harness.artifacts(serverId).readPlainBody(artifactId);
+            const update = ApprovalRequestV2Schema.safeParse(retained ? JSON.parse(retained) : null);
+            if (response.ok && responseBody.success === true && update.success && update.data.status === 'executing') {
+                claimWritten = true;
+                await claimReply;
             }
             return { status: response.status, body: responseBody };
         } });
         let deciding: Promise<boolean> | undefined;
         try {
             act(() => { deciding = decider.getCurrent()('approve'); });
-            await waitForHomeGovernance(() => expect(approvedWritten).toBe(true));
-            expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('"status":"approved"');
+            await waitForHomeGovernance(() => expect(claimWritten).toBe(true));
+            expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('"status":"executing"');
+            expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(0);
             await requester.unmount();
             await decider.unmount();
-            releaseApproved();
+            releaseClaim();
             await expect(deciding).resolves.toBe(true);
             expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('"status":"executed"');
             expect(harness.requestsFor(TEAM_UPDATE_PATH).map(entry => entry.input)).toContainEqual({ v: 1, teamId: 'team-1', name: 'Renamed' });
-        } finally { releaseApproved(); await deciding; }
+        } finally { releaseClaim(); await deciding; }
     });
 
-    it.each([
-        { kind: 'visibility' as const, loseTerminalWrite: false },
-        { kind: 'widget_size' as const, loseTerminalWrite: false },
-        { kind: 'visibility' as const, loseTerminalWrite: true },
-    ])('retains the shared Home layout operation for $kind until its durable approval produces the actual layout receipt (terminal write lost: $loseTerminalWrite)', async ({ kind, loseTerminalWrite }) => {
+    it.each(['visibility', 'widget_size'] as const)('keeps the shared Home layout write for %s pending until native review and its layout receipt', async (kind) => {
         const serverId = await addApprovalHome();
         await harness.requireUiApproval(serverId, kind === 'visibility' ? 'home.hub.layout.update' : 'widgets.item.size.set');
         const { useHomeHubArtifactLayout, useHomeHubLayoutWritePending } = await import('@/components/hub/layout/useHomeHubArtifactLayout');
@@ -217,9 +284,8 @@ describe('useActionApprovalContinuation', () => {
         const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const profile = (await import('@/sync/domains/server/serverProfiles')).getServerProfileById(serverId)!;
-        const credentials = (await TokenStorage.getCredentialsForServerUrl(profile.serverUrl))!;
+        const { ModalProvider } = await import('@/dev/testkit/render/workflowRunBrowserModalBoundary');
+        const credentials = connection!.credentials;
         const previous = storage.getState();
         const previousApplied = getAppliedActiveServerSnapshot();
         const previousAvailable = isAppliedActiveServerRuntimeAvailable();
@@ -243,95 +309,53 @@ describe('useActionApprovalContinuation', () => {
             phase: 'current' as const, interactionEnabled: true, machineId: null, serverId, platform: 'web' as const,
             accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' as const },
             reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} };
-        function AccountShell({ children }: React.PropsWithChildren) {
-            return <InjectedAuthProvider credentials={credentials}><AppShellPluginUiProjectionValueProvider value={projection}>{children}</AppShellPluginUiProjectionValueProvider></InjectedAuthProvider>;
-        }
         function ContentProbe() { content = useHomeHubLayout(); contentRenders++; return null; }
         function Probe() {
             layout = useHomeHubArtifactLayout();
             isWriting = useHomeHubLayoutWritePending();
             return kind === 'visibility' ? <HomeLayoutEditor /> : null;
         }
-        const screen = await renderScreen(<AccountShell><Probe /><ContentProbe /></AccountShell>);
-        let originMounted = true;
-        let retained: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        function shell(origin: string) {
+            return (
+                <InjectedAuthProvider credentials={credentials}>
+                    <AppShellPluginUiProjectionValueProvider value={projection}>
+                        <ModalProvider><Probe key={origin} /><ContentProbe /></ModalProvider>
+                    </AppShellPluginUiProjectionValueProvider>
+                </InjectedAuthProvider>
+            );
+        }
+        const screen = await renderScreen(shell('origin'));
+        const portal = installReactDomPortalBoundaryForTests();
         let settled = false;
-        let operation!: Promise<void>;
+        let operation: Promise<void> | undefined;
         try {
-            await waitForHomeGovernance(() => expect(layout!.status).toBe('ready'));
+            await waitForHomeGovernance(() => expect(layout?.status).toBe('ready'));
             const beforeContent = content;
             const beforeRenders = contentRenders;
-            await act(async () => {
+            act(() => {
                 operation = layout!.dispatch(kind === 'visibility' ? { kind: 'visibility', sectionId: 'setup', hidden: true }
                     : { kind: 'widget_size', instanceId: 'checks', size: 'wide' }, { rethrow: true });
                 void operation.then(() => { settled = true; }, () => { settled = true; });
             });
-            await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(kind === 'visibility' ? 1 : 2));
+            const confirm = await nativeDecisionButton(screen, 'approve');
             expect(settled).toBe(false);
             expect(contentRenders).toBe(beforeRenders);
             expect(content).toBe(beforeContent);
             expect(isWriting).toBe(true);
             expect(layout!.failedIntent).toBeUndefined();
             expect(layout!.layout.hidden).not.toContain('setup');
-            const artifactId = harness.artifacts(serverId).list().find(artifact => harness.artifacts(serverId).readPlainBody(artifact.id)?.includes('"actionId"'))!.id;
             if (kind === 'visibility') {
-                const path = `/v1/artifacts/${artifactId}`;
-                harness.answer(serverId, `GET ${path}`, { dispatchThenFail: true });
-                const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-                await act(async () => { publishHomeAccountChange(serverId, [artifactId]); storage.setState({ endpointStatus: 'offline' }); });
+                await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
                 expect(screen.findByTestId('home-unreachable')).not.toBeNull();
                 expect(settled).toBe(false);
-                expect(layout!.failedIntent).toBeUndefined();
-                harness.answer(serverId, `GET ${path}`, { select: async () => {
-                    const pendingResponse = harness.artifacts(serverId).handle(path, { method: 'GET' });
-                    if (!pendingResponse) throw new Error('Approval Artifact read route unavailable');
-                    const response = await pendingResponse;
-                    return { status: response.status, body: await response.json() };
-                } });
                 await act(async () => { storage.setState({ endpointStatus: 'online' }); });
-                retained = await renderScreen(<AccountShell><Probe /></AccountShell>);
-                await screen.unmount();
-                originMounted = false;
-                expect(settled).toBe(false);
-            }
-            if (loseTerminalWrite) {
-                const path = `/v1/artifacts/${artifactId}`;
-                const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
-                harness.answer(serverId, `POST ${path}`, { select: async input => {
-                    const wire = input && typeof input === 'object' && 'body' in input ? input.body : null;
-                    const content = typeof wire === 'string' ? decodePlainArtifactStoredContent(wire) : null;
-                    const body = content && typeof content === 'object' && 'body' in content ? content.body : null;
-                    const request = ApprovalRequestV2Schema.safeParse(typeof body === 'string' ? JSON.parse(body) : null);
-                    if (request.success && request.data.status === 'executed') return { dispatchThenFail: true };
-                    const pendingResponse = harness.artifacts(serverId).handle(path, { method: 'POST', body: JSON.stringify(input) });
-                    if (!pendingResponse) throw new Error('Approval Artifact update route unavailable');
-                    const response = await pendingResponse;
-                    return { status: response.status, body: await response.json() };
-                } });
-            }
-            const decision = await decideApprovalAsInbox(serverId, artifactId, 'approve');
-            if (loseTerminalWrite) {
-                expect(decision).toMatchObject({ ok: false, errorCode: 'approval_execution_outcome_unknown' });
-                expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('"status":"executing"');
-                const account = await captureLazyActionAccountContext(serverId);
-                try {
-                    const { createHomeHubArtifactPortV1, buildHomeHubArtifactIdV1 } = await import('@happier-dev/protocol/home');
-                    expect((await createHomeHubArtifactPortV1(account.homeHubArtifactTransport, { accountId: ACCOUNT_ID }).read()).hidden).toEqual(['setup']);
-                    const homeId = buildHomeHubArtifactIdV1(ACCOUNT_ID);
-                    const beforeWrites = harness.requestsFor(`/v1/artifacts/${homeId}`).filter(request => request.input !== null).length;
-                    const beforeApprovals = harness.artifacts(serverId).list().length;
-                    await act(async () => { await layout!.retry(); });
-                    expect(harness.requestsFor(`/v1/artifacts/${homeId}`).filter(request => request.input !== null)).toHaveLength(beforeWrites);
-                    expect(harness.artifacts(serverId).list()).toHaveLength(beforeApprovals);
-                } finally { account.dispose(); }
+                await screen.update(shell('retained'));
                 expect(settled).toBe(false);
                 expect(isWriting).toBe(true);
-                expect(layout!.failedIntent).toBeUndefined();
-                return;
             }
-            expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
-            await act(async () => { await operation; });
-            expect(settled).toBe(true);
+            act(() => screen.pressByTestId(confirm));
+            await waitForHomeGovernance(() => expect(settled).toBe(true));
+            await operation;
             expect(isWriting).toBe(false);
             expect(layout!.status).toBe('ready');
             if (kind === 'visibility') expect(layout!.layout.hidden).toEqual(['setup']);
@@ -339,14 +363,51 @@ describe('useActionApprovalContinuation', () => {
                 instance: expect.objectContaining({ id: 'checks' }), size: 'wide' }]));
             expect(layout!.failedIntent).toBeUndefined();
         } finally {
-            if (originMounted) await screen.unmount();
-            await retained?.unmount();
-            storage.setState(previous, true);
-            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+            try { await screen.unmount(); } finally {
+                portal.restore();
+                storage.setState(previous, true);
+                publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+            }
         }
     });
 
-    it('keeps an issued approval decision disabled while its Home is unreachable and consumes the later receipt', async () => {
+    it('keeps an Agent layout approval pending when its terminal Artifact write is lost after the layout commits', async () => {
+        const serverId = await addApprovalHome();
+        const artifactId = await createAgentApprovalRequest({ serverId, actionId: 'home.hub.layout.update',
+            actionInput: { intent: { kind: 'visibility', sectionId: 'setup', hidden: true } },
+            actionRequestId: 'layout-terminal-write-lost',
+        });
+        const refreshed = vi.fn();
+        const hook = await renderContinuation(serverId, refreshed);
+        act(() => hook.getCurrent().requestApproval(artifactId));
+        const path = `/v1/artifacts/${artifactId}`;
+        const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+        harness.answer(serverId, `POST ${path}`, { select: async input => {
+            const wire = input && typeof input === 'object' && 'body' in input ? input.body : null;
+            const content = typeof wire === 'string' ? decodePlainArtifactStoredContent(wire) : null;
+            const body = content && typeof content === 'object' && 'body' in content ? content.body : null;
+            const request = ApprovalRequestV2Schema.safeParse(typeof body === 'string' ? JSON.parse(body) : null);
+            if (request.success && request.data.status === 'executed') return { dispatchThenFail: true };
+            const response = await harness.artifacts(serverId).handle(path, { method: 'POST', body: JSON.stringify(input) });
+            if (!response) throw new Error('Approval Artifact update route unavailable');
+            return { status: response.status, body: await response.json() };
+        } });
+        await expect(decideApprovalAsInbox(serverId, artifactId, 'approve')).resolves.toMatchObject({
+            ok: false, errorCode: 'approval_execution_outcome_unknown',
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().approvalStatus).toBe('executing'));
+        expect(hook.getCurrent().approvalId).toBe(artifactId);
+        expect(hook.getCurrent().approvalPending).toBe(true);
+        expect(refreshed).not.toHaveBeenCalled();
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const { createHomeHubArtifactPortV1 } = await import('@happier-dev/protocol/home');
+            expect((await createHomeHubArtifactPortV1(account.homeHubArtifactTransport, { accountId: ACCOUNT_ID }).read()).hidden)
+                .toEqual(['setup']);
+        } finally { account.dispose(); }
+    });
+
+    it('shows an issued approval as executing while its Home is unreachable and consumes the later receipt', async () => {
         const serverId = await addApprovalHome();
         const artifactId = await openRenameApproval(serverId, 'pending-home');
         const previous = storage.getState();
@@ -360,29 +421,30 @@ describe('useActionApprovalContinuation', () => {
         storage.setState({ endpointStatus: 'online', socketStatus: 'connected' });
         const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
         const { ApprovalDecisionBar } = await import('./ApprovalDecisionBar');
+        const { t } = await import('@/text');
         const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifactId} serverId={serverId} />);
-        let decision!: Promise<void>;
+        let decision: Promise<void> | undefined;
         try {
             await waitForHomeGovernance(() => {
                 expect(screen.findAllByType(ApprovalDecisionBar)).toHaveLength(1);
                 expect(screen.findAllByType(ApprovalDecisionBar)[0]?.props.approve?.disabled).toBe(false);
             });
-            await act(async () => { decision = screen.pressByTestIdAsync('approvals.approve'); });
+            // Start the real decision, then keep the held Home reply outside React's act scope.
+            const approve = screen.findAllByType(ApprovalDecisionBar)[0].props.approve;
+            act(() => { decision = Promise.resolve(approve.onPress()); });
             await waitForHomeGovernance(() => expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(1));
             await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
-            expect(screen.findByTestId('approvals.home-unavailable')).not.toBeNull();
-            const bar = screen.findAllByType(ApprovalDecisionBar)[0];
-            if (bar) {
-                expect(bar.props.busy).toBe(false);
-                expect(bar.props.approve.disabled).toBe(true);
-                expect(bar.props.reject.disabled).toBe(true);
-                expect(bar.props.dismiss.disabled).toBe(true);
-            }
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain(t('approvals.status.executing'));
+                expect(screen.findAllByType(ApprovalDecisionBar)).toHaveLength(0);
+            });
+            expect(screen.findByTestId('approvals.home-unavailable')).toBeNull();
             await act(async () => { respond(); await decision; });
             await waitForHomeGovernance(() => expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('"status":"executed"'));
             expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(1);
         } finally {
             respond();
+            await act(async () => { await decision; });
             await screen.unmount();
             storage.setState(previous, true);
             publishAppliedActiveServerSnapshot(applied, available);
@@ -432,12 +494,19 @@ describe('useActionApprovalContinuation', () => {
             pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
         })], now).accounts[0]!;
         const refreshed = vi.fn();
+        const { useAuth } = await import('@/auth/context/AuthContext');
+        let refreshAuth!: ReturnType<typeof useAuth>['refreshFromActiveServer'];
         function Editor() {
+            refreshAuth = useAuth().refreshFromActiveServer;
             const [, refresh] = React.useReducer(value => value + 1, 0);
             return <UsageSubscriptionPriceEditor account={projectedAccount()} serverId={serverId} testID="price"
                 onSettled={() => { refreshed(); refresh(); }} />;
         }
-        const screen = await renderScreen(<Editor />);
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const review = await mountActionReviewHost();
+        const screen = await renderMountedCurrentUiContext(<review.Provider><Editor /></review.Provider>, { withAccountLifecycle: true });
+        const { router } = await import('expo-router');
+        vi.mocked(router.push).mockClear();
         const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
         const save = () => screen.findAllByType(RoundButton).find(node => node.props.testID === 'price.save')!;
@@ -454,27 +523,29 @@ describe('useActionApprovalContinuation', () => {
             expect(save().props.disabled).toBe(true);
             await edit('17', 'eur');
             expect(save().props.disabled).toBe(false);
-            // The rendered entry point runs the real front door; UI custody is deferred despite required-result metadata.
-            await screen.pressByTestIdAsync('price.save');
-            await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
+            // The person's own Save is reviewed here (one confirmation, in place, 2026-10-30).
+            act(() => screen.pressByTestId('price.save'));
+            const reject = await review.decision(screen, false);
             expect(save().props.disabled).toBe(true);
+            expect(harness.artifacts(serverId).list()).toEqual([]);
             expect(record.entries).toEqual([]);
-            const rejectedId = harness.artifacts(serverId).list().at(-1)!.id;
-            await expect(decideApprovalAsInbox(serverId, rejectedId, 'reject')).resolves.toMatchObject({ ok: true });
+            reject();
             await waitForHomeGovernance(() => expect(save().props.disabled).toBe(false));
-            expect(screen.findAllByProps({ accessibilityRole: 'alert' }).length).toBeGreaterThan(0);
-            await screen.pressByTestIdAsync('price.save');
-            await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(2));
-            const acceptedId = harness.artifacts(serverId).list().at(-1)!.id;
-            const accepted = await decideApprovalAsInbox(serverId, acceptedId, 'approve');
-            expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'executed' } });
-            await waitForHomeGovernance(() => expect(save().props.disabled).toBe(false));
-            expect(refreshed).toHaveBeenCalledTimes(1);
+            expect(screen.findByTestId('price.failed')).not.toBeNull();
+            expect(record.entries).toEqual([]);
+            expect(refreshed).not.toHaveBeenCalled();
+
+            act(() => screen.pressByTestId('price.save'));
+            const approve = await review.decision(screen, true);
+            expect(screen.findByTestId('price.failed')).toBeNull();
+            approve();
+            await waitForHomeGovernance(() => expect(refreshed).toHaveBeenCalledTimes(1));
+            expect(save().props.disabled).toBe(false);
             expect(record.entries).toMatchObject([{ subject: { kind: 'account', account }, subscriptionMonthlyPrice: { amount: 17, currency: 'EUR' } }]);
-            await screen.pressByTestIdAsync('price.clear');
-            await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(3));
-            const clearedId = harness.artifacts(serverId).list().at(-1)!.id;
-            await expect(decideApprovalAsInbox(serverId, clearedId, 'approve')).resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
+
+            act(() => screen.pressByTestId('price.clear'));
+            const approveRemoval = await review.decision(screen, true);
+            approveRemoval();
             await waitForHomeGovernance(() => expect(refreshed).toHaveBeenCalledTimes(2));
             expect(record.entries).toEqual([]);
             const reply = new Promise<void>(resolve => { release = resolve; });
@@ -486,46 +557,62 @@ describe('useActionApprovalContinuation', () => {
                 return { body: { status: 'updated', revision, cursor: revision }, respondAfter: reply };
             } });
             await edit('17', 'EUR');
-            await screen.pressByTestIdAsync('price.save');
-            await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(4));
-            const oldAccountId = harness.artifacts(serverId).list().at(-1)!.id;
-            // Keep the genuine HTTP reply open without keeping React's async act scope open around it.
-            const deciding = createDefaultActionExecutor({ resolveServerIdForSessionId: () => null }).execute(
-                'approval.request.decide', { artifactId: oldAccountId, decision: 'approve' }, { surface: 'ui', serverId });
+            act(() => screen.pressByTestId('price.save'));
+            const approveBeforeSwitch = await review.decision(screen, true);
+            approveBeforeSwitch();
             await waitForHomeGovernance(() => expect(committed).toBe(true));
-            await harness.switchAccount(serverId, 'account-b');
-            await harness.requireUiApproval(serverId, 'connectedServices.subscription.price.set');
+            expect(record.entries).toMatchObject([{ subscriptionMonthlyPrice: { amount: 17, currency: 'EUR' } }]);
+            // The next Account starts with its own empty row; the held response was already captured for the old one.
             profileAccountId = 'account-b';
-            act(() => storage.setState({ profileScope: { serverId, accountId: 'account-b' }, profile: AccountProfileSchema.parse({ id: 'account-b' }) }));
+            record = { v: 1, entries: [] };
+            revision = 1;
+            await act(async () => {
+                await harness.switchAccount(serverId, profileAccountId);
+                await refreshAuth();
+                await harness.requireUiApproval(serverId, 'connectedServices.subscription.price.set');
+            });
+            await waitForHomeGovernance(() => expect(storage.getState().profileScope).toEqual({ serverId, accountId: profileAccountId }));
             expect(field('amount').props.value).toBe('');
             expect(field('currency').props.value).toBe('');
-            release();
-            await act(async () => { await deciding; });
-            // The old Account committed its own write; its late reply must not refresh the new editor.
+            await act(async () => { release(); });
+            expect(harness.artifacts(serverId).list()).toEqual([]);
+            // The old Account committed its own write; its late reply cannot refresh the new editor.
             expect(refreshed).toHaveBeenCalledTimes(2);
-            // The same mounted editor is immediately usable under its new Account, not stuck pending.
-            record = { v: 1, entries: [] }; revision = 1;
-            const previousApprovals = harness.artifacts(serverId).list().length;
             await edit('23', 'USD');
-            expect(save().props.disabled).toBe(false);
-            await screen.pressByTestIdAsync('price.save');
-            await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(previousApprovals + 1));
+            await waitForHomeGovernance(() => {
+                expect(field('amount').props.value).toBe('23');
+                expect(field('currency').props.value).toBe('USD');
+                expect(save().props.disabled).toBe(false);
+            });
+            act(() => screen.pressByTestId('price.save'));
+            const approveAfterSwitch = await review.decision(screen, true);
             expect(save().props.disabled).toBe(true);
-            const newAccountApprovalId = harness.artifacts(serverId).list().at(-1)!.id;
-            await expect(decideApprovalAsInbox(serverId, newAccountApprovalId, 'approve')).resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
+            approveAfterSwitch();
             await waitForHomeGovernance(() => expect(refreshed).toHaveBeenCalledTimes(3));
             expect(save().props.disabled).toBe(false);
             expect(record.entries).toMatchObject([{ subject: { kind: 'account', account }, subscriptionMonthlyPrice: { amount: 23, currency: 'USD' } }]);
+            expect(harness.artifacts(serverId).list()).toEqual([]);
+            expect(router.push).not.toHaveBeenCalled();
+
+            const agentRequest = await createAgentApprovalRequest({ serverId, actionId: 'connectedServices.subscription.price.set',
+                actionInput: { account, price: { amount: 29, currency: 'USD' } }, actionRequestId: 'agent-price' });
+            expect(harness.artifacts(serverId).list()).toEqual([expect.objectContaining({ id: agentRequest })]);
+            expect(ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(agentRequest)!)))
+                .toMatchObject({ status: 'open', requestedSurface: 'agent' });
+            expect(record.entries).toMatchObject([{ subscriptionMonthlyPrice: { amount: 23, currency: 'USD' } }]);
         } finally {
             release();
-            await act(async () => screen.unmount());
+            try { await screen.unmount(); } finally { review.dispose(); }
             storage.setState({ profileScope: previous.profileScope, profile: previous.profile });
             publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
         }
     });
 
-    it('restores Coach digest retry after Inbox rejection and consumes its approved Automation receipt', async () => {
+    it('restores Coach digest retry after native review cancellation and consumes its approved Automation receipt', async () => {
         const serverId = await addApprovalHome();
+        harness.answer(serverId, 'GET /v1/machines/machine-a', {
+            body: { machine: createPlainMachineRowFixture({ id: 'machine-a', accountId: ACCOUNT_ID }) },
+        });
         await harness.requireUiApproval(serverId, 'workflow.trigger.add');
         const rows = new Map<string, ReturnType<typeof AutomationDefinitionDetailSchema.parse>>();
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: { mode: 'plain', version: 1,
@@ -550,45 +637,64 @@ describe('useActionApprovalContinuation', () => {
             return { body: row };
         } });
         const account = await captureLazyActionAccountContext(serverId);
-        const hook = await renderContinuation(serverId);
+        const review = await mountActionReviewHost();
+        const screen = await renderScreen(<review.Provider />);
         const controller = createUsageCoachController({ lifetime: account.accountLifetime,
-            executor: createDefaultActionExecutor({ resolveServerIdForSessionId: () => null }),
-            onApproval: hook.getCurrent().requestApproval });
+            executor: createDefaultActionExecutor({ resolveServerIdForSessionId: () => null }) });
         const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 } });
-        const suggestion = resolveUsagePageAggregation({ queries: [query] }).results[0]!.coach!.digestSuggestion!;
+        const suggestion = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!.coach!.digestSuggestion!;
         const project = { machineId: 'machine-a', directory: '/repo' };
         const trigger = { kind: 'schedule' as const, enabled: true,
             schedule: { kind: 'interval' as const, scheduleExpr: null, everyMs: 60_000, timezone: null } };
+        let attempt: ReturnType<typeof controller.createDigest> | undefined;
         try {
+            attempt = controller.createDigest(suggestion, project, trigger);
+            const cancel = await review.decision(screen, false);
             expect(rows.size).toBe(0);
-            await act(async () => { await controller.createDigest(suggestion, project, trigger); });
-            const rejectedId = controller.getSnapshot().approval!.request.artifactId;
-            expect(hook.getCurrent().approvalId).toBe(rejectedId);
+            cancel();
+            await waitForHomeGovernance(() => expect(controller.getSnapshot().error?.failure.errorCode).toBe('approval_canceled'));
+            await expect(attempt).resolves.toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            expect(controller.getSnapshot()).toMatchObject({
+                pending: [], approval: null, digest: null, error: { failure: { errorCode: 'approval_canceled' } },
+            });
             expect(rows.size).toBe(0);
-            await expect(decideApprovalAsInbox(serverId, rejectedId, 'reject')).resolves.toMatchObject({ ok: true });
-            await waitForHomeGovernance(() => expect(controller.getSnapshot()).toMatchObject({
-                pending: [], approval: null, digest: null, error: { failure: { errorCode: 'approval_rejected' } } }));
+
+            attempt = controller.createDigest(suggestion, project, trigger);
+            const confirm = await review.decision(screen, true);
             expect(rows.size).toBe(0);
-            await act(async () => { await controller.createDigest(suggestion, project, trigger); });
-            const approvedId = controller.getSnapshot().approval!.request.artifactId;
-            expect(approvedId).not.toBe(rejectedId);
-            await waitForHomeGovernance(() => expect(hook.getCurrent().approvalId).toBe(approvedId));
-            await expect(decideApprovalAsInbox(serverId, approvedId, 'approve')).resolves.toMatchObject({
-                ok: true, result: { status: 'executed' } });
-            await waitForHomeGovernance(() => expect(controller.getSnapshot()).toMatchObject({
-                pending: [], approval: null, error: null, digest: { queryKey: suggestion.queryKey } }));
+            confirm();
+            await waitForHomeGovernance(() => expect(controller.getSnapshot().digest?.queryKey).toBe(suggestion.queryKey));
+            await expect(attempt).resolves.toMatchObject({ ok: true });
+            expect(controller.getSnapshot()).toMatchObject({
+                pending: [], approval: null, error: null, digest: { queryKey: suggestion.queryKey },
+            });
+            expect(harness.artifacts(serverId).list()).toHaveLength(0);
             const receipt = controller.getSnapshot().digest!;
             expect(rows.get(receipt.result.set.automationId)).toMatchObject({ enabled: true,
                 assignments: [{ machineId: project.machineId }], triggers: [{ kind: 'schedule', enabled: true }] });
-        } finally { controller.dispose(); account.dispose(); await hook.unmount(); }
+        } finally {
+            controller.dispose();
+            account.dispose();
+            try {
+                await screen.unmount();
+            } finally {
+                review.dispose();
+            }
+        }
     });
 
-    it('claims and clears an executed result before delivering it exactly once', async () => {
+    it('retains the approval in its originating flow without navigation and delivers its executed result exactly once', async () => {
         const serverId = await addApprovalHome();
         answerRename(serverId);
         const artifactId = await openRenameApproval(serverId, 'rename-executed');
         const refresh = vi.fn();
-        const hook = await renderContinuation(serverId, refresh);
+        const { router } = await import('expo-router');
+        vi.mocked(router.push).mockClear();
+        // A caller retaining the removed flag must still wait for a deliberate Review.
+        const continuationInput = {
+            scopeKey: `${serverId}:${ACCOUNT_ID}`, serverId, onExecuted: refresh, openOnRequest: true,
+        };
+        const hook = await renderHook(() => useActionApprovalContinuation(continuationInput));
         const deliveryObservedCustody = vi.fn();
         const onExecuted = vi.fn<ActionApprovalContinuation['onExecuted']>(async (_artifact) => {
             deliveryObservedCustody(hook.getCurrent().approvalId);
@@ -597,6 +703,21 @@ describe('useActionApprovalContinuation', () => {
 
         act(() => hook.getCurrent().requestApproval({ artifactId, onExecuted }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().approvalStatus).toBe('open'));
+        expect(hook.getCurrent().approvalPending).toBe(true);
+        expect(hook.getCurrent().artifact?.id).toBe(artifactId);
+        expect(router.push).not.toHaveBeenCalled();
+
+        // Review answers it where it was asked (ruling 2026-10-30): the shared in-place review, never the Inbox page.
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('in-place-review');
+        const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+        act(() => hook.getCurrent().openApproval());
+        await hook.rerender();
+        const reviews = show.mock.calls.filter(([config]) => config.chrome?.testID === 'approvals.in-place.modal');
+        expect(reviews).toHaveLength(1);
+        expect(reviews[0]?.[0].props).toMatchObject({ artifactId, serverId });
+        expect(router.push).not.toHaveBeenCalled();
+        expect(hook.getCurrent().approvalId).toBe(artifactId);
         expect(hook.getCurrent().approvalPending).toBe(true);
 
         await expect(decideApprovalAsInbox(serverId, artifactId, 'approve')).resolves.toMatchObject({
@@ -618,32 +739,51 @@ describe('useActionApprovalContinuation', () => {
             execution: { ok: true },
         });
 
-        await hook.rerender({ scopeKey: `${serverId}:${ACCOUNT_ID}` });
+        await hook.rerender();
         expect(onExecuted).toHaveBeenCalledTimes(1);
         expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(1);
+        // Settled elsewhere, the review withdraws; nothing ever navigated.
+        expect(hide).toHaveBeenCalledWith('in-place-review');
+        expect(router.push).not.toHaveBeenCalled();
+        show.mockRestore();
+        hide.mockRestore();
     });
 
     it('leaves projection refresh with a caller that owns completion beyond Action admission', async () => {
         const serverId = await addApprovalHome();
         answerRename(serverId);
-        const artifactId = await openRenameApproval(serverId, 'caller-owned-completion');
+        const actionId = 'teams.update';
+        const actionInput = { v: 1, teamId: 'team-1', name: 'Renamed' };
+        const artifactId = await createUiApprovalRequest({ serverId, actionId, actionInput, actionRequestId: 'caller-owned-completion' });
+        const readReceipt = () => ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
+        expect(readReceipt()).toMatchObject({ status: 'open', actionId, requestedSurface: 'ui',
+            executionOriginV1: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, accountId: ACCOUNT_ID },
+        });
         const refresh = vi.fn();
         const hook = await renderContinuation(serverId, refresh);
-        const received: unknown[] = [];
+        const received = vi.fn();
+        const failed = vi.fn();
         const scope = createServerAccountScope(serverId, ACCOUNT_ID);
         if (!scope) throw new Error('Expected the originating Home scope');
         const continuation = createActionApprovalContinuation({
             artifactId,
-            actionId: 'teams.update',
+            actionId,
             scope,
-            expectedInput: { v: 1, teamId: 'team-1', name: 'Renamed' },
+            expectedInput: actionInput,
             refreshAfterExecution: false,
-            onSucceeded: (value: unknown) => { received.push(value); },
+            onSucceeded: received,
+            onFailed: failed,
         });
 
         act(() => hook.getCurrent().requestApproval(continuation));
-        await decideApprovalAsInbox(serverId, artifactId, 'approve');
-        await waitForHomeGovernance(() => expect(received).toHaveLength(1));
+        await expect(decideApprovalAsInbox(serverId, artifactId, 'approve')).resolves.toMatchObject({
+            ok: true, result: { status: 'executed' },
+        });
+        expect(readReceipt()).toMatchObject({ status: 'executed', execution: { ok: true } });
+        await waitForHomeGovernance(() => expect(received).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ name: 'Renamed' }),
+        ));
+        expect(failed).not.toHaveBeenCalled();
 
         expect(hook.getCurrent().approvalId).toBeNull();
         expect(hook.getCurrent().approvalPending).toBe(false);
@@ -678,8 +818,8 @@ describe('useActionApprovalContinuation', () => {
 
     it('delivers both concurrently registered read results even when the Inbox decides the second first', async () => {
         const serverId = await addApprovalHome();
-        await harness.requireUiApproval(serverId, 'teams.identity.connections.list');
-        harness.answer(serverId, '/v1/teams/identity/connections/list', {
+        const identityReadPath = '/v1/teams/identity/connections/list';
+        harness.answer(serverId, identityReadPath, {
             body: {
                 items: [], eligibleProviders: [], memberSignInUrl: null,
                 admissionModeApplicability: { v: 1, modes: {
@@ -693,21 +833,54 @@ describe('useActionApprovalContinuation', () => {
             body: { items: [], nextCursor: null },
         });
         const hook = await renderContinuation(serverId);
-        const scope = createServerAccountScope(serverId, ACCOUNT_ID)!;
-        const client = createIdentityAdministrationClient(scope, { onApprovalPending: hook.getCurrent().requestApproval });
+        const scope = createServerAccountScope(serverId, ACCOUNT_ID);
+        if (!scope) throw new Error('Expected the originating Home scope');
         const firstResult = vi.fn();
         const secondResult = vi.fn();
-        await act(async () => { await client.execute('teams.identity.connections.list', { v: 1, teamId: 'team-1' }, { onApprovalSucceeded: firstResult }); });
-        await harness.requireUiApproval(serverId, 'teams.directory.sources.list');
-        await act(async () => { await client.executeDirectory('teams.directory.sources.list', { v: 1, teamId: 'team-1' }, { onApprovalSucceeded: secondResult }); });
-        await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(2));
-        const artifactIdFor = (actionId: string) => harness.artifacts(serverId).list().find((row) => {
-            const body = harness.artifacts(serverId).readPlainBody(row.id);
-            return body !== null && ApprovalRequestV2Schema.parse(JSON.parse(body)).actionId === actionId;
-        })!.id;
-        const firstId = artifactIdFor('teams.identity.connections.list');
-        const secondId = artifactIdFor('teams.directory.sources.list');
+        const firstFailure = vi.fn();
+        const secondFailure = vi.fn();
+        const reads = [
+            { actionId: 'teams.identity.connections.list', onSucceeded: firstResult, onFailed: firstFailure },
+            { actionId: 'teams.directory.sources.list', onSucceeded: secondResult, onFailed: secondFailure },
+        ] as const;
+        const actionInput = { v: 1, teamId: 'team-1' };
+        await harness.requireUiApproval(serverId, reads[0].actionId);
+        const { createIdentityAdministrationClient } = await import('@/components/settings/teams/identity/identityAdministrationClient');
+        const review = await mountActionReviewHost();
+        const screen = await renderScreen(<review.Provider />);
+        const controller = new AbortController();
+        try {
+            const client = createIdentityAdministrationClient(scope);
+            const presentRead = client.execute(reads[0].actionId, actionInput, { signal: controller.signal });
+            const approve = await review.decision(screen, true);
+            expect(harness.artifacts(serverId).list()).toEqual([]);
+            approve();
+            await expect(presentRead).resolves.toMatchObject({ ok: true, value: { items: [], eligibleProviders: [] } });
+            expect(harness.artifacts(serverId).list()).toEqual([]);
+            expect(harness.requestsFor(identityReadPath)).toHaveLength(1);
+        } finally {
+            controller.abort();
+            try { await screen.unmount(); } finally { review.dispose(); }
+        }
+
+        const artifactIds: string[] = [];
+        // Outstanding Agent requests have Inbox items with their original execution bindings.
+        for (const read of reads) {
+            const artifactId = await createAgentApprovalRequest({ serverId, actionId: read.actionId, actionInput,
+                actionRequestId: read.actionId });
+            const receipt = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
+            expect(receipt).toMatchObject({ status: 'open', requestedSurface: 'agent' });
+            expect(receipt.executionOriginV1).toBeDefined();
+            artifactIds.push(artifactId);
+            act(() => hook.getCurrent().requestApproval(createActionApprovalContinuation({
+                ...read, artifactId, scope, expectedInput: actionInput, expectedExecutionOrigin: receipt.executionOriginV1,
+            })));
+        }
+        const [firstId, secondId] = artifactIds;
+        if (!firstId || !secondId) throw new Error('Expected both read approvals');
+        expect(hook.getCurrent().approvalId).toBe(firstId);
         await expect(decideApprovalAsInbox(serverId, secondId, 'approve')).resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(firstResult).not.toHaveBeenCalled();
         await expect(decideApprovalAsInbox(serverId, firstId, 'approve')).resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
 
         await waitForHomeGovernance(() => {
@@ -716,8 +889,10 @@ describe('useActionApprovalContinuation', () => {
         });
         expect(firstResult).toHaveBeenCalledWith(expect.objectContaining({ items: [], eligibleProviders: [] }));
         expect(secondResult).toHaveBeenCalledWith({ items: [], nextCursor: null });
+        expect(firstFailure).not.toHaveBeenCalled();
+        expect(secondFailure).not.toHaveBeenCalled();
         expect(hook.getCurrent().approvalId).toBeNull();
-        expect(harness.requestsFor('/v1/teams/identity/connections/list')).toHaveLength(1);
+        expect(harness.requestsFor(identityReadPath)).toHaveLength(2);
         expect(harness.requestsFor('/v1/teams/team-1/directory-sources')).toHaveLength(1);
     });
 
@@ -745,6 +920,27 @@ describe('useActionApprovalContinuation', () => {
         expect(onExecuted).not.toHaveBeenCalled();
         expect(hook.getCurrent().approvalId).toBeNull();
         expect(hook.getCurrent().approvalPending).toBe(false);
+    });
+
+    it('removes Inbox decision controls as soon as a recorded approval settles failed', async () => {
+        const serverId = await addApprovalHome();
+        harness.answer(serverId, TEAM_UPDATE_PATH, { status: 409, body: { error: 'team_archived' } });
+        const artifactId = await openRenameApproval(serverId, 'inbox-failed-effect');
+        const context = await captureActionAccountContext(serverId);
+        try {
+            const artifact = await context.fetchArtifact(artifactId);
+            if (!artifact || typeof artifact.body !== 'string') throw new Error('Expected pending approval');
+            const { ApprovalInboxCard } = await import('@/components/inbox/cards/ApprovalInboxCard');
+            const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} inlineActionLabel="Review" onPress={() => {}} />);
+            expect(screen.findHostByTestId(`inbox.approval.${artifactId}.allow_once`)).toBeTruthy();
+
+            await screen.pressByTestIdAsync(`inbox.approval.${artifactId}.allow_once`);
+            await waitForHomeGovernance(() => expect(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId) ?? 'null'))
+                .toMatchObject({ status: 'failed', decision: { kind: 'approve' },
+                    execution: { ok: false, errorCode: 'team_archived' } }));
+            expect(screen.findHostByTestId(`inbox.approval.${artifactId}.allow_once`)).toBeFalsy();
+            expect(screen.findHostByTestId(`inbox.approval.${artifactId}.deny`)).toBeFalsy();
+        } finally { context.dispose(); }
     });
 
     it('consumes an Inbox rejection while its retained split-canvas origin is hidden on another Home', async () => {
@@ -781,8 +977,13 @@ describe('useActionApprovalContinuation', () => {
             const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
             await act(async () => { publishHomeAccountChange(serverId, [artifactId], { changeKinds: ['artifact'] }); });
             await waitForHomeGovernance(() => expect(onTerminal).toHaveBeenCalledOnce());
-            expect(onTerminal.mock.calls[0]?.[0]).toBe('rejected');
+            expect(onTerminal).toHaveBeenCalledWith('rejected', expect.objectContaining({ id: artifactId }));
+
+            focus.mockReturnValue(true);
+            originShown = true;
+            await hook.rerender({ scopeKey: `${serverId}:${ACCOUNT_ID}` });
             expect(hook.getCurrent().approvalPending).toBe(false);
+            expect(onTerminal).toHaveBeenCalledOnce();
         } finally {
             focus.mockRestore();
             await hook.unmount();

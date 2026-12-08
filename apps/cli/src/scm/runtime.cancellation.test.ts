@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { fstatSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
@@ -23,6 +24,8 @@ vi.mock('@/processes/terminate/terminateProcessTree', () => ({
 import { runScmCommand } from './runtime';
 import { gitCheckpointAdapter, resolveGitCheckpointBackendContext } from './checkpoints/gitCheckpointAdapter';
 import { buildRepositoryCheckpointRefs } from './checkpoints/refs';
+import { logger } from '@/ui/logger';
+import { runWithScmCommandOperation } from './commandOperation';
 
 type FakeChild = EventEmitter & Readonly<{
   pid: number;
@@ -51,6 +54,38 @@ function createFakeChild(pid: number): FakeChild {
 }
 
 describe('runScmCommand cancellation', () => {
+  it.each(['timeout', 'output_limit_exact', 'output_limit_overflow'] as const)(
+    'settles a buffered command after owned process cleanup (%s)', async reason => {
+      const child = createFakeChild(41009);
+      mocks.spawn.mockReset(); mocks.spawn.mockReturnValue(child);
+      let settleCleanup!: () => void;
+      mocks.terminateProcessTree.mockReset();
+      mocks.terminateProcessTree.mockReturnValue(new Promise<void>(resolve => { settleCleanup = resolve; }));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let completed = false;
+        const command = runScmCommand({ bin: 'git', cwd: process.cwd(), args: ['diff'], maxOutputBytes: 4,
+          ...(reason === 'timeout' ? { timeoutMs: 1_000 } : {}) })
+          .then(result => { completed = true; return result; });
+        if (reason === 'timeout') {
+          await vi.advanceTimersByTimeAsync(1_000);
+        } else if (reason === 'output_limit_exact') {
+          child.stdout.emit('data', Buffer.from('diff'));
+          child.stdout.emit('data', Buffer.from(' overflow'));
+        } else {
+          child.stdout.emit('data', Buffer.from('diff overflow'));
+        }
+        child.emit('close', null, 'SIGTERM');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(completed).toBe(false);
+        settleCleanup();
+        expect(await command).toMatchObject({ success: false, signal: 'SIGTERM', aborted: false,
+          stdout: reason === 'timeout' ? '' : 'diff',
+          timedOut: reason === 'timeout', outputLimitExceeded: reason !== 'timeout' });
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
   it.each(['abort', 'stderr_limit', 'timeout'] as const)('retains command budgets and closes an owned stdout file after process cleanup (%s)', async reason => {
     await withTempDir('happier-scm-owned-stdout-', async directory => {
       const child = createFakeChild(41008);
@@ -63,7 +98,8 @@ describe('runScmCommand cancellation', () => {
       try {
         let completed = false;
         const command = runScmCommand({ bin: 'git', cwd: directory, args: ['log'],
-          stdoutFilePath: join(directory, 'listing'), maxOutputBytes: 4, signal: controller.signal })
+          stdoutFilePath: join(directory, 'listing'), maxOutputBytes: 4, signal: controller.signal,
+          ...(reason === 'timeout' ? { timeoutMs: 15_000 } : {}) })
           .then(result => { completed = true; return result; });
         const options = mocks.spawn.mock.calls[0]?.[2] as { stdio: (string | number)[] };
         const descriptor = options.stdio[1];
@@ -125,43 +161,135 @@ describe('runScmCommand cancellation', () => {
     expect(await command).toMatchObject({ success: false });
   });
 
-  it('captures checkpoints when Git phases finish within the canonical command budget', async () => {
-    // Git processes and clocks are system boundaries; checkpoint capture,
-    // private-index setup and the SCM process-budget owner remain real.
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    mocks.spawn.mockReset();
-    const treeOid = 'a'.repeat(40);
-    const commitOid = 'b'.repeat(40);
-    mocks.spawn.mockImplementation((_command: string, args: readonly string[]) => {
-      const child = createFakeChild(41005);
-      const delayed = setTimeout(() => {
-        const output = args.includes('--show-toplevel') ? process.cwd()
-          : args[0] === 'rev-parse' || args[0] === 'commit-tree' ? commitOid
-          : args[0] === 'write-tree' ? treeOid : '';
-        if (output) child.stdout.emit('data', Buffer.from(`${output}\n`));
-        child.emit('close', 0);
-      }, 11000);
-      Object.assign(child, { kill: () => { clearTimeout(delayed); child.emit('close', 1); return true; } });
-      return child;
-    });
-    try {
-      const cwd = process.cwd();
-      const refs = buildRepositoryCheckpointRefs({ scopeId: `budget:${cwd}`, messageId: 'message', turnId: 'turn' });
-      if (!refs.messageStart || !refs.turnStart) throw new Error('Missing checkpoint refs');
-      const checkpointRef = refs.messageStart;
-      const operation = resolveGitCheckpointBackendContext({ cwd }).then(async (context) => ({
-        context,
-        capture: context ? await gitCheckpointAdapter.capture({ context, checkpointRef }) : null,
-        alias: context ? await gitCheckpointAdapter.alias({ context, sourceRef: checkpointRef, targetRef: refs.turnStart! }) : null,
-      }));
-      await vi.runAllTimersAsync();
-      expect(await operation).toMatchObject({ context: { detection: { rootPath: cwd } },
-        capture: { success: true, checkpointRef, treeSha: treeOid, commitSha: commitOid },
-        alias: { success: true, sourceRef: checkpointRef, targetRef: refs.turnStart, commitSha: commitOid } });
-    } finally {
-      vi.useRealTimers();
+  it('captures checkpoints when staging exceeds the former 15-second command cutoff', async () => {
+    await withTempDir('happier-scm-checkpoint-budget-', async cwd => {
+      await mkdir(join(cwd, '.git'));
+      const treeOid = 'a'.repeat(40);
+      const commitOid = 'b'.repeat(40);
+      let stageStarted!: () => void;
+      const staging = new Promise<void>(resolve => { stageStarted = resolve; });
       mocks.spawn.mockReset();
-    }
+      mocks.spawn.mockImplementation((_command: string, args: readonly string[]) => {
+        const child = createFakeChild(41005);
+        if (args.includes('add')) {
+          setTimeout(() => child.emit('close', 0), 16_000);
+          stageStarted();
+        } else {
+          queueMicrotask(() => {
+            // Checkpoint discovery returns the root, index and evidence paths in one call.
+            const output = args.includes('--show-toplevel') ? [cwd, '.git/index', '.git/happier/checkpoint-evidence'].join('\n')
+              : args.includes('rev-parse') || args.includes('commit-tree') ? commitOid
+              : args.includes('write-tree') ? treeOid : '';
+            if (output) child.stdout.emit('data', Buffer.from(`${output}\n`));
+            child.emit('close', 0);
+          });
+        }
+        return child;
+      });
+      mocks.terminateProcessTree.mockReset();
+      mocks.terminateProcessTree.mockImplementation(async (child: FakeChild) => child.emit('close', null, 'SIGTERM'));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const refs = buildRepositoryCheckpointRefs({ scopeId: `budget:${cwd}`, messageId: 'message', turnId: 'turn' });
+        if (!refs.messageStart || !refs.turnStart) throw new Error('Missing checkpoint refs');
+        const checkpointRef = refs.messageStart;
+        const operation = resolveGitCheckpointBackendContext({ cwd }).then(async (context) => ({
+          context,
+          capture: context ? await gitCheckpointAdapter.capture({ context, checkpointRef }) : null,
+          alias: context ? await gitCheckpointAdapter.alias({ context, sourceRef: checkpointRef, targetRef: refs.turnStart! }) : null,
+        }));
+        // Private-index setup uses real filesystem I/O before staging starts.
+        await Promise.race([staging, operation]);
+        await vi.advanceTimersByTimeAsync(16_000);
+        expect(await operation).toMatchObject({ context: { detection: { rootPath: cwd } },
+          capture: { success: true, checkpointRef, treeSha: treeOid, commitSha: commitOid },
+          alias: { success: true, sourceRef: checkpointRef, targetRef: refs.turnStart, commitSha: commitOid } });
+      } finally {
+        vi.useRealTimers();
+        mocks.spawn.mockReset();
+        mocks.terminateProcessTree.mockReset();
+      }
+    });
+  });
+
+  it('stops checkpoint staging on the containing capture signal', async () => {
+    await withTempDir('happier-scm-checkpoint-cancel-', async cwd => {
+      await mkdir(join(cwd, '.git'));
+      const controller = new AbortController();
+      let stageStarted!: (child: FakeChild) => void;
+      const staging = new Promise<FakeChild>(resolve => { stageStarted = resolve; });
+      mocks.spawn.mockReset();
+      mocks.spawn.mockImplementation((_command: string, args: readonly string[]) => {
+        const child = createFakeChild(41009);
+        queueMicrotask(() => {
+          if (args.includes('add')) { stageStarted(child); return; }
+          // Without pre-discovered paths, the private-index owner asks Git for the index path.
+          if (args.includes('rev-parse') && args.includes('--git-path')) {
+            child.stdout.emit('data', Buffer.from('.git/index\n'));
+          }
+          child.emit('close', 0);
+        });
+        return child;
+      });
+      mocks.terminateProcessTree.mockReset();
+      mocks.terminateProcessTree.mockImplementation(async (child: FakeChild) => child.emit('close', null, 'SIGTERM'));
+      try {
+        const checkpointRef = buildRepositoryCheckpointRefs({ scopeId: 'cancel-capture', turnId: 'turn' }).turnFinal!;
+        const capture = gitCheckpointAdapter.capture({ context: { cwd, projectKey: 'cancel-capture',
+          detection: { isRepo: true, rootPath: cwd, mode: '.git' }, signal: controller.signal }, checkpointRef });
+        const stagedChild = await Promise.race([staging, capture.then(() => null)]);
+        if (!stagedChild) throw new Error('Checkpoint capture settled before staging');
+        controller.abort();
+        // Drain the fake child even when the signal fails to reach the terminator.
+        const stopped = mocks.terminateProcessTree.mock.calls.some(([child]) => child === stagedChild);
+        if (!stopped) stagedChild.emit('close', null, 'SIGTERM');
+        expect(await capture).toMatchObject({ success: false, receipts: [] });
+        expect(stopped).toBe(true);
+      } finally {
+        mocks.spawn.mockReset();
+        mocks.terminateProcessTree.mockReset();
+      }
+    });
+  });
+
+  it.each(['timeout', 'signal'] as const)('retains and logs the terminal cause of silent Git failure (%s)', async reason => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const child = createFakeChild(41010);
+    mocks.spawn.mockReset(); mocks.spawn.mockReturnValue(child);
+    mocks.terminateProcessTree.mockReset();
+    mocks.terminateProcessTree.mockImplementation(async () => { child.emit('close', null, 'SIGKILL'); });
+    const logged = vi.spyOn(logger, 'warnLocalFile');
+    try {
+      const command = runScmCommand({ bin: 'git', cwd: process.cwd(), args: ['add', '-A', '--', '.'], timeoutMs: 15_000 });
+      if (reason === 'timeout') await vi.advanceTimersByTimeAsync(15_000);
+      else child.emit('close', null, 'SIGKILL');
+      const result = await command;
+      expect(result).toMatchObject({ success: false, exitCode: -1, timedOut: reason === 'timeout', signal: 'SIGKILL',
+        commandKind: 'add', elapsedMs: expect.any(Number) });
+      expect(logged).toHaveBeenCalledWith('[SCM] Command failed', expect.objectContaining({
+        commandKind: 'add', timedOut: reason === 'timeout', signal: 'SIGKILL', exitCode: -1, elapsedMs: expect.any(Number),
+      }));
+    } finally { logged.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it('uses the containing operation signal instead of a subordinate explicit deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const child = createFakeChild(41011);
+    const killed = vi.fn(() => { child.emit('close', null, 'SIGKILL'); return true; });
+    Object.assign(child, { kill: killed });
+    mocks.spawn.mockReset(); mocks.spawn.mockReturnValue(child);
+    const controller = new AbortController();
+    mocks.terminateProcessTree.mockReset();
+    mocks.terminateProcessTree.mockImplementation(async () => child.emit('close', null, 'SIGTERM'));
+    try {
+      const command = runWithScmCommandOperation(controller.signal, () => runScmCommand({
+        bin: 'git', cwd: process.cwd(), args: ['status'], timeoutMs: 10_000,
+      }));
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(killed).not.toHaveBeenCalled();
+      controller.abort();
+      expect(await command).toMatchObject({ success: false, aborted: true, timedOut: false, signal: 'SIGTERM' });
+    } finally { vi.useRealTimers(); }
   });
 
   it('does not spawn when the operation was already aborted', async () => {

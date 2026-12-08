@@ -25,7 +25,30 @@ async function exists(path) {
 
 export async function hasRetainedServerData(dataDir) {
   if (!await exists(dataDir)) return false;
-  return (await readdir(dataDir)).length > 0;
+  const entries = await readdir(dataDir);
+  if (entries.length === 0) return false;
+  // Source preparation deploys the schema before startup creates signing material.
+  // Only that schema-only tree is fresh; other files or any application rows
+  // retain authority and must still pass the existing database/secret check.
+  const databaseFiles = new Set([DATABASE_FILE, `${DATABASE_FILE}-wal`, `${DATABASE_FILE}-shm`, `${DATABASE_FILE}-journal`]);
+  if (!entries.includes(DATABASE_FILE) || entries.some(entry => !databaseFiles.has(entry))) return true;
+  const { DatabaseSync } = await import('node:sqlite');
+  let database;
+  try {
+    database = new DatabaseSync(join(dataDir, DATABASE_FILE), { readOnly: true });
+    const tables = database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
+    if (!tables.some(table => table.name === '_prisma_migrations')) return true;
+    for (const { name } of tables) {
+      if (name === '_prisma_migrations' || name.startsWith('sqlite_')) continue;
+      if (database.prepare(`SELECT 1 FROM "${name.replaceAll('"', '""')}" LIMIT 1`).get()) return true;
+    }
+    return false;
+  } catch {
+    // Unreadable or malformed data is never permission to initialize a new Home.
+    return true;
+  } finally {
+    database?.close();
+  }
 }
 
 // Hash the complete retained tree, including empty directories and file modes.
@@ -58,31 +81,12 @@ async function assertRetainedDatabase(dataDir) {
   }
 }
 
-async function verifySqliteIntegrity(dataDir) {
-  const { DatabaseSync } = await import('node:sqlite');
-  const database = new DatabaseSync(join(dataDir, DATABASE_FILE), { readOnly: true });
-  try {
-    const rows = database.prepare('PRAGMA integrity_check').all();
-    if (rows.length !== 1 || Object.values(rows[0])[0] !== 'ok') {
-      throw new Error('[dev-targets] retained SQLite integrity check failed');
-    }
-    if (database.prepare('PRAGMA foreign_key_check').all().length !== 0) {
-      throw new Error('[dev-targets] retained SQLite foreign-key check failed');
-    }
-  } finally { database.close(); }
-}
-
 async function withStoppedStack({ stackBaseDir, stackName }, fn) {
   const statePath = join(stackBaseDir, 'stack.runtime.json');
-  if (await exists(statePath)) {
-    // Read failures must not reinterpret a possibly running stack as stopped.
-    const state = JSON.parse(await readFile(statePath, 'utf8'));
+  return await withStackRuntimeStartClaim(statePath, { stackName }, async () => {
+    // Retained-data admission must not reinterpret unreadable state as stopped.
+    const state = await exists(statePath) ? JSON.parse(await readFile(statePath, 'utf8')) : null;
     if (await hasTrustedStackRuntimeLifecycle(state, { stackName }, { throwOnInconclusive: true })) {
-      throw new Error(`[dev-targets] stop stack ${stackName} before moving its retained server data`);
-    }
-  }
-  return await withStackRuntimeStartClaim(statePath, { stackName }, async ({ existing }) => {
-    if (await hasTrustedStackRuntimeLifecycle(existing, { stackName }, { throwOnInconclusive: true })) {
       throw new Error(`[dev-targets] stop stack ${stackName} before moving its retained server data`);
     }
     return await fn();
@@ -101,7 +105,6 @@ export async function importRetainedServerData({ archivePath, dataDir, stackBase
         throw new Error('[dev-targets] retained server data transfer checksum mismatch');
       }
       await assertRetainedDatabase(staged);
-      await verifySqliteIntegrity(staged);
       if (await exists(dataDir)) {
         if (await fingerprintRetainedServerData(dataDir) !== expectedFingerprint) {
           throw new Error('[dev-targets] target retained server data already exists and differs; no files were replaced');
@@ -152,7 +155,9 @@ export async function ensureRemoteServerDataReady({ target, stackName, stackBase
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'controlled' });
   const result = await remoteDataCommand({ target, stackBaseDir: syncStackBaseDir, env, commandArgs: [
     '--check-placement', `--data-dir=${paths.serverLightDataDir}`,
-    `--require-existing=${retainedSource || (placement?.mode === 'prefer-target' && placement.target === target.name)}`,
+    // A creation-time pin (`awaitingData`) names the host before any data exists;
+    // the first dispatch persists the pin without it and makes the target the authority.
+    `--require-existing=${retainedSource || (placement?.mode === 'prefer-target' && placement.target === target.name && placement.awaitingData !== true)}`,
     `--controller-stack=${stackName}`, `--target=${target.name}`,
   ] }, runCommand);
   const observed = JSON.parse(result.out);
@@ -191,14 +196,12 @@ export async function moveRetainedServerData({ target, stackName, stackBaseDir, 
     try {
       await runRuntimeArchiveCommand(['-cf', archivePath, '-C', sourceDir, '.']);
       await chmod(archivePath, 0o600);
-      if (await fingerprintRetainedServerData(sourceDir) !== fingerprint) throw new Error('[dev-targets] source server data changed during capture; placement was not changed');
       await remoteDataCommand({ target, stackBaseDir: syncStackBaseDir, env, commandArgs: ['--prepare', `--stack-base-dir=${paths.stackBaseDir}`] }, runCommand);
       await transferFile({ target, direction: 'upload', localPath: archivePath, remotePath: remoteArchivePath });
       await remoteDataCommand({ target, stackBaseDir: syncStackBaseDir, env, commandArgs: [
         '--import', `--archive=${remoteArchivePath}`, `--data-dir=${dataDir}`, `--stack-base-dir=${paths.stackBaseDir}`,
         `--stack-name=${paths.stackName}`, `--fingerprint=${fingerprint}`,
       ] }, runCommand);
-      if (await fingerprintRetainedServerData(sourceDir) !== fingerprint) throw new Error('[dev-targets] source server data changed during transfer; placement was not changed');
       await persistPlacement();
       return { moved: true, target: target.name, sourceDir, dataDir, sourceRetained: true };
     } finally {

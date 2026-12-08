@@ -1,3 +1,6 @@
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -11,6 +14,7 @@ import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
 import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { resolveTooltipPaint } from './tooltipPaint';
 
 const TOOLTIP_RADIUS_PX = 6;
 /** Keeps a tooltip off the window's edge when it is clamped there. */
@@ -33,9 +37,17 @@ export default function AnchoredTooltip(props: Readonly<{
     testID?: string;
     placement?: 'top' | 'bottom' | 'left' | 'right';
 }>) {
+    // Help belongs to its control: once a scroll takes the control out of view, the bubble goes too, instead of
+    // staying pinned at the viewport's edge over the page's header (D309-7). The next hover or focus shows it again.
+    const [anchorHidden, setAnchorHidden] = React.useState(false);
+    const hide = React.useCallback(() => setAnchorHidden(true), []);
+    if (anchorHidden) return null;
     return (
         <Popover
             open
+            passive
+            dismissWhenAnchorHidden
+            onRequestClose={hide}
             anchorRef={props.anchorRef}
             backdrop={false}
             boundaryRef={null}
@@ -58,23 +70,27 @@ export default function AnchoredTooltip(props: Readonly<{
 
 /** The bubble's semantic body, independent of the Popover's placement lifecycle. */
 export function AnchoredTooltipBubble(props: Readonly<{ label: string; content?: React.ReactNode; testID?: string }>) {
-    return <GlassSurface surfaceGroup="floating" role="tooltip" testID={props.testID} style={styles.bubble}>
-        {props.content ?? <Text style={styles.label}>{props.label}</Text>}
-        <SurfaceRim role="floating" radius={TOOLTIP_RADIUS_PX} border="modal" />
+    const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
+    const textSurface = { dataSet: themeSurfaceDataSet('tooltip', 'text', 'default'), style: themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tooltip', part: 'text' } : undefined) };
+    return <GlassSurface themeSurface={{ surface: 'tooltip', part: 'root' }} surfaceGroup="floating" role="tooltip" testID={props.testID} style={styles.bubble}>
+        {props.content ?? <Text {...{ dataSet: textSurface.dataSet }} style={[styles.label, textSurface.style]}>{props.label}</Text>}
+        <SurfaceRim role="floating" radius={TOOLTIP_RADIUS_PX} border={null} />
     </GlassSurface>;
 }
 
-// A tooltip is the smallest floating surface: the shared surface hairline, its raised edge and the
-// tooltip step of the elevation ladder.
-const styles = StyleSheet.create((theme) => ({
+// A tooltip is the smallest floating surface: no hairline of its own, only the rim's top-left light (owner,
+// 2026-11-11), and the tooltip step of the elevation ladder.
+const styles = StyleSheet.create((theme) => {
+    const paint = resolveTooltipPaint(theme);
+    return {
     bubble: {
         pointerEvents: 'none',
         paddingHorizontal: theme.space.s8,
         paddingVertical: theme.space.s4,
         borderRadius: TOOLTIP_RADIUS_PX,
-        backgroundColor: theme.colors.surface.elevated,
+        backgroundColor: paint.background.color,
         ...resolveThemeSurfaceChromeStyle({
-            borderColor: theme.colors.border.modal,
+            borderColor: paint.border.color,
             edge: resolveThemeRaisedEdge(theme, 'modal'),
             rim: surfaceUsesRim('floating', theme.dark),
             shadowStyle: shadowLevelStyle(theme.colors.shadowLevels[2]),
@@ -84,6 +100,7 @@ const styles = StyleSheet.create((theme) => ({
 
         ...Typography.variant('meta'),
 
-        color: theme.colors.text.primary,
+        color: paint.foreground.color,
     },
-}));
+    };
+});

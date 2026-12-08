@@ -1,3 +1,5 @@
+import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
+import { projectProviderSessionFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type {
   SessionRuntimeTeamCredentialDenialDetailsV1,
   SessionRuntimeTemporaryThrottleDetailsV1,
@@ -7,22 +9,30 @@ import type {
 } from '@happier-dev/protocol';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
-import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
-import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { ProviderBrokerAdmissionFailureCodeV1Schema, type ProviderBrokerAdmissionFailureCodeV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
-import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode, readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, TEAM_CREDENTIAL_FAILURE_PREVIEW, SessionRuntimeIssueSourceV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { isWithdrawnTeamTurnPublication } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
+import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode, readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, SessionRuntimeIssueSourceV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { hasConnectedServiceRuntimeAuthRecoveryContext } from './connectedServiceRuntimeAuthRecoveryContext';
+import { presentNativeSessionSignInPreview, presentSessionTeamCredentialRefusalPreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
+import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
+import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 import { classifyProviderOutputFailure } from '@/agent/runtime/classifyProviderOutputFailure';
 import { AgentRuntimeDiagnosticDataV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, SessionRuntimeFailureCauseV1Schema, readAgentStartupFailureDetails, readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import axios from 'axios';
+import { readSessionRuntimeFailureCause } from './readSessionRuntimeFailureCause';
+import { readNativeStartupFailureDetail } from './nativeStartupFailureDetail';
 import { HttpStatusError } from '@/api/client/httpStatusError';
+import { readStructuredInputPreparationFailure } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
@@ -31,6 +41,7 @@ import {
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE,
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_PREVIEW,
 } from '@/mcp/pluginToolCatalogError';
+import { unwrapTerminalHostCreationError } from '@/integrations/terminal/host/errors';
 
 export type PrimarySessionRuntimeIssueCause =
   | 'status_error'
@@ -48,6 +59,12 @@ export type ClassifyPrimarySessionRuntimeIssueInput = Readonly<{
   sessionSeq?: number | null;
   cause?: PrimarySessionRuntimeIssueCause | null;
   error?: unknown;
+  /** Protocol failures retain Session provenance when native evidence has no more specific category. */
+  fallbackSource?: 'agent_session_error';
+  /** Positive prompt-preparation evidence; runtime startup alone does not establish a dependency failure. */
+  preparingPrompt?: boolean;
+  /** Known construction or turn phase; native failure evidence takes precedence. */
+  startupPhase?: NonNullable<SessionRuntimeIssueV1['failureCause']>['phase'];
   occurredAt?: number | null;
   /** Closed host evidence from this exact Session turn, independent of Agent error formatting. */
   teamCredentialDenial?: SessionRuntimeTeamCredentialDenialDetailsV1 | null;
@@ -64,52 +81,60 @@ const causeSourceMap = {
   unknown: 'unknown',
 } as const satisfies Record<PrimarySessionRuntimeIssueCause, SessionRuntimeIssueSourceV1>;
 
-const sanitizedPreviewBySource = {
-  agent_status_error: 'Provider reported an error',
-  agent_process_exit: 'Provider process exited',
-  agent_process_exit_after_switch: 'Provider process exited after connected-service switch',
-  agent_session_error: 'Provider session failed',
-  usage_limit: 'Usage limit reached',
-  team_credential: TEAM_CREDENTIAL_FAILURE_PREVIEW,
-  auth_error: 'Authentication failed',
-  dependency_failure: 'Provider dependency failed',
-  stream_error: 'Provider stream failed',
-  permission_blocked: 'Permission blocked',
-  unknown: 'Session runtime failed',
-} as const satisfies Record<SessionRuntimeIssueSourceV1, string>;
-
 /** File diagnostics retain closed preparation facts before public issue classification.
  * Never copy messages, stacks, references, arbitrary codes or accessor values. */
 export function readSessionPreparationFailureDiagnostic(error: unknown): Readonly<{
   originalCode: string; reason: string; contextSource: string;
+  failureCause?: NonNullable<SessionRuntimeIssueV1['failureCause']>;
 }> {
-  const readClosedField = (key: string, allowed: ReadonlySet<string>) => {
-    if (!error || typeof error !== 'object') return 'unknown';
+  error = unwrapTerminalHostCreationError(error);
+  const readDataField = (value: unknown, key: string): unknown => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
     try {
-      const descriptor = Object.getOwnPropertyDescriptor(error, key);
-      return descriptor && 'value' in descriptor && typeof descriptor.value === 'string'
-        && allowed.has(descriptor.value) ? descriptor.value : 'unknown';
-    } catch { return 'unknown'; }
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      return descriptor && 'value' in descriptor ? descriptor.value : undefined;
+    } catch { return undefined; }
   };
+  const readClosedField = (value: unknown, key: string, allowed: ReadonlySet<string>) => {
+    const field = readDataField(value, key);
+    return typeof field === 'string' && allowed.has(field) ? field : 'unknown';
+  };
+  const closedCause = readSessionRuntimeFailureCause(error);
+  const causeReason = closedCause && closedCause.failureReason !== 'unknown'
+    && closedCause.failureReason !== 'unclassified_provider_error' ? closedCause.failureReason
+    : closedCause?.code && (ProviderErrorCodeV1Schema.safeParse(closedCause.code).success
+      || readAgentStartupFailureCode(closedCause.code)) ? closedCause.code : null;
+  const originalCode = readClosedField(error, 'code', preparationDiagnosticCodes());
+  const startupDetails = readAgentStartupFailureDetails({ code: originalCode,
+    reason: readDataField(error, 'reason') ?? readDataField(readDataField(error, 'details'), 'reason') });
+  const directReason = readClosedField(error, 'reason', preparationDiagnosticReasons);
+  const reason = directReason !== 'unknown' ? directReason : projectLaunchDiagnosticCodes.has(originalCode)
+    ? readClosedField(readDataField(readDataField(error, 'details'), 'cause'), 'code', projectLaunchDiagnosticReasons)
+    : 'unknown';
   return {
-    originalCode: readClosedField('code', preparationDiagnosticCodes),
-    reason: readClosedField('reason', preparationDiagnosticReasons),
-    contextSource: readClosedField('contextSource', preparationDiagnosticSources),
+    originalCode,
+    reason: startupDetails?.reason ?? (reason === 'unknown' && causeReason ? causeReason : reason === 'unknown'
+      && (providerDiagnosticCodes().has(originalCode) || readAgentStartupFailureCode(originalCode)
+        || originalCode === 'agent_isolation_unavailable') ? originalCode : reason),
+    contextSource: readClosedField(error, 'contextSource', preparationDiagnosticSources),
+    ...(closedCause ? { failureCause: closedCause } : {}),
   };
 }
 
-const preparationDiagnosticCodes = new Set([
+const providerDiagnosticCodes: () => ReadonlySet<string> = memoizeActionSpecValue(() => new Set(ProviderErrorCodeV1Schema.options));
+const preparationDiagnosticCodes = memoizeActionSpecValue(() => new Set([
   ...Object.keys(SESSION_PREPARATION_FAILURE_PREVIEWS),
-  ...ProviderErrorCodeV1Schema.options,
+  ...Object.keys(AGENT_STARTUP_FAILURE_PREVIEWS),
+  ...providerDiagnosticCodes(),
   ...ProviderBrokerAdmissionFailureCodeV1Schema.options,
   'account_role_overrides_unavailable',
   'context_source_unavailable', 'role_overrides_unavailable', 'role_source_incomplete',
   'role_target_unavailable', 'role_policy_unenforceable', 'preparation_pending', 'attachment_unavailable',
   'profile_missing', 'invalid_target', 'identity_unobserved', 'identity_mismatch',
-  'project_requester_credentials_unavailable',
+  'project_requester_credentials_unavailable', 'project_finite_execution_unavailable',
   'metadata_tuple_ambiguous',
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE,
-]);
+]));
 const preparationDiagnosticSources = new Set([
   'account_lifetime', 'account_prompt_inventory', 'profile_prompt_inventory', 'project_association',
 ]);
@@ -124,6 +149,15 @@ const preparationDiagnosticReasons = new Set([
   ...['active', 'captured'].flatMap(prefix => ['account-snapshot-unavailable', 'account-scope-changed',
     'account-availability-changed', 'account-settings-changed', 'account-keys-changed', 'account-profile-changed']
     .map(reason => `${prefix}-${reason}`)),
+]);
+
+const projectLaunchDiagnosticCodes = new Set([
+  'project_requester_credentials_unavailable', 'project_finite_execution_unavailable',
+]);
+// Closed causal leaf codes emitted by the canonical Project launch refusal owner.
+const projectLaunchDiagnosticReasons = new Set([
+  'invocation_retired', 'runner_authority_unavailable', 'requester_not_current', 'ingress_missing',
+  'settings_context_missing', 'settings_scope_unavailable', 'finite_runtime_unavailable',
 ]);
 
 function extractErrorTextParts(error: unknown): string[] {
@@ -169,6 +203,27 @@ function refineProviderFailureSource(
   const category = readProviderLimitCategory(input.error);
   if (category === 'usage_limit' || category === 'rate_limit') return 'usage_limit';
   return category === 'unknown' ? fallback : 'agent_status_error';
+}
+
+/** Interpret native construction evidence before prose leaves its owning process. */
+function readNativeConstructionFailure(error: unknown): Readonly<{
+  code: 'provider_endpoint_auth_required' | 'agent_startup_model_reconciliation_failed';
+  failureReason: 'authentication_required' | 'auth_expired' | 'model_selection_required';
+  failureCauseCode?: 'native_model_not_selectable';
+}> | null {
+  const text = extractErrorText(error).toLowerCase();
+  const code = inspectOwnErrorCodeDataProperty(error);
+  const nativeModelUnavailable = /\bmodel\b[^\n]*(?:\bnot selectable\b|\bunavailable in the native catalog\b)/u.test(text);
+  if ((code.kind === 'string' && code.value === 'model_selection_required') || nativeModelUnavailable) {
+    return { code: 'agent_startup_model_reconciliation_failed', failureReason: 'model_selection_required',
+      ...(nativeModelUnavailable ? { failureCauseCode: 'native_model_not_selectable' as const } : {}) };
+  }
+  const expiry = /\baccess token\b[^\n]*\bknown,?\s+current expiry\b/u.test(text);
+  if (expiry || classifyProviderOutputFailure(text).authenticationError) {
+    return { code: 'provider_endpoint_auth_required',
+      failureReason: expiry || /\bexpired\b/u.test(text) ? 'auth_expired' : 'authentication_required' };
+  }
+  return null;
 }
 
 function normalizeNonEmptyString(value: unknown): string | null {
@@ -305,9 +360,6 @@ function buildUsageLimitDetailsFromProviderFailure(
   error: unknown,
   nowMs: number,
 ): SessionRuntimeUsageLimitDetailsV1 {
-  const details = readRecord(readRecord(error)?.details);
-  const declared = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details?.usageLimit);
-  if (declared.success) return declared.data;
   const record = readRecord(error);
   const data = readRecord(record?.data);
   const timing = parseProviderResetAt({ body: data ?? error, headers: record?.headers ?? data?.headers, nowMs });
@@ -326,14 +378,9 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 }
 
-function readRuntimeAuthClassification(error: unknown): Readonly<Record<string, unknown>> | null {
-  const record = readRecord(error);
-  return sanitizeConnectedServiceRuntimeFailureClassification(record?.runtimeAuthClassification
-    ?? readRecord(record?.details)?.runtimeAuthClassification);
-}
-
 function buildUsageLimitDetailsFromRuntimeAuthClassification(
   classification: Readonly<Record<string, unknown>> | null,
+  measured: SessionRuntimeUsageLimitDetailsV1 | null,
 ): SessionRuntimeUsageLimitDetailsV1 | null {
   if (!classification) return null;
   const kind = normalizeNonEmptyString(classification.kind);
@@ -369,6 +416,12 @@ function buildUsageLimitDetailsFromRuntimeAuthClassification(
     recoverability: groupId && hasConnectedServiceRecovery ? 'switch_account' : 'wait',
     ...(limitCategory ? { limitCategory } : {}),
     ...(providerLimitId ? { providerLimitId } : {}),
+    // The failed turn owns these observations. Recovery identity comes from the
+    // auth classification below, even when the turn had measured quota windows.
+    ...(measured?.utilization === undefined ? {} : { utilization: measured.utilization }),
+    ...(measured?.effectiveMeterId === undefined ? {} : { effectiveMeterId: measured.effectiveMeterId }),
+    ...(measured?.effectiveRemainingPct === undefined ? {} : { effectiveRemainingPct: measured.effectiveRemainingPct }),
+    ...(measured?.allWindows === undefined ? {} : { allWindows: measured.allWindows }),
     planType: normalizeNonEmptyString(classification.planType),
     ...(actionKind === 'open_url' && actionUrl ? { action: { kind: 'open_url', url: actionUrl } } : {}),
     ...(hasConnectedServiceRecovery ? {
@@ -413,7 +466,7 @@ function refineRuntimeAuthClassificationSource(
  * stays an ordinary Agent failure.
  */
 type TeamCredentialDenial = Readonly<{
-  /** The refusal is this broker's; the details may still be partial. */
+  reasonCode: ProviderBrokerAdmissionFailureCodeV1;
   details: SessionRuntimeTeamCredentialDenialDetailsV1 | null;
 }>;
 
@@ -422,16 +475,15 @@ function readTeamCredentialDenialEnvelope(value: unknown): TeamCredentialDenial 
   if (!envelope || envelope.type !== 'permission_error') return null;
   // The admission code is the discriminator: an upstream Provider's own
   // `permission_error` never carries one of these.
-  if (!ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(envelope.code).success) return null;
+  const reason = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(envelope.code);
+  if (!reason.success) return null;
   const parsed = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse({
     v: 1,
     resourceId: envelope.resourceId,
-    reasonCode: envelope.code,
+    reasonCode: reason.data,
     ...(envelope.usageLimit === undefined ? {} : { usageLimit: envelope.usageLimit }),
   });
-  // An older custodian daemon names no resource. The refusal is still a Team
-  // credential refusal; only its attribution detail is missing.
-  return { details: parsed.success ? parsed.data : null };
+  return { reasonCode: reason.data, details: parsed.success ? parsed.data : null };
 }
 
 /** Index just past the object that starts at `start`, or -1 when it never closes. */
@@ -485,17 +537,45 @@ function readTeamCredentialDenial(error: unknown): TeamCredentialDenial | null {
 
 export function classifyPrimarySessionRuntimeIssue(
   input: ClassifyPrimarySessionRuntimeIssueInput,
-): SessionRuntimeIssueV1 {
+): SessionRuntimeIssueV1 & Readonly<{ sanitizedPreview: string }> {
+  const unwrapped = input.cause === 'session_error' ? unwrapTerminalHostCreationError(input.error) : input.error;
+  if (unwrapped !== input.error) {
+    return classifyPrimarySessionRuntimeIssue({ ...input, error: unwrapped });
+  }
+  const attachedDiagnostic = input.cause === 'session_error'
+    ? AgentRuntimeDiagnosticDataV1Schema.safeParse(readRecord(input.error)?.diagnostic) : null;
+  if (attachedDiagnostic?.success) {
+    // Native open carries the same strict diagnostic on its Error. Normalize
+    // once so source, recovery, privacy and preview use the ordinary owner path.
+    return classifyPrimarySessionRuntimeIssue({ ...input, error: attachedDiagnostic.data });
+  }
   const diagnostic = input.cause === 'session_error'
     ? AgentRuntimeDiagnosticDataV1Schema.safeParse(input.error)
     : null;
   const typedDiagnostic = diagnostic?.success ? diagnostic.data : null;
   const diagnosticDetails = readRecord(typedDiagnostic?.details);
+  const structuredInputFailure = readStructuredInputPreparationFailure(input.error);
+  const privateCause = (typedDiagnostic
+    ? projectProviderSessionFailureCause(typedDiagnostic, input.startupPhase ?? 'turn', { diagnosticCode: typedDiagnostic.code })
+    : readSessionRuntimeFailureCause(input.error, input.startupPhase))
+    ?? (structuredInputFailure?.preparationCause ? {
+      phase: 'turn_start', failureReason: 'unknown', preparationCause: structuredInputFailure.preparationCause,
+    } : undefined);
+  // The startup response addresses the requester. Runtime issues can reach Session viewers.
+  const actionCause = privateCause?.actionCause;
+  const failureCause = SessionRuntimeFailureCauseV1Schema.safeParse(actionCause && 'reasoningEffort' in actionCause
+    ? { ...privateCause, actionCause: { ...actionCause, reasoningEffort: undefined } }
+    : privateCause);
   const requestErrorCode = typeof diagnosticDetails?.requestErrorCode === 'number'
     && Number.isSafeInteger(diagnosticDetails.requestErrorCode) ? diagnosticDetails.requestErrorCode : null;
   // Reuse SessionRuntimeIssueV1.sanitizedPreview's existing 2,000-code-unit boundary.
   const diagnosticPreview = typedDiagnostic?.message?.trim()
-    ? redactBugReportSensitiveText(`${requestErrorCode === null ? '' : `ACP ${requestErrorCode}: `}${typedDiagnostic.message}`).slice(0, 2_000)
+    ? redactBugReportSensitiveText(`${requestErrorCode === null ? '' : `ACP ${requestErrorCode}: `}${typedDiagnostic.message}`).slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
+    : null;
+  const nativeFailureMessage = failureCause.success && failureCause.data.providerErrorMessage !== undefined
+    ? redactBugReportSensitiveText(failureCause.data.providerErrorMessage) : undefined;
+  const nativeFailurePreview = nativeFailureMessage?.trim()
+    ? nativeFailureMessage.slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
     : null;
   const errorCode = inspectOwnErrorCodeDataProperty(input.error);
   // Home adapters preserve only their status; machine bootstrap can also throw
@@ -512,14 +592,17 @@ export function classifyPrimarySessionRuntimeIssue(
       return new URL(homeError.config.url, homeError.config.baseURL ?? homeBase).href.startsWith(homeBase);
     } catch { return false; }
   })() && ['server_error', 'timeout', 'network'].includes(classifyServerEndpointError(homeError).kind));
-  const runtimeAuthClassification = readRuntimeAuthClassification(input.error);
-  const runtimeAuthUsageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(
-    runtimeAuthClassification,
-  );
+  const runtimeAuthClassification = readConnectedServiceRuntimeFailureFromDiagnostic(input.error);
   const runtimeAuthSource = refineRuntimeAuthClassificationSource(runtimeAuthClassification);
   const declaredSource = input.cause === 'session_error'
     ? readDeclaredRuntimeIssueSource(input.error)
     : null;
+  const unclassifiedFailureCause = !failureCause.success
+    || failureCause.data.failureReason === 'unknown'
+    || failureCause.data.failureReason === 'unclassified_provider_error';
+  // The shared projection owns semantics; publication consumes its typed result.
+  const diagnosticAuthenticationFailure = failureCause.success
+    && failureCause.data.failureReason === 'authentication_required';
   const brokerCode = errorCode.kind === 'string'
     ? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(errorCode.value) : null;
   const brokerStartupCode = brokerCode?.success && declaredSource === 'team_credential' ? brokerCode.data : null;
@@ -527,12 +610,43 @@ export function classifyPrimarySessionRuntimeIssue(
   // A shared Team credential refusing the request is the fact the member has to
   // act on, so it outranks the Agent-shaped cause that carried it.
   const teamCredentialDenial = input.teamCredentialDenial
-    ? { details: input.teamCredentialDenial } : readTeamCredentialDenial(input.error);
+    ? { reasonCode: input.teamCredentialDenial.reasonCode, details: input.teamCredentialDenial }
+    : readTeamCredentialDenial(input.error);
+  const teamCredentialReason = teamCredentialDenial?.reasonCode
+    ?? (declaredSource === 'team_credential' && failureCause.success
+      ? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(failureCause.data.code).data
+      : undefined)
+    ?? (input.cause === 'session_error' && isWithdrawnTeamTurnPublication(failureCause.data)
+      ? 'access_removed' : undefined);
   const teamCredential = teamCredentialDenial?.details ?? null;
-  const startupFailureCode = !teamCredentialDenial && input.cause === 'session_error'
-    && errorCode.kind === 'string' ? readAgentStartupFailureCode(errorCode.value) : null;
+  const providerCode = !teamCredentialDenial && input.cause === 'session_error' && errorCode.kind === 'string'
+    ? ProviderErrorCodeV1Schema.safeParse(errorCode.value) : null;
+  // Closed Provider refusals use their static policy; native prose is not a structured cause.
+  const nativeStartupDetail = input.startupPhase === 'client_start' && !teamCredentialDenial && !providerCode?.success
+    ? readNativeStartupFailureDetail(input.error) : {};
+  const nativeAuthFailureReason = declaredSource === 'auth_error' && failureCause.success
+    && failureCause.data.phase === 'authentication' ? failureCause.data.failureReason : null;
+  const nativeConstructionFailure = input.startupPhase === 'client_start' && !teamCredentialDenial
+    && !providerCode?.success && !(errorCode.kind === 'string' && readAgentStartupFailureCode(errorCode.value))
+    ? nativeAuthFailureReason === 'authentication_required' || nativeAuthFailureReason === 'auth_expired'
+      ? { code: 'provider_endpoint_auth_required' as const, failureReason: nativeAuthFailureReason }
+      : !failureCause.success || failureCause.data.failureReason === 'unclassified_provider_error'
+        ? readNativeConstructionFailure(input.error) : null
+    : null;
+  // Reconstruct only the closed code's policy; binding context and upstream prose stay private.
+  const providerFailure = providerCode?.success ? createProviderErrorV1(providerCode.data)
+    : nativeConstructionFailure?.code === 'provider_endpoint_auth_required'
+      ? createProviderErrorV1(nativeConstructionFailure.code) : null;
+  const startupFailureCode = (!teamCredentialDenial && input.cause === 'session_error'
+    && errorCode.kind === 'string' ? readAgentStartupFailureCode(errorCode.value) : null)
+    ?? (nativeConstructionFailure?.code === 'agent_startup_model_reconciliation_failed' ? nativeConstructionFailure.code : null);
+  // The effect-boundary code only says a refusal came before any effect; a
+  // closed cause it carries is what the person can act on.
+  const carriedPreparationCode = errorCode.kind === 'string'
+    && errorCode.value === 'native_agent_privileged_effect_authority_unavailable' && failureCause.success
+    ? readSessionPreparationFailureCode(failureCause.data.code) : null;
   const sessionPreparationFailureCode = !teamCredentialDenial && input.cause === 'session_error'
-    && errorCode.kind === 'string' ? brokerStartupCode
+    && errorCode.kind === 'string' ? brokerStartupCode ?? carriedPreparationCode
       ?? (brokerCode?.success ? null : readSessionPreparationFailureCode(errorCode.value)) : null;
   const missingCli = !teamCredentialDenial
     && errorCode.kind === 'string'
@@ -546,6 +660,7 @@ export function classifyPrimarySessionRuntimeIssue(
   // Host turn publication reclassifies its typed diagnostic, not the original Error instance.
   const promptPreparationCode = teamCredentialDenial ? null
     : homeHttpFailure ? 'preparation_pending'
+    : structuredInputFailure ? structuredInputFailure.retryable ? 'preparation_pending' : 'attachment_unavailable'
     : input.error instanceof PromptStackPreparationError
       ? input.error.cause instanceof HomeTargetResolutionError ? input.error.cause.code : input.error.code
     : input.cause === 'session_error' && errorCode.kind === 'string'
@@ -557,23 +672,35 @@ export function classifyPrimarySessionRuntimeIssue(
       && (errorCode.value === 'preparation_pending' || errorCode.value === 'attachment_unavailable'
         || errorCode.value === 'profile_missing' || errorCode.value === 'invalid_target'
         || errorCode.value === 'identity_unobserved' || errorCode.value === 'identity_mismatch')
-    ? errorCode.value : null;
+    ? errorCode.value
+    : input.preparingPrompt === true && !typedDiagnostic && !providerFailure
+      && !startupFailureCode && !sessionPreparationFailureCode && !runtimeAuthSource && !declaredSource
+    ? 'preparation_pending' : null;
   const source = missingCli || catalogUnavailable || metadataPrivacyUpgradeRequired || promptPreparationCode
+    || sessionPreparationFailureCode === 'agent_isolation_unavailable'
+    || sessionPreparationFailureCode === 'agent_cli_not_runnable'
     ? 'dependency_failure' as const
-    : teamCredentialDenial || brokerStartupCode
+    : teamCredentialReason || brokerStartupCode
     ? 'team_credential' as const
+    : nativeConstructionFailure?.code === 'provider_endpoint_auth_required'
+    ? 'auth_error' as const
     : runtimeAuthSource
     ? runtimeAuthSource
     : declaredSource
     ? declaredSource
     : input.cause === 'process_exit' && agentProcessExitAfterSwitch
     ? 'agent_process_exit_after_switch'
+    : diagnosticAuthenticationFailure
+    ? 'auth_error' as const
     : input.cause === 'status_error'
-    ? refineProviderFailureSource(input, causeSourceMap[input.cause])
+    ? refineProviderFailureSource(input, input.fallbackSource ?? causeSourceMap[input.cause])
     : causeSourceMap[input.cause ?? 'unknown'] ?? 'unknown';
   const occurredAt = normalizeNonNegativeInteger(input.occurredAt) ?? Date.now();
-  const usageLimit = runtimeAuthUsageLimit ?? (source === 'usage_limit'
-    ? buildUsageLimitDetailsFromProviderFailure(input.error, occurredAt)
+  const declaredUsageLimit = source === 'usage_limit'
+    ? SessionRuntimeUsageLimitDetailsV1Schema.safeParse(readRecord(readRecord(input.error)?.details)?.usageLimit).data ?? null
+    : null;
+  const usageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification, declaredUsageLimit) ?? (source === 'usage_limit'
+    ? declaredUsageLimit ?? buildUsageLimitDetailsFromProviderFailure(input.error, occurredAt)
     : null);
   const temporaryThrottle = source === 'agent_status_error'
     ? buildTemporaryThrottleDetails(input.error)
@@ -581,16 +708,19 @@ export function classifyPrimarySessionRuntimeIssue(
   const agentId = normalizeNonEmptyString(input.provider);
   const agentTurnId = normalizeNonEmptyString(input.agentTurnId);
   const sessionSeq = normalizeNonNegativeInteger(input.sessionSeq);
+  const code = missingCli ? SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+    : catalogUnavailable ? DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE
+    : metadataPrivacyUpgradeRequired ? 'metadata_privacy_upgrade_required'
+    : promptPreparationCode ?? startupFailureCode ?? sessionPreparationFailureCode ?? providerFailure?.code ?? (temporaryThrottle ? 'provider_temporary_throttle'
+      : source === 'agent_session_error' || (source === 'auth_error' && diagnosticAuthenticationFailure)
+        ? typedDiagnostic?.code ?? source : source);
+  const nativeAuthPreview = presentNativeSessionSignInPreview({ code, source, ...(agentId ? { agentId } : {}) });
 
   return {
     v: 1,
     scope: 'primary_session',
     status: 'failed',
-    code: missingCli ? SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
-      : catalogUnavailable ? DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE
-      : metadataPrivacyUpgradeRequired ? 'metadata_privacy_upgrade_required'
-      : promptPreparationCode ?? startupFailureCode ?? sessionPreparationFailureCode ?? (temporaryThrottle ? 'provider_temporary_throttle'
-        : source === 'agent_session_error' ? typedDiagnostic?.code ?? source : source),
+    code,
     source,
     occurredAt,
     ...(sessionSeq === null ? {} : { sessionSeq }),
@@ -603,14 +733,50 @@ export function classifyPrimarySessionRuntimeIssue(
         ? 'Session state could not be confirmed. Check the Home connection, then retry the Session.' : null)
       ?? (homeHttpFailure ? 'Session startup could not reach a ready Home. Check the Home connection, then retry the Session.' : null)
       ?? (promptPreparationCode ? 'Prompt context could not be prepared. Check the selected documents and Home connection, then retry the Session.' : null)
-      ?? (startupFailureCode ? AGENT_STARTUP_FAILURE_PREVIEWS[startupFailureCode] : null)
-      ?? (sessionPreparationFailureCode ? SESSION_PREPARATION_FAILURE_PREVIEWS[sessionPreparationFailureCode] : null)
+      ?? (sessionPreparationFailureCode === 'agent_cli_not_runnable'
+        ? readSessionStartupFailurePreview(sessionPreparationFailureCode, agentId ? resolveAgentDisplayTitle(agentId) : null) : null)
+      ?? (startupFailureCode ? nativeFailurePreview
+        ?? readSessionStartupFailurePreview(startupFailureCode, null, nativeConstructionFailure ?? (failureCause.success ? failureCause.data : undefined)) : null)
+      ?? (teamCredentialReason ? presentSessionTeamCredentialRefusalPreview(teamCredentialReason) : null)
+      ?? (sessionPreparationFailureCode ? readSessionStartupFailurePreview(sessionPreparationFailureCode) : null)
+      ?? nativeAuthPreview
+      ?? (providerFailure ? presentProviderCliRefusal(providerFailure).slice(0, 2).join(' ') : null)
       ?? buildSafeModelNotFoundPreview(input.error)
       ?? (temporaryThrottle ? 'Provider is temporarily limiting requests'
-        : source === 'agent_session_error' ? diagnosticPreview ?? sanitizedPreviewBySource[source] : sanitizedPreviewBySource[source]),
+        : source === 'agent_session_error' || source === 'agent_status_error' ? nativeFailurePreview ?? diagnosticPreview ?? SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source] : SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source]),
     ...(usageLimit === null ? {} : { usageLimit }),
     ...(teamCredential === null ? {} : { teamCredential }),
     ...(temporaryThrottle === null ? {} : { temporaryThrottle }),
+    ...(teamCredentialReason && !teamCredential ? { failureCause: {
+      phase: input.startupPhase ?? 'turn' as const,
+      failureReason: 'unknown' as const,
+      ...(failureCause.success ? failureCause.data : {}),
+      code: teamCredentialReason,
+      ...(nativeFailureMessage === undefined ? {} : { providerErrorMessage: nativeFailureMessage }),
+    } } : nativeConstructionFailure ? { failureCause: { phase: 'client_start' as const,
+      ...(nativeConstructionFailure.failureCauseCode ? { code: nativeConstructionFailure.failureCauseCode } : {}),
+      ...(requestErrorCode === null ? {} : { providerErrorCode: requestErrorCode }),
+      ...(failureCause.success ? failureCause.data : {}),
+      failureReason: nativeConstructionFailure.failureReason,
+      ...(nativeFailureMessage === undefined ? {} : { providerErrorMessage: nativeFailureMessage }) } }
+      : input.cause === 'status_error' && source === 'auth_error'
+        && unclassifiedFailureCause ? {
+      failureCause: { ...readNativeStartupFailureDetail(input.error),
+        ...(failureCause.success ? failureCause.data : {}),
+        phase: 'authentication', failureReason: 'authentication_required' },
+    } : failureCause.success ? { failureCause: {
+      ...((failureCause.data.launchKind !== undefined || (failureCause.data.failureReason === 'unclassified_provider_error'
+        && source === 'agent_session_error' && !startupFailureCode)) ? nativeStartupDetail : {}),
+      ...failureCause.data,
+      ...(nativeFailureMessage === undefined ? {} : { providerErrorMessage: nativeFailureMessage }) } } : input.startupPhase ? {
+      failureCause: { phase: input.startupPhase,
+        failureReason: source === 'dependency_failure' ? 'unknown' : 'unclassified_provider_error',
+        ...(source === 'agent_session_error' && (!startupFailureCode || (input.error instanceof Error && input.error.cause !== undefined)) ? nativeStartupDetail : {}),
+        ...(requestErrorCode === null ? {} : { providerErrorCode: requestErrorCode }) },
+    } : typedDiagnostic && source === 'agent_session_error' ? {
+      failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
+        providerErrorCode: typedDiagnostic.code },
+    } : {}),
     ...(agentProcessExitAfterSwitch === undefined ? {} : { agentProcessExitAfterSwitch }),
   };
 }

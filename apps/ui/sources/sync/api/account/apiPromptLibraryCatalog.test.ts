@@ -7,7 +7,7 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { buildPromptLibraryPhysicalKeyV1, PromptLibraryCatalogKeyV1Schema, PromptLibraryRecordV1Schema,
   StoredPromptLibraryRecordV1Schema, PromptLibraryRowMutationV1Schema, PromptLibraryRowMutationResponseV1Schema,
-  PROMPT_LIBRARY_ROWS_ROUTE_V1, openPromptLibraryContentV1, sealPromptLibraryContentV1,
+  PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsInitializationV1Schema, openPromptLibraryContentV1, sealPromptLibraryContentV1,
   type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
@@ -36,6 +36,177 @@ afterEach(async () => {
 });
 
 describe('Prompt catalog captured Account mutation publication', () => {
+  it('reads two demanded Prompt Library rows with one exact list request', async () => {
+    const accountId = 'exact-prompt-library';
+    const catalog = createPromptLibraryCatalogBoundary();
+    const keys = ['registry-sources', 'skill-rules'] as const;
+    const fixture = await createPlainArtifactHomeFixture('https://exact-prompt-library.test', {
+      accountId, handleRequest: async (path, init) => {
+        if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}?keys=${encodeURIComponent(keys.join(','))}`) {
+          return Response.json({ status: 'listed', rows: keys.map(key => ({
+            key, revision: catalog.revision(key), content: { t: 'plain', v: catalog.read(key) },
+          })) });
+        }
+        return catalog.handle(path, init);
+      },
+    });
+    try {
+      await fixture.hydrateAccountSettings();
+      const { readPromptLibraryCatalogRowsProjection } = await import('./apiPromptLibraryCatalog');
+      const result = await readPromptLibraryCatalogRowsProjection({ serverId: fixture.home.id, accountId }, keys);
+      expect(result?.projection.catalog.status).toBe('ready');
+      expect(fixture.requests.filter(({ method, path }) => method === 'GET' && path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)))
+        .toEqual([{ method: 'GET', path: `${PROMPT_LIBRARY_ROWS_ROUTE_V1}?keys=${encodeURIComponent(keys.join(','))}` }]);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('keeps the mounted registry row fresh while the full Prompt Library catalog first opens', async () => {
+    const accountId = 'registry-during-prompt-open';
+    const boundary = createPromptLibraryCatalogBoundary();
+    const rowPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`;
+    const listStarted = createDeferred<void>();
+    const releaseList = createDeferred<void>();
+    const fixture = await createPlainArtifactHomeFixture('https://registry-during-prompt-open.test', { accountId, handleRequest: async (path, init) => {
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1 && init?.method !== 'POST') {
+        listStarted.resolve();
+        await releaseList.promise;
+      }
+      if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+      return boundary.handle(path, init);
+    } });
+    await fixture.hydrateAccountSettings();
+    const scope = { serverId: fixture.home.id, accountId };
+    const releaseRow = observePromptLibraryCatalog(scope, 'registry-sources');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { readPromptLibraryCatalogInCapturedAccount } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    let releaseCatalog: (() => void) | undefined;
+    try {
+      await vi.waitFor(() => expect(getPromptLibraryCatalogValue(scope, 'registry-sources'))
+        .toMatchObject({ status: 'ready', stale: false, revision: 1 }));
+      releaseCatalog = observePromptLibraryCatalog(scope);
+      await listStarted.promise;
+      await readPromptLibraryCatalogInCapturedAccount(context, undefined, 'registry-sources');
+      expect(fixture.requests.filter(request => request.path === rowPath)).toHaveLength(1);
+      expect(getPromptLibraryCatalogValue(scope, 'registry-sources'))
+        .toMatchObject({ status: 'ready', stale: false, revision: 1 });
+    } finally {
+      releaseList.resolve();
+      releaseCatalog?.();
+      releaseRow();
+      context.dispose();
+      await fixture.dispose();
+    }
+  });
+
+  it('updates a held registry source after reopening without reopening the catalog or Settings history', async () => {
+    const accountId = 'warm-registry-source';
+    const boundary = createPromptLibraryCatalogBoundary();
+    const rowPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`;
+    const sourcePath = '/v2/account/settings';
+    const historyPath = `${sourcePath}/history`;
+    const fixture = await createPlainArtifactHomeFixture('https://warm-registry-source.test', { accountId, handleRequest: async (path, init) =>
+      path === historyPath ? Response.json({ snapshots: [] }) : boundary.handle(path, init) });
+    await fixture.hydrateAccountSettings();
+    const catalogRequests = (start: number) => fixture.requests.slice(start).map(request => request.path).filter(path =>
+      path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1) || path.startsWith(sourcePath));
+    const scope = { serverId: fixture.home.id, accountId };
+    const release = observePromptLibraryCatalog(scope);
+    let releaseWarm: (() => void) | undefined;
+    try {
+      await refreshPromptLibraryCatalog(scope);
+      await vi.waitFor(() => expect(getPromptLibraryCatalogValue(scope, 'registry-sources')).toMatchObject({ status: 'ready' }));
+      const before = getPromptLibraryCatalogValue(scope, 'registry-sources');
+      const skillRules = getPromptLibraryCatalogValue(scope, 'skill-rules');
+      const { writePromptLibraryRecord } = await import('./apiPromptLibraryCatalog');
+      const foldersKey = buildPromptLibraryPhysicalKeyV1('folders');
+      const beforeWrite = fixture.requests.length;
+      await expect(writePromptLibraryRecord(scope, { expectedRevision: 1,
+        record: { key: 'folders', value: { v: 1, folders: [{ id: 'my-folder', name: 'My folder' }] } },
+      })).resolves.toMatchObject({ status: 'updated', revision: 2 });
+      publishHomeAccountChange(scope.serverId, [foldersKey], { entityRevisions: { [foldersKey]: 2 }, feedPageConsumed: true });
+      expect(getPromptLibraryCatalogValue(scope, 'folders')).toMatchObject({ status: 'ready', stale: false, revision: 2 });
+      expect(catalogRequests(beforeWrite)).toEqual([`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/folders`]);
+      expect(before).toMatchObject({ status: 'ready', revision: 1 });
+      expect(skillRules).toMatchObject({ status: 'ready', revision: 1 });
+      release();
+      const requestStart = fixture.requests.length;
+      releaseWarm = observePromptLibraryCatalog(scope);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(getPromptLibraryCatalogValue(scope, 'registry-sources')).toBe(before);
+      expect(catalogRequests(requestStart)).toEqual([]);
+
+      // Another client committed this version in the Home's row store.
+      await boundary.handle(rowPath, { method: 'POST', body: JSON.stringify({ expectedRevision: 1,
+        content: { t: 'plain', v: { key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: ['built-in'] } } },
+      }) });
+      const physicalKey = buildPromptLibraryPhysicalKeyV1('registry-sources');
+      publishHomeAccountChange(scope.serverId, [physicalKey], { entityRevisions: { [physicalKey]: 2 } });
+      await vi.waitFor(() => expect(getPromptLibraryCatalogValue(scope, 'registry-sources')).toMatchObject({
+        status: 'ready', revision: 2, value: { disabledSourceIds: ['built-in'] },
+      }));
+      expect(getPromptLibraryCatalogValue(scope, 'skill-rules')).toBe(skillRules);
+      expect(catalogRequests(requestStart)).toEqual([rowPath]);
+    } finally { releaseWarm?.(); release(); await fixture.dispose(); }
+  });
+
+  it.each([false, true])('publishes cold folder and rule data only for its captured Account while a wake requires a trailing read (retired: %s)', async retired => {
+    const boundary = createPromptLibraryCatalogBoundary({ records: [
+      { key: 'folders', value: { v: 1, folders: [{ id: 'work', name: 'Client work' }] } },
+      { key: 'skill-rules', value: { v: 1, rules: [{ id: 'everywhere', skillId: 'review',
+        target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }] } },
+    ] });
+    const initialRead = createDeferred<void>();
+    const trailingRead = createDeferred<void>();
+    let reads = 0;
+    const accountId = 'cold-prompt-wake';
+    const fixture = await createPlainArtifactHomeFixture('https://cold-prompt-wake.test', { accountId, handleRequest: async (path, init) => {
+      const response = await boundary.handle(path, init);
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+        reads += 1;
+        await (reads === 1 ? initialRead : trailingRead).promise;
+      }
+      if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+      return response;
+    } });
+    const scope = { serverId: fixture.home.id, accountId };
+    const release = observePromptLibraryCatalog(scope);
+    const pending = refreshPromptLibraryCatalog(scope);
+    let replacement: Awaited<ReturnType<typeof TokenStorage.setCredentialsForServerUrlWithRollback>> = null;
+    try {
+      await vi.waitFor(() => expect(reads).toBe(1));
+      publishHomeAccountChange(scope.serverId, [buildPromptLibraryPhysicalKeyV1('skill-rules')]);
+      if (retired) {
+        release();
+        replacement = await TokenStorage.setCredentialsForServerUrlWithRollback(fixture.home.serverUrl, { serverId: fixture.home.id }, {
+          token: `e30.${Buffer.from(JSON.stringify({ sub: 'replacement-account' })).toString('base64url')}.signature`,
+        });
+        expect(replacement).not.toBeNull();
+      }
+      initialRead.resolve();
+      if (retired) {
+        trailingRead.resolve();
+        await pending;
+        expect(getPromptLibraryCatalogValue(scope, 'folders').value).toBeNull();
+        expect(getPromptLibraryCatalogValue(scope, 'skill-rules').value).toBeNull();
+        return;
+      }
+      await vi.waitFor(() => expect(reads).toBe(2));
+      expect(getPromptLibraryCatalogValue(scope, 'folders')).toMatchObject({
+        status: 'loading', stale: true, value: { folders: [{ id: 'work', name: 'Client work' }] },
+      });
+      expect(getPromptLibraryCatalogValue(scope, 'skill-rules')).toMatchObject({
+        status: 'loading', stale: true, value: { rules: [{ skillId: 'review', enabled: true }] },
+      });
+      trailingRead.resolve();
+      await pending;
+      expect(getPromptLibraryCatalogValue(scope, 'folders')).toMatchObject({ status: 'ready', stale: false });
+    } finally {
+      initialRead.resolve(); trailingRead.resolve();
+      await pending;
+      release(); await replacement?.rollback(); await fixture.dispose();
+    }
+  });
   it('shares a pending row across captures without borrowing cancellation or retaining the settled response', async () => {
     const boundary = createPromptLibraryCatalogBoundary();
     let held = createDeferred<void>();
@@ -87,7 +258,7 @@ describe('Prompt catalog captured Account mutation publication', () => {
       await fixture.dispose();
     }
   });
-  it('keeps finite Action catalog reads out of retained Settings and history maintenance', async () => {
+  it('serves finite and observed Prompt Library reads without loading Settings History', async () => {
     const accountId = 'account-finite-prompt-catalog';
     const sourceReads: string[] = [];
     let measuring = false;
@@ -96,9 +267,10 @@ describe('Prompt catalog captured Account mutation publication', () => {
       if (measuring && path.startsWith('/v2/account/settings')) sourceReads.push(path);
       if (path === '/health' || path === '/v1/auth/ping') return Response.json({ ok: true });
       if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-      if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
       if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {} } });
+      if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
       if (path === '/v1/artifacts') return Response.json([]);
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return Response.json({ status: 'listed',
         rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
@@ -120,11 +292,12 @@ describe('Prompt catalog captured Account mutation publication', () => {
     ]) });
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(sourceReads).toEqual([]);
-    // The existing observed catalog lifecycle still owns retained-source maintenance.
     const release = observePromptLibraryCatalog(scope);
     try {
       await refreshPromptLibraryCatalog(scope);
-      await vi.waitFor(() => expect(sourceReads).toContain('/v2/account/settings'));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(getPromptLibraryCatalogValue(scope, 'folders')).toMatchObject({ status: 'ready', revision: 1, stale: false });
+      expect(sourceReads).toEqual([]);
     } finally { release(); }
   });
   it('migrates Account and Voice skills through captured Home HTTP and strict row CAS without losing custody or user Off', async () => {
@@ -268,7 +441,7 @@ describe('Prompt catalog captured Account mutation publication', () => {
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
       if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {} } });
       if (path === '/v1/artifacts') return Response.json([]);
-      if (path === '/v1/account/entity-rows/prompt-library') {
+      if (path === '/v1/account/entity-rows/prompt-library' && (init?.method ?? 'GET') === 'GET') {
         catalogReads += 1;
         // A duplicate autonomous read must remain observable even if it forms
         // a microtask loop; fail this HTTP response rather than starving timers.
@@ -277,9 +450,9 @@ describe('Prompt catalog captured Account mutation publication', () => {
           key, revision, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
         })) });
       }
-      if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-usage` && init?.method === 'POST') {
-        const mutation = PromptLibraryRowMutationV1Schema.parse(JSON.parse(String(init.body)));
-        expect(mutation.expectedRevision).toBe('absent');
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1 && init?.method === 'POST') {
+        const initialization = PromptLibraryRowsInitializationV1Schema.parse(JSON.parse(String(init.body)));
+        expect(initialization.rows.map(row => row.key)).toEqual(['skill-usage']);
         initializationAttempts += 1;
         return Response.json({ statusCode: 400, code: 'FST_ERR_VALIDATION', error: 'Bad Request',
           message: 'params/key Value does not match the canonical Protocol schema' }, { status: 400 });
@@ -329,6 +502,58 @@ describe('Prompt catalog captured Account mutation publication', () => {
         expect(getPromptLibraryCatalogValue(scope, 'role-overrides')).toMatchObject({ status: 'ready', revision, stale: false });
       }
     } finally { release(); }
+  });
+
+  // A fresh Account's first catalog read (the composer's first `/`) activates every row: one write
+  // with one Account admission, not one write plus its encryption witnesses per row.
+  it('activates every absent row of a fresh Account in one write', async () => {
+    const accountId = 'account-prompt-first-activation';
+    const rows = new Map<PromptLibraryCatalogKeyV1, PromptLibraryRecordV1>();
+    const requests: string[] = [];
+    setRuntimeFetch(async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      requests.push(`${init?.method ?? 'GET'} ${path}`);
+      if (path === '/health' || path === '/v1/auth/ping') return Response.json({ ok: true });
+      if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+      if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+      if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {} } });
+      if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+      if (path === '/v1/artifacts') return Response.json([]);
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1 && (init?.method ?? 'GET') === 'GET') return Response.json({ status: 'listed',
+        rows: [...rows.values()].map(record => ({ key: record.key, revision: 1, content: { t: 'plain', v: record } })) });
+      if (path.startsWith(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/`) && init?.method === 'POST') {
+        const mutation = PromptLibraryRowMutationV1Schema.parse(JSON.parse(String(init.body)));
+        if (mutation.content?.t === 'plain') rows.set(mutation.content.v.key, mutation.content.v);
+        return Response.json({ status: 'updated', revision: 1, cursor: 1 });
+      }
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1 && init?.method === 'POST') {
+        const initialization = PromptLibraryRowsInitializationV1Schema.parse(JSON.parse(String(init.body)));
+        expect(initialization.sourceSettingsVersion).toBe(7);
+        for (const row of initialization.rows) if (row.content.t === 'plain') rows.set(row.key, row.content.v);
+        return Response.json({ status: 'updated', rows: initialization.rows.map(row => ({ key: row.key, revision: 1, cursor: 1 })) });
+      }
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    });
+    await disconnectActiveServerConnection();
+    const home = await upsertAndActivateServer({ serverUrl: 'https://prompt-first-activation.example.test', name: 'First activation' });
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
+    await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
+    await restoreConnectionToActiveServer(credentials);
+    const scope = { serverId: home.id, accountId };
+    getStorage().setState({ profileScope: scope, settingsScope: scope });
+    await vi.waitFor(() => expect(getStorage().getState().settingsVersion).toBe(7));
+    requests.length = 0;
+    const projection = await readPromptLibraryCatalogProjection(scope);
+    expect(projection.catalog.status).toBe('ready');
+    expect([...rows.keys()].sort()).toEqual([...PromptLibraryCatalogKeyV1Schema.options].sort());
+    expect(requests.filter(request => request === `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}`)).toHaveLength(1);
+    const initialization = `POST ${PROMPT_LIBRARY_ROWS_ROUTE_V1}`;
+    expect(requests.filter(request => request.startsWith('POST '))).toEqual([initialization]);
+    // Measure the write's authority between the source census and its batch receipt.
+    // Account bootstrap and disclosure may each need their own identity read.
+    const authority = requests.slice(requests.indexOf('GET /v2/account/settings'), requests.indexOf(initialization));
+    expect(authority.filter(request => request === 'GET /v1/account/encryption/currentness')).toHaveLength(1);
   });
 
   it('withdraws stale Role authority and publishes the durable receipt despite caller cancellation', async () => {

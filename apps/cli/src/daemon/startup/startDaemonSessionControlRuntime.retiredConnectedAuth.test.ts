@@ -5,6 +5,7 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
+import type { ApiMachineClient } from '@/api/apiMachine';
 import type { StoredCredentials } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -14,7 +15,8 @@ import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeReg
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { startDaemonControlServer } from '../controlServer';
 import type { TrackedSession } from '../types';
-import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
+import { commitConnectedServiceHotApplyRuntimeTarget, startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // Replace only the loopback HTTP listener; startup and generation owners stay real.
 vi.mock('@/daemon/controlServer', () => ({
@@ -28,6 +30,39 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+it.each(['settlement', 'replacement', 'unbind'] as const)('commits group hot apply only for its own %s recipient', async (change) => {
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const bindings = { v: 2 as const, bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'group' as const, groupId: 'pool', profileId: 'member' },
+    } };
+    const targetInput = { pid: 501, sessionId: 'group-applying', agentId: 'codex', connectedServicesBindingsRaw: bindings };
+    registry.registerTarget(targetInput);
+    const recipient = registry.getByPid(501)!;
+    const applying = registry.withdrawSessionGroupApplicationBindings(recipient)!;
+    if (change === 'replacement') {
+        registry.unregisterPid(501);
+        registry.registerTarget(targetInput);
+    } else if (change === 'unbind') {
+        registry.updateTarget({ pid: 501, sessionId: 'unbound' });
+    }
+    const beforeCommit = registry.getByPid(501);
+    const commit = commitConnectedServiceHotApplyRuntimeTarget({
+        tracked: { trackingKey: legacyPidSessionTrackingKey(501), pid: 501, happySessionId: 'group-applying', startedBy: 'daemon' },
+        groupApplicationTarget: applying, agentId: 'codex', registry,
+        materializationIdentity: { v: 1, id: 'csm_group_apply', createdAt: 111 },
+        acceptedConnectedServicesBindingsRaw: bindings, acceptedConnectedServiceSelectionsEnv: {},
+    });
+    if (change === 'settlement') {
+        await commit;
+        expect(registry.resolveExactSessionGroupApplicationTarget(recipient)).toBe(registry.getByPid(501));
+        expect(registry.getByPid(501)?.connectedServicesBindingsRaw).toEqual(bindings);
+    } else {
+        await expect(commit).rejects.toThrow('credential_revision_superseded');
+        expect(registry.resolveExactSessionGroupApplicationTarget(recipient)).toBeNull();
+        expect(registry.getByPid(501)).toBe(beforeCommit);
+    }
+});
+
 it.each(['retained', 'removed'] as const)('skips connected credential reconciliation after runner exit leaves %s tracking custody', async (tracking) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-retired-connected-auth-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
@@ -39,19 +74,26 @@ it.each(['retained', 'removed'] as const)('skips connected credential reconcilia
     const activeSessionId = 'session-active-connected-auth';
     const metadata = createTestMetadata({ hostPid: retiredPid, startedBy: 'daemon', happyHomeDir: home });
     const retired: TrackedSession = {
-        pid: retiredPid, startedBy: 'daemon', happySessionId: retiredSessionId,
+        trackingKey: legacyPidSessionTrackingKey(retiredPid), pid: retiredPid, startedBy: 'daemon', happySessionId: retiredSessionId,
         happySessionMetadataFromLocalWebhook: metadata,
         // The exit owner marks this before disposing the Session purpose lease,
         // while durable exit settlement may still retain the tracked entry.
         reportMarkerCustody: { pending: Promise.resolve(), retiring: true },
     };
     const active: TrackedSession = {
-        pid: activePid, startedBy: 'daemon', happySessionId: activeSessionId,
+        trackingKey: legacyPidSessionTrackingKey(activePid), pid: activePid, startedBy: 'daemon', happySessionId: activeSessionId,
         happySessionMetadataFromLocalWebhook: { ...metadata, hostPid: activePid },
     };
-    const trackedSessions = new Map([[retiredPid, retired], [activePid, active]]);
+    const trackedSessions = new Map([[legacyPidSessionTrackingKey(retiredPid), retired], [legacyPidSessionTrackingKey(activePid), active]]);
     const credentials = { token: 'fixture-daemon', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } } satisfies StoredCredentials;
     const mutationCustody = createDaemonSessionMutationCustody({ credentials });
+    // The machine transport is a network boundary. Its terminal receipt lets
+    // real exit staging finish instead of retaining an unconfirmed publisher.
+    const machine = {
+        captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1, status: 'already_inactive', sessionId }),
+        enqueueDaemonTerminalExactTurnEnd: async () => undefined,
+    } as unknown as ApiMachineClient;
+    let reportingExit = false;
     const runtime = await startDaemonSessionControlRuntime({
         machineId: 'machine-retired-connected-auth', serverId: configuration.activeServerId,
         serverBaseUrl: configuration.apiServerUrl,
@@ -60,10 +102,10 @@ it.each(['retained', 'removed'] as const)('skips connected credential reconcilia
         connectedServiceRuntimeRegistry: registry,
         connectedServicesMaterializationBaseDir: join(home, 'connected-services'),
         getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-        pidToTrackedSession: trackedSessions, pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(),
-        pidToSpawnWebhookTimeout: new Map(), getApiMachineForSessions: () => null,
-        spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-        connectedServicesRestartRequestedPids: new Set(),
+        trackedSessionsByKey: trackedSessions, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+        spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => reportingExit ? machine : null,
+        spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+        connectedServicesRestartRequestedSessions: new Set(),
         startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
         beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
     });
@@ -97,7 +139,7 @@ it.each(['retained', 'removed'] as const)('skips connected credential reconcilia
             },
         });
         register(retiredPid, retiredSessionId);
-        if (tracking === 'removed') trackedSessions.delete(retiredPid);
+        if (tracking === 'removed') trackedSessions.delete(legacyPidSessionTrackingKey(retiredPid));
         const control = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
         const mcpClosed = await control!.agentRuntimeDaemonServices!.dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
             v: 1,
@@ -118,10 +160,35 @@ it.each(['retained', 'removed'] as const)('skips connected credential reconcilia
             && typeof detail === 'object' && detail !== null && Reflect.get(detail, 'pid') === activePid
         ))).toBe(true));
         expect(accountReads).toHaveBeenCalledTimes(1);
+        accountReads.mockClear();
+        const unrelatedChange = await runtime.reconcileConnectedServicesProjection({
+            source: 'changes', executionAuthority: 'passive_projection', signal: new AbortController().signal,
+            connectedServiceRefs: [{ pluginId: 'happier.channel.email', localId: 'email-imap-smtp' }],
+            connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+        }).catch(error => error);
+        expect(accountReads, 'an email-only Account change must not reconcile a coding-agent Session').not.toHaveBeenCalled();
+        expect(unrelatedChange).toBeUndefined();
+        const matchingChange = await runtime.reconcileConnectedServicesProjection({
+            source: 'changes', executionAuthority: 'passive_projection', signal: new AbortController().signal,
+            connectedServiceRefs: [{ pluginId: 'happier.agent.claude', localId: 'claude-subscription' }],
+            connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+        }).catch(error => error);
+        expect(accountReads.mock.calls.some(([url]) => new URL(String(url)).pathname === `/v2/sessions/${activeSessionId}`),
+            'a direct credential projection does not need group adoption metadata').toBe(false);
+        expect(matchingChange).toEqual(new Error('connected_service_credential_deletion_not_settled:incomplete'));
         expect(diagnostics.mock.calls.some(([message, detail]) => (
             message === '[DAEMON RUN] Failed to reconcile session startup follow-up'
             && typeof detail === 'object' && detail !== null && Reflect.get(detail, 'sessionId') === retiredSessionId
         ))).toBe(false);
+        // Final exit must finish Session cleanup after retiring its connected
+        // target, without consulting the removed switch-attempt counter.
+        reportingExit = true;
+        active.stopRequestedAtMs = Date.now();
+        await expect(runtime.onChildExited(activePid, {
+            reason: 'process-exited', code: 0, signal: null,
+        })).resolves.toBeUndefined();
+        expect(trackedSessions.has(legacyPidSessionTrackingKey(activePid))).toBe(false);
+        expect(registry.getByPid(activePid)).toBeNull();
     } finally {
         await runtime.stopControlServer();
         await mutationCustody.close();

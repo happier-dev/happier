@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -24,16 +25,19 @@ export function stateRevisionPath(paths: PluginStorePaths, revisionId: string): 
   return join(paths.stateRevisionsDir, revisionId, 'plugin-installations.v1.json');
 }
 
-export async function readInstallationStateRevisionValue(input: Readonly<{
+export async function readInstallationStateRevisionText(input: Readonly<{
   paths: PluginStorePaths;
   reference: InstallationStateRevisionReference;
   commit?: PluginRegistryCommitRecord;
-}>): Promise<unknown> {
+}>): Promise<string> {
   if (input.commit && input.commit.installationState.revisionId !== input.reference.revisionId) {
     throw new Error('Installation state reference does not match its registry commit');
   }
   if (!PortableStorageIdSchema.safeParse(input.reference.revisionId).success) throw new Error('Invalid installation state revision');
-  const raw = await readFile(stateRevisionPath(input.paths, input.reference.revisionId), 'utf8');
+  return await readFile(stateRevisionPath(input.paths, input.reference.revisionId), 'utf8');
+}
+
+export function parseInstallationStateRevisionJson(raw: string): unknown {
   try {
     return JSON.parse(raw) as unknown;
   } catch (error) {
@@ -47,10 +51,27 @@ export async function readAdmittedInstallationStateRevision(input: Readonly<{
   reference: InstallationStateRevisionReference;
   commit: PluginRegistryCommitRecord;
 }>): Promise<PluginInstallationStateRevision> {
-  const value = await readInstallationStateRevisionValue(input);
+  const value = parseInstallationStateRevisionJson(await readInstallationStateRevisionText(input));
+  return parseAdmittedInstallationStateRevision(value, input.reference);
+}
+
+function parseAdmittedInstallationStateRevision(
+  value: unknown,
+  reference: InstallationStateRevisionReference,
+): PluginInstallationStateRevision {
   const parsed = AdmittedInstallationStateRevisionStoredReadSchema.safeParse(value);
-  if (!parsed.success || parsed.data.revisionId !== input.reference.revisionId) {
+  if (!parsed.success || parsed.data.revisionId !== reference.revisionId) {
     throw new Error('Invalid installation state revision');
   }
   return parsed.data;
+}
+
+export function readAdmittedInstallationStateRevisionSync(input: Readonly<{
+  paths: PluginStorePaths;
+  commit: PluginRegistryCommitRecord;
+}>): PluginInstallationStateRevision {
+  const reference = input.commit.installationState;
+  if (!PortableStorageIdSchema.safeParse(reference.revisionId).success) throw new Error('Invalid installation state revision');
+  const raw = readFileSync(stateRevisionPath(input.paths, reference.revisionId), 'utf8');
+  return parseAdmittedInstallationStateRevision(parseInstallationStateRevisionJson(raw), reference);
 }

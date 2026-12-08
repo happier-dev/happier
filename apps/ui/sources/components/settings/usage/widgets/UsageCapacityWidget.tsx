@@ -2,24 +2,34 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { HAPPIER_DATA_METRICS, HappierDataMetric, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, HappierDataMetric, HappierDataRows, HappierDataValuesToggle, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { MeterBar } from '@/components/ui/lists/MeterBar';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { useUsageOpenView } from '../usageDrill';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
+import { MeterBar, type MeterTone } from '@/components/ui/lists/MeterBar';
 import { Text } from '@/components/ui/text/Text';
+import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Typography } from '@/constants/Typography';
 import { wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import {
   UsageResetCelebration,
   type UsageResetCelebrationWindow,
 } from './UsageResetCelebration';
 import {
+  useUsagePageLayoutId,
   useUsagePluginTheme,
   type UsageBodyProps,
 } from './usageBodyKit';
 import type { UsagePlanAccount, UsagePlanPool, UsagePlanWindow } from './plans/usagePlansModel';
 import {
+  accountKeyOf,
   useUsagePlans,
   useUsagePoolSelections,
   type UsagePlanAccountName,
@@ -28,48 +38,127 @@ import {
 import {
   formatPlanCountdown,
   formatPlanResetPhrase,
-  formatPlanMoment,
   formatPlanPercent,
   planExclusionText,
   UsagePlanRank,
   UsagePlansNothingRead,
   UsagePlanIdentity,
   UsagePlanAccountStates,
+  isUsagePlanAccountDrawn,
   isUsagePlanAccountSettledUnread,
   readPendingPlanAccountCount,
+  readPlanAccountsStatement,
+  planAccountStatesMode,
   usePlanText,
+  UsagePlanDisclosure,
 } from './plans/UsagePlanParts';
-import { UsagePoolQueue, UsagePoolSteps } from './plans/UsagePoolOrder';
+import {
+  readUsagePoolAccount, readUsagePoolExhaustion, readUsagePoolMembers, UsagePoolHead, UsagePoolQueue, UsagePoolSteps,
+  type UsagePoolExhaustion,
+} from './plans/UsagePoolOrder';
+import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatConnectedServiceQuotaAllowance } from '@/sync/domains/connectedServices/accountUsage/formatProviderUsageAmount';
+import { resolveBundledAgentIdFromPluginId } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
+import { useUsageAgentColor } from '../usageAccent';
+import { usageChartValuesLabels } from './usageChartHost';
 
-/** Below this width the bar's cells wrap into a two-up grid instead of shrinking into slivers. */
+/**
+ * Below this width per account the per-account cells cannot hold a figure and a name side by side, so they become
+ * one row each (bar, then name and figure), as the narrow pooled bar lists them (native N2: a seven-account phone).
+ */
 const CELL_MIN_WIDTH_PX = 92;
+/**
+ * A cell of the per-account grid at this width holds a name and the start of its address on their own lines
+ * ("leeroy.brun@gm…"); runs narrower than their cells at this width wrap to the next line.
+ */
+const CELL_READABLE_MIN_WIDTH_PX = 132;
 /** Beside other widgets a segment of the one pooled bar keeps this much room for its label beneath it. */
 const POOLED_SEGMENT_MIN_WIDTH_PX = 64;
 /**
  * Under the pooled bar each account's label takes its segment's column. Below this much width per account (a
- * phone with four accounts) a column cannot hold a name, its figure and a note, so the bar stays one bar and
- * the accounts are listed one row each beneath it.
+ * phone with four accounts, seven accounts beside Daily) a column cannot hold a name, its figure and a note, so
+ * Limits says the tightest account's figure and meter and the rest in one line, as it does for the next account.
  */
 const POOLED_COLUMN_LABEL_MIN_WIDTH_PX = 120;
 /**
- * Beside other widgets (Overview, Settings › Overview, a Home tile) Capacity is one pooled bar with each
- * account's figure under its segment (lab `d2top-A`, `wgusage-CD`); at full width (Plans) each account
- * keeps its own cell in the per-account grid.
+ * Beside other widgets (Overview, Settings › Overview, a Home tile or band) Capacity is one pooled bar with each
+ * account's figure under its segment (lab `d2top-A`, `wgusage-CD`, `surf-HOME`); only a view of its own (large: the
+ * Plans view) keeps each account's cell in the per-account grid and the switching order. A full band on Home ran
+ * ~600 px as the whole Plans body (acceptance 11-18 #20).
  */
-const POOLED_SIZES: ReadonlySet<string> = new Set(['small', 'medium', 'tall']);
+const POOLED_SIZES: ReadonlySet<string> = new Set(['small', 'medium', 'tall', 'wide', 'full']);
 
 
 
 type Cell = Readonly<{
   account: UsagePlanAccount;
+  /** The window this cell meters: the pooled headline's window for its members, else the account's own headline. */
+  window?: UsagePlanWindow;
+  quotaExhausted: boolean;
+  quotaBlocked: boolean;
   rank: number | null;
   selected: boolean;
   excluded: string | null;
 }>;
-type Run = Readonly<{ pool: UsagePlanPool | null; cells: readonly Cell[] }>;
+type Run = Readonly<{ pool: UsagePlanPool | null; cells: readonly Cell[]; /** Accounts outside every pool, joined under one label. */ outside?: boolean }>;
 
-/** Only a run of two or more members is a group worth an outline; a pool of one reads as its account does. */
-const isFramedRun = (run: Run) => run.pool !== null && run.cells.length > 1;
+/** A run of two or more members, or the accounts outside every pool, is a group worth an outline. */
+const isGroupRun = (run: Run) => (run.pool !== null && run.cells.length > 1) || run.outside === true;
+
+/**
+ * A member meter's colour means one thing: whose account it is (lab p2pool A1: "colour is the agent … low cells keep
+ * their identity colour; status lives in the words"). Two accounts of one Agent never differ in hue because one is
+ * low (C93-2): the figure's words carry amber. An account whose service no bundled Agent contributes keeps the ink fill.
+ */
+function useCapacityFill(): (account: UsagePlanAccount) => string | undefined {
+  const agentColor = useUsageAgentColor();
+  return React.useCallback((account) => {
+    const agentId = resolveBundledAgentIdFromPluginId(account.service.pluginId);
+    return agentId === null ? undefined : agentColor(agentId);
+  }, [agentColor]);
+}
+
+/** Low quota and a blocked pool are said in amber words; healthy quota and a spent allowance with another route stay in ink. */
+function capacityTone(window: UsagePlanWindow | null, quotaBlocked: boolean): MeterTone {
+  if (!window || window.tone === 'success') return 'neutral';
+  if (window.tone !== 'danger') return window.tone;
+  return window.remainingFraction !== 0 || quotaBlocked ? 'warning' : 'neutral';
+}
+
+/**
+ * An account that answered and reported no allowance at all: no comparable window and no amount. It has nothing to
+ * meter, so no track is drawn for it anywhere (an empty track reads as 0% left).
+ */
+function reportedNoAllowance(cell: Cell): boolean {
+  const current = cell.account.read?.current;
+  return ((cell.window ?? cell.account.headline)?.remainingFraction ?? null) === null
+    // An old reading of "nothing" is still nothing to meter: how old it is belongs to the read-state line (reload 308).
+    && cell.excluded === null
+    && !cell.account.windows.some((entry) => formatConnectedServiceQuotaAllowance(entry.reportedAmount) != null)
+    && current != null && wasConnectedServiceQuotaObserved(current);
+}
+
+/**
+ * Every account shown reported no allowance: that one fact is said once, on the line above them, and each cell is its
+ * name and its place (C93-10: the same sentence under every member, cut to "no allowance report…" on a phone).
+ */
+const everyCellUnreported = (cells: readonly Cell[]) => cells.length > 1 && cells.every(reportedNoAllowance);
+
+/**
+ * Whether a run is drawn in its own outline. A pool of one reads as its account does, until another run on the widget
+ * is outlined: then it is outlined and named like the others, never a loose cell between two outlines (r226 #63).
+ */
+function isFramedRun(run: Run, runs: readonly Run[]): boolean {
+  return isGroupRun(run) || run.pool !== null && runs.some(isGroupRun);
+}
+
+/** Beside an outlined pool the accounts outside it read as one labelled group, not loose unlabelled cells. */
+function joinRunsOutsidePools(runs: readonly Run[]): Run[] {
+  const outside = runs.filter(run => run.pool === null);
+  if (outside.length < 2 || outside.length === runs.length) return [...runs];
+  const joined: Run = { pool: null, outside: true, cells: outside.flatMap(run => run.cells) };
+  return [...runs.filter(run => run.pool !== null), joined];
+}
 
 /**
  * The bar keeps the Account's own order. A pool's members sit together where its first member is, in
@@ -78,7 +167,8 @@ const isFramedRun = (run: Run) => run.pool !== null && run.cells.length > 1;
 function buildRuns(
   accounts: readonly UsagePlanAccount[],
   pools: readonly UsagePlanPool[],
-  selections: ReadonlyMap<string, UsagePoolSelectionState>,
+  selections: ReadonlyMap<string, UsagePoolSelectionState> | null,
+  poolExhaustion: ReadonlyMap<string, UsagePoolExhaustion>,
   nowMs: number,
 ): Run[] {
   const byKey = new Map(accounts.map((account) => [account.key, account]));
@@ -89,54 +179,42 @@ function buildRuns(
     if (memberships.length === 0) {
       runs.push({
         pool: null,
-        cells: [{ account, rank: null, selected: false, excluded: null }],
+        cells: [{ account, quotaExhausted: account.quotaExhausted, quotaBlocked: account.quotaExhausted,
+          rank: null, selected: false, excluded: null }],
       });
       continue;
     }
     for (const pool of memberships) {
       if (emitted.has(pool.key)) continue;
-      const selection = selections.get(pool.key);
+      const selection = selections?.get(pool.key);
+      const poolBlocked = poolExhaustion.has(pool.key);
       // A member that is not drawn (never read) is said once in the collapsed line, not as a segment.
       const members = pool.accountKeys.flatMap((key) => byKey.get(key) ?? []);
       if (members.length === 0) continue;
-      let cells: Cell[] = members.map((member) => ({
+      const plainCell = (member: UsagePlanAccount): Cell => ({
         account: member,
+        quotaExhausted: member.quotaExhausted,
+        quotaBlocked: member.quotaExhausted && poolBlocked,
         rank: null,
         selected: false,
         excluded: null,
-      }));
+      });
+      let cells = members.map(plainCell);
       if (
         selection &&
         typeof selection === 'object' &&
         !('status' in selection)
       ) {
-        const ordered =
-          selection.selection.decisionTrace.orderedEligibleCandidates.map(
-            (entry) => entry.profileId,
-          );
-        const selectedId = selection.selection.selected?.profileId ?? null;
-        const excluded = new Map(
-          selection.selection.excluded.map((entry) => [
-            entry.profileId,
-            planExclusionText(entry.reason, entry.retryAtMs ?? null, nowMs),
-          ]),
-        );
-        const position = (accountId: string) => {
-          const index = ordered.indexOf(accountId);
-          return index < 0 ? Number.POSITIVE_INFINITY : index;
-        };
-        cells = [...members]
-          .sort(
-            (left, right) => position(left.accountId) - position(right.accountId),
-          )
-          .map((member) => ({
-            account: member,
-            rank: ordered.includes(member.accountId)
-              ? ordered.indexOf(member.accountId) + 1
-              : null,
-            selected: member.accountId === selectedId,
-            excluded: excluded.get(member.accountId) ?? null,
-          }));
+        const ordered = readUsagePoolMembers(pool, members, selection.selection, selection.activeAccountRef);
+        cells = ordered.flatMap(member => {
+          if (!member.account) return [];
+          const quotaExhausted = member.quotaExhausted ?? member.account.quotaExhausted;
+          return [{ account: member.account, quotaExhausted, quotaBlocked: quotaExhausted && poolBlocked,
+            rank: member.rank, selected: member.selected, excluded: member.exclusion
+              ? planExclusionText(member.exclusion.reason, member.exclusion.retryAtMs ?? null, nowMs) : null }];
+        });
+        const traced = new Set(ordered.map(member => member.accountId));
+        cells.push(...members.filter(member => !traced.has(member.accountId)).map(plainCell));
       }
       emitted.add(pool.key);
       runs.push({ pool, cells });
@@ -145,46 +223,78 @@ function buildRuns(
   return runs;
 }
 
+function readPoolRouting(
+  pool: UsagePlanPool,
+  state: UsagePoolSelectionState | undefined,
+  exhaustion: UsagePoolExhaustion | undefined,
+  accounts: readonly UsagePlanAccount[],
+) {
+  const selected = state && typeof state === 'object' && !('status' in state) ? state.selection.selected : null;
+  const retry = exhaustion?.nextQuotaRetry;
+  const retryAccount = retry ? readUsagePoolAccount(pool, accounts, retry.profileId) : null;
+  return {
+    next: selected ? readUsagePoolAccount(pool, accounts, selected.profileId) : null,
+    firstBack: retry && retryAccount ? { account: retryAccount, retryAtMs: retry.retryAtMs } : null,
+    reading: state === 'loading',
+  };
+}
+
 /** A run's identity as a list key: an account can belong to several pools, so the account's own key alone repeats across runs. */
 function runKey(run: Run): string {
   return run.pool ? `pool:${run.pool.key}` : `account:${run.cells[0]!.account.key}`;
 }
 
-/**
- * The runs that sit alone in a two-up row: an account outside any framed pool, with no second account after
- * it before a framed pool (which takes the whole row) or the end.
- */
-function readLoneHalfRuns(runs: readonly Run[]): ReadonlySet<Run> {
-  const lone = new Set<Run>();
-  let first: Run | null = null;
-  const closeRow = () => { if (first) lone.add(first); first = null; };
-  for (const run of runs) {
-    if (isFramedRun(run)) { closeRow(); continue; }
-    if (first) first = null;
-    else first = run;
-  }
-  closeRow();
-  return lone;
-}
-
 export function UsageCapacityWidget(props: UsageBodyProps) {
+  const isPlans = useUsagePageLayoutId() === 'plans';
   const chartTheme = useUsagePluginTheme();
+  const [valuesOpen, setValuesOpen] = React.useState(false);
+  const valuesLabels = usageChartValuesLabels();
   const presentation = useWidgetPresentation();
   const width = presentation?.geometry?.width ?? null;
   // A tile says the order as Now → Next → Then (lab `p2pool` U2); the full body lists it with reasons (U1).
   const tile = presentation?.size === 'small';
   const text = usePlanText();
-  const plans = useUsagePlans(props.slice, props.model);
-  const { projection, nameOf, nowMs } = plans;
-  const selections = useUsagePoolSelections(props.slice);
-  useWidgetFrameBodyCaption(t('usage.board.plans.capacityCaption'));
+  const fillOf = useCapacityFill();
+  const plans = useUsagePlans(props.slice, props.model.refresh);
+  const { projection, selectionPools, nameOf, nowMs } = plans;
+  const selections = useUsagePoolSelections(props.slice, projection.accounts);
+  const router = useRouter();
   const pooled = POOLED_SIZES.has(presentation?.size ?? '');
-  // Never-read accounts collapse into one quiet line; accounts in flight keep their segment's room.
-  const drawn = React.useMemo(() => projection.accounts.filter((account) => !isUsagePlanAccountSettledUnread(account)), [projection.accounts]);
-  const unreadCount = projection.accounts.length - drawn.length;
-  const runs = React.useMemo(
-    () => buildRuns(drawn, projection.pools, selections, nowMs),
-    [drawn, projection.pools, selections, nowMs],
+  // Beside other widgets the next move is Plans: the full view is one press from the figure (lab d2views-OV).
+  const openPlans = useUsageOpenView('plans');
+  const plansLink = React.useMemo(() => pooled && !tile
+    ? <TextLinkButton label={t('usage.board.plans.plansAndResets')} tone="accent" size="meta" onPress={openPlans} testID={`${props.testID}.plansLink`} />
+    : null, [pooled, tile, openPlans, props.testID]);
+  useWidgetFrameBodyMeta(plansLink);
+  // Only an account with a reading is a segment: never-read accounts collapse into one quiet line, and a first read
+  // still in flight is said by the reading line.
+  const drawn = React.useMemo(() => projection.accounts.filter(isUsagePlanAccountDrawn), [projection.accounts]);
+  const unreadNames = projection.accounts.filter(isUsagePlanAccountSettledUnread).map(account => nameOf(account).title);
+  const { runs, exhaustedByAccount, poolExhaustion } = React.useMemo(
+    () => {
+      const poolExhaustion = new Map<string, UsagePoolExhaustion>();
+      for (const pool of selectionPools) {
+        const state = selections?.get(pool.key);
+        if (!state || typeof state === 'string' || 'status' in state) continue;
+        const exhaustion = readUsagePoolExhaustion(pool, projection.accounts, state.selection, nowMs);
+        if (exhaustion) poolExhaustion.set(pool.key, exhaustion);
+      }
+      // Plans keeps counted pool members visible even where no allowance was read.
+      // Compact meters continue to draw the measured accounts only.
+      const accounts = pooled ? drawn : projection.accounts.filter(account => isUsagePlanAccountDrawn(account)
+        || (account.source === null && projection.pools.some(pool => pool.accountKeys.includes(account.key))));
+      const built = buildRuns(accounts, projection.pools, selections, poolExhaustion, nowMs);
+      const exhaustedByAccount = new Map<string, boolean>();
+      for (const { cells } of built) {
+        for (const cell of cells) {
+          const key = cell.account.key;
+          // An account may appear in more than one pool. Count it once, and only when every represented pool agrees.
+          exhaustedByAccount.set(key, (exhaustedByAccount.get(key) ?? true) && cell.quotaExhausted);
+        }
+      }
+      return { runs: pooled ? built : joinRunsOutsidePools(built), exhaustedByAccount, poolExhaustion };
+    },
+    [drawn, projection.accounts, projection.pools, selectionPools, selections, nowMs, pooled],
   );
   // Every window's latest reading, for the one witnessed-reset moment (lab `kitmotion` reset).
   const resetWindows = React.useMemo(
@@ -200,34 +310,179 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       ),
     [projection.accounts, nameOf],
   );
+  const routing = new Map(projection.pools.map(pool => [pool.key,
+    readPoolRouting(pool, selections?.get(pool.key), poolExhaustion.get(pool.key), projection.accounts)]));
+  const singlePool = projection.pools.length === 1 ? routing.get(projection.pools[0]!.key) : undefined;
+  const nextPoolAccount = singlePool?.next ?? null;
+  const solo = projection.accounts.length === 1 ? projection.accounts[0] : undefined;
+  const next = nextPoolAccount ?? (selections !== null && solo
+    && !selectionPools.some(pool => pool.accountKeys.includes(solo.key))
+    && (solo.headline?.remainingFraction ?? 0) > 0 ? solo : null);
+  const nextLine = (account: UsagePlanAccount) => {
+    const fraction = account.headline?.remainingFraction;
+    // "Next: Studio" reads as a sentence; what the accounts line already says for every account is not said again.
+    return [t('usage.board.plans.capacityNextAccount', { name: nameOf(account).title }), fraction != null
+      ? t('usage.board.plans.cellLeft', { percent: formatPlanPercent(fraction) })
+      : everyUnreported ? null : t('usage.board.plans.cellUnknown')].filter(Boolean).join(' · ');
+  };
+  const retryLine = (retry: NonNullable<ReturnType<typeof readPoolRouting>['firstBack']>) =>
+    [t('usage.board.plans.capacityNextKnownRetry', { account: nameOf(retry.account).title }),
+      formatMoment(retry.retryAtMs, nowMs)].join(' · ');
+  // Until the selector answers, which account leads is not known: the headline's room is held and no caption is said,
+  // so the tightest standing in never turns into the next account after arrival (acceptance 11-13 #2).
+  const deciding = singlePool?.reading === true && next === null;
+  const spentRetry = next === null && !deciding ? singlePool?.firstBack ?? null : null;
+  // Beside other widgets the headline account is one figure and one meter and the rest one line: the next account
+  // always, the tightest standing in when the pooled bar has no room for a label per segment. Listing them instead
+  // grew the column ~240 px past the Daily chart beside it (R6 N12); their figures are Plans' to compare.
+  // A pool whose members' allowances share a window leads with what the pool has left together (owner 12-05, lab
+  // `d2top-A` "47% left across 7 accounts"): the figure, then one segment per counted member. The selector's pick does
+  // not change the pooled figure, so it leads before the selector answers too. Only "first back at" (every route used
+  // up) says more than it.
+  const pooledHeadline = projection.pooledHeadline?.kind === 'available' && spentRetry === null ? projection.pooledHeadline : null;
+  // Quota can arrive before switching order. Plans keeps Next in place while the selector for this headline answers.
+  const nextReading = isPlans && pooledHeadline !== null && deciding;
+  const memberCount = projection.pooledHeadline?.kind === 'member_count' ? projection.pooledHeadline.accountCount : null;
+  const compact = pooled && pooledHeadline === null && memberCount === null && (next !== null || deciding
+    || width !== null && width / Math.max(1, drawn.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX);
+  // The caption says what the headline is: the pool's shared window, the next session's account, or the tightest of
+  // every plan standing in.
+  useWidgetFrameBodyCaption(pooledHeadline !== null ? pooledHeadline.windowLabel : deciding ? null
+    : t(next !== null || spentRetry !== null ? 'usage.board.plans.limitsCaption' : 'usage.board.plans.capacityCaption'));
+  const nextWindow = next?.headline ?? null;
+  const tightest = deciding ? null : next === null ? projection.tightest
+    : nextWindow !== null && nextWindow.remainingFraction !== null
+      ? { account: next, window: nextWindow, provisional: projection.tightest?.provisional === true } : null;
+  // The next account answered without a figure for its window: the headline says "not reported", never 0%.
+  const nextUnreported = next !== null && tightest === null;
+  // Every other account in one line ("6 more · 2 used up · 5 not read"); their figures are Plans' to compare. An
+  // account whose allowance was never read is not one more figure: it is said apart.
+  const lead = deciding ? null : next ?? projection.tightest?.account ?? null;
+  // The accounts the headline already says: the pooled headline's counted members, or the one account it names.
+  const saidKeys = pooledHeadline !== null ? new Set(pooledHeadline.segments.map(segment => accountKeyOf(pooledHeadline.service, segment.accountId)))
+    : compact && lead !== null ? new Set([lead.key]) : null;
+  const othersLine = saidKeys === null || (pooledHeadline !== null && !pooled) ? null : (() => {
+    const others = projection.accounts.filter((account) => !saidKeys.has(account.key));
+    const read = others.filter(isUsagePlanAccountDrawn);
+    const notRead = others.filter(isUsagePlanAccountSettledUnread).length;
+    const usedUp = read.filter((account) => exhaustedByAccount.get(account.key) === true).length;
+    const parts = [
+      read.length > 0 ? t('usage.board.plans.limitsOthers', { count: read.length, usedUp }) : null,
+      notRead > 0 ? t('usage.board.plans.limitsNotRead', { count: notRead }) : null,
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(' · ') : null;
+  })();
+  const tightestName = tightest ? nameOf(tightest.account) : null;
+  const cellCount = drawn.length;
+  const everyUnreported = everyCellUnreported(runs.flatMap((run) => run.cells));
+  const accountsLine = (count: number) => [t('connectedServices.purposeTargets.poolAccounts', { count }),
+    everyUnreported ? t('usage.board.plans.cellNoAllowance') : null].filter(Boolean).join(' · ');
+  // One cause is said once: when every drawn account's reading is old, "last read" joins the headline's line (the
+  // oldest reading) instead of repeating under each segment or cell (acceptance 11-18 #15).
+  const everyStale = drawn.length > 1 && drawn.every((account) => account.stale && account.observedAtMs !== null);
+  // The compact meter has no pool label. A tightest account that belongs to several pools marks a block only
+  // when each of its routes is blocked. A selector-chosen next account can still run.
+  const tightestBlocked = compact && tightest !== null && next === null && runs.every(run =>
+    run.cells.every(cell => cell.account.key !== tightest.account.key || cell.quotaBlocked));
+  // The read time is said once: by the read-state line under the body when that line shows (Home: "As of 3:09 AM ·
+  // Retry"), else in the headline (acceptance 11-22 #24). The line's own owner decides whether it shows.
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  const accountsStatement = readPlanAccountsStatement(projection.accounts, nameOf);
+  const timeInStateLine = accountsStatement?.asOf != null && planAccountStatesMode(accountsStatement.kind, pageHasDetail,
+    drawn.length === 0, projection.accounts.map((account) => account.state)) === 'line';
+  const oldestReadMs = everyStale && !timeInStateLine ? Math.min(...drawn.map((account) => account.observedAtMs!)) : null;
+  // Until the first allowance answers there is no tightest to name, but the headline's room is held: the
+  // figure it will be and one quiet line ("Reading 5 accounts…"), so its arrival moves nothing below it.
+  const pendingAccounts = readPendingPlanAccountCount(projection.accounts);
+  const reading = pooledHeadline === null && tightest === null && (pendingAccounts > 0 || deciding);
+  // The pooled figure counts what has answered; an account still on its first read may change it.
+  const provisionalReading = (pooledHeadline !== null || tightest?.provisional === true) && pendingAccounts > 0;
+  // One account: the headline says its figure and reset, and its cell under the bar names it (mark, name, plan),
+  // so neither says the other's fact again. An old reading is said once, by the read-state line under the body;
+  // a state only the cell says (left out of a pool) keeps the ordinary cell.
+  const lone = drawn.length === 1 && tightest !== null && tightest.account.key === drawn[0]!.key
+    && runs.every((run) => run.cells.every((cell) => cell.excluded === null));
+  // The only plan is used up: one next step, the sign-in Capacity offers when nothing is connected, so work has
+  // another account to go to before the reset.
+  const loneUsedUp = lone && tightest !== null && exhaustedByAccount.get(tightest.account.key) === true;
+  const nextStep = useCurrentUiContextLocalCommands(loneUsedUp ? [{ key: 'addAccount',
+    title: t('usage.board.plans.capacityAddAccount'),
+    invoke: () => router.push(SETTINGS_ROUTES.connectedServicesAgentSignIn as Parameters<typeof router.push>[0]),
+  }] : []);
   if (projection.accounts.length === 0) {
     return (
       <View style={styles.body}>
         <UsagePlansNothingRead
           testID={`${props.testID}.none`}
           slice={props.slice}
+          noPlansConnected={projection.noPlansConnected}
+          ownsCause
+          promise={t('usage.board.plans.capacityNoneConnectedPromise')}
           onRetry={props.model.refresh}
         />
       </View>
     );
   }
-  const tightest = projection.tightest;
-  const tightestName = tightest ? nameOf(tightest.account) : null;
-  const cellCount = drawn.length;
-  // Under the pooled bar one cause is said once: when every drawn account's reading is old, "last read" joins
-  // the headline's line (the oldest reading) instead of repeating under each segment.
-  const everyStale = pooled && drawn.length > 1 && drawn.every((account) => account.stale && account.observedAtMs !== null);
-  const oldestReadMs = everyStale ? Math.min(...drawn.map((account) => account.observedAtMs!)) : null;
-  // Until the first allowance answers there is no tightest to name, but the headline's room is held: the
-  // figure it will be and one quiet line ("Reading 5 accounts…"), so its arrival moves nothing below it.
-  const pendingAccounts = readPendingPlanAccountCount(projection.accounts);
-  const reading = tightest === null && pendingAccounts > 0;
-  const provisionalReading = tightest?.provisional === true && pendingAccounts > 0;
-  // Equal cells while they fit; a narrow frame (a phone) wraps them two-up rather than shrinking them.
-  const cellBasis =
-    !pooled && width !== null && width / Math.max(1, cellCount) < CELL_MIN_WIDTH_PX ? ('46%' as const) : undefined;
-  // In the two-up grid an odd account keeps its half: an empty half beside it, never a full-width track.
-  const loneRuns = cellBasis ? readLoneHalfRuns(runs) : null;
+  const heroUnit = !tightestName ? ''
+    // The headline names the next account even when it is the only one: beside other widgets no cell repeats it.
+    : next !== null && (pooled || !lone) ? t('usage.board.plans.limitsNextUnit', { name: tightestName.title })
+    : lone ? t('usage.board.plans.capacityLoneUnit')
+    : t('usage.board.plans.capacityTightestUnit', { name: tightestName.title });
+  // The only account is named once: by the headline when it says "left on <account>", else on the line under it.
+  const heroNamesAccount = lone && heroUnit !== t('usage.board.plans.capacityLoneUnit');
+  const loneIdentity = lone && !heroNamesAccount;
+  const retryTime = spentRetry ? formatMoment(spentRetry.retryAtMs, nowMs) : null;
+  const heroPercent = tightest ? Math.round(tightest.window.remainingFraction! * 100) : null;
+  const shownReset = tightest?.window.resetAtMs ?? null;
+  // Beside other widgets one line under the meter says the rest: the reset (or, when every reading is old, only how old
+  // it is: a reset read days ago is the hover's detail), then the other accounts (82D Limits: one line, not three).
+  const heroLine = compact && tightest !== null && spentRetry === null && !provisionalReading;
+  const compactLine = !compact ? null : [
+    heroLine && shownReset !== null && oldestReadMs === null ? t('usage.board.plans.capacityResets', { time: formatMoment(shownReset, nowMs) }) : null,
+    heroLine && oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
+    othersLine,
+  ].filter(Boolean).join(' · ') || null;
+  // Meter the pooled window in the same switching order as the account rows.
+  const pooledWindows = new Map(pooledHeadline?.segments.map(({ accountId, meterId }) =>
+    [accountKeyOf(pooledHeadline.service, accountId), meterId]));
+  const pooledCells = pooledHeadline === null ? null : runs.flatMap(run => run.cells.flatMap((cell): Cell[] => {
+    const meterId = pooledWindows.get(cell.account.key);
+    const window = cell.account.windows.find(window => window.meterId === meterId);
+    if (!window) return [];
+    pooledWindows.delete(cell.account.key);
+    return [{ ...cell, window }];
+  }));
+  const pooledUnlabelled = pooledCells !== null && width !== null && width / Math.max(1, pooledCells.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX;
+  const pooledPercent = pooledHeadline === null ? null : Math.round(pooledHeadline.remainingFraction * 100);
+  const pooledUnit = pooledHeadline === null ? null : t('usage.board.plans.capacityPooledUnit', { count: pooledHeadline.accountCount });
+  // Under the pooled bar one line says the rest: how old the readings are when every one is old, then the accounts the
+  // figure does not count.
+  const pooledLine = pooledHeadline === null || !pooled ? null : [
+    oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
+    othersLine,
+  ].filter(Boolean).join(' · ') || null;
+  // Equal cells while each outlined run's own cells fit the width (runs wrap to lines); a frame too narrow for some run's cells
+  // (a phone) lists every account a row each rather than shrinking them. The account total never decides it: eleven
+  // accounts at 994 px keep their pools' tiles (r226 #63).
+  // Accounts outside any outline share one line, so they count together.
+  const looseCells = runs.filter(run => !isFramedRun(run, runs)).reduce((count, run) => count + run.cells.length, 0);
+  const listed = !pooled && width !== null && [...runs.filter(run => isFramedRun(run, runs)).map(run => run.cells.length), looseCells]
+    .some(count => count > 0 && width / count < CELL_MIN_WIDTH_PX);
+  // Pools whose outline carries their head (name, rule, Why): the order below lists only the others.
+  const headedPools = new Set(pooled ? [] : runs.flatMap(run => run.pool && run.pool.name && isFramedRun(run, runs) ? [run.pool.key] : []));
+  const renderCells = (run: Run) => run.cells.map((cell) => (
+    <CapacityCell
+      key={cell.account.key}
+      cell={cell}
+      name={nameOf(cell.account)}
+      nowMs={nowMs}
+      lone={lone}
+      staleSaidOnce={everyStale}
+      unreportedSaidOnce={everyUnreported}
+      {...(listed ? { listed } : {})}
+      testID={`${props.testID}.cell.${cell.account.accountId}`}
+    />
+  ));
   return (
     <View style={styles.body} testID={`${props.testID}.capacity`}>
       <UsageResetCelebration
@@ -235,85 +490,205 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         burst={!tile}
         testID={`${props.testID}.resetBurst`}
       />
-      {tightest && tightestName ? (
+      {spentRetry !== null && retryTime !== null ? (
+        <View style={styles.hero} testID={`${props.testID}.firstBack`}>
+          {/* The hero is the fact (when work can resume), one line at every width; the account is its caption, as
+              "4% left on <account>" is (acceptance 11-22 #29). */}
+          <View style={styles.heroLine}>
+            <Text style={visuallyHiddenStyle}>{retryTime}</Text>
+            <HappierDataMetric testID={`${props.testID}.firstBack.time`} theme={chartTheme} size="hero" decorative
+              label={t('usage.board.plans.capacityNextKnownRetry', { account: nameOf(spentRetry.account).title })}
+              value={retryTime} />
+            <Text style={[styles.heroUnit, text.title]} numberOfLines={2}>
+              {t('usage.board.plans.capacityNextKnownRetry', { account: nameOf(spentRetry.account).title })}
+            </Text>
+          </View>
+          <Text style={[styles.subline, text.detail]}>
+            {[
+              formatPlanCountdown(spentRetry.retryAtMs, nowMs),
+              compact ? null : t('usage.board.plans.capacityAccounts', { count: projection.readAccountCount }),
+              oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
+            ].filter(Boolean).join(' · ')}
+          </Text>
+        </View>
+      ) : pooledHeadline !== null && pooledPercent !== null && pooledUnit !== null ? (
+        <View style={styles.hero} testID={`${props.testID}.pooledHeadline`}>
+          <View style={styles.heroLine}>
+            <Text style={visuallyHiddenStyle}>{`${pooledPercent}%`}</Text>
+            <ChartDatum testID={`${props.testID}.pooledHeadline.datum`}
+              datum={{ keyboard: false, label: pooledHeadline.windowLabel,
+                value: formatHappierDataExactShare(pooledHeadline.remainingFraction, getPreferredLanguage()), subtitle: pooledUnit }}>
+              <HappierDataMetric testID={`${props.testID}.pooledHeadline.figure`} theme={chartTheme} size="hero" label={pooledUnit}
+                decorative value={pooledPercent} valueFormatter={(value) => `${value}%`} />
+            </ChartDatum>
+            <Text style={[styles.heroUnit, text.title]} numberOfLines={2}>{pooledUnit}</Text>
+          </View>
+          {/* A first read still in flight may change the figure; said under it, as the tightest headline says it. In a
+              view of its own (Plans) an old reading is said here too, where no line follows the bar. */}
+          {provisionalReading || (!pooled && oldestReadMs !== null) ? (
+            <Text style={[styles.subline, text.detail]} testID={provisionalReading ? `${props.testID}.reading` : undefined}>
+              {[provisionalReading ? t('usage.board.plans.capacityReading', { count: pendingAccounts }) : null,
+                !pooled && oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null]
+                .filter(Boolean).join(' · ')}
+            </Text>
+          ) : null}
+        </View>
+      ) : memberCount !== null ? (
+        <View style={styles.hero}>
+          <Text style={[styles.heroUnit, text.title]} testID={`${props.testID}.accountsLine`}>
+            {accountsLine(memberCount)}
+          </Text>
+        </View>
+      ) : tightest && tightestName && heroPercent !== null ? (
         <View style={styles.hero}>
           <View style={styles.heroLine}>
+            <Text style={visuallyHiddenStyle}>{`${heroPercent}%`}</Text>
+            <ChartDatum testID={`${props.testID}.tightest-datum`}
+              datum={{ keyboard: false, label: `${tightestName.title} · ${tightest.window.label}`,
+                value: formatHappierDataExactShare(tightest.window.remainingFraction!, getPreferredLanguage()),
+                subtitle: tightest.window.resetAtMs === null ? undefined : formatPlanResetPhrase(tightest.window.resetAtMs, nowMs) ?? undefined }}>
             <HappierDataMetric
               testID={`${props.testID}.tightest`}
               theme={chartTheme}
               size="hero"
-              label={t('usage.board.plans.capacityTightestUnit', {
-                name: tightestName.title,
-              })}
-              value={Math.round(tightest.window.remainingFraction! * 100)}
+              label={heroUnit}
+              decorative
+              value={heroPercent}
               valueFormatter={(value) => `${value}%`}
-            />
-            <Text style={[styles.heroUnit, text.title]} numberOfLines={2}>
-              {t('usage.board.plans.capacityTightestUnit', {
-                name: tightestName.title,
-              })}
+            /></ChartDatum>
+            {/* The meter keeps the account's colour, so a low or blocked allowance is said by its words (C93-2). */}
+            <Text style={[styles.heroUnit, text.title, capacityTone(tightest.window, tightestBlocked) === 'warning' ? styles.warning : null]} numberOfLines={2}>
+              {heroUnit}
             </Text>
           </View>
-          <Text style={[styles.subline, text.detail]} testID={provisionalReading ? `${props.testID}.reading` : undefined}>
+          <View style={loneIdentity ? styles.heroMeta : null}>
+          {loneIdentity ? <UsagePlanIdentity name={tightestName} compact /> : null}
+          {/* Beside other widgets the reset and the read time join the others' line under the meter: one line under
+              the figure, never three (82D Limits). */}
+          {compact && !provisionalReading ? null : <Text style={[styles.subline, text.detail]} testID={provisionalReading ? `${props.testID}.reading` : undefined}>
             {[
-              tightest.window.resetAtMs !== null
+              shownReset !== null && !compact
                 ? t('usage.board.plans.capacityResets', {
-                    time: formatPlanMoment(tightest.window.resetAtMs, nowMs),
+                    time: formatMoment(shownReset, nowMs),
                   })
                 : null,
               provisionalReading
                 ? t('usage.board.plans.capacityReading', { count: pendingAccounts })
-                : tightest.provisional ? null : t('usage.board.plans.capacityAccounts', { count: projection.readAccountCount }),
-              oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatPlanMoment(oldestReadMs, nowMs) }) : null,
+                : tightest.provisional || lone || compact ? null : t('usage.board.plans.capacityAccounts', { count: projection.readAccountCount }),
+              oldestReadMs !== null && !compact ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
             ]
               .filter(Boolean)
               .join(' · ')}
-          </Text>
+          </Text>}
+          </View>
+          {loneUsedUp ? (
+            <View style={styles.nextStep}>
+              <RoundButton testID={`${props.testID}.nextStep`} size="small" display="inverted"
+                title={t('usage.board.plans.capacityAddAccount')}
+                onPress={() => { void nextStep.invoke('addAccount'); }} />
+            </View>
+          ) : null}
         </View>
       ) : reading ? (
         <CapacityHeroReading count={pendingAccounts} testID={`${props.testID}.reading`} />
+      ) : everyUnreported ? (
+        <View style={styles.hero}>
+          <Text style={[styles.heroUnit, text.title]} testID={`${props.testID}.accountsLine`}>
+            {accountsLine(runs.reduce((count, run) => count + run.cells.length, 0))}
+          </Text>
+        </View>
+      ) : nextUnreported && next !== null ? (
+        <View style={styles.hero} testID={`${props.testID}.nextUnreported`}>
+          <Text style={[styles.heroUnit, text.title]} numberOfLines={2}>
+            {`${nameOf(next).title} · ${t('usage.board.plans.cellUnknown')}`}
+          </Text>
+        </View>
       ) : null}
-      {pooled && runs.length > 0 ? (
-        <CapacityPooledBar runs={runs} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale} testID={props.testID}
-          listed={width !== null && width / Math.max(1, cellCount) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX} />
-      ) : runs.length > 0 ? (
-      <View style={styles.bar} accessibilityRole="list">
-        {runs.map((run) => (
-          <React.Fragment key={runKey(run)}>
-            <View
-              testID={isFramedRun(run) ? `${props.testID}.pool.${run.pool!.groupId}` : undefined}
-              style={[
-                styles.run,
-                isFramedRun(run) ? styles.pool : null,
-                cellBasis
-                  ? { flexBasis: isFramedRun(run) ? '100%' : '47%', flexGrow: 1 }
-                  : { flexGrow: run.cells.length, flexBasis: 0 },
-              ]}
-            >
-              {run.cells.map((cell) => (
-                <CapacityCell
-                  key={cell.account.key}
-                  cell={cell}
-                  name={nameOf(cell.account)}
-                  nowMs={nowMs}
-                  basis={isFramedRun(run) ? cellBasis : undefined}
-                  testID={`${props.testID}.cell.${cell.account.accountId}`}
-                />
-              ))}
-            </View>
-            {loneRuns?.has(run) ? <View style={styles.halfSpacer} /> : null}
-          </React.Fragment>
-        ))}
-      </View>
-      ) : null}
-      {unreadCount > 0 ? (
-        <Text style={[styles.subline, text.detail]} testID={`${props.testID}.unread`}>
-          {t('usage.board.plans.capacityNotRead', { count: unreadCount })}
+      {isPlans && (nextPoolAccount || nextReading) ? (
+        <Text style={[styles.subline, text.detail]} testID={`${props.testID}.nextAccount`}>
+          {nextPoolAccount ? nextLine(nextPoolAccount) : `${t('common.next')} · ${t('usage.board.plans.hintLoading')}`}
         </Text>
       ) : null}
-      {tile ? (
+      {pooledCells !== null && pooled ? (
+        // Beside other widgets the bar is the pool's counted members, one segment each, so the figure and the bar say
+        // the same accounts. In a view of its own (Plans) the per-account grid below already meters each member.
+        <CapacityPooledBar runs={[{ pool: null, cells: pooledCells }]} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale}
+          lone={false} unlabelled={pooledUnlabelled} testID={props.testID} />
+      ) : compact ? (
+        tightest !== null && spentRetry === null ? <View style={styles.nextMeter} testID={`${props.testID}.nextMeter`}>
+          <CapacityMeter window={tightest.window} fillColor={fillOf(tightest.account)}
+            stale={tightest.account.stale} testID={`${props.testID}.nextMeter.bar`} />
+        </View> : null
+      ) : pooled && runs.length > 0 ? (
+        <CapacityPooledBar runs={runs} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale} lone={lone} testID={props.testID} />
+      ) : runs.length > 0 ? (
+      <View style={listed ? styles.list : styles.bar} accessibilityRole="list" testID={listed ? `${props.testID}.accounts` : undefined}>
+        {runs.map((run) => {
+          const route = singlePool === undefined && run.pool ? routing.get(run.pool.key) : undefined;
+          const summary = route?.next ? nextLine(route.next) : route?.firstBack ? retryLine(route.firstBack) : undefined;
+          return (
+            <View
+              key={runKey(run)}
+              testID={run.pool && isFramedRun(run, runs) ? `${props.testID}.pool.${run.pool.groupId}` : undefined}
+              style={[
+                // The outline only parts a pool from what sits beside it; a lone pool is the card's whole content, so a
+                // second box inside the card would say nothing (M33; lab p2pool A4 groups by its head alone).
+                isFramedRun(run, runs) ? runs.length > 1 ? styles.pool : styles.poolAlone : listed ? styles.list : styles.run,
+                // A run keeps room for every cell's name and address; when the runs cannot all hold it on one line
+                // (nine accounts beside a sidebar) a pool takes the next line instead of cutting each address to a
+                // fragment (acceptance 11-21 #4).
+                listed ? null : { flexGrow: run.cells.length, flexBasis: 0, minWidth: Math.min(run.cells.length * CELL_READABLE_MIN_WIDTH_PX, width ?? Infinity) },
+              ]}
+            >
+              {/* An outline says which pool it holds, so the cells beside it read as accounts outside it. A pool's head
+                  also says the rule it picks by and opens Why; its cells carry their places (82C B5). */}
+              {isFramedRun(run, runs) && (run.outside || run.pool!.name) ? (
+                <View testID={`${props.testID}.pool.${run.outside ? 'outside' : run.pool!.groupId}.label`}>
+                  {run.pool && selections !== null ? (
+                    <UsagePoolHead serverId={props.serverId} query={props.query} pools={projection.pools} accounts={projection.accounts}
+                      selections={selections} nameOf={nameOf} nowMs={nowMs} pool={run.pool} title={run.pool.name!} routingSummary={summary}
+                      loadingInHeadline={nextReading}
+                      testID={`${props.testID}.usedFirst.${run.pool.groupId}`} />
+                  ) : (
+                    <Text style={[styles.poolLabel, text.detail]} numberOfLines={1}>
+                      {run.outside ? t('usage.board.plans.poolOutside') : run.pool!.name}
+                    </Text>
+                  )}
+                </View>
+              ) : null}
+              {isFramedRun(run, runs) ? <View style={listed ? styles.list : styles.run}>{renderCells(run)}</View> : renderCells(run)}
+            </View>
+          );
+        })}
+      </View>
+      ) : null}
+      {compactLine ?? pooledLine ? (
+        <Text style={[styles.subline, text.detail]} testID={`${props.testID}.others`}>{compactLine ?? pooledLine}</Text>
+      ) : null}
+      {/* The count at rest, the names one press away: a long list of unread accounts ran two lines inside the hero
+          (acceptance 11-22 #45). Under the pooled bar the count joins its one line. */}
+      {unreadNames.length > 0 && !compact && !(pooledHeadline !== null && pooled) ? (
+        <UsagePlanDisclosure title={t('usage.board.plans.capacityNotRead', { count: unreadNames.length })} testID={`${props.testID}.unread`}>
+          <Text style={[styles.subline, text.detail]}>{unreadNames.join(', ')}</Text>
+        </UsagePlanDisclosure>
+      ) : null}
+      {/* Exact values open from the card's ⋯ like every chart's (82B #7); off a frame the toggle stays here. */}
+      {projection.accounts.some(account => account.windows.length > 0) ? (
+        <HappierDataValuesToggle theme={chartTheme} expanded={valuesOpen} onPress={() => setValuesOpen(open => !open)}
+          label={valuesOpen ? valuesLabels.hide : valuesLabels.show}
+          accessibilityLabel={`${t('usage.widgets.usage_capacity')}: ${valuesOpen ? valuesLabels.hide : valuesLabels.show}`}
+          style={styles.valuesToggle} testID={`${props.testID}.values`} />
+      ) : null}
+      {valuesOpen && projection.accounts.some(account => account.windows.length > 0) ? (
+        <CapacityExactValues accounts={projection.accounts} nameOf={nameOf} nowMs={nowMs} testID={`${props.testID}.values.rows`} />
+      ) : null}
+      {/* Beside other widgets the meters are said once; the switching order lives with the full view (Plans). */}
+      {/* A tile says the order as Now → Next → Then; a full view keeps the order's rows at every width, a phone included,
+          so the skipped accounts never fold into one cut sentence (acceptance 11-22 #43). */}
+      {selections === null || (pooled && (!tile || next !== null)) ? null : tile ? (
         <UsagePoolSteps
           serverId={props.serverId}
+          query={props.query}
           pools={projection.pools}
           accounts={projection.accounts}
           selections={selections}
@@ -323,7 +698,9 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         />
       ) : (
         <UsagePoolQueue
+          headed={headedPools}
           serverId={props.serverId}
+          query={props.query}
           pools={projection.pools}
           accounts={projection.accounts}
           selections={selections}
@@ -339,9 +716,45 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         onRetry={props.model.refresh}
         testID={`${props.testID}.state`}
         pendingInHeadline={reading || provisionalReading}
+        replacesContent={drawn.length === 0}
+        leadsAccountStates
+        promise={t('usage.board.plans.capacityNoneConnectedPromise')}
       />
     </View>
   );
+}
+
+/**
+ * A Limits meter: what is left, plain (lab d2top-A "Capacity left"). A window's even-pace tick and projected remainder are
+ * Projections' to draw, so one window is never metered twice on a page (82E N2).
+ */
+const CAPACITY_METER_HEIGHT = 8;
+
+function CapacityMeter(props: Readonly<{ window: UsagePlanWindow | null; fillColor: string | undefined;
+  stale: boolean; testID?: string }>) {
+  const remaining = props.window?.remainingFraction ?? null;
+  if (remaining === null) return null;
+  return <MeterBar height={CAPACITY_METER_HEIGHT} tone="neutral" fillColor={props.fillColor}
+    fillFraction={remaining} {...(props.stale ? { fillOpacity: 0.45 } : {})} {...(props.testID ? { testID: props.testID } : {})} />;
+}
+
+/** The disclosure mounts its exact rows on demand, using the same admitted windows as the bars. */
+function CapacityExactValues(props: Readonly<{
+  accounts: readonly UsagePlanAccount[];
+  nameOf: (account: UsagePlanAccount) => UsagePlanAccountName;
+  nowMs: number;
+  testID: string;
+}>) {
+  const theme = useUsagePluginTheme();
+  return <HappierDataRows theme={theme} label={t('usage.board.charts.showValues')} testID={props.testID}
+    columns={[{ label: t('usage.widgets.usage_capacity') }, { label: t('usage.board.charts.showValues') }]}
+    rows={props.accounts.flatMap(account => account.windows.map(window => [
+      `${props.nameOf(account).title} · ${window.label}`,
+      [formatConnectedServiceQuotaAllowance(window.reportedAmount)
+        ?? (window.remainingFraction === null ? t('usage.board.plans.cellUnknown')
+          : t('usage.board.plans.cellLeft', { percent: formatHappierDataExactShare(window.remainingFraction, getPreferredLanguage()) })),
+        window.resetAtMs === null ? null : formatPlanResetPhrase(window.resetAtMs, props.nowMs)].filter(Boolean).join(' · '),
+    ]))} />;
 }
 
 /**
@@ -353,41 +766,64 @@ function CapacityPooledBar(props: Readonly<{
   runs: readonly Run[]; nameOf: (account: UsagePlanAccount) => UsagePlanAccountName; nowMs: number;
   /** Every reading is old and the headline says so once; no segment repeats "last read". */
   staleSaidOnce: boolean; testID: string;
-  /** Too narrow for a label under each segment: the accounts are listed beneath the one bar, a row each. */
-  listed: boolean;
+  /** The only account: the headline says its figure and reset (see {@link CapacityCell}). */
+  lone: boolean;
+  /**
+   * Too narrow for a label per segment (a phone): the bar alone, each segment saying its account on press, and the
+   * exact values one press away under Show values (lab `d2top` at 390).
+   */
+  unlabelled?: boolean;
 }>) {
-  const label = (run: Run, cell: Cell, listed: boolean) => (
+  const fillOf = useCapacityFill();
+  const cells = props.runs.flatMap((run) => run.cells);
+  const unreportedSaidOnce = everyCellUnreported(cells);
+  // One state, one rendering (C93-1): an account with nothing to meter gets no track here either, as on Plans. When
+  // no account has one the bar is not drawn at all; beside metered accounts its segment keeps its room, empty, so
+  // every label stays under its own column.
+  const metered = cells.some((cell) => (cell.window ?? cell.account.headline)?.remainingFraction != null);
+  const label = (run: Run, cell: Cell) => (
     <CapacityCell key={`${runKey(run)}:${cell.account.key}`} cell={cell} name={props.nameOf(cell.account)} nowMs={props.nowMs}
-      pooled staleSaidOnce={props.staleSaidOnce} {...(listed ? { listed } : {})} testID={`${props.testID}.cell.${cell.account.accountId}`} />
+      pooled staleSaidOnce={props.staleSaidOnce} unreportedSaidOnce={unreportedSaidOnce} lone={props.lone} testID={`${props.testID}.cell.${cell.account.accountId}`} />
   );
   return (
-    <>
-      <View style={styles.pooledBar} accessibilityRole="list" testID={`${props.testID}.pooled`}>
-        {props.runs.map((run) => (
-          <View key={runKey(run)}
-            testID={isFramedRun(run) ? `${props.testID}.pool.${run.pool!.groupId}` : undefined}
-            style={[styles.pooledRun, { flexGrow: run.cells.length, minWidth: run.cells.length * POOLED_SEGMENT_MIN_WIDTH_PX }]}>
-            <View style={[styles.pooledTrack, isFramedRun(run) ? styles.pooledTrackPool : null]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-              {run.cells.map((cell) => {
-                const window = cell.account.headline;
-                return (
-                  <View key={cell.account.key} style={styles.pooledSegment}>
-                    <MeterBar height={8} tone={window && window.tone !== 'success' ? window.tone : 'neutral'}
-                      fillFraction={window?.remainingFraction ?? 0} {...(cell.account.stale ? { fillOpacity: 0.45 } : {})} />
-                  </View>
-                );
-              })}
-            </View>
-            {props.listed ? null : <View style={styles.pooledLabels}>{run.cells.map((cell) => label(run, cell, false))}</View>}
-          </View>
-        ))}
-      </View>
-      {props.listed ? (
-        <View style={styles.pooledList} accessibilityRole="list" testID={`${props.testID}.accounts`}>
-          {props.runs.flatMap((run) => run.cells.map((cell) => label(run, cell, true)))}
+    <View style={styles.pooledBar} accessibilityRole={props.unlabelled ? undefined : 'list'} testID={`${props.testID}.pooled`}>
+      {props.runs.map((run) => (
+        <View key={runKey(run)}
+          testID={run.pool && isFramedRun(run, props.runs) ? `${props.testID}.pool.${run.pool.groupId}` : undefined}
+          style={[styles.pooledRun, { flexGrow: run.cells.length, minWidth: props.unlabelled ? 0 : run.cells.length * POOLED_SEGMENT_MIN_WIDTH_PX }]}>
+          {/* A pool's outline joins its members' meters; around a member with none it drew an empty outlined track
+              again (D308-4), so a pool with an unreported member keeps each meter on its own, as Plans does. */}
+          {!metered ? null : <View style={[styles.pooledTrack, isFramedRun(run, props.runs)
+            && run.cells.every((cell) => (cell.window ?? cell.account.headline)?.remainingFraction != null) ? styles.pooledTrackPool : null]}
+            testID={`${props.testID}.pooled.track`}
+            {...(props.unlabelled ? {} : { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}>
+            {run.cells.map((cell) => {
+              const window = cell.window ?? cell.account.headline;
+              const fillColor = fillOf(cell.account);
+              const meter = window?.remainingFraction == null ? <View style={styles.meterRoom} />
+                : <MeterBar height={CAPACITY_METER_HEIGHT} tone="neutral" fillColor={fillColor}
+                  fillFraction={window.remainingFraction} {...(cell.account.stale ? { fillOpacity: 0.45 } : {})} />;
+              const name = props.nameOf(cell.account);
+              return (
+                <View key={cell.account.key} style={styles.pooledSegment}
+                  testID={props.unlabelled ? `${props.testID}.segment.${cell.account.accountId}` : undefined}>
+                  {props.unlabelled && window?.remainingFraction != null ? (
+                    <ChartDatum testID={`${props.testID}.segment.${cell.account.accountId}.datum`}
+                      datum={{ label: `${name.title} · ${window.label}`, ...(fillColor ? { color: fillColor } : {}),
+                        value: formatHappierDataExactShare(window.remainingFraction, getPreferredLanguage()),
+                        subtitle: [name.qualifier || null, window.resetAtMs === null ? null : formatPlanResetPhrase(window.resetAtMs, props.nowMs)]
+                          .filter(Boolean).join(' · ') || undefined }}>
+                      {meter}
+                    </ChartDatum>
+                  ) : meter}
+                </View>
+              );
+            })}
+          </View>}
+          {props.unlabelled ? null : <View style={styles.pooledLabels}>{run.cells.map((cell) => label(run, cell))}</View>}
         </View>
-      ) : null}
-    </>
+      ))}
+    </View>
   );
 }
 
@@ -402,7 +838,9 @@ function CapacityHeroReading(props: Readonly<{ count: number; testID: string }>)
         <HappierSkeletonBlock color={theme.colors.surface.skeleton} width={84} height={HAPPIER_DATA_METRICS.heroValue.fontSize * 0.7}
           radius={8} reducedMotion={reducedMotion} />
       </View>
-      <Text style={[styles.subline, text.detail]}>{t('usage.board.plans.capacityReading', { count: props.count })}</Text>
+      <Text style={[styles.subline, text.detail]}>
+        {props.count > 0 ? t('usage.board.plans.capacityReading', { count: props.count }) : t('common.loading')}
+      </Text>
     </View>
   );
 }
@@ -421,22 +859,37 @@ function CapacityCell(
     cell: Cell;
     name: UsagePlanAccountName;
     nowMs: number;
-    basis?: `${number}%`;
     /** Under a segment of the pooled bar: the bar is drawn above it by the pooled track. */
     pooled?: boolean;
     /** One row of the list under a narrow pooled bar: the account and its note at the start, its figure at the end. */
     listed?: boolean;
     staleSaidOnce?: boolean;
+    /** Every account shown reported no allowance and the line above says so once: the cell is its name and its place. */
+    unreportedSaidOnce?: boolean;
+    /** The only account: the headline above already says its figure and reset, so the cell keeps its bar and name. */
+    lone?: boolean;
     testID: string;
   }>,
 ) {
   const { cell, nowMs } = props;
   const text = usePlanText();
-  const window = cell.account.headline;
-  // Every other window of the plan, each in its own words; none is folded into the headline.
-  const otherWindows = cell.account.windows.filter((other) => other !== window);
+  const fillOf = useCapacityFill();
+  const window = cell.window ?? cell.account.headline;
+  const tone = capacityTone(window, cell.quotaBlocked);
+  // Amount-only observations still have a figure even when there is no comparable window.
+  const amountWindows = cell.account.windows.flatMap((entry) => {
+    const amount = formatConnectedServiceQuotaAllowance(entry.reportedAmount);
+    return amount == null ? [] : [{ window: entry, amount }];
+  });
+  const figure = window ? amountWindows.find((entry) => entry.window === window) : amountWindows[0];
+  // An amount-only tile has one figure. The values disclosure keeps its other reported windows.
+  const secondaryAmounts = window ? amountWindows
+    .filter((entry) => entry !== figure || props.lone)
+    .map((entry) => `${entry.window.label} · ${entry.amount}`) : [];
+  const otherWindows = cell.account.windows.filter((other) => other !== window
+    && !amountWindows.some((entry) => entry.window === other));
   const remaining = window?.remainingFraction ?? null;
-  const usedUp = remaining !== null && remaining <= 0;
+  const resetPhrase = window?.resetAtMs == null ? null : formatPlanResetPhrase(window.resetAtMs, nowMs);
   const countdown =
     window?.resetAtMs != null
       ? formatPlanCountdown(window.resetAtMs, nowMs)
@@ -446,51 +899,58 @@ function CapacityCell(
   const staleDetail =
     cell.excluded === null && cell.account.stale && cell.account.observedAtMs !== null && !props.staleSaidOnce
       ? t('usage.board.plans.cellStale', {
-          time: formatPlanMoment(cell.account.observedAtMs, nowMs),
+          time: formatMoment(cell.account.observedAtMs, nowMs),
         })
       : null;
-  // Red belongs to "used up" alone: a stale read of a used-up plan stays the quiet "last read" note.
-  const usedUpDetail = cell.excluded === null && staleDetail === null && usedUp && countdown
+  // An older reading keeps its freshness note and the last observed amount.
+  const usedUpDetail = cell.excluded === null && staleDetail === null && cell.quotaExhausted && countdown
     ? `${t('usage.board.plans.cellUsedUp')} · ${countdown}`
     : null;
   // An account that answered with no comparable window (a mailbox, a service without an allowance) says
-  // so; a read still in flight, not yet read or failed keeps the quiet dash.
+  // so; an unwitnessed amount has no figure.
   // A `not_loaded` placeholder is not an answer: only an observed empty result gets the negative caption.
   const current = cell.account.read?.current;
-  const noAllowance = remaining === null && current != null && wasConnectedServiceQuotaObserved(current);
+  const noAllowance = remaining === null && !figure && current != null && wasConnectedServiceQuotaObserved(current);
   // A record with no observation (never read, not in flight) says so in the cell; the page header owns
   // "still reading", and no date is invented for it.
   const unread = cell.account.observedAtMs === null && cell.account.state.status !== 'pending' && !noAllowance;
-  const detail = cell.excluded ?? staleDetail ?? usedUpDetail
+  const statusDetail = cell.excluded ?? staleDetail ?? usedUpDetail
     ?? (noAllowance ? t('usage.board.plans.cellNoAllowance') : unread ? t('usage.board.plans.paceNotLoaded') : null);
-  const value =
-    remaining === null
-      ? '—'
-      : formatPlanPercent(remaining);
-  const valueText = (
+  const sharedWindow = cell.account.source === null ? window : null;
+  const detail = [sharedWindow?.label, sharedWindow && usedUpDetail === null ? resetPhrase : null,
+    statusDetail, ...secondaryAmounts].filter(Boolean).join(' · ') || null;
+  // A percent-only reading (a percentage and a reset, no absolute used or limit) says what it is: "92% left".
+  const percentLeft = remaining === null ? null : t('usage.board.plans.cellLeft', { percent: formatPlanPercent(remaining) });
+  const value = figure?.amount ?? percentLeft;
+  // A figure beside a caption that names another window names its own the same way ("Weekly · 64 of 100 left"):
+  // a bare figure over "5-hour · 38 of 100 left" reads as the 5-hour's.
+  const shownValue = figure && (secondaryAmounts.length > 0 && !props.lone || !window && amountWindows.length > 1)
+    ? `${figure.window.label} · ${figure.amount}`
+    : value;
+  const valueInk = shownValue === null ? null : (
     <Text
       style={[
         styles.cellValue,
         text.title,
         remaining === null ? styles.cellValueUnknown : null,
-        window?.tone === 'warning'
-          ? styles.warning
-          : window?.tone === 'danger'
-            ? styles.danger
-            : null,
+        tone === 'warning' ? styles.warning : null,
       ]}
       numberOfLines={1}
     >
-      {value}
+      {shownValue}
     </Text>
   );
+  const valueText = remaining === null || !window ? valueInk : <ChartDatum testID={`${props.testID}.datum`}
+    datum={{ keyboard: false, label: `${props.name.title} · ${window.label}`, value: figure?.amount ?? formatHappierDataExactShare(remaining, getPreferredLanguage()),
+      subtitle: [resetPhrase,
+        ...otherWindows.map(other => windowNote(other))].filter(Boolean).join(' · ') }}>{valueInk}</ChartDatum>;
   const detailLine = detail === null && props.listed ? null : (
     <Text
       style={[
         styles.cellDetail,
         text.detail,
         props.pooled ? null : { minHeight: text.detail.lineHeight },
-        usedUpDetail !== null ? styles.danger : null,
+        usedUpDetail !== null && tone === 'warning' ? styles.warning : null,
       ]}
       // A narrow segment wraps its note ("last read 07:31") rather than cutting the time off.
       numberOfLines={2}
@@ -498,64 +958,93 @@ function CapacityCell(
       {detail}
     </Text>
   );
+  // A left-out account says why in words on its caption line; an unnumbered badge would only repeat it.
+  const rank = cell.rank !== null ? <UsagePlanRank rank={cell.rank} selected={cell.selected} /> : null;
+  // A full allowance is its bar and name: a figure appears only below full, where it tells the accounts apart (82C B5).
+  const figureShown = sharedWindow || props.lone || remaining !== 1 || secondaryAmounts.length > 0 ? valueText : null;
+  // A cell with no figure says its one short qualifier ("no allowance reported") where its neighbours say their figure
+  // ("On-demand spend · No allowance"), so every cell in a row is bar, figure-or-qualifier, name (82F F6).
+  const qualifierAsFigure = !props.lone && !props.listed && figureShown === null && valueText === null
+    && cell.excluded === null && staleDetail === null && usedUpDetail === null && statusDetail !== null && secondaryAmounts.length === 0;
+  // The line above already says the one thing every cell would: no bar's room, no figure's line and no caption are
+  // kept for it (an empty stat gets no slot), so the cell is the account and its place in the order.
+  const nameOnly = props.unreportedSaidOnce === true && noAllowance && !props.lone;
   return (
     <View
       testID={props.testID}
-      accessibilityRole="text"
+      // Every cell sits in a meter list (the bar, the pooled bar, the listed accounts): it is that list's item.
+      role="listitem"
       style={[
         styles.cell,
         // A listed row stacks in a column: it takes its content's height (a "used up" note under the name),
         // never an equal share of the list that lets the note run into the next row.
         props.listed ? styles.cellListed : null,
-        props.basis ? { flexBasis: props.basis, flexGrow: 1 } : null,
       ]}
       accessibilityLabel={[
-        props.name.title,
+        props.name.primaryLabel ?? props.name.title,
         props.name.qualifier,
-        window?.label,
-        remaining === null
-          ? t('usage.board.plans.cellUnknown')
-          : t('usage.board.plans.cellLeft', { percent: value }),
-        window?.resetAtMs != null ? formatPlanResetPhrase(window.resetAtMs, nowMs) : null,
-        detail,
+        // The badge's place and the one in use are spoken: the pool's order lives on its cells (82C B5).
+        cell.rank !== null ? t('usage.board.plans.queuePlace', { place: cell.rank }) : null,
+        cell.selected ? t('usage.board.plans.usedFirstInUse') : null,
+        window?.label ?? figure?.window.label,
+        value,
+        resetPhrase,
+        statusDetail,
+        ...secondaryAmounts,
         // Every other window stays readable here and in Projections; none is stacked into the bar.
         ...otherWindows.map((other) => windowNote(other)),
       ]
         .filter(Boolean)
         .join(', ')}
     >
-      {/* The bar leads (lab `ucap`): side by side the cells read as one all-accounts bar. An unknown window draws an empty track; no width is invented for it. */}
-      {props.pooled ? null : <MeterBar
-        height={8}
-        tone={window && window.tone !== 'success' ? window.tone : 'neutral'}
-        fillFraction={remaining ?? 0}
-        {...(cell.account.stale ? { fillOpacity: 0.45 } : {})}
-      />}
-      {props.listed ? (
+      {/* The bar leads (lab `ucap`): side by side the cells read as one all-accounts bar. */}
+      {/* Every cell in a row keeps one anatomy (82F F6): an account with no reading keeps its bar's room, empty, so its
+          figure and name sit on the same lines as its neighbours'; no track is drawn for a width nobody reported. */}
+      {props.pooled || nameOnly ? null : remaining === null ? <View style={styles.meterRoom} testID={`${props.testID}.meterRoom`} />
+        : <CapacityMeter window={window} fillColor={fillOf(cell.account)}
+          stale={cell.account.stale} testID={`${props.testID}.meter`} />}
+      {nameOnly ? (
+        <View style={styles.cellHead}>
+          <View style={styles.cellIdentity}><UsagePlanIdentity name={props.name} compact column /></View>
+          {rank}
+        </View>
+      ) : props.listed ? (
         <View style={styles.listedRow}>
           <View style={styles.listedIdentity}>
-            <View style={styles.cellHead}>
-              <View style={styles.cellIdentity}><UsagePlanIdentity name={props.name} compact /></View>
-              {cell.rank !== null || cell.excluded !== null ? <UsagePlanRank rank={cell.rank} selected={cell.selected} /> : null}
-            </View>
-            {detailLine}
+            <View style={styles.cellIdentity}><UsagePlanIdentity name={props.name} compact column /></View>
+            {(!props.lone || secondaryAmounts.length > 0) ? detailLine : null}
           </View>
-          {valueText}
+          {/* The order badge rides with the figure at the row's end, never against the name (acceptance 11-21 #4). */}
+          {props.lone ? rank : <View style={styles.cellHead}>{figureShown}{rank}</View>}
         </View>
       ) : (
         <>
-          <View style={styles.cellHead}>{valueText}</View>
-          <View style={styles.cellHead}>
-            <View style={styles.cellIdentity}><UsagePlanIdentity name={props.name} compact /></View>
-            {cell.rank !== null || cell.excluded !== null ? (
-              <UsagePlanRank rank={cell.rank} selected={cell.selected} />
-            ) : null}
-          </View>
+          {/* The figure and the order badge share the cell's first line (lab p2pool A1: "69% ①"), so the name and the
+              address under it keep the whole width (acceptance 11-21 #4). */}
+          {/* A full cell keeps its figure's line, so the names in one row stay on one line. */}
+          {/* The badge follows the figure it ranks ("69% ①"), never the far end of a wide cell (C93-15). */}
+          {/* Beside metered neighbours an unreported cell says its state in the figure's place, as a sentence that wraps
+              rather than "no allowance report…" (C93-10, C93-14); its badge then rides with the name, as when the line
+              above says the state once (C93-15). */}
+          {props.lone ? null : <View style={[styles.cellHead, { minHeight: text.title.lineHeight }]}>
+            {figureShown ?? (qualifierAsFigure && statusDetail !== null
+              ? <Text style={[styles.cellDetail, text.detail, styles.cellQualifier]} numberOfLines={2}>
+                {`${statusDetail.charAt(0).toLocaleUpperCase()}${statusDetail.slice(1)}`}</Text>
+              : null)}{qualifierAsFigure ? null : rank}</View>}
+          {/* The only account is named by the headline above the bar (lab p2pool A6: "Max 20× 36% left · resets"),
+              so the bar is never followed by a name that reads as a second fact (review 77B V16). */}
+          {props.lone ? rank : (
+            <View style={styles.cellHead}>
+              <View style={styles.cellIdentity}><UsagePlanIdentity name={props.name} compact column /></View>
+              {qualifierAsFigure ? rank : null}
+            </View>
+          )}
           {/* The caption's line is held for every account from the first frame, the one that never answers
               included: "last read" or "used up" arrives into it, and settling never resizes the bar. Under the
               pooled bar a label is its figure and plan (lab `d2top-A`); only a state that changes what the viewer
               can do takes a line there. */}
-          {props.pooled && detail === null ? null : detailLine}
+          {(props.lone && secondaryAmounts.length === 0) || (props.pooled || props.staleSaidOnce) && detail === null ? null
+            : qualifierAsFigure ? <View style={{ minHeight: text.detail.lineHeight }} /> : detailLine}
         </>
       )}
     </View>
@@ -563,15 +1052,20 @@ function CapacityCell(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  valuesToggle: { alignSelf: 'flex-start' },
   body: { gap: 18 },
   hero: { gap: theme.space.s2 },
+  nextMeter: { alignSelf: 'stretch' },
+  // The words beside the figure sit on its last line, as a baseline would: the figure is wrapped (its exact-value
+  // datum), so a row baseline resolved to the wrapper's top and floated the caption (acceptance 11-22 #24).
   heroLine: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'flex-end',
     flexWrap: 'wrap',
     columnGap: theme.space.s10,
   },
   heroReading: { justifyContent: 'center' },
+  nextStep: { alignItems: 'flex-start', paddingTop: theme.space.s4 },
   heroUnit: {
     ...Typography.default(),
     color: theme.colors.text.secondary,
@@ -588,14 +1082,18 @@ const styles = StyleSheet.create((theme) => ({
   // A pool is a nested surface: it keeps the gap its own cells keep from each other, so the bars and figures sit
   // inside its outline with air, never against it.
   pool: {
+    gap: theme.space.s8,
+    minWidth: 0,
     borderRadius: theme.borderRadius.lg,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border.default,
     padding: theme.space.s12,
   },
-  halfSpacer: { flexBasis: '47%', flexGrow: 1 },
+  poolAlone: { gap: theme.space.s8, minWidth: 0 },
+  poolLabel: { ...Typography.default('semiBold'), color: theme.colors.text.secondary },
   cell: { flex: 1, minWidth: 0, gap: theme.space.s6 },
   cellListed: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
+  meterRoom: { height: CAPACITY_METER_HEIGHT },
   cellHead: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -603,8 +1101,11 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   cellIdentity: { flexShrink: 1, minWidth: 0 },
-  // The phone's list under the pooled bar: a row per account, its figure at the end in a column of its own.
-  pooledList: { gap: theme.space.s16 },
+  // The only account's name leads the line under its figure, its reset beside it.
+  heroMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s8, rowGap: theme.space.s2 },
+  cellQualifier: { flexShrink: 1, minWidth: 0 },
+  // A phone's list (under the pooled bar, or in place of the per-account grid): a row per account, its figure at the end.
+  list: { gap: theme.space.s16 },
   listedRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', columnGap: theme.space.s12 },
   listedIdentity: { flex: 1, minWidth: 0, gap: theme.space.s2 },
   cellValue: {
@@ -636,6 +1137,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   pooledSegment: { flex: 1, minWidth: 0 },
   pooledLabels: { flexDirection: 'row', gap: theme.space.s4 },
-  warning: { color: theme.colors.state.warning.foreground },
-  danger: { color: theme.colors.state.danger.foreground },
+  warning: { color: theme.colors.state.warning.textForeground },
 }));

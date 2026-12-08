@@ -1,16 +1,24 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { classifyWorkflowHoldV1, WorkflowAuthoredInputV1Schema, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { classifyWorkflowHoldV1, WorkflowAuthoredInputV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { workflowInputTitle, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import type { PluginUiOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/contributions/ui/resourceLinks';
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
-import { resolveHappierChoiceControl, resolveHappierStateAnnouncement } from '@happier-dev/plugin-ui/presentation';
+import { WorkflowWaitCard, projectWorkflowWaitV1, resolveHappierChoiceControl, resolveHappierStateAnnouncement } from '@happier-dev/plugin-ui/presentation';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { Typography } from '@/constants/Typography';
+import { usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { VirtualizedList, type VirtualizedListProps } from '@/components/ui/lists/virtualized';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -19,31 +27,48 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { Text } from '@/components/ui/text/Text';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
-import { workStatusSurfaceStyle } from '@/components/work/status/workStatusTreatment';
+import { AgentInputDocumentPreviewText } from '@/components/sessions/agentInput/components/AgentInputDocumentPreviewText';
+import { projectAuthoringDocumentPreview } from '@/components/sessions/authoring/authoringDocumentPreview';
 import { projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import { formatWorkflowInputValue, parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
+import { readWorkflowResultRows, readWorkflowResultTechnicalLines, readWorkflowValueText } from '../presentation/workflowResultReading';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 
-export type WorkflowReviewDraft = Readonly<{ text: string; contentRevision: string }>;
-export type WorkflowReviewReading = Readonly<{ value: JsonValue | undefined; revision: string }>;
+import type { WorkflowReviewDraft, WorkflowReviewReading } from '@/sync/store/domains/workflowRuns';
+export type { WorkflowReviewDraft, WorkflowReviewReading } from '@/sync/store/domains/workflowRuns';
 export type WorkflowReviewChoice = Readonly<{ expectedContentRevision: string }> & (
-    | Readonly<{ mode: 'use_result'; value?: JsonValue }>
+    | Readonly<{ mode: 'use_result'; value?: JsonValue; note?: string }>
     | Readonly<{ mode: 'generate' }>
+    | Readonly<{ mode: 'withdraw' }>
 );
 export type WorkflowReviewCardProps = Readonly<{
     progress: WorkflowProgressEnvelopeV1;
     contract: WorkflowResultContract | undefined;
     waitForYou: boolean;
+    invocationId?: string;
+    onOpenWaitResource?: (intent: PluginUiOpenResourceIntentV1) => Promise<boolean>;
     /** The exact frozen Wait's authored question and selected occurrence identity. */
     waitIdentity?: Readonly<{
         /** Omit identity title/subtitle when existing pane/modal chrome already owns them. */
         title?: string;
         subtitle?: string | null;
         prompt: string;
+        waitingLabel?: string;
+        primaryLabel?: string;
+        consequence?: string;
+        onStop?: () => Promise<void>;
+        stopConsequence?: string;
+        previousResult?: Readonly<{ value: JsonValue; contract: WorkflowResultContract | undefined }>;
     }>;
+    /** The selected attempt's producer supplies this only while generation is running. */
+    generation?: Readonly<{ attempt: string; onStop?: () => Promise<void> }>;
     contentRevision: string;
     draft: WorkflowReviewDraft | undefined;
     onChangeDraft: (draft: WorkflowReviewDraft | undefined) => void;
@@ -71,17 +96,39 @@ export type WorkflowReviewCardProps = Readonly<{
     machineName?: string | null;
     resultSourceLabel?: string;
     primaryActionPlacement?: 'inline' | 'footer';
+    /** A sheet's height is its owner's: the card fills it rather than sizing to its content. */
+    fillHeight?: boolean;
+    /** The step's other facts, scrolled with the value above the pinned decision. */
+    belowResult?: React.ReactNode;
     testIDPrefix?: string;
 }>;
 
 const styles = StyleSheet.create((theme) => ({
     root: { minWidth: 0 },
     filled: { flex: 1, minHeight: 0 },
+    /** Sized to its content inside a bounded region, and the first thing to give way when the region is short. */
+    fitted: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
+    /** The value at its own height where the card does not scroll it (the sheet scrolls the card). */
+    unscrolled: { flexGrow: 0, flexShrink: 0 },
     actions: { gap: theme.space.s8, alignItems: 'stretch' },
+    /** The decision: the primary, its one consequence, then the quiet choices. */
+    decision: { gap: theme.space.s8, paddingTop: theme.space.s12, alignItems: 'stretch' },
+    decisionPair: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    decisionPairPrimary: { flexGrow: 1, flexShrink: 1 },
+    quietActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', columnGap: theme.space.s4 },
     head: { gap: theme.space.s4 },
+    /** The Wait's ask reads at the body role, under the pane's title rather than above it in size. */
+    prompt: { ...Typography.variant('body'), color: theme.colors.text.primary },
+    /** The one place that says this needs the person: amber on the word and the hand, nothing else. */
+    stateLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s6, paddingBottom: theme.space.s12 },
+    stateWord: { color: theme.colors.state.warning.textForeground },
+    /** Where the value came from, with its Copy and Expand, directly above it. */
+    valueHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: theme.space.s24 },
+    valueSource: { flex: 1, minWidth: 0, color: theme.colors.text.secondary },
+    headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     secondary: { color: theme.colors.text.secondary },
-    /** A value read back (a step's input, a published result): primary ink in both themes. */
-    value: { color: theme.colors.text.primary },
+    /** Primary ink in both themes: values read back and the card's announcements. Text paints no colour of its own. */
+    primary: { color: theme.colors.text.primary },
     error: { color: theme.colors.text.destructive },
     /** The primary's consequence and its one blocked reason sit centred under it (lab H1). */
     footnote: { textAlign: 'center' },
@@ -89,6 +136,11 @@ const styles = StyleSheet.create((theme) => ({
     // A presentation viewport, not a value cutoff: about twelve body lines keeps the decision nearby.
     previewScroll: { maxHeight: 240 },
 }));
+
+function WorkflowWaitPresentation(props: Omit<React.ComponentProps<typeof WorkflowWaitCard>, 'theme' | 'noteLabel'>): React.ReactElement {
+    const { theme } = useUnistyles();
+    return <WorkflowWaitCard {...props} theme={usePluginUiTheme(theme)} noteLabel={t('workflows.review.requiredWaitNote')} />;
+}
 
 /** The touch key of a value edited as one field (the whole result, or a decision). */
 const VALUE_FIELD = '$value';
@@ -111,53 +163,62 @@ export function serializeWorkflowReviewValue(value: JsonValue | undefined, contr
         : !contract || contract.kind === 'text' ? typeof value === 'string' ? value : JSON.stringify(value, null, 2)
             : JSON.stringify(value, null, 2);
 }
-/** Complex schemas retain the entire JSON document; scalar fields share the input owners. */
-function simpleFields(contract: WorkflowResultContract | undefined): Readonly<Record<string, PluginJsonSchemaV2>> | null {
-    if (contract?.kind !== 'json' || contract.schema.type !== 'object' || !contract.schema.properties) return null;
-    const schema = contract.schema;
-    if (schema.$ref || schema.allOf || schema.anyOf || schema.oneOf || schema.not || schema.propertyNames) return null;
-    const fields = contract.schema.properties;
-    if (!Object.values(fields).every((field) => !field.$ref && !field.allOf && !field.anyOf && !field.oneOf && !field.not
-        && (field.type === 'string' || field.type === 'number' || field.type === 'integer' || field.type === 'boolean'))) return null;
-    return fields;
-}
-
 /** A string field is long text when its schema allows a paragraph or its current value already is one. */
 function isLongTextField(schema: PluginJsonSchemaV2, value: unknown): boolean {
     return (schema.maxLength ?? 0) > 200 || (typeof value === 'string' && (value.includes('\n') || value.length > 80));
 }
 
-type ReviewValueProps = Readonly<{ value: JsonValue; contract: WorkflowResultContract | undefined; testIDPrefix: string }>;
+type ReviewValueProps = Readonly<{ value: JsonValue; contract: WorkflowResultContract | undefined; blockKind?: WorkflowProgressEnvelopeV1['blockKind']; testIDPrefix: string; scrollProps?: Pick<VirtualizedListProps<never>, 'testID' | 'style' | 'onLayout' | 'onContentSizeChange' | 'onScroll' | 'scrollEventThrottle'> }>;
+
+/**
+ * Provider rendering and resolved values belong to execution custody. The reading projection is the
+ * authored document itself, drawn by the composer's own picture: its words with each reference as the
+ * inline chip the editor shows, never a separate row.
+ */
+function WorkflowAuthoredInputReading({ document, testID }: Readonly<{ document: WorkflowAuthoredInputV1['document']; testID: string }>): React.ReactElement {
+    const preview = projectAuthoringDocumentPreview(document);
+    return <View testID={testID}><AgentInputDocumentPreviewText value={preview.text} references={preview.references} placeholder="" fieldInset={false} /></View>;
+}
 
 /**
  * Both the bounded reading and full inspection render the same exact value with the established viewers;
  * a settled or stopped attempt's detail reads its answer through the same rows (DESIGN-16 D5).
  */
-export function WorkflowReviewValue({ value, contract, testIDPrefix: prefix }: ReviewValueProps): React.ReactElement {
+export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: prefix, scrollProps }: ReviewValueProps): React.ReactElement {
+    const reading = (content: React.ReactElement) => scrollProps
+        ? <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" {...scrollProps}>{content}</ScrollView> : content;
     // A step's authored input reads as the words it was given, never as its wire envelope (DESIGN-17 R1).
     const authored = contract === undefined ? WorkflowAuthoredInputV1Schema.safeParse(value) : null;
     if (authored?.success) {
-        const text = authored.data.renderedText ?? authored.data.document.text;
-        return <>
-            <SectionContentRow><Text selectable style={styles.value} testID={`${prefix}-value`}>{text}</Text></SectionContentRow>
-            {authored.data.input.map((entry, index) => <SectionContentRow key={index}>
-                <Text selectable style={styles.value} testID={`${prefix}-value-input-${index}`}>{formatWorkflowInputValue(entry)}</Text>
-            </SectionContentRow>)}
-        </>;
+        return reading(<SectionContentRow><WorkflowAuthoredInputReading document={authored.data.document} testID={`${prefix}-value`} /></SectionContentRow>);
     }
     const plan = contract?.kind === 'json' ? readWorkflowPlanResult(value) : null;
-    const fields = objectValue(value);
-    // Read authored fields in declaration order, then retain any additional published values.
-    const fieldNames = fields ? [...new Set([
-        ...Object.keys(contract?.kind === 'json' ? contract.schema.properties ?? {} : {}),
-        ...Object.keys(fields),
-    ])].filter(name => Object.hasOwn(fields, name)) : [];
-    return plan ? <SectionContentRow><MarkdownView testID={`${prefix}-plan-document`} markdown={plan.document} /></SectionContentRow>
-        : fields ? <>{fieldNames.map(name =>
-            <Item key={name} title={(contract?.kind === 'json' ? contract.schema.properties?.[name]?.title : undefined) ?? name}
-                showChevron={false} accessoryLayout="stacked"
-                rightElement={<Text selectable style={styles.value} testID={`${prefix}-value-${name}`}>{formatWorkflowInputValue(fields[name])}</Text>} />)}</>
-            : <SectionContentRow><Text selectable style={styles.value} testID={`${prefix}-value`}>{serializeWorkflowReviewValue(value, contract)}</Text></SectionContentRow>;
+    if (plan) return reading(<SectionContentRow><MarkdownView testID={`${prefix}-plan-document`} markdown={plan.document} /></SectionContentRow>);
+    // A plain answer is the agent's Markdown: it reads here as it reads in the conversation below it.
+    if (typeof value === 'string' && (contract === undefined || contract.kind === 'text')) {
+        return reading(<SectionContentRow><MarkdownView testID={`${prefix}-value`} markdown={value} /></SectionContentRow>);
+    }
+    // A structured result reads as label/value rows (lab run-A_completed): fields by their human names, a list
+    // one row per item. Raw serialization is only ever behind Copy. Values carry the reading role so they grow
+    // with the text size beside their labels; an inherited size does not scale on web.
+    const titles = contract?.kind === 'json' ? Object.fromEntries(Object.entries(contract.schema.properties ?? {})
+        .map(([name, schema]) => [name, schema.title])) : undefined;
+    const rows = readWorkflowResultRows(value, titles, blockKind);
+    // A producer's nested records (ids, hashes, timestamps) wait behind Technical details, one exact value per line,
+    // never joined into the page as one paragraph (DESIGN-REVIEW-DEPLOY-2 Move receipt).
+    const technicalLines = rows ? readWorkflowResultTechnicalLines(value) : [];
+    const technical = technicalLines.length === 0 ? null : (
+        <TechnicalDetailsDisclosure testID={`${prefix}-technical`} title={t('workflows.run.technicalDetails')} lines={technicalLines} />
+    );
+    // Rows sit at their own height in the page or sheet that scrolls them (lab run-A_completed); only a caller
+    // that bounds the reading (the review card's pane, with its edge fades) passes a viewport style.
+    if (rows && rows.length === 0 && technical !== null) return technical;
+    return rows ? <VirtualizedList data={rows} keyExtractor={row => row.key} {...scrollProps}
+        {...(technical === null ? {} : { ListFooterComponent: technical })}
+        renderItem={({ item: row }) => <Item key={row.key} title={row.label} showChevron={false} accessoryLayout="stacked"
+            rightElement={<Text selectable variant="reading" style={styles.primary} testID={`${prefix}-value-${row.key}`}>{row.text}</Text>} />} />
+        // Without rows (a scalar, an empty list or page) it reads as its one line: an empty list says "None".
+        : reading(<SectionContentRow><Text selectable variant="reading" style={styles.primary} testID={`${prefix}-value`}>{readWorkflowValueText(value)}</Text></SectionContentRow>);
 }
 
 function WorkflowReviewFullValue(props: ReviewValueProps): React.ReactElement {
@@ -169,6 +230,7 @@ function WorkflowReviewFullValue(props: ReviewValueProps): React.ReactElement {
 
 /** Exact-result presentation. The caller owns drafts, Actions, authority and Plan admission. */
 export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactElement {
+    const paneHeaderScroll = usePaneHeaderScrollSink();
     const prefix = props.testIDPrefix ?? 'workflow-review';
     const { theme } = useUnistyles();
     // Reading a publication does not silently swap the value under the person's next decision.
@@ -176,8 +238,18 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     const reading = props.reading ?? localReading;
     const setReading = props.onChangeReading ?? setLocalReading;
     const [openField, setOpenField] = React.useState<string | null>(null);
-    const [keptNewerRevision, setKeptNewerRevision] = React.useState<string | null>(null);
     const [fullValue, setFullValue] = React.useState<ReviewValueProps | null>(null);
+    const [cardHeight, setCardHeight] = React.useState(0);
+    const [footerHeight, setFooterHeight] = React.useState(0);
+    const onCardLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const next = Math.round(event.nativeEvent.layout.height);
+        setCardHeight((current) => (current === next ? current : next));
+    }, []);
+    const onFooterLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const next = Math.round(event.nativeEvent.layout.height);
+        setFooterHeight((current) => (current === next ? current : next));
+    }, []);
+    const writeClipboard = useClipboardWrite();
     const closeFullValue = React.useCallback(() => setFullValue(null), []);
     const fullPlan = fullValue?.contract?.kind === 'json' ? readWorkflowPlanResult(fullValue.value) : null;
     useWorkflowCardModal({ open: fullValue !== null, component: WorkflowReviewFullValue, props: fullValue,
@@ -200,33 +272,55 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     const shown = props.draft ? decodeWorkflowReviewDraft(props.draft.text, props.contract) : reading.value;
     const validation = shown === undefined ? null : decodeExecutionRunResultObservation({ encoding: 'typed', value: shown }, props.contract);
     const valid = validation?.ok === true;
-    const noValueNeeded = props.waitForYou && props.contract === undefined;
-    const blocked = props.pending === true || props.readOnly === true || props.disabled === true;
+    const wait = props.waitForYou ? projectWorkflowWaitV1({ index: { id: props.invocationId ?? props.progress.invocationPath.blockId,
+        lifecycle: props.lifecycle ?? 'waiting_for_review', contentRevision: props.contentRevision }, progress: props.progress }) : null;
+    const hasChoices = wait !== null && wait.choices.length > 0;
+    const selectedChoice = hasChoices ? wait.choices.find(({ id }) => id === shown) : undefined;
+    const note = props.draft?.note ?? '';
+    const noValueNeeded = props.waitForYou && props.contract === undefined && !hasChoices;
+    const canUse = hasChoices ? selectedChoice !== undefined && (!selectedChoice.requireNote || note.trim().length > 0)
+        && (props.contract === undefined || valid) : valid || noValueNeeded;
+    const blocked = props.pending === true || props.readOnly === true || props.disabled === true || props.generation !== undefined;
+    const stopDisabled = props.pending === true || props.readOnly === true || props.disabled === true;
+    const waitStop = props.waitForYou && props.waitIdentity?.onStop !== undefined;
     const generatePrimary = !props.waitForYou && !valid && props.draft === undefined && props.canGenerate !== false;
     const readiness = classifyWorkflowHoldV1({ lifecycle: props.lifecycle ?? 'waiting_for_review',
         isCurrent: props.isCurrent ?? true, progress: props.progress });
     const held = readiness !== 'resolved';
-    const fields = simpleFields(props.contract);
+    const projection = projectWorkflowResultFields(props.contract);
+    const fields = projection.kind === 'fields' && props.contract?.kind === 'json' ? props.contract.schema.properties ?? {} : null;
     // A hold that asks for one value speaks of one (DESIGN-17 R10); a decision or plain value is one too.
     const singleField = fields === null || Object.keys(fields).length === 1;
     const editing = supplied || (props.waitForYou && !noValueNeeded && held && !props.readOnly);
     const changed = props.contentRevision !== revision;
+    // Opening Edit is not an edit: provenance speaks only once the draft differs from what it was seeded with.
+    const draftEdited = props.draft !== undefined && (shown === undefined || !sameStrictJsonValue(shown, reading.value));
     const plan = !props.waitForYou && props.contract?.kind === 'json' && shown !== undefined ? readWorkflowPlanResult(shown) : null;
     const planValue = plan !== null && valid ? shown : undefined;
     const issues = validation && !validation.ok ? validation.issues ?? [] : [];
+    // A held result whose source is known is headed by that source (lab 1105 R1); without one it reads under the
+    // settled result's own header, its Copy beside "Result", so there is one result anatomy (FIN-DESIGN-ACCEPT-4 B).
+    const sourceHeadsValue = held && !props.waitForYou && !editing && Boolean(props.resultSourceLabel);
     const title = props.waitForYou ? props.waitIdentity ? props.waitIdentity.title : t('workflows.review.waitTitle') : editing ? t('workflows.review.editsTitle')
-        : plan ? t('workflows.review.planTitle') : valid ? t('workflows.review.title') : t('workflows.review.noValue');
-    const updateText = (text: string) => props.onChangeDraft({ text, contentRevision: revision });
+        : plan ? t('workflows.review.planTitle') : !valid ? t('workflows.review.noValue') : sourceHeadsValue ? undefined : t('workflows.review.title');
+    const updateText = (text: string, rawTextValues?: Readonly<Record<string, string>>) => {
+        if (props.draft?.text === text && rawTextValues === props.draft?.rawTextValues) return;
+        props.onChangeDraft({ text, contentRevision: revision, editedAt: Date.now(), ...(rawTextValues ? { rawTextValues } : {}) });
+    };
     const showNewer = () => {
         if (props.pending === true) return;
         setReading({ value: props.progress.result, revision: props.contentRevision });
         props.onChangeDraft(undefined);
-        setKeptNewerRevision(null);
     };
     const use = async () => {
-        if (blocked || !held || (!valid && !noValueNeeded)) return;
+        if (blocked || !held || !canUse) return;
         await props.onComplete({ mode: 'use_result', expectedContentRevision: revision,
-            ...(supplied && shown !== undefined && !noValueNeeded ? { value: shown } : {}) });
+            ...(selectedChoice ? { value: selectedChoice.id, ...(note.trim() ? { note: note.trim() } : {}) }
+                : supplied && shown !== undefined && !noValueNeeded ? { value: shown } : {}) });
+    };
+    const withdraw = async () => {
+        if (blocked || !held || !props.waitForYou) return;
+        await props.onComplete({ mode: 'withdraw', expectedContentRevision: revision });
     };
     const generate = async () => {
         if (blocked || !held || props.waitForYou || props.canGenerate === false) return;
@@ -234,17 +328,19 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     };
     const seedEdit = () => { if (!blocked) updateText(serializeWorkflowReviewValue(reading.value, props.contract)); };
     const valueObject = objectValue(shown) ?? {};
-    const definitions = fields === null ? [] : Object.entries(fields).map(([name, schema]) => ({ name,
-        valueType: schema.type === 'integer' ? 'number' as const : schema.type as 'string' | 'number' | 'boolean',
-        required: props.contract?.kind === 'json' && props.contract.schema.required?.includes(name) === true,
-        ...(schema.description ? { description: schema.description } : {}) }));
+    const definitions = projection.kind !== 'fields' ? [] : projection.fields.map((field) => ({ name: field.name,
+        valueType: field.type === 'list' ? 'json' as const : field.type === 'text' || field.type === 'choice' ? 'string' as const : field.type,
+        required: field.required,
+        ...(field.description ? { description: field.description } : {}) }));
     const projected = projectWorkflowRunInputFields({ inputs: definitions, values: valueObject });
-    const changeField = (name: string, value: JsonValue | undefined) => {
+    const changeField = (name: string, value: JsonValue | undefined, rawText?: string) => {
         if (blocked) return;
         touch(name);
         const next = { ...valueObject };
         if (value === undefined) delete next[name]; else next[name] = value;
-        updateText(JSON.stringify(next, null, 2));
+        const rawTextValues = { ...props.draft?.rawTextValues };
+        if (rawText === undefined) delete rawTextValues[name]; else rawTextValues[name] = rawText;
+        updateText(JSON.stringify(next, null, 2), rawTextValues);
     };
     // The result contract supplies choices; structured decisions retain their full JSON/reason editor.
     const decisionChoices = props.contract?.kind === 'decision' && (shown === undefined || typeof shown === 'string')
@@ -261,7 +357,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
         ? t(shown === undefined || shown === '' ? 'workflows.issue.missing_required_input' : 'workflows.issue.invalid_input') : null;
     // One message per state: the field names its own problem; the primary says only why it is blocked.
     const hasFieldError = fieldForm ? projected.some((field) => fieldErrorOf(field) !== null) : valueError !== null;
-    const validationReadout = editing && !valid && !noValueNeeded
+    const validationReadout = editing && !valid && !noValueNeeded && !hasChoices
         ? hasFieldError ? t('workflows.review.invalid') : props.waitForYou ? t(singleField ? 'workflows.review.enterValue' : 'workflows.review.enterValues') : null
         : null;
     const decisionEditor = decisionChoices === null ? null : decisionChoices.length >= 2 && decisionChoices.length <= 4
@@ -273,56 +369,133 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
             itemTrigger={{ title: t('workflows.input.result'), subtitle: valueError ?? undefined, itemProps: { disabled: blocked } }}
             items={decisionChoices.map((value) => ({ id: value, title: value }))}
             selectedId={typeof shown === 'string' ? shown : null} onSelect={selectDecision} />;
-    const primaryAction = held && !props.readOnly ? <SectionContentRow testID={`${prefix}-primary`} showDivider={false}>
-        <View style={styles.actions}>
+    // The label says what happens, so the choice needs no paragraph; its accessible hint keeps the detail.
+    const quietActions = !props.readOnly && held && !props.waitForYou && !props.generation ? <View testID={`${prefix}-quiet-actions`} style={styles.quietActions}>
+        {editing || shown === undefined ? null : <RoundButton testID={`${prefix}-edit`} size="small" display="inverted"
+            title={t('common.edit')} accessibilityLabel={t('workflows.review.editResult')} disabled={blocked} onPress={seedEdit} />}
+        {editing ? <RoundButton testID={`${prefix}-cancel`} size="small" display="inverted"
+            title={t('common.cancel')} disabled={blocked} onPress={() => { if (!blocked) props.onChangeDraft(undefined); }} /> : null}
+        {props.onDiscuss ? <RoundButton testID={`${prefix}-discuss`} size="small" display="inverted"
+            title={t('workflows.review.discuss')} accessibilityHint={t('workflows.review.discussBody')}
+            disabled={props.pending} onPress={props.onDiscuss} /> : null}
+    </View> : null;
+    // Generate commits and continues without asking again: unlike the quiet words it states its consequence (lab H1).
+    const generateRow = !props.readOnly && held && !editing && !props.waitForYou && !props.generation && props.canGenerate !== false && !generatePrimary
+        ? <Item title={t('workflows.review.generate')} subtitle={props.parentPaused ? t('workflows.review.startsResume') : t('workflows.review.generateBody')}
+            // Its button moves under the words on a narrow row, as the plan rows' do, rather than squeeze them a letter per line.
+            showChevron={false} accessoryLayout="adaptive" rightElement={<RoundButton testID={`${prefix}-generate`} size="small" display="secondary"
+                title={t('workflows.review.generateShort')} accessibilityLabel={t('workflows.review.generate')}
+                disabled={blocked} onPress={generate} />} /> : null;
+    const primaryAction = props.generation && !props.readOnly ? <View testID={`${prefix}-primary`} style={styles.decision}>
+        {props.generation.onStop ? <RoundButton testID={`${prefix}-stop-generation`} size="normal" display="secondary"
+            title={t('common.stop')} disabled={stopDisabled} loading={props.pending}
+            onPress={async () => { if (!stopDisabled) await props.generation?.onStop?.(); }} /> : null}
+    </View> : held && !props.readOnly ? <View testID={`${prefix}-primary`} style={styles.decision}>
+        {/* A Wait's two decisions sit side by side, the lab's Approve beside Deny (U8 R4 A2): go on, or stop the run. */}
+        <View style={waitStop ? styles.decisionPair : null}>
             <RoundButton testID={`${prefix}-${generatePrimary ? 'generate' : 'use'}`} size="normal"
                 // Pending is busy, not unavailable: the primary keeps its look with the spinner in it.
-                disabled={props.pending !== true && (blocked || (!generatePrimary && !valid && !noValueNeeded))} loading={props.pending} titleNumberOfLines="complete"
-                title={generatePrimary ? t('workflows.review.generate') : props.waitForYou ? noValueNeeded ? t('workflows.review.continue') : t(singleField ? 'workflows.review.useValue' : 'workflows.review.useValues')
+                disabled={props.pending !== true && (blocked || (!generatePrimary && !canUse))} loading={props.pending} titleNumberOfLines="complete"
+                title={generatePrimary ? t('workflows.review.generate') : hasChoices ? t('tools.askUserQuestion.submit') : props.waitForYou ? props.waitIdentity?.primaryLabel
+                    ?? (noValueNeeded ? t('workflows.review.continue') : t(singleField ? 'workflows.review.useValue' : 'workflows.review.useValues'))
                     : plan ? t('workflows.review.usePlan') : t('workflows.review.useResult')}
-                onPress={generatePrimary ? generate : use} />
+                onPress={generatePrimary ? generate : use}
+                {...(waitStop ? { style: styles.decisionPairPrimary } : {})} />
+            {waitStop ? <RoundButton testID={`${prefix}-stop-wait`} size="normal" display="secondary" title={t('common.stop')}
+                disabled={stopDisabled} onPress={async () => { if (!stopDisabled) await props.waitIdentity?.onStop?.(); }} /> : null}
+        </View>
             {validationReadout ? <Text testID={`${prefix}-validation`} style={[hasFieldError ? styles.error : styles.secondary, styles.footnote]}
                 accessibilityRole={hasFieldError ? 'alert' : undefined}>{validationReadout}</Text> : null}
-            {!noValueNeeded ? <Text style={[styles.secondary, styles.footnote]}>{generatePrimary ? props.parentPaused ? t('workflows.review.startsResume')
+            {props.waitForYou && props.waitIdentity?.consequence ? <Text style={[styles.secondary, styles.footnote]}>{props.waitIdentity.consequence}</Text>
+                : !noValueNeeded ? <Text style={[styles.secondary, styles.footnote]}>{generatePrimary ? props.parentPaused ? t('workflows.review.startsResume')
                 : t('workflows.review.generateBody') : plan ? t('workflows.review.usePlanBody') : t('workflows.review.useBody')}</Text> : null}
-            {editing && !props.waitForYou ? <RoundButton testID={`${prefix}-cancel`} size="small" display="inverted"
-                title={t('common.cancel')} disabled={blocked} onPress={() => { if (!blocked) props.onChangeDraft(undefined); }} /> : null}
-            {props.parentPaused ? <Text style={styles.secondary}>{t('workflows.review.acceptedPaused')}</Text> : null}
+            {props.waitForYou ? <View style={styles.quietActions}>
+                <RoundButton testID={`${prefix}-wait-withdraw`} size="small" display="inverted" title={t('workflows.review.withdrawWait')}
+                    disabled={blocked} onPress={withdraw} />
+            </View> : null}
+            {quietActions}
+            {generateRow ? <ListPresentationProvider value="page" pageInsets="contained">{generateRow}</ListPresentationProvider> : null}
+            {waitStop && props.waitIdentity?.stopConsequence
+                ? <Text style={[styles.secondary, styles.footnote]}>{props.waitIdentity.stopConsequence}</Text> : null}
+    </View> : null;
+    // The state line says it needs the person; the sheet stays neutral so the result reads as content
+    // (lab round 1105 R1). Copy and the full reading sit on the value's own line.
+    const headerActions = shown === undefined || editing ? null : <View style={styles.headerActions}>
+        <IconButton testID={`${prefix}-copy`} variant="plain" iconName="copy" accessibilityLabel={t('common.copy')} tooltip={t('common.copy')}
+            onPress={() => { void writeClipboard(serializeWorkflowReviewValue(shown, props.contract)); }} />
+        {/* A sheet reads the whole value already (its header offers the step itself): no second expand glyph there. */}
+        {props.fillHeight === true ? null : <IconButton testID={`${prefix}-show-full`} variant="plain" iconName="arrows-out"
+            accessibilityLabel={t(plan ? 'workflows.review.showFullPlan' : 'workflows.review.showFullResult')}
+            tooltip={t(plan ? 'workflows.review.showFullPlan' : 'workflows.review.showFullResult')}
+            onPress={() => setFullValue({ value: shown, blockKind: props.progress.blockKind, contract: props.contract, testIDPrefix: `${prefix}-full` })} />}
+    </View>;
+    const heldReading = held && !props.waitForYou && !editing;
+    const stateLine = heldReading ? <View testID={`${prefix}-state`} style={styles.stateLine}>
+        <Icon name="hand" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />
+        <Text variant="body" emphasis="semiBold" style={styles.stateWord}>{describeWorkflowInvocationLifecycle('waiting_for_review').label}</Text>
+        <Text variant="body" style={styles.secondary}>{t('workflows.review.heldConsequence')}</Text>
+    </View> : null;
+    // The value's own head row (lab 1105 R1): where it came from, with Copy and Expand, inside the sheet it heads.
+    const valueHead = sourceHeadsValue ? <SectionContentRow testID={`${prefix}-value-head`}>
+        <View style={styles.valueHead}>
+            <Text testID={`${prefix}-source`} variant="meta" numberOfLines={1} style={styles.valueSource}>{props.resultSourceLabel}</Text>
+            {headerActions}
         </View>
     </SectionContentRow> : null;
-    // The hold card is one page section: its title and state line above, one sheet that carries the
-    // shared needs-you ring and tint while the hold waits (07 §3 "Status quiet, one tone owner").
-    const body = <ListPresentationProvider value="page"><ItemGroup title={title} description={props.waitForYou
+    // Contained: the sheet shares its edges with the state line and the decision above and below it.
+    const body = <ListPresentationProvider value="page" pageInsets="contained">{stateLine}<ItemGroup constrainToContentWidth={false} {...(title === undefined ? { header: 'none' as const } : { title })}
+            {...(sourceHeadsValue ? {} : { action: headerActions })} description={props.waitForYou
             ? props.waitIdentity ? props.waitIdentity.title === undefined ? undefined
-                : [props.waitIdentity.subtitle, t('workflows.review.waitTitle')].filter(Boolean).join(' · ') : t('workflows.review.waitBody')
-            : editing ? t('workflows.review.editsBody') : held ? t('workflows.review.heldBody') : undefined}
-            containerStyle={held ? workStatusSurfaceStyle('attention') : undefined}>
+                : props.waitIdentity.waitingLabel ?? [props.waitIdentity.subtitle, t('workflows.review.waitTitle')].filter(Boolean).join(' · ') : t('workflows.review.waitBody')
+            : editing ? t('workflows.review.editsBody') : undefined}>
+            {valueHead}
             {props.waitForYou && props.waitIdentity ? <SectionContentRow>
                 {/* The card's head, as the lab's hold header reads: what is asked first, then what waiting means. */}
                 <View style={styles.head}>
-                    {props.waitIdentity.prompt ? <MarkdownView testID={`${prefix}-wait-prompt`} markdown={props.waitIdentity.prompt} /> : null}
-                    <Text style={styles.secondary}>{t('workflows.review.waitBody')}</Text>
+                    {props.waitIdentity.prompt ? <MarkdownView testID={`${prefix}-wait-prompt`} markdown={props.waitIdentity.prompt} textStyle={styles.prompt} /> : null}
+                    {!wait?.settlement && (!props.waitIdentity.waitingLabel || props.waitIdentity.title === undefined)
+                        ? <Text style={styles.secondary}>{props.waitIdentity.waitingLabel ?? t('workflows.review.waitBody')}</Text> : null}
                 </View>
             </SectionContentRow> : null}
-            {changed && (!supplied || keptNewerRevision !== props.contentRevision) ? <SectionContentRow testID={`${prefix}-newer`}>
-                <Text accessibilityLiveRegion="polite">{t('workflows.review.newer')}</Text>
+            {props.waitForYou && props.waitIdentity?.previousResult
+                ? <WorkflowReviewValue {...props.waitIdentity.previousResult} testIDPrefix={`${prefix}-previous-result`} /> : null}
+            {wait && (wait.waitKind || wait.links.length > 0 || hasChoices || wait.settlement) ? <SectionContentRow>
+                <WorkflowWaitPresentation wait={wait} testIDPrefix={`${prefix}-wait`} note={note} disabled={blocked}
+                    selectedId={selectedChoice?.id} onOpenResource={props.onOpenWaitResource}
+                    onSelect={held && !props.readOnly ? (id) => {
+                        if (!blocked && id !== selectedChoice?.id) updateText(serializeWorkflowReviewValue(id, props.contract));
+                    } : undefined}
+                    onNoteChange={(value) => {
+                        if (!blocked && props.draft) props.onChangeDraft({ ...props.draft, note: value, editedAt: Date.now() });
+                    }}
+                    settlementLabel={wait.settlement ? [wait.settlement.kind === 'withdrawn' ? t('workflows.review.withdrawnWait')
+                        : props.resultSourceLabel ?? t('tools.askUserQuestion.answered'), wait.settlement.finishedAt
+                            ? formatAsOfTime(Date.parse(wait.settlement.finishedAt)) : null].filter(Boolean).join(' · ') : undefined} />
+            </SectionContentRow> : null}
+            {changed ? <SectionContentRow testID={`${prefix}-newer`}>
+                <Text accessibilityLiveRegion="polite" style={styles.primary}>{t('workflows.review.newer')}</Text>
                 <View style={styles.actions}>{supplied ? <>
                     <RoundButton testID={`${prefix}-keep-edits`} title={t('workflows.review.keepMyEdits')} size="small"
-                        display="secondary" disabled={props.pending === true} onPress={() => { if (props.pending !== true) setKeptNewerRevision(props.contentRevision); }} />
+                        display="secondary" disabled={props.pending === true} onPress={() => {
+                            // Keep explicitly acknowledges this publication without replacing the person's bytes.
+                            if (props.pending !== true && props.draft) props.onChangeDraft({ ...props.draft, contentRevision: props.contentRevision });
+                        }} />
                     <RoundButton testID={`${prefix}-use-newer`} title={t('workflows.review.useNewer')} size="small"
                         display="inverted" disabled={props.pending === true} onPress={showNewer} />
                 </> : <RoundButton testID={`${prefix}-show-newer`} title={t('workflows.review.showNewer')} size="small"
                     display="secondary" disabled={props.pending === true} onPress={showNewer} />}</View>
             </SectionContentRow> : null}
-            {readiness === 'generate' ? <SectionContentRow testID={`${prefix}-generation-requested`}>
-                <Text accessibilityLiveRegion="polite">{t('workflows.review.generationRequested')}</Text>
+            {props.generation ? <SectionContentRow testID={`${prefix}-generation-running`}>
+                <Text accessibilityLiveRegion="polite" style={styles.primary}>{t('workflows.review.generatingAttempt', { attempt: props.generation.attempt })}</Text>
+            </SectionContentRow> : readiness === 'generate' ? <SectionContentRow testID={`${prefix}-generation-requested`}>
+                <Text accessibilityLiveRegion="polite" style={styles.primary}>{t('workflows.review.generationRequested')}</Text>
                 <Text style={styles.secondary}>{props.parentPaused ? t('workflows.review.startsResume')
                     : props.machineReachable === false ? t('workflows.review.waitingMachine', { machine: props.machineName ?? t('workflows.run.technical.machine') })
                         : t('workflows.review.generateBody')}</Text>
             </SectionContentRow> : null}
-            {editing && !noValueNeeded ? decisionEditor ?? (fields && fieldForm ? projected.map((field) => {
+            {hasChoices ? null : editing && !noValueNeeded ? decisionEditor ?? (fields && fieldForm ? projected.map((field) => {
                 const schema = fields[field.definition.name]!;
-                const label = workflowInputTitle(field.definition, schema);
+                const label = schema.title || workflowInputTitle(field.definition);
                 const id = `${prefix}-field-${field.definition.name}`;
                 const fieldError = fieldErrorOf(field);
                 if (field.definition.valueType === 'boolean') return <SegmentedChoiceItem key={field.definition.name}
@@ -349,36 +522,44 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 }
                 return <Item key={field.definition.name} title={label} subtitle={schema.description} showChevron={false}
                     accessoryLayout="stacked" rightElement={<FieldTextInput testID={id}
-                        value={formatWorkflowInputValue(valueObject[field.definition.name])}
+                        value={props.draft?.rawTextValues?.[field.definition.name] ?? formatWorkflowInputValue(valueObject[field.definition.name])}
                         accessibilityLabel={label} error={fieldError} editable={!blocked}
                         // Sized to its content: a one-line value is one line; only long text asks for room.
-                        multiline={field.definition.valueType === 'string' && isLongTextField(schema, valueObject[field.definition.name])}
+                        multiline={field.definition.valueType === 'json' || (field.definition.valueType === 'string' && isLongTextField(schema, valueObject[field.definition.name]))}
+                        monospace={field.definition.valueType === 'json'}
+                        growWithText
                         keyboardType={field.definition.valueType === 'number' ? 'numeric' : undefined}
                         onChangeText={(text) => {
                             const parsed = parseWorkflowInputTextDraft(field.definition, text);
-                            changeField(field.definition.name, parsed.invalid ? text : field.definition.valueType === 'string' ? text : parsed.value);
+                            changeField(field.definition.name, parsed.invalid ? text : field.definition.valueType === 'string' ? text : parsed.value, text);
                         }} />} />;
             }) : <Item title={t('workflows.input.result')} showChevron={false} accessoryLayout="stacked"
                 rightElement={<FieldTextInput testID={`${prefix}-editor`} value={props.draft?.text ?? serializeWorkflowReviewValue(reading.value, props.contract)}
                     onChangeText={(text) => { if (!blocked) { touch(VALUE_FIELD); updateText(text); } }} accessibilityLabel={t('workflows.input.result')}
-                    error={valueError} editable={!blocked} multiline monospace={props.contract !== undefined && props.contract.kind !== 'text'} />} />)
+                    error={valueError} editable={!blocked} multiline growWithText monospace={props.contract !== undefined && props.contract.kind !== 'text'} />} />)
                 : shown !== undefined ? <>
                     <View testID={`${prefix}-preview`} style={styles.preview}>
-                        <ScrollView testID={`${prefix}-preview-scroll`} style={styles.previewScroll} nestedScrollEnabled
-                            keyboardShouldPersistTaps="handled" onLayout={previewFades.onViewportLayout}
-                            onContentSizeChange={previewFades.onContentSizeChange} onScroll={previewFades.onScroll} scrollEventThrottle={16}>
-                            <WorkflowReviewValue value={shown} contract={props.contract} testIDPrefix={prefix} />
-                        </ScrollView>
-                        <ScrollEdgeFades color={held ? theme.colors.state.warning.background : theme.colors.surface.base}
+                        <WorkflowReviewValue value={shown} blockKind={props.progress.blockKind} contract={props.contract} testIDPrefix={prefix}
+                            scrollProps={{ testID: `${prefix}-preview-scroll`, style: props.primaryActionPlacement === 'footer' ? undefined : styles.previewScroll,
+                                onLayout: previewFades.onViewportLayout, onContentSizeChange: previewFades.onContentSizeChange,
+                                onScroll: previewFades.onScroll, scrollEventThrottle: 16 }} />
+                        {/* The fades are the sheet's own fill: the sheet stays neutral while held (lab 1105 R1). */}
+                        <ScrollEdgeFades color={theme.colors.edge.cardFill}
                             edges={previewFades.visibility} />
                     </View>
-                    <Item testID={`${prefix}-show-full`} title={t(plan ? 'workflows.review.showFullPlan' : 'workflows.review.showFullResult')}
-                        onPress={() => setFullValue({ value: shown, contract: props.contract, testIDPrefix: `${prefix}-full` })} />
                 </> : null}
-            {shown !== undefined && !editing ? <Item testID={`${prefix}-copy`} title={t('common.copy')}
-                subtitle={props.resultSourceLabel} copy={serializeWorkflowReviewValue(shown, props.contract)} showChevron={false} /> : null}
+            {!hasChoices && draftEdited && props.draft ? <SectionContentRow testID={`${prefix}-draft-provenance`}>
+                <Text variant="meta" style={styles.secondary}>{[t('workflows.review.editedNotUsed'),
+                    props.draft.editedAt === undefined ? null : formatAsOfTime(props.draft.editedAt)].filter(Boolean).join(' · ')}</Text>
+                {props.progress.result !== undefined ? <RoundButton testID={`${prefix}-show-agent-version`} size="small" display="inverted"
+                    title={t('workflows.review.showAgentVersion')}
+                    onPress={() => { if (props.progress.result !== undefined) setFullValue({ value: props.progress.result, contract: props.contract, testIDPrefix: `${prefix}-full` }); }} /> : null}
+            </SectionContentRow> : null}
+            {shown !== undefined && !editing && !heldReading && !wait?.settlement && props.resultSourceLabel ? <SectionContentRow testID={`${prefix}-source`}>
+                <Text style={styles.secondary}>{props.resultSourceLabel}</Text>
+            </SectionContentRow> : null}
             {plan?.proposal !== undefined && props.planProposalPreview ? <SectionContentRow>
-                <Text>{t('workflows.review.proposal')}</Text>{props.planProposalPreview}
+                <Text style={styles.primary}>{t('workflows.review.proposal')}</Text>{props.planProposalPreview}
             </SectionContentRow> : null}
             {props.startedPlanRunId ? <Item title={t('workflows.review.planStarted')} showChevron={false}
                 rightElement={props.onOpenPlanRun ? <RoundButton testID={`${prefix}-open-plan-run`} size="small" display="secondary"
@@ -392,17 +573,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 <Text testID={`${prefix}-action-error`} style={styles.error}
                     {...resolveHappierStateAnnouncement(props.problem.accessibilitySemantics)}>{props.problem.message}</Text>
             </SectionContentRow> : null}
-            {props.primaryActionPlacement !== 'footer' ? primaryAction : null}
-            {!props.readOnly && held && !editing && !props.waitForYou ? <Item title={t('workflows.review.editResult')} showChevron={false}
-                rightElement={<RoundButton testID={`${prefix}-edit`} title={t('common.edit')} size="small" display="secondary" disabled={blocked} onPress={seedEdit} />} /> : null}
-            {!props.readOnly && held && !props.waitForYou && props.canGenerate !== false && !generatePrimary ? <Item title={t('workflows.review.generate')}
-                subtitle={props.parentPaused ? t('workflows.review.startsResume') : t('workflows.review.generateBody')} showChevron={false}
-                accessoryLayout="adaptive" rightElement={<RoundButton testID={`${prefix}-generate`} title={t('workflows.review.generate')}
-                    titleNumberOfLines="complete" size="small" display={!valid && !editing ? 'default' : 'secondary'} disabled={blocked} onPress={generate} />} /> : null}
-            {!props.readOnly && held && !props.waitForYou && props.onDiscuss ? <Item title={t('workflows.review.discuss')}
-                subtitle={t('workflows.review.discussBody')} showChevron={false}
-                rightElement={<RoundButton testID={`${prefix}-discuss`} title={t('workflows.review.discuss')} size="small" display="inverted"
-                    disabled={props.pending} onPress={props.onDiscuss} />} /> : null}
+            {props.primaryActionPlacement !== 'footer' && primaryAction !== null ? <SectionContentRow showDivider={false}>{primaryAction}</SectionContentRow> : null}
             {!props.readOnly && planValue !== undefined && props.onRunPlan && props.planProposalValid === true && !props.startedPlanRunId ? <Item
                 title={t(props.earlierPlanRunId ? 'workflows.review.runNewProposal' : 'workflows.review.runPlan')} subtitle={t('workflows.review.runPlanBody')} showChevron={false} accessoryLayout="adaptive"
                 rightElement={<RoundButton testID={`${prefix}-plan-run`} title={t(props.earlierPlanRunId ? 'workflows.review.runNewProposal' : 'workflows.review.runPlan')} titleNumberOfLines="complete" size="small" display="secondary" disabled={blocked}
@@ -412,10 +583,21 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 rightElement={<RoundButton testID={`${prefix}-plan-edit`} title={t('common.edit')} size="small" display="secondary" disabled={blocked}
                     onPress={async () => { if (!blocked) await props.onEditPlan?.(planValue, revision); }} />} /> : null}
         </ItemGroup></ListPresentationProvider>;
-    const filledFooter = props.primaryActionPlacement === 'footer' && !props.waitForYou;
-    return <View testID={prefix} style={[styles.root, filledFooter ? styles.filled : null]}>
-        {filledFooter ? <ScrollView testID={`${prefix}-scroll`} style={styles.filled}
-            keyboardShouldPersistTaps="handled">{body}</ScrollView> : body}
-        {props.primaryActionPlacement === 'footer' ? primaryAction : null}
+    // A sheet sizes a Wait to its content and scrolls it as a whole; a pane pins every decision.
+    const scrolls = props.primaryActionPlacement === 'footer' && (!props.waitForYou || props.fillHeight !== true);
+    // Pinned decisions never take more of the card than they leave the result they decide on: past that (a
+    // phone at a large text size) they scroll after it, so the result and every choice stay reachable.
+    const footerCrowds = scrolls && cardHeight > 0 && footerHeight * 2 > cardHeight;
+    const fill = props.fillHeight === true ? styles.filled : styles.fitted;
+    const footer = props.primaryActionPlacement === 'footer' && primaryAction !== null
+        ? <View onLayout={scrolls ? onFooterLayout : undefined}>{primaryAction}</View> : null;
+    return <View testID={prefix} style={[styles.root, scrolls ? fill : null]} onLayout={scrolls ? onCardLayout : undefined}>
+        {/* One parent for the value whether it scrolls or sits in its sheet at its own height: a width change that
+            moves the card between a pane and a phone sheet keeps the field being edited, its selection and focus. */}
+        <ScrollView testID={scrolls ? `${prefix}-scroll` : undefined} style={scrolls ? fill : styles.unscrolled} scrollEnabled={scrolls}
+            // The body under a pane's header: its scroll drives that header's shade.
+            onScroll={scrolls && paneHeaderScroll ? (event) => paneHeaderScroll.reportTopDistance(event.nativeEvent.contentOffset.y) : undefined}
+            scrollEventThrottle={16} keyboardShouldPersistTaps="handled">{body}{props.belowResult}{footerCrowds ? footer : null}</ScrollView>
+        {footerCrowds ? null : footer}
     </View>;
 }

@@ -1,15 +1,17 @@
+import { ConnectedAccountDirectExportProjectionV1Schema } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { PrivateLabelReadV1Schema } from '../../crypto/privateLabelSchemaV1.js';
 
 import { TeamCredentialSourceBindingV1Schema } from './sourceBindingV1.js';
 import {
   TeamCredentialBrokerPlacementV1Schema,
   TeamCredentialBrokerPresentationV1Schema,
-  TeamCredentialDisclosureCeilingV1Schema,
+  TeamCredentialDeliveryPolicyV1Schema,
   TeamCredentialResourceAdministrationCapabilitiesV1Schema,
   TeamCredentialResourceRecoveryActionV1Schema,
 } from './resourceV1.js';
-import { TeamCredentialResourceReadinessV1Schema } from './readinessV1.js';
+import { TeamCredentialResourceReadinessV1Schema } from './resourceReadinessV1.js';
 import {
   QualifiedConnectedAccountPurposeBindingAccountTargetV1Schema,
   QualifiedConnectedAccountPurposeBindingGroupTargetV1Schema,
@@ -56,10 +58,11 @@ export type TeamCredentialSourceResourceListInputV1 = z.infer<
  */
 export const TeamCredentialSourceResourceAdministrationV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1), z.maxLength(256)),
-  displayName: z.string().check(z.trim(), z.minLength(1), z.maxLength(120)),
+  displayName: PrivateLabelReadV1Schema,
   enabled: z.boolean(),
   revision: z.number().check(z.int(), z.nonnegative()),
-  disclosureCeiling: TeamCredentialDisclosureCeilingV1Schema,
+  deliveryPolicy: TeamCredentialDeliveryPolicyV1Schema,
+  directExportFailure: ConnectedAccountDirectExportProjectionV1Schema.shape.directExportFailure,
   brokerPlacement: z.nullable(TeamCredentialBrokerPlacementV1Schema),
   brokerPresentation: TeamCredentialBrokerPresentationV1Schema,
   readiness: TeamCredentialResourceReadinessV1Schema,
@@ -153,6 +156,7 @@ export const TeamCredentialSourceCandidateV1Schema = lazyZodSchema(() => z.stric
   memberCount: z.nullable(z.number().check(z.int(), z.nonnegative())),
   /** Whether this exact source can safely export recipient-owned direct material. */
   directExportSupport: z._default(z.enum(['supported', 'mixed', 'unsupported']), 'unsupported'),
+  directExportFailure: ConnectedAccountDirectExportProjectionV1Schema.shape.directExportFailure,
   /**
    * The resource in this Team that already offers this exact source, if one
    * does. Offering the same source twice would give the Team two competing

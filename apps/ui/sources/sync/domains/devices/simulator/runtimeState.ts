@@ -1,9 +1,11 @@
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
-    SimulatorDeviceResourceV1,
+    SimulatorDeviceResourceV1} from '@happier-dev/protocol/devices/simulator/v1';
+import type {
     SimulatorPreviewActionResultV1,
     SimulatorPreviewActionV1,
     SimulatorPreviewSnapshotV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/devices/simulator/runtimeV1';
 
 import {
     reduceSimulatorPreviewState,
@@ -13,6 +15,7 @@ import {
 export type SimulatorPreviewDaemonState = Readonly<{
     generatedAt: number | null;
     refreshState: 'idle' | 'refreshing' | 'error';
+    snapshotFailure?: ActionExecuteFailure;
     resources: readonly SimulatorDeviceResourceV1[] | null;
     previewStatesBySimulatorId: Readonly<Record<string, SimulatorPreviewState | undefined>>;
     diagnostics: readonly unknown[];
@@ -39,6 +42,8 @@ export function applySimulatorPreviewDaemonRefreshStarted(
     state: SimulatorPreviewDaemonState,
     generatedAt: number,
 ): SimulatorPreviewDaemonState {
+    // Keep the last failure visible until a snapshot actually recovers.
+    if (state.refreshState === 'error') return state;
     return {
         ...state,
         generatedAt,
@@ -49,11 +54,17 @@ export function applySimulatorPreviewDaemonRefreshStarted(
 export function applySimulatorPreviewDaemonRefreshFailed(
     state: SimulatorPreviewDaemonState,
     generatedAt: number,
+    snapshotFailure?: ActionExecuteFailure,
 ): SimulatorPreviewDaemonState {
+    if (state.refreshState === 'error') {
+        if (!snapshotFailure || state.snapshotFailure === snapshotFailure) return state;
+        return { ...state, snapshotFailure };
+    }
     return {
         ...state,
         generatedAt,
         refreshState: 'error',
+        ...(snapshotFailure ? { snapshotFailure } : {}),
     };
 }
 
@@ -61,11 +72,21 @@ export function applySimulatorPreviewDaemonSnapshot(
     state: SimulatorPreviewDaemonState,
     snapshot: SimulatorPreviewSnapshotV1,
 ): SimulatorPreviewDaemonState {
+    let resources: SimulatorPreviewDaemonState['resources'] = snapshot.resources;
+    if (snapshot.refreshState === 'error') {
+        resources = state.resources;
+        if (snapshot.resources.length > 0) {
+            const observedResources = new Map((state.resources ?? []).map(resource => [resource.simulatorId, resource]));
+            for (const resource of snapshot.resources) observedResources.set(resource.simulatorId, resource);
+            resources = [...observedResources.values()];
+        }
+    }
+    const { snapshotFailure: _previousFailure, ...previous } = state;
     return {
-        ...state,
+        ...previous,
         generatedAt: snapshot.generatedAt,
         refreshState: snapshot.refreshState,
-        resources: snapshot.resources,
+        resources,
         diagnostics: snapshot.diagnostics,
     };
 }

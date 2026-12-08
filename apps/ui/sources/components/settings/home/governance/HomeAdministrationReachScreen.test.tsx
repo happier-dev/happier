@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance/errors';
 
 /** Imported from their own testkit modules, as `HomeAdministrationEmailScreen.test.tsx` explains. */
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -15,6 +16,7 @@ import {
     installHomeGovernanceBoundaries,
     waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 
@@ -91,6 +93,8 @@ async function renderReach(serverId: string) {
 }
 
 beforeEach(async () => {
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
     resetHomeSettingsEngineForTests();
     resetHomeSettingsSnapshotsForTests();
     const { resetHomeGovernanceSnapshotsForTests } = await import('@/sync/store/home/governance/homeGovernanceSnapshots');
@@ -104,18 +108,15 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationReachScreen', () => {
-    it('uses the Action Ask policy for retiring direct connections without a caller dialog', async () => {
+    it('requires an explicit enrolled hosting Machine before showing Relay operations', async () => {
         const home = await addHome();
         harness.answer(home, SETTINGS_GET, { body: reachSettings() });
         harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
-        await harness.requireUiApproval(home, 'home.reachability.iroh.set');
         const screen = await renderReach(home);
-        const { Modal } = await import('@/modal');
-        await act(async () => { void screen.findByTestId('home-reach-iroh-switch')?.props.onValueChange(false); });
-        await waitForHomeGovernance(() => expect(harness.artifacts(home).list()).toHaveLength(1));
-        expect(harness.requestsFor(IROH_SET)).toHaveLength(0);
-        expect(Modal.confirm).not.toHaveBeenCalled();
+        expect(screen.findByTestId('home-relay-hosting-machine')).not.toBeNull();
+        expect(screen.findByTestId('home-relay-selected-controls')).toBeNull();
     });
+
     it.each(['owner', 'admin'] as const)('offers public-link configuration only to the Home %s', async (role) => {
         const projection = homeGovernanceProjectionFixture();
         const home = await addHome({
@@ -212,8 +213,58 @@ describe('HomeAdministrationReachScreen', () => {
         expect(screen.findByTestId('home-reach-retry')).toBeNull();
     });
 
-    it('asks before retiring direct connections and only then turns them off', async () => {
+    it.each([
+        { code: 'home_governance_forbidden', status: 403, companionMessage: 'homeGovernance.forbiddenBody' },
+        { code: 'temporarily_unavailable', status: 503, companionMessage: null },
+    ])('presents the settings and reachability read refusals with one recovery ($code)', async ({ code, status, companionMessage }) => {
         const home = await addHome();
+        harness.answer(home, SETTINGS_GET, { status: 503, body: { error: 'temporarily_unavailable' } });
+        harness.answer(home, REACH_GET, { status, body: { error: code } });
+        const { resetHomeGovernanceEngineForTests } = await import('@/sync/engine/home/governance/homeGovernanceEngine');
+        resetHomeGovernanceEngineForTests();
+        const screen = await renderScreen(<HomeAdministrationReachScreen serverId={home} />);
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(SETTINGS_GET)).toHaveLength(1);
+            expect(harness.requestsFor(REACH_GET)).toHaveLength(1);
+            expect(screen.getTextContent()).toContain('homeGovernance.unavailableBody');
+            if (companionMessage) expect(screen.getTextContent()).toContain(companionMessage);
+        });
+        expect(screen.getTextContent().split('homeGovernance.unavailableBody')).toHaveLength(2);
+        expect(collectRenderedTestIds(screen.tree.toJSON()).filter(id => id.endsWith('-retry'))).toEqual(['home-reach-retry']);
+        harness.answer(home, SETTINGS_GET, { body: reachSettings() });
+        harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
+        await screen.pressByTestIdAsync('home-reach-retry');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-reach-iroh')).not.toBeNull());
+    });
+
+    it.each([
+        { code: 'invalid_home_input', title: 'homeGovernance.changeFailedTitle', body: 'homeGovernance.invalidRead' },
+        { code: 'home_governance_forbidden', title: 'homeGovernance.changeFailedTitle', body: 'homeGovernance.errorForbidden' },
+        { code: 'home_iroh_not_available', title: 'homeGovernance.changeFailedTitle', body: 'homeGovernance.reach.irohChangeUnavailable' },
+        { code: 'home_iroh_needs_public_address', title: 'homeGovernance.reach.irohNeedsAddressTitle', body: 'homeGovernance.reach.irohNeedsAddressBody' },
+        { code: 'home_settings_revision_conflict', title: 'homeGovernance.changeFailedTitle', body: 'homeGovernance.reach.conflict' },
+    ] as const)('presents the direct connection refusal $code without repeating the change', async ({ code, title, body }) => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, { body: reachSettings() });
+        harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
+        harness.answer(home, IROH_SET, { status: homeGovernanceErrorHttpStatusV1(code), body: { error: code } });
+        const screen = await renderReach(home);
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        vi.mocked(Modal.alertAsync).mockClear();
+
+        await act(async () => {
+            await screen.findByTestId('home-reach-iroh-switch')?.props.onValueChange(false);
+        });
+        await waitForHomeGovernance(() => expect(Modal.alertAsync).toHaveBeenCalledWith(title, body));
+        expect(Modal.alertAsync).toHaveBeenCalledTimes(1);
+        expect(harness.requestsFor(IROH_SET)).toHaveLength(1);
+        expect(screen.findByTestId('home-reach-iroh-switch')?.props.value).toBe(true);
+    });
+
+    it('confirms an explicit Ask policy locally before retiring direct connections', async () => {
+        const home = await addHome();
+        await harness.requireUiApproval(home, 'home.reachability.iroh.set');
         harness.answer(home, SETTINGS_GET, { body: reachSettings() });
         harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
         harness.answer(home, IROH_SET, {
@@ -228,6 +279,7 @@ describe('HomeAdministrationReachScreen', () => {
         });
         expect(Modal.confirm).toHaveBeenCalledOnce();
         expect(harness.requestsFor(IROH_SET)).toHaveLength(0);
+        expect(harness.artifacts(home).list()).toHaveLength(0);
 
         vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
         await act(async () => {
@@ -236,6 +288,33 @@ describe('HomeAdministrationReachScreen', () => {
         await waitForHomeGovernance(() => expect(harness.requestsFor(IROH_SET)).toHaveLength(1));
         expect(harness.requestsFor(IROH_SET)[0]?.input).toEqual({ mode: 'disabled' });
         await waitForHomeGovernance(() => expect(screen.findByTestId('home-reach-iroh-switch')?.props.value).toBe(false));
+    });
+
+    it('keeps the current Reach snapshot when a write admitted by retired credentials answers late', async () => {
+        const home = await addHome();
+        const reach = homeReachabilityFixture();
+        const pending = createDeferred<void>();
+        harness.answer(home, SETTINGS_GET, { body: reachSettings() });
+        harness.answer(home, REACH_GET, { body: reach });
+        harness.answer(home, IROH_SET, {
+            body: homeReachabilityFixture({ iroh: { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } }),
+            respondAfter: pending.promise,
+        });
+        const screen = await renderReach(home);
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        await act(async () => {
+            screen.findByTestId('home-reach-iroh-switch')?.props.onValueChange(false);
+        });
+        await waitForHomeGovernance(() => expect(harness.requestsFor(IROH_SET)).toHaveLength(1));
+        try {
+            await act(async () => { await harness.switchAccount(home, 'another-account'); });
+            await act(async () => { await harness.switchAccount(home, `account-${home}`, { currentAccount: true }); });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('home-reach-iroh-switch')?.props.value).toBe(true));
+        } finally {
+            await act(async () => { pending.resolve(); });
+        }
+        expect(screen.findByTestId('home-reach-iroh-switch')?.props.value).toBe(true);
     });
 
     it('names each deployment-fixed key once, as a code chip, never as caption text', async () => {

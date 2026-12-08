@@ -1,155 +1,39 @@
-import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
-import { log } from "@/utils/logging/log";
-import { sessionCacheCounter, databaseUpdatesSkippedCounter, recordPresenceFlushRetry } from "@/app/monitoring/metrics/index";
-import { isRetryableSqliteWriteError } from "@/storage/sqliteRetryClassifier";
-import { persistMachinePresence } from './persistMachinePresence';
-
 interface SessionCacheEntry {
     validUntil: number;
-    lastUpdateSent: number;
-    userId: string;
     sessionId: string;
     active: boolean;
 }
 
-interface MachineCacheEntry {
-    validUntil: number;
-    lastUpdateSent: number;
-    pendingUpdate: number | null;
-    userId: string;
-    active: boolean;
-}
-
-type ActivityValiditySeed = Readonly<{
-    userId: string;
-    active: boolean;
-    lastActiveAt: Date | null;
-}>;
-
-const DEFAULT_SHUTDOWN_FLUSH_TIMEOUT_MS = 5_000;
-
-function readShutdownFlushTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
-    const raw = env.HAPPIER_PRESENCE_SHUTDOWN_FLUSH_TIMEOUT_MS;
-    if (raw === undefined || raw.trim() === "") {
-        return DEFAULT_SHUTDOWN_FLUSH_TIMEOUT_MS;
-    }
-
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed < 0) {
-        return DEFAULT_SHUTDOWN_FLUSH_TIMEOUT_MS;
-    }
-
-    return parsed;
-}
-
+/**
+ * Session-scoped publisher activity observed at socket handshake, read by the
+ * retention rule so it never deletes a Session a live publisher just bound.
+ */
 class ActivityCache {
-    private sessionCache = new Map<string, SessionCacheEntry>();
-    private machineCache = new Map<string, MachineCacheEntry>();
-    private batchTimer: NodeJS.Timeout | null = null;
-    private dbFlushEnabled = false;
-    private flushInFlight: Promise<void> | null = null;
-    private dbFlushBackoffUntil = 0;
+    private sessionsById = new Map<string, Map<string, SessionCacheEntry>>();
     private nextCleanupAt = 0;
     
     // Cache TTL (30 seconds)
     private readonly CACHE_TTL = 30 * 1000;
     
-    // Only update DB if time difference is significant (30 seconds)
-    private readonly UPDATE_THRESHOLD = 30 * 1000;
-    
-    // Batch update interval (5 seconds)
-    private readonly BATCH_INTERVAL = 5 * 1000;
     private readonly CLEANUP_INTERVAL = 5 * 60 * 1000;
-    private readonly DB_FLUSH_BACKOFF_INTERVAL = 30 * 1000;
-
-    constructor() {}
-
-    private startBatchTimer(): void {
-        if (this.batchTimer) {
-            clearInterval(this.batchTimer);
-        }
-        
-        this.batchTimer = setInterval(() => {
-            this.flushPendingUpdates().catch(error => {
-                log({ module: 'session-cache', level: 'error' }, `Error flushing updates: ${error}`);
-            });
-        }, this.BATCH_INTERVAL);
-    }
-
-    enableDbFlush(): void {
-        if (this.dbFlushEnabled) return;
-        this.dbFlushEnabled = true;
-        this.startBatchTimer();
-    }
-
-    invalidateMachine(machineId: string): void {
-        this.machineCache.delete(machineId);
-    }
 
     seedSessionValidity(params: Readonly<{
         sessionId: string;
         userId: string;
         active: boolean;
-        lastActiveAt: Date | null;
     }>): void {
-        this.maybeCleanup(Date.now());
-        const cacheKey = `${params.sessionId}:${params.userId}`;
-        this.sessionCache.set(cacheKey, {
-            ...this.buildSeededSessionEntry(
-                params.sessionId,
-                params.userId,
-                {
-                    userId: params.userId,
-                    active: params.active,
-                    lastActiveAt: params.lastActiveAt,
-                },
-            ),
-        });
-    }
-
-    seedMachineValidity(params: Readonly<{
-        machineId: string;
-        userId: string;
-        active: boolean;
-        lastActiveAt: Date | null;
-    }>): void {
-        this.maybeCleanup(Date.now());
-        const existing = this.machineCache.get(params.machineId);
-        this.machineCache.set(params.machineId, {
-            ...this.buildSeededMachineEntry({
-                userId: params.userId,
-                active: params.active,
-                lastActiveAt: params.lastActiveAt,
-            }),
-            pendingUpdate: existing?.pendingUpdate ?? null,
-        });
-    }
-
-    private buildSeededSessionEntry(sessionId: string, userId: string, params: ActivityValiditySeed): SessionCacheEntry {
         const now = Date.now();
-        return {
+        this.maybeCleanup(now);
+        let entries = this.sessionsById.get(params.sessionId);
+        if (!entries) {
+            entries = new Map();
+            this.sessionsById.set(params.sessionId, entries);
+        }
+        entries.set(params.userId, {
             validUntil: now + this.CACHE_TTL,
-            lastUpdateSent: params.lastActiveAt?.getTime() ?? 0,
-            userId,
-            sessionId,
+            sessionId: params.sessionId,
             active: params.active,
-        };
-    }
-
-    private buildSeededMachineEntry(params: ActivityValiditySeed): MachineCacheEntry {
-        const now = Date.now();
-        return {
-            validUntil: now + this.CACHE_TTL,
-            lastUpdateSent: params.lastActiveAt?.getTime() ?? 0,
-            pendingUpdate: null,
-            userId: params.userId,
-            active: params.active,
-        };
-    }
-
-    private shouldBackoffDbFlush(error: unknown): boolean {
-        return isRetryableSqliteWriteError(error);
+        });
     }
 
     private maybeCleanup(now: number): void {
@@ -158,102 +42,11 @@ class ActivityCache {
         this.nextCleanupAt = now + this.CLEANUP_INTERVAL;
     }
 
-    async isSessionValid(sessionId: string, userId: string): Promise<boolean> {
-        const now = Date.now();
-        this.maybeCleanup(now);
-        const cacheKey = `${sessionId}:${userId}`;
-        const cached = this.sessionCache.get(cacheKey);
-        
-        // Check cache first
-        if (cached && cached.validUntil > now) {
-            sessionCacheCounter.inc({ operation: 'session_validation', result: 'hit' });
-            return true;
-        }
-        
-        sessionCacheCounter.inc({ operation: 'session_validation', result: 'miss' });
-        
-        // Cache miss - check database
-        try {
-            const session = await db.session.findUnique({
-                where: { id: sessionId },
-                select: { accountId: true, active: true, lastActiveAt: true },
-            });
-            // This cache records execution-publisher activity, not human access.
-            // Exact machine/session proof remains owned by sessionScopedBinding.
-            if (!session || session.accountId !== userId || !session.lastActiveAt) return false;
-            this.sessionCache.set(
-                cacheKey,
-                this.buildSeededSessionEntry(sessionId, userId, {
-                    userId,
-                    active: session.active,
-                    lastActiveAt: session.lastActiveAt,
-                }),
-            );
-            return true;
-        } catch (error) {
-            log({ module: 'session-cache', level: 'error' }, `Error validating session ${sessionId}: ${error}`);
-            return false;
-        }
-    }
-
-    async isMachineValid(machineId: string, userId: string): Promise<boolean> {
-        const now = Date.now();
-        this.maybeCleanup(now);
-        const cached = this.machineCache.get(machineId);
-        
-        // Check cache first
-        if (cached && cached.validUntil > now && cached.userId === userId) {
-            sessionCacheCounter.inc({ operation: 'machine_validation', result: 'hit' });
-            return true;
-        }
-        
-        sessionCacheCounter.inc({ operation: 'machine_validation', result: 'miss' });
-        
-        // Cache miss - check database
-        try {
-            const machine = await db.machine.findUnique({
-                where: {
-                    accountId_id: {
-                        accountId: userId,
-                        id: machineId
-                    }
-                }
-            });
-            
-            if (machine) {
-                if (machine.revokedAt) {
-                    // Fail closed: a revoked/forgotten machine is treated as invalid for presence.
-                    this.machineCache.delete(machineId);
-                    return false;
-                }
-                if (machine.replacedByMachineId) {
-                    this.machineCache.delete(machineId);
-                    return false;
-                }
-
-                // Cache the result
-                this.machineCache.set(
-                    machineId,
-                    this.buildSeededMachineEntry({
-                        userId,
-                        active: machine.active,
-                        lastActiveAt: machine.lastActiveAt,
-                    }),
-                );
-                return true;
-            }
-            
-            return false;
-        } catch (error) {
-            log({ module: 'session-cache', level: 'error' }, `Error validating machine ${machineId}: ${error}`);
-            return false;
-        }
-    }
-
     isSessionObservedActive(sessionId: string, now = Date.now()): boolean {
         this.maybeCleanup(now);
-        for (const entry of this.sessionCache.values()) {
-            if (entry.sessionId !== sessionId) continue;
+        const entries = this.sessionsById.get(sessionId);
+        if (!entries) return false;
+        for (const entry of entries.values()) {
             if (entry.validUntil <= now) continue;
             if (entry.active) {
                 return true;
@@ -262,191 +55,27 @@ class ActivityCache {
         return false;
     }
 
-    queueMachineUpdate(machineId: string, timestamp: number): boolean {
-        this.maybeCleanup(Date.now());
-        const cached = this.machineCache.get(machineId);
-        if (!cached) {
-            return false; // Should validate first
-        }
-        
-        // If the machine is currently marked inactive, force a DB write to flip it back to active
-        // even if `lastActiveAt` is already recent (e.g. after a restart or previously-buggy writes).
-        if (!cached.active) {
-            cached.pendingUpdate = Math.max(cached.pendingUpdate ?? 0, cached.lastUpdateSent, timestamp);
-            cached.active = true;
-            return true;
-        }
-
-        // Only queue if time difference is significant
-        const timeDiff = timestamp - cached.lastUpdateSent;
-        if (timeDiff > this.UPDATE_THRESHOLD) {
-            cached.pendingUpdate = Math.max(cached.pendingUpdate ?? 0, timestamp);
-            return true;
-        }
-        
-        databaseUpdatesSkippedCounter.inc({ type: 'machine' });
-        return false; // No update needed
-    }
-
-    markSessionInactive(sessionId: string, userId: string, timestamp: number): void {
-        const cacheKey = `${sessionId}:${userId}`;
-        this.sessionCache.delete(cacheKey);
-        for (const [entryKey, entry] of this.sessionCache.entries()) {
-            if (entry.sessionId !== sessionId) continue;
-            this.sessionCache.delete(entryKey);
-        }
-    }
-
-    markMachineUpdateSent(machineId: string, timestamp: number): void {
-        const cached = this.machineCache.get(machineId);
-        if (!cached) return;
-        cached.lastUpdateSent = Math.max(cached.lastUpdateSent, timestamp);
-        if (cached.pendingUpdate !== null && cached.pendingUpdate <= cached.lastUpdateSent) cached.pendingUpdate = null;
-        cached.active = true;
-    }
-
-    private flushPendingUpdates(): Promise<void> {
-        // Avoid overlapping flushes (interval ticks, shutdown-triggered flush, etc.). On SQLite, overlapping
-        // presence writes can cause lock contention that delays control-plane requests (e.g. machine registration).
-        if (this.flushInFlight) {
-            return this.flushInFlight;
-        }
-
-        const flushPromise = this.flushPendingUpdatesInternal().finally(() => {
-            if (this.flushInFlight === flushPromise) {
-                this.flushInFlight = null;
-            }
-        });
-        this.flushInFlight = flushPromise;
-        return flushPromise;
-    }
-
-    private async flushPendingUpdatesInternal(): Promise<void> {
-        const now = Date.now();
-        if (now < this.dbFlushBackoffUntil) return;
-        const machineUpdates: { machineId: string; timestamp: number; entry: MachineCacheEntry }[] = [];
-        
-        // Collect machine updates
-        for (const [machineId, entry] of this.machineCache.entries()) {
-            if (entry.pendingUpdate !== null) {
-                machineUpdates.push({
-                    machineId,
-                    timestamp: entry.pendingUpdate,
-                    entry,
-                });
-            }
-        }
-        
-        // Flush machine presence updates (best-effort).
-        if (machineUpdates.length > 0) {
-            let okCount = 0;
-            try {
-                // inTx owns the transaction budget: a blocked Machine row cannot
-                // keep this batch (and the rows it already locked) open past it.
-                await inTx(async (tx) => {
-                    for (const update of machineUpdates) {
-                        await persistMachinePresence(tx, {
-                            accountId: update.entry.userId,
-                            machineId: update.machineId,
-                            timestamp: update.timestamp,
-                        });
-                    }
-                }, { transactionClass: "presence-machine-flush" });
-
-                for (const update of machineUpdates) {
-                    // Do not acknowledge a replacement cache entry seeded during this write.
-                    if (this.machineCache.get(update.machineId) === update.entry) {
-                        this.markMachineUpdateSent(update.machineId, update.timestamp);
-                    }
-                }
-                okCount = machineUpdates.length;
-            } catch (error) {
-                const shouldBackoff = this.shouldBackoffDbFlush(error);
-                // Keep every pending update in the failed transaction so the next flush retries the full batch.
-                for (const update of machineUpdates) {
-                    update.entry.pendingUpdate = Math.max(update.entry.pendingUpdate ?? 0, update.timestamp);
-                }
-                recordPresenceFlushRetry({
-                    entityType: "machine",
-                    reason: shouldBackoff ? "db-backoff" : "db-error",
-                });
-                log(
-                    { module: 'session-cache', level: 'error' },
-                    `Error updating machines: ${error}`,
-                );
-                if (shouldBackoff) {
-                    this.dbFlushBackoffUntil = Date.now() + this.DB_FLUSH_BACKOFF_INTERVAL;
-                }
-            }
-
-            log({ module: 'session-cache' }, `Flushed ${okCount}/${machineUpdates.length} machine updates`);
-        }
-    }
-
-    private async flushPendingUpdatesForShutdown(timeoutMs: number): Promise<void> {
-        const flushPromise = this.flushPendingUpdates();
-        let timeout: ReturnType<typeof setTimeout> | null = null;
-
-        try {
-            const result = await Promise.race([
-                flushPromise.then(() => "flushed" as const),
-                new Promise<"timed-out">((resolve) => {
-                    timeout = setTimeout(() => resolve("timed-out"), timeoutMs);
-                    timeout.unref?.();
-                }),
-            ]);
-
-            if (result === "timed-out") {
-                log(
-                    { module: 'session-cache', level: 'warn' },
-                    `Timed out waiting ${timeoutMs}ms for final presence flush during shutdown`,
-                );
-            }
-        } catch (error) {
-            log({ module: 'session-cache', level: 'error' }, `Error flushing final updates: ${error}`);
-        } finally {
-            if (timeout) {
-                clearTimeout(timeout);
-            }
-        }
+    markSessionInactive(sessionId: string, _userId: string, _timestamp: number): void {
+        this.sessionsById.delete(sessionId);
     }
 
     // Cleanup old cache entries periodically
     cleanup(now = Date.now()): void {
-        
-        for (const [sessionId, entry] of this.sessionCache.entries()) {
-            if (entry.validUntil < now) {
-                this.sessionCache.delete(sessionId);
+        for (const [sessionId, entries] of this.sessionsById.entries()) {
+            for (const [userId, entry] of entries.entries()) {
+                if (entry.validUntil < now) {
+                    entries.delete(userId);
+                }
             }
-        }
-        
-        for (const [machineId, entry] of this.machineCache.entries()) {
-            if (entry.validUntil < now) {
-                this.machineCache.delete(machineId);
+            if (entries.size === 0) {
+                this.sessionsById.delete(sessionId);
             }
         }
     }
 
     async shutdown(): Promise<void> {
-        if (this.batchTimer) {
-            clearInterval(this.batchTimer);
-            this.batchTimer = null;
-        }
-        const shouldFlush = this.dbFlushEnabled;
-        this.dbFlushEnabled = false;
-        this.dbFlushBackoffUntil = 0;
         this.nextCleanupAt = 0;
-        try {
-            // Flush any remaining updates, but do not let shutdown hang forever behind a stuck DB write.
-            if (shouldFlush) {
-                await this.flushPendingUpdatesForShutdown(readShutdownFlushTimeoutMs());
-            }
-        } finally {
-            // Ensure shutdown is a hard stop: cache entries must not leak across lifetimes
-            // (and tests should not share state through the singleton).
-            this.sessionCache.clear();
-            this.machineCache.clear();
-        }
+        this.sessionsById.clear();
     }
 }
 

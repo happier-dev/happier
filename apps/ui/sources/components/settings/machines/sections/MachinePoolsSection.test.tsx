@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MachinePoolViewV1 } from '@happier-dev/protocol';
+import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 import { createMachineFixture, renderScreen, findTestInstanceByTypeWithProps } from '@/dev/testkit';
 import { Item } from '@/components/ui/lists/Item';
@@ -165,7 +165,8 @@ describe('MachinePoolsSection', () => {
 
         const screen = await renderScreen(<MachinePoolsSection groups={[group('idle')]} />);
 
-        expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.featureFailed.${boundary.serverId}` })).toBeDefined();
+        expect(screen.findByTestId(`settings.machinePools.featureFailed.${boundary.serverId}`)).toBeTruthy();
+        expect(screen.getTextContent()).toContain('machinePools.refreshFailed');
         const retainedRow = findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.row.${boundary.serverId}.${POOL_A.pool.id}` });
         expect(retainedRow?.props.title).toBe('Development');
         expect(retainedRow?.props.disabled).toBe(true);
@@ -210,8 +211,8 @@ describe('MachinePoolsSection', () => {
         const screen = await renderScreen(<MachinePoolsSection groups={[group('idle')]} />);
 
         expect(screen.tree.findAllByType(ItemGroup)).toHaveLength(0);
-        expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.featureFailed.${boundary.serverId}` })).toBeUndefined();
-        expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.featureRetry.${boundary.serverId}` })).toBeUndefined();
+        expect(screen.findByTestId(`settings.machinePools.featureFailed.${boundary.serverId}`)).toBeFalsy();
+        expect(screen.findByTestId(`settings.machinePools.featureRetry.${boundary.serverId}`)).toBeFalsy();
         expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.add.${boundary.serverId}` })).toBeUndefined();
         expect(boundary.requests.some((url) => url.endsWith('/v1/machines/pools/list'))).toBe(false);
     });
@@ -244,7 +245,8 @@ describe('MachinePoolsSection', () => {
         expect(row?.props.disabled).toBe(true);
         expect(row?.props.detail).toContain('machinePools.unavailable');
         expect(row?.props.accessibilityLabel).toContain('machinePools.unavailable');
-        expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.unavailable.${boundary.serverId}` })).toBeDefined();
+        expect(screen.findByTestId(`settings.machinePools.unavailable.${boundary.serverId}`)).toBeTruthy();
+        expect(screen.getTextContent()).toContain('machinePools.homeOffline');
         expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.add.${boundary.serverId}` })?.props.disabled).toBe(true);
     });
 
@@ -258,11 +260,10 @@ describe('MachinePoolsSection', () => {
         const screen = await renderScreen(<MachinePoolsSection groups={[group('idle')]} />);
 
         await vi.waitFor(() => {
-            expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.refreshFailed.${boundary.serverId}` })).toBeDefined();
+            expect(screen.findByTestId(`settings.machinePools.refreshFailed.${boundary.serverId}`)).toBeTruthy();
         });
-        expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.unavailable.${boundary.serverId}` })).toBeUndefined();
-        expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.refreshFailed.${boundary.serverId}` })?.props.title)
-            .toBe('machinePools.refreshFailed');
+        expect(screen.findByTestId(`settings.machinePools.unavailable.${boundary.serverId}`)).toBeFalsy();
+        expect(screen.getTextContent()).toContain('machinePools.refreshFailed');
         // Retained rows stay readable, but their connection summary is not presented as current.
         const row = findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.row.${boundary.serverId}.${POOL_A.pool.id}` });
         expect(row?.props.title).toBe('Development');
@@ -274,6 +275,24 @@ describe('MachinePoolsSection', () => {
         boundary.requests.length = 0;
         await screen.pressByTestIdAsync(`settings.machinePools.retry.${boundary.serverId}`);
         await vi.waitFor(() => expect(boundary.requests.some((url) => url.endsWith('/v1/machines/pools/list'))).toBe(true));
+    });
+
+    it('lists only the Pools a search matches, through the collection\'s own query match (TH MB-5)', async () => {
+        const staging: MachinePoolViewV1 = { pool: { ...POOL_A.pool, id: '00000000-0000-4000-8000-000000000004', name: 'Staging', members: [] },
+            availability: { state: 'known', connectedCount: 0, enabledCount: 0 } };
+        const builds: MachinePoolViewV1 = { pool: { ...POOL_A.pool, id: '00000000-0000-4000-8000-000000000005', name: 'Builds', members: [] },
+            availability: { state: 'known', connectedCount: 0, enabledCount: 0 } };
+        await act(async () => publishPools([staging, builds]));
+        const { MachinePoolsSection } = await import('./MachinePoolsSection');
+        const row = (screen: Awaited<ReturnType<typeof renderScreen>>, pool: MachinePoolViewV1) =>
+            findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.row.${boundary.serverId}.${pool.pool.id}` });
+        const searched = await renderScreen(<MachinePoolsSection groups={[group('idle')]} variant="rail" query="  STAG " />);
+        expect(row(searched, staging)).toBeTruthy();
+        expect(row(searched, builds)).toBeFalsy();
+        await searched.unmount();
+        const unmatched = await renderScreen(<MachinePoolsSection groups={[group('idle')]} variant="rail" query="nothing-like-it" />);
+        expect(row(unmatched, staging)).toBeFalsy();
+        expect(unmatched.getTextContent()).not.toContain('machinePools.title');
     });
 
     it('describes a saved Pool that has no machines instead of reusing the empty-list copy', async () => {
@@ -295,6 +314,17 @@ describe('MachinePoolsSection', () => {
         // An empty Pool is a valid saved configuration. Saying "no machine pools yet" under its own
         // name tells the user their Pool does not exist.
         expect(row?.props.subtitle).toBe('machinePools.noMembers');
+    });
+
+    it('describes Team pool roster privacy without claiming the pool is empty', async () => {
+        const shared: MachinePoolViewV1 = { ...POOL_A, pool: { ...POOL_A.pool,
+            audience: { kind: 'team', teamId: 'team-build' }, members: [] },
+            availability: { state: 'unknown' }, access: { canManage: false, canResolve: false, canViewMembers: false } };
+        await act(async () => publishPools([shared]));
+        const { MachinePoolsSection } = await import('./MachinePoolsSection');
+        const screen = await renderScreen(<MachinePoolsSection groups={[group('idle')]} />);
+        const row = findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.row.${boundary.serverId}.${shared.pool.id}` });
+        expect(row?.props.subtitle).toBe('machinePools.membersPrivate');
     });
 
     it('previews enabled members even when disabled members appear first', async () => {

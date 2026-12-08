@@ -68,6 +68,16 @@ describe('Kilo raw MCP identity refusal through the factory and ACP host', () =>
       finally { if (cwd) await rm(cwd, { recursive: true, force: true }); } }
   });
 
+  it('refuses a workspace-write denial before launching a Kilo Session', async () => {
+    cwd = await mkdtemp(join(tmpdir(), 'happier-kilo-workspace-writes-'));
+    fixture = createAcpMcpPolicyFixture({ agent, pluginId: parsed.manifest.id, factory: createKiloAgentRuntime,
+      toolWireFormat: 'underscore', ...injectiveIdentity });
+    await fixture.fixtureServer.prepare({ cwd });
+    await expect(fixture.openSession({ kind: 'create', sessionId: 'kilo-workspace-writes', cwd,
+      configuration: { ...configuration, permissionIntent: { value: 'yolo', updatedAtMs: 0 }, workspaceWrites: 'deny' },
+    })).rejects.toMatchObject({ code: 'role_policy_unenforceable' });
+  });
+
   it('refuses dotted and colliding tools without a birth snapshot before and after same-mode live Off', async () => {
     cwd = await mkdtemp(join(tmpdir(), 'happier-kilo-identity-'));
     fixture = createAcpMcpPolicyFixture({ agent, pluginId: parsed.manifest.id, factory,

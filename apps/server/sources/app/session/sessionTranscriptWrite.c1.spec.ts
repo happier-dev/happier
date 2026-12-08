@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ResolvedTransactionResult, Tx } from "@/storage/inTx";
-import { createDbTransactionMock, installDbModuleMock } from "../api/testkit/dbMocks";
+import { createDbTransactionMock, installDbModuleMock, inTxPostgresControlStatementMock } from "../api/testkit/dbMocks";
 
 const sessionUpdate = vi.fn();
 const sessionFindUnique = vi.fn();
 const sessionMessageFindMany = vi.fn();
 const sessionMessageCreate = vi.fn();
+const sessionMessageCreateMany = vi.fn();
 const accountFindUnique = vi.fn();
 const accountSessionReadStateUpdateMany = vi.fn();
 const accountSessionFollowFindMany = vi.fn();
@@ -14,10 +15,11 @@ const sessionSystemRecordFindFirst = vi.fn();
 
 function createTx(): Tx {
     return {
+        ...inTxPostgresControlStatementMock,
         $queryRawUnsafe: async () => [],
         session: { findUnique: sessionFindUnique, findMany: async () => [], update: sessionUpdate },
         sessionFollowEdge: { findMany: async () => [] },
-        sessionMessage: { findMany: sessionMessageFindMany, create: sessionMessageCreate },
+        sessionMessage: { findMany: sessionMessageFindMany, create: sessionMessageCreate, createMany: sessionMessageCreateMany },
         account: { findUnique: accountFindUnique },
         accountSessionReadState: { updateMany: accountSessionReadStateUpdateMany },
         accountSessionFollow: { findMany: accountSessionFollowFindMany },
@@ -48,6 +50,16 @@ describe("canonical session transcript writer", () => {
         accountSessionReadStateUpdateMany.mockResolvedValue({ count: 0 });
         accountSessionFollowFindMany.mockResolvedValue([]);
         sessionMessageFindMany.mockResolvedValue([]);
+        sessionMessageCreateMany.mockImplementation(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+            sessionMessageFindMany.mockResolvedValueOnce(data.map(row => ({
+                id: `message-${String(row.seq)}`,
+                transcriptObservationProvenance: null,
+                deliveryResolution: null,
+                ...row,
+                updatedAt: row.createdAt,
+            })));
+            return { count: data.length };
+        });
         sessionSystemRecordFindFirst.mockResolvedValue({ id: 'sysrec_1', accountId: 'account-1', sessionId: 'session-1',
             ownerKind: 'host', pluginId: null, namespace: 'surface', kind: 'item.v1', localId: 'visual', version: 1,
             content: { t: 'encrypted', c: 'item-ciphertext' }, createdAt: new Date(1000), updatedAt: new Date(1000) });
@@ -84,10 +96,6 @@ describe("canonical session transcript writer", () => {
     });
 
     it("normalizes NUL before historical batch duplicate and retry comparisons", async () => {
-        sessionMessageCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
-            id: "nul-history", ...data, sourceCreatedAt: null, sourceUpdatedAt: null,
-            transcriptObservationProvenance: null, deliveryResolution: null, updatedAt: data.createdAt,
-        }));
         const item = { localId: "nul-history", sidechainId: null, messageRole: "agent" as const,
             content: { t: "plain" as const, v: { role: "agent", text: "before\u0000after" } } };
         const normalized = { ...item, content: { t: "plain" as const, v: { role: "agent", text: "beforeafter" } } };
@@ -293,18 +301,7 @@ describe("canonical session transcript writer", () => {
             | undefined;
         expect(writeHistoricalSessionMessageBatchInTx).toBeTypeOf("function");
 
-        sessionUpdate
-            .mockResolvedValueOnce({ seq: 8 })
-            .mockResolvedValueOnce({ seq: 9 });
-        sessionMessageCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
-            id: `message-${String(data.seq)}`,
-            ...data,
-            sourceCreatedAt: null,
-            sourceUpdatedAt: null,
-            transcriptObservationProvenance: null,
-            deliveryResolution: null,
-            updatedAt: data.createdAt,
-        }));
+        sessionUpdate.mockResolvedValueOnce({ seq: 9 });
         const items = [
             {
                 localId: "history:item-1",
@@ -327,7 +324,7 @@ describe("canonical session transcript writer", () => {
 
         expect(first).toMatchObject({ ok: true, didWrite: true, firstSeq: 8, lastSeq: 9 });
         expect(first.messages.map((message: { seq: number }) => message.seq)).toEqual([8, 9]);
-        expect(sessionUpdate).toHaveBeenCalledTimes(2);
+        expect(sessionUpdate).toHaveBeenCalledTimes(1);
 
         vi.clearAllMocks();
         sessionMessageFindMany.mockResolvedValue(first.messages);
@@ -339,7 +336,7 @@ describe("canonical session transcript writer", () => {
 
         expect(retry).toMatchObject({ ok: true, didWrite: false, firstSeq: 8, lastSeq: 9 });
         expect(sessionUpdate).not.toHaveBeenCalled();
-        expect(sessionMessageCreate).not.toHaveBeenCalled();
+        expect(sessionMessageCreateMany).not.toHaveBeenCalled();
     }, 60_000);
 
     it("admits compatibility history only with hosted authority and rejects it before allocation in finite storage", async () => {
@@ -356,7 +353,7 @@ describe("canonical session transcript writer", () => {
             }],
         };
 
-        await expect(writer.writeHistoricalSessionMessageBatchInTx(createTx(), params)).resolves.toEqual({
+        await expect(runInTransaction((tx) => writer.writeHistoricalSessionMessageBatchInTx(tx, params))).resolves.toEqual({
             ok: false,
             error: "storage-mode-conflict",
             code: "session_storage_authority_mismatch",
@@ -384,22 +381,6 @@ describe("canonical session transcript writer", () => {
             content: { t: "plain" as const, v: { role: "user", text: "historical source fact" } },
             transcriptObservationProvenance: provenance,
         };
-        sessionMessageCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
-            id: "message-history-source-fact",
-            sessionId: "session-1",
-            seq: data.seq,
-            localId: data.localId,
-            sidechainId: data.sidechainId,
-            messageRole: data.messageRole,
-            content: data.content,
-            sourceCreatedAt: null,
-            sourceUpdatedAt: null,
-            transcriptObservationProvenance: data.transcriptObservationProvenance ?? null,
-            deliveryResolution: null,
-            createdAt: data.createdAt,
-            updatedAt: data.createdAt,
-        }));
-
         const first = await runInTransaction((tx) => writer.writeHistoricalSessionMessageBatchInTx(tx, {
             sessionId: "session-1",
             storagePolicy: "optional",
@@ -407,25 +388,24 @@ describe("canonical session transcript writer", () => {
         }));
 
         expect(first).toMatchObject({ ok: true, didWrite: true });
-        expect(sessionMessageCreate).toHaveBeenCalledWith(expect.objectContaining({
-            data: expect.objectContaining({ transcriptObservationProvenance: provenance }),
-        }));
+        expect(first).toMatchObject({ ok: true, messages: [{ transcriptObservationProvenance: provenance }] });
 
         vi.clearAllMocks();
         sessionMessageFindMany.mockResolvedValue(first.ok ? first.messages : []);
-        const changedProvenance = await writer.writeHistoricalSessionMessageBatchInTx(createTx(), {
+        const changedProvenance = await runInTransaction((tx) => writer.writeHistoricalSessionMessageBatchInTx(tx, {
             sessionId: "session-1",
             storagePolicy: "optional",
             items: [{ ...item, transcriptObservationProvenance: { kind: "non_dependent", source: "external" } }],
-        });
+        }));
 
         expect(changedProvenance).toEqual({
             ok: false,
             error: "stable-item-conflict",
             localId: "history:source-fact",
+            storedSeq: 8,
         });
         expect(sessionUpdate).not.toHaveBeenCalled();
-        expect(sessionMessageCreate).not.toHaveBeenCalled();
+        expect(sessionMessageCreateMany).not.toHaveBeenCalled();
     }, 60_000);
 
     it("rejects a changed stable item before allocating another sequence", async () => {
@@ -451,7 +431,7 @@ describe("canonical session transcript writer", () => {
             updatedAt: new Date(1_000),
         }]);
 
-        const result = await writeHistoricalSessionMessageBatchInTx!(createTx(), {
+        const result = await runInTransaction((tx) => writeHistoricalSessionMessageBatchInTx!(tx, {
             sessionId: "session-1",
             storagePolicy: "optional",
             items: [{
@@ -460,11 +440,11 @@ describe("canonical session transcript writer", () => {
                 messageRole: "user",
                 content: { t: "plain", v: { role: "user", text: "changed" } },
             }],
-        });
+        }));
 
-        expect(result).toEqual({ ok: false, error: "stable-item-conflict", localId: "history:item-1" });
+        expect(result).toEqual({ ok: false, error: "stable-item-conflict", localId: "history:item-1", storedSeq: 7 });
         expect(sessionUpdate).not.toHaveBeenCalled();
-        expect(sessionMessageCreate).not.toHaveBeenCalled();
+        expect(sessionMessageCreateMany).not.toHaveBeenCalled();
     }, 60_000);
 
     it("retries the whole historical transaction when an identical writer wins the local-id race", async () => {
@@ -492,7 +472,7 @@ describe("canonical session transcript writer", () => {
         sessionMessageFindMany
             .mockResolvedValueOnce([])
             .mockResolvedValueOnce([winner]);
-        sessionMessageCreate.mockRejectedValueOnce(Object.assign(new Error("duplicate"), { code: "P2002" }));
+        sessionMessageCreateMany.mockRejectedValueOnce(Object.assign(new Error("duplicate"), { code: "P2002" }));
 
         const result = await writeHistoricalSessionMessageBatch!({
             sessionId: "session-1",

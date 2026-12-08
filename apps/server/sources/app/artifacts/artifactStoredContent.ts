@@ -1,6 +1,10 @@
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { readSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import * as privacyKit from "privacy-kit";
@@ -17,6 +21,11 @@ const ArtifactDbSealedContentV1Schema = createStoredReadSchema(z.strictObject({
 
 type ArtifactContentField = "header" | "body" | "provenance";
 
+export function isHostedDeploymentArtifactStoredKind(kind: string | null): boolean {
+    return kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
+        || kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 || kind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1;
+}
+
 /** Private metadata follows Account mode and its independent key, never the public content key. */
 type ArtifactProvenanceModeParams = Readonly<{
     mode: EffectiveAccountEncryptionMode; artifactId: string; bodyVersion: number;
@@ -24,16 +33,17 @@ type ArtifactProvenanceModeParams = Readonly<{
 }>;
 
 export function artifactProvenanceMatchesAccountMode(params: ArtifactProvenanceModeParams): boolean {
-    return provenanceMatchesAccountMode(params, ArtifactPrivateRevisionMetadataV1Schema);
+    return provenanceMatchesAccountMode(params, ArtifactPrivateRevisionMetadataV1Schema, isLegacyEncryptedDataKeyEnvelopeV1);
 }
 
 /** Persisted metadata projects known fields, but keeps the same mode and revision checks. */
 export function artifactStoredProvenanceMatchesAccountMode(params: ArtifactProvenanceModeParams): boolean {
-    return provenanceMatchesAccountMode(params, ArtifactPrivateRevisionMetadataV1StoredSchema);
+    return provenanceMatchesAccountMode(params, ArtifactPrivateRevisionMetadataV1StoredSchema,
+        envelope => readEncryptedDataKeyEnvelopeV1Tag(envelope) !== null);
 }
 
 function provenanceMatchesAccountMode(params: ArtifactProvenanceModeParams,
-    schema: typeof ArtifactPrivateRevisionMetadataV1Schema): boolean {
+    schema: typeof ArtifactPrivateRevisionMetadataV1Schema, isAdmittedEnvelope: (bytes: Uint8Array) => boolean): boolean {
     if (params.mode === "plain") {
         if (params.provenanceDataEncryptionKey != null) return false;
         if (params.provenance == null) return true;
@@ -41,7 +51,7 @@ function provenanceMatchesAccountMode(params: ArtifactProvenanceModeParams,
             decodePlainArtifactStoredContent(privacyKit.encodeBase64(copyBytes(params.provenance))));
         return parsed.success && parsed.data.artifactId === params.artifactId && parsed.data.bodyVersion === params.bodyVersion;
     }
-    if (params.provenanceDataEncryptionKey != null && !parseEncryptedDataKeyEnvelopeV1(params.provenanceDataEncryptionKey)) return false;
+    if (params.provenanceDataEncryptionKey != null && !isAdmittedEnvelope(params.provenanceDataEncryptionKey)) return false;
     return params.provenance == null || (params.provenanceDataEncryptionKey != null
         && readSessionDataKeyBundleV0(params.provenance).status === "ready");
 }
@@ -61,9 +71,7 @@ function artifactStoragePath(params: Readonly<{
 }
 
 function isPlainStoredContent(bytes: Uint8Array): boolean {
-    return isPlainArtifactStoredContent(
-        privacyKit.encodeBase64(copyBytes(bytes)),
-    );
+    return isPlainArtifactStoredContent(bytes);
 }
 
 export function isPlainArtifactDataKeyBytes(bytes: Uint8Array): boolean {
@@ -91,9 +99,11 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
             && isPlainStoredContent(params.header)
             && isPlainStoredContent(params.body);
     }
-    return !plain
-        && !isPlainStoredContent(params.header)
-        && !isPlainStoredContent(params.body);
+    if (pqcWriterActivationEnabled) {
+        const ownerTag = readEncryptedDataKeyEnvelopeV1Tag(params.dataEncryptionKey);
+        if (ownerTag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG) return false;
+    }
+    return !isPlainStoredContent(params.header) && !isPlainStoredContent(params.body);
 }
 
 export function artifactUpdateMatchesStoredMode(params: Readonly<{

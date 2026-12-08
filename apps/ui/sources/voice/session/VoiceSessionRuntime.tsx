@@ -1,3 +1,4 @@
+import { listVoiceCredentialSavedSecretReferences } from '@/voice/credentials/accountVoiceCredential';
 import * as React from 'react';
 import { getSharedVoiceAudioSessionCoordinator } from '@happier-dev/audio-stream-native';
 
@@ -16,6 +17,8 @@ import { readVoiceProviderConnectedServicesBinding } from '@/voice/settings/pass
 import { createVoiceSessionLifecycleController } from './voiceSessionLifecycleController';
 import {
   getVoiceSessionLifecycleController,
+  getRequestedVoiceSessionProviderId,
+  acknowledgeVoiceSessionRuntimeReady,
   setVoiceSessionLifecycleController,
 } from './voiceSessionLifecycleControllerStore';
 import {
@@ -45,7 +48,7 @@ import { useCurrentUiContextVoiceToolPort } from '@/components/appShell/currentU
 import { useForegroundVoiceTextTurnQaBridge } from '@/dev/testkit/harness/useForegroundVoiceTextTurnQaBridge';
 import { resolveAccountVoiceCredentialSourceSelection } from '@/voice/credentials/accountVoiceCredential';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { useSavedSecretReferenceResolver } from '@/components/secrets/useSavedSecretCatalog';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -60,22 +63,31 @@ import { Platform } from 'react-native';
 import { resolveLocalDeviceLabel } from '@/utils/platform/resolveLocalDeviceLabel';
 import { readVoiceConversationScopeMetadata } from '@/voice/persistence/voiceConversationScopeMetadata';
 import { VoiceSetupFirstSuccessRuntime } from '@/voice/settings/setup/VoiceSetupFirstSuccessRuntime';
+import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useVoiceConfiguredAgentRecovery } from './useVoiceConfiguredAgentRecovery';
+import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
+import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
+
+const VOICE_PROFILE_KEYS = ['connectedServicesV2', 'connectedServiceCredentialRevisionsV1', 'connectedAccountsV4', 'connectedAccountGroupsV4'] as const;
+const localDeviceLabel = resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS });
 
 export function VoiceSessionRuntime(): React.ReactElement | null {
   const currentUiContext = useCurrentUiContextVoiceToolPort();
   useForegroundVoiceTextTurnQaBridge();
   const voice = useSetting('voice') as any;
   const canonicalVoiceSettings = useSetting('voiceSettingsV1');
-  const savedSecretCatalog = useSavedSecretCatalog();
-  const secrets = [...savedSecretCatalog.usableSecrets];
+  const declarationSources = useAppShellPluginUiDeclarationSources();
+  // Always mounted: read only the selected credential's reference, never the Saved Secret inventory.
   const profile = useProfile(profile => ({
     connectedServicesV2: profile.connectedServicesV2,
     connectedServiceCredentialRevisionsV1: profile.connectedServiceCredentialRevisionsV1,
     connectedAccountsV4: profile.connectedAccountsV4,
     connectedAccountGroupsV4: profile.connectedAccountGroupsV4,
-  }));
+  }), VOICE_PROFILE_KEYS);
   const executionMachineId = useVoiceExecutionMachineId();
   const accountScope = useActiveServerAccountScope();
   const settingsScope = useAccountSettingsScope();
@@ -101,6 +113,11 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     'session',
   );
   const selectedProviderEntry = providerId ? voiceProviderRegistry.get(providerId) : null;
+  const savedSecretRefs = React.useMemo(() => listVoiceCredentialSavedSecretReferences({
+    entries: selectedProviderEntry ? [selectedProviderEntry] : [],
+    settings: { voiceSettingsV1: canonicalVoiceSettings, secrets: [] }, connectedPurposes, machineId: executionMachineId,
+  }), [selectedProviderEntry, canonicalVoiceSettings, connectedPurposes, executionMachineId]);
+  const savedSecretReferences = useSavedSecretReferenceResolver({ refs: savedSecretRefs });
   const credentialSlotId = selectedProviderEntry?.kind === 'voice.conversation-provider.v1'
     ? selectedProviderEntry.declaration?.credentials?.slot.id ?? null
     : null;
@@ -132,8 +149,7 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     if (agent.identity?.pluginId !== fixedAgentRuntime.pluginId || agent.identity.localId !== fixedAgentRuntime.localId) return null;
     return stableJsonStringify({ agent: fixedAgentRuntime,
       bindings: resolveAgentConnectedServicesDefaultBindings({
-        // The admitted purpose row is authoritative; no legacy preference fallback.
-        settings: {}, purposeBindings: connectedPurposes, agentId,
+        purposeBindings: connectedPurposes,
         consumer: agent.identity, declarations: agent.connectedAccounts,
       }),
     });
@@ -149,9 +165,10 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     };
     try {
       const sourceResolution = resolveAccountVoiceCredentialSourceSelection({
+        // Usable catalog material holds only shared refs, which this owner admits by format; no legacy rows apply.
         settings: {
           voiceSettingsV1: canonicalVoiceSettings,
-          secrets,
+          secrets: [],
         },
         connectedPurposes,
         contribution,
@@ -164,16 +181,14 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
       });
       const selectedSavedSecret = sourceResolution.savedSecret === null
         ? null
-        : secrets.find((candidate) => candidate.id === sourceResolution.savedSecret?.secretId)
-          ?? null;
+        : savedSecretReferences.resolve(sourceResolution.savedSecret.secretId);
       return createVoiceSelectedCredentialAuthorityFingerprint({
         sourceResolution,
         selectedSavedSecret: selectedSavedSecret === null
           ? null
           : {
-              id: selectedSavedSecret.id,
-              kind: selectedSavedSecret.kind,
-              updatedAt: selectedSavedSecret.updatedAt,
+              fingerprint: selectedSavedSecret.fingerprint,
+              status: selectedSavedSecret.status,
             },
         selectedConnectedAccountAuthority:
           createConnectedAccountTargetAuthorityFingerprint({
@@ -187,6 +202,7 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     }
   })();
   const controllerRef = React.useRef<ReturnType<typeof createVoiceSessionLifecycleController> | null>(null);
+  useVoiceConfiguredAgentRecovery(controllerRef);
   const accountLifetimeRetirementRef = React.useRef<Readonly<{ dispose(): void }> | null>(null);
   const accountScopeAtLastLayoutCommitRef = React.useRef<typeof accountScope | undefined>(undefined);
   const credentialAuthorityRef = React.useRef<(VoiceCredentialRuntimeAuthoritySnapshot & Readonly<{ agentDefaultKey: string | null }>) | null>(null);
@@ -211,6 +227,7 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
       retiringAttempt,
       cancelRetiringAttempt: () => retirement.abort(),
       acquireConnectivityLease: () => sync.acquireUserRequestLease(),
+      activateProvider: (id) => assembly.activateProvider(id),
       onSyncedConversationMessages: (address, messages) => {
         const observed = continuation.observe(address, messages);
         if (observed && controller.getSnapshot().sessionId === observed.controlSessionId && controller.getSnapshot().canStop) {
@@ -223,7 +240,8 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
       ? createNativeAudioSessionLifecycleBridge({ coordinator: audioSessionCoordinator, controller })
       : null;
     controllerRef.current = controller;
-    let boundCarrierSessionId: string | null = null;
+    let boundCarrier: VoiceSessionBinding | null = null;
+    let unsubscribeCarrier: (() => void) | undefined;
     const syncPublishedSnapshot = () => {
       const snapshot = controller.getSnapshot();
       // Persisted bindings describe other clients' control slots. Only a binding
@@ -231,7 +249,49 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
       const binding = snapshot.sessionId ? voiceConversationBindingResolver.resolveByControlSessionId({
         controlSessionId: snapshot.sessionId, adapterId: snapshot.adapterId,
       }) : null;
-      boundCarrierSessionId = binding?.conversationSessionId ?? null;
+      // Losing a hydrated/presentable binding does not retire its adapter.
+      // Keep this admitted attempt's deletion demand until its owner changes.
+      const nextCarrier = binding ?? (boundCarrier?.controlSessionId === snapshot.sessionId
+        && boundCarrier?.adapterId === snapshot.adapterId ? boundCarrier : null);
+      if (nextCarrier?.conversationSessionId !== boundCarrier?.conversationSessionId
+        || nextCarrier?.conversationSessionAddress.serverId !== boundCarrier?.conversationSessionAddress.serverId) {
+        unsubscribeCarrier?.();
+        boundCarrier = nextCarrier;
+        const carrierLifetime = captureActiveServerAccountScopeLifetime();
+        // Binding changes move demand before publishing the new presentation.
+        // No bound conversation means no carrier delivery.
+        const nextCarrierSessionId = nextCarrier?.conversationSessionId;
+        unsubscribeCarrier = nextCarrier && nextCarrierSessionId ? storage.subscribe((state, previous) => {
+          const serverId = nextCarrier.conversationSessionAddress.serverId;
+          const retired = isSessionRetiredForServer(state.deletedSessionIds, nextCarrierSessionId, serverId);
+          if (retired && !isSessionRetiredForServer(previous.deletedSessionIds, nextCarrierSessionId, serverId)
+            && carrierLifetime?.isCurrent()) {
+            const current = controller.getSnapshot();
+            if (current.adapterId === nextCarrier.adapterId && current.sessionId === nextCarrier.controlSessionId) {
+              fireAndForget(controller.stop(nextCarrier.controlSessionId), { tag: 'VoiceSessionRuntime.deletedConversation' });
+            }
+          }
+          const session = state.sessions[nextCarrierSessionId];
+          const previousSession = previous.sessions[nextCarrierSessionId];
+          const metadata = session ? readSessionOwnerMetadataView(session) : null;
+          const previousMetadata = previousSession ? readSessionOwnerMetadataView(previousSession) : null;
+          const stop = readSessionExplicitStopV1FromMetadata(metadata);
+          const previousStop = readSessionExplicitStopV1FromMetadata(previousMetadata);
+          if (session?.serverId === serverId && carrierLifetime?.isCurrent()
+            && stop && !('status' in stop)
+            && (!previousStop || 'status' in previousStop || stop.requestId !== previousStop.requestId)) {
+            const current = controller.getSnapshot();
+            if (current.adapterId === nextCarrier.adapterId && current.sessionId === nextCarrier.controlSessionId) {
+              fireAndForget(controller.stop(nextCarrier.controlSessionId), { tag: 'VoiceSessionRuntime.stoppedConversation' });
+            }
+          }
+          if (metadata === previousMetadata
+            && session?.seq === previousSession?.seq
+            && session?.serverId === previousSession?.serverId
+            && state.deletedSessionIds[nextCarrierSessionId] === previous.deletedSessionIds[nextCarrierSessionId]) return;
+          syncPublishedSnapshot();
+        }, { sessions: [nextCarrierSessionId], deletedSessionIds: [nextCarrierSessionId] }) : undefined;
+      }
       const session = binding ? storage.getState().sessions[binding.conversationSessionId] : null;
       const lifetime = captureActiveServerAccountScopeLifetime();
       const exactHome = binding && session?.serverId === binding.conversationSessionAddress.serverId
@@ -241,10 +301,10 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
         && lifetime.scope.serverId === targetSessionAddress.serverId;
       setVoiceSessionSnapshot(snapshot, binding, (exactHome || exactTargetHome) && lifetime ? {
         accountScope: lifetime.scope, targetSessionAddress,
-        conversationScope: exactHome ? readVoiceConversationScopeMetadata(session?.metadata) : null,
+        conversationScope: exactHome ? readVoiceConversationScopeMetadata(session ? readSessionOwnerMetadataView(session) : null) : null,
       } : null);
       const note = continuation.update({ snapshot, binding, deviceId: snapshot.canStop && exactHome ? getDeviceAnalyticsId() : null,
-        deviceDisplayName: resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS }),
+        deviceDisplayName: localDeviceLabel,
         sessionSeq: exactHome && typeof session?.seq === 'number' ? session.seq : null });
       if (note) {
         // Read before this device's own note lands: the conversation was last voiced elsewhere.
@@ -252,7 +312,7 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
           readStoredSessionMessagesForAddress(storage.getState(), note.continuation.conversation), note.continuation.conversation, note.continuation.deviceId,
         )) recordVoiceSessionArrival(snapshot.adapterId, snapshot.sessionId);
         void Promise.resolve(appendVoiceConversationNoteText({ conversationSessionId: note.continuation.conversation.sessionId,
-          text: 'Voice continued.', ...note })).then(
+          text: 'Voice continued.', backendTarget: snapshot.agentRuntime?.backendTarget, ...note })).then(
           () => continuation.settle(note, true),
           () => continuation.settle(note, false),
         );
@@ -260,31 +320,21 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     };
     const unsubscribe = controller.subscribe(syncPublishedSnapshot);
     const unsubscribeBinding = voiceSessionBindingStore.subscribe(syncPublishedSnapshot);
-    // Equivalent binding refreshes are silent; scope and sequence are carrier
-    // facts. Select only the fields this publication reads from that Session.
-    const unsubscribeCarrier = storage.subscribe((state, previous) => {
-      if (!boundCarrierSessionId) return;
-      const session = state.sessions[boundCarrierSessionId];
-      const previousSession = previous.sessions[boundCarrierSessionId];
-      if (session?.metadata === previousSession?.metadata
-        && session?.seq === previousSession?.seq
-        && session?.serverId === previousSession?.serverId) return;
-      syncPublishedSnapshot();
-    });
     setVoiceSessionLifecycleController(controller);
     controller.setCurrentUiContextToolSetEnabled(currentUiContextToolSetEnabledRef.current);
     currentUiContextToolSetSyncRef.current = {
       controller,
       enabled: currentUiContextToolSetEnabledRef.current,
     };
-    controller.setConfiguredProviderId(providerId);
+    controller.setConfiguredProviderId(getRequestedVoiceSessionProviderId() ?? providerId);
     return () => {
+      acknowledgeVoiceSessionRuntimeReady(false);
       if (currentUiContextToolSetSyncRef.current?.controller === controller) {
         currentUiContextToolSetSyncRef.current = null;
       }
       unsubscribe();
       unsubscribeBinding();
-      unsubscribeCarrier();
+      unsubscribeCarrier?.();
       nativeAudioLifecycleBridge?.dispose();
       const controllerDisposal = controller.dispose();
       void (async () => {
@@ -309,8 +359,14 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     };
   }, [currentUiContext]);
 
+  React.useEffect(() => {
+    // AppShell owns Account execution. The lifecycle admits the standalone source bridge.
+    acknowledgeVoiceSessionRuntimeReady(declarationSources.ready);
+  }, [currentUiContext, declarationSources.ready, accountScope]);
+
   React.useLayoutEffect(() => {
     const previousAccountScope = accountScopeAtLastLayoutCommitRef.current;
+    acknowledgeVoiceSessionRuntimeReady(false);
     accountScopeAtLastLayoutCommitRef.current = accountScope;
     // Capture before releasing Account A's listener: a direct Account A → B
     // capture retires A synchronously, and that exact live attempt must stop
@@ -330,6 +386,7 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     if (!lifetime) return;
 
     accountLifetimeRetirementRef.current = lifetime.onRetire(() => {
+      acknowledgeVoiceSessionRuntimeReady(false);
       controllerRef.current?.rearmAfterCredentialAuthorityChange({
         exactSessionAccountScopeChanged: true,
       });
@@ -343,7 +400,7 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
   }, []);
 
   React.useEffect(() => {
-    controllerRef.current?.setConfiguredProviderId(providerId);
+    controllerRef.current?.setConfiguredProviderId(getRequestedVoiceSessionProviderId() ?? providerId);
   }, [providerId]);
 
   React.useEffect(() => {

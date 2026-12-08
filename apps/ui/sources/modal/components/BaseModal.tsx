@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect } from 'react';
-import { View, TouchableWithoutFeedback, Animated, BackHandler, Platform, ScrollView, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import { View, Pressable, Animated, BackHandler, Platform, ScrollView, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { KeyboardAwareModalFrame } from '@/components/ui/keyboardAvoidance';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
@@ -10,9 +10,10 @@ import { requireReactDOM } from '@/utils/web/reactDomCjs';
 import { ModalPortalTargetProvider, useModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 import type { ModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 import { ModalBoundaryProvider } from '@/modal/context/ModalBoundaryContext';
-import { useGlassBlurSetting } from '@/components/ui/glass/useGlassBlurSetting';
+import { useModalCovered } from '@/modal/context/ModalCoveredContext';
+import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import { t } from '@/text';
-import { createBackdropNativeStyle, createModalScrimWebStyle } from '@/components/ui/overlays/createBackdropLayerStyle';
+import { createFloatingScrimWebStyle, FloatingScrim, useFloatingScrimFrost } from '@/components/ui/overlays/FloatingScrim';
 import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
 import {
     OverlayMotionFrame,
@@ -26,17 +27,20 @@ import { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } from '@/
 import { type FocusReturnRef, useRestoreFocusToTrigger } from '@/keyboard/focusReturn';
 import { visuallyHiddenDomStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { SheetDismissProvider } from './card/sheetDragDismiss';
+import { MODAL_CARD_TOP_PLACEMENT_GAP_PX, MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX } from './card/useModalCardDimensions';
 import { MODAL_Z_INDEX, resolveModalWebPortalTarget } from '@/components/ui/overlays/overlayLayers';
 
 const BASE_MODAL_FOCUS_RETURN = { kind: 'activation-time' } as const;
 
 const isWeb = String(Platform.OS) === 'web';
+// React Native exports this static context at runtime; its TypeScript declarations omit it and RNW has none.
+const NativeScrollContext = (ScrollView as typeof ScrollView & {
+    Context?: React.Context<Readonly<{ horizontal: boolean }> | null>;
+}).Context;
 const WEB_MODAL_CARD_BOUNDARY_SELECTOR = '[data-happy-modal-card-boundary]';
 
 // On web, stop events from propagating to expo-router's modal overlay
 // which intercepts clicks when it applies pointer-events: none to body
-/** How far down the window a top-placed command surface starts (lab `.am-card.pal`: about an eighth). */
-const COMMAND_SURFACE_TOP_SHARE_VH = 12;
 const stopPropagation = (e: { stopPropagation: () => void }) => e.stopPropagation();
 const webEventHandlers = isWeb
     ? { onClick: stopPropagation, onPointerDown: stopPropagation, onTouchStart: stopPropagation }
@@ -70,6 +74,11 @@ function isInsideWebModalCardBoundary(target: EventTarget | null): boolean {
 interface BaseModalProps {
     visible: boolean;
     onClose?: () => void;
+    /**
+     * Escape and the hardware back step back instead of closing: a sheet that pushed a view inside itself
+     * returns to the view under it. The scrim and the sheet's drag still close it (`onClose`).
+     */
+    onBack?: () => void;
     children: React.ReactNode;
     accessibilityLabel?: string;
     testID?: string;
@@ -77,6 +86,8 @@ interface BaseModalProps {
     showBackdrop?: boolean;
     zIndexBase?: number;
     webPlacement?: 'auto' | 'top';
+    /** With `webPlacement: 'top'`: how many top-placed cards lie under this one; each steps it down. */
+    topPlacementDepth?: number;
     /** `bottom` anchors the content to the bottom edge (a phone sheet) on every platform. */
     placement?: 'center' | 'bottom' | 'fullscreen';
     /** A stage supplies its own entrance and exit while the modal keeps input custody. */
@@ -87,6 +98,10 @@ interface BaseModalProps {
     focusReturnRef?: FocusReturnRef;
     /** On web, retain the opening control when the provided geometry anchor cannot receive focus. */
     focusReturnFallback?: 'activation-time';
+    /** Hears the modal leave the screen once its exit has played (see `useOverlayPresence`). */
+    onExited?: () => void;
+    /** The existing motion owner's presence, including a shell mounted already absent. */
+    onPresenceChange?: (present: boolean) => void;
 }
 
 function ModalContentFrame({ motion, ...props }: React.ComponentProps<typeof OverlayMotionFrame> & Readonly<{ motion?: 'none' }>) {
@@ -97,6 +112,7 @@ function ModalContentFrame({ motion, ...props }: React.ComponentProps<typeof Ove
 export function BaseModal({
     visible,
     onClose,
+    onBack,
     children,
     accessibilityLabel,
     testID,
@@ -104,16 +120,22 @@ export function BaseModal({
     showBackdrop = true,
     zIndexBase,
     webPlacement = 'auto',
+    topPlacementDepth = 0,
     placement = 'center',
     motion,
     scrollHost = 'overlay',
     webPortalTarget = null,
     focusReturnRef,
     focusReturnFallback,
+    onExited,
+    onPresenceChange,
 }: BaseModalProps) {
     const { theme } = useUnistyles();
+    const suspended = React.useContext(ModalRoutePresentationContext)?.suspended === true;
+    const presented = visible && !suspended;
     // A bottom sheet that closes on its scrim also closes by dragging it down (its frame draws the grabber).
-    const sheetDismiss = placement === 'bottom' && closeOnBackdrop && onClose ? onClose : null;
+    const isBottomSheet = placement === 'bottom';
+    const sheetDismiss = isBottomSheet && closeOnBackdrop && onClose ? onClose : null;
     const webContentShellRef = React.useRef<HTMLDivElement | null>(null);
     const nativeScrollRef = React.useRef<ScrollView | null>(null);
     // The page behind a modal is never what a list inside it scrolls: its content follows the modal's own overlay
@@ -121,10 +143,10 @@ export function BaseModal({
     const scrollSourceRef = scrollHost === 'overlay' ? (isWeb ? webContentShellRef : nativeScrollRef) : null;
     const sheetChildren = (
         <PopoverScrollSourceProvider scrollSourceRef={scrollSourceRef}>
-            <SheetDismissProvider onDismiss={sheetDismiss}>{children}</SheetDismissProvider>
+            <SheetDismissProvider isBottomSheet={isBottomSheet} onDismiss={sheetDismiss}>{children}</SheetDismissProvider>
         </PopoverScrollSourceProvider>
     );
-    const { blurEnabled: materialBlurEnabled } = useGlassBlurSetting();
+    const scrimFrost = useFloatingScrimFrost();
     const insets = useChromeSafeAreaInsets();
     const [nativeViewportSize, setNativeViewportSize] = React.useState<Readonly<{ width: number; height: number }> | null>(null);
     const onNativeViewportLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -137,6 +159,7 @@ export function BaseModal({
     } : null, [nativeViewportSize, placement, insets.bottom]);
     const baseZ = zIndexBase ?? MODAL_Z_INDEX;
     const inheritedWebPortalTarget = useModalPortalTarget();
+    const covered = useModalCovered();
     const [modalPortalTarget, setModalPortalTarget] = React.useState<HTMLElement | null>(null);
     const modalPortalHostRef = React.useRef<HTMLDivElement | null>(null);
     const radixDismissableLayer = React.useMemo(() => (isWeb ? requireRadixDismissableLayer() : null), []);
@@ -153,17 +176,27 @@ export function BaseModal({
     const modalPresence = useOverlayPresence(
         visible,
         modalMotion.exitMs,
+        onExited,
     );
-    const backdropOpacity = modalMotion.progress.interpolate({
+    useEffect(() => { onPresenceChange?.(modalPresence.present); }, [modalPresence.present, onPresenceChange]);
+    const scrimOpacity = modalMotion.progress.interpolate({
         inputRange: [0, 1],
-        outputRange: [0, motionTokens.overlay.modal.backdropMaxOpacity],
+        outputRange: [0, 1],
     });
     const modalAccessibilityLabel = accessibilityLabel ?? t('common.dialog');
-    const modalPointerEvents = resolveOverlayPointerEvents(visible ? 'auto' : 'none');
+    const modalPointerEvents = resolveOverlayPointerEvents(presented ? 'auto' : 'none');
     const interactivePointerEvents = resolveOverlayPointerEvents('auto');
+    const nativeContent = (
+        <View
+            pointerEvents={interactivePointerEvents.nativePointerEvents}
+            style={[styles.scrollContentInner, placement === 'fullscreen' ? styles.contentFullscreen : null, interactivePointerEvents.webStyle]}
+        >
+            {sheetChildren}
+        </View>
+    );
 
     useWebOverlayFocusContainment({
-        active: isWeb && visible && modalPresence.present,
+        active: isWeb && presented && modalPresence.present,
         containerRef: webContentShellRef,
         focusReturn: focusReturnRef
             ? { kind: 'provided', ref: focusReturnRef, fallback: focusReturnFallback }
@@ -171,9 +204,9 @@ export function BaseModal({
     });
     const restoreNativeFocus = useRestoreFocusToTrigger(focusReturnRef);
     useEffect(() => {
-        if (isWeb || !visible) return;
+        if (isWeb || !presented) return;
         return () => { restoreNativeFocus(); };
-    }, [restoreNativeFocus, visible]);
+    }, [restoreNativeFocus, presented]);
 
     // On web, avoid setting React state inside a callback ref. In some browser/portal scenarios,
     // ref attach/detach churn can lead to nested update loops ("Maximum update depth exceeded").
@@ -185,26 +218,28 @@ export function BaseModal({
         setModalPortalTarget((prev) => prev ?? node);
     }, [visible]);
 
+    const goBack = onBack ?? onClose;
     const escapeLayer = useEscapeLayer({
-        enabled: isWeb && visible && Boolean(onClose),
+        enabled: isWeb && presented && Boolean(goBack),
         priority: ESCAPE_LAYER_PRIORITIES.modal,
         allowEditableTarget: true,
-        onEscape: () => { onClose?.(); },
+        onEscape: () => { goBack?.(); },
+        onBrowserBack: goBack,
     });
 
     useEffect(() => {
         if (isWeb) return;
-        if (!visible || !onClose) return;
+        if (!presented || !goBack) return;
 
         const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-            onClose();
+            goBack();
             return true;
         });
 
         return () => {
             subscription.remove();
         };
-    }, [onClose, visible]);
+    }, [goBack, presented]);
 
     const handleBackdropPress = () => {
         if (closeOnBackdrop && onClose) {
@@ -248,18 +283,15 @@ export function BaseModal({
             zIndex: baseZ,
             transition: motion === 'none' ? undefined : [
                 `background-color ${scrimTiming}`,
-                ...(materialBlurEnabled
+                ...(scrimFrost
                     ? [
                         `backdrop-filter ${scrimTiming}`,
                         `-webkit-backdrop-filter ${scrimTiming}`,
                     ]
                     : []),
             ].join(', '),
-            ...createModalScrimWebStyle({
-                overlay: theme.colors.overlay as unknown as { scrim: string; scrimWizard?: string; scrimStrong?: string },
-                enableBlur: materialBlurEnabled,
-                visible,
-            }),
+            // The one popover/sheet scrim (0.2): a light frost under a very light dim.
+            ...createFloatingScrimWebStyle({ scrim: theme.colors.overlay.scrim, frost: scrimFrost, visible }),
         };
 
         const contentStyle: React.CSSProperties = {
@@ -279,7 +311,11 @@ export function BaseModal({
             overflow: 'visible',
         };
 
-        const topPlacementGap = theme.space.s24 * 2;
+        const topPlacementGap = MODAL_CARD_TOP_PLACEMENT_GAP_PX;
+        // A card opened over another top-placed card sits a step lower (`resolveModalCardTopPlacementOffset` bounds it).
+        const topPlacementBase = `${Math.max(insets.top, topPlacementGap)}px`;
+        const topPlacementOffset = topPlacementDepth > 0
+            ? `calc(${topPlacementBase} + ${topPlacementDepth * MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX}px)` : topPlacementBase;
         const autoPlacementContainerStyle = {
             // Auto-placement:
             // - content <= viewport ⇒ container height is 100% ⇒ centered
@@ -291,7 +327,7 @@ export function BaseModal({
             alignItems: placement !== 'center' ? 'stretch' : 'center',
             // A command surface (⌘K, Browse) floats in the upper third, Spotlight-style, not under the title strip:
             // a share of the window's height, never less than the fixed gap.
-            paddingTop: placement === 'fullscreen' ? 0 : webPlacement === 'top' ? `max(${Math.max(insets.top, topPlacementGap)}px, ${COMMAND_SURFACE_TOP_SHARE_VH}vh)` : insets.top,
+            paddingTop: placement === 'fullscreen' ? 0 : placement === 'center' && webPlacement === 'top' ? topPlacementOffset : insets.top,
             // A bottom sheet reaches the edge; it pads the safe area inside itself.
             paddingBottom: placement !== 'center' ? 0 : webPlacement === 'top' ? Math.max(insets.bottom, topPlacementGap) : insets.bottom,
             paddingLeft: placement === 'fullscreen' ? 0 : insets.left,
@@ -303,7 +339,8 @@ export function BaseModal({
             display: 'contents',
         } as unknown as ViewStyle;
 
-        const topPlacementContentStyle = webPlacement === 'top'
+        // The top placement keeps a centred card's top edge; a phone sheet stays on the bottom edge (R3 D3).
+        const topPlacementContentStyle = webPlacement === 'top' && placement === 'center'
             ? ({
                 flex: 1,
                 minHeight: '100%',
@@ -316,6 +353,7 @@ export function BaseModal({
             <EscapeLayerProvider layer={escapeLayer}>
                 {showBackdrop ? (
                     <Animated.View
+                        testID="modal-scrim"
                         pointerEvents={modalPointerEvents.nativePointerEvents}
                         style={[
                             overlayStyle as unknown as ViewStyle,
@@ -336,10 +374,12 @@ export function BaseModal({
                         role="dialog"
                         data-testid={testID}
                         data-happy-modal-layer=""
+                        // Behind another dialog: no focus, Tab containment or assistive technology until it closes.
+                        inert={covered || suspended || undefined}
                         aria-modal="true"
                         aria-label={modalAccessibilityLabel}
                         tabIndex={-1}
-                        style={{ ...contentStyle, pointerEvents: visible ? 'auto' : 'none' }}
+                        style={{ ...contentStyle, display: suspended ? 'none' : contentStyle.display, pointerEvents: presented ? 'auto' : 'none' }}
                         onPointerDown={stopPropagation}
                         onTouchStart={stopPropagation}
                         onClick={(e) => {
@@ -431,13 +471,16 @@ export function BaseModal({
             style={[
                 styles.portalRoot,
                 { zIndex: baseZ, elevation: baseZ },
+                suspended ? { display: 'none' } : null,
                 modalPointerEvents.webStyle,
             ]}
             pointerEvents={modalPointerEvents.nativePointerEvents}
             role="dialog"
             testID={testID}
             accessibilityLabel={modalAccessibilityLabel}
-            accessibilityViewIsModal={visible}
+            accessibilityViewIsModal={presented}
+            accessibilityElementsHidden={suspended || undefined}
+            importantForAccessibility={suspended ? 'no-hide-descendants' : undefined}
         >
             <OverlayPortalProvider>
                 <KeyboardAwareModalFrame
@@ -458,19 +501,11 @@ export function BaseModal({
                     {...webEventHandlers}
                 >
                     {showBackdrop ? (
-                        <TouchableWithoutFeedback onPress={handleBackdropPress}>
-                            <Animated.View
-                                style={[
-                                    styles.backdrop,
-                                    {
-                                        ...createBackdropNativeStyle({
-                                            backgroundColor: theme.colors.overlay.scrimWizard,
-                                        }),
-                                        opacity: backdropOpacity,
-                                    }
-                                ]}
-                            />
-                        </TouchableWithoutFeedback>
+                        // The one popover/sheet scrim (0.2): a light frost under a very light dim; only its wrapper fades.
+                        // It only draws: the scroll host below covers the screen, so its tap target lives inside that host.
+                        <Animated.View pointerEvents="none" style={[styles.backdrop, { opacity: scrimOpacity }]}>
+                            <FloatingScrim testID="modal-scrim" style={StyleSheet.absoluteFillObject} />
+                        </Animated.View>
                     ) : null}
 
                     <ModalContentFrame
@@ -478,6 +513,9 @@ export function BaseModal({
                         visible={visible}
                         kind="modal"
                         direction={placement === 'bottom' ? 'bottom' : undefined}
+                        // A card or sheet stands on glass: it moves in by transform alone, since UIKit renders no glass
+                        // created under an ancestor below full alpha (NATIVE-SWEEP M2: a clear Sign-in card). Its scrim fades.
+                        material={placement !== 'fullscreen'}
                         pointerEvents="box-none"
                         style={[
                             styles.content,
@@ -493,15 +531,30 @@ export function BaseModal({
                                 contentContainerStyle={[styles.scrollContent, placement === 'bottom' ? styles.scrollContentBottom : null]}
                                 scrollEnabled={scrollHost === 'overlay'}
                                 showsVerticalScrollIndicator={false}
+                                // iOS bounces fitting content by default, and that bounce claims the vertical drag a sheet's grabber dismisses with.
+                                alwaysBounceVertical={false}
                                 keyboardShouldPersistTaps="handled"
                                 centerContent={placement === 'center'}
                             >
-                                <View
-                                    pointerEvents={interactivePointerEvents.nativePointerEvents}
-                                    style={[styles.scrollContentInner, placement === 'fullscreen' ? styles.contentFullscreen : null, interactivePointerEvents.webStyle]}
-                                >
-                                    {sheetChildren}
-                                </View>
+                                {/* A tap outside the card lands on this full-screen scroll host, never on the scrim behind it. */}
+                                {showBackdrop ? (
+                                    <Pressable
+                                        testID="modal-scrim-target"
+                                        accessible={false}
+                                        importantForAccessibility="no"
+                                        style={StyleSheet.absoluteFillObject}
+                                        onPress={handleBackdropPress}
+                                    />
+                                ) : null}
+                                {/* A disabled host retains input custody without advertising a scroll ancestor to
+                                    native lists. A scrolling body below supplies its own context; an overlay keeps this one. */}
+                                {NativeScrollContext ? (
+                                    <NativeScrollContext.Consumer>{context => (
+                                        <NativeScrollContext.Provider value={scrollHost === 'overlay' ? context : null}>
+                                            {nativeContent}
+                                        </NativeScrollContext.Provider>
+                                    )}</NativeScrollContext.Consumer>
+                                ) : nativeContent}
                             </ScrollView>
                         </ModalBoundaryProvider>
                     </ModalContentFrame>

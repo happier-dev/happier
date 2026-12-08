@@ -1,4 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
+import type { HostEventEnvelope } from '@happier-dev/plugin-sdk/events';
+import {
+  admitCheckpointedPluginEventObservationForSourcesV1,
+  admitCheckpointedPluginEventObservationV1,
+} from '@happier-dev/plugin-sdk/events';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { AutomationEventSourcesListInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import {
   AutomationSourceSelectorIdV1Schema,
   AutomationTriggerIdSchema,
@@ -192,6 +200,240 @@ function unchanged(
 }
 
 describe('createAutomationEventAdoptedDefinitionSetV1', () => {
+  it('selects a newly armed checkpointed source while the invalidated catalog is refreshing', async () => {
+    const armed = storedDefinition(1);
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<AutomationEventStoredDefinitionsReadResultV1>();
+    const readStoredDefinitions = vi.fn(async ({ input }: Readonly<{
+      input: AutomationEventSourcesListInputV1;
+    }>): Promise<AutomationEventStoredDefinitionsReadResultV1> => {
+      if (input.knownRevision === undefined) return page('7', [], null);
+      started.resolve();
+      return response.promise;
+    });
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions,
+      projectStoredDefinition: async ({ storedDefinition: definition }) => projectStoredDefinition(definition),
+    });
+    const select = () => owner.listPublicProjection({
+      accountId: 'account-1',
+      input: {
+        transport: { kind: 'checkpointedPull' },
+        pageSize: 500,
+        source: { eventRef: armed.eventRef, sourceInstanceId: 'repository-1', sourceContractVersion: 1 },
+      },
+    });
+
+    await owner.reconcileCatalog();
+    await expect(select()).resolves.toMatchObject({ kind: 'page', revision: '7', definitions: [] });
+    owner.invalidate();
+    const refresh = owner.reconcileCatalog();
+    await started.promise;
+    const firstObservation = select();
+    // If the read uses the retained snapshot, its exact-source selection
+    // completes on the empty catalog before the Home can return the new row.
+    const settledBeforeHome = await Promise.race([
+      firstObservation.then(() => true),
+      new Promise<false>(resolve => setImmediate(() => resolve(false))),
+    ]);
+    response.resolve(page('8', [armed], null));
+    await refresh;
+
+    expect(settledBeforeHome).toBe(false);
+    await expect(firstObservation).resolves.toMatchObject({
+      kind: 'page', revision: '8', definitions: [{ triggerId: armed.triggerId }],
+    });
+    await expect(select()).resolves.toMatchObject({
+      kind: 'page', revision: '8', definitions: [{ triggerId: armed.triggerId }],
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+
+    owner.invalidate();
+    readStoredDefinitions.mockRejectedValueOnce(new Error('Home catalog unavailable'));
+    await expect(select()).resolves.toEqual({ kind: 'unavailable' });
+  });
+
+  it('reads only the observed source across an adopted multi-page catalog', async () => {
+    const stored = Array.from({ length: 1001 }, (_, index) => storedDefinition(index + 1));
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions: async ({ input }) => {
+        const start = input.cursor === undefined ? 0 : Number(input.cursor);
+        const end = Math.min(start + 500, stored.length);
+        return page('7', stored.slice(start, end), end < stored.length ? String(end) : null);
+      },
+      projectStoredDefinition: async ({ storedDefinition: definition }) => projectStoredDefinition(definition),
+    });
+    await owner.refresh();
+    let reads = 0;
+    let disclosedDefinitions = 0;
+    const admittedDefinitions: unknown[] = [];
+    // Action execution is the plugin-to-host boundary; source selection runs through the real owner.
+    const context = {
+      signal: new AbortController().signal,
+      services: { actions: { async execute(id: string, input: unknown) {
+        if (id === 'automation.event.sources.list') {
+          reads += 1;
+          const result = await owner.listPublicProjection({ accountId: 'account-1',
+            input: AutomationEventSourcesListInputV1Schema.parse(input) });
+          if (result.kind === 'page') disclosedDefinitions += result.definitions.length;
+          return result;
+        }
+        if (id === 'automation.event.admit') {
+          admittedDefinitions.push(input);
+          return { results: [{ kind: 'observed', checkpointSafe: true }] };
+        }
+        return {};
+      } } },
+    } as unknown as PluginInvocationContext;
+    const result = await admitCheckpointedPluginEventObservationV1({
+      eventRef: stored[1000]!.eventRef, sourceInstanceId: 'repository-1001', sourceContractVersion: 1,
+      occurrenceId: 'observation-1', occurredAt: 1, observationReceivedAt: 1, observedDelta: 1, payload: {},
+    }, context);
+    expect(result.kind).toBe('checkpointSafe');
+    expect(admittedDefinitions).toEqual([expect.objectContaining({ definitions: [expect.objectContaining({
+      triggerId: stored[1000]!.triggerId,
+    })] })]);
+    expect({ reads, disclosedDefinitions }).toEqual({ reads: 1, disclosedDefinitions: 1 });
+  });
+
+  it('paginates every matching trigger and binds the cursor to the exact source selection', async () => {
+    const stored = [storedDefinition(1), storedDefinition(2), storedDefinition(3)];
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller, transport: { kind: 'checkpointedPull' }, occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions: async () => page('7', stored, null),
+      projectStoredDefinition: async ({ storedDefinition: definition }) => {
+        const projected = projectStoredDefinition(definition);
+        return projected === null ? null : { ...projected,
+          sourceInstanceId: definition.triggerId === stored[2]!.triggerId ? 'unrelated' : 'shared-source' };
+      },
+    });
+    await owner.refresh();
+    const source = { eventRef: stored[0]!.eventRef, sourceInstanceId: 'shared-source', sourceContractVersion: 1 };
+    const input = { transport: { kind: 'checkpointedPull' as const }, pageSize: 1, source };
+    const first = await owner.listPublicProjection({ accountId: 'account-1', input });
+    expect(first).toMatchObject({ kind: 'page', definitions: [{ triggerId: stored[0]!.triggerId }] });
+    if (first.kind !== 'page' || first.nextCursor === null) throw new Error('Expected a second matching page');
+    await expect(owner.listPublicProjection({ accountId: 'account-1', input: { ...input, cursor: first.nextCursor } }))
+      .resolves.toMatchObject({ kind: 'page', definitions: [{ triggerId: stored[1]!.triggerId }], nextCursor: null });
+    const changedSourceInput = { ...input, cursor: first.nextCursor,
+      source: { ...source, sourceInstanceId: 'unrelated' } };
+    await expect(owner.listPublicProjection({ accountId: 'account-1', input: changedSourceInput }))
+      .resolves.toEqual({ kind: 'cursorStale', currentRevision: '7' });
+    for (const unmatchedSource of [
+      { ...source, sourceContractVersion: 2 },
+      { ...source, eventRef: { ...source.eventRef, localId: 'other-event' } },
+      { ...source, sourceInstanceId: 'missing-source' },
+    ]) {
+      const unmatchedInput = { ...input, source: unmatchedSource };
+      await expect(owner.listPublicProjection({ accountId: 'account-1', input: unmatchedInput }))
+        .resolves.toMatchObject({ kind: 'page', definitions: [], nextCursor: null });
+    }
+    await expect(owner.listPublicProjection({ accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500 } }))
+      .resolves.toMatchObject({ kind: 'page', definitions: [expect.anything(), expect.anything(), expect.anything()] });
+    expect(owner.readPublicProjection({ definitions: [] })).toMatchObject({ kind: 'available', definitions: [] });
+    expect(owner.readPublicProjection({ definitions: [stored[1]!] })).toMatchObject({
+      kind: 'available', definitions: [{ triggerId: stored[1]!.triggerId }],
+    });
+  });
+
+  it('serves an exact pair of sourceInstanceIds in one revision-stable query without duplicates and skips payload build when empty', async () => {
+    const stored = [storedDefinition(1), storedDefinition(2), storedDefinition(3)];
+    const sourceByTrigger = new Map([
+      [stored[0]!.triggerId, 'machine-wide'],
+      [stored[1]!.triggerId, 'database-exact'],
+      [stored[2]!.triggerId, 'other-database'],
+    ]);
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller, transport: { kind: 'checkpointedPull' }, occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions: async () => page('7', stored, null),
+      projectStoredDefinition: async ({ storedDefinition: definition }) => {
+        const projected = projectStoredDefinition(definition);
+        return projected === null ? null : {
+          ...projected,
+          sourceInstanceId: sourceByTrigger.get(definition.triggerId) ?? projected.sourceInstanceId,
+        };
+      },
+    });
+    await owner.refresh();
+
+    let listCalls = 0;
+    let buildCalls = 0;
+    const admitted: unknown[] = [];
+    const context = {
+      signal: new AbortController().signal,
+      services: {
+        actions: {
+          async execute(id: string, input: unknown) {
+            if (id === 'automation.event.sources.list') {
+              listCalls += 1;
+              return await owner.listPublicProjection({
+                accountId: 'account-1',
+                input: AutomationEventSourcesListInputV1Schema.parse(input),
+              });
+            }
+            if (id === 'automation.event.admit') {
+              admitted.push(input);
+              const parsed = input as { definitions: unknown[] };
+              return { results: parsed.definitions.map(() => ({ kind: 'observed', checkpointSafe: true })) };
+            }
+            return {};
+          },
+        },
+      },
+    } as unknown as PluginInvocationContext;
+
+    const emptyResult = await admitCheckpointedPluginEventObservationForSourcesV1({
+      eventRef: stored[0]!.eventRef,
+      sourceInstanceIds: ['unarmed-machine', 'unarmed-database'],
+      sourceContractVersion: 1,
+      buildObservation: () => {
+        buildCalls += 1;
+        return { occurrenceId: 'empty', occurredAt: 1, observationReceivedAt: 1, observedDelta: 1, payload: {} };
+      },
+    }, context);
+    expect(emptyResult).toEqual({ kind: 'checkpointSafe' });
+    expect({ listCalls, buildCalls, admitted: admitted.length }).toEqual({ listCalls: 1, buildCalls: 0, admitted: 0 });
+
+    const matchedResult = await admitCheckpointedPluginEventObservationForSourcesV1({
+      eventRef: stored[0]!.eventRef,
+      sourceInstanceIds: ['machine-wide', 'database-exact', 'machine-wide'],
+      sourceContractVersion: 1,
+      buildObservation: () => {
+        buildCalls += 1;
+        return { occurrenceId: 'matched', occurredAt: 2, observationReceivedAt: 2, observedDelta: 1, payload: { ok: true } };
+      },
+    }, context);
+    expect(matchedResult.kind).toBe('checkpointSafe');
+    expect(matchedResult.admissions?.map(entry => entry.observation.sourceInstanceId)).toEqual([
+      'machine-wide',
+      'database-exact',
+    ]);
+    expect({ listCalls, buildCalls }).toEqual({ listCalls: 2, buildCalls: 1 });
+    expect(admitted).toEqual([expect.objectContaining({
+      definitions: [
+        expect.objectContaining({ triggerId: stored[0]!.triggerId }),
+        expect.objectContaining({ triggerId: stored[1]!.triggerId }),
+      ],
+    })]);
+  });
+
   it('forwards only server-classified checkpoint retirements at the exact refreshed revision', async () => {
     const definition = storedDefinition(1);
     const candidate = {
@@ -388,6 +630,129 @@ describe('createAutomationEventAdoptedDefinitionSetV1', () => {
     });
   });
 
+  it.each(['deadline', 'invalidation', 'long deadline'] as const)('shares one failed-catalog retry across five subscribers until %s', async recovery => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const retryAt = recovery === 'long deadline' ? 2_147_486_000 : 2000;
+    const readStoredDefinitions = vi.fn(async (_request: { input: AutomationEventSourcesListInputV1 }): Promise<AutomationEventStoredDefinitionsReadResultV1> => {
+      if (readStoredDefinitions.mock.calls.length === 1) throw new Error('DB unavailable');
+      return page('7', [storedDefinition(1)], null);
+    });
+    const controller = new AbortController();
+    const owner = createAutomationEventAdoptedDefinitionSetV1({ caller, transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: controller.signal, isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true, resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions, projectStoredDefinition: async ({ storedDefinition: stored }) => projectStoredDefinition(stored) });
+    const read = (catalogRefresh: NonNullable<AutomationEventSourcesListInputV1['catalogRefresh']> = { kind: 'refresh' }) => owner.listPublicProjection({
+      accountId: 'account-1', input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, ...(catalogRefresh ? { catalogRefresh } : {}) },
+    });
+    const pending: ReturnType<typeof read>[] = [];
+    try {
+      expect(await Promise.all(Array.from({ length: 5 }, () => read()))).toEqual(Array.from({ length: 5 }, () => ({ kind: 'unavailable' })));
+      expect(readStoredDefinitions).toHaveBeenCalledOnce();
+      for (let n = 0; n < 5; n += 1) {
+        pending.push(read({ kind: 'retry', retryAt: retryAt + n * 100 }));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(999);
+      expect(readStoredDefinitions).toHaveBeenCalledOnce();
+      if (recovery === 'invalidation') {
+        owner.invalidate();
+        for (let n = 0; n < 5; n += 1) pending.push(read({ kind: 'refresh' }));
+      } else {
+        await vi.advanceTimersByTimeAsync(retryAt - Date.now() - 1);
+        expect(readStoredDefinitions).toHaveBeenCalledOnce();
+      }
+      await vi.advanceTimersByTimeAsync(recovery === 'invalidation' ? 0 : 1);
+      const results = await Promise.all(pending);
+      expect(results.every(result => result.kind === 'page' && result.revision === '7')).toBe(true);
+      expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+      // A late subscriber consumes the settled shared result, even if its
+      // own provider selected a later deadline from the original failure.
+      await expect(read({ kind: 'retry', retryAt: Date.now() + 500 })).resolves.toMatchObject({ kind: 'page', revision: '7' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+      expect(readStoredDefinitions.mock.calls[1]?.[0]).not.toHaveProperty('input.catalogRefresh');
+      // A real same-revision membership change reaches every subscriber, even
+      // when each prior request has already settled before the next arrives.
+      readStoredDefinitions.mockImplementation(async () => page('7', [storedDefinition(2)], null));
+      owner.invalidate();
+      for (let n = 0; n < 5; n += 1) await expect(read({ kind: 'refresh' })).resolves.toMatchObject({
+        kind: 'page', definitions: [{ automationId: storedDefinition(2).automationId }],
+      });
+      expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
+    } finally {
+      controller.abort();
+      await Promise.all(pending);
+      vi.useRealTimers();
+    }
+  });
+
+  it('composes five real SDK observers with one host retry through repeated failure, reconnect and changed membership', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const controller = new AbortController();
+    let definitions = [storedDefinition(1)];
+    const readStoredDefinitions = vi.fn(async (): Promise<AutomationEventStoredDefinitionsReadResultV1> => {
+      if (readStoredDefinitions.mock.calls.length <= 2) throw new Error('DB unavailable');
+      return page('7', definitions, null);
+    });
+    const owner = createAutomationEventAdoptedDefinitionSetV1({ caller, transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: controller.signal, isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true, resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions, projectStoredDefinition: async ({ storedDefinition: stored }) => projectStoredDefinition(stored) });
+    type Invalidation = HostEventEnvelope<'@happier/automation/event-sources-invalidated'>;
+    const listeners = new Set<(event: Invalidation) => void>();
+    const observed: string[] = [];
+    // Actions, authenticated Host Events and stored HTTP are real boundaries;
+    // SDK orchestration, paging, adoption and retry ownership remain real.
+    const running = Array.from({ length: 5 }, (_, index) => {
+      const context = { plugin: { id: caller.pluginId, version: '1.0.0' },
+        contribution: { id: `service-${index}`, qualifiedId: `${caller.pluginId}/backgroundServices/service-${index}` },
+        surface: 'background', invokedAtMs: 1000, materialization: caller, signal: controller.signal,
+        services: { actions: { async execute(id: string, input: unknown, options?: { signal?: AbortSignal }) {
+          if (id !== 'automation.event.sources.list') return {};
+          const result = await owner.listPublicProjection({ accountId: 'account-1',
+            input: AutomationEventSourcesListInputV1Schema.parse(input), signal: options?.signal });
+          if (result.kind === 'unavailable') throw new Error('Catalog unavailable');
+          return result;
+        } }, events: { host: { subscribe(_target: unknown, listener: (event: Invalidation) => void) {
+          listeners.add(listener); return { dispose() { listeners.delete(listener); } };
+        } } } } } as unknown as BackgroundServiceContext;
+      return runCheckpointedPluginEventObserverV1({ context, source: { decode: definition => definition.sourceInstanceId,
+        async observe({ source }) { observed.push(source); return { observations: [], complete: true, nextEligibleAt: null }; },
+        async save() {}, retryAt: ({ now }) => now + 1000 } });
+    });
+    const invalidate = () => {
+      owner.invalidate();
+      for (const listener of listeners) listener({ eventId: '@happier/automation/event-sources-invalidated', scope: { kind: 'account' }, payload: { reason: 'reconnect' } });
+    };
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readStoredDefinitions).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+      expect(observed).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+      invalidate();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
+      expect(observed).toEqual(Array.from({ length: 5 }, () => 'repository-1'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
+      definitions = [storedDefinition(2)];
+      invalidate();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readStoredDefinitions).toHaveBeenCalledTimes(4);
+      expect(observed.slice(5)).toEqual(Array.from({ length: 5 }, () => 'repository-2'));
+    } finally {
+      controller.abort();
+      await Promise.all(running);
+      vi.useRealTimers();
+    }
+  });
+
   it('re-adopts a same-revision snapshot when the Event payload-validator release changes', async () => {
     const definition = storedDefinition(1);
     const releaseA = eventDeclarationRelease;
@@ -425,7 +790,12 @@ describe('createAutomationEventAdoptedDefinitionSetV1', () => {
     await expect(owner.listPublicProjection({
       accountId: 'account-1',
       input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, knownRevision: '7' },
-    })).resolves.toEqual({ kind: 'unchanged', revision: '7' });
+    })).resolves.toEqual({
+      kind: 'page',
+      revision: '7',
+      definitions: [expect.objectContaining({ automationId: definition.automationId })],
+      nextCursor: null,
+    });
 
     expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
     expect(readStoredDefinitions).toHaveBeenNthCalledWith(2, expect.objectContaining({
@@ -440,6 +810,16 @@ describe('createAutomationEventAdoptedDefinitionSetV1', () => {
     expect(projectPrivateDefinition).toHaveBeenNthCalledWith(2, expect.objectContaining({
       eventDeclarationRelease: releaseB,
     }));
+
+    // Once release B is adopted, an equal wake confirms the revision without
+    // re-reading or re-projecting the stored definition snapshot.
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, knownRevision: '7' },
+    })).resolves.toEqual({ kind: 'unchanged', revision: '7' });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(4);
+    expect(fullReads).toBe(2);
+    expect(projectPrivateDefinition).toHaveBeenCalledTimes(2);
   });
 
   it('returns only the exact current durable webhook endpoint and private routing source for a host invocation', async () => {
@@ -1070,5 +1450,234 @@ describe('createAutomationEventAdoptedDefinitionSetV1', () => {
     await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
     generation.abort();
     expect(owner.readPublicProjection()).toEqual({ kind: 'initializing' });
+  });
+
+  it('latches HTTP 409 stored-definition conflicts until invalidate() while preserving transient retries', async () => {
+    const conflictError = Object.assign(new Error('caller_materialization_not_current'), {
+      status: 409,
+      code: 'caller_materialization_not_current',
+    });
+    let mode: 'conflict' | 'recovered' | 'conflictAgain' = 'conflict';
+    const readStoredDefinitions = vi.fn(async () => {
+      if (mode === 'conflict') throw conflictError;
+      if (mode === 'conflictAgain') {
+        throw Object.assign(new Error('Request failed with status code 409'), {
+          response: { status: 409, data: { error: 'event_contribution_not_current' } },
+        });
+      }
+      return page('11', [storedDefinition(1)], null);
+    });
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions,
+      projectStoredDefinition: async ({ storedDefinition: stored }) => projectStoredDefinition(stored),
+    });
+
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toEqual({
+      kind: 'unavailable',
+      retryable: false,
+      conflictCode: 'caller_materialization_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+
+    // Subsequent retry, refresh, and reconcileCatalog calls produce 0 additional reads while latched.
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'retry', retryAt: Date.now() + 1_000 } },
+    })).resolves.toEqual({
+      kind: 'unavailable',
+      retryable: false,
+      conflictCode: 'caller_materialization_not_current',
+    });
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toEqual({
+      kind: 'unavailable',
+      retryable: false,
+      conflictCode: 'caller_materialization_not_current',
+    });
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'caller_materialization_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+
+    // invalidate() clears the conflict latch and allows exactly 1 fresh read (which latches again if 409).
+    mode = 'conflictAgain';
+    owner.invalidate();
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'event_contribution_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'event_contribution_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+
+    // invalidate() followed by a 200 recovers cleanly.
+    mode = 'recovered';
+    owner.invalidate();
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toMatchObject({ kind: 'page', revision: '11' });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
+
+    // Non-409 transient failures preserve existing retry behavior.
+    const transientRead = vi.fn(async () => {
+      throw Object.assign(new Error('Service Unavailable'), { response: { status: 503 } });
+    });
+    const transientOwner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions: transientRead,
+      projectStoredDefinition: async ({ storedDefinition: stored }) => projectStoredDefinition(stored),
+    });
+    await expect(transientOwner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toEqual({ kind: 'unavailable' });
+    expect(transientRead).toHaveBeenCalledTimes(1);
+    await expect(transientOwner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'retry', retryAt: Date.now() } },
+    })).resolves.toEqual({ kind: 'unavailable' });
+    expect(transientRead).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retain a stale 409 latch when invalidate() arrives during an in-flight 409 followed by a transient 503', async () => {
+    let releaseFirstRead!: () => void;
+    let calls = 0;
+    const readStoredDefinitions = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>(resolve => { releaseFirstRead = resolve; });
+        throw Object.assign(new Error('Request failed with status code 409'), {
+          code: 'ERR_BAD_REQUEST',
+          response: { status: 409, data: { error: 'caller_materialization_not_current' } },
+        });
+      }
+      throw Object.assign(new Error('Service Unavailable'), { response: { status: 503 } });
+    });
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions,
+      projectStoredDefinition: async ({ storedDefinition: stored }) => projectStoredDefinition(stored),
+    });
+
+    const first = owner.reconcileCatalog();
+    await vi.waitFor(() => expect(readStoredDefinitions).toHaveBeenCalledTimes(1));
+    owner.invalidate();
+    releaseFirstRead();
+    await expect(first).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'caller_materialization_not_current',
+    });
+
+    // Follow-up read hits transient 503: must NOT be stuck on the old 409 conflict latch.
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toEqual({ kind: 'unavailable' });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+
+    // Retry after 503 still runs (not parked by stale 409).
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'retry', retryAt: Date.now() } },
+    })).resolves.toEqual({ kind: 'unavailable' });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves caller-scoped 409 conflicts across generic catalog invalidations while recovering on full invalidation', async () => {
+    let mode: 'callerConflict' | 'accountConflict' | 'recovered' = 'callerConflict';
+    const readStoredDefinitions = vi.fn(async () => {
+      if (mode === 'callerConflict') {
+        throw Object.assign(new Error('Request failed with status code 409'), {
+          response: { status: 409, data: { error: 'caller_materialization_not_current' } },
+        });
+      }
+      if (mode === 'accountConflict') {
+        throw Object.assign(new Error('Request failed with status code 409'), {
+          response: { status: 409, data: { error: 'account_content_unavailable' } },
+        });
+      }
+      return page('15', [storedDefinition(1)], null);
+    });
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions,
+      projectStoredDefinition: async ({ storedDefinition: stored }) => projectStoredDefinition(stored),
+    });
+
+    // First read hits 409 caller_materialization_not_current.
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'caller_materialization_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+
+    // Generic catalog invalidation (preserveCallerConflict: true) must NOT re-fire 409.
+    owner.invalidate({ preserveCallerConflict: true });
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'caller_materialization_not_current',
+    });
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toEqual({
+      kind: 'unavailable',
+      retryable: false,
+      conflictCode: 'caller_materialization_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+
+    // Full invalidation (reconnect / plugin-scoped availability change) clears the latch.
+    mode = 'accountConflict';
+    owner.invalidate();
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'account_content_unavailable',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+
+    // Non-caller 409 (account_content_unavailable) IS cleared by preserveCallerConflict: true and recovers.
+    mode = 'recovered';
+    owner.invalidate({ preserveCallerConflict: true });
+    await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '15' });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
   });
 });

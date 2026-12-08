@@ -21,13 +21,28 @@ function deferred<T>() {
 }
 
 describe('workflow review pipeline', () => {
+  it('CC2 retains runtime evidence when a generation attention result enters review', async () => {
+    const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, failureCause: { phase: 'client_start', failureReason: 'usage_limit', retryable: false } } as const;
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const authored = definition([leaf('quota', true)]);
+    const key = workflowInvocationKey({ runId: 'quota-review', blockId: 'quota', scope: [], attempt: 0 });
+    await store.ensureIntent({ key, recordId: 'quota-row', runId: 'quota-review', blockKind: 'step', blockId: 'quota', memberOrdinal: '0',
+      path: { blockId: 'quota', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
+    await store.commitFact({ key, lifecycle: 'waiting_for_review', result: 'prior', workspace: { descriptor: workspace },
+      execution: { kind: 'detached_run', runId: 'native', localInputId: 'prior-input',
+        runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1({ ...authored.defaults, permissionMode: 'default' }) },
+      review: { decision: { kind: 'generate', requestedFromContentRevision: '0' } } });
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => ({ kind: 'needs_attention', code: 'continuation_unavailable', runtimeIssueV1 }) });
+    expect((await coordinator.run({ runId: 'quota-review', definition: authored, inputs: {}, executionTarget: { kind: 'detached_run' }, authorization })).state).toBe('waiting_for_review');
+    expect([...store.records.values()].find(row => row.attempt === 1)).toMatchObject({ runtimeIssueV1 });
+  });
   it('keeps Session context materialization in flight until an independent leaf can execute', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const contextRead = deferred<void>();
     const releaseContext = deferred<void>();
     const executed: string[] = [];
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true,
       sessionContext: { resolveSessionContext: async () => {
         contextRead.resolve(); await releaseContext.promise;
         return { usage: { kind: 'accounted' as const, tokensUsed: 42 }, turns: [], truncated: false };
@@ -68,8 +83,7 @@ describe('workflow review pipeline', () => {
     await store.ensureIntent({ key, recordId: 'person-row', runId: 'continue', blockKind: 'wait', blockId: 'person', memberOrdinal: '0',
       path: { blockId: 'person', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
     await store.commitFact({ key, lifecycle: 'completed', ...(value === undefined ? {} : { result: value }) });
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true, executeStep: async (params) => {
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
         expect(params.input.values).toEqual(value === undefined ? [] : [null]);
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'input' });
@@ -80,16 +94,17 @@ describe('workflow review pipeline', () => {
       { ...leaf('tail'), input: [{ kind: 'result', producer: { scope: { kind: 'current' }, blockId: 'person' }, path: [], optional: true }] }]),
       inputs: {}, executionTarget, authorization })).state).toBe('succeeded');
   });
-  it('reports the missing final-output reference after a fieldless Wait is continued', async () => {
+  it.each(['use_result', 'withdraw'] as const)('reports the missing final-output reference after a Wait completes with %s and no result', async (kind) => {
     const runId = 'fieldless-wait-output';
     const store = createInMemoryWorkflowCoordinatorStore();
     const key = workflowInvocationKey({ runId, blockId: 'review-ready', scope: [], attempt: 0 });
     await store.ensureIntent({ key, recordId: 'wait-row', runId, blockKind: 'wait', blockId: 'review-ready', memberOrdinal: '0',
       path: { blockId: 'review-ready', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
-    await store.commitFact({ key, lifecycle: 'completed' });
-    const workflow = definition([{ kind: 'wait', id: 'review-ready', document: { text: 'Confirm readiness', references: [], attachments: [] } }]);
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true, executeStep: async () => { throw new Error('Wait must not launch an Agent'); } });
+    await store.commitFact({ key, lifecycle: 'completed',
+      review: { decision: { kind, requestedFromContentRevision: '0' } } });
+    const workflow = definition([{ kind: 'wait', id: 'review-ready', document: { text: 'Confirm readiness', references: [], attachments: [] },
+      ...(kind === 'withdraw' ? { choices: [{ id: 'ready', label: 'Ready' }] } : {}) }]);
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async () => { throw new Error('Wait must not launch an Agent'); } });
     await expect(coordinator.run({ runId, definition: { ...workflow,
       finalOutput: { kind: 'result', producer: { blockId: 'review-ready', scope: { kind: 'current' } }, path: [] } },
       inputs: {}, executionTarget, authorization })).resolves.toMatchObject({ state: 'failed', reason: 'missing_reference' });
@@ -102,7 +117,6 @@ describe('workflow review pipeline', () => {
     const notificationDelivered = deferred<void>();
     const executed: string[] = [];
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true,
       onReviewEntered: async () => { await notificationDelivered.promise; }, executeStep: async (params) => {
         executed.push(params.step.id);
         await params.beforeInputAdmission();
@@ -121,8 +135,7 @@ describe('workflow review pipeline', () => {
   });
   it('supplies exact draft publication context without changing authored inputs', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true, executeStep: async (params) => {
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
         expect(params.input.text).toContain('workflow.run.invocations.publish_draft');
         expect(params.input.text).toContain('context-run');
         expect(params.input.text).toContain(params.invocationRecordId!);
@@ -140,12 +153,15 @@ describe('workflow review pipeline', () => {
     await store.ensureIntent({ key, recordId: 'held-row', runId: 'generate', blockKind: 'step', blockId: 'held', memberOrdinal: '0',
       path: { blockId: 'held', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
     await store.commitFact({ key, lifecycle: 'waiting_for_review', result: 'prior',
+      input: { document: leaf('held', true).document, input: [], renderedText: 'STALE_ORIGINAL_RENDERED_INPUT' },
       execution: { kind: 'session', sessionId: 'session', localInputId: 'prior-input' }, workspace: { descriptor: workspace },
       review: { resultSource: { kind: 'execution_input' }, decision: { kind: 'generate', requestedFromContentRevision: '0' } } });
     const inputs: string[] = [];
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true, executeStep: async (params) => {
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
         inputs.push(params.invocationRecordId!);
+        expect(params.input.renderedText).toBeUndefined();
+        expect(params.input.text).toContain('Generate the required result');
+        expect(params.input.text).not.toContain('STALE_ORIGINAL_RENDERED_INPUT');
         expect(params.recoveryPreviousExecution).toMatchObject({ sessionId: 'session', localInputId: 'prior-input' });
         expect(params.invocation.review).toBeUndefined();
         if (terminal !== 'cancelled') expect(params.invocation.observationDeadline).toBeUndefined();
@@ -184,7 +200,7 @@ describe('workflow review pipeline', () => {
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       buildActionContext: () => ({ surface: 'rpc', authority: 'account_automation', callerPermissionMode: 'default' }) });
     const coordinator = createWorkflowCoordinator({ store, executeStep,
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true });
+      resolveWorkspace: async () => ({ ok: true, workspace }) });
     expect((await coordinator.run({ runId: 'lost-generation', definition: authored, inputs: {},
       executionTarget: { kind: 'detached_run' }, authorization })).state).toBe('waiting_for_review');
     expect(sent).toBe(false);
@@ -242,7 +258,7 @@ describe('workflow review pipeline', () => {
           throw new Error(`unexpected_native_action:${actionId}`);
         } } });
     const coordinator = createWorkflowCoordinator({ store, executeStep,
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true });
+      resolveWorkspace: async () => ({ ok: true, workspace }) });
     const params = { runId: 'restored-generation', definition: authored, inputs: {}, executionTarget: { kind }, authorization };
     expect((await coordinator.run(params)).state).toBe('waiting_for_review');
     const held = [...store.records.values()].find(row => row.attempt === 1)!;
@@ -283,7 +299,7 @@ describe('workflow review pipeline', () => {
       } }, resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       buildActionContext: () => ({ surface: 'rpc', authority: 'account_automation', callerPermissionMode: 'default' }) });
     const coordinator = createWorkflowCoordinator({ store, executeStep,
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true });
+      resolveWorkspace: async () => ({ ok: true, workspace }) });
     expect((await coordinator.run({ runId: 'refused-generation', definition: authored, inputs: {},
       executionTarget: { kind: 'detached_run' }, authorization })).state).toBe(scenario.state);
     expect(actions).toEqual(['execution.run.send']);
@@ -311,8 +327,7 @@ describe('workflow review pipeline', () => {
         return await original.confirmReviewHolds(params);
       },
     };
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true, executeStep: async (params) => {
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: params.step.id, localInputId: params.step.id });
         return { kind: 'completed', result: 'value' };
@@ -338,8 +353,7 @@ describe('workflow review pipeline', () => {
       review: { decision: { kind: 'generate', requestedFromContentRevision: '0' } } });
     const controller = new AbortController();
     let reviewEntries = 0;
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true, onReviewEntered: async () => { reviewEntries++; },
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), onReviewEntered: async () => { reviewEntries++; },
       executeStep: async (params) => {
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'generated-input' });
@@ -355,8 +369,7 @@ describe('workflow review pipeline', () => {
 
   it('holds a successful initial turn whose required structured result is invalid', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true, executeStep: async (params) => {
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'input' });
         return { kind: 'completed', result: 'not JSON' };
@@ -372,8 +385,7 @@ describe('workflow review pipeline', () => {
   it('holds before its successor and parks with an immutable parent token', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const started: string[] = [];
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true, executeStep: async (params) => {
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
         started.push(params.step.id);
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: params.step.id });
@@ -389,8 +401,7 @@ describe('workflow review pipeline', () => {
   it('keeps a held slot occupied and never activates the capped sibling during park unwind', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const started: string[] = [];
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true, executeStep: async (params) => {
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
         started.push(params.step.id);
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: params.step.id });
@@ -411,8 +422,7 @@ describe('workflow review pipeline', () => {
     const slow = deferred<void>();
     const held = deferred<void>();
     const next = deferred<void>();
-    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true, executeStep: async (params) => {
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: params.step.id, localInputId: params.step.id });
         if (params.step.id === 'slow') await slow.promise;
@@ -439,7 +449,7 @@ describe('workflow review pipeline', () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const effects: string[] = [];
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => { effects.push('workspace'); return { ok: true, workspace }; },
-      prepareStep: async () => { effects.push('prepare'); return {}; }, isAcceptedAuthorizationCurrent: async () => true,
+      prepareStep: async () => { effects.push('prepare'); return {}; },
       executeStep: async () => { effects.push('execute'); return { kind: 'completed', result: 'bad' }; } });
     const outcome = await coordinator.run({ runId: 'wait', definition: definition([{ kind: 'wait', id: 'person',
       document: { text: 'Please continue', references: [], attachments: [] }, result: { kind: 'text' } }]),

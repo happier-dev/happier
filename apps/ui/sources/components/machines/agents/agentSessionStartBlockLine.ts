@@ -9,7 +9,7 @@ export type AgentSessionStartBlockLine = Readonly<{
     text: string;
     /** The longer reason behind the short sentence (shown as the line's tooltip). */
     detail?: string;
-    action: SessionInstrumentStripLineAction;
+    action?: SessionInstrumentStripLineAction;
     secondaryAction?: SessionInstrumentStripLineAction;
 }>;
 

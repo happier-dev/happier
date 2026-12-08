@@ -1,13 +1,39 @@
-import { resolveTeamMembershipContextInTx, type TeamMembershipLifetimeContext } from "../memberships/effectiveMembership";
-import { resolveTeamGroupMembershipsForAccountInTx, type TeamGroupMembershipLifetimeContext } from "../groups/effectiveGroupMembership";
+import { SEATED_TEAM_ROLE_WHERE, resolveTeamMembershipContextsInTx, type TeamMembershipLifetimeContext } from "../memberships/effectiveMembership";
+import { requiresPaidTeamSeat } from '../memberships/teamGrowth';
+import {
+    resolveTeamGroupMembershipContextsInTx,
+    resolveTeamGroupMembershipsForAccountsInTx,
+    type TeamGroupMembershipLifetimeContext,
+} from "../groups/effectiveGroupMembership";
 import type { Tx } from "@/storage/inTx";
-import { TeamCredentialDeliveryModeV1Schema, TeamCredentialDisclosureCeilingV1Schema, type TeamCredentialDeliveryModeV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
+import type { TeamRole } from '@/storage/enums.generated';
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { TEAM_CREDENTIAL_ROUTES_V1, type TeamCredentialRouteV1, type TeamCredentialDeliveryPolicyV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { readTeamCredentialAllowedRoutes, readTeamCredentialDeliveryConfiguration } from './resourceDeliveryRead';
+import { resourceGrantMembershipSqlPredicate, resolveTeamResourceGrantMatchedContributionsFromFacts, type ResourceGrantTeamPrincipal } from '../resourceGrantAccess';
 
-export type TeamCredentialMatchedGrant =
-    | Readonly<{ kind: "team" }>
-    | Readonly<{ kind: "team_group"; teamGroupId: string }>
-    | Readonly<{ kind: "team_member"; teamMembershipId: string }>;
+export type TeamCredentialMatchedGrant = ResourceGrantTeamPrincipal;
+
+/** One credential-resource seat decision shared by audience and custodian reads. */
+export function requiresTeamCredentialSeat(
+    team: Readonly<{ paidSeats: number; planEndsAt: Date | null }>, role: TeamRole,
+): boolean {
+    return requiresPaidTeamSeat(team, role, new Date());
+}
+
+/**
+ * A caller who is neither in the resource's Team nor its custodian cannot tell
+ * the resource from a missing one, so its refusal is `resource_not_found`.
+ * Team members and the custodian keep the precise refusal.
+ */
+export function isTeamCredentialResourceOutsider(input: Readonly<{
+    actor: Readonly<{ membership: unknown }> | null;
+    custodianAccountId: string | null;
+    actorAccountId: string;
+}>): boolean {
+    return input.custodianAccountId !== input.actorAccountId && !input.actor?.membership;
+}
 
 export type TeamCredentialEntitlementInput = Readonly<{
     resource: Readonly<{
@@ -20,6 +46,7 @@ export type TeamCredentialEntitlementInput = Readonly<{
         allMembersDeliveryMode: string | null;
         groupGrants: readonly Readonly<{ teamGroupId: string; deliveryMode: string }>[];
         memberGrants: readonly Readonly<{ teamMembershipId: string; deliveryMode: string }>[];
+        team: Readonly<{ paidSeats: number; planEndsAt: Date | null }>;
     }>;
     membership: TeamMembershipLifetimeContext | null;
     custodianMembership: TeamMembershipLifetimeContext | null;
@@ -32,121 +59,247 @@ export type TeamCredentialEntitlementDecision =
         resourceId: string;
         resourceRevision: number;
         matchedGrants: readonly TeamCredentialMatchedGrant[];
+        deliveryPolicy: TeamCredentialDeliveryPolicyV1;
+        allowedRoutes: readonly TeamCredentialRouteV1[];
         mayBroker: boolean;
         mayReceiveDirect: boolean;
     }>
-    | Readonly<{ ok: false; reason: "access_removed" | "disabled" | "resource_corrupt" | "source_owner_required" }>;
+    | Readonly<{ ok: false; reason: "access_removed" | "disabled" | "resource_corrupt" | "source_owner_required" | "team_seat_required" }>;
+
+/** Matched audiences retain unavailable source/configuration rows in their catalog. */
+export function isTeamCredentialEntitlementCatalogVisible(entitlement: TeamCredentialEntitlementDecision): boolean {
+    return entitlement.ok || entitlement.reason === 'resource_corrupt' || entitlement.reason === 'source_owner_required';
+}
+
+/** One eligibility projection for recipient pages and scalar metadata counts.
+ * Principal arms start at their existing indexes. Custodian withdrawal is tested
+ * against the resource's own Team, retaining the same unavailable-source row as
+ * projectTeamCredentialEntitlement without expanding one predicate per Team.
+ * The caller supplies the resource table as alias `a`.
+ */
+export function teamCredentialRecipientCatalogSql(input: Readonly<{
+    accountId: string; teamIds: readonly string[]; resourceId?: string;
+}>): ReturnType<typeof prismaRuntime.sql> {
+    const sql = prismaRuntime.sql;
+    if (input.teamIds.length === 0) return sql`1 = 0`;
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    const identifier = (name: string) => prismaRuntime.raw(provider === 'mysql'
+        ? `\`${name.replaceAll('`', '``')}\`` : `"${name.replaceAll('"', '""')}"`);
+    const column = (alias: string, name: string) => sql`${identifier(alias)}.${identifier(name)}`;
+    const members = identifier('TeamMembership');
+    const accounts = identifier('Account');
+    const teams = identifier('Team');
+    const resources = identifier('TeamCredentialResource');
+    const member = resourceGrantMembershipSqlPredicate({ actorAccountId: input.accountId,
+        membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'member' });
+    const teamMember = resourceGrantMembershipSqlPredicate({ actorAccountId: input.accountId,
+        membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'team' });
+    const custodian = resourceGrantMembershipSqlPredicate({ actorAccountId: column('a', 'custodianAccountId'),
+        membershipAlias: 'cm', accountAlias: 'cc', teamAlias: 'ct', principal: 'member' });
+    const now = new Date();
+    const seatedOrFree = sql`(${column('t', 'paidSeats')} <= 0
+        OR (${column('t', 'planEndsAt')} IS NOT NULL AND ${column('t', 'planEndsAt')} <= ${now})
+        OR ${column('m', 'role')} <> ${SEATED_TEAM_ROLE_WHERE.role.not})`;
+    return sql`${column('a', 'teamId')} IN (${prismaRuntime.join([...input.teamIds])})
+        AND ${column('a', 'custodianAccountId')} <> ${input.accountId}
+        ${input.resourceId === undefined ? sql`` : sql`AND ${column('a', 'id')} = ${input.resourceId}`}
+        AND (${column('a', 'enabled')} = ${true} OR NOT EXISTS (
+            SELECT 1 FROM ${members} cm
+            JOIN ${accounts} cc ON ${column('cc', 'id')} = ${column('cm', 'accountId')}
+            JOIN ${teams} ct ON ${column('ct', 'id')} = ${column('cm', 'teamId')}
+            WHERE ${column('cm', 'teamId')} = ${column('a', 'teamId')} AND ${custodian}
+        ))
+        AND ${column('a', 'id')} IN (
+            SELECT ${column('r', 'id')} FROM ${members} m
+            JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
+            JOIN ${teams} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
+            JOIN ${resources} r ON ${column('r', 'teamId')} = ${column('m', 'teamId')}
+            WHERE ${teamMember} AND ${seatedOrFree} AND ${column('r', 'allMembersDeliveryMode')} IS NOT NULL
+            UNION ALL
+            SELECT ${column('g', 'resourceId')} FROM ${members} m
+            JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
+            JOIN ${teams} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
+            JOIN ${identifier('TeamGroupMembership')} gm ON ${column('gm', 'teamMembershipId')} = ${column('m', 'id')}
+                AND ${column('gm', 'teamId')} = ${column('m', 'teamId')}
+            JOIN ${identifier('TeamGroup')} gr ON ${column('gr', 'id')} = ${column('gm', 'teamGroupId')}
+                AND ${column('gr', 'teamId')} = ${column('m', 'teamId')}
+            JOIN ${identifier('TeamCredentialGroupGrant')} g ON ${column('g', 'teamGroupId')} = ${column('gr', 'id')}
+            JOIN ${resources} r ON ${column('r', 'id')} = ${column('g', 'resourceId')}
+                AND ${column('r', 'teamId')} = ${column('m', 'teamId')}
+            WHERE ${member} AND ${seatedOrFree} AND ${column('gr', 'archivedAt')} IS NULL
+            UNION ALL
+            SELECT ${column('g', 'resourceId')} FROM ${members} m
+            JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
+            JOIN ${teams} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
+            JOIN ${identifier('TeamCredentialMemberGrant')} g ON ${column('g', 'teamMembershipId')} = ${column('m', 'id')}
+            JOIN ${resources} r ON ${column('r', 'id')} = ${column('g', 'resourceId')}
+                AND ${column('r', 'teamId')} = ${column('m', 'teamId')}
+            WHERE ${member} AND ${seatedOrFree}
+        )`;
+}
+
+export const TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT = {
+    id: true, teamId: true, custodianAccountId: true, revision: true, enabled: true,
+    disclosureCeiling: true, allMembersDeliveryMode: true,
+    team: { select: { paidSeats: true, planEndsAt: true } },
+    groupGrants: { select: { teamGroupId: true, deliveryMode: true } },
+    memberGrants: { select: { teamMembershipId: true, deliveryMode: true } },
+} as const;
+
+/** Resolve current database authority using an already-loaded resource row in the same transaction. */
+export async function resolveTeamCredentialEntitlementForResourceInTx(
+    tx: Tx,
+    input: Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountId: string }>,
+): Promise<TeamCredentialEntitlementDecision> {
+    const entitlements = await resolveTeamCredentialEntitlementsForResourceInTx(tx, {
+        resource: input.resource, accountIds: [input.accountId],
+    });
+    return entitlements.get(input.accountId)!;
+}
+
+/** One current resource and membership fact set, with the existing decision per recipient. */
+export async function resolveTeamCredentialEntitlementsForResourceInTx(
+    tx: Tx,
+    input: Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountIds: readonly string[] }>,
+): Promise<Map<string, TeamCredentialEntitlementDecision>> {
+    const accountIds = [...new Set(input.accountIds)];
+    if (accountIds.length === 0) return new Map();
+    const { resource } = input;
+    const membershipsByAccount = new Map<string, TeamMembershipLifetimeContext>();
+    for (const chunk of portableQueryChunks({
+        values: [...new Set([...accountIds, resource.custodianAccountId])], bindingsPerValue: 1, fixedBindings: 2,
+    })) {
+        const memberships = await resolveTeamMembershipContextsInTx(tx, {
+            where: { teamId: resource.teamId, accountId: { in: [...chunk] } },
+        });
+        for (const membership of memberships) membershipsByAccount.set(membership.accountId, membership);
+    }
+    const effectiveAccountIds = accountIds.filter(accountId => membershipsByAccount.get(accountId)?.effective);
+    const groups = resource.groupGrants.length === 0 ? [] : await resolveTeamGroupMembershipsForAccountsInTx(tx, {
+        teamId: resource.teamId, credentialResourceId: resource.id, accountIds: effectiveAccountIds,
+    });
+    const groupsByAccount = new Map<string, TeamGroupMembershipLifetimeContext[]>();
+    for (const group of groups) {
+        const memberships = groupsByAccount.get(group.accountId) ?? [];
+        memberships.push(group);
+        groupsByAccount.set(group.accountId, memberships);
+    }
+    return new Map(accountIds.map(accountId => [accountId, projectTeamCredentialEntitlement({
+        resource,
+        membership: membershipsByAccount.get(accountId) ?? null,
+        custodianMembership: membershipsByAccount.get(resource.custodianAccountId) ?? null,
+        groupMemberships: groupsByAccount.get(accountId) ?? [],
+    })]));
+}
+
+/** Read the exact current audience of several requested resource uses in one transaction. */
+export async function resolveTeamCredentialEntitlementsForResourcesInTx(
+    tx: Tx,
+    uses: readonly Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountId: string }>[],
+): Promise<readonly TeamCredentialEntitlementDecision[]> {
+    const teamAccountKey = (teamId: string, accountId: string) => JSON.stringify([teamId, accountId]);
+    const wantedMemberships = new Map<string, { teamId: string; accountId: string }>();
+    for (const { resource, accountId } of uses) {
+        for (const id of [accountId, resource.custodianAccountId]) {
+            wantedMemberships.set(teamAccountKey(resource.teamId, id), { teamId: resource.teamId, accountId: id });
+        }
+    }
+    const memberships = new Map<string, TeamMembershipLifetimeContext>();
+    for (const chunk of portableQueryChunks({ values: [...wantedMemberships.values()], bindingsPerValue: 2, fixedBindings: 1 })) {
+        const rows = await resolveTeamMembershipContextsInTx(tx, { where: { OR: [...chunk] } });
+        for (const row of rows) memberships.set(teamAccountKey(row.teamId, row.accountId), row);
+    }
+
+    const wantedGroups = new Map<string, { teamMembershipId: string; teamGroupId: string }>();
+    for (const { resource, accountId } of uses) {
+        const membership = memberships.get(teamAccountKey(resource.teamId, accountId));
+        if (!membership?.effective) continue;
+        for (const { teamGroupId } of resource.groupGrants) {
+            wantedGroups.set(JSON.stringify([membership.teamMembershipId, teamGroupId]), {
+                teamMembershipId: membership.teamMembershipId, teamGroupId,
+            });
+        }
+    }
+    const groups = new Map<string, TeamGroupMembershipLifetimeContext[]>();
+    for (const chunk of portableQueryChunks({ values: [...wantedGroups.values()], bindingsPerValue: 2, fixedBindings: 1 })) {
+        const rows = await resolveTeamGroupMembershipContextsInTx(tx, { where: { OR: [...chunk] } });
+        for (const row of rows) {
+            const key = teamAccountKey(row.teamId, row.accountId);
+            const matching = groups.get(key) ?? [];
+            matching.push(row);
+            groups.set(key, matching);
+        }
+    }
+
+    return uses.map(({ resource, accountId }) => {
+        const key = teamAccountKey(resource.teamId, accountId);
+        return projectTeamCredentialEntitlement({
+            resource,
+            membership: memberships.get(key) ?? null,
+            custodianMembership: memberships.get(teamAccountKey(resource.teamId, resource.custodianAccountId)) ?? null,
+            groupMemberships: groups.get(key) ?? [],
+        });
+    });
+}
 
 /** Resolve current database authority in the transaction that admits resource use. */
 export async function resolveTeamCredentialEntitlementInTx(
     tx: Tx,
     input: Readonly<{ resourceId: string; accountId: string }>,
 ): Promise<TeamCredentialEntitlementDecision> {
-    const resource = await tx.teamCredentialResource.findUnique({
-        where: { id: input.resourceId },
-        select: {
-            id: true, teamId: true, custodianAccountId: true, revision: true, enabled: true,
-            disclosureCeiling: true, allMembersDeliveryMode: true,
-            groupGrants: { select: { teamGroupId: true, deliveryMode: true } },
-            memberGrants: { select: { teamMembershipId: true, deliveryMode: true } },
-        },
+    const entitlements = await resolveTeamCredentialEntitlementsInTx(tx, {
+        resourceId: input.resourceId, accountIds: [input.accountId],
     });
-    if (!resource) return { ok: false, reason: "access_removed" };
-    const readMembership = async (accountId: string) => {
-        const row = await tx.teamMembership.findUnique({
-            where: { teamId_accountId: { teamId: resource.teamId, accountId } },
-            select: { id: true },
-        });
-        if (!row) return null;
-        const result = await resolveTeamMembershipContextInTx(tx, {
-            teamId: resource.teamId, teamMembershipId: row.id, expectedAccountId: accountId,
-        });
-        return result.ok ? result.membership : null;
-    };
-    const membership = await readMembership(input.accountId);
-    if (!membership?.effective) return { ok: false, reason: "access_removed" };
-    const custodianMembership = resource.custodianAccountId === input.accountId
-        ? membership : await readMembership(resource.custodianAccountId);
-    const groupMemberships = resource.groupGrants.length === 0 ? [] : await resolveTeamGroupMembershipsForAccountInTx(tx, {
-        teamId: resource.teamId, credentialResourceId: resource.id, accountId: input.accountId,
-    });
-    return projectTeamCredentialEntitlement({ resource, membership, custodianMembership, groupMemberships });
+    return entitlements.get(input.accountId)!;
 }
 
-/**
- * Determines only whether a current Team principal is named by an audience.
- * This deliberately does not reinterpret a corrupt grant as usable; it lets
- * the catalog keep an already-authorized row visible as `resource_corrupt`
- * while the entitlement decision itself continues to fail closed.
- */
-export async function hasCurrentTeamCredentialAudienceMatchInTx(
+/** One current resource and membership fact set, with the existing decision per recipient. */
+export async function resolveTeamCredentialEntitlementsInTx(
     tx: Tx,
-    input: Readonly<{ resourceId: string; accountId: string }>,
-): Promise<boolean> {
+    input: Readonly<{ resourceId: string; accountIds: readonly string[] }>,
+): Promise<Map<string, TeamCredentialEntitlementDecision>> {
+    const accountIds = [...new Set(input.accountIds)];
+    if (accountIds.length === 0) return new Map();
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
-        select: {
-            teamId: true,
-            allMembersDeliveryMode: true,
-            groupGrants: { select: { teamGroupId: true } },
-            memberGrants: { select: { teamMembershipId: true } },
-        },
+        select: TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
     });
-    if (!resource) return false;
-    const membershipRow = await tx.teamMembership.findUnique({
-        where: { teamId_accountId: { teamId: resource.teamId, accountId: input.accountId } },
-        select: { id: true },
-    });
-    if (!membershipRow) return false;
-    const membershipResult = await resolveTeamMembershipContextInTx(tx, {
-        teamId: resource.teamId,
-        teamMembershipId: membershipRow.id,
-        expectedAccountId: input.accountId,
-    });
-    if (!membershipResult.ok || !membershipResult.membership.effective) return false;
-    if (resource.allMembersDeliveryMode !== null && isTeamPrincipalRoleV1(membershipResult.membership.role)) return true;
-    if (resource.memberGrants.some(grant => grant.teamMembershipId === membershipRow.id)) return true;
-    const groupMemberships = resource.groupGrants.length === 0 ? [] : await resolveTeamGroupMembershipsForAccountInTx(tx, {
-        teamId: resource.teamId, credentialResourceId: input.resourceId, accountId: input.accountId,
-    });
-    return groupMemberships.some(group => group.effective);
+    if (!resource) return new Map(accountIds.map(accountId => [accountId, { ok: false, reason: "access_removed" }]));
+    return resolveTeamCredentialEntitlementsForResourceInTx(tx, { resource, accountIds });
 }
 
 /** Current audience entitlement only; source readiness and Session policy remain required. */
 export function projectTeamCredentialEntitlement(
     input: TeamCredentialEntitlementInput,
 ): TeamCredentialEntitlementDecision {
-    const { resource, membership, custodianMembership } = input;
-    if (!membership?.effective || membership.teamId !== resource.teamId) {
-        return { ok: false, reason: "access_removed" };
-    }
+    const { resource, custodianMembership } = input;
 
     const candidates = [
         ...(resource.allMembersDeliveryMode === null ? [] : [{
             source: { kind: "team" } as const,
             mode: resource.allMembersDeliveryMode,
-            matches: isTeamPrincipalRoleV1(membership.role),
         }]),
         ...resource.groupGrants.map(grant => ({
             source: { kind: "team_group", teamGroupId: grant.teamGroupId } as const,
             mode: grant.deliveryMode,
-            matches: input.groupMemberships.some(group => group.effective
-                && group.teamId === resource.teamId
-                && group.accountId === membership.accountId
-                && group.teamMembershipId === membership.teamMembershipId
-                && group.teamGroupId === grant.teamGroupId),
         })),
         ...resource.memberGrants.map(grant => ({
             source: { kind: "team_member", teamMembershipId: grant.teamMembershipId } as const,
             mode: grant.deliveryMode,
-            matches: grant.teamMembershipId === membership.teamMembershipId,
         })),
     ];
+    const matched = new Set(resolveTeamResourceGrantMatchedContributionsFromFacts({
+        teamId: resource.teamId, membership: input.membership, groupMemberships: input.groupMemberships,
+        grants: candidates.map(candidate => ({ principal: candidate.source, contribution: candidate })),
+    }));
     // Custodian standing, enablement and the source owner's ceiling are the
     // audience's business. A same-Team caller who matches no grant learns only
     // that they have no access, exactly as the catalog read already decides.
-    if (!candidates.some((candidate) => candidate.matches)) {
+    if (matched.size === 0) {
         return { ok: false, reason: "access_removed" };
+    }
+    if (input.membership?.effective && requiresTeamCredentialSeat(resource.team, input.membership.role)) {
+        return { ok: false, reason: 'team_seat_required' };
     }
     if (!custodianMembership?.effective || custodianMembership.teamId !== resource.teamId
         || custodianMembership.accountId !== resource.custodianAccountId) {
@@ -154,28 +307,29 @@ export function projectTeamCredentialEntitlement(
     }
     if (!resource.enabled) return { ok: false, reason: "disabled" };
 
-    const ceiling = TeamCredentialDisclosureCeilingV1Schema.safeParse(resource.disclosureCeiling);
-    if (!ceiling.success) return { ok: false, reason: "resource_corrupt" };
+    const configuration = readTeamCredentialDeliveryConfiguration(resource.disclosureCeiling);
+    if (!configuration.success) return { ok: false, reason: "resource_corrupt" };
+    const allowed = configuration.data.policy.preferredAllowedModes;
 
     const matchedGrants: TeamCredentialMatchedGrant[] = [];
-    let mayBroker = false;
-    let mayReceiveDirect = false;
+    const entitledRoutes = new Set<TeamCredentialRouteV1>();
     for (const candidate of candidates) {
-        const mode = TeamCredentialDeliveryModeV1Schema.safeParse(candidate.mode);
-        if (!mode.success || (ceiling.data === "brokered_only" && mode.data !== "brokered")) {
+        const routes = readTeamCredentialAllowedRoutes(candidate.mode);
+        if (!routes.success || routes.data.some(route => !allowed.includes(route))) {
             return { ok: false, reason: "resource_corrupt" };
         }
-        if (!candidate.matches) continue;
+        if (!matched.has(candidate)) continue;
         matchedGrants.push(candidate.source);
-        mayBroker ||= mode.data === "brokered" || mode.data === "both";
-        mayReceiveDirect ||= mode.data === "direct" || mode.data === "both";
+        for (const route of routes.data) entitledRoutes.add(route);
     }
     return {
         ok: true,
         resourceId: resource.id,
         resourceRevision: resource.revision,
         matchedGrants,
-        mayBroker,
-        mayReceiveDirect,
+        deliveryPolicy: configuration.data.policy,
+        allowedRoutes: TEAM_CREDENTIAL_ROUTES_V1.filter(route => entitledRoutes.has(route)),
+        mayBroker: entitledRoutes.has('brokered'),
+        mayReceiveDirect: entitledRoutes.has('direct'),
     };
 }

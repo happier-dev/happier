@@ -27,6 +27,7 @@ import {
   PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
 } from '../../automations/automationEventV1.js';
 import { createPluginEventAutomationSetupResultV1JsonSchema } from '../../automations/automationEventSetupResultV1.js';
+import { projectAutomationEligibleEventsCatalogV1 } from '../../daemon/automationEligibleEvents.js';
 
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -42,6 +43,157 @@ function manifest(overrides: Record<string, unknown> = {}): Record<string, unkno
     ...overrides,
   };
 }
+
+describe('machine CLI Connected Account references', () => {
+  it.each(['authentication', 'connectedAccountLaunch'] as const)('resolves %s through the connected-account family', field => {
+    const declaration = field === 'authentication' ? { authentication: {
+      status: { args: ['status'], signedOutExitCodes: [] }, loginLaunches: [],
+      connectedServices: [{ pluginId: 'com.acme.fixture', localId: 'account' }],
+    } } : { connectedAccountLaunch: { purpose: 'cli', service: 'account', environmentKey: 'CLI_TOKEN' } };
+    const tool = { id: 'cli', title: 'CLI', executableNames: ['cli'], ...declaration };
+    expect(ingestPluginManifestV2(manifest({ contributes: { systemTools: [tool],
+      connectedAccountDescriptors: [connectedAccountDescriptor('account')] } })).ok).toBe(true);
+    expect(ingestPluginManifestV2(manifest({ contributes: { systemTools: [tool] } })))
+      .toMatchObject({ ok: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'plugin_manifest_dangling_reference' })]) });
+    expect(ingestPluginManifestV2(manifest({ contributes: { systemTools: [tool, { id: 'account', title: 'Wrong family', executableNames: ['other'] }] } })))
+      .toMatchObject({ ok: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'plugin_manifest_wrong_family_reference' })]) });
+  });
+});
+
+describe('optional connected-account reference admission', () => {
+  it('admits a native sandbox declaration through the strict Session-primary manifest reader', () => {
+    const declaration = ingestPluginManifestV2(manifest({ contributes: { agents: [{
+      id: 'consumer', title: 'Consumer', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true }, nativeSandbox: { off: true } },
+    }] } }));
+    expect(declaration).toMatchObject({ ok: true, manifest: { contributes: { agents: [{ capabilities: { nativeSandbox: { off: true } } }] } } });
+  });
+  it('reports optional missing services without refusing the manifest reference set', () => {
+    const declaration = ingestPluginManifestV2(manifest({ contributes: { agents: [{
+      id: 'consumer', title: 'Consumer', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { surfaces: ['terminal'], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+      connectedAccounts: [{ purpose: 'missing', service: { pluginId: 'com.acme.absent', localId: 'account' }, required: false }],
+    }] } }));
+    expect(declaration.ok).toBe(true);
+    if (!declaration.ok) throw new Error('Invalid fixture');
+    expect(resolvePluginManifestSetReferencesV2([declaration.manifest])).toMatchObject({
+      ok: true, unavailableReferences: [{ code: 'plugin_optional_reference_unavailable',
+        reason: 'plugin_manifest_dangling_reference', pluginId: 'com.acme.fixture', contributionId: 'consumer' }],
+    });
+  });
+  it('preserves a known excluded source cause when withdrawing an optional reference', () => {
+    const input = manifest({ contributes: { agents: [{
+      id: 'consumer', title: 'Consumer', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { surfaces: ['terminal'], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+      connectedAccounts: [{ purpose: 'missing', service: { pluginId: 'com.acme.absent', localId: 'account' }, required: false }],
+    }] } });
+    const declaration = ingestPluginManifestV2(input);
+    if (!declaration.ok) throw new Error('Invalid fixture');
+    const cause = { pluginId: 'com.acme.absent', code: 'plugin_manifest_invalid' };
+    const resolution = resolvePluginManifestSetReferencesV2([declaration.manifest], undefined, { unavailablePlugins: [cause] });
+    expect(resolution).toMatchObject({ ok: true, unavailablePlugins: [cause], unavailableReferences: [{ unavailableSource: cause }] });
+    const loaded = ingestPluginManifestV2(input, { mode: 'load', referenceManifests: [], unavailablePlugins: [cause] });
+    expect(loaded).toMatchObject({ ok: true, manifest: { contributes: { agents: [{ id: 'consumer', connectedAccounts: [] }] } },
+      diagnostics: [{ code: 'plugin_optional_reference_unavailable', unavailableSource: cause }] });
+    expect(resolvePluginManifestSetReferencesV2([declaration.manifest])).toMatchObject({
+      ok: true, unavailablePlugins: [{ pluginId: 'com.acme.absent', code: 'plugin_source_missing' }],
+    });
+  });
+  it.each(['local', 'foreign'] as const)('withdraws only absent optional %s accounts and retains the Agent', (target) => {
+    const service = (localId: string) => target === 'local' ? localId : { pluginId: 'com.acme.absent', localId };
+    const input = manifest({ contributes: {
+      connectedAccountDescriptors: [connectedAccountDescriptor('present')],
+      agents: [{ id: 'consumer', title: 'Consumer', runtime: { kind: 'custom' }, primary: 'sessions', capabilities: { surfaces: ['terminal'], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        connectedAccounts: [
+          { purpose: 'missing-one', service: service('missing-one'), required: false },
+          { purpose: 'present', service: 'present', required: true },
+          { purpose: 'missing-two', service: service('missing-two'), required: false },
+        ] }],
+    } });
+    const result = ingestPluginManifestV2(input, { mode: 'load', referenceManifests: [] });
+    expect(result).toMatchObject({ ok: true, manifest: { contributes: { agents: [{ id: 'consumer',
+      connectedAccounts: [{ purpose: 'present', service: 'present', required: true }] }] } },
+      diagnostics: [
+        { code: 'plugin_optional_reference_unavailable', contributionId: 'consumer', reason: 'plugin_manifest_dangling_reference',
+          path: ['contributes', 'agents', 0, 'connectedAccounts', 2, 'service'] },
+        { code: 'plugin_optional_reference_unavailable', contributionId: 'consumer', reason: 'plugin_manifest_dangling_reference',
+          path: ['contributes', 'agents', 0, 'connectedAccounts', 0, 'service'] },
+      ] });
+    expect(input).toMatchObject({ contributes: { agents: [{ connectedAccounts: [{ purpose: 'missing-one' }, { purpose: 'present' }, { purpose: 'missing-two' }] }] } });
+  });
+
+  it.each([true, undefined])('withdraws the Agent for an absent required account (%s)', (required) => {
+    const result = ingestPluginManifestV2(manifest({ contributes: { agents: [{
+      id: 'consumer', title: 'Consumer', runtime: { kind: 'custom' }, primary: 'sessions', capabilities: { surfaces: ['terminal'], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+      connectedAccounts: [{ purpose: 'missing', service: { pluginId: 'com.acme.absent', localId: 'account' }, ...(required === undefined ? {} : { required }) }],
+    }] } }), { mode: 'load', referenceManifests: [] });
+    expect(result).toMatchObject({ ok: true, manifest: { contributes: { agents: [] } },
+      diagnostics: [{ code: 'plugin_contribution_skipped', reason: 'plugin_manifest_dangling_reference' }] });
+  });
+});
+
+describe('strict author, tolerant load', () => {
+  const good = { id: 'healthy', title: 'Healthy', scopes: ['session'], surfaces: ['cli'],
+    execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' };
+
+  it('loads stored empty retired families silently without admitting retired registrations', () => {
+    const input = manifest({ contributes: { actions: [good], tools: [], commands: [] } });
+    expect(ingestPluginManifestV2(input).ok).toBe(false);
+    const result = ingestPluginManifestV2(input, { mode: 'load' });
+    expect(result).toMatchObject({ ok: true, manifest: { contributes: { actions: [good] } } });
+    if (!result.ok) throw new Error('Stored manifest must be readable');
+    expect(result.diagnostics ?? []).toEqual([]);
+    expect(result.manifest.contributes).not.toHaveProperty('tools');
+    expect(result.manifest.contributes).not.toHaveProperty('commands');
+    expect(input.contributes).toMatchObject({ tools: [], commands: [] });
+  });
+
+  it('reports and skips nonempty or malformed retired families while retaining Actions', () => {
+    for (const retired of [[{ id: 'retired' }], null, {}]) {
+      const result = ingestPluginManifestV2(manifest({ contributes: {
+        actions: [good], tools: retired, commands: retired,
+      } }), { mode: 'load' });
+      expect(result).toMatchObject({ ok: true, manifest: { contributes: { actions: [good] } },
+        diagnostics: [
+          expect.objectContaining({ code: 'plugin_contribution_skipped', path: ['contributes', 'tools'] }),
+          expect.objectContaining({ code: 'plugin_contribution_skipped', path: ['contributes', 'commands'] }),
+        ] });
+      if (!result.ok) throw new Error('Healthy contributions must be admitted');
+      expect(result.manifest.contributes).not.toHaveProperty('tools');
+      expect(result.manifest.contributes).not.toHaveProperty('commands');
+    }
+  });
+
+  it('skips a bad contribution and its dependants while retaining healthy siblings', () => {
+    const input = manifest({ contributes: { actions: [good, { ...good, id: 'bad', dangerLevel: 'future' }],
+      resources: [{ id: 'broken', kind: 'config', source: 'dynamic', scope: 'future', contentType: 'application/json' }] } });
+    expect(ingestPluginManifestV2(input).ok).toBe(false);
+    const result = ingestPluginManifestV2(input, { mode: 'load' });
+    expect(result).toMatchObject({ ok: true, manifest: { contributes: { actions: [good], resources: [] } },
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'plugin_contribution_skipped' })]) });
+  });
+
+  it('skips whole contributions with unknown fields or kinds without opening the envelope', () => {
+    const input = manifest({ contributes: { actions: [good,
+      { ...good, id: 'unknown-field', futureRestriction: { enabled: true } },
+      { ...good, id: 'unknown-nested-field', execution: { target: 'daemon', futureRestriction: true } }],
+      futureFamily: [{ id: 'future' }], ui: { futureFamily: [] },
+      mcp: { servers: [{ id: 'mcp-healthy', title: 'MCP', kind: 'dynamic' }], futureFamily: [] } } });
+    expect(ingestPluginManifestV2(input).ok).toBe(false);
+    expect(ingestPluginManifestV2(input, { mode: 'load' })).toMatchObject({ ok: true,
+      manifest: { contributes: { actions: [good], mcp: { servers: [{ id: 'mcp-healthy' }] } } },
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'plugin_contribution_skipped' })]) });
+    expect(ingestPluginManifestV2({ ...input, futureEnvelope: true }, { mode: 'load' }).ok).toBe(false);
+    expect(ingestPluginManifestV2({ ...input, id: '' }, { mode: 'load' }).ok).toBe(false);
+  });
+
+  it('settles same-plugin reference invalidation at contribution granularity', () => {
+    const result = ingestPluginManifestV2(manifest({ contributes: { actions: [good],
+      ui: { views: [{ id: 'broken-view', container: 'appPage', target: { kind: 'app' }, renderer: 'missing' }] } } }), { mode: 'load' });
+    expect(result).toMatchObject({ ok: true, manifest: { contributes: { actions: [good], ui: { views: [] } } },
+      diagnostics: [expect.objectContaining({ code: 'plugin_contribution_skipped' })] });
+  });
+});
 
 it('rejects an app page whose column renderer is undeclared', () => {
   const result = ingestPluginManifestV2(manifest({
@@ -79,7 +231,8 @@ it('admits only declared same-plugin dynamic JSON sidebar counts in a compatible
       views: [{ id: 'issues', renderer: 'native', container: 'rightSidebarTab', target: { kind: target }, defaultPlacement: 'auto', countResourceId }] },
   } });
   for (const [target, scope] of [['session', 'session'], ['session', 'global'], ['project', 'surface'], ['app', 'surface'], ['app', 'global']]) {
-    expect(ingestPluginManifestV2(declaration(target!, { source: 'dynamic', contentType: 'application/json', scope })).ok).toBe(true);
+    const result = ingestPluginManifestV2(declaration(target!, { source: 'dynamic', contentType: 'application/json', scope }));
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
   }
   for (const [target, resource] of [
     ['session', null],
@@ -89,6 +242,26 @@ it('admits only declared same-plugin dynamic JSON sidebar counts in a compatible
     ['session', { source: 'packaged', path: './count.json', contentType: 'application/json' }],
   ] as const) {
     expect(ingestPluginManifestV2(declaration(target, resource)).ok).toBe(false);
+  }
+});
+
+it('admits labelled Project page counts only through the declared dynamic JSON Resource owner', () => {
+  const declaration = (resource: Record<string, unknown> | null) => manifest({ contributes: {
+    resources: resource ? [{ id: 'branch-counts', kind: 'config', ...resource }] : [],
+    ui: { renderers: [{ id: 'native', kind: 'declarative', root: { kind: 'text', text: 'Builds' } }],
+      views: [{ id: 'builds', renderer: 'native', container: 'appPage', target: { kind: 'project' },
+        counts: { resourceId: 'branch-counts', items: [{ field: 'running', label: 'Running' }, { field: 'failed', label: 'Failed' }] } }] },
+  } });
+  for (const scope of ['global', 'surface']) {
+    expect(ingestPluginManifestV2(declaration({ source: 'dynamic', contentType: 'application/json', scope }))).toMatchObject({ ok: true });
+  }
+  for (const resource of [null, { source: 'dynamic', contentType: 'application/json', scope: 'session' },
+    { source: 'dynamic', contentType: 'text/plain', scope: 'surface' },
+    { source: 'packaged', contentType: 'application/json', path: './counts.json' }]) {
+    const result = ingestPluginManifestV2(declaration(resource));
+    expect(result).toMatchObject({ ok: false, diagnostics: expect.arrayContaining([
+      expect.objectContaining({ path: ['contributes', 'ui', 'views', 0, 'counts', 'resourceId'] }),
+    ]) });
   }
 });
 
@@ -242,6 +415,21 @@ describe('canonical plugin manifest ingestion', () => {
     expect(parsed).toMatchObject({ ok: true });
     if (!parsed.ok) return;
     expect(resolvePluginManifestSetReferencesV2([parsed.manifest])).toEqual({ ok: true });
+  });
+
+  it('admits a readonly setup preview alongside the exact Save result and rejects a weakened Save branch', () => {
+    const preview = { type: 'object', additionalProperties: false, properties: {
+      mode: { type: 'string', const: 'preview' }, sourceConfig: AUTOMATION_SOURCE_CONFIG_SCHEMA,
+    }, required: ['mode', 'sourceConfig'] };
+    const readOnly = { op: 'eq', path: 'mode', value: 'preview' };
+    const parse = (save: unknown, readonly: unknown = readOnly, previewResult: unknown = preview) => ingestPluginManifestV2(manifest({
+      contributes: { actions: [automationSetupAction({ readOnly: readonly, resultSchema: { oneOf: [save, previewResult] } })],
+        events: [automationEvent()] },
+    }));
+    expect(parse(automationSetupResultSchema())).toMatchObject({ ok: true });
+    expect(parse({ ...automationSetupResultSchema(), required: ['v'] })).toMatchObject({ ok: false });
+    expect(parse(automationSetupResultSchema(), false)).toMatchObject({ ok: false });
+    expect(parse(automationSetupResultSchema(), readOnly, { ...preview, required: ['sourceConfig'] })).toMatchObject({ ok: false });
   });
 
   it('rejects an Automation-eligible Event without its setup Action binding', () => {
@@ -444,6 +632,7 @@ describe('canonical plugin manifest ingestion', () => {
   });
 
   it('admits only a same-plugin declared webhook for a durable Event Automation source', () => {
+    const sourceConfigSchema = AUTOMATION_SOURCE_CONFIG_SCHEMA;
     const webhook = {
       id: 'repository-webhook',
       title: 'Repository webhook',
@@ -457,7 +646,7 @@ describe('canonical plugin manifest ingestion', () => {
         source: {
           sourceContractVersion: 1,
           supportedObservationTransports: ['durablePush'],
-          sourceConfigSchema: AUTOMATION_SOURCE_CONFIG_SCHEMA,
+          sourceConfigSchema,
           setupActionRef: {
             pluginId: 'com.acme.fixture',
             localId: 'arbitrary-source-setup',
@@ -470,10 +659,25 @@ describe('canonical plugin manifest ingestion', () => {
       },
     });
     const accepted = ingestPluginManifestV2(manifest({
-      contributes: { actions: [automationSetupAction()], webhooks: [webhook], events: [durableEvent] },
+      contributes: { actions: [automationSetupAction({ resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, sourceConfigSchema) })], webhooks: [webhook], events: [durableEvent] },
     }));
     expect(accepted).toMatchObject({ ok: true });
-    if (accepted.ok) expect(resolvePluginManifestSetReferencesV2([accepted.manifest])).toEqual({ ok: true });
+    if (accepted.ok) {
+      expect(resolvePluginManifestSetReferencesV2([accepted.manifest])).toEqual({ ok: true });
+      const event = accepted.manifest.contributes.events[0]!;
+      if (event.kind !== 'event' || !event.automation) throw new Error('Expected normalized Automation Event');
+      const identity = { pluginId: accepted.manifest.id, localId: event.id };
+      const projected = projectAutomationEligibleEventsCatalogV1([{
+        event: { id: event.id, identity, occurrenceId: 'occurrence-1',
+          sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
+          title: 'Repository updated', description: null, automation: event.automation },
+        setupAction: { id: 'arbitrary-source-setup', identity: { ...identity, localId: 'arbitrary-source-setup' },
+          occurrenceId: 'occurrence-1', title: 'Set up source', description: null,
+          inputSchema: { type: 'object' }, inputHints: null },
+      }]);
+      expect(projected[0]?.event.automation.source).toMatchObject({ supportedObservationTransports: ['durablePush'],
+        webhookContributionRef: { pluginId: 'com.acme.fixture', localId: 'repository-webhook' } });
+    }
 
     const wrongFamily = ingestPluginManifestV2(manifest({
       contributes: {
@@ -533,7 +737,7 @@ describe('canonical plugin manifest ingestion', () => {
         })),
       },
     });
-    const withPackHost = (host: string) => ingestPluginManifestV2(manifest({
+    const withPackHost = (host: string, family = 'modelPacks') => manifest({
       hostAccess: {
         required: [{
           id: 'model-downloads',
@@ -543,15 +747,22 @@ describe('canonical plugin manifest ingestion', () => {
         }],
         optional: [],
       },
-      contributes: { voiceModelPacks: [voiceModelPack(host)] },
-    }));
+      contributes: { [family]: [voiceModelPack(host)] },
+    });
 
-    expect(withPackHost('models.example.test')).toMatchObject({ ok: true });
-    expect(withPackHost('models.example.test.evil.example')).toMatchObject({
+    expect(ingestPluginManifestV2(withPackHost('models.example.test'))).toMatchObject({ ok: true });
+    expect(ingestPluginManifestV2(withPackHost('models.example.test.evil.example'))).toMatchObject({
       ok: false,
       diagnostics: expect.arrayContaining([
         expect.objectContaining({ code: 'plugin_manifest_dangling_reference' }),
       ]),
+    });
+
+    const stored = withPackHost('models.example.test', 'voiceModelPacks');
+    expect(ingestPluginManifestV2(stored)).toMatchObject({ ok: false });
+    expect(ingestPluginManifestV2(stored, { mode: 'load' })).toMatchObject({
+      ok: true,
+      manifest: { contributes: { modelPacks: [voiceModelPack('models.example.test')] } },
     });
   });
 
@@ -985,7 +1196,7 @@ describe('canonical plugin manifest ingestion', () => {
     const bytes = Buffer.concat([
       Buffer.from('{"schemaVersion":2,"id":"com.acme.plugin","version":"1.0.0","displayName":"'),
       Buffer.from([0xff]),
-      Buffer.from('","engines":{"happier":"^0.2.0"},"runtime":{"apiVersion":1},"contributes":{}}'),
+      Buffer.from('","engines":{"happier":"^0.3.0"},"runtime":{"apiVersion":1},"contributes":{}}'),
     ]);
 
     expect(ingestPluginManifestV2(bytes)).toEqual({
@@ -1301,9 +1512,29 @@ describe('canonical plugin manifest ingestion', () => {
     expect(ingestPluginManifestV2(manifest({
       contributes: {
         resources: [{ id: 'en', kind: 'asset', path: 'en.json', contentType: 'application/json' }],
-        ui: { translations: [{ locale: 'en', messages: { title: 'Title' } }] },
+        ui: { translations: [{ locale: 'en', resourceId: 'en' }] },
       },
     })).ok).toBe(true);
+  });
+
+  it('admits translation references only to same-plugin packaged JSON assets', () => {
+    const resource = { id: 'copy-en', kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' };
+    const withTranslations = (resources: unknown[], translations: unknown[] = [{ locale: 'en', resourceId: 'copy-en' }]) => manifest({
+      contributes: { resources, ui: { translations } },
+    });
+    expect(ingestPluginManifestV2(withTranslations([resource])).ok).toBe(true);
+    expect(ingestPluginManifestV2(withTranslations([], [{ locale: 'en', messages: { title: 'Title' } }])).ok).toBe(true);
+    expect(ingestPluginManifestV2(withTranslations([resource], [{ locale: 'en', resourceId: 'missing' }]))).toMatchObject({
+      ok: false, diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'plugin_manifest_dangling_reference' })]),
+    });
+    for (const invalid of [
+      { ...resource, kind: 'template' },
+      { ...resource, contentType: 'text/plain' },
+      { id: resource.id, source: 'dynamic', kind: 'asset', contentType: 'application/json' },
+      ...['../en.json', '/en.json', 'C:\\en.json', 'assets/../../en.json', 'assets\\..\\en.json'].map(path => ({ ...resource, path })),
+    ]) {
+      expect(ingestPluginManifestV2(withTranslations([invalid])).ok, JSON.stringify(invalid)).toBe(false);
+    }
   });
 
   it('enforces the catalog local-id grammar for every identified family', () => {
@@ -1376,7 +1607,8 @@ describe('canonical plugin manifest ingestion', () => {
   it('rejects dangling and wrong-family references', () => {
     const result = ingestPluginManifestV2(manifest({
       contributes: {
-        tools: [{ id: 'tool', title: 'Tool', name: 'tool', action: 'missing' }],
+        browserTargets: [{ id: 'target', title: 'Target', url: 'https://example.test' }],
+        browserActions: [{ id: 'launch', title: 'Launch', action: 'missing', target: 'target' }],
       },
     }));
 
@@ -1781,6 +2013,7 @@ describe('canonical plugin manifest ingestion', () => {
     expect(resolvePluginManifestSetReferencesV2([provider.manifest, caller.manifest])).toEqual({ ok: true });
     expect(resolvePluginManifestSetReferencesV2([caller.manifest])).toEqual({
       ok: false,
+      unavailablePlugins: [{ pluginId: 'com.acme.provider', code: 'plugin_source_missing' }],
       diagnostics: expect.arrayContaining([
         expect.objectContaining({
           code: 'plugin_manifest_dangling_reference',
@@ -2140,12 +2373,12 @@ describe('canonical plugin manifest ingestion', () => {
     }
   });
 
-  it('normalizes tools and commands as references to one declared action', () => {
+  it('normalizes named tools and CLI paths on the declared Action', () => {
     const result = ingestPluginManifestV2(manifest({
       contributes: {
-        actions: [{ id: 'summarize', title: 'Summarize', scopes: ['session'], surfaces: ['cli'], placementBindings: ['primary'], dangerLevel: 'safe', execution: { target: 'daemon' } }],
-        tools: [{ id: 'summarize-tool', title: 'Summarize', name: 'summarize', action: 'summarize' }],
-        commands: [{ id: 'summarize-command', title: 'Summarize', path: ['summarize'], action: 'summarize' }],
+        actions: [{ id: 'summarize', title: 'Summarize', scopes: ['session'], surfaces: ['cli', 'agent', 'mcp'],
+          placementBindings: ['primary'], dangerLevel: 'safe', execution: { target: 'daemon' },
+          tool: { name: 'summarize' }, cli: { path: ['summarize'] } }],
       },
     }));
 
@@ -2254,11 +2487,12 @@ describe('canonical plugin manifest ingestion', () => {
     });
   });
 
-  it('rejects a tool action reference that resolves to the wrong family or is dangling', () => {
+  it('rejects a browser action reference that resolves to the wrong family', () => {
     const result = ingestPluginManifestV2(manifest({
       contributes: {
         resources: [{ id: 'not-an-action', kind: 'asset', path: 'asset.txt', contentType: 'text/plain' }],
-        tools: [{ id: 'tool', title: 'Tool', name: 'tool', action: 'not-an-action' }],
+        browserTargets: [{ id: 'target', title: 'Target', url: 'https://example.test' }],
+        browserActions: [{ id: 'launch', title: 'Launch', action: 'not-an-action', target: 'target' }],
       },
     }));
 
@@ -2274,8 +2508,11 @@ describe('canonical plugin manifest ingestion', () => {
       contributes: { actions: [{ id: 'run', title: 'Run', scopes: ['session'], surfaces: ['cli'], placementBindings: ['primary'], dangerLevel: 'safe', execution: { target: 'daemon' } }] },
     }));
     const consumer = ingestPluginManifestV2(manifest({
-      id: 'com.acme.tools',
-      contributes: { tools: [{ id: 'runner', name: 'runner', title: 'Runner', action: { pluginId: 'com.acme.actions', localId: 'run' } }] },
+      id: 'com.acme.browser',
+      contributes: {
+        browserTargets: [{ id: 'target', title: 'Target', url: 'https://example.test' }],
+        browserActions: [{ id: 'launch', title: 'Launch', action: { pluginId: 'com.acme.actions', localId: 'run' }, target: 'target' }],
+      },
     }));
     expect(owner.ok).toBe(true);
     expect(consumer.ok).toBe(true);
@@ -2283,6 +2520,7 @@ describe('canonical plugin manifest ingestion', () => {
     expect(resolvePluginManifestSetReferencesV2([owner.manifest, consumer.manifest])).toEqual({ ok: true });
     expect(resolvePluginManifestSetReferencesV2([consumer.manifest])).toEqual({
       ok: false,
+      unavailablePlugins: [{ pluginId: 'com.acme.actions', code: 'plugin_source_missing' }],
       diagnostics: [expect.objectContaining({ code: 'plugin_manifest_dangling_reference' })],
     });
 
@@ -2413,14 +2651,14 @@ describe('canonical plugin manifest ingestion', () => {
         },
       }],
       catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+      connectedAccounts: [{
+        purpose: 'upstream',
+        service: 'account',
+        materializationKinds: ['httpHeaders'],
+      }],
       managedRuntime: {
         kind: 'managed',
         dependencies: ['runtime'],
-        connectedAccounts: [{
-          purpose: 'upstream',
-          service: 'account',
-          materializationKinds: ['httpHeaders'],
-        }],
         endpointTemplateIds: ['responses'],
       },
     };
@@ -2430,6 +2668,15 @@ describe('canonical plugin manifest ingestion', () => {
       connectedAccountDescriptors: [connectedAccountDescriptor('account')],
     };
     expect(ingestPluginManifestV2(manifest({ contributes })).ok).toBe(true);
+    const optional = ingestPluginManifestV2(manifest({ contributes: {
+      ...contributes, providers: [{ ...provider, connectedAccounts: [{ ...provider.connectedAccounts[0],
+          service: { pluginId: 'com.acme.absent', localId: 'account' }, required: false }] }],
+    } }), { mode: 'load', referenceManifests: [] });
+    expect(optional).toMatchObject({ ok: true, manifest: { contributes: { providers: [{ id: 'gateway',
+      connectedAccounts: [] }] } }, diagnostics: [{
+        code: 'plugin_optional_reference_unavailable', contributionId: 'gateway', reason: 'plugin_manifest_dangling_reference',
+        path: ['contributes', 'providers', 0, 'connectedAccounts', 0, 'service'],
+      }] });
     expect(ingestPluginManifestV2(manifest({
       contributes: {
         ...contributes,
@@ -2447,13 +2694,10 @@ describe('canonical plugin manifest ingestion', () => {
         ...contributes,
         providers: [{
           ...provider,
-          managedRuntime: {
-            ...provider.managedRuntime,
-            connectedAccounts: [{
-              ...provider.managedRuntime.connectedAccounts[0],
-              service: 'missing',
-            }],
-          },
+          connectedAccounts: [{
+            ...provider.connectedAccounts[0],
+            service: 'missing',
+          }],
         }],
       },
     }))).toEqual({

@@ -24,7 +24,6 @@ import {
     ConversationConnectionOverlapSafetyV1ProtocolSchema,
     ConversationConnectionReplayContinuityV1ProtocolSchema,
     ConversationOutboundTextLimitV1ProtocolSchema,
-    ConversationMaximumObservationAgeV1ProtocolSchema,
     ConversationProviderSetupGuidanceV1ProtocolSchema,
     ConversationProviderSetupRemediationV1ProtocolSchema,
 } from '../provider/setup.js';
@@ -59,7 +58,7 @@ export type ConversationConnectionPrepareInputV1 = ReturnType<
     typeof ConversationConnectionPrepareInputV1Schema.parse
 >;
 export const ConversationConnectionPrepareInputV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionPrepareInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionPrepareInputV1Schema.jsonSchema)();
 
 /** Explicit remote repair of the currently selected provider's setup. */
 export const ConversationConnectionSetupRemediateInputV1Schema = defineProtocolObject({
@@ -71,7 +70,7 @@ export type ConversationConnectionSetupRemediateInputV1 = ReturnType<
     typeof ConversationConnectionSetupRemediateInputV1Schema.parse
 >;
 export const ConversationConnectionSetupRemediateInputV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionSetupRemediateInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionSetupRemediateInputV1Schema.jsonSchema)();
 
 const conversationConnectionPrepareReadyV1 = defineProtocolObject({
     kind: defineProtocolLiteral('ready'),
@@ -80,7 +79,6 @@ const conversationConnectionPrepareReadyV1 = defineProtocolObject({
     overlapSafety: ConversationConnectionOverlapSafetyV1ProtocolSchema,
     replayContinuity: ConversationConnectionReplayContinuityV1ProtocolSchema,
     outboundTextLimit: ConversationOutboundTextLimitV1ProtocolSchema.optional(),
-    recommendedMaximumObservationAgeMs: ConversationMaximumObservationAgeV1ProtocolSchema.optional(),
     // The provider-authenticated shared-endpoint delivery truth. Preparation
     // is where a person first sees what this connection could do, so dropping
     // it here is how a surface ends up offering a policy the platform refuses.
@@ -102,4 +100,4 @@ export type ConversationConnectionPrepareResultV1 = ReturnType<
     typeof ConversationConnectionPrepareResultV1Schema.parse
 >;
 export const ConversationConnectionPrepareResultV1JsonSchema: PluginJsonSchema =
-    ConversationConnectionPrepareResultV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationConnectionPrepareResultV1Schema.jsonSchema)();

@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionFolderV1, SessionFoldersV1 } from '@/sync/domains/session/folders';
+import { storage as hydratedStorage } from '@/sync/domains/state/storage';
+import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
+import { writeSessionOrganizationWorkspaceDisplay as writeHydratedWorkspaceDisplay } from './sessionOrganizationMutationOwner';
 
 const mocks = vi.hoisted(() => ({
     deleteSessionOrganizationFolder: vi.fn(),
@@ -10,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     setSessionOrganizationPin: vi.fn(),
     upsertSessionOrganizationFolder: vi.fn(),
     upsertSessionOrganizationLabel: vi.fn(),
+    reorderSessionOrganization: vi.fn(),
 }));
 
 vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
@@ -39,6 +43,7 @@ vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => {
         setSessionPin: mocks.setSessionOrganizationPin,
         upsertSessionOrganizationFolder: mocks.upsertSessionOrganizationFolder,
         upsertSessionOrganizationLabel: mocks.upsertSessionOrganizationLabel,
+        reorderSessionOrganization: mocks.reorderSessionOrganization,
     };
 });
 
@@ -71,6 +76,98 @@ function folders(...entries: SessionFolderV1[]): SessionFoldersV1 {
 }
 
 describe('sessionOrganizationMutationOwner', () => {
+    it('resets workspace colours after snapshot hydration while retaining names and unknown fields', async () => {
+        const serverId = 'workspace-hydrated-home';
+        const color = { kind: 'custom', hex: '#123456' } as const;
+        const namedDisplay = { label: 'Retained name', color, future: { retained: true } };
+        hydratedStorage.getState().applySessionOrganizationSnapshot(serverId, {
+            schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [],
+            labels: [
+                { labelKind: 'workspace', scopeKey: 'colour-only', display: { t: 'plain', v: { color } }, archivedAt: null, createdAt: 1, updatedAt: 1 },
+                { labelKind: 'workspace', scopeKey: 'named', display: { t: 'plain', v: namedDisplay }, archivedAt: null, createdAt: 1, updatedAt: 1 },
+            ],
+        });
+        mocks.deleteSessionOrganizationLabel.mockResolvedValue({ labelKind: 'workspace', scopeKey: 'colour-only', archived: true });
+        mocks.upsertSessionOrganizationLabel.mockImplementation(async ({ request }) => ({ label: {
+            ...request, archivedAt: null, createdAt: 1, updatedAt: 2,
+        } }));
+        const scope = { credentials, serverId, serverIdAliases: [], serverUrl: 'https://home.example' };
+        await writeHydratedWorkspaceDisplay({ scope, workspaceKey: 'colour-only', patch: { color: null } });
+        await writeHydratedWorkspaceDisplay({ scope, workspaceKey: 'named', patch: { color: null } });
+        expect(mocks.deleteSessionOrganizationLabel).toHaveBeenCalledWith(expect.objectContaining({ request: {
+            labelKind: 'workspace', scopeKey: 'colour-only',
+        } }));
+        expect(mocks.upsertSessionOrganizationLabel).toHaveBeenCalledWith(expect.objectContaining({ request: {
+            labelKind: 'workspace', scopeKey: 'named', display: { t: 'plain', v: { label: 'Retained name', future: { retained: true } } },
+        } }));
+        const labels = hydratedStorage.getState().sessionOrganizationLabelsByLabelKey;
+        expect(labels[buildSessionOrganizationLabelKey({ serverId, labelKind: 'workspace', scopeKey: 'colour-only' })]).toBeUndefined();
+        expect(labels[buildSessionOrganizationLabelKey({ serverId, labelKind: 'workspace', scopeKey: 'named' })]?.displayState).toEqual({
+            status: 'available', value: { label: 'Retained name', future: { retained: true } },
+        });
+    }, 120_000);
+
+    it('merges concurrent workspace name and colour intents, suppresses equal writes, and deletes only both empty', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeSessionOrganizationWorkspaceDisplay } = await import('./sessionOrganizationMutationOwner');
+        const scope = { credentials, serverId: 'workspace-concurrent-home', serverIdAliases: [], serverUrl: 'https://home.example' };
+        const color = { kind: 'custom', hex: '#123456' } as const;
+        mocks.upsertSessionOrganizationLabel.mockImplementation(async ({ request }) => ({ label: {
+            ...request, archivedAt: null, createdAt: 1, updatedAt: 2,
+        } }));
+        mocks.deleteSessionOrganizationLabel.mockResolvedValue({ labelKind: 'workspace', scopeKey: 'workspace', archived: true });
+        await Promise.all([
+            writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: 'workspace', patch: { label: 'Concurrent name' } }),
+            writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: 'workspace', patch: { color } }),
+        ]);
+        await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: 'workspace', patch: { color: { ...color } } });
+        expect(mocks.upsertSessionOrganizationLabel).toHaveBeenCalledTimes(2);
+        expect(mocks.upsertSessionOrganizationLabel.mock.calls[1]?.[0].request.display).toEqual({ t: 'plain', v: { label: 'Concurrent name', color } });
+        await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: 'workspace', patch: { color: null } });
+        expect(mocks.deleteSessionOrganizationLabel).not.toHaveBeenCalled();
+        await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: 'workspace', patch: { label: null } });
+        expect(mocks.deleteSessionOrganizationLabel).toHaveBeenCalledTimes(1);
+        expect(Object.values(storage.getState().sessionOrganizationLabelsByLabelKey).find(row => row.scopeKey === 'workspace')?.archivedAt).not.toBeNull();
+    }, 120_000);
+
+    it('refuses unreadable workspace displays without replacing their retained fields', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeSessionOrganizationWorkspaceDisplay } = await import('./sessionOrganizationMutationOwner');
+        storage.getState().upsertSessionOrganizationLabelOptimistic('workspace-locked-home', {
+            labelKind: 'workspace', scopeKey: 'workspace', display: { t: 'plain', v: { label: 'Private' } },
+            displayState: { status: 'locked', reason: 'content_unreadable' }, archivedAt: null, createdAt: 1, updatedAt: 1,
+        });
+        await expect(writeSessionOrganizationWorkspaceDisplay({
+            scope: { credentials, serverId: 'workspace-locked-home', serverIdAliases: [], serverUrl: 'https://home.example' },
+            workspaceKey: 'workspace', patch: { color: { kind: 'custom', hex: '#123456' } },
+        })).rejects.toThrow('workspace_display_unavailable');
+        expect(mocks.upsertSessionOrganizationLabel).not.toHaveBeenCalled();
+        expect(mocks.deleteSessionOrganizationLabel).not.toHaveBeenCalled();
+    }, 120_000);
+
+    it('keeps workspace colour and unknown display fields when its name is reset', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeSessionOrganizationWorkspaceLabels } = await import('./sessionOrganizationMutationOwner');
+        const color = { kind: 'custom', hex: '#123456' } as const;
+        const value = { label: 'Before', color, future: { retained: true } };
+        storage.getState().upsertSessionOrganizationLabelOptimistic('workspace-color-home', {
+            labelKind: 'workspace', scopeKey: 'workspace', display: { t: 'plain', v: value },
+            displayState: { status: 'available', value }, archivedAt: null, createdAt: 1, updatedAt: 1,
+        });
+        mocks.upsertSessionOrganizationLabel.mockImplementation(async ({ request }) => ({ label: {
+            ...request, archivedAt: null, createdAt: 1, updatedAt: 2,
+        } }));
+        mocks.deleteSessionOrganizationLabel.mockResolvedValue({ labelKind: 'workspace', scopeKey: 'workspace', archived: true });
+        await writeSessionOrganizationWorkspaceLabels({
+            scope: { credentials, serverId: 'workspace-color-home', serverIdAliases: [], serverUrl: 'https://home.example' },
+            current: { workspace: 'Before' }, next: {},
+        });
+        expect(mocks.deleteSessionOrganizationLabel).not.toHaveBeenCalled();
+        expect(mocks.upsertSessionOrganizationLabel.mock.calls[0]?.[0].request.display).toEqual({ t: 'plain', v: {
+            color, future: { retained: true },
+        } });
+    }, 120_000);
+
     beforeEach(() => {
         vi.resetModules();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `session-organization-owner-${Math.random()}`;
@@ -82,6 +179,26 @@ describe('sessionOrganizationMutationOwner', () => {
         mocks.setSessionOrganizationPin.mockReset();
         mocks.upsertSessionOrganizationFolder.mockReset();
         mocks.upsertSessionOrganizationLabel.mockReset();
+        mocks.reorderSessionOrganization.mockReset();
+    });
+
+    it('writes canonical Project keys on an explicit reorder while retaining unseen saved groups', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeSessionOrganizationWorkspaceOrder } = await import('./sessionOrganizationMutationOwner');
+        const { buildSessionWorkspaceOrderScopeKey } = await import('@/sync/domains/session/listing/sessionWorkspaceOrderStateV1');
+        const scope = { serverId: 'project-order-home', accountId: 'account-a' };
+        storage.setState({ profileScope: scope });
+        storage.getState().activateProjectAccountRowsScope(scope);
+        storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [{ id: 'checkout', serverId: scope.serverId, machineId: 'machine', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 }],
+            organizations: [], relationships: [], revisionsByPhysicalKey: {} });
+        mocks.reorderSessionOrganization.mockResolvedValue({ orderEntries: [] });
+        const unseen = JSON.stringify(['project', scope.serverId, 'unseen']);
+        await writeSessionOrganizationWorkspaceOrder({ scope: { credentials, serverId: scope.serverId, serverIdAliases: [], serverUrl: 'https://home.example' },
+            next: { [buildSessionWorkspaceOrderScopeKey(scope.serverId)]: [JSON.stringify([scope.serverId, 'machine', '/repo']), unseen] } });
+        expect(mocks.reorderSessionOrganization).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({
+            entries: [expect.objectContaining({ itemKey: JSON.stringify(['project', scope.serverId, 'anchor']) }), expect.objectContaining({ itemKey: unseen })],
+        }) }));
     });
 
     it('keeps the established Home identity canonical when a conflicting identity is rejected', async () => {
@@ -205,6 +322,14 @@ describe('sessionOrganizationMutationOwner', () => {
             serverIdAliases: ['profile-a', 'srv-old'],
             serverUrl: 'https://relay.example.test',
         };
+        const { storage } = await import('@/sync/domains/state/storage');
+        for (const [scopeKey, label] of Object.entries({ unchanged: 'Unchanged', changed: 'Before', removed: 'Removed' })) {
+            const value = { label };
+            storage.getState().upsertSessionOrganizationLabelOptimistic(scope.serverId, {
+                labelKind: 'workspace', scopeKey, display: { t: 'plain', v: value },
+                displayState: { status: 'available', value }, archivedAt: null, createdAt: 1, updatedAt: 1,
+            });
+        }
         const unchanged = folder({ id: 'folder-unchanged', name: 'Unchanged', sortKey: '0001' });
         const changedBefore = folder({ id: 'folder-changed', name: 'Before', sortKey: '0002' });
         const changedAfter = folder({ id: 'folder-changed', name: 'After', sortKey: '0002' });

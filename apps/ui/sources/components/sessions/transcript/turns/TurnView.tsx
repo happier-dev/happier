@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { buildTranscriptRunRowTrailingGaps, createThinkingFoldedPredicate, runRowTrailingGapStyle } from '@/components/sessions/transcript/rowHost/transcriptRowRhythm';
+import { resolveTranscriptRhythmLayout } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 
 import type { Message } from "@happier-dev/session-core/messages";
 import type { SessionForkVisualContextV1 } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
@@ -170,6 +172,21 @@ export const TurnView = React.memo((props: TurnViewProps) => {
 });
 
 export const TurnViewWithSessionCommon = React.memo((props: TurnViewProps & TranscriptSessionCommonProps) => {
+    // A turn stacks its rows like the list does: the space after a run row is decided from the row after it.
+    const { theme, rt } = useUnistyles();
+    const rhythmLayout = resolveTranscriptRhythmLayout(rt.breakpoint);
+    const toolRowsAreRuns = props.toolChromeCommon.toolViewTimelineChromeMode === 'activity_feed';
+    const runRowTrailingGaps = buildTranscriptRunRowTrailingGaps({
+        items: props.turn.content.map((content) => content.kind === 'message'
+            ? { id: content.messageId, kind: 'message', messageId: content.messageId }
+            : { id: content.id, kind: content.kind }),
+        orientation: 'standard',
+        getMessageById: props.getMessageById ?? (() => null),
+        toolRowsAreRuns,
+        isThinkingFolded: createThinkingFoldedPredicate(props.messageDisplayCommon.sessionThinkingDisplayMode, props.resolveThinkingExpanded),
+        layout: rhythmLayout,
+        space: theme.space,
+    });
     return (
         <View testID="transcript-turn" style={styles.container}>
             {props.turn.userMessageId ? (
@@ -199,7 +216,8 @@ export const TurnViewWithSessionCommon = React.memo((props: TurnViewProps & Tran
             ) : null}
             {props.turn.content.map((c) => {
                 if (c.kind === 'message') {
-                    return (
+                    const gapStyle = runRowTrailingGapStyle(runRowTrailingGaps.get(c.messageId));
+                    const row = (
                         <TurnMessageRow
                             key={c.messageId}
                             sessionId={props.sessionId}
@@ -224,11 +242,13 @@ export const TurnViewWithSessionCommon = React.memo((props: TurnViewProps & Tran
                             toolRouteCommon={props.toolRouteCommon}
                         />
                     );
+                    return gapStyle ? <View key={c.messageId} style={gapStyle}>{row}</View> : row;
                 }
                 const origin = props.getMessageOrigin?.(c.toolMessageIds[0] ?? '') ?? null;
                 const interaction = deriveReadOnlyTranscriptInteraction(props.interaction, origin?.isReadOnlyContext === true);
                 return (
-                    <TranscriptOriginSourceProvider key={c.id} originSessionId={origin?.sessionId} readOnly={origin?.isReadOnlyContext === true} visualContext={origin?.visualContext}>
+                    <View key={c.id} style={runRowTrailingGapStyle(runRowTrailingGaps.get(c.id))}>
+                    <TranscriptOriginSourceProvider originSessionId={origin?.sessionId} readOnly={origin?.isReadOnlyContext === true} visualContext={origin?.visualContext}>
                     <ToolCallsGroupRowWithSessionCommon
                         sessionId={props.sessionId}
                         toolCallsGroupId={c.id}
@@ -248,6 +268,7 @@ export const TurnViewWithSessionCommon = React.memo((props: TurnViewProps & Tran
                         toolRouteCommon={props.toolRouteCommon}
                     />
                     </TranscriptOriginSourceProvider>
+                    </View>
                 );
             })}
         </View>

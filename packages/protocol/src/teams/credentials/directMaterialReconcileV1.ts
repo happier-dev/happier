@@ -1,7 +1,10 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { TeamCredentialDirectMaterialIdentityV1Schema } from './directMaterialCensusV1.js';
+import { DirectMaterialUnavailableReasonSchema } from './directMaterialV1.js';
+import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
+import { TeamCredentialErrorCodeV1Schema } from './resourceV1.js';
 
 export const TeamCredentialDirectMaterialReconcileInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: TeamCredentialDirectMaterialIdentityV1Schema,
@@ -16,13 +19,11 @@ export const TeamCredentialDirectMaterialReconcileOutputV1Schema = lazyZodSchema
   remaining: z.number().check(z.int(), z.nonnegative()),
   failures: z.array(z.strictObject({
     sourceMemberKey: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
-    reason: z.enum([
-      'source_changed',
-      'source_unavailable',
-      'recipient_unavailable',
-      'upload_failed',
-      'cancelled',
-      'unsupported_direct_source',
+    reason: z.union([
+      DirectMaterialUnavailableReasonSchema,
+      ProviderErrorCodeV1Schema,
+      TeamCredentialErrorCodeV1Schema,
+      z.enum(['source_unavailable', 'recipient_unavailable', 'upload_failed', 'cancelled', 'access_only_expiry_unavailable']),
     ]),
   })),
 }));

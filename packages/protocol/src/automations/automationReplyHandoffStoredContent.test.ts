@@ -162,6 +162,7 @@ describe('Automation reply-handoff stored content', () => {
     const encryptedNoHandoffResultEnvelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'automation_run_result',
         material,
         payload: { v: 1, correspondence: noHandoffCorrespondence, result },

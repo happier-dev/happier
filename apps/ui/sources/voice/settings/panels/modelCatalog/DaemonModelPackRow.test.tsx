@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
 import { pressTestInstanceAsync, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { t } from '@/text';
-import { listModelPackCatalogEntries } from '@happier-dev/protocol';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 import { DaemonVoiceInferenceModelStatusSchema,
     DaemonVoiceInferenceModelsInstallResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -26,12 +27,16 @@ const { DaemonModelPackRow, SelectedDaemonModelPackRow } = await import('./Daemo
 const { DaemonVoiceModelCatalogProvider } = await import('./DaemonVoiceModelCatalogContext');
 const { useDaemonVoiceModelCatalogState } = await import('./useDaemonVoiceModelCatalogState');
 const { VOICE_CONVERSATIONS_SETTINGS } = await import('@/voice/settings/voiceSettingsDeclarations');
+const { storage } = await import('@/sync/domains/state/storage');
+const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+const { AgentInputDictationRecovery } = await import('@/components/sessions/agentInput/components/AgentInputDictationRecovery');
 
-async function restoreModelAccount() {
+async function restoreModelAccount(waivedActions?: NonNullable<Parameters<typeof account.restore>[0]>['waivedActions'], daemonInferenceEnabled = true,
+    dictation?: ReturnType<typeof voiceSettingsParse>['dictation']) {
     const machineId = 'model-row-machine';
-    const scope = await account.restore({ settings: { experiments: true,
-        featureToggles: { 'voice.agent': true, 'execution.runs': true, 'voice.daemonInference': true },
-        voice: { executionMachine: { mode: 'fixed', machineId } } },
+    const scope = await account.restore({ waivedActions, settings: { experiments: true,
+        featureToggles: { 'voice.agent': true, 'execution.runs': true, 'voice.daemonInference': daemonInferenceEnabled },
+        voice: { executionMachine: { mode: 'fixed', machineId }, ...(dictation ? { dictation } : {}) } },
         machines: [createMachineFixture({ id: machineId, activeAt: Date.now() })],
         features: createRootLayoutFeaturesResponse({ features: {
             voice: { enabled: true },
@@ -54,6 +59,7 @@ function SelectedRowOwner(props: Readonly<{ packId: string; kind: 'stt_sherpa' |
     return <DaemonVoiceModelCatalogProvider value={controller}>
         <SelectedDaemonModelPackRow packId={props.packId} kind={props.kind}
             setting={props.anchored ? VOICE_CONVERSATIONS_SETTINGS.settings.ttsAssetId : undefined} />
+        {React.createElement('CatalogObservation', { errorCode: controller.state.errorCode })}
     </DaemonVoiceModelCatalogProvider>;
 }
 
@@ -71,10 +77,60 @@ function hasAncestor(
 
 describe('DaemonModelPackRow', () => {
     afterEach(async () => { await account.reset(); vi.restoreAllMocks(); });
+    it('installs the missing Dictation model beside composer Retry without opening setup or discarding', async () => {
+        const entry = listModelPackCatalogEntries('stt_sherpa').find(candidate => candidate.packId === 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8')!;
+        const dictation = voiceSettingsParse({ dictation: { sttBinding: 'explicit', stt: { provider: 'local_neural',
+            localNeural: { execution: 'daemon', assetId: entry.packId } } } }).dictation;
+        await restoreModelAccount(['settings.invoke'], true, dictation);
+        expect(storage.getState().settings.voice.dictation.stt.localNeural.assetId).toBe(entry.packId);
+        let model = DaemonVoiceInferenceModelStatusSchema.parse({
+            packId: entry.packId, kind: entry.kind, model: entry.model, pluginIdentity: null,
+            version: null, executionSupport: ['daemon'], runtimeFamily: entry.runtimeFamily,
+            runtimeSupported: true, installState: 'not_installed', progress: null, lastError: null, updatedAtMs: 0,
+        });
+        let installs = 0;
+        reply = request => {
+            const catalog = answerVoiceModelCatalogRpcRequest(request, [model]);
+            if (catalog) return catalog;
+            if (request.method.endsWith(':daemon.voiceInference.models.install')) {
+                installs += 1;
+                model = DaemonVoiceInferenceModelStatusSchema.parse({ ...model, installState: 'installed' });
+                return DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true, model });
+            }
+            throw new Error(`Unexpected model RPC: ${request.method}`);
+        };
+        const onOpenSetup = vi.fn();
+        const onRetry = vi.fn(async () => ({ ok: true, result: { status: 'completed' } }) as never);
+        const onDiscard = vi.fn(async () => ({ ok: true, result: { status: 'completed' } }) as never);
+        const props = { failure: { id: 1, sessionId: 'kept-recording', kind: 'provider_error' as const,
+            reason: 'transcription_model_not_installed' as const, canRetry: true }, status: 'idle' as const,
+            testID: 'missing-model-recovery', onOpenSetup, onRetry, onDiscard };
+        const screen = await renderScreen(<AgentInputDictationRecovery {...props} notice={null} onDismissNotice={() => undefined} />);
+        const download = () => screen.tree.root.findAllByProps({ testID: `voice-model-install-${entry.packId}` })
+            .find(node => String(node.type) === 'Pressable');
+        expect(screen.tree.root.findAllByProps({ testID: `voice-model-row-${entry.packId}` })[0],
+            'Missing-model recovery must expose the selected model and its download size').toBeDefined();
+        await waitForTestEvent(screen.subscribe, download, button => Boolean(button));
+        expect(screen.tree.root.findAllByProps({ testID: `voice-model-row-${entry.packId}` })[0]?.props.subtitle)
+            .toContain(formatHappierDataBytes(entry.archiveSizeBytes!, { kind: 'storage' }));
+        expect(installs).toBe(0);
+        await pressTestInstanceAsync(download()!);
+        await waitForTestEvent(screen.subscribe,
+            () => screen.tree.root.findAllByProps({ testID: `voice-model-row-${entry.packId}` })[0]?.props.detail,
+            detail => detail === t('settingsVoice.local.models.state.installed'));
+        expect(installs).toBe(1);
+        expect(onOpenSetup).not.toHaveBeenCalled();
+        expect(onDiscard).not.toHaveBeenCalled();
+        await pressTestInstanceAsync(screen.tree.root.findAllByProps({ testID: 'missing-model-recovery-retry' })
+            .find(node => String(node.type) === 'Pressable')!);
+        expect(onRetry).toHaveBeenCalledOnce();
+    });
     it('says an unknown status once rather than as both the description and the value', async () => {
         const row: ModelCatalogRow = {
             packId: 'pack-unknown', kind: 'stt_sherpa', displayName: 'Unknown Pack', model: 'zipformer',
             state: 'unknown', progress: null, lastError: null, loadedArtifactBytes: null,
+            languages: null, archiveBytes: null, inUse: null,
+            canSetDefault: false,
             isDefault: false, canInstall: false, canRemove: false, licenseReview: null, sourcePluginId: null,
         };
         const screen = await renderScreen(
@@ -87,10 +143,31 @@ describe('DaemonModelPackRow', () => {
         expect(item.props.subtitle).toBeUndefined();
     });
 
+    it('lets Download say the model is missing, while a failed install keeps its state beside Retry', async () => {
+        const base: ModelCatalogRow = {
+            packId: 'pack-missing', kind: 'stt_sherpa', displayName: 'Parakeet', model: 'parakeet',
+            state: 'not_installed', progress: null, lastError: null, loadedArtifactBytes: null,
+            languages: ['en'], archiveBytes: 487_170_055, inUse: null, canSetDefault: false,
+            isDefault: false, canInstall: true, canRemove: false, licenseReview: null, sourcePluginId: null,
+        };
+        const detailOf = async (row: ModelCatalogRow) => {
+            const screen = await renderScreen(
+                <DaemonModelPackRow row={row} actionInFlight={false}
+                    onSetDefault={() => undefined} onInstall={() => undefined} onRemove={() => undefined} />,
+            );
+            return screen.tree.root.findAll((node) => node.props.testID === `voice-model-row-${row.packId}` && 'title' in node.props)[0].props.detail;
+        };
+        expect(await detailOf(base)).toBeUndefined();
+        expect(await detailOf({ ...base, packId: 'pack-failed', state: 'error', lastError: 'Network lost' }))
+            .toBe(t('settingsVoice.local.models.state.error'));
+    });
+
     it('keeps an accessible cancel action visible for the active install', async () => {
         const row: ModelCatalogRow = {
             packId: 'pack-active', kind: 'tts_sherpa', displayName: 'Active Pack', model: 'kokoro',
             state: 'downloading', progress: 0.5, lastError: null, loadedArtifactBytes: null,
+            languages: null, archiveBytes: null, inUse: null,
+            canSetDefault: false,
             isDefault: false, canInstall: false, canRemove: false, licenseReview: null, sourcePluginId: null,
         };
         const onCancel = vi.fn();
@@ -118,7 +195,9 @@ describe('DaemonModelPackRow', () => {
             progress: null,
             lastError: null,
             loadedArtifactBytes: null,
+            languages: null, archiveBytes: null, inUse: null,
             isDefault: false,
+            canSetDefault: true,
             canInstall: false,
             canRemove: true,
             licenseReview: null,
@@ -173,7 +252,9 @@ describe('DaemonModelPackRow', () => {
             progress: null,
             lastError: null,
             loadedArtifactBytes: null,
+            languages: null, archiveBytes: null, inUse: null,
             isDefault: true,
+            canSetDefault: true,
             canInstall: false,
             canRemove: true,
             licenseReview: null,
@@ -192,6 +273,71 @@ describe('DaemonModelPackRow', () => {
 
         await pressTestInstanceAsync(tree.root.findByProps({ testID: 'voice-model-remove-pack-default' }));
         expect(onRemove).toHaveBeenCalledWith('pack-default');
+    });
+
+    it.each([false, true])('keeps the Parakeet download size visible with service enabled=%s', async enabled => {
+        await restoreModelAccount(['settings.invoke'], enabled);
+        const entry = listModelPackCatalogEntries('stt_sherpa').find(candidate => candidate.packId === 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8')!;
+        let model = DaemonVoiceInferenceModelStatusSchema.parse({
+            packId: entry.packId, kind: entry.kind, model: entry.model, pluginIdentity: null,
+            version: null, executionSupport: ['daemon'], runtimeFamily: entry.runtimeFamily,
+            runtimeSupported: true, installState: 'not_installed', progress: null, lastError: null, updatedAtMs: 0,
+        });
+        let installs = 0;
+        reply = request => {
+            const catalog = answerVoiceModelCatalogRpcRequest(request, [model]);
+            if (catalog) return catalog;
+            if (request.method.endsWith(':daemon.voiceInference.models.install')) {
+                installs += 1;
+                model = DaemonVoiceInferenceModelStatusSchema.parse({ ...model, installState: 'installed' });
+                return DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true, model });
+            }
+            throw new Error(`Unexpected model RPC: ${request.method}`);
+        };
+        const screen = await renderScreen(<SelectedRowOwner packId={entry.packId} kind="stt_sherpa" />);
+        const row = () => screen.tree.root.findAllByProps({ testID: `voice-model-row-${entry.packId}` })[0];
+        const download = () => screen.tree.root.findAllByProps({ testID: `voice-model-install-${entry.packId}` })
+            .find(node => String(node.type) === 'Pressable');
+        if (enabled) await waitForTestEvent(screen.subscribe, download, button => Boolean(button));
+        expect(row()?.props.subtitle).toContain(t('settingsVoice.local.models.downloadSize', {
+            size: formatHappierDataBytes(entry.archiveSizeBytes!, { kind: 'storage' }),
+        }));
+        expect(installs).toBe(0);
+        if (!enabled) {
+            expect(download()).toBeUndefined();
+            expect(row()?.props.detail).toBe(t('settingsVoice.local.models.state.unknown'));
+        } else {
+            expect(download()!.props.accessibilityLabel).toContain(t('settingsVoice.local.models.download'));
+            await pressTestInstanceAsync(download()!);
+            await waitForTestEvent(screen.subscribe, () => row()?.props.detail,
+                detail => detail === t('settingsVoice.local.models.state.installed'));
+            expect(installs).toBe(1);
+        }
+    });
+
+    it('offers the Parakeet download after Account policy is enabled without remounting settings', async () => {
+        await restoreModelAccount(['settings.invoke'], false);
+        const entry = listModelPackCatalogEntries('stt_sherpa').find(candidate => candidate.packId === 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8')!;
+        const model = DaemonVoiceInferenceModelStatusSchema.parse({
+            packId: entry.packId, kind: entry.kind, model: entry.model, pluginIdentity: null,
+            version: null, executionSupport: ['daemon'], runtimeFamily: entry.runtimeFamily,
+            runtimeSupported: true, installState: 'not_installed', progress: null, lastError: null, updatedAtMs: 0,
+        });
+        reply = request => answerVoiceModelCatalogRpcRequest(request, [model]) ?? (() => { throw new Error(`Unexpected model RPC: ${request.method}`); })();
+        const screen = await renderScreen(<SelectedRowOwner packId={entry.packId} kind="stt_sherpa" />);
+        const download = () => screen.tree.root.findAllByProps({ testID: `voice-model-install-${entry.packId}` })
+            .find(node => String(node.type) === 'Pressable');
+        await waitForTestEvent(screen.subscribe,
+            () => screen.tree.root.findByType('CatalogObservation').props.errorCode,
+            code => code === 'feature_disabled');
+        expect(download()).toBeUndefined();
+        await act(async () => {
+            const settings = storage.getState().settings;
+            storage.getState().applySettingsLocal({ featureToggles: { ...settings.featureToggles, 'voice.daemonInference': true } });
+        });
+        await waitForTestEvent(screen.subscribe, download, button => Boolean(button));
+        expect(screen.tree.root.findAllByProps({ testID: `voice-model-row-${entry.packId}` })[0]?.props.subtitle)
+            .toContain(formatHappierDataBytes(entry.archiveSizeBytes!, { kind: 'storage' }));
     });
 
     it('projects the canonical pack-local mutation failure into the selected-provider row', async () => {
@@ -243,5 +389,47 @@ describe('DaemonModelPackRow', () => {
             </DaemonVoiceModelCatalogProvider>,
         ));
         expect(screen.tree.root.findAllByProps({ nativeID: anchor })).toHaveLength(0);
+    });
+
+    it('updates an installed web Kokoro pack from its visible row and observes refreshed named voices', async () => {
+        const { Platform } = await import('react-native');
+        const previousPlatform = { ...Platform };
+        Object.assign(Platform, (await (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock()).Platform);
+        onTestFinished(() => { Object.assign(Platform, previousPlatform); });
+        await restoreModelAccount(['settings.invoke']);
+        const entry = listModelPackCatalogEntries('tts_sherpa').find(candidate => candidate.packId === 'kokoro-82m-v1.0-onnx-q8-wasm')!;
+        let model = DaemonVoiceInferenceModelStatusSchema.parse({
+            packId: entry.packId, kind: entry.kind, model: entry.model, pluginIdentity: null,
+            version: 'retained', executionSupport: ['daemon'], runtimeFamily: entry.runtimeFamily,
+            runtimeSupported: true, installState: 'installed', progress: null, lastError: null, updatedAtMs: 0,
+            voices: [], defaultVoiceId: null,
+        });
+        let installs = 0;
+        reply = request => {
+            const catalog = answerVoiceModelCatalogRpcRequest(request, [model]);
+            if (catalog) return catalog;
+            if (request.method.endsWith(':daemon.voiceInference.models.install')) {
+                installs += 1;
+                model = DaemonVoiceInferenceModelStatusSchema.parse({ ...model,
+                    voices: [{ id: 'af_maple', title: 'Maple' }], defaultVoiceId: 'af_maple' });
+                return DaemonVoiceInferenceModelsInstallResponseSchema.parse({ ok: true, model });
+            }
+            throw new Error(`Unexpected model RPC: ${request.method}`);
+        };
+        const screen = await renderScreen(<SelectedRowOwner packId={entry.packId} kind="tts_sherpa" />);
+        await waitForTestEvent(screen.subscribe, () => screen.tree.root.findAllByProps({ testID: `voice-model-row-${entry.packId}` })[0]?.props.detail,
+            detail => detail === t('settingsVoice.local.models.state.installed'));
+        const update = screen.tree.root.findAllByProps({ testID: `voice-model-install-${entry.packId}` })
+            .find(node => String(node.type) === 'Pressable');
+        expect(update, 'Installed web packs need a visible Update button').toBeTruthy();
+        expect(update!.props.accessibilityLabel).toContain(t('common.update'));
+        await pressTestInstanceAsync(update!);
+        const { captureDaemonVoiceModelCatalogObservation } = await import('./daemonVoiceModelCatalogObservation');
+        const observation = captureDaemonVoiceModelCatalogObservation('model-row-machine');
+        await waitForTestEvent(observation.subscribe, () => observation.getSnapshot().statuses.find(row => row.packId === entry.packId)?.defaultVoiceId,
+            id => id === 'af_maple');
+        expect(installs).toBe(1);
+        expect(observation.getSnapshot().statuses.find(row => row.packId === entry.packId)?.voices)
+            .toEqual([expect.objectContaining({ id: 'af_maple' })]);
     });
 });

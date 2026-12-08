@@ -41,6 +41,12 @@ function hasRuntimeActivityProjectionFields(value: unknown): boolean {
         || 'runtimeActivityRevision' in record;
 }
 
+export type MetadataEnvelopeTupleInvalidation = Readonly<{
+    metadataVersion?: number;
+    agentStateVersion?: number;
+    force?: boolean;
+}>;
+
 export function handleSessionStateUpdate(params: {
     update: Update;
     updateSource: 'session-scoped' | 'user-scoped';
@@ -52,7 +58,7 @@ export function handleSessionStateUpdate(params: {
     agentStateVersion: number;
     pendingWakeSeq: number;
     onMetadataUpdated: () => void;
-    onMetadataEnvelopeTupleInvalidated?: () => void;
+    onMetadataEnvelopeTupleInvalidated?: (invalidation?: MetadataEnvelopeTupleInvalidation) => void;
     onPendingChangedDrainTrigger?: (state: KnownPendingQueueState) => void;
     onWarning: (message: string) => void;
 } & SessionStoredContentCryptoContext): {
@@ -119,22 +125,33 @@ export function handleSessionStateUpdate(params: {
             // A shared-only socket projection is not an owner compatibility view.
             // Keep the exact local owner tuple intact until the canonical by-id
             // reader can atomically replace all three envelopes.
-            const hasVersionBeyond = (envelope: unknown, currentVersion: number): boolean => {
-                if (!envelope || typeof envelope !== 'object') return true;
+            const readEnvelopeVersion = (envelope: unknown): number | undefined => {
+                if (!envelope || typeof envelope !== 'object') return undefined;
                 const version = (envelope as { version?: unknown }).version;
-                return typeof version !== 'number' || !Number.isInteger(version) || version > currentVersion;
+                return typeof version === 'number' && Number.isInteger(version) ? version : undefined;
             };
             const hasMetadata = Object.prototype.hasOwnProperty.call(body, 'metadata');
             const hasAgentState = Object.prototype.hasOwnProperty.call(body, 'agentState');
             const hasOwnerMetadata = Object.prototype.hasOwnProperty.call(body, 'ownerMetadata');
+            const metadataVersion = hasMetadata ? readEnvelopeVersion(body.metadata) : undefined;
+            const agentStateVersion = hasAgentState ? readEnvelopeVersion(body.agentState) : undefined;
+            const metadataBeyond = hasMetadata && (metadataVersion === undefined || metadataVersion > params.metadataVersion);
+            const agentStateBeyond = hasAgentState && (agentStateVersion === undefined || agentStateVersion > params.agentStateVersion);
+            // Shared metadata carries the tuple revision on every layout-1 commit,
+            // while unchanged agentState is intentionally omitted from the frame.
+            // Only an owner-only frame without shared metadata lacks a version fence.
+            const ownerOnly = hasOwnerMetadata && !hasMetadata;
             // Owner tuple writes advance both versions. An equal-version owner
             // envelope may be a reseal of the same content, not a new state.
-            if (
-                (hasOwnerMetadata && (!hasMetadata || !hasAgentState))
-                || (hasMetadata && hasVersionBeyond(body.metadata, params.metadataVersion))
-                || (hasAgentState && hasVersionBeyond(body.agentState, params.agentStateVersion))
-            ) {
-                params.onMetadataEnvelopeTupleInvalidated?.();
+            if (ownerOnly || metadataBeyond || agentStateBeyond) {
+                const force = ownerOnly
+                    || (hasMetadata && metadataVersion === undefined)
+                    || (hasAgentState && agentStateVersion === undefined);
+                params.onMetadataEnvelopeTupleInvalidated?.({
+                    ...(metadataVersion !== undefined ? { metadataVersion } : {}),
+                    ...(agentStateVersion !== undefined ? { agentStateVersion } : {}),
+                    ...(force ? { force: true } : {}),
+                });
             }
             return {
                 handled: true,

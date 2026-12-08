@@ -1,3 +1,5 @@
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { redactTranscriptSecrets, registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import fastify from 'fastify';
@@ -9,18 +11,19 @@ import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/conn
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountConfigurationSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { createLoggerAndEventsAvailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
+import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import { createConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
 import {
   createConnectedAccountConfigurationOwner,
   type ConnectedAccountConfigurationRecord,
-} from '@/plugins/runtime/connectedAccounts/configurationOwner';
+} from '@happier-dev/cli-common/connectedAccounts';
 import type {
   ConnectedAccountHostRuntimeInvoker,
   ConnectedAccountRuntimeEstablishedInvocation,
@@ -31,6 +34,7 @@ import {
   readQualifiedConnectedAccountCredentialMaterial,
   readQualifiedConnectedAccountCredentialIdentity,
 } from './qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { QualifiedConnectedAccountCredentialHealthPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createQualifiedConnectedAccountDaemonPersistence } from './qualifiedConnectedAccountDaemonPersistence';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from './purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { createConnectedAccountContributionRegistry } from '@/plugins/runtime/connectedAccounts/contributionRegistry';
@@ -132,6 +136,192 @@ function plainEnvelope(kind: 'credential' | 'configuration', payload: unknown) {
 }
 
 describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
+  it.each(['known', 'unavailable'] as const)('enriches stored access-only expiry at natural acquisition without reconnecting (%s)', async expiry => {
+    const ref = { pluginId: 'external.oauth', localId: 'subscription' };
+    const account = { service: ref, accountId: 'imported-account' };
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
+      id: ref.localId, title: 'Imported OAuth', authentication: { defaultModeId: 'native-import', modes: [{
+        id: 'native-import', kind: 'manual', fields: [], credentialOrigin: 'native_import', outcomeReconciliation: 'none', accessOnlyExport: {
+          contractVersion: 'happier.team-credential-access-only-connected-account-direct.v1',
+          accessTokenKey: 'accountToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: [],
+        },
+      }] },
+    });
+    let stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref: account, authenticationModeId: 'native-import', revisionSemantics: 'revisioned',
+      credentialRevision: requestAuthCredentialRevision, configurationRevision: null,
+      content: plainEnvelope('credential', { v: 1, values: { accountToken: 'dummy-access', nativeExpiresAt: '9999999999' } }),
+      metadata: { scopes: [], kind: 'oauth' }, health: { v: 1, status: 'connected', reconnectRequired: false },
+    });
+    let enrichmentAttempts = 0;
+    let projectionPublications = 0;
+    let occurrence = createPluginRuntimeOccurrenceId('declaration');
+    const enrichedRevision = 'csr_1123456789ABCDEFGHJKMNPQRS';
+    // Only status is exercised; the remaining runtime surface refuses so an unexpected call is loud.
+    const runtime: ConnectedAccountRuntime = { status: async () => ({ status: 'connected' }),
+      refresh: async () => { throw new Error('Unexpected refresh'); },
+      revoke: async () => ({ status: 'remoteUnsupported' }),
+      materialize: async () => { throw new Error('Unexpected materialization'); },
+      authentication: { modes: {} } };
+    const runtimeLease = { ref, descriptor, occurrenceId: occurrence, runtime,
+      owner: 'host' as const, sourceCustody: { kind: 'host' as const }, isCurrent: () => true };
+    const invoker = createConnectedAccountHostRuntimeInvoker({
+      resolveRuntime: async () => ({ ...runtimeLease, occurrenceId: occurrence }),
+      resolvePlugin: () => ({ version: '1.0.0', hostAccessRequests: [] }),
+      resolveHostPolicy: () => ({ hostAccess: [], serviceBinding:
+        createPluginInvocationServiceBinding('authority-generation', 'producer') }),
+      createServices: () => ({}) as PluginInvocationContext['services'],
+      registerRawForRedaction() {},
+    });
+    const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+      reloadController: {
+        acquireRuntimeRegistry: async () => ({ registry: { connectedAccountContributions: {
+          describe: () => ({ ref, descriptor, occurrenceId: occurrence, sourceCustody: { kind: 'host' as const }, isCurrent: () => true }),
+        }, resolveConnectedAccountRuntime: async () => ({ ...runtimeLease, occurrenceId: occurrence }),
+        connectedAccountRuntimeInvoker: invoker }, release: async () => {} }), isRuntimeRegistryCurrent: () => true,
+      },
+      credentials: { token: 'dummy-account-token', encryption: null }, getAccountEncryptionMode: async () => 'plain',
+      readCredential: async () => stored, readConfiguration: async () => null,
+      mutateCredentialHealth: async input => {
+        projectionPublications++;
+        const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(input.patch);
+        stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...stored, exportProjection: patch.exportProjection });
+        return { success: true, credentialRevision: patch.expectedCredentialRevision, configurationRevision: null };
+      },
+      // Host persistence boundary: the metadata-only coordinator commits the plugin's staged expiry.
+      enrichCredentialContext: async input => {
+        enrichmentAttempts++;
+        expect(input.expectedCredentialRevision).toBe(requestAuthCredentialRevision);
+        if (expiry === 'unavailable') return { status: 'unchanged', diagnostic: {
+          code: 'access_only_expiry_unavailable', message: 'Reconnect this imported login to share it natively.',
+        } };
+        stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...stored,
+          credentialRevision: enrichedRevision,
+          content: plainEnvelope('credential', { v: 1, values: {
+            accountToken: 'dummy-access', nativeExpiresAt: '9999999999', expiresAtMs: '9999999999000',
+          } }),
+        });
+        return { status: 'enriched' };
+      },
+      configuration: { read: async () => null, secrets: { admit: async () => {}, has: async () => false, read: async () => null } },
+    });
+    const snapshot = await owner.readMaterialSnapshot({ account });
+    if (expiry === 'unavailable') {
+      expect(snapshot.directExportFailure).toEqual({ code: 'access_only_expiry_unavailable',
+        message: 'Reconnect this imported login to share it natively.' });
+      expect(stored.exportProjection?.directExportFailure).toEqual(snapshot.directExportFailure);
+      await owner.refreshExportProjection({ account });
+      expect(stored.exportProjection?.directExportFailure).toEqual(snapshot.directExportFailure);
+      await expect(owner.invoke({ account, operation: { kind: 'status' } })).resolves.toMatchObject({ status: 'connected' });
+      expect(stored.exportProjection?.directExportFailure).toEqual(snapshot.directExportFailure);
+      await owner.readMaterialSnapshot({ account });
+      expect(projectionPublications).toBe(1);
+      occurrence = createPluginRuntimeOccurrenceId('declaration');
+      await owner.refreshExportProjection({ account });
+      expect(stored.exportProjection?.directExportFailure).toEqual(snapshot.directExportFailure);
+      expect(stored.health).toMatchObject({ status: 'connected', reconnectRequired: false });
+      expect(enrichmentAttempts).toBe(2);
+      stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...stored,
+        content: plainEnvelope('credential', { v: 1, values: { accountToken: 'dummy-access', expiresAtMs: '9999999999000' } }),
+      });
+      expect((await owner.readMaterialSnapshot({ account })).directExportFailure).toBeUndefined();
+      expect(stored.exportProjection?.directExportFailure).toBeUndefined();
+      expect(enrichmentAttempts).toBe(2);
+      expect(projectionPublications).toBe(2);
+      return;
+    }
+    expect(snapshot.credential.values).toMatchObject({
+      accountToken: 'dummy-access', expiresAtMs: '9999999999000',
+    });
+    expect(snapshot.credentialRevision).toBe(enrichedRevision);
+    expect((await owner.readMaterialSnapshot({ account })).credential.values.expiresAtMs).toBe('9999999999000');
+    expect(enrichmentAttempts).toBe(1);
+    expect(projectionPublications).toBe(1);
+    expect(stored.health).toMatchObject({ status: 'connected', reconnectRequired: false });
+  });
+
+  it('repairs a pre-declaration OAuth account on metadata-only startup/reload and natural acquisition', async () => {
+    const ref = { pluginId: 'external.oauth', localId: 'subscription' };
+    const target = { service: ref, accountId: 'older-account' };
+    const accessOnlyExport = { contractVersion: 'happier.team-credential-access-only-connected-account-direct.v1',
+      accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: [] };
+    let current = PluginConnectedAccountDescriptorContributionV2Schema.parse({
+      id: ref.localId, title: 'OAuth', authentication: { defaultModeId: 'oauth', modes: [{
+        id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'https://provider.example/callback',
+        pkce: 'required', outcomeReconciliation: 'none', accessOnlyExport,
+      }] },
+    });
+    let occurrence = createPluginRuntimeOccurrenceId('declaration');
+    let stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref: target, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+      credentialRevision: requestAuthCredentialRevision, configurationRevision: null,
+      content: plainEnvelope('credential', { v: 1, values: { accessToken: 'dummy-access', refreshToken: 'dummy-refresh', expiresAtMs: '9999999999999' } }),
+      metadata: { scopes: [], kind: 'oauth' }, health: { v: 1, status: 'connected', reconnectRequired: false },
+    });
+    let publications = 0;
+    let allowCredentialOpening = false;
+    const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+      // The cold plugin registry and Home HTTP persistence are system boundaries. No plugin runtime is activated.
+      reloadController: {
+        acquireRuntimeRegistry: async () => ({ registry: { connectedAccountContributions: {
+          describe: () => ({ ref, descriptor: current, occurrenceId: occurrence, sourceCustody: { kind: 'host' as const }, isCurrent: () => true }),
+        } }, release: async () => {} }), isRuntimeRegistryCurrent: () => true,
+      },
+      credentials: { token: 'dummy-account-token', encryption: null }, getAccountEncryptionMode: async () => {
+        if (!allowCredentialOpening) throw new Error('Metadata-only publication must not open Account credential content');
+        return 'plain';
+      },
+      readCredential: async () => stored, readConfiguration: async () => { throw new Error('No configuration expected'); },
+      mutateCredentialHealth: async input => {
+        const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(input.patch);
+        expect(patch.expectedCredentialRevision).toBe(requestAuthCredentialRevision);
+        expect(patch.health).toEqual(stored.health);
+        publications += 1;
+        stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...stored, exportProjection: patch.exportProjection });
+        return { success: true, credentialRevision: patch.expectedCredentialRevision, configurationRevision: null };
+      },
+      configuration: { read: async () => null, secrets: {
+        admit: async () => { throw new Error('Metadata projection must not open Saved Secrets'); },
+        has: async () => false, read: async () => { throw new Error('Metadata projection must not read Saved Secrets'); },
+      } },
+    });
+    // Startup enumerates existing accounts and uses this credential-only preparation.
+    await owner.refreshExportProjection({ account: target });
+    expect(stored.exportProjection).toEqual({ directExportContract: accessOnlyExport.contractVersion, contributionContractVersion: expect.any(String) });
+    const originalVersion = stored.exportProjection?.contributionContractVersion;
+    expect(publications).toBe(1);
+    await owner.refreshExportProjection({ account: target });
+    expect(publications).toBe(1);
+    // A fresh process or reload changes local occurrence without changing the persisted declaration contract.
+    occurrence = createPluginRuntimeOccurrenceId('declaration');
+    await owner.refreshExportProjection({ account: target });
+    expect(stored.exportProjection?.contributionContractVersion).toBe(originalVersion);
+    expect(publications).toBe(1);
+    // The next ordinary acquisition also repairs an older stored projection.
+    occurrence = createPluginRuntimeOccurrenceId('declaration');
+    stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...stored,
+      exportProjection: { ...stored.exportProjection, contributionContractVersion: 'external.oauth:3289' } });
+    allowCredentialOpening = true;
+    await owner.readMaterialSnapshot({ account: target });
+    expect(stored.exportProjection?.contributionContractVersion).toBe(originalVersion);
+    expect(publications).toBe(2);
+    allowCredentialOpening = false;
+    current = PluginConnectedAccountDescriptorContributionV2Schema.parse({ ...current, authentication: { ...current.authentication,
+      modes: current.authentication.modes.map(({ accessOnlyExport: _removed, ...mode }) => mode) } });
+    occurrence = createPluginRuntimeOccurrenceId('declaration');
+    await owner.refreshExportProjection({ account: target });
+    expect(stored.exportProjection).toEqual({ directExportContract: null, contributionContractVersion: expect.any(String) });
+    expect(stored.exportProjection?.contributionContractVersion).not.toBe(originalVersion);
+    expect(publications).toBe(3);
+    // A declaration does not export a credential of the wrong actual kind.
+    current = PluginConnectedAccountDescriptorContributionV2Schema.parse({ ...current, authentication: { ...current.authentication,
+      modes: current.authentication.modes.map(mode => ({ ...mode, accessOnlyExport })) } });
+    occurrence = createPluginRuntimeOccurrenceId('declaration');
+    stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...stored, metadata: { ...stored.metadata, kind: 'token' } });
+    await owner.refreshExportProjection({ account: target });
+    expect(stored.exportProjection).toEqual({ directExportContract: null, contributionContractVersion: expect.any(String) });
+    expect(publications).toBe(4);
+  });
   it.each([['host', false], ['plugin', false], ['host', true], ['plugin', true]] as const)('verifies requester currentness at materialization boundaries rather than for every field (%s, configured=%s)', async (kind, configured) => {
     const diagnostics = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const ref = kind === 'host' ? HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 : { pluginId: 'external.accounts', localId: 'token' };
@@ -139,6 +329,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     const definition = PluginConnectedAccountDescriptorContributionV2Schema.parse({
       id: ref.localId, title: 'Token', authentication: { defaultModeId: 'token', modes: [{
         id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+        directExport: { contractVersion: 'happier.team-credential-manual-connected-account-direct.v1' },
         fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }],
         ...(configured ? { configuration: {
           scope: 'account', changeBehavior: 'reconnect', fields: [
@@ -157,6 +348,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     let statusEntered = false;
     let revokeAfterStatusFields = false;
     let rotateAfterStatusFields: 'credential' | 'configuration' | undefined;
+    let rotateAfterMaterialFields: 'credential' | 'configuration' | undefined;
     let cancelStatus: AbortController | undefined;
     const nativeRuntime = {
       authentication: { modes: {} },
@@ -172,6 +364,12 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
         cancelStatus?.abort();
         return { status: 'connected' as const };
       },
+      testConnection: async (context: Pick<Parameters<NonNullable<ConnectedAccountRuntime['testConnection']>>[0], 'account' | 'credentials' | 'configuration'>) => {
+        expect(context.account).toEqual(target);
+        expect(await context.credentials.get('token0')).toBe('native-token');
+        if (configured) expect(context.configuration.values.endpoint).toBe('https://provider.example');
+        return { status: 'ok' as const };
+      },
       quota: async (context: Pick<Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0], 'credentials'>) => {
         if (await context.credentials.get('token0') !== 'native-token') throw new Error('Quota credential unavailable');
         return { observedAtMs: 1_000_000, limits: [{ id: 'window', used: 1, remaining: 9 }] };
@@ -180,6 +378,8 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
         nativeEntered = true;
         const fields = await Promise.all(Array.from({ length: 5 }, (_, index) => context.credentials.get(`token${index}`)));
         if (revokeAfterFields) accountCurrent = false;
+        if (rotateAfterMaterialFields === 'credential') credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+        if (rotateAfterMaterialFields === 'configuration') configurationRevision = 'configuration-after-materialize';
         if (invokeNestedStatus) {
           accountCurrent = false;
           await owner.invoke({ account: target, operation: { kind: 'status' } });
@@ -202,10 +402,10 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       resolveRuntime: async () => runtimeLease,
       resolvePlugin: () => ({ version: '1.0.0', hostAccessRequests: [] }),
       resolveHostPolicy: () => ({ hostAccess: [], serviceBinding:
-        createLoggerAndEventsAvailablePluginInvocationServiceBinding('authority-generation', 'producer', []) }),
+        createPluginInvocationServiceBinding('authority-generation', 'producer') }),
       // This native leaf uses no platform services; all credential/currentness owners stay real.
       createServices: () => ({}) as PluginInvocationContext['services'],
-      registerRawForRedaction() {}, resolveHostOwnedConfiguredEndpoints: () => [],
+      registerRawForRedaction() {},
     });
     const contributions = createConnectedAccountContributionRegistry({
       descriptors: kind === 'host' ? [] : [{ provenance: 'external', source: { kind: 'package' }, pluginId: ref.pluginId, definition }],
@@ -228,12 +428,16 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
       ref: target, authenticationModeId: 'token', revisionSemantics: 'revisioned',
       credentialRevision: requestAuthCredentialRevision, configurationRevision: configured ? 'fixture-configuration' : null,
-      content: plainEnvelope('credential', { v: 1, values: Object.fromEntries(Array.from({ length: 5 }, (_, index) => [`token${index}`, 'native-token'])) }), metadata: { scopes: [] },
+      content: plainEnvelope('credential', { v: 1, values: Object.fromEntries(Array.from({ length: 5 }, (_, index) => [`token${index}`, 'native-token'])) }), metadata: { scopes: [], kind: 'token' },
+      health: { v: 1, status: 'connected', reconnectRequired: false },
     });
+    let storedExportProjection: QualifiedConnectedAccountCredentialSnapshotV4['exportProjection'];
+    let exportPublications = 0;
     let holdReads = false;
     let credentialRevision = requestAuthCredentialRevision;
     let configurationRevision: string | null = snapshot.configurationRevision;
     let credentialReads = 0;
+    let configurationReads = 0;
     let credentialReadMs = 0;
     let accountCurrentnessChecks = 0;
     const home = fastify();
@@ -270,6 +474,12 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
         // Machine admission is the external authority; all requester Account/Session verification stays real.
         verifyMachineAdmissionCurrent: async () => true,
       }),
+      mutateCredentialHealth: async input => {
+        const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(input.patch);
+        storedExportProjection = patch.exportProjection;
+        exportPublications += 1;
+        return { success: true, credentialRevision: patch.expectedCredentialRevision, configurationRevision: patch.expectedConfigurationRevision };
+      },
       readCredential: async () => {
         const startedAt = performance.now();
         credentialReads += 1;
@@ -278,13 +488,17 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
         await new Promise<void>(resolve => { setTimeout(resolve, 10); });
         credentialReadMs += performance.now() - startedAt;
         if (revokeDuringSnapshot) accountCurrent = false;
-        return QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...snapshot, credentialRevision, configurationRevision });
+        return QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...snapshot, credentialRevision, configurationRevision, exportProjection: storedExportProjection });
       },
-      readConfiguration: async () => ({
-        target: { kind: 'account', ref: target }, authenticationModeId: 'token', revisionSemantics: 'revisioned',
-        credentialRevision, configurationRevision: 'fixture-configuration',
-        configurationContent: plainEnvelope('configuration', { values: { endpoint: 'https://provider.example' }, secretRefs: {} }),
-      }),
+      // An unconfigured account has no configuration row (the Home answers 404).
+      readConfiguration: async () => {
+        configurationReads += 1;
+        return configurationRevision === null ? null : {
+          target: { kind: 'account', ref: target }, authenticationModeId: 'token', revisionSemantics: 'revisioned',
+          credentialRevision, configurationRevision,
+          configurationContent: plainEnvelope('configuration', { values: { endpoint: 'https://provider.example' }, secretRefs: {} }),
+        };
+      },
       configuration: { read: async () => null, secrets: {
         admit: async () => {}, has: async () => false, read: async () => null,
       } },
@@ -311,36 +525,49 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       await expect(operation).resolves.toMatchObject({ result: { kind: 'environment', env: { TOKEN: Array(5).fill('native-token').join(':') } } });
       console.info('connected-account authority fixture', { kind, configured, accountCurrentnessChecks, credentialReads, credentialReadMs, elapsedMs: performance.now() - startedAt });
     }
-    // A fresh completion verification refuses authority revoked during the callback.
-    expect(accountCurrentnessChecks).toBe(2);
-    // Initial snapshot, context admission, callback entry and one detached-result
-    // settlement; plugin construction retains its additional policy fence.
-    expect(credentialReads).toBe(kind === 'host' ? 4 : 5);
+    // The finite operation consumes one admission, including its result receipt.
+    expect(accountCurrentnessChecks).toBe(1);
+    // Initial snapshot and one context admission after the host callback
+    // (beforeInvoke); the materialized result publishes that admitted
+    // snapshot without an after-callback re-read (R6).
+    expect(credentialReads).toBe(2);
+    // Acquisition repairs the pre-declaration account despite its already healthy status.
+    expect(storedExportProjection).toEqual({
+      directExportContract: 'happier.team-credential-manual-connected-account-direct.v1',
+      contributionContractVersion: expect.any(String),
+    });
+    expect(exportPublications).toBe(1);
+    const beforeConnectionTest = { account: accountCurrentnessChecks, credential: credentialReads };
+    await expect(owner.invoke({ account: target, operation: { kind: 'testConnection' } }))
+      .resolves.toEqual({ status: 'ok' });
+    expect(accountCurrentnessChecks - beforeConnectionTest.account).toBe(1);
+    expect(credentialReads - beforeConnectionTest.credential).toBe(1);
     // OAuth resource validation uses this public read before each request. It
     // is one preparation, just like materialization: nested field reads must
     // not each repeat the same Home/Machine/Session admission.
     const beforeSnapshot = accountCurrentnessChecks;
     const directSnapshot = await owner.readMaterialSnapshot({ account: target });
     expect(directSnapshot.credentialRevision).toBe(requestAuthCredentialRevision);
-    expect(accountCurrentnessChecks - beforeSnapshot).toBe(2);
+    expect(accountCurrentnessChecks - beforeSnapshot).toBe(1);
     const beforeSnapshotCheck = accountCurrentnessChecks;
     await expect(directSnapshot.isCurrent()).resolves.toBe(true);
-    expect(accountCurrentnessChecks - beforeSnapshotCheck).toBe(2);
+    expect(accountCurrentnessChecks - beforeSnapshotCheck).toBe(1);
     revokeDuringSnapshot = true;
-    await expect(owner.readMaterialSnapshot({ account: target })).rejects.toThrow('connected_account_runtime_not_current');
-    accountCurrent = true;
+    await expect(owner.readMaterialSnapshot({ account: target })).resolves.toMatchObject({ credentialRevision: requestAuthCredentialRevision });
     await expect(directSnapshot.isCurrent()).resolves.toBe(false);
     revokeDuringSnapshot = false;
     accountCurrent = true;
     const beforeStatus = accountCurrentnessChecks;
+    const beforeStatusCredentials = credentialReads;
     await expect(owner.invoke({ account: target, operation: { kind: 'status' } }))
       .resolves.toMatchObject({ status: 'connected' });
-    // Status consumes one immutable snapshot, with fresh entry and publication admission.
-    expect(accountCurrentnessChecks - beforeStatus).toBe(2);
+    // Status consumes one immutable snapshot under one fresh admission.
+    expect(accountCurrentnessChecks - beforeStatus).toBe(1);
+    expect(credentialReads - beforeStatusCredentials).toBe(1);
     const beforeNextStatus = accountCurrentnessChecks;
     await expect(owner.invoke({ account: target, operation: { kind: 'status' } }))
       .resolves.toMatchObject({ status: 'connected' });
-    expect(accountCurrentnessChecks - beforeNextStatus).toBe(2);
+    expect(accountCurrentnessChecks - beforeNextStatus).toBe(1);
     const beforeConcurrentRead = credentialReads;
     let preparedConsumers = 0;
     let releaseConsumers!: () => void;
@@ -386,16 +613,48 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       await expect(cancellation).resolves.toMatchObject({ status: { status: 'rejected' }, quota: { status: 'fulfilled' } });
     }
     for (const rotation of ['credential', 'configuration'] as const) {
+      // An admitted status read finishes over its snapshot; the next one reads
+      // the rotated revision.
       rotateAfterStatusFields = rotation;
       await expect(owner.invoke({ account: target, operation: { kind: 'status' } }))
-        .rejects.toMatchObject({ code: 'connected_account_producer_result_stale' });
+        .resolves.toMatchObject({ status: 'connected' });
       credentialRevision = requestAuthCredentialRevision;
       configurationRevision = snapshot.configurationRevision;
     }
     rotateAfterStatusFields = undefined;
+    const beforeMaterialCredentials = credentialReads;
+    const beforeMaterialConfigurations = configurationReads;
+    await expect(owner.invoke({ account: target,
+      operation: { kind: 'materialize', request: { kind: 'environment', keys: ['TOKEN'] } },
+    })).resolves.toMatchObject({ kind: 'environment' });
+    // One credential admission per materialization (R6).
+    expect(credentialReads - beforeMaterialCredentials).toBe(1);
+    expect(configurationReads - beforeMaterialConfigurations).toBe(configured ? 1 : 0);
+    for (const rotation of ['credential', 'configuration'] as const) {
+      rotateAfterMaterialFields = rotation;
+      const materialized = owner.invoke({ account: target,
+        operation: { kind: 'materialize', request: { kind: 'environment', keys: ['TOKEN'] } },
+      });
+      // A credential or configuration row rotated during one materialization:
+      // that materialization publishes its admitted snapshot; the next one
+      // reads the new revision (R6, accepted imperfection #3).
+      await expect(materialized).resolves.toMatchObject({ kind: 'environment' });
+      credentialRevision = requestAuthCredentialRevision;
+      configurationRevision = snapshot.configurationRevision;
+    }
+    rotateAfterMaterialFields = undefined;
+    if (configured) {
+      configurationRevision = 'configuration-next-pass';
+      const beforeNextMaterialization = configurationReads;
+      await expect(owner.invokeWithReceipt({
+        account: target, operation: { kind: 'materialize', request: { kind: 'environment', keys: ['TOKEN'] } },
+      })).resolves.toMatchObject({ basis: { runtimeConfigurationRevision: configurationRevision } });
+      expect(configurationReads - beforeNextMaterialization).toBe(1);
+      configurationRevision = snapshot.configurationRevision;
+    }
     revokeAfterStatusFields = true;
     await expect(owner.invoke({ account: target, operation: { kind: 'status' } }))
-      .rejects.toThrow('connected_account_runtime_not_current');
+      .resolves.toMatchObject({ status: 'connected' });
     revokeAfterStatusFields = false;
     statusEntered = false;
     await expect(owner.invoke({ account: target, operation: { kind: 'status' } }))
@@ -459,9 +718,9 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     const checksBeforeRevocation = accountCurrentnessChecks;
     await expect(owner.invokeWithReceipt({
       account: target, operation: { kind: 'materialize', request: { kind: 'environment', keys: ['TOKEN'] } },
-    })).rejects.toThrow('connected_account_runtime_not_current');
+    })).resolves.toMatchObject({ result: { kind: 'environment' } });
     expect(nativeEntered).toBe(true);
-    expect(accountCurrentnessChecks - checksBeforeRevocation).toBe(2);
+    expect(accountCurrentnessChecks - checksBeforeRevocation).toBe(1);
     const checksBeforeNextCycle = accountCurrentnessChecks;
     await expect(owner.invokeWithReceipt({
       account: target, operation: { kind: 'materialize', request: { kind: 'environment', keys: ['TOKEN'] } },
@@ -494,7 +753,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     const mcpDescriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
       id: 'mcp-sign-in', title: 'MCP server sign-in',
       authentication: { defaultModeId: 'oauth', modes: [{ id: 'oauth', kind: 'oauthAuthorizationCode',
-        callbackUrl: 'https://app.happier.dev/oauth/mcp/callback', pkce: 'required', outcomeReconciliation: 'none',
+        callbackUrl: 'https://cloud.happier.dev/oauth/mcp/callback', pkce: 'required', outcomeReconciliation: 'none',
         configuration: { scope: 'account', changeBehavior: 'refresh', fields: [
           { id: 'resource', title: 'Resource', schema: { type: 'string' }, required: true },
           { id: 'stepUpScopes', title: 'Scopes', schema: { type: 'array', items: { type: 'string' } } },
@@ -569,7 +828,8 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       resolveQualifiedConnectedAccountV4Support: () => 'advertised', allowNativeAccountCredentials: false,
       store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }),
         subscribe: () => ({ dispose() {} }) },
-      qualifiedApi: { listAccounts: async service => ({ service, accounts: [] }), listGroups: async () => ({ groups: [] }), readGroup: async () => null },
+      qualifiedApi: { listAccountsForServices: async services => ({ services, accounts: [] }),
+        listAccounts: async service => ({ service, accounts: [] }), listGroups: async () => ({ groups: [] }), readGroup: async () => null },
     });
     const purpose = { consumer: { pluginId: 'happier.mcp', localId: 'remote-bridge' }, purpose: 'mcp-server' };
     const binding = { purpose, target: { kind: 'account' as const, account: mcpAccount } };
@@ -603,6 +863,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     const failure = new Error('provider offline');
     let sourceReady = false;
     let providerCalls = 0;
+    let credentialReads = 0;
     let runtimeCurrent = true;
     const runtime: ConnectedAccountRuntime = {
       authentication: { modes: {} },
@@ -636,11 +897,10 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       resolveRuntime: async () => runtimeLease,
       resolvePlugin: () => ({ version: '1.0.0', hostAccessRequests: [] }),
       resolveHostPolicy: () => ({ hostAccess: [], serviceBinding:
-        createLoggerAndEventsAvailablePluginInvocationServiceBinding('quota-generation', 'producer', []) }),
+        createPluginInvocationServiceBinding('quota-generation', 'producer') }),
       // No platform service is used by this provider leaf; the real invoker owns its context.
       createServices: () => ({}) as PluginInvocationContext['services'],
       registerRawForRedaction() {},
-      resolveHostOwnedConfiguredEndpoints: () => [],
     });
     const registry = {
       resolveConnectedAccountRuntime: async () => runtimeLease,
@@ -654,12 +914,15 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       } as unknown as Pick<PluginReloadController, 'acquireRuntimeRegistry' | 'isRuntimeRegistryCurrent'>,
       credentials: { token: 'token', encryption: null },
       getAccountEncryptionMode: async () => 'plain',
-      readCredential: async () => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
-        ref: account, authenticationModeId: 'token', revisionSemantics: 'revisioned',
-        credentialRevision: requestAuthCredentialRevision, configurationRevision: null,
-        content: plainEnvelope('credential', { v: 1, values: { token: 'provider-token' } }),
-        metadata: { scopes: [] },
-      }),
+      readCredential: async () => {
+        credentialReads += 1;
+        return QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+          ref: account, authenticationModeId: 'token', revisionSemantics: 'revisioned',
+          credentialRevision: requestAuthCredentialRevision, configurationRevision: null,
+          content: plainEnvelope('credential', { v: 1, values: { token: 'provider-token' } }),
+          metadata: { scopes: [] },
+        });
+      },
       configuration: { read: async () => null, secrets: {
         admit: async () => {}, has: async () => false, read: async () => null,
       } },
@@ -691,7 +954,75 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     })).rejects.toBeInstanceOf(Error);
     expect(providerCalls).toBe(1);
     expect(release).toHaveBeenCalledTimes(3);
+    runtimeCurrent = true;
+    const deferred = new Error('Provider quota backoff');
+    const scheduled = await owner.invokeScheduledWithReceipts({
+      account, status: {}, quota: { assertProviderCallAllowed: () => { throw deferred; } },
+    });
+    expect(scheduled).toMatchObject({ status: { status: 'fulfilled', value: { result: { status: 'connected' } } },
+      quota: { status: 'rejected', reason: deferred } });
+    expect(providerCalls).toBe(1);
+    const beforeDuePass = credentialReads;
+    const due = await owner.invokeScheduledWithReceipts({
+      account,
+      quota: { beforeInvoke: (basis) => {
+        expect(basis.credentialRevision).toBe(requestAuthCredentialRevision);
+        return 'basis-unchanged' as const;
+      } },
+    });
+    expect(due.quota).toMatchObject({ status: 'rejected', reason: failure });
+    expect(providerCalls).toBe(2);
+    expect(credentialReads - beforeDuePass).toBe(1);
   });
+  it('resolves a Saved Secret held credential key from its one record and sees the record rotate', async () => {
+    const keyRef = 'happier:shared-secret:v1:anthropic-key';
+    const records = new Map([[keyRef, { value: 'sk-ant-first', fingerprint: 'saved-secret-record:v1:first' }]]);
+    // Saved Secret catalog port: the canonical materializer's current value and fingerprint for a reference.
+    const secrets = {
+      admit: vi.fn(async () => undefined),
+      has: vi.fn(async (ref: string) => records.has(ref)),
+      read: vi.fn(async (ref: string) => records.get(ref)?.value ?? null),
+      readMaterial: vi.fn(async (ref: string) => records.get(ref) ?? null),
+    };
+    const keyDescriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
+      id: service.localId, title: 'Acme',
+      authentication: { defaultModeId: 'api-key', modes: [{ id: 'api-key', kind: 'manual', outcomeReconciliation: 'none', accountDirectSave: true,
+        fields: [{ id: 'token', title: 'API key', schema: { type: 'string', minLength: 1 }, secret: true }] }] },
+    });
+    const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref: account, authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: requestAuthCredentialRevision,
+      configurationRevision: null, metadata: { scopes: [] },
+      content: plainEnvelope('credential', { v: 1, values: { identity: 'acct-1' }, secretRefs: { token: keyRef } }),
+    });
+    const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+      reloadController: {
+        acquireRuntimeRegistry: vi.fn(async () => ({ registry: { connectedAccountContributions: { describe: vi.fn(() => Object.freeze({
+          ref: service, descriptor: keyDescriptor, occurrenceId: 'plugin-contract-1',
+          sourceCustody: { kind: 'managed', immutableGenerationId: 'plugin-contract-1', installSource: 'npm' }, isCurrent: () => true,
+        })) } }, source: 'active' as const, release: vi.fn(async () => undefined) })),
+        isRuntimeRegistryCurrent: vi.fn(() => true),
+      } as unknown as Pick<PluginReloadController, 'acquireRuntimeRegistry' | 'isRuntimeRegistryCurrent'>,
+      credentials: { token: 'token-1', encryption: null },
+      getAccountEncryptionMode: vi.fn(async (): Promise<'plain'> => 'plain'),
+      readCredential: vi.fn(async () => snapshot),
+      readConfiguration: vi.fn(async () => null),
+      configuration: { read: vi.fn(async () => null), secrets },
+    });
+
+    const material = await owner.readMaterialSnapshot({ account });
+    expect(material.credential).toEqual({ v: 1, values: { identity: 'acct-1', token: 'sk-ant-first' } });
+    await expect(material.isCurrent()).resolves.toBe(true);
+    // Rotating the one record makes earlier material stale and is what the next read returns.
+    records.set(keyRef, { value: 'sk-ant-rotated', fingerprint: 'saved-secret-record:v1:rotated' });
+    await expect(material.isCurrent()).resolves.toBe(false);
+    expect((await owner.readMaterialSnapshot({ account })).credential.values.token).toBe('sk-ant-rotated');
+    await expect(readQualifiedConnectedAccountCredentialMaterial({ credentials: { token: 'token-1', encryption: null }, account,
+      getAccountEncryptionMode: async () => 'plain', readCredential: async () => snapshot, secrets }))
+      .resolves.toMatchObject({ credential: { v: 1, values: { identity: 'acct-1', token: 'sk-ant-rotated' } } });
+    records.delete(keyRef);
+    await expect(owner.readMaterialSnapshot({ account })).rejects.toMatchObject({ code: 'connected_account_credential_secret_unavailable' });
+  });
+
   it('refuses credential material without an authentication mode before disclosing its payload', async () => {
     const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
       ref: account,
@@ -818,6 +1149,8 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
         modes: [{
           id: 'manual-token',
           kind: 'manual',
+          accessOnlyExport: { contractVersion: 'happier.team-credential-access-only-connected-account-direct.v1',
+            accessTokenKey: 'token', expiresAtMsKey: 'expiresAtMs', metadataKeys: [] },
           outcomeReconciliation: 'none',
           fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }],
           configuration: {
@@ -924,6 +1257,10 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       >,
       credentials: { token: 'token-1', encryption: null },
       getAccountEncryptionMode: vi.fn(async (): Promise<'plain'> => 'plain'),
+      mutateCredentialHealth: async input => {
+        const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(input.patch);
+        return { success: true, credentialRevision: patch.expectedCredentialRevision, configurationRevision: patch.expectedConfigurationRevision };
+      },
       readCredential: vi.fn(async () => credentialSnapshot()),
       readConfiguration: vi.fn(async () => configurationSnapshot()),
       configuration: {
@@ -935,9 +1272,11 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     const snapshot = await owner.readMaterialSnapshot({ account });
     expect(snapshot).toMatchObject({
       authenticationModeId: 'manual-token',
+      accessOnlyExport: { contractVersion: 'happier.team-credential-access-only-connected-account-direct.v1',
+        accessTokenKey: 'token', expiresAtMsKey: 'expiresAtMs', metadataKeys: [] },
       credentialRevision: requestAuthCredentialRevision,
       configurationRevision: scope === 'account' ? 'configuration-1' : null,
-      contributionContractVersion: 'plugin-contract-1',
+      contributionContractVersion: expect.any(String),
       configuration: {
         values: { endpoint: 'https://api.example.test', region: 'us' },
         secretValues: { clientSecret: 'resolved-configuration-secret' },
@@ -1049,7 +1388,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     })).resolves.toBe(requestAuthCredentialRevision);
     // The caller's cancellation signal reaches the credential read itself, so an
     // aborted request-auth currentness check cannot keep an in-flight read alive.
-    expect(readCredential).toHaveBeenCalledWith({ token: 'token-1', ref: account, signal });
+    expect(readCredential).toHaveBeenCalledWith(expect.objectContaining({ token: 'token-1', ref: account, signal }));
     expect(acquireRuntimeRegistry).not.toHaveBeenCalled();
   });
 
@@ -1091,7 +1430,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
 
     await expect(owner.readCredentialRevision({ account })).rejects
       .toMatchObject({ code: 'credential_snapshot_unfenced' });
-    expect(readCredential).toHaveBeenCalledWith({ token: 'token-1', ref: account });
+    expect(readCredential).toHaveBeenCalledWith(expect.objectContaining({ token: 'token-1', ref: account }));
     expect(acquireRuntimeRegistry).not.toHaveBeenCalled();
   });
 
@@ -1166,7 +1505,8 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       await expect(input.context.credentials.get('missing')).resolves.toBeNull();
       await expect(input.isConfigurationCurrent(input.context.configuration)).resolves.toBe(true);
       await expect(input.isCredentialRevisionCurrent()).resolves.toBe(true);
-      return { kind: 'environment' as const, env: { TOKEN: 'access-1' } };
+      // A runtime also names a secret it delivers from inside a stored value (a token in a JSON blob).
+      return { kind: 'environment' as const, env: { TOKEN: 'access-1' }, secretValues: ['inner-access-1'] };
     });
     const invoker = Object.freeze({
       invokeAuthentication: vi.fn(),
@@ -1236,12 +1576,17 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       result: {
         kind: 'environment',
         env: { TOKEN: 'access-1' },
+        secretValues: ['inner-access-1'],
       },
       basis: {
         credentialRevision: 'credential-1',
         credentialHealth: { v: 1, status: 'connected', reconnectRequired: false },
+        credentialProviderIdentity: { accountId: 'provider-user', organizationId: 'org-a' },
         credentialConfigurationRevision: 'configuration-1',
         runtimeConfigurationRevision: 'configuration-1',
+        materializationPublicValues: ['https://api.example.test'],
+        // The credential the materializer wrote is handed back for Session transcript redaction.
+        materializationSecretValues: expect.arrayContaining(['access-1', 'inner-access-1']),
         occurrenceId: 'generation-1',
         sourceCustody: {
           kind: 'managed',
@@ -1253,6 +1598,12 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       },
     });
     expect(receipt.basis.isCurrent()).toBe(true);
+    // Only real secrets reach the Session transcript: an approval payload around them stays intact.
+    const approval = { nativeChoices: ['allow_once'], source: 'native_tool_approval_once', output: 'native echo access-1' };
+    expect(runAddedHostedSession({ environment: {}, workingDirectory: '/tmp/receipt', end: () => {} }, () => {
+      for (const value of receipt.basis.materializationSecretValues ?? []) registerSessionTranscriptSecret(value);
+      return redactTranscriptSecrets(approval);
+    })).toEqual({ ...approval, output: 'native echo [redacted]' });
     const replacement = await receipt.basis.prepareCredentialReplacement({
       set: { accessToken: 'access-rotated' },
       delete: [],
@@ -1306,16 +1657,16 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     await expect(receipt.basis.prepareCredentialReplacement({
       set: { accessToken: 'access-again' },
       delete: ['accessToken'],
-    })).rejects.toThrow('cannot set and delete the same key');
+    })).rejects.toThrow();
 
-    expect(readCredential).toHaveBeenCalledWith({
+    expect(readCredential).toHaveBeenCalledWith(expect.objectContaining({
       token: 'token-1',
       ref: account,
-    });
-    expect(readConfiguration).toHaveBeenCalledWith({
+    }));
+    expect(readConfiguration).toHaveBeenCalledWith(expect.objectContaining({
       token: 'token-1',
       target: { kind: 'account', ref: account },
-    });
+    }));
     expect(hasSavedSecret).not.toHaveBeenCalled();
     expect(readSavedSecret).not.toHaveBeenCalled();
     expect(invokeEstablished).toHaveBeenCalledTimes(1);
@@ -1731,14 +2082,16 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     // Exercise the real managed-purpose lease and daemon adapter too: the
     // public materialize request cannot choose or replace its retained basis.
     const purpose = { consumer: { pluginId: 'acme.compute', localId: 'vm' }, purpose: 'coordinator' };
+    const profile: QualifiedConnectedAccountProfileV4 = { ref: account, status: 'connected', authenticationModeId: 'oauth',
+      revisionSemantics: 'revisioned', credentialRevision: revisionB, configurationReady: true,
+      configurationRevision, kind: 'token', expiresAt: null, providerIdentity: { accountId: 'retained' }, displayName: 'Retained account', scopes: [] };
     const runtime = createDaemonConnectedAccountPurposeBindingRuntime({
       establishedRuntimeOwner: owner, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
       store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }),
         subscribe: () => ({ dispose() {} }) },
       qualifiedApi: {
-        listAccounts: async () => ({ service, accounts: [{ ref: account, status: 'connected', authenticationModeId: 'oauth',
-          revisionSemantics: 'revisioned', credentialRevision: revisionB, configurationReady: true,
-          configurationRevision, kind: 'token', expiresAt: null, providerIdentity: { accountId: 'retained' }, displayName: 'Retained account', scopes: [] }] }),
+        listAccountsForServices: async services => ({ services, accounts: [profile] }),
+        listAccounts: async () => ({ service, accounts: [profile] }),
         listGroups: async () => ({ groups: [] }), readGroup: async () => null,
       },
       runtimeRegistry: { subscribe: () => () => undefined, acquire: async () => ({
@@ -1760,7 +2113,9 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     } finally { bindingLease.dispose(); }
   });
 
-  it('projects only host-normalized credential-free configured origins for one exact account', async () => {
+  it.each(['listing', 'listed materialization'] as const)('uses one exact origin snapshot for %s', async (operation) => {
+    let configurationRevision = 'configuration-1';
+    let configuredOrigin = 'https://eu.example.test';
     const credentialSnapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
       ref: account,
       authenticationModeId: 'oauth',
@@ -1785,9 +2140,19 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
         secretValues: { clientSecret: 'secret-value' },
       }),
     };
-    const invokeEstablished = vi.fn(async () => {
-      throw new Error('configured-origin projection must not invoke a plugin runtime');
-    });
+    const invokeEstablished = vi.fn(async () => ({
+      kind: 'httpHeaders' as const, headers: { authorization: 'Bearer listed' },
+    }));
+    const readCredential = vi.fn(async () => ({ ...credentialSnapshot, configurationRevision }));
+    const readConfiguration = vi.fn(async () => ({
+      ...configurationSnapshot,
+      configurationRevision,
+      configurationContent: plainEnvelope('configuration', {
+        values: { endpoint: configuredOrigin, label: 'Europe' },
+        secretRefs: {},
+        secretValues: { clientSecret: 'secret-value' },
+      }),
+    }));
     const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
       reloadController: {
         acquireRuntimeRegistry: vi.fn(async () => ({
@@ -1819,8 +2184,8 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       >,
       credentials: { token: 'token-1', encryption: null },
       getAccountEncryptionMode: vi.fn(async (): Promise<'plain'> => 'plain'),
-      readCredential: vi.fn(async () => credentialSnapshot),
-      readConfiguration: vi.fn(async () => configurationSnapshot),
+      readCredential,
+      readConfiguration,
       configuration: {
         read: vi.fn(async () => null),
         secrets: {
@@ -1831,13 +2196,60 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       },
     });
 
-    await expect(owner.readConfiguredEndpoints({ account }))
-      .resolves.toEqual([{
-        origin: 'https://eu.example.test',
-        base: 'https://eu.example.test',
-        grantTargetKind: 'connectedAccountOrigin',
+    if (operation === 'listing') {
+      await expect(owner.readConfiguredEndpoints({ account })).resolves.toEqual([{
+        origin: 'https://eu.example.test', base: 'https://eu.example.test',
       }]);
-    expect(invokeEstablished).not.toHaveBeenCalled();
+      expect(invokeEstablished).not.toHaveBeenCalled();
+    } else {
+      const purpose = { consumer: { pluginId: 'acme.compute', localId: 'vm' }, purpose: 'coordinator' };
+      const selection = { v: 1 as const, bindings: [{ purpose, target: { kind: 'account' as const, account } }] };
+      const profile: QualifiedConnectedAccountProfileV4 = { ref: account, status: 'connected',
+        authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: requestAuthCredentialRevision,
+        configurationReady: true, configurationRevision: 'configuration-1', kind: 'token', expiresAt: null,
+        providerIdentity: { accountId: 'listed' }, displayName: 'Listed account', scopes: [] };
+      const runtime = createDaemonConnectedAccountPurposeBindingRuntime({
+        establishedRuntimeOwner: owner, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+        resolveConnectedAccountEndpoints: owner.readConfiguredEndpoints,
+        store: { read: async () => selection, update: async mutate => mutate(selection),
+          subscribe: () => ({ dispose() {} }) },
+        qualifiedApi: {
+          listAccountsForServices: async services => ({ services, accounts: [profile] }),
+          listAccounts: async () => ({ service, accounts: [profile] }),
+          listGroups: async () => ({ groups: [] }), readGroup: async () => null,
+        },
+        runtimeRegistry: { subscribe: () => () => undefined, acquire: async () => ({
+          isCurrent: () => true, resolveService: () => ({ service, availability: 'available', authentication: originDescriptor.authentication }),
+          release: async () => undefined,
+        }) },
+      });
+      const materialize = (origin: string) => runtime.owner.materializeListedAccount({
+        purpose, serviceRefs: [service], account, signal: new AbortController().signal,
+        request: { kind: 'httpHeaders', origin, headerNames: ['authorization'] },
+      });
+      await expect(materialize('https://us.example.test')).rejects.toMatchObject({
+        code: 'plugin_connected_account_binding_out_of_scope',
+      });
+      expect(invokeEstablished).not.toHaveBeenCalled();
+      readCredential.mockClear();
+      readConfiguration.mockClear();
+      await expect(materialize('https://eu.example.test')).resolves.toEqual({
+        kind: 'httpHeaders', headers: { authorization: 'Bearer listed' },
+      });
+      expect(invokeEstablished).toHaveBeenCalledOnce();
+      expect.soft(readCredential).toHaveBeenCalledOnce();
+      expect.soft(readConfiguration).toHaveBeenCalledOnce();
+      readCredential.mockClear();
+      readConfiguration.mockClear();
+      configurationRevision = 'configuration-2';
+      configuredOrigin = 'https://us.example.test';
+      await expect(materialize('https://eu.example.test')).rejects.toMatchObject({
+        code: 'plugin_connected_account_binding_out_of_scope',
+      });
+      expect(invokeEstablished).toHaveBeenCalledOnce();
+    }
+    expect.soft(readCredential).toHaveBeenCalledOnce();
+    expect.soft(readConfiguration).toHaveBeenCalledOnce();
   });
 
   it('fails a configured-origin projection closed when the stored origin is not credential-free', async () => {

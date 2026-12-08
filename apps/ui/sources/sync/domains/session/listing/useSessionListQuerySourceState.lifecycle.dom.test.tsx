@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SessionListQueryV1 } from '@happier-dev/protocol';
+import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 
 import { createSessionListQuerySourceHarness, waitForSessionListQueryState, type SessionListQuerySourceHarness } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
@@ -18,7 +18,7 @@ vi.mock('socket.io-client', async (importOriginal) => (
 
 const QUERY: SessionListQueryV1 = {
     v: 1, storage: 'active', includeInactive: false, scope: 'all_accessible',
-    attention: 'any', audiences: [], tagIds: [], includeAttention: true,
+    attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: true, limit: 1,
 };
 const FOLLOWING_QUERY: SessionListQueryV1 = { ...QUERY, scope: 'following' };
 
@@ -41,16 +41,16 @@ async function mount(initialHomes: SessionListQueryHomeInput[], options: Readonl
     const state: { current: SessionListQuerySourceState | null } = { current: null };
     let suspendedRenderAttempts = 0;
     let unmounted = false;
-    function Host(props: Readonly<{ selectedHomes: SessionListQueryHomeInput[]; suspend: boolean }>) {
-        state.current = useSessionListQuerySourceState({ enabled: true, homes: props.selectedHomes });
+    function Host(props: Readonly<{ selectedHomes: SessionListQueryHomeInput[]; suspend: boolean; enabled: boolean }>) {
+        state.current = useSessionListQuerySourceState({ enabled: props.enabled, homes: props.selectedHomes });
         if (props.suspend) {
             suspendedRenderAttempts += 1;
             throw never;
         }
         return null;
     }
-    const render = (selectedHomes: SessionListQueryHomeInput[], suspend: boolean) => {
-        const content = <React.Suspense fallback={null}><Host selectedHomes={selectedHomes} suspend={suspend} /></React.Suspense>;
+    const render = (selectedHomes: SessionListQueryHomeInput[], suspend: boolean, enabled = true) => {
+        const content = <React.Suspense fallback={null}><Host selectedHomes={selectedHomes} suspend={suspend} enabled={enabled} /></React.Suspense>;
         root.render(options.strict ? <React.StrictMode>{content}</React.StrictMode> : content);
     };
     await act(async () => render(initialHomes, false));
@@ -62,8 +62,8 @@ async function mount(initialHomes: SessionListQueryHomeInput[], options: Readonl
                 for (const serverId of serverIds) expect(state.current?.statesByServerId[serverId]?.phase).toBe('ready');
             });
         },
-        async render(selectedHomes: SessionListQueryHomeInput[]) {
-            await act(async () => render(selectedHomes, false));
+        async render(selectedHomes: SessionListQueryHomeInput[], enabled = true) {
+            await act(async () => render(selectedHomes, false, enabled));
         },
         async suspend(selectedHomes: SessionListQueryHomeInput[]) {
             await act(async () => {
@@ -114,13 +114,82 @@ async function mountConsumers(selectedHomes: SessionListQueryHomeInput[], initia
 }
 
 describe('useSessionListQuerySourceState committed controller lifecycle', () => {
+    it('reuses a covered Session corpus until that Home announces a change', async () => {
+        const home = boundary.serverIds[0]!;
+        const selection = homes(home);
+        const screen = await mount(selection);
+        const queries = () => boundary.queryRequests.filter(request => request.serverId === home);
+        try {
+            await screen.ready(home);
+            const settled = screen.state.current?.statesByServerId[home];
+            const before = queries().length;
+            for (let index = 0; index < 3; index++) {
+                await screen.render(selection, false);
+                await screen.render(selection);
+                await screen.ready(home);
+            }
+            expect(queries().length - before, 'requests on three unchanged returns').toBe(0);
+            expect(screen.state.current?.statesByServerId[home]?.addresses).toBe(settled?.addresses);
+
+            await screen.render(selection, false);
+            boundary.setRows(home, ['changed-while-covered']);
+            await act(async () => publishHomeAccountChange(home));
+            expect(queries()).toHaveLength(before);
+            await screen.render(selection);
+            await screen.ready(home);
+            expect(queries()).toHaveLength(before + 1);
+            expect(screen.state.current?.statesByServerId[home]?.addresses).toEqual([
+                { serverId: home, sessionId: 'changed-while-covered' },
+            ]);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('makes zero idle Session queries after the first page fails and reads once on a Home change', async () => {
+        const home = boundary.serverIds[0]!;
+        boundary.failQueries(home, 'all');
+        const screen = await mount(homes(home));
+        const readCount = () => boundary.queryRequests.filter(request => request.serverId === home).length;
+        try {
+            await waitForSessionListQueryState(() => {
+                expect(screen.state.current?.statesByServerId[home]?.phase).toBe('error');
+            });
+            const afterFirstAttempt = readCount();
+            expect(afterFirstAttempt).toBeGreaterThan(0);
+
+            vi.useFakeTimers();
+            try {
+                // Unrelated shell renders reapply the same mounted list inputs.
+                for (let elapsed = 0; elapsed < 60_000; elapsed += 15_000) {
+                    await screen.render(homes(home));
+                    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+                }
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(readCount() - afterFirstAttempt, 'Home Session queries in the idle minute').toBe(0);
+
+            boundary.failQueries(home, null);
+            boundary.setRows(home, ['newly-accessible-session']);
+            await act(async () => publishHomeAccountChange(home));
+            await screen.ready(home);
+            expect(screen.state.current?.statesByServerId[home]?.addresses).toEqual([
+                { serverId: home, sessionId: 'newly-accessible-session' },
+            ]);
+            expect(readCount() - afterFirstAttempt).toBe(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps paged Session membership through Artifact socket receipts but re-reads for an unknown Account change', async () => {
         const [homeA, homeB] = boundary.serverIds as [string, string, string];
         const screen = await mount(homes(homeA, homeB));
         const artifactReceipts: string[] = [];
         const unsubscribe = subscribeHomeAccountChange(event => {
-            if (event.serverId === homeA && event.changeKinds?.includes('artifact')) {
-                artifactReceipts.push(...event.deletedArtifactIds ?? []);
+            if (event.serverId === homeA && event.source === 'socket' && event.changeKinds?.includes('artifact')) {
+                artifactReceipts.push(...event.entityIds ?? []);
             }
         });
         try {
@@ -156,7 +225,9 @@ describe('useSessionListQuerySourceState committed controller lifecycle', () => 
             await waitForSessionListQueryState(() => expect(screen.state.current?.statesByServerId[homeA]?.addresses)
                 .toEqual([{ serverId: homeA, sessionId: 'newly-accessible-session' }]));
             expect(boundary.queryRequests.slice(requestsBefore).map(request => request.serverId)).toEqual([homeA]);
-            expect(trustReads()).toBeGreaterThan(trustBefore);
+            // The finite re-read borrows the live socket's admitted encryption
+            // identity; an unrelated Account wake does not withdraw that identity.
+            expect(trustReads()).toBe(trustBefore);
             expect(screen.state.current!.statesByServerId[homeB]).toBe(retainedB);
         } finally {
             unsubscribe();
@@ -246,7 +317,12 @@ describe('useSessionListQuerySourceState committed controller lifecycle', () => 
         try {
             await screen.ready(homeA, homeB);
             boundary.setReachable(homeB, false);
-            await act(async () => { boundary.loseTransport(homeB); });
+            await act(async () => {
+                boundary.loseTransport(homeB);
+                // HTTP reachability owns query availability independently of the
+                // realtime socket. Let an actual read observe the unreachable Home.
+                await screen.state.current?.refresh();
+            });
             await waitForSessionListQueryState(() => expect(screen.state.current?.statesByServerId[homeB]?.phase).toBe('offline'));
             // A later user retry is distinct from the coalesced transport-loss revalidation.
             vi.useFakeTimers({ toFake: ['Date'] });

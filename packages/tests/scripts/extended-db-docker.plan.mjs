@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { shouldUseCliSourceEntrypoint } from '../src/testkit/process/providerSourcePreparation.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '../../..');
@@ -103,12 +104,14 @@ export function buildDatabaseUrlForContainer({ db, host, port }) {
   throw new Error(`Unsupported db: ${String(db)}`);
 }
 
-export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile = undefined }) {
+export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile = undefined, e2eFile = undefined,
+  uiFile = undefined, uiGrep = undefined, containerId = undefined, env = process.env }) {
   if (db !== 'postgres' && db !== 'mysql') {
     throw new Error(`Unsupported db: ${String(db)}`);
   }
   if (
     mode !== 'e2e'
+    && mode !== 'ui'
     && mode !== 'contract'
     && mode !== 'extended'
     && mode !== 'session-system-record-upgrade'
@@ -118,8 +121,21 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
   if (!databaseUrl || !String(databaseUrl).trim()) {
     throw new Error('Missing databaseUrl');
   }
-  if (contractFile !== undefined && (mode === 'e2e' || typeof contractFile !== 'string' || !contractFile.trim() || contractFile.startsWith('-'))) {
+  const contractFiles = contractFile === undefined ? [] : Array.isArray(contractFile) ? contractFile : [contractFile];
+  if (contractFile !== undefined && (mode === 'e2e' || mode === 'ui' || contractFiles.length === 0
+    || contractFiles.some(file => typeof file !== 'string' || !file.trim() || file.startsWith('-')))) {
     throw new Error('A contract file filter requires contract or extended mode and a test file path');
+  }
+  const e2eFiles = e2eFile === undefined ? [] : Array.isArray(e2eFile) ? e2eFile : [e2eFile];
+  if (e2eFile !== undefined && (mode !== 'e2e' || e2eFiles.length === 0
+    || e2eFiles.some(file => typeof file !== 'string' || !file.trim() || file.startsWith('-')))) {
+    throw new Error('An e2e file filter requires e2e mode and a test file path');
+  }
+  if (uiFile !== undefined && (mode !== 'ui' || typeof uiFile !== 'string' || !uiFile.trim() || uiFile.startsWith('-'))) {
+    throw new Error('A UI file filter requires ui mode and a test file path');
+  }
+  if (uiGrep !== undefined && (mode !== 'ui' || typeof uiGrep !== 'string' || !uiGrep.trim())) {
+    throw new Error('A UI grep filter requires ui mode and a test name pattern');
   }
 
   /** @type {Array<{kind: string, command: string, args: string[], env: Record<string, string>}>} */
@@ -139,23 +155,55 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
     env: { CI: '1' },
   };
 
+  const usesSourceEntrypoint = shouldUseCliSourceEntrypoint(env);
   const e2eStep = {
     kind: 'e2e',
     command: 'pnpm',
-    args: ['run', 'test:e2e'],
+    args: e2eFile === undefined ? ['run', 'test:e2e'] : [
+      '--filter', '@happier-dev/tests', 'exec', 'node', 'scripts/run-vitest-with-heartbeat.mjs',
+      '--config', 'vitest.core.slow.config.ts', ...e2eFiles,
+    ],
     env: {
+      // Core fixtures launch the server with the workspace source loader too.
+      // Apply their skip before global setup, which runs before fixture creation.
+      ...(usesSourceEntrypoint ? {
+        HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD:
+          env.HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD
+          ?? env.HAPPY_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD ?? '1',
+      } : {}),
       HAPPIER_E2E_DB_PROVIDER: db,
+      HAPPIER_DB_PROVIDER: db,
       DATABASE_URL: String(databaseUrl),
+      ...(containerId === undefined ? {} : {
+        HAPPIER_DB_CONTRACT_CONTAINER_ID: containerId,
+        HAPPIER_DB_CONTRACT_TEMPLATE_URL: databaseUrl,
+      }),
+      ...(db === 'postgres'
+        ? { HAPPIER_TEST_POSTGRES_DATABASE_URL: String(databaseUrl) }
+        : { HAPPIER_TEST_MYSQL_DATABASE_URL: String(databaseUrl) }),
     },
   };
-
-  const providerEnv = {
-    HAPPIER_DB_PROVIDER: db,
-    DATABASE_URL: String(databaseUrl),
-    ...(db === 'postgres'
-      ? { HAPPIER_TEST_POSTGRES_DATABASE_URL: String(databaseUrl) }
-      : { HAPPIER_TEST_MYSQL_DATABASE_URL: String(databaseUrl) }),
+  const uiStep = {
+    kind: 'ui',
+    command: 'pnpm',
+    args: ['--filter', '@happier-dev/tests', 'exec', 'node', 'scripts/run-playwright-with-heartbeat.mjs',
+      '--config', 'playwright.ui.config.mjs', ...(uiFile === undefined ? [] : [uiFile]),
+      ...(uiGrep === undefined ? [] : ['--grep', uiGrep])],
+    env: { ...e2eStep.env, ...(usesSourceEntrypoint ? {
+      // Playwright imports the suite before its fixtures run. Apply the same
+      // workspace source loader used by the real CLI/server fixture processes.
+      NODE_OPTIONS: [env.NODE_OPTIONS, '--import',
+        pathToFileURL(resolve(REPO_ROOT, 'packages/cli-common/registerSourceRuntime.mjs')).href].filter(Boolean).join(' '),
+    } : {}) },
   };
+
+  const providerEnv = (url) => ({
+    HAPPIER_DB_PROVIDER: db,
+    DATABASE_URL: String(url),
+    ...(db === 'postgres'
+      ? { HAPPIER_TEST_POSTGRES_DATABASE_URL: String(url) }
+      : { HAPPIER_TEST_MYSQL_DATABASE_URL: String(url) }),
+  });
 
   const migrateStep =
     db === 'mysql'
@@ -164,7 +212,7 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
           command: 'pnpm',
           args: ['--silent', '--filter', resolveServerAppWorkspaceName(), 'run', 'migrate:mysql:deploy'],
           env: {
-            ...providerEnv,
+            ...providerEnv(databaseUrl),
             HAPPIER_DB_MIGRATION_APPROVAL: '20260729102000_add_voice_conversation_grant_provenance',
           },
         }
@@ -172,14 +220,26 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
           kind: 'migrate',
           command: 'pnpm',
           args: ['--silent', '--filter', resolveServerAppWorkspaceName(), 'run', 'migrate:full:deploy'],
-          env: providerEnv,
+          env: providerEnv(databaseUrl),
         };
 
+  const mysqlContractUrl = db === 'mysql' ? new URL(databaseUrl) : undefined;
+  // The MySQL global lock contract runs 16 contenders on one client. Four
+  // default Vitest workers with two pools each (admin and fixture) can prefill
+  // 128 connections at that width, leaving room for migrations under MySQL's 151.
+  mysqlContractUrl?.searchParams.set('connection_limit', '16');
+  const contractDatabaseUrl = mysqlContractUrl?.href ?? databaseUrl;
   const contractStep = {
     kind: 'contract',
     command: 'pnpm',
-    args: ['--filter', resolveServerAppWorkspaceName(), 'run', 'test:db-contract', ...(contractFile === undefined ? [] : [contractFile])],
-    env: providerEnv,
+    args: ['--filter', resolveServerAppWorkspaceName(), 'run', 'test:db-contract', ...contractFiles],
+    env: {
+      ...providerEnv(contractDatabaseUrl),
+      ...(containerId === undefined ? {} : {
+        HAPPIER_DB_CONTRACT_CONTAINER_ID: containerId,
+        HAPPIER_DB_CONTRACT_TEMPLATE_URL: contractDatabaseUrl,
+      }),
+    },
   };
 
   const mysqlVoiceIdentityUpgradeContractStep = {
@@ -229,7 +289,11 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
     ];
   }
 
-  if (mode === 'e2e') return [prebuildCliSharedStep, prebuildCliStep, e2eStep];
+  if (mode === 'e2e' || mode === 'ui') {
+    const selectedStep = mode === 'ui' ? uiStep : e2eStep;
+    if ((mode === 'ui' || e2eFile !== undefined) && usesSourceEntrypoint) return [selectedStep];
+    return [prebuildCliSharedStep, prebuildCliStep, selectedStep];
+  }
   if (mode === 'contract') {
     return db === 'mysql'
       ? [mysqlVoiceIdentityUpgradeContractStep, migrateStep, contractStep]

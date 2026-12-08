@@ -1,4 +1,7 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
+import { listPendingRequests } from '@happier-dev/session-core/pending';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
 import type { AgentState } from '@/api/types';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { BasePermissionHandler } from './BasePermissionHandler';
@@ -14,6 +17,18 @@ class QuestionSession {
     yielded: string[] = [];
     waitingTurnId: string | null = null;
     stoppedQuestionTurnIds: string[] = [];
+    private readonly archiveEvents = new EventEmitter();
+    private archivedAt: number | null = null;
+    getArchivedAtSnapshot() { return this.archivedAt; }
+    onArchivedAtChange(listener: (archivedAt: number | null) => void) {
+        this.archiveEvents.on('archive', listener);
+        return () => this.archiveEvents.off('archive', listener);
+    }
+    publishArchiveSnapshot(archivedAt: number | null) {
+        if (this.archivedAt === archivedAt) return;
+        this.archivedAt = archivedAt;
+        this.archiveEvents.emit('archive', archivedAt);
+    }
     wireProtocolVersion: number | undefined = 4;
     getServerFeaturesSnapshot(): CliServerFeaturesSnapshot | undefined {
         return this.wireProtocolVersion === undefined ? undefined : { status: 'ready', features: FeaturesResponseSchema.parse({
@@ -36,7 +51,7 @@ class QuestionSession {
     }
     async yieldQuestionTurn(turnId: string) {
         // Model the runtime boundary only: ending a turn cannot precede persistence.
-        expect(Object.values(this.state.requests ?? {})).toHaveLength(1);
+        expect(Object.values(this.state.requests ?? {}).some(request => request.turnId === turnId)).toBe(true);
         this.yielded.push(turnId);
         this.waitingTurnId = turnId;
         return true;
@@ -56,6 +71,10 @@ const origin: RpcHandlerContext = { signal: new AbortController().signal, sessio
     v: 1, caller: { kind: 'session', sessionId: 'worker', starterDepth: 0, turnDepth: 0 },
     sourceTurnId: 'turn', sourceInputId: 'bob-input', callerPermissionMode: 'default', requestId: 'action',
 } };
+const managerAnswerContext: RpcHandlerContext = { ...origin, callerAuthority: 'account_automation',
+    sessionActionOrigin: { ...origin.sessionActionOrigin!,
+        caller: { kind: 'session', sessionId: 'manager', starterDepth: 0, turnDepth: 0 } },
+};
 const form = { type: 'decision', questions: [{ id: 'revision', type: 'text', prompt: 'Which revision?' }] };
 
 describe('needs-you at the registered question owner', () => {
@@ -77,6 +96,25 @@ describe('needs-you at the registered question owner', () => {
         expect(await session.call({ ...form, mode: 'continue', assumption: 'Revision 3', reason: 'The API versions disagree' }, origin))
             .toMatchObject({ ok: true });
         expect(session.state.requests?.action).toMatchObject({ questionV1: { reason: 'The API versions disagree' } });
+    });
+    it('replays an explicit Ask Action identity before and after settlement in the same turn', async () => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        const ask = { ...form, mode: 'continue', assumption: 'Revision 3' };
+        const requestId = origin.sessionActionOrigin!.requestId;
+        await expect(session.call(ask, origin)).resolves.toMatchObject({ ok: true, requestId });
+        const original = session.state.requests?.[requestId];
+        expect(original).toMatchObject({ turnId: 'turn' });
+        const secondAsk = { ...ask, questions: [{ id: 'tag', type: 'text', prompt: 'Which tag?' }] };
+        await expect(session.call(secondAsk, origin)).resolves.toMatchObject({ ok: true, requestId });
+        expect(session.state.requests?.[requestId]).toEqual(original);
+
+        await expect(session.call({ requestId, withdraw: 'Already resolved' }, origin)).resolves.toMatchObject({ ok: true });
+        const completed = session.state.completedRequests?.[requestId];
+        expect(completed).toMatchObject({ status: 'canceled', createdAt: original?.createdAt });
+        await expect(session.call(secondAsk, origin)).resolves.toMatchObject({ ok: true, requestId });
+        expect(session.state.requests?.[requestId]).toBeUndefined();
+        expect(session.state.completedRequests?.[requestId]).toEqual(completed);
     });
     it.each(['native', 'action'] as const)('does not publish a %s question after Stop during initial handler facts', async (path) => {
         let releaseFacts!: (snapshot: QuestionSessionSnapshot | null) => void;
@@ -159,9 +197,16 @@ describe('needs-you at the registered question owner', () => {
         await handler.abortPendingRequestsAndFlush(preserveQuestions ? 'Runtime replaced' : 'Explicit person Stop', { preserveQuestions });
         expect(session.waitingTurnId).toBe(preserveQuestions ? 'turn' : null);
         expect(Boolean(session.state.requests?.action)).toBe(preserveQuestions);
-        if (!preserveQuestions) expect(session.state.completedRequests?.action).toMatchObject({
-            status: 'canceled', reason: 'Explicit person Stop',
-        });
+        if (!preserveQuestions) {
+            expect(session.state.completedRequests?.action).toMatchObject({
+                status: 'canceled', reason: 'Explicit person Stop',
+            });
+            const stopped = structuredClone(session.state);
+            const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer');
+            expect(await answer?.({ id: 'action', approved: true, answers: { revision: ['main'] } }, managerAnswerContext))
+                .toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+            expect(session.state).toEqual(stopped);
+        }
     });
 
     it('settles the durable waiting turn after runtime rejoin has lost its local yield intent', async () => {
@@ -175,6 +220,55 @@ describe('needs-you at the registered question owner', () => {
         expect(session.stoppedQuestionTurnIds).toEqual(['turn']);
         expect(session.state.requests).toEqual({});
         expect(session.state.completedRequests?.action).toMatchObject({ status: 'canceled' });
+    });
+
+    it('settles both retained waits on Archive and keeps the Inbox clear through replay and Unarchive', async () => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        const inbox = () => listPendingRequests({
+            sessionId: session.sessionId, active: false, agentState: AgentStateSchema.parse(session.state),
+            permissionRelationship: 'owner', actionConfirmations: null, presentationCompletedRequests: null, projected: null,
+        });
+        for (const turnId of ['first-wait', 'second-wait']) {
+            const result = await session.call({ ...form, mode: 'wait' }, { ...origin, sessionActionOrigin: {
+                ...origin.sessionActionOrigin!, sourceTurnId: turnId, requestId: turnId,
+            } });
+            expect(result).toMatchObject({ ok: true, requestId: turnId });
+        }
+        expect(inbox()).toHaveLength(2);
+
+        session.publishArchiveSnapshot(42);
+        await vi.waitFor(() => expect(session.state.requests).toEqual({}));
+        for (const requestId of ['first-wait', 'second-wait']) {
+            expect(session.state.completedRequests?.[requestId]).toMatchObject({
+                status: 'canceled', decision: 'abort', reason: 'Session archived',
+            });
+        }
+        await vi.waitFor(() => expect(session.stoppedQuestionTurnIds).toEqual(['first-wait', 'second-wait']));
+        expect(session.waitingTurnId).toBeNull();
+        expect(inbox()).toEqual([]);
+        const closed = structuredClone(session.state);
+
+        session.publishArchiveSnapshot(42);
+        session.publishArchiveSnapshot(null);
+        for (const id of ['first-wait', 'second-wait']) {
+            const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer');
+            expect(await answer?.({ id, approved: true, answers: { revision: ['main'] } }, managerAnswerContext))
+                .toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+        }
+        expect(session.state).toEqual(closed);
+        expect(session.stoppedQuestionTurnIds).toEqual(['first-wait', 'second-wait']);
+        expect(inbox()).toEqual([]);
+    });
+
+    it('archives a Session without a question or waiting Turn', async () => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        session.publishArchiveSnapshot(42);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(session.state.requests).toEqual({});
+        expect(session.state.completedRequests).toEqual({});
+        expect(session.stoppedQuestionTurnIds).toEqual([]);
     });
 
     it.each(['native', 'authored'] as const)('withdraws an asking agent\'s %s question and retains its reason', async (source) => {

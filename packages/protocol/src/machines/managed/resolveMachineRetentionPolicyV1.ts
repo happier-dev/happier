@@ -1,15 +1,14 @@
+import { isManagedOpaquePresetMachineV1 } from './managedMachineV1.js';
+import { isMachineOnlineV1 } from '../machineReachabilityV1.js';
+import { isMachineReplaced } from '../identity/canonicalMachineId.js';
 import type { BillingCapabilitiesV1, RetentionCapabilitiesV1 } from './providerFactsV1.js';
-import type { ManagedMachineV1, RetentionV1 } from './managedMachineV1.js';
+import type { ManagedAsleepWakeV1, ManagedControllerV1, ManagedMachineV1, ManagedMachineInputWakeV1, ManagedMachineNewSessionWakeV1, RetentionV1 } from './managedMachineV1.js';
 import type { MachineRetentionCategoryV1, MachineRetentionDefaultsV1, MachineRetentionOverrideV1, MachineRetentionPolicyV1 } from '../../account/settings/machineRetentionDefaultsV1.js';
 
 /** D21's selected product default, not a lifecycle timeout or resource limit. */
 export const DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1 = 3_600_000;
-export type MachineRetentionPolicySourceV1 = 'machine' | 'preset' | 'category' | 'default';
 export type ResolvedMachineRetentionPolicyV1 = MachineRetentionPolicyV1 & Readonly<{
   category: MachineRetentionCategoryV1;
-  source: MachineRetentionPolicySourceV1 | 'mixed';
-  retentionSource: MachineRetentionPolicySourceV1;
-  wakeSource: MachineRetentionPolicySourceV1;
 }>;
 
 /** Until-delete permits wake after a manual Stop; destruction-ending policies cannot retain the resource. */
@@ -18,17 +17,94 @@ export function isMachineRetainedWakeEligibleV1(retention: RetentionV1, nativeCa
     && (!nativeCapabilities || nativeCapabilities.supportedIntents.some(intent => intent === 'start' || intent === 'resume'));
 }
 
-/** Current retained power facts, shared by INT presentation and finite placement; not dispatch authority. */
-export function resolveManagedMachineWakeStateV1(machine: ManagedMachineV1, enrolledMachineId: string): 'asleep' | 'starting' | null {
-  if (machine.creationState !== 'active' || machine.archivedAt !== undefined || machine.enrolledMachineId !== enrolledMachineId
-    || machine.allocation !== 'bound' || !machine.resource || machine.observation?.availability !== 'present'
-    || machine.observation.storage === 'lost' || machine.desired === 'delete' || machine.cleanup
-    || machine.submittedNativeEffect?.intent === 'delete') return null;
-  if (machine.observation.power !== 'running' && machine.submittedNativeEffect?.intent === 'start') return 'starting';
-  return machine.observation.storage === 'retained'
-    && (machine.observation.power === 'stopped' || machine.observation.power === 'suspended')
-    && machine.wakeOnAcceptedMessage && isMachineRetainedWakeEligibleV1(machine.retention, machine.reviewedFacts?.retentionCapabilities)
-    ? 'asleep' : null;
+/** The finite wake owner selects only the assigned installed-controller transport. */
+export function resolveManagedFiniteWakeControllerV1(machine: Pick<ManagedMachineV1, 'controller'>):
+  Readonly<{ kind: 'available'; controller: ManagedControllerV1 }>
+  | Readonly<{ kind: 'unavailable'; reason: 'no_controller' }> {
+  return machine.controller ? { kind: 'available', controller: machine.controller }
+    : { kind: 'unavailable', reason: 'no_controller' };
+}
+
+/** Finite work needs its assigned installation now; accepted Session input retains Home custody. */
+export function resolveManagedWakeAvailabilityV1(
+  controller: ManagedControllerV1 | undefined,
+  observed: Readonly<{
+    id: string; installationId?: string | null; online: boolean;
+    revokedAt?: number | null; replacedByMachineId?: string | null; replacedAt?: unknown;
+  }> | undefined,
+): ManagedMachineNewSessionWakeV1 {
+  const assigned = resolveManagedFiniteWakeControllerV1({ controller });
+  if (assigned.kind === 'unavailable') return assigned;
+  return observed?.id === assigned.controller.machineId
+    && observed.installationId === assigned.controller.installationId
+    && isMachineOnlineV1({ active: observed.online, revokedAt: observed.revokedAt, presenceProtocolVersion: 1 })
+    && !isMachineReplaced(observed)
+    ? { kind: 'available' } : { kind: 'unavailable', reason: 'controller_unavailable' };
+}
+
+/** Controllerless accepted input uses Home custody even when finite new-Session wake is unavailable. */
+export function resolveManagedAsleepWakeV1(
+  wakeOnAcceptedInput: boolean,
+  availability: ManagedMachineNewSessionWakeV1,
+): ManagedAsleepWakeV1 {
+  if (!wakeOnAcceptedInput) return 'off';
+  return availability.kind === 'unavailable' && availability.reason === 'controller_unavailable'
+    ? 'waitsForController' : 'onSend';
+}
+
+/** Desired intent is history; only an unsettled submitted effect proves a native power transition. */
+export function resolveManagedMachinePendingPowerIntentV1(machine: Pick<ManagedMachineV1, 'observation' | 'submittedNativeEffect'>):
+  'start' | 'resume' | 'stop' | 'suspend' | null {
+  const intent = machine.submittedNativeEffect?.intent;
+  const power = machine.observation?.power;
+  if (intent === 'start' || intent === 'resume') return power !== 'running' ? intent : null;
+  if (intent === 'stop') return power !== 'stopped' ? intent : null;
+  if (intent === 'suspend') return power !== 'suspended' ? intent : null;
+  return null;
+}
+
+/** One runtime decision for demand, Pending activation and retained-power presentation.
+ * Presence and native observation remain independent inputs; this grants no dispatch authority.
+ */
+export function resolveManagedMachineRuntimeV1(machine: ManagedMachineV1, enrolledMachineId: string | null,
+  machineReachable = false): Readonly<{
+    available: boolean; ready: boolean; wakeState: ManagedMachineInputWakeV1 | null;
+    state: ManagedMachineInputWakeV1 | 'stopping' | null; inspectionRequired: boolean;
+  }> {
+  const observation = machine.observation;
+  const available = machine.creationState === 'active' && machine.allocation !== 'confirmed-absent'
+    && observation?.availability !== 'absent' && observation?.storage !== 'lost';
+  const parked = observation?.power === 'stopped' || observation?.power === 'suspended';
+  // A reachable guest proves readiness through failed Inspect, unless native facts report loss or parking.
+  const daemonReady = available && machineReachable && !parked
+    && (observation?.availability === 'present' || observation?.availability === 'unavailable');
+  // A null enrollment selector requests the allocation's native runtime.
+  const nativeRuntime = enrolledMachineId === null;
+  const nativeTarget = available && machine.archivedAt === undefined
+    && (nativeRuntime || machine.enrolledMachineId === enrolledMachineId)
+    && machine.allocation === 'bound' && (isManagedOpaquePresetMachineV1(machine) || Boolean(machine.resource))
+    && observation?.availability === 'present';
+  const retainedTarget = nativeTarget && machine.desired !== 'delete' && !machine.cleanup && machine.submittedNativeEffect?.intent !== 'delete';
+  const pendingPower = resolveManagedMachinePendingPowerIntentV1(machine);
+  const starting = retainedTarget && (pendingPower === 'start' || pendingPower === 'resume');
+  const retainedWake = retainedTarget && observation?.storage === 'retained'
+    && isMachineRetainedWakeEligibleV1(machine.retention, machine.reviewedFacts?.retentionCapabilities);
+  const wakeState = starting ? 'starting' : retainedWake && parked ? 'asleep' : null;
+  const stopping = retainedTarget && (pendingPower === 'stop' || pendingPower === 'suspend');
+  // Current native lifecycle is presentation, independent of whether automatic wake is enabled or eligible.
+  const state = stopping ? 'stopping' : starting ? 'starting'
+    : nativeTarget && parked ? 'asleep' : null;
+  return { available: nativeRuntime ? retainedTarget : available,
+    ready: nativeRuntime ? retainedTarget && observation?.power === 'running' : daemonReady,
+    wakeState, state,
+    // An offline running observation may predate a vendor-side Stop. Native power owns fresh Inspect.
+    inspectionRequired: wakeState === 'asleep' || !nativeRuntime
+      && !starting && !machineReachable && retainedWake && observation?.power === 'running' };
+}
+
+/** Presentation and finite placement consume the same runtime decision. */
+export function resolveManagedMachineWakeStateV1(machine: ManagedMachineV1, enrolledMachineId: string): ManagedMachineInputWakeV1 | null {
+  return resolveManagedMachineRuntimeV1(machine, enrolledMachineId).wakeState;
 }
 
 type RetentionEffectV1 = Extract<RetentionV1, { effect: unknown }>['effect'];
@@ -59,6 +135,13 @@ export function isRedundantManagedWakeIntentV1(intent: 'start' | 'resume', obser
   return intent === 'start' ? suspended && supportedIntents.includes('resume') : !suspended && supportedIntents.includes('start');
 }
 
+/** Choose only a declared wake verb, using the same paired-verb rule as presentation. */
+export function resolveMachineWakeNativeIntentV1(observedPower: Parameters<typeof isRedundantManagedWakeIntentV1>[1],
+  supportedIntents: NativeIntentsV1): 'start' | 'resume' | null {
+  return (['start', 'resume'] as const).find(intent => supportedIntents.includes(intent)
+    && !isRedundantManagedWakeIntentV1(intent, observedPower, supportedIntents)) ?? null;
+}
+
 /** Explicit live edits are refused rather than mapped to a different native effect. */
 export function isMachineRetentionPolicySupportedV1(policy: MachineRetentionPolicyV1,
   nativeCapabilities: Pick<RetentionCapabilitiesV1, 'supportedIntents' | 'finiteOnly'>): boolean {
@@ -84,7 +167,7 @@ export function getMachineRetentionCategoryDefaultV1(category: MachineRetentionC
     retention: unused
       ? { kind: 'unused', afterMs: DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, effect: 'stop' }
       : { kind: 'until-delete' },
-    wakeOnAcceptedMessage: unused,
+    wakeOnAcceptedMessage: unused || category === 'stopped-billed',
   };
 }
 
@@ -97,28 +180,26 @@ export function resolveMachineRetentionPolicyV1(input: Readonly<{
   nativeCapabilities?: Pick<RetentionCapabilitiesV1, 'supportedIntents' | 'finiteOnly'>;
 }>): ResolvedMachineRetentionPolicyV1 {
   const category = resolveMachineRetentionCategoryV1(input.billing);
-  const defaultPolicy = getMachineRetentionCategoryDefaultV1(category);
+  const defaultPolicy = { ...getMachineRetentionCategoryDefaultV1(category),
+    // Cloud input wake is independent of whether stopped compute is billed or unknown.
+    ...(input.billing.location === 'cloud' ? { wakeOnAcceptedMessage: true } : {}) };
   const policies = [
-    ['machine', input.machineOverride],
-    ['preset', input.presetOverride],
-    ['category', input.categoryPreferences?.[category]],
-    ['default', defaultPolicy],
+    input.machineOverride,
+    input.presetOverride,
+    input.categoryPreferences?.[category],
+    defaultPolicy,
   ] as const;
   let retention: RetentionV1 = defaultPolicy.retention;
   let wakeOnAcceptedMessage = defaultPolicy.wakeOnAcceptedMessage;
-  let retentionSource: MachineRetentionPolicySourceV1 = 'default';
-  let wakeSource: MachineRetentionPolicySourceV1 = 'default';
-  for (const [source, policy] of policies) {
+  for (const policy of policies) {
     if (policy?.retention !== undefined) {
       retention = { ...policy.retention };
-      retentionSource = source;
       break;
     }
   }
-  for (const [source, policy] of policies) {
+  for (const policy of policies) {
     if (policy?.wakeOnAcceptedMessage !== undefined) {
       wakeOnAcceptedMessage = policy.wakeOnAcceptedMessage;
-      wakeSource = source;
       break;
     }
   }
@@ -136,6 +217,5 @@ export function resolveMachineRetentionPolicyV1(input: Readonly<{
   if (!isMachineRetainedWakeEligibleV1(retention, input.nativeCapabilities)) {
     wakeOnAcceptedMessage = false;
   }
-  return { category, retention, wakeOnAcceptedMessage, retentionSource, wakeSource,
-    source: retentionSource === wakeSource ? retentionSource : 'mixed' };
+  return { category, retention, wakeOnAcceptedMessage };
 }

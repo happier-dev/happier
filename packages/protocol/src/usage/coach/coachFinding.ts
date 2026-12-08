@@ -1,4 +1,5 @@
-import { z } from 'zod/mini';
+import { USAGE_COACH_APPLY_ACTION_ID } from '../usageActionIdsV1.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { UsageAnalyticsQueryResponse } from '../usageAnalyticsContracts.js';
 import type { UsageModelPriceOverridesV1 } from '../usageModelPriceCatalog.js';
@@ -75,6 +76,11 @@ export const UsageCoachModelComparisonDetailSchema = lazyZodSchema(() => z.stric
     candidateResponseSource: z.optional(UsageRequestAttributionSchema.shape.source),
 }).check(z.refine(value => value.modelId !== value.candidateModelId && value.modelTurnId !== value.candidateTurnId
     && value.modelCost > value.candidateCost)));
+/** The snooze ceases to suppress the finding at its deadline. */
+export function readEffectiveUsageCoachSnooze(untilMs: number | null, nowMs: number): number | null {
+    return untilMs !== null && untilMs > nowMs ? untilMs : null;
+}
+
 export const UsageCoachFindingStateSchema = lazyZodSchema(() => z.strictObject({
     dismissed: z.boolean(), snoozedUntilMs: z.nullable(Time),
     applied: z.nullable(z.strictObject({ asOfMs: Time, remedy: UsageCoachRemedySchema })),
@@ -101,7 +107,7 @@ export const UsageCoachFindingSchema = lazyZodSchema(() => z.strictObject({
     evidenceSeries: z.optional(z.array(UsageCoachEvidenceSeriesSchema).check(z.minLength(1))),
     remedy: z.nullable(UsageCoachRemedySchema),
     /** The query comes from the admitted consumer scope, never from the remedy. */
-    action: z.nullable(z.strictObject({ actionId: z.literal('usage.coach.apply'), detectorId: UsageCoachDetectorIdSchema, evidenceKey: Id })),
+    action: z.nullable(z.strictObject({ actionId: z.literal(USAGE_COACH_APPLY_ACTION_ID), detectorId: UsageCoachDetectorIdSchema, evidenceKey: Id })),
     estimate: z.optional(UsageCoachEstimateSchema),
     modelComparison: z.optional(UsageCoachModelComparisonDetailSchema),
     cacheCauses: z.optional(z.array(z.strictObject({ cause: z.enum(['ttl_expired', 'prefix_change']), cacheWriteTokens: Amount,
@@ -239,6 +245,8 @@ export interface UsageCoachEvaluationInput {
     pricingOverrides?: UsageModelPriceOverridesV1;
     composition?: readonly UsagePromptComposition[];
     compositionCoverage?: 'complete' | 'partial' | 'unknown';
+    /** Previous evaluation admitted by the same projection, never a transport input. */
+    previousEvaluation?: UsageCoachEvaluation;
     admittedRemedies?: readonly UsageCoachAdmittedRemedy[];
     findingStates?: readonly { detectorId: UsageCoachDetectorId; evidenceKey: string;
         state: z.infer<typeof UsageCoachFindingStateSchema> }[];

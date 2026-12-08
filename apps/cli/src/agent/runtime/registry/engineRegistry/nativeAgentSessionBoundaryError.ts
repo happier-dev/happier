@@ -1,5 +1,10 @@
+import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
+import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectNativeStartupFailureMessage, readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { AgentRuntimeDiagnosticDataV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
     inspectOwnErrorCodeDataProperty,
@@ -8,6 +13,7 @@ import {
     RuntimeTranscriptRequiredAdmissionError,
 } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import { TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
 
 export const NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE =
@@ -64,6 +70,13 @@ export function classifyNativeAgentSessionEffectBoundaryError(
     return null;
 }
 
+export function isStaleTeamEndpointAdmissionRefusal(error: unknown): boolean {
+    const cause = readSessionRuntimeFailureCause(error);
+    return classifyNativeAgentSessionEffectBoundaryError(error) === 'authority_unavailable_before_effect'
+        && cause?.phase === 'turn_start'
+        && cause.code === TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT;
+}
+
 /**
  * The exact-session host-services adapter is the public Plugin SDK boundary.
  * Keep only code-addressable expected failures in the PluginError ABI; ordinary
@@ -74,6 +87,29 @@ export function projectNativeAgentSessionHostServiceError(error: unknown): unkno
     // services) construct canonical PluginErrors themselves, so only foreign host
     // domain errors are projected here.
     if (isPluginError(error)) return error;
+    const nativeKind = classifyNativeAgentSessionEffectBoundaryError(error);
+    if (nativeKind && error && typeof error === 'object') {
+        const refusal = createNativeAgentSessionEffectBoundaryError(nativeKind);
+        const retainedSessionCause = readSessionRuntimeFailureCause(error);
+        // Vendor text and unbounded vendor codes stay at their native producer.
+        const sessionCause = retainedSessionCause
+            ? (({ providerErrorMessage: _message, providerErrorCode: _code, ...typed }) => typed)(retainedSessionCause)
+            : undefined;
+        const rawCause = readOwnDataProperty(error, 'failureCause');
+        const actionCause = sessionCause?.actionCause
+            ?? (!sessionCause && rawCause !== undefined ? readActionFailureCauseV1(rawCause) : undefined);
+        const preparationCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
+            readOwnDataProperty(error, 'preparationCause'),
+        );
+        return new PluginError({
+            code: refusal.code, message: refusal.message, retryable: refusal.retryable,
+            ...(sessionCause || preparationCause.success ? { details: {
+                ...(sessionCause ? { failureCause: sessionCause } : {}),
+                ...(preparationCause.success ? { cause: preparationCause.data } : {}),
+            } } : {}),
+            ...(actionCause ? { failureCause: actionCause } : {}),
+        });
+    }
     if (error instanceof RuntimeTranscriptRequiredAdmissionError) {
         return new PluginError({
             code: error.code,
@@ -111,6 +147,9 @@ function readCanonicalPluginError(error: Error, code: string | undefined): Plugi
     const details = readOwnDataProperty(data, 'details');
     const remediation = readOwnDataProperty(data, 'remediation');
     const diagnostics = readOwnDataProperty(data, 'diagnostics');
+    const carriedFailureCause = readOwnDataProperty(data, 'failureCause');
+    const failureCause = carriedFailureCause === undefined ? undefined
+        : readActionFailureCauseV1(projectNativeAgentDiagnosticValue(carriedFailureCause));
     const candidate = Object.assign(
         new Error(typeof message === 'string' ? message : code),
         {
@@ -125,6 +164,7 @@ function readCanonicalPluginError(error: Error, code: string | undefined): Plugi
                 ...(details === undefined ? {} : { details }),
                 ...(remediation === undefined ? {} : { remediation }),
                 ...(diagnostics === undefined ? {} : { diagnostics }),
+                ...(failureCause === undefined ? {} : { failureCause }),
             }),
             ...(details === undefined ? {} : { details }),
             ...(remediation === undefined ? {} : { remediation }),
@@ -145,26 +185,47 @@ function projectNativeAgentSessionBoundaryStack(error: Error): string | undefine
     }
 }
 
+function projectNativeAgentDiagnosticValue(value: unknown): unknown {
+    if (typeof value === 'string') return projectPluginFailureText(new Error(value));
+    if (Array.isArray(value)) return value.map(projectNativeAgentDiagnosticValue);
+    if (value !== null && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+            projectPluginFailureText(new Error(key)), projectNativeAgentDiagnosticValue(item),
+        ]));
+    }
+    return value;
+}
+
 export function sanitizeNativeAgentSessionBoundaryError(
     error: unknown,
     forceSafeShape: boolean,
 ): unknown {
+    if (!error || typeof error !== 'object') return new Error(projectPluginFailureText(error));
+    const nativeDetail = readNativeStartupFailureDetail(error);
+    const failureCause = SessionRuntimeFailureCauseV1Schema.safeParse(
+        projectNativeAgentDiagnosticValue(readSessionRuntimeFailureCause(error)),
+    );
     if (!(error instanceof Error)) {
-        return new Error(projectPluginFailureText(error));
+        return Object.assign(new Error(nativeDetail.providerErrorMessage ?? projectPluginFailureText(error)),
+            nativeDetail.providerErrorCode === undefined ? {} : { code: nativeDetail.providerErrorCode },
+            failureCause.success ? { failureCause: failureCause.data } : {});
     }
     const name =
         redactBugReportSensitiveText(error.name).trim()
         || 'Error';
-    const message = projectPluginFailureText(error);
+    const message = projectNativeStartupFailureMessage(readOwnDataProperty(error, 'message'))
+        ?? projectPluginFailureText(undefined);
     const stack = projectNativeAgentSessionBoundaryStack(error);
+    const diagnosticProperty = readOwnDataProperty(error, 'diagnostic');
+    const admittedDiagnostic = AgentRuntimeDiagnosticDataV1Schema.safeParse(diagnosticProperty);
+    const diagnostic = AgentRuntimeDiagnosticDataV1Schema.safeParse(admittedDiagnostic.success
+        ? projectNativeAgentDiagnosticValue(admittedDiagnostic.data) : undefined);
     const codeProperty = inspectOwnErrorCodeDataProperty(error);
     const rawCode = codeProperty.kind === 'string'
         ? codeProperty.value
         : undefined;
     const pluginError = readCanonicalPluginError(error, rawCode);
-    const code = typeof rawCode === 'string'
-        ? projectPluginFailureText(new Error(rawCode))
-        : undefined;
+    const code = projectNativeStartupFailureMessage(rawCode);
     const codePropertyIsSafeToRetain =
         codeProperty.kind === 'absent'
         || (
@@ -175,6 +236,10 @@ export function sanitizeNativeAgentSessionBoundaryError(
     if (
         !forceSafeShape
         && !hasCause
+        && diagnosticProperty === undefined
+        && readOwnDataProperty(error, 'failureCause') === undefined
+        && !failureCause.success
+        && pluginError?.data.failureCause === undefined
         && name === error.name
         && message === error.message
         && stack === error.stack
@@ -182,8 +247,8 @@ export function sanitizeNativeAgentSessionBoundaryError(
     ) {
         return error;
     }
-    if (pluginError) {
-        const sanitized = error instanceof SessionStartupInputRefusalError
+    const sanitized = pluginError
+        ? error instanceof SessionStartupInputRefusalError
             ? new SessionStartupInputRefusalError({ code: code ?? pluginError.code, message })
             : new PluginError({
             code: code ?? pluginError.code,
@@ -192,19 +257,20 @@ export function sanitizeNativeAgentSessionBoundaryError(
             ...(pluginError.details === undefined ? {} : { details: pluginError.details }),
             ...(pluginError.remediation === undefined ? {} : { remediation: pluginError.remediation }),
             ...(pluginError.diagnostics === undefined ? {} : { diagnostics: pluginError.diagnostics }),
-        });
-        if (stack !== undefined) {
-            sanitized.stack = stack;
-        }
-        return sanitized;
-    }
-    const sanitized = new Error(message) as Error & { code?: string };
-    sanitized.name = name;
+            ...(pluginError.data.failureCause === undefined ? {} : { failureCause: pluginError.data.failureCause }),
+        })
+        : Object.assign(new Error(message), { name, ...(code !== undefined ? { code }
+            : typeof readOwnDataProperty(error, 'code') === 'number' && nativeDetail.providerErrorCode !== undefined
+                ? { code: nativeDetail.providerErrorCode } : {}) });
     if (stack !== undefined) {
         sanitized.stack = stack;
     }
-    if (code !== undefined) {
-        sanitized.code = code;
+    // Preserve only the native diagnostic projection, never the original cause graph.
+    if (hasCause && (nativeDetail.providerErrorMessage || nativeDetail.providerErrorCode !== undefined)) {
+        Object.assign(sanitized, { cause: Object.assign(new Error(nativeDetail.providerErrorMessage ?? 'Native startup failed'),
+            nativeDetail.providerErrorCode === undefined ? {} : { code: nativeDetail.providerErrorCode }) });
     }
+    if (failureCause.success) Object.assign(sanitized, { failureCause: failureCause.data });
+    if (diagnostic.success) Object.assign(sanitized, { diagnostic: diagnostic.data });
     return sanitized;
 }

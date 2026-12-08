@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import { createProjectServiceDeclarationTargetIdV1, LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { ProjectWorkerStatusResultV1Schema } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { ProjectServicePlacementMutationResultV1Schema } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
 import type { ProjectServiceRelocateInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -13,25 +12,32 @@ import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/re
 import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import {
-    readWorkspaceSyncWorkerTargetSnapshot,
+    readWorkspaceSyncWorkerTargetSnapshot, readWorkspaceSyncWorkerRouteSnapshot,
     resolveWorkspaceSyncWorkerTarget,
 } from '@/workspaces/sync/workspaceSyncPreparation';
 import { createProjectServiceRelocation } from '@/workspaces/execution/projectServiceRelocation';
 import { projectActionOperationFailure } from '@/daemon/actionOperations/actionOperationFailure';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
-import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { projectServiceMoveStatusInput, projectServiceMoveSnapshotInput, projectServiceMoveStopInput,
+    projectServiceMoveInspectionInput, projectServiceMoveStartInput, projectServiceMoveChildRole } from './projectServiceMoveChildren';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
 
 type CanonicalChildAction = NonNullable<RuntimeActionExecuteArgs['executeCanonicalAction']>;
 
-function refusal(reasonCode: string, error?: string) {
-    return { status: 'refused' as const, reasonCode, ...(error ? { error } : {}) };
+function refusal(reasonCode: string, error?: string, failureCause?: ActionFailureCauseV1) {
+    return { status: 'refused' as const, reasonCode, ...(error ? { error } : {}),
+        ...(failureCause ? { failureCause } : {}) };
 }
 
 /** Production composition for the source-daemon relocation coordinator. */
 export function createProjectServiceRelocationRoute(input: Readonly<{
     serverBaseUrl: string;
     credentials: StoredCredentials;
-    projectManagedServices: Pick<ReturnType<typeof createManagedServicesOwner>, 'resolveProjectService'>;
+    projectManagedServices: Pick<ReturnType<typeof createManagedServicesOwner>, 'resolveProjectService'>
+        & Partial<Pick<ReturnType<typeof createManagedServicesOwner>, 'restoreProjectServices'>>;
     resolveWorkspaceSyncHandoffAdapter(): WorkspaceSyncHandoffAdapter | null;
 }>) {
     return async (
@@ -45,11 +51,21 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
             return { ok: true as const, result: refusal('project_requester_authority_unavailable') };
         }
         const credentials = requester?.credentials ?? input.credentials;
-        const execute = executeCanonicalAction as CanonicalChildAction | undefined;
+        await input.projectManagedServices.restoreProjectServices?.();
+        const execute: CanonicalChildAction | undefined = context.hostReviewedChild
+            ? (action, childInput) => {
+                const normalized = projectNativeJsonValueForTransport(getActionSpec(action).inputSchema.parse(childInput));
+                return context.hostReviewedChild!.invoke({ action, role: projectServiceMoveChildRole(action, normalized), input: normalized });
+            } : context.externalActionExecutionAuthorization ? undefined : executeCanonicalAction;
         const resolveDestination = async (signal?: AbortSignal) => {
             const targetMachineId = request.selectedTarget.machineId;
             try {
-                const snapshot = await readWorkspaceSyncWorkerTargetSnapshot({
+                const start = context.hostReviewedChild?.preparedChildren
+                    ?.find(child => child.action === 'localServices.launcher.start');
+                const selected = start ? DaemonLocalServiceLauncherStartRequestV1Schema.parse(start.input).workspace?.workspaceId : undefined;
+                const snapshot: Awaited<ReturnType<typeof readWorkspaceSyncWorkerRouteSnapshot>> & Partial<
+                    Pick<Awaited<ReturnType<typeof readWorkspaceSyncWorkerTargetSnapshot>>, 'relationshipStatuses'>
+                > = await (selected ? readWorkspaceSyncWorkerRouteSnapshot : readWorkspaceSyncWorkerTargetSnapshot)({
                     serverId: request.workspace.serverId,
                     serverHttpBaseUrl: input.serverBaseUrl,
                     targetMachineId,
@@ -62,16 +78,18 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                     serverId: request.workspace.serverId,
                     sourceWorkspaceRefId: request.workspace.refId,
                     targetMachineId,
+                    ...(selected ? { targetWorkspaceRefId: selected } : {}),
                     workspaceRefs: snapshot.workspaceRefs,
                     relationships: snapshot.relationships,
                     childMachines: snapshot.childMachines,
+                    relationshipStatuses: snapshot.relationshipStatuses ?? [],
                 });
                 return basis.ok ? { status: 'resolved' as const, workspace: basis.target }
                     : refusal(basis.errorCode);
             } catch (error) {
                 signal?.throwIfAborted();
                 const failure = await projectActionOperationFailure(error, 'workspace_sync_source_unavailable');
-                return refusal(failure.errorCode, failure.error);
+                return refusal(failure.errorCode, failure.error, failure.failureCause);
             }
         };
         const coordinator = createProjectServiceRelocation({
@@ -87,7 +105,7 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                         // The Account ref supplies the exact root; the custodian's complete
                         // managed projection supplies native identity and admitted execution.
                         const target = request.currentTarget;
-                        const refs = await readWorkspaceSyncWorkerTargetSnapshot({
+                        const refs = await readWorkspaceSyncWorkerRouteSnapshot({
                             serverId: request.workspace.serverId, serverHttpBaseUrl: input.serverBaseUrl,
                             sourceWorkspaceRefId: request.workspace.refId, targetMachineId: target.machineId,
                             credentials, authorization: context.externalActionExecutionAuthorization, ...(signal ? { signal } : {}),
@@ -95,9 +113,8 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                         const workspace = refs.workspaceRefs.find(ref => ref.serverId === request.workspace.serverId
                             && ref.machineId === target.machineId && ref.id === target.workspaceId);
                         if (!workspace) return refusal('service_inputs_changed');
-                        const result = await execute('localServices.launcher.snapshot', { machineId: target.machineId,
-                            projection: 'managed_bindings', scope: 'workspace', workspaceRoot: workspace.rootPath });
-                        if (!result.ok) return refusal(result.errorCode ?? 'service_observation_unavailable');
+                        const result = await execute('localServices.launcher.snapshot', projectServiceMoveSnapshotInput(request, workspace));
+                        if (!result.ok) return refusal(result.errorCode ?? 'service_observation_unavailable', result.error, result.failureCause);
                         const snapshot = LocalServiceLauncherSnapshotV1Schema.parse(result.result);
                         if (snapshot.machineId !== target.machineId) return refusal('service_inputs_changed');
                         const observed = snapshot.targets.find(candidate => candidate.sourceClass?.kind === 'managed_service'
@@ -117,12 +134,14 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                             currentTarget: { ...currentTarget, cwd: currentTarget.cwd, declaration: currentTarget.declaration,
                                 workspaceId: currentTarget.workspaceId },
                             workspace, instanceId: target.managedServiceId, snapshot: { state: observed.serviceState } };
-                    } catch {
+                    } catch (error) {
                         signal?.throwIfAborted();
+                        logger.warnLocalFile('[local-service] Move observation failed', projectActionFailureCauseV1(error, 'local_service.move.observe', { allowUnknownErrorCode: false }));
                         return refusal('service_observation_unavailable');
                     }
                 }
                 const handle = resolved.handle;
+                if (handle.kind !== 'workspace') return refusal('workspace_service_required');
                 if (!handle.execution) return refusal('service_execution_unavailable');
                 return {
                     status: 'resolved' as const,
@@ -139,7 +158,24 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                     snapshot: handle.snapshot(),
                 };
             },
-            resolveDestination: async (_request, signal) => await resolveDestination(signal),
+            resolveDestination: async (_request, signal) => {
+                const selected = await resolveDestination(signal);
+                if (selected.status === 'refused') return selected;
+                const destination = selected.workspace;
+                // An unchanged placement has no destination launch to admit.
+                if (destination.machineId === request.currentTarget.machineId
+                    && destination.id === request.currentTarget.workspaceId) return selected;
+                if (!execute) return refusal('project_worker_status_unavailable');
+                const result = await execute('projects.worker.status', projectServiceMoveStatusInput(request, destination.machineId));
+                signal?.throwIfAborted();
+                if (!result.ok) return refusal(result.errorCode ?? 'project_worker_status_unavailable', result.error, result.failureCause);
+                const status = ProjectWorkerStatusResultV1Schema.safeParse(result.result);
+                return status.success && status.data.eligible
+                    && status.data.candidate.machineId === destination.machineId
+                    ? selected
+                    : refusal(status.success && !status.data.eligible
+                        ? `project_worker_${status.data.explanation}` : 'project_worker_status_unavailable');
+            },
             saveDesiredPlacement: async (placement, signal) => {
                 if (!execute) return { status: 'unavailable' as const };
                 const result = await execute('projects.service.placement.set', placement);
@@ -151,91 +187,46 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
             stopService: async (target, signal) => {
                 const resolved = input.projectManagedServices.resolveProjectService(target);
                 if (resolved.status === 'found') return await resolved.handle.stop(signal ? { signal } : undefined);
-                if (resolved.status === 'mismatch' || !execute) return { status: 'termination_incomplete' as const };
-                // Move's existing request id allows 2,000 characters; the control
-                // contract allows 256. Preserve all valid parent ids without truncation.
-                const stopRequestId = createHash('sha256').update(request.requestId).digest('hex');
-                const result = await execute('localServices.actions.stopManaged', { requestId: stopRequestId,
-                    action: 'stop_managed', force: false, target });
-                if (!result.ok) return { status: 'termination_incomplete' as const };
+                if (resolved.status === 'mismatch' || !execute) return { ok: false as const,
+                    errorCode: resolved.status === 'mismatch' ? 'service_inputs_changed' : 'unknown_managed_service',
+                    error: resolved.status === 'mismatch' ? 'service_inputs_changed' : 'unknown_managed_service' };
+                const stopInput = projectServiceMoveStopInput(request);
+                const result = await execute('localServices.actions.stopManaged', stopInput);
+                if (!result.ok) return result;
                 const stopped = LocalServiceActionResultV1Schema.parse(result.result);
-                if (stopped.requestId !== stopRequestId || stopped.action !== 'stop_managed') {
-                    return { status: 'termination_incomplete' as const };
+                if (stopped.requestId !== stopInput.requestId || stopped.action !== 'stop_managed') {
+                    return { ok: false as const, errorCode: 'service_inputs_changed', error: 'service_inputs_changed' };
                 }
-                return { status: stopped.status === 'succeeded' ? 'stopped' as const
-                    : stopped.reasonCode === 'service_control_unsupported' ? 'unsupported' as const : 'termination_incomplete' as const };
+                if (stopped.status === 'succeeded') return { status: 'stopped' as const };
+                const errorCode = stopped.reasonCode ?? 'stop_unconfirmed';
+                return { ok: false as const, errorCode, error: errorCode };
             },
-            revalidateDestination: async (_request, destination, signal) => {
-                const current = await resolveDestination(signal);
-                if (current.status === 'refused') return current;
-                if (createCanonicalJsonSigningInput(current.workspace) !== createCanonicalJsonSigningInput(destination)) {
-                    return refusal('selected_target_changed');
+            reviewDestinationSetup: async (_request, _destination, signal) => {
+                if (!execute || !request.setupReview) return refusal('project_setup_review_unavailable');
+                const prepared = context.hostReviewedChild?.preparedChildren
+                    ?.find(child => child.action === 'projects.inspect' && child.role === 'service.inspect.setup');
+                let inspectionInput: unknown = prepared?.input;
+                if (!inspectionInput) {
+                    const snapshot = await readWorkspaceSyncWorkerRouteSnapshot({ serverId: request.workspace.serverId,
+                        serverHttpBaseUrl: input.serverBaseUrl, targetMachineId: request.selectedTarget.machineId,
+                        sourceWorkspaceRefId: request.workspace.refId, credentials,
+                        authorization: context.externalActionExecutionAuthorization, ...(signal ? { signal } : {}) });
+                    const source = snapshot.workspaceRefs.find(ref => ref.serverId === request.workspace.serverId && ref.id === request.workspace.refId);
+                    if (!source) return refusal('project_setup_review_unavailable');
+                    inspectionInput = projectServiceMoveInspectionInput(source, true);
                 }
-                if (!execute) return refusal('project_worker_status_unavailable');
-                const result = await execute('projects.worker.status', {
-                    workspace: request.workspace,
-                    destination: { kind: 'machine', machineId: destination.machineId },
-                    purpose: 'service-start',
-                });
+                // Review the incoming SOURCE effect, not the stale destination manifest.
+                // Setup's owner consumes this Move's admitted decision without executing it.
+                const result = await execute('projects.inspect', inspectionInput);
                 signal?.throwIfAborted();
-                if (!result.ok) return refusal(result.errorCode ?? 'project_worker_status_unavailable', result.error);
-                const status = ProjectWorkerStatusResultV1Schema.safeParse(result.result);
-                return status.success && status.data.eligible
-                    && status.data.candidate.machineId === destination.machineId
-                    ? { status: 'admitted' as const }
-                    : refusal(status.success && !status.data.eligible
-                        ? `project_worker_${status.data.explanation}` : 'project_worker_status_unavailable');
-            },
-            reviewDestinationSetup: async (_request, destination, signal) => {
-                if (!execute) return refusal('project_setup_review_unavailable');
-                const snapshot = await readWorkspaceSyncWorkerTargetSnapshot({ serverId: request.workspace.serverId,
-                    serverHttpBaseUrl: input.serverBaseUrl, targetMachineId: destination.machineId,
-                    sourceWorkspaceRefId: request.workspace.refId, credentials,
-                    authorization: context.externalActionExecutionAuthorization, ...(signal ? { signal } : {}) });
-                const source = snapshot.workspaceRefs.find(ref => ref.serverId === request.workspace.serverId && ref.id === request.workspace.refId);
-                if (!source) return refusal('project_setup_review_unavailable');
-                const inspect = async (workspace: typeof source, reviewSetupConsent?: true) => {
-                    const result = await execute('projects.inspect', { workspace: workspaceAddressFromRefV1(workspace),
-                        ...(reviewSetupConsent ? { reviewSetupConsent } : {}) });
-                    signal?.throwIfAborted();
-                    if (!result.ok) return { status: 'refused' as const, reasonCode: result.errorCode ?? 'project_setup_review_unavailable' };
-                    const parsed = ProjectDefinitionInspectOutputSchema.safeParse(result.result);
-                    return parsed.success ? { status: 'inspected' as const, value: parsed.data } : refusal('project_setup_review_unavailable');
-                };
-                const original = await inspect(source);
-                if (original.status === 'refused') return original;
-                const target = await inspect(destination, true);
-                if (target.status === 'refused') return target;
-                const sourceManifest = original.value.definition.document?.status === 'valid' ? original.value.definition.document.manifest : null;
-                const targetManifest = target.value.definition.document?.status === 'valid' ? target.value.definition.document.manifest : null;
-                if (original.value.definition.document?.status === 'invalid' || target.value.definition.document?.status === 'invalid') return refusal('invalid_manifest');
-                // An empty/stale destination cannot prove consent for setup about to
-                // arrive from SOURCE. Review the current target through projects.prepare
-                // after its normal Sync copy, then request a fresh Move.
-                const setupDeclaration = (manifest: typeof sourceManifest) => ({ setup: manifest?.workspace?.setup ?? [],
-                    setupInputs: manifest?.workspace?.setupInputs ?? [], environment: manifest?.environment ?? { kind: 'host' },
-                    environmentVariables: manifest?.environmentVariables ?? [], devcontainer: manifest?.devcontainer ?? null });
-                if (createCanonicalJsonSigningInput(setupDeclaration(sourceManifest)) !== createCanonicalJsonSigningInput(setupDeclaration(targetManifest))) {
-                    return refusal('project_setup_review_unavailable', 'Review and prepare the current destination checkout with projects.prepare before moving the service.');
-                }
-                const copiedFileFacts = (effect: typeof original.value.setupReview) => {
-                    const reviewed = effect?.reviewedEffect;
-                    return reviewed && typeof reviewed === 'object' && !Array.isArray(reviewed) && 'files' in reviewed ? reviewed.files : undefined;
-                };
-                const sourceFiles = copiedFileFacts(original.value.setupReview);
-                const targetFiles = copiedFileFacts(target.value.setupReview);
-                if (!Array.isArray(sourceFiles) || !Array.isArray(targetFiles)) return refusal('project_setup_review_unavailable');
-                // Consent for retained target bytes cannot authorize different
-                // setup inputs/native definitions arriving in the upcoming copy.
-                if (createCanonicalJsonSigningInput(sourceFiles) !== createCanonicalJsonSigningInput(targetFiles)) {
-                    return refusal('project_setup_effect_changed', 'Sync and review destination setup with projects.prepare, then request a fresh Move. The current service is still running.');
-                }
-                const consent = target.value.setupConsent;
-                if (consent?.kind === 'admitted') return { status: 'admitted' as const };
-                const readiness = target.value.setupReadiness;
-                return refusal(consent?.kind === 'required' ? consent.code : consent?.code
-                    ?? (readiness?.kind === 'needsReview' || readiness?.kind === 'unknown' ? readiness.code : 'project_setup_review_unavailable'),
-                    'Review destination setup with projects.prepare, then request a fresh Move. The current service is still running.');
+                if (!result.ok) return refusal(result.errorCode ?? 'project_setup_review_unavailable', result.error, result.failureCause);
+                const inspected = ProjectDefinitionInspectOutputSchema.safeParse(result.result);
+                if (!inspected.success || !inspected.data.setupReview) return refusal('project_setup_review_unavailable');
+                if (inspected.data.definition.document?.status === 'invalid') return refusal('invalid_manifest');
+                if (inspected.data.setupReview.reviewedEffectDigest !== request.setupReview.reviewedEffectDigest) return refusal('project_setup_effect_changed');
+                const consent = inspected.data.setupConsent;
+                return consent?.kind === 'admitted' ? { status: 'admitted' as const }
+                    : refusal(consent?.code ?? 'project_setup_review_unavailable');
             },
             handoffPrepareBetween: async (preparation, signal) => {
                 const adapter = input.resolveWorkspaceSyncHandoffAdapter();
@@ -250,26 +241,7 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
             },
             startService: async (startRequest, destination, signal) => {
                 if (!execute) return { status: 'failed' as const, reasonCode: 'launcher_start_unavailable' };
-                const declaration = {
-                    workspaceRefId: destination.id,
-                    selection: startRequest.currentTarget.declaration.selection,
-                };
-                const result = await execute('localServices.launcher.start', {
-                    machineId: destination.machineId,
-                    targetId: createProjectServiceDeclarationTargetIdV1(destination, declaration.selection),
-                    workspaceId: destination.id,
-                    workspace: {
-                        serverId: destination.serverId,
-                        machineId: destination.machineId,
-                        workspaceId: destination.id,
-                        rootPath: destination.rootPath,
-                    },
-                    declaration,
-                    // The pool has already settled to this reviewed exact Machine.
-                    choice: request.destination.kind === 'primary'
-                        ? { kind: 'primary' }
-                        : { kind: 'workers', destination: { kind: 'machine', machineId: destination.machineId } },
-                });
+                const result = await execute('localServices.launcher.start', projectServiceMoveStartInput(startRequest, destination));
                 signal?.throwIfAborted();
                 if (!result.ok) {
                     // These acknowledgements refuse this Start before establishment.

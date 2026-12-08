@@ -4,17 +4,19 @@ import { act } from 'react-test-renderer';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
-import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { expireServerFeaturesSnapshotForReconnect, getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { getStorage, storage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { refreshMachinePools } from '@/sync/ops/machinePools';
 
 import { useMachinePoolProjections, type MachinePoolProjectionScope } from './useMachinePoolProjections';
 import { resetMachinePoolSyncRuntimeForTests } from './machinePoolSyncRuntime';
 import { invalidateMachinePoolProjection } from './machinePoolProjection';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 
 const boundary = {
     serverId: '',
@@ -99,6 +101,31 @@ describe('useMachinePoolProjections', () => {
         resetMachinePoolSyncRuntimeForTests();
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+    });
+
+    it.each(['machines.pools', 'machines'])('settles Pools disabled by %s without hydrating despite enabled Home bits', async (featureId) => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', featureId);
+        const scopes: MachinePoolProjectionScope[] = [{ serverId: boundary.serverId, machines: [] }];
+        const hook = await renderHook(() => useMachinePoolProjections(scopes));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({
+                featureStatus: 'disabled', featureEnabled: false, pools: [], ready: true,
+            }));
+            expect(boundary.requests).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['machines.pools', 'machines'])('refuses an explicit Pool Action when the build disables %s despite enabled Home bits', async (featureId) => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', featureId);
+        await expect(refreshMachinePools(boundary.serverId)).rejects.toMatchObject({ errorCode: 'machine_pools_unavailable' });
+        expect(boundary.requests).toEqual([]);
+    });
+
+    it.each(['machines.pools', 'machines'])('skips a forced Pool invalidation when the build disables %s despite enabled Home bits', async (featureId) => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', featureId);
+        await invalidateMachinePoolProjection(boundary.serverId, { forceFeatures: true });
+        expect(boundary.requests).toEqual([]);
     });
 
     it('settles a failed background hydration as Pool state without a developer error toast', async () => {
@@ -355,8 +382,9 @@ describe('useMachinePoolProjections', () => {
         await act(async () => {
             resolveReplacementList!(Response.json({ pools: [pool] }));
         });
-        await vi.waitFor(() => expect(storage.getState().machinePoolAccountIdByServerId[boundary.serverId]).toBe('account-b'));
-        expect(hook.getCurrent()[0]).toMatchObject({ pools: [pool], status: 'idle', ready: true });
+        await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({
+            accountId: 'account-b', pools: [pool], status: 'idle', ready: true,
+        }));
         await hook.unmount();
         await TokenStorage.removeCredentialsForServerUrl(
             'https://machine-pool-projections.test',
@@ -455,7 +483,7 @@ describe('useMachinePoolProjections', () => {
         await hook.unmount();
     });
 
-    it('discovers Pools enabled after mount without sending an Action while they are disabled', async () => {
+    it('discovers Pools enabled at the Home reconnect without sending an Action while they are disabled', async () => {
         boundary.poolFeatureEnabled = false;
         await publishPoolsFeature(false);
         boundary.requests.length = 0;
@@ -466,6 +494,8 @@ describe('useMachinePoolProjections', () => {
 
         boundary.poolFeatureEnabled = true;
         await act(async () => {
+            // Features hold for the connection (an Account wake reads none); the reconnect re-reads once.
+            expireServerFeaturesSnapshotForReconnect({ serverId: boundary.serverId });
             publishHomeAccountChange(boundary.serverId);
         });
 
@@ -518,9 +548,11 @@ describe('useMachinePoolProjections', () => {
         await hook.rerender();
         expect(boundary.requests).toHaveLength(1);
 
-        scopes = scopeWith([{ id: 'machine-a', active: true, activeAt: 2, updatedAt: 2 }]);
-        await hook.rerender();
+        const retainedMachine = scopes[0]!.machines[0]!;
+        await act(async () => publishMachineActivity(retainedMachine, { active: true, activeAt: 2 }, []));
         await vi.waitFor(() => expect(boundary.requests).toHaveLength(2));
+        await act(async () => publishMachineActivity(retainedMachine, { active: true, activeAt: 3 }, []));
+        expect(boundary.requests).toHaveLength(2);
 
         await hook.unmount();
     });

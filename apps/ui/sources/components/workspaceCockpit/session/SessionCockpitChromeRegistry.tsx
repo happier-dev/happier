@@ -1,9 +1,12 @@
 import * as React from 'react';
+import type { ShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import { makeMutable, type SharedValue } from 'react-native-reanimated';
 import type { FrameRect } from '@happier-dev/plugin-ui/presentation';
 
+import type { SessionCockpitMobileCatalogEntry } from './sessionCockpitMobileCatalog';
 import type { SessionMobileSurface } from './sessionCockpitState';
 import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
+import type { ResolveRightSidebarTabsInput } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 
 export type SessionCockpitChromeRegistration = Readonly<{
     sessionId: string;
@@ -11,13 +14,18 @@ export type SessionCockpitChromeRegistration = Readonly<{
     activeSurface: SessionMobileSurface;
     terminalTabAvailable: boolean;
     openDetailsTabCount: number;
+    catalog: readonly SessionCockpitMobileCatalogEntry[];
+    readColumn: (column: 'main' | 'side') => ShellColumnActionOwner;
     pluginPlacements?: readonly PluginUiSurfacePlacementProjection[];
-    switchSurface: (surface: SessionMobileSurface) => void;
+    /** The mounted Session's detail-list inputs, for Customize's other-device list. */
+    detailInput?: ResolveRightSidebarTabsInput;
+    /** `ownTab`: a phone opened the pane's Details page as its own rail tab, so the Session tab stays where it is. */
+    switchSurface: (surface: SessionMobileSurface) => 'ownTab' | void;
 }>;
 
 type SessionCockpitChromeRegister = (registration: SessionCockpitChromeRegistration) => () => void;
 type SessionCockpitBottomChromeHeightSetter = (height: number) => void;
-type SessionCockpitComposerChromeMeasurement = Readonly<{ height: number; topFromBottom: number }>;
+type SessionCockpitComposerChromeMeasurement = Readonly<{ height: number; topFromBottom: number; rightInset: number }>;
 type SessionCockpitComposerChromeReporter = (id: string, measurement: SessionCockpitComposerChromeMeasurement | null) => void;
 
 /**
@@ -41,7 +49,17 @@ const NOOP_DISMISS_CONTROLLER: SessionCockpitDismissController = {
     clearDismissing: () => {},
 };
 
-const SessionCockpitChromeRegistrationContext = React.createContext<SessionCockpitChromeRegistration | null>(null);
+/**
+ * The registration as a store: it names the Session the phone shows, so it moves on every Session switch. Its
+ * app chrome follows the whole value; a Session view reads only its own facts (a selector, or a read on a tap),
+ * so a retained Session's view draws nothing when another Session is shown or this one is shown again.
+ */
+type SessionCockpitChromeRegistrationStore = Readonly<{
+    get: () => SessionCockpitChromeRegistration | null;
+    subscribe: (listener: () => void) => () => void;
+}>;
+const NO_REGISTRATION_STORE: SessionCockpitChromeRegistrationStore = { get: () => null, subscribe: () => () => {} };
+const SessionCockpitChromeRegistrationContext = React.createContext<SessionCockpitChromeRegistrationStore>(NO_REGISTRATION_STORE);
 const SessionCockpitChromeRegisterContext = React.createContext<SessionCockpitChromeRegister>(NOOP_REGISTER);
 
 /**
@@ -100,9 +118,21 @@ export function resetSessionSwitcherStateForTests(): void {
 // preventing nested scroll content (`ItemList`) from reserving it a second time.
 export const SessionCockpitBottomChromeHeightContext = React.createContext(0);
 const SessionCockpitBottomChromeHeightSetterContext = React.createContext<SessionCockpitBottomChromeHeightSetter>(NOOP_SET_BOTTOM_CHROME_HEIGHT);
-// One shell-owned floating band (the phone Voice Island), measured independently of the bar.
+// The shell's reserved floating band above the bar (such as the phone Voice Island), measured independently of
+// the bar: each producer reports its own height and the band is the tallest, since they share the same edge.
+type SessionCockpitFloatingBottomChromeReporter = (producer: string, height: number) => void;
 const SessionCockpitFloatingBottomChromeHeightContext = React.createContext(0);
-const SessionCockpitFloatingBottomChromeReporterContext = React.createContext<SessionCockpitBottomChromeHeightSetter>(NOOP_SET_BOTTOM_CHROME_HEIGHT);
+// The shell's own bar, which no subtree rebases: zero means this window has no bar (a desktop), so a page
+// clears the floating band itself; under a bar a rebased subtree's screen already lifts content past the band.
+const SessionCockpitShellBarHeightContext = React.createContext(0);
+const SessionCockpitFloatingBottomChromeReporterContext = React.createContext<SessionCockpitFloatingBottomChromeReporter>(() => {});
+/**
+ * What a floating companion covers of the transcript's last rows while it rests above the composer (the
+ * desktop Voice Island or Orb). Only the transcript reserves it, as space after its last row; the composer
+ * and every other page keep their place, so it never joins the floating band above.
+ */
+const SessionCockpitTranscriptBottomClearanceContext = React.createContext(0);
+const SessionCockpitTranscriptBottomClearanceReporterContext = React.createContext<SessionCockpitFloatingBottomChromeReporter>(() => {});
 /**
  * The composer band that floats **above** the bottom chrome, published separately from it.
  *
@@ -115,6 +145,8 @@ const SessionCockpitFloatingBottomChromeReporterContext = React.createContext<Se
 const SessionCockpitComposerChromeHeightContext = React.createContext(0);
 /** Where that band starts: its measured top edge as a distance up from the window's bottom edge. */
 const SessionCockpitComposerChromeTopContext = React.createContext(0);
+/** Where the session column ends: the composer band's right edge as a distance in from the window's right edge. */
+const SessionCockpitComposerChromeRightInsetContext = React.createContext(0);
 const SessionCockpitComposerChromeReporterContext = React.createContext<SessionCockpitComposerChromeReporter>(NOOP_REPORT_COMPOSER_CHROME);
 const SessionCockpitDismissingSessionIdContext = React.createContext<string | null>(null);
 const SessionCockpitDismissControllerContext = React.createContext<SessionCockpitDismissController>(NOOP_DISMISS_CONTROLLER);
@@ -166,6 +198,34 @@ function useMountedMeasuredRectReporter(reporter: MeasuredRectReporter, enabled:
     }, [binding, reporter]);
 }
 
+/** A band several producers float over the same edge: each reports its own height and the band is the tallest. */
+function useProducerBand(): Readonly<{ height: number; report: SessionCockpitFloatingBottomChromeReporter }> {
+    const [byProducer, setByProducer] = React.useState<Readonly<Record<string, number>>>({});
+    const report = React.useCallback<SessionCockpitFloatingBottomChromeReporter>((producer, height) => {
+        setByProducer((current) => {
+            if ((current[producer] ?? 0) === height) return current;
+            const next = { ...current };
+            if (height > 0) next[producer] = height;
+            else delete next[producer];
+            return next;
+        });
+    }, []);
+    const height = React.useMemo(() => Math.max(0, ...Object.values(byProducer)), [byProducer]);
+    return { height, report };
+}
+
+/** One producer's report into a band, withdrawn on suppression or unmount. */
+function useProducerBandReporter(report: SessionCockpitFloatingBottomChromeReporter, enabled: boolean): (height: number) => void {
+    const producer = React.useId();
+    React.useEffect(() => {
+        if (!enabled) report(producer, 0);
+        return () => report(producer, 0);
+    }, [enabled, producer, report]);
+    return React.useCallback((height: number) => {
+        if (enabled) report(producer, Number.isFinite(height) ? Math.max(0, Math.round(height)) : 0);
+    }, [enabled, producer, report]);
+}
+
 function roundedNonNegative(value: number): number {
     return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
 }
@@ -174,9 +234,23 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
     const pet = useMountedMeasuredRect();
     const actionRail = useMountedMeasuredRect();
     const [bottomChromeHeight, setBottomChromeHeightState] = React.useState(0);
-    const [floatingBottomChromeHeight, setFloatingBottomChromeHeight] = React.useState(0);
+    const floatingBottomChrome = useProducerBand();
+    const transcriptBottomClearance = useProducerBand();
     const [composerChromeById, setComposerChromeById] = React.useState<Readonly<Record<string, SessionCockpitComposerChromeMeasurement>>>({});
-    const [registration, setRegistration] = React.useState<SessionCockpitChromeRegistration | null>(null);
+    const [registrationStore] = React.useState(() => {
+        let current: SessionCockpitChromeRegistration | null = null;
+        const listeners = new Set<() => void>();
+        return {
+            get: () => current,
+            subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+            update: (next: (current: SessionCockpitChromeRegistration | null) => SessionCockpitChromeRegistration | null) => {
+                const value = next(current);
+                if (value === current) return;
+                current = value;
+                for (const listener of [...listeners]) listener();
+            },
+        };
+    });
     const [dismissingSessionId, setDismissingSessionId] = React.useState<string | null>(null);
     const latestRegistrationRef = React.useRef<SessionCockpitChromeRegistration | null>(null);
     const latestRegistrationTokenRef = React.useRef(0);
@@ -191,7 +265,7 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
         latestRegistrationTokenRef.current = registrationToken;
         latestRegistrationRef.current = nextRegistration;
 
-        setRegistration((currentRegistration) => {
+        registrationStore.update((currentRegistration) => {
             if (
                 currentRegistration?.sessionId === nextRegistration.sessionId
                 && currentRegistration.serverId === nextRegistration.serverId
@@ -199,6 +273,7 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                 && currentRegistration.terminalTabAvailable === nextRegistration.terminalTabAvailable
                 && currentRegistration.openDetailsTabCount === nextRegistration.openDetailsTabCount
                 && currentRegistration.pluginPlacements === nextRegistration.pluginPlacements
+                && currentRegistration.catalog === nextRegistration.catalog
             ) {
                 return currentRegistration;
             }
@@ -210,10 +285,17 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                 terminalTabAvailable: nextRegistration.terminalTabAvailable,
                 openDetailsTabCount: nextRegistration.openDetailsTabCount,
                 pluginPlacements: nextRegistration.pluginPlacements,
+                catalog: nextRegistration.catalog,
+                readColumn: column => {
+                    const latest = latestRegistrationRef.current;
+                    return latest?.sessionId === nextRegistration.sessionId && latest.serverId === nextRegistration.serverId
+                        ? latest.readColumn(column)
+                        : { present: false, visible: false, available: false, setVisible: () => {} };
+                },
                 switchSurface: (surface) => {
                     const latest = latestRegistrationRef.current;
                     if (latest?.sessionId !== nextRegistration.sessionId || latest.serverId !== nextRegistration.serverId) return;
-                    latest.switchSurface(surface);
+                    return latest.switchSurface(surface);
                 },
             };
         });
@@ -224,14 +306,14 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                 if (latestRegistrationTokenRef.current !== registrationToken) return;
 
                 latestRegistrationRef.current = null;
-                setRegistration((currentRegistration) => (
+                registrationStore.update((currentRegistration) => (
                     currentRegistration?.sessionId === nextRegistration.sessionId
                         ? null
                         : currentRegistration
                 ));
             });
         };
-    }, []);
+    }, [registrationStore]);
 
     const setBottomChromeHeight = React.useCallback((height: number) => {
         const nextHeight = Number.isFinite(height) ? Math.max(0, Math.round(height)) : 0;
@@ -253,9 +335,10 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
             }
             const height = roundedNonNegative(measurement.height);
             const topFromBottom = roundedNonNegative(measurement.topFromBottom);
+            const rightInset = roundedNonNegative(measurement.rightInset);
             const previous = current[id];
-            if (previous?.height === height && previous.topFromBottom === topFromBottom) return current;
-            return { ...current, [id]: { height, topFromBottom } };
+            if (previous?.height === height && previous.topFromBottom === topFromBottom && previous.rightInset === rightInset) return current;
+            return { ...current, [id]: { height, topFromBottom, rightInset } };
         });
     }, []);
 
@@ -273,6 +356,15 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
         }
         return highest;
     }, [composerChromeById]);
+    // While two composers are mounted (a session sliding in), the inset one wins: a float anchored to
+    // it stays clear of a pane beside either column.
+    const composerChromeRightInset = React.useMemo(() => {
+        let widest = 0;
+        for (const { rightInset } of Object.values(composerChromeById)) {
+            if (rightInset > widest) widest = rightInset;
+        }
+        return widest;
+    }, [composerChromeById]);
 
     const dismissController = React.useMemo<SessionCockpitDismissController>(() => ({
         markDismissing: (sessionId) => {
@@ -289,14 +381,18 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
         <SessionCockpitChromeRegisterContext.Provider value={register}>
             <SessionCockpitBottomChromeHeightSetterContext.Provider value={setBottomChromeHeight}>
                 <SessionCockpitBottomChromeHeightContext.Provider value={bottomChromeHeight}>
-                    <SessionCockpitFloatingBottomChromeReporterContext.Provider value={setFloatingBottomChromeHeight}>
-                        <SessionCockpitFloatingBottomChromeHeightContext.Provider value={floatingBottomChromeHeight}>
+                    <SessionCockpitFloatingBottomChromeReporterContext.Provider value={floatingBottomChrome.report}>
+                        <SessionCockpitFloatingBottomChromeHeightContext.Provider value={floatingBottomChrome.height}>
+                        <SessionCockpitTranscriptBottomClearanceReporterContext.Provider value={transcriptBottomClearance.report}>
+                        <SessionCockpitTranscriptBottomClearanceContext.Provider value={transcriptBottomClearance.height}>
+                        <SessionCockpitShellBarHeightContext.Provider value={bottomChromeHeight}>
                             <SessionCockpitComposerChromeReporterContext.Provider value={reportComposerChromeHeight}>
                                 <SessionCockpitComposerChromeHeightContext.Provider value={composerChromeHeight}>
                                 <SessionCockpitComposerChromeTopContext.Provider value={composerChromeTop}>
+                                <SessionCockpitComposerChromeRightInsetContext.Provider value={composerChromeRightInset}>
                                     <SessionCockpitDismissControllerContext.Provider value={dismissController}>
                                         <SessionCockpitDismissingSessionIdContext.Provider value={dismissingSessionId}>
-                                            <SessionCockpitChromeRegistrationContext.Provider value={registration}>
+                                            <SessionCockpitChromeRegistrationContext.Provider value={registrationStore}>
                                                 <SessionCockpitPetRectReporterContext.Provider value={pet.reporter}>
                                                     <SessionCockpitPetRectContext.Provider value={pet.rect}>
                                                         <SessionCockpitActionRailRectReporterContext.Provider value={actionRail.reporter}>
@@ -309,9 +405,13 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                                             </SessionCockpitChromeRegistrationContext.Provider>
                                         </SessionCockpitDismissingSessionIdContext.Provider>
                                     </SessionCockpitDismissControllerContext.Provider>
+                                </SessionCockpitComposerChromeRightInsetContext.Provider>
                                 </SessionCockpitComposerChromeTopContext.Provider>
                                 </SessionCockpitComposerChromeHeightContext.Provider>
                             </SessionCockpitComposerChromeReporterContext.Provider>
+                        </SessionCockpitShellBarHeightContext.Provider>
+                        </SessionCockpitTranscriptBottomClearanceContext.Provider>
+                        </SessionCockpitTranscriptBottomClearanceReporterContext.Provider>
                         </SessionCockpitFloatingBottomChromeHeightContext.Provider>
                     </SessionCockpitFloatingBottomChromeReporterContext.Provider>
                 </SessionCockpitBottomChromeHeightContext.Provider>
@@ -338,8 +438,33 @@ export function useReportSessionCockpitActionRailRect(enabled: boolean): (rect: 
     return useMountedMeasuredRectReporter(React.useContext(SessionCockpitActionRailRectReporterContext), enabled);
 }
 
+/** The whole registration, for the app chrome that presents it. A Session view reads its own facts below. */
 export function useSessionCockpitChromeRegistration(): SessionCockpitChromeRegistration | null {
-    return React.useContext(SessionCockpitChromeRegistrationContext);
+    const store = React.useContext(SessionCockpitChromeRegistrationContext);
+    return React.useSyncExternalStore(store.subscribe, store.get, store.get);
+}
+
+/**
+ * Whether this Session's cockpit chrome offers a Terminal tab, as this Session last registered it. The chrome
+ * names only the shown Session: another Session's show (a phone rail switch) leaves this answer as it was, so a
+ * retained Session view renders neither when it is hidden nor when it is shown again with nothing changed.
+ */
+export function useSessionCockpitTerminalTabAvailable(sessionId: string): boolean {
+    const store = React.useContext(SessionCockpitChromeRegistrationContext);
+    const read = React.useMemo(() => {
+        let own = false;
+        return () => {
+            const registration = store.get();
+            if (registration?.sessionId === sessionId) own = registration.terminalTabAvailable;
+            return own;
+        };
+    }, [sessionId, store]);
+    return React.useSyncExternalStore(store.subscribe, read, read);
+}
+
+/** Reads the current registration when acting (a tap, a reveal), without following it. Its identity is stable. */
+export function useReadSessionCockpitChromeRegistration(): () => SessionCockpitChromeRegistration | null {
+    return React.useContext(SessionCockpitChromeRegistrationContext).get;
 }
 
 export function useSessionCockpitChromeRegister(): ((registration: SessionCockpitChromeRegistration) => () => void) {
@@ -369,19 +494,24 @@ export function useSessionCockpitComposerBottomChromeHeight(): number {
 export function useSessionCockpitPageBottomClearance(): number {
     const bar = useSessionCockpitBottomChromeHeight();
     const floating = React.useContext(SessionCockpitFloatingBottomChromeHeightContext);
-    return bar > 0 ? bar + floating : 0;
+    const shellBar = React.useContext(SessionCockpitShellBarHeightContext);
+    if (bar > 0) return bar + floating;
+    return shellBar === 0 ? floating : 0;
 }
 
 /** The shell withdraws its measured floating band on suppression, container change or unmount. */
 export function useReportSessionCockpitFloatingBottomChromeHeight(enabled: boolean): (height: number) => void {
-    const report = React.useContext(SessionCockpitFloatingBottomChromeReporterContext);
-    React.useEffect(() => {
-        if (!enabled) report(0);
-        return () => report(0);
-    }, [enabled, report]);
-    return React.useCallback((height: number) => {
-        if (enabled) report(Number.isFinite(height) ? Math.max(0, height) : 0);
-    }, [enabled, report]);
+    return useProducerBandReporter(React.useContext(SessionCockpitFloatingBottomChromeReporterContext), enabled);
+}
+
+/** Space the transcript keeps after its last row so a floating companion resting above the composer never covers it. */
+export function useSessionCockpitTranscriptBottomClearance(): number {
+    return React.useContext(SessionCockpitTranscriptBottomClearanceContext);
+}
+
+/** A floating companion reports what it covers above the composer; withdrawn on suppression or unmount. */
+export function useReportSessionCockpitTranscriptBottomClearance(enabled: boolean): (height: number) => void {
+    return useProducerBandReporter(React.useContext(SessionCockpitTranscriptBottomClearanceReporterContext), enabled);
 }
 
 /**
@@ -402,13 +532,23 @@ export function useSessionCockpitComposerChromeTop(): number {
 }
 
 /**
+ * Where the session column ends on the right: the composer band's right edge as a distance in from
+ * the window's right edge (0 when unmeasured or none is on screen). A pane docked beside the column
+ * (Info, Files) moves it; a floating companion anchored here moves with the column and never rests
+ * over that pane.
+ */
+export function useSessionCockpitComposerChromeRightInset(): number {
+    return React.useContext(SessionCockpitComposerChromeRightInsetContext);
+}
+
+/**
  * Publishes one composer's measured band to the shell — its height and, when the composer can
  * measure it, its top edge up from the window's bottom — and withdraws it on unmount.
  *
  * `enabled` is the caller's own answer to "is this a bottom-anchored app-shell composer": a composer
  * inside a modal is covered by the modal itself and must not push shell overlays around.
  */
-export function useReportSessionCockpitComposerChromeHeight(enabled: boolean): (height: number | null, topFromBottom?: number) => void {
+export function useReportSessionCockpitComposerChromeHeight(enabled: boolean): (height: number | null, topFromBottom?: number, rightInset?: number) => void {
     const id = React.useId();
     const report = React.useContext(SessionCockpitComposerChromeReporterContext);
 
@@ -422,9 +562,9 @@ export function useReportSessionCockpitComposerChromeHeight(enabled: boolean): (
     }, [id, report]);
 
     // `null` withdraws a composer that is mounted but not rendered (a hidden workspace screen).
-    return React.useCallback((height: number | null, topFromBottom?: number) => {
+    return React.useCallback((height: number | null, topFromBottom?: number, rightInset?: number) => {
         if (!enabled) return;
-        report(id, height === null ? null : { height, topFromBottom: topFromBottom ?? 0 });
+        report(id, height === null ? null : { height, topFromBottom: topFromBottom ?? 0, rightInset: rightInset ?? 0 });
     }, [enabled, id, report]);
 }
 

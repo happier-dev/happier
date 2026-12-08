@@ -7,7 +7,8 @@ import { Platform } from 'react-native';
  * `applyThemeRuntimeSelection`'s `style`; absent part choices inherit the global finish.
  */
 
-export type ThemeRadiusScaleName = 'sharp' | 'soft' | 'round';
+import type { ThemeRadiusScaleName } from '@happier-dev/protocol/account/settings/themeProfiles';
+export type { ThemeRadiusScaleName } from '@happier-dev/protocol/account/settings/themeProfiles';
 export type ThemeDensityName = 'compact' | 'comfortable';
 export type ThemeRadiusStep = 'sm' | 'md' | 'lg' | 'xl' | 'xxl' | 'modalCard';
 export type ThemeSurfaceFinish = 'flat' | 'soft';
@@ -17,6 +18,7 @@ export type ThemeSurfaceFinishRole = typeof THEME_SURFACE_FINISH_ROLES[number];
 export type ThemeSurfaceFinishOverrides = Readonly<Partial<Record<ThemeSurfaceFinishRole, ThemeSurfaceFinish>>>;
 
 type RadiusScale = Readonly<Record<ThemeRadiusStep, number>>;
+export const DEFAULT_THEME_RADIUS_SCALE_NAME: ThemeRadiusScaleName = 'soft';
 
 /**
  * Every scale is one base with the shared derived steps (`@happier-dev/plugin-ui/environment` → `radius.ts`;
@@ -58,7 +60,7 @@ type Space = Readonly<Record<ThemeSpaceStep, number>>;
 
 // Preserve the existing compact six steps. Added steps interpolate their existing neighbors, rounded
 // down to whole pixels; beyond s24 the existing 4px reduction continues. U1 does not tune density.
-const COMPACT_SPACE: Space = Object.freeze({ s2: 1, s4: 3, s6: 4, s8: 6, s10: 8, s12: 10, s16: 12, s20: 16, s24: 20, s32: 28, s40: 36, s48: 44 });
+const COMPACT_SPACE: Space = Object.freeze({ s2: 1, s4: 3, s6: 4, s8: 6, s10: 8, s12: 10, s14: 11, s16: 12, s20: 16, s24: 20, s32: 28, s40: 36, s48: 44 });
 const DENSITY_SCALES: Readonly<Record<ThemeDensityName, Readonly<{ space: Space; transcript: Readonly<{ messageGap: number }> }>>> = {
     // Today's spacing and the transcript's 22 px between messages.
     comfortable: { space: HAPPIER_SPACE_STEPS, transcript: { messageGap: 22 } },
@@ -92,7 +94,7 @@ function normalizeFamily(value: string | null | undefined): string | null {
 }
 
 export function resolveThemeStyleScales(selection: ThemeStyleSelection | null = null): ThemeStyleScales {
-    const borderRadius = RADIUS_SCALES[selection?.radius ?? 'soft'];
+    const borderRadius = RADIUS_SCALES[selection?.radius ?? DEFAULT_THEME_RADIUS_SCALE_NAME];
     const density = DENSITY_SCALES[selection?.density ?? 'comfortable'];
     const finish = selection?.finish ?? 'soft';
     const parts = Object.fromEntries(PART_NAMES.map((part) => {
@@ -141,13 +143,18 @@ function readScales(theme: ThemeStyleScales): ThemeStyleScales {
     };
 }
 
+const appliedStyleScales = new WeakMap<object, Readonly<{ key: string; theme: ThemeStyleScales }>>();
+
 /**
  * Returns the theme with these scales; colours and every other field are kept by reference. A theme
  * that already carries equal scales is returned as is, so the full app's themes keep their identity.
  */
 export function applyThemeStyleScales<T extends ThemeStyleScales>(theme: T, scales: ThemeStyleScales): T {
-    if (JSON.stringify(readScales(theme)) === JSON.stringify(readScales(scales))) return theme;
-    return {
+    const key = JSON.stringify(readScales(scales));
+    if (JSON.stringify(readScales(theme)) === key) return theme;
+    const previous = appliedStyleScales.get(theme);
+    if (previous?.key === key) return previous.theme as T;
+    const applied = {
         ...theme,
         borderRadius: scales.borderRadius,
         space: scales.space,
@@ -156,4 +163,6 @@ export function applyThemeStyleScales<T extends ThemeStyleScales>(theme: T, scal
         transcript: scales.transcript,
         typography: scales.typography,
     };
+    appliedStyleScales.set(theme, { key, theme: applied });
+    return applied;
 }

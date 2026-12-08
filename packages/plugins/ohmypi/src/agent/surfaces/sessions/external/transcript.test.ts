@@ -30,6 +30,28 @@ afterEach(async () => {
 });
 
 describe('readAfterOhMyPiSessionTranscript', () => {
+  it('passes through the scanner diagnostic for a malformed byte in the backward page', async () => {
+    const agentDir = await mkdtemp(join(tmpdir(), 'happier-ohmypi-transcript-'));
+    tempDirs.add(agentDir);
+    const sessionRoot = join(agentDir, 'sessions', '-repo');
+    await mkdir(sessionRoot, { recursive: true });
+    const header = jsonlLine({ type: 'session', id: 'session-1', timestamp: '2026-04-10T10:00:00.000Z', cwd: '/repo' });
+    const transcriptPath = join(sessionRoot, '2026-04-10T10-00-00-000Z_session-1.jsonl');
+    await writeFile(transcriptPath, Buffer.concat([Buffer.from(header), Buffer.from([0xff, 0x0a])]));
+
+    await expect(pageOhMyPiSessionTranscript({
+      source: { kind: 'ohMyPiAgentDir', agentDir },
+      env: {},
+      providerSessionId: 'session-1',
+      direction: 'older',
+      maxBytes: 4096,
+      maxItems: 10,
+    })).resolves.toMatchObject({
+      items: [],
+      diagnostics: [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [Buffer.byteLength(header)] }],
+    });
+  });
+
   it('reads appended records after a byte cursor', async () => {
     const agentDir = await mkdtemp(join(tmpdir(), 'happier-ohmypi-transcript-'));
     tempDirs.add(agentDir);
@@ -89,40 +111,57 @@ describe('readAfterOhMyPiSessionTranscript', () => {
 });
 
 describe('pageOhMyPiSessionTranscript', () => {
-  it.each([false, true])('marks history incomplete when an oversized valid row blocks backward progress (continuation: %s)', async (continuation) => {
+  it.each([false, true])('preserves the scanner refusal when an oversized valid row blocks backward progress (continuation: %s)', async (continuation) => {
     const agentDir = await mkdtemp(join(tmpdir(), 'happier-ohmypi-oversized-row-'));
     tempDirs.add(agentDir);
     const sessionRoot = join(agentDir, 'sessions', '-repo');
     await mkdir(sessionRoot, { recursive: true });
     const transcriptPath = join(sessionRoot, 'oversized-session.jsonl');
-    await writeFile(transcriptPath, [
+    const blockedPrefix = [
       jsonlLine({ type: 'session', id: 'oversized-session', timestamp: '2026-04-10T10:00:00.000Z', cwd: '/repo' }),
       jsonlLine({
         type: 'message', id: 'root', parentId: null,
         timestamp: '2026-04-10T10:00:01.000Z',
         message: { role: 'user', content: 'root' }, pad: '🙂'.repeat(2_100_000),
       }),
-      ...(continuation ? [jsonlLine({
-        type: 'message', id: 'leaf', parentId: 'root',
-        timestamp: '2026-04-10T10:00:02.000Z',
-        message: { role: 'assistant', content: 'latest answer' },
-      })] : []),
-    ].join(''), 'utf8');
+    ].join('');
+    await writeFile(transcriptPath, blockedPrefix + (continuation ? jsonlLine({
+      type: 'message', id: 'leaf', parentId: 'root',
+      timestamp: '2026-04-10T10:00:02.000Z',
+      message: { role: 'assistant', content: 'latest answer' },
+    }) : ''), 'utf8');
     const request = {
       source: { kind: 'ohMyPiAgentDir' as const, agentDir }, env: {},
       providerSessionId: 'oversized-session', direction: 'older' as const,
       maxBytes: 4_096, maxItems: 10,
     };
-    const first = await pageOhMyPiSessionTranscript(request);
-    const blocked = continuation && first.nextCursor
-      ? await pageOhMyPiSessionTranscript({ ...request, cursor: first.nextCursor })
-      : first;
-    if (continuation) expect(first).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
-    expect(blocked).toMatchObject({ items: [], hasMore: false, nextCursor: null, truncated: true });
-    expect(blocked.tailCursor).toBeUndefined();
+    let cursor: string | undefined;
+    if (continuation) {
+      const first = await pageOhMyPiSessionTranscript(request);
+      expect(first).toMatchObject({
+        items: [expect.objectContaining({
+          raw: {
+            role: 'agent',
+            content: {
+              type: 'acp', agentId: 'ohMyPi',
+              data: { type: 'message', message: 'latest answer' },
+            },
+          },
+        })],
+        hasMore: true,
+        nextCursor: expect.any(String),
+      });
+      cursor = first.nextCursor!;
+    }
+    await expect(pageOhMyPiSessionTranscript({ ...request, ...(cursor ? { cursor } : {}) }))
+      .rejects.toMatchObject({
+        code: 'JSONL_RECORD_TOO_LARGE',
+        retryable: false,
+        details: { direction: 'backward', offsetBytes: Buffer.byteLength(blockedPrefix) },
+      });
   });
 
-  it('rejects genuinely malformed UTF-8 in backward transcript records', async () => {
+  it('reports required diagnostics for malformed UTF-8 even when the backward page has no items', async () => {
     const agentDir = await mkdtemp(join(tmpdir(), 'happier-ohmypi-malformed-utf8-'));
     tempDirs.add(agentDir);
     const sessionRoot = join(agentDir, 'sessions', '-repo');
@@ -135,7 +174,9 @@ describe('pageOhMyPiSessionTranscript', () => {
     await expect(pageOhMyPiSessionTranscript({
       source: { kind: 'ohMyPiAgentDir', agentDir }, env: {},
       providerSessionId: 'malformed-session', direction: 'older', maxBytes: 4_096, maxItems: 10,
-    })).rejects.toThrow('malformed UTF-8');
+    })).resolves.toMatchObject({
+      items: [], diagnostics: [{ code: 'malformed_source_utf8', severity: 'required', count: 1 }],
+    });
   });
 
   it('bounds physical source reads for the initial page instead of loading the whole file', async () => {
@@ -294,24 +335,38 @@ describe('pageOhMyPiSessionTranscript', () => {
       expect.stringContaining(':leaf:text:0'),
       expect.stringContaining(':compact:compaction'),
       expect.stringContaining(':offset:'),
-      expect.stringContaining(':summary:branch_summary'),
       expect.stringContaining(':root'),
     ]);
     expect(JSON.stringify(pages)).not.toContain('abandoned');
     expect(tailCursor).toEqual(expect.any(String));
     if (!tailCursor) return;
     await appendFile(transcriptPath, jsonlLine({
+      type: 'branch_summary',
+      id: 'continued-summary',
+      parentId: 'leaf',
+      timestamp: '2026-04-10T10:01:02.500Z',
+      summary: 'internal continuation context',
+    }) + jsonlLine({
       type: 'message',
       id: 'continued',
-      parentId: 'leaf',
+      parentId: 'continued-summary',
       timestamp: '2026-04-10T10:01:03.000Z',
       message: { role: 'assistant', content: 'continued answer' },
     }), 'utf8');
-    await expect(readAfterOhMyPiSessionTranscript({
+    const summaryPage = await readAfterOhMyPiSessionTranscript({
       source: { kind: 'ohMyPiAgentDir', agentDir },
       env: {},
       providerSessionId: 'tree-session',
       cursor: tailCursor,
+      maxBytes: 1024,
+      maxItems: 1,
+    });
+    expect(summaryPage).toMatchObject({ items: [], truncated: true });
+    await expect(readAfterOhMyPiSessionTranscript({
+      source: { kind: 'ohMyPiAgentDir', agentDir },
+      env: {},
+      providerSessionId: 'tree-session',
+      cursor: summaryPage.nextCursor,
       maxBytes: 1024,
       maxItems: 1,
     })).resolves.toMatchObject({

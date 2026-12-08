@@ -20,7 +20,10 @@ const transactions = await vi.hoisted(async () => {
 
 // Only the interactive database transports are replaced. Admission, envelope
 // validation, Account fences and transaction recovery all use their real owners.
-vi.mock("@/storage/db", () => ({ db: transactions.wrapDb({}) }));
+vi.mock("@/storage/db", async importOriginal => ({
+    ...await importOriginal<typeof import("@/storage/db")>(),
+    db: transactions.wrapDb({}),
+}));
 vi.mock("@/storage/prisma", async importOriginal => ({
     ...await importOriginal<typeof import("@/storage/prisma")>(),
     withSqliteReadSnapshot: transactions.readSnapshot,
@@ -55,6 +58,7 @@ beforeEach(async () => {
             sourceArtifactId: null,
             visibleTeamId: null,
             originSessionId: null,
+            managedCreationId: null,
             state: "queued",
             revision: 0,
             attempt: 0,
@@ -83,6 +87,7 @@ beforeEach(async () => {
             session: { findMany: async () => [] },
             sessionFollowEdge: { findMany: async () => [] },
             automationTrigger: { findMany: async () => [] },
+            workflowRunInvocation: { groupBy: async () => [] },
             automationRun: {
                 findUnique: vi.fn(async () => mocks.transactionAttempts === 1 ? null : winner),
                 findMany: vi.fn(async (args: { where: unknown }) => {
@@ -96,7 +101,16 @@ beforeEach(async () => {
                     throw Object.assign(new Error("duplicate run"), { code: "P2002" });
                 }),
             },
-            machine: { findFirst: async () => ({ id: "machine-1" }), findMany: async () => [{ accountId: account.id }] },
+            // Workflow admission reads the full Machine facts through the canonical access owner.
+            machine: {
+                findUnique: async () => ({ id: "machine-1", accountId: account.id, kind: "regular", active: true,
+                    revokedAt: null, replacedByMachineId: null, installationId: "installation-1",
+                    account: { encryptionMode: "plain", status: "active" },
+                    metadata: null, daemonState: null, dataEncryptionKey: null, managedResource: null,
+                    grants: [],   }),
+                findFirst: async () => ({ id: "machine-1" }),
+                findMany: async () => [{ accountId: account.id }],
+            },
     };
 });
 

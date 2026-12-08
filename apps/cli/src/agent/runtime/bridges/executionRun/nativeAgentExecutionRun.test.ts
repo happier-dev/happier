@@ -1,12 +1,15 @@
+import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { PluginJsonSchemaV2 } from '@happier-dev/plugin-sdk/actions';
 
 import type {
     AgentExecutionRunEvent,
     AgentExecutionRunOpenRequest,
     AgentExecutionRunRuntime,
+    AgentExecutionRunConversationRuntimeV1,
     AgentRuntime,
     AgentRuntimeContext,
     AgentSessionOpenRequest,
@@ -14,6 +17,7 @@ import type {
     AgentSessionRuntime,
     AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
     AgentSessionProviderBindingV1Schema,
     PortableRuntimeDescriptorV1Schema,
@@ -33,9 +37,11 @@ import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invo
 import { executeBoundedBackendRun } from './bounded/loop';
 import { createRetainedExecutionRunInputDelivery } from './pending/retainedExecutionRunInputDelivery';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
-import { createVoiceSessionContextLease, createVoiceSessionRuntimeThroughNativeFactory } from './testkit/nativeSessionContext';
+import { createNativeSessionBoundary, createVoiceSessionContextLease, createVoiceSessionRuntimeThroughNativeFactory } from './testkit/nativeSessionContext';
 import { logger } from '@/ui/logger';
 import { reloadConfiguration } from '@/configuration';
+import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { buildStandardReviewPrompt } from '@/agent/reviews/prompt/buildStandardReviewPrompt';
 import { readRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import type { ExecutionRunState } from './executionRunTypes';
 import { finishExecutionRun } from './finishExecutionRun';
@@ -43,6 +49,7 @@ import { createExecutionRunControllerMessageHandler } from './messages/sessionSt
 import { createPiRuntimeEventProjector } from '@happier-dev/plugins-pi/agent/runtime/rpc/events';
 import { createSessionHooksService } from '@/plugins/runtime/hooks/session/service';
 import { readExecutionRunErrorCode } from './errors';
+import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 
 import {
     createNativeAgentExecutionRunHostRuntime,
@@ -58,6 +65,81 @@ import {
 afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+});
+
+it('keeps finite native cleanup and its credentials alive after host terminal retirement', async () => {
+    let finishCleanup!: () => void;
+    const cleanupAllowed = new Promise<void>(resolve => { finishCleanup = resolve; });
+    let cleanupStarted!: () => void;
+    const cleanupPending = new Promise<void>(resolve => { cleanupStarted = resolve; });
+    const effects: string[] = [];
+    const runtime: AgentRuntime = { executionRuns: {
+        open(request, context) {
+            return createFiniteExecutionRunHostRuntime({
+                request, signal: context.signal,
+                unsupportedSendDiagnostic: { code: 'unsupported', severity: 'error' },
+                mapFailure: () => ({ code: 'native_failed', severity: 'error' }),
+                async execute({ signal }) {
+                    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                    cleanupStarted();
+                    await cleanupAllowed;
+                    // The native process boundary uses its invocation lifetime,
+                    // separate from the operation's cancelled wait signal.
+                    context.signal.throwIfAborted();
+                    effects.push('native daemon stopped');
+                    return { status: 'cancelled' };
+                },
+            });
+        },
+    } };
+    const host = withExecutionRunHostRuntimeCleanup(createNativeAgentExecutionRunHostRuntime({
+        runtime,
+        lease: { pluginId: 'acme.finite', pluginVersion: '1.0.0', agentId: 'acme.finite/agents/default',
+            localAgentId: 'default', occurrenceId: 'cleanup-occurrence', isCurrent: () => true },
+        options: { cwd: '/repo', runId: 'finite-cleanup', scope: 'detached', backendId: 'acme.finite/agents/default',
+            permissionMode: 'read_only', start: { profileId: 'delegate' } },
+        supportsResume: false,
+    }), () => { effects.push('credentials released'); });
+    await host.provisionRuntime({ initialPrompt: 'start' });
+    const terminal = host.waitForTurnCompletion!().catch(() => undefined);
+    await host.cancel('finite-cleanup');
+    await cleanupPending;
+    const disposing = host.dispose();
+    await terminal;
+    finishCleanup();
+    await disposing;
+    expect(effects).toEqual(['native daemon stopped', 'credentials released']);
+});
+
+it.each([
+    { retained: false, selectedModelSupportsStructuredOutput: true },
+    { retained: false, selectedModelSupportsStructuredOutput: false },
+    { retained: false, selectedModelSupportsStructuredOutput: undefined },
+    { retained: true, selectedModelSupportsStructuredOutput: true },
+    { retained: true, selectedModelSupportsStructuredOutput: false },
+    { retained: true, selectedModelSupportsStructuredOutput: undefined },
+])('uses a native output constraint only for a supported selected model (retained=$retained, supported=$selectedModelSupportsStructuredOutput)', async ({ retained, selectedModelSupportsStructuredOutput }) => {
+    const native = createNativeSessionBoundary();
+    const outputSchema = { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false } satisfies PluginJsonSchemaV2;
+    const hostParams = {
+        runtime: { sessions: { open: native.open } },
+        lease: { pluginId: 'acme.schema', pluginVersion: '1.0.0', agentId: 'acme.schema/default',
+            localAgentId: 'default', occurrenceId: 'schema-run', isCurrent: () => true },
+        options: { cwd: '/repo', runId: 'schema-run', scope: 'session_owned' as const, backendId: 'acme.schema/default',
+            modelId: 'schema-model', permissionMode: 'read_only' as const, selectedModelSupportsStructuredOutput,
+            start: { intent: 'review', runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const, structuredInput: { v: 1 as const } } },
+        createSessionContext: (({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} })) satisfies NativeAgentSessionContextLeaseFactory,
+    };
+    const host = retained
+        ? createNativeAgentSessionInteractionHostRuntime({ ...hostParams, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true } })
+        : createNativeAgentSessionExecutionRunHostRuntime({ ...hostParams, supportsResume: false });
+    try {
+        const { runtimeId } = await host.provisionRuntime();
+        await expect(host.deliverInput(runtimeId, { text: 'Review with prompt fallback.', outputSchema })).resolves.toMatchObject({ status: 'admitted' });
+        expect(native.inputs[0]?.input).toEqual({ text: 'Review with prompt fallback.',
+            ...(!retained ? { structuredInput: { v: 1 } } : {}),
+            ...(selectedModelSupportsStructuredOutput === true ? { outputSchema } : {}) });
+    } finally { await host.dispose(); }
 });
 
 it.each(['bounded', 'long_lived'] as const)('refuses an unavailable native mode through the real %s Session-owned Run factory', async (runClass) => {
@@ -81,6 +163,208 @@ it.each(['bounded', 'long_lived'] as const)('refuses an unavailable native mode 
             .rejects.toMatchObject({ code: 'native_agent_session_mode_unavailable' });
         expect(send).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    } finally { await host.dispose(); }
+});
+
+it.each(['session', 'detached', 'execution-only'] as const)(
+    'keeps Review intent separate from native Session input through the %s facet', async (facet) => {
+        // The native process boundary validates the same envelope Muse and OpenCode accept.
+        // Explicit execution-only review engines instead consume the Review payload itself.
+        const intentInput = { engineId: 'native', engineIds: ['native'], instructions: 'Inspect the changed code',
+            changeType: 'uncommitted', base: { kind: 'none' } };
+        const prompt = buildStandardReviewPrompt({ instructions: 'Inspect the changed code', intentInput });
+        for (const admission of ['provision', 'delivery'] as const) {
+            // A valid explicit media envelope is the known-good control for this boundary.
+            for (const structuredInput of [{ v: 1 } as const, undefined]) {
+                const inputs: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionInput[] = [];
+                const accept = (input: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionInput) => {
+                    if (facet !== 'execution-only' && input.structuredInput !== undefined) {
+                        HappierStructuredInputV1Schema.parse(input.structuredInput);
+                        expect(input.structuredInput).toHaveProperty('v', 1);
+                    }
+                    inputs.push(input);
+                };
+                const executionRuns: NonNullable<AgentRuntime['executionRuns']> = { async open(request) {
+                    if (request.kind === 'create') accept(request.input);
+                    return {
+                        async send(input) { accept(input); return { status: 'admitted' as const }; },
+                        async stop() { return { status: 'requested' as const }; },
+                        watch() { return { dispose() {} }; }, async dispose() {},
+                    };
+                } };
+                const runtime: AgentRuntime = facet === 'session' ? { sessions: { async open() { return {
+                    async send(request) { accept(request.input); return { status: 'admitted' as const }; },
+                    watch() { return { dispose() {} }; }, async dispose() {},
+                }; } } } : { executionRuns };
+                const common = {
+                    runtime, supportsResume: false,
+                    lease: { pluginId: 'acme.native', pluginVersion: '1.0.0', agentId: 'acme.native/default',
+                        localAgentId: 'default', occurrenceId: 'review-input-fixture', isCurrent: () => true },
+                    options: { cwd: '/repo', runId: 'review-input-run', scope: 'detached' as const,
+                        backendId: 'acme.native/default', permissionMode: 'read_only' as const,
+                        start: { intent: 'review' as const, intentInput,
+                            ...(structuredInput ? { structuredInput } : {}),
+                            runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const } },
+                };
+                const host = facet === 'session'
+                    ? createNativeAgentSessionExecutionRunHostRuntime({ ...common,
+                        createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+                    })
+                    : createNativeAgentExecutionRunHostRuntime({ ...common,
+                        ...(facet === 'detached' ? { executionRunContextV1: executionRuns } : {}),
+                    });
+                try {
+                    await host.provisionRuntime(admission === 'provision' ? { initialPrompt: prompt } : undefined);
+                    if (admission === 'delivery') {
+                        await expect(host.deliverInput('review-input-run', { text: prompt })).resolves.toMatchObject({ status: 'admitted' });
+                    }
+                    expect(inputs).toEqual([{ text: prompt,
+                        ...(structuredInput ? { structuredInput } : facet === 'execution-only' ? { structuredInput: intentInput } : {}),
+                    }]);
+                    expect(inputs[0]?.text).toContain('Inspect the changed code');
+                    expect(inputs[0]?.text).toContain('uncommitted');
+                } finally { await host.dispose(); }
+            }
+        }
+    },
+);
+
+it.each(['session', 'retained-session', 'detached', 'execution-only'] as const)(
+    'delivers ordinary Review transcript input through %s', async (facet) => {
+        for (const admission of ['provision', 'delivery'] as const) {
+            const inputs: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionInput[] = [];
+            const observedEvents: unknown[] = [];
+            const executionRuns: NonNullable<AgentRuntime['executionRuns']> = { async open(request) {
+                if (request.kind === 'create') inputs.push(request.input);
+                return { async send(input) { inputs.push(input); return { status: 'admitted' as const }; },
+                    async stop() { return { status: 'requested' as const }; },
+                    watch() { return { dispose() {} }; }, async dispose() {} };
+            } };
+            const runtime: AgentRuntime = facet === 'session' || facet === 'retained-session'
+                ? { sessions: { async open(request) {
+                    let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+                    let sequence = 0;
+                    return { async send(input) {
+                        inputs.push(input.input);
+                        listener?.({ kind: 'input-accepted', sessionId: request.sessionId,
+                            sequence: ++sequence, emittedAtMs: sequence, inputIds: input.inputIds, delivery: input.delivery });
+                        listener?.({ kind: 'transcript-message-committed', sessionId: request.sessionId,
+                            sequence: ++sequence, emittedAtMs: sequence, messageId: 'native-user-message', role: 'user',
+                            text: input.input.text, nativeContent: [{ type: 'text', text: input.input.text }] });
+                        return { status: 'admitted' as const };
+                    }, watch(next) { listener = next; return { dispose() {} }; }, async dispose() {} };
+                } } } : { executionRuns };
+            const resolveStructuredInputForDispatch: NonNullable<NativeAgentSessionContextLeaseFactory['resolveStructuredInputForDispatch']> = async ({ input }) => {
+                return input;
+            };
+            const createSessionContext = Object.assign(
+                ({ services, signal }: Parameters<NativeAgentSessionContextLeaseFactory>[0]) =>
+                    createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+                { resolveStructuredInputForDispatch },
+            );
+            const common = { runtime, supportsResume: false,
+                lease: { pluginId: 'acme.private', pluginVersion: '1.0.0', agentId: 'acme.private/default',
+                    localAgentId: 'default', occurrenceId: 'private-review', isCurrent: () => true },
+                options: { cwd: '/repo', runId: 'private-review', scope: 'detached' as const,
+                    backendId: 'acme.private/default', permissionMode: 'read_only',
+                    start: { intent: 'review' as const, runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const } } };
+            const host = facet === 'retained-session'
+                ? createNativeAgentSessionInteractionHostRuntime({ ...common, createSessionContext,
+                    sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false } })
+                : facet === 'session'
+                    ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, createSessionContext })
+                    : createNativeAgentExecutionRunHostRuntime({ ...common, resolveStructuredInputForDispatch,
+                        ...(facet === 'detached' ? { executionRunContextV1: executionRuns } : {}) });
+            const authoredInput = { text: 'Review the implementation against the request.\n\nSource Session transcript (partial):\nPreserve the original behavior.' };
+            host.subscribeRuntimeEvents?.(event => { observedEvents.push(event); });
+            try {
+                await host.provisionRuntime(admission === 'provision' ? { initialPrompt: authoredInput.text } : undefined);
+                if (admission === 'delivery') {
+                    await expect(host.deliverInput('private-review', authoredInput)).resolves.toMatchObject({ status: 'admitted' });
+                }
+                expect(inputs).toHaveLength(1);
+                expect(inputs[0]?.text).toBe(authoredInput.text);
+                if (facet === 'retained-session') {
+                    expect(observedEvents).toContainEqual(expect.objectContaining({
+                        kind: 'transcript-message-committed', text: authoredInput.text,
+                    }));
+                }
+                // A bounded Session Run has one active input; retained Sessions
+                // and finite execution runtimes expose ordinary follow-up sends.
+                if (facet !== 'session') {
+                    await expect(host.deliverInput('private-review', { text: 'Clarification: include the regression tests.' }, { localId: 'review-follow-up' }))
+                        .resolves.toMatchObject({ status: 'admitted' });
+                    expect(inputs).toHaveLength(2);
+                    expect(inputs[1]?.text).toBe('Clarification: include the regression tests.');
+                }
+            } finally { await host.dispose(); }
+        }
+    },
+);
+
+it.each(['provider-secret-value', 'https://example.test/provider-secret'])(
+'redacts Provider secrets quoted by native conversation end before Run subscribers retain it (%s)', async (secret) => {
+    let publish: Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0] | undefined;
+    let turnId = '';
+    const observedEvents: unknown[] = [];
+    const executionRuns: NonNullable<Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['executionRunContextV1']> = {
+        async open() { throw new Error('Expected retained native conversation'); },
+        async openConversation() { return {
+            async send(request) {
+                turnId = request.delivery.turnId;
+                return { status: 'admitted' as const };
+            }, watch(listener) { publish = listener; return { dispose() {} }; }, async dispose() {},
+        }; },
+    };
+    const host = createNativeAgentExecutionRunHostRuntime({ runtime: {}, executionRunContextV1: executionRuns,
+        retainedConversation: true, supportsResume: false,
+        lease: { pluginId: 'acme.private', pluginVersion: '1.0.0', agentId: 'acme.private/default',
+            localAgentId: 'default', occurrenceId: 'private-runtime-end', isCurrent: () => true },
+        options: { cwd: '/repo', runId: 'private-runtime-end', scope: 'detached', backendId: 'acme.private/default',
+            permissionMode: 'read_only', start: { intent: 'review' },
+            sanitizeProviderDiagnosticText: text => text.replaceAll(secret, '[redacted]') },
+    });
+    host.subscribeRuntimeEvents?.(event => { observedEvents.push(event); });
+    try {
+        await host.provisionRuntime({ initialPrompt: 'Review the code' });
+        publish?.({ kind: 'turn-complete', turnId });
+        publish?.({ kind: 'runtime-ended', diagnostic: { code: 'provider_ended', severity: 'error', message: secret,
+            details: { cause: { prompt: secret } }, remediation: { kind: 'openUrl',
+                url: secret.startsWith('https:') ? secret : `https://example.test/${secret}` } } });
+        expect(observedEvents).toEqual([expect.objectContaining({ kind: 'runtime-ended', diagnostic:
+            expect.objectContaining({ code: 'provider_ended', message: '[redacted]' }) })]);
+        expect(JSON.stringify(observedEvents)).not.toContain(secret);
+        if (secret.startsWith('https:')) {
+            expect(observedEvents.at(-1)).not.toHaveProperty('diagnostic.remediation');
+        }
+    } finally { await host.dispose(); }
+});
+
+it('redacts Provider secrets inside a finite native failure cause before public Run projection', async () => {
+    const secret = 'provider-secret-in-native-failure';
+    let publish: Parameters<AgentExecutionRunRuntime['watch']>[0] | undefined;
+    const host = createNativeAgentExecutionRunHostRuntime({
+        runtime: { executionRuns: { async open(request) {
+            return { async send() { return { status: 'admitted' as const }; },
+                async stop() { return { status: 'requested' as const }; },
+                watch(listener) { publish = listener; return { dispose() {} }; }, async dispose() {},
+            };
+        } } }, supportsResume: false,
+        lease: { pluginId: 'acme.private', pluginVersion: '1.0.0', agentId: 'acme.private/default',
+            localAgentId: 'default', occurrenceId: 'private-finite-failure', isCurrent: () => true },
+        options: { cwd: '/repo', runId: 'private-finite-failure', scope: 'detached', backendId: 'acme.private/default',
+            permissionMode: 'read_only', start: { intent: 'review' },
+            sanitizeProviderDiagnosticText: text => text.replaceAll(secret, '[redacted]') },
+    });
+    try {
+        await host.provisionRuntime({ initialPrompt: 'Review the code' });
+        publish?.({ kind: 'run-failed', runId: 'private-finite-failure', sequence: 1, emittedAtMs: 1,
+            diagnostic: { code: 'provider_failed', severity: 'error', message: secret,
+                details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: secret } } } });
+        const failure = await host.waitForTurnCompletion!().catch((error: unknown) => error);
+        expect(readExecutionRunErrorCode(failure)).toBe('provider_failed');
+        expect(failure).toHaveProperty('runtimeIssueV1.failureCause.providerErrorMessage', '[redacted]');
+        expect(JSON.stringify(failure)).not.toContain(secret);
     } finally { await host.dispose(); }
 });
 
@@ -340,7 +624,12 @@ it.each(['bounded', 'retained', 'finite'] as const)('follows the child native so
             retentionPolicy: kind === 'retained' ? 'resumable' : 'ephemeral', ioMode: 'streaming' },
         session: { sessionId: 'session-parent', getMetadataSnapshot: () => ({ path: '/repo' }),
             updateMetadata: vi.fn(), updateAgentState: vi.fn(), enqueueAgentMessageCommitted: parentWrites,
-            fetchCommittedTranscriptLocalIdBaseline: async () => ({ complete: true, localIds: new Set(['already-written']) }),
+            async fetchCommittedTranscriptLocalIdBaseline(input: { signal?: AbortSignal; deadlineAtMs?: number }) {
+                return await loadCommittedTranscriptLocalIdBaseline({ ...input,
+                    localIds: getSessionCommittedTranscriptLocalIds(this),
+                    fetchPage: async () => ({ messages: [{ localId: 'already-written' }], hasMore: false, nextBeforeSeq: null }),
+                });
+            },
         } as never,
         sessionOwnedRunScope: { runId: 'host-voice-run', workDepth: 1, sidechainId: 'child-sidechain',
             readCurrentRunOccurrence: () => null, publishSupportedSessionReadActions() {},
@@ -411,13 +700,13 @@ it.each(['finite', 'retained'] as const)('isolates %s child hook resources from 
     const hooks = createSessionHooksService({ happyHomeDir, hasCapability: capability => capability === 'sessionHooks' });
     const identity = { providerId: 'acme.voice/agents/default', sessionId: 'session-parent',
         lifecycle: { kind: 'session' as const, sessionId: 'session-parent' } };
-    const parent = await hooks.startServer({ ...identity, sessionHookSecret: 'parent-fixture-secret' });
+    const parent = await hooks.startServer({ ...identity });
     const parentDir = await hooks.createPluginDir({ ...identity, files: [{ path: 'origin.txt', contents: 'parent' }] });
     const child: { server: Awaited<ReturnType<typeof hooks.startServer>> | null; dir: string | null } = { server: null, dir: null };
     // An external Agent SDK fixture consumes the real public host hook services.
     // The host adapter, context binding, loopback server and filesystem remain real.
     const runtime: AgentRuntime = { sessions: { async open(_request, context) {
-        child.server = await context.session.services.sessionHooks.startServer({ sessionHookSecret: 'child-fixture-secret' });
+        child.server = await context.session.services.sessionHooks.startServer({});
         child.dir = await context.session.services.sessionHooks.createPluginDir({ files: [{ path: 'origin.txt', contents: 'child' }] });
         return {
             async send() { return { status: 'admitted' as const }; },
@@ -746,7 +1035,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             runId: 'run-pending', controller, authorizeProviderEffect: async () => ({ ok: true }),
         });
         const outcomes: unknown[] = [];
-        const runtimeEvents: AgentSessionRuntimeEvent[] = [];
+        const runtimeEvents: AgentExecutionRunEvent[] = [];
         host.subscribeRuntimeEvents?.((event) => runtimeEvents.push(event));
         delivery.delivery.subscribeProviderInputOutcomes?.((outcome) => outcomes.push(outcome));
         try {
@@ -1802,7 +2091,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
         await host.dispose();
     });
 
-    it('carries the exact Provider selection and bounded launch inputs without persistent Session inputs', async () => {
+    it.each(['saved', 'connected_account'] as const)('carries the exact %s Provider selection and bounded launch inputs without persistent Session inputs', async source => {
         const opened: AgentExecutionRunRuntime = Object.freeze({
             async send() { return Object.freeze({ status: 'admitted' as const }); },
             async stop() { return Object.freeze({ status: 'requested' as const }); },
@@ -1812,25 +2101,32 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
         const open = vi.fn(async (
             _request: AgentExecutionRunOpenRequest,
             _context: AgentRuntimeContext,
-        ) => opened);
+        ) => {
+            if (_request.providerBinding && _request.configuration?.model.value !== _request.providerBinding.model.id) {
+                throw new Error('Bound model configuration is not selectable');
+            }
+            return opened;
+        });
         const runtime: AgentRuntime = Object.freeze({
             executionRuns: Object.freeze({ open }),
         });
-        const modelSelection = ProviderBoundModelRefSchema.parse({
-            agentTargetKey: 'agent:happier.agent.codex/codex',
-            providerConnectionId: 'pc_openai',
-            modelId: 'gpt-5.1-codex',
-        });
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const purpose = { consumer: { pluginId: 'acme.agent', localId: 'agent' }, purpose: 'inference' } as const;
+        const modelSelection = source === 'saved'
+            ? ProviderBoundModelRefSchema.parse({ agentTargetKey, providerConnectionId: 'pc_openai', modelId: 'gpt-5.1-codex' })
+            : { source, purpose, endpointTemplateId: 'api', agentTargetKey, modelId: 'gpt-5.1-codex' };
         const configuration = Object.freeze({
             mode: Object.freeze({ value: null, updatedAtMs: 0 }),
-            model: Object.freeze({ value: 'gpt-5.1-codex', updatedAtMs: 5 }),
+            model: Object.freeze({ value: modelSelection.modelId, updatedAtMs: 5 }),
             permissionIntent: Object.freeze({ value: 'default', updatedAtMs: 5 }),
             options: Object.freeze({
                 reasoning_effort: Object.freeze({ value: 'high', updatedAtMs: 5 }),
             }),
         });
         const providerBinding = AgentSessionProviderBindingV1Schema.parse({
-            connectionId: 'pc_openai',
+            ...(source === 'saved' ? { connectionId: 'pc_openai' } : { source: { kind: 'connected_account',
+                purpose,
+                account: { service: { pluginId: 'acme.accounts', localId: 'accounts' }, accountId: 'selected' } } }),
             model: {
                 id: 'gpt-5.1-codex',
                 name: 'GPT-5.1 Codex',
@@ -1885,8 +2181,8 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
         await host.provisionRuntime({ resumeRuntimeId: 'checkpoint-1' });
 
         expect(open).toHaveBeenCalledWith(expect.objectContaining({
-            modelSelection,
-            configuration,
+            ...(source === 'saved' ? { modelSelection } : {}),
+            configuration: { ...configuration, model: { ...configuration.model, value: providerBinding.model.id } },
             providerBinding,
             runtimeDescriptorV1: options.runtimeDescriptorV1,
         }), expect.anything());
@@ -1895,6 +2191,9 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             mcpServers: expect.anything(),
             startupInstructions: expect.anything(),
         }));
+        if (source === 'connected_account') expect(open.mock.calls[0]?.[0]).not.toHaveProperty('modelSelection');
+        expect(options.modelSelection).toEqual(modelSelection);
+        expect(options.configuration?.model.value).toBe(modelSelection.modelId);
         await host.dispose();
     });
 

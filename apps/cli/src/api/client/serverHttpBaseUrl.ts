@@ -14,6 +14,7 @@ type PublishedHomeTunnelOwner = Readonly<{
 
 type ServerHttpRuntimePublication = Readonly<{
   origin: string;
+  serverId: string;
   carrier: 'iroh' | 'https';
   homeTunnelOwner?: PublishedHomeTunnelOwner;
 }>;
@@ -27,8 +28,20 @@ export function normalizeServerHttpBaseUrl(serverUrl: string): string {
 
 export function resolveServerHttpBaseUrl(): string {
   return invocationServerHttpBaseUrl.getStore()
-    ?? runtimePublication?.origin
-    ?? normalizeServerHttpBaseUrl(configuration.apiServerUrl);
+    ?? resolveActiveHomeHttpBaseUrl();
+}
+
+export function resolveActiveHomeHttpBaseUrl(): string {
+  return runtimePublication?.origin ?? normalizeServerHttpBaseUrl(configuration.apiServerUrl);
+}
+
+/** A live daemon consumer follows carrier replacement within its original Home. */
+export function captureServerHttpBaseUrl(): () => string {
+  const origin = resolveServerHttpBaseUrl();
+  const invocationOrigin = invocationServerHttpBaseUrl.getStore();
+  if (invocationOrigin) return () => origin;
+  const serverId = runtimePublication?.serverId ?? configuration.activeServerId;
+  return () => runtimePublication?.serverId === serverId ? runtimePublication.origin : origin;
 }
 
 /**
@@ -40,18 +53,20 @@ export function runWithServerHttpBaseUrl<T>(serverUrl: string, run: () => T): T 
 }
 
 /**
- * Publishes the daemon's verified process-local destination without changing
- * the canonical Home URL used for identity, credentials, and auth audiences.
- * The daemon has one active Home, so the returned owner-bound release is the
- * complete lifecycle rather than a second profile or tunnel registry.
+ * Publishes this process's verified destination without changing the canonical
+ * Home URL used for identity, credentials, and auth audiences. Each daemon or
+ * primary runner has one active Home, so the returned owner-bound release is
+ * the complete lifecycle rather than a second profile or tunnel registry.
  */
 export function publishServerHttpRuntimeOrigin(
   runtimeOrigin: string,
   carrier: 'iroh' | 'https',
   homeTunnelOwner?: PublishedHomeTunnelOwner,
+  serverId: string = configuration.activeServerId,
 ): () => void {
   const publication = {
     origin: normalizeServerHttpBaseUrl(runtimeOrigin),
+    serverId,
     carrier,
     ...(homeTunnelOwner ? {
       homeTunnelOwner: {
@@ -77,12 +92,35 @@ export async function borrowServerHttpRuntimeHomeTunnel(
     || !publication.homeTunnelOwner
     || !isDeepStrictEqual(publication.homeTunnelOwner.descriptor, descriptor)
   ) return null;
-  if (signal?.aborted) throw new DOMException('Iroh Home tunnel acquisition was cancelled', 'AbortError');
-  const lease = await publication.homeTunnelOwner.acquire();
+  const cancellationError = () => new DOMException('Iroh Home tunnel acquisition was cancelled', 'AbortError');
+  if (signal?.aborted) throw cancellationError();
+  let lease: NodeIrohHomeTunnelLease;
+  let onAbort: (() => void) | undefined;
+  try {
+    const acquisition = publication.homeTunnelOwner.acquire();
+    lease = signal ? await new Promise<NodeIrohHomeTunnelLease>((resolve, reject) => {
+      onAbort = () => reject(cancellationError());
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) onAbort();
+      acquisition.then(acquired => {
+        if (signal.aborted) {
+          // Only this borrowed lease is abandoned. Failed disposal stays in
+          // the daemon's existing retryable custody; its endpoint stays alive.
+          void acquired.release().catch(() => undefined);
+          reject(cancellationError());
+          return;
+        }
+        resolve(acquired);
+      }, reject);
+    }) : await acquisition;
+  } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
   if (signal?.aborted) {
-    // Failed cleanup remains in the daemon's existing retryable lease custody.
-    await lease.release().catch(() => undefined);
-    throw new DOMException('Iroh Home tunnel acquisition was cancelled', 'AbortError');
+    // Cancellation can win after resolution but before this continuation.
+    // Cleanup must not hold the cancelled caller on another native wait.
+    void lease.release().catch(() => undefined);
+    throw cancellationError();
   }
   return lease;
 }

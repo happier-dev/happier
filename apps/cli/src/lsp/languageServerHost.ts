@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { createSourceLanguageServerProtocolOpener } from './sourceProtocol';
 import { relative, resolve } from 'node:path';
 import { LanguageIntelligenceCommandSchema, type DaemonLspApplyRequest, type DaemonLspApplyResponse, type DaemonLspSyncRequest, type DaemonLspSyncResponse, type DaemonLspQueryRequest, type DaemonLspQueryResponse, type DaemonLspWatchRequest, type DaemonLspWatchResponse, type DaemonLspRestartRequest, type DaemonLspRestartResponse, type LanguageIntelligenceCapabilities, type LanguageIntelligenceDiagnostic, type LanguageIntelligenceDiagnosticsEntry, } from '@happier-dev/protocol/machines/languageIntelligence';
 import type { WorkspaceFileEditSetFile, DaemonWorkspaceFileReplaceApplyResponse } from '@happier-dev/protocol/machines/workspaceFiles';
 import { MachineProcessesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
-import { MACHINE_WATCH_WINDOW_MS } from '@happier-dev/protocol/rpc/machineWatchWindow';
 import { getFileLanguageFromPath } from '@happier-dev/protocol/machines/fileLanguage';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -28,7 +28,6 @@ import { applyWorkspaceFileReplace } from '@/rpc/handlers/workspaceFileReplace';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 type RequestContext = Readonly<{
     signal?: AbortSignal;
-    assertCurrentAuthority?: () => Promise<void>;
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
 }>;
 /** Native arguments can contain absolute URIs and remain inside the host. */
@@ -109,7 +108,7 @@ async function mergeEditSets(rootPath: string, platform: NodeJS.Platform, files:
         // repeated same-position inserts inside a server's array are ordered LSP edits.
         const edits = previous && JSON.stringify(previous.edits) === JSON.stringify(file.edits)
             ? previous.edits : [...(previous?.edits ?? []), ...file.edits];
-        const text = heldText?.(file.path) ?? (await readFile(resolveWorkspacePath({ rootPath, platform }, file.path))).toString('utf8');
+        const text = heldText?.(file.path) ?? (await currentWorkspaceSource().readFile(resolveWorkspacePath({ rootPath, platform }, file.path))).toString('utf8');
         try { applyWorkspaceFileTextEdits(text, edits); } catch { throw new LspWorkspaceEditError('invalid_request'); }
         merged.set(file.path, { ...file, edits, ...(previous?.renameTo ? { renameTo: previous.renameTo } : {}) });
     }
@@ -131,7 +130,9 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
     }
     function rootFor(rootPath: string): RootState {
         resolveWorkspacePath({ rootPath, platform }, '.');
-        const id = key(rootPath);
+        // Documents, diagnostics and watchers of one root in one workspace source.
+        const source = currentWorkspaceSource();
+        const id = source.kind === 'local' ? key(rootPath) : `${source.id}\0${key(rootPath)}`;
         let root = roots.get(id);
         if (!root) {
             root = { path: rootPath, generation: randomUUID(), revision: 0, documents: new Map(), sessions: new Set(), listeners: new Set(), watchers: 0, diagnostics: new Map() };
@@ -263,7 +264,10 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
     }> {
         const nativeRoot = await resolveLanguageServerRoot({ rootPath: root.path, path, rootMarkers: definition.rootMarkers, platform });
         if (disposed || (isCurrent && !isCurrent())) throw new LanguageServerSessionError('cancelled');
-        const id = JSON.stringify([definition.id, key(nativeRoot)]);
+        // A Session target's language server runs inside the target; the same root path in two
+        // workspace sources is two sessions.
+        const source = currentWorkspaceSource();
+        const id = JSON.stringify([definition.id, key(nativeRoot), ...(source.kind === 'local' ? [] : [source.id])]);
         let hosted = sessions.get(id);
         while (hosted?.closing) {
             await hosted.closing;
@@ -271,7 +275,9 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
             hosted = sessions.get(id);
         }
         if (!hosted) {
-            const session = createServerSession({ definition, rootPath: nativeRoot, workspaceRoot: nativeRoot, platform, openProtocol,
+            const session = createServerSession({ definition, rootPath: nativeRoot, workspaceRoot: nativeRoot, platform,
+                // This Machine keeps the managed Exec owner; a target starts the server through its source.
+                openProtocol: source.kind === 'local' ? openProtocol : createSourceLanguageServerProtocolOpener(source),
                 readInitializationOptions: options.readInitializationOptions,
                 requesterWorkAttributionV1: context?.requesterWorkAttributionV1,
                 onRetired: () => { void session.dispose().then(() => retireSession(id, session),
@@ -428,7 +434,6 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                 if (disposed)
                     return { status: 'unavailable', reason: 'session_unavailable' };
                 context?.signal?.throwIfAborted();
-                await context?.assertCurrentAuthority?.();
                 // Provider suggestions are dispatched by the shared RPC ingress to
                 // their Provider owner, independently of language-server lifetime.
                 if (input.kind === 'ai.inlineSuggest' || input.kind === 'ai.nextEdit') return { status: 'error', errorCode: 'unsupported' };
@@ -440,9 +445,9 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                     if (input.kind !== 'diagnostics' || input.scope !== 'project' || input.text !== 'disk') return null;
                     for (const path of root.documents.keys()) {
                         if (!heldDocument(root, path)?.unsaved) continue;
-                        await context?.assertCurrentAuthority?.();
-                        const bytes = await readFile(resolveWorkspacePath({ rootPath: root.path, platform }, path));
-                        await context?.assertCurrentAuthority?.();
+                        context?.signal?.throwIfAborted();
+                        const bytes = await currentWorkspaceSource().readFile(resolveWorkspacePath({ rootPath: root.path, platform }, path));
+                        context?.signal?.throwIfAborted();
                         return { status: 'error' as const, errorCode: 'unsaved_editor_changes' as const, diskHash: createHash('sha256').update(bytes).digest('hex') };
                     }
                     return null;
@@ -457,9 +462,9 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                 let diskText: string | undefined, fileHash: string | undefined;
                 const existing = heldDocument(root, input.path);
                 if (input.text === 'disk' || !existing) {
-                    await context?.assertCurrentAuthority?.();
-                    const bytes = await readFile(absolute);
-                    await context?.assertCurrentAuthority?.();
+                    context?.signal?.throwIfAborted();
+                    const bytes = await currentWorkspaceSource().readFile(absolute);
+                    context?.signal?.throwIfAborted();
                     diskText = bytes.toString('utf8');
                     fileHash = createHash('sha256').update(bytes).digest('hex');
                 }
@@ -544,9 +549,9 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                     return errorResponse(errors[0]);
                 }
                 const provenance = { status: 'ok' as const, version: document.version, generation: root.generation, ...(fileHash ? { fileHash } : {}) };
-                await context?.assertCurrentAuthority?.();
+                context?.signal?.throwIfAborted();
                 const result = await projectResults(root, input.kind, ready, provenance, { ...input, position });
-                await context?.assertCurrentAuthority?.();
+                context?.signal?.throwIfAborted();
                 const afterConflict = await projectDiskConflict();
                 if (afterConflict) return afterConflict;
                 context?.signal?.throwIfAborted();
@@ -575,22 +580,23 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
         async apply(input, context) {
             const retained: Array<{ id: string; session: ServerSession; path: string }> = [];
             const results: Extract<DaemonWorkspaceFileReplaceApplyResponse, { ok: true }>['results'] = [];
+            let truncated = false;
             try {
                 context?.signal?.throwIfAborted();
-                await context?.assertCurrentAuthority?.();
                 const root = rootFor(input.rootPath);
                 const applyFiles = async (files: WorkspaceFileEditSetFile[]) => {
                     for (const file of files) {
                         if (heldDocument(root, file.path)?.unsaved) {
-                            await context?.assertCurrentAuthority?.();
-                            const bytes = await readFile(resolveWorkspacePath({ rootPath: root.path, platform }, file.path));
-                            await context?.assertCurrentAuthority?.();
+                            context?.signal?.throwIfAborted();
+                            const bytes = await currentWorkspaceSource().readFile(resolveWorkspacePath({ rootPath: root.path, platform }, file.path));
+                            context?.signal?.throwIfAborted();
                             throw new LspWorkspaceEditError('unsaved_editor_changes', createHash('sha256').update(bytes).digest('hex'));
                         }
                     }
                     const response = await applyWorkspaceFileReplace({ rootPath: root.path, operation: { kind: 'editSet', files } }, root.path,
                         { kind: 'restrictedRoots', roots: [root.path] }, context);
                     if (response.ok) {
+                        truncated ||= response.truncated === true;
                         results.push(...response.results);
                         const renamed = response.results.flatMap(result => result.status === 'replaced' && result.renameTo ? [{ path: result.path, renameTo: result.renameTo }] : []);
                         for (const session of rootSessions(root)) {
@@ -600,9 +606,9 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                                 try { path = localPath(session, root, result.path); } catch { continue; }
                                 const held = session.document(path);
                                 if (held && !held.unsaved) {
-                                    await context?.assertCurrentAuthority?.();
-                                    const text = (await readFile(resolveWorkspacePath({ rootPath: root.path, platform }, result.path))).toString('utf8');
-                                    await context?.assertCurrentAuthority?.();
+                                    context?.signal?.throwIfAborted();
+                                    const text = (await currentWorkspaceSource().readFile(resolveWorkspacePath({ rootPath: root.path, platform }, result.path))).toString('utf8');
+                                    context?.signal?.throwIfAborted();
                                     await session.snapshot({ ...held, text, version: held.version + 1 });
                                 }
                             }
@@ -618,9 +624,9 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                 }
                 const operation = input.operation;
                 if (operation.action.disabledReason !== undefined) return { status: 'error', errorCode: 'unsupported' };
-                await context?.assertCurrentAuthority?.();
-                const bytes = await readFile(resolveWorkspacePath({ rootPath: root.path, platform }, input.path));
-                await context?.assertCurrentAuthority?.();
+                context?.signal?.throwIfAborted();
+                const bytes = await currentWorkspaceSource().readFile(resolveWorkspacePath({ rootPath: root.path, platform }, input.path));
+                context?.signal?.throwIfAborted();
                 const diskHash = createHash('sha256').update(bytes).digest('hex');
                 if (heldDocument(root, input.path)?.unsaved) return { status: 'error', errorCode: 'unsaved_editor_changes', diskHash };
                 if (diskHash !== operation.expectedHash) return { status: 'error', errorCode: 'stale_query' };
@@ -649,19 +655,20 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                     if (!nativeAction) throw new LspWorkspaceEditError('invalid_request');
                     const command = readCodeActionCommand(nativeAction);
                     const initial = await applyFiles(action.files);
-                    if (!initial.ok || initial.results.some(result => result.status !== 'replaced' || result.reason !== undefined)) return initial;
+                    if (!initial.ok || initial.truncated || initial.results.some(result => result.status !== 'replaced' || result.reason !== undefined)) return initial;
                     if (command) {
-                      await context?.assertCurrentAuthority?.();
+                      context?.signal?.throwIfAborted();
                       await session.executeCommand(command, async edit => {
-                        await context?.assertCurrentAuthority?.();
+                        context?.signal?.throwIfAborted();
                         const files = await normalizeWorkspaceEdit({ rootPath: root.path, platform, edit, document: path => heldDocument(root, path) });
                         const applied = await applyFiles(files);
-                        return applied.ok && applied.results.every(result => result.status === 'replaced' && result.reason === undefined);
+                        return applied.ok && !applied.truncated && applied.results.every(result => result.status === 'replaced' && result.reason === undefined);
                       }, context?.signal);
                     }
-                    return { ok: true, results };
+                    return { ok: true, results, ...(truncated ? { truncated: true } : {}) };
                 } finally { hosted.activeOperations--; touch(id); }
             } catch (error) {
+                if (truncated) return { ok: true, results, truncated: true };
                 if (results.length) return { ok: true, results: [...results, { path: input.path, status: 'failed', reason: context?.signal?.aborted ? 'cancelled' : error instanceof LanguageServerSessionError ? error.code : 'request_failed' }], ...(context?.signal?.aborted ? { cancelled: [input.path] } : {}) };
                 return errorResponse(error);
             } finally {
@@ -679,7 +686,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                     return watchSnapshot(root);
                 root.watchers++;
                 try {
-                    const result = await parkWatch({ signal: context?.signal, windowMs: MACHINE_WATCH_WINDOW_MS, isNewer: () => root.revision > input.sinceRevision!, subscribe: listener => { root.listeners.add(listener); return () => root.listeners.delete(listener); }, read: () => watchSnapshot(root, input.sinceRevision) });
+                    const result = await parkWatch({ signal: context?.signal, isNewer: () => root.revision > input.sinceRevision!, subscribe: listener => { root.listeners.add(listener); return () => root.listeners.delete(listener); }, read: () => watchSnapshot(root, input.sinceRevision) });
                     return result.changed ? result.snapshot : watchSnapshot(root, input.sinceRevision);
                 }
                 finally {
@@ -869,7 +876,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                 let lineText = '';
                 if (kind === 'references') {
                     const absolute = resolveWorkspacePath({ rootPath: root.path, platform }, target.path), held = session.document(relative(session.workspaceRoot, absolute).replaceAll('\\', '/'));
-                    lineText = readDocumentLine(held?.text ?? (await readFile(absolute)).toString('utf8'), range.start.line);
+                    lineText = readDocumentLine(held?.text ?? (await currentWorkspaceSource().readFile(absolute)).toString('utf8'), range.start.line);
                 }
                 locations.push({ serverId: session.definition.id, ...target, range, lineText });
             }

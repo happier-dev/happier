@@ -3,27 +3,33 @@ import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
 import { projectAccountProviderConnectionModelsV1, projectAccountProviderModelsV1, type AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
 export type { AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
-import { resolveProviderManagedRuntimeDeclarationV1, resolveManagedPurposeBindingIntentsV1 } from '../contributions/v1.js';
+import { resolveProviderManagedRuntimeFromContributionV1, resolveManagedPurposeBindingIntentsV1 } from '../contributions/v1.js';
 import { areProviderContributionKeysEqualV1, canonicalizeProviderContributionKeyV1, parseProviderContributionIdentityV1 } from '../contributionIdentityV1.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorCodeV1 } from '../errors.js';
-import { canonicalizeFingerprintValue, createProviderFingerprintV1 } from '../fingerprints.js';
+import { canonicalizeFingerprintValue, createProviderFingerprintV1, isProviderDestinationGrantFingerprintV2 } from '../fingerprints.js';
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, resolveProviderActionOwnerV1, type ProviderActionRequestV1, type ProviderActionInputByIdV1 } from '../providerActionsV1.js';
-import { createProviderConnectionSecurityFingerprintV1, PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1 } from '../securityFingerprintsV1.js';
+import { createProviderConnectionSecurityFingerprintV1, createProviderConnectionSecurityFingerprintV2, PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1 } from '../securityFingerprintsV1.js';
 import { addProviderConnectionV1, bindProviderConnectionSecretV1,
   addOrUpdateProviderManualModelsV1, removeProviderManualModelV1, deleteProviderConnectionV1,
   setProviderModelVisibilityV1, resetProviderModelVisibilityV1, setProviderModelPickerVisibilityV1,
-  setProviderExperimentalConfirmationV1 } from '../settings/operationsV1.js';
+  setProviderExperimentalConfirmationV1, removeProviderMachineGrantV1, resolveProviderAccountGrantV1 } from '../settings/operationsV1.js';
 import type { ProviderSettingsV1 } from '../settings/v1.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from './v1.js';
 import { prepareProviderConnectionCreationV1 } from './creationV1.js';
 import { composeProviderSettingsV1, splitProviderSettingsV1, type ProviderConnectionsCatalogV1,
   type ProviderConnectionsCatalogSnapshotV1 } from './connectionRowsV1.js';
 import { DaemonProviderConnectionViewV1Schema, type DaemonProviderConnectionViewV1, type DaemonProviderConnectionsDescribeResponseV1 } from '../../rpc/providers.js';
-import { readProviderConnectionSourceFactsV1, projectAvailableProviderContributionsV1 } from './sourceFactsV1.js';
-import { normalizeProviderEndpointUrlSyntax } from '../safety/url.js';
+import { projectProviderManagedConnectedAccountPurposeV1, readProviderConnectionSourceFactsV1, projectAvailableProviderContributionsV1, isProviderConnectionCredentialSlotDeclaredV1, readProviderAdditionalCredentialSlotsV1, projectProviderCredentialBindingViewV1 } from './sourceFactsV1.js';
+import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax, ProviderEndpointSafetyError } from '../safety/url.js';
 import { createProviderCustomCopyTemplateV1 } from './customCopyV1.js';
 import { compareProviderCanonicalStringsV1 } from '../canonicalOrderV1.js';
 import { chooseProviderGatewayContributionV1 } from '../gatewayContributionsV1.js';
+import { readAccountProviderDeclarationDemandV1 } from './declarationDemandV1.js';
+import { resolveEffectiveProviderEndpointV1, patchProviderEndpointOverrideV1 } from './effectiveEndpointV1.js';
+import { providerEndpointPolicySecurityFactsV1 } from '../endpointPolicyV1.js';
+import type { ProviderWireProtocol } from '../capabilities/v1.js';
+import { readOwnRecordValue } from '../ownRecordValue.js';
+import type { ProviderAccountGrantV1 } from '../grants/v1.js';
 
 function refuse(code: ProviderErrorCodeV1, connectionId?: string): never {
   throw createProviderErrorV1(code, connectionId ? { connectionId } : {});
@@ -39,36 +45,37 @@ function sourceFor(connection: ProviderConnectionV1, definitions: readonly Accou
 function accountEndpoints(connection: ProviderConnectionV1, source: NonNullable<ReturnType<typeof sourceFor>>, machineId?: string) {
   if (connection.deployment.kind === 'managedLocal') return [];
   return source.definition.endpointTemplates.flatMap(endpoint => {
-    const override = (machineId ? connection.endpointOverridesByMachineId?.[machineId]?.find(value => value.endpointTemplateId === endpoint.id)?.baseUrl : undefined)
-      ?? connection.endpointOverrides?.find(value => value.endpointTemplateId === endpoint.id)?.baseUrl;
-    const base = endpoint.baseUrl ?? ('localUrlCandidates' in endpoint && endpoint.localUrlCandidates?.length === 1
-      ? endpoint.localUrlCandidates[0] : undefined);
-    const value = override ?? base;
-    if (!value) return [];
-    return [{ endpointTemplateId: endpoint.id, protocol: endpoint.protocol, baseUrl: normalizeProviderEndpointUrlSyntax(value).normalizedUrl,
-      effectiveSource: override ? 'accountOverride' as const : 'template' as const,
-      defaultBaseUrl: base ? normalizeProviderEndpointUrlSyntax(base).normalizedUrl : null,
-      accountOverrideBaseUrl: override ? normalizeProviderEndpointUrlSyntax(override).normalizedUrl : null,
-      machineOverrideBaseUrl: null, publicHeaders: endpoint.publicHeaders }];
+    const effective = resolveEffectiveProviderEndpointV1({ connection, template: endpoint, machineId });
+    if (!effective.baseUrl && !('requiresEndpointOverride' in endpoint && endpoint.requiresEndpointOverride)) return [];
+    return [{ endpointTemplateId: endpoint.id, protocol: endpoint.protocol, ...effective,
+      ...providerEndpointPolicySecurityFactsV1(endpoint),
+      ...(endpoint.publicHeaderHints ? { publicHeaderHints: endpoint.publicHeaderHints } : {}) }];
   });
 }
 
-function securityFingerprint(connection: ProviderConnectionV1, source: NonNullable<ReturnType<typeof sourceFor>>, machineId?: string) {
+function securityFingerprint(connection: ProviderConnectionV1, source: NonNullable<ReturnType<typeof sourceFor>>, machineId?: string, legacy = false) {
   const definition = source.definition;
   const facts = readProviderConnectionSourceFactsV1(definition);
   const contribution = connection.source.kind === 'contribution' && 'kind' in definition ? definition : null;
   const identity = connection.source.kind === 'contribution' ? parseProviderContributionIdentityV1(connection.source.contributionKey)?.identity : null;
   if (connection.deployment.kind === 'managedLocal' && (!contribution?.managedRuntime || !identity)) refuse('provider_connection_invalid', connection.id);
-  return createProviderConnectionSecurityFingerprintV1({
+  const createFingerprint = legacy ? createProviderConnectionSecurityFingerprintV1 : createProviderConnectionSecurityFingerprintV2;
+  return createFingerprint({
     securityContractVersion: PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1,
     endpoints: accountEndpoints(connection, source, machineId).map(endpoint => ({ endpointTemplateId: endpoint.endpointTemplateId,
-      protocol: endpoint.protocol, url: endpoint.baseUrl, publicHeaders: endpoint.publicHeaders })),
+      protocol: endpoint.protocol, url: endpoint.baseUrl, publicHeaders: endpoint.publicHeaders,
+      ...providerEndpointPolicySecurityFactsV1(endpoint) })),
     catalogProbes: facts.catalogProbes, credentialTransports: facts.credentialTransports,
     ...(facts.availabilityProbe ? { availabilityProbe: facts.availabilityProbe } : {}),
     ...(facts.catalogFallback ? { catalogFallback: facts.catalogFallback } : {}),
     ...(facts.modelLoad ? { modelLoad: facts.modelLoad } : {}),
+    ...(facts.inlineCompletion ? { inlineCompletion: facts.inlineCompletion } : {}),
+    ...(facts.usageSources ? { usageSources: facts.usageSources } : {}),
     ...(connection.deployment.kind === 'managedLocal' && contribution?.managedRuntime && identity ? {
-      managedDeployment: { implementationIdentity: identity, managedRuntime: contribution.managedRuntime,
+      managedDeployment: { implementationIdentity: identity,
+        managedRuntime: resolveProviderManagedRuntimeFromContributionV1({
+          implementationIdentity: identity, definition: { ...contribution, managedRuntime: contribution.managedRuntime },
+        }),
         gatewayPlacement: connection.gatewayPlacement,
         logicalEndpoints: contribution.endpointTemplates.filter(endpoint => contribution.managedRuntime?.endpointTemplateIds.includes(endpoint.id))
           .map(endpoint => ({ endpointTemplateId: endpoint.id, protocol: endpoint.protocol, publicHeaders: endpoint.publicHeaders })) },
@@ -76,43 +83,115 @@ function securityFingerprint(connection: ProviderConnectionV1, source: NonNullab
   });
 }
 
+function accountEndpointsAreReady(connection: ProviderConnectionV1, source: NonNullable<ReturnType<typeof sourceFor>>) {
+  const endpoints = accountEndpoints(connection, source);
+  return endpoints.some(endpoint => endpoint.ready) && source.definition.endpointTemplates.every(template =>
+    'requiresEndpointOverride' in template && template.requiresEndpointOverride
+    || endpoints.some(endpoint => endpoint.endpointTemplateId === template.id && endpoint.ready));
+}
+
+function resolveAccountConnectionGrant(connection: ProviderConnectionV1,
+  source: ReturnType<typeof sourceFor>, accountGrant: ProviderAccountGrantV1 | undefined) {
+  if (!accountGrant || !source || (connection.deployment.kind !== 'managedLocal' && !accountEndpointsAreReady(connection, source))) {
+    return resolveProviderAccountGrantV1(accountGrant, null);
+  }
+  return resolveProviderAccountGrantV1(accountGrant, {
+    connectionSecurityFingerprint: securityFingerprint(connection, source), endpointSetFingerprint: '',
+    ...(!isProviderDestinationGrantFingerprintV2(accountGrant.connectionSecurityFingerprint)
+      ? { legacyGrantFingerprints: { connectionSecurityFingerprint: securityFingerprint(connection, source, undefined, true), endpointSetFingerprint: '' } } : {}),
+  });
+}
+
+function resolveCustomBearer(catalog: ProviderConnectionsCatalogV1, connection: ProviderConnectionV1,
+  accountGrant: ProviderAccountGrantV1 | undefined, protocol: ProviderWireProtocol):
+  Readonly<{ kind: 'ready'; baseUrl: string; savedSecretId: string } | { kind: 'declined'; code: ProviderErrorCodeV1 }> {
+  if (connection.source.kind !== 'custom' || connection.deployment.kind !== 'external') {
+    return { kind: 'declined', code: 'provider_connection_invalid' };
+  }
+  const template = connection.source.template;
+  const source = { definition: template, provenance: 'custom' as const };
+  const grant = resolveAccountConnectionGrant(connection, source, accountGrant);
+  if (!grant.authorized) return { kind: 'declined', code: grant.errorCode };
+  const endpoint = accountEndpoints(connection, source).find(candidate => candidate.protocol === protocol && candidate.ready);
+  if (!endpoint?.baseUrl) return { kind: 'declined', code: 'provider_endpoint_unavailable' };
+  try {
+    assessProviderEndpoint(endpoint.baseUrl, { purpose: 'configuration' });
+  } catch (error) {
+    if (!(error instanceof ProviderEndpointSafetyError)) throw error;
+    return { kind: 'declined', code: 'provider_endpoint_unavailable' };
+  }
+  const credential = template.credential;
+  if (!credential) return { kind: 'declined', code: 'provider_credential_transport_unavailable' };
+  const transport = credential.transports.find(candidate => candidate.protocols.includes(protocol) && candidate.uses.includes('runtime'));
+  if (!transport || transport.destination.kind !== 'httpHeader' || transport.destination.name !== 'authorization'
+    || transport.destination.format !== 'bearer' || transport.additionalCredentials?.length || Object.keys(endpoint.publicHeaders).length > 0) {
+    return { kind: 'declined', code: 'provider_credential_transport_unavailable' };
+  }
+  const slots = readOwnRecordValue(catalog.secretBindingsByConnectionId, connection.id);
+  const savedSecretId = readOwnRecordValue(slots?.account, credential.slotId);
+  return savedSecretId ? { kind: 'ready', baseUrl: endpoint.baseUrl, savedSecretId }
+    : { kind: 'declined', code: 'provider_secret_missing' };
+}
+
+/** Projects the admitted endpoint and its own Account credential reference for a direct custom runtime. */
+export function resolveAccountCustomProviderBearerV1(catalog: ProviderConnectionsCatalogV1,
+  connectionId: string, protocol: ProviderWireProtocol): ReturnType<typeof resolveCustomBearer> {
+  const connection = catalog.connections.find(candidate => candidate.id === connectionId);
+  if (!connection) return { kind: 'declined', code: 'provider_connection_not_found' };
+  const accountGrant = catalog.accountGrants.find(grant => grant.connectionId === connectionId);
+  return resolveCustomBearer(catalog, connection, accountGrant, protocol);
+}
+
+/** Display the direct custom connections that pass the same admission used at Start. */
+export function listAccountCustomProviderBearerConnectionsV1(catalog: ProviderConnectionsCatalogV1, protocol: ProviderWireProtocol) {
+  const grants = new Map(catalog.accountGrants.map(grant => [grant.connectionId, grant]));
+  return catalog.connections.flatMap(connection => resolveCustomBearer(catalog, connection, grants.get(connection.id), protocol).kind === 'ready'
+    ? [{ id: connection.id, displayName: connection.displayName }] : []);
+}
+
 export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1, connection: ProviderConnectionV1,
-  definitions: readonly AccountProviderDeclarationV1[]): DaemonProviderConnectionViewV1 {
+  definitions: readonly AccountProviderDeclarationV1[],
+  options: Readonly<{ declarationsStatus?: 'loading' | 'ready' | 'unavailable' }> = {}): DaemonProviderConnectionViewV1 {
   const source = sourceFor(connection, definitions);
   const contribution = source && 'kind' in source.definition ? source.definition : null;
   const credential = source?.definition.credential;
-  const bindings = settings.secretBindingsByConnectionId[connection.id];
+  const bindings = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
   const accountGrant = settings.accountGrants.find(grant => grant.connectionId === connection.id);
-  const completeEndpoints = source && (connection.deployment.kind === 'managedLocal' || accountEndpoints(connection, source).length === source.definition.endpointTemplates.length);
-  const accountState = !accountGrant ? 'absent' : source && completeEndpoints && accountGrant.connectionSecurityFingerprint === securityFingerprint(connection, source) ? 'valid' : 'stale';
+  const accountState = resolveAccountConnectionGrant(connection, source, accountGrant).state;
   const identity = connection.source.kind === 'contribution' ? parseProviderContributionIdentityV1(connection.source.contributionKey)?.identity : null;
-  const managed = contribution?.managedRuntime && identity ? resolveProviderManagedRuntimeDeclarationV1({
-    implementationIdentity: identity, managedRuntime: contribution.managedRuntime,
+  const managed = contribution?.managedRuntime && identity ? resolveProviderManagedRuntimeFromContributionV1({
+    implementationIdentity: identity, definition: { ...contribution, managedRuntime: contribution.managedRuntime },
   }) : null;
+  const purposeBindings = connection.deployment.kind === 'managedLocal' && managed && identity
+    ? resolveManagedPurposeBindingIntentsV1(connection, { implementationIdentity: identity, managedRuntime: managed }) : undefined;
+  const sourceStatus = source ? 'available' : options.declarationsStatus === 'loading' ? 'loading' : 'unavailable';
+  const authorizationError = sourceStatus === 'unavailable' ? createProviderErrorV1('provider_contribution_unavailable', { connectionId: connection.id })
+    : purposeBindings === 'unbound' || purposeBindings === null
+      ? createProviderErrorV1('provider_connection_invalid', { connectionId: connection.id,
+        reason: purposeBindings === 'unbound' ? 'managed_purpose_bindings_missing' : 'managed_purpose_bindings_invalid' })
+      : null;
   return DaemonProviderConnectionViewV1Schema.parse({ connectionId: connection.id,
     contributionKey: connection.source.kind === 'contribution' ? connection.source.contributionKey : null,
     provenance: source?.provenance ?? 'external', displayName: connection.displayName,
     providerName: source?.definition.name ?? connection.displayName, icon: contribution?.icon ?? null,
     ...(contribution?.websiteUrl ? { websiteUrl: contribution.websiteUrl } : {}), role: connection.role,
-    displayNameMode: connection.displayNameMode, sourceStatus: source ? 'available' : 'unavailable',
+    displayNameMode: connection.displayNameMode, sourceStatus,
     probeCapability: source && readProviderConnectionSourceFactsV1(source.definition).catalogProbes.length ? 'catalog' : contribution?.discovery?.availabilityProbe ? 'availability' : 'none',
     manualModelPolicy: source?.definition.catalog.manualModelPolicy ?? 'catalog-only', compatibility: [],
     grants: { accountEnabled: accountState === 'valid', accountState, enabledMachineIds: settings.machineGrants.filter(grant => grant.connectionId === connection.id).map(grant => grant.machineId),
       machineState: 'absent', effectiveState: 'absent' },
-    credential: credential ? { required: credential.required, accountBound: Boolean(bindings?.account?.apiKey),
-      boundMachineIds: Object.entries(bindings?.byMachineId ?? {}).filter(([, slots]) => slots.apiKey).map(([id]) => id),
-      ...('keyUrl' in credential && credential.keyUrl ? { keyUrl: credential.keyUrl } : {}) } : null,
+    credential: credential ? projectProviderCredentialBindingViewV1(credential, bindings) : null,
     deployment: connection.deployment.kind === 'managedLocal' ? { kind: 'managedLocal', targetMachineId: connection.gatewayPlacement?.kind === 'machine' ? connection.gatewayPlacement.machineId : null,
       effects: managed && identity ? { implementationIdentity: identity, protocols: contribution?.endpointTemplates.filter(endpoint => managed.endpointTemplateIds.includes(endpoint.id)).map(endpoint => endpoint.protocol) ?? [],
         connectedAccountPurposes: managed.connectedAccounts.filter(declaration => connection.purposeBindingDefaults?.[declaration.purpose])
-          .map(({ endpointTemplateIds: _endpoints, staticModels: _models, ...declaration }) => ({ ...declaration, target: connection.purposeBindingDefaults?.[declaration.purpose] })),
+          .map(declaration => ({ ...projectProviderManagedConnectedAccountPurposeV1(declaration), target: connection.purposeBindingDefaults?.[declaration.purpose] })),
         ...(managed.connectedAccountPurposeBindingPolicy ? { connectedAccountPurposeBindingPolicy: managed.connectedAccountPurposeBindingPolicy } : {}) } : null } : { kind: 'external' },
     ...(connection.gatewayPlacement ? { gatewayPlacement: connection.gatewayPlacement } : {}),
-    ...(connection.claudeHelperModels ? { claudeHelperModels: connection.claudeHelperModels } : {}),
-    managedLocalOption: managed ? { targetMachineId: null, connectedAccountPurposes: managed.connectedAccounts.map(({ endpointTemplateIds: _endpoints, staticModels: _models, ...declaration }) => declaration),
+    ...(connection.roleModels ? { roleModels: connection.roleModels } : {}),
+    managedLocalOption: managed ? { targetMachineId: null, connectedAccountPurposes: managed.connectedAccounts.map(projectProviderManagedConnectedAccountPurposeV1),
       ...(managed.connectedAccountPurposeBindingPolicy ? { connectedAccountPurposeBindingPolicy: managed.connectedAccountPurposeBindingPolicy } : {}) } : null,
-    endpoints: source ? accountEndpoints(connection, source).map(({ publicHeaders: _headers, ...endpoint }) => endpoint) : [],
-    scope: null, authorized: false, authorizationError: source ? null : createProviderErrorV1('provider_contribution_unavailable', { connectionId: connection.id }),
+    endpoints: source ? accountEndpoints(connection, source).map(({ ready: _ready, reason: _reason, ...endpoint }) => endpoint) : [],
+    scope: null, authorized: false, authorizationError,
     revision: connection.revision, runtime: { health: 'not_checked', modelCount: null, checkedAt: null, endpoints: [],
       ...(connection.deployment.kind === 'managedLocal' && managed && managed.connectedAccounts.length > 0
         ? { gateway: { status: 'not_checked', reachability: 'not_checked' } } : {}),
@@ -122,10 +201,11 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
 
 /** Display projection of an admitted Account catalog; it grants no Machine authority. */
 export function describeAccountProviderConnectionsV1(catalog: ProviderConnectionsCatalogV1,
-  definitions: readonly AccountProviderDeclarationV1[], connectionId?: string): Extract<DaemonProviderConnectionsDescribeResponseV1, { status: 'success' }> {
+  definitions: readonly AccountProviderDeclarationV1[], connectionId?: string,
+  options: Readonly<{ declarationsStatus?: 'loading' | 'ready' | 'unavailable' }> = {}): Extract<DaemonProviderConnectionsDescribeResponseV1, { status: 'success' }> {
   const settings = composeProviderSettingsV1(catalog, {});
   return { status: 'success', connections: settings.connections.filter(connection => !connectionId || connection.id === connectionId)
-    .map(connection => describeAccountProviderConnectionV1(settings, connection, definitions)),
+    .map(connection => describeAccountProviderConnectionV1(settings, connection, definitions, options)),
     available: projectAvailableProviderContributionsV1({ connections: settings.connections, definitions }),
     discoveryCandidates: [], discoveryCandidatesTruncated: false, localInstallations: [], diagnosticsTruncated: false, diagnostics: [], availableTruncated: false };
 }
@@ -135,7 +215,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
   assertCurrent(): void;
   readCatalog(): Promise<ProviderConnectionsCatalogSnapshotV1>;
   writeCatalog(input: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number }>): Promise<Readonly<{ status: string }>>;
-  readDefinitions(): Promise<readonly AccountProviderDeclarationV1[]>;
+  readDefinitions(contributionKeys?: readonly string[]): Promise<readonly AccountProviderDeclarationV1[]>;
   readAgentProviderRequirements?(agentTargetKey: string): AgentProviderRequirementsV1 | null | Promise<AgentProviderRequirementsV1 | null>;
   now(): number;
 }>): (request: ProviderActionRequestV1, context: ActionExecutorContext) => Promise<ActionExecuteResult> {
@@ -156,9 +236,8 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       return { ok: false, errorCode: 'provider_catalog_unavailable', error: 'provider_catalog_unavailable', details: captured };
     }
     let settings = composeProviderSettingsV1(captured.catalog, {});
-    const needsDefinitions = request.actionId.startsWith('providers.connections.') || request.actionId === 'providers.models.list'
-      || request.actionId === 'providers.models.projection' || request.actionId === 'providers.models.manual.add' || request.actionId === 'providers.models.manual.remove';
-    const definitions = needsDefinitions ? await host.readDefinitions() : []; host.assertCurrent();
+    const declarationKeys = readAccountProviderDeclarationDemandV1(request, captured.catalog);
+    const definitions = declarationKeys?.length === 0 ? [] : await host.readDefinitions(declarationKeys); host.assertCurrent();
     const now = host.now();
     const find = (id: string) => settings.connections.find(connection => connection.id === id) ?? refuse('provider_connection_not_found', id);
     const requireSource = (connection: ProviderConnectionV1) => sourceFor(connection, definitions) ?? refuse('provider_contribution_unavailable', connection.id);
@@ -170,7 +249,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
     const enable = (connection: ProviderConnectionV1, enabled: boolean) => {
       if (enabled && connection.deployment.kind === 'external') {
         const source = requireSource(connection);
-        if (accountEndpoints(connection, source).length !== source.definition.endpointTemplates.length) refuse('provider_connection_invalid', connection.id);
+        if (!accountEndpointsAreReady(connection, source)) refuse('provider_connection_invalid', connection.id);
       }
       const remaining = settings.accountGrants.filter(grant => grant.connectionId !== connection.id);
       settings = { ...settings, accountGrants: enabled ? [...remaining, { v: 1, connectionId: connection.id,
@@ -180,19 +259,28 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       const previous = find(input.connectionId); requireRevision(previous, input.expectedRevision);
       if (input.template && previous.source.kind !== 'custom') refuse('provider_connection_invalid', previous.id);
       const source = sourceFor(previous, definitions); const deployment = input.deployment ?? previous.deployment;
-      if (deployment.kind === 'external' && (input.gatewayPlacement != null || input.claudeHelperModels != null)) refuse('provider_connection_invalid', previous.id);
+      if (deployment.kind === 'external' && (input.gatewayPlacement != null || input.roleModels != null)) refuse('provider_connection_invalid', previous.id);
       const changedMode = deployment.kind !== previous.deployment.kind;
       const candidate = { ...previous, ...(input.template ? { source: { kind: 'custom' as const, template: input.template } } : {}),
         ...(input.displayName ? { displayName: input.displayName, displayNameMode: 'custom' as const } : {}),
         ...(input.displayNameMode ? { displayNameMode: input.displayNameMode, ...(input.displayNameMode === 'automatic' ? { displayName: source?.definition.name ?? previous.displayName } : {}) } : {}),
         deployment: { kind: deployment.kind }, revision: previous.revision + 1, updatedAt: now };
+      if (input.modelSettings !== undefined) {
+        const modelSettings = new Map(Object.entries(previous.modelSettings ?? {}));
+        for (const [modelId, patch] of Object.entries(input.modelSettings)) {
+          if (patch === null) modelSettings.delete(modelId);
+          else modelSettings.set(modelId, { ...modelSettings.get(modelId), ...patch });
+        }
+        if (modelSettings.size) candidate.modelSettings = Object.fromEntries(modelSettings);
+        else delete candidate.modelSettings;
+      }
       if (deployment.kind === 'managedLocal') {
         if (input.deployment?.kind === 'managedLocal' && (!source || !('managedRuntime' in source.definition) || !source.definition.managedRuntime)) refuse('provider_connection_invalid', previous.id);
         delete candidate.endpointOverrides; delete candidate.endpointOverridesByMachineId;
         if (input.deployment?.kind === 'managedLocal') candidate.purposeBindingDefaults = input.deployment.purposeBindingDefaults;
         if (input.gatewayPlacement !== undefined) { if (input.gatewayPlacement === null) delete candidate.gatewayPlacement; else candidate.gatewayPlacement = input.gatewayPlacement; }
-        if (input.claudeHelperModels !== undefined) { if (input.claudeHelperModels === null) delete candidate.claudeHelperModels; else candidate.claudeHelperModels = input.claudeHelperModels; }
-      } else { delete candidate.purposeBindingDefaults; delete candidate.gatewayPlacement; delete candidate.claudeHelperModels; }
+        if (input.roleModels !== undefined) { if (input.roleModels === null) delete candidate.roleModels; else candidate.roleModels = input.roleModels; }
+      } else { delete candidate.purposeBindingDefaults; delete candidate.gatewayPlacement; delete candidate.roleModels; }
       if (input.template) {
         const declared = new Set(input.template.endpointTemplates.map(endpoint => endpoint.id));
         if (candidate.endpointOverrides) candidate.endpointOverrides = candidate.endpointOverrides.filter(override => declared.has(override.endpointTemplateId));
@@ -210,7 +298,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       if (input.deployment?.kind === 'managedLocal' && source && 'managedRuntime' in source.definition && source.definition.managedRuntime) {
         const identity = previous.source.kind === 'contribution' ? parseProviderContributionIdentityV1(previous.source.contributionKey)?.identity : null;
         if (!identity || resolveManagedPurposeBindingIntentsV1(connection, { implementationIdentity: identity,
-          managedRuntime: resolveProviderManagedRuntimeDeclarationV1({ implementationIdentity: identity, managedRuntime: source.definition.managedRuntime }) }) === null) refuse('provider_connection_invalid', previous.id);
+          managedRuntime: resolveProviderManagedRuntimeFromContributionV1({ implementationIdentity: identity, definition: { ...source.definition, managedRuntime: source.definition.managedRuntime } }) }) === null) refuse('provider_connection_invalid', previous.id);
       }
       if (changedMode) { const bindings = { ...settings.secretBindingsByConnectionId }; delete bindings[connection.id];
         settings = { ...settings, secretBindingsByConnectionId: bindings, accountGrants: settings.accountGrants.filter(grant => grant.connectionId !== connection.id),
@@ -236,13 +324,15 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
               displayNameMode: preview.displayName === null ? 'automatic' : 'custom', revision: 0, createdAt: now, updatedAt: now,
               ...(preview.endpointOverrides ? { endpointOverrides: preview.endpointOverrides } : {}) });
             if (preview.selectedCandidateId) refuse('provider_machine_unavailable');
-            const endpoints = accountEndpoints(connection, source).map(endpoint => ({ endpointTemplateId: endpoint.endpointTemplateId,
+            const endpoints = accountEndpoints(connection, source).filter(endpoint => endpoint.ready && endpoint.baseUrl !== null).map(endpoint => ({ endpointTemplateId: endpoint.endpointTemplateId,
               protocol: endpoint.protocol, normalizedUrl: endpoint.baseUrl, locality: 'unknown', scope: 'account' }));
             const fingerprint = createProviderFingerprintV1('authoring-review', { connectionId: connection.id,
               contributionKey: preview.contributionKey, revision: connection.revision, security: securityFingerprint(connection, source) });
             output = { ...output as object, authoringPreview: { status: 'resolved', connectionId: connection.id,
               contributionKey: preview.contributionKey, created: !existing, candidateId: null, scope: 'account', machineId: null,
-              endpoints, credential: source.definition.credential ? { slotId: 'apiKey', label: 'api_key', required: source.definition.credential.required } : null,
+              endpoints, credential: source.definition.credential ? { slotId: 'apiKey', label: 'api_key', required: source.definition.credential.required,
+                ...(source.definition.credential.authorityDescription ? { authorityDescription: source.definition.credential.authorityDescription } : {}),
+                ...(readProviderAdditionalCredentialSlotsV1(source.definition.credential).length ? { additionalCredentials: readProviderAdditionalCredentialSlotsV1(source.definition.credential) } : {}) } : null,
               fingerprint, revision: connection.revision, verification: 'declaration' } };
           }
           break;
@@ -252,7 +342,8 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           const connection = find(request.input.connectionId); const source = requireSource(connection);
           const listed = projectAccountProviderConnectionModelsV1({ catalog: captured.catalog, connection, source: source.definition });
           output = { status: 'success', connectionId: connection.id, connectionRevision: connection.revision,
-            manualModelPolicy: source.definition.catalog.manualModelPolicy, modelLoadAction: 'machine_required', models: listed };
+            manualModelPolicy: source.definition.catalog.manualModelPolicy, modelLoadAction: 'machine_required',
+            ...('probes' in source.definition.catalog ? { catalogObserved: false } : {}), models: listed };
           break;
         }
         case 'providers.models.projection': {
@@ -265,33 +356,28 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         case 'providers.connections.create_custom': {
           const input = request.input;
           const managedCreate = input.action === 'createContribution' && input.deployment?.kind === 'managedLocal';
+          if (input.action === 'createContribution' && !managedCreate && (input.gatewayPlacement != null || input.roleModels != null)) {
+            refuse('provider_connection_invalid', input.connectionId);
+          }
           let retained: ProviderConnectionV1 | undefined;
           if (managedCreate && input.action === 'createContribution') {
-            // Complete only an untouched interrupted authoring row; configured external sources
-            // keep their identity. The captured catalog CAS owns recovery and concurrent creation.
+            // Creation is atomic. Only the exact managed identity can rejoin a
+            // retry; a same-name external connection is an independent source.
             if (input.savedSecretId !== null || input.authoringReview) refuse('provider_connection_invalid', input.connectionId);
             const matchesSource = (connection: ProviderConnectionV1) => connection.source.kind === 'contribution'
               && areProviderContributionKeysEqualV1(connection.source.contributionKey, input.contributionKey)
               && connection.displayName === input.displayName;
-            const untouched = (connection: ProviderConnectionV1) => matchesSource(connection)
-              && connection.role === 'named' && connection.deployment.kind === 'external' && connection.revision === 0
-              && !connection.endpointOverrides?.length && !Object.keys(connection.endpointOverridesByMachineId ?? {}).length
-              && !Object.keys(connection.modelSettings ?? {}).length
-              && !settings.secretBindingsByConnectionId[connection.id]
-              && !settings.manualModelsByConnectionId[connection.id]?.length
-              && !settings.accountGrants.some(grant => grant.connectionId === connection.id)
-              && !settings.machineGrants.some(grant => grant.connectionId === connection.id);
             const exact = settings.connections.find(connection => connection.id === input.connectionId);
             if (exact) {
               const sameSlots = exact.deployment.kind === 'managedLocal' && matchesSource(exact)
                 && JSON.stringify(canonicalizeFingerprintValue(exact.purposeBindingDefaults ?? {}))
-                  === JSON.stringify(canonicalizeFingerprintValue(input.deployment?.kind === 'managedLocal' ? input.deployment.purposeBindingDefaults : {}));
-              if (!untouched(exact) && !sameSlots) refuse('provider_connection_changed', exact.id);
+                  === JSON.stringify(canonicalizeFingerprintValue(input.deployment?.kind === 'managedLocal' ? input.deployment.purposeBindingDefaults : {}))
+                && JSON.stringify(canonicalizeFingerprintValue(exact.gatewayPlacement ?? null))
+                  === JSON.stringify(canonicalizeFingerprintValue(input.gatewayPlacement ?? null))
+                && JSON.stringify(canonicalizeFingerprintValue(exact.roleModels ?? null))
+                  === JSON.stringify(canonicalizeFingerprintValue(input.roleModels ?? null));
+              if (!sameSlots) refuse('provider_connection_changed', exact.id);
               retained = exact;
-            } else {
-              const interrupted = settings.connections.filter(untouched);
-              if (interrupted.length > 1) refuse('provider_connection_changed', input.connectionId);
-              retained = interrupted[0];
             }
           }
           const prepared = retained ? { settings, connection: retained, created: false } : input.action === 'createContribution'
@@ -317,7 +403,9 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           }
           if (managedCreate && input.action === 'createContribution' && connection.deployment.kind !== 'managedLocal') {
             connection = updateConnection({ action: 'update', connectionId: connection.id,
-              expectedRevision: connection.revision, deployment: input.deployment });
+              expectedRevision: connection.revision, deployment: input.deployment,
+              ...(input.gatewayPlacement !== undefined ? { gatewayPlacement: input.gatewayPlacement } : {}),
+              ...(input.roleModels !== undefined ? { roleModels: input.roleModels } : {}) });
           }
           if (input.enable) enable(connection, true);
           output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions), created };
@@ -329,11 +417,17 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         }
         case 'providers.connections.endpoint.set': {
           const input = request.input; const previous = find(input.connectionId); requireRevision(previous, input.expectedRevision);
-          if (!requireSource(previous).definition.endpointTemplates.some(endpoint => endpoint.id === input.endpointTemplateId)) refuse('provider_connection_invalid', previous.id);
-          const overrides = (previous.endpointOverrides ?? []).filter(override => override.endpointTemplateId !== input.endpointTemplateId);
-          if (input.baseUrl !== null) overrides.push({ endpointTemplateId: input.endpointTemplateId, baseUrl: input.baseUrl });
-          overrides.sort((left, right) => compareProviderCanonicalStringsV1(left.endpointTemplateId, right.endpointTemplateId));
+          const source = requireSource(previous);
+          const template = source.definition.endpointTemplates.find(endpoint => endpoint.id === input.endpointTemplateId);
+          if (!template) refuse('provider_connection_invalid', previous.id);
+          const overrides = patchProviderEndpointOverrideV1(previous.endpointOverrides, input);
+          if (JSON.stringify(overrides) === JSON.stringify(previous.endpointOverrides ?? [])) {
+            mutation = false;
+            output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, previous, definitions) };
+            break;
+          }
           const connection = ProviderConnectionV1Schema.parse({ ...previous, endpointOverrides: overrides, revision: previous.revision + 1, updatedAt: now });
+          resolveEffectiveProviderEndpointV1({ connection, template });
           replace(connection); output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;
         }
         case 'providers.connections.duplicate': {
@@ -344,10 +438,12 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           const connection = ProviderConnectionV1Schema.parse({ ...previous, id: input.newConnectionId, role: 'named', displayName: input.displayName,
             displayNameMode: 'custom', revision: 0, createdAt: now, updatedAt: now,
             ...(template ? { source: { kind: 'custom', template }, deployment: { kind: 'external' }, purposeBindingDefaults: undefined,
-              gatewayPlacement: undefined, claudeHelperModels: undefined, endpointOverrides: undefined, endpointOverridesByMachineId: undefined } : {}) });
+              gatewayPlacement: undefined, roleModels: undefined, endpointOverrides: undefined, endpointOverridesByMachineId: undefined } : {}) });
           settings = addProviderConnectionV1(settings, connection);
-          const manual = settings.manualModelsByConnectionId[previous.id]; if (manual) settings = { ...settings, manualModelsByConnectionId: { ...settings.manualModelsByConnectionId, [connection.id]: manual } };
-          const visibility = settings.modelPickerVisibilityByConnectionId?.[previous.id]; if (visibility !== undefined) settings = setProviderModelPickerVisibilityV1(settings, { connectionId: connection.id, shown: visibility });
+          const manual = readOwnRecordValue(settings.manualModelsByConnectionId, previous.id);
+          if (manual) settings = { ...settings, manualModelsByConnectionId: { ...settings.manualModelsByConnectionId, [connection.id]: manual } };
+          const visibility = readOwnRecordValue(settings.modelPickerVisibilityByConnectionId, previous.id);
+          if (visibility !== undefined) settings = setProviderModelPickerVisibilityV1(settings, { connectionId: connection.id, shown: visibility });
           output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;
         }
         case 'providers.connections.delete': {
@@ -355,15 +451,25 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           output = { status: 'success', action: request.input.action, deletedConnectionId: request.input.connectionId }; break;
         }
         case 'providers.connections.enabled.set': {
-          const input = request.input; const connection = find(input.connectionId); enable(connection, input.enabled);
-          if (!input.enabled && input.scope === 'connection') settings = { ...settings, machineGrants: settings.machineGrants.filter(grant => grant.connectionId !== connection.id) };
+          const input = request.input; const connection = find(input.connectionId);
+          if (input.scope === 'machine') {
+            const machineId = input.machineId ?? refuse('provider_connection_invalid', connection.id);
+            const next = removeProviderMachineGrantV1(settings, connection.id, machineId);
+            mutation = next !== settings;
+            settings = next;
+          } else {
+            enable(connection, input.enabled);
+            if (!input.enabled && input.scope === 'connection') settings = { ...settings, machineGrants: settings.machineGrants.filter(grant => grant.connectionId !== connection.id) };
+          }
           output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;
         }
         case 'providers.connections.secrets.bind': {
           const input = request.input; const connection = find(input.connectionId);
           if (input.savedSecretId !== null) {
             if (connection.deployment.kind === 'managedLocal') refuse('provider_connection_invalid', connection.id);
-            if (!requireSource(connection).definition.credential) refuse('provider_credential_transport_unavailable', connection.id);
+            if (!isProviderConnectionCredentialSlotDeclaredV1(requireSource(connection).definition, input.credentialSlotId)) {
+              refuse('provider_credential_transport_unavailable', connection.id);
+            }
           }
           settings = bindProviderConnectionSecretV1({ settings, connectionId: connection.id, slotId: input.credentialSlotId, savedSecretId: input.savedSecretId });
           output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;
@@ -418,6 +524,13 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       if (!mutation) { host.assertCurrent(); return { ok: true, result: parsed }; }
       context.signal?.throwIfAborted(); host.assertCurrent();
       const receipt = await host.writeCatalog({ catalog: splitProviderSettingsV1(settings).catalog, expectedRevision: captured.revision });
+      if (receipt.status === 'conflict') {
+        const connectionId = 'connectionId' in request.input ? request.input.connectionId
+          : request.actionId === 'providers.models.visibility.set' ? request.input.ref.providerConnectionId ?? undefined
+          : request.actionId === 'providers.models.visibility.reset' && request.input.scope.kind === 'connection'
+            ? request.input.scope.connectionId : undefined;
+        refuse('provider_connection_changed', connectionId);
+      }
       if (receipt.status !== 'updated') return { ok: false, errorCode: `provider_catalog_${receipt.status}`, error: `provider_catalog_${receipt.status}`, details: receipt };
       // A durable receipt survives Account retirement; projections are transport-owned best effort.
       return { ok: true, result: parsed };

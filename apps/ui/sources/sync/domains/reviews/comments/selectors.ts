@@ -1,9 +1,10 @@
 import type {
     ReviewCommentStateV1,
     ReviewCommentV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/reviews/comments/v1';
 
 import type { ReviewCommentsState } from './store';
+import { reviewCommentActorIdentityV1 } from '@happier-dev/protocol/reviews/comments/queries';
 
 export type ReviewCommentFilters = Readonly<{
     engineId?: string;
@@ -14,15 +15,13 @@ export type ReviewCommentFilters = Readonly<{
     filePath?: string;
 }>;
 
-function commentFilePath(comment: ReviewCommentV1): string | null {
-    return 'filePath' in comment.anchor ? comment.anchor.filePath : null;
+export function isReviewCommentHistoryItem(comment: ReviewCommentV1): boolean {
+    return comment.state === 'resolved' || comment.state === 'dismissed'
+        || comment.flags.redacted === true || Boolean(comment.tombstone);
 }
 
-function commentAuthorId(comment: ReviewCommentV1): string {
-    if (comment.author.kind === 'plugin') return comment.author.pluginId;
-    if (comment.author.kind === 'agent') return comment.author.agentId;
-    if (comment.author.kind === 'workflow') return comment.author.runId;
-    return comment.author.userId;
+function commentFilePath(comment: ReviewCommentV1): string | null {
+    return 'filePath' in comment.anchor ? comment.anchor.filePath : null;
 }
 
 function matchesFilters(comment: ReviewCommentV1, filters: ReviewCommentFilters): boolean {
@@ -30,7 +29,7 @@ function matchesFilters(comment: ReviewCommentV1, filters: ReviewCommentFilters)
     if (filters.runId && comment.runId !== filters.runId) return false;
     if (filters.states && filters.states.length > 0 && !filters.states.includes(comment.state)) return false;
     if (filters.authorKind && comment.author.kind !== filters.authorKind) return false;
-    if (filters.authorId && commentAuthorId(comment) !== filters.authorId) return false;
+    if (filters.authorId && reviewCommentActorIdentityV1(comment.author) !== filters.authorId) return false;
     if (filters.filePath && commentFilePath(comment) !== filters.filePath) return false;
     return true;
 }

@@ -4,7 +4,7 @@ import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHando
 
 import { runWithScmBackendRegistryLease } from '../scmBackendCatalog';
 import type { ScmBackendRegistry } from '../registry';
-import { resolveScmSelection } from '../resolveScmSelection';
+import { resolveScmSelectionOutcome } from '../resolveScmSelection';
 import type {
     ScmWorkspaceIntegrationCheckoutDiscovery,
     ScmWorkspaceIntegrationWorkspaceLocationInspection,
@@ -17,6 +17,7 @@ export type ScmWorkspaceIntegrationWorkspaceLocationResult = Readonly<{
     capabilities: ScmCapabilities;
     inspection: ScmWorkspaceIntegrationWorkspaceLocationInspection;
     repositoryIdentity?: ScmHostingRepositoryIdentityV1;
+    parentRootPath?: string;
     workspaceLocationScm?: Readonly<{
         provider: NonNullable<ScmWorkspaceIntegrationWorkspaceInspection['scmProvider']>;
         rootPath: string;
@@ -29,42 +30,58 @@ function normalizeCheckoutDiscovery(
     inspection: ScmWorkspaceIntegrationWorkspaceInspection,
 ): readonly ScmWorkspaceIntegrationCheckoutDiscovery[] {
     if (inspection.checkoutDiscovery) {
-        return inspection.checkoutDiscovery;
+        return inspection.checkoutDiscovery.map((entry) => {
+            if (!entry.parentRootPath || entry.path
+                && getPathRemainderWithinBase(entry.path, inspection.rootPath) === '') return entry;
+            const { parentRootPath: _parentRootPath, ...discovery } = entry;
+            return discovery;
+        });
     }
 
     return (inspection.checkoutProviderKinds ?? []).map((kind) => ({ kind }));
 }
 
-export async function inspectWorkspaceLocationWithScmWorkspace(input: Readonly<{
+type InspectionInput = Readonly<{
     candidatePath: string;
     registry?: ScmBackendRegistry;
     /** Accepted checkout registration requests hosting facts; ordinary location probes stay cheap. */
     includeRepositoryIdentity?: boolean;
+    includeHostingProviders?: false;
     signal?: AbortSignal;
-}>): Promise<ScmWorkspaceIntegrationWorkspaceLocationResult | null> {
+}>;
+
+export type WorkspaceLocationInspectionOutcome =
+    | Readonly<{ kind: 'inspected'; location: ScmWorkspaceIntegrationWorkspaceLocationResult }>
+    | Readonly<{ kind: 'not_a_repository' | 'undetermined' }>;
+
+export async function inspectWorkspaceLocationWithScmWorkspace(input: InspectionInput): Promise<ScmWorkspaceIntegrationWorkspaceLocationResult | null> {
+    const outcome = await inspectWorkspaceLocationOutcome(input);
+    return outcome.kind === 'inspected' ? outcome.location : null;
+}
+
+export async function inspectWorkspaceLocationOutcome(input: InspectionInput): Promise<WorkspaceLocationInspectionOutcome> {
     return runWithScmBackendRegistryLease(input.registry, async (registry) => {
-        const resolved = await resolveScmSelection({
+        const resolved = await resolveScmSelectionOutcome({
             workingDirectory: input.candidatePath,
             cwd: input.candidatePath,
             registry,
         });
-        if (!resolved) {
-            return null;
-        }
+        if (resolved.kind !== 'selected') return { kind: resolved.kind };
 
         const workspaceIntegration = resolved.selection.backend.workspaceIntegration;
         if (!workspaceIntegration?.inspectWorkspaceLocation) {
-            return null;
+            return { kind: 'undetermined' };
         }
 
         const inspection = await workspaceIntegration.inspectWorkspaceLocation({
             context: { ...resolved.context, ...(input.signal ? { signal: input.signal } : {}) },
         });
         if (!inspection) {
-            return null;
+            return { kind: 'undetermined' };
         }
 
         const checkoutDiscovery = normalizeCheckoutDiscovery(inspection);
+        const parentRootPath = checkoutDiscovery.find(entry => entry.parentRootPath)?.parentRootPath;
         let repositoryIdentity: ScmHostingRepositoryIdentityV1 | null = null;
         if (input.includeRepositoryIdentity) {
             const status = await resolved.selection.backend.statusSnapshot({
@@ -78,7 +95,7 @@ export async function inspectWorkspaceLocationWithScmWorkspace(input: Readonly<{
             }
         }
 
-        return {
+        const location: ScmWorkspaceIntegrationWorkspaceLocationResult = {
             backendId: resolved.selection.backend.id,
             mode: resolved.selection.mode,
             capabilities: resolved.selection.backend.getCapabilities({
@@ -86,6 +103,7 @@ export async function inspectWorkspaceLocationWithScmWorkspace(input: Readonly<{
             }),
             inspection,
             ...(repositoryIdentity ? { repositoryIdentity } : {}),
+            ...(parentRootPath ? { parentRootPath } : {}),
             workspaceLocationScm: inspection.scmProvider ? {
                 provider: inspection.scmProvider,
                 rootPath: inspection.rootPath,
@@ -93,5 +111,6 @@ export async function inspectWorkspaceLocationWithScmWorkspace(input: Readonly<{
             checkoutDiscovery,
             checkoutProviderKinds: checkoutDiscovery.map(({ kind }) => kind),
         };
-    });
+        return { kind: 'inspected', location };
+    }, { includeHostingProviders: input.includeRepositoryIdentity || input.includeHostingProviders });
 }

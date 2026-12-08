@@ -1,22 +1,27 @@
 import type { Tx } from "@/storage/inTx";
-import { AccountStatus, TeamMembershipStatus, TeamRole } from "@/storage/prisma";
+import { AccountStatus, TeamMembershipStatus } from "@/storage/prisma";
+import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 
 export type SessionCollectiveGrantSubject =
     | Readonly<{ kind: "team"; teamId: string }>
     | Readonly<{ kind: "group"; teamId: string; groupId: string }>;
 
-/** Accounts currently reached by one subject, used to bound a mutation's delta. */
+/** Accounts reached by one subject, optionally including retained memberships for admission. */
 export async function resolveSubjectMemberAccountIdsInTx(
     tx: Tx,
     subject: SessionCollectiveGrantSubject,
+    options?: Readonly<{ includeInactiveAccounts?: boolean }>,
 ): Promise<string[]> {
+    const currentMembership = {
+        status: TeamMembershipStatus.active,
+        ...(options?.includeInactiveAccounts ? {} : { account: { status: AccountStatus.active } }),
+    };
     if (subject.kind === "team") {
         const memberships = await tx.teamMembership.findMany({
             where: {
                 teamId: subject.teamId,
-                status: TeamMembershipStatus.active,
-                role: { not: TeamRole.guest },
-                account: { status: AccountStatus.active },
+                ...currentMembership,
+                role: { in: [...TEAM_PRINCIPAL_ROLES_V1] },
             },
             select: { accountId: true },
         });
@@ -25,10 +30,7 @@ export async function resolveSubjectMemberAccountIdsInTx(
     const groupMemberships = await tx.teamGroupMembership.findMany({
         where: {
             teamGroupId: subject.groupId,
-            teamMembership: {
-                status: TeamMembershipStatus.active,
-                account: { status: AccountStatus.active },
-            },
+            teamMembership: currentMembership,
         },
         select: { teamMembership: { select: { accountId: true } } },
     });

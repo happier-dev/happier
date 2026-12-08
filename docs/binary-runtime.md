@@ -49,11 +49,47 @@ cancellation, plugin retirement and Processes custody with the LSP host.
 Diagnostics stream independently of the supervisor's retained output preview;
 no result-count or output-size cap is imposed by the checker.
 
+## Configured binary dependencies (0.3 development source)
+
+A managed dependency with a `githubReleaseBinary` source can declare a
+`configured_binary` launch: its executable override, configuration arguments,
+and ordered legacy executable paths belong to that selected contribution.
+The generic release adapter uses the selected descriptor for status, launch,
+installation and updates; it does not select a built-in Agent implicitly.
+Machine tools and update views use that declaration's capability and display metadata.
+Release asset targeting remains optional; status and installation share the
+same release selector. Explicit overrides retain priority, followed by the
+requested system or managed preference. Existing install consent and dependency-keyed install state remain
+with the runtime installable owner.
+
+Codex ACP declares its historical npm shims through this same launch contract.
+Windows tries `.cmd`, `.exe`, then the extensionless shim; POSIX tries the
+extensionless shim. Each historical shim requires the existing managed
+JavaScript runtime, while the current native release binary does not.
+
 ## Runtime contract
 
+The Windows installer runs a copied CLI executable while promoting its original
+payload. For the Node single-executable CLI it supplies the original payload as
+`HAPPIER_CLI_PACKAGE_ROOT`, so the copied runtime can load `package-dist/index.mjs`
+and its adjacent support files. The runtime consumes this launch variable before
+entering the CLI; child processes resolve their own installed payload. The
+installer keeps the existing command arguments for older Bun-compiled CLIs.
+
+In 0.3 development source, native Agent CLI detection, install checks and launch
+share `resolveAgentCliCommandForRuntime` in `cli-common`. An alternative binary
+name must resolve through the filesystem to the declared primary filename.
+Cursor's `agent` alias therefore selects its vendor-installed `cursor-agent`
+target, while an unrelated `agent` on PATH leaves Cursor unavailable. This
+qualification starts no process and opens no terminal; explicit binary overrides
+remain deliberate user selections. The vendor layout is documented by the
+[Cursor installer](https://cursor.com/install).
+
 In current development source, `scripts/pipeline/release/bun-standalone.entitlements.plist`
-owns the macOS hardened-runtime permissions for shipped Bun executables. Standalone
-signing consumes it directly. Desktop sidecar preparation derives
+owns the macOS hardened-runtime permissions for shipped standalone executables: the
+Node single-executable CLI (0.3) and the Bun-compiled server and helper binaries. Its
+only entitlement, `com.apple.security.cs.allow-jit`, serves both JavaScript engines.
+Standalone signing consumes it directly. Desktop sidecar preparation derives
 `apps/ui/src-tauri/Entitlements.plist` from this policy plus the desktop's
 camera and microphone permissions; the committed projection also serves bundle-only
 finalization. Tauri applies that file when signing the app and external binaries,
@@ -77,7 +113,9 @@ Do not introduce direct product-runtime calls to:
 - shell installers from UI/daemon/runtime code
 - PATH-only agent/runtime detection as the sole source of truth
 
-These are allowed only behind centralized managed runtime/tooling abstractions.
+These calls require the canonical runtime/tooling owner. Happier-owned prerequisites
+use managed runtimes; explicitly configured external commands retain the user's
+chosen executable and its prerequisites.
 
 In current development source, Windows command discovery and invocation share
 `packages/cli-common/windowsCommandInvocation.mjs`. A recognized npm wrapper that
@@ -89,7 +127,7 @@ or still a text placeholder. Recognition does not choose a different installatio
 or modify the subprocess environment.
 
 In current development source, the PTY provider uses the existing Python relay on
-POSIX Bun. Both native packages use `tty.ReadStream` for a nonblocking PTY master;
+POSIX Bun; shipped 0.3 CLI processes run on Node and select native `node-pty`. Both native packages use `tty.ReadStream` for a nonblocking PTY master;
 Bun 1.4.2 can return a successful spawn without working input/output
 ([upstream issue](https://github.com/oven-sh/bun/issues/25822)). Module-load success
 therefore cannot establish backend usability. Re-enable native POSIX selection
@@ -116,6 +154,82 @@ are optional and apply only to the selected guest process, not prerequisite
 inspection processes. Provider-reported SSH key
 evidence must match a fresh scan but cannot approve replacing saved host trust.
 
+Image preparation can bake the CLI into a root-owned `/opt/happier`. At
+dedicated enrollment, the account bootstrap confirms the locked non-root
+`happier` account and transfers the root-owned install tree to it without
+following symlinks. An install root owned by another account or linked to a
+different path stops enrollment with `dedicated_identity_unconfirmed`.
+
+The bootstrap carrier protects command, file and enrollment-secret delivery; it
+does not reverse-forward the controller's Home listener. The guest independently
+uses the admitted Home descriptor's application endpoint or Iroh route. In 0.3
+development, shared managed-machine qualification warns with
+`home_not_guest_reachable` when that descriptor offers only loopback, and the
+host refuses an unsubmitted allocation before bootstrap credential preparation
+or purchase. Native
+provider availability remains independent so retained-machine operations stay
+usable. A non-loopback endpoint or advertised Iroh route is a possible path,
+not proof of guest connectivity. Guest enrollment projects observed network
+failures as `home_not_guest_reachable` with the selected, credential-free Home
+application origin. HTTP responses, TLS failures and Home identity refusals retain
+their own causes. The existing managed creation presentation includes that origin
+with its Home endpoint guidance. HTTPS loopback entries do not preempt a
+non-loopback application endpoint. Existing controllers need refreshed CLI
+code for qualification and refusal; endpoint-order selection also needs the
+updated guest CLI. No SSH tunnel or public ingress is created automatically.
+
+The transferable Home-target owner also drops a URL profile's controller-local
+application override. Remote enrollment persists the canonical URL and web app
+route instead; descriptor-backed profiles retain their Home identity and select
+the declared reachable application endpoint after a guest restart.
+
+In 0.3 development, Add Machine's remote command and SSH admission consume the
+shared Home carrier policy. Another computer uses a declared non-loopback HTTPS
+application endpoint or the Home's Iroh descriptor; a controller-only Home
+reports `home_not_guest_reachable` before installation. Same-computer setup can
+still use its loopback endpoint. SSH tasks that create a Home on the target and
+managed enrollment with a provider-owned local bridge retain their existing
+topology and qualification behavior.
+Copied commands for an Iroh descriptor provision a public temporary descriptor
+file on POSIX or PowerShell and pass it through `--home-descriptor-file`; they
+require no separately downloaded file and leave installer stdin available.
+
+In 0.3 development, SSH bootstrap command failures retain their closed command
+phase, exit status and stdout/stderr presence through the task and Action error
+message. Process facts that were not observed are reported as unknown. The
+shared SSH failure reader accepts only these formatted facts and drops arbitrary
+diagnostic prose. For failed daemon-service commands it also accepts the closed
+presentation reasons `launchctl_io_error`, `launchctl_domain_unsupported` and
+`launchctl_service_missing`; unknown reasons are discarded. The controller uses
+the same closed native-line classifier as CLI service recovery. Native output,
+commands, paths and credentials are not copied.
+This includes service installation and startup after Machine registration, so a
+registered Machine alone does not establish successful background-service setup.
+Current development service failures also emit a closed guest CLI error identifier,
+the reached plan step (preflight, cleanup bootout, bootstrap, kickstart, ownership
+wait or another command), its failure status and a known service reason. The shared
+SSH reader admits only the known identifiers and enums from the CLI's JSON error
+envelope; a syntactically valid but unknown code is not diagnostic content. Older
+guests that emit only prose retain process-presence facts. Both the controller CLI
+and guest CLI payload must be refreshed for the additional service facts.
+
+Streaming `auth enroll-remote --json-lines` failures use the existing V1 CLI error
+envelope with a closed terminal-auth identifier and category. The controller retains
+its observed command elapsed-time bucket, whether valid request and final-result
+events arrived, and its own abort/deadline category. In particular, a guest auth
+timeout remains distinct from controller cancellation or pairing expiry. Unobserved
+process facts remain unknown; neither raw event content nor stderr is forwarded.
+The Action message and retained operation use the same shared reader, with no new
+Protocol epoch or failure-details schema. This requires both updated CLI roles;
+it does not change service placement, enrollment flow, deadlines or retry policy.
+
+In 0.3 development, when the single Iroh acquisition fails before HTTPS fallback,
+the optional `carrierFailure.irohAttempt` retains its typed `unavailable` outcome
+and closed reason alongside the final HTTPS failure. The code-only file log and
+controller message retain both attempts; endpoints, native error text and
+credentials are excluded. Refresh both guest and controller CLI payloads to see
+these diagnostics. An absent prior attempt means unobserved, not skipped.
+
 The remote enrollment recipe shares one budget across request, consent and wait.
 In 0.3 development, service installation and startup also consume the remaining
 enrollment lifetime through the CLI's `--wait-timeout-ms` service argument. The
@@ -123,7 +237,12 @@ service owner charges its preflight and launch against that budget, waits for a
 slow active service to publish the selected Home's owner, and ends the ownership
 check without adding its standalone grace window. The supplied budget is a
 remaining duration; guest CLI bootstrap before service-command entry is outside
-this check. An observed service exit
+this check. On macOS, start/restart retries recognized launchctl readiness failures
+within that same deadline, with native commands and materialization probes bounded
+by its remainder. Permanent failures settle immediately. Persistent missing-service
+kickstart failures are reported rather than accepted as success; GUI placement is
+unchanged. This service recovery requires an updated guest CLI payload.
+An observed service exit
 or incompatible published owner ends this finite wait early. A discovered daemon
 process without an ownership file remains pending; it cannot yet prove its
 version or service identity. Systemd's inactive restart transition and a previous
@@ -132,6 +251,14 @@ the predicate code, elapsed ownership waiting and available budget separately.
 Standalone service commands
 keep their existing startup checkpoints and platform defaults. The controller
 and guest CLI must both be updated for this propagation.
+In current development source, macOS install/start/restart select kickstart-only
+only when the native launchd activity reader confirms that the service-owned
+daemon's job is loaded. A surviving process marker alone cannot skip bootstrap.
+This correction requires an updated guest CLI payload and retains GUI placement.
+The command executor requires bootstrap itself to succeed before kickstart. A
+successful job lookup after a bootstrap I/O failure can describe the previous
+job while bootout drains it; it does not prove the new job was admitted. Bootstrap
+therefore uses the existing retry cadence within the containing service deadline.
 The consent prompt ends at the earlier recipe deadline or Home request expiry,
 with `auth_enrollment_timeout` or `auth_request_expired` and a request to Retry
 setup; late consent cannot authorize the expired request. Finite `auth wait`
@@ -150,10 +277,13 @@ refusals remain terminal, and managed enrollment saves its bearer only after
 registration succeeds. Retry after an unsuccessful attempt requests fresh
 approval while retaining the guest's Machine identity. Feature-read diagnostics
 preserve the HTTP status or transport failure for the shared recovery policy.
-During managed enrollment, the controller's repeatable `controller/current`
-observations use that same Home retry policy and the remote recipe's existing
-deadline and polling cadence. Native effects, submission and report mutations
-are not replayed. Native installation starts this existing budget before
+During managed enrollment, the controller reads the retained acquisition at admission
+and before pairing approval can register the guest. These boundary reads use
+the same Home retry policy and the remote recipe's existing deadline and polling
+cadence. Intermediate SSH/native steps use the linked abort signal; registration
+and linking remain authoritative in the server transaction. Native effects,
+submission and report mutations are not replayed. Native installation starts
+this existing budget before
 `ssh.installCli`, and sign-in consumes its remaining time rather than renewing
 it. If the budget expires during installation before sign-in starts, the
 operation fails with its Home diagnostic and the retained machine supports
@@ -182,20 +312,228 @@ terminal-request TTL policy is unchanged.
 
 For source-built guest QA in 0.3 development, an operator can set
 `HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT` on the controller to a prepared,
-target-compatible CLI payload directory. The shared payload installer consumes
+target-compatible CLI payload directory, or a directory containing target-named
+payloads such as `linux-x64/`, `linux-arm64/`, and `darwin-arm64/`. The installer
+selects the exact guest OS/architecture subdirectory when present; a flat payload
+remains supported. Native ELF and Mach-O entrypoints must match the guest ABI;
+explicit operator scripts run through the guest's interpreter. The shared payload installer consumes
 this input for managed native, managed SSH and SSH setup, using the same archive,
 delivery and promotion path. A bad local payload fails with `invalid_payload`
-instead of falling back to a release; without the input, normal verified release
-acquisition is unchanged. Build the directory through the existing
+instead of falling back to a release. Managed acquire, repair and Update read the
+Home's explicit `capabilities.guestCli` identity through the shared supplier.
+`source: 'home-payload'` selects the admitted source Home archive when advertised,
+or the existing controller-local payload, and reports `guest_payload_missing` when
+neither is available. In 0.3 development, source-built Homes can opt in with
+`HAPPIER_DEV_GUEST_CLI_EXPORT=1` before source-runtime preparation. Preparation uses
+the existing CLI payload and SCP archive owners, retains one archive per produced
+target with the server runtime, and advertises its exact SHA-256 and Home download
+path in `capabilities.guestCli.payloads`. A source Home can also retain an archive
+built by this same producer on another native host. For example, build Darwin
+arm64 on mac-host, transfer its retained archive through Stack's existing runtime
+file transfer, and register its producer entry (`target`, `sha256`, `archivePath`)
+in `HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA.archives` before Home server
+preparation. The path must be absolute on the Home's preparation host. Preparation
+copies registered foreign-target archives into its own retained output and verifies
+the copied bytes against the producer's SHA-256. Targets being built locally keep
+the local producer. Bundle reuse includes the registered target/digest list;
+removing or replacing a registration requires preparation again. After every mac-host rebuild, re-register its new archive path and SHA-256 before preparing the Home again. No Linux-to-Mac
+cross-build or public fallback is introduced. Home captures its own descriptor in the
+existing Create admission. Update/Retry receives a new Home-owned snapshot through
+its admitted root or the existing authenticated Account context response; requester
+descriptors never choose the retained archive. The installer verifies the pinned
+archive digest before extraction or execution. For native managed enrollment without
+a byte channel, the guest can fetch a reachable, credential-free HTTPS archive
+from the admitted Home directly into private staging. If the guest cannot resolve
+or connect to Home, or has no curl, the controller fetches the same admitted archive
+and delivers it over the existing native file transport. SSH and plain HTTP Home
+URLs use controller delivery. A cold Session or workspace target with an admitted
+byte channel streams the gzip archive directly into private staging. Its install
+root retains one compressed archive for digest-verified reuse. The guest verifies
+the admitted SHA-256 before extraction under the install root. A fresh POSIX
+managed guest with a finalized CLI payload publishes the version with a
+same-filesystem rename and writes the standard release markers and command links
+without starting the installer CLI. Existing installations and payloads without
+the finalized CLI manifest use `self __install-payload`.
+The guest's Home profile still consumes the existing remote-carrier decision.
+Copied Add Machine commands for
+This machine and Another machine capture the same server-supplied pins and use
+the same download, verification and promotion owner before running personal setup.
+Only exported Linux/macOS targets are offered; an unavailable target never falls
+back to a public installer. This is integrity from a trusted development Home,
+not a publisher signature. Export defaults off, and released server builds compile it unavailable
+even when the setting is present. The released server artifact and Docker
+image advertise `source: 'public-release'`; they need no embedded guest archive.
+That source selects the newest published signed CLI in the advertised major.minor
+`line` and `channel`, then acquires its exact immutable version. Stable Homes
+select stable releases; preview and dev Homes select only their own channel.
+The controller's channel cannot choose a different line or channel. Before either
+source promotes a payload, the managed guest installer reads an existing guest
+CLI's version and refuses a downgrade; an
+unreadable installed version refuses instead of being treated as absent.
+Standalone SSH setup retains its own verified release acquisition contract. A missing target executable or release archive reports
+`guest_payload_missing` during installation, and a mismatched native executable
+reports `guest_architecture_unsupported`, before upload or guest mutation.
+Build the directory through the existing
 `buildCliBinaryArtifactPayload` owner; it is an explicit trusted operator input,
 not a release publication. Existing controllers need the input in their daemon
 environment and the shared installer change needs reload.
+The Stack placed-daemon launcher forwards this explicit payload-root input to
+the execution target without translating the path; the directory must exist on
+the creating daemon's host. In 0.3 development, source-runtime preparation builds
+the current host's canonical native guest payload when no payload root is configured.
+Both bundle and revision-tree reloads build guest payloads from the daemon's
+selected sources through `source_guest_payload`. On each host, revision-tree
+reloads without a local overlay share the completed native payload for matching
+captured inputs, dependency installation, native support, and compiler recipe
+and target. Each selecting Stack tree retains its base and payload. The same
+producer retains a checksum-verified archive when a Home opts into export.
+The completed `source-bundle.json` record and launch environment
+(`sourceRuntimeLaunch.env`) publish the selected root and metadata.
+Preparation preserves the operator's input directory. The daemon consumes
+the replacement root, and reload READY records its identity and source capture in
+`identities.daemon.guestPayload` alongside the loaded daemon identity. A payload
+build failure leaves the incumbent runtime selected.
+Custom interpreter-script roots without canonical target metadata remain manual
+overrides and do not receive a source-build identity.
+
+Hot-source controllers also consume the completed source producer's guest tree.
+`resolveCliEntrypoint({ preferSource: true })` retains the authored TypeScript
+entry and returns its payload environment in `resolved.env`; custom source
+launchers must merge that environment when spawning the CLI. The Stack wrapper
+does this for `hstack happier --source`. An explicit operator payload root takes
+precedence. CLI launch does not compile a guest payload; when no completed tree
+is available, the existing supplier still reports `guest_payload_missing`.
+
+The development preset-preparation supplier exposes
+`prepareManagedGuestCliBuildInput` through
+`cli-common/systemTasks/nativeRemoteSshBootstrap`.
+It requires an explicit image OS and architecture, and reuses the same Home
+source and release-line decision. For inline image builds, Home payload input
+uses the finalized `HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA` identity for
+the matching root and target. Source daemon restart forwards that metadata with
+the payload root. Hetzner and DigitalOcean declare guest download for their
+size-limited cloud-init builds. The supplier reads the admitted Home's published
+HTTPS endpoint and matching OS/architecture archive pin from its features
+response. The Build context carries an installation script with that URL and
+SHA-256 and an empty file list. The guest verifies the digest before extracting
+and promoting the CLI. Prepare needs a Home HTTPS endpoint the build guest can reach.
+The unreleased cloud plugin declarations and their strict readers ship together.
+Public-release input retains the exact selected version's signed integrity
+checks. The result contains only the CLI identity/version, binary path,
+installation script and archive files. It reads no Account, provider,
+enrollment or pairing material. Image installation uses `--managed-guest`,
+which checks the staged CLI's actual version before replacing an installed CLI.
+The image promotion command also sets the existing
+`HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION=1` switch so an older base CLI cannot
+repair or start a daemon during the build. Ordinary CLI promotion retains its
+existing migration behavior.
+
+The same supplier exposes `resolveManagedGuestCliBuildIdentity` for the current
+target identity without constructing an archive. Prepare recovery and acquisition
+both use the provider's declared delivery mode. For guest download, they compare
+the selected Home archive's SHA-256 with the prepared image's recorded identity.
+The Node filesystem adapters
+`readManagedGuestCliLocalBuildPayloadMetadata` and
+`prepareManagedGuestCliLocalBuildPayload` live behind
+`cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller`; the portable
+bootstrap entry does not re-export that Node-only module. Identity reads and
+actual image builds share the finalized source and target selection.
+
+Standalone released SSH setup retains verified release acquisition when no payload
+root is supplied. Released CLI 0.2.17 predates the dedicated
+bootstrap interpreter and shared `HAPPIER_FIRST_PARTY_INSTALL_HOME` layout, so it
+cannot serve this current-source dedicated-user bootstrap. Current payload
+promotion passes that install-home input to the newly delivered payload's own
+installer, independently of its private daemon home. Interpreter failures retain
+only phase, exit, response classification and safe result reason in current
+operation diagnostics, never native output or administrator input.
+
+The Home's guest identity is produced by its existing release/capabilities owner,
+independently of diagnostic `capabilities.serverRelease.version`. The current
+source program explicitly declares line `0.3`, even while development package
+versions retain `0.2.10`. Stack source builds advertise `home-payload`; release
+binary, standalone server bundle and Docker producers stamp `public-release`.
+The identity also carries the Home's public release channel (`stable`, `preview`,
+or `publicdev`, the dev channel); release packaging supplies that channel.
+Older Homes without a valid identity report `guest_cli_identity_unavailable`;
+the supplier does not infer a release line from their package version.
+
+Managed guest recovery uses the same source decision even when the guest daemon
+cannot connect. A `home-payload` Home does not expose that controller-local
+archive as a guest download. Restore a compatible controller with the Home's
+payload and its retained Account/Home profile, then run the existing managed
+Machine Update/Retry install. Keep the guest's enrollment and data; copying a
+payload or selecting a public release is not this recovery path. For a
+`public-release` Home, the existing native/SSH supplier can acquire the exact
+same-line, same-channel signed release without a running guest daemon. The
+standalone `self update` command retains its installed-channel contract; it is
+not an automatic Home-aware managed-guest upgrader.
+
+On a managed SSH guest, service verification runs `happier daemon status --json`
+under the admitted guest account. The SSH call uses the setup operation's
+remaining readiness budget. If setup failed after Home registered the Machine,
+Retry confirms the saved Home and Machine identity, then completes and verifies
+the existing guest service with the installed payload.
+
+HTTP 200 from `/health` or `/v1/features` proves that the route responds, not
+that the CLI can decode the Home protocol. The Home identity readiness owner
+preserves `HOME_FEATURES_UNREADABLE` and `HOME_FEATURES_ENDPOINT_MISSING` through
+the connection supervisor's existing non-retryable failure metadata. The public
+identity probe settles that refusal before authenticated readiness, rather than
+retrying it as a network outage. Use a compatible CLI/controller, or repair the Home endpoint,
+then retry. Development package version strings alone do not identify the
+loaded source payload.
+
+The invoking UI's Account-native and native SSH enrollment use the same source
+and version decision. For `public-release`, the existing signed installer runs
+on the guest and requires no controller-local filesystem access. For
+`home-payload`, the invoking app requires a selected controller before Account
+admission unless its enrollment host supplies an actual payload installer.
+A native HTTP bridge alone does not supply payload bytes. An unreadable Home
+CLI identity also refuses before admission. The Add chooser and configurator
+consume the same availability decision and existing controller selector. Copied
+connection commands use the same Home-advertised identity, independently of how
+the Home profile was added. Both transports retain the
+existing signed checksum verification, exact archive-version check and ordinary
+Home enrollment lifecycle. Public acquisition reports typed unavailable,
+line-mismatch, invalid-version or downgrade refusals through the operation.
+Add Machine's command handoff makes the same refusal for a Stack-configured Home
+(`stack-env` profile source), on POSIX and Windows, instead of emitting a public
+development-channel installer. Native task execution remains available through
+its existing installer. SSH transfer failures preserve the OpenSSH exception's
+exit status in the existing closed diagnostic grammar; native error output is
+not copied into the public operation summary.
+Linux ARM64 source payloads can also be built on Linux x64 when the canonical
+support producer's ARM cross-toolchain prerequisites are installed; a foreign
+launcher alone is insufficient because each target needs its native support.
 
 For an already enrolled service-managed native guest, the admitted managed
 bootstrap Retry updates the CLI through that same installer and reinstalls its
 background service through the CLI service owner. It retains the existing Machine
 registration without another pairing request. Native-process guests instead
 retry their retained boot configuration without reinstalling or pairing.
+
+Managed Start and Resume also restore an enrolled native-process guest through
+the shared bootstrap owner once the native observation says running. They reuse
+the installed CLI and existing enrollment identity; they do not install or pair
+again. A daemon-start failure preserves the confirmed native power result and
+reports the guest startup failure separately. Dedicated-user background services
+retain their service owner's reboot behavior. This recovery applies to product
+Start/Resume; it does not add a boot service for an out-of-product reboot.
+
+The shared payload installer publishes preparation, archive creation, transfer
+and promotion through the existing installation operation. Native archive delivery
+reports confirmed bytes at its existing chunk boundaries. Pinned Home archives
+and controller-uploaded archives share checksum verification before extraction.
+Managed POSIX installs extract under a private directory on the install
+filesystem and promote eligible fresh installs in the guest shell. The embedded
+CLI handles upgrades and other installs that need the full installer. The
+controller's Session launch promotion phase records `promotionBranch` as `shell`
+or `embedded` once the guest reaches that decision. Public-release self-download
+reports preparation and transfer because download and promotion share one remote
+command. Command failures retain a typed code, phase and exit facts without
+including native stdout or stderr. These changes are development-only and require
+the current controller source to be loaded.
 
 The shared remote Home enrollment recipe recognizes the ordinary `auth request`
 JSON emitted by `cli-v0.2.16`, and its status-1 `Unknown auth subcommand: enroll-remote`
@@ -204,7 +542,16 @@ The SSH executor preserves the process status and stderr for that shared decisio
 Managed native, managed SSH and SSH Home setup consume that same
 boundary. Older ordinary requests are never accepted as enrollment, and their
 stdout is never included in errors because it can contain claim and pairing
-secrets. Malformed or unrecognized responses remain `invalid_cli_response`.
+secrets. A completed streaming command's nonzero exit reports
+`remote_command_failed` with the auth phase, exit status, and whether stdout and
+stderr were present; output contents remain excluded. The shared Action failure
+normalizer retains these closed process facts. Shell status 137 is reported as
+`SIGKILL-compatible`, not as proof of an OOM kill or a minimum guest-memory
+requirement; other statuses leave the signal unknown. Buffered native enrollment
+uses the same classification for status 137 and retains its existing typed Home
+diagnostics for other request/wait failures. A successful command with
+no pairing request retains `invalid_cli_response` and the same process facts.
+Malformed or unrecognized protocol events remain `invalid_cli_response`.
 This behavior is development-only and needs reload on existing controllers.
 
 Before adding or changing an agent runtime, managed dependency, install, or update flow, classify it as one of:
@@ -216,6 +563,16 @@ Before adding or changing an agent runtime, managed dependency, install, or upda
 - managed JS-runtime dependent
 
 Agent detection, install status, daemon validation, runtime spawning, and UI/managedDependencies must reuse the same source of truth. Agent CLIs should prefer user/system installs by default over Happier-managed installs unless an explicit setting says otherwise.
+
+In 0.3 development, a GitHub-release Agent CLI (`github_release_binary`) can also be staged for another platform than this Machine's, for a Session target (container, VM) of another CPU architecture: `installAgentCliForTarget` (`packages/cli-common/src/agents/install.ts`) plans with the target platform, selects the asset for the target architecture from the same catalog declaration (`assetNameByPlatform`, else the conventional names), downloads and digest-verifies it through the same managed installer and promotion, and keeps it under `tools/targets/<platform>-<arch>/providers/<id>` (resolved by `resolveAgentCliManagedInstallRootForRuntime(..., { target })`; the host's own platform resolves to the ordinary root). A staged release is never this Machine's CLI; detection is the same managed command path. The Session target launch step places its declared files in the target (`docs/cli-architecture.md`).
+
+In 0.3 development, managed Agent installation publishes the providers directory, install
+root and promoted runtime code for separate execution users through the same
+permission publisher as first-party payloads. POSIX runtime directories are
+readable/traversable and executable files remain executable; scratch directories
+and install logs stay private, and publication does not follow symlinks. Existing
+private managed installs need a forced Agent reinstall after the corrected
+daemon payload is loaded; refreshing inventory alone does not change permissions.
 
 In current 0.3 development source, Pi's vendor-managed launcher is a system-install
 candidate declared by its plugin: `PI_CODING_AGENT_DIR/bin/pi`, then
@@ -238,22 +595,60 @@ surfaces. A refused archive never replaces the previous managed runtime.
 
 In 0.3 development, Agent install/update jobs wrap the canonical managed installer
 in the daemon; browser, phone, and dedicated CLI callers submit to that same owner.
-Vendor recipes stay inside this abstraction and require explicit consent. Managed
-package acquisition uses the managed pnpm selection/bootstrap owner: if no usable
+Vendor recipes stay inside this abstraction and require explicit consent. Muse
+uses its ordinary vendor recipe and the canonical executable resolver. Managed package
+acquisition uses the managed pnpm selection/bootstrap owner: if no usable
 managed or explicit override command is available, it fails rather than falling
 back to `pnpm` on `PATH`. See
 [Agent install and update jobs](./agents-catalog.md#agent-cli-install-and-update-jobs-03-development).
 
-In 0.3 development, MCP servers and configured ACP command launches share the
-package-runner normalizer. For pnpm-backed commands, it ensures pnpm and a
-JavaScript runtime, then carries the runtime paths and managed pnpm environment
-into the child launch. This lets
-package binaries with a `#!/usr/bin/env node` entrypoint run without Node on the
-user's PATH. Selecting an absolute launcher executable alone does not prepare
-the package's child processes.
+In current 0.3 development, the OpenCode plugin manifest declares `@opencode/cli`
+and approves that package's vendor build through the generic managed installer.
+OpenCode's postinstall owns native platform selection; Happier does not duplicate
+its CPU, libc or native-package selection. Other managed packages keep scripts
+disabled unless their canonical metadata explicitly approves them. External
+`@opencode/cli` and legacy `opencode-ai` installs retain their proven package
+identity for version lookup and manual updates; managed updates use the current
+manifest package. This is development behavior, not a published release claim.
 
-In 0.3 development, the same normalizer maps `uvx` and `uv tool run` to
-Happier-managed uv. Its pinned release assets and publisher SHA-256 digests are
+Managed pnpm bootstrap in 0.3 development fetches the exact release asset and
+pinned SHA-256 digest declared in `packages/cli-common/src/agents/pnpmRelease.ts`,
+using the same platform/libc resolver, verified downloader, install lock and
+promotion owner as managed installation. It does not discover the latest GitHub
+release. Existing managed installs and valid `HAPPIER_PNPM_BIN` overrides return
+without network access; the bootstrap pin follows the repository's
+`packageManager` version. This internal prerequisite is prepared on first use
+for Happier-owned managed package installation, rather than eagerly at every
+daemon start. Tar extraction preserves hardlinks to earlier accepted files through
+the shared archive validator; symlinks remain rejected and other callers retain
+their existing link policies.
+
+In unreleased 0.3 development, managed pnpm and JavaScript runtime bootstrap
+honor cancellation through lock waiting, download and extraction. Bootstrap
+reports waiting and installation work through the existing installation
+progress/log callbacks, and propagates failure through the owning install flow.
+This adds no elapsed-time cutoff, persistent cooldown, or download resume.
+
+MCP servers and configured ACP command launches share
+`packagedRuntime/packageRunner/normalizePackageRunnerInvocation.ts`. In unreleased
+0.3 development, it resolves the configured executable using the effective
+environment while preserving its arguments, including configured Node and uv
+commands. MCP working-directory settings remain authoritative; without an
+explicit setting, package-runner commands use the Session directory. A missing command
+produces an actionable prerequisite failure; optional MCP failures use the
+existing capability notice, while strict MCP and ACP launches fail. This
+normalization never acquires or substitutes managed pnpm, uv, or a JavaScript
+runtime, including after execution errors. Happier-owned bridges and managed
+package definitions retain their own runtime and installation flows.
+
+Checksum-pinned runtime archives that retain the full extraction root, including
+Lima, preserve contained tar symlinks on Linux and macOS in 0.3 development.
+The shared extractor validates the link graph before publication and refuses
+escaping targets with `archive-symlink-target-outside-root`. On Windows it
+refuses archives that require symlinks, consistent with its ZIP handling.
+
+Registry uv Agent installation uses Happier-managed uv. Its pinned release assets
+and publisher SHA-256 digests are
 owned by `packages/cli-common/src/agents/managedUv.ts`; acquisition uses the
 existing verified downloader, archive extractor, install lock and promotion
 owner, without a GitHub latest-release API request or system uv fallback.
@@ -270,6 +665,8 @@ priority.
 
 One request-scoped exception exists: `AgentCliSourcePolicy` (`packages/cli-common/src/agents/resolution.ts`). Passing `sourcePolicy: 'managed_only'` to the canonical resolver, install preflight, or `prepareAgentCliForRuntime(...)` restricts that single request to the managed install under its own `HAPPIER_HOME_DIR`: environment overrides, system/global installs and vendor recipes are ignored, and a retry may reuse a valid current managed install. It is a per-request argument, never a persisted or environment-configurable preference, because a composition that may run only what it installed itself (the temporary-computer Runner) must not be widened by the endpoint's environment. Such a composition passes the returned resolution unchanged into the launch through `buildAgentCliLaunchSpecFromResolution(...)`; resolving again at launch would let an override or system binary substitute itself between readiness and launch.
 
+The isolated-member launch path uses the same owner with `sourcePolicy: 'member'`. It ignores endpoint path overrides and inherited `PATH`, then resolves the member's declared user install locations or the managed install. The native member launch boundary qualifies that selected executable before launch, so a vendor-recipe Agent installed for the member can run without allowing an owner-private binary or configuration to substitute.
+
 Model Provider endpoints are not Agent executables. Provider discovery may use only the bounded detector and local-command declarations owned by the Provider contribution and the canonical local-services/runtime abstractions. An adopted local service is observed but never stopped or restarted by Happier. A Provider process started through the managed-local-service path is owned by that path; Provider code must not spawn `node`, package managers, or vendor commands directly. See [Providers](./providers.md#local-discovery-and-process-ownership).
 
 In current development source, vendor installers preserve the Windows process
@@ -277,6 +674,56 @@ environment's `Path` spelling; cloning that environment and replacing it with an
 empty `PATH` prevents executable resolution. Only POSIX recipes prepend user
 install directories. Windows recipes declare `powershell.exe` in their owning
 Agent plugins, which also supply the copyable installation guidance.
+
+In current development source (not yet released), Windows x64 CLI and hstack payloads carry
+`happier-service-launcher.exe`, the native task launcher described in
+[CLI architecture](cli-architecture.md), beside their executable; the npm CLI and stack packages
+carry it under the bundled cli-common package at `native/windows/bin/windows-x64/`. It is a
+release-time artifact built from `packages/cli-common/native/windows/service-launcher.cpp` by
+`scripts/pipeline/release/build-windows-service-launcher.mjs`. The CLI native Windows matrix
+builds and tests it before packaging; HStack and npm packaging consume their exact-source
+Windows artifact. The standard cli-common `files` inventory carries its native resource directory.
+The existing CLI build manifest records both the service launcher and the managed wrapper.
+Single-asset predecessors retain `runtimeAsset`; multi-asset payloads use `runtimeAssets`
+and the same integrity reader verifies each requested leaf. Ambiguous mixed shapes and
+repeated paths are rejected. Finalization refreshes every recorded native asset.
+
+Installed hosts never compile it, and source checkouts must run the build script before installing
+a Windows service. Runtime asset placement has one shared owner:
+`packages/cli-common/src/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.ts` and
+`runtimePaths.ts`. The CLI adapter at
+`apps/cli/src/packagedRuntime/assets/resolveCliRuntimeAssetPath.ts`, daemon tasks, relay hosts,
+and Stack consume that root. A `~/.happier/bin/happier|hprev|hdev` shortcut is a hardlink or copy,
+so it maps to the active payload under that shim's install home. The default `happier`
+shortcut follows that home's `default-cli-release-channel.json` (stable when missing); channel
+shortcuts and legacy aliases retain their own channel. Asset reads, packaged child entrypoints
+and launched-process identity share `resolveInstalledCliRuntimeRootPath`, which reads
+`current.version` through the existing install-layout owner to bypass Windows junctions and
+retains `current` for legacy installs. The process's private data home and ambient installation
+home do not redirect an already-launched shim. Bundled-plugin custody validates that selected
+payload against the same shim-owned installation. Loaded immutable versions retain their
+identity after channel/version pointers change; roots outside that installation and the configured
+installation still fail validation. A direct self-contained binary uses its own
+directory. Embedded Bun sessions use their already-admitted physical CLI root. Ordinary Node
+and Bun package execution uses the package asset. Windows hstack has no supported shortcut
+installer today, so a binary hstack resolves the launcher beside itself; a future Windows hstack
+shortcut must be added to that runtime-root mapping.
+
+## CLI GitHub release lookups (0.3 development)
+
+The CLI's `capabilities/cliUpdate/githubReleaseLookup.ts` owns demand-driven
+release metadata caching for Agent version views, dependency checks, managed
+installers and relay doctor checks within one process. Repeated Machine-agent
+refreshes share release facts for the configured installables update-check
+interval; concurrent requests share their HTTP operation. An exhausted REST
+budget blocks further requests to that API origin until GitHub's reported reset.
+Cancelling one observer leaves other observers' requests active.
+
+This owner adds no polling. Managed runtime update checks retain their existing
+launch-triggered policy and persisted cooldown. Relay doctor checks retain their
+existing explicit refresh and offline cache behavior. Separate daemon processes
+still have separate caches and can share one anonymous GitHub quota behind a NAT.
+These are development-source behaviors, not a claim of released availability.
 
 ## Installer GitHub authentication
 
@@ -289,6 +736,27 @@ The canonical request helpers live in `scripts/release/installers/install.sh` an
 `install.ps1`; website copies are generated by `release:sync:installers`.
 
 ## Installer state home
+
+In current 0.3 development source, `HAPPIER_FIRST_PARTY_INSTALL_HOME` selects the
+managed payload, shims, default-channel records and activation-lock home
+independently of private `HAPPIER_HOME_DIR` state. Dedicated enrollment uses this
+input for an Agent-readable, daemon-writable installation. The existing service
+installer retains that install home through service replacement and Updates;
+it is an installation input rather than an Account preference.
+
+In 0.3 development, managed Workspace Sync workers validate the executing CLI
+against the prepared guest's install home. Preparation and execution select the
+Mutagen release ring from the guest CLI's install path. The worker reuses the
+verified engine from that install home or acquires a missing engine under the
+guest user's `~/.happier`, which also holds Workspace Sync state and retained
+Copy-once baselines.
+
+Personal Linux separate-user setup writes the tools-only location to the private
+`install-layout.json`. CLI configuration reads it at the next process startup
+into `HAPPIER_MANAGED_TOOLS_ROOT`; tools and installed plugin code consume that
+single selection. It does not move first-party CLI payloads, shims or private
+daemon state. The existing elevated setup recipe owns creation of the external
+directory; startup reuses the generation store to stage retained plugin code.
 
 In current 0.3 development source, managed runtime custody accepts filesystem
 aliases of the same install parent, including symlinked homes, Windows junctions
@@ -313,7 +781,55 @@ The binary install directory can remain separate from an explicit data home.
 On Windows, `HAPPIER_NO_PATH_UPDATE` skips PATH changes only, not state-home persistence.
 This does not copy or migrate credentials from a previous data home.
 
+## Desktop component cleanup
+
+- **Desktop cleanup is implemented in development source, not yet released.** Machine settings ›
+  Terminal offers cleanup before app removal; success quits the app. The native owner excludes
+  running setup tasks and blocks new ones through shutdown. Windows NSIS/MSI removal invokes the
+  same `hsetup desktop uninstall` owner before deleting app files; updates preserve components.
+  Real Windows removal refuses a running Desktop app; quit normally and retry. Normal Quit waits
+  for active native setup or component removal, so it cannot abandon an in-flight helper.
+  Older NSIS installers can invoke a newer uninstaller in place during replacement without an
+  update flag. Those ambiguous in-place invocations preserve components; explicit in-place
+  administrative removal therefore needs the settings action or helper cleanup first.
+  Moving the macOS app to the Trash or deleting a Linux AppImage does not invoke Happier's
+  component cleanup in the current implementation: use the settings action first. macOS supports
+  bundle-contained helpers through `SMAppService`, but Happier currently uses external LaunchAgent
+  definitions and separately installed CLI files; app deletion does not run their cleanup owner.
+  Explicit `--uninstall-desktop-components` also requires quitting the app first.
+- `desktopInstallations.ts` records the native bundle identity and the actual state/install homes (including separate `HAPPIER_FIRST_PARTY_INSTALL_HOME`)
+  in the app's platform data directory before acquisition, then records the selected CLI executor.
+  `desktopResourceOwnership.ts` records creation and participating Desktop consumers beside CLI
+  roots and service definitions. Attribution and `managedBy` alone never authorize deletion.
+  Existing unclaimed resources remain user/legacy controlled; a standalone install relinquishes
+  its Desktop claim, while owner-controlled updates preserve it. Service claims bind the exact
+  definition, so an unrecognized replacement fails cleanup visibly.
+- Cleanup first invokes the installed CLI's capability-advertised Desktop service selector for
+  every recorded data home, then refreshes surviving launchers before removing any shared CLI.
+  The app's existing installation record saves that successful service-cleanup result before
+  deleting executables, so a subsequent record-write failure can be retried without reacquisition.
+  Only after those CLI children exit does the shared component uninstaller release CLI claims
+  and remove the last consumer's files.
+  Surviving services protect their CLI dependency. Scoped PATH cleanup uses the existing exposure
+  owner and retains entries for surviving CLI installations. Failed targets stay retryable;
+  successful targets are removed from the app's installation record. Credentials, settings,
+  sessions and other user data remain intact.
+- Older Desktop versions do not register consumers. Their legacy resources are retained without
+  an ownership claim; arbitrary older portable apps cannot be inventoried reliably. Do not infer
+  their absence from the new consumer list. Windows enterprise removal as SYSTEM cannot clean
+  another user's resources; perform cleanup as that user before removing the app.
+
+The private Electron evaluation app has no installed bundle identity or packaging contract; its
+cleanup action remains unavailable. Packaged Tauri Desktop owns the lifecycle described here.
+
 ## Desktop executable identity
+
+In current development source, desktop builds retain the full dev/preview semantic
+version in Tauri's app configuration, matching the updater feed on every platform.
+The Windows build pipeline sets the separate `bundle.windows.wix.version` numeric
+MSI version; converting the app version itself would make the updater offer the
+installed build repeatedly. Build preparation and bundle finalization use the same
+version projection in `scripts/pipeline/tauri/build-updater-artifacts.mjs`.
 
 Current development source configures `mainBinaryName` per desktop channel:
 `happier-desktop`, `happier-desktop-preview`, and `happier-desktop-dev`. These names
@@ -363,13 +879,43 @@ installer, checksum/version validation and executable resolution.
 Explicit repair uses the admitted `machines.capabilities.install`
 Action with `dep.computer-cua-driver`, sharing the native launch installer's
 retained `tools/computer-cua-driver/current` directory and executable validation.
-Discovery refuses a missing driver with `driver_unavailable`; opening the picker
+Discovery refuses a missing provider with `computer_provider_unavailable`; opening the picker
 does not install software. Installation remains with the admitted capability
 Action and the installable descriptor's required consent.
 The Computer picker and viewer re-read native grants and source/control facts
 after repair; successful installation alone never grants permission or input.
 `daemon/computer/driver/nativeTransport.ts` launches that installed absolute executable
 directly in embedded MCP mode; no system Node, package manager or second launcher is involved.
+The contained Agent Desktop trial adds `computer-agent-desktop` v1.0.2 through
+the same pinned-archive owner, with checksummed Linux, macOS and Windows archives
+for x64 and arm64. Its installed absolute executable speaks CLI JSON envelope
+2.5; it is never launched through npm. Sibling native helpers remain in the
+retained archive. Each selected source has a private temporary ref namespace,
+removed on close. Agent Desktop retains qualified snapshot refs for semantic
+element click/set-value; frame-only screenshots do not replace those refs.
+Agent Desktop 1.0.2's public CLI accepts clipboard text only in argv, which
+other local OS users can inspect. Its `--file-url` option copies a file reference
+rather than the file's text, and `batch` also takes JSON in argv. The native
+driver instead resolves an already available platform tool and writes UTF-8
+through stdin: `xclip` on the selected X11 connection, `wl-copy` on the selected
+Wayland connection, or `pbcopy` on macOS. It retains the selected desktop's
+environment and existing native-process settlement/close owner. It never
+installs a tool or falls back to another desktop. Missing tools and Windows
+(no qualified stdin adapter on this pin) retain `input_not_supported`.
+Existing typing and element set-value retain
+that argv exposure on this pin; use Cua for confidential text. Cua sends typing
+and clipboard text over its existing MCP stdin channel. Clipboard reads remain
+available for both drivers. These are development-source limitations.
+
+Machine-keyed Account preferences `computerUseByMachineId` enable providers and
+select a default (Cua when absent). The provider resolver admits each Computer
+Action once: explicit provider when supplied, otherwise the default, requiring
+it to be enabled and installed. Enabling installs through the capability Action
+before saving the preference. A missing/disabled explicit provider returns
+`computer_provider_unavailable` with its install hint. The existing driver
+factory consumes that decision; capture sources stamp the producing provider.
+An element action bound to another provider or an obsolete observation returns
+`computer_element_stale`; the agent captures again. Input approval is unchanged.
 Desktop connection/authentication/session variables are forwarded only on Linux.
 An explicit X11 connection receives `DISPLAY`; a selected Wayland connection
 receives its inherited `WAYLAND_DISPLAY`, runtime/session-bus environment and
@@ -382,10 +928,15 @@ raised by that line, and embedded status reflects the host process's Screen Reco
 Accessibility grants). The transport requires `initialize` to report exactly the pinned version. Accessibility-tree reads
 send `full_output: true`; since 0.37.0 the driver's default response omits the structured
 `elements` array and uses lower walk limits.
-On Linux, run the daemon in the intended X11 desktop session, with its `DISPLAY`
-and any required `XAUTHORITY` already set. A headless host needs an explicitly
-started X11 desktop, such as an operator-owned Xvfb fixture; installing the driver
-does not create one. The daemon captures its default display when constructing
+On Linux, run the daemon in the intended desktop session, with its `DISPLAY`
+and any required `XAUTHORITY` already set. When no display resolves, the existing
+Computer desktop owner lazily starts its managed Xvfb/D-Bus/accessibility desktop
+using the installed `virtual-display` recipe prerequisites. Both providers consume
+that same owner and environment; installing a provider does not install the recipe.
+The owner starts installed Openbox, or installed Fluxbox when Openbox is absent,
+with private window-manager configuration. Agent Desktop's native window proof
+requires a running window manager; bare Xvfb is insufficient for its window picker.
+The daemon captures its inherited default display when constructing
 the Computer routes, so exporting `DISPLAY` in a later CLI does not update an
 already-running daemon. The operator must reload that daemon with the intended
 desktop environment. Callers that supply `computer.targets.list.displayId` can
@@ -440,11 +991,35 @@ process sets `NODE_ENV=development`. This is a development/QA seam, not a releas
 The mirror must serve the publisher's unmodified archives, checksums and minisign signatures:
 the existing checksum and official-public-key verification is unchanged, with no environment key override.
 The vendor-owned, exact-version Mutagen engine follows its existing separate acquisition contract.
+Source-runtime stacks and shipped CLIs share its pin in
+`packages/cli-common/src/firstPartyRuntime/mutagenEngineArtifact.ts`, mirrored by the
+source-build policy `packages/cli-common/mutagen-engine.json`. Workspace Sync validates
+the selected manager/agent payload against that pin before broker startup; an older
+installed version triggers exact-version acquisition rather than running a mismatched
+engine. The Sync-wait engine is `0.18.1-happier.12`, published from fork commit
+`bee29cad5c61b10e129d9f03e25c86a00f5d7925` with signed checksums for all five policy
+targets. Separate install homes acquire it independently, using fixed
+`https://github.com/<owner>/<repo>/releases/download/<pinned-tag>/<asset-name>`
+URLs. Windows uses the published ZIP; Linux and macOS use TAR.GZ. The acquisition
+owner does not request GitHub REST metadata or consume its anonymous shared-IP
+quota. The existing Minisign signature, archive SHA-256, payload and commit
+validation remain unchanged; no GitHub token is needed. Both the controller and
+the receiving Machine's agent must use the same version and build identity;
+updating only the controller does not update a running receiver. See
+[Workspace-sync handoff rollout](compatibility.md#workspace-sync-handoff-rollout).
+
+Workspace Sync acquisition and retained private-worker recovery run as optional
+background startup work. Ordinary daemon composition returns while they are pending;
+settled engine failure publishes `engine_unavailable`. The sidecar's existing startup
+deadline includes artifact resolution. Transfer admission, handoff input reads and
+ingress await that same private recovery before consuming captured execution state;
+stop drains the same startup work before releasing runtime resources.
 
 ## Internal workspace packages
 
 In 0.3 development, `apps/stack/scripts/provision/.bun-version` is the single
-Bun build/provisioning version owner, currently 1.4.4. This includes the
+Bun build/provisioning version owner, currently 1.4.4. The shipped 0.3 CLI does not use
+Bun (see "Bundled Node runtime"); server, relay and helper binaries still do. This includes the
 [GHSA-26q8-h657-pf84 TLS trust-store correction](https://github.com/oven-sh/bun/security/advisories/GHSA-26q8-h657-pf84);
 standalone executables compiled with an affected Bun must be rebuilt.
 CI setup reads that file; managed Lima
@@ -457,9 +1032,14 @@ The shared `resolveBunCompilerCommand` owner checks the selected executable's ac
 version against this file before every standalone compile, including Prisma migration
 support and directly invoked Bun build runners. Callers that omit `repoRoot` use
 the compiler module's checkout root, independent of their working directory.
-`HAPPIER_BUN_PATH` selects an
-executable, but does not waive the pin. A mismatch fails with the required and
-observed versions; install or select the pinned compiler and rebuild. Isolated
+`HAPPIER_BUN_PATH` selects an executable strictly and does not waive the pin.
+Without that override, a matching PATH Bun wins; if its version differs, the
+compiler selector checks existing user Bun executables under `HOME/.bun/bin`,
+`USERPROFILE/.bun/bin`, then `BUN_INSTALL/bin`, and uses the first pin match
+(`bun.exe` on Windows). Exact compiler paths supplied by callers, including a
+build runner's own executable, remain strict. If no candidate matches, the
+existing mismatch error reports the required and observed versions; install or
+select the pinned compiler and rebuild. Isolated
 QA build recipes must acquire the archive for that version rather than reuse an
 unversioned `bun.zip` without checking its contents.
 
@@ -471,13 +1051,86 @@ when native prerequisites are absent, and verifies `cc`, `c++`, `make`, `ar`, an
 Go and ripgrep; already ready hosts skip installation. Source dependency bootstrap
 installs the exact, integrity-checked pnpm version from the root `packageManager`
 pin after synchronization through `scripts/ci/setup-pnpm.mjs`.
+On macOS, setup also verifies the published switch entry for that version. If
+older pnpm left its native promotion incomplete, setup runs the pinned package’s
+installer and verifies the entry directly before reporting readiness.
 The controller streams that installer and the package's `rust-toolchain.toml`
 pin to the selected SSH account, including after `--create-user`; Rust installation
 runs without elevation and adds no mobile or WASM targets. A ready pinned compiler
-is reused. Run native addon builds from `packages/iroh-native` so Cargo selects
-that package's toolchain pin, with its user-local Cargo bin directory on `PATH`.
+is reused. The native addon builder runs Cargo from `packages/iroh-native` so
+Cargo selects that package's toolchain pin. It appends the provisioned user
+Cargo bin directory to the child path while preserving existing path precedence
+and Windows `Path` spelling; this does not install a compiler during construction.
 Worker source mirrors exclude Iroh's `native/` and `native-test/` outputs so a
 later synchronization barrier preserves the worker's architecture-specific addon.
+
+The 0.3 native release profile uses panic unwinding. The native lifecycle JSON
+boundary catches operation panics before they cross the C ABI and returns the
+existing typed `unavailable` error, with a fixed message that omits the panic
+payload. Safe Rust lifecycle entries use that same boundary. Optional Iroh
+failure can therefore settle through the caller's existing unavailable path
+without terminating the daemon. This does not recover poisoned lifecycle state;
+a later explicit restart recreates that process-local state.
+
+In 0.3 development source, the same builder (`buildNodeAddon`, which calls
+`buildSessionHolder`) also builds the per-Session holder executable from
+`packages/iroh-native/rust/happier-session-holder` and stages it beside the addon
+as `native/happier-session-holder.<platform>-<arch>[.exe]`. It is one cargo
+workspace member with no new crates (libc, serde_json, windows-sys are already in
+`rust/Cargo.lock`). The holder's own cargo invocation adds
+`-C target-feature=+crt-static` for `*-linux-gnu` and `*-windows-msvc`, so the
+executable needs no glibc or MSVC runtime in the target; `--musl` builds are static
+by default and macOS links libSystem. The addon build never receives that flag.
+The holder ships through the addon's existing path: the package `files` entry,
+the CLI payload copy of `node_modules/@happier-dev/iroh-native/native`, the per-target
+pruning in `finalizeRuntimeArtifactPayload.ts`, macOS signing of every Mach-O in
+the payload, the payload checksums and minisign signature, and the Cargo.lock
+release evidence. Source runtimes retain it with the addon. The runtime resolver is
+`resolveSessionHolderExecutablePath` in `src/nodeNative.ts`. Every build also ships the
+holders for Session execution targets (Linux containers and sandboxes driven through a
+Machine provider, whatever the host OS): `buildSessionTargetHolders` cross-builds
+`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` with the toolchain's own
+`rust-lld` (no C cross toolchain) into `native/targets/happier-session-holder.linux-<arch>-musl`
+(pruning keeps both in every payload; `resolveSessionTargetHolderExecutablePath`), and
+`stageProcessCustodyTargetRuntimes` cross-builds the Go helper static for both
+(`tools/unpacked/targets/happier-process-custody.linux-<arch>`, called by the payload
+builder and source runtimes). The two musl standard libraries come from the Rust
+toolchain owner (`ensure-rust-toolchain.mjs`, platform `session-targets`). The holder is a required
+part of every build: an Agent launch on a build without it is refused with the typed
+`session_holder_unavailable` error; nothing spawns an Agent without its holder. Source
+checkouts get it from the one CLI source native preparation (`prepareNativeCustody` in
+`apps/cli/src/test-setup.ts`, used by test setup and dev-target validation), which builds
+the Go process-custody helper and then the holder through this builder. Each is ready
+only when its recorded input identity (the holder: crate sources and manifest, workspace
+manifest and lock, Rust pin, target and flags, `readSessionHolderInputIdentity`) and its
+output digest match (`isPublishedNativeArtifactCurrent`, records in
+`apps/cli/.project/tmp/`), never because the file exists. Source-only test collection
+leaves compilation to the executor's public preparation (a CLI Vitest command run from
+`apps/cli`). On Linux workers, admission checks that preparation before starting Vitest.
+If the inputs changed while the run waited, the executor releases its validation reservation,
+uses the same fingerprinted preparation, and requests admission once more. Concurrent runs
+share the publication. If inputs become stale again, test setup reports the stale path.
+The holder uses the Go helper for Windows Job membership, peer identity, the secure pipe
+relay, and confined file operations. The CLI release
+matrix has no musl target yet, and Windows payloads have no Authenticode signing,
+for the holder as for every other CLI native file.
+Resource-bound Machine sandbox targets consume these same Linux target
+artifacts, or a matching macOS controller's published Darwin holder and custody
+helper, without enrolling a guest daemon. Their Session holder can use the
+provisioner's native stream or its admitted SSH bootstrap carrier. SSH shares
+the existing credential materializer, host-key decision and row-scoped trust
+record; observing a key does not approve it. The channel is non-PTY and byte
+preserving, and the existing Session target lifetime closes it. This adds no
+system Node/package-manager requirement. Agent CLI placement shares the native
+payload owner's ELF/Mach-O interpretation and the Agent install owner's target
+release or vendor recipe. The custody helper holds the Session's existing
+`.live` file lock through Agent execution on Linux and macOS; no guest `flock`
+installation is required. Target MCP uses that staged helper for kernel peer
+identity and the holder's single Agent-tree predicate; Darwin ancestry comes
+from the helper's process census. These are 0.3 development source contracts,
+separate from real-provider qualification. Darwin native compilation and the
+real macOS guest journey require the corresponding toolchain and host during
+release validation.
 Apply changed exclusions to existing mirrors through the routing producer's
 `dev-targets sync-service start --detached`; ordinary flushes use the existing
 project's rules.
@@ -502,17 +1155,34 @@ nested export conditions) do not determine runtime health: some published
 dependencies omit those files. Executable targets and dependency versions remain
 required, as do first-party declared output files, including declarations.
 
-Publication has two explicit modes. Live source-dev refreshes keep each physical consumer package directory mounted, publish complete files with `package.json` last, retain prior targets for in-flight module resolvers, and roll back already-published files if a later replacement fails. The shared publisher replaces a consumer workspace symlink or junction with a private directory rather than publishing through it into producer inputs; failed publication restores the link. Stack's live copier preserves links to the canonical source workspace, while explicit artifact publication detaches them into physical packages. Artifact publication is selected by npm `prepack` or `--artifact` and prunes retained targets so obsolete generations cannot enter a tarball. Both modes use the package build owner's content record to admit current `dist` outputs, including source additions and deletions, build inputs, compiler identity, and declared output bytes. Health checks require every current source runtime file to match but deliberately allow extra retained targets in live trees.
+Publication has two explicit modes. In current 0.3 development, live preparation preserves consumer symlinks or junctions to the canonical workspace producer, including its `happier-source` exports and package-manager-owned dependency links. Exact reconciliation (`pruneStale`) does not change that source authority. Physical live copies keep their package directory mounted, publish complete files with `package.json` last, retain prior targets for in-flight module resolvers, and roll back already-published files if a later replacement fails. Links to other trees are detached before private publication, so preparation never writes through them into producer inputs. Artifact publication, selected by npm `prepack` or `--artifact`, detaches canonical workspace links too and prunes retained targets so obsolete generations cannot enter a tarball. Both modes use the package build owner's content record to admit current `dist` outputs, including source additions and deletions, build inputs, compiler identity, and declared output bytes. Health checks accept canonical workspace manifests and require current runtime targets and dependencies; physical live trees may retain extra targets.
 
 Public npm/SDK publication retains the workspace package-build owner, dependency
 graph admission, captured package inputs, compiler state, currentness records and
 publication locks. Strict packing/publishing still requires checked declarations
-and valid runtime outputs. The public CLI package keeps CommonJS/ESM exports with
+and valid runtime outputs. In current 0.3 development, every workspace package
+build, including strict builds, compiles from the same private input capture.
+Successful output is published with that capture's input identity even if authored
+source changes during compilation. The next preparation rebuilds stale output;
+there is no workspace trailing compiler pass or drift fallback to older output.
+Installed dependencies are shared with the capture, so a dependency writer that
+overlaps compilation still rejects the candidate before publication. Plugin UI
+manifest preparation uses the same canonical writer inside the package's private
+capture, so the serialized manifest and compiler share its authored inputs.
+The public CLI package keeps CommonJS/ESM exports with
 matching declarations. Its strict native compiler emits the checked declaration
 graph once; pkgroll bundles that graph into public CommonJS/ESM declarations,
 with internal aliases resolving inside the checked graph rather than reopening
 TypeScript source. Pkgroll remains an npm-publication tool, not a prerequisite
 for native executables or source QA.
+
+Explicit workspace preparation through `ensureWorkspacePackagesBuiltCli.mjs`
+refreshes the controller checkout as well as every configured dev-target replica
+before returning success. Each checkout uses the same package-build currentness
+and publication owner for its own ignored outputs; worker preparation does not
+replace controller preparation. Unchanged outputs are reused. Source-runtime
+resolution continues to use authored workspace exports independently of this
+finite preparation command.
 
 Remaining workspace dist consumers share build-mode selection and compiler
 arguments through `packages/cli-common/workspaceChildBuildEnv.mjs`, including the
@@ -533,9 +1203,86 @@ first-party source. Native CLI construction and retained source QA share the ent
 authority in `packages/cli-common/sourceRuntimeEntries.mjs`: CLI exports/imports,
 bundled plugin daemon entries and declared Agent runner leaves join one esbuild
 graph. Native code construction rejects first-party dist/generated runtime inputs.
-Bun compiles a launcher that loads the emitted physical ESM graph from its own
-payload. It does not run pkgroll, the public declaration compiler, or a prior
-CLI dist build.
+The `happier` executable that loads the emitted physical ESM graph from its own
+payload is built as described in "Bundled Node runtime" below. Construction does not
+run pkgroll, the public declaration compiler, or a prior CLI dist build.
+
+### Bundled Node runtime
+
+In 0.3 development, the shipped CLI, daemon and Session host run on Node, not Bun
+(owner ruling 2026-11-14). `packages/cli-common/src/componentArtifacts/nodeSingleExecutable.ts`
+builds `happier` (`happier.exe`) as a Node single-executable application for each CLI
+target; `buildCliBinaryArtifactCodePayload` calls it in place of the former Bun compile:
+
+- The Node version is the repository's `.node-version`, the same runtime CI and
+  development use. The module pins the SHA-256 of each official release asset for that
+  version (`node-vX-{linux,darwin}-{x64,arm64}.tar.gz`, `win-x64/node.exe`); a version
+  without digests fails the build. Verified binaries are cached by digest under the
+  checkout's `node_modules/.cache/happier-node-runtime/`.
+- The build host must match the target (as for the native support payload). The
+  official binary is copied, stripped on Linux, and the embedded main is injected with
+  `postject` (Node 24 has no built-in `--build-sea`). macOS output is ad-hoc signed;
+  release signing re-signs it with hardened runtime and the JIT entitlement above.
+- The embedded main accepts two forms with Node semantics:
+  `happier [--no-warnings] [--no-deprecation] <absolute .js|.cjs|.mjs> ...args` runs that
+  script (CLI children, Claude hook forwarders, relays), and `happier ...args` runs the CLI
+  from `package-dist/` beside the executable. Its `execArgv` already applies the two flags.
+
+The Node package's `bin/happier.mjs` validates bundled dependencies and
+imports the selected runtime in the same process, preserving the invocation
+path and arguments. That launcher uses the invoking Node's warning settings.
+The standalone executable applies its embedded flags at its own entrypoint.
+
+Packaged and source Node CLI invocations that load the command graph enable the
+V8 compile cache by default, including daemon startup and the Session host.
+The default directory is `cache/node-compile-cache` under the active Happier
+Home. On POSIX the CLI gives the identity cache directory owner-only permissions.
+Windows uses the Home directory's inherited access controls. Operators can set
+`NODE_COMPILE_CACHE` to choose a directory or `NODE_DISABLE_COMPILE_CACHE=1` to
+disable caching. If cache initialization fails, the CLI reports
+`HAPPIER_COMPILE_CACHE_UNAVAILABLE` on stderr and continues startup.
+- Runtime selection: `resolveHappierScriptRuntimeCommand` in
+  `packages/cli-common/src/agents/managedJavaScriptRuntime.ts` returns the running Node
+  executable, including the single executable, for Happier-owned scripts; apps/cli reaches
+  it through `resolveJavaScriptRuntimeExecutable`. The managed JavaScript runtime download
+  is therefore no longer needed for Session spawn or Claude hook forwarders. It remains
+  for third-party npm-installed Agent CLIs, which need a binary named `node` on `PATH`
+  (`resolveJavaScriptRuntimeCommand`, `resolveJavaScriptRuntimePathEntries`).
+- Official Linux Node binaries require glibc 2.28 or later.
+
+The 0.3 CLI bootstrap adds Node's system CA certificates to its existing
+TLS defaults before command dispatch, including daemon startup. HTTPS and
+WebSocket clients using Node's defaults share those roots and keep Node's
+certificate and hostname verification. The bundled runtime reads the Linux
+OpenSSL trust store, macOS keychains, or Windows certificate stores. The
+default roots also retain certificates supplied through `NODE_EXTRA_CA_CERTS`
+at process launch. Externally supplied Node runtimes need
+`tls.setDefaultCACertificates` for this behavior.
+
+Checkout Stack entrypoints use the same authored workspace resolver. In current
+0.3 development, successful `localSourceRuntimeBootstrap.mjs` registration owns
+that entrypoint's workspace imports, so its ordinary commands do not prepare or
+publish workspace `dist`. Entries using compiled dependencies retain their
+existing bundled-workspace preflight. Component build and publication commands
+still prepare their required outputs through the canonical build owner, and
+emitted product children retain their own runtime imports.
+
+That checkout tooling (`apps/stack/**`, `scripts/workspaces/**`) runs live, but
+the product package modules it imports (`packages/**`, and `apps/**` outside
+`apps/stack`) load at the checkout's committed revision:
+`apps/stack/bin/localToolingPackagePin.mjs` keeps every module URL but replaces
+the bytes of a module that differs from HEAD with HEAD's, so another lane's
+half-landed package edit cannot break `stack start` or a reload. Source-runtime
+registration installs that same pin before loading workspace modules or tsx,
+including when a tooling child inherits the raw source-runtime preload before
+the Stack bootstrap. A process registers the pin once, even when a namespaced
+TypeScript loader re-imports source registration, so its load hook always stays
+below tsx. Product entrypoints remain outside tooling pin scope. When HEAD moves,
+the controller writes HEAD's bytes of every module the checkout changed, then
+HEAD's blob manifest, into the Git-ignored `.happier-tooling-pin/`, which the
+source mirror carries to execution hosts.
+`HAPPIER_STACK_TOOLING_PACKAGES=live` (test entries set it for their children)
+loads the checkout's packages instead.
 
 These two emitters and their bundled executable sidecars also share the output
 policy in `sourceRuntimeEntries.mjs`. esbuild removes whitespace and ordinary
@@ -545,6 +1292,94 @@ named stack frames and emitted file/line/column locations. This avoids widening
 whole V8 Script source strings for Unicode comments or raw template text. esbuild
 does not escape Unicode regular-expression literals; first-party regex owners
 use equivalent Unicode escapes to keep those source graphs Latin-1-safe.
+
+In 0.3 development, retained source server and daemon builds always emit linked
+external source maps for their main executable graphs, split chunks and daemon
+sidecars. Main graphs and native preparation helpers resolve workspace exports
+with `happier-source`, so captured workspaces need no installed `dist` products.
+Maps embed the captured TypeScript source text, which remains available
+after the temporary input view is retired. They share the runtime's retention,
+read-only publication and emitted-byte identity. The existing build-input
+fingerprint includes the emitter, so preparing current source replaces an older
+unmapped candidate; an already selected runtime stays pinned until its normal
+reload boundary.
+
+In current 0.3 development, source-bundle phase diagnostics separate reuse/adoption
+from host admission, then time entry preparation, main esbuild, Plugin resources,
+Plugin UI, author packages, runtime resources, identity, probe and publication.
+Failed emission records the interrupted phase and elapsed time. Remote preparation
+and narrow Stack-command failures include redacted worker output and the exit
+outcome, preserving the failing file and compiler or loader diagnostic.
+Source reloads retain these diagnostics, including author-package output and
+forwarded remote worker phases, in their existing `logs/run.reload.*.log`.
+
+Source daemon command-load probes share their enclosing preparation or recovery
+request's cancellation and add no separate default deadline. Installed CLI dist
+integrity checks retain their existing timeout contract.
+
+In current 0.3 development, revision-pinned and source-snapshot daemon bundles
+copy their emitted external dependency closure into the bundle, including runtime
+and peer dependencies. Packages are copied once per physical installed package;
+version and peer edges resolve within the capture. This closure contributes to
+the bundle identity. Agent children and plugin/runner entries therefore load
+captured first-party code and captured external packages. Shared checkout source
+or dependency publications cannot refuse a new Session on these bundles; an
+explicit reload selects a replacement. Existing bundles need one reload to adopt
+this capture behavior.
+
+Live source-development CLI/daemon readiness checks the installed dependency publication
+captured in `source-bundle.json` before probing or launching its selected graph.
+In current 0.3 development, new daemon captures also record the installed package
+closure selected by their emitted external imports, including executable sidecars.
+The daemon author-input owner (`source_author_inputs.mjs`) supplies the same
+installed-file walker for this runtime closure, following installed runtime and peer
+dependencies rather than compiler or unrelated workspace module roots. A completed
+dependency refresh outside that closure (for example UI-only wiring or a Metro
+patch) leaves the retained CLI launchable. Runtime file identities use cached
+content digests, so replacing identical files or changing their timestamps during
+an unrelated install does not invalidate the CLI. Author-build identities keep
+their existing metadata proof. Changed or removed closure inputs still
+require reload. Finite build/publication checks retain the installation-wide
+identity; server and Expo preparation are unchanged. Older captures without a
+runtime closure retain the installation-wide launch comparison.
+An unavailable publication record, changed runtime closure, or older capture
+without its publication locators returns `SOURCE_RUNTIME_RELOAD_REQUIRED`, with
+phase `dependencies` and `retryable: false`. Reload the Stack from current source
+to prepare and select a new graph. The refusal preserves the selected runtime;
+it does not automatically restart the Stack. This development-only check reads
+the existing preparation identity on launch demand and adds no background watcher.
+A completed reinstall with the same content identity remains launchable even when
+its install generation changed. Current captures recheck the runtime closure on
+that generation change, since an unchanged dependency manifest can still have a
+different installed layout. Bundle preparation invalidates its retained result
+on a generation change and resolves imports again through their importer.
+Launch waits for an active refresh through the
+dependency preparation owner's existing cancellable lock-release wait, then
+checks the completed content identity. An interrupted, unfinished publication
+remains unavailable and requires explicit reload after dependency repair.
+Reading the selected record for recovery does not perform this check: explicit
+reload can inspect and replace older captures that predate the publication locators.
+The daemon's existing source-launch preflight returns the same refusal before
+starting an Agent child. Its spawn result retains `SPAWN_FAILED` and carries
+`launch_error.code: SOURCE_RUNTIME_RELOAD_REQUIRED` with the reload instruction.
+Existing child-exit diagnostics remain available for failures after launch.
+
+Checkout source-dev Agent launches do not build or publish workspace `dist`.
+The source child resolves every first-party workspace import through the
+workspace source hook (`registerSourceRuntime.mjs`), which refuses `dist`
+targets, so a stale or uncompilable checkout dist is not part of its runtime.
+The daemon's launch preflight checks the installed runtime dependency identity
+above and, for a child running from an admitted flat copy, that copy's recorded
+outputs. Bundled Plugin loads from a retained flat copy use the same admission
+check. `syncSharedDepsForDev.mjs` remains the explicit developer command.
+
+Workspace package fingerprints consume their installed runtime dependency bytes,
+compiler installation and workspace/external type inputs through the existing
+installed-input identity owner. The complete lockfile and workspace policy file
+are installation inputs, rather than inputs to every package build. External
+development and peer dependencies contribute TypeScript and JSON inputs through
+logical dependency paths, so a pnpm JavaScript-only patch relocation with
+identical type inputs does not rebuild unrelated packages.
 
 Retained source daemon bundles also compile bundled Plugin UI graphs through
 `prepareSourcePluginUiArtifacts.mjs`, the same SDK compiler/inventory owner used
@@ -557,6 +1392,21 @@ projection; genuine integrity mismatches still fail closed. Bundle reuse and
 pending source preparation share the compiler/inventory input list, including
 the UI package metadata, so correcting these inputs can resume preparation.
 
+Retained source server and daemon bundles build the Iroh Node addon through
+`packages/iroh-native/scripts/build-node-addon.mjs` from their captured Rust
+workspace and pinned toolchain inputs. The JavaScript loader resolves the
+physical addon under that bundle's `iroh-native/native` directory, never the
+live worker mirror. Native inputs and emitted bytes participate in runtime
+identity and reuse checks. Cargo intermediates share an
+`iroh-cargo-target/source-runtime/<native-input-digest>` partition beside the
+runtime output directories, outside the watched checkout and completed
+read-only bundles. Source-runtime construction owns this cache location;
+the standalone addon command retains its `CARGO_TARGET_DIR` override.
+Each completed bundle retains its own addon file, so another build cannot
+replace a running bundle's bytes.
+`source-bundle.json` identifies the runtime root and captured input digests;
+the retained addon can be checked with SHA-256 at that root.
+
 Retained source daemon bundles build the first-party process-custody helper and,
 when CLIProxyAPI is bundled, its managed wrapper from captured current Go source
 through their existing native staging owners. They do not borrow a checkout's
@@ -568,26 +1418,60 @@ asset-integrity checks. Go source diagnostics use the existing drift classifier,
 so correcting a failed native build resumes pending preparation; configuration and
 OS errors still fail fast. Installed vendor tools retain their lifecycle.
 
+The development CLIProxyAPI companion embeds SDK v8.0.80 and builds with Go
+1.26.10, selected by its managed-runtime `go.mod`. Catalog generation projects that
+SDK version into the wrapper health identity and plugin compatibility catalog;
+notices are generated from the compiled dependency closure, including published
+module replacements. Machines run the staged native companion without a runtime
+Go installation. Updating this companion requires the ordinary daemon/runtime
+reload to load the new executable; source validation alone does not reload it.
+
 Native server construction resolves `main.light.ts`, `main.ts`, and the packaged
 migration entry through that same source export owner. Bun bundles the authored
 graph directly, including the Iroh JavaScript loader; binary construction and
 support discovery do not prepare workspace dist. Server support owns generated
-Prisma clients, query and migration engines, Sharp assets, and the exact-target
-Iroh addon with its package metadata. The server Sharp projection resolves each
+Prisma clients, the migration tool, Sharp assets, and the exact-target Iroh addon
+with its package metadata.
+The server runs Prisma 7: each generated client carries its query compiler as
+embedded WASM and reaches the database through a JavaScript driver adapter, so
+there is no per-target query-engine library, `binaryTargets` list, or
+`PRISMA_QUERY_ENGINE_LIBRARY`/`TOKIO_WORKER_THREADS` setting. Support stages the
+default client from `.prisma/client` beside the server's resolved `@prisma/client`
+(`apps/server/scripts/prismaInstallLayout.mjs`), that package's dependency
+closure (`@prisma/client-runtime-utils`), and the generated SQLite/MySQL clients;
+each payload client must contain `query_compiler_fast_bg.wasm-base64.js`.
+`happier-server-migrate` (PostgreSQL, PGlite, MySQL) runs a Bun-compiled Prisma
+6.19.2 CLI with its schema engine (`c2990dca`), declared by the server as the
+`prisma-migrate-cli` alias: the Prisma 7 schema engine applies a PostgreSQL
+`migration.sql` statement by statement rather than as one implicit transaction,
+which breaks migrations using `ON COMMIT DROP` temporary tables and loses
+whole-file atomicity. That CLI reads the URL from the schema, so support stages
+the migration schemas with `url = env("DATABASE_URL")`
+(`prepareFullRuntimeMigrationSchema.mjs`); the server's own schemas stay URL-less.
+Source tooling uses the same migrator through one owner,
+`apps/server/scripts/prismaMigrateCli.ts`: `migrate:deploy` (the Docker image's
+`RUN_MIGRATIONS` entrypoint and hstack), the DB-contract templates, and the
+`migrate`/`migrate:reset` authoring scripts. It migrates an OS-temp copy of the
+schema with the URL line and points the CLI at the real migrations directory, so
+nothing is written into the source tree. This is a transition (owner decision
+2026-11-17): it ends, together with the alias and the URL staging, once Prisma's
+own migrator applies a migration file as one transaction again, which
+`prismaMigrateCli.postgres.dbcontract.spec.ts` checks.
+The server Sharp projection resolves each
 package from its actual consumer, including the server's installed Sharp version
 for foreign-target acquisition, then stages one adjacent native/libvips cohort.
 The Bun server builder selects Sharp's public CJS entry and redirects only its
 actual native addon import to that staged file. Sharp retains its own platform
-selection, CPU checks, and error reporting; package-JSON autoload stays disabled.
+selection, CPU checks, and error reporting. Package-JSON autoload is enabled for
+the server executables, as for the CLI binary: the Prisma 7 runtime loaded from
+the payload requires the exports-only `@prisma/client-runtime-utils`, which a
+standalone Bun executable resolves only with package metadata.
 Optional foreign-platform native imports stay virtual until selected at runtime;
 guarded libvips resolution hints remain external so unselected platform libraries
 are not embedded in the server executable.
 The thin CLI continues to load its physical source graph and uses its existing
-runtime dependency vendoring and target acquisition owners.
-Only the thin CLI launcher enables package-JSON metadata loading so the physical
-graph can resolve exports-only native packages beside itself. CLI dotenv and
-bunfig autoload remain disabled; working-directory package metadata does not
-replace the physical importing package's resolution authority.
+runtime dependency vendoring and target acquisition owners; its executable is the
+bundled Node runtime, so no Bun compile option applies to it.
 Standalone compiler defaults come from `DEFAULT_BUN_COMPILE_OPTIONS` in the
 existing compiler owner. The ordinary compiler and both Sharp/Prisma build
 adapters disable implicit project `bunfig.toml` loading, preventing local preload
@@ -597,6 +1481,11 @@ Server typechecking and public npm/SDK declaration tasks remain separate.
 Explicit web artifact construction and source QA share
 `build_source_web_ui.mjs#withSourceWebUiInputs`. It compiles authored plugin UI
 through the SDK compiler and existing inventory generator into private inputs.
+In 0.3 development, artifact reuse follows executable UI inputs and the artifact
+compiler; the evaluated manifest value is fingerprinted separately. App-provided
+external modules and declaration-inventory dependencies do not invalidate
+unchanged artifact bytes. Retained input membership is rediscovered when its
+compiler or graph policy changes.
 Preparation first captures the authored UI, workspace and build-tool inputs via
 the source build owner and existing `captureBuildInputFiles` primitive. Plugin
 compilation and finite Metro exports consume that same copied input view;
@@ -617,7 +1506,12 @@ While serving source, Metro's existing batched file-map changes trigger that
 same producer for bundled-plugin and compiler inputs. The workspace input
 owner supplies source/dependency membership, including added source files;
 generated inventory assets do not trigger another preparation. Pending edits
-share serialized preparation. The inventory producer materializes each distinct
+share serialized preparation. Bundle and artifact requests await the source
+changes already observed by this owner, including input discovery and compilation,
+before admitting the selected inventory. A reload during preparation therefore
+consumes its successor instead of keeping the previous graph in an HMR-disabled
+tab. Routine source saves require no explicit preparation command.
+The inventory producer materializes each distinct
 plugin byte graph once, using the canonical file-set digest, and does not rewrite
 unchanged assets. Completed or failed compiler invocations remove their own
 `.happier-plugin-ui-stage-*` scratch, including generated tooling and temporary
@@ -625,16 +1519,26 @@ manifests. That existing staging prefix is excluded from Metro's crawl, so
 retiring it cannot race Metro's fallback directory watcher.
 Live refresh materializes the candidate's verified assets under the consumer's
 content-addressed `artifacts/` root after Metro's initial watcher is ready. The
-inventory producer assembles each first missing subtree under the excluded
-staging prefix and renames the complete subtree into place. This prevents the
-fallback watcher's directory-listing/watch-attachment gap from losing newly
-created descendants; existing identical files retain their paths and mtimes.
+inventory producer atomically publishes complete new subtrees and individual
+updates; existing identical files retain their paths and mtimes. A populated
+subtree can arrive as a directory-only notification on macOS, so the native
+watcher must enumerate its children through the existing file-event handler.
+The patched fallback watcher attaches before listing new directories.
 Admission checks file existence, lexical and real project/watch roots, blocklist
 and indexed extensions before waiting for Metro's file map. An
 unindexable candidate reports `plugin_ui_inventory_unindexable` with its inventory
 and asset path, preserves the serving inventory and releases the refresh queue
 for subsequent source edits. An admitted candidate waits on Metro's existing
-file-map change events until every asset is indexed before atomic publication.
+file-map change events until every crawl-dependent asset is indexed before atomic publication.
+In current 0.3 development, locale bundles consume the canonical locale store
+directly for resolution and transformation, including Metro's transform hash.
+They do not wait for the file map: CI Metro has no watcher, and another source
+preparation can publish a new locale map after its initial crawl.
+Bundle and artifact-asset requests consume the admitted last-green inventory
+while a background refresh runs; they do not wait for that refresh queue.
+Plugin compilation runs only for changes in its compiler, declaration or artifact
+inputs. Locale and other source-asset changes use the same preparation queue and
+asset publishers while retaining the Plugin UI inventory.
 Bundle and artifact-asset requests also use that readiness check for inventories
 published by warm-start or explicit one-shot preparation, including Expo's
 `/assets?unstable_path=...` route. Ordinary image requests do not read the plugin
@@ -683,39 +1587,48 @@ Stack dispatches dev/mobile to their component preparation owners before any
 global workspace publication. Explicit package artifact preparation retains its
 dist and declaration prerequisites.
 
-In 0.3 development, dependency refresh inventories recorded pending source starts,
-Stack runtimes, retained server/daemon processes, and Expo consumers of the
-installed tree before changing dependencies. Pending/runtime registration uses
-the existing dependency reader lease; the writer cannot miss a newly registered
-consumer. A live pending start refuses mutation with
-`HAPPIER_DEPENDENCY_STACK_START_IN_PROGRESS` before dependency admission is withdrawn;
-retry after its service readiness check completes. Runtime-state publication
-keeps that same pending marker until readiness or failure cleanup. Worker source
-tests and typechecks wait for a foreign pending start, releasing both dependency
-custody and its writer-priority ticket before awaiting that existing transition.
-They recheck freshness under the original lock afterwards. An owning start
-retains the explicit refusal rather than waiting for itself. Running
-runtimes and retained server/daemon processes do not block refresh or retain an
-indefinite reader lease. After a successful refresh, output and dependency
-readiness record their Stack names as `stacksNeedingRestart`; owners restart
-those Stacks at their next boundary.
-The consumer barrier lives in `apps/stack/scripts/utils/proc/dependency_consumers.mjs`.
-It may stop only Expo consumers
-owned by the calling Stack, using that caller's identity. A serving consumer
-owned by another Stack rejects the refresh with
-`HAPPIER_DEPENDENCY_METRO_RESTART_REQUIRED` before any consumer is stopped or
-dependency admission is withdrawn. The owning Stack must be stopped explicitly
-before retrying; discovering its PID state does not grant termination authority.
+In 0.3 development, `apps/stack/scripts/utils/proc/dependency_refresh.mjs`
+owns dependency readiness. Remote bootstrap, Stack startup, the dev reload
+coordinator and local validation refresh mismatched install inputs with
+`pnpm install --frozen-lockfile`, in place under the existing refresh lock.
+Finite admitted builds and validations share dependency reader custody for their
+consumption lifetime; source-runtime preparation also protects module evaluation.
+A refresh excludes new readers and waits for admitted readers to leave before
+writing. Resource admission happens before reader custody, and prerequisite
+repairs happen before consumption. Installer children inherit the writer's
+custody so their own prerequisite loading and repair can proceed. Turbo forwards
+that custody through its existing build-environment transport.
+Pending source starts and foreign Expo processes do not refuse installation.
+Explicit skip/disable refresh flags and resource admission retain their owners.
 
-In 0.3 development, startup automatically refreshes stale dependency inputs
-through `ensureDepsInstalled`. The existing dev reload coordinator also admits
-dependency refresh before component builds when manifests, the lockfile, patches
-or declared install inputs change. When no pending start uses that installation,
-only the calling Stack's Expo consumers pause during
-mutation; their existing supervisor resumes them when mutation completes.
-A pending start or foreign Stack's Expo consumer blocks mutation: development warns and continues with installed
-bytes, retrying on the next input change or startup. Explicit skip/disable refresh
-flags and service-mode refresh permission retain their existing semantics.
+After a successful refresh, output and dependency readiness record running Stack
+names as `stacksNeedingRestart`; their owners restart those Stacks at the next
+boundary. Development Expo keeps its serving process across dependency writes,
+output repairs and forced installs. Metro watches workspace source edits and
+refreshes Plugin UI artifacts through its inventory watcher. Metro/Babel
+configuration and installed dependency fingerprints are reconciled at the next
+owner-managed startup or explicit restart. QA Stacks keep their loaded code
+until their next reload.
+
+A reader waits for an active installer through the existing dependency lock.
+A failed install leaves the readiness marker unchanged and records its safe pnpm
+error code on that attempt. Later readers receive the same typed installation
+failure with its fix-and-retry instruction, rather than a generic unfinished
+installation refusal. A successful retry settles the attempt and publishes
+readiness; a failed attempt never certifies possibly partial installed bytes.
+An interrupted writer without a recorded failure reports the existing unfinished
+installation error with the same preparation remedy.
+
+Frozen validation errors for inconsistent lockfile
+importers or patch configuration leave the existing tree intact. A later linking
+or lifecycle failure may already have changed installed files; correct the cause
+and rerun preparation. The refresh owner never deletes or renames `node_modules`.
+Verification-only preparation leaves the publication generation and marker
+unchanged. Real mutations mark a generation before writing; successful root
+preparation publishes its completion. The publication state exposes unfinished
+writer activity to source-runtime launch checks. Long-lived Stacks retain their
+loaded-code and owner-managed reload lifecycle; finite reader custody does not
+reserve dependencies for a Stack's entire lifetime.
 In 0.3 development, `hstack dev` admits each component's runnable last-green
 output before refreshing current inputs, including with `--no-watch` (one
 background refresh). Server-only admission validates only the server's retained
@@ -732,8 +1645,12 @@ combine moving server TypeScript with older workspace dist. Atomic selection
 pins the completed graph, so startup reads it without waiting on publication
 custody. The existing server reload coordinator builds replacements in the
 background and owns readiness and process activation. These development builds
-reuse protected local jobs placement and dependency custody, without entering
-validation's capacity queue or the shared CLI dist publication lease. A first
+reuse protected local jobs placement, without entering
+validation's capacity queue or the shared CLI dist publication lease. Interactive
+Expo's private Plugin UI preparation uses that same development-runtime policy
+at startup and on Metro source refresh. Finite web exports retain their containing
+build's admission. The development path retains local jobs scheduling and resource
+custody; it does not request a separate validation capacity reservation. A first
 startup without retained output still needs a cold build. Retained startup and
 availability recovery do not replay an older migration ledger; current source
 replacement remains the migration owner.
@@ -744,8 +1661,7 @@ preparation preserves the QA selection; explicit reload checks and activates the
 replacement. Retiring the Stack cancels its background preparation. Cold roles
 still need their first build, while ordinary validation keeps capacity admission.
 The automatic refresh reapplies and verifies installed patches. Metro can serve
-installed bytes and its retained source inventory while those inputs move or
-another Stack prevents refresh. Missing packages
+installed bytes and its retained source inventory while those inputs move. Missing packages
 and broken source fail the importing bundle rather than stopping Metro. Its dev
 supervisor keeps retrying exits and failed starts with the existing capped backoff,
 and replaces an unresponsive owned process using Metro's existing readiness budget.
@@ -753,62 +1669,50 @@ Until the heap leak is resolved, the supervised main isolate recycles at 90% of 
 configured old-space limit, after all HTTP requests complete and its listener stops
 accepting work. It logs the observed heap, watermark, limit and restart reason.
 
-Dependency identity includes manifests, the lockfile, patches and installation
-tool inputs. In 0.3 development, root and workspace manifests contribute their install
-fields and install lifecycle scripts; exports, main/types and unrelated commands
-do not require reinstallation. Root lifecycle inputs also include `prepare` and
-`prepublish`; declared tool inputs remain whole-file inputs.
-Raw-only v6 admissions still prove unchanged manifest bytes;
-a changed raw-only manifest needs its admitted contents or an owning refresh to
-establish the projected install inputs safely.
+Dependency identity includes the lockfile, workspace YAML, registered patches,
+manifest dependency fields and install lifecycle scripts, `packageManager`,
+`engines`/`os`/`cpu`, and the Node ABI, platform and architecture. Root lifecycle
+inputs also include `prepare` and `prepublish`. Exports, main/types, unrelated
+commands, UI build-tool source and Prisma schemas do not require reinstallation.
+UI `installFreshnessInputs` instead belong to the UI postinstall output check;
+an edit reruns only its affected task. Prisma schema freshness belongs to the
+server's generated-client producer.
 Authored UI/Protocol source is excluded: generated password/atmosphere
 workers and WebView bundles own their source compilation and retained files.
+
+The server’s public profile and share viewers and the UI’s hosted guest and
+stream WebView are generated browser bundles. The Server and UI preparation
+commands generate the four ignored modules from the current build inputs.
+The source runtime prepares server renderers inside its capture and includes
+their generator inputs in build freshness. Expo preparation builds its
+bundles in the source tree it exports. CI prepares and carries the modules in
+the current run’s workspace archive. Rolling TypeScript prepares them inside
+the admitted worker’s checked-out tree.
 Dependency-only postinstall skips those compilers. UI source preparation reuses
 the existing producers; development may retain usable prior files with a diagnostic,
 while strict source asset preparation still rejects compiler failures.
 
-Local validation uses the dependency owner's read-only readiness check. It returns
-`HAPPIER_DEPENDENCIES_NEED_REFRESH` for stale or incomplete installed dependencies
-or an active installer, without installing, repairing patches or joining the
-mutation queue. Worker mirrors retain their explicit remote bootstrap. Dependency
-lock waiters, including Expo startup, report the holder through the existing
-workspace wait notifier; a live installer retains ownership until it exits.
-
-In 0.3 development worker mirrors, pnpm readiness also proves a clean root
-installation. Earlier input-only admissions cannot prove that pnpm removed
-unrecorded Yarn-era packages. The existing refresh writer therefore replaces an
-unproven root `node_modules` tree before its canonical installation, without
-following workspace links into source-owned private dependencies. The same
-readiness record binds that proof to the pinned package manager and produced
-`.modules.yaml`; missing or changed metadata or a Yarn integrity file invalidates
-it. Unchanged proven installations stay warm, and adoption cannot certify an
-unproven worker tree: worker adoption only rechecks readiness under shared read
-custody. Actual worker installations also run the existing server-generated
-client producer before publishing readiness, because root replacement removes
-Prisma output. Source server preparation also calls that producer before capture
-or compiler read custody, including after schema-only changes. The server's
+Local validation uses the same refresh and output-repair owner as worker
+bootstrap. Healthy installations stay warm. UI readiness verifies applicable
+patches in hoisted and app-local copies, enriched-markdown's generated
+JavaScript/WASM, and mandatory assets; failed checks run the existing postinstall
+repair owner. Worker installs prepare server-generated clients for every role
+before publishing readiness. Local preparation follows the consuming
+component's prerequisites; source server preparation calls the client producer
+before capture or compilation, including after schema-only changes. The server's
 `generateClients.ts` owns schema stamps, required outputs and patched private
-runtime freshness; Stack delegates checks and repairs to it. Healthy checks share
-read custody; stale clients regenerate under the dependency writer without
-retiring loaded servers. Primary validation checks freshness and refuses stale
-clients without generating them; explicit preparation performs the repair.
-Producer failure withholds readiness. On workers, schema synchronization is
-check-only and generation does
-not access the database. This does not add a continuous inventory of manually
-copied packages or change primary checkout validation's read-only policy.
+runtime freshness; Stack delegates checks and repairs to it. Stale clients
+regenerate under the dependency writer without retiring loaded servers. Producer
+failure withholds readiness. On workers, schema synchronization is check-only
+and generation does not access the database. Component output preparation stays
+separate from install identity.
 
-Finite source runtime, web and workspace-package construction reuses that same
-dependency lock through capture, consumption and cleanup. Dependency custody
-participates in the native owner's joint admission with publication scopes;
-capacity waits release those scopes before waiting. Admitted descendants reuse
-their containing build's custody. Stack preparation does not hold dependency
-custody while queuing its compiler children. Warm scriptless output repair
-preserves an existing full admission when it does not extract dependencies.
-Finite exports and read-only verification share dependency custody concurrently.
-Queued refresh writers block new independent readers and run exclusively once
-all active readers finish, in FIFO writer order. Healthy Stack startup verifies
-installed admission under shared read custody instead of requesting mutation
-merely to prepare component outputs.
+Finite source bundles, web exports and captures check dependency marker identity
+and writer activity at construction and publication. If the identity changed or
+a writer ran in between, they discard the candidate and rebuild once rather than
+publish a mixed-install artifact. They do not retain dependency custody while
+capturing or compiling. Package publication leases and resource admission remain
+with their existing owners; lockfile and workspace YAML remain bundle inputs.
 
 In current development source, source exports, web artifacts and release web
 archives share `apps/stack/scripts/build/precompress_ui_web_assets.mjs` for
@@ -838,7 +1742,10 @@ belong to code. Target-specific external/native dependencies, tools and Go paylo
 remain support. Support contains `node_modules` and `tools`; JavaScript sidecars
 and source-derived plugin failure diagnostics remain code-owned. Stale checkout
 publication failures neither select static support nor replace the code build's
-private diagnostics during support linking.
+private diagnostics during support linking. The 0.3 CLI dist manifest follows
+relative links from the emitted CLI graph to entries in its declared bundled
+workspaces under the payload's `node_modules`. It fingerprints the reached files
+and refuses links outside the CLI dist and those package roots.
 Native construction does not require a prepared workspace-publication signature
 or a copied CLI source generation. Source-resolution, syntax and bundler/process
 failures abort construction; typechecking remains separate validation. Release
@@ -875,10 +1782,17 @@ Repository source tools run with the source condition and shared registration le
 
 The registration leaf loads the TypeScript adapter and registers the canonical
 workspace source resolver before the tool entry is linked. In current 0.3
-development it selects tsx's in-process transform cache before loading the adapter:
-long-lived Stack controllers must not each enumerate and retain the shared tsx
-disk-cache directory. This preserves ESM and CommonJS source transforms without
-requiring cache deletion or changing installed runtime artifacts. Public/npm preparation
+development it selects the cache before loading the adapter. CLI entrypoints in
+Stack's immutable source revision trees reuse tsx's content-keyed transforms from
+a private directory inside that tree. The tree's existing retirement removes its
+cache. Daemon-hosted CLI roles in mutable checkouts use the checkout's ignored
+`.happier/tsx-cache` directory, with expiry owned by tsx. Only tsx registration
+uses the scoped temp directory. The disk cache releases completed transform
+payloads after successful writes and serves warm payloads from disk across
+process restarts. When the scoped directory cannot be created, the CLI logs the
+failure and uses in-process transforms. Finite CLI commands in mutable checkouts
+use the shared tsx disk cache. Source tools use in-process transforms. Installed
+runtime artifacts use built JavaScript. Public/npm preparation
 explicitly requests `--package-artifacts` when installed plugin manifests and
 runtime bytes must be materialized. Its workspace compilation and strict declaration
 checks remain owned by `buildSharedDeps.mjs` and the package-build owner, not by the
@@ -1023,6 +1937,10 @@ Linux x64 workers can also build Linux ARM64 daemon support when npm, Python, ma
 packages in isolated npm CPU/OS-selected trees, cross-builds node-pty through node-gyp, and
 runs FFmpeg's installer with its target architecture. Host build dependencies remain native.
 The existing finalizer projects esbuild, Iroh and bare prebuilds as well as PTY/Sharp onto the target.
+Linux CLI artifacts retain the Sharp builds for both glibc and musl. When the
+POSIX esbuild command is a byte- and mode-identical copy of its target esbuild
+executable, the finalizer points the command in the package manifest at that
+executable and ships one copy. The Windows command shim remains available.
 Other daemon cross-target pairs still require a matching native worker. The shared support-target
 admission owner reports missing cross prerequisites before dispatch.
 Finished payloads return through the shared runtime artifact closure
@@ -1044,81 +1962,311 @@ local compilation. A dispatched build failure is
 authoritative and is not replayed locally. WSL uses the POSIX transport; native Windows remote build
 placement is not supported. These native publication rules apply to the explicit built-runtime option,
 not the default source QA path. In 0.3 development, new QA stacks use `source-snapshot`:
-the existing supervisor flushes each executing host's mirror, then `run.mjs` directly bundles server
-or CLI code with explicit first-party source exports and starts managed JS without watchers.
+the existing supervisor flushes each executing host's mirror, then `run.mjs` requests
+the repository producer's captured server or CLI graph on that host and starts managed JS without watchers.
 Bundling has no workspace dist/typecheck, publication flight, demand, archive-transfer or native
-snapshot-selection prerequisite. Installed dependencies and target-native support remain host-owned.
-During initial source-snapshot preparation, source compiler and Metro drift failures are reported
-and keep startup pending until affected inputs change. Runtime bundles and the web export share
-the development reload coordinator's classification and observation; configuration, dependency
-admission and OS failures still fail fast. Cancellation releases the pending preparation.
-Source CLI bundles also carry the public author SDK's JavaScript and declarations in a
-private, bundle-owned package closure. The source-runtime producer uses the existing
-compiler and workspace materializer with the source condition, without preparing workspace
-`dist` or requiring semantic typechecking. Plugin authoring resolves that physical closure;
-the CLI's source-runtime provenance and published SDK contracts are unchanged.
+snapshot-selection prerequisite. Joint server/daemon preparation captures both complete
+source input sets together. Server captures also include generated Prisma clients and
+their `@prisma/client` runtime; completed server graphs retain private copies, so later
+provider generation cannot replace their clients. Unrelated installed dependencies
+and target-native vendor tools remain host-owned.
+During initial source-snapshot preparation, finite Metro drift failures are reported
+and keep startup pending until affected inputs change through the development reload
+coordinator's classification and observation. Runtime producer failures return a typed
+refusal with a recovery action; configuration, dependency admission and OS failures
+still fail fast. Cancellation releases the pending preparation.
+Source CLI bundles also carry the public author SDK's JavaScript in a private,
+bundle-owned package closure. The source-runtime producer emits JavaScript with
+esbuild and retains the captured authored inputs, declaration configuration and
+resolved ambient type dependencies in each package. Ordinary daemon preparation
+launches no declaration compilers.
+Plugin authoring resolves that physical closure; its existing temporary workspace
+materializer emits declarations from those captured inputs, dependency first, only
+when an author operation needs them. Published SDK packages continue to provide
+their published declarations. The CLI's source-runtime provenance is unchanged.
+The author producer reuses individual packages from the selected bundle through the
+workspace build's existing input fingerprint owner. It compares each package's captured
+sources, shipped resources, compiler/tooling and declared external dependencies.
+Unchanged packages copy their prior physical output; changed packages emit JavaScript
+and retain their updated declaration inputs. A workspace dependency's implementation
+edit does not require its consumers to emit JavaScript again. This reuse stays inside
+the captured-source bundle lifetime. The replacement daemon still binds the current
+dependency publication and inventories current host bundles; no separate author cache
+or service is retained.
+Plugin UI preparation fingerprints its resolved executable import graph and
+declared shipped resources, including hosted-static inputs. An unconsumed plugin
+daemon source edit does not recompile its unchanged UI; a consumed UI edit still
+rebuilds that plugin through the same compiler and inventory owner.
 Development TSX subprocesses select `apps/cli/tsconfig.runtime.json` through
 `resolveCliTsxTsconfigPath`. It retains the compiler project's strict options but
 limits path aliases to the CLI's source alias: compiler-only SDK declaration
 aliases must not override the workspace packages' executable source exports.
 Build-owned source generators consume that same runtime configuration. This
 does not change packaged binary execution or compiler selection.
+Node-backed MCP bridges and stdio launchers consume the same source-runtime flags.
+`resolveNodeBackedMcpServerCommand` owns the existing
+`HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT` opt-in; an explicit
+`preferSourceEntrypoint` argument overrides that environment preference. Without
+the opt-in, packaged entrypoint selection is unchanged.
 The shared source-input inventory captures each consumed workspace package's
 authored `files` entries, including README/API documentation and resource directories.
 The strict workspace copier consumes those captured bytes; generated `dist` remains
 the current source-emission owner's output, never a checkout capture input.
-An explicit restart prepares current source. Stacks on the same host reuse a read-only
-bundle when its source/tool cache fingerprint, captured esbuild bytes and compiler-reported
-input versions still match current source.
+In 0.3 development, QA source stacks run Server Light, the daemon and its
+Session Hosts from the shared compiled development publication by default. A
+Stack reload selects one committed revision plus its declared overlay and
+adopts the completed components on their execution hosts. Daemon-hosted
+processes inherit the selected CLI entrypoint. Repo-dev uses compiled
+development services and continues to follow checkout edits with
+`hstack dev --watch`. Finite source tooling can still execute the authored source.
+
+The existing rolling repository producer prepares publications when HEAD
+or the dependency installation changes. An explicit reload of a revision
+that has no usable publication requests it from that same producer. The
+producer rechecks under its existing locks and publishes the missing work
+once for the revision, overlay and target inputs. Subsequent Stacks adopt
+the completed records without taking a build lease. The retention owner keeps
+the latest committed publication per service configuration available across
+repo-dev checkout builds.
+
+For an edit loop with authored execution, set `HAPPIER_STACK_SOURCE_TREES=1`
+in the QA Stack's environment and reload with the desired `--rev` and
+`--overlay`. Reload again to apply changes to the declared overlay. Use
+`hstack dev --watch` for a moving checkout and Metro hot reload.
+
+`apps/stack/scripts/build/source_revision.mjs` owns the revision contract. On
+the controller it resolves `--rev` and the overlay (`--overlay`, else the
+Stack env `HAPPIER_STACK_SOURCE_OVERLAY`). A plain reload uses the green
+revision for QA train Stacks when available, then the latest local producer
+revision, then HEAD. Execution-host mirrors carry no Git metadata
+of the controller's (a `.git` there, such as one holding Session checkpoints, is
+unrelated history; the controller marks mirror Stacks and producers with
+`HAPPIER_STACK_SOURCE_MIRROR=1` and `canResolveSourceRevisions` never reads it),
+so the controller writes a finite revision description (revision tree listing,
+Git blobs for tracked paths within the selected workspace owners, untracked authored paths,
+overlay digests), and each host's worker deletes it after use. Every host keeps
+its existing capture (installed dependencies and ignored generated outputs
+unchanged) and then applies the description: tracked paths must equal the
+revision's blob and are restored from it; a difference with no shipped blob is
+mirror lag and fails as capture drift into the existing trailing pass;
+untracked authored paths are dropped; overlay paths must equal their declared
+digest. `sourceCapture` records `revision` and `overlayDigest`.
+
+For revision-tree reloads in 0.3 development, a described ancestor is a cache
+candidate, not a required build target. If that ancestor fails preparation,
+`source_revision_tree.mjs` prepares the requested commit directly through the
+same preparation owner, then applies the declared checkout overlay. The reload
+logs this fallback; failure of the requested commit still refuses preparation.
+
+The revision tree's `source-bundle.json` declares its pinned shared dependency
+install. Runtime dependency resolution for the tree, including Plugin SDK
+preparation for `plugins dev install`, accepts physical paths in the tree and
+its declared install. Paths outside those roots are refused.
+
+In 0.3 development, successful source-bundle publication and shared maintenance
+also invoke the revision-base retention owner. Bases keep the newest fallback,
+and installations keep the two newest completed entries. Retained trees and
+bundles pin their installations. Finite producers pin their installation from
+admission through consumption. On Linux, maintenance also reclaims abandoned
+install staging directories after checking the install lock and live process
+references. A dry run reports eligible roots and allocated bytes without taking
+revision-retirement locks or deleting data. Reclamation logs the roots removed
+and bytes freed.
+
+Selection is by revision. The exact revision (+overlay) has its own candidate
+locator; otherwise the producer captures the revision first and adopts any
+completed capture whose consumed-input digests equal the revision's bytes (the
+94ce557e60c digest adoption, now against the revision instead of the checkout).
+Only then does it build, once, under the existing producer and fingerprint
+locks. A non-overlay build also becomes the producer's current candidate (the
+"latest built revision"); an overlay build never does, and retention keeps it
+only while its Stack references it. The producer's own development Stack keeps
+following its live checkout unless a revision is requested.
+
+On the server host, checkout-based producer preparation checks the checkout's
+shared-database migration catalog before requesting build admission. Revision-bound
+preparation leaves migration admission to the existing server launch owner, which
+checks the selected capture's catalog against the source ledger before spawning.
+Untracked migrations in the live mirror cannot refuse a revision reload. A required
+migration missing from that ledger refuses with `ESHAREDDBMIGRATIONSMISSING`.
+Completed captures still adopt without build admission.
+
+`--source-after=<ISO timestamp>` remains accepted as an additional capture-time
+boundary, forwarded unchanged to every execution host and any explicit UI
+export.
+
+Daemon replacement admission also requires the canonical bundled-plugin
+publication failures to be empty or unchanged from the incumbent. Missing,
+malformed or changed replacement failure evidence refuses preparation before
+cutover and preserves the incumbent with the reason.
+
+The replacement daemon's existing readiness wait also requires its new log to
+show `Machine registered` without `registration unavailable`, and its loaded
+Agent catalog count to be at least the incumbent's. It also performs one
+authenticated `/v2/sessions` read using that daemon's existing server-scoped
+credentials. A failed read retains the route and HTTP status in the readiness
+reason. A failed check reports
+`NOT_READY` with the reason after cutover. The lead re-adopts the previous green
+capture; this does not provide automatic rollback or overlapping handover.
+
+`--allow-older-source` remains accepted; an explicit `--source-after` still
+applies when both flags are present. A producer capture older than the required
+boundary is refused; a timestamp in the future requires retrying after that time.
+General source starts on the controller default to the latest built revision.
+A source start on an execution host that received no revision description
+(remote starts outside a reload) still captures its mirror and logs
+`capture source=checkout`; that path is not yet revision-bound.
+Preparation prints the adopted revision, capture time and input identity. The repository
+producer is resolved by `resolveRuntimeBuildAuthority`; its local product is not
+a portable locator for a daemon or server placed on nl3.
+
+The existing dev reload coordinator triggers rolling preparation when HEAD
+moves (the Git HEAD reflog) or installed dependencies are republished, and at
+initial refresh, using the existing executor for eligible remote execution
+hosts, nl3 first. It builds the current HEAD only: runs are one at a time per
+host and triggers coalesce through that coordinator, so a burst of commits
+builds the newest one. Other lanes' uncommitted edits do not trigger it. No additional periodic timer is used. SDK
+emission and Plugin UI artifacts remain inside the daemon producer's captured
+closure. `buildSourceRuntimeBundle` remains the compiler/cache decision owner;
+consumer selected and pending records retain adoption, independently of producer
+updates. An unavailable producer reports a typed failure with its reason and next
+action. It never falls back to a consumer compiler.
+
+In 0.3 development, a daemon dependency admission refusal is published as
+`sourceRuntimeReloadRequired` in its existing local status record. Stack info,
+remote status, daemon participants, and dev-target readiness consume that fact.
+The source identity projection reports `reloadRequired` and clears `loaded` for
+that component, so equal retained identities cannot claim readiness after a
+`closure_changed` refusal. Human info prints `reload-required`. A later successful
+admission clears the fact; an explicit source reload replaces the daemon record.
+Status observation performs no dependency detection or polling.
+
+Remote source reload workers preload the canonical source resolver before their
+static Stack tooling imports. Their existing source-test preparation path does
+not commission an emitted workspace closure. Installed dependencies still use
+the canonical dependency-publication owner; runtime bundle production consumes
+its authored capture under that custody.
+Execution hosts require initial provisioning and dependency admission. On an
+already admitted remote host, the existing dependency refresh owner handles
+changed package inputs before producer capture; unavailable or failed refresh
+is reported as a producer refusal.
+
+Reload preparation adopts local and placed-host products before local smoke and
+admission, then runs the existing remote and local activation sequence. The
+producer prepares co-located server and daemon roles from the same Protocol
+capture and publishes their current candidates after both complete. The
+coordinator holds no capacity reservation while requesting producer work.
+Incumbent retirement remains with the restart owner after replacement validation;
+failed preparation preserves the running graph.
+
 The shared build-input inventory owns fingerprint membership; the bundle's emitted-code
 hash owns runtime identity. Bundle directories are private allocations; their
 fingerprint prefix binds producer custody, not runtime identity or proof of captured
 input bytes. Edits during preparation do not reject successful output; a changed cache
 fingerprint prevents reuse, and captured input digests also reject stale reuse after an
 edit followed by Undo. This is a finite bundle of the bytes read, not an atomic checkout
-snapshot. Unchanged reuse takes fingerprint and short publication custody before
-heavyweight admission, so it needs no compiler-memory reservation. Cold producers
-share a lock for their input fingerprint; different fingerprints can compile
-concurrently under the existing host-memory admission owner. Retention uses short
+snapshot. The producer uses source/tool fingerprints and captured consumed bytes
+for exact reuse. QA adoption checks completed product configuration and dependency
+publication without requiring moving source to match. Stack names, runtime URLs,
+ports and Account credentials do not distinguish server/daemon build products.
+The source checkout/mirror, runtime component, server/database variant, guest
+payload targets, compiler/runtime platform and installed dependency identity remain
+material inputs. Host-local dependencies and outputs are not shared by path across
+hosts. Unchanged adoption takes fingerprint and short publication custody before
+heavyweight admission, so it needs no compiler-memory reservation. Producer builds
+share host serialization as well as their existing input-fingerprint custody under
+the host-memory admission owner. Retention uses short
 JSON-metadata publication custody, not a compiler/workspace lease. The sole
 selection writer runs only after completion and read-only conversion succeed;
 failed construction or publication preserves the previous coherent selection.
 Stack-scoped CLI commands reuse an existing daemon selection, including a graph
 selected by startup before its UI export or daemon launch completes. A CLI command
-bootstraps current source only when no selection exists, rechecking that condition
+adopts a producer product only when no selection exists, rechecking that condition
 under publication custody before selecting its result. An unavailable selected
 graph fails closed and requires an explicit restart to select current source.
 Fingerprint custody stays held through publication. Retention protects active
 unfinished graphs and reclaims abandoned fingerprint-bound allocations on a later
 publication; old unfinished allocations without that custody binding remain
-conservatively retained. If a queued launcher crosses an admission-protocol cutover and its
-child reports `HSTACK_WORKSPACE_ADMISSION_ORDER`, source preparation lets that
-attempt exit and release its workspace lease, then re-invokes the complete joint
-producer through the current admission owner. A second refusal remains fatal;
-native helper staging shares the admitted source-bundle envelope.
+conservatively retained. Source preparation surfaces an admission refusal without
+replaying the producer. Native helper staging shares the admitted source-bundle
+envelope.
 Source bundles use the measured 10 GiB worker envelope;
 web preparation/export keeps its separate validation envelope. A newer pending source start
 supersedes only that stack's previous pending start. The bundle owner retains live/selected
-bundles plus the newest completed product (using its immutable completion record,
+bundles plus the newest completed product for each role and the two newest committed
+server and daemon products for each service configuration (using their immutable completion records,
 not allocation-directory timestamps), and reclaims unreferenced bundles when process visibility is available
-(native Windows currently retains them). Emitted code remains unchanged between restarts. The existing
-server also serves a finite source web export by default. Same-host Stacks sharing
-the configured source-products store reuse completed read-only web bytes when authored
-captured inputs and effective build options match and the complete exported payload
+(shared bundles are retained outside Linux, where the descriptor/inode census is unavailable).
+Reload settlement invokes this same owner after releasing its rollback incumbent, including
+reloads that adopt an already published product. Linux reclamation reuses the filesystem
+owner's open-descriptor, mapping and inode census, with no age boundary. Read-only previews
+do not acquire publication locks or create directories. Emitted code remains unchanged between restarts. The existing
+server can also serve a finite source web export with `--ui=export`. Explicit
+`--ui=export` starts and reloads in 0.3 development require a named cut before
+preparation. Systemic runs
+`node apps/stack/scripts/stack/qa_green.mjs --name <revision> [--replaces <old-revision>] [repoDir]` to append
+`NAMED rev=<full revision>` to the existing repository qa-green `checks.log`.
+An explicit replacement appends `REPLACED rev=<old> by=<new>` under the same lock;
+ancestry alone does not replace a cut.
+Shared source-bundle retention preserves compiled runtimes (`runtime-*`), authored
+source runtimes (`bundle-*`) and web exports (`web-*`) for the latest two live
+named cuts, excluding explicitly replaced cuts, plus the proven green-pointer
+cut until a newer cut is proven, even when no Stack selects them. Proving an older
+cut does not change naming order. Other products follow ordinary retention.
+Remote commands carry the controller's retained-cut result through the existing
+command environment, so execution-host mirrors do not need a separate naming registry.
+Naming does not move the proven pointer; historical `READY ... phase=systemic_ruling`
+records also establish named cuts. A source overlay needs the explicit candidate
+exception even on a named revision. An unnamed export returns
+`source_ui_export_not_named_cut` and the `--ui=borrowed` alternative with
+`?happier_hmr=0` for functional and visual QA. The single exception flag,
+`--ui-export-candidate=<reason>`, logs the requester, revision and reason through
+the existing Stack log owner; it does not create an approval workflow.
+Admitted exports first adopt an existing destination publication, then try the
+configured nl3 producer's completed publication for the selected revision and overlay. The controller relays its static
+export through the existing SSH artifact transfer; the source-web reader verifies
+revision identity, payload health and every published asset digest before publishing
+it in the destination's ordinary source-bundle store. Imported exports use the same
+lookup and retention owner as local exports. A confirmed nl3 miss requests that host's existing primary producer once and
+then relays its publication, so another serving host never elects itself as a
+second cut builder. The primary host and installations without a configured
+remote producer retain their existing finite producer path.
+An unreachable publisher or a failed transfer refuses preparation with
+`source_web_transfer_failed`; retry the transfer rather than rebuilding on another host.
+Source QA
+defaults to borrowed Expo from its configured producer; `--no-ui` keeps a source
+worker headless.
+
+Pinned performance QA uses
+`hstack stack start <name> --runtime=source --restart --verify --rev=<commit> --ui=export`.
+Its readiness check requires the production UI selected by that reload. The
+server host can adopt an existing shared export, or the reload can request the
+producer's shared export for that cut. A borrowed Expo UI cannot satisfy this
+check. Moving-source development can continue to use borrowed Expo.
+
+Same-host Stacks sharing
+the configured source-products store reuse completed read-only web bytes when
+effective build options and installed dependencies match and the complete exported payload
 still validates. A hit performs no Plugin UI/SDK preparation, Metro export or
 precompression. A cold producer uses the existing joint capacity/workspace admission
 owner and pins completion in its caller's pending-start marker before releasing its
 build lease. Pending, selected and serving references share source-bundle retention.
-Explicit executable app-local configuration outside the authored capture uses private
-finite preparation instead. Expo cache/state uses the stable Stack source root;
+Executable app-local configuration remains a semantic build-option distinction;
+it does not permit consumer compilation. Expo cache/state uses the producer source root;
 Metro retains its physical-project-root cache partition for route correctness. The
 server reads through a Stack-owned serving link, so a web-only reload can select a new
-export without changing another Stack's shared bytes. No Metro process or hot reload remains. `--ui=borrowed`
-explicitly uses the configured moving Expo producer instead; its presence in the environment alone
-does not select it. `--no-ui` keeps a source worker headless. Code preparation precedes the UI export,
+export without changing another Stack's shared bytes. Export mode has no Metro
+process or hot reload. `--ui=borrowed` explicitly selects the default moving Expo
+producer. Code preparation precedes an explicit UI export,
 and one-shot bundlers release their services rather than retain idle heaps in the Stack lifecycle owner.
-For a running source Stack, `hstack stack daemon <name> restart --runtime=source`
-prepares current daemon/plugin code on its observed host and replaces only that daemon.
+On a live checkout, `hstack stack daemon <name> start|restart`
+prepares current daemon and plugin code on the observed host. A revision-pinned
+Stack relaunches the selected daemon and uses a Stack reload to change revision.
+Both launch paths use the Session-preserving replacement owner.
+Status and stop use the recorded source CLI launch or the Stack's selected
+daemon bundle. If the bundle is unavailable, status reads daemon state and
+stop uses retained process custody. Native artifact activation serves built
+runtimes.
 The existing daemon lifecycle owner retires the incumbent before selecting and attesting
 the successor; recovery consumes that canonical selection instead of stale runner arguments.
 `hstack stack build <name> --web --runtime=source` prepares only the web export and
@@ -1133,7 +2281,14 @@ native artifacts or restarting the complete Stack. Borrowed Metro retains its li
 is meaningful only with actual service/custody readiness. Daemon startup, including manual
 post-auth startup, attests the retained bundle at the shared launch owner after that exact
 entrypoint starts successfully. Merely adopting a healthy daemon does not infer a loaded
-source identity. In 0.3 development, the existing pending source-start marker also
+source identity. In 0.3 development, `stack info` observes placed source server and
+daemon roles on their target through the canonical runtime probe. Their selected/loaded
+identities and process health come from the target's stack-info reader, including after
+self-reload, automatic recovery, and daemon-only restart; the controller's last supervisor
+projection is not fresh process evidence. One request observes each relevant target once,
+without a timer or another persisted identity cache. An unavailable target reports unknown
+process health and no confirmed loaded identity. Stop and retirement state retain their
+existing lifecycle authority. The existing pending source-start marker also
 projects preparation: `queued` while waiting for capacity or preparation custody,
 `building` only once the finite producer is admitted, and `checking` during reload
 smoke validation. `stack info --json` exposes `runtime.sourcePreparation`, including
@@ -1145,6 +2300,72 @@ An incumbent serving HTTP 200 remains degraded while its replacement prepares,
 and selected/loaded identity agreement plus actual readiness is still required.
 Preparation phases and selected/loaded identities do not replace service readiness
 or runtime lifecycle ownership.
+
+The same pending request aggregates concurrent local-component phases. A component
+waiting on failed source input is inactive; a completed sibling does not keep that
+failed wait pending. When watched inputs advanced during a failed source attempt,
+the reload coordinator makes one immediate retry through its existing bounded retry
+episode. A failed retry waits for another affected edit. Failed products are never
+selected.
+
+In 0.3 development source, a source-runtime daemon publishes `happier` under its
+Stack CLI home's `source-runtime/bin` and prepends that directory to its PATH.
+The existing first-party shim publisher binds the command to the same absolute
+runtime and source entry selected for the daemon; it performs no separate CLI
+lookup. POSIX uses an executable shell wrapper; Windows uses `happier.cmd` and
+preserves the inherited PATH/PATHEXT identity while admitting `.CMD` discovery.
+Ordinary Session children inherit this PATH through the existing environment
+owners; explicit Session PATH overrides and unsets still apply. Source reloads
+replace the wrapper atomically. The retained source launch carries this same
+PATH/PATHEXT projection to a Session-preserving daemon restart, including when
+the incumbent predates source command exposure. The restart adapter admits only
+those command-environment fields and still derives its source roots from the
+validated selection. Installed shims and isolated launches retain
+their existing owners.
+
+In current 0.3 development source, Machine elevation also consumes that selected
+source launch through `machines/adminAccess/machineEffectCli.ts` and the CLI's
+existing subprocess invocation owner. It passes the absolute JavaScript runtime
+and retained entrypoint to sudo, including for fixture identities with separate
+private homes. It does not require a second managed CLI installation. Installed
+daemons retain their channel's managed executable from the first-party install
+owner. Setup, administrator-policy transitions, Updates, reachability and
+self-hosted deployment effects share this resolver; native executable
+availability is still checked before sudo.
+
+Agent isolation (Separate users) uses the identity's installed managed CLI
+(`<install home>/cli/current/happier`) for the elevated setup interpreter. The
+reviewed setup publishes the CLI and its companion files to a root-owned Linux
+runtime for member `agent-launch`. The shared Agent uses the same runtime when
+the managed CLI lives under a private daemon or user home. Each RunAs rule names
+the selected installed launch path exactly. In 0.3 development, the Agent's
+Happier MCP relay runs the Session holder shipped beside that selected CLI.
+Isolation requires a managed CLI
+installation. A missing or unreadable payload reports a typed unavailability,
+and an older installed payload runs older isolation code under a newer daemon.
+In 0.3 development, member launch admission uses the selected managed CLI's
+private `HAPAGT1` directory control frame. It resolves the cwd and member-owned
+Workspace roots after verifying the retained OS identity. The daemon compares
+the original and canonical paths before passing the admitted cwd to the launch
+shim. A helper that rejects the control frame leaves member launch unavailable
+with `workspace_not_ready` until a matching managed payload is installed.
+The selected daemon's runtime record publishes the revision-matched native
+payload path as `guestPayload.root`. Reload keeps any managed CLI already
+installed in an identity's CLI home. The reload verdict checks that the managed
+CLI is present at its existing path.
+Before a Separate users Agent turn on a source Stack, install that payload for the
+identity with the first-party installer (it consumes its `--payload-root`, so
+pass a fresh copy, never an installed version directory):
+
+```bash
+stage=$(mktemp -d "<identity CLI home>/payload-stage.XXXXXX")
+cp -a "<selected daemon guestPayload.root>" "$stage/payload"
+node apps/stack/bin/hstack.mjs stack happier <stack> --identity=<name> -- self __install-payload \
+  --component happier-cli --channel <identity channel> --payload-root "$stage/payload" \
+  --version local-<guest payload identity> --managed-guest
+```
+
+
 Controller CLI/auth uses its own retained
 source bundle without replacing the remote role identities. Built QA uses `--runtime=built` and the
 existing target-compatible selection instead. New `--qa`/`agent-qa-*` stacks request linux3, linux2 and linux1 through
@@ -1163,18 +2384,39 @@ state errors with the exact state path and Stack recovery action.
 The existing supervisor connects a daemon-only worker through its existing reverse forward.
 Only built mode transfers the selected native per-service closure. An unavailable pinned daemon host
 stays on its assigned target and retries through the supervisor's existing lifecycle backoff.
+Shared workspace preparation is published by the registered daemon reload
+watcher, including when a local daemon and remote daemon run together. Remote
+consumers retain its latest success or failure; a recovery timer does not start
+another publication after a source failure.
 Synchronization status/flush, daemon preparation and tunnel failures leave independent local
 server and UI services available while that target recovers. The borrowed synchronization
 project remains owned by the independent sync service. A newly opened reverse forward gets
 its initial readiness retry; if the reused forward still fails after the controller server
 is ready, the supervisor replaces that owned transport through its existing lifecycle backoff.
-Recovery reuses the retained source runtime selection and reruns daemon readiness.
+Recovery reuses the retained source runtime selection. Its runtime observer
+publishes typed native sign-in/running facts on the existing stdout channel;
+fresh source startup opens no daemon-readiness SSH probes. Retained attachment
+and transport reattachment probe once, then consume that same channel. The
+worker and attach probe share the native auth/PID projection. In 0.3 development,
+source daemon readiness also waits for the native runner's selected identity to
+be published as loaded; a live PID alone does not settle startup. Background
+start uses its existing readiness budget and preserves a live runner when that
+budget expires with readiness still pending. Runtime identity probe failures
+carry their structured reason code to the supervisor's error message. HTTP server and
+Metro readiness retain their existing polling owners. Attachment uses the same
+scoped runtime environment prelude as startup, not inherited controller identity.
 Remote server/data admission still
 fails closed when the retained-data placement contract cannot be established;
 retained local server data still requires explicit handoff. The full split-host browser journey
 remains unverified. Producing another architecture requires a compatible native/support
 build, not relabeling bytes. Targetless predecessor snapshots remain host-local inputs rather
 than proof of foreign-target compatibility.
+
+Explicit retained-server handoff checks stopped state under the existing Stack
+start claim and fingerprints the source tree once. The worker verifies the staged
+tree against that fingerprint before activation and refuses a different existing
+destination. The source remains retained. SQLite health stays with the database
+owner; handoff verifies the complete captured transfer, including file modes.
 
 Before a fresh source invocation publishes its replacement launch, the daemon retirement owner
 captures recorded PIDs and discovers unpublished starting daemons by exact stack, CLI home and
@@ -1185,9 +2427,13 @@ launch another generation.
 QA host provisioning reuses managed JavaScript/Agent installers and the existing browser, power and
 disk-retention owners. The service-placement owner selects the QA pool host with the greatest
 observed unreserved memory for each browser lifetime, independently of the daemon pin. It does not
-write placement or fall back to the controller. The browser lifecycle returns an owned
-forwarded CDP endpoint to the controller. A lane-owned loopback reverse SOCKS forward uses the existing
-SSH transport owner to reach the controller's server and borrowed Expo ingress. Chromium proxies
+write placement or fall back to the controller. Host selection observations bypass heavyweight
+admission, dependency preparation, and workspace synchronization through the exact observation
+commands in the canonical executor policy. The
+memory sampler still reads current native admission reservations; browser startup retains its
+source-readiness barrier. The browser lifecycle returns an owned forwarded CDP endpoint to the
+controller. A lane-owned loopback reverse SOCKS forward uses the existing SSH transport owner to
+reach the controller's server and borrowed Expo ingress. Chromium proxies
 loopback traffic through that route, preserving the original origins and canonical Home address even
 after authentication adopts the Home descriptor. Temporary-port URL rewriting is not used. The foreground browser handle owns cleanup; it does not register another runtime
 or copy user Agent credentials. Linux service memory observes daemon/browser process trees alongside
@@ -1201,9 +2447,16 @@ The worker remains alive until its custody owner signals shutdown, including whe
 Normal SIGINT/SIGTERM/SIGHUP shutdown requests `close` through custody's existing stdin control
 channel and keeps the transport alive until `agent-browser close` and profile removal finish;
 only then are the SOCKS/CDP forwards retired. Transport loss still uses remote execution's
-process-group cancellation. A browser forward that disconnects after readiness restores its
-SOCKS/CDP bindings at the same controller address. If it exits during a pending CDP readiness
-request, the launcher reports the failure and requests worker cleanup so callers can restart.
+process-group cancellation. In 0.3 development, a browser forward that disconnects after readiness
+restores its SOCKS/CDP bindings at the same controller address using the supervisor's existing
+growing retry delay. Cancellation or worker exit interrupts that wait; successful readiness resets it.
+Each failed transport reports its canonical SSH unavailability reason. An authentication refusal
+settles without retrying, and a forward lost before initial readiness requests worker cleanup.
+Browser start remains a retained foreground owner: keep its handle alive while using its browser,
+and stop only that owner when the lane finishes. In current 0.3 development, the experimental
+identity-path gateway is parked; fresh starts publish the ordinary SSH-forward HTTP base URL.
+Sign-in and perf discovery share one reader that preserves the full returned URL, including paths
+from already-running gateway sessions. No running browser is migrated by this source change.
 A retained profile can be recovered on its original target through
 `qa_browser.mjs --cleanup <session> <profile>`: the same worker cleanup owner closes that exact
 session before removing its named QA profile beneath the target's temporary directory. A failed
@@ -1223,7 +2476,7 @@ normal Agent install Action after the corrected declaration is loaded. Linux
 hosts must also permit the user namespaces used by Codex's sandbox. macOS
 and Windows keep their platform-specific package members.
 
-Managed runtime support is component-owned, not a generic dependency-layer registry, and its references are a development/QA snapshot concern only. A server manifest may reference an immutable server-support artifact containing its generated Prisma/native closure; a daemon manifest may reference its immutable daemon-support artifact containing external/native runtime dependencies, tools and Go payloads; JavaScript sidecars and plugin resources/UI package files remain code-owned. The component builder computes and validates its own support identity. Snapshot validation follows those references, and retention follows the graph from retained snapshots through component artifacts to referenced support artifacts before deleting anything. Existing self-contained release/runtime artifacts remain readable until ordinary retention removes them. Release/self-host builders discover and embed their own complete target support closure directly.
+Managed runtime support is component-owned, not a generic dependency-layer registry, and its references are a development/QA snapshot concern only. A server manifest may reference an immutable server-support artifact containing its generated Prisma/native closure; a daemon manifest may reference its immutable daemon-support artifact containing external/native runtime dependencies, tools and Go payloads; JavaScript sidecars and plugin resources/UI package files remain code-owned. The component builder computes and validates its own support identity. The CLI support owner builds every native output it ships from current sources: the Go process-custody helpers and, when the CLI bundles `@happier-dev/iroh-native`, the Iroh lifecycle addon, the host Session holder and both Linux target holders through `build-node-addon.mjs` (`stageIrohNativeRuntime.ts`). It never ships a checkout's `native/` outputs, its identity hashes the Rust inputs instead of those outputs, and it refuses a payload missing any of them. `buildCliBinaryArtifactCodePayload` alone is code only: a runnable payload is that code plus its support (`buildCliBinaryArtifactPayload`, or a daemon artifact linked to its support artifact). Snapshot validation follows those references, and retention follows the graph from retained snapshots through component artifacts to referenced support artifacts before deleting anything. Existing self-contained release/runtime artifacts remain readable until ordinary retention removes them. Release/self-host builders discover and embed their own complete target support closure directly.
 
 Server support hashing and staging share the server-sidecar owner's membership rule. Workspace `dist/.happier-build-inputs.json` records are preparation evidence and are excluded from both: refreshing their timestamps or dependency fingerprints cannot invalidate unchanged runtime bytes. The workspace output owner defines the record filename; actual emitted code and native support still participate in support identity.
 
@@ -1265,6 +2518,17 @@ The command does not restart services or change a global sysctl. A different
 Happier home/executable path needs its own profile; run the command using the same
 Happier home as the browser runtime. Retry browser open after installation.
 
+### Railpack on build Machines (0.3 development)
+
+The Railpack Machine Setup recipe is a cold declaration. Its reviewed Apply
+uses the existing administrator interpreter and pinned-archive installer to
+verify and install Railpack 0.44.0 on Linux x64 or arm64. The executable and
+its managed version and checksum live under the root-owned
+`/var/lib/happier/railpack/current` directory. The daemon checks that installation
+before admitting Railpack builds. It reports missing, incompatible, or untrusted
+installations through the deployment review. Opening the recipe or selecting the
+strategy does not download the executable.
+
 ### Optional CLI payloads (0.3 development)
 
 Binary CLI packaging separates local semantic-memory inference, native voice
@@ -1289,9 +2553,9 @@ browser recording consume it; moving it would make the non-voice recording path
 depend on voice installation policy. Voice worker entrypoints, SDK declarations,
 public author docs, examples, API and capability references, licenses, and
 executable dependency source maps are retained. The public SDK packages'
-generated governance records (`api-declarations.md` and `api-surface.json`, never
-committed; the npm tarball gets them from `prepack`) are neither copied nor declared
-by the workspace bundler, driven by one list in
+generated governance records (`api-declarations.md` and `api-surface.json`) are
+CI and release inputs. npm packages omit them. The workspace bundler filters
+them using the list in
 `PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS` in `packages/cli-common/src/workspaces/index.ts`. The binary
 finalizer applies the same list plus the Plugin SDK's release-governance `scripts/`
 subtree, atomically removing those entries from each packaged `package.json#files`
@@ -1302,7 +2566,9 @@ PTY terminal modules and native source directories. The development CLI no longe
 ships ps-list or its fastlist executables: Linux process observations use the TS
 procfs census, while macOS and Windows use `process-census` in the existing native
 process-custody helper. A missing helper makes the native census unavailable; it
-does not fall back to shell process listings. The helper returns typed census rows
+does not fall back to shell process listings. Native helper execution failures
+write recognized OS error codes and numeric exit codes to the diagnostic file;
+exception messages, paths, arguments and stderr remain excluded. The helper returns typed census rows
 with start-generation, OS-principal, CPU and explicitly named memory evidence;
 the TS census decoder is the shared reader boundary. Raw own-principal commands,
 paths and owner markers remain daemon-private until the ownership projection
@@ -1311,13 +2577,14 @@ shipped helper's one-shot `job-join`; session custody adds no resident helper an
 does not enable kill-on-close. Managed-service/finite-PTY custody keeps its existing
 holder. See [machine process ownership](cli-architecture.md#machine-processes-03-development)
 for holder-death fallback and the one shipped tree terminator.
-The finalizer removes only explicitly audited
-nested dependency copies whose complete physical trees and permission bits match
-an ancestor that Node will reach without an intervening package. Missing,
-shadowed, or divergent copies remain; SDK declarations, licenses, and other
-authoring files remain in the surviving tree. The audited 0.3 package closures
-have no peer dependencies; a dependency update introducing peers requires a new
-resolution audit before extending this list. The binary CLI's root `package-dist`
+The binary finalizer consolidates identical physical dependency trees with
+matching permission bits. An incoming copy can reuse the next package Node
+would resolve when the surviving tree sees the same declared dependencies and
+peers. Identical leaf packages can share the root when their dependency
+bindings stay the same and previously absent optional dependencies stay absent.
+Divergent copies and shadowed versions retain their local placement. SDK
+declarations, licenses, and the Babel compiler used by packaged Plugin
+authoring remain available in the resulting tree. The binary CLI's root `package-dist`
 also drops its unused CJS build and declarations. Declaration maps and incremental
 compiler metadata are removed from both the host and isolated components. Host dependency
 declarations remain available for plugin authoring; isolated inference components omit their
@@ -1360,10 +2627,14 @@ If a bundled workspace imports another internal workspace at runtime, the host p
 
 ### One module instance for the plugin-shared runtime
 
-Development source bundles resolve external support from the authored importer
-before relocating code into shared chunks. The source resolver retains that
-installed package version and its import/require export conditions, including
-lazy imports; a root-hoisted package cannot replace a plugin-local dependency.
+Development source bundles borrow installed support from their host checkout.
+The source resolver compares the authored importer and host resolutions under
+the same import/require conditions. Matching dependencies remain bare imports,
+so Node resolves them after an install relayout rather than loading a path baked
+into the export. Importer-local dependencies that differ from the host are
+bundled into the source graph, including lazy imports; a root-hoisted package
+cannot replace a plugin-local dependency. Emitted plugin entries share the
+CLI host's package-local lookup tree before falling back to the checkout root.
 Native payloads retain their explicit support closure, while external installed
 plugins bundle dependencies through the existing plugin authoring owner.
 
@@ -1379,6 +2650,37 @@ an embedded host copy plus physical plugin copies. The payload carries that ESM
 graph and its target support; execution does not require system Node or a package
 manager.
 
+The retained source daemon and native guest emit private plugin worker entries
+inside the owning plugin package. When a shared chunk imports one of those
+modules, the common source build projects a relative ESM forwarder to the
+physical entry. Database Workbench uses that entry's module URL to resolve
+and start its SQLite Worker.
+
+### Package names Bun substitutes (0.3 development)
+
+Bun 1.4.4 resolves these bare specifiers to its own builtins even when the
+package is installed: `undici`, `ws`, `node-fetch`, `isomorphic-fetch`,
+`@vercel/fetch`, `utf-8-validate` and `abort-controller`. `Bun.build` with
+`target: 'bun'` keeps the same names as builtin imports, so the Bun-compiled
+light server (`buildServerBunBinary.mjs`) gets the builtins too. The native CLI
+payload bundles with esbuild, which inlines every one of them, so the shipped
+CLI executable runs the declared packages. The pkgroll `package-dist` and
+source runs leave bare imports to the runtime, so under Bun they get the builtin.
+
+Bun's `undici` builtin is not a compatible substitute: its `Agent` has no
+`close`/`destroy`, and its `fetch`/`request` ignore the dispatcher (socket path,
+timeouts, connector). Undici importers therefore name the package's physical
+entry, `undici/index.js` (Undici publishes no `exports` map, so Node and bundlers
+resolve the same file): `apps/cli/src/utils/loadUndici.ts`, which every CLI
+runtime importer uses, `packages/sdk/src/http/undiciHttp.ts`, and the server's
+peer-pinned outbound transport `apps/server/sources/app/net/outboundIdentityFetch.ts`
+(with the builtin, the light server's fetch skipped the pinned connector and
+resolved the hostname itself). Bun's `ws`
+builtin matched npm `ws` on the features the CLI uses (custom `createConnection`
+over a Unix socket, `unexpected-response`, `maxPayload`, headers); `node-fetch`
+reaches Bun's builtin only through `expo-server-sdk`, which is constructed
+without an agent.
+
 ## Adding a bundled internal workspace to a published package
 
 When introducing a new `packages/<name>` that must ship with a published package:
@@ -1391,6 +2693,35 @@ When introducing a new `packages/<name>` that must ship with a published package
 For `packages/plugin-sdk`, source and integration validation must prove through the canonical governance and consumer fixtures that external consumers resolve only the supported public surface and do not require independently published internal workspaces. Do not create a local archive/install gate for feature completion; release automation owns the archive it publishes.
 
 ## Missing `dist` / invalid exports
+
+In 0.3 development, Protocol's export map is generated from its compiled source
+inventory by development tooling before workspace capture.
+Renamed and directory-index entrypoints are owned by
+`packages/protocol/export-aliases.json`; tests, declaration inputs and fixture
+support stay private. Run Protocol's `generate:exports` command after adding or
+moving a public module, or let local workspace preparation refresh the map before
+capture, then commit the resulting map. AUTO prepares the controller's map before
+synchronization; workers verify the synchronized map without writing it.
+Preparation delegates to the same atomic,
+idempotent generator, which requires the development TypeScript tooling. CI and
+artifact/package publication verify the committed map without writing. Captured
+builds and Metro consume the map without running its writer. The canonical
+workspace input inventory includes the alias configuration; explicit builds,
+typechecks and `check:exports` reject stale maps.
+For automatic publication while authoring source modules, run Protocol's
+`generate:exports --watch` development command. It updates the authored manifest
+through the same generator and existing watcher/lock owners, before subsequent
+capture and Metro consumption. It is never launched from a captured runtime.
+The map publishes every public module through one `"./*"` subpath pattern
+(source, types and JavaScript targets) plus the explicit aliases; test-like
+suffixes (`.test`, `.spec`, `.testkit`, `.test-d`, `.d`) and the few remaining
+private files map to `null`. Node re-reads the nearest `package.json` for every
+loaded file, so the former enumerated map (3,000+ entries, ~750 KB) cost about
+5 ms CPU and 0.6 MB transient memory per Protocol module on Node. Adding a public
+module no longer changes the map; adding a private file outside those suffixes
+does. Repository resolvers (source runtime, Metro, Vitest) select export keys
+through the one Node-precedence matcher in
+`packages/cli-common/packageExportMatch.cjs`.
 
 Ordinary published package exports include `dist/**` targets. If `dist` is missing,
 public package consumers can fail with invalid-export errors. Native construction

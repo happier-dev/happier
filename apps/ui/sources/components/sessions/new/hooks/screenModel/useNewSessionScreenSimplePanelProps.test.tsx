@@ -45,6 +45,15 @@ function buildParams(
 }
 
 describe('useNewSessionScreenSimplePanelProps destination naming', () => {
+    it('names a managed preset waiting for review as the selected new machine', async () => {
+        const rendered = await renderHook(() => useNewSessionScreenSimplePanelProps(buildParams({
+            hasMachine: false,
+            managedPlacementPreset: { kind: 'preset', homeId: 'home-a', presetId: 'launch' },
+        })));
+        expect(rendered.getCurrent().machineName).toBe('managedMachines.picker.newMachine');
+        await rendered.unmount();
+    });
+
     it('leaves the machine chip unselected when no Machine is selected', async () => {
         const rendered = await renderHook(() => useNewSessionScreenSimplePanelProps(buildParams({})));
 
@@ -89,6 +98,22 @@ describe('useNewSessionScreenSimplePanelProps destination naming', () => {
         })));
 
         expect(rendered.getCurrent().machineName).toBe('Mac Studio');
+        await rendered.unmount();
+    });
+
+    // QA-RERUN-1113 R2-4: the composer names a Machine as its Home's list does, suffix included for same-named peers.
+    it('tells the selected Machine apart from a same-named peer, as the Machine list does', async () => {
+        const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit');
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const { resolveMachineDisplayNames } = await import('@/utils/sessions/machineDisplayNames');
+        const first = createMachineFixture({ id: '2e0f09b5-0000', metadata: createMachineMetadataFixture({ displayName: 'NLDW6-3-11-20', host: 'nldw6' }) });
+        const second = createMachineFixture({ id: '87520e99-0000', metadata: createMachineMetadataFixture({ displayName: 'NLDW6-3-11-20', host: 'nldw6' }) });
+        getStorage().setState((state) => ({ ...state, machineListByServerId: { ...state.machineListByServerId, 'home-a': [first, second] },
+            machineListStatusByServerId: { ...state.machineListStatusByServerId, 'home-a': 'idle' } }));
+        const listed = resolveMachineDisplayNames([first, second]).get(first.id);
+        expect(listed).toContain(' · ');
+        const rendered = await renderHook(() => useNewSessionScreenSimplePanelProps(buildParams({ selectedMachine: first })));
+        expect(rendered.getCurrent().machineName).toBe(listed);
         await rendered.unmount();
     });
 

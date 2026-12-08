@@ -12,6 +12,7 @@ import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { PROMPTS_CONTEXT_SETTINGS } from '@/components/settings/prompts/context/promptsContextSettings';
 import { useSettingActionWriter } from './useSettingActionWriter';
+import { useCollectionColumns } from '@/components/ui/lists/collection/useCollectionColumns';
 import { useMachineSummarySetting } from '@/components/machines/summary/useMachineSummarySetting';
 import { useMachinesIndexView } from '@/components/settings/machines/machinesIndexSettings';
 import { useMachineStorageViewSetting } from '@/components/machines/storage/useMachineStorageViewSetting';
@@ -27,17 +28,30 @@ import { DEFAULT_THEME_PROFILES_LOCAL_STATE } from '@/theme/profiles/themeProfil
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { getCurrentAuth, setCurrentAuth } from '@/auth/context/currentAuth';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
-import { useDeclaredSettingsWrite } from '@/components/settings/shell/useDeclaredSettingsWrite';
+import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
+import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
+
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Modal } from '@/modal';
 import { readDirectConnectionsEnabled } from '@happier-dev/protocol/account/settings/peerMediationPreferencesV1';
 import { usePaneArrangement } from '@/components/appShell/panes/arrangement/usePaneArrangement';
 import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { Slider } from '@/components/ui/forms/Slider';
+import { useSettingPreview } from '@/sync/store/settingsPreview';
+import { useGlassMaterialSettings } from '@/components/ui/glass/useGlassMaterialSettings';
+import { useSetting, useSettingsSelector } from '@/sync/store/settingsReadHooks';
 
 const routerPush = vi.hoisted(() => vi.fn());
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
+const native = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' }));
 
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    Platform: { get OS() { return native.os; } },
+}));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -51,6 +65,11 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 }).module);
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    return { ...original, createFrontDoorActionExecute:
+        (await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary')).createFrontDoorActionExecuteForVitest(original) };
+});
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 // Load the real screen after transport installation, before a control interaction's deadline.
@@ -58,16 +77,346 @@ const { AllMachinesIndex } = await import('@/components/machines/index/AllMachin
 const { NewSessionWizardSettingsView } = await import('@/components/settings/session/NewSessionWizardSettingsView');
 const { AccountDirectConnectionsSection } = await import('@/components/settings/connections/DirectConnectionSettings');
 const { SessionComposerSettingsView } = await import('@/components/settings/session/SessionComposerSettingsView');
+const { PluginUpdateReviewSettingsEntry } = await import('@/components/settings/plugins/PluginUpdateReviewSettingsEntry');
+const { ConnectedServicesIndexView } = await import('@/components/settings/connectedServices/index/ConnectedServicesIndexView');
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const originalState = storage.getState();
 let previousAuth: ReturnType<typeof getCurrentAuth>;
 beforeEach(() => { previousAuth = getCurrentAuth(); });
-afterEach(() => { standardCleanup(); setCurrentAuth(previousAuth); storage.setState(originalState, true); routeParams.current = {}; });
+afterEach(() => { standardCleanup(); setCurrentAuth(previousAuth); storage.setState(originalState, true); routeParams.current = {}; native.os = 'web'; });
 
 describe('declared setting Action writer', () => {
-    it('admits pane arrangement after the same Account runtime becomes available', async () => {
+    it.each(['greeting', 'memory'] as const)('keeps the %s Settings author quiet after confirmation Cancel', async control => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
+        }) });
+        try {
+            const { VoiceGreetingItem } = await import('@/voice/settings/panels/VoiceGreetingItem');
+            const { AccountMemoryDefaultsSection } = await import('@/components/settings/prompts/context/AccountMemoryDefaultsSection');
+            const screen = await renderScreen(control === 'greeting' ? <VoiceGreetingItem value="off" /> : <AccountMemoryDefaultsSection />);
+            vi.mocked(Modal.alert).mockClear();
+            vi.mocked(Modal.confirm).mockClear();
+            vi.mocked(Modal.confirm).mockResolvedValue(false);
+            await act(async () => {
+                if (control === 'greeting') {
+                    await screen.tree.findAll(node => node.props?.testIDPrefix === 'settings.voice.greeting'
+                        && typeof node.props.onChange === 'function')[0]!.props.onChange('immediate');
+                } else {
+                    await screen.findByTestId('context.memoryDefaults.sessions.switch')!.props.onValueChange(true);
+                }
+            });
+            expect(Modal.confirm).toHaveBeenCalled();
+            expect(Modal.alert).not.toHaveBeenCalled();
+            expect(account.settingsWrites).toEqual([]);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it('keeps a cancelled Local voice confirmation quiet and leaves the preference Off', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            voice: { providerId: null },
+            actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
+        }) });
+        try {
+            const hook = await renderHook(() => ({ voice: useVoiceSettingsMutable(), write: useSettingActionWriter() }));
+            vi.mocked(Modal.alert).mockClear();
+            vi.mocked(Modal.confirm).mockClear();
+            vi.mocked(Modal.confirm).mockResolvedValue(false);
+            await act(async () => {
+                const [voice, setVoice] = hook.getCurrent().voice;
+                setVoice({ ...voice, providerId: 'local_conversation' });
+                await flushHookEffects({ cycles: 2, turns: 2 });
+            });
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+            expect(Modal.alert).not.toHaveBeenCalled();
+            expect(account.persistedSettings.voice.providerId).toBeNull();
+            expect(storage.getState().settings.voice.providerId).toBeNull();
+            expect(account.settingsWrites).toEqual([]);
+            // The declared writer must preserve the same typed person refusal.
+            await act(async () => {
+                expect(await hook.getCurrent().write(PROMPTS_CONTEXT_SETTINGS.settings.memoryUseInNewSessions, true))
+                    .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            });
+            await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+            })); });
+            account.setRejectSettingsWrites(true);
+            await act(async () => {
+                const [voice, setVoice] = hook.getCurrent().voice;
+                setVoice({ ...voice, providerId: 'local_conversation' });
+                await flushHookEffects({ cycles: 2, turns: 2 });
+            });
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
+            expect(account.persistedSettings.voice.providerId).toBeNull();
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it('opens the Credentials pool linked from a Session and loads its saved definition', async () => {
+        const group = { service: { pluginId: 'test.provider', localId: 'work' }, groupId: 'accounts' };
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            multiProviderPoolsV1: [
+                { id: 'personal', label: 'Personal routes', legs: [{ group }], models: [] },
+                { id: 'work', label: 'Work routes', legs: [{ group }], models: [] },
+            ],
+            defaultMultiProviderPoolIdV1: 'personal',
+        }) });
+        try {
+            routeParams.current = { poolId: 'work' };
+            const { WorkspaceRouteBody } = await import('@/app/(app)/settings/connected-services/pools');
+            const screen = await renderScreen(<WorkspaceRouteBody />);
+            expect(screen.findByTestId('multi-provider-pool:name')?.props.value).toBe('Work routes');
+            expect(screen.findByTestId('multi-provider-pool:default-picker')).not.toBeNull();
+        } finally {
+            await account.dispose();
+        }
+    });
+
+    it('reflects an agent’s selected public Services column and scoped reset in the mounted list', async () => {
+        const sibling = { orderedIds: ['state'], placements: {} };
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            collectionColumnPreferencesV1: { sibling },
+        }) });
+        try {
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { DeploymentEnvironmentRows, SERVICES_APPS_COLLECTION_ID } = await import('@/components/projects/deployments/DeploymentEnvironmentRows');
+            const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+            const { normalizePluginInstalledUiDeclarations } = await import('@/sync/domains/plugins/ui/projection');
+            const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarationProjection');
+            const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
+            const { createServiceColumnSource } = await import('../../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/list-extension-source');
+            const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+            const manifest = PluginManifestV2Schema.parse(createServiceColumnSource().manifest);
+            const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), undefined, {
+                id: manifest.id, displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), version: manifest.version, enabled: true,
+                source: { kind: 'bundled', locator: manifest.id },
+            });
+            const { serverId } = account.scope;
+            const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+                pluginUiProjection: projection, accountLifetime: null, pluginBrowserProjection: null,
+                phase: 'current', interactionEnabled: false, serverId, machineId: null, platform: 'web',
+                clientExecutableActivation: { status: 'ready' }, reloadConnectedAccountProjection() {}, reloadClientExecutables() {},
+            }}>
+                <DeploymentEnvironmentRows testID="agent-column-services" accessibilityLabel="Services" serverId={serverId}
+                    lifetime={null} columns={{ collectionId: SERVICES_APPS_COLLECTION_ID }} items={[{
+                        environment: createDeploymentEnvironmentHeaderV1({ id: 'production', serverId }),
+                        title: 'Production',
+                    }]} />
+            </AppShellPluginUiProjectionValueProvider>);
+            const executor = createDefaultActionExecutor();
+            const agent = { surface: 'agent', authority: 'account_automation', serverId } as const;
+            const anchor = 'appearance.collectionColumns';
+            const fieldId = `${manifest.id}/requests`;
+            const cell = () => screen.findByTestId(`agent-column-services.row.production:column:${fieldId}`);
+            expect(cell()).toBeNull();
+            const preferences = { orderedIds: [fieldId], placements: { [fieldId]: 'pinned' } };
+            await act(async () => {
+                expect(await executor.execute('settings.set', { anchor, value: { collectionId: SERVICES_APPS_COLLECTION_ID, preferences } }, agent))
+                    .toMatchObject({ ok: true });
+            });
+            expect(cell()).not.toBeNull();
+            expect(await executor.execute('settings.get', { anchor }, agent)).toMatchObject({
+                ok: true, result: { value: { sibling, [SERVICES_APPS_COLLECTION_ID]: preferences } },
+            });
+            await act(async () => {
+                expect(await executor.execute('settings.set', { anchor, value: { collectionId: SERVICES_APPS_COLLECTION_ID, preferences: null } }, agent))
+                    .toMatchObject({ ok: true });
+            });
+            expect(cell()).toBeNull();
+            expect(account.persistedSettings.collectionColumnPreferencesV1).toEqual({ sibling });
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('presents failed column writes and withdraws their preview without losing saved choices', async () => {
         const account = await createSecretSettingsTestHarness();
+        const columns = [{ id: 'name', title: 'Name', primary: true }, { id: 'state', title: 'State' }];
+        const hook = await renderHook(() => useCollectionColumns('happier.services.apps', columns));
+        try {
+            await act(async () => { expect(await hook.getCurrent().setVisible('state', false)).toBe(true); });
+            expect(hook.getCurrent().visibleIds).toEqual(['name']);
+            account.setRejectSettingsWrites(true);
+            vi.mocked(Modal.alert).mockClear();
+            await act(async () => { expect(await hook.getCurrent().reset()).toBe(false); });
+            expect(Modal.alert).toHaveBeenCalled();
+            expect(hook.getCurrent().visibleIds).toEqual(['name']);
+            expect(account.persistedSettings.collectionColumnPreferencesV1['happier.services.apps']).toMatchObject({ placements: { state: 'hidden' } });
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it.each([false, true])('commits a person’s column choices directly without creating an Inbox approval (configured Ask=%s)', async ask => {
+        const sibling = { orderedIds: [], placements: { state: 'hidden' } };
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            collectionColumnPreferencesV1: { sibling },
+            ...(ask ? { actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } } } : {}),
+        }) });
+        const columns = [{ id: 'name', title: 'Name', primary: true }, { id: 'runsOn', title: 'Runs on' }, { id: 'state', title: 'State' }];
+        const hook = await renderHook(() => useCollectionColumns('happier.services.apps', columns));
+        vi.mocked(Modal.confirm).mockClear();
+        try {
+            let result: boolean | undefined;
+            await act(async () => { void hook.getCurrent().setVisible('runsOn', false).then(value => { result = value; }); });
+            await vi.waitFor(() => expect(account.settingsWrites).toHaveLength(1));
+            await vi.waitFor(() => expect(result).toBe(true));
+            expect(hook.getCurrent().visibleIds).toEqual(['name', 'state']);
+            await act(async () => { expect(await hook.getCurrent().reorder('state', 'runsOn')).toBe(true); });
+            expect(hook.getCurrent().preferences.orderedIds).toEqual(['state', 'runsOn']);
+            await act(async () => { expect(await hook.getCurrent().reset()).toBe(true); });
+            expect(account.settingsWrites).toHaveLength(3);
+            expect(account.persistedSettings.collectionColumnPreferencesV1).toEqual({ sibling });
+            expect(hook.getCurrent().visibleIds).toEqual(['name', 'runsOn', 'state']);
+            await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
+                actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
+            })); });
+            await act(async () => { expect(await hook.getCurrent().setVisible('runsOn', false)).toBe(false); });
+            expect(account.settingsWrites).toHaveLength(3);
+            expect(hook.getCurrent().visibleIds).toEqual(['name', 'runsOn', 'state']);
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(account.artifacts.list()).toHaveLength(0);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it('retains an agent caller restriction through the declared setting writer', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            usageCoachPreferencesV1: { v: 1, disabledChecks: [], modelSuggestion: 'complete_only' },
+            actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['agent'] } },
+                approvalWaivedSurfaces: { 'settings.set': ['ui', 'agent'] } },
+        }) });
+        function PreferenceCommand() {
+            const feedback = useSettingActionFeedback();
+            useCurrentUiContextLocalCommands([{ key: 'write', title: 'Change Coach preference',
+                invoke: (_input, _context, invocation) => feedback.setSetting({ anchor: 'usage.coachPreferences' },
+                    { v: 1, disabledChecks: [], modelSuggestion: 'off' }, { invocation }) }]);
+            return null;
+        }
+        await renderMountedCurrentUiContext(<PreferenceCommand />);
+        try {
+            const read = await executeCurrentUiContextAction({ actionId: 'ui.current_context.read', input: {}, context: { surface: 'agent' } });
+            if (!read.ok) throw new Error(read.errorCode);
+            const command = CurrentUiContextSnapshotV1Schema.parse(read.result).commands.find(row => row.title === 'Change Coach preference');
+            expect(command).toBeDefined();
+            await act(async () => { await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+                input: { commandId: command!.id }, context: { surface: 'agent' } }); });
+            expect(account.settingsWrites).toHaveLength(0);
+            expect(storage.getState().settings.usageCoachPreferencesV1.modelSuggestion).toBe('complete_only');
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it('presents a rejected Look choice with its actionable typed reason through independent feedback authors', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        }) });
+        const feedback = await renderHook(useSettingActionFeedback);
+        const declared = await renderHook(() => useSettingActionFeedback().setSetting);
+        try {
+            for (const write of [feedback.getCurrent().setSetting, declared.getCurrent()]) {
+                vi.mocked(Modal.alert).mockClear();
+                await act(async () => { expect(await write({ anchor: 'appearance.atmosphereShowOn' }, ['unsupported-place'])).toBe(false); });
+                expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settings.writeValueRefused');
+                expect(account.settingsWrites).toHaveLength(0);
+            }
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('keeps the searchable plugin update preference writable without a Machine and quiet for unrelated settings', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            pluginUpdateReviewModeV1: 'confirmAccessChanges',
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        }) });
+        let commits = 0;
+        try {
+            const screen = await renderScreen(<React.Profiler id="plugin-update-preference" onRender={() => { commits += 1; }}>
+                <PluginUpdateReviewSettingsEntry />
+            </React.Profiler>);
+            expect(screen.tree.findAll(node => node.props.setting?.anchor === 'plugins.updateReview').length).toBeGreaterThan(0);
+            expect(storage.getState().machines).toEqual({});
+            const control = screen.findAll(node => node.props.testID === 'settings.plugins.updateReview'
+                && typeof node.props.onChange === 'function')[0]!;
+            await act(async () => { control.props.onChange('autoApply'); });
+            await vi.waitFor(() => expect(storage.getState().settings.pluginUpdateReviewModeV1).toBe('autoApply'));
+            await flushHookEffects();
+            commits = 0;
+            await act(async () => { account.replaceSettings(settingsParse({ ...storage.getState().settings,
+                mcpServersStrictMode: !storage.getState().settings.mcpServersStrictMode,
+            })); });
+            expect(commits).toBe(0);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('admits the side-rail opt-out through the declared device setting without an Account write', async () => {
+        native.os = 'ios';
+        const baseline = settingsParse({ actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } });
+        const account = await createSecretSettingsTestHarness({ settings: baseline });
+        try {
+            const hook = await renderHook(() => useSettingActionWriter());
+            const write = (value: boolean) => hook.getCurrent()({ anchor: 'appearance.systemTabBar' }, value);
+            await act(async () => { expect(await write(false)).toMatchObject({ ok: false }); });
+            await act(async () => { account.replaceSettings(settingsParse({ ...baseline,
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+            })); });
+            await act(async () => { expect(await write(false)).toMatchObject({ ok: true }); });
+            expect(storage.getState().localSettings).toMatchObject({ systemTabBarEnabled: false });
+            await act(async () => { expect(await write(true)).toMatchObject({ ok: true }); });
+            expect(storage.getState().localSettings).toMatchObject({ systemTabBarEnabled: true });
+            expect(account.settingsWrites).toEqual([]);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it('previews a long slider drag live and persists exactly once through the real Settings Action writer', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ glassTintIntensity: 50,
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        }) });
+        let preview: number | undefined;
+        let unrelatedRenders = 0;
+        function UnrelatedPreference() {
+            useSetting('showFlavorIcons'); useSettingsSelector(settings => settings.showFlavorIcons, ["showFlavorIcons"]);
+            unrelatedRenders++; return null;
+        }
+        function Control() {
+            const write = useSettingActionWriter();
+            const previewTint = useSettingPreview('glassTintIntensity');
+            const settings = useGlassMaterialSettings();
+            return <Slider testID="gesture" value={settings.glassTintIntensity ?? 50} min={0} max={100} step={1}
+                onValuePreview={(value: number | undefined) => { preview = value; previewTint(value); }}
+                onValueChange={next => { void write({ anchor: 'appearance.glassTint' }, next); }} />;
+        }
+        try {
+            const screen = await renderScreen(<><Control /><UnrelatedPreference /></>);
+            const initialUnrelatedRenders = unrelatedRenders;
+            const track = screen.findByTestId('gesture-track')!;
+            await act(async () => {
+                track.props.onLayout({ nativeEvent: { layout: { width: 100, height: 40, x: 0, y: 0 } } });
+                track.props.onResponderGrant({ nativeEvent: { locationX: 10, pageX: 210 } });
+            });
+            for (let x = 11; x <= 80; x++) {
+                await act(async () => { track.props.onResponderMove({ nativeEvent: { pageX: 200 + x } }); });
+            }
+            expect(account.settingsWrites).toHaveLength(0);
+            expect(storage.getState().settings.glassTintIntensity).toBe(50);
+            expect(preview).toBe(80);
+            expect(screen.findByTestId('gesture')!.props.accessibilityValue.now).toBe(80);
+            expect(unrelatedRenders).toBe(initialUnrelatedRenders);
+            await act(async () => { track.props.onResponderRelease(); });
+            await vi.waitFor(() => expect(account.settingsWrites).toHaveLength(1));
+            expect(account.persistedSettings.glassTintIntensity).toBe(80);
+            expect(preview).toBeUndefined();
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it('withdraws gesture drafts on unmount and keeps an old Account draft out of the next Account', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ glassTintIntensity: 50 }) });
+        let previewTint: ReturnType<typeof useSettingPreview<'glassTintIntensity'>> | undefined;
+        let shown = 0;
+        function Draft() { previewTint = useSettingPreview('glassTintIntensity'); return null; }
+        function Reader() { shown = useSetting('glassTintIntensity'); return null; }
+        try {
+            const screen = await renderScreen(<><Draft /><Reader /></>);
+            await act(async () => { previewTint!(80); });
+            expect(shown).toBe(80);
+            expect(storage.getState().settings.glassTintIntensity).toBe(50);
+            const previousPreview = previewTint!;
+            await act(async () => { storage.setState({ settingsScope: { ...account.scope, accountId: 'other-account' } }); });
+            expect(shown).toBe(50);
+            await act(async () => { previousPreview(90); });
+            expect(shown).toBe(50);
+            await screen.update(<Reader />);
+            expect(shown).toBe(50);
+            expect(account.settingsWrites).toEqual([]);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+    it('admits pane arrangement after the same Account runtime becomes available', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
         const scope = storage.getState().settingsScope;
         storage.setState({ localSettings: { ...storage.getState().localSettings, paneArrangement: 'session' } });
         publishAppliedActiveServerRuntimeAvailability(false);
@@ -135,6 +484,11 @@ describe('declared setting Action writer', () => {
             await act(async () => {
                 screen.tree.findAll(node => node.props?.testID === 'settings-session-tmux-name'
                     && typeof node.props?.onChangeText === 'function')[0]!.props.onChangeText('work');
+                screen.tree.findAll(node => node.props?.testID === 'settings-session-tmux-name'
+                    && typeof node.props?.onBlur === 'function')[0]!.props.onBlur();
+            });
+            await vi.waitFor(() => expect(account.persistedSettings.sessionTmuxSessionName).toBe('work'));
+            await act(async () => {
                 screen.tree.findAll(node => node.props?.testID === 'settings-session-terminal-host-item'
                     && typeof node.props?.onChange === 'function')[0]!.props.onChange('herdr');
             });
@@ -151,7 +505,8 @@ describe('declared setting Action writer', () => {
         const probe = await renderHook(() => ({ account: useApplySettings(), local: useApplyLocalSettings() }));
         try {
             await act(async () => {
-                await probe.getCurrent().account({ sessionTerminalHost: 'tmux', sessionUseTmux: true });
+                await expect(probe.getCurrent().account({ sessionTerminalHost: 'tmux', sessionUseTmux: true }))
+                    .rejects.toMatchObject({ code: 'setting_not_found' });
                 await probe.getCurrent().local({ themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE });
             });
             expect(storage.getState().settings).toMatchObject({ sessionTerminalHost: 'none', sessionUseTmux: false });
@@ -226,15 +581,15 @@ describe('declared setting Action writer', () => {
             expect(account.settingsWrites).toHaveLength(writes);
         } finally { clearPluginAccountAvailabilityProjection(); standardCleanup(); await account.dispose(); }
     });
-    it.each(['reject', 'cancel'] as const)('keeps %s quiet through both mounted feedback owners and still reports real failures', async decision => {
+    it.each(['reject', 'cancel'] as const)('keeps %s quiet through independent mounted authors and still reports real failures', async decision => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ memoryUseInNewSessions: false,
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
         }) });
         let feedback: ReturnType<typeof useSettingActionFeedback> | undefined;
-        let declared: ReturnType<typeof useDeclaredSettingsWrite> | undefined;
+        let declared: ReturnType<typeof useSettingActionFeedback>['setSetting'] | undefined;
         function Probe() {
             feedback = useSettingActionFeedback();
-            declared = useDeclaredSettingsWrite(useMountedActionExecution(account.scope));
+            declared = useSettingActionFeedback().setSetting;
             return null;
         }
         const setting = PROMPTS_CONTEXT_SETTINGS.settings.memoryUseInNewSessions;
@@ -268,10 +623,10 @@ describe('declared setting Action writer', () => {
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
         }) });
         let feedback: ReturnType<typeof useSettingActionFeedback> | undefined;
-        let declared: ReturnType<typeof useDeclaredSettingsWrite> | undefined;
+        let declared: ReturnType<typeof useSettingActionFeedback>['setSetting'] | undefined;
         function Probe() {
             feedback = useSettingActionFeedback();
-            declared = useDeclaredSettingsWrite(useMountedActionExecution(account.scope));
+            declared = useSettingActionFeedback().setSetting;
             return null;
         }
         const setting = PROMPTS_CONTEXT_SETTINGS.settings.memoryUseInNewSessions;
@@ -283,13 +638,58 @@ describe('declared setting Action writer', () => {
                 await act(async () => { expect(await write(setting, true)).toBe(false); });
                 expect(Modal.alert).toHaveBeenCalledTimes(1);
                 const [title, , buttons] = vi.mocked(Modal.alert).mock.calls[0]!;
-                expect(title).toBe('actionConfirmations.turnedOffTitle');
+                // The notice names the Action that is off (its catalog title), not a generic "Action".
+                expect(title).toMatch(/^actionConfirmations\.turnedOffTitle\(action=.+\)$/);
+                expect(title).not.toContain('workflows.page.blocks.menuAction');
                 await act(async () => { buttons!.find(button => button.style !== 'cancel')!.onPress!(); });
                 expect(routerPush).toHaveBeenCalledWith('/settings/actions/settings.set');
                 expect(account.persistedSettings.memoryUseInNewSessions).toBe(false);
             }
         } finally { standardCleanup(); await account.dispose(); }
     });
+    it('reopens the Connected services view after its mutable hook commits through Settings policy', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1: {
+            v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } },
+        } }) });
+        let view: ReturnType<typeof useLocalSettingMutable<'connectedServicesIndexViewV1'>> | undefined;
+        function Probe() {
+            view = useLocalSettingMutable('connectedServicesIndexViewV1');
+            return <ConnectedServicesIndexView model={{ sheets: [], connectable: [] }} labelsByKey={{}}
+                present={() => ({ label: null, email: null, accountId: null })} now={0}
+                presentation={view[0]} onPresentationChange={view[1]} compact={false}
+                summary={{ needsYouCount: 0 }} connectMore={null} fixProminence="secondary" settled={null}
+                renderAccount={() => <React.Fragment />} renderPool={() => <React.Fragment />} renderStar={() => null}
+                onAddAccount={() => {}} onSignInAgain={() => {}} onOpenAccount={() => {}} onOpenPool={() => {}} />;
+        }
+        try {
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const executor = createDefaultActionExecutor();
+            const anchor = 'connectedServices.indexView';
+            const agent = { surface: 'agent', authority: 'account_automation', serverId: account.scope.serverId } as const;
+            storage.getState().applyLocalSettings({ connectedServicesIndexViewV1: 'list' });
+            const screen = await renderScreen(<Probe />);
+            const switcher = () => screen.findAll(node => node.props.testIDPrefix === 'connected-services-index.view'
+                && typeof node.props.onSelectTab === 'function')[0]!;
+            await act(async () => { switcher().props.onSelectTab('grid'); });
+            expect(view![0]).toBe('list');
+            await act(async () => { account.replaceSettings(settingsParse({ actionsSettingsV1: { v: 1,
+                approvalWaivedSurfaces: { 'settings.set': ['ui'] },
+            } })); });
+            await act(async () => { expect(await executor.execute('settings.set', { anchor, value: 'grid' }, agent))
+                .toEqual({ ok: true, result: { anchor, value: 'grid' } }); });
+            await vi.waitFor(() => expect(view![0]).toBe('grid'));
+            expect(switcher().props.activeTabId).toBe('grid');
+            await act(async () => { switcher().props.onSelectTab('list'); });
+            await vi.waitFor(() => expect(view![0]).toBe('list'));
+            expect(await executor.execute('settings.get', { anchor }, agent)).toMatchObject({ ok: true, result: { value: 'list' } });
+            await screen.unmount();
+            const reopened = await renderScreen(<Probe />);
+            expect(reopened.findAll(node => node.props.testIDPrefix === 'connected-services-index.view'
+                && typeof node.props.onSelectTab === 'function')[0]!.props.activeTabId).toBe('list');
+            expect(account.settingsWrites).toEqual([]);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
     it('admits device-local hook edits and bulk Reset values through settings.set policy', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
@@ -385,7 +785,7 @@ describe('declared setting Action writer', () => {
         const terminalToken = `test.${Buffer.from(JSON.stringify({ sub: 'account-a',
             provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
         })).toString('base64url')}.test`;
-        const account = await createSecretSettingsTestHarness({ token: terminalToken });
+        const account = await createSecretSettingsTestHarness({ token: terminalToken, settings: settingsParse({}) });
         const { AuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
         const screen = await renderScreen(<AuthProvider initialCredentials={account.credentials}><React.Fragment /></AuthProvider>);
         try {
@@ -405,7 +805,7 @@ describe('declared setting Action writer', () => {
             expect(account.settingsWrites).toEqual([]);
         } finally { await screen.unmount(); await account.dispose(); }
     });
-    it('admits device-local compound theme selection without losing Reset profile semantics', async () => {
+    it('admits device-local mode selection without replacing tagged theme references', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
         }) });
@@ -413,19 +813,20 @@ describe('declared setting Action writer', () => {
         let write: ReturnType<typeof useSettingActionWriter> | undefined;
         function Probe() { apply = useApplyThemeSelection(); write = useSettingActionWriter(); return null; }
         try {
-            const initialProfiles = { profiles: [], activeProfileIds: { light: null, dark: 'nightDark' } };
-            storage.getState().applyLocalSettings({ themePreference: 'light', themeProfiles: initialProfiles });
+            const initialSelection = { light: null, dark: { kind: 'artifact' as const, id: 'unloaded-theme' } };
+            storage.getState().applyLocalSettings({ themePreference: 'light', themeProfileSelection: initialSelection });
             await renderScreen(<Probe />);
-            await act(async () => { await apply!('dark', DEFAULT_THEME_PROFILES_LOCAL_STATE); });
+            await act(async () => { await apply!('dark'); });
             expect(storage.getState().localSettings.themePreference).toBe('light');
-            expect(storage.getState().localSettings.themeProfiles).toEqual(initialProfiles);
+            expect(storage.getState().localSettings.themeProfileSelection).toEqual(initialSelection);
             await act(async () => { account.replaceSettings(settingsParse({})); });
-            await act(async () => { await apply!('dark', DEFAULT_THEME_PROFILES_LOCAL_STATE); });
-            expect(storage.getState().localSettings).toMatchObject({ themePreference: 'dark', themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE });
+            await act(async () => { expect(await apply!('dark')).toBe(true); });
+            expect(storage.getState().localSettings).toMatchObject({ themePreference: 'dark',
+                themeProfileSelection: initialSelection });
             await act(async () => {
                 // Scalar consumers remain supported; structured input is strict and does not weaken neighbors.
                 expect(await write!({ anchor: 'appearance.themeMode' }, 'light')).toMatchObject({ ok: true });
-                for (const value of ['invalid', { themePreference: 'dark', themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE, extra: true },
+                for (const value of ['invalid', { themePreference: 'dark', themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE }, { themePreference: 'dark', themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE, extra: true },
                     { themePreference: 'dark', themeProfiles: { ...DEFAULT_THEME_PROFILES_LOCAL_STATE, extra: true } }]) {
                     expect(await write!({ anchor: 'appearance.themeMode' }, SettingsDeclarationValueV1Schema.parse(value)))
                         .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
@@ -447,10 +848,10 @@ describe('declared setting Action writer', () => {
         const screen = await renderScreen(<AuthProvider initialCredentials={null}><Probe /></AuthProvider>);
         expect(getCurrentAuth()).toMatchObject({ credentialAuthorityKind: 'none', isAuthenticated: false });
         const retained = apply!;
-        await act(async () => { await retained('dark', DEFAULT_THEME_PROFILES_LOCAL_STATE); });
+        await act(async () => { await retained('dark'); });
         expect(storage.getState().localSettings.themePreference).toBe('dark');
         await screen.unmount();
-        await retained('light', DEFAULT_THEME_PROFILES_LOCAL_STATE);
+        await retained('light');
         expect(storage.getState().localSettings.themePreference).toBe('dark');
     });
     it('rechecks the theme caller guard at persistence after approval', async () => {
@@ -459,23 +860,26 @@ describe('declared setting Action writer', () => {
         } }) });
         let current = true;
         const assertCurrent = () => { if (!current) throw new Error('retired theme editor'); };
+        let answer: ((accepted: boolean) => void) | undefined;
+        vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.confirm).mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
         let apply: ReturnType<typeof useApplyThemeSelection> | undefined;
         function Probe() { apply = useApplyThemeSelection(assertCurrent); return null; }
         try {
             storage.getState().applyLocalSettings({ themePreference: 'light', themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE });
             await renderScreen(<Probe />);
             let pending!: Promise<boolean>;
-            await act(async () => { pending = apply!('dark', DEFAULT_THEME_PROFILES_LOCAL_STATE); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await act(async () => { pending = apply!('dark'); });
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+            expect(account.artifacts.list()).toEqual([]);
             current = false;
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
-            await pending;
+            await act(async () => { answer!(true); expect(await pending).toBe(false); });
             expect(storage.getState().localSettings.themePreference).toBe('light');
         } finally { standardCleanup(); await account.dispose(); }
     });
     it('retains an uncommitted theme editor draft when activation is Off', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1: { v: 1,
-            actions: { 'settings.set': { disabledSurfaces: ['ui'] } },
+            actions: { 'appearance.themes.keep': { disabledSurfaces: ['ui'] } },
         } }) });
         try {
             storage.getState().applyLocalSettings({ themePreference: 'light', themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE });
@@ -490,8 +894,11 @@ describe('declared setting Action writer', () => {
     });
     it('keeps theme activation in originating custody and retains a declined draft', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1: { v: 1,
-            actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } },
+            actions: { 'appearance.themes.keep': { approvalRequiredSurfaces: ['ui'] } },
         } }) });
+        let answer: ((accepted: boolean) => void) | undefined;
+        vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.confirm).mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
         try {
             storage.getState().applyLocalSettings({ themePreference: 'light', themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE });
             routeParams.current = { profileId: 'new' };
@@ -500,14 +907,11 @@ describe('declared setting Action writer', () => {
             await act(async () => { screen.tree.changeTextByTestId('settings-theme-profile-name', 'Pending theme'); });
             let saving!: Promise<void>;
             await act(async () => { saving = pressTestInstanceAsync(screen.findByTestId('settings-theme-profile-save')!); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
-            const request = JSON.parse(account.artifacts.readPlainBody(account.artifacts.list()[0]!.id)!);
-            expect(request).toMatchObject({ approval: { flow: 'blocking' }, actionId: 'settings.set',
-                actionArgs: { anchor: 'appearance.themeMode', value: { activation: { profile: { name: 'Pending theme' } } } } });
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+            expect(account.artifacts.list()).toEqual([]);
             expect(storage.getState().localSettings.themeProfiles.profiles).toEqual([]);
             vi.mocked(Modal.alert).mockClear();
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
-            await saving;
+            await act(async () => { answer!(false); await saving; await flushHookEffects(); });
             expect(storage.getState().localSettings.themeProfiles.profiles).toEqual([]);
             expect(screen.findByTestId('settings-theme-profile-name')?.props.value).toBe('Pending theme');
             expect(Modal.alert).not.toHaveBeenCalled();
@@ -525,7 +929,8 @@ describe('declared setting Action writer', () => {
             await renderScreen(<Probe />);
             await act(async () => {
                 profile![1](true);
-                await apply!({ useMachinePickerSearch: true, analyticsOptOut: true });
+                await expect(apply!({ useMachinePickerSearch: true, analyticsOptOut: true }))
+                    .rejects.toMatchObject({ code: 'action_disabled' });
             });
             expect(storage.getState().settings).toMatchObject({ useProfiles: false, useMachinePickerSearch: false, analyticsOptOut: false });
             expect(account.settingsWrites).toEqual([]);
@@ -544,15 +949,19 @@ describe('declared setting Action writer', () => {
             await act(async () => {
                 // The Action consumer must reject malformed runtime values, rather than storage coercing them.
                 // @ts-expect-error Deliberate runtime boundary input with the wrong scalar type.
-                await apply!({ useProfiles: 'true' });
+                await expect(apply!({ useProfiles: 'true' })).rejects.toMatchObject({ code: 'invalid_setting_value' });
             });
             expect(account.persistedSettings.useProfiles).toBe(false);
             expect(account.settingsWrites).toHaveLength(writes);
-            await act(async () => { await apply!({ useProfiles: undefined }); });
+            await act(async () => {
+                await expect(apply!({ useProfiles: undefined })).rejects.toMatchObject({ code: 'invalid_setting_value' });
+            });
             expect(account.persistedSettings.useProfiles).toBe(false);
             expect(account.settingsWrites).toHaveLength(writes);
             account.setRejectSettingsWrites(true);
-            await act(async () => { await apply!({ useProfiles: true }); });
+            await act(async () => {
+                await expect(apply!({ useProfiles: true })).rejects.toMatchObject({ code: 'action_failed' });
+            });
             expect(account.persistedSettings.useProfiles).toBe(false);
             expect(storage.getState().settings.useProfiles).toBe(false);
         } finally { standardCleanup(); await account.dispose(); }
@@ -568,22 +977,26 @@ describe('declared setting Action writer', () => {
         function Probe() { apply = useApplySettings(); return null; }
         try {
             const screen = await renderScreen(<Probe />);
-            await act(async () => { await apply!({ useProfiles: true, sessionListSectionModeV1: 'activity',
+            await act(async () => { await apply!({ useProfiles: true, sessionListLayoutV1: 'recent_activity',
                 usageCoachPreferencesV1: settingsParse({ usageCoachPreferencesV1: { modelSuggestion: 'off' } }).usageCoachPreferencesV1,
                 sessionUsageGaugeLabels: true }); });
             await act(async () => { await vi.waitFor(() => expect(account.persistedSettings).toMatchObject({
-                useProfiles: true, sessionListSectionModeV1: 'activity', usageCoachPreferencesV1: { modelSuggestion: 'off' }, sessionUsageGaugeLabels: true,
+                useProfiles: true, sessionListLayoutV1: 'recent_activity', usageCoachPreferencesV1: { modelSuggestion: 'off' }, sessionUsageGaugeLabels: true,
             })); });
             const retained = apply!;
             const writes = account.settingsWrites.length;
             await act(async () => { screen.tree.update(<></>); });
-            await act(async () => { await retained({ useProfiles: false }); });
+            await act(async () => {
+                await expect(retained({ useProfiles: false })).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+            });
             expect(account.persistedSettings.useProfiles).toBe(true);
             expect(storage.getState().settings.useProfiles).toBe(true);
             expect(account.settingsWrites).toHaveLength(writes);
             const updater = vi.fn(() => ({ useProfiles: false }));
             await act(async () => { storage.setState({ settingsScope: { serverId: account.scope.serverId, accountId: 'another-account' } }); });
-            await act(async () => { await retained(updater); });
+            await act(async () => {
+                await expect(retained(updater)).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+            });
             expect(updater).not.toHaveBeenCalled();
             expect(account.settingsWrites).toHaveLength(writes);
         } finally { standardCleanup(); await account.dispose(); }

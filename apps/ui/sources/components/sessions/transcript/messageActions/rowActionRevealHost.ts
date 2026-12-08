@@ -1,82 +1,71 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 
-import { isCoarsePrimaryPointerEnvironment } from '@/utils/platform/webMobileHeuristics';
-
-const PRIMARY_POINTER_MEDIA_QUERY = '(pointer: coarse)';
-
-type MediaQueryListLike = Readonly<{
-    addEventListener?: (event: 'change', listener: () => void) => void;
-    addListener?: (listener: () => void) => void;
-}>;
-
-type WindowLike = Readonly<{ matchMedia?: (query: string) => MediaQueryListLike }>;
-
-let coarsePrimaryPointer: boolean | null = null;
-let pointerCapabilityWatchStarted = false;
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 /**
- * One module-scope listener invalidates the cache when the host's primary
- * pointer changes — a convertible switching between laptop and tablet mode. Per
- * row this would be hundreds of listeners for one host property, so rows pick
- * the new capability up on their next render instead of being notified.
+ * Transcript hover policy consumes the shared browser pointer fact; native visibility is
+ * decided by the row policy's platform input, as before.
  */
-function startPointerCapabilityWatch(): void {
-    if (pointerCapabilityWatchStarted) return;
-    pointerCapabilityWatchStarted = true;
-    const maybeWindow = (globalThis as { window?: WindowLike }).window;
-    if (typeof maybeWindow?.matchMedia !== 'function') return;
-    let query: MediaQueryListLike;
-    try {
-        query = maybeWindow.matchMedia(PRIMARY_POINTER_MEDIA_QUERY);
-    } catch {
-        // Hosts without pointer-media support keep the first resolved value.
-        return;
-    }
-    const invalidate = (): void => {
-        coarsePrimaryPointer = null;
-    };
-    if (typeof query.addEventListener === 'function') {
-        query.addEventListener('change', invalidate);
-        return;
-    }
-    query.addListener?.(invalidate);
-}
-
-/**
- * Resolves the primary-pointer capability once per host capability change
- * instead of once per transcript row: the media query result is a host
- * property, and evaluating `matchMedia` inside every row render would be pure
- * churn on long transcripts.
- */
-export function readCoarsePrimaryPointer(): boolean {
-    if (Platform.OS !== 'web') return false;
-    startPointerCapabilityWatch();
-    if (coarsePrimaryPointer === null) {
-        coarsePrimaryPointer = isCoarsePrimaryPointerEnvironment();
-    }
-    return coarsePrimaryPointer;
+export function useCoarsePrimaryPointer(): boolean {
+    const touch = useHappierTouchPrimaryPointer(Platform.OS);
+    return Platform.OS === 'web' && touch;
 }
 
 export type RowActionHoverHost = Readonly<{
     isHovered: boolean;
+    /** Reveal or hide the row for a non-pointer cause (keyboard focus). */
+    hoverIn: () => void;
+    hoverOut: () => void;
     hoverProps: Readonly<{
         onPointerEnter: () => void;
+        onPointerMove: () => void;
         onPointerLeave: () => void;
     }>;
 }>;
 
 /**
+ * Whether content moved under a resting pointer: a wheel or scroll happened since the pointer last moved.
+ * Scrolling a list under a resting pointer fires `pointerenter` on every row it carries past, after the
+ * wheel and with no `pointermove` (observed in Chromium: wheel → pointerenter → scroll per step), and each
+ * such "hover" used to reveal the row and mount its actions. One document-level watch serves every host.
+ */
+const contentMovedUnderPointer = { value: false, watching: false };
+
+function watchContentMovedUnderPointer(): void {
+    if (contentMovedUnderPointer.watching) return;
+    const target = (globalThis as { document?: EventTarget }).document;
+    if (!target || typeof target.addEventListener !== 'function') return;
+    contentMovedUnderPointer.watching = true;
+    const options = { capture: true, passive: true } as const;
+    const moved = () => { contentMovedUnderPointer.value = true; };
+    target.addEventListener('wheel', moved, options);
+    target.addEventListener('scroll', moved, options);
+    target.addEventListener('pointermove', () => { contentMovedUnderPointer.value = false; }, options);
+}
+
+/**
  * Hover tracking for a row host that is a plain `View` (tool cards, structured
- * tool rows) rather than a `Pressable`. Pointer events are the same signal
- * `Pressable`'s `onHoverIn`/`onHoverOut` are built on, so both hosts feed the
- * one visibility policy.
+ * tool rows) rather than a `Pressable`, feeding the one visibility policy.
+ *
+ * A pointer entering the host is hover, unless the content scrolled under a resting pointer; the first
+ * real move then reveals the row (`onPointerMove`). Surfaces that never scroll behave as plain hover.
  */
 export function useRowActionHoverHost(): RowActionHoverHost {
     const [isHovered, setIsHovered] = React.useState(false);
-    const hoverProps = React.useMemo(() => ({
-        onPointerEnter: () => setIsHovered(true),
-        onPointerLeave: () => setIsHovered(false),
-    }), []);
-    return { isHovered, hoverProps };
+    const handlers = React.useMemo(() => {
+        watchContentMovedUnderPointer();
+        const hoverIn = () => setIsHovered(true);
+        const hoverOut = () => setIsHovered(false);
+        return {
+            hoverIn,
+            hoverOut,
+            hoverProps: {
+                onPointerEnter: () => { if (!contentMovedUnderPointer.value) hoverIn(); },
+                onPointerMove: hoverIn,
+                onPointerLeave: hoverOut,
+            },
+        };
+    }, []);
+    return { isHovered, ...handlers };
 }

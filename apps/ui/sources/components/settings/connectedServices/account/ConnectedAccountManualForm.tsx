@@ -1,43 +1,53 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
+import { readSecretDocumentSummary } from './readSecretDocumentSummary';
+import { HappierField, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
+import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { useUnistyles } from 'react-native-unistyles';
+import { ConnectedServiceSetupFooterSlot } from '../setup/ConnectedServiceSetupFlowBody';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { PluginSettingFieldV2 } from '@happier-dev/protocol';
+import type { PluginSettingFieldV2 } from '@happier-dev/protocol/plugins/contributions/settings';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 import { ConnectedServiceSetupFlowActions } from '../setup/ConnectedServiceSetupFlowBody';
+import { ConnectedAccountAdvancedFields } from './ConnectedAccountAdvancedFields';
+import { ConnectedAccountConfigurationSecretField } from './ConnectedAccountConfigurationSecretField';
 import { ConnectedAccountFormSection } from './ConnectedAccountFormSection';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ConnectedAccountGuide, ConnectedAccountGuideLink, type ConnectedAccountGuideContent } from './ConnectedAccountGuide';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { Icon } from '@/components/ui/icons/Icon';
-import { SetupSteps } from '@/components/ui/setupBlocks/SetupSteps';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FIELD_INLINE_ACTION_SIZE_PX, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SchemaFieldControl } from '@/components/settings/schemaFields/SchemaFieldControl';
+import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecretCatalog';
 import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { Item } from '@/components/ui/lists/Item';
+import { usePageListInsets } from '@/components/ui/lists/listPresentation';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { t } from '@/text';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { resolveProjectedLocalizedText } from '@/components/plugins/surfaces/resolvePluginDisplayString';
 
 import { useConnectedAccountInvalidFieldFocus } from './useConnectedAccountInvalidFieldFocus';
 import { useConnectedAccountDraftNavigationGuard } from './useConnectedAccountDraftNavigationGuard';
 import { createConnectedAccountConfigurationDraft } from './connectedAccountConfigurationDraft';
+import {
+    useConnectedAccountConfigurationFields,
+    type ConnectedAccountConfigurationFieldsProps,
+    type ConnectedAccountConfigurationSubmission,
+} from './ConnectedAccountConfigurationForm';
+
+const EMPTY_CONFIGURATION = { fields: [], values: {}, configuredSecretFieldIds: [] } as const;
 
 const stylesheet = StyleSheet.create((theme) => ({
-    guided: { gap: 14 },
-    field: { width: '100%' },
+    field: { width: '100%', gap: theme.space.s4 },
+    billing: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s8 },
     accessories: { flexDirection: 'row', alignItems: 'center' },
     note: {  ...Typography.variant('meta'),  color: theme.colors.text.secondary },
-    panelActions: {
-        paddingTop: theme.space.s12,
-    },
-    actions: {
-        alignItems: 'flex-end',
-        paddingHorizontal: theme.space.s16,
-        paddingVertical: theme.space.s12,
-    },
+    lead: { ...Typography.variant('body'), color: theme.colors.text.secondary },
 }));
 
 type ManualAuthenticationField =
@@ -51,26 +61,40 @@ function compareFields(left: ManualAuthenticationField, right: ManualAuthenticat
     return left.id.localeCompare(right.id);
 }
 
+type ConnectedAccountManualDraft = Readonly<{
+    fields: Readonly<Record<string, string>>;
+    selectedSecrets?: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>;
+    displayName?: string;
+}>;
+
 type ConnectedAccountManualFormProps = Readonly<{
     title: string;
+    /** One line saying what this way of connecting does, before anything to fill in (an import's "copies the login on…"). */
+    lead?: string;
     /** Inside the new-account draft, whose row already names the sign-in method. */
     embedded?: boolean;
     localize?: (value: Parameters<typeof resolveProjectedLocalizedText>[0]) => string;
     fields: readonly ManualAuthenticationField[];
-    /** Built-in presentation metadata only; the daemon descriptor still owns credential validation. */
-    guided?: Readonly<{
-        consoleUrl: string;
-        createKeyTitle: string;
-        billingNote: string;
+    initialDraft?: Readonly<ConnectedAccountManualDraft & { descriptorFields: readonly ManualAuthenticationField[] }>;
+    accountLifetime?: ActiveServerAccountScopeLifetime;
+    configuration?: Omit<ConnectedAccountConfigurationFieldsProps, 'saving' | 'embedded' | 'localize'>;
+    /**
+     * The manual mode's `setup` guide to creating the credential, presentation only: the
+     * daemon descriptor still owns validation. `steps` lead the form, the console link closes them.
+     */
+    guided?: ConnectedAccountGuideContent & Readonly<{
+        billingNote?: string;
         shapeHint?: string;
     }>;
+    submitLabel?: string;
     submitting: boolean;
     navigation?: unknown;
     /** In a setup panel: a compact footer with Cancel (local) beside Continue. */
     onCancel?: () => void;
-    onSubmit(input: Readonly<{
-        fields: Readonly<Record<string, string>>;
-        displayName?: string;
+    /** Why the last submission failed, shown above the submit button; `resubmit` sends the values on screen again. */
+    renderFailure?: (resubmit: () => void) => React.ReactNode;
+    onSubmit(input: Readonly<ConnectedAccountManualDraft & {
+        configuration?: ConnectedAccountConfigurationSubmission;
     }>): Promise<boolean | void> | boolean | void;
 }>;
 
@@ -125,6 +149,16 @@ function ManualChoiceField(props: Readonly<{
 
 function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) {
     const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    const segmentColors = useHappierSegmentedChoiceColors(theme);
+    const footerHost = React.useContext(ConnectedServiceSetupFooterSlot);
+    const configuration = useConnectedAccountConfigurationFields({
+        ...(props.configuration ?? EMPTY_CONFIGURATION),
+        embedded: props.embedded,
+        localize: props.localize,
+        saving: props.submitting,
+    });
     const initialDraft = React.useMemo(() => {
         const choiceDefaults = createConnectedAccountConfigurationDraft({
             fields: props.fields.flatMap(field => field.secret !== true && field.presentation?.control === 'select'
@@ -138,11 +172,17 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         }));
     }, [props.fields]);
     const [draft, setDraft] = React.useState<Readonly<Record<string, string>>>(() => (
-        initialDraft
+        props.initialDraft ? { ...initialDraft, ...props.initialDraft.fields } : initialDraft
     ));
     const [invalidFieldIds, setInvalidFieldIds] = React.useState<readonly string[]>([]);
-    const [displayName, setDisplayName] = React.useState('');
+    const [selectedSecrets, setSelectedSecrets] = React.useState<Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>>(
+        () => props.initialDraft?.selectedSecrets ?? {},
+    );
+    const [displayName, setDisplayName] = React.useState(() => props.initialDraft?.displayName ?? '');
     const [revealed, setRevealed] = React.useState(false);
+    // New key | Saved key: offered only when the Account has a saved secret to pick; one of the two at a time.
+    const savedEntries = useSavedSecretCatalogEntries({ scope: props.accountLifetime?.scope ?? null });
+    const [secretMode, setSecretMode] = React.useState<'new' | 'saved'>(() => props.initialDraft?.selectedSecrets ? 'saved' : 'new');
 
     const fields = React.useMemo(
         () => [...props.fields]
@@ -150,6 +190,13 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             .sort(compareFields),
         [props.fields],
     );
+    const secretDocumentDetails = React.useMemo(() => new Map(fields.flatMap(field => {
+        if (field.secret !== true || field.presentation?.control !== 'textarea') return [];
+        const summary = readSecretDocumentSummary(draft[field.id] ?? '');
+        if (summary) return [[field.id, summary.kind === 'serviceAccount'
+            ? summary.identity : t('connectedServicesSettings.secretDocumentJsonSummary', { count: summary.keys })] as const];
+        return [];
+    })), [draft, fields]);
     const validators = React.useMemo(() => new Map(fields.map((field) => {
         try {
             return [field.id, compilePluginJsonSchema(field.schema)] as const;
@@ -159,25 +206,34 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
     })), [fields]);
     const submit = React.useCallback(async () => {
         const values = Object.fromEntries(
-            props.fields.map((field) => [field.id, draft[field.id] ?? '']),
+            props.fields.filter(field => !selectedSecrets[field.id]).map((field) => [field.id, draft[field.id] ?? '']),
         );
         const invalid = fields
-            .filter((field) => !isValidPluginJsonSchemaValue(validators.get(field.id)!, values[field.id] ?? ''))
+            .filter((field) => !selectedSecrets[field.id] && !isValidPluginJsonSchemaValue(validators.get(field.id)!, values[field.id] ?? ''))
             .map((field) => field.id);
         if (invalid.length > 0) {
             setInvalidFieldIds(invalid);
             return false;
         }
-        const accepted = await props.onSubmit({ fields: values, ...(props.guided && displayName.trim() ? { displayName: displayName.trim() } : {}) });
+        const configurationSubmission = props.configuration ? configuration.validate() : undefined;
+        if (configurationSubmission === null) return false;
+        const accepted = await props.onSubmit({ fields: values,
+            ...(Object.keys(selectedSecrets).length > 0 ? { selectedSecrets } : {}),
+            ...(props.guided && displayName ? { displayName } : {}),
+            ...(configurationSubmission ? { configuration: configurationSubmission } : {}),
+        });
         return accepted !== false;
-    }, [displayName, draft, fields, props, validators]);
+    }, [configuration, displayName, draft, fields, props, selectedSecrets, validators]);
     const discardDraft = React.useCallback(() => {
         setDraft(initialDraft);
+        setSelectedSecrets({});
         setInvalidFieldIds([]);
         setDisplayName('');
         setRevealed(false);
-    }, [initialDraft]);
-    const isDirty = displayName.length > 0 || props.fields.some((field) => (
+        setSecretMode('new');
+        configuration.discardDraft();
+    }, [configuration, initialDraft]);
+    const isDirty = configuration.isDirty || displayName.length > 0 || Object.keys(selectedSecrets).length > 0 || props.fields.some((field) => (
         (draft[field.id] ?? '') !== (initialDraft[field.id] ?? '')
     ));
     useConnectedAccountDraftNavigationGuard({
@@ -187,6 +243,9 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         onSave: submit,
         tag: 'ConnectedAccountManualForm',
     });
+    // In the Connect sheet the column is too narrow for a label beside a field: each field sits under its label
+    // and description at full width (UI refinements 11-19). A page keeps label left, field right (owner 2026-11-11).
+    const inSheet = usePageListInsets() === 'contained';
     const registerInvalidFieldTarget = useConnectedAccountInvalidFieldFocus({
         invalidFieldIds,
         announcement: t('common.error'),
@@ -217,85 +276,186 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
                 setInvalidFieldIds((current) => current.filter((id) => id !== field.id));
             }}
             editable={!props.submitting}
-            secureTextEntry={field.secret === true && !revealed}
+            secureTextEntry={field.secret === true && field.presentation?.control !== 'textarea' && !revealed}
             multiline={field.presentation?.control === 'textarea'}
-            placeholder={resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize)}
+            monospace={field.secret === true && field.presentation?.control === 'textarea'}
+            acceptTextFileDrop={field.secret === true && field.presentation?.control === 'textarea'}
+            secretDocument={field.secret === true && field.presentation?.control === 'textarea'
+                ? { label: t('connectedServicesSettings.secretDocumentAdded'), detail: secretDocumentDetails.get(field.id) }
+                : undefined}
+            placeholder={field.secret === true && field.presentation?.control === 'textarea'
+                ? Platform.OS === 'web'
+                    ? resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize) || t('connectedServicesSettings.secretDocumentPaste')
+                    : t('connectedServicesSettings.secretDocumentPaste')
+                : resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize)}
             style={props.guided ? styles.field : undefined}
-            trailing={props.guided && field.secret ? <View style={styles.accessories}>
-                <IconButton testID={`connected-account-manual:${field.id}.reveal`} iconName={revealed ? 'eye-slash' : 'eye'} variant="plain" size={18}
+            trailing={props.guided && field.secret && field.presentation?.control !== 'textarea' ? <View style={styles.accessories}>
+                <IconButton testID={`connected-account-manual:${field.id}.reveal`} iconName={revealed ? 'eye-slash' : 'eye'} variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
                     accessibilityLabel={t(revealed ? 'connectedServicesSettings.keyHide' : 'connectedServicesSettings.keyReveal')} disabled={props.submitting} onPress={() => setRevealed((value) => !value)} />
-                <IconButton testID={`connected-account-manual:${field.id}.clear`} iconName="x" variant="plain" size={18}
+                {draft[field.id] ? <IconButton testID={`connected-account-manual:${field.id}.clear`} iconName="x" variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
                     accessibilityLabel={t('connectedServicesSettings.keyClear')} disabled={props.submitting || !draft[field.id]} onPress={() => setDraft((value) => ({ ...value, [field.id]: '' }))} />
+                : null}
             </View> : undefined}
         />;
     };
     const guided = props.guided;
-    const keyShapeOk = fields.some((field) => field.schema.pattern && isValidPluginJsonSchemaValue(validators.get(field.id)!, draft[field.id] ?? ''));
+    // The primary waits for every field that must be filled; a filled value that misses its shape says so on press.
+    const missingRequired = fields.some((field) => !selectedSecrets[field.id] && !(draft[field.id] ?? '')
+        && !isValidPluginJsonSchemaValue(validators.get(field.id)!, ''));
+    const offersSaved = Boolean(props.accountLifetime) && savedEntries.length > 0 && fields.some((field) => field.secret === true);
+    const mode = offersSaved ? secretMode : 'new';
+    const chooseSecretMode = (next: 'new' | 'saved') => {
+        setSecretMode(next);
+        const secretIds = new Set(fields.filter((field) => field.secret === true).map((field) => field.id));
+        if (next === 'new') setSelectedSecrets({});
+        else setDraft((current) => Object.fromEntries(Object.entries(current).map(([id, value]) => [id, secretIds.has(id) ? '' : value])));
+        setInvalidFieldIds((current) => current.filter((id) => !secretIds.has(id)));
+    };
+    const basicFields = fields.filter((field) => field.presentation?.advanced !== true);
+    // In the Connect sheet the key's source is one link beside its field's label (lab credentials crConnect, Providers
+    // ORCH ruling 6), on the first key the guide is for; what the steps ask to copy or allow still shows above it.
+    const linkedFieldId = guided && inSheet ? basicFields.find((field) => field.secret === true)?.id ?? null : null;
+    const advancedFields = fields.filter((field) => field.presentation?.advanced === true);
+    const renderFieldRow = (field: ManualAuthenticationField) => {
+        // A choice with one option is no choice: its declared value is submitted without asking.
+        if (field.presentation?.control === 'select' && field.secret !== true
+            && (field.presentation.options ?? []).length === 1 && draft[field.id]) return null;
+        if (field.presentation?.control === 'select' && field.secret !== true) {
+            return <React.Fragment key={field.id}>{fieldControl(field)}</React.Fragment>;
+        }
+        const title = resolveProjectedLocalizedText(field.title, props.localize);
+        const description = resolveProjectedLocalizedText(field.description, props.localize);
+        const multiline = field.presentation?.control === 'textarea';
+        const guidedKey = guided && field.secret === true;
+        const selection = selectedSecrets[field.id];
+        const savedMode = field.secret === true && mode === 'saved';
+        if (inSheet && !savedMode) {
+            return <HappierField key={field.id} theme={pluginTheme} label={title} description={description || undefined}
+                hint={guidedKey ? guided.shapeHint : undefined}
+                labelAction={guided && field.id === linkedFieldId ? <ConnectedAccountGuideLink guide={guided} /> : undefined}>
+                {fieldControl(field)}
+            </HappierField>;
+        }
+        return (
+            <React.Fragment key={field.id}>
+                {!savedMode ? <Item
+                    title={title}
+                    subtitle={description || undefined}
+                    subtitleLines={0}
+                    mode="info"
+                    showChevron={false}
+                    // Label and helper on the left, the field on the right; a narrow row stacks it (owner 2026-11-11).
+                    accessoryLayout={multiline || inSheet ? 'stacked' : 'adaptive'}
+                    rightElement={guidedKey ? (
+                        <View style={styles.field}>
+                            {fieldControl(field)}
+                            {guided.shapeHint ? <Text style={styles.note}>{guided.shapeHint}</Text> : null}
+                        </View>
+                    ) : fieldControl(field)}
+                /> : null}
+                {savedMode && props.accountLifetime ? (
+                    <ConnectedAccountConfigurationSecretField
+                        fieldId={field.id}
+                        testIDPrefix="connected-account-manual"
+                        title={title}
+                        description={description}
+                        secretRef={selection?.ref ?? null}
+                        selection={selection}
+                        accountLifetime={props.accountLifetime}
+                        disabled={props.submitting}
+                        invalid={false}
+                        errorId={`connected-account-manual:${field.id}:error`}
+                        onChange={next => {
+                            setSelectedSecrets(current => {
+                                const result = { ...current };
+                                if (next) result[field.id] = next;
+                                else delete result[field.id];
+                                return result;
+                            });
+                            setDraft(current => current[field.id] ? { ...current, [field.id]: '' } : current);
+                            setInvalidFieldIds(current => current.filter(id => id !== field.id));
+                        }}
+                    />
+                ) : null}
+            </React.Fragment>
+        );
+    };
+    const actions = <ConnectedServiceSetupFlowActions
+                    onCancel={props.onCancel}
+                    primary={{
+                        testID: 'connected-account-manual:submit',
+                        label: props.submitLabel ?? t('connectedServicesSettings.connect'),
+                        disabled: props.submitting || missingRequired,
+                        loading: props.submitting,
+                        onPress: () => void submit(),
+                    }}
+                />;
+    const contentRow = (content: React.ReactNode) => inSheet ? content : <SectionContentRow showDivider={false}>{content}</SectionContentRow>;
     return (
         <ConnectedAccountFormSection
             embedded={props.embedded}
             title={props.embedded ? undefined : props.title}
-            description={invalidFieldIds.length > 0 ? t('common.error') : undefined}
         >
-            {guided ? <View style={styles.guided}>
-                <SetupSteps steps={[
-                    { key: 'create', title: guided.createKeyTitle, state: 'current', body: <RoundButton size="small" display="secondary"
-                        title={t('connectedServicesSettings.keyOpenConsole')} trailing={<Icon name="arrow-square-out" size={13} />}
-                        onPress={() => openExternalUrl(guided.consoleUrl)} /> },
-                    { key: 'paste', title: t('connectedServicesSettings.keyPaste'), state: 'current', body: <View style={styles.field}>
-                        {fields.map((field) => <React.Fragment key={field.id}>{fieldControl(field)}</React.Fragment>)}
-                        {keyShapeOk && guided.shapeHint ? <Text style={styles.note}>{guided.shapeHint}</Text> : null}
-                    </View> },
-                    { key: 'name', title: t('connectedServicesSettings.keyName'), detail: t('connectedServicesSettings.keyNameOptional'), body: <FieldTextInput testID="connected-account-manual:name"
+            {/* A guided key opens with how to create it (lab crGuide A): the declared steps, then its console. Then
+                one card of field rows (lab `s2svc:key`), an optional name and the billing fact; no stepper. */}
+            {props.lead ? <SectionContentRow showDivider={false}><Text style={styles.lead}>{props.lead}</Text></SectionContentRow> : null}
+            {offersSaved ? (
+                <HappierSegmentedChoice
+                    accessibilityLabel={t('connectedServicesSetup.keyHowToAdd')}
+                    fill
+                    colors={segmentColors}
+                    segments={(['new', 'saved'] as const).map(key => ({
+                        key,
+                        label: t(key === 'new' ? 'connectedServicesSetup.keyNew' : 'connectedServicesSetup.keySaved'),
+                        selected: mode === key,
+                        disabled: props.submitting,
+                        testID: `connected-account-manual:mode:${key}`,
+                    }))}
+                    onSelect={index => chooseSecretMode(index === 0 ? 'new' : 'saved')}
+                />
+            ) : null}
+            {guided && mode === 'new' && (!linkedFieldId || guided.copyValue || guided.permissions?.length)
+                ? contentRow(<ConnectedAccountGuide guide={guided} stepsInLink={linkedFieldId !== null} />) : null}
+            {/* One order on every key sheet: the secret, the settings it needs, the optional name, then what is folded. */}
+            {basicFields.map(renderFieldRow)}
+            {props.configuration ? configuration.basicContent : null}
+            {guided && inSheet ? (
+                <HappierField theme={pluginTheme} label={t('connectedServicesSettings.keyName')} aside={t('common.optional')}>
+                    <FieldTextInput testID="connected-account-manual:name" value={displayName} onChangeText={setDisplayName}
+                        placeholder={t('connectedServicesSettings.keyNamePlaceholder')}
+                        accessibilityLabel={t('connectedServicesSettings.keyName')} editable={!props.submitting} style={styles.field} />
+                </HappierField>
+            ) : guided ? (
+                <Item
+                    title={t('connectedServicesSettings.keyName')}
+                    subtitle={t('connectedServicesSettings.keyNameOptional')}
+                    subtitleLines={0}
+                    mode="info"
+                    showChevron={false}
+                    accessoryLayout={inSheet ? 'stacked' : 'adaptive'}
+                    showDivider={false}
+                    rightElement={<FieldTextInput testID="connected-account-manual:name"
                         value={displayName} onChangeText={setDisplayName} accessibilityLabel={t('connectedServicesSettings.keyName')}
-                        editable={!props.submitting} style={styles.field} /> },
-                ]} />
-                <Text style={styles.note}>{guided.billingNote}</Text>
-            </View> : fields.map((field) => {
-                if (field.presentation?.control === 'select') {
-                    return <React.Fragment key={field.id}>{fieldControl(field)}</React.Fragment>;
-                }
-                const title = resolveProjectedLocalizedText(field.title, props.localize);
-                const description = resolveProjectedLocalizedText(field.description, props.localize);
-                const multiline = field.presentation?.control === 'textarea';
-                return (
-                    <Item
-                        key={field.id}
-                        title={title}
-                        subtitle={description || undefined}
-                        subtitleLines={0}
-                        mode="info"
-                        showChevron={false}
-                        accessoryLayout={multiline ? 'stacked' : 'adaptive'}
-                        rightElement={fieldControl(field)}
-                    />
-                );
-            })}
-            {props.onCancel ? (
-                <View style={styles.panelActions}>
-                    <ConnectedServiceSetupFlowActions
-                        onCancel={props.onCancel}
-                        primary={{
-                            testID: 'connected-account-manual:submit',
-                            label: t(guided ? 'connectedServicesSettings.keyAdd' : 'common.continue'),
-                            disabled: props.submitting,
-                            loading: props.submitting,
-                            onPress: () => void submit(),
-                        }}
-                    />
-                </View>
-            ) : (
-                <View style={styles.actions}>
-                    <RoundButton
-                        testID="connected-account-manual:submit"
-                        title={t(guided ? 'connectedServicesSettings.keyAdd' : 'common.continue')}
-                        size={guided ? 'small' : undefined}
-                        disabled={props.submitting}
-                        loading={props.submitting}
-                        onPress={submit}
-                    />
-                </View>
-            )}
+                        editable={!props.submitting} style={styles.field} />}
+                />
+            ) : null}
+            {props.configuration ? configuration.advancedContent : null}
+            {advancedFields.length > 0 ? (
+                <ConnectedAccountAdvancedFields
+                    count={advancedFields.length}
+                    hasValue={advancedFields.some((field) => Boolean(initialDraft[field.id]))}
+                    required={advancedFields.some((field) => !isValidPluginJsonSchemaValue(validators.get(field.id)!, ''))}
+                    invalid={advancedFields.some((field) => invalidFieldIds.includes(field.id))}
+                >
+                    {advancedFields.map(renderFieldRow)}
+                </ConnectedAccountAdvancedFields>
+            ) : null}
+            {guided?.billingNote ? <Text style={[styles.note, styles.billing]}>{guided.billingNote}</Text> : null}
+            {/* The failure line is a row of its own (its glyph on the labels' edge), directly above the footer it refused. */}
+            {props.renderFailure ? props.renderFailure(() => void submit()) : null}
+            {/* The sign-in forms' one footer (browser and code forms too): the trust line, then the primary at the
+                field's right edge and size, with Cancel beside it in a setup panel. */}
+            {inSheet || footerHost ? actions : contentRow(actions)}
         </ConnectedAccountFormSection>
     );
 }
@@ -308,6 +468,10 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
 export const ConnectedAccountManualForm = React.memo(function ConnectedAccountManualForm(
     props: ConnectedAccountManualFormProps,
 ) {
-    const draftKey = React.useMemo(() => JSON.stringify(props.fields), [props.fields]);
-    return <ConnectedAccountManualFormBody key={draftKey} {...props} />;
+    const draftKey = React.useMemo(() => stableJsonStringify(props.fields), [props.fields]);
+    const initialDraft = React.useMemo(() => (
+        props.initialDraft && stableJsonStringify(props.initialDraft.descriptorFields) === draftKey
+            ? props.initialDraft : undefined
+    ), [draftKey, props.initialDraft]);
+    return <ConnectedAccountManualFormBody key={draftKey} {...props} initialDraft={initialDraft} />;
 });

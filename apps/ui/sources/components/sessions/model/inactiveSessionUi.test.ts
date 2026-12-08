@@ -3,10 +3,39 @@ import { describe, expect, it } from 'vitest';
 import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveSessionUi';
 
 describe('getInactiveSessionUiState', () => {
+    it('explains access withdrawal instead of inviting an unavailable resume', () => {
+        expect(getInactiveSessionUiState({ isSessionActive: false, isResumable: true,
+            isMachineOnline: true, lifecycleStateReason: 'machine_access_withdrawn' }))
+            .toMatchObject({ shouldShowInput: true, inactiveStatusTextKey: 'session.accessWithdrawn', noticeKind: 'none' });
+        expect(getInactiveSessionUiState({ isSessionActive: false, isResumable: true,
+            isMachineOnline: false, lifecycleStateReason: 'machine_access_withdrawn' }))
+            .toMatchObject({ shouldShowInput: true, inactiveStatusTextKey: 'session.accessWithdrawn', noticeKind: 'none' });
+        expect(getInactiveSessionUiState({ isSessionActive: false, isResumable: false,
+            isMachineOnline: true, lifecycleStateReason: 'machine_access_withdrawn' }))
+            .toMatchObject({ shouldShowInput: false, inactiveStatusTextKey: 'session.accessWithdrawn', noticeKind: 'none' });
+        expect(getInactiveSessionUiState({ isSessionActive: true, isResumable: true,
+            isMachineOnline: true, lifecycleStateReason: 'machine_access_withdrawn' }))
+            .toMatchObject({ shouldShowInput: true, inactiveStatusTextKey: null });
+    });
+    it('does not claim unsupported context when eligibility is unknown and input is not authorized', () => {
+        expect(getInactiveSessionUiState({
+            isSessionActive: false, isResumable: null, isMachineOnline: null,
+        })).toEqual({ shouldShowInput: false, inactiveStatusTextKey: null, noticeKind: 'none' });
+    });
     it('does not label unobserved Machine presence offline or ready while keeping the draft available', () => {
         expect(getInactiveSessionUiState({
             isSessionActive: false, isResumable: true, isMachineOnline: null,
         })).toEqual({ shouldShowInput: true, inactiveStatusTextKey: null, noticeKind: 'none' });
+    });
+    // A pending operation card or the external control row is the session's way forward; "can't be resumed" beside
+    // it contradicts it.
+    it('says nothing about resuming the session while its external way forward is on screen', () => {
+        expect(getInactiveSessionUiState({
+            isSessionActive: false, isResumable: false, isMachineOnline: true, externalWayForward: true,
+        })).toEqual({ shouldShowInput: false, inactiveStatusTextKey: null, noticeKind: 'none' });
+        expect(getInactiveSessionUiState({
+            isSessionActive: false, isResumable: false, isMachineOnline: true, externalWayForward: false,
+        })).toMatchObject({ noticeKind: 'not-resumable' });
     });
     it('shows input for active sessions', () => {
         expect(getInactiveSessionUiState({

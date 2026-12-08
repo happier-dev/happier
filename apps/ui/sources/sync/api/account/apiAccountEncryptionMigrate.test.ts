@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HappyError } from '@/utils/errors/errors';
+import { t } from '@/text';
 
 import { isServerFetchConnectivityProbeRequest } from '@/dev/testkit/mocks/serverFetch';
 import { getAccountEncryptionModeCacheRevision } from './apiAccountEncryptionMode';
@@ -62,24 +63,18 @@ describe('migrateAccountEncryptionMode', () => {
     vi.unstubAllGlobals();
   });
 
-  it('invalidates cached account mode after a successful migration', async () => {
-    fetchBoundary.mockResolvedValueOnce(
-      jsonResponse({
-        success: true,
-        mode: 'plain',
-        accountVersion: 4,
-        settingsVersion: 1,
-      }, 200),
-    );
-
-    await expect(
-      migrateAccountEncryptionMode(
-        { token: 't' },
-        PLAIN_REQUEST,
-      ),
-    ).resolves.toMatchObject({ success: true, mode: 'plain' });
-
-    expect(getAccountEncryptionModeCacheRevision()).toBe(cacheRevision + 1);
+  it.each([
+    { status: 400, body: { error: 'invalid-params', reason: 'migration_inventory_changed' },
+      code: 'migration_inventory_changed', messageKey: 'settingsAccount.encryptionInventoryChanged' },
+    { status: 400, body: { error: 'artifacts_not_empty' }, code: 'artifacts_not_empty', messageKey: 'settingsAccount.encryptionInventoryChanged' },
+    { status: 403, body: { error: 'e2ee-required' }, code: 'e2ee-required', messageKey: 'settingsAccount.encryptionRequiredByHome' },
+    { status: 403, body: { error: 'plaintext-only' }, code: 'plaintext-only', messageKey: 'settingsAccount.encryptionPlainOnlyHome' },
+    { status: 400, body: { error: 'plugin_collections_not_empty' }, code: 'plugin_collections_not_empty', messageKey: 'settingsAccount.encryptionPluginDataBlocks' },
+  ] as const)('presents the typed $code refusal without losing its code or status', async ({ status, body, code, messageKey }) => {
+    fetchBoundary.mockResolvedValueOnce(jsonResponse(body, status));
+    await expect(migrateAccountEncryptionMode({ token: 't' }, PLAIN_REQUEST, { retry: 'none' }))
+      .rejects.toSatisfy((error: unknown) => error instanceof HappyError && error.code === code
+        && error.status === status && error.message === t(messageKey));
   });
 
   it('retains committed authoring-memory rows through the canonical migration response adapter', async () => {
@@ -186,12 +181,6 @@ describe('migrateAccountEncryptionMode', () => {
         && err.status === 200;
     });
     expect(getAccountEncryptionModeCacheRevision()).toBe(cacheRevision);
-    expect(fetchBoundary).toHaveBeenCalledTimes(1);
-  });
-
-  it('submits the current migration without an older-server capability probe', async () => {
-    fetchBoundary.mockResolvedValueOnce(jsonResponse({ success: true, mode: 'plain', accountVersion: 4, settingsVersion: 1 }));
-    await expect(migrateAccountEncryptionMode({ token: 't' }, PLAIN_REQUEST)).resolves.toMatchObject({ success: true, mode: 'plain' });
     expect(fetchBoundary).toHaveBeenCalledTimes(1);
   });
 

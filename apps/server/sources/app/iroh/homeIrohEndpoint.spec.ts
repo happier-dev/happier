@@ -158,6 +158,27 @@ describe('home Iroh endpoint composition', () => {
         expect(owner.readHomeIrohEndpointLifecycleState().status).not.toBe('active');
     });
 
+    it.each([
+        { marker: { HAPPIER_SOCKET_ADAPTER: 'redis-streams' }, operation: 'compose' },
+        { marker: { HAPPIER_SOCKET_REDIS_ADAPTER: '1' }, operation: 'compose' },
+        { marker: { HAPPIER_SOCKET_ADAPTER: 'redis-streams' }, operation: 'materialize' },
+    ])('refuses $operation for the cluster marker $marker', async ({ marker, operation }) => {
+        const owner = await loadOwnerModule();
+        const native = createNativeFake();
+        const env = envFor(dataDir, marker);
+        if (operation === 'compose') {
+            expect(await owner.ensureHomeIrohEndpoint({ env, apiPort: API_PORT, native })).toEqual({
+                status: 'unavailable', snapshot: null, failureReason: 'iroh_multi_instance_unsupported',
+            });
+        } else {
+            expect(await owner.materializeHomeIrohEndpointDescriptor({ env, native })).toEqual({
+                status: 'failed', failureReason: 'iroh_multi_instance_unsupported',
+            });
+        }
+        expect(native.createEndpoint).not.toHaveBeenCalled();
+        expect(native.startHomeAcceptor).not.toHaveBeenCalled();
+    });
+
     it('materializes fresh relocation endpoint facts without owning the outer descriptor revision', async () => {
         const owner = await loadOwnerModule();
         const native = createNativeFake({
@@ -350,7 +371,10 @@ describe('home Iroh endpoint composition', () => {
         expect(state.snapshot).not.toHaveProperty('revision');
     });
 
-    it('fails closed and cleans up when outer continuity detects endpoint identity drift', async () => {
+    it.each([
+        {},
+        { HAPPIER_SOCKET_ADAPTER: 'redis-streams', HAPPIER_HOME_IROH_HOLDER: '1' },
+    ])('fails closed and cleans up when outer continuity detects endpoint identity drift (%o)', async marker => {
         await writeKeyFixture(dataDir);
         await writeContinuityFixture(dataDir, continuityFixture());
         const owner = await loadOwnerModule();
@@ -369,7 +393,7 @@ describe('home Iroh endpoint composition', () => {
             })),
         });
 
-        const state = await owner.ensureHomeIrohEndpoint({ env: envFor(dataDir), apiPort: API_PORT, native });
+        const state = await owner.ensureHomeIrohEndpoint({ env: envFor(dataDir, marker), apiPort: API_PORT, native });
 
         expect(state).toEqual({ status: 'failed', snapshot: null, failureReason: 'endpoint_identity_drift' });
         expect(native.shutdownEndpoint).toHaveBeenCalledWith({ endpointHandle: keyPathFor(dataDir) });
@@ -446,6 +470,58 @@ describe('home Iroh endpoint composition', () => {
         expect(refreshed.status).toBe('active');
         expect(refreshed.snapshot?.endpoint.directAddresses).toEqual(['198.51.100.9:54321']);
         expect(JSON.parse(await readFile(continuityPathFor(dataDir), 'utf-8'))).toEqual(continuityFixture());
+    });
+
+    it('notifies state-change subscribers when direct addresses change or refresh fails closed, and stops after unsubscribe', async () => {
+        await writeKeyFixture(dataDir);
+        await writeContinuityFixture(dataDir, continuityFixture());
+        const owner = await loadOwnerModule();
+        const native = createNativeFake();
+
+        const observed: Array<{ status: string; directAddresses?: readonly string[] }> = [];
+        const unsubscribe = owner.subscribeHomeIrohEndpointStateChange((next) => {
+            observed.push({
+                status: next.status,
+                directAddresses: next.snapshot?.endpoint.directAddresses,
+            });
+        });
+
+        await owner.ensureHomeIrohEndpoint({ env: envFor(dataDir), apiPort: API_PORT, native });
+        // Unchanged refresh does not notify.
+        await owner.getHomeIrohEndpointState();
+        expect(observed).toEqual([]);
+
+        // Changed directAddresses notifies subscribers with the new active state.
+        native.getEndpointStatus.mockResolvedValue({
+            endpointId: VALID_ENDPOINT_ID,
+            directAddresses: ['198.51.100.9:54321'],
+            active: true,
+        });
+        await owner.getHomeIrohEndpointState();
+        expect(observed).toEqual([{ status: 'active', directAddresses: ['198.51.100.9:54321'] }]);
+
+        // Unsubscribed listener receives no further updates.
+        unsubscribe();
+        native.getEndpointStatus.mockResolvedValue({
+            endpointId: VALID_ENDPOINT_ID,
+            directAddresses: ['203.0.113.9:54321'],
+            active: true,
+        });
+        await owner.getHomeIrohEndpointState();
+        expect(observed).toHaveLength(1);
+
+        // A subscriber added before fail-closed refresh receives the failed state.
+        const failedObserved: string[] = [];
+        owner.subscribeHomeIrohEndpointStateChange((next) => {
+            failedObserved.push(next.status);
+        });
+        native.getEndpointStatus.mockResolvedValue({
+            endpointId: DRIFTED_ENDPOINT_ID,
+            directAddresses: ['203.0.113.9:54321'],
+            active: true,
+        });
+        await owner.getHomeIrohEndpointState();
+        expect(failedObserved).toEqual(['failed']);
     });
 
     it('keeps endpoint facts stable when refreshed status is unchanged', async () => {

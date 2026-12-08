@@ -1,6 +1,10 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { ConversationProvidersContributionProtocolV1 } from '@happier-dev/channels-protocol/v1';
+import {
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
+  ConversationProvidersContributionProtocolV1,
+} from '@happier-dev/channels-protocol/v1';
 import { assertConversationProviderContributionV1 } from '@happier-dev/channels-protocol/testing/v1';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -13,26 +17,28 @@ import {
 import {
   DISCORD_AUTOMATION_MESSAGE_ADMIT_ACTION_ID,
   DISCORD_AUTOMATION_MESSAGE_SETUP_ACTION_ID,
+  DISCORD_AUTOMATION_MESSAGE_SOURCES_ACTION_ID,
 } from './discordAutomationEvent.js';
 import { DISCORD_BOT_CONNECTED_ACCOUNT_ID, PLUGIN_MANIFEST } from './manifest.js';
 
 const DISCORD_CHANNEL_ACTION_IDS = Object.freeze({
+  notificationSetup: 'notifications/setup',
   setup: 'discord/prepare-bot',
   connectionTest: 'discord/inspect-connection',
   endpointResolve: 'discord/choose-channel',
   messageDeliver: 'discord/post-message',
   attachmentFetch: 'discord/fetch-attachment',
-  connectionStop: 'discord/halt-gateway',
 });
 
 const DISCORD_CHANNEL_PROVIDER_OPERATIONS = Object.freeze({
+  notificationDestinationSetup: DISCORD_CHANNEL_ACTION_IDS.notificationSetup,
   setup: DISCORD_CHANNEL_ACTION_IDS.setup,
   connectionTest: DISCORD_CHANNEL_ACTION_IDS.connectionTest,
   endpointResolve: DISCORD_CHANNEL_ACTION_IDS.endpointResolve,
   automationEventAdmit: DISCORD_AUTOMATION_MESSAGE_ADMIT_ACTION_ID,
+  messageObservationSources: DISCORD_AUTOMATION_MESSAGE_SOURCES_ACTION_ID,
   messageDeliver: DISCORD_CHANNEL_ACTION_IDS.messageDeliver,
   attachmentFetch: DISCORD_CHANNEL_ACTION_IDS.attachmentFetch,
-  connectionStop: DISCORD_CHANNEL_ACTION_IDS.connectionStop,
 });
 
 const discordBotAccount = Object.freeze({
@@ -122,29 +128,32 @@ describe('Discord Channel plugin activation', () => {
       }]);
       const actions = new Map((PLUGIN_MANIFEST.contributes.actions ?? []).map((action) => [action.id, action]));
       for (const localId of Object.values(DISCORD_CHANNEL_ACTION_IDS).filter(
-        (localId) => localId !== DISCORD_CHANNEL_ACTION_IDS.messageDeliver
-          && localId !== DISCORD_CHANNEL_ACTION_IDS.connectionStop,
+        (localId) => localId !== DISCORD_CHANNEL_ACTION_IDS.messageDeliver,
       )) {
         expect(actions.get(localId)?.dangerLevel).toBe('safe');
       }
       expect(actions.get(DISCORD_CHANNEL_ACTION_IDS.messageDeliver)?.dangerLevel).toBe('writesRemote');
-      expect(actions.get(DISCORD_CHANNEL_ACTION_IDS.connectionStop)?.dangerLevel).toBe('writesRemote');
+      expect(actions.has('discord/halt-gateway')).toBe(false);
+      expect(PLUGIN_MANIFEST.contributes.targetedPluginContributions?.[0]?.operations)
+        .not.toHaveProperty('connectionStop');
       expect(PLUGIN_MANIFEST.contributes.targetedPluginContributions?.[0]?.operations)
         .not.toHaveProperty('observationsPoll');
       expect(PLUGIN_MANIFEST.contributes.targetedPluginContributions?.[0]?.operations)
         .not.toHaveProperty('deliveryReconcile');
       expect(testkit.registrations()).toEqual([
+        { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.notificationSetup },
         { family: 'actions', localId: DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID },
         { family: 'actions', localId: DISCORD_AUTOMATION_MESSAGE_SETUP_ACTION_ID },
         { family: 'actions', localId: DISCORD_AUTOMATION_MESSAGE_ADMIT_ACTION_ID },
+        { family: 'actions', localId: DISCORD_AUTOMATION_MESSAGE_SOURCES_ACTION_ID },
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.setup },
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.connectionTest },
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.endpointResolve },
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.messageDeliver },
-        { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.connectionStop },
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.attachmentFetch },
         { family: 'backgroundServices', localId: DISCORD_GATEWAY_BACKGROUND_SERVICE_ID },
         { family: 'events', localId: 'connections-invalidated-v1' },
+        { family: 'notificationChannels', localId: 'alerts' },
         { family: 'connectedAccountDescriptors', localId: DISCORD_BOT_CONNECTED_ACCOUNT_ID },
       ]);
 
@@ -183,7 +192,7 @@ describe('Discord Channel plugin activation', () => {
     }
   });
 
-  it('rejects a wrong host-stamped plugin caller before credential materialization or Discord I/O while accepting Channels', async () => {
+  it('requires a host-stamped plugin caller before credential materialization or Discord I/O', async () => {
     const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {
       const setup = testkit.registration('actions', DISCORD_CHANNEL_ACTION_IDS.setup);
@@ -191,11 +200,11 @@ describe('Discord Channel plugin activation', () => {
 
       const deniedMaterialize = vi.fn();
       const deniedRequest = vi.fn();
-      await expect(setup(discordSetupInput, providerActionContext({
+      await expect(setup(discordSetupInput, { ...providerActionContext({
         callerPluginId: 'happier.channel.other',
         materialize: deniedMaterialize,
         request: deniedRequest,
-      }))).rejects.toMatchObject({ code: 'discord_channels_core_caller_required' });
+      }), caller: undefined })).rejects.toMatchObject({ code: 'discord_channels_core_caller_required' });
       expect(deniedMaterialize).not.toHaveBeenCalled();
       expect(deniedRequest).not.toHaveBeenCalled();
 
@@ -235,6 +244,44 @@ describe('Discord Channel plugin activation', () => {
       expect(authorizedMaterialize).toHaveBeenCalledTimes(1);
       expect(authorizedRequest).toHaveBeenCalledTimes(3);
     } finally {
+      await testkit.dispose();
+    }
+  });
+
+  it('routes the registered event payload to its addressed connection and ignores another provider', async () => {
+    const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    const controller = new AbortController();
+    const execute = vi.fn(async (_action: unknown, _input: unknown) => ({}));
+    const { session: _session, ...base } = providerActionContext({
+      callerPluginId: 'happier.channels', materialize: vi.fn(), request: vi.fn(),
+    });
+    const context = {
+      ...base,
+      surface: 'background' as const,
+      signal: controller.signal,
+      services: {
+        ...base.services,
+        actions: { execute } as PluginInvocationContext['services']['actions'],
+        connectedAccounts: { ...base.services.connectedAccounts, watch: () => ({ dispose() {} }) },
+        logger: { info() {}, warn() {} } as PluginInvocationContext['services']['logger'],
+      },
+    };
+    const run = testkit.registration('backgroundServices', DISCORD_GATEWAY_BACKGROUND_SERVICE_ID);
+    const invalidate = testkit.registration('events', CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1);
+    if (!run || !invalidate) throw new Error('Missing Discord runtime registration');
+    const running = run(context);
+    try {
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+      await invalidate({ connection: { connectionId: 'slack-connection', providerPluginId: 'happier.channel.slack' } }, context);
+      await invalidate({ connection: { connectionId: 'discord-connection', providerPluginId: 'happier.channel.discord' } }, context);
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+      expect(execute.mock.calls.map(([action, input]) => [action, input])).toEqual([
+        [{ pluginId: 'happier.channels', localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList }, {}],
+        [{ pluginId: 'happier.channels', localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead }, { connectionId: 'discord-connection' }],
+      ]);
+    } finally {
+      controller.abort();
+      await running;
       await testkit.dispose();
     }
   });

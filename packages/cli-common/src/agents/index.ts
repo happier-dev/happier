@@ -8,6 +8,8 @@ export type {
   AgentCliInstallPlan,
   AgentCliInstallPlanResult,
   AgentCliUpdateTarget,
+  AgentCliTargetRelease,
+  InstallAgentCliForTargetResult,
 } from './install.js';
 export type {
   AgentCliInstallSource,
@@ -24,6 +26,7 @@ export {
 export {
   installAgentCli,
   installAgentCliForRuntime,
+  installAgentCliForTarget,
   planAgentCliInstall,
   planAgentCliInstallForRuntime,
   resolvePlatformFromNodePlatform,
@@ -35,6 +38,7 @@ export type {
   AgentCliResolutionSource,
   AgentCliRuntimeDescriptor,
   AgentCliSourcePolicy,
+  AgentCliTargetPlatform,
 } from './resolution.js';
 export type {
   ManagedAgentCliPreparation,
@@ -43,6 +47,11 @@ export type {
 } from './prepareForRuntime.js';
 export { prepareAgentCliForRuntime } from './prepareForRuntime.js';
 export { resolveManagedToolsRoot } from './managedToolsRoot.js';
+export {
+  resolveGhNativeToken, resolveGhSelection, resolveSystemGhBinPath, resolveManagedGhBinPath,
+  runGhCommand, ghInstallDir, ghBinPath,
+  type GhNativeTokenResult, type GhCommandDeps, type GhCommandParams, type GhCommandResult,
+} from './gh.js';
 export {
   isAgentCliPathRunnable,
   readBackendCliSourcePreferenceForAgent,
@@ -71,6 +80,7 @@ export {
   readExplicitJavaScriptRuntimeCommand,
   resolveJavaScriptRuntimePathEntries,
   resolveJavaScriptRuntimeCommand,
+  resolveHappierScriptRuntimeCommand,
   resolveExplicitJavaScriptRuntimeCommand,
   resolveExistingManagedJavaScriptRuntimeCommand,
   resolveDirectJavaScriptRuntimeCommand,
@@ -114,6 +124,7 @@ export {
 } from './managedPnpm.js';
 export { resolveHappyHomeDirFromEnvironment } from './resolveHappyHomeDir.js';
 export { resolveInstalledJavaScriptTool, type InstalledJavaScriptTool } from './installedJavaScriptTool.js';
+export { resolveManagedPackageJavaScriptEntry } from './managedPackageBin.js';
 export { resolveManagedDependencyCommand, validateManagedDependencyCommand } from './managedDependencyCommand.js';
 export type { ManagedDependencyCommand, ManagedDependencyLaunchDeclaration } from './managedDependencyCommand.js';
 export { selectManagedDependencyReleaseAsset } from './managedDependencyRelease.js';

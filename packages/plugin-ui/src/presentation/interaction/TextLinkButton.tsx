@@ -1,14 +1,16 @@
 import type { ComponentType, ReactNode } from 'react';
 import { View } from 'react-native';
 
-import { resolveHappierInteractiveTargetFloor, useHappierTouchTargetSize } from '../../environment/interactiveTarget.js';
-import type { HappierPortableStyle } from '../portableTypes.js';
+import type { HappierFocusable, HappierPortableStyle } from '../portableTypes.js';
 import { happierFocusRingStyle } from './focusVisible.js';
 import { HappierPressable } from './Pressable.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from './pressFeedback.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 
 export type HappierTextLinkButtonProps = Readonly<{
   label: string;
+  /** Links within prose retain its ink and stay underlined at rest. */
+  presentation?: 'standalone' | 'inline';
   onPress: () => unknown;
   accessibilityLabel?: string;
   expanded?: boolean;
@@ -27,41 +29,56 @@ export type HappierTextLinkButtonProps = Readonly<{
   note?: Readonly<{ text: string; style: HappierPortableStyle }>;
   /** The host's hit-area request; a finger's touch target applies without it. It never widens the label. */
   minimumTargetSize?: number;
+  /** The free space above and below the line the hit area may take (the container's padding, half the gap to a neighbour). Omitted, it reaches the whole target. */
+  verticalReach?: number;
+  /** A surface's way to land keyboard focus on this link. */
+  controlRef?: (instance: HappierFocusable | null) => void;
+  /** The host's glyph before the words, in their ink (a quiet link on its own line: "Compare plans"). */
+  leading?: ReactNode;
+  /** A destination's leaving-the-app glyph, after its words. */
+  trailing?: ReactNode;
 }>;
 
 /** One inline operation owner for host links and Find notes, with host-bound text and theme. */
 export function HappierTextLinkButton(props: HappierTextLinkButtonProps): ReactNode {
-  const targetFloor = resolveHappierInteractiveTargetFloor(props.minimumTargetSize, useHappierTouchTargetSize());
-  const grow = targetFloor === undefined ? 0 : Math.max(0, (targetFloor - props.labelStyle.lineHeight) / 2);
   const action = (
     <HappierPressable
       testID={props.testID}
-      accessibilityRole="button"
+      controlRef={props.controlRef}
+      accessibilityRole={props.presentation === 'inline' ? 'link' : 'button'}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       expanded={props.expanded}
       disabled={props.disabled}
       onPress={props.onPress}
-      // The padded frame below already is the hit area; it never reaches sideways over the
-      // neighbouring words, however short the label.
-      hitReach={0}
+      // The hit area reaches above and below the line and never sideways over the neighbouring words,
+      // however short the label.
+      hitTarget={props.minimumTargetSize}
+      hitReach={{ left: 0, right: 0, ...(props.verticalReach === undefined ? null : { top: props.verticalReach, bottom: props.verticalReach }) }}
       style={(state) => ({
         alignSelf: 'flex-start',
-        // The frame grows vertically inside a wrapping sentence and gives that space back to it.
-        paddingTop: grow,
-        paddingBottom: grow,
-        marginTop: -grow,
-        marginBottom: -grow,
+        maxWidth: '100%',
+        // A short action keeps its line; a long action wraps inside the host's available width.
+        // The minimum also leaves room for text enlarged by the browser or OS.
+        minHeight: props.labelStyle.lineHeight,
         opacity: state.disabled ? 0.4 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
       })}
     >
       {(state) => (
-        <View style={{ borderRadius: 4, ...happierFocusRingStyle({ visible: state.focused, color: props.focusColor }) }}>
-          <props.Text numberOfLines={1} style={{
+        <View style={{
+          borderRadius: 4,
+          ...(props.leading || props.trailing ? { flexDirection: 'row' as const, alignItems: 'center' as const, gap: HAPPIER_SPACE_STEPS.s4,
+            ...(props.leading ? { marginLeft: -3 } : null) } : null),
+          ...happierFocusRingStyle({ visible: state.focused, color: props.focusColor }),
+        }}>
+          {props.leading}
+          <props.Text style={{
             ...props.labelStyle,
-            ...(state.hovered ? { color: props.hoverColor, textDecorationLine: 'underline' as const } : null),
+            ...(props.presentation === 'inline' ? { textDecorationLine: 'underline' as const } : null),
+            ...(state.hovered ? { ...(props.presentation === 'inline' ? null : { color: props.hoverColor }), textDecorationLine: 'underline' as const } : null),
           }}>
             {props.label}
           </props.Text>
+          {props.trailing}
         </View>
       )}
     </HappierPressable>

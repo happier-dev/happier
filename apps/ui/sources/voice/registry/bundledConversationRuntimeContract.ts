@@ -1,10 +1,10 @@
 import type {
-  ConnectedServiceBindingsV2,
-  VoiceConversationToolEffectCalls,
+  ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
+import type {
   VoiceRealtimeJsonValue,
   VoiceRealtimeToolResultV1,
   VoiceTranscriptCanonicalEventV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/voice/realtime/events';
 import type {
   AgentSessionRealtimeHandle,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -15,10 +15,11 @@ import type {
 } from '@happier-dev/plugin-sdk/voice/client';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
+import type { createDefaultRealtimeToolBarrier } from '@/voice/tools/defaultRealtimeToolBarrier';
 
 import type {
   CreateVoiceConversationController,
-  VoiceConversationToolBarrier,
 } from '@/voice/runtime/controller/VoiceConversationController';
 import type {
   VoiceConnectionDriver,
@@ -76,14 +77,16 @@ export type BundledVoicePcmMediaController = Readonly<{
   pcm: VoicePcmConnectionMedia;
   enqueueOutput(base64Pcm16Le: string): boolean;
   clearOutput(): void;
-  waitForOutputDrain(signal: AbortSignal): Promise<void>;
+  waitForOutputDrain(signal: AbortSignal): Promise<import('@happier-dev/plugin-sdk/voice/client').VoiceOutputDrainResult | void>;
+  captureOutputPlayback?(): import('@happier-dev/plugin-sdk/voice/client').VoiceOutputPlayback;
 }>;
 
 export type BundledVoicePcmConnection = Readonly<{
   connection: VoiceRealtimeConnection;
   enqueueOutput(base64Pcm16Le: string): boolean;
   clearOutput(): void;
-  waitForOutputDrain(signal: AbortSignal): Promise<void>;
+  waitForOutputDrain(signal: AbortSignal): Promise<import('@happier-dev/plugin-sdk/voice/client').VoiceOutputDrainResult | void>;
+  captureOutputPlayback?(): import('@happier-dev/plugin-sdk/voice/client').VoiceOutputPlayback;
 }>;
 
 /**
@@ -163,7 +166,6 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   runCurrentGenerationEffect(callback: () => void): boolean;
   getPlatform(): 'web' | 'ios' | 'android';
   getRealtimeClientToolDefinitions(input: Readonly<{
-    effectCalls: VoiceConversationToolEffectCalls;
     /**
      * How much of the canonical Voice Action inventory this execution kind may
      * publish into the provider's own tool surface. `current_ui_only` leaves
@@ -172,7 +174,9 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
      * tools; `voice_assistant` keeps the full Voice-assistant inventory.
      */
     exposure: VoiceHostToolExposure;
-    sessionMetadata?: unknown;
+    /** Host-local attempt identity; omitted for remote-assistant provisioning. */
+    controlSessionId?: string;
+    adapterId?: string;
   }>): readonly Readonly<{
     name: string;
     description: string;
@@ -219,6 +223,8 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
     pcm: VoicePcmConnectionMedia;
   }>): VoiceRealtimeConnection;
   ensureBound(input: Readonly<{
+    conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
+    onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void;
     adapterId: string;
     controlSessionId: string;
     requestedTargetSessionAddress: SessionAddress | null;
@@ -249,6 +255,8 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
     conversationSessionId: string;
   }>): boolean;
   resolveAgentRealtimeVoiceConversationBinding?(input: Readonly<{
+    conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
+    onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void;
     provider: Readonly<{ pluginId: string; localId: string }>;
     agent: Readonly<{ pluginId: string; localId: string }>;
     controlSessionId: string;
@@ -323,9 +331,11 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   }> | null;
   presentHostedLeaseNotice(input: Readonly<{
     controlSessionId: string;
+    attemptId: number;
     providerId: string;
     phase: 'started' | 'expiring' | 'expired';
     remainingMs: number;
+    reservedSeconds?: number;
   }>): void;
   presentAttemptDiagnostic(input: Readonly<{
     controlSessionId: string;
@@ -334,10 +344,10 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   }>): void;
   clearAttemptStatus(controlSessionId: string): void;
   createToolBarrier(input: Readonly<{
+    playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback;
     controlSessionId: string;
+    onSetupRequired?: (error: import('@/voice/runtime/machine/voiceMachineError').VoiceMachineError) => void;
     adapterId: string;
-    /** Provider-declared effect-call custody, fail-closed for undeclared adapters. */
-    effectCalls: VoiceConversationToolEffectCalls;
     exposure?: 'voice_assistant' | 'current_ui_only';
     resolveSessionId(explicitSessionId?: string | null): string | null;
     submitResults(
@@ -345,8 +355,8 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
       results: readonly VoiceRealtimeToolResultV1[],
       signal: AbortSignal,
     ): Promise<void>;
-    continueResponse(responseId: string, signal: AbortSignal): Promise<void>;
-  }>): VoiceConversationToolBarrier;
+    continueResponse(responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin): Promise<void>;
+  }>): ReturnType<typeof createDefaultRealtimeToolBarrier>;
   voiceHooks: Readonly<{
     /**
      * Host-authored startup context for this attempt. `current_ui_only`
@@ -388,18 +398,22 @@ type BundledRealtimeProviderRuntimeConfigBase = Readonly<{
     media: BundledVoiceProviderMediaPort;
     signal: AbortSignal;
     execution: VoiceProviderExecutionAuthority;
+    onSyntheticResponseRequested?: () => void;
   }>): Promise<VoiceRealtimeConnection>;
   encodeToolResults(results: readonly VoiceRealtimeToolResultV1[]): readonly VoiceRealtimeJsonValue[];
   encodeToolContinuation(responseId: string): VoiceRealtimeJsonValue;
   beforeToolContinuation?(responseId: string, signal: AbortSignal): Promise<void>;
+  playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback;
   beforeInterrupt?(): Promise<void> | void;
-  encodePostCancelControls?(): readonly VoiceRealtimeJsonValue[];
+  encodePostCancelControls?: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['encodePostCancelControls'];
   encodePostBargeInControls?(): readonly VoiceRealtimeJsonValue[];
   runtimeActions?: Readonly<Record<string, () => Promise<void>>>;
   encodeContextUpdate(text: string): readonly VoiceRealtimeJsonValue[];
   /** Element zero accepts input; remaining controls continue the response. */
   encodeTextTurn(text: string): readonly VoiceRealtimeJsonValue[];
   resolveConversationBinding?(input: Readonly<{
+    conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
+    onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void;
     controlSessionId: string;
     requestedTargetSessionAddress: SessionAddress | null;
     settings: unknown;

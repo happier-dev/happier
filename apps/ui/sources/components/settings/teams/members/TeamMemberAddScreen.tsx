@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
     HomeAccountSearchResultV1Schema,
@@ -25,16 +26,18 @@ import {
 } from '@/sync/ops/teams/teamActionClient';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { teamMemberDetailPath } from '@/components/settings/teams/teamsRoutes';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { addTeamMember } from '@/sync/ops/teams/teamMemberOperations';
 import { t } from '@/text';
 
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamRoleLabel } from '../teamLabels';
-import { teamMutationFailureLabel, teamReadFailureLabel } from '../teamMutationPresentation';
+import { sessionHistoryChoiceOptions } from '../teamPolicyPresentation';
+import { teamReadFailureLabel } from '../teamMutationPresentation';
+import { teamMemberRefusalAction, teamMemberRefusalLabel } from './teamMemberPresentation';
 
 const ADMISSIBLE_ROLES: readonly TeamAdmissibleRoleV1[] = Object.freeze(['admin', 'member', 'guest']);
-const PICKER_AVATAR_SIZE = 32;
 const SEARCH_DEBOUNCE_MS = 250;
 
 type MemberSearchState = Readonly<{
@@ -67,7 +70,19 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
         context.team.policy.defaultSessionHistoryAccess,
     );
     const [submitting, setSubmitting] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [failure, setFailure] = React.useState<HomeDomainFailure | null>(null);
+    // The person the Home queued behind a paid seat: nothing joined yet, and
+    // the same form must not be submitted again for them.
+    const [seatRequestedFor, setSeatRequestedFor] = React.useState<string | null>(null);
+    const error = failure ? teamMemberRefusalLabel(failure) : null;
+    const blocksAdmission = Boolean(error && failure && (
+        !failure.retryable || failure.code === 'team_authentication_unavailable'
+    ));
+    const recovery = failure ? teamMemberRefusalAction(failure, context.address, (href) => router.push(href)) : undefined;
+
+    const clearAccountRefusal = () => setFailure((current) => (
+        current?.code === 'account_not_found' || current?.code === 'account_ineligible' ? null : current
+    ));
 
     const serverId = context.scope.serverId;
     const accountId = context.scope.accountId;
@@ -136,13 +151,14 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
     }, [context, router]);
 
     const submit = React.useCallback(async () => {
-        if (!selected || submitting || submitInFlightRef.current) return;
+        if (!selected || submitting || blocksAdmission || submitInFlightRef.current) return;
         submitInFlightRef.current = true;
         setSubmitting(true);
-        setError(null);
+        setFailure(null);
         // The admission decision this exact submission carries, captured before
         // the await so a later form edit cannot retarget an approved answer.
         const includeHistory = historyChoiceAvailable && historyAccess === 'all_existing';
+        const candidateName = resolveAccountDisplayName({ profile: selected.profile, accountId: selected.accountId }).name;
         let outcome: Awaited<ReturnType<typeof addTeamMember>>;
         try {
             outcome = await addTeamMember({
@@ -152,9 +168,13 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                 role,
                 historyAccess: historyChoiceAvailable ? historyAccess : 'from_membership',
                 onApprovalSucceeded: (membership) => settleAdmission(membership, includeHistory),
-                onApprovalFailed: (code) => setError(code === 'approval_rejected'
-                    ? t('teams.errors.forbidden')
-                    : t('teams.errors.generic')),
+                onApprovalSeatPending: () => {
+                    context.refresh();
+                    setSeatRequestedFor(candidateName);
+                },
+                onApprovalFailed: (code, refused) => setFailure(
+                    homeDomainFailureFromActionFailure(refused ?? { errorCode: code }, 'teams.members.add'),
+                ),
             });
         } catch (cause) {
             submitInFlightRef.current = false;
@@ -163,7 +183,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
             // journey here; settlement never redispatches, because the Home
             // admits the person when the approval is granted.
             if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.registration);
-            else setError(t('teams.errors.generic'));
+            else setFailure({ kind: 'unknown', code: null, retryable: false });
             setSubmitting(false);
             return;
         }
@@ -173,13 +193,14 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
             settleAdmission(outcome.value, includeHistory);
             return;
         }
-        // The form is preserved so a rejected submission is not retyped, and the
-        // Home's own reason is used rather than a ladder repeated here: a
-        // last-owner or managed-source refusal is actionable, and an answer that
-        // was lost must not read as "nothing changed" before a second add.
-        setError(teamMutationFailureLabel(outcome.failure));
+        if (outcome.kind === 'seatPending') {
+            context.refresh();
+            setSeatRequestedFor(candidateName);
+            return;
+        }
+        setFailure(outcome.failure);
         if (outcome.failure.kind === 'outcome_unknown') context.refresh();
-    }, [selected, submitting, context, role, historyAccess, historyChoiceAvailable, settleAdmission]);
+    }, [selected, submitting, blocksAdmission, context, role, historyAccess, historyChoiceAvailable, settleAdmission]);
 
     if (!context.team.capabilities.manageMembers) {
         return (
@@ -198,6 +219,8 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
         <>
             <ItemGroup
                 title={t('teams.members.personLabel')}
+                // A Team search finds an exact account ID or verified email, never a name prefix.
+                description={t('teams.members.personHelp')}
                 accessibilityRole={candidates.length > 0 ? 'radiogroup' : undefined}
                 accessibilityLabel={t('teams.members.personLabel')}
             >
@@ -208,6 +231,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                         onChangeText={(value) => {
                             setQuery(value);
                             setSelected(null);
+                            clearAccountRefusal();
                         }}
                         placeholder={t('teams.members.personPlaceholder')}
                     />
@@ -232,11 +256,15 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                         leftElement={(
                             <Avatar
                                 id={candidate.accountId}
-                                size={PICKER_AVATAR_SIZE}
+                                size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                                 imageUrl={candidate.profile.avatarUrl}
+                                monogram={resolveAccountDisplayName({ profile: candidate.profile, accountId: candidate.accountId }).name}
                             />
                         )}
-                        onPress={() => setSelected(candidate)}
+                        onPress={() => {
+                            if (selected?.accountId !== candidate.accountId) clearAccountRefusal();
+                            setSelected(candidate);
+                        }}
                         showChevron={false}
                     />
                 ))}
@@ -252,8 +280,8 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                 {search.status === 'ready' && candidates.length === 0 ? (
                     <Item
                         testID="team-member-add-search-empty"
-                        title={t('teams.members.emptyTitle')}
-                        subtitle={t('teams.members.emptyBody')}
+                        title={t('teams.members.personEmptyTitle')}
+                        subtitle={t('teams.members.personEmptyBody')}
                         mode="info"
                         showChevron={false}
                     />
@@ -289,49 +317,52 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                     testIDPrefix="team-member-add-role"
                     subtitleLines={0}
                 />
+                {historyChoiceAvailable ? (
+                    <SegmentedChoiceItem<SessionHistoryAccessV1>
+                        testID="team-member-add-history"
+                        testIDPrefix="team-member-add-history"
+                        title={t('teams.history.label')}
+                        subtitleLines={0}
+                        options={sessionHistoryChoiceOptions()}
+                        value={historyAccess}
+                        onChange={setHistoryAccess}
+                    />
+                ) : null}
             </ItemGroup>
 
-            {historyChoiceAvailable ? (
-                <ItemGroup
-                    title={t('teams.history.label')}
-                    description={t('teams.history.scopeNote')}
-                    accessibilityRole="radiogroup"
-                    accessibilityLabel={t('teams.history.label')}
-                >
-                    <Item
-                        testID="team-member-add-history:from_membership"
-                        title={t('teams.history.fromMembershipNamed', { name: context.team.name })}
-                        selected={historyAccess === 'from_membership'}
-                        accessibilityRole="radio"
-                        webRole="radio"
-                        accessibilityChecked={historyAccess === 'from_membership'}
-                        onPress={() => setHistoryAccess('from_membership')}
-                        showChevron={false}
-                    />
-                    <Item
-                        testID="team-member-add-history:all_existing"
-                        title={t('teams.history.allExistingNamed', { name: context.team.name })}
-                        selected={historyAccess === 'all_existing'}
-                        accessibilityRole="radio"
-                        webRole="radio"
-                        accessibilityChecked={historyAccess === 'all_existing'}
-                        onPress={() => setHistoryAccess('all_existing')}
-                        showChevron={false}
-                    />
-                </ItemGroup>
-            ) : null}
-
             <ItemGroup surface="none">
+                {seatRequestedFor ? (
+                    <SectionButtonRow
+                        footnote={t('teams.billing.requestedFor', { name: seatRequestedFor })}
+                        footnoteTestID="team-member-add-seat-pending"
+                    >
+                        <RoundButton
+                            testID="team-member-add-done"
+                            size="small"
+                            title={t('common.done')}
+                            onPress={() => router.back()}
+                        />
+                    </SectionButtonRow>
+                ) : (
                 <SectionButtonRow footnote={error} footnoteTone="danger" footnoteTestID="team-member-add-error">
                     <RoundButton
                         testID="team-member-add-submit"
                         size="small"
                         title={t('teams.members.addSubmit')}
                         loading={submitting}
-                        disabled={!selected || submitting || !context.canMutate}
+                        disabled={!selected || submitting || blocksAdmission || !context.canMutate}
                         onPress={() => void submit()}
                     />
+                    {recovery ? (
+                        <RoundButton
+                            testID="team-member-add-refusal-action"
+                            size="small"
+                            title={recovery.label}
+                            onPress={recovery.onPress}
+                        />
+                    ) : null}
                 </SectionButtonRow>
+                )}
             </ItemGroup>
         </>
     );

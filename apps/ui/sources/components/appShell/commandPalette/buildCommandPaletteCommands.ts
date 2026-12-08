@@ -1,11 +1,28 @@
+import { readPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
-import type { ActionId } from '@happier-dev/protocol';
-import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { detachedReviewStartSeed, type ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
+import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
+import { resolveSelectedActionTargets, type CurrentUiSelectedActionTarget } from '../currentUiContext/currentUiContextSelection';
+import { openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
+import { addCatalogActionTargetChoice } from './catalogActionTargets';
+import { readCatalogActionKeyboardCommandMetadata } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
+import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
+import { readFocusedSessionActionCommandSource } from '@/components/sessions/actions/focusedSessionActionTargets';
+import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { VoiceConversationActionResultSchema, type VoiceConversationActionId, type VoiceConversationStatus } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
+import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
 
 import type { Command } from './types';
-import type { ChangelogEntry } from '@/changelog';
+import type { SessionComposerModelFavorite } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { formatReasoningEffortTierLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { AskHappierContext } from '@/sync/domains/pending/pendingSetupIntent.shared';
 import type { KeyboardCommandId } from '@/keyboard';
+import { defaultKeyboardCommands } from '@/keyboard/commands';
+import { KEYBOARD_COMMAND_GROUP_TITLE_KEYS, resolveKeyboardShortcutCommandGroupId } from '@/keyboard/commandGroups';
 import {
   isCompactAppDestinationVisible,
   isCompactAppDestinationInvokable,
@@ -32,12 +49,14 @@ import type { PluginContributedActionController } from '@/components/plugins/act
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { buildSessionDetailsHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { resolveSessionScmReviewComparisonLabel } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
-import { getSettingsPageDeclarations } from '@/components/settings/catalog/settingsPageDeclarations';
+import { readSettingsPagePresentation } from '@/components/settings/catalog/loadSettingsPagePresentation';
+import { SETTING_OPERATION_COMMAND_PREFIX } from './commandPaletteActionRuntime';
 import { buildSettingHref, settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } from '@/components/settings/catalog/pageCatalog';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
+import { desktopHostKind } from '@/utils/platform/desktopHost';
 
 function normalizeId(value: unknown): string {
   return String(value ?? '').trim();
@@ -50,6 +69,20 @@ function extractRecentSessionIds(sessionsById: Record<string, any>): string[] {
     .map((s: any) => normalizeId(s?.id))
     .filter(Boolean)
     .slice(0, 5);
+}
+
+export type CommandPaletteRecentSession = Readonly<{ sessionId: string; serverId: string; title: string; subtitle: string }>;
+
+/** The Sessions the palette lists, and the only Session facts its rows show. */
+export function selectCommandPaletteRecentSessions(sessionsById: Record<string, any>): readonly CommandPaletteRecentSession[] {
+  return extractRecentSessionIds(sessionsById).map((sessionId) => {
+    const session = sessionsById[sessionId];
+    return {
+      sessionId,
+      serverId: typeof session?.serverId === 'string' ? session.serverId.trim() : '',
+      ...readSessionLabel(session),
+    };
+  });
 }
 
 function readSessionLabel(session: any): Readonly<{ title: string; subtitle: string }> {
@@ -91,12 +124,23 @@ export type FileViewCommandControls = Readonly<{
   toggleBlame: () => void;
 }>;
 
+/** Invokes the mounted keyboard owner, including commands with no assigned binding. */
+export type KeyboardCommandControls = Readonly<{
+  isAvailable(commandId: KeyboardCommandId): boolean;
+  execute(commandId: KeyboardCommandId): boolean;
+}>;
+
 type BuildCommandPaletteCommandsBaseParams = Readonly<{
   sessionsById: Record<string, any>;
   isDev: boolean;
   activeSessionId: string | null;
   /** Exact Home authority for the active Session; missing scope fails closed. */
   activeSessionServerId?: string | null;
+  /** The focused list has already decided highlighted/selected Session targets. */
+  sessionActionTargets?: readonly SessionActionTarget[];
+  /** Only a requested shortcut adds a non-palette UI Action to this invocation's catalog. */
+  keyboardCommandId?: KeyboardCommandId;
+  selectedActionTargets?: readonly CurrentUiSelectedActionTarget[];
   features: Readonly<{
     executionRunsEnabled: boolean;
     voiceEnabled: boolean;
@@ -104,13 +148,25 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
     workflowsEnabled?: boolean;
   }>;
   shortcutLabels?: Partial<Record<KeyboardCommandId, string>>;
+  /** The focused transcript message's actions (the message cursor), read as the palette opens; listed first. */
+  focusedMessageActions?: readonly Readonly<{ commandId: KeyboardCommandId; run: () => void }>[];
+  sessionCommands?: readonly Command[];
+  savedWorkflowCommands?: readonly Command[];
+  keyboardCommands?: KeyboardCommandControls;
+  projectScripts?: Readonly<{ open: () => void | Promise<void>; runLast: () => void | Promise<void> }>;
   petControls?: PetCommandControls;
   paneControls?: PaneCommandControls;
   fileViewControls?: FileViewCommandControls;
-  askHappierRelease?: Readonly<ChangelogEntry>;
+  themeCommands?: () => Promise<readonly Command[]>;
+  /** Present only while the active Session's composer offers its model picker (the composer decides). */
+  sessionModelPicker?: Readonly<{ open: () => void }>;
+  /** The active Session composer's favourite models (lab: "Use favorite model …" by name). */
+  sessionModelFavorites?: readonly SessionComposerModelFavorite[];
+  askHappierRelease?: AskHappierContext['release'];
   nav: Readonly<{
     push: (path: string) => void;
     openNewSession: () => void;
+    openNewWindow?: () => void | Promise<void>;
     openNewWorkflow?: () => void;
     openWorkflowAgentAuthoring?: () => void;
     /** Reopens the canonical Search surface in its content source, retaining exact invocation scope. */
@@ -121,12 +177,13 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
     /** Opens the shared device-pairing panel while retaining the current page. */
     openHomePairingModal?: () => void | Promise<void>;
     /** Supplied only when the ordinary guide draft owner can open the requested context. */
-    openAskHappier?: (context?: Readonly<{ kind: 'release'; release: Readonly<ChangelogEntry> }>) => void | Promise<void>;
+    openAskHappier?: (context?: AskHappierContext) => void | Promise<void>;
     /** Matches `useNavigateToSession`: the Home is passed when the producer holds it. */
+    openExecutionRunDraft?: (seed: ExecutionRunLauncherDraftSeed) => void | Promise<void>;
     navigateToSession: (sessionId: string, opts?: Readonly<{ serverId?: string }>) => void;
   }>;
   actions: Readonly<{
-    execute: (actionId: ActionId, parameters: unknown, ctx?: { defaultSessionId?: string | null; surface?: 'ui' }) => Promise<unknown>;
+    execute: (actionId: ActionId, parameters: unknown, ctx?: { defaultSessionId?: string | null; surface?: 'ui'; serverId?: string }) => Promise<unknown>;
   }>;
   alert: (title: string, message: string) => void | Promise<void>;
 }>;
@@ -193,15 +250,31 @@ export function buildCommandPaletteCommands(
     alert,
   } = params;
 
+  const session = params.sessionActionTargets?.[0]?.session ?? (activeSessionId ? sessionsById[activeSessionId] : null);
+  const contextCategory = session ? getSessionName(session) : undefined;
   const cmds: Command[] = [
+    ...(params.projectScripts ? [
+      { id: 'project.script.pick', title: t('settingsKeyboard.runScript'), contextCategory,
+        shortcut: params.shortcutLabels?.['project.script.pick'], action: params.projectScripts.open },
+      { id: 'project.script.runLast', title: t('settingsKeyboard.runLastScript'), contextCategory,
+        shortcut: params.shortcutLabels?.['project.script.runLast'], action: params.projectScripts.runLast },
+    ] : []),
+    ...(features.workflowsEnabled ? params.savedWorkflowCommands ?? [] : []),
+    ...(params.focusedMessageActions ?? []).flatMap((action): Command[] => {
+      const command = defaultKeyboardCommands.find(candidate => candidate.id === action.commandId);
+      return command ? [{ id: action.commandId, emptyQuerySuggested: true, title: t(command.settingsTitleKey),
+        category: t('settingsKeyboard.groupTranscript'), contextCategory: t('settingsKeyboard.groupTranscript'),
+        shortcut: params.shortcutLabels?.[action.commandId], action: action.run }] : [];
+    }),
+    ...(contextCategory ? (params.sessionCommands ?? []).map(command => ({ ...command, contextCategory })) : []),
     {
-      id: 'new-session',
+      id: 'new-session', shortcutCommandId: 'session.new',
       emptyQuerySuggested: true,
-      title: t('commandPalette.commands.newSessionTitle'),
+      title: readPageCreateAction()?.label ?? t('commandPalette.commands.newSessionTitle'),
       icon: 'plus-circle',
       category: t('commandPalette.commands.actionsCategory'),
       shortcut: params.shortcutLabels?.['session.new'],
-      action: nav.openNewSession,
+      action: readPageCreateAction()?.onPress ?? nav.openNewSession,
     },
     {
       id: 'account',
@@ -218,6 +291,41 @@ export function buildCommandPaletteCommands(
       action: () => nav.push('/scan/terminal'),
     },
   ];
+
+  // Opens the Session's own model picker from both the palette and its keyboard command.
+  if (params.sessionModelPicker) cmds.push({
+    id: 'session.model.choose', emptyQuerySuggested: true, shortcut: params.shortcutLabels?.['session.model.choose'],
+    title: t('commandPalette.commands.chooseModelTitle'), subtitle: t('commandPalette.commands.chooseModelSubtitle'),
+    icon: 'sparkle', category: t('commandPalette.commands.actionsCategory'), action: params.sessionModelPicker.open,
+  });
+
+  // Lab palette "favorites by name": one command per favourite, run as the picker's row runs (session.model.set).
+  for (const favorite of params.sessionModelFavorites ?? []) cmds.push({
+    id: `session.model.favorite:${favorite.key}`, actionSpecId: 'session.model.set',
+    title: t('commandPalette.commands.useFavoriteModelTitle', { model: favorite.label }),
+    subtitle: [
+      favorite.reasoningEffort ? formatReasoningEffortTierLabel(favorite.reasoningEffort) : null,
+      favorite.current ? t('commandPalette.commands.favoriteModelCurrent') : null,
+      favorite.sourceLabel ? t('commandPalette.commands.favoriteModelVia', { source: favorite.sourceLabel }) : null,
+      favorite.unavailableReason,
+      favorite.requiresRestart ? t('settingsProviders.errors.restartRequiredTitle') : null,
+    ].filter(Boolean).join(' · ') || undefined,
+    icon: 'sparkle', category: t('commandPalette.commands.actionsCategory'),
+    action: async () => { await favorite.apply(); },
+    invokeAction: favorite.invokeAction,
+  });
+
+  if (params.themeCommands) cmds.push({
+    id: 'theme.change', title: t('themePalette.change'), icon: 'palette',
+    category: t('commandPalette.commands.actionsCategory'), loadCommands: params.themeCommands,
+    action: () => nav.push('/settings/appearance/themes'),
+  });
+
+  if (nav.openNewWindow) cmds.push({
+    id: 'desktop.new-window', actionSpecId: 'desktop.windows.open',
+    title: t('common.newWindow'), icon: 'squares-four',
+    category: t('commandPalette.commands.actionsCategory'), action: nav.openNewWindow,
+  });
 
   for (const [column, id, titleKey] of [
     ['navigation', 'shell.column.toggle', 'settingsKeyboard.commands.shellColumnToggle'],
@@ -334,7 +442,7 @@ export function buildCommandPaletteCommands(
         subtitle: resolveCompactAppDestinationCommandSubtitle(destination),
         icon: destination.icon,
         category: t('commandPalette.commands.navigationCategory'),
-        ...(builtin?.shortcut ? { shortcut: params.shortcutLabels?.[builtin.shortcut] } : {}),
+        ...(destination.shortcut ? { shortcut: params.shortcutLabels?.[destination.shortcut] } : {}),
         action: () => params.onActivateCompactAppDestination(destination),
       });
     }
@@ -393,15 +501,12 @@ export function buildCommandPaletteCommands(
     });
   }
 
-  for (const sessionId of extractRecentSessionIds(sessionsById)) {
-    const session = sessionsById[sessionId];
-    const rowServerId = typeof session?.serverId === 'string' ? session.serverId.trim() : '';
-    const label = readSessionLabel(session);
+  for (const { sessionId, serverId: rowServerId, title, subtitle } of selectCommandPaletteRecentSessions(sessionsById)) {
     cmds.push({
       id: `session-${sessionId}`,
       kind: 'recentSession',
-      title: label.title,
-      subtitle: label.subtitle,
+      title,
+      subtitle,
       icon: 'clock',
       category: t('commandPalette.commands.recentSessionsCategory'),
       // The recent row already names its Home; a bare id would re-resolve it and can
@@ -422,9 +527,11 @@ export function buildCommandPaletteCommands(
         id: `plugin-action:${action.qualifiedActionId}`,
         actionSpecId: action.qualifiedActionId,
         title: action.title,
+        shortcut: params.shortcutLabels?.[`action:${formatQualifiedPluginActionId(action.identity)}`],
         ...(subtitle ? { subtitle } : {}),
         icon: resolvePluginContributedActionIconName(action.icon),
-        category: action.identity.pluginId,
+        // Grouped under the plugin's display name; its id is never a heading.
+        category: action.pluginTitle ?? t('commandPalette.commands.actionsCategory'),
         action: async () => {
           await openPluginContributedAction({
             controller: pluginActionPresentation.controller,
@@ -437,11 +544,29 @@ export function buildCommandPaletteCommands(
   }
 
   const state = storage.getState() as any;
-  const actionSpecs = listActionSpecs().filter((spec) =>
-    isActionEnabledInState(state as any, spec.id, { surface: 'ui_button', placement: 'command_palette' } as any),
+  const requestedKeyboardAction = params.keyboardCommandId
+    ? readCatalogActionKeyboardCommandMetadata(params.keyboardCommandId) : null;
+  const paletteSpecs = listUiActionSpecsForPlacement('command_palette');
+  const requestedSpec = requestedKeyboardAction && !paletteSpecs.some(spec => spec.id === requestedKeyboardAction.actionId)
+    ? getActionSpec(requestedKeyboardAction.actionId) : null;
+  const commandPaletteActionSpecs = (requestedSpec ? [...paletteSpecs, requestedSpec] : paletteSpecs).filter((spec) =>
+    (features.voiceEnabled || !(ACTION_ID_FAMILIES_V1.voice_controls as readonly string[]).includes(spec.id))
+    && (features.executionRunsEnabled || !isExecutionRunsFeatureAction(spec.id))
+    && isActionEnabledInState(state, spec.id, { surface: 'ui',
+      ...(spec === requestedSpec ? {} : { placement: 'command_palette' }) }),
   );
-  const commandPaletteActionSpecs = actionSpecs.filter((spec) => (spec.placements ?? []).includes('command_palette'));
   const byId = new Map(commandPaletteActionSpecs.map((spec) => [spec.id, spec]));
+  const handled = new Set<string>();
+
+  const notch = byId.get('desktop.notch.set');
+  if (notch && desktopHostKind() === 'tauri') {
+    cmds.push({
+      id: `action:${notch.id}`, actionSpecId: notch.id,
+      title: t('commandPalette.commands.openNotchTitle'), icon: 'square',
+      category: t('commandPalette.commands.actionsCategory'),
+      action: async () => { await actions.execute(notch.id, { state: 'pinned' }, { surface: 'ui' }); },
+    });
+  }
 
   if (features.executionRunsEnabled) {
     if (activeSessionId && activeSessionServerId) {
@@ -468,6 +593,10 @@ export function buildCommandPaletteCommands(
       startDelegate ? { spec: startDelegate, title: t('commandPalette.commands.startDelegationRunTitle'), intent: 'delegate' as const } : null,
     ]) {
       if (!entry) continue;
+      handled.add(entry.spec.id);
+      const selectedSessionCommand = params.sessionActionTargets?.length
+        ? params.sessionCommands?.find(command => command.id === `session.action:${entry.spec.id}`) : undefined;
+      if (params.sessionActionTargets?.length && !selectedSessionCommand) continue;
       cmds.push({
         id: `action:${entry.spec.id}`,
         actionSpecId: entry.spec.id,
@@ -475,6 +604,15 @@ export function buildCommandPaletteCommands(
         icon: 'code',
         category: t('commandPalette.commands.runsCategory'),
         action: async () => {
+          if (selectedSessionCommand) {
+            await selectedSessionCommand.action();
+            return;
+          }
+          if (!activeSessionId && entry.spec.id === REVIEW_START_ACTION_ID_V1) {
+            if (!actionDraftAccountScope) return;
+            await nav.openExecutionRunDraft?.(detachedReviewStartSeed(actionDraftAccountScope));
+            return;
+          }
           const sessionId = await requireSession(activeSessionId, alert);
           if (!sessionId) return;
           const session = sessionsById?.[sessionId] ?? null;
@@ -487,17 +625,16 @@ export function buildCommandPaletteCommands(
 
           const serverId = typeof session?.serverId === 'string' ? session.serverId.trim() : '';
           if (!actionDraftAccountScope || !serverId || actionDraftAccountScope.serverId !== serverId) return;
-          storage.getState().createSessionActionDraft(actionDraftAccountScope, { serverId, sessionId }, {
-            actionId: entry.spec.id as any,
+          await nav.openExecutionRunDraft?.({ scope: actionDraftAccountScope, sessionId,
+            actionId: entry.spec.id as ActionId,
             input: buildExecutionRunActionDraftInputForUi({
-              actionId: entry.spec.id as any,
+              actionId: entry.spec.id as ActionId,
               sessionId,
               defaultBackendTarget: resolveSessionActionDefaultTarget(defaultBackend),
               defaultBackendId: defaultBackend?.defaultBackendId ?? null,
               instructions: '',
             }),
           });
-          nav.navigateToSession(sessionId, { serverId });
         },
       });
     }
@@ -579,16 +716,30 @@ export function buildCommandPaletteCommands(
     }
     // Parameterized model/artifact operations keep the same anchored selection UI.
     // Discovery is declaration-owned; opening that picker never reports operation completion.
-    const routes = new Map(flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).map(page => [page.id, page.route]));
-    for (const page of getSettingsPageDeclarations(undefined, { voice: voiceSettingsParse(state.settings?.voice) })) {
+    const pages = new Map(flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).map(page => [page.id, page]));
+    const presentation = readSettingsPagePresentation();
+    for (const page of presentation?.getSettingsPageDeclarations(undefined, { voice: voiceSettingsParse(state.settings?.voice) }) ?? []) {
       if (!page.pageId.startsWith('voice')) continue;
       for (const ref of Object.values(page.settings)) {
         if (ref.operation?.kind !== 'invoke' || !settingRendersOnHost(ref)) continue;
-        const route = page.subpage?.route ?? routes.get(page.pageId);
+        const catalogPage = pages.get(page.pageId);
+        const route = page.subpage?.route ?? catalogPage?.route;
         const href = route ? buildSettingHref(route, ref) : null;
         if (!href) continue;
+        // Setting labels are local to their page. Search also needs the page and
+        // speech direction to distinguish controls without losing their anchors.
+        const operation = readBuiltInSettingDeclarationV1(ref.anchor)?.operation;
+        const kind = operation?.owner === 'voiceSettingsOperation' ? operation.options?.[0] : undefined;
+        const speechModels = kind?.startsWith('stt_') ? t('settingsVoice.local.models.sttGroupTitle')
+          : kind?.startsWith('tts_') ? t('settingsVoice.local.models.ttsGroupTitle') : undefined;
+        const controlTitle = ref.title ?? t(ref.titleKey);
+        const operationTitle = kind === 'tts_preview'
+          ? t('settingsVoice.realtimeProviders.catalog.preview', { voice: controlTitle })
+          : controlTitle;
+        const title = [operationTitle, catalogPage && t(catalogPage.titleKey), speechModels]
+          .filter(Boolean).join(' · ');
         cmds.push({
-          id: `setting-operation:${ref.anchor}`, title: ref.title ?? t(ref.titleKey), icon: 'gear',
+          id: `${SETTING_OPERATION_COMMAND_PREFIX}${ref.anchor}`, title, icon: 'gear',
           category: t('commandPalette.commands.voiceCategory'), action: () => nav.push(href),
         });
       }
@@ -626,5 +777,104 @@ export function buildCommandPaletteCommands(
     });
   }
 
+  const metadata = session ? readSessionOwnerMetadataView(session) : null;
+  const context = {
+    defaultSessionId: activeSessionId,
+    defaultSessionMachineId: metadata?.machineId,
+    defaultSessionRootPath: metadata?.path,
+  };
+  for (const command of cmds) if (command.actionSpecId) handled.add(command.actionSpecId);
+  // The desktop opener decides Notch availability, including unsupported hosts.
+  if (notch) handled.add(notch.id);
+  const selection = params.selectedActionTargets?.length ? params.selectedActionTargets
+    : params.sessionActionTargets?.map(target => {
+        const metadata = readSessionOwnerMetadataView(target.session);
+        return { kind: 'session' as const, id: target.sessionId, serverId: target.serverId ?? '',
+          label: getSessionName(target.session, target.serverId), machineId: metadata?.machineId, rootPath: metadata?.path };
+      }) ?? [];
+  for (const spec of commandPaletteActionSpecs) {
+    if (handled.has(spec.id)) continue;
+    const input = buildActionDraftInput({ actionId: spec.id, context });
+    const parsed = spec.inputSchema.safeParse(input);
+    const sessionScoped = spec.contextualDefaults?.sessionId === 'current_session'
+      || spec.inputHints?.fields.some(field => field.path === 'sessionId');
+    const selected = resolveSelectedActionTargets(spec, selection);
+    cmds.push({
+      id: `action:${spec.id}`, actionSpecId: spec.id,
+      // A spec's description is written for agents; the person reads and searches the title.
+      title: spec.title,
+      icon: 'lightning', category: t('commandPalette.commands.actionsCategory'),
+      ...(sessionScoped && contextCategory ? { contextCategory } : {}),
+      ...(parsed.success && selected.length === 0 ? { invokeAction: caller => caller.executeOrdinaryChildAction!(spec.id, parsed.data) } : {}),
+      action: async () => {
+        if (selected.length) {
+          const executions = selected.map(({ target, context: targetContext }) => ({
+            context: targetContext, label: target.label,
+            execute: async (input: unknown) => await actions.execute(spec.id, input, {
+              defaultSessionId: targetContext.defaultSessionId ?? null, surface: 'ui', serverId: target.serverId || undefined,
+            }) as ActionExecuteResult,
+          }));
+          await openCatalogAction({ spec, context: executions[0]!.context, targets: executions,
+            pickerContext: { sessionId: executions[0]!.context.defaultSessionId, serverId: selected[0]!.target.serverId, machineId: executions[0]!.context.defaultSessionMachineId ?? undefined },
+            execute: executions[0]!.execute });
+          return;
+        }
+        await openCatalogAction({ spec, context,
+        pickerContext: { sessionId: activeSessionId, machineId: metadata?.machineId, serverId: activeSessionServerId },
+        execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui' }) as ActionExecuteResult,
+        });
+      },
+    });
+  }
+  const shortcutActions = new Set<string>();
+  const targetLabel = params.sessionActionTargets?.length
+    ? params.sessionActionTargets.map(target => getSessionName(target.session, target.serverId)).join(', ')
+    : session ? getSessionName(session, activeSessionServerId) : null;
+  for (const command of cmds) {
+    // Session UI presenters own their picker and dialogs; their executor Action is transport only.
+    if (command.id.startsWith('session.action:')) {
+      if (targetLabel) command.subtitle = t('commandPalette.onTarget', { target: targetLabel });
+      continue;
+    }
+    if (!command.actionSpecId) continue;
+    const spec = byId.get(command.actionSpecId as ActionId);
+    if (spec) addCatalogActionTargetChoice({ command, spec, context,
+      pickerContext: { sessionId: activeSessionId, machineId: metadata?.machineId, serverId: activeSessionServerId },
+      targetLabel,
+      execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui',
+        ...(activeSessionServerId ? { serverId: activeSessionServerId } : {}) }) as ActionExecuteResult,
+    });
+    if (contextCategory && (spec?.contextualDefaults?.sessionId === 'current_session'
+      || spec?.inputHints?.fields.some(field => field.path === 'sessionId'))) command.contextCategory = contextCategory;
+    // Derived dispatch chooses the first bespoke variant when an Action has several controls.
+    if (!shortcutActions.has(command.actionSpecId)) {
+      command.shortcut = params.shortcutLabels?.[command.shortcutCommandId ?? `action:${command.actionSpecId}` as KeyboardCommandId] ?? command.shortcut;
+      shortcutActions.add(command.actionSpecId);
+    }
+  }
+  // Bespoke presenters above retain their target derivation; every other mounted registry verb
+  // uses the same keyboard owner as its binding, including commands with no default key.
+  const represented = new Set(cmds.map(command => command.shortcutCommandId ?? command.id));
+  const representedActions = new Set(cmds.map(command => command.actionSpecId));
+  const focusedSessionSource = readFocusedSessionActionCommandSource();
+  for (const command of defaultKeyboardCommands) {
+    const id = command.id;
+    if (represented.has(id) || (id.startsWith('action:') && representedActions.has(id.slice('action:'.length)))) continue;
+    const admittedHandler = focusedSessionSource?.keyboardCommands?.[id];
+    if (!admittedHandler && !params.keyboardCommands?.isAvailable(id)) continue;
+    const group = resolveKeyboardShortcutCommandGroupId(id);
+    const category = t(KEYBOARD_COMMAND_GROUP_TITLE_KEYS[group]);
+    cmds.push({ id, title: command.settingsTitle ?? t(command.settingsTitleKey), category,
+      contextCategory: group === 'general' ? undefined : contextCategory ?? category,
+      shortcut: params.shortcutLabels?.[id], shortcutCommandId: id,
+      action: async () => {
+        if (!admittedHandler) { params.keyboardCommands?.execute(id); return; }
+        focusedSessionSource?.setCommandPalettePresented(true);
+        try { await admittedHandler(); }
+        finally { focusedSessionSource?.setCommandPalettePresented(false); }
+      },
+    });
+    represented.add(id);
+  }
   return cmds;
 }

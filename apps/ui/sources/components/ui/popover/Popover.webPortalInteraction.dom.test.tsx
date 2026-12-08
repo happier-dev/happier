@@ -112,6 +112,74 @@ describe('Popover web portal interaction readiness', () => {
         }
     });
 
+    it('keeps an opened menu above a hover card that opened after it, so the menu row takes the pointer', async () => {
+        const { Popover } = await import('./Popover');
+        const menuTrigger = document.createElement('button');
+        const hoverTrigger = document.createElement('button');
+        const container = document.createElement('div');
+        document.body.append(menuTrigger, hoverTrigger, container);
+        const root = createRoot(container);
+        const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(100, 100, 180, 40));
+        // The outermost stacking of an element: body-level portals at equal z stack by DOM order, the later on top.
+        const stacking = (element: Element) => {
+            let z = 0;
+            for (let node: Element | null = element; node && node !== document.body; node = node.parentElement) {
+                const value = Number((node as HTMLElement).style?.zIndex);
+                if (Number.isFinite(value) && value !== 0) z = value;
+            }
+            const portalRoot = [...document.body.children].find((child) => child.contains(element))!;
+            return { z, order: [...document.body.children].indexOf(portalRoot) };
+        };
+        const above = (a: Element, b: Element) => {
+            const x = stacking(a), y = stacking(b);
+            return x.z !== y.z ? x.z > y.z : x.order > y.order;
+        };
+        const render = (hoverOpen: boolean) => <>
+            <Popover open anchorRef={{ current: menuTrigger }} backdrop={false} portal={{ web: true }}>
+                {() => <button data-testid="menu-row">PRs & Issues</button>}
+            </Popover>
+            {/* The Usage gauge's hover card, opened by a resting pointer while the More menu is open. */}
+            {hoverOpen ? <Popover open anchorRef={{ current: hoverTrigger }} backdrop={false} portal={{ web: true }} layer="hoverCard">
+                {() => <div data-testid="hover-card">Usage</div>}
+            </Popover> : null}
+        </>;
+        try {
+            await act(async () => { root.render(render(false)); });
+            await act(async () => { root.render(render(true)); });
+            const row = document.querySelector('[data-testid="menu-row"]')!;
+            const card = document.querySelector('[data-testid="hover-card"]')!;
+            expect(above(row, card)).toBe(true);
+        } finally {
+            await act(async () => root.unmount());
+            measure.mockRestore();
+            container.remove(); menuTrigger.remove(); hoverTrigger.remove();
+        }
+    });
+
+    it('moves focus in when a press takes over an open hover preview, and not before', async () => {
+        const { Popover } = await import('./Popover');
+        const trigger = document.createElement('button');
+        const container = document.createElement('div');
+        document.body.append(trigger, container);
+        const root = createRoot(container);
+        const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(100, 100, 180, 40));
+        const render = (pressed: boolean) => <Popover open anchorRef={{ current: trigger }} autoFocusOnOpen={pressed}
+            backdrop={false} portal={{ web: true }}>
+            {() => <button data-testid="preview-option">Option</button>}
+        </Popover>;
+        try {
+            trigger.focus();
+            await act(async () => { root.render(render(false)); });
+            expect(document.activeElement).toBe(trigger);
+            await act(async () => { root.render(render(true)); });
+            expect(document.activeElement).toBe(document.querySelector('[data-testid="preview-option"]'));
+        } finally {
+            await act(async () => root.unmount());
+            measure.mockRestore();
+            container.remove(); trigger.remove();
+        }
+    });
+
     it('cancels cold opening focus when the external search receives input immediately after commit', async () => {
         const { Popover } = await import('./Popover');
         const search = document.createElement('input');
@@ -248,74 +316,87 @@ describe('Popover web portal interaction readiness', () => {
         }
     });
 
-    it('keeps an open popover open while the person presses inside a popover opened from it (a row menu in a roster)', async () => {
-        const { Popover } = await import('./Popover');
-        const portalTarget = document.createElement('div');
-        const outerAnchor = document.createElement('button');
-        const container = document.createElement('div');
-        document.body.append(portalTarget, outerAnchor, container);
-        const root = createRoot(container);
-        const outerClose = vi.fn();
-        const innerClose = vi.fn();
-        const latestInnerClose = vi.fn();
+    it.each(['geometric anchor', 'focus return only'] as const)(
+        'uses the %s when a portaled submenu shares a reference with its outer popover',
+        async sharedReference => {
+            const { Popover } = await import('./Popover');
+            const portalTarget = document.createElement('div');
+            const outerAnchor = document.createElement('button');
+            const container = document.createElement('div');
+            const detachedInnerAnchor = { current: document.createElement('button') };
+            document.body.append(portalTarget, outerAnchor, detachedInnerAnchor.current, container);
+            const root = createRoot(container);
+            const outerClose = vi.fn();
+            const innerClose = vi.fn();
+            const latestInnerClose = vi.fn();
 
-        function Nested({ onInnerClose }: { onInnerClose: () => void }) {
-            const outerAnchorRef = React.useRef(outerAnchor);
-            const innerAnchor = React.useRef<HTMLButtonElement>(null);
-            const [innerOpen, setInnerOpen] = React.useState(true);
-            return (
-                <ModalPortalTargetProvider target={portalTarget}>
-                    <Popover open anchorRef={outerAnchorRef} placement="right" backdrop={false}
-                        portal={{ web: true, native: true }} onRequestClose={outerClose}>
-                        {() => (
-                            <div>
-                                <button type="button" ref={innerAnchor} data-testid="row-more">More</button>
-                                <Popover open={innerOpen} anchorRef={innerAnchor} placement="bottom" backdrop={false}
-                                    portal={{ web: true, native: true }} onRequestClose={() => {
-                                        onInnerClose();
-                                        setInnerOpen(false);
-                                    }}>
-                                    {() => <button type="button" data-testid="menu-item">Pin to rail</button>}
-                                </Popover>
-                            </div>
-                        )}
-                    </Popover>
-                </ModalPortalTargetProvider>
-            );
-        }
+            function Nested({ onInnerClose }: { onInnerClose: () => void }) {
+                const outerAnchorRef = React.useRef(outerAnchor);
+                const innerAnchor = React.useRef<HTMLButtonElement>(null);
+                const [innerOpen, setInnerOpen] = React.useState(true);
+                return (
+                    <ModalPortalTargetProvider target={portalTarget}>
+                        <Popover open anchorRef={outerAnchorRef} placement="right" backdrop={false}
+                            portal={{ web: true, native: true }} onRequestClose={outerClose}>
+                            {() => (
+                                <div>
+                                    <button type="button" ref={innerAnchor} data-testid="row-more">More</button>
+                                    <Popover open={innerOpen} placement="bottom" backdrop={false}
+                                        anchorRef={sharedReference === 'geometric anchor' ? innerAnchor : detachedInnerAnchor}
+                                        focusReturnRef={innerAnchor}
+                                        portal={{ web: true, native: true }} onRequestClose={() => {
+                                            onInnerClose();
+                                            setInnerOpen(false);
+                                        }}>
+                                        {() => <button type="button" data-testid="menu-item">Pin to rail</button>}
+                                    </Popover>
+                                </div>
+                            )}
+                        </Popover>
+                    </ModalPortalTargetProvider>
+                );
+            }
 
-        try {
-            await act(async () => { root.render(<Nested onInnerClose={innerClose} />); });
-            await act(async () => { root.render(<Nested onInnerClose={latestInnerClose} />); });
-            const item = portalTarget.querySelector<HTMLElement>('[data-testid="menu-item"]');
-            expect(item).not.toBeNull();
-            await act(async () => {
-                item!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-            });
-            expect(outerClose).not.toHaveBeenCalled();
-            expect(innerClose).not.toHaveBeenCalled();
-            expect(latestInnerClose).not.toHaveBeenCalled();
+            try {
+                await act(async () => { root.render(<Nested onInnerClose={innerClose} />); });
+                await act(async () => { root.render(<Nested onInnerClose={latestInnerClose} />); });
+                const item = portalTarget.querySelector<HTMLElement>('[data-testid="menu-item"]');
+                expect(item).not.toBeNull();
+                const pointerTarget = sharedReference === 'focus return only' ? detachedInnerAnchor.current : item!;
+                await act(async () => {
+                    pointerTarget.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+                });
+                expect(innerClose).not.toHaveBeenCalled();
+                expect(latestInnerClose).not.toHaveBeenCalled();
+                if (sharedReference === 'focus return only') {
+                    // This portal belongs to focus in the parent. Its geometric anchor is outside the parent.
+                    expect(outerClose).toHaveBeenCalledOnce();
+                    return;
+                }
+                expect(outerClose).not.toHaveBeenCalled();
 
-            // Outside input dismisses the active menu and is consumed before the underlying layer.
-            await act(async () => {
-                document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-            });
-            expect(innerClose).not.toHaveBeenCalled();
-            expect({ inner: latestInnerClose.mock.calls.length, outer: outerClose.mock.calls.length })
-                .toEqual({ inner: 1, outer: 0 });
+                // Outside input dismisses the active menu and is consumed before the underlying layer.
+                await act(async () => {
+                    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+                });
+                expect(innerClose).not.toHaveBeenCalled();
+                expect({ inner: latestInnerClose.mock.calls.length, outer: outerClose.mock.calls.length })
+                    .toEqual({ inner: 1, outer: 0 });
 
-            // Closing the controlled child retires its outside listener, leaving the outer layer active.
-            await act(async () => {
-                document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-            });
-            expect(outerClose).toHaveBeenCalled();
-        } finally {
-            await act(async () => root.unmount());
-            portalTarget.remove();
-            outerAnchor.remove();
-            container.remove();
-        }
-    });
+                // Closing the controlled child retires its outside listener, leaving the outer layer active.
+                await act(async () => {
+                    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+                });
+                expect(outerClose).toHaveBeenCalled();
+            } finally {
+                await act(async () => root.unmount());
+                portalTarget.remove();
+                outerAnchor.remove();
+                detachedInnerAnchor.current.remove();
+                container.remove();
+            }
+        },
+    );
 
     it('uses current anchor and outside-input policies without keeping a closed listener active', async () => {
         const { Popover } = await import('./Popover');

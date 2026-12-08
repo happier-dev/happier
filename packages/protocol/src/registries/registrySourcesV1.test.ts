@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveRegistrySourceIdV1, HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1, normalizeRegistrySourceUrlV1, readRegistrySourcesRecordV1,
+import { deriveRegistrySourceIdV1, HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1, normalizeRegistrySourceUrlV1, readRegistrySourcesRecordV1, readRegistrySourcesInventoryV1,
   RegistrySourceDescriptorV1Schema, RegistrySourcesRecordV1Schema, RegistrySourceV1Schema } from './registrySourcesV1.js';
 import { openPromptLibraryContentV1, PromptLibraryRecordV1Schema } from '../prompts/library/promptLibraryRowsV1.js';
 import { REGISTRY_ACTION_INPUT_SCHEMAS_V1 } from './registryActionsV1.js';
@@ -10,6 +10,19 @@ const configuredSource = RegistrySourceV1Schema.parse({
 });
 
 describe('registry source write contracts', () => {
+  it('admits app-only template formats through the source and Action contracts', () => {
+    for (const format of ['coolify-templates', 'dokploy-templates']) {
+      const source = { ...configuredSource, format, kinds: ['app'] };
+      expect(RegistrySourceV1Schema.safeParse(source).success).toBe(true);
+      for (const kind of ['skill', 'mcpServer', 'agent', 'plugin', 'unknown']) {
+        expect(RegistrySourceV1Schema.safeParse({ ...source, kinds: [kind] }).success).toBe(false);
+      }
+    }
+    expect(REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.items.list'].parse({ kind: 'app' })).toEqual({ kind: 'app' });
+    expect(REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.items.read'].parse({ kind: 'app', sourceId: 'apps', itemId: 'postgres', version: '1' }))
+      .toEqual({ kind: 'app', sourceId: 'apps', itemId: 'postgres', version: '1' });
+  });
+
   it('preserves large valid configuration and every source beyond the former marketplace count limit', () => {
     const source = { ...configuredSource, id: `registry:${'source'.repeat(100)}`, title: 'title'.repeat(200),
       url: `https://catalog.example/index.json?key=${'x'.repeat(3_000)}` };
@@ -77,12 +90,18 @@ describe('Account registry sources', () => {
     config: { repositoryUrl: 'git@github.com:team/skills.git', subdirectory: 'skills' } }, { id: 'bad' }] };
   it('reads predecessor sources individually, preserves identity, and writes the strict current row', () => {
     const record = readRegistrySourcesRecordV1(predecessor);
+    expect(readRegistrySourcesInventoryV1(predecessor)).toEqual({ status: 'partial', record,
+      diagnostics: [{ index: 1, reason: 'invalid-source' }] });
     expect(PromptLibraryRecordV1Schema.safeParse({key:'registry-sources',value:predecessor}).success).toBe(false);
     expect(record).toEqual({ v: 2, disabledSourceIds: [], sources: [{ id: 'team', title: 'Team', enabled: true,
       format: 'git', kinds: ['skill'], url: 'git@github.com:team/skills.git', path: 'skills', addedAt: 0 }] });
     expect(PromptLibraryRecordV1Schema.parse({ key: 'registry-sources', value: record }).value).toEqual(record);
     expect(openPromptLibraryContentV1({ key: 'registry-sources', mode: 'plain', material: null,
-      content: { t: 'plain', v: { key: 'registry-sources', value: predecessor } } })).toMatchObject({ status: 'opened', record: { value: record } });
+      content: { t: 'plain', v: { key: 'registry-sources', value: predecessor } } }))
+      .toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
+    expect(openPromptLibraryContentV1({ key: 'registry-sources', mode: 'plain', material: null,
+      content: { t: 'plain', v: { key: 'registry-sources', value: { ...predecessor, sources: predecessor.sources.slice(0, 1) } } } }))
+      .toMatchObject({ status: 'opened', record: { value: record } });
     expect(openPromptLibraryContentV1({key:'registry-sources',mode:'plain',material:null,content:{t:'plain',v:{key:'registry-sources',value:{...record,future:'drop',sources:record.sources.map(source=>({...source,future:'drop'}))}}}})).toEqual({status:'opened',record:{key:'registry-sources',value:record}});
   });
   it('normalizes repository identity and applies disabled state to non-user sources', () => {

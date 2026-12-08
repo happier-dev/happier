@@ -1,4 +1,4 @@
-import type { FeatureDecision } from '@happier-dev/protocol';
+import type { FeatureDecision } from '@happier-dev/protocol/features/decision';
 import type { SessionStopRecovery } from '@/sync/ops/sessionStopContract';
 import type { SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -42,7 +42,7 @@ export type SessionBulkActionRequest =
     | Readonly<{
         id: typeof SESSION_BULK_ACTION_IDS.moveToFolder;
         folderId: string | null;
-        destinationWorkspace: SessionFolderWorkspaceRefV1;
+        destinationServerId: string;
     }>;
 
 export type SessionBulkReadState = 'read' | 'unread';

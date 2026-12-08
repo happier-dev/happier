@@ -1,10 +1,12 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PromptDocArtifactRefV1Schema } from './promptArtifactRefsV1.js';
 import { MemoryDocArtifactHeaderV1Schema, MemoryDocIndexV1Schema, MemoryTopicReadV1Schema, MemoryDecisionV1Schema } from './memoryDocV1.js';
 import { QualifiedProjectKeyV1Schema } from '../../workspaces/workspaceRefV1.js';
 import { CoordinationMessageRefV1Schema } from '../../discussions/messageRefs.js';
 import { ProjectSourcesFailureV1Schema } from '../../projects/sources/projectSourceV1.js';
+import { HomeDomainConfirmedRollbackErrorCodeV1Schema } from '../../actions/homeDomainHttpBinding.js';
+import { ArtifactRestoreInputV1Schema } from '../../artifacts/artifactActionsV1.js';
 
 export const MEMORY_DOCUMENT_ACTION_IDS_V1 = ['memory.remember', 'memory.decision.save', 'memory.update', 'memory.forget', 'memory.read', 'memory.list'] as const;
 export type MemoryDocumentActionIdV1 = typeof MEMORY_DOCUMENT_ACTION_IDS_V1[number];
@@ -33,14 +35,15 @@ const accountScope = lazyZodSchema(() => z.strictObject({ scope: z.literal('acco
 const projectScope = lazyZodSchema(() => z.strictObject({ scope: z.literal('project'), projectRef: QualifiedProjectKeyV1Schema }));
 export const MemoryScopeTargetV1Schema = lazyZodSchema(() => z.union([accountScope, projectScope]));
 export type MemoryScopeTargetV1 = z.infer<typeof MemoryScopeTargetV1Schema>;
+const reviewedAudienceDigest = () => z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)));
 const memoryRememberInputVariants = () => ([
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(target, { text: text(), expiresAtMs: z.optional(until()), duplicateChoice })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(target, { text: text(), expiresAtMs: z.optional(until()), duplicateChoice, reviewedAudienceDigest: reviewedAudienceDigest() })),
   z.strictObject({ sessionRef: z.strictObject({ serverId: z.string().check(z.minLength(1)), sessionId: z.string().check(z.minLength(1)) }),
     expectedMetadataRevision: until(), text: text(), expiresAtMs: z.optional(until()), topic: topic(),
-    reviewedTarget, duplicateChoice,
+    reviewedTarget, duplicateChoice, reviewedAudienceDigest: reviewedAudienceDigest(),
   }),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(accountScope, { text: text(), expiresAtMs: z.optional(until()), topic: topic(), reviewedTarget, duplicateChoice })),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(projectScope, { text: text(), expiresAtMs: z.optional(until()), topic: topic(), reviewedTarget, duplicateChoice })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(accountScope, { text: text(), expiresAtMs: z.optional(until()), topic: topic(), reviewedTarget, duplicateChoice, reviewedAudienceDigest: reviewedAudienceDigest() })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(projectScope, { text: text(), expiresAtMs: z.optional(until()), topic: topic(), reviewedTarget, duplicateChoice, reviewedAudienceDigest: reviewedAudienceDigest() })),
 ] as const);
 export const MemoryRememberInputV1Schema = lazyZodSchema(() => z.union(memoryRememberInputVariants()));
 /** Same admitted targets and duplicate custody as remember; provenance is host output only. */
@@ -60,15 +63,27 @@ export const MemoryListInputV1Schema = lazyZodSchema(() => z.strictObject({ serv
 /** Safe owner error codes only; transport/database prose never enters a saved-fact receipt. */
 export const MemoryAttachmentFailureV1Schema = lazyZodSchema(() => z.strictObject({ errorCode: z.union([
   ProjectSourcesFailureV1Schema.shape.error,
+  HomeDomainConfirmedRollbackErrorCodeV1Schema,
   z.enum(['project_context_unavailable', 'project_context_access_denied', 'action_account_scope_changed', 'cancelled',
     'outcome_unknown', 'home_unreachable', 'memory_target_unavailable']),
 ]) }));
 export type MemoryAttachmentFailureV1 = z.infer<typeof MemoryAttachmentFailureV1Schema>;
+const memoryChange = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('added'), factId: text() }),
+  z.strictObject({ kind: z.literal('changed'), factId: text(), previousFactId: text() }),
+  z.strictObject({ kind: z.literal('removed'), factId: text() }),
+]));
+export type MemoryChangeV1 = z.infer<typeof memoryChange>;
 export const MemoryMutationResultV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true), artifactId: z.string().check(z.minLength(1)), factId: z.string().check(z.minLength(1)),
   revision: z.optional(revision), ref: z.optional(PromptDocArtifactRefV1Schema), attachment: z.optional(z.enum(['attached', 'conflict'])),
   attachmentFailure: z.optional(MemoryAttachmentFailureV1Schema),
+  receipt: z.optional(z.strictObject({
+    changes: z.array(memoryChange).check(z.minLength(1)),
+    undo: z.optional(ArtifactRestoreInputV1Schema),
+  })),
 }));
+export type MemoryMutationResultV1 = z.infer<typeof MemoryMutationResultV1Schema>;
 export const MemoryDuplicateChoiceRequiredV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false), errorCode: z.literal('memory_duplicate_choice_required'), ref: PromptDocArtifactRefV1Schema, revision,
   candidates: z.array(z.strictObject({ factId: text(), topic: topic(), text: text(), decision: z.optional(MemoryDecisionV1Schema), match: z.enum(['exact', 'related']) })),

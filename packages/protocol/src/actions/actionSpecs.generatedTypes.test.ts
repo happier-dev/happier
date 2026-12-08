@@ -1,5 +1,9 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod/mini';
+import {
+  WORKFLOW_READ_ACTION_IDS as readActionIds,
+  WORKFLOW_DANGER_ACTION_IDS as dangerActionIds,
+} from './specs/workflows.js';
 
 import type {
   CanonicalActionSpecDefinition,
@@ -203,9 +207,9 @@ describe('ActionSpec-generated plugin action types', () => {
     expectTypeOf<PluginActionResultById['execution.run.send']>().toEqualTypeOf<ExecutionRunSendResponse>();
     expectTypeOf<PluginActionResultById['execution.run.stop']>().toEqualTypeOf<ExecutionRunStopResponse>();
     expectTypeOf<PluginActionResultById['execution.run.wait']>().toEqualTypeOf<ExecutionRunWaitResult>();
-    expectTypeOf<IsAny<Parameters<ActionExecutorDeps['executionRunWait']>[1]>>()
+    expectTypeOf<IsAny<Parameters<NonNullable<ActionExecutorDeps['executionRunWait']>>[1]>>()
       .toEqualTypeOf<false>();
-    expectTypeOf<Parameters<ActionExecutorDeps['executionRunWait']>[1]>()
+    expectTypeOf<Parameters<NonNullable<ActionExecutorDeps['executionRunWait']>>[1]>()
       .toEqualTypeOf<Omit<PublicActionInputById['execution.run.wait'], 'sessionId'>>();
     expectTypeOf<Extract<ExecutionRunWaitResult, { ok: true; status: 'succeeded' }>['result']>()
       .toEqualTypeOf<ExecutionRunGetResponse>();
@@ -528,42 +532,11 @@ describe('ActionSpec-generated plugin action types', () => {
   });
 
   it('keeps workflow Actions public, trusted-plugin invocable, and exact in the canonical type map', () => {
-    const readActionIds = new Set<WorkflowActionIdV1>([
-      'workflow.validate',
-      'workflow.run.list',
-      'workflow.run.summaries',
-      'workflow.run.get',
-      'workflow.run.wait',
-      'workflow.run.invocations.list',
-      'workflow.run.invocations.get',
-      'workflow.definition.list',
-      'workflow.definition.get',
-      'workflow.definition.import',
-      'workflow.definition.export',
-      'workflow.trigger.list',
-      'session.trigger.list',
-    ]);
-    const directMcpActionIds = new Set<WorkflowActionIdV1>([
-      'workflow.run.start',
-      'workflow.run.get',
-      'workflow.run.wait',
-      'workflow.run.cancel',
-    ]);
-    const dangerActionIds = new Set<WorkflowActionIdV1>([
-      'workflow.run.delete',
-      'workflow.definition.delete',
-      'workflow.trigger.add',
-      'workflow.trigger.update',
-      'workflow.trigger.remove',
-      'workflow.trigger.run_now',
-      'session.trigger.remove',
-    ]);
-
     for (const actionId of WORKFLOW_ACTION_IDS_V1) {
       const spec = getActionSpec(actionId);
       expect(spec, actionId).toMatchObject({
         executionPlacement: actionId === 'workflow.run.start' ? 'machine' : 'account',
-        requiredAuthority: actionId === 'workflow.run.invocations.complete_review' ? 'present_user' : 'account_automation',
+        requiredAuthority: 'account_automation',
         safety: dangerActionIds.has(actionId) ? 'danger' : 'safe',
         sideEffectClass: dangerActionIds.has(actionId)
           ? 'danger'
@@ -575,23 +548,19 @@ describe('ActionSpec-generated plugin action types', () => {
           : { result: 'optional', flow: 'deferred' },
         surfaces: {
           ui: true,
-          voice: actionId === 'workflow.run.list' || actionId === 'workflow.run.start' || actionId.startsWith('workflow.trigger.') || actionId.startsWith('session.trigger.'),
+          voice: true,
           agent: true,
           mcp: true,
           cli: true,
           rpc: true,
-          api: actionId !== 'workflow.run.invocations.complete_review',
+          api: true,
           plugin: true,
         },
       });
       expect(spec.bindings?.mcpToolName).toBe(actionId.replaceAll('.', '_'));
       expect(spec.bindings?.rpcMethod).toBe(actionId);
-      // Direct MCP projection stays limited to the four interactive tools;
-      // every other Workflow operation is discoverable-only on MCP so generic
-      // `action_execute` remains its only generic transport projection.
-      expect(spec.toolExposure, actionId).toEqual(
-        directMcpActionIds.has(actionId) ? undefined : { mcp: 'discoverable_only' },
-      );
+      // Workflow tools inherit discoverable-only; generic execution stays reachable.
+      expect(spec.toolExposure, actionId).toBeUndefined();
     }
 
     type ExpectedWorkflowActionInputs = Readonly<{
@@ -678,10 +647,12 @@ describe('ActionSpec-generated plugin action types', () => {
     expect(PUBLIC_ACTION_INPUT_SCHEMAS['session.spawn_new'].safeParse({
       ...apiSpawnInput,
       executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+    }).success).toBe(true);
+    expect(PUBLIC_ACTION_INPUT_SCHEMAS['session.spawn_new'].safeParse({
+      ...apiSpawnInput, unexpected: true,
     }).success).toBe(false);
     const callerSuppliedTarget: PublicActionInputById['session.spawn_new'] = {
       ...apiSpawnInput,
-      // @ts-expect-error API callers cannot supply host-owned execution placement.
       executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
     };
     // @ts-expect-error CLI and other canonical Action callers still supply executionTarget.

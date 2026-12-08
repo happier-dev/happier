@@ -16,7 +16,7 @@
  *   TypeScript and surfaces typed errors (`IrohNativeOperationError` with the
  *   native code preserved); raw unknown JSON is never returned to callers.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -37,7 +37,7 @@ export {
 export type { IrohRelayEnvConfig } from './relayConfig.js';
 export type { IrohRelayPolicy } from './types.js';
 export type { NativeIrohModule } from './HappierIrohNative.types.js';
-export type { IrohNodeMachineHttpHandshakeRefusal, IrohNodeStartMachineHttpTunnelRequest } from './nodeNative.types.js';
+export type { IrohNodeMachineHttpHandshakeRefusal, IrohNodeStartMachineHttpTunnelRequest, IrohNodeMachineHttpObservation } from './nodeNative.types.js';
 export { createNodeIrohHomeTunnelSession } from './nodeHomeTunnelSession.js';
 export type {
   NodeIrohHomeTunnelLease,
@@ -59,6 +59,7 @@ import {
   type IrohNodeStartHomeAcceptorRequest,
   type IrohNodeStartMachineAcceptorRequest,
   type IrohNodeStartMachineHttpTunnelRequest,
+  type IrohNodeMachineHttpObservation,
   type IrohNodeStartMachineTunnelRequest,
   type IrohNodeTunnelStarted,
   type IrohNodeTunnelStatus,
@@ -106,17 +107,31 @@ export function resolveIrohNodeAddonArtifactName(
   return `${IROH_NODE_NATIVE_ADDON_PREFIX}.${target}.node`;
 }
 
+function readPackageJsonName(path: string): string | null {
+  try {
+    const name = (JSON.parse(readFileSync(path, 'utf8')) as { name?: unknown }).name;
+    return typeof name === 'string' ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveDefaultIrohNodePackageRoot({
   moduleUrl = import.meta.url,
   executablePath = process.execPath,
   pathExists = existsSync,
+  readPackageName = readPackageJsonName,
 }: Readonly<{
   moduleUrl?: string;
   executablePath?: string;
   pathExists?: (path: string) => boolean;
+  readPackageName?: (packageJsonPath: string) => string | null;
 }> = {}): string {
+  // This module's own package (its dist/), never a host package that bundled it into a
+  // flat chunk (the CLI's `dist/<chunk>.mjs` sits two levels under the CLI package).
   const modulePackageRoot = dirname(dirname(fileURLToPath(moduleUrl)));
-  if (pathExists(join(modulePackageRoot, 'package.json')))
+  const modulePackageJson = join(modulePackageRoot, 'package.json');
+  if (pathExists(modulePackageJson) && readPackageName(modulePackageJson) === '@happier-dev/iroh-native')
     return modulePackageRoot;
 
   // A source-bundled Node host runs this module from a shared code chunk, not
@@ -152,6 +167,50 @@ export function resolveIrohNodeAddonPath(
     'native',
     resolveIrohNodeAddonArtifactName(platform, arch),
   );
+}
+
+/**
+ * The per-Session holder executable built beside the lifecycle addon by the same
+ * native builder (`scripts/build-node-addon.mjs`) and shipped in the same
+ * package `native/` directory. `null` means the holder is not present for this
+ * target; callers then keep the direct spawn (an answered question, not an error).
+ */
+export function resolveSessionHolderArtifactName(platform: string, arch: string): string | null {
+  const target = `${platform}-${arch}`;
+  if (!(SUPPORTED_IROH_NODE_TARGETS as readonly string[]).includes(target)) return null;
+  return `happier-session-holder.${target}${platform === 'win32' ? '.exe' : ''}`;
+}
+
+export function resolveSessionHolderExecutablePath({
+  packageRoot = resolveDefaultIrohNodePackageRoot(),
+  platform = process.platform,
+  arch = process.arch,
+  pathExists = existsSync,
+}: Readonly<{
+  packageRoot?: string;
+  platform?: string;
+  arch?: string;
+  pathExists?: (path: string) => boolean;
+}> = {}): string | null {
+  const name = resolveSessionHolderArtifactName(platform, arch);
+  if (!name) return null;
+  const path = join(packageRoot, 'native', name);
+  return pathExists(path) ? path : null;
+}
+
+/**
+ * Linux targets use the static musl holder shipped by every build. A Darwin
+ * target uses the existing published host holder when that artifact is present.
+ */
+export function resolveSessionTargetHolderExecutablePath({
+  arch,
+  platform = 'linux',
+  packageRoot = resolveDefaultIrohNodePackageRoot(),
+  pathExists = existsSync,
+}: Readonly<{ arch: 'x64' | 'arm64'; platform?: 'linux' | 'darwin'; packageRoot?: string; pathExists?: (path: string) => boolean }>): string | null {
+  if (platform === 'darwin') return resolveSessionHolderExecutablePath({ platform, arch, packageRoot, pathExists });
+  const path = join(packageRoot, 'native', 'targets', `happier-session-holder.linux-${arch}-musl`);
+  return pathExists(path) ? path : null;
 }
 
 function requireNodeAddon(addonPath: string): unknown {
@@ -237,21 +296,23 @@ export function loadIrohNodeNative(
 export class IrohNativeOperationError extends IrohError {
   /** Exact C ABI error code, preserved for diagnostics. */
   readonly nativeCode: string;
+  readonly nativeReason: 'relay_disabled' | undefined;
 
   constructor(
     nativeCode: string,
     message: string,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; nativeReason?: IrohNativeOperationError['nativeReason'] },
   ) {
     super(classifyIrohNativeErrorCode(nativeCode), message, options);
     this.name = 'IrohNativeOperationError';
     this.nativeCode = nativeCode;
+    this.nativeReason = options?.nativeReason;
   }
 }
 
 type IrohNodeEnvelope =
   | { ok: true; result: unknown }
-  | { ok: false; nativeCode: string; message: string };
+  | { ok: false; nativeCode: string; message: string; nativeReason: IrohNativeOperationError['nativeReason'] };
 
 function parseEnvelope(raw: string): IrohNodeEnvelope {
   let parsed: unknown;
@@ -285,7 +346,7 @@ function parseEnvelope(raw: string): IrohNodeEnvelope {
   }
   const error =
     typeof envelope.error === 'object' && envelope.error !== null
-      ? (envelope.error as { code?: unknown; message?: unknown })
+      ? (envelope.error as { code?: unknown; message?: unknown; reason?: unknown })
       : null;
   if (
     !error ||
@@ -297,13 +358,16 @@ function parseEnvelope(raw: string): IrohNodeEnvelope {
       'Iroh native addon returned a malformed error envelope',
     );
   }
-  return { ok: false, nativeCode: error.code, message: error.message };
+  return {
+    ok: false, nativeCode: error.code, message: error.message,
+    nativeReason: error.reason === 'relay_disabled' ? error.reason : undefined,
+  };
 }
 
 async function callOperation(response: Promise<string>): Promise<unknown> {
   const envelope = parseEnvelope(await response);
   if (!envelope.ok)
-    throw new IrohNativeOperationError(envelope.nativeCode, envelope.message);
+    throw new IrohNativeOperationError(envelope.nativeCode, envelope.message, { nativeReason: envelope.nativeReason });
   return envelope.result;
 }
 
@@ -791,8 +855,8 @@ export function createIrohNodeNativeModule(
     startMachineHttpTunnel: async (
       request: IrohNodeStartMachineHttpTunnelRequest,
     ) => {
-      const { handshakeProvider, ...serialized } = request;
-      if (!handshakeProvider) {
+      const { handshakeProvider, httpObserver, ...serialized } = request;
+      if (!handshakeProvider && !httpObserver) {
         return validateMachineHttpTunnelStarted(
           await callOperation(
             addon.startMachineHttpTunnel(serializeRequest(serialized)),
@@ -803,7 +867,7 @@ export function createIrohNodeNativeModule(
         await callOperation(
           addon.startMachineHttpTunnel(
             serializeRequest(serialized),
-            async () => {
+            handshakeProvider ? async () => {
               const handshakeJson = await handshakeProvider();
               if (typeof handshakeJson !== 'string') {
                 throw new TypeError(
@@ -811,7 +875,27 @@ export function createIrohNodeNativeModule(
                 );
               }
               return handshakeJson;
-            },
+            } : undefined,
+            httpObserver ? async (eventJson: string) => {
+              const value = requireRecord(JSON.parse(eventJson), 'HTTP observation');
+              const connectionId = requireString(value.connectionId, 'connectionId');
+              let event: IrohNodeMachineHttpObservation;
+              if (value.kind === 'closed') event = { kind: 'closed', connectionId };
+              else {
+                const requestId = requireString(value.requestId, 'requestId');
+                if (value.kind === 'request') event = { kind: 'request', connectionId, requestId };
+                else if (value.kind === 'response') {
+                  const headers = requireRecord(value.headers, 'HTTP observation headers');
+                  const typedHeaders: Record<string, string> = {};
+                  for (const [name, header] of Object.entries(headers)) {
+                    if (typeof header !== 'string') throw new TypeError('Invalid HTTP observation header');
+                    typedHeaders[name] = header;
+                  }
+                  event = { kind: 'response', connectionId, requestId, status: requireNumber(value.status, 'status'), headers: typedHeaders };
+                } else throw new TypeError('Invalid HTTP observation kind');
+              }
+              await httpObserver(event);
+            } : undefined,
           ),
         ),
       );

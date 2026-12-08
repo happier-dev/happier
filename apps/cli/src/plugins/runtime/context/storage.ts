@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { readFile } from 'node:fs/promises';
+import { open, readFile, stat } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
 import { join } from 'node:path';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -11,6 +12,10 @@ import type {
     StorageService,
     StorageTransaction,
 } from '@happier-dev/plugin-sdk/storage';
+
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { PluginExternalActionContext } from '../invocation/services/types';
 
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
@@ -35,10 +40,14 @@ export interface PluginStorageOwnerScope {
     listKeys(): Promise<readonly string[]>;
 }
 
+type FileStorageOwnerScope = PluginStorageOwnerScope & {
+    getMany<T = unknown>(keys: readonly string[]): Promise<readonly (T | null)[]>;
+};
+
 export interface PluginStorageOwner {
     readonly ephemeral: PluginStorageOwnerScope;
     readonly daemonSession: PluginStorageOwnerScope;
-    readonly daemon: PluginStorageOwnerScope;
+    readonly daemon: FileStorageOwnerScope;
 }
 
 type AtomicStorageUpdate = <T>(
@@ -72,6 +81,17 @@ export type CreatePluginStorageOwnerParams = Readonly<{
     ephemeralScope?: PluginStorageOwnerScope;
 }>;
 
+/** Host-private authority already attached to this invocation by its admitting owner. */
+export type PluginAccountStorageRequester = Readonly<{
+    /** Null records an Action admission without an attributed requester. */
+    accountId?: string | null;
+    approvalContext?: RpcActionExecutorContext;
+    externalActionContext?: PluginExternalActionContext;
+    sessionAccount?: SavedSecretOperationContextV1;
+    agentCaller?: boolean;
+    authority?: RpcActionExecutorContext['authority'];
+}>;
+
 /**
  * The Account Data owner supplies this port once its authenticated Protocol
  * client exists. It receives the host-stamped plugin/generation lifecycle;
@@ -82,6 +102,8 @@ export type StablePluginAccountStorageHost = Readonly<{
     bind(input: Readonly<{
         pluginId: string;
         occurrenceId: string;
+        consumerId?: string;
+        requester?: PluginAccountStorageRequester;
         signal: AbortSignal;
         /**
          * Resource admission currentness comes from the committed registry and
@@ -102,6 +124,20 @@ type StorageFileV1 = Readonly<{
     t: 'happier_plugin_storage_scope_v1';
     values: JsonObject;
 }>;
+
+type DaemonStorageSnapshot = Readonly<{
+    identity: string;
+    values: Promise<JsonObject>;
+}>;
+
+// An invocation creates fresh service wrappers. Share daemon file snapshots
+// for the lifetime of their host's store paths, never across Session files.
+const daemonStorageSnapshots = new WeakMap<PluginStorePaths, Map<string, DaemonStorageSnapshot>>();
+
+function daemonStorageFileIdentity(info: BigIntStats): string | null {
+    if (info.ino === 0n) return null;
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+}
 
 type StorageListCursorV1 = Readonly<{
     t: 'happier_plugin_storage_list_cursor_v1';
@@ -273,14 +309,37 @@ export function createPluginEphemeralStorageScope(): PluginStorageOwnerScope {
     return createMemoryScope();
 }
 
-function createFileScope(filePath: string): PluginStorageOwnerScope {
-    async function readValues(): Promise<JsonObject> {
+function createFileScope(filePath: string, snapshots?: Map<string, DaemonStorageSnapshot>): FileStorageOwnerScope {
+    const parseValues = (raw: string) => parseStorageFile(JSON.parse(raw) as unknown, filePath).values;
+    async function readValues(useSnapshot = true): Promise<JsonObject> {
         try {
-            const raw = await readFile(filePath, 'utf8');
-            const parsed = JSON.parse(raw) as unknown;
-            return { ...parseStorageFile(parsed, filePath).values };
+            if (!snapshots || !useSnapshot) return parseValues(await readFile(filePath, 'utf8'));
+            const identity = daemonStorageFileIdentity(await stat(filePath, { bigint: true }));
+            if (!identity) return parseValues(await readFile(filePath, 'utf8'));
+            const cached = snapshots.get(filePath);
+            if (cached?.identity === identity) return await cached.values;
+            const values: Promise<JsonObject> = (async () => {
+                const file = await open(filePath, 'r');
+                try {
+                    // Atomic replacement can occur between stat and open.
+                    // Tag a snapshot only with the identity of the opened file.
+                    if (daemonStorageFileIdentity(await file.stat({ bigint: true })) !== identity
+                        && snapshots.get(filePath)?.values === values) snapshots.delete(filePath);
+                    return parseValues(await file.readFile('utf8'));
+                } finally {
+                    await file.close();
+                }
+            })();
+            snapshots.set(filePath, { identity, values });
+            try {
+                return await values;
+            } catch (error) {
+                if (snapshots.get(filePath)?.values === values) snapshots.delete(filePath);
+                throw error;
+            }
         } catch (error) {
             if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+                if (useSnapshot) snapshots?.delete(filePath);
                 return {};
             }
             throw error;
@@ -289,6 +348,7 @@ function createFileScope(filePath: string): PluginStorageOwnerScope {
 
     async function writeValues(values: JsonObject): Promise<void> {
         await writeJsonAtomic(filePath, createStorageFile(values));
+        snapshots?.delete(filePath);
     }
 
     async function mutateValues<T>(
@@ -303,19 +363,25 @@ function createFileScope(filePath: string): PluginStorageOwnerScope {
             errorCode: 'PLUGIN_STORAGE_LOCK_UNAVAILABLE',
             ...(signal ? { signal } : {}),
         }, async () => {
-            const values = await readValues();
+            const values = { ...await readValues(false) };
             const result = await operation(values);
             if (shouldWrite(result)) await writeValues(values);
             return result;
         });
     }
 
-    const scope: PluginStorageOwnerScope = Object.freeze({
+    function readKey<T>(values: JsonObject, key: string): T | null {
+        return Object.prototype.hasOwnProperty.call(values, key) ? cloneJsonValue(values[key] as T) : null;
+    }
+
+    const scope: FileStorageOwnerScope = Object.freeze({
         async get<T = unknown>(key: string): Promise<T | null> {
+            return readKey<T>(await readValues(), key);
+        },
+        async getMany<T = unknown>(keys: readonly string[]): Promise<readonly (T | null)[]> {
+            if (keys.length === 0) return [];
             const values = await readValues();
-            return Object.prototype.hasOwnProperty.call(values, key)
-                ? cloneJsonValue(values[key] as T)
-                : null;
+            return keys.map(key => readKey<T>(values, key));
         },
         async set(key: string, value: unknown): Promise<void> {
             await mutateValues((values) => {
@@ -437,13 +503,22 @@ export async function preparePluginStorageDataRemoval(
     });
     return Object.freeze({
         hadDaemonData: daemon.existed,
-        removeDaemon: daemon.remove,
+        removeDaemon: async () => {
+            await daemon.remove();
+            const namespace = normalizePluginStorageNamespace(params.pluginId);
+            daemonStorageSnapshots.get(params.paths)?.delete(join(params.paths.storageDir, namespace, 'daemon.v1.json'));
+        },
     });
 }
 
 export function createPluginStorageOwner(params: CreatePluginStorageOwnerParams): PluginStorageOwner {
     const pluginNamespace = normalizePluginStorageNamespace(params.pluginId);
     const pluginStorageDir = join(params.paths.storageDir, pluginNamespace);
+    let snapshots = daemonStorageSnapshots.get(params.paths);
+    if (!snapshots) {
+        snapshots = new Map();
+        daemonStorageSnapshots.set(params.paths, snapshots);
+    }
 
     return Object.freeze({
         ephemeral: params.ephemeralScope ?? createPluginEphemeralStorageScope(),
@@ -452,24 +527,27 @@ export function createPluginStorageOwner(params: CreatePluginStorageOwnerParams)
             pluginNamespace,
             sessionId: params.sessionId,
         }),
-        daemon: createFileScope(join(pluginStorageDir, 'daemon.v1.json')),
+        daemon: createFileScope(join(pluginStorageDir, 'daemon.v1.json'), snapshots),
     });
+}
+
+function assertPublicStorageKey(key: string): void {
+    if (key.startsWith(PLUGIN_HOST_STORAGE_KEY_PREFIX)) {
+        throw new PluginContextServiceError(
+            'plugin_storage_reserved_key',
+            `Plugin storage key '${key}' is reserved for the host`,
+        );
+    }
 }
 
 function createStableStorageScope(params: Readonly<{
     scope: PluginStorageOwnerScope;
     consistency: StorageConsistency;
     signal: AbortSignal;
-    isOccurrenceCurrent: () => boolean;
+    assertUsable: (signal?: AbortSignal) => void;
 }>): StorageScopeService {
     const scopeIdentity = Object.freeze({});
-    const assertUsable = (signal?: AbortSignal): void => {
-        throwIfAborted(params.signal);
-        throwIfAborted(signal);
-        if (!params.isOccurrenceCurrent()) {
-            throw new PluginContextServiceError('plugin_generation_stale', 'Plugin storage invocation generation is stale');
-        }
-    };
+    const { assertUsable } = params;
     const assertMutationNotReentrant = (): void => {
         if (pluginStorageTransactionContext.getStore()?.has(scopeIdentity)) {
             throw new PluginContextServiceError(
@@ -486,14 +564,7 @@ function createStableStorageScope(params: Readonly<{
             );
         }
     };
-    const assertPublicKey = (key: string): void => {
-        if (key.startsWith(PLUGIN_HOST_STORAGE_KEY_PREFIX)) {
-            throw new PluginContextServiceError(
-                'plugin_storage_reserved_key',
-                `Plugin storage key '${key}' is reserved for the host`,
-            );
-        }
-    };
+    const assertPublicKey = assertPublicStorageKey;
     const publicTransaction = (transaction: StorageTransaction): StorageTransaction => Object.freeze({
         async get<T extends JsonValue = JsonValue>(key: string, options?: { signal?: AbortSignal }): Promise<T | null> {
             assertPublicKey(key);
@@ -581,17 +652,28 @@ function createStableStorageScope(params: Readonly<{
 
 export function createStablePluginStorageService(params: CreatePluginStorageOwnerParams & Readonly<{
     occurrenceId: string;
+    consumerId?: string;
     signal: AbortSignal;
     isOccurrenceCurrent: () => boolean;
     accountStorageCurrentness?: () => boolean | Promise<boolean>;
+    accountStorageRequester?: PluginAccountStorageRequester;
     accountStorage?: StablePluginAccountStorageHost;
-    daemonDatabase?: StablePluginDaemonDatabaseHost;
+    daemonDatabase?: Pick<StablePluginDaemonDatabaseHost, 'bind'>;
 }>): StorageService {
     const storage = createPluginStorageOwner(params);
     const authoritative = Object.freeze({ kind: 'authoritativeSerializable' as const });
+    const assertUsable = (signal?: AbortSignal): void => {
+        throwIfAborted(params.signal);
+        throwIfAborted(signal);
+        if (!params.isOccurrenceCurrent()) {
+            throw new PluginContextServiceError('plugin_generation_stale', 'Plugin storage invocation generation is stale');
+        }
+    };
     const account = params.accountStorage?.bind({
         pluginId: params.pluginId,
         occurrenceId: params.occurrenceId,
+        consumerId: params.consumerId,
+        requester: params.accountStorageRequester,
         signal: params.signal,
         isOccurrenceCurrent: params.accountStorageCurrentness ?? params.isOccurrenceCurrent,
     }) ?? null;
@@ -599,7 +681,7 @@ export function createStablePluginStorageService(params: CreatePluginStorageOwne
         scope: storage.daemon,
         consistency: authoritative,
         signal: params.signal,
-        isOccurrenceCurrent: params.isOccurrenceCurrent,
+        assertUsable,
     });
     const daemonDatabase = params.daemonDatabase?.bind({
         pluginId: params.pluginId,
@@ -609,11 +691,17 @@ export function createStablePluginStorageService(params: CreatePluginStorageOwne
     }) ?? createUnavailablePluginDaemonDatabaseService('daemon_database_unavailable');
     const daemon: DaemonDatabaseStorageScope = Object.freeze({
         ...daemonKv,
+        async getMany<T extends JsonValue = JsonValue>(keys: readonly string[], options?: { signal?: AbortSignal }) {
+            const selected = [...keys];
+            selected.forEach(assertPublicStorageKey);
+            assertUsable(options?.signal);
+            return await storage.daemon.getMany<T>(selected);
+        },
         database: daemonDatabase.database,
     });
     return Object.freeze({
-        ephemeral: createStableStorageScope({ scope: storage.ephemeral, consistency: authoritative, signal: params.signal, isOccurrenceCurrent: params.isOccurrenceCurrent }),
-        daemonSession: createStableStorageScope({ scope: storage.daemonSession, consistency: authoritative, signal: params.signal, isOccurrenceCurrent: params.isOccurrenceCurrent }),
+        ephemeral: createStableStorageScope({ scope: storage.ephemeral, consistency: authoritative, signal: params.signal, assertUsable }),
+        daemonSession: createStableStorageScope({ scope: storage.daemonSession, consistency: authoritative, signal: params.signal, assertUsable }),
         daemon,
         ...(account ? { account } : {}),
     });

@@ -1,11 +1,12 @@
+import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import * as React from 'react';
-import { View } from 'react-native';
-import type { WorkspaceSyncPersistentModeV1, WorkspaceSyncDestinationIntentV1 } from '@happier-dev/protocol';
+import type { WorkspaceSyncPersistentModeV1, WorkspaceSyncDestinationIntentV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { evaluateSessionHandoffWorkspaceTransferSourcePathSafety } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
-import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 import { projectOpenRefusalPresentation } from '@/components/projects/activation/projectOpenRefusalPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -13,8 +14,10 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { SurfaceStateCard, type SurfaceStateKind } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { CustomModalInjectedProps } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { Modal } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -25,20 +28,23 @@ import {
     type WorkspaceSyncRelationshipSummary,
 } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 import { useWorkspaceSyncRelationshipSummaries } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
-import { presentWorkspaceSyncFailure, readWorkspaceSyncErrorCode } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
+import { presentWorkspaceSyncFailure, readWorkspaceSyncErrorCode, resolveWorkspaceSyncErrorTranslationKey, type WorkspaceSyncFailurePresentation } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import {
     buildWorkspaceContentPolicy,
     parseSessionHandoffIgnoredIncludeGlobs,
 } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
-import { useMachineListByServerId, useMachineListStatusByServerId, useMachineRecordValues } from '@/sync/domains/state/storage';
+import { useMachineListStatusByServerId, useMachineRecordValues, useMachineListByServerId } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { readCurrentMachineIrohEndpoint } from '@/sync/domains/transfers/runtime/transferRuntime/routing/resolveMachineCarrierPreselection';
 import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { canAttemptMachineSpawn } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { createWorkspaceSyncRelationship, approveWorkspaceSyncRelationshipCreate } from '@/sync/ops/workspaceSyncRelationshipCreate';
+import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { createWorkspaceSyncRelationship, approveWorkspaceSyncRelationshipCreate, resolveWorkspaceSyncDestinationPlacement, workspaceSyncActionError } from '@/sync/ops/workspaceSyncRelationshipCreate';
 import { useWorkspaceSyncTargetFolderState } from './useWorkspaceSyncTargetFolderState';
-import { sync } from '@/sync/sync';
+import { useWorkspaceSyncRequesterAvailability } from '@/hooks/machine/useWorkspaceSyncRequesterAvailability';
 import { t } from '@/text';
 import { machineMetadataPlatformToTarget } from '@/utils/path/machinePlatform';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
@@ -51,9 +57,11 @@ import { randomUUID } from '@/platform/randomUUID';
 import { WorkspaceActivationContentPolicyFields, WorkspaceActivationDestinationFields, WorkspaceActivationModeField } from '@/components/workspaces/activation/WorkspaceActivationEditor';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
-type SourceWorkspace = Readonly<{ id?: string; serverId: string; machineId: string; rootPath: string }>;
+type SourceWorkspace = Readonly<{ serverId: string; machineId: string }> & (
+    Readonly<{ id?: string; rootPath: string }> | Readonly<{ id: string; rootPath?: string }>
+);
 type AddMachineOperation = { inFlight: boolean; abortController: AbortController | null };
-type AddMachineOptions = Readonly<{ targetMachineId?: string; purpose?: 'worker_clean_copy' }>;
+type AddMachineOptions = Readonly<{ targetMachineId?: string; purpose?: 'worker_clean_copy'; replace?: WorkspaceSyncRelationshipSummary }>;
 type AddMachineProps = CustomModalInjectedProps & Readonly<{
     source: SourceWorkspace;
     onOpenExisting: (summary: WorkspaceSyncRelationshipSummary) => void;
@@ -75,6 +83,43 @@ const ignoreClose = () => {};
  * outcome. Tone and the live region come from the shared state line (danger for a failure, an alert
  * announcement for it).
  */
+/** A failure the form shows: the sentence, and the typed code when a Sync refusal carried one. */
+type AddMachineFailure = Readonly<{ message: string; technicalDetails?: WorkspaceSyncFailurePresentation['technicalDetails'] }>;
+
+function readWorkerCopyEndpoint(machine: Machine | undefined) {
+    return readCurrentMachineIrohEndpoint({
+        capabilities: machine?.operationProtocolCapabilities,
+        revision: machine?.operationProtocolCapabilitiesRevision,
+        active: machine?.active,
+        revokedAt: machine?.revokedAt,
+    });
+}
+
+/**
+ * A caught failure in words. A Project Open refusal (destination open) is said by the Project Open owner
+ * unless the Sync presenter has its own sentence for that code (the Can use own-folder guidance); any other
+ * failure is the Sync presenter's sentence and code, else the thrown message.
+ */
+function readAddMachineFailure(caught: unknown, placement?: Parameters<typeof presentWorkspaceSyncFailure>[1]): AddMachineFailure {
+    const refusal = OpenProjectRefusalV1Schema.safeParse(caught && typeof caught === 'object' ? Reflect.get(caught, 'details') : undefined);
+    if (refusal.success && !resolveWorkspaceSyncErrorTranslationKey(refusal.data.code)) {
+        return readProjectOpenRefusal(refusal.data, readActionFailureEnvelope(caught));
+    }
+    return presentWorkspaceSyncFailure(caught, placement)
+        ?? { message: caught instanceof Error ? caught.message : t('errors.operationFailed') };
+}
+
+/**
+ * A refused source attach in the Project Open owner's words, whether the refusal came back as the Open
+ * result or as the failed Action it is projected into; its codes stay under Technical details.
+ */
+function readProjectOpenRefusal(refusal: Extract<OpenProjectResultV1, { kind: 'refused' }>, failure?: ActionExecuteFailure | null): AddMachineFailure {
+    const envelope = { ...projectOpenProjectRefusalV1(refusal), ...failure };
+    const { title } = projectOpenRefusalPresentation(refusal.code, null, refusal.remediation, null, envelope.failureCause);
+    const { technicalDetails } = presentActionExecutionFailure(envelope, title, { closedCodesOnly: true });
+    return { message: title, technicalDetails };
+}
+
 function resolveStatusLine(input: Readonly<{
     error: string | null;
     phase: 'idle' | 'submitting' | 'approval_pending' | 'approving' | 'linked';
@@ -98,17 +143,21 @@ function resolveStatusLine(input: Readonly<{
 function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     const { binding } = useServerCredentialAccountScopeBinding(props.source.serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
-    useMachineReachabilityRevision();
+    useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const activeServer = useActiveServerSnapshot();
     const machineListByServerId = useMachineListByServerId();
     const machineListStatusByServerId = useMachineListStatusByServerId();
     const activeMachines = useMachineRecordValues() ?? [];
     const summaries = useWorkspaceSyncRelationshipSummaries(undefined, props.source.serverId);
+    const sourceRef = useProjectAccountWorkspaceRef(props.source.rootPath === undefined ? props.source.id ?? null : null, props.source.serverId);
+    const source = props.source.rootPath !== undefined
+        ? { ...props.source, rootPath: props.source.rootPath }
+        : sourceRef?.machineId === props.source.machineId ? sourceRef : null;
     const linkedSource = summaries.some((summary) => props.source.id
         && (summary.alpha.workspaceRefId === props.source.id || summary.beta.workspaceRefId === props.source.id));
     const hub = linkedSource
         ? selectWorkspaceSyncAddMachineHub(summaries, props.source.id ?? '')
-        : props.source;
+        : source;
     const hubConflict = linkedSource && !hub;
     const allMachines = React.useMemo(() => resolveServerScopedMachines({
         serverId: props.source.serverId,
@@ -130,31 +179,49 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     );
     const hubMachine = allMachines.find((machine: Machine) => machine.id === hub?.machineId);
     const hubMachineLabel = hubMachine ? getMachineDisplayName(hubMachine) : undefined;
-    React.useEffect(() => {
-        if (sync.getCredentials()) void sync.refreshMachinesThrottled({ force: true });
-    }, [props.source.serverId]);
-
+    const isWorkerCopy = props.options.purpose === 'worker_clean_copy';
+    const workerCopiesWithoutCarrier = React.useMemo(() => {
+        if (!isWorkerCopy) return null;
+        const sourceEndpoint = readWorkerCopyEndpoint(hubMachine);
+        return new Set(machines
+            .filter(machine => machine.id !== hubMachineId && (!sourceEndpoint || !readWorkerCopyEndpoint(machine)))
+            .map(machine => machine.id));
+    }, [hubMachine, hubMachineId, isWorkerCopy, machines]);
+    const resolveWorkerCopyUnavailableReason = React.useCallback(
+        (machine: Machine) => workerCopiesWithoutCarrier?.has(machine.id)
+            ? t('files.transfers.failureReasons.carrierUnavailable') : undefined,
+        [workerCopiesWithoutCarrier],
+    );
     const [machineId, setMachineId] = React.useState<string | null>(props.options.targetMachineId ?? null);
-    const [targetPath, setTargetPath] = React.useState('');
-    const [mode, setMode] = React.useState<WorkspaceSyncPersistentModeV1>('keep_synced');
+    const replacement = props.options.replace;
+    const [targetPath, setTargetPath] = React.useState(replacement?.beta.workspaceRef?.rootPath ?? '');
+    const [mode, setMode] = React.useState<WorkspaceSyncPersistentModeV1>(replacement?.relationship.mode ?? 'keep_synced');
     const [chosenDestinationIntent, setDestinationIntent] = React.useState<WorkspaceSyncDestinationIntentV1>(
         props.options.purpose === 'worker_clean_copy' ? 'materialize_from_source_workspace' : 'use_existing');
-    const [contentSelection, setContentSelection] = React.useState<'git_worktree' | 'all_files'>('git_worktree');
-    const [includeIgnoredMode, setIncludeIgnoredMode] = React.useState<'exclude' | 'include_selected'>('exclude');
-    const [patternsDraft, setPatternsDraft] = React.useState('');
+    const [contentSelection, setContentSelection] = React.useState<'git_worktree' | 'all_files'>(replacement?.relationship.contentPolicy.selection ?? 'git_worktree');
+    const [includeIgnoredMode, setIncludeIgnoredMode] = React.useState<'exclude' | 'include_selected'>(replacement?.relationship.contentPolicy.extraIncludePatterns.length ? 'include_selected' : 'exclude');
+    const [patternsDraft, setPatternsDraft] = React.useState(replacement?.relationship.contentPolicy.extraIncludePatterns.join('\n') ?? '');
     const [openMenu, setOpenMenu] = React.useState<'mode' | 'destination' | null>(null);
     const [advancedExpanded, setAdvancedExpanded] = React.useState(false);
     const [pendingApprovalId, setPendingApprovalId] = React.useState<string | null>(null);
     const [phase, setPhase] = React.useState<'idle' | 'submitting' | 'approval_pending' | 'approving' | 'linked'>('idle');
-    const [error, setError] = React.useState<string | null>(null);
+    const [error, setError] = React.useState<AddMachineFailure | null>(null);
     const [inspectRequired, setInspectRequired] = React.useState(false);
     const [linkedConflictCount, setLinkedConflictCount] = React.useState<number | null>(null);
-    const [materializedSourceRefId, setMaterializedSourceRefId] = React.useState<string | null>(props.source.id ?? null);
+    // The source checkout a folder-only source was attached as; its address names the source Machine.
+    const [materializedSource, setMaterializedSource] = React.useState<WorkspaceAddressV1 | null>(null);
+    const materializedSourceRefId = props.source.id ?? materializedSource?.workspaceId ?? null;
     const requestIdentity = React.useRef<{ fingerprint: string; id: string } | null>(null);
     const submissionInFlight = React.useRef(false);
 
     const selectedMachine = machines.find((machine: Machine) => machine.id === machineId) ?? null;
-    const homeDir = String(selectedMachine?.metadata?.homeDir ?? '').trim() || '/home';
+    const sourceAvailability = useWorkspaceSyncRequesterAvailability({ serverId: props.source.serverId, machineId: hub?.machineId });
+    const destinationAvailability = useWorkspaceSyncRequesterAvailability({ serverId: props.source.serverId,
+        machineId: selectedMachine?.id === hub?.machineId ? null : selectedMachine?.id });
+    const targetAvailability = selectedMachine?.id === hub?.machineId ? sourceAvailability : destinationAvailability;
+    const sourceRoots = sourceAvailability?.kind === 'available' ? sourceAvailability : null;
+    const targetRoots = targetAvailability?.kind === 'available' ? targetAvailability : null;
+    const homeDir = targetRoots?.homeDir ?? '';
     const resolvedPath = resolveAbsolutePath(targetPath.trim(), homeDir);
     const pathSafety = evaluateSessionHandoffWorkspaceTransferSourcePathSafety({
         sourcePath: resolvedPath,
@@ -176,13 +243,13 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     // A Git link needs a checkout already in the folder to "use"; an empty or missing folder can only be
     // prepared, so that is the effective choice while the folder is such (the person's own choice returns
     // when the folder changes).
-    const folderChoiceValid = !targetPath.trim() || !pathSafety.allowed || insideSource ? null : resolvedPath;
+    const folderChoiceValid = !targetRoots || !targetPath.trim() || !pathSafety.allowed || insideSource ? null : resolvedPath;
     const targetFolderState = useWorkspaceSyncTargetFolderState({
         machineId: selectedMachine?.id ?? null, serverId: props.source.serverId, path: folderChoiceValid,
     });
     const useExistingNeedsFiles = contentSelection === 'git_worktree'
         && (targetFolderState === 'missing' || targetFolderState === 'empty');
-    const destinationIntent: WorkspaceSyncDestinationIntentV1 = useExistingNeedsFiles
+    const destinationIntent: WorkspaceSyncDestinationIntentV1 = replacement ? 'use_existing' : useExistingNeedsFiles
         ? 'materialize_from_source_workspace' : chosenDestinationIntent;
 
     const invalidateDraft = React.useCallback(() => {
@@ -190,17 +257,25 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
         setPhase('idle');
         setError(null);
     }, []);
+    const placement = selectedMachine && hub ? resolveWorkspaceSyncDestinationPlacement(selectedMachine) : null;
+    const workerCopyUnavailableReason = selectedMachine ? resolveWorkerCopyUnavailableReason(selectedMachine) : undefined;
     const blockedReason = hubConflict || !hub
         ? t('workspaceSync.error.needsAttention')
         : !selectedMachine
         ? t('workspaceSync.start.blocked.targetMachine')
+        : placement === 'destination_open' && (replacement || props.options.purpose)
+            ? t('workspaceSync.error.manageRequired')
         : !canAttemptMachineSpawn({ machine: selectedMachine, selectedMachineId: machineId, scope })
             ? t('workspaceSync.start.blocked.targetMachineOffline')
+        : workerCopyUnavailableReason
+            ? workerCopyUnavailableReason
+        : !sourceRoots || !targetRoots
+            ? t('workspaceSync.error.needsAttention')
         : !targetPath.trim() || !pathSafety.allowed || insideSource
             ? t('workspaceSync.start.blocked.destinationFolder')
             : null;
     const busy = phase === 'submitting' || phase === 'approving';
-    const statusLine = resolveStatusLine({ error, phase, linkedConflictCount });
+    const statusLine = resolveStatusLine({ error: error?.message ?? null, phase, linkedConflictCount });
 
     const confirmAndApprove = React.useCallback(async (artifactId: string, signal: AbortSignal) => {
         if (signal.aborted) {
@@ -242,16 +317,16 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                 setInspectRequired(true);
             }
             setError(signal.aborted
-                ? t('workspaceSync.error.needsAttention')
-                : presentWorkspaceSyncFailure(caught) ?? (caught instanceof Error ? caught.message : t('errors.operationFailed')));
+                ? { message: t('workspaceSync.error.needsAttention') }
+                : readAddMachineFailure(caught, placement ?? undefined));
             setPhase('approval_pending');
         }
-    }, [destinationIntent, homeDir, mode, props.source.serverId, resolvedPath, selectedMachine]);
+    }, [destinationIntent, homeDir, mode, placement, props.source.serverId, resolvedPath, selectedMachine]);
 
     const submit = React.useCallback(async () => {
         if (submissionInFlight.current || busy || phase === 'linked' || inspectRequired) return;
         if (!binding?.isCurrent()) return;
-        if (existing) {
+        if (existing && !replacement) {
             props.onOpenExisting(existing);
             props.onClose();
             return;
@@ -267,30 +342,40 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             await confirmAndApprove(pendingApprovalId, controller.signal);
             return;
         }
+        if (replacement && !await Modal.confirm(
+            t('workspaceSync.replace.title'), t('workspaceSync.replace.confirm'),
+            { cancelText: t('common.cancel'), confirmText: t('workspaceSync.replace.action'), destructive: true },
+        )) return;
         setError(null);
         setPhase('submitting');
-        let sourceWorkspaceRefId = hub.id ?? materializedSourceRefId;
-        if (!sourceWorkspaceRefId) {
+        let sourceCheckout: WorkspaceAddressV1 | null = hub.id
+            ? { serverId: props.source.serverId, workspaceId: hub.id, machineId: hub.machineId, rootPath: hub.rootPath }
+            : materializedSource;
+        if (!sourceCheckout) {
             try {
                 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
                 const opened = await createDefaultActionExecutor().execute('projects.open', {
                     serverId: props.source.serverId, machineId: props.source.machineId,
-                    source: { kind: 'folder', path: props.source.rootPath }, materialization: { kind: 'attach' },
+                    source: { kind: 'folder', path: hub.rootPath }, materialization: { kind: 'attach' },
                 }, { surface: 'ui', serverId: props.source.serverId, signal: controller.signal });
-                if (!opened.ok) {
-                    // A declined approval ran nothing: the person answered, nothing failed.
-                    if (isActionApprovalDeclinedErrorCode(opened.errorCode)) { setPhase('idle'); return; }
-                    throw new Error(t('common.saveError'));
+                // A declined approval ran nothing: the person answered, nothing failed.
+                if (!opened.ok && isActionApprovalDeclinedErrorCode(opened.errorCode)) { setPhase('idle'); return; }
+                // The Open refusal arrives as the result or inside the failed Action; one presenter says it.
+                const refused = OpenProjectRefusalV1Schema.safeParse(opened.ok ? opened.result : opened.details);
+                if (refused.success) {
+                    setError(readProjectOpenRefusal(refused.data, opened.ok ? undefined : opened));
+                    setPhase('idle');
+                    return;
                 }
+                if (!opened.ok) throw workspaceSyncActionError(opened.errorCode, opened.error, opened);
                 const accepted = OpenProjectResultV1Schema.parse(opened.result);
-                if (accepted.kind === 'refused') throw new Error(projectOpenRefusalPresentation(accepted.code, null).title);
                 if (accepted.kind === 'outcomeUnknown') setInspectRequired(true);
                 if (accepted.kind !== 'opened' || accepted.workspace.serverId !== props.source.serverId
                     || accepted.workspace.machineId !== props.source.machineId) throw new Error(t('common.saveError'));
-                sourceWorkspaceRefId = accepted.workspace.workspaceId;
-                setMaterializedSourceRefId(sourceWorkspaceRefId);
+                sourceCheckout = accepted.workspace;
+                setMaterializedSource(sourceCheckout);
             } catch (caught) {
-                setError(caught instanceof Error ? caught.message : t('errors.operationFailed'));
+                setError(readAddMachineFailure(caught));
                 setPhase('idle');
                 return;
             }
@@ -301,7 +386,8 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
         }
         const input = {
             v: 1 as const,
-            sourceWorkspaceRefId,
+            sourceWorkspaceRefId: sourceCheckout.workspaceId,
+            ...(replacement ? { replaceRelationshipId: replacement.relationship.relationshipId } : {}),
             targetMachineId: selectedMachine.id,
             targetPath: resolvedPath,
             mode,
@@ -311,6 +397,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                 contentSelection,
                 includeIgnoredMode,
                 ignoredIncludeGlobs: parseSessionHandoffIgnoredIncludeGlobs(patternsDraft),
+                ...(replacement ? { extraIgnorePatterns: replacement.relationship.contentPolicy.extraIgnorePatterns } : {}),
             }),
         };
         const fingerprint = JSON.stringify(input);
@@ -323,7 +410,13 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                 serverId: props.source.serverId,
                 actionRequestId: requestIdentity.current.id,
                 signal: controller.signal,
+                ...(placement === 'destination_open' ? { placement, source: sourceCheckout } : placement ? { placement } : {}),
             });
+            if (outcome.kind === 'opened') {
+                setLinkedConflictCount(null);
+                setPhase('linked');
+                return;
+            }
             if (outcome.kind === 'approval_required') {
                 setPendingApprovalId(outcome.artifactId);
                 setPhase('approval_pending');
@@ -342,8 +435,8 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                 setInspectRequired(true);
             }
             setError(controller.signal.aborted
-                ? t('workspaceSync.error.needsAttention')
-                : presentWorkspaceSyncFailure(caught) ?? (caught instanceof Error ? caught.message : t('errors.operationFailed')));
+                ? { message: t('workspaceSync.error.needsAttention') }
+                : readAddMachineFailure(caught, placement ?? undefined));
             setPhase('idle');
         }
         } finally {
@@ -352,59 +445,97 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             props.operation.inFlight = false;
             props.operation.abortController = null;
         }
-    }, [binding, blockedReason, busy, confirmAndApprove, contentSelection, destinationIntent, existing, hub, includeIgnoredMode, inspectRequired, materializedSourceRefId, mode, patternsDraft, pendingApprovalId, phase, props, resolvedPath, selectedMachine]);
+    }, [binding, blockedReason, busy, confirmAndApprove, contentSelection, destinationIntent, existing, hub, includeIgnoredMode, inspectRequired, materializedSource, mode, patternsDraft, pendingApprovalId, phase, placement, props, resolvedPath, selectedMachine]);
 
+    const changeTargetPath = (path: string) => { setTargetPath(path); invalidateDraft(); };
+    const changeContentSelection = (value: 'git_worktree' | 'all_files') => { setContentSelection(value); invalidateDraft(); };
+    const changeIgnoredMode = (value: 'exclude' | 'include_selected') => { setIncludeIgnoredMode(value); invalidateDraft(); };
+    const changePatterns = (value: string) => { setPatternsDraft(value); invalidateDraft(); };
+    const toggleAdvanced = () => setAdvancedExpanded((open) => !open);
+    const draftCommands: CurrentUiContextLocalCommand[] = [
+        { key: 'cancel', title: t(phase === 'linked' ? 'common.done' : 'common.cancel'), invoke: props.onClose },
+        ...(!replacement ? [{ key: 'folder', title: t('settingsSession.handoff.targetBootstrap.title'), invoke: (input: Parameters<CurrentUiContextLocalCommand['invoke']>[0]) => {
+            if (typeof input !== 'string') return false;
+            changeTargetPath(input);
+        } }] : []),
+        { key: 'advanced', title: t('settingsSession.handoff.advanced.title'), invoke: toggleAdvanced },
+    ];
+    if (advancedExpanded) {
+        draftCommands.push({ key: 'content', title: t('settingsSession.handoff.contentSelection.title'), invoke: (input) => {
+            if (input !== 'git_worktree' && input !== 'all_files') return false;
+            changeContentSelection(input);
+        } });
+        draftCommands.push({ key: 'ignored', title: t('settingsSession.handoff.includeIgnoredMode.title'), invoke: (input) => {
+            if (input !== 'exclude' && input !== 'include_selected') return false;
+            changeIgnoredMode(input);
+        } });
+        if (includeIgnoredMode === 'include_selected') draftCommands.push({ key: 'patterns', title: t('settingsSession.handoff.includeIgnoredMode.globsTitle'), invoke: (input) => {
+            if (typeof input !== 'string') return false;
+            changePatterns(input);
+        } });
+    }
+    useCurrentUiContextLocalCommands(draftCommands, { contextKey: JSON.stringify([props.source.serverId, props.source.id, machineId]) });
+
+    // The shared short-card footer: a phone sheet's two actions share its footer, and closing is never primary.
     const footer = React.useMemo(() => (
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 10 }}>
-            <RoundButton display="inverted" title={t(phase === 'linked' ? 'common.done' : 'common.cancel')} onPress={props.onClose} />
+        <ModalCardFooterActions cancel={{ onPress: props.onClose, ...(phase === 'linked' ? { title: t('common.done') } : {}) }}>
             <RoundButton
                 testID="workspace-sync-add-machine-submit"
-                title={existing ? t('workspaceSync.diagnostics.title') : pendingApprovalId ? t('sessionHandoff.targetApproval.title') : t('settings.addMachine')}
+                title={replacement ? t('workspaceSync.replace.action') : existing ? t('workspaceSync.diagnostics.title') : pendingApprovalId ? t('sessionHandoff.targetApproval.title') : t('settings.addMachine')}
                 onPress={() => void submit()}
                 disabled={Boolean(blockedReason) || busy || phase === 'linked' || inspectRequired}
                 accessibilityHint={blockedReason ?? undefined}
             />
-        </View>
+        </ModalCardFooterActions>
     ), [blockedReason, busy, existing, inspectRequired, pendingApprovalId, phase, props.onClose, submit]);
     const chrome = React.useMemo(() => ({
         kind: 'card',
-        title: t('settings.addMachine'),
+        title: t(replacement ? 'workspaceSync.replace.title' : 'settings.addMachine'),
         subtitle: t('workspaceSync.title'),
         testID: 'workspace-sync-add-machine-modal',
         dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.92 },
+        // A phone takes the sheet within thumb reach; at every width the header and the footer's primary action stay
+        // in view while the form scrolls between them, and the card keeps the height the person acted on, so a
+        // refusal arriving after submit does not move the form under them.
+        phonePresentation: 'sheet',
+        scrollHost: 'bounded',
         footer,
-    } as const), [footer]);
+    } as const), [footer, replacement]);
     useModalCardChrome(props.setChrome, chrome);
 
     return (
         <ItemList presentation="grouped" keyboardAware style={{ paddingTop: 0 }}>
+            {/* The source's Machine sits beneath its folder: beside it, a phone cut both, and two Machines of one name
+                could not be told apart (the label carries the distinguishing suffix). */}
             {hub ? <Item
                 title={t('workspaceSync.endpoint.source', {
-                    label: formatPathRelativeToHome(hub.rootPath, hubMachine?.metadata?.homeDir ?? undefined),
+                    label: formatPathRelativeToHome(hub.rootPath, sourceRoots?.homeDir),
                 })}
-                detail={hubMachineLabel}
+                subtitle={hubMachineLabel}
                 mode="info"
             /> : null}
-            <WorkspaceActivationDestinationFields
+            {replacement ? <Item title={t('settingsSession.handoff.targetBootstrap.title')} subtitle={replacement.beta.workspaceRef?.rootPath} mode="info" /> : <WorkspaceActivationDestinationFields
                 machine={{
                     machines, selectedMachine, serverId: props.source.serverId, showSearch: true, presentation: 'dropdown',
                     showCliGlyphs: false, autoDetectCliGlyphs: false, disableOfflineMachines: true, describeMachine,
+                    resolveMachineUnavailableReason: isWorkerCopy ? resolveWorkerCopyUnavailableReason : undefined,
                     ...(selectedMachine ? {} : { dropdownSubtitle: t('workspaceSync.addMachine.machineHint') }),
                     testIdPrefix: 'workspace-sync-add-machine',
                     onSelect: (machine) => { setMachineId(machine.id); setTargetPath(''); invalidateDraft(); },
                 }}
                 path={{
                     machineHomeDir: homeDir, initialValue: targetPath, initialSuggestionMode: 'history',
-                    favorites: emptyPaths, recents: emptyPaths, machineId,
+                    favorites: emptyPaths, recents: emptyPaths, machineId: targetRoots ? machineId : null,
+                    browseStartPath: targetRoots?.workspaceRoot ?? undefined,
                     serverId: props.source.serverId,
                     machinePlatform: machineMetadataPlatformToTarget(selectedMachine?.metadata?.platform),
-                    onCommit: (path) => { setTargetPath(path); invalidateDraft(); },
-                    onChangeDraftPath: (path) => { setTargetPath(path); invalidateDraft(); },
+                    onCommit: changeTargetPath,
+                    onChangeDraftPath: changeTargetPath,
                     onRequestClose: ignoreClose,
                 }}
                 pathTitle={t('settingsSession.handoff.targetBootstrap.title')}
                 blockedReason={blockedReason}
-            />
+            />}
             <ItemGroup>
                 <WorkspaceActivationModeField
                     open={openMenu === 'mode'} onOpenChange={(open) => setOpenMenu(open ? 'mode' : null)}
@@ -413,7 +544,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                     onSelect={(value) => { setMode(value as WorkspaceSyncPersistentModeV1); setOpenMenu(null); invalidateDraft(); }}
                 />
                 {mode === 'keep_both_in_sync' ? <Item title={t('workspaceSync.addMachine.editableCopyHint')} mode="info" /> : null}
-                <WorkspaceActivationModeField
+                {replacement ? null : <WorkspaceActivationModeField
                     open={openMenu === 'destination'} onOpenChange={(open) => setOpenMenu(open ? 'destination' : null)}
                     selectedId={destinationIntent} title={t('workspaceSync.addMachine.folderSetup')}
                     subtitle={t(destinationIntent === 'use_existing' ? 'settingsSession.handoff.targetBootstrap.useExistingSubtitle' : 'settingsSession.handoff.targetBootstrap.materializeSubtitle')}
@@ -424,7 +555,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                         { id: 'materialize_from_source_workspace', title: t('settingsSession.handoff.targetBootstrap.materializeTitle'), subtitle: t('settingsSession.handoff.targetBootstrap.materializeSubtitle') },
                     ]}
                     onSelect={(value) => { setDestinationIntent(value as WorkspaceSyncDestinationIntentV1); setOpenMenu(null); invalidateDraft(); }}
-                />
+                />}
             </ItemGroup>
             <ExpandableItem
                 expanded={advancedExpanded}
@@ -433,15 +564,15 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             >
                 <WorkspaceActivationContentPolicyFields
                     contentSelection={contentSelection}
-                    onContentSelectionChange={(value) => { setContentSelection(value); invalidateDraft(); }}
+                    onContentSelectionChange={changeContentSelection}
                     includeIgnoredMode={includeIgnoredMode}
-                    onIncludeIgnoredModeChange={(value) => { setIncludeIgnoredMode(value); invalidateDraft(); }}
+                    onIncludeIgnoredModeChange={changeIgnoredMode}
                     patternsDraft={patternsDraft}
-                    onPatternsDraftChange={(value) => { setPatternsDraft(value); invalidateDraft(); }}
+                    onPatternsDraftChange={changePatterns}
                     testIdPrefix="workspace-sync-add-machine"
                 />
             </ExpandableItem>
-            {existing ? <Item title={t('settingsSession.handoff.workspaceMode.relationshipSelected')} mode="info" /> : null}
+            {existing && !replacement ? <Item title={t('settingsSession.handoff.workspaceMode.relationshipSelected')} mode="info" /> : null}
             {statusLine ? (
                 <SurfaceStateCard
                     testID="workspace-sync-add-machine-status"
@@ -450,6 +581,10 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                     title={statusLine.title}
                     accessibilitySemantics={statusLine.announce}
                 />
+            ) : null}
+            {error?.technicalDetails?.length ? (
+                <TechnicalDetailsDisclosure testID="workspace-sync-add-machine-technical-details"
+                    title={t('approvals.technicalDetails')} lines={error.technicalDetails} />
             ) : null}
             {phase === 'linked' && linkedConflictCount && existing ? (
                 <Item
@@ -469,7 +604,7 @@ export function openWorkspaceSyncAddMachine(source: SourceWorkspace, onOpenExist
     Modal.show({
         component: WorkspaceSyncAddMachineModal,
         props: { source, onOpenExisting, operation, options },
-        accessibilityLabel: t('settings.addMachine'),
+        accessibilityLabel: t(options.replace ? 'workspaceSync.replace.title' : 'settings.addMachine'),
         closeOnBackdrop: true,
         onDismissRequest: () => {
             if (!operation.inFlight) return true;
@@ -481,7 +616,8 @@ export function openWorkspaceSyncAddMachine(source: SourceWorkspace, onOpenExist
 }
 
 /** U3's explicit recovery action opens Sync's incumbent creator; it never retries Run. */
-export function openWorkspaceSyncWorkerCopySetup(workspace: WorkspaceAddressV1, refusal: unknown,
+export function openWorkspaceSyncWorkerCopySetup(workspace: Pick<WorkspaceAddressV1, 'serverId' | 'workspaceId' | 'machineId'>
+    & Partial<Pick<WorkspaceAddressV1, 'rootPath'>>, refusal: unknown,
     onOpenExisting: (summary: WorkspaceSyncRelationshipSummary) => void): boolean {
     const parsed = ProjectWorkerNoAcceptanceFailureDetailsV1Schema.safeParse(refusal);
     if (!parsed.success || parsed.data.reason !== 'worker_copy_missing' || !parsed.data.workerCopy) return false;
@@ -492,4 +628,17 @@ export function openWorkspaceSyncWorkerCopySetup(workspace: WorkspaceAddressV1, 
         machineId: workspace.machineId, rootPath: workspace.rootPath }, onOpenExisting,
         { targetMachineId: facts.targetMachineId, purpose: 'worker_clean_copy' });
     return true;
+}
+
+/** Immutable mode and policy changes always use the explicit replacement Action. */
+export function openWorkspaceSyncReplaceRelationship(summary: WorkspaceSyncRelationshipSummary,
+    onOpenExisting: (summary: WorkspaceSyncRelationshipSummary) => void): void {
+    const source = summary.alpha.workspaceRef;
+    const target = summary.beta.workspaceRef;
+    if (!source || !target) return;
+    openWorkspaceSyncAddMachine(source, onOpenExisting, {
+        targetMachineId: target.machineId,
+        ...(summary.relationship.provenance?.kind === 'worker_clean_copy' ? { purpose: 'worker_clean_copy' } : {}),
+        replace: summary,
+    });
 }

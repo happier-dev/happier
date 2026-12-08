@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import {
   ScmRemoteResponseSchema,
@@ -93,5 +93,5 @@ export const ScmRemotePublishRequestSchema = lazyZodSchema(() => z.extend(ScmReq
 }));
 export type ScmRemotePublishRequest = z.infer<typeof ScmRemotePublishRequestSchema>;
 
-export const ScmRemotePublishResponseSchema = ScmRemoteResponseSchema;
+export const ScmRemotePublishResponseSchema: typeof ScmRemoteResponseSchema = ScmRemoteResponseSchema;
 export type ScmRemotePublishResponse = z.infer<typeof ScmRemotePublishResponseSchema>;

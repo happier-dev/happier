@@ -1,36 +1,100 @@
 import * as React from 'react';
-import { Platform, Pressable, type StyleProp, type View, type ViewStyle } from 'react-native';
+import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { DeferredAnchoredTooltip } from './DeferredAnchoredTooltip';
+import { TriggerTooltipOverlayContext, useActionTooltip } from '@/components/ui/buttons/ActionTooltip';
+import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import type { KeyboardCommandId } from '@/keyboard/types';
+import { withShortcut } from '@/keyboard/withShortcut';
+import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
+import { HelpTextSideContext } from './helpTextSide';
 
-/** Focusable help text with no action. Action controls keep their own interaction owner. */
+/**
+ * Focusable help text, with no action unless the text itself is the control. A pointer shows it on hover and a
+ * keyboard on focus (web); touch holds it above the finger for as long as a long press lasts (native).
+ */
 export function Tooltip(props: Readonly<{
+    /** Empty: the host stays but shows no help text. */
     label: string;
+    shortcutCommandId?: KeyboardCommandId;
     /** What assistive tech reads when the help text alone would drop the visible text it explains. */
     accessibilityLabel?: string;
     children: React.ReactNode;
     testID?: string;
     style?: StyleProp<ViewStyle>;
+    /** The text is also a control (an id that copies on tap): the tooltip's own press target takes it, so it never swallows the tap. */
+    onPress?: () => void;
+    /** Off when this wraps a control: that control is the tab stop, and its focus still shows the tooltip. */
+    focusable?: boolean;
+    /**
+     * Off when this wraps an editable field: its caret is the focus feedback, and help text dropped over the line beneath
+     * would cover what the person reads next while they type. A pointer still shows it.
+     */
+    showOnFocus?: boolean;
+    /** Hide the help text for now (for example while the wrapped control's own popover is open). */
+    hidden?: boolean;
 }>) {
+    const shortcut = useKeyboardShortcutLabel(props.shortcutCommandId);
+    const label = props.label === '' ? '' : withShortcut(props.label, shortcut);
     const anchorRef = React.useRef<View | null>(null);
     const [hovered, setHovered] = React.useState(false);
     const [focused, setFocused] = React.useState(false);
+    const [held, setHeld] = React.useState(false);
+    const [openOverlays, setOpenOverlays] = React.useState(0);
+    const openOverlay = React.useCallback(() => {
+        setOpenOverlays(count => count + 1);
+        return () => setOpenOverlays(count => count - 1);
+    }, []);
+    const hidden = props.hidden || openOverlays > 0;
+    // A scroll moves the control out from under a resting pointer without a pointer leave (a selection bar's verb
+    // strip, a list under the cursor): the hint goes with it, and the next pointer enter shows it again.
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || !hovered || typeof window === 'undefined') return undefined;
+        const leave = () => setHovered(false);
+        window.addEventListener('scroll', leave, { capture: true, passive: true });
+        return () => window.removeEventListener('scroll', leave, { capture: true });
+    }, [hovered]);
+    // A press on the wrapped control answers the pointer until it leaves, as on an IconButton.
+    const { isVisible, onPressIn: suppress, onHoverOut: resetSuppression } = useActionTooltip(undefined, hidden);
+    const touchReadout = Platform.OS !== 'web' && props.label !== '';
+    // Below by default; a bar floating at the bottom of its page asks for its help above (flipped where no room).
+    const side = React.use(HelpTextSideContext);
+    // RNW's Pressable filters focus to itself; a passive wrapper needs the View's bubbling focus events.
+    const Host = Platform.OS === 'web' && props.focusable === false && props.onPress === undefined ? View : Pressable;
     return (
-        <Pressable
+        <Host
             ref={anchorRef}
             testID={props.testID}
-            accessibilityRole="text"
-            accessibilityLabel={props.accessibilityLabel ?? props.label}
-            onHoverIn={() => setHovered(true)}
-            onHoverOut={() => setHovered(false)}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
+            accessibilityRole={props.onPress ? 'button' : 'text'}
+            onPress={props.onPress}
+            focusable={props.focusable}
+            accessibilityLabel={props.accessibilityLabel ?? (label === '' ? undefined : label)}
+            // Pointer enter/leave, not Pressable hover: the web renderer's hover lock gives hover only to the
+            // innermost hoverable, so a wrapped control (a chip, a button) would never show its tooltip.
+            {...(Platform.OS === 'web' ? {
+                onPointerEnter: (event: { nativeEvent?: { pointerType?: string } }) => {
+                    if (event.nativeEvent?.pointerType !== 'touch') setHovered(true);
+                },
+                onPointerLeave: () => { setHovered(false); resetSuppression(); },
+                onPointerDown: suppress,
+            } : {})}
+            onFocus={props.showOnFocus === false ? undefined : () => setFocused(true)}
+            onBlur={() => { setFocused(false); resetSuppression(); }}
+            onLongPress={touchReadout ? () => setHeld(true) : undefined}
+            onPressOut={touchReadout ? () => setHeld(false) : undefined}
             style={props.style}
         >
-            {props.children}
-            {Platform.OS === 'web' && (hovered || focused) ? (
-                <DeferredAnchoredTooltip activationKey={`${hovered}:${focused}`} anchorRef={anchorRef} label={props.label} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
+            <TriggerTooltipOverlayContext.Provider value={openOverlay}>{props.children}</TriggerTooltipOverlayContext.Provider>
+            {Platform.OS === 'web' && props.shortcutCommandId && !hidden ? (
+                <HeldKeyboardCommandHint commandId={props.shortcutCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} />
             ) : null}
-        </Pressable>
+            {Platform.OS === 'web' && props.label !== '' && isVisible({ hovered, focused }) ? (
+                <DeferredAnchoredTooltip hovered={hovered} focused={focused} activationKey={`${hovered}:${focused}`} anchorRef={anchorRef} label={label}
+                    placement={side === 'above' ? 'top' : 'bottom'} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
+            ) : null}
+            {touchReadout && held && !hidden ? (
+                <DeferredAnchoredTooltip activationKey="held" anchorRef={anchorRef} label={label} placement="top" testID={props.testID ? `${props.testID}-tooltip` : undefined} />
+            ) : null}
+        </Host>
     );
 }

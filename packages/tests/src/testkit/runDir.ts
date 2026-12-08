@@ -1,7 +1,8 @@
-import { mkdirSync, readdirSync, rmSync, statfsSync } from 'node:fs';
+import { mkdirSync, statfsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { projectLogsDir } from './paths';
+import { sweepE2eRunLogs } from '../../../../scripts/testing/evidenceRetention.mjs';
 
 function safeSegment(value: string): string {
   return value
@@ -17,19 +18,6 @@ export type RunDirs = {
   runDir: string;
   testDir: (testName: string) => string;
 };
-
-function resolveRunLogsKeepCount(): number {
-  const raw = (
-    process.env.HAPPIER_E2E_RUN_LOG_KEEP_COUNT ??
-    process.env.HAPPY_E2E_RUN_LOG_KEEP_COUNT ??
-    ''
-  ).trim();
-  // Keep this small by default: core e2e logs can be large enough to exhaust developer disk during long runs.
-  if (!raw) return 50;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) return 50;
-  return Math.min(parsed, 10_000);
-}
 
 function resolveMinFreeDiskMb(): number {
   const raw = (
@@ -64,39 +52,25 @@ function assertRunLogsFreeDisk(params: { logsDir: string }): void {
   );
 }
 
-function pruneRunDirsForLabel(params: { logsDir: string; label: string; keepCount: number }): void {
-  const labelNeedle = `-${params.label}-`;
-  const dirs = readdirSync(params.logsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.includes(labelNeedle))
-    .map((entry) => entry.name)
-    .sort();
-
-  const overflow = dirs.length - params.keepCount;
-  if (overflow <= 0) return;
-
-  for (const name of dirs.slice(0, overflow)) {
-    try {
-      rmSync(resolve(params.logsDir, name), { recursive: true, force: true });
-    } catch {
-      // Best-effort retention only.
-    }
-  }
-}
-
 export function createRunDirs(opts?: { runLabel?: string; logsDir?: string }): RunDirs {
   const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-');
   const label = opts?.runLabel ? safeSegment(opts.runLabel) : 'run';
   const runId = `${stamp}-${label}-${randomUUID().slice(0, 8)}`;
-  const logsDir = resolve(opts?.logsDir ?? projectLogsDir());
+  // The runner's handoff scopes logs without changing shared setup cache selection.
+  const ownedRunLogsDir = process.env.HAPPIER_E2E_LOGS_DIR === undefined
+    ? process.env.HAPPIER_E2E_OWNED_RUN_LOGS_DIR
+    : undefined;
+  const logsDir = resolve(opts?.logsDir ?? ownedRunLogsDir ?? projectLogsDir());
   mkdirSync(logsDir, { recursive: true });
   assertRunLogsFreeDisk({ logsDir });
   const runDir = resolve(logsDir, runId);
   mkdirSync(runDir, { recursive: true });
-  pruneRunDirsForLabel({
-    logsDir,
-    label,
-    keepCount: resolveRunLogsKeepCount(),
-  });
+  // The heartbeat already swept the shared root before handing off an owned
+  // capture. Direct callers use the same policy at their allocation boundary.
+  if (!ownedRunLogsDir || logsDir !== resolve(ownedRunLogsDir)) {
+    try { sweepE2eRunLogs(logsDir); }
+    catch (error) { console.warn('[tests] run-log retention failed', error); }
+  }
 
   return {
     runId,

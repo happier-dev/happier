@@ -1,27 +1,28 @@
 import * as React from 'react';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { View } from 'react-native';
+import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
+import { resolveHomeHubCardPresentation } from '@/components/hub/HomeHubSectionList';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
+import { useLayoutPresentationActive, usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
-import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellPluginUiProjection, useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { WidgetSurface, type WidgetSurfaceProps } from '@/components/widgets/surface/WidgetSurface';
-import { getWidgetSizeFootprintV1, resolveWidgetRowOwnerSizeV1, type WidgetInputBindingsV1, type WidgetSizeV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { getWidgetSizeFootprintV1, type WidgetInputBindingsV1, type WidgetSizeV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
-import {
-    useIsNearViewport,
-    type NearViewportSpan,
-    type NearViewportTracker,
-} from '@/components/widgets/nearViewport';
-import { isBuiltinWidgetSwitchedOff, readWidgetSourcePluginName, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
+import { isBuiltinWidgetSwitchedOff, readWidgetSourcePluginName, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 import { t } from '@/text';
 
 import { useActivateAppDestination, useCompactAppDestinations, type CompactAppPluginDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { WidgetFrame, type WidgetFrameFooter, type WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
 import { useWidgetFrameTitle } from '@/components/widgets/frame/widgetFrameTitle';
+import { useWidgetBodyLastHeight } from '@/components/widgets/frame/widgetFrameBody';
 import { useWidgetInstanceBindingLabel } from '@/components/widgets/surface/useWidgetInstanceBindingLabel';
 import { useWidgetCarriedIdentity } from '@/components/widgets/surface/widgetCarriedIdentity';
-import { WidgetFrameBodyCaptionContext, WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, WidgetFrameBodyMetaContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { widgetGroupFollowSource } from '@/components/widgets/group/widgetGroupInputs';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { EntityDropSettledFeedback, type EntityDropSettledMatch } from '@/components/ui/treeDragDrop/ui/EntityDropSettledFeedback';
@@ -34,9 +35,10 @@ import { useSessionSurfaceEntityDrag, useSessionSurfaceCarriedStyle, SessionSurf
  * has one page to open. The plugin's body draws its own rows and states (loading, empty, error,
  * stale); the frame keeps their room.
  *
- * Its body is built only while Home is the focused route and the section is near the viewport;
+ * Its body is built while Home is visible and the section is near the viewport;
  * otherwise it keeps its place (the height it last had) and holds no plugin execution, Host API
- * binding or subscription. The widget's data lives inside that body, so a change there re-renders
+ * binding or subscription. A hidden retained Home keeps the body it last presented, without live demand.
+ * The widget's data lives inside that body, so a change there re-renders
  * this section alone — never the hub or its sibling sections.
  */
 export const HubWidgetSection = React.memo(function HubWidgetSection(props: Readonly<{
@@ -45,13 +47,16 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     size?: WidgetSizeV1;
     /** Alone in its row of a two-up grid: it presents at its full-row size (same height), the saved size untouched. */
     ownsRow?: boolean;
+    /** In Home's row of three smalls: it presents at its column's regular height, the saved size untouched. */
+    inRowOfThree?: boolean;
+    /** Leads Home's cards on its own row (58d AF1): full width at its content's height, the saved size untouched. */
+    leads?: boolean;
     menu: React.ReactNode;
     /** Card or plain: this section's override, else Home's Appearance default (resolved by the slot). */
     frameStyle: WidgetFrameStyle;
     /** The page's scroll host; without one the body is always built. */
-    tracker: Pick<NearViewportTracker, 'subscribe' | 'getWindow' | 'measureSpan' | 'getLayoutRevision'> | null;
+    tracker: PluginUiScrollActivityTracker | null;
     testID: string;
-    hoverProps?: Readonly<Record<string, unknown>>;
     /** While renaming, the field takes the title's place. */
     titleEditor?: React.ReactElement | null;
     /** The card's repair line opens this copy's Edit inputs (lab dagent ST). */
@@ -67,30 +72,46 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     sectionHost?: boolean;
     /** The move handle shows (Home is being customized); in view mode a hover pointer drags the card itself. */
     showGrip?: boolean;
+    preview?: boolean;
     groupBindings?: WidgetInputBindingsV1;
     /** It follows its group's value: the source line says so instead of naming the plugin. */
     followSource?: Readonly<{ value: string; wide: boolean; /** The group's own header names the value: this widget does not repeat it. */ groupNamesValue: boolean }>;
 }>) {
+    const localChrome = React.useContext(WorkspaceLocalChromeContext);
+    const prepainting = props.preview === true || localChrome !== null;
     const focused = useIsFocused();
+    const presented = useLayoutPresentationActive();
     const phone = !useIsTablet();
     const descriptor = props.widget ?? null;
-    const appRuntime = useAppShellPluginUiProjection();
-    const pluginName = readWidgetSourcePluginName(appRuntime.pluginUiProjection, descriptor) ?? t('sessionBoard.item.pluginUnavailable.title');
+    // Only the plugin's name: the projection's other facts never redraw this card.
+    const pluginName = useAppShellPluginUiProjection(value => readWidgetSourcePluginName(value.pluginUiProjection, descriptor))
+        ?? t('sessionBoard.item.pluginUnavailable.title');
     const { title: frameTitle, onDefinitionRead } = useWidgetFrameTitle(props.instance, descriptor);
     // Copies are named by what they are bound to, in the source slot (lab dbind H, N1).
     const bindingLabel = useWidgetInstanceBindingLabel(props.instance, descriptor);
+    const definition = props.instance.definition;
+    const defaultCaption = definition.kind === 'builtin' && definition.id === 'usage_capacity'
+        ? t('usage.board.plans.capacityCaption')
+        : bindingLabel;
     // The body may name what it shows ("Tokens by agent · last 7 days"), as it does in every area.
     const [bodyCaption, setBodyCaption] = React.useState<string | null>(null);
     // …and may say its one live fact in the header's meta slot ("1 needs you").
     const [bodyMeta, setBodyMeta] = React.useState<React.ReactNode>(null);
+    // …and, when nobody named the widget, its name and mark ("CPU", not the generic "Metric").
+    const [bodyIdentity, setBodyIdentity] = React.useState<WidgetFrameBodyIdentity | null>(null);
+    const lentIdentity = props.instance.displayName == null ? bodyIdentity : null;
     // A built-in withdrawn by its own switch (Your Home's atmosphere moment) keeps its place in the layout, undrawn.
     const switchedOff = isBuiltinWidgetSwitchedOff(props.instance.definition, useAtmosphereMoments());
-    const source = props.followSource
-        ? props.followSource.groupNamesValue
-            ? bodyCaption ?? undefined
-            : widgetGroupFollowSource(props.followSource.value, props.followSource.wide || phone)
-        // A widget whose plugin is not here says that once, in its body; the source slot does not repeat it.
-        : bodyCaption ?? bindingLabel ?? (descriptor ? pluginName : undefined);
+    const followed = props.followSource?.value;
+    const groupNamesValue = props.followSource?.groupNamesValue === true;
+    const roomy = props.followSource?.wide === true || phone;
+    const groupFollowSource = React.useMemo(
+        () => followed && !groupNamesValue ? widgetGroupFollowSource(followed, roomy) : undefined,
+        [followed, groupNamesValue, roomy],
+    );
+    // A widget whose plugin is not here says that once, in its body.
+    const source = groupNamesValue ? bodyCaption ?? undefined
+        : groupFollowSource ?? bodyCaption ?? defaultCaption ?? (descriptor ? pluginName : undefined);
     const savedSize = props.size ?? 'medium';
     // Carried, the card keeps its mark and says its source and the size it keeps (lab wgdnd 1).
     const carried = useWidgetCarriedIdentity({ kind: 'widget', mark: descriptor?.icon ?? 'squares-four',
@@ -99,41 +120,17 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     const drag = useSessionSurfaceEntityDrag(focused ? entityDrag : null);
     const carriedStyle = useSessionSurfaceCarriedStyle(drag);
     const sectionRef = React.useRef<View>(null);
-    const latestMeasurement = React.useRef<Promise<NearViewportSpan | null> | null>(null);
-    const [span, setSpan] = React.useState<NearViewportSpan | null>(null);
-    const near = useIsNearViewport(props.tracker, span);
-    const [bodyHeight, setBodyHeight] = React.useState(0);
-    const active = focused && near;
-    const size = props.ownsRow ? resolveWidgetRowOwnerSizeV1('home', savedSize, descriptor?.sizeDeclaration) : savedSize;
+    const { near, measure } = useMeasuredNearViewport(props.tracker, sectionRef, presented, props.instance.id);
+    const lastBodyHeight = useWidgetBodyLastHeight();
+    // A hidden retained tab keeps the body it last showed (its demand withdraws with presentation), so
+    // showing the tab again rebuilds nothing.
+    const active = usePresentedValue(presented && near);
+    // Home's one placement rule (built-in cards present through it too).
+    const size = resolveHomeHubCardPresentation(savedSize, { ownsRow: props.ownsRow === true,
+        inRowOfThree: props.inRowOfThree === true, leads: props.leads === true }, descriptor?.sizeDeclaration).size;
     const widgetPresentation = React.useMemo(() => ({ size, footprint: getWidgetSizeFootprintV1('home', size)! }), [size]);
 
-    const measure = React.useCallback(() => {
-        const node = sectionRef.current;
-        if (!props.tracker) return;
-        const measurement = props.tracker.measureSpan(node);
-        latestMeasurement.current = measurement;
-        void measurement.then(next => {
-            if (latestMeasurement.current !== measurement || sectionRef.current !== node) return;
-            setSpan(current => current?.top === next?.top && current?.height === next?.height ? current : next);
-        });
-    }, [props.tracker]);
-    React.useEffect(() => {
-        const tracker = props.tracker;
-        if (!tracker) return;
-        let revision = tracker.getLayoutRevision();
-        measure();
-        const unsubscribe = tracker.subscribe(() => {
-            const next = tracker.getLayoutRevision();
-            if (next === revision) return;
-            revision = next;
-            measure();
-        });
-        return () => { unsubscribe(); latestMeasurement.current = null; };
-    }, [measure, props.tracker, focused, props.instance.id]);
-    const onBodyLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const height = event.nativeEvent.layout.height;
-        setBodyHeight((current) => (current === height ? current : height));
-    }, []);
+    const { onBodyLayout } = lastBodyHeight;
 
     const destinations = useCompactAppDestinations();
     const activate = useActivateAppDestination();
@@ -154,27 +151,31 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
         : null), [activate, page, pluginName]);
     const body = React.useMemo(() => ({
         kind: 'content' as const,
-        children: active ? (
+        children: active && !prepainting ? (
             // Fills the frame's body room so a state replacing the body sits balanced in the card.
             <View testID={`${props.testID}.body`} onLayout={onBodyLayout} style={{ flexGrow: 1 }}>
                 <WidgetFrameBodyCaptionContext.Provider value={setBodyCaption}>
                 <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
-                    <HubWidgetBody widget={descriptor ?? undefined} instance={props.instance} groupBindings={props.groupBindings} size={size} onRepairInputs={props.onRepairInputs} onDefinitionRead={onDefinitionRead} testID={`${props.testID}.widget`} />
+                <WidgetFrameBodyIdentityContext.Provider value={setBodyIdentity}>
+                    <PluginUiScrollActivityProvider tracker={props.tracker}>
+                        <HubWidgetBody widget={descriptor ?? undefined} instance={props.instance} groupBindings={props.groupBindings} size={size} onRepairInputs={props.onRepairInputs} onDefinitionRead={onDefinitionRead} testID={`${props.testID}.widget`} />
+                    </PluginUiScrollActivityProvider>
+                </WidgetFrameBodyIdentityContext.Provider>
                 </WidgetFrameBodyMetaContext.Provider>
                 </WidgetFrameBodyCaptionContext.Provider>
             </View>
         ) : (
             // The body's last height, so leaving and returning never moves the page.
-            <View testID={`${props.testID}.deferred`} style={{ minHeight: bodyHeight }} />
+            <View testID={`${props.testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />
         ),
-    }), [active, bodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.onRepairInputs, size]);
+    }), [active, prepainting, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.groupBindings, props.onRepairInputs, props.tracker, size]);
 
     const settledMatch = React.useMemo<EntityDropSettledMatch>(() => ({
         item: item => item.kind === 'home-section' && item.sectionId === props.instance.id,
     }), [props.instance.id]);
     if (switchedOff) return null;
     return (
-        <View ref={node => { sectionRef.current = node; drag.ref(node); }} collapsable={false} testID={props.testID} onLayout={() => { measure(); drag.onLayout(); }} style={[styles.cell, carriedStyle]} {...props.hoverProps}>
+        <View ref={node => { sectionRef.current = node; drag.ref(node); }} collapsable={false} testID={props.testID} onLayout={() => { measure(); drag.onLayout(); }} style={[styles.cell, carriedStyle]}>
             {/* A released move that came back keeps its one line under this card, where it was let go. */}
             <EntityDropSettledFeedback runtime={drag.runtime} match={settledMatch} fill testID={`${props.testID}.drop-feedback`}>
             <WidgetFrame
@@ -183,16 +184,18 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
                 placement="home"
                 widgetPresentation={widgetPresentation}
                 {...(props.sectionHost ? { title: null } : {
-                    mark: descriptor?.icon ?? 'squares-four',
-                    title: props.titleEditor ?? frameTitle,
+                    mark: lentIdentity?.mark ?? descriptor?.icon ?? 'squares-four',
+                    title: props.titleEditor ?? lentIdentity?.title ?? frameTitle,
                     source,
                     meta: bodyMeta,
                 })}
                 grouped={props.grouped === true || props.sectionHost === true}
                 fill
+                // A page section sizes to its body like a Home card does, though it draws grouped.
                 {...(props.sectionHost ? { bodyHeight: 'content' as const } : {})}
                 {...(props.entityDrag && props.showGrip ? { leading: <SessionSurfaceEntityDragHandle drag={drag} title={props.entityDrag.title} testID={`${props.testID}.move`} /> } : {})}
                 menu={props.menu}
+                livePicture={widgetCandidateHoldsHtml(descriptor)}
                 body={body}
                 footer={props.sectionHost ? null : footer}
             />
@@ -204,7 +207,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
 
 /** The mounted body: the one installed-widget arm, against the app shell's plugin projection. */
 function HubWidgetBody(props: Readonly<{ widget?: WidgetCandidate; instance: WidgetInstanceV1; groupBindings?: WidgetInputBindingsV1; size: WidgetSizeV1; onRepairInputs?: (() => void) | undefined; onDefinitionRead?: WidgetSurfaceProps['onDefinitionRead']; testID: string }>) {
-    const runtime = useAppShellPluginUiProjection();
+    const runtime = useAppShellPluginUiProjectionCurrentness();
     const accountScope = useActiveServerAccountScope();
     const scope = React.useMemo<WidgetSurfaceRefV1 | null>(() => accountScope
         ? { ...accountScope, owner: { kind: 'home' } } : null, [accountScope]);

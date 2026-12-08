@@ -3,11 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { connect, type Socket } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { networkInterfaces } from 'node:os';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 
-import { describe, expect, it } from 'vitest';
+import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
+import { describe, expect, it, vi } from 'vitest';
 
-import { startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
+import { RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES, startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
 import { withTimeoutMs } from './timing/withTimeout';
 import { createEphemeralTlsServerFixture } from './tls/ephemeralTlsServerFixture.mjs';
 
@@ -87,6 +89,87 @@ describe('startHttpRequestRecordingProxy', () => {
     }
   });
 
+  it.each([false, true])('advertises the client hop lifetime when rewrite is %s', async (rewrite) => {
+    const home = createServer({ keepAliveTimeout: SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 }, (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ enabled: true }));
+    });
+    await listen(home);
+    const address = home.address();
+    if (!address || typeof address !== 'object') throw new Error('Home did not bind');
+    const homeUrl = `http://127.0.0.1:${address.port}`;
+    const proxy = await startHttpRequestRecordingProxy({
+      targetBaseUrl: homeUrl,
+      ...(rewrite ? { rewriteResponseBody: { when: () => true, rewrite: (_request, body) => body } } : {}),
+    });
+    try {
+      const direct = await fetch(`${homeUrl}/v1/features`);
+      const viaProxy = await fetch(`${proxy.baseUrl}/v1/features`);
+      expect(await direct.json()).toEqual({ enabled: true });
+      expect(await viaProxy.json()).toEqual({ enabled: true });
+      expect(direct.headers.get('keep-alive')).toBe(`timeout=${SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 / 1000}`);
+      expect(viaProxy.headers.get('keep-alive')).toBe(`timeout=${createServer().keepAliveTimeout / 1000}`);
+    } finally {
+      await proxy.stop();
+      await closeServer(home);
+    }
+  });
+
+  it.each(['br', 'gzip'])('captures decoded %s response text while forwarding its encoded bytes', async (encoding) => {
+    const payload = { message: 'Captured response: 😀 '.repeat(128) };
+    const text = JSON.stringify(payload);
+    const encoded = encoding === 'br' ? brotliCompressSync(text) : gzipSync(text);
+    const target = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': encoding,
+        'content-length': encoded.length });
+      res.end(encoded);
+    });
+    await listen(target);
+    const address = target.address();
+    if (!address || typeof address !== 'object') throw new Error('target server did not bind');
+    const proxy = await startHttpRequestRecordingProxy({
+      targetBaseUrl: `http://127.0.0.1:${address.port}`, captureResponseBody: true,
+    });
+    try {
+      const response = await fetch(`${proxy.baseUrl}/v3/automations/query`, {
+        headers: { 'accept-encoding': encoding },
+      });
+      expect(response.headers.get('content-encoding')).toBe(encoding);
+      expect(await response.json()).toEqual(payload);
+      const entry = proxy.entries()[0];
+      expect(entry).toMatchObject({ responseBodyWireBytes: encoded.length, responseContentEncoding: encoding,
+        responseBody: { complete: true, truncated: false } });
+      expect(JSON.parse(entry!.responseBody!.text)).toEqual(payload);
+    } finally {
+      await proxy.stop();
+      await closeServer(target);
+    }
+  });
+
+  it('keeps the existing capture bound after decompression without truncating the forwarded response', async () => {
+    const text = 'x'.repeat(RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES + 1);
+    const encoded = gzipSync(text);
+    const target = createServer((_req, res) => {
+      res.writeHead(200, { 'content-encoding': 'gzip', 'content-length': encoded.length });
+      res.end(encoded);
+    });
+    await listen(target);
+    const address = target.address();
+    if (!address || typeof address !== 'object') throw new Error('target server did not bind');
+    const proxy = await startHttpRequestRecordingProxy({
+      targetBaseUrl: `http://127.0.0.1:${address.port}`, captureResponseBody: true,
+    });
+    try {
+      const response = await fetch(`${proxy.baseUrl}/expanded`);
+      expect((await response.text()) === text).toBe(true);
+      expect(proxy.entries()[0]).toMatchObject({ responseBodyWireBytes: encoded.length,
+        responseBody: { complete: false, truncated: true, text: '' }, error: expect.any(String) });
+    } finally {
+      await proxy.stop();
+      await closeServer(target);
+    }
+  });
+
   it('can expose an HTTP target through HTTPS trusted by only the supplied fixture CA', async () => {
     const target = createServer((req, res) => {
       req.resume();
@@ -95,9 +178,12 @@ describe('startHttpRequestRecordingProxy', () => {
     await listen(target);
     const targetAddress = target.address();
     if (!targetAddress || typeof targetAddress !== 'object') throw new Error('target server did not bind');
-    const tls = await createEphemeralTlsServerFixture();
+    const host = Object.values(networkInterfaces()).flat().find(address => address?.family === 'IPv4' && !address.internal)?.address;
+    if (!host) throw new Error('Guest Home TLS test requires a non-loopback IPv4 interface');
+    const tls = await createEphemeralTlsServerFixture({ additionalIpAddresses: [host] });
     const proxy = await startHttpRequestRecordingProxy({
       targetBaseUrl: `http://127.0.0.1:${targetAddress.port}`,
+      listenHost: host,
       tls: {
         key: await readFile(tls.privateKeyPath),
         cert: await readFile(tls.leafCertificatePath),
@@ -119,7 +205,7 @@ describe('startHttpRequestRecordingProxy', () => {
         request.end();
       });
       expect(payload).toBe('secure ingress');
-      expect(proxy.baseUrl).toMatch(/^https:\/\/127\.0\.0\.1:/u);
+      expect(new URL(proxy.baseUrl).hostname).toBe(host);
     } finally {
       await proxy.stop().catch(() => {});
       await tls.cleanup();
@@ -200,7 +286,7 @@ describe('startHttpRequestRecordingProxy', () => {
     }
   });
 
-  it('forwards a rewritten response body for eligible requests while recording the genuine upstream bytes', async () => {
+  it.each([undefined, 409])('forwards a rewritten response with status %s while recording the genuine upstream bytes', async (statusCode) => {
     const target = createServer((req, res) => {
       req.resume();
       req.once('end', () => {
@@ -216,6 +302,7 @@ describe('startHttpRequestRecordingProxy', () => {
       targetBaseUrl: `http://127.0.0.1:${targetAddress.port}`,
       captureResponseBody: true,
       rewriteResponseBody: {
+        ...(statusCode === undefined ? {} : { statusCode }),
         when: (request) => {
           eligible.push(request.path);
           return request.path === '/forged';
@@ -227,14 +314,17 @@ describe('startHttpRequestRecordingProxy', () => {
 
     try {
       const forged = await fetch(`${proxy.baseUrl}/forged`);
+      expect(forged.status).toBe(statusCode ?? 200);
       expect(await forged.json()).toEqual({ path: '/forged', origin: 'forged' });
       const passthrough = await fetch(`${proxy.baseUrl}/untouched`);
+      expect(passthrough.status).toBe(200);
       expect(await passthrough.json()).toEqual({ path: '/untouched', origin: 'genuine' });
 
       // Eligibility is decided from the request, before anything is forwarded, so an
       // ineligible request is never buffered.
       expect(eligible).toEqual(['/forged', '/untouched']);
       const recorded = proxy.entries();
+      expect(recorded[0]?.statusCode).toBe(200);
       expect(recorded.map((entry) => entry.path)).toEqual(['/forged', '/untouched']);
       expect(JSON.parse(recorded[0]!.responseBody!.text)).toEqual({ path: '/forged', origin: 'genuine' });
       expect(JSON.parse(recorded[1]!.responseBody!.text)).toEqual({ path: '/untouched', origin: 'genuine' });
@@ -366,6 +456,31 @@ describe('startHttpRequestRecordingProxy', () => {
     } finally {
       releaseResponse();
       await proxy.stop().catch(() => {});
+      await closeServer(target);
+    }
+  });
+
+  it('logs the route without the query when a response hook fails', async () => {
+    const target = createServer((_req, res) => { res.end('upstream response'); });
+    await listen(target);
+    const targetAddress = target.address();
+    if (!targetAddress || typeof targetAddress !== 'object') throw new Error('target server did not bind');
+
+    const proxy = await startHttpRequestRecordingProxy({
+      targetBaseUrl: `http://127.0.0.1:${targetAddress.port}`,
+      beforeForwardResponse: () => { throw new Error('fixture rejected response'); },
+    });
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await fetch(`${proxy.baseUrl}/callback?sample=1`);
+      expect(response.status).toBe(502);
+      await response.text();
+      expect(errorLog).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        path: '/callback', message: 'fixture rejected response',
+      }));
+    } finally {
+      errorLog.mockRestore();
+      await proxy.stop();
       await closeServer(target);
     }
   });

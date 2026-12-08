@@ -127,6 +127,14 @@ export type PluginReactNativeBundleCache = Readonly<{
         files?: readonly PluginReactNativeCachedArtifactFile[];
     }>, writeFence?: PluginReactNativeBundleCacheWriteFence) => PluginReactNativeBundleCachePutResult;
     readInstalledArtifact: (identity: PluginReactNativeBundleCacheIdentity | Pick<PluginReactNativeBundleCacheIdentity, 'artifactDigest'>, accountScope?: ServerAccountScope) => PluginReactNativeCachedArtifact | null;
+    /**
+     * The installed entry's compiled program, compiled from its retained bytes on
+     * first use and released with them. Null when the digest is not installed.
+     */
+    readInstalledProgram: <TProgram>(
+        identity: Pick<PluginReactNativeBundleCacheIdentity, 'artifactDigest'>,
+        compile: (bytes: Uint8Array) => TProgram,
+    ) => TProgram | null;
     readPersistentArtifact: (
         identity: PluginReactNativePersistentArtifactIdentity,
     ) => Promise<PluginReactNativePersistentArtifactRecord | null>;
@@ -152,9 +160,9 @@ export type PluginReactNativeBundleCache = Readonly<{
     }>) => PluginReactNativePersistentAccountOperation | null;
     retireAccount: (scope: ServerAccountScope) => Promise<void>;
     /**
-     * Reconciles the process-local executable cache with every active scoped
-     * projection source. A cache identity remains reusable until its last
-     * current source withdraws it.
+     * Reconciles the process-local executable cache with the projection owner's
+     * active and retained identities. A cache identity remains reusable until
+     * that owner releases it (Artifact changed, plugin disabled, Account retired).
      */
     reconcileActiveProjectionIdentities: (
         identities: readonly PluginReactNativeBundleCacheIdentity[],
@@ -174,6 +182,40 @@ function cloneCachedArtifactFiles(
         byteSize: file.byteSize,
         bytes: cloneBytes(file.bytes),
     }));
+}
+
+/**
+ * The hot entry is one of its file set's files: the Artifact lease hands over the entry file's own
+ * bytes. When the entry views exactly those bytes, keep one private copy, since the cache never hands
+ * out its own arrays (reads clone). Comparing contents instead would cost an interpreted pass per byte.
+ */
+function retainedEntryBytes(bytes: Uint8Array, input: readonly PluginReactNativeCachedArtifactFile[] | undefined,
+    files: readonly PluginReactNativeCachedArtifactFile[] | undefined, entryRelativePath: string | undefined): Uint8Array {
+    const index = entryRelativePath && input ? input.findIndex((file) => file.relativePath === entryRelativePath) : -1;
+    const source = index >= 0 ? input![index]!.bytes : undefined;
+    return source && files && source.buffer === bytes.buffer && source.byteOffset === bytes.byteOffset
+        && source.byteLength === bytes.byteLength ? files[index]!.bytes : cloneBytes(bytes);
+}
+
+function isSameInstalledArtifact(
+    installed: PluginReactNativeCachedArtifact,
+    entry: Readonly<{
+        identity: PluginReactNativeBundleCacheIdentity;
+        format: PluginReactNativeBundleArtifactFormat;
+        entryRelativePath?: string;
+        files?: readonly PluginReactNativeCachedArtifactFile[];
+    }>,
+): boolean {
+    const a = installed.identity;
+    const b = entry.identity;
+    return a.pluginId === b.pluginId
+        && a.contributionId === b.contributionId
+        && a.artifactId === b.artifactId
+        && a.artifactDigest === b.artifactDigest
+        && a.platform === b.platform
+        && installed.format === entry.format
+        && installed.entryRelativePath === entry.entryRelativePath
+        && (installed.files === undefined) === (entry.files === undefined);
 }
 
 function clonePersistentArtifactRecord(
@@ -521,7 +563,15 @@ export function createPluginReactNativeBundleCache(
         onDiagnostic: options.onPersistentCacheDiagnostic,
     });
     const hotEntryAccountScopes = new Map<string, string>();
+    // One compiled program per installed digest. Only the single installed
+    // loader backend compiles, so the slot holds that backend's program type.
+    const programs = new Map<string, unknown>();
     const activeProjectionKeys = new Set<string>();
+    const deleteEntry = (key: string): void => {
+        entries.delete(key);
+        hotEntryAccountScopes.delete(key);
+        programs.delete(key);
+    };
     // Before the reconciler observes its first complete source union, the
     // incumbent Artifact path may still be writing bytes for the mount which
     // is about to register that union. Afterwards, this existing set is the
@@ -552,11 +602,8 @@ export function createPluginReactNativeBundleCache(
             for (const key of nextKeys) activeProjectionKeys.add(key);
         }
 
-        for (const [key, entry] of entries.entries()) {
-            if (!activeProjectionKeys.has(key)) {
-                entries.delete(key);
-                hotEntryAccountScopes.delete(key);
-            }
+        for (const key of [...entries.keys()]) {
+            if (!activeProjectionKeys.has(key)) deleteEntry(key);
         }
     }
 
@@ -564,8 +611,7 @@ export function createPluginReactNativeBundleCache(
         const key = accountScopeKey(scope);
         for (const [cacheKey, entryScope] of hotEntryAccountScopes.entries()) {
             if (entryScope !== key) continue;
-            entries.delete(cacheKey);
-            hotEntryAccountScopes.delete(cacheKey);
+            deleteEntry(cacheKey);
         }
     }
 
@@ -585,8 +631,7 @@ export function createPluginReactNativeBundleCache(
     ): Promise<void> {
         const key = derivePluginReactNativeBundleCacheKey(identity);
         if (isCurrent() && hotEntryAccountScopes.get(key) === accountScopeKey(identity.accountScope)) {
-            entries.delete(key);
-            hotEntryAccountScopes.delete(key);
+            deleteEntry(key);
         }
         await persistentCustody.removePersistentArtifact(identity, isCurrent);
     }
@@ -621,13 +666,22 @@ export function createPluginReactNativeBundleCache(
                     });
                 }
             }
+            const installed = entries.get(cacheKey);
+            if (installed && isSameInstalledArtifact(installed, entry)
+                && hotEntryAccountScopes.get(cacheKey) === (entry.accountScope ? accountScopeKey(entry.accountScope) : undefined)) {
+                // The digest keys the exact file graph: re-acquiring the same lease (every Session open/leave
+                // remounts its surfaces) is not a new install, so it copies and compares no bytes.
+                return Object.freeze({ ok: true, cacheKey });
+            }
+            const files = entry.files ? cloneCachedArtifactFiles(entry.files) : undefined;
+            programs.delete(cacheKey);
             entries.set(cacheKey, Object.freeze({
                 identity: entry.identity,
                 cacheKey,
-                bytes: cloneBytes(entry.bytes),
+                bytes: retainedEntryBytes(entry.bytes, entry.files, files, entry.entryRelativePath),
                 format: entry.format,
                 ...(entry.entryRelativePath ? { entryRelativePath: entry.entryRelativePath } : {}),
-                ...(entry.files ? { files: cloneCachedArtifactFiles(entry.files) } : {}),
+                ...(files ? { files } : {}),
             }));
             if (entry.accountScope) {
                 hotEntryAccountScopes.set(cacheKey, accountScopeKey(entry.accountScope));
@@ -649,6 +703,18 @@ export function createPluginReactNativeBundleCache(
                 })
                 : null;
         },
+        readInstalledProgram: <TProgram>(
+            identity: Pick<PluginReactNativeBundleCacheIdentity, 'artifactDigest'>,
+            compile: (bytes: Uint8Array) => TProgram,
+        ): TProgram | null => {
+            const key = derivePluginReactNativeBundleCacheKey(identity);
+            const entry = entries.get(key);
+            if (!entry) return null;
+            if (programs.has(key)) return programs.get(key) as TProgram;
+            const program = compile(entry.bytes);
+            if (entries.get(key) === entry) programs.set(key, program);
+            return program;
+        },
         readPersistentArtifact: async (identity) => {
             const operation = persistentCustody.capturePersistentAccountOperation({
                 scope: identity.accountScope,
@@ -656,10 +722,10 @@ export function createPluginReactNativeBundleCache(
             });
             if (!operation) return null;
             try {
-                // Custody returns detached bytes and keeps the same Account
-                // generation captured across the asynchronous integrity work.
+                // Custody returns already-admitted detached bytes. Match the
+                // requested privacy partition without rehashing internal data.
                 const record = await operation.readPersistentArtifact(identity) as PluginReactNativePersistentArtifactRecord | null;
-                if (!record || !await persistentRecordHasValidIntegrity(record, identity)) {
+                if (!record || !persistentIdentityMatches(record.persistentIdentity, identity)) {
                     if (record) await operation.removePersistentArtifact(identity);
                     return null;
                 }

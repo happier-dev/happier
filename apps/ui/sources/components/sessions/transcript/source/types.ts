@@ -1,8 +1,13 @@
+import type { TranscriptEventEmphasisByMessageId } from '@/sync/domains/session/input/transcriptEventEmphasis';
+import type { SessionToolOutputRead, SessionToolOutputReadTarget } from '@/sync/api/session/sessionToolOutput';
 import type { Message, TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
+import type { MessagesByRefsSelectorOptions } from '@/sync/store/messageSelection';
 import type { ReducerState } from '@happier-dev/session-core/reducer';
 import type { AgentState, Metadata } from '@happier-dev/session-core/state';
 import type { SessionPendingRequestLists } from '@happier-dev/session-core/pending';
-import type { SessionAwarenessProjectionV1, SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol';
+import type { SessionAwarenessProjectionV1} from '@happier-dev/protocol/sessions/awareness/projectionV1';
+import type { SessionPermissionRespondRpcParamsV1, SessionUserActionResponseRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -23,7 +28,10 @@ export type SessionTranscriptSubmitOptions = Pick<NonNullable<Parameters<typeof 
 export type SessionRequestReadOutcome = 'pending' | 'settled';
 export type SessionTranscriptActions = Readonly<{
     respondToPermission(params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>): Promise<void>;
-    answerUserAction(params: Pick<SessionPermissionRespondRpcParamsV1, 'id'> & Required<Pick<SessionPermissionRespondRpcParamsV1, 'answers'>>): Promise<void>;
+    answerUserAction(params: Pick<SessionUserActionResponseRpcParamsV1, 'id' | 'turnId' | 'requestCreatedAt'> & (
+        | (Pick<SessionUserActionResponseRpcParamsV1, 'answerDetails'> & Required<Pick<SessionUserActionResponseRpcParamsV1, 'answers'>> & { decision?: never })
+        | { decision: 'reject'; answers?: never }
+    )): Promise<void>;
     abort(): Promise<void>;
     /**
      * Reads the exact Session on its own Home and says whether the request is still waiting for an answer
@@ -43,18 +51,27 @@ export type SessionTranscriptSource = Readonly<{
     useMessageIdsOldestFirst(): readonly string[];
     /** Structure consumers leave streaming text to the rendered row subscriptions. */
     useMessagesById(options?: Readonly<{ textUpdates?: boolean }>): Readonly<Record<string, Message>>;
+    /** Undefined when this source uses a different transcript projection (retained or read-only history). */
+    useHasWorkflowPrompt?(): boolean | undefined;
+    useEventEmphasis?(ids: readonly string[] | null, active: boolean): TranscriptEventEmphasisByMessageId | undefined;
     useMessage(messageId: string): Message | null;
-    useMessagesByIds(ids: readonly string[]): readonly (Message | null)[];
+    /** `retain` keeps a held message across a change this reader does not present (see `createMessagesByRefsSelector`). */
+    useMessagesByIds(ids: readonly string[], options?: MessagesByRefsSelectorOptions): readonly (Message | null)[];
     useReducerState(options?: Readonly<{ textUpdates?: boolean }>): ReducerState | null;
     useAwareness(): SessionAwarenessProjectionV1 | null;
     /** Runtime observation time for offline labels; static datasets have no runtime. */
-    useRuntimeLastObservedAt(): number | null;
+    useRuntimeLastObservedAt(enabled?: boolean): number | null;
     useMetadata(): Metadata | null;
     useAgentState(): AgentState | null;
+    useAgentStateSelection<T>(select: (agentState: AgentState | null) => T): T;
+    useArchivedAt?(): number | null;
+    useSessionTurns?(): readonly SessionTurnV1[] | null;
     useWorkspacePath(): string | null;
     useForkSupportSource(): SessionForkSupportSource | null;
     useAuthorship(): Readonly<{ viewerScope: ServerAccountScope | null; hasOtherNamedCollaborator: boolean }>;
     usePendingRequests(): SessionPendingRequestLists;
+    /** Narrow subscription for one pending permission request; returns null when absent or not requested. */
+    usePendingPermissionRequest?(requestId: string | null): SessionPendingRequestLists['permissionRequests'][number] | null;
     useConnectionState(): 'live' | 'connecting' | 'offline' | 'static';
     history: Readonly<{
         useState(): TranscriptHistoryState;
@@ -63,6 +80,7 @@ export type SessionTranscriptSource = Readonly<{
         loadFindPage?: ((direction: 'older' | 'newer', options?: Parameters<typeof sync.loadOlderMessages>[1]) => Promise<TranscriptOlderPageLoadResult>) | null;
         loadTargetWindow: ((target: TranscriptTargetWindowRequest, options?: Parameters<typeof sync.loadTargetWindowMessages>[2]) => ReturnType<typeof sync.loadTargetWindowMessages>) | null;
     }>;
+    loadToolOutput?: (target: SessionToolOutputReadTarget) => Promise<SessionToolOutputRead>;
     loadSidechain: ((sidechainId: string) => ReturnType<typeof sync.ensureSidechainMessagesLoaded>) | null;
     navigate: ((href: string) => void) | null;
     actions: SessionTranscriptActions | null;

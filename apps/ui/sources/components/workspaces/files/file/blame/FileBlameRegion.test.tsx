@@ -102,6 +102,33 @@ describe('useFileBlameRegion', () => {
     expect(setDecorations).toHaveBeenLastCalledWith('blame', []);
     expect(unsubscribe).toHaveBeenCalled();
   });
+  it('does not allocate a lookup entry for each of 4096 lines in one committed range', async () => {
+    blame.mockResolvedValue({ ...committed, ranges: [{ startLine: 1, lineCount: 4096, commitIndex: 0 }] });
+    const insert = Map.prototype.set;
+    let lookupEntries = 0;
+    const spy = vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, key, value) {
+      if (typeof key === 'number' && value && typeof value === 'object' && 'run' in value && 'start' in value) lookupEntries++;
+      return insert.call(this, key, value);
+    });
+    try {
+      const hook = await renderHook(() => useFileBlameRegion({
+        ...input, content: { ...input.content!, text: 'one\n'.repeat(4096) },
+      }));
+      const render = hook.getCurrent().renderLeadingLane!;
+      expect(render).toBeDefined();
+      for (const [number, start] of [[1, true], [4096, false]] as const) {
+        expect((render(line(number)) as React.ReactElement).props).toMatchObject({
+          line: { start, run: { startLine: 1, lineCount: 4096 } },
+        });
+      }
+      expect((render(line(4097)) as React.ReactElement).props).toMatchObject({ line: null });
+      expect(blame).toHaveBeenCalledTimes(1);
+      expect(lookupEntries).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('adds no column and asks nothing while blame is off', async () => {
     const hook = await renderHook(() =>
       useFileBlameRegion({ ...input, enabled: false }),

@@ -1,15 +1,25 @@
-import fastify, { errorCodes, type FastifyBodyParser, type FastifyInstance } from "fastify";
+import { REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { errorCodes, type FastifyBodyParser, type FastifyInstance } from "fastify";
 import type { FastifyCorsOptions } from "@fastify/cors";
+import { billingRoutes } from "@/app/billing/registerBillingRoutes";
+import { SERVER_CONFIG } from "@happier-dev/protocol/serverConfig/registry";
+import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { CHANGES_AFTER_CURSOR_HTTP_HEADER } from '@happier-dev/protocol/changes';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import {
+    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
+} from '@happier-dev/protocol/actions/externalActionApi';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
-import { log, logger } from "@/utils/logging/log";
+import { log } from "@/utils/logging/log";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { onShutdown } from "@/utils/process/shutdown";
 import { Fastify } from "./types";
+import { installHomeIrohIngress } from './irohIngress';
 import { registerEphemeralRunnerRoutes } from "@/app/ephemeralRunner/routes";
 import { authRoutes } from "./routes/auth/authRoutes";
 import { pushRoutes } from "./routes/push/pushRoutes";
@@ -19,6 +29,7 @@ import { connectRoutes } from "./routes/connect/connectRoutes";
 import { accountRoutes } from "./routes/account/accountRoutes";
 import { registerAccountPublicProfileRoutes } from "./routes/account/registerAccountPublicProfileRoutes";
 import { registerPublicProfileReadRoutes } from "./routes/account/registerPublicProfileReadRoutes";
+import { registerCommunityIndexRoutes } from "./routes/communityIndex/registerCommunityIndexRoutes";
 import { homeGovernanceRoutes } from "./routes/home/homeGovernanceRoutes";
 import { registerHomeIdentityRoutes } from "./routes/home/homeIdentityRoutes";
 import { changesRoutes } from "./routes/changes/changesRoutes";
@@ -27,8 +38,20 @@ import { machinesRoutes } from "./routes/machines/machinesRoutes";
 import { devRoutes } from "./routes/dev/devRoutes";
 import { versionRoutes } from "./routes/version/versionRoutes";
 import { voiceRoutes } from "./routes/voice/voiceRoutes";
+import { startVoiceBridgeInternalApi } from "./voiceBridgeInternalApi";
+import { startHostedVoiceLeaseSweeper } from "@/app/voice/hostedVoiceLeaseSweeper";
 import { artifactsRoutes } from "./routes/artifacts/artifactsRoutes";
+import { registerReportRoutes } from "@/app/reports/registerReportRoutes";
+import { registerGrowthMediaDeliveryRoute } from "./routes/growthMediaDelivery";
+import { growthPlacementRoutes } from "./routes/growthPlacementRoutes";
+import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudScheduledSocialPostRoutes';
+import { startHostedGrowthMediaDelivery } from "@/app/growth/hostedGrowthMediaDelivery";
 import { projectSourceRoutes } from "./routes/projects/projectSourceRoutes";
+import { registerDeploymentRoutes } from "./routes/deployments/deploymentRoutes";
+import { registerBackupVaultRoutes } from "@/app/backupVault/routes";
+import { registerHomeEconomicsRoutes } from '@/app/economics/homeEconomicsRoutes';
+import { registerProviderOfferRoutes } from '@/app/providerOffers/providerOfferRoutes';
+import { registerHostedAnalyticsRoutes } from "./routes/deployments/hostedAnalyticsRoutes";
 import { accessKeysRoutes } from "./routes/accessKeys/accessKeysRoutes";
 import { enableMonitoring } from "./utils/enableMonitoring";
 import { enableErrorHandlers } from "./utils/enableErrorHandlers";
@@ -38,18 +61,22 @@ import { enableOptionalStatics } from "./utils/enableOptionalStatics";
 import { userRoutes } from "./routes/user/userRoutes";
 import { feedRoutes } from "./routes/feed/feedRoutes";
 import { kvRoutes } from "./routes/kv/kvRoutes";
+import { taskRoutes } from './routes/todos/taskRoutes';
 import { publicShareRoutes } from "./routes/share/publicShareRoutes";
 import { featuresRoutes } from "./routes/features/featuresRoutes";
 import { sessionPendingRoutes } from "./routes/session/pendingRoutes";
 import { bugReportDiagnosticsRoutes } from "./routes/diagnostics/bugReportDiagnosticsRoutes";
 import { automationRoutes } from "./routes/automations/automationRoutes";
-import { resolveApiRateLimitPluginOptions, resolveApiTrustProxy } from "./utils/apiRateLimitPolicy";
+import { resolveApiRateLimitPluginOptions } from "./utils/apiRateLimitPolicy";
+import { createApiServer } from './apiServer';
 import { enableApiCompression } from "./utils/enableApiCompression";
 import { liveActivityTargetsRoutes } from "./routes/activity/liveActivityTargetsRoutes";
 import { liveActivityRemoteUpdateRoutes } from "./routes/activity/liveActivityRemoteUpdateRoutes";
 import { liveActivityHostedRelayRoutes } from "./routes/activity/liveActivityHostedRelayRoutes";
 import { registerPeerMediationGrantRoutes } from "./routes/machines/peer/mediation/registerPeerMediationGrantRoutes";
 import { registerReviewCommentRoutes } from "@/app/reviews/comments/routes";
+import { registerReviewReadRoutes } from "@/app/reviews/readRoutes";
+import { registerReviewHumanRoutes } from "@/app/reviews/reviewHumanRoutes";
 import { registerPluginPermissionGrantRoutes } from "@/app/plugins/permissions/routes";
 import { registerPluginAvailabilityRoutes } from "@/app/plugins/availability/routes";
 import { pluginDataRoutes } from "./routes/plugins/data/pluginDataRoutes";
@@ -62,19 +89,22 @@ import { V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER } from "@/app/session/list
 import { startAutomationReplyHandoffWorker } from "@/app/automations/automationReplyHandoffWorker";
 import { startAutomationScheduleWorker } from "@/app/automations/automationScheduleWorker";
 import { registerExternalActionRoutes } from "./routes/actions/registerExternalActionRoutes";
+import { registerRemoteMcpRoutes } from "./routes/mcp/registerRemoteMcpRoutes";
 import { registerExternalProviderApiRoutes } from "./routes/providers/registerExternalProviderApiRoutes";
 import { registerTeamInvitationRoutes } from "@/app/teams/invitations/registerTeamInvitationRoutes";
 import { registerTeamGroupRoutes } from "@/app/teams/groups/registerTeamGroupRoutes";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { registerTeamDirectoryRoutes } from "@/app/teams/directory/registerTeamDirectoryRoutes";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
-import { registerManagedGitHubAppRoutes } from "@/app/integrations/github/githubManagedAppRoutes";
+import { registerGitHubAppCloneSourcesRoute, registerManagedGitHubAppRoutes } from "@/app/integrations/github/githubManagedAppRoutes";
+import { registerGitHubAppCloneCredentialRoute } from "@/app/integrations/github/githubAppCloneCredentialRoute";
 import { resolveJoinScreenHomeIdentity } from "@/app/teams/invitations/joinScreenHome";
 import { registerAuthEmailApplicationLinkTarget, resolveAuthEmailReadiness } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { createHomeAuthEmailDelivery, createHomeMailLinkTargetResolver } from "@/app/auth/email/homeAuthEmailDelivery";
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { readHomeConfigEnv, readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
 import { registerHomeSettingsRoutes } from "./routes/home/homeSettingsRoutes";
+import { registerHomePlanEditorRoutes } from "@/app/plans/registerHomePlanEditorRoutes";
 import { registerHomeRetentionRoutes } from "./routes/home/homeRetentionRoutes";
 import { registerHomeReachabilityRoutes } from "./routes/home/homeReachabilityRoutes";
 import { startHomeSearchLifecycle, type HomeSearchLifecycle } from "@/app/search/homeSearchLifecycle";
@@ -86,6 +116,9 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { db } from "@/storage/db";
 import { readHomeSearchVisibleSessionConstraints } from '@/app/search/readHomeSearchVisibleSessionConstraints';
 import type { Tx } from '@/storage/inTx';
+import { authorizeSharedInstallationV1 } from "@/app/plugins/webhooks/sharedInstallationAuthorization";
+import { registerSlackSharedInstallationOAuthRoutes } from "./routes/plugins/webhooks/registerSlackSharedInstallationOAuthRoutes";
+import { registerDiscordSharedInstallationOAuthRoutes } from "./routes/plugins/webhooks/registerDiscordSharedInstallationOAuthRoutes";
 import type { HomeConnectionDescriptorContinuityStore } from '@/app/features/homeConnectionDescriptorContinuity';
 import type { ResolveAuthEmailApplicationLinkTarget } from '@/app/auth/email/nativeAuthEmailOperations';
 import { readHomeConnectionDescriptor, readPreparedHomeCredentialDestination } from '@/app/features/homeConnectionDescriptorPublication';
@@ -95,21 +128,39 @@ export function resolveApiListenHost(env: Record<string, string | undefined>): s
     return host.length > 0 ? host : '0.0.0.0';
 }
 
-export const DEFAULT_API_CORS_MAX_AGE_SECONDS = 600;
+export const DEFAULT_API_CORS_MAX_AGE_SECONDS = SERVER_CONFIG.HAPPIER_API_CORS_MAX_AGE_SECONDS.default;
 export const API_CORS_ALLOWED_HEADERS = [
+    CHANGES_AFTER_CURSOR_HTTP_HEADER,
+    'accept', // Parameterized media offers can exceed the CORS safelist limit.
     'authorization',
     'content-type',
+    'x-happier-request-purpose',
+    REQUEST_ORIGIN_HEADER,
     AUTHORITY_CEILING_HEADER_V1,
+    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
     'idempotency-key',
     'if-none-match',
     V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER,
     SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
+    'mcp-protocol-version',
+    'mcp-session-id',
 ];
 export const API_CORS_EXPOSED_HEADERS = [
+    ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER,
+    ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER,
+    CHANGES_AFTER_CURSOR_HTTP_HEADER,
     'server-timing',
     'x-happier-retry-reason',
+    'x-happier-sql-stats',
+    'x-happier-sql-n1',
     'etag',
+    'mcp-protocol-version',
+    'mcp-session-id',
+    'www-authenticate',
 ];
 
 export function createApiCorsOptions(env: Record<string, string | undefined>): FastifyCorsOptions {
@@ -158,6 +209,8 @@ export function enableContentTypeParsers(
 }
 
 export function registerApiRoutes(typed: Fastify, params: Readonly<{
+    voiceBridgeCallbacksReady?: () => boolean;
+    onHostedVoiceLeaseCommitted?: () => void;
     resolveHomeSearchCapability?: () => ReturnType<HomeSearchLifecycle['capability']> | undefined;
     homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
     authEmailDelivery?: AuthEmailDelivery;
@@ -210,18 +263,31 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerDiscussionRoutes(typed);
     registerEphemeralRunnerRoutes(typed);
     accountRoutes(typed);
+    billingRoutes(typed);
     registerAccountPublicProfileRoutes(typed);
     registerPublicProfileReadRoutes(typed);
+    registerCommunityIndexRoutes(typed);
     homeGovernanceRoutes(typed);
     registerHomeIdentityRoutes(typed);
     registerHomeSettingsRoutes(typed, { authEmailDelivery: authEmail.delivery });
+    registerHomePlanEditorRoutes(typed);
     registerHomeRetentionRoutes(typed);
     registerHomeReachabilityRoutes(typed);
+    registerHomeEconomicsRoutes(typed);
+    registerProviderOfferRoutes(typed);
     changesRoutes(typed);
     connectRoutes(typed);
     machinesRoutes(typed);
     artifactsRoutes(typed);
-    projectSourceRoutes(typed);
+    registerReportRoutes(typed);
+    growthPlacementRoutes(typed);
+    registerCloudScheduledSocialPostRoutes(typed);
+    const mediaDelivery = startHostedGrowthMediaDelivery();
+    registerGrowthMediaDeliveryRoute(typed, mediaDelivery.delivery);
+    projectSourceRoutes(typed, { resolveSetupLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget() });
+    registerDeploymentRoutes(typed);
+    registerBackupVaultRoutes(typed, { env: process.env });
+    registerHostedAnalyticsRoutes(typed);
     accessKeysRoutes(typed);
     devRoutes(typed);
     versionRoutes(typed);
@@ -231,10 +297,11 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     });
     bugReportDiagnosticsRoutes(typed);
     sessionPendingRoutes(typed);
-    voiceRoutes(typed);
+    voiceRoutes(typed, params.voiceBridgeCallbacksReady ?? (() => false), params.onHostedVoiceLeaseCommitted);
     userRoutes(typed);
     feedRoutes(typed);
     kvRoutes(typed);
+    taskRoutes(typed);
     publicShareRoutes(typed);
     automationRoutes(typed);
     liveActivityTargetsRoutes(typed);
@@ -246,13 +313,20 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerPluginAvailabilityRoutes(typed);
     pluginDataRoutes(typed);
     registerPluginWebhookDaemonRoutes(typed);
-    registerPluginWebhookEndpointRoutes(typed);
+    registerPluginWebhookEndpointRoutes(typed, undefined, process.env, {
+        authorizeSharedInstallation: authorizeSharedInstallationV1,
+    });
+    registerSlackSharedInstallationOAuthRoutes(typed);
+    registerDiscordSharedInstallationOAuthRoutes(typed);
     registerPluginWebhookIngressRoute(typed, {
         onCommittedWake: emitPluginWebhookDeliveryCommittedWakeV1,
     });
     registerExternalActionRoutes(typed);
+    registerRemoteMcpRoutes(typed);
     registerExternalProviderApiRoutes(typed);
     registerReviewCommentRoutes(typed);
+    registerReviewReadRoutes(typed);
+    registerReviewHumanRoutes(typed);
     // Team lifecycle, policy, and branding. These need no composed dependency:
     // the domain owns its own authorization, transaction, and media boundary, and
     // the single `teams` feature gate is applied inside the route module.
@@ -264,6 +338,8 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
         resolveMemberSignInLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget(),
     });
     registerManagedGitHubAppRoutes(typed);
+    registerGitHubAppCloneSourcesRoute(typed);
+    registerGitHubAppCloneCredentialRoute(typed);
     // Team membership and flat Groups. Like Team lifecycle they compose nothing
     // external: the membership owner holds the capability, owner-invariant, and
     // history decisions, and the Group owner holds the contribution union.
@@ -292,14 +368,10 @@ export async function startApi(params: Readonly<{
     log('Starting API...');
 
     // Start API
-    const trustProxy = resolveApiTrustProxy(process.env);
-    const app = fastify({
-        loggerInstance: logger,
-        bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
-        keepAliveTimeout: SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1,
-        forceCloseConnections: 'idle',
-        ...(typeof trustProxy !== "undefined" ? { trustProxy } : null),
-    });
+    const app = createApiServer();
+    let voiceBridgeInternalApi: Awaited<ReturnType<typeof startVoiceBridgeInternalApi>> = null;
+    let voiceLeaseSweeper: ReturnType<typeof startHostedVoiceLeaseSweeper> | undefined;
+    const irohIngress = installHomeIrohIngress(app);
     enableContentTypeParsers(app);
     await enableApiCompression(app);
     app.register(import('@fastify/cors'), createApiCorsOptions(process.env));
@@ -320,7 +392,7 @@ export async function startApi(params: Readonly<{
     // server HTTP routes can open PMS relay tunnels without a test-only seam.
     startSocket(typed);
 
-    // Home search construction is intentionally I/O-free. Opening and reconciliation start only after listen.
+    // Home search is I/O-free until an authenticated search demands its visible Session scopes.
     const homeSearchConfig = resolveHomeSearchRuntimeConfig(process.env);
     const homeSearch = homeSearchConfig
         ? startHomeSearchLifecycle({
@@ -333,6 +405,8 @@ export async function startApi(params: Readonly<{
 
     // Routes
     registerApiRoutes(typed, {
+        voiceBridgeCallbacksReady: () => voiceBridgeInternalApi?.server.listening === true,
+        onHostedVoiceLeaseCommitted: () => voiceLeaseSweeper?.wake(),
         resolveHomeSearchCapability: homeSearch ? () => homeSearch.capability() : undefined,
         homeConnectionDescriptorContinuityStore: params.homeConnectionDescriptorContinuityStore,
     });
@@ -346,16 +420,25 @@ export async function startApi(params: Readonly<{
 
     // Start HTTP 
     const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3005;
+    app.addHook('onClose', async () => {
+        await Promise.all([voiceBridgeInternalApi?.close(), voiceLeaseSweeper?.stop()]);
+    });
     await app.listen({ port, host: resolveApiListenHost(process.env) });
-    // Home search starts after the API is initialized and stops before the DB shutdown phase.
-    homeSearch?.start();
+    voiceLeaseSweeper = startHostedVoiceLeaseSweeper();
+    voiceBridgeInternalApi = await startVoiceBridgeInternalApi(process.env, voiceLeaseSweeper.wake).catch(() => {
+        log({ module: 'voice', level: 'warn' }, 'Voice bridge internal listener unavailable; ordinary HTTP remains available');
+        return null;
+    });
+    await irohIngress.listen().catch(() => {
+        log({ module: 'iroh', level: 'warn' }, 'Home Iroh ingress unavailable; ordinary HTTP remains available');
+    });
     const automationReplyHandoffWorker = startAutomationReplyHandoffWorker({
         dispatch: async (request) => await typed.forwardAutomationReplyHandoffToMachine(request),
     });
     onShutdown('automation-reply-handoff-worker', async () => {
         await automationReplyHandoffWorker.stop();
     });
-    const automationScheduleWorker = startAutomationScheduleWorker();
+    const automationScheduleWorker = startAutomationScheduleWorker(typed.machineDaemonPresence, typed.forwardRpcForUser);
     onShutdown('automation-schedule-worker', async () => {
         await automationScheduleWorker.stop();
     });

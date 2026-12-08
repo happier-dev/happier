@@ -1,11 +1,8 @@
 import { defineSettingsPage, settingsHosts } from '@/components/settings/catalog/settingDeclarations';
-import { LOCAL_SETTING_DEFINITIONS } from '@/sync/domains/settings/registry/local/localSettingDefinitions';
-import { AUTO_HIDE_DELAY_OPTIONS } from './desktopOverlayAutoHideDelayOptions';
-import { commitDesktopOverlayPlacement } from './desktopOverlayPlacement';
 import { desktopLoginStartBinding } from './desktopLoginStart';
+import { desktopWindowChromeBinding } from './desktopWindowChromeBinding';
+import { desktopCapturePreferenceBinding } from './desktopCapturePreferenceBinding';
 
-const placementSchema = LOCAL_SETTING_DEFINITIONS.desktopOverlayPlacementMode.schema;
-const anchorSchema = LOCAL_SETTING_DEFINITIONS.desktopOverlayAnchor.schema;
 
 /**
  * The searchable settings of the `desktop` page. Rows render their labels from these declarations.
@@ -14,6 +11,23 @@ const anchorSchema = LOCAL_SETTING_DEFINITIONS.desktopOverlayAnchor.schema;
 export const DESKTOP_SETTINGS = defineSettingsPage({
     pageId: 'desktop',
     sections: {
+        screenCapture: {
+            titleKey: 'screenCapture.settings.title',
+            host: settingsHosts.tauriDesktop,
+            settings: {
+                captureShortcut: { storage: desktopCapturePreferenceBinding('captureShortcut') },
+                instantWindowShortcut: { storage: desktopCapturePreferenceBinding('instantWindowShortcut') },
+                recordingShortcut: { storage: desktopCapturePreferenceBinding('recordingShortcut') },
+                captureSound: {},
+                captureIncludeWindowText: {},
+                captureIncludeWindowShadow: { storage: desktopCapturePreferenceBinding('includeWindowShadow') },
+                captureFolder: { storage: desktopCapturePreferenceBinding('libraryFolder') },
+            },
+        },
+        window: {
+            host: settingsHosts.desktop,
+            settings: { nativeTitleBar: { storage: desktopWindowChromeBinding } },
+        },
         startup: {
             titleKey: 'settingsDesktop.startupTitle',
             host: settingsHosts.desktop,
@@ -26,47 +40,19 @@ export const DESKTOP_SETTINGS = defineSettingsPage({
             host: settingsHosts.desktop,
             settings: {
                 enabled: {},
+                dock: {},
+                display: {},
+                idle: {},
                 visibilityMode: {},
-                showWhenRunning: {},
-                showWhenAttentionRequired: {},
-                showWhenReady: {},
+                notchConversationPresentation: {},
                 alwaysOnTop: {},
             },
         },
-        interaction: {
-            titleKey: 'settingsDesktop.overlay.interactionTitle',
+        windows: {
+            titleKey: 'settingsDesktop.windows.title',
             host: settingsHosts.desktop,
-            settings: {
-                autoHideEnabled: {},
-                autoHideDelay: {},
-            },
+            settings: { windowBotRail: {} },
         },
-        placement: {
-            titleKey: 'settingsDesktop.overlay.placementTitle',
-            host: settingsHosts.desktop,
-            settings: {
-                presentationMode: {},
-                placementMode: {
-                    storage: { scope: 'local', kind: 'localOwner', access: 'read_write', allowedValues: placementSchema.options,
-                        read: local => local.desktopOverlayPlacementMode,
-                        parse: value => { const parsed = placementSchema.safeParse(value); return parsed.success ? { success: true, value: parsed.data } : { success: false }; },
-                        commit: (_local, value, writeLocal) => commitDesktopOverlayPlacement({ kind: 'mode', value: placementSchema.parse(value) }, writeLocal) } },
-                anchorPreset: {
-                    storage: { scope: 'local', kind: 'localOwner', access: 'read_write', allowedValues: anchorSchema.options,
-                        read: local => local.desktopOverlayAnchor,
-                        parse: value => { const parsed = anchorSchema.safeParse(value); return parsed.success ? { success: true, value: parsed.data } : { success: false }; },
-                        commit: (_local, value, writeLocal) => commitDesktopOverlayPlacement({ kind: 'anchor', value: anchorSchema.parse(value) }, writeLocal) } },
-                resetPosition: {},
-                allowRepositioning: {},
-                lockPosition: {},
-            },
-        },
-        presentation: {
-            titleKey: 'settingsDesktop.overlay.presentationTitle',
-            host: settingsHosts.desktop,
-            settings: {
-                showPreviewText: {},
-            },
-        },
+
     },
 });

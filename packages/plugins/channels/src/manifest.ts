@@ -1,9 +1,15 @@
 import type {
+  DefinedPlugin,
+  DefinedPluginActionContracts,
   JsonValue,
   PluginInvocationContext,
-  TargetedContributionPointRef,
 } from '@happier-dev/plugin-sdk';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import type { DefinedContributionPointProtocolMap } from '@happier-dev/plugin-sdk/contributions';
+import { DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1, DiscussionReplyDestinationInputV1Schema,
+  DiscussionReplyDestinationResultV1Schema, NOTIFICATION_DESTINATION_INPUT_TYPE_V1,
+  NotificationDestinationSelectionV1Schema } from '@happier-dev/channels-protocol/v1';
+import { readConversationDiscussionReplyDestinationForInvocation } from './discussionReplyDestination.js';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import {
@@ -20,6 +26,8 @@ import {
 import {
   CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
+  ConversationProviderConnectionsInvalidatedV1JsonSchema,
   CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationProviderConnectionReadInputV1Schema,
@@ -28,8 +36,16 @@ import {
   ConversationProviderConnectionsListResultV1Schema,
   ConversationProviderObservationIngestInputV1Schema,
   SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
+  SESSION_PULL_REQUEST_LINKS_ACTION_ID_V1,
+  SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1,
   SessionPullRequestBindingInputV1Schema,
   SessionPullRequestBindingResultV1Schema,
+  SessionPullRequestLinksInputV1Schema,
+  SessionPullRequestLinksResultV1Schema,
+  SessionPullRequestRelationsInputV1Schema,
+  SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1,
+  SessionPullRequestWatchInputV1Schema,
+  SessionPullRequestWatchResultV1Schema,
 } from '@happier-dev/channels-protocol/v1';
 
 import { deliverConversationAutomationResultForInvocation } from './automationResultDelivery.js';
@@ -47,23 +63,26 @@ import {
 } from './collections.js';
 import { CONNECTIONS_RESOURCE_RUNTIME } from './connectionsResource.js';
 import {
-  acceptConversationStreamBaselineForInvocation,
+  dismissConversationStreamNoticeForInvocation,
   createConversationProviderObservationIngestHandler,
   retryConversationIngressForInvocation,
 } from './ingress.js';
 import {
-  abandonConversationConnectionForInvocation,
-  acceptConversationSessionProjectionBaselineForInvocation,
+  dismissConversationSessionProjectionNoticeForInvocation,
   createConversationBindingForInvocation,
   createConversationConnectionForInvocation,
   manageSessionPullRequestBindingForInvocation,
+  observeSessionPullRequestBindingAction,
   createConversationPairingManagementHandlers,
   createConversationPairingManagerForActivation,
   deleteConversationBindingForInvocation,
   deleteConversationConnectionForInvocation,
   prepareConversationConnectionForInvocation,
   remediateConversationConnectionSetupForInvocation,
+  CONVERSATION_BINDING_BATCH_READ_ACTION_ID,
+  CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA,
   readConversationBindingForInvocation,
+  readConversationBindingsBatchForInvocation,
   reportConversationTransportFactForInvocation,
   resolveConversationBindingForInvocation,
   resolveConversationDeliveryForInvocation,
@@ -89,6 +108,7 @@ import {
 } from './transcriptActivitiesResource.js';
 import {
   SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME,
+  SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME,
   SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME,
   SESSION_CONVERSATIONS_RESOURCE_RUNTIME,
 } from './sessionConversationsResource.js';
@@ -103,6 +123,7 @@ import {
   CHANNELS_SESSION_COMPOSER_CONTROL_ID,
   CHANNELS_SESSION_COMPOSER_STATE_RESOURCE_ID,
   CHANNELS_SESSION_CONVERSATIONS_HEADER_ACTION_ID,
+  CHANNELS_SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_ID,
   CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID,
   CHANNELS_SESSION_CONVERSATIONS_VIEW_ID,
   CHANNELS_SESSION_CONVERSATIONS_WIDGET_ID,
@@ -112,9 +133,17 @@ import {
   CHANNELS_HOME_WIDGET_ID,
   CHANNELS_PAGE_VIEW_ID,
 } from './sessionSurfaceIds.js';
-import { CHANNELS_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
+import { CHANNELS_UI_TRANSLATION_BUNDLES, CHANNELS_UI_TRANSLATION_RESOURCES } from './ui/translations.js';
+import { manageSessionPullRequestWatchForInvocation, observeSessionPullRequestWatchAction,
+  SESSION_PULL_REQUEST_WATCH_ACCOUNT_EXECUTION_V1 } from './sessionPullRequestWatch.js';
+import { observeSessionPullRequestLinks, readSessionPullRequestLinksForInvocation } from './sessionPullRequestBindings.js';
+import { SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1, SESSION_PULL_REQUEST_RELATIONS_ACCOUNT_EXECUTION_V1,
+  observeSessionPullRequestRelationsAction, readSessionPullRequestRelationsForInvocation } from './sessionPullRequestRelations.js';
+import { SESSION_PULL_REQUEST_NOTIFICATION_CATEGORY_ID } from './sessionPullRequestNotifications.js';
+import { SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION } from './sessionPullRequestWatchPolicy.js';
 import { CHANNEL_FILE_ATTACHMENT } from './channelAttachment.js';
 import { CHANNEL_FILE_ATTACHMENT_RUNTIME } from './channelAttachmentRuntime.js';
+import { INBOUND_CONVERSATION_NOTIFICATION_CATEGORY_ID } from './inboundConversationNotice.js';
 import {
   CHANNELS_PROVIDER_POINT_ID,
   PLUGIN_TARGETED_CONTRIBUTION_POINT_DEFINITIONS,
@@ -125,7 +154,6 @@ export { CHANNELS_PROVIDER_POINT_ID } from './targetedContributions.js';
 export const CHANNELS_PLUGIN_ID = 'happier.channels';
 export const CHANNELS_NATIVE_BUNDLE_ID = 'channels-app-native';
 export const CHANNELS_RENDERER_ID = 'channels-renderer';
-export const CHANNELS_SETTINGS_GROUP_ID = 'channels';
 
 /**
  * The Session-facing destinations. All three entry points — the Session-header
@@ -150,9 +178,8 @@ export {
  * supplies its immutable admitted snapshot; Channels selects only within it.
  */
 /**
- * The generic Settings catalog owns the route and availability decision. This
- * contribution supplies one native renderer and one page, rather than a
- * Channels-specific route, Resource store, or connection cache.
+ * The host catalogs own routing and availability. Channels supplies the
+ * shared native renderer for conversations, Session tabs, and bot settings.
  */
 export const CHANNELS_UI = {
   views: [{
@@ -166,7 +193,8 @@ export const CHANNELS_UI = {
       key: 'plugins.channels.session.title',
       fallback: 'External conversations',
     },
-    icon: 'globe' as const,
+    icon: 'send' as const,
+    countResourceId: CHANNELS_SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_ID,
   }, {
     // The Board/Companion host owns placement and geometry. Channels reuses
     // the same read-only Session projection and renderer as its destination;
@@ -195,17 +223,17 @@ export const CHANNELS_UI = {
       key: 'plugins.channels.session.title',
       fallback: 'External conversations',
     },
+    icon: 'send' as const,
   }, {
-    // The Channels destination: a rail entry (hideable through the ordinary
-    // destination preferences) whose page is the one owner of conversation
-    // bindings. Its location is the open binding id, and its column lists
-    // every linked conversation beside it.
+    // The existing rail placement puts Channels in expanded More by default
+    // (owner ruling 2026-11-19). The open binding id is the page location,
+    // and the column lists the linked conversations beside it.
     id: CHANNELS_PAGE_VIEW_ID,
     container: 'appPage' as const,
     target: { kind: 'app' as const },
     renderer: CHANNELS_RENDERER_ID,
     title: { key: 'plugins.channels.page.title', fallback: 'Channels' },
-    icon: 'conversations' as const,
+    icon: 'send' as const,
     placement: { kind: 'rail' as const },
     column: { renderer: CHANNELS_GLANCE_RENDERER_ID },
   }, {
@@ -221,7 +249,7 @@ export const CHANNELS_UI = {
     ],
     renderer: CHANNELS_GLANCE_RENDERER_ID,
     title: { key: 'plugins.channels.widget.title', fallback: 'Channels' },
-    icon: 'conversations' as const,
+    icon: 'send' as const,
     home: { default: 'available' as const },
   }],
   renderers: [{
@@ -240,22 +268,17 @@ export const CHANNELS_UI = {
     artifact: CHANNELS_GLANCE_BUNDLE_ID,
     requiredHostMethods: ['openSurface' as const],
   }],
-  settingsGroups: [{
-    id: CHANNELS_SETTINGS_GROUP_ID,
-    title: { key: 'plugins.channels.title', fallback: 'Conversation Channels' },
-    icon: 'settings' as const,
-    defaultRank: 20,
-  }],
+  // Settings → Channels retains its bot setup entry (owner Q2, reaffirmed 2026-11-19).
   settingsPages: [{
     id: CHANNELS_SETTINGS_PAGE_ID,
-    group: { kind: 'plugin' as const, localId: CHANNELS_SETTINGS_GROUP_ID },
-    title: { key: 'plugins.channels.settings.connections', fallback: 'Connections' },
+    group: { kind: 'host' as const, id: 'sessionsBehavior' as const },
+    title: { key: 'plugins.channels.page.title', fallback: 'Channels' },
     subtitle: {
       key: 'plugins.channels.settings.connections.subtitle',
       fallback: 'Account policy for external conversation integrations.',
     },
     keywords: ['conversation', 'channels', 'connections'],
-    icon: 'settings' as const,
+    icon: 'send' as const,
     defaultRank: 20,
     renderer: CHANNELS_RENDERER_ID,
   }],
@@ -272,6 +295,7 @@ export const CHANNELS_UI = {
  * pairing manager serve every activation.
  */
 type ChannelsPluginActivationRuntime = Readonly<{
+  pairing: ReturnType<typeof createConversationPairingManagerForActivation>;
   pairingHandlers: ReturnType<typeof createConversationPairingManagementHandlers>;
   pairingResource: PluginDynamicResourceRuntime;
   ingestProviderObservation: ReturnType<typeof createConversationProviderObservationIngestHandler>;
@@ -292,7 +316,75 @@ type ChannelsPluginActivationRuntime = Readonly<{
  * No Channels contribution is declared from a second manifest and no Channels
  * registration is written by hand.
  */
-function createChannelsPlugin() {
+/** Named schema references retain exact Action payloads in portable declarations. */
+const sessionPullRequestRelationsRead = {
+  title: 'Read session pull request relationships',
+  description: 'Reads retained pull request links for an entry or an admitted Session set.',
+  inputSchema: SessionPullRequestRelationsInputV1Schema,
+  resultSchema: SessionPullRequestBindingResultV1Schema,
+  dangerLevel: 'safe',
+  readOnly: true,
+  sessionTarget: { field: 'sessionIds.*', cardinality: 'many' },
+  hostAccess: ['account-storage'],
+  run: readSessionPullRequestRelationsForInvocation,
+  observeRead: observeSessionPullRequestRelationsAction,
+} as const;
+
+type ChannelsActionSchemas = {
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionList;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingList]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingList;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressAttention]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressAttention;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryAttention]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryAttention;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryRead]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryRead;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.conversationStart;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingRead;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingCreate;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingFinalize;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCancel]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingCancel;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionCreate;
+  readonly [DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof DiscussionReplyDestinationInputV1Schema; readonly resultSchema: typeof DiscussionReplyDestinationResultV1Schema; };
+  readonly [SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1]: typeof sessionPullRequestRelationsRead;
+  readonly [SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1]: typeof sessionPullRequestRelationsRead;
+  readonly [SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof SessionPullRequestBindingInputV1Schema; readonly resultSchema: typeof SessionPullRequestBindingResultV1Schema; };
+  readonly [SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof SessionPullRequestWatchInputV1Schema; readonly resultSchema: typeof SessionPullRequestWatchResultV1Schema; };
+  readonly [SESSION_PULL_REQUEST_LINKS_ACTION_ID_V1]: { readonly title: string; readonly inputSchema: typeof SessionPullRequestLinksInputV1Schema; readonly resultSchema: typeof SessionPullRequestLinksResultV1Schema; };
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionTransfer]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionTransfer;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPrepare;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionSetupRemediate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionSetupRemediate;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionRetest]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionRetest;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionUpdate;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionDelete;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.streamNoticeDismiss;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPollRetry]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPollRetry;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingRead;
+  readonly [CONVERSATION_BINDING_BATCH_READ_ACTION_ID]: { readonly inputSchema: typeof CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA };
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingResolve;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingCreate;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingUpdate;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingSetEnabled;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingDelete;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.sessionProjectionNoticeDismiss]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.sessionProjectionNoticeDismiss;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressRetry]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressRetry;
+  readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryResolve]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryResolve;
+  readonly [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest]: { readonly title: string; readonly inputSchema: typeof ConversationProviderObservationIngestInputV1Schema; readonly resultSchema: undefined; };
+  readonly [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList]: { readonly title: string; readonly inputSchema: typeof ConversationProviderConnectionsListInputV1Schema; readonly resultSchema: typeof ConversationProviderConnectionsListResultV1Schema; };
+  readonly [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead]: { readonly title: string; readonly inputSchema: typeof ConversationProviderConnectionReadInputV1Schema; readonly resultSchema: typeof ConversationProviderConnectionReadResultV1Schema; };
+  readonly [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.permissionMediationSourceCurrentness]: typeof CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1.permissionMediationSourceCurrentness;
+  readonly [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.transportFactReport]: typeof CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1.transportFactReport;
+  readonly [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.automationResultDeliver]: typeof CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1.automationResultDeliver;
+};
+
+type ChannelsActionDeclarations = {
+  readonly [TLocalId in keyof ChannelsActionSchemas]: ChannelsActionSchemas[TLocalId] & { readonly title: string };
+};
+
+type ChannelsPlugin = DefinedPlugin<
+  typeof CHANNELS_PLUGIN_ID,
+  DefinedPluginActionContracts<typeof CHANNELS_PLUGIN_ID, ChannelsActionDeclarations>,
+  DefinedContributionPointProtocolMap<typeof PLUGIN_TARGETED_CONTRIBUTION_POINT_DEFINITIONS>
+>;
+
+function createChannelsPlugin(): ChannelsPlugin {
   let activeChannelsPluginRuntime: ChannelsPluginActivationRuntime | null = null;
 
   function requireActiveChannelsPluginRuntime(): ChannelsPluginActivationRuntime {
@@ -304,6 +396,10 @@ function createChannelsPlugin() {
 
   async function createConversationPairingForInvocation(input: JsonValue, context: PluginInvocationContext) {
     return await requireActiveChannelsPluginRuntime().pairingHandlers.create(input, context);
+  }
+
+  async function readConversationPairingForInvocation(input: JsonValue, context: PluginInvocationContext) {
+    return await requireActiveChannelsPluginRuntime().pairingHandlers.read(input, context);
   }
 
   async function finalizeConversationPairingForInvocation(input: JsonValue, context: PluginInvocationContext) {
@@ -345,6 +441,7 @@ function createChannelsPlugin() {
     const ingressSupervisor = createIngressSupervisor({ pairing });
     const outwardDeliverySupervisor = createConversationOutwardDeliverySupervisor();
     const runtime: ChannelsPluginActivationRuntime = Object.freeze({
+      pairing,
       pairingHandlers: createConversationPairingManagementHandlers(pairing),
       pairingResource: createConversationPairingResourceRuntime(pairing),
       ingestProviderObservation: createConversationProviderObservationIngestHandler(pairing),
@@ -363,15 +460,22 @@ function createChannelsPlugin() {
     };
   }
 
-  return definePlugin({
+  const plugin = definePlugin({
     id: CHANNELS_PLUGIN_ID,
     version: '0.0.0',
     displayName: 'Conversation Channels',
-    description: 'Connects external conversations to Happier sessions and automations.',
+    description: 'Connects external conversations to Happier sessions and workflows.',
+    notifications: {
+      // `external-conversations` is the existing published Session-info section.
+      [INBOUND_CONVERSATION_NOTIFICATION_CATEGORY_ID]: { kind: 'activity', title: 'External conversations', eventIds: [] },
+      [SESSION_PULL_REQUEST_NOTIFICATION_CATEGORY_ID]: { kind: 'activity', title: 'Pull request updates', eventIds: [] },
+    },
     brand: { iconResourceId: 'brand-icon', monochrome: true },
-    engines: { happier: '^0.0.0' },
-    runtime: { apiVersion: 1 },
-    entrypoints: { daemon: './.happier-plugin/daemon.js' },
+    entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+    activation: { events: [], configuration: { accountCollections: [
+      { pluginId: CHANNELS_PLUGIN_ID, collectionId: CHANNEL_STATE_COLLECTION_ID },
+      { pluginId: CHANNELS_PLUGIN_ID, collectionId: CHANNEL_DELIVERIES_COLLECTION_ID },
+    ] } },
     hostAccess: {
       required: [{
         id: 'account-storage',
@@ -390,18 +494,27 @@ function createChannelsPlugin() {
       [CHANNEL_STATE_COLLECTION_ID]: CHANNEL_STATE_COLLECTION,
       [CHANNEL_DELIVERIES_COLLECTION_ID]: CHANNEL_DELIVERIES_COLLECTION,
     },
+    settings: { 'pull-request-watch': SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION },
     events: {
-      'connections-invalidated-v1': {
+      [CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1]: {
         declaration: {
           kind: 'event',
           title: 'Channel connections changed',
           description: 'Content-free hint to reread the authoritative provider connection census.',
-          payloadSchema: { type: 'object', properties: {}, additionalProperties: false },
+          payloadSchema: ConversationProviderConnectionsInvalidatedV1JsonSchema,
         },
       },
     },
     contributionPoints: PLUGIN_TARGETED_CONTRIBUTION_POINT_DEFINITIONS,
+    inputTypes: {
+      [NOTIFICATION_DESTINATION_INPUT_TYPE_V1.localId]: {
+        title: 'Alert destination', semantic: 'notificationDestination',
+        valueSchema: NotificationDestinationSelectionV1Schema.jsonSchema,
+        picker: CHANNELS_RENDERER_ID,
+      },
+    },
     resources: {
+      ...CHANNELS_UI_TRANSLATION_RESOURCES,
       'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
       'connections-v1': {
         source: 'dynamic',
@@ -471,6 +584,14 @@ function createChannelsPlugin() {
         hostAccess: ['account-storage'],
         runtime: SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME,
       },
+      [CHANNELS_SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_ID]: {
+        source: 'dynamic',
+        kind: 'config',
+        scope: 'session',
+        contentType: 'application/json',
+        hostAccess: ['account-storage'],
+        runtime: SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME,
+      },
     },
     sessionHeaderActions: {
       [CHANNELS_SESSION_CONVERSATIONS_HEADER_ACTION_ID]: {
@@ -478,7 +599,7 @@ function createChannelsPlugin() {
           key: 'plugins.channels.session.title',
           fallback: 'External conversations',
         },
-        icon: 'globe',
+        icon: 'send',
         command: {
           kind: 'openSurface',
           destination: CHANNELS_SESSION_CONVERSATIONS_VIEW_ID,
@@ -493,7 +614,7 @@ function createChannelsPlugin() {
             key: 'plugins.channels.session.composerChip',
             fallback: 'External conversations',
           },
-          icon: 'globe',
+          icon: 'send',
           // Only a Session Composer can carry a Session binding. An absent
           // `scopes` would be the widest policy, offering the chip on the
           // new-Session and Automation-authoring drafts it cannot describe.
@@ -537,27 +658,27 @@ function createChannelsPlugin() {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionList,
         title: 'List conversation connections', description: 'Reads a page of safe Account connection status and current revisions.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'], hostAccess: ['account-storage'], run: listConversationConnectionsForInvocation,
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: listConversationConnectionsForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingList]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingList,
         title: 'List conversation bindings', description: 'Reads a page of bindings, including router children and current revisions.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'], hostAccess: ['account-storage'], run: listConversationBindingsForInvocation,
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: listConversationBindingsForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressAttention]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressAttention,
         title: 'Read conversation ingress attention', description: 'Reads content-free ingress attention and retry revision witnesses.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'], hostAccess: ['account-storage'], run: readConversationIngressAttentionForInvocation,
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationIngressAttentionForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryAttention]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryAttention,
         title: 'Read conversation delivery attention', description: 'Reads a page of current delivery recovery facts for a connection.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'], hostAccess: ['account-storage'], run: readConversationDeliveryAttentionForInvocation,
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationDeliveryAttentionForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryRead]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryRead,
         title: 'Read conversation delivery', description: 'Reads exact custody status and current recovery revision without message content.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'], hostAccess: ['account-storage'], run: readConversationDeliveryForInvocation,
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationDeliveryForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.conversationStart,
@@ -568,13 +689,23 @@ function createChannelsPlugin() {
         confirmation: { title: 'Start this conversation?', body: 'This sends to the configured audience and routes replies to the selected Session.', confirmLabel: 'Send' },
         hostAccess: ['account-storage', 'bound-session'], run: startConversationForInvocation,
       },
+      [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: {
+        ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingRead,
+        title: 'Read conversation pairing',
+        description: 'Reads the exact live challenge and authenticated proposal within the current Account.',
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
+        dangerLevel: 'safe',
+        hostAccess: ['account-storage'],
+        run: readConversationPairingForInvocation,
+      },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingCreate,
         title: 'Create conversation pairing challenge',
         description: 'Creates a short-lived pairing challenge for a conversation connection.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Create conversation pairing challenge?',
           body: 'This creates a short-lived pairing challenge for the selected connection.',
@@ -586,13 +717,14 @@ function createChannelsPlugin() {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingFinalize,
         title: 'Finalize conversation pairing',
-        description: 'Saves an authenticated pairing proposal as a paused conversation binding.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        description: 'Saves an authenticated pairing proposal, enabling private DMs and leaving shared conversations paused.',
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Finalize conversation pairing?',
-          body: 'This saves the authenticated pairing proposal as a paused conversation binding.',
+          body: 'This enables a privately proved direct conversation. A shared conversation stays paused for review.',
           confirmLabel: 'Finalize pairing',
         },
         hostAccess: ['account-storage'],
@@ -602,9 +734,10 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingCancel,
         title: 'Cancel conversation pairing',
         description: 'Cancels an unfinished conversation pairing challenge or proposal.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['secondary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Cancel conversation pairing?',
           body: 'This cancels the selected unfinished pairing challenge or proposal.',
@@ -615,11 +748,13 @@ function createChannelsPlugin() {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionCreate,
+        secretInputPaths: ['endpointContinuation.registrationSecret'],
         title: 'Create conversation connection',
         description: 'Saves a conversation connection and its transport configuration to the Account.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Create conversation connection?',
           body: 'This saves the connection and its current transport configuration to this Happier Account.',
@@ -628,6 +763,26 @@ function createChannelsPlugin() {
         hostAccess: ['account-storage'],
         run: createConversationConnectionForInvocation,
       },
+      [DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1]: {
+        title: 'Read discussion reply destination',
+        description: 'Names the Channel connection and conversation selected by a Discussion reply ancestor.',
+        inputSchema: DiscussionReplyDestinationInputV1Schema,
+        resultSchema: DiscussionReplyDestinationResultV1Schema,
+        execution: { target: 'account', invokingUi: true, account: { artifactId: 'channels-account-runtime', exportName: 'activate' } },
+        surfaces: ['ui', 'agent', 'plugin'], placementBindings: [], dangerLevel: 'safe', readOnly: true,
+        hostAccess: ['account-storage'],
+        run: readConversationDiscussionReplyDestinationForInvocation,
+      },
+      [SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1]: {
+        ...sessionPullRequestRelationsRead,
+        execution: SESSION_PULL_REQUEST_RELATIONS_ACCOUNT_EXECUTION_V1,
+        surfaces: ['cli', 'ui', 'plugin', 'agent', 'mcp'],
+      },
+      [SESSION_PULL_REQUEST_NATIVE_RELATIONS_ACTION_ID_V1]: {
+        ...sessionPullRequestRelationsRead,
+        execution: { target: 'daemon' },
+        surfaces: ['plugin'],
+      },
       [SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1]: {
         title: 'Manage session pull request binding',
         description: 'Attaches native SCM PR links and scoped triggers through conversation bindings.',
@@ -635,22 +790,98 @@ function createChannelsPlugin() {
         resultSchema: SessionPullRequestBindingResultV1Schema,
         surfaces: ['cli', 'ui', 'plugin', 'agent', 'mcp'],
         dangerLevel: 'writesLocal',
-        confirmationWhen: { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'list' } },
+        readOnly: { op: 'or', any: [{ op: 'eq', path: 'kind', value: 'list' }, { op: 'eq', path: 'kind', value: 'readRelations' }] },
+        confirmationWhen: {
+          default: { op: 'and', all: [
+            { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'list' } },
+            { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'readRelations' } },
+            { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'unlink' } },
+            // Exact cleanup is constrained by the committed Workflow trigger state.
+            { op: 'not', predicate: { op: 'truthy', path: 'automationId' } },
+            // A plain attach only records a link; a target also enables an automation trigger.
+            { op: 'or', any: [
+              { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'attach' } },
+              { op: 'truthy', path: 'target' },
+            ] },
+          ] },
+          presentUserUi: false,
+          cli: { op: 'and', all: [
+            { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'list' } },
+            { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'readRelations' } },
+            { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'attach' } },
+            { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'unlink' } },
+            { op: 'not', predicate: { op: 'truthy', path: 'automationId' } },
+          ] },
+        },
+        sessionTarget: { field: 'sessionId', cardinality: 'one' },
         confirmation: {
-          title: 'Manage session pull request binding?',
-          body: 'This can attach a pull request to the selected session or change its scoped conversation trigger bindings.',
-          confirmLabel: 'Continue',
+          title: { key: 'plugins.channels.prBinding.approval.title', fallback: 'Change this session’s pull request binding?' },
+          body: {
+            key: 'plugins.channels.prBinding.approval.body',
+            fallback: 'This can change which pull requests are linked to this session or which pull request events start a Workflow.',
+          },
+          confirmLabel: { key: 'plugins.channels.surface.bindingCreateContinue', fallback: 'Continue' },
+          inputFields: [
+            { path: 'pullRequest.repository', title: { key: 'plugins.channels.prBinding.approval.repository', fallback: 'Repository' } },
+            { path: 'pullRequest.number', title: { key: 'plugins.channels.prBinding.approval.number', fallback: 'Pull request number' } },
+            { path: 'pullRequestUrl', title: { key: 'plugins.channels.prBinding.approval.url', fallback: 'Pull request URL' } },
+            {
+              path: 'target.triggerKind',
+              title: { key: 'plugins.channels.prBinding.approval.trigger', fallback: 'Workflow trigger' },
+              valueLabels: {
+                prComment: { key: 'plugins.channels.prBinding.approval.triggerPrComment', fallback: 'Pull request comment' },
+                ciFailed: { key: 'plugins.channels.prBinding.approval.triggerCiFailed', fallback: 'CI check failed' },
+              },
+            },
+          ],
         },
         hostAccess: ['account-storage'],
         run: manageSessionPullRequestBindingForInvocation,
+        observeRead: observeSessionPullRequestBindingAction,
+      },
+      [SESSION_PULL_REQUEST_LINKS_ACTION_ID_V1]: {
+        title: 'Read Session pull request links',
+        description: 'Lists pull request links retained for the Session in the invoking Account.',
+        inputSchema: SessionPullRequestLinksInputV1Schema,
+        resultSchema: SessionPullRequestLinksResultV1Schema,
+        execution: { ...SESSION_PULL_REQUEST_WATCH_ACCOUNT_EXECUTION_V1, invokingUi: true },
+        surfaces: ['ui', 'agent', 'mcp'],
+        placementBindings: [],
+        dangerLevel: 'safe',
+        readOnly: true,
+        sessionTarget: { field: 'sessionId', cardinality: 'one' },
+        hostAccess: ['account-storage'],
+        run: readSessionPullRequestLinksForInvocation,
+        observeRead: observeSessionPullRequestLinks,
+      },
+      [SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1]: {
+        title: 'Manage pull request watch',
+        description: 'Reads linked pull requests, configures their Session response loop, or delivers a configured Fix request.',
+        inputSchema: SessionPullRequestWatchInputV1Schema,
+        resultSchema: SessionPullRequestWatchResultV1Schema,
+        execution: SESSION_PULL_REQUEST_WATCH_ACCOUNT_EXECUTION_V1,
+        surfaces: ['cli', 'ui', 'plugin', 'agent', 'mcp'],
+        dangerLevel: 'writesLocal',
+        readOnly: { op: 'or', any: [{ op: 'eq', path: 'kind', value: 'get' }, { op: 'eq', path: 'kind', value: 'list' }] },
+        confirmationWhen: {
+          default: { op: 'not', predicate: { op: 'or', any: [{ op: 'eq', path: 'kind', value: 'get' }, { op: 'eq', path: 'kind', value: 'list' }] } },
+          presentUserUi: false,
+        },
+        sessionTarget: { field: 'sessionId', cardinality: 'one' },
+        confirmation: { title: 'Manage pull request watch?', body: 'This can change how the selected Session responds to its pull request or send a configured Fix request.', confirmLabel: 'Continue' },
+        hostAccess: ['account-storage'],
+        run: manageSessionPullRequestWatchForInvocation,
+        observeRead: observeSessionPullRequestWatchAction,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionTransfer]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionTransfer,
+        secretInputPaths: ['endpointContinuation.registrationSecret'],
         title: 'Transfer conversation connection',
         description: 'Replaces a conversation connection’s provider setup and transport.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
-        dangerLevel: 'writesLocal',
+        // Replaces credentials and transport and can leave a history gap.
+        dangerLevel: 'destructive',
         confirmation: {
           title: 'Transfer conversation connection?',
           body: 'This replaces the saved provider setup and transport while retaining exact old-stop custody.',
@@ -663,7 +894,7 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPrepare,
         title: 'Prepare conversation connection',
         description: 'Prepares the selected conversation provider connection for setup.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         run: prepareConversationConnectionForInvocation,
       },
@@ -671,9 +902,10 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionSetupRemediate,
         title: 'Resolve conversation provider setup',
         description: 'Applies the selected provider’s setup repair using its selected Connected Account.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesRemote',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Resolve conversation provider setup?',
           body: 'This applies the selected provider’s remote setup repair using its selected account.',
@@ -685,7 +917,7 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionRetest,
         title: 'Retest conversation connection',
         description: 'Re-probes a conversation connection and reconciles its readiness.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['secondary'],
         // The only Account write a retest can make is to the retained
         // readiness attention on the connection it re-probed: clearing the one
@@ -701,9 +933,10 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionUpdate,
         title: 'Update conversation connection',
         description: 'Saves an edited conversation connection policy to the Account.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Update conversation connection?',
           body: 'This saves the edited connection policy to this Happier Account.',
@@ -715,55 +948,42 @@ function createChannelsPlugin() {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionDelete,
         title: 'Delete conversation connection',
-        description: 'Disables and removes a conversation connection after transport cleanup.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        description: 'Disables a conversation connection and cleans up its retained relations.',
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
-        dangerLevel: 'writesLocal',
+        dangerLevel: 'destructive',
         confirmation: {
           title: 'Delete conversation connection?',
-          body: 'This disables the connection and waits for exact transport-stop proof before cleanup.',
+          body: 'This disables the connection and removes its retained conversations after cleanup.',
           confirmLabel: 'Delete connection',
         },
         hostAccess: ['account-storage'],
         run: deleteConversationConnectionForInvocation,
       },
-      [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionAbandon]: {
-        ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionAbandon,
-        title: 'Abandon pending conversation connection stop',
-        description: 'Accepts possible message loss so a pending connection stop can proceed.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
-        placementBindings: ['secondary'],
-        dangerLevel: 'writesLocal',
-        confirmation: {
-          title: 'Accept possible message loss?',
-          body: 'This permits the connection lifecycle to continue without claiming the old physical transport stopped.',
-          confirmLabel: 'Accept possible loss',
-        },
-        hostAccess: ['account-storage'],
-        run: abandonConversationConnectionForInvocation,
-      },
-      [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamBaselineAccept]: {
-        ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.streamBaselineAccept,
-        title: 'Accept conversation history baseline',
-        description: 'Accepts the provider’s current replay baseline without replaying unavailable history.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+      [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss]: {
+        ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.streamNoticeDismiss,
+        title: 'Dismiss conversation history notice',
+        description: 'Dismisses the history notice without changing the saved cursor or retained input.',
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
         confirmation: {
-          title: 'Accept a new conversation history baseline?',
-          body: 'This accepts the provider’s current replay baseline and resumes the saved connection without replaying unavailable history.',
-          confirmLabel: 'Accept baseline',
+          title: 'Dismiss the conversation history notice?',
+          body: 'This dismisses the notice. New messages already continue, and the saved cursor and retained input stay unchanged.',
+          confirmLabel: 'Dismiss notice',
         },
+        confirmationWhen: { presentUserUi: false },
         hostAccess: ['account-storage'],
-        run: acceptConversationStreamBaselineForInvocation,
+        run: dismissConversationStreamNoticeForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPollRetry]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPollRetry,
         title: 'Retry conversation poll',
         description: 'Clears failed poll state so the conversation connection can retry.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Retry this conversation poll?',
           body: 'This clears the saved failed poll state, including automatic backoff, so the current connection can retry it.',
@@ -776,16 +996,26 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingRead,
         title: 'Read conversation binding',
         description: 'Reads the saved conversation binding policy and details.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['secondary'],
         hostAccess: ['account-storage'],
         run: readConversationBindingForInvocation,
+      },
+      [CONVERSATION_BINDING_BATCH_READ_ACTION_ID]: {
+        title: 'Read conversation bindings batch',
+        description: 'Reads multiple saved conversation bindings in one request.',
+        dangerLevel: 'safe',
+        inputSchema: CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA,
+        surfaces: ['ui'],
+        placementBindings: ['secondary'],
+        hostAccess: ['account-storage'],
+        run: readConversationBindingsBatchForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingResolve,
         title: 'Resolve conversation binding candidates',
         description: 'Resolves candidate conversations and principals for a binding.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['secondary'],
         hostAccess: ['account-storage'],
         run: resolveConversationBindingForInvocation,
@@ -794,9 +1024,10 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingCreate,
         title: 'Create conversation binding',
         description: 'Saves an external conversation binding and its target policy to the Account.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Create conversation binding?',
           body: 'This saves the external conversation binding and its target policy to this Happier Account.',
@@ -809,9 +1040,10 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingUpdate,
         title: 'Update conversation binding',
         description: 'Saves an edited external conversation binding policy to the Account.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Update conversation binding?',
           body: 'This saves the edited external conversation binding policy to this Happier Account.',
@@ -824,9 +1056,10 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingSetEnabled,
         title: 'Set conversation binding enabled state',
         description: 'Changes whether a conversation binding may route eligible messages.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Change conversation binding enabled state?',
           body: 'This changes whether the binding may route eligible external messages to its saved target.',
@@ -839,9 +1072,9 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingDelete,
         title: 'Delete conversation binding',
         description: 'Disables a conversation binding while retained delivery custody finishes safely.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
-        dangerLevel: 'writesLocal',
+        dangerLevel: 'destructive',
         confirmation: {
           title: 'Delete conversation binding?',
           body: 'This immediately disables new binding effects while retained ingress and delivery custody finish safely.',
@@ -850,28 +1083,30 @@ function createChannelsPlugin() {
         hostAccess: ['account-storage'],
         run: deleteConversationBindingForInvocation,
       },
-      [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.sessionProjectionBaselineAccept]: {
-        ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.sessionProjectionBaselineAccept,
-        title: 'Accept Session conversation transcript baseline',
-        description: 'Resumes one paused Session conversation from the current transcript tail.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+      [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.sessionProjectionNoticeDismiss]: {
+        ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.sessionProjectionNoticeDismiss,
+        title: 'Dismiss Session conversation history notice',
+        description: 'Dismisses the transcript history notice without changing the current cursor or delivery progress.',
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
         confirmation: {
-          title: 'Continue without unavailable transcript history?',
-          body: 'This resumes the conversation from the Session’s current transcript tail without replaying unavailable history.',
-          confirmLabel: 'Accept baseline',
+          title: 'Dismiss the transcript history notice?',
+          body: 'New messages already continue. This dismisses the notice without changing the current cursor or delivery progress.',
+          confirmLabel: 'Dismiss notice',
         },
+        confirmationWhen: { presentUserUi: false },
         hostAccess: ['account-storage'],
-        run: acceptConversationSessionProjectionBaselineForInvocation,
+        run: dismissConversationSessionProjectionNoticeForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressRetry]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressRetry,
         title: 'Retry blocked conversation ingress',
         description: 'Re-enables a blocked conversation input for bounded retry.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Retry this blocked conversation input?',
           body: 'This re-enables the same frozen admission request for bounded retry.',
@@ -884,9 +1119,10 @@ function createChannelsPlugin() {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryResolve,
         title: 'Resolve ambiguous conversation delivery',
         description: 'Records whether to accept or discard an ambiguous delivery outcome without resending.',
-        surfaces: ['cli', 'ui', 'agent', 'mcp'],
+        surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Record this delivery decision?',
           body: 'This records whether you accept or discard the current delivery outcome. It does not resend the message.',
@@ -916,7 +1152,7 @@ function createChannelsPlugin() {
         description: 'Lists the current provider connections available to the Channels runtime.',
         surfaces: ['plugin'],
         hostAccess: ['account-storage'],
-        run: listConversationProviderConnectionsForInvocation,
+        run: (input, context) => listConversationProviderConnectionsForInvocation(input, context, requireActiveChannelsPluginRuntime().pairing),
       },
       [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead]: {
         inputSchema: ConversationProviderConnectionReadInputV1Schema,
@@ -925,7 +1161,7 @@ function createChannelsPlugin() {
         description: 'Reads one current provider connection for the Channels runtime.',
         surfaces: ['plugin'],
         hostAccess: ['account-storage'],
-        run: readConversationProviderConnectionForInvocation,
+        run: (input, context) => readConversationProviderConnectionForInvocation(input, context, requireActiveChannelsPluginRuntime().pairing),
       },
       [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.permissionMediationSourceCurrentness]: {
         ...CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1.permissionMediationSourceCurrentness,
@@ -945,13 +1181,19 @@ function createChannelsPlugin() {
       },
       [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.automationResultDeliver]: {
         ...CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1.automationResultDeliver,
-        title: 'Accept Automation result delivery custody',
-        description: 'Accepts custody of one Automation result for conversation delivery.',
+        title: 'Accept Workflow result delivery custody',
+        description: 'Accepts custody of one Workflow result for conversation delivery.',
         surfaces: ['plugin'],
         dangerLevel: 'writesLocal',
         hostAccess: ['account-storage'],
         run: deliverConversationAutomationResultForInvocation,
       },
+    },
+    // Machine roles (OWNER-RULINGS 2026-11-12): conversation intake runs as part of
+    // the built-in Work intake role, on by default like today.
+    machineRoles: {
+      intake: { title: 'Channels', description: 'Conversation ingress and outward delivery on this Machine.', partOf: 'intake',
+        backgroundServices: ['ingress-supervisor', 'outward-delivery-supervisor'] },
     },
     // Socket services remain provider-owned. The core owns the two persisted
     // work families: checkpointed ingress and retained outward delivery.
@@ -973,10 +1215,12 @@ function createChannelsPlugin() {
     ],
     setup: setupChannelsPluginGeneration,
   });
+  const declaredPlugin: ChannelsPlugin = plugin;
+  return declaredPlugin satisfies typeof plugin;
 }
 
 /** The one Channels plugin value: manifest, activation and contribution points. */
-export const CHANNELS_PLUGIN = createChannelsPlugin();
+export const CHANNELS_PLUGIN: ReturnType<typeof createChannelsPlugin> = createChannelsPlugin();
 
 export const PLUGIN_MANIFEST: PluginManifest = CHANNELS_PLUGIN.manifest;
 
@@ -999,8 +1243,4 @@ export const CHANNELS_PROVIDER_POINT_REF =
   CHANNELS_PLUGIN.contributionPoints[CHANNELS_PROVIDER_POINT_ID];
 
 /** The one admitted V1 provider contribution at Channels' target-owned point. */
-export type ChannelsProviderContributionV1 = (
-  typeof CHANNELS_PROVIDER_POINT_REF
-) extends TargetedContributionPointRef<infer TContribution>
-  ? TContribution
-  : never;
+export type { ConversationProviderContributionV1 as ChannelsProviderContributionV1 } from '@happier-dev/channels-protocol/v1';

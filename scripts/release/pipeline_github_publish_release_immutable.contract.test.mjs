@@ -14,7 +14,7 @@ function executable(path, source) {
   chmodSync(path, 0o755);
 }
 
-function fixture() {
+function fixture({ existingSha = targetSha } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'immutable-release-'));
   const bin = join(root, 'bin');
   const local = join(root, 'local');
@@ -39,7 +39,7 @@ const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 const save = (value) => fs.writeFileSync(stateFile, JSON.stringify(value));
 fs.appendFileSync(${JSON.stringify(log)}, 'gh ' + args.join(' ') + '\\n');
 if (args[0] === 'api') {
-  console.log(${JSON.stringify(targetSha)});
+  console.log(${JSON.stringify(existingSha)});
 } else if (args[1] === 'view') {
   if (!state) process.exit(1);
   if (args.includes('isDraft')) console.log(state.draft);
@@ -78,6 +78,24 @@ if (args[0] === 'api') {
   return { root, local, remote, log, state, args, env };
 }
 
+test('immutable tag conflict prints the conflicting tag and SHA before refusing publication', () => {
+  const existingSha = '59cc5917bcf338f9df7dacf8341f1859eb0fca6e';
+  const f = fixture({ existingSha });
+  try {
+    const publishArgs = [...f.args];
+    publishArgs[publishArgs.indexOf('--tag') + 1] = 'ui-web-v0.2.27';
+    publishArgs[publishArgs.indexOf('--target-sha') + 1] = 'fec4b7d1016c957aa77a45b189cc196607b24f87';
+    const result = spawnSync(process.execPath, publishArgs, { cwd: repoRoot, env: f.env, encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /ui-web-v0\.2\.27/);
+    assert.ok(result.stderr.includes(existingSha), 'the conflicting commit must reach stderr');
+    assert.match(result.stderr, /refusing to move immutable tag/);
+    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /-X (?:POST|PATCH|DELETE)|release (?:create|upload|edit)/);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
 test('immutable publication refuses to overwrite different remote bytes and retries only missing assets', () => {
   const { root, remote, log, args, env } = fixture();
   try {
@@ -90,6 +108,7 @@ test('immutable publication refuses to overwrite different remote bytes and retr
     writeFileSync(log, '');
     execFileSync(process.execPath, args, { cwd: repoRoot, env, encoding: 'utf8' });
     const retryLog = readFileSync(log, 'utf8');
+    assert.match(retryLog, /release edit .*--latest=false/, 'immutable publication cannot become Latest before channel promotion');
     assert.match(retryLog, /release upload cli-v1\.2\.3-preview\.4 .*checksums\.txt/);
     assert.doesNotMatch(retryLog, /release upload cli-v1\.2\.3-preview\.4 .*archive\.tar\.gz/);
   } finally {
@@ -116,6 +135,7 @@ for (const failure of ['FAIL_UPLOAD', 'CORRUPT_UPLOAD']) {
       execFileSync(process.execPath, f.args, { cwd: repoRoot, env, encoding: 'utf8' });
       const log = readFileSync(f.log, 'utf8');
       assert.equal(log.match(/release create/g)?.length, 1);
+      assert.match(log, /release create .*--latest=false/);
       assert.equal(log.match(/release edit/g)?.length, 1);
       assert.equal(log.match(/release upload .*archive.tar.gz/g)?.length, 1);
       const beforePublish = log.slice(0, log.indexOf('gh release edit'));

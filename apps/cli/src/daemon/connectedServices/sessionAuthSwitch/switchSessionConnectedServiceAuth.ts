@@ -3,13 +3,16 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { isDeepStrictEqual } from 'node:util';
 
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, ConnectedServiceUxDiagnosticCodeV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import type { SessionConnectedServiceAuthSwitchErrorCode } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { ConnectedAccountServiceKeySchema, ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ConnectedServiceCredentialRevisionV1Schema, isConnectedServiceCredentialHealthStatusReconnectRequired, isConnectedServiceCredentialHealthStatusUsable, normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import type { ConnectedServiceUxDiagnosticV1, ConnectedServiceBindingsV2, ConnectedAccountServiceKey, ConnectedServiceMaterializationIdentityV1, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { resolveAgentRoutingId } from '@happier-dev/agents';
 
 import type { CatalogAgentId, ConnectedServiceResumeContinuityDiagnostics } from '@/agent/catalog/types';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveTrackedSessionCatalogAgentId } from '@/daemon/sessions/resolveTrackedSessionCatalogAgentId';
 import type { TrackedSession } from '@/daemon/types';
 import type { PlannedRunnerRestartNotSignaledReason } from '@/daemon/plannedRunnerRestart/types';
@@ -37,7 +40,9 @@ import {
 } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import { shouldCommitAutomaticGroupApplySessionEvent } from '../runtimeAuth/automaticGroupApplySessionEvents';
 import { sanitizeConnectedServiceDiagnosticString } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
+import { isRetryableConnectedServiceCredentialApplyFailure, readConnectedServiceAuthGenerationApplyFailure } from '../runtimeAuth/connectedServiceAuthGenerationApplyFailure';
 import type { SessionConnectedServiceAuthSwitchServiceResult } from './sessionConnectedServiceAuthHotApply';
+import type { ConnectedServiceRuntimeTarget } from '../runtimeRegistry/target';
 import type { ConnectedServiceTransitionLockMode } from './locking/connectedServiceTransitionLockMode';
 import { runSerializedConnectedServiceTransition } from './locking/runSerializedConnectedServiceTransition';
 import { buildConnectedServiceSwitchContinuationAttemptId } from './buildConnectedServiceSwitchContinuationAttemptId';
@@ -58,6 +63,8 @@ import {
 } from './verification/runPostSwitchVerification';
 import type { ConnectedServiceQualifiedAuthGroupApi } from '../resolveConnectedServiceAuthForSpawn';
 import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
+import { readMaterializedApplicationTargets } from './materializedApplicationTargets';
+import type { ConnectedServiceMaterializedTargetsByServiceId } from './connectedServiceAuthSwitchOutcome';
 
 type ConnectedServiceId = ConnectedAccountServiceKey;
 
@@ -114,46 +121,18 @@ type NextConnectedServiceChildSelection =
 type ConnectedServiceAccountSwitchMode = 'hot_apply' | 'restart_resume' | 'spawn_next_turn';
 export type SessionConnectedServiceRuntimeAuthSelectionMaterializerMode = 'apply' | 'preflight';
 export type ConnectedServiceRuntimeAuthApplyReason =
+  | ConnectedServiceSessionAuthSwitchReason
   | 'usage_limit'
   | 'soft_threshold'
   | 'same_provider_account_exhausted'
   | 'auth_expired'
   | 'account_changed'
   | 'refresh_failed'
-  | 'manual'
   | 'diagnostic';
 type ConnectedServiceSwitchAttemptAction = 'restart_requested' | 'hot_applied' | 'metadata_updated';
-type ConnectedServiceSwitchAttemptPublicReason =
-  | 'usage_limit'
-  | 'same_provider_account_exhausted'
-  | 'soft_threshold'
-  | 'auth_expired'
-  | 'account_changed'
-  | 'refresh_failed'
-  | 'manual';
+type ConnectedServiceSwitchAttemptPublicReason = Exclude<ConnectedServiceRuntimeAuthApplyReason, 'diagnostic'>;
 
-export type SessionConnectedServiceAuthSwitchErrorCode =
-  | 'session_not_found'
-  | 'agent_mismatch'
-  | 'unsupported_service'
-  | 'continuity_unsupported'
-  | 'profile_missing'
-  | 'profile_disconnected'
-  | 'profile_action_required'
-  | 'group_missing'
-  | 'group_generation_conflict'
-  | 'provider_state_sharing_required'
-  | 'provider_state_sharing_unavailable'
-  | 'provider_state_sharing_settings_unavailable'
-  | 'provider_session_state_unavailable_for_resume'
-  | 'metadata_update_failed'
-  | 'restart_failed'
-  | 'hot_apply_failed'
-  | 'credential_revision_superseded'
-  | 'hot_apply_succeeded_but_recovery_failed'
-  | 'provider_account_adoption_mismatch'
-  | 'post_switch_verification_failed'
-  | 'partial_applied_pending_reconciliation';
+export type { SessionConnectedServiceAuthSwitchErrorCode } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 
 export type SessionConnectedServiceAuthSwitchDiagnostics = Readonly<{
   failurePhase?:
@@ -238,6 +217,7 @@ export type SessionConnectedServiceAuthSwitchResult =
       continuityByServiceId: Readonly<Record<string, SessionConnectedServiceSwitchContinuity['mode']>>;
       warnings: readonly string[];
       verificationByServiceId?: AcceptedConnectedServiceAccountVerificationByServiceId;
+      materializedTargetByServiceId?: ConnectedServiceMaterializedTargetsByServiceId;
     }>
   | Readonly<{
       ok: false;
@@ -352,6 +332,8 @@ function resolveSwitchUxDiagnosticCode(
   errorCode: SessionConnectedServiceAuthSwitchErrorCode,
 ): ConnectedServiceUxDiagnosticV1['code'] | null {
   switch (errorCode) {
+    case 'continuity_unsupported':
+      return CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.continuityUnsupported;
     case 'provider_session_state_unavailable_for_resume':
       return CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.providerSessionStateUnavailableForResume;
     case 'metadata_update_failed':
@@ -560,7 +542,7 @@ type EffectiveBinding = Readonly<{
   groupId: string | null;
   resourceId?: string;
   deliveryMode?: Extract<ConnectedServiceBinding, Readonly<{ source: 'team_resource' }>>['deliveryMode'];
-  disclosedMember?: Extract<ConnectedServiceBinding, Readonly<{ source: 'team_resource' }>>['disclosedMember'];
+  disclosedMember?: Extract<ConnectedServiceBinding, Readonly<{ source: 'team_resource'; deliveryMode: 'direct' }>>['disclosedMember'];
 }>;
 type ConnectedServiceGroupRuntimeMetadata = Readonly<{
   groupId: string;
@@ -605,6 +587,12 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   core: ConnectedServiceSessionAuthSwitchCore;
   transitionLockMode?: ConnectedServiceTransitionLockMode;
   getChildren: () => ReadonlyArray<TrackedSession>;
+  /**
+   * Waits for resume spawns of this Session that were in flight when the inactive switch persisted
+   * its binding. Such a spawn may have read the previous binding; once it has registered its runner,
+   * the switch re-runs on that tracked runner so it adopts the accepted binding.
+   */
+  settleRacingSessionSpawns?(input: Readonly<{ sessionId: string }>): Promise<void>;
   resolveInactiveSession?(input: Readonly<{ sessionId: string }>): Promise<Readonly<{
     /** Absent when the Session declares no Agent this daemon has installed. */
     agentId: CatalogAgentId | null;
@@ -615,6 +603,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     cwd?: string | null;
     /** Persisted vendor session-file hint (provider-derived by the caller) — reachability fast path. */
     candidatePersistedSessionFile?: string | null;
+    failedFirstLaunch?: 'retry_original_transition';
     metadata?: Record<string, unknown> | null;
   }> | null>;
   api: ConnectedServiceProfilesApi;
@@ -639,6 +628,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
      */
     cwd?: string | null;
     candidatePersistedSessionFile?: string | null;
+    failedFirstLaunch?: 'retry_original_transition';
     persistedSessionMetadata?: Record<string, unknown> | null;
   }>): Promise<SessionConnectedServiceSwitchContinuity>;
   materializeRuntimeAuthSelection?(
@@ -658,6 +648,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
 	  }>): Promise<
 	    | Readonly<{
 	        ok: true;
+	        groupApplicationTarget?: ConnectedServiceRuntimeTarget;
 	        verificationByServiceId?: AcceptedConnectedServiceAccountVerificationByServiceId;
 	      }>
 	    | Readonly<{
@@ -695,6 +686,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   }>;
   registerHotApplyTargets(input: Readonly<{
     tracked: TrackedSession;
+    groupApplicationTarget?: ConnectedServiceRuntimeTarget;
     runtimeAuthSelectionsByServiceId: RuntimeAuthSelectionsByServiceId;
     acceptedConnectedServicesBindingsRaw: ConnectedServiceBindingsV2;
     acceptedConnectedServiceSelectionsEnv: Readonly<Record<string, string>>;
@@ -882,7 +874,7 @@ function resolveGroupFallbackProfileId(input: Readonly<{
   return input.activeProfileId;
 }
 
-function groupHasEnabledMember(input: Readonly<{
+export function groupHasEnabledMember(input: Readonly<{
   group: QualifiedConnectedAccountGroupV4;
   profileId: string;
 }>): boolean {
@@ -897,8 +889,10 @@ function findTrackedSession(children: ReadonlyArray<TrackedSession>, sessionId: 
   return children.find((child) => normalizeSessionId(child.happySessionId) === normalized) ?? null;
 }
 
-function resolveTrackedAgentId(tracked: TrackedSession): CatalogAgentId | null {
-  return resolveTrackedSessionCatalogAgentId(tracked);
+function matchesSessionAgentId(requestedId: string, sessionAgentId: CatalogAgentId | null): sessionAgentId is CatalogAgentId {
+  if (!sessionAgentId) return false;
+  const agent = readAgentCatalogSnapshot().agentDefinitionsById.get(sessionAgentId);
+  return resolveAgentRoutingId(requestedId.trim(), [agent ?? { id: sessionAgentId }]) !== null;
 }
 
 function readExpectedGeneration(
@@ -913,19 +907,7 @@ function readExpectedGeneration(
 function normalizeSwitchAttemptEventReason(
   reason: ConnectedServiceRuntimeAuthApplyReason | undefined,
 ): ConnectedServiceSwitchAttemptPublicReason {
-  switch (reason) {
-    case 'usage_limit':
-    case 'same_provider_account_exhausted':
-    case 'soft_threshold':
-    case 'auth_expired':
-    case 'account_changed':
-    case 'refresh_failed':
-    case 'manual':
-      return reason;
-    case 'diagnostic':
-    case undefined:
-      return 'manual';
-  }
+  return reason === 'diagnostic' || reason === undefined ? 'manual' : reason;
 }
 
 function resolveAuthGroupLabel(group: QualifiedConnectedAccountGroupV4): string {
@@ -958,7 +940,7 @@ function toEffectiveBinding(
       groupId: null,
       resourceId: binding.resourceId,
       deliveryMode: binding.deliveryMode,
-      ...(binding.disclosedMember ? { disclosedMember: binding.disclosedMember } : {}),
+      ...(binding.deliveryMode === 'direct' ? { disclosedMember: binding.disclosedMember } : {}),
     };
   }
   if (binding.selection === 'group') {
@@ -1102,7 +1084,9 @@ async function runContinuationRecovery(input: SwitchContinuationRecoveryInput & 
   continueAfterRuntimeAuthSwitch: SwitchSessionConnectedServiceAuthInput['continueAfterRuntimeAuthSwitch'];
   reason: ConnectedServiceSessionAuthSwitchReason;
 }>): Promise<SessionConnectedServiceAuthSwitchFailure | null> {
-  if (input.reason === 'pre_turn_group_policy') return null;
+  // Runtime-auth recovery continues only after coordinator settlement, with its
+  // persisted identity and current-work admission. The primitive serves manual callers.
+  if (input.reason !== 'manual') return null;
   if (!input.continueAfterRuntimeAuthSwitch) return null;
   try {
     await input.continueAfterRuntimeAuthSwitch({
@@ -1371,7 +1355,7 @@ async function normalizeRequestedBindings(input: Readonly<{
         groupId: null,
         resourceId: binding.resourceId,
         deliveryMode: binding.deliveryMode,
-        ...(binding.disclosedMember ? { disclosedMember: binding.disclosedMember } : {}),
+        ...(binding.deliveryMode === 'direct' ? { disclosedMember: binding.disclosedMember } : {}),
       });
       continue;
     }
@@ -1632,9 +1616,9 @@ async function emitFailedSwitchAttemptEvent(input: Readonly<{
   reason?: ConnectedServiceRuntimeAuthApplyReason;
 }>): Promise<void> {
   if (input.result.ok) return;
-  // A predictive soft-threshold switch is a background optimization with a fail-safe design: it only
-  // ever hot-applies (never restarts a working session) and declines BEFORE side effects when no safe
-  // apply window exists (e.g. the session is mid-turn). The session keeps working on its current
+  // A predictive soft-threshold switch is a background optimization with a fail-safe design: it
+  // hot-applies, or for a restart-only Agent restarts deferred to the turn boundary, and declines
+  // BEFORE side effects when no safe apply window exists (e.g. a hot-apply Agent mid-turn). The session keeps working on its current
   // account, the next poll/in-band tick retries, and hard-limit recovery remains the backstop — so a
   // declined hot-apply must not surface as a user-facing "Authentication could not be switched" error
   // (observed live 2026-07-10 19:10: idle siblings applied instantly, the one mid-turn session alarmed
@@ -1704,346 +1688,12 @@ async function maybeMaterializeRuntimeAuthSelection(input: Readonly<{
   });
 }
 
-function resolveUnchangedRematerializeServiceId(input: Readonly<{
-  request: SessionConnectedServiceAuthSwitchRequest;
-  nextByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
-}>): ConnectedServiceId | undefined {
-  if (input.request.rematerializeServiceId) return input.request.rematerializeServiceId;
-  const expectedGenerations = input.request.expectedGroupGenerationByServiceId;
-  if (!expectedGenerations) return undefined;
-  return Object.keys(expectedGenerations)
-    .sort()
-    .find((serviceId): serviceId is ConnectedServiceId => {
-      const expectedGeneration = expectedGenerations[serviceId];
-      if (typeof expectedGeneration !== 'number' || !Number.isFinite(expectedGeneration)) return false;
-      const next = input.nextByServiceId.get(serviceId);
-      return next?.source === 'connected' && next.selection === 'group';
-    });
-}
-
-async function rematerializeUnchangedConnectedServiceBinding(input: Readonly<{
-  request: SessionConnectedServiceAuthSwitchRequest;
-  reason: ConnectedServiceSessionAuthSwitchReason;
-  tracked: TrackedSession;
-  trackedAgentId: CatalogAgentId;
-  previousByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
-  nextByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
-  normalizedBindings: ConnectedServiceBindingsV2;
-  groupMetadataByServiceId: ReadonlyMap<ConnectedServiceId, ConnectedServiceGroupRuntimeMetadata>;
-  resolveContinuity: SwitchSessionConnectedServiceAuthInput['resolveContinuity'];
-  materializeRuntimeAuthSelection: SwitchSessionConnectedServiceAuthInput['materializeRuntimeAuthSelection'];
-  restartSession: SwitchSessionConnectedServiceAuthInput['restartSession'];
-  hotApply: SwitchSessionConnectedServiceAuthInput['hotApply'];
-  persistSessionBindings: SwitchSessionConnectedServiceAuthInput['persistSessionBindings'];
-  recoverAfterRuntimeAuthSwitch: SwitchSessionConnectedServiceAuthInput['recoverAfterRuntimeAuthSwitch'];
-  continueAfterRuntimeAuthSwitch: SwitchSessionConnectedServiceAuthInput['continueAfterRuntimeAuthSwitch'];
-  verifyProviderAccountAdoption: SwitchSessionConnectedServiceAuthInput['verifyProviderAccountAdoption'];
-  postSwitchVerificationMode: SwitchSessionConnectedServiceAuthInput['postSwitchVerificationMode'];
-  diagnosticSource: ConnectedServiceUxDiagnosticV1['source'];
-  registerHotApplyTargets: SwitchSessionConnectedServiceAuthInput['registerHotApplyTargets'];
-  dryRun?: boolean;
-  runtimeAuthApplyReason?: ConnectedServiceRuntimeAuthApplyReason;
-}>): Promise<SessionConnectedServiceAuthSwitchResult | null> {
-  const serviceId = resolveUnchangedRematerializeServiceId({
-    request: input.request,
-    nextByServiceId: input.nextByServiceId,
-  });
-  if (!serviceId) return null;
-
-  const next = input.nextByServiceId.get(serviceId);
-  if (!next || next.source !== 'connected') {
-    return {
-      ok: true,
-      action: 'unchanged',
-      normalizedBindings: input.normalizedBindings,
-      continuityByServiceId: {},
-      warnings: [],
-    };
-  }
-  const previous = input.previousByServiceId.get(serviceId) ?? null;
-  const previousBindings = readConnectedServiceBindingsOrEmpty(
-    resolveTrackedConnectedServiceBindingsRaw(input.tracked),
-  );
-  const runtimeAuthSelection = await maybeMaterializeRuntimeAuthSelection({
-    materializeRuntimeAuthSelection: input.materializeRuntimeAuthSelection,
-    tracked: input.tracked,
-    sessionId: input.request.sessionId,
-    agentId: input.trackedAgentId,
-    serviceId,
-    previous,
-    next,
-    previousBindings,
-    normalizedBindings: input.normalizedBindings,
-    groupMetadataByServiceId: input.groupMetadataByServiceId,
-    mode: input.dryRun ? 'preflight' : 'apply',
-    runtimeAuthApplyReason: input.runtimeAuthApplyReason,
-  });
-  const blockingMaterializationDiagnostics = readRuntimeAuthSelectionBlockingMaterializationDiagnostics(
-    runtimeAuthSelection,
-  );
-  if (blockingMaterializationDiagnostics.length > 0) {
-    return buildRuntimeAuthMaterializationFailureResult({
-      agentId: input.trackedAgentId,
-      serviceId,
-      next,
-      diagnostics: blockingMaterializationDiagnostics,
-      diagnosticSource: input.diagnosticSource,
-    });
-  }
-  // Account notifications invalidate credential truth; they do not by themselves
-  // authorize replacing the runner. Compare the freshly resolved revision before
-  // continuity/restart. Group convergence still requires its live adoption proof.
-  if (input.runtimeAuthApplyReason === 'account_changed') {
-    const previousSelection = readConnectedServiceChildSelectionsFromEnv(
-      input.tracked.spawnOptions?.environmentVariables ?? {},
-    )?.get(serviceId);
-    const binding = input.normalizedBindings.bindingsByServiceId[serviceId];
-    const nextSelection = binding?.source === 'connected'
-      ? buildConnectedServiceChildSelection({ serviceId, binding, runtimeAuthSelection,
-          previousSelection, groupMetadata: input.groupMetadataByServiceId.get(serviceId) })
-      : null;
-    if (!nextSelection?.credentialRevision) {
-      return failureResult('profile_missing', { serviceId, failurePhase: 'materialization',
-        diagnosticSource: input.diagnosticSource });
-    }
-    const sameSelection = previousSelection?.kind === 'profile' && nextSelection?.kind === 'profile'
-      ? previousSelection.profileId === nextSelection.profileId
-      : previousSelection?.kind === 'group' && nextSelection?.kind === 'group'
-        && previousSelection.groupId === nextSelection.groupId
-        && previousSelection.activeProfileId === nextSelection.activeProfileId
-        && previousSelection.generation === nextSelection.generation;
-    if (sameSelection && previousSelection?.credentialRevision
-      && previousSelection.credentialRevision === nextSelection?.credentialRevision) {
-      return { ok: true, action: 'unchanged', normalizedBindings: input.normalizedBindings,
-        continuityByServiceId: {}, warnings: [] };
-    }
-  }
-  const previousSpawnOptions = input.tracked.spawnOptions;
-  const connectedServiceMaterializationIdentityV1 = resolveMaterializationIdentityForAcceptedBindings({
-    existingIdentity: previousSpawnOptions?.connectedServiceMaterializationIdentityV1,
-    normalizedBindings: input.normalizedBindings,
-  });
-  const trackedVendorResumeId = resolveTrackedVendorResumeId({
-    agentId: input.trackedAgentId,
-    tracked: input.tracked,
-  });
-  const continuity = await input.resolveContinuity({
-    tracked: input.tracked,
-    sessionId: input.request.sessionId,
-    agentId: input.trackedAgentId,
-    serviceId,
-    previous,
-    next,
-    previousBindings,
-    normalizedBindings: input.normalizedBindings,
-    ...(runtimeAuthSelection === null || runtimeAuthSelection === undefined ? {} : { runtimeAuthSelection }),
-    ...(connectedServiceMaterializationIdentityV1 ? { connectedServiceMaterializationIdentityV1 } : {}),
-    ...(trackedVendorResumeId ? { vendorResumeId: trackedVendorResumeId } : {}),
-  });
-  if (continuity.mode === 'unsupported') {
-    return failureResult(continuity.errorCode, {
-      serviceId,
-      failurePhase: 'continuity',
-      diagnosticSource: input.diagnosticSource,
-      ...(continuity.diagnostics ? { continuity: continuity.diagnostics } : {}),
-    });
-  }
-  if (input.dryRun) {
-    return {
-      ok: true,
-      action: continuity.mode === 'hot_apply' ? 'hot_applied' : 'restart_requested',
-      normalizedBindings: input.normalizedBindings,
-      continuityByServiceId: { [serviceId]: continuity.mode },
-      warnings: continuity.warnings ?? [],
-    };
-  }
-
-  const runtimeAuthSelectionsByServiceId = runtimeAuthSelection === null || runtimeAuthSelection === undefined
-    ? undefined
-    : new Map([[serviceId, runtimeAuthSelection]]);
-  const serviceIds = new Set<ConnectedServiceId>([serviceId]);
-  const continuationAttemptId = buildConnectedServiceSwitchContinuationAttemptId({
-    action: continuity.mode === 'hot_apply' ? 'hot_applied' : 'restart_requested',
-    serviceIds,
-    normalizedBindings: input.normalizedBindings,
-    expectedGroupGenerationByServiceId: input.request.expectedGroupGenerationByServiceId,
-  });
-  const nextEnvironmentVariables = buildTrackedSessionEnvironmentVariables({
-    existingEnvironmentVariables: previousSpawnOptions?.environmentVariables,
-    normalizedBindings: input.normalizedBindings,
-    runtimeAuthSelectionsByServiceId,
-    groupMetadataByServiceId: input.groupMetadataByServiceId,
-  });
-  input.tracked.spawnOptions = {
-    ...(input.tracked.spawnOptions ?? { directory: '' }),
-    connectedServices: input.normalizedBindings,
-    ...(connectedServiceMaterializationIdentityV1
-      ? { connectedServiceMaterializationIdentityV1 }
-      : {}),
-    environmentVariables: nextEnvironmentVariables,
-  };
-
-  try {
-    if (
-      connectedServiceMaterializationIdentityV1
-      && !readConnectedServiceMaterializationIdentityFromSpawnOptions(previousSpawnOptions)
-    ) {
-      try {
-        await input.persistSessionBindings?.({
-          sessionId: input.request.sessionId,
-          normalizedBindings: input.normalizedBindings,
-          connectedServiceMaterializationIdentityV1,
-        });
-      } catch {
-        input.tracked.spawnOptions = previousSpawnOptions;
-        return failureResult('metadata_update_failed', {
-          failurePhase: 'metadata',
-          diagnosticSource: input.diagnosticSource,
-        });
-      }
-    }
-    if (continuity.mode === 'hot_apply') {
-      let hotApplyResult: Awaited<ReturnType<SwitchSessionConnectedServiceAuthInput['hotApply']>>;
-      try {
-        hotApplyResult = await input.hotApply({
-          tracked: input.tracked,
-          normalizedBindings: input.normalizedBindings,
-          serviceIds: new Set([serviceId]),
-          ...(runtimeAuthSelectionsByServiceId ? { runtimeAuthSelectionsByServiceId } : {}),
-        });
-      } catch (error) {
-        hotApplyResult = {
-          ok: false,
-          errorCode: 'hot_apply_failed',
-          underlyingError: summarizeConnectedServiceSwitchApplyError(error),
-        };
-      }
-      if (!hotApplyResult.ok) {
-        if (isPostSwitchRecoveryFailure(hotApplyResult)) {
-          return hotApplySucceededButRecoveryFailed(input.reason);
-        }
-        if (hotApplyAlreadyAppliedAnyService(hotApplyResult)) {
-          return partialAppliedPendingReconciliation({
-            reason: input.reason,
-            phase: 'hot_apply',
-            ...(hotApplyResult.serviceId ? { serviceId: hotApplyResult.serviceId } : {}),
-            ...(hotApplyResult.serviceResultsByServiceId
-              ? { serviceResultsByServiceId: hotApplyResult.serviceResultsByServiceId }
-              : {}),
-          });
-        }
-        input.tracked.spawnOptions = previousSpawnOptions;
-        return failureResult('hot_apply_failed', {
-          serviceId: hotApplyResult.serviceId,
-          failurePhase: 'hot_apply',
-          diagnosticSource: input.diagnosticSource,
-          application: applicationFailure(input.reason, 'hot_apply'),
-          serviceResultsByServiceId: hotApplyResult.serviceResultsByServiceId,
-          underlyingError: hotApplyResult.underlyingError,
-        });
-      }
-      try {
-        await input.registerHotApplyTargets({
-          tracked: input.tracked,
-          runtimeAuthSelectionsByServiceId: runtimeAuthSelectionsByServiceId ?? new Map(),
-          acceptedConnectedServicesBindingsRaw: input.normalizedBindings,
-          acceptedConnectedServiceSelectionsEnv: nextEnvironmentVariables ?? {},
-        });
-      } catch {
-        return partialAppliedPendingReconciliation({
-          reason: input.reason,
-          phase: 'hot_apply',
-          rollback: {
-            status: 'post_apply_commit_failed',
-            pendingReconciliation: true,
-          },
-        });
-      }
-      const continuationOutcome = await runPostSwitchVerificationRecoveryAndContinuation({
-        recoverAfterRuntimeAuthSwitch: input.recoverAfterRuntimeAuthSwitch,
-        continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch,
-        verifyProviderAccountAdoption: input.verifyProviderAccountAdoption,
-        postSwitchVerificationMode: input.postSwitchVerificationMode,
-        diagnosticSource: input.diagnosticSource,
-        reason: input.reason,
-        tracked: input.tracked,
-        sessionId: input.request.sessionId,
-        attemptId: continuationAttemptId,
-        normalizedBindings: input.normalizedBindings,
-        agentId: input.trackedAgentId,
-        nextByServiceId: input.nextByServiceId,
-        serviceIds,
-        action: 'hot_applied',
-        ...(hotApplyResult.verificationByServiceId
-          ? { acceptedVerificationByServiceId: hotApplyResult.verificationByServiceId }
-          : {}),
-        ...(runtimeAuthSelectionsByServiceId ? { runtimeAuthSelectionsByServiceId } : {}),
-      });
-      if (continuationOutcome.failure) return continuationOutcome.failure;
-      return {
-        ok: true,
-        action: 'hot_applied',
-        normalizedBindings: input.normalizedBindings,
-        continuityByServiceId: { [serviceId]: continuity.mode },
-        warnings: continuity.warnings ?? [],
-        ...spreadPostSwitchVerification(continuationOutcome),
-      };
-    }
-
-    const restart = await input.restartSession(input.tracked);
-    assertConnectedServiceRestartCompleted(restart);
-    const continuationOutcome = await runPostSwitchVerificationRecoveryAndContinuation({
-      recoverAfterRuntimeAuthSwitch: input.recoverAfterRuntimeAuthSwitch,
-      continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch,
-      verifyProviderAccountAdoption: input.verifyProviderAccountAdoption,
-      postSwitchVerificationMode: input.postSwitchVerificationMode,
-      diagnosticSource: input.diagnosticSource,
-      reason: input.reason,
-      tracked: input.tracked,
-      sessionId: input.request.sessionId,
-      attemptId: continuationAttemptId,
-      normalizedBindings: input.normalizedBindings,
-      agentId: input.trackedAgentId,
-      nextByServiceId: input.nextByServiceId,
-      serviceIds,
-      action: 'restart_requested',
-      ...(runtimeAuthSelectionsByServiceId ? { runtimeAuthSelectionsByServiceId } : {}),
-    });
-    if (continuationOutcome.failure) return continuationOutcome.failure;
-    return {
-      ok: true,
-      action: 'restart_requested',
-      normalizedBindings: input.normalizedBindings,
-      continuityByServiceId: { [serviceId]: continuity.mode },
-      warnings: continuity.warnings ?? [],
-      ...spreadPostSwitchVerification(continuationOutcome),
-    };
-  } catch (error) {
-    input.tracked.spawnOptions = previousSpawnOptions;
-    const phase = continuity.mode === 'hot_apply' ? 'hot_apply' : 'restart';
-    return failureResult(
-      continuity.mode === 'hot_apply' ? 'hot_apply_failed' : 'restart_failed',
-      phase === 'hot_apply'
-        ? {
-            failurePhase: phase,
-            diagnosticSource: input.diagnosticSource,
-            application: applicationFailure(input.reason, phase),
-            underlyingError: summarizeConnectedServiceSwitchApplyError(error),
-          }
-        : {
-            ...restartFailure(input.reason, error),
-            diagnosticSource: input.diagnosticSource,
-          },
-    );
-  }
-}
 
 export type ApplyConnectedServiceAuthGenerationToTrackedSessionInput =
   Omit<SwitchSessionConnectedServiceAuthInput, 'core'>;
 
-async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConvergence(
+export async function applyConnectedServiceAuthGenerationToTrackedSession(
   input: ApplyConnectedServiceAuthGenerationToTrackedSessionInput,
-  authoritativeGroupTargetRetriesRemaining: number,
 ): Promise<SessionConnectedServiceAuthSwitchResult> {
   const switchReason = input.reason ?? 'manual';
   const diagnosticSource = resolveSwitchUxDiagnosticSource(switchReason);
@@ -2054,7 +1704,7 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
     // A Session whose Agent identity is unreadable cannot match the requested
     // Agent, so this fails closed exactly like a genuine mismatch.
     const inactiveAgentId = inactive.agentId;
-    if (!inactiveAgentId || input.request.agentId.trim() !== inactiveAgentId) {
+    if (!matchesSessionAgentId(input.request.agentId, inactiveAgentId)) {
       return failureResult('agent_mismatch', { failurePhase: 'agent_validation' });
     }
 
@@ -2110,7 +1760,7 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
         normalizedBindings: normalized.normalized,
         groupMetadataByServiceId: normalized.groupMetadataByServiceId,
         mode: input.dryRun ? 'preflight' : 'apply',
-        runtimeAuthApplyReason: input.runtimeAuthApplyReason,
+        runtimeAuthApplyReason: input.runtimeAuthApplyReason ?? switchReason,
       });
       const blockingMaterializationDiagnostics = readRuntimeAuthSelectionBlockingMaterializationDiagnostics(runtimeAuthSelection);
       if (blockingMaterializationDiagnostics.length > 0) {
@@ -2121,6 +1771,7 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
       }
       const continuity = await input.resolveContinuity({
         tracked: null,
+        failedFirstLaunch: inactive.failedFirstLaunch,
         sessionId: input.request.sessionId,
         agentId: inactiveAgentId,
         serviceId,
@@ -2173,6 +1824,11 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
       return failureResult('metadata_update_failed', { failurePhase: 'metadata', diagnosticSource });
     }
 
+    await input.settleRacingSessionSpawns?.({ sessionId: input.request.sessionId });
+    if (findTrackedSession(input.getChildren(), input.request.sessionId)) {
+      return await applyConnectedServiceAuthGenerationToTrackedSession(input);
+    }
+
     const metadataEvidenceAdmitted = await admitSettledSwitchEvidence(async () => await emitSwitchEvents({
       emitSessionEvent: input.emitSessionEvent,
       sessionId: input.request.sessionId,
@@ -2194,8 +1850,8 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
     };
   }
 
-  const trackedAgentId = resolveTrackedAgentId(tracked);
-  if (!trackedAgentId || input.request.agentId.trim() !== trackedAgentId) {
+  const trackedAgentId = resolveTrackedSessionCatalogAgentId(tracked);
+  if (!matchesSessionAgentId(input.request.agentId, trackedAgentId)) {
     return failureResult('agent_mismatch', { failurePhase: 'agent_validation' });
   }
 
@@ -2216,44 +1872,12 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
     previousByServiceId,
     requestedByServiceId: normalized.effectiveByServiceId,
   });
-  const changedServiceIds = Array.from(nextByServiceId.entries())
-    .filter(([serviceId, next]) => effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next))
+  const serviceIdsToPrepare = Array.from(nextByServiceId.entries())
+    .filter(([serviceId, next]) => effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next)
+      || (next.source === 'connected' && (input.request.rematerializeServiceId === serviceId
+        || (next.selection === 'group' && Number.isFinite(input.request.expectedGroupGenerationByServiceId?.[serviceId])))))
     .map(([serviceId]) => serviceId);
-
-  if (changedServiceIds.length === 0) {
-    const rematerialized = await rematerializeUnchangedConnectedServiceBinding({
-      request: input.request,
-      reason: switchReason,
-      tracked,
-      trackedAgentId,
-      previousByServiceId,
-      nextByServiceId,
-      normalizedBindings: normalized.normalized,
-      resolveContinuity: input.resolveContinuity,
-      materializeRuntimeAuthSelection: input.materializeRuntimeAuthSelection,
-      restartSession: input.restartSession,
-      hotApply: input.hotApply,
-      persistSessionBindings: input.persistSessionBindings,
-      recoverAfterRuntimeAuthSwitch: input.recoverAfterRuntimeAuthSwitch,
-      continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch,
-      verifyProviderAccountAdoption: input.verifyProviderAccountAdoption,
-      postSwitchVerificationMode: input.postSwitchVerificationMode,
-      diagnosticSource,
-      registerHotApplyTargets: input.registerHotApplyTargets,
-      groupMetadataByServiceId: normalized.groupMetadataByServiceId,
-      dryRun: input.dryRun,
-      runtimeAuthApplyReason: input.runtimeAuthApplyReason,
-    });
-    if (rematerialized) return rematerialized;
-    return {
-      ok: true,
-      action: 'unchanged',
-      normalizedBindings: normalized.normalized,
-      continuityByServiceId: {},
-      warnings: [],
-    };
-  }
-
+  const changedServiceIds: ConnectedServiceId[] = [];
   const continuityByServiceId: Record<string, SessionConnectedServiceSwitchContinuity['mode']> = {};
   const warnings: string[] = [];
   let allChangedServicesHotApply = true;
@@ -2267,7 +1891,7 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
     agentId: trackedAgentId,
     tracked,
   });
-  for (const serviceId of changedServiceIds) {
+  for (const serviceId of serviceIdsToPrepare) {
     const next = nextByServiceId.get(serviceId);
     if (!next) continue;
     const previous = previousByServiceId.get(serviceId) ?? null;
@@ -2283,7 +1907,7 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
       normalizedBindings: normalized.normalized,
       groupMetadataByServiceId: normalized.groupMetadataByServiceId,
       mode: input.dryRun ? 'preflight' : 'apply',
-      runtimeAuthApplyReason: input.runtimeAuthApplyReason,
+      runtimeAuthApplyReason: input.runtimeAuthApplyReason ?? switchReason,
     });
     const blockingMaterializationDiagnostics = readRuntimeAuthSelectionBlockingMaterializationDiagnostics(
       runtimeAuthSelection,
@@ -2297,6 +1921,30 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
         diagnosticSource,
       });
     }
+    // Account notifications carry new credential truth, not permission to
+    // restart an unchanged target. Explicit Group application still needs its
+    // live adoption proof even when the authored binding is the same.
+    if (input.runtimeAuthApplyReason === 'account_changed' && !effectiveBindingChanged(previous, next)) {
+      const previousSelection = readConnectedServiceChildSelectionsFromEnv(
+        previousSpawnOptions?.environmentVariables ?? {},
+      )?.get(serviceId);
+      const binding = normalized.normalized.bindingsByServiceId[serviceId];
+      const nextSelection = binding?.source === 'connected'
+        ? buildConnectedServiceChildSelection({ serviceId, binding, runtimeAuthSelection,
+            previousSelection, groupMetadata: normalized.groupMetadataByServiceId.get(serviceId) })
+        : null;
+      if (!nextSelection?.credentialRevision) {
+        return failureResult('profile_missing', { serviceId, failurePhase: 'materialization', diagnosticSource });
+      }
+      const sameSelection = previousSelection?.kind === 'profile' && nextSelection.kind === 'profile'
+        ? previousSelection.profileId === nextSelection.profileId
+        : previousSelection?.kind === 'group' && nextSelection.kind === 'group'
+          && previousSelection.groupId === nextSelection.groupId
+          && previousSelection.activeProfileId === nextSelection.activeProfileId
+          && previousSelection.generation === nextSelection.generation;
+      if (sameSelection && previousSelection?.credentialRevision === nextSelection.credentialRevision) continue;
+    }
+    changedServiceIds.push(serviceId);
     if (runtimeAuthSelection !== null && runtimeAuthSelection !== undefined) {
       runtimeAuthSelectionsByServiceId.set(serviceId, runtimeAuthSelection);
     }
@@ -2326,6 +1974,11 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
     if (continuity.mode !== 'hot_apply') {
       allChangedServicesHotApply = false;
     }
+  }
+
+  if (changedServiceIds.length === 0) {
+    return { ok: true, action: 'unchanged', normalizedBindings: normalized.normalized,
+      continuityByServiceId: {}, warnings: [] };
   }
 
   let action: 'restart_requested' | 'hot_applied' = allChangedServicesHotApply
@@ -2389,7 +2042,7 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
       } catch (error) {
         hotApplyResult = {
           ok: false,
-          errorCode: 'hot_apply_failed',
+          errorCode: readConnectedServiceAuthGenerationApplyFailure(error)?.errorCode ?? 'hot_apply_failed',
           underlyingError: summarizeConnectedServiceSwitchApplyError(error),
         };
       }
@@ -2425,19 +2078,8 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
             rollback: rollback.diagnostic,
           });
         }
-        const supersededNext = changedServiceIds.length === 1
-          ? nextByServiceId.get(changedServiceIds[0]!) ?? null
-          : null;
-        const isPreEffectGroupSupersession = authoritativeGroupTargetRetriesRemaining > 0
-          && hotApplyResult.errorCode === 'credential_revision_superseded'
-          && supersededNext?.selection === 'group';
-        if (isPreEffectGroupSupersession) {
-          return await applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConvergence(
-            input,
-            authoritativeGroupTargetRetriesRemaining - 1,
-          );
-        }
-        return failureResult('hot_apply_failed', {
+        return failureResult(isRetryableConnectedServiceCredentialApplyFailure(hotApplyResult.errorCode)
+          ? hotApplyResult.errorCode : 'hot_apply_failed', {
           serviceId: hotApplyResult.serviceId,
           failurePhase: 'hot_apply',
           diagnosticSource,
@@ -2449,6 +2091,7 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
         try {
           await input.registerHotApplyTargets({
             tracked,
+            groupApplicationTarget: hotApplyResult.groupApplicationTarget,
             runtimeAuthSelectionsByServiceId,
             acceptedConnectedServicesBindingsRaw: normalized.normalized,
             acceptedConnectedServiceSelectionsEnv: nextEnvironmentVariables ?? {},
@@ -2573,14 +2216,14 @@ async function applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConve
     warnings: switchEvidenceAdmitted
       ? warnings
       : [...warnings, CONNECTED_SERVICE_SWITCH_EVENT_ADMISSION_FAILED_WARNING],
+    // Restart launch resolves/materializes again, and its completion carries only
+    // process identity. Staging is not a receipt for the replacement's credential;
+    // leave that target unproven for existing retry/registration settlement.
+    ...(action === 'hot_applied'
+      ? readMaterializedApplicationTargets(nextEnvironmentVariables, changedServiceIdSet)
+      : {}),
     ...spreadPostSwitchVerification({ verificationByServiceId: postSwitchVerificationByServiceId }),
   };
-}
-
-export async function applyConnectedServiceAuthGenerationToTrackedSession(
-  input: ApplyConnectedServiceAuthGenerationToTrackedSessionInput,
-): Promise<SessionConnectedServiceAuthSwitchResult> {
-  return await applyConnectedServiceAuthGenerationToTrackedSessionWithGroupConvergence(input, 1);
 }
 
 export async function switchSessionConnectedServiceAuth(

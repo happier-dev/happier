@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -62,6 +63,17 @@ function note(title: string): SessionSurfaceItemV1 {
     } as SessionSurfaceItemV1;
 }
 
+function layoutViewTab(screen: Awaited<ReturnType<typeof renderScreen>>, viewId: string, x: number): void {
+    const tab = screen.findHostByTestId(`session-board-views-view-${viewId}`);
+    let layoutOwner = tab?.parent ?? null;
+    // The strip measures the outer native View; the shared pressable owns its hit-area geometry.
+    while (layoutOwner && !(Object.is(layoutOwner.type, 'View') && typeof layoutOwner.props.onLayout === 'function')) {
+        layoutOwner = layoutOwner.parent;
+    }
+    if (!layoutOwner) throw new Error(`No measured Board view tab: ${viewId}`);
+    layoutOwner.props.onLayout({ nativeEvent: { layout: { x, y: 0, width: 100, height: 40 } } });
+}
+
 const ADDRESS = { serverId: 'home-1', sessionId: 'session-1' };
 const REVISION = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
 const NEXT_REVISION = 'ssr1.AAAACHN5c3JlY18xAAAAAg';
@@ -116,7 +128,6 @@ function Harness(props: Readonly<{
             serverId={props.serverId ?? 'home-1'}
             controller={controller}
             host={props.host ?? 'details'}
-            resolvePrimaryHost={() => props.host ?? 'details'}
             density="full"
             layout={props.host === 'mobileCockpit' ? 'single' : 'grid'}
             {...(props.navigationOnly ? { navigationOnly: true } : {})}
@@ -158,7 +169,6 @@ function PaneHarness(props: Readonly<{
                     sessionId="session-1"
                     controller={controller}
                     host={props.host}
-                    resolvePrimaryHost={() => props.host}
                     density={props.host === 'sidebar' ? 'compact' : 'full'}
                     layout="single"
                     {...(props.host === 'sidebar' ? { navigationOnly: true } : {})}
@@ -377,7 +387,7 @@ describe('SessionBoardSurface', () => {
             await screen.update(<Harness host={host} snapshot={afterRemoval} />);
 
             expect(focusByTestId.get('session-board-views-view-decisions')).toHaveBeenCalledOnce();
-            expect(screen.findByTestId('session-board-views-view-decisions')?.props.accessibilityState).toEqual({
+            expect(screen.findByTestId('session-board-views-view-decisions')?.props.accessibilityState).toMatchObject({
                 selected: true,
             });
             expect(screen.findHostByTestId('session-board-scroll')?.props.accessibilityLabelledBy).toBe(
@@ -403,7 +413,7 @@ describe('SessionBoardSurface', () => {
         expect(screen.getTextContent()).toContain('Release plan');
         expect(screen.getTextContent()).toContain('Meeting notes');
         await act(async () => {
-            screen.findByTestId('session-board-search:input')?.props.onChangeText?.('meeting');
+            screen.findByTestId('session-board-search')?.props.onChangeText?.('meeting');
         });
         expect(screen.getTextContent()).not.toContain('Release plan');
         expect(screen.getTextContent()).toContain('Meeting notes');
@@ -577,8 +587,8 @@ describe('SessionBoardSurface', () => {
             await vi.waitFor(() => expect(screen.findHostByTestId('session-board-item-note-1-move-handle')).not.toBeNull());
             const drag = screen.tree.root.findByType(SessionSurfaceEntityDragHandle).props.drag as React.ComponentProps<typeof SessionSurfaceEntityDragHandle>['drag'];
             await act(async () => {
-                screen.findHostByTestId('session-board-views-view-overview')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 100, height: 40 } } });
-                screen.findHostByTestId('session-board-views-view-research')!.props.onLayout({ nativeEvent: { layout: { x: 110, y: 0, width: 100, height: 40 } } });
+                layoutViewTab(screen, 'overview', 0);
+                layoutViewTab(screen, 'research', 110);
                 const carry = drag.runtime.begin(drag.sourceId, 'pointer');
                 expect(carry).not.toBeNull();
                 carry!.move({ x: 250, y: 120 });
@@ -617,8 +627,8 @@ describe('SessionBoardSurface', () => {
             const drag = screen.tree.root.findByType(SessionSurfaceEntityDragHandle).props.drag as React.ComponentProps<typeof SessionSurfaceEntityDragHandle>['drag'];
             let carry: ReturnType<typeof drag.runtime.begin> = null;
             await act(async () => {
-                screen.findHostByTestId('session-board-views-view-overview')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 100, height: 40 } } });
-                screen.findHostByTestId('session-board-views-view-research')!.props.onLayout({ nativeEvent: { layout: { x: 110, y: 0, width: 100, height: 40 } } });
+                layoutViewTab(screen, 'overview', 0);
+                layoutViewTab(screen, 'research', 110);
                 carry = drag.runtime.begin(drag.sourceId, 'pointer');
                 expect(carry).not.toBeNull();
                 carry!.move({ x: 250, y: 120 });
@@ -897,7 +907,6 @@ describe('SessionBoardSurface', () => {
                     sessionId="session-1"
                     controller={controller}
                     host="details"
-                    resolvePrimaryHost={() => 'details'}
                     density="full"
                     layout="grid"
                     focusedItemId="note-1"
@@ -925,7 +934,6 @@ describe('SessionBoardSurface', () => {
                     sessionId="session-1"
                     controller={controller}
                     host="details"
-                    resolvePrimaryHost={() => 'details'}
                     density="full"
                     layout="grid"
                     focusedItemId="removed-note"
@@ -957,7 +965,6 @@ describe('SessionBoardSurface', () => {
                     sessionId="session-1"
                     controller={controller}
                     host="details"
-                    resolvePrimaryHost={() => 'details'}
                     density="full"
                     layout="grid"
                     focusedItemId="pending-note"
@@ -988,17 +995,17 @@ describe('SessionBoardSurface', () => {
                     sessionId="session-1"
                     controller={controller}
                     host="details"
-                    resolvePrimaryHost={() => 'details'}
                     density="full"
                     layout="grid"
                     focusedItemId="note-1"
-                    editor={<React.Fragment><React.Fragment key="editor" /></React.Fragment>}
+                    editor={<View testID="note-editor-content" />}
                 />
             );
         }
 
         const screen = await renderScreen(<FocusedEditorHarness />);
         expect(screen.findHostByTestId('session-board-focused-editor')).not.toBeNull();
+        expect(screen.findHostByTestId('note-editor-content')).not.toBeNull();
     });
 
     it('draws no write affordance while no Board Action producer is bound', async () => {

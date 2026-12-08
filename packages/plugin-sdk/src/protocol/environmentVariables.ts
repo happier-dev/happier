@@ -1,0 +1,9 @@
+import { EnvVarRequirementV1ProtocolSchema, type EnvVarRequirement } from '@happier-dev/protocol/profiles/environmentVariables';
+
+import type { ProtocolComposableSchema } from './protocolFacade.js';
+
+export type { EnvVarRequirement };
+export type EnvVarRequirementInput = Pick<EnvVarRequirement, 'name'> & Partial<Pick<EnvVarRequirement, 'kind' | 'required'>>;
+
+/** Requirements retain the Project owner's name grammar and secret/required defaults. */
+export const ProtocolEnvVarRequirementV1Schema: ProtocolComposableSchema<EnvVarRequirementInput, EnvVarRequirement> = EnvVarRequirementV1ProtocolSchema;

@@ -1,5 +1,5 @@
-import { readTranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
-import { readClaudeProviderIdentityValue } from '../../protocol/providerIdentity.js';
+import { readTranscriptPeerSenderV1 } from '@happier-dev/plugin-sdk/sessions';
+import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId } from '../../protocol/providerIdentity.js';
 import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
 import {
   CLAUDE_NON_TRANSCRIPT_RECORD_TYPES,
@@ -11,7 +11,9 @@ import {
 } from './messageRole.js';
 import { parseRawJsonLinesObject } from './parseRawJsonLines.js';
 import type { RawJSONLines } from './rawJsonLines.js';
-import { normalizeClaudeToolUseNamesInRawJsonLines } from './toolUseNames.js';
+import { readClaudeJsonlRowTimestampMs } from './jsonlReplaySuppression.js';
+import { correlateClaudeCodeModeTranscriptRow, normalizeClaudeToolUseNamesInRawJsonLines } from './toolUseNames.js';
+import { readClaudeCompactionMetadata } from './compactionMetadata.js';
 import {
   isClaudeInternalTranscriptMessage,
   isClaudeLocalCommandCaveatTranscriptMessage,
@@ -44,12 +46,14 @@ export type ClaudeNativeTranscriptContentPart =
       callId: string;
       name: string;
       input: unknown;
+      sidechainId?: string;
     }>
   | Readonly<{
       kind: 'tool_result';
       callId: string;
       output: unknown;
       isError?: boolean;
+      sidechainId?: string;
     }>
   | Readonly<{
       kind: 'unsupported';
@@ -66,14 +70,22 @@ export type ClaudeNativeTranscriptLifecycleMeaning =
   | Readonly<{ kind: 'synthetic_no_response' }>
   | Readonly<{ kind: 'assistant_api_error' }>
   | Readonly<{ kind: 'assistant_stop'; stopReason: string }>
-  | Readonly<{ kind: 'compact_boundary' }>;
+  | Readonly<{ kind: 'idle_compaction_notice' }>
+  | Readonly<{ kind: 'compact_boundary' } & ReturnType<typeof readClaudeCompactionMetadata>>;
 
 export type ClaudeNativeTranscriptBoundary = Readonly<{
   kind: 'assistant_api_error' | 'assistant_stop' | 'compact_boundary';
   id: string | null;
 }>;
 
+export type ClaudeCredentialOrganizationObservation = Readonly<{
+  nativeSessionId: string;
+  providerOrganizationId: string | null;
+  observedAtMs: number;
+}>;
+
 export type ClaudeNativeTranscriptRowClassification = Readonly<{
+  credentialOrganization?: ClaudeCredentialOrganizationObservation;
   rawObject: unknown | null;
   rawType: string | null;
   row: RawJSONLines | null;
@@ -223,11 +235,35 @@ function readTextContentParts(value: unknown): string | null {
   return parts.length > 0 ? parts.join('') : null;
 }
 
-/** Keep native result metadata with its report for every conversation codec. */
+/** One parser for native tool-result blocks, shared by replay and the SDK stream. */
+export function readClaudeNativeToolResultBlock(value: unknown): Readonly<{
+  callId: string;
+  content: unknown;
+  isError?: boolean;
+}> | null {
+  if (!isRecord(value) || value.type !== 'tool_result') return null;
+  const callId = readString(value.tool_use_id);
+  if (!callId) return null;
+  return {
+    callId, content: value.content ?? '',
+    ...(typeof value.is_error === 'boolean' ? { isError: value.is_error } : {}),
+  };
+}
+
+/** Collapse only plain text blocks; any additional block facts must survive. */
+export function readClaudeToolResultText(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  if (!Array.isArray(value) || value.length === 0) return null;
+  if (!value.every(part => isRecord(part) && part.type === 'text' && typeof part.text === 'string'
+    && Object.keys(part).every(key => key === 'type' || key === 'text'))) return null;
+  return value.map(part => part.text).join('');
+}
+
+/** Keep native facts, carrying an exactly repeated command/report body only once. */
 export function withClaudeNativeToolResultMetadata(content: unknown, row: unknown): unknown {
-  // Image blocks have the same unsupported-image meaning inside tool results
-  // as at the message level. Their bytes (also duplicated by native Read
-  // metadata) are not display text and cannot enter a bounded transcript page.
+  // Tool-result images are published through the Session media owner. Their
+  // bytes (also duplicated by native Read metadata) are not display text and
+  // cannot enter a bounded transcript page.
   const projectedContent = Array.isArray(content)
     ? content.map(part => isRecord(part) && part.type === 'image' ? { type: 'image' } : part)
     : content;
@@ -238,10 +274,16 @@ export function withClaudeNativeToolResultMetadata(content: unknown, row: unknow
     const { base64: _imageBytes, ...file } = metadata.file;
     projectedMetadata = { ...metadata, file };
   }
+  const text = readClaudeToolResultText(projectedContent);
+  if (text !== null && text.length > 0) {
+    if (projectedMetadata === text) return projectedContent;
+    if (isRecord(projectedMetadata) && [projectedMetadata.stdout, projectedMetadata.stderr, projectedMetadata.content]
+      .some(body => readClaudeToolResultText(body) === text)) return projectedMetadata;
+  }
   return metadata === undefined ? projectedContent : { content: projectedContent, tool_use_result: projectedMetadata };
 }
 
-function readMessageContentParts(value: unknown, row: RawJSONLines): readonly ClaudeNativeTranscriptContentPart[] {
+function readMessageContentParts(value: unknown, row: RawJSONLines, scriptResultId?: string): readonly ClaudeNativeTranscriptContentPart[] {
   const directText = readTextContent(value);
   if (directText !== null) return [{ kind: 'text', text: directText }];
   if (value === undefined) return [];
@@ -281,6 +323,8 @@ function readMessageContentParts(value: unknown, row: RawJSONLines): readonly Cl
         : { kind: 'thinking', text });
       continue;
     }
+    const sidechainId = readString(valuePart.parent_tool_use_id ?? valuePart.parentToolUseId)
+      ?? readString(row?.parent_tool_use_id ?? row?.parentToolUseId);
     if (type === 'tool_use') {
       const callId = readString(valuePart.id);
       const name = readString(valuePart.name);
@@ -291,22 +335,21 @@ function readMessageContentParts(value: unknown, row: RawJSONLines): readonly Cl
             callId,
             name,
             input: valuePart.input ?? {},
+            ...(sidechainId ? { sidechainId } : {}),
           });
       continue;
     }
     if (type === 'tool_result') {
-      const callId = readString(valuePart.tool_use_id);
-      parts.push(callId === null
+      const result = readClaudeNativeToolResultBlock(valuePart);
+      const output = result ? withClaudeNativeToolResultMetadata(result.content, row) : undefined;
+      parts.push(result === null
         ? { kind: 'unsupported', source: 'tool_result' }
         : {
-            kind: 'tool_result',
-            callId,
-            output: withClaudeNativeToolResultMetadata(valuePart.content ?? '', row),
-            ...(typeof valuePart.is_error === 'boolean' ? { isError: valuePart.is_error } : {}),
+            kind: 'tool_result', callId: result.callId,
+            output: result.callId === scriptResultId ? { output } : output,
+            ...(result.isError === undefined ? {} : { isError: result.isError }),
+            ...(sidechainId ? { sidechainId } : {}),
           });
-      if (Array.isArray(valuePart.content) && valuePart.content.some(part => isRecord(part) && part.type === 'image')) {
-        parts.push({ kind: 'unsupported', source: 'image' });
-      }
       continue;
     }
     parts.push({ kind: 'unsupported', source: type === 'image' ? 'image' : 'content' });
@@ -369,8 +412,13 @@ function createBaseClassification(params: Readonly<{
  */
 export function classifyClaudeNativeTranscriptRow(
   lineValue: unknown,
+  scriptResultId?: string,
+  alreadyCorrelated?: boolean,
 ): ClaudeNativeTranscriptRowClassification {
-  const rawObject = parseJsonlLineValue(lineValue);
+  const parsedLine = parseJsonlLineValue(lineValue);
+  const correlated = alreadyCorrelated ? null : correlateClaudeCodeModeTranscriptRow(parsedLine);
+  const rawObject = correlated ? correlated.row : parsedLine;
+  const effectiveScriptResultId = scriptResultId ?? correlated?.scriptResultId;
   const rawTypeValue = isRecord(rawObject) ? rawObject.type : null;
   const rawType = typeof rawTypeValue === 'string' ? rawTypeValue : null;
 
@@ -385,14 +433,15 @@ export function classifyClaudeNativeTranscriptRow(
   }
 
   if (isClaudeInternalEventType(rawType)) {
-    return createBaseClassification({
+    const credentialOrganization = readCredentialOrganization(rawObject);
+    return { ...createBaseClassification({
       rawObject,
       rawType,
       row: null,
       visibility: 'hidden',
       messageRole: 'event',
       content: { kind: 'none' },
-    });
+    }), ...(credentialOrganization ? { credentialOrganization } : {}) };
   }
 
   const parsed = parseRawJsonLinesObject(rawObject);
@@ -412,14 +461,31 @@ export function classifyClaudeNativeTranscriptRow(
   }
 
   const row = normalizeClaudeToolUseNamesInRawJsonLines(parsed);
+  const systemContent = row.content;
+  // Claude Code 2.1.316 emits these native informational notices after applying
+  // compaction. Only this characterized envelope gives idle meaning to its text.
+  if (row.type === 'system' && row.subtype === 'informational' && row.level === 'notice'
+    && typeof systemContent === 'string' && [
+      'Compacted while idle, before the prompt cache expired',
+      'Compacted using a summary written while you were away',
+    ].some(prefix => systemContent === prefix || systemContent.startsWith(`${prefix} `))) {
+    return {
+      ...createBaseClassification({ rawObject, rawType, row, visibility: 'hidden',
+        messageRole: 'event', content: { kind: 'none' } }),
+      knownNonTranscriptRecord: true,
+      lifecycle: { kind: 'idle_compaction_notice' },
+    };
+  }
   const compactSummary = readClaudeVisibleCompactSummaryText(row);
   if (compactSummary) {
     return createBaseClassification({
       rawObject,
       rawType,
       row,
-      visibility: 'sanitized',
-      messageRole: 'agent',
+      // This native user row supplies context to the next model turn. Keep its
+      // compaction meaning for lifecycle observers, never assistant output.
+      visibility: 'hidden',
+      messageRole: 'event',
       content: { kind: 'compact_summary', text: compactSummary },
     });
   }
@@ -473,13 +539,13 @@ export function classifyClaudeNativeTranscriptRow(
     visibility: 'visible',
     messageRole: resolveClaudeTranscriptMessageRole(row),
     content: { kind: 'message', text: readTextContentParts(readMessageRecord(row)?.content) },
-    semanticParts: readMessageContentParts(readMessageRecord(row)?.content, row),
+    semanticParts: readMessageContentParts(readMessageRecord(row)?.content, row, effectiveScriptResultId),
   });
 
   if (row.type === 'system' && readString((row as Record<string, unknown>).subtype) === 'compact_boundary') {
     return {
       ...base,
-      lifecycle: { kind: 'compact_boundary' },
+      lifecycle: { kind: 'compact_boundary', ...readClaudeCompactionMetadata(row) },
       nativeBoundary: { kind: 'compact_boundary', id: readNativeBoundaryId(row) },
     };
   }
@@ -595,8 +661,7 @@ export function readClaudeCompactBoundaryEventId(params: Readonly<{
 }>): string | null {
   const providerSessionId = readClaudeProviderIdentityValue(params.payload.providerSessionId)
     ?? readClaudeProviderIdentityValue(params.payload.provider_session_id)
-    ?? readClaudeProviderIdentityValue(params.nestedPayload.session_id)
-    ?? readClaudeProviderIdentityValue(params.nestedPayload.sessionId)
+    ?? readClaudeTranscriptProviderSessionId(params.nestedPayload)
     ?? readClaudeProviderIdentityValue(params.payload.sessionId)
     ?? params.fallbackSessionId;
   const nativeBoundaryId = readString(params.nestedPayload.uuid)
@@ -616,4 +681,14 @@ export function readClaudeCompactBoundaryEventId(params: Readonly<{
     nativeBoundaryId,
     observedAtMs,
   });
+}
+
+function readCredentialOrganization(value: unknown): ClaudeCredentialOrganizationObservation | null {
+  if (!isRecord(value) || value.type !== 'attachment' || value.isSidechain === true
+    || !isRecord(value.attachment) || value.attachment.type !== 'credential_org') return null;
+  const nativeSessionId = readClaudeTranscriptProviderSessionId(value);
+  const observedAtMs = readClaudeJsonlRowTimestampMs(value);
+  if (!nativeSessionId || observedAtMs === null) return null;
+  return { nativeSessionId, observedAtMs,
+    providerOrganizationId: readClaudeProviderIdentityValue(value.attachment.organizationUuid) };
 }

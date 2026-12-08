@@ -1,7 +1,9 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { SpawnConfigOptionValueSchema } from '../../actions/sessionSpawnConfigOptions.js';
+import { ConnectedServiceAuthGroupPolicyV2Schema } from '../../connect/connectedServiceSchemas.js';
+import { PluginLocalizedStringV2Schema } from './publicTypes.js';
 
 /**
  * The PUBLIC Agent UI authoring grammar (`contributes.agents[].ui`).
@@ -86,24 +88,6 @@ const AgentUiExternalSessionsSourceSchema = lazyZodSchema(() => (<T extends z.Zo
 /* behavior                                                                    */
 /* -------------------------------------------------------------------------- */
 
-const AgentUiPermissionFooterSchema = lazyZodSchema(() => z.strictObject({
-  usePermissionUpdates: z.optional(z.boolean()),
-  forceReadOnlyAfterStop: z.optional(z.boolean()),
-  supportsExecPolicyAmendment: z.optional(z.boolean()),
-  stopHandling: z.optional(z.enum(['denyOnly', 'denyAndAbortRun'])),
-}));
-
-/**
- * Which permission-prompt conversation this Agent speaks.
- *
- * It selects the footer's whole semantic action model — button set, handlers
- * and terminal-decision reading — not just its wording, so an Agent that
- * answers Codex-style decisions cannot reach the right controls without
- * declaring it. Absent means the neutral Claude-shaped default, which is what
- * an Agent that declares nothing has always received.
- */
-const AgentUiPermissionPromptProtocolSchema = lazyZodSchema(() => z.enum(['claude', 'codexDecision']));
-
 const AgentUiEditableGoalsSchema = lazyZodSchema(() => z.strictObject({
   capabilityDriven: z.optional(z.boolean()),
   activeWhenNoPersistedMode: z.optional(z.boolean()),
@@ -179,12 +163,13 @@ const AgentUiPayloadSchema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('static'),
     value: z.record(z.string(), SpawnConfigOptionValueSchema),
   })),
-  /** A setting-backed session configuration option contributed on create. */
+  /** A configured runtime selection; an output key also contributes a create-time configuration option. */
   sessionExtras: z.optional(z.strictObject({
-    outputKey: AgentUiIdSchema,
+    outputKey: z.optional(AgentUiIdSchema),
     values: AgentUiIdArraySchema.check(z.minLength(1)),
     settingKey: z.optional(AgentUiSettingReferenceSchema),
     aliases: z.optional(AgentUiStringRecordSchema),
+    booleanValues: z.optional(z.strictObject({ true: AgentUiIdSchema, false: AgentUiIdSchema })),
     defaultValue: z.optional(AgentUiIdSchema),
   })),
   environmentVariables: z.optional(AgentUiEnvironmentVariablesSchema),
@@ -264,9 +249,32 @@ const AgentUiAskUserQuestionSchema = lazyZodSchema(() => z.strictObject({
   dialogs: z.array(AgentUiAskUserQuestionDialogSchema).check(z.minLength(1)),
 }).check(z.refine((declaration) => new Set(declaration.dialogs.map((dialog) => dialog.dialogId)).size === declaration.dialogs.length, { message: 'AskUserQuestion dialog ids must be unique.' })));
 
+/** Pool controls edit only explicitly supported host policy fields, never arbitrary plugin keys. */
+export const AgentUiConnectedServicePoolSettingV1Schema = lazyZodSchema(() => z.strictObject({
+  id: AgentUiIdSchema,
+  kind: z.literal('boolean'),
+  policyKey: z.keyof(z.pick(ConnectedServiceAuthGroupPolicyV2Schema, { nativeUsageLimitContinuation: true })),
+  serviceLocalIds: AgentUiIdArraySchema.check(z.minLength(1)),
+  titleKey: AgentUiTranslationKeySchema,
+  subtitleKey: AgentUiTranslationKeySchema,
+}));
+export type AgentUiConnectedServicePoolSettingV1 = z.infer<typeof AgentUiConnectedServicePoolSettingV1Schema>;
+export const AgentUiConnectedServicesV1Schema = lazyZodSchema(() => z.strictObject({
+  poolSettings: z.array(AgentUiConnectedServicePoolSettingV1Schema),
+}));
+
+/** Historical accounting IDs retain their identity; only presentation belongs to the Agent. */
+export const AgentUiAccountingSourcePresentationV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  sourceId: AgentUiIdSchema,
+  title: PluginLocalizedStringV2Schema,
+})));
+export type AgentUiAccountingSourcePresentationV1 = z.infer<typeof AgentUiAccountingSourcePresentationV1Schema>;
+
 export const AgentUiBehaviorDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   /** Author-owned identity for this declaration, surfaced in diagnostics. */
   descriptorId: z.optional(AgentUiIdSchema),
+  accountingSourcePresentation: z.optional(AgentUiAccountingSourcePresentationV1Schema),
+  connectedServices: z.optional(AgentUiConnectedServicesV1Schema),
   attachedSessionTerminal: z.optional(z.strictObject({ supported: z.optional(z.boolean()) })),
   pendingDelivery: z.optional(z.strictObject({
     custodyLabelKey: z.optional(AgentUiTranslationKeySchema),
@@ -274,10 +282,6 @@ export const AgentUiBehaviorDeclarationV1Schema = lazyZodSchema(() => z.strictOb
   })),
   guidance: z.optional(z.strictObject({
     includeInSessionGettingStartedCliExamples: z.optional(z.boolean()),
-  })),
-  permissions: z.optional(z.strictObject({
-    promptProtocol: z.optional(AgentUiPermissionPromptProtocolSchema),
-    footer: z.optional(AgentUiPermissionFooterSchema),
   })),
   workState: z.optional(z.strictObject({ editableGoals: z.optional(AgentUiEditableGoalsSchema) })),
   resume: z.optional(z.strictObject({

@@ -41,7 +41,7 @@ describe('Triage Composer renderer host-method declarations', () => {
         // entire reason this surface exists; `openTriageEntryDetails` →
         // `openSurface`, the whole of **View details**.
         expect([...declaredHostMethods('entry-picker') ?? []].sort())
-            .toEqual(['applyComposer', 'executeAction', 'openSurface', 'readComposer', 'watchComposer']);
+            .toEqual(['applyComposer', 'executeAction', 'openResource', 'openSurface', 'readComposer', 'watchComposer']);
     });
 
     it('declares the canonical snapshot methods the compact label reads from', () => {
@@ -53,15 +53,6 @@ describe('Triage Composer renderer host-method declarations', () => {
         // carry, which is exactly the state this renderer exists to prevent.
         expect([...declaredHostMethods('entries-compact') ?? []].sort())
             .toEqual(['readComposer', 'watchComposer']);
-    });
-
-    it('keeps openSurface off the compact label, which never navigates', () => {
-        // Over-declaration is the other direction of the same defect: the
-        // compact label renders a count and owns no control at all, so a
-        // navigation requirement there could only refuse a surface that never
-        // needed the method.
-        expect(declaredHostMethods('entries-compact') ?? [])
-            .not.toContain('openSurface');
     });
 
     it('keeps Composer methods off the renderers that never bind a draft', () => {

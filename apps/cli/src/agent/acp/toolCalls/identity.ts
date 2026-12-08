@@ -56,11 +56,14 @@ export function createAcpToolIdentity(input: AcpToolIdentityInput): AcpToolIdent
         input.toolCallId,
     ]);
     return Object.freeze({
-        // latin1 is a reversible byte-to-code-unit mapping. This exact key stays in memory only.
-        correlationKey: encodedIdentity.toString('latin1'),
         callLocalId: operationalId('call', encodedIdentity),
         resultLocalId: operationalId('result', encodedIdentity),
     });
+}
+
+/** Correlation for provider updates, which carry a call ID but omit its turn. */
+export function createAcpProviderCallKey(input: Pick<AcpToolIdentityInput, 'sessionId' | 'sidechainId' | 'toolCallId'>): string {
+    return JSON.stringify([input.sessionId, input.sidechainId, input.toolCallId]);
 }
 
 export function createAcpTurnIdentity(input: Readonly<{

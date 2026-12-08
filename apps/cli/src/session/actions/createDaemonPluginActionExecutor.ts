@@ -1,14 +1,15 @@
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, ActionCaller, ActionExecutorDeps, WorkflowRunStartedByV1 } from '@happier-dev/protocol';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { resolveWorkflowRunStartedByForActionCallerV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { parseQualifiedPluginActionId, formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { searchActionDefinitionSummaries } from '@happier-dev/protocol/actions/actionCatalog';
+import type { PluginActionExecuteRequest } from '@/plugins/daemon/controlRoutes';
 
-import type { PluginActionExecutionAttempt } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 
-type OccurrenceBoundActionExecutorContext = ActionExecutorContext & Readonly<{
+export type OccurrenceBoundActionExecutorContext = ActionExecutorContext & Readonly<{
   /** Host-stamped turn admission fence; never Action input or SDK surface. */
   expectedContributorOccurrenceId?: string;
 }>;
@@ -24,7 +25,9 @@ type PluginActionExecutor = ActionExecutorLike & Readonly<{
   invokeContributedAction: NonNullable<ActionExecutorDeps['invokeContributedAction']>;
 }>;
 export type CurrentProcessPluginActionExecutionAttempt =
-  | Readonly<{ matched: false; accountSelectionUnavailable?: true }>
+  | Readonly<{ matched: false; accountSelectionUnavailable?: true;
+      /** Positive current declaration fact, absent when placement is unknown. */
+      executionPlacement?: 'machine' | 'client' }>
   | Readonly<{ matched: true; result: ActionExecuteResult }>;
 
 const PLUGIN_META_ACTION_IDS = new Set<string>([
@@ -37,6 +40,22 @@ const PLUGIN_META_ACTION_IDS = new Set<string>([
 /** These IDs must reach the placement-aware plugin owner before root transport. */
 export function isPluginActionExecutionDispatchId(actionId: string): boolean {
   return PLUGIN_META_ACTION_IDS.has(actionId) || parseQualifiedPluginActionId(actionId) !== null;
+}
+
+function readActionMetadataId(actionId: string, input: unknown): unknown {
+  if (typeof input !== 'object' || input === null) return null;
+  return actionId === 'action.spec.get' && 'id' in input ? input.id
+    : actionId === 'action.options.resolve' && 'actionId' in input ? input.actionId : null;
+}
+
+/** Exact target shared by local placement and the daemon descriptor read. */
+export function readPluginActionExecutionReference(actionId: string, input: unknown): PluginContributionIdentityV1 | null {
+  const record = typeof input === 'object' && input !== null ? input : null;
+  const metadataId = readActionMetadataId(actionId, input);
+  const reference = PluginContributionIdentityV1Schema.safeParse(actionId === 'action.invoke'
+    && record && 'action' in record ? record.action
+    : parseQualifiedPluginActionId(typeof metadataId === 'string' ? metadataId : actionId));
+  return reference.success ? reference.data : null;
 }
 
 /**
@@ -66,16 +85,12 @@ export function createDaemonPluginActionExecutor(params: Readonly<{
   });
 }
 
-export type PluginActionExecutionRequestOwner = (request: Readonly<{
+export type PluginActionExecutionRequestOwner = (request: Readonly<PluginActionExecuteRequest>,
+  options?: Readonly<{ signal?: AbortSignal }>, invocation?: Readonly<{
+    /** Original public identity and admitted context, never serialized to daemon IPC. */
     actionId: string;
-    input: unknown;
-    surface: 'cli' | 'mcp' | 'agent';
-    defaultSessionId?: string;
-    /** Bounded host-stamped descriptive fact; never permission ancestry. */
-    startedBy?: WorkflowRunStartedByV1;
-    expectedContributorOccurrenceId?: string;
-    requiredDangerLevel?: 'safe';
-  }>, options?: Readonly<{ signal?: AbortSignal }>) => Promise<PluginActionExecutionAttempt>;
+    context?: OccurrenceBoundActionExecutorContext;
+  }>) => Promise<CurrentProcessPluginActionExecutionAttempt>;
 
 /** Routes dynamic/meta Actions to one explicit execution owner before the built-in executor. */
 export function createPluginActionExecutor(params: Readonly<{
@@ -89,8 +104,6 @@ export function createPluginActionExecutor(params: Readonly<{
   const requestContributed = async (
     actionId: string, input: unknown, context?: OccurrenceBoundActionExecutorContext,
   ) => {
-    const surface: 'cli' | 'mcp' | 'agent' = context?.surface === 'mcp'
-      ? 'mcp' : context?.surface === 'agent' ? 'agent' : 'cli';
     const admittingCaller = context?.actionCaller ?? params.getInitiatingActionCaller?.();
     if (params.getInitiatingActionCaller && !admittingCaller) return {
       matched: true as const,
@@ -100,13 +113,21 @@ export function createPluginActionExecutor(params: Readonly<{
       ? resolveWorkflowRunStartedByForActionCallerV1(admittingCaller)
       : params.startedBy;
     const local = await params.executeInCurrentProcess?.(actionId, input, context);
-    if (local?.matched && (actionId !== 'action.spec.search' || !params.requestPluginActionExecution)) return local;
+    if (local?.matched && (actionId !== 'action.spec.search' || !params.requestPluginActionExecution || context?.surface === 'plugin')) return local;
+    const unavailable = { matched: true as const, result: { ok: false as const,
+      errorCode: 'plugin_action_execution_placement_unavailable', error: 'plugin_action_execution_placement_unavailable' } };
+    // This transport carries terminal/Agent provenance, not a plugin caller.
+    // An unbound plugin cannot borrow CLI visibility or present-user authority.
+    if (context?.surface === 'plugin') return unavailable;
+    const surface: 'cli' | 'mcp' | 'agent' = context?.surface === 'mcp'
+      ? 'mcp' : context?.surface === 'agent' ? 'agent' : 'cli';
     const contributedIdentity = parseQualifiedPluginActionId(actionId);
-    const request = {
+    let request = {
       actionId: contributedIdentity ? buildQualifiedPluginContributionKey(contributedIdentity) : actionId, input, surface,
       ...(context?.requiredContributedActionDangerLevel ? { requiredDangerLevel: context.requiredContributedActionDangerLevel } : {}),
       ...(startedBy ? { startedBy } : {}),
       ...(typeof context?.defaultSessionId === 'string' ? { defaultSessionId: context.defaultSessionId } : {}),
+      ...(context?.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
       ...(typeof context?.expectedContributorOccurrenceId === 'string'
         && context.expectedContributorOccurrenceId.trim().length > 0
         ? { expectedContributorOccurrenceId: context.expectedContributorOccurrenceId.trim() } : {}),
@@ -116,59 +137,71 @@ export function createPluginActionExecutor(params: Readonly<{
       const parsedLocal = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].safeParse(local.result.result);
       if (!parsedLocal.success) return { matched: true as const, result: { ok: false as const,
         errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' } };
-      let remote: PluginActionExecutionAttempt;
-      try { remote = await params.requestPluginActionExecution(request, context?.signal ? { signal: context.signal } : undefined); }
+      let remote: CurrentProcessPluginActionExecutionAttempt;
+      try { remote = await params.requestPluginActionExecution(request, context?.signal ? { signal: context.signal } : undefined,
+        { actionId, ...(context ? { context } : {}) }); }
       catch { context?.signal?.throwIfAborted(); return local; }
       if (!remote.matched || !remote.result.ok) return local;
       const parsedRemote = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].safeParse(remote.result.result);
       if (!parsedRemote.success) return local;
       const definitions = new Map([...parsedRemote.data.actionSpecs, ...parsedLocal.data.actionSpecs].map(definition => [definition.id, definition]));
       const query = typeof input === 'object' && input !== null && 'query' in input && typeof input.query === 'string' ? input.query : undefined;
-      const limit = typeof input === 'object' && input !== null && 'limit' in input && typeof input.limit === 'number' ? input.limit : undefined;
+      const limit = typeof input === 'object' && input !== null && 'limit' in input
+        && (input.limit === null || typeof input.limit === 'number') ? input.limit : undefined;
       return { matched: true as const, result: { ok: true as const, result: {
         actionSpecs: searchActionDefinitionSummaries([...definitions.values()], { query, limit }),
       } } };
     }
-    if (local && 'accountSelectionUnavailable' in local) {
-      const metadataActionId = typeof input === 'object' && input !== null
-        ? actionId === 'action.spec.get' && 'id' in input ? input.id
-          : actionId === 'action.options.resolve' && 'actionId' in input ? input.actionId : null
-        : null;
-      const metadataIdentity = typeof metadataActionId === 'string' ? parseQualifiedPluginActionId(metadataActionId) : null;
-      const reference = PluginContributionIdentityV1Schema.safeParse(actionId === 'action.invoke'
-        && typeof input === 'object' && input !== null && 'action' in input ? input.action : metadataIdentity ?? contributedIdentity);
-      const unavailable = { matched: true as const, result: { ok: false as const,
-        errorCode: 'plugin_action_execution_placement_unavailable', error: 'plugin_action_execution_placement_unavailable' } };
-      // An Account-classified receiver may read a current non-Account
-      // descriptor, but losing Account custody cannot admit an effect there.
-      if (!params.requestPluginActionExecution && actionId !== 'action.spec.get') return unavailable;
-      if (!reference.success) return unavailable;
-      const id = formatQualifiedPluginActionId(reference.data);
+    // The placement owner already proved this exact declaration is a Machine
+    // Action. A second descriptor Action would disclose the requester before
+    // the intended invocation reaches Home's Manage admission.
+    const verifyFallbackPlacement = local && 'accountSelectionUnavailable' in local && local.executionPlacement !== 'machine';
+    const prepareToolInput = contributedIdentity ? context?.prepareContributedToolInput : undefined;
+    if (verifyFallbackPlacement || prepareToolInput) {
+      const reference = readPluginActionExecutionReference(actionId, input);
+      if (!reference) return unavailable;
+      const id = formatQualifiedPluginActionId(reference);
       // This is the incumbent semantic descriptor read, not a second catalog
-      // or an endpoint capability probe. Unknown/Account placement refuses.
+      // or an endpoint capability probe. The admitted runtime decides Machine
+      // placement for both invocation and options; unknown/Account refuses.
+      const descriptorInput = actionId === 'action.spec.get' ? input : { id };
       const descriptor = params.requestPluginActionExecution
-        ? await params.requestPluginActionExecution({ ...request, actionId: 'action.spec.get', input: { id } },
-          context?.signal ? { signal: context.signal } : undefined)
-        : { matched: true as const, result: await params.base.execute('action.spec.get', { id }, context) };
-      if (!descriptor.matched || !descriptor.result.ok) return unavailable;
+        ? await params.requestPluginActionExecution({ ...request, actionId: 'action.spec.get', input: descriptorInput },
+          context?.signal ? { signal: context.signal } : undefined,
+          { actionId: 'action.spec.get', ...(context ? { context } : {}) })
+        : { matched: true as const, result: await params.base.execute('action.spec.get', descriptorInput, context) };
+      if (!descriptor.matched) return unavailable;
+      if (!descriptor.result.ok) return descriptor;
       const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].safeParse(descriptor.result.result);
-      if (!parsed.success || parsed.data.actionSpec.id !== id
-        || (parsed.data.actionSpec.executionPlacement !== 'machine'
+      if (!parsed.success || parsed.data.actionSpec.id !== id) return { matched: true as const,
+        result: { ok: false as const, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' } };
+      if (verifyFallbackPlacement && parsed.data.actionSpec.executionPlacement !== 'machine'
           && !(parsed.data.actionSpec.executionPlacement === 'client'
-            && (params.requestPluginActionExecution !== undefined || actionId === 'action.spec.get')))) return unavailable;
-      if (!params.requestPluginActionExecution || actionId === 'action.spec.get') return descriptor;
+            && (params.requestPluginActionExecution !== undefined || actionId === 'action.spec.get'))) return unavailable;
+      if (actionId === 'action.spec.get') return descriptor;
+      if (!params.requestPluginActionExecution) return { matched: false as const };
+      if (prepareToolInput) {
+        const prepared = prepareToolInput(parsed.data.actionSpec);
+        if (!prepared.ok) return { matched: true as const, result: prepared };
+        request = { ...request, input: prepared.input };
+        if (context) {
+          const { prepareContributedToolInput: _consumed, ...boundContext } = context;
+          context = boundContext;
+        }
+      }
       // The daemon's ordinary final owner rechecks its current declaration and
       // refuses Account placement immediately before any handler invocation.
     }
     if (!params.requestPluginActionExecution) return { matched: false as const };
-    return context?.signal
-      ? await params.requestPluginActionExecution(request, { signal: context.signal })
-      : await params.requestPluginActionExecution(request);
+    return await params.requestPluginActionExecution(request, context?.signal ? { signal: context.signal } : undefined,
+      { actionId, ...(context ? { context } : {}) });
   };
   return {
     invokeContributedAction: async (request) => {
       const attempt = await requestContributed('action.invoke', {
         action: request.action, input: request.input,
+        ...(request.context.expectedContributedActionOccurrenceId === undefined ? {} : {
+          expectedContributorOccurrenceId: request.context.expectedContributedActionOccurrenceId }),
         ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}),
       }, { ...request.context,
         ...(request.requiredDangerLevel ? { requiredContributedActionDangerLevel: request.requiredDangerLevel } : {}),
@@ -180,6 +213,12 @@ export function createPluginActionExecutor(params: Readonly<{
     },
     execute: async (actionId, input, context) => {
       const normalizedActionId = String(actionId);
+      // Native metadata belongs to the native Action owner. Sending it through
+      // contributed placement refuses plugin callers before their real Action
+      // can run (including the Session-input schema preflight).
+      if (ActionIdSchema.safeParse(readActionMetadataId(normalizedActionId, input)).success) {
+        return await params.base.execute(actionId, input, context);
+      }
       if (isPluginActionExecutionDispatchId(normalizedActionId)) {
         // Public discovery/Tool metadata use Action-qualified IDs. Only this
         // adapter crosses to the daemon's internal contribution registry key.

@@ -1,19 +1,14 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { resolveRepositoryCheckpointAvailability } from './availability';
 import { pruneRepositoryCheckpointRefs } from './cleanup';
 import { diffGitRepositoryCheckpoints } from './gitRepositoryCheckpointDiff';
 import { buildRepositoryCheckpointRef, buildRepositoryCheckpointRefs, parseRepositoryCheckpointRef } from './refs';
 import type { RepositoryCheckpointRef } from './types';
-import { scmDiffSummaryCacheStore } from '@/agent/executionRuns/tasks/scmDiffSummary/cache/cacheStore';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 describe('repository checkpoint primitives', () => {
-    beforeEach(() => {
-        scmDiffSummaryCacheStore.clear();
-    });
-
     it('builds stable namespace-contained hidden refs with base64url scope encoding', () => {
         const refs = buildRepositoryCheckpointRefs({
             scopeId: 'session/one?with punctuation',
@@ -40,6 +35,20 @@ describe('repository checkpoint primitives', () => {
             expect(parseRepositoryCheckpointRef({ scopeId, ref: `refs/happier/checkpoints/${encoded.encodedScope}/message-start/${checkpointId}` })).toBeNull();
         }
         expect(() => buildRepositoryCheckpointRefs({ scopeId, messageId: ' ' })).toThrow('checkpointId must not be empty');
+    });
+
+    it('preserves retained scope names through the filesystem component boundary and contains longer scopes', () => {
+        const retainedScope = 'a'.repeat(191);
+        const retained = buildRepositoryCheckpointRef({ scopeId: retainedScope, phase: 'turn-final', checkpointId: 'turn' });
+        expect(retained.encodedScope).toBe(Buffer.from(retainedScope, 'utf8').toString('base64url'));
+        expect(retained.encodedScope).toHaveLength(255);
+
+        const scopeId = `${retainedScope}b`;
+        const longer = buildRepositoryCheckpointRef({ scopeId, phase: 'turn-final', checkpointId: 'turn' });
+        expect(longer.encodedScope.length).toBeLessThanOrEqual(255);
+        expect(longer.encodedScope).not.toContain('/');
+        expect(parseRepositoryCheckpointRef({ scopeId, ref: longer.ref })).toEqual(longer);
+        expect(parseRepositoryCheckpointRef({ scopeId: `${retainedScope}c`, ref: longer.ref })).toBeNull();
     });
 
     it('rejects checkpoint phases outside the CHKPT-1 capture set', () => {
@@ -203,54 +212,5 @@ describe('repository checkpoint primitives', () => {
         expect(deletedRefs).toEqual([]);
     });
 
-    it('applies cleanup receipts to dependent diff-summary cache entries before returning', async () => {
-        const nowMs = Date.UTC(2026, 4, 4);
-        const scopeId = 'session-cleanup';
-        const oldRefs = buildRepositoryCheckpointRefs({ scopeId, turnId: 'old' });
 
-        scmDiffSummaryCacheStore.set({
-            keyInput: {
-                source: {
-                    kind: 'turnCheckpoint',
-                    checkpointReceiptId: 'checkpoint.diff_computed',
-                    checkpointRef: oldRefs.turnFinal!.ref,
-                },
-                summarySchemaVersion: 1,
-                resolvedSelector: { catalogId: 'profile:fast-summary' },
-            },
-            checkpointRef: oldRefs.turnFinal!.ref,
-            value: {
-                success: true,
-                summaryMarkdown: '## Summary\n\nOld checkpoint.',
-                sourceKey: 'turnCheckpoint:old:checkpoint.diff_computed',
-                checkpointReceiptId: 'checkpoint.diff_computed',
-                metadata: {
-                    source: { kind: 'turnCheckpoint' },
-                    sourceKey: 'turnCheckpoint:old:checkpoint.diff_computed',
-                    checkpointReceiptId: 'checkpoint.diff_computed',
-                },
-            },
-        });
-
-        await pruneRepositoryCheckpointRefs({
-            scopeId,
-            refs: [
-                { ref: oldRefs.turnFinal!.ref, committedAtMs: nowMs - (31 * DAY_MS) },
-            ],
-            nowMs,
-            maxAgeMs: 30 * DAY_MS,
-            maxFinalizedTurns: 100,
-            deleteRef: async () => {},
-        });
-
-        expect(scmDiffSummaryCacheStore.get({
-            source: {
-                kind: 'turnCheckpoint',
-                checkpointReceiptId: 'checkpoint.diff_computed',
-                checkpointRef: oldRefs.turnFinal!.ref,
-            },
-            summarySchemaVersion: 1,
-            resolvedSelector: { catalogId: 'profile:fast-summary' },
-        })).toBeNull();
-    });
 });

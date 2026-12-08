@@ -1,28 +1,29 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createSharedSubscriptionStore } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import {
     type LocalServiceLauncherSnapshotClientInput,
     type LocalServiceLauncherSnapshotClientResult,
+    type LocalServiceLauncherWatchClientInput,
+    type LocalServiceLauncherWatchClientResult,
 } from './api';
-import { fetchLocalServiceLauncherSnapshotViaMachineRpc } from './machineRpc';
+import { fetchLocalServiceLauncherSnapshotViaMachineRpc, watchLocalServiceLauncherSnapshotViaMachineRpc } from './machineRpc';
 import {
     applyLocalServiceLauncherRefreshStarted,
     applyLocalServiceLauncherSnapshot,
     createLocalServiceLauncherState,
     failLocalServiceLauncherRefresh,
     readLocalServiceLauncherSnapshotTime,
+    selectLocalServiceLaunchTargets,
 } from './store';
 import type { LocalServiceLauncherSnapshot, LocalServiceLauncherState } from './types';
-import {
-    getLocalServiceInventoryState,
-    subscribeLocalServiceCredentialRetirement,
-    subscribeLocalServiceInventoryStore,
-    type LocalServiceInventorySnapshotClient,
-} from '../inventory/sharedStore';
+import { subscribeLocalServiceCredentialRetirement } from '../inventory/sharedStore';
+import { invalidateLocalServicePreviewStore } from '../preview/sharedStore';
 
 export type LocalServiceLauncherSnapshotClient = (
     input: LocalServiceLauncherSnapshotClientInput,
 ) => Promise<LocalServiceLauncherSnapshotClientResult>;
+type LocalServiceLauncherWatchClient = (input: LocalServiceLauncherWatchClientInput) => Promise<LocalServiceLauncherWatchClientResult>;
 
 export type LocalServiceLauncherStoreKeyInput = Readonly<{
     machineId: string;
@@ -50,6 +51,9 @@ export const EMPTY_LOCAL_SERVICE_LAUNCHER_STATE: LocalServiceLauncherState = cre
 
 const defaultSnapshotClient: LocalServiceLauncherSnapshotClient = (input) => (
     fetchLocalServiceLauncherSnapshotViaMachineRpc(input)
+);
+const defaultWatchClient: LocalServiceLauncherWatchClient = (input) => (
+    watchLocalServiceLauncherSnapshotViaMachineRpc(input)
 );
 
 function normalizeInput(input: LocalServiceLauncherStoreKeyInput): NormalizedLocalServiceLauncherStoreKeyInput {
@@ -108,17 +112,14 @@ const store = createSharedSubscriptionStore<
     LocalServiceLauncherStoreKeyInput,
     LocalServiceLauncherState,
     LocalServiceLauncherSnapshot,
-    LocalServiceLauncherSnapshotClient
+    LocalServiceLauncherSnapshotClient,
+    LocalServiceLauncherWatchClient
 >({
     // Same credential-owned retention and qualified identity as the inventory freshness owner.
     retainState: true,
     subscribeRetirement: (input, retire) => subscribeLocalServiceCredentialRetirement(input, () => {
         const key = storeKey(normalizeInput(input));
-        const subscription = inventorySubscriptions.get(key);
-        if (subscription) {
-            inventorySubscriptions.delete(key);
-            subscription.dispose();
-        }
+        launcherSubscriptions.delete(key);
         retire();
     }),
     emptyState: EMPTY_LOCAL_SERVICE_LAUNCHER_STATE,
@@ -128,11 +129,7 @@ const store = createSharedSubscriptionStore<
     defaultSnapshotClient,
     // A launcher read can fail while inventory remains healthy and unchanged. Its own
     // demand must recover on the same authenticated reconnect, without a scan delta.
-    subscribeRecovery: (input, recover) => subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, () => {
-        // A retired inventory owns recovery until its current snapshot arrives. Its
-        // availability publication requests this projection once, after that barrier.
-        if (!inventorySubscriptions.get(storeKey(normalizeInput(input)))?.isUnavailable()) recover(true);
-    }),
+    subscribeRecovery: (input, recover) => subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, () => recover(true)),
     beginRefresh: (state, input) => {
         if (state.updatedAt !== null) return state;
         const normalized = normalizeInput(input);
@@ -143,12 +140,8 @@ const store = createSharedSubscriptionStore<
     },
     refresh: async ({ input, state, snapshotClient, signal }) => {
         const normalized = normalizeInput(input);
-        if (getLocalServiceInventoryState(input).refreshState === 'error') {
-            // A retired inventory watch cannot prove that an old absence or lifetime is
-            // current. Keep the same rows and daemon timestamp, with existing stale UI.
-            return (current: LocalServiceLauncherState) => failLocalServiceLauncherRefresh(current, { machineId: normalized.machineId,
-                sessionId: normalized.sessionId ?? undefined, reasonCode: 'request_failed', stale: true });
-        }
+        // Inventory owns listener observations; the launcher independently owns declarations
+        // and supervised lifetimes, including when a listener scan failed.
         const receivedAt = readLocalServiceLauncherSnapshotTime(state);
         const result = await snapshotClient({
             machineId: normalized.machineId,
@@ -162,23 +155,56 @@ const store = createSharedSubscriptionStore<
         });
         // An Action can publish during the read or after this callback returns.
         // Reconcile once, atomically at the shared owner's commit boundary.
-        return (current: LocalServiceLauncherState) => result.ok
-            ? applyLocalServiceLauncherSnapshot(current, result.snapshot)
-            : readLocalServiceLauncherSnapshotTime(current) !== receivedAt ? current : failRefresh(current, normalized, result.reason);
+        return (current: LocalServiceLauncherState) => {
+            if (!result.ok) return readLocalServiceLauncherSnapshotTime(current) !== receivedAt
+                ? current : failRefresh(current, normalized, result.reasonCode ?? result.reason);
+            const next = applyLocalServiceLauncherSnapshot(current, result.snapshot);
+            // Browser demand may outlive the launcher's scoped watch. Its first
+            // fresh read closes that gap before parking at the new cursor.
+            if (next.targetsById !== current.targetsById) invalidateLocalServicePreviewStore(input);
+            return next;
+        };
     },
     failRefresh: (state, input) => (
         failRefresh(state, normalizeInput(input), 'request_failed')
     ),
     applySnapshot: applyLocalServiceLauncherSnapshot,
-    matchesPublish: entryMatches,
+    defaultWatchClient,
+    failWatch: (state, input) => failRefresh(state, normalizeInput(input), 'request_failed'),
+    watchAfterRefresh: true,
+    shouldWatch: state => state.updatedAt !== null,
+    // Browser demand now holds this scoped watch rather than broad inventory.
+    // Preview membership must follow the same daemon change without a manual Reload.
+    onWatchSnapshot: input => invalidateLocalServicePreviewStore(input),
+    watch: async ({ input, state, watchClient, signal }) => {
+        const targets = [...selectLocalServiceLaunchTargets(state)];
+        const result = await watchClient({ ...normalizeInput(input),
+            projection: input.projection ?? undefined, targets,
+            ...(state.worktreePorts ? { worktreePorts: state.worktreePorts } : {}), signal });
+        if (!result.ok) return { status: 'unavailable' };
+        const wireComparison = { omitUndefinedObjectMembers: true } as const;
+        if (!result.changed || (sameStrictJsonValue(targets, result.snapshot.targets, wireComparison)
+            && sameStrictJsonValue(state.worktreePorts, result.snapshot.worktreePorts, wireComparison))) {
+            // A parked projection has no no-change completion to renew. A reconnect
+            // or explicit invalidation can reestablish demand on an older daemon.
+            return { status: 'closed' };
+        }
+        return { status: 'changed', snapshot: result.snapshot };
+    },
+    // A scoped mutation can change every demanded projection on this Machine.
+    // Scope decides whether its snapshot covers a consumer, not whether that
+    // consumer learns about the mutation at all.
+    matchesPublish: (entry, { machineId, serverId, accountId, credentialKey }) => (
+        entryMatches(entry, { machineId, serverId, accountId, credentialKey })
+    ),
     // An Action's response only covers the scope it read. Other affected consumers
     // refresh their own projection rather than adopting a machine-wide/other-Session feed.
     snapshotCoversEntry: (entry, _snapshot, published) => storeKey(entry) === storeKey(normalizeInput(published)),
 });
 
-// Freshness belongs to the launcher store, including complete managed-binding reads made
-// outside a Services page. All projections share the inventory's one parked Machine watch.
-const inventorySubscriptions = new Map<string, { input: LocalServiceLauncherStoreKeyInput; count: number; isUnavailable(): boolean; dispose(): void }>();
+// Track mounted scopes for explicit external mutation/recovery publications.
+// Each scope's existing shared store owns its projected parked watch.
+const launcherSubscriptions = new Map<string, { input: LocalServiceLauncherStoreKeyInput; count: number }>();
 
 export function getLocalServiceLauncherState(
     input: LocalServiceLauncherStoreKeyInput,
@@ -194,29 +220,13 @@ export function readLocalServiceLauncherStore(input: LocalServiceLauncherStoreKe
 export function subscribeLocalServiceLauncherStore(
     input: LocalServiceLauncherStoreKeyInput,
     listener: () => void,
-    options?: Readonly<{ snapshotClient?: LocalServiceLauncherSnapshotClient; nowMs?: () => number;
-        inventorySnapshotClient?: LocalServiceInventorySnapshotClient }>,
+    options?: Readonly<{ snapshotClient?: LocalServiceLauncherSnapshotClient; nowMs?: () => number }>,
 ): () => void {
     const key = storeKey(normalizeInput(input));
-    let subscription = inventorySubscriptions.get(key);
+    let subscription = launcherSubscriptions.get(key);
     if (!subscription) {
-        const inventoryKey = { machineId: input.machineId, serverId: input.serverId,
-            accountId: input.accountId, credentialKey: input.credentialKey };
-        let generation = getLocalServiceInventoryState(inventoryKey).generatedAt;
-        let unavailable = getLocalServiceInventoryState(inventoryKey).refreshState === 'error';
-        const dispose = subscribeLocalServiceInventoryStore(inventoryKey, () => {
-            const next = getLocalServiceInventoryState(inventoryKey);
-            const availabilityChanged = (next.refreshState === 'error' && !unavailable)
-                || (next.refreshState === 'idle' && unavailable);
-            if (next.refreshState !== 'refreshing') unavailable = next.refreshState === 'error';
-            const generationChanged = next.generatedAt !== generation;
-            generation = next.generatedAt;
-            // Even the initial scan can finish after a cached launcher response. Keep
-            // declaration hydration independent of that scan, then reconcile its result.
-            if (availabilityChanged || (generationChanged && next.generatedAt !== null)) store.invalidate(input);
-        }, options?.inventorySnapshotClient ? { snapshotClient: options.inventorySnapshotClient } : undefined);
-        subscription = { input, count: 0, isUnavailable: () => unavailable, dispose };
-        inventorySubscriptions.set(key, subscription);
+        subscription = { input, count: 0 };
+        launcherSubscriptions.set(key, subscription);
     }
     subscription.count++;
     const unsubscribe = store.subscribe(input, listener, options);
@@ -226,8 +236,7 @@ export function subscribeLocalServiceLauncherStore(
         active = false;
         unsubscribe();
         if (--subscription.count === 0) {
-            subscription.dispose();
-            if (inventorySubscriptions.get(key) === subscription) inventorySubscriptions.delete(key);
+            if (launcherSubscriptions.get(key) === subscription) launcherSubscriptions.delete(key);
         }
     };
 }
@@ -239,7 +248,7 @@ export function invalidateLocalServiceLauncherStore(input: LocalServiceLauncherS
 /** External native operations change every subscribed scope/projection on the affected Machine. */
 export function invalidateLocalServiceLauncherStores(input: Pick<LocalServiceLauncherStoreKeyInput, 'machineId' | 'serverId' | 'accountId' | 'credentialKey'>): void {
     const scope = { ...input, serverId: input.serverId ?? null };
-    for (const subscription of inventorySubscriptions.values()) {
+    for (const subscription of launcherSubscriptions.values()) {
         if (entryMatches(subscription.input, scope)) store.invalidate(subscription.input);
     }
 }
@@ -248,7 +257,7 @@ export function invalidateLocalServiceLauncherStores(input: Pick<LocalServiceLau
  * reads without making healthy projections re-read unchanged inventory. */
 export function recoverLocalServiceLauncherStores(input: Pick<LocalServiceLauncherStoreKeyInput, 'machineId' | 'serverId' | 'accountId' | 'credentialKey'>): void {
     const scope = { ...input, serverId: input.serverId ?? null };
-    for (const subscription of inventorySubscriptions.values()) {
+    for (const subscription of launcherSubscriptions.values()) {
         if (entryMatches(subscription.input, scope) && store.getState(subscription.input).refreshStatus === 'error') {
             store.invalidate(subscription.input);
         }
@@ -263,7 +272,6 @@ export function publishLocalServiceLauncherSnapshot(
 }
 
 export function resetLocalServiceLauncherStoreForTests(): void {
-    for (const subscription of inventorySubscriptions.values()) subscription.dispose();
-    inventorySubscriptions.clear();
+    launcherSubscriptions.clear();
     store.reset();
 }

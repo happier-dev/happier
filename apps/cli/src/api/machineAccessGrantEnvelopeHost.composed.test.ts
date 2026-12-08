@@ -1,3 +1,6 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -27,7 +30,7 @@ const dataKey = new Uint8Array(32).fill(19);
 const manager = nacl.box.keyPair();
 const recipient = nacl.box.keyPair();
 const signing = nacl.sign.keyPair();
-const callerDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes }));
+const callerDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes }));
 const recipientFingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);
 const page: MachineAccessRecipientCensusResponseV1 = {
   machineId: 'machine', custodianAccountId: 'offline-custodian', encryptionMode: 'e2ee',
@@ -89,10 +92,12 @@ describe('trusted Machine key envelope continuation', () => {
   });
 
   it('keeps Plain permission-only and uses signed request authority without client Account material', async () => {
-    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { ...page, encryptionMode: 'plain', callerDataEncryptionKey: null, recipients: [] } });
+    vi.mocked(axios.get).mockImplementation(async (_url, options) =>
+      options?.headers?.['X-Action-Authority'] === 'signed' && options.headers.Authorization === undefined
+        ? { status: 200, data: { ...page, encryptionMode: 'plain', callerDataEncryptionKey: null, recipients: [] } }
+        : { status: 403, data: { error: 'credential_scope_denied' } });
     const requestHeaders = vi.fn(async () => ({ 'X-Action-Authority': 'signed' }));
-    expect(await prepareMachineAccessKeyEnvelopes({ ...params, credentials: undefined, requestHeaders })).toEqual({ kind: 'prepared' });
-    expect(vi.mocked(axios.get).mock.calls[0]![1]?.headers).toMatchObject({ 'X-Action-Authority': 'signed' });
+    expect(await prepareMachineAccessKeyEnvelopes({ ...params, requestHeaders })).toEqual({ kind: 'prepared' });
     expect(axios.patch).not.toHaveBeenCalled();
   });
 
@@ -180,11 +185,16 @@ describe('trusted Machine key envelope continuation', () => {
         expect(String(url).startsWith('https://home.test/')).toBe(true);
         if (!String(url).endsWith('/v1/account/encryption/currentness')) {
           expect(config?.headers).toMatchObject({ 'X-Action-Authority': 'signed' });
+          expect(config?.headers?.Authorization === undefined).toBe(true);
         }
       }
       vi.useRealTimers();
       await channel.disconnect();
-      expect(await prepareMachineAccessKeyEnvelopes({ ...params, credentials })).toMatchObject({ kind: 'unavailable' });
+      expect(await prepareMachineAccessKeyEnvelopes({ ...params, credentials })).toEqual({ kind: 'prepared' });
+      expect(await prepareMachineAccessKeyEnvelopes({ ...params, credentials,
+        isCredentialCurrent: () => false })).toEqual({ kind: 'unavailable', code: 'machine_key_changed' });
+      expect(await prepareMachineAccessKeyEnvelopes({ ...params, credentials,
+        signal: AbortSignal.abort() })).toEqual({ kind: 'unavailable', code: 'machine_key_changed' });
     } finally { vi.useRealTimers(); await observation.dispose(); await channel.close(); }
     expect(axios.post).not.toHaveBeenCalled();
   });
@@ -196,7 +206,7 @@ describe('trusted Machine key envelope continuation', () => {
     const ownerSecret = variant === 'dataKey' ? historicalKey : deriveAccountMachineKeyFromRecoverySecret(historicalKey);
     const ownerPublic = nacl.box.keyPair.fromSecretKey(ownerSecret).publicKey;
     const historicalCodec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: historicalKey, encryptionVariant: variant === 'dataKey' ? 'dataKey' : 'legacy' });
-    let ownerEnvelope: string | null = variant === 'dataKey' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: historicalKey, recipientPublicKey: ownerPublic, randomBytes: nacl.randomBytes })) : null;
+    let ownerEnvelope: string | null = variant === 'dataKey' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: historicalKey, recipientPublicKey: ownerPublic, randomBytes: nacl.randomBytes })) : null;
     const editedMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier', displayName: 'Edited workstation',
       ...(variant === 'mixed-legacy' ? {} : { privateWorkspace: { token: 'retained-private-content' } }) };
     let metadata = historicalCodec.encodeStored(editedMetadata);
@@ -243,8 +253,9 @@ describe('trusted Machine key envelope continuation', () => {
         deliveredKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.recipientKeyEnvelopes[0]!.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey });
         return { status: 200, data: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } };
       });
-      const executor = createActionExecutor({ ...createAccountServerActionDeps({ token, credentials,
-        serverId: 'home', serverHttpBaseUrl: params.serverHttpBaseUrl }), isActionApprovalRequired: () => false,
+      const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"machines.access.grant.set": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...createAccountServerActionDeps({ token, credentials,
+        serverId: 'home', serverHttpBaseUrl: params.serverHttpBaseUrl }),
       } as unknown as ActionExecutorDeps);
       expect(await executor.execute('machines.access.grant.set', { serverId: 'home', machineId: 'machine', principal, level: 'view' },
         { surface: 'cli', authority: 'present_user', serverId: 'home' })).toMatchObject({ ok: true, result: { kind: 'saved', readiness: 'refused', canPrepareKeys: true } });

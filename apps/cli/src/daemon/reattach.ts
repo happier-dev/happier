@@ -30,6 +30,7 @@ import {
   processCommandContainsPathFragment,
 } from '@/subprocess/processCommandPathMatch';
 import type { DeviceLocalSecretStorage } from './deviceLocalSecretStorage';
+import { mintSessionTrackingKey, trackSession, trackedSessionsForProcess, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 const LIVE_RECOVERABLE_HAPPY_SESSION_PROCESS_TYPES = new Set([
   'daemon-spawned-session',
@@ -49,22 +50,9 @@ function resolveCliRuntimeRootFromEntrypoint(pathLike: string | undefined): stri
   if (!normalized) return null;
 
   const normalizedPath = normalizeProcessCommandPathValue(normalized);
-  const packageDistMarker = '/package-dist/';
-  const distMarker = '/dist/';
-  const srcMarker = '/src/';
-  const packageDistIndex = normalizedPath.indexOf(packageDistMarker);
-  if (packageDistIndex >= 0) {
-    return normalizedPath.slice(0, packageDistIndex);
-  }
-  const distIndex = normalizedPath.indexOf(distMarker);
-  if (distIndex >= 0) {
-    return normalizedPath.slice(0, distIndex);
-  }
-  const srcIndex = normalizedPath.indexOf(srcMarker);
-  if (srcIndex >= 0) {
-    return normalizedPath.slice(0, srcIndex);
-  }
-  return null;
+  // The marker nearest the entrypoint: a checkout may itself live under a `src` or `dist` directory.
+  const index = Math.max(...['/package-dist/', '/dist/', '/src/'].map(marker => normalizedPath.lastIndexOf(marker)));
+  return index >= 0 ? normalizedPath.slice(0, index) : null;
 }
 
 function resolveOwnedLiveDaemonSessionRuntimeRoots(): string[] {
@@ -138,10 +126,75 @@ export function hasAuthorityRestorationMarker(marker: DaemonSessionMarker): bool
     && !!marker.agentRuntimeDaemonServiceAuthorityFilePath;
 }
 
+/**
+ * A marker's restorable launch: the respawn descriptor's spawn options under the retained
+ * runtime snapshot, and the Agent's resume id. `null` when the marker cannot be restored
+ * (unreadable resume binding, or a descriptor that does not round-trip).
+ */
+export function restoreMarkerSpawnOptions(params: Readonly<{
+  marker: DaemonSessionMarker;
+  /** The runner's command line (live process, or the marker's record of it). */
+  command?: string;
+  deviceLocalSecretStorage?: DeviceLocalSecretStorage;
+  encryptionMaterial?: NonNullable<StoredCredentials['encryption']>;
+}>): Readonly<{ spawnOptions?: SpawnSessionOptions; vendorResumeId?: string }> | null {
+  const { marker } = params;
+  const encryptionMaterial = params.encryptionMaterial;
+  const respawnParsed = SessionRunnerRespawnDescriptorV1Schema.safeParse(marker.respawn);
+  if (marker.respawn !== undefined && !respawnParsed.success) return null;
+  const persistedMetadata = marker.metadata && typeof marker.metadata === 'object' && !Array.isArray(marker.metadata)
+    ? marker.metadata as Record<string, unknown>
+    : null;
+  let persistedProviderResumeState: ReturnType<typeof readPersistedProviderResumeState>;
+  try {
+    persistedProviderResumeState = readPersistedProviderResumeState(persistedMetadata);
+  } catch (error) {
+    if (error instanceof PersistedProviderResumeBindingError) return null;
+    throw error;
+  }
+  if (persistedProviderResumeState.binding && (!respawnParsed.success || respawnParsed.data.version !== 2)) {
+    return null;
+  }
+
+  // Opaque Agent identity on every reattach branch: presence only, bytes kept.
+  const commandVendorResumeId =
+    readNonBlankOpaqueIdentifier(extractResumeIdFromCommand(params.command ?? '')) ?? undefined;
+  let spawnOptions: SpawnSessionOptions | undefined;
+  let vendorResumeId = commandVendorResumeId;
+  if (respawnParsed.success) {
+    const restoredSpawnOptions = buildSpawnSessionOptionsFromRespawnDescriptorV1(
+      respawnParsed.data,
+      {
+        ...(params.deviceLocalSecretStorage
+          ? { deviceLocalSecretStorage: params.deviceLocalSecretStorage }
+          : {}),
+        ...(encryptionMaterial ? { encryptionMaterial } : {}),
+      },
+    );
+    const runtimeSnapshot = resolveSessionRuntimeSnapshot({
+      resolutionMode: 'retained_live_process',
+      incomingOptions: restoredSpawnOptions,
+      persistedMetadata,
+      trackedVendorResumeId: commandVendorResumeId,
+      persistedVendorResumeId: respawnParsed.data.vendorResumeId,
+    });
+    spawnOptions = runtimeSnapshot.spawnOptions;
+    vendorResumeId = runtimeSnapshot.snapshot.vendorResumeId?.value
+      ?? commandVendorResumeId
+      ?? readNonBlankOpaqueIdentifier(respawnParsed.data.vendorResumeId) ?? undefined;
+
+    const validatedRespawnDescriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(spawnOptions);
+    if (!validatedRespawnDescriptor || validatedRespawnDescriptor.version !== respawnParsed.data.version) {
+      return null;
+    }
+  }
+  return { ...(spawnOptions ? { spawnOptions } : {}), ...(vendorResumeId ? { vendorResumeId } : {}) };
+}
+
 export function adoptSessionsFromMarkers(params: {
   markers: DaemonSessionMarker[];
   happyProcesses: HappyProcessInfo[];
-  pidToTrackedSession: Map<number, TrackedSession>;
+  trackedSessionsByKey: TrackedSessionMap;
   credentials?: StoredCredentials | null;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
   processIdentityByPid: ReadonlyMap<number, LocalServiceProcessFact>;
@@ -163,7 +216,7 @@ export function adoptSessionsFromMarkers(params: {
       .map((marker) => marker.happySessionId),
   );
   const adoptedSessionIds = new Set(
-    [...params.pidToTrackedSession.values()]
+    [...params.trackedSessionsByKey.values()]
       .map((tracked) => tracked.happySessionId)
       .filter((sessionId): sessionId is string => !!sessionId),
   );
@@ -235,60 +288,22 @@ export function adoptSessionsFromMarkers(params: {
           : undefined
       );
 
-    if (params.pidToTrackedSession.has(marker.pid)) continue;
+    if (params.trackedSessionsByKey.has(marker.trackingKey)) continue;
     const currentCommand = happyPidToCommand.get(marker.pid);
     if (!currentCommand) {
       continue;
     }
 
-    const persistedMetadata = marker.metadata && typeof marker.metadata === 'object' && !Array.isArray(marker.metadata)
-      ? marker.metadata as Record<string, unknown>
-      : null;
-    let persistedProviderResumeState: ReturnType<typeof readPersistedProviderResumeState>;
-    try {
-      persistedProviderResumeState = readPersistedProviderResumeState(persistedMetadata);
-    } catch (error) {
-      if (error instanceof PersistedProviderResumeBindingError) continue;
-      throw error;
-    }
-    if (persistedProviderResumeState.binding && (!respawnParsed.success || respawnParsed.data.version !== 2)) {
-      continue;
-    }
+    const restored = restoreMarkerSpawnOptions({
+      marker,
+      command: currentCommand,
+      ...(params.deviceLocalSecretStorage ? { deviceLocalSecretStorage: params.deviceLocalSecretStorage } : {}),
+      ...(encryptionMaterial ? { encryptionMaterial } : {}),
+    });
+    if (!restored) continue;
+    const { spawnOptions, vendorResumeId } = restored;
 
-    // Opaque Agent identity on every reattach branch: presence only, bytes kept.
-    const commandVendorResumeId =
-      readNonBlankOpaqueIdentifier(extractResumeIdFromCommand(currentCommand)) ?? undefined;
-    let spawnOptions: SpawnSessionOptions | undefined;
-    let vendorResumeId = commandVendorResumeId;
-    if (respawnParsed.success) {
-      const restoredSpawnOptions = buildSpawnSessionOptionsFromRespawnDescriptorV1(
-        respawnParsed.data,
-        {
-          ...(params.deviceLocalSecretStorage
-            ? { deviceLocalSecretStorage: params.deviceLocalSecretStorage }
-            : {}),
-          ...(encryptionMaterial ? { encryptionMaterial } : {}),
-        },
-      );
-      const runtimeSnapshot = resolveSessionRuntimeSnapshot({
-        resolutionMode: 'retained_live_process',
-        incomingOptions: restoredSpawnOptions,
-        persistedMetadata,
-        trackedVendorResumeId: commandVendorResumeId,
-        persistedVendorResumeId: respawnParsed.data.vendorResumeId,
-      });
-      spawnOptions = runtimeSnapshot.spawnOptions;
-      vendorResumeId = runtimeSnapshot.snapshot.vendorResumeId?.value
-        ?? commandVendorResumeId
-        ?? readNonBlankOpaqueIdentifier(respawnParsed.data.vendorResumeId) ?? undefined;
-
-      const validatedRespawnDescriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(spawnOptions);
-      if (!validatedRespawnDescriptor || validatedRespawnDescriptor.version !== respawnParsed.data.version) {
-        continue;
-      }
-    }
-
-    params.pidToTrackedSession.set(marker.pid, buildTrackedSessionFromMarker({
+    params.trackedSessionsByKey.set(marker.trackingKey, buildTrackedSessionFromMarker({
       marker,
       startedByFallback: 'reattached',
       ...(spawnOptions ? { spawnOptions } : {}),
@@ -310,7 +325,7 @@ export function adoptSessionsFromMarkers(params: {
 export async function adoptLiveDaemonSessionsFromProcesses(params: Readonly<{
   happyProcesses: HappyProcessInfo[];
   markedPids: ReadonlySet<number>;
-  pidToTrackedSession: Map<number, TrackedSession>;
+  trackedSessionsByKey: TrackedSessionMap;
   readProcessIdentityByPidFn?: typeof readProcessIdentityByPid;
 }>): Promise<number> {
   let adopted = 0;
@@ -323,7 +338,7 @@ export async function adoptLiveDaemonSessionsFromProcesses(params: Readonly<{
     if (params.markedPids.has(proc.pid)) {
       continue;
     }
-    if (params.pidToTrackedSession.has(proc.pid)) {
+    if (trackedSessionsForProcess(params.trackedSessionsByKey, proc.pid).length > 0) {
       continue;
     }
     if (typeof proc.command !== 'string' || proc.command.trim().length === 0) {
@@ -345,7 +360,9 @@ export async function adoptLiveDaemonSessionsFromProcesses(params: Readonly<{
     const happySessionId = `PID-${proc.pid}`;
     const processCommandHash = hashProcessCommand(processIdentity.command);
     const processStartTimeMs = processIdentity.processStartTimeMs;
-    params.pidToTrackedSession.set(proc.pid, {
+    const trackingKey = mintSessionTrackingKey();
+    trackSession(params.trackedSessionsByKey, {
+      trackingKey,
       startedBy: 'daemon',
       happySessionId,
       pid: proc.pid,
@@ -355,6 +372,7 @@ export async function adoptLiveDaemonSessionsFromProcesses(params: Readonly<{
     adopted++;
 
     await writeSessionMarker({
+      trackingKey,
       pid: proc.pid,
       happySessionId,
       startedBy: 'daemon',

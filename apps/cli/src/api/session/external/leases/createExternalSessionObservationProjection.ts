@@ -121,6 +121,9 @@ export function createExternalSessionObservationProjection(
     const publicationStatesBySessionId = new Map<string, SessionPublicationState>();
     const pendingPublications = new Set<Promise<void>>();
     let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+    let scheduledExpiryAtMs: number | null = null;
+    let expiryScheduleDeferDepth = 0;
+    let expiryScheduleDirty = false;
     let publicationRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
     let disposalTail: Promise<void> | null = null;
@@ -418,11 +421,18 @@ export function createExternalSessionObservationProjection(
     };
 
     const scheduleExpiry = (): void => {
-        if (expiryTimer) {
-            clearTimer(expiryTimer);
-            expiryTimer = null;
+        if (expiryScheduleDeferDepth > 0) {
+            expiryScheduleDirty = true;
+            return;
         }
-        if (disposed) return;
+        if (disposed) {
+            if (expiryTimer) {
+                clearTimer(expiryTimer);
+                expiryTimer = null;
+                scheduledExpiryAtMs = null;
+            }
+            return;
+        }
 
         let earliestExpiryAtMs: number | undefined;
         for (const record of recordsBySessionId.values()) {
@@ -434,10 +444,28 @@ export function createExternalSessionObservationProjection(
                 earliestExpiryAtMs = candidate;
             }
         }
-        if (earliestExpiryAtMs === undefined) return;
+        if (earliestExpiryAtMs === undefined) {
+            if (expiryTimer) {
+                clearTimer(expiryTimer);
+                expiryTimer = null;
+                scheduledExpiryAtMs = null;
+            }
+            return;
+        }
+        // Keep the existing timer intact when the earliest deadline has not moved.
+        if (expiryTimer !== null && scheduledExpiryAtMs === earliestExpiryAtMs) {
+            return;
+        }
+        if (expiryTimer) {
+            clearTimer(expiryTimer);
+            expiryTimer = null;
+            scheduledExpiryAtMs = null;
+        }
 
+        scheduledExpiryAtMs = earliestExpiryAtMs;
         expiryTimer = setTimer(() => {
             expiryTimer = null;
+            scheduledExpiryAtMs = null;
             if (disposed) return;
             const observedNowMs = now();
             for (const record of recordsBySessionId.values()) {
@@ -908,27 +936,38 @@ export function createExternalSessionObservationProjection(
                 string,
                 ExternalSessionObservationResourceIdentity
             >();
-            const admissions = await Promise.allSettled(inputs.map(async (input) => {
-                const result = await runSerialized(
-                    input.sessionId,
-                    async () => await reconcileFallbackDemandNow(input),
-                );
-                if (
-                    input.demanded
-                    && input.resolved
-                    && (result.state === 'observing' || result.state === 'reconcile-only')
-                ) {
-                    resources.set(
-                        observationResourceIdentityKey(input.resolved.resource),
-                        input.resolved.resource,
+            expiryScheduleDeferDepth += 1;
+            let admissions: PromiseSettledResult<void>[];
+            let reconciliations: PromiseSettledResult<void>[];
+            try {
+                admissions = await Promise.allSettled(inputs.map(async (input) => {
+                    const result = await runSerialized(
+                        input.sessionId,
+                        async () => await reconcileFallbackDemandNow(input),
                     );
+                    if (
+                        input.demanded
+                        && input.resolved
+                        && (result.state === 'observing' || result.state === 'reconcile-only')
+                    ) {
+                        resources.set(
+                            observationResourceIdentityKey(input.resolved.resource),
+                            input.resolved.resource,
+                        );
+                    }
+                }));
+                reconciliations = await Promise.allSettled(
+                    [...resources.values()].map(async (resource) => {
+                        await params.reconciler.reconcileResource(resource);
+                    }),
+                );
+            } finally {
+                expiryScheduleDeferDepth -= 1;
+                if (expiryScheduleDeferDepth === 0 && expiryScheduleDirty) {
+                    expiryScheduleDirty = false;
+                    scheduleExpiry();
                 }
-            }));
-            const reconciliations = await Promise.allSettled(
-                [...resources.values()].map(async (resource) => {
-                    await params.reconciler.reconcileResource(resource);
-                }),
-            );
+            }
             const failure = [...admissions, ...reconciliations]
                 .find((result) => result.status === 'rejected');
             if (failure?.status === 'rejected') {
@@ -1044,6 +1083,7 @@ export function createExternalSessionObservationProjection(
             if (expiryTimer) {
                 clearTimer(expiryTimer);
                 expiryTimer = null;
+                scheduledExpiryAtMs = null;
             }
             if (publicationRetryTimer) {
                 clearTimer(publicationRetryTimer);

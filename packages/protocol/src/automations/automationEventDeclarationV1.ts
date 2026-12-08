@@ -1,7 +1,9 @@
-import * as zMini from 'zod/mini';
-import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import * as zMini from '../zodRuntimePolicy.js';
+import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
+import { AutomationSubjectKindV1Schema, type AutomationSubjectKindV1 } from './automationSubjectV1.js';
+import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { AutomationActionOutcomeV1Schema, AutomationTriggerActionIdV1Schema, type AutomationActionOutcomeV1, type AutomationTriggerActionIdV1 } from './automationActionIdentityV1.js';
 
 import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBoundsV1.js';
 import {
@@ -25,11 +27,16 @@ import {
 import {
   hasValidPluginConnectedAccountPurposeBindingsV2,
   PluginActionConnectedAccountPurposeBindingV2Schema,
+  type PluginActionConnectedAccountPurposeBindingV2,
 } from '../plugins/actions/v2.js';
-import { PluginUiRendererChainBindingV1Schema } from '../plugins/contributions/ui/rendererChainBinding.js';
+import { PluginUiRendererChainBindingV1Schema, type PluginUiRendererChainBindingV1 } from '../plugins/contributions/ui/rendererChainBinding.js';
+import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
+import { PluginSubjectProjectionV1Schema, type PluginSubjectProjectionV1 } from '../plugins/actions/v2.js';
+import { ScmHostingProviderKindSchema, type ScmHostingProviderKind } from '../scm/pullRequests.js';
+import { MachinePresenceTransitionKindV1Schema, type MachinePresenceTransitionKindV1 } from '../machines/machinePresenceTransitionsV1.js';
 
 export const AutomationQualifiedPluginContributionRefV1Schema =
-  PluginContributionIdentityV1Schema;
+  lazyDefinition(() => PluginContributionIdentityV1Schema);
 export type AutomationQualifiedPluginContributionRefV1 = PluginContributionIdentityV1;
 
 /**
@@ -49,11 +56,32 @@ export type AutomationObservationTransportKindV1 = z.infer<
 >;
 
 /** Descriptor-only eligibility on the canonical Event contribution. */
-export const PluginEventAutomationDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
+const completionActionIdSchema: z.ZodMiniType<AutomationTriggerActionIdV1> =
+  lazyZodSchema(() => AutomationTriggerActionIdV1Schema) as unknown as z.ZodMiniType<AutomationTriggerActionIdV1>;
+function createPluginEventAutomationDeclarationV1Schema() {
+return z.strictObject({
   v: z.literal(1),
   eligible: z.literal(true),
+  /** Settled resource Events resolve accepted-handle Action completion. */
+  completesActionIds: z.optional(z.array(completionActionIdSchema)),
+  /** Terminal mapping owned by this existing Event producer (R25). */
+  completionOutcome: z.optional(AutomationActionOutcomeV1Schema),
+  subjects: z.optional(z.array(PluginSubjectProjectionV1Schema)),
+  /** Native adapter identities; plugin support is derived from its validated subject projections. */
+  subjectKinds: z.optional(z.array(AutomationSubjectKindV1Schema.check(z.refine(kind => kind !== 'plugin')))),
   source: z.strictObject({
     sourceContractVersion: AutomationEventPositiveSafeIntegerV1Schema,
+    /** Binds an already synced native fact to this Event's ordinary setup Action. */
+    nativeActivity: z.optional(z.strictObject({
+      kind: z.literal('machinePresence'),
+      transition: MachinePresenceTransitionKindV1Schema,
+    })),
+    /** Neutral lifecycle role consumed by deployment preview enrollment. */
+    scmPullRequestLifecycle: z.optional(z.strictObject({
+      providerKind: ScmHostingProviderKindSchema,
+      /** Existing Forge Action used by a sibling receipt-change Workflow. */
+      previewStatusActionRef: zMini.optional(asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema)),
+    })),
     supportedObservationTransports: z.array(AutomationObservationTransportKindV1Schema).check(z.minLength(1), z.superRefine((value, context) => {
         if (new Set(value).size !== value.length) {
           context.addIssue({ code: "custom", message: 'Observation transports must be unique' });
@@ -62,6 +90,8 @@ export const PluginEventAutomationDeclarationV1Schema = lazyZodSchema(() => z.st
     webhookContributionRef: zMini.optional(asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema)),
     sourceConfigSchema: PluginJsonSchemaV2Schema,
     setupActionRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
+    /** A new source can be saved without authoring an execution recipe. */
+    observationOnly: z.optional(AutomationObservationOnlyIntentV1Schema),
     /**
      * Optional same-plugin renderer chain for collecting strict setup Action
      * input. The host still owns Action validation, invocation and setup-result
@@ -88,15 +118,17 @@ export const PluginEventAutomationDeclarationV1Schema = lazyZodSchema(() => z.st
     });
   }
   if (!value.source.supportedObservationTransports.includes('checkpointedPull')
+    && !supportsDurablePush
     && value.source.historyGapResetActionRef !== undefined) {
     context.addIssue({
       code: "custom",
       path: ['source', 'historyGapResetActionRef'],
-      message: 'history-gap recovery requires checkpointedPull observation support',
+      message: 'history-gap recovery requires checkpointedPull or durablePush observation support',
     });
   }
   const purposeBindings = value.source.connectedAccountPurposeBindings ?? [];
-  if (purposeBindings.length > 0 && value.source.historyGapResetActionRef === undefined) {
+  if (purposeBindings.length > 0 && value.source.supportedObservationTransports.includes('checkpointedPull')
+    && value.source.historyGapResetActionRef === undefined) {
     context.addIssue({
       code: "custom",
       path: ['source', 'historyGapResetActionRef'],
@@ -110,10 +142,45 @@ export const PluginEventAutomationDeclarationV1Schema = lazyZodSchema(() => z.st
     context.addIssue({
       code: "custom",
       path: ['source', 'connectedAccountPurposeBindings'],
-      message: 'Connected Account source bindings must target one exact qualified credential-ref source-config leaf in every declared input arm.',
+      message: 'Connected Account source bindings must target one exact credential selection in the source config in every declared input arm.',
     });
   }
-})));
-export type PluginEventAutomationDeclarationV1 = z.infer<
-  typeof PluginEventAutomationDeclarationV1Schema
->;
+}));
+}
+export type PluginEventAutomationDeclarationV1 = {
+  v: 1;
+  eligible: true;
+  completesActionIds?: AutomationTriggerActionIdV1[];
+  completionOutcome?: AutomationActionOutcomeV1;
+  subjects?: PluginSubjectProjectionV1[];
+  subjectKinds?: AutomationSubjectKindV1[];
+  source: {
+    sourceContractVersion: number;
+    nativeActivity?: {
+      kind: 'machinePresence';
+      transition: MachinePresenceTransitionKindV1;
+    };
+    scmPullRequestLifecycle?: {
+      providerKind: ScmHostingProviderKind;
+      previewStatusActionRef?: AutomationQualifiedPluginContributionRefV1;
+    };
+    supportedObservationTransports: AutomationObservationTransportKindV1[];
+    webhookContributionRef?: AutomationQualifiedPluginContributionRefV1;
+    sourceConfigSchema: PluginJsonSchemaV2;
+    setupActionRef: AutomationQualifiedPluginContributionRefV1;
+    observationOnly?: z.infer<typeof AutomationObservationOnlyIntentV1Schema>;
+    setupSurface?: PluginUiRendererChainBindingV1;
+    historyGapResetActionRef?: AutomationQualifiedPluginContributionRefV1;
+    connectedAccountPurposeBindings?: PluginActionConnectedAccountPurposeBindingV2[];
+  };
+};
+export const PluginEventAutomationDeclarationV1Schema: z.ZodMiniType<PluginEventAutomationDeclarationV1> =
+  lazyZodSchema(createPluginEventAutomationDeclarationV1Schema);
+
+/** The declaration owner supplies the supported subject kinds to every authoring surface. */
+export function readAutomationEventSubjectKindsV1(
+  declaration: PluginEventAutomationDeclarationV1 | undefined,
+): readonly AutomationSubjectKindV1[] {
+  const nativeKinds = declaration?.subjectKinds ?? [];
+  return declaration?.subjects?.length ? [...nativeKinds, 'plugin'] : nativeKinds;
+}

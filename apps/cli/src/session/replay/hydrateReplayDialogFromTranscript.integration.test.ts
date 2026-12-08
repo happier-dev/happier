@@ -122,6 +122,8 @@ describe('hydrateReplayDialogFromTranscript (integration)', () => {
       ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(machineKeySeed)).publicKey
       : deriveBoxPublicKeyFromSeed(machineKeySeed);
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: dek,
       recipientPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(5),

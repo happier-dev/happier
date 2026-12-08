@@ -11,6 +11,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { enableAuthentication } from "./enableAuthentication";
 import { requirePresentUser } from "./requirePresentUser";
 import { AUTHORITY_CEILING_HEADER_V1 } from "@happier-dev/protocol";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 function createApp() {
     const app = Fastify({ logger: false }) as any;
@@ -23,6 +24,7 @@ function createApp() {
         tokenKind: request.authTokenKind,
     }));
     app.get("/ordinary-present", { preHandler: [app.authenticate, requirePresentUser] }, async () => ({ ok: true }));
+    app.get("/pat-present", { config: { allowApiToken: true }, preHandler: [app.authenticate, requirePresentUser] }, async () => ({ ok: true }));
     app.get(
         "/directory",
         {
@@ -43,6 +45,15 @@ function createApp() {
         "/pat",
         {
             config: { allowApiToken: true },
+            preHandler: app.authenticate,
+        },
+        async (request: any) => ({ tokenKind: request.authTokenKind }),
+    );
+    // The policy the Team route families compose (createTeamRouteApp).
+    app.get(
+        "/legacy-opt-out",
+        {
+            config: { allowLegacyHomeToken: false, restrictedAuthFailureError: "team_forbidden" },
             preHandler: app.authenticate,
         },
         async (request: any) => ({ tokenKind: request.authTokenKind }),
@@ -74,34 +85,30 @@ describe("authentication token admission (integration)", () => {
         await harness.close();
     });
 
-    it("keeps Disable between credential verification and eligibility opaque", async () => {
+    it("refuses a warm Account token opaquely at the next request after Disable", async () => {
+        // Token verification reads Account lifecycle once per request and
+        // eligibility reuses that admitted fact, so Disable applies at the next
+        // request. Warm both caches first: neither may hide the transition, and
+        // the refusal must not reveal the lifecycle state.
+        harness.resetEnv({ AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "60000" });
         const account = await db.account.create({ data: {} });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
-        const accountDelegate = db.account;
-        const originalFindUnique = accountDelegate.findUnique;
-        const findUnique = originalFindUnique.bind(accountDelegate);
-        let transitioned = false;
-        // Schedule the real lifecycle transaction at the Prisma read boundary;
-        // token verification and eligibility both retain their real logic.
-        accountDelegate.findUnique = (async (args) => {
-            const result = await findUnique(args);
-            if (!transitioned && args.where.id === account.id && args.select?.tokenEpoch) {
-                transitioned = true;
-                await inTx((tx) => setAccountStatusInTx(tx, {
-                    actorAccountId: account.id, targetAccountId: account.id,
-                    status: "disabled", authority: "account_erasure",
-                }));
-            }
-            return result;
-        }) as typeof db.account.findUnique;
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createApp();
         try {
-            const response = await app.inject({ method: "GET", url: "/ordinary", headers: { authorization: `Bearer ${token}` } });
-            expect(transitioned).toBe(true);
-            expect(response.statusCode).toBe(401);
-            expect(response.json()).toEqual({ error: "invalid_token" });
+            const request = () => app.inject({ method: "GET", url: "/ordinary", headers: { authorization: `Bearer ${token}` } });
+            const admitted = await request();
+            expect({ status: admitted.statusCode, body: admitted.json() })
+                .toEqual({ status: 200, body: { tokenKind: "account" } });
+
+            await inTx((tx) => setAccountStatusInTx(tx, {
+                actorAccountId: account.id, targetAccountId: account.id,
+                status: "disabled", authority: "account_erasure",
+            }));
+
+            const refused = await request();
+            expect({ status: refused.statusCode, body: refused.json() })
+                .toEqual({ status: 401, body: { error: "invalid_token" } });
         } finally {
-            accountDelegate.findUnique = originalFindUnique;
             await app.close();
         }
     });
@@ -140,7 +147,34 @@ describe("authentication token admission (integration)", () => {
                 expect(ordinaryResponse.json()).toEqual({ tokenKind: legacy.expectedKind });
                 expect(directoryResponse.statusCode).toBe(401);
                 expect(directoryResponse.json()).toEqual({ error: "invalid_token" });
+
+                // A route family that opts out of pre-marker authority refuses
+                // the still-valid Home credential as a permission answer. A 401
+                // would make the client discard it and sign the person out.
+                const optedOutResponse = await app.inject({
+                    method: "GET",
+                    url: "/legacy-opt-out",
+                    headers: { authorization: `Bearer ${legacy.token}` },
+                });
+                expect({ status: optedOutResponse.statusCode, body: optedOutResponse.json() })
+                    .toEqual({ status: 403, body: { error: "team_forbidden", details: { reason: "legacy_home_credential" } } });
             }
+
+            const current = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+            const currentOptedOut = await app.inject({
+                method: "GET",
+                url: "/legacy-opt-out",
+                headers: { authorization: `Bearer ${current}` },
+            });
+            expect({ status: currentOptedOut.statusCode, body: currentOptedOut.json() })
+                .toEqual({ status: 200, body: { tokenKind: "account" } });
+            const forged = await app.inject({
+                method: "GET",
+                url: "/legacy-opt-out",
+                headers: { authorization: "Bearer not-a-credential" },
+            });
+            expect({ status: forged.statusCode, body: forged.json() })
+                .toEqual({ status: 401, body: { error: "invalid_token" } });
         } finally {
             await app.close();
         }
@@ -152,19 +186,19 @@ describe("authentication token admission (integration)", () => {
             select: { id: true },
         });
         const [accountToken, terminalToken, directoryToken, pat] = await Promise.all([
-            auth.createToken(account.id, undefined, {
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
             }),
-            auth.createToken(account.id, { session: "admission-terminal" }, {
+            auth.createToken(account.id, { session: "admission-terminal" }, { signIn: { none: "readiness" },
                 kind: "terminal",
                 authority: "account_automation",
             }),
-            auth.createToken(account.id, undefined, {
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account_directory",
                 authority: "present_user",
             }),
-            auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: "admission PAT" }),
+            auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "admission PAT") }),
         ]);
         const app = createApp();
         await app.ready();
@@ -201,22 +235,29 @@ describe("authentication token admission (integration)", () => {
         }
     });
 
-    it("uses current terminal policy for HTTP admission and accepts only a lowering ceiling", async () => {
-        const account = await db.account.create({ data: { publicKey: "terminal-http-policy" } });
-        const token = await auth.createToken(account.id, undefined, { kind: "terminal", authority: "account_automation" });
+    it("admits a terminal credential to person routes by credential class, with or without a caller-attribution ceiling", async () => {
+        const account = await db.account.create({ data: { publicKey: "terminal-http-person" } });
+        const [token, pat] = await Promise.all([
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" }),
+            auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "person-route PAT") }),
+        ]);
         const app = createApp();
         try {
-            const response = (ceiling?: string) => app.inject({ method: "GET", url: "/ordinary-present", headers: {
-                authorization: `Bearer ${token}`,
+            const response = (bearer: string, url: string, ceiling?: string) => app.inject({ method: "GET", url, headers: {
+                authorization: `Bearer ${bearer}`,
                 ...(ceiling ? { [AUTHORITY_CEILING_HEADER_V1]: ceiling } : {}),
             } });
-            expect((await response()).statusCode).toBe(200);
-            expect((await response("account_automation")).statusCode).toBe(403);
-            await db.account.update({ where: { id: account.id }, data: { terminalPresentUserPolicy: "disallowed" } });
-            expect((await response()).statusCode).toBe(403);
-            expect((await response("present_user")).statusCode).toBe(403);
-            await db.account.update({ where: { id: account.id }, data: { terminalPresentUserPolicy: "allowed" } });
-            expect((await response()).statusCode).toBe(200);
+            // A terminal is the person's own tool: no Account policy is consulted.
+            expect((await response(token, "/ordinary-present")).statusCode).toBe(200);
+            // The per-invocation ceiling attributes an agent-originated call; the
+            // host Action executor's approval policy gates it, not this route.
+            expect((await response(token, "/ordinary-present", "account_automation")).statusCode).toBe(200);
+            // Scoped credentials are never a person, whatever header they send.
+            for (const ceiling of [undefined, "present_user", "account_automation"]) {
+                const refused = await response(pat.token, "/pat-present", ceiling);
+                expect(refused.statusCode).toBe(403);
+                expect(refused.json()).toEqual({ error: "present_user_required" });
+            }
         } finally {
             await app.close();
         }

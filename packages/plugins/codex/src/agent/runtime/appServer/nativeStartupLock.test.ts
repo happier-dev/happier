@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -31,6 +32,124 @@ describe.skipIf(process.platform !== 'linux')('native SQLite startup admission',
     await writeFile(join(osBoundary.home, '.codex', 'config.toml'), 'cli_auth_credentials_store = "keyring"\n');
     await mkdir(join(osBoundary.home, 'project'));
   });
+  it('defers exclusion until the prepared native spawn and retains it through readiness', async () => {
+    const root = join(osBoundary.home, 'deferred-sqlite');
+    await mkdir(root);
+    const lockPath = join(osBoundary.home, '.happier-codex-native-startup.lock');
+    let enter!: () => void;
+    let resume!: () => void;
+    const preparing = new Promise<void>(resolve => { enter = resolve; });
+    const consent = new Promise<void>(resolve => { resume = resolve; });
+    const first = withCodexNativeStartupLock(async (_overrides, admit) => {
+      enter();
+      await consent;
+      await admit();
+      expect(JSON.parse(await readFile(lockPath, 'utf8')).pid).toBe(process.pid);
+      await completeDatabase(root);
+    }, undefined, undefined, { ...startup(root), deferUntilSpawn: true });
+    try {
+      await preparing;
+      await expect(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await withCodexNativeStartupLock(async () => undefined);
+    } finally {
+      resume();
+      await first;
+    }
+    await expect(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(root, '.happier-codex-native-startup.version'), 'utf8')).toBe('0.162.1\n');
+  });
+  it('cancels deferred lock contention with the containing Exec lifecycle while preserving its live holder', async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const first = withCodexNativeStartupLock(async () => { enter(); await held; });
+    await entered;
+    const cancellation = new AbortController();
+    let waiting!: () => void;
+    const queued = new Promise<void>(resolve => { waiting = resolve; });
+    let settled = false;
+    const second = withCodexNativeStartupLock(async (_overrides, admit) => await admit(cancellation.signal),
+      undefined, undefined, { processEnv: {}, deferUntilSpawn: true }, active => { if (active) waiting(); })
+      .then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await queued;
+      cancellation.abort();
+      await vi.waitFor(() => expect(settled).toBe(true));
+      expect(JSON.parse(await readFile(join(osBoundary.home, '.happier-codex-native-startup.lock'), 'utf8')).pid).toBe(process.pid);
+    } finally {
+      release();
+      await Promise.all([first, second]);
+    }
+  });
+  it.each(['before', 'after'] as const)('releases deferred admission when preparation fails %s acquisition', async phase => {
+    const root = join(osBoundary.home, 'failed-deferred-sqlite');
+    const failure = new Error('Native startup refused');
+    await expect(withCodexNativeStartupLock(async (_overrides, admit) => {
+      if (phase === 'after') await admit();
+      throw failure;
+    }, undefined, undefined, { ...startup(root), deferUntilSpawn: true })).rejects.toBe(failure);
+    await expect(readFile(join(osBoundary.home, '.happier-codex-native-startup.lock'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(join(root, '.happier-codex-native-startup.version'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    await withCodexNativeStartupLock(async () => undefined);
+  });
+  it('preserves a live startup holder and recovers its abandoned lock after actual process exit', async () => {
+    const lockPath = join(osBoundary.home, '.happier-codex-native-startup.lock');
+    // Only the native holder is a subprocess. Both its publication and the
+    // contender's admission use the real filesystem lock owner through the SDK.
+    const holder = spawn(process.execPath, [
+      '--conditions=happier-source',
+      '--import', fileURLToPath(new URL('../../../../../../cli-common/registerSourceRuntime.mjs', import.meta.url)),
+      '--input-type=module', '-e', `
+        import { withExclusiveFileLock } from '@happier-dev/plugin-sdk/fs';
+        await withExclusiveFileLock({ lockPath: process.argv[1], timeoutMs: Infinity }, async () => {
+          process.stdin.once('data', () => process.exit(0));
+          process.stdin.once('end', () => process.exit(0));
+          process.stdout.write('held\\n');
+          process.stdin.resume();
+          await new Promise(() => {});
+        });
+      `, lockPath,
+    ], { cwd: new URL('../../../..', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'] });
+    holder.stderr.resume();
+    const closed = new Promise<number | null>((resolve, reject) => {
+      holder.once('close', resolve);
+      holder.once('error', reject);
+    });
+    const lines = createInterface({ input: holder.stdout });
+    const published = new Promise<void>((resolve, reject) => {
+      lines.once('line', () => resolve());
+      void closed.then(() => reject(new Error('Startup holder exited before publication')), reject);
+    });
+    const controller = new AbortController();
+    let initialized = false;
+    let waiting: Promise<unknown> | undefined;
+    try {
+      await published;
+      const owner = await readFile(lockPath, 'utf8');
+      expect(JSON.parse(owner)).toMatchObject({ pid: holder.pid });
+      let observedWait!: () => void;
+      const contention = new Promise<void>(resolve => { observedWait = resolve; });
+      waiting = withCodexNativeStartupLock(async () => { initialized = true; }, controller.signal, {
+        debug: () => observedWait(),
+      });
+      await contention;
+      expect(initialized).toBe(false);
+      expect(await readFile(lockPath, 'utf8')).toBe(owner);
+      holder.stdin.end('exit');
+      expect(await closed).toBe(0);
+      await waiting;
+      expect(initialized).toBe(true);
+      await expect(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      controller.abort();
+      holder.stdin.end();
+      await waiting?.catch(() => undefined);
+      await closed;
+      lines.close();
+    }
+  });
+
   it('serializes fresh roots on the predecessor seam, including a second start at the same root', async () => {
     const rootA = join(osBoundary.home, 'sqlite-a');
     const rootB = join(osBoundary.home, 'sqlite-b');
@@ -63,6 +182,7 @@ describe.skipIf(process.platform !== 'linux')('native SQLite startup admission',
       if (marker === 'git-directory') await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     }
     const root = join(osBoundary.home, 'sqlite');
+    await mkdir(root);
     await withCodexNativeStartupLock(async () => completeDatabase(root), undefined, undefined, startup(root));
     const bothEntered: string[] = [];
     let release = () => {};
@@ -88,18 +208,24 @@ describe.skipIf(process.platform !== 'linux')('native SQLite startup admission',
     expect(bothEntered).toContain('next');
   });
 
-  it('pins the launch to the same canonical SQLite root and does not mark failed initialization warm', async () => {
+  it('keeps the Connected Account pin and does not mark failed initialization warm', async () => {
     const root = join(osBoundary.home, 'sqlite');
     await mkdir(root);
     const alias = join(osBoundary.home, 'sqlite-alias');
     await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const configuration = startup(alias);
+    await mkdir(configuration.processEnv.CODEX_HOME, { recursive: true });
+    await writeFile(join(configuration.processEnv.CODEX_HOME, '.happier-state-sharing.json'), JSON.stringify({
+      v: 1, effectiveStateMode: 'shared', stateRootEnvironment: { CODEX_SQLITE_HOME: root },
+    }));
+    await writeFile(join(configuration.processEnv.CODEX_HOME, 'config.toml'), 'sqlite_home = "./decoy"\n');
     const debug = vi.fn();
     let launchOverrides: readonly string[] | undefined;
     await expect(withCodexNativeStartupLock(async overrides => {
       launchOverrides = overrides;
       await completeDatabase(root);
       throw new Error('initialize failed');
-    }, undefined, { debug }, { ...startup(alias), configOverrides: ['model="kept"'] })).rejects.toThrow('initialize failed');
+    }, undefined, { debug }, { ...configuration, configOverrides: ['model="kept"'] })).rejects.toThrow('initialize failed');
     expect(launchOverrides).toEqual(['model="kept"', `sqlite_home=${JSON.stringify(root)}`]);
     await expect(readFile(join(root, '.happier-codex-native-startup.version'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
@@ -110,7 +236,7 @@ describe.skipIf(process.platform !== 'linux')('native SQLite startup admission',
     await mkdir(configuration.processEnv.CODEX_HOME, { recursive: true });
     await writeFile(join(configuration.processEnv.CODEX_HOME, 'auth.json'), '{}');
     await withCodexNativeStartupLock(async overrides => {
-      expect(overrides).toEqual([`sqlite_home=${JSON.stringify(root)}`]);
+      expect(overrides).toEqual([]);
       const owner = JSON.parse(await readFile(join(osBoundary.home, '.happier-codex-native-startup.lock'), 'utf8'));
       expect(owner.pid).toBe(process.pid);
     }, undefined, undefined, configuration);
@@ -164,6 +290,7 @@ describe.skipIf(process.platform !== 'linux')('native SQLite startup admission',
 
   it.skipIf(!process.env.HAPPIER_CODEX_NATIVE_TEST_BIN)('initializes two fresh native homes safely, then starts both against their warm shared database', async () => {
     const root = join(osBoundary.home, 'real-sqlite');
+    await mkdir(root);
     const debug = vi.fn();
     const start = async (name: string, beforeReady?: () => Promise<void>) => {
       const home = join(osBoundary.home, name);

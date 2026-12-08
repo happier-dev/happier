@@ -22,6 +22,10 @@ export type LocalServiceInventorySubscriber = (event: LocalServiceInventoryRegis
 
 export type LocalServiceInventoryRegistry = Readonly<{
     getSnapshot(): NormalizedLocalServiceInventorySnapshot;
+    /** Native projection input, including hidden entries; never a visible inventory response. */
+    readScannedEntries(): readonly NormalizedLocalServiceInventoryEntry[];
+    /** Wake derived projections without replacing listener or forgotten-entry facts. */
+    invalidate(reason?: 'preview'): void;
     replaceSnapshot(snapshot: NormalizedLocalServiceInventorySnapshot, options?: Readonly<{
         /** A material launcher change shares this Machine's existing inventory watch. */
         invalidate?: boolean;
@@ -99,7 +103,8 @@ function attachStoredLabels(
     return labels.length > 0 ? { ...entry, labels } : entry;
 }
 
-function materialEntry(entry: NormalizedLocalServiceInventoryEntry) {
+/** The facts a consumer reads; scan observations change on every scan and are not material. */
+export function materialEntry(entry: NormalizedLocalServiceInventoryEntry) {
     // Connection counts are private Guard observations, stripped by Inventory V1 egress.
     const { lastSeenAt: _lastSeenAt, establishedConnections: _connections, endpoint, ...facts } = entry;
     if (!endpoint) return facts;
@@ -174,6 +179,14 @@ export function createLocalServiceInventoryRegistry(
         getSnapshot() {
             return snapshot;
         },
+        readScannedEntries() {
+            return scannedEntries;
+        },
+        invalidate(reason) {
+            const generatedAt = snapshot.generatedAt + 1;
+            snapshot = { ...snapshot, generatedAt, ...(reason === 'preview' ? { previewChangedAt: generatedAt } : {}) };
+            publish(createLocalServiceInventorySnapshotEvent(snapshot));
+        },
         replaceSnapshot(nextSnapshot, replaceOptions) {
             scannedEntries = nextSnapshot.entries;
             const visibleEntries = nextSnapshot.entries.filter((entry) => {
@@ -210,6 +223,7 @@ export function createLocalServiceInventoryRegistry(
                 ...nextSnapshot,
                 generatedAt: changed ? Math.max(nextSnapshot.generatedAt, snapshot.generatedAt + 1) : snapshot.generatedAt,
                 entries,
+                ...(snapshot.previewChangedAt !== undefined ? { previewChangedAt: snapshot.previewChangedAt } : {}),
             };
             if (changed) publish(createLocalServiceInventorySnapshotEvent(snapshot));
         },

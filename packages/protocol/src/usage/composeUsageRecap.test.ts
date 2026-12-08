@@ -1,5 +1,6 @@
+import { bundledUsageModelPriceCatalog } from './usageModelPriceCatalog.js';
 import { describe, expect, it } from 'vitest';
-import { normalizeUsageQuery, getUsageQueryKey } from '../inputs/usageQuery.js';
+import { normalizeUsageQuery, getUsageQueryKey, usageQueryToAnalyticsRequest } from '../inputs/usageQuery.js';
 import { resolveUsagePageAggregation } from './resolveUsagePageAggregation.js';
 import { UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { composeUsageRecap } from './composeUsageRecap.js';
@@ -9,6 +10,7 @@ import { ScmPullRequestWorkEvidenceSchema } from '../scm/pullRequests.js';
 import { projectUsagePageCost } from './usageCostFacts.js';
 import { buildUsageFileResult } from './usageExport.js';
 import { decodeBase64 } from '../crypto/base64.js';
+import { projectUsageAnalyticsSummary } from './usageSummary.js';
 
 const query = normalizeUsageQuery({ period: { startMs: 1000, endMs: 9000 }, timeZoneOffsetMinutes: 120,
   session: 'private-session', projects: ['private-project'], includeInsights: true, includeActivity: true });
@@ -21,9 +23,86 @@ const response = UsageAnalyticsQueryResponseSchema.parse({
     cost: { reportedUsd: 1.5, estimatedUsd: 1.2, currency: 'USD' } }] },
   insights: { activeDays: 1, longestStreakDays: 1, sessionsUsed: 1, messagesUsed: 2, modelsTried: 1, favoriteModelChangeCount: 0 },
 });
-const snapshot = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value: response, status: 'available', asOfMs: 9500 }] }).results[0]!;
+const snapshot = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value: response, status: 'available', asOfMs: 9500 }] }, bundledUsageModelPriceCatalog).results[0]!;
 
 describe('private recap composition', () => {
+  it('composes the witnessed streak even with partial history', () => {
+    const input = UsageRecapComposeInputSchema.parse({ query, selectedFields: ['streak'] });
+    const accounting = { ...response, coverage: { status: 'partial' as const, reasons: ['incomplete_history' as const],
+      sources: [], missingDimensions: [], range: { startMs: 1000, endMs: 9000, complete: false }, ranked: [] } };
+    expect(composeUsageRecap({ input, snapshot: { ...snapshot, accounting } })).toMatchObject({
+      kind: 'composed', unavailableFields: [], facts: { streak: { longestDays: 1 } },
+    });
+  });
+  it('keeps additive measured floors in mixes and selects the measured peak without replacing raw totals', () => {
+    const raw = { input: 100, output: 50, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
+    const mixed = { ...raw, total: 1000, measured: { total: 1150, fromParts: true as const } };
+    const rows = [mixed, raw, { ...raw, input: null, output: null }, { ...raw, total: 0 }].map((tokens, index) => ({
+      key: `model-${index}`, eventCount: 1, tokens, cost: response.totals.cost,
+    }));
+    const result = composeUsageRecap({ input: UsageRecapComposeInputSchema.parse({ query,
+      selectedFields: ['tokens', 'agentMix', 'modelMix', 'highlights'] }), snapshot: { ...snapshot, accounting: {
+      ...response, totals: { ...response.totals, tokens: mixed }, breakdowns: { agent: rows, model: rows },
+      series: [...rows.map((row, index) => ({ ...row, bucketStartMs: 1000 + index * 1000, bucketEndMs: 2000 + index * 1000 })),
+        { ...rows[0]!, bucketStartMs: 6000, bucketEndMs: 7000, tokens: { ...raw, total: 1100 } }],
+    } } });
+    expect(result).toMatchObject({ kind: 'composed', facts: { tokens: mixed,
+      agentMix: [{ tokens: 1150, tokensFromParts: true }, { tokens: 150, tokensFromParts: true }, { tokens: null }, { tokens: 0 }],
+      modelMix: [{ tokens: 1150, tokensFromParts: true }, { tokens: 150, tokensFromParts: true }, { tokens: null }, { tokens: 0 }],
+      highlights: [{ kind: 'observed_peak', bucketStartMs: 1000, tokens: 1150, tokensFromParts: true }],
+    } });
+  });
+  it('keeps All private interval, night and Coach facts on their admitted source period', () => {
+    const endMs = 5 * 86_400_000;
+    const observedAtMs = 4 * 86_400_000 + 1000;
+    const selected = normalizeUsageQuery({ ...query, period: { endMs }, timeZoneOffsetMinutes: 0 });
+    const accounting = UsageAnalyticsQueryResponseSchema.parse({ ...response, coverage: {
+      status: 'partial', reasons: [], missingDimensions: [], ranked: [], sources: [],
+      range: { startMs: 0, endMs, complete: false } }, contributions: [{ id: 'all-private', observedAtMs,
+        sessionId: 'private-session', turnId: 'private-turn', agentId: 'codex', modelId: null,
+        machineId: null, projectKey: null, workspaceId: null, source: 'runtime',
+        tokens: response.totals.tokens, cost: response.totals.cost }] });
+    const read = { evidenceId: 'first', observedAtMs, turnId: 'private-turn', fileKey: '/private/file',
+      versionDigest: 'same-version', selectionKey: 'all', reason: 'required' as const };
+    const shown = resolveUsagePageAggregation({ queries: [selected],
+      accounting: [{ query: selected, value: accounting, status: 'available', asOfMs: endMs }],
+      howYouWork: [{ query: selected, nightHours: { startHour: 22, endHour: 6 }, detail: { status: 'partial',
+        facts: [{ workId: 'private-work', machineId: null, agentId: 'codex', evidenceId: 'busy', kind: 'busy',
+          startMs: observedAtMs, endMs: observedAtMs + 3000 }],
+        coach: { detail: { coverage: 'partial', fileReads: [read,
+          { ...read, evidenceId: 'second', observedAtMs: observedAtMs + 1000, reason: 'redundant' }] } } } }] }, bundledUsageModelPriceCatalog).results[0]!;
+    const input = UsageRecapComposeInputSchema.parse({ query: selected, selectedFields: ['parallel', 'night', 'coach'] });
+    const composed = composeUsageRecap({ input, snapshot: shown });
+    expect(composed).toMatchObject({ kind: 'composed', period: { startMs: 0, endMs }, unavailableFields: [], facts: {
+      parallel: { sumAgentMs: 3000, unionElapsedMs: 3000, maximumConcurrency: 1 },
+      night: { observedBusyMs: 3000 }, coach: { findings: [{ detectorId: 'repeated_file_reads', evidenceCount: 2 }] },
+    } });
+  });
+  it.each([false, true])('preserves bounded All artifact metadata from compact accounting (relative %s)', relative => {
+    const endMs = Date.parse('2026-10-11T20:30:00Z');
+    const observedAtMs = Date.parse('2026-10-10T23:30:00Z');
+    const selected = normalizeUsageQuery({ ...query, period: relative ? { relative: 'all' } : { endMs },
+      includeActivity: false, includeModelTimeline: false });
+    const rich = UsageAnalyticsQueryResponseSchema.parse({ ...response,
+      coverage: { status: 'partial', reasons: [], missingDimensions: [],
+        range: { startMs: 0, endMs, complete: false }, ranked: [], sources: [] },
+      contributions: [{ id: 'all-observation', observedAtMs, sessionId: null, turnId: null, agentId: 'codex',
+        modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'native',
+        eventCount: 2, tokens: response.totals.tokens, cost: response.totals.cost }] });
+    const accounting = projectUsageAnalyticsSummary(rich, usageQueryToAnalyticsRequest(selected, endMs));
+    expect(accounting.summary?.accountingCalendar).toBeUndefined();
+    const shown = resolveUsagePageAggregation({ queries: [selected], accounting: [{ query: selected,
+      value: accounting, status: 'available', asOfMs: endMs }] }, bundledUsageModelPriceCatalog).results[0]!;
+    const input = UsageRecapComposeInputSchema.parse({ query: selected, selectedFields: ['tokens'] });
+    for (const snapshot of [shown, { ...shown, accounting: { ...accounting, summary: undefined },
+      accountingObservationRange: accounting.summary!.observationRange }]) {
+      expect(composeUsageRecap({ input, snapshot })).toMatchObject({ kind: 'composed',
+        period: { startMs: 0, endMs, timeZoneOffsetMinutes: 120 }, facts: { tokens: response.totals.tokens } });
+      const explicit = normalizeUsageQuery({ ...selected, period: { startMs: 0, endMs } });
+      expect(composeUsageRecap({ input: { ...input, query: explicit }, snapshot })).toMatchObject({ kind: 'composed',
+        period: { startMs: 0, endMs, timeZoneOffsetMinutes: 120 } });
+    }
+  });
   it('keeps unknown execution qualified without interpreting private producer ids as execution', () => {
     const contribution = { id: 'unknown', observedAtMs: 2000, sessionId: 'private-session', turnId: null,
       agentId: null, modelId: null, machineId: null, projectKey: null, workspaceId: null,
@@ -87,7 +166,7 @@ describe('private recap composition', () => {
             costSource: 'provider_reported', reportedTotalContributionIds: ['inference'] } },
       ] });
     const shown = resolveUsagePageAggregation({ queries: [query], pricingOverrides: {},
-      accounting: [{ query, value: accounting, status: 'available' }] }).results[0]!;
+      accounting: [{ query, value: accounting, status: 'available' }] }, bundledUsageModelPriceCatalog).results[0]!;
     const result = composeUsageRecap({ input: UsageRecapComposeInputSchema.parse({ query, selectedFields: ['dollars'] }), snapshot: shown });
     expect(result).toMatchObject({ kind: 'composed', facts: { dollars: {
       selected: { kind: 'reported', currency: 'USD', amountUsd: 0.12 },
@@ -103,7 +182,7 @@ describe('private recap composition', () => {
     const value = { ...response, coverage: { status: 'partial' as const, reasons: [], missingDimensions: [],
       range: { ...period, complete: false }, ranked: [], sources: [] } };
     const shown = resolveUsagePageAggregation({ queries: [relative], accounting: [{ query: relative, value,
-      status: 'available', asOfMs: endMs }] }).results[0]!;
+      status: 'available', asOfMs: endMs }] }, bundledUsageModelPriceCatalog).results[0]!;
     const input = UsageRecapComposeInputSchema.parse({ query: relative, selectedFields: ['tokens'] });
     expect(composeUsageRecap({ input, snapshot: shown })).toMatchObject({ kind: 'composed',
       period: { ...period, timeZoneOffsetMinutes: 120 }, facts: { tokens: response.totals.tokens } });
@@ -136,7 +215,7 @@ describe('private recap composition', () => {
     const costFact = { kind: 'reported' as const, amountUsd: 1.5, currency: 'USD', tokens: response.totals.tokens,
       eventCount: 2, source: 'private-source', asOfMs: 9500, complete: true };
     const pricedSnapshot = resolveUsagePageAggregation({ queries: [query], accounting: [{ query,
-      value: { ...response, costFacts: [costFact] }, status: 'available', asOfMs: 9500 }] }).results[0]!;
+      value: { ...response, costFacts: [costFact] }, status: 'available', asOfMs: 9500 }] }, bundledUsageModelPriceCatalog).results[0]!;
     const result = composeUsageRecap({ input, snapshot: pricedSnapshot });
     expect(result.kind).toBe('composed');
     if (result.kind !== 'composed') return;
@@ -149,7 +228,8 @@ describe('private recap composition', () => {
 
   it('does not invent streak, night, parallel, work or coach highlights from accounting totals', () => {
     const result = composeUsageRecap({ input: UsageRecapComposeInputSchema.parse({ query,
-      selectedFields: ['streak', 'night', 'parallel', 'work', 'coach', 'highlights'] }), snapshot });
+      selectedFields: ['streak', 'night', 'parallel', 'work', 'coach', 'highlights'] }),
+      snapshot: { ...snapshot, accounting: { ...response, insights: undefined } } });
     expect(result.kind).toBe('composed');
     if (result.kind !== 'composed') return;
     expect(result.facts).toEqual({ highlights: [] });
@@ -171,7 +251,7 @@ describe('private recap composition', () => {
       } });
     for (const status of ['unknown', 'error', 'unsupported', 'not_loaded'] as const) {
       const unavailable = resolveUsagePageAggregation({ queries: [query],
-        accounting: [{ query, value, status: 'available' }], work: [{ query, status, evidence: [witness] }] }).results[0]!;
+        accounting: [{ query, value, status: 'available' }], work: [{ query, status, evidence: [witness] }] }, bundledUsageModelPriceCatalog).results[0]!;
       const composed = composeUsageRecap({ input, snapshot: unavailable });
       expect(composed.kind).toBe('composed');
       if (composed.kind !== 'composed') throw new Error('Expected available accounting');
@@ -181,37 +261,61 @@ describe('private recap composition', () => {
       expect(composed.coverage.sourceStatuses).toContainEqual({ status });
     }
     const available = resolveUsagePageAggregation({ queries: [query],
-      accounting: [{ query, value, status: 'available' }], work: [{ query, status: 'available', evidence: [] }] });
+      accounting: [{ query, value, status: 'available' }], work: [{ query, status: 'available', evidence: [], pullRequestReadSessions: ['private-session'] }] }, bundledUsageModelPriceCatalog);
     const empty = composeUsageRecap({ input, snapshot: available.results[0]! });
     expect(empty).toMatchObject({ kind: 'composed', unavailableFields: [], facts: { work: {
       linkedOutcomes: 0, allocatedContributions: 0, unallocatedContributions: 1 }, highlights: [] } });
     const partial = resolveUsagePageAggregation({ queries: [query],
-      accounting: [{ query, value, status: 'available' }], work: [{ query, status: 'partial', evidence: [witness] }] });
+      accounting: [{ query, value, status: 'available' }], work: [{ query, status: 'partial', evidence: [witness] }] }, bundledUsageModelPriceCatalog);
     const witnessed = composeUsageRecap({ input, snapshot: partial.results[0]! });
     expect(witnessed).toMatchObject({ kind: 'composed', unavailableFields: [], facts: { work: {
       linkedOutcomes: 1, allocatedContributions: 1, unallocatedContributions: 0 }, highlights: [{ kind: 'linked_outcomes', count: 1 }] },
       coverage: { sourceStatuses: expect.arrayContaining([{ status: 'partial' }]) } });
     expect(JSON.stringify(witnessed)).not.toContain('private-');
     const pending = resolveUsagePageAggregation({ queries: [query],
-      accounting: [{ query, value, status: 'available' }], work: [{ query, status: 'pending' }], previous: partial });
+      accounting: [{ query, value, status: 'available' }], work: [{ query, status: 'pending' }], previous: partial }, bundledUsageModelPriceCatalog);
     expect(composeUsageRecap({ input, snapshot: pending.results[0]! })).toMatchObject({ kind: 'composed',
       unavailableFields: [], facts: { work: { linkedOutcomes: 1 }, highlights: [{ kind: 'linked_outcomes', count: 1 }] },
       coverage: { pending: true, sourceStatuses: expect.arrayContaining([{ status: 'pending' }]) } });
-    for (const previous of [undefined, available]) {
+    const readLinked = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }],
+      work: [{ query, status: 'available', evidence: [witness], pullRequestReadSessions: ['private-session'] }] },
+      bundledUsageModelPriceCatalog);
+    const rereadingLinked = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }],
+      work: [{ query, status: 'pending' }], previous: readLinked }, bundledUsageModelPriceCatalog).results[0]!;
+    expect.soft(rereadingLinked.workSummary?.mergedPrCount).toBeUndefined();
+    expect(composeUsageRecap({ input, snapshot: rereadingLinked })).toMatchObject({ kind: 'composed',
+      unavailableFields: [], facts: { work: { linkedOutcomes: 1 }, highlights: [{ kind: 'linked_outcomes', count: 1 }] },
+      coverage: { pending: true, sourceStatuses: expect.arrayContaining([{ status: 'pending' }]) } });
+    for (const status of ['pending', 'error'] as const) {
+      const retainedEmpty = resolveUsagePageAggregation({ queries: [query],
+        accounting: [{ query, value, status: 'available' }],
+        work: [{ query, status, ...(status === 'error' ? { errorCode: 'work_evidence_failed' } : {}) }],
+        previous: available }, bundledUsageModelPriceCatalog).results[0]!;
+      const recap = composeUsageRecap({ input, snapshot: retainedEmpty });
+      expect.soft(retainedEmpty.workSummary?.mergedPrCount).toBeUndefined();
+      expect.soft(recap).toMatchObject({ kind: 'composed', unavailableFields: ['work'], facts: { highlights: [] },
+        coverage: { sourceStatuses: expect.arrayContaining([{ status: status === 'error' ? 'stale' : 'pending' }]) } });
+      expect.soft(recap.kind === 'composed' && recap.facts.work).toBeUndefined();
+    }
+    {
       const noWitness = resolveUsagePageAggregation({ queries: [query],
-        accounting: [{ query, value, status: 'available' }], work: [{ query, status: 'pending' }], previous }).results[0]!;
+        accounting: [{ query, value, status: 'available' }], work: [{ query, status: 'pending' }] }, bundledUsageModelPriceCatalog).results[0]!;
       expect(composeUsageRecap({ input, snapshot: noWitness })).toMatchObject({ kind: 'composed',
         unavailableFields: ['work'], facts: { highlights: [] }, coverage: { pending: true } });
       const composed = composeUsageRecap({ input, snapshot: noWitness });
       expect(composed.kind === 'composed' && composed.facts.work).toBeUndefined();
     }
+    const forbidden = resolveUsagePageAggregation({ queries: [query],
+      accounting: [{ query, value, status: 'available' }],
+      work: [{ query, status: 'error', errorCode: 'forbidden' }], previous: available }, bundledUsageModelPriceCatalog).results[0]!;
+    expect(forbidden.workSummary).toBeUndefined();
+    const refused = composeUsageRecap({ input, snapshot: forbidden });
+    expect(refused.kind === 'composed' && refused.facts.work).toBeUndefined();
+    expect(refused.kind === 'composed' && refused.unavailableFields).toContain('work');
   });
 
-  it('refuses a previous or differently filtered query and missing accounting instead of re-labelling old values', () => {
+  it('keeps missing accounting unavailable after read admission', () => {
     const input = UsageRecapComposeInputSchema.parse({ query });
-    const different = normalizeUsageQuery({ ...query, machines: ['other-machine'] });
-    expect(composeUsageRecap({ input, snapshot: { ...snapshot, requestedQuery: different, shownQuery: different, key: getUsageQueryKey(different) } }))
-      .toEqual({ kind: 'unavailable', reason: 'query_mismatch' });
     expect(composeUsageRecap({ input, snapshot: { ...snapshot, accounting: undefined } }))
       .toEqual({ kind: 'unavailable', reason: 'accounting_unavailable' });
   });
@@ -239,7 +343,7 @@ describe('private recap composition', () => {
       weekdayHourBuckets: [{ weekday: 5, hour: 0, eventCount: 7 }] } };
     const nativeSnapshot = resolveUsagePageAggregation({ queries: [nightQuery],
       accounting: [{ query: nightQuery, value: native, status: 'available', asOfMs: endMs }],
-      howYouWork: [{ query: nightQuery, nightHours: { startHour: 22, endHour: 6 }, detail: { status: 'unknown' } }] }).results[0]!;
+      howYouWork: [{ query: nightQuery, nightHours: { startHour: 22, endHour: 6 }, detail: { status: 'unknown' } }] }, bundledUsageModelPriceCatalog).results[0]!;
     const input = UsageRecapComposeInputSchema.parse({ query: nightQuery, selectedFields: ['night'] });
     const result = composeUsageRecap({ input, snapshot: nativeSnapshot });
     expect(result).toMatchObject({ kind: 'composed', period: { startMs, endMs, timeZoneOffsetMinutes: 120 }, asOfMs: endMs,
@@ -247,7 +351,7 @@ describe('private recap composition', () => {
       coverage: { night: { detailStatus: 'unknown' } } });
     expect(result.kind === 'composed' && result.coverage.intervals).toBeUndefined();
     const noWindowSnapshot = resolveUsagePageAggregation({ queries: [nightQuery],
-      accounting: [{ query: nightQuery, value: native, status: 'available', asOfMs: endMs }] }).results[0]!;
+      accounting: [{ query: nightQuery, value: native, status: 'available', asOfMs: endMs }] }, bundledUsageModelPriceCatalog).results[0]!;
     const noWindow = composeUsageRecap({ input, snapshot: noWindowSnapshot });
     expect(noWindow.kind === 'composed' && noWindow.facts.night).toBeUndefined();
     expect(noWindow.kind === 'composed' && noWindow.unavailableFields).toEqual(['night']);
@@ -269,7 +373,7 @@ describe('private recap composition', () => {
     const coached = resolveUsagePageAggregation({ queries: [query],
       accounting: [{ query, value: response, status: 'available', asOfMs: 9500 }],
       howYouWork: [{ query, detail: { status: 'partial', coach: { detail: { coverage: 'partial',
-        fileReads: [read, { ...read, evidenceId: 'private-read-2', observedAtMs: 3000, reason: 'redundant' }] } } } }] }).results[0]!;
+        fileReads: [read, { ...read, evidenceId: 'private-read-2', observedAtMs: 3000, reason: 'redundant' }] } } } }] }, bundledUsageModelPriceCatalog).results[0]!;
     const input = UsageRecapComposeInputSchema.parse({ query, selectedFields: ['coach'] });
     const result = composeUsageRecap({ input, snapshot: coached });
     expect(result.kind).toBe('composed');
@@ -296,7 +400,7 @@ describe('private recap composition', () => {
     const accounting = { ...response, costFacts, totals: { ...response.totals,
       cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } };
     const costSnapshot = resolveUsagePageAggregation({ queries: [query],
-      accounting: [{ query, value: accounting, status: 'available', asOfMs: 9500 }] }).results[0]!;
+      accounting: [{ query, value: accounting, status: 'available', asOfMs: 9500 }] }, bundledUsageModelPriceCatalog).results[0]!;
     const input = UsageRecapComposeInputSchema.parse({ query, selectedFields: ['dollars'] });
     const result = composeUsageRecap({ input, snapshot: costSnapshot });
     expect(result.kind).toBe('composed');

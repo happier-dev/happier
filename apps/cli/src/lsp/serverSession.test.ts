@@ -19,7 +19,7 @@ async function fixture(rootPath: string, options: Record<string, unknown> = {}) 
     const protocols: PluginProtocolClientHandle<'jsonRpc'>[] = [];
     const session = createServerSession({ definition, rootPath, workspaceRoot: rootPath, onChange: () => undefined,
         async openProtocol(input) {
-            const service = createStablePluginExecService({ allowedExecutables: [definition.executable], signal: input.signal,
+            const service = createStablePluginExecService({ signal: input.signal,
                 processOwner: input.processOwner, isOccurrenceCurrent: () => !input.signal.aborted,
                 resolveExecutable: async () => ({ command: process.execPath, args: [resolve('src/lsp/__fixtures__/languageServer.cjs'), log, JSON.stringify(options)] }),
                 resolvePath: async () => rootPath,
@@ -283,7 +283,9 @@ describe('language server session', () => {
                 expect(session.status().state).toBe('stopped');
                 await expect(session.query({ path: 'a.ts', kind: 'hover', position: { line: 0, character: 0 } }))
                     .rejects.toMatchObject({ code: 'session_unavailable' });
-                expect(await owners.startOwner(retained, { verifyCurrent: async () => false }))
+                const cancelledStart = new AbortController();
+                cancelledStart.abort();
+                expect(await owners.startOwner(retained, { signal: cancelledStart.signal }))
                     .toMatchObject({ status: 'refused', reasonCode: 'access_denied' });
                 expect(await owners.startOwner(retained, {})).toEqual({ status: 'started' });
                 expect(session.status()).toMatchObject({ state: 'ready' });

@@ -1,9 +1,14 @@
 import { performance } from 'node:perf_hooks';
+import { readStackRuntimeStateFile } from '../stack/runtime_state.mjs';
+import { readStackRuntimeDaemonDesiredState } from '../stack/runtime_daemon_state.mjs';
 
 export function startOwnerDaemonLifecycleReconciler(
   {
     enabled,
+    runtimeStatePath = null,
+    cliIdentity = 'default',
     observe,
+    observePresence = observe,
     onObservation,
     onObservationIntervalMs = 0,
     recover,
@@ -35,15 +40,20 @@ export function startOwnerDaemonLifecycleReconciler(
       lastObservationDeliveryAt === null
       || observedAt - lastObservationDeliveryAt >= onObservationIntervalMs
     );
-    const recoveryEnabled = typeof recover === 'function' && isRecoveryEnabled() === true;
+    const stoppedByOwner = runtimeStatePath && readStackRuntimeDaemonDesiredState(
+      await readStackRuntimeStateFile(runtimeStatePath), { cliIdentity },
+    ) === 'stopped';
+    const recoveryEnabled = !stoppedByOwner && typeof recover === 'function' && isRecoveryEnabled() === true;
     // Auth-gated recovery previously did no probe between membership samples.
     // Retain that behavior under the shared observation owner.
     if (!recoveryEnabled && typeof onObservation === 'function' && !deliverObservation) {
       consecutiveAbsences = 0;
       recoveryAttempted = false;
-      return { skipped: true, reason: 'daemon-recovery-not-ready' };
+      return { skipped: true, reason: stoppedByOwner ? 'daemon-stopped-by-owner' : 'daemon-recovery-not-ready' };
     }
-    const observation = await observe();
+    // Between membership snapshots, recovery only needs process presence.
+    // Authenticate the control endpoint when membership consumes its identity.
+    const observation = await (deliverObservation ? observe : observePresence)();
     if (deliverObservation) {
       // Membership persistence retains its existing cadence while consuming
       // the lifecycle owner's observation instead of opening another probe.
@@ -60,7 +70,7 @@ export function startOwnerDaemonLifecycleReconciler(
     if (!recoveryEnabled) {
       consecutiveAbsences = 0;
       recoveryAttempted = false;
-      return { skipped: true, reason: 'daemon-recovery-not-ready' };
+      return { skipped: true, reason: stoppedByOwner ? 'daemon-stopped-by-owner' : 'daemon-recovery-not-ready' };
     }
     const status = String(observation?.status ?? '').trim();
     if (status === 'running' || status === 'starting' || status === 'unreachable') {

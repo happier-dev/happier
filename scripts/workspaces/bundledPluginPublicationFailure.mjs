@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { assertHostCanExcludeBundledPlugin, BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH, parseBundledPluginPublicationFailures } from '../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
+import { assertHostCanExcludeBundledPlugin, BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH, parseBundledPluginPublicationFailures, readBundledPluginUiArtifactsDigest } from '../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { BuildInputDriftError, WorkspacePackageBuildError } from './buildInputConvergence.mjs';
 
 export { assertHostCanExcludeBundledPlugin } from '../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
@@ -79,14 +79,15 @@ export function createBundledPluginPublicationFailure({
   packageName,
   pluginId = readPluginId(repoRoot, packageName),
   code = 'plugin_package_build_failed',
+  retainsPublishedArtifact = false,
   error,
 }) {
   // Moving inputs are a phase failure, not optional-plugin unavailability.
   if (error instanceof BuildInputDriftError) throw error;
   try {
-    // UI byte unavailability does not exclude a required daemon/runtime
-    // package. Its executable host dependency remains admitted separately.
-    if (code !== 'plugin_ui_artifact_invalid') assertHostCanExcludeBundledPlugin(repoRoot, packageName, error);
+    // Retaining a published artifact, like UI-only unavailability, does not
+    // exclude the required daemon/runtime package from the host closure.
+    if (code !== 'plugin_ui_artifact_invalid' && !retainsPublishedArtifact) assertHostCanExcludeBundledPlugin(repoRoot, packageName, error);
   } catch (requiredPluginError) {
     // Keep the host policy's diagnostic while preserving the command's
     // terminal classification for the enclosing generator request.
@@ -100,5 +101,12 @@ export function createBundledPluginPublicationFailure({
       code,
       message: boundedMessage(error instanceof Error ? error.message : error),
     }),
+    // A UI record is scoped to the graph it evaluated, so readers can tell it from
+    // a later publication of that package (a stale per-host record never applies).
+    ...(code === 'plugin_ui_artifact_invalid' ? {
+      uiArtifactsDigest: readBundledPluginUiArtifactsDigest(
+        resolve(repoRoot, 'packages', 'plugins', packageName.replace(/^@happier-dev\/plugins-/, '')),
+      ),
+    } : {}),
   });
 }

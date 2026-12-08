@@ -22,7 +22,7 @@ vi.mock("@/app/serverIdentity/serverIdentity", () => ({
     getOrCreateServerIdentityId: vi.fn(async () => "server-1"),
 }));
 vi.mock("@/storage/inTx", () => ({
-    inTx: vi.fn(async (operation: (tx: object) => Promise<unknown>) => await operation({
+    inReadSnapshot: vi.fn(async (operation: (tx: object) => Promise<unknown>) => await operation({
         automation: { findMany: mocks.listAutomations },
     })),
 }));
@@ -65,6 +65,8 @@ function listedRow(params: Readonly<{
 const scheduleAutomation: AutomationListItem = {
     id: "automation-1",
     accountId: "account-1",
+    cloudDataViewId: null,
+    cloudDataViewRevision: null,
     workflowDefinitionId: null,
     scopeSessionId: null,
     name: "Daily digest",
@@ -73,7 +75,6 @@ const scheduleAutomation: AutomationListItem = {
     targetType: "execution_run",
     templateCiphertext: "strict-definition",
     templateVersion: 3,
-    lastRunAt: null,
     createdAt: new Date("2026-08-12T00:00:00.000Z"),
     updatedAt: new Date("2026-08-12T00:00:00.000Z"),
     assignments: [],
@@ -101,6 +102,7 @@ const scheduleAutomation: AutomationListItem = {
         watcherPluginId: null,
         watcherMaterializationId: null,
         definitionEnvelope: null,
+        sessionLifecycleFilterJson: null,
         sessionLifecycleEventsJson: null,
         sessionLifecyclePolicyKind: null,
         sessionLifecycleMatchCount: null,

@@ -8,10 +8,11 @@ import { CollectionListGroupLabel } from '@/components/ui/lists/collection/Colle
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
-import { useDiscussionRepositorySnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
+import { useDiscussionActiveListSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import { t } from '@/text';
 
 import { AGENT_INPUT_MENU_ICON_SIZE_PX } from '../definitions/agentInputChipIconMetrics';
+import { SessionTalkStepBack } from './SessionTalkStepBack';
 
 /**
  * The To picker's Discussion step: this session's active Discussions, read from the same anchored list People
@@ -23,29 +24,12 @@ export function SessionTalkDiscussionChoices(
     serverId: string;
     selectedId: string | null;
     onChoose: (discussionId: string) => void;
-    onBack: () => void;
+    /** Absent when a phone sheet pushed the step: its header's Back returns to To. */
+    onBack?: () => void;
   }>,
 ) {
-  const { theme } = useUnistyles();
   const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
-  const iconColor = theme.colors.text.secondary;
-  const back = (
-    <Item
-      testID="session-talk-discussion-back"
-      rowRole="menu"
-      showChevron={false}
-      showDivider={false}
-      icon={
-        <Icon
-          name="caret-left"
-          size={AGENT_INPUT_MENU_ICON_SIZE_PX}
-          color={iconColor}
-        />
-      }
-      title={t('common.back')}
-      onPress={props.onBack}
-    />
-  );
+  const back = props.onBack ? <SessionTalkStepBack testID="session-talk-discussion-back" onBack={props.onBack} /> : null;
   return (
     <>
       {back}
@@ -103,14 +87,13 @@ function DiscussionChoiceRows(
       }),
     [address, binding, client],
   );
-  useDiscussionRepositorySnapshot(repository);
+  const list = useDiscussionActiveListSnapshot(repository, sessionId);
   React.useEffect(() => {
     const unmount = repository.mount({ anchorSessionId: sessionId });
     if (repository.getListSnapshot(sessionId).lists.active.status === 'idle')
       void repository.refreshAnchoredList(sessionId, 'active');
     return unmount;
   }, [repository, sessionId]);
-  const list = repository.getListSnapshot(sessionId).lists.active;
   const discussions = selectDiscussionSummariesForAnchor(list.items, {
     kind: 'session',
     sessionId,

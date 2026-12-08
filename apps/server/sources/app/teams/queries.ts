@@ -1,7 +1,9 @@
+import { readScopedTeamProjectSourcePresenceInTx } from '@/app/projects/sources/projectSourceQuery';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, decodeTeamDirectoryCursorV1, encodeTeamDirectoryCursorV1, teamDirectoryQueryKeyV1, type TeamsListInputV1, type TeamsPageV1 } from '@happier-dev/protocol/teams/projections';
 
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
+import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
 import type { Tx } from "@/storage/inTx";
 import { AccountStatus, TeamMembershipStatus, TeamRole } from "@/storage/enums.generated";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -17,6 +19,7 @@ import { isEffectiveTeamMembership } from "./memberships/effectiveMembership";
 import { TEAM_PROJECTION_SELECT, projectTeamSummaryV1 } from "./projections";
 import { readTeamSummaryCountsInTx } from "./teamSummaryCounts";
 import { toTeamViewer } from "./viewer";
+import { resolveEffectiveTeamGroupIdsForAccountInTeamsInTx } from "./groups/effectiveGroupMembership";
 
 /**
  * The Home-local Team directory.
@@ -106,6 +109,7 @@ export async function listTeamsForActorInTx(
     const account = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!account || account.status !== AccountStatus.active) return { ok: false, error: "team_forbidden" };
     const authority = resolveHomeGovernanceAuthority(account);
+    const homeDefaults = (await readHomeGovernancePolicyInTx(tx)).sessionDefaults ?? null;
 
     // The administrative scope is an explicit request, not an implicit widening
     // of the member directory: an administrator's ordinary Teams list still shows
@@ -151,7 +155,7 @@ export async function listTeamsForActorInTx(
             ...TEAM_PROJECTION_SELECT,
             memberships: {
                 where: { accountId: input.actorAccountId },
-                select: { id: true, role: true, status: true,
+                select: { id: true, role: true, status: true, createdAt: true,
                     provisionedIdentity: { select: { id: true } },
                     identityConnectionManagement: { select: { teamMembershipId: true } } },
             },
@@ -180,6 +184,7 @@ export async function listTeamsForActorInTx(
             accountStatus: account.status,
             membership: membership
                 ? { id: membership.id, role: membership.role, status: membership.status,
+                    joinedAt: membership.createdAt.getTime(),
                     managedExternally: membership.provisionedIdentity !== null || membership.identityConnectionManagement !== null }
                 : null,
             homeAuthority: authority,
@@ -189,15 +194,23 @@ export async function listTeamsForActorInTx(
     });
     // Either directory scope can include membership-derived authority. Qualify
     // that arm in one batch while preserving independent Home administration.
-    const qualifications = await qualifyTeamProjectionReadAuthenticationsInTx(tx, { contexts, ...input.authentication });
-    const counts = await readTeamSummaryCountsInTx(tx, page.map((row) => row.id));
+    // Suspension withdraws Team reads but preserves native self-leave.
+    const visibleContexts = contexts.filter(context => toTeamViewer(context) !== null);
+    const [qualifications, counts, sources] = await Promise.all([
+        qualifyTeamProjectionReadAuthenticationsInTx(tx, { contexts, ...input.authentication }),
+        readTeamSummaryCountsInTx(tx, page.map(row => row.id)),
+        readScopedTeamProjectSourcePresenceInTx(tx, {
+            actorAccountId: input.actorAccountId, authentication: input.authentication, admittedTeamActors: visibleContexts,
+        }),
+    ]);
+    const managedDefaultsGroupIds = await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, {
+        accountId: input.actorAccountId,
+        teamIds: contexts.filter(context => context.team.managedDefaults != null
+            && context.teamCapabilities.viewTeam && qualifications.get(context.team.id)?.ok).map(context => context.team.id),
+    });
 
     const items: TeamsPageV1["items"] = [];
-    for (const context of contexts) {
-        // Suspension withdraws Team reads but preserves native self-leave.
-        // Use the same summary admission as the point read; a source-managed
-        // suspended lifetime with neither capability has no readable destination.
-        if (toTeamViewer(context) === null) continue;
+    for (const context of visibleContexts) {
         // Qualification is per Team because the authentication policy is per
         // Team. A Team whose accepted method this credential does not satisfy
         // keeps its row and loses its Team-derived capabilities; it must not
@@ -208,12 +221,17 @@ export async function listTeamsForActorInTx(
         // Home authority is not Team-derived and is therefore not qualified,
         // so the withheld row is recomposed by the same capability owner with
         // the membership removed rather than re-decided here.
-        const qualified = qualifications.get(context.team.id)?.ok ?? false;
-        items.push(projectTeamSummaryV1({
+        const authenticationQualification = qualifications.get(context.team.id)
+            ?? { ok: false as const, error: "team_authentication_unavailable" as const };
+        const qualified = authenticationQualification.ok;
+        const summary = projectTeamSummaryV1({
             counts: counts.get(context.team.id)!,
+            managedDefaultsGroupIds: managedDefaultsGroupIds.get(context.team.id) ?? [],
             teamCapabilities: qualified ? context.teamCapabilities : NO_TEAM_CAPABILITIES_V1,
             team: context.team,
             viewerRole: context.membership?.role ?? null,
+            viewerJoinedAt: context.membership?.joinedAt ?? null,
+            hasSetup: sources.get(context.team.id) ?? null,
             capabilities: qualified
                 ? context.capabilities
                 : resolveTeamCapabilitiesV1({
@@ -225,7 +243,9 @@ export async function listTeamsForActorInTx(
                 }),
             ownerRequired: context.ownerRequired,
             homeAuthority: context.homeAuthority,
-        }));
+            homeDefaults,
+        });
+        items.push({ ...summary, authenticationQualification });
     }
 
     // Advance over scanned rows, including withheld summaries, so pagination

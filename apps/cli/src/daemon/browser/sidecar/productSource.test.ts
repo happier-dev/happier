@@ -1,7 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as filesystem from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { installLocalServiceCensusFixture } from '../../local/services/inventory/platform/censusFixture.testkit';
+import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
+import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
+import { createBrowserDiagnosticsRoutes } from '../diagnostics/routes';
 import { createBrowserAutomationOwnerRegistry } from '../automation/owners';
+import { createBrowserAutomationDaemonService } from '../automation/service';
+import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
+import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
+import type { BrowserSidecarCdpEventSubscriber } from './controlAdapter';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 
@@ -10,13 +20,28 @@ import { createBrowserSidecarLaunchOwnerControlAdapterFactory } from './launchOw
 import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import * as productSource from './productSource';
+import * as chromiumInstaller from '@/packagedRuntime/installables/sourceAdapters/chromiumForTesting';
 
 // The native process census reads the OS filesystem; lifecycle and ownership projection stay real.
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
     return { ...actual, readFile: vi.fn(actual.readFile), readdir: vi.fn(actual.readdir), readlink: vi.fn(actual.readlink) };
 });
-beforeEach(() => installLocalServiceCensusFixture([{ pid: 42, ppid: process.pid, command: ['chromium'] }]));
+const actualFilesystem = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+let profileRoot: string;
+beforeEach(async () => {
+    profileRoot = await actualFilesystem.mkdtemp(join(tmpdir(), 'browser-product-source-'));
+    installLocalServiceCensusFixture([{ pid: 42, ppid: process.pid, command: ['chromium'] }]);
+    // The process census substitutes only procfs; retained profile storage uses the real filesystem.
+    for (const method of ['readFile', 'readdir', 'readlink'] as const) {
+        const procfs = vi.mocked(filesystem[method]).getMockImplementation()!;
+        // Node filesystem overloads share the same external boundary here.
+        vi.mocked(filesystem[method]).mockImplementation(((path: unknown, ...args: unknown[]) =>
+            Reflect.apply(String(path).startsWith('/proc/') || path === '/proc' ? procfs : actualFilesystem[method],
+                undefined, [path, ...args])) as never);
+    }
+});
+afterEach(async () => { await actualFilesystem.rm(profileRoot, { recursive: true, force: true }); });
 
 const MANAGED_PROVENANCE = {
     origin: 'managed_package' as const,
@@ -37,19 +62,160 @@ function managedCandidate(): SidecarBrowserBinaryCandidate {
 }
 
 describe('browser sidecar product source owner', () => {
+    it('routes interaction and current-generation diagnostics to the owning Session through the product source', async () => {
+        class OwnedProcess extends EventEmitter {
+            pid = 42;
+            stderr = new PassThrough();
+            stdio = [null, null, this.stderr, new PassThrough(), new PassThrough()];
+            kill() { queueMicrotask(() => this.emit('exit', 0, 'SIGTERM')); return true; }
+        }
+        const profileStore = createBrowserProfileStore({
+            storageRootDirectory: profileRoot,
+            partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }),
+            removeDirectory: async () => undefined,
+        });
+        const connections = new Map<string, { emit: BrowserSidecarCdpEventSubscriber; pasted: string[] }>();
+        const factory = productSource.createProductBrowserSidecarControlAdapterFactory({
+            platform: 'linux', profileStore,
+            resolveManagedCandidate: async () => managedCandidate(),
+            createLaunchOwnerFactory: input => createBrowserSidecarLaunchOwnerControlAdapterFactory({
+                ...input,
+                // Only OS processes and the CDP network are substituted; Session routing,
+                // launch/control/interaction owners and Action settlement remain real.
+                spawnProcess: () => {
+                    const child = new OwnedProcess();
+                    return child;
+                },
+                connectTransport: async () => {
+                    const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+                    const pasted: string[] = [];
+                    connections.set(input.browserSessionId, {
+                        pasted, emit: event => { for (const listener of [...listeners]) listener(event); },
+                    });
+                    return { transport: {
+                        openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
+                        dispatchPageCommand: async command => {
+                            if (command.method === 'Runtime.evaluate') return { result: { value: `selected:${input.browserSessionId}` } };
+                            if (command.method === 'Input.insertText') pasted.push(String(command.params?.text));
+                            return {};
+                        },
+                        dispatchBrowserCommand: async () => ({ success: true }),
+                        subscribeCdpEvents: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+                    } };
+                },
+            }),
+        });
+        const runtime = await factory({ machineId: 'machine', readMachineMemory: () => ({ reported: true,
+            totalBytes: 8 * 1024 ** 3, availableBytes: 8 * 1024 ** 3, usedBytes: 0,
+            pressure: { level: 'calm', source: 'none' } }) });
+        if (!runtime.ok) throw new Error(runtime.errorCode);
+        const capture = runtime.contextCapture;
+        if (!capture?.subscribeCdpEvents || !capture.subscribeViewLifecycle || !capture.getNavigationState) throw new Error('live capture missing');
+        const diagnosticsStore = createBrowserDiagnosticsDaemonStore({ machineId: 'machine' });
+        const diagnostics = createSidecarCdpDiagnosticsRuntime({ ownerAccountId: 'machine', store: diagnosticsStore,
+            contextCapture: { ...capture, getNavigationState: capture.getNavigationState, subscribeCdpEvents: capture.subscribeCdpEvents,
+                subscribeViewLifecycle: capture.subscribeViewLifecycle }, isEnabled: () => true });
+        const diagnosticsRoutes = createBrowserDiagnosticsRoutes({ store: diagnosticsStore });
+        const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+            transport: createControlAdapterAutomationTransport({ adapter: runtime.adapter, contextCapture: capture }),
+        }) });
+        let requestId = 0;
+        const execute = (browserSessionId: string, actionKind: 'clipboardRead' | 'clipboardWrite' | 'getInteractionState', payload = {}) => service.execute({
+            v: 1, browserSessionId, viewId: 'view', automationRequestId: `clipboard:${++requestId}`,
+            navigationGeneration: capture?.getNavigationState?.({ browserSessionId, viewId: 'view' })?.navigationGeneration ?? 0,
+            requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture' }, actionKind, payload, timeoutMs: 10_000,
+        });
+        const changed: string[] = [];
+        const unsubscribe = capture?.interactions?.subscribe(view => changed.push(view.browserSessionId));
+        try {
+            for (const browserSessionId of ['session-a', 'session-b']) {
+                expect(await runtime.adapter.dispatchCommand({ kind: 'openView', commandId: `open:${browserSessionId}`,
+                    browserSessionId, viewId: 'view', platform: 'web', focus: true,
+                    target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test' },
+                })).toMatchObject({ status: 'dispatched' });
+                expect(await execute(browserSessionId, 'clipboardRead')).toMatchObject({ status: 'succeeded',
+                    interactionResult: { kind: 'clipboard', text: `selected:${browserSessionId}` }, resultSummary: {} });
+                expect(await execute(browserSessionId, 'clipboardWrite', { text: `paste:${browserSessionId}` }))
+                    .toMatchObject({ status: 'succeeded' });
+                expect(connections.get(browserSessionId)?.pasted).toEqual([`paste:${browserSessionId}`]);
+            }
+            const view = { browserSessionId: 'session-a', viewId: 'view' };
+            const lifetime = new AbortController();
+            const captureView = { ...view, viewId: 'capture' };
+            expect(await runtime.adapter.dispatchCommand({
+                ...captureView, kind: 'openView', commandId: 'capture', platform: 'web', retireOnAbort: true,
+                target: { kind: 'externalUrl', targetId: 'capture', url: 'https://example.test/capture' },
+            }, { signal: lifetime.signal })).toMatchObject({ status: 'dispatched' });
+            try {
+                expect((await profileStore.readRetainedSessionPages()).find(page => page.browserSessionId === view.browserSessionId))
+                    .toMatchObject({ viewId: view.viewId });
+            } finally { lifetime.abort(); }
+            const emit = (method: string, params: Record<string, unknown>) => connections.get('session-a')?.emit({ method, params, sessionId: 'cdp' });
+            emit('Page.frameNavigated', { frame: { id: 'main', loaderId: 'document-1', url: 'https://example.test/next' } });
+            const navigationGeneration = capture.getNavigationState?.(view)?.navigationGeneration;
+            expect(navigationGeneration).toBe(1);
+            emit('Runtime.consoleAPICalled', { type: 'log', args: [{ type: 'string', value: 'current page' }] });
+            const read = { ...view, navigationGeneration: navigationGeneration! };
+            const initial = await diagnosticsRoutes.readViewSnapshot(read);
+            expect(initial.revision).toBeGreaterThan(0);
+            expect(initial.snapshot.events).toEqual(expect.arrayContaining([expect.objectContaining({
+                family: 'console', fidelity: 'cdp', navigationGeneration: 1,
+            })]));
+            const delta = diagnosticsRoutes.readViewSnapshot({ ...read, sinceRevision: initial.revision });
+            emit('Network.requestWillBeSent', { requestId: 'next', request: { method: 'GET', url: 'https://example.test/api' } });
+            emit('Network.loadingFinished', { requestId: 'next', timestamp: 2, encodedDataLength: 7 });
+            const diagnosticsDelta = await delta;
+            expect(diagnosticsDelta.snapshot.events).toEqual([expect.objectContaining({ family: 'network', navigationGeneration: 1 })]);
+            const reconnected = await diagnosticsRoutes.readViewSnapshot(read);
+            expect(reconnected.snapshot.events).toEqual(expect.arrayContaining([
+                expect.objectContaining({ family: 'console', navigationGeneration: 1 }),
+                expect.objectContaining({ family: 'network', navigationGeneration: 1 }),
+            ]));
+            expect((await diagnosticsRoutes.readViewSnapshot({ browserSessionId: 'session-b', viewId: 'view', navigationGeneration: 0 })).snapshot.events)
+                .not.toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'network.finished' })]));
+            connections.get('session-a')?.emit({ method: 'Page.javascriptDialogOpening', sessionId: 'cdp',
+                params: { type: 'prompt', message: 'private dialog', defaultPrompt: 'private default' } });
+            expect(changed).toContain('session-a');
+            expect(await execute('session-a', 'getInteractionState')).toMatchObject({ status: 'succeeded',
+                resultSummary: { dialog: { type: 'prompt', message: 'private dialog' } } });
+            expect(await execute('session-b', 'getInteractionState')).toMatchObject({ status: 'succeeded',
+                resultSummary: { dialog: null } });
+            expect(capture?.interactions?.getState({ browserSessionId: 'session-a', viewId: 'view' })?.dialog?.message).toBe('private dialog');
+            const timeline = JSON.stringify(service.getTimeline({ browserSessionId: 'session-a', viewId: 'view' }));
+            for (const privateValue of ['selected:session-a', 'paste:session-a', 'private dialog', 'private default']) {
+                expect(timeline).not.toContain(privateValue);
+            }
+            expect(await runtime.adapter.dispatchCommand({ kind: 'closeView', commandId: 'close-a', browserSessionId: 'session-a', viewId: 'view' }))
+                .toMatchObject({ status: 'dispatched' });
+            expect(capture?.interactions?.getState({ browserSessionId: 'session-a', viewId: 'view' })).toBeNull();
+            const changesAfterClose = [...changed];
+            connections.get('session-a')?.emit({ method: 'Page.javascriptDialogOpening', sessionId: 'cdp',
+                params: { type: 'alert', message: 'retired dialog' } });
+            expect(changed).toEqual(changesAfterClose);
+            expect(await execute('session-b', 'clipboardRead')).toMatchObject({ status: 'succeeded',
+                interactionResult: { kind: 'clipboard', text: 'selected:session-b' } });
+        } finally {
+            unsubscribe?.();
+            service.dispose();
+            diagnostics.dispose();
+            await runtime.dispose?.();
+        }
+    });
+
     it('qualifies native observation only for the exact owned headless Session view', async () => {
         class OwnedProcess extends EventEmitter {
             pid = 42;
             stderr = new PassThrough();
+            stdio = [null, null, this.stderr, new PassThrough(), new PassThrough()];
             kill() { queueMicrotask(() => this.emit('exit', 0, 'SIGTERM')); return true; }
         }
         const profileStore = createBrowserProfileStore({
-            storageRootDirectory: '/unused',
-            partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: '/unused' }),
+            storageRootDirectory: profileRoot,
+            partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }),
             removeDirectory: async () => undefined,
         });
         const factory = productSource.createProductBrowserSidecarControlAdapterFactory({
-            platform: 'linux', featureEnabled: true, profileStore,
+            platform: 'linux', profileStore,
             resolveManagedCandidate: async () => managedCandidate(),
             createLaunchOwnerFactory: input => createBrowserSidecarLaunchOwnerControlAdapterFactory({
                 ...input,
@@ -58,7 +224,6 @@ describe('browser sidecar product source owner', () => {
                 spawnProcess: (_executable, args) => {
                     expect(args).toContain('--headless=new');
                     const process = new OwnedProcess();
-                    queueMicrotask(() => process.stderr.write('DevTools listening on ws://127.0.0.1:9444/devtools/browser/private-token\n'));
                     return process;
                 },
                 connectTransport: async () => ({ transport: {
@@ -111,6 +276,7 @@ describe('browser sidecar product source owner', () => {
         class StartingProcess extends EventEmitter {
             pid = 42;
             stderr = new PassThrough();
+            stdio = [null, null, this.stderr, new PassThrough(), new PassThrough()];
             exited = false;
             kill() {
                 queueMicrotask(() => {
@@ -123,15 +289,15 @@ describe('browser sidecar product source owner', () => {
         const process = new StartingProcess();
         const removed: string[] = [];
         const profileStore = createBrowserProfileStore({
-            storageRootDirectory: '/unused',
-            partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: '/unused' }),
+            storageRootDirectory: profileRoot,
+            partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }),
             removeDirectory: async (directory) => {
                 expect(process.exited).toBe(true);
                 removed.push(directory);
             },
         });
         const factory = productSource.createProductBrowserSidecarControlAdapterFactory({
-            platform: 'linux', featureEnabled: true, profileStore,
+            platform: 'linux', profileStore,
             resolveManagedCandidate: async () => managedCandidate(),
             createLaunchOwnerFactory: (input) => createBrowserSidecarLaunchOwnerControlAdapterFactory({
                 ...input, spawnProcess: () => process,
@@ -153,86 +319,13 @@ describe('browser sidecar product source owner', () => {
         expect(removed).toHaveLength(1);
         expect(profileStore.listProfiles()).toEqual([]);
     });
-    it('fails closed with a typed blocker when no managed or packaged Browser executable is registered', async () => {
-        const mod = await import('./productSource');
 
-        expect(mod?.resolveProductBrowserSidecarBinary).toBeTypeOf('function');
-        if (!mod?.resolveProductBrowserSidecarBinary) return;
-
-        const result = mod.resolveProductBrowserSidecarBinary({
-            platform: 'darwin',
-            candidates: [],
-        });
-
-        expect(result).toMatchObject({
-            ok: false,
-            source: 'managedBrowserPackage',
-            errorCode: 'managed_package_missing',
-            disabledReason: 'No source-backed managed or packaged Browser sidecar executable is registered.',
-        });
-    });
-
-    it('does not promote system browser candidates into the product sidecar source', async () => {
-        const mod = await import('./productSource');
-
-        expect(mod?.resolveProductBrowserSidecarBinary).toBeTypeOf('function');
-        if (!mod?.resolveProductBrowserSidecarBinary) return;
-
-        const result = mod.resolveProductBrowserSidecarBinary({
-            platform: 'darwin',
-            candidates: [{
-                source: 'systemChrome',
-                executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-                discoveryKind: 'systemRegistry',
-                available: true,
-            }],
-        });
-
-        expect(result).toMatchObject({
-            ok: false,
-            source: 'managedBrowserPackage',
-            errorCode: 'managed_package_missing',
-        });
-        expect(JSON.stringify(result)).not.toContain('Google Chrome');
-    });
-
-    it('narrows the product whitelist to managedBrowserPackage only (rejects CfT/Playwright/Electron)', async () => {
-        const mod = await import('./productSource');
-
-        expect(mod?.resolveProductBrowserSidecarBinary).toBeTypeOf('function');
-        if (!mod?.resolveProductBrowserSidecarBinary) return;
-
-        for (const source of ['chromeForTesting', 'playwrightChromium', 'electronChromium'] as const) {
-            const result = mod.resolveProductBrowserSidecarBinary({
-                platform: 'linux',
-                candidates: [{
-                    source,
-                    executablePath: `/some/${source}/chrome`,
-                    discoveryKind: 'managedRuntime',
-                    available: true,
-                }],
-            });
-            expect(result).toMatchObject({
-                ok: false,
-                source: 'managedBrowserPackage',
-                errorCode: 'managed_package_missing',
-            });
-        }
-    });
-
-    it('accepts a managed candidate with verified provenance', () => {
-        expect(productSource.resolveProductBrowserSidecarBinary({ platform: 'linux', candidates: [managedCandidate()] }))
-            .toMatchObject({ ok: true, source: 'managedBrowserPackage', provenance: { origin: 'managed_package' } });
-    });
-
-    it('rejects a resolved but server-disabled source', async () => {
+    it('binds the admitted source without replaying its feature decision', async () => {
         const factory = productSource.createProductBrowserSidecarControlAdapterFactory({
             platform: 'linux',
-            // Server-disabled `browser.sidecar` decision threaded from the daemon startup gate.
-            featureEnabled: false,
             resolveManagedCandidate: vi.fn(async () => managedCandidate()),
         });
-        expect(await factory({ machineId: 'machine_disabled' })).toMatchObject({ ok: false, errorCode: 'feature_disabled' });
+        expect(await factory({ machineId: 'machine_disabled' })).toMatchObject({ ok: true });
     });
 
     it('stays fail-closed when no managed candidate is installed', async () => {
@@ -243,7 +336,7 @@ describe('browser sidecar product source owner', () => {
 
         const factory = mod.createProductBrowserSidecarControlAdapterFactory({
             platform: 'linux',
-            featureEnabled: true,
+            
             resolveManagedCandidate: vi.fn(async () => null),
         });
 
@@ -252,9 +345,7 @@ describe('browser sidecar product source owner', () => {
         expect(result).toMatchObject({ ok: false, errorCode: 'managed_package_missing' });
     });
 
-    // MCH-2: lazy-install trigger — a supported, digest-pinned platform whose artifact is missing
-    // (available:false) installs once, then re-resolves to the freshly-installed candidate.
-    it('lazily installs the managed binary when missing then re-resolves and delegates to launch', async () => {
+    it('leaves a missing managed binary to the dispatch provisioner without installing at factory resolution', async () => {
         const mod = await import('./productSource');
 
         expect(mod?.createProductBrowserSidecarControlAdapterFactory).toBeTypeOf('function');
@@ -269,51 +360,25 @@ describe('browser sidecar product source owner', () => {
                 disabledReason: 'not installed',
             })
             .mockResolvedValueOnce(managedCandidate());
-        const installManagedBrowserChromium = vi.fn(async () => ({
+        const installManagedBrowserChromium = vi.spyOn(chromiumInstaller, 'installChromiumForTesting').mockResolvedValue({
             ok: true as const,
             executablePath: '/home/u/.happier/tools/browser-chromium/current/chrome',
             pinnedVersion: '127.0.6533.88',
             integrityDigest: `sha256:${'a'.repeat(64)}`,
-        }));
+        });
 
         const factory = mod.createProductBrowserSidecarControlAdapterFactory({
             platform: 'linux',
-            featureEnabled: true,
+            
             resolveManagedCandidate: missingThenInstalled,
-            installManagedBrowserChromium,
         });
 
         const result = await factory({ machineId: 'machine_lazy' });
 
-        expect(installManagedBrowserChromium).toHaveBeenCalledOnce();
-        expect(missingThenInstalled).toHaveBeenCalledTimes(2);
-        expect(result.ok).toBe(true);
-    });
-
-    it('does not lazily install when autoInstallWhenMissing is disabled', async () => {
-        const mod = await import('./productSource');
-
-        expect(mod?.createProductBrowserSidecarControlAdapterFactory).toBeTypeOf('function');
-        if (!mod?.createProductBrowserSidecarControlAdapterFactory) return;
-
-        const installManagedBrowserChromium = vi.fn(async () => ({ ok: true as const, executablePath: '/x', pinnedVersion: '1.2.3.4', integrityDigest: `sha256:${'a'.repeat(64)}` }));
-        const factory = mod.createProductBrowserSidecarControlAdapterFactory({
-            platform: 'linux',
-            featureEnabled: true,
-            autoInstallWhenMissing: false,
-            resolveManagedCandidate: vi.fn(async () => ({
-                source: 'managedBrowserPackage' as const,
-                discoveryKind: 'managedRuntime' as const,
-                available: false as const,
-                disabledReason: 'not installed',
-            })),
-            installManagedBrowserChromium,
-        });
-
-        const result = await factory({ machineId: 'machine_no_lazy' });
-
         expect(installManagedBrowserChromium).not.toHaveBeenCalled();
+        expect(missingThenInstalled).toHaveBeenCalledTimes(1);
         expect(result).toMatchObject({ ok: false, errorCode: 'managed_package_missing' });
+        installManagedBrowserChromium.mockRestore();
     });
 
     it('stays fail-closed when a managed candidate lacks provenance (never delegates to launch)', async () => {
@@ -324,7 +389,7 @@ describe('browser sidecar product source owner', () => {
 
         const factory = mod.createProductBrowserSidecarControlAdapterFactory({
             platform: 'linux',
-            featureEnabled: true,
+            
             resolveManagedCandidate: vi.fn(async () => ({
                 source: 'managedBrowserPackage' as const,
                 executablePath: '/home/u/.happier/tools/browser-chromium/current/chrome',

@@ -1,3 +1,4 @@
+import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import * as React from 'react';
 import { Animated, Easing, Platform, View, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -14,10 +15,11 @@ import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { t } from '@/text';
 
-import type { StoragePileBar } from './storagePileModel';
+import { describeStoragePileReceiptNote, type StoragePileBar } from './storagePileModel';
 
 export type PileBarActions = Readonly<{
   onClear?: () => void;
+  keepAction?: Readonly<{ label: string; onPress: () => void }>;
   onReview?: () => void;
   onUndo?: () => unknown;
   onEmptyNow?: () => unknown;
@@ -41,13 +43,22 @@ export const PileBar = React.memo(function PileBar(
       compact: boolean;
       /** `card`: docked as the last row of an agent's proposal card instead of floating over the page. */
       placement?: 'page' | 'card';
+      /** Storage is decimal; process proposals free binary memory. */
+      quantityKind?: Parameters<typeof formatMachineBytes>[1];
       testID?: string;
+      /**
+       * What needs the person under the bar's line (a refused Put back and its recovery). It keeps the bar
+       * on screen even when the line itself has nothing left to say.
+       */
+      recovery?: React.ReactNode;
     }
   >,
 ) {
   const { theme } = useUnistyles();
+  // Docked on a phone page, the pile stands above the floating tab bar, as every pinned page bar does.
+  const chromeClearance = useFloatingChromeClearance();
   const motion = useMotionPreferences();
-  const visible = props.bar.kind !== 'hidden';
+  const visible = props.bar.kind !== 'hidden' || props.recovery != null;
   // The first item rises from the bottom edge (12 px + opacity, 240 ms); the last leaves faster (160 ms).
   const rise = React.useRef(new Animated.Value(visible ? 1 : 0)).current;
   const [mounted, setMounted] = React.useState(visible);
@@ -73,7 +84,11 @@ export const PileBar = React.memo(function PileBar(
   if (visible) last.current = props.bar;
   if (!mounted) return null;
   const bar = visible ? props.bar : last.current;
-  const amount = (bytes: number) => formatMachineBytes(bytes, 'storage');
+  const amount = (bytes: number) => formatMachineBytes(bytes, props.quantityKind ?? 'storage');
+  // A partial Empty is said by the receipt itself, on every surface that docks this bar; what stayed and why
+  // gets its second line even on a phone, where the bar is otherwise one line.
+  const receiptNote = describeStoragePileReceiptNote(bar);
+  const note = receiptNote ?? props.note;
   const icon =
     bar.kind === 'held'
       ? 'trash'
@@ -89,19 +104,25 @@ export const PileBar = React.memo(function PileBar(
           ? t('machineStorage.pile.checking', { count: bar.count })
           : bar.kind === 'ready'
             ? t('machineStorage.pile.items', { count: bar.count })
-            : '';
+            : bar.kind === 'dropped'
+              ? t('machineStorage.pile.items', { count: 0 })
+              : '';
   const total =
     bar.kind === 'held'
-      ? bar.inTrashBytes === null ? '—' : amount(bar.inTrashBytes)
+      ? bar.inTrashBytes === null ? t('machineStorage.pile.sizeUnknown') : amount(bar.inTrashBytes)
       : bar.kind === 'checking'
         ? amount(bar.freesBytes)
         : bar.kind === 'ready'
-          ? t('machineStorage.pile.frees', { amount: amount(bar.freesBytes) })
+          ? bar.freesBytes === null ? t('machineStorage.sizing') : t('machineStorage.pile.frees', { amount: amount(bar.freesBytes) })
           : bar.kind === 'freed'
             ? t('machineStorage.pile.goneForGood', { count: bar.count })
             : '';
   const actions = (
     <View style={styles.actions}>
+      {bar.kind === 'ready' && props.keepAction ? (
+        <RoundButton testID="machine-storage-pile-keep" size="small" display="inverted"
+          title={props.keepAction.label} onPress={props.keepAction.onPress} />
+      ) : null}
       {bar.kind === 'ready' && props.onClear && !props.compact ? (
         <RoundButton
           testID="machine-storage-pile-clear"
@@ -149,7 +170,7 @@ export const PileBar = React.memo(function PileBar(
           }}
         />
       ) : null}
-      {bar.kind === 'freed' && props.onDone ? (
+      {(bar.kind === 'freed' || bar.kind === 'dropped') && props.onDone ? (
         <RoundButton
           testID="machine-storage-pile-done"
           size="small"
@@ -177,10 +198,10 @@ export const PileBar = React.memo(function PileBar(
   const a11y = {
     accessibilityRole: bar.kind === 'ready' ? undefined : ('summary' as const),
     accessibilityLiveRegion: 'polite' as const,
-    accessibilityLabel: [title, total, props.note].filter(Boolean).join(', '),
+    accessibilityLabel: [title, total, note].filter(Boolean).join(', '),
   };
-  const content = (
-    <>
+  const content = bar.kind === 'hidden' ? null : (
+    <View style={styles.row}>
       <View style={styles.glyph}>
         {bar.kind === 'checking' ? (
           <ActivitySpinner size="small" color={theme.colors.text.secondary} />
@@ -201,29 +222,35 @@ export const PileBar = React.memo(function PileBar(
           {title}
           {total ? <Text style={styles.total}>{`  ${total}`}</Text> : null}
         </Text>
-        {props.note ? (
-          <Text style={styles.note} numberOfLines={props.compact ? 1 : 2}>
-            {props.note}
+        {note ? (
+          <Text style={styles.note} numberOfLines={props.compact && !card && !receiptNote ? 1 : 2}>
+            {note}
           </Text>
         ) : null}
       </View>
       {actions}
+    </View>
+  );
+  const body = (
+    <>
+      {content}
+      {props.recovery ? <View style={content ? styles.recovery : null}>{props.recovery}</View> : null}
     </>
   );
   if (card) {
     return (
       <Animated.View testID={props.testID ?? 'machine-storage-pile'} style={[styles.bar, props.compact ? styles.compact : null, styles.inCard, motionStyle]} {...a11y}>
-        {content}
+        {body}
       </Animated.View>
     );
   }
   // Docked, the bar is the page column's width (lab `rs` dock): the sticky layer spans the pane, the bar sits
   // in the column like every section above it.
   return (
-    <Animated.View style={[dockStyle, motionStyle]}>
+    <Animated.View style={[dockStyle, Platform.OS === 'web' ? { bottom: theme.space.s12 + chromeClearance } : null, motionStyle]}>
       <ItemGroup surface="none" header="none">
         <View testID={props.testID ?? 'machine-storage-pile'} style={[styles.bar, props.compact ? styles.compact : null]} {...a11y}>
-          {content}
+          {body}
         </View>
       </ItemGroup>
     </Animated.View>
@@ -233,18 +260,16 @@ export const PileBar = React.memo(function PileBar(
 /** The pile docks at the bottom of the page on the web, over the rows (the list keeps room for it). */
 const dockStyle: ViewStyle =
   Platform.OS === 'web'
-    ? { position: 'sticky' as 'relative', bottom: 12, zIndex: 3 }
+    ? { position: 'sticky' as 'relative', zIndex: 3 }
     : {};
 
 const styles = StyleSheet.create((theme) => ({
   bar: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: theme.space.s12,
     marginTop: theme.space.s16,
     paddingHorizontal: theme.space.s16,
     paddingVertical: theme.space.s12,
-    borderRadius: 14,
+    borderRadius: theme.borderRadius.xl,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border.surface,
     backgroundColor: theme.colors.edge.cardFill,
@@ -261,6 +286,16 @@ const styles = StyleSheet.create((theme) => ({
   compact: {
     paddingHorizontal: theme.space.s12,
     paddingVertical: theme.space.s10,
+  },
+  recovery: {
+    paddingTop: theme.space.s12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.surface,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s12,
   },
   glyph: {
     width: 20,

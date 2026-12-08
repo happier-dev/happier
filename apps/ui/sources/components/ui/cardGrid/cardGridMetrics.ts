@@ -9,14 +9,37 @@ export const CARD_GRID = Object.freeze({
     columns: 3,
     gapPx: 10,
     minColumnWidthPx: 200,
+    /** A compact card (a mark, a name and two quiet lines: phone Credentials, R7 `p4-creds`) fits two on a phone. */
+    compactMinColumnWidthPx: 150,
 });
 
 /** How many columns a card grid of this width shows. */
-export function resolveCardGridColumns(widthPx: number, requestedColumns: number = CARD_GRID.columns): number {
+export function resolveCardGridColumns(widthPx: number, requestedColumns: number = CARD_GRID.columns, compact = false): number {
     return resolveHappierColumnCountForWidth({
         availableWidthPx: widthPx,
         requestedColumns,
-        minColumnWidthPx: CARD_GRID.minColumnWidthPx,
+        minColumnWidthPx: compact ? CARD_GRID.compactMinColumnWidthPx : CARD_GRID.minColumnWidthPx,
         columnGapPx: CARD_GRID.gapPx,
+    });
+}
+
+/**
+ * The same grid drawn as one sheet of hairline cells (R6, phone-system lab `p4`): a standalone collection's
+ * section (Agents), each cell a mark, a name and its state. Cells abut (their hairlines are the gap) and keep room
+ * for a short name at the row-title size: about three on a phone, up to six on a wide page.
+ */
+export const CARD_GRID_SHEET = Object.freeze({
+    maxColumns: 6,
+    minCellWidthPx: 112,
+    markPx: 28,
+});
+
+/** How many cells a row of a sheet grid holds at this sheet width. */
+export function resolveCardGridSheetColumns(sheetWidthPx: number): number {
+    return resolveHappierColumnCountForWidth({
+        availableWidthPx: sheetWidthPx,
+        requestedColumns: CARD_GRID_SHEET.maxColumns,
+        minColumnWidthPx: CARD_GRID_SHEET.minCellWidthPx,
+        columnGapPx: 0,
     });
 }

@@ -2,10 +2,13 @@ import * as React from 'react';
 import { Platform, Pressable, View, type ViewStyle } from 'react-native';
 import type { HappierStyleProp } from '../../portableTypes.js';
 import { useOptionalHappierUiTheme } from '../../../environment/context.js';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '../../../environment/interactiveTarget.js';
 
 /** The seam's ink while pointing at the handle, and while dragging it (lab ade-shell SH2/SH3). */
 const SEAM_HOVER = { widthPx: 1, opacity: 0.28 } as const;
 const SEAM_ACTIVE = { widthPx: 2, opacity: 0.46 } as const;
+// The web resize seam shares its inside edge with the pane's scrollbar.
+const WEB_EDGE_TARGET_PX = 8;
 
 export function resolveResizablePaneNativeTouchTargetSize(): number | null {
     if (Platform.OS === 'web') return null;
@@ -59,18 +62,33 @@ export const HappierResizeHandle = React.memo((props: Readonly<{
     const inkColor = props.inkColor ?? theme?.colors.text ?? null;
     const [hovered, setHovered] = React.useState(false);
     const seam = props.active ? SEAM_ACTIVE : hovered ? SEAM_HOVER : null;
-    const seamAlign = props.edge === 'start' ? 'flex-start' : props.edge === 'end' ? 'flex-end' : 'center';
     const nativeTouchTargetSize = resolveResizablePaneNativeTouchTargetSize();
     const visualHandleSize = props.axis === 'x' ? 10 : 18;
-    const inwardExpansion = Math.max(0, (nativeTouchTargetSize ?? visualHandleSize) - visualHandleSize);
+    const web = Platform.OS === 'web';
+    const edgeTarget = web && props.edge !== undefined;
+    const webCenteredExpansion = (HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE - visualHandleSize) / 2;
+    const nativeExpansion = Math.max(0, (nativeTouchTargetSize ?? visualHandleSize) - visualHandleSize);
+    const edgeDirection = props.edge === 'start' ? 1 : -1;
+    // The web hit zone sits entirely outside the pane. Keep the painted seam
+    // at the boundary and the optional indicator in its original drawn box.
+    const seamOffset = edgeTarget ? edgeDirection * WEB_EDGE_TARGET_PX / 2 : 0;
+    const indicatorOffset = edgeTarget ? edgeDirection * (WEB_EDGE_TARGET_PX + visualHandleSize) / 2 : 0;
+    const seamAlign = props.edge === undefined || web ? 'center' : props.edge === 'start' ? 'flex-start' : 'flex-end';
+    const startMargin = edgeTarget ? (props.edge === 'start' ? -WEB_EDGE_TARGET_PX : visualHandleSize) : -webCenteredExpansion;
+    const endMargin = edgeTarget ? (props.edge === 'end' ? -WEB_EDGE_TARGET_PX : visualHandleSize) : -webCenteredExpansion;
+    const webTargetStyle = props.axis === 'x'
+        ? { ...(edgeTarget ? { width: WEB_EDGE_TARGET_PX } : { minWidth: HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE }),
+            marginLeft: startMargin, marginRight: endMargin }
+        : { ...(edgeTarget ? { height: WEB_EDGE_TARGET_PX } : { minHeight: HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE }),
+            marginTop: startMargin, marginBottom: endMargin };
     // Native HitRects cannot extend beyond the pane parent. Expand only inward
     // from the owning edge so the full 44/48pt target remains reachable without
     // shifting the visual divider or overlapping the adjacent pane.
     const nativeHitSlop = nativeTouchTargetSize === null || props.edge === undefined
         ? undefined
         : props.axis === 'x'
-            ? props.edge === 'start' ? { right: inwardExpansion } : { left: inwardExpansion }
-            : props.edge === 'start' ? { bottom: inwardExpansion } : { top: inwardExpansion };
+            ? props.edge === 'start' ? { right: nativeExpansion } : { left: nativeExpansion }
+            : props.edge === 'start' ? { bottom: nativeExpansion } : { top: nativeExpansion };
     const centeredNativeTargetStyle: ViewStyle | undefined = nativeTouchTargetSize === null || props.edge !== undefined
         ? undefined
         : props.axis === 'x'
@@ -105,6 +123,7 @@ export const HappierResizeHandle = React.memo((props: Readonly<{
                 } as object) : null,
                 props.style,
                 centeredNativeTargetStyle,
+                web ? webTargetStyle : null,
             ]}
         >
             {seam && inkColor && !showIndicator ? (
@@ -116,8 +135,8 @@ export const HappierResizeHandle = React.memo((props: Readonly<{
                         : { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: seamAlign }}
                 >
                     <View style={props.axis === 'x'
-                        ? { width: seam.widthPx, height: '100%', backgroundColor: inkColor, opacity: seam.opacity }
-                        : { height: seam.widthPx, width: '100%', backgroundColor: inkColor, opacity: seam.opacity }} />
+                        ? { width: seam.widthPx, height: '100%', backgroundColor: inkColor, opacity: seam.opacity, transform: [{ translateX: seamOffset }] }
+                        : { height: seam.widthPx, width: '100%', backgroundColor: inkColor, opacity: seam.opacity, transform: [{ translateY: seamOffset }] }} />
                 </View>
             ) : null}
             {showIndicator ? (
@@ -126,12 +145,14 @@ export const HappierResizeHandle = React.memo((props: Readonly<{
                         ? {
                             width: 1,
                             height: '100%',
+                            transform: [{ translateX: indicatorOffset }],
                             backgroundColor: props.indicatorColor,
                             opacity: props.indicatorOpacity ?? 1,
                         }
                         : {
                             width: 56,
                             height: 5,
+                            transform: [{ translateY: indicatorOffset }],
                             borderRadius: 999,
                             backgroundColor: props.indicatorColor,
                             opacity: props.indicatorOpacity ?? 1,

@@ -1,6 +1,16 @@
+import { ConnectedAccountDirectExportProjectionV1Schema } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { MachinePoolNameV1Schema } from '../../machines/pools/v1.js';
+import { ResourceTeamShareScopeV1Schema } from '../resourceGrantAccessV1.js';
+import { TeamCredentialResourceCustodianListInputV1Schema } from './resourceSelectionV1.js';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { MachinePoolPrivateLabelProjectionV1Schema } from '../../machines/pools/v1.js';
+import {
+  PrivateLabelReadV1Schema,
+  PrivateLabelStoredV1Schema,
+  type PrivateLabelBindingV1,
+} from '../../crypto/privateLabelSchemaV1.js';
+import { TeamCredentialExternalApiKeyIdV1Schema, TeamCredentialExternalApiUnavailableReasonV1Schema } from './externalApiKeyV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 
 import {
@@ -11,26 +21,27 @@ import {
   areTeamResourceConnectedServiceSelectionsEqual,
   type TeamResourceConnectedServiceSelectionV2,
 } from '../../connect/connectedServiceBindings.js';
-import {
-  ProviderAgentTargetKeySchema,
-  ProviderModelIdSchema,
-} from '../../providers/ids.js';
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
-import { ProviderBrokerApplicationBindingV1Schema } from '../../providers/brokerRouteGrantV1.js';
+import { ProviderBrokerApplicationBindingV1Schema, ProviderBrokerSourceApplicationBindingV1Schema } from '../../providers/brokerRouteGrantV1.js';
 import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
-import { ProviderModelBindingSourceV1Schema, ProviderModelConfirmationSourceV1Schema } from '../../providers/compatibility/sourceFacts.js';
-import { ProviderBindingCompatibilityV1Schema } from '../../providers/compatibility/v1.js';
-import { ProviderCompatibilityFingerprintV1Schema } from '../../providers/fingerprints.js';
+import { ProviderModelIdSchema } from '../../providers/ids.js';
+import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
+import { TeamCredentialProviderModelCatalogEntryV1Schema } from './providerModelCatalogV1.js';
+export { TeamCredentialProviderModelCatalogEntryV1Schema, TeamCredentialProviderModelSelectionV1Schema } from './providerModelCatalogV1.js';
+export type { TeamCredentialProviderModelCatalogEntryV1, TeamCredentialProviderModelSelectionV1 } from './providerModelCatalogV1.js';
+import { TeamCredentialRouteV1Schema } from './deliveryV1.js';
+export { TEAM_CREDENTIAL_ROUTES_V1, TeamCredentialRouteV1Schema, TeamCredentialAllowedRoutesV1Schema, TeamCredentialDeliveryPolicyV1Schema, TeamCredentialDeliveryConfigurationV1Schema } from './deliveryV1.js';
+export type { TeamCredentialRouteV1, TeamCredentialAllowedRoutesV1, TeamCredentialDeliveryPolicyV1, TeamCredentialDeliveryConfigurationV1 } from './deliveryV1.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import {
   decodeTeamKeysetCursorV1,
   encodeTeamKeysetCursorV1,
   readTeamKeysetIdV1,
-  readTeamKeysetTextV1,
 } from '../cursor.js';
-import { TeamCredentialResourceReadinessV1Schema } from './readinessV1.js';
+import { TeamCredentialResourceReadinessV1Schema } from './resourceReadinessV1.js';
 import { TeamCredentialUsageCapabilitiesV1Schema, TeamCredentialUsageLimitDenialV1Schema } from './usageV1.js';
 import { TeamCredentialUsageLimitDefinitionV1Schema } from './usageV1.js';
+import { TeamCredentialAllowedRoutesV1Schema, TeamCredentialDeliveryPolicyV1Schema } from './deliveryV1.js';
 import {
   TeamCredentialSourceBindingV1Schema,
 } from './sourceBindingV1.js';
@@ -68,6 +79,20 @@ export const TeamCredentialSessionUsePolicyV1Schema = lazyZodSchema(() => z.enum
   'team_visibility_required',
 ]));
 
+/** Evaluate the resource's context requirement before Home resolves any required visibility grant. */
+export function readTeamCredentialSessionUseRequirementV1(input: Readonly<{
+  policy: string;
+  teamId: string;
+  primaryTeamId: string | null;
+}>): 'team_context_required' | 'team_visibility_required' | 'resource_corrupt' | null {
+  switch (input.policy) {
+    case 'personal_allowed': return null;
+    case 'team_context_required': return input.primaryTeamId === input.teamId ? null : input.policy;
+    case 'team_visibility_required': return input.policy;
+    default: return 'resource_corrupt';
+  }
+}
+
 export const TeamCredentialDeliveryModeV1Schema = lazyZodSchema(() => z.enum([
   'brokered',
   'direct',
@@ -82,18 +107,8 @@ export const TeamCredentialBrokerPlacementV1Schema = lazyZodSchema(() => z.discr
 ]));
 export type TeamCredentialBrokerPlacementV1 = z.infer<typeof TeamCredentialBrokerPlacementV1Schema>;
 
-/** Recipient catalog entries expose the selected usable path, never the administration-only union. */
-export const TeamCredentialRouteV1Schema = lazyZodSchema(() => z.enum([
-  'brokered',
-  'direct',
-]));
-export type TeamCredentialRouteV1 = z.infer<typeof TeamCredentialRouteV1Schema>;
-
-export const TeamCredentialRequestProtocolKindV1Schema = lazyZodSchema(() => z.enum([
-  'openai_responses',
-  'openai_chat_completions',
-  'anthropic_messages',
-]));
+import { TeamCredentialRequestProtocolKindV1Schema } from './externalApiCapabilityKindsV1.js';
+export { TeamCredentialRequestProtocolKindV1Schema } from './externalApiCapabilityKindsV1.js';
 
 export const TeamCredentialRequestPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   allowedProtocolKinds: z.nullable(z.array(TeamCredentialRequestProtocolKindV1Schema).check(z.minLength(1))),
@@ -145,6 +160,15 @@ export function narrowTeamCredentialDeliveryModeToBrokeredOnlyV1(
 export type TeamCredentialRequestProtocolKindV1 = z.infer<typeof TeamCredentialRequestProtocolKindV1Schema>;
 export type TeamCredentialRequestPolicyV1 = z.infer<typeof TeamCredentialRequestPolicyV1Schema>;
 
+/** The persisted credential resource owns the AAD identity of its display label. */
+export function teamCredentialDisplayNamePrivateLabelBindingV1(resourceId: string): PrivateLabelBindingV1 {
+  return {
+    entity: 'team_credential_resource',
+    field: 'displayName',
+    id: resourceId,
+  };
+}
+
 /**
  * Source-owned, value-free facts an editor may use to build a request policy.
  * The projection deliberately carries neither broker topology nor credential
@@ -153,7 +177,7 @@ export type TeamCredentialRequestPolicyV1 = z.infer<typeof TeamCredentialRequest
  */
 export const TeamCredentialRequestPolicyModelSupportV1Schema = lazyZodSchema(() => z.strictObject({
   descriptor: ProviderModelDescriptorV1Schema,
-  application: ProviderBrokerApplicationBindingV1Schema,
+  application: ProviderBrokerSourceApplicationBindingV1Schema,
   sourceRevision: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
   allowedProtocolKinds: z.array(TeamCredentialRequestProtocolKindV1Schema).check(z.minLength(1), z.maxLength(3)),
   reasoningEffort: z.nullable(z.strictObject({
@@ -201,6 +225,7 @@ export const TeamCredentialRequestPolicySupportOutputV1Schema = lazyZodSchema(()
   z.strictObject({
     status: z.literal('unavailable'),
     reason: z.enum([
+      CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
       'broker_unavailable',
       'source_unavailable',
       'update_required',
@@ -215,20 +240,21 @@ export type TeamCredentialRequestPolicySupportOutputV1 = z.infer<
 
 export const TeamCredentialResourceCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: z.string().check(z.minLength(1)), resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
-  displayName: z.string().check(z.trim(), z.minLength(1), z.maxLength(120)),
+  displayName: PrivateLabelStoredV1Schema,
   source: TeamCredentialSourceBindingV1Schema,
-  disclosureCeiling: TeamCredentialDisclosureCeilingV1Schema,
+  quotaVisible: z.optional(z.boolean()),
+  deliveryPolicy: z._default(TeamCredentialDeliveryPolicyV1Schema, { preferredAllowedModes: ['brokered'] }),
   sessionUsePolicy: TeamCredentialSessionUsePolicyV1Schema,
   brokerPlacement: z.nullable(TeamCredentialBrokerPlacementV1Schema),
   requestPolicy: z.nullable(TeamCredentialRequestPolicyV1Schema),
-  allMembersDeliveryMode: z.nullable(TeamCredentialDeliveryModeV1Schema),
+  allMembersAllowedRoutes: z.nullable(TeamCredentialAllowedRoutesV1Schema),
   groupGrants: z.array(z.strictObject({
     teamGroupId: z.string().check(z.minLength(1)),
-    deliveryMode: TeamCredentialDeliveryModeV1Schema,
+    allowedRoutes: TeamCredentialAllowedRoutesV1Schema,
   })),
   memberGrants: z.array(z.strictObject({
     teamMembershipId: z.string().check(z.minLength(1)),
-    deliveryMode: TeamCredentialDeliveryModeV1Schema,
+    allowedRoutes: TeamCredentialAllowedRoutesV1Schema,
   })),
   usageLimits: z.array(TeamCredentialUsageLimitDefinitionV1Schema),
 }));
@@ -236,17 +262,17 @@ export const TeamCredentialResourceCreateInputV1Schema = lazyZodSchema(() => z.s
 
 export const TeamCredentialResourceAudienceGrantV1Schema = lazyZodSchema(() => z.strictObject({
   teamGroupId: z.string().check(z.minLength(1)),
-  deliveryMode: TeamCredentialDeliveryModeV1Schema,
+  allowedRoutes: TeamCredentialAllowedRoutesV1Schema,
 }));
 
 export const TeamCredentialResourceMemberGrantV1Schema = lazyZodSchema(() => z.strictObject({
   teamMembershipId: z.string().check(z.minLength(1)),
-  deliveryMode: TeamCredentialDeliveryModeV1Schema,
+  allowedRoutes: TeamCredentialAllowedRoutesV1Schema,
 }));
 
 export const TeamCredentialResourceAudienceInputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()),
-  allMembersDeliveryMode: z.nullable(TeamCredentialDeliveryModeV1Schema),
+  allMembersAllowedRoutes: z.nullable(TeamCredentialAllowedRoutesV1Schema),
   groupGrants: z.array(TeamCredentialResourceAudienceGrantV1Schema),
   memberGrants: z.array(TeamCredentialResourceMemberGrantV1Schema),
 }));
@@ -257,16 +283,16 @@ export const TeamCredentialResourceDeleteInputV1Schema = lazyZodSchema(() => z.s
 
 export const TeamCredentialResourceReplacementV1Schema = lazyZodSchema(() => z.strictObject({
   enabled: z.boolean(),
-  displayName: z.string().check(z.trim(), z.minLength(1), z.maxLength(120)),
+  displayName: PrivateLabelStoredV1Schema,
   sessionUsePolicy: TeamCredentialSessionUsePolicyV1Schema,
   requestPolicy: z.nullable(TeamCredentialRequestPolicyV1Schema),
-  allMembersDeliveryMode: z.nullable(TeamCredentialDeliveryModeV1Schema),
+  allMembersAllowedRoutes: z.nullable(TeamCredentialAllowedRoutesV1Schema),
   groupGrants: z.array(TeamCredentialResourceAudienceGrantV1Schema),
   memberGrants: z.array(TeamCredentialResourceMemberGrantV1Schema),
   /** Present only when the source custodian intentionally edits their private authority. */
   custodian: z.optional(z.strictObject({
     source: TeamCredentialSourceBindingV1Schema,
-    disclosureCeiling: TeamCredentialDisclosureCeilingV1Schema,
+    deliveryPolicy: TeamCredentialDeliveryPolicyV1Schema,
     brokerPlacement: z.nullable(TeamCredentialBrokerPlacementV1Schema),
   })),
   /** Bounded edits preserve limit rows omitted by paginated administration reads. */
@@ -282,39 +308,53 @@ export const TeamCredentialResourceReplacementV1Schema = lazyZodSchema(() => z.s
   })),
 }));
 
-export const TeamCredentialResourceUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
-  resourceId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()),
-  enabled: z.optional(z.boolean()),
-  displayName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))),
-  disclosureCeiling: z.optional(TeamCredentialDisclosureCeilingV1Schema),
-  sessionUsePolicy: z.optional(TeamCredentialSessionUsePolicyV1Schema),
-  brokerPlacement: z.optional(z.nullable(TeamCredentialBrokerPlacementV1Schema)),
-  requestPolicy: z.optional(z.nullable(TeamCredentialRequestPolicyV1Schema)),
-  replacement: z.optional(TeamCredentialResourceReplacementV1Schema),
-}).check(z.superRefine((value, context) => {
-  if (value.replacement === undefined) return;
-  const legacyKeys = [
-    'enabled',
-    'displayName',
-    'disclosureCeiling',
-    'sessionUsePolicy',
-    'brokerPlacement',
-    'requestPolicy',
-  ] as const;
-  for (const key of legacyKeys) {
-    if (value[key] !== undefined) {
-      context.addIssue({ code: "custom", path: [key], message: 'legacy patch fields cannot be mixed with replacement' });
+function teamCredentialResourceUpdateInputSchema<T extends z.ZodMiniType>(label: T) {
+  return z.strictObject({
+    resourceId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()),
+    enabled: z.optional(z.boolean()),
+    quotaVisible: z.optional(z.boolean()),
+    displayName: z.optional(label),
+    deliveryPolicy: z.optional(TeamCredentialDeliveryPolicyV1Schema),
+    sessionUsePolicy: z.optional(TeamCredentialSessionUsePolicyV1Schema),
+    brokerPlacement: z.optional(z.nullable(TeamCredentialBrokerPlacementV1Schema)),
+    requestPolicy: z.optional(z.nullable(TeamCredentialRequestPolicyV1Schema)),
+    /** Omitted fields retain storage values; custodians need not restate masked manager fields. */
+    replacement: z.optional(z.partial(z.extend(TeamCredentialResourceReplacementV1Schema, { displayName: label }))),
+  }).check(z.superRefine((value, context) => {
+    if (value.replacement === undefined) return;
+    const legacyKeys = [
+      'enabled',
+      'displayName',
+      'deliveryPolicy',
+      'sessionUsePolicy',
+      'brokerPlacement',
+      'requestPolicy',
+    ] as const;
+    for (const key of legacyKeys) {
+      if (value[key] !== undefined) {
+        context.addIssue({ code: "custom", path: [key], message: 'legacy patch fields cannot be mixed with replacement' });
+      }
     }
-  }
-})));
+  }));
+}
+
+export const TeamCredentialResourceUpdateInputV1Schema = lazyZodSchema(() =>
+  teamCredentialResourceUpdateInputSchema(PrivateLabelStoredV1Schema));
+export const TeamCredentialUpdateActionInputV1Schema = lazyZodSchema(() =>
+  teamCredentialResourceUpdateInputSchema(z.union([z.string(), PrivateLabelStoredV1Schema])));
+export type TeamCredentialUpdateActionInputV1 = z.infer<typeof TeamCredentialUpdateActionInputV1Schema>;
 
 export const TeamCredentialResourceReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: z.string().check(z.minLength(1)),
+  resourceId: z.optional(z.string().check(z.minLength(1))),
+  executionMachineId: z.optional(z.string().check(z.minLength(1))),
   /** Exact Agent/Provider application whose current models are requested. */
   application: z.optional(ProviderBrokerApplicationBindingV1Schema),
+  /** Current policy offer for a selected brokered model. No other model is disclosed by the check. */
+  brokerModelId: z.optional(ProviderModelIdSchema),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
-}));
+}).check(z.refine(input => input.brokerModelId === undefined || Boolean(input.resourceId && input.application))));
 export type TeamCredentialResourceReadInputV1 = z.infer<typeof TeamCredentialResourceReadInputV1Schema>;
 
 /** Account-scoped set read; Team authority is still admitted independently. */
@@ -322,10 +362,17 @@ export const TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 = '/v1/teams/credential-
 
 export const TeamCredentialResourceDiscoverInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamIds: z.array(z.string().check(z.minLength(1))),
+  /** Exact selection. An empty Team set lets the Home resolve the selected resources' Teams. */
+  resourceIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+  executionMachineId: z.optional(z.string().check(z.minLength(1))),
   application: z.optional(ProviderBrokerApplicationBindingV1Schema),
+  /** Each application receives its own projection of the same admitted candidate window. */
+  applications: z.optional(z.array(ProviderBrokerApplicationBindingV1Schema).check(z.minLength(1))),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
-}));
+}).check(z.refine(input => !input.application || !input.applications, {
+  message: 'Select either a single application or an application set',
+})));
 export type TeamCredentialResourceDiscoverInputV1 = z.infer<typeof TeamCredentialResourceDiscoverInputV1Schema>;
 
 export const TeamCredentialResourceListFilterV1Schema = lazyZodSchema(() => z.enum([
@@ -338,30 +385,30 @@ export const TeamCredentialResourceListFilterV1Schema = lazyZodSchema(() => z.en
 
 /** Administration-list query. Recipient catalog application selection remains
  * on the separate read input above. */
-export const TeamCredentialResourceListInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamCredentialResourceListInputV1Schema = lazyZodSchema(() => z.union([z.strictObject({
   teamId: z.string().check(z.minLength(1)),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
-  search: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))),
   filter: z._default(TeamCredentialResourceListFilterV1Schema, 'all'),
-}));
+}), z.extend(TeamCredentialResourceCustodianListInputV1Schema, {
+  projection: z.optional(z.literal('sources')),
+})]));
 
 export type TeamCredentialResourceListInputV1 = z.infer<typeof TeamCredentialResourceListInputV1Schema>;
 
 export function teamCredentialResourcesQueryKeyV1(
-  input: Pick<TeamCredentialResourceListInputV1, 'teamId' | 'search' | 'filter'>,
+  input: Pick<Extract<TeamCredentialResourceListInputV1, { teamId: string }>, 'teamId' | 'filter'>,
 ): string {
-  return `v1:credential-resources:${input.teamId}:${input.filter}:${input.search ?? ''}`;
+  return `v1:credential-resources:${input.teamId}:${input.filter}`;
 }
 
-export type TeamCredentialResourcesCursorV1 = Readonly<{ displayName: string; id: string }>;
+export type TeamCredentialResourcesCursorV1 = Readonly<{ id: string }>;
 
 export function encodeTeamCredentialResourcesCursorV1(input: Readonly<{
   queryKey: string;
-  displayName: string;
   id: string;
 }>): string {
-  return encodeTeamKeysetCursorV1({ queryKey: input.queryKey, parts: [input.displayName, input.id] });
+  return encodeTeamKeysetCursorV1({ queryKey: input.queryKey, parts: [input.id] });
 }
 
 export function decodeTeamCredentialResourcesCursorV1(
@@ -369,12 +416,9 @@ export function decodeTeamCredentialResourcesCursorV1(
   queryKey: string,
 ): Readonly<{ status: 'ok'; cursor: TeamCredentialResourcesCursorV1 }> | Readonly<{ status: 'invalid' }> {
   const decoded = decodeTeamKeysetCursorV1(value, queryKey);
-  if (decoded.status !== 'ok') return { status: 'invalid' };
-  const displayName = readTeamKeysetTextV1(decoded.parts[0]);
-  const id = readTeamKeysetIdV1(decoded.parts[1]);
-  return displayName === null || id === null
-    ? { status: 'invalid' }
-    : { status: 'ok', cursor: { displayName, id } };
+  if (decoded.status !== 'ok' || decoded.parts.length !== 1) return { status: 'invalid' };
+  const id = readTeamKeysetIdV1(decoded.parts[0]);
+  return id === null ? { status: 'invalid' } : { status: 'ok', cursor: { id } };
 }
 
 export const TeamCredentialResourceGetInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -392,15 +436,32 @@ export const TeamCredentialResourceSourcePresentationV1Schema = lazyZodSchema(()
   }),
 ]));
 
+function teamCredentialBrokerTargetPresentationSchema() {
+  return z.strictObject({
+    machineId: z.string().check(z.minLength(1)),
+    displayName: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))),
+    availability: z.enum(['available', 'offline', 'update_required', 'not_verified']),
+    reason: z.optional(z.enum(['broker_presence_not_checked', 'broker_presence_unknown'])),
+  });
+}
+
+function teamCredentialBrokerPoolPresentationSchema() {
+  return z.strictObject({
+    poolId: z.string().check(z.minLength(1), z.maxLength(256)),
+    displayName: z.nullable(MachinePoolPrivateLabelProjectionV1Schema),
+    availability: z.enum(['available', 'unavailable', 'not_verified']),
+    availableMachineCount: z.nullable(z.number().check(z.int(), z.nonnegative())),
+    reason: z.optional(z.enum([
+      'source_eligibility_not_checked', 'source_eligibility_unknown', 'broker_presence_unknown', 'pool_not_found',
+    ])),
+  });
+}
+
 export const TeamCredentialBrokerPresentationV1Schema = lazyZodSchema(() => z.strictObject({
-  selectedTarget: z.nullable(z.strictObject({ machineId: z.string().check(z.minLength(1)), displayName: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))), availability: z.enum(['available', 'offline', 'update_required', 'not_verified']) })),
-  eligibleTargets: z.array(z.strictObject({ machineId: z.string().check(z.minLength(1)), displayName: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))), availability: z.enum(['available', 'offline', 'update_required', 'not_verified']) })),
-  // Pool names use the canonical MachinePoolNameV1 contract and may be longer
-  // than the bounded Machine-label presentation. Keep the full domain value
-  // here; UI surfaces may ellipsize visually without making a valid resource
-  // summary parse as resource_corrupt.
-  selectedPool: z.nullable(z.strictObject({ poolId: z.string().check(z.minLength(1), z.maxLength(256)), displayName: z.nullable(MachinePoolNameV1Schema), availability: z.enum(['available', 'unavailable', 'not_verified']), availableMachineCount: z.nullable(z.number().check(z.int(), z.nonnegative())) })),
-  eligiblePools: z.array(z.strictObject({ poolId: z.string().check(z.minLength(1), z.maxLength(256)), displayName: z.nullable(MachinePoolNameV1Schema), availability: z.enum(['available', 'unavailable', 'not_verified']), availableMachineCount: z.nullable(z.number().check(z.int(), z.nonnegative())) })),
+  selectedTarget: z.nullable(teamCredentialBrokerTargetPresentationSchema()),
+  eligibleTargets: z.array(teamCredentialBrokerTargetPresentationSchema()),
+  selectedPool: z.nullable(teamCredentialBrokerPoolPresentationSchema()),
+  eligiblePools: z.array(teamCredentialBrokerPoolPresentationSchema()),
 }));
 
 /**
@@ -415,6 +476,7 @@ export const TeamCredentialResourceAdministrationCapabilitiesV1Schema = lazyZodS
   managePolicy: z.boolean(),
   manageLimits: z.boolean(),
   updateBrokerPlacement: z.boolean(),
+  updateDeliveryPolicy: z._default(z.boolean(), false),
   narrowDisclosure: z.boolean(),
   /** Source custodian consent to widen `brokered_only` to `direct_allowed`.
    * Absent on an older Home is read as not permitted. */
@@ -425,12 +487,17 @@ export const TeamCredentialResourceAdministrationCapabilitiesV1Schema = lazyZodS
   delete: z.boolean(),
 }));
 
+const sourceOwnerDisplayNameV1Schema = lazyZodSchema(() => z._default(
+  z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))), null,
+));
+
 export const TeamCredentialResourceSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string(), teamId: z.string(), custodianAccountId: z.string(),
   /** Human label for the source owner; the stable Account id remains above. */
-  sourceOwnerDisplayName: z._default(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))), null),
-  displayName: z.string(), enabled: z.boolean(), revision: z.number().check(z.int(), z.nonnegative()),
-  disclosureCeiling: TeamCredentialDisclosureCeilingV1Schema,
+  sourceOwnerDisplayName: sourceOwnerDisplayNameV1Schema,
+  displayName: PrivateLabelReadV1Schema, enabled: z.boolean(), revision: z.number().check(z.int(), z.nonnegative()),
+  quotaVisible: z.optional(z.boolean()),
+  deliveryPolicy: TeamCredentialDeliveryPolicyV1Schema,
   sessionUsePolicy: TeamCredentialSessionUsePolicyV1Schema,
   /** Exact source lifetime is visible only to its custodian. */
   source: z.nullable(TeamCredentialSourceBindingV1Schema),
@@ -438,12 +505,13 @@ export const TeamCredentialResourceSummaryV1Schema = lazyZodSchema(() => z.stric
   sourcePresentation: z.nullable(TeamCredentialResourceSourcePresentationV1Schema),
   /** Safe source-owner projection used to keep direct choices truthful. */
   directExportSupport: z._default(z.enum(['supported', 'mixed', 'unsupported']), 'unsupported'),
+  directExportFailure: ConnectedAccountDirectExportProjectionV1Schema.shape.directExportFailure,
   usageCapabilities: z.optional(TeamCredentialUsageCapabilitiesV1Schema),
   /** Enabled limits only; detailed evaluation remains owned by the limits API. */
   activeUsageLimitCount: z._default(z.number().check(z.int(), z.nonnegative()), 0),
   requestPolicy: z.nullable(TeamCredentialRequestPolicyV1Schema),
   brokerPlacement: z.nullable(TeamCredentialBrokerPlacementV1Schema),
-  allMembersDeliveryMode: z.nullable(TeamCredentialDeliveryModeV1Schema),
+  allMembersAllowedRoutes: z.nullable(TeamCredentialAllowedRoutesV1Schema),
   /**
    * The complete audience, projected because the audience mutation replaces it
    * whole. Without it an editor could express "add" but never "keep", so every
@@ -472,6 +540,7 @@ export const TeamCredentialResourceSummaryV1Schema = lazyZodSchema(() => z.stric
     managePolicy: false,
     manageLimits: false,
     updateBrokerPlacement: false,
+    updateDeliveryPolicy: false,
     narrowDisclosure: false,
     widenDisclosure: false,
     refreshDirectMaterial: false,
@@ -507,47 +576,6 @@ export const TeamCredentialViewerCapabilitiesV1Schema = lazyZodSchema(() => z.st
   offerOwnCredential: z.boolean(),
 }));
 
-/** Least-privilege selection catalog. Source and administration authority never cross this seam. */
-export const TeamCredentialProviderModelSelectionV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('team_credential_provider_model'),
-  resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
-  teamId: z.string().check(z.minLength(1)),
-  expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
-  agentTargetKey: ProviderAgentTargetKeySchema,
-  modelId: ProviderModelIdSchema,
-  deliveryMode: TeamCredentialRouteV1Schema,
-}));
-
-export const TeamCredentialProviderModelCatalogEntryV1Schema = lazyZodSchema(() => z.strictObject({
-  selection: TeamCredentialProviderModelSelectionV1Schema,
-  descriptor: ProviderModelDescriptorV1Schema,
-  /** Exact source-owned application capable of serving this model. */
-  application: ProviderBrokerApplicationBindingV1Schema,
-  sourceFacts: z.optional(ProviderModelBindingSourceV1Schema),
-  confirmationSource: z.optional(ProviderModelConfirmationSourceV1Schema),
-  /** Source-reported state is presentation only; the worker derives admission. */
-  compatibility: z.optional(z.strictObject({
-    result: ProviderBindingCompatibilityV1Schema,
-    compatibilityFingerprint: ProviderCompatibilityFingerprintV1Schema,
-    confirmed: z.boolean(),
-  })),
-  /** Opaque current source/catalog identity. It contains no source-private data. */
-  sourceRevision: z.string().check(z.minLength(1), z.maxLength(512)),
-  /** Opaque recipient-safe witness for current private direct material. */
-  direct: z.optional(z.nullable(z.strictObject({
-    sourceMemberKey: z.string().check(z.minLength(1), z.maxLength(512)),
-    sourceVersion: z.string().check(z.minLength(1), z.maxLength(512)),
-  }))),
-  availability: z.enum(['available', 'source_owner_required', 'resource_corrupt', 'policy_denied']),
-}).check(z.superRefine((value, context) => {
-  if (value.selection.modelId !== value.descriptor.id) {
-    context.addIssue({ code: 'custom', path: ['descriptor', 'id'], message: 'Descriptor must identify the selected canonical model' });
-  }
-  if (value.selection.agentTargetKey !== value.application.agentTargetKey) {
-    context.addIssue({ code: 'custom', path: ['application', 'agentTargetKey'], message: 'Application must target the selected Agent' });
-  }
-})));
-
 export const TeamCredentialDirectMaterialStateV1Schema = lazyZodSchema(() => z.enum([
   'never_delivered',
   'preparing',
@@ -565,14 +593,23 @@ export const TeamCredentialResourceRecoveryActionV1Schema = lazyZodSchema(() => 
 ]));
 
 export const TeamCredentialResourceCatalogEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
+  /** Public human label for recovery; no private source Account identity. */
+  sourceOwnerDisplayName: sourceOwnerDisplayNameV1Schema,
   id: z.string(),
   teamId: z.string(),
-  displayName: z.string(),
+  displayName: z.nullable(PrivateLabelReadV1Schema),
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
   readiness: TeamCredentialResourceReadinessV1Schema,
   recoveryAction: z.nullable(TeamCredentialResourceRecoveryActionV1Schema),
   mayBroker: z.boolean(),
   mayReceiveDirect: z.boolean(),
+  /** Brokered single Account source, eligible for a same-service pool. */
+  poolMemberEligible: z.optional(z.literal(true)),
+  deliveryPolicy: z.optional(TeamCredentialDeliveryPolicyV1Schema),
+  allowedRoutes: z.optional(TeamCredentialAllowedRoutesV1Schema),
+  /** Presentation for an unavailable route when no model row can be emitted. */
+  deliveryUnavailableReason: z.optional(ProviderErrorCodeV1Schema),
   directMaterialState: TeamCredentialDirectMaterialStateV1Schema,
   /**
    * Retained first-disclosure history for this viewer, separate from the
@@ -596,9 +633,17 @@ export const TeamCredentialResourceCatalogEntryV1Schema = lazyZodSchema(() => z.
   }
 })));
 
+const TeamCredentialDirectSourceListEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string(),
+  teamId: z.string(),
+  source: TeamCredentialSourceBindingV1Schema,
+}));
+
 export const TeamCredentialResourcePageV1Schema = lazyZodSchema(() => z.strictObject({
   /** Administration rows: Team managers plus the viewer's own source rows only. */
   resources: z.array(TeamCredentialResourceSummaryV1Schema),
+  /** Returned only on explicit custodian source reads. */
+  directSources: z.optional(z.array(TeamCredentialDirectSourceListEntryV1Schema)),
   viewer: TeamCredentialViewerCapabilitiesV1Schema,
   nextCursor: z._default(z.nullable(z.string().check(z.minLength(1), z.maxLength(512))), null),
 }));
@@ -612,9 +657,17 @@ export const TeamCredentialResourceMutationResultV1Schema = lazyZodSchema(() => 
   resourceId: z.string(), revision: z.number().check(z.int(), z.nonnegative()),
 }));
 
-export const TeamCredentialActivityKindV1Schema = lazyZodSchema(() => z.enum([
+const TEAM_CREDENTIAL_RESOURCE_ACTIVITY_KINDS_V1 = [
   'resource_created', 'resource_updated', 'resource_deleted', 'audience_changed',
-  'direct_delivered', 'external_key_created', 'external_key_revoked', 'limits_changed',
+  'direct_delivered', 'limits_changed',
+] as const;
+const TEAM_CREDENTIAL_EXTERNAL_KEY_ACTIVITY_KINDS_V1 = [
+  'external_key_created', 'external_key_revoked',
+] as const;
+
+export const TeamCredentialActivityKindV1Schema = lazyZodSchema(() => z.enum([
+  ...TEAM_CREDENTIAL_RESOURCE_ACTIVITY_KINDS_V1,
+  ...TEAM_CREDENTIAL_EXTERNAL_KEY_ACTIVITY_KINDS_V1,
 ]));
 export type TeamCredentialActivityKindV1 = z.infer<typeof TeamCredentialActivityKindV1Schema>;
 
@@ -624,12 +677,24 @@ export const TeamCredentialResourceActivityReadInputV1Schema = lazyZodSchema(() 
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
 }));
 
-export const TeamCredentialResourceActivityEventV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: TeamCredentialActivityKindV1Schema,
-  actorDisplayName: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))),
-  subjectDisplayName: z.string().check(z.trim(), z.minLength(1), z.maxLength(120)),
-  createdAt: z.string().check(z.iso.datetime({ offset: true })),
-}));
+export const TeamCredentialResourceActivityEventV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    kind: z.enum(TEAM_CREDENTIAL_RESOURCE_ACTIVITY_KINDS_V1),
+    actorDisplayName: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))),
+    /** Sealed snapshot bound to the resource display-name identity. */
+    subjectDisplayName: PrivateLabelReadV1Schema,
+    createdAt: z.string().check(z.iso.datetime({ offset: true })),
+  }),
+  z.strictObject({
+    kind: z.enum(TEAM_CREDENTIAL_EXTERNAL_KEY_ACTIVITY_KINDS_V1),
+    actorDisplayName: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))),
+    /** A key-label snapshot is bound to this immutable external-key id. */
+    externalApiKeyId: TeamCredentialExternalApiKeyIdV1Schema,
+    subjectDisplayName: PrivateLabelReadV1Schema,
+    createdAt: z.string().check(z.iso.datetime({ offset: true })),
+  }),
+]));
+export type TeamCredentialResourceActivityEventV1 = z.infer<typeof TeamCredentialResourceActivityEventV1Schema>;
 
 export const TeamCredentialResourceActivityPageV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(TeamCredentialResourceActivityEventV1Schema).check(z.maxLength(100)),
@@ -646,20 +711,24 @@ export const TeamCredentialResourceActivityPageV1Schema = lazyZodSchema(() => z.
  * Team — reaches a surface as an anonymous failure and loses its recovery.
  */
 export const TeamCredentialErrorCodeV1Schema = lazyZodSchema(() => z.enum([
+  CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
   'invalid_resource_input', 'not_found_or_not_visible', 'forbidden', 'resource_changed',
-  'team_authentication_required', 'team_authentication_policy_unavailable',
+  'team_authentication_required', 'team_seat_required', 'team_authentication_policy_unavailable',
   'feature_disabled',
   'source_owner_required', 'source_replaced_or_missing', 'invalid_audience',
-  'disclosure_not_allowed', 'broker_unavailable', 'update_required', 'resource_corrupt',
-  'resource_not_found', 'resource_forbidden',
-  'member_not_eligible', 'session_policy_incompatible',
+  'access_only_expiry_unavailable', 'disclosure_not_allowed', 'broker_unavailable', 'update_required', 'resource_corrupt',
+  'resource_not_found', 'resource_forbidden', 'model_not_allowed',
+  'member_not_eligible', 'session_policy_incompatible', 'team_context_required', 'team_visibility_required',
   'invalid_limit', 'limit_identity_immutable', 'subject_not_in_team',
   'token_limit_unavailable', 'cost_limit_unavailable', 'team_credential_usage_limit',
+  'plugin_declaration_not_found',
 ]));
 export type TeamCredentialErrorCodeV1 = z.infer<typeof TeamCredentialErrorCodeV1Schema>;
 
 export const TeamCredentialResourceDiscoveryPageV1Schema = lazyZodSchema(() => z.strictObject({
   resources: z.array(TeamCredentialResourceCatalogEntryV1Schema).check(z.maxLength(100)),
+  /** In request application order. All pages share the same candidate cursor. */
+  applicationPages: z.optional(z.array(TeamCredentialResourceEntitledPageV1Schema)),
   nextCursor: z.nullable(z.string().check(z.minLength(1), z.maxLength(512))),
   failures: z.array(z.strictObject({
     teamId: z.string().check(z.minLength(1)),
@@ -670,6 +739,8 @@ export type TeamCredentialResourceDiscoveryPageV1 = z.infer<typeof TeamCredentia
 
 export const TeamCredentialResourceErrorV1Schema = lazyZodSchema(() => z.strictObject({
   error: TeamCredentialErrorCodeV1Schema,
+  message: z.optional(z.string()),
+  externalApiUnavailableReason: z.optional(TeamCredentialExternalApiUnavailableReasonV1Schema),
 }));
 
 /**
@@ -681,14 +752,19 @@ export function teamCredentialErrorHttpStatusV1(code: TeamCredentialErrorCodeV1)
   switch (code) {
     case 'forbidden':
     case 'resource_forbidden':
+    case 'model_not_allowed':
     case 'member_not_eligible':
     case 'team_authentication_required':
+    case 'team_seat_required':
       return 403;
     case 'not_found_or_not_visible':
     case 'resource_not_found':
+    case 'plugin_declaration_not_found':
       return 404;
     case 'resource_changed':
     case 'session_policy_incompatible':
+    case 'team_context_required':
+    case 'team_visibility_required':
       return 409;
     case 'team_authentication_policy_unavailable':
     case 'feature_disabled':
@@ -710,10 +786,6 @@ export type TeamCredentialResourceSourcePresentationV1 = z.infer<
 >;
 export type TeamCredentialResourceRecoveryActionV1 = z.infer<typeof TeamCredentialResourceRecoveryActionV1Schema>;
 export type TeamCredentialDirectMaterialStateV1 = z.infer<typeof TeamCredentialDirectMaterialStateV1Schema>;
-export type TeamCredentialProviderModelSelectionV1 = z.infer<typeof TeamCredentialProviderModelSelectionV1Schema>;
-export type TeamCredentialProviderModelCatalogEntryV1 = z.infer<
-  typeof TeamCredentialProviderModelCatalogEntryV1Schema
->;
 export type TeamCredentialResourceCatalogEntryV1 = z.infer<typeof TeamCredentialResourceCatalogEntryV1Schema>;
 
 /** Exact resource/service identity, retaining unavailable owner facts when no choice can be offered. */
@@ -744,7 +816,6 @@ export type TeamCredentialResourcePageV1 = z.infer<typeof TeamCredentialResource
 export type TeamCredentialResourceListFilterV1 = z.infer<typeof TeamCredentialResourceListFilterV1Schema>;
 export type TeamCredentialResourceEntitledPageV1 = z.infer<typeof TeamCredentialResourceEntitledPageV1Schema>;
 export type TeamCredentialResourceMutationResultV1 = z.infer<typeof TeamCredentialResourceMutationResultV1Schema>;
-export type TeamCredentialResourceActivityEventV1 = z.infer<typeof TeamCredentialResourceActivityEventV1Schema>;
 export type TeamCredentialResourceActivityPageV1 = z.infer<typeof TeamCredentialResourceActivityPageV1Schema>;
 export type TeamCredentialResourceReplacementV1 = z.infer<typeof TeamCredentialResourceReplacementV1Schema>;
 export type TeamCredentialResourceUpdateInputV1 = z.infer<typeof TeamCredentialResourceUpdateInputV1Schema>;

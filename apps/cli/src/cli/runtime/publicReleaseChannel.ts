@@ -1,9 +1,10 @@
 import {
   resolveManagedCliReleaseChannelSync,
-} from '@happier-dev/cli-common/firstPartyRuntime';
+} from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import {
   getReleaseRingCatalogEntry,
   type PublicReleaseRingId,
+  type PublicReleaseRingLabel,
 } from '@happier-dev/release-runtime/releaseRings';
 
 export function inferPublicReleaseRingIdFromEnvAndArgv(params: Readonly<{
@@ -35,7 +36,7 @@ export function resolvePublicReleaseRingIdFromCliArgs(params: Readonly<{
 
 export function resolvePublicReleaseRingRollingSuffix(
   ring: PublicReleaseRingId | undefined | null,
-): 'stable' | 'preview' | 'dev' {
+): PublicReleaseRingLabel {
   const resolved: PublicReleaseRingId = ring ?? 'stable';
   // Public release rings always define rolling suffixes.
   return getReleaseRingCatalogEntry(resolved).rollingReleaseSuffix ?? (resolved === 'publicdev' ? 'dev' : resolved);

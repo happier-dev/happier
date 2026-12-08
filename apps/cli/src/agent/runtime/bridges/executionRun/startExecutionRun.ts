@@ -1,5 +1,9 @@
+import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
+import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { createHash, randomUUID } from 'node:crypto';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { toVoiceAgentStartError } from '@/agent/voice/agent/voiceAgentStartError';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import type { SessionId } from '@/agent/core/AgentMessage';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -13,9 +17,9 @@ import {
 } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { REVIEW_SCM_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewScmScopeV1Schema } from '@happier-dev/protocol/reviews/scope';
-import { ExecutionRunVoiceAgentIntentInputV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunVoiceAgentIntentInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { resolveScmPullRequestReviewScope } from '@happier-dev/protocol/reviews/scmPullRequestScope';
-import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ProviderBoundModelRef, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
+import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, projectExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
@@ -34,6 +38,9 @@ import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/re
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { runScmCommand } from '@/scm/runtime';
+import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
+import { readScmComparisonOperations, runWithScmComparisonOperations } from '@/scm/comparisons/comparisonOperations';
+import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { RegisterExecutionRunOccurrence } from './runOccurrenceWitness';
 import { projectExecutionRunInputTurn } from './runOccurrenceWitness';
@@ -55,7 +62,7 @@ import {
 } from '@/agent/executionRuns/controllers/failureSignal';
 import { VoiceAgentError, type VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
-import { writeExecutionRunMarker } from '@/daemon/executionRunRegistry';
+import { writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
 import { createExecutionRunControllerMessageHandler } from './messages/sessionStateEmission';
@@ -64,21 +71,29 @@ import { createExecutionRunSidechainStreamText } from './sidechainStreamText';
 import {
   areExecutionRunBackendTargetsEqual,
   resolveExecutionRunRuntimeBackendId,
+  resolveExecutionRunRuntimeBackendTarget,
+  supportsExecutionRunNativeFunctionTools,
 } from './backendTargets';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { evaluateOrganizationPolicyLaunchCeiling } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { formatExecutionRunTranscriptCallId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
 import { resolveExecutionRunRuntimeSettings } from './runtimeSettings';
-import { permissionMode } from '@/agent/executionRuns/policy/permissionMode';
+import { executionRunPermissionIntentV1 as permissionMode } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { buildExecutionRunTranscriptCall, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
-import { assertExecutionRunStructuredOutputModelAllowed } from './structuredOutputAdmission';
-import { executionRunChildSelectionNeedsAppliedParent, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
-import { projectExecutionRunError } from './errors';
+import { assertExecutionRunStructuredAnalysisModelAllowed, usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
+import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
+import { projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
+import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 type SendAcp = ExecutionRunTranscriptPublisher;
 
@@ -144,11 +159,24 @@ function executionRunNotAllowed(message: string): Error & { code: string; detail
   }), 'noRunCreated');
 }
 
+/** A Run starts an Agent process, so it takes the same Machine launch decision as a Session launch. */
+function admitExecutionRunMachinePolicy(params: StartExecutionRunArgs['params']): void {
+  const target = resolveExecutionRunRuntimeBackendTarget(params.backendTarget);
+  const agentId = target?.kind === 'builtInAgent' ? target.agentId : null;
+  const decision = evaluateOrganizationPolicyLaunchCeiling(configuration.organizationPolicy,
+    agentId ? { matchesRoutingId: configured => areSameAgentRoutingIdentity(agentId, configured) } : null,
+    permissionMode(params.permissionMode));
+  if (decision.ok) return;
+  throw markExecutionRunStartFailure(Object.assign(new Error(decision.issueCode
+    ? `Machine policy is invalid at ${decision.path} (${decision.issueCode}).`
+    : `Machine policy refused this Run at ${decision.path}.`), { code: decision.code, policyPath: decision.path }), 'noRunCreated');
+}
+
 export function deriveExecutionRunIdFromActionRequestId(actionRequestId: string): string {
   return `run_request_${createHash('sha256').update(actionRequestId, 'utf8').digest('hex')}`;
 }
 
-function projectExistingExecutionRunStartResult(run: ExecutionRunState): ExecutionRunStartResult {
+export function projectExistingExecutionRunStartResult(run: ExecutionRunState): ExecutionRunStartResult {
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: run.launch?.teamCredentialModel?.modelId
       ?? run.launch?.modelSelection?.modelId
@@ -159,6 +187,7 @@ function projectExistingExecutionRunStartResult(run: ExecutionRunState): Executi
     runId: run.runId,
     callId: run.callId,
     sidechainId: run.sidechainId,
+    ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(run.launch?.selectionSource ? { resolvedSelection: projectExecutionRunResolvedSelection({
       source: run.launch.selectionSource,
@@ -174,14 +203,9 @@ function assertPreparedReviewRunStartAllowed(params: ExecutionRunManagerStartPar
   if (params.intent !== 'review') return;
   const intentInput = readRecord(params.intentInput);
 
-  // A run that names a selected pull request is scoped by that pull request or
-  // by nothing. The profile has already re-derived `scmReviewScope` from this
-  // run's own directory by the time we get here, so a scope that arrived
-  // damaged — or was rebuilt without its observation — would otherwise start a
-  // review of whatever happens to be checked out and report it as a review of
-  // the pull request. Refuse instead: never read the worktree scope in its
-  // place, and never complete it from a locally resolved head.
-  if (resolveScmPullRequestReviewScope(intentInput).status === 'scope_malformed') {
+  // Selected subjects must remain scoped even when the caller supplies prose.
+  const pullRequest = resolveScmPullRequestReviewScope(intentInput);
+  if (pullRequest.status === 'scope_malformed') {
     throw executionRunNotAllowed(
       'The selected pull request review scope is unreadable, so this review cannot be scoped to that pull request.',
     );
@@ -189,7 +213,10 @@ function assertPreparedReviewRunStartAllowed(params: ExecutionRunManagerStartPar
 
   const parsedScope = ReviewScmScopeV1Schema.safeParse(intentInput?.[REVIEW_SCM_SCOPE_INPUT_KEY]);
   if (!parsedScope.success || parsedScope.data.status !== 'unsupported') return;
-  if ((params.instructions ?? '').trim().length > 0) return;
+  const selectedSubject = intentInput?.scope === 'repository'
+    || intentInput?.comparisonId !== undefined || intentInput?.selectedPaths !== undefined
+    || intentInput?.selectedFiles !== undefined || pullRequest.status === 'scope_present';
+  if (!selectedSubject && (params.instructions ?? '').trim().length > 0) return;
 
   const diagnosticMessage = parsedScope.data.diagnostics.find((diagnostic) => diagnostic.severity === 'error')?.message
     ?? parsedScope.data.diagnostics[0]?.message
@@ -198,9 +225,11 @@ function assertPreparedReviewRunStartAllowed(params: ExecutionRunManagerStartPar
 }
 
 async function assertStructuredAnalysisModelAllowed(params: ExecutionRunManagerStartParams): Promise<void> {
-  if (params.intent !== 'scm_diff_summary' && params.intent !== 'review') return;
+  // Provider/Team admission belongs to runtime preparation, where the exact
+  // binding used for native open is available. Native catalogs stay here.
+  if (usesExecutionRunProviderModel(params)) return;
   try {
-    await assertExecutionRunStructuredOutputModelAllowed(params);
+    await assertExecutionRunStructuredAnalysisModelAllowed(params);
   } catch (error) {
     throw markExecutionRunStartFailure(error, 'noRunCreated');
   }
@@ -218,7 +247,8 @@ type ExecuteBoundedRun = (args: {
  * never a profile hook or backend start request. */
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
-): Omit<ExecutionRunManagerStartParams, 'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1'> {
+): Omit<ExecutionRunManagerStartParams,
+  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'nativeRequester'> {
   const {
     signal: _signal,
     resolvedRole: _resolvedRole,
@@ -226,6 +256,7 @@ export function omitExecutionRunRoleCompositionContext(
     promptCredentials: _promptCredentials,
     reviewNarration: _reviewNarration,
     requesterWorkAttributionV1: _requesterWorkAttributionV1,
+    nativeRequester: _nativeRequester,
     ...startParams
   } = params;
   return startParams;
@@ -258,7 +289,7 @@ type StartExecutionRunArgs = Readonly<{
   /** Final prompt sizing uses this exact registered runtime's prepared context. */
   finalizeStartParamsForRuntime?: (
     params: ExecutionRunManagerStartParams,
-    runtime: ExecutionRunHostRuntime,
+    prepareRuntime: () => ExecutionRunHostRuntime,
     runId: string,
   ) => Promise<ExecutionRunManagerStartParams>;
   /** The host's captured Account authority; never fall back to ambient state when supplied. */
@@ -269,31 +300,35 @@ type StartExecutionRunArgs = Readonly<{
     readAppliedParentSelection?: ExecutionRunAppliedParentSelectionReader;
     resolvedSelection?: ResolvedExecutionRunChildSelection;
   }>;
-  admitInheritedProviderSelection?: (selection: ResolvedExecutionRunChildSelection, runId: string) => Promise<void>;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   contributions?: Pick<
     ResolvedContributionRegistry,
     'agentDefinitionsById'
-  >;
+  > & Partial<Pick<ResolvedContributionRegistry, 'providersByContributionKey'>>;
   parentProvider: ACPProvider;
   sendAcp: SendAcp;
   streamedTranscriptSession: StreamedTranscriptWriterSession | null;
   /** Current daemon admission, evaluated in the Run's actual host process. */
-  admitStart?: () => Promise<void>;
+  admitStart?: () => Promise<ExternalActionExecutionAuthorizationV1 | void>;
+  /** Restore request-bound identities before their existing-Run lookup. */
+  recoverRetainedRuns?: () => Promise<void>;
   createRuntime: (opts: {
     runId?: string;
     controllerOccurrenceId?: string;
+    backgroundTaskDirect?: true | 'voice_auto';
     callId?: string;
     sidechainId?: string;
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
     backendId: string;
     backendTarget?: BackendTargetRefV1;
+    runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
     permissionMode: string;
     workspaceWrites?: 'allow' | 'deny';
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     modelId?: string;
-    modelSelection?: ProviderBoundModelRef;
+    modelSelection?: PersonalSessionModelRef;
+    modelSelectionSource?: ResolvedExecutionRunChildSelection['modelSelectionSource'];
     teamCredentialModel?: import('@happier-dev/protocol').TeamCredentialProviderModelSelectionV1;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: import('@happier-dev/protocol').SecretReferenceOverlayV1;
@@ -311,7 +346,7 @@ type StartExecutionRunArgs = Readonly<{
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   enqueueMarkerWrite: (runId: string, write: () => Promise<void>) => Promise<void>;
-  writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean }>) => Promise<void>;
+  writeActivityMarker: (runId: string, nowMs: number, opts?: ExecutionRunActivityMarkerOptions) => Promise<void>;
   finishRun: FinishRun;
   executeBoundedRun: ExecuteBoundedRun;
   send: (
@@ -334,7 +369,7 @@ type StartExecutionRunArgs = Readonly<{
     requestedAction: Readonly<{ v: 1; kind: 'enqueue' }>;
   }>) => Promise<SessionInputAdmissionResultV1>;
   voiceAgentManager: VoiceAgentManager;
-  onPublicStateUpdated?: (runId: string) => void;
+  onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   /**
    * Attach this exact retained Run occurrence to canonical target-aware Session
    * input. The bridge owns the composition; start only knows when a retained
@@ -343,9 +378,25 @@ type StartExecutionRunArgs = Readonly<{
   attachRetainedRunSessionInput?: AttachRetainedRunSessionInput;
   /** Register the current controller before native provisioning can compose MCP. */
   registerRunOccurrence?: RegisterExecutionRunOccurrence;
+  resolveSideQuestionNativeFork?: (
+    params: ExecutionRunManagerStartParams,
+    parent: ExecutionRunAppliedParentSelection | undefined,
+    callbacks: Pick<NonNullable<ExecutionRunBackendStartContext['sideQuestionNativeFork']>, 'onOpened' | 'prepareReplay'>,
+  ) => ExecutionRunBackendStartContext['sideQuestionNativeFork'];
+  resolveSideQuestionReplaySeed?: (
+    params: ExecutionRunManagerStartParams,
+    authorization?: ExternalActionExecutionAuthorizationV1,
+  ) => Promise<string | undefined>;
 }>;
 
 export async function startExecutionRun(args: StartExecutionRunArgs): Promise<ExecutionRunStartResult> {
+  const accountId = args.params.requesterWorkAttributionV1?.accountId ?? readScmAccountScope();
+  return await (accountId ? runWithScmAccountScope(accountId, () => startExecutionRunInAccountScope(args),
+    args.params.projectLaunchContext?.ingress?.callerInputAuthorization)
+    : startExecutionRunInAccountScope(args));
+}
+
+async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Promise<ExecutionRunStartResult> {
   if (args.params.actionRequestAttributionV1) args = { ...args, params: { ...args.params,
     actionRequestAttributionV1: materializeActionRequestAttributionV1(args.params.actionRequestAttributionV1) } };
   const actionRequestId = typeof args.params.actionRequestId === 'string'
@@ -355,26 +406,37 @@ export async function startExecutionRun(args: StartExecutionRunArgs): Promise<Ex
     ? deriveExecutionRunIdFromActionRequestId(actionRequestId)
     : null;
   if (requestBoundRunId) {
+    await args.recoverRetainedRuns?.();
     const existing = args.runs.get(requestBoundRunId);
     if (existing) return projectExistingExecutionRunStartResult(existing);
   }
   // Generated role guidance cannot supply an authored review scope.
   assertPreparedReviewRunStartAllowed(args.params);
-  try {
-    await args.admitStart?.();
-  } catch (error) {
-    throw markExecutionRunStartFailure(error, 'noRunCreated');
-  }
+  admitExecutionRunMachinePolicy(args.params);
   const runId = requestBoundRunId ?? `run_${randomUUID()}`;
+  // The scoped daemon request can outlive a maintenance read. Retain this
+  // pending start through that transport, without consuming Run capacity.
   const releasePreparation = args.budgetRegistry?.retainExecutionRunPreparation(runId, args.params.intent, args.params.requesterWorkAttributionV1);
   try {
-    return await startAdmittedExecutionRun(args, runId, requestBoundRunId);
-  } catch (error) {
-    // Start acknowledges creation, not successful execution or initial-input
-    // delivery. Keep a known Run observable even when its initialization fails.
-    const created = args.runs.get(runId);
-    if (created) return projectExistingExecutionRunStartResult(created);
-    throw markExecutionRunStartFailure(error, 'noRunCreated');
+    let admittedAuthorization: ExternalActionExecutionAuthorizationV1 | void;
+    try {
+      admittedAuthorization = await args.admitStart?.();
+    } catch (error) {
+      throw markExecutionRunStartFailure(error, 'noRunCreated');
+    }
+    try {
+      return await (admittedAuthorization
+        ? runWithScmAccountScope(admittedAuthorization.binding.accountId,
+          () => startAdmittedExecutionRun(args, runId, requestBoundRunId, admittedAuthorization), admittedAuthorization)
+        : startAdmittedExecutionRun(args, runId, requestBoundRunId));
+    } catch (error) {
+      // Start acknowledges creation, not successful execution or initial-input
+      // delivery. Keep a known Run observable even when its initialization fails.
+      const created = args.runs.get(runId);
+      if (created) return projectExistingExecutionRunStartResult(created);
+      await args.params.projectLaunchContext?.disposeNativeOperation?.();
+      throw markExecutionRunStartFailure(error, 'noRunCreated');
+    }
   } finally {
     releasePreparation?.();
   }
@@ -382,8 +444,24 @@ export async function startExecutionRun(args: StartExecutionRunArgs): Promise<Ex
 
 async function startAdmittedExecutionRun(
   args: StartExecutionRunArgs, runId: string, requestBoundRunId: string | null,
+  admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
 ): Promise<ExecutionRunStartResult> {
-  if (args.params.sessionId === null) {
+  const native = await args.params.projectLaunchContext?.prepareNativeOperation?.(
+    args.params.cwd ?? sessionWorkingDirectory(), args.params.signal ?? new AbortController().signal, runId);
+  return await (native?.memberIdentity
+    ? runWithScmComparisonOperations(createMemberScmComparisonOperations({ native,
+      signal: native.signal }),
+      () => startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, admittedAuthorization))
+    : startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, admittedAuthorization));
+}
+
+async function startAdmittedExecutionRunInWorkspace(
+  args: StartExecutionRunArgs, runId: string, requestBoundRunId: string | null,
+  admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
+): Promise<ExecutionRunStartResult> {
+  const task = readExecutionRunBackgroundTaskIdV1(args.params);
+  // Bounded starts dispatch their first input directly, outside Session Pending admission.
+  if (args.params.sessionId === null || args.params.runClass === 'bounded') {
     const authority = resolveExecutionRunInputAuthority({ permissionMode: args.params.permissionMode,
       ...(Object.hasOwn(args.params, 'causalPermissionAuthority') ? { causalPermissionAuthority: args.params.causalPermissionAuthority } : {}),
     });
@@ -420,6 +498,7 @@ async function startAdmittedExecutionRun(
       sessionMetadata: args.params.roleSessionMetadata,
       defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(readBackendTargetRefV2(args.params.backendTarget)) },
     });
+    // Preserve the role owner's typed cause before requiring admitted start context.
     if (args.params.roleId && !args.params.resolvedRole) {
       throw Object.assign(new Error('The requested role has no admitted start context.'), {
         code: 'target_unavailable',
@@ -446,12 +525,13 @@ async function startAdmittedExecutionRun(
       let secondOpinionInput: Readonly<Record<string, unknown>> | undefined;
       if (role?.roleId === 'second_opinion') {
         const intentInput = readRecord(args.params.intentInput) ?? {};
-        const fingerprint = await readWorktreeChangeFingerprint(args.params.cwd ?? process.cwd());
+        const cwd = args.params.cwd ?? sessionWorkingDirectory();
+        const fingerprint = await readWorktreeChangeFingerprint(cwd);
         const supplied = readRecord(intentInput.input) ?? {};
         const diff = supplied.diff === undefined ? await runScmCommand({
           bin: 'git',
-          cwd: args.params.cwd ?? process.cwd(),
-          args: ['--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', 'HEAD', '--'],
+          cwd,
+          args: ['diff', '--no-ext-diff', '--no-textconv', 'HEAD', '--'],
         }) : null;
         secondOpinionInput = {
           ...intentInput,
@@ -496,6 +576,7 @@ async function startAdmittedExecutionRun(
     if (existing) return projectExistingExecutionRunStartResult(existing);
   }
   let childSelection: ResolvedExecutionRunChildSelection;
+  const sideQuestion = args.params.intent === 'side_question';
   let voiceCommit: ResolvedExecutionRunChildSelection | undefined;
   let parent: ExecutionRunAppliedParentSelection | undefined;
   try {
@@ -504,20 +585,26 @@ async function startAdmittedExecutionRun(
     const voiceInput = originalParams.intent === 'voice_agent'
       ? ExecutionRunVoiceAgentIntentInputV1Schema.parse(originalParams.intentInput ?? {}) : null;
     const primaryModelId = voiceInput ? originalParams.modelId ?? originalParams.chatModelId : originalParams.modelId;
+    const providerRegistry = args.contributions?.providersByContributionKey
+      ? { providersByContributionKey: args.contributions.providersByContributionKey } : undefined;
     const voiceCommitSelectionInput = voiceInput ? {
-      backendTarget: originalParams.backendTarget,
+      backendTarget: originalParams.runnerAgentTarget ?? originalParams.backendTarget,
+      ...(args.contributions ? { agentCatalogEntry: args.contributions.agentDefinitionsById
+        .get(resolveExecutionRunRuntimeBackendId(originalParams.runnerAgentTarget ?? originalParams.backendTarget))?.catalogEntry ?? null } : {}),
+      providerRegistry,
       lifecycle,
       modelId: originalParams.commitModelId === 'default' ? undefined : originalParams.commitModelId,
       modelSelection: originalParams.commitModelId === 'default' ? null : voiceInput.commitModelSelection,
+      teamCredentialModel: originalParams.commitModelId === 'default' ? undefined : voiceInput.commitTeamCredentialModel,
       connectedServices: originalParams.connectedServices,
       connectedServicesDefaultServiceIds: originalParams.connectedServicesDefaultServiceIds,
     } : null;
     const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({ ...originalParams, lifecycle, modelId: primaryModelId })
       || (voiceCommitSelectionInput !== null && executionRunChildSelectionNeedsAppliedParent(voiceCommitSelectionInput));
-    if (needsAppliedParent && !args.childSelectionContext?.resolvedSelection) {
+    if ((needsAppliedParent || (sideQuestion && lifecycle === 'attached')) && !args.childSelectionContext?.resolvedSelection) {
       try {
         parent = await args.childSelectionContext?.readAppliedParentSelection?.({
-          waitForReady: true,
+          waitForReady: needsAppliedParent,
         }) ?? { status: 'unavailable' };
       } catch {
         parent = { status: 'unavailable' };
@@ -529,7 +616,10 @@ async function startAdmittedExecutionRun(
       throw Object.assign(new Error('The child Account defaults are unavailable. Choose an explicit model.'), { code: 'execution_run_child_default_unavailable' });
     }
     childSelection = args.childSelectionContext?.resolvedSelection ?? resolveExecutionRunChildSelection({
-      backendTarget: originalParams.backendTarget,
+      backendTarget: originalParams.runnerAgentTarget ?? originalParams.backendTarget,
+      ...(args.contributions ? { agentCatalogEntry: args.contributions.agentDefinitionsById
+        .get(resolveExecutionRunRuntimeBackendId(originalParams.runnerAgentTarget ?? originalParams.backendTarget))?.catalogEntry ?? null } : {}),
+      providerRegistry,
       lifecycle,
       modelId: primaryModelId,
       modelSelection: originalParams.modelSelection,
@@ -540,29 +630,11 @@ async function startAdmittedExecutionRun(
       ...(originalParams.childSelection ? { childSelection: originalParams.childSelection,
         agentDefaultSelection } : {}),
     });
-    const explicitProviderEffortRequested = originalParams.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value != null;
-    if ((childSelection.inheritedFromDifferentAgent || explicitProviderEffortRequested) && childSelection.modelSelection?.providerConnectionId) {
-      if (!args.admitInheritedProviderSelection) {
-        throw Object.assign(new Error('Choose a compatible child Agent, Provider and model.'), { code: 'execution_run_child_choice_required' });
-      }
-      await args.admitInheritedProviderSelection(childSelection, runId);
-    }
     if (voiceCommitSelectionInput) {
       voiceCommit = resolveExecutionRunChildSelection({
         ...voiceCommitSelectionInput,
         parent,
       });
-      if (childSelection.teamCredentialModel || voiceCommit.teamCredentialModel) {
-        throw Object.assign(new Error('Choose a credential route supported by the Voice chat and commit roles.'), {
-          code: 'execution_run_child_choice_required',
-        });
-      }
-      if ((voiceCommit.inheritedFromDifferentAgent || explicitProviderEffortRequested) && voiceCommit.modelSelection?.providerConnectionId) {
-        if (!args.admitInheritedProviderSelection) {
-          throw Object.assign(new Error('Choose a compatible child Agent, Provider and model.'), { code: 'execution_run_child_choice_required' });
-        }
-        await args.admitInheritedProviderSelection(voiceCommit, runId);
-      }
     }
     args = { ...args, params: {
       ...originalParams,
@@ -573,7 +645,8 @@ async function startAdmittedExecutionRun(
       ...(voiceCommit ? {
         chatModelId: childSelection.modelId,
         commitModelId: voiceCommit.modelId,
-        intentInput: { ...readRecord(originalParams.intentInput), commitModelSelection: voiceCommit.modelSelection },
+        intentInput: { ...readRecord(originalParams.intentInput), commitModelSelection: voiceCommit.modelSelection,
+          commitTeamCredentialModel: voiceCommit.teamCredentialModel },
       } : {}),
     } };
   } catch (error) {
@@ -581,12 +654,16 @@ async function startAdmittedExecutionRun(
       const details = 'details' in error ? readRecord(error.details) : null;
       Object.assign(error, { details: { ...details, childChoice: projectExecutionRunChildChoiceV1({
         agentTargetKey: buildBackendTargetKeyV2(readBackendTargetRefV2(args.params.backendTarget)),
-        parentModelSelection: parent?.status === 'applied' ? parent.modelSelection ?? null : null,
+        parentModelSelection: readExecutionRunParentChoiceModel(parent),
         parentRouteCompatibility: readRecord(details?.providerError)?.code === 'provider_compatibility_unverified' ? 'unverified' : 'incompatible',
       }) } });
     }
     throw markExecutionRunStartFailure(error, 'noRunCreated');
   }
+  const { modelSelection, teamCredentialModel } = childSelection;
+  const backgroundTaskDirect = task !== undefined && args.params.permissionMode === 'no_tools'
+    && (teamCredentialModel ? teamCredentialModel.deliveryMode === 'brokered'
+      : modelSelection !== undefined && isSessionModelRefSourceBound(modelSelection));
   await assertStructuredAnalysisModelAllowed(args.params);
   let initialSecretReferenceEnvironment:
     Readonly<Record<string, string>> | undefined;
@@ -610,15 +687,26 @@ async function startAdmittedExecutionRun(
     const existing = args.runs.get(requestBoundRunId);
     if (existing) return projectExistingExecutionRunStartResult(existing);
   }
+  // A detached Action's requester catalog port is invocation-scoped. Consume
+  // it at admission and give the later runtime only the admitted schema hint.
+  let admittedNativeReviewSupport: boolean | undefined;
+  if (args.params.intent === 'review' && args.params.sessionId === null
+    && args.params.readNativeOfferedModel && !usesExecutionRunProviderModel(args.params)) {
+    try {
+      admittedNativeReviewSupport = await readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile });
+    } catch (error) {
+      throw markExecutionRunStartFailure(error, 'noRunCreated');
+    }
+    args = { ...args, params: { ...args.params, readNativeOfferedModel: undefined } };
+  }
+  const nativeReviewSupport = admittedNativeReviewSupport;
   const shouldMaterializeInTranscript = args.params.sessionId !== null
-    && profile.transcriptMaterialization !== 'none';
-  const sendAcp: ExecutionRunTranscriptPublisher = shouldMaterializeInTranscript
-    ? args.sendAcp
-    : async () => {};
+    && profile.transcriptMaterialization === 'full';
+  const sendAcp: ExecutionRunTranscriptPublisher = shouldMaterializeInTranscript ? args.sendAcp : async () => {};
   const computeSidechainStreamText = createExecutionRunSidechainStreamText(profile);
 
   const controllerOccurrenceId = randomUUID();
-  const callId = `subagent_run_${randomUUID()}`;
+  const callId = formatExecutionRunTranscriptCallId(args.params.intent, randomUUID());
   const sidechainId = callId;
   const resolvedSelection = projectExecutionRunResolvedSelection({
     source: childSelection.selectionSource,
@@ -629,6 +717,7 @@ async function startAdmittedExecutionRun(
   });
   const startResult: ExecutionRunStartResult = {
     runId,
+    ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
     callId,
     sidechainId,
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
@@ -658,6 +747,12 @@ async function startAdmittedExecutionRun(
       ? args.params.modelId.trim()
       : undefined;
   const launch = {
+    ...(args.params.sessionId === null && args.params.projectContext?.sourceRef
+      ? { projectSourceRef: args.params.projectContext.sourceRef } : {}),
+    ...(args.params.runnerAgentTarget ? { runnerAgentTarget: args.params.runnerAgentTarget } : {}),
+    ...(args.params.reviewOutputSelection !== undefined
+      ? { reviewOutputSelection: args.params.reviewOutputSelection } : {}),
+    ...(args.params.nativeSandbox !== undefined ? { nativeSandbox: args.params.nativeSandbox } : {}),
     selectionSource: childSelection.selectionSource,
     ...(args.params.cwd ? { cwd: args.params.cwd } : {}),
     ...(args.params.capabilitySelection ? { capabilitySelection: args.params.capabilitySelection } : {}),
@@ -692,20 +787,22 @@ async function startAdmittedExecutionRun(
   }
   if (requestBoundRunId) {
     const existing = args.runs.get(requestBoundRunId);
-    if (existing) return projectExistingExecutionRunStartResult(existing);
+    if (existing) {
+      await args.params.projectLaunchContext?.disposeNativeOperation?.().catch(() => {});
+      return projectExistingExecutionRunStartResult(existing);
+    }
   }
-  const acquiredBudget = args.params.intent === 'scm_commit_message'
-    ? args.budgetRegistry?.tryAcquireOneShotTask(runId, 'scm_commit_message', args.params.requesterWorkAttributionV1) ?? true
-    : args.budgetRegistry?.tryAcquireExecutionRun(runId, args.params.intent, args.params.requesterWorkAttributionV1) ?? true;
-  if (!acquiredBudget) {
-    const err = markExecutionRunStartFailure(Object.assign(new Error('Execution run budget exceeded'), {
-      code: 'execution_run_budget_exceeded',
-    }), 'noRunCreated');
-    throw err;
+  if (args.params.intent === 'scm_commit_message') {
+    args.budgetRegistry?.tryAcquireOneShotTask(runId, 'scm_commit_message', args.params.requesterWorkAttributionV1);
+  } else if (task !== undefined) {
+    args.budgetRegistry?.tryAcquireOneShotTask(runId, 'background_task', args.params.requesterWorkAttributionV1);
+  } else {
+    args.budgetRegistry?.tryAcquireExecutionRun(runId, args.params.intent, args.params.requesterWorkAttributionV1);
   }
 
-  let backendBeforeControllerRegistration: ExecutionRunHostRuntime | null = null;
+  const pendingBackend: { runtime: ExecutionRunHostRuntime | null } = { runtime: null };
   let registeredController: ExecutionRunController | null = null;
+  let inputFinalizationFailed = false;
   let retainedInitialPendingCustodyAttempted = false;
   let retainedInitialPendingCustodyOutcomeUnknown = false;
   const notifyParentOnCompletion = args.params.notifyParentOnCompletion
@@ -713,15 +810,34 @@ async function startAdmittedExecutionRun(
       runClass: args.params.runClass,
       accountDefault: args.params.accountSettings?.executionRunsNotifyParentOnCompletionDefault === true,
     });
+  const executionAuthorization = args.params.requesterExecutionAuthorization ?? admittedAuthorization
+    ?? args.params.projectLaunchContext?.ingress?.callerInputAuthorization;
+  let nativeForkOpened = false;
+  let sideQuestionReplaySeed: string | undefined;
+  const prepareSideQuestionReplay = async () => {
+    sideQuestionReplaySeed = await args.resolveSideQuestionReplaySeed?.(args.params, executionAuthorization);
+  };
+  const sideQuestionNativeFork = sideQuestion
+    ? args.resolveSideQuestionNativeFork?.(args.params, parent, {
+      onOpened: () => { nativeForkOpened = true; },
+      prepareReplay: prepareSideQuestionReplay,
+    })
+    : undefined;
 
   try {
     args.runs.set(runId, {
       runId,
+      ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
+      ...(executionAuthorization ? { executionAuthorization } : {}),
+      ...(args.params.nativeRequester !== undefined ? { nativeRequester: args.params.nativeRequester } : {}),
+      ...(readScmComparisonOperations() ? { scmComparisonOperations: readScmComparisonOperations() } : {}),
       ...(args.params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: args.params.requesterWorkAttributionV1 } : {}),
+      ...(args.params.installedReviewCustody ? { installedReviewCustody: args.params.installedReviewCustody } : {}),
       callId,
       sidechainId,
       sessionId: args.params.sessionId,
       ...(args.params.workflowRunId ? { originWorkflowRunId: args.params.workflowRunId } : {}),
+      ...(args.params.workflowOriginSessionId ? { workflowOriginSessionId: args.params.workflowOriginSessionId } : {}),
       depth,
       intent: args.params.intent,
       ...(args.params.roleId ? { roleId: args.params.roleId } : {}),
@@ -736,6 +852,8 @@ async function startAdmittedExecutionRun(
       ...(typeof args.params.intentInput !== 'undefined' ? { intentInput: args.params.intentInput } : {}),
       ...(args.params.display ? { display: args.params.display } : {}),
       permissionMode: args.params.permissionMode,
+      approvalProfileId: args.params.approvalProfileId ?? null,
+      approvalProfileTeamOrGroupDerived: args.params.approvalProfileTeamOrGroupDerived === true,
       workspaceWrites: args.params.workspaceWrites,
       retentionPolicy: args.params.retentionPolicy,
       runClass: args.params.runClass,
@@ -750,61 +868,181 @@ async function startAdmittedExecutionRun(
     });
     args.onPublicStateUpdated?.(runId);
 
-    // Retain the admitted launch before any provider effect, independently of
-    // best-effort machine visibility. The same owner handles later checkpoints.
-    await args.writeActivityMarker(runId, args.getNowMs(), { force: true });
-
-    // Persist a daemon-visible marker so machine-wide UIs can see the run immediately.
-    const startMarkerPayload = {
-      pid: process.pid,
-      ...(args.params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: args.params.requesterWorkAttributionV1 } : {}),
-      happySessionId: args.params.sessionId,
+    // Checkpoint the admitted launch and publish its machine marker before provider effects.
+    await writeExecutionRunActivityMarker({
       runId,
-      callId,
-      sidechainId,
-      intent: args.params.intent,
-      backendTarget: readBackendTargetRefV2(args.params.backendTarget),
-      ...(args.params.launchOrigin ? { launchOrigin: args.params.launchOrigin } : {}),
-      ...(requestedConfiguration ? { requestedConfiguration } : {}),
-      ...(resolvedSelection ? { resolvedSelection } : {}),
-      permissionMode: args.params.permissionMode,
-      retentionPolicy: args.params.retentionPolicy,
-      runClass: args.params.runClass,
-      ioMode: args.params.ioMode,
-      status: 'running',
-      ...(notifyParentOnCompletion ? { notifyParentOnCompletion: true } : {}),
-      startedAtMs,
-      updatedAtMs: startedAtMs,
-    } as const;
-    await args.enqueueMarkerWrite(runId, () => writeExecutionRunMarker(startMarkerPayload)).catch(() => {});
+      nowMs: args.getNowMs(),
+      opts: { force: true, initialSelection: { requestedConfiguration, resolvedSelection } },
+      runs: args.runs,
+      controllers: args.controllers,
+      enqueueMarkerWrite: args.enqueueMarkerWrite,
+    });
     if (args.runs.get(runId)?.status !== 'running') {
+      await args.params.projectLaunchContext?.disposeNativeOperation?.().catch(() => {});
       return startResult;
     }
 
+    let preparedBackend: Readonly<{
+      backend: ExecutionRunHostRuntime;
+      controller: ExecutionRunBackendController;
+      start: ExecutionRunBackendStartContext;
+    }> | undefined;
+    const prepareBackendRuntime = () => {
+      if (preparedBackend) return preparedBackend;
+      let ctrl: ExecutionRunBackendController | null = null;
+      let backendStartContext!: ExecutionRunBackendStartContext;
+      const backend = args.createRuntime({
+        runId,
+        ...(backgroundTaskDirect ? { backgroundTaskDirect: true } : {}),
+        controllerOccurrenceId,
+        callId,
+        sidechainId,
+        backendId,
+        backendTarget: args.params.backendTarget,
+        ...(args.params.runnerAgentTarget ? { runnerAgentTarget: args.params.runnerAgentTarget } : {}),
+        permissionMode: args.params.permissionMode,
+        modelSelectionSource: childSelection.modelSelectionSource,
+        workspaceWrites: args.params.workspaceWrites,
+        ...(args.params.causalPermissionAuthority
+          ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
+          : {}),
+        ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
+        ...(typeof args.params.modelId === 'string' && args.params.modelId.trim().length > 0
+          ? { modelId: args.params.modelId }
+          : {}),
+        ...(args.params.modelSelection
+          ? { modelSelection: args.params.modelSelection }
+          : {}),
+        ...(args.params.teamCredentialModel
+          ? { teamCredentialModel: args.params.teamCredentialModel }
+          : {}),
+        ...(args.params.sessionConfigOptionOverrides
+          ? { sessionConfigOptionOverrides: args.params.sessionConfigOptionOverrides }
+          : {}),
+        ...(args.params.secretReferenceOverlay
+          ? { secretReferenceOverlay: args.params.secretReferenceOverlay }
+          : {}),
+        ...(initialSecretReferenceEnvironment
+          ? { secretReferenceEnvironment: initialSecretReferenceEnvironment }
+          : {}),
+        accountSettings: args.params.accountSettings ?? null,
+        ...(args.params.connectedServices !== undefined
+          ? { connectedServices: args.params.connectedServices }
+          : {}),
+        ...(args.params.connectedServicesDefaultServiceIds && args.params.connectedServicesDefaultServiceIds.length > 0
+          ? { connectedServicesDefaultServiceIds: args.params.connectedServicesDefaultServiceIds }
+          : {}),
+        start: backendStartContext = {
+          ...startParams,
+          ...(sideQuestionNativeFork ? { sideQuestionNativeFork } : {}),
+          ...(args.params.intent === 'review' ? {
+            readSelectedModelStructuredOutputSupport: nativeReviewSupport === undefined
+              ? (signal: AbortSignal) => readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile, signal })
+              : async () => nativeReviewSupport,
+          } : {}),
+          profileId: profileId ?? undefined,
+          ...(startProfileSourceCustody
+            ? { profileSourceCustody: startProfileSourceCustody }
+            : {}),
+          observeWorkflowUsage: ({ turnId, observation }) => {
+            const current = ctrl;
+            if (sideQuestion && observation.modelId && observation.source !== 'derived_estimate') {
+              const run = args.runs.get(runId);
+              const meta = run?.structuredMeta;
+              const engine = run?.effectiveEngine;
+              if (run && meta?.kind === 'side_question.v1' && engine && engine.modelId !== observation.modelId) {
+                const effectiveEngine = { ...engine, modelId: observation.modelId };
+                args.runs.set(runId, { ...run, effectiveEngine, structuredMeta: {
+                  ...meta, payload: { ...readRecord(meta.payload), ...effectiveEngine },
+                } });
+              }
+            }
+            const binding = current?.workflowObservation;
+            const inputTurn = current?.currentInputTurn;
+            if (!current || !binding || !inputTurn) return;
+            if (!inputTurn.inputIds.includes(binding.localInputId)) return;
+            if (turnId !== null && turnId !== inputTurn.turnId) return;
+            binding.usage.observe(observation);
+            const usage = binding.usage.current();
+            if (!usage) return;
+            current.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
+              current,
+              () => binding.sink.commit({
+                kind: 'usage',
+                runId,
+                localInputId: binding.localInputId,
+                usage,
+              }),
+              () => args.onPublicStateUpdated?.(runId),
+            );
+          },
+        },
+      });
+      pendingBackend.runtime = backend;
+      let resolveTerminal!: () => void;
+      const terminalPromise = new Promise<void>((resolve) => {
+        resolveTerminal = resolve;
+      });
+      ctrl = {
+        kind: 'backend',
+        ...(args.params.workflowRunId && args.params.projectLaunchContext?.ingress?.requesterSessionBootstrap
+          ? { requesterSessionBootstrap: args.params.projectLaunchContext.ingress.requesterSessionBootstrap } : {}),
+        ...(args.profileCatalog ? { profileCatalog: args.profileCatalog } : {}),
+        ...(args.params.workflowRunId ? { workflowRunId: args.params.workflowRunId } : {}),
+        ...(args.params.workflowScope ? { workflowScope: args.params.workflowScope } : {}),
+        controllerOccurrenceId,
+        backend,
+        backendSupportsResume: false,
+        runtimeId: null,
+        buffer: '',
+        sidechainStreamBuffer: '',
+        sidechainStreamKey: '',
+        streamWriter:
+          shouldMaterializeInTranscript && args.streamedTranscriptSession && args.params.ioMode === 'streaming'
+            ? createStreamedTranscriptWriter({
+                provider: args.parentProvider,
+                session: args.streamedTranscriptSession,
+              })
+            : null,
+        cancelled: false,
+        turnCount: 0,
+        turnEpoch: 0,
+        turnInFlight: false,
+        initialInputPending: args.params.initialInput?.kind !== 'deferred_session_pending'
+          && Boolean(args.params.instructions?.trim()),
+        turnCancelReason: null,
+        turnCancelEpoch: null,
+        admittedLiveInterventions: [],
+        admittedLiveInterventionsSignal: null,
+        lastMarkerWriteAtMs: 0,
+        failureSignal: failureSignal(),
+        pendingHostBarrier: Promise.resolve(),
+        ...(args.params.workflowObservationSink && args.params.localInputId
+          ? {
+              workflowObservation: {
+                workflowRunId: args.params.workflowObservationSink.workflowRunId,
+                localInputId: args.params.localInputId,
+                sink: args.params.workflowObservationSink,
+                usage: createExactTurnUsageAccumulator(),
+              },
+            }
+          : {}),
+        terminalPromise,
+        resolveTerminal,
+      };
+      args.controllers.set(runId, ctrl);
+      registeredController = ctrl;
+      pendingBackend.runtime = null;
+      const releaseOccurrence = args.registerRunOccurrence?.({ runId, sidechainId, controller: ctrl });
+      if (releaseOccurrence) ctrl.releaseSessionInputAttachment = async () => releaseOccurrence();
+      preparedBackend = { backend, controller: ctrl, start: backendStartContext };
+      return preparedBackend;
+    };
+
     const publishStartedRun = async (): Promise<boolean> => {
       // Materialize the prepared run in transcript (tool-call).
-      if (shouldMaterializeInTranscript) {
-        await sendAcp(args.parentProvider, {
-          type: 'tool-call',
-          callId,
-          name: 'SubAgentRun',
-          input: {
-            runId,
-            intent: args.params.intent,
-            backendTarget: args.params.backendTarget,
-            instructions: args.params.instructions ?? '',
-            ...(typeof args.params.intentInput !== 'undefined' ? { intentInput: args.params.intentInput } : {}),
-            ...(args.params.display ? { display: args.params.display } : {}),
-            ...(args.params.launchOrigin ? { launchOrigin: args.params.launchOrigin } : {}),
-            ...(requestedConfiguration ? { requestedConfiguration } : {}),
-            ...(resolvedSelection ? { resolvedSelection } : {}),
-            permissionMode: args.params.permissionMode,
-            retentionPolicy: args.params.retentionPolicy,
-            runClass: args.params.runClass,
-            ioMode: args.params.ioMode,
-          },
-          id: randomUUID(),
-        });
+      if (shouldPublishExecutionRunTranscriptMarker(profile, args.params)) {
+        await args.sendAcp(args.parentProvider, buildExecutionRunTranscriptCall({ ...args.runs.get(runId)!, requestedConfiguration, resolvedSelection }));
         if (args.runs.get(runId)?.status !== 'running') return false;
       }
 
@@ -856,6 +1094,8 @@ async function startAdmittedExecutionRun(
       }
       const chatModelSelection = args.params.modelSelection;
       const commitModelSelection = voiceIntentInput.data.commitModelSelection;
+      const chatTeamCredentialModel = childSelection.teamCredentialModel;
+      const commitTeamCredentialModel = voiceCommit?.teamCredentialModel;
       const voicePolicy = voiceIntentInput.data.voicePolicy;
       const commitIsolation = args.params.commitIsolation === true;
       const idleTtlSeconds = typeof args.params.idleTtlSeconds === 'number' ? args.params.idleTtlSeconds : 600;
@@ -905,6 +1145,8 @@ async function startAdmittedExecutionRun(
         commitModelId,
         ...(chatModelSelection ? { chatModelSelection } : {}),
         ...(commitModelSelection ? { commitModelSelection } : {}),
+        ...(chatTeamCredentialModel ? { chatTeamCredentialModel } : {}),
+        ...(commitTeamCredentialModel ? { commitTeamCredentialModel } : {}),
         ...(args.params.sessionConfigOptionOverrides
           ? { sessionConfigOptionOverrides: args.params.sessionConfigOptionOverrides }
           : {}),
@@ -919,25 +1161,49 @@ async function startAdmittedExecutionRun(
         ...(typeof bootstrapTimeoutMs === 'number' ? { bootstrapTimeoutMs } : {}),
         disabledActionIds,
       }, {
+        actionTransport: supportsExecutionRunNativeFunctionTools(args.params.backendTarget, args.contributions) ? 'native' : 'mcp',
         ...(args.params.signal ? { signal: args.params.signal } : {}),
+        readHistoryContextWindowTokens: async ({ runtime, signal }) => {
+          const selection = childSelection;
+          if (selection && usesExecutionRunProviderModel(selection)) {
+            return runtime.readModelContextWindowTokens?.();
+          }
+          return (await readExecutionRunOfferedModel({
+            ...args.params,
+            modelId: chatModelId,
+            modelSelection: selection?.modelSelection,
+            teamCredentialModel: selection?.teamCredentialModel,
+            connectedServices: selection?.connectedServices,
+            signal,
+          }))?.contextWindowTokens;
+        },
         createRuntime: ({
           backendTarget,
           backendId: runtimeBackendId,
           modelId,
           modelSelection,
+          teamCredentialModel,
+          modelRole,
           sessionConfigOptionOverrides,
           permissionIntent,
           start,
           connectedServices,
+          functionTools,
         }) => {
+          const roleSelection = modelRole === 'chat' ? childSelection : modelRole === 'commit' ? voiceCommit : null;
           try {
             return args.createRuntime({
+              ...(functionTools ? { functionTools } : {}),
               runId,
               controllerOccurrenceId,
               backendId: runtimeBackendId,
               backendTarget,
               modelId,
+              modelSelectionSource: roleSelection?.modelId ? roleSelection.modelSelectionSource : 'inherited',
+              ...(modelRole === 'chat' && roleSelection && usesExecutionRunProviderModel(roleSelection)
+                ? { backgroundTaskDirect: 'voice_auto' as const } : {}),
               ...(modelSelection ? { modelSelection } : {}),
+              ...(teamCredentialModel ? { teamCredentialModel } : {}),
               ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
               ...(args.params.secretReferenceOverlay
                 ? { secretReferenceOverlay: args.params.secretReferenceOverlay }
@@ -946,6 +1212,7 @@ async function startAdmittedExecutionRun(
                 ? { secretReferenceEnvironment: initialSecretReferenceEnvironment }
                 : {}),
               permissionMode: permissionIntent,
+              accountSettings: args.params.accountSettings ?? null,
               workspaceWrites: args.params.workspaceWrites,
               ...(args.params.causalPermissionAuthority
                 ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
@@ -962,18 +1229,13 @@ async function startAdmittedExecutionRun(
               ...(connectedServices !== undefined ? { connectedServices } : {}),
             });
           } catch (error) {
-            if (error instanceof VoiceAgentError) {
-              throw error;
-            }
-            throw new VoiceAgentError(
-              'VOICE_AGENT_UNSUPPORTED',
-              error instanceof Error ? error.message : 'voice agent backend unavailable',
-            );
+            throw toVoiceAgentStartError(error, runtimeBackendId, 'voice agent backend unavailable', 'VOICE_AGENT_UNSUPPORTED');
           }
         },
       });
+      const existing = args.runs.get(runId);
       if (
-        args.runs.get(runId)?.status !== 'running'
+        existing?.status !== 'running'
         || !isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })
       ) {
         try {
@@ -985,183 +1247,82 @@ async function startAdmittedExecutionRun(
       }
 
       const resumeHandle = args.voiceAgentManager.getResumeHandle(startedVoice.voiceAgentId);
-      const existing = args.runs.get(runId);
-      if (existing) {
-        args.runs.set(runId, {
-          ...existing,
-          resumeHandle: resumeHandle ?? existing.resumeHandle ?? null,
-          voiceAgentConfig: {
-            ...(profileId ? { profileId } : {}),
-            chatModelId,
-            commitModelId,
-            ...(chatModelSelection ? { chatModelSelection } : {}),
-            ...(commitModelSelection ? { commitModelSelection } : {}),
-            ...(voiceCommit?.connectedServices !== undefined ? { commitConnectedServices: voiceCommit.connectedServices } : {}),
-            commitIsolation,
-            permissionIntent,
-            idleTtlSeconds,
-            initialContext,
-            initialContextMode,
-            ...(voicePolicy ? { voicePolicy } : {}),
-            verbosity,
-            ...(typeof bootstrapTimeoutMs === 'number' ? { bootstrapTimeoutMs } : {}),
-            disabledActionIds,
-            transcript: { persistenceMode, epoch },
-          },
-        });
-        args.onPublicStateUpdated?.(runId);
-      }
+      const readyRun = {
+        ...existing,
+        resumeHandle: resumeHandle ?? existing.resumeHandle ?? null,
+        voiceAgentConfig: {
+          ...(profileId ? { profileId } : {}),
+          chatModelId,
+          commitModelId,
+          ...(chatModelSelection ? { chatModelSelection } : {}),
+          ...(commitModelSelection ? { commitModelSelection } : {}),
+          ...(chatTeamCredentialModel ? { chatTeamCredentialModel } : {}),
+          ...(commitTeamCredentialModel ? { commitTeamCredentialModel } : {}),
+          ...(voiceCommit?.connectedServices !== undefined ? { commitConnectedServices: voiceCommit.connectedServices } : {}),
+          commitIsolation,
+          permissionIntent,
+          idleTtlSeconds,
+          initialContext,
+          initialContextMode,
+          ...(voicePolicy ? { voicePolicy } : {}),
+          verbosity,
+          ...(typeof bootstrapTimeoutMs === 'number' ? { bootstrapTimeoutMs } : {}),
+          disabledActionIds,
+          transcript: { persistenceMode, epoch },
+        },
+      };
+      args.runs.set(runId, readyRun);
 
-      await args.writeActivityMarker(runId, args.getNowMs(), { force: true }).catch(() => {});
-      return { ...startResult, ...(startedVoice.preparedInstructionsFor ? { preparedInstructionsFor: startedVoice.preparedInstructionsFor } : {}) };
+      const retained = await args.writeActivityMarker(runId, args.getNowMs(), { force: true }).then(() => true, () => false);
+      const current = args.runs.get(runId);
+      const stillRunning = current?.status === 'running'
+        && isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers });
+      if (stillRunning) {
+        args.onPublicStateUpdated?.(runId, retained && current === readyRun ? { alreadyRetained: true } : undefined);
+      }
+      const voiceReady = stillRunning && current.sessionId
+        ? { resumeHandle: current.resumeHandle ?? null, ...(voicePolicy ? { voicePolicy } : {}) }
+        : undefined;
+      return {
+        ...startResult,
+        ...(startedVoice.preparedInstructionsFor ? { preparedInstructionsFor: startedVoice.preparedInstructionsFor } : {}),
+        ...(voiceReady ? { voiceReady } : {}),
+      };
     }
 
-    let ctrl: ExecutionRunBackendController | null = null;
-    let backendStartContext!: ExecutionRunBackendStartContext;
-    const backend = args.createRuntime({
-      runId,
-      controllerOccurrenceId,
-      callId,
-      sidechainId,
-      backendId,
-      backendTarget: args.params.backendTarget,
-      permissionMode: args.params.permissionMode,
-      workspaceWrites: args.params.workspaceWrites,
-      ...(args.params.causalPermissionAuthority
-        ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
-        : {}),
-      ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
-      ...(typeof args.params.modelId === 'string' && args.params.modelId.trim().length > 0
-        ? { modelId: args.params.modelId }
-        : {}),
-      ...(args.params.modelSelection
-        ? { modelSelection: args.params.modelSelection }
-        : {}),
-      ...(args.params.teamCredentialModel
-        ? { teamCredentialModel: args.params.teamCredentialModel }
-        : {}),
-      ...(args.params.sessionConfigOptionOverrides
-        ? { sessionConfigOptionOverrides: args.params.sessionConfigOptionOverrides }
-        : {}),
-      ...(args.params.secretReferenceOverlay
-        ? { secretReferenceOverlay: args.params.secretReferenceOverlay }
-        : {}),
-      ...(initialSecretReferenceEnvironment
-        ? { secretReferenceEnvironment: initialSecretReferenceEnvironment }
-        : {}),
-      accountSettings: args.params.accountSettings ?? null,
-      ...(args.params.connectedServices !== undefined
-        ? { connectedServices: args.params.connectedServices }
-        : {}),
-      ...(args.params.connectedServicesDefaultServiceIds && args.params.connectedServicesDefaultServiceIds.length > 0
-        ? { connectedServicesDefaultServiceIds: args.params.connectedServicesDefaultServiceIds }
-        : {}),
-      start: backendStartContext = {
-        ...startParams,
-        profileId: profileId ?? undefined,
-        ...(startProfileSourceCustody
-          ? { profileSourceCustody: startProfileSourceCustody }
-          : {}),
-        observeWorkflowUsage: ({ turnId, observation }) => {
-          const current = ctrl;
-          const binding = current?.workflowObservation;
-          const inputTurn = current?.currentInputTurn;
-          if (!current || !binding || !inputTurn) return;
-          if (!inputTurn.inputIds.includes(binding.localInputId)) return;
-          if (turnId !== null && turnId !== inputTurn.turnId) return;
-          binding.usage.observe(observation);
-          const usage = binding.usage.current();
-          if (!usage) return;
-          current.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
-            current,
-            () => binding.sink.commit({
-              kind: 'usage',
-              runId,
-              localInputId: binding.localInputId,
-              usage,
-            }),
-            () => args.onPublicStateUpdated?.(runId),
-          );
-        },
-      },
-    });
-    backendBeforeControllerRegistration = backend;
-    let resolveTerminal!: () => void;
-    const terminalPromise = new Promise<void>((resolve) => {
-      resolveTerminal = resolve;
-    });
-    ctrl = {
-      kind: 'backend',
-      ...(args.profileCatalog ? { profileCatalog: args.profileCatalog } : {}),
-      ...(args.params.workflowRunId ? { workflowRunId: args.params.workflowRunId } : {}),
-      ...(args.params.workflowScope ? { workflowScope: args.params.workflowScope } : {}),
-      controllerOccurrenceId,
-      backend,
-      backendSupportsResume: false,
-      runtimeId: null,
-      buffer: '',
-      sidechainStreamBuffer: '',
-      sidechainStreamKey: '',
-      streamWriter:
-        shouldMaterializeInTranscript && args.streamedTranscriptSession && args.params.ioMode === 'streaming'
-          ? createStreamedTranscriptWriter({
-              provider: args.parentProvider,
-              session: args.streamedTranscriptSession,
-            })
-          : null,
-      cancelled: false,
-      turnCount: 0,
-      turnEpoch: 0,
-      turnInFlight: false,
-      initialInputPending: args.params.initialInput?.kind !== 'deferred_session_pending'
-        && Boolean(args.params.instructions?.trim()),
-      turnCancelReason: null,
-      turnCancelEpoch: null,
-      admittedLiveInterventions: [],
-      admittedLiveInterventionsSignal: null,
-      lastMarkerWriteAtMs: 0,
-      failureSignal: failureSignal(),
-      pendingHostBarrier: Promise.resolve(),
-      ...(args.params.workflowObservationSink && args.params.localInputId
-        ? {
-            workflowObservation: {
-              workflowRunId: args.params.workflowObservationSink.workflowRunId,
-              localInputId: args.params.localInputId,
-              sink: args.params.workflowObservationSink,
-              usage: createExactTurnUsageAccumulator(),
-            },
-          }
-        : {}),
-      terminalPromise,
-      resolveTerminal,
-    };
-    args.controllers.set(runId, ctrl);
-    registeredController = ctrl;
-    backendBeforeControllerRegistration = null;
-    const releaseOccurrence = args.registerRunOccurrence?.({ runId, sidechainId, controller: ctrl });
-    if (releaseOccurrence) ctrl.releaseSessionInputAttachment = async () => releaseOccurrence();
-    const finalizedProfilePromise = (async (): Promise<boolean> => {
-      if (!args.finalizeStartParamsForRuntime) return true;
-      const finalized = await args.finalizeStartParamsForRuntime(args.params, backend, runId);
-      if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })
-        || args.runs.get(runId)?.status !== 'running') return false;
+    if (args.finalizeStartParamsForRuntime) {
+      let finalized: ExecutionRunManagerStartParams;
+      try {
+        finalized = await args.finalizeStartParamsForRuntime(args.params, () => prepareBackendRuntime().backend, runId);
+      } catch (error) {
+        inputFinalizationFailed = true;
+        throw error;
+      }
+      const prepared = preparedBackend;
+      if ((prepared && !isExecutionRunControllerCurrent({ runId, controller: prepared.controller, controllers: args.controllers }))
+        || args.runs.get(runId)?.status !== 'running') {
+        if (prepared) await settleExecutionRunController({ runId, controller: prepared.controller, controllers: args.controllers });
+        return startResult;
+      }
       // Native adapters retain this exact start context. Only input fields may
       // change after policy, working directory and context were prepared.
       const inputPatch = { instructions: finalized.instructions, intentInput: finalized.intentInput };
       args = { ...args, params: { ...args.params, ...inputPatch } };
       Object.assign(startParams, inputPatch);
-      Object.assign(backendStartContext, inputPatch);
+      if (prepared) Object.assign(prepared.start, inputPatch);
       const current = args.runs.get(runId)!;
       args.runs.set(runId, { ...current, instructions: finalized.instructions ?? '', intentInput: finalized.intentInput });
-      ctrl.initialInputPending = args.params.initialInput?.kind !== 'deferred_session_pending'
+      if (prepared) prepared.controller.initialInputPending = args.params.initialInput?.kind !== 'deferred_session_pending'
         && Boolean(args.params.instructions?.trim());
       args.onPublicStateUpdated?.(runId);
-      await args.writeActivityMarker(runId, args.getNowMs(), { force: true });
-      if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })
-        || args.runs.get(runId)?.status !== 'running') return false;
-      return await publishStartedRun();
-    })();
-    void finalizedProfilePromise.catch(() => undefined);
+      await args.writeActivityMarker(runId, args.getNowMs(), { force: true, checkpointOnly: true });
+      if ((prepared && !isExecutionRunControllerCurrent({ runId, controller: prepared.controller, controllers: args.controllers }))
+        || args.runs.get(runId)?.status !== 'running' || !await publishStartedRun()) {
+        if (prepared) await settleExecutionRunController({ runId, controller: prepared.controller, controllers: args.controllers });
+        return startResult;
+      }
+    }
+    const { backend, controller: ctrl } = prepareBackendRuntime();
     // A lazy host runtime may have to spawn/connect to the native backend before it can
     // answer its resume capabilities. The run is already accepted and registered, so keep
     // that optional discovery inside controller-owned provisioning instead of withholding
@@ -1170,10 +1331,6 @@ async function startAdmittedExecutionRun(
       backendSupportsResume: boolean;
       backendSupportsInitialResume: boolean;
     }> | null> => {
-        if (!await finalizedProfilePromise) {
-          await settleExecutionRunController({ runId, controller: ctrl, controllers: args.controllers });
-          return null;
-        }
         const supportsInitialResume = await backend.readResumeSupport();
         const supportsResume = args.params.runClass === 'long_lived'
           ? await backend.readResumeSupport({ captureReplay: true })
@@ -1219,6 +1376,10 @@ async function startAdmittedExecutionRun(
           const readiness = await backendReadinessPromise;
           if (!readiness) return;
           const { backendSupportsResume, backendSupportsInitialResume } = readiness;
+          if (sideQuestion && !sideQuestionNativeFork) {
+            await prepareSideQuestionReplay();
+            if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) return;
+          }
           const runtimeId = await (async () => {
             const handle = args.params.retentionPolicy === 'resumable' ? (args.params.resumeHandle ?? null) : null;
             const wantsResume =
@@ -1251,20 +1412,33 @@ async function startAdmittedExecutionRun(
           }
           ctrl.runtimeId = runtimeId;
 
-          const existing = args.runs.get(runId);
-          const providerSessionId = readBackendResumableRuntimeId(ctrl, existing?.resumeHandle);
-          if (existing && args.params.retentionPolicy === 'resumable' && backendSupportsResume && providerSessionId) {
-              args.runs.set(runId, {
-                ...existing,
-                resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(args.params.backendTarget), providerSessionId },
-              });
-            void args.writeActivityMarker(runId, args.getNowMs(), { force: true }).catch(() => {});
+          const run = args.runs.get(runId);
+          if (sideQuestion && (!run || run.status !== 'running' || ctrl.cancelled)) return;
+          const providerSessionId = readBackendResumableRuntimeId(ctrl, run?.resumeHandle);
+          const resumeHandle = args.params.retentionPolicy === 'resumable' && backendSupportsResume && providerSessionId
+            ? { kind: 'provider_session.v1' as const, backendTarget: readBackendTargetRefV2(args.params.backendTarget), providerSessionId }
+            : undefined;
+          if (run && (resumeHandle || sideQuestion)) {
+            args.runs.set(runId, {
+              ...run,
+              ...(resumeHandle ? { resumeHandle } : {}),
+              ...(sideQuestion ? {
+                structuredMeta: {
+                  kind: 'side_question.v1',
+                  payload: {
+                    contextMode: nativeForkOpened ? 'native_fork' : sideQuestionReplaySeed ? 'replay' : 'none',
+                    ...run.effectiveEngine,
+                  },
+                },
+              } : {}),
+            });
+            if (resumeHandle) void args.writeActivityMarker(runId, args.getNowMs(), { force: true }).catch(() => {});
             args.onPublicStateUpdated?.(runId);
           }
-
           void args
             .executeBoundedRun({ runId, callId, sidechainId, startedAtMs, params: {
               ...startParams,
+              ...(sideQuestionReplaySeed ? { sideQuestionReplaySeed } : {}),
               ...(startProfileSourceCustody ? { profileSourceCustody: startProfileSourceCustody } : {}),
             } })
             .finally(async () => {
@@ -1272,7 +1446,7 @@ async function startAdmittedExecutionRun(
               await settleExecutionRunController({ runId, controller: ctrl, controllers: args.controllers });
             });
         } catch (e: unknown) {
-          const error = projectExecutionRunError(e, { runId });
+          const error = { ...projectExecutionRunError(e, { runId }), inputDispatch: 'not_attempted' as const };
           const message = error.message;
           const finishedAtMs = args.getNowMs();
           try {
@@ -1307,7 +1481,6 @@ async function startAdmittedExecutionRun(
       return startResult;
     }
 
-    if (args.finalizeStartParamsForRuntime && !await finalizedProfilePromise) return startResult;
     const initialInstructions = args.params.initialInput?.kind !== 'deferred_session_pending' && typeof args.params.instructions === 'string'
       ? args.params.instructions
       : '';
@@ -1326,7 +1499,7 @@ async function startAdmittedExecutionRun(
     const recordRetainedInitialPendingOutcomeUnknown = (error: unknown): void => {
       const current = args.runs.get(runId);
       if (!current) return;
-      const message = error instanceof Error ? error.message : 'Initial Session input admission outcome is unknown';
+      const message = readExecutionRunErrorMessage(error, 'Initial Session input admission outcome is unknown');
       args.runs.set(runId, {
         ...current,
         summary: message,
@@ -1673,13 +1846,16 @@ async function startAdmittedExecutionRun(
         }
       }
       await settleExecutionRunController({ runId, controller: ctrl, controllers: args.controllers });
-    } else if (backendBeforeControllerRegistration) {
+    } else if (pendingBackend.runtime) {
       try {
-        await backendBeforeControllerRegistration.dispose();
+        await pendingBackend.runtime.dispose();
       } catch {
         // best effort
       }
+    } else {
+      await args.params.projectLaunchContext?.disposeNativeOperation?.().catch(() => {});
     }
+    if (inputFinalizationFailed && args.params.runClass === 'bounded') return startResult;
     throw e;
   }
 }

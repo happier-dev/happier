@@ -80,10 +80,13 @@ const createHighlighterSpy = vi.fn(async (..._args: any[]) => ({
     }),
 }));
 
-vi.mock('shiki', () => ({
-    bundledLanguages: { ts: {}, js: {}, python: {} },
-    createHighlighter: (...args: any[]) => createHighlighterSpy(...args),
+// Shiki is the external syntax engine. The tokenizer builds its highlighter through `shiki/core`.
+vi.mock('shiki/core', () => ({
+    createBundledHighlighter: () => (...args: any[]) => createHighlighterSpy(...args),
 }));
+// The generated grammar inventory references packaged `.json.bundle` assets, which only a bundler can load; the
+// faked engine above takes no grammars.
+vi.mock('@/components/ui/code/highlighting/shiki/generatedShikiGrammarAssets', () => ({ SHIKI_LANGUAGE_ASSETS: {} }));
 
 async function flushReactAsyncWork(): Promise<void> {
     await flushHookEffects({ cycles: 10, turns: 25 });
@@ -164,6 +167,42 @@ describe('CodeBlockView (web)', () => {
         expect(JSON.stringify(tree.toJSON())).toContain('const');
     });
 
+    it('mounts a block with its tokens once the highlighter is ready, without a plain first pass', async () => {
+        // A Session switch or a recycled transcript row mounts code blocks whose language is already loaded:
+        // they draw their colors in the commit that mounts them instead of mounting plain text and redrawing.
+        const { CodeBlockView } = await import('./CodeBlockView.web');
+        const warm = await renderScreen(<CodeBlockView code={'const warm = 1;'} language={'typescript'} showCopyButton={false} />);
+        await flushReactAsyncWork();
+        await warm.unmount();
+
+        const commits: string[] = [];
+        const screen = await renderScreen(<React.Profiler id="block" onRender={(_id, phase) => { commits.push(phase); }}>
+            <CodeBlockView code={'const fresh = 2;'} language={'typescript'} showCopyButton={false} />
+        </React.Profiler>);
+        await flushReactAsyncWork();
+        const red = screen.findAllByType('Text').filter((n) => {
+            const style = n.props?.style;
+            return (Array.isArray(style) ? style.flat() : [style]).some((s: any) => s?.color === '#f00');
+        });
+        expect(red.length).toBeGreaterThan(0);
+        expect(commits).toEqual(['mount']);
+        await screen.unmount();
+    });
+
+    it('mounts each Shiki token as an inherited span, not another app text component', async () => {
+        // The block's one app Text owns typography, scaling and selectability; a token only paints its color.
+        const { CodeBlockView } = await import('./CodeBlockView.web');
+        const code = Array.from({ length: 6 }, (_, index) => `const line${index} = ${index};`).join('\n');
+        const screen = await renderScreen(<CodeBlockView code={code} language={'typescript'} showHeaderRow={false} />);
+        await flushReactAsyncWork();
+        const tokens = screen.findAllByType('Text').filter((n) => (Array.isArray(n.props?.style) ? n.props.style.flat() : [n.props?.style])
+            .some((s: any) => s?.color === '#f00'));
+        expect(tokens).toHaveLength(6);
+        expect(tokens.every((token) => token.props.selectable === undefined)).toBe(true);
+        expect(screen.tree.root.findAll((n) => (n.type as { render?: { name?: string } } | null)?.render?.name === 'AppText')).toHaveLength(1);
+        await screen.unmount();
+    });
+
     it('does not invoke Shiki when highlighting is off', async () => {
         storage.setState({ settings: { ...storage.getState().settings, filesDiffSyntaxHighlightingMode: 'off' } });
         createHighlighterSpy.mockClear();
@@ -193,5 +232,7 @@ describe('CodeBlockView (web)', () => {
         const style = ([] as any[]).concat(unit!.props.style).flat();
         expect(style.some((entry: any) => entry?.display === 'inline-block')).toBe(true);
         expect(JSON.stringify(screen.tree.toJSON())).toContain('127.0.0.1');
+        // Each word is a span of the block's one app Text, not an app text component per word.
+        expect(screen.tree.root.findAll((n) => (n.type as { render?: { name?: string } } | null)?.render?.name === 'AppText')).toHaveLength(1);
     });
 });

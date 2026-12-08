@@ -4,9 +4,14 @@ import type {
 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveMachineRetentionNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { describeRetention as describeSharedRetention, formatRetentionDuration as formatSharedRetentionDuration,
+  type ManagedDurationLabels } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { type ProviderPrice } from './managedMachineDisplay';
+import { formatPriceUnit, formatProviderAmount } from '@/components/ui/presentation/providerCostPresentation';
 
 /**
  * Words and choices for the one Keep it / wake control (plans 51/52). Policy resolution stays in the
@@ -39,14 +44,13 @@ export function retentionParking(supportedIntents: Parameters<typeof resolveMach
   return resolveMachineRetentionNativeIntentV1('stop', supportedIntents) === 'suspend' ? 'suspend' : 'stop';
 }
 
+function durationLabels(): ManagedDurationLabels {
+  return { days: count => t('managedRetention.days', { count }), hours: count => t('managedRetention.hours', { count }),
+    minutes: count => t('managedRetention.minutes', { count }) };
+}
+
 export function formatRetentionDuration(ms: number): string {
-  if (ms >= DAY_MS && ms % DAY_MS === 0)
-    return t('managedRetention.days', { count: ms / DAY_MS });
-  if (ms >= HOUR_MS && ms % HOUR_MS === 0)
-    return t('managedRetention.hours', { count: ms / HOUR_MS });
-  return t('managedRetention.minutes', {
-    count: Math.max(1, Math.round(ms / MINUTE_MS)),
-  });
+  return formatSharedRetentionDuration(ms, durationLabels());
 }
 
 export function describeRetention(
@@ -54,28 +58,16 @@ export function describeRetention(
   formatTime: (at: number) => string = formatAsOfTime,
   parking: RetentionParking = 'stop',
 ): string {
-  switch (retention.kind) {
-    case 'until-delete':
-      return t('managedRetention.untilDelete');
-    case 'unused': {
-      const duration = formatRetentionDuration(retention.afterMs);
-      return retention.effect === 'delete'
-        ? t('managedRetention.deleteAfterUnused', { duration })
-        : parking === 'suspend'
-          ? t('managedRetention.suspendAfterUnused', { duration })
-          : t('managedRetention.stopAfterUnused', { duration });
-    }
-    case 'deadline': {
-      const time = formatTime(retention.at);
-      return retention.effect === 'delete'
-        ? t('managedRetention.deleteAt', { time })
-        : parking === 'suspend'
-          ? t('managedRetention.suspendAt', { time })
-          : t('managedRetention.stopAt', { time });
-    }
-  }
+  return describeSharedRetention(retention, { formatTime, parking, durationLabels: durationLabels(), labels: {
+    untilDelete: t('managedRetention.untilDelete'),
+    deleteAfterUnused: duration => t('managedRetention.deleteAfterUnused', { duration }),
+    stopAfterUnused: duration => t('managedRetention.stopAfterUnused', { duration }),
+    suspendAfterUnused: duration => t('managedRetention.suspendAfterUnused', { duration }),
+    deleteAt: time => t('managedRetention.deleteAt', { time }), stopAt: time => t('managedRetention.stopAt', { time }),
+    suspendAt: time => t('managedRetention.suspendAt', { time }),
+  } });
 }
-/** The descriptor facts a consequence depends on: where it runs, whether stopped bills, and who bills. */
+/** stoppedBilling describes compute. Retained storage can still bill independently of that fact. */
 export type RetentionConsequenceFacts = Readonly<{
   location: 'local' | 'cloud' | 'unknown';
   stoppedBilling: 'billed' | 'not-billed' | 'unknown';
@@ -85,7 +77,23 @@ export type RetentionConsequenceFacts = Readonly<{
   parking?: RetentionParking;
   /** The resource kind ("Sandbox"), for "Cua pauses this sandbox". */
   kind?: string;
+  /** What the provider bills for storage it keeps while stopped; said as a short rate, never its label. */
+  storageCharges?: readonly ProviderPrice[];
 }>;
+
+/**
+ * The stopped storage rate as a short value ("$0.08 per GB-month"): the provider's labels are prose for its own
+ * pricing page, not a receipt. Several charges in one unit read as "from" the lowest; otherwise the first.
+ */
+function describeStoppedStorageRate(charges: readonly ProviderPrice[] | undefined): string | null {
+  const first = charges?.[0];
+  if (!first) return null;
+  const say = (price: ProviderPrice) => `${formatProviderAmount(price)} ${formatPriceUnit(price.unit)}`;
+  if (!charges.every(price => price.unit === first.unit && price.currency === first.currency)) return say(first);
+  const lowest = charges.reduce((low, price) => Number(price.amount) < Number(low.amount) ? price : low, first);
+  return charges.some(price => Number(price.amount) !== Number(lowest.amount))
+    ? t('managedRetention.storageFrom', { rate: say(lowest) }) : say(lowest);
+}
 
 /**
  * What the chosen Keep rule means for the machine and its bill, said once under the choices. The
@@ -122,10 +130,13 @@ export function describeRetentionConsequence(
       return t('managedRetention.consequence.stopBilled', {
         provider: facts.provider,
       });
-    case 'not-billed':
-      return t('managedRetention.consequence.stopNotBilled', {
-        provider: facts.provider,
-      });
+    case 'not-billed': {
+      // The one statement of the stopped cost: with its storage rate when the provider declares one.
+      const rate = describeStoppedStorageRate(facts.storageCharges);
+      return rate
+        ? t('managedRetention.consequence.stopNotBilledStorage', { provider: facts.provider, rate })
+        : t('managedRetention.consequence.stopNotBilled', { provider: facts.provider });
+    }
     case 'unknown':
       return t('managedRetention.consequence.stopUnknown', {
         provider: facts.provider,
@@ -133,13 +144,50 @@ export function describeRetentionConsequence(
   }
 }
 
+/**
+ * What a creation's end choice (Keep, Stop or Delete when its Session is archived or its task finishes) means for
+ * the bill, beside the choice (T3 R3). Keep and Stop are the same consequences the retention rule says; Delete
+ * happens at that end, so it says "then" rather than a duration. Amounts appear only when the provider declares them.
+ */
+export function describeArchiveChoiceConsequence(choice: 'keep' | 'stop' | 'delete', facts: RetentionConsequenceFacts): string {
+  if (choice === 'delete')
+    return facts.location === 'local' ? t('managedRetention.consequence.deleteOnEnd') : t('managedRetention.consequence.deleteOnEndBilled');
+  return describeRetentionConsequence(choice === 'keep' ? { kind: 'until-delete' }
+    : { kind: 'unused', afterMs: DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, effect: 'stop' }, facts);
+}
+
+/**
+ * Whether Keep it offers "Start it for new messages and runs" beside this rule (58d §D4): only beside a rule
+ * that stops the machine. Always on never stops, and a deleted machine has nothing to start; the stored
+ * wake choice is kept either way, so changing the rule back shows it as it was.
+ */
+export function keepOffersWake(retention: RetentionV1): boolean {
+  return retention.kind !== 'until-delete' && isMachineRetainedWakeEligibleV1(retention);
+}
+
+/**
+ * What Always on and a start cost, in the provider's own rates (lab af-config K): its published monthly
+ * rate when it has one, else its running rate. An hourly rate is never multiplied into a month.
+ */
+export function describeKeepCosts(prices: readonly ProviderPrice[] | undefined): Readonly<{ alwaysOn?: string; starting?: string }> {
+  const running = prices?.[0];
+  if (!running) return {};
+  const rate = `${formatProviderAmount(running)} ${formatPriceUnit(running.unit)}`;
+  // The same line item's monthly rate (a storage charge's month is not the machine's).
+  const monthly = prices.find(price => price.unit === 'month' && JSON.stringify(price.label) === JSON.stringify(running.label));
+  return {
+    alwaysOn: monthly && monthly !== running ? t('managedRetention.aboutMonthly', { amount: formatProviderAmount(monthly) }) : rate,
+    starting: t('managedRetention.startingBills', { price: rate }),
+  };
+}
+
 /** The one-line summary a closed row shows: "Stop after 1 h unused · wakes". */
 export function describeRetentionPolicy(
   policy: MachineRetentionPolicyV1,
 ): string {
   const label = describeRetention(policy.retention);
-  return isMachineRetainedWakeEligibleV1(policy.retention) && policy.wakeOnAcceptedMessage
-    ? `${label} · ${t('managedRetention.wakes')}`
+  return keepOffersWake(policy.retention) && policy.wakeOnAcceptedMessage
+    ? joinHappierFacts(label, t('managedRetention.wakes'))
     : label;
 }
 
@@ -148,8 +196,8 @@ export function describeDefaultPolicy(
   policy: MachineRetentionPolicyV1,
 ): string {
   const label = describeRetention(policy.retention);
-  if (!isMachineRetainedWakeEligibleV1(policy.retention)) return label;
-  return `${label} · ${policy.wakeOnAcceptedMessage ? t('managedRetention.wakeOn') : t('managedRetention.wakeOff')}`;
+  if (!keepOffersWake(policy.retention)) return label;
+  return joinHappierFacts(label, policy.wakeOnAcceptedMessage ? t('managedRetention.wakeOn') : t('managedRetention.wakeOff'));
 }
 
 export type RetentionChoice = Readonly<{

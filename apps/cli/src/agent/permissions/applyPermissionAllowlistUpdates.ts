@@ -1,3 +1,6 @@
+import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
+import { isSessionPermissionShellToolName } from '@happier-dev/protocol/runtime/permissionIntentV1';
+
 type UnknownRecord = Record<string, unknown>;
 
 function asRecord(value: unknown): UnknownRecord | null {
@@ -64,16 +67,18 @@ export function applyAllowedToolsToAllowlist(allowedIdentifiers: Set<string>, al
   }
 }
 
-export function seedAllowlistFromCompletedRequests(allowedIdentifiers: Set<string>, completedRequests: unknown): void {
-  const rec = asRecord(completedRequests);
-  if (!rec) return;
-
-  for (const value of Object.values(rec)) {
-    const entry = asRecord(value);
-    if (!entry) continue;
-    if (entry.status !== 'approved') continue;
-
-    applyUpdatedPermissionsToAllowlist(allowedIdentifiers, entry.updatedPermissions);
-    applyAllowedToolsToAllowlist(allowedIdentifiers, entry.allowedTools ?? entry.allowTools);
+/** Restore a completed request after the handler has validated its approval authority. */
+export function applyCompletedRequestApprovalsToAllowlist(allowedIdentifiers: Set<string>, entry: UnknownRecord): void {
+  // Older providers could save a whole-tool approval when the request omitted its command.
+  const commandlessShell = typeof entry.tool === 'string'
+    && isSessionPermissionShellToolName(entry.tool)
+    && extractShellCommand(entry.arguments) === null;
+  const restored = commandlessShell ? new Set<string>() : allowedIdentifiers;
+  applyUpdatedPermissionsToAllowlist(restored, entry.updatedPermissions);
+  applyAllowedToolsToAllowlist(restored, entry.allowedTools ?? entry.allowTools);
+  if (commandlessShell) {
+    for (const identifier of restored) {
+      if (!isSessionPermissionShellToolName(identifier)) allowedIdentifiers.add(identifier);
+    }
   }
 }

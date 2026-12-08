@@ -1,7 +1,9 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { AgentIdV1Schema } from '../agents/agentIdV1.js';
+import { MultiProviderPoolSwitchV1Schema, type MultiProviderPoolSwitchV1 } from '../connect/multiProviderPoolV1.js';
+import { SessionModelRefSchema } from '../providers/selection/schemas.js';
 
 /**
  * Transition divider contract — the ONLY transition history artifact.
@@ -17,13 +19,13 @@ import { AgentIdV1Schema } from '../agents/agentIdV1.js';
  * prose; the sidecar survives its `.passthrough()` untouched. A new reader
  * recognizes the sidecar through {@link readSessionAgentTransitionDividerV1}.
  *
- * This module intentionally imports nothing but `zod` so the transcript record
- * schema, the attention resolvers, and the transition coordinator can all depend
- * on one owner without an import cycle.
+ * Transcript readers and the transition coordinator depend on this shared owner
+ * for reserved divider identity.
  */
 
 /** Sidecar key carried on the passthrough `type:'message'` agent-event arm. */
 export const SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY = 'sessionAgentTransitionV1';
+export const MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY = 'multiProviderPoolSwitchV1';
 
 /**
  * Prose stored on the divider row. It exists only so a reader that does not
@@ -31,6 +33,7 @@ export const SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY = 'sessionAgentTransit
  * localized copy from the sidecar instead, so this string is not a UI oracle.
  */
 export const SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE = 'Continued with another Agent.';
+export const SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE = 'Continued with a different model route.';
 
 /**
  * Reserved local-ID namespace for the divider. Every generic client-facing
@@ -87,6 +90,21 @@ export const SessionAgentTransitionDividerV1Schema = lazyZodSchema(() => z.stric
     returningAgentLastSeenSeqInclusive: z.optional(z.number().check(z.int(), z.nonnegative())),
   }));
 export type SessionAgentTransitionDividerV1 = z.infer<typeof SessionAgentTransitionDividerV1Schema>;
+
+/** A new route within the same Agent runtime lineage carries no context bounds. */
+export const SessionRouteModelTransitionDividerV2Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(2),
+  kind: z.literal('route_model'),
+  agentId: AgentIdV1Schema,
+  from: SessionModelRefSchema,
+  to: SessionModelRefSchema,
+}));
+export type SessionRouteModelTransitionDividerV2 = z.infer<typeof SessionRouteModelTransitionDividerV2Schema>;
+export type SessionTransitionDivider = SessionAgentTransitionDividerV1 | SessionRouteModelTransitionDividerV2;
+const SessionTransitionDividerSchema = lazyZodSchema(() => z.discriminatedUnion('v', [
+  SessionAgentTransitionDividerV1Schema,
+  SessionRouteModelTransitionDividerV2Schema,
+]));
 
 /**
  * True only when two dividers describe the exact same handoff boundary.
@@ -158,9 +176,9 @@ export function isSessionAgentTransitionDividerLocalId(localId: unknown): boolea
  * resolvers, the separator renderer, historical attribution, and the bounded
  * context pass all use THIS function — none of them re-implement either check.
  */
-export function readSessionAgentTransitionDividerV1(
+export function readSessionTransitionDivider(
   row: Readonly<{ localId: unknown; event: unknown }>,
-): SessionAgentTransitionDividerV1 | null {
+): SessionTransitionDivider | null {
   if (!isSessionAgentTransitionDividerLocalId(row?.localId)) return null;
   const value = row.event;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -168,7 +186,25 @@ export function readSessionAgentTransitionDividerV1(
   if (record.type !== 'message') return null;
   const sidecar = record[SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY];
   if (sidecar === undefined) return null;
-  const parsed = SessionAgentTransitionDividerV1Schema.safeParse(sidecar);
+  const parsed = SessionTransitionDividerSchema.safeParse(sidecar);
+  return parsed.success ? parsed.data : null;
+}
+
+/** Context replay uses only cross-Agent handoffs. */
+export function readSessionAgentTransitionDividerV1(
+  row: Readonly<{ localId: unknown; event: unknown }>,
+): SessionAgentTransitionDividerV1 | null {
+  const divider = readSessionTransitionDivider(row);
+  return divider?.v === 1 ? divider : null;
+}
+
+export function readMultiProviderPoolSwitchV1(
+  row: Readonly<{ localId: unknown; event: unknown }>,
+): MultiProviderPoolSwitchV1 | null {
+  if (!readSessionAgentTransitionDividerV1(row)) return null;
+  const parsed = MultiProviderPoolSwitchV1Schema.safeParse(
+    (row.event as Record<string, unknown>)[MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY],
+  );
   return parsed.success ? parsed.data : null;
 }
 

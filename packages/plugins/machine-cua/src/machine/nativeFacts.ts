@@ -1,13 +1,13 @@
 import * as z from 'zod/mini';
 import type { MachineProvisionerCheckResultV1, MachineProvisionerOptionsResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import type { CuaNativeClient, CuaNativeOutcome } from './nativeClient.js';
+import { CUA_PREPARATION_HOME, type CuaNativeClient, type CuaNativeOutcome } from './nativeClient.js';
 import { CuaLocalOptionsQueryV1Schema, CuaNativeImageRefSchema, type CuaLocalLaunchV1, type CuaLocalOptionsQueryV1 } from './schemas.js';
+import { machinePresentationLabel } from '../ui/translations.js';
 
 // Immutable read contract: trycua/cua@2bce4442c107fc34c45b374b29a35d09f630fd83,
 // cua-cli/src/lib.rs RuntimeCmd::Doctor / ImagesCmd::Ls, catalog.rs row(),
 // cua-vmm/src/auto.rs DoctorReport, and libs/images/sandbox-images.json.
 // No setup/start/download or cloud command is part of these reads.
-const vendorSource = 'https://raw.githubusercontent.com/trycua/cua/2bce4442c107fc34c45b374b29a35d09f630fd83';
 const arch = z.enum(['amd64', 'arm64']);
 const digest = z.string().check(z.regex(/^sha256:[a-f0-9]{64}$/u));
 const version = z.optional(z.nullable(z.string()));
@@ -17,6 +17,7 @@ const doctorSchema = z.object({
     backends: z.array(z.object({ backend: z.string(), ready: z.boolean(), provisionable: z.boolean() })),
     qemu: z.object({ version }),
     container: z.object({ reachable: z.boolean(), gvisor: z.boolean(), runtimes: z.array(z.string()) }),
+    vz: z.optional(z.nullable(z.object({ gateway: z.optional(z.nullable(z.string())) }))),
 });
 // Qualified OCI references only: never disclose native endpoint URLs, userinfo,
 // query strings, commands or arbitrary diagnostic text as an image choice.
@@ -33,6 +34,7 @@ type UnknownReason = Extract<CuaNativeOutcome<unknown>, { kind: 'unknown' }>['re
 export type CuaNativeFact<T> = Readonly<{ kind: 'known'; value: T }> | Readonly<{ kind: 'unknown'; reason: UnknownReason }>;
 export type CuaNativeRuntimeFact = Readonly<{
     id: CuaLocalLaunchV1['runtimeId']; ready: boolean; provisionable: boolean; version?: string;
+    unavailableReason?: typeof qemuGatewayUnavailable;
 }>;
 export type CuaNativeDoctorFacts = Readonly<{
     host: z.infer<typeof doctorSchema>['host']; runtimes: readonly CuaNativeRuntimeFact[];
@@ -46,6 +48,11 @@ export type CuaNativeImageFacts = Readonly<{
 
 function known<T>(value: T): CuaNativeFact<T> { return { kind: 'known', value }; }
 function unknown(reason: UnknownReason): Readonly<{ kind: 'unknown'; reason: UnknownReason }> { return { kind: 'unknown', reason }; }
+const qemuGatewayUnavailable = {
+    code: 'cua_qemu_gateway_unavailable',
+    status: 'Cua QEMU needs the cua-netgw network gateway',
+} as const;
+
 function runtimeVersion(value: string | null | undefined) {
     // QEMU prints a whole --version line. Export the numeric version only,
     // never paths, environment values or other native free-form output.
@@ -62,8 +69,13 @@ function projectDoctor(value: unknown): CuaNativeFact<CuaNativeDoctorFacts> {
     const managed = backend('managed');
     const containerReady = container?.ready === true && report.container.reachable;
     const qemuVersion = runtimeVersion(report.qemu.version);
+    // Cua 0.27.5's macOS doctor uses netgw::bin() for vz.gateway, the same
+    // executable lookup that secure QEMU creation uses. QEMU's own ready bit
+    // only checks the QEMU tools. The gateway path stays private.
+    const qemuNeedsGateway = qemu?.ready === true && report.host.os === 'macos' && !report.vz?.gateway;
     return known({ host: report.host, runtimes: [
-        { id: 'qemu', ready: qemu?.ready === true, provisionable: qemu?.provisionable === true,
+        { id: 'qemu', ready: qemu?.ready === true && !qemuNeedsGateway, provisionable: qemu?.provisionable === true,
+            ...(qemuNeedsGateway ? { unavailableReason: qemuGatewayUnavailable } : {}),
             ...(qemuVersion ? { version: qemuVersion } : {}) },
         { id: 'runc', ready: containerReady, provisionable: false },
         { id: 'gvisor', ready: (containerReady && report.container.gvisor && report.container.runtimes.includes('runsc')) || managed?.ready === true,
@@ -111,55 +123,77 @@ export function createCuaNativeFacts(native: CuaNativeClient) {
         return result.kind === 'success' ? projectImages(result.value) : unknown(result.reason);
     }
     return {
-        async read(signal?: AbortSignal) {
-            const [doctor, images] = await Promise.all([readDoctor(signal), readImages(signal)]);
-            return { doctor, images,
-                // Doctor/catalog do not report the installed Cua CLI version,
-                // free CPU/RAM/disk, capture qualification or billing amounts.
-                nativeVersion: unknown('not_reported'), headroom: unknown('not_reported'),
-                capture: unknown('not_reported'), prices: unknown('not_reported'),
-                license: { component: 'cua-spacesd', license: 'FSL-1.1-MIT',
-                    source: `${vendorSource}/libs/cua-spacesd/LICENSE`, qualification: 'unqualified' as const },
-            };
-        },
         async check(signal?: AbortSignal): Promise<MachineProvisionerCheckResultV1> {
             const doctor = await readDoctor(signal);
             if (doctor.kind === 'unknown') return { available: false, code: 'native_facts_unknown' };
-            return doctor.value.runtimes.some((runtime) => runtime.ready)
-                ? { available: true } : { available: false, code: 'native_runtime_unavailable' };
+            if (doctor.value.runtimes.some(runtime => runtime.ready)) return { available: true };
+            const reason = doctor.value.runtimes.find(runtime => runtime.unavailableReason)?.unavailableReason;
+            return { available: false, ...(reason ?? { code: 'native_runtime_unavailable' }) };
         },
         async options(signal?: AbortSignal, input: CuaLocalOptionsQueryV1 = {}, localId: 'local-sandbox' | 'local-space' = 'local-sandbox'): Promise<MachineProvisionerOptionsResultV1> {
             const selectors = CuaLocalOptionsQueryV1Schema.parse(input);
             const [doctor, images] = await Promise.all([readDoctor(signal), readImages(signal)]);
-            if (doctor.kind === 'unknown' || images.kind === 'unknown') return { choices: [] };
+            const dimensions: MachineProvisionerOptionsResultV1['dimensions'] = { size: [], image: [], location: [], network: [], duration: [] };
+            if (doctor.kind === 'unknown' || images.kind === 'unknown') return { dimensions };
             const nativeArch = doctor.value.host.arch === 'x86_64' ? 'amd64' : 'arm64';
-            // One native choice owner serves both local leaves. The catalog has
-            // no CPU/RAM presets: complete launches require reviewed selectors.
-            return { choices: images.value.flatMap((image) => image.runtimeIds
-                .filter((runtime) => (!selectors.runtimeId || runtime === selectors.runtimeId)
-                    && (!selectors.imageId || selectors.imageId === image.imageId))
-                .map((runtimeId) => {
-                    const disk = image.disk.kind === 'known' ? image.disk.value.find((value) => value.arch === nativeArch)?.bytes : undefined;
-                    const size = selectors.size;
-                    // The native disk follows the image unless a Space on QEMU is given its own.
-                    const diskBytes = size ? size.diskBytes ?? disk : undefined;
-                    const sizing = !size || (size.memoryBytes % 1024 ** 2 === 0 && diskBytes !== undefined
-                        && (localId === 'local-space' && runtimeId === 'qemu'
-                            ? diskBytes % 1024 ** 3 === 0 && diskBytes / 1024 ** 3 <= 4_294_967_295
-                            : diskBytes === disk));
-                    // Native gVisor readiness does not qualify Happier bootstrap:
-                    // no detached guest-daemon carrier is implemented for it yet.
-                    // Keep its facts visible, but never offer an unusable allocation.
-                    const available = runtimeId !== 'gvisor' && image.spacesd && image.os !== 'windows' && image.architectures.includes(nativeArch)
-                        && doctor.value.runtimes.some((value) => value.id === runtimeId && value.ready) && sizing;
-                    return { id: `${runtimeId}:${image.imageId}`, title: `${image.imageId} (${runtimeId})`, available,
-                        nativeFacts: { image: { id: image.imageId, title: image.imageId },
-                            location: { id: runtimeId, title: runtimeId },
-                            ...(size ? { size: { id: `${size.cpu}:${size.memoryBytes}:${size.diskBytes ?? 'image'}`, title: `${size.cpu} CPU`,
-                                cpuCores: size.cpu, memoryBytes: size.memoryBytes, ...(diskBytes === undefined ? {} : { diskBytes }) } } : {}) },
-                        ...(size && available && diskBytes !== undefined ? { launch: { on: 'local' as const, runtimeId, imageId: image.imageId,
-                            size: { cpu: size.cpu, memoryBytes: size.memoryBytes, diskBytes } } } : {}) };
-                })) };
+            const size = selectors.size;
+            const sizeIdentity = size ? { id: `${size.cpu}:${size.memoryBytes}:${size.diskBytes ?? 'image'}`, title: machinePresentationLabel('customSize') } : undefined;
+            const selectedImages = images.value.filter(image => !selectors.imageId || selectors.imageId === image.imageId);
+            const runtimes = [...new Set(selectedImages.flatMap(image => image.runtimeIds))]
+                .filter(runtimeId => !selectors.runtimeId || runtimeId === selectors.runtimeId);
+            const diskFor = (image: CuaNativeImageFacts) => image.disk.kind === 'known'
+                ? image.disk.value.find(value => value.arch === nativeArch)?.bytes : undefined;
+            function sizing(image: CuaNativeImageFacts, runtimeId: CuaLocalLaunchV1['runtimeId']) {
+                if (!size) return true;
+                const disk = diskFor(image), diskBytes = size.diskBytes ?? disk;
+                // QEMU grow_to never shrinks (cua@2bce4442 qemu/img.rs).
+                // A Space can grow only from a known image minimum.
+                return diskBytes !== undefined && (localId === 'local-space' && runtimeId === 'qemu'
+                    ? disk !== undefined && diskBytes >= disk && diskBytes % 1024 ** 3 === 0 && diskBytes / 1024 ** 3 <= 4_294_967_295
+                    : diskBytes === disk);
+            }
+            return {
+                ...(size ? { base: { launch: { on: 'local' } } } : {}),
+                dimensions: {
+                    ...dimensions,
+                    size: size && sizeIdentity ? [{ ...sizeIdentity,
+                        assignments: [{ path: 'size.cpu', value: size.cpu }, { path: 'size.memoryBytes', value: size.memoryBytes },
+                            ...(size.diskBytes === undefined ? [] : [{ path: 'size.diskBytes', value: size.diskBytes }])],
+                        available: size.memoryBytes % 1024 ** 2 === 0,
+                        nativeFacts: { size: { ...sizeIdentity, cpuCores: size.cpu, memoryBytes: size.memoryBytes,
+                            ...(size.diskBytes === undefined ? {} : { diskBytes: size.diskBytes }) } },
+                    }] : [],
+                    image: selectedImages.map(image => {
+                        const diskBytes = diskFor(image);
+                        return { id: image.imageId, title: image.imageId,
+                            guestPlatform: image.os === 'macos' ? 'darwin' as const : image.os,
+                            assignments: [{ path: 'imageId', value: image.imageId },
+                                ...(size && size.diskBytes === undefined && diskBytes !== undefined ? [{ path: 'size.diskBytes', value: diskBytes }] : [])],
+                            available: image.spacesd && image.os !== 'windows' && image.architectures.includes(nativeArch),
+                            nativeFacts: { image: { id: image.imageId, title: image.imageId },
+                                ...(image.os === 'linux' && image.architectures.includes(nativeArch) ? {
+                                    preparationGuest: { target: { os: 'linux' as const, arch: nativeArch === 'amd64' ? 'x64' as const : 'arm64' as const },
+                                        remoteHomeDir: CUA_PREPARATION_HOME },
+                                } : {}),
+                                ...(sizeIdentity && size?.diskBytes === undefined && diskBytes !== undefined
+                                    ? { size: { ...sizeIdentity, diskBytes } } : {}) },
+                        };
+                    }),
+                    location: runtimes.map(runtimeId => {
+                        const runtime = doctor.value.runtimes.find(value => value.id === runtimeId);
+                        return { id: runtimeId, title: runtimeId,
+                            assignments: [{ path: 'runtimeId', value: runtimeId }],
+                            // Native readiness cannot qualify a missing detached guest-daemon carrier.
+                            available: runtimeId !== 'gvisor' && runtime?.ready === true,
+                            ...(runtime?.unavailableReason ? { unavailableReason: runtime.unavailableReason } : {}),
+                            nativeFacts: { location: { id: runtimeId, title: runtimeId } },
+                        };
+                    }),
+                },
+                constraints: runtimes.map(runtimeId => ({ when: { dimension: 'location' as const, optionIds: [runtimeId] },
+                    requires: { dimension: 'image' as const, optionIds: selectedImages.filter(image => image.runtimeIds.includes(runtimeId)
+                        && sizing(image, runtimeId)).map(image => image.imageId) } })),
+            };
         },
     };
 }

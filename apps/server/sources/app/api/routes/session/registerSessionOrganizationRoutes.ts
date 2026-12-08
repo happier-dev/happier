@@ -1,16 +1,19 @@
 import { AnyClientUpgradeRequiredV1Schema, CLIENT_UPGRADE_REQUIRED_ERROR_CODE, CLIENT_UPGRADE_REQUIRED_HTTP_STATUS } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { SESSION_ORGANIZATION_CURRENT_PROJECTION_VERSION, SESSION_ORGANIZATION_LEGACY_MAX_ATTENTION_STANDINGS } from '@happier-dev/protocol/sessions/organization/constants';
-import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelRequestSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsRequestSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationRequestSchema, ReorderSessionOrganizationResponseSchema, SetSessionFolderAssignmentRequestSchema, SetSessionFolderAssignmentResponseSchema, SetSessionPinRequestSchema, SetSessionPinResponseSchema, SetSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema, UpsertSessionOrganizationLabelRequestSchema, UpsertSessionOrganizationLabelResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
-import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
-import { SetSessionAttentionStandingRequestSchema, SetSessionAttentionStandingResponseSchema } from '@happier-dev/protocol/sessions/organization/standings';
+import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelRequestSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsRequestSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationRequestSchema, ReorderSessionOrganizationResponseSchema, SetSessionFolderAssignmentRequestSchema, SetSessionFolderAssignmentResponseSchema, SetSessionPinRequestSchema, SetSessionPinResponseSchema, MutateSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema, UpsertSessionOrganizationLabelRequestSchema, UpsertSessionOrganizationLabelResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema, sessionOrganizationSnapshotRequestFromQueryV1 } from '@happier-dev/protocol/sessions/organization/snapshot';
+import { SetWorkflowFolderAssignmentResponseV1Schema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { SESSION_ATTENTION_CHANGED, SetSessionAttentionStandingRequestSchema, SetSessionAttentionStandingResponseSchema } from '@happier-dev/protocol/sessions/organization/standings';
+import { SetSessionAppearanceRequestSchema, SetSessionAppearanceResponseSchema } from '@happier-dev/protocol/sessions/organization/appearances';
 import { z } from "zod/mini";
+import { ResourceSpaceMembershipMutationV1Schema, ResourceSpaceMembershipMutationResultV1Schema, ResourceSpaceMembershipQueryV1Schema, ResourceSpaceMembershipQueryResultV1Schema } from '@happier-dev/protocol/collections/spaces/resourceSpaceMembershipV1';
+import { mutateResourceSpaceMembership } from '@/app/session/organization/organizationMutations';
+import { fetchResourceSpaceMemberships } from '@/app/session/organization/organizationQueries';
 
 import { enforceCurrentAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
-import {
-    canAccessSyncedSessionForOrganization,
-    canAccessVisibleUnarchivedSessionForOrganization,
-} from "@/app/session/organization/access";
+import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
+import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import {
     deleteSessionOrganizationFolder,
     deleteSessionOrganizationLabel,
@@ -18,7 +21,9 @@ import {
     importLegacySessionOrganization,
     moveSessionFolderAssignments,
     setSessionAttentionStanding,
+    setSessionAppearance,
     setSessionFolderAssignment,
+    setWorkflowFolderAssignment,
     setSessionPin,
     setSessionTagAssignments,
     upsertSessionOrganizationLabel,
@@ -42,75 +47,39 @@ const tagIdParamsSchema = z.object({
     tagId: z.string().check(z.minLength(1)),
 });
 
-function parseOptionalBoolean(value: unknown): boolean | undefined {
-    if (value === true || value === "true" || value === "1") return true;
-    if (value === false || value === "false" || value === "0") return false;
-    return undefined;
-}
-
-function parseDelimitedQueryList(value: unknown): string[] | undefined {
-    if (typeof value !== "string") return undefined;
-    const values = value
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter((entry) => entry.length > 0);
-    return values.length > 0 ? Array.from(new Set(values)) : undefined;
-}
-
-function parseOrderScopesQuery(value: unknown): unknown[] | undefined {
-    if (typeof value !== "string") return undefined;
-    try {
-        const parsed = JSON.parse(value);
-        return Array.isArray(parsed) ? parsed : [{}];
-    } catch {
-        return [{}];
-    }
-}
-
-function buildSnapshotRequestFromQuery(query: unknown) {
-    const record = query && typeof query === "object" ? query as Record<string, unknown> : {};
-    const orderScopes = parseOrderScopesQuery(record.orderScopes);
-    return {
-        ...(record.projectionVersion !== undefined
-            ? { projectionVersion: record.projectionVersion === String(SESSION_ORGANIZATION_CURRENT_PROJECTION_VERSION)
-                ? SESSION_ORGANIZATION_CURRENT_PROJECTION_VERSION : record.projectionVersion }
-            : {}),
-        ...(parseOptionalBoolean(record.includeFolders) !== undefined ? { includeFolders: parseOptionalBoolean(record.includeFolders) } : {}),
-        ...(parseOptionalBoolean(record.includeTags) !== undefined ? { includeTags: parseOptionalBoolean(record.includeTags) } : {}),
-        ...(parseOptionalBoolean(record.includeLabels) !== undefined ? { includeLabels: parseOptionalBoolean(record.includeLabels) } : {}),
-        ...(parseOptionalBoolean(record.includeAllFolderAssignments) !== undefined
-            ? { includeAllFolderAssignments: parseOptionalBoolean(record.includeAllFolderAssignments) }
-            : {}),
-        ...(parseOptionalBoolean(record.includeAllTagAssignments) !== undefined
-            ? { includeAllTagAssignments: parseOptionalBoolean(record.includeAllTagAssignments) }
-            : {}),
-        ...(parseOptionalBoolean(record.includeAttentionStandings) !== undefined
-            ? { includeAttentionStandings: parseOptionalBoolean(record.includeAttentionStandings) }
-            : {}),
-        ...(parseOptionalBoolean(record.includeAttentionReminderTimes) !== undefined
-            ? { includeAttentionReminderTimes: parseOptionalBoolean(record.includeAttentionReminderTimes) }
-            : {}),
-        ...(parseDelimitedQueryList(record.assignmentSessionIds) ? { assignmentSessionIds: parseDelimitedQueryList(record.assignmentSessionIds) } : {}),
-        ...(parseDelimitedQueryList(record.folderIds) ? { folderIds: parseDelimitedQueryList(record.folderIds) } : {}),
-        ...(parseDelimitedQueryList(record.tagIds) ? { tagIds: parseDelimitedQueryList(record.tagIds) } : {}),
-        ...(orderScopes ? { orderScopes } : {}),
-    };
-}
-
 export function registerSessionOrganizationRoutes(app: Fastify) {
+    app.post('/v2/session-organization/resource-space-memberships', {
+        preHandler: app.authenticate,
+        schema: { body: ResourceSpaceMembershipMutationV1Schema,
+            response: { 200: ResourceSpaceMembershipMutationResultV1Schema, 404: z.strictObject({ error: z.literal('not-found') }) } },
+    }, async (request, reply) => {
+        const result = await mutateResourceSpaceMembership({ accountId: request.userId, input: request.body });
+        if ('error' in result) return reply.code(404).send(result);
+        return reply.send(result);
+    });
+    app.get('/v2/session-organization/resource-space-memberships', {
+        preHandler: app.authenticate,
+        schema: { querystring: ResourceSpaceMembershipQueryV1Schema, response: { 200: ResourceSpaceMembershipQueryResultV1Schema } },
+    }, async (request, reply) => reply.send(await fetchResourceSpaceMemberships({ accountId: request.userId, spaceId: request.query.spaceId })));
+
     app.get("/v2/session-organization", {
         preHandler: app.authenticate,
         schema: {
             response: {
                 200: SessionOrganizationSnapshotResponseSchema,
                 400: z.object({ error: z.literal("invalid-session-organization-snapshot-request") }),
+                403: AccountRouteAuthenticationForbiddenResponseSchema,
                 426: AnyClientUpgradeRequiredV1Schema,
             },
         },
     }, async (request, reply) => {
-        const parsedRequest = SessionOrganizationSnapshotRequestSchema.safeParse(buildSnapshotRequestFromQuery(request.query));
+        const parsedRequest = SessionOrganizationSnapshotRequestSchema.safeParse(sessionOrganizationSnapshotRequestFromQueryV1(request.query));
         if (!parsedRequest.success) {
             return reply.code(400).send({ error: "invalid-session-organization-snapshot-request" });
+        }
+        if (parsedRequest.data.entityKind === 'workflow') {
+            await requirePresentUser(request, reply);
+            if (reply.sent) return reply;
         }
 
         const snapshot = await fetchSessionOrganizationSnapshot({
@@ -139,6 +108,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             ...snapshot.folders,
             ...snapshot.tags,
             ...snapshot.labels,
+            ...(snapshot.sessionAppearances ?? []),
         ].some((entry) => entry.displayState?.status === "unavailable");
         if (
             includesCurrentOnlyDisplayState
@@ -164,7 +134,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
                 200: SetSessionPinResponseSchema,
                 400: z.object({ error: z.literal("invalid-session-pin") }),
                 404: z.object({ error: z.literal("Session not found") }),
-                409: z.object({ error: z.literal("session-pin-limit-exceeded") }),
+                409: z.object({ error: z.literal("session-pin-limit-exceeded"), limit: z.int() }),
             },
         },
     }, async (request, reply) => {
@@ -174,21 +144,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             return reply.code(400).send({ error: "invalid-session-pin" });
         }
 
-        const visible = parsedBody.data.pinned
-            ? await canAccessVisibleUnarchivedSessionForOrganization({
-                accountId: request.userId,
-                sessionId: parsedParams.data.sessionId,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
-            })
-            : await canAccessSyncedSessionForOrganization({
-                accountId: request.userId,
-                sessionId: parsedParams.data.sessionId,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
-            });
-        if (!visible) {
-            return reply.code(404).send({ error: "Session not found" });
-        }
-
+        // The mutation transaction decides access once, under the Account admission.
         const result = await setSessionPin({
             accountId: request.userId,
             sessionId: parsedParams.data.sessionId,
@@ -199,7 +155,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             if (result.error === "session-not-found") {
                 return reply.code(404).send({ error: "Session not found" });
             }
-            return reply.code(409).send({ error: result.error });
+            return reply.code(409).send({ error: result.error, limit: result.limit });
         }
 
         return reply.send(result);
@@ -216,6 +172,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
                 200: SetSessionAttentionStandingResponseSchema,
                 400: z.object({ error: z.literal("invalid-session-attention-standing") }),
                 404: z.object({ error: z.literal("Session not found") }),
+                409: z.object({ error: z.literal(SESSION_ATTENTION_CHANGED) }),
             },
         },
     }, async (request, reply) => {
@@ -225,21 +182,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             return reply.code(400).send({ error: "invalid-session-attention-standing" });
         }
 
-        const visible = parsedBody.data.standing === null || parsedBody.data.remindAt === null
-            ? await canAccessSyncedSessionForOrganization({
-                accountId: request.userId,
-                sessionId: parsedParams.data.sessionId,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
-            })
-            : await canAccessVisibleUnarchivedSessionForOrganization({
-                accountId: request.userId,
-                sessionId: parsedParams.data.sessionId,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
-            });
-        if (!visible) {
-            return reply.code(404).send({ error: "Session not found" });
-        }
-
+        // The mutation transaction decides access once, under the Account admission.
         const result = await setSessionAttentionStanding({
             accountId: request.userId,
             sessionId: parsedParams.data.sessionId,
@@ -247,9 +190,37 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if ("error" in result) {
+            if (result.error === SESSION_ATTENTION_CHANGED) return reply.code(409).send({ error: result.error });
             return reply.code(404).send({ error: "Session not found" });
         }
 
+        return reply.send(result);
+    });
+
+    app.put("/v2/session-organization/appearances/:sessionId", {
+        preHandler: app.authenticate,
+        schema: {
+            params: sessionIdParamsSchema,
+            body: SetSessionAppearanceRequestSchema,
+            response: {
+                200: SetSessionAppearanceResponseSchema,
+                400: z.object({ error: z.literal("invalid-session-appearance") }),
+                404: z.object({ error: z.literal("Session not found") }),
+                409: z.object({ error: z.literal("session-appearance-limit-exceeded") }),
+            },
+        },
+    }, async (request, reply) => {
+        const parsedParams = sessionIdParamsSchema.safeParse(request.params);
+        const parsedBody = SetSessionAppearanceRequestSchema.safeParse(request.body);
+        if (!parsedParams.success || !parsedBody.success) return reply.code(400).send({ error: "invalid-session-appearance" });
+        const access = { accountId: request.userId, sessionId: parsedParams.data.sessionId,
+            authentication: readSessionAccessAuthenticationFromRequest(request) };
+        const result = await setSessionAppearance({ ...access, request: parsedBody.data });
+        if ("error" in result) {
+            if (result.error === "session-not-found") return reply.code(404).send({ error: "Session not found" });
+            if (result.error === "invalid-display-envelope") return reply.code(400).send({ error: "invalid-session-appearance" });
+            return reply.code(409).send({ error: result.error });
+        }
         return reply.send(result);
     });
 
@@ -385,15 +356,16 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
 
     folderRoutes.put("/v2/session-organization/folder-assignments/:sessionId", {
         preHandler: app.authenticate,
-        config: { apiTokenSessionAction: 'session.folder.set',
+        config: { apiTokenSessionAction: 'session.section.set',
             restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
         schema: {
             params: sessionIdParamsSchema,
             body: SetSessionFolderAssignmentRequestSchema,
             response: {
-                200: SetSessionFolderAssignmentResponseSchema,
+                200: z.union([SetSessionFolderAssignmentResponseSchema, SetWorkflowFolderAssignmentResponseV1Schema]),
                 400: z.object({ error: z.literal("invalid-session-folder-assignment") }),
-                404: z.object({ error: z.literal("Session not found") }),
+                403: AccountRouteAuthenticationForbiddenResponseSchema,
+                404: z.object({ error: z.enum(['Session not found', 'Workflow not found']) }),
             },
         },
     }, async (request, reply) => {
@@ -403,13 +375,14 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             return reply.code(400).send({ error: "invalid-session-folder-assignment" });
         }
 
-        const visible = await canAccessSyncedSessionForOrganization({
-            accountId: request.userId,
-            sessionId: parsedParams.data.sessionId,
-            authentication: readSessionAccessAuthenticationFromRequest(request),
-        });
-        if (!visible) {
-            return reply.code(404).send({ error: "Session not found" });
+        if (parsedBody.data.entityKind === 'workflow') {
+            await requirePresentUser(request, reply);
+            if (reply.sent) return reply;
+            const result = await setWorkflowFolderAssignment({ accountId: request.userId,
+                entityId: parsedParams.data.sessionId, folderId: parsedBody.data.folderId });
+            if (!('error' in result)) return reply.send(result);
+            return result.error === 'workflow-not-found' ? reply.code(404).send({ error: 'Workflow not found' })
+                : reply.code(400).send({ error: 'invalid-session-folder-assignment' });
         }
 
         const result = await setSessionFolderAssignment({
@@ -419,6 +392,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if ("error" in result) {
+            if (result.error === "session-not-found") return reply.code(404).send({ error: "Session not found" });
             return reply.code(400).send({ error: "invalid-session-folder-assignment" });
         }
         return reply.send(result);
@@ -601,7 +575,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
         schema: {
             params: sessionIdParamsSchema,
-            body: SetSessionTagAssignmentsRequestSchema,
+            body: MutateSessionTagAssignmentsRequestSchema,
             response: {
                 200: SetSessionTagAssignmentsResponseSchema,
                 400: z.object({ error: z.literal("invalid-session-tag-assignments") }),
@@ -610,19 +584,10 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const parsedParams = sessionIdParamsSchema.safeParse(request.params);
-        const parsedBody = SetSessionTagAssignmentsRequestSchema.safeParse(request.body);
+        const parsedBody = MutateSessionTagAssignmentsRequestSchema.safeParse(request.body);
         if (!parsedParams.success || !parsedBody.success) {
             return reply.code(400).send({ error: "invalid-session-tag-assignments" });
         }
-        const visible = await canAccessSyncedSessionForOrganization({
-            accountId: request.userId,
-            sessionId: parsedParams.data.sessionId,
-            authentication: readSessionAccessAuthenticationFromRequest(request),
-        });
-        if (!visible) {
-            return reply.code(404).send({ error: "Session not found" });
-        }
-
         const result = await setSessionTagAssignments({
             accountId: request.userId,
             sessionId: parsedParams.data.sessionId,
@@ -630,6 +595,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if ("error" in result) {
+            if (result.error === "session-not-found") return reply.code(404).send({ error: "Session not found" });
             return reply.code(400).send({ error: "invalid-session-tag-assignments" });
         }
         return reply.send(result);

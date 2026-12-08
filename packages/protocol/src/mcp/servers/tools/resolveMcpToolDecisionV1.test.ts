@@ -33,6 +33,15 @@ describe('MCP tool policy decision', () => {
     const own = JSON.parse('{"__proto__":"off","constructor":"allow"}') as McpServerToolPolicyV1['overrides'];
     expect(resolveMcpToolDecisionV1({ policy: { default: 'ask', overrides: own }, toolName: '__proto__', permissionMode: 'yolo' })).toMatchObject({ exposed: false, approval: 'deny', source: 'tool' });
   });
+  it('requires app visibility at managed App admission, including in yolo mode', () => {
+    const policy = { default: 'allow_all', overrides: { hidden: 'allow', off: 'off', ask: 'ask' } } as const;
+    expect(resolveMcpToolDecisionV1({ policy, toolName: 'hidden', permissionMode: 'yolo', appVisibility: ['model'] }))
+      .toMatchObject({ exposed: false, approval: 'deny' });
+    expect(resolveMcpToolDecisionV1({ policy, toolName: 'off', permissionMode: 'default', appVisibility: ['app'] }))
+      .toMatchObject({ exposed: false, approval: 'deny' });
+    expect(resolveMcpToolDecisionV1({ policy, toolName: 'ask', permissionMode: 'default', appVisibility: ['app'] }))
+      .toMatchObject({ exposed: true, approval: 'ask' });
+  });
   it('keeps executable and generated JSON Schema admission identical for opaque tool dictionary keys', () => {
     // JSON export owns serialization; Zod's non-enumerable ~standard metadata
     // is not part of the emitted schema consumed by the portable reader.

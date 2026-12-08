@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - dev
+          - alpha
           - preview
           - stable
       source_ref:
@@ -57,14 +58,39 @@ on:
         required: true
         default: false
         type: boolean
+      build_sqlite_helper:
+        description: "Build/push SQLite backup helper image"
+        required: true
+        default: false
+        type: boolean
+      build_voice_bridge:
+        description: "Build/push Voice realtime bridge image"
+        required: false
+        default: false
+        type: boolean
+      hosted_services:
+        description: "Consumers of generic images (api/worker share relay-server; ui uses webapp)"
+        required: false
+        default: ""
+        type: string
   workflow_call:
     inputs:
+      build_only:
+        description: "Build every selected image without registry login, image pushes, or release tracking"
+        required: false
+        default: false
+        type: boolean
       channel:
         required: true
         type: string
       source_ref:
         required: false
         default: auto
+        type: string
+      promotion_source_ref:
+        description: "Preflight-admitted promotion source branch (empty for standalone channel publication)"
+        required: false
+        default: ""
         type: string
       authorized_sha:
         required: false
@@ -98,6 +124,22 @@ on:
         required: false
         default: false
         type: boolean
+      build_sqlite_helper:
+        required: false
+        default: false
+        type: boolean
+      build_voice_bridge:
+        required: false
+        default: false
+        type: boolean
+      hosted_services:
+        required: false
+        default: ""
+        type: string
+    outputs:
+      hosted_images:
+        description: "Exact versioned GHCR images for hosted deployment"
+        value: ${{ jobs.publish.outputs.hosted_images }}
 
 permissions:
   contents: read
@@ -106,40 +148,28 @@ concurrency:
   group: publish-docker-${{ github.repository }}-${{ inputs.channel }}
   cancel-in-progress: false
 
+env:
+  EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON: '{"accountService":{"url":"https://api.happier.dev"},"home":{"url":"https://api.happier.dev","webappUrl":"https://cloud.happier.dev"},"personalHome":{"value":"offer"}}'
+
 jobs:
   trusted_ref_guard:
+    if: ${{ (inputs.build_only != true) && !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     name: Trust called workflow repository and ref
-    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
       - name: Reject cross-repository or untrusted workflow control
         env:
-          BUILD_RELAY: ${{ inputs.build_relay }}
-          BUILD_DEV_BOX: ${{ inputs.build_dev_box }}
-          BUILD_IROH_RELAY: ${{ inputs.build_iroh_relay }}
-          SERVER_VERSION: ${{ inputs.server_version }}
-          CLI_VERSION: ${{ inputs.cli_version }}
-          CHANNEL: ${{ inputs.channel }}
           CALLER_REPOSITORY: ${{ github.repository }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
           set -euo pipefail
-          case "$CHANNEL" in
-            stable|preview|dev) ;;
-            *) echo "Noncanonical Docker publisher channel: $CHANNEL" >&2; exit 1 ;;
-          esac
-          if [ "$BUILD_RELAY" = "true" ] && [ -z "$SERVER_VERSION" ]; then
-            echo "An exact server artifact version is required when build_relay is enabled." >&2
-            exit 1
-          fi
-          if [ "$BUILD_DEV_BOX" = "true" ] && [ -z "$CLI_VERSION" ]; then
-            echo "An exact CLI artifact version is required when build_dev_box is enabled." >&2
-            exit 1
-          fi
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/publish-docker.yml@refs/heads/v0.3"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-docker.yml@refs/heads/dev"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-docker.yml@refs/heads/preview"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-docker.yml@refs/heads/main") ;;
@@ -147,11 +177,13 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
     name: Release actor guard
     needs: [trusted_ref_guard]
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -167,15 +199,41 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   prepare_candidate:
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
     name: Prepare exact Docker source candidate
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       artifact_source_ref: ${{ steps.source.outputs.artifact_source_ref }}
     steps:
+      - name: Validate publisher inputs
+        env:
+          BUILD_RELAY: ${{ inputs.build_relay }}
+          BUILD_DEV_BOX: ${{ inputs.build_dev_box }}
+          BUILD_IROH_RELAY: ${{ inputs.build_iroh_relay }}
+          SERVER_VERSION: ${{ inputs.server_version }}
+          CLI_VERSION: ${{ inputs.cli_version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in
+            stable|preview|dev|alpha) ;;
+            *) echo "Noncanonical Docker publisher channel: $CHANNEL" >&2; exit 1 ;;
+          esac
+          if [ "$BUILD_RELAY" = "true" ] && [ -z "$SERVER_VERSION" ]; then
+            echo "An exact server artifact version is required when build_relay is enabled." >&2
+            exit 1
+          fi
+          if [ "$BUILD_DEV_BOX" = "true" ] && [ -z "$CLI_VERSION" ]; then
+            echo "An exact CLI artifact version is required when build_dev_box is enabled." >&2
+            exit 1
+          fi
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -183,12 +241,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Resolve channel metadata
         id: channel_meta
         env:
@@ -201,15 +257,6 @@ jobs:
             --channel "$CHANNEL" \
             --source-ref "$SOURCE_REF" \
             --github-output "$GITHUB_OUTPUT"
-
-      - name: Guard stable channel
-        if: ${{ inputs.channel == 'stable' && steps.channel_meta.outputs.source_ref != 'main' }}
-        env:
-          RESOLVED_SOURCE_REF: ${{ steps.channel_meta.outputs.source_ref }}
-        run: |
-          echo "Stable Docker publishing must build from main (resolved ref: '$RESOLVED_SOURCE_REF')." >&2
-          exit 1
-
       - name: Checkout exact candidate source as inert data
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -218,7 +265,6 @@ jobs:
           path: .candidate-source
           fetch-depth: 1
           persist-credentials: false
-
       - name: Freeze and verify candidate source SHA
         id: source
         working-directory: .candidate-source
@@ -233,13 +279,31 @@ jobs:
           if [ -n "$AUTHORIZED_SHA" ]; then artifact_source_ref="$AUTHORIZED_SHA"; fi
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
           echo "artifact_source_ref=$artifact_source_ref" >> "$GITHUB_OUTPUT"
-
+      - name: Verify admitted publication source
+        if: ${{ inputs.promotion_source_ref != '' || (inputs.channel == 'stable' && (inputs.build_relay || inputs.build_dev_box || inputs.build_voice_bridge)) }}
+        working-directory: .candidate-source
+        env:
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
+          PROMOTION_SOURCE_REF: ${{ inputs.promotion_source_ref }}
+          CANONICAL_REF: ${{ inputs.channel == 'stable' && 'main' || inputs.channel == 'alpha' && 'v0.3' || inputs.channel }}
+        run: |
+          set -euo pipefail
+          source_ref="$CANONICAL_REF"
+          args=()
+          if [ -n "$PROMOTION_SOURCE_REF" ]; then
+            test -n "$AUTHORIZED_SHA"
+            source_ref="$PROMOTION_SOURCE_REF"
+            args+=(--allow-source-ancestor)
+          fi
+          if [ -z "$AUTHORIZED_SHA" ]; then AUTHORIZED_SHA="$(git rev-parse HEAD)"; fi
+          node "$GITHUB_WORKSPACE/scripts/pipeline/github/resolve-authorized-release-source.mjs" \
+            --source-ref "refs/heads/$source_ref" \
+            --authorized-sha "$AUTHORIZED_SHA" "${args[@]}"
       - name: Pack exact candidate source as data
         working-directory: .candidate-source
         run: |
           set -euo pipefail
           git archive --format=tar.gz --output="$RUNNER_TEMP/docker-source.tar.gz" HEAD
-
       - name: Upload exact candidate source
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -249,13 +313,17 @@ jobs:
           retention-days: 1
 
   publish:
+    if: ${{ !cancelled() && needs.prepare_candidate.result == 'success' }}
     name: Build and push exact candidate images
     needs: [prepare_candidate]
-    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
       contents: read
       packages: write
+    outputs:
+      hosted_images: ${{ steps.images.outputs.hosted_images }}
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -314,6 +382,7 @@ jobs:
           permission-contents: read
 
       - name: Login to Docker Hub
+        if: contains(inputs.registries, 'dockerhub')
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -329,6 +398,7 @@ jobs:
           password: ${{ secrets.GHCR_PAT != '' && secrets.GHCR_PAT || github.token }}
 
       - name: Build & push images (trusted pipeline)
+        id: images
         working-directory: .candidate-source
         env:
           CHANNEL: ${{ inputs.channel }}
@@ -339,6 +409,9 @@ jobs:
           BUILD_RELAY: ${{ inputs.build_relay }}
           BUILD_DEV_BOX: ${{ inputs.build_dev_box }}
           BUILD_IROH_RELAY: ${{ inputs.build_iroh_relay }}
+          BUILD_SQLITE_HELPER: ${{ inputs.build_sqlite_helper }}
+          BUILD_VOICE_BRIDGE: ${{ inputs.build_voice_bridge }}
+          HOSTED_SERVICES: ${{ inputs.hosted_services }}
           HAPPIER_DOCKER_SERVER_VERSION: ${{ inputs.server_version }}
           HAPPIER_DOCKER_CLI_VERSION: ${{ inputs.cli_version }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -348,6 +421,9 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GHCR_PAT != '' && secrets.GHCR_PAT || github.token }}
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           GH_REPO: ${{ github.repository }}
+          # The webapp image is generic: PostHog and Sentry are read at container start
+          # (HAPPIER_WEBAPP_POSTHOG_* / HAPPIER_WEBAPP_SENTRY_*), never baked in here.
+          REVENUE_CAT_STRIPE: ${{ vars.REVENUE_CAT_STRIPE }}
         run: |
           set -euo pipefail
           node "$GITHUB_WORKSPACE/scripts/pipeline/docker/publish-images.mjs" \
@@ -358,7 +434,10 @@ jobs:
             --push-latest "$PUSH_LATEST" \
             --build-relay "$BUILD_RELAY" \
             --build-iroh-relay "$BUILD_IROH_RELAY" \
-            --build-dev-box "$BUILD_DEV_BOX"
+            --build-sqlite-helper "$BUILD_SQLITE_HELPER" \
+            --build-voice-bridge "$BUILD_VOICE_BRIDGE" \
+            --build-dev-box "$BUILD_DEV_BOX" \
+            --hosted-services "$HOSTED_SERVICES"
 
       - name: Update Docker Hub README (relay-server)
         if: ${{ inputs.build_relay && inputs.channel != 'dev' }}
@@ -381,3 +460,36 @@ jobs:
           repository: happierdev/dev-box
           readme-filepath: .candidate-source/docker/dockerhub/dev-box.md
           short-description: Happier dev box (CLI + daemon in Docker)
+
+  build_only:
+    name: Build images without publishing
+    if: ${{ inputs.build_only == true }}
+    # The same multi-platform builds as the publish job, without its push and index verification.
+    timeout-minutes: 120
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Build release images without publishing
+        env:
+          # Fresh weekly builds exercise external dependency acquisition, not a GHA layer cache.
+          GITHUB_ACTIONS: "false"
+          CHANNEL: ${{ inputs.channel }}
+          BUILD_VOICE_BRIDGE: ${{ inputs.build_voice_bridge }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/docker/publish-images.mjs --channel "$CHANNEL" --registries ghcr --build-voice-bridge "$BUILD_VOICE_BRIDGE" --no-push
+          node scripts/pipeline/docker/publish-images.mjs --channel "$CHANNEL" --registries ghcr --build-relay false --build-dev-box false --hosted-services ui --no-push

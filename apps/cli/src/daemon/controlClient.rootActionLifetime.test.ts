@@ -1,3 +1,4 @@
+import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,20 +22,25 @@ const pluginControlActions = [
   'plugins.reload', 'plugins.change.status', 'plugins.list',
 ] as const;
 
+function abortReason(signal: RequestInit['signal']): unknown {
+  if (signal?.aborted && 'reason' in signal) return signal.reason;
+  return new DOMException('Request cancelled', 'AbortError');
+}
+
 describe('signed root Action acknowledgement', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
   it('preserves every strict Action error facet without disclosing daemon-private fields', async () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'goal_unavailable', error: 'goal_unavailable',
       details: { reason: 'not_ready' }, goalControlFailure: { phase: 'native_effect' } });
-    vi.stubGlobal('fetch', async () => Response.json({ ...failure, daemonPrivate: 'not-public' }));
+    stubUndiciFetch(async () => Response.json({ ...failure, daemonPrivate: 'not-public' }));
     await expect(requestDaemonSignedRootActionExecution({ actionId: 'session.goal.get', input: { sessionId: 'created-session' } }, {
       target: { pid: process.pid, httpPort: 1 },
     })).resolves.toEqual(failure);
   });
 
   it('omits malformed Goal diagnostics while retaining the refusal and opaque details', async () => {
-    vi.stubGlobal('fetch', async () => Response.json({ ok: false, errorCode: 'goal_unavailable', error: 'goal_unavailable',
+    stubUndiciFetch(async () => Response.json({ ok: false, errorCode: 'goal_unavailable', error: 'goal_unavailable',
       details: { reason: 'not_ready' }, goalControlFailure: { phase: 'native_effect', objective: 'private' } }));
     await expect(requestDaemonSignedRootActionExecution({ actionId: 'session.goal.get', input: { sessionId: 'created-session' } }, {
       target: { pid: process.pid, httpPort: 1 },
@@ -52,7 +58,7 @@ describe('signed root Action acknowledgement', () => {
     const issued = stubIssuedFetch((_url: unknown, options: RequestInit) => new Promise<Response>((resolve, reject) => {
       const timer = setTimeout(() => resolve(Response.json({ ok: true, result: actionId === 'session.spawn_new'
         ? { type: 'success', sessionId: 'created-session' } : { idle: true, observedAt: 301000 } })), 301000);
-      options.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(options.signal?.reason); }, { once: true });
+      options.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(abortReason(options.signal)); }, { once: true });
     }));
     const result = requestDaemonSignedRootActionExecution({ actionId, input: actionId === 'session.spawn_new'
       ? spawnInput : actionId === 'ui.find'
@@ -77,6 +83,7 @@ describe('signed root Action acknowledgement', () => {
       return controller.signal;
     });
     const run = WorkflowRunSummaryV1Schema.parse({
+      failureUnseen: false, invocationAttentionRequired: true, attentionSeenFailureAt: null, finishedAt: null,
       id: '11111111-1111-4111-8111-111111111111', sourceArtifactId: null,
       ownerAccountId: 'account-1', visibleTeamId: null, origin: { kind: 'direct' },
       state: 'waiting_for_review', revision: 2, machineId: 'machine-1',
@@ -105,7 +112,7 @@ describe('signed root Action acknowledgement', () => {
       const request = SignedRootActionExecuteRequestSchema.parse(JSON.parse(String(options.body)));
       expect(request.actionId).toBe('workflow.run.wait');
       const output = await owner.execute({ actionId: 'workflow.run.wait',
-        input: WorkflowRunWaitRequestV1Schema.parse(request.input), context: { signal: options.signal ?? undefined } });
+        input: WorkflowRunWaitRequestV1Schema.parse(request.input), context: {} });
       return Response.json({ ok: true, result: output });
     });
     const pending = requestDaemonSignedRootActionExecution({ actionId: 'workflow.run.wait', input }, {
@@ -129,7 +136,7 @@ describe('signed root Action acknowledgement', () => {
       return controller.signal;
     });
     const issued = stubIssuedFetch((_url: unknown, options: RequestInit) => new Promise<Response>((_resolve, reject) => {
-      options.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+      options.signal?.addEventListener('abort', () => reject(abortReason(options.signal)), { once: true });
     }));
     const pending = requestDaemonSignedRootActionExecution({ actionId: 'action.operations.get',
       input: { operationId: 'operation-1', ...(waitForTerminal === undefined ? {} : { waitForTerminal }) } }, {
@@ -200,7 +207,7 @@ describe('signed root Action acknowledgement', () => {
       return controller.signal;
     });
     const issued = stubIssuedFetch((_url: unknown, options: RequestInit) => new Promise<Response>((_resolve, reject) => {
-      options.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+      options.signal?.addEventListener('abort', () => reject(abortReason(options.signal)), { once: true });
     }));
     const pending = requestDaemonSignedRootActionExecution({ actionId: 'session.goal.get', input: { sessionId: 'created-session' } }, {
       target: { pid: process.pid, httpPort: 1 },

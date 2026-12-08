@@ -75,6 +75,28 @@ async function restorePreparedSocketHome() {
 }
 
 describe('serverFetch auth invalidation', () => {
+    it.each([
+        { transport: 'endpoint', recoverStoredCredentials: true },
+        { transport: 'endpoint', recoverStoredCredentials: false },
+        { transport: 'captured', recoverStoredCredentials: true },
+    ])('retires a $transport bearer with recovery=$recoverStoredCredentials independently of reachability supervision', async ({ transport, recoverStoredCredentials }) => {
+        await TokenStorage.setCredentials({ token: rejectedToken });
+        installRejectedBearerBoundary();
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        const { createServerFetchAtEndpoint } = await import('./client');
+        const request = createServerFetchAtEndpoint({ endpointUrl: serverUrl, serverId,
+            credentials: { token: rejectedToken }, recoverStoredCredentials });
+        const { createCapturedServerReadTransport } = await import('@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport');
+        const status = transport === 'endpoint'
+            ? (await request('/v1/machines', undefined, { retry: 'none' })).status
+            : await createCapturedServerReadTransport({ serverId, profile: { serverUrl }, credentials: { token: rejectedToken } })
+                .read('/v1/machines', undefined, { retry: 'none' }, async response => response.status);
+        expect(status).toBe(401);
+        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId }))
+            .toEqual(recoverStoredCredentials ? null : { token: rejectedToken });
+        expect(events).toMatchObject(recoverStoredCredentials ? [{ kind: 'credentials_removed', serverId, serverUrl }] : []);
+    });
+
     it('retains marked first-key custody and credential bytes without retrying the rejected bearer', async () => {
         const { serverId, serverUrl } = getActiveServerSnapshot();
         const createdAt = Date.now();
@@ -124,6 +146,24 @@ describe('serverFetch auth invalidation', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual({ token: replacementToken, secret: 'secret-a' });
     });
 
+    it('retains requester credentials for a typed daemon invalid_token refusal', async () => {
+        await TokenStorage.setCredentials({ token: rejectedToken });
+        // Home has authenticated the bearer; this HTTP boundary represents a
+        // refused daemon proof, not rejection of that bearer.
+        installRejectedBearerBoundary(async () => Response.json(
+            { error: 'invalid_request', code: 'invalid_token' }, { status: 400 },
+        ));
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        const { createServerFetchAtEndpoint } = await import('./client');
+        const request = createServerFetchAtEndpoint({ endpointUrl: serverUrl, serverId,
+            credentials: { token: rejectedToken }, recoverStoredCredentials: true });
+        const response = await request('/v1/actions/machines.services.list', { method: 'POST' });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: 'invalid_request', code: 'invalid_token' });
+        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toMatchObject({ token: rejectedToken });
+        expect(events).toEqual([]);
+    });
+
     it('invalidates stored credentials when the server returns 401 for an authenticated request', async () => {
         await TokenStorage.setCredentials({ token: rejectedToken });
         const requests = installRejectedBearerBoundary();
@@ -164,15 +204,6 @@ describe('serverFetch auth invalidation', () => {
         expect(new Headers(requests[1]?.headers).get('authorization')).toBe(`Bearer ${replacementToken}`);
         expect(await TokenStorage.getCredentials()).toEqual({ token: replacementToken });
         expect(events).toHaveLength(0);
-    });
-
-    it('emits an auth-credential invalidation notification when a bearer token is rejected', async () => {
-        await TokenStorage.setCredentials({ token: rejectedToken });
-        installRejectedBearerBoundary();
-        const { serverFetch } = await import('./client');
-        expect((await serverFetch('/v1/machines', { headers: { Authorization: `Bearer ${rejectedToken}` } }, { includeAuth: false })).status).toBe(401);
-        const { serverId, serverUrl } = getActiveServerSnapshot();
-        expect(events).toMatchObject([{ kind: 'credentials_removed', serverId, serverUrl }]);
     });
 
     it('does not emit an auth-credential invalidation notification when the stored credentials were not invalidated', async () => {

@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { storage } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -14,8 +17,13 @@ import {
   projectVoiceExecutionMachineReadiness,
 } from './executionMachine';
 
-function machine(id: string, active: boolean, extra: Record<string, unknown> = {}) {
-  return { id, active, createdAt: 1, updatedAt: 1, metadata: {}, ...extra } as any;
+type MachineOverrides = Omit<Partial<Machine>, 'metadata'> & Readonly<{ metadata?: Partial<NonNullable<Machine['metadata']>> }>;
+function machine(id: string, active: boolean, { metadata, ...extra }: MachineOverrides = {}) {
+  // Metadata overrides layer onto the fixture's complete daemon metadata.
+  const row = createMachineFixture({ id, active, activeAt: 0, ...extra,
+    ...(metadata ? { metadata: { ...createMachineFixture().metadata!, ...metadata } } : {}) });
+  publishMachineActivityForTest([row]);
+  return row;
 }
 
 describe('resolveVoiceExecutionMachineIdFromState', () => {
@@ -26,14 +34,14 @@ describe('resolveVoiceExecutionMachineIdFromState', () => {
     clearMachineRequestReachabilityForTest();
     storage.setState({ profileScope: fixtureScope });
   });
-  it('preserves a selected unobserved target without admitting it or declaring it offline', () => {
+  it('retains a selected online target across socket withdrawal, then rejects expired presence', () => {
     const state = { profileScope: fixtureScope, machines: { selected: machine('selected', true, { activeAt: Date.now() }) },
       settings: { voice: { executionMachine: { mode: 'fixed', machineId: 'selected' } } } };
     withdrawMachinePresenceForScope(fixtureScope);
     const selection = resolveVoiceExecutionMachineSelectionFromState(state);
-    expect(selection).toEqual({ kind: 'selected_unknown', machineId: 'selected' });
-    expect(resolveVoiceExecutionMachineIdFromState(state)).toBeNull();
-    expect(projectVoiceExecutionMachineReadiness(selection.kind, null)).toBe('unknown');
+    expect(selection).toEqual({ kind: 'resolved', machineId: 'selected' });
+    expect(resolveVoiceExecutionMachineIdFromState(state)).toBe('selected');
+    expect(projectVoiceExecutionMachineReadiness(selection.kind, 'selected')).toBe('ready');
     captureMachinePresenceObservation(fixtureScope)(['selected']);
     expect(resolveVoiceExecutionMachineIdFromState(state)).toBe('selected');
     const offline = { ...state, machines: { selected: machine('selected', false, { activeAt: Date.now() - 97_000 }) } };
@@ -203,6 +211,7 @@ describe('resolveVoiceExecutionMachineIdFromState', () => {
 
     expect(resolveVoiceExecutionMachineIdFromState(state)).toBe('replacement');
     state.machines.replacement.active = false;
+    publishMachineActivityForTest([state.machines.replacement]);
     expect(resolveVoiceExecutionMachineIdFromState(state)).toBe(null);
     expect(resolveVoiceExecutionMachineSelectionFromState(state)).toEqual({
       kind: 'selected_unreachable',
@@ -248,13 +257,65 @@ describe('resolveVoiceExecutionMachineIdFromState', () => {
     expect(resolveVoiceExecutionMachineIdFromState(state)).toBe(null);
   });
 
-  it('uses the canonical preferred-machine ordering only before a sticky auto target exists', () => {
+  it('chooses the same automatic target across inventory order and presence changes', () => {
+    const original = getAppliedActiveServerSnapshot();
+    const originalAvailable = isAppliedActiveServerRuntimeAvailable();
+    const serverId = 'voice-auto-stability';
+    const older = machine('older', true, { createdAt: 1, availability: { kind: 'available' }, metadata: { displayName: 'Voice host' } });
+    const newer = machine('newer', true, { createdAt: 2, availability: { kind: 'available' }, metadata: { displayName: 'Voice host' } });
+    const stateFor = (machines: Record<string, ReturnType<typeof machine>>) => ({
+      profileScope: { serverId, accountId: settingsScope.accountId },
+      machines,
+      machineListByServerId: { [serverId]: Object.values(machines) },
+      settings: { voice: { executionMachine: { mode: 'auto', machineId: null } } },
+    });
+    let settingsWrites = 0;
+    let previousSettings = storage.getState().settings;
+    const unsubscribe = storage.subscribe(state => {
+      if (state.settings !== previousSettings) settingsWrites += 1;
+      previousSettings = state.settings;
+    });
+    try {
+      publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://voice-auto-stability.test', generation: 1 });
+      const state = stateFor({ older, newer });
+      expect(resolveVoiceExecutionMachineSelectionFromState(state)).toEqual({ kind: 'resolved', machineId: 'newer' });
+      expect(resolveVoiceExecutionMachineSelectionFromState(stateFor({ newer, older })))
+        .toEqual({ kind: 'resolved', machineId: 'newer' });
+      expect(resolveVoiceExecutionMachineSelectionFromState(stateFor({ newer: { ...newer, createdAt: older.createdAt }, older })))
+        .toEqual({ kind: 'resolved', machineId: 'newer' });
+      // Both Machines remain reachable under the canonical presence grace rule.
+      publishMachineActivityForTest([newer], { active: false, activeAt: Date.now() - 1_000 });
+      expect(resolveVoiceExecutionMachineSelectionFromState(stateFor({ newer, older })))
+        .toEqual({ kind: 'resolved', machineId: 'newer' });
+      expect(resolveVoiceExecutionMachineSelectionFromState(stateFor({ newer: { ...newer, replacedByMachineId: 'older' }, older })))
+        .toEqual({ kind: 'resolved', machineId: 'older' });
+      expect(resolveVoiceExecutionMachineSelectionFromState(state, { machineId: 'older' }))
+        .toEqual({ kind: 'resolved', machineId: 'older' });
+      const scope = { serverId, accountId: settingsScope.accountId };
+      useVoiceTargetStore.getState().rememberAutoTargetMachine(scope, 'newer');
+      publishMachineActivityForTest([newer], { active: false, activeAt: 0 });
+      expect(resolveVoiceExecutionMachineSelectionFromState({ ...stateFor({ newer, older }),
+        settingsScope: scope,
+      })).toEqual({ kind: 'selected_unreachable', machineId: 'newer' });
+      expect(settingsWrites).toBe(0);
+    } finally {
+      unsubscribe();
+      publishAppliedActiveServerSnapshot(original, originalAvailable);
+    }
+  });
+
+  it('uses stable Machine facts only before a sticky auto target exists', () => {
+    const original = getAppliedActiveServerSnapshot();
+    const originalAvailable = isAppliedActiveServerRuntimeAvailable();
+    const serverId = 'voice-auto-recency';
+    const machines = {
+      older: machine('older', true, { createdAt: 1, availability: { kind: 'available' } }),
+      newer: machine('newer', true, { createdAt: 2, availability: { kind: 'available' } }),
+    };
     const state = {
-      profileScope: fixtureScope,
-      machines: {
-        older: machine('older', true, { createdAt: 1 }),
-        newer: machine('newer', true, { createdAt: 2 }),
-      },
+      profileScope: { serverId, accountId: settingsScope.accountId },
+      machines,
+      machineListByServerId: { [serverId]: Object.values(machines) },
       authoringMemory: {
         recentMachinePaths: [{ machineId: 'older', path: '/repo' }],
       },
@@ -265,7 +326,13 @@ describe('resolveVoiceExecutionMachineIdFromState', () => {
       },
     };
 
-    expect(resolveVoiceExecutionMachineIdFromState(state)).toBe('older');
+    try {
+      publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://voice-auto-recency.test', generation: 1 });
+      // VOICE-LOGIC-1106: recent authoring activity must not move Automatic Voice.
+      expect(resolveVoiceExecutionMachineIdFromState(state)).toBe('newer');
+    } finally {
+      publishAppliedActiveServerSnapshot(original, originalAvailable);
+    }
   });
 
   it('honors a scoped override without rewriting the persisted default', () => {

@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Import-time defaults (Account service, Cloud identity) also model an unconfigured source build.
+vi.hoisted(() => vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', ''));
 import { MMKV } from 'react-native-mmkv';
 import * as React from 'react';
 import { renderHook, standardCleanup } from '@/dev/testkit';
@@ -94,6 +97,35 @@ async function importSeparateInstance() {
 }
 
 describe('serverProfiles', () => {
+    it('does not materialize a build default before explicit Home admission', () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        process.env.EXPO_PUBLIC_HAPPIER_SERVER_URL = 'https://baked-default.example.test';
+        const runtime = stubWebRuntime('https://ui.example.test');
+        Object.assign(window.location, { href: 'https://ui.example.test/?server=https%3A%2F%2Fnew-home.example.test' });
+
+        // Background discovery must have no unconfirmed default to identity-bind.
+        expect(profiles.listServerProfiles()).toEqual([]);
+        expect(profiles.listServerProfiles()).toEqual([]);
+        expect(runtime.store.size).toBe(0);
+        Object.assign(window.location, { href: 'https://ui.example.test/' });
+        expect(profiles.getActiveServerUrl()).toBe('https://baked-default.example.test');
+    });
+
+    it('retains a locked organization Home over a supplied browser entry', () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        process.env.EXPO_PUBLIC_HAPPIER_SERVER_URL = 'https://baked-default.example.test';
+        stubWebRuntime('https://ui.example.test');
+        vi.stubGlobal('isTauri', true);
+        Object.assign(window.location, { href: 'https://ui.example.test/?server=https%3A%2F%2Fnew-home.example.test' });
+        Object.assign(window, { __HAPPIER_WEB_RUNTIME_CONFIG__: {
+            organizationPolicyJson: JSON.stringify({ schemaVersion: 1, organization: 'Example',
+                home: { url: 'https://company.example.test', locked: true } }),
+        } });
+
+        expect(profiles.listServerProfiles().map((profile) => profile.serverUrl)).toEqual(['https://company.example.test']);
+        expect(profiles.getActiveServerUrl()).toBe('https://company.example.test');
+    });
+
     const previousScope = process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
     const previousServerContext = process.env.EXPO_PUBLIC_HAPPY_SERVER_CONTEXT;
     const previousCanonicalServerUrl = process.env.EXPO_PUBLIC_HAPPIER_SERVER_URL;
@@ -102,9 +134,14 @@ describe('serverProfiles', () => {
     const previousPreconfigured = process.env.EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS;
     const previousBuildFeaturesDeny = process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY;
 
+    // This owner's cases model an unconfigured source build; the UI test env otherwise
+    // carries the official build profile. Cases needing a profile stub their own.
+    beforeEach(() => { vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', ''); });
+
     afterEach(() => {
         standardCleanup();
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
         if (previousScope === undefined) delete process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = previousScope;
         if (previousServerContext === undefined) delete process.env.EXPO_PUBLIC_HAPPY_SERVER_CONTEXT;
@@ -120,6 +157,115 @@ describe('serverProfiles', () => {
         if (previousBuildFeaturesDeny === undefined) delete process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY;
         else process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = previousBuildFeaturesDeny;
         profiles.resetServerProfilesRuntimeForTests();
+    });
+
+    it('withholds the baked Home while an explicit new Home awaits admission', () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        process.env.EXPO_PUBLIC_HAPPIER_SERVER_URL = 'https://baked-default.example.test';
+        stubWebRuntime('https://ui.example.test');
+        Object.assign(window.location, { href: 'https://ui.example.test/?server=https%3A%2F%2Fnew-home.example.test' });
+
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverId: '', serverUrl: '' });
+        expect(profiles.getActiveServerUrl()).toBe('');
+        expect(profiles.listServerProfiles().some((profile) => profile.serverUrl === 'https://new-home.example.test')).toBe(false);
+        Object.assign(window.location, { href: 'https://ui.example.test/' });
+        expect(profiles.getActiveServerUrl()).toBe('https://baked-default.example.test');
+    });
+
+    it('retains the admitted entry origin after query cleanup and descriptor reconciliation, until another Home is selected', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        stubWebRuntime('https://ui.example.test');
+        const selectedUrl = 'http://happier-qa.localhost:3033';
+        const home = await profiles.upsertServerProfile({ serverUrl: selectedUrl, source: 'url' });
+        await profiles.setActiveServerId(home.id, { scope: 'tab' });
+        await profiles.setServerProfileIdentityForUrl(selectedUrl, 'srv_entry_qa');
+        Object.assign(window.location, { href: `https://ui.example.test/?server=${encodeURIComponent(selectedUrl)}` });
+        Object.assign(window, { history: { state: null,
+            replaceState: (_state: unknown, _title: string, relativeUrl: string) => {
+                Object.assign(window.location, { href: new URL(relativeUrl, window.location.href).href });
+            } } });
+        const { commitWebServerUrlOverride } = await import('./url/bootstrapActiveServerFromWebLocation');
+        await commitWebServerUrlOverride({ action: { kind: 'cleanup_only', serverUrl: selectedUrl },
+            refreshAuth: async () => {}, switchServer: async () => {} });
+        await profiles.reconcileServerProfileHomeConnectionDescriptor({ serverUrl: selectedUrl,
+            observedServerIdentityId: 'srv_entry_qa', observation: 'exact', descriptor: {
+                v: 1, homeServerIdentityId: 'srv_entry_qa', canonicalServerUrl: selectedUrl, revision: 1,
+                endpoints: [{ kind: 'https', url: 'https://historical-qa.example.test:9443' }],
+            } });
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverUrl: selectedUrl, runtimeOrigin: selectedUrl });
+        expect(profiles.getSavedHomeConnectionSnapshot({ serverIdentityId: 'srv_entry_qa', canonicalServerUrl: selectedUrl }))
+            .toMatchObject({ runtimeOrigin: selectedUrl });
+        const other = await profiles.upsertServerProfile({ serverUrl: 'https://other-home.example.test', source: 'manual' });
+        await profiles.setActiveServerId(other.id, { scope: 'tab' });
+        expect(profiles.getActiveServerSnapshot().serverUrl).toBe(other.serverUrl);
+        await profiles.setActiveServerId(home.id, { scope: 'tab' });
+        expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
+    });
+
+    it.each([true, false])('publishes an admitted supplied address with useCanonical=%s', async (useCanonical) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        stubWebRuntime('https://ui.example.test');
+        const enteredUrl = 'https://entered-home.example.test';
+        const canonicalServerUrl = 'https://canonical-home.example.test';
+        const serverIdentityId = 'srv_admitted_entry';
+        Object.assign(window.location, { href: `https://ui.example.test/?server=${encodeURIComponent(enteredUrl)}` });
+        const home = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: serverIdentityId },
+            source: 'url',
+            addressSelection: { serverIdentityId, enteredUrl, canonicalServerUrl, useCanonical },
+        });
+        await profiles.setActiveServerId(home.id, { scope: 'tab' });
+        const snapshot = profiles.getActiveServerSnapshot();
+        expect(snapshot).toMatchObject({
+            serverId: serverIdentityId,
+            serverUrl: canonicalServerUrl,
+        });
+        expect(snapshot.runtimeOrigin ?? snapshot.serverUrl).toBe(useCanonical ? canonicalServerUrl : enteredUrl);
+        await profiles.reconcileServerProfileHomeConnectionDescriptor({
+            serverUrl: canonicalServerUrl,
+            observedServerIdentityId: serverIdentityId,
+            descriptor: {
+                v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl, revision: 1,
+                endpoints: [{ kind: 'https', url: canonicalServerUrl }],
+            },
+            observation: 'exact',
+        });
+        profiles.resetServerProfilesRuntimeForTests();
+        expect(profiles.getSavedHomeConnectionAddress({ serverIdentityId, canonicalServerUrl }))
+            .toBe(useCanonical ? canonicalServerUrl : enteredUrl);
+    });
+
+    it('retains an admitted URL connection when the first authenticated descriptor establishes a different canonical audience', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const enteredUrl = 'http://192.0.2.55:3035';
+        const canonicalServerUrl = 'http://configured-home.localhost:3035';
+        const serverIdentityId = 'srv_admitted_url_descriptor';
+        const home = await profiles.upsertServerProfile({ serverUrl: enteredUrl, source: 'url' });
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        await profiles.setServerProfileIdentityForUrl(enteredUrl, serverIdentityId);
+        const descriptor = {
+            v: 1 as const, homeServerIdentityId: serverIdentityId, canonicalServerUrl, revision: 2,
+            endpoints: [{ kind: 'https' as const, url: canonicalServerUrl }],
+        };
+
+        const reconciled = await profiles.reconcileServerProfileHomeConnectionDescriptor({
+            serverUrl: enteredUrl,
+            observedServerIdentityId: serverIdentityId,
+            descriptor,
+            observation: 'exact',
+        });
+
+        expect(reconciled.kind).toBe('applied');
+        expect(profiles.getServerProfileById(serverIdentityId)).toMatchObject({
+            serverUrl: canonicalServerUrl, canonicalServerUrl, homeConnectionDescriptor: descriptor,
+            addressSelection: { serverIdentityId, enteredUrl, canonicalServerUrl, useCanonical: false },
+        });
+        const target = { serverIdentityId, canonicalServerUrl };
+        expect(profiles.getSavedHomeConnectionAddress(target)).toBe(enteredUrl);
+        profiles.resetServerProfilesRuntimeForTests();
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverId: serverIdentityId, serverUrl: canonicalServerUrl });
+        expect(profiles.getSavedHomeConnectionAddress(target)).toBe(enteredUrl);
+        expect(profiles.buildHomeConnectionDescriptorForProfile(profiles.getServerProfileById(serverIdentityId)!)).toEqual(descriptor);
     });
 
     it('migrates focused Home selection into device-global state once', async () => {
@@ -674,6 +820,8 @@ describe('serverProfiles', () => {
 
     it('keeps Account Service endpoint separate and adopts strict Home descriptors without focus changes', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const existing = await profiles.upsertServerProfile({ serverUrl: 'https://already-selected.example.test' });
+        await profiles.setActiveServerId(existing.id);
         const initial = profiles.getActiveServerSnapshot();
         await profiles.setAccountServiceEndpoint({ url: 'https://accounts.example.test', source: 'user' });
         expect(profiles.getAccountServiceEndpointSnapshot()?.url).toBe('https://accounts.example.test');
@@ -693,14 +841,13 @@ describe('serverProfiles', () => {
         expect(profiles.getActiveServerSnapshot().serverId).toBe(initial.serverId);
     });
 
-    it('resolves the owner-defined Happier Cloud sign-in service before any explicit selection', async () => {
+    it('keeps a stable empty Account service until a source-build user selects one', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
 
         expect(profiles.getAccountServiceEndpointSnapshot()).toBeNull();
         const fallback = profiles.resolveSelectedAccountServiceEndpoint();
         expect(fallback).toEqual({
-            url: profiles.HAPPIER_CLOUD_SERVER_URL,
-            displayName: 'Happier Cloud',
+            url: '',
             source: 'default',
         });
         // Referential stability is load-bearing: unauthenticated entry reads this through
@@ -1137,7 +1284,12 @@ describe('serverProfiles', () => {
             descriptor: { ...descriptor, v: 1, revision: 3, endpoints: [{ kind: 'https', url: descriptor.canonicalServerUrl }] },
         });
         expect(result.kind).toBe('applied');
-        const persisted = new MMKV({ id: scopedStorageId('server-profiles', scope) }).getString('server-state-v1')!;
+        expect(profiles.getActiveServerSnapshot().connectionDescriptorRevision).toBe(3);
+        const disk = new MMKV({ id: scopedStorageId('server-profiles', scope) });
+        expect(disk.getString('server-state-v1')).toContain('connectionDescriptorRevision');
+
+        await profiles.saveHomeViewState({ version: 1, groups: [], activeTargetKind: 'server', activeTargetId: 'exact' });
+        const persisted = disk.getString('server-state-v1')!;
         expect(persisted).not.toContain('connectionDescriptorRevision');
         expect(persisted).not.toContain('irohEndpoint');
     });
@@ -1287,6 +1439,8 @@ describe('serverProfiles', () => {
 
     it('commits unrelated adoption before notifying independent profile observers only', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const existing = await profiles.upsertServerProfile({ serverUrl: 'https://already-selected.example.test' });
+        await profiles.setActiveServerId(existing.id);
         const laterProfileObserver = vi.fn();
         const laterActiveObserver = vi.fn();
         const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -2651,6 +2805,42 @@ describe('serverProfiles', () => {
         for (const unsubscribe of unsubscribers) unsubscribe();
     });
 
+    it('publishes a changed descriptor from another tab without publishing a Home view change', async () => {
+        const scope = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
+        const web = stubWebRuntime('https://origin.example.test');
+        const observingTab = await importSeparateInstance();
+        const serverUrl = 'https://descriptor-home.example.test';
+        const descriptor = {
+            v: 1 as const, homeServerIdentityId: 'srv_cross_tab_descriptor', canonicalServerUrl: serverUrl, revision: 7,
+            endpoints: [{ kind: 'https' as const, url: serverUrl }],
+        };
+        const profile = await observingTab.adoptHomeProfile({ source: 'qr', descriptor });
+        await observingTab.setActiveServerId(profile.id, { scope: 'tab' });
+        const active = vi.fn();
+        const view = vi.fn();
+        const unsubscribeActive = observingTab.subscribeActiveServer(active);
+        const unsubscribeView = observingTab.subscribeHomeViewState(view);
+        try {
+            const changed = { ...descriptor, revision: 8 };
+            const writingTab = await importSeparateInstance();
+            await writingTab.reconcileServerProfileHomeConnectionDescriptor({
+                serverUrl, observedServerIdentityId: descriptor.homeServerIdentityId, descriptor: changed,
+            });
+
+            const key = `${scopedStorageId('server-profiles', scope)}:home-descriptor-cache-v1`;
+            web.emitStorage(key);
+            web.emitStorage(key);
+            expect(active).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                serverId: descriptor.homeServerIdentityId, connectionDescriptorRevision: 8,
+            }));
+            expect(view).not.toHaveBeenCalled();
+        } finally {
+            unsubscribeActive();
+            unsubscribeView();
+        }
+    });
+
     it('does not publish an unrelated first cross-tab write when subscribed before reading the active snapshot', async () => {
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
@@ -2770,21 +2960,49 @@ describe('serverProfiles', () => {
         });
     });
 
-    it('seeds Happier Cloud on native when no preconfigured env exists', async () => {
+    it('has no hosted Home on native without a build profile', async () => {
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
 
-        expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'https://api.happier.dev')).toBe(true);
-        expect(profiles.getActiveServerUrl()).toBe('https://api.happier.dev');
+        expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'https://api.happier.dev')).toBe(false);
+        expect(profiles.getActiveServerUrl()).toBe('');
+    });
+
+    it('keeps a custom baked Home independent of the Cloud setup choice', () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ home: { url: 'https://custom-home.example.test' } }));
+        process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = 'setup.relay.allowHappierCloud';
+        expect(profiles.getActiveServerUrl()).toBe('https://custom-home.example.test');
     });
 
     it('does not seed Happier Cloud on native when build policy denies the setup surface policy gate', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ home: { url: 'https://api.happier.dev' } }));
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
         process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = 'setup.relay.allowHappierCloud';
 
         expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'https://api.happier.dev')).toBe(false);
         expect(profiles.getActiveServerUrl()).not.toBe('https://api.happier.dev');
+    });
+
+    it.each(['native', 'desktop', 'hosted-web', 'docker-web'])('selects alpha endpoints on fresh %s startup', (surface) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha');
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({
+            accountService: { url: 'https://api.happier.dev' },
+            home: { url: 'https://api.happier.dev', webappUrl: 'https://cloud.happier.dev' },
+        }));
+        if (surface === 'desktop') {
+            stubWebRuntime('http://tauri.localhost');
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => null });
+        }
+        if (surface === 'hosted-web') stubWebRuntime('https://alpha.happier.dev');
+        if (surface === 'docker-web') {
+            stubWebRuntimeWithRuntimeConfig('https://alpha.happier.dev', { serverUrl: 'https://docker-home.example.test' });
+        }
+        const expectedHome = surface === 'docker-web' ? 'https://docker-home.example.test' : 'https://api-alpha.happier.dev';
+        expect(profiles.getActiveServerUrl()).toBe(expectedHome);
+        expect(profiles.listServerProfiles().map((profile) => profile.serverUrl)).toEqual([expectedHome]);
     });
 
     it('seeds a same-origin server profile on web when no preconfigured env exists', async () => {
@@ -2812,8 +3030,8 @@ describe('serverProfiles', () => {
         stubWebRuntime('http://localhost:8081');
 
         expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'http://localhost:8081')).toBe(false);
-        expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'https://api.happier.dev')).toBe(true);
-        expect(profiles.getActiveServerUrl()).toBe('https://api.happier.dev');
+        expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'https://api.happier.dev')).toBe(false);
+        expect(profiles.getActiveServerUrl()).toBe('');
     });
 
     it('avoids seeding Metro/local UI origins as a relay server when stack context comes from runtime config', async () => {
@@ -2827,8 +3045,8 @@ describe('serverProfiles', () => {
         stubWebRuntimeWithRuntimeConfig('http://127.0.0.1:8081', { serverContext: 'stack' });
 
         expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'http://127.0.0.1:8081')).toBe(false);
-        expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'https://api.happier.dev')).toBe(true);
-        expect(profiles.getActiveServerUrl()).toBe('https://api.happier.dev');
+        expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'https://api.happier.dev')).toBe(false);
+        expect(profiles.getActiveServerUrl()).toBe('');
     });
 
     it('dedupes loopback-equivalent servers and prefers same-origin on web', async () => {
@@ -3303,6 +3521,7 @@ describe('serverProfiles', () => {
     it.each(['https://cloud.happier.dev', 'https://app.happier.dev'])(
         'seeds api.happier.dev on the hosted web origin %s when no preconfigured env exists',
         async (webOrigin) => {
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ home: { url: 'https://api.happier.dev', webappUrl: webOrigin } }));
             const scope = randomScope();
             process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
             delete process.env.EXPO_PUBLIC_HAPPY_SERVER_URL;
@@ -3524,16 +3743,18 @@ describe('serverProfiles', () => {
     });
 
     it('does not bump server profiles generation when reading an existing Happier Cloud profile', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ home: { url: 'https://api.happier.dev' } }));
+        const configured = await importSeparateInstance();
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
 
-        const before = profiles.getServerProfilesGeneration();
+        const before = configured.getServerProfilesGeneration();
 
-        await profiles.getOrCreateHappierCloudServerProfile();
-        const afterCreate = profiles.getServerProfilesGeneration();
+        await configured.getOrCreateHappierCloudServerProfile();
+        const afterCreate = configured.getServerProfilesGeneration();
 
-        await profiles.getOrCreateHappierCloudServerProfile();
-        const afterRead = profiles.getServerProfilesGeneration();
+        await configured.getOrCreateHappierCloudServerProfile();
+        const afterRead = configured.getServerProfilesGeneration();
 
         expect(afterCreate).toBeGreaterThanOrEqual(before);
         expect(afterRead).toBe(afterCreate);
@@ -3578,7 +3799,7 @@ describe('serverProfiles', () => {
         expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'https://api.happier.dev')).toBe(false);
 
         expect(profiles.getActiveServerUrl()).toBe('');
-        expect(profiles.getResetToDefaultServerId()).toBe('');
+        expect(profiles.getResetToDefaultServerId()).toBeNull();
         expect(profiles.listServerProfiles().some((p) => p.serverUrl === 'https://api.happier.dev')).toBe(false);
     });
 
@@ -3625,11 +3846,12 @@ describe('serverProfiles', () => {
         const resetId = profiles.getResetToDefaultServerId();
         expect(resetId).toBeTruthy();
 
-        await profiles.setActiveServerId(resetId, { scope: 'device' });
+        await profiles.setActiveServerId(resetId!, { scope: 'device' });
         expect(profiles.getActiveServerUrl()).toBe('http://localhost:3013');
     });
 
     it('reset-to-default targets the seeded cloud profile outside stack context when no preconfigured env exists', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ home: { url: 'https://api.happier.dev' } }));
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
         delete process.env.EXPO_PUBLIC_HAPPY_SERVER_CONTEXT;

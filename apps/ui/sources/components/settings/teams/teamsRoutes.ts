@@ -1,5 +1,6 @@
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1, type TeamSharedResourceCollectionRefV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 
 export type TeamCredentialConnectedAccountSourceHint = Readonly<{
     kind: 'connected_account';
@@ -89,6 +90,15 @@ export function teamSessionsPath(address: TeamAddress): `/teams/${string}/sessio
     return `/teams/${encodeURIComponent(address.teamId)}/sessions?serverId=${encodeURIComponent(address.serverId)}`;
 }
 
+/** One kind shared with the Team, listed through that kind's own list Action with the Team filter. */
+export function teamSharedKindPath(address: TeamAddress, kind: string): `/settings/teams/${string}/${string}/shared?kind=${string}` {
+    return `${teamDetailPath(address)}/shared?kind=${encodeURIComponent(kind)}`;
+}
+
+export function teamSharedCollectionPath(address: TeamAddress, collection: TeamSharedResourceCollectionRefV1) {
+    return `${teamSharedKindPath(address, TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1)}&collectionPluginId=${encodeURIComponent(collection.pluginId)}&collectionId=${encodeURIComponent(collection.collectionId)}` as const;
+}
+
 export function teamMembersPath(address: TeamAddress): `/settings/teams/${string}/${string}/members` {
     return `${teamDetailPath(address)}/members`;
 }
@@ -142,6 +152,31 @@ export function teamInvitationsPath(address: TeamAddress): `/settings/teams/${st
 
 export function teamSettingsPath(address: TeamAddress): `/settings/teams/${string}/${string}/settings` {
     return `${teamDetailPath(address)}/settings`;
+}
+
+export function teamSeatsPath(address: TeamAddress): `/settings/teams/${string}/${string}/seats` {
+    return `${teamDetailPath(address)}/seats`;
+}
+
+export function teamUsagePath(address: TeamAddress): `/settings/teams/${string}/${string}/usage` {
+    return `${teamDetailPath(address)}/usage`;
+}
+
+/**
+ * Set up for a Team (plan D, L2): the member's setup page, on the exact Home that holds the Team. `preview` opens the
+ * same page for someone choosing what new members get: the same reads, with nothing to run.
+ */
+export function teamSetupPath(
+    address: TeamAddress,
+    options?: Readonly<{ preview?: boolean }>,
+): `/teams/${string}/setup?serverId=${string}` {
+    const path = `/teams/${encodeURIComponent(address.teamId)}/setup?serverId=${encodeURIComponent(address.serverId)}` as const;
+    return options?.preview ? `${path}&preview=1` : path;
+}
+
+/** What new members get: the Team's member defaults and, as they land, the rest of a new member's setup. */
+export function teamNewMembersPath(address: TeamAddress): `/settings/teams/${string}/${string}/new-members` {
+    return `${teamDetailPath(address)}/new-members`;
 }
 
 /**
@@ -260,6 +295,10 @@ export function teamCredentialLimitsPath(address: TeamAddress, resourceId: strin
 
 export function teamCredentialUsagePath(address: TeamAddress, resourceId: string): `/settings/teams/${string}/${string}/credentials/${string}/usage` {
     return `${teamCredentialDetailPath(address, resourceId)}/usage`;
+}
+
+export function teamCredentialAggregateUsagePath(address: TeamAddress): `/settings/teams/${string}/${string}/credentials/usage` {
+    return `${teamCredentialsPath(address)}/usage`;
 }
 
 export function teamCredentialExternalApiPath(address: TeamAddress, resourceId: string): `/settings/teams/${string}/${string}/credentials/${string}/external-api` {

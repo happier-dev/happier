@@ -1,33 +1,34 @@
+import { retainUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageCost';
 import { bundledUsageModelPriceCatalog, LITELLM_MODEL_PRICE_URL, parseLiteLlmModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { UsageModelPriceCatalogSchema, type UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
-import { readFromSimpleCache, writeToSimpleCache } from '@/storage/cache/simpleCache';
+import { compareAndSetSimpleCache, readFromSimpleCache } from '@/storage/cache/simpleCache';
 import { readHomeConfigEnv, readHomeConfigEnvInTx } from '@/app/home/settings/homeSettings';
 import { createOutboundFetch } from '@/app/net/outboundIdentityFetch';
 import { OutboundIdentityEndpointError } from '@/app/net/outboundIdentityNetworkPolicy';
 import { USAGE_PRICE_SERVER_CONFIG } from './usagePriceServerConfig';
-import { inTx, type Tx } from '@/storage/inTx';
+import type { Tx } from '@/storage/inTx';
 
 export const USAGE_MODEL_PRICE_CACHE_KEY = 'usage:model-price-catalog:v1';
 
-async function readStoredCatalog(reader?: Pick<Tx, 'simpleCache'>): Promise<UsageModelPriceCatalog> {
-    return resolveStoredCatalog(await readFromSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY, reader));
-}
+let lastStoredCatalog: { stored: string; catalog: UsageModelPriceCatalog } | undefined;
 
 function resolveStoredCatalog(stored: string | null): UsageModelPriceCatalog {
-    if (stored !== null) {
-        try {
-            const parsed = UsageModelPriceCatalogSchema.safeParse(JSON.parse(stored));
-            if (parsed.success) return { ...parsed.data, provenance: { ...parsed.data.provenance,
-                origin: parsed.data.provenance.origin === 'bundled' ? 'bundled' : 'cached' } };
-        } catch { /* The public projection is reconstructible from the bundled source. */ }
-    }
-    return bundledUsageModelPriceCatalog;
+    if (stored === null) return bundledUsageModelPriceCatalog;
+    if (lastStoredCatalog?.stored === stored) return lastStoredCatalog.catalog;
+    let catalog = bundledUsageModelPriceCatalog;
+    try {
+        const parsed = UsageModelPriceCatalogSchema.safeParse(JSON.parse(stored));
+        if (parsed.success) catalog = retainUsageModelPriceCatalog({ ...parsed.data, provenance: { ...parsed.data.provenance,
+            origin: parsed.data.provenance.origin === 'bundled' ? 'bundled' : 'cached' } });
+    } catch { /* The public projection is reconstructible from the bundled source. */ }
+    lastStoredCatalog = { stored, catalog };
+    return catalog;
 }
 
-function disabledCatalog(): UsageModelPriceCatalog {
-    return { ...bundledUsageModelPriceCatalog, provenance: { ...bundledUsageModelPriceCatalog.provenance, fetchStatus: 'disabled' } };
-}
+const disabledCatalog = retainUsageModelPriceCatalog({
+    ...bundledUsageModelPriceCatalog, provenance: { ...bundledUsageModelPriceCatalog.provenance, fetchStatus: 'disabled' },
+});
 
 async function isFetchEnabled(tx?: Tx): Promise<boolean> {
     const env = tx ? await readHomeConfigEnvInTx(tx) : await readHomeConfigEnv();
@@ -36,7 +37,7 @@ async function isFetchEnabled(tx?: Tx): Promise<boolean> {
 
 /** Query and price reads never fetch. Disabling selects bundled prices without discarding the cache. */
 export async function readUsageModelPriceCatalog(): Promise<UsageModelPriceCatalog> {
-    return resolveCapturedUsageModelPriceCatalog(await inTx(captureUsageModelPriceCatalogInTx, { readOnly: true }));
+    return resolveCapturedUsageModelPriceCatalog(await captureUsageModelPriceCatalog());
 }
 
 export interface CapturedUsageModelPriceCatalog {
@@ -44,20 +45,21 @@ export interface CapturedUsageModelPriceCatalog {
     stored: string | null;
 }
 
-/** Capture cache bytes with the accounting rows; decode after releasing the connection. */
-export async function captureUsageModelPriceCatalogInTx(tx: Tx): Promise<CapturedUsageModelPriceCatalog> {
+/** Read the stored tariff only after Home configuration enables fetching. */
+export async function captureUsageModelPriceCatalog(tx?: Tx): Promise<CapturedUsageModelPriceCatalog> {
     const fetchEnabled = await isFetchEnabled(tx);
     return { fetchEnabled, stored: fetchEnabled ? await readFromSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY, tx) : null };
 }
 
 export function resolveCapturedUsageModelPriceCatalog(captured: CapturedUsageModelPriceCatalog): UsageModelPriceCatalog {
-    return captured.fetchEnabled ? resolveStoredCatalog(captured.stored) : disabledCatalog();
+    return captured.fetchEnabled ? resolveStoredCatalog(captured.stored) : disabledCatalog;
 }
 
 /** Only this explicit action accesses the static public source; no Account data enters the request. */
 export async function refreshUsageModelPriceCatalog(): Promise<UsageModelPriceCatalog> {
-    if (!await isFetchEnabled()) return disabledCatalog();
-    const previous = await readStoredCatalog();
+    if (!await isFetchEnabled()) return disabledCatalog;
+    let expected = await readFromSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY);
+    const previous = resolveStoredCatalog(expected);
     const outbound = createOutboundFetch({ policy: { address: { kind: 'publicOnly' }, allowedPorts: [443], allowLoopbackHttp: false } });
     let errorCode = 'invalid_catalog';
     let catalog: UsageModelPriceCatalog;
@@ -79,6 +81,15 @@ export async function refreshUsageModelPriceCatalog(): Promise<UsageModelPriceCa
         await outbound.close();
     }
     // Storage failure is not a public-source failure and must not be labelled as one.
-    await writeToSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY, JSON.stringify(catalog));
+    const serialized = JSON.stringify(catalog);
+    while (!await compareAndSetSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY, expected, serialized)) {
+        expected = await readFromSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY);
+        const current = resolveStoredCatalog(expected);
+        // A successful refresh can replace a peer's error for the same tariff.
+        // All other superseded settlements return the catalog that won the CAS.
+        if (catalog.provenance.fetchStatus === 'error' || current.provenance.fetchStatus !== 'error'
+            || current.provenance.revision !== previous.provenance.revision
+            || current.provenance.asOfMs !== previous.provenance.asOfMs) return current;
+    }
     return catalog;
 }

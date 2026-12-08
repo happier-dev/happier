@@ -4,6 +4,11 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionAccessFixture, createSessionFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import {
+    createLegacyAccountEncryptionCurrentnessFixture,
+    createPlainAccountEncryptionCurrentnessFixture,
+} from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { PluginUiHostApiSurfaceContextV1Schema, type PluginHostedWebBridgeEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
@@ -17,16 +22,19 @@ import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPlugin
 
 const platformState = vi.hoisted(() => ({ current: 'web' }));
 const frameAvailability = vi.hoisted(() => ({ current: true }));
+const credentialReads = vi.hoisted(() => ({ count: 0 }));
 const credentials = vi.hoisted(() => new Map<string, string>());
 const credentialListeners = vi.hoisted(() => new Set<(event: HomeCredentialMutationEvent) => void>());
 const frames = vi.hoisted(() => [] as Record<string, unknown>[]);
+const homeBSecret = new Uint8Array(32).fill(7);
 
 // The physical browser frame is the platform boundary; keep the runtime,
 // adapter, shared frame host and canonical Host API bridge real.
 vi.mock('@/components/browser/frame/BrowserViewFrame.web', () => ({
     BrowserViewFrame: (props: Readonly<{ engine: Record<string, unknown> }>) => {
+        const [document] = React.useState(() => ({}));
         frames.push(props.engine);
-        return React.createElement('BrowserViewFrame', { testID: 'physical-caller-frame' });
+        return React.createElement('BrowserViewFrame', { testID: 'physical-caller-frame', document });
     },
 }));
 
@@ -42,6 +50,11 @@ vi.mock('react-native', async () => {
     });
 });
 
+// Both platform transports reach the same synthetic Home HTTP boundary.
+vi.mock('expo/fetch', () => ({
+    fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args),
+}));
+
 // Secure credential storage is the external boundary. Account retirement,
 // Session projection, local settings, Front Door and request controllers stay real.
 vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
@@ -50,9 +63,11 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
         importOriginal,
         tokenStorage: {
             getCredentialsForServerUrl: async (_url, options) => {
+                credentialReads.count++;
                 const accountId = credentials.get(options?.serverId ?? '');
                 return accountId ? {
                     token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+                    ...(options?.serverId === 'srv_home-b' ? { secret: Buffer.from(homeBSecret).toString('base64url') } : {}),
                 } : null;
             },
         },
@@ -121,17 +136,119 @@ function publishSession(serverId = 'srv_home-a', sessionId = 'session-a') {
 afterEach(() => { standardCleanup(); credentials.clear(); vi.unstubAllGlobals(); invalidateAccountEncryptionModeCache(); });
 
 describe('useSessionCallerHostedHtmlRuntime', () => {
+    it('delivers a policy refusal to the real guest bridge instead of reporting an internal host failure', async () => {
+        storage.setState(state => ({ settingsScope: { serverId: 'srv_home-a', accountId: 'account:srv_home-a' },
+            settings: { ...state.settings, actionsSettingsV1: { v: 1, actions: {} } },
+            sessions: { ...state.sessions, 'session-a': { ...state.sessions['session-a']!, access: createSessionAccessFixture('edit') } },
+        }));
+        const screen = await renderScreen(<CallerSurface runtime={pluginRuntime} value="foreign"
+            requestedCapabilities={{ hostMethods: ['context', 'executeAction'], actions: ['session.message.send', 'session.stop'] }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('physical-caller-frame')).not.toBeNull());
+        const guest = readFrame(frames.at(-1)!);
+        await act(async () => {
+            await guest.send({ version: 1, identity: guest.identity, sequence: 1, kind: 'ready', payload: { ready: true } });
+            await guest.send({ version: 1, identity: guest.identity, sequence: 2, kind: 'hostApi', payload: {
+                wireVersion: 1, kind: 'negotiate', identity: guest.identity, apiRange: '^1.0.0',
+            } });
+            let sequence = 2;
+            for (const action of ['session.message.send', 'session.stop'] as const) {
+                expect(await guest.send({ version: 1, identity: guest.identity, sequence: ++sequence, kind: 'hostApi', payload: {
+                    wireVersion: 1, kind: 'request', identity: guest.identity, requestId: action, method: 'executeAction',
+                    payload: { action, input: action === 'session.message.send' ? { message: 'Blocked' } : { sessionId: 'session-a' } },
+                } })).toMatchObject({ kind: 'result', payload: { kind: 'error', error: { code: 'action_disabled' } } });
+            }
+        });
+    });
+    it('evaluates each hosted action using the current Account policy without reopening credentials', async () => {
+        const scope = { serverId: 'srv_home-a', accountId: 'account:srv_home-a' };
+        const identity = { pluginId: 'acme.preview', localId: 'open' };
+        const actionKey = 'acme.preview/actions/open';
+        const runtime = { ...pluginRuntime, pluginUiProjection: {
+            ...pluginRuntime.pluginUiProjection!,
+            installedPackagesById: { 'acme.preview': {
+                id: 'acme.preview', displayName: 'Preview', enabled: true, occurrenceId: 'occurrence-1',
+                source: { kind: 'localPath' as const, locator: 'acme.preview' },
+            } },
+            actionsById: { 'acme.preview/open': {
+                id: 'open', pluginId: 'acme.preview', occurrenceId: 'occurrence-1', title: 'Open',
+                scopes: ['session' as const], surfaces: ['ui' as const], execution: { target: 'daemon' as const },
+                placementBindings: [], priority: 0, dangerLevel: 'safe' as const, available: true,
+            } },
+        } };
+        storage.setState(state => ({
+            settingsScope: scope,
+            settings: { ...state.settings, actionsSettingsV1: { v: 1, actions: {
+                [actionKey]: { disabledSurfaces: ['ui'] },
+            } } },
+        }));
+        const hook = await renderHook(() => useSessionCallerHostedHtmlRuntime(scope.serverId, 'session-a', runtime));
+        await vi.waitFor(() => expect(hook.getCurrent()).not.toBeNull());
+        const controller = hook.getCurrent()!.createRequestController(() => {});
+        const before = credentialReads.count;
+        const invoke = (requestId: string) => controller.handleRequest({ requestId,
+            method: 'executeAction', payload: { action: identity, input: {} } });
+        try {
+            await expect(invoke('disabled')).resolves.toMatchObject({ code: 'denied', diagnostics: ['plugin_action_disabled'] });
+            await act(async () => { storage.setState(state => ({
+                sessions: { ...state.sessions, 'session-a': {
+                    ...state.sessions['session-a']!, access: createSessionAccessFixture('edit'),
+                } },
+                settings: { ...state.settings, actionsSettingsV1: { v: 1, actions: {} } },
+            })); });
+            await expect(invoke('foreign')).resolves.toMatchObject({ code: 'denied', diagnostics: ['plugin_action_disabled'] });
+            expect(credentialReads.count - before).toBe(0);
+        } finally { controller.dispose(); }
+    });
+    it('supplies current Session ownership to policy without letting a still-readable recipient borrow owner access', async () => {
+        storage.setState({ settingsScope: { serverId: 'srv_home-a', accountId: 'account:srv_home-a' } });
+        const hook = await renderHook(() => useSessionCallerHostedHtmlRuntime('srv_home-a', 'session-a', pluginRuntime));
+        await vi.waitFor(() => expect(hook.getCurrent()).not.toBeNull());
+        const controller = hook.getCurrent()!.createRequestController(() => {});
+        const read = () => controller.handleRequest({ requestId: 'ownership', method: 'readResource',
+            payload: { resource: { pluginId: 'acme.preview', localId: 'missing' } } });
+        try {
+            // The own-Session call reaches the real declaration reader (there is no such Resource).
+            await expect(read()).rejects.toThrow('plugin_resource_not_found');
+            await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions,
+                'session-a': { ...state.sessions['session-a']!, access: createSessionAccessFixture('edit') },
+            } })); });
+            expect(hook.getCurrent()).not.toBeNull();
+            await expect(read()).resolves.toMatchObject({ code: 'action_disabled' });
+            await act(async () => { storage.setState(state => ({ settings: { ...state.settings,
+                actionsSettingsV1: { v: 1, actions: {}, callerSurfacePolicies: { foreign_session_html: {
+                    'acme.preview/resources/missing': 'allowed',
+                } } },
+            } })); });
+            await expect(read()).rejects.toThrow('plugin_resource_not_found');
+        } finally { controller.dispose(); }
+    });
     beforeEach(async () => {
         await act(async () => { await loadPluginUiHostSupport(); });
+        // The physical document lazily loads its real guest bootstrap. Resolve
+        // that module before testing held Account-mode readiness so a cold
+        // Vitest transform is not mistaken for a still-pending mode read.
+        await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
         platformState.current = 'web';
         frameAvailability.current = true;
         frames.length = 0;
         // Only HTTP is replaced: exact-Home account capture, mode parsing and disclosure stay real.
         vi.stubGlobal('fetch', async (input: string | URL | Request) => {
             const url = new URL(input instanceof Request ? input.url : String(input));
-            if (url.pathname !== '/v1/account/encryption') throw new Error(`unexpected_request:${url}`);
-            return new Response(JSON.stringify({ mode: url.hostname.includes('home-b') ? 'e2ee' : 'plain', updatedAt: 1 }),
-                { status: 200, headers: { 'Content-Type': 'application/json' } });
+            const encrypted = url.hostname.includes('home-b');
+            if (url.pathname === '/v1/account/encryption/currentness') {
+                return Response.json(encrypted
+                    ? createLegacyAccountEncryptionCurrentnessFixture({ secret: homeBSecret })
+                    : createPlainAccountEncryptionCurrentnessFixture());
+            }
+            if (url.pathname === '/v1/account/encryption') {
+                return Response.json({ mode: encrypted ? 'e2ee' : 'plain', updatedAt: 1 });
+            }
+            if (url.pathname === '/v2/account/settings' && !encrypted) {
+                const { settings, settingsVersion } = storage.getState();
+                return Response.json({ version: settingsVersion ?? 1, content: { t: 'plain', v: settings } });
+            }
+            return createServerAccountConnectionProbeHttpResponse(url.pathname)
+                ?? Response.json({ error: 'not_found' }, { status: 404 });
         });
         for (const home of ['srv_home-a', 'srv_home-b']) {
             credentials.set(home, `account:${home}`);
@@ -148,9 +265,10 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
     it.each(['fixed', 'auto'] as const)('reserves the declared %s approval height while account mode is pending', async (mode) => {
         let release!: () => void;
         const pending = new Promise<void>(resolve => { release = resolve; });
-        vi.stubGlobal('fetch', async () => {
+        const request = globalThis.fetch;
+        vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
             await pending;
-            return new Response(JSON.stringify({ mode: 'plain', updatedAt: 1 }), { status: 200 });
+            return request(...args);
         });
         const preview = resolveApprovalVisualPreview({ actionId: 'session.board.item.upsert', actionArgs: {
             item: { title: 'Build health', height: mode === 'fixed'
@@ -255,6 +373,7 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
         await vi.waitFor(() => expect(screen.findByTestId('physical-caller-frame')).not.toBeNull());
         const before = readFrame(frames.at(-1)!);
         const physicalFrame = screen.findByTestId('physical-caller-frame');
+        const document = physicalFrame!.props.document;
         const events: unknown[] = [];
         const detach = before.bridge.attachHostMessages((message) => events.push(message));
         await act(async () => {
@@ -272,6 +391,7 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
         />);
         expect(readFrame(frames.at(-1)!).identity).toEqual(before.identity);
         expect(screen.findByTestId('physical-caller-frame')).toBe(physicalFrame);
+        expect(screen.findByTestId('physical-caller-frame')!.props.document).toBe(document);
         // Parent-only bags are not public context, and an equivalent canonical
         // snapshot must neither disconnect nor publish a spurious update.
         expect(events).not.toContainEqual(expect.objectContaining({ kind: 'disconnected' }));
@@ -388,6 +508,27 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
         expect(hook.getCurrent()).toBe(before);
     });
 
+    it('keeps an admitted controller usable across projection replacement and refuses new calls after retirement', async () => {
+        const hook = await renderHook(({ runtime }) => useSessionCallerHostedHtmlRuntime('srv_home-a', 'session-a', runtime), {
+            initialProps: { runtime: pluginRuntime },
+        });
+        await vi.waitFor(() => expect(hook.getCurrent()).not.toBeNull());
+        const controller = hook.getCurrent()!.createRequestController(() => {});
+        const readMissing = () => controller.handleRequest({ requestId: 'missing', method: 'readResource',
+            payload: { resource: { pluginId: 'acme.preview', localId: 'missing' } } });
+        // The declaration resolver is real. Its specific refusal proves that
+        // the request reached admission rather than an obsolete snapshot fence.
+        await expect(readMissing()).rejects.toThrow('plugin_resource_not_found');
+        await hook.rerender({ runtime: { ...pluginRuntime,
+            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 2 } } });
+        await expect(readMissing()).rejects.toThrow('plugin_resource_not_found');
+        await hook.rerender({ runtime: { ...pluginRuntime, phase: 'unavailable', interactionEnabled: false } });
+        await expect(controller.handleRequest({ requestId: 'retired', method: 'executeAction',
+            payload: { action: { pluginId: 'acme.preview', localId: 'open' } },
+        })).rejects.toThrow('caller_surface_retired');
+        controller.dispose();
+    });
+
     it('withdraws prior guest authority while the canonical Account mode is revalidated', async () => {
         const hook = await renderHook(() => useSessionCallerHostedHtmlRuntime('srv_home-a', undefined));
         await vi.waitFor(() => expect(hook.getCurrent()).not.toBeNull());
@@ -406,5 +547,31 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
         frameAvailability.current = false;
         const hook = await renderHook(() => useSessionCallerHostedHtmlRuntime('srv_home-a', 'session-a'));
         expect(hook.getCurrent()).toBeNull();
+    });
+
+    it('keeps live hosted HTML bridge connected across unrelated pluginUiProjection updates and stabilizes webMessageBridge', async () => {
+        publishSession();
+        const screen = await renderScreen(<CallerSurface runtime={pluginRuntime} value="initial" />);
+        await vi.waitFor(() => expect(screen.findByTestId('physical-caller-frame')).not.toBeNull());
+        const initialFrame = frames.at(-1)!;
+        const initialBridge = initialFrame.webMessageBridge;
+        const guest = readFrame(initialFrame);
+        const sentToGuest: unknown[] = [];
+        const detach = guest.bridge.attachHostMessages(message => { sentToGuest.push(message); });
+        try {
+            await act(async () => {
+                await guest.send({ version: 1, identity: guest.identity, sequence: 1, kind: 'ready', payload: { ready: true } });
+            });
+            sentToGuest.length = 0;
+            await screen.update(<CallerSurface
+                runtime={{ ...pluginRuntime, pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 2 } }}
+                value="updated-projection"
+            />);
+            expect(sentToGuest.some(msg => typeof msg === 'object' && msg !== null && 'kind' in msg && (msg as { kind?: unknown }).kind === 'disconnected')).toBe(false);
+            expect(frames.at(-1)!.webMessageBridge).toBe(initialBridge);
+        } finally {
+            detach();
+            await screen.unmount();
+        }
     });
 });

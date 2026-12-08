@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { OPEN_CODE_NATIVE_AUTH_ENV_KEYS } from '../auth/services/purposes.js';
 
 import type {
   AgentProviderBindingAdapter,
@@ -6,24 +7,22 @@ import type {
   AgentProviderBindingPrepareInput,
   AgentProviderBindingPrepared,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
 
 type ProviderBindingMaterialization = Awaited<ReturnType<AgentProviderBindingAdapter['materialize']>>;
-type ProviderBindingEnvOverlay = Extract<ProviderBindingMaterialization, { kind: 'configFile' }>['env'];
+type ProviderBindingEnvOverlay = Extract<ProviderBindingMaterialization, { kind: 'spawnEnv' }>['env'];
 type ProviderCredentialTransport = NonNullable<
   AgentProviderBindingMaterializeInput['binding']['runtimeCredentialTransport']
 >;
 
 const OPENCODE_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_OPENCODE_PROVIDER_API_KEY';
 export const OPENCODE_PROVIDER_BINDING_ADAPTER_VERSION_V1 = 1;
-export const OPENCODE_PROVIDER_CONFIG_RELATIVE_PATH = 'opencode/opencode.json';
+export const OPENCODE_CONFIG_CONTENT_ENV_KEY = 'OPENCODE_CONFIG_CONTENT';
 
 export const OPENCODE_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
   OPENCODE_PROVIDER_SECRET_ENV_KEY,
-  'OPENCODE_AUTH_CONTENT',
-  'OPENCODE_CONFIG_CONTENT',
-  'OPENAI_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'CLAUDE_CODE_OAUTH_TOKEN',
+  OPENCODE_CONFIG_CONTENT_ENV_KEY,
+  ...OPEN_CODE_NATIVE_AUTH_ENV_KEYS,
 ] as const);
 
 const DRIVER_BY_PROTOCOL = Object.freeze({
@@ -58,7 +57,7 @@ function prepareOpenCodeProviderBindingV1(
 ): AgentProviderBindingPrepared {
   return {
     v: 1,
-    materialization: 'configFile',
+    materialization: 'spawnEnv',
     adapterBindingKey: createOpenCodeProviderKey({
       agentTargetKey: input.agentTargetKey,
       bindingKey: sourceBindingKey(input),
@@ -71,7 +70,7 @@ function assertPreparedBindingMatches(input: AgentProviderBindingMaterializeInpu
     agentTargetKey: input.binding.agentTargetKey,
     bindingKey: sourceBindingKey(input.binding.selection),
   });
-  if (input.prepared.materialization !== 'configFile'
+  if (input.prepared.materialization !== 'spawnEnv'
     || input.prepared.adapterBindingKey !== expected) {
     throw new Error('OpenCode provider binding preparation does not match the resolved connection');
   }
@@ -131,8 +130,12 @@ function resolveCredentialOptions(input: AgentProviderBindingMaterializeInput): 
   }
 
   const envReference = `{env:${OPENCODE_PROVIDER_SECRET_ENV_KEY}}`;
-  if (transport.destination.name.toLowerCase() === 'authorization'
-    && transport.destination.format === 'bearer') {
+  const bearer = transport.destination.name.toLowerCase() === 'authorization'
+    && transport.destination.format === 'bearer';
+  if (input.binding.endpoint.protocol === 'openai-responses' && !bearer) {
+    throw new Error('OpenCode Responses requires Authorization bearer authentication');
+  }
+  if (bearer) {
     return { secretValue: value, apiKey: envReference };
   }
   const renderedReference = transport.destination.format === 'bearer'
@@ -147,10 +150,14 @@ function resolveCredentialOptions(input: AgentProviderBindingMaterializeInput): 
   };
 }
 
-function buildOwnedEnvironment(secretValue: string | null): ProviderBindingEnvOverlay {
+function buildOwnedEnvironment(configContent: string, secretValue: string | null): ProviderBindingEnvOverlay {
+  const values: Readonly<Record<string, string | null>> = {
+    [OPENCODE_CONFIG_CONTENT_ENV_KEY]: configContent,
+    [OPENCODE_PROVIDER_SECRET_ENV_KEY]: secretValue,
+  };
   return OPENCODE_PROVIDER_OWNED_ENV_KEYS.map((name) => ({
     name,
-    value: name === OPENCODE_PROVIDER_SECRET_ENV_KEY ? secretValue : null,
+    value: values[name] ?? null,
     source: 'provider' as const,
   }));
 }
@@ -162,6 +169,21 @@ async function materializeOpenCodeProviderBindingV1(
   const protocol = input.binding.endpoint.protocol;
   if (!isSupportedProtocol(protocol)) {
     throw new Error('OpenCode provider binding does not support this wire protocol');
+  }
+  const model = input.binding.selection.model;
+  const effortValues = readProviderReasoningEffortOption(model)?.options?.map(({ value }) => value) ?? [];
+  // Native config expands environment/file references before consuming model
+  // and header strings. Provider catalog data is literal, not native config.
+  // Only this adapter may author the credential reference below.
+  const literalData = JSON.stringify([
+    model.id,
+    model.name,
+    effortValues,
+    input.binding.endpoint.normalizedUrl,
+    input.binding.endpoint.publicHeaders,
+  ]);
+  if (/\{(?:env|file):[^}]*\}/u.test(literalData)) {
+    throw new Error('OpenCode Provider data cannot contain native config substitutions');
   }
   const credential = resolveCredentialOptions(input);
   const headers = sortHeaders(input.binding.endpoint.publicHeaders);
@@ -190,7 +212,7 @@ async function materializeOpenCodeProviderBindingV1(
   const config = {
     $schema: 'https://opencode.ai/config.json',
     enabled_providers: [adapterBindingKey],
-    model: `${adapterBindingKey}/${input.binding.selection.model.id}`,
+    model: `${adapterBindingKey}/${model.id}`,
     ...(temperature != null ? {
       agent: { build: { temperature }, plan: { temperature } },
     } : {}),
@@ -200,8 +222,11 @@ async function materializeOpenCodeProviderBindingV1(
         name: 'Happier provider',
         options,
         models: {
-          [input.binding.selection.model.id]: {
-            name: input.binding.selection.model.name,
+          [model.id]: {
+            name: model.name,
+            ...(effortValues.length > 0 ? {
+              variants: Object.fromEntries(effortValues.map(effort => [effort, { reasoningEffort: effort }])),
+            } : {}),
             ...(temperature != null ? { temperature: true } : {}),
             // OpenCode requires context alongside output. Zero is its existing
             // unknown-context default for these custom, uncatalogued models.
@@ -214,12 +239,8 @@ async function materializeOpenCodeProviderBindingV1(
 
   return {
     v: 1,
-    kind: 'configFile',
-    env: buildOwnedEnvironment(credential.secretValue),
-    files: [{
-      relativePath: OPENCODE_PROVIDER_CONFIG_RELATIVE_PATH,
-      utf8: `${JSON.stringify(config, null, 2)}\n`,
-    }],
+    kind: 'spawnEnv',
+    env: buildOwnedEnvironment(JSON.stringify(config), credential.secretValue),
     ...(credential.additionalRedactionValues
       ? { additionalRedactionValues: credential.additionalRedactionValues }
       : {}),

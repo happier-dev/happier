@@ -1,5 +1,6 @@
 import type { ExecutionRunProtocolV2Requirement } from '../../actions/executor/types.js';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, isRpcMethodNotFoundResult, RPC_ERROR_CODES } from '../../rpc/errors.js';
+import { parseCapabilityProtocol } from '../../capabilities/index.js';
+import { isRpcMethodNotFoundError, isRpcMethodNotFoundResult, RPC_ERROR_CODES } from '../../rpc/errors.js';
 
 /** Transport adapters retain observation facts; this owner decides Run support. */
 export type ExecutionRunCapabilityObservation =
@@ -25,21 +26,21 @@ export function readExecutionRunProtocolV2Support(
   )) return failure('cancelled');
   if (!observation.supported) {
     return failure(observation.reason === 'not-supported'
-      || isRpcMethodNotAvailableError(observation.error) || isRpcMethodNotFoundError(observation.error)
+      || isRpcMethodNotFoundError(observation.error)
       ? 'execution_run_protocol_unsupported' : 'execution_run_target_unavailable');
   }
   const response = record(observation.response);
-  if (isRpcMethodNotFoundResult(response) || response.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
-    return failure('execution_run_protocol_unsupported');
-  }
-  const result = record(record(response.results)['tool.executionRuns']);
-  if (result.ok === false && record(result.error).code !== 'unknown-capability') {
+  if (response.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
     return failure('execution_run_target_unavailable');
   }
-  const data = record(result.data);
-  const features = record(data.features);
-  if (result.ok !== true || data.protocolVersion !== 2
-    || Object.entries(requirement).some(([feature, required]) => required && features[feature] !== true)) {
+  if (isRpcMethodNotFoundResult(response)) {
+    return failure('execution_run_protocol_unsupported');
+  }
+  const descriptor = response.protocolVersion === 1 && Array.isArray(response.capabilities)
+    ? response.capabilities.map(record).find(capability => capability.id === 'tool.executionRuns') : undefined;
+  const protocol = parseCapabilityProtocol(descriptor?.protocol);
+  if (!protocol || protocol.available !== true || protocol.version !== 2
+    || Object.entries(requirement).some(([feature, required]) => required && protocol.features[feature] !== true)) {
     return failure('execution_run_protocol_unsupported');
   }
   return { ok: true };

@@ -1,0 +1,45 @@
+{
+  "basis": "Functional bb1df7dde7a, one owned Slack Connection and one binding to a linked Claude Session with two persisted messages. Browser requests and decoded response bytes use the smallest applicable selected-row projections and the larger paired body for the same operation. RPC bytes cover the captured outbound payload. Application shell bootstrap is a separate operation.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "selected-provider-controls",
+      "consumer": "Channels Connection detail / provider-dependent controls",
+      "reason": "feature",
+      "why": "Resolve eligible provider controls for the selected Connection once.",
+      "rpc": [{ "endpoint": "RPC daemon.plugins.ui.targetedContributions.read", "count": 1, "bytes": 869 }]
+    },
+    {
+      "id": "channels-state",
+      "consumer": "useDaemonChannelsResources",
+      "reason": "feature",
+      "why": "Read the Connections and Bindings Resources once each, observe each while it is visible and close each observation when the last subscriber leaves.",
+      "rpc": [
+        { "endpoint": "RPC daemon.plugins.ui.resources.read", "count": 2, "bytes": 2055 },
+        { "endpoint": "RPC daemon.plugins.ui.resources.watch.open", "count": 2, "bytes": 2282 },
+        { "endpoint": "RPC daemon.plugins.ui.resources.watch.next", "count": 2, "bytes": 1768 },
+        { "endpoint": "RPC daemon.plugins.ui.resources.watch.close", "count": 2, "bytes": 1630 }
+      ]
+    },
+    {
+      "id": "linked-session-state",
+      "consumer": "Open Session / linked Session header and overlay history",
+      "reason": "correctness",
+      "why": "Read the authorized linked Session header and its persisted overlay message page once.",
+      "http": [
+        { "endpoint": "POST /v2/sessions/read-batch", "count": 1, "bytes": 7957 },
+        { "endpoint": "GET /v1/sessions/:id/messages", "count": 1, "bytes": 1785 }
+      ]
+    },
+    {
+      "id": "linked-native-history",
+      "consumer": "Direct Session transcript owner",
+      "reason": "feature",
+      "why": "Hydrate the first native message page and attach one live observation for the selected linked Session.",
+      "rpc": [
+        { "endpoint": "RPC daemon.externalSessions.transcript.page", "count": 1, "bytes": 1017 },
+        { "endpoint": "RPC daemon.externalSessions.attach", "count": 1, "bytes": 2236 }
+      ]
+    }
+  ]
+}

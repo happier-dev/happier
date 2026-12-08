@@ -1,25 +1,42 @@
+import { updateSessionMarkerHeldAgents } from './sessionRegistry';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { parseSessionTrackingKey, type SessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 /**
  * HTTP control server for daemon management
  * Provides endpoints for listing sessions, stopping sessions, and daemon shutdown
  */
 
-import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type preHandlerAsyncHookHandler } from 'fastify';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
+import { SESSION_AGENT_TERMINAL_PATH, SessionAgentTerminalRouteRequestSchema, type SessionAgentTerminalRouteRequest } from './sessionAgentTerminalRoute';
 import { SessionFollowOccurrenceNotificationSchema, type SessionFollowOccurrenceNotification } from './sessions/sessionActivityChangedContract';
-import { SessionActivityChangedResponseSchema, type SessionActivityChangedResult } from './sessions/sessionActivityChangedContract';
+import { SessionActivityChangedResponseSchema, projectSessionFollowOccurrenceDiagnostic, type SessionActivityChangedResult } from './sessions/sessionActivityChangedContract';
+import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import type { PushedSessionLiveWork } from './lifecycle/sessionLiveWorkProducer';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
+import { isRpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_ROLE_CONTROL_ROUTES } from './roles/machineRoleRpcNamespaces';
 import { configuration } from '@/configuration';
+import { ScmDiffSummaryResultPublisherHintSchema, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunch';
 import { DoctorSnapshotResourceVitalsSchema, type DoctorSnapshotResourceVitals } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
-import { createDaemonAdmissionDrain, DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema, waitForDaemonAdmission, type DaemonAdmissionDrain } from './lifecycle/admissionDrain';
+import { createDaemonAdmissionDrain, DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema, waitForDaemonAdmission, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from './lifecycle/admissionDrain';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { waitForTerminalPresentUserPolicyRefresh, type TerminalPresentUserPolicyScope } from '@/settings/accountSettings/resolveEffectiveTerminalPresentUserPolicy';
 import { logger } from '@/ui/logger';
+import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
-import { classifyActionTransportFailure } from '@/api/client/classifyServerEndpointError';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
+import { keepsOriginalWorkspaceSyncApprovalOnRequester, resolveOriginalAccountMachineActionProof } from '@/api/externalActionExecutionAuthorization';
+import { projectExternalActionRunNowIdempotencyKeyV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { projectActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1,
+  type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
+import { canExecuteSessionRuntimeAction } from './sessionRuntimeActionAdmission';
+import { classifyActionTransportFailure, classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createDaemonControlAuthGuard } from './controlAuth';
 import { PROCESS_LAUNCH_NOTIFICATION_PATH, ProcessLaunchNotificationRequestSchema,
   ProcessLaunchNotificationResultSchema, invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
@@ -29,7 +46,8 @@ import { SessionStartedSuccessReportSchema } from './sessions/sessionStartedRepo
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import type { SkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { createDaemonControlRequestLifetime } from './controlRequestLifetime';
-import { isCanonicalSpawnSessionId as isCanonicalSessionId } from './sessions/resolveSpawnWebhookResult';
+import { createSignedRootActionApprovalAcknowledgement } from './externalActions/signedRootActionApproval';
+import { isCanonicalSpawnSessionId as isCanonicalSessionId } from './sessions/isCanonicalSpawnSessionId';
 import type { RecoveredSpawnNonceAdmissionResult } from './spawn/recoveredSpawnNonceAdmission';
 import {
   BROWSER_RUNTIME_ACTION_CONTROL_PATH,
@@ -39,6 +57,7 @@ import {
 import { getDaemonAgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema, DaemonAgentInstallListRequestSchema, DaemonAgentInstallListResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { isUnattestedPublicV1RunnerRolloutMutation } from './plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
+import { isConnectedServiceAccountRecoveryApplicable } from './connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
 import { SESSION_RUNNER_RESTART_ADMISSION_CURRENT_PATH, SessionRunnerRestartAdmissionIdentitySchema,
   SessionRunnerRestartAdmissionCurrentSchema } from './plannedRunnerRestart/sessionRunnerRestartAdmission';
 import { Metadata, type SessionCreationOutcome } from '@/api/types';
@@ -61,17 +80,20 @@ import {
   type ConnectedServiceRunRuntimeTurnCompletedHandler,
   ConnectedServiceRunRuntimeFailureRecoveryRequestSchema,
   ConnectedServiceRunRuntimeFailureRecoveryResultSchema,
+  type ConnectedServiceRunRuntimeFailureRecoveryFrame,
   type ConnectedServiceRunRuntimeFailureRecoveryHandler,
   ConnectedServiceRunRuntimeAuthRefreshRequestSchema,
   type ConnectedServiceRunRuntimeAuthRefreshHandler,
   ConnectedServiceRunRejectedStartRequestSchema,
   ConnectedServiceRunRejectedStartResultSchema,
+  ConnectedServiceRunMaterializationFailureResponseSchema,
   type ConnectedServiceRunRejectedStartHandler,
   ConnectedServiceRunMaterializeRequestSchema,
   ConnectedServiceRunMaterializeSuccessResponseSchema,
   ConnectedServiceRunReleaseRequestSchema,
   ConnectedServiceRunReleaseResultSchema,
   ConnectedServiceRunGenerationCurrentRequestSchema,
+  ConnectedServiceRunGenerationCurrentResultSchema,
   ExecutionRunConnectedServicesRegistrationV1Schema,
   type ConnectedServiceRunMaterializationHandler,
   type ConnectedServiceRunReleaseHandler,
@@ -93,9 +115,15 @@ import {
 } from '@/session/shared/spawnSessionContract';
 import { mergeSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { continueSessionWithReplay } from '@/session/replay/continueWithReplay';
+import { createRandomSpawnNonce } from '@/session/shared/spawnNonce';
 import { parseSessionContinueWithReplayRpcParamsCompatIngress } from '@/session/replay/continueWithReplayCompatIngress';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
-import { SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import {
+  SessionConnectedServiceAuthSwitchReceiptSchema,
+  SessionConnectedServiceAuthSwitchRpcParamsSchema,
+  type SessionConnectedServiceAuthSwitchReceipt,
+  type SessionConnectedServiceAuthSwitchRpcParams,
+} from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { ConnectedServiceCredentialRevisionV1Schema, ConnectedServiceUsageSourceV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceAuthGroupIdSchema, ConnectedServiceIdSchema, ConnectedServiceProfileIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -113,9 +141,9 @@ import { SessionRunnerRuntimeStatusV2Schema } from '@happier-dev/protocol/sessio
 import { SessionCreationTerminalSpawnErrorDetailSchema, SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/spawnSession';
 import { SessionUsageLimitRecoveryResumePromptModeV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SshTunnelEnsureRequestSchema, SshTunnelProbeRequestSchema, SshTunnelReleaseRequestSchema, SshTunnelStopRequestSchema } from '@happier-dev/protocol/ssh/tunnels';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createUnavailableRuntimeActionExecutor } from '@happier-dev/protocol/actions/executor/dispatch';
-import type { RuntimeActionExecute, ConnectedServiceBindingsV2, ConnectedServiceId, ConnectedServiceQuotaRecoveryCreditConsumeRequestV1, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, RestartAllSessionRunnersRequestV1, RestartAllSessionRunnersResultV1, RestartSessionRunnerRequestV1, RestartSessionRunnerRequestV2, RestartSessionRunnerResultV1, SessionRunnerStatusGetRequestV1, SessionRunnerRuntimeStateV1, SessionRunnerRuntimeStatusV2, SessionCreationTerminalSpawnErrorDetail, SpawnSessionErrorCode, SpawnSessionErrorDetail, SessionMetadataPublisherPreconditionV1, SessionUsageLimitRecoveryResumePromptModeV1 } from '@happier-dev/protocol';
+import type { RuntimeActionExecute, ConnectedServiceId, ConnectedServiceQuotaRecoveryCreditConsumeRequestV1, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, RestartAllSessionRunnersRequestV1, RestartAllSessionRunnersResultV1, RestartSessionRunnerRequestV1, RestartSessionRunnerRequestV2, RestartSessionRunnerResultV1, SessionRunnerStatusGetRequestV1, SessionRunnerRuntimeStateV1, SessionRunnerRuntimeStatusV2, SessionCreationTerminalSpawnErrorDetail, SpawnSessionErrorCode, SpawnSessionErrorDetail, SessionMetadataPublisherPreconditionV1, SessionUsageLimitRecoveryResumePromptModeV1 } from '@happier-dev/protocol';
 import { ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import {
@@ -142,7 +170,6 @@ import type { LocalServicePreviewRoutes } from './local/services/preview/routes'
 import type { LocalServicePublicPreviewRoutes } from './local/services/public/routes';
 import {
   readAgentRuntimeDaemonServiceAuthorityForVerifiedMarker,
-  isAgentRuntimeDaemonServiceAuthorityHardRevocationCurrent,
   verifyAgentRuntimeSessionBridgeToken,
   type AgentRuntimeDaemonServiceAuthorityDocumentV2,
   type AgentRuntimeDaemonServiceAuthorityRunnerIdentity,
@@ -158,6 +185,7 @@ import type {
 } from './spawn/persistedTakeoverAdmission';
 import {
   AGENT_RUNTIME_DAEMON_SERVICES_PATH,
+  PROVIDER_BROKER_CARRIER_OPEN_PHASE,
   AgentRuntimeDaemonServiceRequestV1Schema,
   AgentRuntimeDaemonServiceResponseV1Schema,
   type AgentRuntimeDaemonServiceRequestV1,
@@ -179,6 +207,7 @@ import {
   ForegroundAgentRuntimeSessionOptionsResponseV1Schema,
 } from './agentRuntime/foregroundAdmissionContract';
 import type { SimulatorPreviewRoutes } from './devices/simulator/previewRoutes.types';
+import { findTrackedSessionByHappySessionId, type RequesterSessionAccountContextCustody } from './sessionEncryption/requesterSessionAccountContextCustody';
 import {
   ConnectedServiceRuntimeAuthFailureKindSchema,
   type ConnectedServiceRuntimeFailureClassification,
@@ -191,10 +220,11 @@ export type AgentRuntimeDaemonServiceRoutes = Readonly<{
   authorizeExecutionRunAction?(
     operation: Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>,
     context: Readonly<{ sessionId: string; trackedSession: TrackedSession; signal: AbortSignal }>,
-  ): Promise<boolean>;
+  ): Promise<boolean | Readonly<{ actionInvocation: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1 }>>;
   dispatch(
     request: AgentRuntimeDaemonServiceRequestV1,
     context: Readonly<{
+      actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1;
       sessionId: string;
       runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
       retainedAgent: AgentSessionRunnerBindingV1;
@@ -215,6 +245,8 @@ import type {
   RuntimeAuthRecoveryScheduleResult,
   RuntimeAuthRecoverySchedulerLike,
 } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { buildRuntimeAuthRecoveryAttemptId } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { buildRuntimeAuthRecoveryKey } from './connectedServices/runtimeAuth/runtimeAuthRecoveryKey';
 import {
   ConnectedServiceDaemonAuthBridgeRefreshResultSchema,
   type SessionConnectedServiceRuntimeAuthRefreshHandler,
@@ -229,8 +261,10 @@ import type {
 import {
   authorizeTrackedRunnerAgentDaemonServiceOperation,
 } from './agentRuntime/authorizeTrackedRunnerAgentDaemonServiceOperation';
+import { nativeRealtimeInputAdmissionV1Equal, nativeRealtimeInputWitnessMatchesV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { buildConnectedServiceRuntimeAuthSwitchAttemptLogContext } from './connectedServices/runtimeAuth/buildConnectedServiceRuntimeAuthSwitchAttemptLogContext';
 import { registerDaemonControlRequestTiming } from './diagnostics/registerDaemonControlRequestTiming';
+import { registerBugReportDiagnosticsRoute } from './diagnostics/registerBugReportDiagnosticsRoute';
 import {
   applyAuthorizedRuntimeAuthFailureSourceBinding,
   type RuntimeAuthFailureSourceAuthorization,
@@ -260,15 +294,17 @@ import {
   type ResolveExternalActionEncryption,
 } from './externalActions/executeExternalAction';
 import {
+  PRIVATE_ACTION_INPUT_CONTINUE_PATH,
   SIGNED_ROOT_ACTION_EXECUTE_PATH,
   SignedRootActionExecuteRequestSchema,
+  type SignedRootActionExecuteRequest,
 } from './externalActions/signedRootActionControl';
+import { PrivateActionInputContinuationV1Schema } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
-const DEFAULT_DAEMON_CONTROL_BODY_LIMIT_BYTES = 8 * 1024 * 1024;
-const DAEMON_CONTROL_BODY_LIMIT_BYTES_ENV_KEY = 'HAPPIER_DAEMON_CONTROL_BODY_LIMIT_BYTES';
 const E2E_DAEMON_CONTROL_PORT_ENV_KEY = 'HAPPIER_E2E_DAEMON_CONTROL_PORT';
 const DAEMON_DIST_CLOSURE_FINGERPRINT_PATTERN = /^[a-f0-9]{16}$/;
-const DaemonDistClosureFingerprintSchema = z.string().check(z.regex(DAEMON_DIST_CLOSURE_FINGERPRINT_PATTERN));
+const DaemonDistClosureFingerprintSchema = lazyZodSchema(() => z.string().check(z.regex(DAEMON_DIST_CLOSURE_FINGERPRINT_PATTERN)));
 type DaemonSelfRestartRequest = Readonly<{
   successorDistClosureFingerprint?: string;
   successorServerUrls?: Readonly<{
@@ -280,10 +316,13 @@ type DaemonExternalActionApi = Readonly<{
   currentServerId: string;
   currentAccountId?: string;
   currentServerHttpBaseUrl?: string;
-  terminalPolicyScope?: TerminalPresentUserPolicyScope;
   verifyPat: DaemonPatVerifier;
   readEncryptionAccess?: AccountServerPatEncryptionAccessReader;
   executor: ExternalActionExecutor;
+  executeOriginalAccountAction?: (request: SignedRootActionExecuteRequest & Readonly<{
+    authority: 'present_user' | 'account_automation'; signal: AbortSignal;
+  }>) => Promise<ActionExecuteResult>;
+  resolveManagedControlControllerTarget?: (actionId: string, input: unknown, signal: AbortSignal) => Promise<Readonly<{ kind: 'machine'; machineId: string }> | null>;
   acquirePluginRuntimeRegistryLease?: Parameters<typeof executeExternalAction>[0]['acquirePluginRuntimeRegistryLease'];
   resolvePluginExecutionOriginContext?: Parameters<typeof executeExternalAction>[0]['resolvePluginExecutionOriginContext'];
   resolveAccountPluginExecutionSelection?: Parameters<typeof executeExternalAction>[0]['resolveAccountPluginExecutionSelection'];
@@ -312,10 +351,10 @@ function resolveDaemonControlListenPort(env: NodeJS.ProcessEnv): number {
 
 // Session SDK callbacks carry non-authoritative launch hints. Its incumbent ingress drops
 // extras; Run identity envelopes use the same canonical schema with strict unknown handling.
-const SessionConnectedServiceRuntimeAuthRefreshSelectionSchema = z.discriminatedUnion('kind', [
+const SessionConnectedServiceRuntimeAuthRefreshSelectionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ConnectedServiceRuntimeAuthRefreshSelectionSchema._zod.def.options[0]),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ConnectedServiceRuntimeAuthRefreshSelectionSchema._zod.def.options[1]),
-]);
+]));
 
 
 function resolveThrownSpawnSessionErrorCode(error: unknown): string {
@@ -326,6 +365,13 @@ function resolveThrownSpawnSessionErrorCode(error: unknown): string {
   return candidates.find((value) => SpawnSessionErrorCodeSchema.safeParse(value).success)
     ?? SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED;
 }
+function resolveSpawnControlFailureStatus(
+  result: Pick<Extract<SpawnSessionResult, { type: 'error' }>, 'errorDetail'>,
+): 400 | 500 {
+  const detail = result.errorDetail;
+  return detail?.kind === 'launch_error' && detail.code === 'ACP_CATALOG_UNAVAILABLE' ? 400 : 500;
+}
+
 const DEFAULT_SPAWN_NONCE_SUCCESS_TTL_MS = 60 * 60_000;
 const SPAWN_NONCE_PENDING_TTL_ENV_KEY = 'HAPPIER_DAEMON_SPAWN_NONCE_PENDING_TTL_MS';
 const SPAWN_NONCE_SUCCESS_TTL_ENV_KEY = 'HAPPIER_DAEMON_SPAWN_NONCE_SUCCESS_TTL_MS';
@@ -388,10 +434,14 @@ type TrackedAgentRuntimeDaemonServiceAuthority = Readonly<{
   invocationContext: RunnerAgentInvocationContext;
 }>;
 
+/**
+ * Admits one runner service request: the tracked runner's published authority file, bound to this
+ * runner generation and capability. Plugins are trusted code (ruling 2026-10-29): a hard-revoked
+ * plugin's runner is fenced and stopped by the revocation owner, not re-checked per request.
+ */
 export async function resolveTrackedAgentRuntimeDaemonServiceAuthority(
   tracked: TrackedSession,
   sessionId: string,
-  readPluginHardRevocationRevision?: (pluginId: string) => Promise<number>,
 ): Promise<TrackedAgentRuntimeDaemonServiceAuthority | null> {
   const authorityPath =
     typeof tracked.agentRuntimeDaemonServiceAuthorityFilePath === 'string'
@@ -453,14 +503,6 @@ export async function resolveTrackedAgentRuntimeDaemonServiceAuthority(
   const adoptedManagedProviderAuthority = trackedAdoptedManagedProviderAuthority
     ? Object.freeze({ ...trackedAdoptedManagedProviderAuthority })
     : null;
-  if (!await isAgentRuntimeDaemonServiceAuthorityHardRevocationCurrent({
-    happyHomeDir: configuration.happyHomeDir,
-    authority,
-    adoptedManagedProviderAuthority,
-    readPluginHardRevocationRevision,
-  })) {
-    return null;
-  }
   return Object.freeze({
     tracked,
     authorityPath,
@@ -473,21 +515,33 @@ export async function resolveTrackedAgentRuntimeDaemonServiceAuthority(
   });
 }
 
-function trackedAgentRuntimeDaemonServiceAuthorityMatches(
-  expected: TrackedAgentRuntimeDaemonServiceAuthority,
-  current: TrackedAgentRuntimeDaemonServiceAuthority | null,
+/**
+ * The request's admitted runner authority still holds, from the daemon's own tracked state: the
+ * same tracked runner generation, authority file and capability (a refresh or revocation rotates
+ * or clears it), source and invocation context. The authority file was read once at admission.
+ */
+function trackedAgentRuntimeDaemonServiceAuthorityRemainsCurrent(
+  admitted: TrackedAgentRuntimeDaemonServiceAuthority,
+  sessionId: string,
 ): boolean {
+  const tracked = admitted.tracked;
+  const runner = resolveTrackedSessionRunnerIdentity(tracked);
   return Boolean(
-    current
-    && current.tracked === expected.tracked
-    && current.authorityPath === expected.authorityPath
-    && current.capabilityHash === expected.capabilityHash
-    && current.invocationContext === expected.invocationContext
+    tracked.agentRuntimeRunnerRestartDisposition !== 'runner_authority_unavailable'
+    && tracked.happySessionId === sessionId
+    && tracked.agentRuntimeDaemonServiceAuthorityFilePath?.trim() === admitted.authorityPath
+    && tracked.agentRuntimeDaemonServiceCapabilityHash === admitted.capabilityHash
+    && tracked.runnerAgentInvocationContext === admitted.invocationContext
+    && runner
+    && runner.pid === admitted.runner.pid
+    && runner.processStartTimeMs === admitted.runner.processStartTimeMs
+    && runner.processCommandHash === admitted.runner.processCommandHash
+    && tracked.runnerAgentSourceCustodyV1
+    && pluginSourceCustodyV1Equal(tracked.runnerAgentSourceCustodyV1, admitted.retainedAgent.sourceCustody)
     && areRunnerManagedProviderRetainedAuthoritiesEqual(
-      current.adoptedManagedProviderAuthority,
-      expected.adoptedManagedProviderAuthority,
-    )
-    && isDeepStrictEqual(current.authority, expected.authority),
+      tracked.runnerManagedDependencyRetentionV1?.adoptedManagedProviderAuthority ?? null,
+      admitted.adoptedManagedProviderAuthority,
+    ),
   );
 }
 
@@ -522,18 +576,6 @@ function findAgentRuntimeDaemonServiceAuthorizedSession(
     if (authorized) return tracked;
   }
   return null;
-}
-
-function resolveDaemonControlBodyLimitBytes(): number {
-  const raw = String(process.env[DAEMON_CONTROL_BODY_LIMIT_BYTES_ENV_KEY] ?? '').trim();
-  if (!raw) return DEFAULT_DAEMON_CONTROL_BODY_LIMIT_BYTES;
-
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return DEFAULT_DAEMON_CONTROL_BODY_LIMIT_BYTES;
-  }
-
-  return Math.max(1024 * 1024, Math.min(parsed, 64 * 1024 * 1024));
 }
 
 function sendBadRequest(reply: FastifyReply, body: Readonly<{
@@ -579,6 +621,7 @@ async function beginRuntimeAuthRecoveryIntake(input: Readonly<{
   switchesThisTurn: number;
   classification: ConnectedServiceRuntimeFailureClassification;
   resumePromptMode: SessionUsageLimitRecoveryResumePromptModeV1;
+  deferToScheduler?: boolean;
 }>): Promise<Readonly<{
   ok: true;
   created: boolean;
@@ -592,6 +635,7 @@ async function beginRuntimeAuthRecoveryIntake(input: Readonly<{
       switchesThisTurn: input.switchesThisTurn,
       classification: input.classification,
       resumePromptMode: input.resumePromptMode,
+      ...(input.deferToScheduler ? { deferToScheduler: true } : {}),
     });
     return { ok: true, created: true, recovery };
   } catch (error) {
@@ -634,22 +678,23 @@ type SpawnNonceAdmissionResult =
   | { type: 'none' }
   | { type: 'claimed' }
   | { type: 'pending' }
-  | { type: 'error'; errorCode: SpawnSessionErrorCode; errorMessage: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail }
+  | ({ type: 'error' } & Pick<Extract<SpawnSessionResult, { type: 'error' }>,
+      'errorCode' | 'errorMessage' | 'sessionId' | 'agentId' | 'errorDetail'>)
   | { type: 'success'; sessionId: string; sessionCreationOutcome?: SessionCreationOutcome };
 
 // Success remains shape-compatible with released runners; failure is a strict
 // terminal counterpart on the same authenticated callback and carries no
 // Session/metadata truth because no Session was created or rejoined.
-const SessionStartedFailureReportSchema = z.strictObject({
+const SessionStartedFailureReportSchema = lazyZodSchema(() => z.strictObject({
   result: z.literal('failure'),
   spawnNonce: z.string().check(z.trim(), z.minLength(1)),
   errorDetail: SessionCreationTerminalSpawnErrorDetailSchema,
-});
+}));
 
-const SessionStartedReportSchema = z.union([
+const SessionStartedReportSchema = lazyZodSchema(() => z.union([
   SessionStartedSuccessReportSchema,
   SessionStartedFailureReportSchema,
-]);
+]));
 
 export type ConnectedAccountRequestAuthControlRoutes = Readonly<{
   authenticate: (capability: unknown) => ConnectedAccountRequestAuthSubject | null;
@@ -658,10 +703,46 @@ export type ConnectedAccountRequestAuthControlRoutes = Readonly<{
   'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'
 >;
 
+type RuntimeAuthFailureReportIntake = (body: Readonly<{
+  reportId?: string;
+  sessionId: string;
+  switchesThisTurn?: number;
+  resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
+  classification: ConnectedServiceRuntimeFailureClassification;
+}>) => Promise<
+  | Readonly<{ ok: true; result: unknown; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
+      recoveryReceipt?: Readonly<{ reportId: string; attemptId: string }> }>
+  | Readonly<{ ok: false; errorCode: 'connected_service_runtime_auth_invalid_classification'
+      | 'connected_service_runtime_auth_handler_unavailable' | 'connected_service_runtime_auth_recovery_intake_failed' }>
+>;
+
+/**
+ * The control socket's half of the Machine role registration seam (the Machine RPC half is the
+ * role activation runtime). Fastify fixes its route table at listen, so a route owned by a split
+ * role (`MACHINE_ROLE_CONTROL_ROUTES`) gets one extra pre-handler, after its own authentication:
+ * while that role is inactive it answers the same typed refusal as the role's RPC namespaces.
+ */
+function registerMachineRoleControlRoutes(app: FastifyInstance, isMachineRoleActive: ((roleId: string) => boolean) | undefined): void {
+  if (!isMachineRoleActive) return;
+  const roleByPath = new Map<string, string>(Object.entries(MACHINE_ROLE_CONTROL_ROUTES)
+    .flatMap(([roleId, paths]) => paths.map(path => [path, roleId] as const)));
+  app.addHook('onRoute', route => {
+    const roleId = roleByPath.get(route.url);
+    if (!roleId) return;
+    const refuseWhileInactive: preHandlerAsyncHookHandler = async (_request, reply) => {
+      if (isMachineRoleActive(roleId)) return;
+      // The route's own response schemas describe its domain results; this refusal is the role's.
+      await reply.code(503).serializer(JSON.stringify).send({ success: false,
+        error: 'The Machine role that serves this route is not active', errorCode: RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE, roleId });
+    };
+    route.preHandler = [...(route.preHandler ? [route.preHandler].flat() : []), refuseWhileInactive];
+  });
+}
+
 export function createDaemonControlApp({
   skillStore,
   skillUsageRecorder,
-  pidToTrackedSession,
+  trackedSessionsByKey,
   getChildren,
   machineId,
   runtimeId = '',
@@ -671,10 +752,12 @@ export function createDaemonControlApp({
   spawnSession,
   requestShutdown,
   beforeShutdown,
+  purgeBrowserStorageForLogout,
   isShuttingDown,
   admissionDrain: suppliedAdmissionDrain,
   onHappySessionWebhook,
   onSessionActivityChanged,
+  onScmDiffSummaryResultUpdated,
   onSessionStartupFailure,
   resolveRecoveredSpawnNonce,
   admitPersistedTakeover,
@@ -700,6 +783,7 @@ export function createDaemonControlApp({
   handleSessionRunnerRestartAll,
   handleSessionRunnerStatusGet,
   handleSessionRunnerStatusV2Get,
+  handleSessionAgentTerminal,
   handleConnectedServiceTurnLifecycle,
   handleConnectedServiceUsageLimitWaitResumeCancel,
   handleConnectedServiceQuotaRecoveryCreditConsume,
@@ -714,28 +798,30 @@ export function createDaemonControlApp({
   recordAgentRuntimeDaemonServiceAdmission,
   clearAgentRuntimeDaemonServiceAdmission,
   foregroundAgentRuntimeAdmission,
-  simulatorPreview,
+  resolveSimulatorPreview,
   requestSelfRestart,
   pluginChangeService,
   pluginActionCurrentIntent,
   externalActionApi,
   runtimeActionExecute,
-  readPluginHardRevocationRevision,
   readPluginCatalogProjection,
+  isMachineRoleActive,
+  withSessionAccountContext,
 }: {
   skillStore?: SkillStore;
   skillUsageRecorder?: SkillUsageRecorder;
-  pidToTrackedSession?: Map<number, TrackedSession>;
+  trackedSessionsByKey?: TrackedSessionMap;
   getChildren: () => TrackedSession[];
   machineId: string;
   runtimeId?: string;
   readDoctorResourceVitals?: () => DoctorSnapshotResourceVitals;
   readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
   prepareStopSession?: (trackedSession: TrackedSession) => Promise<void> | void;
-  stopSession: (sessionId: string, intent?: 'explicit_stop', signal?: AbortSignal) => Promise<StopSessionResult>;
+  stopSession: (sessionId: string, intent: SessionStopIntent, signal?: AbortSignal) => Promise<StopSessionResult>;
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
   requestShutdown: () => void;
   beforeShutdown?: () => Promise<void>;
+  purgeBrowserStorageForLogout?: () => Promise<void>;
   // True once daemon shutdown / control-server stop has begun. Recovery handlers early-return when
   // set so switch/restart work is never run into a tearing-down daemon (a deferral, not an attempt).
   isShuttingDown?: () => boolean;
@@ -745,8 +831,10 @@ export function createDaemonControlApp({
     metadata: Metadata,
     reconcileCanonicalReadiness?: (tracked: TrackedSession) => Promise<void>,
     sessionCreationOutcome?: SessionCreationOutcome,
+    reportedTrackingKey?: SessionTrackingKey | null,
   ) => void | Promise<void>;
-  onSessionActivityChanged?: (sessionId: string | null, followOccurrence?: SessionFollowOccurrenceNotification) => void | SessionActivityChangedResult | Promise<void | SessionActivityChangedResult>;
+  onSessionActivityChanged?: (sessionId: string | null, followOccurrence?: SessionFollowOccurrenceNotification, executionRunId?: string, providerInputAdmissionReady?: boolean, liveWork?: PushedSessionLiveWork, executionAuthorizationToken?: string) => void | SessionActivityChangedResult | Promise<void | SessionActivityChangedResult>;
+  onScmDiffSummaryResultUpdated?: (change: ScmDiffSummaryResultPublisherHint) => void;
   /**
    * Settles the existing PID-correlated spawn waiter for a strict terminal
    * creation failure. It is intentionally separate from ordinary Session
@@ -818,21 +906,14 @@ export function createDaemonControlApp({
     sessionId: string;
     attemptId: string;
   }>) => Promise<unknown>;
-  handleSessionConnectedServiceAuthSwitch?: (input: Readonly<{
-    sessionId: string;
-    agentId: string;
-    bindings: ConnectedServiceBindingsV2;
-    expectedGroupGenerationByServiceId?: Readonly<Record<string, number>>;
-    teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-    previousTeamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-    teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
-    accountSettingsVersionHint?: number;
-  }>) => Promise<unknown>;
+  handleSessionConnectedServiceAuthSwitch?: (input: SessionConnectedServiceAuthSwitchRpcParams, signal: AbortSignal) => Promise<SessionConnectedServiceAuthSwitchReceipt>;
   handleSessionConnectedServiceRuntimeAuthRefresh?: SessionConnectedServiceRuntimeAuthRefreshHandler;
   handleSessionRunnerRestart?: (request: RestartSessionRunnerRequestV1 | RestartSessionRunnerRequestV2, options?: Readonly<{ allowNativeBackgroundInterruption: true }>) => Promise<RestartSessionRunnerResultV1>;
   handleSessionRunnerRestartAll?: (request: RestartAllSessionRunnersRequestV1) => Promise<RestartAllSessionRunnersResultV1>;
   handleSessionRunnerStatusGet?: (request: SessionRunnerStatusGetRequestV1) => Promise<SessionRunnerRuntimeStateV1>;
   handleSessionRunnerStatusV2Get?: (request: SessionRunnerStatusGetRequestV1) => Promise<SessionRunnerRuntimeStatusV2>;
+  /** `happier attach` on a Session's Agent terminal: forwarded to the process holding the Session (its session RPC). */
+  handleSessionAgentTerminal?: (request: SessionAgentTerminalRouteRequest, signal: AbortSignal) => Promise<unknown>;
   handleConnectedServiceQuotaRecoveryCreditConsume?: (
     input: ConnectedServiceQuotaRecoveryCreditConsumeRequestV1,
   ) => Promise<unknown>;
@@ -864,7 +945,8 @@ export function createDaemonControlApp({
     admission: AgentRuntimeDaemonServiceAdmission,
   ) => Promise<boolean>;
   foregroundAgentRuntimeAdmission?: ForegroundAgentRuntimeAdmissionOwner;
-  simulatorPreview?: SimulatorPreviewRoutes;
+  /** The active `devices` role's simulator preview; null while the role is off. */
+  resolveSimulatorPreview?: () => SimulatorPreviewRoutes | null;
   requestSelfRestart?: (request?: DaemonSelfRestartRequest) => Promise<unknown>;
   pluginChangeService?: DaemonPluginChangeService;
   pluginActionCurrentIntent?: (
@@ -874,7 +956,10 @@ export function createDaemonControlApp({
   externalActionApi?: DaemonExternalActionApi;
   /** Canonical daemon runtime owner; session processes have already admitted their Action. */
   runtimeActionExecute?: RuntimeActionExecute;
-  readPluginHardRevocationRevision?: (pluginId: string) => Promise<number>;
+  /** Machine core's requester custody: the Session-local ingress resolves an attributed Session through it. */
+  withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext'];
+  /** The Machine's role set (one owner, P03-ROLES-POLICY); missing = every role, as today. */
+  isMachineRoleActive?: (roleId: string) => boolean;
 }): FastifyInstance {
   const normalizedRuntimeId = runtimeId.trim();
   const normalizedControlToken = controlToken.trim();
@@ -884,12 +969,15 @@ export function createDaemonControlApp({
 
   const app = fastify({
     logger: false, // We use our own logger
-    bodyLimit: resolveDaemonControlBodyLimitBytes(),
+    // Control payloads follow the native parser/buffer boundary. Individual
+    // transports with a declared envelope budget retain their route limits.
+    bodyLimit: Number.MAX_SAFE_INTEGER,
   });
   registerDaemonControlRequestTiming(app, {
     debug: (message, data) => logger.debug(message, data),
     warn: (message, data) => logger.warnLocalFile(message, data),
   });
+  registerMachineRoleControlRoutes(app, isMachineRoleActive);
 
   // Set up Zod type provider
   app.setValidatorCompiler(validatorCompiler);
@@ -899,6 +987,7 @@ export function createDaemonControlApp({
     registerDaemonExternalActionRoute(app, {
       currentMachineId: machineId,
       ...externalActionApi,
+      get currentServerHttpBaseUrl() { return externalActionApi.currentServerHttpBaseUrl; },
     });
   }
   const runtimeAuthReportClaims = new Map<string, Readonly<{
@@ -984,10 +1073,19 @@ export function createDaemonControlApp({
     ok: false as const,
     ...daemonAdmissionRefusal(),
   });
-  const spawnDaemonAdmissionRefusedResponse = () => ({
-    success: false as const,
-    ...daemonAdmissionRefusal(),
-  });
+  const awaitSpawnAdmission = async (request: FastifyRequest, reply: FastifyReply) => {
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      const errorCode = await waitForSessionSpawnAdmission(admissionDrain, lifetime.signal);
+      lifetime.signal.throwIfAborted();
+      if (!errorCode) return;
+      reply.code(503);
+      return { success: false as const, errorCode,
+        error: errorCode === 'daemon_shutting_down' ? 'Daemon is shutting down' : 'Daemon is draining' };
+    } finally {
+      lifetime.dispose();
+    }
+  };
 
   const pruneSpawnNonceCorrelation = (nowMs: number = Date.now()): void => {
     for (const [spawnNonce, record] of spawnNonceCorrelationByNonce.entries()) {
@@ -1040,12 +1138,7 @@ export function createDaemonControlApp({
 
   const markSpawnNonceError = (
     spawnNonce: string,
-    error: Readonly<{
-      errorCode: SpawnSessionErrorCode;
-      errorMessage: string;
-      agentId?: string;
-      errorDetail?: SpawnSessionErrorDetail;
-    }>,
+    error: Omit<Extract<SpawnNonceAdmissionResult, { type: 'error' }>, 'type'>,
   ): void => {
     const normalizedNonce = spawnNonce.trim();
     const errorMessage = error.errorMessage.trim();
@@ -1058,6 +1151,7 @@ export function createDaemonControlApp({
       status: 'error',
       errorCode: error.errorCode,
       errorMessage,
+      ...(error.sessionId !== undefined ? { sessionId: error.sessionId } : {}),
       ...(error.agentId !== undefined ? { agentId: error.agentId } : {}),
       ...(error.errorDetail ? { errorDetail: error.errorDetail } : {}),
       updatedAtMs: nowMs,
@@ -1113,6 +1207,7 @@ export function createDaemonControlApp({
         type: 'error',
         errorCode: current.errorCode,
         errorMessage: current.errorMessage,
+        ...(current.sessionId !== undefined ? { sessionId: current.sessionId } : {}),
         ...(current.agentId !== undefined ? { agentId: current.agentId } : {}),
         ...(current.errorDetail ? { errorDetail: current.errorDetail } : {}),
       };
@@ -1149,6 +1244,7 @@ export function createDaemonControlApp({
     }
     if (record?.status === 'error' && record.errorCode && record.errorMessage) {
       return { success: true, status: 'error', errorCode: record.errorCode, errorMessage: record.errorMessage,
+        ...(record.sessionId !== undefined ? { sessionId: record.sessionId } : {}),
         ...(record.agentId !== undefined ? { agentId: record.agentId } : {}),
         ...(record.errorDetail ? { errorDetail: record.errorDetail } : {}) };
     }
@@ -1180,6 +1276,7 @@ export function createDaemonControlApp({
   });
 
   const requireAuth = createDaemonControlAuthGuard(normalizedControlToken);
+  registerBugReportDiagnosticsRoute(app, { controlToken: normalizedControlToken, machineId });
   typed.post(PROCESS_LAUNCH_NOTIFICATION_PATH, {
     onRequest: requireAuth,
     schema: { body: ProcessLaunchNotificationRequestSchema, response: { 200: ProcessLaunchNotificationResultSchema } },
@@ -1208,6 +1305,32 @@ export function createDaemonControlApp({
     schema: { body: DaemonAgentInstallListRequestSchema, response: { 200: DaemonAgentInstallListResponseSchema } },
   }, async () => await getDaemonAgentInstallJobOwner().list());
   if (externalActionApi) {
+    app.post(PRIVATE_ACTION_INPUT_CONTINUE_PATH, { preHandler: requireAuth }, async (request, reply) => {
+      const failure = (code: string): ActionExecuteResult => ({ ok: false, errorCode: code, error: code });
+      if (request.headers[AUTHORITY_CEILING_HEADER_V1] === 'account_automation') return failure('present_user_required');
+      const parsed = PrivateActionInputContinuationV1Schema.safeParse(request.body);
+      if (!parsed.success || parsed.data.actionId !== SECRET_REQUEST_ACTION_ID_V1) return failure('invalid_parameters');
+      const continuation = parsed.data;
+      const lifetime = createDaemonControlRequestLifetime(request, reply);
+      try {
+        return await lifetime.run(async () => {
+          const origin = await externalActionApi.resolvePluginExecutionOriginContext?.();
+          if (!externalActionApi.currentAccountId || !origin || continuation.machineId !== origin.machineId
+            || !externalActionApi.executor.continueConfidentialApprovalRequest) return failure('target_unavailable');
+          return await externalActionApi.executor.continueConfidentialApprovalRequest(continuation, {
+            surface: 'cli', authority: 'present_user', runtimeAccountId: externalActionApi.currentAccountId,
+            serverId: externalActionApi.currentServerId, serverIdentityId: origin.serverIdentityId,
+            defaultSessionMachineId: origin.machineId, signal: lifetime.signal,
+          });
+        });
+      } catch {
+        return failure(lifetime.signal.aborted ? 'cancelled' : 'approval_execution_outcome_unknown');
+      } finally {
+        for (const { choice } of continuation.choices) if (choice.kind === 'once') choice.value = '';
+      }
+    });
+    const approvalAcknowledgement = createSignedRootActionApprovalAcknowledgement();
+    app.addHook('onClose', async () => await approvalAcknowledgement.close());
     app.post(SIGNED_ROOT_ACTION_EXECUTE_PATH, { preHandler: requireAuth }, async (request, reply) => {
       const parsed = SignedRootActionExecuteRequestSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -1218,57 +1341,109 @@ export function createDaemonControlApp({
         });
       }
       const lifetime = createDaemonControlRequestLifetime(request, reply);
-      const progress: { phase: 'terminal_policy' | 'execution' } = { phase: 'terminal_policy' };
+      const streamsApproval = request.headers.accept?.split(',').some(value => value.trim() === 'application/x-ndjson');
+      const writeFrame = (result: ActionExecuteResult) => {
+        if (!reply.sent) {
+          reply.hijack();
+          reply.raw.writeHead(200, { 'content-type': 'application/x-ndjson' });
+        }
+        reply.raw.write(`${JSON.stringify(result)}\n`);
+      };
+      const settle = (result: ActionExecuteResult) => {
+        // Keep a terminal approval receipt in the JSON response unless progress already opened the stream.
+        if (!reply.sent) return result;
+        writeFrame(result);
+        reply.raw.end();
+        return reply;
+      };
       try {
         return await lifetime.run(async () => {
           const surface = parsed.data.surface ?? 'cli';
-          const terminalPolicy = surface === 'mcp' || request.headers[AUTHORITY_CEILING_HEADER_V1] === 'account_automation'
-            ? 'disallowed'
-            : await waitForTerminalPresentUserPolicyRefresh(externalActionApi.terminalPolicyScope);
-          progress.phase = 'execution';
-          const execution = await executeExternalAction({
-            actionId: parsed.data.actionId,
-            envelope: {
-              v: 1,
-              input: parsed.data.input,
-              ...(parsed.data.target ? { target: parsed.data.target } : {}),
-              ...(parsed.data.actionRequestId ? { requestId: parsed.data.actionRequestId } : {}),
-            },
-            principal: {
-              authority: resolveInvocationAuthority({
-                credential: surface === 'mcp' ? 'account' : 'terminal', surface,
-                terminalPolicy,
-              }),
-            },
-            surface,
-            currentMachineId: machineId,
-            currentServerId: externalActionApi.currentServerId,
-            currentAccountId: externalActionApi.currentAccountId,
-            resolveTarget: externalActionApi.resolveTarget,
-            executor: externalActionApi.executor,
-            acquirePluginRuntimeRegistryLease: externalActionApi.acquirePluginRuntimeRegistryLease,
-            resolvePluginExecutionOriginContext: externalActionApi.resolvePluginExecutionOriginContext,
-            resolveAccountPluginExecutionSelection: externalActionApi.resolveAccountPluginExecutionSelection,
-            signal: lifetime.signal,
-          });
-          if (execution.kind === 'invalid_request') {
-            return await reply.code(400).send({
-              ok: false,
-              errorCode: execution.errorCode,
-              error: execution.errorCode,
+          let idempotencyKey: string | undefined;
+          try {
+            idempotencyKey = projectExternalActionRunNowIdempotencyKeyV1(parsed.data.actionId, parsed.data.input);
+          } catch {
+            return await reply.code(400).send({ ok: false, errorCode: 'invalid_envelope', error: 'invalid_envelope' });
+          }
+          // Preserve the local caller's ceiling through Home admission and Ask replay.
+          const authority = surface === 'mcp' || request.headers[AUTHORITY_CEILING_HEADER_V1] === 'account_automation'
+            ? 'account_automation'
+            : resolveInvocationAuthority({ credential: 'terminal', surface });
+          const controlControllerTarget = await externalActionApi.resolveManagedControlControllerTarget?.(
+            parsed.data.actionId, parsed.data.input, lifetime.signal) ?? null;
+          const proof = keepsOriginalWorkspaceSyncApprovalOnRequester(parsed.data.actionId) ? null
+            : resolveOriginalAccountMachineActionProof(parsed.data.actionId, parsed.data.input, { surface });
+          if (proof && !proof.ok) return proof;
+          if (proof?.required) {
+            if (!externalActionApi.executeOriginalAccountAction)
+              return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+            return await externalActionApi.executeOriginalAccountAction({
+              ...parsed.data, ...(parsed.data.target ? {} : controlControllerTarget ? { target: controlControllerTarget } : {}),
+              surface, authority, signal: lifetime.signal,
             });
           }
-          if (execution.response.v !== 1) throw new Error('Local signed Action returned an unexpected envelope version');
-          return execution.response.execution;
+          let origin: Awaited<ReturnType<NonNullable<DaemonExternalActionApi['resolvePluginExecutionOriginContext']>>> = null;
+          try { origin = await externalActionApi.resolvePluginExecutionOriginContext?.() ?? null; }
+          catch { lifetime.signal.throwIfAborted(); }
+          const installationId = externalActionApi.resolveInstallationId?.();
+          const authenticatedLocalRootCustody = origin?.machineId === machineId && installationId
+            && externalActionApi.currentAccountId ? Object.freeze({
+              serverIdentityId: origin.serverIdentityId, accountId: externalActionApi.currentAccountId,
+              machineId, installationId,
+            }) : undefined;
+          const result = await approvalAcknowledgement.execute({ actionId: parsed.data.actionId, surface, signal: lifetime.signal,
+            ...(streamsApproval ? { onApprovalRequested: (approval: ActionApprovalRequestCreatedResult) => {
+              writeFrame({ ok: true, result: approval });
+            } } : {}),
+            run: async (signal, operationOwnerUpdate) => {
+              const execution = await executeExternalAction({
+                actionId: parsed.data.actionId,
+                envelope: {
+                  v: 1,
+                  input: parsed.data.input,
+                  ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+                  ...(parsed.data.target ? { target: parsed.data.target } : {}),
+                  ...(parsed.data.actionRequestId ? { requestId: parsed.data.actionRequestId } : {}),
+                },
+                principal: {
+                  authority,
+                },
+                localRootInvocation: { caller: { kind: 'host' }, surface, authority },
+                surface,
+                currentMachineId: machineId,
+                currentServerId: externalActionApi.currentServerId,
+                currentAccountId: externalActionApi.currentAccountId,
+                ...(authenticatedLocalRootCustody ? { authenticatedLocalRootCustody } : {}),
+                resolveTarget: externalActionApi.resolveTarget,
+                executor: externalActionApi.executor,
+                acquirePluginRuntimeRegistryLease: externalActionApi.acquirePluginRuntimeRegistryLease,
+                resolvePluginExecutionOriginContext: externalActionApi.resolvePluginExecutionOriginContext,
+                resolveAccountPluginExecutionSelection: externalActionApi.resolveAccountPluginExecutionSelection,
+                signal,
+                ...(operationOwnerUpdate ? { operationOwnerUpdate } : {}),
+              });
+              if (execution.kind === 'invalid_request') {
+                reply.code(400);
+                return {
+                  ok: false,
+                  errorCode: execution.errorCode,
+                  error: execution.errorCode,
+                };
+              }
+              if (execution.response.v !== 1) throw new Error('Local signed Action returned an unexpected envelope version');
+              return execution.response.execution;
+            },
+          });
+          return settle(result);
         });
       } catch (error) {
         const { sideEffectClass } = getActionSpec(parsed.data.actionId);
         const errorCode = classifyActionTransportFailure(error, {
           mutation: sideEffectClass !== 'none' && sideEffectClass !== 'read',
-          requestIssued: progress.phase === 'execution', cancelled: lifetime.signal.aborted,
+          requestIssued: true, cancelled: lifetime.signal.aborted,
         }) ?? 'internal_error';
-        logger.debug('[CONTROL SERVER] Root Action request ended', { requestId: request.id, actionId: parsed.data.actionId, phase: progress.phase, errorCode });
-        return { ok: false, errorCode, error: errorCode };
+        logger.debug('[CONTROL SERVER] Root Action request ended', { requestId: request.id, actionId: parsed.data.actionId, errorCode });
+        return settle({ ok: false, errorCode, error: errorCode });
       } finally {
         lifetime.dispose();
       }
@@ -1347,25 +1522,48 @@ export function createDaemonControlApp({
     preHandler: requireAuth,
   }, async (request, reply) => {
     if (isDaemonQuiescing()) return reply.code(503).send(daemonAdmissionRefusedResponse());
+    const tracked = getChildren().find(child => child.happySessionId === request.body.sessionId);
     const lifetime = createDaemonControlRequestLifetime(request, reply);
-    try {
+    const execute = async (requester: TrackedSession['requesterSessionRuntimeContext'] | null) => {
+      if (!canExecuteSessionRuntimeAction(request.body, () => requester ?? undefined)) {
+        return { result: { ok: false, errorCode: 'access_denied', error: 'access_denied' } };
+      }
       const result = await (runtimeActionExecute ?? createUnavailableRuntimeActionExecutor())({
         actionId: request.body.actionId,
         input: request.body.input,
         context: { defaultSessionId: request.body.sessionId, signal: lifetime.signal,
           authority: 'account_automation',
+          ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
           ...(request.body.approvalAdmitted ? { bypassApprovals: true } : {}) },
       });
       const response = BrowserRuntimeActionControlResponseSchema.safeParse({ result });
       return response.success ? response.data : {
         result: { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' },
       };
+    };
+    try {
+      const attribution = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
+      if (tracked?.requesterSessionRuntimeContext || !attribution) return await execute(tracked?.requesterSessionRuntimeContext);
+      // "No requester context yet" never means the Machine owner: an attributed Session
+      // (after a restart, or a withdrawn guest) resolves its own custody before admission.
+      const notCurrent = { result: { ok: false, errorCode: 'requester_session_not_current', error: 'requester_session_not_current' } };
+      if (!withSessionAccountContext) return notCurrent;
+      let admitted = false;
+      try {
+        return await withSessionAccountContext(request.body.sessionId, requester => {
+          admitted = true;
+          return execute(requester);
+        }, attribution, lifetime.signal);
+      } catch (error) {
+        if (admitted) throw error;
+        return notCurrent;
+      }
     } finally {
       lifetime.dispose();
     }
   });
 
-  registerSkillControlRoutes(app, { skillStore, skillUsageRecorder, getChildren, pidToTrackedSession, requireAuth, isShuttingDown: isDaemonQuiescing });
+  registerSkillControlRoutes(app, { skillStore, skillUsageRecorder, getChildren, trackedSessionsByKey, requireAuth, isShuttingDown: isDaemonQuiescing });
 
 
   // Least-privilege gate for the execution-run connected-services bridge. Accepts only the scoped
@@ -1399,7 +1597,21 @@ export function createDaemonControlApp({
     registerDaemonPluginChangeRoutes(app, {
       service: pluginChangeService,
       requireAuth,
-      executeAction: async (request) => {
+      executeAction: async (request, signal) => {
+        const daemonAccountId = externalActionApi?.currentAccountId;
+        let runtimeAccountId: string | undefined;
+        if (daemonAccountId && request.defaultSessionId) {
+          const tracked = findTrackedSessionByHappySessionId(
+            trackedSessionsByKey?.values() ?? getChildren(), request.defaultSessionId,
+          );
+          const requester = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
+          if (tracked && (!requester || requester.accountId === daemonAccountId)) {
+            runtimeAccountId = daemonAccountId;
+          }
+        } else if (request.surface === 'cli') {
+          runtimeAccountId = daemonAccountId;
+        }
+
         if (externalActionApi
           && (request.actionId === 'action.spec.search'
             || request.actionId === 'action.spec.get'
@@ -1409,13 +1621,13 @@ export function createDaemonControlApp({
             request.input,
             {
               surface: request.surface,
-              authority: resolveInvocationAuthority({
-                credential: 'terminal', surface: request.surface,
-                terminalPolicy: await waitForTerminalPresentUserPolicyRefresh(externalActionApi.terminalPolicyScope),
-              }),
+              signal,
+              authority: resolveInvocationAuthority({ credential: 'terminal', surface: request.surface }),
               actionCaller: { kind: 'host' },
+              ...(runtimeAccountId ? { runtimeAccountId } : {}),
               ...(request.requiredDangerLevel ? { requiredContributedActionDangerLevel: request.requiredDangerLevel } : {}),
               ...(request.defaultSessionId ? { defaultSessionId: request.defaultSessionId } : {}),
+              ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
             },
           );
           if (!execution.ok) {
@@ -1424,23 +1636,28 @@ export function createDaemonControlApp({
               result: projectActionExecuteFailure(execution),
             };
           }
-          const result = StrictJsonValueSchema.safeParse(execution.result);
-          return {
-            matched: true,
-            result: result.success
-              ? { ok: true, result: result.data }
-              : {
-                  ok: false,
-                  errorCode: 'invalid_action_output',
-                  error: 'The Action returned a non-JSON result',
-                },
-          };
+          try {
+            return {
+              matched: true,
+              result: { ok: true, result: projectNativeJsonValueForTransport(execution.result) },
+            };
+          } catch {
+            return {
+              matched: true,
+              result: {
+                ok: false,
+                errorCode: 'invalid_action_output',
+                error: 'The Action returned a non-JSON result',
+              },
+            };
+          }
         }
         return await executeAppliedDaemonPluginActionWithController(
-          request, pluginReloadController, pluginActionCurrentIntent,
+          request, pluginReloadController, pluginActionCurrentIntent, signal, runtimeAccountId,
         );
       },
       ...(pluginActionCurrentIntent ? { requestCurrentIntent: pluginActionCurrentIntent } : {}),
+      recoverFailedAccountCensus: pluginReloadController.recoverFailedAccountCensus,
       readCatalogSnapshot: async (request) => await readCurrentDaemonPluginCatalogSnapshot({
         reloadController: pluginReloadController,
         selection: request?.selection,
@@ -1576,7 +1793,7 @@ export function createDaemonControlApp({
       response: {
         200: z.object({
           ok: z.literal(true),
-          result: z.unknown(),
+          result: SessionConnectedServiceAuthSwitchReceiptSchema,
         }),
         401: authSchema401,
         503: daemonAdmissionRefusedRouteResponseSchema,
@@ -1599,30 +1816,13 @@ export function createDaemonControlApp({
         errorCode: 'connected_service_auth_switch_handler_unavailable' as const,
       };
     }
-    const result = await handleSessionConnectedServiceAuthSwitch({
-      sessionId: request.body.sessionId,
-      agentId: request.body.agentId,
-      bindings: request.body.bindings,
-      ...(request.body.rematerializeServiceId === undefined
-        ? {}
-        : { rematerializeServiceId: request.body.rematerializeServiceId }),
-      ...(request.body.expectedGroupGenerationByServiceId === undefined
-        ? {}
-        : { expectedGroupGenerationByServiceId: request.body.expectedGroupGenerationByServiceId }),
-      ...(request.body.teamCredentialBindings === undefined
-        ? {}
-        : { teamCredentialBindings: request.body.teamCredentialBindings }),
-      ...(request.body.previousTeamCredentialBindings === undefined
-        ? {}
-        : { previousTeamCredentialBindings: request.body.previousTeamCredentialBindings }),
-      ...(request.body.teamVisibilityGrantConsent === undefined
-        ? {}
-        : { teamVisibilityGrantConsent: request.body.teamVisibilityGrantConsent }),
-      ...(request.body.accountSettingsVersionHint === undefined
-        ? {}
-        : { accountSettingsVersionHint: request.body.accountSettingsVersionHint }),
-    });
-    return { ok: true as const, result };
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      const result = await handleSessionConnectedServiceAuthSwitch(request.body, lifetime.signal);
+      return { ok: true as const, result };
+    } finally {
+      lifetime.dispose();
+    }
   });
 
   typed.post('/connected-service-auth/session/refresh-runtime-auth', {
@@ -1868,20 +2068,101 @@ export function createDaemonControlApp({
     return await handleSessionRunnerStatusV2Get({ sessionId: request.body.sessionId });
   });
 
+  typed.post(SESSION_AGENT_TERMINAL_PATH, {
+    schema: {
+      body: SessionAgentTerminalRouteRequestSchema,
+      response: {
+        200: z.unknown(),
+        401: authSchema401,
+        501: z.object({ ok: z.literal(false), code: z.literal('unsupported_daemon_version'), message: z.string() }),
+      },
+    },
+    preHandler: requireAuth,
+  }, async (request, reply) => {
+    if (!handleSessionAgentTerminal) {
+      reply.code(501);
+      return { ok: false as const, code: 'unsupported_daemon_version' as const, message: 'This daemon cannot attach to Agent terminals' };
+    }
+    // A held read lives as long as the attaching terminal's request.
+    const lifetime = new AbortController();
+    const end = () => { if (!reply.raw.writableEnded) lifetime.abort(); };
+    request.raw.once('aborted', end);
+    reply.raw.once('close', end);
+    try {
+      return await handleSessionAgentTerminal(request.body, lifetime.signal);
+    } catch (error) {
+      if (!isRpcError(error)) throw error;
+      return { ok: false as const, code: error.rpcErrorCode, message: error.message };
+    } finally {
+      request.raw.removeListener('aborted', end);
+      reply.raw.removeListener('close', end);
+    }
+  });
+
   typed.post(SESSION_RUNNER_RESTART_ADMISSION_CURRENT_PATH, {
     schema: { body: SessionRunnerRestartAdmissionIdentitySchema,
       response: { 200: SessionRunnerRestartAdmissionCurrentSchema, 401: authSchema401 } },
     preHandler: requireAuth,
   }, async request => {
     const { expectedPid, requestId } = request.body;
-    const attempt = getChildren().find(tracked => (tracked.sessionRunnerPid ?? tracked.pid) === expectedPid)?.plannedRestartAdmission;
-    return { current: Boolean(attempt && attempt.requestId === requestId && !attempt.signal.aborted) };
+    return { current: getChildren().some(tracked => {
+      const attempt = tracked.plannedRestartAdmission;
+      return (tracked.sessionRunnerPid ?? tracked.pid) === expectedPid
+        && attempt?.requestId === requestId && !attempt.signal.aborted;
+    }) };
+  });
+
+  // The one machine result store is written by both Session and daemon processes.
+  typed.post('/scm-diff-summary-result-updated', {
+    schema: { body: ScmDiffSummaryResultPublisherHintSchema,
+      response: { 200: z.strictObject({ ok: z.literal(true) }), 401: authSchema401,
+        503: daemonAdmissionRefusedRouteResponseSchema } },
+    preHandler: requireAuth,
+  }, async (request, reply) => {
+    if (admissionDrain.isPublicationQuiescing()) {
+      reply.code(503);
+      return daemonAdmissionRefusedResponse();
+    }
+    onScmDiffSummaryResultUpdated?.(request.body);
+    return { ok: true as const };
+  });
+
+  // A runner reports its held primary Agent (or none), recorded on the tracked
+  // Session and its marker so a crashed runner's Agent can be spared and adopted.
+  typed.post('/session-holder', {
+    schema: {
+      body: z.strictObject({
+        sessionId: z.string().check(z.minLength(1)),
+        runnerPid: z.number().check(z.int(), z.positive()),
+        heldAgentsV1: z.array(z.strictObject({
+          role: z.literal('primary'),
+          socketPath: z.string().check(z.minLength(1), z.maxLength(4096)),
+          holderPid: z.number().check(z.int(), z.positive()),
+          agentPid: z.number().check(z.int(), z.positive()),
+          relaySocketPath: z.optional(z.string().check(z.minLength(1), z.maxLength(4096))),
+        })).check(z.maxLength(1)),
+      }),
+      response: { 200: z.strictObject({ ok: z.boolean() }), 401: authSchema401 },
+    },
+    preHandler: requireAuth,
+  }, async (request) => {
+    const { sessionId, runnerPid, heldAgentsV1 } = request.body;
+    const tracked = getChildren().find(child => child.pid === runnerPid && child.happySessionId === sessionId);
+    if (!tracked) return { ok: false };
+    tracked.heldAgentsV1 = heldAgentsV1;
+    await updateSessionMarkerHeldAgents({ trackingKey: tracked.trackingKey, sessionId, heldAgentsV1 });
+    return { ok: true };
   });
 
   // Session reports itself after creation
   typed.post('/session-activity-changed', {
     schema: {
-      body: z.strictObject({ sessionId: z.nullable(z.string().check(z.minLength(1))), followOccurrence: z.optional(SessionFollowOccurrenceNotificationSchema) }),
+      body: z.strictObject({ sessionId: z.nullable(z.string().check(z.minLength(1))), followOccurrence: z.optional(SessionFollowOccurrenceNotificationSchema),
+        executionRunId: z.optional(z.string().check(z.minLength(1))),
+        executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),
+        providerInputAdmissionReady: z.optional(z.boolean()),
+        liveWork: z.optional(z.strictObject({ runnerPid: z.number().check(z.int(), z.positive()),
+          revision: z.number().check(z.int(), z.positive()), activity: SessionInputLiveWorkSchema })) }),
       response: { 200: SessionActivityChangedResponseSchema, 401: authSchema401,
         503: daemonAdmissionRefusedRouteResponseSchema },
     },
@@ -1893,23 +2174,37 @@ export function createDaemonControlApp({
     }
     const occurrence = request.body.followOccurrence;
     const runOriginal = occurrence && 'original' in occurrence ? occurrence.original : undefined;
-    const diagnose = (status: 'started' | 'completed' | 'failed' | 'ignored') => {
+    const diagnose = (status: 'started' | 'completed' | 'failed' | 'ignored', error?: unknown) => {
+      const failure = status === 'failed' ? readUnexpectedActionErrorDiagnosticV1(error) : null;
+      const classification = status === 'failed' ? classifyServerEndpointError(error) : null;
       if (occurrence && 'sourceSessionId' in occurrence) logger.debug('[Session Follow] Occurrence ingress', {
         requestId: request.id, status,
+        // Reuse closed diagnostic vocabularies; exception text and transport
+        // payloads may carry private source content or credentials.
+        ...(failure && classification ? { ...failure, phase: 'dispatch',
+          errorCode: failure.errorCode ?? (isPluginError(error) && error.code === 'project_requester_home_unavailable'
+            ? error.code : classification.kind), retryable: classification.retryable } : {}),
         // An ignored source has not matched a tracked Session. Its authored
         // identity cannot become diagnostic content merely by reaching ingress.
-        ...(status === 'ignored' ? {} : { sourceSessionId: occurrence.sourceSessionId,
-          ...('sourceMessage' in occurrence ? { sourceMessageSeq: occurrence.sourceMessage.seq }
-            : { agentStateVersion: occurrence.sourceRequests.agentStateVersion }) }),
+        ...(status === 'ignored' ? {} : projectSessionFollowOccurrenceDiagnostic(occurrence)),
       });
     };
-    if (runOriginal || getChildren().some(tracked => tracked.happySessionId === request.body.sessionId)) {
-      if (runOriginal ? runOriginal.source.kind === 'workflow_run' || runOriginal.source.sessionId === request.body.sessionId
+    if (runOriginal || request.body.executionRunId || getChildren().some(tracked => tracked.happySessionId === request.body.sessionId)) {
+      if (runOriginal ? runOriginal.source.kind === 'workflow_run'
+        || ('sessionId' in runOriginal.source ? runOriginal.source.sessionId === request.body.sessionId
+          : request.body.sessionId === null && runOriginal.source.machineId === machineId)
         : !occurrence || 'sourceSessionId' in occurrence && occurrence.sourceSessionId === request.body.sessionId) {
         diagnose('started');
         let result: void | SessionActivityChangedResult;
-        try { result = await onSessionActivityChanged?.(request.body.sessionId, request.body.followOccurrence); }
-        catch (error) { diagnose('failed'); throw error; }
+        try { result = request.body.executionAuthorizationToken !== undefined
+          ? await onSessionActivityChanged?.(request.body.sessionId, request.body.followOccurrence, request.body.executionRunId,
+            request.body.providerInputAdmissionReady, request.body.liveWork, request.body.executionAuthorizationToken)
+          : request.body.liveWork !== undefined
+          ? await onSessionActivityChanged?.(request.body.sessionId, request.body.followOccurrence, request.body.executionRunId, request.body.providerInputAdmissionReady, request.body.liveWork)
+          : request.body.providerInputAdmissionReady !== undefined
+          ? await onSessionActivityChanged?.(request.body.sessionId, request.body.followOccurrence, request.body.executionRunId, request.body.providerInputAdmissionReady)
+          : await onSessionActivityChanged?.(request.body.sessionId, request.body.followOccurrence, request.body.executionRunId); }
+        catch (error) { diagnose('failed', error); throw error; }
         diagnose('completed');
         if (result?.personalFollow?.sourceSessionId === request.body.sessionId) {
           return { ok: true as const, personalFollow: result.personalFollow };
@@ -1965,6 +2260,7 @@ export function createDaemonControlApp({
       sessionCreationOutcome,
       persistedTakeoverAdmission,
     } = successReport;
+    const reportedTrackingKey = parseSessionTrackingKey(successReport.trackingKey);
 
     if (persistedTakeoverAdmission) {
       // The host sends this strict, attempt-scoped request only after its ordinary startup
@@ -2022,14 +2318,13 @@ export function createDaemonControlApp({
     let requiredReadiness: Promise<void>;
     try {
       requiredReadiness = Promise.resolve(
-        sessionCreationOutcome
-          ? onHappySessionWebhook(
-              sessionId,
-              metadata,
-              undefined,
-              sessionCreationOutcome,
-            )
-          : onHappySessionWebhook(sessionId, metadata),
+        onHappySessionWebhook(
+          sessionId,
+          metadata,
+          undefined,
+          sessionCreationOutcome,
+          reportedTrackingKey,
+        ),
       );
     } catch (error) {
       requiredReadiness = Promise.reject(error);
@@ -2048,6 +2343,265 @@ export function createDaemonControlApp({
 
     return { status: 'ok' as const };
   });
+
+  const intakeRuntimeAuthFailureReport: RuntimeAuthFailureReportIntake = async (body) => {
+    return await claimRuntimeAuthReport({
+      reportId: body.reportId,
+      retainSettled: result => result.ok === true,
+      execute: async () => {
+    if (!handleConnectedServiceRuntimeAuthFailure) {
+
+      return {
+        ok: false as const,
+        errorCode: 'connected_service_runtime_auth_handler_unavailable' as const,
+      };
+    }
+    const startedAtMs = Date.now();
+    const sessionId = body.sessionId;
+    const switchesThisTurn = body.switchesThisTurn ?? 0;
+    let classification = sanitizeConnectedServiceRuntimeFailureClassification(body.classification);
+    if (!classification) {
+
+      return {
+        ok: false as const,
+        errorCode: 'connected_service_runtime_auth_invalid_classification' as const,
+      };
+    }
+    if (!isConnectedServiceAccountRecoveryApplicable(classification)) {
+      return { ok: true as const, result: { status: 'not_classified' as const } };
+    }
+    if (admissionDrain.isPublicationQuiescing()) {
+      return {
+        ok: true as const,
+        result: {
+          status: 'daemon_lifecycle_unavailable' as const,
+          reason: 'recovery_deferred_shutdown' as const,
+        },
+      };
+    }
+    let sourceAuthorization: Awaited<ReturnType<NonNullable<
+      typeof authorizeConnectedServiceRuntimeAuthFailure
+    >>> | undefined;
+    try {
+      sourceAuthorization = await authorizeConnectedServiceRuntimeAuthFailure?.({ sessionId, classification });
+    } catch (error) {
+      logger.warn('[CONTROL SERVER] Connected-service runtime auth source verification unavailable', {
+        sessionId,
+        serviceId: classification.serviceId,
+        error: readSafeDaemonControlErrorDiagnostic(error),
+      });
+
+      return {
+        ok: false as const,
+        errorCode: 'connected_service_runtime_auth_recovery_intake_failed' as const,
+      };
+    }
+    classification = applyAuthorizedRuntimeAuthFailureSourceBinding(classification, sourceAuthorization);
+    let resumePromptMode: SessionUsageLimitRecoveryResumePromptModeV1;
+    try {
+      resumePromptMode = await (resolveConnectedServiceRuntimeAuthResumePromptMode?.({
+        sessionId,
+        classification,
+        ...(body.resumePromptMode ? { explicit: body.resumePromptMode } : {}),
+      }) ?? Promise.resolve(body.resumePromptMode ?? 'standard'));
+    } catch (error) {
+      logger.warn('[CONTROL SERVER] Runtime-auth continuation policy unavailable', {
+        sessionId, error: readSafeDaemonControlErrorDiagnostic(error),
+      });
+      return { ok: false as const, errorCode: 'connected_service_runtime_auth_recovery_intake_failed' as const };
+    }
+    const deferToScheduler = sourceAuthorization?.status === 'recovery_superseded'
+      && 'adoptedTarget' in sourceAuthorization
+      && Boolean(sourceAuthorization.adoptedTarget)
+      && Boolean(runtimeAuthRecoveryScheduler?.beginClassifiedFailure);
+    if (sourceAuthorization && sourceAuthorization.status !== 'authorized' && !deferToScheduler) {
+      const result = await handleConnectedServiceRuntimeAuthFailure({
+        sessionId,
+        switchesThisTurn,
+        ...(body.reportId ? { interruptedOriginId: buildRuntimeAuthRecoveryAttemptId(body.reportId) } : {}),
+        resumePromptMode,
+        classification,
+        sourceAuthorization,
+      });
+      return {
+        ok: true as const,
+        result,
+        ...(resolveConnectedServiceRuntimeAuthResumePromptMode ? { resumePromptMode } : {}),
+      };
+    }
+    const recoveryKey = {
+      sessionId,
+      serviceId: classification.serviceId,
+      profileId: classification.profileId ?? null,
+      groupId: classification.groupId ?? null,
+      failingAccessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
+    };
+    const intake = await beginRuntimeAuthRecoveryIntake({
+      ...(body.reportId ? { reportId: body.reportId } : {}),
+      runtimeAuthRecoveryScheduler,
+      sessionId,
+      switchesThisTurn,
+      classification,
+      resumePromptMode,
+      ...(deferToScheduler ? { deferToScheduler: true } : {}),
+    });
+    if (!intake.ok) {
+      const diagnostic = readSafeDaemonControlErrorDiagnostic(intake.error);
+      logger.warn('[CONTROL SERVER] Connected-service runtime auth recovery intake failed', {
+        ...buildConnectedServiceRuntimeAuthSwitchAttemptLogContext({
+          sessionId,
+          classification,
+          handlerFailure: {
+            errorCode: 'runtime_auth_recovery_intake_failed',
+            errorName: diagnostic.name,
+            errorMessage: diagnostic.message,
+          },
+          routedThroughFsm: false,
+          startedAtMs,
+          finishedAtMs: Date.now(),
+        }),
+        kind: classification.kind,
+        error: diagnostic,
+      });
+
+      return {
+        ok: false as const,
+        errorCode: 'connected_service_runtime_auth_recovery_intake_failed' as const,
+      };
+    }
+    if (intake.created) {
+      resumePromptMode = readRuntimeAuthRecoveryResumePromptMode(intake.recovery);
+    }
+    const recoveryAttemptId = readRuntimeAuthRecoveryAttemptId(intake.recovery);
+    const recoveryReceipt = body.reportId && recoveryAttemptId
+      ? {
+          reportId: body.reportId,
+          attemptId: recoveryAttemptId,
+        }
+      : null;
+    const buildAcceptedResponse = (result: unknown) => ({
+      ok: true as const,
+      result,
+      ...(resolveConnectedServiceRuntimeAuthResumePromptMode ? { resumePromptMode } : {}),
+      ...(recoveryReceipt ? { recoveryReceipt } : {}),
+    });
+    if (intake.created && !isRuntimeAuthRecoveryScheduled(intake.recovery)) {
+      return buildAcceptedResponse(intake.recovery);
+    }
+    if (deferToScheduler) {
+      return buildAcceptedResponse(buildRuntimeAuthRecoveryScheduledResult({ classification, recovery: intake.recovery }));
+    }
+    try {
+      const result = await handleConnectedServiceRuntimeAuthFailure({
+        sessionId,
+        switchesThisTurn,
+        interruptedOriginId: recoveryAttemptId ?? buildRuntimeAuthRecoveryKey(recoveryKey),
+        resumePromptMode,
+        classification,
+        ...(sourceAuthorization ? { sourceAuthorization } : {}),
+      });
+      if (isConnectedServiceRuntimeAuthApplyFailure(result) && runtimeAuthRecoveryScheduler) {
+        try {
+          const recovery = await runtimeAuthRecoveryScheduler.enqueueApplyFailure({
+            ...(body.reportId ? { reportId: body.reportId } : {}),
+            ...(recoveryAttemptId ? { expectedAttemptId: recoveryAttemptId } : {}),
+            sessionId,
+            switchesThisTurn,
+            classification,
+            result,
+          });
+          if (isRuntimeAuthRecoveryScheduled(recovery)) {
+            return buildAcceptedResponse({
+                ...buildRuntimeAuthRecoveryScheduledResult({
+                  classification,
+                  recovery,
+                  originalResult: result,
+                }),
+            });
+          }
+        } catch (schedulerError) {
+          logger.warn('[CONTROL SERVER] Connected-service runtime auth recovery scheduling failed after apply failure', {
+            sessionId,
+            error: readSafeDaemonControlErrorDiagnostic(schedulerError),
+          });
+        }
+      }
+      await runtimeAuthRecoveryScheduler?.settleResultByKey?.({
+        ...recoveryKey,
+        ...(recoveryAttemptId ? { expectedAttemptId: recoveryAttemptId } : {}),
+        result,
+        classificationFailureKind: classification.kind,
+        classificationResetsAtMs: classification.resetsAtMs ?? null,
+      }).catch((error) => {
+        logger.warn('[CONTROL SERVER] Connected-service runtime auth recovery result settlement failed', {
+          sessionId,
+          error: readSafeDaemonControlErrorDiagnostic(error),
+        });
+      });
+      if (isLocallyCompleteWithoutProof(result)) {
+        await runtimeAuthRecoveryScheduler?.markAwaitingProviderOutcomeProofByKey?.({
+          ...recoveryKey,
+          ...(recoveryAttemptId ? { expectedAttemptId: recoveryAttemptId } : {}),
+          result,
+        }).catch((error) => {
+          logger.warn('[CONTROL SERVER] Connected-service runtime auth recovery proof-wait mark failed after local completion', {
+            sessionId,
+            error: readSafeDaemonControlErrorDiagnostic(error),
+          });
+        });
+      }
+      return buildAcceptedResponse(result);
+    } catch (error) {
+      const diagnostic = readSafeDaemonControlErrorDiagnostic(error);
+      logger.warn('[CONTROL SERVER] Connected-service runtime auth failure handler failed', {
+        ...buildConnectedServiceRuntimeAuthSwitchAttemptLogContext({
+          sessionId,
+          classification,
+          handlerFailure: {
+            errorCode: 'unexpected_error',
+            errorName: diagnostic.name,
+            errorMessage: diagnostic.message,
+          },
+          routedThroughFsm: false,
+          startedAtMs,
+          finishedAtMs: Date.now(),
+        }),
+        kind: classification.kind,
+        error: diagnostic,
+      });
+      if (runtimeAuthRecoveryScheduler) {
+        try {
+          const recovery = await runtimeAuthRecoveryScheduler.enqueueHandlerFailure({
+            ...(body.reportId ? { reportId: body.reportId } : {}),
+            ...(recoveryAttemptId ? { expectedAttemptId: recoveryAttemptId } : {}),
+            sessionId,
+            switchesThisTurn,
+            classification,
+            error,
+          });
+          if (isRuntimeAuthRecoveryScheduled(recovery)) {
+            return buildAcceptedResponse({
+                ...buildRuntimeAuthRecoveryScheduledResult({
+                  classification,
+                  recovery,
+                }),
+            });
+          }
+        } catch (schedulerError) {
+          logger.warn('[CONTROL SERVER] Connected-service runtime auth recovery scheduling failed after handler failure', {
+            sessionId,
+            error: readSafeDaemonControlErrorDiagnostic(schedulerError),
+          });
+        }
+      }
+      return buildAcceptedResponse({
+          status: 'recovery_handler_failed' as const,
+          errorCode: 'unexpected_error' as const,
+      });
+    }
+      },
+    });
+  };
 
   typed.post('/connected-service-runtime-auth/failure', {
     schema: {
@@ -2095,250 +2649,10 @@ export function createDaemonControlApp({
     },
     preHandler: requireAuth,
   }, async (request, reply) => {
-    return await claimRuntimeAuthReport({
-      reportId: request.body.reportId,
-      retainSettled: (result) => result.ok === true,
-      onResult: (result) => {
-        if (result.ok === true) return;
-        reply.code(
-          result.errorCode === 'connected_service_runtime_auth_invalid_classification'
-            ? 400
-            : result.errorCode === 'connected_service_runtime_auth_handler_unavailable'
-              ? 501
-              : 503,
-        );
-      },
-      execute: async () => {
-    if (!handleConnectedServiceRuntimeAuthFailure) {
-      reply.code(501);
-      return {
-        ok: false as const,
-        errorCode: 'connected_service_runtime_auth_handler_unavailable' as const,
-      };
-    }
-    const startedAtMs = Date.now();
-    const sessionId = request.body.sessionId;
-    const switchesThisTurn = request.body.switchesThisTurn ?? 0;
-    let classification = sanitizeConnectedServiceRuntimeFailureClassification(request.body.classification);
-    if (!classification) {
-      reply.code(400);
-      return {
-        ok: false as const,
-        errorCode: 'connected_service_runtime_auth_invalid_classification' as const,
-      };
-    }
-    if (admissionDrain.isPublicationQuiescing()) {
-      return {
-        ok: true as const,
-        result: {
-          status: 'daemon_lifecycle_unavailable' as const,
-          reason: 'recovery_deferred_shutdown' as const,
-        },
-      };
-    }
-    let sourceAuthorization: Awaited<ReturnType<NonNullable<
-      typeof authorizeConnectedServiceRuntimeAuthFailure
-    >>> | undefined;
-    try {
-      sourceAuthorization = await authorizeConnectedServiceRuntimeAuthFailure?.({ sessionId, classification });
-    } catch (error) {
-      logger.warn('[CONTROL SERVER] Connected-service runtime auth source verification unavailable', {
-        sessionId,
-        serviceId: classification.serviceId,
-        error: readSafeDaemonControlErrorDiagnostic(error),
-      });
-      reply.code(503);
-      return {
-        ok: false as const,
-        errorCode: 'connected_service_runtime_auth_recovery_intake_failed' as const,
-      };
-    }
-    classification = applyAuthorizedRuntimeAuthFailureSourceBinding(classification, sourceAuthorization);
-    let resumePromptMode = await (resolveConnectedServiceRuntimeAuthResumePromptMode?.({
-      sessionId,
-      classification,
-      ...(request.body.resumePromptMode ? { explicit: request.body.resumePromptMode } : {}),
-    }) ?? Promise.resolve(request.body.resumePromptMode ?? 'standard')).catch(() => 'standard' as const);
-    if (sourceAuthorization && sourceAuthorization.status !== 'authorized') {
-      const result = await handleConnectedServiceRuntimeAuthFailure({
-        sessionId,
-        switchesThisTurn,
-        ...(request.body.reportId ? { interruptedOriginId: request.body.reportId } : {}),
-        resumePromptMode,
-        classification,
-        sourceAuthorization,
-      });
-      return {
-        ok: true as const,
-        result,
-        ...(resolveConnectedServiceRuntimeAuthResumePromptMode ? { resumePromptMode } : {}),
-      };
-    }
-    const recoveryKey = {
-      sessionId,
-      serviceId: classification.serviceId,
-      profileId: classification.profileId ?? null,
-      groupId: classification.groupId ?? null,
-      failingAccessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
-    };
-    const intake = await beginRuntimeAuthRecoveryIntake({
-      ...(request.body.reportId ? { reportId: request.body.reportId } : {}),
-      runtimeAuthRecoveryScheduler,
-      sessionId,
-      switchesThisTurn,
-      classification,
-      resumePromptMode,
-    });
-    if (!intake.ok) {
-      const diagnostic = readSafeDaemonControlErrorDiagnostic(intake.error);
-      logger.warn('[CONTROL SERVER] Connected-service runtime auth recovery intake failed', {
-        ...buildConnectedServiceRuntimeAuthSwitchAttemptLogContext({
-          sessionId,
-          classification,
-          handlerFailure: {
-            errorCode: 'runtime_auth_recovery_intake_failed',
-            errorName: diagnostic.name,
-            errorMessage: diagnostic.message,
-          },
-          routedThroughFsm: false,
-          startedAtMs,
-          finishedAtMs: Date.now(),
-        }),
-        kind: classification.kind,
-        error: diagnostic,
-      });
-      reply.code(503);
-      return {
-        ok: false as const,
-        errorCode: 'connected_service_runtime_auth_recovery_intake_failed' as const,
-      };
-    }
-    if (intake.created) {
-      resumePromptMode = readRuntimeAuthRecoveryResumePromptMode(intake.recovery);
-    }
-    const recoveryAttemptId = readRuntimeAuthRecoveryAttemptId(intake.recovery);
-    const recoveryReceipt = request.body.reportId && recoveryAttemptId
-      ? {
-          reportId: request.body.reportId,
-          attemptId: recoveryAttemptId,
-        }
-      : null;
-    const buildAcceptedResponse = (result: unknown) => ({
-      ok: true as const,
-      result,
-      ...(resolveConnectedServiceRuntimeAuthResumePromptMode ? { resumePromptMode } : {}),
-      ...(recoveryReceipt ? { recoveryReceipt } : {}),
-    });
-    try {
-      const result = await handleConnectedServiceRuntimeAuthFailure({
-        sessionId,
-        switchesThisTurn,
-        ...(request.body.reportId ? { interruptedOriginId: request.body.reportId } : {}),
-        resumePromptMode,
-        classification,
-        ...(sourceAuthorization ? { sourceAuthorization } : {}),
-      });
-      if (isConnectedServiceRuntimeAuthApplyFailure(result) && runtimeAuthRecoveryScheduler) {
-        try {
-          const recovery = await runtimeAuthRecoveryScheduler.enqueueApplyFailure({
-            ...(request.body.reportId ? { reportId: request.body.reportId } : {}),
-            ...(recoveryAttemptId ? { expectedAttemptId: recoveryAttemptId } : {}),
-            sessionId,
-            switchesThisTurn,
-            classification,
-            result,
-          });
-          if (isRuntimeAuthRecoveryScheduled(recovery)) {
-            return buildAcceptedResponse({
-                ...buildRuntimeAuthRecoveryScheduledResult({
-                  classification,
-                  recovery,
-                  originalResult: result,
-                }),
-            });
-          }
-        } catch (schedulerError) {
-          logger.debug('[CONTROL SERVER] Connected-service runtime auth recovery scheduling failed after apply failure', {
-            sessionId,
-            error: readSafeDaemonControlErrorDiagnostic(schedulerError),
-          });
-        }
-      }
-      await runtimeAuthRecoveryScheduler?.settleResultByKey?.({
-        ...recoveryKey,
-        ...(recoveryAttemptId ? { expectedAttemptId: recoveryAttemptId } : {}),
-        result,
-        classificationFailureKind: classification.kind,
-        classificationResetsAtMs: classification.resetsAtMs ?? null,
-      }).catch((error) => {
-        logger.debug('[CONTROL SERVER] Connected-service runtime auth recovery result settlement failed', {
-          sessionId,
-          error: readSafeDaemonControlErrorDiagnostic(error),
-        });
-      });
-      if (isLocallyCompleteWithoutProof(result)) {
-        await runtimeAuthRecoveryScheduler?.markAwaitingProviderOutcomeProofByKey?.({
-          ...recoveryKey,
-          ...(recoveryAttemptId ? { expectedAttemptId: recoveryAttemptId } : {}),
-          result,
-        }).catch((error) => {
-          logger.debug('[CONTROL SERVER] Connected-service runtime auth recovery proof-wait mark failed after local completion', {
-            sessionId,
-            error: readSafeDaemonControlErrorDiagnostic(error),
-          });
-        });
-      }
-      return buildAcceptedResponse(result);
-    } catch (error) {
-      const diagnostic = readSafeDaemonControlErrorDiagnostic(error);
-      logger.warn('[CONTROL SERVER] Connected-service runtime auth failure handler failed', {
-        ...buildConnectedServiceRuntimeAuthSwitchAttemptLogContext({
-          sessionId,
-          classification,
-          handlerFailure: {
-            errorCode: 'unexpected_error',
-            errorName: diagnostic.name,
-            errorMessage: diagnostic.message,
-          },
-          routedThroughFsm: false,
-          startedAtMs,
-          finishedAtMs: Date.now(),
-        }),
-        kind: classification.kind,
-        error: diagnostic,
-      });
-      if (runtimeAuthRecoveryScheduler) {
-        try {
-          const recovery = await runtimeAuthRecoveryScheduler.enqueueHandlerFailure({
-            ...(request.body.reportId ? { reportId: request.body.reportId } : {}),
-            ...(recoveryAttemptId ? { expectedAttemptId: recoveryAttemptId } : {}),
-            sessionId,
-            switchesThisTurn,
-            classification,
-            error,
-          });
-          if (isRuntimeAuthRecoveryScheduled(recovery)) {
-            return buildAcceptedResponse({
-                ...buildRuntimeAuthRecoveryScheduledResult({
-                  classification,
-                  recovery,
-                }),
-            });
-          }
-        } catch (schedulerError) {
-          logger.debug('[CONTROL SERVER] Connected-service runtime auth recovery scheduling failed after handler failure', {
-            sessionId,
-            error: readSafeDaemonControlErrorDiagnostic(schedulerError),
-          });
-        }
-      }
-      return buildAcceptedResponse({
-          status: 'recovery_handler_failed' as const,
-          errorCode: 'unexpected_error' as const,
-      });
-    }
-      },
-    });
+    const result = await intakeRuntimeAuthFailureReport(request.body);
+    if (!result.ok) reply.code(result.errorCode === 'connected_service_runtime_auth_invalid_classification'
+      ? 400 : result.errorCode === 'connected_service_runtime_auth_handler_unavailable' ? 501 : 503);
+    return result;
   });
 
   typed.post('/connected-service-turn-lifecycle', {
@@ -2610,14 +2924,7 @@ export function createDaemonControlApp({
       response: {
         200: ConnectedServiceRunMaterializeSuccessResponseSchema,
         401: authSchema401,
-        403: z.object({
-          ok: z.literal(false),
-          errorCode: z.enum([CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.blocked,
-            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.modelUnavailable,
-            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.resumeUnavailable]),
-          modelId: z.optional(z.string()),
-          errorMessage: z.optional(z.string()),
-        }),
+        403: ConnectedServiceRunMaterializationFailureResponseSchema,
         501: z.object({
           ok: z.literal(false),
           errorCode: z.literal(CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable),
@@ -2643,15 +2950,16 @@ export function createDaemonControlApp({
           errorCode: result.errorCode,
           ...('modelId' in result && result.modelId ? { modelId: result.modelId } : {}),
           ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
+          ...(result.uxDiagnostic ? { uxDiagnostic: result.uxDiagnostic } : {}),
+          ...(result.failureCause ? { failureCause: result.failureCause } : {}),
         };
       }
+      const { ok, unsetEnvKeys, ...materialization } = result;
       return {
-        ok: true as const,
+        ok,
         result: {
-          activationId: result.activationId,
-          env: { ...result.env },
-          connectedServicesBindings: result.connectedServicesBindings,
-          registration: result.registration,
+          ...materialization,
+          ...(unsetEnvKeys ? { unsetEnvKeys: [...unsetEnvKeys] } : {}),
         },
       };
     } finally {
@@ -2711,7 +3019,25 @@ export function createDaemonControlApp({
       return { status: 'failed' as const, reason: 'runtime_recovery_unavailable' };
     }
     const lifetime = createDaemonControlRequestLifetime(request, reply);
-    try { return await recoverConnectedServiceRuntimeFailureForExecutionRun(request.body, lifetime.signal); }
+    try {
+      if (!request.headers.accept?.split(',').some(value => value.trim() === 'application/x-ndjson')) {
+        return await recoverConnectedServiceRuntimeFailureForExecutionRun(request.body, lifetime.signal);
+      }
+      reply.hijack();
+      reply.raw.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      const writeFrame = (frame: ConnectedServiceRunRuntimeFailureRecoveryFrame) => {
+        reply.raw.write(`${JSON.stringify(frame)}\n`);
+      };
+      try {
+        const result = await recoverConnectedServiceRuntimeFailureForExecutionRun(request.body, lifetime.signal,
+          recovery => { writeFrame({ type: 'waiting', recovery }); });
+        writeFrame({ type: 'result', result });
+      } catch {
+        writeFrame({ type: 'result', result: { status: 'failed', reason: 'runtime_recovery_unavailable' } });
+      }
+      reply.raw.end();
+      return reply;
+    }
     finally { lifetime.dispose(); }
   });
 
@@ -2729,7 +3055,7 @@ export function createDaemonControlApp({
     schema: {
       body: ConnectedServiceRunGenerationCurrentRequestSchema,
       response: {
-        200: z.object({ ok: z.literal(true), current: z.boolean() }),
+        200: ConnectedServiceRunGenerationCurrentResultSchema,
         401: authSchema401,
       },
     },
@@ -2927,6 +3253,7 @@ export function createDaemonControlApp({
     },
     preHandler: requireAuth,
   }, async (_request, reply) => {
+    const simulatorPreview = resolveSimulatorPreview?.();
     if (!simulatorPreview) {
       reply.code(501);
       return { ok: false as const, errorCode: 'simulator_preview_unavailable' as const };
@@ -2950,6 +3277,7 @@ export function createDaemonControlApp({
       reply.code(503);
       return daemonAdmissionRefusedResponse();
     }
+    const simulatorPreview = resolveSimulatorPreview?.();
     if (!simulatorPreview) {
       reply.code(501);
       return { ok: false as const, errorCode: 'simulator_preview_unavailable' as const };
@@ -3024,7 +3352,6 @@ export function createDaemonControlApp({
       ? await requestLifetime.run(() => resolveTrackedAgentRuntimeDaemonServiceAuthority(
         authorizedTracked,
         request.body.context.sessionId,
-        readPluginHardRevocationRevision,
       ))
       : null;
     requestLifetime.signal.throwIfAborted();
@@ -3071,13 +3398,16 @@ export function createDaemonControlApp({
       };
     }
     const releasesNewWork = request.body.operation.kind === 'turn.admission.authorize'
+      || request.body.operation.kind === 'native_realtime.input.admit'
       || request.body.operation.kind === 'execution_run.snapshot.acquire_v1'
       || request.body.operation.kind === 'mcp.request_auth.open'
       || request.body.operation.kind === 'mcp.plugin.prepare'
       || request.body.operation.kind === 'mcp.plugin.materialize'
+      || request.body.operation.kind === 'mcp.plugin.discover'
       || request.body.operation.kind === 'session.input.admit'
       || request.body.operation.kind === 'managed_server.supervision.authorize';
-    if (releasesNewWork ? admissionDrain.isFinalShutdown() : admissionDrain.isPublicationQuiescing()) {
+    if (request.body.operation.kind !== 'native_realtime.input.retire'
+      && (releasesNewWork ? admissionDrain.isFinalShutdown() : admissionDrain.isPublicationQuiescing())) {
       reply.code(503);
       const refusal = daemonAdmissionRefusal();
       return admissionDrain.isFinalShutdown() ? daemonAdmissionRefusedResponse() : {
@@ -3105,12 +3435,15 @@ export function createDaemonControlApp({
     const childAction = request.body.operation.kind === 'action.execute' && request.body.operation.executionRun
       ? request.body.operation : null;
     let childActionAuthorized = false;
+    let childActionInvocation: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1]['actionInvocation'];
     const authorizeChild = agentRuntimeDaemonServices.authorizeExecutionRunAction;
     if (childAction && trackedAuthority && authorizeChild) {
       try {
-        childActionAuthorized = await requestLifetime.run(() => authorizeChild(childAction, {
+        const admission = await requestLifetime.run(() => authorizeChild(childAction, {
           sessionId: request.body.context.sessionId, trackedSession: trackedAuthority.tracked, signal: requestLifetime.signal,
         }));
+        childActionAuthorized = Boolean(admission);
+        childActionInvocation = typeof admission === 'object' ? admission.actionInvocation : undefined;
       } catch { childActionAuthorized = false; }
       requestLifetime.signal.throwIfAborted();
     }
@@ -3123,7 +3456,7 @@ export function createDaemonControlApp({
         && witness.agentStartCaller.sessionId !== request.body.context.sessionId) {
         return false;
       }
-      if (childAction) return childActionAuthorized;
+      if (childAction) return !witness.nativeRealtimeAdmission && childActionAuthorized;
       const foregroundAdmission =
         subject?.readAdmission() ?? null;
       const trackedWitnessAuthorized = trackedAuthority
@@ -3136,8 +3469,9 @@ export function createDaemonControlApp({
           allowIdleCurrentGeneration: false,
         })
         : false;
-      const foregroundWitnessAuthorized = Boolean(
-        foregroundAdmission
+      const foregroundWitnessAuthorized = witness.nativeRealtimeAdmission
+        ? nativeRealtimeInputWitnessMatchesV1(subject?.readNativeRealtimeAdmission(), witness, request.body.context.sessionId)
+        : Boolean(foregroundAdmission
         && foregroundAdmission.turnId
           === witness.turnId
         && foregroundAdmission.inputId
@@ -3182,13 +3516,7 @@ export function createDaemonControlApp({
       ) {
         return false;
       }
-      const currentAuthority = await requestLifetime.run(() => resolveTrackedAgentRuntimeDaemonServiceAuthority(
-          current,
-          request.body.context.sessionId,
-          readPluginHardRevocationRevision,
-        ));
-      requestLifetime.signal.throwIfAborted();
-      return trackedAgentRuntimeDaemonServiceAuthorityMatches(trackedAuthorityAtDispatch, currentAuthority);
+      return trackedAgentRuntimeDaemonServiceAuthorityRemainsCurrent(trackedAuthorityAtDispatch, request.body.context.sessionId);
     };
     const isCurrent = async (): Promise<boolean> => {
       requestLifetime.signal.throwIfAborted();
@@ -3196,7 +3524,8 @@ export function createDaemonControlApp({
       // may precede a slow MCP result; it does not revoke an accepted effect.
       // Runner replacement, source retirement and request cancellation still
       // own its lifetime, and a new request still needs a live turn witness.
-      const acceptedAction = request.body.operation.kind === 'action.execute';
+      const acceptedAction = request.body.operation.kind === 'action.execute'
+        && !request.body.operation.witness.nativeRealtimeAdmission;
       if (trackedAuthorityAtDispatch) {
         return await trackedAuthorityRemainsCurrent() && (acceptedAction || turnWitnessIsCurrent());
       }
@@ -3231,26 +3560,90 @@ export function createDaemonControlApp({
     };
     let result: AgentRuntimeDaemonServiceResponseV1;
     try {
-      // A managed activity probe can overlap an already opening/open Session.
-      // Keep its request in the incumbent drain lifetime rather than turning
-      // that reversible closure into a terminal pre-effect input refusal.
-      while (releasesNewWork && isDaemonQuiescing()) {
-        try {
-          await waitForDaemonAdmission(admissionDrain, requestLifetime.signal);
-        } catch (error) {
-          if (!admissionDrain.isFinalShutdown()) throw error;
-          reply.code(503);
-          return daemonAdmissionRefusedResponse();
+    if (request.body.operation.kind === 'turn.admission.authorize'
+      && request.body.operation.witness.nativeRealtimeAdmission) {
+      reply.code(403);
+      return { ok: false as const, error: { code: 'agent_runtime_daemon_service_turn_forbidden',
+        message: 'Native input is not a Queue turn admission' } };
+    }
+    // New native input uses the same incumbent drain lifetime as ordinary admission.
+    while (releasesNewWork && isDaemonQuiescing()) {
+      try {
+        await waitForDaemonAdmission(admissionDrain, requestLifetime.signal);
+      } catch (error) {
+        if (!admissionDrain.isFinalShutdown()) throw error;
+        reply.code(503);
+        return daemonAdmissionRefusedResponse();
+      }
+      requestLifetime.signal.throwIfAborted();
+      if (!await isCurrent()) {
+        reply.code(403);
+        return { ok: false as const, error: { code: 'agent_runtime_daemon_service_forbidden',
+          message: 'Agent runtime daemon service request is forbidden' } };
+      }
+    }
+    const nativeOperation = request.body.operation;
+    if (nativeOperation.kind === 'native_realtime.input.admit' || nativeOperation.kind === 'native_realtime.input.retire') {
+      if (!await isCurrent()) return admissionCustodyUnavailable();
+      requestLifetime.signal.throwIfAborted();
+      const admission = nativeOperation.admission;
+      if (trackedAuthority) {
+        const current = trackedAuthority.tracked;
+        const native = current.agentRuntimeDaemonServiceNativeRealtimeAdmission;
+        // A fact cannot survive replacement of its exact runner/source owner.
+        if (native && (!isDeepStrictEqual(native.runner, trackedAuthority.runner)
+          || !pluginSourceCustodyV1Equal(native.sourceCustody, trackedAuthority.retainedAgent.sourceCustody))) {
+          delete current.agentRuntimeDaemonServiceNativeRealtimeAdmission;
         }
-        requestLifetime.signal.throwIfAborted();
-        if (!await isCurrent()) {
+        const live = current.agentRuntimeDaemonServiceNativeRealtimeAdmission;
+        if (nativeOperation.kind === 'native_realtime.input.admit') {
+          if (live && !nativeRealtimeInputAdmissionV1Equal(live.admission, admission)) {
+            reply.code(403);
+            return { ok: false as const, error: { code: 'agent_runtime_daemon_service_turn_forbidden',
+              message: 'A different native input is already live' } };
+          }
+          current.agentRuntimeDaemonServiceNativeRealtimeAdmission ??= Object.freeze({
+            admission: Object.freeze({ ...admission }), runner: trackedAuthority.runner,
+            sourceCustody: trackedAuthority.retainedAgent.sourceCustody,
+          });
+        } else if (nativeRealtimeInputAdmissionV1Equal(live?.admission, admission)) {
+          delete current.agentRuntimeDaemonServiceNativeRealtimeAdmission;
+        }
+      } else if (nativeOperation.kind === 'native_realtime.input.admit') {
+        if (!foregroundSubject?.admitNativeRealtimeInput(admission)) {
           reply.code(403);
-          return { ok: false as const, error: {
-            code: 'agent_runtime_daemon_service_forbidden',
-            message: 'Agent runtime daemon service request is forbidden',
-          } };
+          return { ok: false as const, error: { code: 'agent_runtime_daemon_service_turn_forbidden',
+            message: 'Native input admission is unavailable' } };
+        }
+      } else foregroundSubject?.retireNativeRealtimeInput(admission);
+      if (nativeOperation.kind === 'native_realtime.input.admit') {
+        const retireExactAdmission = () => {
+          if (trackedAuthority) {
+            const current = trackedAuthority.tracked;
+            if (nativeRealtimeInputAdmissionV1Equal(current.agentRuntimeDaemonServiceNativeRealtimeAdmission?.admission, admission)) {
+              delete current.agentRuntimeDaemonServiceNativeRealtimeAdmission;
+            }
+          } else foregroundSubject?.retireNativeRealtimeInput(admission);
+        };
+        try {
+          if (!await isCurrent()) {
+            retireExactAdmission();
+            return admissionCustodyUnavailable();
+          }
+          requestLifetime.signal.throwIfAborted();
+          const currentAdmission = trackedAuthority
+            ? trackedAuthority.tracked.agentRuntimeDaemonServiceNativeRealtimeAdmission?.admission
+            : foregroundSubject?.readNativeRealtimeAdmission();
+          if (!nativeRealtimeInputAdmissionV1Equal(currentAdmission, admission)) return admissionCustodyUnavailable();
+        } catch (error) {
+          retireExactAdmission();
+          throw error;
         }
       }
+      return nativeOperation.kind === 'native_realtime.input.admit'
+        ? { ok: true as const, result: { kind: 'native_realtime.input.admission' as const, admission } }
+        : { ok: true as const, result: { kind: 'native_realtime.input.retired' as const } };
+    }
       requestLifetime.signal.throwIfAborted();
       result = await agentRuntimeDaemonServices.dispatch(
         request.body,
@@ -3261,6 +3654,7 @@ export function createDaemonControlApp({
             retainedAgent: trackedAuthority.retainedAgent,
             invocationContext: trackedAuthority.invocationContext,
             trackedSession: trackedAuthority.tracked,
+            ...(childActionInvocation ? { actionInvocation: childActionInvocation } : {}),
             signal: requestLifetime.signal,
             isCurrent,
           }
@@ -3274,18 +3668,38 @@ export function createDaemonControlApp({
           },
       );
     } catch (error) {
-      if (request.body.operation.kind === 'provider_broker.binding.open'
-        && error instanceof SessionTeamCredentialLaunchUnavailableError) {
+      if (request.body.operation.kind === 'provider_broker.binding.open' && error instanceof MachineCarrierError) {
+        reply.code(403);
         return { ok: false as const, error: {
-          code: error.code, message: error.code,
+          code: error.code,
+          message: 'Provider broker carrier refused to open.',
+          failureCause: {
+            phase: PROVIDER_BROKER_CARRIER_OPEN_PHASE,
+            errorClass: 'Error' as const,
+            errorCode: error.code,
+            httpStatus: 403,
+          },
         } };
+      }
+      if (request.body.operation.kind === 'provider_broker.binding.open') {
+        const refusal = error instanceof SessionTeamCredentialBindingRejectedError && error.reason === 'access_removed'
+          ? new SessionTeamCredentialLaunchUnavailableError(error.reason, 'resource_catalog')
+          : error;
+        if (refusal instanceof SessionTeamCredentialLaunchUnavailableError) {
+          return { ok: false as const, error: {
+            code: refusal.code, message: refusal.message,
+            failureCause: projectActionFailureCauseV1(refusal),
+          } };
+        }
       }
       if (request.body.operation.kind === 'model_transition.authorize') {
         const providerError = ProviderErrorV1Schema.safeParse(error);
         if (providerError.success) {
           return {
             ok: false as const,
-            error: { code: providerError.data.code, message: providerError.data.code },
+            error: { code: providerError.data.code, message: providerError.data.code,
+              ...(providerError.data.failureCause ? { failureCause: providerError.data.failureCause } : {}),
+            },
           };
         }
       }
@@ -3743,8 +4157,8 @@ export function createDaemonControlApp({
     preHandler: requireAuth,
       }, async (request, reply) => {
         if (isDaemonQuiescing()) {
-          reply.code(503);
-          return spawnDaemonAdmissionRefusedResponse();
+          const refusal = await awaitSpawnAdmission(request, reply);
+          if (refusal) return refusal;
         }
         const parsedRequest = SpawnDaemonSessionRequestSchema.safeParse(request.body);
         if (!parsedRequest.success) {
@@ -3758,7 +4172,14 @@ export function createDaemonControlApp({
 
         const requestBody = parsedRequest.data;
         const { existingSessionId } = requestBody;
-        const spawnNonce = typeof requestBody.spawnNonce === 'string' ? requestBody.spawnNonce.trim() : '';
+        const normalizedExistingSessionId = typeof existingSessionId === 'string' && existingSessionId.trim().length > 0
+          ? existingSessionId.trim()
+          : undefined;
+        // A fresh runner adopts its canonical Session id only with the launch nonce recorded
+        // here (session marker adoption). Callers that omit it still get one launch.
+        const spawnNonce = typeof requestBody.spawnNonce === 'string' && requestBody.spawnNonce.trim()
+          ? requestBody.spawnNonce.trim()
+          : normalizedExistingSessionId ? '' : createRandomSpawnNonce('daemon.spawn_session');
         const nonceAdmission = await claimSpawnNonceAdmission(spawnNonce);
         if (nonceAdmission.type === 'success') {
           return {
@@ -3779,18 +4200,15 @@ export function createDaemonControlApp({
           };
         }
         if (nonceAdmission.type === 'error') {
-          reply.code(500);
+          reply.code(resolveSpawnControlFailureStatus(nonceAdmission));
           return projectSpawnSessionControlErrorResponse(nonceAdmission);
         }
 
         let result: SpawnSessionResult;
         try {
-          const normalizedExistingSessionId = typeof existingSessionId === 'string' && existingSessionId.trim().length > 0
-            ? existingSessionId.trim()
-            : undefined;
           result = await spawnSession(
             mergeSpawnSessionOptions(
-              requestBody,
+              spawnNonce ? { ...requestBody, spawnNonce } : requestBody,
               normalizedExistingSessionId ? { existingSessionId: normalizedExistingSessionId } : {},
               normalizedExistingSessionId ? { omit: ['sessionId'] } : {},
             ) as SpawnSessionOptions,
@@ -3863,14 +4281,9 @@ export function createDaemonControlApp({
           };
         }
         if (spawnNonce) {
-          markSpawnNonceError(spawnNonce, {
-            errorCode: result.errorCode,
-            errorMessage: result.errorMessage,
-            ...(result.agentId !== undefined ? { agentId: result.agentId } : {}),
-            ...(result.errorDetail ? { errorDetail: result.errorDetail } : {}),
-          });
+          markSpawnNonceError(spawnNonce, result);
         }
-        reply.code(500);
+        reply.code(resolveSpawnControlFailureStatus(result));
         return projectSpawnSessionControlErrorResponse(result);
     }
   });
@@ -3970,11 +4383,7 @@ export function createDaemonControlApp({
           sessionId: z.optional(z.string()),
           approvedNewDirectoryCreation: z.optional(z.boolean()),
         }),
-        400: z.object({
-          success: z.boolean(),
-          error: z.string(),
-          errorCode: z.optional(z.string()),
-        }),
+        400: SpawnSessionControlBadRequestSchema,
         401: authSchema401,
         403: authSchema401,
         409: z.object({
@@ -3998,8 +4407,8 @@ export function createDaemonControlApp({
     preHandler: requireAuth,
   }, async (request, reply) => {
     if (isDaemonQuiescing()) {
-      reply.code(503);
-      return spawnDaemonAdmissionRefusedResponse();
+      const refusal = await awaitSpawnAdmission(request, reply);
+      if (refusal) return refusal;
     }
     const parsedRequest = parseSessionContinueWithReplayRpcParamsCompatIngress(request.body);
     if (!parsedRequest.success) {
@@ -4073,8 +4482,8 @@ export function createDaemonControlApp({
           directory: result.directory,
         };
       case 'error':
-        reply.code(result.errorCode === SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST ? 400 : 500);
-        return { success: false, error: result.errorMessage, errorCode: result.errorCode };
+        reply.code(result.errorCode === SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST ? 400 : resolveSpawnControlFailureStatus(result));
+        return projectSpawnSessionControlErrorResponse(result);
     }
   });
 
@@ -4164,18 +4573,25 @@ export function createDaemonControlApp({
     schema: {
       body: z.nullish(z.strictObject({
           stopSessions: z.optional(z.boolean()),
+          logout: z.optional(z.boolean()),
         })),
       response: {
         200: z.object({
-          status: z.string()
+          status: z.string(),
+          sessionResults: z.optional(z.array(z.object({
+            sessionId: z.string(),
+            result: StopSessionResultSchema,
+          }))),
         }),
         401: authSchema401,
       }
     },
     preHandler: requireAuth,
-  }, async (request) => {
+  }, async (request, reply) => {
     const stopSessions = request.body?.stopSessions === true;
-    admissionDrain.beginTemporaryDrain();
+    const sessionResults: Array<{ sessionId: string; result: StopSessionResult }> = [];
+    const releaseDrain = admissionDrain.beginTemporaryDrain();
+    try {
     logger.debug('[CONTROL SERVER] Stop daemon request received', {
       stopSessions,
     });
@@ -4200,48 +4616,55 @@ export function createDaemonControlApp({
         }
         try {
           // eslint-disable-next-line no-await-in-loop
-          const result = await stopSession(id);
+          const result = await stopSession(id, 'lifecycle_control');
+          sessionResults.push({ sessionId: id, result });
           if (result.status !== 'stopped' && result.status !== 'not_found') {
             cleanupComplete = false;
             logger.debug(`[CONTROL SERVER] Session ${id} stop incomplete`, result);
           }
         } catch (error) {
           cleanupComplete = false;
+          sessionResults.push({ sessionId: id, result: { status: 'incomplete', reason: 'explicit_stop_failed' } });
           logger.debug(`[CONTROL SERVER] Failed to stop session ${id}`, error);
         }
       }
       if (!cleanupComplete) {
-        admissionDrain.resume();
-        return { status: 'session_cleanup_incomplete' };
+        return { status: 'session_cleanup_incomplete', sessionResults };
       }
     }
 
+    // Logout uses the live profile owner before shutdown retires its engines.
+    if (request.body?.logout === true) await purgeBrowserStorageForLogout?.();
+
     admissionDrain.beginShutdown();
 
-    // Give time for response to arrive
-    setTimeout(() => {
+    // Accepted Stop survives a lost caller, but teardown must not race a
+    // response whose native write is still pending.
+    const shutdownAfterResponse = () => {
+      reply.raw.removeListener('finish', shutdownAfterResponse);
+      reply.raw.removeListener('close', shutdownAfterResponse);
       logger.debug('[CONTROL SERVER] Triggering daemon shutdown');
-      const runBeforeShutdown = async (): Promise<void> => {
-        if (!beforeShutdown) return;
+      void (async () => {
         try {
-          await beforeShutdown();
+          await beforeShutdown?.();
         } catch (error) {
           logger.debug('[CONTROL SERVER] beforeShutdown hook failed (best-effort)', error);
         }
-      };
-
-      void (async () => {
-        try {
-          await runBeforeShutdown();
-        } catch (error) {
-          logger.debug('[CONTROL SERVER] stopSessions failed', error);
-        } finally {
-          requestShutdown();
-        }
       })();
-    }, 50);
+      // Enter the lifecycle owner immediately: its existing watchdog must cover
+      // this drain too. Cleanup joins the same once-only daemon drain while the
+      // control runtime finishes retiring its own resources.
+      requestShutdown();
+    };
+    if (reply.raw.writableFinished || reply.raw.destroyed) {
+      shutdownAfterResponse();
+    } else {
+      reply.raw.once('finish', shutdownAfterResponse);
+      reply.raw.once('close', shutdownAfterResponse);
+    }
 
-    return { status: 'stopping' };
+    return { status: 'stopping', ...(stopSessions ? { sessionResults } : {}) };
+    } finally { releaseDrain(); }
   });
 
   return app;
@@ -4250,7 +4673,7 @@ export function createDaemonControlApp({
 export function startDaemonControlServer({
   skillStore,
   skillUsageRecorder,
-  pidToTrackedSession,
+  trackedSessionsByKey,
   getChildren,
   machineId,
   runtimeId = '',
@@ -4260,10 +4683,12 @@ export function startDaemonControlServer({
   spawnSession,
   requestShutdown,
   beforeShutdown,
+  purgeBrowserStorageForLogout,
   isShuttingDown,
   admissionDrain,
   onHappySessionWebhook,
   onSessionActivityChanged,
+  onScmDiffSummaryResultUpdated,
   onSessionStartupFailure,
   resolveRecoveredSpawnNonce,
   admitPersistedTakeover,
@@ -4279,7 +4704,7 @@ export function startDaemonControlServer({
   recordAgentRuntimeDaemonServiceAdmission,
   clearAgentRuntimeDaemonServiceAdmission,
   foregroundAgentRuntimeAdmission,
-  simulatorPreview,
+  resolveSimulatorPreview,
   handleConnectedServiceRuntimeAuthFailure,
   authorizeConnectedServiceRuntimeAuthFailure,
   resolveConnectedServiceRuntimeAuthResumePromptMode,
@@ -4290,6 +4715,7 @@ export function startDaemonControlServer({
   handleSessionRunnerRestartAll,
   handleSessionRunnerStatusGet,
   handleSessionRunnerStatusV2Get,
+  handleSessionAgentTerminal,
   handleConnectedServiceTurnLifecycle,
   handleConnectedServiceUsageLimitWaitResumeCancel,
   handleConnectedServiceQuotaRecoveryCreditConsume,
@@ -4310,20 +4736,23 @@ export function startDaemonControlServer({
   externalActionApi,
   runtimeActionExecute,
   readPluginCatalogProjection,
+  isMachineRoleActive,
+  withSessionAccountContext,
 }: {
   skillStore?: SkillStore;
   skillUsageRecorder?: SkillUsageRecorder;
-  pidToTrackedSession?: Map<number, TrackedSession>;
+  trackedSessionsByKey?: TrackedSessionMap;
   getChildren: () => TrackedSession[];
   machineId: string;
   runtimeId?: string;
   readDoctorResourceVitals?: () => DoctorSnapshotResourceVitals;
   readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
   prepareStopSession?: (trackedSession: TrackedSession) => Promise<void> | void;
-  stopSession: (sessionId: string, intent?: 'explicit_stop', signal?: AbortSignal) => Promise<StopSessionResult>;
+  stopSession: (sessionId: string, intent: SessionStopIntent, signal?: AbortSignal) => Promise<StopSessionResult>;
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
   requestShutdown: () => void;
   beforeShutdown?: () => Promise<void>;
+  purgeBrowserStorageForLogout?: () => Promise<void>;
   // True once daemon shutdown / control-server stop has begun. Recovery handlers early-return when
   // set so switch/restart work is never run into a tearing-down daemon (a deferral, not an attempt).
   isShuttingDown?: () => boolean;
@@ -4333,8 +4762,10 @@ export function startDaemonControlServer({
     metadata: Metadata,
     reconcileCanonicalReadiness?: (tracked: TrackedSession) => Promise<void>,
     sessionCreationOutcome?: SessionCreationOutcome,
+    reportedTrackingKey?: SessionTrackingKey | null,
   ) => void | Promise<void>;
-  onSessionActivityChanged?: (sessionId: string | null, followOccurrence?: SessionFollowOccurrenceNotification) => void | SessionActivityChangedResult | Promise<void | SessionActivityChangedResult>;
+  onSessionActivityChanged?: (sessionId: string | null, followOccurrence?: SessionFollowOccurrenceNotification, executionRunId?: string, providerInputAdmissionReady?: boolean, liveWork?: PushedSessionLiveWork, executionAuthorizationToken?: string) => void | SessionActivityChangedResult | Promise<void | SessionActivityChangedResult>;
+  onScmDiffSummaryResultUpdated?: (change: ScmDiffSummaryResultPublisherHint) => void;
   onSessionStartupFailure?: (input: Readonly<{
     spawnNonce: string;
     errorDetail: SessionCreationTerminalSpawnErrorDetail;
@@ -4380,7 +4811,8 @@ export function startDaemonControlServer({
     admission: AgentRuntimeDaemonServiceAdmission,
   ) => Promise<boolean>;
   foregroundAgentRuntimeAdmission?: ForegroundAgentRuntimeAdmissionOwner;
-  simulatorPreview?: SimulatorPreviewRoutes;
+  /** The active `devices` role's simulator preview; null while the role is off. */
+  resolveSimulatorPreview?: () => SimulatorPreviewRoutes | null;
   handleConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;
     switchesThisTurn: number;
@@ -4406,21 +4838,14 @@ export function startDaemonControlServer({
     sessionId: string;
     attemptId: string;
   }>) => Promise<unknown>;
-  handleSessionConnectedServiceAuthSwitch?: (input: Readonly<{
-    sessionId: string;
-    agentId: string;
-    bindings: ConnectedServiceBindingsV2;
-    expectedGroupGenerationByServiceId?: Readonly<Record<string, number>>;
-    teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-    previousTeamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-    teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
-    accountSettingsVersionHint?: number;
-  }>) => Promise<unknown>;
+  handleSessionConnectedServiceAuthSwitch?: (input: SessionConnectedServiceAuthSwitchRpcParams, signal: AbortSignal) => Promise<SessionConnectedServiceAuthSwitchReceipt>;
   handleSessionConnectedServiceRuntimeAuthRefresh?: SessionConnectedServiceRuntimeAuthRefreshHandler;
   handleSessionRunnerRestart?: (request: RestartSessionRunnerRequestV1 | RestartSessionRunnerRequestV2, options?: Readonly<{ allowNativeBackgroundInterruption: true }>) => Promise<RestartSessionRunnerResultV1>;
   handleSessionRunnerRestartAll?: (request: RestartAllSessionRunnersRequestV1) => Promise<RestartAllSessionRunnersResultV1>;
   handleSessionRunnerStatusGet?: (request: SessionRunnerStatusGetRequestV1) => Promise<SessionRunnerRuntimeStateV1>;
   handleSessionRunnerStatusV2Get?: (request: SessionRunnerStatusGetRequestV1) => Promise<SessionRunnerRuntimeStatusV2>;
+  /** `happier attach` on a Session's Agent terminal: forwarded to the process holding the Session (its session RPC). */
+  handleSessionAgentTerminal?: (request: SessionAgentTerminalRouteRequest, signal: AbortSignal) => Promise<unknown>;
   handleConnectedServiceQuotaRecoveryCreditConsume?: (
     input: ConnectedServiceQuotaRecoveryCreditConsumeRequestV1,
   ) => Promise<unknown>;
@@ -4445,12 +4870,14 @@ export function startDaemonControlServer({
   /** Public PAT-only ingress; intentionally outside the daemon control-token guard. */
   externalActionApi?: DaemonExternalActionApi;
   runtimeActionExecute?: RuntimeActionExecute;
+  isMachineRoleActive?: (roleId: string) => boolean;
+  withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext'];
 }): Promise<{ port: number; stop: () => Promise<void> }> {
   return new Promise((resolve) => {
     const app = createDaemonControlApp({
       skillStore,
       skillUsageRecorder,
-      pidToTrackedSession,
+      trackedSessionsByKey,
       getChildren,
       machineId,
       runtimeId,
@@ -4460,10 +4887,12 @@ export function startDaemonControlServer({
       spawnSession,
       requestShutdown,
       beforeShutdown,
+      purgeBrowserStorageForLogout,
       isShuttingDown,
       admissionDrain,
       onHappySessionWebhook,
       onSessionActivityChanged,
+      onScmDiffSummaryResultUpdated,
       onSessionStartupFailure,
       resolveRecoveredSpawnNonce,
       admitPersistedTakeover,
@@ -4488,7 +4917,7 @@ export function startDaemonControlServer({
       recordAgentRuntimeDaemonServiceAdmission,
       clearAgentRuntimeDaemonServiceAdmission,
       foregroundAgentRuntimeAdmission,
-      simulatorPreview,
+      resolveSimulatorPreview,
       handleConnectedServiceRuntimeAuthFailure,
       authorizeConnectedServiceRuntimeAuthFailure,
       resolveConnectedServiceRuntimeAuthResumePromptMode,
@@ -4499,6 +4928,7 @@ export function startDaemonControlServer({
       handleSessionRunnerRestartAll,
       handleSessionRunnerStatusGet,
       handleSessionRunnerStatusV2Get,
+      handleSessionAgentTerminal,
 	      handleConnectedServiceTurnLifecycle,
 	      handleConnectedServiceUsageLimitWaitResumeCancel,
 	      handleConnectedServiceQuotaRecoveryCreditConsume,
@@ -4510,6 +4940,8 @@ export function startDaemonControlServer({
       externalActionApi,
       runtimeActionExecute,
       readPluginCatalogProjection,
+      ...(isMachineRoleActive ? { isMachineRoleActive } : {}),
+      ...(withSessionAccountContext ? { withSessionAccountContext } : {}),
     });
 
     app.listen({ port: resolveDaemonControlListenPort(process.env), host: '127.0.0.1' }, (err, address) => {

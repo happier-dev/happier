@@ -200,4 +200,39 @@ describe('externalSessionStatusDemandHandler', () => {
         });
         expect(userHarness.emitted).toEqual([]);
     });
+
+    it('skips emitting unchanged per-machine replace sets while keeping disconnect cleanup for all active machines', () => {
+        const harness = createHarness();
+        const listener = harness.listeners.get(EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1);
+        const makeEntries = (m1Demand: 'visible' | 'open') => [
+            { sessionId: 'session-1', machineId: 'machine-1', linkGeneration: 'gen-1', demand: m1Demand },
+            { sessionId: 'session-2', machineId: 'machine-2', linkGeneration: 'gen-2', demand: 'visible' as const },
+            { sessionId: 'session-3', machineId: 'machine-3', linkGeneration: 'gen-3', demand: 'loaded' as const },
+            { sessionId: 'session-4', machineId: 'machine-4', linkGeneration: 'gen-4', demand: 'visible' as const },
+            { sessionId: 'session-5', machineId: 'machine-5', linkGeneration: 'gen-5', demand: 'visible' as const },
+        ];
+        listener?.({ v: 1, type: 'replace', revision: 1, entries: makeEntries('visible') });
+        expect(harness.emitted).toHaveLength(5);
+
+        harness.emitted.length = 0;
+        // Revision 2 changes only machine-1; machines 2..5 are unchanged.
+        listener?.({ v: 1, type: 'replace', revision: 2, entries: makeEntries('open') });
+        expect(harness.emitted).toHaveLength(1);
+        expect(harness.emitted[0]?.room).toBe('machine:machine-1:user-1');
+
+        harness.emitted.length = 0;
+        // Revision 3 is an identical set (different order) -> 0 emits.
+        listener?.({ v: 1, type: 'replace', revision: 3, entries: [...makeEntries('open')].reverse() });
+        expect(harness.emitted).toHaveLength(0);
+
+        // Disconnect still cleans up all 5 machines.
+        harness.listeners.get('disconnect')?.();
+        expect(harness.emitted.map(item => item.room)).toEqual([
+            'machine:machine-1:user-1',
+            'machine:machine-2:user-1',
+            'machine:machine-3:user-1',
+            'machine:machine-4:user-1',
+            'machine:machine-5:user-1',
+        ]);
+    });
 });

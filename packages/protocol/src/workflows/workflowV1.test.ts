@@ -10,6 +10,7 @@ import {
   WorkflowSessionAuthoringSelectionSchema,
   WorkflowInputDefinitionSchema,
   WorkflowStepSchema,
+  WorkflowStepSelectionV1Schema,
   workflowInputTitle,
   workflowInputToFieldHint,
   type WorkflowDefinitionV1,
@@ -22,7 +23,9 @@ import {
 import {
   parseWorkflowDocumentJsonIngressV1,
   parseWorkflowDocumentJsonV1,
+  parseWorkflowDocumentYamlIngressV1,
   serializeWorkflowDocumentJsonV1,
+  serializeWorkflowDocumentYamlV1,
 } from './workflowDocumentV1.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -48,7 +51,51 @@ function codesOf(result: ReturnType<typeof validateWorkflowDefinition>): string[
   return result.issues.map((issue) => issue.code);
 }
 
+describe('Workflow failure and cleanup documents', () => {
+  it('round-trips explicit handlers in JSON and YAML and refuses a finally alias', async () => {
+    const wait = (id: string) => ({
+      kind: 'wait', id, document: { text: id, references: [], attachments: [] },
+    });
+    const document = { kind: 'happier.workflow', version: 1, definition: {
+      version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'group', id: 'check', body: [
+        { ...wait('check-state'), onFailure: { then: 'continue', steps: [wait('explain')] } },
+      ], always: [wait('release')] }],
+      onRunFailure: [wait('notify')], alwaysAtEnd: [wait('close')],
+    } };
+    const json = serializeWorkflowDocumentJsonV1(document);
+    expect(parseWorkflowDocumentJsonV1(json)).toEqual(document);
+    const yaml = await serializeWorkflowDocumentYamlV1(document);
+    expect(await parseWorkflowDocumentYamlIngressV1(yaml)).toEqual({ ok: true, document });
+    expect(await parseWorkflowDocumentYamlIngressV1(yaml.replace('alwaysAtEnd:', 'finally:')))
+      .toMatchObject({ ok: false, code: 'workflow_document_invalid_definition' });
+  });
+});
+
 describe('workflow input option sources', () => {
+  it.each(['session', 'detached_run'] as const)('retains qualified Project context in saved Workflow %s launches', (kind) => {
+    const projectContext = { projectRef: { serverId: 'home', projectKey: 'repository' },
+      sourceRef: { serverId: 'home', sourceId: 'source' } };
+    const authored = { version: 1, defaults: { agentTarget: CLAUDE_AGENT_TARGET, projectContext }, blocks: [
+      textStep('work', 'Work', { execution: { executionTarget: { kind }, projectContext } }),
+    ] };
+    expect(validateWorkflowDefinition(authored)).toMatchObject({ valid: true });
+    const definition = WorkflowDefinitionSchema.parse(authored);
+    expect(WorkflowDefinitionSchema.parse(JSON.parse(JSON.stringify(definition))))
+      .toMatchObject({ defaults: { projectContext }, blocks: [{ execution: { projectContext } }] });
+  });
+  it('round-trips Workflow defaults and step approval references without copying profile rules', () => {
+    const definition = WorkflowDefinitionSchema.parse({ version: 1, defaults: { approvalProfileId: 'profile:default' },
+      blocks: [textStep('review', 'Review', { execution: { approvalProfileId: null } }),
+        { kind: 'action', id: 'effect', actionId: 'workflow.trigger.list', execution: { approvalProfileId: 'profile:effect' } }],
+    });
+    expect(WorkflowDefinitionSchema.parse(JSON.parse(JSON.stringify(definition)))).toMatchObject({
+      defaults: { approvalProfileId: 'profile:default' }, blocks: [
+        { execution: { approvalProfileId: null } }, { execution: { approvalProfileId: 'profile:effect' } },
+      ],
+    });
+    expect(WorkflowSessionAuthoringSelectionSchema.safeParse({ approvalProfileId: { defaultMode: 'allow' } }).success).toBe(false);
+  });
   it('retains unattended tool restrictions in the canonical workflow selection', () => {
     const policy = { allowedTools: ['mcp__wilson-brief__*'], unlistedTools: 'deny' };
     expect(WorkflowSessionAuthoringSelectionSchema.parse(policy)).toMatchObject(policy);
@@ -61,7 +108,7 @@ describe('workflow input option sources', () => {
         optionsSourceId: 'notifications.channels.available',
       });
     expect(workflowInputToFieldHint({ name: 'mode', valueType: 'string', required: false,
-      default: 'safe', enum: ['safe', 'fast'] }, { title: 'Mode', optionLabels: { safe: 'Safe mode' } }))
+      default: 'safe', enum: ['safe', 'fast'], presentation: { title: 'Mode', optionLabels: { safe: 'Safe mode' } } }))
       .toEqual({ path: 'mode', title: 'Mode', widget: 'select', required: false, requireExplicitSelection: true,
         options: [{ value: 'safe', label: 'Safe mode' }, { value: 'fast', label: 'fast' }] });
     expect(WorkflowInputDefinitionSchema.safeParse({ name: 'channel', valueType: 'string', required: true,
@@ -71,7 +118,7 @@ describe('workflow input option sources', () => {
     const input = { name: 'qa_note', valueType: 'string', required: false } as const;
     expect(workflowInputTitle(input)).toBe('Qa note');
     expect(workflowInputTitle({ ...input, name: 'repoName' })).toBe('Repo name');
-    expect(workflowInputTitle(input, { title: 'Note for QA' })).toBe('Note for QA');
+    expect(workflowInputTitle({ ...input, presentation: { title: 'Note for QA' } })).toBe('Note for QA');
     expect(workflowInputToFieldHint(input).title).toBe('Qa note');
   });
   it('preserves a declared string enum and rejects incompatible types and defaults', () => {
@@ -93,6 +140,28 @@ describe('workflow input option sources', () => {
 });
 
 describe('workflow definition normalization', () => {
+  it('requires every service command argv element to be literal without changing target bindings', () => {
+    const command = (argv: unknown) => ({ kind: 'action', id: 'command', actionId: 'machines.services.exec', input: {
+      serverId: { kind: 'literal', value: 'home' }, machineId: { kind: 'input', name: 'machine' },
+      target: { kind: 'input', name: 'target' }, mode: { kind: 'literal', value: 'run' }, argv,
+    } });
+    for (const argv of [
+      { kind: 'literal', value: ['tool', '', '${event.text}'] },
+      { kind: 'list', items: [{ kind: 'literal', value: 'tool' }, { kind: 'literal', value: '' }] },
+    ]) expect(WorkflowBlockSchema.safeParse(command(argv)).success).toBe(true);
+    for (const argv of [
+      { kind: 'input', name: 'argv' },
+      { kind: 'result', producer: { blockId: 'event', scope: { kind: 'current' } }, path: ['argv'] },
+      { kind: 'list', items: [{ kind: 'literal', value: 'tool' }, { kind: 'input', name: 'eventText' }] },
+      { kind: 'list', items: [{ kind: 'result', producer: { blockId: 'event', scope: { kind: 'current' } }, path: ['command'] },
+        { kind: 'literal', value: 'fixed-argument' }] },
+    ]) {
+      const result = WorkflowBlockSchema.safeParse(command(argv));
+      expect(result.success).toBe(false);
+    }
+    expect(WorkflowBlockSchema.safeParse({ kind: 'action', id: 'host', actionId: 'machines.command.run',
+      input: { command: { kind: 'list', items: [{ kind: 'literal', value: 'echo hello' }] } } }).success).toBe(false);
+  });
   it('admits inputless fresh Session creation while refusing reused conversations and hidden input', () => {
     const definition = { defaults: { agentTarget: CLAUDE_AGENT_TARGET, conversation: { kind: 'fresh' } },
       blocks: [textStep('create', '', { inputMode: 'none' })] };
@@ -176,6 +245,18 @@ describe('workflow definition normalization', () => {
     }));
     expect(validateWorkflowDefinition(definition('Release')).valid).toBe(true);
   });
+  it('opens retained literal engine choices as flat selections and preserves bindings', () => {
+    const engine = { agentTarget: CLAUDE_AGENT_TARGET, effort: 'low' };
+    const retained = { engine };
+    expect(createStoredReadSchema(WorkflowStepSelectionV1Schema).parse(retained)).toMatchObject({
+      agentTarget: CLAUDE_AGENT_TARGET,
+      sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'low' } } },
+    });
+    expect(createStoredReadSchema(WorkflowStepSelectionV1Schema).parse({ engine: { role: 'reviewer' } }))
+      .toEqual({ roleId: 'reviewer' });
+    expect(createStoredReadSchema(WorkflowStepSelectionV1Schema).parse({ engine: { kind: 'input', name: 'reviewer' } }))
+      .toMatchObject({ engine: { kind: 'input', name: 'reviewer' } });
+  });
   it('round-trips run when through canonical, ingress, insertion and stored block parsing', () => {
     for (const runWhen of ['success', 'failure', 'always']) {
       const block = { ...textStep('work', 'Prompt'), runWhen };
@@ -241,6 +322,42 @@ describe('workflow definition normalization', () => {
       .toEqual({ kind: 'not', condition: { kind: 'exists', value: { kind: 'literal', value: true } } });
   });
 
+  it('admits a metric-series anomaly condition with a user-supplied robust-score cutoff', () => {
+    const condition = { kind: 'anomaly', series: { kind: 'result',
+      producer: { blockId: 'metricSeries', scope: { kind: 'current' } }, path: [] },
+      robustScoreThreshold: 3.5, minAbsoluteChange: 5, minPercentChange: 10,
+      seasonality: 'weekday', cooldownMs: 86_400_000 };
+    expect(WorkflowConditionSchema.safeParse(condition).success).toBe(true);
+    expect(WorkflowConditionSchema.safeParse({ ...condition, robustScoreThreshold: -1 }).success).toBe(false);
+    expect(WorkflowConditionSchema.safeParse({ ...condition, series: { kind: 'literal', value: 7 } }).success).toBe(false);
+  });
+
+  it('requires an anomaly to directly guard its notification Action', () => {
+    const anomaly = { kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'metricSeries' } },
+      robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10,
+      seasonality: 'weekday', cooldownMs: 86_400_000 };
+    const source = textStep('metricSeries', 'Read series');
+    const notify = { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+      input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: anomaly };
+    const validate = (guarded: unknown) => validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET }, blocks: [source, guarded],
+    });
+    expect(codesOf(validate(notify))).not.toContain('invalid_condition');
+    expect(codesOf(validate({ ...notify, onlyWhen: { kind: 'all', conditions: [anomaly] } }))).toContain('invalid_condition');
+    expect(codesOf(validate({ ...notify, actionId: 'workflow.trigger.list' }))).toContain('invalid_condition');
+    expect(codesOf(validate(textStep('other', 'Respond', { onlyWhen: anomaly })))).toContain('invalid_condition');
+  });
+
+  it('admits a recurring metric-series range as an Action input binding', () => {
+    const binding = { kind: 'metric_series_range', granularity: 'week', seasonality: 'weekday', previewDays: 30 };
+    const action = { kind: 'action', id: 'series', actionId: 'happier.analytics-views/actions/read-series',
+      input: { range: binding } };
+    expect(WorkflowDefinitionSchema.safeParse({ version: 1, defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [action] }).success).toBe(true);
+    expect(WorkflowDefinitionSchema.safeParse({ version: 1, defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [{ ...action, input: { range: { ...binding, granularity: undefined } } }] }).success).toBe(false);
+  });
+
   it('keeps item counter references path-free and reports their lexical scope', () => {
     const outOfScope = validateWorkflowDefinition({ defaults: { agentTarget: CLAUDE_AGENT_TARGET },
       blocks: [textStep('root', 'Work', { input: [{ kind: 'item', field: 'count' }] })] });
@@ -255,7 +372,7 @@ describe('workflow definition normalization', () => {
   it('normalizes role-backed Agent and non-Agent leaves through the canonical owner', () => {
     const result = validateWorkflowDefinition({ version: 1,
       roles: [{ roleId: 'builder', name: 'Builder', instructions: 'Build carefully', runsAs: { kind: 'session' } }],
-      defaults: { engine: { role: 'builder' } },
+      defaults: { roleId: 'builder' },
       blocks: [textStep('build', 'Build'),
         { kind: 'action', id: 'notify', actionId: 'user.notify', input: { message: { kind: 'literal', value: 'Done' } } },
         { kind: 'workflow', id: 'child', workflowRef: 'builtin:keep-going', input: {} },
@@ -264,6 +381,23 @@ describe('workflow definition normalization', () => {
     expect(result.issues).toEqual([]);
     expect(result.valid).toBe(true);
     expect(WorkflowDefinitionSchema.safeParse(result.normalizedDefinition).success).toBe(true);
+  });
+  it('authors who runs a step in the Session spawn vocabulary', () => {
+    const accepts = (selection: unknown) => WorkflowStepSelectionV1Schema.safeParse(selection).success;
+    expect(accepts({ roleId: 'judge' })).toBe(true);
+    expect(accepts({ agentTarget: CLAUDE_AGENT_TARGET, sessionConfigOptionOverrides: { v: 1, updatedAt: 0,
+      overrides: { reasoning_effort: { value: 'high', updatedAt: 0 } } } })).toBe(true);
+    expect(accepts({ engine: { kind: 'input', name: 'engines' } })).toBe(true);
+    expect(accepts({ environmentVariables: { TOKEN: 'value' } })).toBe(true);
+    // The retired arms and the workflow-only environment spelling are gone, not aliased.
+    expect(accepts({ engine: { role: 'judge' } })).toBe(false);
+    expect(accepts({ engine: { agentTarget: CLAUDE_AGENT_TARGET, effort: 'high' } })).toBe(false);
+    expect(accepts({ launchEnvironment: { values: { TOKEN: 'value' }, unset: [] } })).toBe(false);
+    // A Role or a binding decides the Agent; the same selection cannot also name one.
+    expect(accepts({ roleId: 'judge', agentTarget: CLAUDE_AGENT_TARGET })).toBe(false);
+    expect(accepts({ roleId: 'judge', engine: { kind: 'input', name: 'engines' } })).toBe(false);
+    expect(accepts({ engine: { kind: 'input', name: 'engines' }, sessionConfigOptionOverrides: { v: 1, updatedAt: 0,
+      overrides: { reasoning_effort: { value: 'high', updatedAt: 0 } } } })).toBe(false);
   });
   it('accepts portable origin conversation selection without embedded Session authority', () => {
     const originStep = textStep('origin', 'Continue the originating conversation', {
@@ -1293,12 +1427,16 @@ describe('workflow authoring selection round trip', () => {
     }).success).toBe(false);
   });
 
-  it('rejects environment and Machine placement while accepting per-leaf execution classes', () => {
+  it('scopes launch environment to new Sessions and rejects Machine placement while accepting per-leaf execution classes', () => {
+    // Session spawn vocabulary (owner 2026-11-15): environment reaches only a launch it can configure.
     const result = validateWorkflowDefinition({
       defaults: { agentTarget: CLAUDE_AGENT_TARGET },
       blocks: [textStep('a', 'x', { execution: { environmentVariables: { TOKEN: 'secret' } } })],
     });
-    expect(codesOf(result)).toContain('unknown_field');
+    expect(codesOf(result)).toContain('target_unavailable');
+    expect(validateWorkflowDefinition({ defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [textStep('a', 'x', { execution: { conversation: { kind: 'fresh' }, environmentVariables: { TOKEN: 'secret' } } })],
+    }).valid).toBe(true);
 
     const machine = validateWorkflowDefinition({
       defaults: { agentTarget: CLAUDE_AGENT_TARGET, executionTarget: { kind: 'machine', machineId: 'm1' } },
@@ -1319,8 +1457,10 @@ describe('workflow authoring selection round trip', () => {
     { kind: 'wait', document: { text: 'Choose', references: [], attachments: [] } },
   ])('refuses explicit Agent-only launch selection on a $kind leaf', (leaf) => {
     for (const execution of [
-      { launchEnvironment: { values: { TOKEN: 'value' }, unset: [] } },
+      { environmentVariables: { TOKEN: 'value' } },
       { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'native-session' } },
+      { title: 'Nightly review' },
+      { secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'happier:shared-secret:v1:shared-1', revision: 7 } } } },
     ]) {
       const result = validateWorkflowDefinition({ defaults: { agentTarget: CLAUDE_AGENT_TARGET },
         blocks: [{ ...leaf, id: 'non-agent', execution }],

@@ -1,12 +1,13 @@
 use crate::endpoint::{
-    accept_first_application_stream, verified_remote_endpoint_id, ConsumerRegistration,
+    accept_first_application_stream, ConsumerRegistration,
     ConsumerSlot, CONSUMER_CHANNEL_CAPACITY,
 };
 use crate::stream::pump_bidirectional;
+use crate::tunnel_connection::TunnelConnection;
 use crate::{
     snapshot_for_connection, validate_loopback_bind_addr, validate_loopback_target,
     AcceptedIrohConnection, IrohAlpn, IrohCapProfile, IrohError, IrohPathSnapshot, Result,
-    MACHINE_ALPN, TUNNEL_PREAMBLE,
+    TUNNEL_PREAMBLE,
 };
 use iroh::RelayUrl;
 use std::future::Future;
@@ -21,6 +22,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio_tungstenite::tungstenite::http::{header::HeaderName, HeaderValue};
+
+#[path = "machine_http_observation.rs"]
+mod http_observation;
+pub use http_observation::{MachineHttpObservation, MachineHttpObserver};
 
 pub const MAX_MACHINE_HANDSHAKE_BYTES: usize = 64 * 1024;
 pub const MACHINE_CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,6 +40,7 @@ pub const IROH_MACHINE_APPLICATION_PORT_HEADER: &str = "X-Happier-Iroh-Applicati
 pub const IROH_MACHINE_APPLICATION_CAPABILITY_HEADER: &str =
     "X-Happier-Iroh-Application-Capability";
 pub const IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER: &str = "X-Happier-Machine-Local-Capability";
+const MACHINE_HTTP_LOCAL_REFUSAL_STATUS_HEADER: &str = "x-happier-machine-local-refusal-status";
 /// Browser-compatible, loopback-only WebSocket authentication. Removed before
 /// forwarding the upgrade so the local capability never reaches the peer.
 pub const MACHINE_WEBSOCKET_CAPABILITY_PROTOCOL_PREFIX: &str = "happier.iroh.cap.";
@@ -51,6 +58,14 @@ pub enum MachineFailureCode {
     AdmissionRejected,
     EndpointIdentityMismatch,
     Transport,
+    AdmissionTimeout,
+    LocalHttpHeadTimeout,
+    LocalHttpHeadRejected,
+    LocalCapabilityTimeout,
+    LocalCapabilityRejected,
+    StreamDecisionTimeout,
+    StreamDecisionClosed,
+    NoApplicationStream,
 }
 
 impl MachineFailureCode {
@@ -61,6 +76,14 @@ impl MachineFailureCode {
             Self::AdmissionRejected => "machine-admission-rejected",
             Self::EndpointIdentityMismatch => "endpoint-identity-mismatch",
             Self::Transport => "transport-unavailable",
+            Self::AdmissionTimeout => "machine-admission-timeout",
+            Self::LocalHttpHeadTimeout => "local-http-head-timeout",
+            Self::LocalHttpHeadRejected => "local-http-head-rejected",
+            Self::LocalCapabilityTimeout => "local-capability-timeout",
+            Self::LocalCapabilityRejected => "local-capability-rejected",
+            Self::StreamDecisionTimeout => "machine-stream-decision-timeout",
+            Self::StreamDecisionClosed => "machine-stream-decision-closed",
+            Self::NoApplicationStream => "no-application-stream",
         }
     }
 }
@@ -90,12 +113,40 @@ struct AcceptorState {
     last_failure: Mutex<Option<MachineFailureCode>>,
 }
 
+struct ActiveStreamGuard<'a>(&'a AtomicU64);
+impl Drop for ActiveStreamGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub struct MachineAcceptor {
     task: JoinHandle<()>,
     shutdown: watch::Sender<bool>,
     state: Arc<AcceptorState>,
     slot: Arc<ConsumerSlot>,
     _registration: ConsumerRegistration,
+    endpoint_id: String,
+    config: MachineAcceptorConfig,
+}
+
+/// A local stream uses the active acceptor's exact target and lifetime. It
+/// cannot select an application port or outlive withdrawal of that acceptor.
+#[derive(Clone)]
+pub struct MachineLocalAdmission {
+    endpoint_id: String,
+    config: MachineAcceptorConfig,
+    shutdown: watch::Receiver<bool>,
+    state: Arc<AcceptorState>,
+}
+
+async fn local_admission_closed(admission: &mut Option<MachineLocalAdmission>) {
+    let Some(admission) = admission else {
+        return std::future::pending().await;
+    };
+    if !*admission.shutdown.borrow() {
+        let _ = admission.shutdown.changed().await;
+    }
 }
 
 impl MachineAcceptor {
@@ -128,7 +179,18 @@ impl MachineAcceptor {
             state,
             slot,
             _registration: registration,
+            endpoint_id: endpoint.id().to_string(),
+            config,
         })
+    }
+
+    pub fn local_admission(&self) -> MachineLocalAdmission {
+        MachineLocalAdmission {
+            endpoint_id: self.endpoint_id.clone(),
+            config: self.config,
+            shutdown: self.shutdown.subscribe(),
+            state: Arc::clone(&self.state),
+        }
     }
 
     pub fn status(&self) -> MachineAcceptorStatus {
@@ -270,14 +332,8 @@ async fn admit_stream(
         if !parsed.is_object() {
             return Err(MachineFailureCode::InvalidControl);
         }
-        let purpose = validate_handshake(text).map_err(|_| MachineFailureCode::InvalidControl)?;
-        authorize(
-            config.admission_target,
-            remote_endpoint_id,
-            &handshake,
-            purpose.requires_local_capability(),
-        )
-        .await
+        validate_handshake(text).map_err(|_| MachineFailureCode::InvalidControl)?;
+        authorize(config.admission_target, remote_endpoint_id, &handshake).await
     })
     .await;
     let application_target = match admitted {
@@ -285,7 +341,7 @@ async fn admit_stream(
         _ => {
             let failure = match admitted {
                 Ok(Err(failure)) => failure,
-                _ => MachineFailureCode::Transport,
+                _ => MachineFailureCode::AdmissionTimeout,
             };
             if let Ok(mut last) = state.last_failure.lock() {
                 *last = Some(failure);
@@ -331,12 +387,6 @@ async fn pump_admitted_stream(
         mut app,
     } = stream;
     state.streams_active.fetch_add(1, Ordering::Relaxed);
-    struct ActiveStreamGuard<'a>(&'a AtomicU64);
-    impl Drop for ActiveStreamGuard<'_> {
-        fn drop(&mut self) {
-            self.0.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
     let _active_stream = ActiveStreamGuard(&state.streams_active);
     let (mut app_read, mut app_write) = app.split();
     pump_bidirectional(&mut app_read, &mut app_write, &mut recv, &mut send).await;
@@ -346,7 +396,6 @@ async fn authorize(
     target: SocketAddr,
     remote_endpoint_id: &str,
     body: &[u8],
-    accepts_application_capability: bool,
 ) -> std::result::Result<MachineApplicationTarget, MachineFailureCode> {
     let mut socket = TcpStream::connect(target)
         .await
@@ -417,8 +466,7 @@ async fn authorize(
             // Duplicate (or comma-folded) application-port headers are
             // ambiguous and fail closed before any application connection.
             return Err(MachineFailureCode::AdmissionRejected);
-        } else if accepts_application_capability
-            && name.eq_ignore_ascii_case(IROH_MACHINE_APPLICATION_CAPABILITY_HEADER)
+        } else if name.eq_ignore_ascii_case(IROH_MACHINE_APPLICATION_CAPABILITY_HEADER)
             && application_capability.replace(value).is_some()
         {
             return Err(MachineFailureCode::AdmissionRejected);
@@ -536,8 +584,9 @@ pub struct MachineTunnelConfig {
 /// The provider is invoked after the local capability is authenticated and
 /// before a QUIC stream is opened. Dropping its future cancels that one
 /// connection without changing tunnel custody. A trusted local provider can
-/// instead return `{"kind":"http_refusal","responseBody":"<JSON>"}` to answer
-/// that HTTP connection locally; this outcome is never a machine handshake.
+/// instead return `{"kind":"http_refusal","responseBody":"<JSON>"}` with
+/// optional `responseHeaders` to answer that HTTP connection locally. Native
+/// retains status and framing ownership; this is never a machine handshake.
 pub type MachineHandshakeProvider =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<String>> + Send>> + Send + Sync>;
 
@@ -565,7 +614,7 @@ struct TunnelState {
 
 pub struct MachineTunnel {
     local_addr: SocketAddr,
-    connection: Arc<MachineTunnelConnection>,
+    carrier: MachineTunnelCarrier,
     remote_endpoint_id: String,
     local_capability: Option<String>,
     task: JoinHandle<()>,
@@ -573,62 +622,25 @@ pub struct MachineTunnel {
     state: Arc<TunnelState>,
 }
 
-/// One authenticated connection owner for every local stream of a tunnel.
-/// Opening the listener still proves the remote identity. Subsequent requests
-/// replace a closed connection on demand, after obtaining their admission
-/// witness; no idle task keeps an unused target connection in custody.
-struct MachineTunnelConnection {
-    endpoint: iroh::Endpoint,
-    remote: iroh::EndpointAddr,
-    remote_id: iroh::EndpointId,
-    cap_profile: IrohCapProfile,
-    current: Mutex<iroh::endpoint::Connection>,
-    dial: tokio::sync::Mutex<()>,
+#[derive(Clone)]
+enum MachineTunnelCarrier {
+    Remote(Arc<TunnelConnection>),
+    Local(MachineLocalAdmission),
 }
 
-impl MachineTunnelConnection {
-    fn current(&self) -> iroh::endpoint::Connection {
-        self.current.lock().expect("machine connection").clone()
-    }
-
-    async fn for_local_stream(&self) -> Result<iroh::endpoint::Connection> {
-        let connection = self.current();
-        if connection.close_reason().is_none() {
-            return Ok(connection);
+impl MachineTunnelCarrier {
+    fn local_admission(&self) -> Option<MachineLocalAdmission> {
+        match self {
+            Self::Local(admission) => Some(admission.clone()),
+            Self::Remote(_) => None,
         }
-        // Concurrent local requests share the replacement, not separate dials.
-        let _dial = self.dial.lock().await;
-        let connection = self.current();
-        if connection.close_reason().is_none() {
-            return Ok(connection);
-        }
-        let connection = dial_machine_connection(
-            &self.endpoint, self.remote.clone(), self.remote_id, self.cap_profile,
-        ).await?;
-        *self.current.lock().expect("machine connection") = connection.clone();
-        Ok(connection)
     }
 
     fn close(&self) {
-        self.current().close(0u32.into(), b"machine_tunnel_released");
+        if let Self::Remote(connection) = self {
+            connection.close(b"machine_tunnel_released");
+        }
     }
-}
-
-async fn dial_machine_connection(
-    endpoint: &iroh::Endpoint,
-    remote: iroh::EndpointAddr,
-    remote_id: iroh::EndpointId,
-    cap_profile: IrohCapProfile,
-) -> Result<iroh::endpoint::Connection> {
-    let connecting = endpoint.connect_with_opts(
-        remote,
-        MACHINE_ALPN,
-        iroh::endpoint::ConnectOptions::new()
-            .with_transport_config(cap_profile.transport_config()?),
-    ).await.map_err(IrohError::from)?;
-    let connection = connecting.await.map_err(IrohError::from)?;
-    verified_remote_endpoint_id(connection.remote_id(), remote_id)?;
-    Ok(connection)
 }
 
 /// Qualified provider-broker/readiness HTTP adapter over the capability-gated
@@ -665,6 +677,23 @@ fn invalid_http_request() -> Error {
         ErrorKind::InvalidData,
         "invalid capability-gated HTTP request",
     )
+}
+
+fn rejected_local_capability() -> Error {
+    Error::new(
+        ErrorKind::PermissionDenied,
+        "capability-gated HTTP request lacks this tunnel's local capability",
+    )
+}
+
+/// Content-free status category for a local request the gated listener
+/// refused. Client transport errors (reset, broken pipe) are not refusals.
+fn local_http_request_failure(error: &Error) -> Option<MachineFailureCode> {
+    match error.kind() {
+        ErrorKind::PermissionDenied => Some(MachineFailureCode::LocalCapabilityRejected),
+        ErrorKind::InvalidData | ErrorKind::UnexpectedEof => Some(MachineFailureCode::LocalHttpHeadRejected),
+        _ => None,
+    }
 }
 
 async fn read_capability_gated_http_request_head<R>(
@@ -731,16 +760,26 @@ where
             let value = line[colon + 1..].trim_ascii_start().trim_ascii_end();
             let websocket_capability = allow_websocket && name.eq_ignore_ascii_case(b"sec-websocket-protocol")
                 && value.starts_with(MACHINE_WEBSOCKET_CAPABILITY_PROTOCOL_PREFIX.as_bytes());
+            // Provider clients send their declared standard auth header. The
+            // loopback capability is stripped before crossing the carrier.
+            // TCP/WebSocket tunnels retain their separate native contract.
+            let broker_bearer = !allow_websocket && name.eq_ignore_ascii_case(b"authorization")
+                && value.len() >= 7 && value[..7].eq_ignore_ascii_case(b"bearer ")
+                && capabilities_equal(&value[7..], expected_capability);
+            let broker_key = !allow_websocket && (name.eq_ignore_ascii_case(b"x-api-key")
+                || name.eq_ignore_ascii_case(b"x-goog-api-key"));
             if name.eq_ignore_ascii_case(IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER.as_bytes())
-                || websocket_capability {
+                || websocket_capability || broker_bearer || broker_key {
                 if capability_line.is_some() {
-                    return Err(invalid_http_request());
+                    return Err(rejected_local_capability());
                 }
                 let capability = if websocket_capability {
                     &value[MACHINE_WEBSOCKET_CAPABILITY_PROTOCOL_PREFIX.len()..]
+                } else if broker_bearer {
+                    &value[7..]
                 } else { value };
                 if !capabilities_equal(capability, expected_capability) {
-                    return Err(invalid_http_request());
+                    return Err(rejected_local_capability());
                 }
                 capability_line = Some((line_start, line_end + 2));
             } else if name.eq_ignore_ascii_case(b"upgrade") {
@@ -775,7 +814,7 @@ where
         line_start = line_end + 2;
     }
     let Some((capability_start, capability_end)) = capability_line else {
-        return Err(invalid_http_request());
+        return Err(rejected_local_capability());
     };
     let body_framing = if websocket {
         if !allow_websocket || !connection_upgrade || content_length.is_some() || transfer_encoding.is_some() {
@@ -982,12 +1021,18 @@ async fn forward_capability_gated_http_requests<R, W>(
     allow_websocket: bool,
     mut buffered: Vec<u8>,
     mut request: CapabilityGatedHttpRequestHead,
+    observation: Option<(&MachineHttpObservation, u64, mpsc::UnboundedSender<http_observation::ObservedRequest>)>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    let mut request_id = 0;
     loop {
+        request_id += 1;
+        if let Some((observer, connection_id, requests)) = &observation {
+            http_observation::begin_request(observer, *connection_id, request_id, &request, requests).await;
+        }
         destination.write_all(&request.sanitized).await?;
         match request.body_framing {
             HttpRequestBodyFraming::WebSocket => {
@@ -1020,7 +1065,7 @@ impl MachineHttpTunnel {
         endpoint: &crate::IrohEndpoint,
         config: MachineTunnelConfig,
     ) -> Result<Self> {
-        Self::start_inner(endpoint, config, None).await
+        Self::start_inner(endpoint, config, None, None, None).await
     }
 
     pub async fn start_with_handshake_provider(
@@ -1028,15 +1073,43 @@ impl MachineHttpTunnel {
         config: MachineTunnelConfig,
         handshake_provider: MachineHandshakeProvider,
     ) -> Result<Self> {
-        Self::start_inner(endpoint, config, Some(handshake_provider)).await
+        Self::start_inner(endpoint, config, Some(handshake_provider), None, None).await
+    }
+
+    pub async fn start_with_local_admission(
+        endpoint: &crate::IrohEndpoint,
+        config: MachineTunnelConfig,
+        admission: MachineLocalAdmission,
+        handshake_provider: Option<MachineHandshakeProvider>,
+    ) -> Result<Self> {
+        Self::start_inner(endpoint, config, handshake_provider, Some(admission), None).await
+    }
+
+    pub async fn start_with_http_observation(
+        endpoint: &crate::IrohEndpoint, config: MachineTunnelConfig,
+        handshake_provider: Option<MachineHandshakeProvider>,
+        admission: Option<MachineLocalAdmission>, observation: MachineHttpObservation,
+    ) -> Result<Self> {
+        Self::start_inner(endpoint, config, handshake_provider, admission, Some(observation)).await
     }
 
     async fn start_inner(
         endpoint: &crate::IrohEndpoint,
         config: MachineTunnelConfig,
         handshake_provider: Option<MachineHandshakeProvider>,
+        local_admission: Option<MachineLocalAdmission>,
+        observation: Option<MachineHttpObservation>,
     ) -> Result<Self> {
         let purpose = validate_handshake(&config.handshake_json)?;
+        if let Some(admission) = &local_admission {
+            if purpose != MachineTunnelPurpose::ProviderBroker
+                || config.endpoint_id != endpoint.id().to_string()
+                || admission.endpoint_id != config.endpoint_id
+                || *admission.shutdown.borrow()
+            {
+                return Err(IrohError::InvalidDescriptor);
+            }
+        }
         if !matches!(purpose,
             MachineTunnelPurpose::ProviderBroker | MachineTunnelPurpose::TcpTunnel) {
             return Err(IrohError::InvalidDescriptor);
@@ -1052,7 +1125,7 @@ impl MachineHttpTunnel {
         let local_addr = listener
             .local_addr()
             .map_err(|_| IrohError::LoopbackBindFailed)?;
-        let tunnel = MachineTunnel::start_inner(endpoint, config, handshake_provider).await?;
+        let tunnel = MachineTunnel::start_inner(endpoint, config, handshake_provider, local_admission).await?;
         let private_addr = tunnel.local_addr;
         let allow_websocket = purpose == MachineTunnelPurpose::TcpTunnel;
         let local_capability = tunnel
@@ -1060,18 +1133,26 @@ impl MachineHttpTunnel {
             .clone()
             .expect("provider-broker tunnels always require a local capability");
         let capability = Arc::<[u8]>::from(local_capability.as_bytes());
+        let tunnel_state = Arc::clone(&tunnel.state);
+        let mut local_admission = tunnel.carrier.local_admission();
         let (shutdown, mut shutdown_rx) = watch::channel(false);
         let task = tokio::spawn(async move {
             let mut streams = JoinSet::new();
+            let mut connection_id = 0u64;
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => { break; }
+                    _ = local_admission_closed(&mut local_admission) => { break; }
                     accepted = listener.accept() => {
                         let Ok((mut application, _)) = accepted else { break };
                         let capability = Arc::clone(&capability);
+                        let state = Arc::clone(&tunnel_state);
+                        connection_id += 1;
+                        let connection_id = connection_id;
+                        let observation = observation.clone();
                         streams.spawn(async move {
                             let mut buffered = Vec::with_capacity(1024);
-                            let Ok(Ok(Some(initial_request))) = tokio::time::timeout(
+                            let initial = tokio::time::timeout(
                                 MACHINE_CONTROL_TIMEOUT,
                                 read_capability_gated_http_request_head(
                                     &mut application,
@@ -1079,11 +1160,27 @@ impl MachineHttpTunnel {
                                     &capability,
                                     allow_websocket,
                                 ),
-                            ).await else { return };
+                            ).await;
+                            let record = |failure: Option<MachineFailureCode>| {
+                                if let (Some(failure), Ok(mut last)) = (failure, state.last_failure.lock()) {
+                                    *last = Some(failure);
+                                }
+                            };
+                            // A refused head closes with the client's body
+                            // unread, which the kernel reports as a reset.
+                            // Record why before that reset reaches the client.
+                            let initial_request = match initial {
+                                Ok(Ok(Some(request))) => request,
+                                Ok(Ok(None)) => return,
+                                Ok(Err(error)) => { record(local_http_request_failure(&error)); return; }
+                                Err(_) => { record(Some(MachineFailureCode::LocalHttpHeadTimeout)); return; }
+                            };
                             let Ok(mut secured) = TcpStream::connect(private_addr).await else { return };
                             if secured.write_all(&capability).await.is_err() { return; }
                             let (mut application_read, mut application_write) = application.split();
                             let (mut secured_read, mut secured_write) = secured.split();
+                            let (request_tx, request_rx) = observation.as_ref()
+                                .map(|_| mpsc::unbounded_channel()).unzip();
                             let requests = forward_capability_gated_http_requests(
                                 &mut application_read,
                                 &mut secured_write,
@@ -1091,9 +1188,15 @@ impl MachineHttpTunnel {
                                 allow_websocket,
                                 buffered,
                                 initial_request,
+                                observation.as_ref().zip(request_tx).map(|(observer, tx)| (observer, connection_id, tx)),
                             );
                             let responses = async {
-                                let result = tokio::io::copy(&mut secured_read, &mut application_write).await;
+                                let result = if let Some((observer, request_rx)) = observation.as_ref().zip(request_rx) {
+                                    http_observation::forward_responses(&mut secured_read, &mut application_write,
+                                        request_rx, observer, connection_id).await
+                                } else {
+                                    tokio::io::copy(&mut secured_read, &mut application_write).await.map(|_| ())
+                                };
                                 let _ = application_write.shutdown().await;
                                 result
                             };
@@ -1109,8 +1212,13 @@ impl MachineHttpTunnel {
                                     None
                                 },
                             };
-                            if matches!(request_result, Some(Ok(()))) {
-                                let _ = responses.await;
+                            match request_result {
+                                Some(Ok(())) => { let _ = responses.await; }
+                                Some(Err(error)) => record(local_http_request_failure(&error)),
+                                None => {}
+                            }
+                            if let Some(observer) = &observation {
+                                (observer.observer)(serde_json::json!({"kind":"closed", "connectionId":connection_id.to_string()}).to_string()).await;
                             }
                         });
                     }
@@ -1163,13 +1271,14 @@ impl MachineTunnel {
         endpoint: &crate::IrohEndpoint,
         config: MachineTunnelConfig,
     ) -> Result<Self> {
-        Self::start_inner(endpoint, config, None).await
+        Self::start_inner(endpoint, config, None, None).await
     }
 
     async fn start_inner(
         endpoint: &crate::IrohEndpoint,
         config: MachineTunnelConfig,
         handshake_provider: Option<MachineHandshakeProvider>,
+        local_admission: Option<MachineLocalAdmission>,
     ) -> Result<Self> {
         validate_loopback_bind_addr(config.bind_addr)?;
         let purpose = validate_handshake(&config.handshake_json)?;
@@ -1186,23 +1295,23 @@ impl MachineTunnel {
         for addr in config.direct_addresses {
             remote = remote.with_ip_addr(addr);
         }
-        let connection = dial_machine_connection(
-            &endpoint.endpoint(), remote.clone(), endpoint_id, config.cap_profile,
-        ).await?;
+        let carrier = match local_admission {
+            Some(admission) => MachineTunnelCarrier::Local(admission),
+            None => {
+                MachineTunnelCarrier::Remote(Arc::new(TunnelConnection::connect(
+                    endpoint.endpoint(), remote, endpoint_id, IrohAlpn::Machine, config.cap_profile,
+                ).await?))
+            }
+        };
         // The authenticated transport identity — not the requested descriptor
         // copy — is the only honest remote identity this tunnel reports. A
         // mismatch fails the start closed with the shared
         // endpoint-identity-mismatch classification before any loopback
         // listener is published.
-        let remote_endpoint_id = connection.remote_id().to_string();
-        let connection = Arc::new(MachineTunnelConnection {
-            endpoint: endpoint.endpoint(),
-            remote,
-            remote_id: endpoint_id,
-            cap_profile: config.cap_profile,
-            current: Mutex::new(connection),
-            dial: tokio::sync::Mutex::new(()),
-        });
+        let remote_endpoint_id = match &carrier {
+            MachineTunnelCarrier::Remote(connection) => connection.current().remote_id().to_string(),
+            MachineTunnelCarrier::Local(admission) => admission.endpoint_id.clone(),
+        };
         let listener = TcpListener::bind(config.bind_addr)
             .await
             .map_err(|_| IrohError::LoopbackBindFailed)?;
@@ -1230,7 +1339,8 @@ impl MachineTunnel {
             local_stream_claimed: AtomicBool::new(false),
             last_failure: Mutex::new(None),
         });
-        let loop_connection = connection.clone();
+        let loop_carrier = carrier.clone();
+        let mut loop_admission = carrier.local_admission();
         let loop_state = Arc::clone(&state);
         let (shutdown, mut shutdown_rx) = watch::channel(false);
         let task = tokio::spawn(async move {
@@ -1238,11 +1348,12 @@ impl MachineTunnel {
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => { break; }
+                    _ = local_admission_closed(&mut loop_admission) => { break; }
                     accepted = listener.accept() => {
                         let Ok((socket, _)) = accepted else { break };
                         loop_state.streams_active.fetch_add(1, Ordering::AcqRel);
                         streams.spawn(pump_local(
-                            loop_connection.clone(),
+                            loop_carrier.clone(),
                             socket,
                             Arc::clone(&handshake),
                             handshake_provider.clone(),
@@ -1254,11 +1365,11 @@ impl MachineTunnel {
                 }
             }
             streams.shutdown().await;
-            loop_connection.close();
+            loop_carrier.close();
         });
         Ok(Self {
             local_addr,
-            connection,
+            carrier,
             remote_endpoint_id,
             local_capability,
             task,
@@ -1276,30 +1387,42 @@ impl MachineTunnel {
         self.local_capability.as_deref()
     }
     pub fn status(&self) -> MachineTunnelStatus {
-        let connection = self.connection.current();
+        let connection = match &self.carrier {
+            MachineTunnelCarrier::Remote(connection) => Some(connection.current()),
+            MachineTunnelCarrier::Local(_) => None,
+        };
+        let last_failure = self.state.last_failure.lock().ok().and_then(|value| *value)
+            .or_else(|| match connection.as_ref().and_then(|connection| connection.close_reason()) {
+                Some(iroh::endpoint::ConnectionError::ApplicationClosed(close))
+                    if close.reason.as_ref() == b"no_application_stream" => Some(MachineFailureCode::NoApplicationStream),
+                _ => None,
+            });
         MachineTunnelStatus {
             local_port: self.local_addr.port(),
-            connection_active: connection.close_reason().is_none(),
+            connection_active: !self.task.is_finished() && connection.as_ref().map_or_else(
+                || self.carrier.local_admission().is_some_and(|admission| !*admission.shutdown.borrow()),
+                |connection| connection.close_reason().is_none()),
             streams_opened: self.state.streams_opened.load(Ordering::Relaxed),
             remote_endpoint_id: self.remote_endpoint_id.clone(),
-            observed_path: snapshot_for_connection(&connection),
-            last_failure: self.state.last_failure.lock().ok().and_then(|value| *value),
+            observed_path: connection.as_ref().map(snapshot_for_connection).unwrap_or_else(||
+                IrohPathSnapshot::new(crate::IrohObservedPath::Unknown, &self.remote_endpoint_id, crate::unix_ms())),
+            last_failure,
         }
     }
     pub fn stop(self) {
         let _ = self.shutdown.send(true);
-        self.connection.close();
+        self.carrier.close();
     }
 
     pub async fn stop_and_wait(self) {
         let _ = self.shutdown.send(true);
-        self.connection.close();
+        self.carrier.close();
         let _ = self.task.await;
     }
 }
 
 async fn pump_local(
-    connection: Arc<MachineTunnelConnection>,
+    carrier: MachineTunnelCarrier,
     mut socket: TcpStream,
     handshake: Arc<[u8]>,
     handshake_provider: Option<MachineHandshakeProvider>,
@@ -1323,6 +1446,11 @@ async fn pump_local(
         if !matches!(capability_result, Ok(Ok(_)))
             || !capabilities_equal(&supplied_capability, &local_capability)
         {
+            if let Ok(mut last) = _active.0.last_failure.lock() {
+                *last = Some(if capability_result.is_err() {
+                    MachineFailureCode::LocalCapabilityTimeout
+                } else { MachineFailureCode::LocalCapabilityRejected });
+            }
             return;
         }
     }
@@ -1349,7 +1477,9 @@ async fn pump_local(
             return;
         };
         if parsed.get("kind").and_then(serde_json::Value::as_str) == Some("http_refusal") {
-            let Some(outcome) = parsed.as_object().filter(|outcome| outcome.len() == 2) else {
+            let Some(outcome) = parsed.as_object().filter(|outcome| {
+                outcome.keys().all(|key| matches!(key.as_str(), "kind" | "responseBody" | "responseHeaders"))
+            }) else {
                 return;
             };
             let Some(body) = outcome.get("responseBody").and_then(serde_json::Value::as_str) else {
@@ -1358,11 +1488,31 @@ async fn pump_local(
             if serde_json::from_str::<serde_json::Value>(body).is_err() {
                 return;
             }
-            // Only the trusted local admission owner chooses the failure body.
-            // Fixed framing prevents it from supplying status or HTTP headers.
+            // The trusted application owner supplies metadata; native owns HTTP
+            // syntax and framing, without interpreting application error bodies.
+            let mut status_line = "403 Forbidden";
+            let mut headers = String::new();
+            if let Some(values) = outcome.get("responseHeaders") {
+                let Some(values) = values.as_object() else { return };
+                for (name, value) in values {
+                    let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else { return };
+                    if matches!(name.as_str(), "content-type" | "content-length" | "connection" | "transfer-encoding") {
+                        return;
+                    }
+                    let Some(value) = value.as_str() else { return };
+                    if HeaderValue::from_str(value).is_err() { return; }
+                    if name.as_str() == MACHINE_HTTP_LOCAL_REFUSAL_STATUS_HEADER {
+                        if value != "400" { return; }
+                        status_line = "400 Bad Request";
+                        continue;
+                    }
+                    headers.push_str(&format!("{}: {}\r\n", name.as_str(), value));
+                }
+            }
             let head = format!(
-                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
                 body.len(),
+                headers,
             );
             if socket.write_all(head.as_bytes()).await.is_ok() {
                 let _ = socket.write_all(body.as_bytes()).await;
@@ -1384,6 +1534,32 @@ async fn pump_local(
     } else {
         handshake
     };
+    if let MachineTunnelCarrier::Local(admission) = &carrier {
+        _active.0.streams_opened.fetch_add(1, Ordering::Relaxed);
+        let target = tokio::time::timeout(MACHINE_CONTROL_TIMEOUT, authorize(
+            admission.config.admission_target, &admission.endpoint_id, &handshake,
+        )).await;
+        let target = match target {
+            Ok(Ok(target)) => target,
+            failure => {
+                let failure = match failure { Ok(Err(failure)) => failure, _ => MachineFailureCode::AdmissionTimeout };
+                admission.state.streams_rejected.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut last) = _active.0.last_failure.lock() { *last = Some(failure); }
+                return;
+            }
+        };
+        if *admission.shutdown.borrow() { return; }
+        let Ok(mut application) = TcpStream::connect((Ipv4Addr::LOCALHOST, target.port)).await else { return };
+        if let Some(capability) = target.local_capability {
+            if application.write_all(capability.as_bytes()).await.is_err() { return; }
+        }
+        admission.state.streams_accepted.fetch_add(1, Ordering::Relaxed);
+        admission.state.streams_active.fetch_add(1, Ordering::Relaxed);
+        let _active_stream = ActiveStreamGuard(&admission.state.streams_active);
+        tokio::io::copy_bidirectional(&mut socket, &mut application).await.ok();
+        return;
+    }
+    let MachineTunnelCarrier::Remote(connection) = carrier else { return };
     let Ok(connection) = connection.for_local_stream().await else {
         if let Ok(mut last) = _active.0.last_failure.lock() {
             *last = Some(MachineFailureCode::Transport);
@@ -1414,7 +1590,9 @@ async fn pump_local(
         tokio::time::timeout(MACHINE_CONTROL_TIMEOUT, recv.read_exact(&mut decision)).await;
     if !matches!(decision_result, Ok(Ok(()))) {
         if let Ok(mut last) = _active.0.last_failure.lock() {
-            *last = Some(MachineFailureCode::Transport);
+            *last = Some(if decision_result.is_err() {
+                MachineFailureCode::StreamDecisionTimeout
+            } else { MachineFailureCode::StreamDecisionClosed });
         }
         return;
     }
@@ -1478,7 +1656,7 @@ mod handshake_tests {
         let head = super::read_capability_gated_http_request_head(&mut server, &mut buffered, capability.as_bytes(), true).await
             .expect("authenticated WebSocket head").expect("request");
         let (mut received, mut destination) = tokio::io::duplex(4096);
-        super::forward_capability_gated_http_requests(&mut server, &mut destination, capability.as_bytes(), true, buffered, head).await.unwrap();
+        super::forward_capability_gated_http_requests(&mut server, &mut destination, capability.as_bytes(), true, buffered, head, None).await.unwrap();
         drop(destination);
         let mut output = Vec::new();
         received.read_to_end(&mut output).await.unwrap();
@@ -1525,6 +1703,38 @@ mod handshake_tests {
                 .expect("runner broker readiness handshake"),
             MachineTunnelPurpose::ProviderBroker,
         );
+    }
+
+    #[tokio::test]
+    async fn provider_broker_bearer_capability_is_authenticated_and_stripped() {
+        use super::{read_capability_gated_http_request_head, IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER};
+        let capability = "c".repeat(64);
+        for header in [format!("Authorization: Bearer {capability}"),
+            format!("x-api-key: {capability}"), format!("x-goog-api-key: {capability}"),
+            format!("{IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER}: {capability}")] {
+            let request = format!("POST /v1/responses HTTP/1.1\r\nHost: localhost\r\n{header}\r\nContent-Length: 2\r\n\r\n{{}}");
+            let mut socket = request.as_bytes();
+            let mut buffered = Vec::new();
+            let head = read_capability_gated_http_request_head(&mut socket, &mut buffered, capability.as_bytes(), false)
+                .await.expect("valid broker capability").expect("request head");
+            assert_eq!(String::from_utf8(head.sanitized).unwrap(),
+                "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n");
+            assert_eq!(buffered, b"{}");
+        }
+        // Host-private control calls retain their distinct signed authorization.
+        let request = format!("GET /control HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer signed-authority\r\n{IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER}: {capability}\r\n\r\n");
+        let head = read_capability_gated_http_request_head(&mut request.as_bytes(), &mut Vec::new(), capability.as_bytes(), false)
+            .await.unwrap().unwrap();
+        assert_eq!(String::from_utf8(head.sanitized).unwrap(),
+            "GET /control HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer signed-authority\r\n\r\n");
+        for headers in ["Authorization: Bearer wrong".to_owned(),
+            format!("Authorization: Bearer {capability}\r\n{IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER}: {capability}")] {
+            let request = format!("GET / HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n\r\n");
+            let mut socket = request.as_bytes();
+            assert!(read_capability_gated_http_request_head(&mut socket, &mut Vec::new(), capability.as_bytes(), false).await.is_err());
+        }
+        let request = format!("GET / HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {capability}\r\n\r\n");
+        assert!(read_capability_gated_http_request_head(&mut request.as_bytes(), &mut Vec::new(), capability.as_bytes(), true).await.is_err());
     }
 
     #[test]

@@ -1,0 +1,380 @@
+import { createHmac, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { createTeamInvitationForActorInTx } from "@/app/teams/invitations/invitationService";
+import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { billingRoutes } from "./registerBillingRoutes";
+import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
+import { countActiveTeamSeats } from "./teamSeats";
+
+const productId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
+const signingKey = Buffer.from("team-polar-webhook-signing-key");
+
+describe("Team seats and checkout (SQLite integration)", () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-team-billing-", initAuth: false });
+    }, 120_000);
+    afterAll(async () => { if (harness) await harness.close(); });
+
+    it("counts active seated roles without charging for guests or suspended members", async () => {
+        const team = await db.team.create({ data: { name: "Seated roles" } });
+        const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const [owner, member, guest, suspended] = await Promise.all([account(), account(), account(), account()]);
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: member.id, role: "member" },
+            { teamId: team.id, accountId: guest.id, role: "guest" },
+            { teamId: team.id, accountId: suspended.id, role: "admin", status: "suspended" },
+        ] });
+
+        expect(await countActiveTeamSeats(db, team.id)).toBe(2);
+    });
+
+    it("admits a paid seat only after Polar confirms its quantity, and retries a failed confirmation", async () => {
+        const periodEnd = new Date(Date.now() + 30 * 86_400_000);
+        const team = await db.team.create({ data: { name: "Pending paid seat", paidSeats: 1, planEndsAt: periodEnd } });
+        const [owner, guest] = await Promise.all([0, 1].map(() => db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain" },
+        })));
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: guest.id, role: "guest" },
+        ] });
+        const request = await db.teamSeatRequest.create({ data: {
+            teamId: team.id, accountId: guest.id, requestedRole: "member",
+            historyAccess: "from_membership", status: "pending_confirmation",
+        } });
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, plans: [], supporter: null,
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+            }),
+        };
+        let providerUnits = 1;
+        let failPatch = true;
+        let losePatchResponse = true;
+        const polar = {
+            listSubscriptionsForTeam: vi.fn(async () => [{
+                id: "pending-seat-subscription", product_id: productId, status: "active", units: providerUnits,
+                current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+                product: { metadata: { happier_kind: "team" } },
+            }]),
+            changeTeamSubscriptionUnits: vi.fn(async (_id: string, units: number) => {
+                if (failPatch) throw new Error("Polar unavailable");
+                providerUnits = units;
+                if (losePatchResponse) throw new Error("Polar response lost");
+                return { units };
+            }),
+            createTeamCheckout: vi.fn(),
+        };
+        const confirm = () => confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar });
+
+        await expect(confirm()).resolves.toEqual({ ok: false, reason: "provider_unavailable" });
+        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_confirmation" });
+        await expect(db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } })).resolves.toMatchObject({ role: "guest" });
+        expect(await countActiveTeamSeats(db, team.id)).toBe(1);
+
+        failPatch = false;
+        await expect(confirm()).resolves.toEqual({ ok: false, reason: "provider_unavailable" });
+        expect(providerUnits).toBe(2);
+        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_confirmation" });
+        await expect(db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } })).resolves.toMatchObject({ role: "guest" });
+        const { reconcileTeamBilling } = await import("./reconcileTeamBilling");
+        await reconcileTeamBilling(team.id, { env, polar });
+        expect(providerUnits).toBe(2);
+
+        losePatchResponse = false;
+        const guestMembership = await db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } });
+        await db.teamMembership.update({ where: { id: guestMembership.id }, data: { status: "suspended" } });
+        await expect(confirm()).resolves.toEqual({ ok: false, reason: "admission_unavailable" });
+        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_confirmation" });
+        await db.teamMembership.update({ where: { id: guestMembership.id }, data: { status: "active" } });
+        const secondProviderRead = vi.fn(async () => Response.json({ items: [], pagination: { max_page: 1 } }));
+        // The confirmation uses its supplied provider. A queued membership sync would use the default network client.
+        vi.stubGlobal('fetch', secondProviderRead);
+        Object.entries(env).forEach(([key, value]) => vi.stubEnv(key, value));
+        try {
+            await expect(confirm()).resolves.toEqual({ ok: true, outcome: "confirmed" });
+            await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 2 });
+            await vi.waitFor(() => expect(secondProviderRead).toHaveBeenCalled(), { timeout: 500 }).catch(() => undefined);
+            expect(secondProviderRead).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+        }
+        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "confirmed" });
+        await expect(db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } })).resolves.toMatchObject({ role: "member" });
+        expect(await countActiveTeamSeats(db, team.id)).toBe(2);
+        expect(providerUnits).toBe(2);
+        await expect(confirm()).resolves.toEqual({ ok: true, outcome: "already_confirmed" });
+        expect(polar.changeTeamSubscriptionUnits).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps Team billing closed when Plans is off or signed activation is unavailable", async () => {
+        const team = await db.team.create({ data: { name: "Unavailable billing" } });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, plans: [], supporter: null,
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+            }),
+        };
+        const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ url: "https://buy.polar.sh/team-fixture" }));
+        for (const [overrides, expected] of [
+            [{ HAPPIER_FEATURE_PLANS__ENABLED: "false" }, 503],
+            [{ HAPPIER_FEATURE_PLANS__ENABLED: "true" }, 409],
+        ] as const) {
+            const app = createAuthenticatedTestApp();
+            billingRoutes(app, { env: { ...env, ...overrides }, fetchImpl });
+            try {
+                const response = await app.inject({
+                    method: "POST", url: `/v1/teams/${team.id}/billing/checkout`, headers: { "x-test-user-id": owner.id },
+                });
+                expect(response.statusCode).toBe(expected);
+            } finally {
+                await app.close();
+            }
+        }
+        // Checkout also fails closed when no positive monthly seat price is configured or a yearly seat price is present.
+        for (const seatPrices of [
+            [],
+            [{ interval: "month", amountMinor: 0, currency: "usd" }],
+            [{ interval: "year", amountMinor: 10000, currency: "usd" }],
+            [
+                { interval: "month", amountMinor: 1000, currency: "usd" },
+                { interval: "year", amountMinor: 10000, currency: "usd" },
+            ],
+        ]) {
+            const app = createAuthenticatedTestApp();
+            billingRoutes(app, {
+                env: {
+                    POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+                    POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
+                    HAPPIER_FEATURE_PLANS__ENABLED: "true",
+                    HAPPIER_PLANS__CONFIG: JSON.stringify({
+                        v: 1, graceDays: 90, plans: [], supporter: null,
+                        teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices },
+                    }),
+                },
+                fetchImpl,
+            });
+            try {
+                const response = await app.inject({
+                    method: "POST", url: `/v1/teams/${team.id}/billing/checkout`, headers: { "x-test-user-id": owner.id },
+                });
+                expect(response.statusCode).toBe(409);
+            } finally {
+                await app.close();
+            }
+        }
+        expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it("queues multiple paid seats without provider work or membership before approval", async () => {
+        const periodEnd = new Date(Date.now() + 30 * 86_400_000);
+        const team = await db.team.create({ data: { name: "Seat census", paidSeats: 4, planEndsAt: periodEnd } });
+        const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const [owner, first, second, third, fourth] = await Promise.all([account(), account(), account(), account(), account()]);
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: first.id, role: "member" },
+            { teamId: team.id, accountId: second.id, role: "member" },
+        ] });
+        const listOrPatch = vi.fn<typeof fetch>(async (url, init) => {
+            if (init?.method === "PATCH") {
+                expect(JSON.parse(String(init.body))).toEqual({ units: 5 });
+                return Response.json({ units: 5 });
+            }
+            if (new URL(String(url)).pathname === '/v1/orders/') {
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            }
+            return Response.json({
+                items: [{ id: "team-subscription", product_id: productId, status: "active", units: 4,
+                    current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+                    product: { metadata: { happier_kind: "team" } } }],
+                pagination: { total_count: 1, max_page: 1 },
+            });
+        });
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "polar_oat_team_fixture");
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({
+            v: 1, graceDays: 90, plans: [], supporter: null,
+            teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+        }));
+        vi.stubGlobal("fetch", listOrPatch);
+        const admit = (tx: Parameters<typeof admitTeamMemberInTx>[0], accountId: string) =>
+            admitTeamMemberInTx(tx, { teamId: team.id, accountId, role: "member", historyAccess: "from_membership" });
+        try {
+            await inTx(async tx => {
+                expect(await admit(tx, third.id)).toMatchObject({ outcome: "seat_pending" });
+                expect(await admit(tx, fourth.id)).toMatchObject({ outcome: "seat_pending" });
+                expect(listOrPatch).not.toHaveBeenCalled();
+            });
+            expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 4 });
+            expect(await db.teamMembership.count({ where: { teamId: team.id } })).toBe(3);
+            expect(await db.teamSeatRequest.count({ where: { teamId: team.id, status: "pending_approval" } })).toBe(2);
+            expect(listOrPatch).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("refuses a reserved seat until the owner buys it and a verified webhook reconciles the Team", async () => {
+        const team = await db.team.create({ data: { name: "Team billing" } });
+        const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const [owner, teammate] = await Promise.all([account(), account()]);
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: teammate.id, role: "member" },
+        ] });
+
+        const app = createAuthenticatedTestApp();
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, plans: [], supporter: null,
+                teams: {
+                    freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId,
+                    seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }],
+                },
+            }),
+        };
+        const periodEnd = new Date(Date.now() + 30 * 86_400_000);
+        let units = 0;
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            expect(new Headers(init?.headers).get("Polar-Version")).toBe("2026-10");
+            if (url.pathname === "/v1/checkouts/" && init?.method === "POST") {
+                expect(JSON.parse(String(init.body))).toMatchObject({
+                    products: [productId], units: 2,
+                    metadata: { team_id: team.id, affonso_referral: 'first-team-cookie' },
+                });
+                return Response.json({ url: "https://buy.polar.sh/team-fixture" });
+            }
+            if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("metadata[team_id]") === team.id) {
+                const items = units === 0 ? [] : [{
+                    id: "team-subscription", product_id: productId, status: "active", units,
+                    current_period_end: periodEnd.toISOString(),
+                    product: { metadata: { happier_kind: "team" } },
+                    metadata: { team_id: team.id },
+                }];
+                return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
+            }
+            if (url.pathname === "/v1/subscriptions/team-subscription" && init?.method === "PATCH") {
+                units = JSON.parse(String(init.body)).units;
+                return Response.json({ units });
+            }
+            if (url.pathname === '/v1/orders/') {
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            }
+            return new Response(null, { status: 404 });
+        });
+        Object.entries(env).forEach(([key, value]) => vi.stubEnv(key, value));
+        billingRoutes(app, { env: process.env, fetchImpl });
+        try {
+            const seats = (accountId: string) => app.inject({
+                method: "POST", url: "/v1/teams/billing/seats",
+                headers: { "x-test-user-id": accountId },
+                payload: { v: 1, teamId: team.id },
+            });
+            expect((await seats(teammate.id)).statusCode).toBe(403);
+            const initial = await seats(owner.id);
+            expect(initial.statusCode).toBe(200);
+            expect(initial.json()).toMatchObject({
+                freeSeats: 3, paidSeats: 0, checkoutAvailable: true,
+                activeMemberCount: 2, activeGuestCount: 0,
+            });
+            expect(initial.json()).not.toHaveProperty('members');
+            const createInvite = (requestKey: string) => inTx(tx => createTeamInvitationForActorInTx(tx, {
+                teamId: team.id, actorAccountId: owner.id, role: "member", historyAccess: "from_membership",
+                recipientEmailNormalized: null, emailDeliveryAvailable: true, requestKey,
+            }));
+            await expect(createInvite(randomUUID())).resolves.toMatchObject({ ok: true });
+            const requestKey = randomUUID();
+            await expect(createInvite(requestKey)).resolves.toEqual({
+                ok: false, error: "team_seats_required", details: { current: 3, free: 3 },
+            });
+
+            const url = `/v1/teams/${team.id}/billing/checkout`;
+            const checkout = (accountId: string) => app.inject({ method: "POST", url, headers: { "x-test-user-id": accountId } });
+            expect((await app.inject({ method: 'POST', url: '/v1/account/referral-attribution',
+                headers: { 'x-test-user-id': owner.id }, payload: { referralCode: 'first-team-cookie' },
+            })).statusCode).toBe(200);
+            expect((await checkout(teammate.id)).statusCode).toBe(403);
+            expect(fetchImpl).not.toHaveBeenCalled();
+            const created = await checkout(owner.id);
+            expect(created.statusCode).toBe(200);
+            expect(created.json()).toEqual({ url: "https://buy.polar.sh/team-fixture" });
+
+            units = 2;
+            const body = JSON.stringify({ type: "subscription.updated", data: { metadata: { team_id: team.id } } });
+            const webhookId = randomUUID();
+            const stamp = String(Math.floor(Date.now() / 1000));
+            const signature = createHmac("sha256", signingKey).update(`${webhookId}.${stamp}.${body}`).digest("base64");
+            const deliver = () => app.inject({
+                method: "POST", url: "/v1/billing/polar", payload: body,
+                headers: { "content-type": "application/json", "webhook-id": webhookId, "webhook-timestamp": stamp, "webhook-signature": `v1,${signature}` },
+            });
+            expect((await deliver()).statusCode).toBe(200);
+            await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 2, planEndsAt: periodEnd });
+            expect((await seats(owner.id)).json()).toMatchObject({ freeSeats: 0, paidSeats: 2, checkoutAvailable: false });
+            await expect(createInvite(requestKey)).resolves.toMatchObject({ ok: true });
+            const patches = () => fetchImpl.mock.calls.filter(([, init]) => init?.method === "PATCH").length;
+            expect(patches()).toBe(0);
+            expect((await deliver()).statusCode).toBe(200);
+            expect(patches()).toBe(0);
+        } finally {
+            await app.close();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("records periodEnd on a past_due Team subscription so it expires after grace instead of staying paid forever", async () => {
+        const pastEnd = new Date(Date.now() - 2 * 86_400_000);
+        const team = await db.team.create({ data: { name: "Past due team", paidSeats: 2, planEndsAt: null } });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const { reconcileTeamBilling } = await import("./reconcileTeamBilling");
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, plans: [], supporter: null,
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }] },
+            }),
+        };
+        let status = "past_due";
+        const polar = {
+            listSubscriptionsForTeam: vi.fn(async () => [{
+                id: "sub-past-due", product_id: productId, status, units: 1,
+                current_period_end: pastEnd.toISOString(), cancel_at_period_end: false,
+                metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } },
+            }]),
+            createTeamCheckout: vi.fn(),
+            changeTeamSubscriptionUnits: vi.fn(async (_id: string, units: number) => ({ units })),
+            changeSubscriptionUnits: vi.fn(async (_id: string, units: number) => ({ units })),
+        };
+        await reconcileTeamBilling(team.id, { env, polar });
+        await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
+            paidSeats: 1,
+            planEndsAt: pastEnd,
+            planVoiceBillingBlocked: true,
+        });
+
+        status = "canceled";
+        await reconcileTeamBilling(team.id, { env, polar });
+        await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
+            paidSeats: 1,
+            planEndsAt: pastEnd,
+            planVoiceBillingBlocked: false,
+        });
+    });
+});

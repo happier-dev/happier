@@ -4,8 +4,12 @@ import tweetnacl from 'tweetnacl';
 import { AccountApiTokenEncryptionAccessV1Schema } from '../auth/accountApiTokens.js';
 import { deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from './accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
-import { deriveKey } from './keyDerivation.js';
-import { openApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV1 } from './apiTokenEncryptionAccess.js';
+import { deriveAccountXWingSeedV1, deriveKey } from './keyDerivation.js';
+import {
+  openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2,
+  wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2,
+} from './apiTokenEncryptionAccess.js';
+import { createXWingDraft11Recipient } from './xWingDraft11.js';
 
 const contentPrivateKey = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
 const wrappingSecret = Uint8Array.from({ length: 32 }, (_, i) => i + 101);
@@ -126,6 +130,7 @@ describe('API token content-key wrapping V1', () => {
     expect(openApiTokenEncryptionAccessV1({ context: common, wrappingSecret, encryptionAccess: second })).toBeNull();
     expect(openApiTokenEncryptionAccessV1({ context: secondContext, wrappingSecret: secondSecret, encryptionAccess: first })).toBeNull();
     const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'external_action_transport', material: { type: 'legacy', secret: recoverySecret },
       payload: { direction: 'request', input: { message: 'Account-wide content' } }, randomBytes: () => nonce,
     });
@@ -141,5 +146,38 @@ describe('API token content-key wrapping V1', () => {
       expect(openAccountScopedBlobCiphertext({ kind: 'external_action_transport', material: { type: 'dataKey', machineKey: opened }, ciphertext }))
         .toMatchObject({ value: { direction: 'request', input: { message: 'Account-wide content' } } });
     }
+  });
+});
+
+describe('API token full-content wrapping V2', () => {
+  it('matches an independent wrapper vector and checks both local public pins after opening', async () => {
+    const contentRoot = Uint8Array.from({ length: 32 }, (_, i) => i + 71);
+    const seed = deriveAccountXWingSeedV1(contentRoot);
+    const recipient = await createXWingDraft11Recipient(seed);
+    const pins = { ...context, accountXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url') };
+    const { serverIdentityId, contentPublicKey, accountXWingPublicKey } = pins;
+    const record = {
+      v: 2 as const, serverIdentityId, contentPublicKey, accountXWingPublicKey,
+      // Python stdlib HMAC-SHA512 and libsodium.so.23 crypto_secretbox_easy.
+      wrappedContentMaterial: 'KSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9Aw74yV5K9LxZIJh8gXkkt5pS7-4inzbbznf-S2TEDVefVz-lzWNnefvQzo_lIR5Mgr4f2i2eoY84d9nFAxnmFFSjGrko0UGYTNpT3rkR7NoM',
+    };
+    const wrap = (root: Uint8Array) => wrapApiTokenEncryptionAccessV2({
+      context: pins, wrappingSecret, contentPrivateKey, contentRoot: root, randomBytes: () => nonce,
+    });
+    const open = (encryptionAccess: unknown) => openApiTokenEncryptionAccessV2({ context: pins, wrappingSecret, encryptionAccess });
+    expect(await open(record)).toEqual({ contentPrivateKey, contentRoot });
+    expect(await wrap(contentRoot)).toEqual(record);
+    await expect(wrap(new Uint8Array(32).fill(2))).rejects.toThrow();
+    expect(await open(vector)).toBeNull();
+    expect(openApiTokenEncryptionAccessV1({ context, wrappingSecret, encryptionAccess: record })).toBeNull();
+
+    // Authentic ciphertext and authentic local pins, but a different recovered root.
+    const wrongRoot = new Uint8Array(32).fill(2);
+    const key = deriveKey(wrappingSecret, 'Happier API token content wrap', [
+      'v2', pins.serverIdentityId, pins.accountId, pins.tokenId, pins.contentPublicKey, pins.accountXWingPublicKey,
+    ]);
+    const ciphertext = tweetnacl.secretbox(new Uint8Array([...contentPrivateKey, ...wrongRoot]), nonce, key);
+    expect(await open({ ...record, wrappedContentMaterial: encodeBase64(new Uint8Array([...nonce, ...ciphertext]), 'base64url') }))
+      .toBeNull();
   });
 });

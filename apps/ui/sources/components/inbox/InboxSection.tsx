@@ -3,12 +3,14 @@ import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { SelectionListSectionHeader } from '@/components/ui/selectionList/SelectionListSectionHeader';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/lists/ItemGroup';
 
 /**
  * One section owner for the Inbox and Updates, in two host-selected shapes:
  * - `page` (the Inbox screen): a page section — sentence-case title, its one action in the section
  *   header's action slot, the rows in one sheet. Spacing comes from the page metrics.
+ * - `pageFlat` (the Inbox screen on a phone): the same page section lying flat on the page, its rows
+ *   still ruled — a phone's browse list is never one card per group (DESIGN "browse flat").
  * - `flat` (the sidebar popovers): the compact command-bar header above flat rows.
  */
 export const InboxSection = React.memo(function InboxSection(props: Readonly<{
@@ -22,11 +24,13 @@ export const InboxSection = React.memo(function InboxSection(props: Readonly<{
     meta?: React.ReactNode;
     /** Flat surface only: whether a section is rendered above this one. */
     spacingBefore?: 'following' | 'separated';
-    surface?: 'flat' | 'page';
+    surface?: 'flat' | 'page' | 'pageFlat';
+    /** Page surface only: one windowed run of a long section's sheet (`ItemGroup virtualizedSegment`). */
+    virtualizedSegment?: Readonly<{ first: boolean; last: boolean }>;
     children: React.ReactNode;
 }>) {
-    if (props.surface === 'page') {
-        return (
+    if (props.surface === 'page' || props.surface === 'pageFlat') {
+        const section = (
             <View testID={props.testID}>
                 <ItemGroup
                     title={props.title}
@@ -37,11 +41,16 @@ export const InboxSection = React.memo(function InboxSection(props: Readonly<{
                     action={props.rightAccessory}
                     titleLeading={props.leading}
                     titleAccessory={props.meta}
+                    virtualizedSegment={props.virtualizedSegment}
                 >
                     {props.children}
                 </ItemGroup>
             </View>
         );
+        // The page sheet's flat mode keeps its rows and hairlines and drops only the card.
+        return props.surface === 'pageFlat'
+            ? <ItemGroupDefaultSurfaceProvider value="flat">{section}</ItemGroupDefaultSurfaceProvider>
+            : section;
     }
 
     return (

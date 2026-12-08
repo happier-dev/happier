@@ -1,4 +1,5 @@
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import {
     loadSessionTranscriptPublicationRecipientProjection,
@@ -18,7 +19,9 @@ import {
     applyLatestSessionTurnEndInTx,
     writeSessionRuntimeActivityObserverLossInTx,
 } from "@/app/session/sessionWriteService";
-import { inTx, transactionResult } from "@/storage/inTx";
+import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
+import { assertSessionOwnerInTx } from '@/app/session/access/sessionAccess';
+import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { resolveSessionTurnUpdateSkipSenderConnection } from "@/app/session/turns/publishSessionTurnMutationUpdate";
@@ -54,12 +57,19 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
     sessionId: string;
     observedAt: number;
     connection?: ClientConnection;
+    poolTransport?: SessionLifecyclePoolTransport;
 }>): Promise<ApplyReleasedUiV021SessionEndResult> {
+    const admission = params.poolTransport ? await inReadSnapshot(tx => assertSessionOwnerInTx({
+        tx, accountId: params.accountId, sessionId: params.sessionId })) : null;
+    const admittedAccess = admission?.ok ? admission.access : undefined;
+    const presetPoolSelections = params.poolTransport && admittedAccess
+        ? await prepareSessionLifecyclePoolSelections({ sessionId: params.sessionId,
+            event: 'parentTurnCancelled', transport: params.poolTransport }) : undefined;
     const result = await inTx(async (tx) => {
         await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [], { includeLifecyclePublications: true });
         const session = await tx.session.findUnique({
             where: { id: params.sessionId },
-            select: {
+            select: withSessionContentSelect({
                 archivedAt: true,
                 active: true,
                 lastActiveAt: true,
@@ -76,8 +86,8 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
                 runtimeActivityActiveCount: true,
                 runtimeActivityObservedAt: true,
                 runtimeActivityRevision: true,
-            },
-        });
+            }),
+        }).then(decodeSessionStoredContent);
         if (!session) return { status: "rejected" as const, reason: "not_found" as const };
         if (session.accountId !== params.accountId) {
             return { status: "rejected" as const, reason: "unauthorized" as const };
@@ -99,6 +109,8 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
                 sessionId: params.sessionId,
                 mutationId: `released-ui-v0.2.1:session-end:${params.sessionId}:${params.observedAt}`,
                 observedAt: params.observedAt,
+                presetPoolSelections,
+                admittedAccess,
             })
             : null;
         if (turn && !turn.ok) {
@@ -129,7 +141,7 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
         const didApply = session.active || turnApplied || activity.status === "applied";
         if (!didApply) return { status: "unchanged" as const };
 
-        const recipientCursors = await markSessionProjectionRecipientsChanged({ tx, sessionId: params.sessionId });
+        const recipientCursors = await markSessionProjectionRecipientsChanged({ tx, sessionId: params.sessionId, usageAccountingChanged: false });
         const currentTurnStatus = PrimaryTurnStatusV1Schema.safeParse(session.latestTurnStatus);
         const latestTurnStatus: PrimaryTurnStatusV1 | null = turn?.ok
             ? turn.latestTurnStatus
@@ -205,7 +217,7 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
             });
         }));
     }
-    await refreshTrackedSessionAccountBadgePushes({
+    scheduleTrackedSessionBadgeRefresh({
         badgeAttentionChanged: result.badgeAttentionChanged,
         sessionId: params.sessionId,
     });

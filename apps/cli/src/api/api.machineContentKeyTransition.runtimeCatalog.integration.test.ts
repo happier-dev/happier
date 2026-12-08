@@ -17,7 +17,7 @@ describe('ApiClient Machine content-key preparation', () => {
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const row = { id: 'withheld', storageMode: 'e2ee', metadata: null, metadataVersion: 0,
       daemonState: null, daemonStateVersion: 0, dataEncryptionKey: keyKind === 'legacy' ? null
-        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(31), recipientPublicKey: publicKey, randomBytes: getRandomBytes })) };
+        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(31), recipientPublicKey: publicKey, randomBytes: getRandomBytes })) };
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => url.endsWith('/v1/machines/withheld')
       ? { status: 200, data: { machine: row } } : { status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
     const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected transition'));
@@ -26,7 +26,7 @@ describe('ApiClient Machine content-key preparation', () => {
     await expect(api.prepareMachineContentKey(row.id)).rejects.toMatchObject({ code: 'machine_content_key_unavailable' });
     expect(post).not.toHaveBeenCalled();
   });
-  it.each(predecessor.rows)('converts actual predecessor $credentialKind ciphertext without dropping the complete opened blobs', async (fixture) => {
+  it.each(predecessor.rows.flatMap(fixture => ['committed', 'lost-ack'].map(reply => ({ ...fixture, reply }))))('reconstructs a fresh reader of predecessor $credentialKind content after $reply conversion without replay', async (fixture) => {
     let row = fixture.machine;
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => url.endsWith(`/v1/machines/${row.id}`)
       ? { status: 200, data: { machine: row } } : { status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
@@ -35,6 +35,7 @@ describe('ApiClient Machine content-key preparation', () => {
       if (transition.next.daemonState === null) throw new Error('Transition dropped the existing daemon content');
       row = { ...row, ...transition.next, daemonState: transition.next.daemonState,
         metadataVersion: row.metadataVersion + 1, daemonStateVersion: row.daemonStateVersion + 1 };
+      if (fixture.reply === 'lost-ack') throw new Error('Acknowledgement dropped after commit');
       return { status: 200, data: { kind: 'committed', machine: row } };
     });
     onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
@@ -50,6 +51,18 @@ describe('ApiClient Machine content-key preparation', () => {
     expect(decrypt(converted.encryptionKey, 'dataKey', decodeBase64(row.daemonState))).toEqual(predecessor.openedDaemonState);
     expect(converted).toMatchObject({ metadataVersion: 5, daemonStateVersion: 4 });
     expect(post).toHaveBeenCalledOnce();
+
+    // Reconstruct only from the persisted credentials and published row, as after
+    // daemon restart: the converting client's in-memory key cannot help this read.
+    const restarted = await ApiClient.create(structuredClone(credential));
+    const reopened = await restarted.prepareMachineContentKey(row.id);
+    if (reopened.encryptionMode === 'plain') throw new Error('Expected encrypted Machine');
+    expect(reopened.encryptionKey).toEqual(converted.encryptionKey);
+    expect(reopened).toMatchObject({ metadataVersion: 5, daemonStateVersion: 4,
+      dataEncryptionKey: row.dataEncryptionKey, daemonState: predecessor.openedDaemonState });
+    expect(decrypt(reopened.encryptionKey, 'dataKey', decodeBase64(row.metadata))).toEqual(predecessor.openedMetadata);
+    expect(decrypt(reopened.encryptionKey, 'dataKey', decodeBase64(row.daemonState))).toEqual(predecessor.openedDaemonState);
+    expect(post).toHaveBeenCalledOnce();
   });
   it.each([
     ['legacy', 'committed'], ['legacy', 'lost-ack'], ['dataKey', 'committed'], ['dataKey', 'lost-ack'],
@@ -63,7 +76,7 @@ describe('ApiClient Machine content-key preparation', () => {
     const completeMetadata = { ...metadata, legacyExtension: { preserve: 'entire old blob' } };
     const daemonState = { status: 'running', pid: 42 };
     let row = { id: 'legacy-machine', storageMode: 'e2ee' as const,
-      dataEncryptionKey: type === 'legacy' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
+      dataEncryptionKey: type === 'legacy' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
       metadata: encodeBase64(encrypt(oldKey, type, completeMetadata)), metadataVersion: 4,
       daemonState: encodeBase64(encrypt(oldKey, type, daemonState)), daemonStateVersion: 3 };
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => url.endsWith('/v1/machines/legacy-machine')

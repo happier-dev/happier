@@ -1,7 +1,9 @@
 import type {
-    ConversationTurnOriginV1,
+    ConversationTurnOriginV1} from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
+import type {
     VoiceTranscriptCanonicalEventV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/voice/realtime/events';
+import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 
 import {
     voiceTranscriptProjector as projector,
@@ -44,12 +46,12 @@ export function appendVoiceConversationUserText(params: Readonly<{
     projector.projectUserText(params);
 }
 
-export function appendVoiceConversationAssistantText(params: Readonly<{
+/** Host-spoken finals share the acknowledged Session timeline with native Agent turns. */
+export async function persistVoiceConversationSpokenAssistantText(params: Readonly<{
     conversationSessionId: string;
     text: string;
-    turn?: VoiceTranscriptTurn | null;
-}>): string | null {
-    const message = projector.projectAssistantText(params);
+}>): Promise<string | null> {
+    const message = await projector.persistSpokenAssistantText(params);
     return message?.id ?? message?.localId ?? null;
 }
 
@@ -57,6 +59,7 @@ export function appendVoiceConversationNoteText(params: Readonly<{
     conversationSessionId: string;
     text: string;
     continuation?: VoiceContinuationProvenance;
+    backendTarget?: BackendTargetRefV1;
     localId?: string;
     createdAt?: number;
 }>): ReturnType<typeof projector.projectNoteText> {
@@ -155,6 +158,14 @@ export async function settleAdmittedCanonicalVoiceTranscriptPersistence(params: 
         conversationSessionId,
         attemptIdentity,
     });
+}
+
+export function projectLocalVoiceCapturePartial(sessionId: string, text: string): void {
+    projector.setLocalCapturePartial(sessionId, text);
+}
+
+export function clearLocalVoiceCapturePartial(): void {
+    projector.clearLocalCapturePartial();
 }
 
 export function readCanonicalVoiceTranscriptSnapshot(

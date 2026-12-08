@@ -18,7 +18,7 @@ if [ "$1" = rev-parse ] && [ "$2" = --is-inside-work-tree ]; then
   printf 'true\\n'
   exit 0
 fi
-if [ "$1" = status ] && [ "$2" = --porcelain=v1 ]; then
+if [ "$*" = '--no-optional-locks status --porcelain=v1' ]; then
   exit 0
 fi
 printf 'unexpected git invocation: %s\\n' "$*" >&2

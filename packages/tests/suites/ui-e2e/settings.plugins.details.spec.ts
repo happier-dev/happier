@@ -1111,6 +1111,8 @@ test.describe('ui e2e: plugin settings reload', () => {
 
         const targetSessionDataKey = Uint8Array.from(randomBytes(32));
         const targetSessionDataKeyEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: targetSessionDataKey,
             recipientPublicKey: accountPublicKey,
             randomBytes: (length) => Uint8Array.from(randomBytes(length)),
@@ -1126,6 +1128,8 @@ test.describe('ui e2e: plugin settings reload', () => {
         });
         const conversationSessionDataKey = Uint8Array.from(randomBytes(32));
         const conversationSessionDataKeyEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: conversationSessionDataKey,
             recipientPublicKey: accountPublicKey,
             randomBytes: (length) => Uint8Array.from(randomBytes(length)),

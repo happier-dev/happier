@@ -9,7 +9,7 @@ import { SecretStringV1Schema, type SecretStringV1 } from '../../crypto/settings
 import { VoiceCredentialBindingV1Schema, type VoiceCredentialBindingV1, type VoiceProviderSettingsEnvelopeV1 } from '../realtime/providerSettings.js';
 import { VoiceSpeechDiagnosticsSettingsV1Schema, type VoiceSpeechDiagnosticsSettingsV1 } from '../diagnostics.js';
 import { resolvePredecessorVoiceProviderContributionIdentityV1 } from '../providerContributionIdentity.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 
@@ -70,6 +70,12 @@ type VoiceDiagnosticsAccountProjection = Readonly<{
 
 type VoiceSettingsAccountProjection = Readonly<{
     voiceSettingsV1: VoiceSettingsPersistenceV1;
+}>;
+
+/** A normalized write and the persisted roots this owner explicitly retired. */
+export type VoiceSettingsServerDeltaProjection<T extends object> = Readonly<{
+    delta: T | (T & VoiceDiagnosticsAccountProjection & VoiceSettingsAccountProjection);
+    removedPersistedKeys: readonly 'voice'[];
 }>;
 
 /**
@@ -173,18 +179,16 @@ function resolvePredecessorCredentialTarget(
     return contribution ? { contribution, credentialSlotId } : null;
 }
 
-const MAX_VOICE_CREDENTIAL_BINDINGS = 64;
-
 function normalizeQualifiedCredentialBindings(value: unknown): readonly VoiceCredentialBindingV1[] {
     if (!isRecord(value) || !Array.isArray(value.credentialBindings)) return [];
     // A legacy carrier entry fans out to one binding per credential slot, so the
     // normalized result can exceed its input length and can collide with an
     // already-canonical entry for the same identity. `VoiceCredentialBindingsSchema`
-    // rejects duplicates and anything past the ceiling for the WHOLE array, and
-    // `voiceSettingsParse` then falls back to `[]` — which is how a single
+    // rejects duplicates for the WHOLE array, and `voiceSettingsParse` then
+    // falls back to `[]` — which is how a single
     // duplicate would silently retract every stored Voice credential binding at
     // the next settings write. Emit a set the canonical schema always accepts.
-    return dedupeCredentialBindings(value.credentialBindings.slice(0, 64).flatMap((candidate) => {
+    return dedupeCredentialBindings(value.credentialBindings.flatMap((candidate) => {
         const canonical = createStoredReadSchema(VoiceCredentialBindingV1Schema).safeParse(candidate);
         if (canonical.success) return [canonical.data];
         const legacy = createStoredReadSchema(PredecessorVoiceCredentialBindingV1Schema).safeParse(candidate);
@@ -226,9 +230,6 @@ function normalizeQualifiedCredentialBindings(value: unknown): readonly VoiceCre
                         }
                         : {}),
                 },
-                ...(binding.approvedRecipientContractDigest
-                    ? { approvedRecipientContractDigest: binding.approvedRecipientContractDigest }
-                    : {}),
             });
             return parsed.success ? [parsed.data] : [];
         });
@@ -243,7 +244,6 @@ function dedupeCredentialBindings(
         const identity = credentialBindingIdentity(binding);
         if (byIdentity.has(identity)) continue;
         byIdentity.set(identity, binding);
-        if (byIdentity.size === MAX_VOICE_CREDENTIAL_BINDINGS) break;
     }
     return [...byIdentity.values()];
 }
@@ -1333,6 +1333,12 @@ function readCanonicalVoiceForDelta(
     current?: Readonly<Record<string, unknown>>,
 ): VoiceSettingsPersistenceV1 | null {
     if (!hasOwn(delta, 'voice') && !hasOwn(delta, VOICE_SETTINGS_ACCOUNT_SETTING_KEY)) return null;
+    // A sparse canonical root is a complete current-writer choice, not a
+    // predecessor whole-object write. Keep its preferences authoritative while
+    // the server projection still examines current for retained source material.
+    if (hasOwn(delta, VOICE_SETTINGS_ACCOUNT_SETTING_KEY) && !hasOwn(delta, 'voice')) {
+        return parseVoiceSettingsPersistenceV1(delta[VOICE_SETTINGS_ACCOUNT_SETTING_KEY]);
+    }
     const projection = current ? { ...current, ...delta } : delta;
     return readCanonicalVoiceFromProjection({
         parsed: projection,
@@ -1414,17 +1420,17 @@ function normalizeVoiceSettingsLocalDelta<T extends object>(
     });
 }
 
-function normalizeVoiceSettingsServerDelta<T extends object>(
+function projectVoiceSettingsServerDelta<T extends object>(
     delta: T,
     current?: Readonly<object>,
     providerSettings: ProviderSettingsV1 | null = null,
-): T | (T & VoiceDiagnosticsAccountProjection & VoiceSettingsAccountProjection) {
+): VoiceSettingsServerDeltaProjection<T> {
     const diagnosticsNormalized = normalizeVoiceDiagnosticsServerDelta(delta);
     const deltaRecord = diagnosticsNormalized as Record<string, unknown>;
     const currentRecord = current as Readonly<Record<string, unknown>> | undefined;
     const canonical = readCanonicalVoiceForDelta(deltaRecord, currentRecord);
     if (!canonical || (!hasOwn(deltaRecord, 'voice') && !hasOwn(deltaRecord, VOICE_SETTINGS_ACCOUNT_SETTING_KEY))) {
-        return diagnosticsNormalized;
+        return { delta: diagnosticsNormalized, removedPersistedKeys: [] };
     }
     const account = currentRecord
         ? { ...currentRecord, ...deltaRecord }
@@ -1438,7 +1444,7 @@ function normalizeVoiceSettingsServerDelta<T extends object>(
             || (readSavedSecretTransferSourceV1(deltaRecord).legacyVoiceCredentials?.length ?? 0) > 0)) {
         // Reading an unchanged legacy source may annotate the runtime view, but
         // cannot publish a new Voice owner or advance its source CAS before import.
-        return diagnosticsNormalized;
+        return { delta: diagnosticsNormalized, removedPersistedKeys: [] };
     }
     // A raw GET source has not passed the runtime compatibility projection.
     // Use that same pending classifier here; never erase its exact retained
@@ -1485,13 +1491,42 @@ function normalizeVoiceSettingsServerDelta<T extends object>(
             providerSettings,
             preserveUnchangedChat,
         );
-    return Object.assign({}, diagnosticsNormalized, {
-        [VOICE_SETTINGS_ACCOUNT_SETTING_KEY]: canonical,
-        voice: predecessorProjection,
-    });
+    // 0.3 has no 0.2 client to serve, so the `voice` carrier is kept only while it holds 0.2-created
+    // material the canonical root does not (pending Chat import, legacy credential source, transcript
+    // epoch, retired tuning, recovery carriers). A pure derivation of `voiceSettingsV1` is dropped:
+    // it would double every Voice write for no reader.
+    const { voice: _carrier, ...withoutCarrier } = account;
+    const carriesPredecessorData = pendingLegacyImport !== null
+        || (readSavedSecretTransferSourceV1(account).legacyVoiceCredentials?.length ?? 0) > 0
+        || readLegacyVoiceTranscriptEpoch(account) > 0
+        || !areAccountSettingsJsonValuesEqual(predecessorProjection,
+            createPredecessorVoiceProjection(canonical, withoutCarrier, undefined, providerSettings, preserveUnchangedChat));
+    if (!carriesPredecessorData) {
+        const { voice: _runtimeVoice, ...withoutVoice } = diagnosticsNormalized as Record<string, unknown>;
+        return {
+            delta: Object.assign(withoutVoice, { [VOICE_SETTINGS_ACCOUNT_SETTING_KEY]: canonical }) as T
+                & VoiceDiagnosticsAccountProjection & VoiceSettingsAccountProjection,
+            removedPersistedKeys: ['voice'],
+        };
+    }
+    return {
+        delta: Object.assign({}, diagnosticsNormalized, {
+            [VOICE_SETTINGS_ACCOUNT_SETTING_KEY]: canonical,
+            voice: predecessorProjection,
+        }),
+        removedPersistedKeys: [],
+    };
 }
 
-return Object.freeze({ parseVoiceSettingsPersistenceV1, VoiceSettingsPersistenceV1Schema, voiceSettingsPersistenceV1Defaults, isCurrentWriterPredecessorVoiceProjection, parseCurrentWriterPredecessorVoiceProjection, projectVoiceDiagnosticsIntoRuntimeSettings, projectVoiceSettingsIntoRuntimeSettings, normalizeVoiceDiagnosticsLocalDelta, normalizeVoiceDiagnosticsServerDelta, normalizeVoiceSettingsLocalDelta, normalizeVoiceSettingsServerDelta });
+function normalizeVoiceSettingsServerDelta<T extends object>(
+    delta: T,
+    current?: Readonly<object>,
+    providerSettings: ProviderSettingsV1 | null = null,
+): T | (T & VoiceDiagnosticsAccountProjection & VoiceSettingsAccountProjection) {
+    return projectVoiceSettingsServerDelta(delta, current, providerSettings).delta;
+}
+
+return Object.freeze({ parseVoiceSettingsPersistenceV1, VoiceSettingsPersistenceV1Schema, voiceSettingsPersistenceV1Defaults, isCurrentWriterPredecessorVoiceProjection, parseCurrentWriterPredecessorVoiceProjection, projectVoiceDiagnosticsIntoRuntimeSettings, projectVoiceSettingsIntoRuntimeSettings, normalizeVoiceDiagnosticsLocalDelta, normalizeVoiceDiagnosticsServerDelta, normalizeVoiceSettingsLocalDelta, normalizeVoiceSettingsServerDelta, projectVoiceSettingsServerDelta });
 }
 
 export type VoiceSettingsPersistenceOwner = ReturnType<typeof createVoiceSettingsPersistenceOwner>;

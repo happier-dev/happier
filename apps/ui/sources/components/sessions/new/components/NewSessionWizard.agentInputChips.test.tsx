@@ -1,16 +1,25 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
 
 import { renderScreen } from '@/dev/testkit';
 import { AIBackendProfileSchema } from '@/sync/domains/profiles/profileCompatibility';
-import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
+import { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 import { createNewSessionWizardTestProps, type NewSessionWizardTestProps } from './newSessionWizardTestFixtures';
+import type { NewSessionSimplePanelProps } from './NewSessionSimplePanel';
+import { createNewSessionPromptStore } from '../hooks/screenModel/newSessionPromptStore';
+import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 
 installNewSessionComponentsCommonModuleMocks();
-const runtime = installSessionPaneRuntimeTestHarness();
+await prepareSessionPaneRuntimeForTests();
+let managedMachine: ManagedMachineV1 | null = null;
+const runtime = installSessionPaneRuntimeTestHarness({ request: async (url) =>
+    new URL(String(url)).pathname === '/v1/machines/managed/actions/list'
+        ? Response.json({ machines: managedMachine ? [managedMachine] : [] }) : null });
+beforeEach(() => { managedMachine = null; });
 afterEach(clearMachineRequestReachabilityForTest);
 const profile = AIBackendProfileSchema.parse({
     id: 'profile-1', name: 'Work', environmentVariables: [], envVarRequirements: [],
@@ -37,6 +46,58 @@ async function renderWizard(props: NewSessionWizardTestProps = buildProps(), bou
 }
 
 describe('NewSessionWizard real AgentInput composition', () => {
+    it('uses the picker’s absent copy for a deleted Machine instead of the offline warning', async () => {
+        const props = buildProps();
+        props.machine.selectedMachine = { ...props.machine.selectedMachine!, active: false, activeAt: 1 };
+        managedMachine = ManagedMachineV1Schema.parse({ id: 'native', homeId: runtime.serverId, custodianAccountId: 'account-a',
+            enrolledMachineId: props.machine.selectedMachine.id, launch: { provider: { pluginId: 'custom.native', localId: 'vm' },
+                schemaVersion: 1, name: 'devbox', choices: {} }, allocation: 'confirmed-absent', creationState: 'active',
+            desired: 'delete', desiredWhen: 'now', intentRevision: 2, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const { screen } = await renderWizard(props);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('managedPower.resourceAbsent'));
+        expect(screen.getTextContent()).not.toContain('newSession.machineOfflineInlineTitle');
+        expect(screen.getTextContent()).not.toContain('newSession.machineOfflineInlineBody');
+    });
+
+    it.each(['list', 'dropdown'] as const)('shows the managed permission value instead of %s choices', async (presentation) => {
+        const props = buildProps();
+        props.sectionPresentation = { permissions: presentation };
+        props.agent = { ...props.agent, permissionMode: 'read-only', permissionModeLock: { organization: 'Example' } };
+        const { screen, input } = await renderWizard(props);
+        const { OrganizationPolicyManagedLine } = await import('@/components/organizationPolicy/OrganizationPolicyFieldNotice');
+        const { Item } = await import('@/components/ui/lists/Item');
+        expect(screen.findAllByType(OrganizationPolicyManagedLine)).toHaveLength(1);
+        const managedValue = screen.findAllByType(Item).find(node => node.props.testID === 'new-session-managed-permission');
+        expect(managedValue?.props.title).toBe(getPermissionModeLabelForAgentType('codex', 'read-only'));
+        expect(managedValue?.props.onPress).toBeUndefined();
+        expect(input.onPermissionModeChange).toBeUndefined();
+        expect(screen.findAllByType(Item).filter(node => node.props.onPress && node.props.title === getPermissionModeLabelForAgentType('codex', 'yolo'))).toHaveLength(0);
+    });
+
+    it('shows managed permission in the simple composer and removes its picker', async () => {
+        const { NewSessionComposerCard } = await import('./NewSessionComposerCard');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { OrganizationPolicyManagedLine } = await import('@/components/organizationPolicy/OrganizationPolicyFieldNotice');
+        const { Item } = await import('@/components/ui/lists/Item');
+        const panelProps: NewSessionSimplePanelProps = {
+            // Same unmounted-boundary convention as the screen model's producer (`useRef<View>(null!)`).
+            popoverBoundaryRef: { current: null! }, headerHeight: 44, safeAreaTop: 0, safeAreaBottom: 0,
+            newSessionTopPadding: 0, newSessionSidePadding: 0, newSessionBottomPadding: 0, containerStyle: {},
+            promptStore: createNewSessionPromptStore(''), setSessionPrompt: () => {}, handleCreateSession: () => {},
+            canCreate: true, isCreating: false, emptyAutocompleteKinds: [], emptyAutocompleteSuggestions: async () => [],
+            agentType: 'codex', handleAgentClick: () => {}, permissionMode: 'read-only',
+            permissionModeLock: { organization: 'Example' }, handlePermissionModeChange: () => {},
+            modelMode: 'default', setModelMode: () => {}, modelOptions: [], connectionStatus: undefined,
+            machineName: undefined, selectedPath: '', showResumePicker: false, resumeSessionId: null,
+            isResumeSupportChecking: false, useProfiles: false, selectedProfileId: null,
+        };
+        const screen = await renderScreen(<runtime.Wrapper><NewSessionComposerCard panelProps={panelProps} layout="embedded" /></runtime.Wrapper>);
+        expect(screen.findAllByType(OrganizationPolicyManagedLine)).toHaveLength(1);
+        const managedValue = screen.findAllByType(Item).find(node => node.props.testID === 'new-session-managed-permission');
+        expect(managedValue?.props.title).toBe(getPermissionModeLabelForAgentType('codex', 'read-only'));
+        expect(screen.findByType(AgentInput).props.onPermissionModeChange).toBeUndefined();
+    });
+
     it('does not show an offline warning for withdrawn Machine presence and restores genuinely offline observations', async () => {
         const props = buildProps();
         const machine = { ...props.machine.selectedMachine!, active: false, activeAt: Date.now() - 120_000 };

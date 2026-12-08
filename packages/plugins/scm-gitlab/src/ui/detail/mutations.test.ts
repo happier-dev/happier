@@ -14,11 +14,11 @@ import {
   TriageDetailSurfaceInputV1Schema,
   type TriageDetailSurfaceInputV1,
 } from '@happier-dev/triage-protocol/v1';
-import type { PluginActionExecution } from '@happier-dev/plugin-ui';
+import { projectPluginActionRejectionV1, type PluginActionExecution } from '@happier-dev/plugin-ui';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 import { GITLAB_CONNECTED_ACCOUNT_PURPOSE } from '../../triage/contribution.js';
 import {
-  GITLAB_CURRENT_INTENT_REJECTED_CODE,
   buildGitlabMergeRequestCloseInputV1,
   buildGitlabMergeRequestMarkReadyInputV1,
   buildGitlabMergeRequestMergeInputV1,
@@ -344,10 +344,20 @@ describe('projectGitlabWriteOutcomeV1', () => {
     // rejection this surface may describe as having written nothing.
     expect(projectGitlabWriteOutcomeV1('merge', {
       status: 'error',
-      code: GITLAB_CURRENT_INTENT_REJECTED_CODE,
+      code: 'plugin_action_current_intent_rejected',
       message: 'declined',
       retryable: false,
     })).toEqual({ kind: 'declined' });
+  });
+
+  it('preserves the mounted host confirmation decline through the public SDK settlement', () => {
+    const execution = projectPluginActionRejectionV1(new PluginError({
+      code: 'denied',
+      diagnostics: [{ code: 'plugin_action_current_intent_rejected', severity: 'error' }],
+    }), (_key, fallback) => fallback ?? 'Host refusal');
+    const outcome = projectGitlabWriteOutcomeV1('reviewerChange', execution);
+    expect(outcome).toEqual({ kind: 'declined' });
+    expect(gitlabWriteMayHaveChangedProviderStateV1(outcome)).toBe(false);
   });
 
   it('does not claim any other host error wrote nothing', () => {
@@ -358,7 +368,7 @@ describe('projectGitlabWriteOutcomeV1', () => {
       retryable: false,
     });
 
-    expect(outcome).toMatchObject({ kind: 'rejected', code: 'plugin_action_surface_unavailable' });
+    expect(outcome).toMatchObject({ kind: 'rejected', execution: { code: 'plugin_action_surface_unavailable' } });
   });
 
   it('reports an unsettled transport as uncertain, never as idle or failed', () => {
@@ -384,8 +394,12 @@ describe('GitLab post-mutation provider semantics', () => {
     expect(gitlabWriteMayHaveChangedProviderStateV1({ kind: 'unconfirmed' })).toBe(true);
     expect(gitlabWriteMayHaveChangedProviderStateV1({
       kind: 'rejected',
-      code: 'provider_transport_failed',
-      message: 'The handler may have dispatched before failing.',
+      execution: {
+        status: 'error',
+        code: 'provider_transport_failed',
+        message: 'The handler may have dispatched before failing.',
+        retryable: false,
+      },
     })).toBe(true);
     expect(gitlabWriteMayHaveChangedProviderStateV1({ kind: 'unreadable' })).toBe(true);
     expect(gitlabWriteMayHaveChangedProviderStateV1({ kind: 'declined' })).toBe(false);

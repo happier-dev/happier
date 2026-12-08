@@ -2,26 +2,32 @@ import * as React from 'react';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 
 import { PluginAppPageScreen } from '@/components/appShell/plugins/PluginAppPageScreen';
-import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
+import { PluginAppPageLoadingFrame } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import {
-    readPluginAppPageRouteIdentity,
-} from '@/components/appShell/plugins/pluginAppPageRoute';
-import { readPluginAppPageSubPath } from '@/components/appShell/plugins/pluginAppPages';
+    pluginAppPageRouteSelectsEntry,
+    readPluginAppPageRouteView,
+    readPluginPageRouteIdentity,
+} from '@/components/plugins/pages/pluginPageRoute';
+import { readPluginPageSubPath } from '@/components/plugins/pages/pluginPages';
 
-export const WorkspaceRouteBody = React.memo(function PluginAppPageDeepRoute() {
+export const WorkspaceRouteBody = React.memo(function PluginPageDeepRoute() {
     const params = useLocalSearchParams();
-    const identity = readPluginAppPageRouteIdentity(params);
+    const identity = readPluginPageRouteIdentity(params);
 
     return (
         <PluginAppPageScreen
             pluginId={identity.pluginId}
             localId={identity.localId}
-            subPath={readPluginAppPageSubPath(params.subPath)}
+            subPath={readPluginPageSubPath(params.subPath)}
+            view={readPluginAppPageRouteView(params.view)}
         />
     );
 });
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 export default function RouteEntry() {
+    const params = useLocalSearchParams();
+    const { pluginId } = readPluginPageRouteIdentity(params);
+    const entryDetail = pluginAppPageRouteSelectsEntry(pluginId, readPluginPageSubPath(params.subPath));
     return <WorkspaceRouteEntry Body={WorkspaceRouteBody}
-        loadingFallback={<PluginSurfaceFallback testID="plugin-app-page-hydrating" state="loading" />} />;
+        loadingFallback={<PluginAppPageLoadingFrame testID="plugin-app-page-hydrating" entryDetail={entryDetail} />} />;
 }

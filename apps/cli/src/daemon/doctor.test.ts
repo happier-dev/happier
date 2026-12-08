@@ -3,6 +3,27 @@ import { classifyHappyProcess } from './doctor';
 
 describe('classifyHappyProcess', () => {
   it.each([
+    ['/repo/apps/cli/src/index.ts', '/repo/packages/cli-common/registerSourceRuntime.mjs'],
+    ['C:\\repo\\apps\\cli\\src\\index.ts', 'C:\\repo\\packages\\cli-common\\registerSourceRuntime.mjs'],
+  ])('recognizes canonical registered-source daemons and Sessions: %s', (entrypoint, registration) => {
+    const command = `node --conditions=happier-source --import "${registration}" "${entrypoint}"`;
+    expect(classifyHappyProcess({ pid: 123, name: 'node', cmd: `${command} daemon start-sync` }))
+      .toMatchObject({ type: 'daemon' });
+    expect(classifyHappyProcess({ pid: 123, name: 'node', cmd: `${command} session --started-by daemon` }))
+      .toMatchObject({ type: 'daemon-spawned-session' });
+  });
+
+  it.each([
+    ['node', '/repo/apps/other/src/index.ts'],
+    ['node', '/repo/apps/cli/src/index.ts.extra'],
+    ['unrelated', '/repo/apps/cli/src/index.ts'],
+  ])('rejects unrelated registered-source processes: %s %s', (name, entrypoint) => {
+    expect(classifyHappyProcess({ pid: 123, name,
+      cmd: `${name} --conditions=happier-source --import /repo/packages/cli-common/registerSourceRuntime.mjs ${entrypoint} daemon start-sync`,
+    })).toBeNull();
+  });
+
+  it.each([
     '/home/happier/.happier/dev-targets/nl1/stack-state/source-bundles/bundle-a/apps/cli/src/index.mjs',
     'C:\\happier\\stack-state\\source-bundles\\bundle-a\\apps\\cli\\src\\index.mjs',
   ])('recognizes the built Stack Session runner entrypoint %s', entrypoint => {
@@ -30,6 +51,17 @@ describe('classifyHappyProcess', () => {
     });
     expect(res).not.toBeNull();
     expect(res!.type).toBe('daemon');
+  });
+
+  it('detects the Bun-hosted CLI bundle (a session host the daemon must reattach after it restarts)', () => {
+    // spawnHappyCLI launches the bundle under Bun as well as Node; a restarted daemon that does not
+    // recognize such a host cannot reattach its Sessions (host update stalled on the Bun gate).
+    const res = classifyHappyProcess({
+      pid: 123,
+      name: 'bun',
+      cmd: '/home/user/.bun/bin/bun /home/user/.happier/cli/dist/index.mjs session-host',
+    });
+    expect(res?.type).toBe('user-session');
   });
 
   it('should detect a daemon-spawned session process', () => {

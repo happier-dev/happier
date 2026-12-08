@@ -1,4 +1,6 @@
 import type { HappierSceneId } from '@happier-dev/plugin-ui';
+import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import type { TriageLensNarrowingV1 } from '../state/narrowing.js';
 import {
     readTriageListFailureNotice,
@@ -49,22 +51,23 @@ export type TriageListEmptyStateV1 = Readonly<{
         | 'noSearchMatchYet'
         | 'noTasks'
         | 'noTasksYet'
+        | 'taskStart'
+        | 'taskFirstRun'
         | 'healthy';
     title: string;
     description: string;
-    /**
-     * The ways out of a state the reader's own lens narrowed, in the order they are
-     * offered (the first is primary). The shell draws one control per step, so the
-     * sentence and its controls come from this one decision: `loadMore` while the
-     * walk has more to read, then what undoes the narrowing.
-     */
+    /** Invocation diagnostics preserved for the failure state's Details disclosure. */
+    details?: string;
+    /** Ways to undo the narrowing. The Collection renders the window continuation. */
     next: readonly TriageListEmptyNextStepV1[];
 }>;
 
 /** One control an empty narrowed list offers; each calls the owner the page already has for it. */
-export type TriageListEmptyNextStepV1 = 'loadMore' | 'clearSearch' | 'clearFilters';
+export type TriageListEmptyNextStepV1 = 'clearSearch' | 'clearFilters';
 
 const NO_NEXT_STEPS: readonly TriageListEmptyNextStepV1[] = Object.freeze([]);
+const CLEAR_FILTERS_NEXT: readonly TriageListEmptyNextStepV1[] = Object.freeze(['clearFilters'] as const);
+const CLEAR_SEARCH_NEXT: readonly TriageListEmptyNextStepV1[] = Object.freeze(['clearSearch'] as const);
 
 const HEALTHY: TriageListEmptyStateV1 = Object.freeze({
     kind: 'healthy',
@@ -90,7 +93,7 @@ const BOUNDED: TriageListEmptyStateV1 = Object.freeze({
 const NO_MATCH: TriageListEmptyStateV1 = Object.freeze({
     kind: 'noMatch',
     title: 'Nothing matches these filters',
-    description: 'Every configured source answered, and nothing in this list matches what you selected.',
+    description: 'The sources in this view answered, and nothing matches what you selected.',
     next: Object.freeze(['clearFilters'] as const),
 });
 
@@ -98,13 +101,13 @@ const NO_MATCH_YET: TriageListEmptyStateV1 = Object.freeze({
     kind: 'noMatchYet',
     title: 'No match yet',
     description: 'Nothing read so far matches these filters, and your sources have more to read.',
-    next: Object.freeze(['loadMore', 'clearFilters'] as const),
+    next: CLEAR_FILTERS_NEXT,
 });
 
 const NO_SEARCH_MATCH: TriageListEmptyStateV1 = Object.freeze({
     kind: 'noSearchMatch',
     title: 'Nothing matches your search',
-    description: 'Every configured source answered, and nothing in this list matches what you typed.',
+    description: 'The sources in this view answered, and nothing matches what you typed.',
     next: Object.freeze(['clearSearch'] as const),
 });
 
@@ -112,15 +115,22 @@ const NO_SEARCH_MATCH_YET: TriageListEmptyStateV1 = Object.freeze({
     kind: 'noSearchMatchYet',
     title: 'No search match yet',
     description: 'Nothing read so far matches what you typed, and your sources have more to read.',
-    next: Object.freeze(['loadMore', 'clearSearch'] as const),
+    next: CLEAR_SEARCH_NEXT,
 });
 
 const NO_TASKS: TriageListEmptyStateV1 = Object.freeze({
     kind: 'noTasks', title: 'No tasks here', description: 'Try another task lens or create a task.', next: NO_NEXT_STEPS,
 });
+const TASK_START: TriageListEmptyStateV1 = Object.freeze({
+    kind: 'taskStart', title: 'No tasks yet', description: 'Create a task to get started. You can also bring tasks from a tracker.', next: NO_NEXT_STEPS,
+});
+/** No task anywhere and no tracker connected: the Tasks first run (`./firstRun.tsx`) is the whole answer. */
+const TASK_FIRST_RUN: TriageListEmptyStateV1 = Object.freeze({
+    kind: 'taskFirstRun', title: '', description: '', next: NO_NEXT_STEPS,
+});
 const NO_TASKS_YET: TriageListEmptyStateV1 = Object.freeze({
     kind: 'noTasksYet', title: 'No tasks here', description: 'No tasks read so far are in this lens. More sources may still answer.',
-    next: Object.freeze(['loadMore'] as const),
+    next: NO_NEXT_STEPS,
 });
 
 /**
@@ -132,6 +142,7 @@ const EMPTY_SCENES_V1: Readonly<Partial<Record<TriageListEmptyStateV1['kind'], H
     noMatch: 'noMatch',
     noSearchMatch: 'noMatch',
     noTasks: 'noMatch',
+    taskStart: 'inboxZero',
 });
 
 export function readTriageListEmptyScene(kind: TriageListEmptyStateV1['kind']): HappierSceneId | undefined {
@@ -173,6 +184,9 @@ const EMPTY_TRANSLATION_KEYS_V1: Readonly<Record<TriageListEmptyStateV1['kind'],
     }),
     noTasks: Object.freeze({ title: 'plugins.triage.tasks.empty.title', description: 'plugins.triage.tasks.empty.description' }),
     noTasksYet: Object.freeze({ title: 'plugins.triage.tasks.empty.title', description: 'plugins.triage.tasks.empty.pending' }),
+    taskStart: Object.freeze({ title: 'plugins.triage.tasks.empty.startTitle', description: 'plugins.triage.tasks.empty.startDescription' }),
+    // Renders the Tasks first run, whose copy is its own.
+    taskFirstRun: Object.freeze({ title: '', description: '' }),
 });
 
 /**
@@ -231,14 +245,22 @@ export function resolveTriageListEmptyState(input: Readonly<{
      * nothing is cleared from the rail.
      */
     narrowing: TriageLensNarrowingV1;
+    /** The source window has no tasks before the audience join. */
+    taskInventoryEmpty?: boolean;
+    /** A tracker other than the built-in personal list is connected; without one an empty inventory is a first run. */
+    taskTrackerConnected?: boolean;
+    /** The reader's locale, for the list of connections a shared failure names. */
+    locale?: string;
 }>, text: TriageTextResolverV1 = ENGLISH_TEXT): TriageListEmptyStateV1 {
     if (input.failure !== null) {
         // The one failure notice, so the empty slot and the banner beside a
-        // non-empty list cannot end up naming different things.
+        // non-empty list cannot end up naming different things. It still
+        // offers the way out of the reader's own narrowing: the failure is why
+        // the answer is unfinished, not a reason to strand the query or filter.
         return Object.freeze({
             kind: 'sourceFailure',
-            ...readTriageListFailureNotice(input.failure, text),
-            next: NO_NEXT_STEPS,
+            ...readTriageListFailureNotice(input.failure, text, input.locale),
+            next: input.narrowing.facets ? CLEAR_FILTERS_NEXT : input.narrowing.search ? CLEAR_SEARCH_NEXT : NO_NEXT_STEPS,
         });
     }
     if (input.narrowing.facets) {
@@ -255,7 +277,8 @@ export function resolveTriageListEmptyState(input: Readonly<{
         // sentence names the search box the query is actually in.
         return input.coverage === 'partial' ? NO_SEARCH_MATCH_YET : NO_SEARCH_MATCH;
     }
-    if (input.narrowing.tasks) return input.coverage === 'partial' ? NO_TASKS_YET : NO_TASKS;
+    if (input.narrowing.tasks) return input.coverage === 'partial' ? NO_TASKS_YET
+        : input.taskInventoryEmpty === true ? input.taskTrackerConnected === false ? TASK_FIRST_RUN : TASK_START : NO_TASKS;
     if (input.coverage === 'partial') return input.refreshing ? READING : BOUNDED;
     // A complete window with a refresh in flight is a real, current, empty
     // answer; the pass now running may change it, but nothing said so far is
@@ -263,17 +286,60 @@ export function resolveTriageListEmptyState(input: Readonly<{
     return HEALTHY;
 }
 
+/**
+ * Whether an empty group in a listed window may say nothing needs the reader: the healthy claim an empty list makes,
+ * decided by the same owner from the same facts (a failure, an incomplete read or the reader's own narrowing each
+ * falsify it), so the group's quiet line and the whole-list empty state cannot disagree.
+ */
+export function readTriageQuietGroupClaimV1(
+    state: TriageListShellStateV1,
+    narrowing: TriageLensNarrowingV1,
+): boolean {
+    if (state.kind !== 'window') return false;
+    return resolveTriageListEmptyState({
+        coverage: state.body.coverage,
+        failure: state.failure,
+        refreshing: state.refreshing,
+        narrowing,
+    }).kind === 'healthy';
+}
+
 /** The empty slot for one resolved shell state, or `null` when rows are shown. */
 export function readTriageListEmptyState(
     state: TriageListShellStateV1,
     rowCount: number,
-    options: Readonly<{ narrowing: TriageLensNarrowingV1; text?: TriageTextResolverV1 }>,
+    options: Readonly<{ narrowing: TriageLensNarrowingV1; text?: TriageTextResolverV1; locale?: string }>,
 ): TriageListEmptyStateV1 | null {
     if (state.kind !== 'window' || rowCount > 0) return null;
     return resolveTriageListEmptyState({
-        coverage: state.window.coverage,
+        coverage: state.body.coverage,
         failure: state.failure,
         refreshing: state.refreshing,
         narrowing: options.narrowing,
+        taskInventoryEmpty: state.window.rows.length === 0,
+        taskTrackerConnected: state.window.lanes.some((lane) => !sameTriageSourceIdentity(lane.source, INTERNAL_TASK_SOURCE_V1)),
+        ...(options.locale === undefined ? {} : { locale: options.locale }),
+    }, options.text ?? ENGLISH_TEXT);
+}
+
+/**
+ * The answer drawn BELOW the reader's pins when their narrowing removed every other row. Pins stay visible under a
+ * filter (they are the reader's own marks, not a match), so without this a filter ends in pins over a blank canvas.
+ * It is the same decision as the whole-list empty state, including the named source failures that prevent a
+ * complete answer. The shell places that failure here instead of repeating it above the pins.
+ */
+export function readTriageListEmptyBelowPinsV1(
+    state: TriageListShellStateV1,
+    counts: Readonly<{ pinned: number; unpinned: number }>,
+    options: Readonly<{ narrowing: TriageLensNarrowingV1; text?: TriageTextResolverV1; locale?: string }>,
+): TriageListEmptyStateV1 | null {
+    if (state.kind !== 'window' || counts.pinned === 0 || counts.unpinned > 0) return null;
+    if (!options.narrowing.facets && !options.narrowing.search) return null;
+    return resolveTriageListEmptyState({
+        coverage: state.body.coverage,
+        failure: state.failure,
+        refreshing: state.refreshing,
+        narrowing: options.narrowing,
+        ...(options.locale === undefined ? {} : { locale: options.locale }),
     }, options.text ?? ENGLISH_TEXT);
 }

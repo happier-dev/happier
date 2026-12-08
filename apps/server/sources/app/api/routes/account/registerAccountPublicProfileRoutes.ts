@@ -9,7 +9,7 @@ import { updatePublicProfile } from '@/app/account/profile/publicProfileUpdate';
 import { refreshPublicProfile } from '@/app/account/profile/publicProfileRefresh';
 import { pausePublicProfile } from '@/app/account/profile/publicProfilePause';
 import { unpublishPublicProfile } from '@/app/account/profile/publicProfileUnpublish';
-import { readPublicProfileForAccount, readPublicProfileOwner } from '@/app/account/profile/publicProfileRead';
+import { readPublicProfileForAccount, readPublicProfileForEmbed, readPublicProfileOwner } from '@/app/account/profile/publicProfileRead';
 import { buildPublicProfileEmbed, PublicEmbedInputV1Schema, PublicEmbedResultV1Schema } from '@happier-dev/protocol/account/publicProfileEmbeds';
 import type { PublicProfileServerDependencies } from '@/app/account/profile/publicProfileStorage';
 import { publicProfileServerDependencies } from '@/app/account/profile/publicProfileDependencies';
@@ -21,6 +21,7 @@ import { HomePublicProfileHandleReclaimInputV1Schema, HomePublicProfileHandleRec
     HomePublicProfileModerationResultV1Schema } from '@happier-dev/protocol/home/governance';
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { reclaimPublicProfileHandle } from '@/app/account/profile/publicProfileHandleReclaim';
+import { AccountUsernameUpdateErrorV1Schema } from '@happier-dev/protocol/account/profile';
 
 /** Authenticated intent transports share lifecycle owners; revocation is never feature-gated away. */
 export function registerAccountPublicProfileRoutes(app: Fastify, deps: PublicProfileServerDependencies = publicProfileServerDependencies): void {
@@ -35,12 +36,8 @@ export function registerAccountPublicProfileRoutes(app: Fastify, deps: PublicPro
     app.get('/v1/account/public-profile/embed', { preHandler: app.authenticate,
         schema: { querystring: PublicEmbedInputV1Schema, response: { 200: PublicEmbedResultV1Schema } } },
         async (request, reply) => {
-            const env = await readRequestHomeEnv(request);
-            const owner = await readPublicProfileOwner(request.userId, env, deps);
-            if (owner.kind !== 'ready' || owner.record.state !== 'published' || owner.record.restriction) {
-                return reply.send({ kind: 'unavailable', reason: 'not_published' });
-            }
-            const current = await readPublicProfileForAccount(request.userId, env, deps);
+            const current = await readPublicProfileForEmbed(request.userId, await readRequestHomeEnv(request), deps);
+            if (!current) return reply.send({ kind: 'unavailable', reason: 'not_published' });
             return reply.send(current.kind === 'unavailable'
                 ? { kind: 'unavailable', reason: 'service_unavailable' }
                 : buildPublicProfileEmbed(current, request.query));
@@ -73,7 +70,7 @@ export function registerAccountPublicProfileRoutes(app: Fastify, deps: PublicPro
             response: { 200: HomePublicProfileHandleReclaimResultV1Schema,
                 403: z.strictObject({ error: z.literal('home_governance_forbidden') }),
                 404: z.strictObject({ error: z.literal('home_account_not_found') }),
-                409: z.strictObject({ error: z.literal('username-changed') }) },
+                409: AccountUsernameUpdateErrorV1Schema },
         },
     }, async (request, reply) => {
         const result = await reclaimPublicProfileHandle(request.userId, { accountId: request.params.accountId, ...request.body });

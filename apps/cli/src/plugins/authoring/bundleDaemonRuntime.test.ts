@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { createRequire } from 'node:module';
@@ -202,6 +202,35 @@ describe('bundlePluginDaemonRuntime', () => {
       })).toBe(await realpath(esbuildMainPath));
     } finally {
       await rm(runtimeRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves the declared esbuild native executable across a captured source dependency link', async () => {
+    const capture = await mkdtemp(join(tmpdir(), 'happier-plugin-bundler-captured-'));
+    const runtimeRoot = join(capture, 'apps', 'cli');
+    const esbuildStore = join(capture, 'runtime-dependencies', '0');
+    const nativeStore = join(capture, 'runtime-dependencies', '1');
+    try {
+      const esbuildMainPath = await writeFixtureEsbuildPackage({
+        runtimeRoot,
+        packageNodeModulesRoot: esbuildStore,
+        nativePackageRoot: nativeStore,
+      });
+      await mkdir(runtimeRoot, { recursive: true });
+      await mkdir(join(capture, 'node_modules'));
+      await mkdir(join(esbuildStore, 'node_modules', '@esbuild'));
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      await symlink(join(esbuildStore, 'node_modules', 'esbuild'), join(capture, 'node_modules', 'esbuild'), linkType);
+      await symlink(
+        join(nativeStore, 'node_modules', fixtureNativePackageName),
+        join(esbuildStore, 'node_modules', fixtureNativePackageName),
+        linkType,
+      );
+      expect(resolvePluginAuthorBundlerMainPath({
+        runtimeAuthority: { root: runtimeRoot, provenance: 'source-module' },
+      })).toBe(await realpath(esbuildMainPath));
+    } finally {
+      await rm(capture, { recursive: true, force: true });
     }
   });
 
@@ -496,7 +525,7 @@ describe('bundlePluginDaemonRuntime', () => {
       id: 'acme.bundle-env',
       version: '1.0.0',
       displayName: 'Bundle Environment Fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { development: './src/index.ts', daemon: './dist/index.js' },
       contributes: {},
     };
@@ -537,7 +566,7 @@ describe('bundlePluginDaemonRuntime', () => {
       id: 'acme.bundle-portable',
       version: '1.0.0',
       displayName: 'Bundle Portable Fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { development: '.\\src\\index.ts', daemon: '.\\dist\\index.js' },
       contributes: {},
     };
@@ -645,8 +674,8 @@ describe('bundlePluginDaemonRuntime', () => {
     await writeFile(join(projectRoot, 'src', 'index.ts'), [
       'export const manifest = {',
       "  schemaVersion: 2, id: 'acme.source-owner', version: '1.0.0',",
-      "  displayName: 'Source owner', engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },",
-      "  entrypoints: { daemon: './dist/source-owned.js' }, hostAccess: { required: [], optional: [] },",
+      "  displayName: 'Source owner', engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },",
+      "  entrypoints: { daemon: './.happier-plugin-build/daemon.js' }, hostAccess: { required: [], optional: [] },",
       '  contributes: {},',
       '};',
       'export function activate() {}',
@@ -655,12 +684,13 @@ describe('bundlePluginDaemonRuntime', () => {
 
     try {
       await expect(bundlePluginDaemonRuntimeImplementation(projectRoot)).resolves.toBeUndefined();
-      await expect(readFile(join(projectRoot, 'dist', 'source-owned.js'), 'utf8'))
+      await expect(readFile(join(projectRoot, '.happier-plugin-build', 'daemon.js'), 'utf8'))
         .resolves.toContain('activate');
       await expect(readFile(
         join(projectRoot, PLUGIN_DAEMON_OUTPUT_MANIFEST_RELATIVE_PATH),
         'utf8',
-      )).resolves.toMatch(/dist\/source-owned\.js/u);
+      )).resolves.toMatch(/\.happier-plugin-build\/daemon\.js/u);
+      expect(await readdir(join(projectRoot, '.happier-plugin'))).toEqual(['plugin.json']);
     } finally {
       await rm(projectRoot, { recursive: true, force: true });
     }
@@ -675,7 +705,7 @@ describe('bundlePluginDaemonRuntime', () => {
       "import { createSessionAgentRuntime } from './agent/runtime/factory.js';",
       'export const manifest = {',
       "  schemaVersion: 2, id: 'acme.session-build', version: '1.0.0',",
-      "  displayName: 'Session build', engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },",
+      "  displayName: 'Session build', engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },",
       "  entrypoints: { daemon: './dist/index.js' }, hostAccess: { required: [], optional: [] },",
       '  contributes: { agents: [{',
       "    id: 'session-build', title: 'Session build', runtime: { kind: 'custom' }, primary: 'sessions',",
@@ -730,7 +760,7 @@ describe('bundlePluginDaemonRuntime', () => {
       id: 'acme.bundle-portable-invalid',
       version: '1.0.0',
       displayName: 'Bundle Portable Invalid Fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { development: './src/index.ts', daemon: daemonEntrypoint },
       contributes: {},
     };
@@ -765,7 +795,7 @@ describe('bundlePluginDaemonRuntime', () => {
       id: 'acme.bundle-emit-collision',
       version: '1.0.0',
       displayName: 'Bundle Emit Collision Fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { development: './src/index.ts', daemon: daemonEntrypoint },
       contributes: {},
     };
@@ -801,7 +831,7 @@ describe('bundlePluginDaemonRuntime', () => {
       id: 'acme.bundle-emit-disjoint',
       version: '1.0.0',
       displayName: 'Bundle Emit Disjoint Fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { development: './src/index.ts', daemon: './.happier-plugin/daemon.js' },
       contributes: {},
     };
@@ -836,7 +866,7 @@ describe('bundlePluginDaemonRuntime', () => {
       id: 'acme.bundle-emit-noemit',
       version: '1.0.0',
       displayName: 'Bundle No-Emit Fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { development: './src/index.ts', daemon: './dist/index.js' },
       contributes: {},
     };
@@ -874,7 +904,7 @@ describe('bundlePluginDaemonRuntime', () => {
       id: 'acme.bundle-symlink-alias',
       version: '1.0.0',
       displayName: 'Bundle Symlink Alias Fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { development: './src/index.ts', daemon: './dist/index.js' },
       contributes: {},
     };
@@ -923,7 +953,7 @@ describe('bundlePluginDaemonRuntime', () => {
       id: 'acme.bundle-hardlink-alias',
       version: '1.0.0',
       displayName: 'Bundle Hard Link Alias Fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { development: './src/index.ts', daemon: './dist/index.js' },
       contributes: {},
     };
@@ -980,7 +1010,7 @@ describe('bundlePluginDaemonRuntime', () => {
       id: 'acme.bundle-fixture',
       version: '1.0.0',
       displayName: 'Bundle Fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { development: './src/index.ts', daemon: './dist/index.js' },
       contributes: {},
     };
@@ -1026,7 +1056,7 @@ describe('bundlePluginDaemonRuntime', () => {
       id: 'acme.bundle-contained',
       version: '1.0.0',
       displayName: 'Bundle Containment Fixture',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { development: './src/index.ts', daemon: './dist/nested/index.js' },
       contributes: {},
     };
@@ -1497,11 +1527,11 @@ describe('bundlePluginDaemonRuntime', () => {
     }
   });
 
-  it('allows scoped subpath exports and transitive package closure in symlinked package layouts', async ({ skip }) => {
+  it('allows scoped subpath exports and transitive package closure in pnpm sibling layouts', async ({ skip }) => {
     const parentRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-pack-bundle-scoped-'));
     const sourceRoot = join(parentRoot, 'plugin');
-    const dependencyRoot = join(parentRoot, 'store', 'scoped');
-    const transitiveRoot = join(parentRoot, 'store', 'transitive');
+    const dependencyRoot = join(parentRoot, 'store', 'package', 'node_modules', '@fixture', 'scoped');
+    const transitiveRoot = join(parentRoot, 'store', 'package', 'node_modules', 'fixture-transitive');
     const stagedRoot = join(parentRoot, 'staged');
     await mkdir(join(sourceRoot, 'node_modules', '@fixture'), { recursive: true });
     await mkdir(join(dependencyRoot, 'node_modules'), { recursive: true });
@@ -1541,11 +1571,9 @@ describe('bundlePluginDaemonRuntime', () => {
           join(sourceRoot, 'node_modules', '@fixture', 'scoped'),
           process.platform === 'win32' ? 'junction' : 'dir',
         );
-        await symlink(
-          transitiveRoot,
-          join(dependencyRoot, 'node_modules', 'fixture-transitive'),
-          process.platform === 'win32' ? 'junction' : 'dir',
-        );
+        // pnpm places transitive dependencies beside the physical package,
+        // rather than beneath its public node_modules symlink.
+
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | null)?.code;
         if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP' || code === 'ENOSYS') {

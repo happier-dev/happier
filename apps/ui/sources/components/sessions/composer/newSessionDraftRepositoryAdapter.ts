@@ -1,8 +1,10 @@
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { SessionSpaceMembershipTargetV1Schema } from '@happier-dev/protocol/actions';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { nullable } from 'zod/mini';
+import { nullable, nonoptional, optional, strictObject, string, minLength } from 'zod/mini';
 import type { StrictJsonValue } from '@happier-dev/protocol/drafts/sessionDrafts';
+import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import {
     projectPredecessorSessionDraftAuthoringFields,
@@ -18,6 +20,8 @@ import type {
 } from '@/sync/domains/state/persistence';
 import {
     flushSessionDraft,
+    captureSessionDraftCurrentness,
+    clearSessionDraftCurrentnessLocal,
     getSessionDraftSnapshot,
     getSessionComposerDraftSnapshot,
     writeNewSessionDraft,
@@ -25,13 +29,24 @@ import {
     type SessionDraftConflict,
     type SessionDraftMaterializationIntent,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { PluginUiSessionPlacementProjectQueryV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { buildNewSessionDraftLocalState } from '@/sync/ops/sessionDrafts/newSessionDraftLocalState';
 import { sanitizeNewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { StoredPluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiNewSessionActionDefaultV1Schema, PluginUiNewSessionCreationReviewV1Schema, PluginUiNewSessionSeedV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import { ManagedMachineAcquisitionDraftReadSchema, ManagedMachineSelectionDraftReadSchema } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { getSessionDraftAuthoringFieldValues } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
+
+const storedPostCreateActionSchema = strictObject({
+    intent: nonoptional(PluginUiNewSessionSeedV1Schema.shape.postCreateAction),
+    pluginId: string().check(minLength(1)),
+    contributionLocalId: optional(string().check(minLength(1))),
+    authoringScope: strictObject({
+        serverId: string().check(minLength(1)),
+        accountId: string().check(minLength(1)),
+    }),
+});
 
 function strictJson(value: unknown): StrictJsonValue {
     return StrictJsonValueSchema.parse(value);
@@ -100,6 +115,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
             : predecessorAuthoring.modelSelection;
     const backendTarget = resolveDraftBackendTarget({ agentTarget }) ?? undefined;
     const localState = snapshot.localSupplement.newSessionLocalState;
+    const placementProjectQuery = PluginUiSessionPlacementProjectQueryV1Schema.safeParse(localState?.placementProjectQuery);
     // Retained 0.3 Bot drafts wrote these sole-copy values locally. A canonical
     // field, including an explicit clear or invalid value, always supersedes it.
     // The next authoring write migrates them and removes the local copies.
@@ -110,6 +126,11 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
     const promptStack = Object.prototype.hasOwnProperty.call(fields, 'promptStack') ? authoring.promptStack : retainedAuthoring.promptStack;
     const instructionsDraft = readSessionInstructionsAuthoringDraft(localState?.instructionsDraft);
     const authoringOrigin = StoredPluginUiNewSessionSeedOriginV1Schema.safeParse(localState?.authoringOrigin);
+    const postCreateAction = localState?.postCreateAction === undefined
+        ? undefined : storedPostCreateActionSchema.safeParse(localState.postCreateAction);
+    const actionDefault = createStoredReadSchema(PluginUiNewSessionActionDefaultV1Schema).safeParse(localState?.actionDefault);
+    const creationReview = PluginUiNewSessionCreationReviewV1Schema.safeParse(localState?.creationReview);
+    const spaceMembership = nullable(SessionSpaceMembershipTargetV1Schema).safeParse(localState?.spaceMembership);
     const managedMachineSelection = nullable(ManagedMachineSelectionDraftReadSchema).safeParse(localState?.managedMachineSelection);
     const managedMachineAcquisition = nullable(ManagedMachineAcquisitionDraftReadSchema).safeParse(localState?.managedMachineAcquisition);
     const hasManagedTarget = (managedMachineSelection.success && managedMachineSelection.data !== null)
@@ -119,15 +140,22 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ? localState.targetServerId
         : null;
     const draft: NewSessionDraft = {
+        ...(localState?.intro === undefined ? {} : { intro: localState.intro }),
         ...(typeof sessionName === 'string' ? { sessionName } : {}),
         ...(initialSessionFacts ? { initialSessionFacts } : {}),
         ...(typeof memoryEnabled === 'boolean' ? { memoryEnabled } : {}),
+        ...(localState?.isolationOverride === 'directly' ? { isolationOverride: localState.isolationOverride } : {}),
+        ...(authoring.sessionPlacement === undefined ? {} : { sessionPlacement: authoring.sessionPlacement }),
         ...(promptStack ? { promptStack } : {}),
         ...(instructionsDraft === undefined ? {} : { instructionsDraft }),
         input: typeof snapshot.composer.text.value === 'string'
             ? snapshot.composer.text.value
             : '',
         ...(authoringOrigin.success ? { authoringOrigin: authoringOrigin.data } : {}),
+        ...(actionDefault.success ? { actionDefault: actionDefault.data } : {}),
+        ...(creationReview.success ? { creationReview: creationReview.data } : {}),
+        ...(postCreateAction?.success ? { postCreateAction: postCreateAction.data } : {}),
+        ...(spaceMembership.success ? { spaceMembership: spaceMembership.data } : {}),
         ...(attachments.length > 0 ? { composerAttachments: attachments } : {}),
         ...(Array.isArray(localState?.composerAttachmentSeeds) && localState.composerAttachmentSeeds.length > 0
             ? { composerAttachmentSeeds: localState.composerAttachmentSeeds }
@@ -140,6 +168,8 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(authoring.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
         targetServerId: executionTarget?.kind === 'machine' ? executionTarget.target.serverId : executionTarget?.serverId ?? managedTargetServerId,
         executionTarget,
+        ...(localState?.placementExplicit === true ? { placementExplicit: true } : {}),
+        ...(localState?.permissionModeExplicit === true ? { permissionModeExplicit: true } : {}),
         ...(managedMachineSelection.success ? { managedMachineSelection: managedMachineSelection.data } : {}),
         ...(managedMachineAcquisition.success ? { managedMachineAcquisition: managedMachineAcquisition.data } : {}),
         ...(authoring.temporaryComputerActivationRef !== undefined
@@ -148,6 +178,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(Array.isArray(localState?.placementCandidates) && localState.placementCandidates.length > 0
             ? { placementCandidates: localState.placementCandidates }
             : {}),
+        ...(placementProjectQuery.success ? { placementProjectQuery: placementProjectQuery.data } : {}),
         agentTarget,
         agentType: resolveNewSessionCompatAgentType({
             backendTarget,
@@ -172,6 +203,8 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
             : {}),
         entryIntent: localState?.entryIntent ?? (authoring.automation ? 'automation' : 'session'),
         selectedProfileId: authoring.profileId ?? null,
+        ...(authoring.approvalProfileId === undefined ? {} : { approvalProfileId: authoring.approvalProfileId }),
+        ...(authoring.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: authoring.multiProviderPoolId }),
         selectedSecretId: localState?.selectedSecretId ?? null,
         selectedSecretIdByProfileIdByEnvVarName: localState?.selectedSecretIdByProfileIdByEnvVarName ?? null,
         sessionOnlySecretValueEncByProfileIdByEnvVarName:
@@ -210,6 +243,31 @@ function projectNewSessionDraftAuthoring(draft: NewSessionDraft, scopeServerId: 
     return projectNewSessionDraftSyncedAuthoringFields({ draft, scopeServerId });
 }
 
+/** Consume a draft's local intent before dispatch so later completion cannot replay it. */
+export function takeNewSessionDraftPostCreateAction(input: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+}>): NewSessionDraft['postCreateAction'] {
+    const address = { kind: 'newSession', draftId: input.draftId } as const;
+    const localState = getSessionDraftSnapshot(input.scope, address)?.localSupplement.newSessionLocalState;
+    if (localState?.postCreateAction === undefined) return undefined;
+    const { postCreateAction, ...remaining } = localState;
+    writeSessionDraftLocalSupplement({ scope: input.scope, address, patch: { newSessionLocalState: remaining } });
+    const parsed = storedPostCreateActionSchema.safeParse(postCreateAction);
+    return parsed.success ? parsed.data : undefined;
+}
+
+/** An explicit inherit edit removes the authored reference through the repository's existing clear owner. */
+function clearExplicitlyUnsetPreferences(input: Readonly<{ scope: ServerAccountScope; draftId: string; draft: NewSessionDraft }>) {
+    const fieldIds = (['approvalProfileId', 'multiProviderPoolId'] as const)
+        .filter(field => Object.prototype.hasOwnProperty.call(input.draft, field) && input.draft[field] === undefined)
+        .map(field => `target.authoring.${field}`);
+    if (fieldIds.length === 0) return;
+    const address = { kind: 'newSession' as const, draftId: input.draftId };
+    const currentness = captureSessionDraftCurrentness({ scope: input.scope, address, fieldIds });
+    clearSessionDraftCurrentnessLocal({ scope: input.scope, address, currentness, fieldIds });
+}
+
 export function writeNewSessionDraftToRepository(input: Readonly<{
     scope: ServerAccountScope;
     draftId: string;
@@ -217,6 +275,7 @@ export function writeNewSessionDraftToRepository(input: Readonly<{
     materializationIntent?: SessionDraftMaterializationIntent;
 }>): void {
     const draft = input.draft;
+    clearExplicitlyUnsetPreferences(input);
     writeNewSessionDraft({
         scope: input.scope,
         draftId: input.draftId,
@@ -257,15 +316,23 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
     if (!live && getSessionDraftSnapshot(input.scope, { kind: 'newSession', draftId: input.draftId })) return;
     const draft = {
         ...input.draft,
+        // Screen autosave owns editable authoring fields, while the host's intro stays with its draft.
+        ...(input.draft.intro === undefined && live?.intro !== undefined ? { intro: live.intro } : {}),
         // Pending attachment custody belongs to Composer. Authoring snapshots
         // neither drop waiting requests nor resurrect requests already settled.
         composerAttachmentSeeds: live?.composerAttachmentSeeds,
+        // Action name and launch edits are committed by their leaf control.
+        actionDefault: live?.actionDefault ?? input.draft.actionDefault,
+        creationReview: live?.creationReview,
+        // The post-create checkpoint consumes this seed field. Autosave cannot restore it.
+        postCreateAction: live?.postCreateAction,
         ...(input.preserveLiveSessionName && live ? {
             sessionName: live.sessionName,
             instructionsDraft: live.instructionsDraft,
             promptStack: live.promptStack,
         } : {}),
     };
+    clearExplicitlyUnsetPreferences({ ...input, draft });
     writeNewSessionDraft({
         scope: input.scope,
         draftId: input.draftId,
@@ -292,6 +359,22 @@ export function writeNewSessionNameToRepository(input: Readonly<{
     const draft = readNewSessionDraftFromRepository(input);
     if (!draft) return;
     writeNewSessionAuthoringDraftToRepository({ ...input, draft: { ...draft, sessionName: input.sessionName } });
+}
+
+/**
+ * A New Bot draft's face choice rides in its creation identity, so Session birth carries it in the same metadata.
+ * `null` removes the choice (the draft's own seed and the Account's default style draw it again).
+ */
+export function writeNewSessionBotFaceToRepository(input: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    botFace: SessionBotFaceV1 | null;
+}>): void {
+    const draft = readNewSessionDraftFromRepository(input);
+    if (!draft?.initialSessionFacts) return;
+    const { botFace: _previous, ...facts } = draft.initialSessionFacts;
+    writeNewSessionAuthoringDraftToRepository({ ...input, draft: { ...draft,
+        initialSessionFacts: input.botFace ? { ...facts, botFace: input.botFace } : facts } });
 }
 
 /** Lazy authoring shares the existing local draft; no Artifact write happens here. */

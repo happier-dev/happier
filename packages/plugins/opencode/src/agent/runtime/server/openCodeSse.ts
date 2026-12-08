@@ -100,6 +100,7 @@ export async function subscribeSseJson<T>(params: Readonly<{
   const done = (async () => {
     try {
       const response = await params.fetch(params.url, {
+        interactive: true,
         method: 'GET',
         headers: params.headers,
         signal: controller.signal,
@@ -114,7 +115,9 @@ export async function subscribeSseJson<T>(params: Readonly<{
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let buffer = '';
+      const pendingChunks: string[] = [];
+      let pendingLength = 0;
+      let lastChar = '';
 
       while (true) {
         const readPromise = reader.read() as Promise<StreamReadResult<Uint8Array>>;
@@ -132,13 +135,40 @@ export async function subscribeSseJson<T>(params: Readonly<{
 
         const { done: readerDone, value } = readOutcome.value;
         if (readerDone) break;
-        buffer += decoder.decode(value, { stream: true });
+        const chunk = decoder.decode(value, { stream: true });
+        if (chunk.length === 0) continue;
+
+        const hasSeamDelimiter = lastChar === '\n' && chunk.charCodeAt(0) === 10;
+        const chunkDelimiterIdx = hasSeamDelimiter ? -1 : chunk.indexOf('\n\n');
+        if (!hasSeamDelimiter && chunkDelimiterIdx === -1) {
+          pendingChunks.push(chunk);
+          pendingLength += chunk.length;
+          lastChar = chunk[chunk.length - 1]!;
+          continue;
+        }
+
+        const prevLength = pendingLength;
+        let buffer: string;
+        if (pendingChunks.length === 0) {
+          buffer = chunk;
+        } else {
+          pendingChunks.push(chunk);
+          buffer = pendingChunks.join('');
+          pendingChunks.length = 0;
+          pendingLength = 0;
+        }
+
+        let frameStart = 0;
+        let searchFrom = hasSeamDelimiter
+          ? prevLength - 1
+          : prevLength + chunkDelimiterIdx;
 
         while (true) {
-          const idx = buffer.indexOf('\n\n');
+          const idx = buffer.indexOf('\n\n', searchFrom);
           if (idx === -1) break;
-          const frame = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 2);
+          const frame = buffer.slice(frameStart, idx);
+          frameStart = idx + 2;
+          searchFrom = frameStart;
           const parsed = parseSseFrame(frame);
           if (!parsed) continue;
           let msg: T;
@@ -149,6 +179,15 @@ export async function subscribeSseJson<T>(params: Readonly<{
             continue;
           }
           await params.onMessage(msg);
+        }
+
+        const remainder = frameStart === 0 ? buffer : buffer.slice(frameStart);
+        if (remainder.length > 0) {
+          pendingChunks.push(remainder);
+          pendingLength = remainder.length;
+          lastChar = remainder[remainder.length - 1]!;
+        } else {
+          lastChar = '';
         }
       }
     } finally {

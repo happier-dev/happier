@@ -1,8 +1,7 @@
 import * as React from 'react';
 
-import { useSetting } from '@/sync/store/settingsReadHooks';
+import { useSessionCollectionGroupBy } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import {
-    normalizeSessionListSectionModeV1,
     resolveSessionListLayoutChoice,
     type SessionListLayoutChoice,
 } from '@/sync/domains/session/listing/sessionListLayout';
@@ -71,11 +70,9 @@ export function useYieldSessionListLayoutIntent(): () => void {
  * preference cannot disagree between them.
  */
 export function useSessionListLayoutChoice(): SessionListLayoutChoice {
-    const sessionListSectionModeV1 = normalizeSessionListSectionModeV1(useSetting('sessionListSectionModeV1'));
-    const sessionListActiveGroupingV1 = useSetting('sessionListActiveGroupingV1');
+    const sessionListLayoutV1 = useSessionCollectionGroupBy();
     const transientIntent = useSessionListLayoutIntent();
     return resolveSessionListLayoutChoice({
-        sessionListSectionModeV1,
-        sessionListActiveGroupingV1,
+        sessionListLayoutV1,
     }, transientIntent);
 }

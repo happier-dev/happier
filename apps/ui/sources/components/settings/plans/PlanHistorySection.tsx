@@ -1,0 +1,319 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { TickRibbon } from '@happier-dev/plugin-ui/presentation';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { formatPinLimit, formatRetentionPeriod, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { showExportSheet } from '@/components/sessions/export/ExportSheet';
+import { showKeepOrLetGoSheet } from '@/components/sessions/keepOrLetGo/KeepOrLetGoSheet';
+import { formatLeavingDate } from '@/components/sessions/keepOrLetGo/keepOrLetGoCopy';
+import { LeavingSessionsProvider, useLeavingSessionsView } from '@/components/sessions/keepOrLetGo/leavingSessionsView';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { StatusPill } from '@/components/ui/status/StatusPill';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { fetchSessionRetentionSummary, type SessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
+import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
+
+import { GoldChip } from './GoldChip';
+import { usePlanSurfacePresentation, usePlanSurfaceVisibility } from './usePlanSurfaceVisibility';
+
+const RIBBON_INSET = 20;
+const DAY_MS = 86_400_000;
+/** The ribbon's one fixed landmark: the 30-day line every plan's period is read against. */
+const RIBBON_GUIDE_DAYS = 30;
+
+const selectData = (entry: AccountPlanEntry) => entry.data;
+
+/** Export is one sheet; this section opens it on "everything", with the history's session count for its bar. */
+function exportEverything(totalSessions: number | null): void {
+    showExportSheet({ initialScope: 'everything', totalSessions });
+}
+
+type SummaryState = Readonly<{ status: 'idle' | 'ready' | 'error'; summary: SessionRetentionSummary | null; readAtMs: number }>;
+
+/** The ribbon's data: one read when the section opens with plans on, none otherwise (plan 02 F4). */
+function useRetentionSummaryOnOpen(enabled: boolean): SummaryState {
+    const [state, setState] = React.useState<SummaryState>({ status: 'idle', summary: null, readAtMs: 0 });
+    React.useEffect(() => {
+        if (!enabled) return undefined;
+        const controller = new AbortController();
+        fetchSessionRetentionSummary(controller.signal).then(
+            (summary) => setState({ status: 'ready', summary, readAtMs: Date.now() }),
+            () => {
+                if (!controller.signal.aborted) setState({ status: 'error', summary: null, readAtMs: Date.now() });
+            },
+        );
+        return () => controller.abort();
+    }, [enabled]);
+    return state;
+}
+
+/**
+ * Settings › Storage: your history on this server (plan 04 U3, moved from Plans by plans-system r2). The stats, the
+ * ribbon of sessions against this plan's period, what leaves next, and the way out (export, local history). Mounted
+ * only where the `plans` bit is on, so a default server issues no plan read from Storage.
+ */
+export function PlanHistorySection() {
+    const visibility = usePlanSurfaceVisibility();
+    return visibility.plans ? <PlanHistoryBody /> : <YourHistoryGroup totalSessions={null} />;
+}
+
+/** The way out, on every server: export everything, and the agent logs kept on your machines. */
+function YourHistoryGroup(props: Readonly<{ totalSessions: number | null }>) {
+    const { theme } = useUnistyles();
+    const router = useRouter();
+    return (
+        <ItemGroup title={t('planSurface.yourHistoryTitle')}>
+            <Item
+                testID="plan-export-everything"
+                title={t('planSurface.exportEverything')}
+                detail={t('planSurface.exportFormats')}
+                icon={<Icon name="download" size={22} color={theme.colors.text.secondary} />}
+                onPress={() => exportEverything(props.totalSessions)}
+            />
+            <Item
+                testID="plan-local-history"
+                title={t('planSurface.localHistory')}
+                detail={t('planSurface.localHistoryHint')}
+                icon={<Icon name="hard-drives" size={22} color={theme.colors.text.secondary} />}
+                onPress={() => router.push(SETTINGS_ROUTES.machines)}
+            />
+        </ItemGroup>
+    );
+}
+
+/** The history card over the plan read (the Storage section mounts it where the `plans` bit is on). */
+export function PlanHistoryBody() {
+    const { theme } = useUnistyles();
+    const data = useAccountPlan(selectData);
+    const { isCloudServer } = usePlanSurfacePresentation(true);
+    const compact = useDeviceType() === 'phone';
+    // The history card is about what the server lets go. Happier Cloud always has a rule; a self-hosted server shows
+    // it only when its operator set one.
+    const historyLimited = data ? data.limits.sessionRetentionDays !== null : false;
+    const showHistory = Boolean(data) && (isCloudServer || historyLimited);
+    const summaryState = useRetentionSummaryOnOpen(showHistory);
+    if (!data) return <YourHistoryGroup totalSessions={null} />;
+    const isMember = data.plan !== null;
+    const sessionsPeriod = data.limits.sessionRetentionDays;
+    return (
+        <>
+        {showHistory ? (
+        <LeavingSessionsProvider enabled>
+        <ItemGroup title={t(isCloudServer ? 'planSurface.historyTitle' : 'planSurface.selfHistoryTitle')}>
+            <View style={[styles.historyTop, compact ? styles.historyTopCompact : null]} testID="plan-history-stats">
+                {summaryState.summary ? (
+                    <View style={styles.stat}>
+                        <Text style={styles.statValue}>{String(summaryState.summary.sessions)}</Text>
+                        <Text style={styles.statLabel}>{t(isCloudServer ? 'planSurface.statSessions' : 'planSurface.statSessionsSelf')}</Text>
+                    </View>
+                ) : null}
+                <View style={styles.stat}>
+                    <Text style={styles.statValue}>{formatPinLimit(data.usage.pinnedSessions)}</Text>
+                    <Text style={styles.statLabel}>
+                        {data.limits.pinnedSessions === null
+                            ? t('planSurface.statPins')
+                            : t('planSurface.statPinsOf', { limit: formatPinLimit(data.limits.pinnedSessions) })}
+                    </Text>
+                </View>
+                {data.usage.artifactStorageBytes !== null && data.limits.artifactStorageBytes !== null ? (
+                    <View style={styles.stat}>
+                        <Text style={styles.statValue}>{formatStorageBytes(data.usage.artifactStorageBytes)}</Text>
+                        <Text style={styles.statLabel}>{t('planSurface.statFilesOf', { limit: formatStorageBytes(data.limits.artifactStorageBytes) })}</Text>
+                    </View>
+                ) : null}
+                <View style={styles.grow} />
+                <HistoryChip isMember={isMember} keptForLabel={sessionsPeriod !== null
+                    ? t('planSurface.keptFor', { period: formatRetentionPeriod(sessionsPeriod) })
+                    : null}
+                />
+            </View>
+            <View style={styles.ribbonWrap}>
+                {summaryState.summary ? (
+                    <PlanHistoryRibbon summary={summaryState.summary} nowMs={summaryState.readAtMs} retentionDays={sessionsPeriod} compact={compact} />
+                ) : summaryState.status === 'error' ? (
+                    <Text variant="body" style={styles.secondary}>{t('planSurface.ribbonUnavailable')}</Text>
+                ) : null}
+            </View>
+            <View style={[styles.legend, { borderTopColor: theme.colors.border.default }]}>
+                {summaryState.summary ? (
+                    <>
+                    <View style={styles.legendKey}>
+                        <View style={[styles.keyTick, { backgroundColor: theme.colors.text.primary }]} />
+                        <Text style={styles.legendText}>{t('planSurface.ribbonKeySession')}</Text>
+                    </View>
+                    <View style={styles.legendKey}>
+                        <View style={[styles.keyDot, { backgroundColor: theme.colors.supporter.accent }]} />
+                        <Text style={styles.legendText}>{t('planSurface.ribbonKeyPinned')}</Text>
+                    </View>
+                    {summaryState.summary.ticks.some((tick) => tick.leaving) ? (
+                        <View style={styles.legendKey}>
+                            <View style={[styles.keyTick, styles.keyOutline, { borderColor: theme.colors.text.secondary }]} />
+                            <Text style={styles.legendText}>{t('planSurface.ribbonKeyLeaving')}</Text>
+                        </View>
+                    ) : null}
+                    </>
+                ) : null}
+                <View style={styles.grow} />
+                <ReviewLeavingLink />
+                <TextLinkButton
+                    tone="strong"
+                    testID="plan-history-export"
+                    label={t('planSurface.exportEverything')}
+                    onPress={() => exportEverything(summaryState.summary?.sessions ?? null)}
+                />
+            </View>
+        </ItemGroup>
+        </LeavingSessionsProvider>
+        ) : null}
+        <YourHistoryGroup totalSessions={summaryState.summary?.sessions ?? null} />
+        </>
+    );
+}
+
+/**
+ * The history ribbon (plan 04 U3) through the shared `TickRibbon`: one mark per session over the
+ * server's window, pins as gold dots, sessions leaving soon as outlines, and this plan's edge where it
+ * falls inside the window. Assistive technology reads the counts.
+ */
+function PlanHistoryRibbon(props: Readonly<{ summary: SessionRetentionSummary; nowMs: number; retentionDays: number | null; compact: boolean }>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    const { summary, nowMs, retentionDays, compact } = props;
+    const ticks = React.useMemo(() => summary.ticks.map((tick) => ({
+        at: tick.atMs, magnitude: tick.messages, marked: tick.pinned, outlined: tick.leaving,
+    })), [summary.ticks]);
+    const domain = React.useMemo(() => ({ start: nowMs - summary.windowDays * DAY_MS, end: nowMs }), [nowMs, summary.windowDays]);
+    const guides = React.useMemo(() => [{
+        at: nowMs - RIBBON_GUIDE_DAYS * DAY_MS,
+        label: compact ? t('planSurface.daysShort', { count: RIBBON_GUIDE_DAYS }) : t('planSurface.days', { count: RIBBON_GUIDE_DAYS }),
+    }], [compact, nowMs]);
+    const edge = retentionDays === null ? null : {
+        at: nowMs - retentionDays * DAY_MS,
+        label: compact ? t('planSurface.daysShort', { count: retentionDays }) : t('planSurface.ribbonEdge', { days: retentionDays }),
+    };
+    const counts = {
+        sessions: summary.ticks.filter((tick) => tick.atMs >= domain.start).length,
+        pinned: summary.ticks.filter((tick) => tick.pinned).length,
+        leaving: summary.ticks.filter((tick) => tick.leaving).length,
+    };
+    return (
+        <TickRibbon
+            theme={pluginTheme}
+            testID="tick-ribbon"
+            label={t('planSurface.ribbonA11y', counts)}
+            ticks={ticks}
+            domain={domain}
+            edge={edge}
+            guides={guides}
+            startLabel={compact ? t('planSurface.daysShort', { count: summary.windowDays }) : t('planSurface.ribbonAxisStart', { days: summary.windowDays })}
+            endLabel={t('planSurface.ribbonAxisToday')}
+            emptyLabel={t('planSurface.ribbonEmpty')}
+            markColor={theme.colors.supporter.accent}
+        />
+    );
+}
+
+/**
+ * The history card's chip: a member's "Kept a year after last use" in gold; on Free, the next
+ * batch leaving ("4 leave on 31 Dec") from the same leaving read the session list uses.
+ */
+function HistoryChip(props: Readonly<{ isMember: boolean; keptForLabel: string | null }>) {
+    const view = useLeavingSessionsView();
+    if (props.isMember) return props.keptForLabel ? <GoldChip label={props.keptForLabel} /> : null;
+    if (view) {
+        return (
+            <StatusPill
+                variant="neutral"
+                label={t('planSurface.leavingOn', { count: view.count, date: formatLeavingDate(view.soonestLeavesAt, Date.now()) })}
+                labelVariant="phrase"
+                testID="plan-history-leaving"
+            />
+        );
+    }
+    return props.keptForLabel ? <StatusPill variant="neutral" label={props.keptForLabel} labelVariant="phrase" /> : null;
+}
+
+/** "Review 4 leaving": opens Keep or let go on the batch the session list foot counts. */
+function ReviewLeavingLink() {
+    const view = useLeavingSessionsView();
+    if (!view) return null;
+    return <TextLinkButton tone="strong" testID="plan-review-leaving" label={t('planSurface.reviewLeaving', { count: view.count })} onPress={showKeepOrLetGoSheet} />;
+}
+
+const styles = StyleSheet.create((theme) => ({
+    historyTop: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 28,
+        padding: 20,
+    },
+    historyTopCompact: {
+        flexWrap: 'wrap',
+        gap: 16,
+    },
+    stat: {
+        gap: theme.space.s2,
+    },
+    secondary: {
+        color: theme.colors.text.secondary,
+    },
+    ribbonWrap: {
+        paddingHorizontal: RIBBON_INSET,
+        paddingBottom: 16,
+    },
+    legend: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: 18,
+        marginHorizontal: 20,
+        paddingVertical: 14,
+        borderTopWidth: 1,
+    },
+    legendKey: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    legendText: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+    },
+    keyTick: {
+        width: 2,
+        height: 11,
+        borderRadius: 1,
+    },
+    keyOutline: {
+        width: 4,
+        borderWidth: 1,
+        backgroundColor: 'transparent',
+    },
+    keyDot: {
+        width: 5,
+        height: 5,
+        borderRadius: 2.5,
+    },
+    statValue: {
+        ...Typography.variant('title'),
+        color: theme.colors.text.primary,
+        fontVariant: ['tabular-nums'],
+    },
+    statLabel: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+    },
+    grow: {
+        flex: 1,
+    },
+}));

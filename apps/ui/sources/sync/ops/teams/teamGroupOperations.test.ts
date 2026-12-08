@@ -1,13 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     NO_TEAM_GROUP_CAPABILITIES_V1,
+    TeamGroupsPageV1Schema,
     teamGroupsQueryKeyV1,
     type TeamGroupMemberV1,
     type TeamGroupV1,
 } from '@happier-dev/protocol/teams';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { standardCleanup } from '@/dev/testkit';
+import { standardCleanup, teamGroupFixture, teamGroupMemberFixture } from '@/dev/testkit';
+
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ confirmResult: true }).module;
+});
 
 /**
  * The Group wrappers, through the path they actually take.
@@ -21,6 +27,13 @@ import { standardCleanup } from '@/dev/testkit';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// Resolve the lazy Action graph during collection, outside interaction deadlines.
+await import('@/sync/ops/actions/defaultActionExecutor');
+
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import * as scopedAccountEncryption from '@/sync/encryption/scopedAccountEncryption';
+import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { settingsParse } from '@/sync/domains/settings/settings';
 
 const GROUPS_LIST_PATH = '/v1/teams/groups/list';
 const MEMBER_ADD_PATH = '/v1/teams/groups/members/add';
@@ -37,34 +50,25 @@ import {
 } from '@/sync/store/teams/teamsSnapshots';
 
 /** Imported through the installed boundaries, like every other Team ops suite. */
+const teamGroupOperations = await import('./teamGroupOperations');
 async function operations() {
-    return await import('./teamGroupOperations');
+    return teamGroupOperations;
 }
 
 function group(overrides?: Partial<TeamGroupV1>): TeamGroupV1 {
-    return {
-        v: 1,
-        id: 'group-1',
-        teamId: 'team-1',
-        name: 'Developers',
-        description: null,
-        archivedAt: null,
+    return teamGroupFixture({
         memberCount: 2,
-        management: { kind: 'native' },
         capabilities: { ...NO_TEAM_GROUP_CAPABILITIES_V1, manageNativeMembers: true },
         ...overrides,
-    };
+    });
 }
 
 function member(overrides?: Partial<TeamGroupMemberV1>): TeamGroupMemberV1 {
-    return {
+    return teamGroupMemberFixture({
         accountId: 'account-2',
         membershipId: 'membership-2',
-        account: { name: 'Ada', firstName: 'Ada', lastName: null, username: null, avatarUrl: null },
-        historyAccess: 'from_membership',
-        contributions: { native: true, external: [] },
         ...overrides,
-    };
+    });
 }
 
 async function addHome(): Promise<string> {
@@ -136,6 +140,31 @@ describe('teamGroupOperations', () => {
             teamId: 'team-1',
             archived: 'archived',
         });
+    });
+
+    it('reuses its admitted Account only for the current Groups call', async () => {
+        const serverId = await addHome();
+        const scope = scopeFor(serverId);
+        const page = { items: [group()], nextCursor: null };
+        saveAccountSettings(scope, settingsParse({}), 1);
+        harness.answer(serverId, GROUPS_LIST_PATH, { body: page });
+        const credentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        const scopedEncryption = vi.spyOn(scopedAccountEncryption, 'resolveScopedAccountEncryption');
+        const wrapperParse = vi.spyOn(TeamGroupsPageV1Schema, 'parse');
+        const cost = () => ({ credentialReads: credentials.mock.calls.length,
+            scopedEncryptionReads: scopedEncryption.mock.calls.length, wrapperParses: wrapperParse.mock.calls.length,
+            domainRequests: harness.requestsFor(GROUPS_LIST_PATH).length });
+        try {
+            const input = { scope, address: addressFor(serverId), archived: 'active' as const };
+            expect(await (await operations()).listTeamGroups(input)).toEqual({ kind: 'succeeded', value: page });
+            expect(cost()).toEqual({ credentialReads: 1, scopedEncryptionReads: 0, wrapperParses: 0, domainRequests: 1 });
+            expect(await (await operations()).listTeamGroups(input)).toEqual({ kind: 'succeeded', value: page });
+            expect(cost()).toEqual({ credentialReads: 2, scopedEncryptionReads: 0, wrapperParses: 0, domainRequests: 2 });
+        } finally {
+            credentials.mockRestore();
+            scopedEncryption.mockRestore();
+            wrapperParse.mockRestore();
+        }
     });
 
     it('carries a surviving external contribution through as `contribution_removed`', async () => {

@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-    createActionExecutor, ArtifactActionOutputSchemasV1, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, withArtifactExcerptV1,
-    ActionsSettingsV1Schema, isApprovalRequiredByActionsSettings, normalizeActionsSettingsV1, type ActionExecutorContext } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import * as artifactStoredContent from '@happier-dev/protocol/storage/artifactStoredContent';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import {
+    createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { ArtifactActionOutputSchemasV1} from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { withArtifactExcerptV1} from '@happier-dev/protocol/artifacts/artifactExcerptV1';
+import {
+    ActionsSettingsV1Schema, normalizeActionsSettingsV1} from '@happier-dev/protocol/actions/actionSettings';
+import { type ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { createUsageQueryBatchHttpBoundary } from '@/dev/testkit/harness/usageQueryBatchHttpBoundary';
 import * as credentialStorage from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -12,7 +20,11 @@ import { createAccountArtifactStoredEnvelope, openArtifactPrivateRevisionMetadat
 import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { captureLazyActionAccountContext } from './actionAccountContext';
+import { artifactIdScopeMatchesAccountV1 } from '@happier-dev/protocol/artifacts/idScope';
+import { createUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { createUiArtifactAction } from './artifactActionDeps';
+import { createUiBotTemplateAction } from './botTemplateActionDeps';
+import { projectBotTemplateArtifactHeaderV1, type BotTemplateDraftV1, type BotTemplateArtifactV1, projectBotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -23,10 +35,11 @@ import { readSettingsPageGate } from '@/components/settings/catalog/pageCatalog'
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { UsageCoachReversalSchema } from '@happier-dev/protocol/usage/coach/coachActions';
-import { UsageCoachPreferencesV1Schema } from '@happier-dev/protocol/account/settings/usageCoachPreferencesV1';
+import { UsageCoachReversalSchema, USAGE_COACH_SUPPRESSIONS_KV_KEY } from '@happier-dev/protocol/usage/coach/coachActions';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { createUiCoachSuppressionPort } from '@/sync/api/account/usageCoachSuppressions';
 import { createUiUsageActionPorts } from './usageActionDeps';
-import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { UsageQueryBatchResultSchema, type UsageQueryBatchResult } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { createUiMcpServerActionExecuteV1 } from './mcpServerActionDeps';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { UsageCoachApplyResultSchema } from '@happier-dev/protocol/usage/coach/coachActions';
@@ -42,14 +55,22 @@ import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredCo
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
 import { executeDiscussionActionInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { createArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
-import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createDeferred } from '@/dev/testkit';
-import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { createUsageSessionEvidenceHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 // HTTP, device credential storage and the native theme runtime are substituted boundaries.
 const runtimeFetch = vi.hoisted(() => vi.fn());
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) }));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = { runtimeFetch: (...args: unknown[]) => runtimeFetch(...args),
+    resetRuntimeFetch: () => runtimeFetch.mockReset(),
+    get runtimeFetchManualResponse() { return this.runtimeFetch; },
+};
+    return mocked;
+});
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
@@ -60,16 +81,23 @@ vi.mock('@/text', async () => {
 });
 await loadSyncSingletonForTests();
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
-function artifactKindProjection(storedKind: unknown) {
-    const { kind, kindHint, classified } = decodeArtifactKindV1(storedKind);
-    return { kind, ...(classified ? { kindHint } : {}) };
+function expectCompactUsageActionSnapshot(delivered: UsageQueryBatchResult, resource: UsageQueryBatchResult) {
+    // The Resource retains the catalog for repricing/exports; the Action delivers
+    // the same admitted facts and evidence without repeating that public catalog.
+    expect(delivered).toEqual({ ...resource, results: resource.results.map(slice => {
+        expect(slice.accounting?.priceCatalog).toBeDefined();
+        const { priceCatalog: _catalog, ...accounting } = slice.accounting!;
+        return { ...slice, accounting };
+    }) });
 }
-// Adapt the existing HTTP facts through the canonical Session batch fixture;
-// Coach now reads exact Session snapshots, turns and messages on this transport.
+// Adapt external accounting and Session facts through their canonical batch fixtures.
 function installSessionBatchHttpFixture(accountId: string, route: (url: unknown, init?: RequestInit) => Promise<Response>) {
-    const boundary = createSessionReadBatchHttpBoundary(request => request.path === '/v2/sessions/read-batch' ? undefined
+    const usage = createUsageQueryBatchHttpBoundary(request => request.path === '/v2/usage/query-batch' ? undefined
         : route(request.url, { method: request.method, headers: request.headers, signal: request.signal,
-            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }));
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }), []);
+    const boundary = createUsageSessionEvidenceHttpBoundary(request =>
+        request.path === '/v2/sessions/read-batch' || request.path === USAGE_SESSION_EVIDENCE_PATH ? undefined : usage(request),
+        () => Object.keys(storage.getState().sessions));
     runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
         const url = new URL(String(input));
         return boundary.handle({ url, path: url.pathname, home: url.origin, accountId,
@@ -80,6 +108,298 @@ function installSessionBatchHttpFixture(accountId: string, route: (url: unknown,
 afterEach(() => { runtimeFetch.mockReset(); vi.restoreAllMocks(); });
 
 describe('scoped Account workflow Artifact operations', () => {
+    it.each(['plain', 'e2ee'] as const)('opens Review associated content from admitted %s headers without reading its body', async mode => {
+        const home = await upsertAndActivateServer({ serverUrl: `https://review-associated-${mode}.test`, scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token }
+            : { token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') });
+        storage.setState({ settingsScope: { serverId: home.id, accountId: 'artifact-account' }, artifacts: {} });
+        let stored: Artifact | undefined;
+        let answeringMode = mode;
+        const batches: unknown[] = [];
+        runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (path === '/v1/account/encryption') return json({ mode: answeringMode, updatedAt: 0 });
+            if (path === '/v1/artifacts' && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner',
+                    encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+                return json(stored);
+            }
+            if (path === '/v1/artifacts/read') {
+                const request: unknown = JSON.parse(String(init?.body));
+                batches.push(request);
+                return createArtifactReadBatchHttpResponse(request, id => ({ artifactId: id, ok: true, artifact: stored,
+                    recipientCensus: stored ? { artifactId: id, ownerAccountId: stored.ownerAccountId, access: stored.access,
+                        encryptionMode: stored.encryptionMode, dataEncryptionKey: stored.dataEncryptionKey,
+                        callerDataEncryptionKey: stored.dataEncryptionKey,
+                        provenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
+                        callerProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey, recipients: [] } : null }));
+            }
+            if (stored && path === `/v1/artifacts/${stored.id}`) {
+                batches.push({ projection: 'full' });
+                return json(stored);
+            }
+            throw new Error(`Unexpected route ${path}`);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const created = await account.createArtifact({ kind: 'review.v1', title: 'Review' }, 'unneeded body');
+            // Count real codec work; the spy preserves encryption and decryption.
+            const bodyOpens = vi.spyOn(ArtifactEncryption.prototype, 'decryptBody');
+            const plainOpens = vi.spyOn(artifactStoredContent, 'decodePlainArtifactStoredContent');
+            const { readReviewHumanResource } = await import('@/sync/domains/reviews/humanApi');
+            const resource = await readReviewHumanResource(account, created);
+            const sealed = await resource.seal({ body: 'first verdict' });
+            expect(await resource.open(sealed)).toEqual({ body: 'first verdict' });
+            expect(bodyOpens).not.toHaveBeenCalled();
+            expect(plainOpens.mock.calls.filter(([content]) => content === stored?.body)).toEqual([]);
+            expect(batches).toEqual([expect.objectContaining({ projection: 'headers' })]);
+            const cold = await captureLazyActionAccountContext(home.id);
+            try {
+                const missed = await readReviewHumanResource(cold, created);
+                expect(await missed.open(sealed)).toEqual({ body: 'first verdict' });
+                expect(batches).toEqual([expect.objectContaining({ projection: 'headers' }), expect.objectContaining({ projection: 'headers' })]);
+                expect(bodyOpens).not.toHaveBeenCalled();
+                expect(plainOpens.mock.calls.filter(([content]) => content === stored?.body)).toEqual([]);
+            } finally { cold.dispose(); }
+            if (mode === 'e2ee') {
+                // A Plain recipient can be asked for a verdict on someone else's E2EE Review.
+                const recipientHome = await upsertAndActivateServer({ serverUrl: 'https://review-associated-plain-recipient.test', scope: 'tab' });
+                answeringMode = 'plain';
+                vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue({ token });
+                stored = { ...stored!, ownerAccountId: 'encrypted-review-owner', access: 'view' };
+                storage.setState({ settingsScope: { serverId: recipientHome.id, accountId: 'artifact-account' }, artifacts: {} });
+                const recipient = await captureLazyActionAccountContext(recipientHome.id);
+                try {
+                    await expect(readReviewHumanResource(recipient, created)).rejects.toMatchObject({ code: 'content_unavailable' });
+                    expect(bodyOpens).not.toHaveBeenCalled();
+                } finally { recipient.dispose(); }
+            }
+        } finally { account.dispose(); }
+    });
+    it.each(['plain', 'e2ee'] as const)('resolves Review comment list context from admitted %s headers without a full body read', async mode => {
+        const home = await upsertAndActivateServer({ serverUrl: `https://review-comment-header-${mode}.test`, scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token }
+            : { token, secret: encodeBase64(new Uint8Array(32).fill(25), 'base64url') });
+        storage.setState({ settingsScope: { serverId: home.id, accountId: 'artifact-account' }, artifacts: {} });
+        let stored: Artifact | undefined;
+        const batches: unknown[] = [];
+        runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (path === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
+            if (path === '/v1/artifacts' && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner',
+                    encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+                return json(stored);
+            }
+            if (path === '/v1/artifacts/read') {
+                const request: unknown = JSON.parse(String(init?.body));
+                batches.push(request);
+                return createArtifactReadBatchHttpResponse(request, id => ({ artifactId: id, ok: true, artifact: stored,
+                    recipientCensus: stored ? { artifactId: id, ownerAccountId: stored.ownerAccountId, access: stored.access,
+                        encryptionMode: stored.encryptionMode, dataEncryptionKey: stored.dataEncryptionKey,
+                        callerDataEncryptionKey: stored.dataEncryptionKey,
+                        provenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
+                        callerProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey, recipients: [] } : null }));
+            }
+            if (path === '/v1/reviews/comments') return json({ items: [], cursor: null });
+            throw new Error(`Unexpected route ${path}`);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const created = await account.createArtifact({ kind: 'review.v1', title: 'Review' }, 'unneeded body');
+            const bodyOpens = vi.spyOn(ArtifactEncryption.prototype, 'decryptBody');
+            const execute = createFrontDoorActionExecute();
+            const result = await execute('reviews.comments.list', { reviewId: created, includeHistory: true, limit: 20 }, {
+                surface: 'ui', serverId: home.id, expectedAccountId: 'artifact-account',
+            });
+            expect(result.ok).toBe(true);
+            expect(bodyOpens).not.toHaveBeenCalled();
+            expect(batches).toEqual([expect.objectContaining({ artifactIds: [created], projection: 'headers' })]);
+        } finally { account.dispose(); }
+    });
+    it.each([false, true])('admits only an owner-private template draft at release (shared=%s)', async shared => {
+        const home = await upsertAndActivateServer({ serverUrl: `https://template-private-${shared}.test`, scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const draftId = '7e23f798-230a-42f3-931f-e38b20736333';
+        const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
+        const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId: home.id, sessionId: 'source' }, releaseArtifactId: releaseId,
+            content: { v: 1, identity: { name: 'Helper', description: '' }, instructions: { markdown: 'Help' }, memoryRules: [], skills: [],
+                needs: { software: [], connectedAccounts: [], mcpServers: [] } }, candidates: { memoryRules: [], skills: [] } };
+        const release = { v: 1 as const, state: 'released' as const, release: projectBotTemplateReleaseV1(draft, { version: '1.0.0', releasedAtMs: 1, changelog: '' }) };
+        const envelopes: [string, BotTemplateArtifactV1][] = [[draftId, draft], [releaseId, release]];
+        const rows = new Map(envelopes.map(([id, value]) => {
+            const rawHeader = projectBotTemplateArtifactHeaderV1(value);
+            return [id, { ...createPlainArtifactHttpFixture({ id, title: 'Helper', rawHeader, header: { title: 'Helper' }, body: JSON.stringify(value),
+                isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'), ownerDisplayName: 'Maya Rowan' }] as const;
+        }));
+        runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => ({ artifactId,
+                ok: true, artifact: rows.get(artifactId), recipientCensus: null }));
+            if (path.endsWith('/access/grants')) return json({ artifactId: path.includes(draftId) ? draftId : releaseId,
+                ownerAccountId: 'artifact-account', access: 'owner', grants: shared && path.includes(draftId)
+                    ? [{ principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view', createdByAccountId: 'artifact-account', createdAt: 1, display: { name: 'Recipient' } }] : [] });
+            if (path === `/v1/artifacts/${draftId}`) return json(rows.get(draftId));
+            if (path === `/v1/artifacts/${releaseId}`) return json(rows.get(releaseId));
+            throw new Error(`Unexpected route ${path}`);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const execute = createUiBotTemplateAction(account, () => {});
+            const result = await execute({ actionId: 'template.release', input: { draftArtifactId: draftId,
+                expectedRevision: { headerVersion: 1, bodyVersion: 1 }, version: '1.0.0', changelog: '' },
+                context: { surface: 'ui', serverId: home.id, authority: 'present_user' } });
+            expect(result).toMatchObject(shared ? { ok: false, errorCode: 'artifact_access_forbidden' } : { artifactId: releaseId, reused: true });
+            const preview = await createActionExecutor(createActionExecutorBoundaryFixture({ botTemplateAction: args => execute(args) })).execute('template.preview',
+                { source: { kind: 'artifact', serverId: home.id, artifactId: releaseId } },
+                { surface: 'ui', serverId: home.id, authority: 'present_user' });
+            expect(preview).toMatchObject({ ok: true, result: { presentation: { ownerDisplayName: 'Maya Rowan', shared: false } } });
+        } finally { account.dispose(); }
+    });
+    it('opens only the exact bound approval profile body from ten readable profiles', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://bound-approval-profile.test', scope: 'tab' });
+        const accountId = 'artifact-account';
+        const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const selectedId = '7e23f798-230a-42f3-931f-e38b20736333';
+        const kind = 'approval-profile.v1';
+        const rows = [selectedId, ...Array.from({ length: 9 }, (_, index) => `other-profile-${index}`)].map(id =>
+            createPlainArtifactHttpFixture({ id, title: 'Review', rawHeader: { kind, name: 'Review' },
+                header: { title: 'Review' }, body: JSON.stringify({ kind, profile: { name: 'Review' } }),
+                isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, accountId));
+        const paths: string[] = [];
+        const batches: unknown[] = [];
+        runtimeFetch.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return json({});
+            if (url.pathname === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (url.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            if (url.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
+            paths.push(url.pathname);
+            if (url.pathname === '/v1/artifacts') return createArtifactListHttpResponse(url, rows);
+            if (url.pathname === '/v1/artifacts/read') {
+                const request = JSON.parse(String(init?.body));
+                batches.push(request);
+                return createArtifactReadBatchHttpResponse(request, artifactId => {
+                    const artifact = rows.find(row => row.id === artifactId);
+                    return artifact ? { artifactId, ok: true, artifact, recipientCensus: null } : null;
+                });
+            }
+            throw new Error(`Unexpected Artifact route: ${url.pathname}`);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const { readBoundApprovalProfile } = await import('@/sync/engine/settings/approvalProfileCatalog');
+            await expect(readBoundApprovalProfile(account, selectedId)).resolves.toMatchObject({
+                profile: { id: selectedId, name: 'Review' }, resolution: { status: 'available', requestedId: selectedId },
+            });
+            expect(paths).toEqual(['/v1/artifacts/read']);
+            expect(batches).toEqual([expect.objectContaining({ artifactIds: [selectedId] })]);
+        } finally {
+            account.dispose();
+        }
+    });
+
+    it('opens only the demanded collection headers in one batch without bodies', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-visible-header-batch.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const rows = Array.from({ length: 1000 }, (_, index) => createPlainArtifactHttpFixture({
+            id: `environment-${index}`, title: `Environment ${index}`, header: { title: `Environment ${index}` },
+            rawHeader: { title: `Environment ${index}` }, body: 'Private unopened definition', isDecrypted: true,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'artifact-account'));
+        const demanded = rows.slice(300, 400).map(row => row.id);
+        const batches: unknown[] = [];
+        runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/artifacts/read') {
+                const request: unknown = JSON.parse(String(init?.body));
+                batches.push(request);
+                return createArtifactReadBatchHttpResponse(request, artifactId => ({ artifactId, ok: true,
+                    artifact: rows.find(row => row.id === artifactId), recipientCensus: null }));
+            }
+            throw new Error(`Unexpected route ${path}`);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const opened = await account.readArtifactHeaders(demanded);
+            expect(opened).toHaveLength(100);
+            expect(opened.every(result => result.status === 'fulfilled' && result.value?.isDecrypted
+                && result.value.body === undefined)).toBe(true);
+            expect(opened[0]).toMatchObject({ status: 'fulfilled', value: { id: 'environment-300', title: 'Environment 300' } });
+            expect(batches).toEqual([{ artifactIds: demanded, projection: 'headers' }]);
+        } finally { account.dispose(); }
+    });
+
+    it('finds a retained legacy notice beyond 500 headers with selected bodies and no read-side writes', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://notice-partial-coverage.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const rows: Artifact[] = Array.from({ length: 702 }, (_, index) => ({ id: `legacy-${index}`, kind: null,
+            ownerAccountId: index === 701 ? 'shared-owner' : 'artifact-account', access: index === 701 ? 'view' : 'owner', encryptionMode: 'plain', publicAudience: 'none',
+            header: encodePlainArtifactStoredContent({ kind: index >= 700 ? 'account_notice.v1' : 'document.v1', title: 'Legacy' }),
+            body: encodePlainArtifactStoredContent({ body: 'private content' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1000 - index }));
+        const opened: string[] = [];
+        const writes: string[] = [];
+        const queries: URL[] = [];
+        runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            const target = new URL(String(input));
+            if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
+            if (target.pathname === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (target.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (target.pathname === '/v1/artifacts') {
+                queries.push(target);
+                expect(target.searchParams.has('includeBody')).toBe(false);
+                return createArtifactListHttpResponse(target, rows);
+            }
+            if (target.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => {
+                opened.push(artifactId);
+                return { artifactId, ok: true, artifact: rows.find(row => row.id === artifactId), recipientCensus: null };
+            });
+            if (target.pathname.startsWith('/v1/artifacts/legacy-') && init?.method !== 'POST') {
+                const id = target.pathname.slice('/v1/artifacts/'.length);
+                opened.push(id);
+                return json(rows.find(row => row.id === id));
+            }
+            if (init?.method && init.method !== 'GET') writes.push(target.pathname);
+            return json({ error: 'unexpected_route' }, 404);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            for (let index = 0; index < 2; index++) {
+                const result = await account.workflowArtifacts.list({ kinds: ['account_notice.v1'], includeBody: true });
+                expect(result.kindCoverage).toEqual({ status: 'partial', unclassifiedCount: rows.length,
+                    reason: 'unclassified_legacy_rows' });
+                expect(result).toMatchObject({ coverage: 'complete', kindCoverage: { status: 'partial',
+                    unclassifiedCount: rows.length, reason: 'unclassified_legacy_rows' }, items: [
+                    { artifactId: 'legacy-700', body: 'private content' }, { artifactId: 'legacy-701', body: 'private content' }] });
+            }
+            expect(opened).toEqual(['legacy-700', 'legacy-701', 'legacy-700', 'legacy-701']);
+            expect(writes).toEqual([]);
+            expect(queries.filter(query => query.searchParams.get('unclassified') === 'true')).toHaveLength(4);
+        } finally { account.dispose(); }
+    });
+
     it('shares neutral Artifact acquisition across captured invocations without borrowing caller cancellation', async () => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-shared-captured-read.test', scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
@@ -217,7 +537,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 created = { artifactId: stored.id, revision: { headerVersion: 1, bodyVersion: 1 } };
             }
             const { encryption } = await account.resolveAccountEncryption();
-            const key = await createResourceDataKey({ mode: accountMode, ...(encryption ? { encryptDataEncryptionKey: (value: Uint8Array) => encryption.encryptEncryptionKey(value) } : {}) });
+            const key = await createResourceDataKey({ mode: accountMode, ...(encryption ? { encryptDataEncryptionKey: (value: Uint8Array) => encryption.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'artifact' }) } : {}) });
             if (!key) throw new Error('Expected canonical Discussion key');
             const title = await sealSessionStoredContent(resourceStoredContentContext(key), { v: 1, title: 'Review' });
             const proposalContent = { kind: 'doc_edit_proposal', proposal: {
@@ -240,7 +560,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true,
                     sendToSession: true, manageAccess: true, leave: false } });
             const secondKey = await createResourceDataKey({ mode: accountMode,
-                ...(encryption ? { encryptDataEncryptionKey: (value: Uint8Array) => encryption.encryptEncryptionKey(value) } : {}) });
+                ...(encryption ? { encryptDataEncryptionKey: (value: Uint8Array) => encryption.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'artifact' }) } : {}) });
             if (!secondKey) throw new Error('Expected independent second Discussion key');
             const secondContent = await sealSessionStoredContent(resourceStoredContentContext(secondKey), proposalContent);
             const secondTitle = await sealSessionStoredContent(resourceStoredContentContext(secondKey), { v: 1, title: 'Another review' });
@@ -320,7 +640,10 @@ describe('scoped Account workflow Artifact operations', () => {
         let witnessSequence = 1;
         let calls = 0;
         let coverage: 'complete' | 'partial' = 'complete';
+        const kv = createAccountKvHttpFixture();
         installSessionBatchHttpFixture('coach-account', async (url: unknown, init?: RequestInit) => {
+            const kvResponse = await kv.handleFetch(String(url), init);
+            if (kvResponse) return kvResponse;
             const path = new URL(String(url)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return json({});
             if (path === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
@@ -368,8 +691,7 @@ describe('scoped Account workflow Artifact operations', () => {
         try {
             const executor = createActionExecutor(createActionExecutorBoundaryFixture({
                 usageActions: createUiUsageActionPorts(account), mcpServerAction: createUiMcpServerActionExecuteV1(account),
-                isActionApprovalRequired: (id, context, input) => isApprovalRequiredByActionsSettings(id,
-                    context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 }), context, undefined, undefined, input),
+                readActionsSettings: (context) => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 }),
             }));
             const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionsSettings } as const;
             const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, session: 'coach-session', timeZoneOffsetMinutes: 0 });
@@ -385,8 +707,9 @@ describe('scoped Account workflow Artifact operations', () => {
                 // the one-shot Action consumes that exact admitted snapshot.
                 await entry.refresh();
                 const result = await executor.execute('usage.query', { queries: [query] }, context);
+                expect(result.ok, result.ok ? undefined : result.errorCode).toBe(true);
                 const batch = UsageQueryBatchResultSchema.parse(result.ok ? result.result : undefined);
-                expect(batch).toEqual(decodeUsageQueryResource(entry.getSnapshot().value!));
+                expectCompactUsageActionSnapshot(batch, UsageQueryBatchResultSchema.parse(decodeUsageQueryResource(entry.getSnapshot().value!)));
                 expect(entry.getSnapshot().subscription).toBe('live');
                 return batch.results[0]!.coach!.findings.find(row => row.detectorId === 'mcp_overhead');
             };
@@ -427,7 +750,7 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(intervening, JSON.stringify(intervening)).toMatchObject({ ok: true, result: { ok: true } });
             const afterIntervening = catalog;
             expect(await executor.execute('usage.coach.undo', { query, evidenceKey: finding.evidenceKey, reversal: staleReversal }, context))
-                .toMatchObject({ ok: false, errorCode: 'coach_owner_refused' });
+                .toMatchObject({ ok: false, errorCode: 'conflict' });
             expect(catalog).toBe(afterIntervening);
             expect(catalog.bindings[0]!.enabled).toBe(true);
             calls = 1;
@@ -447,7 +770,7 @@ describe('scoped Account workflow Artifact operations', () => {
     it.each([
         { scenario: 'owner', name: 'captures a setting at the committed CAS winner and restores its historical unset state, refusing intervening edits' },
         { scenario: 'coach', name: 'public Coach Undo re-queries actual Account HTTP and restores a real setting receipt, refusing intervening edits' },
-        { scenario: 'coachPreferences', name: 'public Coach dismiss and snooze use retained Session composition HTTP and conditional Account preferences' },
+        { scenario: 'coachPreferences', name: 'public Coach dismiss and snooze preserve preferences and current suppression state through Account KV CAS' },
         { scenario: 'scope', name: 'refuses a retained setting receipt in another Home and Account with the same settings version' },
         { scenario: 'history', name: 'restores exact captured unset state when Account settings history is disabled' },
         { scenario: 'preferences', name: 'updates declared Coach preferences with exact Account revision CAS' },
@@ -462,14 +785,23 @@ describe('scoped Account workflow Artifact operations', () => {
             approvalWaivedSurfaces: { 'usage.coach.apply': ['ui'], 'usage.coach.undo': ['ui'], 'usage.coach.dismiss': ['ui'],
                 'usage.coach.snooze': ['ui'], 'settings.set': ['ui'] } });
         if (scenario === 'coach' || scenario === 'coachPreferences') raw.usageCoachPreferencesV1 = {
-            v: 1, digestCadence: 'weekly', suppressions: [{ kind: 'dismissed', evidenceKey: 'another-finding' }],
+            v: 1, disabledChecks: [], modelSuggestion: 'suggest_with_estimates',
         };
         let version = 4;
         let race = true;
         let retainHistory = true;
+        const kv = createAccountKvHttpFixture();
+        let kvRace = false;
         const history = new Map<number, Record<string, unknown>>();
         installSessionBatchHttpFixture('settings-account', async (url: unknown, init?: RequestInit) => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/kv' && init?.method === 'POST' && kvRace) {
+                kvRace = false;
+                const current = kv.read(USAGE_COACH_SUPPRESSIONS_KV_KEY)!;
+                await kv.handleFetch(String(url), { method: 'POST', body: JSON.stringify({ mutations: [current] }) });
+            }
+            const kvResponse = await kv.handleFetch(String(url), init);
+            if (kvResponse) return kvResponse;
             if (path === '/health' || path === '/v1/auth/ping') return json({});
             if (path === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
                 v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
@@ -552,15 +884,14 @@ describe('scoped Account workflow Artifact operations', () => {
             }
             if (scenario === 'preferences') {
                 expect(await action({ actionId: 'settings.get', input: { anchor: 'usage.coachPreferences', includeVersion: true } }))
-                    .toEqual({ anchor: 'usage.coachPreferences', value: { v: 1, suppressions: [], disabledChecks: [], modelSuggestion: 'suggest_with_estimates' }, settingsVersion: 4 });
-                const value = { v: 1, suppressions: [{ kind: 'dismissed', evidenceKey: 'finding' }],
-                    disabledChecks: ['mcp_overhead'], modelSuggestion: 'complete_only' };
+                    .toEqual({ anchor: 'usage.coachPreferences', value: { v: 1, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' }, settingsVersion: 4 });
+                const value = { v: 1, disabledChecks: ['mcp_overhead'], modelSuggestion: 'complete_only' };
                 race = false;
                 expect(await action({ actionId: 'settings.set', input: { anchor: 'usage.coachPreferences', value, expectedSettingsVersion: 4 } }))
                     .toEqual({ anchor: 'usage.coachPreferences', value, settingsVersion: 5 });
                 expect(raw).toEqual({ futureSibling: { retained: true }, usageCoachPreferencesV1: value });
                 expect(await action({ actionId: 'settings.set', input: { anchor: 'usage.coachPreferences',
-                    value: { ...value, suppressions: [] }, expectedSettingsVersion: 4 } }))
+                    value: { ...value, disabledChecks: [] }, expectedSettingsVersion: 4 } }))
                     .toMatchObject({ ok: false, errorCode: 'account_settings_mutation_conflict' });
                 expect(raw.usageCoachPreferencesV1).toEqual(value);
                 return;
@@ -644,7 +975,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 .toMatchObject({ ok: false, errorCode: 'account_settings_mutation_conflict' });
             expect(raw).toEqual({ futureSibling: { retained: 'winner' }, showLineNumbers: false });
             expect.soft(await action({ actionId: 'settings.get', input: { anchor: 'usage.coachPreferences', includeVersion: true } }))
-                .toEqual({ anchor: 'usage.coachPreferences', value: { v: 1, suppressions: [], disabledChecks: [], modelSuggestion: 'suggest_with_estimates' }, settingsVersion: 10 });
+                .toEqual({ anchor: 'usage.coachPreferences', value: { v: 1, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' }, settingsVersion: 10 });
                 return;
             }
             await action({ actionId: 'settings.set', input: { anchor: 'sourceControl.showLineNumbersInDiffs', value: true } });
@@ -659,8 +990,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 settingsDeclarationAction: args => action({ actionId: args.actionId, input: args.input, context: args.context }),
                 usageActions: createUiUsageActionPorts(account),
                 // This authenticated Account explicitly permits these effects. Its real parsed policy owns every nested decision.
-                isActionApprovalRequired: (actionId, context, input) => isApprovalRequiredByActionsSettings(actionId,
-                    actionsSettings, context, undefined, undefined, input),
+                readActionsSettings: () => actionsSettings,
             }));
             const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionsSettings } as const;
             if (scenario === 'coachPreferences') {
@@ -669,38 +999,55 @@ describe('scoped Account workflow Artifact operations', () => {
                 await entry.refresh();
                 const queried = await executor.execute('usage.query', { queries: [query] }, context);
                 const batch = UsageQueryBatchResultSchema.parse(queried.ok ? queried.result : undefined);
-                expect(batch).toEqual(decodeUsageQueryResource(entry.getSnapshot().value!));
+                expectCompactUsageActionSnapshot(batch, UsageQueryBatchResultSchema.parse(decodeUsageQueryResource(entry.getSnapshot().value!)));
                 expect(entry.getSnapshot().subscription).toBe('live');
                 const finding = batch.results[0]?.coach?.findings.find(row => row.detectorId === 'duplicated_instructions');
                 expect(finding).toMatchObject({ remedy: { kind: 'prepared_session' } });
                 if (!finding) throw new Error('Expected actual retained-composition finding');
                 const evidenceKey = finding.evidenceKey;
-                const preferences = () => UsageCoachPreferencesV1Schema.parse(raw.usageCoachPreferencesV1);
+                const suppressions = createUiCoachSuppressionPort(account);
                 const otherSuppression = { kind: 'dismissed', evidenceKey: 'another-finding' };
+                await suppressions.edit({ evidenceKey: otherSuppression.evidenceKey, dismissed: true });
+                // Suppression state belongs to KV, independently of the Settings projection.
+                storage.setState({ settings: { ...storage.getState().settings, usageCoachPreferencesV1: {
+                    ...storage.getState().settings.usageCoachPreferencesV1,
+                } } });
+                const updated = await executor.execute('settings.set', { anchor: 'usage.coachPreferences',
+                    value: { v: 1, disabledChecks: [], modelSuggestion: 'off' } }, context);
+                expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true });
+                expect(kv.read(USAGE_COACH_SUPPRESSIONS_KV_KEY)).toBeDefined();
+                expect((await suppressions.read()).suppressions).toEqual([otherSuppression]);
+                const preferencesBefore = structuredClone(raw.usageCoachPreferencesV1);
+                const settingsVersionBefore = version;
                 expect(await executor.execute('usage.coach.dismiss', { query, evidenceKey, dismissed: true }, context))
                     .toMatchObject({ ok: true, result: { kind: 'preference_updated', evidenceKey, dismissed: true } });
-                expect(preferences()).toEqual({ v: 1, suppressions: [otherSuppression, { kind: 'dismissed', evidenceKey }],
-                    disabledChecks: [], modelSuggestion: 'suggest_with_estimates' });
+                expect(await suppressions.read()).toEqual({ v: 1, suppressions: [otherSuppression, { kind: 'dismissed', evidenceKey }] });
                 await entry.refresh();
                 const untilMs = Date.now() + 60_000;
                 expect(await executor.execute('usage.coach.snooze', { query, evidenceKey, untilMs }, context))
                     .toMatchObject({ ok: true, result: { kind: 'preference_updated', evidenceKey, untilMs } });
-                expect(preferences().suppressions).toEqual([otherSuppression, { kind: 'snoozed', evidenceKey, untilMs }]);
+                expect((await suppressions.read()).suppressions).toEqual([otherSuppression, { kind: 'snoozed', evidenceKey, untilMs }]);
                 await entry.refresh();
                 expect(await executor.execute('usage.coach.snooze', { query, evidenceKey, untilMs: null }, context))
                     .toMatchObject({ ok: true, result: { kind: 'preference_updated', evidenceKey, untilMs: null } });
-                expect(preferences().suppressions).toEqual([otherSuppression]);
+                expect((await suppressions.read()).suppressions).toEqual([otherSuppression]);
                 await entry.refresh();
                 await executor.execute('usage.coach.dismiss', { query, evidenceKey, dismissed: true }, context);
                 await entry.refresh();
-                race = true;
+                kvRace = true;
                 expect(await executor.execute('usage.coach.dismiss', { query, evidenceKey, dismissed: false }, context))
-                    .toMatchObject({ ok: false, errorCode: 'account_settings_mutation_conflict' });
-                expect(preferences().suppressions).toEqual([otherSuppression, { kind: 'dismissed', evidenceKey }]);
+                    .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+                expect((await suppressions.read()).suppressions).toEqual([otherSuppression, { kind: 'dismissed', evidenceKey }]);
                 await entry.refresh();
                 expect(await executor.execute('usage.coach.dismiss', { query, evidenceKey, dismissed: false }, context))
                     .toMatchObject({ ok: true, result: { kind: 'preference_updated', evidenceKey, dismissed: false } });
-                expect(preferences()).toEqual({ v: 1, suppressions: [otherSuppression], disabledChecks: [], modelSuggestion: 'suggest_with_estimates' });
+                expect((await suppressions.read()).suppressions).toEqual([otherSuppression]);
+                expect(raw.usageCoachPreferencesV1).toEqual(preferencesBefore);
+                expect(version).toBe(settingsVersionBefore);
+                expect(await executor.execute('settings.set', { anchor: 'usage.coachPreferences',
+                    value: { v: 1, disabledChecks: ['outside_usage'], modelSuggestion: 'off' } }, context)).toMatchObject({ ok: true });
+                expect(raw.usageCoachPreferencesV1).toEqual({ v: 1, disabledChecks: ['outside_usage'], modelSuggestion: 'off' });
+                expect((await suppressions.read()).suppressions).toEqual([otherSuppression]);
                 return;
             }
             const capture = async () => {
@@ -828,9 +1175,8 @@ describe('scoped Account workflow Artifact operations', () => {
         const home = await upsertAndActivateServer({ serverUrl: `https://artifact-retired-${operation}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
-        let retire: Parameters<typeof credentialStorage.subscribeHomeCredentialMutations>[0] | undefined;
-        // Device credential subscription is the retirement boundary; codecs and Account fencing remain real.
-        vi.spyOn(credentialStorage, 'subscribeHomeCredentialMutations').mockImplementation(listener => { retire = listener; return () => {}; });
+        // The device credential notice is the retirement boundary; the fan-out, codecs and Account fencing remain real.
+        const retire = (event: Parameters<typeof credentialStorage.replayHomeCredentialMutation>[0]) => credentialStorage.replayHomeCredentialMutation(event);
         const artifactId = '11111111-1111-4111-8111-111111111111';
         const caller = new AbortController();
         const header = { title: 'Acknowledged', kind: 'home-hub-layout.v1', v: 1 };
@@ -849,7 +1195,7 @@ describe('scoped Account workflow Artifact operations', () => {
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
             if (path === `/v1/artifacts/${artifactId}` && init?.method !== 'POST') return json(before);
             if (init?.method === 'POST' && (path === '/v1/artifacts' || path === `/v1/artifacts/${artifactId}`)) {
-                if (retirement === 'credential') retire?.({ kind: 'credentials_removed', serverId: home.id, serverUrl: home.serverUrl });
+                if (retirement === 'credential') retire({ kind: 'credentials_removed', serverId: home.id, serverUrl: home.serverUrl });
                 else caller.abort();
                 if (operation === 'create') return json({ ...before, header: encodePlainArtifactStoredContent(header),
                     body: encodePlainArtifactStoredContent({ body }), headerVersion: 2, bodyVersion: 2 });
@@ -938,6 +1284,14 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(committed?.id).toBe(artifactId);
             expect(reads).toEqual([]);
             expect(await account.workflowArtifacts.create({ artifactId, header: {}, body: 'workflow body' })).toBe(artifactId);
+            const promptStore = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account);
+            const create = { creationSource: 'request-identity', header: { title: 'Attempted' }, body: 'attempted body' };
+            const first = await promptStore.create!(create);
+            expect(first).toMatchObject({ acknowledgedBody: 'incumbent body', revision: { headerVersion: 3, bodyVersion: 4 } });
+            expect(await promptStore.create!(create)).toEqual(first);
+            const write = JSON.parse(String(runtimeFetch.mock.calls.filter(([, init]) => init?.method === 'POST').at(-1)?.[1]?.body)) as ArtifactCreateRequest;
+            expect(artifactIdScopeMatchesAccountV1({ artifactId: write.id, idScope: write.idScope, accountId: 'artifact-account' })).toBe(true);
+            expect(artifactIdScopeMatchesAccountV1({ artifactId: write.id, idScope: write.idScope, accountId: 'other-account' })).toBe(false);
             expect(reads).toEqual([]);
         } finally { account.dispose(); }
     });
@@ -994,6 +1348,50 @@ describe('scoped Account workflow Artifact operations', () => {
                 .toEqual(['work_board', 'work_board']);
         } finally { account.dispose(); }
     });
+    it.each([false, true])('keeps safe locked Team resources in the public list Action without opening content (lockedOnly=%s)', async lockedOnly => {
+        const home = await upsertAndActivateServer({ serverUrl: `https://locked-team-artifact-list-${lockedOnly}.test`, scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const locked = { id: 'locked-team-artifact', ownerAccountId: 'another-account', access: 'view', encryptionMode: 'e2ee',
+            kind: 'other', kindHint: null, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            publicAudience: 'retained', sharedTeamIds: ['selected-team'], sharedWithTeamScope: 'group',
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
+        const readable: Artifact = { id: 'readable-team-artifact', ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'plain',
+            kind: 'other', kindHint: null, header: encodePlainArtifactStoredContent({ title: 'Readable document' }),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 2, createdAt: 1, updatedAt: 2,
+            publicAudience: 'none', sharedTeamIds: ['selected-team'], sharedWithTeamScope: 'team_and_group' };
+        const listRequests: URL[] = [];
+        runtimeFetch.mockImplementation(async (input: unknown) => {
+            const target = new URL(String(input));
+            if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
+            if (target.pathname === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (target.pathname === '/v1/account/encryption') {
+                // The E2EE receiver has only its sign-in token, with no client encryption material.
+                return json({ mode: lockedOnly ? 'e2ee' : 'plain', updatedAt: 0 });
+            }
+            expect(target.pathname).toBe('/v1/artifacts');
+            listRequests.push(target);
+            return json({ items: lockedOnly ? [locked] : [locked, readable], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } });
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({ artifactAction: createUiArtifactAction(account) })));
+            const caller = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+            const result = await execute('artifact.list', { sharedWithTeamId: 'selected-team', teamResourceKind: 'otherArtifacts', limit: 3 }, caller);
+            const expectedItems = [{ artifactId: locked.id, header: {}, availability: locked.availability, sharedWithTeamScope: 'group' },
+                ...(lockedOnly ? [] : [{ artifactId: readable.id, header: { title: 'Readable document' }, sharedWithTeamScope: 'team_and_group' }])];
+            expect(result).toMatchObject({ ok: true, result: { items: expectedItems } });
+            if (!result.ok) throw new Error(result.error);
+            expect(ArtifactActionOutputSchemasV1['artifact.list'].parse(result.result).items).toHaveLength(expectedItems.length);
+            expect(listRequests).toHaveLength(1);
+            expect(listRequests[0]!.searchParams.get('sharedWithTeamId')).toBe('selected-team');
+            expect(listRequests[0]!.searchParams.get('teamResourceKind')).toBe('otherArtifacts');
+            expect(listRequests[0]!.searchParams.has('includeBody')).toBe(false);
+        } finally { account.dispose(); }
+    });
     it('selects ordinary Artifact lists across structural pages without leaking filters or truncating omitted limits', async () => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://ordinary-artifact-selection.test', scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
@@ -1003,7 +1401,8 @@ describe('scoped Account workflow Artifact operations', () => {
             header: encodePlainArtifactStoredContent({ title, kind }), body: encodePlainArtifactStoredContent({ body: 'retained body' }),
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt, updatedAt,
         });
-        const rows = [...Array.from({ length: 500 }, (_, index) => row(`other-${index}`, 'Other', 'other.v1', 1000 - index)),
+        const internal = Array.from({ length: 495 * 3 }, (_, index) => row(`approval-${index}`, 'Internal', 'approval_request.v1', 3000 - index));
+        const rows = [...internal, ...Array.from({ length: 500 }, (_, index) => row(`other-${index}`, 'Other', 'other.v1', 1000 - index)),
             row('zebra', 'Private zebra', 'published.v1', 2, 6000), row('alpha', 'Private alpha', 'published.v1', 1, 5000)];
         const urls: URL[] = [];
         runtimeFetch.mockImplementation(async (url: unknown) => {
@@ -1035,9 +1434,11 @@ describe('scoped Account workflow Artifact operations', () => {
             const created = await execute('artifact.list', { search: 'PRIVATE', kind: 'published.v1', sort: 'created_desc' }, caller);
             if (!created.ok) throw new Error(created.error);
             expect(ArtifactActionOutputSchemasV1['artifact.list'].parse(created.result).items.map(item => item.artifactId)).toEqual(['zebra', 'alpha']);
+            const beforePublicList = urls.length;
             const complete = await execute('artifact.list', {}, caller);
             if (!complete.ok) throw new Error(complete.error);
-            expect(ArtifactActionOutputSchemasV1['artifact.list'].parse(complete.result).items).toHaveLength(rows.length);
+            expect(ArtifactActionOutputSchemasV1['artifact.list'].parse(complete.result).items).toHaveLength(rows.length - internal.length);
+            expect(urls.length - beforePublicList).toBe(2);
             const structural = await account.workflowArtifacts.list({ limit: 500, includeBody: true });
             expect(structural.items).toHaveLength(500);
             expect(structural.items[0]).toMatchObject({ body: 'retained body' });
@@ -1116,12 +1517,14 @@ describe('scoped Account workflow Artifact operations', () => {
             if (target.pathname === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
             if (target.pathname === '/v2/account/settings') return json({ content: null, version: 0 });
             if (target.pathname === ARTIFACT_UPLOAD_PATH_V1 && init?.method === 'POST') {
-                if (!(init.body instanceof ArrayBuffer)) throw new Error('Expected canonical binary upload');
-                const frame = new Uint8Array(init.body);
+                const body = init.body;
+                const frame = body && typeof body === 'object' && 'uri' in body && typeof body.uri === 'string'
+                    ? await new (await import('expo-file-system')).File(body.uri).bytes()
+                    : new Uint8Array(await new Response(body).arrayBuffer());
                 const metadata = decodeArtifactUploadMetadataV1(frame.subarray(0, frame.indexOf(10)));
                 if (metadata.kind !== 'create') throw new Error('Expected publication create');
                 stored = { id: metadata.artifactId, header: metadata.header, body: metadata.body, dataEncryptionKey: metadata.dataEncryptionKey,
-                    ...artifactKindProjection(metadata.artifactKind),
+                    ...projectArtifactStoredKind(metadata.artifactKind),
                     provenance: metadata.provenance, provenanceDataEncryptionKey: metadata.provenanceDataEncryptionKey,
                     ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: mode, publicAudience: 'none',
                     seq: 1, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1 };
@@ -1129,11 +1532,11 @@ describe('scoped Account workflow Artifact operations', () => {
             }
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
                 const write = JSON.parse(String(init.body)) as ArtifactCreateRequest;
-                stored = { ...write, ...artifactKindProjection(write.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: mode, publicAudience: 'none',
+                stored = { ...write, ...projectArtifactStoredKind(write.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: mode, publicAudience: 'none',
                     seq: 1, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1 };
                 return json(stored);
             }
-            if (target.pathname === '/v1/artifacts') return json(stored ? [stored] : []);
+            if (target.pathname === '/v1/artifacts') return createArtifactListHttpResponse(target, stored ? [stored] : []);
             if (target.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)),
                 id => stored?.id === id ? { artifactId: id, ok: true, artifact: stored, recipientCensus: mode === 'plain' ? null : recipientCensus() }
                     : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false });
@@ -1147,7 +1550,7 @@ describe('scoped Account workflow Artifact operations', () => {
             if (init?.method !== 'POST') return json(stored);
             const write = JSON.parse(String(init.body)) as ArtifactUpdateRequest;
             if (write.expectedHeaderVersion !== stored.headerVersion || write.expectedBodyVersion !== stored.bodyVersion) return json({ success: false, error: 'version-mismatch' });
-            stored = { ...stored, header: write.header!, body: write.body!, ...(write.kind === undefined ? {} : artifactKindProjection(write.kind)),
+            stored = { ...stored, header: write.header!, body: write.body!, ...(write.kind === undefined ? {} : projectArtifactStoredKind(write.kind)),
                 provenance: write.provenance === undefined ? stored.provenance : write.provenance,
                 provenanceDataEncryptionKey: write.provenanceDataEncryptionKey === undefined ? stored.provenanceDataEncryptionKey : write.provenanceDataEncryptionKey,
                 headerVersion: 2, bodyVersion: 2 };
@@ -1159,8 +1562,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 approvalWaivedSurfaces: { 'artifact.update': ['ui'], 'artifact.delete': ['ui'] } });
             const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({
                 artifactAction: createUiArtifactAction(context),
-                isActionApprovalRequired: (id, actionContext, input) => isApprovalRequiredByActionsSettings(id,
-                    actionContext.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 }), actionContext, undefined, undefined, input),
+                readActionsSettings: (actionContext) => actionContext.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 }),
             })));
             const caller = { surface: 'ui' as const, authority: 'present_user' as const,
                 actionCaller: { kind: 'host' as const }, actionsSettings };
@@ -1223,9 +1625,7 @@ describe('scoped Account workflow Artifact operations', () => {
             } });
             const publication = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({ artifactAction: createUiArtifactAction(context, {
                 workspaceDownload: download,
-            }), isActionApprovalRequired: (actionId, actionContext, input) => isApprovalRequiredByActionsSettings(
-                actionId, publicationSettings, actionContext, undefined, undefined, input,
-            ) })));
+            }), readActionsSettings: () => publicationSettings })));
             const publicationCaller = { kind: 'session', sessionId: 'publication-session', starterDepth: 0, turnDepth: 0 } satisfies NonNullable<ActionExecutorContext['actionCaller']>;
             const sessionCaller = { ...caller, serverId: home.id, runtimeAccountId: 'artifact-account',
                 defaultSessionId: 'publication-session', actionCaller: publicationCaller };
@@ -1295,11 +1695,15 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(await openedProvenance()).toEqual({ savedBy: { kind: 'person', accountId: 'artifact-account' }, source: binarySource });
         } finally { context.dispose(); }
     });
-    it('cancels an operation-scoped async Settings transform before its durable write', async () => {
-        const home = await upsertAndActivateServer({ serverUrl: 'https://profile-mutation-cancellation.test', scope: 'tab' });
+    it.each(['transform', 'account-mode'] as const)('cancels running %s acquisition and queued Settings transforms without losing the following captured-context write', async (phase) => {
+        const home = await upsertAndActivateServer({ serverUrl: `https://profile-mutation-cancellation-${phase}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'profile-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
         let raw: Record<string, unknown> = { futureSibling: { retained: true } };
+        const started = createDeferred<void>();
+        const held = createDeferred<void>();
+        let modeSignal: AbortSignal | null | undefined;
+        let holdMode = phase === 'account-mode';
         runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
             const path = new URL(String(url)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return json({});
@@ -1308,7 +1712,16 @@ describe('scoped Account workflow Artifact operations', () => {
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                 declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
-            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption') {
+                if (holdMode) {
+                    holdMode = false;
+                    modeSignal = init?.signal;
+                    started.resolve();
+                    await held.promise;
+                }
+                return json({ mode: 'plain', updatedAt: 0 });
+            }
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v2/account/settings') {
                 if (init?.method === 'POST') {
                     const write = JSON.parse(String(init.body)) as { content: { v: Record<string, unknown> } };
@@ -1320,25 +1733,94 @@ describe('scoped Account workflow Artifact operations', () => {
             return json({ error: 'unexpected' }, 404);
         });
         const context = await captureLazyActionAccountContext(home.id);
+        const followingContext = await captureLazyActionAccountContext(home.id);
         const controller = new AbortController();
-        let began!: () => void;
-        let release!: () => void;
-        const started = new Promise<void>(resolve => { began = resolve; });
-        const held = new Promise<void>(resolve => { release = resolve; });
+        const queuedController = new AbortController();
         try {
             const mutation = context.mutateRawSettings(async current => {
-                began();
-                await held;
+                if (phase === 'transform') {
+                    started.resolve();
+                    await held.promise;
+                }
                 return { ...current, showLineNumbers: false };
             }, { signal: controller.signal });
             const rejected = expect(mutation).rejects.toMatchObject({ name: 'AbortError' });
-            await started;
+            await started.promise;
+            const cancelled = followingContext.mutateRawSettings(current => ({ ...current, crashReportsOptOut: true }), { signal: queuedController.signal });
+            const queuedRejection = expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+            // Reuse the cancelled acquisition's context too: a rejected pending
+            // mode read must not poison its next operation.
+            const following = (phase === 'account-mode' ? context : followingContext)
+                .mutateRawSettings(current => ({ ...current, analyticsOptOut: true }));
+            queuedController.abort();
             controller.abort();
-            release();
+            // A plain tail checks cancellation at entry; release the predecessor's
+            // external preparation before observing queued settlement.
+            held.resolve();
             await rejected;
-            expect(raw).toEqual({ futureSibling: { retained: true } });
+            await queuedRejection;
+            await expect(following).resolves.toMatchObject({ status: 'applied', settingsVersion: 5 });
+            if (phase === 'account-mode') expect(modeSignal?.aborted).toBe(true);
+            expect(raw).toEqual({ futureSibling: { retained: true }, analyticsOptOut: true });
             expect(await context.readRawSettings()).toEqual(raw);
-        } finally { release(); context.dispose(); }
+        } finally { held.resolve(); context.dispose(); followingContext.dispose(); }
+    });
+
+    it('retains an issued Settings receipt before skipping cancelled queued work', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://settings-issued-cancellation.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'profile-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        let raw: Record<string, unknown> = { futureSibling: { retained: true } };
+        let version = 4;
+        const issued = createDeferred<void>();
+        const acknowledgement = createDeferred<void>();
+        const writes: Record<string, unknown>[] = [];
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/account/settings') {
+                if (init?.method !== 'POST') return json({ content: { t: 'plain', v: raw }, version });
+                const write = JSON.parse(String(init.body)) as { content: { v: Record<string, unknown> }; expectedVersion: number };
+                expect(write.expectedVersion).toBe(version);
+                writes.push(write.content.v);
+                if (writes.length === 1) {
+                    issued.resolve();
+                    await acknowledgement.promise;
+                }
+                raw = write.content.v;
+                return json({ success: true, version: ++version });
+            }
+            return json({ error: 'unexpected' }, 404);
+        });
+        const context = await captureLazyActionAccountContext(home.id);
+        const followingContext = await captureLazyActionAccountContext(home.id);
+        const operation = new AbortController();
+        const queued = new AbortController();
+        try {
+            let settled = false;
+            const first = context.mutateRawSettings(current => ({ ...current, showLineNumbers: false }), { signal: operation.signal });
+            const receipt = first.then(result => { settled = true; return result; });
+            await issued.promise;
+            const cancelled = followingContext.mutateRawSettings(current => ({ ...current, crashReportsOptOut: true }), { signal: queued.signal });
+            const rejection = expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+            const following = followingContext.mutateRawSettings(current => ({ ...current, analyticsOptOut: true }));
+            operation.abort();
+            queued.abort();
+            expect(settled).toBe(false);
+            expect(writes).toHaveLength(1);
+            acknowledgement.resolve();
+            await expect(receipt).resolves.toMatchObject({ status: 'applied', settingsVersion: 5 });
+            await rejection;
+            await expect(following).resolves.toMatchObject({ status: 'applied', settingsVersion: 6 });
+            expect(raw).toEqual({ futureSibling: { retained: true }, showLineNumbers: false, analyticsOptOut: true });
+        } finally { acknowledgement.resolve(); context.dispose(); followingContext.dispose(); }
     });
 
     it.each(['operation', 'invocation', 'account'] as const)('preserves an acknowledged Settings effect after %s retirement without publishing into a replacement Account', async (retirement) => {
@@ -1359,6 +1841,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v2/account/settings') {
                 if (init?.method !== 'POST') return json({ content: { t: 'plain', v: raw }, version: 4 });
                 const write = JSON.parse(String(init.body)) as { content: { v: Record<string, unknown> } };
@@ -1380,6 +1863,40 @@ describe('scoped Account workflow Artifact operations', () => {
             await expect(context.mutateRawSettings(current => ({ ...current, showLineNumbers: false }), { signal: operation.signal }))
                 .resolves.toMatchObject({ status: 'applied', settingsVersion: 5 });
             expect(raw).toEqual({ futureSibling: { retained: true }, showLineNumbers: false });
+            expect(storage.getState().settingsScope).toEqual(replacementScope);
+            expect(storage.getState().settingsVersion).toBe(77);
+        } finally { context.dispose(); storage.setState(previous); }
+    });
+
+    it('preserves an acknowledged Coach suppression after its Account retires without publishing into the replacement', async () => {
+        const previous = storage.getState();
+        const home = await upsertAndActivateServer({ serverUrl: 'https://coach-receipt-retirement.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const kv = createAccountKvHttpFixture();
+        const replacementScope = { serverId: home.id, accountId: 'replacement-account' };
+        runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            const url = new URL(String(input));
+            const response = await kv.handleFetch(url, init);
+            if (response) {
+                if (url.pathname !== '/v1/kv' || init?.method !== 'POST') return response;
+                const receipt: unknown = await response.json();
+                // The KV boundary committed; retire the Account before its held acknowledgement is consumed.
+                return Object.assign(json(receipt), { json: async () => {
+                    storage.setState({ settingsScope: replacementScope, settingsVersion: 77 });
+                    await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: 'replacement-account' });
+                    return receipt;
+                } });
+            }
+            if (url.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (url.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            return json({});
+        });
+        const context = await captureLazyActionAccountContext(home.id);
+        try {
+            await expect(createUiCoachSuppressionPort(context).edit({ evidenceKey: 'retired-finding', dismissed: true })).resolves.toBeUndefined();
+            expect(kv.read(USAGE_COACH_SUPPRESSIONS_KV_KEY)).toBeDefined();
+            expect(context.accountLifetime.isCurrent()).toBe(false);
             expect(storage.getState().settingsScope).toEqual(replacementScope);
             expect(storage.getState().settingsVersion).toBe(77);
         } finally { context.dispose(); storage.setState(previous); }
@@ -1444,7 +1961,7 @@ describe('scoped Account workflow Artifact operations', () => {
             if (target.pathname === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
                 const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
-                stored = { ...body, ...artifactKindProjection(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 9 };
+                stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 9 };
                 return json(stored);
             }
             if (target.pathname === '/v1/artifacts') return json(stored ? [stored] : []);
@@ -1463,7 +1980,7 @@ describe('scoped Account workflow Artifact operations', () => {
             const update = JSON.parse(String(init.body)) as ArtifactUpdateRequest;
             if (update.expectedHeaderVersion !== stored.headerVersion || update.expectedBodyVersion !== stored.bodyVersion) return json({ success: false, error: 'version-mismatch' });
             stored = { ...stored, header: update.header!, body: update.body!, provenance: update.provenance,
-                ...(update.kind === undefined ? {} : artifactKindProjection(update.kind)),
+                ...(update.kind === undefined ? {} : projectArtifactStoredKind(update.kind)),
                 ...(update.provenanceDataEncryptionKey === undefined ? {} : { provenanceDataEncryptionKey: update.provenanceDataEncryptionKey }),
                 headerVersion: 2, bodyVersion: 2 };
             return json({ success: true, headerVersion: 2, bodyVersion: 2 });
@@ -1512,6 +2029,211 @@ describe('scoped Account workflow Artifact operations', () => {
             await expect(port.read('locked')).rejects.toMatchObject({ code: mode === 'e2ee' ? 'artifact_content_unavailable' : 'content_unavailable' });
             expect(await port.delete(artifactId)).toEqual({ ok: true });
             expect(await port.read(artifactId)).toBeNull();
+        } finally { context.dispose(); }
+    });
+
+    it('opens every listed legacy Workflow body of a page in one batch read, not one read per row', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://workflow-legacy-bodies.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') });
+        const rows = new Map<string, Artifact>();
+        const requests: string[] = [];
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const target = new URL(String(url));
+            if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
+            if (target.pathname === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (target.pathname === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            requests.push(`${init?.method ?? 'GET'} ${target.pathname}`);
+            if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const row: Artifact = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'e2ee',
+                    publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 10 + rows.size };
+                rows.set(row.id, row);
+                return json(row);
+            }
+            if (target.pathname === '/v1/artifacts') return createArtifactListHttpResponse(target, [...rows.values()]);
+            if (target.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), id => {
+                const row = rows.get(id);
+                return row ? { artifactId: id, ok: true, artifact: row, recipientCensus: { artifactId: id, ownerAccountId: row.ownerAccountId,
+                    access: row.access, encryptionMode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey,
+                    callerDataEncryptionKey: row.dataEncryptionKey, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey,
+                    callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey, recipients: [] } }
+                    : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+            });
+            const row = rows.get(target.pathname.slice('/v1/artifacts/'.length));
+            return row ? json(row) : json({ error: 'missing' }, 404);
+        });
+        const context = await captureLazyActionAccountContext(home.id);
+        try {
+            const body = JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1,
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+            } });
+            const ids = [1, 2, 3].map(index => `1111111${index}-1111-4111-8111-111111111111`);
+            for (const artifactId of ids) {
+                await context.workflowArtifacts.create({ artifactId, body,
+                    header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: artifactId } } });
+            }
+            // Headers written before `previewSteps` (0.2-era data) carry no step labels, so listing opens their bodies.
+            const encryption = (await context.resolveAccountEncryption()).encryption!;
+            for (const row of rows.values()) {
+                const cipher = new ArtifactEncryption((await encryption.decryptEncryptionKey(row.dataEncryptionKey))!);
+                const { previewSteps: _previewSteps, ...legacyHeader } = (await cipher.decryptHeaderRaw(row.header))!;
+                rows.set(row.id, { ...row, header: await cipher.encryptHeader(legacyHeader) });
+            }
+            const { createWorkflowDefinitionActions } = await import('@happier-dev/protocol/actions');
+            const definitions = createWorkflowDefinitionActions({ artifactStore: context.workflowArtifacts,
+                encodeListCursor: context.encodeArtifactListCursor, assertDefinitionWriteAllowed: () => {},
+                readWorkflowTriggerSummaries: async () => new Map() });
+            requests.length = 0;
+            const listed = await definitions.list({});
+            expect(listed.definitions.map(row => [row.definitionId, row.stepCount]).sort()).toEqual(ids.map(id => [id, 1]));
+            expect(requests.filter(request => request === 'POST /v1/artifacts/read' || /^GET \/v1\/artifacts\/[^/]+$/.test(request))).toEqual(['POST /v1/artifacts/read']);
+        } finally { context.dispose(); }
+    });
+
+    it('batches loadAiLaunchProfileArtifacts reads through workflowArtifacts.readMany into one POST /v1/artifacts/read', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://profile-catalog-batch-read.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(new Uint8Array(32).fill(26), 'base64url') });
+        const rows = new Map<string, Artifact>();
+        const readBatchBodies: Array<{ artifactIds?: string[] }> = [];
+        const singleGetRequests: string[] = [];
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const target = new URL(String(url));
+            if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
+            if (target.pathname === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (target.pathname === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const row: Artifact = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'e2ee',
+                    publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 10 + rows.size };
+                rows.set(row.id, row);
+                return json(row);
+            }
+            if (target.pathname === '/v1/artifacts') return createArtifactListHttpResponse(target, [...rows.values()]);
+            if (target.pathname === '/v1/artifacts/read') {
+                const parsed = JSON.parse(String(init?.body)) as { artifactIds?: string[] };
+                readBatchBodies.push(parsed);
+                return createArtifactReadBatchHttpResponse(parsed, id => {
+                    const row = rows.get(id);
+                    return row ? { artifactId: id, ok: true, artifact: row, recipientCensus: { artifactId: id, ownerAccountId: row.ownerAccountId,
+                        access: row.access, encryptionMode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey,
+                        callerDataEncryptionKey: row.dataEncryptionKey, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey,
+                        callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey, recipients: [] } }
+                        : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+                });
+            }
+            if (/^\/v1\/artifacts\/[^/]+$/.test(target.pathname)) {
+                singleGetRequests.push(target.pathname);
+                const row = rows.get(target.pathname.slice('/v1/artifacts/'.length));
+                return row ? json(row) : json({ error: 'missing' }, 404);
+            }
+            throw new Error(`Unexpected route ${target.pathname}`);
+        });
+        const context = await captureLazyActionAccountContext(home.id);
+        try {
+            const ids = [1, 2, 3, 4, 5].map(index => `2222222${index}-2222-4222-8222-222222222222`);
+            for (const artifactId of ids) {
+                await context.workflowArtifacts.create({
+                    artifactId,
+                    header: { kind: 'launch-profile.v1', title: `Profile ${artifactId}` },
+                    body: JSON.stringify({ id: artifactId, name: `Profile ${artifactId}` }),
+                });
+            }
+            const { loadAiLaunchProfileArtifacts } = await import('@happier-dev/protocol/profiles/read');
+            const rawProfiles = ids.map((artifactId, index) => ({
+                v: 1,
+                id: `profile-${index + 1}`,
+                enabled: true,
+                promptStack: [],
+                secretBindings: {},
+                definition: { kind: 'artifact', artifactId },
+            }));
+            const readSpy = vi.spyOn(context.workflowArtifacts, 'read');
+            readBatchBodies.length = 0;
+            singleGetRequests.length = 0;
+            const loaded = await loadAiLaunchProfileArtifacts(rawProfiles, context.workflowArtifacts);
+            expect(loaded.size).toBe(5);
+            for (const id of ids) {
+                expect(loaded.get(id)?.artifactId).toBe(id);
+            }
+            expect(readSpy).toHaveBeenCalledTimes(0);
+            expect(singleGetRequests).toEqual([]);
+            expect(readBatchBodies).toHaveLength(1);
+            expect([...(readBatchBodies[0]?.artifactIds ?? [])].sort()).toEqual([...ids].sort());
+        } finally { context.dispose(); }
+    });
+
+    it('preserves per-row 403 typed rejection from workflowArtifacts.readMany in definitions.list instead of collapsing to not_found', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://workflow-legacy-403.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(new Uint8Array(32).fill(27), 'base64url') });
+        const rows = new Map<string, Artifact>();
+        const deniedId = '33333332-3333-4333-8333-333333333333';
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const target = new URL(String(url));
+            if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
+            if (target.pathname === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (target.pathname === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const row: Artifact = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'e2ee',
+                    publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 10 + rows.size };
+                rows.set(row.id, row);
+                return json(row);
+            }
+            if (target.pathname === '/v1/artifacts') return createArtifactListHttpResponse(target, [...rows.values()]);
+            if (target.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), id => {
+                if (id === deniedId) {
+                    return { artifactId: id, ok: false, error: 'artifact_access_forbidden', status: 403, retryable: false };
+                }
+                const row = rows.get(id);
+                return row ? { artifactId: id, ok: true, artifact: row, recipientCensus: { artifactId: id, ownerAccountId: row.ownerAccountId,
+                    access: row.access, encryptionMode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey,
+                    callerDataEncryptionKey: row.dataEncryptionKey, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey,
+                    callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey, recipients: [] } }
+                    : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+            });
+            throw new Error(`Unexpected route ${target.pathname}`);
+        });
+        const context = await captureLazyActionAccountContext(home.id);
+        try {
+            const body = JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1,
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+            } });
+            const ids = ['33333331-3333-4333-8333-333333333333', deniedId];
+            for (const artifactId of ids) {
+                await context.workflowArtifacts.create({ artifactId, body,
+                    header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: artifactId } } });
+            }
+            const encryption = (await context.resolveAccountEncryption()).encryption!;
+            for (const row of rows.values()) {
+                const cipher = new ArtifactEncryption((await encryption.decryptEncryptionKey(row.dataEncryptionKey))!);
+                const { previewSteps: _previewSteps, ...legacyHeader } = (await cipher.decryptHeaderRaw(row.header))!;
+                rows.set(row.id, { ...row, header: await cipher.encryptHeader(legacyHeader) });
+            }
+            const { createWorkflowDefinitionActions } = await import('@happier-dev/protocol/actions');
+            const definitions = createWorkflowDefinitionActions({ artifactStore: context.workflowArtifacts,
+                encodeListCursor: context.encodeArtifactListCursor, assertDefinitionWriteAllowed: () => {},
+                readWorkflowTriggerSummaries: async () => new Map() });
+            await expect(definitions.list({})).rejects.toMatchObject({
+                code: 'artifact_access_forbidden',
+                status: 403,
+            });
         } finally { context.dispose(); }
     });
 });

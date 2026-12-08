@@ -2,6 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 
 export type AppBootReadyState = Readonly<{
     credentials: AuthCredentials | null;
+    authenticatedDisplay?: true;
 }>;
 
 export type AppBootPhase = 'session-drafts' | 'credentials' | 'crypto' | 'translations' | 'ready';
@@ -15,16 +16,16 @@ export function reportDesktopAppBootPhase(phase: AppBootPhase): void {
 }
 
 export type AppBootSequence = Readonly<{
-    context?: 'app' | 'embed';
+    context?: 'app' | 'embed' | 'presenter' | 'demo';
     loadFonts: () => Promise<unknown>;
     sodiumReady: PromiseLike<unknown>;
     resolveCredentials: () => Promise<AuthCredentials | null>;
     /**
      * Retires plaintext warm-cache bytes older builds left behind and resolves the cache's at-rest
-     * key in the background. Sync restore reads any cache already available synchronously;
-     * unresolved preparation takes the cache owner's cold path and never gates rendering.
+     * key. Returning native launches wait before synchronous hydration can read the cache.
      */
     prepareWarmCache: () => Promise<unknown>;
+    waitForWarmCache?: boolean;
     /** Authoritative user input must be loaded before any synchronous reader can mount. */
     prepareSessionDrafts: () => Promise<void>;
     /** Loads the selected locale and English fallback after local Account settings are restored. */
@@ -38,6 +39,7 @@ export type AppBootSequence = Readonly<{
      * which first paint never waits for.
      */
     restoreSync: ((credentials: AuthCredentials) => Promise<unknown>) | null;
+    onAuthResolved?: (accountRestored: boolean) => void;
     onReady: (state: AppBootReadyState) => void;
     onPhase?: (phase: AppBootPhase) => void;
 }>;
@@ -59,7 +61,9 @@ function start<T>(operation: () => Promise<T>): Promise<T> {
 function startSyncRestore(sequence: AppBootSequence, credentials: AuthCredentials): void {
     if (!sequence.restoreSync) return;
     start(() => sequence.restoreSync!(credentials)).catch((error: unknown) => {
-        console.error('Failed to restore sync during init, continuing startup:', error);
+        // A developer diagnostic: startup continues and sync recovers through its own owner. Expo turns console.error
+        // into a raw on-screen toast, which is never a person's error state (the fireAndForget rule).
+        console.info('Failed to restore sync during init, continuing startup:', error);
     });
 }
 
@@ -70,10 +74,9 @@ function startSyncRestore(sequence: AppBootSequence, credentials: AuthCredential
  * first paint: the platform fallback is usable while registration continues. Account authority
  * comes from the credential read, never from how long the read takes.
  *
- * Restore's local phase publishes whatever warm cache is already available synchronously. An
- * unresolved cache key means a cold restore; its eventual completion enables future cache use,
- * never another restore of this boot's Account. The transport phase (an Iroh carrier, the socket,
- * bootstrap) is also background work: an unreachable Home must not hold the splash. The connection
+ * Native returning boots settle cache preparation in parallel with credentials before the
+ * synchronous local restore reads the encrypted cache. A failed preparation allows a cold boot.
+ * The transport phase (an Iroh carrier, the socket, bootstrap) stays in the background. The connection
  * owner serializes any switch or retry behind that phase.
  */
 export async function runAppBootSequence(sequence: AppBootSequence): Promise<void> {
@@ -96,21 +99,27 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
         sequence.onReady({ credentials: null });
         return;
     }
-    const credentialsResolved: Promise<CredentialOutcome> = start(sequence.resolveCredentials).then(
-        (credentials) => ({ credentials }),
-        (error: unknown) => {
-            console.error('Failed to resolve credentials during init, continuing startup:', error);
-            // A rejected read is a definitive answer for this boot.
-            return { credentials: null };
-        },
-    );
-    void start(sequence.prepareWarmCache).then(
-        () => {},
-        (error: unknown) => {
-            // No key means a cold boot, which the cache is designed to survive.
-            console.error('Failed to prepare the warm cache key during init, continuing startup:', error);
-        },
-    );
+    // Thin desktop presenters dispatch Account work to the main realm. Reading its
+    // credential here enters the Home mutation lock and can prevent the presenter
+    // from mounting while another realm holds that lock.
+    const credentialsResolved: Promise<CredentialOutcome> = (sequence.context === 'presenter' || sequence.context === 'demo')
+        ? Promise.resolve({ credentials: null })
+        : start(sequence.resolveCredentials).then(
+            (credentials) => ({ credentials }),
+            (error: unknown) => {
+                console.error('Failed to resolve credentials during init, continuing startup:', error);
+                // A rejected read is a definitive answer for this boot.
+                return { credentials: null };
+            },
+        ).then(outcome => {
+            sequence.onAuthResolved?.(outcome.credentials !== null);
+            return outcome;
+        });
+    const warmCachePrepared = sequence.context !== 'presenter' && sequence.context !== 'demo'
+        ? start(sequence.prepareWarmCache).catch(() => {
+            console.info('[warm-cache] Preparation failed; continuing with a cold restore.');
+        })
+        : undefined;
     const sodiumReady = Promise.resolve(sequence.sodiumReady).catch((error: unknown) => {
         sequence.onPhase?.('crypto');
         throw error;
@@ -128,10 +137,13 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
     sequence.onPhase?.('crypto');
 
     if (initialCredentials) {
+        if (sequence.waitForWarmCache) await warmCachePrepared;
         startSyncRestore(sequence, initialCredentials);
     }
     sequence.onPhase?.('translations');
     await start(sequence.prepareTranslations);
     sequence.onPhase?.('ready');
-    sequence.onReady({ credentials: initialCredentials });
+    sequence.onReady(sequence.context === 'demo'
+        ? { credentials: null, authenticatedDisplay: true }
+        : { credentials: initialCredentials });
 }

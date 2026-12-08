@@ -60,6 +60,8 @@ describe('core e2e: e2ee direct share requires encryptedDataKey', () => {
     const ownerProjection = createSessionOwnerMetadataV1({ metadata });
     if (!ownerProjection.ok) throw new Error('Unsupported owner metadata fixture');
     const sealFor = (accountMachineKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionKey,
       recipientPublicKey: deriveBoxPublicKeyFromSeed(accountMachineKey),
       randomBytes,

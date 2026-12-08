@@ -1,24 +1,30 @@
 import {
   normalizeGithubAutomationEvent,
+  GithubPullRequestLifecycleV1Schema,
+  GithubPullRequestLifecycleActionV1Schema,
+  type GithubPullRequestLifecycleV1,
   type GithubAutomationEventFactsV1,
   type GithubAutomationEventPayloadV1,
   type GithubAutomationEventRefV1,
 } from '../githubAutomationEvents.js';
+import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
+import { readGithubRepositoryRouteFromApiUrl } from '../triage/mapping/entry.js';
+import { readGithubEventLabelName, readGithubWorkItemEventMetadata } from './githubWorkItemEventMetadata.js';
+import { githubIssueCommentOccurrenceId } from './githubIssueCommentIngress.js';
 
-export type GithubActorV1 = Readonly<{
-  id: string;
-  login: string;
-  /** Only an attributable GitHub User is authoritative for Channels input. */
-  kind: 'human' | 'bot' | 'unsupported';
-}>;
+/** Only an attributable GitHub User is authoritative for Channels input. */
+export type GithubActorV1 = GithubPullRequestLifecycleV1['author'];
 
 export type GithubIssueCommentWebhookObservationV1 = Readonly<{
   occurrenceKey: string;
   repositoryId: string;
   repositoryNameWithOwner: string;
+  installationId: string | null;
   endpointKind: 'issue' | 'pullRequest';
   audience: 'shared';
   issueNumber: number;
+  issueId: string;
+  issueTitle?: string;
   commentId: string;
   body: string;
   addressingEvidence: 'none';
@@ -42,6 +48,16 @@ export type GithubNormalizedWebhookDeliveryV1 = Readonly<{
   eventType: string;
   comment: GithubIssueCommentWebhookObservationV1 | null;
   automationEvent: GithubAutomationWebhookObservationV1 | null;
+  /** All semantic projections of the delivery, including the retained legacy refs. */
+  automationEvents: readonly GithubAutomationWebhookObservationV1[];
+  deploymentRun?: GithubDeploymentWebhookRunV1;
+}>;
+
+/** A signed delivery is a wake, never authority that a review resolved. */
+export type GithubDeploymentWebhookRunV1 = Readonly<{
+  repositoryId: string;
+  repositoryNameWithOwner: string;
+  runId: string;
 }>;
 
 export type GithubWebhookJsonParser = (rawBody: Uint8Array) => unknown;
@@ -134,12 +150,15 @@ function normalizeIssueComment(payload: JsonObject): GithubIssueCommentWebhookOb
   const createdAtMs = readTimestamp(comment, 'created_at');
   const updatedAtMs = readTimestamp(comment, 'updated_at');
   return Object.freeze({
-    occurrenceKey: `github:repository:${repository.id}:issue-comment:${commentId}`,
+    occurrenceKey: githubIssueCommentOccurrenceId(repository.id, commentId),
     repositoryId: repository.id,
     repositoryNameWithOwner: repository.nameWithOwner,
+    installationId: isObject(payload.installation) ? String(readPositiveInteger(payload.installation, 'id')) : null,
     endpointKind: isObject(issue.pull_request) ? 'pullRequest' : 'issue',
     audience: 'shared',
     issueNumber: readPositiveInteger(issue, 'number'),
+    issueId: String(readPositiveInteger(issue, 'id')),
+    ...(typeof issue.title === 'string' && issue.title.trim() ? { issueTitle: issue.title.trim() } : {}),
     commentId,
     body: readString(comment, 'body', true),
     // The signed payload authenticates delivery, not rendered @name text as
@@ -157,6 +176,70 @@ function eventRepository(repository: Readonly<{ id: string; nameWithOwner: strin
   return Object.freeze({
     repositoryId: repository.id,
     nameWithOwner: repository.nameWithOwner,
+  });
+}
+
+function readPullRequestAuthorAssociation(value: unknown): GithubPullRequestLifecycleV1['authorAssociation'] {
+  switch (value) {
+    case 'OWNER':
+    case 'MEMBER':
+    case 'COLLABORATOR': return 'internal';
+    case 'CONTRIBUTOR':
+    case 'FIRST_TIMER':
+    case 'FIRST_TIME_CONTRIBUTOR':
+    case 'NONE': return 'external';
+    default: return 'unknown';
+  }
+}
+
+/** Events omit webhook repository names and PR users; their source supplies those facts. */
+export function normalizeGithubPullRequestLifecycle(
+  value: unknown,
+  action: unknown,
+  repositoryEventContext?: Readonly<{
+    repository: Readonly<{ repositoryId: string; nameWithOwner: string }>;
+    actor: unknown;
+  }>,
+): GithubPullRequestLifecycleV1 | null {
+  const parsedAction = GithubPullRequestLifecycleActionV1Schema.safeParse(action);
+  if (!parsedAction.success) return null;
+  const pullRequest = readObject(value, 'pull_request');
+  const head = readObject(pullRequest.head, 'pull_request.head');
+  const base = readObject(pullRequest.base, 'pull_request.base');
+  const identity = (value: unknown) => {
+    const repository = readObject(value, 'repository');
+    let nameWithOwner: string;
+    if (repositoryEventContext !== undefined && repository.full_name === undefined) {
+      const id = String(readPositiveInteger(repository, 'id'));
+      if (id === repositoryEventContext.repository.repositoryId) {
+        nameWithOwner = repositoryEventContext.repository.nameWithOwner;
+      } else {
+        const route = readGithubRepositoryRouteFromApiUrl(repository.url);
+        if (route === null) throw new GithubWebhookPayloadError('GitHub repository Event lacks its repository API URL');
+        nameWithOwner = `${route.owner}/${route.name}`;
+      }
+    } else {
+      nameWithOwner = readRepository(repository).nameWithOwner;
+    }
+    return normalizeScmHostingRepositoryIdentity({
+      kind: 'github', deployment: 'https://github.com', repository: nameWithOwner,
+    });
+  };
+  return GithubPullRequestLifecycleV1Schema.parse({
+    id: String(readPositiveInteger(pullRequest, 'id')),
+    number: readPositiveInteger(pullRequest, 'number'),
+    action: parsedAction.data === 'closed' && pullRequest.merged === true ? 'merged' : parsedAction.data,
+    headSha: readString(head, 'sha'),
+    headRef: readString(head, 'ref'),
+    baseRef: readString(base, 'ref'),
+    ...(typeof pullRequest.draft === 'boolean' ? { draft: pullRequest.draft } : {}),
+    ...(typeof pullRequest.title === 'string' && pullRequest.title.trim() ? { title: pullRequest.title } : {}),
+    ...readGithubWorkItemEventMetadata(pullRequest),
+    baseRepository: identity(base.repo),
+    headRepository: head.repo === null ? null : identity(head.repo),
+    author: readActor(pullRequest.user === undefined && repositoryEventContext !== undefined
+      ? repositoryEventContext.actor : pullRequest.user, 'pull_request.user'),
+    authorAssociation: readPullRequestAuthorAssociation(pullRequest.author_association),
   });
 }
 
@@ -207,18 +290,18 @@ function normalizeAutomationEvent(
     });
   }
   if (eventType === 'issues') {
-    if (payload.action !== 'opened') return null;
-    const issue = readObject(payload.issue, 'issue');
-    const occurredAtMs = readTimestamp(issue, 'created_at');
-    const facts = Object.freeze({
-      kind: 'issueOpened',
-      repository: repositoryPayload,
-      issue: Object.freeze({
-        id: String(readPositiveInteger(issue, 'id')),
-        number: readPositiveInteger(issue, 'number'),
-        title: readString(issue, 'title', true),
-      }),
-    }) satisfies GithubAutomationEventFactsV1;
+    if (payload.action !== 'opened' && payload.action !== 'labeled') return null;
+    const rawIssue = readObject(payload.issue, 'issue');
+    const issue = Object.freeze({
+      id: String(readPositiveInteger(rawIssue, 'id')),
+      number: readPositiveInteger(rawIssue, 'number'),
+      title: readString(rawIssue, 'title', true),
+      ...readGithubWorkItemEventMetadata(rawIssue),
+    });
+    const occurredAtMs = readTimestamp(rawIssue, payload.action === 'opened' ? 'created_at' : 'updated_at');
+    const facts: GithubAutomationEventFactsV1 = payload.action === 'opened'
+      ? { kind: 'issueOpened', repository: repositoryPayload, issue }
+      : { kind: 'issueLabeled', repository: repositoryPayload, issue, label: readGithubEventLabelName(payload.label) };
     return createAutomationWebhookObservation({
       repository,
       providerDeliveryId,
@@ -235,6 +318,7 @@ function normalizeAutomationEvent(
   const commonPullRequest = {
     id: String(readPositiveInteger(pullRequest, 'id')),
     number: readPositiveInteger(pullRequest, 'number'),
+    ...readGithubWorkItemEventMetadata(pullRequest),
   } as const;
   const facts: GithubAutomationEventFactsV1 = payload.action === 'opened'
     ? Object.freeze({
@@ -293,17 +377,41 @@ export function normalizeGithubWebhookDelivery(input: Readonly<{
     );
   }
   const payload = readObject(parsed, 'payload');
+  const automationEvent = normalizeAutomationEvent(payload, input.eventType, input.providerDeliveryId, input.receivedAtMs);
+  const automationEvents = automationEvent === null ? [] : [automationEvent];
+  if (input.eventType === 'pull_request') {
+    const pullRequest = normalizeGithubPullRequestLifecycle(payload.pull_request, payload.action);
+    if (pullRequest !== null) {
+      const rawPullRequest = readObject(payload.pull_request, 'pull_request');
+      const repository = readRepository(payload.repository);
+      const timestampField = pullRequest.action === 'opened' ? 'created_at'
+        : pullRequest.action === 'merged' ? 'merged_at'
+          : pullRequest.action === 'closed' ? 'closed_at' : 'updated_at';
+      automationEvents.push(createAutomationWebhookObservation({ repository, providerDeliveryId: input.providerDeliveryId,
+        occurredAtMs: readTimestamp(rawPullRequest, timestampField),
+        facts: { kind: 'pullRequestLifecycle', repository: eventRepository(repository), pullRequest },
+      }));
+    }
+  }
+  let deploymentRun: GithubDeploymentWebhookRunV1 | undefined;
+  if ((input.eventType === 'deployment_review' && ['requested', 'approved', 'rejected'].includes(String(payload.action)))
+    || (input.eventType === 'workflow_run' && ['requested', 'in_progress', 'completed'].includes(String(payload.action)))) {
+    // GitHub's deployment_review contract explicitly permits a null run.
+    if (payload.workflow_run !== null) {
+      const repository = readRepository(payload.repository);
+      const run = readObject(payload.workflow_run, 'workflow_run');
+      deploymentRun = Object.freeze({ repositoryId: repository.id, repositoryNameWithOwner: repository.nameWithOwner,
+        runId: String(readPositiveInteger(run, 'id')) });
+    }
+  }
   return Object.freeze({
     providerDeliveryId: input.providerDeliveryId,
     eventType: input.eventType,
+    ...(deploymentRun === undefined ? {} : { deploymentRun }),
     comment: input.eventType === 'issue_comment' && input.consumesIssueComments !== false
       ? normalizeIssueComment(payload)
       : null,
-    automationEvent: normalizeAutomationEvent(
-      payload,
-      input.eventType,
-      input.providerDeliveryId,
-      input.receivedAtMs,
-    ),
+    automationEvent,
+    automationEvents: Object.freeze(automationEvents),
   });
 }

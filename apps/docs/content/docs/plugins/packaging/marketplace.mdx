@@ -1,17 +1,15 @@
 ---
 title: Marketplace distribution
-description: How marketplace sources recommend npm plugin packages, and what they never decide.
+description: Browse npm releases and Git plugin pointers from your Account's marketplace sources.
 ---
 
-Marketplace distribution uses the same manifest-first and trust-first model as
-local plugins. A marketplace source is a discovery index over npm artifacts —
-not an artifact registry, certification authority, or signing infrastructure
-of its own. It recommends exact npm packages; the registry artifact remains
-the thing that is downloaded, reviewed, and trusted.
+Marketplace sources help you discover npm releases and Git repositories.
+Happier downloads the selected content on your installation machine and
+evaluates it through the same manifest and installation path as local plugins.
 
 ## What a source is and does
 
-Every listing pins an exact npm package, version, registry origin, and SRI
+Every npm listing pins an exact package, version, registry origin, and SRI
 integrity value, and installing it fetches exactly that artifact. Happier
 ships no publisher PKI, certification, review-receipt, or global revocation
 network behind a listing. Curation shapes what you discover and
@@ -30,20 +28,109 @@ In **0.3 development source**, plugin discovery uses the Account's registry
 sources. Public catalog and npm listings are fetched directly by the client;
 choosing an installation machine is not a prerequisite for browsing. Exact
 installation review, npm credential profiles and installation still belong to
-the chosen machine. Three source paths feed that discovery:
+the chosen machine. Discovery uses these sources.
 
 - **Happier curated** — the configured Happier catalog, with reviewed
   recommendation and provenance but no automatic execution trust.
 - **Community npm** — built in: keyword discovery over the public npm registry.
+- **Claude, Codex, and Cursor** — vendor catalogs that point to a Git repository
+  and, when needed, a directory within it. Browse reads the catalog. Install
+  and Update read the selected catalog entry and follow its ref or commit.
+  Relative entries use the catalog repository's ref. An entry with no ref uses
+  the default branch. The installed commit is shown as provenance. Listings
+  can carry catalog-declared publishers, categories, component counts,
+  omissions, and suggested automation drafts. Package contents and actual
+  import results are available at installation review.
 - **User catalogs** — catalog documents you add with `hdev registries add`.
-  Each entry points at an npm artifact. Sources can be enabled or disabled for
-  the Account; built-in sources cannot be removed.
+  You can add an npm index or a catalog in the vendor marketplace format.
+  Source settings let you enable or disable each catalog for your Account.
+
+In 0.3 development source, Browse uses published summary facts and reads the
+full listing when you select it. npm listing links keep the source, item
+identity and reviewed version together. Git catalog links use the source and
+item identity. For npm, the native identity is the
+package name. An older npm link containing only a plugin ID offers Browse in
+that source so you can find the listing; Happier does not guess a package name
+or silently choose a newer version.
+
+Plugin-owned catalog views can use the generated Action result types to show
+these facts without loading every full listing:
+
+```ts
+import type { RegistriesActionResultById } from '@happier-dev/plugin-sdk/actions';
+
+type Summary = RegistriesActionResultById['registries.items.list']['pages'][number]['items'][number];
+
+function pluginPreview(summary: Summary) {
+  return {
+    title: summary.title,
+    publisher: summary.pluginListing?.publisher.displayName ?? summary.publisher?.name,
+    categories: summary.pluginListing?.categories ?? summary.vendorPlugin?.categories,
+    pointer: summary.version || summary.pluginGit ? {
+      sourceId: summary.sourceId,
+      itemId: summary.itemId,
+      ...(summary.version ? { version: summary.version } : {}),
+    } : null,
+  };
+}
+```
+
+Use the selected row's pointer with `registries.items.read { kind: 'plugin',
+...pointer }` when its details are needed. Missing optional summary facts stay
+unknown until that read. Installation goes through the ordinary
+`plugins.install` Action.
+
+### Declare vendor listing facts
+
+In 0.3 development source, add these facts to the entry in `marketplace.json`.
+Happier reads the same entry in Browse and on the listing page. `author.name`
+is the publisher label. `extensions["dev.happier"]` can declare `categories`,
+`contentCounts`, `notImported`, and `suggestedAutomations`.
+
+```json
+{
+  "name": "review-kit",
+  "source": { "source": "github", "repo": "example/review-kit", "ref": "v1.2.0" },
+  "author": { "name": "Example" },
+  "extensions": {
+    "dev.happier": {
+      "categories": ["Review"],
+      "contentCounts": { "skills": 2, "commands": 1, "agents": 0, "mcpServers": 1 },
+      "notImported": { "hooks": 1, "other": ["lspServers"] },
+      "suggestedAutomations": [
+        {
+          "id": "review-changes",
+          "title": "Review changes",
+          "definition": {
+            "version": 1,
+            "inputs": [],
+            "defaults": {},
+            "blocks": [
+              {
+                "kind": "step",
+                "id": "review",
+                "document": { "text": "Review changes", "references": [], "attachments": [] },
+                "input": [],
+                "result": { "kind": "text" }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+Suggestions use the existing [Workflow contribution definition](/plugins/manifest/contributions#workflow-definitions).
+Listing counts and omissions describe what the catalog declares. The install
+review shows what Happier actually imports from the resolved commit.
 
 ## Curated catalog availability
 
-Development builds now produce a strict static snapshot for
-`https://marketplace.happier.dev/catalog.json`, but that hostname is not live
-yet and the snapshot contains no plugin listings. Happier's first-party plugin
+The strict static snapshot is served at
+`https://marketplace.happier.dev/catalog.json` together with the 0.3 preview
+site on `next.happier.dev`. The snapshot contains no plugin listings yet. Happier's first-party plugin
 packages are bundled privately; they are not public npm coordinates that the
 marketplace can install.
 
@@ -51,9 +138,13 @@ The first curated listing requires an approved review and a public, exact npm
 release whose integrity and plugin metadata can be verified. Curation records
 recommendation and provenance; it never makes a plugin trusted automatically.
 Community npm discovery and user-added catalogs remain available independently
-of curated content. A production website promotion will require the catalog
-hostname to resolve and will compare the served bytes with the release
-candidate before the deployment succeeds.
+of curated content. The pre-release `next` website promotion will serve the
+catalog alongside `next.happier.dev`, leaving the stable website unchanged.
+Both `next` and production promotions require the catalog hostname to resolve
+and compare the served bytes with the release candidate before succeeding.
+At 0.3 launch, the catalog route must be removed from the next Worker before
+it is assigned to the production Worker. The catalog hostname requires a
+proxied DNS record; the next website's custom domain creates its own record.
 
 ## Requirements
 
@@ -108,16 +199,30 @@ policy; see [Review a pending change](/plugins/packaging/authoring-cli#review-a-
 
 ## First install and update authority
 
-Community npm listings and the marketplace sources you add are unreviewed,
-and every first install — from any source, including the curated catalog —
-reaches one concise trusted-code and declared-authority decision from
-[Install and trust](/plugins/packaging/install-trust). Exact package, version,
-registry origin, integrity, manifest digest, and compatibility remain technical
-admission checks under Details rather than separate approvals. An
-authority-neutral update does not prompt; an update that widens authority shows
-only that delta. A curated listing the publisher withdraws cannot be newly
-installed, but withdrawal is a discovery fact: installed plugins keep working
-and keep updating under their own policy.
+Community npm listings and the marketplace sources you add are unreviewed.
+In 0.3 development, pressing **Install & Trust** authorizes the listing on the
+selected machines. For npm installs, Happier validates the package, version,
+registry origin, integrity, manifest digest, and compatibility before activation.
+For Git listings, Happier records the commit it installs. An update that widens
+authority shows what changed. An authority-neutral update follows the installed
+plugin's update policy. See [Install and trust](/plugins/packaging/install-trust).
+Installed plugins keep working and updating under their own policy when a
+publisher withdraws a curated listing. New installs of that listing stop.
+
+In **0.3 development source**, the installed plugins collection also lets you
+select several added plugins and choose **Update** or **Uninstall**. Choose
+the machine first. Uninstall confirms the selected count, then each plugin
+uses its normal review, including any managed resources it owns. Reviews run
+one at a time. Each plugin shows its own outcome; unsuccessful plugins stay
+selected so you can review the cause and retry. Plugins included with Happier
+and observed installations managed by another integration cannot be selected
+for these operations. Update is available when every selected plugin is trusted
+and can be updated through Happier.
+
+In 0.3 development source, open a plugin listing and select a suggested
+automation to start an unsaved draft in the Workflow Sentence editor. Review
+and edit the draft there. Saving and enabling an automation are separate
+choices in the Workflow editor.
 
 ## Private and custom registries
 

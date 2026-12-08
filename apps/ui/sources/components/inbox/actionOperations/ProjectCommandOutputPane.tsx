@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { WorkspaceEmbeddedTerminalPane } from '@/components/projects/panes/details/views/WorkspaceEmbeddedTerminalPane';
@@ -35,12 +35,14 @@ export const ProjectCommandOutputPane = React.memo(
       presentation?: 'inline' | 'page';
       /** Opt in only when the caller already renders the run's exit outcome. */
       ownerStatesExit?: boolean;
+      emptyOutput?: React.ReactNode;
       onOpenDetail?: () => void;
       /** Opens this output as its host's bottom terminal tab (desktop); preferred over the detail. */
       onOpenInTerminal?: () => void;
+      /** One reviewed step's own retained terminal (a Machine Setup row), instead of the operation's latest. */
+      terminalId?: string;
     }>,
   ) {
-    const { theme } = useUnistyles();
     const execute = React.useMemo(() => createFrontDoorActionExecute(), []);
     const [copying, setCopying] = React.useState(false);
     const copy = async () => {
@@ -65,7 +67,11 @@ export const ProjectCommandOutputPane = React.memo(
         setCopying(false);
       }
     };
-    const attachment = readActionOperationOutputAttachment(props.operation.snapshot);
+    const operationAttachment = readActionOperationOutputAttachment(props.operation.snapshot);
+    const attachment = React.useMemo(
+      () => (operationAttachment && props.terminalId ? { ...operationAttachment, terminalId: props.terminalId } : operationAttachment),
+      [operationAttachment, props.terminalId],
+    );
     const machine = useServerScopedMachine(
       attachment?.serverId ?? null,
       attachment?.machineId ?? '',
@@ -99,6 +105,8 @@ export const ProjectCommandOutputPane = React.memo(
     const machineName = machine
       ? getMachineDisplayName(machine)
       : attachment.machineId;
+    const outputOperationId = (attachment.kind === 'machineSetup' ? attachment.operationId : undefined)
+      ?? props.operation.snapshot.operationId;
     // The host's bottom terminal already shows this PTY; the page keeps one surface for it.
     if (docked && props.onOpenInTerminal) {
       return (
@@ -118,15 +126,14 @@ export const ProjectCommandOutputPane = React.memo(
         style={[
           styles.pane,
           hugsOutput
-            ? { maxHeight: props.height, backgroundColor: theme.colors.surface.base }
+            ? { maxHeight: props.height }
             : {
                 height: props.height ?? 240,
-                backgroundColor: theme.colors.surface.base,
               },
         ]}
       >
         <WorkspaceEmbeddedTerminalPane
-          scopeId={`project-command:${attachment.serverId}:${props.operation.snapshot.operationId}`}
+          scopeId={`project-command:${attachment.serverId}:${outputOperationId}${props.terminalId ? `:${props.terminalId}` : ''}`}
           workspaceRefId={attachment.kind === 'projectCommand' ? attachment.workspaceRefId : undefined}
           machineId={attachment.machineId}
           serverId={attachment.serverId}
@@ -138,6 +145,7 @@ export const ProjectCommandOutputPane = React.memo(
           title={joinHappierFacts(props.title, machineName)}
           closeOnUnmount={false}
           ownerStatesExit={props.ownerStatesExit}
+          emptyOutput={props.emptyOutput}
           {...(page ? { sizing: hugsOutput ? 'content' as const : 'fill' as const } : {})}
           toolbarActionsStart={
             <>

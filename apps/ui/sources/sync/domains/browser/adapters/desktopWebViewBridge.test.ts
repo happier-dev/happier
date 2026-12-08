@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { resolveAnnotationCropClip } from '@/sync/domains/browser/context/annotationCropGeometry';
 
 const invokeDesktopHostMock = vi.hoisted(() => vi.fn());
 const isDesktopHostMock = vi.hoisted(() => vi.fn());
@@ -13,6 +12,34 @@ vi.mock('@/utils/platform/desktopHost', () => ({
 }));
 
 describe('desktop WebView native bridge', () => {
+    it('preserves native diagnostics omissions through the drain boundary', async () => {
+        isDesktopHostMock.mockReturnValue(true);
+        invokeDesktopHostMock.mockResolvedValue({ ok: true, availability: {
+            available: true, platform: 'windows', primitive: 'windowsHwndWebView2', renderEngine: 'desktopWebView',
+            producer: 'tauriWryNativeChildView', privilegedIpc: false,
+            supports: { navigation: true, goBackForward: false, reload: false, stop: false,
+                pageInfoDiagnostics: true, nativeDevtools: false, capture: false, recording: false, automation: false },
+            disabledReasons: [],
+        }, messages: ['kept'], droppedMessageCount: 7 });
+        const { drainDesktopBrowserDiagnostics } = await import('./desktopWebViewBridge');
+        await expect(drainDesktopBrowserDiagnostics({ browserSessionId: 'session', viewId: 'view' }))
+            .resolves.toMatchObject({ ok: true, messages: ['kept'], droppedMessageCount: 7 });
+    });
+    it('delivers guest shortcut events only to the exact view with validated keyboard data', async () => {
+        listenDesktopHostEventMock.mockResolvedValue(() => {});
+        const { subscribeDesktopBrowserView } = await import('./desktopWebViewBridge');
+        const listener = vi.fn();
+        const unsubscribe = await subscribeDesktopBrowserView({ browserSessionId: 'session', viewId: 'view' }, listener);
+        try {
+            const publish = listenDesktopHostEventMock.mock.calls.at(-1)![1] as (value: unknown) => void;
+            const event = { key: 'l', code: 'KeyL', repeat: false, modifiers: { shift: false, ctrl: false, meta: true, alt: false } };
+            publish({ kind: 'keyboardShortcut', browserSessionId: 'other', viewId: 'view', event });
+            publish({ kind: 'keyboardShortcut', browserSessionId: 'session', viewId: 'view', event: { ...event, repeat: 'false' } });
+            expect(listener).not.toHaveBeenCalled();
+            publish({ kind: 'keyboardShortcut', browserSessionId: 'session', viewId: 'view', event });
+            expect(listener).toHaveBeenCalledWith({ kind: 'keyboardShortcut', event });
+        } finally { unsubscribe(); }
+    });
     it('admits changed native facts only for the subscribed view and releases the host listener', async () => {
         const stop = vi.fn();
         listenDesktopHostEventMock.mockResolvedValue(stop);
@@ -568,7 +595,7 @@ describe('desktop WebView native bridge', () => {
         const request = { browserSessionId: 'browser_session_1', viewId: 'view_1', navigationGeneration: 7,
             captureRequestId: 'capture_request_1' };
         expect(await mod.captureDesktopBrowserSnapshot(request)).toMatchObject({ ok: false, errorCode: 'sensitiveFieldsPresent' });
-        expect(await mod.captureDesktopBrowserRecordingFrame({ ...request, outputPath: '/tmp/frame.png', maxBytes: 16_000_000 }))
+        expect(await mod.captureDesktopBrowserRecordingFrame({ ...request, outputPath: '/tmp/frame.png' }))
             .toMatchObject({ ok: false, errorCode: 'sensitiveFieldsPresent' });
     });
 
@@ -605,6 +632,7 @@ describe('desktop WebView native bridge', () => {
                 mimeType: 'image/png',
                 width: 800,
                 height: 600,
+                scaleFactor: 2,
                 sizeBytes: 4,
                 bytesBase64: 'AQIDBA==',
             },
@@ -622,6 +650,7 @@ describe('desktop WebView native bridge', () => {
                 mimeType: 'image/png',
                 width: 800,
                 height: 600,
+                scaleFactor: 2,
                 bytesBase64: 'AQIDBA==',
             },
         });
@@ -633,88 +662,6 @@ describe('desktop WebView native bridge', () => {
                 captureRequestId: 'capture_request_1',
             },
         });
-    });
-
-    it('forwards the annotation crop clip so the Wry capture matches the union-of-targets rect (ANNO-3)', async () => {
-        isDesktopHostMock.mockReturnValue(true);
-        // Union of two marked targets in CSS viewport px → device clip via the canonical helper.
-        const clip = resolveAnnotationCropClip({
-            targets: [
-                { x: 10, y: 20, width: 30, height: 40 },
-                { x: 50, y: 10, width: 20, height: 20 },
-            ],
-            viewport: {
-                scrollX: 0,
-                scrollY: 0,
-                devicePixelRatio: 2,
-                surface: { width: Number.MAX_SAFE_INTEGER, height: Number.MAX_SAFE_INTEGER },
-            },
-        });
-        if (clip.status !== 'clip') throw new Error('expected a clip');
-        // css union {10,10,60,50} × DPR 2 → device {20,20,120,100}.
-        expect(clip.devicePageRect).toEqual({ x: 20, y: 20, width: 120, height: 100 });
-
-        invokeDesktopHostMock.mockResolvedValue({
-            ok: true,
-            availability: {
-                available: true,
-                platform: 'macos',
-                primitive: 'macosNsViewWebKit',
-                renderEngine: 'desktopWebView',
-                producer: 'tauriWryNativeChildView',
-                privilegedIpc: false,
-                supports: {
-                    navigation: true,
-                    goBackForward: false,
-                    reload: false,
-                    stop: false,
-                    pageInfoDiagnostics: true,
-                    nativeDevtools: false,
-                    capture: true,
-                    recording: false,
-                    automation: false,
-                },
-                disabledReasons: [],
-            },
-            // Native returns the CROPPED media — dimensions equal the device clip, not the full page.
-            snapshot: {
-                browserSessionId: 'browser_session_1',
-                viewId: 'view_1',
-                navigationGeneration: 7,
-                captureRequestId: 'capture_request_1',
-                capturedAtMs: 12_345,
-                mimeType: 'image/png',
-                width: clip.devicePageRect.width,
-                height: clip.devicePageRect.height,
-                sizeBytes: 4,
-                bytesBase64: 'AQIDBA==',
-            },
-        });
-        const mod = await import('./desktopWebViewBridge');
-
-        const result = await mod.captureDesktopBrowserSnapshot({
-            browserSessionId: 'browser_session_1',
-            viewId: 'view_1',
-            navigationGeneration: 7,
-            captureRequestId: 'capture_request_1',
-            clip: clip.devicePageRect,
-        });
-
-        // The native command received the union-of-targets device clip (integer-normalized), NOT a
-        // full-frame capture.
-        expect(invokeDesktopHostMock).toHaveBeenCalledWith('desktop_browser_capture_snapshot', {
-            request: {
-                browserSessionId: 'browser_session_1',
-                viewId: 'view_1',
-                navigationGeneration: 7,
-                captureRequestId: 'capture_request_1',
-                clip: { x: 20, y: 20, width: 120, height: 100 },
-            },
-        });
-        // The captured media dimensions equal the crop, not the page.
-        expect(result.ok).toBe(true);
-        expect(result.snapshot?.width).toBe(120);
-        expect(result.snapshot?.height).toBe(100);
     });
 
     it('rejects stale desktop WebView snapshot payloads that do not match the requested generation', async () => {
@@ -750,6 +697,7 @@ describe('desktop WebView native bridge', () => {
                 mimeType: 'image/png',
                 width: 800,
                 height: 600,
+                scaleFactor: 2,
                 sizeBytes: 4,
                 bytesBase64: 'AQIDBA==',
             },
@@ -804,6 +752,7 @@ describe('desktop WebView native bridge', () => {
                 height: 600,
                 sizeBytes: 4,
                 bytesBase64: 'data:image/png;base64,AQIDBA==',
+                scaleFactor: 2,
             },
         });
         const mod = await import('./desktopWebViewBridge');
@@ -867,7 +816,6 @@ describe('desktop WebView native bridge', () => {
             navigationGeneration: 7,
             captureRequestId: 'capture_request_1',
             outputPath: '/tmp/happier-home/recordings/frame.png',
-            maxBytes: 16_000_000,
         });
 
         expect(result.ok).toBe(true);
@@ -887,12 +835,11 @@ describe('desktop WebView native bridge', () => {
                 navigationGeneration: 7,
                 captureRequestId: 'capture_request_1',
                 outputPath: '/tmp/happier-home/recordings/frame.png',
-                maxBytes: 16_000_000,
             },
         });
     });
 
-    it('rejects a recording frame that exceeds the negotiated byte cap', async () => {
+    it('accepts a valid recording frame beyond the former byte default', async () => {
         isDesktopHostMock.mockReturnValue(true);
         invokeDesktopHostMock.mockResolvedValue({
             ok: true,
@@ -937,11 +884,9 @@ describe('desktop WebView native bridge', () => {
             navigationGeneration: 7,
             captureRequestId: 'capture_request_1',
             outputPath: '/tmp/happier-home/recordings/frame.png',
-            maxBytes: 16_000_000,
         });
 
-        expect(result).toMatchObject({ ok: false, errorCode: 'captureTooLarge' });
-        expect(result.frame).toBeUndefined();
+        expect(result).toMatchObject({ ok: true, frame: { sizeBytes: 32_000_000 } });
     });
 
     it('passes through a native recording-frame write failure error code', async () => {
@@ -978,7 +923,6 @@ describe('desktop WebView native bridge', () => {
             navigationGeneration: 7,
             captureRequestId: 'capture_request_1',
             outputPath: '/tmp/happier-home/recordings/frame.png',
-            maxBytes: 16_000_000,
         });
 
         expect(result).toMatchObject({ ok: false, errorCode: 'captureWriteFailed' });
@@ -994,7 +938,6 @@ describe('desktop WebView native bridge', () => {
             navigationGeneration: 7,
             captureRequestId: 'capture_request_1',
             outputPath: '/tmp/happier-home/recordings/frame.png',
-            maxBytes: 16_000_000,
         });
 
         expect(result).toMatchObject({ ok: false, errorCode: 'captureUnsupported' });

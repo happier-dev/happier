@@ -15,10 +15,16 @@ import { useWorkspaceRefResolutionById } from './useWorkspaceRefById';
 import { resolveProjectCockpitRouteFromPathname } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { useProjectRouteRouterRef } from './useProjectRouteRouterRef';
 import { useResolvedRepoWorktreeSelection } from '@/components/workspaces/scm/worktrees/useResolvedRepoWorktreeSelection';
+import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { findVisibleRepoWorktreeByPath } from '@/components/workspaces/scm/worktrees/repoWorktreeIdentity';
-import { useLocalSetting, usePersistProjectLastMobileSurface, useWorkspaceRefs } from '@/sync/domains/state/storage';
-import { getStorage } from '@/sync/domains/state/storageStore';
-import { readProjectSelectionPreference, resolveProjectSelectionPreferenceKeys, writeProjectSelectionPreference } from '@/sync/domains/settings/projectSelectionPersistence';
+import { useProjectLastMobileSurface, useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
+import { persistProjectSelectionUiState, useProjectSelectionUiState } from '@/sync/domains/state/projectSelectionUiState';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ProjectPhoneHead } from '@/components/projects/shell/ProjectShellHeaderHost';
+import type { ProjectHeaderActionsProps } from './ProjectHeaderActions';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
+import { t } from '@/text';
 
 export const ProjectDestinationBody = React.memo(() => {
     const routerRef = useProjectRouteRouterRef();
@@ -32,79 +38,96 @@ export const ProjectDestinationBody = React.memo(() => {
     const workspaceRefs = useWorkspaceRefs();
     const preferenceKeys = React.useMemo(() => workspaceRef
         ? resolveProjectSelectionPreferenceKeys(workspaceRefs, workspaceRef) : null, [workspaceRef, workspaceRefs]);
-    const pageRoute = resolveProjectCockpitRouteFromPathname(pathname, null, readProjectRouteStringParam(params.mobileSurface));
+    const rememberedPage = useProjectLastMobileSurface(workspaceRefId, workspaceRef?.serverId ?? serverId);
+    const surfaceHint = readProjectRouteStringParam(params.mobileSurface);
+    const pageRoute = React.useMemo(() => resolveProjectCockpitRouteFromPathname(pathname, rememberedPage, surfaceHint),
+        [pathname, rememberedPage, surfaceHint]);
     const page = pageRoute?.page ?? 'overview';
+    const pageSelection = pageRoute?.selection;
     const surface = pageRoute?.surface ?? page;
     const showWorktrees = readProjectRouteStringParam(params.showWorktrees) === '1';
     const scopeId = useDestinationPaneScopeId(buildProjectPaneScopeId(workspaceRefId, workspaceRef?.serverId ?? serverId));
     const pane = useAppPaneScope(scopeId, () => null);
     const paneContext = React.useContext(AppPaneContext);
     const resourcePending = useProjectInitialResource(pane, workspaceRef);
-    const roots = useLocalSetting('projectLastActiveRootPathByWorkspaceRefId');
-    const worktreeIds = useLocalSetting('projectLastActiveWorktreeIdByWorkspaceRefId');
-    const persistPage = usePersistProjectLastMobileSurface();
+    const { activeRootPath: persistedActiveRootPath, worktreeId: persistedWorktreeId } = useProjectSelectionUiState(preferenceKeys);
     const fallbackRootPath = workspaceRef?.rootPath ?? readProjectRouteStringParam(params.activeRootPath) ?? '';
     const selection = readProjectRouteWorktreeSelection({
         rawWorktreeId: params.worktreeId,
         rawLegacyActiveRootPath: params.activeRootPath,
         defaultRootPath: fallbackRootPath,
-        persistedActiveRootPath: readProjectSelectionPreference(roots, preferenceKeys),
-        persistedWorktreeId: readProjectSelectionPreference(worktreeIds, preferenceKeys),
+        persistedActiveRootPath,
+        persistedWorktreeId,
     });
-    const { requestedRootPath, didRecoverMissingWorktree, resolvedRootPath: activeRootPath, resolvedWorktreeId: activeWorktreeId, availableWorktrees } = useResolvedRepoWorktreeSelection({
-        serverId: workspaceRef?.serverId ?? serverId ?? '',
-        machineId: workspaceRef?.machineId ?? '',
+    const worktreeScope = React.useMemo(() => workspaceRef ? workspaceScopeFromProject(workspaceRef, fallbackRootPath) : null, [workspaceRef, fallbackRootPath]);
+    const checkout = useResolvedRepoWorktreeSelection({
+        scope: worktreeScope,
         defaultRootPath: fallbackRootPath,
         requestedRootPath: selection.requestedRootPath,
         requestedWorktreeId: selection.requestedWorktreeId,
+        refreshOnMount: pageSelection?.kind !== 'plugin',
     });
-    const replaceSelection = React.useCallback((path: string, nextShowWorktrees = showWorktrees) => {
+    const { requestedRootPath, didRecoverMissingWorktree, resolvedRootPath: activeRootPath, resolvedWorktreeId: activeWorktreeId, availableWorktrees } = checkout;
+    const replaceSelection = React.useCallback((path: string, worktreeId: string | null, nextShowWorktrees = showWorktrees) => {
         if (!workspaceRef || !path.trim()) return;
         const details = paneContext?.getSnapshot().state.scopes[scopeId]?.details;
-        replaceProjectRouteSelection({
+        return replaceProjectRouteSelection({
             router: routerRef.current,
             workspaceRefId,
             serverId: workspaceRef.serverId,
             segment: page,
+            selection: pageSelection,
             surface,
             routeParams: params,
             initialResource: readProjectSelectedRouteResource(details ? buildDetailsWorkspaceStateView(details) : null) ?? (resourcePending ? undefined : null),
             activeRootPath: path,
             defaultRootPath: workspaceRef.rootPath,
-            activeWorktreeId: path === workspaceRef.rootPath ? null : findVisibleRepoWorktreeByPath(availableWorktrees, path)?.id ?? null,
+            activeWorktreeId: worktreeId,
             showWorktrees: nextShowWorktrees,
         });
-    }, [availableWorktrees, page, paneContext, scopeId, params, resourcePending, routerRef, showWorktrees, surface, workspaceRef, workspaceRefId]);
-    const selectRootPath = React.useCallback((path: string) => replaceSelection(path), [replaceSelection]);
+    }, [page, pageSelection, paneContext, scopeId, params, resourcePending, routerRef, showWorktrees, surface, workspaceRef, workspaceRefId]);
+    const selectRootPath = React.useCallback((path: string) => {
+        const worktreeId = path === fallbackRootPath ? null : findVisibleRepoWorktreeByPath(availableWorktrees, path)?.id ?? null;
+        return replaceSelection(path, worktreeId);
+    }, [availableWorktrees, fallbackRootPath, replaceSelection]);
     React.useEffect(() => {
         if (!isFocused || !workspaceRef || !preferenceKeys) return;
-        persistPage(workspaceRefId, page, workspaceRef.serverId);
         const worktreeId = activeWorktreeId ?? PROJECT_ROUTE_ROOT_SENTINEL;
-        if (roots?.[preferenceKeys.storageKey] === activeRootPath && worktreeIds?.[preferenceKeys.storageKey] === worktreeId) return;
-        getStorage().getState().applyLocalSettings({
-            ...(roots?.[preferenceKeys.storageKey] !== activeRootPath ? {
-                projectLastActiveRootPathByWorkspaceRefId: writeProjectSelectionPreference(roots, preferenceKeys, activeRootPath),
-            } : {}),
-            ...(worktreeIds?.[preferenceKeys.storageKey] !== worktreeId ? {
-                projectLastActiveWorktreeIdByWorkspaceRefId: writeProjectSelectionPreference(worktreeIds, preferenceKeys, worktreeId),
-            } : {}),
-        }, { source: 'ui' });
-    }, [activeRootPath, activeWorktreeId, isFocused, page, persistPage, preferenceKeys, roots, worktreeIds, workspaceRef, workspaceRefId]);
-    const setShowWorktrees = React.useCallback((value: boolean) => replaceSelection(activeRootPath, value), [activeRootPath, replaceSelection]);
+        persistProjectSelectionUiState(preferenceKeys, activeRootPath, worktreeId);
+    }, [activeRootPath, activeWorktreeId, isFocused, preferenceKeys, workspaceRef]);
+    React.useEffect(() => {
+        if (isFocused && pageRoute && didRecoverMissingWorktree) {
+            void replaceSelection(activeRootPath, activeWorktreeId);
+        }
+    }, [activeRootPath, activeWorktreeId, didRecoverMissingWorktree, isFocused, pageRoute, replaceSelection]);
+    const setShowWorktrees = React.useCallback((value: boolean) => replaceSelection(activeRootPath, activeWorktreeId, value),
+        [activeRootPath, activeWorktreeId, replaceSelection]);
     const actions = useProjectRouteActions({ workspaceRef, activeRootPath, activeWorktreeId, showWorktrees, pane });
     // A page's pushed detail (a phone Service) takes the bar's Back while it is open; otherwise Back leaves the Project.
     const [pageBack, setPageBack] = React.useState<(() => void) | null>(null);
     const registerPageBack = React.useCallback((back: (() => void) | null) => setPageBack(() => back), []);
+    // A page's own surface (not a file or detail pushed inside it) leads with the Project's name under the bar.
+    const pageHead = surface === page && workspaceRef !== null;
+    const { navigateToSegment } = actions;
+    const selectWorkspace = React.useCallback((next: WorkspaceRefV1) => { void navigateToSegment({ workspaceRef: next }); }, [navigateToSegment]);
+    const phoneHead = React.useCallback((launchers: ProjectHeaderActionsProps) => workspaceRef ? (
+        <ProjectPhoneHead workspaceRef={workspaceRef} activeRootPath={activeRootPath} activeWorktreeId={activeWorktreeId}
+            selection={pageSelection} onSelectRootPath={selectRootPath} onSelectWorkspace={selectWorkspace} launchers={launchers} />
+    ) : null, [activeRootPath, activeWorktreeId, pageSelection, selectRootPath, selectWorkspace, workspaceRef]);
     const screenOptions = useProjectRouteHeaderOptions({
         workspaceRef,
         activeRootPath,
         testIdPrefix: 'project-header',
         showWorktreesButton: true,
         ...(pageBack ? { onBack: pageBack } : {}),
+        ...(pageHead ? { phoneHead } : {}),
         onToggleWorktrees: () => actions.replaceOverviewVisibility({ visible: !showWorktrees }),
         onOpenBrowser: actions.openBrowser,
         onOpenTerminal: () => actions.openTerminal({ exitOverview: true }),
     });
+    if (pageRoute === null && pathname.includes('/plugins/')) {
+        return <><Stack.Screen options={screenOptions} /><SurfaceStateCard kind="unavailable" title={t('common.unavailable')} /></>;
+    }
     return <ProjectPageBackProvider value={registerPageBack}>
         <Stack.Screen options={screenOptions} />
         <ProjectDetailScreen
@@ -115,9 +138,9 @@ export const ProjectDestinationBody = React.memo(() => {
             attachedDashboard={readProjectAttachedDashboardSelection(params)}
             recoveryToastKey={didRecoverMissingWorktree ? `${workspaceRefId}:${requestedRootPath}` : null}
             page={page}
+            selection={pageSelection}
             surface={surface}
-            activeRootPath={activeRootPath}
-            activeWorktreeId={activeWorktreeId}
+            resolvedRouteCheckout={checkout}
             isFocused={isFocused}
             showWorktrees={showWorktrees}
             onSelectRootPath={selectRootPath}

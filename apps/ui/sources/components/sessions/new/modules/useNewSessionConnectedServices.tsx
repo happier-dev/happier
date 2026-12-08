@@ -1,6 +1,12 @@
+import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
+import { useDirectDeliveryDisclosure } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
+import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import React from 'react';
-import { presentNativeRouteSourceLabel, presentSessionRouteChip, resolveSessionRoutePresentation, projectProviderRouteSignInPurposes, readProviderConnectionDisclosureSource, providerConnectionSourceLabel, type RouteSelection, type ProviderRouteSource, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
-import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
+import { Modal } from '@/modal';
+import { presentSessionSpawnNewConnectedAccountFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { presentNativeRouteSourceLabel, presentSessionRouteChip, presentSessionRouteSource, resolveSessionRoutePresentation, readProjectedConnectedAccountRoute, readProviderRouteConnectionId, projectProviderRouteSignInPurposes, readProviderConnectionDisclosureSource, providerConnectionSourceLabel, type RouteSelection, type ProviderRouteSource, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
 
 import { t } from '@/text';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -12,24 +18,26 @@ import {
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { FeatureDecisionScopeParams } from '@/hooks/server/useFeatureDecision';
-import { useProfile } from '@/sync/store/hooks';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { refreshConnectedAccountCatalog } from '@/sync/engine/settings/connectedAccountCatalogEngine';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { ConnectedAccountCatalogOperationError } from '@/sync/api/account/apiConnectedAccountCatalog';
-import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { AgentCore } from '@happier-dev/agents';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults, type ConnectedServicesDefaultAuthByAgentIdV1 } from '@happier-dev/protocol/account/settings/connected-services';
+import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
 import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { PluginProjectedAgentConnectedAccountPurposeV2, PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ProviderSettingsV1 } from '@happier-dev/protocol/providers/settings/v1';
-import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import type { ManagedSessionDefaultsContext, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
 import { NewSessionConnectedServicesSelectionContent } from '@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent';
+import { useNewSessionConnectedServiceOptions } from './useNewSessionConnectedServiceOptions';
 import type { SessionRouteSources } from '@/components/sessions/new/components/useSessionRouteSourceSections';
 import { useTeamCredentialSelectionCoordinator } from '@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
@@ -47,11 +55,8 @@ import {
   teamResourceConnectedServiceSelectionKey,
   type ConnectedServicesServiceBinding,
 } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
-import { getQualifiedConnectedServiceRegistryEntry, projectConnectedServiceRegistryEntries } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { getQualifiedConnectedServiceRegistryEntry, projectConnectedServiceRegistryEntries, resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import {
-  applyProjectedCredentialKindRestrictions,
-  buildQualifiedConnectedAccountGroupOptionsByServiceId,
-  buildQualifiedConnectedAccountProfileOptionsByServiceId,
   resolveProjectedConnectedAccountServiceKeys,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
 import {
@@ -62,9 +67,9 @@ import { parseConnectedServicesBindingsByServiceIdFromAgentOptionState } from '@
 import { projectMachineAgentForCredential } from '@/agents/machineAgents/machineAgentModel';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import type { SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip';
-import { presentProviderModelRow } from '@/providers/models/presentProviderModelRow';
-import { providerDeclarationContext, readAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
-import { resourceHasAvailableTeamCredentialProviderModel } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
+import { resolveSelectedProviderRoute } from '@/providers/session/resolveSelectedProviderRoute';
+import { providerDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { formatConnectedAccountNameInline, presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 
 export type NewSessionConnectedServicesResult = Readonly<{
   routePresentation: ReturnType<typeof resolveSessionRoutePresentation>;
@@ -72,13 +77,21 @@ export type NewSessionConnectedServicesResult = Readonly<{
   nativeSourceLabel: string | null;
   requesterSignInPurposes: readonly string[];
   connectedAccountDefaultsStatus: 'loading' | 'ready' | 'unavailable';
+  connectedAccountDefaultsBlockLine: AgentSessionStartBlockLine | null;
   requireConnectedAccountDefaultsReady: () => void;
+  presentConnectedAccountPoolFailure: (
+    failure: Exclude<SessionSpawnNewResultV1, { type: 'success' }>,
+    recoverRetiredSelection?: (serviceId: string, binding: ConnectedServicesServiceBinding) => boolean,
+  ) => boolean;
   connectedServicesBindingsPayload: ConnectedServiceBindingsV2 | null;
+  hasExplicitBindings: boolean;
   connectedServicesModelProbeCacheIdentity: string | null;
   connectedServicesAuthChip: AgentInputExtraActionChip | null;
   selectedCredentialMachineAgent: MachineAgent | null;
   connectedServicesRecoveryAction: SessionInstrumentStripLineAction | null;
 }>;
+
+const NO_BINDINGS_BY_SERVICE_ID: Readonly<Record<string, never>> = {};
 
 function resolveDefaultAuthWarningLabel(warningCode: ConnectedServicesAuthWarningCode | undefined): string | undefined {
   const key = resolveConnectedServicesAuthWarningTranslationKey(warningCode);
@@ -86,12 +99,30 @@ function resolveDefaultAuthWarningLabel(warningCode: ConnectedServicesAuthWarnin
 }
 
 
+/** The catalog read owns whether a retry can help; the strip consumes its short cause and detail. */
+export function buildConnectedAccountDefaultsBlockLine(reason: string | null | undefined, retry?: () => void): AgentSessionStartBlockLine {
+  const code = reason ?? 'connected_account_purpose_catalog_unavailable';
+  const message = t(retry ? 'session.startFailure.defaultAccountsUnavailable' : 'session.startFailure.agentSignInUnavailable');
+  return { text: message, detail: t('errors.errorWithCode', { message: retry ? t('common.retry') : '', code }).trim(),
+    action: retry ? { label: t('common.retry'), testID: 'new-session-catalog.retry', onPress: retry } : undefined };
+}
+
 export function useNewSessionConnectedServices(params: Readonly<{
+  placementId?: string;
+  placementPending?: boolean;
+  /**
+   * A Composer aimed at several Sessions whose routes differ: the chip says this instead of the route label, and the
+   * popover chooses no row (Mixed means nothing is chosen). A pick still authors through the same writer.
+   */
+  mixedLabel?: string;
+  unavailableNativeSignInServiceIds?: readonly string[];
   modelSelection?: RouteSelection;
   providerSources?: readonly ProviderRouteSource[];
   /** The selected Agent's Gateways and Providers for the "Runs through" popover; omitted, it names none. */
   routeSources?: SessionRouteSources;
   nativeAgentTargetKey?: string;
+  agentTarget?: AgentExecutionTargetV1 | null;
+  managedSessionDefaults?: ManagedSessionDefaultsContext;
   modelRouteTeamSources?: SessionRoutePresentationInput['teamSources'];
   providerSettings?: Pick<ProviderSettingsV1, 'connections' | 'secretBindingsByConnectionId'>;
   providerProjection?: PluginProjectionV2 | null;
@@ -118,9 +149,6 @@ export function useNewSessionConnectedServices(params: Readonly<{
   machineAgent?: MachineAgent | null;
   settings: {
     connectedServicesDefaultProfileByServiceId: Record<string, string | undefined>;
-    /** Released service-keyed defaults, read only until their Agent is rewritten. */
-    connectedServicesDefaultAuthByAgentIdV1?: ConnectedServicesDefaultAuthByAgentIdV1;
-    connectedServicesAdditionalDefaultAuthByAgentIdV1?: ConnectedServicesDefaultAuthByAgentIdV1;
   };
   targetServerId: string | null;
   /** Explicit selected Machine used only to qualify retained purpose defaults before row activation. */
@@ -135,7 +163,8 @@ export function useNewSessionConnectedServices(params: Readonly<{
    */
   emitWhenAllNative?: boolean;
   teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
-  teamCredentialResourceCurrentKeys?: ReadonlySet<string>;
+  teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
+  teamCredentialResourceStatusByKey?: TeamCredentialResourceStatusByKey;
   teamNameById?: Readonly<Record<string, string>>;
   router: { push: (path: any) => void };
   setAgentOptionStateForCurrentAgent: (key: string, value: unknown) => void;
@@ -145,7 +174,6 @@ export function useNewSessionConnectedServices(params: Readonly<{
   ) => Promise<boolean>;
 }>): NewSessionConnectedServicesResult {
   const { agentCore, connectedAccounts, agentOptionState, settings, targetServerId, router, setAgentOptionStateForCurrentAgent } = params;
-  const accountProfile = useProfile();
   const activeScope = useActiveServerAccountScope();
   const { binding } = useServerCredentialAccountScopeBinding(connectedAccounts.length > 0 ? targetServerId : null);
   const focusedPurposeScope = selectActiveServerAccountScopeForServer(activeScope, targetServerId);
@@ -161,9 +189,51 @@ export function useNewSessionConnectedServices(params: Readonly<{
   const hasControlledBindings = hasConnectedServicesBindingsInAgentOptionState(agentOptionState);
   const hasOptimisticBindings = optimisticAuthored?.contextKey === authoredContextKey && optimisticAuthored.options === agentOptionState;
   const hasExplicitBindings = hasControlledBindings || hasOptimisticBindings;
-  const inheritsPurposeDefaults = connectedAccounts.length > 0 && !hasExplicitBindings;
-  const purposeCatalog = useConnectedAccountCatalog('purposes', inheritsPurposeDefaults ? purposeScope : null,
-    { sourceMachineId: params.sourceMachineId });
+  const [optimisticBindings, setOptimisticBindings] = React.useState<Readonly<{
+    contextKey: string; bindings: Readonly<Record<string, ConnectedServicesServiceBinding | undefined>>;
+  }>>(() => ({ contextKey: authoredContextKey, bindings: {} }));
+  const explicitBindings = React.useMemo(() => (
+    hasOptimisticBindings && optimisticBindings.contextKey === authoredContextKey
+      ? optimisticBindings.bindings
+      : hasExplicitBindings ? parseConnectedServicesBindingsByServiceIdFromAgentOptionState({ agentOptionState }) : undefined
+  ), [agentOptionState, authoredContextKey, hasExplicitBindings, hasOptimisticBindings, optimisticBindings]);
+  const supportedConnectedServiceIds = React.useMemo<ReadonlyArray<ConnectedAccountServiceKey>>(() => (
+    resolveProjectedConnectedAccountServiceKeys(connectedAccounts)
+  ), [connectedAccounts]);
+  const selectedProviderConnectionId = readProviderRouteConnectionId(params.modelSelection ?? null);
+  const connectedAccountModel = params.modelSelection && 'source' in params.modelSelection && params.modelSelection.source === 'connected_account';
+  const selectedProviderSource = React.useMemo(() => {
+    const selection = params.modelSelection;
+    if (selection && 'source' in selection && selection.source === 'connected_account') {
+      return readProjectedConnectedAccountRoute(selection, params.providerSources)?.source ?? null;
+    }
+    return selectedProviderConnectionId
+      ? params.providerSources?.find(source => source.connectionId === selectedProviderConnectionId) ?? null : null;
+  }, [params.modelSelection, params.providerSources, selectedProviderConnectionId]);
+  const selectedProviderRoute = React.useMemo(() => resolveSelectedProviderRoute({
+    selection: params.modelSelection ?? null,
+    agentTargetKey: params.nativeAgentTargetKey,
+    declarationContext: providerDeclarationContext(params.sourceMachineId, params.providerProjection),
+    providerSources: params.providerSources,
+    teamCredentialResources: params.teamCredentialResources,
+    teamCredentialResourceStatusByKey: params.teamCredentialResourceStatusByKey,
+    acceptedConnectedServiceIds: supportedConnectedServiceIds,
+  }), [params.modelSelection, params.nativeAgentTargetKey, params.teamCredentialResources,
+    params.teamCredentialResourceStatusByKey, params.providerProjection, params.sourceMachineId,
+    params.providerSources, supportedConnectedServiceIds]);
+  const inheritsPurposeDefaults = React.useMemo(() => {
+    if (hasExplicitBindings) return false;
+    const suppressed = new Set((selectedProviderRoute?.ready ? selectedProviderRoute.suppressedConnectedServiceIds : [])
+      .map(resolveQualifiedConnectedAccountServiceKey));
+    return supportedConnectedServiceIds.some(serviceId => !suppressed.has(serviceId));
+  }, [hasExplicitBindings, selectedProviderRoute, supportedConnectedServiceIds]);
+  const needsNativeSignInRecovery = supportedConnectedServiceIds.length > 0
+    && params.machineAgent?.signIn.native?.status === 'signedOut'
+    && !selectedProviderRoute?.ready
+    && Object.values(explicitBindings ?? {}).every(binding => !binding || binding.source === 'native');
+  const needsPurposeCatalog = inheritsPurposeDefaults || needsNativeSignInRecovery;
+  const purposeCatalog = useConnectedAccountCatalog('purposes', needsPurposeCatalog ? purposeScope : null,
+    { sourceMachineId: params.sourceMachineId, enabled: needsPurposeCatalog });
   const connectedAccountDefaultsStatus: NewSessionConnectedServicesResult['connectedAccountDefaultsStatus'] = !inheritsPurposeDefaults
     ? 'ready'
     : !purposeScope || !defaultAuthAgentId || !defaultAuthConsumer
@@ -171,6 +241,14 @@ export function useNewSessionConnectedServices(params: Readonly<{
       : purposeCatalog.status === 'ready' && !purposeCatalog.stale && purposeCatalog.value
         ? 'ready'
         : purposeCatalog.status === 'loading' ? 'loading' : 'unavailable';
+  const connectedAccountDefaultsBlockLine = React.useMemo<AgentSessionStartBlockLine | null>(() => {
+    if (connectedAccountDefaultsStatus !== 'unavailable') return null;
+    const canRetry = Boolean(purposeScope && defaultAuthAgentId && defaultAuthConsumer
+      && (purposeCatalog.status === 'unavailable' || purposeCatalog.status === 'partial'));
+    return buildConnectedAccountDefaultsBlockLine(purposeCatalog.reason, canRetry ? () => {
+      if (purposeScope) void refreshConnectedAccountCatalog(purposeScope, 'purposes', { sourceMachineId: params.sourceMachineId });
+    } : undefined);
+  }, [connectedAccountDefaultsStatus, purposeCatalog.reason, purposeCatalog.status, purposeScope, defaultAuthAgentId, defaultAuthConsumer, params.sourceMachineId]);
   const requireConnectedAccountDefaultsReady = React.useCallback(() => {
     if (hasOptimisticBindings && !areServerAccountScopesEqual(getActiveServerAccountScope(), activeScope)) {
       throw new ConnectedAccountCatalogOperationError('connected_account_purpose_catalog_unavailable');
@@ -179,7 +257,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     const currentFocusedScope = selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), targetServerId);
     const current = getConnectedAccountCatalogValue(purposeScope, 'purposes');
     if (connectedAccountDefaultsStatus !== 'ready'
-      || !binding?.isCurrent()
+      || !binding || !readServerAccountScopeOwnerLifetime(binding).isCurrent()
       || (currentFocusedScope && !areServerAccountScopesEqual(currentFocusedScope, purposeScope))
       || current.status !== 'ready' || current.stale || !current.value
       || current.revision !== purposeCatalog.revision || current.value !== purposeCatalog.value) {
@@ -187,9 +265,6 @@ export function useNewSessionConnectedServices(params: Readonly<{
     }
   }, [activeScope, binding, hasOptimisticBindings, inheritsPurposeDefaults, purposeScope, purposeCatalog.revision,
     purposeCatalog.value, connectedAccountDefaultsStatus, targetServerId]);
-  const labelsByKey = useConnectedMetadataCatalog(connectedAccounts.length === 0 ? null
-    : targetServerId ? binding?.scope ?? null : undefined, selectConnectedMetadataLabels);
-  const { present } = useConnectedAccountIdentityPrivacy();
   const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
   /** Public applied-descriptor title; neutral fallback for an unknown service. */
   const resolveServiceTitle = React.useCallback((serviceId: string) => {
@@ -209,72 +284,68 @@ export function useNewSessionConnectedServices(params: Readonly<{
   const teamCredentialContextRef = React.useRef({
     serverId: targetServerId,
     resources: params.teamCredentialResources ?? [],
-    currentResourceKeys: params.teamCredentialResourceCurrentKeys,
+    resourceStatusByKey: params.teamCredentialResourceStatusByKey,
   });
   teamCredentialContextRef.current = {
     serverId: targetServerId,
     resources: params.teamCredentialResources ?? [],
-    currentResourceKeys: params.teamCredentialResourceCurrentKeys,
+    resourceStatusByKey: params.teamCredentialResourceStatusByKey,
   };
 
-  const supportedConnectedServiceIds = React.useMemo<ReadonlyArray<ConnectedAccountServiceKey>>(() => (
-    resolveProjectedConnectedAccountServiceKeys(connectedAccounts)
-  ), [connectedAccounts]);
-
-  const connectedServiceProfileOptionsByServiceId = React.useMemo(() => (
-    applyProjectedCredentialKindRestrictions({
-      optionsByServiceId: buildQualifiedConnectedAccountProfileOptionsByServiceId({
-        accounts: accountProfile?.connectedAccountsV4 ?? [],
-        supportedServiceIds: supportedConnectedServiceIds,
-        labelsByKey,
-        presentIdentity: present,
-        resolveServiceTitle,
-      }),
-      connectedAccounts,
-    })
-  ), [accountProfile?.connectedAccountsV4, connectedAccounts, labelsByKey, supportedConnectedServiceIds, present, resolveServiceTitle]);
-
-  const connectedServiceAccountGroupOptionsByServiceId = React.useMemo(() => (
-    buildQualifiedConnectedAccountGroupOptionsByServiceId({
-      groups: accountProfile?.connectedAccountGroupsV4 ?? [],
-      supportedServiceIds: supportedConnectedServiceIds,
-      labelsByKey,
-    })
-  ), [accountProfile?.connectedAccountGroupsV4, labelsByKey, supportedConnectedServiceIds]);
-
   const connectedServicesBindingsByServiceId = React.useMemo(() => {
-    const explicitBindings = parseConnectedServicesBindingsByServiceIdFromAgentOptionState({ agentOptionState });
-    if (hasExplicitBindings) return explicitBindings;
-    if (!defaultAuthAgentId || !defaultAuthConsumer || !purposeCatalog.value) return explicitBindings;
+    if (explicitBindings && !params.managedSessionDefaults) return explicitBindings;
+    if (!defaultAuthAgentId || !defaultAuthConsumer) return explicitBindings ?? {};
+    if (!purposeCatalog.value && !params.managedSessionDefaults) return explicitBindings ?? {};
 
-    return projectAgentConnectedAccountPurposeDefaultsToSessionBindings(
-      resolveAgentConnectedAccountPurposeDefaults({
-        settings: {
-          connectedServicesDefaultAuthByAgentIdV1: settings.connectedServicesDefaultAuthByAgentIdV1,
-          connectedServicesAdditionalDefaultAuthByAgentIdV1: settings.connectedServicesAdditionalDefaultAuthByAgentIdV1,
-        },
-        purposeBindings: purposeCatalog.value,
-        agentId: defaultAuthAgentId,
-        consumer: defaultAuthConsumer,
-        declarations: connectedAccounts,
-      }),
-    )?.bindingsByServiceId ?? explicitBindings;
+    return resolveAgentConnectedServicesDefaultBindings({
+      purposeBindings: purposeCatalog.value ?? { v: 1, bindings: [] },
+      consumer: defaultAuthConsumer,
+      declarations: connectedAccounts,
+      managedSessionDefaults: params.managedSessionDefaults,
+      agentTargetKey: params.nativeAgentTargetKey,
+      agentTarget: params.agentTarget ?? undefined,
+      explicitBindings,
+    }).bindingsByServiceId;
   }, [
-    agentOptionState,
     connectedAccounts,
     defaultAuthAgentId,
     defaultAuthConsumer,
-    hasExplicitBindings,
+    explicitBindings,
+    params.managedSessionDefaults,
+    params.nativeAgentTargetKey,
+    params.agentTarget,
     purposeCatalog.value,
-    settings.connectedServicesDefaultAuthByAgentIdV1,
-    settings.connectedServicesAdditionalDefaultAuthByAgentIdV1,
   ]);
 
-  const [optimisticBindings, setOptimisticBindings] = React.useState(() => ({
-    contextKey: authoredContextKey, bindings: connectedServicesBindingsByServiceId,
-  }));
-  const optimisticBindingsByServiceId = hasOptimisticBindings && optimisticBindings.contextKey === authoredContextKey
-    ? optimisticBindings.bindings : connectedServicesBindingsByServiceId;
+  const recoveryDefaultBindings = React.useMemo(() => {
+    if (!needsNativeSignInRecovery || !defaultAuthAgentId || !defaultAuthConsumer
+      || purposeCatalog.status !== 'ready' || purposeCatalog.stale || !purposeCatalog.value) return null;
+    return resolveAgentConnectedServicesDefaultBindings({
+      purposeBindings: purposeCatalog.value,
+      consumer: defaultAuthConsumer, declarations: connectedAccounts,
+      managedSessionDefaults: params.managedSessionDefaults, agentTargetKey: params.nativeAgentTargetKey,
+      agentTarget: params.agentTarget ?? undefined,
+    }).bindingsByServiceId;
+  }, [needsNativeSignInRecovery, defaultAuthAgentId, defaultAuthConsumer, purposeCatalog.status, purposeCatalog.stale,
+    purposeCatalog.value,
+    connectedAccounts, params.managedSessionDefaults, params.nativeAgentTargetKey, params.agentTarget]);
+  const connectedServiceOptionsInput = React.useMemo(() => ({
+    connectedAccounts,
+    supportedServiceIds: supportedConnectedServiceIds,
+    scope: connectedAccounts.length === 0 ? null : targetServerId ? binding?.scope ?? null : undefined,
+    resolveServiceTitle,
+  }), [connectedAccounts, supportedConnectedServiceIds, targetServerId, binding?.scope, resolveServiceTitle]);
+  const selectedBindings = React.useMemo(() => recoveryDefaultBindings
+    ? [connectedServicesBindingsByServiceId, recoveryDefaultBindings] : [connectedServicesBindingsByServiceId],
+  [connectedServicesBindingsByServiceId, recoveryDefaultBindings]);
+  const { accountProfile, profileOptionsByServiceId: connectedServiceProfileOptionsByServiceId,
+    groupOptionsByServiceId: connectedServiceAccountGroupOptionsByServiceId } = useNewSessionConnectedServiceOptions(
+    connectedServiceOptionsInput, selectedBindings,
+  );
+
+  // One model choice can author native auth for several services before React commits a render.
+  const bindingsForSelectionRef = React.useRef(explicitBindings ?? {});
+  bindingsForSelectionRef.current = explicitBindings ?? {};
   React.useEffect(() => {
     if (optimisticAuthored && (optimisticAuthored.contextKey !== authoredContextKey || optimisticAuthored.options !== agentOptionState)) {
       setOptimisticAuthored(null);
@@ -287,7 +358,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
       supportedConnectedServiceIds,
       connectedServiceProfileOptionsByServiceId,
       connectedServiceAccountGroupOptionsByServiceId,
-      connectedServicesBindingsByServiceId: optimisticBindingsByServiceId,
+      connectedServicesBindingsByServiceId,
       defaultProfileByServiceId: settings.connectedServicesDefaultProfileByServiceId,
       accountGroupsFeatureEnabled,
       ...(params.emitWhenAllNative === undefined ? {} : { emitWhenAllNative: params.emitWhenAllNative }),
@@ -297,7 +368,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     connectedAccountDefaultsStatus,
     connectedServiceAccountGroupOptionsByServiceId,
     connectedServiceProfileOptionsByServiceId,
-    optimisticBindingsByServiceId,
+    connectedServicesBindingsByServiceId,
     params.emitWhenAllNative,
     settings.connectedServicesDefaultProfileByServiceId,
     supportedConnectedServiceIds,
@@ -356,6 +427,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
           profile?.providerIdentity?.accountId ?? null,
           revision,
           group?.generation ?? null,
+          group?.activeTeamCredentialMemberKey ?? null,
         ];
       }));
   }, [accountProfile, connectedServicesBindingsPayload]);
@@ -377,11 +449,11 @@ export function useNewSessionConnectedServices(params: Readonly<{
         deliveryMode: requestedTeamBinding.deliveryMode,
         selection: requestedTeamBinding,
         isCurrent: () => teamCredentialContextRef.current.serverId === startedServerId
-          && (teamCredentialContextRef.current.currentResourceKeys === undefined
-            || teamCredentialContextRef.current.currentResourceKeys.has(`${selectedResource.teamId}:${requestedTeamBinding.resourceId}`))
+          && (teamCredentialContextRef.current.resourceStatusByKey === undefined
+            || (teamCredentialContextRef.current.resourceStatusByKey.get(`${selectedResource.teamId}:${requestedTeamBinding.resourceId}`)?.kind === 'current'))
           && teamCredentialContextRef.current.resources.some((resource) => (
             resource.id === requestedTeamBinding.resourceId
-            && resource.readiness.kind === 'available'
+            && readTeamCredentialDeliveryReadinessV1(resource.readiness, requestedTeamBinding.deliveryMode).kind === 'available'
             && resource.connectedServiceSelections.some((selection) => (
               selection.resourceId === requestedTeamBinding.resourceId
               && teamResourceConnectedServiceSelectionKey(selection) === teamResourceConnectedServiceSelectionKey(requestedTeamBinding)
@@ -393,29 +465,49 @@ export function useNewSessionConnectedServices(params: Readonly<{
       if (params.applyTeamCredentialPolicy
           && !await params.applyTeamCredentialPolicy(selectedResource, () => (
             teamCredentialContextRef.current.serverId === startedServerId
-          && (teamCredentialContextRef.current.currentResourceKeys === undefined
-            || teamCredentialContextRef.current.currentResourceKeys.has(`${selectedResource.teamId}:${selectedResource.id}`))
+          && (teamCredentialContextRef.current.resourceStatusByKey === undefined
+            || (teamCredentialContextRef.current.resourceStatusByKey.get(`${selectedResource.teamId}:${selectedResource.id}`)?.kind === 'current'))
           && teamCredentialContextRef.current.resources.some((resource) => (
             resource.id === selectedResource.id
             && resource.resourceRevision === selectedResource.resourceRevision
-            && resource.readiness.kind === 'available'
+            && readTeamCredentialDeliveryReadinessV1(resource.readiness, requestedTeamBinding.deliveryMode).kind === 'available'
           ))
         ))) return;
     }
+    const next = { ...bindingsForSelectionRef.current, [serviceId]: binding };
+    bindingsForSelectionRef.current = next;
     setOptimisticAuthored({ contextKey: authoredContextKey, options: agentOptionState });
-    setOptimisticBindings((prev) => {
-      const next = {
-        ...(prev.contextKey === authoredContextKey && hasOptimisticBindings ? prev.bindings : connectedServicesBindingsByServiceId),
-        [serviceId]: binding,
-      };
-      setAgentOptionStateForCurrentAgent(CONNECTED_SERVICES_BINDINGS_KEY, next);
-      return { contextKey: authoredContextKey, bindings: next };
-    });
-  }, [agentOptionState, authoredContextKey, connectedServicesBindingsByServiceId, hasOptimisticBindings, coordinateTeamCredentialSelection, params.applyTeamCredentialPolicy, setAgentOptionStateForCurrentAgent]);
+    setAgentOptionStateForCurrentAgent(CONNECTED_SERVICES_BINDINGS_KEY, next);
+    setOptimisticBindings({ contextKey: authoredContextKey, bindings: next });
+  }, [agentOptionState, authoredContextKey, coordinateTeamCredentialSelection, params.applyTeamCredentialPolicy, setAgentOptionStateForCurrentAgent]);
+
+  const presentConnectedAccountPoolFailure = React.useCallback((
+    failure: Exclude<SessionSpawnNewResultV1, { type: 'success' }>,
+    recoverRetiredSelection?: (serviceId: string, binding: ConnectedServicesServiceBinding) => boolean,
+  ) => (
+    presentSessionSpawnNewConnectedAccountFailure(failure, resolveServiceTitle, action => {
+      const service = parseQualifiedPluginContributionKey(action.serviceId);
+      if (!service) return;
+      fireAndForget((async () => {
+        const { presentConnectSheet } = await import('@/components/settings/connectedServices/setup/ConnectedServiceSetupModal');
+        const result = await presentConnectSheet({ scope: purposeScope, service, intent: 'link',
+          ...(action.kind === 'reconnect' ? { intent: 'reconnect' as const,
+            account: { service, accountId: action.profileId } } : {}),
+        });
+        if (result.kind !== 'dismissed') {
+          const binding = { source: 'connected' as const, selection: 'profile' as const, profileId: result.account.accountId };
+          if (!recoverRetiredSelection?.(action.serviceId, binding)) {
+            await setBindingForService(action.serviceId, binding);
+          }
+        }
+      })(), { tag: 'newSession.connectedAccountRecovery' });
+    }, Modal.alert, (serviceId, profileId) => connectedServiceProfileOptionsByServiceId[serviceId]
+      ?.find(option => option.profileId === profileId)?.label ?? null)
+  ), [connectedServiceProfileOptionsByServiceId, purposeScope, resolveServiceTitle, setBindingForService]);
 
   const authLabel = React.useMemo(() => resolveConnectedServicesAuthLabel({
     supportedServiceIds: supportedConnectedServiceIds,
-    bindingsByServiceId: optimisticBindingsByServiceId,
+    bindingsByServiceId: connectedServicesBindingsByServiceId,
     profileOptionsByServiceId: connectedServiceProfileOptionsByServiceId,
     accountGroupOptionsByServiceId: connectedServiceAccountGroupOptionsByServiceId,
     accountGroupsEnabled: accountGroupsFeatureEnabled,
@@ -423,14 +515,20 @@ export function useNewSessionConnectedServices(params: Readonly<{
     resolveServiceTitle,
     nativeLabel: t('connectedServices.authChip.nativeLabel'),
     formatConnectedCountLabel: (count) => t('connectedServices.authChip.connectedCountLabel', { count }),
+    teamCredentialResources: params.teamCredentialResources,
+    teamCredentialDisplayNames: params.teamCredentialDisplayNames,
+    teamNameById: params.teamNameById,
   }), [
     accountGroupsFeatureEnabled,
     connectedServiceAccountGroupOptionsByServiceId,
     connectedServiceProfileOptionsByServiceId,
-    optimisticBindingsByServiceId,
+    connectedServicesBindingsByServiceId,
     resolveServiceTitle,
     settings.connectedServicesDefaultProfileByServiceId,
     supportedConnectedServiceIds,
+    params.teamCredentialResources,
+    params.teamCredentialDisplayNames,
+    params.teamNameById,
   ]);
 
   // Hoisted out of the render callback below: the selection content INVOKES this
@@ -463,16 +561,22 @@ export function useNewSessionConnectedServices(params: Readonly<{
     teamSources: params.modelRouteTeamSources,
   }), [params.modelSelection, params.providerSources, params.modelRouteTeamSources, authLabel, nativeAuthSource]);
 
+  // Direct delivery says where agents run on the selected Machine now (MI-2), from facts its record holds.
+  const directDelivery = useDirectDeliveryDisclosure(params.sourceMachineId, targetServerId);
   const connectedServicesAuthPopoverContent = React.useCallback(({ maxHeight }: AgentInputContentPopoverRenderArgs) => (
     <NewSessionConnectedServicesSelectionContent
+      inventoryInput={connectedServiceOptionsInput}
       supportedServiceIds={supportedConnectedServiceIds}
       profileOptionsByServiceId={connectedServiceProfileOptionsByServiceId}
       groupOptionsByServiceId={connectedServiceAccountGroupOptionsByServiceId}
-      bindingsByServiceId={optimisticBindingsByServiceId}
-      bindingsKnown={connectedAccountDefaultsStatus === 'ready'}
+      bindingsByServiceId={params.mixedLabel === undefined ? connectedServicesBindingsByServiceId : NO_BINDINGS_BY_SERVICE_ID}
+      bindingsKnown={connectedAccountDefaultsStatus === 'ready' && params.mixedLabel === undefined}
+      declarationContext={providerDeclarationContext(params.sourceMachineId, params.providerProjection)}
       teamCredentialResources={params.teamCredentialResources}
-      teamCredentialResourceCurrentKeys={params.teamCredentialResourceCurrentKeys}
+      teamCredentialDisplayNames={params.teamCredentialDisplayNames}
+      teamCredentialResourceStatusByKey={params.teamCredentialResourceStatusByKey}
       teamNameById={params.teamNameById}
+      directDelivery={directDelivery}
       onRecoverTeamCredentialResource={(resource) => {
         if (!targetServerId) return;
         router.push(teamCredentialDetailPath({ serverId: targetServerId, teamId: resource.teamId }, resource.id));
@@ -483,6 +587,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
       appliedRoute={routePresentation.applied}
       defaultProfileIdByServiceId={settings.connectedServicesDefaultProfileByServiceId}
       resolveOptionAvailability={resolveOptionAvailability}
+      unavailableNativeSignInServiceIds={params.unavailableNativeSignInServiceIds}
       onOpenSettings={(serviceId) => {
         router.push(resolveConnectedServiceProfileActionRoute(
           { serviceId },
@@ -498,58 +603,31 @@ export function useNewSessionConnectedServices(params: Readonly<{
       maxHeight={maxHeight}
     />
   ), [
+    connectedServiceOptionsInput,
     connectedServicesRegistry.entries,
     connectedServiceProfileOptionsByServiceId,
     connectedServiceAccountGroupOptionsByServiceId,
     connectedAccountDefaultsStatus,
-    optimisticBindingsByServiceId,
+    connectedServicesBindingsByServiceId,
+    params.mixedLabel,
+    params.unavailableNativeSignInServiceIds,
     resolveOptionAvailability,
     router,
     setBindingForService,
     settings.connectedServicesDefaultProfileByServiceId,
     supportedConnectedServiceIds,
     params.teamCredentialResources,
-    params.teamCredentialResourceCurrentKeys,
+    params.teamCredentialDisplayNames,
+    params.teamCredentialResourceStatusByKey,
     params.teamNameById,
+    directDelivery,
     params.routeSources,
     params.nativeAgentTargetKey,
+    params.sourceMachineId,
+    params.providerProjection,
     routePresentation.applied,
     targetServerId,
   ]);
-
-  const selectedProviderSource = React.useMemo(() => {
-    const route = routePresentation.applied;
-    return route.kind === 'provider'
-      ? params.providerSources?.find(source => source.connectionId === route.connectionId) ?? null : null;
-  }, [params.providerSources, routePresentation]);
-  const selectedProviderRoute = React.useMemo(() => {
-    const route = routePresentation.applied;
-    const selection = params.modelSelection;
-    if (selection && 'source' in selection && selection.source === 'team_resource') {
-      // Selection is committed only after worker compatibility/confirmation. Recheck
-      // the current entitled tuple; a Team model replaces the same native services
-      // as any other Provider binding through this Agent's admitted requirements.
-      const requirements = readAccountAgentProviderRequirements(selection.agentTargetKey,
-        providerDeclarationContext(params.sourceMachineId, params.providerProjection));
-      return {
-        ready: Boolean(requirements && selection.agentTargetKey === params.nativeAgentTargetKey
-          && params.teamCredentialResourceCurrentKeys?.has(`${selection.teamId}:${selection.resourceId}`)
-          && params.teamCredentialResources?.some(resource => resourceHasAvailableTeamCredentialProviderModel(resource,
-            { ...selection, kind: 'team_credential_provider_model' }))),
-        suppressedConnectedServiceIds: requirements?.authIsolation.suppressConnectedServiceIds ?? [],
-      };
-    }
-    if (route.kind !== 'provider') return null;
-    const row = selectedProviderSource?.rows?.find(row => row.ref.modelId === route.modelId);
-    return {
-      ready: selectedProviderSource?.authorization?.authorized === true && Boolean(row && !presentProviderModelRow({
-        modelId: row.ref.modelId, authorization: selectedProviderSource.authorization, compatibility: row.compatibility,
-        visibility: row.visibility,
-      }).selectionDisabled),
-      suppressedConnectedServiceIds: selectedProviderSource?.suppressedConnectedServiceIds ?? [],
-    };
-  }, [routePresentation, selectedProviderSource, params.modelSelection, params.nativeAgentTargetKey,
-    params.teamCredentialResources, params.teamCredentialResourceCurrentKeys, params.providerProjection, params.sourceMachineId]);
 
   const requesterSignInPurposes = React.useMemo(() => {
     if (connectedAccountDefaultsStatus !== 'ready') return [];
@@ -563,7 +641,8 @@ export function useNewSessionConnectedServices(params: Readonly<{
       ? params.providerSettings?.connections.find(connection => connection.id === route.connectionId) : null;
     const source = connection ? readProviderConnectionDisclosureSource({ connection, projection: params.providerProjection,
       machineId: params.sourceMachineId ?? '', resolveServiceTitle: resolveTitle }) : null;
-    const providerPurposes = source && route.kind === 'provider' ? projectProviderRouteSignInPurposes({
+    const providerPurposes = connectedAccountModel && route.kind === 'provider' && route.sourceLabel
+      ? [route.sourceLabel] : source && route.kind === 'provider' ? projectProviderRouteSignInPurposes({
       route: { ...route, sourceLabel: route.sourceLabel ?? providerConnectionSourceLabel(source.source) },
       machineId: params.sourceMachineId ?? '', secretBindings: connection ? params.providerSettings?.secretBindingsByConnectionId[connection.id] : undefined,
       credentialSlotId: source.credentialSlotId, managedSignInPurposes: source.managedSignInPurposes,
@@ -575,16 +654,21 @@ export function useNewSessionConnectedServices(params: Readonly<{
       suppressedServiceIds: selectedProviderSource?.suppressedConnectedServiceIds,
     });
     return [...new Set([...providerPurposes, ...nativePurposes])];
-  }, [connectedAccountDefaultsStatus, connectedAccounts, connectedServicesBindingsPayload,
+  }, [connectedAccountDefaultsStatus, connectedAccounts, connectedAccountModel, connectedServicesBindingsPayload,
     params.providerProjection, params.providerSettings, selectedProviderSource, params.sourceMachineId, routePresentation, targetServerId]);
 
   const connectedServicesAuthChip = React.useMemo<AgentInputExtraActionChip | null>(() => {
-        if (supportedConnectedServiceIds.length === 0) return null;
+        if (supportedConnectedServiceIds.length === 0 && !(connectedAccountModel && routePresentation.applied.kind === 'provider')) return null;
         // "Runs through …" names the route the draft would start with; while account defaults load,
         // the incumbent loading/unavailable label stays rather than a guessed route.
         const routeChip = presentSessionRouteChip(routePresentation, { label: authLabel.label, authSource: nativeAuthSource });
+        // A field select names "Runs through" itself, so it shows the source alone (WF-ACCEPT-1118B item 5).
+        const routeSource = presentSessionRouteSource(routePresentation, { label: authLabel.label, authSource: nativeAuthSource });
         return createConnectedServicesAuthActionChip({
-            label: routeChip?.label ?? (connectedAccountDefaultsStatus !== 'ready' && authLabel.connectedCount === 0
+            placementId: params.placementId,
+            ...(routeSource?.kind === 'source' ? { fieldValue: routeSource.source } : {}),
+            pending: params.placementPending === true || authLabel.warningCodes.length > 0 || connectedAccountDefaultsStatus === 'unavailable',
+            label: params.mixedLabel ?? routeChip?.label ?? (connectedAccountDefaultsStatus !== 'ready' && authLabel.connectedCount === 0
                 ? t(connectedAccountDefaultsStatus === 'loading' ? 'common.loading' : 'common.unavailable')
                 : authLabel.label),
             connectedCount: authLabel.connectedCount,
@@ -592,14 +676,16 @@ export function useNewSessionConnectedServices(params: Readonly<{
             popoverContent: connectedServicesAuthPopoverContent,
             agentId: defaultAuthAgentId,
         });
-    }, [authLabel, connectedAccountDefaultsStatus, connectedServicesAuthPopoverContent, defaultAuthAgentId, nativeAuthSource, routePresentation, supportedConnectedServiceIds]);
+    }, [authLabel, connectedAccountDefaultsStatus, connectedAccountModel, connectedServicesAuthPopoverContent, defaultAuthAgentId, nativeAuthSource, routePresentation, supportedConnectedServiceIds, params.placementId, params.placementPending, params.mixedLabel]);
 
   const selectedCredentialMachineAgent = React.useMemo(() => projectMachineAgentForCredential(params.machineAgent, {
     credentialBindings: connectedServicesBindingsPayload,
+    credentialBindingsReady: connectedAccountDefaultsStatus === 'ready',
+    modelRef: params.modelSelection,
     providerRoute: selectedProviderRoute,
     groupOptionsByServiceId: connectedServiceAccountGroupOptionsByServiceId,
     teamCredentialResources: params.teamCredentialResources,
-  }), [params.machineAgent, connectedServicesBindingsPayload, selectedProviderRoute, connectedServiceAccountGroupOptionsByServiceId, params.teamCredentialResources]);
+  }), [params.machineAgent, params.modelSelection, connectedServicesBindingsPayload, connectedAccountDefaultsStatus, selectedProviderRoute, connectedServiceAccountGroupOptionsByServiceId, params.teamCredentialResources]);
   const connectedServicesRecoveryAction = React.useMemo<SessionInstrumentStripLineAction | null>(() => {
     const failure = selectedCredentialMachineAgent?.signIn.connectedAccountFailure;
     if (connectedAccountDefaultsStatus === 'ready' && failure) return {
@@ -609,25 +695,41 @@ export function useNewSessionConnectedServices(params: Readonly<{
     };
     if (connectedAccountDefaultsStatus !== 'ready' || selectedCredentialMachineAgent?.state !== 'needsSignIn'
         || selectedCredentialMachineAgent.signIn.native?.status !== 'signedOut'
+        || !recoveryDefaultBindings
         || Object.values(connectedServicesBindingsPayload?.bindingsByServiceId ?? {}).some((binding) => binding.source !== 'native')) return null;
     for (const serviceId of supportedConnectedServiceIds) {
       const service = params.machineAgent?.signIn.connectedServices.find((service) => service.serviceId === serviceId && service.healthy);
-      const option = connectedServiceProfileOptionsByServiceId[serviceId]?.find((option) => service?.profiles?.some((profile) => profile.profileId === option.profileId && profile.healthy));
+      const configured = recoveryDefaultBindings[serviceId];
+      if (configured?.source !== 'connected') continue;
+      const group = configured.selection === 'group'
+        ? connectedServiceAccountGroupOptionsByServiceId[serviceId]?.find(group => group.groupId === configured.groupId) : null;
+      if (configured.selection === 'group'
+        && (!accountGroupsFeatureEnabled || !group?.activeProfileId)) continue;
+      const selectedProfileId = configured.selection === 'group' ? group?.activeProfileId : configured.profileId;
+      const option = connectedServiceProfileOptionsByServiceId[serviceId]?.find((option) => (
+        option.profileId === selectedProfileId
+        && service?.profiles?.some((profile) => profile.profileId === option.profileId && profile.healthy)
+      ));
       if (option) return {
         // The line says this route needs sign-in; the account is one tap away, so the action says so.
-        label: t('machineAgents.useConnectedAccount', { account: option.label ?? option.providerEmail ?? resolveServiceTitle(serviceId) }),
+        label: t('machineAgents.useConnectedAccount', { account: group?.label
+          ?? formatConnectedAccountNameInline(presentConnectedAccountName({ serviceTitle: resolveServiceTitle(serviceId),
+            userLabel: option.label, email: option.providerEmail })) }),
         testID: 'new-session-agent-blocker.connected',
         truncates: true,
-        onPress: () => { void setBindingForService(serviceId, { source: 'connected', selection: 'profile', profileId: option.profileId }); },
+        onPress: () => { void setBindingForService(serviceId, group
+          ? { source: 'connected', selection: 'group', groupId: group.groupId }
+          : { source: 'connected', selection: 'profile', profileId: option.profileId }); },
       };
     }
     return null;
   }, [connectedAccountDefaultsStatus, selectedCredentialMachineAgent, connectedServicesBindingsPayload, supportedConnectedServiceIds,
-    params.machineAgent, connectedServiceProfileOptionsByServiceId, resolveServiceTitle, setBindingForService, router, connectedServicesRegistry.entries]);
+    params.machineAgent, connectedServiceProfileOptionsByServiceId, connectedServiceAccountGroupOptionsByServiceId,
+    accountGroupsFeatureEnabled, recoveryDefaultBindings, resolveServiceTitle, setBindingForService, router, connectedServicesRegistry.entries]);
 
   const nativeSourceLabel = supportedConnectedServiceIds.length > 0
     ? presentNativeRouteSourceLabel({ label: authLabel.label, authSource: nativeAuthSource }) : null;
 
-  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, connectedAccountDefaultsStatus, requireConnectedAccountDefaultsReady, connectedServicesBindingsPayload, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
+  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, hasExplicitBindings, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
     selectedCredentialMachineAgent, connectedServicesRecoveryAction };
 }

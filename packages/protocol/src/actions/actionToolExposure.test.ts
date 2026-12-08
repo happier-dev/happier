@@ -3,10 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { searchSerializedActionSpecsForSurface, actionSpecToActionDefinitionV1, projectActionDefinitionForExternalDiscovery } from './actionCatalog.js';
 import {
   WORKFLOW_ACTION_IDS_V1,
-  type WorkflowActionIdV1,
 } from '../workflows/actionsV1.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { isRuntimeActionIdV1 } from './actionIds.js';
+import { isRuntimeActionIdV1, SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from './actionIds.js';
 import {
   isRuntimeActionExecutorReal,
   resolveRuntimeActionSurfaces,
@@ -38,21 +37,67 @@ import {
 } from './actionToolExposure.js';
 
 describe('actionToolExposure', () => {
-  it('publishes settings parity and mounted tab opening as direct Session Agent tools', () => {
+  it('reports the effective foreign Session HTML settings state from the shared policy', () => {
+    for (const [mode, settingsState, available] of [
+      [undefined, 'disabled', false], ['allowed', 'enabled', true], ['ask_first', 'approval_required', true],
+    ] as const) {
+      const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
+        callerSurfacePolicies: { foreign_session_html: mode ? { 'session.message.send': mode } : {} },
+      });
+      expect(resolveActionSurfaceAvailability({ actionId: 'session.message.send', surface: 'ui',
+        callerSurface: 'foreign_session_html', settings,
+      })).toMatchObject({ available, settingsState });
+    }
+  });
+  it.each(['machines.list', 'execution.run.list'] as const)('projects admitted built-in and contributed declarations through the same surface, settings and exposure policy (%s)', actionId => {
+    const spec = getActionSpec(actionId);
+    const definition = { ...actionSpecToActionDefinitionV1(spec), id: 'acme.triage/actions/list-machines' };
+    for (const override of [undefined, { enabled: false }, { disabledSurfaces: ['api'] }, { toolExposureModes: { agent: 'direct' } }] as const) {
+      const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        ...(override ? { [spec.id]: override, [definition.id]: override } : {}),
+      } });
+      for (const surface of ['api', 'agent', 'mcp', 'rpc'] as const) {
+        const builtin = resolveActionSurfaceAvailability({ actionId: spec.id, surface, settings });
+        const contributed = resolveActionSurfaceAvailability({ actionId: definition.id, surface, settings, definition });
+        expect(contributed).toEqual({ ...builtin, actionId: definition.id });
+      }
+    }
+  });
+
+  it('keeps settings and mounted tab opening discoverable', () => {
     for (const actionId of [
       'settings.list',
       'settings.get',
       'settings.set',
       'settings.reset',
+      'settings.invoke',
       'workspace.tabs.open',
     ] as const) {
       const spec = getActionSpec(actionId);
       expect(spec.surfaces, actionId).toMatchObject({ agent: true, mcp: true });
       expect(spec.bindings?.mcpToolName, actionId).toBe(actionId.replaceAll('.', '_'));
-      expect(isActionDirectToolExposedOn(spec, 'agent'), actionId).toBe(true);
+      expect(isActionDirectToolExposedOn(spec, 'agent'), actionId).toBe(false);
       expect(isActionDirectToolExposedOn(spec, 'mcp'), actionId).toBe(false);
       expect(isActionDiscoverableOnToolSurface(spec, 'mcp'), actionId).toBe(true);
     }
+  });
+
+  it('checks runtime policy for direct tools without checking discoverable-only tools', () => {
+    const spec = getActionSpec('settings.get');
+    let enablementReads = 0;
+    const isActionEnabled = () => {
+      enablementReads++;
+      return false;
+    };
+    expect(isActionDirectToolExposedOn(spec, 'agent', { isActionEnabled })).toBe(false);
+    expect(enablementReads).toBe(0);
+
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'settings.get': { toolExposureModes: { agent: 'direct' } },
+    } });
+    expect(isActionDirectToolExposedOn(spec, 'agent', { settings, isActionEnabled })).toBe(false);
+    expect(enablementReads).toBe(1);
+    expect(isActionDirectToolExposedOn(spec, 'agent', { settings, isActionEnabled: () => true })).toBe(true);
   });
 
   it('delivers resource guidance through the same closed Action definition agents discover', () => {
@@ -60,16 +105,12 @@ describe('actionToolExposure', () => {
     expect(definition.prompting).toMatchObject({ agentGuidance: expect.any(String) });
   });
 
-  it('keeps the five resource overview reads direct and every resource effect discoverable', () => {
-    const directReads = new Set([
-      'machines.vitals.get', 'machines.processes.list', 'machines.storage.summary.get',
-      'machines.storage.suggestions.list', 'machines.guard.get',
-    ]);
+  it('keeps resource reads and effects discoverable', () => {
     const resourceSpecs = listActionSpecs().filter((spec) => /^machines\.(vitals|resources|processes|storage|guard)\./u.test(spec.id));
-    expect(resourceSpecs.length).toBeGreaterThan(directReads.size);
+    expect(resourceSpecs.length).toBeGreaterThan(0);
     for (const spec of resourceSpecs) {
       expect(isActionDiscoverableOnToolSurface(spec, 'agent'), spec.id).toBe(true);
-      expect(isActionDirectToolExposedOn(spec, 'agent'), spec.id).toBe(directReads.has(spec.id));
+      expect(isActionDirectToolExposedOn(spec, 'agent'), spec.id).toBe(false);
       if (spec.sideEffectClass !== 'read') {
         expect(spec.prompting?.agentGuidance, spec.id).toEqual(expect.any(String));
       }
@@ -127,17 +168,17 @@ describe('actionToolExposure', () => {
       expect(isActionDirectToolExposedOn(spec, 'agent', { settings, sessionMemoryEnabled: false }), id).toBe(false);
       expect(isActionDiscoverableOnToolSurface(spec, 'agent', { settings, sessionMemoryEnabled: false }), id).toBe(false);
       expect(resolveActionSurfaceAvailability({ actionId: id, surface: 'agent', sessionMemoryEnabled: false }), id)
-        .toMatchObject({ available: false, reason: 'disabled_by_policy' });
+        .toMatchObject({ available: false, reason: 'session_memory_off' });
       expect(isActionDiscoverableOnToolSurface(spec, 'mcp'), id).toBe(true);
       expect(isActionDiscoverableOnToolSurface(spec, 'cli'), id).toBe(true);
     }
     expect(isActionDiscoverableOnToolSurface(getActionSpec('memory.search'), 'agent', { sessionMemoryEnabled: false })).toBe(true);
   });
 
-  it('directly exposes goal recovery through the canonical Agent action policy', () => {
+  it('discovers goal recovery through the canonical Agent action policy', () => {
     for (const id of ['session.goal.get', 'session.goal.set', 'session.goal.clear'] as const) {
       const spec = getActionSpec(id);
-      expect(isActionDirectToolExposedOn(spec, 'agent')).toBe(true);
+      expect(isActionDirectToolExposedOn(spec, 'agent')).toBe(false);
       expect(spec.contextualDefaults).toEqual({ sessionId: 'current_session' });
       const settings = ActionsSettingsV1Schema.parse({
         v: 1, actions: { [id]: { toolExposureModes: { agent: 'discoverable_only' } } },
@@ -150,7 +191,7 @@ describe('actionToolExposure', () => {
 
   it('narrows unbound MCP hosts without removing the bound Agent Session presentation tool', () => {
     const spec = getActionSpec('session.presentation.apply');
-    expect(isActionDirectToolExposedOn(spec, 'mcp')).toBe(true);
+    expect(isActionDirectToolExposedOn(spec, 'mcp')).toBe(false);
     expect(isActionExecutableFromStandaloneMcp(spec)).toBe(false);
     for (const id of ['sessions.external.candidates.list', 'sessions.external.materialize.start', 'session.status.get', 'ui.find'] as const) {
       expect(isActionExecutableFromStandaloneMcp(getActionSpec(id)), id).toBe(true);
@@ -163,7 +204,7 @@ describe('actionToolExposure', () => {
       expect(isActionDiscoverableOnToolSurface(spec, 'mcp'), id).toBe(true);
       expect(isActionDiscoverableOnToolSurface(spec, 'agent'), id).toBe(true);
       expect(resolveActionToolExposureMode(spec, 'agent'), id).toBe('discoverable_only');
-      expect(resolveActionSurfaceAvailability({ actionId: id, surface: 'cli' }).available, id).toBe(false);
+      expect(resolveActionSurfaceAvailability({ actionId: id, surface: 'cli' }).available, id).toBe(id === 'ui.find');
     }
     const picker = getActionSpec('ui.prompts.picker.open');
     expect(isActionDiscoverableOnToolSurface(picker, 'agent')).toBe(true);
@@ -191,7 +232,7 @@ describe('actionToolExposure', () => {
     }
   });
 
-  it.each(['agent', 'mcp'] as const)('keeps %s action discovery, execution observation, and reload specs directly exposed', (surface) => {
+  it.each(['agent', 'mcp'] as const)('keeps only %s core discovery directly exposed', (surface) => {
     for (const id of [
       'action.spec.search',
       'action.spec.get',
@@ -203,26 +244,27 @@ describe('actionToolExposure', () => {
     ] as const) {
       const spec = getActionSpec(id);
 
-      expect(resolveActionToolExposureMode(spec, surface)).toBe('direct');
-      expect(isActionDirectToolExposedOn(spec, surface)).toBe(true);
+      const core = id === 'action.spec.search' || id === 'action.spec.get';
+      expect(resolveActionToolExposureMode(spec, surface)).toBe(core ? 'direct' : 'discoverable_only');
+      expect(isActionDirectToolExposedOn(spec, surface)).toBe(core);
       expect(isActionDiscoverableOnToolSurface(spec, surface)).toBe(true);
     }
   });
 
-  it('directly exposes the current-Session presentation command to Agents and MCP', () => {
+  it('discovers the current-Session presentation command to Agents and MCP', () => {
     const spec = getActionSpec('session.presentation.apply');
 
-    expect(resolveActionToolExposureMode(spec, 'agent')).toBe('direct');
-    expect(isActionDirectToolExposedOn(spec, 'agent')).toBe(true);
+    expect(resolveActionToolExposureMode(spec, 'agent')).toBe('discoverable_only');
+    expect(isActionDirectToolExposedOn(spec, 'agent')).toBe(false);
     expect(isActionDiscoverableOnToolSurface(spec, 'agent')).toBe(true);
-    expect(resolveActionToolExposureMode(spec, 'mcp')).toBe('direct');
-    expect(isActionDirectToolExposedOn(spec, 'mcp')).toBe(true);
+    expect(resolveActionToolExposureMode(spec, 'mcp')).toBe('discoverable_only');
+    expect(isActionDirectToolExposedOn(spec, 'mcp')).toBe(false);
     expect(isActionDiscoverableOnToolSurface(spec, 'mcp')).toBe(true);
   });
 
-  it('directly exposes the primary Discussion reply while retaining explicit exposure and disable policy', () => {
+  it('discovers the primary Discussion reply while retaining explicit exposure and disable policy', () => {
     const spec = getActionSpec('discussion.reply');
-    expect(isActionDirectToolExposedOn(spec, 'agent')).toBe(true);
+    expect(isActionDirectToolExposedOn(spec, 'agent')).toBe(false);
     expect(isActionDirectToolExposedOn(spec, 'mcp')).toBe(false);
     expect(isActionDiscoverableOnToolSurface(spec, 'mcp')).toBe(true);
     const discoverable = ActionsSettingsV1Schema.parse({ v: 1, actions: {
@@ -236,7 +278,7 @@ describe('actionToolExposure', () => {
     expect(isActionDiscoverableOnToolSurface(spec, 'agent', { settings: disabled })).toBe(false);
   });
 
-  it('directly exposes the Session Board Action family to Agents and MCP', () => {
+  it('discovers the Session Board Action family to Agents and MCP', () => {
     for (const id of [
       'session.board.get',
       'session.board.item.upsert',
@@ -245,22 +287,16 @@ describe('actionToolExposure', () => {
     ] as const) {
       const spec = getActionSpec(id);
 
-      expect(resolveActionToolExposureMode(spec, 'agent')).toBe('direct');
-      expect(isActionDirectToolExposedOn(spec, 'agent')).toBe(true);
+      expect(resolveActionToolExposureMode(spec, 'agent')).toBe('discoverable_only');
+      expect(isActionDirectToolExposedOn(spec, 'agent')).toBe(false);
       expect(isActionDiscoverableOnToolSurface(spec, 'agent')).toBe(true);
-      expect(resolveActionToolExposureMode(spec, 'mcp')).toBe('direct');
-      expect(isActionDirectToolExposedOn(spec, 'mcp')).toBe(true);
+      expect(resolveActionToolExposureMode(spec, 'mcp')).toBe('discoverable_only');
+      expect(isActionDirectToolExposedOn(spec, 'mcp')).toBe(false);
       expect(isActionDiscoverableOnToolSurface(spec, 'mcp')).toBe(true);
     }
   });
 
-  it('surfaces every Workflow Action on MCP while only the four interactive tools stay direct', () => {
-    const directMcpActionIds = new Set<WorkflowActionIdV1>([
-      'workflow.run.start',
-      'workflow.run.get',
-      'workflow.run.wait',
-      'workflow.run.cancel',
-    ]);
+  it('keeps every Workflow Action discoverable on MCP', () => {
 
     for (const actionId of WORKFLOW_ACTION_IDS_V1) {
       const spec = getActionSpec(actionId);
@@ -276,13 +312,8 @@ describe('actionToolExposure', () => {
       }));
       expect(isActionDiscoverableOnToolSurface(spec, 'mcp'), actionId).toBe(true);
 
-      if (directMcpActionIds.has(actionId)) {
-        expect(resolveActionToolExposureMode(spec, 'mcp'), actionId).toBe('direct');
-        expect(isActionDirectToolExposedOn(spec, 'mcp'), actionId).toBe(true);
-      } else {
         expect(resolveActionToolExposureMode(spec, 'mcp'), actionId).toBe('discoverable_only');
         expect(isActionDirectToolExposedOn(spec, 'mcp'), actionId).toBe(false);
-      }
     }
   });
 
@@ -450,7 +481,7 @@ describe('actionToolExposure', () => {
     // Saved-secret administration, token inventory and installation withhold PAT access at their spec owners;
     // the dedicated registry contract also checks these remain absent from PublicActionId.
     const specApiExcludedActionIds = new Set([
-      'plugins.settings.secret.bind', 'plugins.settings.secret.unbind', 'plugins.settings.secret.delete',
+      'computer.secret.fill', 'plugins.settings.secret.bind', 'plugins.settings.secret.unbind', 'plugins.settings.secret.delete',
       'account.apiTokens.list', 'plugins.install',
     ]);
 
@@ -473,11 +504,13 @@ describe('actionToolExposure', () => {
             && !pluginProvenanceOnlyActionIds.has(spec.id)
             && !humanSecretApiExcludedActionIds.has(spec.id)
             && !specApiExcludedActionIds.has(spec.id)
+            && (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
             && (spec.requiredAuthority === 'account_automation'
               || ['approval.request.decide', 'session.permission.respond', 'session.user_action.answer'].includes(spec.id)),
         );
         expect(spec.surfaces.plugin, spec.id).toBe(
-          !pluginSurfaceExcludedActionIds.has(spec.id),
+          (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
+            && !pluginSurfaceExcludedActionIds.has(spec.id),
         );
       }
     }
@@ -506,8 +539,8 @@ describe('actionToolExposure', () => {
 
   it('exposes bounded subagent reads while keeping lifecycle mutations RPC-only', () => {
     const readActionIds = [
-      'sessions.subagents.list',
-      'sessions.subagents.get',
+      SESSION_SUBAGENTS_LIST_ACTION_ID,
+      SESSION_SUBAGENTS_GET_ACTION_ID,
       'sessions.subagents.watch',
     ] as const;
     const mutationActionIds = [
@@ -535,6 +568,8 @@ describe('actionToolExposure', () => {
       }));
       expect(PLUGIN_SURFACE_EXCLUSION_REASONS[actionId]).toBe(INTERNAL_ACTION_REASONS[actionId]);
     }
+    expect(isActionDiscoverableOnToolSurface(getActionSpec(SESSION_SUBAGENTS_LIST_ACTION_ID), 'agent')).toBe(true);
+    expect(isActionDiscoverableOnToolSurface(getActionSpec(SESSION_SUBAGENTS_GET_ACTION_ID), 'agent')).toBe(true);
 
     for (const actionId of ['subagents.plan.start', 'subagents.delegate.start', 'voice_agent.start'] as const) {
       expect(getActionSpec(actionId).surfaces).toEqual(expect.objectContaining({

@@ -1,34 +1,65 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { TargetedContributionManifestDeclaration } from '@happier-dev/plugin-sdk/host/registration';
-import { DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginUiTargetedContributionsReadResponseSchema,
-    DaemonPluginStructuredMessageActionExecuteResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonPluginStructuredMessageActionExecuteResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { projectPluginActionFailureCode } from '@happier-dev/protocol/plugins/actions/invocation';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readActionSessionTargetOperands } from '@happier-dev/protocol/actions/executor/sessionTargets';
+import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
+import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { resolveSessionInputTargetMachineId } from '@/session/services/sessionInputAdmissionIdentity';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApproval';
 import type { StoredCredentials } from '@/persistence';
 import type { InvokeContributedAction } from '../services/actions';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import type { PluginSourceCustody } from '../../sourceAuthority';
+import { observeAccountMachineActionRead } from './accountMachineReadObservation';
 
 type AccountMachineTransport = Readonly<{ credentials: StoredCredentials; serverUrl: string; machineId: string }>;
 
-/** Reads the existing Machine projection without inventing an Account mount there. */
-export async function readAccountMachineSourceDeclarations(input: AccountMachineTransport & Readonly<{
-    targetPluginId: string; signal?: AbortSignal;
-}>): Promise<readonly TargetedContributionManifestDeclaration[]> {
-    const request = DaemonPluginUiTargetedContributionsReadRequestSchema.parse({ machineId: input.machineId,
-        pluginId: input.targetPluginId, readMode: 'sourceDeclarations' });
-    const result = DaemonPluginUiTargetedContributionsReadResponseSchema.parse(await callExactMachineRpc({
-        credentials: input.credentials, serverUrl: input.serverUrl, machineId: input.machineId,
-        method: RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ, request,
-        requireCurrentMachine: true, timeoutMs: null, ...(input.signal ? { signal: input.signal } : {}),
+/** Declared and host-attached Session sources belong to that Session's Machine. */
+export async function resolveAccountMachineSourceActionMachine(input: Omit<AccountMachineTransport, 'machineId'> & Readonly<{
+    machineId?: string;
+    /** An explicit host Machine or Execution Run takes precedence over Session-derived placement. */
+    explicitMachineId?: string;
+    /** Containing Session admitted by the host, never an authored entry operand. */
+    defaultSessionId?: string;
+    declaration: CanonicalPluginManifest['contributes']['actions'][number]['sessionTarget'];
+    input: unknown;
+    signal?: AbortSignal;
+}>): Promise<Readonly<{ status: 'available'; machineId?: string }
+    | { status: 'unavailable'; code: string; message: string; actionHandlerInvocation: 'notStarted' }>> {
+    if (input.explicitMachineId) return { status: 'available', machineId: input.explicitMachineId };
+    const value = input.input;
+    const operands = input.declaration?.cardinality === 'one' && value && typeof value === 'object' && !Array.isArray(value)
+        ? readActionSessionTargetOperands(value as Readonly<Record<string, unknown>>, input.declaration.field) : [];
+    // Preserve an already selected Machine. Otherwise an entry Action can use
+    // its containing Session without fabricating an authored Session operand.
+    if (operands.length === 0 && (input.machineId || !input.defaultSessionId)) return { status: 'available', ...(input.machineId ? { machineId: input.machineId } : {}) };
+    const target = operands.length === 0 ? input.defaultSessionId
+        : operands.length === 1 ? normalizeSessionTargetV1(operands[0]!.value) : null;
+    if (typeof target !== 'string') return { status: 'unavailable', code: 'session_target_unavailable',
+        message: 'A concrete Session source target is required', actionHandlerInvocation: 'notStarted' };
+    const transport = await runWithServerHttpBaseUrl(input.serverUrl, () => resolveSessionTransportContext({
+        reason: 'session-action', credentials: input.credentials, idOrPrefix: target, exact: true,
+        ...(input.signal ? { signal: input.signal } : {}),
     }));
-    if (result.status !== 'sourceDeclarations' || result.pluginId !== input.targetPluginId) {
-        throw new PluginError({ code: result.status === 'unavailable' ? result.code : 'plugin_targeted_contributions_unavailable',
-            message: 'Current Machine source declarations are unavailable' });
-    }
-    return result.sourceDeclarations;
+    if (!transport.ok) return { status: 'unavailable', code: transport.code,
+        message: 'The Session source target is unavailable', actionHandlerInvocation: 'notStarted' };
+    const machineId = resolveSessionInputTargetMachineId({ rawSession: transport.rawSession,
+        decryptedMetadata: tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, rawSession: transport.rawSession,
+            accountEncryptionMode: transport.accountEncryptionCurrentness.mode }) });
+    if (!machineId) return { status: 'unavailable', code: 'plugin_action_execution_origin_unavailable',
+        message: 'The Session source Machine is unavailable', actionHandlerInvocation: 'notStarted' };
+    return { status: 'available', machineId };
 }
 
 /** Transports to the incumbent final Action owner; it never evaluates Machine code locally. */
@@ -43,9 +74,20 @@ export async function invokeAccountMachineSourceAction(input: AccountMachineTran
     if (!contributionLocalId || !caller.occurrenceId) return { status: 'unavailable',
         code: 'plugin_action_caller_unavailable', message: 'Current Account caller is unavailable', actionHandlerInvocation: 'notStarted' };
     await input.request.beforeHandlerInvocation?.();
+    // A press admits only the pressed Action (owner 2026-11-15, option A). Claim a
+    // settled present-user intent only for a child the issuer admitted by review;
+    // a bare press keeps its UI origin, so the receiving owner decides by policy.
+    const reviewedChild = input.request.presentUserIntent === 'confirmed' && readHostReviewedChildOperationV1(
+        input.request.approvalContext, formatQualifiedPluginActionId(input.request.action), input.request.input ?? null) !== null;
     const request = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse({ machineId: input.machineId,
+        ...(input.request.requestId === undefined ? {} : { requestId: input.request.requestId }),
         qualifiedActionId: buildQualifiedPluginContributionKey(input.request.action), input: input.request.input,
-        executionSurface: input.request.originSurface === 'agent' ? 'agent' : input.request.originSurface === 'mcp' ? 'mcp' : 'cli',
+        ...(input.request.requiredReadOnly || input.request.readObservation ? { requiredReadOnly: true } : {}),
+        // Preserve the person's host-admitted UI press across the Machine hop.
+        // The host stamps this intent only for its admitted present-user press.
+        executionSurface: input.request.presentUserIntent === 'confirmed' ? 'ui'
+            : input.request.originSurface === 'agent' ? 'agent' : input.request.originSurface === 'mcp' ? 'mcp' : 'cli',
+        ...(reviewedChild ? { presentUserIntent: 'confirmed' as const } : {}),
         expectedContributorOccurrenceId: input.source.occurrenceId,
         ...(input.request.sessionId ? { sessionId: input.request.sessionId } : {}),
         invocation: { kind: 'clientPluginAction', clientActionBinding: {
@@ -53,23 +95,58 @@ export async function invokeAccountMachineSourceAction(input: AccountMachineTran
             contributionLocalId, occurrenceId: caller.occurrenceId, sourceCustody: input.callerSourceCustody,
         } },
     });
+    if (input.request.readObservation) return await observeAccountMachineActionRead({ credentials: input.credentials,
+        serverUrl: input.serverUrl, machineId: input.machineId, targetPluginId: input.request.action.pluginId,
+        request, signal: input.request.signal, observation: input.request.readObservation });
+    const method = RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE;
+    const actionContext: WorkflowActionApprovalContext | undefined = input.request.approvalContext;
+    const workflowCaller = actionContext?.actionCaller;
+    const workflowTransport = actionContext?.workflowActionMachineTransport;
     try {
-        const result = DaemonPluginStructuredMessageActionExecuteResponseSchema.parse(await callExactMachineRpc({
+        // The claimed Run can enter its installed Machine with its admitted requester and approval origin.
+        const response = workflowCaller?.kind === 'workflowRun' && workflowTransport?.workflowRunId === workflowCaller.runId
+            && workflowTransport.machineId === input.machineId ? await workflowTransport.invoke(method, request, {
+            signal: input.request.signal,
+            localActionContext: {
+                surface: 'agent', authority: 'account_automation', actionCaller: workflowCaller,
+                actionRequestId: request.requestId,
+                actionRequestAttributionV1: actionContext?.actionRequestAttributionV1,
+                executionRunWorkflowRunId: workflowCaller.runId, executionRunTargetMachineId: input.machineId,
+                requesterWorkAttributionV1: actionContext?.requesterWorkAttributionV1,
+                runtimeAccountId: actionContext?.runtimeAccountId, serverId: actionContext?.serverId,
+                ...(actionContext?.callerPermissionMode !== undefined ? { callerPermissionMode: actionContext.callerPermissionMode } : {}),
+                ...(actionContext?.causalPermissionAuthority !== undefined ? { causalPermissionAuthority: actionContext.causalPermissionAuthority } : {}),
+                ...(actionContext?.workspaceWrites !== undefined ? { workspaceWrites: actionContext.workspaceWrites } : {}),
+            },
+        }) : await callExactMachineRpc({
             credentials: input.credentials, serverUrl: input.serverUrl, machineId: input.machineId,
-            method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, request,
-            authorityCeiling: 'account_automation', requireCurrentMachine: true, timeoutMs: null,
-            waitForResultOnCancel: true, signal: input.request.signal,
-        }));
+            method, request,
+            // Preserve the authenticated person's authority for the host-stamped
+            // press. Automation still lowers its credential at this boundary;
+            // Home remains the authority producer for the receiving daemon.
+            ...(input.request.presentUserIntent === 'confirmed' ? {} : { authorityCeiling: 'account_automation' as const }),
+            // The daemon owns the eventual effect; this caller owns only its
+            // observation. Cancellation must release the per-call RPC socket.
+            requireCurrentMachine: true, timeoutMs: null, signal: input.request.signal,
+        });
+        const result = DaemonPluginStructuredMessageActionExecuteResponseSchema.parse(response);
         return result.ok ? { status: 'executed', value: result.result }
-            : { status: 'failed', code: result.code, message: result.message ?? result.code,
-                ...(result.retryable === undefined ? {} : { retryable: result.retryable }) };
+            : { status: 'failed', code: result.code, message: result.message ?? result.code, data: new PluginError(result).data,
+                ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
+                ...(result.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: result.actionHandlerInvocation }) };
     } catch (error) {
-        if (readMachineRpcRequestDisposition(error) === 'notSent') return {
-            status: 'unavailable', code: 'plugin_action_execution_origin_unavailable',
-            message: 'The selected Machine is unavailable', actionHandlerInvocation: 'notStarted',
-        };
+        if (readMachineRpcRequestDisposition(error) === 'notSent') {
+            // Disposition proves no dispatch, not why the RPC owner refused it.
+            const cause = readRpcErrorCode(error)
+                ?? (error && typeof error === 'object' && 'code' in error ? error.code : undefined);
+            const code = projectPluginActionFailureCode(cause);
+            return { status: 'unavailable', code, message: code,
+                data: { failureCause: projectActionFailureCauseV1(error, 'plugin_action.machine_rpc') },
+                actionHandlerInvocation: 'notStarted' };
+        }
         // The transport may have emitted the request. No fallback or automatic
         // replay can turn a missing acknowledgement into another provider effect.
-        return { status: 'failed', code: 'plugin_action_outcome_unknown', message: 'The Machine Action outcome is unknown' };
+        return { status: 'failed', code: 'plugin_action_outcome_unknown', message: 'The Machine Action outcome is unknown',
+            data: { failureCause: projectActionFailureCauseV1(error, 'plugin_action.machine_rpc') } };
     }
 }

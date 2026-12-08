@@ -35,6 +35,19 @@ describe('account/encryptionMode', () => {
     }).settingsVersion).toBe(11);
   });
 
+  it('carries the nullable Account-scoped write switch through ordinary currentness', () => {
+    const currentness = {
+      mode: 'e2ee', version: 7, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 123,
+    };
+    expect(AccountEncryptionCurrentnessResponseSchema.parse(currentness).accountScopedWriteV2At).toBeUndefined();
+    expect(AccountEncryptionCurrentnessResponseSchema.parse({ ...currentness, accountScopedWriteV2At: null }).accountScopedWriteV2At)
+      .toBeNull();
+    expect(AccountEncryptionCurrentnessResponseSchema.parse({ ...currentness, accountScopedWriteV2At: 100 }).accountScopedWriteV2At)
+      .toBe(100);
+    expect(AccountEncryptionCurrentnessResponseSchema.safeParse({ ...currentness, accountScopedWriteV2At: -1 }).success)
+      .toBe(false);
+  });
+
   it('rejects invalid account encryption mode updates', () => {
     const parsed = AccountEncryptionModeUpdateRequestSchema.safeParse({
       mode: 'nope',

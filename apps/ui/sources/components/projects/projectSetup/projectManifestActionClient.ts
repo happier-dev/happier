@@ -1,7 +1,12 @@
 import {
   ProjectDefinitionInspectOutputSchema,
+  ProjectDefinitionInspectResultSchema,
+  ProjectWorktreePortsReassignInputSchema,
   type ProjectDefinitionWorkspace,
+  type ProjectDefinitionInspectRead,
 } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
+import { PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
+import { WorktreePortsResultV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import {
   readProjectSetupConsentFailureV1,
   readProjectWorkerNoAcceptanceFailureV1,
@@ -10,11 +15,23 @@ import {
   type ProjectPrepareInputV1,
   type ProjectWorkerNoAcceptanceFailureDetailsV1,
 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionResultV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ProjectSharedSetupV1Schema, PROJECT_SETUP_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema, type ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema,
+  type ProjectOrganizationUpdateInputV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
+import { ProjectSetupSetInputV1Schema, ProjectSetupSetOutputV1Schema,
+  type ProjectSetupSetInputV1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import {
   ProjectManifestUpdateResultSchema,
+  readProjectManifestDocument,
   type ProjectManifestFileBasisV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
+import { readAcceptedProjectSetupV1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import type { PersonalProjectManifestEditorUpdateResult, ProjectManifestEditorDefinition } from './projectManifestEditorModel';
 import type { ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import type { ActionOperationProjectScriptSelection } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { safeParse, type core } from 'zod/mini';
@@ -28,16 +45,21 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { randomUUID } from '@/platform/randomUUID';
 import { HappyError } from '@/utils/errors/errors';
 
-type Execute = (
-  actionId: 'projects.inspect' | 'projects.manifest.update' | 'projects.script.run' | 'projects.prepare',
+type ActionInvocation = (
+  actionId: 'projects.inspect' | 'projects.manifest.update' | 'projects.script.run' | 'projects.prepare' | 'projects.organization.update' | 'projects.setup.set' | 'artifact.get' | 'artifact.create' | 'projects.sources.update' | typeof PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID,
   input: unknown,
   context?: Parameters<ReturnType<typeof createFrontDoorActionExecute>>[2],
 ) => ReturnType<ReturnType<typeof createFrontDoorActionExecute>>;
+type Execute = ActionInvocation & Readonly<{ confirmed?: ActionInvocation }>;
 type Outcome<T> =
   | Readonly<{ ok: true; value: T }>
-  | Readonly<{ ok: false; code: string; workerRefusal?: ProjectWorkerNoAcceptanceFailureDetailsV1 }>;
+  | Readonly<{ ok: false; code: string; workerRefusal?: ProjectWorkerNoAcceptanceFailureDetailsV1; failureCause?: ActionFailureCauseV1 }>;
 
 export type ProjectScriptSelection = ActionOperationProjectScriptSelection;
+
+export type PersonalProjectManifestRead =
+  | Readonly<{ kind: 'ready'; definition: Extract<ProjectManifestEditorDefinition, { basis: { kind: 'personal' } }> }>
+  | Readonly<{ kind: 'unavailable'; code: string }>;
 
 /**
  * The one Project Action client: inspection, guarded manifest writes, script runs and setup
@@ -74,21 +96,28 @@ export function createProjectManifestActionClient(
     actionId:
       | 'projects.manifest.update'
       | 'projects.script.run'
-      | 'projects.prepare',
+      | 'projects.organization.update'
+      | 'projects.setup.set'
+      | 'projects.prepare'
+      | 'artifact.create'
+      | 'projects.sources.update'
+      | typeof PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID,
     actionInput: unknown,
     schema: core.$ZodType<T>,
+    confirmation?: Readonly<{ confirmed: true }>,
   ): Promise<T> {
     const actionContext = { ...context, actionRequestId: randomUUID() };
     const outcome = await awaitActionApprovalResult<unknown, Outcome<T>>({
       execute: async (callbacks) => {
-        const result = await execute(actionId, actionInput, actionContext);
+        const dispatch = confirmation?.confirmed ? execute.confirmed ?? execute : execute;
+        const result = await dispatch(actionId, actionInput, actionContext);
         if (!result.ok) {
           // A typed D18 setup review keeps its safe review facts for the review surface.
           const consent = readProjectSetupConsentFailureV1(result);
           if (consent) throw Object.assign(new HappyError(consent.errorCode, false, { code: consent.errorCode }), { consent: consent.details });
           const worker = readProjectWorkerNoAcceptanceFailureV1(result);
           if (worker) throw Object.assign(new HappyError(worker.errorCode, false, { code: worker.errorCode }), { workerRefusal: worker.details });
-          return { ok: false, code: result.errorCode };
+          return { ok: false, code: result.errorCode, ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
         }
         const approval = ActionApprovalRequestCreatedResultSchema.safeParse(
           result.result,
@@ -120,29 +149,80 @@ export function createProjectManifestActionClient(
       },
       failed: (code, failure) => {
         const worker = readProjectWorkerNoAcceptanceFailureV1(failure);
-        return { ok: false, code, ...(worker?.errorCode === code ? { workerRefusal: worker.details } : {}) };
+        return { ok: false, code, ...(worker?.errorCode === code ? { workerRefusal: worker.details } : {}),
+          ...(failure?.failureCause ? { failureCause: failure.failureCause } : {}) };
       },
       aborted: () => ({ ok: false, code: 'cancelled' }),
       ...(input.signal ? { signal: input.signal } : {}),
     });
     if (!outcome.ok)
-      throw Object.assign(new HappyError(outcome.code, false, { code: outcome.code }), {
+      // The owner's typed cause (phase, answering code) travels with the code for the editor's Details.
+      throw Object.assign(new HappyError(outcome.code, false, { code: outcome.code,
+        ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}) }), {
         ...(outcome.workerRefusal ? { workerRefusal: outcome.workerRefusal } : {}) });
     return outcome.value;
   }
 
+  function setSetup(request: Omit<ProjectSetupSetInputV1, 'workspace'>) {
+    return invoke('projects.setup.set', ProjectSetupSetInputV1Schema.parse({ ...request, workspace: input.workspace }), ProjectSetupSetOutputV1Schema);
+  }
+
   return {
-    async inspect() {
+    /** Called after the surface's designed Choose new ports confirmation. */
+    reassignWorktreePorts(confirmation: Readonly<{ confirmed: true }>) {
+      return invoke(PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID,
+        ProjectWorktreePortsReassignInputSchema.parse({ workspace: input.workspace }), WorktreePortsResultV1Schema, confirmation);
+    },
+    /** The existing Artifact Action owns Account-mode encoding; Source update owns recipient preparation. */
+    createSharedSetup(manifest: ProjectManifestV1, title: string) {
+      return invoke('artifact.create', ArtifactActionInputSchemasV1['artifact.create'].parse({
+        header: { kind: PROJECT_SETUP_ARTIFACT_KIND_V1, title },
+        body: JSON.stringify(ProjectSharedSetupV1Schema.parse({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, manifest })),
+      }), ArtifactActionOutputSchemasV1['artifact.create']);
+    },
+    attachSharedSetup(request: Readonly<{
+      sourceId: string; expectedRevision: number;
+      publication: ArtifactActionResultV1<'artifact.create'>;
+      patch?: ProjectSourcePublicationPatchV1;
+    }>) {
+      return invoke('projects.sources.update', ProjectSourcesUpdateInputV1Schema.parse({
+        serverId: input.workspace.serverId, sourceId: request.sourceId, expectedRevision: request.expectedRevision,
+        patch: { ...request.patch, attachment: { kind: 'attach', attachment: {
+          purpose: 'setup', ref: { kind: 'doc', serverId: input.workspace.serverId, artifactId: request.publication.artifactId },
+          contentRevision: request.publication.revision,
+        } } },
+      }), ProjectSourcesUpdateOutputV1Schema);
+    },
+    /** Upstream is read only for the person's explicit update review. */
+    async reviewSharedSetup(sourceId: string) {
+      const result = await execute('projects.inspect', {
+        workspace: input.workspace, read: { kind: 'editor' }, reviewSharedSetup: { sourceId },
+      }, context);
+      if (!result.ok) throw new HappyError(result.error, false, { code: result.errorCode });
+      return ProjectDefinitionInspectOutputSchema.parse(result.result);
+    },
+    async inspect(read: ProjectDefinitionInspectRead = { kind: 'scripts' }) {
       const result = await execute(
         'projects.inspect',
-        { workspace: input.workspace },
+        { workspace: input.workspace, read },
+        context,
+      );
+      if (!result.ok)
+        throw Object.assign(new HappyError(result.error, false, { code: result.errorCode }), result);
+      return ProjectDefinitionInspectOutputSchema.parse(result.result);
+    },
+    /** Revalidates a held inspection: an unchanged current result comes back without its body. */
+    async revalidate(read: ProjectDefinitionInspectRead, ifRevision: string) {
+      const result = await execute(
+        'projects.inspect',
+        { workspace: input.workspace, read, ifRevision },
         context,
       );
       if (!result.ok)
         throw new HappyError(result.error, false, {
           code: result.errorCode,
         });
-      return ProjectDefinitionInspectOutputSchema.parse(result.result);
+      return ProjectDefinitionInspectResultSchema.parse(result.result);
     },
     update(
       request: Readonly<{
@@ -160,6 +240,43 @@ export function createProjectManifestActionClient(
         ProjectManifestUpdateResultSchema,
       );
     },
+    updateEnvironmentBinding(request: ProjectOrganizationUpdateInputV1) {
+      return invoke('projects.organization.update', ProjectOrganizationUpdateInputV1Schema.parse(request), ProjectOrganizationUpdateOutputV1Schema);
+    },
+    /** Personal definitions and shared selections use the protected detail/CAS owner. */
+    setSetup,
+    /** The selected Account row points at protected detail; the accepted-record owner checks its exact revision. */
+    async loadPersonalSetup(request: Readonly<{
+      revision: ProjectSetupSetInputV1['expectedRevision']; organization: ProjectAccountOrganizationV1;
+    }>): Promise<PersonalProjectManifestRead> {
+      const setup = await readAcceptedProjectSetupV1({
+        setupContent: request.organization.setupContent,
+        setupSelection: request.organization.setupSelection,
+        ...(input.signal ? { signal: input.signal } : {}),
+        readArtifact: async artifactId => {
+          const result = await execute('artifact.get', { artifactId }, context);
+          if (!result.ok) throw new HappyError(result.error, false, { code: result.errorCode });
+          return ArtifactActionOutputSchemasV1['artifact.get'].parse(result.result).artifact;
+        },
+      });
+      if (setup.kind !== 'ready') return setup;
+      return { kind: 'ready', definition: {
+        basis: { kind: 'personal', revision: request.revision },
+        document: setup.setupOverrides ? readProjectManifestDocument(JSON.stringify(setup.setupOverrides)) : null,
+      } };
+    },
+    /** Row revisions stay row revisions; personal editing never calls the repository file writer. */
+    async updatePersonalSetup(request: Readonly<{
+      projectRef: ProjectSetupSetInputV1['projectRef']; expectedRevision: ProjectSetupSetInputV1['expectedRevision']; bytes: string;
+    }>): Promise<PersonalProjectManifestEditorUpdateResult> {
+      const document = readProjectManifestDocument(request.bytes);
+      if (document.status !== 'valid') return { status: 'refused', code: 'invalid_manifest' };
+      const result = await setSetup({ projectRef: request.projectRef, expectedRevision: request.expectedRevision,
+        intent: { kind: 'personal', setupOverrides: document.manifest } });
+      // A refused CAS retains the draft and its old basis until an actual current detail is received.
+      if (!result.ok) return { status: 'refused', code: result.errorCode };
+      return { status: 'saved', basis: { kind: 'personal', revision: result.revision }, document };
+    },
     runScript(selection: ProjectScriptSelection, choice?: ProjectExecutionChoiceV1) {
       const actionInput = PROJECT_ACTION_INPUT_SCHEMAS_V1[
         'projects.script.run'
@@ -172,6 +289,7 @@ export function createProjectManifestActionClient(
     },
     prepare(
       request: Readonly<Omit<ProjectPrepareInputV1, 'workspace'>>,
+      confirmation?: Readonly<{ confirmed: true }>,
     ) {
       const actionInput = PROJECT_ACTION_INPUT_SCHEMAS_V1[
         'projects.prepare'
@@ -180,6 +298,7 @@ export function createProjectManifestActionClient(
         'projects.prepare',
         actionInput,
         PROJECT_ACTION_OUTPUT_SCHEMAS_V1['projects.prepare'],
+        confirmation,
       );
     },
   };

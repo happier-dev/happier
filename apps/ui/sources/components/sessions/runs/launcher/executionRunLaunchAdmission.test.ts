@@ -1,49 +1,68 @@
+import { reviewReviewersForEngineIdsV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
+import { AIBackendProfileSchema, SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { FeatureGatesSchema } from '@happier-dev/protocol/features/payload/featureGatesSchema';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialProviderModelSelectionV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams';
-import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol';
-import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
+import { RPC_METHODS, SESSION_RPC_METHODS, DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc';
+import { projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { MachineAgentInventoryItemSchema, type CapabilitiesDescribeResponse } from '@happier-dev/protocol/capabilities';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
-import nacl from 'tweetnacl';
+import { ScmComparisonCaptureOutputSchema, ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
+import { createScmCapabilities } from '@happier-dev/protocol/scm/capabilities';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 
-import { createDeferred, createMachineFixture, createPlainMachineRowFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createDeferred, createMachineFixture, createPlainMachineRowFixture, createPlainAccountEncryptionCurrentnessFixture, createRenderCommitCounter, createSessionFixture, renderHook, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { isConcurrentOrdinarySessionListHome, startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } from '@/sync/runtime/orchestration/concurrentSessionCache';
+import { useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { createPluginActionInputSelectionHostApiHandler } from '@/components/plugins/surfaces/pluginActionInputSelectionHostApi';
-import type { SecretRequirementModalResult } from '@/components/secrets/requirements';
+import type { ConnectSheetContentProps } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
-import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
-import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createConfirmedTeamModelProjectionFixture } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createProviderModelProjectionFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetTeamsDirectoryEngineForTests } from '@/sync/engine/teams/teamsDirectoryEngine';
 import { resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
+import { ensureSessionDraftRepositoryHydrated } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createArtifactListHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import '@/sync/syncEngine';
-import { StartReviewDialog } from '@/components/sessions/reviews/walkthrough/StartReviewDialog';
+import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
-import { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
-import { resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
+import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { applyProfileCatalogSnapshot, getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
+import { refreshProfileCatalog, resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
 import { applyAcpCatalogSnapshot, beginAcpCatalogLoad, resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatalogSnapshot';
 import { resetAcpCatalogEngineForTests } from '@/sync/engine/settings/acpCatalogEngine';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -65,6 +84,8 @@ const boundary = vi.hoisted(() => ({
 }));
 let restoreExecutorModuleLoader: (() => void) | undefined;
 let homeHarness: ReturnType<typeof createHomeGovernanceHarness> | undefined;
+let reviewInventoryBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
+let mountedConcurrentHome = false;
 
 // Secure persistence, Home HTTP/RPC and native styling are replaced boundaries.
 // Admission, exact scope retirement, credential policy, Action execution and resume are real.
@@ -100,6 +121,13 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    useWindowDimensions: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
+}));
+vi.mock('@/sync/domains/state/browserRecordStorage', async () => {
+    const { createBrowserRecordStorageModuleMock } = await import('@/dev/testkit/mocks/browserRecordStorage');
+    return createBrowserRecordStorageModuleMock();
+});
 
 function capabilityResponse(features: Readonly<{ secretReferenceOverlay: boolean; runScopedAgentBindings: boolean }>) {
     return { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: Date.now(), data: MachineAgentInventoryItemSchema.parse({
@@ -109,46 +137,56 @@ function capabilityResponse(features: Readonly<{ secretReferenceOverlay: boolean
     }) }, 'tool.executionRuns': {
         ok: true, checkedAt: 1, data: { protocolVersion: 2,
             backends: { claude: { available: true, intents: ['review'], supportsVendorResume: true } }, features: {
-            detachedScope: true, startAndWait: true, ...features,
+            detachedScope: true, startAndWait: true, exactInputResults: true, ...features,
         } },
     } } };
+}
+
+function describeCapabilityResponse(features: Readonly<{ secretReferenceOverlay: boolean; runScopedAgentBindings: boolean }>) {
+    return { protocolVersion: 1, capabilities: [{ id: 'tool.executionRuns', kind: 'tool', protocol: {
+        version: 2, available: true, features: { detachedScope: true, startAndWait: true, exactInputResults: true, ...features },
+    } }], checklists: {} } satisfies CapabilitiesDescribeResponse;
 }
 
 const reviewAgentProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {},
     agentsById: { claude: { id: 'claude', title: 'Claude', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude,
         providerRequirements: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude?.providerRequirements,
         capabilities: { surfaces: [], sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
-    } }, actionsById: {}, familiesById: {}, toolsById: {}, commandsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [] });
+    } }, actionsById: {}, familiesById: { providers: { family: 'providers', entriesById: Object.fromEntries(
+        Object.values(BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS).map(row => [row.contributionKey, {
+            id: row.contributionKey, pluginId: row.contributionKey.split('/')[0],
+            provenance: row.provenance, sourceKind: 'bundled', definition: row.definition,
+        }]),
+    ) } }, resourcesById: {}, settingsById: {}, diagnostics: [] });
 
 const supportedCapabilities = capabilityResponse({ secretReferenceOverlay: true, runScopedAgentBindings: true });
-
-const launchInstallation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+const supportedDescribeCapabilities = describeCapabilityResponse({ secretReferenceOverlay: true, runScopedAgentBindings: true });
 
 /** Home HTTP remains below the real requester admission and resume owners. */
 function installLaunchHomeHttpBoundary(request?: RuntimeFetch) {
+    const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     setRuntimeFetch(createSessionReadBatchFetchBoundary(async (url, init) => {
         const handled = await request?.(url, init);
         if (handled && handled.status !== 404) return handled;
+        const inventoryResponse = await reviewInventoryBoundary?.handle(new URL(String(url)), init);
+        if (inventoryResponse) return inventoryResponse;
         const path = new URL(String(url)).pathname;
-        if (path === '/v1/actions/review.engines.list') {
-            const { ExternalActionRequestEnvelopeSchema } = await import('@happier-dev/protocol/actions/externalActionApi');
-            const request = ExternalActionRequestEnvelopeSchema.parse(JSON.parse(String(init?.body)));
-            return Response.json({ v: 1, actionId: 'review.engines.list', requestId: request.requestId,
-                execution: { ok: true, result: { items: [ReviewEngineListItemSchema.parse({
-                    engineId: 'claude', label: 'Claude', enabled: true, capabilities: { structuredNarration: true },
-                })] } } });
+        if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
+        if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
+            return Response.json(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse({ machines: [] }));
         }
-        const machine = { ...createPlainMachineRowFixture({ id: 'launch-machine', accountId: boundary.accountId }),
-            installationPublicKey: Buffer.from(launchInstallation.publicKey).toString('base64') };
+        const machine = reviewInventoryBoundary?.machine ?? createPlainMachineRowFixture({ id: 'launch-machine', accountId: boundary.accountId });
         if (path === '/v1/machines') return Response.json([machine]);
         if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
             id => id === machine.id ? machine : null);
         if (path === '/v1/machines/launch-machine') return Response.json({ machine });
         if (path === '/v2/sessions/rejoined-session') {
             const session = storage.getState().sessions['rejoined-session'];
-            return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 'rejoined-session',
-                ...(session ? { active: session.active, seq: session.seq, metadata: session.metadata } : {}) }) });
+            return session ? Response.json(createPlainSessionByIdResponseFixture(session))
+                : Response.json({ error: 'Session not found' }, { status: 404 });
         }
+        const sessionResponse = sessionHttp.handle(url, init);
+        if (sessionResponse) return sessionResponse;
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
         if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
@@ -173,6 +211,13 @@ async function launchFixture() {
     const profile = getServerProfileById(serverId);
     if (!profile) throw new Error('Launch fixture Home identity was not admitted');
     const home = { id: resolveServerProfileScopeIdForIdentifier(serverId), profileId: serverId, serverUrl: profile.serverUrl };
+    reviewInventoryBoundary = await createExternalActionAccountHttpBoundary({
+        serverUrl: home.serverUrl, serverIdentityId: 'srv_launch_admission', accountId: boundary.accountId,
+        machineId: 'launch-machine', actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none',
+        execute: () => ({ sessionId: null, items: [ReviewEngineListItemSchema.parse({
+            engineId: 'claude', label: 'Claude', enabled: true, capabilities: { structuredNarration: true },
+        })] }),
+    });
     const requestedServerIds = [home.id];
     const bindingHook = await renderHook(() => useServerCredentialAccountScopeBindings(requestedServerIds));
     const accountLifetime = bindingHook.getCurrent().get(home.id);
@@ -186,9 +231,9 @@ async function launchFixture() {
             flavor: 'claude', claudeSessionId: 'retained-vendor-session',
         },
     });
-    const machine = createMachineFixture({ id: 'launch-machine', metadata: {
+    const machine = createHydratedPlainMachineFixture({ id: 'launch-machine', accountId: boundary.accountId, machine: { activeAt: Date.now(), metadata: {
         host: 'test-host', platform: 'linux', happyCliVersion: '0.0.0-test', homeDir: '/work', happyHomeDir: '/work/.happier',
-    } });
+    } } });
     storage.setState({
         // The focused Account is deliberately another Account. Exact resume must
         // retain the chooser's credential scope instead of borrowing this one.
@@ -207,17 +252,52 @@ async function launchFixture() {
         readinessOperationId: 'review-selection',
     } satisfies Parameters<typeof admitExecutionRunLaunchTarget>[0];
     installLaunchHomeHttpBoundary();
+    await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
     return { home, bindingHook, input, session, machine };
+}
+
+/** Configure Home HTTP before the retained Account lifecycle can start catalog reads. */
+async function retainInteractiveLaunchHome(home: Awaited<ReturnType<typeof launchFixture>>['home']) {
+    await homeHarness!.selectHomes([home.profileId]);
+    startConcurrentSessionCacheSync();
+    mountedConcurrentHome = true;
+    await vi.waitFor(() => expect(isConcurrentOrdinarySessionListHome(home.id)).toBe(true));
 }
 
 it('admits an exact detached workspace without resuming or acquiring a Session', async () => {
     const { input, bindingHook } = await launchFixture();
-    boundary.rpc.mockResolvedValue(supportedCapabilities);
+    boundary.rpc.mockResolvedValue(supportedDescribeCapabilities);
     await expect(admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null,
         cwd: '/work/rejoined', defaultBackend: null })).resolves.toBeUndefined();
     expect(boundary.rpc.mock.calls.some(([call]) => call.machineId === 'launch-machine')).toBe(true);
     expect(boundary.sessionRpc).not.toHaveBeenCalled();
     await bindingHook.unmount();
+});
+
+it('reuses mounted detached protocol support without another Describe RPC', async () => {
+    const { input, bindingHook } = await launchFixture();
+    boundary.rpc.mockResolvedValue(supportedDescribeCapabilities);
+    try {
+        const { machineCapabilitiesDescribe } = await import('@/sync/ops/capabilities');
+        const capability = await machineCapabilitiesDescribe(input.machineId!, {
+            serverId: input.serverId, accountId: input.accountLifetime.scope.accountId });
+        const detachedProtocolObservation = { machineId: input.machineId!, scope: input.accountLifetime.scope, capability };
+        const describes = () => boundary.rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.CAPABILITIES_DESCRIBE).length;
+        expect(describes()).toBe(1);
+        await expect(admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null,
+            cwd: '/work/rejoined', defaultBackend: null,
+            detachedProtocolObservation, requirements: { secretReferenceOverlay: false, teamCredentialModel: false } })).resolves.toBeUndefined();
+        expect(describes()).toBe(1);
+        // The same Describe also contains the actual credential feature facts.
+        await admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null, cwd: '/work/rejoined', defaultBackend: null,
+            detachedProtocolObservation, requirements: { secretReferenceOverlay: true, teamCredentialModel: false } });
+        expect(describes()).toBe(1);
+        // A different Account's observation must never establish this launch's support.
+        await admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null, cwd: '/work/rejoined', defaultBackend: null,
+            detachedProtocolObservation: { ...detachedProtocolObservation,
+                scope: { ...input.accountLifetime.scope, accountId: 'another-account' } } });
+        expect(describes()).toBe(2);
+    } finally { await bindingHook.unmount(); }
 });
 
 beforeEach(() => {
@@ -226,6 +306,7 @@ beforeEach(() => {
     resetProfileCatalogEngineForTests();
     resetProfileCatalogSnapshotsForTests();
     boundary.accountId = 'launch-account';
+    reviewInventoryBoundary = undefined;
     boundary.rpc.mockReset();
     boundary.sessionRpc.mockReset();
     boundary.frames.length = 0;
@@ -239,6 +320,8 @@ afterEach(async () => {
     restoreExecutorModuleLoader?.();
     restoreExecutorModuleLoader = undefined;
     standardCleanup();
+    if (mountedConcurrentHome) stopConcurrentSessionCacheSync();
+    mountedConcurrentHome = false;
     await homeHarness?.reset();
     homeHarness = undefined;
     resetRuntimeFetch();
@@ -249,6 +332,84 @@ afterEach(async () => {
 });
 
 describe('real execution Run launch admission', () => {
+    it('does not rerender inactive launchability for unrelated settings while backend enablement still reaches admission', async () => {
+        const { input, session, machine, home } = await launchFixture();
+        storage.setState({ settingsScope: input.accountLifetime.scope, profileScope: input.accountLifetime.scope,
+            settings: { ...settingsDefaults, experiments: true, featureToggles: { 'execution.runs': true } },
+            machines: { [machine.id]: { ...machine, active: true, activeAt: Date.now() } },
+            machineListByServerId: { [home.id]: [{ ...machine, active: true, activeAt: Date.now() }] },
+        });
+        await publishMachineInventoryForTest(input.accountLifetime.scope, [{ ...machine, active: true, activeAt: Date.now() }]);
+        boundary.rpc.mockResolvedValue(supportedCapabilities);
+        const counter = createRenderCommitCounter();
+        const hook = await renderHook(() => {
+            useRenderCommitCounter(counter);
+            return useSessionExecutionRunLaunchability(session.id, session, input.serverId);
+        });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(hook.getCurrent().launchUnavailableReason).toBeNull();
+        });
+        counter.reset();
+        await act(async () => storage.setState(state => ({ settings: { ...state.settings, showLineNumbers: !state.settings.showLineNumbers } })));
+        expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+        await act(async () => storage.setState(state => ({ settings: { ...state.settings,
+            backendEnabledByTargetKey: { ...state.settings.backendEnabledByTargetKey, 'agent:happier.agent.claude/claude': false },
+        } })));
+        expect(counter.read().commits).toBeGreaterThan(0);
+        expect(hook.getCurrent().launchUnavailableReason).toBe('sessionInactive');
+        await act(async () => storage.setState(state => ({ settings: { ...state.settings,
+            backendEnabledByTargetKey: { ...state.settings.backendEnabledByTargetKey, 'agent:happier.agent.claude/claude': true },
+        } })));
+        expect(hook.getCurrent().launchUnavailableReason).toBeNull();
+    });
+
+    it('keeps the shared launcher quiet for unrelated settings and delivers each consumed live preference', async () => {
+        const { input, session } = await launchFixture();
+        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+            sessions: { [session.id]: { ...session, active: true } },
+        });
+        const counter = createRenderCommitCounter();
+        const hook = await renderHook(() => {
+            useRenderCommitCounter(counter);
+            return useExecutionRunLaunchContext(session.id, input.serverId);
+        });
+        expect(hook.getCurrent().enabledAgentIds).toContain('claude');
+        counter.reset();
+        await act(async () => storage.setState(state => ({ settings: { ...state.settings, showLineNumbers: !state.settings.showLineNumbers } })));
+        expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+        await act(async () => storage.setState(state => ({ settings: { ...state.settings,
+            backendEnabledByTargetKey: { ...state.settings.backendEnabledByTargetKey, 'agent:happier.agent.claude/claude': false },
+        } })));
+        expect(hook.getCurrent().enabledAgentIds).not.toContain('claude');
+        await act(async () => storage.setState(state => ({ settings: { ...state.settings,
+            executionRunsNotifyParentOnCompletionDefault: !state.settings.executionRunsNotifyParentOnCompletionDefault,
+        } })));
+        expect(hook.getCurrent().settings.executionRunsNotifyParentOnCompletionDefault).toBe(!settingsDefaults.executionRunsNotifyParentOnCompletionDefault);
+        const secrets = [SavedSecretSchema.parse({ id: 'legacy-launch-secret', name: 'Synthetic legacy secret',
+            encryptedValue: { _isSecretValue: true, value: 'synthetic-test-value' }, createdAt: 1, updatedAt: 1 })];
+        await act(async () => storage.setState(state => ({ settings: { ...state.settings, secrets } })));
+        expect(hook.getCurrent().settings.secrets).toBe(secrets);
+    });
+
+    it('rechecks exact Account settings when a retained launch callback runs', async () => {
+        const { input, session } = await launchFixture();
+        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+            sessions: { [session.id]: { ...session, active: true } },
+        });
+        const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
+        const admit = hook.getCurrent().admitExactTarget;
+        await expect(admit({ secretReferenceOverlay: false, teamCredentialModel: false }, 'exact-account')).resolves.toBeUndefined();
+        await act(async () => storage.setState({
+            settingsScope: { ...input.accountLifetime.scope, accountId: 'focused-other-account' },
+            settings: { ...settingsDefaults, executionRunsNotifyParentOnCompletionDefault: !settingsDefaults.executionRunsNotifyParentOnCompletionDefault },
+        }));
+        expect(hook.getCurrent().exactSettings).toBeNull();
+        await expect(admit({ secretReferenceOverlay: false, teamCredentialModel: false }, 'retired-settings')).rejects.toThrow();
+        expect(boundary.rpc).not.toHaveBeenCalled();
+        expect(boundary.sessionRpc).not.toHaveBeenCalled();
+    });
+
     it.each(['deleted', 'loading'] as const)('refuses a qualified configured Run whose row is %s before any host effect', async (state) => {
         const { input, bindingHook } = await launchFixture();
         if (state === 'loading') beginAcpCatalogLoad(input.accountLifetime.scope);
@@ -262,14 +423,22 @@ describe('real execution Run launch admission', () => {
     });
     it('starts a detached review through the real launch context without injecting a Session', async () => {
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
+        await loadSyncSingletonForTests();
         const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema }
             = await import('@happier-dev/protocol/actions/externalActionApi');
         const { computeExternalActionRequestEnvelopeDigestV1 }
             = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
         const { input, home, machine } = await launchFixture();
+        const launchSettings = settingsParse({ ...settingsDefaults, experiments: true,
+            featureToggles: { 'execution.runs': true } });
+        const comparisonId = 'a'.repeat(64);
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => boundary.accountId, encryptionMode: 'plain' });
         const httpStarts: unknown[] = [];
         installLaunchHomeHttpBoundary(async (url, init) => {
             const path = new URL(String(url)).pathname;
+            const artifactResponse = artifacts.handle(`${path}${new URL(String(url)).search}`, init);
+            if (artifactResponse) return artifactResponse;
+            if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
             if (path === '/v1/actions/execution.run.start/execution-authorization') {
                 const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
@@ -290,37 +459,51 @@ describe('real execution Run launch admission', () => {
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: launchSettings }, version: 0 });
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({
                 status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
             }));
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults, sessions: {},
+        storage.setState({ settingsScope: input.accountLifetime.scope, settings: launchSettings, sessions: {},
             machines: { [machine.id]: { ...machine, activeAt: Date.now() } },
             machineListByServerId: { [home.id]: [{ ...machine, activeAt: Date.now() }] },
         });
+        await retainInteractiveLaunchHome(home);
+        await publishMachineInventoryForTest(input.accountLifetime.scope, [{ ...machine, activeAt: Date.now() }]);
         boundary.rpc.mockImplementation(async request => {
             if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return supportedCapabilities;
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return supportedDescribeCapabilities;
+            if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return ScmComparisonCaptureOutputSchema.parse({
+                success: true, comparison: { id: comparisonId, source: { kind: 'workingTree' },
+                    repository: { rootPath: '/work/rejoined' }, endpoints: { before: 'HEAD', after: 'workingTree' },
+                    inventory: { state: 'complete', reasons: [], files: [] } },
+                metadata: { source: { kind: 'workingTree' }, sourceKey: comparisonId },
+            });
             return { error: 'Method not found', errorCode: 'METHOD_NOT_FOUND' };
         });
         const hook = await renderHook(() => useExecutionRunLaunchContext(null, home.id, { machineId: machine.id, cwd: '/work/rejoined' }));
-        const { startReviewOfComparison, listReviewWalkthroughEngines } = await import('@/sync/ops/reviews/reviewWalkthrough');
+        await waitForHomeGovernance(async () => { await act(async () => {});
+            expect(hook.getCurrent().machineReachable).toBe(true);
+            expect(hook.getCurrent().exactSettings).not.toBeNull();
+        });
+        const { startReviewOfComparison, listReviewEngines, projectReviewWalkthroughEngines } = await import('@/sync/ops/reviews/reviewWalkthrough');
         const { resolveReviewWalkthroughPlan } = await import('@/sync/domains/reviews/reviewWalkthroughPlan');
-        const inventory = await listReviewWalkthroughEngines({ sessionId: null, machineId: machine.id, serverId: home.id });
+        const inventory = await listReviewEngines({ sessionId: null, machineId: machine.id, serverId: home.id });
         expect(inventory, JSON.stringify({ inventory, methods: boundary.rpc.mock.calls.map(([request]) => request.method) }))
-            .toMatchObject({ ok: true, engines: expect.arrayContaining([expect.objectContaining({ engineId: 'claude', enabled: true })]) });
+            .toMatchObject({ ok: true, inventory: { items: expect.arrayContaining([expect.objectContaining({ engineId: 'claude', enabled: true })]) } });
         const outcome = await startReviewOfComparison({ sessionId: null, machineId: machine.id, serverId: home.id,
-            cwd: '/work/rejoined', comparison: { kind: 'workingTree' }, comparisonId: 'detached-evidence', instructions: 'Review.',
-            plan: resolveReviewWalkthroughPlan({ engines: inventory.ok ? inventory.engines : [],
-                selectedEngineIds: ['claude'], walkthrough: false, narratorEngineId: null }),
+            cwd: '/work/rejoined', comparison: { kind: 'workingTree' }, comparisonId, instructions: 'Review.',
+            plan: resolveReviewWalkthroughPlan({ engines: inventory.ok ? projectReviewWalkthroughEngines(inventory.inventory) : [],
+                reviewers: reviewReviewersForEngineIdsV1(['claude']), walkthrough: false, narratorEngineId: null }),
             start: actionInput => hook.getCurrent().startAction('review.start', actionInput, 'detached-review'),
         });
         expect(outcome, JSON.stringify({ outcome, methods: boundary.rpc.mock.calls.map(([request]) => request.method) }))
             .toMatchObject({ ok: true, reviewRunIds: ['detached-review-run'] });
         expect(httpStarts).toEqual([
             expect.objectContaining({ target: { kind: 'machine', machineId: machine.id }, input: expect.objectContaining({
-                cwd: '/work/rejoined', intent: 'review', intentInput: expect.objectContaining({ comparisonId: 'detached-evidence' }),
+                cwd: '/work/rejoined', intent: 'review', intentInput: expect.objectContaining({ comparisonId }),
             }) }),
         ]);
         expect(boundary.rpc.mock.calls.filter(([request]) => request.method === 'execution.run.start')).toEqual([]);
@@ -461,14 +644,19 @@ describe('real execution Run launch admission', () => {
             requirements: { secretReferenceOverlay: false, teamCredentialModel: false } })).resolves.toBeUndefined();
     });
 
-    it.each(['Triage host selection', 'StartReviewDialog'] as const)('composes %s with real Secret and Team controls, consent and stopped Session resume', async (entry) => {
+    it.each(['Triage host selection', 'Review composition', 'comparison Run form'] as const)('composes %s with real Secret and Team controls, consent and stopped Session resume', async (entry) => {
+        await loadSyncSingletonForTests();
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
         const { input, home, session, machine } = await launchFixture();
         const profile = AIBackendProfileSchema.parse({ id: 'review-profile', name: 'Review profile',
             envVarRequirements: [{ name: 'OPENAI_API_KEY', required: true, kind: 'secret' }] });
+        const profileCatalog = activeProfileCatalog(profile);
+        const profileTransfer = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
+            content: { t: 'plain', v: profileCatalog.control!.record } });
         const secret = { id: formatSharedSavedSecretRefV1('review-secret'), name: 'Review key', kind: 'apiKey',
             encryptedValue: { _isSecretValue: true, value: 'synthetic-test-value' }, createdAt: 1, updatedAt: 1 };
-        const settings = settingsParse(settingsDefaults);
+        const settings = settingsParse({ ...settingsDefaults, experiments: true,
+            featureToggles: { 'execution.runs': true, teams: true } });
         const secretMaterials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
             resourceId: 'review-secret', encryptionMode: 'plain', recipientEnvelope: null,
             storedContent: { t: 'plain', v: { v: 1, name: secret.name, kind: secret.kind, value: secret.encryptedValue.value } },
@@ -481,33 +669,42 @@ describe('real execution Run launch admission', () => {
             expectedResourceRevision: 3, deliveryMode: 'brokered', agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' }), modelId: 'shared-review-model',
         });
         const teamResource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-            id: teamModel.resourceId, teamId: teamModel.teamId, displayName: 'Shared review provider', resourceRevision: 3,
+            id: teamModel.resourceId, teamId: teamModel.teamId, displayName: teamCredentialDisplayNameFixture('Shared review provider'), resourceRevision: 3,
             readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
             directMaterialState: 'never_delivered', sessionUsePolicy: 'team_visibility_required',
             providerModels: [{ selection: teamModel, descriptor: { id: teamModel.modelId, name: 'Shared review model' },
                 application: { agentTargetKey: teamModel.agentTargetKey,
-                    implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
-                    endpointTemplateId: 'responses', protocol: 'openai-responses' },
+                    implementationIdentity: { pluginId: 'happier.agent.claude', localId: 'anthropic' },
+                    endpointTemplateId: 'anthropic', protocol: 'anthropic' },
+                compatibility: projectProviderModelSourceStateV1({ endpoint: { id: 'anthropic', protocol: 'anthropic',
+                    capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } } },
+                    { id: teamModel.modelId, name: 'Shared review model' }),
                 sourceRevision: 'source-1', availability: 'available' }],
             sourcePresentation: { kind: 'provider', provider: {
-                identity: { pluginId: 'happier.provider.openai', localId: 'openai' }, definitionRevision: 1 } },
+                identity: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, definitionRevision: 1 } },
         });
         const httpRequests: { path: string; authorization: string | null }[] = [];
-        // Worker compatibility does not grant experimental consent. Serve the recipient's
-        // existing consent through the real Account catalog reader, just as the UI does.
-        const providerCatalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
-            experimentalBindingConfirmations: [{ v: 1, connectionId: 'connected-source:recipient', catalogSourceKey: 's'.repeat(43),
-                agentTargetKey: teamModel.agentTargetKey, modelId: teamModel.modelId,
-                compatibilityFingerprint: 'compatibility:v1:worker', confirmedAt: 1 }],
-        });
+        const comparisonId = 'b'.repeat(64);
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => boundary.accountId, encryptionMode: 'plain' });
+        // D23: neither the recipient nor the custodian has experimental consent stored.
+        const providerCatalog = ProviderConnectionsCatalogV1Schema.parse(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1);
         // Actual Home feature, directory and catalog HTTP responses. Exact
         // Account authorization, parsing, snapshot loading and picker policy stay real.
         installLaunchHomeHttpBoundary(async (url, init) => {
             const path = new URL(String(url)).pathname;
             httpRequests.push({ path, authorization: new Headers(init?.headers).get('Authorization') });
+            const artifactResponse = artifacts.handle(`${path}${new URL(String(url)).search}`, init);
+            if (artifactResponse) return artifactResponse;
+            if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === PROFILE_ROWS_ROUTE_V1) return Response.json(ProfileRowsListResponseV1Schema.parse({ status: 'listed',
+                rows: profileCatalog.records.map(row => ({ id: row.record.id, revision: row.revision, content: { t: 'plain', v: row.record } })),
+                nextCursor: null, complete: true, referenceGuardRevision: 1, transferControl: profileTransfer, diagnostics: [],
+            }));
+            if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 1 });
+            if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json(profileTransfer);
             if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return Response.json(ProviderConnectionsRowReadResponseV1Schema.parse({
                 status: 'present', revision: 1, content: { t: 'plain', v: providerCatalog },
             }));
@@ -515,7 +712,10 @@ describe('real execution Run launch admission', () => {
                 status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
             }));
             if (path === '/v1/account/saved-secrets/resources/materials') return Response.json(secretMaterials);
-            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v1/account/saved-secrets/resources') return Response.json({
+                resources: secretMaterials.resources.map(resource => resource.entry),
+            });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: settings }, version: 0 });
             if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
                 TeamCredentialResourceDiscoverInputV1Schema.parse(JSON.parse(String(init?.body)));
                 return Response.json({ resources: [teamResource], nextCursor: null, failures: [] });
@@ -534,13 +734,42 @@ describe('real execution Run launch admission', () => {
             machines: { [machine.id]: { ...machine, activeAt: Date.now() } },
             machineListByServerId: { [home.id]: [{ ...machine, activeAt: Date.now() }] },
         });
-        applyProfileCatalogSnapshot(input.accountLifetime.scope, activeProfileCatalog(profile), true);
+        await retainInteractiveLaunchHome(home);
+        await publishMachineInventoryForTest(input.accountLifetime.scope, [{ ...machine, activeAt: Date.now() }]);
+        await refreshProfileCatalog(input.accountLifetime.scope);
+        expect(getProfileCatalogSnapshot(input.accountLifetime.scope)?.catalog,
+            JSON.stringify({ catalog: getProfileCatalogSnapshot(input.accountLifetime.scope)?.catalog,
+                requests: httpRequests.map(request => request.path),
+                governanceRequests: homeHarness!.requests.map(request => request.path) })).toMatchObject({ status: 'ready', source: 'destination' });
+        await ensureSessionDraftRepositoryHydrated(input.accountLifetime.scope);
         const readiness = createDeferred<unknown>();
         boundary.rpc.mockImplementation(async (request) => {
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return ScmStatusSnapshotResponseSchema.parse({
+                success: true, snapshot: {
+                    projectKey: `${machine.id}:/work/rejoined`, fetchedAt: 1,
+                    repo: { isRepo: true, rootPath: '/work/rejoined', backendId: 'git', mode: '.git' },
+                    branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false },
+                    capabilities: createScmCapabilities({ readStatus: true }), hasConflicts: false, entries: [],
+                    totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0,
+                        includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+                },
+            });
+            if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return ScmComparisonCaptureOutputSchema.parse({
+                success: true, comparison: { id: comparisonId, source: { kind: 'workingTree' },
+                    repository: { rootPath: '/work/rejoined' }, endpoints: { before: 'HEAD', after: 'workingTree' },
+                    inventory: { state: 'complete', reasons: [], files: [] } },
+                metadata: { source: { kind: 'workingTree' }, sourceKey: comparisonId },
+            });
             if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return supportedCapabilities;
-            // The worker projects compatibility; the real Action reads recipient consent from the Account row above.
-            if (request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) return createConfirmedTeamModelProjectionFixture({
-                agentTargetKey: teamModel.agentTargetKey, modelId: teamModel.modelId, modelName: 'Shared review model' });
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return supportedDescribeCapabilities;
+            if (request.method === RPC_METHODS.CAPABILITIES_INVOKE) return { ok: true, result: {
+                availableModels: [{ id: 'native-review-model', name: 'Native review model' }],
+                supportsFreeform: false, source: 'dynamic', observedAt: Date.now(),
+            } };
+            if (request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) return createProviderModelProjectionFixture({
+                agentTargetKey: teamModel.agentTargetKey, groups: [],
+                teamCredentialResources: DaemonProviderModelProjectionRequestV1Schema.parse(request.payload).teamCredentialResources ?? [],
+            });
             if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
                 const payload = request.payload as { spawnNonce?: string };
                 return { type: 'success', sessionIdStatus: 'pending', spawnNonce: payload.spawnNonce };
@@ -552,49 +781,80 @@ describe('real execution Run launch admission', () => {
         });
         const shown = createDeferred<Parameters<typeof Modal.show>[0]>();
         const presentations: Parameters<typeof Modal.show>[0][] = [];
+        const modalBoundary = createModalModuleMock({ renderCustomModals: true });
         vi.spyOn(Modal, 'show').mockImplementation((config) => {
             presentations.push(config);
             if (presentations.length === 1) shown.resolve(config);
-            return `launch-modal-${presentations.length}`;
+            return modalBoundary.module.Modal.show(config);
         });
-        vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+        vi.spyOn(Modal, 'hide').mockImplementation(modalBoundary.module.Modal.hide);
         const consent = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
-        boundary.sessionRpc.mockResolvedValue({ runId: 'review-run', callId: 'review-call', sidechainId: 'review-sidechain' });
+        boundary.sessionRpc.mockImplementation(async request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST
+            ? { runs: [] } : { runId: 'review-run', callId: 'review-call', sidechainId: 'review-sidechain' });
         const handler = createPluginActionInputSelectionHostApiHandler({
             host: { machineId: machine.id, serverId: home.id, targetPluginId: 'acme.triage',
                 accountLifetime: input.accountLifetime }, isCurrent: () => true,
         });
         if (!handler) throw new Error('Review selection handler was not admitted');
         let settled = false;
-        const selecting = entry === 'Triage host selection'
+        const composition = entry === 'Review composition';
+        const compositionSteps = [{ kind: 'review', reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Inspect correctness' },
+            { kind: 'review', reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'requested-person' }, required: true }], instructions: 'Approve the result' }];
+        const selecting = entry !== 'comparison Run form'
             ? Promise.resolve(handler({ version: 1, requestId: 'review-selection', surface: {
                 pluginId: 'acme.triage', contributionId: 'pull-request', surfaceId: 'review-selection',
                 placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
             }, method: 'selectActionInput', payload: {
-                hostAction: { action: 'review.start', projection: 'executionRunLaunch' },
+                hostAction: { action: 'review.start', projection: composition ? 'composition' : 'executionRunLaunch' },
                 sessionId: session.id, serverId: home.id,
-                draft: { engineIds: ['claude'], instructions: 'Review the selected comparison' },
+                draft: { reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Review the selected comparison',
+                    ...(composition ? { steps: compositionSteps, then: 'report' } : {}) },
             } })).then((result) => { settled = true; return result; }) : null;
         const started = createDeferred<void>();
+        const runStarted = vi.fn();
         const screen = selecting
             ? await (async () => {
-                const config = await shown.promise;
-                return renderScreen(React.createElement(config.component, { ...config.props, onClose: () => {} }));
+                await shown.promise;
+                return renderScreen(React.createElement(modalBoundary.module.ModalProvider));
             })()
-            : await renderScreen(React.createElement(StartReviewDialog, {
-                sessionId: session.id, serverId: home.id, cwd: '/work/rejoined',
-                comparison: { kind: 'workingTree' }, comparisonId: 'captured-comparison', scopeLabel: 'Pending changes',
-                preselectedEngineIds: ['claude'], defaultWalkthrough: false, onClose: () => {},
-                onStarted: () => { settled = true; started.resolve(); },
+            : await renderScreen(React.createElement(SessionInteractiveExecutionRunDraftView, {
+                sessionId: session.id, serverId: home.id, intent: 'review',
+                initialText: 'Review the selected comparison', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] },
+                comparisonReview: { cwd: '/work/rejoined', comparison: { kind: 'workingTree' },
+                    comparisonId, scopeLabel: 'Pending changes',
+                    preselectedEngineIds: ['claude'], defaultWalkthrough: false },
+                onRunStarted: runStarted,
+                onStartAccepted: () => { settled = true; started.resolve(); },
             }));
+        // Credential selection edits the same Run body before admission; opening it
+        // must not create a Run or resume its stopped Session.
+        if (selecting) {
+            expect(screen.findByTestId('execution-run-start-form')).not.toBeNull();
+            expect(boundary.sessionRpc.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(false);
+            expect(boundary.rpc.mock.calls.some(([request]) =>
+                request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)).toBe(false);
+        }
+        if (entry !== 'Triage host selection') {
+            await screen.pressByTestIdAsync('review-start-advanced:header');
+        }
+        await waitForHomeGovernance(async () => {
+            await act(async () => {});
+            expect(screen.findByTestId('execution-run-secret-overlay-edit'), screen.getTextContent()).not.toBeNull();
+        });
         await screen.pressByTestIdAsync('execution-run-secret-overlay-edit');
         const secretPresentation = presentations.at(-1);
-        const resolveSecret = secretPresentation?.props?.onResolve as ((result: SecretRequirementModalResult) => void) | undefined;
+        const resolveSecret = secretPresentation?.props?.onResult as ConnectSheetContentProps['onResult'] | undefined;
         expect(resolveSecret).toBeTypeOf('function');
-        await act(async () => resolveSecret?.({ action: 'selectSaved', envVarName: 'OPENAI_API_KEY',
-            secretId: secret.id, setDefault: false }));
+        await act(async () => resolveSecret?.({ kind: 'selected', secretRef: secret.id }));
+        if (entry !== 'Triage host selection') {
+            await waitForHomeGovernance(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId(`contextual-start-change:${teamModel.agentTargetKey}`), screen.getTextContent()).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync(`contextual-start-change:${teamModel.agentTargetKey}`);
+        }
         const teamOptionTestId = `model-picker-overlay-option:${sessionModelSelectionKey(teamModel)}`;
-        await vi.waitFor(async () => {
+        await waitForHomeGovernance(async () => {
             await act(async () => {});
             expect(screen.findByTestId(teamOptionTestId), JSON.stringify({ httpRequests: httpRequests.map(request => ({
                 path: request.path, authenticated: request.authorization !== null,
@@ -606,23 +866,40 @@ describe('real execution Run launch admission', () => {
             expect(screen.findByTestId(`model-picker-overlay-option-selected-indicator:${sessionModelSelectionKey(teamModel)}`),
                 screen.getTextContent()).not.toBeNull();
         });
-        const submitTestId = selecting ? 'review-execution-run-launch-continue' : 'start-review-start';
-        await vi.waitFor(async () => { await act(async () => {});
-            expect(screen.findByTestId(submitTestId)?.props.disabled, screen.getTextContent()).toBe(false);
+        const submit = () => screen.root.findAll(node => (selecting
+            ? node.props.testID === 'review-start-footer-use-selection'
+            : ['session-composer-send', 'new-session-composer-send'].includes(node.props.testID))
+            && typeof node.props.onPress === 'function').at(-1);
+        const readinessProbe = await renderHook(() => {
+            const context = useExecutionRunLaunchContext(session.id, home.id);
+            const launchability = useSessionExecutionRunLaunchability(session.id, context.session, home.id);
+            return { settingsReady: context.exactSettings !== null, profileReady: context.profileCatalogReady,
+                profileCatalog: getProfileCatalogSnapshot(input.accountLifetime.scope)?.catalog,
+                machineReachable: context.machineReachable, active: context.session?.active,
+                metadataKeys: Object.keys(context.session?.metadata ?? {}), launchability };
         });
-        await screen.pressByTestIdAsync(submitTestId);
-        await vi.waitFor(() => expect(boundary.rpc.mock.calls.some(([request]) =>
-            request.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE)).toBe(true));
-        expect(settled).toBe(false);
-        expect(boundary.sessionRpc).not.toHaveBeenCalled();
-        expect(boundary.rpc.mock.calls.find(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)?.[0])
-            .toMatchObject({ machineId: machine.id, serverId: home.id, serverUrl: home.serverUrl,
-                token: createAccountTokenForTests('launch-account', { currentAccount: true }),
-                payload: { sessionId: session.id, resume: 'retained-vendor-session' } });
-        await act(async () => {
-            storage.setState((state) => ({ sessions: { ...state.sessions, [session.id]: { ...state.sessions[session.id]!, active: true } } }));
-            readiness.resolve({ status: 'success', sessionId: session.id });
+        await waitForHomeGovernance(async () => { await act(async () => {});
+            expect(submit()?.props.disabled, JSON.stringify({ text: screen.getTextContent(),
+                readiness: readinessProbe.getCurrent(), requests: httpRequests.map(request => request.path),
+                methods: boundary.rpc.mock.calls.map(([request]) => request.method) })).toBe(false);
         });
+        await act(async () => { submit()?.props.onPress(); });
+        if (!composition) {
+            await vi.waitFor(() => expect(boundary.rpc.mock.calls.some(([request]) =>
+                request.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE), JSON.stringify({
+                    text: screen.getTextContent(), settled, methods: boundary.rpc.mock.calls.map(([request]) => request.method),
+                })).toBe(true));
+            expect(settled).toBe(false);
+            expect(boundary.sessionRpc.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(false);
+            expect(boundary.rpc.mock.calls.find(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)?.[0])
+                .toMatchObject({ machineId: machine.id, serverId: home.id, serverUrl: home.serverUrl,
+                    token: createAccountTokenForTests('launch-account', { currentAccount: true }),
+                    payload: { sessionId: session.id, resume: 'retained-vendor-session' } });
+            await act(async () => {
+                storage.setState((state) => ({ sessions: { ...state.sessions, [session.id]: { ...state.sessions[session.id]!, active: true } } }));
+                readiness.resolve({ status: 'success', sessionId: session.id });
+            });
+        }
         const credentials = {
             secretReferenceOverlay: { v: 1, bindings: { OPENAI_API_KEY: { ref: secret.id, revision: 1 } } },
             teamCredentialModel: teamModel,
@@ -630,14 +907,32 @@ describe('real execution Run launch admission', () => {
                 resourceId: teamModel.resourceId, expectedResourceRevision: teamModel.expectedResourceRevision },
         };
         if (selecting) {
-            expect(await selecting).toEqual({ kind: 'executionRunLaunch', input: credentials });
-            expect(boundary.sessionRpc).not.toHaveBeenCalled();
+            await waitForHomeGovernance(async () => { await act(async () => {});
+                expect(settled, screen.getTextContent()).toBe(true);
+            });
+            const selected = await selecting;
+            if (composition) {
+                expect(selected).toMatchObject({ kind: 'reviewComposition', input: {
+                    instructions: t('reviewWalkthrough.dialog.defaultInstructions'), then: 'report',
+                    secretReferenceOverlay: credentials.secretReferenceOverlay,
+                    steps: [{ ...compositionSteps[0], reviewers: [{ kind: 'engine', engineId: 'claude',
+                        teamCredentialModel: teamModel,
+                        teamCredentialSessionBindingConsent: credentials.teamCredentialSessionBindingConsent }] }, compositionSteps[1]],
+                } });
+                expect(boundary.rpc.mock.calls.some(([request]) =>
+                    request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)).toBe(false);
+                expect(JSON.stringify([...boundary.rpc.mock.calls, ...boundary.sessionRpc.mock.calls]))
+                    .not.toContain('"review.start"');
+            } else expect(selected).toEqual({ kind: 'executionRunLaunch', input: credentials });
+            expect(boundary.sessionRpc.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(false);
         } else {
-            await vi.waitFor(async () => { await act(async () => {}); expect(settled, screen.getTextContent()).toBe(true); });
+            await waitForHomeGovernance(async () => { await act(async () => {}); expect(settled, JSON.stringify({ text: screen.getTextContent(),
+                requests: httpRequests.map(request => request.path), methods: boundary.rpc.mock.calls.map(([request]) => request.method) })).toBe(true); });
             await started.promise;
-            expect(boundary.sessionRpc.mock.calls[0]?.[0]).toMatchObject({ sessionId: session.id, serverId: home.id,
+            expect(runStarted).not.toHaveBeenCalled();
+            expect(boundary.sessionRpc.mock.calls.find(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)?.[0]).toMatchObject({ sessionId: session.id, serverId: home.id,
                 method: SESSION_RPC_METHODS.EXECUTION_RUN_START, payload: { ...credentials, intent: 'review',
-                    intentInput: { comparisonId: 'captured-comparison' } } });
+                    intentInput: { comparisonId } } });
             expect(JSON.stringify(boundary.sessionRpc.mock.calls)).not.toContain(secret.encryptedValue.value);
         }
         expect(httpRequests.filter((request) => request.path.startsWith('/v1/teams/')))
@@ -651,7 +946,7 @@ describe('real execution Run launch admission', () => {
         const { input, home } = await launchFixture();
         const readiness = createDeferred<unknown>();
         boundary.rpc.mockImplementation(async (request) => {
-            if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return supportedCapabilities;
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return supportedDescribeCapabilities;
             if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
                 return { type: 'success', sessionIdStatus: 'pending', spawnNonce: 'execution-run-host-review-selection' };
             }
@@ -665,11 +960,11 @@ describe('real execution Run launch admission', () => {
         expect(settled).toBe(false);
         const requests = boundary.rpc.mock.calls.map(([request]) => request);
         expect(requests.map((request) => request.method)).toEqual([
-            RPC_METHODS.CAPABILITIES_DETECT, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
+            RPC_METHODS.CAPABILITIES_DESCRIBE, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
             RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE,
         ]);
         expect(requests.every((request) => request.machineId === 'launch-machine' && request.serverId === home.id)).toBe(true);
-        expect(requests[0].payload).toEqual({ requests: [{ id: 'tool.executionRuns' }] });
+        expect(requests[0].payload).toEqual({});
         expect(requests[1]).toMatchObject({ token: createAccountTokenForTests('launch-account', { currentAccount: true }), serverUrl: home.serverUrl,
             payload: { type: 'resume-session', sessionId: input.sessionId, directory: '/work/rejoined',
                 resume: 'retained-vendor-session', spawnNonce: 'execution-run-host-review-selection' } });
@@ -683,9 +978,9 @@ describe('real execution Run launch admission', () => {
         { field: 'runScopedAgentBindings', requirements: { secretReferenceOverlay: false, teamCredentialModel: true }, code: 'execution_run_protocol_unsupported' },
     ] as const)('refuses unsupported $field before resuming a stopped Session', async ({ field, requirements, code }) => {
         const { input } = await launchFixture();
-        boundary.rpc.mockResolvedValue(capabilityResponse({ secretReferenceOverlay: true, runScopedAgentBindings: true, [field]: false }));
+        boundary.rpc.mockResolvedValue(describeCapabilityResponse({ secretReferenceOverlay: true, runScopedAgentBindings: true, [field]: false }));
         await expect(admitExecutionRunLaunchTarget({ ...input, requirements })).rejects.toThrow(code);
-        expect(boundary.rpc.mock.calls.map(([request]) => request.method)).toEqual([RPC_METHODS.CAPABILITIES_DETECT]);
+        expect(boundary.rpc.mock.calls.map(([request]) => request.method)).toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
     });
 
     it('refuses a changed Machine after capability admission and before resume', async () => {
@@ -693,15 +988,15 @@ describe('real execution Run launch admission', () => {
         const capability = createDeferred<unknown>();
         boundary.rpc.mockReturnValue(capability.promise);
         const admission = admitExecutionRunLaunchTarget(input);
-        await vi.waitFor(() => expect(boundary.rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.CAPABILITIES_DETECT)).toBe(true));
+        await vi.waitFor(() => expect(boundary.rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.CAPABILITIES_DESCRIBE)).toBe(true));
         const replacement = createMachineFixture({ ...machine, id: 'replacement-machine' });
         storage.setState({
             sessions: { [session.id]: { ...session, metadata: { ...session.metadata!, machineId: replacement.id } } },
             machines: { [replacement.id]: replacement }, machineListByServerId: { [home.id]: [replacement] },
         });
-        capability.resolve(supportedCapabilities);
+        capability.resolve(supportedDescribeCapabilities);
         await expect(admission).rejects.toThrow('execution_run_target_changed');
-        expect(boundary.rpc.mock.calls.map(([request]) => request.method)).toEqual([RPC_METHODS.CAPABILITIES_DETECT]);
+        expect(boundary.rpc.mock.calls.map(([request]) => request.method)).toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
     });
 
     it('refuses an already retired exact Account without issuing network work', async () => {
@@ -716,7 +1011,7 @@ describe('real execution Run launch admission', () => {
         const { input, home, bindingHook } = await launchFixture();
         const spawn = createDeferred<unknown>();
         boundary.rpc.mockImplementation(async (request) => {
-            if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return supportedCapabilities;
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return supportedDescribeCapabilities;
             if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
                 return spawn.promise;
             }
@@ -739,7 +1034,7 @@ describe('real execution Run launch admission', () => {
         const { input, session } = await launchFixture();
         const readiness = createDeferred<unknown>();
         boundary.rpc.mockImplementation(async request => {
-            if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return supportedCapabilities;
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return supportedDescribeCapabilities;
             if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
                 return { type: 'success', sessionIdStatus: 'pending', spawnNonce: 'pending-review-resume' };
             }

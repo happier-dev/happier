@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { t } from '@/text';
-import { View, Platform, StatusBar, Pressable, type StyleProp, type ViewStyle } from 'react-native';
+import { View, Platform, StatusBar, type StyleProp, type ViewStyle } from 'react-native';
 import type { NativeStackHeaderProps } from '@react-navigation/native-stack';
 import { useLayoutMaxWidth } from '../ui/layout/layout';
 import { useHeaderHeight } from '@/utils/platform/responsive';
@@ -10,12 +10,15 @@ import { HAPPIER_PAGE_METRICS, useHappierMaterialColorResolver } from '@happier-
 import { shadowLevelStyle } from '@/shadowElevation';
 import { Text } from '@/components/ui/text/Text';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 import { useDesktopWindowDragMouseProps } from '@/components/navigation/desktopWindowChrome/DesktopWindowDragRegion';
 import { Icon } from '@/components/ui/icons/Icon';
 import { HEADER_BAND_SUBTITLE_TEXT } from '@/components/ui/layout/headerBand';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { useStackHeaderActionsClaimed, useStackHeaderActionsPublisher } from '@/components/navigation/stackHeaderActions';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 
 
 interface HeaderProps {
@@ -57,9 +60,13 @@ export const Header = React.memo((props: HeaderProps) => {
     } = props;
 
     const insets = useChromeSafeAreaInsets();
+    const horizontalPadding = useHorizontalSafeAreaContentPadding();
     const paddingTop = safeAreaEnabled ? insets.top : 0;
     const headerHeight = useHeaderHeight();
     const desktopDragProps = useDesktopWindowDragMouseProps();
+    // The header stands in the page column's top corner, where the Side Chat launcher floats on a phone: its trailing
+    // actions end before the launcher instead of under it (DBW 390: the launcher covered "More actions").
+    const launcherReservePx = useSideChatLauncherReservePx();
 
     const containerStyle = [
         styles.container,
@@ -85,12 +92,15 @@ export const Header = React.memo((props: HeaderProps) => {
         <View
             {...desktopDragProps}
             testID="desktop-route-header-drag-region"
+            // A transparent header stands over the page (phone Home's hero and its Look chip). Where no
+            // desktop window drags from it, only its own controls take touches; the page keeps the rest.
+            pointerEvents={headerTransparent && Object.keys(desktopDragProps).length === 0 ? 'box-none' : undefined}
             style={containerStyle}
         >
             <View
                 testID="desktop-route-header-content-wrapper"
                 pointerEvents="box-none"
-                style={styles.contentWrapper}
+                style={[styles.contentWrapper, horizontalPadding]}
             >
                 <View
                     testID="desktop-route-header-content"
@@ -116,7 +126,8 @@ export const Header = React.memo((props: HeaderProps) => {
                         ) : title}
                     </View>
 
-                    <View pointerEvents="box-none" style={styles.rightContainer}>
+                    <View pointerEvents="box-none" style={[styles.rightContainer, title ? null : styles.rightContainerUntitled,
+                        launcherReservePx > 0 ? { marginRight: launcherReservePx } : null]}>
                         {headerRight && headerRight()}
                     </View>
                 </View>
@@ -131,16 +142,48 @@ interface ExtendedNavigationOptions extends Partial<NativeStackHeaderProps['opti
     headerSubtitleStyle?: any;
 }
 
+/** The Back glyph's drawn size: the phone header's icon size (phone-system lab D1). */
+const BACK_GLYPH_SIZE_PX = 24;
+
+/**
+ * How far the Back chevron's ink starts inside its 24 px glyph box (the default family's chevron is drawn
+ * from x 8.25 of 24). A page puts Back's ink, not its box, on the line its title starts on (lab D1: ink on 18).
+ */
+export const BACK_GLYPH_INK_INSET_PX = 8;
+
+/** Where a page draws Back on its own line, this puts the chevron's ink on that line's leading edge. */
+export const BACK_INK_ON_EDGE_STYLE: ViewStyle = Object.freeze({ marginLeft: -BACK_GLYPH_INK_INSET_PX });
+
 // Default back button component; also the explicit back of a route whose stack reports no `back`.
-export const DefaultBackButton: React.FC<{ tintColor?: string; onPress: () => void; testID?: string }> = ({ tintColor = '#000', onPress, testID }) => {
+// The one Back of a phone: the Settings bar, a destination's own line and a Session's header all draw this
+// (a bare chevron, with the parent's name where the bar names it). It paints no backing; a finger reaches
+// 44 through the shared pressable's hit area, never a bigger drawn box.
+export const DefaultBackButton: React.FC<{
+    tintColor?: string;
+    onPress: () => void;
+    testID?: string;
+    label?: string;
+    accessibilityLabel?: string;
+    /** A neighbour flush after Back (an identity mark): Back's reach on that side stops at half the gap to it. */
+    trailingReachPx?: number;
+}> = ({ tintColor, onPress, testID, label, accessibilityLabel, trailingReachPx }) => {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    // A Back drawn without a tint (a plugin's pushed detail publishing its way back to the band) takes the band's
+    // own ink, so it reads in both themes rather than staying black on a dark band.
+    const ink = tintColor ?? theme.colors.chrome.header.foreground;
+    const bounded = trailingReachPx !== undefined;
     return (
-        <Pressable onPress={onPress} hitSlop={15} accessibilityRole="button" accessibilityLabel={t('common.back')} testID={testID}>
+        <HappierPressable onPress={onPress} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? t('common.back')} testID={testID}
+            style={bounded ? [styles.backButtonTarget, styles.backButtonTargetBoundedTrailing] : styles.backButtonTarget}
+            {...(bounded ? { hitReach: { right: trailingReachPx } } : {})}>
             <Icon
                 name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'}
-                size={24}
-                color={tintColor}
+                size={BACK_GLYPH_SIZE_PX}
+                color={ink}
             />
-        </Pressable>
+            {label ? <Text numberOfLines={1} style={[Typography.variant('reading'), styles.backButtonLabel, { color: ink }]}>{label}</Text> : null}
+        </HappierPressable>
     );
 };
 
@@ -154,6 +197,31 @@ export function NavigationHeaderTitle(props: Readonly<{ title: string; tintColor
 
 const NavigationHeaderComponent: React.FC<NativeStackHeaderProps> = React.memo((props) => {
     const { options, route, back, navigation } = props;
+    return (
+        <StackOptionsHeader
+            options={options}
+            routeName={route.name}
+            canGoBack={!!back}
+            onBack={() => navigation.goBack()}
+        />
+    );
+});
+
+/**
+ * The bar a stack route declares through its options (title, leading Back or Cancel, trailing actions).
+ * The navigator draws it through `createHeader`; a host that drops navigator headers (Expo Router's web
+ * route drawer) draws the same bar from the same options, so the route's chrome has one owner.
+ */
+export const StackOptionsHeader = React.memo(function StackOptionsHeader(props: Readonly<{
+    options: NativeStackHeaderProps['options'];
+    routeName: string;
+    canGoBack: boolean;
+    onBack: () => void;
+    /** A contained host (a route card) spans its bar across the card instead of the window's content column. */
+    contentStyle?: StyleProp<ViewStyle>;
+}>) {
+    const { options, routeName, onBack } = props;
+    const back = props.canGoBack;
     const extendedOptions = options as ExtendedNavigationOptions;
 
     // Extract title - handle both string and function types
@@ -163,7 +231,7 @@ const NavigationHeaderComponent: React.FC<NativeStackHeaderProps> = React.memo((
             title = <NavigationHeaderTitle title={options.headerTitle} tintColor={options.headerTintColor} style={options.headerTitleStyle} />;
         } else if (typeof options.headerTitle === 'function') {
             // Handle function type headerTitle
-            title = options.headerTitle({ children: route.name, tintColor: options.headerTintColor });
+            title = options.headerTitle({ children: routeName, tintColor: options.headerTintColor });
         }
     } else if (typeof options.title === 'string') {
         title = <NavigationHeaderTitle title={options.title} tintColor={options.headerTintColor} style={options.headerTitleStyle} />;
@@ -179,7 +247,7 @@ const NavigationHeaderComponent: React.FC<NativeStackHeaderProps> = React.memo((
         headerLeftContent = () => (
             <DefaultBackButton
                 tintColor={options.headerTintColor}
-                onPress={() => navigation.goBack()}
+                onPress={onBack}
             />
         );
     }
@@ -194,6 +262,7 @@ const NavigationHeaderComponent: React.FC<NativeStackHeaderProps> = React.memo((
                 undefined
             }
             headerStyle={options.headerStyle}
+            headerContentStyle={props.contentStyle}
             headerTitleStyle={options.headerTitleStyle}
             headerSubtitleStyle={extendedOptions.headerSubtitleStyle}
             headerShadowVisible={options.headerShadowVisible}
@@ -287,20 +356,28 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingHorizontal: HEADER_CONTENT_PADDING_PX,
         width: '100%',
     },
+    // Back, the title and the trailing controls share a narrow bar by their own widths: each gives up room in
+    // proportion to what it holds, so Back's parent name and a long control shorten before the title is cut to
+    // its first letters (phone 390: "← PRs & Issues  f.  [machine chip]").
     leftContainer: {
         flexGrow: 0,
-        flexShrink: 0,
-        alignItems: 'flex-start',
+        flexShrink: 1,
+        minWidth: 0,
+        // A row, so Back itself shortens with the bar rather than overflowing a narrowed column.
+        flexDirection: 'row',
+        alignItems: 'center',
     },
     centerContainer: {
         flexGrow: 1,
-        flexBasis: 0,
+        flexShrink: 1,
+        flexBasis: 'auto',
         minWidth: 0,
         alignSelf: 'stretch',
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: Platform.OS === 'ios' ? 'center' : 'flex-start',
-        paddingHorizontal: theme.space.s12,
+        paddingLeft: theme.space.s12,
+        paddingRight: theme.space.s12,
     },
     // With nothing before it (a deep link with no Back), a leading-aligned title starts on the page's own
     // text edge, the line its purpose and sections start on, not a back button's width in.
@@ -317,6 +394,11 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         minWidth: 0,
         maxWidth: '60%',
         alignItems: 'flex-end',
+    },
+    // A bar whose page draws its own large title (a Project on a phone) has no title to protect: its controls
+    // (a Machine chip, ⋯) take the room Back leaves and shrink their own text past it.
+    rightContainerUntitled: {
+        maxWidth: '100%',
     },
     title: {
         ...Typography.variant('heading'),
@@ -339,5 +421,24 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     backButton: {
         color: theme.colors.chrome.header.foreground,
+    },
+    // A finger-sized target whose glyph still starts on the bar's edge: the padding is taken back in margin.
+    backButtonTarget: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        // Its parent's name shortens with the bar; the chevron keeps its size.
+        flexShrink: 1,
+        minWidth: 0,
+        padding: theme.space.s8,
+        margin: -theme.space.s8,
+    },
+    // The trailing side draws to the glyph and reaches only as far as the caller allows.
+    backButtonTargetBoundedTrailing: {
+        paddingRight: 0,
+        marginRight: 0,
+    },
+    backButtonLabel: {
+        marginLeft: theme.space.s4,
+        flexShrink: 1,
     },
 }));

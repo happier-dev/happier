@@ -3,12 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
-import { FeaturesResponseSchema, ingestPluginManifestV2, UsageEventIngestRequestSchema } from '@happier-dev/protocol';
+import { ingestPluginManifestV2, UsageEventIngestRequestSchema } from '@happier-dev/protocol';
 import { resolveExternalSessionsSourceKeyForDeclaration } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-claude/manifest';
+import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { PLUGIN_MANIFEST as PI_MANIFEST } from '@happier-dev/plugins-pi/manifest';
+import { PLUGIN_MANIFEST as MUSE_MANIFEST } from '@happier-dev/plugins-muse/manifest';
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
 import { resolvePiExternalSessionSource } from '../../../../../packages/plugins/pi/src/agent/externalSessions/source';
+import { museExternalSessionsContribution } from '../../../../../packages/plugins/muse/src/agent/externalSessions';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { createBoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -24,6 +27,7 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { createUsageObservationPublisher } from '../createUsageObservationPublisher';
 import { UsageSourcesListV1Schema } from '@happier-dev/protocol/usage/usageSources';
+import { createDeferred } from '@/testkit/async/deferred';
 
 const nativeFileBoundary = vi.hoisted(() => ({ opendir: vi.fn() }));
 vi.mock('node:fs/promises', async importOriginal => {
@@ -35,6 +39,110 @@ vi.mock('node:fs/promises', async importOriginal => {
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe('native source metadata discovery', () => {
+    it('resolves a single Agent boundary when discovery expands connected roots', async () => {
+        const ingestion = ingestPluginManifestV2(CODEX_MANIFEST);
+        if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+        const { manifest } = ingestion;
+        const agents = manifest.contributes.agents.map(definition => projectManifestAgentContribution({
+            definition, pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' },
+        }));
+        const profiles = Array.from({ length: 18 }, (_, index) => ({
+            profileId: `profile-${index}`, status: 'connected' as const, kind: 'oauth' as const,
+            providerEmail: null, providerAccountId: null, expiresAt: null, lastUsedAt: null, health: null,
+        }));
+        const resolveBoundary = vi.fn(async () => null);
+        await discoverNativeUsageSourceMetadata({
+            agents, account: { connectedServicesV2: [{ serviceId: 'openai-codex', profiles, groups: [] }] },
+            activeServerId: 'home', activeServerDir: '/happier/home', signal: new AbortController().signal,
+            resolveBoundary,
+        });
+        expect(resolveBoundary).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts independent Agent metadata discovery while the first Agent is still resolving', async () => {
+        const agents = [PLUGIN_MANIFEST, MUSE_MANIFEST].flatMap(raw => {
+            const ingestion = ingestPluginManifestV2(raw);
+            if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+            const { manifest } = ingestion;
+            return manifest.contributes.agents.map(definition => projectManifestAgentContribution({
+                definition, pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' },
+            }));
+        });
+        const release = createDeferred();
+        const entered = new Set<string>();
+        const pending = discoverNativeUsageSourceMetadata({ agents, account: { connectedServicesV2: [] },
+            activeServerId: 'home', activeServerDir: '/happier/home', signal: new AbortController().signal,
+            async resolveBoundary(agentId) {
+                entered.add(agentId);
+                if (agentId === 'claude') await release.promise;
+                return null;
+            },
+        });
+        try {
+            await vi.waitFor(() => expect([...entered].sort()).toEqual(['claude', 'muse']));
+        } finally {
+            release.resolve();
+            await pending;
+        }
+        expect((await pending).map(source => source.agent.localId)).toEqual(['claude', 'muse']);
+    });
+
+    it('preserves the external Agent’s typed refusal in the discovery inventory', async () => {
+        const ingestion = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+        const { manifest } = ingestion;
+        const agents = manifest.contributes.agents.map(definition => projectManifestAgentContribution({
+            definition, pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' },
+        }));
+        const retirementSignal = new AbortController().signal;
+        const externalSessions = createBoundedAgentExternalSessionsContribution({
+            // Fixture for the external plugin boundary, with the real host result validator.
+            contribution: {
+                ...createClaudeExternalSessionsContribution(),
+                async resolveSource() { return { ok: false, code: 'not_authorized' }; },
+            },
+            identity: { pluginId: manifest.id, agentId: 'claude', occurrenceId: 'current',
+                contributionQualifiedId: `${manifest.id}/agents/claude`, sourceCustody: { kind: 'development', registeredRootId: 'root' } },
+            retirementSignal, isCurrent: () => true,
+            createInvocationExec: async () => createUnavailablePluginServices().exec,
+        });
+        const sources = await discoverNativeUsageSourceMetadata({
+            agents, account: { connectedServicesV2: [] }, activeServerId: 'home', activeServerDir: '/happier/home',
+            signal: new AbortController().signal,
+            resolveBoundary: async () => ({ catalogEntry: null, externalSessions, occurrenceId: 'current',
+                retirementSignal, isCurrent: () => true }),
+        });
+        expect(sources).toEqual([expect.objectContaining({ error: 'not_authorized' })]);
+    });
+
+    it('reports transcript-only Agents as unsupported without starting their reader', async () => {
+        const ingestion = ingestPluginManifestV2(MUSE_MANIFEST);
+        if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+        const { manifest } = ingestion;
+        const agents = manifest.contributes.agents.map(definition => projectManifestAgentContribution({
+            definition, pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' },
+        }));
+        const retirement = new AbortController();
+        const createInvocationExec = vi.fn(async () => createUnavailablePluginServices().exec);
+        const externalSessions = createBoundedAgentExternalSessionsContribution({
+            contribution: museExternalSessionsContribution,
+            identity: { pluginId: manifest.id, agentId: 'muse', occurrenceId: 'current',
+                contributionQualifiedId: `${manifest.id}/agents/muse`, sourceCustody: { kind: 'development', registeredRootId: 'root' } },
+            retirementSignal: retirement.signal, isCurrent: () => true, createInvocationExec,
+        });
+
+        const sources = await discoverNativeUsageSourceMetadata({ agents, account: { connectedServicesV2: [] },
+            activeServerId: 'home', activeServerDir: '/happier/home', signal: new AbortController().signal,
+            resolveBoundary: async () => ({ catalogEntry: null, externalSessions, occurrenceId: 'current',
+                retirementSignal: retirement.signal, isCurrent: () => true }),
+        });
+
+        expect(createInvocationExec).not.toHaveBeenCalled();
+        expect(sources).toEqual([expect.objectContaining({ agent: { pluginId: manifest.id, localId: 'muse' },
+            source: { kind: 'museNative' }, root: null, supported: false })]);
+        expect(sources[0]).not.toHaveProperty('error');
+    });
+
     it('keeps discovery-only configured identity out of sealed accounting custody', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-source-custody-'));
         try {
@@ -60,12 +168,12 @@ describe('native source metadata discovery', () => {
             await writeFile(join(directory, 'projects', 'project', 'two.jsonl'), 'PRIVATE_INVALID_NATIVE_CONTENT');
             const unavailable = async () => { throw new Error('Unconsented accounting access'); };
             const collector = createNativeUsageCollector({ authority, storage, store,
-                budgetRegistry: new ExecutionBudgetRegistry({ maxConcurrentExecutionRuns: null, maxConcurrentOneShotTasks: null }),
+                budgetRegistry: new ExecutionBudgetRegistry(),
                 discoverSources: () => discoverNativeUsageSourceMetadata({ agents, account: { connectedServicesV2: [] },
                     activeServerId: 'home', activeServerDir: directory, signal: new AbortController().signal,
                     resolveBoundary: async () => ({ catalogEntry: null, externalSessions: bounded, occurrenceId: 'current', retirementSignal: retirement.signal, isCurrent: () => true }) }),
                 resolveRoot: unavailable, readAccounting: unavailable, subscribeSource: unavailable,
-                publisher: { publish: unavailable }, deleteHistory: unavailable,
+                publishNativeBatch: unavailable, deleteHistory: unavailable,
             });
             try {
                 const discovered = await collector.discover();
@@ -88,8 +196,9 @@ describe('native source metadata discovery', () => {
                     source: state.sources[0]!.source, activeServerDir: directory, signal: new AbortController().signal,
                     includeAccountingSource: false,
                     boundary: { catalogEntry: null, externalSessions: bounded, occurrenceId: 'current', retirementSignal: retirement.signal, isCurrent: () => true } });
-                expect(identityOnly?.descriptor.source).toEqual(state.sources[0]!.source);
-                expect(identityOnly?.metadata.accountingSource).toBeUndefined();
+                if (!identityOnly.ok) throw new Error(identityOnly.code);
+                expect(identityOnly.value.descriptor.source).toEqual(state.sources[0]!.source);
+                expect(identityOnly.value.metadata.accountingSource).toBeUndefined();
                 nativeFileBoundary.opendir.mockReset();
                 const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
                 nativeFileBoundary.opendir.mockImplementation(fs.opendir);
@@ -147,13 +256,12 @@ describe('native source metadata discovery', () => {
             const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
             const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
             collector = createNativeUsageCollector({ authority, storage, store, discoverSources,
-                budgetRegistry: new ExecutionBudgetRegistry({ maxConcurrentExecutionRuns: null, maxConcurrentOneShotTasks: null }),
+                budgetRegistry: new ExecutionBudgetRegistry(),
                 resolveRoot: async () => { throw new Error('No root edit requested'); },
                 readAccounting: async (source, signal) => bounded.readAccounting({ source: source.source, cursor: source.cursor, signal }),
                 // OS observer boundary: re-discovery below supplies the real invalidation.
                 subscribeSource: async () => ({ dispose() {} }),
-                publisher: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://home.test',
-                    emitLegacyUsageReport: () => false, fetchServerFeaturesSnapshot: async () => ({ status: 'unsupported', reason: 'endpoint_missing' }) }),
+                publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://home.test', emitUsageEvent: () => null, postJson: async () => { throw Object.assign(new Error('Not found'), { response: { status: 404 } }); }, }).publishNativeBatch,
                 deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             });
             const [consented] = await collector.discover();
@@ -199,7 +307,7 @@ describe('native source metadata discovery', () => {
             const attempted: unknown[] = [];
             const published: unknown[] = [];
             collector = createNativeUsageCollector({ authority, storage, store, discoverSources,
-                budgetRegistry: new ExecutionBudgetRegistry({ maxConcurrentExecutionRuns: null, maxConcurrentOneShotTasks: null }),
+                budgetRegistry: new ExecutionBudgetRegistry(),
                 resolveRoot: async () => { throw new Error('No root edit requested'); },
                 readAccounting: (source, signal) => readNativeUsageAccountingAtAdmission({ agents, agentId: 'pi',
                     source: source.source, admittedSourceKey: source.sourceKey, cursor: source.cursor,
@@ -209,28 +317,21 @@ describe('native source metadata discovery', () => {
                     const resolved = await resolveNativeUsageSourceMetadata({ agents, agentId: 'pi', source: source.source,
                         admittedSourceKey: source.sourceKey, activeServerDir: directory, signal,
                         boundary: { catalogEntry: null, externalSessions: bounded, occurrenceId: 'current', retirementSignal: retirement.signal, isCurrent: () => true } });
-                    const descriptor = resolved?.metadata.accountingSource;
-                    if (!resolved || !descriptor) throw new Error('Source unavailable');
-                    return await observation!.registerAccountingSource({ source: resolved.descriptor.source,
+                    if (!resolved.ok || !resolved.value.metadata.accountingSource) throw new Error('Source unavailable');
+                    const descriptor = resolved.value.metadata.accountingSource;
+                    return await observation!.registerAccountingSource({ source: resolved.value.descriptor.source,
                         resource: { pluginId: source.agent.pluginId, agentLocalId: source.agent.localId,
                             occurrenceId: 'current', resourceKey: descriptor.resourceKey, retirementSignal: signal },
                         changeObservation: descriptor.changeObservation, watchFileChanges: descriptor.watchFileChanges,
                         onChange: input => onChange(input.changedNativeSessionIds) });
                 },
-                publisher: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://home.test',
-                    emitLegacyUsageReport: () => false,
-                    fetchServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
-                        features: {}, capabilities: { server: { usageAnalytics: { version: 1,
-                            eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
-                            legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' },
-                        } } },
-                    }) }),
+                publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://home.test',
                     postJson: async request => {
                         attempted.push(request.body);
                         if (!ingestAvailable) throw Object.assign(new Error('Usage transport unavailable'), { response: { status: 503 } });
                         published.push(request.body); return { ok: true };
                     },
-                }),
+                }).publishNativeBatch,
                 deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             });
             await collector.initialize();
@@ -265,13 +366,17 @@ describe('native source metadata discovery', () => {
         const retirement = new AbortController();
         const contentAccess = () => { throw new Error('Native records must remain unopened without consent'); };
         let discoveredFileCount: number | undefined;
+        let retireDuringResolve = false;
         const contribution: AgentExternalSessionsContribution = {
-            resolveSource: ({ source }) => ({ ok: true, value: {
+            resolveSource: ({ source }) => {
+                if (retireDuringResolve) retirement.abort();
+                return { ok: true, value: {
                 source: { ...source, configDir: '/configured/claude' },
                 accountingSource: { rootPath: '/configured/claude', rootField: 'configDir', resourceKey: 'claude-root',
                     ...(discoveredFileCount === undefined ? {} : { discoveredFileCount }),
                     changeObservation: 'watch_file_changes', watchFileChanges: { files: ['/configured/claude/a.jsonl', '/configured/claude/b.jsonl'], topologyDirectories: ['/configured/claude'] } },
-            } }),
+            } };
+            },
             listCandidates: contentAccess, resolveLinkIdentity: contentAccess, resolveLinkedIdentity: contentAccess,
             pageTranscript: contentAccess, readAfterTranscript: contentAccess, readAccounting: contentAccess,
         };
@@ -282,7 +387,7 @@ describe('native source metadata discovery', () => {
             createInvocationExec: async () => createUnavailablePluginServices().exec,
         });
         const request = {
-            agents, account: { connectedServicesV2: [] }, agentSettings: { claudeConfigDir: '/configured/claude' },
+            agents, account: { connectedServicesV2: [] }, configuredSettings: new Map([['claude', { claudeConfigDir: '/configured/claude' }]]),
             activeServerId: 'home', activeServerDir: '/happier/home', signal: new AbortController().signal,
             resolveBoundary: async () => ({ catalogEntry: null, externalSessions: bounded, occurrenceId: 'current', retirementSignal: retirement.signal,
                 isCurrent: () => !retirement.signal.aborted }),
@@ -298,7 +403,9 @@ describe('native source metadata discovery', () => {
             // Plugin activation is an executable boundary and can be unavailable independently.
             resolveBoundary: async () => { throw new Error('Plugin activation unavailable'); },
         })).toEqual([expect.objectContaining({ supported: false, error: 'agent_unavailable' })]);
-        retirement.abort();
+        retireDuringResolve = true;
+        expect(await discoverNativeUsageSourceMetadata(request)).toEqual(sources);
+        // The next admission refuses a retired occurrence.
         expect(await discoverNativeUsageSourceMetadata({ agents, account: { connectedServicesV2: [] },
             activeServerId: 'home', activeServerDir: '/happier/home', signal: new AbortController().signal,
             resolveBoundary: async () => ({ catalogEntry: null, externalSessions: bounded, occurrenceId: 'current', retirementSignal: retirement.signal,

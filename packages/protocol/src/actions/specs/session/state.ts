@@ -1,30 +1,40 @@
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SessionModelTransitionResultV1Schema } from '../../../sessions/control/modelTransitionV1.js';
 import { SessionIdRequiredInputSchema, SessionTargetRequiredInputSchema } from '../common.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
+import { actionInputServerId } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { parseQualifiedPluginActionId } from '../../../plugins/actions/qualifiedActionId.js';
 import { SessionTargetV1Schema, SessionTargetPreviewV1Schema, withSessionTargetFanoutResultV1, type SessionTargetV1 } from '../../sessionTargetV1.js';
 import { SessionCoordinatorEnableInputV1Schema, SessionCoordinatorEnableResultV1Schema } from '../../../sessions/follow/sessionCoordinatorActionsV1.js';
-import { SessionStatusActionResultV1Schema, SessionArchiveActionInputV1Schema, SessionArchiveActionResultV1Schema } from '../../../sessions/control/contract.js';
+import { SessionStatusActionResultV1Schema, SessionArchiveActionInputV1Schema, SessionArchiveActionResultV1Schema, SessionDeleteResultSchema } from '../../../sessions/control/contract.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../../connect/connectedAccountPurposeBindings.js';
 import { SessionModelMutationExpectedV1Schema, SessionModelSetResultV1Schema } from '../../../sessions/control/modelTransitionV1.js';
-import { BotSetInputSchema } from '../../../sessions/identity/sessionBotV1.js';
+import { BotSetInputSchema, BotFaceSetInputSchema, BotFaceStyleSchema, BotFaceBodySchema, BotFacePaletteSchema } from '../../../sessions/identity/sessionBotV1.js';
 import { SessionTitleSetInputSchema, SessionStatusReasonSetInputSchema, SessionStatusReasonSetResultSchema, SessionToolCallsSetInputSchema, SessionMemorySetInputV1Schema, SessionVoicePreferenceSetInputV1Schema, SessionContextUpdateInputV1Schema, SessionInstructionsSetInputV1Schema } from '../../sessionStateFieldActions.js';
-import { z } from 'zod/mini';
-import { SetSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema } from '../../../sessions/organization/mutations.js';
-import { SESSION_LIST_AWARENESS_VIEW_V1, SESSION_LIST_SUMMARY_VIEW_V1, SessionListViewV1Schema, type SessionListViewV1 } from '../../../sessions/awareness/action.js';
+import { SessionStatusClearInputSchema, SessionStatusProgressSetInputSchema, SessionStatusProgressSetResultSchema } from '../../sessionStateFieldActions.js';
+import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_TASKS_SET_ACTION_ID_V1 } from '../../actionIds.js';
+import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
+import { z } from '../../../zodRuntimePolicy.js';
+import { SessionSpaceMembershipSetInputV1Schema, SessionSpaceMembershipSetResultV1Schema } from '../../sessionSpaceMembership.js';
+import { SetSessionTagAssignmentsRequestSchema, PatchSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema } from '../../../sessions/organization/mutations.js';
 import { ActionIdSchema } from '../../actionIds.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
 import { ProviderConnectionIdSchema } from '../../../providers/ids.js';
+import { ConnectedAccountSessionModelRefV2Schema } from '../../../providers/selection/v2.js';
 import { SESSION_PERMISSION_INTENT_INPUTS, SessionPermissionModeInputSchema } from '../../../sessions/metadata/sessionPermissionModes.js';
-import { SessionWorkStateStatusV1Schema } from '../../../sessions/work/state/sessionWorkStateV1.js';
+import { SessionTasksSetInputV1Schema, SessionWorkStateStatusV1Schema, type SessionWorkStateStatusV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { SESSION_RPC_METHODS } from '../../../rpc/methods.js';
 import { SessionSectionSetInputV1Schema, SessionSectionSetResultV1Schema } from '../../sessionSections.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../../teams/credentials/resourceV1.js';
 import { SESSION_ARCHIVE_CLI_PROJECTION, SESSION_MODEL_SET_CLI_PROJECTION, SESSION_PERMISSION_MODE_SET_CLI_PROJECTION, SessionPermissionModeSetApplyTimingSchema, SESSION_STATUS_GET_CLI_PROJECTION, SESSION_TITLE_SET_CLI_PROJECTION, SESSION_UNARCHIVE_CLI_PROJECTION } from '../sessionCommandCli.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
+import { SessionApprovalProfileSetInputV1Schema, writesSessionBotPauseV1 } from '../../sessionStateFieldActions.js';
+import { BOT_FACE_SHAPE_GEOMETRY_GUIDANCE } from '../../../sessions/identity/botFaceShapeValidation.js';
+import { readRecord } from '../../../inputs/inputRecords.js';
 
 export const SessionTargetsResolveInputV1Schema: z.ZodMiniType<
   { target: SessionTargetV1; actionId: string },
@@ -34,38 +44,54 @@ export const SessionTargetsResolveInputV1Schema: z.ZodMiniType<
   actionId: z.string().check(z.refine(id => ActionIdSchema.safeParse(id).success || parseQualifiedPluginActionId(id) !== null)),
 }));
 
+const SessionMemoryActionInputSchema = lazyZodSchema(() => z.extend(SessionMemorySetInputV1Schema, { sessionId: SessionTargetV1Schema }));
+const SessionContextActionInputSchema = lazyZodSchema(() => z.extend(SessionContextUpdateInputV1Schema, { sessionId: SessionTargetV1Schema }));
+const SessionDeleteInputSchema = lazyZodSchema(() => z.union([
+  z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)), skipCleanup: z.optional(z.boolean()) }),
+  z.strictObject({ machineId: z.string().check(z.trim(), z.minLength(1)), runId: z.string().check(z.trim(), z.minLength(1)) }),
+]));
+const BOT_FACE_SHAPE_AUTHORING_GUIDANCE = `For "Surprise me", set shape: {generate:"surprise", seed:17}, choosing an integer seed for a fresh generated outline; this is distinct from the roster-identity face.seed. The Action saves the concrete outline from the shared seeded generator. For requests such as "make me a cat", set shape: {v:1, fill:[closed path], mouth:[x,y,scale], stroke?:[[path,width]], cut?:[path or [path,width]], origin:"custom"}. Paths use M L C Q A Z (either case), finite numbers and the 0–100 source-coordinate convention; the Action centres the outline at x=45 without rescaling. Mouth only: no eyes. Mouth scale is 0.5–1.2 and stroke width is greater than 0 through 24. ${BOT_FACE_SHAPE_GEOMETRY_GUIDANCE} Shape wins over body, which remains the fallback.`;
+
 export const SessionPermissionModeSetInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.minLength(1)),
   permissionMode: SessionPermissionModeInputSchema,
   applyTiming: z.optional(SessionPermissionModeSetApplyTimingSchema),
 }));
 
-export const SessionModelSetInputSchema = lazyZodSchema(() => z.looseObject({
+const SessionModelSetActionInputSchema = lazyZodSchema(() => z.looseObject({
   applyTiming: z.optional(z.enum(['immediate', 'next_prompt'])),
-  sessionId: z.string().check(z.minLength(1)),
+  sessionId: SessionTargetV1Schema,
   modelId: z.optional(NonBlankOpaqueIdentifierSchema),
   providerConnectionId: z.optional(z.nullable(ProviderConnectionIdSchema)),
+  modelSelection: z.optional(ConnectedAccountSessionModelRefV2Schema),
   teamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
   teamVisibilityGrantConsent: z.optional(z.strictObject({ teamId: z.string().check(z.minLength(1)) })),
   captureBefore: z.optional(z.boolean()),
   expected: z.optional(SessionModelMutationExpectedV1Schema),
 }).check(z.superRefine((value, context) => {
-  const hasTeamSelection = value.teamCredentialModel !== undefined;
   const hasLegacySelection = value.modelId !== undefined || value.providerConnectionId !== undefined;
-  if (hasTeamSelection === hasLegacySelection) {
+  const sources = [value.teamCredentialModel !== undefined, value.modelSelection !== undefined, hasLegacySelection];
+  if (sources.filter(Boolean).length !== 1) {
     context.addIssue({
       code: "custom",
       path: ['teamCredentialModel'],
       message: 'Select exactly one model source',
     });
   }
-  if (!hasTeamSelection && value.modelId === undefined) {
+  if (hasLegacySelection && value.modelId === undefined) {
     context.addIssue({ code: "custom", path: ['modelId'], message: 'modelId is required' });
+  }
+  if (value.modelSelection && (value.captureBefore || value.expected)) {
+    context.addIssue({ code: 'custom', path: ['modelSelection'], message: 'Conditional mutations require a flat model selection' });
   }
   if (value.teamVisibilityGrantConsent && value.teamVisibilityGrantConsent.teamId !== value.teamCredentialModel?.teamId) {
     context.addIssue({ code: "custom", path: ['teamVisibilityGrantConsent'], message: 'Consent must match the selected Team' });
   }
 })));
+
+export const SessionModelSetInputSchema = lazyZodSchema(() => z.safeExtend(SessionModelSetActionInputSchema, {
+  sessionId: z.string().check(z.minLength(1)),
+}));
 
 export const SessionStatusGetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: SessionTargetV1Schema,
@@ -89,26 +115,45 @@ export const SessionGoalSetInputSchema = lazyZodSchema(() => z.looseObject({
   || Object.prototype.hasOwnProperty.call(value, 'tokenBudget')
 ), { message: 'At least one goal mutation field is required' })));
 
-export const SESSION_VIEW_INPUT_OPTION_LABELS: Readonly<Record<SessionListViewV1, string>> = {
-  [SESSION_LIST_SUMMARY_VIEW_V1]: 'Summary',
-  [SESSION_LIST_AWARENESS_VIEW_V1]: 'Awareness',
+/** A goal's status in words, keyed by the work-state owner's statuses so a new status cannot go unnamed. */
+const SESSION_GOAL_STATUS_OPTION_LABELS: Readonly<Record<SessionWorkStateStatusV1, string>> = {
+  pending: 'Pending',
+  active: 'Active',
+  paused: 'Paused',
+  blocked: 'Blocked',
+  complete: 'Complete',
+  cancelled: 'Cancelled',
+  unknown: 'Unknown',
 };
 
-/**
- * Every Session read that offers the representation selector offers the same values, derived from
- * the awareness contract that owns them. A spec listing its own literals would drift the moment
- * that enum changes.
- */
-export const SESSION_VIEW_INPUT_OPTIONS: ActionInputOption[] = SessionListViewV1Schema.options.map((view) => ({
-  value: view,
-  label: SESSION_VIEW_INPUT_OPTION_LABELS[view],
-}));
+/** The statuses a goal can be set to, read by their names (a reported "unknown" is not one a writer chooses). */
+const SESSION_GOAL_STATUS_INPUT_OPTIONS: ActionInputOption[] = lazyActionSpecArray(() => SessionWorkStateStatusV1Schema.options
+  .filter((status) => status !== 'unknown')
+  .map((status) => ({ value: status, label: SESSION_GOAL_STATUS_OPTION_LABELS[status] })));
 
-export const SESSION_STATE_ACTION_SPECS = Object.freeze([
+function createSessionStateActionSpecs() {
+  return Object.freeze([
+  {
+    id: 'session.approval_profile.set', approval: { result: 'none' }, approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'voice'] },
+    title: 'Set session approval profile',
+    description: 'Attach or detach a reusable Action approval profile against the reviewed Session metadata revision.',
+    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    bindings: { mcpToolName: 'session_approval_profile_set', voiceClientToolName: 'session_approval_profile_set' },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    inputHints: { fields: [
+      { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
+      { path: 'serverId', title: 'Home id', widget: 'text', required: true },
+      { path: 'expectedMetadataRevision', title: 'Reviewed metadata revision', widget: 'number', required: true },
+      { path: 'approvalProfileId', title: 'Approval profile id, or null to detach', widget: 'json', required: true },
+    ] },
+    inputSchema: SessionApprovalProfileSetInputV1Schema, outputSchema: StrictJsonValueSchema,
+    invocationServerIdForInput: actionInputServerId(SessionApprovalProfileSetInputV1Schema, input => input.serverId),
+    cli: { acceptsServerId: true, commands: [{ path: ['session', 'approval-profile', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
+  } satisfies PreNormalizedActionSpec,
   {
     id: 'session.coordinator.enable', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
     title: 'Make coordinator',
-    description: 'Configure this session through existing role, Bot, pin, manager and Important Follow rule Actions; returns each effect separately.',
+    description: 'Configure this session through existing role, list pin, manager and Important Follow rule Actions; returns each effect separately.',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_coordinator_enable', voiceClientToolName: 'makeSessionCoordinator' },
@@ -118,7 +163,7 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
       { path: 'sessionId', title: 'Session', widget: 'text', required: true },
       { path: 'roleId', title: 'Role', widget: 'text', required: true },
       { path: 'keep', title: 'Where to keep it', widget: 'select', required: true, options: [
-        { value: 'rail_bot', label: 'Left rail, as a Bot' }, { value: 'list_pin', label: 'Top of your list' }, { value: 'none', label: 'Just in the list' },
+        { value: 'list_pin', label: 'Top of your list' }, { value: 'none', label: 'Just in the list' },
       ] },
       { path: 'answersWorkerQuestions', title: 'Answers its workers’ questions', widget: 'boolean' },
       { path: 'managedBy', title: 'Manager and reviewed current manager', widget: 'json' },
@@ -142,7 +187,35 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
     cli: { commands: [{ path: ['session', 'set-status-reason'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
+    id: SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1, approval: { result: 'none' },
+    title: 'Set session progress',
+    description: 'Publish completed and total work units for a session, or clear the explicit count with null.',
+    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    bindings: { mcpToolName: 'session_status_set_progress', voiceClientToolName: 'setSessionStatusProgress' },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    inputHints: { fields: [
+      { path: 'sessionId', title: 'Session id', widget: 'text' },
+      { path: 'progress', title: 'Completed and total units, or null', widget: 'json', required: true },
+    ] },
+    inputSchema: SessionStatusProgressSetInputSchema,
+    outputSchema: SessionStatusProgressSetResultSchema,
+    cli: { acceptsServerId: true, commands: [{ path: ['session', 'set-status-progress'], positionals: ['sessionId'], visibility: 'canonical' }] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: SESSION_STATUS_CLEAR_ACTION_ID_V1, approval: { result: 'none' },
+    title: 'Clear status',
+    description: 'Clear the session status note and explicit progress.',
+    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    bindings: { mcpToolName: 'session_status_clear', voiceClientToolName: 'clearSessionStatus' },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text' }] },
+    inputSchema: SessionStatusClearInputSchema,
+    outputSchema: SessionStatusProgressSetResultSchema,
+    cli: { acceptsServerId: true, commands: [{ path: ['session', 'clear-status'], positionals: ['sessionId'], visibility: 'canonical' }] },
+  } satisfies PreNormalizedActionSpec,
+  {
     id: 'session.title.set', approval: {result: 'none'},
+    sideEffectClass: 'write',
     title: 'Set session title',
     description: 'Set the title (summary text) shown for a session.',
     safety: 'safe',
@@ -170,21 +243,47 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
     },
     outputSchema: StrictJsonValueSchema,
     inputSchema: SessionTitleSetInputSchema,
+    invocationServerIdForInput: actionInputServerId(SessionTitleSetInputSchema, input =>
+      typeof input.serverId === 'string' ? input.serverId : undefined),
     cli: SESSION_TITLE_SET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.bot.set', approval: {result: 'none'},
+    id: 'session.bot.set', approval: { result: 'optional', flow: 'deferred' },
+    approvalPolicy: { agentDefaultForInput: writesSessionBotPauseV1 },
+    approvalPresentation: { summary: input => {
+      const { bot, pausedAt } = readRecord(input);
+      if (bot === null) return 'Make this Bot a regular Session and clear its pause';
+      if (pausedAt === undefined) return null;
+      return pausedAt === null ? 'Resume new work for this Bot' : 'Pause new work for this Bot';
+    } },
     title: 'Make a session a bot or a regular session',
-    description: 'Set the reversible Bot marker through Account metadata without waking its execution host.',
+    description: 'Set the reversible Bot marker, or pause or resume new work for an existing Bot. To change only the pause, send both bot and expectedBot as {kind:"bot"}. Use the current Unix timestamp in milliseconds to pause and null to resume. Making a Bot a regular Session also clears its pause. Agent and MCP requests that change the pause ask for approval by default.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_bot_set', voiceClientToolName: 'setSessionBot' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { description: 'Turn a session into a bot, or back into a regular session.', title: 'Set Bot marker', fields: [
+    inputHints: { description: 'Change a Session’s Bot marker or pause or resume an existing Bot.', title: 'Set Bot marker', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
       { path: 'bot', title: 'Bot marker, or null for a regular session', widget: 'json', required: true },
+      { path: 'expectedBot', title: 'Expected Bot marker', widget: 'json', description: 'Use {kind:"bot"} for Pause or Resume so a demoted Session stays a regular Session.' },
+      { path: 'pausedAt', title: 'Pause time', widget: 'json', description: 'Unix timestamp in milliseconds to pause new work, null to resume, or omit when only editing the Bot marker.' },
     ] },
     inputSchema: BotSetInputSchema, outputSchema: StrictJsonValueSchema,
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'bot', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: 'session.bot.face.set', approval: { result: 'none' },
+    title: 'Set a Bot face',
+    description: `Save shared cosmetic face overrides without changing the Bot marker or waking its execution host; null inherits the default face. ${BOT_FACE_SHAPE_AUTHORING_GUIDANCE}`,
+    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    bindings: { mcpToolName: 'session_bot_face_set', voiceClientToolName: 'setSessionBotFace' },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    inputHints: { description: 'Choose cosmetic Bot face overrides, or reset them.', title: 'Bot face', fields: [
+      { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
+      { path: 'face', title: 'Face overrides, or null to inherit', widget: 'json', required: true,
+        description: `Optional style (${BotFaceStyleSchema.options.join(', ')}), body (${BotFaceBodySchema.options.join(', ')}), palette colour (${BotFacePaletteSchema.options.join(', ')}), seed and shape. ${BOT_FACE_SHAPE_AUTHORING_GUIDANCE} Solid is matte. Use null to inherit all choices.` },
+    ] },
+    inputSchema: BotFaceSetInputSchema, outputSchema: StrictJsonValueSchema,
+    cli: { acceptsServerId: true, commands: [{ path: ['session', 'bot', 'face', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.memory.set', approval: {result: 'none'}, title: 'Use memory in this session',
@@ -199,7 +298,8 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
       { path: 'expectedMetadataRevision', title: 'Reviewed metadata revision', widget: 'number', required: true },
       { path: 'enabled', title: 'Use memory', widget: 'json', required: true },
     ] },
-    inputSchema: lazyZodSchema(() => z.extend(SessionMemorySetInputV1Schema, { sessionId: SessionTargetV1Schema })), outputSchema: StrictJsonValueSchema,
+    inputSchema: SessionMemoryActionInputSchema, outputSchema: StrictJsonValueSchema,
+    invocationServerIdForInput: actionInputServerId(SessionMemoryActionInputSchema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'memory', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -215,6 +315,7 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
       { path: 'preference', title: 'Voice preference, or null to inherit', widget: 'json', required: true },
     ] },
     inputSchema: SessionVoicePreferenceSetInputV1Schema, outputSchema: StrictJsonValueSchema,
+    invocationServerIdForInput: actionInputServerId(SessionVoicePreferenceSetInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'voice', 'preference', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -230,7 +331,8 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
       { path: 'expectedMetadataRevision', title: 'Reviewed metadata revision', widget: 'number', required: true },
       { path: 'intent', title: 'Context intent', widget: 'json', required: true },
     ] },
-    inputSchema: lazyZodSchema(() => z.extend(SessionContextUpdateInputV1Schema, { sessionId: SessionTargetV1Schema })), outputSchema: StrictJsonValueSchema,
+    inputSchema: SessionContextActionInputSchema, outputSchema: StrictJsonValueSchema,
+    invocationServerIdForInput: actionInputServerId(SessionContextActionInputSchema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'context', 'update'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -246,6 +348,7 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
       { path: 'ref', title: 'Document reference', description: 'Set it to null to detach the document.', widget: 'json', required: true },
     ] },
     inputSchema: SessionInstructionsSetInputV1Schema, outputSchema: StrictJsonValueSchema,
+    invocationServerIdForInput: actionInputServerId(SessionInstructionsSetInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'instructions', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -265,9 +368,15 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'view', 'tools', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.permission_mode.set', approval: {result: 'none'},
+    id: 'session.permission_mode.set', executionPlacement: 'session', approval: {result: 'none'},
+    // Changes what the target Session's Agent may do on its Machine.
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    sessionTarget: { field: 'sessionId', cardinality: 'many' },
+    sideEffectClass: 'write',
+    executionPlacements: ['session', 'client'],
+    executionPlacementForInput: (input: unknown) => readRecord(input).applyTiming === 'next_prompt' ? 'client' : 'session',
     title: 'Set session permission mode',
-    description: `Immediately update the permission intent (${SESSION_PERMISSION_INTENT_INPUTS.join('/')}) for the specified session. Compatible aliases are accepted. To apply a mode with the next prompt, use session.message.send with permissionModeOverride.`,
+    description: `Update the permission intent (${SESSION_PERMISSION_INTENT_INPUTS.join('/')}) for the specified session immediately, or use applyTiming next_prompt to stage it in the Session draft without sending input. Staging requires a connected Happier client. Compatible aliases are accepted.`,
     safety: 'safe',
     placements: [],
     bindings: { mcpToolName: 'session_permission_mode_set', rpcMethod: 'session.permission_mode.set' },
@@ -290,15 +399,18 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
         { path: 'permissionMode', title: 'Permission mode', widget: 'text', required: true },
         { path: 'applyTiming', title: 'Apply timing', widget: 'select', options: [
           { value: 'immediate', label: 'Immediately' },
+          { value: 'next_prompt', label: 'From the next prompt' },
         ] },
       ],
     },
     outputSchema: StrictJsonValueSchema,
-    inputSchema: SessionPermissionModeSetInputSchema,
+    inputSchema: lazyZodSchema(() => z.extend(SessionPermissionModeSetInputSchema, { sessionId: SessionTargetV1Schema })),
     cli: SESSION_PERMISSION_MODE_SET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.model.set', approval: {result: 'none'},
+    id: 'session.model.set', executionPlacement: 'session', approval: {result: 'none'},
+    sessionTarget: { field: 'sessionId', cardinality: 'many' },
+    sideEffectClass: 'write',
     title: 'Set session model',
     description: 'Set the model override for the specified session.',
     safety: 'safe',
@@ -324,12 +436,13 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
         { path: 'providerConnectionId', title: 'Provider connection id', widget: 'text' },
       ],
     },
-    outputSchema: SessionModelSetResultV1Schema,
-    inputSchema: SessionModelSetInputSchema,
+    outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(SessionModelSetResultV1Schema)),
+    inputSchema: SessionModelSetActionInputSchema,
     cli: SESSION_MODEL_SET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.archive', approval: {result: 'none'},
+    id: 'session.archive', executionPlacement: 'session', approval: {result: 'none'},
+    sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Archive session',
     description: 'Archive the specified session, optionally also archiving its unarchived direct reports. Each report retains its own rights and approval requirements; results include partial outcomes.',
@@ -361,16 +474,32 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.delete', approval: {result: 'none'},
+    originalExecution: { accountEncryptionCurrentness: true },
+    operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } },
+    hostReviewedChildren: (input: unknown) => {
+      const target = input as z.output<typeof SessionDeleteInputSchema>;
+      return 'sessionId' in target ? [{ action: 'session.stop' as const, role: 'stop', input: { sessionId: target.sessionId } }] : [];
+    },
     confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true,
     title: 'Delete session',
-    description: 'Permanently delete a session. Its daemon removes managed folders through the durable deletion lifecycle.',
+    description: 'Permanently delete a session or stopped detached conversation history. Session deletion removes managed folders through the durable lifecycle; detached deletion removes Happier history and leaves provider history untouched.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [],
-    bindings: { mcpToolName: 'session_delete' },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    executionPlacements: ['account', 'machine'],
+    // The app delivers detached deletes as a native RPC after its own admission.
+    // External invocations must enter the exact Machine before creating the Ask.
+    executionPlacementForInput: (input, _caller, surface) =>
+      'runId' in readRecord(input) && surface !== 'ui' && surface !== 'voice' ? 'machine' : 'account',
+    bindings: { mcpToolName: 'session_delete', rpcMethod: SESSION_RPC_METHODS.SESSION_DELETE },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     serverTransport: { method: 'DELETE', path: '/v1/sessions/:sessionId' },
-    inputSchema: lazyZodSchema(() => z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)) })),
-    outputSchema: lazyZodSchema(() => z.strictObject({ success: z.literal(true) })),
-    inputHints: { description: 'Permanently delete a session and the folders Happier made for it.', title: 'Delete a session', fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }] },
+    inputSchema: SessionDeleteInputSchema,
+    outputSchema: SessionDeleteResultSchema,
+    inputHints: { description: 'Use sessionId for a session, or machineId and runId for stopped detached conversation history.', title: 'Delete a session', fields: [
+      { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
+      { path: 'skipCleanup', title: 'Remove without cleanup', widget: 'boolean' },
+      { path: 'machineId', title: 'Machine id', widget: 'text' },
+      { path: 'runId', title: 'Detached conversation id', widget: 'text' },
+    ] },
     cli: { commands: [{ path: ['session', 'delete'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -390,24 +519,43 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
     cli: { commands: [{ path: ['session', 'section', 'set'], positionals: ['sessionId', 'sectionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.tags.set', approval: {result: 'none'},
+    id: 'session.tags.set', executionPlacement: 'session', approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Assign session tags',
-    description: 'Replace a session’s tag assignments with existing organization tag ids; an empty list clears them.',
+    description: 'Replace assignments with tagIds (an empty list clears them), or change only addTagIds and removeTagIds while preserving other assignments.',
     safety: 'safe', sideEffectClass: 'external', placements: [],
     bindings: { mcpToolName: 'session_tags_set', voiceClientToolName: 'session_tags_set' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     serverTransport: { method: 'PUT', path: '/v2/session-organization/tag-assignments/:sessionId' },
-    inputSchema: lazyZodSchema(() => z.extend(SetSessionTagAssignmentsRequestSchema, { sessionId: SessionTargetV1Schema })),
+    inputSchema: lazyZodSchema(() => z.union([z.extend(SetSessionTagAssignmentsRequestSchema, { sessionId: SessionTargetV1Schema }), z.extend(PatchSessionTagAssignmentsRequestSchema, { sessionId: SessionTargetV1Schema })])),
     outputSchema: SetSessionTagAssignmentsResponseSchema,
     inputHints: { description: 'Choose the tags on a session.', title: 'Assign session tags', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
-      { path: 'tagIds', title: 'Tag ids', widget: 'textarea', required: true },
+      { path: 'tagIds', title: 'Replacement tag ids', widget: 'textarea' },
+      { path: 'addTagIds', title: 'Tag ids to add', widget: 'textarea' },
+      { path: 'removeTagIds', title: 'Tag ids to remove', widget: 'textarea' },
     ] },
     cli: { commands: [{ path: ['session', 'tags', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.unarchive', approval: {result: 'none'},
+    id: 'session.space_membership.set', executionPlacement: 'client', approval: { result: 'none' },
+    title: 'Change Space membership', description: 'Add, move, or remove explicit Space membership in the Session’s own Home and Account. Removing explicit membership may leave a saved-filter match.',
+    safety: 'safe', sideEffectClass: 'external', placements: [],
+    bindings: { mcpToolName: 'session_space_membership_set' },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    inputSchema: SessionSpaceMembershipSetInputV1Schema, outputSchema: SessionSpaceMembershipSetResultV1Schema,
+    inputHints: { title: 'Space membership', description: 'Choose the Space and its catalog Account.', fields: [
+      { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
+      { path: 'operation', title: 'Operation', widget: 'text', required: true },
+      { path: 'spaceId', title: 'Space id', widget: 'text', required: true },
+      { path: 'sourceSpaceId', title: 'Source Space id', widget: 'text' },
+      { path: 'spaceSettingsTarget', title: 'Space catalog Home and Account', widget: 'textarea', required: true },
+    ] },
+    cli: { commands: [{ path: ['session', 'space-membership', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: 'session.unarchive', executionPlacement: 'session', approval: {result: 'none'},
+    sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Unarchive session',
     description: 'Unarchive the specified session.',
@@ -451,10 +599,12 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'targets', 'resolve'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.status.get', sideEffectClass: 'read', approval: {result: 'required'},
+    id: 'session.status.get', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
+    originalExecution: { daemonIngressSurfaces: [] },
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Get session status',
-    description: 'Get summary status and the content-free Connected selection for a session. Use sessionId:"self" to read your own selection for reuse in child starts. Set includeAcceptedWorkspace:true to obtain result.acceptedWorkspace.checkout, the exact accepted checkout address for Project Actions such as projects.inspect. If absent, the accepted checkout identity is unavailable; do not infer it from the Session path. Optionally refresh live agent state or inspect current execution prerequisites.',
+    description: 'Get Session status and its content-free Connected selection. In Voice, omit sessionId to inspect the bound coding Session. For a child you just created, read session.latestTurnStatus and lastRuntimeIssue for its observed work outcome. Use sessionId:"self" to read your own selection for reuse in child starts. Set includeAcceptedWorkspace:true to obtain result.acceptedWorkspace.checkout, the exact accepted checkout address for Project Actions such as projects.inspect. If absent, the accepted checkout identity is unavailable. Optionally refresh live agent state or inspect current execution prerequisites.',
+    prompting: { voiceHotPath: true },
     safety: 'safe',
     placements: [],
     bindings: { voiceClientToolName: 'session_status_get', mcpToolName: 'session_status_get' },
@@ -481,10 +631,13 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
     },
     outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(SessionStatusActionResultV1Schema)),
     inputSchema: SessionStatusGetInputSchema,
+    surfaceBindings: { voice: {
+      inputSchema: lazyZodSchema(() => z.partial(SessionStatusGetInputSchema, { sessionId: true })),
+    } },
     cli: SESSION_STATUS_GET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.work_state.get', sideEffectClass: 'read', approval: {result: 'required'},
+    id: 'session.work_state.get', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     title: 'Get session work state',
     description: 'Get the normalized current goal, task, and todo snapshot for a session.',
     safety: 'safe',
@@ -510,13 +663,12 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
     inputSchema: SessionIdRequiredInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.goal.get', sideEffectClass: 'read', approval: {result: 'required'},
+    id: 'session.goal.get', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Get session goal',
     description: 'Get the editable session goal when the provider supports native goals.',
     safety: 'safe',
-    toolExposure: { agent: 'direct' },
-    placements: [],
+        placements: [],
     bindings: { mcpToolName: 'session_goal_get' },
     examples: {
       mcp: { argsExample: '{"sessionId":"{{sessionId}}"}' },
@@ -538,13 +690,13 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
     inputSchema: SessionTargetRequiredInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.goal.set', approval: {result: 'none'},
+    id: 'session.goal.set', executionPlacement: 'session', approval: {result: 'none'},
+    sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Set session goal',
     description: 'Set or update the native session goal.',
     safety: 'safe',
-    toolExposure: { agent: 'direct' },
-    placements: [],
+        placements: [],
     bindings: { mcpToolName: 'session_goal_set', rpcMethod: SESSION_RPC_METHODS.SESSION_GOAL_SET },
     examples: {
       mcp: { argsExample: '{"sessionId":"{{sessionId}}","objective":"Ship goal controls"}' },
@@ -563,7 +715,7 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
         { path: 'objective', title: 'Objective', widget: 'textarea' },
-        { path: 'status', title: 'Status', widget: 'text' },
+        { path: 'status', title: 'Status', widget: 'select', options: SESSION_GOAL_STATUS_INPUT_OPTIONS },
         { path: 'tokenBudget', title: 'Token budget', widget: 'text' },
         { path: 'resumeInactiveWithInitialGoal', title: 'Resume inactive session with goal', widget: 'boolean' },
       ],
@@ -572,13 +724,26 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
     inputSchema: SessionGoalSetInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.goal.clear', approval: {result: 'required'},
+    id: SESSION_TASKS_SET_ACTION_ID_V1,
+    toolExposure: { agent: 'direct', mcp: 'direct' },
+    executionPlacement: 'session', approval: { result: 'none' },
+    title: 'Set Session tasks',
+    description: 'Replace the current Session’s Happier checklist with the complete ordered list. Pass an empty list to clear it.',
+    safety: 'safe', sideEffectClass: 'write', placements: [],
+    bindings: { mcpToolName: 'session_tasks_set' },
+    surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: false, rpc: false },
+    inputHints: { fields: [{ path: 'items', title: 'Tasks', widget: 'json', required: true }] },
+    inputSchema: SessionTasksSetInputV1Schema,
+    outputSchema: StrictJsonValueSchema,
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: 'session.goal.clear', executionPlacement: 'session', approval: {result: 'required'},
+    sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Clear session goal',
     description: 'Clear the native session goal.',
     safety: 'safe',
-    toolExposure: { agent: 'direct' },
-    placements: [],
+        placements: [],
     bindings: { mcpToolName: 'session_goal_clear' },
     examples: {
       mcp: { argsExample: '{"sessionId":"{{sessionId}}"}' },
@@ -600,10 +765,14 @@ export const SESSION_STATE_ACTION_SPECS = Object.freeze([
     inputSchema: SessionTargetRequiredInputSchema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const SESSION_STATE_ACTION_SPECS: ReturnType<typeof createSessionStateActionSpecs> = lazyActionSpecArray(createSessionStateActionSpecs);
 
 
 
-export const SESSION_MODEL_UNARM_ACTION_SPECS = Object.freeze([
+function createSessionModelUnarmActionSpecs() {
+  return Object.freeze([
   {
     id: 'session.model.unarm', approval: {result: 'none'}, title: 'Cancel armed model switch',
     description: 'Restore the running Session’s applied route and model for the next message.',
@@ -616,4 +785,7 @@ export const SESSION_MODEL_UNARM_ACTION_SPECS = Object.freeze([
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'model', 'unarm'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const SESSION_MODEL_UNARM_ACTION_SPECS: ReturnType<typeof createSessionModelUnarmActionSpecs> = lazyActionSpecArray(createSessionModelUnarmActionSpecs);
 

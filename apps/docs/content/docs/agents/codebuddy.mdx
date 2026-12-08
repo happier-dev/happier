@@ -38,6 +38,10 @@ the models and modes CodeBuddy advertises through ACP. Image prompts and
 Happier MCP tools are experimental for CodeBuddy. Happier does not copy a static
 model list.
 
+A Provider connection used with CodeBuddy needs a bearer credential. Happier
+shows keyless connections as unavailable for CodeBuddy. [Provider
+integrations](/agents/provider-integrations)
+
 Happier permission modes select CodeBuddy's native approval preset. Happier
 separately enforces permissions for host-mediated tools:
 
@@ -58,6 +62,20 @@ policy in place. See [Session modes](/sessions/session-modes).
 
 CodeBuddy does not advertise ACP session listing, so Happier resumes sessions it
 started but cannot browse sessions created directly in the CodeBuddy terminal.
+
+## Other model Providers
+
+CodeBuddy's [native environment configuration](https://www.codebuddy.ai/docs/cli/env-vars)
+can connect to Anthropic-compatible endpoints. Its
+[custom model configuration](https://www.codebuddy.ai/docs/cli/models) also
+supports OpenAI Chat Completions and Responses.
+
+You can pick a Provider connection for a CodeBuddy Session. The Session then
+starts on that connection's endpoint, key and the model you chose, and the model
+or environment settings saved in CodeBuddy do not send it somewhere else.
+Connections CodeBuddy cannot use, such as ones without a bearer key, show as
+unavailable. To use an endpoint Happier does not offer, configure custom models
+through CodeBuddy itself and select the model its ACP server advertises.
 
 ## When it goes wrong
 

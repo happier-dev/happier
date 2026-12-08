@@ -2,20 +2,36 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import axios from 'axios';
-import { AccountSettingsSchema, FeaturesResponseSchema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
-import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { AccountSettingsSchema, FeaturesResponseSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema,
+  splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema,
+  DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+  ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
-import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import { createRuntimeProviderModelManagementServices, createProviderAccountOperationScope } from '@/providers/modelManagement/runtimeServices';
+import { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
+import { resolveProviderSpawnAuthorization } from '@/providers/spawn/resolve';
+import { resolveProviderContributionRegistryView } from '@/providers/registry';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
+import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 
@@ -24,17 +40,69 @@ import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeReg
 vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }) }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
-it('projects the admitted requester catalog through the real daemon factory on a foreign worker and retires without ambient disclosure', async () => {
-  const controller = createPluginReloadController();
-  const fixture = await createManagedRunLaunchFixture({ controller, physicalGateway: true });
+it.each([
+  ['providers.models.projection', 'requester'],
+  ['providers.models.refresh', 'requester'],
+  ['providers.connections.describe', 'requester'],
+  ['providers.connections.enabled.set', 'requester'],
+  ['providers.connections.enabled.set', 'custodian only'],
+  ['providers.models.list', 'requester'],
+  ['providers.models.list', 'custodian only'],
+  ['providers.probe', 'requester'],
+  ['providers.probe', 'custodian only'],
+  ['providers.binding.status', 'requester'],
+  ['providers.binding.status', 'agent Session requester'],
+  ['providers.binding.status', 'withdrawn grant'],
+  ['providers.binding.status', 'custodian only'],
+  ['sessions.spawn.connected_services.list', 'requester'],
+] as const)('uses requester Account policy through the real daemon factory (%s, %s)', async (actionId, catalogOwner) => {
+  const inventory = actionId === 'sessions.spawn.connected_services.list';
+  const enable = actionId === 'providers.connections.enabled.set';
+  const bindingStatus = actionId === 'providers.binding.status';
+  // Inventory consumes the executing daemon's active Agent declaration.
+  const controller = inventory ? pluginReloadController : createPluginReloadController();
+  const fixture = await createManagedRunLaunchFixture({ controller, physicalGateway: true,
+    ...(inventory ? { connectedAccounts: [{ purpose: 'inference', service: 'accounts', materializationKinds: ['httpHeaders'] as const }] } : {}) });
   const homeId = 'srv_requester_provider';
   const endpoint = 'https://requester-provider.test';
+  const features = FeaturesResponseSchema.parse({ features: { providers: { enabled: true } },
+    capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+  // The requester, rather than the worker, supplies the Action approval policy.
+  const requesterSettings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
+    approvalWaivedSurfaces: { 'providers.models.refresh': ['ui'], 'providers.connections.enabled.set': ['ui'],
+      'providers.probe': ['ui'], 'providers.binding.status': ['agent'] } } });
   const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: 'requester-a', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const custodianToken = `e30.${Buffer.from(JSON.stringify({ sub: 'worker-b' })).toString('base64url')}.signature`;
-  let current = true;
+  let authorizationAccepted = true;
+  let purposeReachable = true;
   let privateCustodianReads = 0;
+  let requesterCatalogReads = 0;
   let requesterSourceReads = 0;
+  let providerDispatches = 0;
+  let bindingSession: ReturnType<typeof createCurrentSessionProjectionRecordFixture> | undefined;
+  const sessionCaller = catalogOwner === 'agent Session requester'
+    ? { sessionId: 'requester-source-session', machineId: 'requester-source-machine' }
+    : undefined;
+  const createOwnedSession = (id: string, metadata: Record<string, unknown>) => {
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error('Expected valid owner metadata');
+    return createCurrentSessionProjectionRecordFixture({ id, encryptionMode: 'plain',
+      metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })), metadataLayoutVersion: 1, share: null,
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+  };
+  const callerSession = sessionCaller && createOwnedSession(sessionCaller.sessionId,
+    createTestMetadata({ machineId: sessionCaller.machineId }));
+  const snapshot = fixture.snapshot.providerConnectionsCatalog;
+  if (snapshot?.status !== 'ready') throw new Error('Expected fixture catalog');
+  // A requester without this connection still owns a valid empty catalog. Do
+  // not retain grants or other rows that reference the removed fixture row.
+  let requesterCatalog = catalogOwner === 'custodian only'
+    ? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1
+    : { ...snapshot.catalog, machineGrants: enable || catalogOwner === 'withdrawn grant' ? [] : snapshot.catalog.machineGrants };
+  let catalogRevision = 1;
   const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
       ...fixture.providerSettings, connections: fixture.providerSettings.connections.map(connection => ({ ...connection,
@@ -42,19 +110,41 @@ it('projects the admitted requester catalog through the real daemon factory on a
     })).catalog } };
   setActiveAccountSettingsSnapshot(ambient);
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
-    if (new URL(String(url)).pathname === '/v1/account/profile') return Response.json({ id: 'requester-a' });
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/profile') return Response.json({ id: 'requester-a' });
+    if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
     throw new Error('Unexpected requester fetch');
   }));
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     if (options?.headers?.Authorization === `Bearer ${custodianToken}`) privateCustodianReads++;
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/profile') return { status: 200, data: { id: 'requester-a' } };
+    if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, settingsVersion: 1, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
-    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: AccountSettingsSchema.parse({}) } } };
-    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: { status: 'present', revision: 1,
-      content: { t: 'plain', v: fixture.snapshot.providerConnectionsCatalog?.status === 'ready' ? fixture.snapshot.providerConnectionsCatalog.catalog : {} } } };
+    if (path === '/v2/sessions/binding-session' && bindingSession) {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: bindingSession }) };
+    }
+    if (callerSession && path === `/v2/sessions/${callerSession.id}`) {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: callerSession }) };
+    }
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: requesterSettings } } };
+    if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+      requesterCatalogReads++;
+      return { status: 200, data: { status: 'present', revision: catalogRevision,
+        content: { t: 'plain', v: requesterCatalog } } };
+    }
+    if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
+      if (inventory) expect(options?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('admitted-provider-root');
+      else expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      requesterSourceReads++;
+      if (!purposeReachable) return { status: 503, data: { error: 'gateway down' } };
+      return { status: 200, data: { status: 'present', revision: 1,
+        content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
+    }
     if (path === '/v4/connect/qualified/accounts') {
       expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       requesterSourceReads++;
@@ -70,8 +160,17 @@ it('projects the admitted requester catalog through the real daemon factory on a
     if (history) return history;
     throw new Error(`Unexpected requester read: ${path}`);
   });
-  vi.spyOn(axios, 'post').mockImplementation(async url => {
-    if (String(url).endsWith('/execution-authorization/verify')) return { status: current ? 200 : 401, data: { ok: current } };
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+    if (String(url).endsWith('/execution-authorization/verify')) return { status: authorizationAccepted ? 200 : 401, data: { ok: authorizationAccepted } };
+    if (new URL(String(url)).pathname === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && enable) {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
+      expect(mutation.expectedRevision).toBe(catalogRevision);
+      if (mutation.content?.t !== 'plain') throw new Error('Expected Plain requester catalog');
+      requesterCatalog = mutation.content.v;
+      catalogRevision += 1;
+      return { status: 200, data: { status: 'updated', revision: catalogRevision, cursor: catalogRevision } };
+    }
     throw new Error(`Unexpected requester write: ${new URL(String(url)).pathname}`);
   });
   const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
@@ -81,6 +180,12 @@ it('projects the admitted requester catalog through the real daemon factory on a
       const lease = controller.tryAcquireRuntimeRegistry();
       if (!lease) throw new Error('Expected external plugin registry');
       return lease;
+    }, resolveRegistry: async () => {
+      const lease = controller.tryAcquireRuntimeRegistry();
+      if (!lease) throw new Error('Expected external plugin registry');
+      try { return resolveProviderContributionRegistryView(lease.registry.contributes,
+        lease.registry.generation, lease.registry.readPluginOccurrenceId); }
+      finally { await lease.release(); }
     }, modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected model mutation'); },
   });
   const host = await createRequesterSessionControlRuntimeFixture({ happyHomeDir: fixture.happyHomeDir,
@@ -88,8 +193,49 @@ it('projects the admitted requester catalog through the real daemon factory on a
     machineId: fixture.machineId, custodianAccountId: 'worker-b', credentials: { token: custodianToken, encryption: null },
     connectedServicesMaterializationBaseDir: join(fixture.happyHomeDir, 'connected-services'), registry: new ConnectedServiceRuntimeRegistry(),
     trackedSessions: new Map(), getRequester: () => null, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-    startup: { pluginRuntimeController: controller, projectProviderModelsForAccount: services.projectModelsForAccount,
-      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } }, capabilities: {} }) }),
+    startup: { pluginRuntimeController: controller, projectProviderModelsForAccount: (...args) => {
+      providerDispatches++;
+      return services.projectModelsForAccount(...args);
+    },
+      executeProviderForAccount: async (request, context) => {
+        providerDispatches++;
+        const scope = createProviderAccountOperationScope(context);
+        if (request.actionId === 'providers.models.list') {
+          const account = context.managedRuntimeAccount;
+          if (!account) throw new Error('Expected admitted requester managed Account');
+          expect(await account.connectedAccountsOwner.getBinding({
+            purpose: { consumer: { pluginId: fixture.gateway!.pluginId, localId: 'gateway' }, purpose: 'upstream' },
+            serviceRefs: [{ pluginId: fixture.gateway!.pluginId, localId: 'accounts' }],
+            signal: context.signal,
+          })).toBeNull();
+          return services.models(request.input, context.signal, scope);
+        }
+        if (request.actionId === 'providers.probe') {
+          return services.probeForAccount(request.input, context);
+        }
+        if (request.actionId === 'providers.binding.status') {
+          return services.resolveBindingStatusForAccount(request.input, context);
+        }
+        if (!context.savedSecretOperationContext) throw new Error('Expected admitted requester custody');
+        const connections = createRuntimeProviderConnectionServices({ machineId: fixture.machineId,
+          happyHomeDir: fixture.happyHomeDir, credentials: context.savedSecretOperationContext.credentials,
+          operationContext: context.savedSecretOperationContext, featureGate: { isEnabled: id => id === 'providers' },
+          runtimeSummary: input => services.summary(input, scope),
+          resolveManagedPurposeBindingIntent: context.resolveManagedPurposeBindingIntent,
+          resolveRegistry: async () => {
+            const lease = controller.tryAcquireRuntimeRegistry();
+            if (!lease) throw new Error('Expected external plugin registry');
+            try { return resolveProviderContributionRegistryView(lease.registry.contributes,
+              lease.registry.generation, lease.registry.readPluginOccurrenceId); }
+            finally { await lease.release(); }
+          },
+        });
+        if (request.actionId === 'providers.connections.enabled.set') {
+          return connections.mutateConnection({ ...request.input, machineId: fixture.machineId }, context.signal);
+        }
+        return connections.describeConnections(request.input, context.signal);
+      },
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: fixture.machineId, serverIdentityId: homeId }) } });
   const channel = await createRequesterCurrentnessSocketHarness();
   try {
@@ -98,39 +244,139 @@ it('projects the admitted requester catalog through the real daemon factory on a
     const prepare = host.runtime.externalActionIngressOwner?.prepareRequesterAccountContext;
     if (!installation || !prepare) throw new Error('Expected real daemon Account ingress');
     const input = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, mode: 'management',
-      sourceConnectionId: 'run-gateway', refreshPolicy: 'current_only' } as const;
+      sourceConnectionId: 'run-gateway' } as const;
+    const bindingSelection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1,
+      ref: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: 'run-gateway', modelId: 'example' } });
+    if (bindingStatus) {
+      if (fixture.record.deployment.kind !== 'managedLocal' || !fixture.gateway) throw new Error('Expected managed Gateway fixture');
+      const managedProviderRuntime = await fixture.lease.registry.acquireManagedProviderRuntime?.(
+        fixture.record.deployment.implementationIdentity,
+      );
+      const authorization = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
+        selection: bindingSelection,
+        machineId: fixture.machineId,
+        agentTargetKey: fixture.agentTargetKey,
+        agentId: fixture.agentId,
+        accountSettings: fixture.snapshot.settings,
+        providerSettings: fixture.providerSettings,
+        registry: fixture.contributes,
+        dnsEvidenceByEndpointUrl: new Map(),
+        lease: fixture.lease,
+        managedPurposeBindingSnapshot: fixture.gateway.purposeBindings,
+        ...(managedProviderRuntime ? { managedProviderRuntime } : {}),
+      }));
+      if (!authorization.ok) throw new Error(`Expected fixture launch binding: ${JSON.stringify(authorization)}`);
+      const metadata = { ...createTestMetadata({ machineId: fixture.machineId }),
+        providerBindingV1: authorization.authorization.sessionBindingMetadata,
+        modelSelectionIntentV2: { v: 2 as const, updatedAt: bindingSelection.updatedAt,
+          ref: { ...bindingSelection.ref, source: 'account_provider_connection' as const, providerConnectionId: 'run-gateway' } } };
+      bindingSession = createOwnedSession('binding-session', metadata);
+    }
     const target = { kind: 'machine', machineId: fixture.machineId } as const;
-    for (const actionId of ['providers.models.projection', 'providers.models.refresh'] as const) {
-      const actionInput = actionId === 'providers.models.refresh' ? { ...input, forceRefresh: true as const } : input;
+    {
+      const actionInput = inventory ? { machineId: fixture.machineId, agentId: fixture.agentId, includeDefaults: true }
+        : actionId === 'providers.models.refresh' ? { ...input, forceRefresh: true as const }
+        : enable ? { action: 'setEnabled', enabled: true, scope: 'machine', machineId: fixture.machineId, connectionId: 'run-gateway' }
+        : bindingStatus ? { machineId: fixture.machineId, sessionId: 'binding-session' }
+        : actionId === 'providers.models.projection' ? input : { machineId: fixture.machineId, connectionId: 'run-gateway' };
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: actionId, target, input: actionInput });
+      const sessionActionOrigin = sessionCaller ? SessionActionRpcOriginV1Schema.parse({
+        v: 1, caller: { kind: 'session', sessionId: sessionCaller.sessionId, starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'requester-source-turn', callerPermissionMode: null, requestId: envelope.requestId,
+      }) : undefined;
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-provider-root', binding: {
         accountId: 'requester-a', custodianAccountId: 'worker-b', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
         serverIdentityId: homeId, machineId: fixture.machineId, installationId: installation.installationId,
         actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        ...(sessionActionOrigin && sessionCaller ? { sessionActionOrigin,
+          sessionActionSource: { machineId: sessionCaller.machineId, installationId: 'requester-source-installation' } } : {}),
       } });
       const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
         installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), credentials: { token: requesterToken },
         randomBytes: length => new Uint8Array(randomBytes(length)) });
+      authorizationAccepted = false;
+      await expect(prepare({ authorization })).rejects.toMatchObject({
+        code: 'action_forbidden', response: { status: 401 },
+      });
+      expect(privateCustodianReads).toBe(0);
+      expect(requesterSourceReads).toBe(0);
+      expect(providerDispatches).toBe(0);
+      authorizationAccepted = true;
       const admitted = await prepare({ authorization });
       expect(admitted).not.toBeNull();
       if (!admitted) throw new Error('Expected admitted requester Account');
       try {
-        const execute = () => admitted.executor.execute(actionId, actionInput, { surface: 'ui', authority: 'present_user',
+        const operation = new AbortController();
+        const execute = () => admitted.executor.execute(actionId, actionInput, {
+          ...(sessionActionOrigin ? { surface: 'agent', authority: 'account_automation', actionCaller: sessionActionOrigin.caller,
+            defaultSessionId: sessionActionOrigin.caller.sessionId, readSessionActionRpcOrigin: () => sessionActionOrigin } as const
+            : { surface: 'ui', authority: 'present_user' } as const),
           serverId: homeId, defaultSessionMachineId: fixture.machineId, actionRequestId: envelope.requestId,
-          externalActionExecutionAuthorization: admitted.authorization, externalActionTarget: target, signal: new AbortController().signal });
+          externalActionExecutionAuthorization: admitted.authorization, externalActionTarget: target, signal: operation.signal });
         const result = await execute();
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'success',
-          groups: [{ connectionName: 'Gateway', rows: [{ descriptor: { id: 'example' } }] }] } });
+        if (catalogOwner === 'custodian only') {
+          expect(result).toMatchObject({ ok: true, result: {
+            status: bindingStatus ? 'connection_missing' : 'error', error: { code: 'provider_connection_not_found' },
+          } });
+          expect(catalogRevision).toBe(1);
+          expect(privateCustodianReads).toBe(0);
+          expect(requesterCatalogReads).toBeGreaterThan(0);
+          return;
+        }
+        if (catalogOwner === 'withdrawn grant') {
+          expect(result).toMatchObject({ ok: true, result: {
+            status: 'disabled', error: { code: 'provider_not_enabled_on_machine' },
+          } });
+          expect(privateCustodianReads).toBe(0);
+          return;
+        }
+        const expected = inventory ? { supportedServiceIds: ['acme.managed-run/accounts'], items: [] }
+          : actionId === 'providers.connections.describe' ? { connections: [{ connectionId: 'run-gateway', authorized: true }] }
+          : enable ? { action: 'setEnabled', connection: { connectionId: 'run-gateway', authorized: true,
+            grants: { enabledMachineIds: [fixture.machineId], machineState: 'valid' } } }
+          : actionId === 'providers.models.list' ? { connectionId: 'run-gateway', models: [{ id: 'example', source: 'static' }],
+            sourceCatalogs: [{ purpose: 'upstream', catalogObserved: false, models: [] }] }
+          : actionId === 'providers.probe' ? {}
+          : bindingStatus ? {}
+          : { groups: [{ connectionName: 'Gateway', rows: [{ descriptor: { id: 'example' } }] }] };
+        expect(result, JSON.stringify({ actionId, result })).toMatchObject({ ok: true,
+          result: { ...(inventory ? {} : { status: bindingStatus ? 'current'
+            : actionId === 'providers.probe' ? 'not_supported' : 'success' }), ...expected } });
         if (!result.ok) throw new Error('Expected successful Provider Action');
-        DaemonProviderModelProjectionResponseV1Schema.parse(result.result);
+        if (actionId === 'providers.models.projection' || actionId === 'providers.models.refresh') {
+          DaemonProviderModelProjectionResponseV1Schema.parse(result.result);
+        } else if (actionId === 'providers.models.list') {
+          DaemonProviderModelsResponseV1Schema.parse(result.result);
+        } else if (actionId === 'providers.probe') {
+          DaemonProviderProbeResponseV1Schema.parse(result.result);
+        } else if (bindingStatus) {
+          DaemonProviderBindingStatusResponseV1Schema.parse(result.result);
+        }
         expect(privateCustodianReads).toBe(0);
-        expect(requesterSourceReads).toBeGreaterThan(0);
-        const sourceReadsBeforeRetirement = requesterSourceReads;
-        current = false;
-        await expect(execute()).resolves.toMatchObject({ ok: false });
+        if (!inventory) expect(requesterCatalogReads).toBeGreaterThan(0);
+        if (enable) {
+          expect(catalogRevision).toBe(2);
+          expect(requesterCatalog.machineGrants).toEqual([expect.objectContaining({ connectionId: 'run-gateway', machineId: fixture.machineId,
+            connectionSecurityFingerprint: fixture.record.connectionSecurityFingerprint, endpointSetFingerprint: fixture.record.endpointSetFingerprint })]);
+        } else if (actionId !== 'providers.probe') {
+          expect(requesterSourceReads).toBeGreaterThan(0);
+        }
+        if (inventory) {
+          purposeReachable = false;
+          expect(await execute()).toMatchObject({ ok: false, errorCode: 'connected_services_default_unavailable',
+            details: { source: 'account_default', phase: 'purpose_binding', catalogReason: 'unreachable' } });
+          purposeReachable = true;
+          expect(await execute()).toMatchObject({ ok: true, result: expected });
+          expect(privateCustodianReads).toBe(0);
+        }
+        const sourceReadsBeforeStop = requesterSourceReads;
+        const providerDispatchesBeforeStop = providerDispatches;
+        operation.abort();
+        await expect(execute()).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
         expect(privateCustodianReads).toBe(0);
-        expect(requesterSourceReads).toBe(sourceReadsBeforeRetirement);
-      } finally { current = true; await admitted.dispose(); }
+        expect(requesterSourceReads).toBe(sourceReadsBeforeStop);
+        expect(providerDispatches).toBe(providerDispatchesBeforeStop);
+      } finally { await admitted.dispose(); }
     }
   } finally {
     try { await host.dispose(); } finally { try { await channel.close(); } finally { await fixture.cleanup(); } }

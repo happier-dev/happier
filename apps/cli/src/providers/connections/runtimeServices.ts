@@ -1,7 +1,9 @@
 import type { StoredCredentials } from '@/persistence';
 import { isDeepStrictEqual } from 'node:util';
 import { composeProviderSettingsV1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
+import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
+import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliAccountProviderActionExecuteV1 } from './accountActions';
@@ -12,12 +14,15 @@ import {
 } from '@/providers/registry';
 import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
-import { createCliProviderConnectionsStore } from '@/providers/settings/catalogStore';
-import { refreshActiveProviderConnectionsCatalog, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
+import { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation } from '@/providers/settings/catalogStore';
+import { prepareProviderConnectionsCatalogForCli, refreshActiveProviderConnectionsCatalog, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { promoteSavedSecretWithProviderConnectionsCatalog } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { readSavedSecretCatalogForOperation, SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
+import { createLaunchSecretReferenceOverlayProviderErrorV1 } from '@/settings/secrets/secretReferenceOverlay';
 import { createProviderConnectionRpcAdapter } from './rpcAdapter';
 import { createPublicManagedProviderRuntimeStartOperation } from './publicManagedRuntimeStart';
 import {
@@ -35,10 +40,7 @@ import {
 import type { ProviderDiscoveryCandidateV1 } from '@happier-dev/protocol';
 import type { ProviderConnectionServiceDeps } from './service/types';
 import type { ProviderConnectionView } from './service';
-
-const EMPTY_RUNTIME_SUMMARY: ProviderConnectionRuntimeSummary = Object.freeze({
-  health: 'not_checked', modelCount: null, checkedAt: null, endpoints: [],
-});
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 export type RuntimeProviderConnectionServices = Readonly<
   { service: ReturnType<typeof createProviderConnectionService> }
@@ -53,6 +55,7 @@ export type RuntimeProviderConnectionServices = Readonly<
 export function createRuntimeProviderConnectionServices(input: Readonly<{
   machineId: string;
   credentials: StoredCredentials;
+  operationContext?: SavedSecretOperationContextV1;
   happyHomeDir: string;
   resolveSharedGateway?: import('@/plugins/runtime/invocation/services/managedServicesAdapter').ResolveSharedManagedProviderGatewayBinding;
   featureGate: Readonly<{ isEnabled(featureId: 'providers' | 'providers.localDiscovery'): boolean }>;
@@ -62,7 +65,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         summary: ProviderConnectionRuntimeSummary;
         probeObservationIdentity: NonNullable<ProviderConnectionRuntimeProjection['probeObservationIdentity']>;
       }>
-    | Readonly<{ status: 'error' }>
+    | Readonly<{ status: 'error'; error: ProviderErrorV1 }>
   >;
   now?: () => number;
   resolveAddresses?: (hostname: string) => Promise<readonly string[]>;
@@ -84,6 +87,10 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
     trigger: 'enable',
   ) => Promise<unknown>;
 }>): RuntimeProviderConnectionServices {
+  const readSnapshot = input.operationContext?.readSnapshot ?? getActiveAccountSettingsSnapshot;
+  const captureStore = (signal?: AbortSignal) => input.operationContext
+    ? createCliProviderConnectionsStoreForOperation({ operationContext: input.operationContext, signal })
+    : createCliProviderConnectionsStore({ credentials: input.credentials, signal });
   const loadRegistryProjection = input.resolveRegistry
     ? async (): Promise<ProviderConnectionRegistryProjection> => Object.freeze({
         registry: await input.resolveRegistry!(),
@@ -120,7 +127,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
   // registry acquisition.
   const useAuthoritativeManagedStartLease = !input.resolveRegistry
     && !input.startManagedProviderRuntime;
-  const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+  const serverHttpBaseUrl = input.operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const executeAccount = async (request: ProviderActionRequestV1,
     preparedSavedSecret?: Parameters<typeof createCliAccountProviderActionExecuteV1>[0]['preparedSavedSecret']) => {
     if (!input.featureGate.isEnabled('providers')) return { ok: false as const, errorCode: 'provider_feature_disabled',
@@ -130,6 +137,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         details: createProviderErrorV1('provider_not_enabled_on_machine', { machineId: request.input.machineId }) };
     }
     return createCliAccountProviderActionExecuteV1({ credentials: input.credentials, serverHttpBaseUrl,
+      ...(input.operationContext ? { operationContext: input.operationContext } : {}),
       preparedSavedSecret, now: input.now,
       readDefinitions: async () => [...(await loadRegistryProjection()).registry.providersByContributionKey]
         .map(([contributionKey, contribution]) => ({ contributionKey, definition: contribution.definition,
@@ -140,30 +148,67 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
     accountProviderActionExecute: executeAccount,
     machineId: input.machineId,
     featureGate: input.featureGate,
-    loadSnapshot: async (registryProjection) => {
-      const current = getActiveAccountSettingsSnapshot();
+    loadSnapshot: async (registryProjection, secretSelection, signal, catalogObservation) => {
+      const current = readSnapshot();
       let active = current?.scopeKey === resolveAccountSettingsScopeKey(input.credentials)
         ? current
-        : await refreshAccountSettingsForMinimumVersion({
+        : input.operationContext ? null : await refreshAccountSettingsForMinimumVersion({
           credentials: input.credentials,
           minSettingsVersion: null,
           mode: 'blocking',
         });
-      const capturedStore = createCliProviderConnectionsStore({ credentials: input.credentials });
-      // An explicit operation reads current row authority even when the
-      // daemon's asynchronous Account-change observer has not caught up yet.
-      const catalog = await refreshProviderConnectionsCatalogForCli({
-        expectedScopeKey: resolveAccountSettingsScopeKey(input.credentials), credentials: input.credentials,
-      });
+      if (!active) throw createProviderErrorV1('provider_catalog_unavailable');
+      const capturedStore = captureStore(signal);
+      // The Account-change observer invalidates settled presentation rows.
+      // Operations that need a fresh row still read it through the same owner.
+      const reuseSettled = input.operationContext || catalogObservation === 'settled';
+      const settled = active.providerConnectionsCatalog;
+      const catalog = reuseSettled && (settled?.status === 'ready' || !input.operationContext && settled?.status === 'partial')
+        ? settled
+        : await (reuseSettled ? prepareProviderConnectionsCatalogForCli : refreshProviderConnectionsCatalogForCli)({
+          expectedScopeKey: active.scopeKey, credentials: input.credentials,
+          ...(input.operationContext ? { operationContext: input.operationContext } : {}),
+          ...(signal ? { signal } : {}),
+        });
       capturedStore.assertCurrent();
       if (catalog.status !== 'ready' && catalog.status !== 'partial') throw createProviderErrorV1('provider_catalog_unavailable');
-      const refreshed = getActiveAccountSettingsSnapshot();
+      const refreshed = readSnapshot();
       if (!refreshed || refreshed.scopeKey !== active.scopeKey) throw createProviderErrorV1('provider_settings_invalid');
       if (refreshed.providerConnectionsCatalog?.status !== 'ready' && refreshed.providerConnectionsCatalog?.status !== 'partial') {
         throw createProviderErrorV1('provider_catalog_unavailable');
       }
       active = refreshed;
       const providerRead = readProviderSettingsForCli(active, { purpose: 'display' });
+      if (secretSelection) {
+        const references = providerRead.settings.connections.flatMap(connection => {
+          if (secretSelection.connectionId && connection.id !== secretSelection.connectionId) return [];
+          const bindings = readOwnRecordValue(providerRead.settings.secretBindingsByConnectionId, connection.id);
+          const machineBindings = readOwnRecordValue(bindings?.byMachineId, input.machineId);
+          const slots = new Set([...Object.keys(bindings?.account ?? {}), ...Object.keys(machineBindings ?? {})]);
+          return [...slots].flatMap(slot => {
+            const ref = resolveProviderSecretBindingIdV1(providerRead.settings, connection.id, input.machineId, slot);
+            return ref === null ? [] : [ref];
+          });
+        });
+        try {
+          // Standalone describe is a new acquisition boundary. The
+          // Saved Secret owner opens current Home material; consumers retain
+          // their existing typed missing/unavailable presentation decisions.
+          const admitted = await readSavedSecretCatalogForOperation({
+            ...(input.operationContext ? { operationContext: input.operationContext } : {}),
+            expectedScopeKey: resolveAccountSettingsScopeKey(input.credentials),
+            references: [...new Set(references)].map(ref => ({ ref, required: false })),
+            ...(signal ? { signal } : {}),
+          });
+          active = { ...active, savedSecretResources: admitted.savedSecretResources,
+            savedSecretCatalogState: admitted.savedSecretCatalogState };
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          throw createLaunchSecretReferenceOverlayProviderErrorV1(error instanceof SavedSecretOperationAdmissionError
+            ? error.reason : 'reference_unavailable', { machineId: input.machineId,
+              ...(secretSelection.connectionId ? { connectionId: secretSelection.connectionId } : {}) });
+        }
+      }
       const projection = registryProjection ?? await loadRegistryProjection();
       capturedStore.assertCurrent();
       return {
@@ -171,6 +216,9 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         providerSettings: providerRead.settings,
         providerSettingsDiagnostics: providerRead.diagnostics,
         rawAccountSettings: active.rawSettings ?? active.settings,
+        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(active, {
+          isCurrent: () => !signal?.aborted,
+        }),
         registry: projection.registry,
         ...(projection.generation ? { registryGeneration: projection.generation } : {}),
         ...(active.savedSecretResources ? { savedSecretResources: active.savedSecretResources } : {}),
@@ -178,10 +226,10 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
       };
     },
     updateProviderSettings: async (mutate, options) => {
-      const store = createCliProviderConnectionsStore({ credentials: input.credentials });
+      const store = captureStore();
       const captured = await store.readCatalog();
       if (captured.status !== 'ready') throw createProviderErrorV1('provider_settings_invalid');
-      const active = getActiveAccountSettingsSnapshot();
+      const active = readSnapshot();
       store.assertCurrent();
       if (!active) throw createProviderErrorV1('provider_settings_invalid');
       const basis = composeProviderSettingsV1(captured.catalog, active.settings.providerDefaultModelSelectionsByAgentTargetKeyV1);
@@ -192,6 +240,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         if (options?.preparedSavedSecret) {
           const result = await promoteSavedSecretWithProviderConnectionsCatalog({
             credentials: input.credentials, preparedSavedSecret: options.preparedSavedSecret,
+            ...(input.operationContext ? { operationContext: input.operationContext } : {}),
             providerConnections: { expectedRevision: captured.revision, catalog },
           });
           if (result.status !== 'applied') {
@@ -201,7 +250,9 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
             throw createProviderErrorV1(code, { machineId: input.machineId });
           }
         } else {
-          const result = await store.mutateCatalog({ expectedRevision: captured.revision, catalog });
+          const result = await store.mutateCatalog({
+            expectedRevision: captured.revision, catalog, selectedSavedSecretId: options?.selectedSavedSecretId,
+          });
           if (result.status === 'conflict' || result.status === 'settings-conflict') {
             throw createProviderErrorV1('provider_connection_changed', { machineId: input.machineId });
           }
@@ -214,7 +265,8 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         }
         throw error;
       }
-      await refreshActiveProviderConnectionsCatalog({ credentials: input.credentials }, { afterChange: true });
+      await refreshActiveProviderConnectionsCatalog({ credentials: input.credentials,
+        ...(input.operationContext ? { operationContext: input.operationContext } : {}) }, { afterChange: true });
       return next;
     },
     collectDnsEvidence: ({ providerSettings, connectionId, machineId, registry, lifetime }) =>
@@ -231,9 +283,8 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
       }),
     runtimeSummary: async (request) => {
       const result = await input.runtimeSummary(request);
-      return result.status === 'success'
-        ? { summary: result.summary, probeObservationIdentity: result.probeObservationIdentity }
-        : { summary: EMPTY_RUNTIME_SUMMARY, probeObservationIdentity: null };
+      if (result.status === 'error') throw result.error;
+      return { summary: result.summary, probeObservationIdentity: result.probeObservationIdentity };
     },
     readSharedGatewayRuntime: async ({ connectionId, machineId }) => {
       const unchecked = { status: 'not_checked', reachability: 'not_checked' } as const;

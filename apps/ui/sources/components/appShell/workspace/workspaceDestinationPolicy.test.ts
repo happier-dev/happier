@@ -5,6 +5,35 @@ import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
 import { reconcileWorkspaceSyncedTabs, type SharedWorkspaceTabs } from './workspaceSyncedTabs';
 
 describe('workspace destination admission', () => {
+    it('copies tab entries only when singleton admission actually merges a collision', () => {
+        const catalog = [{ id: 'workflows', kind: 'builtin', title: 'Workflows', icon: 'tree-structure', order: 0,
+            placement: { kind: 'rail', region: 'app' }, activation: 'navigate', availability: 'available', routePath: '/workflows',
+        }] satisfies readonly CompactAppDestination[];
+        const first = { id: 'first', target: { kind: 'workflows', params: { page: 'first' } }, pinned: false };
+        const other = { id: 'other', target: { kind: 'session', params: { id: 'session-1' } }, pinned: false };
+        const duplicate = { id: 'duplicate', target: { kind: 'workflows', params: { page: 'latest' } }, pinned: true };
+        let copiedEntries = 0;
+        // Forward native table enumeration while measuring the real owner's copies.
+        const observe = (tabs: SharedWorkspaceTabs['tabsById']) => new Proxy(tabs, {
+            ownKeys: target => {
+                const keys = Reflect.ownKeys(target);
+                copiedEntries += keys.length;
+                return keys;
+            },
+        });
+        const admitted: SharedWorkspaceTabs = { v: 1, order: ['first', 'other'], pairs: [], tabsById: observe({ first, other }) };
+        expect(normalizeWorkspaceSingletonTabs(admitted, catalog)).toBe(admitted);
+        expect(copiedEntries).toBe(0);
+        const colliding: SharedWorkspaceTabs = { v: 1, order: ['first', 'other', 'duplicate'], pairs: [['duplicate', 'other']],
+            tabsById: observe({ first, other, duplicate }) };
+        const normalized = normalizeWorkspaceSingletonTabs(colliding, catalog);
+        expect(copiedEntries).toBe(colliding.order.length);
+        expect(normalized.order).toEqual(['first', 'other']);
+        expect(normalized.tabsById.first).toEqual({ ...duplicate, id: 'first' });
+        expect(normalized.pairs).toEqual([['first', 'other']]);
+        expect(colliding.tabsById.first).toBe(first);
+        expect(colliding.tabsById.duplicate).toBe(duplicate);
+    });
     it('uses the catalog resource identity for navigation and portable rebase, excluding in-tab state and index qualifiers', () => {
         const catalog = [{ id: 'resources', kind: 'builtin', title: 'Resources', icon: 'desktop', order: 0,
             placement: { kind: 'rail', region: 'account' }, activation: 'navigate', availability: 'available', routePath: '/resources',
@@ -19,7 +48,7 @@ describe('workspace destination admission', () => {
         expect(identity({})).not.toBe(identity({ id: 'a', serverId: 'home' }));
     });
 
-    it('contracts identical workflow destinations while retaining other definitions, runs, Homes and non-workflow tabs', () => {
+    it('preserves explicit workflow instances, distinct definitions, runs and Homes', () => {
         const record: SharedWorkspaceTabs = { v: 1, order: ['first', 'other', 'duplicate', 'run', 'other-home', 'session'], pairs: [['duplicate', 'other']], tabsById: {
             first: { id: 'first', target: { kind: 'workflow', params: { id: 'workflow-1', serverId: 'home-a' } }, pinned: false },
             other: { id: 'other', target: { kind: 'workflow', params: { id: 'workflow-2' } }, pinned: false },
@@ -29,9 +58,7 @@ describe('workspace destination admission', () => {
             session: { id: 'session', target: { kind: 'session', params: { id: 'session-1' } }, pinned: false },
         } };
         const normalized = normalizeWorkspaceSingletonTabs(record, []);
-        expect(normalized.order).toEqual(['first', 'other', 'run', 'other-home', 'session']);
-        expect(normalized.tabsById.first).toMatchObject({ pinned: true, target: record.tabsById.duplicate.target });
-        expect(normalized.pairs).toEqual([['first', 'other']]);
+        expect(normalized).toBe(record);
         expect(normalizeWorkspaceSingletonTabs(normalized, [])).toBe(normalized);
     });
 
@@ -42,25 +69,28 @@ describe('workspace destination admission', () => {
         let state = reduceWorkspaceState(createWorkspaceState(first), { type: 'openTab', groupId: 'group:1', tab: session });
         if (source === 'restore') state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:1', tab: duplicate });
         else state = reconcileWorkspaceSyncedTabs(state, { v: 1, order: ['first', 'session', 'duplicate'], pairs: [],
-            tabsById: { first, session, duplicate } }, () => 'blank');
+            tabsById: { first, session, duplicate } });
         const admitted = admitWorkspaceSingletonState(state, [], () => 'blank');
-        expect(Object.values(admitted.tabs).filter(tab => tab.target.kind === 'workflow')).toHaveLength(1);
-        expect(admitted.tabs.first).toMatchObject({ pinned: source === 'restore', preview: false });
+        expect(Object.values(admitted.tabs).filter(tab => tab.target.kind === 'workflow')).toHaveLength(2);
+        expect(admitted.tabs.duplicate).toMatchObject({ pinned: false, preview: source === 'restore' });
+        expect(admitted.tabs.first).toMatchObject({ pinned: true, preview: false });
         expect(admitted.tabs.session).toEqual(session);
-        expect(admitted.groups[admitted.focusedGroupId].activeTabId).toBe(source === 'restore' ? 'first' : 'session');
+        expect(admitted.groups[admitted.focusedGroupId].activeTabId).toBe(source === 'restore' ? 'duplicate' : 'session');
         expect(admitted.recentlyClosed).toEqual([]);
         expect(admitWorkspaceSingletonState(admitted, [], () => 'blank')).toBe(admitted);
     });
 
-    it('keeps the focused workflow visible when its duplicate is retired from another pane', () => {
+    it('preserves an explicitly split instance of a Workflow in its own pane', () => {
         const first = { id: 'first', target: { kind: 'workflow', params: { id: 'workflow-1' } }, pinned: false, preview: false };
         const duplicate = { ...first, id: 'duplicate' };
         let state = reduceWorkspaceState(createWorkspaceState(first), { type: 'openTab', groupId: 'group:1', tab: duplicate });
         state = reduceWorkspaceState(state, { type: 'splitTab', tabId: 'duplicate', sourceGroupId: 'group:1', targetGroupId: 'group:1',
             newGroupId: 'group:2', axis: 'row', placement: 'after', availableSizePx: 1200, minimumFirstSizePx: 320, minimumSecondSizePx: 320 });
         const admitted = admitWorkspaceSingletonState(state, [], () => 'blank');
-        expect(admitted.groups[admitted.focusedGroupId].activeTabId).toBe('first');
-        expect(admitted.tabs.duplicate).toBeUndefined();
+        expect(admitted.groups[admitted.focusedGroupId].activeTabId).toBe('duplicate');
+        expect(admitted.tabs.first).toEqual(first);
+        expect(admitted.tabs.duplicate).toEqual(duplicate);
+        expect(Object.keys(admitted.groups)).toHaveLength(2);
         expect(admitted.recentlyClosed).toEqual([]);
     });
 });

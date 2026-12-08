@@ -73,6 +73,18 @@ function findNativePortalBackdropPressable(tree: ReturnType<typeof renderer.crea
     }) ?? null;
 }
 
+/**
+ * A native popover waits for its placement out of sight by translation, never by opacity: UIKit renders no glass
+ * created under an ancestor with alpha below 1 (iOS QA, PHONE-POPOVERS-1109).
+ */
+function nativeUnplacedState(view: { props?: { style?: unknown } } | null | undefined): Readonly<{ hidden: boolean; faded: boolean }> {
+    const style = flattenTestStyle(view?.props?.style) as { opacity?: unknown; transform?: unknown };
+    const transforms = Array.isArray(style.transform) ? style.transform as Array<Record<string, unknown>> : [];
+    const hidden = transforms.some((entry) => typeof entry.translateX === 'number' && entry.translateX <= -10000);
+    const faded = typeof style.opacity === 'number' && style.opacity < 1;
+    return { hidden, faded };
+}
+
 describe('Popover (native portal)', () => {
     let restorePopoverWebGlobals: (() => void) | null = null;
 
@@ -252,9 +264,9 @@ describe('Popover (native portal)', () => {
         await flushHookEffects({ frames: 1 });
 
         // The motion frame owns content hit testing while the Popover remains
-        // present. This preserves native responder behavior during the web-only
-        // pointer-events style migration.
-        expect(findPopoverContentView(tree)?.props.pointerEvents).toBe('auto');
+        // present; the container around it only holds the transparent shadow
+        // outset, so it passes touches through (box-none) instead of eating them.
+        expect(findPopoverContentView(tree)?.props.pointerEvents).toBe('box-none');
         expect(findNativePortalBackdropPressable(tree)?.props.pointerEvents).toBe('auto');
 
         await act(async () => {
@@ -569,7 +581,7 @@ describe('Popover (native portal)', () => {
         expect(measureCalls).toBeGreaterThanOrEqual(2);
 
         const contentView = tree ? findPopoverContentView(tree) : null;
-        expect(flattenTestStyle(contentView?.props?.style).opacity).toBe(1);
+        expect(nativeUnplacedState(contentView)).toEqual({ hidden: false, faded: false });
     });
 
     it('renders inline when no OverlayPortalProvider is present', async () => {
@@ -665,6 +677,38 @@ describe('Popover (native portal)', () => {
         expect(findFirstHostNodeByTestId(tree, 'host-slot')?.findAllByType('PopoverChild' as any).length).toBe(0);
     });
 
+    it('carries a live-picture backdrop into the portal host, so a menu opened over an HTML frame keeps the readable coat on native too', async () => {
+        vi.useFakeTimers();
+
+        const { OverlayPortalHost, OverlayPortalProvider } = await import('./OverlayPortal');
+        const { Popover } = await import('./Popover');
+        const { GlassLivePictureBackdropContext } = await import('@/components/ui/glass/livePictureBackdrop');
+
+        const anchorRef = { current: { measureInWindow: (cb: any) => cb(200, 200, 20, 20) } } as any;
+        // Stands where the menu's floating surface reads the declaration (GlassSurface).
+        const Probe = () => React.createElement('Probe', { overPicture: React.useContext(GlassLivePictureBackdropContext) });
+        const tree = (await renderScreen(React.createElement(
+            OverlayPortalProvider,
+            null,
+            React.createElement(
+                GlassLivePictureBackdropContext.Provider,
+                { value: true },
+                React.createElement(Popover, {
+                    open: true,
+                    anchorRef,
+                    portal: { native: true },
+                    backdrop: false,
+                    children: () => React.createElement(Probe),
+                }),
+            ),
+            React.createElement('View', { testID: 'host-slot' }, React.createElement(OverlayPortalHost)),
+        ))).tree;
+
+        const probes = findFirstHostNodeByTestId(tree, 'host-slot')?.findAllByType('Probe' as any) ?? [];
+        expect(probes).toHaveLength(1);
+        expect(probes[0]!.props.overPicture).toBe(true);
+    });
+
     it('keeps portal content hidden until it can be positioned (prevents visible jiggle)', async () => {
         const { OverlayPortalHost, OverlayPortalProvider } = await import('./OverlayPortal');
         const { Popover } = await import('./Popover');
@@ -693,28 +737,28 @@ describe('Popover (native portal)', () => {
                 ))).tree;
 
         const contentView = tree ? findPopoverContentView(tree) : null;
-        expect(flattenTestStyle(contentView?.props?.style).opacity).toBe(0);
+        expect(nativeUnplacedState(contentView)).toEqual({ hidden: true, faded: false });
 
         await act(async () => {
             await flushInitialPositioning();
         });
 
         const contentViewAfterMeasure = tree ? findPopoverContentView(tree) : null;
-        expect(flattenTestStyle(contentViewAfterMeasure?.props?.style).opacity).toBe(0);
+        expect(nativeUnplacedState(contentViewAfterMeasure)).toEqual({ hidden: true, faded: false });
 
         await act(async () => {
             contentViewAfterMeasure?.props?.onLayout?.({ nativeEvent: { layout: { width: 180, height: 0 } } });
         });
 
         const contentViewAfterFirstLayout = tree ? findPopoverContentView(tree) : null;
-        expect(flattenTestStyle(contentViewAfterFirstLayout?.props?.style).opacity).toBe(0);
+        expect(nativeUnplacedState(contentViewAfterFirstLayout)).toEqual({ hidden: true, faded: false });
 
         await act(async () => {
             contentViewAfterFirstLayout?.props?.onLayout?.({ nativeEvent: { layout: { width: 180, height: 120 } } });
         });
 
         const contentViewAfterLayout = tree ? findPopoverContentView(tree) : null;
-        expect(flattenTestStyle(contentViewAfterLayout?.props?.style).opacity).toBe(1);
+        expect(nativeUnplacedState(contentViewAfterLayout)).toEqual({ hidden: false, faded: false });
     });
 
     it('can spotlight the anchor so it stays crisp above the blur', async () => {

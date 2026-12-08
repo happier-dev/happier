@@ -1,6 +1,8 @@
+import type { SessionMessageToolOutputAvailability } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+
 export type ToolResultPermissionsUpdate = {
   date: number;
-  result: 'approved' | 'denied';
+  result: 'approved' | 'denied' | 'canceled';
   mode?: string;
   allowedTools?: string[];
   decision?:
@@ -16,5 +18,9 @@ export type ToolResultUpdate = {
   content: unknown;
   is_error: boolean;
   permissions?: ToolResultPermissionsUpdate;
+  seq?: number;
+  toolOutputAvailability?: SessionMessageToolOutputAvailability;
+  sourceMessageId?: string;
+  rowUpdatedAt?: number;
 };
 

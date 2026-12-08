@@ -65,8 +65,9 @@ export async function resolveCurrentRuntimeAuthFailureSource(input: Readonly<{
     serviceId: ConnectedAccountServiceKey,
     profileId: string,
   ) => Promise<CurrentCredential | null>;
-  resolveLegacySourceRevision?:
-    LegacyConnectedServiceRuntimeAuthFailureSourceRevisionResolver | null;
+  resolveLegacySourceRevision?: ((
+    input: Parameters<LegacyConnectedServiceRuntimeAuthFailureSourceRevisionResolver>[0],
+  ) => string | null | Promise<string | null>) | null;
 }>): Promise<CurrentRuntimeAuthFailureSource | null> {
   const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(input.classification.serviceId);
   const groupId = readNonEmptyString(input.classification.groupId);
@@ -129,7 +130,7 @@ export async function resolveCurrentRuntimeAuthFailureSource(input: Readonly<{
   if (!resolveLegacySourceRevision) return null;
   const currentCredential = await input.resolveCurrentCredential(serviceId, liveProfileId);
   if (!currentCredential) return null;
-  const legacyRevision = resolveLegacySourceRevision({
+  const legacyRevision = await resolveLegacySourceRevision({
     reportedCredentialRevision: null,
     reportedProviderAccountId: readNonEmptyString(input.classification.sourceProviderAccountId),
     failingAccessTokenFingerprint: readNonEmptyString(

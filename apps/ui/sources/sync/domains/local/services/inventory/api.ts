@@ -1,6 +1,8 @@
 import { LocalServiceInventorySnapshotV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import type { LocalServiceLauncherScopeV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 
-import type { LocalServiceInventorySnapshot } from './store';
+import type { LocalServiceRpcFailureMetadata } from '../rpcFailure';
+import type { LocalServiceInventorySnapshot, LocalServiceInventorySnapshotDelta } from './store';
 
 export const LOCAL_SERVICE_INVENTORY_SNAPSHOT_ROUTE = '/local-services/inventory/snapshot';
 export const LOCAL_SERVICE_INVENTORY_REFRESH_ROUTE = '/local-services/inventory/refresh';
@@ -22,7 +24,7 @@ export type LocalServiceInventorySnapshotClientInput = Readonly<{
 
 export type LocalServiceInventorySnapshotClientResult =
     | Readonly<{ ok: true; snapshot: LocalServiceInventorySnapshot }>
-    | Readonly<{ ok: false; reason: 'unavailable' | 'request_failed' | 'invalid_response'; reasonCode?: string }>;
+    | LocalServiceRpcFailureMetadata & Readonly<{ ok: false; reason: 'unavailable' | 'request_failed' | 'invalid_response' }>;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -74,7 +76,7 @@ export async function fetchLocalServiceInventorySnapshot(
  *
  * `sinceGeneratedAt` is the `generatedAt` of the snapshot the caller already holds, so a change
  * that lands between the caller's snapshot read and its first watch is answered immediately
- * instead of being missed. Exactly one watch is outstanding per subscribed store entry.
+ * instead of being missed.
  */
 export type LocalServiceInventoryWatchClientInput = Readonly<{
     machineId: string;
@@ -82,10 +84,15 @@ export type LocalServiceInventoryWatchClientInput = Readonly<{
     accountId?: string | null;
     sessionId?: string | null;
     sinceGeneratedAt?: number | null;
+    /** Own producer demand until cancellation; snapshot watches may answer and re-arm alongside it. */
+    observationOnly?: true;
+    launcherScopes?: readonly LocalServiceLauncherScopeV1[];
     signal?: AbortSignal;
 }>;
 
 export type LocalServiceInventoryWatchClientResult =
     | Readonly<{ ok: true; changed: true; snapshot: LocalServiceInventorySnapshot }>
+    /** Only the entries that changed since the caller's held `sinceGeneratedAt` snapshot. */
+    | Readonly<{ ok: true; changed: true; delta: LocalServiceInventorySnapshotDelta }>
     | Readonly<{ ok: true; changed: false }>
-    | Readonly<{ ok: false; reason: 'unavailable' | 'request_failed' | 'invalid_response'; reasonCode?: string }>;
+    | LocalServiceRpcFailureMetadata & Readonly<{ ok: false; reason: 'unavailable' | 'request_failed' | 'invalid_response' }>;

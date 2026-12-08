@@ -113,6 +113,20 @@ export interface ManagedConnectionSupervisorConfig extends ManagedConnectionTimi
 export interface ManagedConnectionSupervisor {
   start(): Promise<void>;
   stop(): Promise<void>;
+  /** Verify the incumbent while allowing one ready replacement to take over without an offline transition. */
+  verifyOnlineTransport?(input: Readonly<{
+    signal?: AbortSignal;
+    graceMs: number;
+    isCurrent: () => boolean;
+    verifyIncumbent: (signal: AbortSignal) => Promise<void>;
+    createCandidate: () => Readonly<{
+      transport: ManagedConnectionTransport;
+      verify: (signal: AbortSignal) => Promise<void>;
+      isReady: () => boolean;
+      activate: () => void;
+      discard: () => void;
+    }>;
+  }>): void;
   /** Reset escalation only after the consuming transport actually connects. */
   resetRetryBackoff?(): void;
   captureProbeReportScope?(): ManagedProbeReportScope;

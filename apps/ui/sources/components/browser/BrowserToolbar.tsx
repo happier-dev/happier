@@ -1,23 +1,12 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import type { BrowserToolbarModel } from '@/sync/domains/browser/shell';
 import { t } from '@/text';
 
-import type { BrowserKeyboardShortcutLabels } from './useBrowserKeyboardShortcuts';
-
-/**
- * UB-6: a control that has a keyboard shortcut says so on its tooltip. The label comes from the
- * keyboard-command registry, so a rebound shortcut is never advertised with its stale default and
- * a platform without a binding simply shows the plain tooltip.
- */
-function withShortcut(label: string, shortcut: string | undefined): string {
-    return shortcut ? `${label} (${shortcut})` : label;
-}
 
 const stylesheet = StyleSheet.create(() => ({
     root: {
@@ -34,7 +23,6 @@ const stylesheet = StyleSheet.create(() => ({
 
 export function BrowserToolbar(props: Readonly<{
     model: BrowserToolbarModel;
-    shortcutLabels?: BrowserKeyboardShortcutLabels;
     onBack: () => void;
     onForward: () => void;
     onReload: () => void;
@@ -42,8 +30,6 @@ export function BrowserToolbar(props: Readonly<{
     /** Visible control size and glyph (`resolveBrowserChromeControlMetrics`); the dense row by default. */
     controlSize?: number;
     iconSize?: number;
-    /** The press target the controls grow to; none under a precise pointer. */
-    touchTargetFloorPx?: number | null;
     /** Spread the controls (and `children`, the bar's other controls) evenly across the row. */
     spread?: boolean;
     children?: React.ReactNode;
@@ -51,10 +37,8 @@ export function BrowserToolbar(props: Readonly<{
 }>): React.ReactElement {
     const controlSize = props.controlSize ?? 34;
     const iconSize = props.iconSize ?? ICON_SIZE.sm;
-    const touchTargetFloorPx = props.touchTargetFloorPx === undefined
-        ? resolveMinimumInteractiveTargetSize(Platform.OS)
-        : props.touchTargetFloorPx ?? undefined;
-    const shortcutLabels = props.shortcutLabels;
+    // Packed controls split a 2 px gap; a spread bar has the free space between them.
+    const targetGapPx = props.spread ? undefined : 2;
     const loading = props.model.isLoading;
     const testIDPrefix = props.testID ?? 'browser-toolbar';
     // AMD-8: a page that keeps its history to itself shows these controls unavailable, with the reason
@@ -76,12 +60,12 @@ export function BrowserToolbar(props: Readonly<{
                         testID={`${testIDPrefix}-back`}
                         iconName="caret-left"
                         accessibilityLabel={t('browserShell.toolbar.back')}
-                        tooltip={withShortcut(t('browserShell.toolbar.back'), shortcutLabels?.['browser.back'])}
+                        tooltip={t('browserShell.toolbar.back')}
+                        shortcutCommandId="browser.back"
                         variant="plain"
                         iconSize={iconSize}
                         size={controlSize}
-                        minimumInteractiveTargetSize={touchTargetFloorPx}
-                        interactiveTargetGapPx={2}
+                        interactiveTargetGapPx={targetGapPx}
                         disabled={!props.model.canGoBack}
                         disabledReason={historyReason}
                         onPress={props.onBack}
@@ -90,12 +74,12 @@ export function BrowserToolbar(props: Readonly<{
                         testID={`${testIDPrefix}-forward`}
                         iconName="caret-right"
                         accessibilityLabel={t('browserShell.toolbar.forward')}
-                        tooltip={withShortcut(t('browserShell.toolbar.forward'), shortcutLabels?.['browser.forward'])}
+                        tooltip={t('browserShell.toolbar.forward')}
+                        shortcutCommandId="browser.forward"
                         variant="plain"
                         iconSize={iconSize}
                         size={controlSize}
-                        minimumInteractiveTargetSize={touchTargetFloorPx}
-                        interactiveTargetGapPx={2}
+                        interactiveTargetGapPx={targetGapPx}
                         disabled={!props.model.canGoForward}
                         disabledReason={historyReason}
                         onPress={props.onForward}
@@ -109,12 +93,12 @@ export function BrowserToolbar(props: Readonly<{
                     accessibilityLabel={loading ? t('browserShell.toolbar.stop') : t('browserShell.toolbar.reload')}
                     tooltip={loading
                         ? t('browserShell.toolbar.stop')
-                        : withShortcut(t('browserShell.toolbar.reload'), shortcutLabels?.['browser.reload'])}
+                        : t('browserShell.toolbar.reload')}
+                    shortcutCommandId={loading ? undefined : 'browser.reload'}
                     variant="plain"
                     iconSize={iconSize}
                     size={controlSize}
-                    minimumInteractiveTargetSize={touchTargetFloorPx}
-                    interactiveTargetGapPx={2}
+                    interactiveTargetGapPx={targetGapPx}
                     disabled={loading ? !props.model.canStop : !props.model.canReload}
                     disabledReason={loading ? stopReason : undefined}
                     onPress={loading ? props.onStop : props.onReload}

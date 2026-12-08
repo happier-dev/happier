@@ -1,7 +1,8 @@
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { recordVoiceEndpointDecision } from '@/daemon/voiceDiagnostics/voiceLatencyTrace';
 
-import { resolveKokoroModelConfig, resolveKokoroVoiceSid } from '@happier-dev/protocol/voice/modelPacks/kokoro';
+import { resolveKokoroModelConfig, resolveKokoroVoiceSid } from '@happier-dev/protocol/modelPacks/kokoro';
 import { VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
 import type { ModelPackManifest } from '@happier-dev/protocol';
 
@@ -163,12 +164,13 @@ async function finishOnlineRecognizer(
     assertNotCancelled: () => void,
 ): Promise<boolean> {
     assertNotCancelled();
-    // sherpa-onnx-node v1.12.38's streaming-transducer example flushes the
-    // model's final chunk with 0.4 seconds of silence. All daemon STT input is
-    // normalized to 16 kHz; native v1.12.25 owns its separate 0.3-second recipe.
-    // https://github.com/k2-fsa/sherpa-onnx/blob/v1.12.38/nodejs-addon-examples/test_asr_streaming_transducer.js
+    // sherpa-onnx v1.12.38's file-decoding recipe flushes the final Zipformer
+    // chunk with 0.66 seconds of silence; 0.4 can leave trailing words pending.
+    // Daemon STT input is normalized to 16 kHz; native v1.12.25 owns its
+    // separate 0.3-second recipe.
+    // https://github.com/k2-fsa/sherpa-onnx/blob/v1.12.38/python-api-examples/online-decode-files.py
     stream.acceptWaveform({
-        samples: new Float32Array(DEFAULT_STT_SAMPLE_RATE * 0.4),
+        samples: new Float32Array(DEFAULT_STT_SAMPLE_RATE * 0.66),
         sampleRate: DEFAULT_STT_SAMPLE_RATE,
     });
     assertNotCancelled();
@@ -762,6 +764,7 @@ export const voiceInferenceRuntimeEngine = {
             throw createVoiceInferenceError('runtime_unavailable', 'voice_inference_streaming_stt_unavailable');
         }
         const stream = runtime.createStream();
+        let endpointDecisionReported = false;
         const committedSegments: string[] = [];
         let closed = false;
         let openPartialText = '';
@@ -797,6 +800,11 @@ export const voiceInferenceRuntimeEngine = {
                 });
             }
             if (isEndpoint) {
+                // The native binding returns only a boolean, even when several rules match.
+                const endpointDecision = !endpointDecisionReported && currentText
+                    ? recordVoiceEndpointDecision({ requestId: input.requestId, endpointRule: 'unreported_by_recognizer', sequence: seq })
+                    : undefined;
+                if (endpointDecision) endpointDecisionReported = true;
                 if (currentText) {
                     committedSegments.push(currentText);
                 }
@@ -805,6 +813,7 @@ export const voiceInferenceRuntimeEngine = {
                     seq,
                     transcript: currentText,
                     reason: 'vad' as const,
+                    ...(endpointDecision ? { endpointDecision } : {}),
                 });
                 runtime.reset?.(stream);
                 openPartialText = '';

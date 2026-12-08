@@ -1,8 +1,9 @@
 import * as React from 'react';
 
-import { getIconFamily, getIconStrokeWidth } from './iconFamily';
-import { resolveHugeIconGlyph, type IconName } from './Icon';
-import { ICON_REGISTRY } from './iconRegistry.generated';
+import { getIconFamily, getIconStrokeWidth, useIconFamily, useIconStrokeWidth } from './iconFamily';
+import type { IconName } from './Icon';
+import { resolveHugeIconGlyph } from './resolveHugeIconGlyph';
+import { resolvePhosphorIconGlyph, usePhosphorIconRegistry } from './resolvePhosphorIconGlyph';
 
 type SvgElementProps = Readonly<
   Record<string, unknown> & { children?: React.ReactNode }
@@ -44,7 +45,7 @@ function attributes(
 
 /** Phosphor's regular drawing: plain path elements, read from the glyph's weight table. */
 function phosphorMarkup(name: IconName): string | null {
-  const Glyph = ICON_REGISTRY[name] as unknown as
+  const Glyph = resolvePhosphorIconGlyph(name) as unknown as
     | ((
         props: object,
       ) => React.ReactElement<{ weights?: ReadonlyMap<string, unknown> }>)
@@ -113,4 +114,15 @@ export function readIconSvgCssUrl(name: IconName): string | null {
     );
   }
   return DATA_URI_CACHE.get(key) ?? null;
+}
+
+/** Republish CSS masks when the selected drawing becomes available or changes. */
+export function useIconSvgCssUrlReader(enabled = true) {
+  const family = useIconFamily();
+  const stroke = useIconStrokeWidth();
+  const phosphorRegistry = usePhosphorIconRegistry(enabled && family === 'phosphor');
+  return React.useCallback((name: IconName) => {
+    if (family === 'phosphor' && !phosphorRegistry) return null;
+    return readIconSvgCssUrl(name);
+  }, [family, stroke, phosphorRegistry]);
 }

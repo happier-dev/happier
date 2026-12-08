@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, ViewToken } from 'react-native';
 import { Pressable, View, Platform } from 'react-native';
 import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -9,14 +9,16 @@ import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtu
 
 import type { DiffFileEntry } from '@/components/ui/code/model/diff/diffViewModel';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
+import { usePierreDiffRendererPreload } from '@/components/ui/code/diff/pierre/pierreRendererLoader';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { resolveInlineDiffVirtualization } from '@/components/ui/code/diff/resolveInlineDiffVirtualization';
 import { PierreScrollRootVirtualizerProvider } from '@/components/ui/code/diff/pierre/PierreScrollRootVirtualizerProvider';
 import { useInlineDiffVirtualizationThresholds } from '@/components/ui/code/diff/useInlineDiffVirtualizationThresholds';
 import { resolveInlineDiffVirtualizedMaxHeight } from '@/components/ui/code/diff/resolveInlineDiffVirtualizedMaxHeight';
-import { resolveInlineDiffVirtualizedViewportStyle } from '@/components/ui/code/diff/resolveInlineDiffVirtualizedViewportStyle';
+import { useInlineDiffViewportStyle } from '@/components/ui/code/diff/useInlineDiffViewportStyle';
 import { Icon } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { FileIcon } from '@/components/ui/media/FileIcon';
 import { InlineRepoPathLabel } from '@/components/ui/path/InlineRepoPathLabel';
@@ -27,6 +29,8 @@ import type { DiffViewerBaseProps } from './diffViewerTypes';
 import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
 import { normalizeRepoPathParts } from '@/utils/path/normalizeRepoPathParts';
 import { PaneHeaderScrollIsolation, usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
+import { useHappierHitArea } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 
 export function diffFileDisplayPath(file: DiffFileEntry) {
     const { dir, name } = normalizeRepoPathParts({ fullPath: file.filePath ?? t('status.unknown') });
@@ -50,7 +54,60 @@ export type DiffFileFindState = Pick<DiffViewerBaseProps, 'findActive' | 'findRa
 
 const DIFF_FILE_ROW_ESTIMATED_ITEM_SIZE = 72;
 
-type DiffFilesListViewRenderContext = Readonly<{
+type FocusedFileKeyStore = Readonly<{
+    isFocused: (key: string) => boolean;
+    focus: (key: string) => void;
+    blur: (key: string) => void;
+    subscribe: (key: string, listener: () => void) => () => void;
+}>;
+
+function createFocusedFileKeyStore(): FocusedFileKeyStore {
+    let focusedKey: string | null = null;
+    const listenersByKey = new Map<string, Set<() => void>>();
+
+    const notify = (key: string | null) => {
+        if (key === null) return;
+        const listeners = listenersByKey.get(key);
+        if (!listeners) return;
+        for (const listener of listeners) listener();
+    };
+
+    return {
+        isFocused: (key) => focusedKey === key,
+        focus: (key) => {
+            if (focusedKey === key) return;
+            const previous = focusedKey;
+            focusedKey = key;
+            notify(previous);
+            notify(key);
+        },
+        blur: (key) => {
+            if (focusedKey !== key) return;
+            focusedKey = null;
+            notify(key);
+        },
+        subscribe: (key, listener) => {
+            let set = listenersByKey.get(key);
+            if (!set) {
+                set = new Set();
+                listenersByKey.set(key, set);
+            }
+            set.add(listener);
+            return () => {
+                set?.delete(listener);
+                if (set && set.size === 0) listenersByKey.delete(key);
+            };
+        },
+    };
+}
+
+function useIsFileRowFocused(store: FocusedFileKeyStore, key: string): boolean {
+    const subscribe = React.useCallback((listener: () => void) => store.subscribe(key, listener), [key, store]);
+    const getSnapshot = React.useCallback(() => store.isFocused(key), [key, store]);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+type DiffFilesListViewRenderContext<TFile extends DiffFileEntry> = Readonly<{
     fileRowColor: string;
     rowHoverColor: string;
     controlColor: string;
@@ -61,10 +118,9 @@ type DiffFilesListViewRenderContext = Readonly<{
     onOpenFile?: (filePath: string) => void;
     onOpenFilePinned?: (filePath: string) => void;
     onToggleExpanded: (key: string) => void;
-    renderBeforeFileRow?: DiffFilesListViewProps['renderBeforeFileRow'];
-    renderFileRow?: DiffFilesListViewProps['renderFileRow'];
-    renderInlineUnifiedDiff?: DiffFilesListViewProps['renderInlineUnifiedDiff'];
-    getFindStateForFile?: DiffFilesListViewProps['getFindStateForFile'];
+    renderBeforeFileRow?: DiffFilesListViewProps<TFile>['renderBeforeFileRow'];
+    renderFileRow?: DiffFilesListViewProps<TFile>['renderFileRow'];
+    getFindStateForFile?: DiffFilesListViewProps<TFile>['getFindStateForFile'];
     showLineNumbers: boolean;
     showPrefix: boolean;
     virtualizationByteThreshold: number;
@@ -72,12 +128,269 @@ type DiffFilesListViewRenderContext = Readonly<{
     wrapLines: boolean;
 }>;
 
-type DiffFilesListViewItem = Readonly<{
+type DiffFilesListViewItem<TFile extends DiffFileEntry> = Readonly<{
     key: string;
-    file: DiffFileEntry;
+    file: TFile;
     expanded: boolean;
-    focused: boolean;
 }>;
+
+const InlineDiffBody = React.memo(function InlineDiffBody<TFile extends DiffFileEntry>(props: Readonly<{
+    rendererContext: React.Context<DiffFilesListViewProps<TFile>['renderInlineUnifiedDiff']>;
+    file: TFile;
+    findState: DiffFileFindState | undefined;
+    virtualized: boolean;
+    maxVirtualizedHeight: number;
+    wrapLines: boolean;
+    showLineNumbers: boolean;
+    showPrefix: boolean;
+    containerVariant: DiffFilesListViewProps<TFile>['inlineDiffContainerVariant'];
+}>) {
+    const render = React.useContext(props.rendererContext);
+    const input = React.useMemo(() => ({
+        findState: props.findState,
+        file: props.file,
+        virtualized: props.virtualized,
+        maxVirtualizedHeight: props.maxVirtualizedHeight,
+        wrapLines: props.wrapLines,
+        showLineNumbers: props.showLineNumbers,
+        showPrefix: props.showPrefix,
+    }), [props.file, props.findState, props.maxVirtualizedHeight, props.showLineNumbers, props.showPrefix, props.virtualized, props.wrapLines]);
+    const content = render?.(input);
+    if (content !== null && content !== undefined && content !== false) {
+        if (props.containerVariant === 'none') return <>{content}</>;
+        return <InlineDiffFrame virtualized={props.virtualized} maxHeight={props.maxVirtualizedHeight}>{content}</InlineDiffFrame>;
+    }
+    const { file, findState } = props;
+    const presentationStyleOverride =
+        file.kind === 'new' || file.kind === 'deleted' || file.oldText === '' || file.newText === ''
+            ? 'unified'
+            : undefined;
+    if (file.unifiedDiff) {
+        return (
+            <InlineDiffFrame virtualized={props.virtualized} maxHeight={props.maxVirtualizedHeight}>
+                <DiffViewer
+                    findActive={findState?.findActive}
+                    findRangesByLineId={findState?.findRangesByLineId}
+                    scrollToLineId={findState?.scrollToLineId}
+                    mode="unified"
+                    filePath={file.filePath ?? null}
+                    unifiedDiff={file.unifiedDiff}
+                    wrapLines={props.wrapLines}
+                    virtualized={props.virtualized}
+                    presentationStyleOverride={presentationStyleOverride}
+                    showLineNumbers={props.showLineNumbers}
+                    showPrefix={props.showPrefix}
+                />
+            </InlineDiffFrame>
+        );
+    }
+    if (file.oldText != null && file.newText != null) {
+        return (
+            <InlineDiffFrame virtualized={props.virtualized} maxHeight={props.maxVirtualizedHeight}>
+                <DiffViewer
+                    findActive={findState?.findActive}
+                    findRangesByLineId={findState?.findRangesByLineId}
+                    scrollToLineId={findState?.scrollToLineId}
+                    mode="text"
+                    filePath={file.filePath ?? null}
+                    oldText={file.oldText}
+                    newText={file.newText}
+                    contextLines={findState?.contextLines ?? 3}
+                    wrapLines={props.wrapLines}
+                    virtualized={props.virtualized}
+                    presentationStyleOverride={presentationStyleOverride}
+                    showLineNumbers={props.showLineNumbers}
+                    showPrefix={props.showPrefix}
+                />
+            </InlineDiffFrame>
+        );
+    }
+    return null;
+}) as <TFile extends DiffFileEntry>(props: Readonly<{
+    rendererContext: React.Context<DiffFilesListViewProps<TFile>['renderInlineUnifiedDiff']>;
+    file: TFile;
+    findState: DiffFileFindState | undefined;
+    virtualized: boolean;
+    maxVirtualizedHeight: number;
+    wrapLines: boolean;
+    showLineNumbers: boolean;
+    showPrefix: boolean;
+    containerVariant: DiffFilesListViewProps<TFile>['inlineDiffContainerVariant'];
+}>) => React.ReactElement | null;
+
+type DiffFileRowProps<TFile extends DiffFileEntry> = Readonly<{
+    item: DiffFilesListViewItem<TFile>;
+    index: number;
+    focusStore: FocusedFileKeyStore;
+    inlineRendererContext: React.Context<DiffFilesListViewProps<TFile>['renderInlineUnifiedDiff']>;
+    fileRowColor: string;
+    rowHoverColor: string;
+    controlColor: string;
+    canRenderInlineDiffs: boolean;
+    clearMeasurementCache: () => void;
+    inlineDiffContainerVariant?: 'default' | 'none';
+    maxVirtualizedHeight: number;
+    onOpenFile?: (filePath: string) => void;
+    onOpenFilePinned?: (filePath: string) => void;
+    onToggleExpanded: (key: string) => void;
+    renderBeforeFileRow?: DiffFilesListViewProps<TFile>['renderBeforeFileRow'];
+    renderFileRow?: DiffFilesListViewProps<TFile>['renderFileRow'];
+    getFindStateForFile?: DiffFilesListViewProps<TFile>['getFindStateForFile'];
+    showLineNumbers: boolean;
+    showPrefix: boolean;
+    virtualizationByteThreshold: number;
+    virtualizationLineThreshold: number;
+    wrapLines: boolean;
+}>;
+
+const DiffFileRow = React.memo(function DiffFileRow<TFile extends DiffFileEntry>(props: DiffFileRowProps<TFile>) {
+    const { item, index, focusStore, inlineRendererContext } = props;
+    const { file, expanded } = item;
+    const focused = useIsFileRowFocused(focusStore, file.key);
+    const findState = props.getFindStateForFile?.(file);
+    const statsText = diffFileDisplayStats(file);
+    const addedTextLength = String(file.added).length + 1;
+    const kindText = diffFileDisplayKind(file);
+    const handleToggleExpanded = React.useCallback(() => {
+        // Expanded inline diffs have highly variable height. Invalidate the
+        // canonical backend's size cache before the state change so the
+        // current logical row remains the expansion anchor without leaving
+        // a stale virtualizer buffer.
+        props.clearMeasurementCache();
+        props.onToggleExpanded(file.key);
+    }, [file.key, props.clearMeasurementCache, props.onToggleExpanded]);
+    const handleFocus = React.useCallback(() => focusStore.focus(file.key), [file.key, focusStore]);
+    const handleBlur = React.useCallback(() => focusStore.blur(file.key), [file.key, focusStore]);
+    const hasInlineDiffPayload =
+        typeof file.unifiedDiff === 'string'
+        || (typeof file.oldText === 'string' && typeof file.newText === 'string');
+    const inlineVirtualized = props.canRenderInlineDiffs && expanded && hasInlineDiffPayload
+        ? resolveInlineDiffVirtualization({
+            unifiedDiff: typeof file.unifiedDiff === 'string' ? file.unifiedDiff : null,
+            oldText: typeof file.oldText === 'string' ? file.oldText : null,
+            newText: typeof file.newText === 'string' ? file.newText : null,
+            lineThreshold: props.virtualizationLineThreshold,
+            byteThreshold: props.virtualizationByteThreshold,
+        })
+        : false;
+
+    return (
+        <View>
+            {props.renderBeforeFileRow ? props.renderBeforeFileRow({ file, index }) : null}
+
+            {props.renderFileRow ? (
+                props.renderFileRow({ file, index, expanded, focused, onToggleExpanded: handleToggleExpanded })
+            ) : (
+                <View
+                    style={[
+                        styles.fileRowContainer,
+                        { backgroundColor: props.fileRowColor },
+                        focused ? styles.fileRowFocused : null,
+                    ]}
+                >
+                    <Pressable
+                        onPress={handleToggleExpanded}
+                        onFocus={handleFocus}
+                        onBlur={handleBlur}
+                        style={(state) => {
+                            const { pressed } = state;
+                            // RN Web exposes `hovered` in the Pressable state callback, but `react-native` types do not model it.
+                            const hovered = (state as { hovered?: boolean }).hovered === true;
+                            return [
+                                styles.fileRowInteractive,
+                                hovered ? [styles.fileRowHovered, { backgroundColor: props.rowHoverColor }] : null,
+                                pressed ? styles.fileRowPressed : null,
+                            ];
+                        }}
+                        accessibilityRole="button"
+                    >
+                        <View style={styles.fileRowMain}>
+                            <DisclosureCaret expanded={expanded} size={12} />
+                            <FileIcon fileName={file.filePath ?? ''} size={16} appearance="line" />
+                            <InlineRepoPathLabel fullPath={diffFileDisplayPath(file)} preferNameOverPath align="start" pathTextStyle={styles.path} nameTextStyle={styles.filePath} findRanges={findState?.pathRanges} />
+                            {file.kind ? (
+                                <View
+                                    style={[
+                                        styles.kindBadge,
+                                        { backgroundColor: props.controlColor },
+                                        file.kind === 'new'
+                                            ? styles.kindBadgeNew
+                                            : file.kind === 'deleted'
+                                                ? styles.kindBadgeDeleted
+                                                : styles.kindBadgeRenamed,
+                                    ]}
+                                >
+                                    <Text
+                                        style={[
+                                            styles.kindText,
+                                            file.kind === 'new'
+                                                ? styles.kindTextNew
+                                                : file.kind === 'deleted'
+                                                    ? styles.kindTextDeleted
+                                                    : styles.kindTextRenamed,
+                                        ]}
+                                    >
+                                        {findState?.kindRanges?.length ? <FindHighlightedText text={kindText ?? ''} ranges={findState.kindRanges} /> : kindText}
+                                    </Text>
+                                </View>
+                            ) : null}
+                        </View>
+                        <Text style={styles.statsText}>
+                            {findState?.statsRanges?.length
+                                ? file.isComplete === false
+                                    ? <FindHighlightedText text={statsText} ranges={findState.statsRanges} />
+                                    : <><Text style={styles.added}><FindHighlightedText text={statsText.slice(0, addedTextLength)} ranges={sliceFindRanges(findState.statsRanges, 0, addedTextLength)} /></Text><FindHighlightedText text=" " ranges={sliceFindRanges(findState.statsRanges, addedTextLength, 1)} /><Text style={styles.removed}><FindHighlightedText text={statsText.slice(addedTextLength + 1)} ranges={sliceFindRanges(findState.statsRanges, addedTextLength + 1, String(file.removed).length + 1)} /></Text></>
+                                : file.isComplete === false ? statsText : <><Text style={styles.added}>{statsText.slice(0, addedTextLength)}</Text> <Text style={styles.removed}>{statsText.slice(addedTextLength + 1)}</Text></>}
+                        </Text>
+                    </Pressable>
+
+                    {typeof file.filePath === 'string' ? <DiffFileActionsMenu filePath={file.filePath} /> : null}
+
+                    {typeof file.filePath === 'string' && (props.onOpenFile || props.onOpenFilePinned) ? (
+                        <OpenFileButton
+                            testID={`diff-files-open:${file.key}`}
+                            accessibilityLabel={t('session.detailsPanel.openTabA11y', { title: file.filePath })}
+                            onPress={() => props.onOpenFile?.(file.filePath as string)}
+                            onDoublePress={Platform.OS === 'web' && props.onOpenFilePinned ? () => props.onOpenFilePinned?.(file.filePath as string) : undefined}
+                            controlColor={props.controlColor}
+                            hoverColor={props.rowHoverColor}
+                        />
+                    ) : null}
+                </View>
+            )}
+
+            {props.canRenderInlineDiffs && expanded ? (
+                <InlineDiffBody
+                    rendererContext={inlineRendererContext}
+                    file={file}
+                    findState={findState}
+                    virtualized={inlineVirtualized}
+                    maxVirtualizedHeight={props.maxVirtualizedHeight}
+                    wrapLines={props.wrapLines}
+                    showLineNumbers={props.showLineNumbers}
+                    showPrefix={props.showPrefix}
+                    containerVariant={props.inlineDiffContainerVariant}
+                />
+            ) : null}
+        </View>
+    );
+}) as <TFile extends DiffFileEntry>(props: DiffFileRowProps<TFile>) => React.ReactElement;
+
+/** An expanded file's diff frame: capped only while the diff scrolls itself, not when it windows against this list. */
+function InlineDiffFrame(props: Readonly<{ virtualized: boolean; maxHeight: number; children: React.ReactNode }>) {
+    const viewport = useInlineDiffViewportStyle(props.virtualized, props.maxHeight);
+    return <View style={[styles.inlineDiffContainer, viewport]}>{props.children}</View>;
+}
+
+/** A row drawn before the files in the list's own scroll (`leadingRows`); it holds no file index. */
+type DiffFilesListLeadingItem = Readonly<{
+    leading: true;
+    key: string;
+    index: number;
+    render: ((index: number) => React.ReactNode) | undefined;
+}>;
+type DiffFilesListRow<TFile extends DiffFileEntry> = DiffFilesListViewItem<TFile> | DiffFilesListLeadingItem;
+const isLeadingItem = <TFile extends DiffFileEntry,>(item: DiffFilesListRow<TFile>): item is DiffFilesListLeadingItem => 'leading' in item;
 
 export type DiffFilesListViewHandle = Readonly<{
     clearMeasurementCache: () => void;
@@ -87,9 +400,9 @@ export type DiffFilesListViewHandle = Readonly<{
 
 type DiffFilesListVirtualizedListLayout = 'bounded' | 'intrinsic';
 
-export type DiffFilesListViewProps = Readonly<{
+export type DiffFilesListViewProps<TFile extends DiffFileEntry = DiffFileEntry> = Readonly<{
     testID?: string;
-    files: readonly DiffFileEntry[];
+    files: readonly TFile[];
     expandedKeys: ReadonlySet<string>;
     onToggleExpanded: (key: string) => void;
     canRenderInlineDiffs: boolean;
@@ -100,6 +413,18 @@ export type DiffFilesListViewProps = Readonly<{
     virtualizedListLayout?: DiffFilesListVirtualizedListLayout;
     inlineDiffContainerVariant?: 'default' | 'none';
     ListHeaderComponent?: any;
+    /**
+     * Rows that read before the files in the same scroll (the Review's file index): virtualized with the
+     * files, so a large inventory mounts only what is on screen. File indices (scrollToIndex, viewability,
+     * render callbacks) stay in file space; `onViewableChange` says whether any of these rows is on screen.
+     */
+    leadingRows?: Readonly<{
+        keys: readonly string[];
+        render: (index: number) => React.ReactNode;
+        /** A row's height before it is drawn, so offsets past unmeasured rows (a restored scroll, a far jump) hold. */
+        estimatedSize?: (index: number) => number;
+        onViewableChange?: (viewable: boolean) => void;
+    }> | null;
     ListFooterComponent?: any;
     onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
     onLayout?: (event: LayoutChangeEvent) => void;
@@ -110,17 +435,17 @@ export type DiffFilesListViewProps = Readonly<{
     onOpenFile?: (filePath: string) => void;
     onOpenFilePinned?: (filePath: string) => void;
     drawDistanceMultiplier?: number;
-    getFindStateForFile?: (file: DiffFileEntry) => DiffFileFindState | undefined;
-    renderBeforeFileRow?: (params: Readonly<{ file: DiffFileEntry; index: number }>) => React.ReactNode;
+    getFindStateForFile?: (file: TFile) => DiffFileFindState | undefined;
+    renderBeforeFileRow?: (params: Readonly<{ file: TFile; index: number }>) => React.ReactNode;
     renderFileRow?: (params: Readonly<{
-        file: DiffFileEntry;
+        file: TFile;
         index: number;
         expanded: boolean;
         focused: boolean;
         onToggleExpanded: () => void;
     }>) => React.ReactNode;
     renderInlineUnifiedDiff?: (params: Readonly<{
-        file: DiffFileEntry;
+        file: TFile;
         virtualized: boolean;
         maxVirtualizedHeight: number;
         wrapLines: boolean;
@@ -130,9 +455,62 @@ export type DiffFilesListViewProps = Readonly<{
     }>) => React.ReactNode;
 }>;
 
-export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffFilesListViewProps>(function DiffFilesListView(
-    props,
-    ref,
+/** The gap between the file menu and the open-file button beside it. */
+const OPEN_FILE_BUTTON_GAP_PX = 10;
+
+/**
+ * The open-file button keeps a raw pressable for the web-only double click (pins the tab), which the shared
+ * pressable does not model; its hit area is still the shared owner's, sharing the gap to the file menu beside it.
+ */
+function OpenFileButton(props: Readonly<{
+    testID: string;
+    accessibilityLabel: string;
+    onPress: () => void;
+    onDoublePress: (() => void) | undefined;
+    controlColor: string;
+    hoverColor: string;
+}>) {
+    const hitArea = useHappierHitArea({
+        restingStyle: () => styles.openFileButton,
+        hitTarget: HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE,
+        hitReach: { left: OPEN_FILE_BUTTON_GAP_PX / 2 },
+    });
+    const doubleClick = props.onDoublePress
+        ? { onDoubleClick: (event: { preventDefault?: () => void; stopPropagation?: () => void }) => {
+            event?.preventDefault?.();
+            event?.stopPropagation?.();
+            props.onDoublePress?.();
+        } }
+        : {};
+    return (
+        <Pressable
+            testID={props.testID}
+            accessibilityRole="button"
+            accessibilityLabel={props.accessibilityLabel}
+            hitSlop={hitArea.hitSlop}
+            onLayout={hitArea.onLayout}
+            onPress={props.onPress}
+            {...doubleClick}
+            style={(state) => {
+                // RN Web exposes `hovered` in the Pressable state callback, but `react-native` types do not model it.
+                const hovered = (state as { hovered?: boolean }).hovered === true;
+                return [
+                    styles.openFileButton,
+                    { backgroundColor: props.controlColor },
+                    hovered ? [styles.openFileButtonHovered, { backgroundColor: props.hoverColor }] : null,
+                    state.pressed ? styles.openFileButtonPressed : null,
+                ];
+            }}
+        >
+            {hitArea.frame}
+            <Icon name="file" size={14} color={styles.openFileIcon.color as string} />
+        </Pressable>
+    );
+}
+
+function DiffFilesListViewInner<TFile extends DiffFileEntry>(
+    props: DiffFilesListViewProps<TFile>,
+    ref: React.ForwardedRef<DiffFilesListViewHandle>,
 ) {
     const {
         testID,
@@ -146,6 +524,7 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
         virtualizeFileList,
         inlineDiffContainerVariant,
         ListHeaderComponent,
+        leadingRows,
         ListFooterComponent,
         onScroll,
         onLayout,
@@ -180,9 +559,15 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
         }, [onScroll, paneHeaderSink]);
     // A list mounting in a retained tab starts at its top, whatever that tab's earlier body left.
     React.useLayoutEffect(() => { paneHeaderSink?.reportTopDistance(0); }, [paneHeaderSink]);
-    const [focusedFileKey, setFocusedFileKey] = React.useState<string | null>(null);
+    // Per-row focus store: focusing a file row updates only the affected row(s) without invalidating listExtraData.
+    const [focusStore] = React.useState(createFocusedFileKeyStore);
+    // Only expanded bodies consume renderer changes; the held inventory is independent of them.
+    const [inlineRendererContext] = React.useState(() => React.createContext<DiffFilesListViewProps<TFile>['renderInlineUnifiedDiff']>(undefined));
     const listRef = React.useRef<VirtualizedListRef | null>(null);
+    const getListScrollNode = React.useCallback(() => listRef.current?.getScrollableNode?.() ?? null, []);
 
+    // The bodies this list draws arrive after it mounts: prepare their renderer now, while rows load.
+    usePierreDiffRendererPreload(canRenderInlineDiffs);
     const { height: windowHeight } = usePresentationWindowDimensions();
     const { lineThreshold: virtualizationLineThreshold, byteThreshold: virtualizationByteThreshold } = useInlineDiffVirtualizationThresholds();
 
@@ -196,7 +581,10 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
         return Math.max(1, Math.floor(height * multiplier));
     }, [drawDistanceMultiplier, windowHeight]);
 
-    const getItemType = React.useCallback(() => 'file', []);
+    // Expanded diff heights must not become the estimate for every collapsed
+    // header: a large inventory can otherwise exceed the browser's scroll extent.
+    // Leading rows (the Review index) are their own type, so their small measured height never becomes a file's estimate.
+    const getItemType = React.useCallback((item: DiffFilesListRow<TFile>) => isLeadingItem(item) ? 'leading' : item.expanded ? 'expanded-file' : 'file', []);
     const virtualizedListStyle = React.useMemo(() => {
         const style: Record<string, unknown> = { flex: 1 };
         if (Platform.OS === 'web') {
@@ -205,33 +593,48 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
         return style;
     }, []);
     const virtualizedListContentContainerStyle = React.useMemo(() => ({ paddingBottom: 12 }), []);
-    const keyExtractor = React.useCallback((item: DiffFilesListViewItem) => item.key, []);
+    const keyExtractor = React.useCallback((item: DiffFilesListRow<TFile>) => item.key, []);
 
-    const listItemCacheRef = React.useRef(new Map<string, DiffFilesListViewItem>());
+    const listItemCacheRef = React.useRef(new Map<string, DiffFilesListViewItem<TFile>>());
     const listData = React.useMemo(() => {
         const previous = listItemCacheRef.current;
-        const next = new Map<string, DiffFilesListViewItem>();
+        const next = new Map<string, DiffFilesListViewItem<TFile>>();
         const data = files.map((file) => {
             const key = file.key;
             const expanded = expandedKeys.has(key);
-            const focused = focusedFileKey === key;
             const previousItem = previous.get(key);
             if (
                 previousItem
                 && previousItem.file === file
                 && previousItem.expanded === expanded
-                && previousItem.focused === focused
             ) {
                 next.set(key, previousItem);
                 return previousItem;
             }
-            const item = { key, file, expanded, focused };
+            const item = { key, file, expanded };
             next.set(key, item);
             return item;
         });
         listItemCacheRef.current = next;
         return data;
-    }, [expandedKeys, files, focusedFileKey]);
+    }, [expandedKeys, files]);
+    const leadingKeys = leadingRows?.keys;
+    const renderLeadingRow = leadingRows?.render;
+    const leadingItems = React.useMemo<readonly DiffFilesListLeadingItem[]>(
+        () => (leadingKeys ?? []).map((key, index) => ({ leading: true, key: `leading:${key}`, index, render: renderLeadingRow })),
+        [leadingKeys, renderLeadingRow],
+    );
+    const leadingCount = leadingItems.length;
+    const estimateLeadingRow = leadingRows?.estimatedSize;
+    const getEstimatedItemSize = React.useMemo(() => (estimateLeadingRow
+        ? (item: DiffFilesListRow<TFile>) => (isLeadingItem(item) ? estimateLeadingRow(item.index) : undefined)
+        : undefined), [estimateLeadingRow]);
+    const leadingCountRef = React.useRef(leadingCount);
+    leadingCountRef.current = leadingCount;
+    const rows = React.useMemo<readonly DiffFilesListRow<TFile>[]>(
+        () => (leadingCount === 0 ? listData : [...leadingItems, ...listData]),
+        [leadingCount, leadingItems, listData],
+    );
 
     const clearMeasurementCache = React.useCallback(() => {
         if (virtualizeFileList !== true) return;
@@ -244,7 +647,7 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
 
     const scrollToIndex = React.useCallback((params: Readonly<{ index: number; animated?: boolean; viewPosition?: number; viewOffset?: number }>) => {
         try {
-            listRef.current?.scrollToIndex?.(params);
+            listRef.current?.scrollToIndex?.({ ...params, index: params.index + leadingCountRef.current });
         } catch {
             // ignore
         }
@@ -268,7 +671,26 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
         [clearMeasurementCache, scrollToIndex, scrollToOffset],
     );
 
-    const renderContextRef = React.useRef<DiffFilesListViewRenderContext | null>(null);
+    // Viewability reaches the consumer in file space; leading rows report only whether any is on screen.
+    const viewabilityTargetsRef = React.useRef({ onViewableItemsChanged, onLeadingViewableChange: leadingRows?.onViewableChange });
+    viewabilityTargetsRef.current = { onViewableItemsChanged, onLeadingViewableChange: leadingRows?.onViewableChange };
+    const hasViewabilityConsumer = onViewableItemsChanged != null || leadingRows?.onViewableChange != null;
+    const handleViewableItemsChanged = React.useCallback((info: { viewableItems: ViewToken[]; changed: ViewToken[] }) => {
+        const targets = viewabilityTargetsRef.current;
+        const count = leadingCountRef.current;
+        if (count === 0) {
+            targets.onViewableItemsChanged?.(info);
+            return;
+        }
+        const toFileSpace = (tokens: readonly ViewToken[]) => tokens.flatMap((token) => (
+            token.item && isLeadingItem(token.item as DiffFilesListRow<TFile>) ? []
+                : [{ ...token, index: typeof token.index === 'number' ? token.index - count : token.index }]
+        ));
+        targets.onLeadingViewableChange?.(info.viewableItems.some((token) => token.isViewable && token.item && isLeadingItem(token.item as DiffFilesListRow<TFile>)));
+        targets.onViewableItemsChanged?.({ viewableItems: toFileSpace(info.viewableItems), changed: toFileSpace(info.changed) });
+    }, []);
+
+    const renderContextRef = React.useRef<DiffFilesListViewRenderContext<TFile> | null>(null);
     renderContextRef.current = {
         fileRowColor, rowHoverColor, controlColor,
         canRenderInlineDiffs,
@@ -280,7 +702,6 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
         onToggleExpanded,
         renderBeforeFileRow,
         renderFileRow,
-        renderInlineUnifiedDiff,
         showLineNumbers,
         getFindStateForFile,
         showPrefix,
@@ -300,7 +721,6 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
         onToggleExpanded,
         renderBeforeFileRow,
         renderFileRow,
-        renderInlineUnifiedDiff,
         showLineNumbers,
         showPrefix,
         virtualizationByteThreshold,
@@ -317,7 +737,6 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
         onToggleExpanded,
         renderBeforeFileRow,
         renderFileRow,
-        renderInlineUnifiedDiff,
         showLineNumbers,
         showPrefix,
         virtualizationByteThreshold,
@@ -325,228 +744,56 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
         wrapLines,
     ]);
 
-    const renderFileNode = React.useCallback((item: DiffFilesListViewItem, index: number) => {
+    const renderFileNode = React.useCallback((item: DiffFilesListViewItem<TFile>, index: number) => {
         const ctx = renderContextRef.current;
         if (!ctx) return null;
-        const { file, expanded, focused } = item;
-        const findState = ctx.getFindStateForFile?.(file);
-        const statsText = diffFileDisplayStats(file);
-        const addedTextLength = String(file.added).length + 1;
-        const kindText = diffFileDisplayKind(file);
-        const handleToggleExpanded = () => {
-            // Expanded inline diffs have highly variable height. Invalidate the
-            // canonical backend's size cache before the state change so the
-            // current logical row remains the expansion anchor without leaving
-            // a stale virtualizer buffer.
-            ctx.clearMeasurementCache();
-            ctx.onToggleExpanded(file.key);
-        };
-        const presentationStyleOverride =
-            file.kind === 'new' || file.kind === 'deleted' || file.oldText === '' || file.newText === ''
-                ? 'unified'
-                : undefined;
-        const hasInlineDiffPayload =
-            typeof file.unifiedDiff === 'string'
-            || (typeof file.oldText === 'string' && typeof file.newText === 'string');
-        const inlineVirtualized = ctx.canRenderInlineDiffs && expanded && hasInlineDiffPayload
-            ? resolveInlineDiffVirtualization({
-                unifiedDiff: typeof file.unifiedDiff === 'string' ? file.unifiedDiff : null,
-                oldText: typeof file.oldText === 'string' ? file.oldText : null,
-                newText: typeof file.newText === 'string' ? file.newText : null,
-                lineThreshold: ctx.virtualizationLineThreshold,
-                byteThreshold: ctx.virtualizationByteThreshold,
-            })
-            : false;
-
-        const inlineDiffRendererProps = {
-            findState,
-            file,
-            virtualized: inlineVirtualized,
-            maxVirtualizedHeight: ctx.maxVirtualizedHeight,
-            wrapLines: ctx.wrapLines,
-            showLineNumbers: ctx.showLineNumbers,
-            showPrefix: ctx.showPrefix,
-        };
-        const customInlineDiff = ctx.canRenderInlineDiffs && expanded && ctx.renderInlineUnifiedDiff
-            ? ctx.renderInlineUnifiedDiff(inlineDiffRendererProps)
-            : null;
-        const hasCustomInlineDiff = customInlineDiff !== null && customInlineDiff !== undefined && customInlineDiff !== false;
-        const inlineVirtualizedContainerStyle = inlineVirtualized
-            ? resolveInlineDiffVirtualizedViewportStyle(ctx.maxVirtualizedHeight)
-            : null;
-        const fallbackInlineDiff =
-            file.unifiedDiff ? (
-                <View style={[styles.inlineDiffContainer, inlineVirtualizedContainerStyle]}>
-                    <DiffViewer
-                        findActive={findState?.findActive}
-                        findRangesByLineId={findState?.findRangesByLineId}
-                        scrollToLineId={findState?.scrollToLineId}
-                        mode="unified"
-                        filePath={file.filePath ?? null}
-                        unifiedDiff={file.unifiedDiff}
-                        wrapLines={ctx.wrapLines}
-                        virtualized={inlineVirtualized}
-                        presentationStyleOverride={presentationStyleOverride}
-                        showLineNumbers={ctx.showLineNumbers}
-                        showPrefix={ctx.showPrefix}
-                    />
-                </View>
-            ) : file.oldText != null && file.newText != null ? (
-                <View style={[styles.inlineDiffContainer, inlineVirtualizedContainerStyle]}>
-                    <DiffViewer
-                        findActive={findState?.findActive}
-                        findRangesByLineId={findState?.findRangesByLineId}
-                        scrollToLineId={findState?.scrollToLineId}
-                        mode="text"
-                        filePath={file.filePath ?? null}
-                        oldText={file.oldText}
-                        newText={file.newText}
-                        contextLines={findState?.contextLines ?? 3}
-                        wrapLines={ctx.wrapLines}
-                        virtualized={inlineVirtualized}
-                        presentationStyleOverride={presentationStyleOverride}
-                        showLineNumbers={ctx.showLineNumbers}
-                        showPrefix={ctx.showPrefix}
-                    />
-                </View>
-            ) : null;
-
         return (
-            <View>
-                {ctx.renderBeforeFileRow ? ctx.renderBeforeFileRow({ file, index }) : null}
-
-                {ctx.renderFileRow ? (
-                    ctx.renderFileRow({ file, index, expanded, focused, onToggleExpanded: handleToggleExpanded })
-                ) : (
-                    <View
-                        style={[
-                            styles.fileRowContainer,
-                            { backgroundColor: ctx.fileRowColor },
-                            focused ? styles.fileRowFocused : null,
-                        ]}
-                    >
-                        <Pressable
-                            onPress={handleToggleExpanded}
-                            onFocus={() => setFocusedFileKey(file.key)}
-                            onBlur={() => setFocusedFileKey((prev) => (prev === file.key ? null : prev))}
-                            style={(state) => {
-                                const { pressed } = state;
-                                // RN Web exposes `hovered` in the Pressable state callback, but `react-native` types do not model it.
-                                const hovered = (state as { hovered?: boolean }).hovered === true;
-                                return [
-                                    styles.fileRowInteractive,
-                                    hovered ? [styles.fileRowHovered, { backgroundColor: ctx.rowHoverColor }] : null,
-                                    pressed ? styles.fileRowPressed : null,
-                                ];
-                            }}
-                            accessibilityRole="button"
-                        >
-                            <View style={styles.fileRowMain}>
-                                <Icon name={expanded ? 'caret-down' : 'caret-right'} size={12} color={styles.filePath.color} />
-                                <FileIcon fileName={file.filePath ?? ''} size={16} appearance="line" />
-                                <InlineRepoPathLabel fullPath={diffFileDisplayPath(file)} preferNameOverPath align="start" pathTextStyle={styles.path} nameTextStyle={styles.filePath} findRanges={findState?.pathRanges} />
-                                {file.kind ? (
-                                    <View
-                                        style={[
-                                            styles.kindBadge,
-                                            { backgroundColor: ctx.controlColor },
-                                            file.kind === 'new'
-                                                ? styles.kindBadgeNew
-                                                : file.kind === 'deleted'
-                                                    ? styles.kindBadgeDeleted
-                                                    : styles.kindBadgeRenamed,
-                                        ]}
-                                    >
-                                        <Text
-                                            style={[
-                                                styles.kindText,
-                                                file.kind === 'new'
-                                                    ? styles.kindTextNew
-                                                    : file.kind === 'deleted'
-                                                        ? styles.kindTextDeleted
-                                                        : styles.kindTextRenamed,
-                                            ]}
-                                        >
-                                            {findState?.kindRanges?.length ? <FindHighlightedText text={kindText ?? ''} ranges={findState.kindRanges} /> : kindText}
-                                        </Text>
-                                    </View>
-                                ) : null}
-                            </View>
-                            <Text style={styles.statsText}>
-                                {findState?.statsRanges?.length
-                                    ? file.isComplete === false
-                                        ? <FindHighlightedText text={statsText} ranges={findState.statsRanges} />
-                                        : <><Text style={styles.added}><FindHighlightedText text={statsText.slice(0, addedTextLength)} ranges={sliceFindRanges(findState.statsRanges, 0, addedTextLength)} /></Text><FindHighlightedText text=" " ranges={sliceFindRanges(findState.statsRanges, addedTextLength, 1)} /><Text style={styles.removed}><FindHighlightedText text={statsText.slice(addedTextLength + 1)} ranges={sliceFindRanges(findState.statsRanges, addedTextLength + 1, String(file.removed).length + 1)} /></Text></>
-                                    : file.isComplete === false ? statsText : <><Text style={styles.added}>{statsText.slice(0, addedTextLength)}</Text> <Text style={styles.removed}>{statsText.slice(addedTextLength + 1)}</Text></>}
-                            </Text>
-                        </Pressable>
-
-                        {typeof file.filePath === 'string' ? <DiffFileActionsMenu filePath={file.filePath} /> : null}
-
-                        {typeof file.filePath === 'string' && (ctx.onOpenFile || ctx.onOpenFilePinned) ? (
-                            <Pressable
-                                testID={`diff-files-open:${file.key}`}
-                                accessibilityRole="button"
-                                accessibilityLabel={t('session.detailsPanel.openTabA11y', { title: file.filePath })}
-                                hitSlop={8}
-                                onPress={() => ctx.onOpenFile?.(file.filePath as string)}
-                                // @ts-expect-error - react-native types do not model web-only double click props; RN Web supports onDoubleClick.
-                                onDoubleClick={
-                                    Platform.OS === 'web' && ctx.onOpenFilePinned
-                                        ? (event: any) => {
-                                            event?.preventDefault?.();
-                                            event?.stopPropagation?.();
-                                            ctx.onOpenFilePinned?.(file.filePath as string);
-                                        }
-                                        : undefined
-                                }
-                                style={(state) => {
-                                    const { pressed } = state;
-                                    // RN Web exposes `hovered` in the Pressable state callback, but `react-native` types do not model it.
-                                    const hovered = (state as { hovered?: boolean }).hovered === true;
-                                    return [
-                                        styles.openFileButton,
-                                        { backgroundColor: ctx.controlColor },
-                                        hovered ? [styles.openFileButtonHovered, { backgroundColor: ctx.rowHoverColor }] : null,
-                                        pressed ? styles.openFileButtonPressed : null,
-                                    ];
-                                }}
-                            >
-                                <Icon name="file" size={14} color={styles.openFileIcon.color as any} />
-                            </Pressable>
-                        ) : null}
-                    </View>
-                )}
-
-                {ctx.canRenderInlineDiffs && expanded ? (
-                    hasCustomInlineDiff ? (
-                        ctx.inlineDiffContainerVariant === 'none' ? (
-                            <React.Fragment>{customInlineDiff}</React.Fragment>
-                        ) : (
-                            <View style={[styles.inlineDiffContainer, inlineVirtualizedContainerStyle]}>
-                                {customInlineDiff}
-                            </View>
-                        )
-                    ) : fallbackInlineDiff
-                ) : null}
-            </View>
+            <DiffFileRow
+                item={item}
+                index={index}
+                focusStore={focusStore}
+                inlineRendererContext={inlineRendererContext}
+                fileRowColor={ctx.fileRowColor}
+                rowHoverColor={ctx.rowHoverColor}
+                controlColor={ctx.controlColor}
+                canRenderInlineDiffs={ctx.canRenderInlineDiffs}
+                clearMeasurementCache={ctx.clearMeasurementCache}
+                inlineDiffContainerVariant={ctx.inlineDiffContainerVariant}
+                maxVirtualizedHeight={ctx.maxVirtualizedHeight}
+                onOpenFile={ctx.onOpenFile}
+                onOpenFilePinned={ctx.onOpenFilePinned}
+                onToggleExpanded={ctx.onToggleExpanded}
+                renderBeforeFileRow={ctx.renderBeforeFileRow}
+                renderFileRow={ctx.renderFileRow}
+                getFindStateForFile={ctx.getFindStateForFile}
+                showLineNumbers={ctx.showLineNumbers}
+                showPrefix={ctx.showPrefix}
+                virtualizationByteThreshold={ctx.virtualizationByteThreshold}
+                virtualizationLineThreshold={ctx.virtualizationLineThreshold}
+                wrapLines={ctx.wrapLines}
+            />
         );
-    }, []);
+    }, [focusStore, inlineRendererContext]);
     const renderVirtualizedItem = React.useCallback(
-        ({ item, index }: { item: DiffFilesListViewItem; index: number }) => renderFileNode(item, index),
+        ({ item, index }: { item: DiffFilesListRow<TFile>; index: number }) => (isLeadingItem(item)
+            ? <>{item.render?.(item.index) ?? null}</>
+            : renderFileNode(item, index - leadingCountRef.current)),
         [renderFileNode],
     );
 
     return (
         // Nothing inside a diff list (inline viewers, their own scroll roots) speaks for the pane's header.
+        <inlineRendererContext.Provider value={renderInlineUnifiedDiff}>
         <PaneHeaderScrollIsolation>
-        <PierreScrollRootVirtualizerProvider>
+        {/* A virtualized list is its expanded diffs' one vertical scroller: they window against it (QB-81). */}
+        <PierreScrollRootVirtualizerProvider key={shouldUseVirtualizedList ? 'list' : 'inline'}
+            getScrollRoot={shouldUseVirtualizedList ? getListScrollNode : undefined}>
             {shouldUseVirtualizedList ? (
-                <VirtualizedList<DiffFilesListViewItem>
+                <VirtualizedList<DiffFilesListRow<TFile>>
                     ref={listRef}
                     testID={testID}
                     style={virtualizedListStyle}
-                    data={listData}
+                    data={rows}
                     keyExtractor={keyExtractor}
                     renderItem={renderVirtualizedItem}
                     contentContainerStyle={virtualizedListContentContainerStyle}
@@ -554,13 +801,14 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
                     estimatedItemSize={DIFF_FILE_ROW_ESTIMATED_ITEM_SIZE}
                     drawDistance={drawDistance}
                     getItemType={getItemType}
+                    getEstimatedItemSize={getEstimatedItemSize}
                     ListHeaderComponent={ListHeaderComponent}
                     ListFooterComponent={ListFooterComponent}
                     onScroll={handleScroll}
                     onLayout={onLayout}
                     onLoad={onLoad}
                     onContentSizeChange={onContentSizeChange}
-                    onViewableItemsChanged={onViewableItemsChanged}
+                    onViewableItemsChanged={hasViewabilityConsumer ? handleViewableItemsChanged : undefined}
                     scrollEventThrottle={scrollEventThrottle}
                 />
             ) : (
@@ -570,6 +818,9 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
                             ? ListHeaderComponent()
                             : ListHeaderComponent)
                         : null}
+                    {leadingItems.map((item) => (
+                        <React.Fragment key={item.key}>{renderLeadingRow?.(item.index) ?? null}</React.Fragment>
+                    ))}
                     {listData.map((item, index) => (
                         <React.Fragment key={item.key}>
                             {renderFileNode(item, index)}
@@ -584,8 +835,14 @@ export const DiffFilesListView = React.forwardRef<DiffFilesListViewHandle, DiffF
             )}
         </PierreScrollRootVirtualizerProvider>
         </PaneHeaderScrollIsolation>
+        </inlineRendererContext.Provider>
     );
-});
+}
+
+// forwardRef retains the file type shared by the data and its row renderers.
+export const DiffFilesListView = React.forwardRef(DiffFilesListViewInner) as <TFile extends DiffFileEntry = DiffFileEntry>(
+    props: DiffFilesListViewProps<TFile> & React.RefAttributes<DiffFilesListViewHandle>,
+) => React.ReactElement;
 
 const styles = StyleSheet.create((theme) => ({
     fileRowContainer: {
@@ -642,7 +899,7 @@ const styles = StyleSheet.create((theme) => ({
         fontFamily: 'monospace',
     },
     openFileButton: {
-        marginLeft: 10,
+        marginLeft: OPEN_FILE_BUTTON_GAP_PX,
         // The row's own horizontal inset, so the button sits inside its card instead of on the pane edge.
         marginRight: 12,
         width: 28,
@@ -690,10 +947,10 @@ const styles = StyleSheet.create((theme) => ({
         fontFamily: 'monospace',
     },
     kindTextNew: {
-        color: theme.colors.state.success.foreground,
+        color: theme.colors.state.success.textForeground,
     },
     kindTextDeleted: {
-        color: theme.colors.state.danger.foreground ?? theme.colors.state.neutral.foreground,
+        color: theme.colors.state.danger.textForeground ?? theme.colors.state.neutral.textForeground,
     },
     kindTextRenamed: {
         color: theme.colors.accent.indigo,

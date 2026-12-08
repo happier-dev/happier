@@ -1,6 +1,7 @@
 import { Fragment, type ComponentType, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
+import { HappierBodyEdgeContext } from '../layout/columnEdge.js';
 import type {
   HappierTypeEmphasis,
   HappierTypeRole,
@@ -55,7 +56,7 @@ export const HAPPIER_PROMPT_PICKER_METRICS = Object.freeze({
   rowGapPx: 10,
   leadColumnPx: 20,
   glyphPx: 16,
-  previewWidthPx: 300,
+  previewWidthPx: 440,
   previewPaddingHorizontalPx: 14,
   previewPaddingVerticalPx: 12,
   previewGapPx: 8,
@@ -171,7 +172,7 @@ export function HappierPromptPickerPreview(
     action: string;
     /** The prompt's text, its loading line or its failure, drawn by the surface. */
     children: ReactNode;
-    /** "Edited 3d ago" or the session it was sent in. */
+    /** A library prompt's "Edited 3d ago"; where a row came from otherwise already leads `meta`. */
     origin?: string | null;
     colors: HappierPromptPickerColors;
     host: HappierPromptPickerHost;
@@ -197,7 +198,8 @@ export function HappierPromptPickerPreview(
         style={styles.previewScroll}
         contentContainerStyle={styles.previewScrollContent}
       >
-        {props.children}
+        {/* The preview stands its text on its own edge; a failure line there starts on it too. */}
+        <HappierBodyEdgeContext.Provider value>{props.children}</HappierBodyEdgeContext.Provider>
       </ScrollView>
       {props.origin ? (
         <Text
@@ -233,9 +235,10 @@ const styles = StyleSheet.create({
   body: { flex: 1, minWidth: 0, gap: 1 },
   metaRow: { flexDirection: 'row', alignItems: 'baseline', minWidth: 0 },
   metaLead: { flexShrink: 1, minWidth: 0 },
+  // The preview fills the pane its host's split gives it; `previewWidthPx` is that pane's readable floor.
   preview: {
-    width: metrics.previewWidthPx,
-    flexShrink: 0,
+    flex: 1,
+    minWidth: 0,
     minHeight: 0,
     gap: metrics.previewGapPx,
     paddingHorizontal: metrics.previewPaddingHorizontalPx,

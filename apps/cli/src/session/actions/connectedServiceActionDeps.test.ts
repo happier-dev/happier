@@ -1,23 +1,42 @@
+import { createPortableConnectedAccountAuthenticationHttpFixture } from '@/testkit/connectedAccountAuthentication';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
+import { createConnectedAccountAttemptTransactionApi } from '@/api/client/connectedAccountAttemptTransactionApi';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import nacl from 'tweetnacl';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import Fastify from 'fastify';
-import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { activate as activateGemini, manifest as geminiManifest } from '@happier-dev/plugins-gemini';
+import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { openQualifiedConnectedAccountContentEnvelope, resolveQualifiedConnectedAccountCredentialValuesV1 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
+import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { API_TOKEN_FULL_GRANT_V1, AccountSettingsV2UpdateRequestSchema, ConnectedServiceCredentialRevisionV1Schema, accountSettingsParse, buildRecoveryCreditConsumeIdempotencyKey, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps, type ApprovalRequest } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowMutationV1Schema, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowMutationV1Schema, openConnectedAccountCatalogContentV1, sealConnectedAccountCatalogContentV1, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1';
+import { createPackageAssetArchiveV1 } from '@happier-dev/protocol/plugins/availability/packageAssetV1';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionInputV1Schema, PluginAvailabilityIntentReadActionOutputV1Schema, normalizePluginReleaseFactsV1 } from '@happier-dev/protocol/plugins/availability';
 import type { ConnectedPresentationRecordV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { StoredCredentials } from '@/persistence';
 import { createCliConnectedServiceAction } from './connectedServiceActionDeps';
+import { logger } from '@/ui/logger';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -30,6 +49,9 @@ import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/cat
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 
 // History admission also reads independent catalog authorities. This HTTP
 // fixture represents an absent Profile control and unsupported unrelated rows.
@@ -43,8 +65,265 @@ function unrelatedHistoryAuthorityResponse(path: string) {
   return undefined;
 }
 
+const promotePath = homeDomainActionTransportV1('secrets.shared.promote').path;
+function directKeyAccount(subject: string) {
+  const token = `header.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.signature`;
+  const credentials: StoredCredentials = { token, encryption: null };
+  return { token, credentials, operationContext: (home: string, isCurrent: () => Promise<boolean> = async () => true) =>
+    createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home, isCurrent,
+      snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) } }) };
+}
+// The Saved Secret catalog boundary of a plain Home with no existing resources.
+function serveEmptySavedSecretCatalog(server: ReturnType<typeof Fastify>) {
+  server.get('/v1/features', async () => ({ features: { teams: { enabled: true } }, capabilities: {} }));
+  server.get('/v1/account/saved-secrets/resources/materials', async () => ({ resources: [] }));
+}
+
+// The genuine CLI host has already received the person's confirmation for this exact save.
+const accountDirectUserContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+  presentUserConfirmation: { actionId: 'connectedServices.accounts.credentials.save' } } satisfies ActionExecutorContext;
+
 describe('native connected-service Action adapter', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); resetActiveAccountSettingsSnapshotForTests(); });
+
+  it('reads only the selected pool on its captured Home and refuses a retired Account without contacting a Machine', async () => {
+    const { token, credentials } = directKeyAccount('selected-pool-requester');
+    const ref = { service: { pluginId: 'example.accounts', localId: 'work' }, groupId: 'selected' };
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref, incarnation: 'selected-pool', displayName: null,
+      policy: { strategy: 'manual' }, activeConnectedAccountId: 'second', generation: 4, runtimeStateRevision: 1,
+      state: {}, createdAt: 1, updatedAt: 1,
+      members: [{ v: 1, connectedAccountId: 'second', priority: 100, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }] });
+    const requests: string[] = [];
+    let current = true;
+    let retireDuringRequest = false;
+    const server = Fastify();
+    server.get('/v4/connect/qualified/group', async request => {
+      requests.push(request.url);
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      expect(parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema,
+        new URL(request.url, 'https://home.test').searchParams.get('group'))).toEqual(ref);
+      if (retireDuringRequest) current = false;
+      return { group };
+    });
+    const home = await server.listen({ host: '127.0.0.1', port: 0 });
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials,
+      serverHttpBaseUrl: home, isCredentialCurrent: () => current,
+      resolveHeaders: () => ({ Authorization: `Bearer ${token}` }),
+      callMachineAction: async () => { throw new Error('Account pool read must not contact a Machine'); } });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action });
+    try {
+      expect(await executor.execute('connectedServices.pools.get', { group: ref }, { surface: 'cli', authority: 'present_user' }))
+        .toEqual({ ok: true, result: { group } });
+      expect(requests).toHaveLength(1);
+      current = false;
+      expect(await executor.execute('connectedServices.pools.get', { group: ref }, { surface: 'cli', authority: 'present_user' }))
+        .toMatchObject({ ok: false, errorCode: 'scope-retired' });
+      expect(requests).toHaveLength(1);
+      current = true;
+      retireDuringRequest = true;
+      expect(await executor.execute('connectedServices.pools.get', { group: ref }, { surface: 'cli', authority: 'present_user' }))
+        .toMatchObject({ ok: false, errorCode: 'scope-retired' });
+      expect(requests).toHaveLength(2);
+    } finally { await server.close(); }
+  });
+
+  it.each([
+    { mode: 'plain', provider: 'anthropic' }, { mode: 'e2ee', provider: 'anthropic' }, { mode: 'locked', provider: 'anthropic' },
+    { mode: 'plain', provider: 'openai' }, { mode: 'plain', provider: 'gemini' }, { mode: 'e2ee', provider: 'gemini' },
+  ] as const)('saves an Account-direct $provider key as one Saved Secret record using the $mode Account authority without machine routing', async ({ mode, provider }) => {
+    const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) };
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'direct-key-requester' })).toString('base64url')}.signature`;
+    const credentials: StoredCredentials = { token, encryption: mode === 'e2ee' ? material : null };
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });
+    const server = Fastify();
+    server.get('/v1/account/encryption/currentness', async () => ({ mode: mode === 'plain' ? 'plain' : 'e2ee', version: 1,
+      signingKeyFingerprint: mode === 'plain' ? null : 'signing',
+      contentKeyFingerprint: mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
+      updatedAt: 1, recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } }));
+    const rawWrites: unknown[] = [];
+    server.post('/v4/connect/qualified/credential', async request => {
+      rawWrites.push(request.body);
+      return { success: true, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null };
+    });
+    server.get('/v1/features', async () => ({ features: { teams: { enabled: true } }, capabilities: {} }));
+    server.get('/v1/account/saved-secrets/resources/materials', async () => ({ resources: [] }));
+    const promotions: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
+    server.post(homeDomainActionTransportV1('secrets.shared.promote').path, async request => {
+      const promotion = SharedSavedSecretPromoteInputV1Schema.parse(request.body);
+      promotions.push(promotion);
+      return { resourceId: promotion.resourceId, settingsVersion: 1 };
+    });
+    const home = await server.listen({ host: '127.0.0.1', port: 0 });
+    let machineCalls = 0;
+    // The invocation's captured Account, as the real Action host binds it.
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home, isCurrent: async () => true,
+      snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) } });
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials, serverHttpBaseUrl: home, operationContext,
+      resolveHeaders: () => ({ Authorization: `Bearer ${token}` }),
+      callMachineAction: async () => { machineCalls += 1; throw new Error('Account save has no Machine'); } });
+    try {
+      const service = provider === 'gemini' ? { pluginId: 'happier.agent.gemini', localId: 'gemini-account' }
+        : provider === 'openai' ? { pluginId: 'happier.voice.openai', localId: 'openai' }
+          : { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+      const result = await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute('connectedServices.accounts.credentials.save',
+        { account: { service, accountId: 'direct-key-account' }, modeId: 'api-key', fields: { token: 'sk-ant-direct-key' } },
+        accountDirectUserContext);
+      // The released raw-credential write is never used for a declared secret key.
+      expect(rawWrites).toEqual([]);
+      if (mode === 'locked') {
+        expect(result).toMatchObject({ ok: false });
+        expect(promotions).toEqual([]);
+      } else {
+        expect(result).toMatchObject({ ok: true, result: { applied: true, account: { service, accountId: 'direct-key-account' } } });
+        expect(promotions).toHaveLength(1);
+        const promotion = promotions[0]!;
+        const write = promotion.connectedAccountCredentialMutation!;
+        expect(promotion).toMatchObject({ kind: 'apiKey', encryptionMode: mode, referenceCensus: { scope: 'catalogs', accountMode: mode, catalogs: {} } });
+        expect(write).toMatchObject({ ref: { service }, authenticationModeId: 'api-key', expectedCredentialRevision: null, metadata: { scopes: [] },
+          savedSecretResourceIds: [promotion.resourceId] });
+        expect(write.metadata).not.toHaveProperty('authenticationProvenance');
+        // One record: the key bytes live in the resource, never in the credential.
+        expect(JSON.stringify(write)).not.toContain('sk-ant-direct-key');
+        if (mode === 'plain') expect(promotion.storedContent).toMatchObject({ t: 'plain', v: { value: 'sk-ant-direct-key', kind: 'apiKey' } });
+        else expect(promotion.storedContent.t).toBe('encrypted');
+        const plaintext = openQualifiedConnectedAccountContentEnvelope(mode === 'plain'
+          ? { kind: 'credential', accountMode: 'plain', envelope: write.content }
+          : { kind: 'credential', accountMode: 'e2ee', material, envelope: write.content });
+        const stored = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: write.ref, authenticationModeId: write.authenticationModeId, plaintext });
+        const key = provider === 'gemini' ? 'apiKey' : 'token';
+        expect(stored).toEqual({ v: 1, values: {}, secretRefs: { [key]: formatSharedSavedSecretRefV1(promotion.resourceId) } });
+        const payload = await resolveQualifiedConnectedAccountCredentialValuesV1(stored,
+          async ref => ref === formatSharedSavedSecretRefV1(promotion.resourceId) ? 'sk-ant-direct-key' : null);
+        expect(payload).toEqual({ v: 1, values: { [key]: 'sk-ant-direct-key' } });
+        if (provider === 'gemini') {
+          const kit = await createPluginTestkit({ manifest: geminiManifest, module: { activate: activateGemini } });
+          try {
+            const runtime = kit.registration('connectedAccountDescriptors', 'gemini-account');
+            if (!runtime) throw new Error('Gemini runtime unavailable');
+            // Host-service fixture boundary: this real materializer reads only the retained credential store/configuration.
+            const context = { plugin: { id: geminiManifest.id, version: geminiManifest.version },
+              contribution: { id: 'gemini-account', qualifiedId: buildQualifiedPluginContributionKey({ pluginId: geminiManifest.id, localId: 'gemini-account' }) },
+              surface: 'cli', invokedAtMs: 0,
+              account: write.ref, configuration: { target: { kind: 'account', account: write.ref, modeId: write.authenticationModeId },
+              revision: 'configuration-1', values: {}, getSecret: async () => null }, signal: new AbortController().signal, services: createUnavailablePluginServices(),
+              credentials: { get: async (key: string) => payload.values[key] ?? null } } satisfies Parameters<typeof runtime.materialize>[1];
+            expect(await runtime.materialize({ kind: 'environment', keys: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] }, context))
+              .toEqual({ kind: 'environment', env: { GEMINI_API_KEY: 'sk-ant-direct-key', GOOGLE_API_KEY: 'sk-ant-direct-key' } });
+          } finally { await kit.dispose(); }
+        }
+      }
+      expect(machineCalls).toBe(0);
+    } finally { await server.close(); }
+  });
+
+  it.each(['invalid-fields', 'undeclared-mode'] as const)('rejects an Account-direct %s before credential persistence', async failure => {
+    const server = Fastify();
+    let requests = 0;
+    server.addHook('onRequest', async () => { requests += 1; });
+    const home = await server.listen({ host: '127.0.0.1', port: 0 });
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials: { token: 'direct-key-requester', encryption: null }, serverHttpBaseUrl: home,
+      resolveHeaders: () => ({ Authorization: 'Bearer direct-key-requester' }),
+      callMachineAction: async () => { throw new Error('Invalid direct save must not contact a Machine'); } });
+    try {
+      const result = await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute('connectedServices.accounts.credentials.save', {
+        account: { service: { pluginId: 'happier.agent.claude', localId: failure === 'undeclared-mode' ? 'claude-subscription' : 'anthropic' }, accountId: 'invalid-key' },
+        modeId: failure === 'undeclared-mode' ? 'setup-token' : 'api-key', fields: { token: 'not-an-anthropic-key' },
+      }, accountDirectUserContext);
+      expect(result).toMatchObject({ ok: false, errorCode: failure === 'invalid-fields'
+        ? 'connected_account_manual_fields_invalid' : 'connected_account_direct_save_unsupported' });
+      expect(requests).toBe(0);
+    } finally { await server.close(); }
+  });
+
+  it.each(['acknowledged-then-cancelled', 'acknowledged-then-retired', 'invalid-acknowledgement', 'lost-acknowledgement'] as const)(
+    'preserves an Account-direct credential write disposition after %s', async disposition => {
+      const server = Fastify();
+      server.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } }));
+      let persisted = false;
+      serveEmptySavedSecretCatalog(server);
+      server.post(promotePath, async (request, reply) => {
+        const promotion = SharedSavedSecretPromoteInputV1Schema.parse(request.body);
+        QualifiedConnectedAccountCredentialMutationV4Schema.parse(promotion.connectedAccountCredentialMutation);
+        persisted = true;
+        if (disposition === 'lost-acknowledgement') { reply.raw.destroy(); return reply; }
+        return disposition === 'invalid-acknowledgement' ? { applied: true }
+          : { resourceId: promotion.resourceId, settingsVersion: 1 };
+      });
+      const home = await server.listen({ host: '127.0.0.1', port: 0 });
+      const requester = directKeyAccount('stable-direct-key-requester');
+      const controller = new AbortController();
+      let current = true;
+      const request = axios.request;
+      // The HTTP carrier delivers a valid ACK, then the calling intent ends before its consumer resumes.
+      vi.spyOn(axios, 'request').mockImplementation(async <T = unknown, R = AxiosResponse<T>, D = unknown>(config: AxiosRequestConfig<D>): Promise<R> => {
+        const response = await request<T, R, D>(config);
+        if (disposition === 'acknowledged-then-cancelled' && String(config.url).endsWith(promotePath)) controller.abort();
+        if (disposition === 'acknowledged-then-retired' && String(config.url).endsWith(promotePath)) current = false;
+        return response;
+      });
+      const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'stable-direct-key' };
+      const action = createCliConnectedServiceAction({ serverId: 'home', credentials: requester.credentials, serverHttpBaseUrl: home,
+        operationContext: requester.operationContext(home), isCredentialCurrent: () => current,
+        resolveHeaders: () => ({ Authorization: `Bearer ${requester.token}` }),
+        callMachineAction: async () => { throw new Error('Account save has no Machine'); } });
+      try {
+        const result = await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute('connectedServices.accounts.credentials.save',
+          { account, modeId: 'api-key', fields: { token: 'sk-ant-direct-key' } },
+          { ...accountDirectUserContext, signal: controller.signal });
+        expect(persisted).toBe(true);
+        expect(result).toEqual(disposition.startsWith('acknowledged-then-') ? { ok: true, result: { applied: true, account } }
+          : { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
+      } finally { await server.close(); }
+    },
+  );
+
+  it('refuses Account-direct credential issuance when captured authority retires after sealing', async () => {
+    const server = Fastify();
+    server.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } }));
+    let writes = 0;
+    server.post('/v4/connect/qualified/credential', async () => { writes += 1; return {}; });
+    serveEmptySavedSecretCatalog(server);
+    server.post(promotePath, async () => { writes += 1; return {}; });
+    const home = await server.listen({ host: '127.0.0.1', port: 0 });
+    let current = true;
+    const requester = directKeyAccount('retiring-direct-key-requester');
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials: requester.credentials, serverHttpBaseUrl: home,
+      operationContext: requester.operationContext(home), isCredentialCurrent: () => current,
+      resolveHeaders: (_context, _actionId, request) => {
+        if (request.method === 'POST' && request.path === promotePath) current = false;
+        return { Authorization: `Bearer ${requester.token}` };
+      }, callMachineAction: async () => { throw new Error('Account save has no Machine'); } });
+    try {
+      expect(await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute('connectedServices.accounts.credentials.save', {
+        account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'retired-before-save' },
+        modeId: 'api-key', fields: { token: 'sk-ant-direct-key' },
+      }, accountDirectUserContext)).toMatchObject({ ok: false, errorCode: 'scope-retired' });
+      expect(writes).toBe(0);
+    } finally { await server.close(); }
+  });
+
+  it('preserves Account credential removal review over HTTP without contacting a Machine', async () => {
+    const account = { service: { pluginId: 'example.accounts', localId: 'work' }, accountId: 'stored-account' };
+    const server = Fastify();
+    server.delete('/v4/connect/qualified/credential', async (_request, reply) =>
+      reply.code(409).send({ error: 'managed_resources_review_required', resources: [] }));
+    const home = await server.listen({ host: '127.0.0.1', port: 0 });
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials: { token: 'bodyless-requester', encryption: null },
+      serverHttpBaseUrl: home, resolveHeaders: () => ({ Authorization: 'Bearer bodyless-requester' }),
+      callMachineAction: async () => { throw new Error('Account removal must not contact a Machine'); } });
+    try {
+      expect(await action({ actionId: 'connectedServices.accounts.revoke',
+        input: { account, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv', cleanupGroupReferences: false },
+        context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } }))
+        .toEqual({ status: 'removalReviewRequired', account, resources: [] });
+    } finally { await server.close(); }
+  });
 
   it.each(['member', 'pool'] as const)('sends a bodyless %s DELETE through the real JSON HTTP parser', async kind => {
     const group = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'bodyless-pool' };
@@ -56,7 +335,7 @@ describe('native connected-service Action adapter', () => {
     server.delete('/v4/connect/qualified/group', async () => ({ success: true }));
     server.get('/v4/connect/qualified/group', async () => ({ group: row }));
     const home = await server.listen({ host: '127.0.0.1', port: 0 });
-    const action = createCliConnectedServiceAction({ credentials: { token: 'bodyless-requester', encryption: null },
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials: { token: 'bodyless-requester', encryption: null },
       serverHttpBaseUrl: home, resolveHeaders: () => ({ Authorization: 'Bearer bodyless-requester' }),
       callMachineAction: async () => { throw new Error('Pool mutations use HTTP'); } });
     try {
@@ -68,30 +347,40 @@ describe('native connected-service Action adapter', () => {
     } finally { await server.close(); }
   });
 
-  it('uses exact captured Home, machine and attempt operands for authentication and refuses retired credentials before RPC', async () => {
-    const credentials: StoredCredentials = { token: 'authentication-boundary', encryption: null };
+  it('resolves the native continuation on its captured Home and refuses retired credentials before RPC', async () => {
+    const home = 'https://home-work.test';
+    const fixture = await createPortableConnectedAccountAuthenticationHttpFixture(home, { includeBundledPluginIds: ['happier.agent.codex'] });
     let current = true;
     let issued: unknown = null;
-    const action = createCliConnectedServiceAction({ credentials, serverId: 'home-work', serverHttpBaseUrl: 'https://home-work.test',
-      isCredentialCurrent: () => current, resolveHeaders: () => ({ Authorization: 'Bearer authentication-boundary' }),
-      // The machine RPC is the only substituted boundary; command parsing and the Action semantic adapter are real.
-      async callMachineAction(request) {
-        expect(request.method).toBe(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD);
-        expect(request.serverId).toBe('home-work');
-        expect(request).toMatchObject({ authority: 'present_user', effectActionId: 'connectedServices.authentication.resumeDevice', exactMachine: true });
-        expect(ConnectedAccountAuthenticationCommandRequestSchema.parse(request.request)).toEqual({ v: 1, machineId: 'controller',
-          command: { operation: 'resumeDevice', attemptId: 'attempt-work' } });
-        issued = request;
-        return { status: 'pending', attemptId: 'attempt-work', retryAfterMs: 500 };
-      },
-    });
-    const execute = () => action({ actionId: 'connectedServices.authentication.resumeDevice',
-      input: { machineId: 'controller', attemptId: 'attempt-work' }, context: { surface: 'cli', authority: 'present_user' } });
-    expect(await execute()).toEqual({ status: 'pending', attemptId: 'attempt-work', retryAfterMs: 500 });
-    expect(issued).not.toBeNull();
-    issued = null; current = false;
-    await expect(execute()).rejects.toMatchObject({ code: 'scope-retired' });
-    expect(issued).toBeNull();
+    try {
+      await runWithServerHttpBaseUrl(home, () => createConnectedAccountAttemptTransactionApi({ token: fixture.credentials.token }).create({
+        attemptId: 'attempt-work', kind: 'device', content: { t: 'plain', v: {} },
+        scope: { machineId: 'controller', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+          modeId: 'native-import', intent: 'connect', phase: 'awaitingDeviceAuthorization', createdAtMs: Date.now() },
+      }));
+      const action = createCliConnectedServiceAction({ credentials: fixture.credentials, serverId: 'home-work', serverHttpBaseUrl: home,
+        isCredentialCurrent: () => current, resolveHeaders: () => ({ Authorization: `Bearer ${fixture.credentials.token}` }),
+        // Machine RPC and Home HTTP/database are the substituted system boundaries.
+        async callMachineAction(request) {
+          expect(request.method).toBe(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD);
+          expect(request.serverId).toBe('home-work');
+          expect(request).toMatchObject({ authority: 'present_user', effectActionId: 'connectedServices.authentication.resumeDevice', exactMachine: true });
+          expect(ConnectedAccountAuthenticationCommandRequestSchema.parse(request.request)).toEqual({ v: 1, machineId: 'controller',
+            command: { operation: 'resumeDevice', attemptId: 'attempt-work' } });
+          issued = request;
+          return { status: 'pending', attemptId: 'attempt-work', retryAfterMs: 500 };
+        },
+      });
+      const execute = () => runWithServerHttpBaseUrl('https://outer-home.test', () => action({
+        actionId: 'connectedServices.authentication.resumeDevice', input: { attemptId: 'attempt-work' },
+        context: { surface: 'cli', authority: 'present_user' },
+      }));
+      expect(await execute()).toEqual({ status: 'pending', attemptId: 'attempt-work', retryAfterMs: 500 });
+      expect(issued).not.toBeNull();
+      issued = null; current = false;
+      await expect(execute()).rejects.toMatchObject({ code: 'scope-retired' });
+      expect(issued).toBeNull();
+    } finally { await fixture.close(); }
   });
 
   it.each(['signed', 'refused'] as const)('uses genuine requester signing for metadata and fails closed when real authority is %s', async admission => {
@@ -151,7 +440,7 @@ describe('native connected-service Action adapter', () => {
       writes.push(body);
       return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
     });
-    const action = createCliConnectedServiceAction({ credentials, operationContext,
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials, operationContext,
       resolveHeaders(caller, effectActionId, request) {
         const resolved = resolveExternalActionServerRequestHeaders({ context: caller, effectActionId, ...request,
           daemonToken: 'alice-daemon-must-not-fallback', serverIdentityId: 'srv_bob_home', installationId: 'alice-installation',
@@ -205,7 +494,7 @@ describe('native connected-service Action adapter', () => {
       }
       return { status: 200, data: { success: true, version: 8 } };
     });
-    const action = createCliConnectedServiceAction({ credentials, serverHttpBaseUrl: 'https://metadata-home.test',
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials, serverHttpBaseUrl: 'https://metadata-home.test',
       resolveHeaders: () => ({ Authorization: 'Bearer metadata-action' }),
       callMachineAction: async () => { throw new Error('metadata_is_account_owned'); } });
     expect(await action({ actionId: 'connectedServices.accounts.rename', input: { account, label: 'Work' },
@@ -259,7 +548,7 @@ describe('native connected-service Action adapter', () => {
       }
       return { status: 200, data: { success: true, version: 8 } };
     });
-    const action = createCliConnectedServiceAction({ credentials, serverHttpBaseUrl: 'https://bob-metadata.test', ...{ operationContext },
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials, serverHttpBaseUrl: 'https://bob-metadata.test', ...{ operationContext },
       resolveHeaders: () => ({ Authorization: 'Bearer bob-metadata' }), callMachineAction: async () => { throw new Error('metadata_is_not_machine_rpc'); } });
     const args = { actionId: 'connectedServices.accounts.rename' as const, input: { account, label: 'Bob' },
       context: { surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } } };
@@ -309,7 +598,7 @@ describe('native connected-service Action adapter', () => {
       expect(config.method).toBe('GET');
       return { status: 404, data: { error: 'connect_group_not_found' } };
     });
-    const action = createCliConnectedServiceAction({ credentials, operationContext, serverHttpBaseUrl: 'https://alice-custodian.test',
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials, operationContext, serverHttpBaseUrl: 'https://alice-custodian.test',
       resolveHeaders: () => ({ Authorization: 'Bearer bob-primary-group' }),
       callMachineAction: async () => { throw new Error('group_mutation_is_http'); } });
     expect(await action({ actionId: 'connectedServices.pools.delete', input: { group, expectedIncarnation: 'group-1', expectedGeneration: 4 },
@@ -347,7 +636,7 @@ describe('native connected-service Action adapter', () => {
       return { status: 200, data: { status: 'updated', revision: 3, cursor: 3 } };
     });
     const subject = { kind: 'warning' as const, warningId: '', scope: { kind: 'machine' as const, machineId: 'exact-machine' } };
-    const action = createCliConnectedServiceAction({ credentials, ...{ operationContext },
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials, ...{ operationContext },
       resolveHeaders: () => ({ Authorization: 'Bearer machine-warning' }), callMachineAction: async () => { throw new Error('ack_is_not_machine_rpc'); } });
     const pending = action({ actionId: 'connectedServices.acknowledgements.set', input: { subject, acknowledged: false },
       context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } });
@@ -364,7 +653,8 @@ describe('native connected-service Action adapter', () => {
     const peer = { service, accountId: 'other' };
     const ambiguousAccounts = [{ service, accountId: 'folder%2Faccount' }, { service, accountId: 'folder/account' }];
     const raw = { futurePreference: 'retained', dismissedCLIWarnings: { global: { unrelated: false }, perMachine: { machine: { unrelated: true } } },
-      connectedServicesProfileLabelByKey: { 'openai-codex/folder%2Faccount': 'Ambiguous source label' },
+      connectedServicesProfileLabelByKey: { 'openai-codex/default': 'Delete legacy label',
+        'openai-codex/folder%2Faccount': 'Ambiguous source label' },
       connectedServicesCollapsedItemKeysV1: { 'happier.agent.codex/openai-codex:account:default': true,
         'openai-codex:account:default': false, 'openai-codex:pool:work-team:default': true,
         'openai-codex:account:other': false, 'opaque-predecessor-key': true } };
@@ -405,6 +695,11 @@ describe('native connected-service Action adapter', () => {
     const settingsWrites: unknown[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (input, body: unknown) => {
       const path = new URL(String(input)).pathname;
+      const availability = absentAccountPluginAvailabilityHttpResponse(String(input), body);
+      if (availability) {
+        expect(new URL(String(input)).origin).toBe('https://historical-delete.test');
+        return availability;
+      }
       expect(deleted).toBe(true);
       if (path.endsWith('/connected-metadata/presentation')) {
         const mutation = body as { expectedRevision: number; content: { t: 'plain'; v: ConnectedPresentationRecordV1 } };
@@ -420,7 +715,7 @@ describe('native connected-service Action adapter', () => {
       sourceVersion += 1;
       return { status: 200, data: { success: true, version: sourceVersion } };
     });
-    const action = createCliConnectedServiceAction({ credentials, ...{ operationContext },
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials, ...{ operationContext },
       resolveHeaders: () => ({ Authorization: 'Bearer historical-delete' }),
       async callMachineAction(request) {
         const command = ConnectedAccountControlCommandRequestSchema.parse(request.request).command;
@@ -428,16 +723,15 @@ describe('native connected-service Action adapter', () => {
         deleted = true;
         return { status: 'revoked', account, remoteStatus: 'remoteRevoked' };
       } });
-    const expectedSource = { ...raw, connectedServicesCollapsedItemKeysV1: {
-      // Conflicting aliases for the same account stay opaque; the independently
-      // proven group-member key is still removable after the definite receipt.
-      'happier.agent.codex/openai-codex:account:default': true,
-      'openai-codex:account:default': false,
-      'openai-codex:account:other': false, 'opaque-predecessor-key': true,
+    const expectedSource = { ...raw, connectedServicesProfileLabelByKey: {
+      // Remove the qualified legacy label; ambiguous labels and the retired
+      // disclosure carrier remain opaque to the metadata owner (fe44eeea624).
+      'openai-codex/folder%2Faccount': 'Ambiguous source label',
     } };
     const prepared = await createCliConnectedMetadataStore({ credentials, operationContext,
       authorizeRequest: () => ({ Authorization: 'Bearer historical-delete' }) }).prepareCleanup({ kind: 'account', account });
-    expect(prepared).toMatchObject({ raw: expectedSource, expectedVersion: 7, mode: 'plain', incomplete: true });
+    expect(prepared).toMatchObject({ expectedVersion: 7, mode: 'plain', incomplete: true });
+    expect(prepared.raw).toEqual(expectedSource);
     expect(await action({ actionId: 'connectedServices.accounts.revoke', input: { account, machineId: 'machine', cleanupGroupReferences: false },
       context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } })).toMatchObject({
       status: 'revoked', account, metadataCleanup: { status: 'cleanup-pending' },
@@ -458,19 +752,28 @@ describe('native connected-service Action adapter', () => {
     await once(server, 'listening');
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing server address');
-    const action = createCliConnectedServiceAction({
+    const action = createCliConnectedServiceAction({ serverId: 'home',
       credentials: { token: 'boundary-token', encryption: null },
       serverHttpBaseUrl: `http://127.0.0.1:${address.port}`,
       resolveHeaders: () => ({ Authorization: 'Bearer boundary-token' }),
       callMachineAction: async () => { throw new Error('pool_creation_is_http'); },
     });
+    const requestId = 'pool-create-missing-ack';
+    const stage = 'connected_services.home_request';
+    const diagnostics = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
     try {
-      await expect(action({ actionId: 'connectedServices.pools.create',
+      const pending = action({ actionId: 'connectedServices.pools.create',
         input: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, group: { groupId: 'pool-boundary' } },
-        context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } },
-      })).rejects.toMatchObject({ code: 'outcome_unknown' });
+        context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: requestId },
+      });
+      await expect(pending).rejects.toMatchObject({ code: 'outcome_unknown' });
       expect(accepted).toBe(true);
+      await expect(pending).rejects.toMatchObject({ requestId, failureCause: { phase: stage } });
+      expect(diagnostics.mock.calls.filter(([label]) => label === '[ConnectedServices] Action refused')).toEqual([
+        ['[ConnectedServices] Action refused', JSON.stringify({ requestId, code: 'outcome_unknown', stage })],
+      ]);
     } finally {
+      diagnostics.mockRestore();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -480,29 +783,40 @@ describe('native connected-service Action adapter', () => {
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const account = { service, accountId: 'work-account' };
     const machineRequests: unknown[] = [];
-    const http = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { success: true } });
-    const action = createCliConnectedServiceAction({ credentials: { token: 'boundary-token', encryption: null },
-      serverId: 'work-home', serverHttpBaseUrl: 'https://work.invalid',
-      resolveHeaders() { return { Authorization: 'Bearer boundary-token' }; },
-      async callMachineAction(request) {
-        machineRequests.push(request);
-        return { status: 'described', service,
-          descriptor: { id: 'openai-codex', title: 'Codex', authentication: { defaultModeId: 'oauth', modes: [{ id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'https://provider.example/oauth/callback', pkce: 'required', outcomeReconciliation: 'none' }] } },
-          occurrenceId: 'occurrence-1', sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'cli_version_root', versionRootId: 'cli-1' } },
-          accounts: [], operationTransport: { kind: 'v4' },
-        };
-      },
+    const home = 'https://work.invalid';
+    const fixture = await createPortableConnectedAccountAuthenticationHttpFixture(home, { includeBundledPluginIds: [service.pluginId] });
+    const request = axios.request.bind(axios);
+    let noUsageObserved = false;
+    // Substitute Home HTTP and Machine RPC while retaining real host admission.
+    const http = vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (new URL(config.url ?? '/', home).pathname !== '/v4/connect/qualified/quotas/refresh') return request(config);
+      return noUsageObserved ? { status: 404, data: { error: 'no_usage_observed' } }
+        : { status: 200, data: { success: true } };
     });
-    const args = { actionId: 'connectedServices.quota.refresh' as const, input: { account, machineId: 'work-machine' }, context: { surface: 'cli' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const } } };
-    expect(await action(args)).toEqual({ applied: true });
-    expect(machineRequests).toEqual([{ machineId: 'work-machine', serverId: 'work-home', method: 'daemon.connectedAccounts.control.command',
-      request: { v: 1, machineId: 'work-machine', command: { operation: 'describeService', service, requiredOperation: 'quota_refresh' } },
-      authority: 'account_automation', authorization: undefined,
-      context: { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' } },
-      effectActionId: 'connectedServices.quota.refresh', exactMachine: true }]);
-    expect(http).toHaveBeenCalledWith(expect.objectContaining({ url: 'https://work.invalid/v4/connect/qualified/quotas/refresh', method: 'POST', data: { ref: account } }));
-    http.mockResolvedValue({ status: 404, data: { error: 'quota_refresh_unavailable' } });
-    await expect(action(args)).rejects.toMatchObject({ code: 'quota_refresh_unavailable' });
+    try {
+      const action = createCliConnectedServiceAction({ credentials: fixture.credentials,
+        serverId: 'work-home', serverHttpBaseUrl: home,
+        resolveHeaders() { return { Authorization: `Bearer ${fixture.credentials.token}` }; },
+        async callMachineAction(request) {
+          machineRequests.push(request);
+          return { status: 'described', service,
+            descriptor: { id: 'openai-codex', title: 'Codex', authentication: { defaultModeId: 'oauth', modes: [{ id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'https://provider.example/oauth/callback', pkce: 'required', outcomeReconciliation: 'none' }] } },
+            occurrenceId: 'occurrence-1', sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'cli_version_root', versionRootId: 'cli-1' } },
+            accounts: [], operationTransport: { kind: 'v4' },
+          };
+        },
+      });
+      const args = { actionId: 'connectedServices.quota.refresh' as const, input: { account, machineId: 'work-machine' }, context: { surface: 'cli' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const } } };
+      expect(await action(args)).toEqual({ applied: true });
+      expect(machineRequests).toEqual([{ machineId: 'work-machine', serverId: 'work-home', method: 'daemon.connectedAccounts.control.command',
+        request: { v: 1, machineId: 'work-machine', command: { operation: 'describeService', service, requiredOperation: 'quota_refresh' } },
+        authority: 'account_automation', authorization: undefined,
+        context: { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' } },
+        effectActionId: 'connectedServices.quota.refresh', exactMachine: true }]);
+      expect(http).toHaveBeenCalledWith(expect.objectContaining({ url: 'https://work.invalid/v4/connect/qualified/quotas/refresh', method: 'POST', data: { ref: account } }));
+      noUsageObserved = true;
+      await expect(action(args)).rejects.toMatchObject({ code: 'no_usage_observed' });
+    } finally { await fixture.close(); }
   });
 
   it('persists a default through the real purpose row and qualified Agent catalog without rewriting unrelated preferences', async () => {
@@ -540,7 +854,7 @@ describe('native connected-service Action adapter', () => {
       if (request.content?.t === 'plain') written = request.content.v;
       return { status: 200, data: { status: 'updated', revision: 2, cursor: 2, settingsVersion: sourceVersion } };
     });
-    const action = createCliConnectedServiceAction({
+    const action = createCliConnectedServiceAction({ serverId: 'home',
       credentials, operationContext,
       resolveHeaders: () => ({ Authorization: 'Bearer purpose-default' }),
       callMachineAction: async () => { throw new Error('configuration_is_not_machine_rpc'); },
@@ -559,6 +873,132 @@ describe('native connected-service Action adapter', () => {
     expect(source).toEqual({ futureSetting: { retained: true },
       connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
       connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} } });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('persists an Account-origin resource default in a %s Account without a Machine and refuses foreign authority', async mode => {
+    const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(29) };
+    const credentials: StoredCredentials = { token: 'account-purpose-owner', encryption: mode === 'e2ee' ? material : null };
+    const storage = { mode, material: mode === 'e2ee' ? material : null };
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });
+    const service = { pluginId: 'com.acme.account-purpose', localId: 'cloud-account' };
+    const externalService = { pluginId: 'com.acme.external-service', localId: service.localId };
+    const purpose = { consumer: { pluginId: service.pluginId, localId: 'read-cloud' }, purpose: 'cloud-api' };
+    const target = { kind: 'account' as const, account: { service, accountId: 'owner-profile' } };
+    const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: service.pluginId, version: '1.0.0',
+      displayName: 'Account purpose', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+      hostAccess: { required: [{ id: 'cloud-api', capability: 'connectedAccounts', reason: 'Read cloud data',
+        scope: { serviceRefs: ['cloud-account', externalService], operations: ['use'] } }], optional: [] },
+      contributes: { actions: [{ id: 'read-cloud', title: 'Read cloud', scopes: ['global'], surfaces: ['plugin'], dangerLevel: 'safe',
+        hostAccess: ['cloud-api'], execution: { target: 'account', account: { artifactId: 'account-main', exportName: 'activate' } } }],
+        connectedAccountDescriptors: [{ id: service.localId, title: 'Cloud account', authentication: {
+          defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
+            fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }] }],
+        } }] } });
+    const packageAssets = createPackageAssetArchiveV1({ manifest, files: [] });
+    if (!packageAssets) throw new Error('Account purpose fixture must have a valid empty Package Asset archive');
+    const release = normalizePluginReleaseFactsV1({ ref: { pluginId: manifest.id, version: manifest.version },
+      archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+      packageAssetArchive: packageAssets.descriptor });
+    const externalManifest = PluginPortableReleaseManifestV1Schema.parse({ ...manifest, id: externalService.pluginId,
+      hostAccess: { required: [], optional: [] }, contributes: { connectedAccountDescriptors: manifest.contributes.connectedAccountDescriptors } });
+    const externalRelease = normalizePluginReleaseFactsV1({ ...release, ref: { pluginId: externalManifest.id, version: externalManifest.version },
+      normalizedManifest: externalManifest });
+    let enabled = true;
+    let externalEnabled = true;
+    let current = true;
+    let writes = 0;
+    let machineCalls = 0;
+    let declarationReads = 0;
+    let stored: ConnectedPurposeCatalogV1 = { v: 1, bindings: [] };
+    const readIntentResponse = (selected = release) => PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 1, hostingCapability: { enabled: false },
+      intent: { pluginId: selected.ref.pluginId, desiredVersion: selected.ref.version,
+        enabled: selected === release ? enabled : externalEnabled, offlineUiHosting: 'disabled', writableCollections: [], revision: '1' },
+      release: selected, uiArtifacts: [], packageAssets: [] });
+    readIntentResponse();
+    readIntentResponse(externalRelease);
+    const requests: Array<{ path: string; status: number }> = [];
+    const server = Fastify();
+    server.addHook('onResponse', async (request, reply) => { requests.push({ path: request.url, status: reply.statusCode }); });
+    server.addHook('onRequest', async request => { expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`); });
+    server.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async request => {
+      const { pluginId } = PluginAvailabilityIntentReadActionInputV1Schema.parse(request.body);
+      expect([manifest.id, externalManifest.id]).toContain(pluginId);
+      declarationReads += 1;
+      return readIntentResponse(pluginId === manifest.id ? release : externalRelease);
+    });
+    server.get('/v1/account/profile', async () => AccountProfileSchema.parse({ id: 'owner', connectedAccountsV4: [service, externalService].map(service => ({
+      ref: { ...target.account, service }, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationReady: true, configurationRevision: null, scopes: [] })),
+      connectedAccountGroupsV4: [service, externalService].map(service => QualifiedConnectedAccountGroupV4Schema.parse({ v: 1,
+        ref: { service, groupId: 'owner-group' }, incarnation: 'group-lifetime', displayName: null, policy: {},
+        activeConnectedAccountId: target.account.accountId, generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
+        members: [{ v: 1, connectedAccountId: target.account.accountId, enabled: true, priority: 1, state: {}, createdAt: 1, updatedAt: 1 }] })) }));
+    server.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1, signingKeyFingerprint: mode === 'plain' ? null : 'signing',
+      contentKeyFingerprint: mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint), updatedAt: 1 }));
+    server.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
+    server.get('/v2/account/settings', async () => ({ version: 1, content: mode === 'plain' ? { t: 'plain', v: {} }
+      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings', material, payload: {}, randomBytes: nacl.randomBytes }) } }));
+    server.get('/v2/account/settings/history', async () => ({ snapshots: [] }));
+    server.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async () => ({ status: 'present', revision: writes + 1,
+      content: sealConnectedAccountCatalogContentV1({ ...storage, record: { key: 'purposes', value: stored } }) }));
+    server.post(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async request => {
+      const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(request.body);
+      expect(mutation.expectedRevision).toBe(writes + 1);
+      if (mutation.content === null) throw new Error('Purpose default mutation must retain its catalog row');
+      expect(mutation.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
+      const opened = openConnectedAccountCatalogContentV1({ ...storage, key: 'purposes', content: mutation.content });
+      if (opened.status !== 'opened' || opened.record.key !== 'purposes') throw new Error('Purpose row must open for its owning Account');
+      stored = opened.record.value;
+      writes += 1;
+      return { status: 'updated', revision: writes + 1, cursor: writes + 1 };
+    });
+    const home = await server.listen({ host: '127.0.0.1', port: 0 });
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home, isCurrent: async () => current,
+      snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) } });
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials, serverHttpBaseUrl: home, operationContext,
+      resolveHeaders: () => ({ Authorization: `Bearer ${credentials.token}` }),
+      callMachineAction: async request => { expect(request).toMatchObject({ machineId: 'unavailable-machine', exactMachine: true });
+        machineCalls += 1; throw new Error('Named Machine is unavailable'); } });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action });
+    const execute = (input: unknown) => executor.execute('connectedServices.purposes.default.set', input,
+      { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        presentUserConfirmation: { actionId: 'connectedServices.purposes.default.set' } });
+    try {
+      const admitted = await execute({ purpose, target });
+      expect(admitted, JSON.stringify({ admitted, declarationReads, writes, machineCalls, requests })).toMatchObject({ ok: true, result: { applied: true } });
+      expect(stored.bindings).toEqual([{ purpose, target }]);
+      expect(writes).toBe(1);
+      expect(machineCalls).toBe(0);
+      expect(declarationReads).toBe(1);
+      expect(await execute({ machineId: 'unavailable-machine', purpose, target }))
+        .toMatchObject({ ok: false, errorCode: 'connected_account_purpose_unavailable' });
+      expect(machineCalls).toBe(1);
+      expect(declarationReads).toBe(1);
+      const localGroup = { kind: 'group' as const, service, groupId: 'owner-group' };
+      expect(await execute({ purpose, target: localGroup })).toMatchObject({ ok: true, result: { applied: true } });
+      expect(stored.bindings).toEqual([{ purpose, target: localGroup }]);
+      // A local descriptor reuses the consumer's selection; a foreign service
+      // acquires exactly its own Account declaration without a registry scan.
+      expect(declarationReads).toBe(2);
+      const externalGroup = { ...localGroup, service: externalService };
+      expect(await execute({ purpose, target: externalGroup })).toMatchObject({ ok: true, result: { applied: true } });
+      expect(stored.bindings).toEqual([{ purpose, target: externalGroup }]);
+      expect(declarationReads).toBe(4);
+      externalEnabled = false;
+      expect(await execute({ purpose, target: externalGroup })).toMatchObject({ ok: false, errorCode: 'connected_account_purpose_unavailable' });
+      externalEnabled = true;
+      enabled = false;
+      expect(await execute({ purpose, target })).toMatchObject({ ok: false, errorCode: 'connected_account_purpose_unavailable' });
+      enabled = true;
+      expect(await execute({ purpose: { ...purpose, purpose: 'undeclared' }, target }))
+        .toMatchObject({ ok: false, errorCode: 'connected_account_purpose_unavailable' });
+      expect(await execute({ purpose, target: { kind: 'account', account: { ...target.account, accountId: 'other-person-profile' } } }))
+        .toMatchObject({ ok: false, errorCode: 'connected_account_purpose_unavailable' });
+      current = false;
+      expect(await execute({ purpose, target })).toMatchObject({ ok: false });
+      expect(writes).toBe(3);
+    } finally { await server.close(); }
   });
 
   it.each(['resource', 'action'] as const)('admits %s purpose preferences only from the exact target daemon and active captured Account profile', async consumerKind => {
@@ -694,6 +1134,9 @@ describe('native connected-service Action adapter', () => {
       throw new Error(`Unexpected HTTP request: ${url}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown) => {
+      expect(new URL(url).origin).toBe('https://work.invalid');
+      const availability = absentAccountPluginAvailabilityHttpResponse(url, body);
+      if (availability) return availability;
       expect(response).toMatchObject({ status: 'revoked' });
       writes.push(new URL(url).pathname);
       if (url.endsWith('/connected-accounts/purposes')) {
@@ -742,6 +1185,12 @@ describe('native connected-service Action adapter', () => {
   });
 
   it('captures the published credential revision before the shared revoke Ask without issuing a revoke', async () => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown) => {
+      expect(new URL(url).origin).toBe('https://work.invalid');
+      const availability = absentAccountPluginAvailabilityHttpResponse(url, body);
+      if (availability) return availability;
+      throw new Error(`Unexpected revision preparation POST: ${url}`);
+    });
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const account = { service, accountId: 'work-account' };
     const presentedRevision = 'csr_abcdefghijklmnopqrstuv';
@@ -780,7 +1229,7 @@ describe('native connected-service Action adapter', () => {
       async approvalsUpdate({ request }) { storedApproval = request; return { ok: true }; },
       async isApprovalExecutionOriginCurrent() { return true; },
     };
-    const executor = createActionExecutor(deps as ActionExecutorDeps);
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps });
     const input = { account, machineId: 'work-machine', cleanupGroupReferences: false };
     const context = { surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
       serverId: 'work-home', actionRequestId: 'credential-review:1' };
@@ -790,18 +1239,21 @@ describe('native connected-service Action adapter', () => {
     expect(reviewedInput).toEqual({ ...input, expectedCredentialRevision: presentedRevision });
     expect(requests).toEqual([{ machineId: 'work-machine', serverId: 'work-home', method: 'daemon.connectedAccounts.control.command',
       request: { v: 1, machineId: 'work-machine', command: { operation: 'describeService', service, requiredOperation: 'credential_delete' } },
-      authority: 'present_user', authorization: undefined, context,
+      authority: 'present_user', authorization: undefined,
+      context: expect.objectContaining(context),
       effectActionId: 'connectedServices.accounts.revoke', exactMachine: true }]);
     expect(nativeEffectIssued).toBe(false);
     currentRevision = 'csr_zyxwvutsrqponmlkjihgfe';
     expect(await executor.execute('approval.request.decide', { artifactId: 'credential-revoke-review', decision: 'approve' }, {
       ...context, surface: 'ui', actionRequestId: 'credential-review:decision',
-    })).toMatchObject({ ok: true, result: { status: 'executed', execution: {
-      ok: true, result: { status: 'conflict', code: 'connect_credential_mutation_superseded' },
+    })).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+      ok: false, errorCode: 'connect_credential_mutation_superseded',
     } } });
     expect(reviewedInput).toEqual({ ...input, expectedCredentialRevision: presentedRevision });
     expect(nativeEffectIssued).toBe(false);
     expect(requests.at(-1)).toMatchObject({ request: { command: { operation: 'revokeAccount', expectedCredentialRevision: presentedRevision } } });
+    // One admission describe and one admitted revoke; replay must not re-prepare.
+    expect(requests).toHaveLength(2);
     const initialApproval = createdApprovals[0];
     if (!initialApproval) throw new Error('Missing initial approval Artifact');
     storedApproval = { ...initialApproval, actionArgs: input };
@@ -812,7 +1264,11 @@ describe('native connected-service Action adapter', () => {
     expect(requests).toHaveLength(beforeMissingRevisionReplay);
   });
 
-  it('reaches the selected Home machine reset owner with the same recovery-credit identity as the app and preserves a refusal', async () => {
+  it.each([
+    ['openai-codex', 'happier.agent.codex/openai-codex', 'openai-codex'],
+    ['happier.agent.codex/openai-codex', 'happier.agent.codex/openai-codex', 'openai-codex'],
+    ['acme.quota/openai-codex', 'acme.quota/openai-codex', 'acme.quota/openai-codex'],
+  ])('routes a %s reset to its exact service on the selected Home machine and preserves a refusal', async (serviceId, qualifiedServiceId, debitServiceId) => {
     const credentials = { token: 'boundary-test-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } } satisfies StoredCredentials;
     const observed: unknown[] = [];
     // Machine RPC is the external system boundary; request parsing and recovery-key ownership stay real.
@@ -823,12 +1279,12 @@ describe('native connected-service Action adapter', () => {
         return { ok: false, errorCode: 'reset_unavailable', error: 'reset_unavailable' };
       },
     });
-    const input = { machineId: 'machine-work', serviceId: 'openai-codex' as const, profileId: 'account-work', providerCreditId: 'credit-1', sourceSnapshotFetchedAtMs: 10 };
+    const input = { machineId: 'machine-work', serviceId, profileId: 'account-work', providerCreditId: 'credit-1', sourceSnapshotFetchedAtMs: 10 };
     expect(await action({ actionId: 'connectedServices.quota.reset', input, context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } }))
       .toEqual({ ok: false, errorCode: 'reset_unavailable', error: 'reset_unavailable' });
-    expect(observed).toEqual([{ machineId: 'machine-work', serverId: 'home-work', method: RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME, request: {
-      serviceId: 'happier.agent.codex/openai-codex', profileId: input.profileId, providerCreditId: input.providerCreditId,
-      idempotencyKey: buildRecoveryCreditConsumeIdempotencyKey(input),
+    expect(observed).toEqual([{ machineId: 'machine-work', serverId: 'home-work', method: RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME, timeoutMs: null, request: {
+      serviceId: qualifiedServiceId, profileId: input.profileId, providerCreditId: input.providerCreditId,
+      idempotencyKey: buildRecoveryCreditConsumeIdempotencyKey({ ...input, serviceId: debitServiceId }),
     } }]);
   });
 });

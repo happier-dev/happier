@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Linking, View, type LayoutChangeEvent } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
@@ -10,6 +10,7 @@ import {
 } from '@/auth/pairing/pairingPresentation';
 import { PairingLinkDisclosure } from '@/components/auth/pairing/PairingLinkDisclosure';
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
@@ -32,7 +33,11 @@ import { Modal } from '@/modal';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { isTextSharingAvailable, shareTextSafe } from '@/utils/ui/shareText';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 
 import { useSetupBlockPanelWidth } from '@/components/ui/setupBlocks/SetupBlockGrid';
 import { SetupSteps, type SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
@@ -131,6 +136,7 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
     const { theme } = useUnistyles();
     const auth = useAuth();
     const prefix = props.testIDPrefix;
+    const writeClipboard = useClipboardWrite(props.targetProfileId ?? undefined);
     // Focused-Home authentication is only an admission hint. A retained Home's actual
     // credentials and identity are checked by the pairing owner, never borrowed from focus.
     const canRequestPairing = auth.isAuthenticated || Boolean(props.targetProfileId);
@@ -196,6 +202,36 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
         kind: 'trusted_home_display',
         phase: presentation.phase,
     });
+    const status = (
+        <View testID={`${prefix}-status`} accessibilityLiveRegion="polite" style={styles.stepStatus}>
+            <PairingStatusLine
+                testIDPrefix={prefix}
+                state={state}
+                purpose={props.purpose}
+                homeName={homeName}
+                phaseBodyKey={enrollment.primaryTranslationKey}
+                centred
+                accent={theme.colors.accent.blue}
+                onNewCode={start}
+                starting={isStarting}
+            />
+        </View>
+    );
+
+    if (props.layout === 'section' && !phone) {
+        return (
+            <View testID={`${prefix}-panel`} onLayout={onLayout}>
+                <ComputerPairingSections
+                    testIDPrefix={prefix}
+                    state={state}
+                    homeName={homeName}
+                    link={link}
+                    writeClipboard={writeClipboard}
+                    status={status}
+                />
+            </View>
+        );
+    }
 
     return (
         <View
@@ -253,11 +289,11 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
                                 size="small"
                                 display="secondary"
                                 title={t('homeSetup.getDesktopApp')}
-                                onPress={() => { void Linking.openURL(HAPPIER_DESKTOP_DOWNLOAD_URL).catch(() => {}); }}
+                                onPress={() => { void requestOpenExternalUrl(HAPPIER_DESKTOP_DOWNLOAD_URL); }}
                             />
                         )}
                         {sideBySide ? <View style={styles.grow} /> : null}
-                        {props.layout !== 'page' ? <CopyLinkButton testIDPrefix={prefix} link={link} /> : null}
+                        {props.layout !== 'page' ? <CopyLinkButton testIDPrefix={prefix} link={link} writeClipboard={writeClipboard} /> : null}
                     </View>
                     <View
                         testID={`${prefix}-status`}
@@ -298,6 +334,10 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
 
 /** Why no code could be made, said after "Couldn't make a code for this Home." */
 function describePairingFailure(cause: PairingFailureCause, home: string): string {
+    if (typeof cause !== 'string') {
+        const fallback = t('homeSetup.codeFailedUnexpected');
+        return resolveActionExecutionFailureMessage(cause, fallback, { closedCodesOnly: true }) ?? fallback;
+    }
     switch (cause) {
         case 'home_unreachable': return t('homeSetup.codeFailedUnreachable', { home });
         case 'home_identity_unverified': return t('homeSetup.codeFailedIdentity', { home });
@@ -317,7 +357,7 @@ function StoreQr(props: Readonly<{ testID: string; store: string; qrLink: string
             testID={props.testID}
             accessibilityRole="link"
             accessibilityLabel={t('homeSetup.storeQrLabel', { store: props.store })}
-            onPress={() => { void Linking.openURL(props.listingUrl).catch(() => {}); }}
+            onPress={() => { void requestOpenExternalUrl(props.listingUrl); }}
             style={styles.store}
         >
             <View style={styles.storePaper}>
@@ -414,15 +454,108 @@ function PairingSteps(props: Readonly<{ purpose: HomePairingPurpose }>) {
 }
 
 /**
+ * Another machine joins by its link (lab p5 pair): three worded steps (install there, open this link
+ * on it, it shows up), the link and its handover inside step 2, the live state under step 3, and the
+ * same code in its own section for a device with a camera.
+ */
+function ComputerPairingSections(props: Readonly<{
+    testIDPrefix: string;
+    state: PanelState;
+    homeName: string;
+    link: string | null;
+    writeClipboard: ReturnType<typeof useClipboardWrite>;
+    status: React.ReactNode;
+}>) {
+    const prefix = props.testIDPrefix;
+    const link = props.link;
+    // Asked per render, as the Team link handover does: a Share that does nothing is worse than none.
+    const sharingAvailable = isTextSharingAvailable();
+    const steps: readonly SetupStep[] = [
+        {
+            key: 'install',
+            title: t('homeSetup.pairingComputerStepInstallTitle'),
+            detail: t('homeSetup.pairingComputerStepInstallDetail'),
+            action: (
+                <RoundButton
+                    testID={`${prefix}-desktop-download`}
+                    size="small"
+                    display="secondary"
+                    title={t('homeSetup.getDesktopApp')}
+                    onPress={() => { void requestOpenExternalUrl(HAPPIER_DESKTOP_DOWNLOAD_URL); }}
+                />
+            ),
+        },
+        {
+            key: 'open',
+            title: t('homeSetup.pairingComputerStepOpenTitle'),
+            detail: t('homeSetup.pairingComputerBody', { home: props.homeName }),
+            body: (
+                <View style={styles.handover}>
+                    {link ? (
+                        <View style={styles.linkBox}>
+                            <Text testID={`${prefix}-link`} numberOfLines={1} ellipsizeMode="middle" style={styles.linkText}>{link}</Text>
+                        </View>
+                    ) : null}
+                    <View style={styles.handoverActions}>
+                        <CopyLinkButton testIDPrefix={prefix} link={link} writeClipboard={props.writeClipboard} align="start" />
+                        {sharingAvailable ? (
+                            <RoundButton
+                                testID={`${prefix}-share-link`}
+                                size="small"
+                                display="secondary"
+                                title={t('homeSetup.shareLink')}
+                                disabled={!link}
+                                action={async () => {
+                                    if (link) await shareTextSafe(link);
+                                }}
+                            />
+                        ) : null}
+                    </View>
+                </View>
+            ),
+        },
+        {
+            key: 'join',
+            title: t('homeSetup.pairingComputerStepJoinTitle'),
+            detail: t('homeSetup.pairingComputerStepJoin'),
+            body: props.status,
+        },
+    ];
+    return (
+        <>
+            <ItemGroup testID={`${prefix}-steps`}>
+                <SectionContentRow>
+                    <SetupSteps steps={steps} />
+                </SectionContentRow>
+            </ItemGroup>
+            <ItemGroup testID={`${prefix}-scan`} title={t('homeSetup.pairingScanTitle')} description={t('homeSetup.pairingScanBody')}>
+                <SectionContentRow>
+                    <View style={styles.scanCode}>
+                        <PairingCodeBlock testIDPrefix={prefix} state={props.state} homeName={props.homeName} />
+                    </View>
+                </SectionContentRow>
+            </ItemGroup>
+        </>
+    );
+}
+
+/**
  * Copies the code's link (the same token as the QR, so it expires with it). The link is a secret
  * that adds a device, so copying it says so right there.
  */
-function CopyLinkButton(props: Readonly<{ testIDPrefix: string; link: string | null }>) {
+function CopyLinkButton(props: Readonly<{
+    testIDPrefix: string;
+    link: string | null;
+    writeClipboard: ReturnType<typeof useClipboardWrite>;
+    /** `start` inside a step, under its words; the default sits at the end of the panel's action row. */
+    align?: 'start' | 'end';
+}>) {
     const { theme } = useUnistyles();
     const feedback = useHappierCopyFeedback(4000);
     const link = props.link;
+    const start = props.align === 'start';
     return (
-        <View style={styles.copy}>
+        <View style={[styles.copy, start ? styles.copyStart : null]}>
             <RoundButton
                 testID={`${props.testIDPrefix}-copy-link`}
                 size="small"
@@ -432,7 +565,7 @@ function CopyLinkButton(props: Readonly<{ testIDPrefix: string; link: string | n
                 disabled={!link}
                 action={async () => {
                     if (!link) return;
-                    const copied = await setClipboardStringSafe(link);
+                    const copied = await props.writeClipboard(link);
                     if (!copied) {
                         await Modal.alertAsync(t('common.error'), t('items.failedToCopyToClipboard'));
                         return;
@@ -442,7 +575,7 @@ function CopyLinkButton(props: Readonly<{ testIDPrefix: string; link: string | n
             />
             <CopiedPill visible={feedback.isCopied()} testID={`${props.testIDPrefix}-copy-link-feedback`} />
             {feedback.isCopied() ? (
-                <Text testID={`${props.testIDPrefix}-copy-link-warning`} style={styles.copyWarning}>
+                <Text testID={`${props.testIDPrefix}-copy-link-warning`} style={[styles.copyWarning, start ? styles.copyWarningStart : null]}>
                     {t('connect.pairingLinkSecurityWarning')}
                 </Text>
             ) : null}
@@ -468,14 +601,18 @@ function PairingStatusLine(props: Readonly<{
     const { state } = props;
     switch (state.kind) {
         case 'ready':
+            // Two quiet lines, the countdown under the sentence: side by side they overflow a phone's step
+            // column and the sentence broke mid-phrase.
             return (
-                <View style={styles.statusRow}>
-                    <View style={[styles.pulse, { backgroundColor: props.accent, boxShadow: `0 0 0 4px ${theme.colors.state.active.background}` }]} />
-                    <Text style={styles.statusText}>
-                        {t(props.purpose === 'phone' ? 'homeSetup.waitingForPhone' : 'homeSetup.waitingForComputer')}
-                    </Text>
-                    {props.centred ? <Text style={styles.statusText}>·</Text> : <View style={styles.grow} />}
-                    <PairingCountdown testID={`${prefix}-countdown`} expiresAtMs={state.expiresAtMs} style={styles.countdown} />
+                <View style={styles.statusColumn}>
+                    <View style={styles.statusRow}>
+                        <View style={[styles.pulse, { backgroundColor: props.accent, boxShadow: `0 0 0 4px ${theme.colors.state.active.background}` }]} />
+                        <Text style={styles.statusText}>
+                            {t(props.purpose === 'phone' ? 'homeSetup.waitingForPhone' : 'homeSetup.waitingForComputer')}
+                        </Text>
+                    </View>
+                    <PairingCountdown testID={`${prefix}-countdown`} expiresAtMs={state.expiresAtMs}
+                        style={[styles.countdown, styles.underStatusText]} />
                 </View>
             );
         case 'making':
@@ -556,6 +693,8 @@ function PairingStatusLine(props: Readonly<{
             );
     }
 }
+
+const PAIRING_PULSE_SIZE_PX = 8;
 
 const styles = StyleSheet.create((theme) => ({
     root: {
@@ -647,6 +786,8 @@ const styles = StyleSheet.create((theme) => ({
         alignSelf: 'center',
     },
     steps: {
+        // The centred panel must give flex-based step words a width on native.
+        alignSelf: 'stretch',
         marginTop: theme.space.s16,
     },
     stepText: {
@@ -691,6 +832,47 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'flex-end',
         gap: theme.space.s6,
     },
+    copyStart: {
+        alignItems: 'flex-start',
+    },
+    copyWarningStart: {
+        textAlign: 'left',
+    },
+    /** Step 2's handover: the link on its own line, then Copy and Share beneath it. */
+    /** A step's body lays its parts in a wrapping row: the handover takes the whole line. */
+    handover: {
+        width: '100%',
+        minWidth: 0,
+        gap: theme.space.s8,
+    },
+    stepStatus: {
+        width: '100%',
+        minWidth: 0,
+    },
+    linkBox: {
+        alignSelf: 'stretch',
+        overflow: 'hidden',
+        paddingHorizontal: theme.space.s10,
+        paddingVertical: theme.space.s6,
+        borderRadius: theme.borderRadius.md,
+        backgroundColor: theme.colors.surface.inset,
+    },
+    linkText: {
+        ...Typography.mono(),
+        ...happierPageTextMetrics('meta'),
+        color: theme.colors.text.primary,
+    },
+    handoverActions: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'flex-start',
+        gap: theme.space.s8,
+    },
+    /** The code stands centred in its section's sheet. */
+    scanCode: {
+        alignItems: 'center',
+        paddingVertical: theme.space.s8,
+    },
     copyWarning: {
         ...Typography.default(),
         ...happierPageTextMetrics('meta'),
@@ -717,10 +899,14 @@ const styles = StyleSheet.create((theme) => ({
     statusColumn: {
         gap: theme.space.s2,
     },
+    // Under the sentence, past the pulse and the row's gap.
+    underStatusText: {
+        marginLeft: PAIRING_PULSE_SIZE_PX + theme.space.s10,
+    },
     pulse: {
-        width: 8,
-        height: 8,
-        borderRadius: 4,
+        width: PAIRING_PULSE_SIZE_PX,
+        height: PAIRING_PULSE_SIZE_PX,
+        borderRadius: PAIRING_PULSE_SIZE_PX / 2,
     },
     statusText: {
         ...Typography.default(),
@@ -739,5 +925,7 @@ const styles = StyleSheet.create((theme) => ({
         ...happierPageTextMetrics('meta'),
         color: theme.colors.text.tertiary,
         fontVariant: ['tabular-nums'],
+        // The countdown is one figure: on a narrow row the sentence beside it wraps, never the time.
+        flexShrink: 0,
     },
 }));

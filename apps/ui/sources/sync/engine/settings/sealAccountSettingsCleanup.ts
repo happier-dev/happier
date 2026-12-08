@@ -8,6 +8,7 @@ export function sealAccountSettingsCleanup(mode: 'plain' | 'e2ee', material: Acc
     if (mode === 'plain') return { expectedSettingsVersion: version, nextSettings: { t: 'plain', v: raw } };
     if (!material) throw new Error('encryption-material-unavailable');
     return { expectedSettingsVersion: version, nextSettings: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'account_settings', material, payload: raw, randomBytes: getRandomBytes,
     }) } };
 }

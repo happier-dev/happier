@@ -7,20 +7,22 @@ import { prepareArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/ar
 import { retargetWorkflowDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { projectSessionOwnerDisplayV1, sealSessionOwnerDisplayEnvelopeV1, validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol';
+import { projectSessionOwnerDisplayV1, sealSessionOwnerDisplayEnvelopeV1, validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { AccountEncryptionMigrateReviewCommentsDirectiveSchema, type AccountEncryptionMigrateArtifactsDirective, type AccountEncryptionMigrateMachinesDirective, type AccountEncryptionMigrateReviewCommentsDirective, type AccountEncryptionMigrateSessionsDirective, type AccountEncryptionMigrateSessionOrganizationDirective, type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective, type AccountEncryptionMigrateAutomationsDirective, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateReviewCommentsDirectiveSchema, type AccountEncryptionMigrateArtifactsDirective, type AccountEncryptionMigrateMachinesDirective, type AccountEncryptionMigratePrivateLabelsDirectiveV1, type AccountEncryptionMigrateReviewCommentsDirective, type AccountEncryptionMigrateSessionsDirective, type AccountEncryptionMigrateSessionOrganizationDirective, type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective, type AccountEncryptionMigrateAutomationsDirective, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { WorkspaceTabsV1StoredSchema } from '@happier-dev/protocol/workspace/workspaceTabsV1';
 import { classifyAccountJsonKvKey } from '@happier-dev/protocol/account/accountJsonKv';
 import type { ReviewCommentAccountEncryptionMigrationInventoryResponseV1 } from '@happier-dev/protocol/reviews/comments/content';
 import type { SessionOrganizationAccountEncryptionMigrationInventory } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
 import type { ArtifactAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBodyEnvelopeV1StoredSchema, type ArtifactBlobReadResponseV1, type ArtifactBlobStoredContentV1, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobAccountEncryptionStageV1, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import type { ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
+import type { ArtifactAccountEncryptionMigrationInventoryV1, ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { decodePackageAssetArchiveBodyV1, openPackageAssetArchiveV1 } from '@happier-dev/protocol/plugins/availability';
 import { decodePluginUiArtifactArchiveBodyV1, openPluginUiArtifactArchiveV1 } from '@happier-dev/protocol/plugins/ui';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { HappyError } from '@/utils/errors/errors';
+import { t } from '@/text';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -32,10 +34,6 @@ import {
 } from '@/sync/domains/state/storageTypes';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
-import {
-    decodeTodoStoredContent,
-    encodeTodoStoredContent,
-} from '@/sync/domains/todos/todoStoredContent';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionLayout1OwnerMetadata } from '@/sync/engine/sessions/readSessionLayout1OwnerProjection';
@@ -45,11 +43,35 @@ import {
     type AccountEncryptionMigrationScope,
 } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { buildReviewCommentAccountEncryptionMigrationDirective } from '@/sync/domains/reviews/comments/accountEncryptionMigration';
+import { buildArtifactReviewGraphAccountEncryptionMigration } from './buildArtifactReviewGraphAccountEncryptionMigration';
+import { buildArtifactActionTriggerDefinitionsAccountEncryptionMigration } from './buildArtifactActionTriggerDefinitionsAccountEncryptionMigration';
+import type { ArtifactReviewGraphAccountEncryptionMigrationV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { buildSessionOrganizationAccountEncryptionMigrationDirective } from '@/sync/ops/sessionOrganization/sessionOrganizationDisplayEnvelope';
 import { buildAccountEncryptionMigrationAutomations } from './buildAccountEncryptionMigrationAutomations';
 import { decodeAccountStoredJsonContent, encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
 import type { DiscussionAccountEncryptionInventoryV1, AccountEncryptionMigrateDiscussionsDirectiveV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { buildAccountEncryptionDiscussionsDirective, type DiscussionMigrationAttachmentTransport } from './buildAccountEncryptionDiscussionsDirective';
+import type { SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { buildAccountEncryptionSavedSecretResourcesDirective } from './buildAccountEncryptionSavedSecretResourcesDirective';
+import { buildAccountEncryptionTodosDirective, type TaskDiscussionMigrationDataKeys } from './buildAccountEncryptionTodosDirective';
+import {
+    buildAccountEncryptionPrivateLabelsDirective,
+    type AccountEncryptionMigrationPrivateLabelCandidate,
+} from './buildAccountEncryptionPrivateLabelsDirective';
+import type { ResourceAccessRecipientCensusV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import type { AccountEncryptionMigrateManagedMachinePresetsDirectiveV1,
+    ManagedMachinePresetAccountEncryptionMigrationInventoryV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { buildAccountEncryptionManagedMachinePresetsDirective } from './buildAccountEncryptionManagedMachinePresetsDirective';
+
+export class AccountEncryptionMachineKeyUnavailableError extends Error {
+    readonly code = 'machine_encryption_key_unavailable';
+
+    constructor(readonly machineId: string) {
+        super('Machine data key is unavailable');
+        this.name = 'AccountEncryptionMachineKeyUnavailableError';
+    }
+}
 
 export type AccountEncryptionMigrationMachineRow = Readonly<{
     id: string;
@@ -64,11 +86,15 @@ export type AccountEncryptionMigrationKvRow = Readonly<{
     key: string;
     value: string;
     version: number;
+    resource?: ResourceAccessRecipientCensusV1;
 }>;
 
 export type AccountEncryptionMigrationArtifactRow = Readonly<{
     id: string;
+    reviewGraph?: ArtifactReviewGraphAccountEncryptionMigrationV1;
+    actionTriggerDefinitions?: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['actionTriggerDefinitions'];
     ownership: ArtifactAccountEncryptionMigrationOwnershipV1;
+    publicAudience: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['publicAudience'];
     header: string;
     headerVersion: number;
     body: string;
@@ -101,6 +127,9 @@ export type AccountEncryptionMigrationStorageDirectives = Readonly<{
     sessionOrganization:
         AccountEncryptionMigrateSessionOrganizationDirective;
     pets: Readonly<{ action: 'assert_empty' }>;
+    savedSecretResources?: AccountEncryptionMigrateSavedSecretResourcesDirectiveV1;
+    privateLabels?: AccountEncryptionMigratePrivateLabelsDirectiveV1;
+    managedMachinePresets?: AccountEncryptionMigrateManagedMachinePresetsDirectiveV1;
 }>;
 
 function requireEncryption(
@@ -177,9 +206,7 @@ async function openMachineRows(params: Readonly<{
                 ? await encryption.decryptEncryptionKey(row.dataEncryptionKey)
                 : null;
             if (row.dataEncryptionKey && !key) {
-                throw new Error(
-                    `Failed to open Machine data key (${row.id})`,
-                );
+                throw new AccountEncryptionMachineKeyUnavailableError(row.id);
             }
             keys.set(row.id, key);
         }
@@ -279,40 +306,10 @@ async function buildMachineDirective(params: Readonly<{
                 ? null
                 : await machineEncryption.encryptRaw(daemonState),
             dataEncryptionKey: encodeBase64(
-                await targetEncryption.encryptEncryptionKey(dataKey),
+                await targetEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }),
                 'base64',
             ),
             contentPublicKeyFingerprint,
-        });
-    }
-    return { action: 'migrate', items };
-}
-
-async function buildTodoDirective(params: Readonly<{
-    fromMode: 'plain' | 'e2ee';
-    toMode: 'plain' | 'e2ee';
-    rows: readonly AccountEncryptionMigrationKvRow[];
-    sourceEncryption: Encryption | null;
-    targetEncryption: Encryption | null;
-}>): Promise<AccountEncryptionMigrateTodosDirective> {
-    if (params.rows.length === 0) return { action: 'assert_empty' };
-    const items = [];
-    for (const row of params.rows) {
-        const content = await decodeTodoStoredContent({
-            key: row.key,
-            encoded: row.value,
-            expectedMode: params.fromMode,
-            encryption: params.sourceEncryption,
-        });
-        items.push({
-            key: row.key,
-            expectedVersion: row.version,
-            value: await encodeTodoStoredContent({
-                key: row.key,
-                mode: params.toMode,
-                value: content.value,
-                encryption: params.targetEncryption,
-            }),
         });
     }
     return { action: 'migrate', items };
@@ -328,7 +325,7 @@ async function buildWorkspaceDirective(params: Readonly<{
     if (params.rows.length === 0) return { action: 'assert_empty' };
     const items = [];
     for (const row of params.rows) {
-        if (classifyAccountJsonKvKey(row.key) !== 'workspace') throw new Error('Invalid Workspace migration key');
+        if (classifyAccountJsonKvKey(row.key) !== 'workspace') throw new Error('Invalid Account JSON KV migration key');
         const decoded = await decodeAccountStoredJsonContent({ encoded: row.value, expectedMode: params.fromMode, encryption: params.sourceEncryption });
         const value = row.key === 'workspace:tabs:v1' || row.key.startsWith('workspace:handoff-tabs:v1:')
             ? WorkspaceTabsV1StoredSchema.parse(decoded) : decoded;
@@ -498,6 +495,13 @@ async function buildArtifactDirective(params: Readonly<{
         if (params.toMode === 'plain') {
             items.push({
                 artifactId: row.id,
+                ...(row.reviewGraph ? { reviewGraph: { expected: row.reviewGraph, target: await buildArtifactReviewGraphAccountEncryptionMigration({
+                    reviewId: row.id, graph: row.reviewGraph, fromMode: params.fromMode, toMode: params.toMode,
+                    sourceEncryption: opened.encryption, targetEncryption: null }) } } : {}),
+                ...(row.actionTriggerDefinitions ? { actionTriggerDefinitions: { expected: row.actionTriggerDefinitions,
+                    target: await buildArtifactActionTriggerDefinitionsAccountEncryptionMigration({
+                        definitions: row.actionTriggerDefinitions, fromMode: params.fromMode, toMode: params.toMode,
+                        sourceEncryption: opened.encryption, targetEncryption: null }) } } : {}),
                 expectedHeaderVersion: row.headerVersion,
                 expectedBodyVersion: row.bodyVersion,
                 expectedDataEncryptionKey: row.dataEncryptionKey,
@@ -539,6 +543,13 @@ async function buildArtifactDirective(params: Readonly<{
         const artifactEncryption = new ArtifactEncryption(dataKey);
         items.push({
             artifactId: row.id,
+            ...(row.reviewGraph ? { reviewGraph: { expected: row.reviewGraph, target: await buildArtifactReviewGraphAccountEncryptionMigration({
+                reviewId: row.id, graph: row.reviewGraph, fromMode: params.fromMode, toMode: params.toMode,
+                sourceEncryption: opened.encryption, targetEncryption: artifactEncryption }) } } : {}),
+            ...(row.actionTriggerDefinitions ? { actionTriggerDefinitions: { expected: row.actionTriggerDefinitions,
+                target: await buildArtifactActionTriggerDefinitionsAccountEncryptionMigration({
+                    definitions: row.actionTriggerDefinitions, fromMode: params.fromMode, toMode: params.toMode,
+                    sourceEncryption: opened.encryption, targetEncryption: artifactEncryption }) } } : {}),
             blobs: await convertBlobs(artifactEncryption),
             expectedHeaderVersion: row.headerVersion,
             expectedBodyVersion: row.bodyVersion,
@@ -548,14 +559,14 @@ async function buildArtifactDirective(params: Readonly<{
             provenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
                 mode: 'e2ee', artifactId: row.id, bodyVersion: row.bodyVersion + 1, provenance: opened.provenance, dataKey: provenanceDataKey }),
             provenanceDataEncryptionKey: provenanceDataKey === null ? null : encodeBase64(
-                await targetEncryption.encryptEncryptionKey(provenanceDataKey), 'base64'),
+                await targetEncryption.encryptEncryptionKey(provenanceDataKey, { suite: 'legacy', purpose: 'artifact-provenance' }), 'base64'),
             recipientKeyEnvelopes: prepareArtifactRecipientKeyEnvelopesV1({ dataKey, provenanceDataKey: provenanceDataKey ?? undefined,
                 recipients: census ? census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) : [],
                 randomBytes: getRandomBytes, replaceExisting: true }),
             header: await artifactEncryption.encryptHeader(header),
             body: await artifactEncryption.encryptBody(opened.body),
             dataEncryptionKey: encodeBase64(
-                await targetEncryption.encryptEncryptionKey(dataKey),
+                await targetEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }),
                 'base64',
             ),
             revisions: await Promise.all(opened.revisions.map(async revision => ({
@@ -731,20 +742,22 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         readArtifactRecipients?: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>;
         readArtifactBlob?: (artifactId: string, blobId: string) => Promise<ArtifactBlobReadResponseV1>;
         stageArtifactBlob?: (artifactId: string, blobId: string, content: ArtifactBlobStoredContentV1) => Promise<ArtifactBlobAccountEncryptionStageV1>;
+        /** The owner's Saved Secret materials read for this exact transition. */
+        savedSecretResources?: readonly SavedSecretResourceMaterialV1[];
+        /** Account-owned opaque labels enumerated by their ordinary read routes. */
+        privateLabels?: readonly AccountEncryptionMigrationPrivateLabelCandidate[];
+        managedMachinePresetsInventory?: ManagedMachinePresetAccountEncryptionMigrationInventoryV1;
     }>,
 ): Promise<AccountEncryptionMigrationStorageDirectives> {
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    if (params.artifacts.some(row => row.publicAudience === 'retained')) {
+        throw new HappyError(t('settingsAccount.encryptionConversionLinksRetained'), false, {
+            code: 'migration_incomplete', details: { domain: 'artifacts' },
+        });
+    }
     const machines = await buildMachineDirective({
         toMode: params.toMode,
         rows: params.machines,
-        sourceEncryption: params.sourceEncryption,
-        targetEncryption: params.targetEncryption,
-    });
-    assertAccountEncryptionMigrationScopeCurrent(params.scope);
-    const todos = await buildTodoDirective({
-        fromMode: params.fromMode,
-        toMode: params.toMode,
-        rows: params.todos,
         sourceEncryption: params.sourceEncryption,
         targetEncryption: params.targetEncryption,
     });
@@ -818,13 +831,68 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             resolveSession: params.resolveSession })
         : undefined;
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    const savedSecretResources = params.savedSecretResources
+        ? await buildAccountEncryptionSavedSecretResourcesDirective({
+            accountId: params.scope.scope.accountId, fromMode: params.fromMode, toMode: params.toMode,
+            resources: params.savedSecretResources,
+            openSourceDataKey: async encryptedDataKey => params.sourceEncryption
+                ? await params.sourceEncryption.decryptEncryptionKey(encryptedDataKey, params.scope.scope)
+                : null,
+            targetContentPublicKey: params.targetEncryption?.contentDataKey ?? null,
+        })
+        : undefined;
+    assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    const privateLabels = params.privateLabels
+        ? await buildAccountEncryptionPrivateLabelsDirective({
+            accountId: params.scope.scope.accountId,
+            fromMode: params.fromMode,
+            toMode: params.toMode,
+            candidates: params.privateLabels,
+            sourceEncryption: params.sourceEncryption,
+            targetEncryption: params.targetEncryption,
+            scope: params.scope,
+        })
+        : undefined;
+    assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    const managedMachinePresets = params.managedMachinePresetsInventory
+        ? await buildAccountEncryptionManagedMachinePresetsDirective({
+            accountId: params.scope.scope.accountId, fromMode: params.fromMode, toMode: params.toMode,
+            inventory: params.managedMachinePresetsInventory,
+            openSourceDataKey: async envelope => params.sourceEncryption
+                ? await params.sourceEncryption.decryptEncryptionKey(envelope, params.scope.scope)
+                : null,
+            targetContentPublicKey: params.targetEncryption?.contentDataKey ?? null,
+        }) : undefined;
+    assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    const discussionTaskKeys = new Set(params.discussionsInventory?.items.flatMap(row => 'taskKey' in row ? [row.taskKey] : []));
+    const taskDataKeys = new Map<string, TaskDiscussionMigrationDataKeys>();
+    let todos: AccountEncryptionMigrateTodosDirective;
+    let discussions: AccountEncryptionMigrateDiscussionsDirectiveV1 | undefined;
+    try {
+        todos = await buildAccountEncryptionTodosDirective({
+            fromMode: params.fromMode, toMode: params.toMode, rows: params.todos,
+            sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption, scope: params.scope,
+            withTaskDataKeys: (key, keys) => {
+                if (discussionTaskKeys.has(key)) taskDataKeys.set(key, { source: keys.source?.slice() ?? null, target: keys.target?.slice() ?? null });
+            },
+        });
+        if (params.discussionsInventory) discussions = await buildAccountEncryptionDiscussionsDirective({
+            inventory: params.discussionsInventory, fromMode: params.fromMode, toMode: params.toMode,
+            sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption, scope: params.scope, taskDataKeys,
+            readAttachment: params.readDiscussionAttachment, stageAttachment: params.stageDiscussionAttachment,
+        });
+    } finally {
+        for (const keys of taskDataKeys.values()) {
+            keys.source?.fill(0);
+            keys.target?.fill(0);
+        }
+    }
     return {
         ...(automations ? { automations } : {}),
-        ...(params.discussionsInventory ? { discussions: await buildAccountEncryptionDiscussionsDirective({
-            inventory: params.discussionsInventory, fromMode: params.fromMode, toMode: params.toMode,
-            sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption, scope: params.scope,
-            readAttachment: params.readDiscussionAttachment, stageAttachment: params.stageDiscussionAttachment,
-        }) } : {}),
+        ...(savedSecretResources ? { savedSecretResources } : {}),
+        ...(privateLabels ? { privateLabels } : {}),
+        ...(managedMachinePresets ? { managedMachinePresets } : {}),
+        ...(discussions ? { discussions } : {}),
         machines,
         todos,
         ...(workspace ? { workspace } : {}),

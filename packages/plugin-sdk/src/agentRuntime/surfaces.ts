@@ -96,6 +96,8 @@ export type AgentTerminalLaunchPlan = Readonly<{
    * here launches it twice.
    */
   argv: readonly string[];
+  /** Host-side launch dependencies selected into the native Agent identity. */
+  requiredFiles?: readonly string[];
   environment?: AgentLaunchEnvironment;
   process?: Readonly<{
     stdio?: 'inherit' | 'pipe';
@@ -115,6 +117,8 @@ export type AgentTerminalLaunchRequest = Readonly<{
   sessionId: string;
   cwd: string;
   metadata: AgentTerminalLaunchMetadata;
+  /** Effective host-selected environment before the Agent's launch-plan additions. */
+  launchEnvironment?: AgentLaunchEnvironment;
   /** Host-owned current Session configuration, shared with Session open. */
   configuration?: AgentSessionConfigurationSnapshot;
   modelSelection: ProviderBoundModelRef | null;

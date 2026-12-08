@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import { PROJECT_PAGES } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ const context = { load: vi.fn<(key: string) => unknown>() };
 import { workspaceRouteBodies } from './workspaceRouteBodies';
 import { registerWorkspaceRouteContext } from './workspaceRouteContext';
 import { workspaceRouteFiles } from './workspaceRoutes';
+import { hrefForDestinationRef, resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 
 const Body: React.ComponentType = () => null;
 const appRoot = fileURLToPath(new URL('../../../app/', import.meta.url));
@@ -20,10 +22,56 @@ beforeEach(() => {
 });
 
 describe('workspace loading through the canonical Expo context', () => {
-    it.each(['overview', 'code', 'changes', 'scripts', 'services', 'context'])('hosts the canonical Project %s page through its Expo body', async (page) => {
+    it('retains the admitted Team and Home when continuing to Team setup in the workspace', () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const teamHref = '/settings/teams/srv-home/team-one';
+        const team = resolveDestinationRefFromHref(catalog, teamHref);
+        expect(team).not.toBeNull();
+        expect(hrefForDestinationRef(catalog, team!)).toBe(teamHref);
+        const setupHref = '/teams/team-one/setup?serverId=srv-home';
+        const setup = resolveDestinationRefFromHref(catalog, setupHref);
+        expect(setup).not.toBeNull();
+        expect(hrefForDestinationRef(catalog, setup!)).toBe(setupHref);
+    });
+    it.each(['deployments/[projectSourceId]', 'teams/[teamId]/setup'])('hosts checkout-independent route %s through its registered body', async route => {
+        context.load.mockImplementation(key => {
+            if (key !== `./(app)/${route}.tsx`) throw new Error('wrong deployment entry');
+            return { WorkspaceRouteBody: Body };
+        });
+        expect(workspaceRouteBodies[route]).toBeTypeOf('function');
+        await expect(workspaceRouteBodies[route]!()).resolves.toEqual({ default: Body });
+    });
+    it('hosts the Monitoring destination through its registered body', async () => {
+        context.load.mockImplementation(key => {
+            if (key !== './(app)/monitoring/index.tsx') throw new Error('wrong Monitoring entry');
+            return { WorkspaceRouteBody: Body };
+        });
+        expect(workspaceRouteBodies.monitoring).toBeTypeOf('function');
+        await expect(workspaceRouteBodies.monitoring!()).resolves.toEqual({ default: Body });
+    });
+    it('retains the Project host loader when a plugin page moves from root to a nested local location', () => {
+        expect(workspaceRouteBodies['projects/[workspaceRefId]/plugins/[pluginId]/[localId]'])
+            .toBe(workspaceRouteBodies['projects/[workspaceRefId]/plugins/[pluginId]/[localId]/[...subPath]']);
+    });
+    it.each(['projects/[workspaceRefId]/plugins/[pluginId]/[localId]', 'projects/[workspaceRefId]/plugins/[pluginId]/[localId]/[...subPath]'])('hosts the Project plugin route through the canonical Expo context (%s)', async (key) => {
+        context.load.mockReturnValue({ WorkspaceRouteBody: Body });
+        expect(workspaceRouteBodies[key]).toBeTypeOf('function');
+        await expect(workspaceRouteBodies[key]!()).resolves.toEqual({ default: Body });
+    });
+    it('keeps one Project host body type across its pages, so switching a Project page does not remount the Project', () => {
+        const projectKeys = Object.keys(workspaceRouteFiles).filter(key => key === 'projects/[workspaceRefId]' || key.startsWith('projects/[workspaceRefId]/'));
+        expect(projectKeys.length).toBeGreaterThan(8);
+        for (const key of projectKeys) expect(workspaceRouteBodies[key], key).toBe(workspaceRouteBodies['projects/[workspaceRefId]/overview']);
+    });
+    it.each(PROJECT_PAGES)('hosts the canonical Project %s page through its Expo body', async (page) => {
         const key = `projects/[workspaceRefId]/${page}`;
+        const moduleKey = `./(app)/${key}.tsx`;
+        expect(workspaceRouteFiles[key]).toBe(moduleKey);
+        expect(existsSync(resolve(appRoot, moduleKey)), moduleKey).toBe(true);
         context.load.mockImplementation((moduleKey) => {
-            if (moduleKey !== `./(app)/projects/[workspaceRefId]/${page}.tsx`) throw new Error('wrong Project page requested');
+            if (!moduleKey.startsWith('./(app)/projects/[workspaceRefId]/')) throw new Error('wrong Project page requested');
             return { WorkspaceRouteBody: Body };
         });
         expect(workspaceRouteBodies[key]).toBeTypeOf('function');

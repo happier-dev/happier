@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { ProjectPrepareInputV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
-import { ProjectSetupReviewV1Schema } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
-import { MachinePoolViewV1Schema } from '@happier-dev/protocol/machines/pools';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createProjectSetupReviewFixture } from '@/dev/testkit/fixtures/projectSetupReview';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 installSessionSubagentCommonModuleMocks({
@@ -14,6 +16,8 @@ installSessionSubagentCommonModuleMocks({
     ),
   text: () => vi.importActual<typeof import('@/text')>('@/text'),
 });
+const harness = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(harness);
 const {
   ProjectCommandApprovalFacts,
   describeProjectCommandApprovalDecisions,
@@ -22,12 +26,16 @@ const {
   readProjectServiceEffectApproval,
 } = await import('./ProjectCommandApprovalFacts');
 const { getStorage } = await import('@/sync/domains/state/storage');
-const originalMachinePools = getStorage().getState().machinePoolListByServerId;
-
-afterEach(() => {
+beforeEach(async () => {
   standardCleanup();
-  getStorage().setState({ machinePoolListByServerId: originalMachinePools });
+  await harness.reset();
+  workspace.serverId = await harness.addHome({ name: 'Command Home', serverUrl: 'https://project-facts.test', accountId: 'reviewer' });
+  getStorage().getState().applyMachines([
+    createMachineFixture({ id: 'devbox', metadata: createMachineMetadataFixture({ displayName: 'Studio checkout' }) }),
+    createMachineFixture({ id: 'hz-build-1', metadata: createMachineMetadataFixture({ displayName: 'Build runner' }) }),
+  ], true, { sourceServerId: workspace.serverId });
 });
+afterEach(async () => { standardCleanup(); await harness.reset(); });
 
 const workspace = {
   serverId: 'home',
@@ -37,6 +45,47 @@ const workspace = {
 };
 
 describe('Project command approval facts', () => {
+  it('discloses the retained native Start effect as the parent Restart decision', async () => {
+    const start = { machineId: 'devbox', targetId: 'web', workspace,
+      declaration: { workspaceRefId: workspace.workspaceId, selection: { kind: 'manifest', name: 'web' } },
+      expectedEffectDigest: 'a'.repeat(64) };
+    const review = LocalServiceStartApprovalReviewV1Schema.parse({ request: start, target: workspace, reviewedEffectDigest: start.expectedEffectDigest,
+      setup: { required: false, project: { serverId: workspace.serverId, projectId: 'project' },
+        ...createProjectSetupReviewFixture([], 'b'.repeat(64)) },
+      reviewedEffect: { command: { source: { kind: 'command', command: 'serve replacement web' } } } });
+    const approval = { actionId: 'localServices.actions.restartManaged' as const,
+      actionArgs: { requestId: 'restart', action: 'restart_managed',
+        target: { kind: 'managed_service', machineId: 'devbox', managedServiceId: 'old' } },
+      preview: { hostReviewedContent: { serviceStartReview: review },
+        hostReviewedChildren: { children: [{ action: 'localServices.launcher.start', role: 'service.restart.start', input: start }] } } };
+    const presentation = readProjectCommandApproval(approval);
+    expect(presentation).toMatchObject({ kind: 'service', name: 'web', command: 'serve replacement web' });
+    if (!presentation) throw new Error('Missing parent Restart effect review');
+    expect(describeProjectCommandApprovalTitle(presentation, 'devbox')).toBe('Restart web?');
+    expect(describeProjectCommandApprovalDecisions(presentation)).toEqual({ approve: 'Restart', reject: 'Not now' });
+    const screen = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={presentation} testID="facts" />);
+    expect(screen.getTextContent()).toContain('serve replacement web');
+    expect(readProjectCommandApproval({ ...approval, preview: { ...approval.preview,
+      hostReviewedChildren: { children: [{ action: 'localServices.launcher.start', role: 'service.restart.start',
+        input: { ...start, targetId: 'other' } }] } } })).toBeNull();
+  });
+  it('discloses incoming setup in the same Move approval for an agent request', async () => {
+    const destination = { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } };
+    const address = { serverId: 'home', refId: 'checkout' };
+    const setupReview = createProjectSetupReviewFixture(['install on destination']);
+    const presentation = readProjectCommandApproval({ actionId: 'projects.service.relocate', actionArgs: {
+      workspace: address, sourceMachineId: 'devbox', serviceName: 'web', requestId: 'move',
+      currentTarget: { kind: 'managed_service', managedServiceId: 'old', machineId: 'incumbent' },
+      destination, selectedTarget: { machineId: 'worker' }, setupReview,
+      desiredPlacement: { workspace: address, serviceName: 'web', expectedRevision: 'absent', expected: { kind: 'absent' }, value: { runsOn: destination, unavailable: 'fail' } },
+    } });
+    expect(presentation).toMatchObject({ kind: 'service', setupReview, destination: { kind: 'machine', machineId: 'worker' } });
+    if (!presentation) throw new Error('Missing Move review');
+    expect(describeProjectCommandApprovalDecisions(presentation).approve).toBe('Move service');
+    const screen = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={presentation} testID="facts" />);
+    expect(screen.getTextContent()).toContain('install on destination');
+    await screen.unmount();
+  });
   it('renders the native declared Service review with its exact target and setup before approval', async () => {
     const request = { machineId: 'worker', targetId: 'web', workspace,
       declaration: { workspaceRefId: workspace.workspaceId, selection: { kind: 'manifest', name: 'web' } },
@@ -45,7 +94,7 @@ describe('Project command approval facts', () => {
     const review = { request, target, reviewedEffectDigest: 'a'.repeat(64),
       reviewedEffect: { command: { source: { kind: 'command', command: 'serve web' } } },
       setup: { required: true, project: { serverId: workspace.serverId, projectId: 'project' },
-        reviewedEffectDigest: 'b'.repeat(64), reviewedEffect: { commands: [{ kind: 'command', command: 'install dependencies' }] } } };
+        ...createProjectSetupReviewFixture(['install dependencies'], 'b'.repeat(64)) } };
     const presentation = readProjectCommandApproval({ actionId: 'localServices.launcher.start', actionArgs: request,
       preview: { serviceStartReview: review } });
     expect(presentation).toMatchObject({ kind: 'service', destination: { kind: 'machine', machineId: 'worker' }, workspace: target });
@@ -54,10 +103,11 @@ describe('Project command approval facts', () => {
     expect(presentation).toMatchObject({ name: 'web' });
     expect(describeProjectCommandApprovalTitle(presentation, 'devbox', 'worker box')).toBe('Start web on worker box?');
     expect(describeProjectCommandApprovalDecisions(presentation)).toEqual({ approve: 'Start', reject: 'Not now' });
-    const screen = await renderScreen(<ProjectCommandApprovalFacts presentation={presentation} testID="facts" />);
+    const screen = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={presentation} testID="facts" />);
     expect(screen.getTextContent()).toContain('serve web');
     expect(screen.getTextContent()).toContain('install dependencies');
-    expect(screen.findHostByTestId('facts.checkout')?.props.children).toBe(target.rootPath);
+    expect(screen.getTextContent()).toContain(target.rootPath);
+    expect(screen.findByTestId('facts.rows.row:files')).not.toBeNull();
     expect(readProjectCommandApproval({ actionId: 'localServices.launcher.start', actionArgs: { ...request, machineId: 'other' },
       preview: { serviceStartReview: review } })).toBeNull();
     const local = { ...request, machineId: workspace.machineId, choice: { kind: 'primary' } };
@@ -65,6 +115,23 @@ describe('Project command approval facts', () => {
       preview: { serviceStartReview: { ...review, request: local, target: workspace } } }))
       .toMatchObject({ destination: { kind: 'primary' } });
   });
+  it('says nothing about files for a Service that starts where its checkout is, and keeps the copy a worker needs', async () => {
+    const request = { machineId: 'devbox', targetId: 'web', workspace,
+      declaration: { workspaceRefId: workspace.workspaceId, selection: { kind: 'manifest', name: 'web' } },
+      choice: { kind: 'primary' } };
+    const review = { request, target: workspace, reviewedEffectDigest: 'a'.repeat(64),
+      reviewedEffect: { command: { source: { kind: 'command', command: 'serve web' } } },
+      setup: { required: true, project: { serverId: workspace.serverId, projectId: 'project' },
+        ...createProjectSetupReviewFixture(['install dependencies'], 'b'.repeat(64)) } };
+    const presentation = readProjectCommandApproval({ actionId: 'localServices.launcher.start', actionArgs: request,
+      preview: { serviceStartReview: review } });
+    if (!presentation) throw new Error('Missing Service review');
+    const here = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={presentation} testID="facts" />);
+    expect(here.findByTestId('facts.rows.row:checkout')).not.toBeNull();
+    expect(here.findByTestId('facts.rows.row:files')).toBeNull();
+    await here.unmount();
+  });
+
   it.each(['projects.script.run', 'projects.prepare'] as const)('renders distinct checkout identities for %s on the same Machine', async actionId => {
     const read = (selected: typeof workspace) => readProjectCommandApproval({ actionId,
       actionArgs: actionId === 'projects.prepare' ? { workspace: selected, phase: 'setup' }
@@ -78,28 +145,27 @@ describe('Project command approval facts', () => {
     for (const selected of [workspace, other]) {
       const presentation = read(selected);
       if (!presentation) throw new Error('Expected a valid Project approval');
-      const screen = await renderScreen(<ProjectCommandApprovalFacts presentation={presentation} testID="facts" />);
-      expect(screen.findHostByTestId('facts.checkout')?.props.children).toBe(selected.rootPath);
+      const screen = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={presentation} testID="facts" />);
+      expect(screen.getTextContent()).toContain(selected.rootPath);
       await screen.unmount();
     }
   });
 
   it('names the requested pool from its current Home-scoped definition', async () => {
     const poolId = '11111111-1111-4111-8111-111111111111';
-    const pool = MachinePoolViewV1Schema.parse({
-      pool: { id: poolId, name: 'Build workers', description: null, revision: 1,
-        createdAt: 1, updatedAt: 1, members: [] },
+    harness.answer(workspace.serverId, 'POST /v1/machines/pools/get', { body: {
+      pool: { id: poolId, name: { kind: 'available', label: { content: { t: 'plain', v: 'Build workers' }, recipientEnvelope: null } },
+        description: null, revision: 1, createdAt: 1, updatedAt: 1, members: [] },
       availability: { state: 'known', connectedCount: 0, enabledCount: 0 },
-    });
-    getStorage().setState({ machinePoolListByServerId: { home: [pool] } });
+    } });
     const presentation = readProjectCommandApproval({
       actionId: 'projects.compute.exec',
       actionArgs: { workspace, executable: 'tool', argv: [], cwd: workspace.rootPath,
         choice: { kind: 'workers', destination: { kind: 'pool', poolId, selection: 'automatic' } } },
     });
     if (!presentation) throw new Error('Expected the pool request to parse');
-    const screen = await renderScreen(<ProjectCommandApprovalFacts presentation={presentation} testID="facts" />);
-    expect(screen.getTextContent()).toContain('Build workers');
+    const screen = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={presentation} testID="facts" />);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Build workers'));
     expect(screen.getTextContent()).not.toContain(poolId);
   });
 
@@ -115,9 +181,9 @@ describe('Project command approval facts', () => {
     expect(readProjectServiceEffectApproval({ serverId: 'home', sourceMachineId: 'devbox',
       reviewedEffect: { command: { executable, args: argv } },
     })).toMatchObject({ kind: 'service', command: expected });
-    const screen = await renderScreen(<ProjectCommandApprovalFacts presentation={presentation!} testID="facts" />);
+    const screen = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={presentation!} testID="facts" />);
     expect(screen.getTextContent()).toContain(`$ ${expected}`);
-    expect(screen.findHostByTestId('facts.checkout')?.props.children).toBe(workspace.rootPath);
+    expect(screen.getTextContent()).toContain(workspace.rootPath);
     await screen.unmount();
   });
 
@@ -140,7 +206,7 @@ describe('Project command approval facts', () => {
       'Run this command on a worker?',
     );
     const screen = await renderScreen(
-      <ProjectCommandApprovalFacts
+      <ProjectCommandApprovalFacts anatomy="page"
         presentation={presentation!}
         testID="facts"
       />,
@@ -148,9 +214,9 @@ describe('Project command approval facts', () => {
     expect(screen.getTextContent()).toContain(
       '$ yarn vitest run sync.test.ts --repeat 20',
     );
-    expect(screen.getTextContent()).toContain('hz-build-1');
+    expect(screen.getTextContent()).toContain('Build runner');
     expect(screen.getTextContent()).toContain(
-      'A fresh copy of devbox’s checkout. Nothing copies back.',
+      'A fresh copy of Studio checkout’s checkout. Nothing copies back.',
     );
     expect(screen.getTextContent()).toContain(
       'Allowed by Workers › Allow explicit ad-hoc commands',
@@ -202,27 +268,24 @@ describe('Project command approval facts', () => {
   });
 
   it('carries the canonical target review into setup facts only for the approved effect basis', () => {
-    const setupReview = ProjectSetupReviewV1Schema.parse({ reviewedEffectDigest: 'reviewed', reviewedEffect: {
-      commands: [{ kind: 'command', command: 'echo setup', cwd: '.', os: 'linux' }],
-      configEnvironment: { MODE: 'development' },
-    } });
-    const actionArgs = ProjectPrepareInputV1Schema.parse({ workspace, phase: 'setup', expectedEffectDigest: 'reviewed', consentScope: 'thisTime' });
+    const setupReview = createProjectSetupReviewFixture(['echo setup'], undefined, { MODE: 'development' });
+    const actionArgs = ProjectPrepareInputV1Schema.parse({
+      workspace, phase: 'setup', expectedEffectDigest: setupReview.reviewedEffectDigest, consentScope: 'thisTime',
+    });
     const input = { actionId: 'projects.prepare' as const, actionArgs, preview: { setupReview } };
     expect(readProjectCommandApproval(input)).toMatchObject({ kind: 'setup', setupReview });
     expect(readProjectCommandApproval({ ...input, actionArgs: { ...actionArgs, expectedEffectDigest: 'stale' } }))
       .toMatchObject({ kind: 'setup', setupReview: null });
   });
   it('discloses the remembered consent only when the agent asked for Until it changes', async () => {
-    const setupReview = ProjectSetupReviewV1Schema.parse({ reviewedEffectDigest: 'reviewed', reviewedEffect: {
-      commands: [{ kind: 'command', command: 'mise install', cwd: '.', os: 'linux' }],
-    } });
+    const setupReview = createProjectSetupReviewFixture(['mise install']);
     const read = (consentScope?: 'thisTime' | 'untilChanged') => readProjectCommandApproval({ actionId: 'projects.prepare',
-      actionArgs: ProjectPrepareInputV1Schema.parse({ workspace, phase: 'setup', expectedEffectDigest: 'reviewed',
+      actionArgs: ProjectPrepareInputV1Schema.parse({ workspace, phase: 'setup', expectedEffectDigest: setupReview.reviewedEffectDigest,
         ...(consentScope ? { consentScope } : {}), ...(consentScope === 'untilChanged' ? { heldOperationId: 'operation-1' } : {}) }),
       preview: { setupReview } })!;
 
     const remembered = read('untilChanged');
-    const withDisclosure = await renderScreen(<ProjectCommandApprovalFacts presentation={remembered} testID="facts" />);
+    const withDisclosure = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={remembered} testID="facts" />);
     expect(withDisclosure.findByTestId('facts.rememberedConsent')).not.toBeNull();
     // The same reviewed steps and Where/Files/As stay beside the disclosure; there is no second card.
     expect(withDisclosure.getTextContent()).toContain('mise install');
@@ -235,22 +298,17 @@ describe('Project command approval facts', () => {
     expect(describeProjectCommandApprovalTitle(read('thisTime'), 'devbox')).toBe('Run setup on devbox?');
 
     for (const ordinary of [read('thisTime'), read()]) {
-      const screen = await renderScreen(<ProjectCommandApprovalFacts presentation={ordinary} testID="facts" />);
+      const screen = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={ordinary} testID="facts" />);
       expect(screen.findByTestId('facts.rememberedConsent')).toBeNull();
       await screen.unmount();
       expect(describeProjectCommandApprovalDecisions(ordinary)).toEqual({ approve: 'Run setup', reject: 'Not now' });
     }
   });
   it('renders the reviewed setup steps with Where, Files and As, and says plainly when the steps could not be read', async () => {
-    const setupReview = ProjectSetupReviewV1Schema.parse({ reviewedEffectDigest: 'reviewed', reviewedEffect: {
-      commands: [
-        { kind: 'command', command: 'mise install', cwd: '.', os: 'linux' },
-        { kind: 'command', command: 'yarn install --immutable', cwd: '.', os: 'linux' },
-      ],
-    } });
+    const setupReview = createProjectSetupReviewFixture(['mise install', 'yarn install --immutable']);
     const actionArgs = ProjectPrepareInputV1Schema.parse({ workspace, phase: 'setup' });
     const reviewed = readProjectCommandApproval({ actionId: 'projects.prepare', actionArgs, preview: { setupReview } });
-    const withSteps = await renderScreen(<ProjectCommandApprovalFacts presentation={reviewed!} testID="facts" />);
+    const withSteps = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={reviewed!} testID="facts" />);
     expect(withSteps.getTextContent()).toContain('mise install');
     expect(withSteps.getTextContent()).toContain('yarn install --immutable');
     expect(withSteps.getTextContent()).toContain('This checkout, as it is now.');
@@ -258,7 +316,7 @@ describe('Project command approval facts', () => {
     await withSteps.unmount();
 
     const unread = readProjectCommandApproval({ actionId: 'projects.prepare', actionArgs });
-    const withoutSteps = await renderScreen(<ProjectCommandApprovalFacts presentation={unread!} testID="facts" />);
+    const withoutSteps = await renderScreen(<ProjectCommandApprovalFacts anatomy="page" presentation={unread!} testID="facts" />);
     expect(withoutSteps.findByTestId('facts.stepsUnavailable')).not.toBeNull();
     expect(withoutSteps.getTextContent()).not.toContain('mise install');
     expect(withoutSteps.getTextContent()).toContain('This checkout, as it is now.');

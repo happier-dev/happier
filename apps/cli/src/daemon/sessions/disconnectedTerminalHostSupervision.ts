@@ -1,6 +1,5 @@
 import type { TerminalHostAdapter, TerminalHostHandle } from '@happier-dev/agents';
 
-import type { Metadata } from '@/api/types';
 import { probeTerminalHostForRecovery } from '@/integrations/terminal/host/recoveryLiveness';
 import {
   readTerminalHostAttachmentInfo as readDefaultTerminalHostAttachmentInfo,
@@ -13,15 +12,20 @@ import { executeTerminalHostDisposition } from '@/terminal/attachment/terminalHo
 import { readTerminalClientProcessState } from '@/terminal/host/terminalClientCustody';
 import { logger } from '@/ui/logger';
 import type { TerminalMode } from '@/terminal/runtime/terminalConfig';
+import { resolveTerminalHostRealizedMode } from '@/terminal/runtime/terminalMetadata';
 
 import { removeSessionMarker as removeDefaultSessionMarker } from '../sessionRegistry';
 import type { SessionRunnerServiceabilityProbe } from './isSessionRunnerActive';
 import type { ExactTerminalControlServiceabilityRetirement } from './retireTerminalControlServiceability';
 import type { TrackedSession } from '../types';
+import { probeAdoptableSessionHolder, type SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
+import type { HeldAgentOwner } from '@/daemon/processSupervision/sparedHeldAgents';
+import type { SessionTrackingKey } from './sessionTrackingKey';
 import { resolveTrackedSessionTerminalPresentation } from './resolveTrackedSessionTerminalPresentation';
 
 export type DisconnectedTerminalHostCandidate = Readonly<{
   sessionId: string;
+  trackingKey: SessionTrackingKey;
   pid: number;
   happyHomeDir: string;
   attachmentId: NonNullable<TerminalHostHandle['attachmentId']>;
@@ -30,6 +34,8 @@ export type DisconnectedTerminalHostCandidate = Readonly<{
   controlDescriptorAvailable?: boolean;
   spawnOptions?: TrackedSession['spawnOptions'];
   metadata?: TrackedSession['happySessionMetadataFromLocalWebhook'];
+  /** The Session holder's record of the primary Agent: a `pty` host's only liveness source. */
+  heldAgent?: SessionHeldAgentV1;
 }>;
 
 export type DisconnectedTerminalHostSupervisionResult =
@@ -83,6 +89,9 @@ export async function shouldRetainTrackedTerminalHostExitMarker(input: Readonly<
     || Boolean(terminal?.mode && terminal.mode !== 'plain');
 }
 
+const heldAgentOf = (tracked: TrackedSession): SessionHeldAgentV1 | undefined =>
+  tracked.heldAgentsV1?.find(agent => agent.role === 'primary');
+
 /** Final-exit owned-host selection; borrowed-shell release has its own disposition. */
 export async function resolveTrackedSessionTerminalHostExitCandidate(input: Readonly<{
   tracked: TrackedSession;
@@ -111,36 +120,43 @@ export async function resolveTrackedSessionTerminalHostExitCandidate(input: Read
     }
     return null;
   }
-  const terminalMode = resolveDisconnectedTerminalMode({
-    terminal, hostKind: attachmentInfo.handle.kind, attachmentId: attachmentInfo.attachmentId,
+  const terminalMode = resolveTerminalHostRealizedMode({
+    terminal: tracked.happySessionMetadataFromLocalWebhook?.terminal, launchedTerminal: tracked.hostedTerminal,
+    hostKind: attachmentInfo.handle.kind, attachmentId: attachmentInfo.attachmentId,
   });
   if (!terminalMode) throw new Error('terminal_host_mode_unresolved_after_runner_exit');
-  return { sessionId, pid: input.pid, happyHomeDir: input.happyHomeDir,
+  return { sessionId, trackingKey: tracked.trackingKey, pid: input.pid, happyHomeDir: input.happyHomeDir,
     attachmentId: attachmentInfo.attachmentId, handle: attachmentInfo.handle, terminalMode,
     ...(tracked.spawnOptions ? { spawnOptions: tracked.spawnOptions } : {}),
     ...(tracked.happySessionMetadataFromLocalWebhook ? { metadata: tracked.happySessionMetadataFromLocalWebhook } : {}),
+    ...(heldAgentOf(tracked) ? { heldAgent: heldAgentOf(tracked)! } : {}),
     ...(tracked.publishedTerminalControlServiceabilityAttachmentId === attachmentInfo.attachmentId
       ? { controlDescriptorAvailable: true } : {}),
   };
 }
 
-/** Observe the optional frontend using the existing heartbeat, not Session lifetime. */
+/**
+ * Observe the optional frontend using the existing heartbeat, not Session lifetime.
+ * The heartbeat calls this only while the runner is alive, and a runner exit reaches the
+ * exit-candidate path (which probes serviceability), so a live host here needs no Session call:
+ * only a positively dead host is retired.
+ */
 export async function superviseTrackedOptionalTerminalPresentation(input: Readonly<{
   tracked: TrackedSession;
   isCurrent: () => boolean;
   happyHomeDir: string;
+  readAttachment: (sessionId: string) => Promise<TerminalHostAttachmentInfo | null>;
   loadTerminalHostAdapters: () => Promise<TerminalHostAdapters>;
-  probeSessionServiceability: NonNullable<Parameters<typeof superviseDisconnectedTerminalHostCandidate>[0]['probeSessionServiceability']>;
   retireExactTerminalControlServiceability: NonNullable<Parameters<typeof superviseDisconnectedTerminalHostCandidate>[0]['retireExactTerminalControlServiceability']>;
 }>): Promise<void> {
   const sessionId = input.tracked.happySessionId;
   if (!sessionId || !input.isCurrent()) return;
-  const attachment = await readDefaultTerminalHostAttachmentInfo({ happyHomeDir: input.happyHomeDir, sessionId });
+  const attachment = await input.readAttachment(sessionId);
   if (!input.isCurrent()) return;
   if (attachment?.version === 3 && attachment.nativeClientProcess) {
     if (await readTerminalClientProcessState(attachment.nativeClientProcess) !== 'dead' || !input.isCurrent()) return;
-    const terminalMode = resolveDisconnectedTerminalMode({
-      terminal: input.tracked.happySessionMetadataFromLocalWebhook?.terminal ?? input.tracked.hostedTerminal,
+    const terminalMode = resolveTerminalHostRealizedMode({
+      terminal: input.tracked.happySessionMetadataFromLocalWebhook?.terminal, launchedTerminal: input.tracked.hostedTerminal,
       hostKind: attachment.handle.kind, attachmentId: attachment.attachmentId,
     });
     if (!terminalMode) return;
@@ -163,8 +179,8 @@ export async function superviseTrackedOptionalTerminalPresentation(input: Readon
     || !input.isCurrent()) return;
   const adapters = await input.loadTerminalHostAdapters();
   if (!input.isCurrent()) return;
-  await superviseDisconnectedTerminalHostCandidate({
-    candidate: { sessionId, pid: input.tracked.pid, happyHomeDir: input.happyHomeDir,
+  await probeDisconnectedTerminalHostCandidate({
+    candidate: { sessionId, trackingKey: input.tracked.trackingKey, pid: input.tracked.pid, happyHomeDir: input.happyHomeDir,
       attachmentId: attachment.attachmentId, handle: attachment.handle,
       ...(input.tracked.spawnOptions ? { spawnOptions: input.tracked.spawnOptions } : {}),
       ...(input.tracked.happySessionMetadataFromLocalWebhook
@@ -173,34 +189,40 @@ export async function superviseTrackedOptionalTerminalPresentation(input: Readon
     terminalHostAdapters: adapters,
     isCurrent: input.isCurrent,
     removeSessionMarker: async () => {},
-    probeSessionServiceability: input.probeSessionServiceability,
     retireExactTerminalControlServiceability: async (fact) => {
       if (!input.isCurrent()) throw new Error('Optional terminal presentation owner changed');
       return await input.retireExactTerminalControlServiceability(fact);
     },
-  });
+  }, attachment);
 }
 
-export function resolveDisconnectedTerminalMode(input: Readonly<{
-  terminal: Metadata['terminal'] | undefined;
-  hostKind: DisconnectedTerminalHostCandidate['handle']['kind'];
-  attachmentId: string;
-}>): TerminalMode | null {
-  if (input.hostKind === 'tmux' || input.hostKind === 'zellij' || input.hostKind === 'herdr') return input.hostKind;
-  const evidenceAttachmentId = input.terminal?.controlServiceabilityV1?.attachmentId;
-  if (typeof evidenceAttachmentId === 'string' && evidenceAttachmentId !== input.attachmentId) {
-    return null;
-  }
-  const mode = input.terminal?.mode;
-  return mode === 'windows_terminal' || mode === 'windows_console' ? mode : null;
+/**
+ * A `pty` host's Agent is held by its Session holder, outside every runner and this daemon, so
+ * only the holder's record proves it alive or dead. The PTY adapter of a process that never owned
+ * the terminal knows nothing; without a record the answer is inconclusive, never dead.
+ */
+async function probeHeldAgentForRecovery(
+  candidate: DisconnectedTerminalHostCandidate,
+  isAlive: HeldAgentLivenessProbe,
+): Promise<Readonly<{ status: 'alive' | 'dead' | 'inconclusive' }>> {
+  const held = candidate.heldAgent;
+  if (!held) return { status: 'inconclusive' };
+  const owner = { happySessionId: candidate.sessionId, ...(candidate.spawnOptions ? { spawnOptions: candidate.spawnOptions } : {}) };
+  return { status: await isAlive(owner, held) ? 'alive' : 'dead' };
 }
 
-export async function superviseDisconnectedTerminalHostCandidate(input: Readonly<{
+/** The held-Agent liveness owner (`createSparedHeldAgentCustody().isHeldAgentAlive`, placement-aware). */
+export type HeldAgentLivenessProbe = (owner: HeldAgentOwner, held: SessionHeldAgentV1) => Promise<boolean>;
+
+/** Without the custody's placement-aware owner, a local Session's holder answers for its Agent. */
+const probeLocalHeldAgent: HeldAgentLivenessProbe = async (_owner, held) => await probeAdoptableSessionHolder(held);
+
+type DisconnectedTerminalHostSupervisionInput = Readonly<{
   candidate: DisconnectedTerminalHostCandidate;
   terminalHostAdapters: TerminalHostAdapters;
   readTerminalAttachmentInfo?: (input: Readonly<{ happyHomeDir: string; sessionId: string }>) => Promise<TerminalHostAttachmentInfo | null>;
   removeTerminalAttachmentInfo?: typeof removeDefaultTerminalHostAttachmentInfo;
-  removeSessionMarker?: (pid: number) => Promise<void>;
+  removeSessionMarker?: (trackingKey: SessionTrackingKey) => Promise<void>;
   isCurrent?: () => boolean;
   probeSessionServiceability?: (sessionId: string) => Promise<SessionRunnerServiceabilityProbe>;
   retireExactTerminalControlServiceability?: (input: Readonly<{
@@ -209,9 +231,18 @@ export async function superviseDisconnectedTerminalHostCandidate(input: Readonly
     attachmentInfo: ExactTerminalHostAttachmentInfo;
     terminalMode: TerminalMode;
   }>) => Promise<ExactTerminalControlServiceabilityRetirement | void>;
-}>): Promise<DisconnectedTerminalHostSupervisionResult> {
+  isHeldAgentAlive?: HeldAgentLivenessProbe;
+}>;
+
+export function superviseDisconnectedTerminalHostCandidate(input: DisconnectedTerminalHostSupervisionInput): Promise<DisconnectedTerminalHostSupervisionResult> {
+  return probeDisconnectedTerminalHostCandidate(input);
+}
+
+async function probeDisconnectedTerminalHostCandidate(input: DisconnectedTerminalHostSupervisionInput,
+  observedOptionalAttachment?: Extract<TerminalHostAttachmentInfo, { version: 2 }>,
+): Promise<DisconnectedTerminalHostSupervisionResult> {
   const readAttachment = input.readTerminalAttachmentInfo ?? readDefaultTerminalHostAttachmentInfo;
-  const current = await readAttachment({
+  const current = observedOptionalAttachment ?? await readAttachment({
     happyHomeDir: input.candidate.happyHomeDir,
     sessionId: input.candidate.sessionId,
   });
@@ -226,12 +257,17 @@ export async function superviseDisconnectedTerminalHostCandidate(input: Readonly
   const adapter = input.terminalHostAdapters[current.handle.kind];
   if (!adapter) return { state: 'unknown', reason: 'adapter_unavailable' };
 
-  const probe = await probeTerminalHostForRecovery({ adapter, handle: current.handle });
+  const probe = current.handle.kind === 'pty'
+    ? await probeHeldAgentForRecovery(input.candidate, input.isHeldAgentAlive ?? probeLocalHeldAgent)
+    : await probeTerminalHostForRecovery({ adapter, handle: current.handle });
   if (input.isCurrent?.() === false) return { state: 'unknown', reason: 'attachment_changed' };
   let destroyOptionalClient = false;
   if (probe.status === 'alive') {
+    // The healthy runner already classified this same-pass observation. Only a
+    // destructive disposition below needs a fresh exact descriptor.
+    if (observedOptionalAttachment) return { state: 'servable' };
     const optionalPresentation = (await resolveTrackedSessionTerminalPresentation({
-      pid: input.candidate.pid, startedBy: 'daemon', happySessionId: input.candidate.sessionId,
+      trackingKey: input.candidate.trackingKey, pid: input.candidate.pid, startedBy: 'daemon', happySessionId: input.candidate.sessionId,
       spawnOptions: input.candidate.spawnOptions,
       happySessionMetadataFromLocalWebhook: input.candidate.metadata,
     }, current.handle.kind))?.kind === 'provider_attach';
@@ -253,7 +289,7 @@ export async function superviseDisconnectedTerminalHostCandidate(input: Readonly
   }
   if (probe.status === 'inconclusive') return { state: 'unknown', reason: 'probe_inconclusive' };
 
-  const terminalMode = current.handle.kind === 'windows_console'
+  const terminalMode = current.handle.kind === 'pty'
     ? input.candidate.terminalMode
     : current.handle.kind;
   if (!terminalMode) return { state: 'unknown', reason: 'retirement_failed' };
@@ -294,6 +330,6 @@ export async function superviseDisconnectedTerminalHostCandidate(input: Readonly
   if (disposition.status !== 'retired' && (disposition.status !== 'destroyed' || disposition.descriptorRetained)) {
     return { state: 'unknown', reason: 'retirement_failed' };
   }
-  await (input.removeSessionMarker ?? removeDefaultSessionMarker)(input.candidate.pid);
+  await (input.removeSessionMarker ?? removeDefaultSessionMarker)(input.candidate.trackingKey);
   return { state: 'stopped' };
 }

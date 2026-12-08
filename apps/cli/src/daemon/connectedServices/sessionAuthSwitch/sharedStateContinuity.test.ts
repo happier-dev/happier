@@ -1,8 +1,10 @@
+import * as pending from '@/api/session/pendingQueueV2Transport';
+import { observeTransitionTargetSpawn, resolveFailedFirstLaunchAccountSwitch, runFirstTransitionLaunch } from '@/session/agentTransition/failedFirstLaunch';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -17,7 +19,7 @@ describe('resolveSharedStateRequiredSwitchContinuity', () => {
   beforeAll(async () => {
     runtime = await createAdmittedPluginRuntimeFixture({
       controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.pi', 'happier.agent.opencode'] },
+      runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.claude', 'happier.agent.pi', 'happier.agent.opencode'] },
     });
   });
 
@@ -31,6 +33,89 @@ describe('resolveSharedStateRequiredSwitchContinuity', () => {
       await rm(dir, { recursive: true, force: true });
     }));
     tempDirs.length = 0;
+  });
+
+  it.each([
+    { agentId: 'codex', serviceId: 'happier.agent.codex/openai-codex' },
+    { agentId: 'claude', serviceId: 'happier.agent.claude/claude-subscription' },
+  ])('retains the missing $agentId resume input cause before provider reachability can run', async ({ agentId, serviceId }) => {
+    await expect(resolveSharedStateRequiredSwitchContinuity({
+      agentId,
+      accountSettings: accountSettingsParse({
+        connectedServicesProviderStateSharingSettingsV1: {
+          v: 1, defaults: { configMode: 'linked', stateMode: 'shared' }, byAgentId: {},
+        },
+      }),
+      serviceId,
+      targetMaterializedRoot: '/tmp/materialized',
+      materializationIdentity: { v: 1, id: 'csm_1' },
+      vendorResumeId: null,
+    })).resolves.toMatchObject({
+      mode: 'unsupported', errorCode: 'provider_session_state_unavailable_for_resume',
+      diagnostics: {
+        vendorResumeId: null,
+        reachabilityMissReason: 'resume_reachability_inputs_missing',
+      },
+    });
+  });
+
+  it('only admits the original refused launch while its handoff and queued input stay current', async () => {
+    const attempt = { sessionId: 'first-launch', agentId: 'claude', localId: 'original-input', metadataVersion: 4, pendingVersion: 2 };
+    const current = { ...attempt, token: 'test-token', active: false };
+    const pendingEligibility = vi.spyOn(pending, 'readPendingQueueV2ActivationEligibilityFromServer');
+    try {
+      pendingEligibility.mockResolvedValue('eligible');
+      await runFirstTransitionLaunch(attempt, async nonce => {
+        const launch = observeTransitionTargetSpawn(attempt.sessionId, nonce);
+        launch?.credentialRefused();
+        launch?.finish();
+      });
+      const input = {
+        agentId: 'claude' as const,
+        accountSettings: accountSettingsParse({
+          connectedServicesProviderStateSharingSettingsV1: {
+            v: 1,
+            defaults: { configMode: 'linked', stateMode: 'shared' },
+          },
+        }),
+      };
+      await expect(resolveSharedStateRequiredSwitchContinuity({
+        ...input,
+        failedFirstLaunch: await resolveFailedFirstLaunchAccountSwitch(current),
+      })).resolves.toMatchObject({ mode: 'restart_rematerialize' });
+      expect(pendingEligibility).toHaveBeenLastCalledWith({
+        token: 'test-token', sessionId: 'first-launch', requestId: 'original-input',
+      });
+      expect(await resolveFailedFirstLaunchAccountSwitch({ ...current, metadataVersion: 5 })).toBeUndefined();
+      expect(await resolveFailedFirstLaunchAccountSwitch({ ...current, active: true })).toBeUndefined();
+      expect(await resolveFailedFirstLaunchAccountSwitch({ ...current, pendingVersion: 3 })).toBeUndefined();
+      pendingEligibility.mockResolvedValue('missing');
+      expect(await resolveFailedFirstLaunchAccountSwitch(current)).toBeUndefined();
+      pendingEligibility.mockResolvedValue('eligible');
+      observeTransitionTargetSpawn(attempt.sessionId, 'later-attempt');
+      expect(await resolveFailedFirstLaunchAccountSwitch(current)).toBeUndefined();
+    } finally {
+      pendingEligibility.mockRestore();
+    }
+  });
+
+  it.each([
+    { candidatePersistedSessionFile: '/tmp/project/session.jsonl' },
+    { vendorResumeId: 'existing-conversation' },
+  ])('requires continuity proof with existing native evidence %j', async (nativeEvidence) => {
+    await expect(resolveSharedStateRequiredSwitchContinuity({
+      agentId: 'claude',
+      accountSettings: accountSettingsParse({
+        connectedServicesProviderStateSharingSettingsV1: {
+          v: 1, defaults: { configMode: 'linked', stateMode: 'shared' },
+        },
+      }),
+      failedFirstLaunch: 'retry_original_transition',
+      ...nativeEvidence,
+    })).resolves.toMatchObject({
+      mode: 'unsupported',
+      errorCode: 'provider_session_state_unavailable_for_resume',
+    });
   });
 
   it('fails closed for Codex shared-state switches when resume reachability cannot be proven', async () => {

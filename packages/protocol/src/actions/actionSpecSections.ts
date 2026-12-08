@@ -1,22 +1,70 @@
 import type { ActionDiscoveryDefinitionV1 } from './actionDefinitionV1.js';
-import type { JsonSchemaObject } from './actionInputJsonSchema.js';
+import { forEachJsonSchemaChild, type JsonSchemaObject } from './actionInputJsonSchema.js';
+import { ACTION_IDS } from './actionIds.js';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from './actionSpecs.js';
+
+const ACTION_ID_SET = new Set<string>(ACTION_IDS);
+
+/**
+ * Named grammar belongs to sectioned discovery, not every tool advertisement.
+ * Keep inline fields and scalar choices; references to named sections advertise
+ * their value type. The executable parser and section reader remain unchanged.
+ */
+export function projectActionSchemaForToolAdvertisement(schema: JsonSchemaObject): JsonSchemaObject {
+  const document = JSON.parse(JSON.stringify(schema)) as JsonSchemaObject;
+  const guidance = 'Read the full Action schema and its named sections with action_spec_get (getActionSpec in Voice).';
+  let sectioned = false;
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const node = value as Record<string, unknown>;
+    const ref = node.$ref;
+    if (typeof ref === 'string' && /^#\/(?:definitions|\$defs)\//.test(ref)) {
+      let target: unknown = schema;
+      for (const part of ref.slice(2).split('/')) {
+        const key = part.replace(/~1/g, '/').replace(/~0/g, '~');
+        target = target && typeof target === 'object' && Object.hasOwn(target, key)
+          ? Reflect.get(target, key) : undefined;
+      }
+      if (target && typeof target === 'object' && !Array.isArray(target)) {
+        const type = Reflect.get(target, 'type');
+        delete node.$ref;
+        // Scalar constraints are useful inline choices, rather than nested grammar.
+        if (typeof type === 'string' && type !== 'object' && type !== 'array') {
+          Object.assign(node, { ...target, ...node });
+        }
+        if (type !== undefined && node.type === undefined) node.type = type;
+        if (type === 'array' && node.items === undefined) node.items = {};
+        sectioned = true;
+      }
+    }
+    // A catalog identifier is discovered, rather than enumerated on every turn.
+    if (Array.isArray(node.enum) && node.enum.length === ACTION_ID_SET.size
+        && node.enum.every(id => typeof id === 'string' && ACTION_ID_SET.has(id))) {
+      delete node.enum;
+      node.type = 'string';
+      sectioned = true;
+    }
+    delete node.definitions;
+    delete node.$defs;
+    forEachJsonSchemaChild(node, visit);
+  };
+  visit(document);
+  return sectioned ? { ...document, description: [document.description, guidance].filter(Boolean).join(' ') } : document;
+}
 
 function escapePointer(value: string): string {
   return value.replace(/~/g, '~0').replace(/\//g, '~1');
 }
 
-function describeDefinition(body: unknown, name: string): string {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return `Shared grammar ${name}`;
+function describeDefinition(body: unknown): string {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'Shared grammar';
   const schema = body as JsonSchemaObject;
   if (typeof schema.description === 'string') return schema.description;
   if (typeof schema.title === 'string') return schema.title;
-  if (Array.isArray(schema.enum)) return `${name}: ${schema.enum.length} allowed values`;
-  const properties = schema.properties;
-  if (properties && typeof properties === 'object' && !Array.isArray(properties)) {
-    return `${name}: object fields ${Object.keys(properties).join(', ')}`;
-  }
-  return `${name}: ${typeof schema.type === 'string' ? schema.type : 'alternative shapes'}`;
+  if (Array.isArray(schema.enum)) return `${schema.enum.length} allowed values`;
+  // The path already names this section. Its fields belong to the retrievable
+  // grammar; repeating them here overflowed the complete LiveKit result packet.
+  return typeof schema.type === 'string' ? schema.type : 'alternative shapes';
 }
 
 function schemaSectionPathParts(path: string): string[] {
@@ -51,16 +99,21 @@ export function projectActionSpecSchemaSections(definition: ActionDiscoveryDefin
     if (!definitions || typeof definitions !== 'object' || Array.isArray(definitions)) return schema;
     for (const [name, body] of Object.entries(definitions)) {
       const path = `/${root}/definitions/${escapePointer(name)}`;
-      schemaSections.push({ path, description: describeDefinition(body, name) });
+      schemaSections.push({ path, description: describeDefinition(body) });
     }
     const { definitions: _definitions, ...rootSchema } = schema;
     return rootSchema;
   };
-  if (schemaPath !== undefined) return {
-    actionSpec: { ...definition, inputSchema: reference('/inputSchema'),
-      ...(definition.outputSchema ? { outputSchema: reference('/outputSchema') } : {}) },
-    schemaSection: { path: schemaPath, schema: project(readSchemaSection(definition, schemaPath), schemaPath.slice(1)) }, schemaSections,
-  };
+  if (schemaPath !== undefined) {
+    // Section fetches return one named grammar fragment; repeating completion
+    // terminal schemas on every section inflates wire packets and re-validation.
+    const { completion: _completion, ...sectionActionSpec } = definition;
+    return {
+      actionSpec: { ...sectionActionSpec, inputSchema: reference('/inputSchema'),
+        ...(definition.outputSchema ? { outputSchema: reference('/outputSchema') } : {}) },
+      schemaSection: { path: schemaPath, schema: project(readSchemaSection(definition, schemaPath), schemaPath.slice(1)) }, schemaSections,
+    };
+  }
   const actionSpec = { ...definition, inputSchema: project(definition.inputSchema, 'inputSchema'),
     ...(definition.outputSchema ? { outputSchema: project(definition.outputSchema, 'outputSchema') } : {}) };
   return { actionSpec, schemaSections };
@@ -70,11 +123,14 @@ export function projectActionSpecSchemaSections(definition: ActionDiscoveryDefin
 export async function readCompleteActionSpecV1(params: Readonly<{
   actionId: string;
   signal?: AbortSignal;
-  read: (input: Readonly<{ id: string; includeOutputSchema: true; schemaPath?: string }>) => Promise<unknown>;
+  /** An input-admission caller (a Session send) reads no output grammar; contract readers keep the default. */
+  includeOutputSchema?: boolean;
+  read: (input: Readonly<{ id: string; includeOutputSchema: boolean; schemaPath?: string }>) => Promise<unknown>;
 }>): Promise<ActionDiscoveryDefinitionV1> {
+  const includeOutputSchema = params.includeOutputSchema ?? true;
   const read = async (schemaPath?: string) => {
     params.signal?.throwIfAborted();
-    const result = await params.read({ id: params.actionId, includeOutputSchema: true,
+    const result = await params.read({ id: params.actionId, includeOutputSchema,
       ...(schemaPath !== undefined ? { schemaPath } : {}) });
     params.signal?.throwIfAborted();
     const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(result);
@@ -113,7 +169,9 @@ export async function readCompleteActionSpecV1(params: Readonly<{
   if (!root.actionSpec.outputSchema && outputSections.length) throw new Error('invalid_action_schema_section');
   const [inputSchema, outputSchema] = await Promise.all([
     restore(root.actionSpec.inputSchema, '/inputSchema', inputSections),
-    root.actionSpec.outputSchema ? restore(root.actionSpec.outputSchema, '/outputSchema', outputSections) : undefined,
+    includeOutputSchema && root.actionSpec.outputSchema
+      ? restore(root.actionSpec.outputSchema, '/outputSchema', outputSections) : undefined,
   ]);
-  return { ...root.actionSpec, inputSchema, ...(outputSchema ? { outputSchema } : {}) };
+  const { outputSchema: _advertisedOutput, ...definition } = root.actionSpec;
+  return { ...definition, inputSchema, ...(outputSchema ? { outputSchema } : {}) };
 }

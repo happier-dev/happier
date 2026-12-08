@@ -1,19 +1,55 @@
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES } from '../features/payload/capabilities/machineTunnelCapabilities.js';
+import { z } from '../zodRuntimePolicy.js';
+import { EXTERNAL_ACTION_RESULT_MAX_SERIALIZED_BYTES, EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2, SOCKET_HEARTBEAT_PACKET_MAX_BYTES } from '../actions/externalActionLimits.js';
+import { ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES } from '../crypto/accountScopedCipherEnvelope.js';
+import { stringifySerializedJsonValue } from '../crypto/serializedJsonValue.js';
+import { SESSION_DATA_KEY_NONCE_BYTES, SESSION_DATA_KEY_TAG_BYTES } from '../crypto/sessionDataKeyBundleV0.js';
+import { FilesystemEffectFailureDetailsV1Schema } from './filesystemFailure.js';
+import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 
-/** Matches the existing workspace corpus ceiling used by repository-tree/file-search consumers. */
-export const WORKSPACE_FILE_LIST_MAX_RESULTS = 5_000;
-/** Keeps one typed response inside the canonical server-routed Machine RPC raw-payload ceiling. */
-export const WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES = DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES;
+// Native root-namespace ACK: Engine.IO message (4), Socket.IO ACK (3), its
+// incrementing numeric id, and the JSON argument array. Socket.IO's Number
+// counter stops increasing at 2^53; the optional v1 RPC response carrier adds
+// {v:1,result:...}. Base64 contains no JSON-escaped characters.
+const workspaceReplySocketFramingBytes = `43${Number.MAX_SAFE_INTEGER + 1}${JSON.stringify([{ v: 1, result: '' }])}`.length;
+// The cipher serializes this authenticated v2 response through the canonical
+// serialized-value envelope; subtract only the placeholder response itself.
+const workspaceReplyEncryptedFramingBytes = new TextEncoder().encode(stringifySerializedJsonValue({
+  v: 2, k: 'res', c: '0'.repeat(32), r: null,
+})).byteLength - 'null'.length;
+const workspaceReplyCipherOverheadBytes = Math.max(
+  ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES,
+  1 + SESSION_DATA_KEY_NONCE_BYTES + SESSION_DATA_KEY_TAG_BYTES,
+);
+/**
+ * JSON UTF-8 budget for one reply packet after RPC, E2EE and base64 framing. The packet must fit
+ * the relay's buffer floor and finish uploading before its heartbeat drops the daemon's socket.
+ */
+const workspaceReplySocketBudgetBytes = Math.floor(
+  (Math.min(EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2, SOCKET_HEARTBEAT_PACKET_MAX_BYTES) - workspaceReplySocketFramingBytes) / 4,
+) * 3 - workspaceReplyCipherOverheadBytes - workspaceReplyEncryptedFramingBytes;
+/** The successful Action result envelope is the tighter carrier for this response. */
+export const WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES = Math.min(
+  workspaceReplySocketBudgetBytes,
+  EXTERNAL_ACTION_RESULT_MAX_SERIALIZED_BYTES,
+);
+export const WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES = WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES;
 export const WORKSPACE_FILE_LIST_MAX_QUERY_CODE_UNITS = 1_024;
 
 export const DaemonWorkspaceFileListRequestSchema = lazyZodSchema(() => z.strictObject({
   rootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(10_000)),
+  workspace: z.optional(ManagedWorkspaceAddressV2Schema),
   query: z.optional(z.string().check(maxCodeUnits(WORKSPACE_FILE_LIST_MAX_QUERY_CODE_UNITS))),
   includeHidden: z.optional(z.boolean()),
-  limit: z.optional(z.number().check(z.int(), z.positive(), z.maximum(WORKSPACE_FILE_LIST_MAX_RESULTS))),
+  limit: z.optional(z.number().check(z.int(), z.positive())),
+  /**
+   * `folder` matches folder names breadth-first and returns folder records (`name/`), empty folders
+   * included; the page ends after the shallowest level that matched. Otherwise filenames are listed.
+   */
+  resultType: z.optional(z.enum(['file', 'folder'])),
+  /** Levels below `rootPath` to search; `1` is its direct children. */
+  maxDepth: z.optional(z.number().check(z.int(), z.positive())),
   /** Remaining caller operation budget at dispatch; expiry returns an incomplete page. */
   budgetMs: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
 }));
@@ -26,12 +62,13 @@ export const DaemonWorkspaceFileListErrorCodeSchema = lazyZodSchema(() => z.enum
   'method_unavailable',
   'ripgrep_unavailable',
   'ripgrep_failed',
+  'filesystem_identity_custody_unavailable',
 ]));
 export type DaemonWorkspaceFileListErrorCode = z.infer<typeof DaemonWorkspaceFileListErrorCodeSchema>;
 
 const DaemonWorkspaceFileListSuccessSchema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
-  paths: z.array(z.string().check(z.minLength(1))).check(z.maxLength(WORKSPACE_FILE_LIST_MAX_RESULTS)),
+  paths: z.array(z.string().check(z.minLength(1))),
   truncated: z.boolean(),
 }).check(z.superRefine((value, context) => {
   if (new TextEncoder().encode(JSON.stringify(value)).byteLength > WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES) {
@@ -46,6 +83,7 @@ const DaemonWorkspaceFileListFailureSchema = lazyZodSchema(() => z.strictObject(
   ok: z.literal(false),
   errorCode: DaemonWorkspaceFileListErrorCodeSchema,
   exitCode: z.optional(z.number().check(z.int())),
+  details: z.optional(FilesystemEffectFailureDetailsV1Schema),
 }));
 
 export const DaemonWorkspaceFileListResponseSchema = lazyZodSchema(() => z.discriminatedUnion('ok', [
@@ -54,10 +92,11 @@ export const DaemonWorkspaceFileListResponseSchema = lazyZodSchema(() => z.discr
 ]));
 export type DaemonWorkspaceFileListResponse = z.infer<typeof DaemonWorkspaceFileListResponseSchema>;
 
-export const WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES = DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES;
+export const WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES = WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES;
 
 export const DaemonWorkspaceFileSearchRequestSchema = lazyZodSchema(() => z.strictObject({
   rootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(10_000)),
+  workspace: z.optional(ManagedWorkspaceAddressV2Schema),
   query: z.string().check(z.minLength(1)),
   matchCase: z.optional(z.boolean()),
   regex: z.optional(z.boolean()),
@@ -80,8 +119,12 @@ export const WorkspaceFileSearchFileV1Schema = lazyZodSchema(() => z.strictObjec
   matches: z.array(WorkspaceFileSearchMatchV1Schema),
 }));
 export const DaemonWorkspaceFileSearchErrorCodeSchema = lazyZodSchema(() => z.enum([
-  'invalid_pattern', 'root_not_allowed', 'root_not_found', 'ripgrep_unavailable', 'ripgrep_failed',
+  'invalid_pattern', 'root_not_allowed', 'root_not_found', 'ripgrep_unavailable', 'ripgrep_failed', 'filesystem_identity_custody_unavailable',
 ]));
+const WorkspaceFileSearchFailureSchema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(false), code: DaemonWorkspaceFileSearchErrorCodeSchema,
+  message: z.optional(z.string()), details: z.optional(FilesystemEffectFailureDetailsV1Schema),
+}));
 export const DaemonWorkspaceFileSearchResponseSchema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
@@ -89,7 +132,7 @@ export const DaemonWorkspaceFileSearchResponseSchema = lazyZodSchema(() => z.dis
     hasMore: z.boolean(),
     coverage: z.enum(['complete', 'partial']),
   }),
-  z.strictObject({ ok: z.literal(false), code: DaemonWorkspaceFileSearchErrorCodeSchema, message: z.optional(z.string()) }),
+  WorkspaceFileSearchFailureSchema,
 ]).check(z.superRefine((value, context) => {
   if (value.ok && new TextEncoder().encode(JSON.stringify(value)).byteLength > WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES) {
     context.addIssue({ code: "custom", message: 'Workspace content-search response exceeds the machine transport ceiling' });
@@ -128,6 +171,7 @@ export const WorkspaceFileReplaceCursorSchema = lazyZodSchema(() => z.strictObje
 export const DaemonWorkspaceFileReplacePreviewRequestSchema = lazyZodSchema(() => z.strictObject({
   ...WorkspaceFileReplaceMatcherSchema.shape,
   rootPath: z.string().check(z.trim(), z.minLength(1)),
+  workspace: z.optional(ManagedWorkspaceAddressV2Schema),
   includeHidden: z.optional(z.boolean()),
   contextLines: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(2))),
   cursor: z.optional(WorkspaceFileReplaceCursorSchema),
@@ -143,7 +187,7 @@ export const DaemonWorkspaceFileReplacePreviewResponseSchema = lazyZodSchema(() 
     hasMore: z.boolean(), coverage: z.enum(['complete', 'partial']),
     cursor: z.optional(WorkspaceFileReplaceCursorSchema),
   }),
-  z.strictObject({ ok: z.literal(false), code: DaemonWorkspaceFileSearchErrorCodeSchema, message: z.optional(z.string()) }),
+  WorkspaceFileSearchFailureSchema,
 ]).check(z.superRefine((value, context) => {
   if (value.ok && new TextEncoder().encode(JSON.stringify(value)).byteLength > WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES) {
     context.addIssue({ code: 'custom', message: 'Replace preview exceeds the machine transport ceiling' });
@@ -180,6 +224,7 @@ export const WorkspaceFileRestoreOperationSchema = lazyZodSchema(() => z.strictO
 }));
 export const DaemonWorkspaceFileReplaceApplyRequestSchema = lazyZodSchema(() => z.strictObject({
   rootPath: z.string().check(z.trim(), z.minLength(1)),
+  workspace: z.optional(ManagedWorkspaceAddressV2Schema),
   operation: z.discriminatedUnion('kind', [
     WorkspaceFileReplaceOperationSchema,
     WorkspaceFileRestoreOperationSchema,
@@ -191,9 +236,14 @@ export const DaemonWorkspaceFileReplaceApplyResponseSchema = lazyZodSchema(() =>
     path: z.string(), status: z.enum(['replaced', 'restored', 'changed', 'skipped', 'failed']),
     hash: z.optional(z.string()), matchCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     edits: z.optional(z.array(WorkspaceFileReplaceInverseEditSchema)), reason: z.optional(z.string()), renameTo: z.optional(z.string()),
-  })), cancelled: z.optional(z.array(z.string())) }),
-  z.strictObject({ ok: z.literal(false), code: z.enum(['invalid_request', 'invalid_pattern', 'root_not_allowed']) }),
-]));
+  })), cancelled: z.optional(z.array(z.string())), truncated: z.optional(z.boolean()) }),
+  z.strictObject({ ok: z.literal(false), code: z.enum(['invalid_request', 'invalid_pattern', 'root_not_allowed', 'filesystem_identity_custody_unavailable']),
+    details: z.optional(FilesystemEffectFailureDetailsV1Schema) }),
+]).check(z.superRefine((value, context) => {
+  if (value.ok && new TextEncoder().encode(JSON.stringify(value)).byteLength > WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES) {
+    context.addIssue({ code: 'custom', message: 'Replace receipt exceeds the machine transport ceiling' });
+  }
+})));
 export type DaemonWorkspaceFileReplacePreviewRequest = z.infer<typeof DaemonWorkspaceFileReplacePreviewRequestSchema>;
 export type DaemonWorkspaceFileReplacePreviewResponse = z.infer<typeof DaemonWorkspaceFileReplacePreviewResponseSchema>;
 export type DaemonWorkspaceFileReplaceApplyRequest = z.infer<typeof DaemonWorkspaceFileReplaceApplyRequestSchema>;

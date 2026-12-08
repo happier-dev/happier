@@ -4,7 +4,7 @@ import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessio
 
 /** Native prompts need a live runtime; host Action decisions retain their approval grant. */
 export function isTranscriptPendingRequestAnswerable(
-    session: Pick<Session, 'access' | 'active'>,
+    session: Pick<Session, 'access' | 'active' | 'historicalContentReadOnly'>,
     request: Readonly<{ kind: 'permission' | 'user_action'; source?: string }>,
 ): boolean {
     const interaction = deriveTranscriptInteractionFromSession(session);
@@ -49,9 +49,9 @@ export type TranscriptInteraction = Readonly<{
  * with the server as the authority.
  */
 export function isSessionWriteKnownDenied(
-    session: Readonly<{ access?: Session['access'] }> | null | undefined,
+    session: Readonly<Pick<Session, 'access' | 'historicalContentReadOnly'>> | null | undefined,
 ): boolean {
-    return session?.access?.capabilities.submitAgentInput === false;
+    return session?.historicalContentReadOnly === true || session?.access?.capabilities.submitAgentInput === false;
 }
 
 export function deriveTranscriptInteractionFromSession(
@@ -59,17 +59,23 @@ export function deriveTranscriptInteractionFromSession(
         access?: Session['access'];
         active?: boolean | null | undefined;
         presence?: 'online' | number | null | undefined;
+        historicalContentReadOnly?: Session['historicalContentReadOnly'];
     }>,
 ): TranscriptInteraction {
     // Treat `session.active` as the source of truth. When `active` is missing/unknown, be conservative
     // and treat the session as inactive for interaction surfaces like permission approvals.
     const isSessionActive = session.active === true;
 
-    return deriveTranscriptInteraction({
-        kind: 'session',
-        access: session.access,
-        isSessionActive,
-    });
+    const interaction = deriveTranscriptInteraction({ kind: 'session', access: session.access, isSessionActive });
+    if (!session.historicalContentReadOnly) return interaction;
+    return {
+        ...interaction,
+        canSendMessages: false,
+        canApprovePermissions: false,
+        canApproveActions: false,
+        canFork: false,
+        permissionDisabledReason: 'readOnly',
+    };
 }
 
 export function deriveTranscriptInteraction(

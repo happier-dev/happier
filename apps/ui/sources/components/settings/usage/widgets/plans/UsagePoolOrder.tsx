@@ -6,11 +6,13 @@ import {
   HappierPressable,
 } from '@happier-dev/plugin-ui/presentation';
 import { ConnectedServicePoolSelectionGetResponseV1Schema, type ConnectedServicePoolSelectionV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { ConnectedServiceAuthGroupStrategyV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
-import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { useAuth } from '@/auth/context/AuthContext';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { captureUiUsageQueryAccountContext, getUsageQueryResourceStore } from '@/sync/api/account/usageQueryResource';
+import { captureUiUsageQueryAccountContext, getUsageQueryResourceStore, isUsageQueryResourceAuthorityLost } from '@/sync/api/account/usageQueryResource';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -23,14 +25,16 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import { Typography } from '@/constants/Typography';
 import { getPoolStrategyPresentation } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import { t } from '@/text';
+import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { useUsageDrill } from '../../usageDrill';
 import type { UsagePlanAccount, UsagePlanPool } from './usagePlansModel';
-import type {
-  UsagePlanAccountName,
-  UsagePoolMemberStatus,
-  UsagePoolSelectionState,
+import {
+  useUsagePoolMachineChoices,
+  type UsagePlanAccountName,
+  type UsagePoolMemberStatus,
+  type UsagePoolSelectionState,
 } from './useUsagePlans';
 import {
-  formatPlanMoment,
   formatPlanPercent,
   planExclusionText,
   UsagePlanIdentity,
@@ -38,6 +42,7 @@ import {
   UsagePlanSectionHead,
   usePlanText,
 } from './UsagePlanParts';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 
 type Selection = ConnectedServicePoolSelectionV1;
 type Trace = Selection['decisionTrace'];
@@ -45,8 +50,8 @@ type NameOf = (account: UsagePlanAccount) => UsagePlanAccountName;
 
 /** The popover's reading width; it narrows to the window on a phone. */
 const WHY_POPOVER_WIDTH_PX = 380;
-/** A queue row's meter: long enough to compare by eye, short enough to leave the reason its line. */
-const QUEUE_METER_WIDTH_PX = 88;
+/** Below this a pool's order takes the row alone; two pools sit side by side from about twice it (lab p2sheet-D). */
+const QUEUE_MIN_WIDTH_PX = 320;
 
 /** One pool member as the selector's read lists it. The order is the read's; nothing is ranked here. */
 export type UsagePoolMember = Readonly<{
@@ -54,11 +59,22 @@ export type UsagePoolMember = Readonly<{
   account: UsagePlanAccount | null;
   /** Place in the selector's eligible order, or null when it is not eligible. */
   rank: number | null;
+  /** The persisted active account when the selector still admits it. */
   selected: boolean;
   candidate: Trace['orderedEligibleCandidates'][number] | null;
   evidence: Trace['candidates'][number] | null;
+  /** The selector's account-level quota verdict, when the trace establishes one. */
+  quotaExhausted: boolean | undefined;
   exclusion: Selection['excluded'][number] | null;
 }>;
+
+export function readUsagePoolAccount(
+  pool: UsagePlanPool,
+  accounts: readonly UsagePlanAccount[],
+  accountId: string,
+): UsagePlanAccount | null {
+  return accounts.find(account => pool.accountKeys.includes(account.key) && account.accountId === accountId) ?? null;
+}
 
 /**
  * The selector's own answer, row by row: its eligible order first, then the members it left out in the
@@ -68,15 +84,10 @@ export function readUsagePoolMembers(
   pool: UsagePlanPool,
   accounts: readonly UsagePlanAccount[],
   selection: Selection,
+  activeAccountRef: Extract<UsagePoolSelectionState, { selection: Selection }>['activeAccountRef'],
 ): UsagePoolMember[] {
   const trace = selection.decisionTrace;
-  const accountOf = (accountId: string) =>
-    accounts.find(
-      (account) =>
-        pool.accountKeys.includes(account.key) &&
-        account.accountId === accountId,
-    ) ?? null;
-  const selectedId = selection.selected?.profileId ?? null;
+  const selectedId = activeAccountRef?.accountId ?? null;
   const ordered = trace.orderedEligibleCandidates.map(
     (candidate) => candidate.profileId,
   );
@@ -86,20 +97,44 @@ export function readUsagePoolMembers(
   ].filter(
     (id, index, all) => !ordered.includes(id) && all.indexOf(id) === index,
   );
-  return [...ordered, ...rest].map((accountId) => ({
-    accountId,
-    account: accountOf(accountId),
-    rank: ordered.includes(accountId) ? ordered.indexOf(accountId) + 1 : null,
-    selected: accountId === selectedId,
-    candidate:
-      trace.orderedEligibleCandidates.find(
-        (candidate) => candidate.profileId === accountId,
-      ) ?? null,
-    evidence:
-      trace.candidates.find((entry) => entry.profileId === accountId) ?? null,
-    exclusion:
-      selection.excluded.find((entry) => entry.profileId === accountId) ?? null,
-  }));
+  return [...ordered, ...rest].map((accountId, index) => {
+    const exclusion = selection.excluded.find((entry) => entry.profileId === accountId) ?? null;
+    const rank = index < ordered.length ? index + 1 : null;
+    const evidence = trace.candidates.find((entry) => entry.profileId === accountId) ?? null;
+    const quotaExhausted = rank !== null ? false : exclusion?.reason === 'quota_exhausted' ? true
+      : evidence?.quotaEvidence.status === 'fresh' ? evidence.quotaEvidence.exhausted : undefined;
+    return { accountId, account: readUsagePoolAccount(pool, accounts, accountId), rank,
+      selected: accountId === selectedId && exclusion === null,
+      candidate: trace.orderedEligibleCandidates[index] ?? null, evidence, quotaExhausted, exclusion };
+  });
+}
+
+type PoolQuotaRead = readonly Pick<UsagePlanAccount, 'key' | 'accountId' | 'observedAtMs'>[];
+
+export type UsagePoolExhaustion = Readonly<{ nextQuotaRetry: Selection['nextQuotaRetry'] }>;
+
+/** An unread member leaves pool capacity unknown. A selector can prove exhaustion even without a known return. */
+export function readUsagePoolExhaustion(
+  pool: Pick<UsagePlanPool, 'accountKeys'>,
+  accounts: PoolQuotaRead,
+  selection: Selection,
+  nowMs: number,
+): UsagePoolExhaustion | null {
+  const members = accounts.filter(account => pool.accountKeys.includes(account.key));
+  if (!members.length || members.length !== pool.accountKeys.length || members.some(account => account.observedAtMs === null)) return null;
+  const retry = selection.nextQuotaRetry;
+  if (!retry && (selection.selected || !members.every(account => selection.excluded.some(exclusion =>
+    exclusion.profileId === account.accountId && exclusion.reason === 'quota_exhausted')))) return null;
+  return { nextQuotaRetry: retry && retry.retryAtMs > nowMs ? retry : undefined };
+}
+
+export function readUsagePoolNextQuotaRetry(
+  pool: Pick<UsagePlanPool, 'accountKeys'>,
+  accounts: PoolQuotaRead,
+  selection: Selection,
+  nowMs: number,
+): Selection['nextQuotaRetry'] {
+  return selection.nextQuotaRetry ? readUsagePoolExhaustion(pool, accounts, selection, nowMs)?.nextQuotaRetry : undefined;
 }
 
 const BASIS_KEYS = {
@@ -112,12 +147,19 @@ const BASIS_KEYS = {
 } as const satisfies Record<Trace['selectionBasis'], Parameters<typeof t>[0]>;
 
 /** Why a member holds its place, in the selector's own terms. */
+/** The one account the queue calls "next": the first ranked one the selector did not pick, wherever the picked one sits. */
+export function readUsagePoolQueueNextRank(members: readonly Pick<UsagePoolMember, 'rank' | 'selected'>[]): number | null {
+  const ranks = members.filter(member => !member.selected && member.rank !== null).map(member => member.rank!);
+  return ranks.length ? Math.min(...ranks) : null;
+}
+
 function memberReason(
   member: UsagePoolMember,
   trace: Trace,
   nowMs: number,
+  nextRank: number | null,
 ): string {
-  if (member.exclusion && !member.selected) {
+  if (member.exclusion) {
     return [
       planExclusionText(
         member.exclusion.reason,
@@ -129,18 +171,15 @@ function memberReason(
   }
   const deadline = member.candidate?.preferenceDeadlineMs ?? null;
   return [
-    member.selected
+    member.evidence?.decision === 'selected'
       ? t(BASIS_KEYS[trace.selectionBasis])
-      : member.rank === null
-        ? null
-        : t(
-            member.rank <= 2
-              ? 'usage.board.plans.usedFirstNext'
-              : 'usage.board.plans.queueAfterThat',
-          ),
+      // The row's number already says its place: only the next one is named, never "after that" on each (82B Plans #2).
+      : member.rank !== null && member.rank === nextRank
+        ? t('usage.board.plans.usedFirstNext')
+        : null,
     deadline !== null && deadline > nowMs
       ? t('usage.board.plans.queueDeadline', {
-          time: formatPlanMoment(deadline, nowMs),
+          time: formatMoment(deadline, nowMs),
         })
       : null,
   ]
@@ -153,8 +192,10 @@ function unreadText(
   state: Exclude<UsagePoolSelectionState, Readonly<{ selection: Selection }>>,
 ): string {
   if (state === 'loading') return t('usage.board.plans.hintLoading');
+  if (state === 'not_loaded') return t('usage.board.page.notReadTitle');
   if (state === 'no_machine') return t('usage.board.plans.usedFirstNoMachine');
-  if (state !== 'failed' && state.code === 'unsupported')
+  if (state === 'choose_machine') return t('usage.board.plans.usedFirstPerMachine');
+  if (state === 'unsupported' || (typeof state === 'object' && state.code === 'unsupported'))
     return t('usage.board.plans.usedFirstUnsupported');
   return t('usage.board.plans.usedFirstReadFailed');
 }
@@ -168,7 +209,7 @@ function readSharedUnreadCause(
   selections: ReadonlyMap<string, UsagePoolSelectionState>,
 ): string | null {
   const causes = pools.flatMap((pool) => {
-    const state = selections.get(pool.key) ?? 'loading';
+    const state = selections.get(pool.key) ?? 'not_loaded';
     return typeof state === 'string' || 'status' in state ? [unreadText(state)]
       : state.refreshError ? [unreadText(state.refreshError)] : [];
   });
@@ -177,6 +218,8 @@ function readSharedUnreadCause(
 
 type PoolOrderProps = Readonly<{
   serverId: string;
+  /** The query these pools were read for: its Machines filter is what a chosen Machine narrows. */
+  query: UsageQuery;
   pools: readonly UsagePlanPool[];
   accounts: readonly UsagePlanAccount[];
   selections: ReadonlyMap<string, UsagePoolSelectionState>;
@@ -186,31 +229,77 @@ type PoolOrderProps = Readonly<{
 }>;
 
 /**
- * "Used first" (lab `p2pool` U1): each pool's members in the selector's order with its reason, the
- * strategy named in words, and the "Why this account?" detail one press away.
+ * A pool's head over its members' meters (82C B5): its name, the rule it picks by ("Uses the account that resets or
+ * ends soonest first") or why its order is not read, and "Why this account?". The meters under it carry each member's
+ * place and the one in use, so the order is never listed again; every member's reason is in Why.
  */
-export function UsagePoolQueue(props: PoolOrderProps) {
+export function UsagePoolHead(props: PoolOrderProps & Readonly<{ pool: UsagePlanPool; title: string; routingSummary?: string; loadingInHeadline?: boolean }>) {
+  const text = usePlanText();
+  const state = props.selections.get(props.pool.key) ?? 'not_loaded';
+  const ordered = readOrderedQueue(state);
+  // A cause every pool shares is said once under them all (H30), never in each head.
+  const causeBelow = readSharedUnreadCause(props.pools, props.selections) !== null;
+  const cause = causeBelow || (state === 'loading' && props.loadingInHeadline) ? null : bareQueueCause(state);
+  const members = ordered ? readUsagePoolMembers(props.pool, props.accounts, ordered.selection, ordered.activeAccountRef) : [];
+  // A pool of one has no order to explain: its head is its name (and a cause, if any).
+  const explained = members.length > 1;
+  const strategy = ordered ? getPoolStrategyPresentation(ordered.selection.decisionTrace.strategy) : null;
+  const rule = ordered === null || !explained ? null
+    : readUsagePoolNextQuotaRetry(props.pool, props.accounts, ordered.selection, props.nowMs) ? t('usage.board.plans.queueAllUsedUp')
+      : strategy!.description;
+  return (
+    <View testID={props.testID} style={styles.head}>
+      <Text accessibilityRole="header" style={[styles.headTitle, text.detail]} numberOfLines={1}>{props.title}</Text>
+      {[rule, cause].some(Boolean) ? (
+        <Text testID={rule === t('usage.board.plans.queueAllUsedUp') ? `${props.testID}.allUsedUp` : undefined}
+          style={[styles.headMeta, text.detail]}>{[rule, cause].filter(Boolean).join(' · ')}</Text>
+      ) : null}
+      {props.routingSummary ? <Text style={[styles.headMeta, text.detail]}>{props.routingSummary}</Text> : null}
+      {cause && state === 'choose_machine' ? <PoolMachineChooser query={props.query} testID={`${props.testID}.chooseMachine`} /> : null}
+      {ordered && explained ? (
+        <View style={styles.headAction}>
+          <PoolWhy serverId={props.serverId} accounts={props.accounts} pool={props.pool} label={props.title}
+            members={members}
+            selection={ordered.selection} memberStatus={ordered.memberStatus} observedAtMs={ordered.observedAtMs}
+            nameOf={props.nameOf} nowMs={props.nowMs} testID={`${props.testID}.why`} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * "Used first" (lab `p2pool` U1) for pools Limits draws without a head of their own (`headed`): each pool's members in
+ * the selector's order with its reason, the strategy named in words, and the "Why this account?" detail one press
+ * away. A cause every pool shares is said once here, headed pools included.
+ */
+export function UsagePoolQueue(props: PoolOrderProps & Readonly<{ headed?: ReadonlySet<string> }>) {
   const text = usePlanText();
   if (props.pools.length === 0) return null;
   const sharedCause = readSharedUnreadCause(props.pools, props.selections);
-  const named = props.pools.filter((pool) => pool.name);
+  const named = props.pools.filter((pool) => pool.name && !props.headed?.has(pool.key));
+  if (named.length === 0 && sharedCause === null) return null;
   // A pool with no order to show (unread, or the selector lists no member) is a name and at most a cause; those share
   // one quiet "Used first" label instead of each repeating it as a heading with nothing under it.
-  const stateOf = (pool: UsagePlanPool) => props.selections.get(pool.key) ?? 'loading';
+  const stateOf = (pool: UsagePlanPool) => props.selections.get(pool.key) ?? 'not_loaded';
   const bare = named.filter((pool) => readOrderedQueue(stateOf(pool)) === null);
   // Beside pools that show an order (each titled "Used first · name"), the others are simply "Other pools".
   const bareTitle = t(bare.length < named.length ? 'usage.board.plans.queueOtherTitle' : 'usage.board.plans.queueTitle');
   return (
     <View testID={props.testID} style={styles.pools}>
-      {named.filter((pool) => !bare.includes(pool)).map((pool) => (
-        <PoolQueue
-          key={pool.key}
-          {...props}
-          pool={pool}
-          causeBelow={sharedCause !== null}
-          testID={`${props.testID}.${pool.groupId}`}
-        />
-      ))}
+      {/* Each pool's order is a reading column (lab p2sheet-D: two pools side by side), so a row's value sits beside its
+          name instead of a page width away (acceptance 11-21 #3). */}
+      <View style={styles.queues}>
+        {named.filter((pool) => !bare.includes(pool)).map((pool) => (
+          <PoolQueue
+            key={pool.key}
+            {...props}
+            pool={pool}
+            causeBelow={sharedCause !== null}
+            testID={`${props.testID}.${pool.groupId}`}
+          />
+        ))}
+      </View>
       {bare.length > 0 ? (
         <View style={styles.bareQueue}>
           {/* One unordered pool is one quiet line; the label stands over the names only for two or more, so the
@@ -230,17 +319,68 @@ export function UsagePoolQueue(props: PoolOrderProps) {
                   {pool.name}
                 </Text>
                 {cause ? <Text style={[styles.quiet, text.detail]}>{cause}</Text> : null}
+                {cause && state === 'choose_machine' ? <PoolMachineChooser query={props.query} testID={`${props.testID}.chooseMachine`} /> : null}
               </View>
             );
           })}
         </View>
       ) : null}
       {sharedCause ? (
-        <Text testID={`${props.testID}.cause`} style={[styles.quiet, text.detail]}>
-          {sharedCause}
-        </Text>
+        <View style={styles.bareRow}>
+          <Text testID={`${props.testID}.cause`} style={[styles.quiet, text.detail]}>
+            {sharedCause}
+          </Text>
+          {props.pools.some((pool) => stateOf(pool) === 'choose_machine')
+            ? <PoolMachineChooser query={props.query} testID={`${props.testID}.chooseMachine`} /> : null}
+        </View>
       ) : null}
     </View>
+  );
+}
+
+/**
+ * Each Machine keeps its own switching order, so with several in scope the person picks whose order to
+ * see. The choice narrows the one Machines filter (the page's, or the Usage page opened from elsewhere);
+ * nothing here picks a Machine or merges their orders.
+ */
+function PoolMachineChooser(props: Readonly<{ query: UsageQuery; testID: string }>) {
+  const { theme } = useUnistyles();
+  const text = usePlanText();
+  const drill = useUsageDrill(props.query);
+  const choices = useUsagePoolMachineChoices(props.query.machines);
+  const [open, setOpen] = React.useState(false);
+  const available = drill.available('machines') && choices.length > 0;
+  const menu = useCurrentUiContextLocalCommands(available ? [{ key: 'open',
+    title: t('usage.board.plans.usedFirstChooseMachine'), invoke: value => {
+      setOpen(typeof value === 'boolean' ? value : !open);
+    } }] : []);
+  if (!available) return null;
+  return (
+    <DropdownMenu
+      testID={props.testID}
+      open={open}
+      onOpenChange={value => { void menu.invoke('open', value); }}
+      items={choices.map((choice) => ({ id: choice.id, title: choice.name }))}
+      // A list of Machine names, not a field: it takes the names' width so each one reads whole.
+      matchTriggerWidth={false}
+      onSelect={(id) => { void drill.toggle('machines', id); }}
+      trigger={({ open: shown }) => (
+        <HappierPressable
+          testID={`${props.testID}.trigger`}
+          onPress={() => { void menu.invoke('open'); }}
+          accessibilityRole="button"
+          expanded={shown}
+          style={(state) => [
+            styles.whyTrigger,
+            state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
+            focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
+          ]}
+        >
+          <Text style={[styles.whyTriggerText, text.detail]}>{t('usage.board.plans.usedFirstChooseMachine')}</Text>
+          <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
+        </HappierPressable>
+      )}
+    />
   );
 }
 
@@ -259,15 +399,16 @@ function PoolQueue(
 ) {
   const text = usePlanText();
   const label = props.pool.name ?? null;
-  const state = readOrderedQueue(props.selections.get(props.pool.key) ?? 'loading');
+  const state = readOrderedQueue(props.selections.get(props.pool.key) ?? 'not_loaded');
   if (!label || !state) return null;
   const title = `${t('usage.board.plans.queueTitle')} · ${label}`;
   const selection = state.selection;
   const trace = selection.decisionTrace;
   const strategy = getPoolStrategyPresentation(trace.strategy);
-  const members = readUsagePoolMembers(props.pool, props.accounts, selection);
+  const members = readUsagePoolMembers(props.pool, props.accounts, selection, state.activeAccountRef);
+  const nextRank = readUsagePoolQueueNextRank(members);
   return (
-    <View testID={props.testID} style={styles.pool}>
+    <View testID={props.testID} style={[styles.pool, styles.queuePool]}>
       <UsagePlanSectionHead
         title={title}
         meta={[strategy.label, !props.causeBelow && state.refreshError ? unreadText(state.refreshError) : null].filter(Boolean).join(' · ')}
@@ -287,6 +428,11 @@ function PoolQueue(
           />
         }
       />
+      {/* Every member used up: there is no order to follow until one comes back, and the pool above already says when
+          each returns, so the list is one line; Why keeps every member's reason (acceptance 11-18 #3, #7). */}
+      {readUsagePoolNextQuotaRetry(props.pool, props.accounts, selection, props.nowMs) ? (
+        <Text testID={`${props.testID}.allUsedUp`} style={[styles.quiet, text.detail]}>{t('usage.board.plans.queueAllUsedUp')}</Text>
+      ) : <>
       <Text style={[styles.quiet, text.detail]}>{strategy.description}</Text>
       <View accessibilityRole="list">
         {members.map((member, index) => (
@@ -295,12 +441,14 @@ function PoolQueue(
             member={member}
             trace={trace}
             first={index === 0}
+            nextRank={nextRank}
             nameOf={props.nameOf}
             nowMs={props.nowMs}
             testID={`${props.testID}.${member.accountId}`}
           />
         ))}
       </View>
+      </>}
     </View>
   );
 }
@@ -310,6 +458,7 @@ function QueueRow(
     member: UsagePoolMember;
     trace: Trace;
     first: boolean;
+    nextRank: number | null;
     nameOf: NameOf;
     nowMs: number;
     testID: string;
@@ -320,7 +469,7 @@ function QueueRow(
   const name = member.account ? props.nameOf(member.account) : null;
   const window = member.account?.headline ?? null;
   const remaining = window?.remainingFraction ?? null;
-  const reason = memberReason(member, props.trace, props.nowMs);
+  const reason = memberReason(member, props.trace, props.nowMs, props.nextRank);
   const left =
     remaining === null
       ? null
@@ -371,6 +520,8 @@ function QueueRow(
         ) : null}
       </View>
       {window ? (
+        // The value alone: the pool above draws every member's meter, so the order list says its place and
+        // reason without drawing them again (acceptance 11-18 #7).
         <View style={styles.rowMeter}>
           <Text
             style={[
@@ -382,12 +533,6 @@ function QueueRow(
           >
             {left ?? t('usage.board.plans.cellUnknown')}
           </Text>
-          <MeterBar
-            height={4}
-            tone={window.tone !== 'success' ? window.tone : 'neutral'}
-            fillFraction={remaining ?? 0}
-            {...(member.account?.stale ? { fillOpacity: 0.45 } : {})}
-          />
         </View>
       ) : null}
     </View>
@@ -406,7 +551,7 @@ export function UsagePoolSteps(props: PoolOrderProps) {
     <View testID={props.testID} style={styles.pools}>
       {props.pools.map((pool) => {
         const label = pool.name ?? null;
-        const state = props.selections.get(pool.key) ?? 'loading';
+        const state = props.selections.get(pool.key) ?? 'not_loaded';
         if (!label) return null;
         if (typeof state === 'string' || 'status' in state) {
           return (
@@ -421,9 +566,21 @@ export function UsagePoolSteps(props: PoolOrderProps) {
           pool,
           props.accounts,
           state.selection,
+          state.activeAccountRef,
         );
         if (state.memberStatus === 'none_known') {
           return <UsagePlanSectionHead key={pool.key} title={label} meta={!sharedCause && state.refreshError ? unreadText(state.refreshError) : null} />;
+        }
+        if (readUsagePoolNextQuotaRetry(pool, props.accounts, state.selection, props.nowMs)) {
+          // No step to take until one comes back; each member's return is in the rows above (acceptance 11-18 #7).
+          return (
+            <View key={pool.key} testID={`${props.testID}.${pool.groupId}`} style={styles.pool}>
+              <UsagePlanSectionHead title={label} />
+              <Text testID={`${props.testID}.${pool.groupId}.allUsedUp`} style={[styles.quiet, text.detail]}>
+                {t('usage.board.plans.queueAllUsedUp')}
+              </Text>
+            </View>
+          );
         }
         const steps = members
           .filter((member) => member.rank !== null)
@@ -539,16 +696,20 @@ function PoolWhy(props: WhyProps) {
   const text = usePlanText();
   const anchorRef = React.useRef<View>(null);
   const [open, setOpen] = React.useState(false);
-  const close = React.useCallback(() => setOpen(false), []);
+  const detail = useCurrentUiContextLocalCommands([
+    { key: 'toggle', title: t('usage.board.plans.whyTitle'), invoke: () => setOpen(value => !value) },
+    ...(open ? [{ key: 'close', title: `${t('usage.board.plans.whyTitle')}: ${t('common.close')}`,
+      invoke: () => setOpen(false) }] : []),
+  ]);
+  const close = React.useCallback(() => { void detail.invoke('close'); }, [detail.invoke]);
   return (
     <View ref={anchorRef} collapsable={false}>
       <HappierPressable
         testID={props.testID}
-        onPress={() => setOpen((value) => !value)}
+        onPress={() => { void detail.invoke('toggle'); }}
         accessibilityRole="button"
         accessibilityLabel={t('usage.board.plans.whyTitle')}
         expanded={open}
-        hitSlop={12}
         style={(state) => [
           styles.whyTrigger,
           state.pressed
@@ -586,7 +747,7 @@ function PoolWhyPopover(
   const text = usePlanText();
   const trace = props.selection.decisionTrace;
   const strategy = getPoolStrategyPresentation(trace.strategy);
-  const selected = props.members.find((member) => member.selected) ?? null;
+  const selected = props.members.find((member) => member.accountId === props.selection.selected?.profileId) ?? null;
   const selectedName = selected?.account
     ? props.nameOf(selected.account).title
     : null;
@@ -622,7 +783,7 @@ function PoolWhyPopover(
               <Text style={[styles.quiet, text.detail]}>
                 {[
                   t('usage.board.plans.whyDecided', {
-                    time: formatPlanMoment(props.observedAtMs, props.nowMs),
+                    time: formatMoment(props.observedAtMs, props.nowMs),
                   }),
                   props.label,
                 ].join(' · ')}
@@ -655,7 +816,17 @@ function PoolWhyPopover(
 }
 
 const EMPTY_COMPARISON: PluginUiResourceSnapshot = Object.freeze({ freshness: 'unknown', pending: 'idle', subscription: 'ended' });
-const COMPARISON_STRATEGIES = ['manual', 'priority', 'least_limited', 'expiry_first'] as const;
+const COMPARISON_STRATEGIES = ConnectedServiceAuthGroupStrategyV1Schema.options;
+
+function readComparisonResponse(snapshot: PluginUiResourceSnapshot) {
+  if (isUsageQueryResourceAuthorityLost(snapshot) || !snapshot.value) return null;
+  try {
+    const parsed = ConnectedServicePoolSelectionGetResponseV1Schema.safeParse(JSON.parse(new TextDecoder().decode(snapshot.value.bytes)));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The open detail owns only the question. The shared Resource and selector own its answer. */
 function PoolComparison(props: WhyProps) {
@@ -679,10 +850,20 @@ function PoolComparison(props: WhyProps) {
   const subscribe = React.useCallback((listener: () => void) => entry?.subscribe(listener, true) ?? (() => {}), [entry]);
   const getSnapshot = React.useCallback(() => entry?.getSnapshot() ?? EMPTY_COMPARISON, [entry]);
   const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const result = React.useMemo(() => lifetime?.isCurrent() && !isPluginUiResourceReadAuthorityLost(snapshot) && snapshot.value
-    ? ConnectedServicePoolSelectionGetResponseV1Schema.safeParse(JSON.parse(new TextDecoder().decode(snapshot.value.bytes))) : null,
-  [lifetime, snapshot]);
-  const response = result?.success ? result.data : null;
+  const response = React.useMemo(() => lifetime?.isCurrent() ? readComparisonResponse(snapshot) : null, [lifetime, snapshot]);
+  const retry = async (_input: unknown, callerContext: ActionExecutorContext) => {
+    if (!entry || !lifetime?.isCurrent()) return { ok: false as const, code: 'usage_scope_unavailable', errorCode: 'usage_scope_unavailable' };
+    const read = await entry.refresh({ callerContext });
+    if (!lifetime.isCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
+    if (read.error) {
+      const code = read.error.code ?? 'connected_account_daemon_runtime_unavailable';
+      return { ok: false as const, code, errorCode: code };
+    }
+    const answer = readComparisonResponse(read);
+    if (!answer) return { ok: false as const, code: 'connected_account_daemon_response_invalid', errorCode: 'connected_account_daemon_response_invalid' };
+    if ('status' in answer) return { ok: false as const, code: answer.code, errorCode: answer.code };
+    return { ok: true as const, result: { status: 'refreshed' } };
+  };
   // Only witnessed future clocks are offered; selecting one does not assert that a vendor quota refills then.
   const moments = [...new Set([
     ...props.accounts.filter(account => props.pool.accountKeys.includes(account.key)).flatMap(account => account.windows.map(window => window.resetAtMs)),
@@ -690,24 +871,40 @@ function PoolComparison(props: WhyProps) {
     ...props.selection.excluded.map(excluded => excluded.retryAtMs),
   ].filter((time): time is number => time != null && time > props.nowMs))].sort((left, right) => left - right);
   const id = `${props.testID}.comparison`;
+  const controls = useCurrentUiContextLocalCommands([
+    { key: 'strategyMenu', title: t('usage.board.plans.whyRule'), invoke: value => {
+      setStrategyOpen(typeof value === 'boolean' ? value : !strategyOpen);
+    } },
+    ...COMPARISON_STRATEGIES.map(value => ({ key: `strategy:${value}`, title: getPoolStrategyPresentation(value).label,
+      invoke: () => { setStrategy(value); setAsked(true); setStrategyOpen(false); } })),
+    { key: 'momentMenu', title: t('usage.board.plans.comparisonMoment'), invoke: value => {
+      setMomentOpen(typeof value === 'boolean' ? value : !momentOpen);
+    } },
+    { key: 'moment:now', title: t('usage.board.plans.stepNow'), invoke: () => {
+      setAtMs(null); setAsked(true); setMomentOpen(false);
+    } },
+    ...moments.map(time => ({ key: `moment:${time}`, title: formatMoment(time, props.nowMs),
+      invoke: () => { setAtMs(time); setAsked(true); setMomentOpen(false); } })),
+    ...(asked && snapshot.error ? [{ key: 'retry', title: t('common.retry'), invoke: retry }] : []),
+  ]);
   return <View style={styles.pool} testID={id}>
     <Text accessibilityRole="header" style={[styles.strong, text.title]}>{t('usage.board.plans.comparisonTitle')}</Text>
-    <DropdownMenu testID={`${id}.strategy`} open={strategyOpen} onOpenChange={setStrategyOpen}
+    <DropdownMenu testID={`${id}.strategy`} open={strategyOpen} onOpenChange={value => { void controls.invoke('strategyMenu', value); }}
       selectedId={strategy} items={COMPARISON_STRATEGIES.map(value => ({ id: value, title: getPoolStrategyPresentation(value).label }))}
       itemTrigger={{ title: t('usage.board.plans.whyRule') }}
-      onSelect={value => { const next = COMPARISON_STRATEGIES.find(option => option === value); if (next) { setStrategy(next); setAsked(true); } }} />
-    <DropdownMenu testID={`${id}.moment`} open={momentOpen} onOpenChange={setMomentOpen}
+      onSelect={value => { void controls.invoke(`strategy:${value}`); }} />
+    <DropdownMenu testID={`${id}.moment`} open={momentOpen} onOpenChange={value => { void controls.invoke('momentMenu', value); }}
       selectedId={atMs === null ? 'now' : String(atMs)}
-      items={[{ id: 'now', title: t('usage.board.plans.stepNow') }, ...moments.map(time => ({ id: String(time), title: formatPlanMoment(time, props.nowMs) }))]}
+      items={[{ id: 'now', title: t('usage.board.plans.stepNow') }, ...moments.map(time => ({ id: String(time), title: formatMoment(time, props.nowMs) }))]}
       itemTrigger={{ title: t('usage.board.plans.comparisonMoment') }}
-      onSelect={value => { if (value === 'now' || moments.includes(Number(value))) { setAtMs(value === 'now' ? null : Number(value)); setAsked(true); } }} />
+      onSelect={value => { void controls.invoke(`moment:${value}`); }} />
     <Text style={[styles.quiet, text.detail]}>{t('usage.board.plans.comparisonNote')}</Text>
     {asked && snapshot.error ? <SurfaceFreshnessLine testID={`${id}.failed`} tone="warning"
       reason={t('usage.board.plans.usedFirstReadFailed')}
-      action={{ label: t('common.retry'), onPress: async () => { await entry?.refresh(); } }} /> : null}
+      action={{ label: t('common.retry'), onPress: async () => { await controls.invoke('retry'); } }} /> : null}
     {asked ? !entry ? <Text style={[styles.quiet, text.detail]}>{t('usage.board.plans.usedFirstNoMachine')}</Text>
       : response && 'status' in response ? <Text style={[styles.quiet, text.detail]}>{t('usage.board.plans.usedFirstReadFailed')}</Text>
-      : response && 'group' in response ? <View accessibilityRole="list">{readUsagePoolMembers(props.pool, props.accounts, response.selection).map((member, index) =>
+      : response && 'group' in response ? <View accessibilityRole="list">{readUsagePoolMembers(props.pool, props.accounts, response.selection, response.activeAccountRef).map((member, index) =>
         <WhyRow key={member.accountId} member={member} first={index === 0} nameOf={props.nameOf} nowMs={moment} testID={`${id}.candidate.${member.accountId}`} />)}</View>
       : snapshot.error ? null : <Text style={[styles.quiet, text.detail]}>{t('usage.board.plans.hintLoading')}</Text> : null}
   </View>;
@@ -749,12 +946,12 @@ function WhyRow(
           : null,
     quota?.capturedAtMs !== undefined
       ? t('usage.board.plans.whyChecked', {
-          time: formatPlanMoment(quota.capturedAtMs, props.nowMs),
+          time: formatMoment(quota.capturedAtMs, props.nowMs),
         })
       : null,
     deadline !== null
       ? t('usage.board.plans.queueDeadline', {
-          time: formatPlanMoment(deadline, props.nowMs),
+          time: formatMoment(deadline, props.nowMs),
         })
       : null,
   ]
@@ -818,8 +1015,17 @@ function WhyRow(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // A pool's head: name, then its rule (wrapping beneath on a phone), Why at the far end.
+  head: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s8, rowGap: theme.space.s2 },
+  headTitle: { ...Typography.default('semiBold'), color: theme.colors.text.secondary },
+  headMeta: { ...Typography.default(), color: theme.colors.text.tertiary, flexShrink: 1 },
+  headAction: { marginLeft: 'auto' },
   pools: { gap: 18 },
+  queues: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s24, rowGap: 18 },
   pool: { gap: theme.space.s6 },
+  // A pool's order in the row of columns (only there: in a column, a basis would be a height). The pools share the
+  // widget's width, so one pool's list runs as wide as the Limits above it (acceptance 11-22 #43).
+  queuePool: { flexGrow: 1, flexBasis: QUEUE_MIN_WIDTH_PX, minWidth: 0 },
   bareQueue: { gap: theme.space.s4 },
   bareRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s8 },
   quiet: {
@@ -832,7 +1038,7 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.default('semiBold'),
     color: theme.colors.text.primary,
   },
-  danger: { color: theme.colors.state.danger.foreground },
+  danger: { color: theme.colors.state.danger.textForeground },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -843,7 +1049,7 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default,
   },
-  rowText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+  rowText: { flex: 1, flexBasis: 0, minWidth: 0, gap: theme.space.s2 },
   rowTitle: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -851,7 +1057,7 @@ const styles = StyleSheet.create((theme) => ({
     columnGap: theme.space.s8,
     rowGap: theme.space.s2,
   },
-  rowMeter: { width: QUEUE_METER_WIDTH_PX, gap: theme.space.s4 },
+  rowMeter: { flexShrink: 0, alignItems: 'flex-end' },
   rowValue: {
     ...Typography.default('semiBold'),
     color: theme.colors.text.primary,

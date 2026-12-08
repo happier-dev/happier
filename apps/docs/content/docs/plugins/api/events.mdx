@@ -30,9 +30,35 @@ transport the source supports, and each trigger on that source selects one of
 them: a GitHub-style source can declare both checkpointed pull and durable
 push, with one trigger per transport.
 
-For durable provider feeds, prefer `checkpointedPull`: poll the upstream
-source, call `admitCheckpointedPluginEventObservationV1(...)`, and advance the
-provider cursor only after it returns `checkpointSafe`.
+In unreleased 0.3 development source, an Event can declare plugin operands with
+`automation.subjects: [{ kind: 'plugin', subjectKindId: 'ticket', identityField: 'ticket' }]`.
+The kind comes from the same plugin's `subjectKinds` contribution. Admission
+reads the identity from the declared payload field and validates its identity
+schema; callers cannot replace it with a separate plugin subject context.
+A trigger may select one exact qualified identity or leave its subject unset to
+match all occurrences that satisfy its Event filter. See
+[plugin subject identities](/plugins/api/actions-tools-commands#plugin-subject-identities-03-development-source)
+for the declaration and list-page contract.
+
+For durable provider feeds, prefer `checkpointedPull`. In unreleased 0.3
+development source, use `runCheckpointedPluginEventObserverV1` from the
+daemon-only `@happier-dev/plugin-sdk/background-services` entrypoint for its
+lifecycle, assignment checks and checkpoint safety. Your adapter keeps its
+finite provider client and cursor codec. See
+[checkpointed observers](/plugins/guides/background-services#observe-a-checkpointed-event-source).
+The lower-level `admitCheckpointedPluginEventObservationV1(...)` remains the
+occurrence-admission bridge, not another scheduling lifecycle.
+
+In that development runner, catalog reconciliation reports `current` or
+`reconciling`, with the actual scan start and adapter-supplied next retry.
+Elapsed scan time does not create a separate late state or change a source's
+configured period.
+
+Its existing `PluginEventDispositionV1` keeps checkpoint safety separate from
+actual admission. Optional `admissions` metadata retains the exact server
+result, observation identity, definition selector and scope. Safe skips do not
+authorize admitted-only work; require a matching `admitted` or `rejoined`
+result, never infer it from `kind: 'checkpointSafe'` or absent metadata.
 
 A provider that observes through a long-lived connection — a Discord Gateway
 session, for example — declares the `socket` transport instead and admits each
@@ -56,10 +82,28 @@ transport for an already-declared Event, never the declaration path.
 
 The maintained
 [`automation-event-source`](https://github.com/happier-dev/happier/tree/v0.3/packages/plugin-sdk/examples/automation-event-source)
-example shows the checkpointed-pull lifecycle. The maintained
+example shows the Event declaration and finite adapter consumed by that shared runner. The maintained
 [`operation-only-channel-provider`](https://github.com/happier-dev/happier/tree/v0.3/packages/plugin-sdk/examples/operation-only-channel-provider)
 example shows how Channels providers bind provider Actions to a feature-owned
 protocol without declaring their own target.
+
+### Pull request lifecycle observations (0.3 development)
+
+The GitHub automation normalizes lifecycle observations to
+`ScmHostingPullRequestLifecycleV1`. The occurrence carries the pull request
+identity, base and head repositories, exact head SHA, and lifecycle action.
+Those facts let the consuming Workflow decide fork policy and admission.
+
+Treat `opened`, `reopened`, and `synchronize` as candidates for active work.
+A closed-unmerged pull request produces `closed`. A merge produces the
+terminal `merged` action. Apply only the matching active or terminal Workflow
+to an occurrence. A later reopen is a new active observation with its own
+current head.
+
+A configured durable push trigger can observe lifecycle changes from webhook
+delivery. Checkpointed pull uses the observations and freshness available to
+its adapter. Consult the source status for its delivery mode and latest
+observation. See the [GitHub observer example](/plugins/guides/background-services#github-pull-request-lifecycle).
 
 ## Emit an owned plugin event
 
@@ -93,6 +137,11 @@ The target event and the caller's exact subscription target must be declared and
 Manifest-declared subscription handlers use the `events.<subscriptionId>.handler`
 field in `definePlugin(...)`; generated activation binds the same local id, not
 the publisher's event id.
+
+In 0.3 development builds, a declared plugin subscription can set
+`target.optional: true` when its publisher is an optional integration. With the
+publisher unavailable, the subscriber stays active and the host leaves that
+handler unbound. Dynamic subscriptions still require an available publisher.
 
 ## Host events
 

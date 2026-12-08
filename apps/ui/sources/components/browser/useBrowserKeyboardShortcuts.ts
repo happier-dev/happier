@@ -1,12 +1,11 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { usePluginSurfaceFocusEligibilitySignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import {
-    buildKeyboardShortcutLabels,
     ESCAPE_LAYER_PRIORITIES,
-    resolveKeyboardPlatform,
     useEscapeLayer,
     useKeyboardShortcutHandlers,
+    useKeyboardShortcutLabel,
     type KeyboardShortcutHandlers,
 } from '@/keyboard';
 import type { BrowserToolbarModel } from '@/sync/domains/browser/shell';
@@ -24,11 +23,9 @@ export type BrowserKeyboardShortcutLabels = Partial<Record<BrowserKeyboardComman
  * owner (`@/keyboard`) so they appear in Settings, respect user rebinding, and take part in the
  * same conflict/priority model as every other command. No second key listener is created here.
  *
- * **Guest↔host policy.** These are HOST shortcuts. The page under the browser frame renders in a
- * sandboxed iframe or a native child webview, so its key events are delivered to that frame's own
- * document (or the native view) and never reach the host listener — a focused guest simply does not
- * see these bindings fire, and they cannot steal a key from it. Symmetrically, `when:
- * !isEditableTarget` on each command keeps them out of the address bar and every other host field.
+ * Embedded engines receive these active command signatures through the keyboard owner. A
+ * matching guest chord returns to the same dispatcher, including from a guest field; unrelated
+ * keys remain with the guest. There is no independent guest shortcut registry.
  *
  * A shortcut is registered ONLY while the active engine can actually fulfil it (the same
  * capability truth the toolbar buttons use). An engine with no history producer never claims
@@ -36,6 +33,8 @@ export type BrowserKeyboardShortcutLabels = Partial<Record<BrowserKeyboardComman
  */
 export function useBrowserKeyboardShortcuts(input: Readonly<{
     model: BrowserToolbarModel;
+    /** Whether a key event came from inside this Browser (its page or chrome): only then does Escape stop a load. */
+    containsTarget: (target: unknown) => boolean;
     onFocusAddress: () => void;
     onBack: () => void;
     onForward: () => void;
@@ -52,43 +51,51 @@ export function useBrowserKeyboardShortcuts(input: Readonly<{
     const handlers = React.useMemo<KeyboardShortcutHandlers>(() => {
         const next: KeyboardShortcutHandlers = {};
         if (model.canNavigate) next['browser.address.focus'] = onFocusAddress;
-        if (model.canGoBack) next['browser.back'] = onBack;
-        if (model.canGoForward) next['browser.forward'] = onForward;
         if (model.canReload) next['browser.reload'] = onReload;
         return next;
     }, [
-        model.canGoBack,
-        model.canGoForward,
         model.canNavigate,
         model.canReload,
-        onBack,
         onFocusAddress,
-        onForward,
         onReload,
     ]);
     useKeyboardShortcutHandlers(handlers);
+    const focus = usePluginSurfaceFocusEligibilitySignal();
+    const historyHandlers = React.useMemo<KeyboardShortcutHandlers>(() => ({
+        ...(model.canGoBack ? { 'browser.back': onBack } : {}),
+        ...(model.canGoForward ? { 'browser.forward': onForward } : {}),
+    }), [model.canGoBack, model.canGoForward, onBack, onForward]);
+    useKeyboardShortcutHandlers(historyHandlers, focus);
 
-    // Escape stops an in-flight load. Routed through the canonical escape stack rather than a
-    // keybinding so it can never double-fire with a modal, popover or pane dismissal; it sits at
-    // the lowest priority, so Escape only means "stop loading" when nothing else claims it, and it
-    // is registered only while a load is actually stoppable.
+    // Escape stops an in-flight load while the Browser has focus (owner 2026-11-20). Routed through the
+    // canonical escape stack rather than a keybinding so it never double-fires with a dismissal: dialogs and
+    // popovers still take Escape first, then this layer, then the pane and Session navigation, so the next
+    // Escape closes the pane as before. It is registered only while a load is stoppable, and an Escape from
+    // outside the Browser passes to the layers below.
+    const containsTarget = input.containsTarget;
     useEscapeLayer({
         priority: ESCAPE_LAYER_PRIORITIES.browserStopLoading,
         enabled: model.canStop,
-        onEscape: () => {
+        onEscape: (event) => {
             if (!model.canStop) return false;
+            if (!containsTarget((event as { target?: unknown } | null)?.target)) return false;
             onStop();
             return true;
         },
     });
 
-    // Labels for the `tooltip` + `KeyHint` surfaces, resolved from the same command registry so a
-    // rebound shortcut is never advertised with its stale default.
+    // Consume the dispatch owner's effective labels, including preferences and live handlers.
+    const address = useKeyboardShortcutLabel('browser.address.focus');
+    const back = useKeyboardShortcutLabel('browser.back');
+    const forward = useKeyboardShortcutLabel('browser.forward');
+    const reload = useKeyboardShortcutLabel('browser.reload');
     return React.useMemo(
-        (): BrowserKeyboardShortcutLabels => buildKeyboardShortcutLabels(
-            resolveKeyboardPlatform(),
-            Platform.OS === 'web' ? 'web' : 'native',
-        ),
-        [],
+        (): BrowserKeyboardShortcutLabels => ({
+            'browser.address.focus': address,
+            'browser.back': back,
+            'browser.forward': forward,
+            'browser.reload': reload,
+        }),
+        [address, back, forward, reload],
     );
 }

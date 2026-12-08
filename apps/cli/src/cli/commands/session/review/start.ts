@@ -1,4 +1,6 @@
 import chalk from 'chalk';
+import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions';
+import { reviewReviewersForEngineIdsV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -8,6 +10,7 @@ import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/json
 import { invalidCommandArguments } from '@/cli/commands/shared/argvFlags';
 import { SESSION_HELP_LINES } from '../shared/sessionCommandUsage';
 import { normalizeSessionStartActionResults } from '../shared/sessionStartActionResults';
+import { throwCliActionFailure, projectCliActionFailure } from '../shared/normalizeActionExecuteResult';
 import { cmd, fail } from '@happier-dev/cli-common/output';
 
 function splitCsv(value: string | null): string[] {
@@ -35,14 +38,14 @@ export async function cmdSessionReviewStart(
     startIndex: 2,
     maxPositionals: 1,
     workflowValueFlags: ['--engines', '--engine', '--base-branch', '--base-commit'],
-    workflowOwnedFields: ['sessionId', 'engineIds', 'base'],
+    workflowOwnedFields: ['sessionId', 'reviewers', 'base'],
   });
   const json = wantsJson(argv);
   const [idOrPrefix = ''] = args.positionals;
   if (!idOrPrefix.trim()) throw invalidCommandArguments(usage, 'Missing Session.');
 
   const engineIds = splitCsv(args.readWorkflowValue('--engines') ?? args.readWorkflowValue('--engine'));
-  if (engineIds.length === 0 && !args.supplies('engineIds')) throw invalidCommandArguments(usage, 'Missing --engines.');
+  if (engineIds.length === 0 && !args.supplies('reviewers')) throw invalidCommandArguments(usage, 'Provide --engines or reviewers in --input-json.');
   if (!args.supplies('instructions')) throw invalidCommandArguments(usage, 'Missing --instructions.');
   const baseCommit = args.readWorkflowValue('--base-commit');
   const baseBranch = args.readWorkflowValue('--base-branch');
@@ -52,7 +55,7 @@ export async function cmdSessionReviewStart(
       ? { kind: 'branch', baseBranch }
       : undefined;
   const composed = args.compose({
-    ...(engineIds.length > 0 ? { engineIds } : {}),
+    ...(engineIds.length > 0 ? { reviewers: reviewReviewersForEngineIdsV1(engineIds) } : {}),
     ...(base ? { base } : {}),
   });
   if (!composed.ok) throw invalidCommandArguments(usage, composed.message);
@@ -88,33 +91,44 @@ export async function cmdSessionReviewStart(
   const normalized = normalizeSessionStartActionResults(started);
 
   if (!normalized.ok) {
+    const failure = projectCliActionFailure(normalized);
     if (json) {
       await printJsonEnvelope({
         ok: false,
         kind: 'session_review_start',
-        error: {
-          code: normalized.errorCode,
-          ...(normalized.errorMessage ? { message: normalized.errorMessage } : {}),
-          ...(normalized.candidates ? { candidates: normalized.candidates } : {}),
-        },
+        error: failure,
       });
       return;
     }
-    console.error(fail(normalized.errorMessage ?? normalized.errorCode));
+    const diagnosticLine = [
+      ...(failure.failureCause ? [`Phase: ${failure.failureCause.phase}; cause: ${failure.failureCause.errorCode}`] : []),
+      ...(failure.requestId ? [`requestId: ${failure.requestId}`] : []),
+    ].join('; ');
+    const message = `${failure.message ?? failure.code}${diagnosticLine ? `\n${diagnosticLine}` : ''}`;
+    console.error(fail(message));
     process.exit(1);
   }
 
-  const results = normalized.results;
+  // compose already validated this input with review.start's canonical schema.
+  const receipt = readReviewStartActionResultV1(started, composed.input as ReviewStartInput);
+  if (receipt.kind === 'outcome_unknown') {
+    throwCliActionFailure({ ok: false, errorCode: 'action_outcome_unknown',
+      error: 'Review start outcome is unknown. Inspect the existing Review before starting again.' });
+  }
+  const data = { sessionId,
+    ...(receipt.kind === 'workflow' ? { workflow: receipt.workflow } : { results: normalized.results }),
+    ...(receipt.reviewRound ? { reviewRound: receipt.reviewRound } : {}),
+  };
 
   if (json) {
     await printJsonEnvelope({
       ok: true,
       kind: 'session_review_start',
-      data: { sessionId, results },
+      data,
     });
     return;
   }
 
   console.log(chalk.green('✓'), 'review started');
-  await writeJsonStdout({ sessionId, results }, { pretty: true });
+  await writeJsonStdout(data, { pretty: true });
 }

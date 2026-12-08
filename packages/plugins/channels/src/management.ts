@@ -1,39 +1,54 @@
 import {
   isPluginError,
+  readPluginErrorRequestIdV1,
   PluginError,
-  arePluginMachineExecutionOriginsEqual,
   getPluginMachineExecutionOriginRef,
   type JsonValue,
   type PluginMachineMaterializationRefV1,
   type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { SessionAcceptedWorkspaceV1Schema, SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
+import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
-import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
+import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
+import { readSessionPullRequestBindingRows, readSessionPullRequestLinks } from './sessionPullRequestBindings.js';
+import { persistConversationBindingCreation } from './bindingCreation.js';
+import { selectSessionPullRequestRelations } from './sessionPullRequestRelations.js';
+export { observeSessionPullRequestBindingAction } from './sessionPullRequestRelations.js';
+import { parseSessionPullRequestUrl, sessionPullRequestUrl, type SessionPullRequestProvider } from './sessionPullRequestProvider.js';
+import { archiveSessionPullRequestWatchAfterMerge } from './sessionPullRequestWatchLifecycle.js';
+import { resolveSessionPullRequestFixResolutionProgress } from './sessionPullRequestWatchProgress.js';
 import { arePluginMachineExecutionRoutingsEqual, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type {
   AdmittedTargetedOperationExecutionHandle,
   PluginActionResultById,
+  PluginJsonSchemaV2,
   PluginMachineExecutionOriginV1,
   PluginMachineExecutionRoutingV1,
 } from '@happier-dev/plugin-sdk/actions';
 import {
+  CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationBindingReadResultV1Schema,
-  DEFAULT_CONVERSATION_OBSERVATION_AGE_MS,
-  ConversationSessionProjectionBaselineAcceptResultV1Schema,
+  type ConversationPairingReadInputV1,
+  type ConversationPairingReadResultV1,
+  ConversationSessionProjectionNoticeDismissResultV1Schema,
   isConversationConnectionCreateSelectableTransportV1,
   conversationConnectionWebhookSourceInstanceIdV1,
   ConversationConnectionTestInputV1Schema,
   ConversationConnectionTestResultV1Schema,
   ConversationEndpointResolveInputV1Schema,
   ConversationEndpointResolveResultV1Schema,
-  ConversationProviderConnectionStopInputV1Schema,
-  ConversationProviderConnectionStopResultV1Schema,
   ConversationProviderSetupOutcomeV1Schema,
   ConversationProviderSetupRemediationResultV1Schema,
+  ConversationProvidersContributionProtocolV1,
   ConversationPrincipalResolveInputV1Schema,
   ConversationPrincipalResolveResultV1Schema,
   SessionPullRequestBindingInputV1Schema,
+  SESSION_PULL_REQUEST_LINK_COMPLETIONS_CONTRIBUTION_POINT_REF_V1,
+  SessionPullRequestLinkCompletionResultV1Schema,
+  type SessionPullRequestLinkCompletionFailureV1,
+  type SessionPullRequestLinkCompletionInputV1,
   resolveSessionPullRequestLinksV1,
   type SessionPullRequestBindingResultV1,
   areConversationEndpointIdentitiesEqual,
@@ -61,13 +76,12 @@ import {
   type ConversationConnectionTestInputV1,
   type ConversationConnectionTransferInputV1,
   type ConversationConnectionTransferResultV1,
-  type ConversationProviderConnectionStopInputV1,
   type ConversationConnectionPrepareInputV1,
   type ConversationConnectionPrepareResultV1,
   type ConversationConnectionSetupRemediateInputV1,
   type ConversationProviderSetupRemediationResultV1,
-  type ConversationSessionProjectionBaselineAcceptInputV1,
-  type ConversationSessionProjectionBaselineAcceptResultV1,
+  type ConversationSessionProjectionNoticeDismissInputV1,
+  type ConversationSessionProjectionNoticeDismissResultV1,
   type ConversationConnectionUpdateInputV1,
   type ConversationTransportFactReportInputV1,
   type ConversationDeliveryResolveInputV1,
@@ -104,34 +118,24 @@ import {
   mintConversationConnectionWebhookEndpointAttemptIdentity,
   readCanonicalConversationWebhookEndpointId,
   convergeConversationConnectionWebhookEndpointTarget,
+  resolveConversationConnectionWebhookSetup,
 } from './connectionWebhookEndpoint.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
+import { createConversationDiscussionProjectionFrontierRow } from './discussionProjection.js';
 import {
-  abandonConversationConnectionStop,
-  confirmConversationConnectionStop,
-  finalizeConversationConnectionDeleteWithoutProviderStop,
-  finalizeConversationConnectionTransferWithoutProviderStop,
-  freezeConversationConnectionTransportOrigin,
   getConversationConnectionTransportOrigin,
   getConversationConnectionExecutionRouting,
+  getSelfStampedPluginCallerExecutionOrigin,
   areConversationConnectionTransportOriginsEqual,
-  isConversationPendingEndpointRetarget,
-  type ConversationPendingProviderStopV1,
-  type ConversationPendingEndpointRetargetIntentV1,
-  hasAcceptedConversationTransferLoss,
+  CONVERSATION_CONNECTION_ORIGIN_MISMATCH,
   recordConversationConnectionHistoryGap,
   recordConversationConnectionProviderReadiness,
   startConversationConnectionDelete,
   startConversationConnectionTransfer,
   transitionConversationConnection,
-  type ConversationConnectionAbandonResultV1,
-  type ConversationCheckpointedPollInvocationBasisV1,
   type ConversationConnectionEnabledResultV1,
   type ConversationConnectionLifecycleStateV1,
   type ConversationConnectionTransportOriginV1,
-  type ConversationConnectionStopConfirmationResultV1,
-  type ConversationDeleteStopRequestV1,
-  type ConversationTransferStopRequestV1,
 } from './connectionLifecycle.js';
 import {
   hasCurrentConversationTransportCaller,
@@ -142,7 +146,6 @@ import {
 import {
   transitionConversationBinding,
   revokeConversationBindingPrincipals,
-  type ConversationBindingStateV1,
 } from './bindingTransition.js';
 import {
   isChannelStateJsonRecord as isJsonRecord,
@@ -151,10 +154,14 @@ import {
   readConversationBindingManagementRows,
   readConversationIngressAttentionPage,
   readConversationBindingUpdateRow,
+  withConversationBindingPolicy,
   readConversationConnectionSharedEndpointInputModes,
   readConversationConnectionUpdateRow,
+  isCurrentConversationConnectionForBinding,
   assertConversationBindingInputModeIsDeliverable,
+  assertConversationBindingMutationCanPersist,
   commitConversationBindingMutation,
+  hasConversationBindingDeliveryDemandChanged,
   mutateConversationConnectionLifecycleInAccountCollection,
   setConversationBindingEnabledInAccountCollection,
   updateConversationBindingPolicyInAccountCollection,
@@ -165,6 +172,7 @@ import {
   type ConversationBindingUpdateRow,
   type ConversationConnectionUpdateRow,
 } from './accountLocalBindingPolicy.js';
+import { withChannelStateDeleteFinalizationDueAt, withChannelStateSessionIdentity } from './collectionMigrations.js';
 import {
   createConversationPairingManager,
   type ConversationPairingCancelResult,
@@ -179,7 +187,7 @@ import {
   tryDecodeBase64Url,
 } from './privateRowIdentity.js';
 import {
-  acceptConversationSessionProjectionBaseline,
+  dismissConversationSessionProjectionNotice,
   createConversationSessionProjectionFrontierRow,
   createConversationSessionProjectionFrontierRowId,
   readConversationSessionProjectionNoHistoryBaseline,
@@ -191,7 +199,7 @@ import {
   prepareConversationCheckpointTransferFence,
   prepareConversationIngressObligationForConnectionDeletion,
   isConversationSenderConfiguredForEndpoint,
-  revalidateConversationIngressConflictForInvocation,
+  recordConversationConnectionReceiveFailureForInvocation,
 } from './ingress.js';
 import {
   resolveConversationOutwardDeliveryCustodyInAccountCollection,
@@ -201,10 +209,8 @@ import {
 } from './outwardDelivery.js';
 import {
   readCurrentProviderContributionForPersistedSelection,
-  readCurrentProviderContributionWitnessForPersistedSelection,
   readSelectedCurrentProviderContribution,
-  readSessionPullRequestProviderSelection,
-  type CurrentProviderContributionWitness,
+  readSessionPullRequestProvider,
 } from './providerContributions.js';
 import { recommendConversationRecovery } from './recoveryRecommendation.js';
 
@@ -235,16 +241,26 @@ type ConversationConnectionWebhookEndpoint = Readonly<{
 type ConversationConnectionTransferResult = ConversationConnectionTransferResultV1;
 type ConversationConnectionSetupAndTestInput = Pick<
   ConversationConnectionCreateInputV1,
-  'providerSetupInput' | 'credentialRef' | 'selectedTransport'
+  'providerSelection' | 'providerSetupInput' | 'credentialRef' | 'selectedTransport'
 >;
 type CurrentProvider = Readonly<{
   pluginId: string;
   setup: AdmittedTargetedOperationExecutionHandle;
   setupRemediation: AdmittedTargetedOperationExecutionHandle | undefined;
+  webhookRegistration: AdmittedTargetedOperationExecutionHandle | undefined;
   connectionTest: AdmittedTargetedOperationExecutionHandle;
   observationsPoll: AdmittedTargetedOperationExecutionHandle | undefined;
-  connectionStop: AdmittedTargetedOperationExecutionHandle | undefined;
+  endpointResolve: AdmittedTargetedOperationExecutionHandle | undefined;
+  principalResolve: AdmittedTargetedOperationExecutionHandle | undefined;
 }>;
+type PersistedConversationConnection = Readonly<{
+  kind: 'created' | 'rejoined';
+  connectionId: string;
+  connectionRow: StateRow;
+}>;
+type PreparedConversationConnectionResult =
+  | Exclude<ConversationConnectionCreateResult, Readonly<{ kind: 'created' | 'rejoined' }>>
+  | PersistedConversationConnection;
 type ConversationConnectionUpdateResult = Readonly<{
   kind: 'updated' | 'unchanged';
   connectionId: string;
@@ -264,11 +280,11 @@ type ConversationDeliveryResolveResult = Readonly<{
   resolution: ConversationDeliveryResolutionDecision;
 }>;
 type ConversationConnectionDeleteResult = Readonly<{
-  kind: 'deletePending' | 'deleteFinalizing' | 'rejoined';
+  kind: 'deleteFinalizing' | 'rejoined';
   connectionId: string;
   revision: number;
   authorityEpoch: number;
-  acceptedPossibleLoss: boolean;
+  acceptedPossibleLoss: false;
 }>;
 type ConversationBindingUpdateResult = ConversationBindingUpdateResultV1;
 type ConversationBindingCreateResult = ConversationBindingCreateResultV1;
@@ -279,7 +295,33 @@ type ProviderConnectionPreparation =
     kind: 'ready';
     setup: ConversationProviderSetupResultV1;
     transportOrigin: PluginMachineExecutionOriginV1;
+    webhookTargetMaterialization: PluginMachineMaterializationRefV1 | undefined;
   }>;
+type ProviderConnectionTestRefusal = Extract<ProviderConnectionPreparation, { kind: 'notReady' }>;
+
+const prLinkConnectionTestRemedies = {
+  credentialInvalid: 'Reconnect the repository account in Connected Accounts, then link the existing pull request to this Session.',
+  permissionMissing: 'Give the connected account access to read repository comments, then link the existing pull request to this Session.',
+  network: 'Check that the Session Machine can reach the repository provider, then link the existing pull request to this Session.',
+  rateLimited: 'Wait for the repository provider’s rate limit to reset, then link the existing pull request to this Session.',
+  providerConflict: 'Resolve the conflicting integration with the repository provider, then link the existing pull request to this Session.',
+  unsupported: 'Use a repository connection that supports comment polling, then link the existing pull request to this Session.',
+  invalidConfiguration: 'Verify that the connected account can access this repository, then link the existing pull request to this Session.',
+} satisfies Record<ProviderConnectionTestRefusal['reason'], string>;
+
+function refuseSessionPullRequestConnection(
+  context: PluginInvocationContext,
+  stage: 'test' | 'retain' | 'bind',
+  reason?: ProviderConnectionTestRefusal['reason'],
+): PluginError {
+  const code = 'channels_pr_link_connection_not_ready';
+  const requestId = context.requestId ?? context.invocationId;
+  const remedy = reason === undefined ? 'Link the existing pull request to this Session again.' : prLinkConnectionTestRemedies[reason];
+  const details = { ...(reason === undefined ? {} : { reason }), ...(requestId === undefined ? {} : { requestId }) };
+  context.services.logger.warn('[Channels] PR link connection unavailable', { code, stage, ...details });
+  return new PluginError({ code, message: remedy, retryable: true, details: { ...details, remedy } });
+}
+
 type ProviderConnectionSetup =
   | ConversationProviderSetupRemediationV1
   | Readonly<{
@@ -290,7 +332,7 @@ type ProviderConnectionSetup =
 type ConversationStorageContext = Pick<PluginInvocationContext, 'services' | 'signal'>;
 type ChannelStateCollection = ReturnType<PluginAccountStorageScope['collection']>;
 type ChannelStateBatchMutation = Parameters<ChannelStateCollection['batch']>[0][number];
-type BindingResolutionProvider = CurrentProviderContributionWitness;
+type BindingResolutionProvider = Awaited<ReturnType<typeof readCurrentProviderContributionForPersistedSelection>>;
 type ConversationBindingEndpointSelection = ConversationBindingCreateInputV1['endpointSelection'];
 type ConversationBindingResolutionUnavailable = Extract<
   ConversationBindingResolveResultV1,
@@ -316,23 +358,17 @@ type BindingResolutionTerminal = Exclude<
 type BindingEndpointCandidates = Readonly<{
   kind: 'endpointCandidates';
   candidates: readonly ConversationResolvedEndpointV1[];
-  witness: BindingResolutionProvider;
   sharedEndpointInputModes?: readonly ConversationBindingInputModeV1[];
 }>;
 type BindingEndpointResolution = BindingResolutionTerminal | BindingEndpointCandidates;
 type BindingPrincipalCandidates = Readonly<{
   kind: 'principalCandidates';
   candidates: readonly ConversationResolvedPrincipalV1[];
-  witness: BindingResolutionProvider;
 }>;
 type BindingPrincipalResolution = BindingResolutionTerminal | BindingPrincipalCandidates;
-type BindingResolutionCurrent = BindingResolutionConnection & Readonly<{
-  provider: BindingResolutionProvider;
-}>;
 type BindingEndpointSelectionResolution = BindingResolutionTerminal | Readonly<{
   kind: 'endpointSelected';
   endpoint: ConversationResolvedEndpointV1;
-  witness: BindingResolutionProvider;
   /** The provider-authenticated shared-endpoint delivery truth for this connection. */
   sharedEndpointInputModes?: readonly ConversationBindingInputModeV1[];
 }>;
@@ -340,7 +376,6 @@ type BindingAudienceResolution = BindingResolutionTerminal | Readonly<{
   kind: 'ready';
   endpoint: ConversationResolvedEndpointV1;
   allowedPrincipalIds: readonly string[];
-  witness: BindingResolutionProvider;
   /** The provider-authenticated shared-endpoint delivery truth for this connection. */
   sharedEndpointInputModes?: readonly ConversationBindingInputModeV1[];
 }>;
@@ -397,22 +432,32 @@ function bindingResolutionStale(): ConversationBindingResolutionStale {
 async function readCurrentBindingResolutionConnection(input: Readonly<{
   collection: ChannelStateCollection;
   connectionId: string;
-  expectedConnectionRevision: number;
+  expectedConnection: number | ConversationConnectionUpdateRow;
   signal: AbortSignal;
 }>): Promise<BindingResolutionConnectionRead> {
   assertNotAborted(input.signal);
   const row = await input.collection.get(input.connectionId, { signal: input.signal });
   assertNotAborted(input.signal);
   if (row === null) return bindingResolutionUnavailable('connectionNotFound');
+  return admitBindingResolutionConnection({ ...input, row });
+}
+
+/** A rejoined row is admitted once; a new row comes from the write result. */
+function admitBindingResolutionConnection(input: Readonly<{
+  row: StateRow;
+  connectionId: string;
+  expectedConnection?: number | ConversationConnectionUpdateRow;
+}>): BindingResolutionConnectionRead {
   const connection = readConversationConnectionUpdateRow({
-    row,
+    row: input.row,
     connectionId: input.connectionId,
   });
-  if (connection.configurationRevision !== input.expectedConnectionRevision) return bindingResolutionStale();
+  if (input.expectedConnection !== undefined
+    && !isCurrentConversationConnectionForBinding(connection, input.expectedConnection)) return bindingResolutionStale();
   if (connection.lifecycle.deletionState !== 'none') {
     return bindingResolutionUnavailable('connectionDeleting');
   }
-  return { kind: 'current', connection, row };
+  return { kind: 'current', connection, row: input.row };
 }
 
 /** The provider is sourced only from the current admission snapshot, never a stored Action handle. */
@@ -421,7 +466,7 @@ async function readCurrentBindingResolutionProvider(input: Readonly<{
   connection: ConversationConnectionUpdateRow;
 }>): Promise<BindingResolutionProvider | null> {
   try {
-    return await readCurrentProviderContributionWitnessForPersistedSelection({
+    return await readCurrentProviderContributionForPersistedSelection({
       context: {
         targetedContributions: input.context.services.targetedContributions,
         signal: input.context.signal,
@@ -440,49 +485,8 @@ function readBindingResolutionAction(
   role: 'endpointResolve' | 'principalResolve',
 ): AdmittedTargetedOperationExecutionHandle | undefined {
   return role === 'endpointResolve'
-    ? provider.contribution.operations.endpointResolve
-    : provider.contribution.operations.principalResolve;
-}
-
-function areAdmittedTargetedOperationIdentitiesEqual(
-  left: AdmittedTargetedOperationExecutionHandle | undefined,
-  right: AdmittedTargetedOperationExecutionHandle | undefined,
-): boolean {
-  if (left === undefined || right === undefined) return left === right;
-  return left.identity.target.pluginId === right.identity.target.pluginId
-    && left.identity.point.pointId === right.identity.point.pointId
-    && left.identity.point.protocol.id === right.identity.point.protocol.id
-    && left.identity.point.protocol.version === right.identity.point.protocol.version
-    && left.identity.contributor.pluginId === right.identity.contributor.pluginId
-    && left.identity.contributor.contributionId === right.identity.contributor.contributionId
-    && left.identity.contributor.occurrenceId === right.identity.contributor.occurrenceId
-    && left.identity.role === right.identity.role;
-}
-
-function isSameBindingResolutionProvider(input: Readonly<{
-  before: BindingResolutionProvider;
-  after: BindingResolutionProvider;
-}>): boolean {
-  return isSameCurrentProviderContributionWitnessIdentity(input)
-    && areAdmittedTargetedOperationIdentitiesEqual(
-      readBindingResolutionAction(input.before, 'endpointResolve'),
-      readBindingResolutionAction(input.after, 'endpointResolve'),
-    )
-    && areAdmittedTargetedOperationIdentitiesEqual(
-      readBindingResolutionAction(input.before, 'principalResolve'),
-      readBindingResolutionAction(input.after, 'principalResolve'),
-    );
-}
-
-function isSameCurrentProviderContributionWitnessIdentity(input: Readonly<{
-  before: CurrentProviderContributionWitness;
-  after: CurrentProviderContributionWitness;
-}>): boolean {
-  return input.before.targetOccurrenceId === input.after.targetOccurrenceId
-    && input.before.contribution.contributor.pluginId === input.after.contribution.contributor.pluginId
-    && input.before.contribution.contributor.contributionId === input.after.contribution.contributor.contributionId
-    && input.before.contribution.contributor.occurrenceId
-      === input.after.contribution.contributor.occurrenceId;
+    ? provider.operations.endpointResolve
+    : provider.operations.principalResolve;
 }
 
 function readEndpointResolveRequest(input: Readonly<{
@@ -568,20 +572,19 @@ function readPrincipalResolveResult(value: unknown): ReturnType<typeof Conversat
 }
 
 /**
- * Re-read the connection after a provider effect. Any relation change is
- * stale; a provider disappearance remains an explicitly bounded unavailability.
+ * Re-read connection authority and the admitted provider after an observation.
+ * The contribution owner follows the same stable provider identity across reloads.
  */
 async function rereadBindingResolutionAfterProviderEffect(input: Readonly<{
   collection: ChannelStateCollection;
   connectionId: string;
-  expectedConnectionRevision: number;
+  expectedConnection: number | ConversationConnectionUpdateRow;
   context: PluginInvocationContext;
-  providerBefore: BindingResolutionProvider;
-}>): Promise<BindingResolutionCurrent | ConversationBindingResolutionUnavailable | ConversationBindingResolutionStale> {
+}>): Promise<BindingResolutionConnectionRead> {
   const connectionRead = await readCurrentBindingResolutionConnection({
     collection: input.collection,
     connectionId: input.connectionId,
-    expectedConnectionRevision: input.expectedConnectionRevision,
+    expectedConnection: input.expectedConnection,
     signal: input.context.signal,
   });
   if (connectionRead.kind !== 'current') return bindingResolutionStale();
@@ -590,11 +593,7 @@ async function rereadBindingResolutionAfterProviderEffect(input: Readonly<{
     connection: connectionRead.connection,
   });
   if (providerAfter === null) return bindingResolutionUnavailable('providerUnavailable');
-  if (!isSameBindingResolutionProvider({
-    before: input.providerBefore,
-    after: providerAfter,
-  })) return bindingResolutionStale();
-  return { ...connectionRead, provider: providerAfter };
+  return connectionRead;
 }
 
 /** Executes the current endpoint resolver through the connection's exact admitted origin. */
@@ -609,7 +608,7 @@ async function resolveBindingEndpointCandidates(input: Readonly<{
   const connectionRead = await readCurrentBindingResolutionConnection({
     collection,
     connectionId: input.connectionId,
-    expectedConnectionRevision: input.expectedConnectionRevision,
+    expectedConnection: input.expectedConnectionRevision,
     signal: input.context.signal,
   });
   if (connectionRead.kind !== 'current') return connectionRead;
@@ -620,41 +619,52 @@ async function resolveBindingEndpointCandidates(input: Readonly<{
   });
   if (provider === null) return bindingResolutionUnavailable('providerUnavailable');
   const endpointResolve = readBindingResolutionAction(provider, 'endpointResolve');
-  if (endpointResolve === undefined) return bindingResolutionUnavailable('endpointResolveUnsupported');
+  const resolution = await resolveBindingEndpointCandidatesForConnection({
+    ...input, connection: connectionRead.connection, endpointResolve,
+  });
+  if (resolution.kind === 'unavailable') return resolution;
+  const reread = await rereadBindingResolutionAfterProviderEffect({
+    collection,
+    connectionId: input.connectionId,
+    expectedConnection: input.expectedConnectionRevision,
+    context: input.context,
+  });
+  return reread.kind === 'current' ? resolution : reread;
+}
 
+/** Endpoint acquisition consumes a request-local admitted connection/provider. */
+async function resolveBindingEndpointCandidatesForConnection(input: Readonly<{
+  connectionId: string;
+  connection: ConversationConnectionUpdateRow;
+  endpointResolve: AdmittedTargetedOperationExecutionHandle | undefined;
+  query: string;
+  kinds: ConversationBindingEndpointSelection['kinds'];
+  context: PluginInvocationContext;
+}>): Promise<BindingEndpointResolution> {
+  if (input.endpointResolve === undefined) return bindingResolutionUnavailable('endpointResolveUnsupported');
   const execution = await input.context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
-    endpointResolve,
+    input.endpointResolve,
     readEndpointResolveRequest({
       connectionId: input.connectionId,
-      connection: connectionRead.connection,
+      connection: input.connection,
       query: input.query,
       kinds: input.kinds,
     }),
     {
       signal: input.context.signal,
-      expectedExecutionRouting: getConversationConnectionExecutionRouting(connectionRead.connection.transportOrigin, connectionRead.connection.providerPluginId),
+      expectedExecutionRouting: getConversationConnectionExecutionRouting(input.connection.transportOrigin, input.connection.providerPluginId),
     },
   );
   assertNotAborted(input.context.signal);
 
-  const reread = await rereadBindingResolutionAfterProviderEffect({
-    collection,
-    connectionId: input.connectionId,
-    expectedConnectionRevision: input.expectedConnectionRevision,
-    context: input.context,
-    providerBefore: provider,
-  });
-  if (reread.kind !== 'current') return reread;
-
   const result = readEndpointResolveResult(execution.result);
   if (result.kind === 'notReady') return result;
   const sharedEndpointInputModes = readConversationConnectionSharedEndpointInputModes(
-    reread.connection.payload,
+    input.connection.payload,
   );
   return {
     kind: 'endpointCandidates',
     candidates: result.candidates,
-    witness: reread.provider,
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
   };
 }
@@ -679,7 +689,6 @@ async function resolveBindingPrincipalCandidates(input: Readonly<{
     connectionId: input.connectionId,
     expectedConnectionRevision: input.expectedConnectionRevision,
     endpoint: endpointResolution.endpoint,
-    witness: endpointResolution.witness,
     query: input.query,
     context: input.context,
   });
@@ -690,7 +699,6 @@ async function resolveBindingPrincipalCandidatesForEndpoint(input: Readonly<{
   connectionId: string;
   expectedConnectionRevision: number;
   endpoint: ConversationResolvedEndpointV1;
-  witness: BindingResolutionProvider;
   query: string;
   context: PluginInvocationContext;
 }>): Promise<BindingPrincipalResolution> {
@@ -698,7 +706,7 @@ async function resolveBindingPrincipalCandidatesForEndpoint(input: Readonly<{
   const connectionRead = await readCurrentBindingResolutionConnection({
     collection,
     connectionId: input.connectionId,
-    expectedConnectionRevision: input.expectedConnectionRevision,
+    expectedConnection: input.expectedConnectionRevision,
     signal: input.context.signal,
   });
   if (connectionRead.kind !== 'current') return connectionRead;
@@ -707,40 +715,49 @@ async function resolveBindingPrincipalCandidatesForEndpoint(input: Readonly<{
     connection: connectionRead.connection,
   });
   if (provider === null) return bindingResolutionUnavailable('providerUnavailable');
-  if (!isSameBindingResolutionProvider({ before: input.witness, after: provider })) {
-    return bindingResolutionStale();
-  }
   const principalResolve = readBindingResolutionAction(provider, 'principalResolve');
-  if (principalResolve === undefined) return bindingResolutionUnavailable('principalResolveUnsupported');
+  const resolution = await resolveBindingPrincipalCandidatesForConnection({
+    ...input, connection: connectionRead.connection, principalResolve,
+  });
+  if (resolution.kind === 'unavailable') return resolution;
+  const reread = await rereadBindingResolutionAfterProviderEffect({
+    collection,
+    connectionId: input.connectionId,
+    expectedConnection: input.expectedConnectionRevision,
+    context: input.context,
+  });
+  return reread.kind === 'current' ? resolution : reread;
+}
 
+/** Principal acquisition consumes the endpoint and connection already admitted. */
+async function resolveBindingPrincipalCandidatesForConnection(input: Readonly<{
+  connectionId: string;
+  connection: ConversationConnectionUpdateRow;
+  principalResolve: AdmittedTargetedOperationExecutionHandle | undefined;
+  endpoint: ConversationResolvedEndpointV1;
+  query: string;
+  context: PluginInvocationContext;
+}>): Promise<BindingPrincipalResolution> {
+  if (input.principalResolve === undefined) return bindingResolutionUnavailable('principalResolveUnsupported');
   const execution = await input.context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
-    principalResolve,
+    input.principalResolve,
     readPrincipalResolveRequest({
       connectionId: input.connectionId,
-      connection: connectionRead.connection,
+      connection: input.connection,
       endpoint: input.endpoint,
       query: input.query,
     }),
     {
       signal: input.context.signal,
-      expectedExecutionRouting: getConversationConnectionExecutionRouting(connectionRead.connection.transportOrigin, connectionRead.connection.providerPluginId),
+      expectedExecutionRouting: getConversationConnectionExecutionRouting(input.connection.transportOrigin, input.connection.providerPluginId),
     },
   );
   assertNotAborted(input.context.signal);
 
-  const reread = await rereadBindingResolutionAfterProviderEffect({
-    collection,
-    connectionId: input.connectionId,
-    expectedConnectionRevision: input.expectedConnectionRevision,
-    context: input.context,
-    providerBefore: provider,
-  });
-  if (reread.kind !== 'current') return reread;
-
   const result = readPrincipalResolveResult(execution.result);
   return result.kind === 'notReady'
     ? result
-    : { kind: 'principalCandidates', candidates: result.candidates, witness: reread.provider };
+    : { kind: 'principalCandidates', candidates: result.candidates };
 }
 
 /**
@@ -773,7 +790,6 @@ async function resolveBindingEndpointSelection(input: Readonly<{
   return {
     kind: 'endpointSelected',
     endpoint,
-    witness: endpointResolution.witness,
     ...(endpointResolution.sharedEndpointInputModes === undefined
       ? {}
       : { sharedEndpointInputModes: endpointResolution.sharedEndpointInputModes }),
@@ -803,7 +819,6 @@ async function resolveBindingAudienceSelection(input: Readonly<{
   const endpoint = endpointResolution.endpoint;
 
   const resolutions = new Map<string, Extract<BindingPrincipalResolution, { kind: 'principalCandidates' }>>();
-  let witness = endpointResolution.witness;
   const allowedPrincipalIds: string[] = [];
   for (const selection of input.principalSelection.selected) {
     const query = selection.query ?? input.principalSelection.query;
@@ -813,14 +828,12 @@ async function resolveBindingAudienceSelection(input: Readonly<{
         connectionId: input.connectionId,
         expectedConnectionRevision: input.expectedConnectionRevision,
         endpoint,
-        witness,
         query,
         context: input.context,
       });
       if (resolution.kind !== 'principalCandidates') return resolution;
       principalResolution = resolution;
       resolutions.set(query, resolution);
-      witness = resolution.witness;
     }
     const principal = principalResolution.candidates.find((candidate) => (
       candidate.id === selection.id && candidate.kind === selection.kind
@@ -832,7 +845,6 @@ async function resolveBindingAudienceSelection(input: Readonly<{
     kind: 'ready',
     endpoint,
     allowedPrincipalIds,
-    witness,
     ...(endpointResolution.sharedEndpointInputModes === undefined
       ? {}
       : { sharedEndpointInputModes: endpointResolution.sharedEndpointInputModes }),
@@ -869,6 +881,81 @@ export async function resolveConversationBindingForInvocation(
     : resolution;
 }
 
+export { CONVERSATION_BINDING_BATCH_READ_ACTION_ID } from './actionIds.js';
+
+export const CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    bindingIds: {
+      type: 'array',
+      items: { type: 'string', minLength: 1, maxLength: 256 },
+      minItems: 1,
+      maxItems: 100,
+    },
+  },
+  required: ['bindingIds'],
+  additionalProperties: false,
+} satisfies PluginJsonSchemaV2;
+
+export const CONVERSATION_BINDING_BATCH_READ_OUTPUT_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    kind: { type: 'string', const: 'ready' },
+    bindings: {
+      type: 'object',
+      additionalProperties: {},
+    },
+  },
+  required: ['kind', 'bindings'],
+  additionalProperties: false,
+} as const;
+
+function projectRetainedBindingReadRow(
+  bindingId: string,
+  row: StateRow | null,
+): ConversationBindingReadResultV1 {
+  if (row === null) return { kind: 'notFound' };
+  try {
+    const current = readConversationBindingUpdateRow({ row, bindingId });
+    return ConversationBindingReadResultV1Schema.parse({
+      kind: 'ready',
+      revision: row.revision,
+      binding: current.binding,
+    });
+  } catch (cause) {
+    if (isPluginError(cause) && cause.code === 'channels_binding_target_unavailable') throw cause;
+    throw new PluginError({
+      code: 'channels_binding_read_corrupt',
+      message: 'Binding read target is not a complete valid retained binding.',
+    }, { cause });
+  }
+}
+
+/**
+ * Batched retained-binding reader for multi-row views (such as a Thread
+ * Router's child threads). Reuses the exact per-row canonical reader.
+ */
+export async function readConversationBindingsBatchForInvocation(
+  input: JsonValue,
+  context: PluginInvocationContext,
+): Promise<Readonly<{ kind: 'ready'; bindings: Readonly<Record<string, ConversationBindingReadResultV1>> }>> {
+  const raw = admittedActionInput<Readonly<{ bindingIds: readonly string[] }>>(input);
+  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  assertNotAborted(context.signal);
+  const uniqueIds = [...new Set(raw.bindingIds)];
+  const { rows } = await collection.query({
+    index: CHANNEL_STATE_INDEX_ID.byKind,
+    prefixes: uniqueIds.map(bindingId => [CHANNEL_STATE_RECORD_KIND.binding, bindingId]),
+    order: 'asc',
+    limit: uniqueIds.length,
+  }, { signal: context.signal });
+  assertNotAborted(context.signal);
+  const rowsById = new Map(rows.map(row => [row.rowId, row]));
+  const bindings = Object.fromEntries(uniqueIds.map(bindingId =>
+    [bindingId, projectRetainedBindingReadRow(bindingId, rowsById.get(bindingId) ?? null)]));
+  return { kind: 'ready', bindings };
+}
+
 /**
  * Exact retained-binding reader for editor state. A row is not hidden merely
  * because it is finalizing; only an actually absent row is not found.
@@ -888,77 +975,10 @@ export async function readConversationBindingForInvocation(
   }
   const row = await collection.get(readInput.bindingId, { signal: context.signal });
   assertNotAborted(context.signal);
-  if (row === null) return { kind: 'notFound' };
-  try {
-    const current = readConversationBindingUpdateRow({ row, bindingId: readInput.bindingId });
-    return ConversationBindingReadResultV1Schema.parse({
-      kind: 'ready',
-      revision: row.revision,
-      binding: current.binding,
-    });
-  } catch (cause) {
-    throw new PluginError({
-      code: 'channels_binding_read_corrupt',
-      message: 'Binding read target is not a complete valid retained binding.',
-    }, { cause });
-  }
+  return projectRetainedBindingReadRow(readInput.bindingId, row);
 }
 
-function createDeleteStopRequest(input: Readonly<{
-  connectionId: string;
-  payload: JsonRecord;
-  authorityEpoch: number;
-}>): ConversationDeleteStopRequestV1 {
-  try {
-    const parsed = ConversationProviderConnectionStopInputV1Schema.parse({
-      v: 1,
-      connectionId: input.connectionId,
-      providerConnectionKey: own(input.payload, 'providerConnectionKey'),
-      providerConfigVersion: own(input.payload, 'providerConfigVersion'),
-      providerConfig: own(input.payload, 'providerConfig'),
-      credentialRef: own(input.payload, 'credentialRef'),
-      authorityEpoch: input.authorityEpoch,
-      reason: 'delete',
-    });
-    if (parsed.reason !== 'delete') {
-      throw new Error('Delete stop request was not admitted as a delete.');
-    }
-    return { ...parsed, reason: 'delete' };
-  } catch (cause) {
-    throw new PluginError({
-      code: 'channels_connection_delete_corrupt',
-      message: 'Connection deletion cannot produce its canonical frozen stop request.',
-    }, { cause });
-  }
-}
 
-function createTransferStopRequest(input: Readonly<{
-  connectionId: string;
-  payload: JsonRecord;
-  authorityEpoch: number;
-}>): ConversationTransferStopRequestV1 {
-  try {
-    const parsed = ConversationProviderConnectionStopInputV1Schema.parse({
-      v: 1,
-      connectionId: input.connectionId,
-      providerConnectionKey: own(input.payload, 'providerConnectionKey'),
-      providerConfigVersion: own(input.payload, 'providerConfigVersion'),
-      providerConfig: own(input.payload, 'providerConfig'),
-      credentialRef: own(input.payload, 'credentialRef'),
-      authorityEpoch: input.authorityEpoch,
-      reason: 'transfer',
-    });
-    if (parsed.reason !== 'transfer') {
-      throw new Error('Transfer stop request was not admitted as a transfer.');
-    }
-    return { ...parsed, reason: 'transfer' };
-  } catch (cause) {
-    throw new PluginError({
-      code: 'channels_connection_transfer_corrupt',
-      message: 'Connection transfer cannot produce its canonical frozen old-stop request.',
-    }, { cause });
-  }
-}
 
 function hasSamePersistedProviderContributionSelection(input: Readonly<{
   persisted: ConversationConnectionUpdateRow['providerContributionSelection'];
@@ -1095,174 +1115,17 @@ function isRequestedTransferAlreadyCurrent(input: Readonly<{
     );
 }
 
-/**
- * How a retained row that has moved past this request's basis can still relate
- * to the transfer that request asked for.
- *
- * `marked` retains the frozen custody a transfer commits, fenced at the
- * replacement epoch. Only a transfer taking that exact `E→E+1` step can create
- * it, so the placement such a row names was necessarily written by a transfer.
- *
- * `settled` retains no marker. An unrelated authority change — an enabled
- * toggle, plus any later revision-only edit — leaves every requested provider
- * fact current and is otherwise indistinguishable from this caller's own
- * committed transfer, while still naming the incumbent placement the caller
- * asked to leave. The placement this request resolves is therefore the only
- * evidence left, and a settled row may not be decided without it.
- */
-type CommittedTransferReplacementState = 'marked' | 'settled' | 'none';
-
-/**
- * A lost transfer response may rejoin only the writes this exact request
- * produced: the committed replacement CAS, and the settlement that same
- * journey performs for its own frozen custody.
- *
- * The replacement epoch is the fence. It advances exactly once per authority
- * change, so requiring `E+1` plus requested-state equality bounds the candidate
- * to this caller's basis; the settlement write that follows it moves only the
- * row revision. Anything further from that basis — a second authority change, a
- * different replacement — is not this journey and stays a conflict the caller
- * resolves by rereading.
- */
-function readCommittedTransferReplacementState(input: Readonly<{
-  row: StateRow;
-  current: ConversationConnectionUpdateRow;
-  transferInput: ConversationConnectionTransferInputV1;
-}>): CommittedTransferReplacementState {
-  const pending = input.current.lifecycle.pendingOldTransportStop;
-  const transport = own(input.current.payload, 'transport');
-  if (input.transferInput.expectedRevision >= Number.MAX_SAFE_INTEGER
-    || input.transferInput.expectedAuthorityEpoch >= Number.MAX_SAFE_INTEGER
-    || input.current.lifecycle.authorityEpoch !== input.transferInput.expectedAuthorityEpoch + 1
-    || !isRequestedTransferAlreadyCurrent({
-      current: input.current,
-      transferInput: input.transferInput,
-    })) {
-    return 'none';
-  }
-  if (input.current.configurationRevision === input.transferInput.expectedRevision + 1
-    && pending !== null
-    && (isConversationPendingEndpointRetarget(pending)
-      ? pending.transferAuthorityEpoch === input.current.lifecycle.authorityEpoch
-      : pending.stopRequest.reason === 'transfer'
-        && pending.stopRequest.connectionId === input.transferInput.connectionId
-        && pending.stopRequest.authorityEpoch === input.current.lifecycle.authorityEpoch)) {
-    return 'marked';
-  }
-  // A transfer whose predecessor needs no provider stop commits in one retained
-  // revision with no pending slot, and a journey that also settled its own
-  // custody — the endpoint retarget or the frozen provider stop — wrote a
-  // second revision before its response was lost.
-  return pending === null
-    && isJsonRecord(transport)
-    && (input.current.configurationRevision === input.transferInput.expectedRevision + 1
-      || input.current.configurationRevision === input.transferInput.expectedRevision + 2)
-    ? 'settled'
-    : 'none';
-}
-
-function isLostResponseCommittedTransfer(input: Readonly<{
-  row: StateRow;
-  current: ConversationConnectionUpdateRow;
-  transferInput: ConversationConnectionTransferInputV1;
-  /** The placement this request's selected provider setup actually resolved. */
-  requestedTransportOrigin: PluginMachineExecutionOriginV1;
-}>): boolean {
-  const state = readCommittedTransferReplacementState(input);
-  return state === 'marked'
-    || (state === 'settled' && areConversationConnectionTransportOriginsEqual(
-      input.current.transportOrigin,
-      getConversationConnectionTransportOrigin(input.requestedTransportOrigin),
-    ));
-}
-
-/**
- * Resumes only the unresolved durable endpoint move already frozen by a
- * committed transfer. The caller must hold the current row revision and
- * authority epoch, while the retained slot must still prove the complete
- * predecessor → replacement E+1 transition. This is deliberately distinct
- * from stale lost-response rejoin: settled transfers remain immediate-only.
- */
-function isCurrentUnacceptedTransferResume(input: Readonly<{
-  row: StateRow;
-  current: ConversationConnectionUpdateRow;
-  transferInput: ConversationConnectionTransferInputV1;
-}>): boolean {
-  const pending = input.current.lifecycle.pendingOldTransportStop;
-  const transport = own(input.current.payload, 'transport');
-  return isConversationPendingEndpointRetarget(pending)
-    && input.current.configurationRevision === input.transferInput.expectedRevision
-    && input.current.lifecycle.authorityEpoch === input.transferInput.expectedAuthorityEpoch
-    && input.current.lifecycle.deletionState === 'none'
-    && pending.transferAuthorityEpoch === input.current.lifecycle.authorityEpoch
-    && input.transferInput.selectedTransport === 'durablePush'
-    && input.transferInput.endpointContinuation === undefined
-    && isRequestedTransferAlreadyCurrent({ current: input.current, transferInput: input.transferInput })
-    && isJsonRecord(transport) && transport.kind === 'durablePush'
-    && transport.webhookEndpointId === pending.webhookEndpointId
-    && transport.webhookSourceInstanceId === pending.webhookSourceInstanceId
-    && pluginJsonValuesEqual(transport.webhookContributionRef, pending.webhookContributionRef);
-}
-
 function assertTransferStartAccepted(input: ReturnType<typeof startConversationConnectionTransfer>): Extract<
-  ReturnType<typeof startConversationConnectionTransfer>,
-  Readonly<{ kind: 'transferPendingOldStop' }>
+  ReturnType<typeof startConversationConnectionTransfer>, Readonly<{ kind: 'transferred' }>
 > {
-  if (input.kind === 'transferPendingOldStop') return input;
-  switch (input.code) {
-    case 'deleteInProgress':
-      throw pluginError(
-        'channels_connection_transfer_delete_in_progress',
-        'Connection transfer cannot replace a connection while deletion is in progress.',
-        true,
-      );
-    case 'oldTransportStopPending':
-      throw pluginError(
-        'channels_connection_transfer_old_transport_stop_pending',
-        'Connection transfer is blocked by unresolved old-transport stop custody.',
-        true,
-      );
-    case 'endpointRetargetRepairRequired':
-      throw pluginError(
-        'channels_connection_transfer_endpoint_retarget_repair_required',
-        'The retained durable-push endpoint must be repaired before transferring this connection away from it.',
-        true,
-      );
-    case 'authorityEpochExhausted':
-      throw pluginError(
-        'channels_connection_transfer_authority_epoch_exhausted',
-        'Connection transfer cannot advance this connection authority further.',
-      );
-    case 'stopRequestInvalid':
-      throw pluginError(
-        'channels_connection_transfer_stop_request_invalid',
-        'Connection transfer could not freeze its exact old-stop request.',
-      );
-  }
-}
-
-/** Verifies the current retained facts still reproduce the one frozen stop request. */
-function hasExactCurrentStopRequest(input: Readonly<{
-  connectionId: string;
-  payload: JsonRecord;
-  authorityEpoch: number;
-  pendingOldTransportStop: ConversationPendingProviderStopV1;
-}>): boolean {
-  const { stopRequest } = input.pendingOldTransportStop;
-  if (stopRequest.reason !== 'delete') return false;
-  const current = createDeleteStopRequest({
-    connectionId: input.connectionId,
-    payload: input.payload,
-    authorityEpoch: input.authorityEpoch,
-  });
-  return current.v === stopRequest.v
-    && current.connectionId === stopRequest.connectionId
-    && current.providerConnectionKey === stopRequest.providerConnectionKey
-    && current.providerConfigVersion === stopRequest.providerConfigVersion
-    && pluginJsonValuesEqual(current.providerConfig, stopRequest.providerConfig)
-    && pluginJsonValuesEqual(current.credentialRef, stopRequest.credentialRef)
-    && current.authorityEpoch === stopRequest.authorityEpoch
-    && current.reason === stopRequest.reason;
+  if (input.kind === 'transferred') return input;
+  throw pluginError(
+    input.code === 'deleteInProgress' ? 'channels_connection_transfer_delete_in_progress' : 'channels_connection_transfer_authority_epoch_exhausted',
+    input.code === 'deleteInProgress'
+      ? 'Connection transfer cannot replace a connection while deletion is in progress.'
+      : 'Connection transfer cannot advance this connection authority further.',
+    input.code === 'deleteInProgress',
+  );
 }
 
 function sameStringSequence(left: readonly string[], right: readonly string[]): boolean {
@@ -1275,6 +1138,7 @@ function sameConversationBindingTarget(
 ): boolean {
   if (left.kind !== right.kind) return false;
   if (left.kind === 'threadRouter' && right.kind === 'threadRouter') return pluginJsonValuesEqual(left, right);
+  if (left.kind === 'discussion' && right.kind === 'discussion') return left.discussionId === right.discussionId;
   if (left.kind === 'automation' && right.kind === 'automation') {
     return left.automationId === right.automationId
       && pluginJsonValuesEqual(left.scopedTrigger ?? null, right.scopedTrigger ?? null)
@@ -1385,8 +1249,7 @@ async function assertPairingCheckpointedPullBaseline(input: Readonly<{
   }
   if (transportKind !== 'checkpointedPull' || replayContinuity !== 'checkpointed') return;
   if (
-    input.connection.lifecycle.historyGap !== null
-    || !(await hasConversationCheckpointedPullBaseline({
+    !(await hasConversationCheckpointedPullBaseline({
       context: input.context,
       connectionId: input.connectionId,
       routingIdentityKey: input.connection.routingIdentityKey,
@@ -1429,7 +1292,7 @@ async function verifyAutomationBindingTarget(
   if (isPluginActionApprovalRequestCreated(verification)) {
     throw pluginError(
       'channels_automation_target_verification_unavailable',
-      'The Automation target could not be verified for this conversation binding.',
+      'The Workflow target could not be verified for this conversation binding.',
       true,
     );
   }
@@ -1469,7 +1332,7 @@ async function verifyPairingTargetForFeedback(
   target: ConversationBindingTargetV1,
   context: PluginInvocationContext,
 ): Promise<ConversationAutomationTargetNotVerifiedResult | null> {
-  if (target.kind === 'session') return null;
+  if (target.kind === 'session' || target.kind === 'discussion') return null;
   if (target.kind === 'threadRouter') {
     assertPairingRouterBootstrapTarget(target);
     return null;
@@ -1493,6 +1356,7 @@ function assertPairingRouterBootstrapTarget(
 type ConversationBindingRowCreateInput = Readonly<{
   bindingId: string;
   parentBindingId?: string;
+  automaticTriggerId?: string;
   connectionId: string;
   endpoint: ConversationResolvedEndpointV1;
   target: ConversationBindingTargetV1;
@@ -1532,7 +1396,7 @@ function createConversationBindingRow(input: ConversationBindingRowCreateInput):
   };
   return {
     binding,
-    row: {
+    row: withChannelStateSessionIdentity({
       [CHANNEL_STATE_FIELD.id]: binding.id,
       [CHANNEL_STATE_FIELD.recordKind]: CHANNEL_STATE_RECORD_KIND.binding,
       [CHANNEL_STATE_FIELD.version]: binding.v,
@@ -1542,6 +1406,7 @@ function createConversationBindingRow(input: ConversationBindingRowCreateInput):
       [CHANNEL_STATE_FIELD.updatedAt]: binding.updatedAt,
       payload: {
         ...(binding.parentBindingId === undefined ? {} : { parentBindingId: binding.parentBindingId }),
+        ...(input.automaticTriggerId === undefined ? {} : { automaticTriggerId: input.automaticTriggerId }),
         endpoint: binding.endpoint,
         target: binding.target,
         allowedPrincipalIds: binding.allowedPrincipalIds,
@@ -1554,7 +1419,7 @@ function createConversationBindingRow(input: ConversationBindingRowCreateInput):
         enabled: binding.enabled,
         deletionState: binding.deletionState,
       },
-    },
+    }, binding.target),
   };
 }
 
@@ -1597,6 +1462,15 @@ async function createSessionProjectionFrontierForBinding(input: Readonly<{
   target: ConversationBindingTargetV1;
   context: PluginInvocationContext;
 }>): Promise<JsonRecord | null> {
+  if (input.target.kind === 'discussion') {
+    const baseline = await input.context.services.actions.execute('discussion.read', {
+      discussionId: input.target.discussionId, limit: 1,
+    }, { signal: input.context.signal });
+    if (isPluginActionApprovalRequestCreated(baseline)) throw pluginError(
+      'channels_binding_discussion_projection_baseline_unavailable', 'The Discussion read is awaiting approval.', true);
+    return createConversationDiscussionProjectionFrontierRow({ bindingId: input.bindingId,
+      targetDiscussionId: input.target.discussionId, lastScannedSeq: baseline.messageSeq, now: Date.now() });
+  }
   if (input.target.kind !== 'session') return null;
   const baseline = await readConversationSessionProjectionNoHistoryBaseline({
     actions: input.context.services.actions,
@@ -1605,12 +1479,13 @@ async function createSessionProjectionFrontierForBinding(input: Readonly<{
   });
   assertNotAborted(input.context.signal);
   if (baseline.kind !== 'ready') {
-    const retryable = baseline.kind === 'retry' || baseline.kind === 'unavailable';
-    throw pluginError(
-      'channels_binding_session_projection_baseline_unavailable',
-      'The Session transcript tail could not be established before binding it to a Conversation Channel.',
-      retryable,
-    );
+    throw new PluginError({
+      code: baseline.kind === 'unavailable' && baseline.actionErrorCode !== undefined
+        ? baseline.actionErrorCode : 'channels_binding_session_projection_baseline_unavailable',
+      message: 'The Session transcript tail could not be established before binding it to a Conversation Channel.',
+      retryable: baseline.kind === 'retry' || (baseline.kind === 'unavailable' && baseline.retryable === true),
+      details: { reason: baseline.reason },
+    });
   }
   return createConversationSessionProjectionFrontierRow({
     bindingId: input.bindingId,
@@ -1626,6 +1501,7 @@ function didSessionProjectionTargetChange(
   previous: ConversationBindingTargetV1,
   next: ConversationBindingTargetV1,
 ): boolean {
+  if (next.kind === 'discussion') return previous.kind !== 'discussion' || previous.discussionId !== next.discussionId;
   return next.kind === 'session'
     && (previous.kind !== 'session' || previous.sessionId !== next.sessionId);
 }
@@ -1657,7 +1533,7 @@ async function writeConversationPairingBinding(
     return { kind: 'staleConnectionRevision' };
   }
   const connection = readConversationConnectionUpdateRow({ row: connectionRow, connectionId: input.connectionId });
-  if (connection.configurationRevision !== input.expectedConnectionRevision) return { kind: 'staleConnectionRevision' };
+  if (connection.lifecycle.authorityEpoch !== input.expectedConnectionAuthorityEpoch) return { kind: 'staleConnectionRevision' };
   if (connection.lifecycle.deletionState !== 'none') return { kind: 'staleConnectionRevision' };
   if (!arePluginMachineExecutionRoutingsEqual(
     getConversationConnectionExecutionRouting(connection.transportOrigin, connection.providerPluginId),
@@ -1706,15 +1582,18 @@ async function writeConversationPairingBinding(
     target: candidate.binding.target,
     context,
   });
-  const finalCurrent = await readCurrentBindingResolutionConnection({
-    collection,
-    connectionId: input.connectionId,
-    expectedConnectionRevision: input.expectedConnectionRevision,
-    signal: context.signal,
-  });
-  if (finalCurrent.kind !== 'current') return { kind: 'staleConnectionRevision' };
+  const finalRow = await collection.get(input.connectionId, { signal: context.signal });
+  assertNotAborted(context.signal);
+  if (finalRow === null) return { kind: 'staleConnectionRevision' };
+  const finalCurrent = readConversationConnectionUpdateRow({ row: finalRow, connectionId: input.connectionId });
+  if (finalCurrent.lifecycle.authorityEpoch !== input.expectedConnectionAuthorityEpoch
+    || finalCurrent.lifecycle.deletionState !== 'none') return { kind: 'staleConnectionRevision' };
+  if (!arePluginMachineExecutionRoutingsEqual(
+    getConversationConnectionExecutionRouting(finalCurrent.transportOrigin, finalCurrent.providerPluginId),
+    input.executionOrigin,
+  )) return { kind: 'wrongMaterialization' };
   const result = await collection.batch([
-    { kind: 'assert', rowId: input.connectionId, expectedRevision: finalCurrent.row.revision },
+    { kind: 'assert', rowId: input.connectionId, expectedRevision: finalRow.revision },
     { kind: 'put', value: candidate.row, expectedRevision: 'absent' },
     ...(projectionFrontier === null
       ? []
@@ -1734,6 +1613,22 @@ async function writeConversationPairingBinding(
 
 export function createConversationPairingManagementHandlers(pairing: ConversationPairingManager) {
   return {
+    async read(input: JsonValue, context: PluginInvocationContext): Promise<ConversationPairingReadResultV1> {
+      const request = admittedActionInput<ConversationPairingReadInputV1>(input);
+      const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+      assertNotAborted(context.signal);
+      const row = await collection.get(request.connectionId, { signal: context.signal });
+      assertNotAborted(context.signal);
+      if (row === null) return { kind: 'unavailable' };
+      readConversationConnectionUpdateRow({ row, connectionId: request.connectionId });
+      // The manager projects both Resource and Action reads. Exact Account
+      // membership is proven by one row read, without enumerating connections.
+      const projection = pairing.readManagementProjection(new Set([request.connectionId]), request.challengeId);
+      if (projection.generationId !== request.generationId) return { kind: 'restarted' };
+      if (projection.challenges.length === 0 && projection.proposals.length === 0) return { kind: 'unavailable' };
+      return { kind: 'ready', pairing: projection };
+    },
+
     async create(input: JsonValue, context: PluginInvocationContext) {
       const createInput = admittedActionInput<ConversationPairingCreateInputV1>(input);
       // This is only early user feedback. The frozen mutation deliberately
@@ -1785,8 +1680,7 @@ export function createConversationPairingManagementHandlers(pairing: Conversatio
           endpointSelection: createInput.proofEndpointSelection,
           context,
         });
-        if (proof.kind !== 'endpointSelected'
-          || !isSameBindingResolutionProvider({ before: destination.witness, after: proof.witness })) {
+        if (proof.kind !== 'endpointSelected') {
           throw pluginError(
             'channels_pairing_proof_endpoint_unavailable',
             'The proof location must resolve on the same current connection and provider as the destination.',
@@ -1805,9 +1699,10 @@ export function createConversationPairingManagementHandlers(pairing: Conversatio
         }
         proofEndpoint = proof.endpoint;
       }
-      return pairing.createChallenge({
+      const result = pairing.createChallenge({
         connectionId: createInput.connectionId,
-        expectedConnectionRevision: createInput.expectedConnectionRevision,
+
+        expectedConnectionAuthorityEpoch: connection.lifecycle.authorityEpoch,
         pairingRequestId: createInput.pairingRequestId,
         executionOrigin: facts.executionOrigin,
         destinationLabel: facts.destinationLabel,
@@ -1818,6 +1713,14 @@ export function createConversationPairingManagementHandlers(pairing: Conversatio
         ...(proofEndpoint === undefined ? {} : { proofEndpoint }),
         target: createInput.target,
       });
+      context.services.logger.info('[Channels] Pairing challenge created', {
+        phase: 'pairingCreated', connectionId: createInput.connectionId, resultKind: result.kind,
+        requiresFullSharedMessageContent: pairing.requiresFullSharedMessageContent(createInput.connectionId),
+        ...(result.kind === 'created' ? {
+          generationId: result.generationId, challengeId: result.challengeId, expiresAt: result.expiresAt,
+        } : {}),
+      });
+      return result;
     },
 
     async finalize(input: JsonValue, context: PluginInvocationContext) {
@@ -1979,13 +1882,13 @@ async function ensureConnectionIdentityKey(context: PluginInvocationContext): Pr
   }
 }
 
-function readReservationConnectionId(input: Readonly<{
+function readConnectionReservation(input: Readonly<{
   row: StateRow;
   reservationRowId: string;
   providerPluginId: string;
   providerConnectionKey: string;
-  integrationPrincipalId: string;
-}>): string {
+  integrationPrincipalId?: string;
+}>): Readonly<{ connectionId: string; integrationPrincipalId: string }> {
   const value = input.row.value;
   const payload = own(value, 'payload');
   const connectionId = value[CHANNEL_STATE_FIELD.connectionId];
@@ -1995,10 +1898,12 @@ function readReservationConnectionId(input: Readonly<{
     || !isJsonRecord(payload)
     || payload.providerPluginId !== input.providerPluginId
     || payload.providerConnectionKey !== input.providerConnectionKey
-    || payload.integrationPrincipalId !== input.integrationPrincipalId) {
+    || typeof payload.integrationPrincipalId !== 'string'
+    || payload.integrationPrincipalId.length === 0
+    || (input.integrationPrincipalId !== undefined && payload.integrationPrincipalId !== input.integrationPrincipalId)) {
     throw pluginError('channels_connection_reservation_corrupt', 'Connection identity reservation does not match setup identity.');
   }
-  return connectionId;
+  return { connectionId, integrationPrincipalId: payload.integrationPrincipalId };
 }
 
 function assertRejoinedConnection(input: Readonly<{
@@ -2007,7 +1912,7 @@ function assertRejoinedConnection(input: Readonly<{
   providerPluginId: string;
   providerConnectionKey: string;
   integrationPrincipalId: string;
-}>): void {
+}>): StateRow {
   if (input.row === null) {
     throw pluginError('channels_connection_reservation_corrupt', 'Connection identity reservation has no retained connection row.');
   }
@@ -2026,7 +1931,10 @@ function assertRejoinedConnection(input: Readonly<{
     || payload.integrationPrincipal.id !== input.integrationPrincipalId) {
     throw pluginError('channels_connection_reservation_corrupt', 'Retained connection row does not match its immutable reservation.');
   }
+  return input.row;
 }
+
+const CONNECTION_RESERVED_CODE = 'channels_connection_reserved_by_another_connection';
 
 async function readExistingReservation(input: Readonly<{
   context: PluginInvocationContext;
@@ -2034,28 +1942,35 @@ async function readExistingReservation(input: Readonly<{
   providerPluginId: string;
   providerConnectionKey: string;
   integrationPrincipalId: string;
-}>): Promise<string | null> {
+}>): Promise<StateRow | null> {
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
   const reservation = await collection.get(input.reservationRowId, { signal: input.context.signal });
   assertNotAborted(input.context.signal);
   if (reservation === null) return null;
-  const connectionId = readReservationConnectionId({
+  const retained = readConnectionReservation({
     row: reservation,
     reservationRowId: input.reservationRowId,
     providerPluginId: input.providerPluginId,
     providerConnectionKey: input.providerConnectionKey,
-    integrationPrincipalId: input.integrationPrincipalId,
   });
-  const connection = await collection.get(connectionId, { signal: input.context.signal });
+  const connection = await collection.get(retained.connectionId, { signal: input.context.signal });
   assertNotAborted(input.context.signal);
-  assertRejoinedConnection({
+  const row = assertRejoinedConnection({
     row: connection,
-    connectionId,
+    ...retained,
     providerPluginId: input.providerPluginId,
     providerConnectionKey: input.providerConnectionKey,
-    integrationPrincipalId: input.integrationPrincipalId,
   });
-  return connectionId;
+  if (retained.integrationPrincipalId !== input.integrationPrincipalId) {
+    throw new PluginError({
+      code: CONNECTION_RESERVED_CODE,
+      message: 'This provider resource already has a connection using a different integration account. Open Channels Connections and use the integration account on the existing connection.',
+      details: { recommendedRecovery: recommendConversationRecovery(
+        CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList, {}, 'connectionReservedByAnotherPrincipal',
+      ) },
+    });
+  }
+  return row;
 }
 
 async function findExistingConnection(input: Readonly<{
@@ -2063,7 +1978,7 @@ async function findExistingConnection(input: Readonly<{
   createInput: ConversationConnectionCreateInputV1;
   providerPluginId: string;
   setup: ConversationProviderSetupResultV1;
-}>): Promise<string | null> {
+}>): Promise<StateRow | null> {
   const connectionIdentityKey = await readExistingConnectionIdentityKey(input.context);
   if (connectionIdentityKey === null) return null;
   const reservationRowId = await deriveReservationRowId({
@@ -2084,13 +1999,11 @@ async function findExistingConnection(input: Readonly<{
 function providerDeclaredConnectionCapabilities(setup: ConversationProviderSetupResultV1) {
   return {
     ...(setup.outboundTextLimit === undefined ? {} : { outboundTextLimit: setup.outboundTextLimit }),
-    ...(setup.recommendedMaximumObservationAgeMs === undefined
-      ? {} : { recommendedMaximumObservationAgeMs: setup.recommendedMaximumObservationAgeMs }),
   };
 }
 
 function withProviderDeclaredConnectionCapabilities(payload: JsonRecord, setup: ConversationProviderSetupResultV1): JsonRecord {
-  const { outboundTextLimit: _oldLimit, recommendedMaximumObservationAgeMs: _oldFreshness, ...retained } = payload;
+  const { outboundTextLimit: _oldLimit, ...retained } = payload;
   return { ...retained, ...providerDeclaredConnectionCapabilities(setup) };
 }
 
@@ -2162,10 +2075,12 @@ function connectionRows(input: Readonly<{
       enabled: true,
       deletionState: 'none',
       pendingOldTransportStop: null,
-      historyGap: null,
+      // Live transports start at the authenticated connection's native horizon.
+      // Pull transports publish this fact atomically with their first cursor.
+      historyGap: input.createInput.selectedTransport === 'checkpointedPull' ? null
+        : { reason: 'providerHistoryUnavailable', reportedAt: input.now },
       providerReadiness: null,
       pollFailure: null,
-      maximumObservationAgeMs: input.createInput.maximumObservationAgeMs,
     },
   } satisfies JsonRecord;
   const reservation = {
@@ -2202,7 +2117,7 @@ async function createOrRejoinConnection(input: Readonly<{
   transportOrigin: ConnectionTransportOrigin;
   connectionId: string;
   webhookEndpoint?: ConversationConnectionWebhookEndpoint;
-}>): Promise<Extract<ConversationConnectionCreateResult, Readonly<{ kind: 'created' | 'rejoined' }>>> {
+}>): Promise<PersistedConversationConnection> {
   const connectionIdentityKey = await ensureConnectionIdentityKey(input.context);
   const reservationRowId = await deriveReservationRowId({
     connectionIdentityKey,
@@ -2217,7 +2132,7 @@ async function createOrRejoinConnection(input: Readonly<{
     providerConnectionKey: input.setup.providerConnectionKey,
     integrationPrincipalId: input.setup.integrationPrincipal.id,
   });
-  if (existing !== null) return { kind: 'rejoined', connectionId: existing };
+  if (existing !== null) return { kind: 'rejoined', connectionId: existing.rowId, connectionRow: existing };
 
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
   assertNotAborted(input.context.signal);
@@ -2238,7 +2153,14 @@ async function createOrRejoinConnection(input: Readonly<{
       { kind: 'put', value: connection, expectedRevision: 'absent' },
     ], { signal: input.context.signal });
     assertNotAborted(input.context.signal);
-    if (result.status === 'updated') return { kind: 'created', connectionId };
+    if (result.status === 'updated') return {
+      kind: 'created', connectionId,
+      connectionRow: {
+        rowId: connectionId,
+        value: connection,
+        revision: result.results.find(entry => entry.rowId === connectionId)!.revision,
+      },
+    };
 
     let reservationTombstoneRevision: number | undefined;
     for (const conflict of result.conflicts) {
@@ -2261,7 +2183,14 @@ async function createOrRejoinConnection(input: Readonly<{
         { kind: 'put', value: connection, expectedRevision: 'absent' },
       ], { signal: input.context.signal });
       assertNotAborted(input.context.signal);
-      if (recreated.status === 'updated') return { kind: 'created', connectionId };
+      if (recreated.status === 'updated') return {
+        kind: 'created', connectionId,
+        connectionRow: {
+          rowId: connectionId,
+          value: connection,
+          revision: recreated.results.find(entry => entry.rowId === connectionId)!.revision,
+        },
+      };
     }
 
     const rejoined = await readExistingReservation({
@@ -2271,7 +2200,7 @@ async function createOrRejoinConnection(input: Readonly<{
       providerConnectionKey: input.setup.providerConnectionKey,
       integrationPrincipalId: input.setup.integrationPrincipal.id,
     });
-    if (rejoined !== null) return { kind: 'rejoined', connectionId: rejoined };
+    if (rejoined !== null) return { kind: 'rejoined', connectionId: rejoined.rowId, connectionRow: rejoined };
     throw pluginError(
       'channels_connection_create_conflict',
       'Connection setup conflicted before an authoritative connection could be created or re-read.',
@@ -2283,19 +2212,20 @@ async function createOrRejoinConnection(input: Readonly<{
     // can instead adopt its immutable reservation, exactly as a later Create
     // invocation does. Absence never proves rollback; a new owner decision may
     // retry only through this same atomic reservation-plus-connection CAS.
-    let existing: string | null;
+    let existing: StateRow | null;
     try {
       existing = await readExistingReservation({
         context: input.context, reservationRowId, providerPluginId: input.providerPluginId,
         providerConnectionKey: input.setup.providerConnectionKey, integrationPrincipalId: input.setup.integrationPrincipal.id,
       });
     } catch (readError) {
-      if (isPluginError(readError) && readError.code === 'channels_connection_reservation_corrupt') throw readError;
+      if (isPluginError(readError) && (readError.code === 'channels_connection_reservation_corrupt'
+        || readError.code === CONNECTION_RESERVED_CODE)) throw readError;
       throw new PluginError({ code: error.code, message: error.message,
         details: { recommendedRecovery: recommendConversationRecovery('connection/create-v1', {}, 'createOutcomeUnknown', 'accountStateUnavailable') },
       }, { cause: error });
     }
-    if (existing !== null) return { kind: 'rejoined', connectionId: existing };
+    if (existing !== null) return { kind: 'rejoined', connectionId: existing.rowId, connectionRow: existing };
     throw new PluginError({ code: error.code, message: error.message, retryable: true,
       details: { recommendedRecovery: recommendConversationRecovery('connection/create-v1', {}, 'createOutcomeUnknown', 'setupSelectionRequired') },
     }, { cause: error });
@@ -2320,9 +2250,11 @@ function providerFromSelectedContribution(input: Awaited<
     pluginId: input.contributor.pluginId,
     setup: input.operations.setup,
     setupRemediation: input.operations.setupRemediation,
+    webhookRegistration: input.operations.webhookRegistration,
     connectionTest: input.operations.connectionTest,
     observationsPoll: input.operations.observationsPoll,
-    connectionStop: input.operations.connectionStop,
+    endpointResolve: input.operations.endpointResolve,
+    principalResolve: input.operations.principalResolve,
   };
 }
 
@@ -2372,7 +2304,7 @@ function assertProviderSetupTransportFacts(
       'Durable-push setup requires safe overlap, no replay continuity, and a webhook contribution.',
     );
   }
-  if (!hasDurablePush && setup.webhookContributionRef !== undefined) {
+  if (!hasDurablePush && (setup.webhookContributionRef !== undefined || setup.webhookEndpointBinding !== undefined)) {
     throw pluginError(
       'channels_connection_setup_result_invalid',
       'Provider setup may declare a webhook contribution only for durable push.',
@@ -2428,29 +2360,21 @@ async function runProviderSetup(input: Readonly<{
 }
 
 /**
- * A selected non-durable transport must retain its matching lifecycle role
- * before setup can create external state. The selected current contribution is
- * the only role-map authority; setup output cannot manufacture a missing role.
- * A selected durable-push transport needs no poll or stop role: the provider's
- * declared webhook contribution is the setup fact the endpoint continuation
- * proves, and the generic webhook owner owns dispatch.
+ * Checkpointed pull requires its receive role before setup can create external
+ * state. Socket workers observe desired lifecycle naturally; durable push uses
+ * the generic webhook owner. Neither requires a provider stop operation.
  */
 function assertSelectedTransportRoleAvailable(input: Readonly<{
   provider: CurrentProvider;
   selectedTransport: ConversationConnectionCreateInputV1['selectedTransport'];
 }>): void {
-  if (input.selectedTransport === 'durablePush') return;
-  const requiredOperation = input.selectedTransport === 'socket' ? 'connectionStop' : 'observationsPoll';
-  const operation = input.selectedTransport === 'socket'
-    ? input.provider.connectionStop
-    : input.provider.observationsPoll;
-  if (operation !== undefined) return;
+  if (input.selectedTransport !== 'checkpointedPull' || input.provider.observationsPoll !== undefined) return;
   throw new PluginError({
     code: 'channels_connection_transport_role_unavailable',
-    message: `The selected ${input.selectedTransport} transport requires the current provider ${requiredOperation} role.`,
+    message: 'The selected checkpointedPull transport requires the current provider observationsPoll role.',
     details: {
       selectedTransport: input.selectedTransport,
-      requiredOperation,
+      requiredOperation: 'observationsPoll',
     },
   });
 }
@@ -2477,6 +2401,22 @@ async function runProviderSetupAndTest(input: Readonly<{
       'Provider setup requires remediation before connection creation.',
     );
   }
+  const currentProvider = await readCurrentSelectedProvider({
+    context: input.context,
+    selection: input.setupInput.providerSelection,
+  });
+  return await runProviderConnectionTest({ ...input, provider: currentProvider, prepared });
+}
+
+/** The same admitted setup feeds the test, including native PR attachment. */
+async function runProviderConnectionTest(input: Readonly<{
+  context: PluginInvocationContext;
+  setupInput: ConversationConnectionSetupAndTestInput;
+  provider: CurrentProvider;
+  connectionIdForTest: string;
+  prepared: Extract<ProviderConnectionSetup, { kind: 'ready' }>;
+}>): Promise<ProviderConnectionPreparation> {
+  const { prepared } = input;
   const transportOrigin = prepared.transportOrigin;
   if (!prepared.setup.supportedTransports.includes(input.setupInput.selectedTransport)) {
     return { kind: 'notReady', reason: 'unsupported' };
@@ -2485,8 +2425,9 @@ async function runProviderSetupAndTest(input: Readonly<{
   // invocation cancellation boundary between them so a completed setup cannot
   // start a later test after its owner has withdrawn authority.
   assertNotAborted(input.context.signal);
+  const currentProvider = input.provider;
   const testExecution = await input.context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
-    input.provider.connectionTest,
+    currentProvider.connectionTest,
     {
       v: 1,
       connectionId: input.connectionIdForTest,
@@ -2496,7 +2437,8 @@ async function runProviderSetupAndTest(input: Readonly<{
       credentialRef: input.setupInput.credentialRef,
       selectedTransport: input.setupInput.selectedTransport,
     },
-    { signal: input.context.signal },
+    { signal: input.context.signal,
+      expectedExecutionRouting: getConversationConnectionExecutionRouting(getConversationConnectionTransportOrigin(transportOrigin), currentProvider.pluginId) },
   );
   let testResult: ReturnType<typeof ConversationConnectionTestResultV1Schema.parse>;
   try {
@@ -2508,27 +2450,14 @@ async function runProviderSetupAndTest(input: Readonly<{
     }, { cause });
   }
   assertNotAborted(input.context.signal);
-  assertProviderExecutionOrigin({
-    provider: input.provider,
-    executionOrigin: testExecution.executionOrigin,
-    operation: 'connectionTest',
-  });
   const testTransportOrigin = testExecution.executionOrigin;
-  if (!arePluginMachineExecutionOriginsEqual(transportOrigin, testTransportOrigin)) {
-    throw pluginError(
-      'channels_connection_execution_origin_mismatch',
-      'Provider setup and connection test did not settle at the same current execution origin.',
-    );
-  }
+  // The host's expectedExecutionRouting admission above checks Home, Machine
+  // and plugin; the former post-test comparison checked only Home/Machine.
   if (testResult.kind === 'notReady') return testResult;
-  if (testResult.providerConnectionKey !== prepared.setup.providerConnectionKey
-    || testResult.integrationPrincipal.id !== prepared.setup.integrationPrincipal.id) {
-    throw pluginError(
-      'channels_connection_test_identity_mismatch',
-      'Provider setup and connection test disagreed about immutable connection identity.',
-    );
-  }
-  return { ...prepared, transportOrigin };
+  return { ...prepared, transportOrigin: testTransportOrigin,
+    webhookTargetMaterialization: 'materializationRef' in testTransportOrigin
+      ? testTransportOrigin.materializationRef
+      : testExecution.executionMaterialization };
 }
 
 function projectConnectionPrepareTransportSelection(
@@ -2634,74 +2563,6 @@ async function mutateConversationConnectionLifecycle(input: Readonly<{
 }
 
 /**
- * The one disable-time provider effect for every mounted lifecycle Action that
- * can turn a connection off. Direct Account-local callers end at the shared
- * CAS; a mounted Action additionally issues this best-effort transport stop,
- * and only after rereading the exact persisted revision that the lifecycle
- * owner just committed. Both mounted enable-bit owners route through here so a
- * disable cannot silently leave the provider socket running.
- */
-async function stopDisabledConversationConnectionTransport(
-  input: Readonly<{ connectionId: string; result: ConversationConnectionUpdateResult }>,
-  context: PluginInvocationContext,
-): Promise<ConversationConnectionUpdateResult> {
-  const { connectionId, result } = input;
-  if (result.kind !== 'updated') return result;
-  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  const row = await collection.get(connectionId, { signal: context.signal });
-  assertNotAborted(context.signal);
-  if (row === null) return result;
-  const current = readConversationConnectionUpdateRow({ row, connectionId });
-  if (current.configurationRevision !== result.revision) return result;
-  const transport = own(current.payload, 'transport');
-  if (!isJsonRecord(transport) || transport.kind !== 'socket'
-    || current.lifecycle.enabled
-    || current.lifecycle.deletionState !== 'none'
-    || current.lifecycle.pendingOldTransportStop !== null
-    || current.lifecycle.authorityEpoch !== result.authorityEpoch) {
-    return result;
-  }
-  const provider = await readCurrentProviderContributionForPersistedSelection({
-    context: {
-      targetedContributions: context.services.targetedContributions,
-      signal: context.signal,
-    },
-    providerPluginId: current.providerPluginId,
-    providerContributionSelection: current.providerContributionSelection,
-  }).catch((cause) => {
-    if (context.signal.aborted) throw cause;
-    return undefined;
-  });
-  const stop = provider?.operations.connectionStop;
-  if (stop === undefined) return result;
-  let stopRequest: ConversationProviderConnectionStopInputV1;
-  try {
-    stopRequest = ConversationProviderConnectionStopInputV1Schema.parse({
-      v: 1,
-      connectionId,
-      providerConnectionKey: own(current.payload, 'providerConnectionKey'),
-      providerConfigVersion: own(current.payload, 'providerConfigVersion'),
-      providerConfig: own(current.payload, 'providerConfig'),
-      credentialRef: own(current.payload, 'credentialRef'),
-      authorityEpoch: current.lifecycle.authorityEpoch,
-      reason: 'disable',
-    });
-  } catch {
-    return result;
-  }
-  try {
-    await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(stop, stopRequest, {
-      signal: context.signal,
-      expectedExecutionRouting: getConversationConnectionExecutionRouting(current.transportOrigin, current.providerPluginId),
-    });
-    assertNotAborted(context.signal);
-  } catch (cause) {
-    if (context.signal.aborted) throw cause;
-  }
-  return result;
-}
-
-/**
  * C2's in-place connection policy owner. It changes only Account-local
  * lifecycle fields in the retained row and never re-runs setup, pairing, or
  * transport materialization for ordinary policy edits.
@@ -2711,33 +2572,22 @@ export async function updateConversationConnectionForInvocation(
   context: PluginInvocationContext,
 ): Promise<ConversationConnectionUpdateResult> {
   const updateInput = admittedActionInput<ConversationConnectionUpdateInputV1>(input);
-  const result = await mutateConversationConnectionLifecycle({
+  return await mutateConversationConnectionLifecycle({
     connectionId: updateInput.connectionId,
     expectedRevision: updateInput.expectedRevision,
     operation: 'channels_connection_update',
-    transition: (current, now) => transitionConversationConnection({
+    transition: (current) => transitionConversationConnection({
       current,
       requested: {
         enabled: updateInput.enabled,
-        maximumObservationAgeMs: updateInput.maximumObservationAgeMs,
       },
-      now,
     }),
-  }, context);
-  if (updateInput.enabled) return result;
-  return await stopDisabledConversationConnectionTransport({
-    connectionId: updateInput.connectionId,
-    result,
   }, context);
 }
 
 /**
- * A failed provider poll can be retried only by the user holding the exact
- * current connection revision and authority epoch. This clears no other
- * lifecycle field. A retained occurrence conflict is re-observed through the
- * same poll owner and clears only when immutable evidence matches. Automatic
- * backoff may replace a blocked failure while its human approval is pending;
- * that bookkeeping does not invalidate consent for the same connection.
+ * Make the current failure due for the existing supervisor. Successful
+ * receive settlement clears its evidence after the work actually completes.
  */
 export async function retryConversationConnectionPollForInvocation(
   input: JsonValue,
@@ -2756,26 +2606,18 @@ export async function retryConversationConnectionPollForInvocation(
     );
   }
   const current = readConversationConnectionUpdateRow({ row, connectionId: request.connectionId });
-  if (
-    current.configurationRevision !== request.expectedRevision
-    || current.lifecycle.authorityEpoch !== request.authorityEpoch
-  ) {
-    throw pluginError(
-      'channels_connection_poll_retry_conflict',
-      'The connection poll state changed before retry.',
-      true,
-    );
+  const failure = current.lifecycle.pollFailure;
+  const retryNotBeforeMs = 0;
+  if (failure === null || (failure.phase === 'retryDue' && failure.retryNotBeforeMs === retryNotBeforeMs)) {
+    return { kind: 'retryScheduled', connectionId: request.connectionId, revision: current.configurationRevision, authorityEpoch: current.lifecycle.authorityEpoch };
   }
-  if (current.lifecycle.pollFailure === null) {
-    await revalidateConversationIngressConflictForInvocation(request, context);
-    return { kind: 'retryScheduled', connectionId: request.connectionId, revision: current.configurationRevision, authorityEpoch: request.authorityEpoch };
-  }
+  const pollFailure = { ...failure, phase: 'retryDue' as const, retryNotBeforeMs };
   const value = withConversationConnectionLifecycle({
     row,
     current,
     lifecycle: {
       ...current.lifecycle,
-      pollFailure: null,
+      pollFailure,
     },
   });
   let persistedRevision: number | undefined;
@@ -2799,12 +2641,11 @@ export async function retryConversationConnectionPollForInvocation(
     if (isPluginError(cause)) throw cause;
   }
   if (persistedRevision !== undefined) {
-    await revalidateConversationIngressConflictForInvocation(request, context);
     return {
       kind: 'retryScheduled',
       connectionId: request.connectionId,
       revision: current.configurationRevision,
-      authorityEpoch: request.authorityEpoch,
+      authorityEpoch: current.lifecycle.authorityEpoch,
     };
   }
   const reread = await collection.get(request.connectionId, { signal: context.signal });
@@ -2812,22 +2653,20 @@ export async function retryConversationConnectionPollForInvocation(
   if (reread !== null) {
     const settled = readConversationConnectionUpdateRow({ row: reread, connectionId: request.connectionId });
     if (
-      settled.configurationRevision === request.expectedRevision
-      && settled.lifecycle.authorityEpoch === request.authorityEpoch
-      && settled.lifecycle.pollFailure === null
+      settled.lifecycle.authorityEpoch === current.lifecycle.authorityEpoch
+      && (settled.lifecycle.pollFailure === null || pluginJsonValuesEqual(settled.lifecycle.pollFailure, pollFailure))
     ) {
-      await revalidateConversationIngressConflictForInvocation(request, context);
       return {
         kind: 'retryScheduled',
         connectionId: request.connectionId,
         revision: settled.configurationRevision,
-        authorityEpoch: request.authorityEpoch,
+        authorityEpoch: settled.lifecycle.authorityEpoch,
       };
     }
   }
   throw pluginError(
     'channels_connection_poll_retry_result_invalid',
-    'The connection poll retry did not return or retain its cleared row.',
+    'The connection poll retry did not return or retain its scheduled retry.',
     true,
   );
 }
@@ -2839,31 +2678,30 @@ export async function retryConversationConnectionPollForInvocation(
  *
  * It is a re-observation, not a second health system: the request is composed
  * entirely from retained facts and pinned to the frozen transport origin, a
- * still-failing probe is reported with the shared provider-failure vocabulary
- * and writes nothing, and a ready probe settles the one canonical
- * `providerReadiness` field through the same lifecycle owner the provider
- * transport reports through. A successful probe re-observes provider-declared
- * capabilities through the existing safe setup owner at that same origin.
+ * still-failing provider probe returns its shared failure vocabulary. A host
+ * origin refusal and a ready probe settle evidence through the connection
+ * lifecycle owner. A successful probe re-observes provider-declared capabilities
+ * through the existing safe setup owner at that same origin.
  */
 export async function retestConversationConnectionForInvocation(
   input: JsonValue,
   context: PluginInvocationContext,
 ): Promise<ConversationConnectionRetestResultV1> {
-  const request = admittedActionInput<ConversationConnectionRetestInputV1>(input);
+  const requestedConnection = admittedActionInput<ConversationConnectionRetestInputV1>(input);
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   assertNotAborted(context.signal);
-  const row = await collection.get(request.connectionId, { signal: context.signal });
+  const row = await collection.get(requestedConnection.connectionId, { signal: context.signal });
   assertNotAborted(context.signal);
   if (row === null) {
     throw conversationConnectionRetestConflict();
   }
-  const current = readConversationConnectionUpdateRow({ row, connectionId: request.connectionId });
-  // Deleting, disabled, and mid-transfer connections have no current transport
-  // to re-observe, and the readiness owner would refuse the result anyway.
-  if (current.configurationRevision !== request.expectedRevision
-    || current.lifecycle.authorityEpoch !== request.authorityEpoch
-    || current.lifecycle.deletionState !== 'none'
-    || current.lifecycle.pendingOldTransportStop !== null
+  const current = readConversationConnectionUpdateRow({ row, connectionId: requestedConnection.connectionId });
+  // The current saved connection supplies the worker generation; no list
+  // version supplied by the caller can make this observation stale.
+  const request = { connectionId: requestedConnection.connectionId, authorityEpoch: current.lifecycle.authorityEpoch };
+  // Deleting and disabled connections have no current transport to re-observe.
+  // Retained predecessor stop slots are inert, not transport eligibility.
+  if (current.lifecycle.deletionState !== 'none'
     || !current.lifecycle.enabled) {
     throw conversationConnectionRetestConflict();
   }
@@ -2874,7 +2712,7 @@ export async function retestConversationConnectionForInvocation(
       'Connection retest target has an invalid persisted transport.',
     );
   }
-  const providerWitness = await readCurrentProviderContributionWitnessForPersistedSelection({
+  const provider = await readCurrentProviderContributionForPersistedSelection({
     context: {
       targetedContributions: context.services.targetedContributions,
       signal: context.signal,
@@ -2882,7 +2720,6 @@ export async function retestConversationConnectionForInvocation(
     providerPluginId: current.providerPluginId,
     providerContributionSelection: current.providerContributionSelection,
   });
-  const provider = providerWitness.contribution;
   // `connectionTest` is a `required: true` role on the Channels provider point,
   // so an admitted contribution always carries it; there is no absent case to
   // branch on here.
@@ -2904,11 +2741,45 @@ export async function retestConversationConnectionForInvocation(
       message: 'Connection retest could not read the retained provider connection details.',
     }, { cause });
   }
+  async function retainOriginRefusal(
+    cause: unknown,
+    snapshot: Readonly<{ row: StateRow; current: ConversationConnectionUpdateRow }>,
+  ): Promise<never> {
+    if (isPluginError(cause) && cause.code === CONVERSATION_CONNECTION_ORIGIN_MISMATCH && !context.signal.aborted) {
+      const transition = recordConversationConnectionProviderReadiness({
+        current: snapshot.current.lifecycle,
+        reportedAuthorityEpoch: request.authorityEpoch,
+        fact: {
+          kind: 'providerReadiness',
+          status: 'attention',
+          code: 'providerConfigurationInvalid',
+          diagnostic: cause.code,
+        },
+      });
+      if (transition.kind === 'recorded') {
+        try {
+          await persistConversationConnectionLifecycle({
+            collection,
+            ...snapshot,
+            lifecycle: transition.connection,
+            operation: 'channels_connection_retest',
+          }, context);
+        } catch (error) {
+          context.services.logger.warn('[Channels] Could not retain the Retest origin refusal', {
+            connectionId: request.connectionId,
+            ...(isPluginError(error) ? { code: error.code } : {}),
+          });
+        }
+      }
+    }
+    throw cause;
+  }
+
   const execution = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
     connectionTest,
     testRequest,
     { signal: context.signal, expectedExecutionRouting: getConversationConnectionExecutionRouting(current.transportOrigin, current.providerPluginId) },
-  );
+  ).catch(cause => retainOriginRefusal(cause, { row, current }));
   assertNotAborted(context.signal);
   let testResult: ReturnType<typeof ConversationConnectionTestResultV1Schema.parse>;
   try {
@@ -2926,7 +2797,6 @@ export async function retestConversationConnectionForInvocation(
       collection,
       request,
       context,
-      providerBefore: providerWitness,
     });
     return testResult;
   }
@@ -2945,7 +2815,6 @@ export async function retestConversationConnectionForInvocation(
       collection,
       request,
       context,
-      providerBefore: providerWitness,
     });
     throw pluginError(
       'channels_connection_test_identity_mismatch',
@@ -2956,14 +2825,14 @@ export async function retestConversationConnectionForInvocation(
   // recommendation. Re-observe those through the same safe setup-result owner
   // used by create/transfer, pinned to this saved transport and credential.
   // No identity, configuration, transport, or user-selected freshness is replaced.
-  await rereadConversationConnectionRetestAuthority({ collection, request, context, providerBefore: providerWitness });
+  const beforeSetup = await rereadConversationConnectionRetestAuthority({ collection, request, context });
   const prepared = await runProviderSetup({
     context,
-    provider: providerFromSelectedContribution(provider),
+    provider: providerFromSelectedContribution(beforeSetup.provider),
     providerSetupInput: current.providerSetupInput,
     credentialRef: testRequest.credentialRef,
     expectedExecutionRouting: getConversationConnectionExecutionRouting(current.transportOrigin, current.providerPluginId),
-  });
+  }).catch(cause => retainOriginRefusal(cause, { row: beforeSetup.row, current: beforeSetup.current }));
   if (prepared.kind === 'requiresRemediation') {
     throw pluginError('channels_connection_setup_requires_remediation', 'Provider setup requires remediation before connection retest.');
   }
@@ -2987,7 +2856,6 @@ export async function retestConversationConnectionForInvocation(
     collection,
     request,
     context,
-    providerBefore: providerWitness,
   });
   const readinessFact: Parameters<
     typeof recordConversationConnectionProviderReadiness
@@ -3045,12 +2913,12 @@ export async function retestConversationConnectionForInvocation(
 
 async function rereadConversationConnectionRetestAuthority(input: Readonly<{
   collection: ChannelStateCollection;
-  request: ConversationConnectionRetestInputV1;
+  request: Readonly<{ connectionId: string; authorityEpoch: number }>;
   context: PluginInvocationContext;
-  providerBefore: CurrentProviderContributionWitness;
 }>): Promise<Readonly<{
   row: StateRow;
   current: ConversationConnectionUpdateRow;
+  provider: BindingResolutionProvider;
 }>> {
   const row = await input.collection.get(input.request.connectionId, {
     signal: input.context.signal,
@@ -3063,16 +2931,14 @@ async function rereadConversationConnectionRetestAuthority(input: Readonly<{
     row,
     connectionId: input.request.connectionId,
   });
-  if (current.configurationRevision !== input.request.expectedRevision
-    || current.lifecycle.authorityEpoch !== input.request.authorityEpoch
+  if (current.lifecycle.authorityEpoch !== input.request.authorityEpoch
     || current.lifecycle.deletionState !== 'none'
-    || current.lifecycle.pendingOldTransportStop !== null
     || !current.lifecycle.enabled) {
     throw conversationConnectionRetestConflict();
   }
-  let providerAfter: CurrentProviderContributionWitness;
+  let providerAfter: BindingResolutionProvider;
   try {
-    providerAfter = await readCurrentProviderContributionWitnessForPersistedSelection({
+    providerAfter = await readCurrentProviderContributionForPersistedSelection({
       context: {
         targetedContributions: input.context.services.targetedContributions,
         signal: input.context.signal,
@@ -3084,19 +2950,7 @@ async function rereadConversationConnectionRetestAuthority(input: Readonly<{
     if (input.context.signal.aborted) throw cause;
     throw conversationConnectionRetestConflict();
   }
-  if (!isSameCurrentProviderContributionWitnessIdentity({
-    before: input.providerBefore,
-    after: providerAfter,
-  }) || !areAdmittedTargetedOperationIdentitiesEqual(
-    input.providerBefore.contribution.operations.connectionTest,
-    providerAfter.contribution.operations.connectionTest,
-  ) || !areAdmittedTargetedOperationIdentitiesEqual(
-    input.providerBefore.contribution.operations.setup,
-    providerAfter.contribution.operations.setup,
-  )) {
-    throw conversationConnectionRetestConflict();
-  }
-  return { row, current };
+  return { row, current, provider: providerAfter };
 }
 
 function conversationConnectionRetestConflict(): PluginError {
@@ -3107,7 +2961,7 @@ function conversationConnectionRetestConflict(): PluginError {
   );
 }
 
-async function persistConversationConnectionLifecycle(input: Readonly<{
+export async function persistConversationConnectionLifecycle(input: Readonly<{
   collection: ChannelStateCollection;
   row: StateRow;
   current: ConversationConnectionUpdateRow;
@@ -3126,7 +2980,7 @@ async function persistConversationConnectionLifecycle(input: Readonly<{
   if (result.status === 'conflict') {
     throw pluginError(
       `${input.operation}_conflict`,
-      'Connection stop custody lost its retained-row compare-and-swap.',
+      'Connection lifecycle lost its retained-row compare-and-swap.',
       true,
     );
   }
@@ -3136,7 +2990,7 @@ async function persistConversationConnectionLifecycle(input: Readonly<{
   if (persisted === undefined) {
     throw pluginError(
       `${input.operation}_result_invalid`,
-      'Connection stop custody did not return its retained row result.',
+      'Connection lifecycle did not return its retained row result.',
       true,
     );
   }
@@ -3148,241 +3002,19 @@ function deleteResult(input: Readonly<{
   connectionId: string;
   revision: number;
   lifecycle: ConversationConnectionLifecycleStateV1;
-  acceptedPossibleLoss?: boolean;
 }>): ConversationConnectionDeleteResult {
   return {
     kind: input.kind,
     connectionId: input.connectionId,
     revision: input.revision,
     authorityEpoch: input.lifecycle.authorityEpoch,
-    acceptedPossibleLoss: input.acceptedPossibleLoss
-      ?? (input.lifecycle.pendingOldTransportStop !== null && !isConversationPendingEndpointRetarget(input.lifecycle.pendingOldTransportStop) && input.lifecycle.pendingOldTransportStop.acceptedPossibleLoss),
+    acceptedPossibleLoss: false,
   };
 }
 
 /**
- * A frozen stop can only reach the exact contribution its custody names. An
- * absent stop operation is reported rather than thrown so each lifecycle owner
- * keeps its own result vocabulary.
- */
-type FrozenOldTransportStopResult =
-  | ReturnType<typeof ConversationProviderConnectionStopResultV1Schema.parse>
-  | Readonly<{ kind: 'stopUnavailable' }>;
-
-/**
- * The generic Actions owner enforces the frozen origin before target-handler
- * admission and again after it settles. This consumer never selects or
- * compares a replacement target locally.
- */
-async function executeFrozenOldTransportStop(input: Readonly<{
-  context: PluginInvocationContext;
-  providerPluginId: string;
-  pendingOldTransportStop: ConversationPendingProviderStopV1;
-}>): Promise<FrozenOldTransportStopResult> {
-  const provider = await readCurrentProviderContributionForPersistedSelection({
-    context: {
-      targetedContributions: input.context.services.targetedContributions,
-      signal: input.context.signal,
-    },
-    // A retained connection can already point at a replacement contribution.
-    // Deferred stop custody is instead exactly the frozen old origin and
-    // contributor/generation selection.
-    providerPluginId: input.providerPluginId,
-    providerContributionSelection: input.pendingOldTransportStop.providerContributionSelection,
-  });
-  const stop = provider.operations.connectionStop;
-  if (stop === undefined) return { kind: 'stopUnavailable' };
-  const execution = await input.context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
-    stop,
-    input.pendingOldTransportStop.stopRequest,
-    {
-      signal: input.context.signal,
-      expectedExecutionRouting: getConversationConnectionExecutionRouting(input.pendingOldTransportStop.transportOrigin, input.providerPluginId),
-    },
-  );
-  assertNotAborted(input.context.signal);
-  try {
-    return ConversationProviderConnectionStopResultV1Schema.parse(execution.result);
-  } catch (cause) {
-    throw new PluginError({
-      code: 'channels_connection_stop_result_invalid',
-      message: 'Provider stop did not return its strict connection-stop result.',
-    }, { cause });
-  }
-}
-
-/**
- * The old-stop slot fences the effect only while it remains the exact current
- * Account authority. Re-read it immediately before generic Action admission;
- * the generic owner then validates the frozen execution origin at invocation.
- */
-async function readCurrentFrozenOldTransportStopForEffect(input: Readonly<{
-  collection: ChannelStateCollection;
-  connectionId: string;
-  pendingRevision: number;
-  reason: 'delete' | 'transfer';
-}>, context: PluginInvocationContext): Promise<Readonly<{
-  pendingOldTransportStop: ConversationPendingProviderStopV1;
-  providerPluginId: string;
-  lifecycle: ConversationConnectionLifecycleStateV1;
-}>> {
-  const conflictCode = `channels_connection_${input.reason}_stop_currentness_conflict`;
-  const row = await input.collection.get(input.connectionId, { signal: context.signal });
-  assertNotAborted(context.signal);
-  if (row === null || row.revision !== input.pendingRevision) {
-    throw pluginError(
-      conflictCode,
-      'Connection old-stop authority changed before the provider effect could start.',
-      true,
-    );
-  }
-  const current = readConversationConnectionUpdateRow({ row, connectionId: input.connectionId });
-  const pendingOldTransportStop = current.lifecycle.pendingOldTransportStop;
-  if (
-    pendingOldTransportStop === null
-    || isConversationPendingEndpointRetarget(pendingOldTransportStop)
-    || pendingOldTransportStop.acceptedPossibleLoss
-    || pendingOldTransportStop.stopRequest.reason !== input.reason
-    || pendingOldTransportStop.stopRequest.authorityEpoch !== current.lifecycle.authorityEpoch
-  ) {
-    throw pluginError(
-      conflictCode,
-      'Connection old-stop authority is no longer current for a provider effect.',
-      true,
-    );
-  }
-  return {
-    pendingOldTransportStop,
-    providerPluginId: current.providerPluginId,
-    lifecycle: current.lifecycle,
-  };
-}
-
-/**
- * A successful old-provider result proves nothing once the pending row has
- * changed. Re-read that exact row revision before advancing the lifecycle.
- */
-async function settleCurrentConnectionStopProof(input: Readonly<{
-  collection: ChannelStateCollection;
-  connectionId: string;
-  pendingRevision: number;
-  reason: 'delete' | 'transfer';
-  frozenStopRequest: ConversationPendingProviderStopV1['stopRequest'];
-}>, context: PluginInvocationContext): Promise<Readonly<{
-  kind: 'deleteFinalizing' | 'transportStopConfirmed';
-  revision: number;
-  configurationRevision: number;
-  lifecycle: ConversationConnectionLifecycleStateV1;
-}>> {
-  const expectedKind = input.reason === 'delete' ? 'deleteFinalizing' : 'transportStopConfirmed';
-  const row = await input.collection.get(input.connectionId, { signal: context.signal });
-  assertNotAborted(context.signal);
-  if (row === null || row.revision !== input.pendingRevision) {
-    throw pluginError(
-      `channels_connection_${input.reason}_stop_settlement_conflict`,
-      'Connection stop proof no longer matches the current retained pending row.',
-      true,
-    );
-  }
-  const current = readConversationConnectionUpdateRow({ row, connectionId: input.connectionId });
-  const transition = confirmConversationConnectionStop({
-    current: current.lifecycle,
-    reportedAuthorityEpoch: input.frozenStopRequest.authorityEpoch,
-  });
-  if (transition.kind !== expectedKind) {
-    throw pluginError(
-      `channels_connection_${input.reason}_stop_settlement_stale`,
-      'Connection stop proof no longer matches its current lifecycle custody.',
-      true,
-    );
-  }
-  const persisted = await persistConversationConnectionLifecycle({
-    collection: input.collection,
-    row,
-    current,
-    lifecycle: transition.connection,
-    operation: `channels_connection_${input.reason}_stop_settlement`,
-  }, context);
-  return {
-    kind: transition.kind,
-    ...persisted,
-    lifecycle: transition.connection,
-  };
-}
-
-/**
- * The one physical old-transport stop path. Delete and transfer both commit
- * their frozen custody first, reach the same generic expected-origin Action
- * owner here, and settle that same durable slot; neither owns a private stop
- * subsystem, and each maps this outcome into its own result vocabulary.
- */
-type FrozenOldTransportStopOutcome =
-  | Readonly<{
-    kind: 'settled';
-    revision: number;
-    configurationRevision: number;
-    lifecycle: ConversationConnectionLifecycleStateV1;
-  }>
-  | Readonly<{
-    kind: 'pending';
-    lifecycle: ConversationConnectionLifecycleStateV1;
-  }>
-  | Readonly<{
-    kind: 'stopUnavailable';
-    lifecycle: ConversationConnectionLifecycleStateV1;
-  }>
-  | Readonly<{
-    kind: 'notReady';
-    retryable: boolean;
-    lifecycle: ConversationConnectionLifecycleStateV1;
-  }>;
-
-async function runFrozenOldTransportStopForCommittedCustody(input: Readonly<{
-  collection: ChannelStateCollection;
-  connectionId: string;
-  pendingRevision: number;
-  reason: 'delete' | 'transfer';
-}>, context: PluginInvocationContext): Promise<FrozenOldTransportStopOutcome> {
-  const currentStop = await readCurrentFrozenOldTransportStopForEffect({
-    collection: input.collection,
-    connectionId: input.connectionId,
-    pendingRevision: input.pendingRevision,
-    reason: input.reason,
-  }, context);
-  const stopResult = await executeFrozenOldTransportStop({
-    context,
-    pendingOldTransportStop: currentStop.pendingOldTransportStop,
-    providerPluginId: currentStop.providerPluginId,
-  });
-  if (stopResult.kind === 'stopUnavailable' || stopResult.kind === 'pending') {
-    return { kind: stopResult.kind, lifecycle: currentStop.lifecycle };
-  }
-  if (stopResult.kind === 'notReady') {
-    return {
-      kind: 'notReady',
-      retryable: stopResult.retryAfterMs !== undefined,
-      lifecycle: currentStop.lifecycle,
-    };
-  }
-  const settled = await settleCurrentConnectionStopProof({
-    collection: input.collection,
-    connectionId: input.connectionId,
-    pendingRevision: input.pendingRevision,
-    reason: input.reason,
-    frozenStopRequest: currentStop.pendingOldTransportStop.stopRequest,
-  }, context);
-  return {
-    kind: 'settled',
-    revision: settled.revision,
-    configurationRevision: settled.configurationRevision,
-    lifecycle: settled.lifecycle,
-  };
-}
-
-/**
- * Delete first durably fences admission and freezes the old stop request. The
- * subsequent physical stop can only run through the generic expected-origin
- * precondition; without that owner this Action leaves reconciliation pending.
+ * Delete withdraws admission once. The existing finalizer owns dependent
+ * cleanup; unreachable workers owe no proof before that cleanup can proceed.
  */
 export async function deleteConversationConnectionForInvocation(
   input: JsonValue,
@@ -3398,321 +3030,26 @@ export async function deleteConversationConnectionForInvocation(
   }
   const current = readConversationConnectionUpdateRow({ row, connectionId: deleteInput.connectionId });
   if (current.configurationRevision !== deleteInput.expectedRevision) {
-    throw pluginError(
-      'channels_connection_delete_conflict',
-      'Connection deletion requires the current retained row revision.',
-      true,
-    );
+    throw pluginError('channels_connection_delete_conflict', 'Connection deletion requires the current retained row revision.', true);
   }
-  if (current.lifecycle.deletionState === 'finalizingDelete') {
-    return deleteResult({
-      kind: 'rejoined',
-      connectionId: deleteInput.connectionId,
-      revision: current.configurationRevision,
-      lifecycle: current.lifecycle,
-    });
-  }
-  if (current.lifecycle.deletionState === 'pendingStopReconciliation') {
-    const frozen = current.lifecycle.pendingOldTransportStop;
-    if (frozen === null || isConversationPendingEndpointRetarget(frozen) || frozen.stopRequest.reason !== 'delete') {
-      throw pluginError('channels_connection_delete_corrupt', 'Pending connection deletion lost its exact old-stop custody.');
-    }
-    return deleteResult({
-      kind: 'rejoined',
-      connectionId: deleteInput.connectionId,
-      revision: current.configurationRevision,
-      lifecycle: current.lifecycle,
-    });
-  }
-
-  let pending = current.lifecycle;
-  let pendingRevision = row.revision;
-  let pendingConfigurationRevision = current.configurationRevision;
-  if (current.lifecycle.deletionState === 'none') {
-    const start = startConversationConnectionDelete({
-      current: current.lifecycle,
-      pendingOldTransportStop: {
-        predecessorCheckpointedPollInvocation: {
-          connectionRevision: row.revision,
-          authorityEpoch: current.lifecycle.authorityEpoch,
-          transportOrigin: current.transportOrigin,
-        },
-        transportOrigin: current.transportOrigin,
-        providerContributionSelection: current.providerContributionSelection,
-        stopRequest: createDeleteStopRequest({
-          connectionId: deleteInput.connectionId,
-          payload: current.payload,
-          authorityEpoch: current.lifecycle.authorityEpoch + 1,
-        }),
-        predecessorTransportKind: readConnectionTransportKind(current, {
-          code: 'channels_connection_delete_transport_unsupported',
-          message: 'Connection deletion found an unsupported retained transport.',
-        }),
-      },
-    });
-    if (start.kind === 'rejected') {
-      if (start.code === 'authorityEpochExhausted') {
-        throw pluginError('channels_connection_delete_authority_epoch_exhausted', 'Connection authority cannot advance further.');
-      }
-      if (start.code === 'oldTransportStopPending') {
-        throw pluginError('channels_connection_delete_old_transport_stop_pending', 'Connection replacement already retains unresolved old-stop custody.', true);
-      }
-      if (start.code === 'endpointRetargetRepairRequired') {
-        throw pluginError(
-          'channels_connection_delete_endpoint_retarget_repair_required',
-          'The retained durable-push endpoint must be repaired before deleting this connection.',
-          true,
-        );
-      }
-      throw pluginError('channels_connection_delete_stop_request_invalid', 'Connection deletion could not freeze its exact stop request.');
-    }
-    if (start.kind === 'rejoined') {
-      return deleteResult({
-        kind: 'rejoined',
-        connectionId: deleteInput.connectionId,
-        revision: current.configurationRevision,
-        lifecycle: start.connection,
-      });
-    }
-    pending = start.connection;
-    const persisted = await persistConversationConnectionLifecycle({
-      collection,
-      row,
-      current,
-      lifecycle: pending,
-      operation: 'channels_connection_delete',
-    }, context);
-    pendingRevision = persisted.revision;
-    pendingConfigurationRevision = persisted.configurationRevision;
-  }
-
-  const frozen = pending.pendingOldTransportStop;
-  if (frozen === null || isConversationPendingEndpointRetarget(frozen) || frozen.stopRequest.reason !== 'delete') {
-    throw pluginError('channels_connection_delete_corrupt', 'Pending connection deletion lost its exact old-stop custody.');
-  }
-  if (frozen.predecessorTransportKind === 'checkpointedPull') {
-    // Checkpointed pulls have no provider-local consumer to stop. The one core
-    // poll supervisor observes the fenced row become ineligible after any
-    // in-flight poll returns, then settles this exact durable custody itself.
-    return deleteResult({
-      kind: 'deletePending',
-      connectionId: deleteInput.connectionId,
-      revision: pendingConfigurationRevision,
-      lifecycle: pending,
-    });
-  }
-  if (frozen.predecessorTransportKind === 'durablePush') {
-    // Generic webhook dispatch has no provider-local connection worker. The
-    // delete fence already makes this Channels reference ineligible; finalize
-    // that reference without claiming a provider stop or revoking the generic
-    // endpoint, whose lifecycle remains independently owned.
-    const pendingRow = await collection.get(deleteInput.connectionId, { signal: context.signal });
-    assertNotAborted(context.signal);
-    if (pendingRow === null || pendingRow.revision !== pendingRevision) {
-      throw pluginError(
-        'channels_connection_delete_detach_conflict',
-        'Connection deletion lost its current durable-push detachment custody.',
-        true,
-      );
-    }
-    const pendingCurrent = readConversationConnectionUpdateRow({
-      row: pendingRow,
-      connectionId: deleteInput.connectionId,
-    });
-    const detachment = finalizeConversationConnectionDeleteWithoutProviderStop({
-      current: pendingCurrent.lifecycle,
-    });
-    if (detachment.kind !== 'deleteFinalizing') {
-      throw pluginError(
-        'channels_connection_delete_detach_conflict',
-        'Connection deletion no longer retains durable-push detachment custody.',
-        true,
-      );
-    }
-    const persisted = await persistConversationConnectionLifecycle({
-      collection,
-      row: pendingRow,
-      current: pendingCurrent,
-      lifecycle: detachment.connection,
-      operation: 'channels_connection_delete_detach',
-    }, context);
-    return deleteResult({
-      kind: 'deleteFinalizing',
-      connectionId: deleteInput.connectionId,
-      revision: persisted.configurationRevision,
-      lifecycle: detachment.connection,
-    });
-  }
-  const outcome = await runFrozenOldTransportStopForCommittedCustody({
-    collection,
-    connectionId: deleteInput.connectionId,
-    pendingRevision,
-    reason: 'delete',
-  }, context);
-  if (outcome.kind === 'stopUnavailable') {
-    throw pluginError(
-      'channels_connection_stop_unavailable',
-      'The current provider contribution does not support stopping this connection transport.',
-      true,
-    );
-  }
-  if (outcome.kind === 'pending') {
-    return deleteResult({
-      kind: 'deletePending',
-      connectionId: deleteInput.connectionId,
-      revision: pendingConfigurationRevision,
-      lifecycle: outcome.lifecycle,
-    });
-  }
-  if (outcome.kind === 'notReady') {
-    throw pluginError(
-      'channels_connection_stop_not_ready',
-      'Provider stop did not confirm the old transport has stopped.',
-      outcome.retryable,
-    );
-  }
-  return deleteResult({
-    kind: 'deleteFinalizing',
-    connectionId: deleteInput.connectionId,
-    revision: outcome.configurationRevision,
-    lifecycle: outcome.lifecycle,
-  });
-}
-
-/**
- * The custody-resolution answer for an owed durable-endpoint move.
- *
- * That obligation is a target change on an endpoint this Account already owns,
- * so the honest resolution is to repair it through the same committed-intent
- * owner a transfer resume uses. A loss marker here would settle nothing and
- * freeze the endpoint on the retired target, so an endpoint owner that is
- * still unavailable is reported as exactly that.
- */
-async function repairOwedTransferEndpointRetarget(input: Readonly<{
-  collection: ChannelStateCollection;
-  connectionId: string;
-  pendingRevision: number;
-}>, context: PluginInvocationContext): Promise<ConversationConnectionDeleteResult> {
-  let repaired: Awaited<ReturnType<typeof runCommittedTransferEndpointRetarget>>;
-  try {
-    repaired = await runCommittedTransferEndpointRetarget(input, context);
-  } catch (cause) {
-    assertNotAborted(context.signal);
-    throw new PluginError({
-      code: 'channels_connection_abandon_endpoint_retarget_unrepaired',
-      message: 'The durable-push endpoint has not reached the current connection target yet; repairing it again is the only settlement.',
-      retryable: true,
-    }, { cause });
-  }
-  return deleteResult({
-    kind: 'rejoined',
-    connectionId: input.connectionId,
-    revision: repaired.configurationRevision,
-    lifecycle: repaired.lifecycle,
-  });
-}
-
-/**
- * Explicit present-user resolution of unsettled old-stop custody. Delete
- * advances to finalization; a retired provider transport retains its frozen
- * slot as accepted-loss disclosure; an owed durable-endpoint move is repaired
- * instead, because Happier owns that endpoint and can still move it. No path
- * writes physical-stop proof or a history-gap fact.
- */
-export async function abandonConversationConnectionForInvocation(
-  input: JsonValue,
-  context: PluginInvocationContext,
-): Promise<ConversationConnectionDeleteResult> {
-  const abandonInput = admittedActionInput<ConversationConnectionDeleteInputV1>(input);
-  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  assertNotAborted(context.signal);
-  const row = await collection.get(abandonInput.connectionId, { signal: context.signal });
-  assertNotAborted(context.signal);
-  if (row === null) {
-    throw pluginError('channels_connection_abandon_not_found', 'Connection abandon target does not exist.');
-  }
-  const current = readConversationConnectionUpdateRow({ row, connectionId: abandonInput.connectionId });
-  if (current.configurationRevision !== abandonInput.expectedRevision) {
-    const pending = current.lifecycle.pendingOldTransportStop;
-    const isImmediateAcceptedTransferRetry = abandonInput.expectedRevision < Number.MAX_SAFE_INTEGER
-      && current.configurationRevision === abandonInput.expectedRevision + 1
-      && hasAcceptedConversationTransferLoss(current.lifecycle)
-      && pending !== null
-      && !isConversationPendingEndpointRetarget(pending)
-      && pending.stopRequest.connectionId === abandonInput.connectionId
-      && pending.stopRequest.authorityEpoch < Number.MAX_SAFE_INTEGER
-      && current.lifecycle.authorityEpoch === pending.stopRequest.authorityEpoch + 1;
-    if (isImmediateAcceptedTransferRetry) {
-      return deleteResult({
-        kind: 'rejoined',
-        connectionId: abandonInput.connectionId,
-        revision: current.configurationRevision,
-        lifecycle: current.lifecycle,
-      });
-    }
-    throw pluginError(
-      'channels_connection_abandon_conflict',
-      'Connection abandon requires the current retained row revision.',
-      true,
-    );
-  }
-  const pending = current.lifecycle.pendingOldTransportStop;
-  if (!isConversationPendingEndpointRetarget(pending) && pending?.stopRequest.connectionId !== abandonInput.connectionId) {
-    throw pluginError(
-      'channels_connection_abandon_not_pending',
-      'Connection abandon requires an exact pending old-transport stop request.',
-    );
-  }
-  const transition: ConversationConnectionAbandonResultV1 = abandonConversationConnectionStop({
-    current: current.lifecycle,
-  });
-  if (transition.kind === 'staleAuthority') {
-    if (pending !== null && !isConversationPendingEndpointRetarget(pending) && pending.stopRequest.reason === 'transfer' && pending.acceptedPossibleLoss) {
-      throw pluginError(
-        'channels_connection_abandon_conflict',
-        'Connection abandon retained an incoherent accepted transfer marker.',
-        true,
-      );
-    }
-    throw pluginError('channels_connection_abandon_not_pending', 'Connection abandon requires an exact pending old-transport stop request.');
-  }
+  const transition = startConversationConnectionDelete({ current: current.lifecycle });
   if (transition.kind === 'rejected') {
-    if (transition.code === 'endpointRetargetRepairRequired') {
-      return await repairOwedTransferEndpointRetarget({
-        collection,
-        connectionId: abandonInput.connectionId,
-        pendingRevision: row.revision,
-      }, context);
-    }
-    throw pluginError('channels_connection_abandon_authority_epoch_exhausted', 'Connection authority cannot advance further.');
+    throw pluginError('channels_connection_delete_authority_epoch_exhausted', 'Connection authority cannot advance further.');
   }
   if (transition.kind === 'rejoined') {
-    return deleteResult({
-      kind: 'rejoined',
-      connectionId: abandonInput.connectionId,
-      revision: current.configurationRevision,
-      lifecycle: transition.connection,
-    });
+    return deleteResult({ kind: 'rejoined', connectionId: deleteInput.connectionId,
+      revision: current.configurationRevision, lifecycle: transition.connection });
   }
   const persisted = await persistConversationConnectionLifecycle({
-    collection,
-    row,
-    current,
-    lifecycle: transition.connection,
-    operation: 'channels_connection_abandon',
+    collection, row, current, lifecycle: transition.connection, operation: 'channels_connection_delete',
   }, context);
-  return deleteResult({
-    kind: transition.kind === 'transferAbandoned' ? 'rejoined' : 'deleteFinalizing',
-    connectionId: abandonInput.connectionId,
-    revision: persisted.configurationRevision,
-    lifecycle: transition.connection,
-    acceptedPossibleLoss: transition.kind === 'transferAbandoned' ? true : undefined,
-  });
+  return deleteResult({ kind: 'deleteFinalizing', connectionId: deleteInput.connectionId,
+    revision: persisted.configurationRevision, lifecycle: transition.connection });
 }
 
 /**
- * Provider transport facts are caller-proven by the shared reconciliation
- * predicate and can settle only the still-current frozen delete request.
+ * Provider readiness and history facts use the current connection generation.
+ * Retained stopped facts are readable but no longer settle lifecycle state.
  */
 export async function reportConversationTransportFactForInvocation(
   input: JsonValue,
@@ -3783,39 +3120,8 @@ export async function reportConversationTransportFactForInvocation(
     return { kind: 'recorded' };
   }
 
-  const pending = current.lifecycle.pendingOldTransportStop;
-  if (pending === null
-    || isConversationPendingEndpointRetarget(pending)
-    || !hasCurrentConversationTransportCaller({
-      caller: context.caller,
-      providerPluginId: current.providerPluginId,
-      transportOrigin: pending.transportOrigin,
-    })
-    || (pending.stopRequest.reason === 'delete' && !hasExactCurrentStopRequest({
-      connectionId: report.connectionId,
-      payload: current.payload,
-      authorityEpoch: current.lifecycle.authorityEpoch,
-      pendingOldTransportStop: pending,
-    }))
-    || (pending.stopRequest.reason === 'transfer'
-      && pending.stopRequest.connectionId !== report.connectionId)) {
-    return { kind: 'staleAuthority' };
-  }
-  const transition: ConversationConnectionStopConfirmationResultV1 = confirmConversationConnectionStop({
-    current: current.lifecycle,
-    reportedAuthorityEpoch: report.authorityEpoch,
-  });
-  if (transition.kind === 'staleAuthority') return { kind: 'staleAuthority' };
-  await persistConversationConnectionLifecycle({
-    collection,
-    row,
-    current,
-    lifecycle: transition.connection,
-    operation: 'channels_transport_fact',
-  }, context);
-  return transition.kind === 'deleteFinalizing'
-    ? { kind: 'deleteFinalizing' }
-    : { kind: 'recorded' };
+// A retained stopped fact grants no cleanup or transfer authority.
+  return { kind: 'staleAuthority' };
 }
 
 /**
@@ -3867,157 +3173,6 @@ export async function recordConversationCheckpointedPollHistoryGapForInvocation(
 }
 
 /**
- * The core checkpointed-poll supervisor owns quiescence for poll transports:
- * once it has observed the row ineligible, no provider socket-stop Action is
- * needed or permitted. A captured old poll matches the immutable predecessor
- * facts frozen in its custody slot, while the final CAS still targets the
- * row reread at settlement; unrelated retained-row writes are not proof loss.
- * The same retained delete custody still has to match exactly before the
- * lifecycle may advance to finalization.
- */
-export async function confirmConversationCheckpointedPollStopForInvocation(input: Readonly<{
-  connectionId: string;
-  capturedInvocation?: ConversationCheckpointedPollInvocationBasisV1;
-  frozenStopRequest?: ConversationPendingProviderStopV1['stopRequest'];
-}>, context: PluginInvocationContext): Promise<'deleteFinalizing' | 'transportStopConfirmed' | 'ineligible'> {
-  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  assertNotAborted(context.signal);
-  const row = await collection.get(input.connectionId, { signal: context.signal });
-  assertNotAborted(context.signal);
-  if (row === null) return 'ineligible';
-
-  const current = readConversationConnectionUpdateRow({ row, connectionId: input.connectionId });
-  const transport = own(current.payload, 'transport');
-  const pending = current.lifecycle.pendingOldTransportStop;
-  const captured = input.capturedInvocation;
-  const predecessor = pending !== null && !isConversationPendingEndpointRetarget(pending) ? pending.predecessorCheckpointedPollInvocation : undefined;
-  const hasCapturedProof = captured !== undefined
-    && input.frozenStopRequest !== undefined
-    && Number.isSafeInteger(captured.connectionRevision)
-    && captured.connectionRevision >= 1
-    && Number.isSafeInteger(captured.authorityEpoch)
-    && captured.authorityEpoch >= 1
-    && pending !== null
-    && !isConversationPendingEndpointRetarget(pending)
-    && predecessor !== undefined
-    && captured.connectionRevision === predecessor.connectionRevision
-    && captured.authorityEpoch === predecessor.authorityEpoch
-    && areConversationConnectionTransportOriginsEqual(captured.transportOrigin, predecessor.transportOrigin)
-    && pending.stopRequest.authorityEpoch === predecessor.authorityEpoch + 1
-    && areConversationConnectionTransportOriginsEqual(pending.transportOrigin, predecessor.transportOrigin)
-    && pluginJsonValuesEqual(pending.stopRequest, input.frozenStopRequest);
-  const hasFreshDeleteProof = captured === undefined
-    && input.frozenStopRequest === undefined
-    && isJsonRecord(transport)
-    && transport.kind === 'checkpointedPull'
-    && pending !== null
-    && !isConversationPendingEndpointRetarget(pending)
-    && pending.stopRequest.reason === 'delete'
-    && pending.overlapSafety === current.lifecycle.overlapSafety
-    && areConversationConnectionTransportOriginsEqual(current.transportOrigin, pending.transportOrigin)
-    && hasExactCurrentStopRequest({
-      connectionId: input.connectionId,
-      payload: current.payload,
-      authorityEpoch: current.lifecycle.authorityEpoch,
-      pendingOldTransportStop: pending,
-    });
-  if (
-    pending === null
-    || isConversationPendingEndpointRetarget(pending)
-    || pending.acceptedPossibleLoss
-    || (!hasCapturedProof && !hasFreshDeleteProof)
-  ) return 'ineligible';
-
-  const transition = confirmConversationConnectionStop({
-    current: current.lifecycle,
-    reportedAuthorityEpoch: pending.stopRequest.authorityEpoch,
-  });
-  if (transition.kind !== 'deleteFinalizing' && transition.kind !== 'transportStopConfirmed') {
-    return 'ineligible';
-  }
-  await persistConversationConnectionLifecycle({
-    collection,
-    row,
-    current,
-    lifecycle: transition.connection,
-    operation: 'channels_checkpointed_poll_stop_settlement',
-  }, context);
-  return transition.kind;
-}
-
-/**
- * A provider-exclusive checkpointed replacement has one additional, narrow
- * proof path: a successful replacement poll means the provider has admitted
- * the replacement as its exclusive observer. The caller supplies that success
- * only for a strict batch/checkpoint result; this lifecycle owner still
- * requires the exact current replacement row and clears only the existing
- * transfer custody slot in its one guarded write.
- */
-export async function settleConversationProviderExclusiveCheckpointedPollReplacementForInvocation(input: Readonly<{
-  connectionId: string;
-  expectedRevision: number;
-  authorityEpoch: number;
-  executionOrigin: PluginMachineExecutionOriginV1;
-}>, context: PluginInvocationContext): Promise<
-  | Readonly<{ kind: 'settled'; revision: number }>
-  | Readonly<{ kind: 'notApplicable' }>
-  | Readonly<{ kind: 'staleAuthority' }>
-> {
-  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  assertNotAborted(context.signal);
-  const row = await collection.get(input.connectionId, { signal: context.signal });
-  assertNotAborted(context.signal);
-  if (row === null || row.revision !== input.expectedRevision) return { kind: 'staleAuthority' };
-
-  const current = readConversationConnectionUpdateRow({ row, connectionId: input.connectionId });
-  const transport = own(current.payload, 'transport');
-  const replayContinuity = own(current.payload, 'replayContinuity');
-  if (
-    current.lifecycle.authorityEpoch !== input.authorityEpoch
-    || !current.lifecycle.enabled
-    || current.lifecycle.deletionState !== 'none'
-    || !isJsonRecord(transport)
-    || transport.kind !== 'checkpointedPull'
-    || replayContinuity !== 'checkpointed'
-    || current.providerPluginId !== getPluginMachineExecutionOriginRef(input.executionOrigin).pluginId
-    || !areConversationConnectionTransportOriginsEqual(current.transportOrigin, getConversationConnectionTransportOrigin(input.executionOrigin))
-  ) return { kind: 'staleAuthority' };
-
-  const pending = current.lifecycle.pendingOldTransportStop;
-  if (
-    pending === null
-    || isConversationPendingEndpointRetarget(pending)
-    || pending.acceptedPossibleLoss
-    || pending.stopRequest.reason !== 'transfer'
-    || pending.overlapSafety !== 'providerExclusive'
-    || pending.stopRequest.authorityEpoch !== current.lifecycle.authorityEpoch
-  ) return { kind: 'notApplicable' };
-
-  const transition = confirmConversationConnectionStop({
-    current: current.lifecycle,
-    reportedAuthorityEpoch: pending.stopRequest.authorityEpoch,
-  });
-  if (transition.kind !== 'transportStopConfirmed') return { kind: 'notApplicable' };
-
-  try {
-    const persisted = await persistConversationConnectionLifecycle({
-      collection,
-      row,
-      current,
-      lifecycle: transition.connection,
-      operation: 'channels_provider_exclusive_checkpointed_poll_replacement_settlement',
-    }, context);
-    return { kind: 'settled', revision: persisted.revision };
-  } catch (cause) {
-    if (
-      isPluginError(cause)
-      && cause.code === 'channels_provider_exclusive_checkpointed_poll_replacement_settlement_conflict'
-    ) return { kind: 'staleAuthority' };
-    throw cause;
-  }
-}
-
-/**
  * How many relation rows one delete-finalization page inspects.
  *
  * It is derived from the atomic mutation batch that page produces, not chosen:
@@ -4044,14 +3199,8 @@ function hasExactStateRowIdentity(input: Readonly<{
 }
 
 function finalizingDeleteIsAuthorized(current: ConversationConnectionUpdateRow): boolean {
-  const pending = current.lifecycle.pendingOldTransportStop;
   return current.lifecycle.deletionState === 'finalizingDelete'
-    && !current.lifecycle.enabled
-    && (pending === null || (
-      !isConversationPendingEndpointRetarget(pending)
-      && pending.acceptedPossibleLoss
-      && pending.stopRequest.reason === 'delete'
-    ));
+    && !current.lifecycle.enabled;
 }
 
 function readFinalizingReservationIdentity(current: ConversationConnectionUpdateRow): Readonly<{
@@ -4072,6 +3221,8 @@ async function appendFinalizingBindingArtifacts(input: Readonly<{
   routingIdentityKey: string;
   bindingRow: StateRow;
   mutations: ChannelStateBatchMutation[];
+  prefetchedArtifacts?: ReadonlyMap<string, StateRow>;
+  rotationRowId?: string;
 }>): Promise<boolean> {
   const binding = readConversationBindingUpdateRow({
     row: input.bindingRow,
@@ -4080,7 +3231,17 @@ async function appendFinalizingBindingArtifacts(input: Readonly<{
   if (binding.binding.connectionId !== input.connectionId) return false;
 
   const frontierRowId = createConversationSessionProjectionFrontierRowId(input.bindingRow.rowId);
-  const frontier = await input.collection.get(frontierRowId, { signal: input.context.signal });
+  const rotationRowId = input.rotationRowId ?? await deriveConversationSessionRotationRowId({
+    routingIdentityKey: input.routingIdentityKey,
+    connectionId: input.connectionId,
+    bindingId: input.bindingRow.rowId,
+  });
+  const [frontier, rotation] = input.prefetchedArtifacts !== undefined
+    ? [input.prefetchedArtifacts.get(frontierRowId) ?? null, input.prefetchedArtifacts.get(rotationRowId) ?? null]
+    : await Promise.all([
+      input.collection.get(frontierRowId, { signal: input.context.signal }),
+      input.collection.get(rotationRowId, { signal: input.context.signal }),
+    ]);
   assertNotAborted(input.context.signal);
   if (frontier !== null) {
     const frontierRow = asChannelStateRow(frontier);
@@ -4096,13 +3257,6 @@ async function appendFinalizingBindingArtifacts(input: Readonly<{
     });
   }
 
-  const rotationRowId = await deriveConversationSessionRotationRowId({
-    routingIdentityKey: input.routingIdentityKey,
-    connectionId: input.connectionId,
-    bindingId: input.bindingRow.rowId,
-  });
-  const rotation = await input.collection.get(rotationRowId, { signal: input.context.signal });
-  assertNotAborted(input.context.signal);
   if (rotation !== null) {
     const rotationRow = asChannelStateRow(rotation);
     if (rotationRow === undefined || !hasExactStateRowIdentity({
@@ -4128,6 +3282,8 @@ async function appendFinalizingBindingDependents(input: Readonly<{
   routingIdentityKey: string;
   bindingRow: StateRow;
   mutations: ChannelStateBatchMutation[];
+  prefetchedArtifacts?: ReadonlyMap<string, StateRow>;
+  rotationRowId?: string;
 }>): Promise<boolean> {
   if (!(await appendFinalizingBindingArtifacts(input))) return false;
   input.mutations.push({
@@ -4141,19 +3297,29 @@ async function appendFinalizingBindingDependents(input: Readonly<{
 async function finalizeConversationConnectionDelete(input: Readonly<{
   connectionId: string;
   context: ConversationStorageContext;
-}>): Promise<void> {
+  observePendingIngress?: (rowId: string) => void;
+  admittedConnectionRow?: StateRow;
+  currentRouting?: PluginMachineExecutionRoutingV1 | null;
+  connectionIdentityKey?: string | null;
+}>): Promise<true | void> {
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
-  const connectionStored = await collection.get(input.connectionId, { signal: input.context.signal });
-  assertNotAborted(input.context.signal);
-  if (connectionStored === null) return;
-  const connectionRow = asChannelStateRow(connectionStored);
-  if (connectionRow === undefined) return;
-  const current = readConversationConnectionUpdateRow({ row: connectionRow, connectionId: input.connectionId });
+  const connectionRow = input.admittedConnectionRow ?? (() => undefined)();
+  let resolvedConnectionRow = connectionRow;
+  if (resolvedConnectionRow === undefined) {
+    const connectionStored = await collection.get(input.connectionId, { signal: input.context.signal });
+    assertNotAborted(input.context.signal);
+    if (connectionStored === null) return;
+    resolvedConnectionRow = asChannelStateRow(connectionStored);
+    if (resolvedConnectionRow === undefined) return;
+  }
+  const current = readConversationConnectionUpdateRow({ row: resolvedConnectionRow, connectionId: input.connectionId });
   if (!finalizingDeleteIsAuthorized(current)) return;
-  if (!await hasCurrentConversationExecutionPlacement(input.context, current.transportOrigin)) return;
+  if (!await hasCurrentConversationExecutionPlacement(input.context, current.transportOrigin, input.currentRouting)) return;
 
   const reservationIdentity = readFinalizingReservationIdentity(current);
-  const connectionIdentityKey = await readExistingConnectionIdentityKey(input.context);
+  const connectionIdentityKey = input.connectionIdentityKey !== undefined
+    ? input.connectionIdentityKey
+    : await readExistingConnectionIdentityKey(input.context);
   if (connectionIdentityKey === null) return;
   const reservationRowId = await deriveReservationRowId({
     connectionIdentityKey,
@@ -4165,18 +3331,19 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
   assertNotAborted(input.context.signal);
   if (reservationStored === null) return;
   const reservationRow = asChannelStateRow(reservationStored);
-  if (reservationRow === undefined || readReservationConnectionId({
+  if (reservationRow === undefined || readConnectionReservation({
     row: reservationRow,
     reservationRowId,
     providerPluginId: current.providerPluginId,
     providerConnectionKey: reservationIdentity.providerConnectionKey,
     integrationPrincipalId: reservationIdentity.integrationPrincipalId,
-  }) !== input.connectionId) return;
+  }).connectionId !== input.connectionId) return;
 
   const custody = await settleConversationOutwardDeliveriesForConnectionDeletion({
     stateCollection: collection,
     deliveriesCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_DELIVERIES_COLLECTION),
     connectionId: input.connectionId,
+    connectionRevision: resolvedConnectionRow.revision,
     signal: input.context.signal,
     now: Date.now,
   });
@@ -4199,28 +3366,85 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
   assertNotAborted(input.context.signal);
   const mutations: ChannelStateBatchMutation[] = [{
     kind: 'assert',
-    rowId: connectionRow.rowId,
-    expectedRevision: connectionRow.revision,
+    rowId: resolvedConnectionRow.rowId,
+    expectedRevision: resolvedConnectionRow.revision,
   }];
   let hasDependentMutation = false;
+
+  // Batch-derive rotation IDs and prefetch frontier/rotation artifact rows when
+  // 2+ bindings exist on this bounded page (<=32 bindings -> <=64 prefixes in 1 query),
+  // but only if no preceding row on the page aborts cleanup (e.g. blocked ingress).
+  const pageBindingRows: StateRow[] = [];
+  let pageBlockedBeforeBindings = false;
+  for (const stored of relationPage.rows) {
+    const row = asChannelStateRow(stored);
+    if (row === undefined) { pageBlockedBeforeBindings = true; break; }
+    const recordKind = own(row.value, CHANNEL_STATE_FIELD.recordKind);
+    if (recordKind === CHANNEL_STATE_RECORD_KIND.binding) {
+      pageBindingRows.push(row);
+    } else if (recordKind === CHANNEL_STATE_RECORD_KIND.ingressObligation) {
+      const settlement = prepareConversationIngressObligationForConnectionDeletion({
+        rowId: row.rowId,
+        revision: row.revision,
+        value: row.value,
+        now: Date.now(),
+      });
+      if (settlement.kind === 'invalid' || settlement.kind === 'blocked' || settlement.connectionId !== input.connectionId) {
+        pageBlockedBeforeBindings = true;
+        break;
+      }
+    }
+  }
+  const rotationRowIdByBindingId = new Map<string, string>();
+  let prefetchedArtifacts: Map<string, StateRow> | undefined;
+  if (!pageBlockedBeforeBindings && pageBindingRows.length >= 2) {
+    const derivedRotations = await Promise.all(pageBindingRows.map(async (bindingRow) => [
+      bindingRow.rowId,
+      await deriveConversationSessionRotationRowId({
+        routingIdentityKey: current.routingIdentityKey,
+        connectionId: input.connectionId,
+        bindingId: bindingRow.rowId,
+      }),
+    ] as const));
+    const prefixes: Array<readonly [string, string]> = [];
+    for (const [bindingId, rotationRowId] of derivedRotations) {
+      rotationRowIdByBindingId.set(bindingId, rotationRowId);
+      prefixes.push(
+        [CHANNEL_STATE_RECORD_KIND.projectionFrontier, createConversationSessionProjectionFrontierRowId(bindingId)],
+        [CHANNEL_STATE_RECORD_KIND.sessionRotation, rotationRowId],
+      );
+    }
+    prefetchedArtifacts = new Map<string, StateRow>();
+    const artifactPage = await collection.query({
+      index: CHANNEL_STATE_INDEX_ID.byKind,
+      prefixes,
+      order: 'asc',
+      limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+    }, { signal: input.context.signal });
+    assertNotAborted(input.context.signal);
+    for (const stored of artifactPage.rows) {
+      const artifactRow = asChannelStateRow(stored);
+      if (artifactRow !== undefined) prefetchedArtifacts.set(artifactRow.rowId, artifactRow);
+    }
+  }
 
   for (const stored of relationPage.rows) {
     const row = asChannelStateRow(stored);
     if (row === undefined) return;
     const recordKind = own(row.value, CHANNEL_STATE_FIELD.recordKind);
     if (recordKind === CHANNEL_STATE_RECORD_KIND.connection) {
-      if (row.rowId !== connectionRow.rowId || row.revision !== connectionRow.revision) return;
+      if (row.rowId !== resolvedConnectionRow.rowId || row.revision !== resolvedConnectionRow.revision) return;
       continue;
     }
     if (recordKind === CHANNEL_STATE_RECORD_KIND.connectionReservation) {
       if (row.rowId !== reservationRow.rowId || row.revision !== reservationRow.revision) return;
-      if (readReservationConnectionId({
+      if (readConnectionReservation({
         row,
         reservationRowId,
         providerPluginId: current.providerPluginId,
         providerConnectionKey: reservationIdentity.providerConnectionKey,
         integrationPrincipalId: reservationIdentity.integrationPrincipalId,
-      }) !== input.connectionId) return;
+      }).connectionId !== input.connectionId) return;
       continue;
     }
     if (recordKind === CHANNEL_STATE_RECORD_KIND.binding) {
@@ -4231,6 +3455,8 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
         routingIdentityKey: current.routingIdentityKey,
         bindingRow: row,
         mutations,
+        prefetchedArtifacts,
+        rotationRowId: rotationRowIdByBindingId.get(row.rowId),
       });
       if (!appended) return;
       hasDependentMutation = true;
@@ -4245,7 +3471,10 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
       });
       if (settlement.kind === 'invalid'
         || settlement.connectionId !== input.connectionId) return;
-      if (settlement.kind === 'blocked') return;
+      if (settlement.kind === 'blocked') {
+        input.observePendingIngress?.(row.rowId);
+        return;
+      }
       if (settlement.kind === 'readyToSettle') {
         mutations.push({ kind: 'put', value: settlement.value, expectedRevision: row.revision });
       } else {
@@ -4269,12 +3498,12 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
   if (hasDependentMutation) {
     const result = await collection.batch(mutations, { signal: input.context.signal });
     if (result.status === 'conflict') return;
-    return;
+    return true;
   }
   if (relationPage.nextCursor !== undefined) return;
 
   const finalDelete = await collection.batch([
-    { kind: 'delete', rowId: connectionRow.rowId, expectedRevision: connectionRow.revision },
+    { kind: 'delete', rowId: resolvedConnectionRow.rowId, expectedRevision: resolvedConnectionRow.revision },
     { kind: 'delete', rowId: reservationRow.rowId, expectedRevision: reservationRow.revision },
   ], { signal: input.context.signal });
   if (finalDelete.status === 'conflict') return;
@@ -4286,42 +3515,57 @@ function finalizingBindingDeleteIsAuthorized(current: ConversationBindingUpdateR
 
 /**
  * Binding deletion is a direct authority cut. The retained finalizing row is
- * the sole recovery fact while incumbent ingress and outward custody finish;
- * it does not create another queue, cursor, or finalizer wake.
+ * the sole recovery fact while incumbent ingress and outward custody finish.
+ * The exact parent read admits cleanup and supplies the state batch's fence.
  */
 async function finalizeConversationBindingDelete(input: Readonly<{
   bindingId: string;
   context: ConversationStorageContext;
-}>): Promise<void> {
+  observePendingIngress?: (rowId: string) => void;
+  reattachExpectedConnection?: number | ConversationConnectionUpdateRow;
+  admittedBindingRow?: StateRow;
+  admittedConnectionRow?: StateRow;
+  currentRouting?: PluginMachineExecutionRoutingV1 | null;
+}>): Promise<true | 'stale' | void> {
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
-  const bindingStored = await collection.get(input.bindingId, { signal: input.context.signal });
-  assertNotAborted(input.context.signal);
-  if (bindingStored === null) return;
-  const bindingRow = asChannelStateRow(bindingStored);
-  if (bindingRow === undefined) return;
+  let bindingRow = input.admittedBindingRow;
+  if (bindingRow === undefined) {
+    const bindingStored = await collection.get(input.bindingId, { signal: input.context.signal });
+    assertNotAborted(input.context.signal);
+    if (bindingStored === null) return;
+    bindingRow = asChannelStateRow(bindingStored);
+    if (bindingRow === undefined) return;
+  }
   const current = readConversationBindingUpdateRow({ row: bindingRow, bindingId: input.bindingId });
   if (!finalizingBindingDeleteIsAuthorized(current)) return;
 
   // Connection deletion remains the parent cleanup owner. A pending or
   // finalizing parent must consume this binding through its own bounded page,
   // rather than two finalizers racing the same relation rows.
-  const connectionStored = await collection.get(current.binding.connectionId, { signal: input.context.signal });
-  assertNotAborted(input.context.signal);
-  if (connectionStored === null) return;
-  const connectionRow = asChannelStateRow(connectionStored);
-  if (connectionRow === undefined) return;
+  let connectionRow = input.admittedConnectionRow;
+  if (connectionRow === undefined) {
+    const connectionStored = await collection.get(current.binding.connectionId, { signal: input.context.signal });
+    assertNotAborted(input.context.signal);
+    if (connectionStored === null) return;
+    connectionRow = asChannelStateRow(connectionStored);
+    if (connectionRow === undefined) return;
+  }
   const connection = readConversationConnectionUpdateRow({
     row: connectionRow,
     connectionId: current.binding.connectionId,
   });
   if (connection.lifecycle.deletionState !== 'none') return;
-  if (!await hasCurrentConversationExecutionPlacement(input.context, connection.transportOrigin)) return;
-
+  if (input.reattachExpectedConnection === undefined) {
+    if (!await hasCurrentConversationExecutionPlacement(input.context, connection.transportOrigin, input.currentRouting)) return;
+  } else if (!isCurrentConversationConnectionForBinding(connection, input.reattachExpectedConnection)) {
+    return 'stale';
+  }
   const custody = await settleConversationOutwardDeliveriesForBindingDeletion({
     stateCollection: collection,
     deliveriesCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_DELIVERIES_COLLECTION),
     connectionId: current.binding.connectionId,
     bindingId: input.bindingId,
+    connectionRevision: connectionRow.revision,
     signal: input.context.signal,
     now: Date.now,
   });
@@ -4334,7 +3578,11 @@ async function finalizeConversationBindingDelete(input: Readonly<{
     limit: MAX_CONNECTION_DELETE_RELATION_ROWS,
   }, { signal: input.context.signal });
   assertNotAborted(input.context.signal);
-  const mutations: ChannelStateBatchMutation[] = [];
+  const mutations: ChannelStateBatchMutation[] = [{
+    kind: 'assert',
+    rowId: connectionRow.rowId,
+    expectedRevision: connectionRow.revision,
+  }];
   let hasDependentMutation = false;
   for (const stored of relationPage.rows) {
     const row = asChannelStateRow(stored);
@@ -4359,7 +3607,10 @@ async function finalizeConversationBindingDelete(input: Readonly<{
       if (settlement.kind === 'invalid'
         || settlement.connectionId !== current.binding.connectionId
         || settlement.bindingId !== input.bindingId) return;
-      if (settlement.kind === 'blocked') return;
+      if (settlement.kind === 'blocked') {
+        input.observePendingIngress?.(row.rowId);
+        return;
+      }
       if (settlement.kind === 'readyToSettle') {
         mutations.push({ kind: 'put', value: settlement.value, expectedRevision: row.revision });
       } else {
@@ -4386,7 +3637,7 @@ async function finalizeConversationBindingDelete(input: Readonly<{
     });
     const result = await collection.batch(mutations, { signal: input.context.signal });
     if (result.status === 'conflict') return;
-    return;
+    return true;
   }
   if (relationPage.nextCursor !== undefined) return;
 
@@ -4411,12 +3662,17 @@ async function finalizeConversationBindingDelete(input: Readonly<{
  * The existing outward-delivery wake owns delete finalization after it has
  * observed custody. There is no persisted cursor: each bounded page deletes
  * its own dependents, and a crash or conflict resumes from current rows.
+ * A successful dependent page returns continuation to that same runner:
+ * ingress/checkpoint writes do not emit its structural binding watch.
  */
 export async function finalizeConversationConnectionDeletesForInvocation(
   context: ConversationStorageContext,
-): Promise<void> {
-  if (context.signal.aborted) return;
+  observePendingIngress?: (rowId: string) => void,
+  readWakeRouting?: () => Promise<PluginMachineExecutionRoutingV1 | null>,
+): Promise<boolean> {
+  if (context.signal.aborted) return false;
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  let continueFinalization = false;
   let finalizationFailed = false;
   let finalizationPluginFailure: unknown;
   const recordFinalizationFailure = (error: unknown): void => {
@@ -4425,27 +3681,49 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       finalizationPluginFailure = error;
     }
   };
+  let wakeRoutingPromise: Promise<PluginMachineExecutionRoutingV1 | null> | undefined;
+  const getWakeRouting = (): Promise<PluginMachineExecutionRoutingV1 | null> => {
+    if (readWakeRouting !== undefined) return readWakeRouting();
+    if (wakeRoutingPromise === undefined) {
+      wakeRoutingPromise = Promise.resolve(
+        context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal }) ?? null,
+      ).then((routing) => routing ?? null);
+    }
+    return wakeRoutingPromise;
+  };
+  let wakeIdentityKeyPromise: Promise<string | null> | undefined;
+  const getWakeIdentityKey = (): Promise<string | null> => {
+    if (wakeIdentityKeyPromise === undefined) {
+      wakeIdentityKeyPromise = readExistingConnectionIdentityKey(context);
+    }
+    return wakeIdentityKeyPromise;
+  };
+  // Use wake-local placement only to skip candidates. The finalizers admit
+  // cleanup from their exact parent reads and fence their state mutations.
+  const placementByConnectionId = new Map<string, boolean>();
+  const connectionRowById = new Map<string, StateRow>();
   let connectionCursor: string | undefined;
   do {
     let connectionPage: Awaited<ReturnType<ChannelStateCollection['query']>> | undefined;
     try {
       connectionPage = await collection.query({
-        index: CHANNEL_STATE_INDEX_ID.byKind,
+        index: CHANNEL_STATE_INDEX_ID.byIngressDue,
         prefix: [CHANNEL_STATE_RECORD_KIND.connection],
+        range: { lower: 0 },
         order: 'asc',
         limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
         ...(connectionCursor === undefined ? {} : { cursor: connectionCursor }),
       }, { signal: context.signal });
     } catch (error) {
-      // Binding finalization is independently enumerable from the same existing
-      // bounded census, so an unavailable connection page must not manufacture
+      // Binding finalization is independently selectable from the same existing
+      // due-work index, so an unavailable connection page must not manufacture
       // a second recovery mechanism or starve already-finalizing bindings.
       recordFinalizationFailure(error);
     }
     if (connectionPage === undefined) break;
     {
       for (const stored of connectionPage.rows) {
-        if (context.signal.aborted) return;
+        if (context.signal.aborted) return false;
         const row = asChannelStateRow(stored);
         if (row === undefined || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.connection) {
           continue;
@@ -4455,7 +3733,20 @@ export async function finalizeConversationConnectionDeletesForInvocation(
         try {
           const current = readConversationConnectionUpdateRow({ row, connectionId });
           if (!finalizingDeleteIsAuthorized(current)) continue;
-          await finalizeConversationConnectionDelete({ connectionId, context });
+          const wakeRouting = await getWakeRouting();
+          const placed = await hasCurrentConversationExecutionPlacement(context, current.transportOrigin, wakeRouting);
+          placementByConnectionId.set(connectionId, placed);
+          connectionRowById.set(connectionId, row);
+          if (!placed) continue;
+          const connectionIdentityKey = await getWakeIdentityKey();
+          if (await finalizeConversationConnectionDelete({
+            connectionId,
+            context,
+            observePendingIngress,
+            admittedConnectionRow: row,
+            currentRouting: wakeRouting,
+            connectionIdentityKey,
+          })) continueFinalization = true;
         } catch (error) {
           // Retain the canonical rows untouched; the next existing wake re-reads
           // them rather than treating an unavailable or malformed row as deleted.
@@ -4465,20 +3756,21 @@ export async function finalizeConversationConnectionDeletesForInvocation(
     }
     connectionCursor = connectionPage.nextCursor;
   } while (connectionCursor !== undefined);
-  if (context.signal.aborted) return;
+  if (context.signal.aborted) return false;
 
-  // The census is read as consecutive request-bounded pages of
-  // the same existing index. The keyset cursor is loop-local: finalization
-  // still owns no persisted cursor, scanner, or cleanup scheduler, and a crash
+  // Only finalizing bindings have a numeric due key. The keyset cursor is
+  // loop-local: finalization owns no persisted cursor or cleanup scheduler. A crash
   // or conflict simply resumes from current rows on the next wake.
+  let allConnectionsLoaded = false;
   let bindingCursor: string | undefined;
   for (;;) {
-    if (context.signal.aborted) return;
+    if (context.signal.aborted) return false;
     let bindingPage: Awaited<ReturnType<ChannelStateCollection['query']>> | undefined;
     try {
       bindingPage = await collection.query({
-        index: CHANNEL_STATE_INDEX_ID.byKind,
+        index: CHANNEL_STATE_INDEX_ID.byIngressDue,
         prefix: [CHANNEL_STATE_RECORD_KIND.binding],
+        range: { lower: 0 },
         order: 'asc',
         limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
         ...(bindingCursor === undefined ? {} : { cursor: bindingCursor }),
@@ -4487,8 +3779,9 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       recordFinalizationFailure(error);
     }
     if (bindingPage === undefined) break;
+    const authorizedBindings: Array<Readonly<{ bindingId: string; connectionId: string; bindingRow: StateRow }>> = [];
     for (const stored of bindingPage.rows) {
-      if (context.signal.aborted) return;
+      if (context.signal.aborted) return false;
       const row = asChannelStateRow(stored);
       if (row === undefined || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.binding) {
         continue;
@@ -4498,7 +3791,99 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       try {
         const current = readConversationBindingUpdateRow({ row, bindingId });
         if (!finalizingBindingDeleteIsAuthorized(current)) continue;
-        await finalizeConversationBindingDelete({ bindingId, context });
+        authorizedBindings.push({ bindingId, connectionId: current.binding.connectionId, bindingRow: row });
+      } catch (error) {
+        // Retain the canonical rows untouched; the next existing wake re-reads
+        // them rather than treating an unavailable or malformed row as deleted.
+        recordFinalizationFailure(error);
+      }
+    }
+    const missingConnectionIds = new Set<string>();
+    for (const entry of authorizedBindings) {
+      if (!placementByConnectionId.has(entry.connectionId)) {
+        missingConnectionIds.add(entry.connectionId);
+      }
+    }
+    if (missingConnectionIds.size === 1 && !allConnectionsLoaded) {
+      const [onlyConnectionId] = missingConnectionIds;
+      if (onlyConnectionId !== undefined) {
+        try {
+          const stored = await collection.get(onlyConnectionId, { signal: context.signal });
+          const row = asChannelStateRow(stored);
+          if (row === undefined) {
+            placementByConnectionId.set(onlyConnectionId, false);
+          } else {
+            connectionRowById.set(onlyConnectionId, row);
+            const wakeRouting = await getWakeRouting();
+            placementByConnectionId.set(
+              onlyConnectionId,
+              await isConversationConnectionPlacedForInvocation(context, onlyConnectionId, row, wakeRouting),
+            );
+          }
+        } catch (error) {
+          recordFinalizationFailure(error);
+        }
+      }
+    } else if (missingConnectionIds.size >= 2 && !allConnectionsLoaded) {
+      const candidates = [...missingConnectionIds];
+      let loadFailed = false;
+      const wakeRouting = await getWakeRouting();
+      for (let start = 0; start < candidates.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+        if (context.signal.aborted) return false;
+        const batch = candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
+        let batchPage: Awaited<ReturnType<ChannelStateCollection['query']>> | undefined;
+        try {
+          batchPage = await collection.query({
+            index: CHANNEL_STATE_INDEX_ID.byKind,
+            prefixes: batch.map(connId => [CHANNEL_STATE_RECORD_KIND.connection, connId]),
+            order: 'asc',
+            limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+          }, { signal: context.signal });
+        } catch (error) {
+          recordFinalizationFailure(error);
+          loadFailed = true;
+          break;
+        }
+        for (const stored of batchPage.rows) {
+          if (context.signal.aborted) return false;
+          const row = asChannelStateRow(stored);
+          if (row === undefined || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.connection) {
+            continue;
+          }
+          const connId = own(row.value, CHANNEL_STATE_FIELD.connectionId);
+          if (typeof connId !== 'string' || placementByConnectionId.has(connId)) continue;
+          try {
+            const current = readConversationConnectionUpdateRow({ row, connectionId: connId });
+            connectionRowById.set(connId, row);
+            placementByConnectionId.set(connId, await hasCurrentConversationExecutionPlacement(context, current.transportOrigin, wakeRouting));
+          } catch (error) {
+            recordFinalizationFailure(error);
+          }
+        }
+      }
+      if (!loadFailed) {
+        for (const connId of missingConnectionIds) {
+          if (!placementByConnectionId.has(connId)) placementByConnectionId.set(connId, false);
+        }
+      }
+    } else if (allConnectionsLoaded) {
+      for (const connId of missingConnectionIds) {
+        placementByConnectionId.set(connId, false);
+      }
+    }
+    const wakeRouting = authorizedBindings.length > 0 ? await getWakeRouting() : undefined;
+    for (const entry of authorizedBindings) {
+      if (context.signal.aborted) return false;
+      if (placementByConnectionId.get(entry.connectionId) !== true) continue;
+      try {
+        if (await finalizeConversationBindingDelete({
+          bindingId: entry.bindingId,
+          context,
+          observePendingIngress,
+          admittedBindingRow: entry.bindingRow,
+          admittedConnectionRow: connectionRowById.get(entry.connectionId),
+          currentRouting: wakeRouting,
+        }) === true) continueFinalization = true;
       } catch (error) {
         // Retain the canonical rows untouched; the next existing wake re-reads
         // them rather than treating an unavailable or malformed row as deleted.
@@ -4508,9 +3893,10 @@ export async function finalizeConversationConnectionDeletesForInvocation(
     bindingCursor = bindingPage.nextCursor;
     if (bindingCursor === undefined) break;
   }
-  if (context.signal.aborted) return;
+  if (context.signal.aborted) return false;
   if (finalizationPluginFailure !== undefined) throw finalizationPluginFailure;
   if (finalizationFailed) throw new Error('Channels delete finalization failed.');
+  return continueFinalization;
 }
 
 export type ConversationThreadBindingCreateResult =
@@ -4580,7 +3966,7 @@ export async function createConversationThreadBindingForInvocation(input: Readon
     inboundDebounceMs: router.inboundDebounceMs,
     linkPreviewPolicy: router.linkPreviewPolicy,
     senderFeedback: router.senderFeedback,
-    inputMode: 'allAllowedMessages', enabled: true,
+    inputMode: router.inputMode, enabled: true,
   });
   let candidateRow = candidate.row;
   if (input.inboundBirthMessageId !== undefined) {
@@ -4596,31 +3982,24 @@ export async function createConversationThreadBindingForInvocation(input: Readon
     operation: 'channels_binding_create',
   });
   const frontier = await createSessionProjectionFrontierForBinding({ bindingId, target: candidate.binding.target, context });
-  const expectedRevisions = new Map<string, number | 'absent'>([[bindingId, 'absent']]);
   const frontierId = createConversationSessionProjectionFrontierRowId(bindingId);
-  if (frontier !== null) expectedRevisions.set(frontierId, 'absent');
-  for (;;) {
-    assertNotAborted(context.signal);
-    const result = await collection.batch([
+  const result = await persistConversationBindingCreation({
+    collection,
+    guards: [
       { kind: 'assert', rowId: router.connectionId, expectedRevision: input.expectedConnectionRevision },
       { kind: 'assert', rowId: router.id, expectedRevision: input.expectedRouterRevision },
-      { kind: 'put', value: candidateRow, expectedRevision: expectedRevisions.get(bindingId)! },
-      ...(frontier === null ? [] : [{ kind: 'put' as const, value: frontier, expectedRevision: expectedRevisions.get(frontierId)! }]),
-    ], { signal: context.signal });
-    assertNotAborted(context.signal);
-    if (result.status !== 'conflict') {
-      const revision = result.results.find((entry) => entry.rowId === bindingId && !entry.deleted)?.revision;
-      if (revision === undefined) throw pluginError('channels_thread_binding_result_invalid', 'The thread binding batch omitted its retained row result.', true);
-      return { kind: 'created', binding: candidate.binding, revision };
-    }
-    if (result.conflicts.some((entry) => entry.rowId === router.id || entry.rowId === router.connectionId)) return { kind: 'stale' };
-    const retained = await rejoin();
-    if (retained !== null) return retained;
-    // Collection get hides tombstones. Its exact CAS conflict publishes the
-    // revision needed to resurrect this same binding and frontier identities.
-    if (result.conflicts.length === 0 || result.conflicts.some((entry) => !entry.deleted || entry.revision === null || !expectedRevisions.has(entry.rowId))) return { kind: 'stale' };
-    for (const entry of result.conflicts) if (entry.revision !== null) expectedRevisions.set(entry.rowId, entry.revision);
+    ],
+    rows: [{ rowId: bindingId, value: candidateRow }, ...(frontier === null ? [] : [{ rowId: frontierId, value: frontier }])],
+    signal: context.signal,
+    assertNotAborted: () => assertNotAborted(context.signal),
+  });
+  if (result.status !== 'conflict') {
+    const revision = result.results.find((entry) => entry.rowId === bindingId && !entry.deleted)?.revision;
+    if (revision === undefined) throw pluginError('channels_thread_binding_result_invalid', 'The thread binding batch omitted its retained row result.', true);
+    return { kind: 'created', binding: candidate.binding, revision };
   }
+  if (result.conflicts.some((entry) => entry.rowId === router.id || entry.rowId === router.connectionId)) return { kind: 'stale' };
+  return await rejoin() ?? { kind: 'stale' };
 }
 
 /** Creates one binding only after the target owner has verified its current Automation version. */
@@ -4638,8 +4017,20 @@ export async function createConversationBindingForInvocation(
     context,
   });
   if (audience.kind !== 'ready') return audience;
+  return await createConversationBindingWithAudience(createInput, createInput.expectedConnectionRevision, audience, context);
+}
+
+/** Private continuation: the invoking journey already admitted this audience. */
+async function createConversationBindingWithAudience(
+  createInput: Omit<ConversationBindingCreateInputV1, 'endpointSelection' | 'principalSelection' | 'expectedConnectionRevision'>
+    & Readonly<{ automaticTriggerId?: string }>,
+  expectedConnection: number | ConversationConnectionUpdateRow,
+  audience: Extract<BindingAudienceResolution, { kind: 'ready' }>,
+  context: PluginInvocationContext,
+): Promise<ConversationBindingCreateResult> {
   const { endpoint, allowedPrincipalIds } = audience;
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  const connectionCurrentness = { collection, connectionId: createInput.connectionId, expectedConnection, context };
   // The binding identity is minted before verification so the Automation owner
   // can answer for this exact binding rather than for the target alone.
   const scopedIdentity = createInput.target.kind === 'automation'
@@ -4653,8 +4044,27 @@ export async function createConversationBindingForInvocation(
   const newBindingId = scopedBindingIdentity === undefined ? createBindingId() : `binding-pr-${encodeUnpaddedBase64Url(new Uint8Array(
     await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scopedBindingIdentity)),
   ))}`;
+  let resolvedTarget: ConversationBindingTargetV1 | undefined;
   if (scopedIdentity !== undefined) {
-    const retained = await collection.get(newBindingId, { signal: context.signal });
+    let retained = await collection.get(newBindingId, { signal: context.signal });
+    if (retained !== null) {
+      const current = readConversationBindingUpdateRow({ row: retained, bindingId: newBindingId });
+      if (sameConversationBindingTarget(current.binding.target, createInput.target)
+        && finalizingBindingDeleteIsAuthorized(current)) {
+        const target = await resolveBindingTargetForPersistence(createInput.target, context, allowedPrincipalIds);
+        if (target.kind === 'notVerified') return target;
+        resolvedTarget = target;
+        // Explicit reattachment may finish Account-only cleanup on another
+        // Machine. Old custody still decides whether deletion can complete.
+        const finalization = await finalizeConversationBindingDelete({
+          bindingId: newBindingId,
+          context,
+          ...(createInput.automaticTriggerId === undefined ? { reattachExpectedConnection: expectedConnection } : {}),
+        });
+        if (finalization === 'stale') return bindingResolutionStale();
+        retained = await collection.get(newBindingId, { signal: context.signal });
+      }
+    }
     if (retained !== null) {
       const current = readConversationBindingUpdateRow({ row: retained, bindingId: newBindingId });
       const oldScope = current.binding.target.kind === 'automation' ? current.binding.target.scopedTrigger : undefined;
@@ -4668,8 +4078,6 @@ export async function createConversationBindingForInvocation(
         if (scopeRevisionAdvances || (createInput.enabled !== undefined && createInput.enabled !== current.binding.enabled)) {
           const updated = await updateConversationBindingForInvocation({
             bindingId: newBindingId, expectedRevision: retained.revision,
-            expectedConnectionRevision: createInput.expectedConnectionRevision,
-            endpointSelection: createInput.endpointSelection, principalSelection: createInput.principalSelection,
             target: createInput.target, enabled: createInput.enabled ?? current.binding.enabled,
           }, context);
           if (!('bindingId' in updated)) return updated;
@@ -4677,9 +4085,9 @@ export async function createConversationBindingForInvocation(
           if (saved === null) throw pluginError('channels_binding_create_conflict', 'The updated PR binding became unavailable.', true);
           return { kind: 'created', binding: readConversationBindingUpdateRow({ row: saved, bindingId: newBindingId }).binding };
         }
-        const target = await resolveBindingTargetForPersistence(createInput.target, context);
+        const target = resolvedTarget ?? await resolveBindingTargetForPersistence(createInput.target, context);
         if (target.kind === 'notVerified') return target;
-        const currentness = await rereadBindingResolutionAfterProviderEffect({ collection, connectionId: createInput.connectionId, expectedConnectionRevision: createInput.expectedConnectionRevision, context, providerBefore: audience.witness });
+        const currentness = await rereadBindingResolutionAfterProviderEffect(connectionCurrentness);
         if (currentness.kind !== 'current') return currentness;
         return { kind: 'created', binding: current.binding };
       }
@@ -4696,6 +4104,7 @@ export async function createConversationBindingForInvocation(
   });
   const createCandidate = (target: ConversationBindingTargetV1) => createConversationBindingRow({
     bindingId: newBindingId,
+    ...(createInput.automaticTriggerId === undefined ? {} : { automaticTriggerId: createInput.automaticTriggerId }),
     connectionId: createInput.connectionId,
     endpoint,
     target,
@@ -4712,23 +4121,16 @@ export async function createConversationBindingForInvocation(
   let connectionRowForPersistence: StateRow;
   let projectionFrontier: Awaited<ReturnType<typeof createSessionProjectionFrontierForBinding>> = null;
   if (createInput.target.kind === 'automation') {
-    const target = await resolveBindingTargetForPersistence(createInput.target, context, allowedPrincipalIds);
+    const target = resolvedTarget ?? await resolveBindingTargetForPersistence(createInput.target, context, allowedPrincipalIds);
     if (target.kind === 'notVerified') return target;
-    // The Automation verifier is an external boundary. Reuse the incumbent
-    // resolver witness check so its result cannot persist after either the
-    // connection or selected provider contribution ceases to be current.
-    const finalCurrent = await rereadBindingResolutionAfterProviderEffect({
-      collection,
-      connectionId: createInput.connectionId,
-      expectedConnectionRevision: createInput.expectedConnectionRevision,
-      context,
-      providerBefore: audience.witness,
-    });
+    // The Automation verifier is an external boundary. Re-read connection
+    // authority and resolve the current stable provider before persistence.
+    const finalCurrent = await rereadBindingResolutionAfterProviderEffect(connectionCurrentness);
     if (finalCurrent.kind !== 'current') return finalCurrent;
     connectionRowForPersistence = finalCurrent.row;
     candidate = createCandidate(target);
   } else {
-    const target = await resolveBindingTargetForPersistence(createInput.target, context, allowedPrincipalIds);
+    const target = resolvedTarget ?? await resolveBindingTargetForPersistence(createInput.target, context, allowedPrincipalIds);
     if (target.kind === 'notVerified') return target;
     candidate = createCandidate(target);
     projectionFrontier = await createSessionProjectionFrontierForBinding({
@@ -4736,41 +4138,47 @@ export async function createConversationBindingForInvocation(
       target: candidate.binding.target,
       context,
     });
-    const finalCurrent = await rereadBindingResolutionAfterProviderEffect({
-      collection,
-      connectionId: createInput.connectionId,
-      expectedConnectionRevision: createInput.expectedConnectionRevision,
-      context,
-      providerBefore: audience.witness,
-    });
+    const finalCurrent = await rereadBindingResolutionAfterProviderEffect(connectionCurrentness);
     if (finalCurrent.kind !== 'current') return finalCurrent;
     connectionRowForPersistence = finalCurrent.row;
   }
   assertNewConversationBindingCanPersist(candidate.binding);
-  const result = await collection.batch([
-    candidate.binding.enabled
-      ? {
-        kind: 'put' as const,
-        value: connectionRowForPersistence.value,
-        expectedRevision: connectionRowForPersistence.revision,
-      }
-      : {
-        kind: 'assert' as const,
-        rowId: createInput.connectionId,
-        expectedRevision: connectionRowForPersistence.revision,
-      },
-    { kind: 'put', value: candidate.row, expectedRevision: 'absent' },
-    ...(projectionFrontier === null
-      ? []
-      : [{ kind: 'put' as const, value: projectionFrontier, expectedRevision: 'absent' as const }]),
-  ], { signal: context.signal });
-  assertNotAborted(context.signal);
-  if (result.status === 'conflict') {
+  const rows = [{ rowId: newBindingId, value: candidate.row },
+    ...(projectionFrontier === null ? [] : [{ rowId: createConversationSessionProjectionFrontierRowId(newBindingId), value: projectionFrontier }])];
+  for (;;) {
+    const result = await persistConversationBindingCreation({
+      collection,
+      guards: [candidate.binding.enabled
+        ? { kind: 'put', value: connectionRowForPersistence.value, expectedRevision: connectionRowForPersistence.revision }
+        : { kind: 'assert', rowId: createInput.connectionId, expectedRevision: connectionRowForPersistence.revision }],
+      rows,
+      signal: context.signal,
+      assertNotAborted: () => assertNotAborted(context.signal),
+    });
+    if (result.status !== 'conflict') return { kind: 'created', binding: candidate.binding };
     if (scopedIdentity !== undefined) {
       const retained = await collection.get(newBindingId, { signal: context.signal });
       if (retained !== null) {
         const current = readConversationBindingUpdateRow({ row: retained, bindingId: newBindingId });
-        if (sameConversationBindingTarget(current.binding.target, candidate.binding.target) && current.binding.deletionState === 'none') return { kind: 'created', binding: current.binding };
+        if (sameConversationBindingTarget(current.binding.target, candidate.binding.target) && current.binding.deletionState === 'none') {
+          return { kind: 'created', binding: current.binding };
+        }
+      } else if (typeof expectedConnection !== 'number' && result.conflicts.length === 1) {
+        const [conflict] = result.conflicts;
+        if (conflict?.rowId === createInput.connectionId && !conflict.deleted
+          && conflict.revision !== null && conflict.revision > connectionRowForPersistence.revision) {
+          // Poll settlement can advance the physical row after attach's final
+          // read. Keep the admitted target, identities and Session frontier,
+          // and retry only under the same connection configuration authority.
+          const current = await readCurrentBindingResolutionConnection({
+            ...connectionCurrentness, signal: context.signal,
+          });
+          if (current.kind !== 'current') return current;
+          if (current.row.revision >= conflict.revision) {
+            connectionRowForPersistence = current.row;
+            continue;
+          }
+        }
       }
     }
     throw pluginError(
@@ -4779,141 +4187,658 @@ export async function createConversationBindingForInvocation(
       true,
     );
   }
-  return { kind: 'created', binding: candidate.binding };
 }
 
-async function readSessionPullRequestBindings(sessionId: string | undefined, context: PluginInvocationContext): Promise<Array<{ row: StateRow; binding: ConversationBindingV1 }>> {
+async function readSessionPullRequestBindings(sessionId: string, context: PluginInvocationContext): Promise<Array<{ row: StateRow; binding: ConversationBindingV1 }>> {
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  const bindings: Array<{ row: StateRow; binding: ConversationBindingV1 }> = [];
-  let cursor: string | undefined;
-  do {
-    const page = await collection.query({ index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.binding], order: 'asc', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, ...(cursor === undefined ? {} : { cursor }) }, { signal: context.signal });
-    for (const candidate of page.rows) {
-      const row = asChannelStateRow(candidate);
-      if (row === undefined) throw pluginError('channels_pr_link_corrupt', 'The binding collection returned an invalid row.');
-      const { binding } = readConversationBindingUpdateRow({ row, bindingId: row.rowId });
-      const scopeSessionId = binding.target.kind === 'session' ? binding.target.sessionId : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.sessionId : undefined;
-      const pr = binding.target.kind === 'session' ? binding.target.pullRequestLink : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.pullRequest : undefined;
-      if (scopeSessionId !== undefined && pr !== undefined && (sessionId === undefined || scopeSessionId === sessionId)
-        && binding.deletionState === 'none') bindings.push({ row, binding });
-    }
-    cursor = page.nextCursor;
-  } while (cursor !== undefined);
-  return bindings;
+  return readSessionPullRequestBindingRows({ collection, sessionId, signal: context.signal });
 }
 
 /** The incumbent poll refreshes retained PR links; the existing Account Actions own settlement. */
 export async function refreshSessionPullRequestBindingsForInvocation(input: Readonly<{
+  provider: SessionPullRequestProvider;
   connectionRow: StateRow;
+  bindingRows: readonly StateRow[];
+  checkpointRow?: StateRow;
   endpoints: readonly ConversationResolvedEndpointV1[];
-}>, context: PluginInvocationContext): Promise<void> {
-  const current = await readSessionPullRequestBindings(undefined, context);
-  const next = current.map(entry => {
-    if (entry.binding.connectionId !== input.connectionRow.rowId || entry.binding.endpoint.kind !== 'githubPullRequest') return entry;
-    const pr = entry.binding.target.kind === 'session' ? entry.binding.target.pullRequestLink : entry.binding.target.kind === 'automation' ? entry.binding.target.scopedTrigger?.pullRequest : undefined;
-    let endpoint = entry.binding.endpoint;
-    for (const observed of input.endpoints) {
-      if (observed.kind !== 'githubPullRequest' || observed.pullRequestState === undefined
-        || !areConversationEndpointIdentitiesEqual(endpoint, observed)
-        || observed.pullRequest?.repository !== pr?.repository || observed.pullRequest?.number !== pr?.number
-        || observed.pullRequestState.observedAt <= (endpoint.pullRequestState?.observedAt ?? -1)) continue;
-      endpoint = { ...endpoint, pullRequest: observed.pullRequest, pullRequestState: observed.pullRequestState };
+}>, context: PluginInvocationContext): Promise<Readonly<{ connectionRow: StateRow; bindingRows: readonly StateRow[] }>> {
+  // Pre-index observed PR endpoints once to avoid O(B * E) scanning per poll tick.
+  const endpointKey = (endpoint: Readonly<{
+    kind: string;
+    audience: string;
+    id: string;
+    parentId?: string;
+    pullRequest?: Readonly<{ repository: string; number: number }>;
+  }>) => `${endpoint.kind}\0${endpoint.audience}\0${endpoint.id}\0${endpoint.parentId ?? ''}\0${endpoint.pullRequest?.repository ?? ''}\0${endpoint.pullRequest?.number ?? ''}`;
+  const latestEndpointByKey = new Map<string, Extract<ConversationResolvedEndpointV1, { kind: 'githubPullRequest' }>>();
+  for (const observed of input.endpoints) {
+    if (observed.kind !== 'githubPullRequest' || observed.pullRequestState === undefined || observed.pullRequest === undefined) continue;
+    const key = endpointKey(observed);
+    const existing = latestEndpointByKey.get(key);
+    if (existing === undefined || observed.pullRequestState.observedAt >= (existing.pullRequestState?.observedAt ?? -1)) {
+      latestEndpointByKey.set(key, observed);
     }
-    return endpoint === entry.binding.endpoint ? entry : { ...entry, binding: { ...entry.binding, endpoint } };
+  }
+  const changes = input.bindingRows.flatMap(row => {
+    const current = readConversationBindingUpdateRow({ row, bindingId: row.rowId });
+    const binding = current.binding;
+    if (binding.connectionId !== input.connectionRow.rowId || binding.deletionState !== 'none'
+      || binding.endpoint.kind !== 'githubPullRequest') return [];
+    const sessionId = binding.target.kind === 'session' ? binding.target.sessionId
+      : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.sessionId : undefined;
+    const pr = binding.target.kind === 'session' ? binding.target.pullRequestLink
+      : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.pullRequest : undefined;
+    if (sessionId === undefined || pr === undefined) return [];
+    let latest = binding.endpoint;
+    let currentObservation = false;
+    const matched = latestEndpointByKey.get(endpointKey({ ...binding.endpoint, pullRequest: pr }));
+    if (matched !== undefined
+      && areConversationEndpointIdentitiesEqual(binding.endpoint, matched)
+      && matched.pullRequestState !== undefined
+      && matched.pullRequestState.observedAt >= (latest.pullRequestState?.observedAt ?? -1)) {
+      latest = matched;
+      currentObservation = true;
+    }
+    if (latest.pullRequestState === undefined) return [];
+    const pullRequest = binding.endpoint.pullRequest?.repository === pr.repository && binding.endpoint.pullRequest.number === pr.number
+      ? binding.endpoint.pullRequest : latest.pullRequest;
+    const stopDirectWatch = binding.target.kind === 'session' && binding.enabled
+      && (latest.pullRequestState.state === 'merged' || latest.pullRequestState.state === 'closed');
+    let target = binding.target;
+    if (currentObservation && target.kind === 'session' && target.pullRequestWatch?.progress !== undefined && latest.pullRequestState.state === 'open') {
+      const progress = resolveSessionPullRequestFixResolutionProgress(target.pullRequestWatch.progress, latest.pullRequestState.fixResolution);
+      if (progress !== target.pullRequestWatch.progress) target = { ...target,
+        pullRequestWatch: { ...target.pullRequestWatch, progress } };
+    }
+    if (target.kind === 'session' && target.pullRequestWatch?.progress?.activeRound !== undefined
+      && (latest.pullRequestState.state === 'merged' || latest.pullRequestState.state === 'closed')) {
+      const { activeRound: _endedRound, pendingSequenceEnd: _endedSequence, ...progress } = target.pullRequestWatch.progress;
+      target = { ...target, pullRequestWatch: { ...target.pullRequestWatch, progress } };
+    }
+    const previousResolution = binding.endpoint.pullRequestState?.fixResolution;
+    const resolution = latest.pullRequestState.fixResolution;
+    const pullRequestState = latest.pullRequestState.state === binding.endpoint.pullRequestState?.state
+      && resolution?.headRevision === previousResolution?.headRevision && resolution?.resolved === previousResolution?.resolved
+      && resolution?.incomplete === previousResolution?.incomplete
+      ? binding.endpoint.pullRequestState : latest.pullRequestState;
+    if (pullRequestState === binding.endpoint.pullRequestState && pullRequest === binding.endpoint.pullRequest && !stopDirectWatch
+      && target === binding.target) return [];
+    const endpoint = pullRequestState === binding.endpoint.pullRequestState && pullRequest === binding.endpoint.pullRequest
+      ? binding.endpoint : { ...binding.endpoint, pullRequest, pullRequestState };
+    return [{ row, current, sessionId, binding: { ...binding, endpoint, target, enabled: stopDirectWatch ? false : binding.enabled } }];
   });
-  const before = new Map(resolveSessionPullRequestLinksV1(current.map(entry => entry.binding)).map(row => [row.sessionId, row.pullRequestLinks]));
-  for (const { sessionId, pullRequestLinks } of resolveSessionPullRequestLinksV1(next.map(entry => entry.binding))) {
-    const terminal = (link: typeof pullRequestLinks[number]) => link.state === 'merged' || link.state === 'closed';
-    // Standing belongs to a Session. Closing one PR must never hide its other open/unknown PRs.
-    if (!pullRequestLinks.every(terminal) || before.get(sessionId)?.every(terminal)) continue;
-    for (const [id, value] of [
-      ['session.read_state.set', { sessionId, state: 'read' }],
-      ['session.attention.set', { sessionId, standing: false }],
-    ] as const) {
-      const result = await context.services.actions.execute(id, value, { signal: context.signal });
-      if (isPluginActionApprovalRequestCreated(result)) throw pluginError('channels_pr_settlement_not_applied', 'PR settlement requires an Account Action decision.', true);
+  if (changes.length === 0) return { connectionRow: input.connectionRow, bindingRows: input.bindingRows };
+  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  // Settlement belongs to the whole Session, including retained links whose
+  // native observations are owned by another connection. Admit the captured
+  // revisions from that same membership read before any Session effects.
+  const current = await readSessionPullRequestBindingRows({
+    collection, sessionIds: new Set(changes.map(change => change.sessionId)), signal: context.signal,
+  });
+  const revisions = new Map(current.map(({ row }) => [row.rowId, row.revision]));
+  for (const change of changes) {
+    if (revisions.get(change.row.rowId) !== change.row.revision) {
+      throw pluginError('channels_pr_observation_conflict', 'PR observation lost its retained binding revision.', true);
     }
   }
-  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  for (let index = 0; index < next.length; index += 1) {
-    const previous = current[index]!;
-    const updated = next[index]!;
-    if (previous === updated) continue;
-    const result = await commitConversationBindingMutation({ collection, row: previous.row,
-      current: readConversationBindingUpdateRow({ row: previous.row, bindingId: previous.binding.id }),
-      connectionRow: input.connectionRow, binding: updated.binding,
-      updatedAt: Date.now(), signal: context.signal });
-    if (result.kind !== 'updated') throw pluginError('channels_pr_observation_conflict', 'PR observation lost its retained binding revision.', true);
+  const changesById = new Map(changes.map(change => [change.binding.id, change]));
+  const next = current.map(entry => changesById.get(entry.binding.id) ?? entry);
+  const before = new Map(resolveSessionPullRequestLinksV1(current.map(entry => entry.binding), input.provider).map(row => [row.sessionId, row.pullRequestLinks]));
+  const settledSessionIds = resolveSessionPullRequestLinksV1(next.map(entry => entry.binding), input.provider)
+    .filter(({ sessionId, pullRequestLinks }) => {
+      const terminal = (link: typeof pullRequestLinks[number]) => link.state === 'merged' || link.state === 'closed';
+      // Standing belongs to a Session. Closing one PR must never hide its other open/unknown PRs.
+      return pullRequestLinks.every(terminal) && !before.get(sessionId)?.every(terminal);
+    })
+    .map(({ sessionId }) => sessionId);
+  if (settledSessionIds.length > 0) {
+    const settlementResults = await Promise.all(settledSessionIds.flatMap(sessionId => [
+      context.services.actions.execute('session.read_state.set', { sessionId, state: 'read' }, { signal: context.signal }),
+      context.services.actions.execute('session.attention.set', { sessionId, standing: false }, { signal: context.signal }),
+    ]));
+    if (settlementResults.some(isPluginActionApprovalRequestCreated)) {
+      throw pluginError('channels_pr_settlement_not_applied', 'PR settlement requires an Account Action decision.', true);
+    }
   }
+  let connectionRow = input.connectionRow;
+  const refreshedBindings = new Map<string, StateRow>();
+  const maxBindingsPerBatch = Math.max(
+    1,
+    PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1 - (input.checkpointRow === undefined ? 1 : 2),
+  );
+  for (let start = 0; start < changes.length; start += maxBindingsPerBatch) {
+    const chunk = changes.slice(start, start + maxBindingsPerBatch);
+    const updatedAt = Date.now();
+    const demandChanged = chunk.some((change) => hasConversationBindingDeliveryDemandChanged(
+      change.current.binding,
+      change.binding,
+    ));
+    const preparedChunk = chunk.map((change) => ({
+      change,
+      value: withConversationBindingPolicy({
+        row: change.row,
+        current: change.current,
+        binding: change.binding,
+        updatedAt,
+      }),
+    }));
+    const mutations: ChannelStateBatchMutation[] = [
+      demandChanged
+        ? {
+          kind: 'put' as const,
+          value: connectionRow.value,
+          expectedRevision: connectionRow.revision,
+        }
+        : {
+          kind: 'assert' as const,
+          rowId: connectionRow.rowId,
+          expectedRevision: connectionRow.revision,
+        },
+      ...preparedChunk.map(({ change, value }) => ({
+        kind: 'put' as const,
+        value,
+        expectedRevision: change.row.revision,
+      })),
+      ...(input.checkpointRow === undefined
+        ? []
+        : [{
+          kind: 'assert' as const,
+          rowId: input.checkpointRow.rowId,
+          expectedRevision: input.checkpointRow.revision,
+        }]),
+    ];
+    const result = await collection.batch(mutations, { signal: context.signal });
+    assertNotAborted(context.signal);
+    if (result.status !== 'updated') {
+      throw pluginError('channels_pr_observation_conflict', 'PR observation lost its retained binding revision.', true);
+    }
+    const revisionByRowId = new Map<string, number>();
+    for (const entry of result.results) {
+      if (!entry.deleted) revisionByRowId.set(entry.rowId, entry.revision);
+    }
+    const nextConnectionRevision = demandChanged
+      ? revisionByRowId.get(connectionRow.rowId)
+      : connectionRow.revision;
+    if (nextConnectionRevision === undefined) {
+      throw pluginError('channels_pr_observation_conflict', 'PR observation lost its retained binding revision.', true);
+    }
+    connectionRow = { ...connectionRow, revision: nextConnectionRevision };
+    for (const { change, value } of preparedChunk) {
+      const nextBindingRevision = revisionByRowId.get(change.row.rowId);
+      if (nextBindingRevision === undefined) {
+        throw pluginError('channels_pr_observation_conflict', 'PR observation lost its retained binding revision.', true);
+      }
+      refreshedBindings.set(change.row.rowId, { ...change.row, revision: nextBindingRevision, value });
+    }
+  }
+  const archiveCandidates = new Map<string, string>();
+  for (const change of changes) {
+    const target = change.binding.target;
+    if (target.kind !== 'session' || target.pullRequestWatch?.policy.archiveAfterMerge !== true
+      || target.pullRequestWatch.policy.mode === 'off' || change.binding.endpoint.kind !== 'githubPullRequest'
+      || change.binding.endpoint.pullRequestState?.state !== 'merged'
+      || (change.current.binding.endpoint.kind === 'githubPullRequest'
+        && change.current.binding.endpoint.pullRequestState?.state === 'merged')) continue;
+    archiveCandidates.set(change.sessionId, change.binding.id);
+  }
+  if (archiveCandidates.size > 0) {
+    await Promise.all([...archiveCandidates].map(async ([sessionId, bindingId]) => {
+      try {
+        await archiveSessionPullRequestWatchAfterMerge({ sessionId, bindingId, provider: input.provider }, context);
+      } catch (error) {
+        // This optional one-shot consequence cannot retry an uncertain archive
+        // or suppress the provider's terminal status/checkpoint. Explicit Archive
+        // remains available through the existing Session lifecycle owner.
+        context.services.logger.warn('[Channels] optional PR merge archive could not complete', {
+          sessionId, ...(isPluginError(error) ? { code: error.code } : {}),
+        });
+      }
+    }));
+  }
+  return { connectionRow, bindingRows: input.bindingRows.map(row => refreshedBindings.get(row.rowId) ?? row) };
 }
 
-async function disableSessionPullRequestTriggerBindings(input: Readonly<{ sessionId: string; triggerId: string; triggerRevision?: number; exceptBindingId?: string }>, context: PluginInvocationContext): Promise<void> {
+async function disableSessionPullRequestTriggerBindings(input: Readonly<{
+  sessionId: string;
+  triggerId?: string;
+  triggerRevision?: number;
+  exceptBindingId?: string;
+  exceptBindingIds?: ReadonlySet<string>;
+  automationId?: string;
+}>, context: PluginInvocationContext): Promise<void> {
+  let retainedPullRequestTriggers: Map<string, boolean> | undefined;
   for (const { row, binding } of await readSessionPullRequestBindings(input.sessionId, context)) {
-    if (binding.id === input.exceptBindingId || binding.target.kind !== 'automation' || binding.target.scopedTrigger?.triggerId !== input.triggerId || !binding.enabled) continue;
-    if (input.triggerRevision !== undefined && binding.target.scopedTrigger.triggerRevision > input.triggerRevision) continue;
+    if (!binding.enabled || binding.id === input.exceptBindingId || input.exceptBindingIds?.has(binding.id) || binding.target.kind !== 'automation') continue;
+    const scope = binding.target.scopedTrigger;
+    if (scope === undefined || (input.triggerId !== undefined && scope.triggerId !== input.triggerId)) continue;
+    if (input.triggerRevision !== undefined && scope.triggerRevision > input.triggerRevision) continue;
+    if (input.automationId !== undefined) {
+      if (binding.target.automationId !== input.automationId) continue;
+      if (retainedPullRequestTriggers === undefined) {
+        // The Workflow owner supplies committed trigger state for the exact selector.
+        const listed = await context.services.actions.execute('workflow.trigger.list', {
+          lifetimeSession: { sessionId: input.sessionId },
+        }, { signal: context.signal });
+        if (isPluginActionApprovalRequestCreated(listed) || listed.lifetimeSession?.sessionId !== input.sessionId) {
+          throw pluginError('channels_pr_link_session_not_verified', 'Could not verify the current Workflow triggers for this Session.');
+        }
+        const set = listed.sets.find(item => item.automationId === input.automationId);
+        retainedPullRequestTriggers = new Map(set?.triggers.map(trigger => [
+          trigger.id, trigger.enabled && (trigger.kind === 'prComment' || trigger.kind === 'ciFailed'),
+        ]));
+      }
+      const active = retainedPullRequestTriggers.get(scope.triggerId);
+      if (active === true) continue;
+      if (active === undefined) {
+        // Deletion retires automatic attachments. A retained but disabled
+        // trigger also stops ingress through its explicit scoped bindings.
+        const payload = own(row.value, 'payload');
+        if (!isJsonRecord(payload) || own(payload, 'automaticTriggerId') !== scope.triggerId) continue;
+      }
+    }
     await setConversationBindingEnabledForInvocation({ bindingId: binding.id, expectedRevision: row.revision, enabled: false }, context);
   }
 }
 
+/** Optional one-shot presentation after an explicit link has already committed. */
+async function completeSessionPullRequestLink(
+  input: SessionPullRequestLinkCompletionInputV1,
+  context: PluginInvocationContext,
+): Promise<SessionPullRequestLinkCompletionFailureV1[]> {
+  const failures: SessionPullRequestLinkCompletionFailureV1[] = [];
+  const reportUnavailable = (failure?: SessionPullRequestLinkCompletionFailureV1, contributor?: Readonly<{ pluginId: string; contributionId: string }>) => {
+    if (failure !== undefined) failures.push(failure);
+    try {
+      context.services.logger.warn('[Channels] optional PR link completion could not complete', {
+        sessionId: input.session.sessionId,
+        ...(contributor ? { pluginId: contributor.pluginId, contributionId: contributor.contributionId } : {}),
+        ...failure,
+      });
+    } catch {
+      // Even an unavailable diagnostic sink cannot undo the acknowledged link.
+    }
+  };
+  const readFailure = (error: unknown): SessionPullRequestLinkCompletionFailureV1 | undefined => {
+    if (!isPluginError(error)) return undefined;
+    const requestId = readPluginErrorRequestIdV1(error);
+    return { code: error.code, ...(requestId === undefined ? {} : { requestId }) };
+  };
+  try {
+    context.signal.throwIfAborted();
+    const observation = context.services.targetedContributions.observeForSelf(
+      SESSION_PULL_REQUEST_LINK_COMPLETIONS_CONTRIBUTION_POINT_REF_V1,
+      { onInvalidated: () => {} },
+    );
+    try {
+      const snapshot = await observation.readCurrent({ signal: context.signal });
+      for (const contribution of snapshot.contributions) {
+        if (context.signal.aborted) break;
+        try {
+          const result = SessionPullRequestLinkCompletionResultV1Schema.parse(
+            await context.services.actions.executeAdmittedTargetedOperation(contribution.operations.complete, input, {
+              signal: context.signal,
+            }),
+          );
+          if (result.kind === 'unavailable') reportUnavailable(result.failure, contribution.contributor);
+        } catch (error) {
+          // The original opaque operation still owns currentness, caller and
+          // approval. A held or uncertain completion is never replayed here.
+          reportUnavailable(readFailure(error), contribution.contributor);
+        }
+      }
+    } finally {
+      await observation.dispose();
+    }
+  } catch (error) {
+    reportUnavailable(readFailure(error));
+  }
+  return failures;
+}
+
 /** Session/PR links are projections of the incumbent binding rows, never a second store. */
 export async function manageSessionPullRequestBindingForInvocation(input: JsonValue, context: PluginInvocationContext): Promise<SessionPullRequestBindingResultV1> {
-  const request = SessionPullRequestBindingInputV1Schema.parse(input);
-  // The canonical Action reader retains the invoking caller's Session scope;
-  // Account collection access by itself does not authorize this Session.
-  const session = await context.services.actions.execute('session.transcript.get', {
-    sessionId: request.sessionId, projection: 'externalShareableV1', limit: 1,
+  const parsed = SessionPullRequestBindingInputV1Schema.parse(input);
+  if (parsed.kind === 'readRelations') return (await selectSessionPullRequestRelations(parsed, context)).result;
+  const sessionId = SessionIdSchema.parse(parsed.sessionId);
+  const readSession = () => context.services.actions.execute('session.transcript.get', {
+    sessionId, projection: 'externalShareableV1', limit: 1,
   }, { signal: context.signal });
-  if (isPluginActionApprovalRequestCreated(session) || session.sessionId !== request.sessionId || session.projection !== 'externalShareableV1') {
-    throw pluginError('channels_pr_link_session_not_verified', 'The calling principal could not read the requested Session.');
-  }
-  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  if (request.kind !== 'attach') {
+  const verifySession = (session: Awaited<ReturnType<typeof readSession>>) => {
+    if (isPluginActionApprovalRequestCreated(session) || session.sessionId !== sessionId || session.projection !== 'externalShareableV1') {
+      throw pluginError('channels_pr_link_session_not_verified', 'The calling principal could not read the requested Session.');
+    }
+  };
+  if (parsed.kind !== 'attach') {
+    const request = { ...parsed, sessionId };
+    if (request.kind === 'unlink') {
+      const [sessionResult, bindingsResult, providerResult] = await Promise.allSettled([
+        // The canonical Action reader retains the invoking caller's Session scope;
+        // Account collection access by itself does not authorize this Session.
+        readSession(),
+        readSessionPullRequestBindings(request.sessionId, context),
+        'states' in request
+          ? readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal })
+          : Promise.resolve(undefined),
+      ]);
+      if (sessionResult.status === 'rejected') throw sessionResult.reason;
+      verifySession(sessionResult.value);
+      if (bindingsResult.status === 'rejected') throw bindingsResult.reason;
+      const bindings = bindingsResult.value;
+      const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+      const pullRequestOf = (binding: ConversationBindingV1) => binding.target.kind === 'session' ? binding.target.pullRequestLink
+        : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.pullRequest : undefined;
+      const relationKey = (binding: ConversationBindingV1) => JSON.stringify([binding.connectionId, pullRequestOf(binding)]);
+      const selectedRelations = new Set<string>();
+      if ('states' in request) {
+        if (bindings.length === 0) return { kind: 'removed' };
+        if (providerResult.status === 'rejected') throw providerResult.reason;
+        const { contribution } = providerResult.value!;
+        const links = resolveSessionPullRequestLinksV1(bindings.map(({ binding }) => binding), contribution.descriptor.pullRequests!)
+          .find(link => link.sessionId === request.sessionId)?.pullRequestLinks ?? [];
+        const selectedPullRequests = new Set(links.filter(link => request.states.includes(link.state ?? 'unknown'))
+          .map(link => JSON.stringify([link.repository, link.number])));
+        for (const { binding } of bindings) {
+          const pr = pullRequestOf(binding)!;
+          if (selectedPullRequests.has(JSON.stringify([pr.repository, pr.number]))) selectedRelations.add(relationKey(binding));
+        }
+      } else {
+        const operands = 'bindings' in request ? request.bindings : [request];
+        const bindingsByIdMap = new Map(bindings.map((entry) => [entry.binding.id, entry]));
+        const missingOperands = operands.filter(operand => !bindingsByIdMap.has(operand.bindingId));
+        const missingRows = missingOperands.length > 0
+          ? new Map(await Promise.all(missingOperands.map(async operand => [
+            operand.bindingId,
+            await collection.get(operand.bindingId, { signal: context.signal }),
+          ] as const)))
+          : new Map<string, Awaited<ReturnType<typeof collection.get>>>();
+        // Verify the complete explicit selection before the first local mutation.
+        for (const operand of operands) {
+          const selected = bindingsByIdMap.get(operand.bindingId);
+          if (selected === undefined) {
+            const row = missingRows.get(operand.bindingId) ?? null;
+            if (row !== null) {
+              const { binding } = readConversationBindingUpdateRow({ row, bindingId: operand.bindingId });
+              const targetSessionId = binding.target.kind === 'session' ? binding.target.sessionId : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.sessionId : undefined;
+              if (targetSessionId !== request.sessionId || binding.deletionState === 'none') throw pluginError('channels_pr_link_binding_not_verified', 'The binding does not identify this Session’s retained PR link.');
+            }
+            continue;
+          }
+          if (selected.row.revision !== operand.expectedRevision) throw pluginError('channels_pr_link_conflict', 'The retained PR link revision changed.', true);
+          selectedRelations.add(relationKey(selected.binding));
+        }
+      }
+      const toDelete = bindings.filter(candidate => selectedRelations.has(relationKey(candidate.binding)));
+      // Revocation is the canonical unlink fact. Its incumbent bounded wake
+      // owns physical cleanup; no new finalizer or provider write is added.
+      if (toDelete.length === 1) {
+        const only = toDelete[0]!;
+        await deleteConversationBindingForInvocation({ bindingId: only.binding.id, expectedRevision: only.row.revision }, context);
+      } else if (toDelete.length >= 2) {
+        const byConnection = new Map<string, typeof toDelete>();
+        for (const candidate of toDelete) {
+          const bucket = byConnection.get(candidate.binding.connectionId);
+          if (bucket === undefined) byConnection.set(candidate.binding.connectionId, [candidate]);
+          else bucket.push(candidate);
+        }
+        const demandConnectionIds = new Set<string>();
+        for (const [connId, group] of byConnection) {
+          if (group.some((candidate) => candidate.binding.enabled)) demandConnectionIds.add(connId);
+        }
+        const demandConnectionRows = new Map<string, StateRow>();
+        if (demandConnectionIds.size === 1) {
+          const [onlyConnId] = demandConnectionIds;
+          const storedConnection = onlyConnId === undefined ? null : await collection.get(onlyConnId, { signal: context.signal });
+          assertNotAborted(context.signal);
+          const row = asChannelStateRow(storedConnection);
+          if (onlyConnId !== undefined && row !== undefined) {
+            readConversationConnectionUpdateRow({ row, connectionId: onlyConnId });
+            demandConnectionRows.set(onlyConnId, row);
+          }
+        } else if (demandConnectionIds.size >= 2) {
+          const ids = [...demandConnectionIds];
+          for (let start = 0; start < ids.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+            const page = await collection.query({
+              index: CHANNEL_STATE_INDEX_ID.byKind,
+              prefixes: ids.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1).map(id => [CHANNEL_STATE_RECORD_KIND.connection, id]),
+              order: 'asc',
+              limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+            }, { signal: context.signal });
+            assertNotAborted(context.signal);
+            for (const stored of page.rows) {
+              const row = asChannelStateRow(stored);
+              if (row !== undefined) {
+                readConversationConnectionUpdateRow({ row, connectionId: row.rowId });
+                demandConnectionRows.set(row.rowId, row);
+              }
+            }
+          }
+        }
+        const maxBindingsPerDeleteBatch = Math.max(1, PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1 - 1);
+        for (const [connId, group] of byConnection) {
+          let demandConnectionRow = demandConnectionRows.get(connId);
+          if (group.some((candidate) => candidate.binding.enabled) && demandConnectionRow === undefined) {
+            throw pluginError('channels_binding_delete_connection_not_found', 'Binding deletion owner connection does not exist.');
+          }
+          for (let start = 0; start < group.length; start += maxBindingsPerDeleteBatch) {
+            const chunk = group.slice(start, start + maxBindingsPerDeleteBatch);
+            const nowMs = Date.now();
+            const mutations: ChannelStateBatchMutation[] = [];
+            let chunkTouchesDemand = false;
+            for (const candidate of chunk) {
+              const current = readConversationBindingUpdateRow({ row: candidate.row, bindingId: candidate.binding.id });
+              if (current.binding.deletionState === 'finalizingDelete') continue;
+              if (current.binding.authorityEpoch >= Number.MAX_SAFE_INTEGER) {
+                throw pluginError('channels_binding_delete_authority_epoch_exhausted', 'Binding deletion cannot advance its authority epoch further.');
+              }
+              if (current.binding.enabled) chunkTouchesDemand = true;
+              mutations.push({
+                kind: 'put',
+                value: withChannelStateDeleteFinalizationDueAt(withChannelStateSessionIdentity({
+                  ...candidate.row.value,
+                  [CHANNEL_STATE_FIELD.updatedAt]: nowMs,
+                  payload: {
+                    ...current.payload,
+                    enabled: false,
+                    authorityEpoch: current.binding.authorityEpoch + 1,
+                    deletionState: 'finalizingDelete',
+                  },
+                }, current.binding.target)),
+                expectedRevision: candidate.row.revision,
+              });
+            }
+            if (mutations.length === 0) continue;
+            if (chunkTouchesDemand && demandConnectionRow !== undefined) {
+              mutations.unshift({
+                kind: 'put',
+                value: demandConnectionRow.value,
+                expectedRevision: demandConnectionRow.revision,
+              });
+            }
+            const result = await collection.batch(mutations, { signal: context.signal });
+            assertNotAborted(context.signal);
+            if (result.status === 'conflict') {
+              throw pluginError('channels_binding_delete_conflict', 'Binding deletion lost its retained-row compare-and-swap.', true);
+            }
+            if (chunkTouchesDemand && demandConnectionRow !== undefined) {
+              const nextConnRev = result.results.find(entry => entry.rowId === demandConnectionRow!.rowId && !entry.deleted)?.revision;
+              if (nextConnRev !== undefined) demandConnectionRow = { ...demandConnectionRow, revision: nextConnRev };
+            }
+          }
+        }
+      }
+      return { kind: 'removed' };
+    }
+    const session = await readSession();
+    verifySession(session);
     if (request.kind === 'removeTrigger') {
       await disableSessionPullRequestTriggerBindings(request, context);
       return { kind: 'removed' };
     }
-    const bindings = await readSessionPullRequestBindings(request.sessionId, context);
-    const projection = resolveSessionPullRequestLinksV1(bindings.map(({ binding }) => binding))
-      .find(({ sessionId }) => sessionId === request.sessionId);
-    return { kind: 'links', ...(projection ?? { sessionId: request.sessionId, pullRequestLinks: [] }) };
+    return readSessionPullRequestLinks(request.sessionId, context);
   }
-  const providerSelection = await readSessionPullRequestProviderSelection({ targetedContributions: context.services.targetedContributions, signal: context.signal });
-  const provider = await readCurrentSelectedProvider({ context, selection: providerSelection });
-  // The provider resolves its native selected SCM credential. The incumbent
-  // connection writer then re-proves that exact credential and source before
-  // creating or rejoining the repository connection.
-  const nativeSetup = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(provider.setup, { repository: request.pullRequest.repository }, { signal: context.signal });
+  const [selectedResult, sessionResult] = await Promise.allSettled([
+    readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal }),
+    // The canonical Action reader retains the invoking caller's Session scope;
+    // Account collection access by itself does not authorize this Session.
+    readSession(),
+  ]);
+  const needsUrlParse = 'pullRequestUrl' in parsed || 'pullRequestUrls' in parsed;
+  if (needsUrlParse && selectedResult.status === 'rejected') throw selectedResult.reason;
+  const pullRequests = 'pullRequest' in parsed ? [parsed.pullRequest] : 'pullRequests' in parsed ? parsed.pullRequests
+    : ('pullRequestUrl' in parsed ? [parsed.pullRequestUrl] : parsed.pullRequestUrls).map(url => {
+      const target = parseSessionPullRequestUrl(
+        (selectedResult as PromiseFulfilledResult<Awaited<ReturnType<typeof readSessionPullRequestProvider>>>).value.contribution.descriptor.pullRequests!,
+        url,
+      );
+      if (target === null) throw pluginError('channels_pr_link_url_invalid', 'The URL must identify one supported pull request.');
+      return { repository: target.repository, number: target.number };
+    });
+  const request = {
+    kind: 'attach' as const, sessionId, credentialRef: parsed.credentialRef,
+    expectedRepositoryId: parsed.expectedRepositoryId, target: 'target' in parsed ? parsed.target : undefined,
+    bulk: 'pullRequests' in parsed || 'pullRequestUrls' in parsed, pullRequests, pullRequest: pullRequests[0]!,
+  };
+  if (sessionResult.status === 'rejected') throw sessionResult.reason;
+  verifySession(sessionResult.value);
+  if (selectedResult.status === 'rejected') throw selectedResult.reason;
+  const selected = selectedResult.value;
+  const status = await context.services.actions.execute('session.status.get', {
+    sessionId, includeAcceptedWorkspace: true,
+  }, { signal: context.signal });
+  const providerSelection = selected.selection;
+  const provider = providerFromSelectedContribution(selected.contribution);
+  const native = selected.contribution.descriptor.pullRequests!;
+  const requestedRepository = normalizeScmHostingRepositoryIdentity({
+    kind: native.repositoryKind, deployment: native.deployment, repository: request.pullRequest.repository,
+  });
+  // The optional host read projection is external to this plugin. Admit its
+  // closed authority shape before using it, including with an older host.
+  const acceptedWorkspace = isPluginActionApprovalRequestCreated(status) || !('session' in status)
+    ? null : SessionAcceptedWorkspaceV1Schema.safeParse(status.acceptedWorkspace);
+  if (isPluginActionApprovalRequestCreated(status) || !('session' in status)
+    || status.session.id !== request.sessionId || acceptedWorkspace?.success !== true
+    || request.pullRequests.some(pr => !sameScmHostingRepositoryIdentity(normalizeScmHostingRepositoryIdentity(acceptedWorkspace.data.repository),
+      normalizeScmHostingRepositoryIdentity({ kind: native.repositoryKind, deployment: native.deployment, repository: pr.repository })))) {
+    throw pluginError('channels_pr_link_checkout_not_verified', 'The pull request repository does not match the Session’s accepted checkout.');
+  }
+  const sourceOrigin = request.credentialRef === null ? getSelfStampedPluginCallerExecutionOrigin(context.caller) : undefined;
+  if (request.credentialRef === null && (sourceOrigin === undefined || context.caller?.kind !== 'plugin' || context.caller.pluginId !== provider.pluginId)) {
+    throw pluginError('channels_pr_link_native_origin_unavailable', 'Native PR attach requires the admitted provider source placement.');
+  }
+  assertSelectedTransportRoleAvailable({ provider, selectedTransport: 'checkpointedPull' });
+  // Admit the native credential and source once; private continuations consume
+  // these facts without another setup or a public-input bypass.
+  const nativeSetup = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(provider.setup, {
+    repository: request.pullRequest.repository, ...(request.credentialRef === undefined ? {} : { credentialRef: request.credentialRef }),
+  }, { signal: context.signal, ...(request.credentialRef === undefined ? {} : { expectedSelectedConnectedAccountRef: request.credentialRef }),
+    ...(sourceOrigin === undefined ? {} : { expectedExecutionRouting: getConversationConnectionExecutionRouting(getConversationConnectionTransportOrigin(sourceOrigin), provider.pluginId) }) });
   const setup = ConversationProviderSetupOutcomeV1Schema.parse(nativeSetup.result);
   if ('kind' in setup) throw pluginError('channels_pr_link_provider_not_ready', 'The selected native SCM account is not ready to attach this PR.', true);
-  const connectionResult = await createConversationConnectionForInvocation({ providerSelection, providerSetupInput: { repository: request.pullRequest.repository, credentialRef: setup.credentialRef }, credentialRef: setup.credentialRef, selectedTransport: 'checkpointedPull', maximumObservationAgeMs: setup.recommendedMaximumObservationAgeMs ?? DEFAULT_CONVERSATION_OBSERVATION_AGE_MS }, context);
-  if (connectionResult.kind !== 'created' && connectionResult.kind !== 'rejoined') throw pluginError('channels_pr_link_connection_not_ready', 'The PR conversation connection is not ready.', true);
+  assertProviderSetupTransportFacts(setup);
+  assertProviderExecutionOrigin({ provider, executionOrigin: nativeSetup.executionOrigin, operation: 'setup' });
+  if (request.credentialRef !== undefined && !pluginJsonValuesEqual(request.credentialRef, setup.credentialRef)) throw pluginError('channels_pr_link_credential_mismatch', 'The provider did not authenticate the exact configured credential.');
+  if (request.expectedRepositoryId !== undefined && setup.providerConnectionKey !== `${native.repositoryConnectionKeyPrefix}${request.expectedRepositoryId}`) throw pluginError('channels_pr_link_repository_mismatch', 'The authenticated repository does not match the immutable source identity.');
+  const createInput: ConversationConnectionCreateInputV1 = { providerSelection, providerSetupInput: { repository: request.pullRequest.repository, credentialRef: setup.credentialRef }, credentialRef: setup.credentialRef, selectedTransport: 'checkpointedPull' };
+  const connectionIdForTest = createConnectionId();
+  const prepared = await runProviderConnectionTest({ context, setupInput: createInput, provider, connectionIdForTest,
+    prepared: { kind: 'ready', setup, transportOrigin: nativeSetup.executionOrigin } });
+  if (prepared.kind !== 'ready') throw refuseSessionPullRequestConnection(context, 'test', prepared.reason);
+  const connectionResult = await persistPreparedConversationConnection(createInput, provider, prepared, connectionIdForTest, context);
+  if (connectionResult.kind !== 'created' && connectionResult.kind !== 'rejoined') throw refuseSessionPullRequestConnection(context, 'retain');
   const connectionId = connectionResult.connectionId;
-  const row = await collection.get(connectionId, { signal: context.signal });
-  if (row === null) throw pluginError('channels_pr_link_connection_missing', 'The PR conversation connection is unavailable.', true);
-  const { configurationRevision } = readConversationConnectionUpdateRow({ row, connectionId });
-  const query = `https://github.com/${request.pullRequest.repository}/pull/${request.pullRequest.number}`;
-  const endpoints = await resolveConversationBindingForInvocation({ kind: 'endpoint', connectionId, expectedConnectionRevision: configurationRevision, query, kinds: ['githubPullRequest'] }, context);
-  if (endpoints.kind !== 'endpointCandidates' || endpoints.candidates.length !== 1 || endpoints.candidates[0]?.kind !== 'githubPullRequest') throw pluginError('channels_pr_link_endpoint_unavailable', 'The exact PR endpoint is unavailable.', true);
-  const endpoint = endpoints.candidates[0];
-  if (endpoint.pullRequest === undefined) throw pluginError('channels_pr_link_endpoint_identity_missing', 'The provider did not authenticate the PR identity.');
-  if (!pluginJsonValuesEqual(endpoint.pullRequest, request.pullRequest)) throw pluginError('channels_pr_link_endpoint_identity_mismatch', 'The authenticated PR endpoint does not match the requested PR.');
-  const endpointSelection = { query, kinds: ['githubPullRequest'], selected: { kind: endpoint.kind, audience: endpoint.audience, id: endpoint.id, ...(endpoint.parentId === undefined ? {} : { parentId: endpoint.parentId }) } };
-  const principalQuery = setup.integrationPrincipal.label ?? setup.integrationPrincipal.id;
-  const principals = await resolveConversationBindingForInvocation({ kind: 'principal', connectionId, expectedConnectionRevision: configurationRevision, endpointSelection, query: principalQuery }, context);
-  if (principals.kind !== 'principalCandidates') throw pluginError('channels_pr_link_principal_unavailable', 'The native SCM principal is unavailable.', true);
-  const principal = principals.candidates.find((candidate) => candidate.id === setup.integrationPrincipal.id);
-  if (principal === undefined) throw pluginError('channels_pr_link_principal_unavailable', 'The provider did not authenticate the selected SCM principal.', true);
-  const target: ConversationBindingTargetV1 = request.target === undefined ? {
-    kind: 'session', sessionId: request.sessionId, pullRequestLink: endpoint.pullRequest,
-    policy: { deliveryMode: 'repliesOnly', permissionCeiling: 'read-only', approvals: { kind: 'off' }, newSession: { kind: 'off' } },
-  } : {
-    kind: 'automation', automationId: request.target.automationId, policy: { resultDelivery: 'none' },
-    scopedTrigger: { sessionId: request.sessionId, triggerId: request.target.triggerId, triggerRevision: request.target.triggerRevision, triggerKind: request.target.triggerKind, principalPolicy: 'repositoryWriters', pullRequest: endpoint.pullRequest },
+  const connectionAdmission = admitBindingResolutionConnection({ row: connectionResult.connectionRow, connectionId });
+  if (connectionAdmission.kind !== 'current') throw refuseSessionPullRequestConnection(context, 'retain');
+  const connection = connectionAdmission.connection;
+  // Rejoin retains the connection's transport placement and credential. These
+  // one-shot reads consume this attach's authenticated setup, never persist it.
+  const resolutionConnection: ConversationConnectionUpdateRow = {
+    ...connection,
+    transportOrigin: getConversationConnectionTransportOrigin(prepared.transportOrigin),
+    payload: {
+      ...connection.payload,
+      providerConnectionKey: prepared.setup.providerConnectionKey,
+      providerConfigVersion: prepared.setup.providerConfigVersion,
+      providerConfig: prepared.setup.providerConfig,
+      credentialRef: prepared.setup.credentialRef,
+    },
   };
-  const binding = await createConversationBindingForInvocation({ connectionId, expectedConnectionRevision: configurationRevision, endpointSelection, principalSelection: { query: principalQuery, selected: [{ id: principal.id, kind: principal.kind }] }, target, allowBotSenders: principal.kind === 'bot', inputMode: 'allAllowedMessages', inboundDebounceMs: 0, enabled: request.target !== undefined }, context);
-  if (binding.kind !== 'created') throw pluginError('channels_pr_link_binding_not_ready', 'The PR binding could not be attached.', true);
-  if (request.target !== undefined) await disableSessionPullRequestTriggerBindings({ sessionId: request.sessionId, triggerId: request.target.triggerId, triggerRevision: request.target.triggerRevision, exceptBindingId: binding.binding.id }, context);
-  return { kind: 'attached', bindingId: binding.binding.id };
+  const retainedBindings = (await readSessionPullRequestBindings(request.sessionId, context)).map(({ binding }) => binding);
+  const bindingsById = new Map(retainedBindings.map(binding => [binding.id, binding]));
+  const retainedSessionPrByNumber = new Map<number, ConversationBindingV1[]>();
+  for (const binding of retainedBindings) {
+    if (binding.connectionId === connectionId && binding.target.kind === 'session' && binding.target.pullRequestLink !== undefined) {
+      const bucket = retainedSessionPrByNumber.get(binding.target.pullRequestLink.number);
+      if (bucket === undefined) retainedSessionPrByNumber.set(binding.target.pullRequestLink.number, [binding]);
+      else bucket.push(binding);
+    }
+  }
+  const attachedBindingIds: string[] = [];
+  // Admission proved that every operand has this one repository identity.
+  // The PR number therefore deduplicates aliases as well as identical operands.
+  for (const number of new Set(request.pullRequests.map(pr => pr.number))) {
+    const pullRequest = { repository: request.pullRequest.repository, number };
+    const query = sessionPullRequestUrl(native, pullRequest);
+    const endpoints = await resolveBindingEndpointCandidatesForConnection({ connectionId, connection: resolutionConnection, endpointResolve: provider.endpointResolve, query, kinds: ['githubPullRequest'], context });
+    if (endpoints.kind !== 'endpointCandidates' || endpoints.candidates.length !== 1 || endpoints.candidates[0]?.kind !== 'githubPullRequest') throw pluginError('channels_pr_link_endpoint_unavailable', 'The exact PR endpoint is unavailable.', true);
+    const endpoint = endpoints.candidates[0];
+    if (request.expectedRepositoryId !== undefined && endpoint.parentId !== request.expectedRepositoryId) throw pluginError('channels_pr_link_repository_mismatch', 'The authenticated PR endpoint does not match the immutable source repository.');
+    if (endpoint.pullRequest === undefined) throw pluginError('channels_pr_link_endpoint_identity_missing', 'The provider did not authenticate the PR identity.');
+    if (endpoint.pullRequest.number !== pullRequest.number
+      || !sameScmHostingRepositoryIdentity(normalizeScmHostingRepositoryIdentity({
+        kind: native.repositoryKind, deployment: native.deployment, repository: endpoint.pullRequest.repository,
+      }), requestedRepository)) throw pluginError('channels_pr_link_endpoint_identity_mismatch', 'The authenticated PR endpoint does not match the requested PR.');
+    const principalQuery = setup.integrationPrincipal.label ?? setup.integrationPrincipal.id;
+    const principals = await resolveBindingPrincipalCandidatesForConnection({ connectionId, connection: resolutionConnection, principalResolve: provider.principalResolve, endpoint, query: principalQuery, context });
+    if (principals.kind !== 'principalCandidates') throw pluginError('channels_pr_link_principal_unavailable', 'The native SCM principal is unavailable.', true);
+    const principal = principals.candidates.find((candidate) => candidate.id === setup.integrationPrincipal.id);
+    if (principal === undefined) throw pluginError('channels_pr_link_principal_unavailable', 'The provider did not authenticate the selected SCM principal.', true);
+    // Attaching membership must not replace a retained Watch's policy or turn
+    // it off. The same canonical creation/rejoin owner still proves authority.
+    const retained = request.target === undefined ? retainedSessionPrByNumber.get(endpoint.pullRequest.number)
+      ?.find(binding => binding.target.kind === 'session'
+        && areConversationEndpointIdentitiesEqual(binding.endpoint, endpoint)
+        && pluginJsonValuesEqual(binding.target.pullRequestLink, endpoint.pullRequest)) : undefined;
+    const target: ConversationBindingTargetV1 = retained?.target ?? (request.target === undefined ? {
+      kind: 'session', sessionId: request.sessionId, pullRequestLink: endpoint.pullRequest,
+      policy: { deliveryMode: 'repliesOnly', permissionCeiling: 'read-only', approvals: { kind: 'off' }, newSession: { kind: 'off' } },
+    } : {
+      kind: 'automation', automationId: request.target.automationId, policy: { resultDelivery: 'none' },
+      scopedTrigger: { sessionId: request.sessionId, triggerId: request.target.triggerId, triggerRevision: request.target.triggerRevision, triggerKind: request.target.triggerKind, principalPolicy: 'repositoryWriters', pullRequest: endpoint.pullRequest },
+    });
+    const binding = await createConversationBindingWithAudience({
+      connectionId, target, allowBotSenders: principal.kind === 'bot',
+      inputMode: 'allAllowedMessages', inboundDebounceMs: 0, enabled: retained?.enabled ?? request.target !== undefined,
+      ...(request.target?.origin === 'automatic' ? { automaticTriggerId: request.target.triggerId } : {}),
+    }, connection, {
+      kind: 'ready', endpoint, allowedPrincipalIds: [principal.id],
+      ...(endpoints.sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes: endpoints.sharedEndpointInputModes }),
+    }, context);
+    if (binding.kind === 'stale') {
+      throw refuseSessionPullRequestConnection(context, 'bind');
+    }
+    if (binding.kind === 'unavailable' && binding.reason === 'providerUnavailable') {
+      throw pluginError('channels_pr_link_provider_not_ready', 'The selected PR conversation provider became unavailable during attachment.', true);
+    }
+    if (binding.kind !== 'created') throw pluginError('channels_pr_link_binding_not_ready', 'The PR binding could not be attached.', true);
+    bindingsById.set(binding.binding.id, binding.binding);
+    attachedBindingIds.push(binding.binding.id);
+  }
+  if (request.target !== undefined && attachedBindingIds.length > 0) {
+    await disableSessionPullRequestTriggerBindings({
+      sessionId: request.sessionId,
+      triggerId: request.target.triggerId,
+      triggerRevision: request.target.triggerRevision,
+      exceptBindingIds: new Set(attachedBindingIds),
+    }, context);
+  }
+  const failures = await completeSessionPullRequestLink({ v: 1, session: {
+    serverId: acceptedWorkspace.data.checkout.serverId, sessionId: request.sessionId,
+  } }, context);
+  const completion = failures.length === 0 ? {} : { completionFailures: failures };
+  if (!request.bulk) return { kind: 'attached', bindingId: attachedBindingIds[0]!, ...completion };
+  const projection = resolveSessionPullRequestLinksV1([...bindingsById.values()], native)
+    .find(link => link.sessionId === request.sessionId)!;
+  return { kind: 'links', ...projection, ...completion };
 }
 
 /** All existing-binding writes share one transition, verifier, and atomic persistence owner. */
@@ -5008,7 +4933,7 @@ async function mutateConversationBinding(
       if (operation === 'channels_binding_set_enabled') {
         throw pluginError(
           `${operation}_target_not_verified`,
-          'The retained Automation target is not currently eligible for this binding.',
+          'The retained Workflow target is not currently eligible for this binding.',
         );
       }
       return verifiedTarget;
@@ -5030,20 +4955,7 @@ async function mutateConversationBinding(
       enabled: updateInput.enabled ?? current.binding.enabled,
     },
   });
-  if (transition.kind === 'rejected') {
-    if (transition.code === 'authorityEpochExhausted') {
-      throw pluginError(`${operation}_authority_epoch_exhausted`, 'Binding authority cannot advance further.');
-    }
-    throw pluginError(`${operation}_corrupt`, 'Binding mutation could not preserve the canonical binding relation.');
-  }
-  if (transition.binding.enabled) {
-    assertConversationBindingInputModeIsDeliverable({
-      audience: transition.binding.endpoint.audience,
-      inputMode: transition.binding.inputMode,
-      sharedEndpointInputModes: readConversationConnectionSharedEndpointInputModes(connection.payload),
-      operation,
-    });
-  }
+  assertConversationBindingMutationCanPersist(transition, connection.payload, operation);
   if (transition.kind === 'unchanged') {
     return {
       kind: 'unchanged',
@@ -5074,15 +4986,13 @@ async function mutateConversationBinding(
   }
   let connectionRowForPersistence: StateRow;
   if (audience !== null) {
-    // A resolver witness ceases to authorize persistence when a subsequent
-    // Automation verification or Session-baseline effect changes its current
-    // connection or provider contribution.
+    // Re-read connection authority and the current stable provider after
+    // Automation verification or Session-baseline reads.
     const finalCurrent = await rereadBindingResolutionAfterProviderEffect({
       collection,
       connectionId: current.binding.connectionId,
-      expectedConnectionRevision: connection.configurationRevision,
+      expectedConnection: connection.configurationRevision,
       context,
-      providerBefore: audience.witness,
     });
     if (finalCurrent.kind !== 'current') return finalCurrent;
     connectionRowForPersistence = finalCurrent.row;
@@ -5090,7 +5000,7 @@ async function mutateConversationBinding(
     const finalCurrent = await readCurrentBindingResolutionConnection({
       collection,
       connectionId: current.binding.connectionId,
-      expectedConnectionRevision: connection.configurationRevision,
+      expectedConnection: connection.configurationRevision,
       signal: context.signal,
     });
     if (finalCurrent.kind !== 'current') {
@@ -5159,20 +5069,19 @@ export async function setConversationBindingEnabledForInvocation(
   if (result.kind === 'notVerified') {
     throw pluginError(
       'channels_binding_set_enabled_target_not_verified',
-      'The retained Automation target is not currently eligible for this binding.',
+      'The retained Workflow target is not currently eligible for this binding.',
     );
   }
   return result;
 }
 
-/** Accepts one exact paused Session transcript frontier without replaying history. */
-export async function acceptConversationSessionProjectionBaselineForInvocation(
+/** Dismisses one exact recovered Session transcript notice without moving its cursor. */
+export async function dismissConversationSessionProjectionNoticeForInvocation(
   input: JsonValue,
   context: PluginInvocationContext,
-): Promise<ConversationSessionProjectionBaselineAcceptResultV1> {
-  const request = admittedActionInput<ConversationSessionProjectionBaselineAcceptInputV1>(input);
-  const accepted = await acceptConversationSessionProjectionBaseline({
-    actions: context.services.actions,
+): Promise<ConversationSessionProjectionNoticeDismissResultV1> {
+  const request = admittedActionInput<ConversationSessionProjectionNoticeDismissInputV1>(input);
+  const dismissed = await dismissConversationSessionProjectionNotice({
     stateCollection: requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION),
     bindingId: request.bindingId,
     expectedBindingRevision: request.expectedBindingRevision,
@@ -5180,18 +5089,18 @@ export async function acceptConversationSessionProjectionBaselineForInvocation(
     signal: context.signal,
     now: Date.now(),
   });
-  return ConversationSessionProjectionBaselineAcceptResultV1Schema.parse({
-    kind: 'baselineAccepted',
+  return ConversationSessionProjectionNoticeDismissResultV1Schema.parse({
+    kind: 'noticeDismissed',
     bindingId: request.bindingId,
-    bindingRevision: accepted.bindingRevision,
-    frontierRevision: accepted.frontierRevision,
+    bindingRevision: dismissed.bindingRevision,
+    frontierRevision: dismissed.frontierRevision,
   });
 }
 
 /**
  * The one binding-delete owner first revokes all future binding authority in
- * the retained row. Cleanup remains with the incumbent bounded wake so a
- * response-loss retry can rejoin without inventing a second finalizer path.
+ * the retained row. The incumbent bounded wake and explicit reattachment
+ * consume the same cleanup owner without reviving retained work.
  */
 export async function deleteConversationBindingForInvocation(
   input: JsonValue,
@@ -5258,7 +5167,7 @@ export async function deleteConversationBindingForInvocation(
       }]),
     {
       kind: 'put',
-      value: {
+      value: withChannelStateDeleteFinalizationDueAt(withChannelStateSessionIdentity({
         ...row.value,
         [CHANNEL_STATE_FIELD.updatedAt]: Date.now(),
         payload: {
@@ -5267,7 +5176,7 @@ export async function deleteConversationBindingForInvocation(
           authorityEpoch: current.binding.authorityEpoch + 1,
           deletionState: 'finalizingDelete',
         },
-      },
+      }, current.binding.target)),
       expectedRevision: row.revision,
     },
   ], { signal: context.signal });
@@ -5352,6 +5261,19 @@ export async function createConversationConnectionForInvocation(
       true,
     );
   }
+  const result = await persistPreparedConversationConnection(createInput, providerForPersistence, prepared, connectionId, context);
+  // The row is private continuation data, never a public Action result.
+  return 'connectionRow' in result ? { kind: result.kind, connectionId: result.connectionId } : result;
+}
+
+/** One persistence owner for public creation and the admitted PR journey. */
+async function persistPreparedConversationConnection(
+  createInput: ConversationConnectionCreateInputV1,
+  provider: CurrentProvider,
+  prepared: Extract<ProviderConnectionPreparation, { kind: 'ready' }>,
+  connectionId: string,
+  context: PluginInvocationContext,
+): Promise<PreparedConversationConnectionResult> {
   // Any existing exact connection rejoins before the endpoint journey can
   // ensure anything new; uniqueness stays the one identity authority. The
   // durable-push continuation is the one exception: it re-runs this same
@@ -5363,10 +5285,10 @@ export async function createConversationConnectionForInvocation(
     const existing = await findExistingConnection({
       context,
       createInput,
-      providerPluginId: providerForPersistence.pluginId,
+      providerPluginId: provider.pluginId,
       setup: prepared.setup,
     });
-    if (existing !== null) return { kind: 'rejoined', connectionId: existing };
+    if (existing !== null) return { kind: 'rejoined', connectionId: existing.rowId, connectionRow: existing };
   }
 
   if (createInput.selectedTransport === 'durablePush') {
@@ -5374,16 +5296,19 @@ export async function createConversationConnectionForInvocation(
       return await prepareEndpointRequiredConnectionJourney({
         connectionId,
         setup: prepared.setup,
-        transportOrigin: prepared.transportOrigin,
+        webhookTargetMaterialization: prepared.webhookTargetMaterialization,
+        installationAuthorizationRef: createInput.installationAuthorizationRef,
       });
     }
     return await continueDurablePushConnectionCreation({
       context,
       createInput,
       connectionId,
-      providerPluginId: providerForPersistence.pluginId,
+      providerPluginId: provider.pluginId,
+      webhookRegistration: provider.webhookRegistration,
       setup: prepared.setup,
       transportOrigin: prepared.transportOrigin,
+      webhookTargetMaterialization: prepared.webhookTargetMaterialization,
       continuation: createInput.endpointContinuation,
     });
   }
@@ -5398,7 +5323,7 @@ export async function createConversationConnectionForInvocation(
   return await createOrRejoinConnection({
     context,
     createInput,
-    providerPluginId: providerForPersistence.pluginId,
+    providerPluginId: provider.pluginId,
     setup: prepared.setup,
     transportOrigin: getConversationConnectionTransportOrigin(prepared.transportOrigin),
     connectionId,
@@ -5419,12 +5344,11 @@ function readDurablePushWebhookContribution(
   return webhookContribution;
 }
 
-/** Generic webhook endpoints are addressed by an installed materialization. */
-function readWebhookTargetMaterialization(origin: PluginMachineExecutionOriginV1): PluginMachineMaterializationRefV1 {
-  if ('materializationRef' in origin) return origin.materializationRef;
+function requireWebhookTargetMaterialization(materialization: PluginMachineMaterializationRefV1 | undefined): PluginMachineMaterializationRefV1 {
+  if (materialization) return materialization;
   throw pluginError(
     'channels_connection_webhook_materialization_unavailable',
-    'The webhook endpoint owner requires an installed target materialization.',
+    'The webhook endpoint owner requires the provider’s current Machine publisher.',
   );
 }
 
@@ -5438,7 +5362,8 @@ function readWebhookTargetMaterialization(origin: PluginMachineExecutionOriginV1
 async function prepareEndpointRequiredConnectionJourney(input: Readonly<{
   connectionId: string;
   setup: ConversationProviderSetupResultV1;
-  transportOrigin: PluginMachineExecutionOriginV1;
+  webhookTargetMaterialization: PluginMachineMaterializationRefV1 | undefined;
+  installationAuthorizationRef: string | undefined;
 }>): Promise<ConversationConnectionEndpointRequiredResult> {
   const attempt = mintConversationConnectionWebhookEndpointAttemptIdentity({
     connectionId: input.connectionId,
@@ -5448,9 +5373,12 @@ async function prepareEndpointRequiredConnectionJourney(input: Readonly<{
     facts: {
       connectionId: input.connectionId,
       webhookContribution: readDurablePushWebhookContribution(input.setup),
-      targetMaterialization: readWebhookTargetMaterialization(input.transportOrigin),
+      targetMaterialization: requireWebhookTargetMaterialization(input.webhookTargetMaterialization),
     },
-    webhookEndpointSetup: CONVERSATION_CONNECTION_WEBHOOK_ENDPOINT_ENSURE_SETUP_V1,
+    webhookEndpointSetup: resolveConversationConnectionWebhookSetup(
+      input.setup.webhookEndpointBinding ?? CONVERSATION_CONNECTION_WEBHOOK_ENDPOINT_ENSURE_SETUP_V1,
+      input.installationAuthorizationRef,
+    ),
   });
 }
 
@@ -5516,10 +5444,12 @@ async function continueDurablePushConnectionCreation(input: Readonly<{
   createInput: ConversationConnectionCreateInputV1;
   connectionId: string;
   providerPluginId: string;
+  webhookRegistration: AdmittedTargetedOperationExecutionHandle | undefined;
   setup: ConversationProviderSetupResultV1;
   transportOrigin: PluginMachineExecutionOriginV1;
+  webhookTargetMaterialization: PluginMachineMaterializationRefV1 | undefined;
   continuation: NonNullable<ConversationConnectionCreateInputV1['endpointContinuation']>;
-}>): Promise<ConversationConnectionCreateResult> {
+}>): Promise<PreparedConversationConnectionResult> {
   const continuation = input.continuation;
   const webhookEndpointId = readCanonicalConversationWebhookEndpointId(
     continuation.webhookEndpointId,
@@ -5529,12 +5459,15 @@ async function continueDurablePushConnectionCreation(input: Readonly<{
   // Correspondence is host-derived only. No UI- or provider-asserted
   // correspondence fact participates; only a current ready result admits a
   // rejoin or the connection batch below.
-  await assertConversationConnectionWebhookEndpointCorrespondence({
+  const registrationSecret = input.webhookRegistration === undefined ? undefined : continuation.registrationSecret;
+  const correspondence = await assertConversationConnectionWebhookEndpointCorrespondence({
     context: input.context,
     webhookEndpointId,
     webhookContribution: readDurablePushWebhookContribution(input.setup),
-    targetMaterialization: readWebhookTargetMaterialization(input.transportOrigin),
+    setup: input.setup.webhookEndpointBinding ?? CONVERSATION_CONNECTION_WEBHOOK_ENDPOINT_ENSURE_SETUP_V1,
+    targetMaterialization: requireWebhookTargetMaterialization(input.webhookTargetMaterialization),
     sourceInstanceId,
+    ...(registrationSecret === undefined ? {} : { includePublicUrl: true }),
   });
   assertNotAborted(input.context.signal);
 
@@ -5548,29 +5481,26 @@ async function continueDurablePushConnectionCreation(input: Readonly<{
     providerPluginId: input.providerPluginId,
     setup: input.setup,
   });
-  if (existing !== null) {
-    await assertDurablePushConnectionRejoinEndpoint({
+  const { publicUrl } = correspondence;
+  const { credentialRef } = input.setup;
+  const registration = input.webhookRegistration === undefined || (existing !== null && registrationSecret === undefined)
+    ? undefined
+    : prepareWebhookRegistration({ operation: input.webhookRegistration, registrationSecret, publicUrl, credentialRef });
+  const outcome = existing !== null
+    ? { kind: 'rejoined' as const, connectionId: existing.rowId, connectionRow: existing }
+    : await createOrRejoinConnection({
       context: input.context,
-      connectionId: existing,
-      webhookEndpointId,
-      webhookSourceInstanceId: sourceInstanceId,
+      createInput: input.createInput,
+      providerPluginId: input.providerPluginId,
+      setup: input.setup,
+      transportOrigin: getConversationConnectionTransportOrigin(input.transportOrigin),
+      connectionId: input.connectionId,
+      webhookEndpoint: {
+        webhookContributionRef: readDurablePushWebhookContribution(input.setup),
+        webhookEndpointId,
+        webhookSourceInstanceId: sourceInstanceId,
+      },
     });
-    return { kind: 'rejoined', connectionId: existing };
-  }
-
-  const outcome = await createOrRejoinConnection({
-    context: input.context,
-    createInput: input.createInput,
-    providerPluginId: input.providerPluginId,
-    setup: input.setup,
-    transportOrigin: getConversationConnectionTransportOrigin(input.transportOrigin),
-    connectionId: input.connectionId,
-    webhookEndpoint: {
-      webhookContributionRef: readDurablePushWebhookContribution(input.setup),
-      webhookEndpointId,
-      webhookSourceInstanceId: sourceInstanceId,
-    },
-  });
   if (outcome.kind === 'rejoined') {
     // The shared reservation owner may observe an incumbent that won after
     // the pre-check above, either before its batch or through the conflict
@@ -5583,7 +5513,50 @@ async function continueDurablePushConnectionCreation(input: Readonly<{
       webhookSourceInstanceId: sourceInstanceId,
     });
   }
+  if (registration !== undefined) {
+    const result = await registerConnectionWebhook({ ...input, registration });
+    if (result.kind === 'notReady') return result;
+  }
   return outcome;
+}
+
+function prepareWebhookRegistration(input: Readonly<{
+  operation: AdmittedTargetedOperationExecutionHandle;
+  registrationSecret: string | undefined;
+  publicUrl: string | undefined;
+  credentialRef: ConversationProviderSetupResultV1['credentialRef'];
+}>) {
+  const { operation, registrationSecret, publicUrl, credentialRef } = input;
+  if (registrationSecret === undefined || publicUrl === undefined || credentialRef === null) {
+    throw pluginError('channels_connection_webhook_registration_unavailable', 'Webhook registration needs the one-time token, the current public endpoint, and the selected credential.');
+  }
+  return { operation, secretToken: registrationSecret, publicUrl, credentialRef };
+}
+
+async function registerConnectionWebhook(input: Readonly<{
+  context: PluginInvocationContext;
+  setup: ConversationProviderSetupResultV1;
+  providerPluginId: string;
+  transportOrigin: PluginMachineExecutionOriginV1;
+  registration: ReturnType<typeof prepareWebhookRegistration>;
+}>) {
+  const { operation, publicUrl, secretToken, credentialRef } = input.registration;
+  const execution = await input.context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
+    operation,
+    { credentialRef, providerConnectionKey: input.setup.providerConnectionKey, publicUrl, secretToken },
+    {
+      signal: input.context.signal,
+      expectedSelectedConnectedAccountRef: credentialRef,
+      expectedExecutionRouting: getConversationConnectionExecutionRouting(
+        getConversationConnectionTransportOrigin(input.transportOrigin), input.providerPluginId,
+      ),
+    },
+  );
+  const result = ConversationProvidersContributionProtocolV1.operations.webhookRegistration.declaration.resultSchema.parse(execution.result);
+  if (result.kind === 'outcomeUnknown') {
+    throw pluginError('channels_connection_webhook_registration_outcome_unknown', 'The provider could have registered the webhook. Check for an incoming delivery before configuring it again.');
+  }
+  return result;
 }
 
 /**
@@ -5596,9 +5569,10 @@ async function admitDurablePushTransferEndpointContinuation(input: Readonly<{
   context: PluginInvocationContext;
   connectionId: string;
   setup: ConversationProviderSetupResultV1;
-  transportOrigin: PluginMachineExecutionOriginV1;
+  webhookTargetMaterialization: PluginMachineMaterializationRefV1 | undefined;
+  webhookRegistration: AdmittedTargetedOperationExecutionHandle | undefined;
   continuation: NonNullable<ConversationConnectionTransferInputV1['endpointContinuation']>;
-}>): Promise<ConversationConnectionWebhookEndpoint> {
+}>) {
   if (input.continuation.connectionId !== input.connectionId) {
     throw pluginError(
       'channels_connection_transfer_endpoint_mismatch',
@@ -5609,18 +5583,25 @@ async function admitDurablePushTransferEndpointContinuation(input: Readonly<{
     input.continuation.webhookEndpointId,
   );
   const webhookContribution = readDurablePushWebhookContribution(input.setup);
-  await assertConversationConnectionWebhookEndpointCorrespondence({
+  const webhookSourceInstanceId = conversationConnectionWebhookSourceInstanceIdV1(input.connectionId);
+  const correspondence = await assertConversationConnectionWebhookEndpointCorrespondence({
     context: input.context,
     webhookEndpointId,
     webhookContribution,
-    targetMaterialization: readWebhookTargetMaterialization(input.transportOrigin),
-    sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(input.connectionId),
+    setup: input.setup.webhookEndpointBinding ?? CONVERSATION_CONNECTION_WEBHOOK_ENDPOINT_ENSURE_SETUP_V1,
+    targetMaterialization: requireWebhookTargetMaterialization(input.webhookTargetMaterialization),
+    sourceInstanceId: webhookSourceInstanceId,
+    ...(input.webhookRegistration === undefined ? {} : { includePublicUrl: true }),
   });
   assertNotAborted(input.context.signal);
   return {
-    webhookContributionRef: webhookContribution,
-    webhookEndpointId,
-    webhookSourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(input.connectionId),
+    endpoint: { webhookContributionRef: webhookContribution, webhookEndpointId, webhookSourceInstanceId },
+    registration: input.webhookRegistration === undefined ? undefined : prepareWebhookRegistration({
+      operation: input.webhookRegistration,
+      registrationSecret: input.continuation.registrationSecret,
+      publicUrl: correspondence.publicUrl,
+      credentialRef: input.setup.credentialRef,
+    }),
   };
 }
 
@@ -5659,7 +5640,6 @@ function isCheckpointCompatibleTransfer(input: Readonly<{
 }>): boolean {
   return input.oldTransport === 'checkpointedPull'
     && input.transferInput.selectedTransport === 'checkpointedPull'
-    && input.current.lifecycle.historyGap === null
     && input.current.providerPluginId === input.provider.pluginId
     && hasSamePersistedProviderContributionSelection({
       persisted: input.current.providerContributionSelection,
@@ -5686,7 +5666,6 @@ function transferConnectionValue(input: Readonly<{
   const {
     pairingDeepLinkTemplate: _oldPairingDeepLinkTemplate,
     outboundTextLimit: _oldOutboundTextLimit,
-    recommendedMaximumObservationAgeMs: _oldRecommendedFreshness,
     // The replacement provider re-authenticates its own shared-endpoint
     // delivery truth. Retaining the predecessor's would leave the surface and
     // the binding writer deciding from a capability nothing proved.
@@ -5744,215 +5723,60 @@ function transferConnectionValue(input: Readonly<{
   });
 }
 
-/**
- * Runs the already-committed transfer custody through the shared frozen-stop
- * owner and speaks only the transfer result vocabulary.
- *
- * The replacement authority is durable before this runs, so an unknown,
- * deferred, unsupported, or failed stop is disclosed as retained custody
- * instead of failing an Action whose durable outcome already succeeded. Only a
- * provider-proven stop settles the slot.
- */
-async function settleTransferOldTransportStop(input: Readonly<{
-  collection: ChannelStateCollection;
-  connectionId: string;
-  pendingRevision: number;
-  configurationRevision: number;
-  authorityEpoch: number;
-}>, context: PluginInvocationContext): Promise<ConversationConnectionTransferResult> {
-  const pendingResult: ConversationConnectionTransferResult = {
-    kind: 'transferPendingOldStop',
-    connectionId: input.connectionId,
-    revision: input.configurationRevision,
-    authorityEpoch: input.authorityEpoch,
-  };
-  let outcome: FrozenOldTransportStopOutcome;
-  try {
-    outcome = await runFrozenOldTransportStopForCommittedCustody({
-      collection: input.collection,
-      connectionId: input.connectionId,
-      pendingRevision: input.pendingRevision,
-      reason: 'transfer',
-    }, context);
-  } catch {
-    assertNotAborted(context.signal);
-    return pendingResult;
-  }
-  return outcome.kind === 'settled'
-    ? {
-      kind: 'transferred',
-      connectionId: input.connectionId,
-      revision: outcome.configurationRevision,
-      authorityEpoch: input.authorityEpoch,
-    }
-    : pendingResult;
-}
-
-/**
- * Runs the one committed durable-push endpoint convergence and settles its
- * custody through the connection lifecycle owner.
- *
- * The retained row already names the replacement target and still carries the
- * `pending` retarget intent, so the generic endpoint move is idempotent and
- * resumable: a retry, a response-loss rejoin, and the first attempt all reach
- * the endpoint through this single path instead of leaving the endpoint and
- * the row pointed at different targets with nothing recording why.
- *
- * Every input the move needs is reread from that retained row: the endpoint
- * identity it kept, the target it currently desires, and the frozen
- * replacement epoch that orders this intent against any later one. A repair
- * that arrives after the desire moved on therefore converges the endpoint on
- * the desire the row names now, not on a target only this attempt remembers.
- */
-async function runCommittedTransferEndpointRetarget(input: Readonly<{
-  collection: ChannelStateCollection;
-  connectionId: string;
-  pendingRevision: number;
-}>, context: PluginInvocationContext): Promise<Readonly<{
-  revision: number;
-  configurationRevision: number;
-  lifecycle: ConversationConnectionLifecycleStateV1;
-}>> {
-  const row = await input.collection.get(input.connectionId, { signal: context.signal });
+/** Converges the endpoint from the connection's current desired placement. */
+export async function convergeConversationConnectionEndpointForInvocation(
+  input: Readonly<{ connectionId: string }>,
+  context: PluginInvocationContext,
+): Promise<boolean> {
+  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  const row = await collection.get(input.connectionId, { signal: context.signal });
   assertNotAborted(context.signal);
-  if (row === null || row.revision !== input.pendingRevision) {
-    throw pluginError(
-      'channels_connection_transfer_endpoint_retarget_conflict',
-      'Connection transfer lost its committed endpoint-retarget custody.',
-      true,
-    );
-  }
+  if (row === null) return false;
   const current = readConversationConnectionUpdateRow({ row, connectionId: input.connectionId });
-  const pending = current.lifecycle.pendingOldTransportStop;
-  if (!isConversationPendingEndpointRetarget(pending)
-    || pending.transferAuthorityEpoch !== current.lifecycle.authorityEpoch) {
-    throw pluginError(
-      'channels_connection_transfer_endpoint_retarget_conflict',
-      'Connection transfer no longer retains a committed endpoint-retarget intent.',
-      true,
-    );
-  }
+  if (current.lifecycle.deletionState !== 'none' || readTransferTransportKind(current) !== 'durablePush') return false;
+  // A policy refusal belongs to the existing visible recovery fact. Only its
+  // owner Retry or a changed connection can re-admit this work.
+  if (current.lifecycle.pollFailure?.phase === 'blocked') return true;
   const endpoint = readDurablePushTransferEndpoint({ current, connectionId: input.connectionId });
-  if (endpoint.webhookEndpointId !== pending.webhookEndpointId
-    || endpoint.webhookSourceInstanceId !== pending.webhookSourceInstanceId
-    || !pluginJsonValuesEqual(endpoint.webhookContributionRef, pending.webhookContributionRef)) {
-    throw pluginError('channels_connection_transfer_endpoint_retarget_conflict', 'Connection endpoint differs from its retained retarget intent.', true);
-  }
-  await convergeConversationConnectionWebhookEndpointTarget({
-    context,
-    // The frozen replacement authority epoch is the one identity of this
-    // transfer attempt, so every resume carries the same intent ordering and
-    // an older attempt can never move the endpoint back.
-    transferAuthorityEpoch: pending.transferAuthorityEpoch,
-    webhookEndpointId: readCanonicalConversationWebhookEndpointId(endpoint.webhookEndpointId),
-    webhookContribution: endpoint.webhookContributionRef,
-    sourceInstanceId: endpoint.webhookSourceInstanceId,
-    nextTargetMaterialization: pending.targetMaterialization,
-  });
-  assertNotAborted(context.signal);
-  const settled = finalizeConversationConnectionTransferWithoutProviderStop({
-    current: current.lifecycle,
-    provenEndpointRetarget: true,
-  });
-  if (settled.kind !== 'transportStopConfirmed') {
-    throw pluginError(
-      'channels_connection_transfer_lifecycle_stale',
-      'Connection transfer lost its durable-push lifecycle currentness.',
-      true,
-    );
-  }
-  const persisted = await persistConversationConnectionLifecycle({
-    collection: input.collection,
-    row,
-    current,
-    lifecycle: settled.connection,
-    operation: 'channels_connection_transfer_endpoint_retarget',
-  }, context);
-  return { ...persisted, lifecycle: settled.connection };
-}
-
-/**
- * Speaks the transfer result vocabulary for the committed retarget intent.
- * The replacement authority is already durable, so an endpoint move that
- * cannot complete now is disclosed as retained custody the next attempt
- * resumes — never as a failure of an Action whose write already succeeded.
- */
-async function settleTransferPendingEndpointRetarget(input: Readonly<{
-  collection: ChannelStateCollection;
-  connectionId: string;
-  pendingRevision: number;
-  configurationRevision: number;
-  authorityEpoch: number;
-}>, context: PluginInvocationContext): Promise<ConversationConnectionTransferResult> {
-  let repaired: Awaited<ReturnType<typeof runCommittedTransferEndpointRetarget>>;
   try {
-    repaired = await runCommittedTransferEndpointRetarget({
-      collection: input.collection,
-      connectionId: input.connectionId,
-      pendingRevision: input.pendingRevision,
-    }, context);
-  } catch {
+    await convergeConversationConnectionWebhookEndpointTarget({
+      context,
+      transferAuthorityEpoch: current.lifecycle.authorityEpoch,
+      webhookEndpointId: readCanonicalConversationWebhookEndpointId(endpoint.webhookEndpointId),
+      webhookContribution: endpoint.webhookContributionRef,
+      sourceInstanceId: endpoint.webhookSourceInstanceId,
+      nextTargetRouting: current.transportOrigin,
+    });
+  } catch (cause) {
     assertNotAborted(context.signal);
-    return {
-      kind: 'transferPendingOldStop',
-      connectionId: input.connectionId,
-      revision: input.configurationRevision,
-      authorityEpoch: input.authorityEpoch,
-    };
+    await recordConversationConnectionReceiveFailureForInvocation({ row, cause }, context);
+    throw cause;
   }
-  return {
-    kind: 'transferred',
-    connectionId: input.connectionId,
-    revision: repaired.configurationRevision,
-    authorityEpoch: input.authorityEpoch,
-  };
+  assertNotAborted(context.signal);
+  if (current.lifecycle.pollFailure !== null) {
+    await persistConversationConnectionLifecycle({
+      collection, row, current,
+      lifecycle: { ...current.lifecycle, pollFailure: null },
+      operation: 'channels_connection_transfer_endpoint_retarget',
+    }, context);
+  }
+  return true;
 }
 
-/** Rejoins a response-lost transfer without replaying setup, test, or endpoint work. */
-async function rejoinCommittedConversationConnectionTransfer(input: Readonly<{
-  collection: ChannelStateCollection;
-  connectionId: string;
-  row: StateRow;
-  current: ConversationConnectionUpdateRow;
-}>, context: PluginInvocationContext): Promise<ConversationConnectionTransferResult> {
-  const pending = input.current.lifecycle.pendingOldTransportStop;
-  if (pending === null) {
-    return {
-      kind: 'transferred',
-      connectionId: input.connectionId,
-      revision: input.current.configurationRevision,
-      authorityEpoch: input.current.lifecycle.authorityEpoch,
-    };
+async function convergeCommittedConversationConnectionEndpoint(
+  connectionId: string,
+  context: PluginInvocationContext,
+): Promise<void> {
+  try {
+    await convergeConversationConnectionEndpointForInvocation({ connectionId }, context);
+  } catch (cause) {
+    assertNotAborted(context.signal);
+    // Desired placement already committed. Its existing receive-recovery
+    // fact remains visible, and the supervisor owns the next eligible retry.
+    context.services.logger.warn('[Channels] endpoint convergence deferred', {
+      connectionId, ...(isPluginError(cause) ? { code: cause.code } : {}),
+    });
   }
-  // The committed row already names the replacement transport, so only the
-  // frozen slot can say what was retired and what that predecessor still owes.
-  if (isConversationPendingEndpointRetarget(pending)) {
-    return await settleTransferPendingEndpointRetarget({
-      collection: input.collection,
-      connectionId: input.connectionId,
-      pendingRevision: input.row.revision,
-      configurationRevision: input.current.configurationRevision,
-      authorityEpoch: input.current.lifecycle.authorityEpoch,
-    }, context);
-  }
-  if (pending.predecessorTransportKind !== 'socket') {
-    // A retired checkpointed pull is settled by the one core poll supervisor
-    // and a detached durable push has no provider worker at all; neither may
-    // be handed to the frozen provider-stop path.
-    return {
-      kind: 'transferPendingOldStop',
-      connectionId: input.connectionId,
-      revision: input.current.configurationRevision,
-      authorityEpoch: input.current.lifecycle.authorityEpoch,
-    };
-  }
-  return await settleTransferOldTransportStop({
-    collection: input.collection,
-    connectionId: input.connectionId,
-    pendingRevision: input.row.revision,
-    configurationRevision: input.current.configurationRevision,
-    authorityEpoch: input.current.lifecycle.authorityEpoch,
-  }, context);
 }
 
 /**
@@ -6013,442 +5837,107 @@ async function prepareTransferProviderAndRereadRetainedRow(input: Readonly<{
   };
 }
 
-/**
- * Decides a retained row that has settled past this request's basis without
- * keeping any marker of the transfer that would have moved it.
- *
- * Such a row is reached only by resolving the placement this request asks for,
- * because that placement is the single requested fact a settled row can still
- * contradict. The journey deliberately stops there: the row is already past the
- * caller's basis, so its only outcomes are rejoining an outcome this request
- * already produced or the ordinary conflict a fresh exact-row transfer
- * resolves. No Account authority, frozen stop, or endpoint effect is replayed.
- */
-async function rejoinSettledConversationConnectionTransfer(input: Readonly<{
-  collection: ChannelStateCollection;
-  transferInput: ConversationConnectionTransferInputV1;
-  basis: ConversationConnectionUpdateRow;
-}>, context: PluginInvocationContext): Promise<ConversationConnectionTransferResult> {
-  const preparation = await prepareTransferProviderAndRereadRetainedRow(input, context);
-  if (preparation.kind === 'notReady') return preparation.result;
-  if (!isLostResponseCommittedTransfer({
-    row: preparation.row,
-    current: preparation.current,
-    transferInput: input.transferInput,
-    requestedTransportOrigin: preparation.prepared.transportOrigin,
-  })) {
-    throw pluginError(
-      'channels_connection_transfer_conflict',
-      'Connection transfer requires the current retained row revision.',
-      true,
-    );
-  }
-  assertTransferImmutableConnectionIdentity({
-    current: preparation.current,
-    setup: preparation.prepared.setup,
-  });
-  return await rejoinCommittedConversationConnectionTransfer({
-    collection: input.collection,
-    connectionId: input.transferInput.connectionId,
-    row: preparation.row,
-    current: preparation.current,
-  }, context);
-}
-
-/**
- * Replaces one exact retained connection authority without assigning a second
- * owner to provider setup, checkpoint progress, or old-transport stop custody.
- */
+/** Replaces desired placement/credential and advances the one worker generation. */
 export async function transferConversationConnectionForInvocation(
   input: JsonValue,
   context: PluginInvocationContext,
 ): Promise<ConversationConnectionTransferResult> {
   const transferInput = admittedActionInput<ConversationConnectionTransferInputV1>(input);
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  assertNotAborted(context.signal);
   const row = await collection.get(transferInput.connectionId, { signal: context.signal });
   assertNotAborted(context.signal);
-  if (row === null) {
-    throw pluginError('channels_connection_transfer_not_found', 'Connection transfer target does not exist.');
-  }
+  if (row === null) throw pluginError('channels_connection_transfer_not_found', 'Connection transfer target does not exist.');
   const current = readConversationConnectionUpdateRow({ row, connectionId: transferInput.connectionId });
-  if (
-    current.configurationRevision !== transferInput.expectedRevision
-    || current.lifecycle.authorityEpoch !== transferInput.expectedAuthorityEpoch
-  ) {
-    const committed = readCommittedTransferReplacementState({ row, current, transferInput });
-    // A marked row still holds this transfer's own frozen custody, so it needs
-    // no setup or test to be identified. The frozen stop is idempotent and
-    // addressed to the exact retired origin, so its replay is the one
-    // settlement this Action still owns for that committed custody.
-    if (committed === 'marked') {
-      return await rejoinCommittedConversationConnectionTransfer({
-        collection,
-        connectionId: transferInput.connectionId,
-        row,
-        current,
-      }, context);
-    }
-    if (committed === 'none') {
-      throw pluginError(
-        'channels_connection_transfer_conflict',
-        'Connection transfer requires the current retained row revision.',
-        true,
-      );
-    }
-    return await rejoinSettledConversationConnectionTransfer({
-      collection,
-      transferInput,
-      basis: current,
-    }, context);
-  }
-  // A row that still owes its committed endpoint move is only *possibly* this
-  // request's resume. Nothing is decided here: the retained row names a
-  // desired physical origin, and only running this request's selected provider
-  // setup can say whether the same input still resolves to it. Deciding before
-  // that would converge the endpoint onto a placement the selected provider no
-  // longer occupies.
-  const endpointResumeCandidate = isCurrentUnacceptedTransferResume({ row, current, transferInput });
-  const oldTransport = readTransferTransportKind(current);
-  // A durable-push→durable-push transfer keeps the same Account endpoint and
-  // only moves its target. That move is the one old-transport obligation this
-  // transfer commits before touching the generic endpoint owner.
-  const requiresEndpointRetarget = oldTransport === 'durablePush'
-    && transferInput.selectedTransport === 'durablePush';
-  if (
-    transferInput.endpointContinuation !== undefined
-    && (oldTransport === 'durablePush' || transferInput.selectedTransport !== 'durablePush')
-  ) {
-    throw pluginError(
-      'channels_connection_transfer_endpoint_mismatch',
-      'Only a transfer from a non-webhook transport onto durable push accepts an endpoint continuation.',
-    );
-  }
-  const initialFrozenOldStopRequest = createTransferStopRequest({
-    connectionId: transferInput.connectionId,
-    payload: current.payload,
-    authorityEpoch: current.lifecycle.authorityEpoch + 1,
-  });
-  // This pure preflight rejects delete/pending custody before selected setup or
-  // test can touch the provider. Final lifecycle facts are recomputed after
-  // provider setup is admitted below. A candidate resume of this connection's
-  // own owed endpoint move is the one row that legitimately still holds
-  // pending custody, so it is preflighted after setup instead — where the
-  // resolved physical origin can decide whether it really is that resume.
-  if (!endpointResumeCandidate) {
-    assertTransferStartAccepted(startConversationConnectionTransfer({
-      current: current.lifecycle,
-      pendingOldTransportStop: requiresEndpointRetarget && isConversationPendingEndpointRetarget(current.lifecycle.pendingOldTransportStop)
-        ? { ...current.lifecycle.pendingOldTransportStop, transferAuthorityEpoch: current.lifecycle.authorityEpoch + 1 }
-        : {
-        predecessorCheckpointedPollInvocation: {
-          connectionRevision: row.revision,
-          authorityEpoch: current.lifecycle.authorityEpoch,
-          transportOrigin: current.transportOrigin,
-        },
-        transportOrigin: current.transportOrigin,
-        providerContributionSelection: current.providerContributionSelection,
-        stopRequest: initialFrozenOldStopRequest,
-        predecessorTransportKind: oldTransport,
-        endpointRetarget: 'notRequired',
-      },
-      replacement: {
-        enabled: current.lifecycle.enabled,
-        overlapSafety: current.lifecycle.overlapSafety,
-        historyGap: current.lifecycle.historyGap,
-      },
-    }));
-  }
-
-  // Setup/test are external effects. Every result path, including changed-origin
-  // transfer, must re-read the exact incumbent before a later checkpoint or
-  // retained-row CAS can act on the pre-effect authority.
-  const preparation = await prepareTransferProviderAndRereadRetainedRow({
-    collection,
-    transferInput,
-    basis: current,
-  }, context);
+  const startsAtRequestedRevision = current.configurationRevision === transferInput.expectedRevision;
+  const preparation = await prepareTransferProviderAndRereadRetainedRow({ collection, transferInput, basis: current }, context);
   if (preparation.kind === 'notReady') return preparation.result;
-  const { provider, prepared } = preparation;
-  const postSetupRow = preparation.row;
-  const postSetupCurrent = preparation.current;
-  if (
-    postSetupCurrent.configurationRevision !== transferInput.expectedRevision
-    || postSetupCurrent.lifecycle.authorityEpoch !== transferInput.expectedAuthorityEpoch
-  ) {
-    if (isLostResponseCommittedTransfer({
-      row: postSetupRow,
-      current: postSetupCurrent,
-      transferInput,
-      requestedTransportOrigin: prepared.transportOrigin,
-    })) {
-      return await rejoinCommittedConversationConnectionTransfer({
-        collection,
-        connectionId: transferInput.connectionId,
-        row: postSetupRow,
-        current: postSetupCurrent,
-      }, context);
-    }
-    throw pluginError(
-      'channels_connection_transfer_conflict',
-      'Connection transfer lost its retained-row currentness during provider setup.',
-      true,
-    );
-  }
-  assertTransferImmutableConnectionIdentity({ current: postSetupCurrent, setup: prepared.setup });
-  // The owed endpoint move is resumed only when this request's selected setup
-  // still resolves the exact physical origin the committed intent desires.
-  // Equal Action input is not equal placement: a provider that now materializes
-  // somewhere else is a different transfer, and resuming it would converge the
-  // endpoint onto a machine the replacement no longer runs on. Such a request
-  // falls through to the ordinary path, where the retained pending custody is
-  // reported as the blocker it is until the owed move settles.
-  if (endpointResumeCandidate
-    && isCurrentUnacceptedTransferResume({
-      row: postSetupRow,
-      current: postSetupCurrent,
-      transferInput,
-    })
-    && areConversationConnectionTransportOriginsEqual(postSetupCurrent.transportOrigin, getConversationConnectionTransportOrigin(prepared.transportOrigin))) {
-    return await rejoinCommittedConversationConnectionTransfer({
-      collection,
-      connectionId: transferInput.connectionId,
-      row: postSetupRow,
-      current: postSetupCurrent,
-    }, context);
-  }
-  if (isRequestedTransferAlreadyCurrent({ current: postSetupCurrent, transferInput })
-    && areConversationConnectionTransportOriginsEqual(postSetupCurrent.transportOrigin, getConversationConnectionTransportOrigin(prepared.transportOrigin))) {
-    return {
-      kind: 'rejoined',
-      connectionId: transferInput.connectionId,
-      revision: postSetupCurrent.configurationRevision,
-      authorityEpoch: postSetupCurrent.lifecycle.authorityEpoch,
-    };
-  }
-
-  // A replacement credential re-authenticates its own shared-endpoint delivery
-  // truth, and the committed row adopts it verbatim. If that truth is narrower
-  // than a promise an enabled binding already made, committing here would leave
-  // the binding intact, enabled, and permanently unable to observe anything.
-  // The transfer is refused before any authority moves, so the incumbent
-  // connection and its bindings survive untouched.
-  const unsatisfiableAfterTransfer = await readConversationBindingInputModesNoLongerDeliverable({
-    context,
-    connectionId: transferInput.connectionId,
-    sharedEndpointInputModes: prepared.setup.sharedEndpointInputModes,
-  });
-  assertNotAborted(context.signal);
-  if (unsatisfiableAfterTransfer.length > 0) {
-    return {
-      kind: 'notReady',
-      reason: 'permissionMissing',
-      diagnostic: `The replacement integration cannot deliver ${unsatisfiableAfterTransfer.join(', ')} for shared conversations, which saved bindings on this connection require.`,
-    };
-  }
-
-  if (transferInput.selectedTransport === 'durablePush'
-    && oldTransport !== 'durablePush'
-    && transferInput.endpointContinuation === undefined) {
-    return await prepareEndpointRequiredConnectionJourney({
-      connectionId: transferInput.connectionId,
-      setup: prepared.setup,
-      transportOrigin: prepared.transportOrigin,
-    });
-  }
-
-  const incumbentRow = postSetupRow;
-  const incumbent = postSetupCurrent;
-  const frozenOldStopRequest = createTransferStopRequest({
-    connectionId: transferInput.connectionId,
-    payload: incumbent.payload,
-    authorityEpoch: incumbent.lifecycle.authorityEpoch + 1,
-  });
-
-  const checkpointCompatible = isCheckpointCompatibleTransfer({
-    current: incumbent,
-    oldTransport,
-    transferInput,
-    provider,
-    setup: prepared.setup,
-  });
-  const now = Date.now();
-  const checkpointFence = checkpointCompatible
-    ? await prepareConversationCheckpointTransferFence({
-      context,
-      connectionId: transferInput.connectionId,
-      routingIdentityKey: incumbent.routingIdentityKey,
-      currentAuthorityEpoch: incumbent.lifecycle.authorityEpoch,
-      nextAuthorityEpoch: incumbent.lifecycle.authorityEpoch + 1,
-      now,
-    })
-    : undefined;
-  const historyGap = checkpointFence === undefined
-    ? incumbent.lifecycle.historyGap ?? { reportedAt: now, reason: 'providerHistoryUnavailable' as const }
-    : null;
-  const retainedEndpoint = requiresEndpointRetarget
-    ? readDurablePushTransferEndpoint({ current: incumbent, connectionId: transferInput.connectionId })
-    : undefined;
-  const endpointIntent: ConversationPendingEndpointRetargetIntentV1 | undefined = retainedEndpoint === undefined ? undefined : {
-    kind: 'endpointRetarget',
-    ...retainedEndpoint,
-    targetMaterialization: readWebhookTargetMaterialization(prepared.transportOrigin),
-    transferAuthorityEpoch: incumbent.lifecycle.authorityEpoch + 1,
-  };
-  const lifecycleStart = assertTransferStartAccepted(startConversationConnectionTransfer({
-    current: incumbent.lifecycle,
-    pendingOldTransportStop: endpointIntent ?? {
-      predecessorCheckpointedPollInvocation: {
-        connectionRevision: incumbentRow.revision,
-        authorityEpoch: incumbent.lifecycle.authorityEpoch,
-        transportOrigin: incumbent.transportOrigin,
-      },
-      transportOrigin: incumbent.transportOrigin,
-      providerContributionSelection: incumbent.providerContributionSelection,
-      stopRequest: frozenOldStopRequest,
-      predecessorTransportKind: oldTransport,
-      endpointRetarget: 'notRequired',
-    },
-    replacement: {
-      enabled: incumbent.lifecycle.enabled,
-      overlapSafety: prepared.setup.overlapSafety,
-      historyGap,
-    },
-  }));
-
-  let durablePushEndpoint: ConversationConnectionWebhookEndpoint | undefined;
-  if (requiresEndpointRetarget) {
-    // Only the retained endpoint identity is read here. Moving its target is
-    // deferred until the row CAS below has committed the recoverable intent,
-    // so a lost or conflicting write can never leave the generic endpoint
-    // delivering to a target the retained connection does not name.
-    durablePushEndpoint = retainedEndpoint;
-  } else if (transferInput.selectedTransport === 'durablePush') {
-    if (transferInput.endpointContinuation === undefined || oldTransport === 'durablePush') {
-      throw pluginError(
-        'channels_connection_transfer_endpoint_required',
-        'Connection transfer onto durable push requires its exact endpoint continuation.',
-      );
-    }
-    durablePushEndpoint = await admitDurablePushTransferEndpointContinuation({
-      context,
-      connectionId: transferInput.connectionId,
-      setup: prepared.setup,
-      transportOrigin: prepared.transportOrigin,
-      continuation: transferInput.endpointContinuation,
-    });
-  }
-
-  // A prior durable-push transport has no provider worker to stop. Moving
-  // away detaches only the Channels reference, while the generic webhook
-  // owner retains endpoint lifecycle independently.
-  const settledLifecycle = oldTransport === 'durablePush' && !requiresEndpointRetarget
-    ? (() => {
-      const finalized = finalizeConversationConnectionTransferWithoutProviderStop({
-        current: lifecycleStart.connection,
-        provenEndpointRetarget: false,
-      });
-      if (finalized.kind !== 'transportStopConfirmed') {
-        throw pluginError(
-          'channels_connection_transfer_lifecycle_stale',
-          'Connection transfer lost its durable-push lifecycle currentness.',
-          true,
-        );
+  const { provider, prepared, row: incumbentRow, current: incumbent } = preparation;
+  assertTransferImmutableConnectionIdentity({ current: incumbent, setup: prepared.setup });
+  const authorityChangedDuringSetup = incumbent.lifecycle.authorityEpoch !== current.lifecycle.authorityEpoch;
+  if (!authorityChangedDuringSetup && isRequestedTransferAlreadyCurrent({ current: incumbent, transferInput })
+    && areConversationConnectionTransportOriginsEqual(incumbent.transportOrigin, getConversationConnectionTransportOrigin(prepared.transportOrigin))) {
+    if (transferInput.selectedTransport === 'durablePush') {
+      const continuation = transferInput.endpointContinuation;
+      if (continuation?.registrationSecret !== undefined && provider.webhookRegistration !== undefined) {
+        const admitted = await admitDurablePushTransferEndpointContinuation({ context, connectionId: transferInput.connectionId,
+          setup: prepared.setup, webhookTargetMaterialization: prepared.webhookTargetMaterialization, continuation,
+          webhookRegistration: provider.webhookRegistration });
+        await assertDurablePushConnectionRejoinEndpoint({ context, connectionId: transferInput.connectionId,
+          webhookEndpointId: admitted.endpoint.webhookEndpointId, webhookSourceInstanceId: admitted.endpoint.webhookSourceInstanceId });
+        if (admitted.registration !== undefined) {
+          const result = await registerConnectionWebhook({ context, setup: prepared.setup,
+            transportOrigin: prepared.transportOrigin, providerPluginId: provider.pluginId, registration: admitted.registration });
+          if (result.kind === 'notReady') return result;
+        }
       }
-      return finalized.connection;
-    })()
-    : lifecycleStart.connection;
-
-  // The selected immutable contributor is re-read after every external or
-  // storage boundary; only that exact current generation may receive a write.
-  const providerForPersistence = await readCurrentSelectedProvider({
-    context,
-    selection: transferInput.providerSelection,
-  });
+      await convergeCommittedConversationConnectionEndpoint(transferInput.connectionId, context);
+    }
+    return { kind: startsAtRequestedRevision ? 'rejoined' : 'transferred', connectionId: transferInput.connectionId,
+      revision: incumbent.configurationRevision, authorityEpoch: incumbent.lifecycle.authorityEpoch };
+  }
+  if (!startsAtRequestedRevision || incumbent.configurationRevision !== transferInput.expectedRevision || authorityChangedDuringSetup) {
+    throw pluginError('channels_connection_transfer_conflict', 'Connection transfer requires the current retained row revision.', true);
+  }
+  const oldTransport = readTransferTransportKind(incumbent);
+  if (transferInput.endpointContinuation !== undefined
+    && (oldTransport === 'durablePush' || transferInput.selectedTransport !== 'durablePush')) {
+    throw pluginError('channels_connection_transfer_endpoint_mismatch', 'Only a transfer from a non-webhook transport onto durable push accepts an endpoint continuation.');
+  }
+  const unsatisfiable = await readConversationBindingInputModesNoLongerDeliverable({ context,
+    connectionId: transferInput.connectionId, sharedEndpointInputModes: prepared.setup.sharedEndpointInputModes });
+  assertNotAborted(context.signal);
+  if (unsatisfiable.length > 0) return { kind: 'notReady', reason: 'permissionMissing',
+    diagnostic: `The replacement integration cannot deliver ${unsatisfiable.join(', ')} for shared conversations, which saved bindings on this connection require.` };
+  const now = Date.now();
+  const checkpointFence = isCheckpointCompatibleTransfer({ current: incumbent, oldTransport, transferInput,
+    provider, setup: prepared.setup }) ? await prepareConversationCheckpointTransferFence({ context,
+      connectionId: transferInput.connectionId, routingIdentityKey: incumbent.routingIdentityKey,
+      currentAuthorityEpoch: incumbent.lifecycle.authorityEpoch, nextAuthorityEpoch: incumbent.lifecycle.authorityEpoch + 1, now }) : undefined;
+  const historyGap = incumbent.lifecycle.historyGap ?? (checkpointFence === undefined
+    ? { reportedAt: now, reason: 'providerHistoryUnavailable' as const } : null);
+  const lifecycle = assertTransferStartAccepted(startConversationConnectionTransfer({ current: incumbent.lifecycle,
+    replacement: { enabled: incumbent.lifecycle.enabled, overlapSafety: prepared.setup.overlapSafety, historyGap } })).connection;
+  if (transferInput.selectedTransport === 'durablePush' && oldTransport !== 'durablePush' && transferInput.endpointContinuation === undefined) {
+    return await prepareEndpointRequiredConnectionJourney({ connectionId: transferInput.connectionId,
+      setup: prepared.setup, webhookTargetMaterialization: prepared.webhookTargetMaterialization,
+      installationAuthorizationRef: transferInput.installationAuthorizationRef });
+  }
+  let webhookEndpoint: ConversationConnectionWebhookEndpoint | undefined;
+  let registration: ReturnType<typeof prepareWebhookRegistration> | undefined;
+  if (transferInput.selectedTransport === 'durablePush') {
+    if (oldTransport === 'durablePush') {
+      webhookEndpoint = readDurablePushTransferEndpoint({ current: incumbent, connectionId: transferInput.connectionId });
+    } else {
+      const continuation = await admitDurablePushTransferEndpointContinuation({ context, connectionId: transferInput.connectionId,
+        setup: prepared.setup, webhookTargetMaterialization: prepared.webhookTargetMaterialization,
+        continuation: transferInput.endpointContinuation!,
+        webhookRegistration: provider.webhookRegistration });
+      webhookEndpoint = continuation.endpoint;
+      registration = continuation.registration;
+    }
+  }
+  const providerForPersistence = await readCurrentSelectedProvider({ context, selection: transferInput.providerSelection });
   if (providerForPersistence.pluginId !== provider.pluginId) {
-    throw pluginError(
-      'channels_connection_transfer_provider_currentness_changed',
-      'The selected provider changed before connection transfer persistence.',
-      true,
-    );
+    throw pluginError('channels_connection_transfer_provider_currentness_changed', 'The selected provider changed before connection transfer persistence.', true);
   }
   assertTransferProviderPluginIdentity({ current: incumbent, providerPluginId: providerForPersistence.pluginId });
-  assertTransferImmutableConnectionIdentity({ current: incumbent, setup: prepared.setup });
-
-  const value = transferConnectionValue({
-      row: incumbentRow,
-      current: incumbent,
-      transferInput,
-      providerPluginId: providerForPersistence.pluginId,
-      prepared,
-      webhookEndpoint: durablePushEndpoint,
-      lifecycle: settledLifecycle,
-      now,
-    });
-  const mutations: ChannelStateBatchMutation[] = [{
-    kind: 'put',
-    value,
-    expectedRevision: incumbentRow.revision,
-  }];
-  if (checkpointFence !== undefined) {
-    mutations.push({
-      kind: 'put',
-      value: checkpointFence.value,
-      expectedRevision: checkpointFence.expectedRevision,
-    });
-  }
+  const value = transferConnectionValue({ row: incumbentRow, current: incumbent, transferInput,
+    providerPluginId: providerForPersistence.pluginId, prepared, webhookEndpoint, lifecycle, now });
+  const mutations: ChannelStateBatchMutation[] = [{ kind: 'put', value, expectedRevision: incumbentRow.revision }];
+  if (checkpointFence !== undefined) mutations.push({ kind: 'put', value: checkpointFence.value,
+    expectedRevision: checkpointFence.expectedRevision });
   const result = await collection.batch(mutations, { signal: context.signal });
   assertNotAborted(context.signal);
-  if (result.status === 'conflict') {
-    throw pluginError(
-      'channels_connection_transfer_conflict',
-      'Connection transfer lost its retained-row compare-and-swap.',
-      true,
-    );
+  if (result.status === 'conflict') throw pluginError('channels_connection_transfer_conflict', 'Connection transfer lost its retained-row compare-and-swap.', true);
+  if (!result.results.some(entry => entry.rowId === transferInput.connectionId && entry.deleted === false)) {
+    throw pluginError('channels_connection_transfer_result_invalid', 'Connection transfer did not return its retained connection result.', true);
   }
-  const persisted = result.results.find((entry) => (
-    entry.rowId === transferInput.connectionId && entry.deleted === false
-  ));
-  if (persisted === undefined) {
-    throw pluginError(
-      'channels_connection_transfer_result_invalid',
-      'Connection transfer did not return its retained connection result.',
-      true,
-    );
+  if (transferInput.selectedTransport === 'durablePush') await convergeCommittedConversationConnectionEndpoint(transferInput.connectionId, context);
+  if (registration !== undefined) {
+    const registrationResult = await registerConnectionWebhook({ context, setup: prepared.setup,
+      transportOrigin: prepared.transportOrigin, providerPluginId: provider.pluginId, registration });
+    if (registrationResult.kind === 'notReady') return registrationResult;
   }
-  if (requiresEndpointRetarget) {
-    return await settleTransferPendingEndpointRetarget({
-      collection,
-      connectionId: transferInput.connectionId,
-      pendingRevision: persisted.revision,
-      configurationRevision: value.payload.configurationRevision,
-      authorityEpoch: lifecycleStart.connection.authorityEpoch,
-    }, context);
-  }
-  if (oldTransport === 'checkpointedPull') {
-    // A checkpointed pull has no provider-local consumer to stop. The one core
-    // poll supervisor observes the fenced predecessor become ineligible and
-    // settles this exact durable custody itself.
-    return {
-      kind: 'transferPendingOldStop',
-      connectionId: transferInput.connectionId,
-      revision: value.payload.configurationRevision,
-      authorityEpoch: lifecycleStart.connection.authorityEpoch,
-    };
-  }
-  if (oldTransport === 'durablePush') {
-    return {
-      kind: 'transferred',
-      connectionId: transferInput.connectionId,
-      revision: value.payload.configurationRevision,
-      authorityEpoch: settledLifecycle.authorityEpoch,
-    };
-  }
-  return await settleTransferOldTransportStop({
-    collection,
-    connectionId: transferInput.connectionId,
-    pendingRevision: persisted.revision,
-    configurationRevision: value.payload.configurationRevision,
-    authorityEpoch: lifecycleStart.connection.authorityEpoch,
-  }, context);
+  return { kind: 'transferred', connectionId: transferInput.connectionId,
+    revision: value.payload.configurationRevision, authorityEpoch: lifecycle.authorityEpoch };
 }

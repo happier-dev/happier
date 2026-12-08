@@ -1,0 +1,268 @@
+{
+  "cut": 75,
+  "revision": "cf5603ecf20",
+  "captures": [
+    {
+      "path": "r11/real/database-insights-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1800
+      ],
+      "scene": "Statements"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbInsights-statements-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Statements"
+    },
+    {
+      "path": "r11/media/databases/telemetry-health-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        2080
+      ],
+      "scene": "Tables and indexes"
+    },
+    {
+      "path": "r11/media/databases/browse-grid-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Invoices data grid"
+    },
+    {
+      "path": "r11/media/deployments/telemetry-panel-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        2000
+      ],
+      "scene": "Deployment Telemetry"
+    },
+    {
+      "path": "r11/media/deployments/deployment-link-guest-share-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Deployment Link Guest share sheet"
+    },
+    {
+      "path": "r11/media/monitoring/exception-triage-regressed-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Exception triage with Regressed badge"
+    },
+    {
+      "path": "r11/real/database-workbench-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1800
+      ],
+      "scene": "Populated capture database Overview"
+    },
+    {
+      "path": "r11/real/database-console-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1800
+      ],
+      "scene": "Invoice query and its Explain plan"
+    },
+    {
+      "path": "r11/real/database-access-{dark,light}.webp",
+      "dimensions": [
+        786,
+        1704
+      ],
+      "scene": "Phone Database access sheet"
+    },
+    {
+      "path": "r11/media/databases/find-devservers-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Running capture service and discovered database connections"
+    },
+    {
+      "path": "r11/media/databases/console-explain-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Invoice query and its Explain plan"
+    },
+    {
+      "path": "r11/media/databases/deploy-pooler-{dark,light}.webp",
+      "dimensions": [
+        2882,
+        1880
+      ],
+      "scene": "Built-in PostgreSQL draft with PgBouncer enabled"
+    },
+    {
+      "path": "r11/media/servers/database-workbench-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Populated capture database Overview"
+    },
+    {
+      "path": "r11/media/monitoring/otlp-setup-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Unsent OpenTelemetry setup brief for Billing Preview"
+    },
+    {
+      "path": "r11/media/monitoring/regression-recipe-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Prefilled regression workflow draft for Billing Preview"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbAccess-sheet-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Desktop Database access popover"
+    },
+    {
+      "path": "r11/media/databases/rail-tab-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Database in the worktree Session details rail"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbEdit-review-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Staged invoice edit review"
+    },
+    {
+      "path": "r11/media/databases/connect-app-{dark,light}.webp",
+      "dimensions": [
+        2882,
+        1880
+      ],
+      "scene": "Standalone PostgreSQL connection to an app"
+    },
+    {
+      "path": "r11/media/databases/backups-destination-{dark,light}.webp",
+      "dimensions": [
+        2882,
+        1880
+      ],
+      "scene": "Standalone PostgreSQL backup destination"
+    },
+    {
+      "path": "r11/media/databases/backups-schedule-{dark,light}.webp",
+      "dimensions": [
+        2882,
+        1880
+      ],
+      "scene": "Standalone PostgreSQL backup schedule"
+    },
+    {
+      "path": "r11/media/databases/insights-activity-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Blocked queries behind a held row lock, with Cancel"
+    },
+    {
+      "path": "r11/media/monitoring/widgets-home-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1920
+      ],
+      "scene": "Home with Billing app vitals, request time and a key flow card"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbAgent-handoff-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Billing Workbench statement finding with 12 calls and Ask for investigation"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbAgent-transcript-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Read-only brokered Codex conversation from step 1 of the database-finding Workflow run, visible after interruption"
+    },
+    {
+      "path": "r11/assets/lab/monitoring/inv-start-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Telemetry Send to agent opens a Codex Session draft with the Suspected N+1 queries finding from GET /orders attached"
+    },
+    {
+      "path": "r11/assets/lab/databases/dbAuto-fired-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Workflow run started by a database finding, with the original cause and interrupted agent step visible"
+    },
+    {
+      "path": "r11/media/databases/browse-phone-{dark,light}.webp",
+      "dimensions": [
+        780,
+        1688
+      ],
+      "scene": "Phone Workbench browsing named PostgreSQL invoice rows and filters",
+      "cut": 76,
+      "revision": "c08ac4c9a99"
+    },
+    {
+      "path": "r11/media/databases/sqlite-viewer-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Read-only analytics.db viewer opened from Worktree Files and showing invoice data, Structure, Filter and Export",
+      "cut": 76,
+      "revision": "c08ac4c9a99"
+    },
+    {
+      "path": "r11/media/databases/capture-local-n1-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1880
+      ],
+      "scene": "Local Dev servers checkout trace grouping ten repeated PostgreSQL queries",
+      "revision": "8fdd9557324"
+    },
+    {
+      "path": "r11/assets/lab/monitoring/monA-a3-{dark,light}.webp",
+      "dimensions": [
+        2880,
+        1952
+      ],
+      "scene": "Failing checkout Key Flow check with p95 and error-rate charts",
+      "revision": "8fdd9557324"
+    }
+  ]
+}

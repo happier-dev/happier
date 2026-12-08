@@ -1,5 +1,6 @@
 import { FeaturesResponseSchema, type BrowserCommandV1, type BrowserCommandDispatchResultV1, type BrowserEventV1, type BrowserDaemonViewV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -8,7 +9,8 @@ import { createBrowserDaemonControlRoutes } from '@/daemon/browser/control/route
 import { createBrowserSidecarCdpControlAdapter, type BrowserSidecarCdpEventSubscriber } from '@/daemon/browser/sidecar/controlAdapter';
 import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
 import { createBrowserDaemonFeatureGate } from '@/daemon/browser/featureGate';
-import { registerDaemonBrowserControlHandler } from './daemonBrowserControl';
+import { registerDaemonBrowserControlHandler, registerDaemonBrowserViewWatchHandler } from './daemonBrowserControl';
+import { createBrowserDaemonViewDiscovery } from '@/daemon/browser/control/viewDiscovery';
 
 // Static CLI imports also load Socket.IO; install the canonical external boundary first.
 vi.mock('../../../../ui/sources/dev/reactNativeStub.ts', async () => {
@@ -39,6 +41,10 @@ vi.mock('@shopify/react-native-skia', async () => {
 });
 // No image is rendered in this RPC composition; mirror the testkit Voice harness's native leaf.
 vi.mock('expo-image', () => ({ Image: 'Image' }));
+vi.mock('react-native-reanimated', async () => {
+    const path = new URL('../../../../ui/sources/dev/testkit/mocks/reanimated.ts', import.meta.url).href;
+    return (await import(path)).createReanimatedModuleMock();
+});
 vi.mock('expo-file-system', async () => {
     const path = new URL('../../../../ui/sources/dev/testkit/mocks/expoFileSystem.ts', import.meta.url).href;
     const { createExpoFileSystemFileMock } = await import(path);
@@ -79,8 +85,8 @@ installSessionActionRpcBoundary(request => {
     if (!request.method.startsWith(`${MACHINE_ID}:`)) throw new Error('RPC reached the wrong Machine');
     if (!activeRpc) throw new Error('Browser test RPC owner is unavailable');
     // This external Home relay boundary carries its verified human caller.
-    return activeRpc.invokeLocal(request.method.slice(MACHINE_ID.length + 1), request.params,
-        { verifiedPeerAuthority: 'present_user' });
+    return activeRpc.handleRequest({ ...request, callerAuthority: 'present_user' }, undefined,
+        'authenticated_home_socket');
 });
 await Promise.all([
     import(uiPath('sync/domains/server/serverRuntime.ts')),
@@ -88,11 +94,14 @@ await Promise.all([
     import(uiPath('utils/system/runtimeFetch.ts')),
     import(uiPath('sync/domains/state/storage.ts')),
 ]);
-const { createBrowserDaemonControlCommandSender, listBrowserDaemonViewsViaMachineRpc }: {
+const { createBrowserDaemonControlCommandSender, listBrowserDaemonViewsViaMachineRpc, watchBrowserDaemonViewsViaMachineRpc }: {
     createBrowserDaemonControlCommandSender(input: { machineId: string; serverId: string }):
         (command: BrowserCommandV1, onEvents?: (events: readonly BrowserEventV1[]) => void) =>
             Promise<{ ok: true; result: BrowserCommandDispatchResultV1 } | { ok: false; reason: string }>;
     listBrowserDaemonViewsViaMachineRpc(input: { machineId: string; serverId: string; browserSessionId: string }):
+        Promise<{ ok: true; views: readonly BrowserDaemonViewV1[] } | { ok: false; reason: string }>;
+    watchBrowserDaemonViewsViaMachineRpc(input: { machineId: string; serverId: string; accountId: string;
+        browserSessionId: string; knownViewIds: readonly string[]; signal: AbortSignal }):
         Promise<{ ok: true; views: readonly BrowserDaemonViewV1[] } | { ok: false; reason: string }>;
 } = await import(uiPath('sync/domains/browser/control/machineRpc.ts'));
 const { serverScopedRpcSocketPool }: { serverScopedRpcSocketPool: { stopAll(): Promise<void> } } =
@@ -134,6 +143,7 @@ function createRuntime() {
     const execute = createBrowserDaemonRuntimeActionExecutor({ control: routes, featureGate });
     const rpc = new RpcHandlerManager({ scopePrefix: MACHINE_ID, encryptionMode: 'plain', logger: () => {} });
     registerDaemonBrowserControlHandler(rpc, { browserControl: routes });
+    registerDaemonBrowserViewWatchHandler(rpc, createBrowserDaemonViewDiscovery({ broker }));
     return { adapter, rpc, pageCommands, browserCommands, execute, featureGate };
 }
 
@@ -165,11 +175,9 @@ describe('daemon Browser control UI seam', () => {
             runtime.browserCommands.length = 0;
             const controller = new AbortController();
             controller.abort();
-            expect(await runtime.rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH,
+            await expect(runtime.rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH,
                 { machineId: MACHINE_ID, command: { kind: 'focusView', commandId: 'cancelled-focus', ...view } },
-                { verifiedPeerAuthority: 'present_user', signal: controller.signal })).toMatchObject({
-                    result: { status: 'failed', completion: 'known', error: { code: 'adapter_unavailable' } },
-                });
+                { verifiedPeerAuthority: 'present_user', signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
             expect(runtime.browserCommands).toEqual([]);
         } finally { runtime.adapter.dispose(); }
     });
@@ -179,18 +187,21 @@ describe('daemon Browser control UI seam', () => {
         await runtime.featureGate.refresh();
         const machine = createPlainMachineRowFixture({ id: MACHINE_ID, accountId: 'browser-account' });
         const homes = await serveAccountHomes({ homes: [{ key: 'browser', serverUrl: 'https://browser-control.example.test',
-            accountId: 'browser-account' }], route: request => request.path === `/v1/machines/${MACHINE_ID}`
-                ? Response.json({ machine }) : undefined });
+            accountId: 'browser-account' }], route: request => request.path === '/v1/machines/read-batch'
+                ? Response.json(MachineReadBatchResponseV1Schema.parse({ results: [{ machineId: MACHINE_ID, status: 'found', machine }] })) : undefined });
         try {
             const scope = { machineId: MACHINE_ID, serverId: homes.homes.browser.id };
             const send = createBrowserDaemonControlCommandSender(scope);
             const events: BrowserEventV1[] = [];
+            const changed = watchBrowserDaemonViewsViaMachineRpc({ ...scope, accountId: 'browser-account',
+                browserSessionId: BROWSER_SESSION_ID, knownViewIds: [], signal: new AbortController().signal });
             expect(await send({ kind: 'openView', commandId: 'open', browserSessionId: BROWSER_SESSION_ID,
                 viewId: VIEW_ID, platform: 'web', focus: true, target: { kind: 'externalUrl', targetId: 'external',
                     url: 'https://browser.example.test/' } }, incoming => events.push(...incoming)))
                 .toMatchObject({ ok: true, result: { status: 'dispatched', adapterKind: 'chromiumSidecar' } });
             expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ viewId: VIEW_ID,
                 currentUrl: 'https://browser.example.test/' })]));
+            expect(await changed).toMatchObject({ ok: true, views: [{ browserSessionId: BROWSER_SESSION_ID, viewId: VIEW_ID }] });
             expect(await send({ kind: 'navigate', commandId: 'ui_navigate', browserSessionId: BROWSER_SESSION_ID,
                 viewId: VIEW_ID, url: 'https://browser.example.test/next' }))
                 .toMatchObject({ ok: true, result: { commandId: 'ui_navigate', status: 'dispatched' } });
@@ -201,9 +212,9 @@ describe('daemon Browser control UI seam', () => {
                 .toMatchObject({ commandId: 'action_focus', status: 'dispatched' });
             expect(await listBrowserDaemonViewsViaMachineRpc({ ...scope, browserSessionId: BROWSER_SESSION_ID }))
                 .toMatchObject({ ok: true, views: [{ browserSessionId: BROWSER_SESSION_ID, viewId: VIEW_ID,
-                    adapterKind: 'chromiumSidecar', events: [expect.objectContaining({
+                    adapterKind: 'chromiumSidecar', events: expect.arrayContaining([expect.objectContaining({
                         currentUrl: 'https://browser.example.test/next',
-                    })] }] });
+                    })]) }] });
             expect(await send({ kind: 'reload', commandId: 'reload', browserSessionId: BROWSER_SESSION_ID, viewId: VIEW_ID }))
                 .toMatchObject({ ok: true, result: { commandId: 'reload', status: 'dispatched' } });
             expect(runtime.pageCommands).toContain('Page.reload');
@@ -214,6 +225,21 @@ describe('daemon Browser control UI seam', () => {
                 await serverScopedRpcSocketPool.stopAll();
             } finally { await homes.dispose(); runtime.adapter.dispose(); }
         }
+    });
+
+    it('keeps raw-RPC controller commands a human route; agents take control through the Action policy', async () => {
+        const runtime = createRuntime();
+        try {
+            for (const kind of ['takeControl', 'handBack'] as const) {
+                const command = { kind, commandId: `agent-${kind}`, browserSessionId: BROWSER_SESSION_ID, viewId: VIEW_ID };
+                await expect(runtime.rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH, { machineId: MACHINE_ID, command },
+                    { verifiedPeerAuthority: 'account_automation' })).resolves.toMatchObject({
+                        result: { status: 'failed', error: { code: 'permission_denied' } } });
+                const human = await runtime.rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH,
+                    { machineId: MACHINE_ID, command: { ...command, commandId: `human-${kind}` } }, { verifiedPeerAuthority: 'present_user' });
+                expect(human).not.toMatchObject({ result: { error: { code: 'permission_denied' } } });
+            }
+        } finally { runtime.adapter.dispose(); }
     });
 
     it('rejects malformed RPC commands without touching Chromium and reports an unwired runtime', async () => {
@@ -243,8 +269,8 @@ describe('daemon Browser control UI seam', () => {
         activeRpc = rpc;
         const machine = createPlainMachineRowFixture({ id: MACHINE_ID, accountId: 'browser-account' });
         const homes = await serveAccountHomes({ homes: [{ key: 'browser', serverUrl: 'https://browser-control.example.test',
-            accountId: 'browser-account' }], route: request => request.path === `/v1/machines/${MACHINE_ID}`
-                ? Response.json({ machine }) : undefined });
+            accountId: 'browser-account' }], route: request => request.path === '/v1/machines/read-batch'
+                ? Response.json(MachineReadBatchResponseV1Schema.parse({ results: [{ machineId: MACHINE_ID, status: 'found', machine }] })) : undefined });
         try {
             const scope = { machineId: MACHINE_ID, serverId: homes.homes.browser.id };
             expect(await listBrowserDaemonViewsViaMachineRpc({ ...scope, browserSessionId: BROWSER_SESSION_ID }))

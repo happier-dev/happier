@@ -1,11 +1,12 @@
 import {
+  readLocalConversationVoiceSettings,
+  type VoiceSettings,
   voiceSettingsParse,
   writeLocalConversationVoiceSettings,
-  writeLocalDirectVoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
-import {
-  resolveLocalVoiceAdapterSettings,
-} from '@/voice/local/localVoiceSettings';
+import { resolveVoiceDictationSttSource } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import {
   resolveVoiceSttCapturePlan,
   type VoiceSttCapturePlan,
@@ -16,38 +17,43 @@ import {
  * capture and recorded-audio STT owners. This does not mutate account settings
  * or make Dictation a second speech runtime.
  */
-export function createVoiceDictationRuntimeSettingsSnapshot(settings: any): any {
+const registry = createDefaultVoiceProviderRegistry();
+
+type DictationSettingsInput = Readonly<{ voice?: unknown }>;
+
+export function projectVoiceDictationRuntimeSettings<T extends DictationSettingsInput>(
+  settings: T,
+  providerRegistry: VoiceProviderRegistry = registry,
+) {
   const voice = voiceSettingsParse(settings?.voice);
   const dictation = voice.dictation;
-  const local = resolveLocalVoiceAdapterSettings({ voice });
-  const selectedStt = dictation.sttBinding === 'same_as_local'
-    ? local.config.stt
+  const source = resolveVoiceDictationSttSource(voice, providerRegistry);
+  if (source === 'hosted') return { source, settings: { ...settings, voice } };
+  const local = readLocalConversationVoiceSettings(voice);
+  const selectedStt = source === 'local'
+    ? local.stt
     : dictation.stt;
   const runtimeConfig = {
-    ...local.config,
+    ...local,
     stt: selectedStt,
   };
-  const runtimeVoice = local.adapterId === 'local_direct'
-    ? writeLocalDirectVoiceSettings(
-        { ...voice, providerId: 'local_direct' },
-        runtimeConfig,
-      )
-    : writeLocalConversationVoiceSettings(
-        { ...voice, providerId: 'local_conversation' },
-        runtimeConfig,
-      );
-
+  const runtimeVoice = writeLocalConversationVoiceSettings({ ...voice, providerId: 'local_conversation' }, runtimeConfig);
   return {
-    ...(settings && typeof settings === 'object' ? settings : {}),
-    voice: runtimeVoice,
+    source,
+    settings: { ...settings, voice: runtimeVoice },
   };
 }
 
-export function resolveVoiceDictationSttCapturePlan(settings: any): Readonly<{
-  plan: VoiceSttCapturePlan;
-  runtimeSettings: any;
+export function createVoiceDictationRuntimeSettingsSnapshot<T extends DictationSettingsInput>(settings: T) {
+  return projectVoiceDictationRuntimeSettings(settings).settings;
+}
+
+export function resolveVoiceDictationSttCapturePlan<T extends DictationSettingsInput>(settings: T): Readonly<{
+  plan: VoiceSttCapturePlan | { provider: 'hosted'; localNeuralExecution?: never };
+  runtimeSettings: T & { voice: VoiceSettings };
 }> {
-  const runtimeSettings = createVoiceDictationRuntimeSettingsSnapshot(settings);
+  const { source, settings: runtimeSettings } = projectVoiceDictationRuntimeSettings(settings);
+  if (source === 'hosted') return { plan: { provider: 'hosted' }, runtimeSettings };
   const plan = resolveVoiceSttCapturePlan(runtimeSettings);
   return {
     // Dictation is one bounded utterance. Daemon local-neural execution uses

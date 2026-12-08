@@ -1,4 +1,4 @@
-import { MachineGuardPolicyV1Schema } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
+import { MACHINE_GUARD_KEEP_AWAKE_MODES_V1, MachineGuardPolicyV1Schema } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
 import type { MachineGuardViewV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 
 /**
@@ -15,7 +15,7 @@ export function createMachineGuardViewFixture(overrides: Partial<MachineGuardVie
             capabilities: {
                 memoryPressure: { status: 'available' },
                 ceiling: { status: 'unavailable', reason: 'not_linux' },
-                keepAwake: { modes: ['off', 'on', 'on_power'] },
+                keepAwake: { modes: [...MACHINE_GUARD_KEEP_AWAKE_MODES_V1] },
             },
             keepAwakeHolding: false,
         },

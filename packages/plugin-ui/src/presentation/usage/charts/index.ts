@@ -1,11 +1,11 @@
-export { type UsageChartAgent, type UsageChartPaint, type UsageChartValuesLabels } from './chartKit.js';
+export { UsageChartValues, type UsageChartAgent, type UsageChartPaint, type UsageChartValuesLabels, type UsageChartValuesTable } from './chartKit.js';
 export type { UsageCalendarArtModel, UsageNinetyPlanetsModel, UsageStreakThreadModel, UsageDaysOnSurfaceModel,
   UsageRingedStreaksModel, UsageAroundPeriodModel, UsageWeeksSkylineModel, UsageMoonsModel, UsageMachinesModel,
   UsageProjectsModel, UsageAtmosphereModel, UsageGalaxyModel } from './publicUsageChartModels.js';
 export type { UsagePlanetSlot, UsagePlanetSpec } from './usagePlanetSlot.js';
 export { UsageDailyChart, type UsageDailyChartProps } from './UsageDailyChart.js';
 export { UsageRhythmChart, USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX, USAGE_RHYTHM_SIDE_BY_SIDE_MIN_WIDTH_PX, type UsageRhythmChartProps } from './UsageRhythmChart.js';
-export { UsagePeriodSummaryBody, UsageFootprintBody, UsageSourceCoverageBody,
+export { USAGE_SUMMARY_STAT_BASIS_PX, UsagePeriodSummaryBody, UsageFootprintBody, UsageSourceCoverageBody,
   type UsageSummaryMetric, type UsagePeriodSummaryBodyProps, type UsageFootprintLabels, type UsageFootprintBodyProps,
   type UsageSourceCoverageRow, type UsageSourceCoverageBodyProps } from './UsageSummaryPanels.js';
 export { UsageBreakdownsBody, type UsageBreakdownBlock, type UsageBreakdownsModel } from './UsageBreakdownsBody.js';

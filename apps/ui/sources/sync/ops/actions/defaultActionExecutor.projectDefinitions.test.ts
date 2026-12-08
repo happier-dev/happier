@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectManifestUpdateInputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { readProjectManifestDocument } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
+import { readProjectManifestDocument, ProjectManifestFileSnapshotSchema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { createPlainMachineRowFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -21,7 +23,7 @@ const { createProjectManifestEditorModel } = await import('@/components/projects
 
 const initialBytes = '{ "version": 1, "future": {"keep":true} }\n';
 const present = (bytes: string, hash: string) => ({ basis: { kind: 'present' as const, hash }, document: readProjectManifestDocument(bytes) });
-const detection = { entries: [], environments: [], devcontainers: [], coverage: 'complete' as const, diagnostics: [] };
+const detection = { entries: [], toolchains: [], devcontainers: [], coverage: 'complete' as const, diagnostics: [] };
 let workspace = { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/project' };
 let workspaceSequence = 0;
 let inspectionReply: unknown;
@@ -67,15 +69,78 @@ describe('Project definition Actions through the UI executor', () => {
         expect(rpc.machine).not.toHaveBeenCalled();
     });
 
+    it('opens the Account setup decision through the native UI port and keeps its checkout association', async () => {
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1 }
+            = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const home = 'srv_project_home';
+        const address = { ...workspace, serverId: home };
+        const key = { kind: 'project-organization' as const, serverId: home, projectKey: workspace.workspaceId };
+        const persisted = createPlainProjectAccountRowListFixture({
+            workspaceRefs: [{ id: workspace.workspaceId, serverId: home, machineId: workspace.machineId,
+                rootPath: workspace.rootPath, createdAtMs: 1 }],
+            organizations: [{ key, revision: 0, value: {} }],
+        });
+        harness.answer(workspace.serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: persisted });
+        harness.answer(workspace.serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, {
+            select: (body) => {
+                const { key } = ProjectAccountRowReadRequestV1Schema.parse(body);
+                const row = persisted.rows.find(row => buildProjectAccountRowPhysicalKeyV1(row.key) === buildProjectAccountRowPhysicalKeyV1(key));
+                return { body: row ? { status: 'present', row } : { status: 'absent' } };
+            },
+        });
+        harness.answer(workspace.serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'projects.setup.set': ['ui'] } },
+        } } } });
+        const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+        const input = { projectRef: { serverId: home, projectKey: workspace.workspaceId }, workspace: address,
+            expectedRevision: 0, intent: { kind: 'personal', setupOverrides: null } };
+        const context = { surface: 'ui' as const, authority: 'present_user' as const,
+            serverId: workspace.serverId, expectedAccountId: 'alice' };
+        expect(await execute('projects.setup.set', input, context)).toMatchObject({ ok: true,
+            result: { ok: true, revision: 0, row: {} } });
+        expect(await execute('projects.setup.set', { ...input,
+            projectRef: { ...input.projectRef, projectKey: 'another-project' } }, context))
+            .toMatchObject({ ok: true, result: { ok: false, errorCode: 'project_workspace_association_mismatch' } });
+        expect(harness.requestsFor(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`)).toEqual([]);
+        expect(harness.requestsFor(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`).map(request => request.input)).toMatchObject([
+            { key: { kind: 'workspace-ref', serverId: home, id: workspace.workspaceId } },
+            { key },
+            { key: { kind: 'workspace-ref', serverId: home, id: workspace.workspaceId } },
+        ]);
+        expect(rpc.machine).not.toHaveBeenCalled();
+
+        const sourceId = 'shared-source';
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const contentRevision = { headerVersion: 1, bodyVersion: 1 };
+        harness.answer(workspace.serverId, `/v1/projects/sources/${sourceId}`, { body: {
+            ok: true, canManage: false, source: { id: sourceId, name: 'Shared setup', revision: 1, createdByAccountId: 'author',
+                audience: [], attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId }, contentRevision }] },
+        } });
+        const path = `/v1/artifacts/${artifactId}`;
+        harness.answer(workspace.serverId, path, { status: 404, body: { error: 'not_found' } });
+        harness.answer(workspace.serverId, `${path}?projectSourceId=${sourceId}`, { body: {
+            id: artifactId, ownerAccountId: 'author', access: 'view', encryptionMode: 'plain', publicAudience: 'none',
+            header: encodePlainArtifactStoredContent({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1 }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1, manifest: { version: 1 } }) }),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ...contentRevision, seq: 1, createdAt: 1, updatedAt: 1,
+        } });
+        // A stale approved selection returns the setup owner's typed change, even when the
+        // member can only read its protected publication through the exact Source parent.
+        expect(await execute('projects.setup.set', { ...input, intent: { kind: 'accept', sourceId,
+            expectedSelection: { sourceId, contentRevision, digest: 'b'.repeat(64) },
+        } }, context)).toMatchObject({ ok: true, result: { ok: false, errorCode: 'project_setup_effect_changed' } });
+    });
+
     it('inspects, imports qualified references and saves exact draft bytes in the addressed Home without a Session', async () => {
         const signal = new AbortController().signal;
         const definition = present(initialBytes, 'a'.repeat(64));
         inspectionReply = { definition, detection, importCandidates: [] };
         const client = createProjectManifestActionClient({ workspace, expectedAccountId: 'alice', signal, execute: createFrontDoorActionExecute(createDefaultActionExecutor()) });
-        const inspected = await client.inspect();
-        const model = createProjectManifestEditorModel({ workspace, expectedAccountId: 'alice', definition: inspected.definition, actions: client });
+        const inspected = await client.inspect({ kind: 'editor' });
+        const model = createProjectManifestEditorModel({ workspace, expectedAccountId: 'alice', definition: ProjectManifestFileSnapshotSchema.parse(inspected.definition), actions: client });
         model.importNative({ usage: 'script', name: 'build', source: { kind: 'pluginNative', adapter: { pluginId: 'example.pixi', localId: 'tasks' }, file: 'pixi.toml', target: 'build' } });
-        model.importEnvironment({ kind: 'pluginToolchain', adapter: { pluginId: 'example.pixi', localId: 'environment' }, configPath: 'pixi.toml' });
+        model.importToolchain({ kind: 'pluginToolchain', adapter: { pluginId: 'example.pixi', localId: 'toolchain' }, configPath: 'pixi.toml' });
         const bytes = model.getSnapshot().draft.bytes;
         const document = readProjectManifestDocument(bytes);
         if (document.status !== 'valid') throw new Error('Expected valid imported document');
@@ -89,7 +154,7 @@ describe('Project definition Actions through the UI executor', () => {
         ]);
         expect(ProjectManifestUpdateInputSchema.parse(rpc.machine.mock.calls[0][0].payload).bytes).toBe(bytes);
         expect(ExternalActionRequestEnvelopeV1Schema.parse(harness.requestsFor('/v1/actions/projects.inspect')[0].input).input)
-            .toEqual({ workspace: { ...workspace, serverId: 'srv_project_home' } });
+            .toEqual({ workspace: { ...workspace, serverId: 'srv_project_home' }, read: { kind: 'editor' } });
     });
 
     it('rejects extra mutation authority fields before transport and retains real conflict and refusal outcomes', async () => {
@@ -118,8 +183,8 @@ describe('Project definition Actions through the UI executor', () => {
         const client = createProjectManifestActionClient({ workspace, expectedAccountId: 'alice', execute: createFrontDoorActionExecute(createDefaultActionExecutor()) });
         const definition = present(initialBytes, 'a'.repeat(64));
         inspectionReply = { definition, detection, importCandidates: [] };
-        const inspected = await client.inspect();
-        const model = createProjectManifestEditorModel({ workspace, expectedAccountId: 'alice', definition: inspected.definition, actions: client });
+        const inspected = await client.inspect({ kind: 'editor' });
+        const model = createProjectManifestEditorModel({ workspace, expectedAccountId: 'alice', definition: ProjectManifestFileSnapshotSchema.parse(inspected.definition), actions: client });
         model.setRaw('{"version":1,"future":"Alice draft"}');
         await harness.switchAccount(workspace.serverId, 'bob');
         expect(await model.save()).toBeNull();

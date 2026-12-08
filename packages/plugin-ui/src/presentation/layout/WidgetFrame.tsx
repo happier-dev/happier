@@ -1,4 +1,4 @@
-import { isValidElement, useCallback, useState, type ReactNode } from 'react';
+import { createContext, useContext, isValidElement, useCallback, useState, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Path, Svg } from 'react-native-svg';
 
@@ -26,7 +26,7 @@ import {
 } from '../collection/DisclosureChevron.js';
 import { HAPPIER_PAGE_METRICS } from './pageMetrics.js';
 import { HappierBodyEdgeContext } from './columnEdge.js';
-import { resolveHappierPageTextStyle } from './pageText.js';
+import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle } from './pageText.js';
 import { HappierMaterialSurface, type HappierMaterialSurfaceRender } from './Surface.js';
 import type { HappierSurfaceGradient } from './material.js';
 
@@ -53,23 +53,63 @@ export const HAPPIER_WIDGET_FRAME_METRICS = Object.freeze({
    * From a card's edge to its mark, title, body and footer text, in every placement: a step of the
    * spacing rhythm (DESIGN.md → "Spacing runs on one rhythm"; lab `ui-refine` R2).
    */
-  cardInsetPx: 12,
+  cardInsetPx: HAPPIER_PAGE_METRICS.cardPaddingPx,
   /** A plain widget sits on the page: its text keeps only an optical inset from the column's edge. */
   plainInsetPx: 2,
   /** One header height in every placement; the menu inside it keeps its own touch target. */
   headerMinHeightPx: 40,
+  /**
+   * A plain widget's header is a section label over its rows (lab crows B): the height of the control its ⋯ menu
+   * is, so the label and the menu share one line without the card header's room.
+   */
+  plainHeaderMinHeightPx: HAPPIER_PAGE_METRICS.controlHeightPx,
+  /** A card's identity line: its mark, title and controls stand in one row of this height. */
+  identityRowPx: 32,
   /** Between the header's mark, title block, meta and controls. */
   headerGapPx: 8,
+  /** Between a bound source's glyph and its text. */
+  sourceGlyphGapPx: 4,
+  /** Above and below a plain header whose source stands under its title. */
+  plainStackedHeaderPaddingPx: 8,
+  /** A plain footer rides up into the body's bottom inset by this much, and keeps it below. */
+  plainFooterOverlapPx: 6,
+  /** An item card (lab store `y:card`): below its identity row, to its title. */
+  cardTitleGapPx: 12,
+  /** A card: from its title to its description beneath. */
+  cardDescriptionGapPx: 2,
+  /** A card under a preview band: from its title to the `where` line beneath. */
+  previewPlaceGapPx: 1,
+  /** A card: above its one quiet facts line, which stands at the card's foot. */
+  cardFactsGapPx: 12,
   /** The menu's own hit area supplies the card's right inset. */
   headerTrailingInsetPx: 6,
   /** Below the body, above the footer or the frame's edge. */
   bodyBottomInsetPx: 12,
   plainBodyBottomInsetPx: 14,
-  /** The one footer row ("Open Channels ›"). */
-  footerMinHeightPx: 38,
+  /** A plain widget's page-level navigation line. Card facts size naturally. */
   plainFooterMinHeightPx: 30,
   /** Below this measured width the source leaves the header, before the title starts to truncate. */
   sourceHiddenBelowPx: 300,
+  /** A row card (lab c7/c8): above and below its identity, tighter than a card that holds a body. */
+  rowInsetYPx: 10,
+  /** Below this measured width a row card gives its title the line and moves wide controls beneath it. */
+  rowControlsBelowPx: 360,
+  /** Controls past this share of a narrow row card's width move beneath its title; a lone ⋯ or arrow stays. */
+  rowControlsBelowShare: 0.25,
+  /** How many lines a row card's title may take once it has the line to itself. */
+  rowTitleLines: 2,
+} as const);
+
+/**
+ * A card group draws its children plain inside its one card. Each child's text stands one card inset in from the
+ * group's edge, from the left and from the top alike (owner 2026-11-11: header top = left): the cell adds what
+ * the plain frame's own inset leaves on the left, and above the title what the plain header's line does not
+ * already give it (a plain header centres its title in the control-height line).
+ */
+export const HAPPIER_WIDGET_GROUP_CARD_CELL_INSETS = Object.freeze({
+  horizontalPx: HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx - HAPPIER_WIDGET_FRAME_METRICS.plainInsetPx,
+  topPx: Math.max(0, HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx
+    - (HAPPIER_WIDGET_FRAME_METRICS.plainHeaderMinHeightPx - Number(HAPPIER_PAGE_TEXT.meta.lineHeight)) / 2),
 } as const);
 
 /** The caret's box (lab `.wf-cv`): 24pt, extended by the slop to a comfortable target without crowding the mark. */
@@ -83,9 +123,11 @@ const DISCLOSURE_BOX_STYLE = Object.freeze({
   marginLeft: -4,
   marginRight: -3,
 } as const);
-const DISCLOSURE_HIT_SLOP = 8;
 /** Only an unthemed, unhosted frame (a bare test mount) falls back to a neutral mid-grey caret. */
 const DISCLOSURE_FALLBACK_INK = 'rgb(128, 128, 128)';
+
+/** Out of the header's flow (no room, no gap), centred on the header's line at its end. */
+const ACCESSORY_OVERLAY_STYLE = { position: 'absolute', right: 0, top: 0, bottom: 0, justifyContent: 'center' } as const;
 
 /** The frame's one narrowing rule: the source line leaves before the title truncates. */
 export function isHappierWidgetFrameSourceShown(
@@ -183,19 +225,40 @@ export function resolveHappierWidgetFrameInsetPx(
     : HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx;
 }
 
+const WidgetHeadingLevel = createContext<2 | 3>(2);
+
 export type HappierWidgetFrameTextRole = 'title' | 'source';
 
 export type HappierWidgetFrameTextRender = (
   input: Readonly<{
+    headingLevel?: 2 | 3;
     role: HappierWidgetFrameTextRole;
     text: string;
     testID: string;
+    /** How many lines the text may take; one when absent. */
+    numberOfLines?: number;
+    /** A plain frame's title is its section label (quiet, small); a card's is its heading. */
+    frameStyle?: HappierWidgetFrameStyle;
   }>,
 ) => ReactNode;
+
+/**
+ * What a card frames. `widget` (the default) is a glance on Home, a Board or the Companion: its mark, title,
+ * source, meta and controls share one identity line (atmosphere lab, berthd). `item` is one item of a
+ * Collection drawn as a card (a catalog entry, a Board column's card; lab store `y:card`): its mark and controls
+ * stand on an identity row, its full-width title and description beneath. `previewItem` is an item under a preview
+ * band (lab artifacts A1): the band already says what it is, so its mark steps down beside its title, with no row of
+ * its own. `row` is one thing a story or list names (a Session, a linked pull request; lab c7/c8): its mark, its title
+ * with the source beneath, its state and control at the end, at a row's height. A narrow row keeps its title whole:
+ * controls too wide to share the line move beneath it.
+ */
+export type HappierWidgetFrameAnatomy = 'widget' | 'item' | 'previewItem' | 'row';
 
 export type HappierWidgetFrameProps = Readonly<{
   frameStyle: HappierWidgetFrameStyle;
   placement: HappierWidgetFramePlacement;
+  /** A card's anatomy; plain frames are always one line. */
+  anatomy?: HappierWidgetFrameAnatomy;
   /** The adapter's resolved card surface (background, radius, hairline edge, elevation). */
   cardStyle?: HappierStyleProp;
   gradient?: HappierSurfaceGradient | null;
@@ -215,14 +278,35 @@ export type HappierWidgetFrameProps = Readonly<{
   source?: ReactNode | HappierWidgetFrameSourceDescriptor;
   /** The host's icon pack for a bound source's glyph; without it the frame draws its own. */
   renderSourceGlyph?: (binding: HappierWidgetFrameSourceBinding) => ReactNode;
-  /** `below` on phones: the source sits under the title instead of competing with it. */
-  sourcePlacement?: 'inline' | 'below';
+  /**
+   * `below` on phones: the source sits under the title instead of competing with it. `fit`: beside the title while
+   * both fit on the line, and wrapped whole under it when they do not (a phone's short caption, lab d2top-P).
+   */
+  sourcePlacement?: 'inline' | 'below' | 'fit';
+  /**
+   * The widget declares that its body names its source once it reads ("Last 7 days"). Under the title (`below`, and
+   * `fit`, where a phone's caption wraps under it), the frame holds that line from the first paint, so the header
+   * keeps its height when the name arrives.
+   */
+  sourceHeld?: boolean;
   /** Freshness ("as of 10:42") or a count, only when the source knows it. */
   meta?: ReactNode;
   /** The meta's short form for a narrow frame (an activity word becomes its spinner), drawn instead of crowding the title. */
   compactMeta?: ReactNode;
   /** The widget's own controls at the end of the header: its ⋯ menu, a move handle. */
   accessory?: ReactNode;
+  /**
+   * `overlay`: the controls stand over the header's end and take no room in it, so the meta ends on the content
+   * edge. For controls a host shows only while the widget is hovered or focused; the host moves the meta aside
+   * while they show. `inline` (default): they share the header line beside the meta.
+   */
+  accessoryPlacement?: 'inline' | 'overlay';
+  /** Quiet facts supplied by the domain, without a footer band or divider. */
+  facts?: ReactNode;
+  /** Independent card-open target beneath content and native controls. */
+  onOpen?: () => void;
+  /** An existing host target carrying its own ref, keyboard and drag semantics. */
+  openTarget?: ReactNode;
   /** Viewer-local controlled collapse, independent from header/body actions. */
   disclosure?: HappierControlledDisclosure;
   /** The host's existing disclosure driver; unhosted frames reveal immediately. */
@@ -254,27 +338,33 @@ export type HappierWidgetFrameProps = Readonly<{
 
 function DefaultFrameText(
   props: Readonly<{
+    headingLevel?: 2 | 3;
     role: HappierWidgetFrameTextRole;
     text: string;
     testID: string;
+    numberOfLines?: number;
+    frameStyle?: HappierWidgetFrameStyle;
   }>,
 ) {
   const theme = useOptionalHappierUiTheme();
   const typography = useOptionalHappierUiTypography();
   const title = props.role === 'title';
+  // A plain frame's title is a section label: the quiet meta step, like the source beside it.
+  const label = title && props.frameStyle === 'plain';
   const color = theme
-    ? title
+    ? title && !label
       ? theme.colors.text
       : theme.colors.secondaryText
     : undefined;
   return (
     <HappierText
       testID={props.testID}
-      numberOfLines={1}
+      numberOfLines={props.numberOfLines ?? 1}
       accessibilityRole={title ? 'header' : undefined}
+      aria-level={title ? props.headingLevel ?? 2 : undefined}
       style={[
         resolveHappierPageTextStyle(
-          title ? 'sectionTitle' : 'meta',
+          title && !label ? 'sectionTitle' : 'meta',
           typography,
         ),
         color === undefined ? null : { color },
@@ -286,7 +376,7 @@ function DefaultFrameText(
 }
 
 const renderDefaultFrameText: HappierWidgetFrameTextRender = (input) => (
-  <DefaultFrameText role={input.role} text={input.text} testID={input.testID} />
+  <DefaultFrameText headingLevel={input.headingLevel} role={input.role} text={input.text} testID={input.testID} {...(input.numberOfLines === undefined ? {} : { numberOfLines: input.numberOfLines })} {...(input.frameStyle ? { frameStyle: input.frameStyle } : {})} />
 );
 
 function isEmptySlot(slot: ReactNode): boolean {
@@ -298,10 +388,12 @@ function renderSlot(
   role: HappierWidgetFrameTextRole,
   testID: string,
   renderText: HappierWidgetFrameTextRender,
+  numberOfLines?: number,
+  frameStyle?: HappierWidgetFrameStyle,
 ): ReactNode {
   if (isEmptySlot(slot)) return null;
   if (typeof slot === 'string' || typeof slot === 'number')
-    return renderText({ role, text: String(slot), testID });
+    return renderText({ role, text: String(slot), testID, ...(numberOfLines === undefined ? {} : { numberOfLines }), ...(frameStyle ? { frameStyle } : {}) });
   return slot;
 }
 
@@ -320,6 +412,11 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
     const next = event.nativeEvent.layout.width;
     setWidthPx((current) => (current === next ? current : next));
   }, []);
+  const [controlsWidthPx, setControlsWidthPx] = useState<number | null>(null);
+  const onControlsLayout = useCallback((event: HappierLayoutChangeEvent) => {
+    const next = event.nativeEvent.layout.width;
+    setControlsWidthPx((current) => (current === next ? current : next));
+  }, []);
   const testID = props.testID ?? 'widget-frame';
   const environmentTheme = useOptionalHappierUiTheme();
   const disclosureExpanded = props.disclosure?.collapsed !== true;
@@ -331,26 +428,50 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   };
   const plain = props.frameStyle === 'plain';
   const inset = resolveHappierWidgetFrameInsetPx(props.frameStyle);
-  const renderText = props.renderText ?? renderDefaultFrameText;
-  const below = props.sourcePlacement === 'below';
+  const headingLevel = useContext(WidgetHeadingLevel);
+  const textRenderer = props.renderText ?? renderDefaultFrameText;
+  const renderText: HappierWidgetFrameTextRender = input => textRenderer({ ...input, headingLevel });
+  const previewItem = !plain && props.anatomy === 'previewItem';
+  const item = previewItem || (!plain && props.anatomy === 'item');
+  const row = !plain && props.anatomy === 'row';
+  // A row's controls are measured apart from the header's line, so moving them beneath never changes the answer.
+  const controlsBelow = row && widthPx !== null && controlsWidthPx !== null
+    && widthPx < HAPPIER_WIDGET_FRAME_METRICS.rowControlsBelowPx
+    && controlsWidthPx > widthPx * HAPPIER_WIDGET_FRAME_METRICS.rowControlsBelowShare;
+  // An item card stacks its description under its title; a widget's source stands beside the title (under it
+  // on a phone, when asked), so a glance keeps one identity line.
+  const below = item || row || props.sourcePlacement === 'below';
+  const fit = !below && props.sourcePlacement === 'fit';
+  // The header width has three readers: a row's controls, a fitting caption and an inline source or compact meta.
+  // A caption below a non-row anatomy draws its full source and meta, so it measures nothing.
+  const readsWidth = row || !below;
+  // Fitting, a source laid out beneath the title (it would share a narrow column with the controls) moves under the
+  // whole header, on its full width (cut 81 P3); a wider frame tries the title's line again.
+  const sourceKey = isHappierWidgetFrameSourceDescriptor(props.source) ? props.source.text : props.source;
+  const [fitWrapped, setFitWrapped] = useState<Readonly<{ source: unknown; widthPx: number }> | null>(null);
+  const fitBelow = fit && fitWrapped !== null && fitWrapped.source === sourceKey && (widthPx ?? 0) <= fitWrapped.widthPx;
+  const onFitSourceLayout = (event: HappierLayoutChangeEvent) => {
+    if (event.nativeEvent.layout.y > 0 && widthPx !== null) setFitWrapped({ source: sourceKey, widthPx });
+  };
+  const sourceWrappedBelow = (below && !item && !row) || fitBelow;
   // Stacked under the title, the source never competes for the title's width.
   let source: ReactNode;
   if (isHappierWidgetFrameSourceDescriptor(props.source)) {
     const bound = props.source;
-    const text = below ? bound.text : resolveHappierWidgetFrameSourceText({ widthPx, source: bound });
+    const text = below || fit ? bound.text : resolveHappierWidgetFrameSourceText({ widthPx, source: bound });
     source = text === null ? null : (
       <View
         testID={`${testID}.source`}
         accessible
         accessibilityLabel={bound.accessibilityLabel ?? bound.text}
         aria-label={bound.accessibilityLabel ?? bound.text}
-        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_WIDGET_FRAME_METRICS.sourceGlyphGapPx, minWidth: 0 }}
       >
         {props.renderSourceGlyph
           ? props.renderSourceGlyph(bound.binding)
           : <DefaultSourceGlyph binding={bound.binding} color={environmentTheme?.colors.secondaryText ?? DISCLOSURE_FALLBACK_INK} testID={`${testID}.source.glyph`} />}
         <View style={{ flexShrink: 1, minWidth: 0 }}>
-          {renderText({ role: 'source', text, testID: `${testID}.source.text` })}
+          {renderText({ role: 'source', text, testID: `${testID}.source.text`, ...(sourceWrappedBelow || fit ? { numberOfLines: 2 } : {}) })}
         </View>
       </View>
     );
@@ -360,9 +481,18 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
     const repeatsTitle = typeof props.source === 'string' && typeof props.title === 'string'
       && props.source.trim() === props.title.trim();
     const plain: ReactNode = repeatsTitle ? null
-      : below ? props.source : resolveHappierWidgetFrameSource({ widthPx, source: props.source });
-    source = renderSlot(plain, 'source', `${testID}.source`, renderText);
+      : below || fit ? props.source : resolveHappierWidgetFrameSource({ widthPx, source: props.source });
+    source = renderSlot(plain, 'source', `${testID}.source`, renderText, sourceWrappedBelow || fit ? 2 : undefined);
   }
+  // Fitting, the held line stands where a wrapped caption lands: under the whole header.
+  const heldBelow = (below || fit) && props.sourceHeld === true && isEmptySlot(source);
+  if (heldBelow)
+    source = (
+      <View testID={`${testID}.source.held`} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden>
+        {renderText({ role: 'source', text: '\u00a0', testID: `${testID}.source.heldText` })}
+      </View>
+    );
+  const sourceBelowHeader = sourceWrappedBelow || (fit && heldBelow);
   const meta = below ? props.meta
     : resolveHappierWidgetFrameMeta({ widthPx, meta: props.meta, ...(props.compactMeta === undefined ? {} : { compactMeta: props.compactMeta }) });
   const hairline =
@@ -381,11 +511,27 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
     !props.meta &&
     !props.accessory &&
     !props.disclosure;
+  const compact = !plain && isEmptySlot(source) && isEmptySlot(props.children)
+    && isEmptySlot(props.facts) && isEmptySlot(props.footer) && isEmptySlot(props.accessory) && isEmptySlot(meta);
+  // An item card stacks its title under an identity row (mark top-left, right slot top-right). A widget card, or
+  // an item with no mark, keeps one line: its title beside the mark and the right slot at its end.
+  const stacked = item && !previewItem && !compact && Boolean(props.mark || props.leading || props.disclosure);
+  const identityRowPx = HAPPIER_WIDGET_FRAME_METRICS.identityRowPx;
+  // A card's one-line header stands its title on the card's inset, as far down as in (owner 2026-11-11): the mark
+  // and the controls keep their identity-row boxes but centre on the title's first line instead of growing it.
+  const onTitleLine = !plain && !stacked && !previewItem && !row;
+  const titleLineSlack = Math.max(0, (identityRowPx - Number(HAPPIER_PAGE_TEXT.sectionTitle.lineHeight)) / 2);
+  const plainStackedPadding = plain && below ? HAPPIER_WIDGET_FRAME_METRICS.plainStackedHeaderPaddingPx : 0;
+  // With no disclosure, leading slot or mark there is no identity to draw: its empty slot must not add the
+  // header gap, so the title keeps the frame's own inset (plain: the page column's edge).
+  // A plain header is a section label: it draws no mark (the label names the widget), only its controls.
+  const mark = plain ? null : props.mark;
+  const unmarked = !mark && !props.leading && !props.disclosure;
 
   return (
     <HappierMaterialSurface materialRole={plain ? undefined : 'card'} gradient={plain ? null : props.gradient} renderMaterialSurface={props.renderMaterialSurface}
       testID={testID}
-      onLayout={onLayout}
+      {...(readsWidth ? { onLayout } : {})}
       accessibilityLabel={props.accessibilityLabel}
       style={[
         { minWidth: 0, position: 'relative' },
@@ -399,32 +545,53 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
         props.fill ? { flexGrow: 1 } : null,
       ]}
     >
+      {props.openTarget || props.onOpen ? <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+        {props.openTarget ?? (props.onOpen ? <HappierPressable testID={`${testID}:open`} accessibilityLabel={props.accessibilityLabel ?? (typeof props.title === 'string' ? props.title : undefined)}
+          accessibilityRole="button" onPress={props.onOpen} style={StyleSheet.absoluteFill} /> : null)}
+      </View> : null}
       <HappierDisclosure
         expanded={props.disclosure?.collapsed !== true}
         onExpandedChange={(expanded) =>
           props.disclosure?.onCollapsedChange(!expanded)
         }
         keepMounted
-        style={{ flexGrow: 1, minWidth: 0 }}
-        bodyStyle={{ flexGrow: 1, minWidth: 0 }}
+        style={{ flexGrow: 1, minWidth: 0, pointerEvents: 'box-none' }}
+        // The disclosure's body wrappers are boxes, not targets: a press on the frame's empty room reaches the
+        // open target beneath (its own, or a Collection card's), while the body's own content keeps its hits.
+        bodyStyle={{ flexGrow: 1, minWidth: 0, pointerEvents: 'box-none' }}
         showDivider={false}
         reducedMotion={props.reducedMotion ?? true}
         motion={props.disclosureMotion ?? HAPPIER_INSTANT_DISCLOSURE_MOTION}
         header={
           headerless ? null : <View
+            pointerEvents="box-none"
             testID={`${testID}.header`}
             style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx,
-              minHeight: HAPPIER_WIDGET_FRAME_METRICS.headerMinHeightPx,
+              flexDirection: stacked ? 'column-reverse' : 'row',
+              ...(controlsBelow || sourceBelowHeader ? { flexWrap: 'wrap' } as const : {}),
+              ...(sourceBelowHeader ? { rowGap: 1 } : {}),
+              alignItems: stacked ? 'stretch' : previewItem || controlsBelow || onTitleLine ? 'flex-start' : 'center',
+              gap: stacked ? HAPPIER_WIDGET_FRAME_METRICS.cardTitleGapPx : HAPPIER_WIDGET_FRAME_METRICS.headerGapPx,
+              minHeight: plain ? HAPPIER_WIDGET_FRAME_METRICS.plainHeaderMinHeightPx : HAPPIER_WIDGET_FRAME_METRICS.headerMinHeightPx,
               paddingLeft: inset,
-              paddingRight: plain
-                ? 0
-                : HAPPIER_WIDGET_FRAME_METRICS.headerTrailingInsetPx,
-              paddingVertical: below ? 8 : 0,
+              paddingRight: plain ? 0 : inset,
+              paddingTop: plain ? plainStackedPadding : row ? HAPPIER_WIDGET_FRAME_METRICS.rowInsetYPx : inset,
+              // A card's facts line keeps its own gap above it; the card's inset closes the card below. Under a
+              // preview band the title block and its foot are one identity: the header's own small gap parts them.
+              paddingBottom: plain ? plainStackedPadding
+                : !isEmptySlot(props.facts) && isEmptySlot(props.children)
+                  ? (previewItem ? HAPPIER_WIDGET_FRAME_METRICS.headerGapPx : HAPPIER_WIDGET_FRAME_METRICS.cardFactsGapPx)
+                : row ? HAPPIER_WIDGET_FRAME_METRICS.rowInsetYPx : inset,
             }}
           >
+            {/* The identity and trailing controls keep one parent in both layouts. An item card's identity row
+                sits above its full-width title; a widget card and plain keep the same slots on one line. */}
+            {/* Omit absent slots: retaining empty display:none nodes can violate Yoga child ownership on native. */}
+            {unmarked ? null : <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center',
+              ...(stacked ? { position: 'absolute', left: inset, top: inset, minHeight: identityRowPx } as const : {}),
+              ...(onTitleLine ? { minHeight: identityRowPx, marginVertical: -titleLineSlack,
+                ...(compact && (props.mark || props.leading || props.disclosure) ? { marginRight: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx } : {}) } : {}),
+              flexShrink: 0, gap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx }}>
             {props.disclosure ? (
               <HappierPressable
                 testID={`${testID}.disclosure`}
@@ -439,7 +606,6 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                     ? props.disclosure.expandLabel
                     : props.disclosure.collapseLabel
                 }
-                hitSlop={DISCLOSURE_HIT_SLOP}
                 style={(state) => [
                   DISCLOSURE_BOX_STYLE,
                   happierFocusRingStyle({
@@ -462,32 +628,40 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
               </HappierPressable>
             ) : null}
             {props.leading ?? null}
-            {props.mark ? (
-              <View
+            {mark ? (
+              <View pointerEvents="none"
                 style={{ alignItems: 'center', justifyContent: 'center' }}
                 accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants"
               >
-                {props.mark}
+                {mark}
               </View>
             ) : null}
+            </View>}
             <View
+              pointerEvents="box-none"
               testID={`${testID}.titleBlock`}
               style={
                 below
-                  ? { flexDirection: 'column', flex: 1, minWidth: 0, gap: 1 }
+                  ? { flexDirection: 'column', ...(stacked ? {} : { flex: 1 }), minWidth: 0, gap: stacked ? HAPPIER_WIDGET_FRAME_METRICS.cardDescriptionGapPx : 1,
+                      // A plain title line is as tall as its ⋯ whether or not the ⋯ is mounted or shown yet, so the
+                      // source beneath never moves when the controls arrive or appear (lab kitstates: nothing moves).
+                      ...(plain ? { minHeight: HAPPIER_WIDGET_FRAME_METRICS.plainHeaderMinHeightPx, justifyContent: 'center' } as const : {}) }
                   : {
                       flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx,
+                      alignItems: fit ? 'baseline' : 'center',
+                      // Fitting, a source too long for the title's line wraps whole beneath it, never cut mid-word.
+                      ...(fit ? { flexWrap: 'wrap', columnGap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx, rowGap: 1 } as const
+                        : { gap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx }),
                       flex: 1,
                       minWidth: 0,
                     }
               }
             >
               <View
+                pointerEvents={typeof props.title === 'string' || typeof props.title === 'number' ? 'none' : 'box-none'}
                 style={{
-                  flexShrink: below ? 1 : 0,
+                  flexShrink: below || fit ? 1 : 0,
                   minWidth: 0,
                   maxWidth: '100%',
                 }}
@@ -497,20 +671,39 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                   'title',
                   `${testID}.title`,
                   renderText,
+                  controlsBelow ? HAPPIER_WIDGET_FRAME_METRICS.rowTitleLines : undefined,
+                  props.frameStyle,
                 )}
               </View>
-              {source ? (
-                <View style={{ flexShrink: 1, minWidth: 0 }}>{source}</View>
+              {source && !sourceBelowHeader ? (
+                <View pointerEvents={typeof props.source === 'string' || typeof props.source === 'number' || isHappierWidgetFrameSourceDescriptor(props.source) ? 'none' : 'box-none'}
+                  {...(fit ? { testID: `${testID}.sourceSlot`, onLayout: onFitSourceLayout } : {})}
+                  style={{ flexShrink: 1, minWidth: 0 }}>{source}</View>
               ) : null}
             </View>
-            {meta ? (
-              <View style={{ flexShrink: 0 }}>{meta}</View>
-            ) : null}
-            {props.accessory ?? null}
+            {!compact && (!plain || meta || props.accessory) ? <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: controlsBelow ? 'flex-start' : 'flex-end',
+              flexShrink: 0, ...(controlsBelow ? { width: '100%' } as const : {}),
+              // A stacked card's right slot shares the identity row's line: it stops short of the mark's box and its
+              // words give way there, so a long state never draws over the mark.
+              ...(stacked ? { paddingLeft: identityRowPx + HAPPIER_WIDGET_FRAME_METRICS.headerGapPx, minWidth: 0 } : {}),
+              ...(!plain && !previewItem && !row ? { minHeight: identityRowPx } : {}),
+              ...(onTitleLine ? { marginVertical: -titleLineSlack } : {}) }}>
+              <View pointerEvents="box-none" {...(row ? { onLayout: onControlsLayout } : {})}
+                style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
+                {meta ? <View pointerEvents="auto" style={{ flexShrink: 0 }}>{meta}</View> : null}
+                {/* The slot is a box around its controls, not a target: words in it (a card's reason) pass a press on.
+                    A card keeps the box with no controls in it, so it takes no gap then: the meta ends on the content edge. */}
+                {!plain || props.accessory ? <View pointerEvents="box-none" style={props.accessoryPlacement === 'overlay'
+                  ? ACCESSORY_OVERLAY_STYLE : { flexShrink: 1, minWidth: 0,
+                    ...(meta && !isEmptySlot(props.accessory) ? { marginLeft: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx } : {}) }}>{props.accessory ?? null}</View> : null}
+              </View>
+            </View> : null}
+            {sourceBelowHeader && source ? <View pointerEvents="box-none" style={{ width: '100%', minWidth: 0 }}>{source}</View> : null}
           </View>
         }
       >
-        <View
+        {isEmptySlot(props.children) ? null : <View
+          pointerEvents="box-none"
           testID={`${testID}.body`}
           style={[
             {
@@ -525,22 +718,23 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
             props.bodyStyle,
           ]}
         >
-          <HappierBodyEdgeContext.Provider value>{props.children}</HappierBodyEdgeContext.Provider>
-        </View>
-        {props.footer ? (
+          <HappierBodyEdgeContext.Provider value><WidgetHeadingLevel.Provider value={isEmptySlot(props.title) ? headingLevel : 3}>{props.children}</WidgetHeadingLevel.Provider></HappierBodyEdgeContext.Provider>
+        </View>}
+        {props.facts || props.footer ? (
           <View
+            pointerEvents="box-none"
             testID={`${testID}.footer`}
             style={[
               {
                 flexDirection: 'row',
                 alignItems: 'center',
-                minHeight: plain
-                  ? HAPPIER_WIDGET_FRAME_METRICS.plainFooterMinHeightPx
-                  : HAPPIER_WIDGET_FRAME_METRICS.footerMinHeightPx,
+                // A card's facts stand at its foot, so cards sharing a grid row keep one facts baseline.
+                ...(plain ? { minHeight: HAPPIER_WIDGET_FRAME_METRICS.plainFooterMinHeightPx } : { marginTop: 'auto', paddingHorizontal: inset, paddingBottom: inset, flexWrap: 'wrap', gap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx }),
               },
-              plain ? { marginTop: -6, paddingBottom: 6 } : hairline,
+              plain ? { marginTop: -HAPPIER_WIDGET_FRAME_METRICS.plainFooterOverlapPx, paddingBottom: HAPPIER_WIDGET_FRAME_METRICS.plainFooterOverlapPx } : null,
             ]}
           >
+            {renderSlot(props.facts, 'source', `${testID}.facts`, renderText)}
             {props.footer}
           </View>
         ) : null}

@@ -1,21 +1,29 @@
+import { SessionBotPausedAtV1Schema } from '../sessions/identity/sessionBotV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { PushTokensRemoteAlertProjectionV2Schema } from '../push/pushTokenRegistration.js';
+import { SettledSessionFinishedOccurrenceV1Schema } from '../push/sessionChangedWake.js';
+import { SessionSystemRecordInvalidationV1Schema } from '../sessions/board/changeHint.js';
+import { PushedAccountChangesPageV1Schema } from '../changes/index.js';
 import { MachineKindFromLegacyProjectionSchema } from '../machines/machineKind.js';
+import { ManagedMachineRefV1Schema, ManagedMachineInputRuntimeV1Schema } from '../machines/managed/managedMachineV1.js';
 import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machineContentKeyBinding.js';
 import { SessionViewerProjectionV1Schema } from '../sessions/personal/viewer.js';
 import { AutomationRunStateV3Schema } from '../automations/automationRunStateV3.js';
+import { ActionAutomationIndexChangeV1Schema } from '../automations/automationActionTriggerV1.js';
 import { AutomationRunStateChangedHostEventV1Schema } from '../plugins/events/hostReferencesV1.js';
 import { ExternalSessionTranscriptInvalidationV1Schema } from '../sessions/external/secureRefreshV1.js';
 import { ExternalSessionStorageStateV1Schema } from '../sessions/external/operationV1.js';
-import { ExecutionRunPublicStateSchema } from '../execution/runs/responseSchemas.js';
+import { ExecutionRunSessionUpdateStateSchema } from '../execution/runs/responseSchemas.js';
 import { ExecutionRunMachineActivityEphemeralV1Schema } from '../execution/runs/activityV1.js';
+import { ScmDiffSummaryResultUpdateEphemeralSchema } from '../scm/diffSummaryResult.js';
 import { SessionMessageRoleSchema } from '../sessions/messages/sessionMessageRole.js';
 import { PendingActivationRequestedEphemeralV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { SessionMessageReplyPendingHintV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { UsageSourcesInvalidationV1Schema } from '../usage/usageSources.js';
 import { SessionStoredMessageContentSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { PrimaryTurnStatusV1Schema, SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.js';
-import { TurnIdSchema } from '../sessions/idsV1.js';
+import { ExecutionRunIdSchema, TurnIdSchema } from '../sessions/idsV1.js';
 import { SessionFollowStalledOccurrenceV1Schema } from '../sessions/follow/sessionFollowSourceOccurrenceV1.js';
 import {
   ActionOperationRevisionEphemeralV1Schema,
@@ -26,7 +34,7 @@ import {
   SessionRuntimeActivityStateSchema,
 } from '../sessions/runtime/activity/sessionRuntimeActivity.js';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '../sessions/metadata/sessionMetadataSchemasV1.js';
-import { PendingActivationAuthorizationV1Schema } from '../sessions/pending/pendingActivationAuthorizationV1.js';
+import { PendingActivationAuthorizationV1Schema, PendingActivationFailureDetailsV1Schema } from '../sessions/pending/pendingActivationAuthorizationV1.js';
 import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
 import { ActivityMessageReferenceV2Schema } from '../push/activityRemoteAlert.js';
 import { MachineKeyBasisV1Schema } from '../machines/machineContentKeyTransitionV1.js';
@@ -36,8 +44,18 @@ import { DevcontainerChildProjectionV1Schema } from '../machines/managed/devcont
 import { AccountEncryptionCurrentnessResponseSchema } from '../account/encryptionMode.js';
 import { SessionMessageV1Schema } from '../sessions/messages/sessionMessagesPageV1.js';
 import { SessionMessageObservationFactsV1Schema } from '../sessions/messages/sessionMessageObservationFactsV1.js';
+import { SessionUpdateBodySchema } from './sessionUpdate.js';
+import { ApiTokenEmbedConfigChangedV1Schema } from '../embed/embedConfigV1.js';
+import { PluginWebhookHeartbeatReceiptEphemeralV1Schema } from '../plugins/webhooks/endpointV1.js';
 
 const TimestampMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.minimum(0)));
+
+/** Routing hint for private requester custody; it grants no Run-reading authority. */
+export const WorkflowRequesterScopeV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('workflow_trigger'),
+  id: z.string().check(z.minLength(1)),
+}));
+export type WorkflowRequesterScopeV1 = z.infer<typeof WorkflowRequesterScopeV1Schema>;
 const Base64Schema = lazyZodSchema(() => z.string());
 const SessionMessageRoleMetadataSchema = lazyZodSchema(() => z.optional(z.nullable(SessionMessageRoleSchema)));
 const SessionEncryptionModeSchema = lazyZodSchema(() => z.enum(['e2ee', 'plain']));
@@ -52,19 +70,37 @@ const VersionedStringSchema = lazyZodSchema(() => z.looseObject({
   version: z.number().check(z.int()),
 }));
 
+const DurableMessageUpdateMessageSchema = lazyZodSchema(() => z.extend(SessionMessageV1Schema, {
+  localId: z.nullable(z.string()), createdAt: TimestampMsSchema, updatedAt: TimestampMsSchema,
+}));
 const durableMessageUpdate = <T extends 'new-message' | 'message-updated'>(event: T) => z.discriminatedUnion('delivery', [
-  z.strictObject({ t: z.literal(event), sid: z.string(), id: z.optional(z.string()), delivery: z.literal('full'), message: z.extend(SessionMessageV1Schema, {
-    localId: z.nullable(z.string()), createdAt: TimestampMsSchema, updatedAt: TimestampMsSchema,
-  }) }),
+  z.strictObject({ t: z.literal(event), sid: z.string(), id: z.optional(z.string()), delivery: z.literal('full'), message: DurableMessageUpdateMessageSchema }),
   z.strictObject({ t: z.literal(event), sid: z.string(), id: z.optional(z.string()), delivery: z.literal('hint'), message: SessionMessageObservationFactsV1Schema }),
 ]);
 
+/**
+ * A durable message revision sent to a live consumer as only what changed: `message` carries the
+ * new revision's facts (`updatedAt` is the new revision) and a `content` record holding only the
+ * text appended since `base`. The receiver applies it only when it holds exactly `base` (row
+ * `updatedAt` and text length); otherwise it reads the full message.
+ */
+export const DurableMessageAppendBaseSchema = lazyZodSchema(() => z.strictObject({
+  updatedAt: TimestampMsSchema,
+  length: z.number().check(z.int(), z.minimum(0)),
+}));
+const MessageUpdatedBodySchema = lazyZodSchema(() => z.discriminatedUnion('delivery', [
+  ...durableMessageUpdate('message-updated').def.options,
+  z.strictObject({ t: z.literal('message-updated'), sid: z.string(), id: z.optional(z.string()), delivery: z.literal('delta'),
+    message: DurableMessageUpdateMessageSchema, base: DurableMessageAppendBaseSchema }),
+]));
+
 export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
   durableMessageUpdate('new-message'),
-  durableMessageUpdate('message-updated'),
+  MessageUpdatedBodySchema,
   z.looseObject({
     t: z.literal('new-session'),
     id: z.string(),
+    botPausedAt: z.optional(z.nullable(SessionBotPausedAtV1Schema)),
     projectKey: z.optional(z.nullable(z.string())),
     viewer: z.optional(SessionViewerProjectionV1Schema),
     seq: z.number().check(z.int(), z.minimum(0)),
@@ -85,38 +121,7 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     /** Where the Session's transcript lives (an imported external session starts `machine_only`). */
     currentStorageState: z.optional(ExternalSessionStorageStateV1Schema),
   }),
-  z.looseObject({
-    t: z.literal('update-session'),
-    id: z.string(),
-    projectKey: z.optional(z.nullable(z.string())),
-    metadata: z.optional(VersionedNullableStringSchema),
-    metadataLayoutVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
-    ownerMetadata: z.optional(z.strictObject({
-      value: SessionOwnerMetadataEnvelopeV1Schema,
-    })),
-    agentState: z.optional(VersionedNullableStringSchema),
-    active: z.optional(z.boolean()),
-    activeAt: z.optional(TimestampMsSchema),
-    lastViewedSessionSeq: z.optional(z.number().check(z.int(), z.minimum(0))),
-    unreadSince: z.optional(z.nullable(TimestampMsSchema)),
-    viewer: z.optional(SessionViewerProjectionV1Schema),
-    pendingPermissionRequestCount: z.optional(z.number().check(z.int(), z.minimum(0))),
-    pendingUserActionRequestCount: z.optional(z.number().check(z.int(), z.minimum(0))),
-    pendingRequestObservedAt: z.optional(z.nullable(TimestampMsSchema)),
-    latestReadyEventSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0)))),
-    latestReadyEventAt: z.optional(z.nullable(TimestampMsSchema)),
-    latestReadyEventLocalId: z.optional(z.string().check(z.minLength(1))),
-    latestTurnId: z.optional(z.nullable(TurnIdSchema)),
-    latestTurnStatus: z.optional(z.nullable(PrimaryTurnStatusV1Schema)),
-    latestTurnStatusObservedAt: z.optional(z.nullable(TimestampMsSchema)),
-    lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
-    runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),
-    runtimeActivityActiveCount: z.optional(z.number().check(z.int(), z.minimum(0))),
-    runtimeActivityObservedAt: z.optional(z.nullable(TimestampMsSchema)),
-    runtimeActivityRevision: z.optional(z.number().check(z.int(), z.minimum(0))),
-    meaningfulActivityAt: z.optional(TimestampMsSchema),
-    archivedAt: z.optional(z.nullable(TimestampMsSchema)),
-  }),
+  SessionUpdateBodySchema,
   z.looseObject({
     t: z.literal('pending-changed'),
     sid: z.string(),
@@ -125,14 +130,18 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     pendingCount: z.number().check(z.int(), z.minimum(0)),
     pendingBlockedCount: z.optional(z.number().check(z.int(), z.minimum(0))),
     recipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema),
+    /** The Session owner's queued Execution Run targets (owner recipient only; same as the feed hint). */
+    pendingExecutionRunIds: z.optional(z.array(ExecutionRunIdSchema)),
     changedByAccountId: z.optional(z.string()),
     meaningfulActivityAt: z.optional(TimestampMsSchema),
     pendingActivationRequestId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     pendingActivationAuthorization: z.optional(z.nullable(PendingActivationAuthorizationV1Schema)),
+    pendingActivationFailureDetails: z.optional(z.nullable(PendingActivationFailureDetailsV1Schema)),
     managedWakeTargetV1: z.optional(ManagedWakeTargetV1Schema),
   }),
   z.looseObject({
     t: z.literal('automation-upsert'),
+    actionIndex: z.optional(ActionAutomationIndexChangeV1Schema),
     automationId: z.string(),
     version: z.number().check(z.int(), z.minimum(0)),
     enabled: z.boolean(),
@@ -160,6 +169,9 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     attempt: z.optional(z.number().check(z.int(), z.minimum(0))),
     /** Exact machine wake for persisted Workflow cancellation custody. */
     workflowControl: z.optional(z.enum(['cancel_requested', 'review_resolved'])),
+    requesterScope: z.optional(WorkflowRequesterScopeV1Schema),
+    /** Manual Run now uses saved custody for this Account and the update's Automation id. */
+    workflowAutomationRequesterAccountId: z.optional(z.string().check(z.minLength(1))),
     managedWakeTargetV1: z.optional(ManagedWakeTargetV1Schema),
   }),
   z.strictObject({
@@ -177,6 +189,8 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     t: z.literal('automation-assignment-updated'),
     machineId: z.string(),
     automationId: z.string(),
+    /** The named Automation can be reconciled independently of Machine settings. */
+    reconcile: z.optional(z.literal('automation')),
     enabled: z.boolean(),
     updatedAt: TimestampMsSchema,
   }),
@@ -185,6 +199,15 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
   }),
   z.strictObject({
     t: z.literal('account-change'),
+    // Advisory commit routing only; unknown kinds remain coarse at the reader.
+    changeKinds: z.optional(z.array(z.string())),
+    entityIds: z.optional(z.array(z.string())),
+    artifactKinds: z.optional(z.array(z.string())),
+    // Complete routing; any Account entity other than an addressed record leaves this absent.
+    sessionSystemRecords: z.optional(z.array(SessionSystemRecordInvalidationV1Schema)),
+    // This recipient socket's authorized feed page, read by the server at fan-out
+    // for a socket that declared row demand. Absent: read the feed as before.
+    rows: z.optional(PushedAccountChangesPageV1Schema),
   }),
   z.looseObject({
     t: z.literal('delete-session'),
@@ -193,6 +216,7 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.looseObject({
     t: z.literal('update-account'),
     id: z.string(),
+    remoteAlertPolicyStatus: z.optional(PushTokensRemoteAlertProjectionV2Schema.shape.accountRemoteAlerts.shape.status),
     // Omitted on profile-only updates; null withdraws encryption admission.
     encryptionCurrentness: z.optional(z.nullable(AccountEncryptionCurrentnessResponseSchema)),
     name: z.optional(z.nullable(z.string())),
@@ -200,9 +224,12 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.looseObject({
     t: z.literal('account-settings-changed'),
     settingsVersion: z.number().check(z.int(), z.minimum(0)),
+    remoteAlertPolicyStatus: z.optional(PushTokensRemoteAlertProjectionV2Schema.shape.accountRemoteAlerts.shape.status),
   }),
   z.looseObject({
     t: z.literal('new-machine'),
+    managedMachineRef: z.optional(z.nullable(ManagedMachineRefV1Schema)),
+    managedInputRuntime: z.optional(z.nullable(ManagedMachineInputRuntimeV1Schema)),
     devcontainerChild: z.optional(z.nullable(DevcontainerChildProjectionV1Schema)),
     access: z.optional(AccessibleMachineAccessV1Schema),
     keyBasis: z.optional(MachineKeyBasisV1Schema),
@@ -222,6 +249,8 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
   }),
   z.looseObject({
     t: z.literal('update-machine'),
+    managedMachineRef: z.optional(z.nullable(ManagedMachineRefV1Schema)),
+    managedInputRuntime: z.optional(z.nullable(ManagedMachineInputRuntimeV1Schema)),
     devcontainerChild: z.optional(z.nullable(DevcontainerChildProjectionV1Schema)),
     access: z.optional(AccessibleMachineAccessV1Schema),
     keyBasis: z.optional(MachineKeyBasisV1Schema),
@@ -360,6 +389,21 @@ export const UpdateContainerSchema = lazyZodSchema(() => z.looseObject({
   seq: z.number().check(z.int(), z.minimum(0)),
   createdAt: TimestampMsSchema,
   body: UpdateBodySchema,
+  // Advisory Account wake routing for Homes that do not consume a changes page.
+  // Older readers still accept the unchanged strict Account wake body.
+  discussionSettingsChangedIds: z.optional(z.array(z.string())),
+  discussionAppend: z.catch(z.optional(z.strictObject({
+    discussionId: z.string().check(z.minLength(1)),
+    seq: z.number().check(z.int(), z.minimum(1)),
+  })), undefined),
+  // A private Session cursor wake carries no Team count impact over its own commit range.
+  teamSharedResourcesAffect: z.catch(z.optional(z.literal(false)), undefined),
+  // Only fully addressed Account wake ranges include these routing facts.
+  teamIds: z.catch(z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))), undefined),
+  deploymentSavedCheckEnvironmentIds: z.catch(z.optional(z.array(z.string().check(z.minLength(1)))), undefined),
+  // Secondary Homes have no feed cursor. True reopens inventory authority, and
+  // an array addresses changed managed rows. Omission retains legacy recovery.
+  managedMachineChanges: z.catch(z.optional(z.union([z.literal(true), z.array(z.string().check(z.minLength(1)))])), undefined),
 }));
 
 export type UpdateContainer = z.infer<typeof UpdateContainerSchema>;
@@ -409,6 +453,7 @@ const SessionPersonalEventEphemeralBaseV1Schema = lazyZodSchema(() => z.strictOb
 }));
 
 export const SessionPersonalEventEphemeralV1Schema = lazyZodSchema(() => z.discriminatedUnion('event', [
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('ready'), occurrence: SettledSessionFinishedOccurrenceV1Schema })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('directly_shared') })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('assigned'), assignmentAutoFollowed: z.optional(z.boolean()) })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('source_unavailable'),
@@ -424,6 +469,9 @@ export const SessionPersonalEventEphemeralV1Schema = lazyZodSchema(() => z.discr
 export type SessionPersonalEventEphemeralV1 = z.infer<typeof SessionPersonalEventEphemeralV1Schema>;
 
 export const EphemeralUpdateSchema = lazyZodSchema(() => z.union([z.discriminatedUnion('type', [
+  PluginWebhookHeartbeatReceiptEphemeralV1Schema,
+  ApiTokenEmbedConfigChangedV1Schema,
+  ScmDiffSummaryResultUpdateEphemeralSchema,
   SessionMessageReplyPendingHintV1Schema,
   PendingActivationRequestedEphemeralV1Schema,
   // Hottest live event first: delta ticks stream at the live cadence (~25Hz per active segment).
@@ -442,7 +490,7 @@ export const EphemeralUpdateSchema = lazyZodSchema(() => z.union([z.discriminate
   z.looseObject({
     type: z.literal('execution-run-updated'),
     sessionId: z.string(),
-    run: ExecutionRunPublicStateSchema,
+    run: ExecutionRunSessionUpdateStateSchema,
   }).check(z.refine(value => value.machineId === undefined && value.runId === undefined)),
   z.looseObject({
     type: z.literal('transcript-stream-segment'),
@@ -451,6 +499,12 @@ export const EphemeralUpdateSchema = lazyZodSchema(() => z.union([z.discriminate
   }),
   ExternalSessionTranscriptInvalidationV1Schema,
   UsageSourcesInvalidationV1Schema,
+  z.strictObject({
+    type: z.literal('local-service-public-preview-changed'),
+    machineId: z.string().check(z.minLength(1)),
+    previewId: z.string().check(z.minLength(1)),
+    exposureId: z.string().check(z.minLength(1)),
+  }),
   z.looseObject({
     type: z.literal('machine-activity'),
     id: z.string(),
@@ -460,6 +514,11 @@ export const EphemeralUpdateSchema = lazyZodSchema(() => z.union([z.discriminate
     reconnected: z.optional(z.literal(true)),
   }),
   z.looseObject({
+    /** Canonical live inventory facts changed; no counts or work identities cross this wake. */
+    type: z.literal('machine-work-summary-changed'),
+    machineId: z.string(),
+  }),
+  z.looseObject({
     type: z.literal('usage'),
     // Native Account accounting has no Happier Session; it wakes Account readers.
     id: z.nullable(z.string()),
@@ -467,14 +526,25 @@ export const EphemeralUpdateSchema = lazyZodSchema(() => z.union([z.discriminate
     tokens: z.record(z.string(), z.number()),
     cost: z.record(z.string(), z.number()),
     timestamp: TimestampMsSchema,
+    /** Captured request source; a wake hint, never permission to read that connection. */
+    providerConnectionId: z.optional(z.string().check(z.minLength(1))),
+    machineId: z.optional(z.string().check(z.minLength(1))),
+    /** The same transaction published a durable wake for the accounting reader. */
+    accountingChangeRecorded: z.optional(z.literal(true)),
+    /** Advisory accounting read scope; null/absent remains Account-wide, never read authority. */
+    accountingChange: z.optional(z.strictObject({
+      sessionId: z.nullable(z.string().check(z.minLength(1))),
+      observedFromMs: z.optional(TimestampMsSchema),
+    })),
   }),
   /**
-   * Content-free invalidation to a Team credential resource's usage readers after a
+   * Content-free invalidation to resource, Team and Home usage readers after a
    * new immutable usage fact commits. Readers re-query the authorized usage projection.
    */
-  z.looseObject({
+  z.strictObject({
     type: z.literal('team-credential-usage-changed'),
     resourceId: z.string().check(z.minLength(1)),
+    teamId: z.optional(z.string().check(z.minLength(1))),
   }),
   z.looseObject({
     type: z.literal('machine-status'),
@@ -499,6 +569,11 @@ export const SessionBroadcastBodySchema = lazyZodSchema(() => z.discriminatedUni
   z.looseObject({
     t: z.literal('session-changed'),
     sessionId: z.string(),
+  }),
+  z.looseObject({
+    t: z.literal('session-finished'),
+    sessionId: z.string(),
+    turnId: z.string().check(z.minLength(1)),
   }),
 ]));
 

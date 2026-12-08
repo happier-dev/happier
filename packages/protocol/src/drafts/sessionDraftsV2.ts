@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { ProjectOpenDraftDocumentV2Schema } from '../projects/openProjectDraftV1.js';
 import { DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
@@ -27,6 +27,7 @@ import {
   SESSION_DRAFT_MAX_PRIVATE_PAYLOAD_BYTES,
   SESSION_DRAFT_MAX_FIELDS,
   DraftFieldV1Schema,
+  SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1,
   SessionDraftAddressV1Schema,
   SessionDraftDocumentV1Schema,
   SessionDraftExpectedRevisionV1Schema,
@@ -130,8 +131,8 @@ function decodeSegment(value: string): string | null {
  */
 export function parseCanonicalSessionDraftAddressV2(value: string): SessionDraftAddressV2 | null {
   const candidate = ((): unknown => {
-    if (value.startsWith('new-session/')) {
-      return { kind: 'newSession', draftId: value.slice('new-session/'.length) };
+    if (value.startsWith(SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1)) {
+      return { kind: 'newSession', draftId: value.slice(SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1.length) };
     }
     if (value.startsWith('project-open/')) {
       return { kind: 'projectOpen', draftId: value.slice('project-open/'.length) };
@@ -158,6 +159,18 @@ export function parseCanonicalSessionDraftAddressV2(value: string): SessionDraft
   if (candidate === null) return null;
   const parsed = SessionDraftAddressV2Schema.safeParse(candidate);
   return parsed.success && canonicalSessionDraftAddressV2(parsed.data) === value ? parsed.data : null;
+}
+
+const SESSION_DRAFT_ACCOUNT_CHANGE_ENTITY_PREFIX_V2 = 'session-draft:';
+
+/** The AccountChange row of one draft. Content-free wakes name only this id; the feed row's hint carries address and revision. */
+export function buildSessionDraftAccountChangeEntityIdV2(address: SessionDraftAddressV2): string {
+  return `${SESSION_DRAFT_ACCOUNT_CHANGE_ENTITY_PREFIX_V2}${canonicalSessionDraftAddressV2(address)}`;
+}
+
+export function readSessionDraftAccountChangeEntityIdV2(entityId: string): SessionDraftAddressV2 | null {
+  return entityId.startsWith(SESSION_DRAFT_ACCOUNT_CHANGE_ENTITY_PREFIX_V2)
+    ? parseCanonicalSessionDraftAddressV2(entityId.slice(SESSION_DRAFT_ACCOUNT_CHANGE_ENTITY_PREFIX_V2.length)) : null;
 }
 
 export const CanonicalSessionDraftAddressV2Schema = z.string().check(z.minLength(1), z.refine((value) => parseCanonicalSessionDraftAddressV2(value) !== null, 'Expected a canonical session draft address'));
@@ -240,11 +253,14 @@ export const NewSessionDraftDocumentV2Schema = z.strictObject({
 }));
 export type NewSessionDraftDocumentV2 = z.infer<typeof NewSessionDraftDocumentV2Schema>;
 
+// Options are disjoint by `v` and target kind, so order changes no result. A union walks every
+// failed option's whole shape, so the most numerous current kind (newSession) is tried first and
+// the released V1 shape, read through its own V1 payload, last.
 export const SessionDraftDocumentV2Schema = z.union([
-  SessionDraftDocumentV1Schema,
   NewSessionDraftDocumentV2Schema,
   DiscussionDraftDocumentV2Schema,
   ProjectOpenDraftDocumentV2Schema,
+  SessionDraftDocumentV1Schema,
 ]);
 export type SessionDraftDocumentV2 = z.infer<typeof SessionDraftDocumentV2Schema>;
 
@@ -304,7 +320,7 @@ const SessionDraftPrivatePayloadV2OnlySchema = z.strictObject({
  * V1 addresses keep their exact V1 payload envelope on the shared rows, so a V2
  * client editing a main Session draft cannot break its V1 sibling.
  */
-export const SessionDraftPrivatePayloadV2Schema = z.union([
+export const SessionDraftPrivatePayloadV2Schema = z.discriminatedUnion('v', [
   SessionDraftPrivatePayloadV1Schema,
   SessionDraftPrivatePayloadV2OnlySchema,
 ]);
@@ -340,7 +356,7 @@ export const SessionDraftStoredContentEnvelopeV2Schema = z.discriminatedUnion('t
   }),
 ]);
 export type SessionDraftStoredContentEnvelopeV2 = z.infer<typeof SessionDraftStoredContentEnvelopeV2Schema>;
-export const SessionDraftStoredContentEnvelopeV2StoredSchema = createStoredReadSchema(SessionDraftStoredContentEnvelopeV2Schema);
+export const SessionDraftStoredContentEnvelopeV2StoredSchema: typeof SessionDraftStoredContentEnvelopeV2Schema = createStoredReadSchema(SessionDraftStoredContentEnvelopeV2Schema);
 
 /** Address membership alone cannot determine whether a newSession row is V1-readable. */
 export function isSessionDraftContentV1(
@@ -354,7 +370,13 @@ export const SessionDraftEpochUnavailableResponseV2Schema = z.strictObject({
   error: z.literal('session_draft_epoch_unavailable'),
 });
 
-export const SessionDraftRecordV2Schema = z.strictObject({
+export const SessionDraftRecordV2Schema: z.ZodMiniObject<{
+    address: typeof SessionDraftAddressV2Schema;
+    revision: z.ZodMiniNumber<number>;
+    content: z.ZodMiniNullable<typeof SessionDraftStoredContentEnvelopeV2Schema>;
+    createdAt: z.ZodMiniNumber<number>;
+    updatedAt: z.ZodMiniNumber<number>;
+}, z.core.$strict> = z.strictObject({
   address: SessionDraftAddressV2Schema,
   revision: z.number().check(z.int(), z.nonnegative()),
   content: z.nullable(SessionDraftStoredContentEnvelopeV2Schema),
@@ -367,7 +389,19 @@ export const SessionDraftReadRequestV2Schema = z.strictObject({
   address: SessionDraftAddressV2Schema,
 });
 export type SessionDraftReadRequestV2 = z.infer<typeof SessionDraftReadRequestV2Schema>;
-export const SessionDraftReadResponseV2Schema = z.discriminatedUnion('status', [
+export const SessionDraftReadResponseV2Schema: z.ZodMiniDiscriminatedUnion<[
+    z.ZodMiniObject<{
+        status: z.ZodMiniLiteral<"present">;
+        record: typeof SessionDraftRecordV2Schema;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        status: z.ZodMiniLiteral<"deleted">;
+        record: typeof SessionDraftRecordV2Schema;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        status: z.ZodMiniLiteral<"absent">;
+    }, z.core.$strict>,
+], "status"> = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('present'), record: SessionDraftRecordV2Schema }),
   z.strictObject({ status: z.literal('deleted'), record: SessionDraftRecordV2Schema }),
   z.strictObject({ status: z.literal('absent') }),
@@ -382,7 +416,19 @@ const SessionDraftRecordV2StoredContentSchema = z.strictObject({
   ...SessionDraftRecordV2Schema.shape,
   content: z.nullable(SessionDraftStoredContentEnvelopeV2StoredSchema),
 });
-export const SessionDraftReadResponseV2StoredContentSchema = z.discriminatedUnion('status', [
+export const SessionDraftReadResponseV2StoredContentSchema: z.ZodMiniDiscriminatedUnion<[
+    z.ZodMiniObject<{
+        status: z.ZodMiniLiteral<"present">;
+        record: typeof SessionDraftRecordV2StoredContentSchema;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        status: z.ZodMiniLiteral<"deleted">;
+        record: typeof SessionDraftRecordV2StoredContentSchema;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        status: z.ZodMiniLiteral<"absent">;
+    }, z.core.$strict>,
+], "status"> = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('present'), record: SessionDraftRecordV2StoredContentSchema }),
   z.strictObject({ status: z.literal('deleted'), record: SessionDraftRecordV2StoredContentSchema }),
   z.strictObject({ status: z.literal('absent') }),
@@ -398,30 +444,59 @@ export const SessionDraftAddressKindV2Schema = z.enum([
 ]);
 export type SessionDraftAddressKindV2 = z.infer<typeof SessionDraftAddressKindV2Schema>;
 
+export const SESSION_DRAFT_LIST_MAX_COUNT_V2 = 100;
 export const SessionDraftListRequestV2Schema = z.strictObject({
   after: z.optional(CanonicalSessionDraftAddressV2Schema),
-  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(100))),
+  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(SESSION_DRAFT_LIST_MAX_COUNT_V2))),
   /** Query selector only; it is never the V1/V2 compatibility barrier. */
   addressKinds: z.optional(z.array(SessionDraftAddressKindV2Schema).check(z.minLength(1))),
-});
+  /** Exact Session draft addresses, including tombstones, in request order. */
+  sessionIds: z.optional(z.array(asProtocolZod(SessionIdSchema)).check(z.minLength(1), z.maxLength(SESSION_DRAFT_LIST_MAX_COUNT_V2))),
+}).check(z.refine(request => !request.sessionIds ||
+  (request.after === undefined && request.limit === undefined && request.addressKinds === undefined),
+'Exact Session draft selection cannot be combined with pagination or address kinds'));
 export type SessionDraftListRequestV2 = z.infer<typeof SessionDraftListRequestV2Schema>;
-export const SessionDraftListResponseV2Schema = z.strictObject({
+export const SessionDraftListResponseV2Schema: z.ZodMiniObject<{
+    items: z.ZodMiniArray<typeof SessionDraftRecordV2Schema>;
+    nextAfter: z.ZodMiniOptional<typeof CanonicalSessionDraftAddressV2Schema>;
+}, z.core.$strict> = z.strictObject({
   items: z.array(SessionDraftRecordV2Schema),
   nextAfter: z.optional(CanonicalSessionDraftAddressV2Schema),
 });
 export type SessionDraftListResponseV2 = z.infer<typeof SessionDraftListResponseV2Schema>;
-export const SessionDraftListResponseV2StoredContentSchema = z.strictObject({
+export const SessionDraftListResponseV2StoredContentSchema: z.ZodMiniObject<{
+    items: z.ZodMiniArray<typeof SessionDraftRecordV2StoredContentSchema>;
+    nextAfter: z.ZodMiniOptional<typeof CanonicalSessionDraftAddressV2Schema>;
+}, z.core.$strict> = z.strictObject({
   items: z.array(SessionDraftRecordV2StoredContentSchema),
   nextAfter: z.optional(CanonicalSessionDraftAddressV2Schema),
 });
 
-export const SessionDraftMutateRequestV2Schema = z.strictObject({
+export const SessionDraftMutateRequestV2Schema: z.ZodMiniObject<{
+    address: typeof SessionDraftAddressV2Schema;
+    expectedRevision: typeof SessionDraftExpectedRevisionV1Schema;
+    content: z.ZodMiniNullable<typeof SessionDraftStoredContentEnvelopeV2Schema>;
+}, z.core.$strict> = z.strictObject({
   address: SessionDraftAddressV2Schema,
   expectedRevision: SessionDraftExpectedRevisionV1Schema,
   content: z.nullable(SessionDraftStoredContentEnvelopeV2Schema),
 });
 export type SessionDraftMutateRequestV2 = z.infer<typeof SessionDraftMutateRequestV2Schema>;
-export const SessionDraftMutateResponseV2Schema = z.discriminatedUnion('status', [
+export const SessionDraftMutateResponseV2Schema: z.ZodMiniDiscriminatedUnion<[
+    z.ZodMiniObject<{
+        status: z.ZodMiniLiteral<"updated">;
+        record: typeof SessionDraftRecordV2Schema;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        status: z.ZodMiniLiteral<"conflict">;
+        current: z.ZodMiniUnion<readonly [
+            typeof SessionDraftRecordV2Schema,
+            z.ZodMiniObject<{
+                status: z.ZodMiniLiteral<"absent">;
+            }, z.core.$strict>,
+        ]>;
+    }, z.core.$strict>,
+], "status"> = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('updated'), record: SessionDraftRecordV2Schema }),
   z.strictObject({
     status: z.literal('conflict'),

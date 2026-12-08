@@ -3,84 +3,100 @@ import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { PluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { createPluginUiProjectedActionResolver, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { machinePluginActionSchemasRead } from '@/sync/ops/machineContributionRegistryProjection';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
+import { readPluginAccountAvailability, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
 
 export type ManagedProvisionerOptionsInput = Readonly<{ kind: 'none' | 'loading' }>
     | Readonly<{ kind: 'unavailable'; error: string }>
-    | Readonly<{ kind: 'ready'; schema: PluginJsonSchemaV2; action: PluginProjectedActionV2 }>;
+    | Readonly<{ kind: 'ready'; schema: PluginJsonSchemaV2; action: Pick<PluginProjectedActionV2, 'pluginId' | 'id' | 'occurrenceId'>;
+        presentation?: PluginProjectedActionPresentation }>;
 const none = { kind: 'none' } as const;
 const loading = { kind: 'loading' } as const;
 const controllerUnavailable = { kind: 'unavailable', error: 'controller_unavailable' } as const;
-const actionUnavailable = { kind: 'unavailable', error: 'action_not_found' } as const;
-const projectionUnavailable = { kind: 'unavailable', error: 'projection_unavailable' } as const;
-const timedOutUnavailable = { kind: 'unavailable', error: 'timeout' } as const;
+
+/** Chooser and retained-policy reads share the catalog's exact occurrence-qualified options schema. */
+export async function readManagedProvisionerOptionsInput(input: Readonly<{
+    binding: ServerCredentialAccountScopeBinding;
+    controller?: ManagedControllerV1;
+    provisioner: MachineProvisionersListResultV1['provisioners'][number];
+    declarationsOnly?: boolean;
+    signal: AbortSignal;
+}>): Promise<ManagedProvisionerOptionsInput> {
+    const { binding, controller, provisioner, signal } = input;
+    const localId = provisioner.descriptor.actions.options;
+    if (!localId) return none;
+    const identity = { pluginId: provisioner.contribution.pluginId, localId };
+    const occurrenceId = provisioner.occurrenceId;
+    if (!controller) {
+        const reader = readPluginAccountAvailability(binding.scope);
+        const selected = input.declarationsOnly ? reader.readCurrentAccountExecutionDeclarations()
+            .find(selection => selection.manifest.id === identity.pluginId && selection.custodyId === occurrenceId)
+            : await reader.ensureCurrentAccountExecution(identity.pluginId);
+        if (!selected) return { kind: 'unavailable', error: 'option_unavailable' };
+        if (selected.kind !== 'available') return { kind: 'unavailable', error: selected.code };
+        const action = selected.custodyId === occurrenceId
+            ? selected.manifest.contributes.actions.find(action => action.id === localId) : undefined;
+        return action?.inputSchema ? { kind: 'ready', schema: action.inputSchema,
+            action: { pluginId: identity.pluginId, id: localId, occurrenceId },
+            presentation: {
+                title: action.title, description: action.description, inputHints: action.inputHints,
+            } }
+            : { kind: 'unavailable', error: 'option_unavailable' };
+    }
+    const result = await machinePluginActionSchemasRead(controller.machineId, {
+        serverId: binding.serverId, expectedOccurrenceId: occurrenceId,
+        qualifiedActionId: buildQualifiedPluginContributionKey(identity), signal,
+    });
+    return !result.supported ? { kind: 'unavailable', error: result.reason }
+        : !result.result.ok ? { kind: 'unavailable', error: result.result.code }
+            : !result.result.inputSchema ? { kind: 'unavailable', error: 'option_unavailable' }
+                : { kind: 'ready', action: { pluginId: identity.pluginId, id: localId, occurrenceId }, schema: result.result.inputSchema };
+}
 
 /**
- * Describes the actual options role, pinned to its projected occurrence and captured Home.
- * The projection read and the schema read carry no operation deadline of their own (they follow their
- * caller), so this caller bounds the whole question by the RPC budget its sibling check/options reads
- * already run under; a failed projection settles at once. Either way the page shows its error and Retry
- * (`refreshKey`) instead of "checking" indefinitely.
+ * Describes the selected catalog's options role, pinned to its plugin occurrence and captured Home.
+ * The catalog already owns the Action identity and occurrence; presentation section hydration
+ * supplies form hints and translations, not authority to ask this exact schema question.
  */
 export function useManagedProvisionerOptionsInput(input: Readonly<{
     binding: ServerCredentialAccountScopeBinding | null;
     controller?: ManagedControllerV1;
     provisioner?: MachineProvisionersListResultV1['provisioners'][number];
-    projection: PluginUiProjectionModel;
-    projectionReady: boolean;
-    /** The controller's projection read ended without an answer (error or unsupported). */
-    projectionFailed?: boolean;
+    /** Read author-input metadata already owned by the descriptor catalog, without execution demand. */
+    declarationsOnly?: boolean;
     /** Changes when the person asks to read again. */
     refreshKey?: number;
 }>): ManagedProvisionerOptionsInput {
-    const { binding, controller, provisioner, projection, projectionReady, projectionFailed, refreshKey } = input;
+    const { binding, controller, provisioner, refreshKey } = input;
+    const accountReader = usePluginAccountAvailabilityReader(binding?.scope ?? null, provisioner?.contribution.pluginId,
+        { enabled: !controller });
     const localId = provisioner?.descriptor.actions.options;
     const identity = localId && provisioner ? { pluginId: provisioner.contribution.pluginId, localId } : null;
-    // A projection refresh retains the last current declaration while it revalidates. Keep the exact
-    // occurrence's schema read alive through that loading phase; the daemon still enforces occurrence
-    // currentness, and a changed occurrence below starts a replacement read.
-    const action = identity ? createPluginUiProjectedActionResolver(projection.actionsById)(identity) : null;
-    const questionKey = JSON.stringify([binding?.scope, binding?.revision, controller, identity, refreshKey]);
-    const key = JSON.stringify([questionKey, action?.occurrenceId]);
-    const asking = !!identity && !!controller && !!binding?.isCurrent();
-    const [timedOut, setTimedOut] = React.useState<string | null>(null);
-    React.useEffect(() => {
-        if (!asking) return;
-        const timer = setTimeout(() => setTimedOut(questionKey), DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS);
-        return () => clearTimeout(timer);
-    }, [asking, questionKey]);
+    const occurrenceId = provisioner?.occurrenceId;
+    const key = JSON.stringify([binding?.scope, binding?.revision, controller, identity, occurrenceId, input.declarationsOnly]);
     const [state, setState] = React.useState<Readonly<{ key: string; value: ManagedProvisionerOptionsInput }>>({ key: '', value: { kind: 'loading' } });
     React.useEffect(() => {
-        if (!binding?.isCurrent() || !controller || !identity || !action) return;
+        if (!binding?.isCurrent() || !identity || !occurrenceId || !provisioner) return;
         const abort = new AbortController();
         const retirement = binding.onRetire(() => { abort.abort(); setState({ key: '', value: { kind: 'loading' } }); });
-        setState({ key, value: { kind: 'loading' } });
-        void machinePluginActionSchemasRead(controller.machineId, {
-            serverId: binding.serverId, expectedOccurrenceId: action.occurrenceId,
-            qualifiedActionId: buildQualifiedPluginContributionKey(identity), signal: abort.signal,
-        }).then(result => {
+        // Retry asks the same question again; it does not withdraw its settled answer.
+        setState(current => current.key === key ? current : { key, value: loading });
+        const publish = (value: ManagedProvisionerOptionsInput) => setState(current => retainShallow(current, {
+            key, value: retainDeep(current.key === key ? current.value : undefined, value),
+        }));
+        void readManagedProvisionerOptionsInput({ binding, controller, provisioner, signal: abort.signal, declarationsOnly: input.declarationsOnly }).then(value => {
             if (abort.signal.aborted || !binding.isCurrent()) return;
-            const value: ManagedProvisionerOptionsInput = !result.supported ? { kind: 'unavailable', error: result.reason }
-                : !result.result.ok ? { kind: 'unavailable', error: result.result.code }
-                    : !result.result.inputSchema ? { kind: 'unavailable', error: 'option_unavailable' }
-                    : { kind: 'ready', action, schema: result.result.inputSchema };
-            setState({ key, value });
+            publish(value);
         }).catch(() => {
-            if (!abort.signal.aborted && binding.isCurrent()) setState({ key, value: { kind: 'unavailable', error: 'unavailable' } });
+            if (!abort.signal.aborted && binding.isCurrent()) publish({ kind: 'unavailable', error: 'unavailable' });
         });
         return () => { abort.abort(); retirement.dispose(); };
-    // A reloading projection hands out a new Action object for the same occurrence; only the occurrence restarts the read.
-    }, [binding, controller?.machineId, controller?.installationId, action?.occurrenceId, key]);
+    }, [binding, controller?.machineId, controller?.installationId, key, refreshKey, accountReader]);
     if (!localId) return none;
-    if (!binding?.isCurrent() || !controller) return controllerUnavailable;
-    if (state.key === key && state.value.kind !== 'loading') return state.value;
-    if (projectionFailed) return projectionUnavailable;
-    if (timedOut === questionKey) return timedOutUnavailable;
-    if (!projectionReady) return loading;
-    if (!action) return actionUnavailable;
+    if (!binding?.isCurrent()) return controllerUnavailable;
     return state.key === key ? state.value : loading;
 }

@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveHorizontalChartInitialOffset } from '@/components/ui/charts';
-
 import { buildDayStrip, buildHeatmapGrid } from './usageCalendar';
-import { resolveFirstFullyVisibleColumn } from '@happier-dev/plugin-ui/presentation';
 
 // Wed 2024-04-24 UTC noon — deterministic anchor.
 const NOW = Date.UTC(2024, 3, 24, 12, 0, 0);
@@ -106,51 +103,5 @@ describe('buildDayStrip', () => {
         expect(strip).toHaveLength(30);
         expect(strip.find((cell) => cell.isoDate === iso)?.value).toBe(9);
         expect(strip.filter((cell) => cell.value === 0)).toHaveLength(29);
-    });
-});
-
-describe('month-label culling (deterministic, no left-partial at any width, C-3)', () => {
-    const STRIDE = 11 + 3; // CELL + GAP
-    const grid = buildHeatmapGrid([], NOW, 'daily'); // 53 columns, real month labels
-    const contentWidth = grid.columns.length * STRIDE;
-
-    // narrow (banner pane) · medium · wide-enough-to-fit
-    for (const viewportWidth of [280, 440, contentWidth + 200]) {
-        it(`the leftmost rendered month label starts inside the viewport (viewport ${viewportWidth})`, () => {
-            const visibleLeft = resolveHorizontalChartInitialOffset({ contentWidth, viewportWidth, columnStride: STRIDE });
-            const firstVisible = resolveFirstFullyVisibleColumn(visibleLeft, STRIDE);
-
-            const rendered = grid.columns
-                .map((column, index) => ({ index, label: column.monthLabel }))
-                .filter((entry) => entry.label != null && entry.index >= firstVisible);
-
-            // A label renders → its column's LEFT edge is at/right of the visible
-            // edge, so the full word is on-screen (never a clipped "Sep"→"ep").
-            for (const entry of rendered) {
-                expect(entry.index * STRIDE).toBeGreaterThanOrEqual(visibleLeft);
-            }
-            // And there IS a leftmost label to read.
-            expect(rendered.length).toBeGreaterThan(0);
-        });
-    }
-
-    it('shows every label when the grid fits (visibleLeft 0)', () => {
-        expect(resolveFirstFullyVisibleColumn(0, STRIDE)).toBe(0);
-    });
-
-    it('actually culls the off-screen-left label columns at a narrow width', () => {
-        // Narrow width that forces a positive, column-snapped offset.
-        const visibleLeft = resolveHorizontalChartInitialOffset({ contentWidth, viewportWidth: 200, columnStride: STRIDE });
-        expect(visibleLeft).toBeGreaterThan(0);
-        const firstVisible = resolveFirstFullyVisibleColumn(visibleLeft, STRIDE);
-        // The first-visible column sits exactly on the snapped boundary.
-        expect(firstVisible * STRIDE).toBe(visibleLeft);
-        // Culling is real: at least one labelled column before the boundary is dropped…
-        const droppedLabels = grid.columns.filter((c, i) => c.monthLabel != null && i < firstVisible);
-        expect(droppedLabels.length).toBeGreaterThan(0);
-        // …and every dropped column genuinely starts left of the viewport edge.
-        for (let i = 0; i < firstVisible; i += 1) {
-            expect(i * STRIDE).toBeLessThan(visibleLeft);
-        }
     });
 });

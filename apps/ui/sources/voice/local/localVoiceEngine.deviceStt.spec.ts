@@ -33,7 +33,7 @@ import {
     waitForLocalVoiceState,
 } from './localVoiceEngine.testHarness';
 
-async function configureDuplexDeviceSpeech(handsFree: boolean) {
+async function configureDuplexDeviceSpeech(handsFree: boolean, endpointing = { silenceMs: 0, minSpeechMs: 0 }) {
     speechRecStart.mockImplementation(() => {
         emitSpeechRecEvent('start');
         emitSpeechRecEvent('audiostart');
@@ -50,7 +50,7 @@ async function configureDuplexDeviceSpeech(handsFree: boolean) {
                 local_direct: { schemaVersion: 1, config: {
                     ...config,
                     handsFree: { ...config.handsFree, enabled: handsFree,
-                        endpointing: { silenceMs: 0, minSpeechMs: 0 } },
+                        endpointing },
                     stt: { ...config.stt, provider: 'device' },
                     tts: { ...config.tts, provider: 'device', autoSpeakReplies: true, bargeInEnabled: true },
                 } },
@@ -67,6 +67,68 @@ describe('local voice engine device STT (experimental)', () => {
     registerLocalVoiceEngineHarnessHooks();
     const previousWindow = (globalThis as { window?: object }).window;
     const previousDocument = (globalThis as { document?: object }).document;
+
+    it.each([[true, true], [false, false]] as const)('reports whether the capture ends its own turn (hands-free %s)', async (handsFree, endsOnSilence) => {
+        await configureDuplexDeviceSpeech(handsFree);
+        const engine = await loadLocalVoiceEngineWithCompatState();
+        const { createLocalVoiceAdapter } = await import('@/voice/adapters/local/createLocalVoiceAdapter');
+        try {
+            await engine.toggleLocalVoiceTurn('s1');
+            const adapter = createLocalVoiceAdapter('local_direct', { contextUpdates: false, textTurns: false });
+            expect(adapter.getSnapshot()).toMatchObject({ canCommitInput: true, inputEndsOnSilence: endsOnSilence });
+        } finally {
+            await engine.stopLocalVoiceSession();
+        }
+    }, 180_000);
+
+    it('publishes a quiet no-speech notice after empty capture without ending the call', async () => {
+        await configureDuplexDeviceSpeech(false);
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const engine = await loadLocalVoiceEngineWithCompatState();
+        const { createLocalDirectVoiceAdapter } = await import('@/voice/adapters/localDirect/localDirectAdapter');
+        const adapter = createLocalDirectVoiceAdapter();
+        try {
+            await engine.toggleLocalVoiceTurn('s1');
+            await engine.commitLocalVoiceInput('s1');
+            expect(adapter.getSnapshot()).toMatchObject({
+                status: 'connected', canStop: true, errorMessage: 'empty_transcript',
+                errorPresentation: 'notice', errorRecoveryAction: 'none',
+            });
+            expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+            await engine.toggleLocalVoiceTurn('s1');
+            expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' });
+            expect(adapter.getSnapshot().errorMessage).toBeUndefined();
+        } finally {
+            await engine.stopLocalVoiceSession();
+        }
+    }, 180_000);
+
+    it('publishes a push-to-talk partial to the existing transcript readout before Send', async () => {
+        await configureDuplexDeviceSpeech(false);
+        const engine = await loadLocalVoiceEngineWithCompatState();
+        const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
+        const { act } = await import('react-test-renderer');
+        const { useVoiceSurfaceConversationState } = await import('@/components/voice/surface/useVoiceSurfaceConversationState');
+        const transcript = await renderHook(() => useVoiceSurfaceConversationState({
+            providerId: 'local_direct', activeControlSessionId: 's1', surfaceSessionId: null,
+            transcriptEnabled: true, voiceSettings: null, unboundTranscriptSessionId: 's1',
+        }));
+        try {
+            await act(async () => { await engine.toggleLocalVoiceTurn('s1'); });
+            await act(async () => {
+                emitSpeechRecEvent('result', { isFinal: false, results: [{ transcript: 'what are my', confidence: 0.9 }] });
+            });
+            expect(transcript.getCurrent().transcriptEntries).toMatchObject([
+                { kind: 'user', text: 'what are my', transcriptState: 'partial', announce: false },
+            ]);
+            expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+            await act(async () => { await engine.stopLocalVoiceSession(); });
+            expect(transcript.getCurrent().transcriptEntries).toEqual([]);
+        } finally {
+            await transcript.unmount();
+            await engine.stopLocalVoiceSession();
+        }
+    }, 180_000);
 
     it('rearms hands-free capture when the submitted coding turn is cancelled remotely without a reply', async () => {
         const storage = await configureDuplexDeviceSpeech(true);
@@ -92,6 +154,69 @@ describe('local voice engine device STT (experimental)', () => {
             expect(expoSpeechSpeak).not.toHaveBeenCalled();
         } finally {
             await engine.stopLocalVoiceSession();
+        }
+    }, 180_000);
+
+    it('keeps three spoken turns connected and retains capture across natural playback completion', async () => {
+        await configureDuplexDeviceSpeech(true, readLocalDirectVoiceSettings({ providers: {} }).handsFree.endpointing);
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const playbackCompletions: Array<() => void> = [];
+        expoSpeechSpeak.mockImplementation((_text, options) => {
+            playbackCompletions.push(() => options.onDone?.());
+            options.onStart?.();
+        });
+        let reply = 0;
+        localVoicePendingEnqueue.mockImplementation(async request => {
+            await publishLocalVoiceSubmittedUserMessage(request);
+            await publishLocalVoiceAssistantMessage({ sessionId: 's1', id: `reply-${++reply}`, text: 'Here is the requested answer.' });
+            return acknowledgeLocalVoicePendingEnqueue(request);
+        });
+        const engine = await loadLocalVoiceEngineWithCompatState();
+        const [{ renderHook }, { useSessionRealtimeTranscriptConsumer }, { createLocalDirectVoiceAdapter }] = await Promise.all([
+            import('@/dev/testkit/hooks/renderHook'),
+            import('@/hooks/session/useSessionRealtimeTranscriptConsumer'),
+            import('@/voice/adapters/localDirect/localDirectAdapter'),
+        ]);
+        if (!engine.toggleLocalVoiceTurn) throw new Error('Expected local voice turn control');
+        const transcriptDetail = await renderHook(() => useSessionRealtimeTranscriptConsumer('s1', localVoiceHomeId));
+        const adapter = createLocalDirectVoiceAdapter();
+        const subscribe = adapter.subscribe;
+        if (!subscribe) throw new Error('Expected the local adapter status subscription');
+        const statuses: string[] = [];
+        let unsubscribe = () => {};
+        try {
+            await engine.toggleLocalVoiceTurn('s1');
+            expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' });
+            unsubscribe = subscribe(() => statuses.push(adapter.getSnapshot().status));
+            const utterances = ['explain the forecast', 'describe the wind speed', 'tell me about the rainfall'];
+            emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: utterances[0], confidence: 0.9 }] });
+            for (let turn = 0; turn < utterances.length; turn++) {
+                await waitForLocalVoiceBoundaryEvent('speech', turn + 1);
+                await waitForLocalVoiceState(state => state.status === 'speaking');
+                const captureStarts = speechRecStart.mock.calls.length;
+                const captureStops = speechRecStop.mock.calls.length;
+                // The next utterance begins before playback ends. Finishing TTS
+                // must retain this recognizer, including its in-flight audio.
+                const nextUtterance = utterances[turn + 1] ?? 'thank you for the explanation';
+                emitSpeechRecEvent('result', { isFinal: false, results: [{ transcript: nextUtterance, confidence: 0.9 }] });
+                playbackCompletions[turn]!();
+                await waitForTestEvent(subscribe, adapter.getSnapshot,
+                    snapshot => snapshot.mode === 'listening' && snapshot.canCommitInput === true);
+                expect(speechRecStart).toHaveBeenCalledTimes(captureStarts);
+                expect(speechRecStop).toHaveBeenCalledTimes(captureStops);
+                if (turn + 1 < utterances.length) {
+                    emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: nextUtterance, confidence: 0.9 }] });
+                }
+            }
+            expect(localVoicePendingEnqueue.mock.calls.map(([request]) => request.body.content)).toEqual(
+                utterances.map(text => ({ t: 'plain', v: expect.objectContaining({ role: 'user', content: { type: 'text', text } }) })),
+            );
+            expect(statuses).not.toContain('connecting');
+            expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening', canCommitInput: true });
+        } finally {
+            unsubscribe();
+            await engine.stopLocalVoiceSession();
+            await transcriptDetail.unmount();
         }
     }, 180_000);
 
@@ -201,13 +326,12 @@ describe('local voice engine device STT (experimental)', () => {
     it('releases the playback capture when the recognized turn fails to send', async () => {
         await configureDuplexDeviceSpeech(false);
         speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
-        const failure = new Error('network_send_failed');
-        localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ error: failure.message }, { status: 400 }));
+        localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ code: 'session_input_invalid' }, { status: 400 }));
         const engine = await loadLocalVoiceEngineWithCompatState();
         await engine.toggleLocalVoiceTurn('s1');
         emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'explain the forecast', confidence: 0.9 }] });
         await expect(engine.toggleLocalVoiceTurn('s1')).rejects.toBeInstanceOf(Error);
-        expect(engine.getLocalVoiceState()).toMatchObject({ status: 'idle', error: 'send_failed' });
+        expect(engine.getLocalVoiceState()).toMatchObject({ status: 'idle', error: 'session_input_invalid' });
         // Both actual native recognizer generations must be stopped, not just
         // the initial turn whose transcript was submitted.
         expect(speechRecStart).toHaveBeenCalledTimes(2);
@@ -218,7 +342,7 @@ describe('local voice engine device STT (experimental)', () => {
     it('surfaces an automatic endpoint send failure without an unhandled rejection and permits a fresh capture', async () => {
         await configureDuplexDeviceSpeech(true);
         speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
-        localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ error: 'request timed out' }, { status: 400 }));
+        localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ code: 'session_input_invalid' }, { status: 400 }));
         const unhandled: unknown[] = [];
         const observeUnhandled = (error: unknown) => { unhandled.push(error); };
         process.on('unhandledRejection', observeUnhandled);
@@ -226,8 +350,8 @@ describe('local voice engine device STT (experimental)', () => {
         try {
             await engine.toggleLocalVoiceTurn('s1');
             emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'explain the forecast', confidence: 0.9 }] });
-            await waitForLocalVoiceState(state => state.status === 'idle' && state.error === 'send_failed');
-            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'idle', error: 'send_failed' });
+            await waitForLocalVoiceState(state => state.status === 'idle' && state.error === 'session_input_invalid');
+            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'idle', error: 'session_input_invalid' });
             await new Promise<void>(resolve => setTimeout(resolve, 0));
             expect(unhandled).toEqual([]);
             await engine.toggleLocalVoiceTurn('s1');
@@ -238,30 +362,65 @@ describe('local voice engine device STT (experimental)', () => {
         }
     }, 180_000);
 
-    it('does not submit a late turn when End Voice cancels playback capture startup', async () => {
-        const storage = await configureDuplexDeviceSpeech(false);
-        let resolvePermission!: (result: { granted: boolean; canAskAgain: boolean }) => void;
-        const delayedPermission = new Promise<{ granted: boolean; canAskAgain: boolean }>((resolve) => { resolvePermission = resolve; });
+    it.each(['resolves', 'rejects'] as const)('dispatches while playback capture rearms and ignores permission that %s after End Voice', async outcome => {
+        // W4A-02: microphone rearm must not serialize the submitted turn.
+        await configureDuplexDeviceSpeech(false);
+        const permission = createDeferred<{ granted: boolean; canAskAgain: boolean }>();
         nativeMicRequestPermissionsAsync.mockResolvedValueOnce({ granted: true, canAskAgain: true });
         const permissionEntered = createDeferred<void>();
-        nativeMicRequestPermissionsAsync.mockImplementationOnce(() => { permissionEntered.resolve(); return delayedPermission; });
+        nativeMicRequestPermissionsAsync.mockImplementationOnce(() => { permissionEntered.resolve(); return permission.promise; });
         speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
-        expoSpeechSpeak.mockImplementation((_text, options) => options.onDone?.());
-        localVoicePendingEnqueue.mockImplementationOnce(async request => {
-            await publishLocalVoiceAssistantMessage({ sessionId: 's1', id: 'late-reply', text: 'This should not be sent.' });
-            return acknowledgeLocalVoicePendingEnqueue(request);
-        });
         const engine = await loadLocalVoiceEngineWithCompatState();
-        await engine.toggleLocalVoiceTurn('s1');
-        emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'explain the forecast', confidence: 0.9 }] });
-        const turn = engine.toggleLocalVoiceTurn('s1');
-        await permissionEntered.promise;
-        expect(nativeMicRequestPermissionsAsync.mock.calls.length).toBeGreaterThanOrEqual(2);
-        const end = engine.stopLocalVoiceSession();
-        resolvePermission({ granted: true, canAskAgain: true });
-        await Promise.all([turn, end]);
-        expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
-        expect(engine.getLocalVoiceState().status).toBe('idle');
+        let turn: Promise<void> | undefined;
+        try {
+            await engine.toggleLocalVoiceTurn('s1');
+            emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'explain the forecast', confidence: 0.9 }] });
+            turn = engine.toggleLocalVoiceTurn('s1');
+            await permissionEntered.promise;
+            await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1));
+            await engine.stopLocalVoiceSession();
+            if (outcome === 'rejects') permission.reject(new Error('retired microphone failure'));
+            else permission.resolve({ granted: true, canAskAgain: true });
+            await turn;
+            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'idle', error: null });
+            expect(speechRecStart).toHaveBeenCalledTimes(1);
+            expect(expoSpeechSpeak).not.toHaveBeenCalled();
+        } finally {
+            permission.resolve({ granted: true, canAskAgain: true });
+            await engine.stopLocalVoiceSession();
+            await turn;
+        }
+    }, 180_000);
+
+    it('surfaces playback capture rearm failure while the submitted turn is pending and permits fresh capture', async () => {
+        await configureDuplexDeviceSpeech(false);
+        const permission = createDeferred<{ granted: boolean; canAskAgain: boolean }>();
+        nativeMicRequestPermissionsAsync.mockResolvedValueOnce({ granted: true, canAskAgain: true });
+        const permissionEntered = createDeferred<void>();
+        nativeMicRequestPermissionsAsync.mockImplementationOnce(() => { permissionEntered.resolve(); return permission.promise; });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const engine = await loadLocalVoiceEngineWithCompatState();
+        try {
+            await engine.toggleLocalVoiceTurn('s1');
+            emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'explain the forecast', confidence: 0.9 }] });
+            const turn = engine.toggleLocalVoiceTurn('s1');
+            const failedTurn = expect(turn).rejects.toThrow('mic_permission_denied');
+            await permissionEntered.promise;
+            await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1));
+            permission.resolve({ granted: false, canAskAgain: false });
+            await failedTurn;
+            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'error', error: 'mic_permission_denied' });
+            expect(expoSpeechSpeak).not.toHaveBeenCalled();
+            await engine.toggleLocalVoiceTurn('s1');
+            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'recording', sessionId: 's1' });
+            await publishLocalVoiceAssistantMessage({ sessionId: 's1', id: 'retired-turn-reply', text: 'The submitted turn eventually replied.' });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(expoSpeechSpeak).not.toHaveBeenCalled();
+            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'recording', sessionId: 's1' });
+        } finally {
+            permission.resolve({ granted: true, canAskAgain: true });
+            await engine.stopLocalVoiceSession();
+        }
     }, 180_000);
 
     afterEach(() => {
@@ -426,7 +585,7 @@ describe('local voice engine device STT (experimental)', () => {
                 ...snapshot, surfaceState: resolveVoiceSurfaceState(snapshot), tone: 'neutral',
                 muted: false, capturing: false, startAdmitted: true, hasRecovery: false,
             });
-            expect(control).toMatchObject({ surfaceState: 'idle', live: true, primaryAction: 'end' });
+            expect(control).toMatchObject({ surfaceState: 'ending', live: true, primaryAction: 'end' });
             expect(getVoiceSessionEndedAttempt()).toBeNull();
             expect(getVoiceConversationRuntimeSnapshot().state).toBe('ending');
             let restartSettled = false;
@@ -725,7 +884,7 @@ describe('local voice engine device STT (experimental)', () => {
         expect(getLocalVoiceState().status).toBe('recording');
     });
 
-    it('rearms hands-free listening when the endpointed transcript is only a backchannel', async () => {
+    it('submits a short finalized utterance outside playback and rearms hands-free listening', async () => {
         const storage = await getStorage();
         storage.__setState({
             settings: {
@@ -768,7 +927,12 @@ describe('local voice engine device STT (experimental)', () => {
 
         await waitForLocalVoiceBoundaryEvent('recognizer-start', 2);
         await waitForLocalVoiceState(state => state.status === 'recording');
-        expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+        expect(localVoicePendingEnqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionId: 's1',
+            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                role: 'user', content: { type: 'text', text: 'yeah' },
+            }) } }),
+        }));
         expect(speechRecStart).toHaveBeenCalledTimes(2);
         expect(getLocalVoiceState().status).toBe('recording');
     });

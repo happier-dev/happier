@@ -1,28 +1,34 @@
 import * as React from 'react';
+import { ActionInvokeInputSchema, type ActionInvokeInput } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-    AutomationSourceSelectorIdV1Schema,
-    AutomationTriggerIdSchema,
+    AutomationSourceSelectorIdV1Schema} from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import {
+    AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import {
     AutomationDefinitionListItemSchema,
     AutomationDefinitionListResponseSchema,
+    type AutomationDefinitionListItem} from '@happier-dev/protocol/automations/automationApiV3';
+import {
     DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema,
     DaemonContributionRegistryProjectionDescribeResponseSchema,
     DaemonPluginActionSchemasReadRequestSchema,
     DaemonPluginActionSchemasReadResponseSchema,
-    DaemonPluginStructuredMessageActionExecuteRequestSchema,
     DaemonPluginStructuredMessageActionExecuteResponseSchema,
+    type DaemonContributionRegistryProjectionAutomationEligibleEventV1,
+    type DaemonPluginStructuredMessageActionExecuteResponse,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityIntentReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema,
-    PluginAvailabilityMaterializationsReadActionOutputV1Schema,
-    PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
-    PluginMachineMaterializationV1Schema,
-    type AutomationDefinitionListItem,
-    type AutomationEventSourceStatusV1,
-    type DaemonContributionRegistryProjectionAutomationEligibleEventV1,
-    type DaemonPluginStructuredMessageActionExecuteRequest,
-    type DaemonPluginStructuredMessageActionExecuteResponse,
-} from '@happier-dev/protocol';
+    PluginAvailabilityMaterializationsReadActionOutputV1Schema} from '@happier-dev/protocol/plugins/availability/actions';
+import {
+    PluginEventAutomationHistoryGapResetActionInputV1JsonSchema} from '@happier-dev/protocol/automations/event-history-gap-reset-action';
+import {
+    PluginMachineMaterializationV1Schema} from '@happier-dev/protocol/plugins/availability/v1';
+import {
+    type AutomationEventSourceStatusV1} from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -32,16 +38,21 @@ import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadD
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { resolveFreshPluginMachineExecutionOrigin } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { composePluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import type { PluginMachineSourceExecutionOriginCandidateV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { applyPluginAccountAvailabilityProjectionRefresh, clearPluginAccountAvailabilityProjection, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { createActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/api/plugins/availability/pluginAvailabilityProjection';
 import { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionInputs, readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
@@ -82,7 +93,8 @@ let ACCOUNT_LIFETIME: ActiveServerAccountScopeLifetime;
 let rpcEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1;
 let rpcProjection: ReturnType<typeof projectionResponse>;
 let actionResult: DaemonPluginStructuredMessageActionExecuteResponse;
-const actionRequests: DaemonPluginStructuredMessageActionExecuteRequest[] = [];
+const actionRequests: ActionInvokeInput[] = [];
+let restoreActionLoader: (() => void) | null = null;
 const AUTOMATIONS_PATH = '/v3/automations?limit=100';
 
 installAutomationScreensCommonModuleMocks({
@@ -115,8 +127,7 @@ const rpcRequests = installSessionActionRpcBoundary((request) => {
             : { ok: false, code: 'plugin_action_schemas_unavailable' });
     }
     if (method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
-        actionRequests.push(DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.params));
-        return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse(actionResult);
+        throw new Error('History recovery must use the admitted Account Action HTTP boundary');
     }
     throw new Error(`Unexpected history recovery RPC: ${method}`);
 });
@@ -274,7 +285,7 @@ function projectionResponse(
                 source: { kind: 'archive', locator: `sha256:${'a'.repeat(64)}` },
                 immutableGenerationId: event.event.occurrenceId,
                 occurrenceId: event.event.occurrenceId, sourceCustody: event.event.sourceCustody,
-                executionOrigin: { serverIdentityId: SERVER_IDENTITY_ID,
+                executionOrigin: event.observationBinding?.executionOrigin ?? { serverIdentityId: SERVER_IDENTITY_ID,
                     materializationRef: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID } },
             } },
             agentsById: {},
@@ -284,10 +295,11 @@ function projectionResponse(
                     pluginId: PLUGIN_ID,
                     occurrenceId: action.occurrenceId,
                     title: action.title,
+                    ...(action.inputHints ? { inputHints: action.inputHints } : {}),
                     scopes: ['settings'],
                     surfaces: ['ui', 'plugin'],
                     execution: { target: 'daemon' },
-                    executionOrigin: { serverIdentityId: SERVER_IDENTITY_ID,
+                    executionOrigin: event.observationBinding?.executionOrigin ?? { serverIdentityId: SERVER_IDENTITY_ID,
                         materializationRef: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID } },
                     placementBindings: [],
                     priority: 0,
@@ -295,8 +307,6 @@ function projectionResponse(
                     available: true,
                 },
             },
-            toolsById: {},
-            commandsById: {},
             resourcesById: {},
             settingsById: {},
             familiesById: {},
@@ -309,7 +319,7 @@ function projectionResponse(
 async function projectionInputs(event: DaemonContributionRegistryProjectionAutomationEligibleEventV1): Promise<DaemonMergedProjectionInputs | null> {
     rpcEvent = event;
     rpcProjection = projectionResponse(event);
-    return await loadDaemonMergedProjectionInputs({ machineId: MACHINE_ID, serverId: SERVER_ID, staleMs: 0 });
+    return await loadDaemonMergedProjectionInputs({ sections: 'complete', machineId: MACHINE_ID, serverId: SERVER_ID, staleMs: 0 });
 }
 
 function materialization() {
@@ -346,6 +356,7 @@ async function rereadAutomationStatus() {
 beforeEach(async () => {
     await home.reset();
     await loadSyncSingletonForTests();
+    restoreActionLoader = await installRealActionExecutorModuleLoader();
     clearDaemonMergedProjectionCacheForTests();
     resetMachineProjectionReadsForTests();
     rpcEvent = eligibleEvent();
@@ -394,6 +405,22 @@ beforeEach(async () => {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('History recovery Account lifetime is unavailable');
     ACCOUNT_LIFETIME = lifetime;
+    await answerExternalActionAccountForHome(home, SERVER_ID, {
+        machineId: MACHINE_ID, actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
+        execute: input => {
+            actionRequests.push(ActionInvokeInputSchema.parse(input));
+            return actionResult.ok ? actionResult.result : actionResult;
+        },
+        failure: value => {
+            const result = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(value);
+            return result.success && !result.data.ok ? {
+                errorCode: result.data.code, error: result.data.code,
+                failureCause: result.data.failureCause,
+                requestId: result.data.requestId,
+                effectAttempted: result.data.effectAttempted,
+            } : null;
+        },
+    });
     await sync.refreshMachines({ serverId: SERVER_ID });
     await sync.refreshAutomations();
     const refreshed = await createActivePluginAccountAvailabilityProjectionHydrator().refresh();
@@ -409,6 +436,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
     standardCleanup();
+    restoreActionLoader?.();
+    restoreActionLoader = null;
     await connection?.dispose();
     connection = null;
     clearPluginAccountAvailabilityProjection();
@@ -513,10 +542,8 @@ describe('automation history-gap recovery status', () => {
         })).resolves.toEqual({ kind: 'settled' });
 
         expect(actionRequests).toEqual([expect.objectContaining({
-            machineId: MACHINE_ID,
-            qualifiedActionId: `${PLUGIN_ID}/${ACTION_LOCAL_ID}`,
+            action: { pluginId: PLUGIN_ID, localId: ACTION_LOCAL_ID },
             expectedContributorOccurrenceId: event.event.occurrenceId,
-            executionSurface: 'ui',
             input: {
                 automationId: AUTOMATION_ID,
                 triggerId: TRIGGER_ID,
@@ -670,9 +697,111 @@ describe('automation history-gap recovery status', () => {
 });
 
 describe('AutomationHistoryGapRecoveryAction', () => {
+    it('recovers an enabled native watcher only through its admitted source candidate and exact observer binding', async () => {
+        const sourceCustody = { kind: 'development', registeredRootId: 'native-github-root' } as const;
+        const origin = { serverIdentityId: SERVER_IDENTITY_ID, sourceRef: { machineId: MACHINE_ID, pluginId: PLUGIN_ID, sourceCustody } };
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...eligibleEvent(),
+            event: { ...eligibleEvent().event, sourceCustody },
+            observationBinding: { executionOrigin: origin, materializationRef: eventSourceStatus().reporterMaterializationRef },
+            historyGapResetAction: { ...eligibleEvent().historyGapResetAction, inputHints: { fields: [
+                { path: 'automationId', widget: 'text', required: true, title: 'Automation Id' },
+                { path: 'sourceSelectorId', widget: 'text', required: true, title: 'Source Selector Id' },
+                { path: 'triggerId', widget: 'text', required: true, title: 'Trigger Id' },
+                { path: 'triggerRevision', widget: 'integer', required: true, title: 'Trigger Revision' },
+            ] } },
+        });
+        const sources: readonly PluginMachineSourceExecutionOriginCandidateV1[] = [{
+            source: { origin, version: '1.0.0', occurrenceId: event.event.occurrenceId, serverId: SERVER_ID },
+            releaseContent: 'matched', validation: { kind: 'admitted' },
+        }];
+        const installed = { ...materialization(), portableRelease: false };
+        home.answer(SERVER_ID, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`, {
+            body: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 2,
+                snapshots: [{ serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID, materializations: [installed] }] }),
+        });
+        const refreshed = await createActivePluginAccountAvailabilityProjectionHydrator().refresh();
+        if (!refreshed) throw new Error('native recovery Account retired');
+        applyPluginAccountAvailabilityProjectionRefresh(refreshed);
+        const currentAutomation = automationForScreen({ triggers: [eventTrigger({ sourceStatus: eventSourceStatus({ reporterSourceCustody: sourceCustody }) })] });
+        rpcEvent = event;
+        rpcProjection = projectionResponse(event);
+        clearDaemonMergedProjectionCacheForTests();
+        resetMachineProjectionReadsForTests();
+        rpcRequests.length = 0;
+        const facts = {
+            establishingTargets: [], sourceCandidates: sources, machineRejections: [], declaredDefaultOrigins: [], autoPick: true,
+        };
+        const pendingFacts = { ...facts, sourceCandidates: [] };
+        let unpublish = publishCommittedAppShellPluginUiProjection(() => null, () => pendingFacts);
+        try {
+            const { AutomationHistoryGapRecoveryAction } = await import('./AutomationHistoryGapRecoveryAction');
+            const screen = await renderScreen(React.createElement(AutomationHistoryGapRecoveryAction, {
+                automation: currentAutomation, triggerId: TRIGGER_ID, isCurrentRoute: () => true, rereadAutomationStatus,
+            }));
+            await waitForHomeGovernance(() => expect(rpcRequests.some(request =>
+                request.method === `${MACHINE_ID}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`)).toBe(true));
+            const { act } = await import('react-test-renderer');
+            await act(async () => { unpublish = publishCommittedAppShellPluginUiProjection(() => null, () => facts); });
+            // The banner's one visible recovery button (DEPLOY-REACCEPT-1113 D8), enabled once the owner admits it.
+            await waitForHomeGovernance(() => expect(screen.findAll(row =>
+                row.props.testID === 'automation-history-gap-recovery-run' && typeof row.props.onPress === 'function').length).toBeGreaterThan(0));
+            await pressTestInstanceAsync(screen.findAll(row =>
+                row.props.testID === 'automation-history-gap-recovery-run' && typeof row.props.onPress === 'function')[0]!, 'native recovery');
+            await waitForHomeGovernance(() => expect(actionRequests).toHaveLength(1));
+            expect(actionRequests[0]).toMatchObject({
+                action: { pluginId: PLUGIN_ID, localId: ACTION_LOCAL_ID },
+                expectedContributorOccurrenceId: event.event.occurrenceId,
+                input: { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: TRIGGER_REVISION, sourceSelectorId: SOURCE_SELECTOR_ID },
+            });
+            const replacedBinding = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                ...event,
+                observationBinding: { executionOrigin: origin, materializationRef: {
+                    ...eventSourceStatus().reporterMaterializationRef, materializationId: 'different-watcher',
+                } },
+            });
+            const reader = readPluginAccountAvailability(ACCOUNT_LIFETIME.scope);
+            await expect(recoverAutomationHistoryGap({
+                eligibleEvent: replacedBinding, triggerId: TRIGGER_ID, accountLifetime: ACCOUNT_LIFETIME,
+                resolveCurrentAutomation: () => currentAutomation,
+                resolveExecutionOrigin: () => resolveFreshPluginMachineExecutionOrigin({
+                    pluginId: PLUGIN_ID, origin, reader, classifyRelease: reader.classifyRelease, sourceCandidates: sources,
+                }),
+                loadCurrentProjection: () => projectionInputs(replacedBinding),
+            })).resolves.toEqual({ kind: 'stale' });
+            expect(actionRequests).toHaveLength(1);
+        } finally {
+            unpublish();
+        }
+    });
+
+    it('exposes source attention and recovery from the workflow trigger History', async () => {
+        const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
+        const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+        const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('@/components/workflows/triggers/workflowTriggerDraft');
+        const { act } = await import('react-test-renderer');
+        const set = WorkflowTriggerSetV1Schema.parse({
+            automationId: AUTOMATION_ID, revision: 1, enabled: true, health: 'available',
+            triggers: [{ ...eventTrigger(), triggerDefinitionEnvelope: 'sealed-private' }],
+        });
+        const screen = await renderScreen(React.createElement(WorkflowTriggerSection, {
+            testIDPrefix: 'gap-workflow', set, draft: EMPTY_WORKFLOW_TRIGGER_DRAFT,
+            onChangeDraft: () => {}, status: 'ready', onRetry: () => {},
+            stepsUnsaved: false, whereTarget: null, whereSummary: null, inputs: [],
+        }));
+        await chooseDropdownMenuItem(screen, `gap-workflow-trigger:saved:${TRIGGER_ID}-more`, 'history');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('automation-history-gap-recovery')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findAll(row =>
+            row.props.testID === 'automation-history-gap-recovery-run' && typeof row.props.onPress === 'function').length).toBeGreaterThan(0));
+        const recovery = screen.findAll(row => row.props.testID === 'automation-history-gap-recovery-run' && typeof row.props.onPress === 'function')[0]!;
+        await act(async () => { recovery.props.onPress(); });
+        await waitForHomeGovernance(() => expect(actionRequests).toHaveLength(1));
+        expect(actionRequests[0]?.action).toEqual({ pluginId: PLUGIN_ID, localId: ACTION_LOCAL_ID });
+    });
+
     it('keeps an unavailable recovery visible, announced, and retryable while source status remains authoritative', async () => {
         const currentAutomation = automationForScreen();
-        actionResult = { ok: false, code: 'plugin_action_failed', message: 'do-not-disclose' };
+        actionResult = { ok: false, code: 'plugin_action_failed', message: 'do-not-disclose', failureCause: { phase: 'github.automation.baseline', errorClass: 'TypeError', errorCode: 'EIO', httpStatus: 200 } };
 
         const { AutomationHistoryGapRecoveryAction } = await import('./AutomationHistoryGapRecoveryAction');
         const screen = await renderScreen(React.createElement(AutomationHistoryGapRecoveryAction, {
@@ -699,7 +828,13 @@ describe('AutomationHistoryGapRecoveryAction', () => {
                 accessibilityLiveRegion: 'assertive',
             }),
         }));
-        expect(screen.getTextContent()).toContain('Source recovery needs another try');
+        expect(screen.findByTestId('automation-history-gap-recovery-retry')).not.toBeNull();
+        const { TechnicalDetailsDisclosure } = await import('@/components/ui/lists/TechnicalDetailsDisclosure');
+        const details = screen.findAllByType(TechnicalDetailsDisclosure)[0];
+        expect(details?.props.lines).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: 'causePhase', value: 'github.automation.baseline' }),
+            expect.objectContaining({ key: 'causeCode', value: 'EIO' }),
+        ]));
         expect(screen.getTextContent()).not.toContain('do-not-disclose');
         expect(readAutomationHistoryGapRecoveryStatus(currentAutomation, TRIGGER_ID)).toEqual(
             readEventTrigger(currentAutomation).sourceStatus,

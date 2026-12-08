@@ -1,3 +1,4 @@
+import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -11,36 +12,41 @@ import {
     type SessionTranscriptWriteRejectionCode,
 } from "@/app/session/sessionTranscriptWrite";
 import type { Tx } from "@/storage/inTx";
-import { PendingRequestedActionV1Schema, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { readStoredSessionMessageDeliveryResolutionV1, type SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
-import { readSessionInputAuthority, serializeSessionInputRequestEqualityIntentV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, type SessionInputAdmissionReceiptV1, type SessionInputRequestEqualityEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { notifySessionTranscriptMutationAfterCommit } from '../sessionTranscriptMutationObserver';
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { UsageTimingBoundsV1Schema, mergeUsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { getActivePrismaRuntime } from '@/storage/db';
+import {
+    derivePlainRequestEqualityEvidence,
+    StoredPendingRequestEqualityEvidenceV1Schema,
+    type StoredPendingRequestEqualityEvidenceV1,
+} from "./pendingRequestEqualityEvidence";
 
-/** Pending is the sole custody owner until retirement, including when a transcript row already exists. */
-async function carryOriginalReplyProgressInTx(tx: Tx, sessionId: string, localId: string, messageId: string): Promise<void> {
+/**
+ * Pending is the sole custody owner until retirement, including when a transcript row already exists:
+ * its Message carries the original's reply progress and the host's exact Turn-begin witness. One read
+ * of the Pending row serves both (nothing writes it in between).
+ */
+async function carryPendingCustodyFactsInTx(tx: Tx, sessionId: string, localId: string, messageId: string): Promise<void> {
     const pending = await tx.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } },
-        select: { replyProgress: true, replyTargetMachineId: true } });
-    if (pending?.replyProgress == null) return;
-    const progress = SessionMessageReplyProgressV1Schema.parse(pending.replyProgress);
-    await tx.sessionMessage.update({ where: { id: messageId }, data: { replyProgress: progress,
-        replyDisposition: progress.disposition, replyTargetMachineId: pending.replyTargetMachineId,
-        replySourceSessionId: progress.sourceSession?.sourceSessionId ?? null, replySourceTurnId: progress.sourceSession?.sourceTurnId ?? null } });
-}
-
-/** Pending retains the host's exact Turn-begin witness until its Message exists. */
-async function carryTurnStartWitnessInTx(tx: Tx, sessionId: string, localId: string, messageId: string): Promise<void> {
-    const pending = await tx.sessionPendingMessage.findUnique({
-        where: { sessionId_localId: { sessionId, localId } }, select: { turnStartWitnessId: true },
-    });
-    if (!pending?.turnStartWitnessId) return;
-    await tx.sessionMessage.updateMany({ where: { id: messageId, turnStartWitnessId: null },
-        data: { turnStartWitnessId: pending.turnStartWitnessId } });
+        select: { replyProgress: true, replyTargetMachineId: true, turnStartWitnessId: true } });
+    if (pending?.replyProgress != null) {
+        const progress = SessionMessageReplyProgressV1Schema.parse(pending.replyProgress);
+        await tx.sessionMessage.update({ where: { id: messageId }, data: { replyProgress: progress,
+            replyDisposition: progress.disposition, replyTargetMachineId: pending.replyTargetMachineId,
+            replySourceSessionId: progress.sourceSession?.sourceSessionId ?? null, replySourceTurnId: progress.sourceSession?.sourceTurnId ?? null } });
+    }
+    if (pending?.turnStartWitnessId) {
+        await tx.sessionMessage.updateMany({ where: { id: messageId, turnStartWitnessId: null },
+            data: { turnStartWitnessId: pending.turnStartWitnessId } });
+    }
 }
 
 export type PendingTranscriptMessage = {
@@ -68,22 +74,6 @@ function parseCommittedInputAdmissionReceipt(value: unknown): SessionInputAdmiss
     return parsed.success ? parsed.data : null;
 }
 
-export function derivePlainRequestEqualityEvidence(params: Readonly<{
-    content: PrismaJson.SessionMessageContent;
-    requestedAction: PendingRequestedActionV1;
-}>): SessionInputRequestEqualityEvidenceV1 | undefined {
-    if (params.content.t !== "plain") return undefined;
-    return SessionInputRequestEqualityEvidenceV1Schema.parse({
-        kind: "plainDigest",
-        digest: createHash("sha256")
-            .update(serializeSessionInputRequestEqualityIntentV1({
-                requestEnvelope: params.content,
-                requestedAction: params.requestedAction,
-            }), "utf8")
-            .digest("base64url"),
-    });
-}
-
 export async function createSessionMessageFromPending(tx: Tx, params: {
     sessionId: string;
     sessionEncryptionMode: SessionEncryptionMode;
@@ -96,9 +86,13 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
     requestContentForEquality?: PrismaJson.SessionMessageContent;
     content: PrismaJson.SessionMessageContent;
     messageRole: SessionMessageRole | null;
+    /** Whole-content proof, retained beside Pending's protected content. */
+    usageTimingV1?: unknown;
+    /** Provider acceptance contributes a delta, never a whole-message proof. */
+    deliveryUsageTimingV1?: unknown;
     deliveryResolution?: SessionMessageDeliveryResolutionV1;
     inputAdmissionReceipt?: SessionInputAdmissionReceiptV1;
-    requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
+    requestEqualityEvidenceV1?: StoredPendingRequestEqualityEvidenceV1;
     pendingRequestedAction?: unknown;
 }): Promise<{
     ok: true;
@@ -117,13 +111,15 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
     const { sessionId, localId, messageRole } = params;
     const content = normalizeSessionMessageContentForStorage(params.content);
     if (!content) return { ok: false, error: "transcript-conflict", conflict: "content" };
+    const authoredTiming = UsageTimingBoundsV1Schema.safeParse(params.usageTimingV1).data ?? null;
+    const deliveryTiming = UsageTimingBoundsV1Schema.safeParse(params.deliveryUsageTimingV1).data ?? null;
     const targetExecutionRunId = params.targetExecutionRunId ?? null;
     const inputAdmissionReceipt = params.inputAdmissionReceipt === undefined
         ? undefined
         : SessionInputAdmissionReceiptV1Schema.safeParse(params.inputAdmissionReceipt);
     const requestEqualityEvidenceV1 = params.requestEqualityEvidenceV1 === undefined
         ? undefined
-        : SessionInputRequestEqualityEvidenceV1Schema.safeParse(params.requestEqualityEvidenceV1);
+        : StoredPendingRequestEqualityEvidenceV1Schema.safeParse(params.requestEqualityEvidenceV1);
     const pendingRequestedAction = params.pendingRequestedAction === undefined
         ? undefined
         : PendingRequestedActionV1Schema.safeParse(params.pendingRequestedAction);
@@ -170,7 +166,7 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
 
     const existing = await tx.sessionMessage.findFirst({
         where: { sessionId, localId },
-        select: {
+        select: { contentBytes: true,
             id: true,
             seq: true,
             localId: true,
@@ -178,6 +174,7 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
             targetExecutionRunId: true,
             messageRole: true,
             content: true,
+            usageTimingV1: true,
             deliveryResolution: true,
             inputAdmissionReceipt: true,
             authorAccountId: true,
@@ -185,7 +182,7 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
             createdAt: true,
             updatedAt: true,
         },
-    });
+    }).then(row => decodeStoredSessionMessage(row));
     if (existing && existing.localId) {
         const existingTargetExecutionRunId = existing.targetExecutionRunId ?? null;
         if (existing.sidechainId !== (params.expectedSidechainId ?? null)) {
@@ -239,7 +236,7 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
         }
         const existingRequestEqualityEvidenceV1 = existing.requestEqualityEvidenceV1 == null
             ? null
-            : createStoredReadSchema(SessionInputRequestEqualityEvidenceV1Schema).safeParse(existing.requestEqualityEvidenceV1);
+            : StoredPendingRequestEqualityEvidenceV1Schema.safeParse(existing.requestEqualityEvidenceV1);
         if (
             effectiveRequestEqualityEvidenceV1 !== undefined
             && existingRequestEqualityEvidenceV1 !== null
@@ -265,6 +262,15 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
 
         const needsRoleUpdate = compatibility.backfillsRole;
         const needsDeliveryResolutionUpdate = params.deliveryResolution !== undefined && existingDeliveryResolution === null;
+        const existingTiming = UsageTimingBoundsV1Schema.safeParse(existing.usageTimingV1).data ?? null;
+        // Once a receipt is admitted, stored timing covers both protected
+        // inputs. Repeating Pending's original-content proof cannot replace
+        // that combined proof or certify a previously unknown receipt.
+        const baseTiming = existingDeliveryResolution?.kind === 'provider_accepted' || params.usageTimingV1 === undefined
+            ? existingTiming : authoredTiming;
+        const nextTiming = needsDeliveryResolutionUpdate && params.deliveryResolution?.kind === 'provider_accepted'
+            ? mergeUsageTimingBoundsV1(baseTiming, deliveryTiming) : baseTiming;
+        const needsTimingUpdate = !isDeepStrictEqual(existingTiming, nextTiming);
         const needsAdmissionIdentityBackfill =
             inputAdmissionReceipt !== undefined && existing.inputAdmissionReceipt == null
             || effectiveRequestEqualityEvidenceV1 !== undefined && existing.requestEqualityEvidenceV1 == null;
@@ -292,12 +298,13 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
         const needsAuthorProjectionBackfill =
             existing.authorAccountId == null && survivingAuthorAccountId !== null;
 
-        const row = needsRoleUpdate || needsDeliveryResolutionUpdate || needsAdmissionIdentityBackfill || needsAuthorProjectionBackfill || needsTargetExecutionRunIdBackfill
+        const row = needsRoleUpdate || needsDeliveryResolutionUpdate || needsTimingUpdate || needsAdmissionIdentityBackfill || needsAuthorProjectionBackfill || needsTargetExecutionRunIdBackfill
             ? await tx.sessionMessage.update({
                 where: { id: existing.id },
                 data: {
                     ...(needsRoleUpdate ? { messageRole } : {}),
                     ...(needsDeliveryResolutionUpdate ? { deliveryResolution: params.deliveryResolution } : {}),
+                    ...(needsTimingUpdate ? { usageTimingV1: nextTiming ?? getActivePrismaRuntime().DbNull } : {}),
                     ...(inputAdmissionReceipt !== undefined && existing.inputAdmissionReceipt == null
                         ? { inputAdmissionReceipt: inputAdmissionReceipt.data }
                         : {}),
@@ -308,11 +315,11 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
                     ...(needsTargetExecutionRunIdBackfill ? { targetExecutionRunId } : {}),
                     rowRevision: { increment: BigInt(1) },
                 },
-                select: { id: true, seq: true, localId: true, messageRole: true, content: true, deliveryResolution: true, createdAt: true, updatedAt: true },
-            })
+                select: { contentBytes: true, id: true, seq: true, localId: true, messageRole: true, content: true, deliveryResolution: true, createdAt: true, updatedAt: true },
+            }).then(row => decodeStoredSessionMessage(row))
             : existing;
 
-        if (needsRoleUpdate || needsDeliveryResolutionUpdate || needsAdmissionIdentityBackfill || needsAuthorProjectionBackfill || needsTargetExecutionRunIdBackfill) {
+        if (needsRoleUpdate || needsDeliveryResolutionUpdate || needsTimingUpdate || needsAdmissionIdentityBackfill || needsAuthorProjectionBackfill || needsTargetExecutionRunIdBackfill) {
             notifySessionTranscriptMutationAfterCommit(tx, {
                 kind: 'upsert',
                 message: {
@@ -327,12 +334,11 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
             });
         }
 
-        await carryOriginalReplyProgressInTx(tx, sessionId, localId, row.id);
-        await carryTurnStartWitnessInTx(tx, sessionId, localId, row.id);
+        await carryPendingCustodyFactsInTx(tx, sessionId, localId, row.id);
         return {
             ok: true,
             didWrite: false,
-            didUpdate: needsRoleUpdate || needsDeliveryResolutionUpdate || needsAdmissionIdentityBackfill || needsAuthorProjectionBackfill || needsTargetExecutionRunIdBackfill,
+            didUpdate: needsRoleUpdate || needsDeliveryResolutionUpdate || needsTimingUpdate || needsAdmissionIdentityBackfill || needsAuthorProjectionBackfill || needsTargetExecutionRunIdBackfill,
             message: {
                 id: row.id,
                 seq: row.seq,
@@ -356,6 +362,8 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
         sessionEncryptionMode: params.sessionEncryptionMode,
         storagePolicy: params.storagePolicy,
         content,
+        usageTimingV1: params.deliveryResolution?.kind === 'provider_accepted'
+            ? mergeUsageTimingBoundsV1(authoredTiming, deliveryTiming) : authoredTiming,
         localId,
         sidechainId: params.expectedSidechainId ?? null,
         messageRole,
@@ -365,14 +373,13 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
             ? {}
             : { requestEqualityEvidenceV1: effectiveRequestEqualityEvidenceV1 }),
         createdAt: messageCreatedAt,
-        meaningfulActivityAt: messageCreatedAt,
+        recordsMeaningfulActivity: true,
     });
     if (!persisted.ok) {
         return persisted;
     }
     const created = persisted.message;
-    await carryOriginalReplyProgressInTx(tx, sessionId, localId, created.id);
-    await carryTurnStartWitnessInTx(tx, sessionId, localId, created.id);
+    await carryPendingCustodyFactsInTx(tx, sessionId, localId, created.id);
     if (targetExecutionRunId !== null) {
         // Keep this server-private binding inside the Pending commit owner. The
         // canonical transcript writer intentionally has no public/general

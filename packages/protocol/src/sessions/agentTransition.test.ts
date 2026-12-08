@@ -53,6 +53,18 @@ function expectAllReject(schema: z.ZodMiniType, group: Readonly<Record<string, u
 }
 
 describe('session agent transition — portable selection', () => {
+  it('retains a Team model through armed intent, inspection and transition admission', () => {
+    const modelSelection = { source: 'team_resource', agentTargetKey: 'agent:happier.agent.codex/codex',
+      modelId: 'meta/muse-spark-1.3-contributor', teamId: 'team', resourceId: 'resource',
+      expectedResourceRevision: 3, deliveryMode: 'brokered' };
+    const selection = { v: 1, agentId: 'codex', modelSelection };
+    const armed = ComposerAgentContinuationIntentV1Schema.parse({ v: 1, mode: 'same_session', sourceAgentId: 'claude', selection });
+    expect(armed.selection).toEqual(selection);
+    const inspection = SessionContinuationInspectionRequestV1Schema.parse({ v: 1, sourceSessionId: 'session', selection: armed.selection });
+    expect(inspection.selection).toEqual(selection);
+    const request = SessionAgentTransitionRequestV1Schema.parse({ v: 1, sessionId: 'session', expectedCurrentAgentId: 'claude', selection: inspection.selection });
+    expect(request.selection).toEqual(selection);
+  });
   it('accepts every valid selection vector and rejects every invalid one', () => {
     expectAllParse(SessionAgentTransitionSelectionV1Schema, V.selection.valid);
     expectAllReject(SessionAgentTransitionSelectionV1Schema, V.selection.invalid);
@@ -100,12 +112,12 @@ describe('session agent transition — request', () => {
 
   it('promotes localId from optional to required on the reused message input', () => {
     const parsed = SessionAgentTransitionRequestV1Schema.parse(V.request.valid.minimal);
-    expect(parsed.input.localId).toBe('local_01');
+    expect(parsed.input?.localId).toBe('local_01');
   });
 
   it('closes the nested mutation envelope while preserving opaque metadata', () => {
     const parsed = SessionAgentTransitionRequestV1Schema.parse(V.request.valid.withOpaqueMeta);
-    expect(parsed.input.meta).toEqual({ futureComposerMetadata: { v: 2 } });
+    expect(parsed.input?.meta).toEqual({ futureComposerMetadata: { v: 2 } });
     expect(SessionAgentTransitionRequestV1Schema.safeParse(V.request.invalid.unknownInputKey).success)
       .toBe(false);
   });
@@ -311,7 +323,7 @@ describe('session continuation inspection', () => {
     expect(parsed.success).toBe(false);
   });
 
-  it('distinguishes update-required from machine-offline using machine presence', () => {
+  it('never infers a version mismatch from missing RPC discovery and online presence', () => {
     for (const vector of V.inspection.unavailablePresentation) {
       expect(
         resolveSessionContinuationUnavailablePresentationV1({

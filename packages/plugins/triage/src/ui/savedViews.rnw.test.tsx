@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { act } from 'react';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { act, cloneElement, type ReactElement } from 'react';
+import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
+import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginClientTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { createPluginActionPresentUserGate } from '@happier-dev/protocol';
 import {
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
@@ -11,6 +14,9 @@ import {
     type TriageScanResultV1,
 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it } from 'vitest';
+import { PLUGIN_MANIFEST } from '../manifest.js';
+import { activate as activateMountedActions } from '../actions/mountedUi.js';
+import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, TriageMountedUiInputV1Schema, TriageMountedUiResultV1Schema } from '../actions/mountedUiProtocol.js';
 
 import {
     listTriageEntries,
@@ -41,17 +47,18 @@ import {
 } from '../corpus/testkit/observations.test-support.js';
 import { TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 } from '../settings/savedViews.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
+import { parseTriageRouteSubPathV1 } from './navigation/location.js';
 import { refreshTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 import { renderSurface as renderShellSurface } from './surface.js';
-import { filterFacetOption, toolbarMenuItem } from './shell/toolbarMenus.test-support.js';
+import { filterFacetOption, filterMenuItem } from './shell/toolbarMenus.test-support.js';
 
 /**
  * The saved-view lens a reader can actually reach.
  *
  * `core/CORPUS.md` §6.3 makes `triage.savedViews` durable user policy and
- * `core/SURFACE.md` §6.5 makes selecting one an explicit Account KV mutation whose
- * re-read projection becomes the reducer lens. These cases fail whenever the
+ * `core/SURFACE.md` §6.5 makes selection a device-local page-location change.
+ * These cases fail whenever the
  * saved set has no consumer, when selecting applies only part of a view, when
  * an ordinary lens edit silently rewrites the saved view, or when a route lens
  * touches Account KV at all.
@@ -65,6 +72,7 @@ const SCOPE = 'example/repository';
 const VIEW_ID = '0000000a-0000-4000-8000-00000000000a';
 const VIEW_LABEL = 'Needs my review';
 const VIEW_QUERY = 'normalizer';
+const SELECTED_VIEW_LOCATION = `sv,${VIEW_ID}/o,smart/sp,activity/fst,done/q,${VIEW_QUERY}`;
 
 function configuredInstance(): TriageConfiguredSourceInstanceV1 {
     return TriageConfiguredSourceInstanceV1Schema.parse({
@@ -193,7 +201,7 @@ function createHarness(
         }
         return await listTriageEntries(TriageListEntriesInputV1Schema.parse(request.input), {
             sourceInstances: collections.sourceInstances,
-            readAdmittedSources: async () => admitted,
+            readSourceSnapshot: async () => ({ contributions: admitted }),
             executeScan,
             nowMs: () => Date.now(),
         });
@@ -202,12 +210,25 @@ function createHarness(
     return {
         executeAction,
         accountKv,
+        dataClient: {
+            accountKv: accountKv.kv,
+            collection: ({ id }) => {
+                const collection = id === 'source-instances' ? collections.sourceInstances
+                    : id === 'session-links' ? collections.sessionLinks
+                    : id === 'user-marks' ? collections.userMarks : null;
+                if (collection === null) throw new Error(`Unexpected collection: ${id}`);
+                return collection as ReturnType<PluginUiDataClient['collection']>;
+            },
+            openCollectionQuery: async () => { throw new Error('No query fixture'); },
+            watchAccountData: async () => ({ dispose() {} }),
+        } satisfies PluginUiDataClient,
         enableViewsRead: () => { viewsReadUnavailable = false; },
         failNextWrite: () => { failNextWrite = true; },
     };
 }
 
 const mounted: PluginUiTestkit[] = [];
+const clients: PluginClientTestkit[] = [];
 
 async function mountShell(options: Readonly<{
     subPath?: string;
@@ -215,12 +236,16 @@ async function mountShell(options: Readonly<{
     gateViewsRead?: Promise<void>;
     viewsReadUnavailable?: boolean;
     rejectRoute?: boolean;
+    savedViewApprovalRequired?: boolean;
+    directAccountRead?: boolean;
 }> = {}): Promise<Readonly<{
     shell: PluginUiTestkit;
     locations: readonly string[];
     accountKv: ReturnType<typeof createTestkitAccountKv>;
     enableViewsRead: () => void;
     failNextWrite: () => void;
+    selectFromAgent: (viewId: string | null) => Promise<unknown>;
+    intentPromptCount: () => number;
 }>> {
     const harness = createHarness(
         options.selectedViewId ?? null,
@@ -229,18 +254,72 @@ async function mountShell(options: Readonly<{
     );
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
     const locations: string[] = [];
+    let intentPrompts = 0;
+    // Substitute the host boundary while keeping its shared approval policy real.
+    const admitSavedView = async (input: unknown) => {
+        const action = PLUGIN_MANIFEST.contributes.actions.find((entry) => entry.id === TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1);
+        if (!action) throw new Error('Saved-view Action must be declared');
+        const gate = createPluginActionPresentUserGate({
+            resolve: () => ({ status: 'resolved', action, policy: {
+                qualifiedId: `${PLUGIN_MANIFEST.id}/${action.id}`, occurrenceId: 'saved-view-occurrence',
+                dangerLevel: action.dangerLevel, confirmation: action.confirmation, confirmationWhen: action.confirmationWhen,
+                scopes: action.scopes, surfaces: action.surfaces,
+                ...(options.savedViewApprovalRequired === true ? { approvalRequiredByActionSettings: true } : {}),
+                authorization: { generation: { targetGeneration: '1', desiredGeneration: '1', appliedGeneration: '1' },
+                    resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] },
+            } }),
+            requestCurrentIntent: async ({ fingerprint }) => {
+                intentPrompts += 1;
+                return { status: 'approved', fingerprint };
+            },
+        });
+        return (await gate.admit({ input, surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user' })).status === 'admitted';
+    };
+    const declaration = PLUGIN_MANIFEST.contributes.actions.find((action) => action.id === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1);
+    if (declaration?.execution.target !== 'client') throw new Error('Missing mounted UI Action');
+    const target = { ...declaration.execution.client, platform: 'web' as const };
+    const client = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, target, activate: activateMountedActions });
+    clients.push(client);
+    const handler = client.registration('actions', declaration.id);
+    if (!handler) throw new Error('Mounted UI Action was not registered');
+    let mountId: string | undefined;
     let fixture!: PluginUiTestkit;
+    const invokeMounted = async (input: unknown, invocationSurface: 'ui' | 'agent') => {
+        const parsed = TriageMountedUiInputV1Schema.parse(input);
+        mountId = parsed.mountId;
+        return TriageMountedUiResultV1Schema.parse(await handler(parsed, {
+            plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+            contribution: { id: declaration.id, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${declaration.id}` },
+            invocationSurface, signal: new AbortController().signal,
+            ui: fixture.context.hostApi, ephemeralSharedScope,
+        }));
+    };
+    const adapter = createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true });
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-189', mountNonce: 'fixture-mount-189' },
             authorPlugin: { id: 'happier.triage', version: '0.0.0' },
             surface: renderShellSurface,
             surfaceContext: createSurfaceContextFixture(),
-            adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true }),
+            adapter: options.directAccountRead ? {
+                mount: async (mountInput) => await adapter.mount({
+                    ...mountInput,
+                    surface: (context) => cloneElement(
+                        renderShellSurface(context) as ReactElement<{ dataClient?: PluginUiDataClient }>,
+                        { dataClient: harness.dataClient },
+                    ),
+                }),
+            } : adapter,
             ...(options.subPath === undefined ? {} : { subPath: options.subPath }),
             handlers: {
                 publishCurrentUiContext: () => undefined,
-                executeAction: async ({ action, input }) => await harness.executeAction({ action, input }),
+                executeAction: async ({ action, input }) => {
+                    if (action === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1) return await invokeMounted(input, 'ui');
+                    if (action === TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1 && !await admitSavedView(input)) {
+                        throw new Error('Saved-view Action was not admitted');
+                    }
+                    return await harness.executeAction({ action, input });
+                },
                 replacePageLocation: ({ subPath: written }) => {
                     if (options.rejectRoute === true) throw new Error('host rejected replacement');
                     locations.push(written);
@@ -261,6 +340,11 @@ async function mountShell(options: Readonly<{
         accountKv: harness.accountKv,
         enableViewsRead: harness.enableViewsRead,
         failNextWrite: harness.failNextWrite,
+        intentPromptCount: () => intentPrompts,
+        selectFromAgent: async (viewId) => {
+            if (mountId === undefined) throw new Error('Select a view from the filter menu first to obtain its mounted address');
+            return await invokeMounted({ mountId, operation: { kind: 'selectSavedView', viewId } }, 'agent');
+        },
     };
 }
 
@@ -303,14 +387,31 @@ function accountRetryButton(): HTMLElement {
 
 afterEach(async () => {
     for (const fixture of mounted.splice(0)) await fixture.dispose();
+    for (const client of clients.splice(0)) await client.dispose();
 });
 
 describe('the PRs & Issues saved-view lens', () => {
+    // SIMPLIFY-CHALLENGE-1106 #5/M1: a reversible in-app press is the default intent.
+    it.each([false, true])('saves and selects the exact mounted lens with explicit Ask=%s', async (savedViewApprovalRequired) => {
+        const { shell, accountKv, intentPromptCount, locations } = await mountShell({
+            savedViewApprovalRequired,
+            directAccountRead: true,
+        });
+        await act(async () => { await shell.press(await filterFacetOption(shell, 'State', { name: 'Open' })); });
+        await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Save current filters as a view…' })); });
+        await editViewName('My direct saved view');
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Save view' })); });
+        const saved = storedValue(accountKv).views.find((view) => view.label === 'My direct saved view');
+        expect(saved).toMatchObject({ filters: { states: ['open'] } });
+        expect(parseTriageRouteSubPathV1(locations.at(-1))).toMatchObject({ selectedViewId: saved?.viewId });
+        expect(intentPromptCount()).toBe(savedViewApprovalRequired ? 1 : 0);
+    });
+
     it.each(['create', 'rename'] as const)('retains the exact %s name after a conflict and retries it', async (kind) => {
-        const { shell, accountKv } = await mountShell({ selectedViewId: VIEW_ID });
+        const { shell, accountKv } = await mountShell({ subPath: SELECTED_VIEW_LOCATION });
         await act(async () => {
-            await shell.press(await toolbarMenuItem(shell, 'Views', 'menuitem', {
-                name: kind === 'create' ? 'Save as new view' : 'Rename',
+            await shell.press(await filterMenuItem(shell, 'menuitem', {
+                name: kind === 'create' ? 'Save current filters as a view…' : 'Rename',
             }));
         });
         const label = 'My exact naming draft';
@@ -329,7 +430,7 @@ describe('the PRs & Issues saved-view lens', () => {
 
     it('preserves a create draft through a failed write and Account recovery', async () => {
         const { shell, accountKv, failNextWrite } = await mountShell();
-        await act(async () => { await shell.press(await toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Save as new view' })); });
+        await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Save current filters as a view…' })); });
         await editViewName('Retry this name');
         failNextWrite();
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Save view' })); });
@@ -354,16 +455,16 @@ describe('the PRs & Issues saved-view lens', () => {
             await act(async () => { await Promise.resolve(); });
         }
 
-        await expect(toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL })).resolves.toBeTruthy();
+        await expect(filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL })).resolves.toBeTruthy();
         await expect(shell.queryByText(
             'Happier cannot reach your account right now, so saved views cannot be changed.',
         )).resolves.toBeUndefined();
     });
 
     it('applies a selected view’s query, facets, order and Smart policy together', async () => {
-        const { shell, locations } = await mountShell();
+        const { shell, locations, accountKv } = await mountShell();
 
-        const option = await toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL });
+        const option = await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL });
         await act(async () => { await shell.press(option); });
 
         // All four halves of the stored lens reach the one reducer, so the
@@ -377,17 +478,18 @@ describe('the PRs & Issues saved-view lens', () => {
         expect(written).toContain('fst,done');
         expect(written).toContain(`q,${VIEW_QUERY}`);
         expect((await shell.getByRole('textbox')).value).toBe(VIEW_QUERY);
+        expect(accountKv.setCallCount()).toBe(0);
         await expect(filterFacetOption(shell, 'State', {
             name: 'Done',
             state: { checked: true },
         })).resolves.toBeTruthy();
     });
 
-    it('settles the route before selecting durably', async () => {
+    it('retains the prior device selection when the host refuses the route', async () => {
         const { shell, accountKv, locations } = await mountShell({ rejectRoute: true });
 
         await act(async () => {
-            await shell.press(await toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL }));
+            await shell.press(await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL }));
         });
         for (let settle = 0; settle < 3; settle += 1) {
             await act(async () => { await Promise.resolve(); });
@@ -403,10 +505,29 @@ describe('the PRs & Issues saved-view lens', () => {
         })).resolves.toBeTruthy();
     });
 
+    it('shares UI and agent selection through the registered Action and restores the settled device location', async () => {
+        const { shell, locations, accountKv, selectFromAgent } = await mountShell();
+        await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL })); });
+        expect((await shell.getByRole('textbox')).value).toBe(VIEW_QUERY);
+        await act(async () => { expect(await selectFromAgent(null)).toEqual({ status: 'applied' }); });
+        await expect(filterMenuItem(shell, 'menuitemradio', { name: 'No saved view', state: { checked: true } })).resolves.toBeTruthy();
+        await act(async () => { expect(await selectFromAgent(VIEW_ID)).toEqual({ status: 'applied' }); });
+        await act(async () => { expect(await selectFromAgent('unknown')).toEqual({ status: 'unavailable' }); });
+        expect(accountKv.setCallCount()).toBe(0);
+        const subPath = locations[locations.length - 1];
+        expect(subPath).toContain(`sv,${VIEW_ID}`);
+        await act(async () => { await shell.dispose(); });
+        mounted.splice(mounted.indexOf(shell), 1);
+        const restarted = await mountShell({ subPath });
+        expect((await restarted.shell.getByRole('textbox')).value).toBe(VIEW_QUERY);
+        await expect(filterMenuItem(restarted.shell, 'menuitemradio', { name: VIEW_LABEL, state: { checked: true } })).resolves.toBeTruthy();
+        expect(restarted.accountKv.setCallCount()).toBe(0);
+    });
+
     it('marks the lens modified after an edit without writing the saved view', async () => {
         const { shell, accountKv } = await mountShell();
 
-        const option = await toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL });
+        const option = await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL });
         await act(async () => { await shell.press(option); });
         const writesAfterSelect = accountKv.setCallCount();
 
@@ -416,24 +537,26 @@ describe('the PRs & Issues saved-view lens', () => {
         // The reader is looking at something the saved view does not describe,
         // and they are told so — but nothing durable moved. An implementation
         // that saved on every edit would silently overwrite the lens they
-        // started from.
-        await expect(shell.queryByText('Modified')).resolves.toBeTruthy();
+        // started from. The token line ends in "Save as view" while the filters differ from the applied view.
+        await expect(shell.getByRole('button', { name: 'Save as view' })).resolves.toBeTruthy();
         expect(accountKv.setCallCount()).toBe(writesAfterSelect);
         expect(storedValue(accountKv).views[0]?.filters.states).toEqual(['done']);
     });
 
-    it('writes the edited lens into the saved view only on an explicit Update', async () => {
-        const { shell, accountKv } = await mountShell();
+    it('writes the edited lens at the current revision on an explicit mounted Update', async () => {
+        const { shell, accountKv } = await mountShell({ directAccountRead: true });
 
-        const option = await toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL });
+        const option = await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL });
         await act(async () => { await shell.press(option); });
         const openFacet = await filterFacetOption(shell, 'State', { name: 'Open' });
         await act(async () => { await shell.press(openFacet); });
 
-        const update = await toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Update this view' });
+        const update = await filterMenuItem(shell, 'menuitem', { name: 'Update this view' });
+        expect(accountKv.setCallCount()).toBe(0);
         await act(async () => { await shell.press(update); });
         await act(async () => { await Promise.resolve(); });
 
+        expect(accountKv.setCallCount()).toBe(1);
         expect([...(storedValue(accountKv).views[0]?.filters.states ?? [])].sort())
             .toEqual(['done', 'open']);
         // The label is the reader's, not the lens's: Update saves what they are
@@ -442,7 +565,7 @@ describe('the PRs & Issues saved-view lens', () => {
     });
 
     it('refuses a stale full-view update, re-reads, and shows the conflict', async () => {
-        const { shell, accountKv } = await mountShell({ selectedViewId: VIEW_ID });
+        const { shell, accountKv } = await mountShell({ subPath: SELECTED_VIEW_LOCATION });
         const openFacet = await filterFacetOption(shell, 'State', { name: 'Open' });
         await act(async () => { await shell.press(openFacet); });
 
@@ -454,7 +577,7 @@ describe('the PRs & Issues saved-view lens', () => {
         });
 
         await act(async () => {
-            await shell.press(await toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Update this view' }));
+            await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Update this view' }));
         });
         for (let settle = 0; settle < 3; settle += 1) {
             await act(async () => { await Promise.resolve(); });
@@ -467,32 +590,40 @@ describe('the PRs & Issues saved-view lens', () => {
             label: 'Renamed elsewhere',
             filters: { states: ['done'] },
         });
-        await expect(toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: 'Renamed elsewhere' })).resolves.toBeTruthy();
+        await expect(filterMenuItem(shell, 'menuitemradio', { name: 'Renamed elsewhere' })).resolves.toBeTruthy();
     });
 
-    it('clears the selected view id when the view is deleted', async () => {
-        const { shell, accountKv, locations } = await mountShell({ selectedViewId: VIEW_ID });
+    it('clears only the selected view id when the view is deleted', async () => {
+        const { shell, accountKv, locations } = await mountShell({ subPath: SELECTED_VIEW_LOCATION });
+        const openFacet = await filterFacetOption(shell, 'State', { name: 'Open' });
+        await act(async () => { await shell.press(openFacet); });
+        const editedLens = parseTriageRouteSubPathV1(locations.at(-1));
+        expect(editedLens).toMatchObject({
+            selectedViewId: VIEW_ID,
+            query: VIEW_QUERY,
+            filters: { states: ['done', 'open'] },
+        });
 
-        const remove = await toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Delete' });
+        const remove = await filterMenuItem(shell, 'menuitem', { name: 'Delete' });
         await act(async () => { await shell.press(remove); });
         await act(async () => { await Promise.resolve(); });
 
         expect(storedValue(accountKv).views).toEqual([]);
-        expect(storedValue(accountKv).selectedViewId).toBeNull();
-        expect(locations[locations.length - 1] ?? '').not.toContain('sv,');
+        expect(storedValue(accountKv)).not.toHaveProperty('selectedViewId');
+        expect(parseTriageRouteSubPathV1(locations.at(-1))).toEqual({ ...editedLens, selectedViewId: null });
     });
 
-    it('restores the selected view exactly when the location carries no lens', async () => {
+    it('ignores the retired Account selection when the location carries no lens', async () => {
         const { shell, accountKv } = await mountShell({ selectedViewId: VIEW_ID });
 
-        // Durable account preference, applied on restart without a write.
+        // Retired Account state must never override this device's page location.
         await expect(filterFacetOption(shell, 'State', {
             name: 'Done',
-            state: { checked: true },
+            state: { checked: false },
         })).resolves.toBeTruthy();
-        await expect(toolbarMenuItem(shell, 'Views', 'menuitemradio', {
+        await expect(filterMenuItem(shell, 'menuitemradio', {
             name: VIEW_LABEL,
-            state: { checked: true },
+            state: { checked: false },
         })).resolves.toBeTruthy();
         expect(accountKv.setCallCount()).toBe(0);
     });

@@ -12,12 +12,16 @@ import {
 import type { Prisma } from "@prisma/client";
 
 import { materializePluginCollectionContractsFromManifestTx } from "./contracts";
+import { mutatePluginCollection } from "./mutation";
 import { getPluginCollection, queryPluginCollection, queryPluginCollectionUiQuery } from "./uiQuery";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { createDbMaintenanceClient, db, initDbMysql, initDbPostgres } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { recordDriverStatements } from "@/testkit/driverStatements";
 
-type ContractProvider = "postgres" | "mysql";
+type ContractProvider = "postgres" | "mysql" | "sqlite";
 
 const BINARY_INDEX_COLLECTION_MANIFEST = {
     schemaVersion: 2,
@@ -39,11 +43,13 @@ const BINARY_INDEX_COLLECTION_MANIFEST = {
                     second: { type: "string", maxLength: 256 },
                     third: { type: "string", maxLength: 256 },
                     fourth: { type: "string", maxLength: 256 },
+                    terminal: { type: "boolean" },
+                    updatedAt: { type: "number" },
                 },
                 required: ["id", "first", "second", "third", "fourth"],
                 additionalProperties: false,
             },
-            serverReadable: ["first", "second", "third", "fourth"],
+            serverReadable: ["first", "second", "third", "fourth", "terminal", "updatedAt", "id"],
             indexes: [{
                 id: "by-four-strings",
                 fields: [
@@ -51,6 +57,13 @@ const BINARY_INDEX_COLLECTION_MANIFEST = {
                     { field: "second", direction: "asc" },
                     { field: "third", direction: "asc" },
                     { field: "fourth", direction: "asc" },
+                ],
+            }, {
+                id: "by-terminal-updated-id",
+                fields: [
+                    { field: "terminal", direction: "asc" },
+                    { field: "updatedAt", direction: "asc" },
+                    { field: "id", direction: "asc" },
                 ],
             }],
             uiQueries: [{ id: "all", indexId: "by-four-strings", parameters: {}, prefix: [],
@@ -68,6 +81,7 @@ function resolveContractProvider(): ContractProvider {
         .toLowerCase();
     if (raw === "postgres" || raw === "postgresql") return "postgres";
     if (raw === "mysql") return "mysql";
+    if (raw === "sqlite") return "sqlite";
     throw new Error(`Unsupported collection binary-index contract provider: ${raw}`);
 }
 
@@ -247,14 +261,17 @@ async function seedBinaryIndexCollectionAccount(accountId: string): Promise<Read
             },
         });
         await db.pluginCollectionProjection.createMany({
-            data: ["first", "second", "third", "fourth"].map((fieldId) => ({
+            data: Object.entries({
+                first: allNul, second: allNul, third: allNul, fourth: row.fourth,
+                terminal: false, updatedAt: 0, id: row.rowId,
+            }).map(([fieldId, value]) => ({
                 rowDbId: stored.id,
                 accountId,
                 pluginId: ref.pluginId,
                 collectionId: ref.collectionId,
                 rowId: row.rowId,
                 fieldId,
-                typedEncodedValue: JSON.stringify(fieldId === "fourth" ? row.fourth : allNul),
+                typedEncodedValue: JSON.stringify(value),
                 rowRevision: row.revision,
             })),
         });
@@ -281,8 +298,13 @@ async function seedBinaryIndexCollectionAccount(accountId: string): Promise<Read
 describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
     const provider = resolveContractProvider();
     let connected = false;
+    let sqlite: LightSqliteHarness | undefined;
 
     beforeAll(async () => {
+        if (provider === "sqlite") {
+            sqlite = await createLightSqliteHarness({ tempDirPrefix: "happier-collection-prefix-set-" });
+            return;
+        }
         if (!process.env.DATABASE_URL) throw new Error("Missing DATABASE_URL for DB contract test");
         if (provider === "mysql") await initDbMysql();
         else initDbPostgres();
@@ -291,11 +313,56 @@ describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
     });
 
     afterAll(async () => {
+        if (sqlite) await sqlite.close();
         if (connected) await db.$disconnect();
     });
 
-    it("uses the exact native binary column definition", async () => {
+    it.skipIf(provider === "sqlite")("uses the exact native binary column definition", async () => {
         await assertPhysicalColumnContract(provider);
+    });
+
+    it("reads a prefix set in one indexed storage selection with set-bound paging", async () => {
+        const accountId = `collection-prefix-set-${randomUUID()}`;
+        const { readerContext, firstRowId, secondRowId } = await seedBinaryIndexCollectionAccount(accountId);
+        const allNul = "\u0000".repeat(256);
+        const prefixes = Array.from({ length: 1_000 }, (_, index) => [`missing-${index}`]);
+        prefixes.push([allNul, allNul, allNul, allNul]);
+        // Duplicate/overlapping predicates must not duplicate a stored row.
+        prefixes.push([allNul, allNul, allNul, allNul]);
+        let selections = 0;
+        const transaction = db.$transaction;
+        db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
+            const callback = args[0];
+            if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
+            return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, { get(inner, property, innerReceiver) {
+                if (property !== "$queryRaw") return Reflect.get(inner, property, innerReceiver);
+                return (...queryArgs: unknown[]) => {
+                    const statement = queryArgs[0];
+                    if (typeof statement === "object" && statement !== null && "sql" in statement
+                        && typeof statement.sql === "string" && statement.sql.includes("PluginCollectionIndexEntry")) selections++;
+                    return Reflect.apply(inner.$queryRaw, inner, queryArgs);
+                };
+            } })), ...args.slice(1)]);
+        } });
+        try {
+            const request = { indexId: "by-four-strings", prefix: [], prefixes, order: "asc" as const, limit: 1 };
+            const first = await queryPluginCollection({ accountId, request: binaryIndexQueryRequest(readerContext, request) });
+            expect(first.rows.map(row => row.rowId)).toEqual([firstRowId]);
+            // SQLite's native snapshot connection bypasses Prisma's transaction
+            // callback; the SQL count is measured on the pooled providers.
+            if (provider !== "sqlite") expect(selections).toBe(1);
+            const next = await queryPluginCollection({ accountId, request: binaryIndexQueryRequest(readerContext, {
+                ...request, cursor: first.nextCursor,
+            }) });
+            expect(next.rows.map(row => row.rowId)).toEqual([secondRowId]);
+            expect(next.nextCursor).toBeUndefined();
+            await expect(queryPluginCollection({ accountId, request: binaryIndexQueryRequest(readerContext, {
+                ...request, prefixes: [["different"]], cursor: first.nextCursor,
+            }) })).rejects.toMatchObject({ code: "collection_cursor_invalid" });
+        } finally {
+            db.$transaction = transaction;
+            await db.account.deleteMany({ where: { id: accountId } });
+        }
     });
 
     it.skipIf(provider !== "postgres").each(["get", "query", "ui"] as const)(
@@ -305,7 +372,10 @@ describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
             const transaction = db.$transaction;
             const snapshotUrl = new URL(process.env.DATABASE_URL!);
             snapshotUrl.searchParams.set("connection_limit", "1");
-            const snapshotClient = await createDbMaintenanceClient("postgres", snapshotUrl.toString());
+            let selects = 0;
+            const snapshotClient = await createDbMaintenanceClient("postgres", snapshotUrl.toString(), {
+                onDriverStatement: recordDriverStatements(({ query }) => { if (/^SELECT\b/i.test(query.trim())) selects++; }),
+            });
             let releaseWriter!: () => void;
             const writerReleased = new Promise<void>(resolve => { releaseWriter = resolve; });
             let writerReady!: () => void;
@@ -339,21 +409,27 @@ describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
             let captured = false;
             let predicateLocks = -1;
             let retainedPredicateLocks = 0;
+            let readSelects = 0;
             db.$transaction = new Proxy(snapshotClient.$transaction, { apply(target, _receiver, args: unknown[]) {
                 const callback = args[0];
                 if (typeof callback !== "function") return Reflect.apply(target, snapshotClient, args);
                 return Reflect.apply(target, snapshotClient, [async (tx: Tx) => {
+                    selects = 0;
                     const result = await callback(new Proxy(tx, { get(inner, property, innerReceiver) {
-                        if (property !== "account") return Reflect.get(inner, property, innerReceiver);
-                        return new Proxy(inner.account, { get(model, method, modelReceiver) {
-                            if (method !== "findUnique") return Reflect.get(model, method, modelReceiver);
-                            return async (...queryArgs: unknown[]) => {
-                                const result = await Reflect.apply(model.findUnique, model, queryArgs);
-                                if (!captured) { captured = true; releaseWriter(); await writer; }
-                                return result;
-                            };
-                        } });
+                        if (property !== "$queryRaw") return Reflect.get(inner, property, innerReceiver);
+                        return async (...queryArgs: unknown[]) => {
+                            const result = await Reflect.apply(inner.$queryRaw, inner, queryArgs);
+                            const sql = queryArgs[0];
+                            if (!captured && typeof sql === "object" && sql !== null && "sql" in sql
+                                && typeof sql.sql === "string" && sql.sql.includes('"AccountPluginIntent"')) {
+                                captured = true;
+                                releaseWriter();
+                                await writer;
+                            }
+                            return result;
+                        };
                     } }));
+                    readSelects = selects;
                     const [{ total, active }] = await tx.$queryRaw<Array<{ total: number; active: number }>>`
                         SELECT count(*)::int AS total,
                             count(*) FILTER (WHERE virtualtransaction IN (
@@ -376,6 +452,7 @@ describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
                     : queryPluginCollectionUiQuery({ accountId, request: { ...request, uiQueryId: "all", parameters: {} } });
             try {
                 const before = await read();
+                expect(readSelects).toBe(kind === "get" ? 4 : 5);
                 const after = await read();
                 if (kind === "get") {
                     expect(before).toMatchObject({ row: { rowId: firstRowId, revision: 1 } });
@@ -393,18 +470,10 @@ describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
                 await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId, pluginId: readerContext.pluginId } }, data: { enabled: false } });
                 await expect(read()).rejects.toMatchObject({ code: "collection_unavailable" });
                 await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId, pluginId: readerContext.pluginId } }, data: { enabled: true } });
-                // Commit a valid mode transition after materialization, before
-                // the public reader's final currentness check may disclose it.
-                db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
-                    const callback = args[0];
-                    if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
-                    return Reflect.apply(target, receiver, [async (tx: Tx) => {
-                        const result = await callback(tx);
-                        await db.account.update({ where: { id: accountId }, data: {
-                            encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
-                        } });
-                        return result;
-                    }, ...args.slice(1)]);
+                // An admitted read finishes; the mode transition refuses the next request.
+                await read();
+                await db.account.update({ where: { id: accountId }, data: {
+                    encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
                 } });
                 await expect(read()).rejects.toMatchObject({ code: "collection_content_mode_mismatch" });
             } finally {
@@ -418,6 +487,74 @@ describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
             }
         },
     );
+
+    it("pages an inclusive numeric age range under a boolean prefix and finds the next future anchor", async () => {
+        const accountId = `collection-age-range-${randomUUID()}`;
+        try {
+            const { readerContext } = await seedBinaryIndexCollectionAccount(accountId);
+            const contract = await db.pluginCollectionContract.findFirstOrThrow({
+                where: { ...readerContext }, select: { id: true },
+            });
+            const indexState = await db.pluginCollectionIndexState.create({
+                data: {
+                    accountId, pluginId: readerContext.pluginId, collectionId: readerContext.collectionId,
+                    indexId: "by-terminal-updated-id", contractId: contract.id,
+                    contractDigest: readerContext.contractDigest, buildState: "ready", indexedThroughRevision: 6,
+                },
+            });
+            const rows = [
+                { id: "old", terminal: true, updatedAt: 999 },
+                { id: "cutoff-a", terminal: true, updatedAt: 1000 },
+                { id: "cutoff-b", terminal: true, updatedAt: 1000 },
+                { id: "future", terminal: true, updatedAt: 1001 },
+                { id: "later", terminal: true, updatedAt: 1002 },
+                { id: "active", terminal: false, updatedAt: 1 },
+            ];
+            for (const [i, row] of rows.entries()) {
+                const revision = i + 1;
+                const stored = await db.pluginCollectionRow.create({ data: {
+                    accountId, pluginId: readerContext.pluginId, collectionId: readerContext.collectionId,
+                    rowId: row.id, schemaVersion: readerContext.schemaVersion, revision,
+                    contractId: contract.id, contractDigest: readerContext.contractDigest,
+                    contentEnvelope: toPrismaJson({ t: "plain", v: row }),
+                } });
+                await db.pluginCollectionProjection.createMany({ data: Object.entries({
+                    first: "", second: "", third: "", fourth: "", ...row,
+                }).map(([fieldId, value]) => ({
+                    rowDbId: stored.id, accountId, pluginId: readerContext.pluginId,
+                    collectionId: readerContext.collectionId, rowId: row.id, fieldId,
+                    typedEncodedValue: JSON.stringify(value), rowRevision: revision,
+                })) });
+                await db.pluginCollectionIndexEntry.create({ data: {
+                    indexStateId: indexState.id, rowId: row.id, rowRevision: revision,
+                    encodedSortKey: copyBytes(encodePluginCollectionIndexSortKeyV1({ fields: [
+                        { kind: "boolean", value: row.terminal },
+                        { kind: "finiteNumber", value: row.updatedAt },
+                        { kind: "string", value: row.id },
+                    ], rowId: row.id })),
+                } });
+            }
+            const expiredRequest = {
+                indexId: "by-terminal-updated-id", prefix: [true], range: { upper: 1000 },
+                order: "asc" as const, limit: 2,
+            };
+            const first = await queryPluginCollection({ accountId, request: binaryIndexQueryRequest(readerContext, expiredRequest) });
+            expect(first.rows.map(row => row.rowId)).toEqual(["old", "cutoff-a"]);
+            expect(first.nextCursor).toEqual(expect.any(String));
+            const second = await queryPluginCollection({ accountId, request: binaryIndexQueryRequest(readerContext, {
+                ...expiredRequest, cursor: first.nextCursor,
+            }) });
+            expect(second.rows.map(row => row.rowId)).toEqual(["cutoff-b"]);
+            expect(second.nextCursor).toBeUndefined();
+            const future = await queryPluginCollection({ accountId, request: binaryIndexQueryRequest(readerContext, {
+                indexId: "by-terminal-updated-id", prefix: [true], range: { lower: 1001 }, order: "asc", limit: 1,
+            }) });
+            expect(future.rows.map(row => row.rowId)).toEqual(["future"]);
+            expect(future.nextCursor).toEqual(expect.any(String));
+        } finally {
+            await db.account.deleteMany({ where: { id: accountId } });
+        }
+    });
 
     it("persists raw ordinal compound keys byte-for-byte through the canonical reader", async () => {
         const suffix = randomUUID();
@@ -538,6 +675,54 @@ describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
                 }),
             });
             expect(descendingResumed.rows.map((row) => row.rowId)).toEqual([firstRowId]);
+
+            // QB-09's negative counterexample: two independent ULID outputs do
+            // not acquire logical uniqueness merely by indexing the natural key.
+            // Keep the maximum-width rows above: shortening them would weaken
+            // this test's binary-key and cursor boundary assertions.
+            // The query fixture seeds only the exercised index. The real writer
+            // requires every declared index ready, including each existing row.
+            const contract = await db.pluginCollectionContract.findFirstOrThrow({
+                where: { ...readerContext }, select: { id: true },
+            });
+            const secondaryIndex = await db.pluginCollectionIndexState.create({ data: {
+                accountId, pluginId: readerContext.pluginId, collectionId: readerContext.collectionId,
+                indexId: "by-terminal-updated-id", contractId: contract.id,
+                contractDigest: readerContext.contractDigest, buildState: "ready", indexedThroughRevision: 3,
+            } });
+            await db.pluginCollectionIndexEntry.createMany({ data: [firstRowId, secondRowId, rangedRowId].map((rowId, index) => ({
+                indexStateId: secondaryIndex.id, rowId, rowRevision: index + 1,
+                encodedSortKey: copyBytes(encodePluginCollectionIndexSortKeyV1({ rowId, fields: [
+                    { kind: "boolean", value: false }, { kind: "finiteNumber", value: 0 }, { kind: "string", value: rowId },
+                ] })),
+            })) });
+            const rowIds = ["01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAW"] as const;
+            const naturalKey = "one-provider-entry";
+            const observations = await Promise.all(rowIds.map(rowId => getPluginCollection({ accountId,
+                request: { pluginId: readerContext.pluginId, collectionId: readerContext.collectionId,
+                    readerContext, rowId } })));
+            expect(observations.map(observation => observation.row)).toEqual([null, null]);
+            const authentication = createPresentUserSessionAccessAuthentication();
+            const results = await Promise.all(rowIds.map((rowId, index) => mutatePluginCollection({ accountId,
+                authentication, request: {
+                    pluginId: readerContext.pluginId, collectionId: readerContext.collectionId,
+                    writerContext: { schemaVersion: readerContext.schemaVersion, contractDigest: readerContext.contractDigest },
+                    operations: [{ kind: "put", rowId, expectedRevision: "absent",
+                        expectedAbsenceEpoch: observations[index]!.absenceEpoch,
+                        content: { t: "plain", v: {} },
+                        projection: { id: rowId, first: naturalKey, second: naturalKey, third: naturalKey,
+                            fourth: naturalKey, terminal: false, updatedAt: 0 } }],
+                } })));
+            expect(results.map(result => result.status)).toEqual(["updated", "updated"]);
+            const stored = await db.pluginCollectionRow.findMany({ where: { accountId,
+                pluginId: readerContext.pluginId, collectionId: readerContext.collectionId,
+                rowId: { in: [...rowIds] }, deletedAt: null }, orderBy: { rowId: "asc" },
+                select: { rowId: true } });
+            expect(stored.map(row => row.rowId)).toEqual([...rowIds]);
+            const indexed = await queryPluginCollection({ accountId,
+                request: binaryIndexQueryRequest(readerContext, { indexId: "by-four-strings",
+                    prefix: [naturalKey, naturalKey, naturalKey, naturalKey], order: "asc", limit: 10 }) });
+            expect(indexed.rows.map(row => row.rowId)).toEqual([...rowIds]);
         } finally {
             await db.account.deleteMany({ where: { id: accountId } }).catch(() => undefined);
         }

@@ -5,6 +5,9 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 import { SessionWorkStateContent } from './SessionWorkStateContent';
 import { SessionWorkStatePopover } from './SessionWorkStatePopover';
+import { groupWorkByState, projectWork, type WorkReportSessionSource } from '@/components/sessions/work/workProjection';
+import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -27,7 +30,8 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).install
     },
 })());
 
-vi.mock('@/components/ui/popover', () => ({
+vi.mock('@/components/ui/popover', async () => ({
+    ...await import('@/components/ui/popover/modalAwareFloatingPopoverPortalOptions'),
     Popover: (props: any) => React.createElement('Popover', props, props.open ? (
         typeof props.children === 'function' ? props.children({ maxHeight: 360 }) : props.children
     ) : null),
@@ -44,24 +48,13 @@ vi.mock('@/components/ui/text/Text', () => ({
     TextInput: (props: Record<string, unknown>) => React.createElement('TextInput', props, null),
 }));
 
-vi.mock('react-native-svg', () => {
-    const Svg = (props: Record<string, unknown> & { children?: React.ReactNode }) =>
-        React.createElement('Svg', props, props.children);
-    return {
-        default: Svg,
-        Svg,
-        Circle: (props: Record<string, unknown>) => React.createElement('Circle', props, null),
-        Path: (props: Record<string, unknown>) => React.createElement('Path', props, null),
-    };
-});
-
 vi.mock('@/components/sessions/agentInput/components/AgentInputContentPopover', () => ({
     AgentInputContentPopover: (props: Record<string, unknown> & {
         content: () => React.ReactNode;
         onRequestClose: () => void | Promise<void>;
     }) => React.createElement(
         'AgentInputContentPopover',
-        { testID: props.testID, onRequestClose: props.onRequestClose },
+        { testID: props.testID, onRequestClose: props.onRequestClose, header: props.header },
         props.content(),
     ),
 }));
@@ -76,6 +69,29 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 })());
 
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).installUnistylesMock()());
+
+const WORK_NOW = Date.now();
+
+function workReport(sessionId: string, title: string, turn: 'in_progress' | 'completed' | 'needs_you'): WorkReportSessionSource {
+    return {
+        sessionId,
+        managerSessionId: 'lead',
+        title,
+        agentId: 'claude',
+        facts: [],
+        atMs: WORK_NOW,
+        statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+            id: sessionId,
+            active: true,
+            activeAt: WORK_NOW,
+            ...(turn === 'needs_you'
+                ? { latestTurnStatus: undefined, updatedAt: WORK_NOW, hasPendingPermissionRequests: true, pendingRequestObservedAt: WORK_NOW }
+                : { latestTurnStatus: turn, latestTurnStatusObservedAt: WORK_NOW }),
+        }), WORK_NOW),
+        stalled: false,
+        archived: false,
+    };
+}
 
 function collectText(value: unknown): string {
     if (typeof value === 'string' || typeof value === 'number') return String(value);
@@ -100,6 +116,70 @@ describe('SessionWorkStatePopover', () => {
     beforeEach(() => {
         alert.mockReset();
         confirm.mockReset();
+    });
+
+    it('names each worker that needs you and each running worker, and opens Work from a row (lab S2)', async () => {
+        const openWork = vi.fn();
+        const groups = groupWorkByState(projectWork({
+            sessionId: 'lead',
+            reportSessions: [
+                workReport('smoke', 'Smoke test on Pixel 8', 'needs_you'),
+                workReport('shots', 'Store screenshots for 0.3', 'in_progress'),
+                workReport('build', 'Build iOS 0.3.0-rc.2', 'completed'),
+            ],
+            agentEntries: [],
+            workflowHeadlineRuns: [],
+            managedRuns: [],
+            ownTriggerRunIds: new Set(),
+            describeAgentStatus: () => 'Running',
+            describeProgress: ({ completed, total }) => `${completed} of ${total}`,
+        }));
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover open anchorRef={{ current: null }}
+                snapshot={null} onRequestClose={() => {}}
+                work={{ needsYou: groups.needsYou, running: groups.working, onOpenWork: openWork }} />);
+        });
+        const needsYou = tree!.root.findByProps({ testID: 'session-work-state-needs-you' });
+        const running = tree!.root.findByProps({ testID: 'session-work-state-running-workers' });
+        const rowKeys = (section: renderer.ReactTestInstance) => section
+            .findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith('session-work-row:'))
+            .map((node) => node.props.testID as string);
+        expect(new Set(rowKeys(needsYou))).toEqual(new Set(['session-work-row:session:smoke']));
+        expect(new Set(rowKeys(running))).toEqual(new Set(['session-work-row:session:shots']));
+        // Settled work is not listed here: Work keeps it.
+        expect(tree!.root.findAllByProps({ testID: 'session-work-row:session:build' })).toHaveLength(0);
+        // Listed workers are content: the popover never also says there is nothing here.
+        expect(tree!.root.findAllByProps({ testID: 'session-work-state-empty' })).toHaveLength(0);
+        expect(tree?.root.findAllByProps({ testID: 'session-work-state-bot-header' })).toHaveLength(0);
+        await act(async () => running.findByProps({ testID: 'session-work-row:session:shots' }).props.onPress());
+        expect(openWork).toHaveBeenCalledOnce();
+        await act(async () => tree?.unmount());
+    });
+
+    it('hosts the Bot identity and actions inside the work state popover', async () => {
+        const togglePause = vi.fn();
+        const openWork = vi.fn();
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover open anchorRef={{ current: null }}
+                snapshot={null} onRequestClose={() => {}}
+                {...{ bot: { name: 'Patch reviewer', purpose: 'Reviews changes', paused: true,
+                    onTogglePause: togglePause, onOpenWork: openWork } }} />);
+        });
+        // One identity row leads the popover: name and purpose on it, never a second card or a repeated title band.
+        expect(tree?.root.findByProps({ testID: 'session-work-state-popover-surface' }).props.header)
+            .toMatchObject({ title: 'Patch reviewer', placement: 'label' });
+        const header = tree!.root.findByProps({ testID: 'session-work-state-bot-header' });
+        expect(header.findAll((node) => node.props.children === 'Patch reviewer')).not.toHaveLength(0);
+        expect(header.findAll((node) => node.props.children === 'Reviews changes')).not.toHaveLength(0);
+        await act(async () => {
+            tree?.root.findAllByProps({ testID: 'session-work-state-bot-toggle-pause' })[0]?.props.onPress();
+            tree?.root.findAllByProps({ testID: 'session-work-state-bot-open-work' })[0]?.props.onPress();
+        });
+        expect(togglePause).toHaveBeenCalledOnce();
+        expect(openWork).toHaveBeenCalledOnce();
+        await act(async () => tree?.unmount());
     });
 
     it('marks the primary pending work-state item as selected in the grouped snapshot list', async () => {
@@ -526,6 +606,39 @@ describe('SessionWorkStatePopover', () => {
         act(() => tree?.unmount());
     });
 
+    it.each([true, false])('names the goal state once: the card drops it when the badge already says it (R4, badge says it: %s)', async anchorNamesGoalStatus => {
+        const anchorRef = { current: null } as React.RefObject<any>;
+
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover
+                open
+                anchorRef={anchorRef}
+                anchorNamesGoalStatus={anchorNamesGoalStatus}
+                snapshot={{
+                    v: 1,
+                    backendId: 'codex',
+                    updatedAt: 10,
+                    primaryItemId: 'goal:codex',
+                    items: [
+                        { id: 'goal:codex', kind: 'goal', origin: 'vendor', status: 'blocked', title: 'Ship goals', updatedAt: 10 },
+                    ],
+                }}
+                editableGoal
+                onRequestClose={vi.fn()}
+                onSetGoal={vi.fn()}
+                onClearGoal={vi.fn()}
+            />);
+        });
+
+        const text = collectText(tree?.toJSON());
+        if (anchorNamesGoalStatus) expect(text).not.toContain('session.workState.goal.statusBlocked:');
+        else expect(text).toContain('session.workState.goal.statusBlocked:');
+        expect(text).toContain('session.workState.goal.title:');
+
+        act(() => tree?.unmount());
+    });
+
     it('shows complete goals as complete and hides pause controls', async () => {
         const anchorRef = { current: null } as React.RefObject<any>;
 
@@ -886,7 +999,7 @@ describe('SessionWorkStatePopover', () => {
         });
 
         const budgetMeta = collectText(tree?.root.findByProps({ testID: 'session-goal-usage-meta' }).props.children);
-        expect(budgetMeta).toContain('250 / 1k');
+        expect(budgetMeta).toMatch(/250 \/ 1k/i);
         expect(budgetMeta).toContain('25%');
         expect(tree?.root.findByProps({ testID: 'session-goal-budget-meter' })).toBeTruthy();
 

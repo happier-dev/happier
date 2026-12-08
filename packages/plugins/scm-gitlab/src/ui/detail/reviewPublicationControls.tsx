@@ -1,14 +1,26 @@
 import * as React from 'react';
 import {
+  buildReviewCommentPublicationEntryV1, buildReviewPublicationSummaryV1, serializeReviewPublicationSummaryForForgeV1,
+} from '@happier-dev/plugin-sdk/reviews';
+import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
+import {
   Banner,
   Button,
   Form,
-  Row,
+  ReviewPublicationEntry,
+  ReviewPublicationSheet,
+  type ReviewPublicationBlockedCause,
+  reviewPublicationFindingTitle,
+  reviewPublicationPublish,
   Stack,
   Status,
   Text,
-  useExecutePluginAction,
+  Action,
+  projectPluginActionControlExecutionV1,
+  isPluginActionConfirmationDeclined,
+  useHappierReviewPublicationEvidence,
   usePluginTranslation,
+  useReviewPublicationSelection,
   type PluginActionExecution,
   type PluginTranslate,
   type ReviewCommentProposalReadV1,
@@ -22,6 +34,7 @@ import {
 import {
   completeTriagePostMutationIfNeeded,
   useTriagePostMutationCompletion,
+  useTriageReviewPublicationDraftV1,
 } from '@happier-dev/triage-sources/ui';
 
 import {
@@ -38,7 +51,6 @@ import {
   type GitlabMergeRequestReviewPublicationInputV1,
   type GitlabReviewPublicationResultV1,
 } from '../../triage/mutations/contracts.js';
-import { GITLAB_CURRENT_INTENT_REJECTED_CODE } from './mutations.js';
 
 export type GitlabStringReviewProposalV1 = ReviewCommentProposalWithBodyV1;
 export type GitlabReviewProposalReadV1 = ReviewCommentProposalReadV1;
@@ -69,16 +81,6 @@ function publicationTargetOf(
   };
 }
 
-function publicationEntry(proposal: GitlabStringReviewProposalV1) {
-  return {
-    happierCommentId: proposal.id,
-    expectedServerRevision: proposal.serverRevision,
-    anchor: proposal.anchor,
-    snapshot: proposal.snapshot,
-    body: proposal.body,
-  };
-}
-
 function mutationTargetOf(input: TriageDetailSurfaceInputV1) {
   return {
     v: 1 as const,
@@ -102,7 +104,7 @@ export function buildGitlabMergeRequestReviewPublicationInputV1(
       target: publicationTargetOf(input, null),
       baseRevision: revision.baseSha,
       headRevision: revision.headSha,
-      entries: proposals.map(publicationEntry),
+      entries: proposals.map(buildReviewCommentPublicationEntryV1),
       verdict,
     },
     ...(acknowledgedPreexistingDraftIds === undefined
@@ -124,7 +126,7 @@ export function buildGitlabMergeRequestReviewCommentCreateInputV1(
       target: publicationTargetOf(input, null),
       baseRevision: revision.baseSha,
       headRevision: revision.headSha,
-      entries: [publicationEntry(proposal)],
+      entries: [buildReviewCommentPublicationEntryV1(proposal)],
       verdict: null,
     },
   });
@@ -143,7 +145,7 @@ export function buildGitlabMergeRequestThreadReplyInputV1(
       target: publicationTargetOf(input, { kindId: 'review-thread', targetId: discussionId }),
       baseRevision: null,
       headRevision: null,
-      entries: [publicationEntry(proposal)],
+      entries: [buildReviewCommentPublicationEntryV1(proposal)],
       verdict: null,
     },
   });
@@ -160,7 +162,7 @@ export function buildGitlabIssueCommentPublicationInputV1(
       target: publicationTargetOf(input, null),
       baseRevision: null,
       headRevision: null,
-      entries: [publicationEntry(proposal)],
+      entries: [buildReviewCommentPublicationEntryV1(proposal)],
       verdict: null,
     },
   });
@@ -171,7 +173,7 @@ function publicationMayHaveChanged(execution: PluginActionExecution<unknown>): b
   if (execution.status === 'error') {
     // Only the host's current-intent rejection proves the Action handler never ran. Any other
     // error may have followed dispatch, so the aggregate must perform its canonical exact get.
-    return execution.code !== GITLAB_CURRENT_INTENT_REJECTED_CODE;
+    return !isPluginActionConfirmationDeclined(execution);
   }
   if (execution.status !== 'success') return false;
   const parsed = GitlabReviewPublicationResultV1Schema.safeParse(execution.result);
@@ -289,7 +291,7 @@ function PublicationOutcome({ execution }: Readonly<{
     );
   }
   if (execution.status === 'error') {
-    if (execution.code === GITLAB_CURRENT_INTENT_REJECTED_CODE) {
+    if (isPluginActionConfirmationDeclined(execution)) {
       return (
         <Banner
           tone="neutral"
@@ -301,16 +303,7 @@ function PublicationOutcome({ execution }: Readonly<{
         />
       );
     }
-    return (
-      <Banner
-        tone="warning"
-        title={text('plugins.gitlab.ui.publication.incomplete', 'Publication did not settle')}
-        description={text(
-          'plugins.gitlab.ui.publication.incomplete.description',
-          'The Action ended without a readable provider result. Reload before trying again.',
-        )}
-      />
-    );
+    return <Action.Failure execution={execution} />;
   }
   const parsed = GitlabReviewPublicationResultV1Schema.safeParse(execution.result);
   if (!parsed.success) {
@@ -328,25 +321,25 @@ function PublicationOutcome({ execution }: Readonly<{
   return <PublicationResult result={parsed.data} text={text} />;
 }
 
-function ProposalReadState({ read }: Readonly<{
+function ProposalReadState({ read, onLoadMore = read.loadMore }: Readonly<{
   read: GitlabReviewProposalReadV1;
+  onLoadMore?: () => void;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
-  if (read.status === 'loading') {
-    return <Status tone="muted" label={text('plugins.gitlab.ui.publication.loading', 'Reading proposed review comments…')} />;
-  }
-  if (read.status === 'failed') {
-    return (
-      <Banner
-        tone="danger"
-        title={text('plugins.gitlab.ui.publication.proposalsFailed', 'Proposed review comments are unavailable')}
-      />
-    );
-  }
-  if (read.proposals.length === 0) {
-    return <Status tone="muted" label={text('plugins.gitlab.ui.publication.empty', 'No proposed review comment is linked to this entry yet.')} />;
-  }
-  return null;
+  return <Stack gap="small">
+    {read.status === 'loading'
+      ? <Status tone="muted" label={text('plugins.gitlab.ui.publication.loading', 'Reading proposed review comments…')} />
+      : read.status === 'failed' ? (
+        <Banner
+          tone="danger"
+          title={text('plugins.gitlab.ui.publication.proposalsFailed', 'Proposed review comments are unavailable')}
+        />
+      ) : read.proposals.length === 0
+      ? <Status tone="muted" label={text('plugins.gitlab.ui.publication.empty', 'No proposed review comment is linked to this entry yet.')} />
+      : null}
+    {read.loadMore === undefined || onLoadMore === undefined ? null : <Button title={text('plugins.triage.detailStory.showMore', 'Read more')}
+      variant="secondary" busy={read.status === 'loading'} onPress={onLoadMore} />}
+  </Stack>;
 }
 
 const GITLAB_VERDICT_CHOICES = Object.freeze([
@@ -355,180 +348,201 @@ const GITLAB_VERDICT_CHOICES = Object.freeze([
 ] as const);
 type GitlabVerdictChoice = (typeof GITLAB_VERDICT_CHOICES)[number];
 
+/** The merge request's Publish step: an entry row while closed, its sheet while open; the draft survives either way. */
 export function GitlabMergeRequestPublicationControls({
   input,
   proposals,
+  open,
+  onOpenChange,
 }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   proposals: GitlabReviewProposalReadV1;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const completePostMutation = useTriagePostMutationCompletion();
-  const submit = useExecutePluginAction({
-    pluginId: GITLAB_PLUGIN_ID,
-    localId: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestSubmitReview,
-  });
-  const create = useExecutePluginAction({
-    pluginId: GITLAB_PLUGIN_ID,
-    localId: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestReviewCommentCreate,
-  });
-  const [selectedIds, setSelectedIds] = React.useState<readonly string[]>([]);
+  const [submitExecution, setSubmitExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
+  const [selectedIds, setSelectedIds] = useReviewPublicationSelection(proposals.proposals);
   const [verdict, setVerdict] = React.useState<GitlabVerdictChoice>('none');
   const [summary, setSummary] = React.useState('');
   const [acknowledgement, setAcknowledgement] = React.useState<readonly string[] | null>(null);
-
-  React.useEffect(() => {
-    if (proposals.status !== 'ready') return;
-    setSelectedIds((current) => {
-      const retained = current.filter((id) => proposals.proposals.some((item) => item.id === id));
-      return retained.length > 0 ? retained : proposals.proposals.map((proposal) => proposal.id);
-    });
-  }, [proposals]);
+  const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
+  const { quality, walkthrough } = useHappierReviewPublicationEvidence(
+    open ? input.admittedReview?.reviewId : undefined,
+    open ? input.admittedReview?.roundOrdinal : undefined,
+  );
 
   React.useEffect(() => {
     setAcknowledgement(null);
-  }, [selectedIds, summary, verdict]);
+  }, [includeWalkthrough, quality, selectedIds, summary, verdict, walkthrough]);
 
-  const selected = proposals.proposals.filter((proposal) => selectedIds.includes(proposal.id));
-  const summaryBody = summary.trim();
-  const verdictValue: GitlabMergeRequestReviewPublicationInputV1['publicationPlan']['verdict'] = verdict === 'none'
-    ? null
-    : summaryBody === ''
-      ? null
-      : { kind: verdict, body: summaryBody };
-  const verdictNeedsBody = verdict !== 'none' && summaryBody === '';
-  const submitPayload = buildGitlabMergeRequestReviewPublicationInputV1(
-    input,
-    selected,
-    verdictValue,
+  const draftFindings = React.useMemo(
+    () => proposals.proposals.map((proposal) => ({ id: proposal.id, title: reviewPublicationFindingTitle(proposal) })),
+    [proposals.proposals],
   );
-  const acknowledgedPayload = acknowledgement === null
-    ? null
-    : buildGitlabMergeRequestReviewPublicationInputV1(
+  const draftSelection = React.useMemo(
+    () => ({ findings: draftFindings, selectedIds, setSelectedIds }),
+    [draftFindings, selectedIds, setSelectedIds],
+  );
+  const walkthroughOffered = verdict !== 'none' && (walkthrough?.length ?? 0) > 0;
+  const draftWalkthrough = React.useMemo(
+    () => walkthroughOffered ? { included: includeWalkthrough, setIncluded: setIncludeWalkthrough } : null,
+    [includeWalkthrough, walkthroughOffered],
+  );
+  const verdictOptions = React.useMemo(() => GITLAB_VERDICT_CHOICES.map((value) => ({
+    value,
+    label: value === 'none'
+      ? text('plugins.gitlab.ui.publication.verdict.none', 'No verdict')
+      : value === 'approve'
+        ? text('plugins.gitlab.ui.publication.verdict.approve', 'Approve')
+        : value === 'requestChanges'
+          ? text('plugins.gitlab.ui.publication.verdict.requestChanges', 'Request changes')
+          : text('plugins.gitlab.ui.publication.verdict.comment', 'Comment'),
+  })), [text]);
+  const draft = useTriageReviewPublicationDraftV1({
+    open, continuation: { title: text('plugins.triage.detailStory.showMore', 'Read more'),
+      pending: proposals.status === 'loading', loadMore: proposals.loadMore }, selection: draftSelection, walkthrough: draftWalkthrough, verdictOptions, setVerdict, setSummary,
+  });
+  const selected = React.useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    const idSet = new Set(selectedIds);
+    return proposals.proposals.filter((proposal) => idSet.has(proposal.id));
+  }, [proposals.proposals, selectedIds]);
+  const summaryBody = summary.trim();
+  const headRevision = input.observation.snapshot.reviewRevision?.headSha;
+  const selectedFindings = React.useMemo(
+    () => (open ? selected.flatMap(proposal => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []) : []),
+    [open, selected],
+  );
+  const publication = React.useMemo(() => {
+    if (!open || verdict === 'none' || !headRevision || summaryBody === '') return null;
+    return {
+      kind: verdict,
+      summary: buildReviewPublicationSummaryV1({
+        verdict: { kind: verdict, body: summaryBody },
+        headRevision,
+        findings: selectedFindings,
+        reviewId: input.admittedReview?.reviewId,
+        quality,
+        walkthrough: includeWalkthrough ? walkthrough : undefined,
+      }),
+    };
+  }, [headRevision, includeWalkthrough, input.admittedReview?.reviewId, open, quality, selectedFindings, summaryBody, verdict, walkthrough]);
+  const verdictNeedsBody = verdict !== 'none' && summaryBody === '';
+  const publish = reviewPublicationPublish(text, { proposalCount: proposals.proposals.length, entryCount: selected.length });
+  // Validate the invariant target/entries/revision once per open/selection/verdict change — never per Summary keystroke.
+  const basePlanValid = React.useMemo(() => {
+    if (!open || publish.blocked || !headRevision || (selected.length === 0 && verdict === 'none')) return false;
+    return buildGitlabMergeRequestReviewPublicationInputV1(
       input,
       selected,
-      verdictValue,
-      acknowledgement,
-    );
-  const createPayload = selected.length === 1
-    ? buildGitlabMergeRequestReviewCommentCreateInputV1(input, selected[0]!)
-    : null;
+      verdict === 'none' ? null : { kind: verdict, body: 'summary' },
+    ) !== null;
+  }, [headRevision, input, open, publish.blocked, selected, verdict]);
+  const canSubmit = basePlanValid && !verdictNeedsBody;
+  const buildSubmitPayload = (ack?: readonly string[]) => {
+    if (!canSubmit) return null;
+    const verdictValue: GitlabMergeRequestReviewPublicationInputV1['publicationPlan']['verdict'] = publication === null
+      ? null
+      : { kind: publication.kind, body: serializeReviewPublicationSummaryForForgeV1(publication.summary) };
+    return buildGitlabMergeRequestReviewPublicationInputV1(input, selected, verdictValue, ack);
+  };
 
-  const runSubmit = React.useCallback((payload: NonNullable<typeof submitPayload>) => {
-    void submit.execute(payload).then(async (settled) => {
+  const submitControl = (ack?: readonly string[]): PluginUiActionControlController => ({
+    prepare() {
+      const payload = buildSubmitPayload(ack);
+      if (payload === null) return null;
+      setSubmitExecution({ status: 'pending' });
+      return { input: payload };
+    },
+    onSettled(execution) {
+      const settled = projectPluginActionControlExecutionV1(execution, text);
+      setSubmitExecution(settled);
       if (settled.status === 'success') {
         const parsed = GitlabReviewPublicationResultV1Schema.safeParse(settled.result);
         if (parsed.success && parsed.data.kind === 'rejected'
-          && parsed.data.reason === 'preexisting_drafts'
-          && parsed.data.preexistingDraftIds !== undefined
-        ) setAcknowledgement(parsed.data.preexistingDraftIds);
-        else setAcknowledgement(null);
+          && parsed.data.reason === 'preexisting_drafts' && parsed.data.preexistingDraftIds !== undefined) {
+          setAcknowledgement(parsed.data.preexistingDraftIds);
+        } else setAcknowledgement(null);
       }
-      await completeTriagePostMutationIfNeeded(
-        completePostMutation,
-        settled,
-        publicationMayHaveChanged,
-      );
-    });
-  }, [completePostMutation, submit]);
+      void completeTriagePostMutationIfNeeded(completePostMutation, settled, publicationMayHaveChanged);
+    },
+  });
 
-  const runCreate = React.useCallback(() => {
-    if (createPayload === null) return;
-    void create.execute(createPayload).then((settled) => completeTriagePostMutationIfNeeded(
-      completePostMutation,
-      settled,
-      publicationMayHaveChanged,
-    ));
-  }, [completePostMutation, create, createPayload]);
-
+  // Why Publish cannot run, from the same facts the plan above is built from.
+  const blocked: ReviewPublicationBlockedCause | null = canSubmit && acknowledgement === null
+    ? null
+    : proposals.status === 'loading' ? 'proposalsLoading'
+    : proposals.status === 'failed' ? 'proposalsFailed'
+      : !headRevision ? 'revisionUnknown'
+        : acknowledgement !== null ? 'pendingDrafts'
+          : verdictNeedsBody ? 'summaryMissing'
+            : publish.blocked ? 'noFindingChecked'
+              : selected.length === 0 && verdict === 'none' ? 'nothingToPublish'
+                : 'planRejected';
+  if (!open) {
+    return <ReviewPublicationEntry forgeName="GitLab" proposalCount={proposals.proposals.length}
+      selectedCount={selected.length} onPress={() => onOpenChange(true)} testID="gitlab-review-publication-entry" />;
+  }
   return (
     <Stack gap="medium">
-      <Stack gap="small">
-        <Text variant="label" valueKey="plugins.gitlab.ui.publication.title" fallback="Publish review" />
-        <Text
-          variant="micro"
-          tone="neutral"
-          valueKey="plugins.gitlab.ui.publication.description"
-          fallback="Publish proposed comments linked to this merge request. GitLab’s unrelated drafts stay pending."
-        />
-      </Stack>
-      <ProposalReadState read={proposals} />
-      {proposals.proposals.length === 0 ? null : (
-        <Form.Select
-          label={text('plugins.gitlab.ui.publication.comments', 'Review comments')}
-          options={proposals.proposals.map((proposal) => ({
-            value: proposal.id,
-            label: proposal.body,
-          }))}
-          value={selectedIds}
-          multiple
-          onChange={(value) => {
-            if (Array.isArray(value)) {
-              setSelectedIds(value.filter((item): item is string => typeof item === 'string'));
-            }
-          }}
-        />
-      )}
-      <Form.Select
-        label={text('plugins.gitlab.ui.publication.verdict', 'Review verdict')}
-        options={GITLAB_VERDICT_CHOICES.map((value) => ({
-          value,
-          label: value === 'none'
-            ? text('plugins.gitlab.ui.publication.verdict.none', 'No verdict')
-            : value === 'approve'
-              ? text('plugins.gitlab.ui.publication.verdict.approve', 'Approve')
-              : text('plugins.gitlab.ui.publication.verdict.comment', 'Comment'),
-        }))}
-        value={verdict}
-        onChange={(value) => {
-          const next = GITLAB_VERDICT_CHOICES.find((candidate) => candidate === value);
-          if (next !== undefined) setVerdict(next);
+      <ReviewPublicationSheet
+        forgeName="GitLab"
+        testID="gitlab-review-publication"
+        description={text('plugins.gitlab.ui.publication.description',
+          'Publish proposed comments linked to this merge request. GitLab’s unrelated drafts stay pending.')}
+        blocked={blocked}
+        onCancel={() => onOpenChange(false)}
+        verdict={{
+          options: verdictOptions,
+          value: verdict,
+          onChange: draft.setVerdict,
         }}
-      />
-      <Form.TextField
-        label={text('plugins.gitlab.ui.publication.summary', 'Review summary')}
-        value={summary}
-        onChange={setSummary}
-      />
-      {verdictNeedsBody ? (
-        <Text
-          variant="micro"
-          tone="warning"
-          valueKey="plugins.gitlab.ui.publication.summaryRequired"
-          fallback="Add a summary before publishing this verdict."
-        />
-      ) : null}
-      <Row gap="small">
-        <Button
-          title={text('plugins.gitlab.ui.publication.submit', 'Submit review')}
+        summary={<Form.TextField
+          presentation="field"
+          multiline
+          minLines={2}
+          label={text('plugins.gitlab.ui.publication.summary', 'Summary')}
+          value={summary}
+          onChange={setSummary}
+        />}
+        notices={<ProposalReadState read={proposals} onLoadMore={draft.loadMore} />}
+        proposals={proposals.proposals}
+        selectedIds={selectedIds}
+        onSelectedIdsChange={draft.setSelectedIds}
+        walkthrough={walkthroughOffered && walkthrough
+          ? { included: includeWalkthrough, onChange: draft.setWalkthroughIncluded, stopCount: walkthrough.length }
+          : null}
+        preview={canSubmit && publication ? publication.summary : null}
+        inlineCommentCount={selected.length}
+        // One publish action, named for what the plan posts (UI refinements 2026-11-26 09:26Z).
+        actions={<Action.Control
+          title={publish.title}
           variant="primary"
-          disabled={submitPayload === null || verdictNeedsBody || acknowledgement !== null}
-          busy={submit.execution.status === 'pending'}
-          onPress={() => {
-            if (submitPayload !== null) runSubmit(submitPayload);
+          disabled={blocked !== null}
+          action={{
+            pluginId: GITLAB_PLUGIN_ID,
+            localId: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestSubmitReview,
           }}
-        />
-        <Button
-          title={text('plugins.gitlab.ui.publication.createComment', 'Publish selected comment')}
-          variant="secondary"
-          disabled={createPayload === null}
-          busy={create.execution.status === 'pending'}
-          onPress={runCreate}
-        />
-      </Row>
-      <PublicationOutcome execution={submit.execution} />
-      {acknowledgedPayload === null ? null : (
-        <Button
+          controller={!canSubmit ? { prepare: () => null, onSettled() {} } : submitControl()}
+        />}
+      />
+      <PublicationOutcome execution={submitExecution} />
+      {acknowledgement === null || !canSubmit ? null : (
+        <Action.Control
           title={text(
             'plugins.gitlab.ui.publication.continueWithoutDrafts',
             'Continue without publishing existing drafts',
           )}
           variant="secondary"
-          busy={submit.execution.status === 'pending'}
-          onPress={() => runSubmit(acknowledgedPayload)}
+          action={{
+            pluginId: GITLAB_PLUGIN_ID,
+            localId: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestSubmitReview,
+          }}
+          controller={submitControl(acknowledgement)}
         />
       )}
-      <PublicationOutcome execution={create.execution} />
     </Stack>
   );
 }
@@ -544,10 +558,7 @@ export function GitlabThreadReplyPublicationControl({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const completePostMutation = useTriagePostMutationCompletion();
-  const reply = useExecutePluginAction({
-    pluginId: GITLAB_PLUGIN_ID,
-    localId: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestThreadReply,
-  });
+  const [replyExecution, setReplyExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const selected = proposals.proposals.find((proposal) => proposal.id === selectedId) ?? null;
   const payload = selected === null
@@ -567,21 +578,28 @@ export function GitlabThreadReplyPublicationControl({
           onChange={(value) => setSelectedId(typeof value === 'string' ? value : null)}
         />
       )}
-      <Button
+      <Action.Control
         title={text('plugins.gitlab.ui.publication.reply.publish', 'Publish reply')}
         variant="secondary"
         disabled={payload === null}
-        busy={reply.execution.status === 'pending'}
-        onPress={() => {
-          if (payload === null) return;
-          void reply.execute(payload).then((settled) => completeTriagePostMutationIfNeeded(
-            completePostMutation,
-            settled,
-            publicationMayHaveChanged,
-          ));
+        action={{
+          pluginId: GITLAB_PLUGIN_ID,
+          localId: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestThreadReply,
+        }}
+        controller={{
+          prepare() {
+            if (payload === null) return null;
+            setReplyExecution({ status: 'pending' });
+            return { input: payload };
+          },
+          onSettled(execution) {
+            const settled = projectPluginActionControlExecutionV1(execution, text);
+            setReplyExecution(settled);
+            void completeTriagePostMutationIfNeeded(completePostMutation, settled, publicationMayHaveChanged);
+          },
         }}
       />
-      <PublicationOutcome execution={reply.execution} />
+      <PublicationOutcome execution={replyExecution} />
     </Stack>
   );
 }
@@ -595,10 +613,7 @@ export function GitlabIssueCommentPublicationControl({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const completePostMutation = useTriagePostMutationCompletion();
-  const comment = useExecutePluginAction({
-    pluginId: GITLAB_PLUGIN_ID,
-    localId: GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueComment,
-  });
+  const [commentExecution, setCommentExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const selected = proposals.proposals.find((proposal) => proposal.id === selectedId) ?? null;
   const payload = selected === null
@@ -619,21 +634,28 @@ export function GitlabIssueCommentPublicationControl({
           onChange={(value) => setSelectedId(typeof value === 'string' ? value : null)}
         />
       )}
-      <Button
+      <Action.Control
         title={text('plugins.gitlab.ui.publication.issue.publish', 'Publish comment')}
         variant="primary"
         disabled={payload === null}
-        busy={comment.execution.status === 'pending'}
-        onPress={() => {
-          if (payload === null) return;
-          void comment.execute(payload).then((settled) => completeTriagePostMutationIfNeeded(
-            completePostMutation,
-            settled,
-            publicationMayHaveChanged,
-          ));
+        action={{
+          pluginId: GITLAB_PLUGIN_ID,
+          localId: GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueComment,
+        }}
+        controller={{
+          prepare() {
+            if (payload === null) return null;
+            setCommentExecution({ status: 'pending' });
+            return { input: payload };
+          },
+          onSettled(execution) {
+            const settled = projectPluginActionControlExecutionV1(execution, text);
+            setCommentExecution(settled);
+            void completeTriagePostMutationIfNeeded(completePostMutation, settled, publicationMayHaveChanged);
+          },
         }}
       />
-      <PublicationOutcome execution={comment.execution} />
+      <PublicationOutcome execution={commentExecution} />
     </Stack>
   );
 }

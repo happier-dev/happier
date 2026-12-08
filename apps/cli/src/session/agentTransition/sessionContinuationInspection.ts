@@ -1,11 +1,11 @@
 import { isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import { formatLegacyConfiguredAcpAgentId, readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { SessionAgentTransitionSelectionV1, SessionContinuationInspectionBatchRequestV1, SessionContinuationInspectionBatchResultV1, SessionContinuationInspectionRequestV1, SessionContinuationInspectionUnavailableReasonV1, SessionContinuationInspectionV1 } from '@happier-dev/protocol';
-import { resolveAgentIdFromSessionMetadata, type AgentId } from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata, resolveAgentRoutingId, type AgentId } from '@happier-dev/agents';
 
 import { logger } from '@/ui/logger';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -84,7 +84,6 @@ export async function resolveSessionContinuationTargetAgent(params: Readonly<{
     const accountSnapshot = getActiveAccountSettingsSnapshot();
     if (accountSnapshot?.acpCatalog?.status !== 'ready') return null;
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-    const catalog = accountSnapshot.acpCatalog;
     const settings = accountSnapshot.settings;
     const contribution = [...params.readAgentCatalogSnapshot().agentDefinitionsById.values()]
       .find(candidate => candidate.identity && isCustomAcpAgentContributionIdentityV1(candidate.identity));
@@ -106,7 +105,6 @@ export async function resolveSessionContinuationTargetAgent(params: Readonly<{
     if (!launch || !currentSnapshot
       || currentSnapshot.scopeKey !== accountSnapshot.scopeKey
       || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken
-      || currentSnapshot.acpCatalog !== catalog
       || isBackendTargetDisabledByAccountSettings(currentSnapshot.settings, backendTarget)) return null;
     return {
       agentId: params.agentId,
@@ -114,7 +112,9 @@ export async function resolveSessionContinuationTargetAgent(params: Readonly<{
       configuredBackend: { backendId: configuredBackendId, title: launch.configuredBackend.title },
     };
   }
-  const contribution = params.readAgentCatalogSnapshot().agentDefinitionsById.get(params.agentId);
+  const definitions = params.readAgentCatalogSnapshot().agentDefinitionsById;
+  const routingId = resolveAgentRoutingId(params.agentId, definitions.values());
+  const contribution = routingId === null ? null : definitions.get(routingId);
   if (!contribution?.identity) return null;
   if (isCustomAcpAgentContributionIdentityV1(contribution.identity)) return null;
   if (!readAgentSessionCapabilities(contribution.richDefinition?.definition)) return null;
@@ -135,13 +135,13 @@ export function resolveSessionContinuationCurrentAgentId(metadata: Record<string
   const backendTarget = resolveBackendTargetFromSessionMetadata(metadata);
   if (backendTarget?.sourceKind === 'configured') {
     const exact = resolveSessionPersistedRuntimeIdentity(metadata);
-    if (exact?.agentTarget && isCustomAcpAgentContributionIdentityV1(exact.agentTarget.identity)) {
-      return `acp:${exact.agentTarget.definitionId}`;
+    if (exact?.agentTarget?.definitionId !== undefined) {
+      return formatLegacyConfiguredAcpAgentId(exact.agentTarget.definitionId);
     }
     const target = exact?.backendTarget;
     if (target?.sourceKind !== 'configured') return null;
     const configuredBackendId = target.configuredBackendId ?? target.backendId;
-    return `acp:${configuredBackendId}`;
+    return formatLegacyConfiguredAcpAgentId(configuredBackendId);
   }
   return resolveAgentIdFromSessionMetadata(metadata);
 }
@@ -177,6 +177,7 @@ async function loadSessionContinuationSource(params: Readonly<{
   deps: SessionContinuationInspectionDeps;
 }>): Promise<SessionContinuationSource> {
   const transport = await params.deps.resolveSessionTransportContext({
+    reason: 'session-control',
     credentials: params.credentials,
     idOrPrefix: params.sourceSessionId,
   }).catch(() => null);
@@ -202,7 +203,9 @@ async function loadSessionContinuationSource(params: Readonly<{
   // actually own, including Sessions legitimately moved to this host.
   const sourceAgentId = resolveSessionContinuationCurrentAgentId(metadata);
   if (sourceAgentId === null) return { type: 'unavailable', reason: 'unsupported_session' };
-  return { type: 'available', sourceAgentId };
+  return { type: 'available', sourceAgentId: resolveAgentRoutingId(
+    sourceAgentId, params.deps.readAgentCatalogSnapshot().agentDefinitionsById.values(),
+  ) ?? sourceAgentId };
 }
 
 async function inspectSessionContinuationSelection(params: Readonly<{
@@ -228,7 +231,7 @@ async function inspectSessionContinuationSelection(params: Readonly<{
   return {
     type: 'available',
     protocolVersion: 1,
-    sameSessionTransition: params.source.sourceAgentId !== params.selection.agentId,
+    sameSessionTransition: params.source.sourceAgentId !== target.agentId,
   };
 }
 

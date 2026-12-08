@@ -1,13 +1,24 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { renderBundledDeclarationAsset } from '../projection/registry/builtIn/declarationAssets.ts';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import * as fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+    compilePluginJsonSchema,
+    encodePluginCollectionLogicalValueV1,
+    isValidPluginJsonSchemaValue,
     normalizePluginAccountCollectionContractsV1,
+    PluginAccountCollectionContributionV1Schema,
+    PluginManifestV2Schema,
     PluginUiArtifactDigestV1Schema,
+    type NormalizedPluginAccountCollectionContractV1,
     type PluginAccountCollectionContributionV1,
 } from '@happier-dev/protocol';
+import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
+import { PLUGIN_MANIFEST as channelsManifest } from '@happier-dev/plugins-channels/manifest';
 import type { StoredCredentials } from '@/persistence';
 
 import type {
@@ -16,11 +27,14 @@ import type {
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createBundledPluginPublicationFsFixture } from '@/plugins/projection/registry/builtIn/locators.testkit';
+import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { resolveLocalPathPluginSource } from '@/plugins/discovery/sources/localPath';
 import { evaluateManifestPluginDevelopmentCandidate } from '@/plugins/authoring/sourceModule';
+import { compactActionSchemas } from '../../../scripts/build-owned/bundledPlugins/actionSchemas';
 import { bindPluginRuntimeSourceAuthority } from './sourceAuthority';
 
-import { resolveExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 
 const pluginId = 'acme.collection-candidate';
 const collectionId = 'tasks';
@@ -115,7 +129,7 @@ async function seedCandidateFixture(input: Readonly<{
         id: pluginId,
         version: targetVersion,
         displayName: 'Candidate preparation fixture',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs', ...(input.readCollection ? { development: './daemon.mjs' } : {}) },
         hostAccess: { required: input.readCollection ? [{ id: 'account-state', capability: 'storage.account', reason: 'Read retained tasks.', scope: { enabled: true } }] : [], optional: [] },
@@ -208,10 +222,117 @@ async function seedCandidateFixture(input: Readonly<{
 }
 
 describe('Collection candidate preparation runtime owner', () => {
+    it('promotes a retained Channels writer using the bundled declaration and real daemon migrations', async () => {
+        const authorManifest = PluginManifestV2Schema.parse(channelsManifest);
+        const publishedManifest = PluginManifestV2Schema.parse(compactActionSchemas(authorManifest));
+        expect(computePluginManifestDigestV2(authorManifest)).not.toBe(computePluginManifestDigestV2(publishedManifest));
+        const pluginId = authorManifest.id;
+        const collectionId = 'channel-state';
+        const sourceFixture = JSON.parse(await readFile(new URL(
+            '../../../../../packages/plugins/channels/src/testkit/fixtures/channelStateV23.json', import.meta.url,
+        ), 'utf8'));
+        const source = PluginAccountCollectionContributionV1Schema.parse(sourceFixture.collection);
+        const current = PluginAccountCollectionContributionV1Schema.parse(
+            authorManifest.contributes.accountCollections.find(entry => entry.id === collectionId),
+        );
+        const contractFor = (contribution: PluginAccountCollectionContributionV1) => {
+            const [contract] = normalizePluginAccountCollectionContractsV1({ pluginId, contributions: [contribution] });
+            return contract!;
+        };
+        const ref = (contract: NormalizedPluginAccountCollectionContractV1) => ({
+            pluginId, collectionId, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest,
+        });
+        const sourceContract = contractFor(source);
+        const targetContract = contractFor(current);
+        const retainedWriter = ref(sourceContract);
+        const intent = { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [retainedWriter], revision: '0' };
+        const rowId = 'checkpoint-1';
+        const checkpoint = { id: rowId, 'record-kind': 'checkpoint', v: 1, 'connection-id': 'connection-1', 'created-at': 0, 'updated-at': 1, payload: {
+            authorityEpoch: 1, opaqueToken: { offset: 1 }, lastOccurrenceId: null, revision: 1, nextPollNotBeforeMs: null,
+        } };
+        const encodeCheckpoint = (contract: NormalizedPluginAccountCollectionContractV1) => {
+            const validator = compilePluginJsonSchema(contract.schema);
+            const result = encodePluginCollectionLogicalValueV1({ contract, value: checkpoint,
+                isValidLogicalValue: value => isValidPluginJsonSchemaValue(validator, value),
+                encryptionMode: 'plain', material: null, randomBytes,
+            });
+            if (result.status !== 'encoded') throw new Error(`Invalid retained Channels checkpoint: ${result.reason}`);
+            return { content: result.content, projection: result.projection };
+        };
+        const retainedCheckpoint = encodeCheckpoint(sourceContract);
+        const migratedCheckpoint = encodeCheckpoint(targetContract);
+        let staged = false;
+        let promotedWriter: typeof retainedWriter | undefined;
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bundled-writer-preparation-'));
+        const declaration = join(happyHomeDir, 'channels.declaration.json');
+        await writeFile(declaration, renderBundledDeclarationAsset(JSON.stringify(publishedManifest)));
+        const openSync = fs.openSync;
+        const declarationOpen = vi.spyOn(fs, 'openSync').mockImplementation((path, ...args) =>
+            openSync(String(path).replaceAll('\\', '/').endsWith('/assets/bundled-plugin-manifests/channels.json')
+                ? declaration : path, ...args));
+        const publication = createBundledPluginPublicationFsFixture({ ...fs });
+        const readFileSync = vi.spyOn(fs, 'readFileSync').mockImplementation(publication.readFileSync);
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        try {
+            const dependencies = accountStorageDependencies([]);
+            runtime = await resolveExecutablePluginRuntimeRegistry({
+                happyHomeDir, pluginIds: [pluginId],
+                contributes: createResolvedContributionRegistry(resolveBuiltInContributions({ pluginIds: [pluginId] })),
+                resolveDevelopmentSourceAuthority: ({ pluginId: sourcePluginId, rootPath }) => sourcePluginId === pluginId
+                    ? { kind: 'development', registeredRootId: rootPath, canonicalRoot: rootPath, observedRevision: 1 }
+                    : null,
+                accountStorageDependencies: {
+                    ...dependencies,
+                    http: {
+                        ...dependencies.http!,
+                        async post(url, body) {
+                            const request = JSON.parse(body);
+                            if (url.endsWith('/candidate-preparation/source-page')) {
+                                return { status: 200, data: { rows: [{ rowId, revision: 1, ...retainedCheckpoint, alreadyStaged: false }] } };
+                            }
+                            if (url.endsWith('/candidate-preparation/stage')) {
+                                expect(request.items).toEqual([{ source: { rowId, revision: 1 }, target: migratedCheckpoint }]);
+                                staged = true;
+                                return { status: 200, data: { results: [{ status: 'staged' }] } };
+                            }
+                            if (!url.endsWith('/collection-writers/claim')) throw new Error(`Unexpected POST: ${url}`);
+                            if (!request.manifest) return { status: 404, data: { error: 'plugin_declaration_not_found' } };
+                            const manifest = PluginManifestV2Schema.parse(request.manifest);
+                            const targetCollection = manifest.contributes.accountCollections.find(entry => entry.id === collectionId);
+                            if (!targetCollection) throw new Error('The bundled claim must declare channel-state');
+                            const target = ref(contractFor(targetCollection));
+                            if (request.prepare) {
+                                return { status: 200, data: { intent, preparation: [{ source, binding: {
+                                    source: retainedWriter, target,
+                                    candidate: { releaseVersion: manifest.version, artifactDigest: computePluginManifestDigestV2(manifest), releaseLessManifest: manifest },
+                                } }] } };
+                            }
+                            if (!staged) return { status: 400, data: { error: 'plugin_intent_writable_collections_not_ready' } };
+                            promotedWriter = target;
+                            return { status: 200, data: { intent: { ...intent, writableCollections: [target], revision: '1' } } };
+                        },
+                    },
+                },
+            });
+            const materialization = runtime.readReleaseLessMaterializations?.().find(entry => entry.pluginId === pluginId);
+            expect(materialization?.trustState).toBe('trusted');
+            await runtime.claimReleaseLessDeclarations().catch((error: unknown) => {
+                if (!(error instanceof AggregateError)) throw error;
+                expect(error.errors).toEqual([]);
+            });
+            expect(promotedWriter).toEqual(ref(targetContract));
+        } finally {
+            await runtime?.dispose();
+            declarationOpen.mockRestore();
+            readFileSync.mockRestore();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    }, 60_000);
+
     it('loads the declaring release-less module and migrates retained rows before an Action reads them', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-release-less-preparation-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-release-less-preparation-plugin-'));
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         const [source] = normalizePluginAccountCollectionContractsV1({ pluginId, contributions: [sourceCollection] });
         const ref = (contract: NonNullable<typeof source>) => ({ pluginId, collectionId, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest });
         let staged = false;
@@ -236,7 +357,8 @@ describe('Collection candidate preparation runtime owner', () => {
             if (authority.kind !== 'development') throw new Error('Expected development source custody');
             const development = await evaluateManifestPluginDevelopmentCandidate({ source: physicalSource, sourceAuthority: authority });
             const dependencies = accountStorageDependencies([]);
-            runtime = await resolveExecutablePluginRuntimeRegistry({
+            const openActionRuntime = (scopeKey = dependencies.resolveAccountScopeKey!(),
+                baseUrl = dependencies.resolveBaseUrl!()) => resolveExecutablePluginRuntimeRegistry({
                 happyHomeDir, pluginIds: [pluginId],
                 contributes: createResolvedContributionRegistry(contributes),
                 preparedDevelopmentActivationGraphsByPluginId: new Map([[pluginId, development.graph]]),
@@ -247,6 +369,8 @@ describe('Collection candidate preparation runtime owner', () => {
                 }),
                 accountStorageDependencies: {
                     ...dependencies,
+                    resolveAccountScopeKey: () => scopeKey,
+                    resolveBaseUrl: () => baseUrl,
                     http: {
                         ...dependencies.http!,
                         async post(url, body) {
@@ -273,12 +397,33 @@ describe('Collection candidate preparation runtime owner', () => {
                     },
                 },
             });
-            await runtime.activateContributionsOnDemand([{ pluginId, family: 'actions', localId: 'candidate-action' }]);
-            expect(runtime.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
-            const result = await runtime.targetActionInvocations?.invoke({ pluginId, localId: 'candidate-action', input: {}, surface: 'cli' });
+            const runAction = async (registry: ResolvedExecutablePluginRuntimeRegistry) => {
+                await registry.activateContributionsOnDemand([{ pluginId, family: 'actions', localId: 'candidate-action' }]);
+                expect(registry.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
+                return await registry.targetActionInvocations?.invoke({ pluginId, localId: 'candidate-action', input: {}, surface: 'cli' });
+            };
+            runtime = await openActionRuntime();
+            const result = await runAction(runtime);
             expect(staged, JSON.stringify(requests)).toBe(true);
             expect(result).toEqual({ status: 'executed', value: { status: 'open' } });
             expect(promoted).toBe(true);
+
+            await runtime.dispose();
+            runtime = await openActionRuntime();
+            requests.length = 0;
+            await expect(runAction(runtime)).resolves.toEqual(result);
+            expect(requests.filter(url => url.endsWith('/collection-writers/claim'))).toHaveLength(0);
+
+            for (const [scopeKey, baseUrl] of [
+                ['another-candidate-account', dependencies.resolveBaseUrl!()],
+                [dependencies.resolveAccountScopeKey!(), 'https://other-candidate.example.test'],
+            ] as const) {
+                await runtime.dispose();
+                runtime = await openActionRuntime(scopeKey, baseUrl);
+                requests.length = 0;
+                await expect(runAction(runtime)).resolves.toEqual(result);
+                expect(requests.filter(url => url === `${baseUrl}/v1/plugins/availability/collection-writers/claim`)).toHaveLength(1);
+            }
         } finally {
             await runtime?.dispose();
             Reflect.deleteProperty(globalThis, moduleLoadMarker);
@@ -290,7 +435,7 @@ describe('Collection candidate preparation runtime owner', () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-candidate-preparation-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-candidate-preparation-plugin-'));
         const postCalls: unknown[] = [];
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
 
         try {
             await seedCandidateFixture({ happyHomeDir, pluginRoot });

@@ -250,19 +250,11 @@ async function publishSessionFixtures(sessions: readonly Session[]) {
     });
 }
 
-async function renderSettingsView(element: React.ReactElement) {
-    const [preferences, projection] = await Promise.all([
-        import('@/sync/domains/machines/administration/selectionPreferences'),
-        import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
-    ]);
-    const settings = { ...effectBoundary.accountSettings, externalSessionsSettingsV1: effectBoundary.settings,
-        ...(effectBoundary.contextSelections ? { contextSelectionsV1: effectBoundary.contextSelections } : {}) };
-    await account.restore({ accountId: 'account-1', serverIdentityId: 'srv_external_settings',
-        machines: effectBoundary.machines, settings });
+function installSettingsBoundary(accountId: string, settings: Record<string, unknown>) {
     settingsVersion = 1;
     rawAccountSettings = settings;
     settingsHttp = createAccountSettingsHttpBoundary({ serverUrl: 'https://provider-settings-account.test',
-        initialAccounts: [{ accountId: 'account-1', snapshot: { content: { t: 'plain', v: settings }, version: settingsVersion } }] });
+        initialAccounts: [{ accountId, snapshot: { content: { t: 'plain', v: settings }, version: settingsVersion } }] });
     account.home.answer(account.serverId, '/v2/account/settings', { select: async (_input, request) => {
         const respondAfter = request.init?.method === 'POST' ? settingsWriteGate : null;
         if (request.init?.method === 'POST') {
@@ -281,6 +273,18 @@ async function renderSettingsView(element: React.ReactElement) {
         settingsVersion = snapshot.version;
         return { status: response.status, body: await response.json(), ...(respondAfter ? { respondAfter } : {}) };
     } });
+}
+
+async function renderSettingsView(element: React.ReactElement) {
+    const [preferences, projection] = await Promise.all([
+        import('@/sync/domains/machines/administration/selectionPreferences'),
+        import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
+    ]);
+    const settings = { ...effectBoundary.accountSettings, externalSessionsSettingsV1: effectBoundary.settings,
+        ...(effectBoundary.contextSelections ? { contextSelectionsV1: effectBoundary.contextSelections } : {}) };
+    await account.restore({ accountId: 'account-1', serverIdentityId: 'srv_external_settings',
+        machines: effectBoundary.machines, settings });
+    installSettingsBoundary('account-1', settings);
     await publishSessionFixtures(effectBoundary.sessions);
     let selectedServerId = account.serverId;
     if (administrationTargetState.peerHome) {
@@ -295,7 +299,7 @@ async function renderSettingsView(element: React.ReactElement) {
         await Promise.all([...new Set([...effectBoundary.machines.map(machine => machine.id),
             ...effectBoundary.sessions.map(session => readExternalSessionLink(session.metadata)?.machineId).filter((id): id is string => Boolean(id))])]
             .map(async machineId => {
-                const result = await projection.loadDaemonMergedProjectionCacheEntry({ machineId, serverId: scopeIdOf(account.serverId) });
+                const result = await projection.loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId, serverId: scopeIdOf(account.serverId) });
                 expect(result, 'The fixture daemon must publish a schema-admitted current projection').toMatchObject({ kind: 'ready' });
             }));
     } else if (effectBoundary.daemonProjection.phase === 'loading') {
@@ -377,6 +381,32 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         projectionGate = null;
         settingsHttp = null;
         await account.reset();
+    });
+
+    it('conceals hidden follow identities without changing the retained follow policy', async () => {
+        effectBoundary.sessions = [createExternalSession({ id: 'private-follow', policy: 'background_follow',
+            status: 'active', title: 'Private follow project' })];
+        const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
+        const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { setScreenSharingPrivacyActive } = await import('@/desktop/capture/useNativeRecordingActive');
+        try {
+            expect(screen.getTextContent()).toContain('Private follow project');
+            await act(async () => {
+                storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [account.serverId]: ['private'] } });
+                storage.getState().setSessionTagAssignmentsOptimistic(account.serverId, 'private-follow', ['private']);
+                setScreenSharingPrivacyActive(true);
+            });
+            const { readSessionRecordingVisibility } = await import('@/sync/store/sessionRecordingVisibility');
+            expect(readSessionRecordingVisibility()({ sessionId: 'private-follow', serverId: account.serverId })).toBe(false);
+            expect(readSessionRecordingVisibility()({ sessionId: 'private-follow', serverId: storage.getState().sessions['private-follow']?.serverId })).toBe(false);
+            expect(screen.getTextContent()).not.toContain('Private follow project');
+            expect(readExternalSessionFollowPolicy(readSessionOwnerMetadataView(storage.getState().sessions['private-follow']!)))
+                .toBe('background_follow');
+            expect(effectBoundary.followPolicySet).not.toHaveBeenCalled();
+            await act(async () => { setScreenSharingPrivacyActive(false); });
+            expect(screen.getTextContent()).toContain('Private follow project');
+        } finally { setScreenSharingPrivacyActive(false); await screen.unmount(); }
     });
 
     it('keeps 1k integration and follow inventories as lazy descriptors behind the virtualized window', async () => {
@@ -647,6 +677,17 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         };
         administrationTargetState.machineId = 'machine-2';
         administrationTargetState.peerHome = true;
+        effectBoundary.settings = {
+            v: 1,
+            keepPassivelyFollowingAfterRestart: false,
+            autoLinkSourcePolicies: [{
+                machineId: 'machine-2',
+                qualifiedIdentity: { v: 1, agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                    source: { kind: 'claudeConfig', contractVersion: 1 } },
+                sourcePolicyId: `es-source-policy:v1:${'c'.repeat(64)}`,
+                enabledAtMs: 1_000,
+            }],
+        };
         effectBoundary.machineRpc.mockResolvedValue({
             ok: true,
             rows: [],
@@ -678,6 +719,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         expect(effectBoundary.machineRpc).not.toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine-1',
         }));
+        expect(screen.findRow('settings-external-sessions-auto-link-source')).toBeNull();
 
         await screen.unmount();
     });
@@ -776,11 +818,13 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         })];
         effectBoundary.settings = {
             v: 1,
-            keepPassivelyFollowingAfterRestart: false,
+            keepPassivelyFollowingAfterRestart: true,
             autoLinkSourcePolicies: [selectedPolicy, otherMachinePolicy],
+            futureNested: { revision: 2 },
         };
         effectBoundary.accountSettings = {
             externalSessionsSettingsV1: effectBoundary.settings,
+            futureRoot: { revision: 3 },
         };
 
         const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
@@ -793,21 +837,16 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         expect(rows[0]?.props.title)
             .toBe('externalSessions.settingsAgentAutoLinkTitle');
 
-        effectBoundary.accountSettings = {
-            externalSessionsSettingsV1: {
-                v: 1,
-                keepPassivelyFollowingAfterRestart: true,
-                autoLinkSourcePolicies: [selectedPolicy, otherMachinePolicy],
-                futureNested: { revision: 2 },
-            },
-            futureRoot: { revision: 3 },
-        };
+        const toggle = rows[0]!.props.rightElement as React.ReactElement<{
+            value: boolean;
+            disabled: boolean;
+            onValueChange: (enabled: boolean) => void;
+        }>;
+        expect(toggle.props.value).toBe(true);
+        expect(toggle.props.disabled).toBe(false);
+        await act(async () => { toggle.props.onValueChange(false); });
 
-        await act(async () => {
-            await rows[0]?.props.onPress?.();
-        });
-
-        expect(settingsPosts).toHaveBeenCalledTimes(1);
+        await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(1));
         expect(effectBoundary.accountSettings).toEqual({
             externalSessionsSettingsV1: {
                 v: 1,
@@ -818,6 +857,49 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             futureRoot: { revision: 3 },
         });
 
+        await screen.unmount();
+    });
+
+    it('keeps the qualified Claude policy visible on the selected offline Agent detail', async () => {
+        const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const source = { kind: 'claudeConfig', contractVersion: 1 as const };
+        const selectedPolicy = {
+            machineId: 'machine-1',
+            qualifiedIdentity: { v: 1, agent, source },
+            sourcePolicyId: `es-source-policy:v1:${'a'.repeat(64)}`,
+            enabledAtMs: 1_000,
+        };
+        const siblingPolicy = {
+            ...selectedPolicy,
+            qualifiedIdentity: { v: 1, agent: { ...agent, pluginId: 'example.other-claude' }, source },
+            sourcePolicyId: `es-source-policy:v1:${'b'.repeat(64)}`,
+        };
+        effectBoundary.sessions = [];
+        effectBoundary.machines = [createMachineFixture({ id: 'machine-1', active: false, activeAt: 0 })];
+        effectBoundary.accountSettings = { featureToggles: { 'sessions.direct': true } };
+        effectBoundary.settings = {
+            v: 1,
+            keepPassivelyFollowingAfterRestart: false,
+            autoLinkSourcePolicies: [selectedPolicy, siblingPolicy],
+        };
+        const { AgentDetailExternalSessionsSection } = await import('./AgentDetailExternalSessionsSection');
+        const screen = await renderSettingsView(<AgentDetailExternalSessionsSection
+            agentId="claude" behaviorAgentId="claude" agentTitle="Claude" agent={agent}
+            machineId={null} daemonStateVersion={null} serverId={null}
+            administrationTarget={{ serverIdentityId: 'srv_external_settings', machineId: 'machine-1' }}
+            accountSettingsAvailable browseAvailable refreshKey="1" projectionPhase="ready"
+        />);
+
+        expect(screen.findRow('settings-external-sessions-manage-all')).toBeTruthy();
+        const policyRows = () => screen.findAllByType(Item).filter(
+            (row) => row.props.testID === 'settings-external-sessions-auto-link-source',
+        );
+        expect(policyRows()).toHaveLength(1);
+        const toggle = policyRows()[0]!.props.rightElement as React.ReactElement<{ onValueChange: (enabled: boolean) => void }>;
+        await act(async () => { toggle.props.onValueChange(false); });
+        await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(1));
+        expect(effectBoundary.accountSettings.externalSessionsSettingsV1).toMatchObject({ autoLinkSourcePolicies: [siblingPolicy] });
+        expect(effectBoundary.machineRpc).not.toHaveBeenCalled();
         await screen.unmount();
     });
 
@@ -856,6 +938,23 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         expect(readExternalSessionFollowPolicy(await currentMetadata('passive'))).toBe('background_follow');
         expect(settingsPosts).not.toHaveBeenCalled();
 
+        await screen.unmount();
+    });
+
+    it('honors Settings Action Off before changing restart-follow policy', async () => {
+        effectBoundary.accountSettings = { actionsSettingsV1: { v: 1,
+            actions: { 'settings.set': { enabled: false } } } };
+        const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
+        const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
+        const row = screen.findRow('settings-external-sessions-restore-item');
+        expect(row).not.toBeNull();
+        // Await the owner callback itself: the painted press adapter does not retain its Promise.
+        await act(async () => { await row?.props.onPress(); });
+        expect(settingsPosts).not.toHaveBeenCalled();
+        expect(modalMock.spies.alert).toHaveBeenCalledWith(
+            'actionConfirmations.turnedOffTitle', 'actionConfirmations.turnedOffMessage', expect.any(Array));
+        expect(effectBoundary.accountSettings.externalSessionsSettingsV1)
+            .toMatchObject({ keepPassivelyFollowingAfterRestart: false });
         await screen.unmount();
     });
 
@@ -912,7 +1011,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             futureRoot: { revision: 3 },
         };
 
-        await screen.pressByTestIdAsync('settings-external-sessions-restore-item');
+        await act(async () => { await screen.findRow('settings-external-sessions-restore-item')?.props.onPress(); });
 
         expect(settingsPosts).toHaveBeenCalledTimes(1);
         expect(effectBoundary.accountSettings).toEqual({
@@ -928,7 +1027,66 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await screen.unmount();
     });
 
-    it('coalesces the restore row and Switch while pending and recovers after a rejected account mutation', async () => {
+    it.each([
+        { latest: false, rejectLatest: false },
+        { latest: true, rejectLatest: false },
+        { latest: false, rejectLatest: true },
+    ])('keeps latest restart-follow interactive and skips identical followups ($latest, reject=$rejectLatest)', async ({ latest, rejectLatest }) => {
+        effectBoundary.sessions = [];
+        const firstMutation = createDeferred<void>();
+        settingsWriteGate = firstMutation.promise;
+        const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
+        const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
+        const toggle = () => screen.findRow('settings-external-sessions-restore-item')?.props.rightElement as
+            React.ReactElement<{ value: boolean; disabled?: boolean; onValueChange: (enabled: boolean) => void }>;
+        await act(async () => { toggle().props.onValueChange(true); });
+        await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(1));
+        await act(async () => {
+            for (const enabled of [false, true, latest, latest]) toggle().props.onValueChange(enabled);
+        });
+        expect(toggle().props.disabled).not.toBe(true);
+        expect(toggle().props.value).toBe(latest);
+        await act(async () => { settingsWriteGate = null; rejectSettingsWrite = rejectLatest; firstMutation.resolve(); });
+        await waitForHomeGovernance(() => {
+            expect(screen.findRow('settings-external-sessions-restore-item')?.props.loading).not.toBe(true);
+            expect(settingsPosts).toHaveBeenCalledTimes(latest ? 1 : 2);
+        });
+        const confirmed = rejectLatest ? true : latest;
+        await waitForHomeGovernance(() => expect(toggle().props.value).toBe(confirmed));
+        expect(effectBoundary.accountSettings.externalSessionsSettingsV1).toMatchObject({ keepPassivelyFollowingAfterRestart: confirmed });
+        if (rejectLatest) expect(modalMock.spies.alertAsync).toHaveBeenCalledExactlyOnceWith('common.error', 'errors.tryAgain');
+        await flushHookEffects();
+        expect(settingsPosts).toHaveBeenCalledTimes(latest ? 1 : 2);
+        await screen.unmount();
+    });
+
+    it('does not join a retired Account restart-follow write when the mounted Account changes', async () => {
+        const first = createDeferred<void>();
+        settingsWriteGate = first.promise;
+        const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
+        const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
+        const toggle = () => screen.findRow('settings-external-sessions-restore-item')?.props.rightElement as
+            React.ReactElement<{ value: boolean; onValueChange: (enabled: boolean) => void }>;
+        try {
+            await act(async () => { toggle().props.onValueChange(true); });
+            await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(1));
+            const nextSettings = { externalSessionsSettingsV1: { v: 1, keepPassivelyFollowingAfterRestart: false } };
+            await act(async () => { await account.restore({ accountId: 'account-next', serverIdentityId: 'srv_external_settings',
+                machines: effectBoundary.machines, settings: nextSettings }); });
+            installSettingsBoundary('account-next', nextSettings);
+            expect(toggle().props.value).toBe(false);
+            settingsWriteGate = null;
+            await act(async () => { toggle().props.onValueChange(true); });
+            await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(2));
+            first.resolve();
+            await flushHookEffects();
+            expect(toggle().props.value).toBe(true);
+            expect(effectBoundary.accountSettings.externalSessionsSettingsV1).toMatchObject({ keepPassivelyFollowingAfterRestart: true });
+            expect(modalMock.spies.alertAsync).not.toHaveBeenCalled();
+        } finally { first.resolve(); await screen.unmount(); }
+    });
+
+    it('coalesces identical restore intents and recovers after a rejected account mutation', async () => {
         effectBoundary.sessions = [];
         effectBoundary.settings = {
             v: 1,
@@ -956,11 +1114,11 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         });
 
         await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(1));
-        expect(screen.findRow('settings-external-sessions-restore-item')?.props.loading).toBe(true);
-        expect(screen.findRow('settings-external-sessions-restore-item')?.props.disabled).toBe(true);
+        expect(screen.findRow('settings-external-sessions-restore-item')?.props.loading).not.toBe(true);
+        expect(screen.findRow('settings-external-sessions-restore-item')?.props.disabled).not.toBe(true);
         const pendingToggle = screen.findRow('settings-external-sessions-restore-item')
             ?.props.rightElement as React.ReactElement<{ disabled?: boolean }> | undefined;
-        expect(pendingToggle?.props.disabled).toBe(true);
+        expect(pendingToggle?.props.disabled).not.toBe(true);
 
         await act(async () => {
             settingsWriteGate = null;
@@ -970,13 +1128,14 @@ describe('ExternalSessionsSettingsView passive shell', () => {
 
         await waitForHomeGovernance(() => expect(modalMock.spies.alertAsync).toHaveBeenCalledWith(
             'common.error',
-            'externalSessions.settingsRestoreUpdateFailed',
+            'errors.tryAgain',
         ));
-        expect(screen.findRow('settings-external-sessions-restore-item')?.props.loading).toBe(false);
-        expect(screen.findRow('settings-external-sessions-restore-item')?.props.disabled).toBe(false);
+        expect(screen.findRow('settings-external-sessions-restore-item')?.props.disabled).not.toBe(true);
         const recoveredToggle = screen.findRow('settings-external-sessions-restore-item')
-            ?.props.rightElement as React.ReactElement<{ disabled?: boolean }> | undefined;
-        expect(recoveredToggle?.props.disabled).toBe(false);
+            ?.props.rightElement as React.ReactElement<{ disabled?: boolean; value: boolean }> | undefined;
+        expect(recoveredToggle?.props.disabled).not.toBe(true);
+        await waitForHomeGovernance(() => expect((screen.findRow('settings-external-sessions-restore-item')
+            ?.props.rightElement as React.ReactElement<{ value: boolean }>).props.value).toBe(false));
 
         await act(async () => {
             screen.findRow('settings-external-sessions-restore-item')?.props.onPress?.();
@@ -984,6 +1143,30 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         });
         await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(2));
 
+        await screen.unmount();
+    });
+
+    it('shows the confirmed restart-follow value while its failure alert is open', async () => {
+        effectBoundary.sessions = [];
+        effectBoundary.settings = { v: 1, keepPassivelyFollowingAfterRestart: false };
+        rejectSettingsWrite = true;
+        const alertOpen = createDeferred<void>();
+        modalMock.spies.alertAsync.mockClear();
+        modalMock.spies.alertAsync.mockImplementationOnce(() => alertOpen.promise);
+        const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
+        const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
+        const toggle = () => screen.findRow('settings-external-sessions-restore-item')?.props.rightElement as
+            React.ReactElement<{ value: boolean; onValueChange: (enabled: boolean) => void }>;
+
+        await act(async () => { toggle().props.onValueChange(true); });
+        await waitForHomeGovernance(() => expect(modalMock.spies.alertAsync).toHaveBeenCalledWith(
+            'common.error',
+            'errors.tryAgain',
+        ));
+        // The alert says the change failed, so the switch behind it already shows what is saved.
+        await waitForHomeGovernance(() => expect(toggle().props.value).toBe(false));
+
+        await act(async () => { alertOpen.resolve(); });
         await screen.unmount();
     });
 
@@ -1185,25 +1368,30 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await screen.unmount();
     });
 
-    it('keeps withdrawn follow machines unknown and disabled while freshly observed offline machines stay offline', async () => {
-        effectBoundary.machines = [createMachineFixture({ id: 'machine-1', activeAt: Date.now() }),
-            createMachineFixture({ id: 'machine-2', active: false, activeAt: 0 })];
-        effectBoundary.sessions = [createExternalSession({ id: 'unknown', title: 'Waiting follow', policy: 'attached_only', status: 'disabled' }),
-            createExternalSession({ id: 'offline', title: 'Sleeping follow', machineId: 'machine-2', policy: 'attached_only', status: 'disabled' })];
+    it('retains the last Follow status across Account socket withdrawal', async () => {
+        effectBoundary.machines = [
+            createMachineFixture({ id: 'machine-1', activeAt: Date.now() }),
+            createMachineFixture({ id: 'machine-2', active: false, activeAt: 0 }),
+        ];
+        effectBoundary.sessions = [
+            createExternalSession({ id: 'online', title: 'Ready follow', policy: 'attached_only', status: 'disabled' }),
+            createExternalSession({ id: 'offline', title: 'Sleeping follow', machineId: 'machine-2', policy: 'attached_only', status: 'disabled' }),
+        ];
         const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
-        const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
-        const { withdrawMachinePresenceForScope, captureMachinePresenceObservation, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { withdrawMachinePresenceForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
         const scope = { serverId: scopeIdOf(account.serverId), accountId: 'account-1' };
+        const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
         try {
-            await act(async () => { withdrawMachinePresenceForScope(scope); captureMachinePresenceObservation(scope)(['machine-2']); });
-            await flushHookEffects({ cycles: 2, turns: 2 });
-            expect(screen.findRow('settings-external-sessions-follow-item-unknown')?.props.subtitle).toBe('externalSessions.followStatusUnknown');
-            expect(screen.findRow('settings-external-sessions-follow-item-unknown')?.props.disabled).toBe(true);
-            expect(screen.findRow('settings-external-sessions-follow-item-offline')?.props.subtitle).toBe('externalSessions.followStatusMachineOffline');
-            await act(async () => captureMachinePresenceObservation(scope)(['machine-1']));
-            await flushHookEffects({ cycles: 2, turns: 2 });
-            expect(screen.findRow('settings-external-sessions-follow-item-unknown')?.props.disabled).toBe(false);
-        } finally { clearMachineRequestReachabilityForTest(); }
+            const readOnline = () => screen.findRow('settings-external-sessions-follow-item-online')?.props;
+            const readOffline = () => screen.findRow('settings-external-sessions-follow-item-offline')?.props;
+            expect(readOnline()).toMatchObject({ subtitle: 'externalSessions.followStatusDisabled', disabled: false });
+            expect(readOffline()).toMatchObject({ subtitle: 'externalSessions.followStatusMachineOffline', disabled: true });
+            await act(async () => withdrawMachinePresenceForScope(scope));
+            expect(readOnline()).toMatchObject({ subtitle: 'externalSessions.followStatusDisabled', disabled: false });
+            expect(readOffline()).toMatchObject({ subtitle: 'externalSessions.followStatusMachineOffline', disabled: true });
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('keeps the stored follow status but fails mutation closed while capability projection is still loading', async () => {
@@ -1422,6 +1610,33 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             updatedAtMs: 84,
         });
 
+        await screen.unmount();
+    });
+
+    it.each([false, true])('keeps latest per-session follow interactive and reverts to confirmed on failure (reject=%s)', async reject => {
+        effectBoundary.sessions = [createExternalSession({ id: 'selected', policy: 'attached_only', status: 'disabled' })];
+        const first = createDeferred<unknown>();
+        effectBoundary.followPolicySet.mockReset();
+        effectBoundary.followPolicySet.mockReturnValueOnce(first.promise);
+        if (reject) effectBoundary.followPolicySet.mockRejectedValue(new Error('fixture follow write failed'));
+        else effectBoundary.followPolicySet.mockResolvedValue({ ok: true, enabled: false, leaseActive: false, updatedAtMs: 84 });
+        const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
+        const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
+        const toggle = () => screen.findRow('settings-external-sessions-follow-item-selected')?.props.rightElement as
+            React.ReactElement<{ value: boolean; disabled?: boolean; onValueChange: (enabled: boolean) => void }>;
+        await act(async () => { toggle().props.onValueChange(true); });
+        await waitForHomeGovernance(() => expect(effectBoundary.followPolicySet).toHaveBeenCalledTimes(1));
+        expect(toggle().props.value).toBe(true);
+        await act(async () => { toggle().props.onValueChange(false); });
+        expect(toggle().props.disabled).not.toBe(true);
+        expect(toggle().props.value).toBe(false);
+        await act(async () => { first.resolve({ ok: true, enabled: true, leaseActive: true, updatedAtMs: 42 }); });
+        await waitForHomeGovernance(async () => {
+            expect(effectBoundary.followPolicySet).toHaveBeenCalledTimes(2);
+            expect(readExternalSessionFollowPolicy(await currentMetadata('selected'))).toBe(reject ? 'background_follow' : 'attached_only');
+            expect(toggle().props.value).toBe(reject);
+        });
+        if (reject) expect(modalMock.spies.alert).toHaveBeenCalledExactlyOnceWith('common.error', 'externalSessions.followUpdateFailed');
         await screen.unmount();
     });
 

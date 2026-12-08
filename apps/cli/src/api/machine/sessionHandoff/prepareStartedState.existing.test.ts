@@ -20,7 +20,7 @@ describe('handoff existing native state source custody', () => {
             preferredTransportStrategies: ['direct_peer'], negotiatedTransportStrategy: 'direct_peer' },
         }, sourceExportStore,
         exportSessionBundle: async () => { throw new Error('No-transfer handoff attempted native export'); },
-        directPeerTransfer: { publishTransfer: () => { throw new Error('No-transfer handoff published native bytes'); }, clearPublishedTransfer: () => undefined },
+
         buildStartPendingStatus,
       });
       expect(result.targetPath).toBe('/target/project');

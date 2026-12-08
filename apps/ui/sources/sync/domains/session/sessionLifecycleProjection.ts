@@ -3,14 +3,24 @@ import { resolveMergedSessionRuntimeActivityProjectionFields } from '@/sync/engi
 import { hasTerminalPrimaryTurnStatus } from './attention/runtimePresentation';
 import { areServerProfileIdentifiersEquivalent } from '../server/serverProfiles';
 
-export type SessionLifecycleProjection = Pick<Session,
-    | 'serverId' | 'seq' | 'updatedAt' | 'meaningfulActivityAt' | 'lastTurnCompletedAt'
-    | 'active' | 'activeAt' | 'thinking' | 'thinkingAt'
-    | 'latestTurnId' | 'latestTurnStatus' | 'latestTurnStatusObservedAt'
-    | 'pendingVersion' | 'pendingCount' | 'pendingBlockedCount' | 'pendingActivationAuthorization'
-    | 'latestReadyEventSeq' | 'latestReadyEventAt'
-    | 'runtimeActivityState' | 'runtimeActivityActiveCount' | 'runtimeActivityObservedAt' | 'runtimeActivityRevision'
->;
+export const sessionLifecycleProjectionFields = [
+    'serverId', 'seq', 'updatedAt', 'meaningfulActivityAt', 'lastTurnCompletedAt',
+    'active', 'activeAt', 'thinking', 'thinkingAt',
+    'latestTurnId', 'latestTurnStatus', 'latestTurnStatusObservedAt', 'lifecycleStateReason',
+    'pendingVersion', 'pendingCount', 'pendingBlockedCount', 'pendingActivationAuthorization', 'pendingActivationFailureDetails',
+    'latestReadyEventSeq', 'latestReadyEventAt',
+    'runtimeActivityState', 'runtimeActivityActiveCount', 'runtimeActivityScheduledWake', 'runtimeActivityObservedAt', 'runtimeActivityRevision',
+] as const satisfies readonly (keyof Session)[];
+
+export type SessionLifecycleProjection = Pick<Session, typeof sessionLifecycleProjectionFields[number]>;
+
+/** Successful canonical Turns own completion; legacy Sessions retain their transcript watermark. */
+export function readSessionTurnCompletedAt(
+    session: Partial<Pick<SessionLifecycleProjection, 'latestTurnStatus' | 'latestTurnStatusObservedAt' | 'lastTurnCompletedAt'>>,
+): number | null {
+    return (session.latestTurnStatus === 'completed'
+        ? session.latestTurnStatusObservedAt : null) ?? session.lastTurnCompletedAt ?? null;
+}
 
 export function normalizeSessionOrderingNumber(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value)
@@ -94,6 +104,9 @@ export function reconcileSessionLifecycleProjection<T extends SessionLifecyclePr
     if (isOlder(incoming.activeAt, previous.activeAt)) {
         applyPatch({ active: previous.active, activeAt: previous.activeAt });
     }
+    if (isOlder(incoming.updatedAt, previous.updatedAt)) {
+        applyPatch({ lifecycleStateReason: previous.lifecycleStateReason });
+    }
     if (isOlder(incoming.thinkingAt, previous.thinkingAt)) {
         applyPatch({ thinking: previous.thinking, thinkingAt: previous.thinkingAt });
     }
@@ -113,7 +126,8 @@ export function reconcileSessionLifecycleProjection<T extends SessionLifecyclePr
     if (isOlder(incoming.pendingVersion, previous.pendingVersion)) {
         applyPatch({ pendingVersion: previous.pendingVersion, pendingCount: previous.pendingCount,
             pendingBlockedCount: previous.pendingBlockedCount,
-            pendingActivationAuthorization: previous.pendingActivationAuthorization });
+            pendingActivationAuthorization: previous.pendingActivationAuthorization,
+            pendingActivationFailureDetails: previous.pendingActivationFailureDetails });
     }
     const previousAuthorization = previous.pendingActivationAuthorization;
     const incomingAuthorization = next.pendingActivationAuthorization;
@@ -125,7 +139,8 @@ export function reconcileSessionLifecycleProjection<T extends SessionLifecyclePr
             || areServerProfileIdentifiersEquivalent(previous.serverId, incoming.serverId))
         && incomingAuthorization.requestedAt === previousAuthorization.requestedAt
         && incomingAuthorization.requestId === previousAuthorization.requestId) {
-        applyPatch({ pendingActivationAuthorization: previousAuthorization });
+        applyPatch({ pendingActivationAuthorization: previousAuthorization,
+            pendingActivationFailureDetails: previous.pendingActivationFailureDetails });
     }
     const runtimeActivity = resolveMergedSessionRuntimeActivityProjectionFields(previous, incoming);
     if (runtimeActivity) applyPatch(runtimeActivity);

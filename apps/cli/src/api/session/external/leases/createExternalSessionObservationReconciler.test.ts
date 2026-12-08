@@ -104,9 +104,9 @@ describe('createExternalSessionObservationReconciler', () => {
         await mkdir(directory, { recursive: true });
         await writeFile(path, '{"owned":true}\n');
         const reconciler = createExternalSessionObservationReconciler({ acquireObserver: async () => ({ dispose() {} }) });
-        const changes: string[] = [];
-        const input = { resource: resource(), source: { kind: 'fixture' }, changeObservation: 'watch_file_changes' as const,
-            watchFileChanges: { files: [path], topologyDirectories: [directory] }, onChange: () => { changes.push('changed'); } };
+        const changes: Parameters<ExternalSessionAccountingSourceDemand['onChange']>[0][] = [];
+        const input: ExternalSessionAccountingSourceDemand = { resource: resource(), source: { kind: 'fixture' }, changeObservation: 'watch_file_changes',
+            watchFileChanges: { files: [path], topologyDirectories: [directory] }, onChange: change => { changes.push(change); } };
         const first = await reconciler.registerAccountingSource(input);
         const second = await reconciler.registerAccountingSource(input);
         try {
@@ -121,6 +121,11 @@ describe('createExternalSessionObservationReconciler', () => {
             expect(first.readObservation()).toHaveProperty('changedFiles', [path]);
             expect(first.readObservation()).toHaveProperty('changedFiles', []);
             expect(second.readObservation()).toHaveProperty('changedFiles', [path]);
+            const newFile = join(directory, 'new.jsonl');
+            await writeFile(newFile, '{"owned":"created"}\n');
+            await vi.waitFor(() => expect(changes).toContainEqual({ reason: 'topology_changed', changedFile: newFile }));
+            expect(first.readObservation().changedFiles).toContain(newFile);
+            expect(second.readObservation().changedFiles).toContain(newFile);
             await first.dispose();
             expect(first.readObservation()).not.toHaveProperty('changedFiles');
             expect(first.readObservation()).not.toHaveProperty('changedFiles');
@@ -148,7 +153,7 @@ describe('createExternalSessionObservationReconciler', () => {
             targets[0]!.onFileChange!('/fixture-sibling/unrelated.jsonl');
             expect(received).toEqual([
                 { reason: 'file_changed', changedFile: '/fixture/known.jsonl' },
-                { reason: 'topology_changed' },
+                { reason: 'topology_changed', changedFile: '/fixture/new-sibling.jsonl' },
             ]);
         } finally { await accounting.dispose(); await reconciler.dispose(); }
     });
@@ -206,6 +211,9 @@ describe('createExternalSessionObservationReconciler', () => {
             onChange: (change) => { changes.push(change); },
         });
         expect(observerInput?.managedEndpointSource).toEqual({ kind: 'managed-source' });
+        observerInput!.requestTranscriptRefresh('native-unlinked', 'native-session', { accounting: false });
+        observerInput!.requestReconcile('native-session', { accounting: false });
+        expect(changes).toHaveLength(0);
         observerInput!.requestTranscriptRefresh('native-unlinked', 'native-session');
         expect(changes).toEqual([{ reason: 'source_changed', changedNativeSessionIds: ['native-session'] }]);
         observerInput!.requestReconcile();
@@ -2154,9 +2162,9 @@ describe('createExternalSessionObservationReconciler', () => {
         expect(watchFile).not.toHaveBeenCalled();
     });
 
-    it('runs only evidence reconciliation for an initial status-only grouping link', async () => {
+    it('keeps a status-only link out of descriptor hydration even when its resource starts Following another link', async () => {
         const acquireObserver = vi.fn(async () => ({ dispose: vi.fn() }));
-        const watchFile = vi.fn(() => vi.fn());
+        const watchFile = vi.fn((_file: string) => vi.fn());
         const watchTopologyDirectory = vi.fn(() => vi.fn());
         const reconcileResource = vi.fn(async (input: Readonly<{
             purpose: 'observation_evidence' | 'resource_descriptors';
@@ -2171,7 +2179,8 @@ describe('createExternalSessionObservationReconciler', () => {
                         descriptor: {
                             resourceKey: input.resource.resourceKey,
                             linkKey: current.linkKey,
-                            changeObservation: 'reconcile_only',
+                            changeObservation: 'watch_file_changes',
+                            watchFileChanges: { files: [`/tmp/${current.linkKey}.jsonl`] },
                         },
                     })),
                 }
@@ -2217,6 +2226,20 @@ describe('createExternalSessionObservationReconciler', () => {
         expect(watchFile).not.toHaveBeenCalled();
         expect(watchTopologyDirectory).not.toHaveBeenCalled();
         expect(onFacts).toHaveBeenCalledWith([fact('must-not-route')]);
+
+        await expect(reconciler.reconcileLink({
+            resource: groupingResource,
+            link: { ...link(2), changeObservation: undefined },
+            demand: { ...demanded({ passiveEvent: false }), transcriptDemand: true },
+            onFacts: () => {},
+            awaitObserverAdmission: true,
+        })).resolves.toEqual({ state: 'observing' });
+        const descriptorRequests = reconcileResource.mock.calls.filter(
+            ([input]) => input.purpose === 'resource_descriptors',
+        );
+        expect(descriptorRequests.map(([input]) => input.links.map((current) => current.linkKey)))
+            .toEqual([['native-2']]);
+        expect(watchFile.mock.calls.map(([file]) => file)).toEqual(['/tmp/native-2.jsonl']);
         await reconciler.dispose();
     });
 

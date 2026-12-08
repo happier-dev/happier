@@ -1,20 +1,25 @@
 import * as React from 'react';
-import { RegistryShelf, registryShelfCardKey } from '@/components/capabilities/add/RegistryShelf';
-import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
+import { RegistryShelf, RegistryShelfAddControl, registryShelfCardKey, registryShelfProjection, resolveRegistryShelfUnavailable } from '@/components/capabilities/add/RegistryShelf';
+import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 import { findHeldSkillV1, type SkillListItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useRegistrySources } from '@/registries/useRegistrySources';
+import { SkillMark } from './SkillKindGlyph';
 import type { SkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
+import type { useRegistrySuggestions } from '@/registries/useRegistrySuggestions';
 import { installSkills, retrySkillInstall, describeSkillInstallIncomplete, type SkillInstallAcknowledgment } from './add/skillInstall';
 import { useOpenSkillAddModal } from './add/useOpenSkillAddModal';
+import { useSkillSourceNames } from './useSkillSourceNames';
+import { skillHref } from './skillsCollectionModel';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 const SHELF_SIZE = 3;
 
-type ShelfCard = RegistryItemSummaryV1;
+type ShelfCard = RegistryCatalogItemSummary;
 type AddState = Readonly<{ status: 'adding' | 'added' | 'failed' | 'partial'; outcome?: SkillInstallAcknowledgment }>;
 
 const cardKey = registryShelfCardKey;
@@ -37,19 +42,19 @@ function inLibrary(
  * first page of the first built-in source this host reads directly) as three cards with Add. No items, no
  * shelf: never an empty one.
  */
+/** The card carries the skill's one mark, the same as its column row and Store listing (X3). */
+const skillShelfGlyph = (card: ShelfCard) => <SkillMark brand={card.brandMark} />;
+
 export const SkillsRegistryShelf = React.memo(function SkillsRegistryShelf(
   props: Readonly<{
     library: SkillsLibrary;
-    shelf: Readonly<{
-      items: readonly ShelfCard[];
-      sourceId: string | null;
-      loading: boolean;
-    }>;
+    shelf: Pick<ReturnType<typeof useRegistrySuggestions>,
+      'items' | 'sourceId' | 'loading' | 'error' | 'status' | 'sourceFailures' | 'refresh'>;
     brandNew: boolean;
   }>,
 ) {
   const { library, shelf } = props;
-  const sources = useRegistrySources('skill');
+  const sourceNameFor = useSkillSourceNames();
   const { execute } = useMountedActionExecution(
     library.scope?.serverId ?? null,
   );
@@ -60,12 +65,24 @@ export const SkillsRegistryShelf = React.memo(function SkillsRegistryShelf(
     () => shelf.items.slice(0, SHELF_SIZE),
     [shelf.items],
   );
-  const sourceTitle =
-    sources.sources.find((source) => source.id === shelf.sourceId)?.title ??
-    null;
+  const sourceTitle = shelf.sourceId ? sourceNameFor({ sourceId: shelf.sourceId }) : undefined;
   const { retry } = library;
+  const unavailable = React.useMemo(
+    () => resolveRegistryShelfUnavailable(shelf, (sourceId) => sourceNameFor({ sourceId })),
+    [shelf, sourceNameFor],
+  );
   // "Browse all" opens the same Add modal on Browse, on the registry these cards came from.
   const openAdd = useOpenSkillAddModal();
+  const router = useRouter();
+  const open = React.useCallback((card: ShelfCard) => {
+    const held = findHeldSkillV1(library.items, { registry: card });
+    if (!held) {
+      openAdd({ modeKey: 'browse', sourceId: card.sourceId, query: card.title });
+      return;
+    }
+    const result = runGuardedNavigation(() => router.push(skillHref(held.skillId) as never));
+    if (result !== true) fireAndForget(result, { tag: 'SkillsRegistryShelf.open' });
+  }, [library.items, openAdd, router]);
 
   const add = React.useCallback(
     async (card: ShelfCard) => {
@@ -102,9 +119,9 @@ export const SkillsRegistryShelf = React.memo(function SkillsRegistryShelf(
     (card: ShelfCard) =>
       card.publisher?.name ??
       repositoryLabel(card.links?.repository) ??
-      sourceTitle ??
-      card.sourceId,
-    [sourceTitle],
+      sourceNameFor(card) ??
+      t('common.unavailable'),
+    [sourceNameFor],
   );
   const action = React.useCallback(
     (card: ShelfCard) => {
@@ -114,29 +131,16 @@ export const SkillsRegistryShelf = React.memo(function SkillsRegistryShelf(
           title={describeSkillInstallIncomplete(state.outcome)}
           action={{ label: t('capabilities.skillAdd.partial.tryAgain'), onPress: () => add(card), busy: state.status === 'adding' }} />
       );
-      if (state?.status === 'added' || inLibrary(library.items, card))
-        return (
-          <RoundButton
-            testID={`skills.home.shelf.${card.itemId}.added`}
-            size="small"
-            display="inverted"
-            title={t('capabilities.skillsUpdates.shelf.inLibrary')}
-            disabled
-          />
-        );
       return (
-        <RoundButton
-          testID={`skills.home.shelf.${card.itemId}.add`}
-          size="small"
-          display="secondary"
-          title={
-            state?.status === 'failed'
-              ? t('capabilities.skillsUpdates.shelf.addFailed')
-              : t('capabilities.skillsUpdates.shelf.add')
-          }
-          loading={state?.status === 'adding'}
-          disabled={state?.status === 'adding'}
-          onPress={() => void add(card)}
+        <RegistryShelfAddControl
+          testID={`skills.home.shelf.${card.itemId}`}
+          state={state?.status === 'added' || inLibrary(library.items, card) ? 'added'
+            : state?.status === 'adding' ? 'adding' : state?.status === 'failed' ? 'failed' : 'available'}
+          title={card.title}
+          addLabel={t('capabilities.skillsUpdates.shelf.add')}
+          addedLabel={t('capabilities.skillsUpdates.shelf.inLibrary')}
+          failedLabel={t('capabilities.skillsUpdates.shelf.addFailed')}
+          onAdd={() => void add(card)}
         />
       );
     },
@@ -145,6 +149,7 @@ export const SkillsRegistryShelf = React.memo(function SkillsRegistryShelf(
 
   return (
     <RegistryShelf
+      projection={registryShelfProjection}
       testID="skills.home.shelf"
       title={
         props.brandNew
@@ -160,8 +165,11 @@ export const SkillsRegistryShelf = React.memo(function SkillsRegistryShelf(
         : {})}
       items={cards}
       loading={shelf.loading}
+      {...(unavailable ? { unavailable } : {})}
       where={where}
+      glyph={skillShelfGlyph}
       action={action}
+      onOpen={open}
       columnTitle={t('capabilities.skills.title')}
       browseAll={{ label: t('capabilities.skillsUpdates.shelf.browseAll'), onPress: () => openAdd({ modeKey: 'browse', ...(shelf.sourceId ? { sourceId: shelf.sourceId } : {}) }) }}
     />

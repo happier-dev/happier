@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { ProviderCompatibilityCapabilitiesV1Schema, ProviderWireProtocolSchema } from '../capabilities/v1.js';
 import { ProviderCatalogProbeV1Schema } from '../catalog/descriptorV1.js';
@@ -12,6 +12,8 @@ import { normalizeProviderCredentialHeaderName } from '../safety/headers.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../endpointUrlSchema.js';
 import { ProviderHttpsUrlSchema } from '../httpsUrlSchema.js';
 import { ProviderPublicHeadersV1Schema } from '../publicHeadersSchema.js';
+import { ProviderEndpointPolicyV1Shape } from '../endpointPolicyV1.js';
+import { PluginLocalizedStringV2Schema } from '../../plugins/contributions/publicTypes.js';
 
 const UnknownCapabilitiesSchema = lazyZodSchema(() => ProviderCompatibilityCapabilitiesV1Schema.check(z.superRefine((value, ctx) => {
   for (const [key, support] of Object.entries(value)) {
@@ -22,10 +24,15 @@ const UnknownCapabilitiesSchema = lazyZodSchema(() => ProviderCompatibilityCapab
 export const CustomProviderEndpointTemplateV1Schema = lazyZodSchema(() => z.strictObject({
   id: ProviderLocalIdSchema,
   protocol: ProviderWireProtocolSchema,
-  baseUrl: ProviderEndpointUrlSyntaxSchema,
+  baseUrl: z.optional(ProviderEndpointUrlSyntaxSchema),
+  requiresEndpointOverride: ProviderEndpointPolicyV1Shape.requiresEndpointOverride,
   publicHeaders: z.optional(ProviderPublicHeadersV1Schema),
+  addressConstraint: ProviderEndpointPolicyV1Shape.addressConstraint,
+  modelIdPattern: ProviderEndpointPolicyV1Shape.modelIdPattern,
+  requiredPublicHeaders: ProviderEndpointPolicyV1Shape.requiredPublicHeaders,
+  publicHeaderHints: ProviderEndpointPolicyV1Shape.publicHeaderHints,
   capabilities: UnknownCapabilitiesSchema,
-}));
+}).check(z.refine(value => Boolean(value.baseUrl) !== Boolean(value.requiresEndpointOverride), 'Exactly one endpoint location is required')));
 export type CustomProviderEndpointTemplateV1 = z.infer<typeof CustomProviderEndpointTemplateV1Schema>;
 
 export const CustomProviderCredentialTransportV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(ProviderCredentialTransportV1Schema, {
@@ -48,6 +55,7 @@ export const CustomProviderApiKeyCredentialRequirementV1Schema = lazyZodSchema((
   slotId: z._default(z.literal('apiKey'), 'apiKey'),
   required: z._default(z.boolean(), true),
   keyUrl: z.optional(ProviderHttpsUrlSchema),
+  authorityDescription: z.optional(PluginLocalizedStringV2Schema),
   transports: z.array(CustomProviderCredentialTransportV1Schema).check(z.minLength(1), z.maxLength(8)),
 }).check(z.superRefine((value, ctx) => {
   addProviderCredentialTransportIssues(value.transports, ctx);

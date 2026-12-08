@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { assertCredentialRequestRedirectAllowed } from '@happier-dev/cli-common/homeTarget';
 import { lookup } from 'node:dns/promises';
 
 import { assessEndpointHostLocality, ProviderEndpointSafetyError } from '@happier-dev/protocol/providers/safety/url';
@@ -14,6 +15,7 @@ import { openPinnedHttpStream, type PinnedHttpStreamTransport, type PinnedHttpSt
 import type { ActivityNotificationEvent } from './activityNotificationEvent';
 import { buildActivityNotificationContent } from './buildActivityNotificationContent';
 import { SavedSecretResolutionError, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
+import { createHttpStatusError } from '@/api/client/httpStatusError';
 
 /** DNS is a genuine system boundary; every caller may substitute it. */
 export type WebhookDestinationAddressResolver = (hostname: string) => Promise<readonly string[]>;
@@ -173,12 +175,13 @@ export async function postWebhookJsonAsync(params: Readonly<{
 
 export async function sendWebhookActivityNotificationAsync(params: Readonly<{
   channel: WebhookNotificationChannelRecordV1;
-  event: ActivityNotificationEvent;
+  event: Exclude<ActivityNotificationEvent, { topic: 'plugin_notification' }>;
   savedSecretMaterializer?: SavedSecretMaterializerV1;
   assertCurrent?: () => void | Promise<void>;
   nowMs?: () => number;
   network?: WebhookActivityNotificationNetworkDependencies;
   previewBehavior?: AttentionPreviewBehavior;
+  signal?: AbortSignal;
 }>): Promise<void> {
   const built = buildActivityNotificationContent(params.event, {
     readyIncludeMessageText: params.channel.readyIncludeMessageText !== false,
@@ -196,7 +199,7 @@ export async function sendWebhookActivityNotificationAsync(params: Readonly<{
   const payload = buildActivityWebhookPayload({
     // Only the canonical content builder's privacy-admitted projection leaves
     // the process; raw Account evidence never bypasses preview policy.
-    ...(params.event.topic === 'connected_service_usage' || params.event.topic === 'resource_limit' ? { metadata: built.data } : {}),
+    ...(params.event.topic === 'connected_service_usage' || params.event.topic === 'resource_limit' || params.event.topic === 'service_health' ? { metadata: built.data } : {}),
     ...(params.event.topic === 'notify_me' ? { notificationOpen: params.event.open } : {}),
     ...(params.event.topic === 'follow_update' ? { follow: params.event.follow } : {}),
     channelId: params.channel.id,
@@ -238,15 +241,10 @@ export async function sendWebhookActivityNotificationAsync(params: Readonly<{
       if (current.status !== 'ready') throw new SavedSecretResolutionError({ reference: signingSecret.reference,
         status: current.status, consumer: 'notification-channel', field: 'signingSecretRef' });
     },
-    wallTimeMs: WEBHOOK_REQUEST_WALL_TIME_MS, ...(params.network ? { network: params.network } : {}) });
+    signal: params.signal, wallTimeMs: WEBHOOK_REQUEST_WALL_TIME_MS, ...(params.network ? { network: params.network } : {}) });
   response.cancel();
-  if (response.status >= 300 && response.status < 400) {
-    // Following the hop would dispatch the signed payload to a destination this
-    // admission never saw. A next hop is the destination operator's request, so
-    // it must be reconfigured as the channel URL rather than followed here.
-    throw new Error('Webhook notification destination returned a redirect');
-  }
+  assertCredentialRequestRedirectAllowed(response.status);
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`Webhook notification failed with status ${response.status}`);
+    throw createHttpStatusError(response.status, `Webhook notification failed with status ${response.status}`);
   }
 }

@@ -1,14 +1,20 @@
+import { resolveThemeSurfaceState, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
+import { themeSurfaceDataSet, type SurfaceAddress } from '@happier-dev/plugin-ui';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { tabBarLabelPaint } from './tabBarPaint';
 import { I18nManager, Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
 import type { PressableProps, StyleProp, TextStyle, ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 // Selection equality and the RTL-aware roving destination are NOT owned here. `plugin-ui` is the
 // single owner for both rules so that core's tablist and the public `HappierTabs` adapter cannot
 // drift apart, and `sharedFamilyOwnership.test.ts` names this file as the required core consumer of
 // `resolveHappierTabKeySelection` — importing it is the contract, not a convenience.
 import {
     HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+    resolveHappierThemeSurfaceStyle,
     happierFocusRingStyle,
     isHappierFocusVisible,
     HAPPIER_SEGMENTED_METRICS,
@@ -17,29 +23,33 @@ import {
     resolveHappierTabGlyphOnly,
     resolveHappierTabKeySelection,
     useHappierHitArea,
+    useHappierTabSelection,
     useHappierMaterialColorResolver,
     happierMaterialGradient,
     type HappierTabLabels,
 } from '@happier-dev/plugin-ui/presentation';
 
-import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
+import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { StatusPill } from '@/components/ui/status/StatusPill';
-import { GradientSurface, type SurfaceGradient } from '@/components/ui/surfaces/GradientSurface';
+import { GradientSurface, combinedWebGradientStyle, type SurfaceGradient } from '@/components/ui/surfaces/GradientSurface';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 // The motion modules directly, not the instrument barrel: a segmented control must not load the
 // gauge and chart components (and their SVG dependency) that the barrel also exports.
 import { INSTRUMENT_SPRINGS } from '@/components/instrument/motion/motionTokens';
 import { useMotionPreferences } from '@/components/instrument/motion/useMotionPreferences';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
+import { KeyCombinationHint } from '@/components/ui/keyboard/KeyHint';
+import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 
-import { resolveSegmentedTabFit } from './segmentedTabFit';
+import { resolveSegmentedTabFit, type SegmentedTabFit } from './segmentedTabFit';
 import { t } from '@/text';
+import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 
 /**
  * The glyph size for an icon-only segmented bar.
@@ -113,18 +123,46 @@ export type SegmentedTab<T extends string = string> = Readonly<{
      * the name. Announced with the label.
      */
     count?: string;
+    /**
+     * The count is how many need the person, drawn after a dot in its state ink and kept with its tab when names
+     * no longer fit with their counts: `danger` failed (lab svcHead "Apps • 3"), `warning` waits on the person
+     * (lab mOv "Security • 3"). Otherwise the quiet tertiary count.
+     */
+    countTone?: 'danger' | 'warning';
+    /**
+     * The key combination that chooses this option ("Cmd+Shift+2"), drawn as its keycaps after the label
+     * and announced with it.
+     */
+    shortcut?: string;
     /** A short recommendation or availability badge, included in the accessible name. */
     badge?: string;
     /** This option's own test id, when its owner already names it (otherwise `${testIDPrefix}:${id}`). */
     testID?: string;
+    /**
+     * What this view is set to now, under its name (a pipeline stage's chosen engine: "Parakeet v3" · "on-device").
+     * The name becomes a quiet line with its glyph, the value leads, and its qualifier stays quieter still (lab v12
+     * Hear · Think · Speak). Announced with the name. A bar draws it when any of its tabs carries one.
+     */
+    summary?: Readonly<{ value: string; qualifier?: string }>;
 }>;
 
 export type SegmentedTabBarProps<T extends string = string> = Readonly<{
     tabs: ReadonlyArray<SegmentedTab<T>>;
-    activeTabId: T;
+    /**
+     * The selected tab. `null` only for a value choice (`role="radiogroup"`) the person has not made yet:
+     * no segment is selected and no thumb is drawn until they pick one. A view switch always names its tab.
+     */
+    activeTabId: T | null;
     onSelectTab: (tabId: T) => void;
     /** Wraps each visible tab, whole (a reorder row around a strip tab); the bar keeps its selection and keys. */
     wrapTab?: (tabId: T, tab: React.ReactElement) => React.ReactNode;
+    /** A visible tab's place in the row, for a host that scrolls the bar (reveals the selected tab). */
+    onTabLayout?: (tabId: T, rect: Readonly<{ x: number; width: number }>) => void;
+    /**
+     * A tab's secondary activation (right-click, long-press): the owner opens its menu for that option, anchored to
+     * the tab. Selection stays the press; nothing is reachable only from here.
+     */
+    onTabContextMenu?: (tabId: T, anchor: React.ElementRef<typeof Pressable> | null) => void;
     /** Optional testID prefix – tabs get `${testIDPrefix}:${tab.id}` */
     testIDPrefix?: string;
     /** Compact mode with reduced padding and smaller font */
@@ -139,8 +177,9 @@ export type SegmentedTabBarProps<T extends string = string> = Readonly<{
     presentation?: 'segmented' | 'pills' | 'plain';
     /**
      * Fit the row to its measured width instead of scrolling or squeezing (D44): glyphs drop first,
-     * then the trailing tabs that no longer fit move behind one More menu, which keeps their
-     * selected state. Selection, focus and the chosen tab are unchanged by a resize. A value choice
+     * then the trailing tabs that no longer fit move behind one More menu. The selected tab never
+     * goes there: it keeps a place after the tabs that fit, and an explicit-overflow tab the route
+     * opened joins the row the same way. Selection and focus are unchanged by a resize. A value choice
      * (`role="radiogroup"`) never hides options behind More: one that no longer fits becomes one
      * bordered field select of every option, which always shows the chosen value.
      */
@@ -151,15 +190,26 @@ export type SegmentedTabBarProps<T extends string = string> = Readonly<{
         items?: readonly SegmentedTab<T>[];
         /** The placement owner's resolved full catalog order for the combined More menu. */
         orderedIds?: readonly T[];
-        /** Existing menu footer, for surface actions such as Customize without a fake destination. */
-        footer?: React.ReactNode;
+        /** Keep each admitted chip's count visible and move whole chips to More. */
+        preserveCounts?: boolean;
+        /**
+         * Surface operations under the pages, past a hairline (Customize tabs…): menu rows of their own, never a fake
+         * destination among the tabs.
+         */
+        actions?: readonly SegmentedOverflowAction[];
     }>;
+    /**
+     * Seat the segmented track on the floating glass while true (a bar over atmosphere art); passing false keeps
+     * the same mounted bar on its ordinary track. Omit it for a bar that is never over art.
+     */
+    glassTrack?: boolean;
     /**
      * `'equal'` (default): segments share the row width evenly.
      * `'content'`: each segment hugs its label so short labels never
      * ellipsize (e.g. a "Tokens/Cost" metric toggle).
+     * `'equal-or-label'`: an even share while the widest label fits one, else each segment its label's width.
      */
-    segmentSizing?: 'equal' | 'content';
+    segmentSizing?: 'equal' | 'content' | 'equal-or-label';
     /** Optional active-label style override for specific consumers */
     activeLabelStyle?: StyleProp<TextStyle>;
     /**
@@ -168,6 +218,11 @@ export type SegmentedTabBarProps<T extends string = string> = Readonly<{
      * would not say enough (the Look panel's Horizon and Wallpaper).
      */
     iconPlacement?: 'only' | 'leading';
+    /**
+     * An icon-only bar whose glyphs match the icon buttons beside it (a header's one control size): the glyph slot
+     * takes this size and the segment's padding gives it back, so the track keeps its control height.
+     */
+    iconGlyphPx?: number;
     /**
      * `plain` only. `'none'`: a row with little room shows each tab as its glyph alone (still named
      * for assistive technology and on hover), so a neighbour can keep its own text. Needs a glyph on
@@ -197,6 +252,11 @@ export type SegmentedTabBarProps<T extends string = string> = Readonly<{
      * Selection, keyboard and the thumb's travel are unchanged. Segmented presentation only.
      */
     valueSource?: 'set' | 'inherited';
+    /**
+     * A pointer press leaves focus where it was (a composer's own choice beside its text, whose caret must stay put),
+     * as `HappierPressable`'s `preserveFocusOnPress` does. Keyboard traversal into the bar is unchanged.
+     */
+    preserveFocusOnPress?: boolean;
 }>;
 
 type TabRect = Readonly<{ x: number; width: number }>;
@@ -210,11 +270,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         minWidth: 0,
     },
     tabCaption: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minWidth: 0, maxWidth: '100%' },
+    // No cross-axis self-alignment: in a control row it would pin the bar to the row's top instead of
+    // the row's own alignment (owner 11-11 #03). The track (`innerContent`) is what hugs its segments.
     containerContent: {
         width: 'auto',
         maxWidth: '100%',
         flexGrow: 0,
-        alignSelf: 'flex-start',
     },
     inner: {
         flexDirection: 'row',
@@ -236,6 +297,32 @@ const stylesheet = StyleSheet.create((theme) => ({
         // A fitting bar's container spans the row to measure it; the track itself still hugs its segments.
         alignSelf: 'flex-start',
     },
+    // Laid out (so the row takes its place) but not painted until the tabs are measured and fitted.
+    innerAwaitingFit: { opacity: 0 },
+    /**
+     * A bar with More: the tabs sit in their own row inside the track, so the tablist owns only tabs and
+     * More stands beside it (a tablist may hold nothing but tabs). The row lays its tabs out exactly as
+     * the track would; the thumb moves in with them so it measures in the same frame.
+     */
+    tabRow: {
+        flexDirection: 'row',
+        flexGrow: 1,
+        flexShrink: 1,
+        minWidth: 0,
+        position: 'relative',
+        // The row spans the track's padded height, so the thumb and the press frames keep the track's
+        // vertical geometry while the row starts at the track's content edge horizontally.
+        marginVertical: -SEGMENT_TRACK_PADDING_PX,
+        paddingVertical: SEGMENT_TRACK_PADDING_PX,
+    },
+    tabRowContent: { flexGrow: 0 },
+    tabRowPlain: { gap: HAPPIER_SEGMENTED_METRICS.plain.gapPx, marginVertical: 0, paddingVertical: 0 },
+    tabRowPills: { gap: HAPPIER_SEGMENTED_METRICS.pills.gapPx, flexWrap: 'wrap' },
+    glassTrack: {
+        borderRadius: HAPPIER_SEGMENTED_METRICS.trackRadiusPx.default,
+        width: '100%',
+        minWidth: 0,
+    },
     innerPills: {
         backgroundColor: 'transparent',
         gap: HAPPIER_SEGMENTED_METRICS.pills.gapPx,
@@ -248,9 +335,17 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderWidth: 1,
         borderColor: theme.colors.border.default,
     },
+    // The chosen filter is filled with ink, the one strong mark in the row; the others stay bordered.
     pillActive: {
-        backgroundColor: theme.colors.surface.inset,
-        borderColor: theme.colors.surface.inset,
+        backgroundColor: theme.colors.button.primary.background,
+        borderColor: theme.colors.button.primary.background,
+    },
+    pillLabelActive: {
+        color: theme.colors.button.primary.tint,
+    },
+    pillCountActive: {
+        color: theme.colors.button.primary.tint,
+        opacity: 0.65,
     },
     innerPlain: {
         backgroundColor: 'transparent',
@@ -311,18 +406,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     tabDisabled: {
         opacity: HAPPIER_SEGMENTED_METRICS.disabledOpacity,
     },
-    /**
-     * The PRESS FRAME. Transparent and paint-free: it exists only to be big enough to hit. Its
-     * vertical padding is cancelled by an equal negative margin (applied per render — see the
-     * vertical budget below), so the pointer box reclaims the track's inset while the row still
-     * measures the drawn segment. The frame ends up exactly the size of the track: no overhang.
-     *
-     * This is plain box model rather than `hitSlop` on purpose: react-native-web 0.21 implements
-     * `hitSlop` only in its legacy `Touchable` export — `Pressable` and `View` never read it — and
-     * the desktop app IS the web bundle. A slop-declared target there is a target that does not
-     * exist, which is why an earlier fix reached for a visible `minHeight` instead and made every
-     * segmented control ~15px taller than it should be.
-     */
+    /** The drawn frame keeps its geometry; useHappierHitArea supplies native slop or a web hit frame. */
     tabFrame: {
         // Equal mode: grow/shrink/basis as longhands (NOT the `flex: 1`
         // shorthand). On react-native-web the shorthand emits CSS `flex: 1`
@@ -338,6 +422,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'stretch',
         justifyContent: 'center',
     },
+    /** Each segment its own label's width, sharing whatever the track has left. */
+    tabFrameLabel: {
+        flexBasis: 'auto',
+    },
     tabFrameContent: {
         // Hug the label so a short 6-char label ("Tokens") never ellipsizes
         // (D-R3-3). CRITICAL: use `flexBasis: 'auto'`, never `flex: 0` — RNW
@@ -350,10 +438,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexBasis: 'auto',
     },
     /** The box that actually paints: background, radius, focus ring, and the visible height. */
+    // The hairline is part of the drawn height, so the padding gives it back: the track stays the
+    // control height the metrics name (2 + 6 + 16 + 6 + 2 = 32), level with fields and menus beside
+    // it, as the plugin segmented choice already draws it.
     tabSurface: {
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: 'transparent',
-        paddingVertical: SEGMENT_PADDING_VERTICAL_PX.default,
+        paddingVertical: SEGMENT_PADDING_VERTICAL_PX.default - StyleSheet.hairlineWidth,
         alignItems: 'center',
         justifyContent: 'center',
         borderRadius: HAPPIER_SEGMENTED_METRICS.segmentRadiusPx.default,
@@ -362,18 +453,34 @@ const stylesheet = StyleSheet.create((theme) => ({
     // An icon bar is as tall as a label bar (the lab draws both at 28 in a 32 track): the glyph's own
     // slot plus padding that makes up the label slot's difference.
     tabSurfaceIcon: {
-        paddingVertical: (SEGMENT_LABEL_SLOT_PX.default + SEGMENT_PADDING_VERTICAL_PX.default * 2 - SEGMENTED_TAB_ICON_SIZE_PX) / 2,
+        paddingVertical: (SEGMENT_LABEL_SLOT_PX.default + SEGMENT_PADDING_VERTICAL_PX.default * 2 - SEGMENTED_TAB_ICON_SIZE_PX) / 2 - StyleSheet.hairlineWidth,
     },
     tabSurfaceIconCompact: {
-        paddingVertical: Math.max(0, (SEGMENT_LABEL_SLOT_PX.compact + SEGMENT_PADDING_VERTICAL_PX.compact * 2 - SEGMENTED_TAB_ICON_SIZE_PX) / 2),
+        paddingVertical: Math.max(0, (SEGMENT_LABEL_SLOT_PX.compact + SEGMENT_PADDING_VERTICAL_PX.compact * 2 - SEGMENTED_TAB_ICON_SIZE_PX) / 2 - StyleSheet.hairlineWidth),
     },
     tabSurfaceCompact: {
-        paddingVertical: SEGMENT_PADDING_VERTICAL_PX.compact,
+        paddingVertical: SEGMENT_PADDING_VERTICAL_PX.compact - StyleSheet.hairlineWidth,
         borderRadius: HAPPIER_SEGMENTED_METRICS.segmentRadiusPx.compact,
     },
     tabSurfaceContent: {
         paddingHorizontal: HAPPIER_SEGMENTED_METRICS.segmentPaddingHorizontalPx,
     },
+    tabSurfaceTight: {
+        paddingHorizontal: HAPPIER_SEGMENTED_METRICS.segmentPaddingTightPx,
+    },
+    // A summarized segment reads as two lines from its leading edge: the name, then its value (lab v12 `.hts`).
+    tabSurfaceSummary: {
+        alignItems: 'stretch',
+        paddingTop: theme.space.s6,
+        paddingBottom: theme.space.s8,
+        paddingHorizontal: theme.space.s10,
+    },
+    summaryCaption: { alignItems: 'flex-start', gap: theme.space.s2, minWidth: 0 },
+    summaryIcon: { alignItems: 'center', justifyContent: 'center' },
+    summaryName: { flexShrink: 1, color: theme.colors.text.secondary },
+    summaryNameActive: { color: theme.colors.text.primary },
+    summaryValue: { maxWidth: '100%', color: theme.colors.text.primary },
+    summaryQualifier: { maxWidth: '100%', color: theme.colors.text.tertiary },
     // A content-sized glyph segment hugs its glyph (lab `clviews`' Projects/Recent pair): two thirds of a
     // label's padding, so the pair sits beside a column title without crowding it.
     tabSurfaceIconContent: {
@@ -421,7 +528,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexShrink: 1,
         fontSize: HAPPIER_SEGMENTED_METRICS.labelFontSizePx.default,
         lineHeight: SEGMENT_LABEL_SLOT_PX.default,
-        color: theme.colors.text.secondary,
+        color: tabBarLabelPaint(theme, false).color,
     },
     tabLabelCompact: {
         fontSize: HAPPIER_SEGMENTED_METRICS.labelFontSizePx.compact,
@@ -432,6 +539,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         lineHeight: HAPPIER_FIELD_BOX_METRICS.lineHeightPx,
         color: theme.colors.text.primary,
     },
+    tabCountDanger: {
+        color: theme.colors.state.danger.textForeground,
+    },
+    tabCountWarning: {
+        color: theme.colors.state.warning.textForeground,
+    },
     tabCount: {
         color: theme.colors.text.tertiary,
         // Regular even inside the chosen (semibold) label: the face, not a numeric weight.
@@ -439,10 +552,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         fontVariant: ['tabular-nums'],
     },
     tabLabelInherited: {
-        color: theme.colors.text.secondary,
+        color: tabBarLabelPaint(theme, false).color,
     },
     tabLabelActive: {
-        color: theme.colors.text.primary,
+        color: tabBarLabelPaint(theme, true).color,
         // The semibold face itself; a numeric weight over the regular face would synthesize bold.
         ...Typography.default(HAPPIER_SEGMENTED_METRICS.labelActiveEmphasis),
     },
@@ -457,15 +570,24 @@ function SlidingThumb(props: Readonly<{
     rect: TabRect;
     /** The chosen segment. The thumb travels only when the choice changes; layout settling snaps. */
     tabId: string;
+    themeSurface: Extract<SurfaceAddress, { surface: 'tab-bar' }>;
     compact: boolean;
     plain?: boolean;
     /** An inherited value: the thumb is an outline, no fill and no lift. */
     outlined?: boolean;
+    /** On a glass track the chosen segment is a step of ink over the glass, never a solid island. */
+    glass?: boolean;
     testID?: string;
 }>) {
+    const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
+    const overrideBackgroundColor = surfaceOverridesEnabled
+        ? resolveHappierThemeSurfaceStyle(theme, props.themeSurface, Platform.OS)?.backgroundColor
+        : undefined;
+    const gradient = props.plain || props.outlined || props.glass ? null
+        : happierMaterialGradient(theme.colors.segmentedControl.activeGradient, color => paintColor(color, undefined, 'solidControl'));
     const motion = useMotionPreferences();
     const reduced = motion.level === 'minimal';
     const thumbX = useSharedValue(props.rect.x);
@@ -498,11 +620,14 @@ function SlidingThumb(props: Readonly<{
         <Animated.View
             testID={props.testID}
             pointerEvents="none"
-            style={[styles.thumb, props.compact ? styles.thumbCompact : null, props.plain ? styles.plainThumb : null, props.outlined ? styles.thumbOutlined : { backgroundColor: paintColor(props.plain ? theme.colors.surface.selected : theme.colors.segmentedControl.activeBackground, undefined, props.plain ? undefined : 'solidControl') }, animatedStyle]}
+            style={[styles.thumb, props.compact ? styles.thumbCompact : null, props.plain ? styles.plainThumb : null, props.outlined ? styles.thumbOutlined : props.glass ? { backgroundColor: theme.colors.surface.selectedFocused } : { backgroundColor: paintColor(props.plain ? theme.colors.surface.selected : theme.colors.segmentedControl.activeBackground, undefined, props.plain ? undefined : 'solidControl') }, animatedStyle,
+                Platform.OS === 'web' ? combinedWebGradientStyle(gradient, null, true) : null,
+                overrideBackgroundColor === undefined ? null : { backgroundColor: 'transparent' }]}
         >
-            {props.plain || props.outlined ? null : <GradientSurface
+            {Platform.OS === 'web' || props.plain || props.outlined || props.glass ? null : <GradientSurface
+                themeSurface={props.themeSurface}
                 fallbackColor={paintColor(theme.colors.segmentedControl.activeBackground, undefined, 'solidControl')}
-                gradient={happierMaterialGradient(theme.colors.segmentedControl.activeGradient, color => paintColor(color, undefined, 'solidControl'))}
+                gradient={gradient}
                 borderRadius={HAPPIER_SEGMENTED_METRICS.segmentRadiusPx[props.compact ? 'compact' : 'default']}
                 style={StyleSheet.absoluteFillObject}
             />}
@@ -512,17 +637,17 @@ function SlidingThumb(props: Readonly<{
 
 /**
  * One segment's press target. The segment keeps its designed height under every pointer; the shared
- * hit-area owner reaches the finger target (or the WCAG pointer floor) past it, through the track
- * padding it owns and never sideways over a flush sibling.
+ * hit-area owner reaches the finger target vertically without reaching sideways over a flush sibling.
  */
 const SegmentedTabPressable = React.forwardRef<React.ElementRef<typeof Pressable>, PressableProps & Readonly<{
     style: StyleProp<ViewStyle>;
+    preserveFocusOnPress?: boolean;
 }>>(function SegmentedTabPressable(props, ref) {
-    const { style, children, onLayout, ...rest } = props;
+    const { style, children, onLayout, preserveFocusOnPress, ...rest } = props;
     const hitArea = useHappierHitArea({
         restingStyle: () => style,
-        hitTarget: HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE,
-        hitReach: { left: 0, right: 0, top: SEGMENT_TRACK_PADDING_PX, bottom: SEGMENT_TRACK_PADDING_PX },
+        hitTarget: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE,
+        hitReach: { left: 0, right: 0 },
     });
     const measure = hitArea.onLayout;
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -530,20 +655,39 @@ const SegmentedTabPressable = React.forwardRef<React.ElementRef<typeof Pressable
         onLayout?.(event);
     }, [measure, onLayout]);
     return (
-        <Pressable ref={ref} {...rest} hitSlop={hitArea.hitSlop} onLayout={measure || onLayout ? handleLayout : undefined} style={style}>
+        <Pressable ref={ref} {...rest} hitSlop={hitArea.hitSlop} onLayout={measure || onLayout ? handleLayout : undefined} style={style}
+            {...(Platform.OS === 'web' && preserveFocusOnPress ? { onPointerDown: (event: Readonly<{ preventDefault(): void }>) => event.preventDefault() } as object : {})}>
             {hitArea.frame}
             {children as React.ReactNode}
         </Pressable>
     );
 });
 
-function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) {
+function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps<T>) {
+    // A view switch shows the pressed segment before its owner builds the chosen view (`useHappierTabSelection`); every
+    // press path below (segment, arrow keys, More) goes through the same `select`. A value choice builds no view: its
+    // owner takes the value at once, as a field does.
+    const [pressedTabId, selectPressed] = useHappierTabSelection(controlled.activeTabId, controlled.onSelectTab);
+    const viewSwitch = controlled.role !== 'radiogroup';
+    const props = viewSwitch ? { ...controlled, activeTabId: pressedTabId, onSelectTab: selectPressed } : controlled;
+    const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
     const pills = props.presentation === 'pills';
     const plain = props.presentation === 'plain';
+    // A glass track (the project header over art) keeps the glass under its chosen segment (owner 11-11 #11).
+    const glassThumb = props.glassTrack === true && !pills && !plain;
     const compact = pills || plain ? false : props.compact;
+    const iconGlyphPx = props.iconGlyphPx;
+    const iconGlyphStyles = React.useMemo(() => {
+        if (iconGlyphPx === undefined) return null;
+        const step = compact ? 'compact' : 'default';
+        return {
+            surface: { paddingVertical: Math.max(0, (SEGMENT_LABEL_SLOT_PX[step] + SEGMENT_PADDING_VERTICAL_PX[step] * 2 - iconGlyphPx) / 2 - StyleSheet.hairlineWidth) },
+            icon: { height: iconGlyphPx },
+        };
+    }, [compact, iconGlyphPx]);
     const disabled = props.disabled === true;
     // Every segmented bar slides one shared thumb to the choice (ui-craft: the indicator follows the
     // choice rather than cross-fading between separate highlights); pills have no track to slide in.
@@ -551,45 +695,86 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
     const valueChoice = props.role === 'radiogroup';
     const inherited = props.valueSource === 'inherited' && !pills && !plain;
     const contentSized = pills || plain || props.segmentSizing === 'content';
+    // Equal segments (a view switch or a value choice) share the row evenly and draw the tight padding.
+    const equalRow = !contentSized;
     // Icons replace labels only when the whole bar is iconic; a half-iconic row reads as broken.
     // Page tabs keep both: the glyph leads its label.
-    const iconOnly = !plain && props.iconPlacement !== 'leading' && props.tabs.length > 0 && props.tabs.every((tab) => tab.icon != null);
+    // A bar of summaries keeps each name beside its glyph, above the value it summarizes.
+    const summarized = !plain && !pills && props.tabs.some((tab) => tab.summary !== undefined);
+    const iconOnly = !plain && !summarized && props.iconPlacement !== 'leading' && props.tabs.length > 0 && props.tabs.every((tab) => tab.icon != null);
     const overflow = props.overflow;
     const hasOverflow = overflow !== undefined;
-    const reserveMore = (overflow?.items?.length ?? 0) > 0;
+    const preserveCounts = overflow?.preserveCounts;
     const overflowItems = overflow?.items;
     const overflowOrderedIds = overflow?.orderedIds;
+    // The selected tab is never parked behind More: an explicit-overflow tab the route opened joins the
+    // row after the others, and the fit keeps the selected tab's place (`keep`). A value choice needs
+    // neither: it becomes one field select that shows its value.
+    const promoted = React.useMemo(() => valueChoice || props.tabs.some((tab) => isHappierTabSelected(props.activeTabId, tab.id)) ? null
+        : overflowItems?.find((tab) => isHappierTabSelected(props.activeTabId, tab.id)) ?? null, [overflowItems, props.activeTabId, props.tabs, valueChoice]);
+    const rowTabs = React.useMemo(() => (promoted ? [...props.tabs, promoted] : props.tabs), [promoted, props.tabs]);
+    const keep = valueChoice ? -1 : rowTabs.findIndex((tab) => isHappierTabSelected(props.activeTabId, tab.id));
+    const hasOverflowActions = (overflow?.actions?.length ?? 0) > 0;
+    const reserveMore = hasOverflowActions || overflowItems?.some((tab) => tab !== promoted) === true;
     const [rowWidth, setRowWidth] = React.useState<number | null>(null);
     const [measured, setMeasured] = React.useState<Readonly<Record<string, number>>>({});
     const recordMeasure = React.useCallback((key: string, event: LayoutChangeEvent) => {
         const width = event.nativeEvent.layout.width;
         setMeasured((current) => (current[key] === width ? current : { ...current, [key]: width }));
     }, []);
-    const fit = React.useMemo(() => {
-        if (!hasOverflow) return { icons: true, counts: true, visibleCount: props.tabs.length };
-        const complete = props.tabs.every((tab) => measured[`i:${tab.id}`] !== undefined && measured[`l:${tab.id}`] !== undefined
+    // A scale of short steps (Codex's six effort tiers) stays one row while its labels fit, even when
+    // the widest would not fit an equal share: each segment then takes its own label's width.
+    const availableForSegments = rowWidth === null ? null : rowWidth - (plain ? 0 : SEGMENT_TRACK_PADDING_PX * 2);
+    const labelWidths = rowTabs.map((tab) => measured[`l:${tab.id}`]);
+    const labelSized = props.segmentSizing === 'equal-or-label' && availableForSegments !== null
+        && labelWidths.every((width) => width !== undefined)
+        && Math.max(...(labelWidths as number[])) * labelWidths.length > availableForSegments;
+    const resolvedFit = React.useMemo(() => {
+        if (!hasOverflow) return null;
+        const complete = rowTabs.every((tab) => measured[`i:${tab.id}`] !== undefined && measured[`l:${tab.id}`] !== undefined
             && (!tab.count || measured[`b:${tab.id}`] !== undefined))
             && measured.more !== undefined;
+        if (!complete || rowWidth === null) return null;
+        // An equal-width row gives every segment the same share, so it fits only while its widest segment does: summing
+        // natural widths kept a count that then cut the selected name ("Needs you 15…").
+        const segmentWidths = (widths: readonly number[]) => equalRow && !labelSized ? widths.map(() => Math.max(...widths)) : widths;
         return resolveSegmentedTabFit({
             // The track's own padding is not room for segments: counting it let a row that "fit" squeeze
             // every label ("Overvi…") instead of dropping the glyphs first.
-            available: complete && rowWidth !== null ? rowWidth - (plain ? 0 : SEGMENT_TRACK_PADDING_PX * 2) : null,
-            withIcons: props.tabs.map((tab) => measured[`i:${tab.id}`] ?? 0),
-            labelsOnly: props.tabs.map((tab) => measured[`l:${tab.id}`] ?? 0),
-            labelsWithoutCounts: props.tabs.map((tab) => measured[`b:${tab.id}`] ?? measured[`l:${tab.id}`] ?? 0),
+            available: availableForSegments ?? rowWidth,
+            withIcons: segmentWidths(rowTabs.map((tab) => measured[`i:${tab.id}`] ?? 0)),
+            labelsOnly: segmentWidths(rowTabs.map((tab) => measured[`l:${tab.id}`] ?? 0)),
+            // A needs-you count is part of its name (it is why the person opens that tab); only quiet counts give way.
+            labelsWithoutCounts: segmentWidths(rowTabs.map((tab) => (tab.countTone ? undefined : measured[`b:${tab.id}`]) ?? measured[`l:${tab.id}`] ?? 0)),
             gap: plain ? HAPPIER_SEGMENTED_METRICS.plain.gapPx : 0,
             more: measured.more ?? 0,
             reserveMore,
+            preserveCounts,
+            keep: keep >= 0 ? keep : null,
         });
-    }, [hasOverflow, measured, plain, props.tabs, reserveMore, rowWidth]);
+    }, [availableForSegments, equalRow, hasOverflow, keep, labelSized, measured, plain, preserveCounts, reserveMore, rowTabs, rowWidth]);
+    // A tab set that changes (a count arriving) is measured again; until then the last resolved fit stands,
+    // never a row that paints every tab squeezed. Before the first fit the row is laid out but not painted.
+    const lastFit = React.useRef<SegmentedTabFit | null>(null);
+    if (resolvedFit) lastFit.current = resolvedFit;
+    const settledFit = resolvedFit ?? lastFit.current;
+    const awaitingFit = hasOverflow && settledFit === null;
+    const fit: SegmentedTabFit = hasOverflow && settledFit ? settledFit : { icons: true, counts: true, visibleCount: rowTabs.length };
     const showIcons = plain && fit.icons;
     const glyphOnly = plain && resolveHappierTabGlyphOnly({ labels: props.labels, tabs: props.tabs });
-    const visibleTabs = React.useMemo(() => (hasOverflow ? props.tabs.slice(0, fit.visibleCount) : props.tabs), [fit.visibleCount, hasOverflow, props.tabs]);
+    // The selected tab past the fitting tabs is drawn after them, even on a last fit still standing while a
+    // changed tab set is measured.
+    const keptPastFit = hasOverflow && keep >= fit.visibleCount;
+    const visibleTabs = React.useMemo(() => {
+        if (!hasOverflow) return props.tabs;
+        const lead = rowTabs.slice(0, fit.visibleCount);
+        return keptPastFit ? [...lead, rowTabs[keep]!] : lead;
+    }, [fit.visibleCount, hasOverflow, keep, keptPastFit, props.tabs, rowTabs]);
     const hiddenTabs = React.useMemo(() => {
         if (!hasOverflow) return [];
-        const suffix = props.tabs.slice(fit.visibleCount);
-        if (!overflowItems?.length && !overflowOrderedIds) return suffix;
         const visibleIds = new Set(visibleTabs.map(tab => tab.id));
+        const suffix = rowTabs.filter(tab => !visibleIds.has(tab.id));
+        if (!overflowItems?.length && !overflowOrderedIds) return suffix;
         const byId = new Map(suffix.map(tab => [tab.id, tab]));
         for (const tab of overflowItems ?? []) {
             if (!visibleIds.has(tab.id) && !byId.has(tab.id)) byId.set(tab.id, tab);
@@ -603,8 +788,7 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
             }
         }
         return [...ordered, ...byId.values()];
-    }, [fit.visibleCount, hasOverflow, overflowItems, overflowOrderedIds, props.tabs, visibleTabs]);
-    const activeHidden = hiddenTabs.some((tab) => isHappierTabSelected(props.activeTabId, tab.id));
+    }, [hasOverflow, overflowItems, overflowOrderedIds, rowTabs, visibleTabs]);
     // A value choice must always show its value, so it never parks options behind More.
     const asSelect = valueChoice && overflow != null && hiddenTabs.length > 0;
     // The segment is drawn at its design height under every pointer; its hit area (the shared owner's) reaches
@@ -617,6 +801,12 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
     // RN Web's Pressable hands `focused` to its own style callback only, and the ring belongs on the
     // drawn surface — around the frame it would outline a box the user cannot see.
     const [focusedTabId, setFocusedTabId] = React.useState<T | null>(null);
+    const surfaceStateFor = (tab: SegmentedTab<T> | undefined) => {
+        const active = tab !== undefined && isHappierTabSelected(props.activeTabId, tab.id);
+        return resolveThemeSurfaceState('tab-bar', {
+            disabled: disabled || tab?.disabled === true, selected: active,
+        });
+    };
     const [tabRects, setTabRects] = React.useState<Readonly<Record<string, TabRect>>>({});
     const tabRefs = React.useRef(new Map<T, React.ElementRef<typeof Pressable> | null>());
 
@@ -629,7 +819,7 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
         });
     }, []);
 
-    const activeRect = (activeHidden ? tabRects[OVERFLOW_KEY] : tabRects[props.activeTabId]) ?? null;
+    const activeRect = props.activeTabId === null ? null : tabRects[props.activeTabId] ?? null;
     // Roving tabindex: the active segment takes focus; when the value names no enabled segment (a
     // custom value, or a choice that cannot apply now) the first enabled one does, so the group
     // never drops out of the tab order.
@@ -659,10 +849,6 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
 
     return (
         <View
-            // React Native Web starts observing a View's layout only when it mounts with a handler, so a
-            // bar that starts fitting itself later (the Inbox list narrowing beside an open item) would
-            // never learn its width. Switching modes remounts the row, which then measures.
-            key={overflow ? 'fit' : 'flow'}
             style={[styles.container, contentSized && !overflow ? styles.containerContent : null]}
             onLayout={overflow ? (event) => {
                 const width = event.nativeEvent.layout.width;
@@ -676,21 +862,21 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
                 // otherwise let the whole pane scroll sideways).
                 <View style={styles.measureClip} pointerEvents="none" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                 <View style={styles.measureLayer}>
-                    {props.tabs.map((tab) => {
+                    {rowTabs.map((tab) => {
                         // The selected tab draws its label in the active weight, which is wider: measured
                         // regular, the row that "fits" would cut the selected name short ("Overvi…").
                         const active = isHappierTabSelected(props.activeTabId, tab.id);
                         return (
                             <React.Fragment key={tab.id}>
                                 <View onLayout={(event) => recordMeasure(`i:${tab.id}`, event)}>
-                                    <PlainTabCaption tab={tab} icon active={active} measuring segmented={!plain} />
+                                    <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon active={active} measuring segmented={!plain} compact={compact} tight={equalRow} />
                                 </View>
                                 <View onLayout={(event) => recordMeasure(`l:${tab.id}`, event)}>
-                                    <PlainTabCaption tab={tab} icon={false} active={active} measuring segmented={!plain} />
+                                    <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={false} active={active} measuring segmented={!plain} compact={compact} tight={equalRow} />
                                 </View>
                                 {tab.count ? (
                                     <View onLayout={(event) => recordMeasure(`b:${tab.id}`, event)}>
-                                        <PlainTabCaption tab={tab} icon={false} count={false} active={active} measuring segmented={!plain} />
+                                        <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={false} count={false} active={active} measuring segmented={!plain} compact={compact} tight={equalRow} />
                                     </View>
                                 ) : null}
                             </React.Fragment>
@@ -712,7 +898,9 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
                     testID={props.testIDPrefix ? `${props.testIDPrefix}:select` : undefined}
                 />
             ) : (
+            <SegmentedTrackGlass glass={props.glassTrack} contentSized={contentSized} compact={compact === true}>
             <View
+                {...{ dataSet: themeSurfaceDataSet('tab-bar', 'root', 'default') }}
                 style={[
                     styles.inner,
                     compact ? styles.innerCompact : null,
@@ -721,10 +909,20 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
                     plain ? styles.innerPlain : null,
                     !pills && !plain ? { backgroundColor: paintColor(theme.colors.segmentedControl.trackBackground) } : null,
                     disabled ? styles.innerDisabled : null,
+                    awaitingFit ? styles.innerAwaitingFit : null,
+                    themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'root' } : undefined),
                 ]}
-                accessibilityRole={valueChoice ? 'radiogroup' : 'tablist'}
-                accessibilityLabel={props.accessibilityLabel}
             >
+                <SegmentedTabRow
+                    role={valueChoice ? 'radiogroup' : 'tablist'}
+                    accessibilityLabel={props.accessibilityLabel}
+                    style={[
+                        styles.tabRow,
+                        contentSized ? styles.tabRowContent : null,
+                        plain ? styles.tabRowPlain : null,
+                        pills ? styles.tabRowPills : null,
+                    ]}
+                >
                 {slidingThumb && activeRect ? (
                     <SlidingThumb
                         rect={activeRect}
@@ -732,42 +930,63 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
                         compact={compact === true}
                         plain={plain}
                         outlined={inherited}
+                        glass={glassThumb}
+                        themeSurface={{ surface: 'tab-bar', part: 'tab', state: surfaceStateFor(visibleTabs.find(tab => isHappierTabSelected(props.activeTabId, tab.id))) }}
                         testID={props.testIDPrefix ? `${props.testIDPrefix}:thumb` : undefined}
                     />
                 ) : null}
                 {visibleTabs.map((tab, tabIndex) => {
                     const active = isHappierTabSelected(props.activeTabId, tab.id);
                     const tabDisabled = disabled || tab.disabled === true;
+                    const surfaceState = surfaceStateFor(tab);
+                    const activeGradient = active && !pills && !plain && !inherited && !glassThumb
+                        ? happierMaterialGradient(theme.colors.segmentedControl.activeGradient, color => paintColor(color, undefined, 'solidControl')) : null;
                     // Until the chosen segment is measured it paints itself, so the selection is visible on
                     // the first frame; the thumb then mounts at that rect and takes the surface over.
                     const showOwnActiveSurface = active && (!slidingThumb || activeRect === null);
-                    const baseName = [tab.label, tab.count, tab.badge].filter(Boolean).join(' ');
+                    const baseName = [tab.label, tab.summary?.value, tab.summary?.qualifier, tab.count, tab.shortcut, tab.badge].filter(Boolean).join(' ');
                     const tabName = active && inherited ? `${baseName}, ${t('capabilities.detail.inheritedValue')}` : baseName;
                     const unavailableReason = tab.disabled === true ? tab.unavailableReason : undefined;
                     const webKeyDownProps = Platform.OS === 'web'
                         ? ({ onKeyDown: (event: any) => handleTabKeyDown(tabIndex, event) } as Record<string, unknown>)
                         : {};
+                    // A kept tab moves when the tabs before it change; on web a View reports layout only when its
+                    // own size changes, so it remounts at each new place and the thumb follows it there.
+                    const tabKey = keptPastFit && tabIndex === visibleTabs.length - 1 ? `${tab.id}@${fit.visibleCount}` : tab.id;
                     const tabNode = (
                         <SegmentedTabPressable
-                            key={tab.id}
+                            key={tabKey}
                             ref={(node) => {
                                 if (node) tabRefs.current.set(tab.id, node);
                                 else tabRefs.current.delete(tab.id);
                             }}
                             testID={tab.testID ?? (props.testIDPrefix ? `${props.testIDPrefix}:${tab.id}` : undefined)}
+                            preserveFocusOnPress={props.preserveFocusOnPress}
                             disabled={tabDisabled}
                             onPress={() => {
                                 if (tabDisabled) return;
                                 props.onSelectTab(tab.id);
                             }}
+                            {...(props.onTabContextMenu && !tabDisabled ? {
+                                onLongPress: () => props.onTabContextMenu?.(tab.id, tabRefs.current.get(tab.id) ?? null),
+                                // React Native Web forwards the DOM event; the browser's own menu yields to the owner's.
+                                onContextMenu: (event: Readonly<{ preventDefault?: () => void }>) => {
+                                    event.preventDefault?.();
+                                    props.onTabContextMenu?.(tab.id, tabRefs.current.get(tab.id) ?? null);
+                                },
+                            } as object : {})}
                             // The ring is for keyboard focus only; a click on a segment focuses it too.
                             onFocus={(event) => setFocusedTabId(isHappierFocusVisible(event?.target) ? tab.id : null)}
                             onBlur={() => setFocusedTabId((current) => (current === tab.id ? null : current))}
                             {...webKeyDownProps}
-                            onLayout={slidingThumb && !props.wrapTab ? (event) => handleTabLayout(tab.id, event) : undefined}
+                            onLayout={(slidingThumb || props.onTabLayout) && !props.wrapTab ? (event) => {
+                                if (slidingThumb) handleTabLayout(tab.id, event);
+                                props.onTabLayout?.(tab.id, event.nativeEvent.layout);
+                            } : undefined}
                             style={[
                                 styles.tabFrame,
                                 contentSized ? styles.tabFrameContent : null,
+                                labelSized ? styles.tabFrameLabel : null,
                                 HAPPIER_FOCUS_RING_DELEGATED_STYLE,
                             ]}
                             {...(iconOnly || glyphOnly ? ({ title: tab.label } as object) : !fit.counts && tab.count ? ({ title: baseName } as object) : {})}
@@ -781,39 +1000,70 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
                             tabIndex={Platform.OS === 'web' ? (disabled || tabIndex !== focusableIndex ? -1 : 0) : undefined}
                         >
                             <View
+                                {...{ dataSet: themeSurfaceDataSet('tab-bar', 'tab', surfaceState) }}
                                 style={[
                                     styles.tabSurface,
                                     compact ? styles.tabSurfaceCompact : null,
                                     iconOnly ? (compact ? styles.tabSurfaceIconCompact : styles.tabSurfaceIcon) : null,
+                                    iconOnly ? iconGlyphStyles?.surface ?? null : null,
                                     contentSized ? (iconOnly ? styles.tabSurfaceIconContent : styles.tabSurfaceContent) : null,
+                                    // A segment that shares the row (equal or label-sized) keeps the tight padding the shared
+                                    // segmented choice draws when it stretches, so a cut-short name never meets its neighbour.
+                                    labelSized || (!contentSized && !iconOnly) ? styles.tabSurfaceTight : null,
+                                    summarized ? styles.tabSurfaceSummary : null,
                                     showOwnActiveSurface && !pills && !plain ? (inherited ? styles.thumbOutlined : styles.tabActive) : null,
                                     plain ? styles.plainSurface : null,
                                     plain && showOwnActiveSurface ? styles.plainActive : null,
                                     pills ? styles.pillSurface : null,
                                     pills && active ? styles.pillActive : null,
-                                    showOwnActiveSurface && !inherited ? { backgroundColor: paintColor(pills ? theme.colors.surface.inset : plain ? theme.colors.surface.selected : theme.colors.segmentedControl.activeBackground, undefined, pills || plain ? undefined : 'solidControl') } : null,
+                                    showOwnActiveSurface && !inherited ? { backgroundColor: glassThumb ? theme.colors.surface.selectedFocused : paintColor(pills ? theme.colors.button.primary.background : plain ? theme.colors.surface.selected : theme.colors.segmentedControl.activeBackground, undefined, pills || plain ? undefined : 'solidControl') } : null,
                                     happierFocusRingStyle({ visible: !tabDisabled && focusedTabId === tab.id, color: theme.colors.border.focus }),
                                     !disabled && tab.disabled === true ? styles.tabDisabled : null,
+                                    Platform.OS === 'web' && showOwnActiveSurface ? combinedWebGradientStyle(activeGradient, null, true) : null,
+                                    themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'tab', state: surfaceState } : undefined),
                                 ]}
                             >
-                                {showOwnActiveSurface && !pills && !plain && !inherited ? (
+                                {Platform.OS !== 'web' && showOwnActiveSurface && !pills && !plain && !inherited && !glassThumb ? (
                                     <GradientSurface
+                                        themeSurface={{ surface: 'tab-bar', part: 'tab', state: surfaceState }}
                                         fallbackColor={paintColor(theme.colors.segmentedControl.activeBackground, undefined, 'solidControl')}
-                                        gradient={happierMaterialGradient(theme.colors.segmentedControl.activeGradient, color => paintColor(color, undefined, 'solidControl'))}
+                                        gradient={activeGradient}
                                         borderRadius={HAPPIER_SEGMENTED_METRICS.segmentRadiusPx[compact ? 'compact' : 'default']}
                                         style={StyleSheet.absoluteFillObject}
                                     />
                                 ) : null}
                                 {plain ? (
-                                    <PlainTabCaption tab={tab} icon={showIcons} count={fit.counts} active={active} label={!glyphOnly} />
+                                    <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={showIcons} count={fit.counts || tab.countTone !== undefined} active={active} label={!glyphOnly} />
+                                ) : summarized ? (
+                                    <View style={styles.summaryCaption}>
+                                        <View style={styles.tabCaption}>
+                                            {tab.icon ? <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
+                                                style={styles.summaryIcon}>{tab.icon}</View> : null}
+                                            <Text variant="meta" numberOfLines={1}
+                                                style={[styles.summaryName, active ? styles.summaryNameActive : null]}>{tab.label}</Text>
+                                        </View>
+                                        {tab.summary ? (
+                                            // Real values ("This device's speech") outgrow a third of the row, on phones most of all:
+                                            // the value keeps two lines and the qualifier sits under it, so neither ellipsizes the other.
+                                            <SummaryValueText value={tab.summary.value} style={styles.summaryValue} />
+                                        ) : null}
+                                        {tab.summary?.qualifier ? (
+                                            <Text variant="micro" numberOfLines={1} ellipsizeMode="tail" style={styles.summaryQualifier}>
+                                                {tab.summary.qualifier}
+                                            </Text>
+                                        ) : null}
+                                    </View>
                                 ) : iconOnly ? (
-                                    <View style={styles.tabIcon}>{tab.icon}</View>
+                                    <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
+                                        style={[styles.tabIcon, iconGlyphStyles?.icon ?? null, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>{tab.icon}</View>
                                 ) : (
                                     <View style={styles.tabCaption}>
                                     {/* A mark that identifies one option (a dashboard's owner) leads its label. */}
                                     {/* In a bar that fits itself, glyphs drop first when the names don't fit with them. */}
-                                    {tab.icon && (!overflow || fit.icons) ? <View style={styles.tabIcon}>{tab.icon}</View> : null}
+                                    {tab.icon && (!overflow || fit.icons) ? <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
+                                        style={[styles.tabIcon, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>{tab.icon}</View> : null}
                                     <Text
+                                        {...{ dataSet: themeSurfaceDataSet('tab-bar', 'label', surfaceState) }}
                                         // Value choices keep their full names visible when the row
                                         // stacks into a narrow slot; view tabs remain single-line.
                                         numberOfLines={valueChoice ? undefined : 1}
@@ -824,13 +1074,16 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
                                             props.labelSize === 'field' ? styles.tabLabelField : null,
                                             pills ? styles.pillLabel : null,
                                             active ? styles.tabLabelActive : null,
+                                            pills && active ? styles.pillLabelActive : null,
                                             active && inherited ? styles.tabLabelInherited : null,
                                             active ? props.activeLabelStyle : null,
+                                            themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'label', state: surfaceState } : undefined),
                                         ]}
                                     >
                                         {tab.label}
-                                        {tab.count && fit.counts ? <Text style={styles.tabCount}>{` ${tab.count}`}</Text> : null}
+                                        {tab.count && (fit.counts || tab.countTone !== undefined) ? <TabCount tab={tab} onInk={pills && active} /> : null}
                                     </Text>
+                                    {tab.shortcut ? <KeyCombinationHint label={tab.shortcut} /> : null}
                                     {tab.badge ? <StatusPill variant="info" hideDot label={tab.badge} /> : null}
                                     </View>
                                 )}
@@ -839,34 +1092,71 @@ function SegmentedTabBarInner<T extends string>(props: SegmentedTabBarProps<T>) 
                     );
                     // A wrapped tab is measured at its wrapper, the item that sits in the row, so the thumb lands on it.
                     return props.wrapTab ? (
-                        <View key={tab.id} onLayout={slidingThumb ? (event) => handleTabLayout(tab.id, event) : undefined}>
+                        <View key={tabKey} onLayout={slidingThumb || props.onTabLayout ? (event) => {
+                            if (slidingThumb) handleTabLayout(tab.id, event);
+                            props.onTabLayout?.(tab.id, event.nativeEvent.layout);
+                        } : undefined}>
                             {props.wrapTab(tab.id, tabNode)}
                         </View>
                     ) : tabNode;
                 })}
-                {overflow && hiddenTabs.length > 0 ? (
+                </SegmentedTabRow>
+                {overflow && (hiddenTabs.length > 0 || hasOverflowActions) ? (
                     <SegmentedTabOverflowMore
                         label={overflow.label}
                         testID={overflow.testID ?? (props.testIDPrefix ? `${props.testIDPrefix}:more` : undefined)}
                         tabs={hiddenTabs}
-                        activeTabId={props.activeTabId}
-                        active={activeHidden}
                         disabled={disabled}
-                        footer={overflow.footer}
+                        actions={overflow.actions}
                         onSelectTab={props.onSelectTab}
-                        onLayout={(event) => handleTabLayout(OVERFLOW_KEY, event)}
                     />
                 ) : null}
             </View>
+            </SegmentedTrackGlass>
             )}
         </View>
     );
 }
 
-/** A value choice too wide for its row: the page's bordered field select over the same options. */
-function SegmentedValueSelect<T extends string>(props: Readonly<{
+/**
+ * The tabs keep one semantic row whether or not fit measurement is enabled. More stands beside it,
+ * so enabling overflow never replaces the mounted tabs or puts the menu inside their tablist.
+ */
+function SegmentedTabRow(props: Readonly<{
+    role: 'tablist' | 'radiogroup';
+    accessibilityLabel?: string;
+    style: React.ComponentProps<typeof View>['style'];
+    children: React.ReactNode;
+}>) {
+    return (
+        <View style={props.style} accessibilityRole={props.role} accessibilityLabel={props.accessibilityLabel}>
+            {props.children}
+        </View>
+    );
+}
+
+/**
+ * A bar over atmosphere art seats its track on the floating glass, the Look chip's material (lab `at-chip`), so its
+ * labels read through blur rather than over the art. Only a bar that asks for it is wrapped, and its wrapper stays
+ * mounted with no coat while the art is away, so the tabs never remount when the art arrives.
+ */
+function SegmentedTrackGlass(props: Readonly<{ glass: boolean | undefined; contentSized: boolean; compact: boolean; children: React.ReactNode }>) {
+    if (props.glass === undefined) return <>{props.children}</>;
+    return (
+        <GlassSurface surfaceGroup="floating" noCoat={!props.glass}
+            style={[stylesheet.glassTrack, props.compact ? stylesheet.innerCompact : null, props.contentSized ? stylesheet.innerContent : null]}>
+            {props.children}
+        </GlassSurface>
+    );
+}
+
+/**
+ * A value choice too wide for its row, or with more choices than one segmented control holds
+ * (`resolveHappierChoiceControl`): the page's bordered field select over the same options.
+ */
+export function SegmentedValueSelect<T extends string>(props: Readonly<{
     tabs: ReadonlyArray<SegmentedTab<T>>;
-    activeTabId: T;
+    activeTabId: T | null;
     onSelectTab: (tabId: T) => void;
     disabled: boolean;
     accessibilityLabel?: string;
@@ -894,6 +1184,10 @@ function SegmentedValueSelect<T extends string>(props: Readonly<{
             selectedId={activeTab?.id ?? null}
             onSelect={(id) => { setOpen(false); props.onSelectTab(id as T); }}
             placement="bottom"
+            // A value select also sits inside floating surfaces (the engine popover's selected model card): a
+            // screen-local host paints its menu under that surface, so it opens at body level, which still
+            // stacks above a dialog it was opened from.
+            popoverPortalWebTarget="body"
             trigger={({ toggle }) => (
                 <Pressable
                     testID={props.testID}
@@ -927,9 +1221,22 @@ function SegmentedValueSelect<T extends string>(props: Readonly<{
 const OVERFLOW_KEY = '\u0000more';
 
 /** A page tab's caption: its glyph (when the row has room), label and quiet count. */
+function countToneStyle(tone: 'danger' | 'warning') {
+    return tone === 'danger' ? stylesheet.tabCountDanger : stylesheet.tabCountWarning;
+}
+
+/** A tab's count after its label: quiet, or the needs-you count alone in its tone (`countTone`; owner: "N", no dot). */
+function TabCount(props: Readonly<{ tab: Pick<SegmentedTab, 'count' | 'countTone'>; onInk?: boolean }>) {
+    const styles = stylesheet;
+    return props.tab.countTone
+        ? <Text style={[styles.tabCount, countToneStyle(props.tab.countTone)]}>{` ${props.tab.count}`}</Text>
+        : <Text style={[styles.tabCount, props.onInk ? styles.pillCountActive : null]}>{` ${props.tab.count}`}</Text>;
+}
+
 function PlainTabCaption(props: Readonly<{
-    tab: Pick<SegmentedTab, 'label' | 'icon' | 'count' | 'id'> & Partial<Pick<SegmentedTab, 'badge'>>;
+    tab: Pick<SegmentedTab, 'label' | 'icon' | 'count' | 'id' | 'countTone'> & Partial<Pick<SegmentedTab, 'badge' | 'shortcut'>>;
     icon: boolean;
+    surfaceState?: Extract<SurfaceAddress, { surface: 'tab-bar' }>['state'];
     active: boolean;
     /** The words are drawn (false: the glyph stands alone for a tab that is not chosen). */
     label?: boolean;
@@ -939,67 +1246,117 @@ function PlainTabCaption(props: Readonly<{
     measuring?: boolean;
     /** Measure as a content-sized segment on the track (its padding and label), not a plain page tab. */
     segmented?: boolean;
+    /** Measure at the compact label size the row draws: measured larger, a compact row that fits reads as too wide. */
+    compact?: boolean;
+    /** Measure at the tight padding: a track that spreads its segments never needs the roomy one. */
+    tight?: boolean;
     more?: boolean;
+    /** The worst needs-you tone among the tabs More holds (a failure outranks a wait). */
+    moreTone?: SegmentedTab['countTone'];
 }>) {
+    const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
+    const surfaceState = props.surfaceState ?? 'default';
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const caption = (
         <View style={[styles.tabCaption, styles.plainCaption]}>
-            {props.icon && props.tab.icon ? <View style={styles.tabIcon}>{props.tab.icon}</View> : null}
-            {props.more ? <Icon name="dots-three" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : null}
-            {props.label === false ? null : (
-                <Text numberOfLines={1} style={[styles.tabLabel, props.segmented ? null : styles.plainLabel, props.active ? styles.tabLabelActive : null]}>
+            {props.icon && props.tab.icon ? <View
+                {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
+                style={[styles.tabIcon, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>{props.tab.icon}</View> : null}
+            {/* More's glyph carries the tab dot (`TabBadge`) in the worst tone behind it: rose for a failure, else amber. */}
+            {props.more ? (
+                <View>
+                    <Icon name="dots-three" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+                    {props.moreTone ? <TabBadge variant="dot" tone={props.moreTone === 'danger' ? 'danger' : 'attention'} /> : null}
+                </View>
+            ) : null}
+            {/* The overflow trigger is the glyph alone everywhere; its word is the accessible name. */}
+            {props.label === false || props.more ? null : (
+                <Text {...{ dataSet: themeSurfaceDataSet('tab-bar', 'label', surfaceState) }}
+                    numberOfLines={1} style={[styles.tabLabel, props.segmented ? null : styles.plainLabel, props.compact ? styles.tabLabelCompact : null, props.active ? styles.tabLabelActive : null,
+                        themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'label', state: surfaceState } : undefined)]}>
                     {props.tab.label}
-                    {props.tab.count && props.count !== false ? <Text style={styles.tabCount}>{` ${props.tab.count}`}</Text> : null}
+                    {props.tab.count && props.count !== false ? <TabCount tab={props.tab} /> : null}
                 </Text>
             )}
+            {props.label !== false && props.tab.shortcut ? <KeyCombinationHint label={props.tab.shortcut} /> : null}
             {/* A segment's badge ("Recommended") is part of its width: measured without it, a row "fit" and then wrapped. */}
             {props.segmented && props.tab.badge ? <StatusPill variant="info" hideDot label={props.tab.badge} /> : null}
         </View>
     );
     return props.measuring
-        ? <View style={[styles.tabSurface, props.segmented ? styles.tabSurfaceContent : styles.plainSurface]}>{caption}</View>
+        ? <View style={[styles.tabSurface, props.tight ? styles.tabSurfaceTight : props.segmented ? styles.tabSurfaceContent : styles.plainSurface]}>{caption}</View>
         : caption;
 }
 
-/** The tabs that no longer fit, in one menu; it is the selected tab's place while that tab is inside. */
+/** An operation in the More menu below its pages ("Customize tabs…"). */
+export type SegmentedOverflowAction = Readonly<{
+    id: string;
+    label: string;
+    icon?: React.ReactNode;
+    testID?: string;
+    onPress: () => void;
+}>;
+
+const OVERFLOW_PAGES_CATEGORY = 'pages';
+const OVERFLOW_ACTIONS_CATEGORY = 'actions';
+const OVERFLOW_ACTION_ID_PREFIX = '\u0000action:';
+
+/** The tabs that no longer fit, in one menu; the selected tab is never among them. */
 function SegmentedTabOverflowMore<T extends string>(props: Readonly<{
     label: string;
     testID?: string;
     tabs: ReadonlyArray<SegmentedTab<T>>;
-    activeTabId: T;
-    active: boolean;
     disabled: boolean;
     onSelectTab: (tabId: T) => void;
-    onLayout: (event: LayoutChangeEvent) => void;
-    footer?: React.ReactNode;
+    actions?: readonly SegmentedOverflowAction[];
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     const [focusVisible, setFocusVisible] = React.useState(false);
-    const items = React.useMemo(() => props.tabs.map((tab) => ({
-        id: tab.id,
-        title: [tab.label, tab.count, tab.badge].filter(Boolean).join(' '),
-        subtitle: tab.disabled === true ? tab.unavailableReason : undefined,
-        icon: tab.icon ?? undefined,
-        checked: isHappierTabSelected(props.activeTabId, tab.id),
-        disabled: tab.disabled === true,
-        testID: props.testID ? `${props.testID}:${tab.id}` : undefined,
-    })), [props.activeTabId, props.tabs, props.testID]);
-    const activeItem = items.find(item => item.checked) ?? null;
-    const triggerLabel = activeItem ? [props.label, activeItem.title, activeItem.subtitle].filter(Boolean).join(', ') : props.label;
+    // A tab that needs the person keeps speaking from More: its dot on the trigger, its name and count in More's name.
+    const needsYou = props.tabs.filter((tab) => tab.countTone !== undefined);
+    const tone = needsYou.some((tab) => tab.countTone === 'danger') ? 'danger' : needsYou.length > 0 ? 'warning' : undefined;
+    const accessibilityLabel = [props.label, ...needsYou.map((tab) => [tab.label, tab.count].filter(Boolean).join(' '))].join(', ');
+    const items = React.useMemo((): DropdownMenuItem[] => [
+        ...props.tabs.map((tab) => ({
+            id: tab.id as string,
+            // The name leads; the quiet count stands in the row's trailing meta column, as on the tab itself.
+            title: [tab.label, tab.badge].filter(Boolean).join(' '),
+            accessibilityLabel: [tab.label, tab.count, tab.badge].filter(Boolean).join(' '),
+            subtitle: tab.disabled === true ? tab.unavailableReason : undefined,
+            icon: tab.icon ?? undefined,
+            rightElement: tab.count ? <Text numberOfLines={1} style={[styles.tabCount, tab.countTone ? countToneStyle(tab.countTone) : null]}>{tab.count}</Text> : undefined,
+            category: OVERFLOW_PAGES_CATEGORY,
+            disabled: tab.disabled === true,
+            testID: props.testID ? `${props.testID}:${tab.id}` : undefined,
+        })),
+        ...(props.actions ?? []).map((action) => ({
+            id: `${OVERFLOW_ACTION_ID_PREFIX}${action.id}`,
+            title: action.label,
+            icon: action.icon,
+            category: OVERFLOW_ACTIONS_CATEGORY,
+            testID: action.testID,
+        })),
+    ], [props.actions, props.tabs, props.testID, styles.tabCount]);
+    const onSelect = (id: string) => {
+        setOpen(false);
+        if (id.startsWith(OVERFLOW_ACTION_ID_PREFIX)) {
+            props.actions?.find(action => `${OVERFLOW_ACTION_ID_PREFIX}${action.id}` === id)?.onPress();
+            return;
+        }
+        props.onSelectTab(id as T);
+    };
     return (
-        // Measure in the track's coordinate space, like the visible tabs. DropdownMenu's
-        // anchoring host wraps its trigger, whose own onLayout x is only host-relative.
-        <View onLayout={props.onLayout}>
+        <View>
             <DropdownMenu
                 open={open}
                 onOpenChange={setOpen}
                 items={items}
-                footer={props.footer}
-                selectedId={activeItem?.id ?? null}
-                onSelect={(id) => { setOpen(false); props.onSelectTab(id as T); }}
+                separateCategories
+                selectedId={null}
+                onSelect={onSelect}
                 placement="bottom"
                 matchTriggerWidth={false}
                 trigger={({ toggle }) => (
@@ -1011,12 +1368,12 @@ function SegmentedTabOverflowMore<T extends string>(props: Readonly<{
                         onBlur={() => setFocusVisible(false)}
                         style={[styles.tabFrameContent, HAPPIER_FOCUS_RING_DELEGATED_STYLE]}
                         accessibilityRole="button"
-                        accessibilityLabel={triggerLabel}
-                        accessibilityState={{ expanded: open, selected: props.active, disabled: props.disabled }}
+                        accessibilityLabel={accessibilityLabel}
+                        accessibilityState={{ expanded: open, disabled: props.disabled }}
                         {...(Platform.OS === 'web' ? ({ 'aria-haspopup': 'menu', 'aria-expanded': open } as Record<string, unknown>) : {})}
                     >
                         <View style={[styles.tabSurface, styles.plainSurface, happierFocusRingStyle({ visible: focusVisible, color: theme.colors.border.focus })]}>
-                            <PlainTabCaption tab={{ id: OVERFLOW_KEY, label: props.label }} icon={false} active={props.active} more />
+                            <PlainTabCaption tab={{ id: OVERFLOW_KEY, label: props.label }} icon={false} active={false} more moreTone={tone} />
                         </View>
                     </Pressable>
                 )}
@@ -1026,3 +1383,20 @@ function SegmentedTabOverflowMore<T extends string>(props: Readonly<{
 }
 
 export const SegmentedTabBar = React.memo(SegmentedTabBarInner) as typeof SegmentedTabBarInner;
+
+/** A phone this narrow or narrower sets a summary value one type step smaller and lets it take a third line. */
+const SUMMARY_VALUE_NARROW_WINDOW_PX = 420;
+
+/**
+ * A summarized segment's value. On a narrow phone a third of the row is about 75 px, so the value drops one type step
+ * (`label` → `body`) and may take a third short line: a real engine name ("This device's speech") reads whole instead
+ * of clipping. Only summary bars mount it, so only they follow the window width.
+ */
+function SummaryValueText(props: Readonly<{ value: string; style: StyleProp<TextStyle> }>) {
+    const narrow = usePresentationWindowDimensions().width <= SUMMARY_VALUE_NARROW_WINDOW_PX;
+    return (
+        <Text variant={narrow ? 'body' : 'label'} numberOfLines={narrow ? 3 : 2} ellipsizeMode="tail" style={props.style}>
+            {props.value}
+        </Text>
+    );
+}

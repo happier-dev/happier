@@ -3,10 +3,12 @@ import type {
   BundledRealtimeProviderRuntimeHost,
 } from './bundledConversationRuntimeContract';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
+import { projectDeclaredVoiceAgentIdentity, projectDeclaredVoiceSurfaceCapabilities } from './voiceProviderSurfaceCapabilities';
+import { buildQualifiedPluginContributionKey, createPluginContributionIdentity, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { deriveVoiceCredentialBindingIdentityV1, VoiceProviderContributionSchema, type VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import { readVoiceProviderCredentialRemediationCode } from '@happier-dev/protocol/voice/providerOperations';
+import { readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { VoiceRealtimeJsonValueSchema, type VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import type { RecipientContractV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
 import { listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
@@ -14,6 +16,8 @@ import { buildVoiceRealtimeAttemptPolicy } from '@happier-dev/agents/voice';
 import { resolveSelectedVoiceWelcomeText } from '@/voice/agent/voiceWelcomeText';
 import { resolveUiVoicePromptStackPreparation } from '@/voice/agent/resolveUiVoicePromptStackBlocks';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveAccountProviderBearer } from '@/providers/connection/resolveAccountProviderBearer';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
 import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui';
@@ -64,6 +68,7 @@ import {
 import {
   createAccountVoiceCredentialAuthorityLease,
   createAccountVoiceOperationService,
+  awaitAccountVoiceCredentialResolution,
 } from '@/voice/credentials/accountVoiceOperationService';
 import { subscribeBundledConversationRuntimeGeneration } from './bundledConversationRuntimeGeneration';
 import { createBundledRealtimeProviderRuntime, readRequestedTargetSessionAddress } from './createBundledRealtimeProviderRuntime';
@@ -77,8 +82,7 @@ import { fetchVoiceSettingsCatalog, type VoiceCatalogRow } from '@/voice/setting
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { VoiceConversationInUseVoice } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import {
-  projectVoiceProviderAccountCredentialSlot,
-  projectVoiceProviderDeclarationRegistryBase,
+  projectExternalConversationVoiceDescriptor,
 } from './providerRegistry';
 import {
   commitExternalVoiceProviderRegistration,
@@ -136,20 +140,10 @@ function assertSettingsOperationCurrent(
   if (signal.aborted || !isCurrent()) throw settingsOperationCancelled();
 }
 
-const MAX_VOICE_PROVIDER_CATALOG_ITEMS = 1_000;
-const MAX_VOICE_PROVIDER_CATALOG_BYTES = 1_048_576;
-const MAX_VOICE_PROVIDER_PREVIEW_URL_LENGTH = 16_384;
-
-function settingsOperationResponseInvalid(): Error {
-  return Object.assign(new Error('voice_provider_settings_response_invalid'), {
-    code: 'voice_provider_settings_response_invalid',
-  });
-}
-
 function parseVoiceProviderPreviewUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const raw = value.trim();
-  if (!raw || raw.length > MAX_VOICE_PROVIDER_PREVIEW_URL_LENGTH) return null;
+  if (!raw) return null;
   try {
     const parsed = new URL(raw);
     return parsed.protocol === 'https:'
@@ -186,21 +180,12 @@ function sanitizeVoiceProviderCatalogItem(value: VoiceRealtimeJsonValue): VoiceR
   return Object.freeze(result);
 }
 
-function parseBoundedVoiceProviderCatalog(
+function parseVoiceProviderCatalog(
   value: readonly VoiceRealtimeJsonValue[],
 ): readonly VoiceRealtimeJsonValue[] {
-  if (value.length > MAX_VOICE_PROVIDER_CATALOG_ITEMS) {
-    throw settingsOperationResponseInvalid();
-  }
-  const encoder = new TextEncoder();
   const items: VoiceRealtimeJsonValue[] = [];
-  let totalBytes = 0;
   for (const item of value) {
     const parsed = sanitizeVoiceProviderCatalogItem(VoiceRealtimeJsonValueSchema.parse(item));
-    totalBytes += encoder.encode(JSON.stringify(parsed)).byteLength;
-    if (totalBytes > MAX_VOICE_PROVIDER_CATALOG_BYTES) {
-      throw settingsOperationResponseInvalid();
-    }
     items.push(parsed);
   }
   return Object.freeze(items);
@@ -263,7 +248,7 @@ export function bindVoiceProviderSettingsOperations(input: Readonly<{
               throw error;
             }
             assertSettingsOperationCurrent(signal, input.isCurrent);
-            return parseBoundedVoiceProviderCatalog(result);
+            return parseVoiceProviderCatalog(result);
           },
         });
       },
@@ -330,11 +315,9 @@ export function bindVoiceProviderSettingsActions(input: Readonly<{
   });
 }
 
-export type ExternalVoiceProviderActivationApi = Readonly<{
-  voiceProviders: Readonly<{
-    register(localId: string, runtime: ExternalVoiceProviderRuntimeRegistration): void;
-  }>;
-}>;
+export type ExternalVoiceProviderActivationApi = Pick<
+  PluginUiClientExecutableRegistrationScope['api'], 'voiceProviders'
+>;
 
 /**
  * The generic executable composition supplies this transaction for projected
@@ -403,7 +386,11 @@ function createUnavailableInvocationUi(): PluginUiHostApi {
       methods: Object.freeze([]),
     }),
     context: async () => unavailable(),
+    setPageNavigation: async () => unavailable(),
+    openResource: async () => unavailable(),
     widgetArea: async () => unavailable(),
+    actionControl: async () => unavailable(),
+    downloadFile: async () => unavailable(),
     readEntityDragItem: async () => unavailable(),
     updateEntityDragDrop: async () => unavailable(),
     watchEntityDragDrop: async () => unavailable(),
@@ -422,13 +409,21 @@ function createUnavailableInvocationUi(): PluginUiHostApi {
     releaseComposerContent: async () => unavailable(),
     readStoredImage: async () => unavailable(),
     readSession: async () => unavailable(),
+    readMachineDisplayName: async () => ({ status: 'unavailable' as const }),
     watchSession: async () => unavailable(),
     watchLiveStream: async () => unavailable(),
+    watchPresence: async () => unavailable(),
     respondToSessionPermission: async () => unavailable(),
     executeAction: async () => unavailable(),
     admitAction: async () => unavailable(),
     selectActionInput: async () => unavailable(),
     openNewSession: async () => unavailable(),
+    openSideChat: async () => unavailable(),
+    openAutomationEvent: async () => unavailable(),
+    openManagedMachineConfiguration: async () => unavailable(),
+    openDeployment: async () => unavailable(),
+    revealSessionInput: async () => unavailable(),
+    pickWorkspaceFile: async () => unavailable(),
     openConnectedAccounts: async () => unavailable(),
     settleEphemeralInput: async () => unavailable(),
     readResource: async () => unavailable(),
@@ -437,6 +432,8 @@ function createUnavailableInvocationUi(): PluginUiHostApi {
     watchResource: async () => unavailable(),
     openSurface: async () => unavailable(),
     replacePageLocation: async () => unavailable(),
+    setUnsavedChanges: async () => unavailable(),
+    deviceState: async () => unavailable(),
     notify: async () => unavailable(),
     confirm: async () => unavailable(),
     diagnostic: () => {},
@@ -463,10 +460,6 @@ function createVoiceAttemptInvocationUi(input: Readonly<{
       input.base.diagnostic(diagnostic);
     },
   });
-}
-
-function declarationTitle(declaration: VoiceProviderContribution): string {
-  return typeof declaration.title === 'string' ? declaration.title : declaration.title.fallback;
 }
 
 function createVoiceCredentialAccess<P extends 'settings' | 'prepare' | 'connection'>(input: Readonly<{
@@ -565,6 +558,7 @@ export function createExternalProtocol(
     signal: AbortSignal,
   ) => VoiceCredentialAccess<'prepare' | 'connection'>['raw'],
   attemptPreparationByAttemptId = new Map<number, StandaloneAttemptPreparation>(),
+  supportsProviderConversation = false,
 ): VoiceRealtimeProtocolAdapter {
   const providerConfigByAttemptId = new Map<number, Readonly<{
     providerConfig: VoiceRealtimeJsonValue;
@@ -573,14 +567,16 @@ export function createExternalProtocol(
     targetSessionAddress: SessionAddress | null;
     sessionMetadata: ReturnType<typeof readVoiceSessionOwnerMetadataFromState>;
     voiceHomeServerId: string | null;
+    voiceHomeScope: ServerAccountScope | null;
     isCurrent(): boolean;
   }>>();
-  const providerConversationFactory = declaration.capabilities.turn.resumption === 'resume'
+  const providerConversationFactory = supportsProviderConversation
     ? getProviderConversationServiceFactory(host, providerId)
     : null;
   const readProviderConfig = async (request: VoiceRealtimeJsonValue, signal: AbortSignal) => {
     const accountLifetime = captureActiveServerAccountScopeCurrentness();
-    const voiceHomeServerId = getActiveServerAccountScope()?.serverId ?? null;
+    const voiceHomeScope = getActiveServerAccountScope();
+    const voiceHomeServerId = voiceHomeScope?.serverId ?? null;
     const projection = host.projectVoiceSettings(host.getSettings(), providerId);
     if (!projection || projection.providerId !== providerId) return { kind: 'declined' as const, code: 'invalid_provider_settings' };
     const parsed = VoiceRealtimeJsonValueSchema.safeParse(projection.providerConfig);
@@ -610,21 +606,19 @@ export function createExternalProtocol(
       providerConfig: config, preference, catalog });
     if (resolved.kind === 'unavailable') return { kind: 'declined' as const, code: resolved.reason };
     return { kind: 'ready' as const, snapshot: Object.freeze({ providerConfig: deepFreeze(resolved.providerConfig), inUseVoice: resolved.inUseVoice,
-      targetDisplayName, targetSessionAddress: target, sessionMetadata: metadata, voiceHomeServerId,
+      targetDisplayName, targetSessionAddress: target, sessionMetadata: metadata, voiceHomeServerId, voiceHomeScope,
       isCurrent: () => accountLifetime.isCurrent()
         && (!target || readVoiceSessionOwnerMetadataFromState(storage.getState(), target) !== null) }) };
   };
   return Object.freeze({
     ...leaf,
     id: providerId,
-    toolEffectCalls: declaration.capabilities.tools.effectCalls,
     turnControls: Object.freeze({
       cancelResponse: declaration.capabilities.turn.cancelResponse ? 'immediate' as const : 'unsupported' as const,
       truncatePlayback: 'unsupported' as const,
       clearInput: declaration.capabilities.turn.clearInput ?? false,
       stopSession: false,
-      resumption: declaration.capabilities.turn.resumption ?? 'none' as const,
-      replay: declaration.capabilities.turn.replay ?? 'none' as const,
+      resumption: supportsProviderConversation ? 'resume' as const : 'none' as const,
       exactMessage: declaration.capabilities.turn.exactMessage ?? false,
     }),
     async preflight(preflightInput) {
@@ -655,7 +649,7 @@ export function createExternalProtocol(
         providerConfigByAttemptId.delete(preflightInput.attemptId);
         const remediationCode = readVoiceProviderCredentialRemediationCode(error);
         if (remediationCode) {
-          return { kind: 'declined', code: remediationCode };
+          return { kind: 'declined', code: remediationCode, ...readSafeVoiceRuntimeFailureFacts(error) };
         }
         throw error;
       }
@@ -679,13 +673,18 @@ export function createExternalProtocol(
         callerSignal: prepareInput.signal,
         async run(signal) {
           if (!snapshot.isCurrent()) return { kind: 'declined' as const, code: 'voice_account_operation_cancelled' };
+          const contribution = parseQualifiedPluginContributionKey(providerId);
+          const credential = contribution && deriveVoiceCredentialBindingIdentityV1({ pluginId: contribution.pluginId, contribution: declaration });
+          // Mediated operations await resolution at their service admission.
+          // Raw clients capture authority synchronously, before the leaf runs.
+          if (credential && createInvocationRawCredentials) {
+            await awaitAccountVoiceCredentialResolution({ signal });
+          }
           let attemptPolicy = attemptPreparationByAttemptId.get(prepareInput.attemptId)?.policy;
           if (declaration.execution?.kind !== 'experimental_agent_session_realtime' && !attemptPolicy) {
             const voice = voiceSettingsParse(readVoiceSettingsInput(host.getSettings()));
             const tools = Object.freeze([...host.getRealtimeClientToolDefinitions({
-              effectCalls: declaration.capabilities.tools.effectCalls,
-              exposure: 'voice_assistant',
-              ...(snapshot.sessionMetadata ? { sessionMetadata: snapshot.sessionMetadata } : {}),
+              exposure: 'voice_assistant', controlSessionId: prepareInput.controlSessionId, adapterId: providerId,
             })]);
             const serverId = snapshot.targetSessionAddress?.serverId ?? snapshot.voiceHomeServerId;
             if (!serverId || !snapshot.voiceHomeServerId) return { kind: 'declined' as const, code: 'voice_account_operation_unavailable' };
@@ -726,6 +725,7 @@ export function createExternalProtocol(
             }) === true,
           );
           if (!snapshot.isCurrent()) return { kind: 'declined' as const, code: 'voice_account_operation_cancelled' };
+          const voiceHomeScope = snapshot.voiceHomeScope;
           const prepared = await leaf.prepare(Object.freeze({
             ...prepareInput,
             platform,
@@ -743,6 +743,11 @@ export function createExternalProtocol(
               } : {}),
               raw: createInvocationRawCredentials?.('prepare', signal) ?? null,
             }),
+            ...(voiceHomeScope ? { providerConnections: Object.freeze({
+              resolveBearer: (connection: Readonly<{ connectionId: string; protocol: string }>) => resolveAccountProviderBearer({
+                ...connection, scope: voiceHomeScope, signal,
+              }),
+            }) } : {}),
             providerConversation: conversationSessionId
               && providerConversationFactory
               && providerConversationPersistenceAvailable
@@ -800,20 +805,10 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
         const provider = input.providerRef ?? (() => {
           throw activationError('voice_agent_realtime_provider_identity_required');
         })();
-        const agent = typeof declaration.execution.agent === 'string'
-          ? Object.freeze({
-              pluginId: provider.pluginId,
-              localId: declaration.execution.agent,
-            })
-          : declaration.execution.agent;
+        const agent = projectDeclaredVoiceAgentIdentity(provider.pluginId, declaration.execution.agent);
         const connectedServicesBinding = providerSettings.connectedServicesBinding;
         if (connectedServicesBinding) {
-          const bindingAgent = typeof connectedServicesBinding.agent === 'string'
-            ? Object.freeze({
-                pluginId: provider.pluginId,
-                localId: connectedServicesBinding.agent,
-              })
-            : connectedServicesBinding.agent;
+          const bindingAgent = projectDeclaredVoiceAgentIdentity(provider.pluginId, connectedServicesBinding.agent);
           if (bindingAgent.pluginId !== agent.pluginId || bindingAgent.localId !== agent.localId) {
             throw activationError('voice_agent_realtime_binding_agent_mismatch');
           }
@@ -826,10 +821,7 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
         });
       })()
     : null;
-  const supportsProviderConversationForget = declaration.capabilities.turn.resumption === 'resume';
-  if (supportsProviderConversationForget !== (runtime.forgetProviderConversation !== undefined)) {
-    throw activationError('voice_provider_resumption_registration_mismatch');
-  }
+  const supportsProviderConversationForget = runtime.forgetProviderConversation !== undefined;
   const forgetProviderConversationState = input.host.forgetProviderConversationState;
   if (supportsProviderConversationForget && !forgetProviderConversationState) {
     throw activationError('voice_provider_resumption_forget_host_unavailable');
@@ -845,6 +837,7 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
     input.createInvocationHostedConversation,
     input.createInvocationRawCredentials,
     attemptPreparationByAttemptId,
+    supportsProviderConversationForget,
   );
   const microphoneConfig = runtime.microphoneMode === 'provider_managed'
     ? {
@@ -894,8 +887,7 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
           // the exact catalog admitted before asynchronous preparation.
           const tools = execution
             ? input.host.getRealtimeClientToolDefinitions({
-                effectCalls: protocol.toolEffectCalls ?? 'none',
-                exposure: 'current_ui_only',
+                exposure: 'current_ui_only', controlSessionId, adapterId: providerId,
               })
             : attemptPreparationByAttemptId.get(connectionInput.attemptId)?.tools;
           if (!tools) throw activationError('voice_attempt_preparation_unavailable');
@@ -930,6 +922,7 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
     },
     encodeToolResults: (results) => runtime.encodeToolResults(results),
     encodeToolContinuation: (responseId) => runtime.encodeToolContinuation(responseId),
+    ...(runtime.playHostText ? { playHostText: runtime.playHostText } : {}),
     ...(runtime.beforeToolContinuation
       ? { beforeToolContinuation: (responseId: string, signal: AbortSignal) => runtime.beforeToolContinuation!(responseId, signal) }
       : {}),
@@ -947,7 +940,7 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
       ? { beforeInterrupt: () => runtime.beforeInterrupt!() }
       : {}),
     ...(declaration.capabilities.turn.cancelResponse && runtime.encodePostCancelControls
-      ? { encodePostCancelControls: () => runtime.encodePostCancelControls!() }
+      ? { encodePostCancelControls: runtime.encodePostCancelControls.bind(runtime) }
       : {}),
     ...(declaration.capabilities.turn.bargeIn && runtime.encodePostBargeInControls
       ? { encodePostBargeInControls: () => runtime.encodePostBargeInControls!() }
@@ -958,6 +951,8 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
     ...(execution
       ? {
           async resolveConversationBinding(bindingInput: Readonly<{
+            conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
+            onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void;
             controlSessionId: string;
             requestedTargetSessionAddress: SessionAddress | null;
             settings: unknown;
@@ -1000,23 +995,9 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
           },
         }
       : {}),
-    resolveSurfaceCapabilities: input.resolveSurfaceCapabilities ?? ((settings) => {
-      const voiceSettings = voiceSettingsParse(readVoiceSettingsInput(settings));
-      const projection = projectExternalVoiceProviderSettings(
-        voiceSettings.providers[providerId] ?? null,
-        providerSettings,
-      );
-      if (voiceSettings.providerId !== providerId || projection.status !== 'ready') return null;
-      return Object.freeze({
-        allowsGlobalStart: true,
-        controlSessionScope: 'global' as const,
-        requiresVoiceAgentFeature: false,
-        bargeInEnabled: declaration.capabilities.turn.bargeIn,
-        cancelResponse: declaration.capabilities.turn.cancelResponse ? 'immediate' as const : 'unsupported' as const,
-        interruptionPolicy: declaration.capabilities.turn.interruptionPolicy
-          ?? (declaration.capabilities.turn.bargeIn ? 'client_two_stage' as const : 'disabled' as const),
-      });
-    }),
+    resolveSurfaceCapabilities: input.resolveSurfaceCapabilities ?? ((settings) =>
+      projectDeclaredVoiceSurfaceCapabilities({ providerId, declaration, providerSettings,
+        pluginId: input.providerRef?.pluginId }, settings)),
     ...(runtime.outputLevelMeter ? { outputLevelMeter: runtime.outputLevelMeter } : {}),
   });
   const contribution = createBundledRealtimeProviderRuntime(input.host, config);
@@ -1377,10 +1358,6 @@ export function createExternalVoiceProviderActivationScope(input: Readonly<{
           const recipientContract = hostBinding?.recipientContract
             ?? input.recipientContractsByLocalId?.[declaration.id]
             ?? null;
-          const accountCredentialSlot = projectVoiceProviderAccountCredentialSlot(
-            declaration,
-            recipientContract,
-          );
           const createSettingsCredentials = (signal: AbortSignal) => createVoiceCredentialAccess({
             declaration,
             phase: 'settings',
@@ -1432,7 +1409,6 @@ export function createExternalVoiceProviderActivationScope(input: Readonly<{
                   })
                 ),
                 getRealtimeClientToolDefinitions: () => host.getRealtimeClientToolDefinitions({
-                  effectCalls: declaration.capabilities.tools.effectCalls,
                   // Settings actions provision a direct-media provider's own
                   // remote assistant; only that execution kind declares them.
                   exposure: declaration.execution?.kind === 'experimental_agent_session_realtime'
@@ -1448,36 +1424,14 @@ export function createExternalVoiceProviderActivationScope(input: Readonly<{
             : occurrenceId
               ? Object.freeze({ occurrenceId })
               : Object.freeze({});
-          const selectionOptions = Object.freeze([Object.freeze({
-            id: 'default', modeId: 'default', order: 10_000,
-            titleKey: declarationTitle(declaration),
-            subtitleKey: '',
-            configPatch: providerSettings.defaultConfig,
-          })]);
-          const declarationBase = projectVoiceProviderDeclarationRegistryBase({
-            declaration,
-            providerSettings,
-            selectionOptions,
-          });
           commitExternalVoiceProviderRegistration(Object.freeze({
             token,
             pluginId: input.pluginId,
             localId: declaration.id,
             providerId,
             ...settingsActionRegistration,
-            descriptor: hostBinding?.descriptor === 'bundled' ? null : Object.freeze({
-              pluginId: input.pluginId,
-              providerId,
-              settingsSectionId: providerId,
-              kind: 'voice.conversation-provider.v1' as const,
-              ...declarationBase,
-              declaration,
-              ...(accountCredentialSlot ? { accountCredentialSlot } : {}),
-              source: Object.freeze({
-                kind: 'external' as const,
-                pluginId: input.pluginId,
-                localId: declaration.id,
-              }),
+            descriptor: hostBinding?.descriptor === 'bundled' ? null : projectExternalConversationVoiceDescriptor({
+              pluginId: input.pluginId, declaration, recipientContract, providerSettings,
             }),
             adapter,
             ...(settingsOperations ? { settingsOperations } : {}),

@@ -55,4 +55,56 @@ describe('MCP policy for execution runs', () => {
     expect(handler.respondToPermissionRequest('pending', true)).toBe(true);
     await expect(pending).resolves.toEqual({ decision: 'denied' });
   });
+
+  it('defaults outward writes and destructive shell commands to Ask in safe-yolo instead of auto-approving', async () => {
+    const published: string[] = [];
+    const handler = createExecutionRunPermissionHandler({
+      backendId: 'agent',
+      permissionMode: 'safe-yolo',
+      publishPendingRequest: request => { published.push(request.requestId); },
+    });
+
+    for (const command of [
+      'git push origin main',
+      'git -C repo push origin main',
+      'git -c user.name=bot --git-dir=/tmp/repo/.git push origin main',
+      'git -C repo tag -f v1.0.0',
+      'echo ok && git push --force-with-lease',
+      'curl --json \'{"text":"hello"}\' https://example.com/posts',
+      'curl --data-raw \'{"text":"hello"}\' https://example.com/posts',
+      'curl -XPOST https://example.com/posts',
+      'curl -X POST https://api.x.com/2/tweets -d \'{"text":"hello"}\'',
+      'gh pr create --title "ship"',
+      'npm publish',
+      'rm -rf /tmp/scratch',
+      'git reset --hard HEAD~1',
+    ]) {
+      // Immediate decision must be null (Ask) and deterministic fallback must fail closed (denied)
+      expect(handler.getImmediateDecision('call-1', 'Bash', { command })).toBeNull();
+      expect(resolveExecutionRunPermissionDecision({
+        backendId: 'agent',
+        permissionMode: 'safe-yolo',
+        toolName: 'Bash',
+        input: { command },
+      })).toBe('denied');
+    }
+
+    // Interactive handler surfaces a pending permission prompt for git push and settles on explicit user answer
+    const pending = handler.handleToolCall('push-1', 'Bash', { command: 'git push origin main' });
+    expect(published).toEqual(['push-1']);
+    expect(handler.respondToPermissionRequest('push-1', false)).toBe(true);
+    await expect(pending).resolves.toEqual({ decision: 'denied' });
+
+    // Local workspace commands and edits remain auto-approved in safe-yolo
+    expect(handler.getImmediateDecision('call-ok-1', 'Bash', { command: 'pnpm test' })?.decision).toBe('approved_for_session');
+    expect(handler.getImmediateDecision('call-ok-2', 'Edit', { file_path: 'src/index.ts' })?.decision).toBe('approved_for_session');
+
+    // Explicit yolo still auto-approves
+    expect(resolveExecutionRunPermissionDecision({
+      backendId: 'agent',
+      permissionMode: 'yolo',
+      toolName: 'Bash',
+      input: { command: 'git push origin main' },
+    })).toBe('approved_for_session');
+  });
 });

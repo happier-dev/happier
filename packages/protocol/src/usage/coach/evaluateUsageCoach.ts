@@ -1,18 +1,98 @@
-import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
+import { USAGE_COACH_APPLY_ACTION_ID } from '../usageActionIdsV1.js';
+import type { UsageCoachSuppressionStateV1 } from './coachActions.js';
+import { computeCanonicalDomainSeparatedDigest, type NativeSha256 } from '../../crypto/canonicalDigest.js';
 import { selectLatestUsageMcpBindingWindows } from './usageMcpBindingUsage.js';
-import { resolveUsageCostBasis, estimateUsageModelCost } from '../usageCost.js';
-import { bundledUsageModelPriceCatalog, LITELLM_MODEL_PRICE_URL } from '../usageModelPriceCatalog.js';
+import { resolveUsageCostBasis, createUsageModelCostEstimator, type UsagePricingReuse } from '../usageCostProjection.js';
+import type { UsageModelPriceCatalog } from '../usageModelPriceSchemas.js';
+import { LITELLM_MODEL_PRICE_URL } from '../usageModelPriceSchemas.js';
 import { COACH_VENDOR_FACTS as facts, COACH_RESEARCH_SOURCES as research } from './coachVendorFacts.js';
-import { UsageRequestAttributionSchema } from '../usageAnalyticsContracts.js';
+import { UsageRequestAttributionSchema, type UsageAnalyticsContribution } from '../usageAnalyticsContracts.js';
+import { readUsagePageCostProjectionBasis } from '../usageCostFacts.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { selectUsageWorkPermissions } from '../usageWorkIntervals.js';
-import { summarizeUsageExecutionSources } from '../usageSourceSummary.js';
+import { resolveUsageMeasuredTokens } from '../usageAggregation.js';
+import { hasMeasuredUsageTokenCategories, type MeasuredUsageTokenCategories } from '../usageTokenCategories.js';
 import { UsageCoachPreferencesV1Schema, type UsageCoachPreferencesV1 } from '../../account/settings/usageCoachPreferencesV1.js';
-import { USAGE_COACH_DETECTOR_IDS, USAGE_COACH_REQUIRED_EVIDENCE, type UsageCoachCapability, type UsageCoachEvaluation,
+import { readEffectiveUsageCoachSnooze, USAGE_COACH_DETECTOR_IDS, USAGE_COACH_REQUIRED_EVIDENCE, type UsageCoachCapability, type UsageCoachEvaluation,
     type UsageCoachEvaluationInput, type UsageCoachConceptEvaluation, type UsageCoachDetectorId, type UsageCoachFinding,
     type UsageCoachAdmittedRemedy, type UsageCoachNativeCacheFact } from './coachFinding.js';
 
-export function applyUsageCoachPreferences(evaluation: UsageCoachEvaluation, preferences: UsageCoachPreferencesV1,
+function compareResponseSource(contributions: readonly UsageAnalyticsContribution[]) {
+    const first = contributions[0];
+    if (first?.providerAttribution !== 'known') return undefined;
+    const source = first.providerSource === 'native' ? { kind: 'native', connectedAccount: first.connectedAccount ?? null }
+        : first.providerSource === 'provider' ? { kind: 'provider', providerId: first.providerId ?? null,
+            providerConnectionId: first.providerConnectionId } : undefined;
+    if (!source) return undefined;
+    const admitted = UsageRequestAttributionSchema.shape.source.safeParse(source);
+    if (!admitted.success) return undefined;
+
+    // Contribution admission already supplies canonical account and provider
+    // identities. Admit the composed source once for this completed request.
+    for (let index = 1; index < contributions.length; index++) {
+        const row = contributions[index]!;
+        if (row.providerAttribution !== 'known' || row.providerSource !== source.kind) return undefined;
+        if (source.kind === 'native' && !sameStrictJsonValue(row.connectedAccount ?? null, source.connectedAccount)) return undefined;
+        if (source.kind === 'provider' && ((row.providerId ?? null) !== source.providerId
+            || row.providerConnectionId !== source.providerConnectionId)) return undefined;
+    }
+    return admitted.data;
+}
+
+type ComparableRequest = Readonly<{
+    request: NonNullable<NonNullable<UsageCoachEvaluationInput['detail']>['modelRequests']>[number];
+    cost: Readonly<{ amountUsd: number; kind: string; currency: string }>;
+}>;
+
+function firstCheaperModelPair<T extends ComparableRequest>(priced: readonly T[]): readonly [T, T] | undefined {
+    const modelId = (entry: T) => entry.request.requestIdentity.selection.modelId;
+    const turnId = (entry: T) => entry.request.turnId;
+    const cheaper = (entry: T, other: T) => entry.cost.amountUsd < other.cost.amountUsd;
+    const cohorts = new Map<string, T[]>();
+    const cohortOf = new Map<T, T[]>();
+    for (const entry of priced) {
+        const { sessionId, requestIdentity: { scopeKey, digest, selection } } = entry.request;
+        const key = JSON.stringify([sessionId, scopeKey, digest, selection.agentTargetKey, selection.providerConnectionId,
+            entry.cost.kind, entry.cost.currency]);
+        let cohort = cohorts.get(key);
+        if (!cohort) cohorts.set(key, cohort = []);
+        cohort.push(entry);
+        cohortOf.set(entry, cohort);
+    }
+    function cheapestDistinct(entries: T[], key: (entry: T) => string, admit: (entry: T) => boolean): readonly [T?, T?] {
+        let first: T | undefined;
+        let second: T | undefined;
+        for (const entry of entries) {
+            if (!admit(entry)) continue;
+            if (!first || cheaper(entry, first)) {
+                if (first && key(first) !== key(entry)) second = first;
+                first = entry;
+            } else if (key(entry) !== key(first) && (!second || cheaper(entry, second))) second = entry;
+        }
+        return [first, second];
+    }
+    const hasMatch = new Set<T>();
+    for (const cohort of cohorts.values()) {
+        const cheapest = cohort.reduce((best, entry) => cheaper(entry, best) ? entry : best);
+        // If the cheapest row is excluded, exclude its model or its turn
+        // first. Two distinct values of the other dimension cover the remaining exclusion.
+        const otherModels = cheapestDistinct(cohort, turnId, entry => modelId(entry) !== modelId(cheapest));
+        const otherTurns = cheapestDistinct(cohort, modelId, entry => turnId(entry) !== turnId(cheapest));
+        for (const entry of cohort) {
+            const fallback = modelId(entry) === modelId(cheapest) ? otherModels.find(other => other && turnId(other) !== turnId(entry))
+                : turnId(entry) === turnId(cheapest) ? otherTurns.find(other => other && modelId(other) !== modelId(entry))
+                    : cheapest;
+            if (fallback && cheaper(fallback, entry)) hasMatch.add(entry);
+        }
+    }
+    const model = priced.find(entry => hasMatch.has(entry));
+    if (!model) return undefined;
+    const candidate = cohortOf.get(model)!.find(entry => modelId(entry) !== modelId(model)
+        && turnId(entry) !== turnId(model) && cheaper(entry, model));
+    return candidate && [model, candidate];
+}
+
+export function applyUsageCoachPreferences(evaluation: UsageCoachEvaluation, preferences: Pick<UsageCoachSuppressionStateV1, 'suppressions'>,
     nowMs: number): UsageCoachEvaluation {
     if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new RangeError('Invalid usage preference observation time');
     const suppressions = new Map(preferences.suppressions.map(row => [row.evidenceKey, row]));
@@ -20,7 +100,7 @@ export function applyUsageCoachPreferences(evaluation: UsageCoachEvaluation, pre
         if (row.status !== 'finding') return row;
         const suppression = suppressions.get(row.finding.evidenceKey);
         const dismissed = suppression?.kind === 'dismissed';
-        const snoozedUntilMs = suppression?.kind === 'snoozed' && suppression.untilMs > nowMs ? suppression.untilMs : null;
+        const snoozedUntilMs = readEffectiveUsageCoachSnooze(suppression?.kind === 'snoozed' ? suppression.untilMs : null, nowMs);
         if (row.finding.state.dismissed === dismissed && row.finding.state.snoozedUntilMs === snoozedUntilMs) return row;
         return { ...row, finding: { ...row.finding, state: { ...row.finding.state,
             dismissed, snoozedUntilMs,
@@ -42,17 +122,50 @@ export function admitUsageCoachRemedies(evaluation: UsageCoachEvaluation, admitt
         // Ambiguous owner proposals grant no Apply. The Action owner revalidates at execution.
         const remedy = remedies.length === 1 ? remedies[0]!.remedy : null;
         return { ...row, finding: { ...row.finding, remedy,
-            action: remedy ? { actionId: 'usage.coach.apply' as const, detectorId: row.detectorId, evidenceKey: row.finding.evidenceKey } : null } };
+            action: remedy ? { actionId: USAGE_COACH_APPLY_ACTION_ID, detectorId: row.detectorId, evidenceKey: row.finding.evidenceKey } : null } };
     });
     return { ...evaluation, evaluations,
         findings: evaluations.flatMap(row => row.status === 'finding' ? [row.finding] : []) };
 }
 
-export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoachEvaluation {
+function detectorDisabled(preferences: UsageCoachPreferencesV1, id: UsageCoachDetectorId): boolean {
+    return preferences.disabledChecks.includes(id) || id === 'model_misfit' && preferences.modelSuggestion === 'off';
+}
+
+/** Retention only needs the configuration outcome for a detector whose evidence is being retired. */
+export function projectRetainedCoachConfiguration(
+    preferences: UsageCoachEvaluationInput['preferences'], evaluation: UsageCoachConceptEvaluation,
+): UsageCoachConceptEvaluation | undefined {
+    if (preferences === null) return undefined;
+    const configured = UsageCoachPreferencesV1Schema.parse(preferences ?? {});
+    const detectorId = evaluation.detectorId;
+    const capability = USAGE_COACH_REQUIRED_EVIDENCE[detectorId][0];
+    if (detectorDisabled(configured, detectorId)) return { detectorId, requiredEvidence: [capability], status: 'disabled' };
+    if (evaluation.status === 'disabled' || detectorId === 'model_misfit' && configured.modelSuggestion === 'complete_only') {
+        return { detectorId, requiredEvidence: [capability], status: 'insufficient_evidence', missingEvidence: [capability] };
+    }
+    return undefined;
+}
+
+function findingIdentityTail({ measurements, basis, classification, cacheCauses, modelComparison }: Pick<UsageCoachFinding,
+    'measurements' | 'basis' | 'classification' | 'cacheCauses' | 'modelComparison'>): string[] {
+    // Chart samples are presentation. Cache-cause facts can change the evidence identity.
+    return [JSON.stringify(measurements), basis.method, classification,
+        JSON.stringify(cacheCauses === undefined ? {} : { cacheCauses }),
+        ...(modelComparison ? [JSON.stringify(modelComparison)] : [])];
+}
+
+export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCatalog: UsageModelPriceCatalog,
+    pricingReuse?: UsagePricingReuse): UsageCoachEvaluation;
+export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCatalog: UsageModelPriceCatalog,
+    pricingReuse: UsagePricingReuse | undefined, hash: NativeSha256): UsageCoachEvaluation | Promise<UsageCoachEvaluation>;
+export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCatalog: UsageModelPriceCatalog,
+    pricingReuse: UsagePricingReuse | undefined, hash: NativeSha256 | undefined): UsageCoachEvaluation | Promise<UsageCoachEvaluation>;
+export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCatalog: UsageModelPriceCatalog,
+    pricingReuse?: UsagePricingReuse, hash?: NativeSha256): UsageCoachEvaluation | Promise<UsageCoachEvaluation> {
     // A failed Account read is not evidence that the user enabled every check.
     const preferences = input.preferences === null ? null : UsageCoachPreferencesV1Schema.parse(input.preferences ?? {});
-    const enabled = (id: UsageCoachDetectorId) => preferences !== null && !preferences.disabledChecks.includes(id)
-        && (id !== 'model_misfit' || preferences.modelSuggestion !== 'off');
+    const enabled = (id: UsageCoachDetectorId) => preferences !== null && !detectorDisabled(preferences, id);
     const inPeriod = (instant: number) => Number.isSafeInteger(instant) && instant >= input.period.startMs
         && instant < input.period.endMs && (input.asOfMs === null || instant <= input.asOfMs);
     const detail = preferences === null || input.detail?.coverage === 'unknown' ? undefined : input.detail;
@@ -81,8 +194,8 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                     'Expected compaction, tool clearing and deliberate model/effort rebuilds are excluded. Missing request causes or prices cannot establish waste.'],
                 advice: ['Use the request’s actual TTL, not a provider-wide default. Where supported, compare 1h versus 5m caching: avoided expiries per write must exceed (1h write rate − 5m write rate) / (5m write rate − read rate). Use the model’s catalog read rate, not a universal read multiplier.'] };
             case 'approval_friction': return { method: 'permission_wait_request_ttl_v1', kind: 'derived',
-                citations: [facts.costs.citation], limitations: ['A wait is cost-linked only when it reaches the witnessed active TTL; this is not a proven cache miss or wasted approval.'],
-                advice: ['Review consistently allowed operations for an appropriate allowlist or sandbox. Preserve meaningful approvals.'] };
+                citations: [facts.costs.citation], limitations: ['Counted only when a wait was long enough that the next reply may have cost more. It does not prove extra cost.'],
+                advice: ['Let the commands you always approve run without asking, and keep the approvals that matter.'] };
             case 'mcp_overhead': return { method: 'witnessed_mcp_definition_loading_v1', kind: 'vendor_fact',
                 citations: [facts.mcp.citation], limitations: ['Unused bindings alone are informational. No assumed tokens-per-tool or dollar saving.',
                     'The context-share threshold is Claude Code tool-search policy, not a research harm threshold.'],
@@ -113,37 +226,50 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                 advice: ['Inspect parent and subagent token shares. Ordinary subagents have independent caches; forks may reuse their parent prefix.'] };
         }
     };
+    type FindingEvaluation = Extract<UsageCoachConceptEvaluation, { status: 'finding' }>;
     const finding = (detectorId: UsageCoachDetectorId, capability: UsageCoachCapability,
         summaryCode: UsageCoachFinding['summaryCode'], evidence: UsageCoachFinding['evidence'], measurements: UsageCoachFinding['measurements'],
         coverage: UsageCoachFinding['coverage'] = detail?.coverage ?? 'partial',
         modelComparison?: UsageCoachFinding['modelComparison'],
         classification: UsageCoachFinding['classification'] = 'informational',
-        details: Pick<UsageCoachFinding, 'cacheCauses' | 'evidenceSeries'> = {}): UsageCoachConceptEvaluation => {
-        evidence.sort((a, b) => a.id.localeCompare(b.id) || a.observedAtMs - b.observedAtMs);
+        details: Pick<UsageCoachFinding, 'cacheCauses' | 'evidenceSeries'> = {}): FindingEvaluation | Promise<FindingEvaluation> => {
+        evidence.sort((a, b) => a.observedAtMs - b.observedAtMs || a.id.localeCompare(b.id));
         const evidenceBasis = basis(detectorId);
         if (measurements.some(row => row.unit === 'currency' && row.costKind === 'api_equivalent')) {
-            const catalog = input.accounting?.priceCatalog ?? bundledUsageModelPriceCatalog;
+            const catalog = input.accounting?.priceCatalog ?? fallbackCatalog;
             const priceDate = new Date(catalog.provenance.asOfMs);
             if (Number.isFinite(priceDate.getTime())) evidenceBasis.citations.push({ url: LITELLM_MODEL_PRICE_URL,
                 sourceKind: 'price_catalog', asOf: priceDate.toISOString().slice(0, 10) });
             evidenceBasis.limitations.push(`API-equivalent pricing uses U10 catalog ${catalog.provenance.revision}; not an invoice or plan-quota conversion.`);
         }
-        // The requested query key already identifies its range/calendar. An open
-        // query's witnessed display end advances without changing these facts.
-        // Presentation samples reuse this finding's evidence; adding a chart does not retire its dismissal or remedy identity.
-        const { evidenceSeries: _evidenceSeries, ...evidenceDetails } = details;
-        const evidenceKey = computeCanonicalDomainSeparatedDigest('happier.usage.coach.finding.v1',
-            [detectorId, input.queryKey, summaryCode, JSON.stringify(evidence), JSON.stringify(measurements),
-                evidenceBasis.method, classification, JSON.stringify(evidenceDetails),
-                ...(modelComparison ? [JSON.stringify(modelComparison)] : [])]);
-        const state = input.findingStates?.find(row => row.detectorId === detectorId && row.evidenceKey === evidenceKey)?.state
-            ?? { dismissed: false, snoozedUntilMs: null, applied: null };
-        return { detectorId, requiredEvidence: [capability], status: 'finding', finding: {
-            detectorId, evidenceKey, queryKey: input.queryKey, period: input.period, asOfMs: input.asOfMs,
-            currentness: input.currentness, coverage, severity: classification === 'cost_linked' ? 'warning' : 'info',
-            classification, basis: evidenceBasis, summaryCode, evidence, measurements, remedy: null,
-            action: null, state, ...details, ...(modelComparison ? { modelComparison } : {}),
-        } };
+        const identityTail = findingIdentityTail({ measurements, basis: evidenceBasis, classification, cacheCauses: details.cacheCauses, modelComparison });
+        const present = (evidenceKey: string, presentedEvidence = evidence): FindingEvaluation => {
+            const state = input.findingStates?.find(row => row.detectorId === detectorId && row.evidenceKey === evidenceKey)?.state
+                ?? { dismissed: false, snoozedUntilMs: null, applied: null };
+            return { detectorId, requiredEvidence: [capability], status: 'finding', finding: {
+                detectorId, evidenceKey, queryKey: input.queryKey, period: input.period, asOfMs: input.asOfMs,
+                currentness: input.currentness, coverage, severity: classification === 'cost_linked' ? 'warning' : 'info',
+                classification, basis: evidenceBasis, summaryCode, evidence: presentedEvidence, measurements, remedy: null,
+                action: null, state, ...details, ...(modelComparison ? { modelComparison } : {}),
+            } };
+        };
+        const previous = input.previousEvaluation?.findings.find(row => row.detectorId === detectorId
+            && row.queryKey === input.queryKey && row.summaryCode === summaryCode);
+        if (previous && previous.evidence.length === evidence.length) {
+            const previousTail = findingIdentityTail(previous);
+            if (previousTail.length === identityTail.length && identityTail.every((part, index) => part === previousTail[index])
+                && evidence.every((row, index) => {
+                    const prior = previous.evidence[index]!;
+                    return row.kind === prior.kind && row.id === prior.id && row.observedAtMs === prior.observedAtMs;
+                })) return present(previous.evidenceKey, previous.evidence);
+        }
+        // Identity order is independent of chronology. The query key binds the
+        // range and calendar. An advancing witnessed display end is presentation.
+        const identityEvidence = [...evidence].sort((a, b) => a.id.localeCompare(b.id) || a.observedAtMs - b.observedAtMs);
+        const domain = 'happier.usage.coach.finding.v1';
+        const parts = [detectorId, input.queryKey, summaryCode, JSON.stringify(identityEvidence), ...identityTail];
+        return hash ? computeCanonicalDomainSeparatedDigest(domain, parts, hash).then(present)
+            : present(computeCanonicalDomainSeparatedDigest(domain, parts));
     };
     const ref = (kind: UsageCoachFinding['evidence'][number]['kind'], row: { evidenceId: string; observedAtMs: number }) =>
         ({ kind, id: row.evidenceId, observedAtMs: row.observedAtMs });
@@ -151,6 +277,21 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
         unit: UsageCoachFinding['measurements'][number]['unit'],
         points: NonNullable<UsageCoachFinding['evidenceSeries']>[number]['points']) => ({ metric, unit,
         points: points.sort((a, b) => a.observedAtMs - b.observedAtMs || a.evidenceId.localeCompare(b.evidenceId)) });
+    // Every caller walks evidence by ascending end time. Track the latest
+    // compaction at each scope to answer inclusive range checks in one pass.
+    const orderedCompactions = detail?.compactions?.length
+        ? [...detail.compactions].sort((a, b) => a.observedAtMs - b.observedAtMs) : [];
+    const compactionLookup = (scope: 'sessionId' | 'turnId') => {
+        let index = 0;
+        const latest = new Map<string | null, number>();
+        return (key: string | null, start: number, end: number) => {
+            while (index < orderedCompactions.length && orderedCompactions[index]!.observedAtMs <= end) {
+                const fact = orderedCompactions[index++]!;
+                latest.set(fact[scope], fact.observedAtMs);
+            }
+            return (latest.get(key) ?? -Infinity) >= start;
+        };
+    };
     const usesComposition = enabled('duplicated_instructions') || enabled('cache_busting_prompt_changes') || enabled('idle_recaching') || enabled('cache_economics');
     const composition = !usesComposition || input.composition === undefined ? undefined
         : unique(input.composition);
@@ -163,6 +304,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
     const seenCacheInputs = new Set(cacheRows.map(row => JSON.stringify([row.sessionId ?? null, row.inputId])));
     if (cacheEnabled && composition) {
         const previous = new Map<string, typeof composition[number]>();
+        const compacted = compactionLookup('sessionId');
         for (const row of [...composition].sort((a, b) => a.observedAtMs - b.observedAtMs || a.evidenceId.localeCompare(b.evidenceId))) {
             if (row.boundary !== 'agent_native_request' || row.coverage !== 'complete_native' || !row.nativePrefix || !row.inputId) continue;
             const before = previous.get(row.sessionId);
@@ -175,8 +317,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                 cacheOutcome: prefix.cacheOutcome, missCause: prefix.missCause, cacheWriteTokens: prefix.cacheWriteTokens,
                 idleMs: before ? row.observedAtMs - before.observedAtMs : null, ttlMs: prefix.ttlMs,
                 prefixDigest: prefix.digest, previousPrefixDigest: before?.nativePrefix?.digest ?? null,
-                rebuildCause: detail?.compactions?.some(compaction => compaction.sessionId === row.sessionId
-                    && before && compaction.observedAtMs >= before.observedAtMs && compaction.observedAtMs <= row.observedAtMs)
+                rebuildCause: before && compacted(row.sessionId, before.observedAtMs, row.observedAtMs)
                     ? 'compaction' : before?.requestIdentity && row.requestIdentity
                         && before.requestIdentity.selection.modelId !== row.requestIdentity.selection.modelId ? 'model_switch' : 'unknown',
             });
@@ -185,12 +326,15 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
         }
     }
     const previousCacheRequest = new Map<string, number>();
+    const compactedSession = compactionLookup('sessionId');
+    const compactedTurn = compactionLookup('turnId');
     for (const row of [...cacheRows].sort((a, b) => a.observedAtMs - b.observedAtMs || a.evidenceId.localeCompare(b.evidenceId))) {
         if (!row.sessionId && !row.turnId) continue;
         const scope = JSON.stringify([row.sessionId ?? null, row.sessionId ? null : row.turnId]);
         const before = previousCacheRequest.get(scope) ?? input.period.startMs;
-        if (detail?.compactions?.some(compaction => (row.sessionId ? compaction.sessionId === row.sessionId : compaction.turnId === row.turnId)
-            && compaction.observedAtMs >= before && compaction.observedAtMs <= row.observedAtMs)) row.rebuildCause = 'compaction';
+        const compacted = row.sessionId ? compactedSession(row.sessionId, before, row.observedAtMs)
+            : compactedTurn(row.turnId!, before, row.observedAtMs);
+        if (compacted) row.rebuildCause = 'compaction';
         previousCacheRequest.set(scope, row.observedAtMs);
     }
     const expectedRebuild = (row: UsageCoachNativeCacheFact) => row.rebuildCause !== undefined
@@ -204,15 +348,29 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
         return null;
     };
     const usesPrices = cacheEnabled || enabled('context_bloat');
-    const catalog = usesPrices ? input.accounting?.priceCatalog ?? bundledUsageModelPriceCatalog : bundledUsageModelPriceCatalog;
+    const catalog = usesPrices ? input.accounting?.priceCatalog ?? fallbackCatalog : fallbackCatalog;
     const accountingRows = usesPrices && input.accounting?.contributions
         ? [...new Map(input.accounting.contributions.filter(row => inPeriod(row.observedAtMs)).map(row => [row.id, row])).values()] : undefined;
-    const pricedRows = accountingRows?.map(row => ({ row, price: row.tokenCategories
-        ? estimateUsageModelCost(row.modelId, row.tokenCategories, catalog, input.pricingOverrides) : null }));
+    const estimateCost = createUsageModelCostEstimator(catalog, input.pricingOverrides, pricingReuse);
+    const pricedRows = accountingRows?.map(row => {
+        let price: ReturnType<typeof estimateCost> | undefined;
+        return { row, get price() {
+            if (price === undefined) price = row.tokenCategories ? estimateCost(row.modelId, row.tokenCategories) : null;
+            return price;
+        } };
+    });
+    const pricedRequests = new Map<string, NonNullable<typeof pricedRows>>();
+    const requestKey = (sessionId: string, turnId: string, modelId: string) => JSON.stringify([sessionId, turnId, modelId]);
+    for (const entry of cacheRows.length ? pricedRows ?? [] : []) {
+        const row = entry.row;
+        if (row.eventCount !== 1 || !row.sessionId || !row.turnId || !row.modelId) continue;
+        const key = requestKey(row.sessionId, row.turnId, row.modelId);
+        const matches = pricedRequests.get(key);
+        if (matches) matches.push(entry); else pricedRequests.set(key, [entry]);
+    }
     const cachePremium = (row: UsageCoachNativeCacheFact): number | null => {
         if (!cacheCause(row) || row.rebuildCause !== 'unexpected' || !row.sessionId || !row.turnId || !row.modelId) return null;
-        const matches = pricedRows?.filter(entry => entry.row.sessionId === row.sessionId && entry.row.turnId === row.turnId
-            && entry.row.modelId === row.modelId && entry.row.eventCount === 1) ?? [];
+        const matches = pricedRequests.get(requestKey(row.sessionId, row.turnId, row.modelId)) ?? [];
         if (matches.length !== 1 || !matches[0]!.price || !matches[0]!.row.tokenCategories
             || matches[0]!.row.tokenCategories.cacheWrite !== row.cacheWriteTokens) return null;
         const rates = matches[0]!.price!.price.rates;
@@ -226,15 +384,32 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
         return write === undefined || rates.cacheReadUsdPerMillion === undefined ? null
             : Math.max(0, row.cacheWriteTokens! * (write - rates.cacheReadUsdPerMillion) / 1_000_000);
     };
-    const totalPricedCost = pricedRows?.length && pricedRows.every(entry => entry.price !== null)
-        ? pricedRows.reduce((sum, entry) => sum + entry.price!.total, 0) : null;
+    const hasPricedCacheCause = cacheRows.some(row => cacheCause(row) !== null && row.rebuildCause === 'unexpected');
+    const totalPricedCost = () => {
+        if (!hasPricedCacheCause || !pricedRows?.length) return null;
+        const projection = input.accounting && readUsagePageCostProjectionBasis(input.accounting);
+        const matchingPrices = projection?.catalog === catalog
+            && sameStrictJsonValue(projection.overrides, input.pricingOverrides ?? {});
+        let total = 0;
+        for (const entry of pricedRows) {
+            const { cost, tokenCategories } = entry.row;
+            // A missing token operand or a money-only zero has no estimate.
+            const projected = matchingPrices && tokenCategories && cost.pricingSource !== 'no_tokens'
+                ? cost.apiEquivalentUsd : undefined;
+            const amount = projected ?? entry.price?.total;
+            if (amount === undefined) return null;
+            total += amount;
+        }
+        return total;
+    };
+    const cacheSpend = totalPricedCost();
     const causeShare = (rows: readonly UsageCoachNativeCacheFact[]) => {
         const premiums = rows.map(cachePremium);
-        if (!premiums.length || premiums.some(value => value === null) || totalPricedCost === null || totalPricedCost <= 0) return null;
-        return premiums.reduce<number>((sum, value) => sum + value!, 0) / totalPricedCost;
+        if (!premiums.length || premiums.some(value => value === null) || cacheSpend === null || cacheSpend <= 0) return null;
+        return premiums.reduce<number>((sum, value) => sum + value!, 0) / cacheSpend;
     };
 
-    const evaluations = USAGE_COACH_DETECTOR_IDS.map((id): UsageCoachConceptEvaluation => {
+    const evaluations = USAGE_COACH_DETECTOR_IDS.map((id): UsageCoachConceptEvaluation | Promise<UsageCoachConceptEvaluation> => {
         const capability = USAGE_COACH_REQUIRED_EVIDENCE[id][0];
         if (preferences === null) return insufficient(id, capability);
         if (!enabled(id)) return { detectorId: id, requiredEvidence: [capability], status: 'disabled' };
@@ -294,32 +469,18 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                         if (!basis || basis.kind === 'mixed' || costs.some(cost => !cost || cost.kind !== basis.kind || cost.currency !== basis.currency)) return [];
                         // Consume the host-captured AMEND-2 identity, never current Session binding
                         // dimensions. Mixed or missing source evidence remains explicitly unknown.
-                        const sources = contributions.map(row => {
-                            const source = row.providerAttribution !== 'known' ? undefined : row.providerSource === 'native'
-                                ? { kind: 'native', connectedAccount: row.connectedAccount ?? null }
-                                : row.providerSource === 'provider' ? { kind: 'provider', providerId: row.providerId ?? null,
-                                    providerConnectionId: row.providerConnectionId } : undefined;
-                            const parsed = UsageRequestAttributionSchema.shape.source.safeParse(source);
-                            return parsed.success ? parsed.data : undefined;
-                        });
-                        const responseSource = sources[0] && sources.every(source => source && sameStrictJsonValue(source, sources[0]))
-                            ? sources[0] : undefined;
-                        return [{ request, contributions, responseSource,
+                        return [{ request, contributions,
+                            providerReported: costs.every(cost => cost?.source === 'provider_reported'),
                             cost: { ...basis, kind: basis.kind, amountUsd: costs.reduce((sum, cost) => sum + cost!.amountUsd, 0) } }];
                     });
-                    // Each observed request participates once; the finding does not add speculative savings across pairs.
-                    for (const model of priced) {
+                    // Keep the original evidence order when choosing the first
+                    // model and first cheaper candidate within its comparison cohort.
+                    const pair = firstCheaperModelPair(priced);
+                    if (pair) {
+                        const [model, candidate] = pair;
                         const selection = model.request.requestIdentity.selection;
-                        const candidate = priced.find(other => other.request.sessionId === model.request.sessionId
-                            && other.request.turnId !== model.request.turnId
-                            && other.request.requestIdentity.scopeKey === model.request.requestIdentity.scopeKey
-                            && other.request.requestIdentity.digest === model.request.requestIdentity.digest
-                            && other.request.requestIdentity.selection.agentTargetKey === selection.agentTargetKey
-                            && other.request.requestIdentity.selection.providerConnectionId === selection.providerConnectionId
-                            && other.request.requestIdentity.selection.modelId !== selection.modelId
-                            && other.cost.kind === model.cost.kind && other.cost.currency === model.cost.currency
-                            && other.cost.amountUsd < model.cost.amountUsd);
-                        if (!candidate) continue;
+                        const modelSource = compareResponseSource(model.contributions);
+                        const candidateSource = compareResponseSource(candidate.contributions);
                         return finding(id, capability, 'comparable_completed_request_cost_difference',
                             [ref('model_comparison', model.request), ref('model_comparison', candidate.request),
                                 ...[...model.contributions, ...candidate.contributions].map(row => ({ kind: 'accounting' as const,
@@ -334,10 +495,10 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                             modelCost: model.cost.amountUsd, candidateCost: candidate.cost.amountUsd,
                             currency: model.cost.currency, costKind: model.cost.kind,
                             costCoverage: 'partial',
-                            providerAttribution: model.responseSource && candidate.responseSource ? 'known' : 'unknown',
-                            ...(model.responseSource ? { modelResponseSource: model.responseSource } : {}),
-                            ...(candidate.responseSource ? { candidateResponseSource: candidate.responseSource } : {}),
-                        });
+                            providerAttribution: modelSource && candidateSource ? 'known' : 'unknown',
+                            ...(modelSource ? { modelResponseSource: modelSource } : {}),
+                            ...(candidateSource ? { candidateResponseSource: candidateSource } : {}),
+                        }, model.providerReported && candidate.providerReported ? 'cost_linked' : 'informational');
                     }
                 }
                 // Completion of matched host requests is the sole model trigger. A synthetic
@@ -409,6 +570,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                 if (!detail?.fileReads) return insufficient(id, capability);
                 const rows = unique(detail.fileReads).sort((a, b) => a.observedAtMs - b.observedAtMs);
                 const previous = new Map<string, typeof rows[number]>();
+                const compacted = compactionLookup('turnId');
                 const redundant: typeof rows = [];
                 const evidence = new Map<string, typeof rows[number]>();
                 let unknown = false;
@@ -416,8 +578,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                     const key = JSON.stringify([row.turnId, row.fileKey, row.selectionKey]);
                     const before = previous.get(key);
                     if (before && (row.versionDigest === null || before.versionDigest === null)) unknown = true;
-                    else if (before && row.versionDigest === before.versionDigest && !detail.compactions?.some(compaction => compaction.turnId === row.turnId
-                        && compaction.observedAtMs >= before.observedAtMs && compaction.observedAtMs <= row.observedAtMs)) {
+                    else if (before && row.versionDigest === before.versionDigest && !compacted(row.turnId, before.observedAtMs, row.observedAtMs)) {
                         if (row.reason === 'redundant') { redundant.push(row); evidence.set(before.evidenceId, before); evidence.set(row.evidenceId, row); }
                         else if (row.reason === 'unknown') unknown = true;
                     }
@@ -475,14 +636,16 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                 if (!pricedRows) return insufficient(id, capability);
                 const sessions = new Map<string, typeof pricedRows>();
                 for (const entry of pricedRows) {
-                    if (!entry.row.sessionId || entry.row.eventCount !== 1 || !entry.row.tokenCategories) continue;
+                    if (!entry.row.sessionId || entry.row.eventCount !== 1 || !hasMeasuredUsageTokenCategories(entry.row.tokenCategories)) continue;
                     const group = sessions.get(entry.row.sessionId) ?? [];
                     group.push(entry); sessions.set(entry.row.sessionId, group);
                 }
                 for (const group of sessions.values()) {
                     group.sort((a, b) => a.row.observedAtMs - b.row.observedAtMs || a.row.id.localeCompare(b.row.id));
-                    const size = (entry: typeof group[number]) => entry.row.tokenCategories!.input
-                        + entry.row.tokenCategories!.cacheRead + entry.row.tokenCategories!.cacheWrite;
+                    const size = (entry: typeof group[number]) => {
+                        const categories = entry.row.tokenCategories as MeasuredUsageTokenCategories;
+                        return categories.input + categories.cacheRead + categories.cacheWrite;
+                    };
                     let growingRequest: typeof group[number] | undefined;
                     for (let index = group.length - 1; index > 0; index -= 1) {
                         if (size(group[index]!) > size(group[index - 1]!)) {
@@ -496,7 +659,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                     const measurements: UsageCoachFinding['measurements'] = [{ metric: 'composed_tokens', value: size(growingRequest), unit: 'tokens' }];
                     if (group.every(entry => entry.price !== null && (entry.row.tokenCategories!.cacheRead === 0
                         || entry.price!.price.rates.cacheReadUsdPerMillion !== undefined))) measurements.push({
-                        metric: 'cached_history_cost', value: group.reduce((sum, entry) => sum + entry.row.tokenCategories!.cacheRead
+                        metric: 'cached_history_cost', value: group.reduce((sum, entry) => sum + (entry.row.tokenCategories as MeasuredUsageTokenCategories).cacheRead
                             * (entry.price!.price.rates.cacheReadUsdPerMillion ?? 0) / 1_000_000, 0),
                         unit: 'currency', currency: 'USD', costKind: 'api_equivalent',
                     });
@@ -506,12 +669,13 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                         observedAtMs: entry.row.observedAtMs, value: size(entry) })))] });
                 }
                 return negative(id, capability, input.accounting?.coverage?.status === 'complete'
-                    && pricedRows.every(entry => entry.row.eventCount === 1 && entry.row.tokenCategories !== undefined && entry.row.tokenCategories !== null));
+                    && pricedRows.every(entry => entry.row.eventCount === 1 && hasMeasuredUsageTokenCategories(entry.row.tokenCategories)));
             }
             case 'cache_economics': {
-                if (!accountingRows?.length || accountingRows.some(row => !row.tokenCategories)) return insufficient(id, capability);
-                const totals = accountingRows.reduce((sum, row) => ({ input: sum.input + row.tokenCategories!.input,
-                    read: sum.read + row.tokenCategories!.cacheRead, write: sum.write + row.tokenCategories!.cacheWrite }), { input: 0, read: 0, write: 0 });
+                if (!accountingRows?.length || accountingRows.some(row => !hasMeasuredUsageTokenCategories(row.tokenCategories))) return insufficient(id, capability);
+                const categoryRows = accountingRows.map(row => ({ ...row, tokenCategories: row.tokenCategories as MeasuredUsageTokenCategories }));
+                const totals = categoryRows.reduce((sum, row) => ({ input: sum.input + row.tokenCategories.input,
+                    read: sum.read + row.tokenCategories.cacheRead, write: sum.write + row.tokenCategories.cacheWrite }), { input: 0, read: 0, write: 0 });
                 const denominator = totals.input + totals.read + totals.write;
                 if (denominator === 0) return negative(id, capability, input.accounting?.coverage?.status === 'complete');
                 const measurements: UsageCoachFinding['measurements'] = [
@@ -522,7 +686,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                 ];
                 const causes = cacheRows.filter(row => cacheCause(row) !== null);
                 const share = causeShare(causes);
-                if (share !== null) measurements.push({ metric: 'cache_replacement_premium', value: share * totalPricedCost!,
+                if (share !== null) measurements.push({ metric: 'cache_replacement_premium', value: share * cacheSpend!,
                     unit: 'currency', currency: 'USD', costKind: 'api_equivalent' }, { metric: 'cache_cost_share', value: share, unit: 'count' });
                 const cacheCauses: NonNullable<UsageCoachFinding['cacheCauses']> = (['ttl_expired', 'prefix_change'] as const).flatMap(cause => {
                     const matches = causes.filter(row => row.missCause === cause);
@@ -537,7 +701,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                 ], measurements, input.accounting?.coverage?.status ?? 'unknown', undefined,
                 share !== null && share >= facts.costs.behaviorFlagShare ? 'cost_linked' : 'informational', { cacheCauses,
                     evidenceSeries: (['input_tokens', 'cache_read_tokens', 'cache_write_tokens'] as const).map(metric => series(metric, 'tokens',
-                        accountingRows.map(row => ({ evidenceId: row.id, observedAtMs: row.observedAtMs, value: metric === 'input_tokens'
+                        categoryRows.map(row => ({ evidenceId: row.id, observedAtMs: row.observedAtMs, value: metric === 'input_tokens'
                             ? row.tokenCategories!.input : metric === 'cache_read_tokens' ? row.tokenCategories!.cacheRead : row.tokenCategories!.cacheWrite })))),
                 });
             }
@@ -552,8 +716,11 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
                     series('output_tokens', 'tokens', rows.map(row => ({ evidenceId: row.evidenceId, observedAtMs: row.observedAtMs, value: row.outputTokens }))),
                     series('thinking_tokens', 'tokens', rows.map(row => ({ evidenceId: row.evidenceId, observedAtMs: row.observedAtMs, value: row.thinkingTokens }))),
                 ] });
-                if (result.status === 'finding') result.finding.basis.limitations.push(`Recorded efforts: ${[...new Set(rows.map(row => row.effort))].join(', ')}.`);
-                return result;
+                const recordEfforts = (evaluation: FindingEvaluation) => {
+                    evaluation.finding.basis.limitations.push(`Recorded efforts: ${[...new Set(rows.map(row => row.effort))].join(', ')}.`);
+                    return evaluation;
+                };
+                return result instanceof Promise ? result.then(recordEfforts) : recordEfforts(result);
             }
             case 'subagent_fanout': {
                 const rows = unique(detail?.subagentUsage ?? []).filter(row => Number.isFinite(row.parentTokens) && row.parentTokens >= 0
@@ -572,26 +739,40 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput): UsageCoach
             case 'outside_usage': {
                 const accounting = input.accounting;
                 if (!accounting?.contributions || !accounting.coverage) return insufficient(id, capability);
-                const rows = [...new Map(accounting.contributions.filter(row => inPeriod(row.observedAtMs))
-                    .map(row => [row.id, row])).values()];
-                const summary = summarizeUsageExecutionSources(rows);
-                const outside = summary.groups.find(group => group.execution === 'outside')?.contributions ?? [];
-                if (outside.length) return finding(id, capability, 'outside_happier_usage_observed',
-                    outside.map(row => ({ kind: 'accounting', id: row.id, observedAtMs: row.observedAtMs })),
-                    [{ metric: 'outside_tokens', value: outside.reduce((sum, row) => sum + row.tokens.total, 0), unit: 'tokens' }], accounting.coverage.status,
-                    undefined, 'informational', { evidenceSeries: [series('outside_tokens', 'tokens', outside.map(row => ({ evidenceId: row.id,
-                        observedAtMs: row.observedAtMs, value: row.tokens.total })))] });
+                const rows = new Map<string, UsageAnalyticsContribution>();
+                for (const row of accounting.contributions) if (inPeriod(row.observedAtMs)) rows.set(row.id, row);
+                const evidence: UsageCoachFinding['evidence'] = [];
+                const points: NonNullable<UsageCoachFinding['evidenceSeries']>[number]['points'] = [];
+                let allInHappier = true;
+                let outsideTokens = 0;
+                for (const row of rows.values()) {
+                    const execution = row.sourceContext?.execution;
+                    if (execution !== 'happier') allInHappier = false;
+                    if (execution !== 'outside') continue;
+                    evidence.push({ kind: 'accounting', id: row.id, observedAtMs: row.observedAtMs });
+                    const { total } = resolveUsageMeasuredTokens(row.tokens);
+                    if (total === null) continue;
+                    outsideTokens += total;
+                    points.push({ evidenceId: row.id, observedAtMs: row.observedAtMs, value: total });
+                }
+                if (evidence.length) return finding(id, capability, 'outside_happier_usage_observed', evidence,
+                    points.length ? [{ metric: 'outside_tokens', value: outsideTokens, unit: 'tokens' }] : [], accounting.coverage.status,
+                    undefined, 'informational', points.length ? { evidenceSeries: [series('outside_tokens', 'tokens', points)] } : {});
                 return negative(id, capability, accounting.coverage.status === 'complete' && accounting.coverage.range.complete
                     && accounting.coverage.range.startMs === input.period.startMs && accounting.coverage.range.endMs === input.period.endMs
-                    && summary.coverage === 'complete');
+                    && allInHappier);
             }
             default: return insufficient(id, capability);
         }
     });
-    const result: UsageCoachEvaluation = { v: 1, queryKey: input.queryKey, period: input.period, asOfMs: input.asOfMs,
-        currentness: input.currentness, evaluations,
-        findings: evaluations.flatMap(row => row.status === 'finding' ? [row.finding] : []),
-        unavailableChecks: [{ check: 'fast_mode', reason: 'not_available' }, { check: 'scheduled_interval_vs_ttl', reason: 'not_available' }],
+    const present = (resolved: UsageCoachConceptEvaluation[]): UsageCoachEvaluation => {
+        const result: UsageCoachEvaluation = { v: 1, queryKey: input.queryKey, period: input.period, asOfMs: input.asOfMs,
+            currentness: input.currentness, evaluations: resolved,
+            findings: resolved.flatMap(row => row.status === 'finding' ? [row.finding] : []),
+            unavailableChecks: [{ check: 'fast_mode', reason: 'not_available' }, { check: 'scheduled_interval_vs_ttl', reason: 'not_available' }],
+        };
+        return admitUsageCoachRemedies(result, input.admittedRemedies ?? []);
     };
-    return admitUsageCoachRemedies(result, input.admittedRemedies ?? []);
+    return evaluations.every((evaluation): evaluation is UsageCoachConceptEvaluation => !(evaluation instanceof Promise))
+        ? present(evaluations) : Promise.all(evaluations).then(present);
 }

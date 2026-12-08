@@ -11,10 +11,11 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { randomUUID } from 'node:crypto';
 
 import { z } from 'zod/mini';
-import { StructuredQuestionAnswersV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 
 import type { StoredCredentials } from '@/persistence';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
 import { createSessionHandleAuthService } from '@/plugins/runtime/context/session/services/auth';
 import { createSessionScopedMcpServices } from '@/plugins/runtime/context/session/services/mcp';
 import { hostSubagentStore } from '@/session/subagents/hostSubagentStore';
@@ -33,6 +34,7 @@ export type PluginSessionLiveCapabilities = Readonly<{
   permissionHandler?: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'> & Partial<Pick<ProviderEnforcedPermissionHandler, 'settleObservedDecision'>>;
   interactions?: InteractionsService;
   readPermissionMode: () => string;
+  applyPermissionModeIntent?: (mode: NonNullable<PermissionResult['mode']>) => Promise<void>;
   media?: SessionMediaService;
   signal?: AbortSignal;
   isCurrent?: () => boolean;
@@ -64,7 +66,7 @@ function current(check: () => boolean): boolean {
   }
 }
 
-function combineSignals(
+export function combineSignals(
   first: AbortSignal | undefined,
   second: AbortSignal | undefined,
   third?: AbortSignal,
@@ -92,10 +94,65 @@ const observedDecisionSchema = z.strictObject({
   source: z.string(),
   decision: z.enum(['approved', 'denied', 'abort']),
   answers: z.optional(StructuredQuestionAnswersV1Schema),
+  answerDetails: z.optional(StructuredQuestionAnswerDetailsV1Schema),
 });
+
+export function readNativeObservedPermissionDecision(request: unknown) {
+  return observedDecisionSchema.parse(request);
+}
 
 function permissionUnavailable(code: string): never {
   throw new PluginError({ code, message: 'Session permission scope is unavailable' });
+}
+
+export function createNativePermissionDecisionApplication(params: Readonly<{
+  acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
+  applyPermissionModeIntent?: PluginSessionLiveCapabilities['applyPermissionModeIntent'];
+}>): (decision: PermissionResult) => Promise<void> {
+  return async decision => {
+    if (decision.mode !== undefined && !params.applyPermissionModeIntent) {
+      return permissionUnavailable('plugin_session_permission_scope_unavailable');
+    }
+    await params.acknowledgeDecisionApplication?.(decision);
+    if (decision.mode !== undefined && params.applyPermissionModeIntent) {
+      await params.applyPermissionModeIntent(decision.mode);
+    }
+  };
+}
+
+/** Shared request/result projection; the calling Session or Run owns admission and lifetime. */
+export async function requestNativePermissionDecision(params: Readonly<{
+  permissionHandler: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'>;
+  owner: NonNullable<NonNullable<Parameters<ProviderEnforcedPermissionHandler['handleToolCall']>[3]>['owner']>;
+  request: Parameters<SessionHandle['permissions']['requestDecision']>[0];
+  buildNativeChoices?: NonNullable<Parameters<SessionHandle['permissions']['requestDecision']>[1]>['buildNativeChoices'];
+  signal?: AbortSignal;
+  permissionContext?: ReturnType<typeof readActiveTurnPermissionContext>;
+  acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
+  applyPermissionModeIntent?: PluginSessionLiveCapabilities['applyPermissionModeIntent'];
+}>): ReturnType<SessionHandle['permissions']['requestDecision']> {
+  const { request } = params;
+  const toolName = request.toolName?.trim();
+  if (!toolName) return permissionUnavailable('plugin_session_permission_tool_unavailable');
+  const requestId = request.toolCallId?.trim() || request.requestId?.trim()
+    || `plugin-session-permission:${randomUUID()}`;
+  const acknowledgeDecisionApplication = request.nativeChoices
+    ? createNativePermissionDecisionApplication(params) : params.acknowledgeDecisionApplication;
+  const result = await params.permissionHandler.handleToolCall(requestId, toolName,
+    request.input ?? Object.freeze({}), {
+      owner: params.owner,
+      ...params.permissionContext,
+      ...(request.requireExplicitApproval === true ? { requireExplicitApproval: 'provider' } : {}),
+      ...(isAgentStructuredQuestionToolName(toolName)
+        ? { origin: 'host_occurrence_question' as const, lifetime: 'occurrence' as const } : {}),
+      ...(request.source?.trim() ? { source: request.source.trim() } : {}),
+      ...(request.traceSummary ? { traceSummary: request.traceSummary } : {}),
+      ...(request.nativeChoices ? { nativeChoices: request.nativeChoices } : {}),
+      ...(params.buildNativeChoices ? { buildNativeChoices: params.buildNativeChoices } : {}),
+      signal: params.signal,
+      ...(acknowledgeDecisionApplication ? { acknowledgeDecisionApplication } : {}),
+    });
+  return Object.freeze({ ...result });
 }
 
 export function createPluginSessionHandleCapabilitiesFactory(
@@ -216,7 +273,7 @@ export function createPluginSessionHandleCapabilitiesFactory(
         if (!live.permissionHandler.settleObservedDecision) {
           return permissionUnavailable('plugin_session_permission_settlement_unavailable');
         }
-        const observed = observedDecisionSchema.parse(request);
+        const observed = readNativeObservedPermissionDecision(request);
         const settled = await live.permissionHandler.settleObservedDecision({ ...observed, owner });
         if (!isSameLive(live) || !isLiveCurrent(live)) {
           return permissionUnavailable('plugin_session_permission_scope_retired');
@@ -228,35 +285,18 @@ export function createPluginSessionHandleCapabilitiesFactory(
         if (!live?.permissionHandler || !isLiveCurrent(live)) {
           return permissionUnavailable('plugin_session_permission_scope_unavailable');
         }
-        const toolName = request.toolName?.trim();
-        if (!toolName) return permissionUnavailable('plugin_session_permission_tool_unavailable');
-        const requestId = request.toolCallId?.trim()
-          || request.requestId?.trim()
-          || `plugin-session-permission:${randomUUID()}`;
-        const permissionContext = readActiveTurnPermissionContext(live);
-        const occurrenceQuestion = isAgentStructuredQuestionToolName(toolName);
-        const result = await live.permissionHandler.handleToolCall(
-          requestId,
-          toolName,
-          request.input ?? Object.freeze({}),
-          {
-            owner,
-            ...permissionContext,
-            ...(occurrenceQuestion ? { origin: 'host_occurrence_question' as const, lifetime: 'occurrence' as const } : {}),
-            ...(request.source?.trim() ? { source: request.source.trim() } : {}),
-            signal: operationSignal(live, options?.signal),
-            ...(options?.acknowledgeDecisionApplication
-              ? { acknowledgeDecisionApplication: options.acknowledgeDecisionApplication }
-              : {}),
-          },
-        );
+        const result = await requestNativePermissionDecision({
+          permissionHandler: live.permissionHandler, owner, request,
+          permissionContext: readActiveTurnPermissionContext(live),
+          signal: operationSignal(live, options?.signal),
+          acknowledgeDecisionApplication: options?.acknowledgeDecisionApplication,
+          buildNativeChoices: options?.buildNativeChoices,
+          applyPermissionModeIntent: live.applyPermissionModeIntent,
+        });
         if (!isSameLive(live) || !isLiveCurrent(live)) {
           return permissionUnavailable('plugin_session_permission_scope_retired');
         }
-        return Object.freeze({
-          decision: result.decision,
-          ...(result.answers ? { answers: result.answers } : {}),
-        });
+        return result;
       },
       getMode() {
         const live = readLive();
@@ -298,6 +338,20 @@ export function createPluginSessionHandleCapabilitiesFactory(
     } satisfies SessionHandle['mcp']);
 
     const media = Object.freeze({
+      async publishToolResultMedia(request, options) {
+        const live = readLive();
+        if (!live?.media?.publishToolResultMedia || !isLiveCurrent(live)) {
+          throw new PluginError({ code: 'plugin_session_media_unavailable', message: 'Session tool-result media is unavailable' });
+        }
+        const signal = operationSignal(live, options?.signal);
+        await live.media.publishToolResultMedia(request, { signal });
+        if (signal?.aborted || !isSameLive(live) || !isLiveCurrent(live)) {
+          throw new PluginError({
+            code: 'plugin_session_media_publication_outcome_unknown',
+            message: 'Media publication may have committed before its Session scope retired',
+          });
+        }
+      },
       async registerSourceRoot(request, options) {
         const live = readLive();
         if (!live?.media || !isLiveCurrent(live)) {

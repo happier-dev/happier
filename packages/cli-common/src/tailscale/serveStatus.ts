@@ -50,8 +50,8 @@ export type TailscaleServeRootSlot =
   | Readonly<{ kind: 'exact'; httpsUrl: string | null }>
   | Readonly<{ kind: 'conflict'; exposure: 'serve' | 'funnel'; httpsUrl: string | null }>;
 
-function isRootProxyLine(line: string): boolean {
-  return /^\|?--\s+\/\s+proxy\s+/iu.test(String(line ?? '').trim());
+function isRootServeLine(line: string): boolean {
+  return /^\|?--\s+\/\s+(?:proxy|path|text)\s+/iu.test(String(line ?? '').trim());
 }
 
 function proxyTargetMatchesInternalServerUrl(target: URL, internalServerUrl: string): boolean {
@@ -66,6 +66,8 @@ function proxyTargetMatchesInternalServerUrl(target: URL, internalServerUrl: str
   return Boolean(
     wanted.port
     && target.port === wanted.port
+    && target.protocol === wanted.protocol
+    && target.pathname === wanted.pathname
     && loopbackSpellings.has(target.hostname.toLowerCase())
     && loopbackSpellings.has(wanted.hostname.toLowerCase()),
   );
@@ -78,6 +80,7 @@ function proxyTargetMatchesInternalServerUrl(target: URL, internalServerUrl: str
 export function classifyTailscaleServeRootSlot(
   statusText: string,
   internalServerUrl: string,
+  options: Readonly<{ httpsPort?: number; requireVacantListener?: boolean }> = {},
 ): TailscaleServeRootSlot {
   let currentHttpsUrl: string | null = null;
   const lines = String(statusText ?? '').split(/\r?\n/u);
@@ -85,12 +88,31 @@ export function classifyTailscaleServeRootSlot(
     const line = String(rawLine ?? '').trim();
     if (!line) continue;
 
+    // A dedicated HTTPS listener must not replace an existing TCP forward.
+    // Match listener rows, excluding the |--> row naming its local target.
+    const tcpListener = line.match(/^(?:\|--\s+)?(tcp:\/\/\S+)/iu)?.[1];
+    if (tcpListener) {
+      try {
+        if (new URL(tcpListener).port === normalizeHttpsPort(options.httpsPort)) {
+          return { kind: 'conflict', exposure: /\bfunnel\b/iu.test(statusText) ? 'funnel' : 'serve', httpsUrl: null };
+        }
+      } catch {
+        // Non-URL status annotations cannot describe a matching listener.
+      }
+      continue;
+    }
+
     const maybeHttps = line.match(/^(https:\/\/\S+)/iu)?.[1];
     if (maybeHttps && !line.toLowerCase().includes('proxy')) {
       currentHttpsUrl = normalizeHttpsUrl(maybeHttps);
+      // A new foreground Serve session owns the whole listener. An existing
+      // mount at a sibling path occupies it, including a public Funnel.
+      if (options.requireVacantListener && currentHttpsUrl && httpsUrlMatchesPort(currentHttpsUrl, options.httpsPort)) {
+        return { kind: 'conflict', exposure: /\(Funnel on\)/iu.test(line) ? 'funnel' : 'serve', httpsUrl: currentHttpsUrl };
+      }
       continue;
     }
-    if (!isRootProxyLine(line)) continue;
+    if (!isRootServeLine(line) || !currentHttpsUrl || !httpsUrlMatchesPort(currentHttpsUrl, options.httpsPort)) continue;
 
     const target = tryParseProxyTargetFromLine(line);
     if (target && proxyTargetMatchesInternalServerUrl(target, internalServerUrl)) {
@@ -103,6 +125,15 @@ export function classifyTailscaleServeRootSlot(
     };
   }
   return { kind: 'free' };
+}
+
+/** Foreground Serve prints the mount on the URL line, ahead of its proxy row. */
+export function readTailscaleForegroundServeRootUrl(urlLine: string, proxyLine: string, origin: string): string | null {
+  if (!/^\|--\s+proxy\s+/u.test(proxyLine.trim())) return null;
+  const url = normalizeHttpsUrl(urlLine);
+  if (!url || new URL(url).pathname !== '/' || !httpsUrlMatchesPort(url, undefined)) return null;
+  const target = tryParseProxyTargetFromLine(proxyLine);
+  return target && proxyTargetMatchesInternalServerUrl(target, origin) ? url : null;
 }
 
 function tryParseServePathFromLine(line: string): string | null {
@@ -209,7 +240,7 @@ export function tailscaleServeHttpsUrlForOwnedConfigFromStatus(params: Readonly<
     }
 
     const proxyTarget = tryParseProxyTargetFromLine(line);
-    if (!proxyTarget || proxyTarget.port !== wantedPort) {
+    if (!proxyTarget || !proxyTargetMatchesInternalServerUrl(proxyTarget, rawInternalServerUrl)) {
       continue;
     }
 

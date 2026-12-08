@@ -1,0 +1,141 @@
+import * as privacyKit from 'privacy-kit';
+import type { Prisma } from '@prisma/client';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import type { Tx } from '@/storage/inTx';
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
+import { resourceGrantRelationsSelect, projectResourceGrantRows, resolveResourceGrantAudienceInTx, resolveResourceGrantAudienceFromFacts,
+    projectResourceRecipientEnvelope, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter,
+    type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
+import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
+import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness, type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
+
+export function collectionAccessFactsSelect(actorAccountId?: string) {
+    const { grants } = resourceGrantRelationsSelect(actorAccountId);
+    return { id: true, accountId: true, account: { select: { encryptionMode: true } }, grants: {
+        ...grants, select: { ...grants.select, teamGroup: {
+            select: { ...grants.select.teamGroup.select, teamId: true },
+        } },
+    } } as const;
+}
+async function readFactsBatch(tx: Tx, rowDbIds: readonly string[], actorAccountId?: string) {
+    return tx.pluginCollectionRow.findMany({ where: { id: { in: [...rowDbIds] }, deletedAt: null }, select: collectionAccessFactsSelect(actorAccountId) });
+}
+export function collectionGrantFacts(row: Awaited<ReturnType<typeof readFactsBatch>>[number]): ResourceGrantAccessFacts {
+    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
+    return { ownerAccountId: row.accountId, encryptionMode: mode.status === 'ready' ? mode.mode : null,
+        ...projectResourceGrantRows(row.grants) };
+}
+export const collectionGrantStorageAdapter: ResourceGrantStorageAdapter = {
+    async readAccessFactsBatchInTx(tx, rowDbIds, actorAccountId) {
+        const facts = new Map<string, ResourceGrantAccessFacts>();
+        for (const ids of portableQueryChunks({ values: [...new Set(rowDbIds)], bindingsPerValue: 1,
+            fixedBindings: actorAccountId === undefined ? 0 : 3 })) {
+            for (const row of await readFactsBatch(tx, ids, actorAccountId)) facts.set(row.id, collectionGrantFacts(row));
+        }
+        return facts;
+    },
+    async readAccessFactsInTx(tx, rowDbId, actorAccountId) {
+        return (await collectionGrantStorageAdapter.readAccessFactsBatchInTx(tx, [rowDbId], actorAccountId)).get(rowDbId) ?? null;
+    },
+};
+export async function resolveCollectionAudienceInTx(tx: Tx, rowDbId: string) {
+    return resolveResourceGrantAudienceInTx(tx, collectionGrantStorageAdapter, rowDbId);
+}
+
+/** Entry admission reads only the sharing facts of rows this writer can change. */
+export async function readCollectionSharingAudienceInTx(tx: Tx, where: Prisma.PluginCollectionRowWhereInput) {
+    const audiences = await readCollectionSharingAudiencesInTx(tx, where);
+    return [...new Set([...audiences.values()].flat())];
+}
+
+/** Projects each plugin's own audience from a set read for independent writers. */
+export async function readCollectionSharingAudiencesInTx(tx: Tx, where: Prisma.PluginCollectionRowWhereInput) {
+    const rows = await tx.pluginCollectionRow.findMany({ where: { AND: [where,
+        { grants: { some: {} } }] },
+        select: { ...collectionAccessFactsSelect(), pluginId: true } });
+    const audiences = new Map<string, Set<string>>();
+    for (const row of rows) {
+        const audience = audiences.get(row.pluginId) ?? new Set<string>();
+        for (const accountId of resolveResourceGrantAudienceFromFacts(collectionGrantFacts(row))) audience.add(accountId);
+        audiences.set(row.pluginId, audience);
+    }
+    return new Map([...audiences].map(([pluginId, audience]) => [pluginId, [...audience]]));
+}
+
+/** Grant, body and recipient changes publish the same content-free row identity. */
+export async function publishCollectionSharingChangedInTx(tx: Tx, rowDbId: string, additionalAccountIds: readonly string[] = [],
+    options?: Readonly<{ ownerAlreadyPublished: boolean }>) {
+    const row = await tx.pluginCollectionRow.findUnique({ where: { id: rowDbId }, select: {
+        ...collectionAccessFactsSelect(), pluginId: true, collectionId: true, rowId: true, contractDigest: true, revision: true,
+    } });
+    if (!row) return;
+    const audience = resolveResourceGrantAudienceFromFacts(collectionGrantFacts(row));
+    const hint = { pluginDomain: 'dataCollection' as const, pluginId: row.pluginId, collectionId: row.collectionId,
+        contractDigest: row.contractDigest, revision: row.revision, rowIds: [row.rowId] };
+    const recipients = [...new Set([...audience, ...additionalAccountIds])]
+        .filter(accountId => !options?.ownerAlreadyPublished || accountId !== row.accountId);
+    await markAccountsChanged(tx, { kind: 'pluginDomain', accountIds: recipients,
+        entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
+}
+
+/** One metadata read per changed batch; private, unshared rows produce no audience work. */
+export async function publishCollectionSharingRowsChangedInTx(tx: Tx, input: Readonly<{
+    accountId: string; pluginId: string; collectionId: string; rowIds?: readonly string[];
+}>) {
+    if (input.rowIds?.length === 0) return;
+    const rows = await tx.pluginCollectionRow.findMany({ where: { accountId: input.accountId, pluginId: input.pluginId,
+        collectionId: input.collectionId, ...(input.rowIds ? { rowId: { in: [...input.rowIds] } } : {}),
+        grants: { some: {} } }, select: { id: true } });
+    for (const row of rows) await publishCollectionSharingChangedInTx(tx, row.id, [], { ownerAlreadyPublished: true });
+}
+
+/** A logical deletion ends the audience and its keys in the same transaction. */
+export async function endCollectionSharingInTx(tx: Tx, rowDbIds: readonly string[]) {
+    if (!rowDbIds.length) return;
+    const rows = await tx.pluginCollectionRow.findMany({ where: { id: { in: [...rowDbIds] }, OR: [
+        { grants: { some: {} } },
+        { keyEnvelopes: { some: {} } },
+    ] }, select: { id: true } });
+    if (!rows.length) return;
+    for (const row of rows) await publishCollectionSharingChangedInTx(tx, row.id, [], { ownerAlreadyPublished: true });
+    const where = { rowDbId: { in: rows.map(row => row.id) } };
+    await tx.pluginCollectionGrant.deleteMany({ where });
+    await tx.pluginCollectionKeyEnvelope.deleteMany({ where });
+}
+export const collectionRecipientEnvelopeStorageAdapter: ResourceRecipientEnvelopeStorageAdapter<ResourceRecipientKeyEnvelopeInputV1> = {
+    ...collectionGrantStorageAdapter,
+    async writeRecipientEnvelopeInTx(tx, rowDbId, envelope) {
+        const data = { encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint };
+        const identity = { rowDbId, recipientAccountId: envelope.recipientAccountId };
+        await tx.pluginCollectionKeyEnvelope.upsert({ where: { rowDbId_recipientAccountId: identity },
+            create: { ...identity, ...data }, update: data });
+    },
+    async publishRecipientsChangedInTx(tx, rowDbId, accountIds) {
+        if (accountIds.length) await publishCollectionSharingChangedInTx(tx, rowDbId);
+    },
+};
+
+/** One bounded lookup supplies the owner's verified recipient wraps for an ordinary get/query page. */
+export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string; actorAccountId: string; pluginId: string; collectionId: string; rowIds: readonly string[];
+    recipient?: Readonly<{ account: AccountRecipientEnvelopeReadinessRow; readiness: AccountRecipientEnvelopeReadiness }>;
+}>) {
+    if (!input.rowIds.length || input.recipient?.readiness.status === 'unavailable') return new Map<string, string>();
+    const envelopes = await tx.pluginCollectionKeyEnvelope.findMany({ where: { recipientAccountId: input.actorAccountId,
+        row: { accountId: input.ownerAccountId, pluginId: input.pluginId, collectionId: input.collectionId, rowId: { in: [...input.rowIds] } } },
+        include: { row: { select: { rowId: true } } } });
+    if (!envelopes.length) return new Map<string, string>();
+    const account = input.recipient?.account ?? await tx.account.findUnique({
+        where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT,
+    });
+    if (!account) return new Map<string, string>();
+    const readiness = input.recipient?.readiness ?? deriveAccountRecipientEnvelopeReadinessFromRow(account);
+    return new Map(envelopes.flatMap(envelope => {
+        const key = projectResourceRecipientEnvelope(account, envelope, readiness);
+        return key ? [[envelope.row.rowId, privacyKit.encodeBase64(key)] as const] : [];
+    }));
+}

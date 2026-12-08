@@ -1,8 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
-import { createProviderErrorV1, redactBugReportSensitiveText } from '@happier-dev/protocol';
+import { mkdir, readdir, readFile, readlink, stat, writeFile } from 'node:fs/promises';
+import { lstatSync, readlinkSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { dirname, join } from 'node:path';
+import { createProviderErrorV1, redactBugReportSensitiveText, ProviderBoundModelRefSchema, projectAgentSessionProviderBindingV1,
+  QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol';
 
+import { createAgentRuntimeDaemonServiceAuthorityFixture as createTestAuthority } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
+import { authorizeCurrentAgentRuntimeDaemonModelTransition } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { createSessionModelTransitionAuthorizer } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
+import { createSessionModelTransitionCoordinator, type AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import { configuration } from '@/configuration';
 import { consumeProviderBindingLaunchHandoffFromEnvironments } from '@/plugins/runtime/providerBindings/handoff';
 import { createProviderBindingLaunchMaterializationCleanup } from '@/providers/spawn/compose';
@@ -11,10 +21,559 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import { readStoredCredentials } from '@/persistence';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import * as organizationPolicyContract from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import axios, { AxiosHeaders } from 'axios';
+import { ApiClient } from '@/api/api';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { executeSpawnSessionRequest } from '@/daemon/startup/executeSpawnSessionRequest';
+import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
+import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createSparedHeldAgentCustody } from '@/daemon/processSupervision/sparedHeldAgents';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { adoptSessionHolderChild, createSessionHolderSocketPath, requireSessionHolderExecutablePath,
+  resolveAgentSessionHolderLaunch, SESSION_HOLDER_ADOPT_ENV_KEY, spawnSessionHolderChild,
+  stopDetachedLocalSessionHolder } from '@/subprocess/supervision/sessionHolder';
+import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { FOREGROUND_AGENT_RUNTIME_CLAIM_PATH, ForegroundAgentRuntimeAdmissionResponseV1Schema, ForegroundAgentRuntimeClaimResponseV1Schema } from './foregroundAdmissionContract';
+import { createForegroundAdmissionError } from '@/cli/foregroundAdmissionFailure';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
+import { createForegroundAgentRuntimeAdmissionOwner } from './foregroundAdmission';
+import { createDaemonControlApp } from '../controlServer';
+import { admitDaemonForegroundAgentRuntime } from '../controlClient';
+import { resolveAgentIsolationMemberCliRuntime } from '@/daemon/agentIsolation/memberCliRuntime';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { readLinuxProcFile } from '@/processes/census/linuxProcfs';
+import { resolveDaemonTerminalLaunch } from '@/terminal/pty/launch';
+import * as processIdentity from '../processIdentity';
+import { resolveSessionRunnerEntrypointIdentityFromProcessCommand } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), readlinkSync: vi.fn(fs.readlinkSync) };
+});
+
+const memberCli = resolveAgentIsolationMemberCliRuntime('/fixture/install/cli/current/happier');
+const memberCliGeneration = 'a'.repeat(64);
+const immutableMemberCli = join(memberCli.root, memberCliGeneration, 'happier');
+const memberRequester = {
+  serverId: 'fixture-member-home', machineId: 'machine-1', installationId: 'fixture-installation', accountId: 'fixture-member',
+};
+
+async function simulatePublishedMemberCli(installed = true) {
+  const { lstatSync: stat, readlinkSync: link } = await vi.importActual<typeof import('node:fs')>('node:fs');
+  vi.mocked(lstatSync).mockImplementation((path, options) => {
+    if (path === '/' || path === '/opt' || path === memberCli.root || path === dirname(immutableMemberCli)) {
+      return Object.assign(stat('/'), { uid: 0, mode: 0o40755 });
+    }
+    if (path === immutableMemberCli && installed) {
+      return Object.assign(stat(process.execPath), { uid: 0, mode: 0o100755 });
+    }
+    return stat(path, options);
+  });
+  vi.mocked(readlinkSync).mockImplementation((path, options) =>
+    path === dirname(memberCli.executable) ? memberCliGeneration : link(path, options));
+  return () => {
+    vi.mocked(lstatSync).mockImplementation(stat);
+    vi.mocked(readlinkSync).mockImplementation(link);
+  };
+}
+
+function readMemberCliProcess(pid: number, file: string, args: readonly string[]) {
+  return processIdentity.readProcessIdentityByPid(pid, { linuxBoundary: {
+    readdir, readlink,
+    readFile: (path, encoding) => path === `/proc/${pid}/cmdline`
+      ? Promise.resolve([file, ...args, ''].join('\0'))
+      : readLinuxProcFile(path, encoding),
+  } });
+}
+
+function launchMemberCli() {
+  return resolveDaemonTerminalLaunch({ kind: 'happier_cli', args: ['codex'] }, {
+    memberLaunch: {
+      memberIdentity: { ...deriveAgentIsolationMemberIdentity({ requester: memberRequester, homeServerIdentityId: 'fixture-member-home' }),
+        agentUid: 41001, agentGid: 41001 },
+      managedHappierBinaryPath: memberCli.executable,
+      runtimeHome: '/member/runtime',
+      homeApplicationUrl: 'https://member-home.example.test',
+    },
+  });
+}
 
 afterEach(() => vi.restoreAllMocks());
 
 describe('foreground admission composed real Provider authorization seam', () => {
+  it.skipIf(process.platform !== 'linux')('identifies the installed generation from the member terminal argv read by Linux census', async () => {
+    const restore = await simulatePublishedMemberCli();
+    try {
+      const launch = await launchMemberCli();
+      const launched = await readMemberCliProcess(process.pid, launch.file, launch.args);
+      expect(resolveSessionRunnerEntrypointIdentityFromProcessCommand(launched?.command))
+        .toMatchObject({ status: 'known', comparableId: `version:${memberCliGeneration}` });
+      expect(launch).toEqual({
+        file: memberCli.executable, args: ['--server-url', 'https://member-home.example.test', 'codex'],
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it.skipIf(process.platform !== 'linux').each(['installed pointer', 'non-installed pointer', 'unknown'] as const)(
+    'checks the %s member process identity during foreground claim', async entrypoint => {
+      await withForegroundProviderFixture({ configFileAgent: true }, async fixture => {
+        const request = fixture.request({ selection: undefined });
+        const owner = createForegroundAgentRuntimeAdmissionOwner({
+          prepare: (input, signal) => fixture.prepare(input, { signal }),
+          getHttpPort: () => 43127,
+        });
+        const app = createDaemonControlApp({
+          machineId: request.machineId, controlToken: 'control-token', foregroundAgentRuntimeAdmission: owner,
+          getChildren: () => [], stopSession: async () => ({ status: 'not_found' }),
+          spawnSession: async () => { throw new Error('Foreground control must not spawn a Session'); },
+          requestShutdown: () => undefined, onHappySessionWebhook: () => undefined,
+        });
+        const restore = await simulatePublishedMemberCli(entrypoint !== 'non-installed pointer');
+        try {
+          const admitted = await owner.admit(request);
+          if (!admitted.ok) throw new Error(admitted.error.code);
+          const launch = await launchMemberCli();
+          const observed = await readMemberCliProcess(fixture.foregroundPid,
+            entrypoint === 'unknown' ? '/usr/bin/unrecognized' : launch.file, launch.args);
+          expect(observed?.pid).toBe(fixture.foregroundPid);
+          const readProcess = processIdentity.readProcessIdentityByPid;
+          const processBoundary = vi.spyOn(processIdentity, 'readProcessIdentityByPid')
+            .mockImplementation((pid, deps) => pid === fixture.foregroundPid ? Promise.resolve(observed) : readProcess(pid, deps));
+          try {
+            const { descriptor, admissionFilePath } = admitted.capability;
+            const { capability } = JSON.parse(await readFile(admissionFilePath, 'utf8'));
+            const canonicalSessionId = 'canonical-member-session';
+            const claim = await app.inject({
+              method: 'POST', url: FOREGROUND_AGENT_RUNTIME_CLAIM_PATH,
+              headers: { 'x-happier-daemon-token': capability },
+              payload: {
+                v: 1, attemptId: request.attemptId, provisionalSessionId: request.sessionId,
+                canonicalSessionId, foregroundPid: fixture.foregroundPid, capability,
+                pluginId: descriptor.pluginId, agentId: descriptor.agentId,
+                occurrenceId: descriptor.occurrenceId, sourceCustody: descriptor.sourceCustody,
+                foregroundSatisfiedProfileSecretRequirementNames: [],
+              },
+            });
+            expect(claim.statusCode, claim.body).toBe(200);
+            const response = ForegroundAgentRuntimeClaimResponseV1Schema.parse(claim.json());
+            if (entrypoint === 'installed pointer') {
+              expect(response).toMatchObject({ ok: true });
+              expect(owner.isSessionCurrent(canonicalSessionId)).toBe(true);
+            } else {
+              expect(response).toMatchObject({ ok: false, error: {
+                code: 'runner_entrypoint_unavailable', failureCause: { phase: 'foreground.claim' },
+              } });
+              expect(owner.isSessionCurrent(canonicalSessionId)).toBe(false);
+              if (response.ok) throw new Error('Expected a foreground claim refusal');
+              const presentation = presentProviderCliRefusal(response.error).join('\n');
+              expect(presentation).toContain('could not verify the foreground runner executable');
+              expect(presentation).not.toContain('Provider binding');
+            }
+          } finally {
+            processBoundary.mockRestore();
+          }
+        } finally {
+          restore();
+          await owner.dispose();
+          await app.close();
+        }
+      });
+    },
+  );
+
+  it('preserves the selected Profile refusal in runner and terminal output', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const response = ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(
+        await fixture.prepare({ profileId: 'missing-profile' }),
+      );
+      expect(response).toMatchObject({ ok: false, error: {
+        code: 'provider_agent_runtime_unsupported',
+        failureCause: { phase: 'foreground.profile_selection' },
+      } });
+      if (response.ok || !('v' in response.error)) throw new Error('Expected a Provider refusal');
+      expect(createForegroundAdmissionError(response.error).message).toContain('foreground.profile_selection');
+      expect(presentProviderCliRefusal(response.error).join('\n')).toContain('foreground.profile_selection');
+    });
+  });
+
+  it('refuses foreground launch above the target Machine ceiling before requesting Provider features', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const evaluations = vi.spyOn(organizationPolicyContract, 'evaluateOrganizationPolicyLaunchCeiling');
+      const fetches = vi.spyOn(globalThis, 'fetch');
+      const providerFeatureRequests = () => fetches.mock.calls.filter(([input]) =>
+        new URL(input instanceof Request ? input.url : String(input)).pathname === '/v1/features').length;
+      const request = { profileId: undefined };
+      const blocked = await fixture.prepare(request, { organizationPolicy: { status: 'loaded',
+        policy: { schemaVersion: 3, organization: 'Restricted Machine', limits: { permissionCeiling: 'read-only' } } } });
+      expect(blocked).toMatchObject({ ok: false });
+      expect(ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(blocked)).toMatchObject({ ok: false,
+        error: { code: 'permission_exceeds_ceiling', policyPath: 'limits.permissionCeiling' } });
+      expect(await fixture.bootstrapFiles()).toEqual([]);
+      expect(evaluations).toHaveBeenCalledTimes(1);
+      expect(providerFeatureRequests()).toBe(0);
+      const permitted = await fixture.prepare(request, { organizationPolicy: { status: 'loaded',
+        policy: { schemaVersion: 3, organization: 'Permissive Machine', limits: { permissionCeiling: 'yolo' } } } });
+      expect(permitted).toMatchObject({ ok: true });
+      if (permitted.ok) await permitted.prepared.cleanup();
+      expect(evaluations).toHaveBeenCalledTimes(2);
+      expect(providerFeatureRequests()).toBe(1);
+    });
+  });
+
+  it('refuses direct hosted launches before creating a Session, including a resumed permission newer than the request', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const credentials = await readStoredCredentials();
+      if (credentials?.encryption?.type !== 'legacy') throw new Error('Fixture credentials unavailable');
+      const evaluations = vi.spyOn(organizationPolicyContract, 'evaluateOrganizationPolicyLaunchCeiling');
+      const sessionPosts = vi.spyOn(axios, 'post');
+      const common = {
+        options: { directory: fixture.directory, machineId: 'machine-1',
+          backendTarget: fixture.request().backendTarget, permissionMode: 'yolo' as const,
+          connectedServices: { v: 2 as const, bindingsByServiceId: {} } },
+        credentials, api: await ApiClient.create(credentials),
+        connectedServicesMaterializationBaseDir: join(fixture.home, 'connected-services'),
+        connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
+        connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+        trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+        spawnWebhookTimeoutByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+        resolveCanonicalTrackedSessionId: () => '', onChildExited: () => {}, processEnv: {},
+      };
+      const refusals = [
+        { limits: { permissionCeiling: 'read-only' as const }, code: 'permission_exceeds_ceiling', policyPath: 'limits.permissionCeiling' },
+        { limits: { allowedAgents: ['other-agent'] }, code: 'policy_denied_field', policyPath: 'limits.allowedAgents' },
+      ];
+      for (const { limits, code, policyPath } of refusals) {
+        const result = await executeSpawnSessionRequest({ ...common, organizationPolicy: { status: 'loaded',
+          policy: { schemaVersion: 3, organization: 'Restricted Machine', limits } } });
+        if (result.type !== 'error') throw new Error('Expected the Machine to refuse the Session launch');
+        expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(result))).toMatchObject({
+          type: 'error', code, retryable: false, launchError: { code, policyPath },
+        });
+      }
+      const sessionId = 'resumed-profile-session';
+      const stored = buildSessionMetadataEnvelopeFields({
+        credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+        encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy', agentState: null,
+        metadata: { path: fixture.directory, flavor: 'codex', machineId: 'machine-1',
+          profileId: 'profile-1', permissionMode: 'yolo', permissionModeUpdatedAt: 100 },
+      });
+      const readHome = axios.get;
+      const readSession = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        if (new URL(url).pathname !== `/v2/sessions/${sessionId}`) return readHome(url, config);
+        return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() }, data: { session: {
+          ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'e2ee',
+          metadataLayoutVersion: stored.metadataLayoutVersion, machineId: 'machine-1',
+          metadata: stored.sharedMetadata.ciphertext, ownerMetadata: stored.ownerMetadata, agentState: stored.agentState,
+        } } };
+      });
+      try {
+        const resumed = [];
+        for (const permissionModeUpdatedAt of [1, 100]) {
+          const result = await executeSpawnSessionRequest({ ...common,
+            options: { ...common.options, existingSessionId: sessionId, permissionMode: 'read-only', permissionModeUpdatedAt,
+              beforeSessionRunnerLaunch: async () => false },
+            organizationPolicy: { status: 'loaded', policy: {
+              schemaVersion: 3, organization: 'Restricted Machine', limits: { permissionCeiling: 'read-only' },
+            } },
+          });
+          resumed.push({ permissionModeUpdatedAt, result });
+        }
+        expect(resumed).toMatchObject([1, 100].map(permissionModeUpdatedAt => ({ permissionModeUpdatedAt,
+          result: { type: 'error', errorDetail: {
+            code: 'permission_exceeds_ceiling', policyPath: 'limits.permissionCeiling',
+          } },
+        })));
+      } finally {
+        readSession.mockRestore();
+      }
+      expect(evaluations).toHaveBeenCalledTimes(4);
+      expect(sessionPosts.mock.calls.filter(([url]) => /\/sessions(?:\/|$)/.test(url))).toHaveLength(0);
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('reattaches a verified hosted Agent after a Machine policy change and still refuses a cold resume', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const credentials = await readStoredCredentials();
+      if (credentials?.encryption?.type !== 'legacy') throw new Error('Fixture credentials unavailable');
+      const sessionId = 'held-policy-session';
+      const stored = buildSessionMetadataEnvelopeFields({
+        credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+        encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy', agentState: null,
+        metadata: { path: fixture.directory, flavor: 'codex', machineId: 'machine-1',
+          permissionMode: 'yolo', permissionModeUpdatedAt: 100 },
+      });
+      const readHome = axios.get;
+      const readSession = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        if (new URL(url).pathname !== `/v2/sessions/${sessionId}`) return readHome(url, config);
+        return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() }, data: { session: {
+          ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'e2ee',
+          metadataLayoutVersion: stored.metadataLayoutVersion, machineId: 'machine-1',
+          metadata: stored.sharedMetadata.ciphertext, ownerMetadata: stored.ownerMetadata, agentState: stored.agentState,
+        } } };
+      });
+      const socketPath = createSessionHolderSocketPath();
+      const child = spawnSessionHolderChild({ executablePath: requireSessionHolderExecutablePath(),
+        socketPath, command: process.execPath, args: ['-e', 'process.stdin.resume()'], role: 'primary' });
+      await once(child, 'spawn');
+      const held = { role: 'primary' as const, socketPath, holderPid: child.holderPid!, agentPid: child.pid! };
+      try {
+        expect(await child.request({ op: 'meta', value: { role: 'primary' } })).toMatchObject({ ok: true });
+        child.detach();
+        const custody = createSparedHeldAgentCustody({
+          ownerRemainder: { end: async () => ({ status: 'complete', outcomes: [] }) },
+          endTurn: async () => undefined,
+        });
+        const spared = await custody.spare({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid,
+          happySessionId: sessionId, startedBy: 'daemon', heldAgentsV1: [held] });
+        if (!spared) throw new Error('Custody could not verify the retained holder');
+        const adoption = { socketPath: spared.held.socketPath, holderPid: spared.held.holderPid, agentPid: spared.held.agentPid };
+        spared.handOff();
+        let bindings = QualifiedConnectedAccountPurposeBindingsV1Schema.parse({ v: 1, bindings: [] });
+        const unexpectedConnectedAccount = async () => { throw new Error('Native launch selected a connected Account'); };
+        const purposeBindings = createConnectedAccountPurposeBindingOwner({
+          store: { read: async () => bindings, update: async mutate => { bindings = mutate(bindings); return bindings; },
+            subscribe: () => ({ dispose() {} }) },
+          selectTarget: unexpectedConnectedAccount, resolveTarget: async () => null,
+          materializeAccount: unexpectedConnectedAccount, projectTargetAccounts: unexpectedConnectedAccount,
+          assertTargetAccountMaterializable: unexpectedConnectedAccount,
+        });
+        const evaluations = vi.spyOn(organizationPolicyContract, 'evaluateOrganizationPolicyLaunchCeiling');
+        const common = {
+          options: { directory: fixture.directory, machineId: 'machine-1', existingSessionId: sessionId,
+            backendTarget: fixture.request().backendTarget, permissionMode: 'yolo' as const,
+            connectedServices: { v: 2 as const, bindingsByServiceId: {} } },
+          credentials, api: await ApiClient.create(credentials),
+          organizationPolicy: { status: 'loaded' as const, policy: {
+            schemaVersion: 3 as const, organization: 'Restricted Machine', limits: { permissionCeiling: 'read-only' as const },
+          } },
+          connectedServicesMaterializationBaseDir: join(fixture.home, 'connected-services'),
+          connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
+          connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+          activateSessionPurposeBindings: purposeBindings.activateSessionPurposeBindings,
+          trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+          spawnWebhookTimeoutByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+          resolveCanonicalTrackedSessionId: () => '', onChildExited: () => {},
+          processEnv: { [resolveAgentCliOverrideEnvKey(fixture.agentId)]: process.env[resolveAgentCliOverrideEnvKey(fixture.agentId)] },
+        };
+        for (const existingSessionId of [undefined, sessionId]) {
+          const launch = await executeSpawnSessionRequest({ ...common, options: { ...common.options, existingSessionId } });
+          expect(launch).toMatchObject({ type: 'error', errorDetail: {
+            code: 'permission_exceeds_ceiling', policyPath: 'limits.permissionCeiling',
+          } });
+          expect(evaluations).toHaveBeenCalledTimes(existingSessionId ? 2 : 1);
+        }
+        let attachedAgentPid: number | undefined;
+        const recovered = await executeSpawnSessionRequest({ ...common, options: { ...common.options,
+          adoptSessionHolder: adoption,
+          beforeSessionRunnerLaunch: async () => runInHostedSessionScope({
+            environment: { [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify(adoption) },
+          }, async () => {
+            const launch = resolveAgentSessionHolderLaunch({ role: 'primary' });
+            if (launch.kind !== 'adopt') throw new Error('Recovery did not use the retained holder');
+            const adopted = adoptSessionHolderChild(launch);
+            try {
+              await once(adopted, 'spawn');
+              attachedAgentPid = adopted.pid;
+            } finally {
+              adopted.detach();
+            }
+            return false;
+          }),
+        } });
+        expect({ recovered, attachedAgentPid }).toMatchObject({
+          recovered: { type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' }, attachedAgentPid: held.agentPid,
+        });
+        expect(evaluations).toHaveBeenCalledTimes(2);
+      } finally {
+        child.detach();
+        await stopDetachedLocalSessionHolder(held);
+        readSession.mockRestore();
+      }
+    });
+  });
+
+  it('keeps a disappeared hosted holder on the exact adoption path', async () => {
+    const adoption = { socketPath: createSessionHolderSocketPath(), holderPid: 2_147_483_647, agentPid: 2_147_483_646 };
+    await runInHostedSessionScope({ environment: { [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify(adoption) } }, async () => {
+      const launch = resolveAgentSessionHolderLaunch({ role: 'primary' });
+      expect(launch).toMatchObject({ kind: 'adopt', socketPath: adoption.socketPath,
+        expected: { holderPid: adoption.holderPid, agentPid: adoption.agentPid } });
+      if (launch.kind !== 'adopt') throw new Error('Recovery tried to start another Agent');
+      await expect(once(adoptSessionHolderChild(launch), 'spawn')).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it('carries only the safe exception class and code when bootstrap storage fails', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const tmp = join(fixture.home, 'tmp');
+      const blockedDirectory = join(tmp, resolveReleaseRingScopedBasename(
+        'foreground-agent-runtime-bootstraps', configuration.publicReleaseRing,
+      ));
+      await mkdir(tmp, { recursive: true });
+      await writeFile(blockedDirectory, 'A file blocks creation of this directory');
+      const response = ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(
+        await fixture.prepare({ profileId: undefined, selection: undefined }),
+      );
+      expect(response).toMatchObject({ ok: false, error: {
+        code: 'provider_agent_runtime_unsupported',
+        failureCause: { phase: 'foreground.admission', errorClass: 'Error', errorCode: null },
+      } });
+      expect(JSON.stringify(response)).not.toContain(fixture.home);
+    });
+  });
+
+  it.each(['directly', 'sandbox'] as const)('preserves native fork locality under %s Session policy', async kind => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const result = await fixture.prepare({ profileId: undefined, nativeFork: true }, {
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {
+          isolationPolicyV1: { configuredSandboxes: { local: {
+            provisioner: { pluginId: 'acme.sandbox', localId: 'sandbox' }, presetId: 'preset' } }, workKinds: {
+            sessions: kind === 'directly' ? { kind: 'directly' } : { kind: 'sandbox', configuredSandboxId: 'local', lifecycle: 'fresh' },
+            botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' },
+          } },
+        } }),
+      });
+      if (kind === 'directly') {
+        expect(result).toMatchObject({ ok: true });
+      } else {
+        const response = ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(result);
+        expect(response).toMatchObject({ ok: false, error: { kind: 'launch_error', code: 'target_unavailable' } });
+        expect(response).not.toHaveProperty('sessionSpawnRequired');
+        expect(await fixture.bootstrapFiles()).toEqual([]);
+      }
+    });
+  });
+  it('hands a new policy-Machine start to session.spawn_new before issuing local Agent authority', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const result = await fixture.prepare({ profileId: undefined }, {
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {
+          isolationPolicyV1: { configuredSandboxes: {}, workKinds: {
+            sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' },
+          } },
+        } }),
+      });
+      expect(result).toMatchObject({ ok: false, sessionSpawnRequired: { machineId: 'machine-1' } });
+      expect(ForegroundAgentRuntimeAdmissionResponseV1Schema.safeParse(result).success).toBe(true);
+      expect(await fixture.bootstrapFiles()).toEqual([]);
+    });
+  });
+  it.each(['setup_pending', 'off', 'unread'] as const)('answers a fresh foreground Codex start with %s Machine policy while binding is pending', async state => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const binding = Promise.withResolvers<void>();
+      const { machineId, ...request } = fixture.request({ profileId: undefined, selection: undefined });
+      const owner = createForegroundAgentRuntimeAdmissionOwner({
+        prepare: (admitted, signal) => fixture.prepare(admitted, {
+          signal,
+          readMachineMetadataSnapshot: () => state === 'unread' ? { status: 'unavailable' } : {
+            status: 'ready', metadataVersion: 1, metadata: state === 'off' ? { agentIsolation: { enabled: false } } : {
+              agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' },
+              isolationPolicyV1: { configuredSandboxes: {}, workKinds: {
+                sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' },
+              } },
+            },
+          },
+          agentIsolation: {
+            read: () => state === 'unread'
+              ? { enabled: true, status: { kind: 'unavailable', code: 'metadata_unavailable' }, workspaceRoots: [] }
+              : state === 'setup_pending'
+                ? { enabled: true, memberProvisioning: 'linuxUsersV1',
+                  status: { kind: 'unavailable', code: 'provisioning_unavailable' }, workspaceRoots: [] }
+                : { enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] },
+            awaitReadable: () => binding.promise,
+          },
+        }),
+      });
+      const controlToken = 'control-token';
+      const app = createDaemonControlApp({
+        machineId, controlToken, foregroundAgentRuntimeAdmission: owner,
+        getChildren: () => [], stopSession: async () => ({ status: 'not_found' }),
+        spawnSession: async () => { throw new Error('Foreground control must not spawn a Session'); },
+        requestShutdown: () => undefined, onHappySessionWebhook: () => undefined,
+      });
+      const originalTimeout = process.env.HAPPIER_DAEMON_HTTP_TIMEOUT;
+      delete process.env.HAPPIER_DAEMON_HTTP_TIMEOUT;
+      try {
+        await app.listen({ host: '127.0.0.1', port: 0 });
+        const address = app.server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a TCP control address');
+        const response = await admitDaemonForegroundAgentRuntime(request, {
+          target: { pid: process.pid, httpPort: address.port, controlToken },
+        });
+        if (state === 'off') {
+          expect(response).toMatchObject({ ok: true });
+        } else if (state === 'setup_pending') {
+          expect(response).toMatchObject({ ok: false, sessionSpawnRequired: { machineId } });
+          expect(await fixture.bootstrapFiles()).toEqual([]);
+        } else {
+          expect(response).toMatchObject({ ok: false, error: {
+            kind: 'launch_error', code: 'target_unavailable',
+            agentIsolationRefusal: { reason: 'metadata_unavailable', phase: 'native_execution_preparation' },
+          } });
+          if (response.ok || !('kind' in response.error)) throw new Error('Expected a foreground launch refusal');
+          expect(response).not.toHaveProperty('sessionSpawnRequired');
+          expect(response.error.message).toContain('try again');
+          expect(createForegroundAdmissionError(response.error).message).toBe(
+            `target_unavailable: ${response.error.message}`,
+          );
+          expect(await fixture.bootstrapFiles()).toEqual([]);
+        }
+      } finally {
+        if (originalTimeout !== undefined) process.env.HAPPIER_DAEMON_HTTP_TIMEOUT = originalTimeout;
+        await owner.dispose();
+        await app.close();
+      }
+    });
+  });
+  it('keeps the missing native CLI cause at the strict foreground admission sink', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      vi.stubEnv(resolveAgentCliOverrideEnvKey('codex'), join(fixture.home, 'missing-agent-cli'));
+      vi.stubEnv('PATH', '');
+      try {
+        const refusal = await fixture.prepare({ profileId: undefined });
+        expect(ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(refusal)).toMatchObject({
+          ok: false, error: { code: 'agent_cli_missing' },
+        });
+        expect(await fixture.bootstrapFiles()).toEqual([]);
+      } finally { vi.unstubAllEnvs(); }
+    });
+  });
+  it('refuses ordinary daemon spawn with a revoked required Profile secret before creating a Session', async () => {
+    await withForegroundProviderFixture({
+      settings: { version: 1, profileSecretRef: 'happier:shared-secret:v1:resource-profile-shared' },
+      sharedSecretFailure: 'reference_forbidden',
+    }, async (fixture) => {
+      const credentials = await readStoredCredentials();
+      if (!credentials) throw new Error('Fixture credentials unavailable');
+      const posts = vi.spyOn(axios, 'post');
+      const gets = vi.spyOn(axios, 'get');
+      const result = await executeSpawnSessionRequest({
+        options: { directory: fixture.directory, machineId: 'machine-1', profileId: 'profile-1',
+          backendTarget: fixture.request().backendTarget, connectedServices: { v: 2, bindingsByServiceId: {} } },
+        credentials, api: await ApiClient.create(credentials),
+        connectedServicesMaterializationBaseDir: join(fixture.home, 'connected-services'),
+        connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
+        connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+        trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+        spawnWebhookTimeoutByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+        resolveCanonicalTrackedSessionId: () => '', onChildExited: () => {}, processEnv: {},
+      });
+      expect(result).toEqual(buildProviderSpawnErrorResult(createProviderErrorV1('provider_secret_missing', { sourceProfileId: 'profile-1',
+        savedSecretReason: 'reference_forbidden' })));
+      expect(gets.mock.calls.filter(([url]) => url.endsWith('/saved-secrets/resources/materials'))).toHaveLength(1);
+      expect(posts.mock.calls.filter(([url]) => /\/sessions(?:\/|$)/.test(url))).toHaveLength(0);
+      expect(await fixture.bootstrapFiles()).toEqual([]);
+    });
+  });
+
   it('refuses a destination Profile changed without a Settings revision before final claim', async () => {
     await withForegroundProviderFixture({}, async (fixture) => {
       const record = ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
@@ -54,7 +613,8 @@ describe('foreground admission composed real Provider authorization seam', () =>
       });
       expect(admitted).toEqual({
         ok: false,
-        error: createProviderErrorV1('provider_binding_changed', { machineId: 'machine-1', sourceProfileId: 'profile-1' }),
+        error: createProviderErrorV1('provider_binding_changed', { machineId: 'machine-1', sourceProfileId: 'profile-1',
+          savedSecretReason: 'reference_stale' }),
       });
       expect(await fixture.bootstrapFiles()).toEqual([]);
       expect(fixture.runtime.registry.activatedPluginIds.has(fixture.agentPluginId)).toBe(false);
@@ -74,7 +634,8 @@ describe('foreground admission composed real Provider authorization seam', () =>
     }, async (fixture) => {
       expect(await fixture.prepare()).toEqual({
         ok: false,
-        error: createProviderErrorV1('provider_secret_missing', { machineId: 'machine-1', sourceProfileId: 'profile-1' }),
+        error: createProviderErrorV1('provider_secret_missing', { machineId: 'machine-1', sourceProfileId: 'profile-1',
+          savedSecretReason: reason }),
       });
       expect(await fixture.bootstrapFiles()).toEqual([]);
       expect(fixture.runtime.registry.activatedPluginIds.has(fixture.agentPluginId)).toBe(false);
@@ -88,7 +649,8 @@ describe('foreground admission composed real Provider authorization seam', () =>
       });
       expect(admitted).toEqual({
         ok: false,
-        error: createProviderErrorV1('provider_secret_unavailable', { machineId: 'machine-1', sourceProfileId: 'profile-1' }),
+        error: createProviderErrorV1('provider_secret_unavailable', { machineId: 'machine-1', sourceProfileId: 'profile-1',
+          savedSecretReason: 'reference_unavailable' }),
       });
       expect(await fixture.bootstrapFiles()).toEqual([]);
       expect(fixture.runtime.registry.activatedPluginIds.has(fixture.agentPluginId)).toBe(false);
@@ -109,7 +671,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       });
       expect(claimed).toEqual({
         ok: false,
-        error: createProviderErrorV1('provider_authorization_changed', { connectionId: fixture.connectionId, machineId: 'machine-1' }),
+        error: createProviderErrorV1('provider_authorization_changed', { connectionId: fixture.connectionId, machineId: 'machine-1', sourceProfileId: 'profile-1' }),
       });
       expect(claimed).not.toHaveProperty('environment');
       expect(claimed).not.toHaveProperty('profileSecretRecovery');
@@ -148,7 +710,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
     });
   });
 
-  it('binds Profile scope/version through final claim and redacts successful plaintext for admission lifetime', async () => {
+  it('binds Profile scope/version through final claim', async () => {
     await withForegroundProviderFixture({}, async (fixture) => {
       const admitted = await fixture.prepare({ selection: undefined });
       expect(admitted.ok, !admitted.ok ? JSON.stringify(admitted.error) : undefined).toBe(true);
@@ -160,12 +722,19 @@ describe('foreground admission composed real Provider authorization seam', () =>
       })).resolves.toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
       await admitted.prepared.cleanup();
     });
-    await withForegroundProviderFixture({}, async (fixture) => {
+  });
+
+  it.each([
+    { providerSecretMode: 'plain' as const, requesterCustody: false },
+    { providerSecretMode: 'e2ee' as const, requesterCustody: false },
+    { providerSecretMode: 'e2ee' as const, requesterCustody: true },
+  ])('claims the real Codex binding from a $providerSecretMode Saved Secret with requester custody $requesterCustody', async options => {
+    await withForegroundProviderFixture(options, async (fixture) => {
       const admitted = await fixture.prepare();
       expect(admitted.ok, !admitted.ok ? JSON.stringify(admitted.error) : undefined).toBe(true);
       if (!admitted.ok) throw new Error(admitted.error.code);
       const claimed = await admitted.prepared.claim({
-        canonicalSessionId: 'canonical-session-plaintext', httpPort: 40123,
+        canonicalSessionId: options.requesterCustody ? 'session-1' : 'canonical-session-plaintext', httpPort: 40123,
         foregroundSatisfiedProfileSecretRequirementNames: [],
       });
       expect(claimed.ok, !claimed.ok ? JSON.stringify(claimed.error) : undefined).toBe(true);
@@ -173,7 +742,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
         ok: true,
         environment: { PROFILE_SECRET: 'profile-plaintext', HAPPIER_CODEX_PROVIDER_API_KEY: 'provider-plaintext' },
         invocationContext: { cwd: fixture.directory, environment: {}, providerBindingActive: false },
-        sensitiveEnvironmentVariableNames: ['PROFILE_SECRET'],
+        sensitiveEnvironmentVariableNames: expect.arrayContaining(['PROFILE_SECRET']),
       });
       if (!claimed.ok) throw new Error(claimed.error.code);
       const handoff = consumeProviderBindingLaunchHandoffFromEnvironments([{ ...claimed.environment }]);
@@ -184,6 +753,26 @@ describe('foreground admission composed real Provider authorization seam', () =>
       expect(redactBugReportSensitiveText('value=profile-plaintext')).toBe('value=[REDACTED]');
       await admitted.prepared.cleanup();
       expect(redactBugReportSensitiveText('value=profile-plaintext')).toBe('value=profile-plaintext');
+    });
+  });
+
+  it('admits the foreground Account once at entry and once when the canonical Session binds', async () => {
+    await withForegroundProviderFixture({}, async (fixture) => {
+      const observed: Array<string | undefined> = [];
+      const admitted = await fixture.prepare({}, { isSessionAccountCurrent: async canonicalSessionId => {
+        observed.push(canonicalSessionId);
+        return true;
+      } });
+      expect(admitted.ok, !admitted.ok ? JSON.stringify(admitted.error) : undefined).toBe(true);
+      if (!admitted.ok) throw new Error(admitted.error.code);
+      expect(observed).toEqual([undefined]);
+      const claimed = await admitted.prepared.claim({
+        canonicalSessionId: 'canonical-session-once', httpPort: 40123,
+        foregroundSatisfiedProfileSecretRequirementNames: [],
+      });
+      expect(claimed.ok, !claimed.ok ? JSON.stringify(claimed.error) : undefined).toBe(true);
+      expect(observed).toEqual([undefined, 'canonical-session-once']);
+      await admitted.prepared.cleanup();
     });
   });
 
@@ -289,6 +878,87 @@ describe('foreground admission composed real Provider authorization seam', () =>
       expect(await readLiveRunnerAgentDaemonServiceAuthorityRetainedGenerationIds({
         happyHomeDir: fixture.home, publicReleaseRing: configuration.publicReleaseRing,
       })).not.toContain(sourceCustody.immutableGenerationId);
+    });
+  });
+
+  it.each([
+    { model: 'same', confirmed: false }, { model: 'same', confirmed: true },
+    { model: 'different', confirmed: false }, { model: 'different', confirmed: true },
+  ] as const)('reconciles an admitted Provider metadata selection without another secret acquisition ($model model, confirmed $confirmed)', async ({ model, confirmed }) => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const admitted = await fixture.prepare({ profileId: undefined });
+      if (!admitted.ok) throw new Error(admitted.error.code);
+      try {
+        const claimed = await admitted.prepared.claim({ canonicalSessionId: 'session-1', httpPort: 40123,
+          foregroundSatisfiedProfileSecretRequirementNames: [] });
+        if (!claimed.ok) throw new Error(claimed.error.code);
+        const handoff = consumeProviderBindingLaunchHandoffFromEnvironments([{ ...claimed.environment }]);
+        if (!handoff?.sessionBindingMetadata.runtimeBindingBasis) throw new Error('Expected an admitted Provider binding');
+        const metadata = handoff.sessionBindingMetadata;
+        const basis = metadata.runtimeBindingBasis!;
+        const selection = ProviderBoundModelRefSchema.parse({ agentTargetKey: basis.agentTargetKey,
+          providerConnectionId: metadata.connectionId, modelId: metadata.model.id });
+        const baseAuthority = await createTestAuthority({ happyHomeDir: fixture.home, runner: {
+          pid: 1234, processStartTimeMs: 1_717_171_717_000,
+          processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:runner-a',
+        } });
+        const authority = { ...baseAuthority, retainedAgent: createAgentSessionRunnerFactoryBinding({
+          ...baseAuthority.retainedAgent, pluginId: 'happier.agent.codex', agentId: 'codex', localAgentId: 'codex',
+        }) };
+        // The daemon HTTP boundary refuses fresh acquisition; the claimed binding,
+        // coordinator, authorizer, authority reader and response decoder stay real.
+        const requests: string[] = [];
+        const server = createServer((request, response) => {
+          requests.push(request.url ?? '');
+          request.resume();
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ ok: false,
+            error: { code: 'provider_secret_missing', message: 'provider_secret_missing' } }));
+        });
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a daemon HTTP fixture port');
+        await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port, capability: 'A'.repeat(43) });
+        const initialTarget: AuthorizedSessionModelTransitionTarget = {
+          selection, policy: 'live', sessionBindingMetadata: metadata, runtimeBindingBasis: basis,
+          providerBinding: projectAgentSessionProviderBindingV1({ metadata, materialization: handoff.materialization }),
+          revalidateBeforeEffect: async () => true,
+        };
+        let coordinator: ReturnType<typeof createSessionModelTransitionCoordinator> | undefined;
+        const authorize = createSessionModelTransitionAuthorizer({ sessionId: 'session-1', machineId: 'machine-1',
+          agentId: 'codex', agentTargetKey: selection.agentTargetKey, nativeModelApplyPolicy: 'live',
+          readActiveTarget: () => coordinator?.readActiveTarget() ?? initialTarget,
+          authorizeProviderTarget: (input, signal) => authorizeCurrentAgentRuntimeDaemonModelTransition({
+            authority, requestId: 'metadata-reconciliation', selection: input.selection, signal, timeoutMs: null }),
+        });
+        const effects: string[] = [];
+        coordinator = createSessionModelTransitionCoordinator({ runId: 'run-1', agentTargetKey: selection.agentTargetKey,
+          initialActiveTarget: initialTarget, initialActiveTargetConfirmed: confirmed,
+          readModelSelectionIntent: () => null, isCurrentRun: () => true, checkCurrentPublisherAuthority: async () => true,
+          authorize, publishIntent: async () => { effects.push('intent'); return { accepted: true, updatedAt: 1 }; },
+          applyRuntime: async () => { effects.push('runtime'); return { status: 'applied' }; },
+          publishActive: async () => { effects.push('active'); }, revokeActiveSelectionProof: async () => {},
+          fencePromptAdmission: async () => {}, clearPromptAdmission: async () => {},
+          transferPromptAdmission: async (_epoch, input) => { await input.dispatch(); return { status: 'dispatched', value: undefined }; },
+        });
+        try {
+          const requested = model === 'same' ? selection : { ...selection, modelId: 'different-model' };
+          const result = await coordinator.submit(requested, { source: 'metadata', reuseInitialAdmission: true });
+          expect(result).toMatchObject(model === 'same'
+            ? { ok: true, status: confirmed ? 'already_active' : 'armed', activeSelection: selection }
+            : { ok: false, reason: 'provider_secret_missing' });
+          expect(requests).toHaveLength(model === 'same' ? 0 : 1);
+          expect(effects).toEqual([]);
+          expect(coordinator.readActiveTarget()).toEqual(initialTarget);
+          expect(await coordinator.readAppliedTarget()).toEqual(confirmed
+            ? { status: 'applied', target: initialTarget }
+            : { status: 'unavailable', reason: 'runtime_model_unconfirmed' });
+        } finally {
+          await coordinator.dispose();
+          await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        }
+      } finally { await admitted.prepared.cleanup(); }
     });
   });
 });

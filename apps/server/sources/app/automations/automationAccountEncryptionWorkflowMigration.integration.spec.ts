@@ -37,6 +37,40 @@ describe("active Account migration of current Workflow content (real SQLite)", (
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
+    it('keeps Workflow-key check content with the Artifact owner during Account transitions', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const workflowOwner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const workflowId = randomUUID();
+        await db.artifact.create({ data: { id: workflowId, accountId: workflowOwner.id,
+            header: new Uint8Array([1]), body: new Uint8Array([1]), dataEncryptionKey: new Uint8Array([1]) } });
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1,
+            workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } }, triggerEvidence: null });
+        if (recipe.kind !== 'available') throw new Error('Expected a plain Workflow context');
+        const automationId = randomUUID();
+        const triggerId = randomUUID();
+        const shared = JSON.stringify({ t: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 }, content: { t: 'encrypted', c: 'artifact-key-content' } });
+        await db.automation.create({ data: { id: automationId, accountId: account.id, workflowDefinitionId: workflowId,
+            name: 'Workflow-key check', enabled: false, templateVersion: 1, templateCiphertext: recipe.serialized,
+            triggers: { create: { id: triggerId, kind: 'action', actionIdsJson: '["session.stop"]', phase: 'after',
+                definitionEnvelope: shared } } } });
+        const inventory = await inTx(tx => readAutomationAccountEncryptionMigrationInventoryInTx({ tx, accountId: account.id }));
+        expect(inventory.templates).toMatchObject([{ automationId, triggerDefinitionEnvelopes: [] }]);
+        const inspected = await inTx(tx => inspectAutomationAccountEncryptionTransitionInTx({ tx,
+            accountId: account.id, sourceMode: 'plain' }));
+        expect(inspected.status).toBe('complete');
+        if (inspected.status !== 'complete') throw new Error('Expected the Account transition source');
+        const source = inspected.page.items.find(item => item.kind === 'definition' && item.automationId === automationId);
+        if (!source || source.kind !== 'definition') throw new Error('Expected the Workflow context');
+        const target = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 2,
+            workflow: { t: 'encrypted', c: 'account-key-workflow-context' }, triggerEvidence: null });
+        if (target.kind !== 'available') throw new Error('Expected the target Workflow context');
+        expect(await inTx(tx => applyAutomationAccountEncryptionTransitionStageInTx({ tx,
+            accountId: account.id, fromMode: 'plain', toMode: 'e2ee', items: [{ kind: 'definition',
+                automationId, expectedRevision: source.revision, source: source.source,
+                target: { templateCiphertext: target.serialized, triggerDefinitionEnvelopes: [] } }] }))).toEqual({ status: 'applied' });
+        expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } })).definitionEnvelope).toBe(shared);
+    });
+
     async function fixture() {
         const keyPair = tweetnacl.box.keyPair();
         const binding = createSignedAccountContentBinding(keyPair.publicKey);
@@ -99,6 +133,8 @@ describe("active Account migration of current Workflow content (real SQLite)", (
             recipientAccountId: account.id,
             recipientContentPublicKeyFingerprint: verifiedBinding.contentPublicKeyFingerprint,
             encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'workflow-run',
+                suite: 'legacy',
                 dataKey: runDataKey, recipientPublicKey: keyPair.publicKey, randomBytes: tweetnacl.randomBytes,
             }))),
         };
@@ -116,6 +152,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
     it.each([
         ["prComment", "migration"], ["ciFailed", "migration"],
         ["prComment", "staged"], ["ciFailed", "staged"],
+        ["action", "migration"], ["action", "staged"],
     ] as const)("transitions a bound scoped %s definition through the %s writer", async (triggerKind, writer) => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const session = await db.session.create({ data: {
@@ -124,7 +161,9 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         const automationId = randomUUID();
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const binding = { v: 1 as const, automationId, triggerId, triggerRevision: 0, triggerKind };
-        const definition = { kind: triggerKind, pullRequest: { repository: "happier-dev/happier", number: 42 } };
+        const definition = triggerKind === "action"
+            ? { kind: triggerKind, phase: "after", actionIds: ["session.stop"] }
+            : { kind: triggerKind, pullRequest: { repository: "happier-dev/happier", number: 42 } };
         const sourceDefinition = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
             mode: "plain", binding, definition,
         }));
@@ -149,7 +188,14 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         await db.automation.create({ data: {
             id: automationId, accountId: account.id, name: "Scoped PR transition", enabled: false,
             targetType: null, scopeSessionId: session.id, templateVersion: 1, templateCiphertext: sourceRecipe.serialized,
-            triggers: { create: { id: triggerId, kind: triggerKind, sourceSessionId: session.id, definitionEnvelope: sourceDefinition } },
+            triggers: { create: { id: triggerId, kind: triggerKind, definitionEnvelope: sourceDefinition,
+                ...(triggerKind === "action" ? { actionIdsJson: '["session.stop"]', phase: "after" }
+                    : { sourceSessionId: session.id }) } },
+        } });
+        const consentId = randomUUID();
+        if (triggerKind === "action") await db.automationTrigger.create({ data: {
+            id: consentId, automationId, kind: "action", consentForAutomationId: "shared-definition",
+            consentForTriggerId: "shared-trigger", consentedWorkflowRevision: 7,
         } });
         const sourceDefinitions = [{ triggerId, triggerRevision: 0, envelope: sourceDefinition }];
         const targetDefinitions = [{ triggerId, triggerRevision: 0, envelope: targetDefinition }];
@@ -202,9 +248,13 @@ describe("active Account migration of current Workflow content (real SQLite)", (
             : applyAutomationAccountEncryptionTransitionStageInTx({ tx, accountId: account.id, fromMode: "plain", toMode: "e2ee", items: [stageItem] }));
         expect(result).toEqual({ status: "applied" });
         expect(await db.automation.findUniqueOrThrow({ where: { id: automationId }, select: {
-            templateVersion: true, templateCiphertext: true, triggers: { select: { kind: true, definitionEnvelope: true } },
+            templateVersion: true, templateCiphertext: true,
+            triggers: { where: { id: triggerId }, select: { kind: true, definitionEnvelope: true } },
         } })).toEqual({ templateVersion: 2, templateCiphertext: targetRecipe.serialized,
             triggers: [{ kind: triggerKind, definitionEnvelope: targetDefinition }] });
+        if (triggerKind === "action") expect(await db.automationTrigger.findUniqueOrThrow({
+            where: { id: consentId }, select: { definitionEnvelope: true, consentedWorkflowRevision: true },
+        })).toEqual({ definitionEnvelope: null, consentedWorkflowRevision: 7 });
         if (writer === "migration") {
             await db.account.update({ where: { id: account.id }, data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
             expect(await inTx(tx => matchAutomationAccountEncryptionMigrationPostStateInTx({
@@ -217,15 +267,21 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         }
     });
 
-    it("transitions current run content and recipient keys atomically and advances the invocation token", async () => {
+    it.each([false, true])("transitions current run content with legacy duplicate %s and advances the invocation token", async legacyDuplicate => {
         const f = await fixture();
+        if (!legacyDuplicate) {
+            await db.automationRun.update({ where: { id: f.runId }, data: { executionInputEnvelope: null } });
+        }
+        const directive = { ...f.directive, runs: f.directive.runs.map(item => ({
+            ...item, executionInputEnvelope: legacyDuplicate ? item.executionInputEnvelope : null,
+        })) };
         const result = await inTx(tx => migrateAutomationAccountEncryptionInTx({
-            tx, accountId: f.account.id, toMode: "e2ee", directive: f.directive,
+            tx, accountId: f.account.id, toMode: "e2ee", directive,
             ownerContentPublicKeyFingerprint: f.verifiedBinding.contentPublicKeyFingerprint,
         }));
         expect(result).toEqual({ status: "applied" });
         const run = await db.automationRun.findUniqueOrThrow({ where: { id: f.runId } });
-        expect(run).toMatchObject({ revision: 1, executionInputEnvelope: f.targetAccepted,
+        expect(run).toMatchObject({ revision: 1, executionInputEnvelope: legacyDuplicate ? f.targetAccepted : null,
             workflowAcceptedSnapshotEnvelope: f.targetAccepted });
         const invocation = await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: f.recordId } });
         expect(invocation).toMatchObject({ contentRevision: 1n, contentEnvelope: f.targetProgress });
@@ -237,7 +293,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         // The Account route commits the target mode after applying its participants.
         await db.account.update({ where: { id: f.account.id }, data: { encryptionMode: "e2ee" } });
         const replay = () => inTx(tx => matchAutomationAccountEncryptionMigrationPostStateInTx({
-            tx, accountId: f.account.id, toMode: "e2ee", directive: f.directive,
+            tx, accountId: f.account.id, toMode: "e2ee", directive,
         }));
         expect(await replay()).toEqual({ status: "matched" });
         const alteredKey = new Uint8Array(ownerEnvelope.encryptedDataKey);

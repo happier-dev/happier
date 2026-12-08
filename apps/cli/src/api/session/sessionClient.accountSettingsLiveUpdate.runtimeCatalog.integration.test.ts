@@ -1,9 +1,14 @@
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
+import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
+import { createSessionSocketTransport } from '@/api/session/connection/createSessionSocketTransport';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
-    getActiveAccountSettingsSnapshot, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot, commitActiveAccountSettingsSnapshot,
+    clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
+    readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { prepareActivePromptLibraryRecord } from '@/settings/prompts/hydratePromptLibraryCatalog';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -15,7 +20,7 @@ import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/librar
 import { createMockSession } from '@/testkit/backends/sessionFixtures';
 import { encodeBase64, encrypt } from '../encryption';
 import {
-    bindApiSessionSocketPairMock,
+    bindApiSessionSocketMock,
     createApiSessionSocketStub,
 } from '@/testkit/backends/apiSessionSocketHarness';
 
@@ -59,21 +64,18 @@ describe('ApiSessionClient live account settings convergence', () => {
         mockIo.mockReset();
         readCredentialsMock.mockReset();
         readStoredCredentialsMock.mockReset();
-        const credentials = {
-            token: 'fake-token',
-            encryption: { type: 'legacy', secret: new Uint8Array(32).fill(2) },
-        };
-        readCredentialsMock.mockResolvedValue(credentials);
-        readStoredCredentialsMock.mockResolvedValue(credentials);
+        // These Home fixtures serve Plain Account Settings. Session metadata
+        // still uses the separate Session key from createMockSession.
+        readCredentialsMock.mockResolvedValue(null);
+        readStoredCredentialsMock.mockResolvedValue({ token: 'fake-token', encryption: null });
         resetActiveAccountSettingsSnapshotForTests();
+        // Socket fixtures have an admitted Machine binding. Feature discovery
+        // is an HTTP boundary too; don't race online against an absent contract.
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {},
+            capabilities: { session: { pendingInput: { protocolVersion: 1 } } } })));
     });
 
     it('applies a plain settings update with token-only credentials', async () => {
-        readCredentialsMock.mockResolvedValue(null);
-        readStoredCredentialsMock.mockResolvedValue({
-            token: 'fake-token',
-            encryption: null,
-        });
         const { client, userSocket } = createClient();
         await vi.waitFor(() => expect((client as never as { currentConnectionState: { phase: string } }).currentConnectionState.phase).toBe('online'));
         vi.spyOn(axios, 'get').mockResolvedValue({
@@ -129,8 +131,12 @@ describe('ApiSessionClient live account settings convergence', () => {
             if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
             return { status: 404, data: {} };
         });
-        const { client, userSocket } = createClient();
+        // Online precedes the initial connection's recovery work. Start this
+        // live-hint cost measurement after that independently owned read ends.
+        const connected = deferred<void>();
+        const { client, userSocket } = createClient({ onSessionFollowInvalidated: () => connected.resolve() });
         await vi.waitFor(() => expect((client as never as { currentConnectionState: { phase: string } }).currentConnectionState.phase).toBe('online'));
+        await connected.promise;
         process.env.HAPPY_ENABLE_V2_CHANGES = 'true';
         userSocket.trigger('update', update({ t: 'account-change' }, 'unrelated-account-hint'));
         await vi.waitFor(() => expect(get.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/changes')).toHaveLength(1));
@@ -151,10 +157,54 @@ describe('ApiSessionClient live account settings convergence', () => {
         });
     });
 
+    it('does not hydrate cold MCP or Prompt Library from a recovery wake alone', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        readStoredCredentialsMock.mockResolvedValue(credentials);
+        setActiveAccountSettingsSnapshot({ source: 'network', rawSettings: {}, settings: accountSettingsParse({}),
+            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: {
+                status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+                    content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })),
+            } };
+            return { status: 404, data: {} };
+        });
+        const { client } = createClient();
+        const recovery = client as unknown as {
+            refreshDemandedAccountCatalogs(catalogs: readonly ('mcpServers' | 'promptLibrary')[]): Promise<void>;
+        };
+        const snapshot = getActiveAccountSettingsSnapshot()!;
+        const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+            serverHttpBaseUrl: client.getServerBinding().serverUrl, readSourceSnapshot: getActiveAccountSettingsSnapshot,
+            isCurrent: async () => true });
+        const unbind = client.bindPromptLibraryAccountOperation(() => operationContext);
+        const catalogReads = () => get.mock.calls.map(([url]) => new URL(String(url)).pathname)
+            .filter(path => path.includes('/entity-rows/'));
+
+        await recovery.refreshDemandedAccountCatalogs(['mcpServers', 'promptLibrary']);
+        expect(catalogReads()).toEqual([]);
+        expect(getActiveAccountSettingsSnapshot()?.promptLibraryCatalog).toBeUndefined();
+
+        await expect(prepareActivePromptLibraryRecord({ credentials, scopeKey: resolveAccountSettingsScopeKey(credentials),
+            lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), operationContext, key: 'skill-rules' }))
+            .resolves.toMatchObject({ status: 'ready' });
+        expect(catalogReads()).toEqual(['/v1/account/entity-rows/prompt-library']);
+        expect(getActiveAccountSettingsSnapshot()?.promptLibraryCatalog).toBeUndefined();
+
+        get.mockClear();
+        await recovery.refreshDemandedAccountCatalogs(['mcpServers', 'promptLibrary']);
+        expect(catalogReads()).toEqual(['/v1/account/entity-rows/prompt-library']);
+        unbind();
+    });
+
     afterEach(async () => {
         await Promise.allSettled([...clients].map((client) => client.close()));
         clients.clear();
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
         if (previousEnableV2Changes === undefined) delete process.env.HAPPY_ENABLE_V2_CHANGES;
         else process.env.HAPPY_ENABLE_V2_CHANGES = previousEnableV2Changes;
     });
@@ -162,13 +212,19 @@ describe('ApiSessionClient live account settings convergence', () => {
     function createClient(options: Partial<ApiSessionClientOptions> = {}) {
         const sessionSocket = createApiSessionSocketStub({ connected: true });
         const userSocket = createApiSessionSocketStub({ connected: true });
-        bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket,
-            fallbackSocket: createApiSessionSocketStub({ connected: true }) });
+        // The managed Account stream opens its underlying socket on demand.
+        // Bind the two transport fixtures by role, independent of connection order.
+        bindApiSessionSocketMock(mockIo, sessionSocket);
+        const accountTransport = createAccountSessionClientTransport('fake-token');
         const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', createMockSession({
             pendingCount: 1,
             pendingVersion: 3,
             latestTurnStatus: 'in_progress',
-        }), options);
+        }), { localMachineId: 'machine', transport: { ...accountTransport,
+            createAccountUpdatesSocket: () => userSocket,
+            createSessionSocketTransport: binding => createSessionSocketTransport({ ...binding,
+                token: 'fake-token', serverUrl: accountTransport.serverUrl, accessKeyBinding: 'preestablished' }),
+        }, ...options });
         clients.add(client);
         return { client, sessionSocket, userSocket };
     }
@@ -198,26 +254,90 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(await reader.readCurrentAutonomousCheckIn(origin)).toBeNull();
     });
 
-    it('admits a Discussion-origin Follow wake with Never pause over Account five and holds unreadable origin policy', async () => {
+    it('confirms a disk-started receiver\'s check-in choice through Home once instead of waiting for a Settings write', async () => {
+        // A runner started within the cache TTL publishes disk Settings and never
+        // reads Home on its own; Agent-sourced input then looped retryable until an
+        // unrelated Account Settings write arrived (#1060 replay, 7 min).
         const credentials = { token: 'fake-token', encryption: null } as const;
         readStoredCredentialsMock.mockResolvedValue(credentials);
-        let override: { afterTurns: number | null } | null = { afterTurns: null };
+        const { client } = createClient({
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } }, capabilities: {},
+            }) }) });
+        const cached = { coordinationAutonomousCheckIn: { afterTurns: 3 } };
+        setActiveAccountSettingsSnapshot({ source: 'cache', rawSettings: cached, settings: accountSettingsParse(cached),
+            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        let homeAvailable = false;
+        const settingsGet = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (new URL(String(url)).pathname !== '/v2/account/settings') return { status: 404, data: {} };
+            return homeAvailable
+                ? { status: 200, data: { content: { t: 'plain', v: { coordinationAutonomousCheckIn: { afterTurns: 9 } } }, version: 2 } }
+                : { status: 503, data: {} };
+        });
+        const settingsReads = () => settingsGet.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/account/settings').length;
+        const reader = client as unknown as { readCurrentAutonomousCheckIn(): Promise<unknown> };
+
+        // Home unreachable: still not current, so the caller keeps its retry.
+        expect(await reader.readCurrentAutonomousCheckIn()).toBeNull();
+        expect(getActiveAccountSettingsSnapshot()?.source).toBe('cache');
+
+        homeAvailable = true;
+        expect(await reader.readCurrentAutonomousCheckIn()).toEqual({ afterTurns: 9 });
+        expect(getActiveAccountSettingsSnapshot()).toMatchObject({ source: 'network', settingsVersion: 2 });
+        const readsAfterConfirmation = settingsReads();
+        // Confirmed once: later inputs read the published snapshot, not Home.
+        expect(await reader.readCurrentAutonomousCheckIn()).toEqual({ afterTurns: 9 });
+        expect(settingsReads()).toBe(readsAfterConfirmation);
+    });
+
+    it.each(['network', 'cache'] as const)('admits a Discussion-origin Follow wake from %s settings despite an unrelated publication and holds unreadable origin policy', async source => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        readStoredCredentialsMock.mockResolvedValue(credentials);
+        let override: { afterTurns: number | null } | null | undefined = { afterTurns: null };
         const features = () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({
             features: { sessions: { enabled: true, autonomousExchange: { enabled: true }, conversations: { enabled: true } },
                 sharing: { enabled: true, session: { enabled: true } } }, capabilities: {},
         }) });
-        const requestDiscussion = vi.spyOn(axios, 'request').mockImplementation(async () => override === null
-            ? { status: 503, data: {} }
-            : { status: 200, data: { discussionId: 'originating-discussion',
-                settings: { coordination: { autonomousCheckIn: override } } } });
+        let publishedUnrelatedPreference = false;
+        let retireAccountDuringRead = false;
+        let changeCheckInDuringRead = false;
+        const requestDiscussion = vi.spyOn(axios, 'request').mockImplementation(async () => {
+            if (retireAccountDuringRead) {
+                const snapshot = getActiveAccountSettingsSnapshot()!;
+                clearActiveAccountSettingsSnapshot();
+                commitActiveAccountSettingsSnapshot({ ...snapshot, settingsVersion: snapshot.settingsVersion + 1 });
+            }
+            if (!publishedUnrelatedPreference) {
+                publishedUnrelatedPreference = true;
+                const snapshot = getActiveAccountSettingsSnapshot()!;
+                const rawSettings = { ...snapshot.rawSettings, codexBackendMode: 'appServer' };
+                commitActiveAccountSettingsSnapshot({ ...snapshot, rawSettings,
+                    settings: accountSettingsParse(rawSettings), settingsVersion: snapshot.settingsVersion + 1 });
+            }
+            if (changeCheckInDuringRead) {
+                changeCheckInDuringRead = false;
+                const snapshot = getActiveAccountSettingsSnapshot()!;
+                const rawSettings = { ...snapshot.rawSettings, coordinationAutonomousCheckIn: { afterTurns: null } };
+                commitActiveAccountSettingsSnapshot({ ...snapshot, rawSettings,
+                    settings: accountSettingsParse(rawSettings), settingsVersion: snapshot.settingsVersion + 1 });
+            }
+            return override === null
+                ? { status: 503, data: {} }
+                : { status: 200, data: { discussionId: 'originating-discussion',
+                    settings: override === undefined ? {} : { coordination: { autonomousCheckIn: override } } } };
+        });
         const { createDiscussionAutonomousCheckInReader } = await import('@/discussions/discussionActionDeps');
         const { configuration } = await import('@/configuration');
         const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({ credentials,
             serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://discussion-wake.test',
             resolveServerFeaturesSnapshot: features });
         const { client, sessionSocket } = createClient({ readDiscussionAutonomousCheckIn, getServerFeaturesSnapshot: features });
-        setActiveAccountSettingsSnapshot({ source: 'network', rawSettings: {}, settings: accountSettingsParse({}),
+        setActiveAccountSettingsSnapshot({ source, rawSettings: {}, settings: accountSettingsParse({}),
             settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        // The receiver may start from disk before its first network read. The
+        // real publication owner must admit confirmation of that same revision.
+        commitActiveAccountSettingsSnapshot({ ...getActiveAccountSettingsSnapshot()!, source: 'network', loadedAtMs: 2 });
+        const settingsReads = vi.spyOn(axios, 'get');
         const origin = { serverId: client.getServerBinding().serverId, discussionId: 'originating-discussion' };
         let reportedOrigin: typeof origin | undefined = origin;
         // Home is the network boundary; keep the actual check-in reducer and
@@ -252,8 +372,22 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(await client.observePendingSessionFollow(options)).toMatchObject({
             wakeAdmission: { status: 'held', code: 'session_input_target_unavailable' },
         });
+        // One canonical admitted snapshot supplies every wake. Reading check-in
+        // must not reopen Account preferences per delivery or inventory its Sessions.
+        expect(settingsReads.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/account/settings')).toHaveLength(0);
         reportedOrigin = undefined;
         override = { afterTurns: null };
+        expect(await client.observePendingSessionFollow(options)).toMatchObject({
+            wakeAdmission: { status: 'held', code: 'session_input_target_unavailable' },
+        });
+        reportedOrigin = origin;
+        override = undefined;
+        changeCheckInDuringRead = true;
+        expect(await client.observePendingSessionFollow(options)).toMatchObject({
+            wakeAdmission: { status: 'held', code: 'session_input_target_unavailable' },
+        });
+        override = { afterTurns: null };
+        retireAccountDuringRead = true;
         expect(await client.observePendingSessionFollow(options)).toMatchObject({
             wakeAdmission: { status: 'held', code: 'session_input_target_unavailable' },
         });

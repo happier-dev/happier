@@ -1,10 +1,12 @@
-import { resolve } from 'path';
+import { posix, resolve } from 'node:path';
+import { runWithScmCommandOperation } from '../commandOperation';
 
 import { createScmCapabilities } from '@happier-dev/protocol/scm/capabilities';
 import type { ScmBackendPreference } from '@happier-dev/protocol';
-import { SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm/operationError';
-import type { ScmOperationErrorCode } from '@happier-dev/protocol';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
+import { projectScmBackendFailure } from '@happier-dev/plugin-sdk/scm/backend';
 
+import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
 import {
     resolveScmBackendById,
@@ -19,6 +21,7 @@ import {
     type FilesystemAccessPolicy,
 } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 type ScmRequestBase = {
     cwd?: string;
@@ -30,27 +33,6 @@ type ScmErrorResponse = {
     error?: string;
     errorCode?: string;
 };
-
-/**
- * A backend that rejects with its own classification keeps it. Detection failures use this to
- * surface as `BACKEND_UNAVAILABLE` — the code the source-control surfaces already render as
- * "Source control is unavailable for this session" — instead of the generic command failure
- * (`F-SCM-1`).
- */
-function readCarriedScmErrorCode(error: unknown): ScmOperationErrorCode | null {
-    const raw = (error as { errorCode?: unknown } | null | undefined)?.errorCode;
-    const parsed = ScmOperationErrorCodeSchema.safeParse(raw);
-    return parsed.success ? parsed.data : null;
-}
-
-function fallbackError<TResponse extends ScmErrorResponse>(error: unknown): TResponse {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    return {
-        success: false,
-        error: message,
-        errorCode: readCarriedScmErrorCode(error) ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
-    } as TResponse;
-}
 
 function invalidPathResponse<TResponse extends ScmErrorResponse>(error: string): TResponse {
     return {
@@ -105,20 +87,20 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
             return invalidPathResponse<TResponse>(cwdResult.error);
         }
 
-        return await runWithScmBackendRegistryLease(input.registry, async (registry) => {
+        return await runWithScmCommandOperation(input.signal, () => timeWebLatencyPhase('scm.route', () => runWithScmBackendRegistryLease(input.registry, async (registry) => {
             if (input.signal?.aborted) throw new Error('SCM operation was aborted');
-            const outcome = await resolveScmSelectionOutcome({
+            const outcome = await timeWebLatencyPhase('scm.backend_discovery', () => resolveScmSelectionOutcome({
                 workingDirectory: normalizedWorkingDirectory,
                 cwd: cwdResult.cwd,
                 backendPreference: input.request.backendPreference,
                 registry,
-            });
+            }));
             if (input.signal?.aborted) throw new Error('SCM operation was aborted');
             // `undetermined` means no backend could look, so the caller must not be handed the
             // domain fact "this is not a repository" (`F-SCM-1`). The detector's own carried code
             // makes this the source-control-unavailable surface rather than the non-repository one.
             if (outcome.kind === 'undetermined') {
-                return fallbackError<TResponse>(outcome.error);
+                return projectScmBackendFailure(outcome.error) as TResponse;
             }
             if (outcome.kind === 'not_a_repository') {
                 return await input.onNonRepository({
@@ -140,7 +122,7 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
                 });
             }
 
-            return await input.runWithBackend({
+            return await timeWebLatencyPhase('scm.backend_operation', () => input.runWithBackend({
                 context: Object.freeze({
                     ...resolved.context,
                     assertFilesystemPathAuthorized: (targetPath: string) => {
@@ -148,6 +130,7 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
                             targetPath,
                             defaultDirectory: cwdResult.cwd,
                             accessPolicy: input.accessPolicy ?? resolveFilesystemAccessPolicy(),
+                            ...(currentWorkspaceSource().kind === 'target' ? { platform: 'linux' as const } : {}),
                         });
                         if (!target.valid) {
                             throw Object.assign(new Error(target.error), { errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH });
@@ -156,10 +139,10 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
                     ...(input.signal ? { signal: input.signal } : {}),
                 }),
                 selection: resolved.selection,
-            });
-        });
+            }));
+        })));
     } catch (error) {
-        return fallbackError<TResponse>(error);
+        return projectScmBackendFailure(error) as TResponse;
     }
 }
 
@@ -169,7 +152,8 @@ export function createNonRepositoryScmSnapshotResponse(input: {
     fetchedAt?: number;
 }) {
     const snapshot = createNonRepositorySnapshot({
-        projectKey: `${resolve(resolveTildePath(input.workingDirectory))}:${input.cwd}`,
+        projectKey: `${currentWorkspaceSource().kind === 'target'
+            ? posix.resolve(input.workingDirectory) : resolve(resolveTildePath(input.workingDirectory))}:${input.cwd}`,
         fetchedAt: input.fetchedAt ?? Date.now(),
     });
 

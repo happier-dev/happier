@@ -5,17 +5,19 @@ import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
-import { createGunzip, createInflateRaw } from 'node:zlib';
+import { createInflateRaw } from 'node:zlib';
 
 import * as tar from 'tar';
 import type { TarOptionsWithAliasesAsyncNoFile } from 'tar';
 import * as yauzl from 'yauzl';
 
 import { assertArchiveSymlinkTargetsAreContained } from './archiveSymlinkContainment.js';
+import { createTarDecompressionStreams, resolveReleaseArchiveFormat, type TarArchiveCompression } from './archiveFormats.js';
+
+export { resolveReleaseArchiveFormat } from './archiveFormats.js';
 
 const WINDOWS_INVALID_PATH_CHARACTER = /[\u0000-\u001f<>:"|?*]/u;
-const WINDOWS_RESERVED_PATH_SEGMENT = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu;
+const WINDOWS_RESERVED_PATH_SEGMENT = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:\.|$)/iu;
 const MAX_TAR_METADATA_ENTRY_BYTES = 1024 * 1024;
 // A symlink target is a path, and the longest path any supported platform accepts is PATH_MAX
 // (4096 on Linux, 1024 on macOS). The target is read fully into memory before the link is created,
@@ -65,10 +67,8 @@ export const FIRST_PARTY_RELEASE_ARCHIVE_EXTRACTION_LIMITS: ArchiveExtractionLim
 
 type ArchiveEntryKind = 'directory' | 'file';
 /**
- * Kinds the entry-path validator understands. `symlink` is a ZIP-only kind: a macOS `.app` bundle
- * cannot exist without `Versions/Current` and the aliases that point through it, so the managed
- * Chrome-for-Testing archive is unextractable without it. It is deliberately NOT part of the
- * exported `InspectedTarArchiveEntry.kind` union — the tar paths still reject or skip links.
+ * Kinds the entry-path validator understands. The exported tar inventory used
+ * by file-only consumers still rejects links.
  *
  * For every ownership rule below (prefix conflicts, duplicate paths) a symlink behaves as a
  * NON-DIRECTORY: nothing in the archive may be declared beneath one.
@@ -190,6 +190,13 @@ export class ArchiveExtractionTimeoutError extends Error {
   }
 }
 
+// Timer handles are OS boundary values; native UI type consumers may see a numeric timer declaration.
+function unrefArchiveTimeout(timeout: unknown): void {
+  if (typeof timeout === 'object' && timeout !== null && 'unref' in timeout && typeof timeout.unref === 'function') {
+    timeout.unref();
+  }
+}
+
 function createArchiveAbortContext(params: Readonly<{
   externalSignal?: AbortSignal;
   timeoutMs: number | null;
@@ -213,7 +220,7 @@ function createArchiveAbortContext(params: Readonly<{
         () => abort(new ArchiveExtractionTimeoutError()),
         params.timeoutMs,
       );
-  timeout?.unref?.();
+  unrefArchiveTimeout(timeout);
 
   return {
     abort,
@@ -353,6 +360,7 @@ function createArchiveEntryValidator(
 
 type TarArchiveEntry = Readonly<{
   gid?: number | null;
+  linkpath?: string;
   meta: boolean;
   mode?: number | null;
   path: string;
@@ -366,7 +374,18 @@ type TarEntryValidator = Readonly<{
   assertValid: () => void;
 }>;
 
-type TarLinkPolicy = 'reject' | 'skip';
+type TarLinkPolicy = 'reject' | 'skip' | 'allow-symlinks';
+
+function assertArchiveSymlinkSupported(path: string, byteLength: number): void {
+  // Windows needs privilege and an explicit file/directory link type. Refuse
+  // consistently rather than publishing a runtime with missing links.
+  if (process.platform === 'win32') {
+    throw new Error(`[release-runtime] archive symlink entries are not supported on Windows (${path})`);
+  }
+  if (byteLength > MAX_SYMLINK_TARGET_BYTES) {
+    throw new Error(`[release-runtime] archive symlink target exceeds its length limit (${path})`);
+  }
+}
 
 function createTarEntryValidator(
   linkPolicy: TarLinkPolicy,
@@ -374,6 +393,7 @@ function createTarEntryValidator(
   allowedEntryRoots?: readonly string[],
   onFailure?: (error: Error) => void,
   onEntry?: (entry: InspectedTarArchiveEntry) => void,
+  symlinkTargetsByPath?: Map<string, string>,
 ): TarEntryValidator {
   const validatePath = createArchiveEntryValidator(allowedEntryRoots);
   let firstError: Error | null = null;
@@ -408,6 +428,16 @@ function createTarEntryValidator(
             });
           }
           return true;
+        }
+        if (symlinkTargetsByPath && entry.type === 'SymbolicLink') {
+          const target = entry.linkpath ?? '';
+          const byteLength = Buffer.byteLength(target, 'utf8');
+          assertArchiveSymlinkSupported(entry.path, byteLength);
+          budget.account('file', byteLength);
+          const path = validatePath(entry.path, 'symlink');
+          if (path !== null) symlinkTargetsByPath.set(path, target);
+          // node-tar only writes directories and files under this policy.
+          return false;
         }
         if (linkPolicy === 'skip' && (entry.type === 'SymbolicLink' || entry.type === 'Link')) {
           budget.account('file', 0);
@@ -650,6 +680,7 @@ function createZipEntryValidator(params: Readonly<{
   allowedEntryRoots?: readonly string[];
   abortContext: ArchiveAbortContext;
   budget?: ArchiveBudget;
+  zipLinkPolicy?: 'reject';
 }>): (entry: ZipArchiveEntry) => ValidatedZipArchiveEntry {
   const validatePath = createArchiveEntryValidator(params.allowedEntryRoots);
   return (entry) => {
@@ -682,25 +713,15 @@ function createZipEntryValidator(params: Readonly<{
       || unixFileType === 0o040000
       || (madeBy === 0 && entry.externalFileAttributes === 16);
     if (unixFileType === 0o120000) {
+      if (params.zipLinkPolicy === 'reject') {
+        throw new Error(`[release-runtime] archive symlink entries are forbidden (${entry.fileName})`);
+      }
       if (isDirectory) {
         throw new Error(
           `[release-runtime] archive symlink entry also declares a directory (${entry.fileName})`,
         );
       }
-      if (process.platform === 'win32') {
-        // Windows symlink creation needs SeCreateSymbolicLinkPrivilege or Developer Mode, so it is
-        // privilege-dependent rather than reliable, and the created link's file/directory type has
-        // to be chosen up front. Refuse loudly instead of silently producing a bundle whose links
-        // are missing — a half-built `.app` is exactly the failure-without-saying-so shape.
-        throw new Error(
-          `[release-runtime] archive symlink entries are not supported on Windows (${entry.fileName})`,
-        );
-      }
-      if (entry.uncompressedSize > MAX_SYMLINK_TARGET_BYTES) {
-        throw new Error(
-          `[release-runtime] archive symlink target exceeds its length limit (${entry.fileName})`,
-        );
-      }
+      assertArchiveSymlinkSupported(entry.fileName, entry.uncompressedSize);
       // A symlink takes a name and an inode exactly like a file, and its target string is its
       // expanded payload, so it is accounted as one rather than as a free directory.
       params.budget?.account('file', entry.uncompressedSize);
@@ -723,31 +744,6 @@ function createZipEntryValidator(params: Readonly<{
       path: validatePath(entry.fileName, kind),
     };
   };
-}
-
-type XzReadableStreamConstructor = new (
-  compressedStream: NodeReadableStream<Uint8Array>,
-) => NodeReadableStream<Uint8Array>;
-
-let xzReadableStreamConstructorPromise: Promise<XzReadableStreamConstructor> | null = null;
-
-async function resolveXzReadableStreamConstructor(): Promise<XzReadableStreamConstructor> {
-  if (!xzReadableStreamConstructorPromise) {
-    xzReadableStreamConstructorPromise = import('xz-decompress').then((module) => {
-      const xzModule = module as Readonly<{
-        XzReadableStream?: XzReadableStreamConstructor;
-        default?: Readonly<{
-          XzReadableStream?: XzReadableStreamConstructor;
-        }>;
-      }>;
-      const XzReadableStream = xzModule.XzReadableStream ?? xzModule.default?.XzReadableStream;
-      if (!XzReadableStream) {
-        throw new Error('[release-runtime] xz-decompress does not expose XzReadableStream');
-      }
-      return XzReadableStream;
-    });
-  }
-  return await xzReadableStreamConstructorPromise;
 }
 
 async function openArchiveSource(archivePath: string, limits: ArchiveExtractionLimits): Promise<{
@@ -841,7 +837,7 @@ async function extractTarArchiveToDirectory(params: Readonly<{
   archiveBytes: number;
   archiveFile: FileHandle;
   extractDir: string;
-  isXz: boolean;
+  compression: TarArchiveCompression;
   limits: ArchiveExtractionLimits;
   linkPolicy: TarLinkPolicy;
 }>): Promise<void> {
@@ -849,11 +845,14 @@ async function extractTarArchiveToDirectory(params: Readonly<{
     archiveBytes: params.archiveBytes,
     limits: params.limits,
   });
+  const symlinkTargetsByPath = params.linkPolicy === 'allow-symlinks' ? new Map<string, string>() : undefined;
   const validateEntry = createTarEntryValidator(
     params.linkPolicy,
     budget,
     params.allowedEntryRoots,
     params.abortContext.abort,
+    undefined,
+    symlinkTargetsByPath,
   );
   const pendingEntries = new Set<tar.ReadEntry>();
   const acceptedRoots = new Set<string>();
@@ -877,7 +876,7 @@ async function extractTarArchiveToDirectory(params: Readonly<{
     // Every accepted path and entry type has already passed the canonical
     // archive validator, and extraction targets a fresh private staging tree.
     // Let node-tar use recursive mkdir instead of re-statting every parent for
-    // every file; link entries never reach the filesystem.
+    // every file. Symbolic links are written only after the tar parser drains.
     preservePaths: true,
     preserveOwner: false,
     strict: true,
@@ -889,28 +888,13 @@ async function extractTarArchiveToDirectory(params: Readonly<{
   });
   attachTarMetadataBudget({ parser: unpack, budget, abort: params.abortContext.abort });
 
+  const source = createOpenArchiveRangeStream(params.archiveFile, 0, params.archiveBytes);
   try {
-    if (params.isXz) {
-      const source = createOpenArchiveRangeStream(params.archiveFile, 0, params.archiveBytes);
-      const XzReadableStream = await resolveXzReadableStreamConstructor();
-      const decompressedStream = new XzReadableStream(Readable.toWeb(source));
-      await pipeline(
-        Readable.fromWeb(decompressedStream),
-        createDecompressionRatioGuard(params),
-        unpack,
-        { signal: params.abortContext.signal },
-      );
-    } else {
-      // Keep gzip teardown inside pipeline: node-tar's internal gunzip can emit
-      // a late stream error after a rejected entry has already settled extraction.
-      await pipeline(
-        createOpenArchiveRangeStream(params.archiveFile, 0, params.archiveBytes),
-        createGunzip(),
-        createDecompressionRatioGuard(params),
-        unpack,
-        { signal: params.abortContext.signal },
-      );
-    }
+    const decompressionStreams = await createTarDecompressionStreams(source, params.compression);
+    await pipeline(
+      [...decompressionStreams, createDecompressionRatioGuard(params), unpack],
+      { signal: params.abortContext.signal },
+    );
     params.abortContext.throwIfAborted();
     validateEntry.assertValid();
   } catch (error) {
@@ -919,6 +903,8 @@ async function extractTarArchiveToDirectory(params: Readonly<{
     validateEntry.assertValid();
     throw error;
   } finally {
+    // Web-stream decompressors do not necessarily cancel their compressed input.
+    source.destroy();
     // Pipeline synthesizes close for node-tar's legacy stream on failure;
     // that does not drain its pending filesystem callbacks. Successful unpack
     // emits finish after those callbacks, but parser abort and CwdError do not.
@@ -944,6 +930,14 @@ async function extractTarArchiveToDirectory(params: Readonly<{
     } else {
       await unpackFinished;
     }
+  }
+  if (!symlinkTargetsByPath) return;
+  assertArchiveSymlinkTargetsAreContained(symlinkTargetsByPath);
+  for (const [path, target] of symlinkTargetsByPath) {
+    params.abortContext.throwIfAborted();
+    const outputPath = join(params.extractDir, path);
+    await mkdir(dirname(outputPath), { recursive: true });
+    await symlink(target, outputPath);
   }
 }
 
@@ -1688,6 +1682,7 @@ async function extractZipArchiveToDirectory(params: Readonly<{
   extractDir: string;
   limits: ArchiveExtractionLimits;
   expectedEntries?: readonly ClosedZipArchiveEntry[];
+  zipLinkPolicy?: 'reject';
 }>): Promise<void> {
   const budget = createArchiveBudget({
     archiveBytes: params.archiveBytes,
@@ -1697,6 +1692,7 @@ async function extractZipArchiveToDirectory(params: Readonly<{
     allowedEntryRoots: params.allowedEntryRoots,
     abortContext: params.abortContext,
     budget,
+    zipLinkPolicy: params.zipLinkPolicy,
   });
   const entries = await readValidatedZipEntries({
     abortContext: params.abortContext,
@@ -1771,6 +1767,8 @@ export type ArchiveExtractionParams = Readonly<{
   limits?: Partial<ArchiveExtractionLimits>;
   signal?: AbortSignal;
   tarLinkPolicy?: TarLinkPolicy;
+  /** Some package contracts, including browser extensions, forbid every ZIP link. */
+  zipLinkPolicy?: 'reject';
 }>;
 
 export async function extractFirstPartyReleaseArchiveToDirectory(params: ArchiveExtractionParams): Promise<void> {
@@ -1782,14 +1780,7 @@ export async function extractFirstPartyReleaseArchiveToDirectory(params: Archive
 }
 
 export async function extractArchivePayloadToDirectory(params: ArchiveExtractionParams): Promise<void> {
-  const archiveName = params.archiveName.toLowerCase();
-  const archiveType = archiveName.endsWith('.zip')
-    ? 'zip'
-    : archiveName.endsWith('.tar.xz')
-      ? 'tar.xz'
-      : archiveName.endsWith('.tar.gz') || archiveName.endsWith('.tgz')
-        ? 'tar.gz'
-        : null;
+  const archiveType = resolveReleaseArchiveFormat(params.archiveName)?.compression;
   if (!archiveType) {
     throw new Error(`[release-runtime] unsupported archive type: ${params.archiveName}`);
   }
@@ -1838,6 +1829,7 @@ export async function extractArchivePayloadToDirectory(params: ArchiveExtraction
         extractDir: stagingDir,
         limits,
         expectedEntries: params.closedZipLayout?.entries,
+        zipLinkPolicy: params.zipLinkPolicy,
       });
     } else {
       await extractTarArchiveToDirectory({
@@ -1846,7 +1838,7 @@ export async function extractArchivePayloadToDirectory(params: ArchiveExtraction
         archiveBytes,
         archiveFile,
         extractDir: stagingDir,
-        isXz: archiveType === 'tar.xz',
+        compression: archiveType,
         limits,
         linkPolicy: params.tarLinkPolicy ?? 'reject',
       });

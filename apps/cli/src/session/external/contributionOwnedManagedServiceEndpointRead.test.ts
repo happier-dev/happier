@@ -1,7 +1,9 @@
+import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
     AgentExternalSessionsContribution,
+    AgentLocalHistoryManagedEndpointDelete,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
     ManagedServiceHandle,
@@ -10,6 +12,8 @@ import type {
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 
 import type { CreateAgentInvocationServices } from '@/plugins/runtime/invocation/services/types';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createBoundedAgentExternalSessionsContribution } from './agentExternalSessionsInvocation';
 
 import {
     createContributionOwnedManagedServiceEndpointReadHost,
@@ -67,6 +71,7 @@ function createHandle(): ManagedServiceHandle {
 function createServices(supervise: (spec: ManagedServiceSpec) => Promise<ManagedServiceHandle>): PluginServices {
     return {
         managedServices: {
+            ...createUnavailableManagedServices(),
             dependencies: {},
             supervise,
         },
@@ -102,6 +107,53 @@ const READ_INPUT = Object.freeze({
 });
 
 describe('contribution-owned managed endpoint read host', () => {
+    it('stamps database DELETE on removal only and retires the callback when removal settles', async () => {
+        const methodLog: string[] = [];
+        const handle: ManagedServiceHandle = {
+            ...createHandle(),
+            request: async request => {
+                methodLog.push(`${request.method} ${request.pathAndQuery}`);
+                return { ok: true, status: request.method === 'DELETE' ? 204 : 200, statusText: 'OK', headers: {}, body: null };
+            },
+        };
+        const retirementSignal = new AbortController().signal;
+        const issuedCallbacks: Array<() => ReturnType<AgentLocalHistoryManagedEndpointDelete>> = [];
+        const contribution: AgentExternalSessionsContribution = {
+            ...createContribution(ATTACH_SPEC),
+            async listCandidates(request) {
+                expect(request).not.toHaveProperty('managedEndpointDelete');
+                await request.managedEndpointRead({ pathAndQuery: '/session/test' });
+                return { ok: true, value: { candidates: [] } };
+            },
+            localHistory: {
+                storage: 'database',
+                async describeLogs() { return { ok: true, value: { logs: [] } }; },
+                async remove({ managedEndpointDelete }) {
+                    if (!managedEndpointDelete) throw new Error('Missing DELETE authority');
+                    const remove = () => managedEndpointDelete({ pathAndQuery: '/session/test' });
+                    issuedCallbacks.push(remove);
+                    const removed = await remove();
+                    return { ok: true, value: { removed: removed.status === 204 } };
+                },
+            },
+        };
+        const host = createContributionOwnedManagedServiceEndpointReadHost({
+            contribution, identity: IDENTITY, cwd: '/tmp', isOccurrenceActive: () => true, retirementSignal,
+            createAgentInvocationServices: async () => createServices(async () => handle),
+        });
+        const bounded = createBoundedAgentExternalSessionsContribution({
+            contribution, identity: READ_INPUT.identity, isCurrent: () => true, retirementSignal,
+            createInvocationExec: async () => createUnavailablePluginServices().exec,
+            managedEndpointRead: host?.demand, managedEndpointDelete: host?.deleteSession,
+        });
+        const input = { source: READ_INPUT.source, signal: READ_INPUT.signal };
+        expect(await bounded.listCandidates({ ...input, maxItems: 1, maxSerializedBytes: 1_048_576 })).toMatchObject({ ok: true, value: { candidates: [] } });
+        expect(await bounded.localHistory?.remove?.({ ...input, remoteSessionId: 'test' })).toEqual({ ok: true, value: { removed: true } });
+        expect(issuedCallbacks).toHaveLength(1);
+        await expect(issuedCallbacks[0]!()).rejects.toThrow('invocation settled');
+        expect(methodLog).toEqual(['GET /session/test', 'DELETE /session/test']);
+    });
+
     it('does not retain a failed acquisition for the rest of the generation', async () => {
         const supervise = vi.fn(async () => createHandle());
         const createAgentInvocationServices = vi.fn(async () => createServices(supervise)) as unknown as

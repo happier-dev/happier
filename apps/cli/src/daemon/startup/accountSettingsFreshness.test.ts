@@ -11,7 +11,7 @@ vi.mock('@/settings/accountSettings/refreshAccountSettingsForMinimumVersion', ()
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
 
 describe('refreshAccountSettingsForDaemonRequest', () => {
-  it('forces an authoritative fetch even when the active snapshot already satisfies the hint', async () => {
+  it('uses the version-checked cache fast-path instead of forcing an HTTP refresh when the hint is satisfied', async () => {
     mocks.refreshAccountSettingsForMinimumVersion.mockResolvedValueOnce({ settingsVersion: 14 });
     const credentials = {
       token: 'daemon-token',
@@ -27,7 +27,43 @@ describe('refreshAccountSettingsForDaemonRequest', () => {
       credentials,
       minSettingsVersion: 14,
       mode: 'blocking',
-      forceRefresh: true,
     });
+  });
+
+  it('skips blocking HTTP refresh when active snapshot already satisfies minSettingsVersion', async () => {
+    const actual = await vi.importActual<typeof import('@/settings/accountSettings/refreshAccountSettingsForMinimumVersion')>(
+      '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion',
+    );
+    const { deriveSettingsSecretsReadKeysForCredentials } = await import('@/settings/secrets/settingsSecretsKey');
+    const credentials = {
+      token: 'daemon-token',
+      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+    };
+    const bootstrapAccountSettingsContext = vi.fn();
+    mocks.refreshAccountSettingsForMinimumVersion.mockImplementationOnce((params) =>
+      actual.refreshAccountSettingsForMinimumVersion({
+        ...params,
+        deps: {
+          resolveScopeKey: () => 'scope-1',
+          getActiveSnapshot: () => ({
+            source: 'network',
+            scopeKey: 'scope-1',
+            settings: {} as never,
+            settingsVersion: 14,
+            loadedAtMs: Date.now(),
+            settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials),
+          }),
+          getActiveLifetimeToken: () => 1,
+          bootstrapAccountSettingsContext,
+        },
+      }),
+    );
+
+    await expect(refreshAccountSettingsForDaemonRequest({
+      credentials,
+      accountSettingsVersionHint: 14,
+    })).resolves.toEqual({ ok: true });
+
+    expect(bootstrapAccountSettingsContext).toHaveBeenCalledTimes(0);
   });
 });

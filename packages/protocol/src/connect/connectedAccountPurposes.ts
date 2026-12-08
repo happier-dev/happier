@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import { canonicalBoundedRecordKeySchema } from '../common/canonicalRecordKey.js';
@@ -26,9 +26,9 @@ export type PluginConnectedAccountMaterializationKind = z.infer<
   typeof PluginConnectedAccountMaterializationKindSchema
 >;
 
-const ConnectedAccountMaterializationDestinationsSchema = lazyZodSchema(() => z.readonly(z.array(
-  canonicalBoundedRecordKeySchema(128),
-).check(z.minLength(1), z.maxLength(32), z.superRefine((destinations, context) => {
+export const ConnectedAccountMaterializationDestinationsSchema = lazyZodSchema(() => z.readonly(z.array(
+  canonicalBoundedRecordKeySchema(),
+).check(z.minLength(1), z.superRefine((destinations, context) => {
   if (new Set(destinations).size !== destinations.length) {
     context.addIssue({
       code: 'custom',
@@ -37,10 +37,10 @@ const ConnectedAccountMaterializationDestinationsSchema = lazyZodSchema(() => z.
   }
 }))));
 
-const ConnectedAccountHttpHeaderNameSchema = lazyZodSchema(() => z.pipe(z.string().check(z.trim(), z.minLength(1), z.maxLength(128), z.regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u)), z.transform((value) => value.toLowerCase())));
+const ConnectedAccountHttpHeaderNameSchema = lazyZodSchema(() => z.pipe(z.string().check(z.trim(), z.minLength(1), z.regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u)), z.transform((value) => value.toLowerCase())));
 const ConnectedAccountHttpHeaderNamesSchema = lazyZodSchema(() => z.readonly(z.array(
   ConnectedAccountHttpHeaderNameSchema,
-).check(z.minLength(1), z.maxLength(32), z.superRefine((headerNames, context) => {
+).check(z.minLength(1), z.superRefine((headerNames, context) => {
   if (new Set(headerNames).size !== headerNames.length) {
     context.addIssue({
       code: 'custom',
@@ -78,6 +78,7 @@ export const ConnectedAccountHttpHeadersRequestSchema = lazyZodSchema(() => z.st
   kind: z.literal('httpHeaders'),
   origin: ConnectedAccountHttpsOriginSchema,
   headerNames: ConnectedAccountHttpHeaderNamesSchema,
+  queryParameterNames: z.optional(ConnectedAccountMaterializationDestinationsSchema),
 }));
 export type ConnectedAccountHttpHeadersRequest = z.infer<
   typeof ConnectedAccountHttpHeadersRequestSchema
@@ -117,6 +118,8 @@ export const PluginConnectedAccountMaterializationKindsSchema = lazyZodSchema(()
 export const ConnectedAccountPurposeDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   purpose: ConnectedAccountPurposeIdSchema,
   service: asProtocolZod(PluginContributionReferenceV2Schema),
+  /** Native selector namespace applied to observed Account model ids. */
+  nativeModelIdPrefix: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Optional human-facing presentation; purpose remains the machine identifier. */
   title: z.optional(PluginLocalizedStringV2Schema),
   required: z.optional(z.boolean()),

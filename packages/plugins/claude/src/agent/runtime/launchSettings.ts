@@ -1,7 +1,13 @@
+import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { readClaudeSettingSourcesV2 } from '@happier-dev/protocol/agents/claude/predecessor-message-meta';
 import type { ClaudeSettingSourceV2 } from '@happier-dev/protocol/agents/claude/settings-policy';
-import type { AgentLaunchEnvironment, AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
-import { readFileSync } from 'node:fs';
+import type { AgentLaunchEnvironment, AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionOpenRequest, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS } from '@happier-dev/protocol/agents/claude/session-retention';
+import { readClaudeCleanupPeriodDays } from '../settings/sessionRetention.js';
+import { CLAUDE_CONFIG_DIR_ENV_KEYS, CLAUDE_NATIVE_CONFIG_DIR_ENV_KEY, resolveClaudeConfigDir, resolveClaudeConfigDirOverride } from '../environment.js';
 import {
   isSessionPermissionShellToolName,
   matchSessionPermissionToolIdentifier,
@@ -14,9 +20,14 @@ import {
   type ClaudeRemoteAdvancedOptions,
 } from '../../protocol/remoteSettings.js';
 import { buildClaudeHookSettingsOverlay } from '../hooks/settings.js';
-import { CLAUDE_PROVIDER_HELPER_ENV_KEYS } from '../providerBinding/adapter.js';
+import { CLAUDE_PROVIDER_HELPER_ENV_KEYS, CLAUDE_PROVIDER_OWNED_ENV_KEYS } from '../providerBinding/adapter.js';
+import { readClaudePoolNativeWaitingPreferenceFromEnv } from '../auth/services/runtime/env.js';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+import { CLAUDE_CODE_MODE_TOOL } from './codeModeEligibility.js';
 
-export type ClaudeHelperModelEnv = Readonly<Partial<Record<typeof CLAUDE_PROVIDER_HELPER_ENV_KEYS[number], string>>>;
+type ClaudeProviderSettingsEnvKey = typeof CLAUDE_PROVIDER_OWNED_ENV_KEYS[number] | typeof CLAUDE_PROVIDER_HELPER_ENV_KEYS[number];
+export type ClaudeProviderSettingsEnv = Readonly<Partial<Record<ClaudeProviderSettingsEnvKey, string>>>;
 
 const CLAUDE_NATIVE_HISTORY_SETTING_KEY = 'claudeCodeIncludeInNativeHistory';
 const CLAUDE_AGENT_TEAMS_SETTING_KEY = 'claudeCodeExperimentalAgentTeamsEnabled';
@@ -25,9 +36,14 @@ const CLAUDE_AGENT_TEAMS_ENV_KEY = 'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS';
 const CLAUDE_PROMPT_SUGGESTION_ENV_KEY = 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION';
 const CLAUDE_LOCAL_AUTH_USER_ENV_KEY = 'USER';
 const CLAUDE_EXTERNAL_SANDBOX_ENV_KEY = 'IS_SANDBOX';
+const CLAUDE_NATIVE_INHERITED_ENV_KEYS = [
+  ...CLAUDE_CONFIG_DIR_ENV_KEYS,
+  CLAUDE_LOCAL_AUTH_USER_ENV_KEY,
+  CLAUDE_EXTERNAL_SANDBOX_ENV_KEY,
+] as const;
 
 type ClaudeSettingsReader = Readonly<{
-  get(key: string): unknown | Promise<unknown>;
+  get?(key: string): unknown | Promise<unknown>;
   snapshot(): Promise<Readonly<{ values: Readonly<Record<string, unknown>> }>>;
 }>;
 
@@ -42,18 +58,23 @@ const CLAUDE_NATIVE_TOOL_SPELLINGS = new Map([
   'TeamCreate', 'TeamDelete', 'TodoRead', 'TodoWrite', 'ToolSearch', 'WebFetch', 'WebSearch', 'Write',
 ].map(name => [name.toLowerCase(), name]));
 
-function projectClaudeNativeToolRules(allowedTools: readonly string[]) {
+function projectClaudeNativeToolRules(allowedTools: readonly string[], confined = false) {
   const builtins = new Set<string>();
-  const rules = allowedTools.map(rule => {
+  const rules: string[] = [];
+  for (const rule of allowedTools) {
     const parsed = parseSessionPermissionToolIdentifier(rule);
-    if (parsed.name.toLowerCase().startsWith('mcp__')) return rule;
+    const normalizedName = parsed.name.toLowerCase();
+    if (confined && normalizedName === CLAUDE_CODE_MODE_TOOL.toLowerCase()) continue;
+    if (normalizedName.startsWith('mcp__')) {
+      rules.push(rule);
+      continue;
+    }
     const name = isSessionPermissionShellToolName(parsed.name) ? 'Bash'
-      : CLAUDE_NATIVE_TOOL_SPELLINGS.get(parsed.name.toLowerCase()) ?? parsed.name;
+      : CLAUDE_NATIVE_TOOL_SPELLINGS.get(normalizedName) ?? parsed.name;
     const match = matchSessionPermissionToolIdentifier(rule, name);
-    if (!match) return rule;
-    builtins.add(name);
-    return match.kind === 'tool' ? name : `${name}(${match.spec})`;
-  });
+    if (match) builtins.add(name);
+    rules.push(!match ? rule : match.kind === 'tool' ? name : `${name}(${match.spec})`);
+  }
   return { builtins: [...builtins], rules };
 }
 
@@ -83,7 +104,7 @@ export function resolveClaudeNativeToolPolicyArgs(
   }
   // --tools is a native allow-only list of built-in names, including an empty list.
   // Preserve scoped arguments while using native names; PreToolUse enforces scope.
-  const { builtins, rules } = projectClaudeNativeToolRules(policy.allowedTools ?? []);
+  const { builtins, rules } = projectClaudeNativeToolRules(policy.allowedTools ?? [], true);
   return [...confinedArgs, '--tools', builtins.join(','), '--allowedTools', rules.join(','),
     '--permission-mode', 'dontAsk'];
 }
@@ -96,21 +117,63 @@ export function resolveClaudeExternalSandboxEnv(
     : {};
 }
 
+function readHomeCleanupPeriodDays(home: string): Readonly<{ days: number | undefined }> | null {
+  try {
+    const settings: unknown = JSON.parse(readFileSync(join(home, 'settings.json'), 'utf8'));
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null;
+    const raw = (settings as Record<string, unknown>).cleanupPeriodDays;
+    const days = readClaudeCleanupPeriodDays(raw);
+    return raw !== undefined && days === undefined ? null : { days };
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { days: undefined } : null;
+  }
+}
+
+function resolveSharedNativeTranscriptRetention(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  proposedDays: number | undefined,
+): number | undefined {
+  const nativeHome = env?.[CLAUDE_NATIVE_CONFIG_DIR_ENV_KEY]?.trim();
+  if (!nativeHome || !env) return undefined;
+  const activeHome = resolveClaudeConfigDir(env);
+  try {
+    if (realpathSync(activeHome) === realpathSync(nativeHome)) return undefined;
+    if (realpathSync(join(activeHome, 'projects')) !== realpathSync(join(nativeHome, 'projects'))) return undefined;
+  } catch {
+    // Without a proven shared store, the active home's retention remains authoritative.
+    return undefined;
+  }
+  try {
+    if (realpathSync(join(activeHome, 'settings.json')) === realpathSync(join(nativeHome, 'settings.json'))) return undefined;
+  } catch {
+    // Missing settings files still represent separate user settings sources.
+  }
+  const native = readHomeCleanupPeriodDays(nativeHome);
+  const active = readHomeCleanupPeriodDays(activeHome);
+  if (!native || !active) return undefined;
+  const nativeDays = native.days;
+  return nativeDays !== undefined && nativeDays > (proposedDays ?? active.days ?? CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS)
+    ? nativeDays : undefined;
+}
+
 export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
   args: readonly string[];
+  cwd?: string;
   interactionKind: 'interactive_terminal' | 'noninteractive_sdk';
   permissionMode: string | null;
   launchSettings: Readonly<Record<string, unknown>>;
-  helperModelEnv?: ClaudeHelperModelEnv;
+  launchEnv?: Readonly<Record<string, string | undefined>>;
+  idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
+  providerSettingsEnv?: ClaudeProviderSettingsEnv;
   skillOverrides?: Readonly<Record<string, 'off'>>;
   mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
   workspaceWrites?: 'allow' | 'deny';
+  nativeSandbox?: 'on' | 'off';
 }> & ClaudeNativeToolPolicy): readonly string[] {
   const args = resolveClaudeNativeToolPolicyArgs(input.args, input);
+  const poolNativeWaiting = readClaudePoolNativeWaitingPreferenceFromEnv(input.launchEnv);
   const mcpPolicies = Object.entries(input.mcpToolPolicy ?? {}).filter(([server]) => server !== 'happier');
-  if (input.interactionKind !== 'interactive_terminal' && input.workspaceWrites !== 'deny'
-    && input.helperModelEnv === undefined && input.unlistedTools !== 'deny'
-    && Object.keys(input.skillOverrides ?? {}).length === 0 && mcpPolicies.length === 0) return args;
+
 
   // Claude treats bypass selection and acknowledgement as distinct inputs. Happier's YOLO mode
   // is the user's explicit choice, so acknowledge it only in the trusted command-line settings
@@ -118,6 +181,9 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
   // protocols where Claude's ordinary permission/question handling remains authoritative.
   const launchSettings: Record<string, unknown> = {
     ...input.launchSettings,
+    ...(poolNativeWaiting === undefined ? {} : { autoContinueAtUsageLimit: poolNativeWaiting }),
+    ...(input.interactionKind === 'interactive_terminal' && input.idleCompaction
+      ? { idleCompaction: input.idleCompaction.enabled } : {}),
     ...(input.unlistedTools !== 'deny' && input.interactionKind === 'interactive_terminal' && input.permissionMode === 'bypassPermissions'
       ? { skipDangerousModePermissionPrompt: true }
       : {}),
@@ -155,29 +221,54 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
       }
     } catch {
       try {
-        const fromFile = JSON.parse(readFileSync(existingSettingsValue, 'utf8')) as unknown;
-        if (fromFile && typeof fromFile === 'object' && !Array.isArray(fromFile)) {
-          baseSettings = fromFile as Record<string, unknown>;
+        const fromFile = JSON.parse(readFileSync(resolve(input.cwd ?? '.', existingSettingsValue), 'utf8')) as unknown;
+        if (!fromFile || typeof fromFile !== 'object' || Array.isArray(fromFile)) {
+          throw new Error('Invalid Claude settings document');
         }
-      } catch {
-        // A broken prior settings source cannot carry the required per-launch acknowledgement.
+        baseSettings = fromFile as Record<string, unknown>;
+      } catch (error) {
+        throw Object.assign(new Error('Unable to read Claude launch settings', { cause: error }), {
+          failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
+        });
       }
     }
   }
 
   const mergedSettings: Record<string, unknown> = { ...baseSettings, ...launchSettings };
+  if (input.nativeSandbox !== undefined) {
+    const sandbox = mergedSettings.sandbox;
+    mergedSettings.sandbox = {
+      ...(sandbox && typeof sandbox === 'object' && !Array.isArray(sandbox) ? sandbox : {}),
+      enabled: input.nativeSandbox === 'on',
+    };
+  }
+  const sharedNativeRetention = resolveSharedNativeTranscriptRetention(
+    input.launchEnv, readClaudeCleanupPeriodDays(mergedSettings.cleanupPeriodDays),
+  );
+  if (input.interactionKind !== 'interactive_terminal' && input.workspaceWrites !== 'deny'
+    && input.nativeSandbox === undefined
+    && input.providerSettingsEnv === undefined && input.unlistedTools !== 'deny'
+    && Object.keys(input.skillOverrides ?? {}).length === 0 && mcpPolicies.length === 0
+    && poolNativeWaiting === undefined && sharedNativeRetention === undefined) {
+    if (existingSettingsValue === null) return args;
+    argsWithoutSettings.splice(firstSettingsIndex ?? argsWithoutSettings.length, 0, '--settings', existingSettingsValue);
+    return argsWithoutSettings;
+  }
+  if (sharedNativeRetention !== undefined) mergedSettings.cleanupPeriodDays = sharedNativeRetention;
   const readSkillOverrides = (value: unknown): Record<string, unknown> =>
     value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   if (baseSettings.skillOverrides !== undefined || launchSettings.skillOverrides !== undefined || Object.keys(input.skillOverrides ?? {}).length > 0) {
     mergedSettings.skillOverrides = { ...readSkillOverrides(baseSettings.skillOverrides),
       ...readSkillOverrides(launchSettings.skillOverrides), ...input.skillOverrides };
   }
-  if (input.helperModelEnv !== undefined) {
+  if (input.providerSettingsEnv !== undefined) {
     const existingEnv = mergedSettings.env && typeof mergedSettings.env === 'object' && !Array.isArray(mergedSettings.env)
       ? mergedSettings.env as Record<string, unknown> : {};
-    // Native settings.env overrides inherited process values. Keep admitted helper
-    // pins in the existing session-only command-line overlay, never in a global file.
-    mergedSettings.env = { ...existingEnv, ...input.helperModelEnv };
+    // Claude settings.env overrides inherited process values. Protect the admitted
+    // route and credentials in the existing private per-launch settings file.
+    const ownedNames = new Set(Object.keys(input.providerSettingsEnv).map(name => name.toUpperCase()));
+    const retainedEnv = Object.entries(existingEnv).filter(([name]) => !ownedNames.has(name.toUpperCase()));
+    mergedSettings.env = { ...Object.fromEntries(retainedEnv), ...input.providerSettingsEnv };
   }
   if (input.interactionKind === 'interactive_terminal' || input.workspaceWrites === 'deny' || input.unlistedTools === 'deny' || mcpPolicies.length > 0) {
     const basePermissions = baseSettings.permissions && typeof baseSettings.permissions === 'object' && !Array.isArray(baseSettings.permissions)
@@ -188,24 +279,25 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
       : {};
     const rules = (value: unknown) => Array.isArray(value) ? value.filter((rule): rule is string => typeof rule === 'string') : [];
     const existingAllow = [...rules(basePermissions.allow), ...rules(permissions.allow)]
-      .filter(rule => !mcpPolicies.some(([server]) => rule === `mcp__${server}` || rule.startsWith(`mcp__${server}__`)));
+      .filter(rule => !mcpPolicies.some(([server]) => rule === `mcp__${server}` || rule.startsWith(formatMcpToolWireNameV1(server, ''))));
     const mcpAsk: string[] = [];
     const mcpDeny: string[] = [];
     for (const [server, policy] of mcpPolicies) {
       // No live native rule replacement exists on this leaf. Keep Allow on the
       // host permission path, including detached Runs, so it cannot become stale.
       const hasExposedTools = Object.values(policy.tools).some(setting => setting === 'ask' || setting === 'allow');
-      (policy.unlisted === 'deny' && !hasExposedTools ? mcpDeny : mcpAsk).push(`mcp__${server}__*`);
+      (policy.unlisted === 'deny' && !hasExposedTools ? mcpDeny : mcpAsk).push(formatMcpToolWireNameV1(server, '*'));
       for (const [tool, setting] of Object.entries(policy.tools)) {
-        (setting === 'off' || setting === 'deny' ? mcpDeny : mcpAsk).push(`mcp__${server}__${tool}`);
+        (setting === 'off' || setting === 'deny' ? mcpDeny : mcpAsk).push(formatMcpToolWireNameV1(server, tool));
       }
     }
     const deny = [...rules(basePermissions.deny), ...rules(permissions.deny),
+      ...(input.unlistedTools === 'deny' ? [CLAUDE_CODE_MODE_TOOL] : []),
       ...(input.workspaceWrites === 'deny' ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'] : []), ...mcpDeny];
     mergedSettings.permissions = {
       ...permissions,
       allow: input.unlistedTools === 'deny'
-        ? projectClaudeNativeToolRules(input.allowedTools ?? []).rules
+        ? projectClaudeNativeToolRules(input.allowedTools ?? [], true).rules
         : [...new Set([...existingAllow, ...(buildClaudeHookSettingsOverlay().permissions?.allow ?? [])])],
       ...(input.unlistedTools === 'deny' ? { defaultMode: 'dontAsk', disableBypassPermissionsMode: 'disable' } : {}),
       ...(mcpAsk.length ? { ask: [...new Set([...rules(basePermissions.ask), ...rules(permissions.ask), ...mcpAsk])] } : {}),
@@ -221,31 +313,42 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
   return argsWithoutSettings;
 }
 
-async function readSetting(settings: ClaudeSettingsReader, key: string): Promise<unknown> {
-  try {
-    return await settings.get(key);
-  } catch {
-    return null;
-  }
-}
-
 export function resolveClaudeNativeBaseLaunchEnvironment(input: Readonly<{
   launchEnvironment?: AgentLaunchEnvironment;
-  processEnv: Readonly<Record<string, string | undefined>>;
+  processEnv?: Readonly<Record<string, string | undefined>>;
+  exec?: Pick<ExecService, 'readEnvironment'>;
 }>): Readonly<Record<string, string>> {
+  const readEnvironment = input.exec?.readEnvironment;
+  if (input.processEnv === undefined && input.exec && !readEnvironment) {
+    throw new PluginError({ code: 'plugin_service_unavailable', message: 'Inherited Session environment is unavailable.' });
+  }
+  const processEnv = input.processEnv ?? readEnvironment?.(CLAUDE_NATIVE_INHERITED_ENV_KEYS) ?? process.env;
   const values = { ...(input.launchEnvironment?.values ?? {}) };
+  const unset = input.launchEnvironment?.unset ?? [];
+  const [nativeConfigKey, happierConfigKey] = CLAUDE_CONFIG_DIR_ENV_KEYS;
+  if (unset.includes(nativeConfigKey)) {
+    // The legacy selector reaches Claude only through its native key.
+    delete values[nativeConfigKey];
+    delete values[happierConfigKey];
+  } else {
+    const configDir = resolveClaudeConfigDirOverride(values) ?? resolveClaudeConfigDirOverride({
+      [nativeConfigKey]: processEnv[nativeConfigKey],
+      [happierConfigKey]: unset.includes(happierConfigKey) ? undefined : processEnv[happierConfigKey],
+    });
+    if (configDir) values[nativeConfigKey] = configDir;
+  }
   if (
     values[CLAUDE_LOCAL_AUTH_USER_ENV_KEY] === undefined
-    && !input.launchEnvironment?.unset.includes(CLAUDE_LOCAL_AUTH_USER_ENV_KEY)
+    && !unset.includes(CLAUDE_LOCAL_AUTH_USER_ENV_KEY)
   ) {
-    const user = input.processEnv[CLAUDE_LOCAL_AUTH_USER_ENV_KEY]?.trim();
+    const user = processEnv[CLAUDE_LOCAL_AUTH_USER_ENV_KEY]?.trim();
     if (user) values[CLAUDE_LOCAL_AUTH_USER_ENV_KEY] = user;
   }
   if (
     values[CLAUDE_EXTERNAL_SANDBOX_ENV_KEY] === undefined
-    && !input.launchEnvironment?.unset.includes(CLAUDE_EXTERNAL_SANDBOX_ENV_KEY)
+    && !unset.includes(CLAUDE_EXTERNAL_SANDBOX_ENV_KEY)
   ) {
-    Object.assign(values, resolveClaudeExternalSandboxEnv(input.processEnv));
+    Object.assign(values, resolveClaudeExternalSandboxEnv(processEnv));
   }
   return values;
 }
@@ -269,36 +372,46 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   settings: ClaudeSettingsReader;
   launchEnv: Readonly<Record<string, string>>;
   includeAdvancedOptions: boolean;
+  idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
   providerBinding?: Pick<AgentSessionProviderBinding, 'upstream'>;
 }>): Promise<Readonly<{
   launchEnv: Readonly<Record<string, string>>;
   advancedOptions: ClaudeRemoteAdvancedOptions;
   settingSources: readonly ClaudeSettingSourceV2[];
-  helperModelEnv?: ClaudeHelperModelEnv;
+  providerSettingsEnv?: ClaudeProviderSettingsEnv;
 }>> {
-  const [agentTeamsEnabled, includeInNativeHistory, advancedOptionsJson, settingsSnapshot] = await Promise.all([
-    readSetting(input.settings, CLAUDE_AGENT_TEAMS_SETTING_KEY),
-    readSetting(input.settings, CLAUDE_NATIVE_HISTORY_SETTING_KEY),
-    input.includeAdvancedOptions
-      ? readSetting(input.settings, CLAUDE_ADVANCED_OPTIONS_SETTING_KEY)
-      : Promise.resolve(null),
-    input.settings.snapshot(),
-  ]);
-  const helperModelEnv: Partial<Record<typeof CLAUDE_PROVIDER_HELPER_ENV_KEYS[number], string>> = {};
-  if (input.providerBinding?.upstream.normalizedUrl === null) {
-    for (const key of CLAUDE_PROVIDER_HELPER_ENV_KEYS) {
-      const value = input.launchEnv[key];
-      if (typeof value === 'string') helperModelEnv[key] = value;
+  const settingsSnapshot = await input.settings.snapshot();
+  const agentTeamsEnabled = settingsSnapshot.values[CLAUDE_AGENT_TEAMS_SETTING_KEY];
+  const nativeHistorySetting = settingsSnapshot.values[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
+  const advancedOptionsJson = input.includeAdvancedOptions
+    ? settingsSnapshot.values[CLAUDE_ADVANCED_OPTIONS_SETTING_KEY]
+    : null;
+  const includeInNativeHistory = typeof nativeHistorySetting === 'boolean'
+    ? nativeHistorySetting
+    : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
+  const providerSettingsEnv: Partial<Record<ClaudeProviderSettingsEnvKey, string>> = {};
+  if (input.providerBinding) {
+    for (const key of CLAUDE_PROVIDER_OWNED_ENV_KEYS) {
+      // An empty value suppresses a competing credential or route from native settings.
+      providerSettingsEnv[key] = input.launchEnv[key] ?? '';
+    }
+    if (input.providerBinding.upstream.normalizedUrl === null) {
+      for (const key of CLAUDE_PROVIDER_HELPER_ENV_KEYS) {
+        const value = input.launchEnv[key];
+        if (typeof value === 'string') providerSettingsEnv[key] = value;
+      }
     }
   }
   return {
-    ...(Object.keys(helperModelEnv).length ? { helperModelEnv } : {}),
+    ...(Object.keys(providerSettingsEnv).length ? { providerSettingsEnv } : {}),
     launchEnv: {
       ...input.launchEnv,
+      ...(input.idleCompaction?.minContextTokens === undefined ? {} : {
+        CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: String(input.idleCompaction.minContextTokens),
+      }),
       ...(agentTeamsEnabled === true ? { [CLAUDE_AGENT_TEAMS_ENV_KEY]: '1' } : {}),
       // Claude Code 2.1.283/2.1.296 rewrite cli to sdk-cli; happier remains distinct.
-      // This opt-in changes attribution on new launches without rewriting transcripts.
-      ...(includeInNativeHistory === true ? { CLAUDE_CODE_ENTRYPOINT: 'happier' } : {}),
+      ...(includeInNativeHistory ? { CLAUDE_CODE_ENTRYPOINT: 'happier' } : {}),
     },
     settingSources: readClaudeSettingSourcesV2(CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS, settingsSnapshot.values),
     advancedOptions: input.includeAdvancedOptions

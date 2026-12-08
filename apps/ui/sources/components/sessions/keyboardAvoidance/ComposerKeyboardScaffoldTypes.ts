@@ -26,6 +26,10 @@ export type ComposerKeyboardScaffoldProps = Readonly<{
     children: React.ReactNode;
     composer: React.ReactNode;
     composerTestID?: string;
+    /** A non-modal shell host receives input only on its composer children. */
+    composerPointerEvents?: ViewProps['pointerEvents'];
+    /** A shell overlay can let the page receive touches outside its children. */
+    pointerEvents?: ViewProps['pointerEvents'];
     contentProps?: ViewProps;
     contentStyle?: StyleProp<ViewStyle>;
     contentTestID?: string;
@@ -33,6 +37,8 @@ export type ComposerKeyboardScaffoldProps = Readonly<{
     keyboardLiftSuppressed?: boolean;
     layoutBottomInset?: number;
     mode: ComposerKeyboardScaffoldMode;
+    /** Page composers publish an obstacle for shell companions. A floating composer can opt out. */
+    reportPageComposerChrome?: boolean;
     safeAreaBottom?: number;
     style?: StyleProp<ViewStyle>;
     /** Defaults to `opaque`. See {@link ComposerKeyboardScaffoldSurface}. */

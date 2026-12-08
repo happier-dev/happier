@@ -17,6 +17,7 @@ import { renderInCollectionLayout } from '@/dev/testkit/render/renderInCollectio
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit/render/renderScreen';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
+import { HOME_CONSOLE_DESTINATION_GROUPS } from './homeConsoleDestinations';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,6 +38,7 @@ vi.mock('@/components/ui/lists/virtualized', () => ({
 }));
 
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         const dimensions = () => ({ width: windowState.width, height: windowState.height, scale: 1, fontScale: 1 });
@@ -57,6 +59,9 @@ installSettingsViewCommonModuleMocks({
 // the collection's split geometry below them are the production ones.
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+const { HomeConsoleLayout } = await import('./HomeConsoleLayout');
+const { HomeConsoleSidebar } = await import('./HomeConsoleNavigation');
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");
 
 const GOVERNANCE_PATH = '/v1/home/governance/get';
@@ -65,14 +70,15 @@ const LIST_PATH = '/v1/home/accounts/list';
 /** The page beside the rail and a 280px column at a 1100 window. */
 const MID_PANE_PX = 764;
 
-const OWNER_RAIL = [
-    'overview', 'people', 'teams', 'policies', 'sign-in-providers',
-    'reach', 'email', 'features', 'data', 'runtime', 'server-settings',
-    'activity',
-];
+// Every page an owner reaches on a Home that sells nothing (this fixture's Home).
+const OWNER_RAIL = HOME_CONSOLE_DESTINATION_GROUPS.flatMap((group) => group.map((destination) => destination.id))
+    .filter((id) => id !== 'billing' && id !== 'plans' && id !== 'economics');
 
-async function addHome(projection: HomeGovernanceProjectionV1 = homeGovernanceProjectionFixture()): Promise<string> {
-    const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada' });
+async function addHome(
+    projection: HomeGovernanceProjectionV1 = homeGovernanceProjectionFixture(),
+    features: Readonly<{ plansEnabled?: boolean; paidPlansEnabled?: boolean }> = {},
+): Promise<string> {
+    const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada', ...features });
     harness.answer(home, GOVERNANCE_PATH, { body: projection });
     harness.answer(home, LIST_PATH, { body: { items: [homeAccountRowFixture('account-ada')], nextCursor: null } });
     return home;
@@ -85,14 +91,12 @@ async function resetEngine() {
 
 async function renderConsole(pathname: string): Promise<RenderScreenResult> {
     route.pathname = pathname;
-    const { HomeConsoleLayout } = await import('./HomeConsoleLayout');
     await resetEngine();
     return renderScreen(<HomeConsoleLayout />);
 }
 
 async function renderColumn(pathname: string, serverId: string): Promise<RenderScreenResult> {
     route.pathname = pathname;
-    const { HomeConsoleSidebar } = await import('./HomeConsoleNavigation');
     await resetEngine();
     return renderScreen(<HomeConsoleSidebar serverId={serverId} />);
 }
@@ -158,6 +162,20 @@ describe('Home console shell', () => {
         ));
         expect(ofType(CollectionNavigationRow)).toHaveLength(OWNER_RAIL.length);
         expect(ofType(ItemGroup)).toHaveLength(0);
+    });
+
+    it('offers Billing, Plans and Economics to an owner only where the Home sells a plan or Team seats', async () => {
+        // Self-Hosted with a base limit: there are plan limits to show (`plans`), and nothing is sold.
+        const selfHosted = await addHome(undefined, { plansEnabled: true, paidPlansEnabled: false });
+        const selfHostedColumn = await renderColumn(`/settings/home/${selfHosted}`, selfHosted);
+        await waitForHomeGovernance(() => expect(railRows(selfHostedColumn)).toEqual(OWNER_RAIL));
+        act(() => selfHostedColumn.tree.unmount());
+
+        await harness.reset();
+        resetServerFeaturesClientForTests();
+        const selling = await addHome(undefined, { plansEnabled: true, paidPlansEnabled: true });
+        const sellingColumn = await renderColumn(`/settings/home/${selling}`, selling);
+        await waitForHomeGovernance(() => expect(railRows(sellingColumn)).toEqual(expect.arrayContaining(['billing', 'plans', 'economics'])));
     });
 
     it('offers admin-readable Sign-in providers, and only Overview on a Home without an owner', async () => {

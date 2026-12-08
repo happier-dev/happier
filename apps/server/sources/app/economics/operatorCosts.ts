@@ -1,0 +1,256 @@
+import { randomUUID } from 'node:crypto';
+import { HomeEconomicsRateCardV1Schema, type HomeEconomicsRateCardV1,
+    type HomeEconomicsRatesApplyInputV1, type HomeEconomicsRatesV1 } from '@happier-dev/protocol/home/economics';
+import { calculateHostedVoiceProviderCost } from '@happier-dev/protocol/voice/hostedVoiceCost';
+import { hostedVoiceProviderUsageSchema } from '@happier-dev/protocol/voice/hostedVoice';
+
+import { readArtifactBytesByAccountInTx } from '@/app/artifacts/artifactStorageService';
+import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from '@/app/backupVault/b2';
+import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
+import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
+import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
+import { db, isPrismaErrorCode } from '@/storage/db';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+
+function parseOperatorCostRateCard(value: unknown): HomeEconomicsRateCardV1 | null {
+    const parsed = HomeEconomicsRateCardV1Schema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+}
+
+function parseRateCard(raw: string | undefined): HomeEconomicsRateCardV1 | null {
+    if (!raw) return null;
+    try { return parseOperatorCostRateCard(JSON.parse(raw)); }
+    catch { return null; }
+}
+
+/** Environment seeds the first version only; subsequent reads use the persisted rate. */
+export async function seedOperatorCostRateV1(env: NodeJS.ProcessEnv): Promise<boolean> {
+    if (!isServerFeatureEnabledForRequest('plans', env)) return false;
+    const rates = parseRateCard(env.HAPPIER_COST_RATES__CONFIG);
+    if (!rates) return false;
+    if (await db.operatorCostRateVersion.findUnique({ where: { version: 1 }, select: { version: true } })) return false;
+    try {
+        await db.operatorCostRateVersion.create({ data: { version: 1, rates } });
+        return true;
+    } catch (error) {
+        if (isPrismaErrorCode(error, 'P2002')) return false;
+        throw error;
+    }
+}
+
+export type CostRateVersion = Readonly<{ version: number; effectiveAt: Date; rates: HomeEconomicsRateCardV1 }>;
+
+export async function readOperatorCostRateVersions(tx: Tx = db): Promise<CostRateVersion[]> {
+    const stored = await tx.operatorCostRateVersion.findMany({
+        orderBy: [{ createdAt: 'asc' }, { version: 'asc' }],
+        select: { version: true, createdAt: true, rates: true },
+    });
+    return stored.map(version => {
+        const rates = parseOperatorCostRateCard(version.rates);
+        if (!rates) throw new Error('invalid_operator_cost_rate_version');
+        return { version: version.version, effectiveAt: version.createdAt, rates };
+    });
+}
+
+export async function readOperatorCostRateHistory(): Promise<HomeEconomicsRatesV1> {
+    return projectRateHistory(await readOperatorCostRateVersions());
+}
+
+function projectRateHistory(versions: readonly CostRateVersion[]): HomeEconomicsRatesV1 {
+    return { versions: versions.map(version => ({ ...version, effectiveAt: version.effectiveAt.toISOString() })) };
+}
+
+/** Append the owner's new card and its audit event atomically. Older cards keep their pricing intervals. */
+export async function applyOperatorCostRates(actorAccountId: string, input: HomeEconomicsRatesApplyInputV1) {
+    try {
+        return await inTx(async tx => {
+            const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
+                actorAccountId, request: { operation: 'manage_home_settings' },
+            });
+            if (authorization.status === 'rejected') return { status: 'forbidden' } as const;
+            const versions = await readOperatorCostRateVersions(tx);
+            const current = versions.at(-1)?.version ?? null;
+            if (current !== input.expectedVersion) return { status: 'conflict' } as const;
+            const version = (current ?? 0) + 1;
+            const saved = await tx.operatorCostRateVersion.create({
+                data: { version, rates: input.rates }, select: { createdAt: true },
+            });
+            await recordHomeAdministrationEventInTx(tx, {
+                actor: { kind: 'account', accountId: actorAccountId }, target: null,
+                detail: { action: 'economics.rates.apply', summary: { version } },
+            });
+            return { status: 'applied', result: projectRateHistory([
+                ...versions, { version, effectiveAt: saved.createdAt, rates: input.rates },
+            ]) } as const;
+        });
+    } catch (error) {
+        // Two editors may race to create the same next version.
+        if (isPrismaErrorCode(error, 'P2002')) return { status: 'conflict' } as const;
+        throw error;
+    }
+}
+
+export function rateCardEffectiveAt(versions: readonly CostRateVersion[], at: Date): HomeEconomicsRateCardV1 | null {
+    if (versions.length === 0) return null;
+    // The first seeded card also covers conversations that predate cost recording.
+    let selected = versions[0]!;
+    for (const candidate of versions) {
+        if (candidate.effectiveAt > at) break;
+        selected = candidate;
+    }
+    return selected.rates;
+}
+
+export function dayBounds(dayKey: string): { start: Date; end: Date } {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) throw new Error('invalid_operator_cost_day');
+    const start = new Date(`${dayKey}T00:00:00.000Z`);
+    if (!Number.isFinite(start.getTime()) || start.toISOString().slice(0, 10) !== dayKey) {
+        throw new Error('invalid_operator_cost_day');
+    }
+    return { start, end: new Date(start.getTime() + 86_400_000) };
+}
+
+const measuredVoice = 1;
+const measuredArtifactBytes = 2;
+export const measuredVaultBytes = 4;
+const scanPageSize = 900; // Beneath SQLite's 999 bind-parameter limit for follow-up keyed writes.
+
+/** An hourly/background caller materializes the day's known costs; no request path writes a rollup. */
+export async function materializeDailyAccountCosts(
+    env: NodeJS.ProcessEnv, dayKey: string, fetchImpl: typeof fetch = fetch,
+): Promise<number> {
+    return await materializeAccountCosts(env, dayKey, fetchImpl);
+}
+
+/** Late Voice settlements can correct the preceding day. Live storage cannot be observed retrospectively. */
+export async function refreshPriorDayVoiceCosts(env: NodeJS.ProcessEnv, dayKey: string): Promise<number> {
+    return await materializeAccountCosts(env, dayKey);
+}
+
+async function materializeAccountCosts(
+    env: NodeJS.ProcessEnv, dayKey: string, storageFetch?: typeof fetch,
+): Promise<number> {
+    if (!isServerFeatureEnabledForRequest('plans', env)) return 0;
+    await seedOperatorCostRateV1(env);
+    const { start, end } = dayBounds(dayKey);
+    const versions = await readOperatorCostRateVersions();
+    const storageRates = rateCardEffectiveAt(versions, new Date(end.getTime() - 1));
+    if (!storageRates) return 0;
+    const b2Config = storageFetch ? readBackupVaultB2Config(env) : null;
+    let b2: Awaited<ReturnType<typeof openBackupVaultB2>> | null = null;
+    let count = 0;
+    const [artifacts, vaultMarkers, existing] = await Promise.all([
+        storageFetch ? inReadSnapshot(tx => readArtifactBytesByAccountInTx(tx)) : new Map<string, number>(),
+        storageFetch ? db.simpleCache.findMany({ where: { key: { startsWith: 'backup-vault.b2-attached.v1:' } }, select: { key: true } }) : [],
+        db.accountDailyCostRollup.findMany({ where: { dayKey }, select: {
+            accountId: true, voiceCents: true, storageCents: true, totalCents: true, measuredMask: true,
+        } }),
+    ]);
+    const vaults = new Set(vaultMarkers.map(marker => marker.key.slice('backup-vault.b2-attached.v1:'.length)));
+    const existingByAccount = new Map(existing.map(row => [row.accountId, row]));
+    const accountIds = new Set([...artifacts.keys(), ...vaults]);
+    const voiceByAccount = new Map<string, number>();
+    const incompleteVoiceAccounts = new Set<string>();
+    let cursor: string | undefined;
+    for (;;) {
+        const conversations = await db.voiceConversation.findMany({
+            where: { createdAt: { gte: start, lt: end }, ...(cursor ? { id: { gt: cursor } } : {}) },
+            orderBy: { id: 'asc' }, take: scanPageSize,
+            select: { id: true, accountId: true, createdAt: true, providerUsage: true },
+        });
+        if (conversations.length === 0) break;
+        cursor = conversations.at(-1)?.id;
+        for (const conversation of conversations) {
+            accountIds.add(conversation.accountId);
+            const usage = hostedVoiceProviderUsageSchema.safeParse(conversation.providerUsage);
+            if (!usage.success) {
+                incompleteVoiceAccounts.add(conversation.accountId);
+                continue;
+            }
+            if (usage.data.llmUsageIncomplete) incompleteVoiceAccounts.add(conversation.accountId);
+            const rates = rateCardEffectiveAt(versions, conversation.createdAt)!;
+            voiceByAccount.set(conversation.accountId,
+                (voiceByAccount.get(conversation.accountId) ?? 0)
+                + calculateHostedVoiceProviderCost(usage.data, rates.voice));
+        }
+    }
+    for (const accountId of accountIds) {
+        const previous = existingByAccount.get(accountId);
+        const voiceUsd = voiceByAccount.get(accountId) ?? 0;
+        const artifactBytes = artifacts.get(accountId) ?? 0;
+        let vaultBytes = 0;
+        let vaultMeasured = false;
+        if (vaults.has(accountId) && b2Config && storageFetch) {
+            b2 ??= await openBackupVaultB2(b2Config, storageFetch);
+            vaultBytes = await b2.usageBytes(backupVaultPrefix(accountId));
+            vaultMeasured = true;
+        }
+        if (!previous && voiceUsd === 0 && artifactBytes === 0 && !vaults.has(accountId)) continue;
+        const voiceCents = Math.round(voiceUsd * 100);
+        const storageCents = storageFetch ? Math.round((artifactBytes + vaultBytes) / 2 ** 30
+            * storageRates.storageUsdPerGiBMonth / 30 * 100) : previous?.storageCents ?? 0;
+        const voiceMask = voiceByAccount.has(accountId) && !incompleteVoiceAccounts.has(accountId) ? measuredVoice : 0;
+        const storageMask = storageFetch ? measuredArtifactBytes | (vaultMeasured ? measuredVaultBytes : 0)
+            : (previous?.measuredMask ?? 0) & (measuredArtifactBytes | measuredVaultBytes);
+        const preservedMask = (previous?.measuredMask ?? 0) & ~(measuredVoice | measuredArtifactBytes | measuredVaultBytes);
+        const measuredMask = voiceMask | storageMask | preservedMask;
+        const totalCents = voiceCents + storageCents
+            + (previous ? previous.totalCents - previous.voiceCents - previous.storageCents : 0);
+        await db.accountDailyCostRollup.upsert({ where: { accountId_dayKey: { accountId, dayKey } },
+            create: { accountId, dayKey, voiceCents, storageCents, totalCents,
+                artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes), measuredMask },
+            update: { voiceCents, storageCents, totalCents, measuredMask,
+                ...(storageFetch ? { artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes) } : {}) },
+        });
+        count++;
+    }
+    return count;
+}
+
+/** Flush reconstructible Voice work before the Account cascade removes its source rows. */
+export async function anonymizeAccountDailyCostsInTx(tx: Tx, accountId: string): Promise<void> {
+    const versions = await readOperatorCostRateVersions(tx);
+    if (versions.length > 0) {
+        const voiceByDay = new Map<string, number>();
+        const incompleteVoiceDays = new Set<string>();
+        let cursor: string | undefined;
+        for (;;) {
+            const conversations = await tx.voiceConversation.findMany({
+                where: { accountId, ...(cursor ? { id: { gt: cursor } } : {}) },
+                orderBy: { id: 'asc' }, take: scanPageSize,
+                select: { id: true, createdAt: true, providerUsage: true },
+            });
+            if (conversations.length === 0) break;
+            cursor = conversations.at(-1)?.id;
+            for (const conversation of conversations) {
+                const dayKey = conversation.createdAt.toISOString().slice(0, 10);
+                const usage = hostedVoiceProviderUsageSchema.safeParse(conversation.providerUsage);
+                if (!usage.success) {
+                    incompleteVoiceDays.add(dayKey);
+                    continue;
+                }
+                if (usage.data.llmUsageIncomplete) incompleteVoiceDays.add(dayKey);
+                const rates = rateCardEffectiveAt(versions, conversation.createdAt)!;
+                voiceByDay.set(dayKey, (voiceByDay.get(dayKey) ?? 0)
+                    + calculateHostedVoiceProviderCost(usage.data, rates.voice));
+            }
+        }
+        for (const [dayKey, dollars] of voiceByDay) {
+            const voiceCents = Math.round(dollars * 100);
+            const previous = await tx.accountDailyCostRollup.findUnique({
+                where: { accountId_dayKey: { accountId, dayKey } },
+                select: { voiceCents: true, totalCents: true, measuredMask: true },
+            });
+            await tx.accountDailyCostRollup.upsert({ where: { accountId_dayKey: { accountId, dayKey } },
+                create: { accountId, dayKey, voiceCents, totalCents: voiceCents,
+                    measuredMask: incompleteVoiceDays.has(dayKey) ? 0 : measuredVoice },
+                update: { voiceCents, totalCents: voiceCents + (previous?.totalCents ?? 0) - (previous?.voiceCents ?? 0),
+                    measuredMask: incompleteVoiceDays.has(dayKey)
+                        ? (previous?.measuredMask ?? 0) & ~measuredVoice
+                        : (previous?.measuredMask ?? 0) | measuredVoice },
+            });
+        }
+    }
+    await tx.accountDailyCostRollup.updateMany({ where: { accountId },
+        data: { accountId: `erased:${randomUUID()}` } });
+}

@@ -12,22 +12,22 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachinePageState } from '@/components/machines/page/machinePageContext';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type {
+  MachinePageTabBarAccessoryProps,
   MachinePageTabBodyProps,
   MachinePageTabParams,
 } from '@/components/machines/page/machinePageTabQuery';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { useMachineStartSession } from '@/components/machines/page/useMachineStartSession';
 import { MachineFreshnessChip, type MachineFreshness } from '@/components/machines/page/MachineFreshnessChip';
-import { readMachinePublishedResources } from '@/components/machines/summary/machineResourceSentences';
+import { useMachineHeadlineResources } from '@/components/machines/summary/useMachineHeadlineResources';
 import { resolveMachineCpuCapacityCores } from '@/components/machines/vitals/machineVitalsPresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineProcesses } from '@/sync/domains/machines/processes/useMachineProcesses';
@@ -43,11 +43,13 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { ProcessDetail } from './ProcessDetail';
 import { ProcessesOwnerPage } from './ProcessesOwnerPage';
 import { ProcessesStateCard } from './ProcessesStateCard';
+import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
 import {
   ProcessesShowDetailsContext,
   useProcessRowActions,
 } from './ProcessRowMenu';
 import { ProcessesTiles } from './ProcessesTiles';
+import { MachineGuardLine } from '@/components/machines/guard/MachineGuardLine';
 import { ProcessRowPresence } from './processesMotion';
 import {
   buildProcessesSummaryRows,
@@ -60,12 +62,16 @@ import { useProcessOwnerTitles } from './processOwnerIdentity';
 import {
   applyProcessOrder,
   buildMachineProcessesView,
+  listMachineProcessesKinds,
   mergeStableProcessOrder,
+  PROCESS_OWNER_KIND_TITLE_KEYS,
   selectMachineProcessesTotals,
+  type ProcessOwnerKind,
   type ProcessesItem,
   type ProcessesSort,
 } from './processesPresentation';
-import { ProcessPortActionsProvider } from './ProcessPortMenu';
+import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
+import { MachinePortActionsProvider } from '@/components/machines/localServices/MachinePortActions';
 import {
   ProcessesControllerContext,
   useProcessesController
@@ -80,6 +86,41 @@ const TABLE_MIN_WIDTH_PX = 520;
 
 /** The owners a person opened, per machine, for this app session (lab `rp` ST: the tree keeps what was open). */
 const OPEN_OWNERS_THIS_SESSION = new Map<string, readonly string[]>();
+
+/**
+ * The tree decides its one freshness (only it knows the scope and the open detail it reads). On a wide page the tab
+ * bar's end says it (lab b2, as Storage and Guard do), so the tree publishes it here for that accessory and leaves it
+ * out of its toolbar; a phone keeps it in the toolbar.
+ */
+const PUBLISHED_FRESHNESS = new Map<string, MachineFreshness>();
+const PUBLISHED_FRESHNESS_LISTENERS = new Set<() => void>();
+const NO_FRESHNESS: MachineFreshness = { kind: 'none' };
+const freshnessKeyOf = (serverId: string, machineId: string) => `${serverId}\u0000${machineId}`;
+function publishProcessesFreshness(key: string, freshness: MachineFreshness | null) {
+  if (freshness === null) PUBLISHED_FRESHNESS.delete(key);
+  else PUBLISHED_FRESHNESS.set(key, freshness);
+  for (const listener of PUBLISHED_FRESHNESS_LISTENERS) listener();
+}
+function subscribeProcessesFreshness(listener: () => void) {
+  PUBLISHED_FRESHNESS_LISTENERS.add(listener);
+  return () => {
+    PUBLISHED_FRESHNESS_LISTENERS.delete(listener);
+  };
+}
+
+/** "Sampled only while you're looking · Live" at the end of a wide page's tab bar (lab b2). */
+export const ProcessesBarAccessory = React.memo(function ProcessesBarAccessory(props: MachinePageTabBarAccessoryProps) {
+  const key = freshnessKeyOf(props.serverId, props.machineId);
+  const read = React.useCallback(() => PUBLISHED_FRESHNESS.get(key) ?? NO_FRESHNESS, [key]);
+  const freshness = React.useSyncExternalStore(subscribeProcessesFreshness, read, read);
+  return (
+    <MachineFreshnessChip
+      testID={`machine-processes-${freshness.kind}`}
+      lead={t('machineProcesses.sampledWhileLooking')}
+      freshness={freshness}
+    />
+  );
+});
 
 const keyOf = (item: ProcessesItem) => item.key;
 const parentKeyOf = (item: ProcessesItem) => item.parentKey;
@@ -205,21 +246,19 @@ function MachineProcessesTree(
 ) {
   const language = usePreferredLanguage();
   const { serverId, machineId, machineName, online, setParams } = props;
+  const openGuard = React.useCallback(() => setParams({ id: 'guard' }), [setParams]);
   const { theme } = useUnistyles();
   const compact = useDeviceType() === 'phone';
   const router = useRouter();
   const door = useMachinesDoor();
   const { target } = useMachinePageState();
-  const daemonState: unknown = target.machine?.daemonState;
-  const published = React.useMemo(
-    () => readMachinePublishedResources(daemonState),
-    [daemonState],
-  );
+  const published = useMachineHeadlineResources(serverId, target.machine);
   const homeDir = target.machine?.metadata?.homeDir;
   const startSession = useMachineStartSession({ serverId, machineId });
 
   const [scope, setScope] = React.useState<Scope>(props.params.scope === 'all' ? 'all' : 'happier');
   const [query, setQuery] = React.useState('');
+  const [kind, setKind] = React.useState<ProcessOwnerKind | null>(null);
   const [unfolded, setUnfolded] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -269,8 +308,17 @@ function MachineProcessesTree(
     if (online === null) return { kind: 'none' };
     if (online === false) return capturedAtMs !== null ? { kind: 'offline', at: capturedAtMs } : { kind: 'none' };
     if (stale && capturedAtMs !== null) return { kind: 'stale', at: capturedAtMs, onRetry: retryProcesses };
+    if (capturedAtMs === null) return processes.status === 'loading' && !processes.paused
+      ? { kind: 'checking', at: null } : { kind: 'none' };
     return processes.paused ? PAUSED : LIVE;
-  }, [capturedAtMs, online, processes.paused, retryProcesses, stale]);
+  }, [capturedAtMs, online, processes.paused, processes.status, retryProcesses, stale]);
+  const freshnessInBar = props.barAccessoryShown === true;
+  const freshnessKey = freshnessKeyOf(serverId, machineId);
+  React.useLayoutEffect(() => {
+    if (!freshnessInBar) return;
+    publishProcessesFreshness(freshnessKey, freshness);
+    return () => publishProcessesFreshness(freshnessKey, null);
+  }, [freshness, freshnessInBar, freshnessKey]);
   const unavailableReason = online === null ? t('common.unknown') : online === false
     ? t('machineProcesses.states.offlineTitle', { machine: machineName })
     : stale
@@ -316,15 +364,16 @@ function MachineProcessesTree(
             hidden: controller.hidden,
             unfolded,
             leftBehindOnly,
+            kind: wireScope === 'happier' ? kind : null,
           })
         : null,
-    [answer, controller.hidden, leftBehindOnly, query, sort, titles, unfolded, wireScope],
+    [answer, controller.hidden, kind, leftBehindOnly, query, sort, titles, unfolded, wireScope],
   );
   const fresh = React.useMemo(() => view?.items ?? [], [view]);
   const freshKeys = React.useMemo(() => fresh.map(keyOf), [fresh]);
   const stableOrder = useStableProcessOrder(
     freshKeys,
-    `${sort.key}:${sort.direction}:${wireScope}:${query}`,
+    `${sort.key}:${sort.direction}:${wireScope}:${query}:${kind ?? ''}`,
   );
   const items = React.useMemo(() => (allOff ? [] : applyProcessOrder(fresh, stableOrder.order)), [allOff, fresh, stableOrder.order]);
   itemsRef.current = items;
@@ -743,7 +792,32 @@ function MachineProcessesTree(
     ],
     [language],
   );
-  // The scope switch leads; the freshness chip and (inside the table's header) the search end the row (lab `rp` H).
+  // Kind narrows Happier's own work by what started it (lab b2 "Kind · All"): the kinds this answer holds, plus the
+  // chosen one while it holds none, so the field never names a choice it no longer offers.
+  const kinds = React.useMemo(() => {
+    const held = answer ? listMachineProcessesKinds(answer) : [];
+    return kind !== null && !held.includes(kind) ? [...held, kind] : held;
+  }, [answer, kind]);
+  const kindChoices = React.useMemo(
+    () => [{ id: 'all', title: t('machineProcesses.kind.all') },
+      ...kinds.map((id) => ({ id, title: t(PROCESS_OWNER_KIND_TITLE_KEYS[id]) }))],
+    [kinds, language],
+  );
+  const kindSelect = wireScope === 'happier' && answer ? (
+    <View style={styles.kind}>
+      <PolicyValueSelect
+        testID="machine-processes-kind"
+        label={t('machineProcesses.kind.label')}
+        value={t('machineProcesses.kind.trigger', { value: kind === null ? t('machineProcesses.kind.all') : t(PROCESS_OWNER_KIND_TITLE_KEYS[kind]) })}
+        choices={kindChoices}
+        selectedId={kind ?? 'all'}
+        onSelect={(id) => setKind(id === 'all' ? null : id as ProcessOwnerKind)}
+        fieldSpan="content"
+      />
+    </View>
+  ) : null;
+  // The scope switch leads, then Kind; on a phone the freshness chip, then (inside the table's header) the search end
+  // the row (lab b2).
   const renderToolbar = (search: React.ReactNode) => (
     <View style={[styles.toolbar, compact ? styles.toolbarCompact : null]}>
       {recipient ? (
@@ -758,7 +832,9 @@ function MachineProcessesTree(
           testIDPrefix="machine-processes-scope"
         />
       )}
-      <View style={styles.toolbarEnd}>
+      {kindSelect}
+      {/* With the search here, the chip and the search share one line (lab `rp` H); the toolbar itself still wraps. */}
+      <View style={[styles.toolbarEnd, search ? styles.toolbarEndOneLine : null]}>
         {wireScope === 'all' ? (
           <View style={styles.inline}>
             <Text style={styles.quiet}>
@@ -776,7 +852,11 @@ function MachineProcessesTree(
             />
           </View>
         ) : null}
-        <MachineFreshnessChip testID={`machine-processes-${freshness.kind}`} lead={t('machineProcesses.sampledWhileLooking')} freshness={freshness} />
+        {freshnessInBar ? null : (
+          <View style={styles.chip}>
+            <MachineFreshnessChip testID={`machine-processes-${freshness.kind}`} lead={t('machineProcesses.sampledWhileLooking')} freshness={freshness} />
+          </View>
+        )}
         {search}
       </View>
     </View>
@@ -809,21 +889,25 @@ function MachineProcessesTree(
     (online !== true || processes.status !== 'loading') &&
     !(online && scope === 'all' && !allVisible)
   ) {
+    const stateCard = (
+      <ProcessesStateCard
+        status={processes.status}
+        reason={processes.answer?.reason ?? processes.reason}
+        failure={processes.failure}
+        online={online}
+        machineName={machineName}
+        onRetry={processes.retry}
+        onOpenDoctor={openDoctor}
+      />
+    );
     return (
       <View testID="machine-processes">
         {/* Nothing retained to filter (lab `rp` ST 6): the header and tabs stay and the body is the state; the scope bar
             stays only while All processes failed, as the way back to what Happier started. */}
-        <ItemGroup header="none" surface="none">
-          {scope === 'all' ? toolbar : null}
-          <ProcessesStateCard
-            status={processes.status}
-            reason={processes.answer?.reason ?? processes.reason}
-            online={online}
-            machineName={machineName}
-            onRetry={processes.retry}
-            onOpenDoctor={openDoctor}
-          />
-        </ItemGroup>
+        {scope === 'all' ? <ItemGroup header="none" surface="none">{toolbar}</ItemGroup> : null}
+        {/* Offline is the page's one offline notice on the page column, as Storage draws it; the other states draw
+            their own tile. */}
+        {online === false ? stateCard : <ItemGroup header="none" surface="none">{stateCard}</ItemGroup>}
       </View>
     );
   }
@@ -833,30 +917,27 @@ function MachineProcessesTree(
     wireScope === 'happier' &&
     answer.leftBehind.length === 0 &&
     answer.owners.every((owner) => owner.owner.kind === 'happier');
-  // The tab's own blocks above the table, each on the page column like every section (lab `rp` H):
-  // the scope bar and any freshness line, the three tiles, then the table's sheet.
+  // A calm machine with nothing running says only that (lab `rp` ST 5); one short on memory or CPU keeps its
+  // vitals above it, since this is where the header's "Review processes" leads.
+  const vitalsNeedYou = (published?.attention?.reasons ?? []).some(
+    (reason) => reason.metric === 'memory' || reason.metric === 'cpu',
+  );
+  // The tab's own blocks above the table, each on the page column like every section (lab b2): any offline notice,
+  // the three tiles, the Guard line, then the scope and search toolbar right over the table's sheet.
   // The outer group only caps the table to the page column; the header's sections return to the page's own insets.
   const renderHeader = (slots: CollectionHeaderSlots) => (
     <ListPresentationProvider value="page">
-      <ItemGroup header="none" surface="none">
-        {renderToolbar(slots.search)}
-        {online === false && answer ? (
-          <SurfaceStateCard
+      {online === false && answer ? (
+        <ItemGroup header="none" surface="none">
+          <MachineOfflineNotice
             testID="machine-processes-offline"
-            kind="unavailable"
-            size="line"
-            title={t('machineProcesses.states.offlineTitle', {
-              machine: machineName,
-            })}
-            reason={t('machineProcesses.states.offlineBody')}
-            action={{
-              label: t('machineProcesses.states.tryAgain'),
-              onPress: processes.retry,
-            }}
+            title={t('machineProcesses.states.offlineBody')}
+            retry={{ onPress: processes.retry }}
           />
-        ) : null}
-      </ItemGroup>
-      {allOff || nothingRunning ? null : tiles}
+        </ItemGroup>
+      ) : null}
+      {allOff || (nothingRunning && !vitalsNeedYou) ? null : tiles}
+      <MachineGuardLine serverId={serverId} machineId={machineId} onOpenGuard={openGuard} />
       {answer?.othersWork && answer.othersWork.count > 0 ? (
         <ItemGroup header="none" surface="none">
           <Text style={styles.quiet}>
@@ -873,9 +954,13 @@ function MachineProcessesTree(
             testID="machine-processes-nothing"
             layout="page"
             iconName="terminal"
-            title={t('machineProcesses.states.nothingTitle', {
-              machine: machineName,
-            })}
+            // Happier itself is still listed beneath, so the state names it rather than saying nothing runs.
+            title={t(
+              answer.owners.length > 0
+                ? 'machineProcesses.states.onlyHappierTitle'
+                : 'machineProcesses.states.nothingTitle',
+              { machine: machineName },
+            )}
             subtitle={t('machineProcesses.states.nothingBody')}
             primaryAction={{
               label: t('machineProcesses.states.startSession', {
@@ -886,8 +971,8 @@ function MachineProcessesTree(
           />
         </ItemGroup>
       ) : null}
-      {/* The table's sheet sits one toolbar gap under the blocks above it, as one composition (lab `rp` H). */}
-      <View style={styles.headerEnd} />
+      {/* The toolbar controls the table, so it stands right over its sheet (lab b2). */}
+      <ItemGroup header="none" surface="none">{renderToolbar(slots.search)}</ItemGroup>
     </ListPresentationProvider>
   );
   const empty = allOff ? (
@@ -942,7 +1027,7 @@ function MachineProcessesTree(
     <ProcessesControllerContext.Provider
       value={unavailableReason && !answer ? null : controller}
     >
-      <ProcessPortActionsProvider serverId={serverId} machineId={machineId}>
+      <MachinePortActionsProvider serverId={serverId} machineId={machineId}>
       <ProcessesShowDetailsContext.Provider value={showDetails}>
           <ProcessesRowNotesContext.Provider value={controller.notes}>
         <View
@@ -950,10 +1035,12 @@ function MachineProcessesTree(
           onPointerMove={stableOrder.onPointerMove}
           onTouchStart={stableOrder.onPointerMove}
         >
-          {/* The toolbar, tiles and states lead the table inside its header, so the search sits in the toolbar;
-              the table draws its own page sheet on the tiles' edges (the Overview's "Using the most" composition). */}
-          <ListPresentationProvider value="page" pageInsets="contained">
+          {/* The tiles, Guard line and toolbar lead the table inside its header, so the search sits in the toolbar.
+              The page group stands all of them, and the table's own sheet, on the page's sheet edge, as the Overview's
+              sheets (lab b2); the Collection adds no second inset inside it. */}
+          <ListPresentationProvider value="page">
           <ItemGroup header="none" surface="none">
+          <HappierColumnEdgeContext.Provider value={HAPPIER_PAGE_METRICS.sheetInsetPx}>
           <CoreCollectionScope>
             <Collection<ProcessesItem>
               testID="machine-processes-table"
@@ -970,11 +1057,11 @@ function MachineProcessesTree(
               minListWidth={TABLE_MIN_WIDTH_PX}
               minDetailWidth={TABLE_MIN_WIDTH_PX}
               preferredListRatio={1}
+              // What could not be attributed is a fact about these totals; how attribution works stays in a process's detail.
               footer={
-                answer && !allOff ? (
-                  <Text style={styles.platform}>
-                    {t(`machineProcesses.platform.${answer.platform}`)}
-                    {(answer.unverifiableCount ?? 0) > 0 ? <Text testID="machine-processes-unverifiable">{' '}{t('machineProcesses.states.unverifiable', { count: answer.unverifiableCount! })}</Text> : null}
+                answer && !allOff && (answer.unverifiableCount ?? 0) > 0 ? (
+                  <Text testID="machine-processes-unverifiable" style={styles.unverifiable}>
+                    {t('machineProcesses.states.unverifiable', { count: answer.unverifiableCount! })}
                   </Text>
                 ) : null
               }
@@ -998,12 +1085,13 @@ function MachineProcessesTree(
               selection={focusRequest ? { focusRequest } : {}}
             />
           </CoreCollectionScope>
+          </HappierColumnEdgeContext.Provider>
           </ItemGroup>
           </ListPresentationProvider>
         </View>
         </ProcessesRowNotesContext.Provider>
         </ProcessesShowDetailsContext.Provider>
-      </ProcessPortActionsProvider>
+      </MachinePortActionsProvider>
     </ProcessesControllerContext.Provider>
   );
 }
@@ -1027,15 +1115,11 @@ const LIVE = { kind: 'live' } as const;
 const PAUSED = { kind: 'paused' } as const;
 
 const styles = StyleSheet.create((theme) => ({
-  headerEnd: {
-    height: theme.space.s12,
-  },
   toolbar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: theme.space.s12,
-    marginBottom: theme.space.s12,
     flexWrap: 'wrap',
   },
   toolbarCompact: {
@@ -1050,6 +1134,19 @@ const styles = StyleSheet.create((theme) => ({
     columnGap: theme.space.s16,
     rowGap: theme.space.s4,
     marginLeft: 'auto',
+  },
+  toolbarEndOneLine: {
+    flexWrap: 'nowrap',
+    flexGrow: 1,
+    justifyContent: 'flex-end',
+  },
+  // Its own line on a phone, hugging its field rather than stretching across the toolbar.
+  kind: {
+    alignSelf: 'flex-start',
+  },
+  // The chip says its whole line; the search gives way first.
+  chip: {
+    flexShrink: 0,
   },
   inline: {
     flexDirection: 'row',
@@ -1066,7 +1163,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.secondary,
     textAlign: 'right',
   },
-  platform: {
+  unverifiable: {
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,
     paddingVertical: theme.space.s12,

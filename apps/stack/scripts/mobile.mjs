@@ -376,6 +376,9 @@ async function main() {
       });
       console.log(`[mobile] profiling runtime launched: ${result.bundleId} on ${result.device.name} (${result.device.udid})`);
       console.log(`[mobile] profiling runtime app: ${result.appPath}`);
+      if (result.hermesBytecodeVersion !== null) {
+        console.log(`[mobile] Hermes bytecode version: ${result.hermesBytecodeVersion}`);
+      }
       return;
     }
 

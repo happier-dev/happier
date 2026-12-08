@@ -1,5 +1,6 @@
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
-import { act } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup, flushHookEffects } from '@/dev/testkit';
 import * as pageAggregation from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -8,13 +9,14 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { serveAccountHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { useUsageWidgetModel } from './usageWidgetBatch';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { t } from '@/text';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -23,11 +25,17 @@ import { ConnectedServiceQuotaGetResultV1Schema, ProviderAccountUsagePageProject
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
-import { IntervalTimeline } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, IntervalTimeline } from '@happier-dev/plugin-ui/presentation';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1, type ProviderAccountUsageDaySummaryBatchQueryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import {
+  DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+  selectConnectedServiceAuthGroupCandidate,
+} from '../../../../../../cli/src/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, publishAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
@@ -36,6 +44,98 @@ let previousAvailable = isAppliedActiveServerRuntimeAvailable();
 let previousProfile = storage.getState().profile;
 let previousScope = storage.getState().profileScope;
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
+
+function serveAllowanceBatch(request: ServedHomeRequest, frames: (query: ProviderAccountUsageDaySummaryBatchQueryV1, index: number) => ProviderAccountUsageDaySummaryBatchFrameV1[]) {
+  const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body);
+  return new Response(queries.flatMap(frames).map(frame => `${JSON.stringify(frame)}\n`).join(''), {
+    headers: { 'Content-Type': 'application/x-ndjson' },
+  });
+}
+
+it('loads exact PlanFit history only while existing plan details are expanded', async () => {
+  const { buildProviderAccountUsageDaySummaryV1 } = await import('@happier-dev/protocol/connect/providerAccountUsageDaySummary');
+  const { UsageWidgetBody } = await import('./UsageWidgetBody');
+  const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+  const day = 86_400_000, now = Date.now(), today = Math.floor(now / day) * day;
+  const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'plan-drill' };
+  const source = { bindingKind: 'account' as const, ref };
+  const recordKey = { providerId: 'codex', accountSubjectId: ref.accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+  const record = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordKey, recordId: buildProviderAccountUsageRecordId(recordKey),
+    providerId: 'codex', accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs: now, fetchedAtMs: now,
+    staleAfterMs: day, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+    subscription: { status: 'subscribed', renewal: 'on', observedAtMs: now, staleAfterMs: day,
+      currentPeriodStartAtMs: today, currentPeriodEndAtMs: today + day,
+      monetaryFacts: [{ kind: 'paid', amount: 20, currency: 'USD', period: { startAtMs: today, endAtMs: today + day },
+        source: { kind: 'provider', id: 'plan-drill', version: '1' }, effectiveAtMs: today, asOfMs: now }] },
+    meters: [{ meterId: 'daily', label: 'Daily', used: 35, limit: 100, utilizationPct: 35, resetsAt: today + day,
+      windowDurationMs: day, unit: 'count', status: 'ok', details: {} }] });
+  const summary = buildProviderAccountUsageDaySummaryV1({ recordId: record.recordId, dayStartAtMs: today, snapshots: [record] });
+  const coverage = { observationCount: 1, frontier: { id: 'current', observedAtMs: now } };
+  const row = { content: { t: 'plain' as const, v: record }, metadata: { fetchedAt: now, staleAfterMs: day, status: 'ok' as const }, sources: [source] };
+  const resolution = { source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: day };
+  let exactReads = 0;
+  const rawRanges: { startAtMs: number; endAtMs: number }[] = [];
+  const profile = AccountProfileSchema.parse({ id: 'account-a', connectedAccountsV4: [{ ref, status: 'connected', authenticationModeId: 'manual',
+    revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false,
+    configurationRevision: null, scopes: [] }] });
+  home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-plan-drill.test', accountId: 'account-a', profile }],
+    route: request => {
+      if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+      if (request.path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+      if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) return serveAllowanceBatch(request, (query, index) => {
+        if ('teamQuota' in query || 'quota' in query) throw new Error('Expected a Usage record batch item');
+        const frames: ProviderAccountUsageDaySummaryBatchFrameV1[] = [];
+        if ('source' in query) {
+          frames.push({ index, kind: 'source', value: resolution });
+          if (query.includeCurrent) frames.push({ index, kind: 'record', value: { status: 'resolved', body: row } });
+        }
+        if (query.includeCoverage) frames.push({ index, kind: 'summary', value: { status: 'resolved',
+          summaries: [{ dayStartAtMs: today, content: { t: 'plain', v: summary }, coverage }], missingDays: [] } });
+        if (query.projection) {
+          exactReads++;
+          frames.push({ index, kind: 'projection', value: { status: 'resolved', etag: null, body: { projection: null, complete: false } } });
+        }
+        return frames;
+      });
+      if (request.path.endsWith('/sources/resolve')) return Response.json(resolution);
+      if (request.path.endsWith('/record')) return Response.json(row);
+      if (request.path.endsWith('/day-summaries')) return Response.json({ summaries: [{ dayStartAtMs: today, payload: {
+        v: 1, coverage, content: { t: 'plain', v: summary } } }], missingDays: [] });
+      if (request.path.endsWith('/history')) {
+        if (request.method === 'PUT') return Response.json({ success: true });
+        const query = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema,
+          request.url.searchParams.get('query'));
+        if ('projection' in query) { exactReads++; return Response.json({ projection: null, complete: false }); }
+        if (!('history' in query)) throw new Error('Unexpected witness demand');
+        rawRanges.push(query.history.range);
+        return Response.json({ entries: [{ id: 'current', observedAtMs: now, record: row }], nextCursor: null });
+      }
+      if (request.path === PENDING_RESET_STARTS_READ_BATCH_PATH) return Response.json({ entries: [] });
+      return undefined;
+    } });
+  const serverId = home.homes.a!.id;
+  publishAppliedActiveServerSnapshot({ serverId, serverUrl: home.homes.a!.serverUrl, generation: 0 });
+  const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+  const credentials = (await TokenStorage.getCredentialsForServerUrl(home.homes.a!.serverUrl))!;
+  storage.setState({ profileScope: { serverId, accountId: 'account-a' }, profile });
+  await getServerFeaturesSnapshot({ serverId, force: true });
+  const view = (relative: 'year' | 'all') => <InjectedAuthProvider credentials={credentials}>
+    <UsageWidgetBody id="usage_plan_fit" input={{ period: { relative } }} serverId={serverId} testID="fit-drill" />
+  </InjectedAuthProvider>;
+  const screen = await renderScreen(view('year'), { wrapper: await createMountedCurrentUiContextWrapper() });
+  await expect.poll(() => screen.getTextContent()).toContain('$20');
+  expect(screen.findHostByTestId('fit-drill.plan.plan-drill.details-header')).not.toBeNull();
+  expect.soft(exactReads, 'default Plans Year must not acquire exact selected history').toBe(0);
+  expect(rawRanges.every(range => range.startAtMs >= today)).toBe(true);
+  await screen.pressByTestIdAsync('fit-drill.plan.plan-drill.details-header');
+  await expect.poll(() => exactReads, { message: 'existing Details action acquires exact history' }).toBeGreaterThan(0);
+  await screen.pressByTestIdAsync('fit-drill.plan.plan-drill.details-header');
+  const before = exactReads;
+  await screen.update(view('all'));
+  await flushHookEffects({ cycles: 30 });
+  expect(exactReads, 'collapsed Details must leave default Plans All bounded').toBe(before);
+});
 beforeEach(() => {
   previousSnapshot = getAppliedActiveServerSnapshot();
   previousAvailable = isAppliedActiveServerRuntimeAvailable();
@@ -49,10 +149,10 @@ beforeEach(() => {
         state: {}, members: [], activeConnectedAccountId: null, createdAt: 1, updatedAt: 1 })) }) });
 });
 
-it('keeps standalone Capacity independent of accounting across unrelated Account and current-record wakes', async () => {
+it('keeps standalone All Capacity independent of accounting across unrelated Account and current-record wakes', async () => {
   const previousMachines = storage.getState().machines;
-  const scope = { period: { startMs: 1000 }, agents: [], machines: [], projects: [], sources: [], session: null, costBasis: 'auto' } as const;
-  const now = Date.now();
+  const scope = { period: { relative: 'all' }, agents: [], machines: [], projects: [], sources: [], session: null, costBasis: 'auto' } as const;
+  const now = Date.now() - 2_000;
   const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'capacity' };
   const source = { bindingKind: 'account' as const, ref };
   const recordKey = { providerId: 'codex', accountSubjectId: ref.accountId, subjectKind: 'account', quotaScope: 'account' } as const;
@@ -66,6 +166,10 @@ it('keeps standalone Capacity independent of accounting across unrelated Account
   let holdCurrentRead = false;
   const historyRead = createDeferred<void>();
   let holdHistoryRead = false;
+  const readResolution = () => ({ source, recordId: record.recordId, providerAccountId: ref.accountId,
+    fetchedAt: record.fetchedAtMs, staleAfterMs: record.staleAfterMs });
+  const readRecord = () => ({ content: { t: 'plain' as const, v: record }, sources: [source],
+    metadata: { fetchedAt: record.fetchedAtMs, staleAfterMs: record.staleAfterMs, status: 'ok' as const } });
   const profile = AccountProfileSchema.parse({ id: 'account-a', connectedAccountsV4: [{ ref, status: 'connected', authenticationModeId: 'manual',
     revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false,
     configurationRevision: null, scopes: [] }] });
@@ -74,14 +178,27 @@ it('keeps standalone Capacity independent of accounting across unrelated Account
       if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
       if (request.path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-      if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json({
-        source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: record.fetchedAtMs, staleAfterMs: 600_000 });
+      if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
+        if (holdCurrentRead) await currentRead.promise;
+        return serveAllowanceBatch(request, (query, index) => {
+          if ('teamQuota' in query || 'quota' in query) throw new Error('Expected a Usage record batch item');
+          const frames: ProviderAccountUsageDaySummaryBatchFrameV1[] = [];
+          if ('source' in query) {
+            frames.push({ index, kind: 'source', value: readResolution() });
+            if (query.includeCurrent) frames.push({ index, kind: 'record', value: { status: 'resolved', body: readRecord() } });
+          }
+          if (query.includeCoverage) frames.push({ index, kind: 'summary', value: { status: 'resolved', summaries: [], missingDays: [] } });
+          if (query.projection) frames.push({ index, kind: 'projection', value: { status: 'resolved', etag: null,
+            body: { projection, complete: projection !== null } } });
+          return frames;
+        });
+      }
+      if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json(readResolution());
       if (request.path === '/v4/connect/qualified/provider-account-usage/record') {
         if (holdCurrentRead) await currentRead.promise;
-        return Response.json({ content: { t: 'plain', v: record },
-          metadata: { fetchedAt: record.fetchedAtMs, staleAfterMs: 600_000, status: 'ok' }, sources: [source] });
+        return Response.json(readRecord());
       }
-      if (request.path === '/v2/pending/reset-starts/read') return Response.json({ entries: [{ sessionId: 'session', localId: 'held',
+      if (request.path === PENDING_RESET_STARTS_READ_BATCH_PATH) return Response.json({ entries: [{ sessionId: 'session', localId: 'held',
         reset: { source, recordId: record.recordId, meterId: 'weekly', witness: { id: 'accepted', observedAtMs: record.fetchedAtMs } },
         authorityCurrent: true }] });
       if (request.path === '/v4/connect/qualified/provider-account-usage/history') {
@@ -110,7 +227,7 @@ it('keeps standalone Capacity independent of accounting across unrelated Account
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
   const { default: AgentInputResetStartPicker } = await import('@/components/sessions/agentInput/components/AgentInputResetStartPicker');
   function ResetProbe() {
-    resetModel = useUsageWidgetModel({ session: 'session', includeQuotaHistory: true }, 'usage_capacity').model;
+    resetModel = useUsageWidgetModel({ session: 'session' }, 'usage_resets').model;
     return null;
   }
   function Capacity(props: Readonly<{ reset: boolean }>) {
@@ -133,7 +250,7 @@ it('keeps standalone Capacity independent of accounting across unrelated Account
     expect(screen.getTextContent()).toContain('60%');
     expect(home.requests.filter(request => request.path.startsWith('/v4/connect/qualified/provider-account-usage/history'))
       .map(request => [request.method, request.path])).toEqual([]);
-    expect(home.requests.filter(request => request.path === '/v2/pending/reset-starts/read').map(request => request.path)).toEqual([]);
+    expect(home.requests.filter(request => request.path === PENDING_RESET_STARTS_READ_BATCH_PATH)).toEqual([]);
     expect(first.quota?.[0]?.pageFacts).toBeUndefined();
     expect(first.quota?.[0]?.history).toBeUndefined();
     await expect.poll(() => seen.at(-1)?.pending).toBe(false);
@@ -181,6 +298,19 @@ it('keeps standalone Capacity independent of accounting across unrelated Account
     expect(seen.at(-1)!.slice!.quota?.[0]?.current?.meters[0]?.usedPct).toBe(48);
     expect(home.requests.filter(request => request.path.startsWith('/v4/connect/qualified/provider-account-usage/history'))
       .map(request => [request.method, request.path])).toEqual([]);
+    const refreshedAt = record.fetchedAtMs + 1000;
+    const readsBeforeObservation = home.requests.length;
+    record = { ...record, fetchedAtMs: refreshedAt, observedAtMs: refreshedAt };
+    await act(async () => {
+      publishHomeAccountChange(home!.homes.a!.id, [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1], {
+        changeKinds: ['account'], providerAccountUsageRecordIds: [record.recordId],
+      });
+    });
+    await expect.poll(() => seen.at(-1)?.slice?.quota?.[0]?.current?.fetchedAtMs,
+      { message: 'Plans and Overview share the Capacity observation' }).toBe(refreshedAt);
+    expect(home.requests.slice(readsBeforeObservation).map(request => [request.method, request.path]))
+      .toEqual([['GET', '/v4/connect/qualified/provider-account-usage/record']]);
+    expect(seen.at(-1)?.slice?.quota?.[0]?.current?.meters[0]?.usedPct).toBe(48);
     // Source facts can settle before their Resource finishes publishing bytes.
     // Begin the held refresh only after the canonical read itself is idle.
     await expect.poll(() => seen.at(-1)?.pending).toBe(false);
@@ -195,7 +325,7 @@ it('keeps standalone Capacity independent of accounting across unrelated Account
       await expect.poll(() => resetModel?.pending).toBe(true);
       currentRead.resolve();
       await refreshing;
-      await expect.poll(() => home!.requests.some(request => request.path === '/v2/pending/reset-starts/read')).toBe(true);
+      await expect.poll(() => home!.requests.some(request => request.path === PENDING_RESET_STARTS_READ_BATCH_PATH)).toBe(true);
       expect(resetModel?.pending).toBe(true);
       expect(resetModel?.slice?.quota?.[0]?.pageFacts).toBeUndefined();
       historyRead.resolve();
@@ -204,8 +334,7 @@ it('keeps standalone Capacity independent of accounting across unrelated Account
       expect(resetModel?.slice?.quota?.[0]?.waitingWork).toMatchObject({ status: 'available', entries: [{ localId: 'held' }] });
       expect(screen.findHostByTestId(`agent-input-reset-start-option.${ref.service.pluginId}/${ref.service.localId}:${ref.accountId}:weekly`)).not.toBeNull();
       const historyCalls = home.requests.filter(request => request.path.startsWith('/v4/connect/qualified/provider-account-usage/history')).length;
-      const pendingCalls = home.requests.filter(request => request.path === '/v2/pending/reset-starts/read').length;
-      const fullRead = resetModel!.slice!.quota![0]!;
+      const pendingCalls = home.requests.filter(request => request.path === PENDING_RESET_STARTS_READ_BATCH_PATH).length;
       const fullQuery = resetModel!.requestedQuery!.query;
       await screen.update(view(false));
       record = { ...record, fetchedAtMs: now + 100, observedAtMs: now + 100,
@@ -215,12 +344,12 @@ it('keeps standalone Capacity independent of accounting across unrelated Account
       expect(screen.getTextContent()).toContain('50%');
       expect(seen.at(-1)!.slice!.quota?.[0]?.pageFacts).toBeUndefined();
       expect(home.requests.filter(request => request.path.startsWith('/v4/connect/qualified/provider-account-usage/history'))).toHaveLength(historyCalls);
-      expect(home.requests.filter(request => request.path === '/v2/pending/reset-starts/read')).toHaveLength(pendingCalls);
+      expect(home.requests.filter(request => request.path === PENDING_RESET_STARTS_READ_BATCH_PATH)).toHaveLength(pendingCalls);
       console.info('S4 Usage fixture demand', JSON.stringify({ currentOnlyHistoryReads: 0, currentOnlyPendingReads: 0,
         explicitResetHistoryRequests: historyCalls, explicitResetPendingReads: pendingCalls,
         historyRequestsAfterClosingDetail: historyCalls, pendingReadsAfterClosingDetail: pendingCalls }));
-      // A new detailed range seeds from the same Account owner's full LKG,
-      // not the newer head-only sibling claiming fresh private facts.
+      // A different detailed range can show the current allowance while its
+      // own history and Pending work are still being read.
       currentRead = createDeferred<void>();
       const context = captureUiUsageQueryAccountContext(credentials)!;
       const detail = getUsageQueryResourceStore(context).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({
@@ -229,7 +358,13 @@ it('keeps standalone Capacity independent of accounting across unrelated Account
       const reading = detail.refresh();
       const release = detail.subscribe(() => {}, false);
       try {
-        await expect.poll(() => detail.getSnapshot().value && decodeUsageQueryResource(detail.getSnapshot().value!).results[0]?.quota?.[0]).toEqual(fullRead);
+        const quota = () => {
+          const value = detail.getSnapshot().value;
+          return value && decodeUsageQueryResource(value).results[0]?.quota?.[0];
+        };
+        await expect.poll(() => quota()?.current?.meters[0]?.usedPct).toBe(50);
+        expect(quota()?.pageFacts).toBeUndefined();
+        expect(quota()?.waitingWork.status).toBe('unavailable');
         expect(detail.getSnapshot().pending).not.toBe('idle');
         await act(async () => {
           storage.setState({ profileScope: null });
@@ -277,19 +412,20 @@ it('renders every overlapping pool membership without duplicating standalone Acc
       { group: { service, groupId: 'first' }, memberAccountIds: ['work', 'personal'], activeAccountId: 'work', selection: { status: 'pending' } },
       { group: { service, groupId: 'second' }, memberAccountIds: ['work', 'personal'], activeAccountId: null, selection: { status: 'pending' } },
     ] }],
-  }).results[0]!;
+  }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
     freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
-  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-    <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
-  </InjectedAuthProvider>);
+  const renderSlice = (next: typeof slice) => <InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width: 1180, height: 640 } }}>
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={next} query={query} serverId="home" testID="capacity" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>;
+  const screen = await renderScreen(renderSlice(slice));
   expect(screen.findAllHostsByTestId('capacity.cell.work')).toHaveLength(2);
   expect(screen.findAllHostsByTestId('capacity.cell.personal')).toHaveLength(2);
   expect(screen.findAllHostsByTestId('capacity.cell.standalone')).toHaveLength(1);
-  const renderSlice = (next: typeof slice) => <InjectedAuthProvider credentials={null}>
-    <UsageCapacityWidget id="usage_capacity" model={{ ...model, slice: next }} slice={next} query={query} serverId="home" testID="capacity" />
-  </InjectedAuthProvider>;
   await screen.update(renderSlice({ ...slice, pools: slice.pools!.map(pool => ({ ...pool,
     selection: { status: 'error', machineId: 'machine', errorCode: 'MACHINE_RPC_TIMEOUT' },
   })) }));
@@ -305,13 +441,87 @@ it('renders every overlapping pool membership without duplicating standalone Acc
         } } }),
     } };
   }) };
+  const [firstPool, secondPool] = recovered.pools;
+  expect(firstPool).toBeDefined();
+  expect(secondPool).toBeDefined();
+  const secondSelection = (selection: NonNullable<typeof slice.pools>[number]['selection']) =>
+      renderSlice({ ...slice, pools: [firstPool!, { ...secondPool!, selection }] });
+  await screen.update(secondSelection({ status: 'pending', machineId: 'machine' }));
+  // The pool's head opens Why; its order is the cells' badges, never a second list (82C B5).
+  expect(screen.findHostByTestId('capacity.usedFirst.first.why')).not.toBeNull();
+  expect(screen.getTextContent()).toContain(t('usage.board.plans.hintLoading'));
+  await screen.update(secondSelection({ status: 'not_loaded' }));
+  expect(screen.getTextContent()).not.toContain(t('usage.board.plans.hintLoading'));
+  expect(screen.getTextContent()).toContain(t('usage.board.page.notReadTitle'));
+  await screen.update(secondSelection({ status: 'unsupported', machineId: 'machine', errorCode: 'unsupported' }));
+  expect(screen.getTextContent()).toContain(t('usage.board.plans.usedFirstUnsupported'));
+  expect(screen.getTextContent()).not.toContain(t('usage.board.plans.hintLoading'));
   await screen.update(renderSlice(recovered));
   expect(screen.findHostByTestId('capacity.usedFirst.cause')).toBeNull();
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.usedFirstReadFailed'));
   expect(screen.findAllHostsByTestId('capacity.cell.work')).toHaveLength(2);
+  expect(screen.findHostByTestId('capacity.usedFirst.second.why')).not.toBeNull();
 });
 
-it('outlines only a pool of two or more members; a pool of one reads as its account does', async () => {
+it('keeps each pool in tiles at a desktop width with eleven accounts, frames a pool of one beside another pool, and says a percent-only reading as "left" (r226 #63)', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const now = Date.now();
+  const pooledIds = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
+  const outsideIds = ['o1', 'o2', 'o3', 'o4'];
+  const quota = [...pooledIds, 'solo', ...outsideIds].map(accountId => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 60_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null, accountLabel: `Account ${accountId}`,
+        // A percentage and a reset, no absolute used or limit (Muse on r226).
+        meters: [{ meterId: 'weekly', label: 'Weekly', usedPct: 8, utilizationPct: 8, used: null, limit: null,
+          unit: 'count', status: 'ok', resetsAt: now + 86_400_000, resetAtMs: now + 86_400_000, windowDurationMs: 7 * 86_400_000 }] },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota },
+    pools: [{ query, value: [
+      { group: { service, groupId: 'duo' }, memberAccountIds: pooledIds, activeAccountId: 'a1', selection: { status: 'pending' } },
+      { group: { service, groupId: 'one' }, memberAccountIds: ['solo'], activeAccountId: 'solo', selection: { status: 'pending' } },
+    ] }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+    freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const view = (width: number) => <InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width, height: 640 } }}>
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>;
+  // 994 px / 11 accounts < one cell, but each run's own cells fit: the pools keep their tiles.
+  const screen = await renderScreen(view(994));
+  expect.soft(screen.findHostByTestId('capacity.accounts')).toBeNull();
+  expect.soft(screen.findHostByTestId('capacity.pool.duo')).not.toBeNull();
+  // Beside a framed pool, a pool of one is framed and named like it, never a loose cell between two outlines.
+  expect.soft(screen.findHostByTestId('capacity.pool.one')).not.toBeNull();
+  expect.soft(screen.findHostByTestId('capacity.pool.one.label')).not.toBeNull();
+  expect.soft(screen.findHostByTestId('capacity.pool.outside.label')).not.toBeNull();
+  const leftText = t('usage.board.plans.cellLeft', { percent: '92%' });
+  const cellText = (accountId: string) => {
+    const cell = screen.findHostByTestId(`capacity.cell.${accountId}`);
+    return cell ? visibleCapacityText(cell) : '';
+  };
+  // A percent-only reading prints what its label says: "92% left", never a bare "92%".
+  expect.soft(cellText('o1')).toContain(leftText);
+  expect.soft(screen.findHostByTestId('capacity.cell.o1')?.props.accessibilityLabel).toContain(leftText);
+  expect.soft(screen.findHostByTestId('capacity.cell.o1')?.props.accessibilityLabel).not.toContain(`${leftText} left`);
+  // A phone lists every account a row each, as accepted; the row says "left" too.
+  await screen.update(view(358));
+  expect.soft(screen.findHostByTestId('capacity.accounts')).not.toBeNull();
+  expect.soft(cellText('solo')).toContain(leftText);
+});
+
+it('outlines a pool of two or more members, and a pool of one beside it', async () => {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
   const quota = ['work', 'personal', 'solo'].map(accountId => {
@@ -330,7 +540,7 @@ it('outlines only a pool of two or more members; a pool of one reads as its acco
       { group: { service, groupId: 'duo' }, memberAccountIds: ['work', 'personal'], activeAccountId: 'work', selection: { status: 'pending' } },
       { group: { service, groupId: 'one' }, memberAccountIds: ['solo'], activeAccountId: 'solo', selection: { status: 'pending' } },
     ] }],
-  }).results[0]!;
+  }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
     freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
@@ -338,8 +548,21 @@ it('outlines only a pool of two or more members; a pool of one reads as its acco
     <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
   </InjectedAuthProvider>);
   expect(screen.findHostByTestId('capacity.pool.duo')).not.toBeNull();
-  expect(screen.findHostByTestId('capacity.pool.one')).toBeNull();
+  // Beside an outlined pool a pool of one is outlined and named too (r226 #63).
+  expect(screen.findHostByTestId('capacity.pool.one')).not.toBeNull();
   expect(screen.findHostByTestId('capacity.cell.solo')).not.toBeNull();
+  // Each cell is an item of the meter list it sits in (axe aria-required-children on the list).
+  expect(screen.findHostByTestId('capacity.cell.solo')?.props.role).toBe('listitem');
+  // The outline is named: a framed set of cells says which pool it is.
+  expect(screen.findHostByTestId('capacity.pool.duo.label')).not.toBeNull();
+  // At full width (Plans) the pool order follows the meters; beside other widgets the meters are said once.
+  expect(screen.findHostByTestId('capacity.usedFirst')).not.toBeNull();
+  await screen.update(<InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'regular' }, geometry: { width: 900, height: 240 } }}>
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>);
+  expect(screen.findHostByTestId('capacity.usedFirst')).toBeNull();
 });
 
 it('keeps each reset and renewal as an exact point when the shared plot cannot fit', async () => {
@@ -359,7 +582,7 @@ it('keeps each reset and renewal as an exact point when the shared plot cannot f
         resetsAt: now + (index + 1) * 3_600_000 })) },
     pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
   });
-  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: [read] } }).results[0]!;
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: [read] } }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
     freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
   const { UsageResetPlannerWidget } = await import('./UsageResetPlannerWidget');
@@ -381,6 +604,40 @@ it('keeps each reset and renewal as an exact point when the shared plot cannot f
   expect(screen.getTextContent()).toContain('Monthly');
 });
 
+it('splits each Resets lane of same-named accounts into the shared name and the number that tells them apart (r226 #64)', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const now = Date.now();
+  const quota = ['m1', 'm2', 'm3'].map((accountId, index) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed',
+        state: 'loaded_data', planLabel: null, accountLabel: 'a-very-long-shared-address@example.com',
+        meters: [{ meterId: 'weekly', label: 'Weekly', usedPct: 8, utilizationPct: 8, used: null, limit: null, unit: 'count', status: 'ok',
+          resetsAt: now + (index + 1) * 3_600_000, resetAtMs: now + (index + 1) * 3_600_000, windowDurationMs: 7 * 86_400_000 }] },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }, bundledUsageModelPriceCatalog).results[0]!;
+  const { UsageResetPlannerWidget } = await import('./UsageResetPlannerWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width: 994, height: 480 } }}>
+      <UsageResetPlannerWidget id="usage_resets" model={{ refresh: async () => {} }} slice={slice} query={query} serverId="home" testID="reset" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>);
+  const intervals = screen.findByType(IntervalTimeline).props.intervals as readonly Readonly<{ lane?: string; laneTitle?: string; laneDetail?: string }>[];
+  // Three distinct lanes; each says the shared name on its title line and the number on its own line, so truncating
+  // the long name never cuts the one fact that tells the three apart.
+  expect.soft(new Set(intervals.map(interval => interval.lane)).size).toBe(3);
+  expect.soft(intervals.map(interval => interval.laneTitle)).toEqual(Array(3).fill('a-very-long-shared-address@example.com'));
+  expect.soft(new Set(intervals.map(interval => interval.laneDetail)).size).toBe(3);
+  expect.soft(intervals.every(interval => /[123]/.test(interval.laneDetail ?? ''))).toBe(true);
+});
+
 it('names only pending accounts once in the held headline row, and drops it once nothing is pending', async () => {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
@@ -393,7 +650,7 @@ it('names only pending accounts once in the held headline row, and drops it once
       source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [], planLabel: null },
     pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
   });
-  const settled = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: [read] } }).results[0]!;
+  const settled = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: [read] } }, bundledUsageModelPriceCatalog).results[0]!;
   const pending = ['personal', 'shared'].map(accountId => ({ source: `quota:${createCanonicalJsonSigningInput({
     bindingKind: 'account', ref: { service, accountId },
   })}`, status: 'pending' as const }));
@@ -401,18 +658,22 @@ it('names only pending accounts once in the held headline row, and drops it once
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
   const render = (slice: typeof settled) => renderScreen(<InjectedAuthProvider credentials={null}>
     <UsageCapacityWidget id="usage_capacity" slice={slice} query={query} serverId="home" testID="capacity"
-      model={{ requestedQuery: null, shownQuery: null, slice, pending: false, error: null, freshness: 'fresh',
-        updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel} />
+      model={{ refresh: async () => {} }} />
   </InjectedAuthProvider>);
   const screen = await render(reading);
   expect(screen.findByTestId('capacity.reading')).not.toBeNull();
   expect.soft(screen.getTextContent()).toContain(t('usage.board.plans.capacityReading', { count: 2 }));
   // The headline owns first-load progress; a second polite footer must stay quiet.
   expect.soft(screen.findAllByType(SurfaceFreshnessLine)).toHaveLength(0);
+  // A never-read account in flight is said by that line, not drawn as a cell: on a cold load every account is in
+  // flight, and drawing each as a dash cell grew the grid past its settled size (Plans #5: 838 → 400).
+  expect(screen.findHostByTestId('capacity.cell.work')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.cell.personal')).toBeNull();
+  expect(screen.findHostByTestId('capacity.cell.shared')).toBeNull();
   expect((await render(settled)).findByTestId('capacity.reading')).toBeNull();
 });
 
-it.each([['loaded_data', true], ['not_loaded', false]] as const)('says only an account that reported no allowance has none to show (%s), never an unread placeholder (R5A-03)', async (state, observed) => {
+it.each([['loaded_data', true], ['loaded_empty', false], ['not_loaded', false]] as const)('says only an account that reported no allowance has none to show (%s, observed %s), never an unread placeholder (R5A-03)', async (state, observed) => {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
   const recordKey = { providerId: 'anthropic', accountSubjectId: 'mail', subjectKind: 'account', quotaScope: 'account' } as const;
@@ -421,10 +682,10 @@ it.each([['loaded_data', true], ['not_loaded', false]] as const)('says only an a
     current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
       providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: 'mail' },
       observedAtMs: observed ? Date.now() : 0, fetchedAtMs: observed ? Date.now() : 0, staleAfterMs: 60_000,
-      source: 'providerHttp', confidence: 'confirmed', state, meters: [], planLabel: null },
+      source: 'providerHttp', confidence: 'confirmed', state, meters: [], planLabel: null, accountLabel: 'Mail plan' },
     pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
   });
-  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: [read] } }).results[0]!;
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: [read] } }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
     freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
@@ -434,18 +695,73 @@ it.each([['loaded_data', true], ['not_loaded', false]] as const)('says only an a
   // An observed empty result keeps its segment and says so; a never-read placeholder is no segment at all,
   // only the one collapsed "not read yet" line (R1), never an epoch date or a silent dash.
   if (observed) {
-    expect(screen.findHostByTestId('capacity.cell.mail')).not.toBeNull();
-    expect(screen.getTextContent()).toContain(t('usage.board.plans.cellNoAllowance'));
+    const cell = screen.findHostByTestId('capacity.cell.mail');
+    expect(cell?.props.accessibilityLabel).toContain(t('usage.board.plans.cellNoAllowance'));
+    expect(cell?.props.accessibilityLabel).not.toContain(t('usage.board.plans.cellUnknown'));
+    // Standing in a figure's place the state reads as a sentence ("No allowance reported", C93-14), wrapping, not cut.
+    const sentence = t('usage.board.plans.cellNoAllowance');
+    expect(screen.getTextContent()).toContain(`${sentence.charAt(0).toLocaleUpperCase()}${sentence.slice(1)}`);
     expect(screen.findHostByTestId('capacity.unread')).toBeNull();
   } else {
     expect(screen.findHostByTestId('capacity.cell.mail')).toBeNull();
     expect(screen.getTextContent()).not.toContain(t('usage.board.plans.cellNoAllowance'));
     expect(screen.findByTestId('capacity.unread')).not.toBeNull();
     expect(screen.getTextContent()).toContain(t('usage.board.plans.capacityNotRead', { count: 1 }));
+    // The count at rest; the names one press away, so a long list never runs inside the hero (acceptance 11-22 #45).
+    expect(screen.getTextContent()).not.toContain('Mail plan');
+    expect(screen.findByTestId('capacity.unread-header')?.props.accessibilityLabel)
+      .toContain(t('usage.board.plans.capacityNotRead', { count: 1 }));
+    expect(screen.getTextContent()).not.toContain('1970');
   }
 });
 
-it.each([['medium', true, 520, false], ['tall', true, 520, false], ['full', false, 520, false], ['medium', true, 180, true]] as const)('draws one pooled bar with labels under its segments beside other widgets (%s), the per-account grid at full width, and one row per account under a bar too narrow for labels', async (size, pooled, width, listed) => {
+it.each([null, 0, 10, 'full'] as const)('shows the reported spend allowance in the pool cell for cap %s', async (cap) => {
+  // A full allowance is its bar and name: its figure is spoken, never drawn (82C B5); one below full draws it.
+  const limit = cap === 'full' ? 10 : cap;
+  const used = cap === 10 ? 4 : 0;
+  const query = normalizeUsageQuery({});
+  const service = { pluginId: 'happier.agent.grok', localId: 'grok' };
+  const now = Date.now();
+  const read = (accountId: string, meters: readonly unknown[]) => {
+    const recordKey = { providerId: 'xai', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'group_member', groupId: 'billing' },
+      current: { v: 1, recordKey, recordId: buildProviderAccountUsageRecordId(recordKey),
+        providerId: 'xai', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 60_000, source: 'providerHttp',
+        confidence: 'confirmed', state: 'loaded_data', meters, planLabel: null, accountLabel: accountId },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  };
+  const spend = { meterId: 'on-demand', label: 'On-demand spend', unit: 'unknown', used, limit,
+    remaining: limit === null ? limit : limit - used, utilizationPct: limit === 10 ? used * 10 : null,
+    resetsAt: null, status: 'ok', limitScope: 'account' };
+  const quota = [
+    read('billing', limit === 0 ? [spend, { ...spend, meterId: 'included', label: 'Monthly included' }] : [spend]),
+    read('second', [{ meterId: 'weekly', label: 'Weekly', unit: 'count', used: null, limit: null,
+      utilizationPct: 20, resetsAt: null, status: 'ok' }]),
+  ];
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }, bundledUsageModelPriceCatalog).results[0]!;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <UsageCapacityWidget id="usage_capacity" slice={slice} query={query} serverId="home" testID="capacity"
+      model={{ refresh: async () => {} }} />
+  </InjectedAuthProvider>);
+  const cell = screen.findHostByTestId('capacity.cell.billing');
+  const amount = limit === null ? `0 · ${t('usage.board.plans.cellNoAllowance')}` : limit === 0 ? t('settingsProvidersCollection.usage.amountNoAllowance')
+    : t('settingsProvidersCollection.usage.amountLeftOfLimit', { amount: String(limit - used), limit: String(limit) });
+  expect(cell?.props.accessibilityLabel).toContain(amount);
+  if (cap === 0) {
+    expect((cell?.props.accessibilityLabel as string).split(amount)).toHaveLength(2);
+    expect(screen.getTextContent()).not.toContain('Monthly included');
+    await screen.pressByTestIdAsync('capacity.values');
+    expect(screen.getTextContent()).toContain('Monthly included');
+  }
+  if (cap === 'full') expect(screen.getTextContent()).not.toContain(amount);
+  else expect(screen.getTextContent()).toContain(amount);
+});
+
+it.each([['medium', true, 520, false], ['tall', true, 520, false], ['full', true, 520, false], ['large', false, 520, false], ['large', false, 180, true]] as const)('draws one pooled bar with labels under its segments beside other widgets (%s), the per-account grid as a view of its own, and one row per account in a grid too narrow for its cells (native N2)', async (size, pooled, width, listed) => {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
   const quota = [['work', 'loaded_data', 40], ['personal', 'loaded_data', 75], ['spare', 'not_loaded', null]].map(([accountId, state, usedPct]) => {
@@ -462,7 +778,7 @@ it.each([['medium', true, 520, false], ['tall', true, 520, false], ['full', fals
       pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
     });
   });
-  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }).results[0]!;
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
     freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
@@ -479,8 +795,54 @@ it.each([['medium', true, 520, false], ['tall', true, 520, false], ['full', fals
   expect(screen.getTextContent()).toContain(t('usage.board.plans.capacityNotRead', { count: 1 }));
   expect(screen.getTextContent()).toContain(t('usage.board.plans.capacityAccounts', { count: 2 }));
   expect(screen.findHostByTestId('capacity.pooled') !== null).toBe(pooled);
-  // A bar too narrow for a label under each segment stays one bar; its accounts are listed beneath it instead.
+  // A grid too narrow for its cells lists its accounts a row each.
   expect(screen.findHostByTestId('capacity.accounts') !== null).toBe(listed);
+});
+
+it('says Limits beside other widgets too narrow for a label per segment as the tightest account and one line, never a list beside the chart (R6 N12)', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const used = [10, 95, 20, 80, 30, 90, 40, 50];
+  const quota = used.map((usedPct, index) => {
+    const accountId = `acct${index}`;
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: Date.now(), fetchedAtMs: Date.now(), staleAfterMs: 60_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+        meters: [{ meterId: 'weekly', label: 'Weekly', usedPct, utilizationPct: usedPct, used: null, limit: null,
+          unit: 'count', status: 'ok', resetsAt: Date.now() + 86_400_000, resetAtMs: Date.now() + 86_400_000, windowDurationMs: 7 * 86_400_000 }] },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const read = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }, bundledUsageModelPriceCatalog).results[0]!;
+  // Two more accounts whose allowance could not be read: they are not "more" figures, and are said apart.
+  const slice = { ...read, sources: [...read.sources, ...['unread1', 'unread2'].map(accountId => ({
+    source: `quota:${createCanonicalJsonSigningInput({ bindingKind: 'account', ref: { service, accountId } })}`, status: 'error' as const }))] };
+  const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+    freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 1, width: 'half', height: 'regular' },
+      geometry: { width: 520, height: 320 } }}>
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>);
+  // No selector pick: the tightest stands in with the anatomy the next account has (owner 11-11): its figure and meter,
+  // the rest in one line. A three-row list with Show all made the right column ~240 px taller than Daily beside it.
+  const text = screen.getTextContent();
+  expect(screen.findHostByTestId('capacity.tightest')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.nextMeter')).not.toBeNull();
+  // One line under the figure (82D Limits): the reset, then the others, never a reset line and an others line.
+  const line = String(screen.findHostByTestId('capacity.others')?.props.children);
+  expect(line.startsWith(t('usage.board.plans.capacityResets', { time: '' }).trim().split(' ')[0]!)).toBe(true);
+  expect(line.endsWith(`${t('usage.board.plans.limitsOthers', { count: 7, usedUp: 0 })} · ${t('usage.board.plans.limitsNotRead', { count: 2 })}`)).toBe(true);
+  expect(text.split(t('usage.board.plans.capacityResets', { time: '' }).trim()).length - 1).toBe(1);
+  expect(screen.findHostByTestId('capacity.pooled')).toBeNull();
+  expect(screen.findHostByTestId('capacity.accounts')).toBeNull();
+  expect(used.map((_, index) => `acct${index}`).filter(id => screen.findHostByTestId(`capacity.cell.${id}`) !== null)).toEqual([]);
 });
 
 it.each(['pending', 'not_loaded'] as const)('shows an observed headline with first-read progress (%s) and replaces it when a tighter account answers', async status => {
@@ -499,15 +861,14 @@ it.each(['pending', 'not_loaded'] as const)('shows an observed headline with fir
       pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
     });
   });
-  const settled = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: reads } }).results[0]!;
+  const settled = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: reads } }, bundledUsageModelPriceCatalog).results[0]!;
   const partial = { ...settled, quota: reads.slice(0, 1), sources: [...settled.sources, {
     source: `quota:${createCanonicalJsonSigningInput(reads[1]!.source)}`, status,
   }] };
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
   const body = (slice: typeof settled) => <InjectedAuthProvider credentials={null}>
     <UsageCapacityWidget id="usage_capacity" slice={slice} query={query} serverId="home" testID="capacity"
-      model={{ requestedQuery: null, shownQuery: null, slice, pending: false, error: null, freshness: 'fresh',
-        updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel} />
+      model={{ refresh: async () => {} }} />
   </InjectedAuthProvider>;
   const screen = await renderScreen(body(partial));
   expect(screen.findHostByTestId('capacity.tightest')).not.toBeNull();
@@ -527,4 +888,483 @@ it.each(['pending', 'not_loaded'] as const)('shows an observed headline with fir
   expect(screen.findHostByTestId('capacity.tightest')).not.toBeNull();
   expect(screen.getTextContent()).toContain('7%');
   expect(screen.findByTestId('capacity.reading')).toBeNull();
+});
+
+// These checks count what is drawn, excluding the screen-reader-only hero reading.
+function visibleCapacityText(node: ReactTestInstance): string {
+  if (node.props.style === visuallyHiddenStyle) return '';
+  return node.children.map(child => typeof child === 'string' ? child : visibleCapacityText(child)).join(' ');
+}
+
+it('says a lone account once: the headline names it, no cell repeats its figure, name or reset (Home 0% ×2)', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const now = Date.now();
+  const read = (accountId: string, usedPct = 100) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 600_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+        meters: [{ meterId: 'weekly', label: 'Weekly', usedPct, utilizationPct: usedPct, used: null, limit: null,
+          unit: 'count', status: 'ok', resetsAt: now + 86_400_000, windowDurationMs: 7 * 86_400_000 }] },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  };
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const render = (accounts: readonly string[], usedPct = 100) => {
+    const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: accounts.map(id => read(id, usedPct)) } }, bundledUsageModelPriceCatalog).results[0]!;
+    return renderScreen(<InjectedAuthProvider credentials={null}>
+      <UsageCapacityWidget id="usage_capacity" slice={slice} query={query} serverId="home" testID="capacity"
+        model={{ refresh: async () => {} }} />
+    </InjectedAuthProvider>);
+  };
+  const lone = await render(['solo']);
+  expect(lone.findHostByTestId('capacity.tightest')).not.toBeNull();
+  // The headline says the figure and reset once; the cell keeps the bar and the account's name, with no figure.
+  expect(visibleCapacityText(lone.root).split('0%').length - 1).toBe(1);
+  expect(lone.getTextContent()).not.toContain(t('usage.board.plans.cellUsedUp'));
+  expect(lone.findHostByTestId('capacity.cell.solo')).not.toBeNull();
+  // Two accounts still compare: each keeps its cell under the headline.
+  const two = await render(['solo', 'work']);
+  expect(two.findHostByTestId('capacity.cell.solo')).not.toBeNull();
+  expect(two.findHostByTestId('capacity.cell.work')).not.toBeNull();
+  expect(visibleCapacityText(two.root).split('0%').length - 1).toBe(3);
+  const precise = await render(['solo'], 99.625);
+  expect(precise.findAllByType(ChartDatum).find(node => node.props.testID === 'capacity.tightest-datum')?.props.datum.value).toContain('0.375');
+});
+
+it('says a lone account read a while ago once too, and a used-up lone plan offers one next step (Home 0% black and red)', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const now = Date.now();
+  const observedAtMs = now - 3 * 3_600_000;
+  const read = (usedPct: number) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: 'solo', subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId: 'solo' }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: 'solo' },
+        observedAtMs, fetchedAtMs: observedAtMs, staleAfterMs: 600_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+        meters: [{ meterId: 'weekly', label: 'Weekly', usedPct, utilizationPct: usedPct, used: null, limit: null,
+          unit: 'count', status: 'ok', resetsAt: now + 86_400_000, windowDurationMs: 7 * 86_400_000 }] },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  };
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const render = (usedPct: number) => {
+    const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: [read(usedPct)] } }, bundledUsageModelPriceCatalog).results[0]!;
+    return renderScreen(<InjectedAuthProvider credentials={null}>
+      <UsageCapacityWidget id="usage_capacity" slice={slice} query={query} serverId="home" testID="capacity"
+        model={{ refresh: async () => {} }} />
+    </InjectedAuthProvider>);
+  };
+  const usedUp = await render(100);
+  // The headline says the figure; the cell under it names the account without a second, red figure.
+  expect(visibleCapacityText(usedUp.root).split('0%').length - 1).toBe(1);
+  expect(usedUp.getTextContent()).not.toContain(t('usage.board.plans.capacityTightestUnit', { name: 'solo' }));
+  // Nothing is left: one next step, the same sign-in Capacity offers when nothing is connected.
+  expect(usedUp.findAllHostsByTestId('capacity.nextStep')).toHaveLength(1);
+  expect(usedUp.getTextContent()).toContain(t('usage.board.plans.capacityAddAccount'));
+  // With allowance left there is nothing to do.
+  const left = await render(40);
+  expect(left.findAllHostsByTestId('capacity.nextStep')).toHaveLength(0);
+});
+
+it('keeps the selected account separate in Plans when the pool has no absolute capacities', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const now = Date.now();
+  const quota = [['work', 40], ['credit-backed', 100], ['spare', 100]].map(([accountId, usedPct]) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId as string, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 600_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+        meters: [{ meterId: 'weekly', label: 'Weekly', usedPct, utilizationPct: usedPct, used: null, limit: null,
+          unit: 'count', status: 'ok', resetsAt: now + 86_400_000, resetAtMs: now + 86_400_000, windowDurationMs: 7 * 86_400_000 },
+          ...(accountId === 'credit-backed' ? [{ meterId: 'credits', label: 'Provider credits', unit: 'credits', status: 'ok',
+            used: null, limit: null, remaining: 4, utilizationPct: null, resetsAt: null, isExhausted: false }] : [])] },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const base = resolveUsagePageAggregation({ queries: [query], nowMs: now, quota: { status: 'available', value: quota },
+    pools: [{ query, value: [{ group: { service, groupId: 'duo' }, memberAccountIds: ['work', 'credit-backed'], activeAccountId: 'work', selection: { status: 'pending', machineId: 'machine' } }] }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  // The selector's current pick is 'work' (60% left), not the tightest account ('spare', used up).
+  const slice = { ...base, pools: base.pools!.map(pool => {
+    const candidates = ['work', 'credit-backed'].map(profileId => ({ profileId, priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: null }));
+    return { ...pool, selection: { status: 'available' as const, machineId: 'machine', asOfMs: 200,
+      value: ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group: pool.group, observedAtMs: 200,
+        selection: { selected: candidates[0], reason: 'selected', excluded: [], decisionTrace: {
+          activeProfileId: 'work', reason: 'selected', strategy: 'priority', selectionBasis: 'active_stickiness',
+          sticky: true, orderedEligibleCandidates: candidates, candidates: [
+            { profileId: 'work', decision: 'selected', quotaEvidence: { status: 'fresh', remainingPercent: 60, exhausted: false } },
+            { profileId: 'credit-backed', decision: 'eligible', quotaEvidence: { status: 'fresh', remainingPercent: 0, exhausted: false } },
+          ],
+        } } }) } };
+  }) };
+  const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+    freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { UsagePageCaptionHost } = await import('./usageBodyKit');
+  const { WidgetFrameBodyCaptionContext } = await import('@/components/widgets/frame/widgetFrameBodyCaption');
+  const captions: (string | null)[] = [];
+  const lend = (caption: string | null) => { if (caption !== null && captions.at(-1) !== caption) captions.push(caption); };
+  const medium = (shown: typeof base) => <InjectedAuthProvider credentials={null}>
+    <WidgetFrameBodyCaptionContext.Provider value={lend}>
+    <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' },
+      geometry: { width: 520, height: 232 } }}>
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={shown} query={query} serverId="home" testID="capacity" />
+    </WidgetPresentationProvider>
+    </WidgetFrameBodyCaptionContext.Provider>
+  </InjectedAuthProvider>;
+  // The aggregate has a roster but no absolute caps. The selected account remains a separate Plans fact.
+  const screen = await renderScreen(medium(base));
+  expect(screen.findHostByTestId('capacity.tightest')).toBeNull();
+  expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
+  await screen.update(medium(slice));
+  expect(captions.at(-1)).toBe(t('usage.board.plans.limitsCaption'));
+  expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
+  await screen.update(<InjectedAuthProvider credentials={null}>
+    <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="plans">
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+    </UsagePageCaptionHost>
+  </InjectedAuthProvider>);
+  expect(String(screen.findHostByTestId('capacity.nextAccount')?.props.children)).toContain('60%');
+  const creditBacked = screen.findHostByTestId('capacity.cell.credit-backed');
+  expect(creditBacked?.props.accessibilityLabel).toContain('0%');
+  expect(creditBacked?.props.accessibilityLabel).not.toContain(t('usage.board.plans.cellUsedUp'));
+  expect(screen.findHostByTestId('capacity.cell.spare')?.props.accessibilityLabel).toContain(t('usage.board.plans.cellUsedUp'));
+  // A used-up account the pool works around is not a failure: its quota draws in ink, never rose (USAGE-DESIGN-PASS-57 #12).
+  const { MeterBar } = await import('@/components/ui/lists/MeterBar');
+  expect(screen.findAllByType(MeterBar).map(bar => bar.props.tone)).not.toContain('danger');
+});
+
+it('names the only account in the Limits headline beside other widgets, where no cell names it (owner 11-11)', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const now = Date.now();
+  const recordKey = { providerId: 'anthropic', accountSubjectId: 'solo', subjectKind: 'account', quotaScope: 'account' } as const;
+  const read = ConnectedServiceQuotaGetResultV1Schema.parse({
+    source: { ref: { service, accountId: 'solo' }, bindingKind: 'account' },
+    current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+      providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: 'solo' },
+      observedAtMs: now, fetchedAtMs: now, staleAfterMs: 600_000,
+      source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+      meters: [{ meterId: 'weekly', label: 'Weekly', usedPct: 30, utilizationPct: 30, used: null, limit: null,
+        unit: 'count', status: 'ok', resetsAt: now + 86_400_000, windowDurationMs: 7 * 86_400_000 }] },
+    pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+  });
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: [read] } }, bundledUsageModelPriceCatalog).results[0]!;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' },
+      geometry: { width: 520, height: 232 } }}>
+      <UsageCapacityWidget id="usage_capacity" slice={slice} query={query} serverId="home" testID="capacity" model={{ refresh: async () => {} }} />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>);
+  expect(screen.getTextContent()).toMatch(/70%\s*left on \S/);
+  expect(screen.findHostByTestId('capacity.cell.solo')).toBeNull();
+});
+
+it('names the window of a cell figure whenever its caption names another window (USAGE-LAB-FIDELITY 1202 D4)', async () => {
+  const query = normalizeUsageQuery({});
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const now = Date.now();
+  const meter = (meterId: string, label: string, remaining: number, windowDurationMs: number) => ({ meterId, label, unit: 'unknown',
+    used: 100 - remaining, limit: 100, remaining, utilizationPct: 100 - remaining, usedPct: 100 - remaining, status: 'ok',
+    resetsAt: now + windowDurationMs / 2, resetAtMs: now + windowDurationMs / 2, windowDurationMs });
+  const quota = [['personal', 64, 38], ['work', 22, 81]].map(([accountId, weekly, session]) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId as string, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed',
+        state: 'loaded_data', planLabel: null, meters: [
+          meter('weekly', 'Weekly', weekly as number, 7 * 86_400_000), meter('session', '5-hour', session as number, 5 * 3_600_000)] },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }, bundledUsageModelPriceCatalog).results[0]!;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <UsageCapacityWidget id="usage_capacity" slice={slice} query={query} serverId="home" testID="capacity"
+      model={{ refresh: async () => {} }} />
+  </InjectedAuthProvider>);
+  const amount = (left: number) => t('settingsProvidersCollection.usage.amountLeftOfLimit', { amount: String(left), limit: '100' });
+  const text = screen.getTextContent();
+  expect(text).toContain(`5-hour · ${amount(38)}`);
+  expect(text).toContain(`Weekly · ${amount(64)}`);
+  expect(text).toContain(`Weekly · ${amount(22)}`);
+});
+
+function pooledLimitsSlice(
+  meters: Readonly<Record<string, Readonly<{ used: number; limit: number | null }>>>,
+  selectionResult?: ReturnType<typeof selectConnectedServiceAuthGroupCandidate>,
+) {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const now = Date.now();
+  const quota = Object.entries(meters).map(([accountId, { used, limit }]) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    const usedPct = limit === null ? used : used / limit * 100;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 600_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+        meters: [{ meterId: 'weekly', label: 'Weekly', usedPct, utilizationPct: usedPct, used: limit === null ? null : used, limit,
+          unit: 'count', status: 'ok', resetsAt: now + 86_400_000, resetAtMs: now + 86_400_000, windowDurationMs: 7 * 86_400_000,
+          details: { limitCategory: 'usage_limit' } }] },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const group = { service, groupId: 'duo' };
+  const selection = selectionResult ? {
+    status: 'available' as const, machineId: 'machine', asOfMs: now,
+    value: ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+      group, observedAtMs: now, activeAccountRef: { service, accountId: 'max' },
+      selection: selectionResult,
+    }),
+  } : { status: 'pending' as const };
+  const slice = resolveUsagePageAggregation({ queries: [query], nowMs: now, quota: { status: 'available', value: quota },
+    pools: [{ query, value: [{ group, memberAccountIds: ['max', 'pro'], activeAccountId: 'max', selection }] }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+    freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
+  return { query, slice, model };
+}
+
+async function renderPooledLimits(fixture: ReturnType<typeof pooledLimitsSlice>, width: number, layoutId?: string) {
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { WidgetFrameBodyCaptionContext } = await import('@/components/widgets/frame/widgetFrameBodyCaption');
+  const { UsagePageCaptionHost } = await import('./usageBodyKit');
+  const captions: string[] = [];
+  const lend = (caption: string | null) => { if (caption !== null && captions.at(-1) !== caption) captions.push(caption); };
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetFrameBodyCaptionContext.Provider value={lend}>
+      <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' },
+        geometry: { width, height: 240 } }}>
+        <UsagePageCaptionHost period={null} metric={null} basisSaid={false} {...(layoutId ? { layoutId } : {})}>
+        <UsageCapacityWidget id="usage_capacity" model={fixture.model} slice={fixture.slice} query={fixture.query} serverId="home" testID="capacity" />
+        </UsagePageCaptionHost>
+      </WidgetPresentationProvider>
+    </WidgetFrameBodyCaptionContext.Provider>
+  </InjectedAuthProvider>);
+  return { screen, captions };
+}
+
+it.each([1440, 390])('keeps one Next line through an admitted selector change at %i px (Q43)', async (width) => {
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { UsagePageCaptionHost } = await import('./usageBodyKit');
+  type Member = 'max' | 'pro';
+  const fixture = (selected: Member | null, maxUsed: number) => {
+    const decision = selected === null ? undefined : selectConnectedServiceAuthGroupCandidate({
+      nowMs: Date.now(), activeProfileId: selected, allowCurrentProfileRetry: true,
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority' },
+      members: ['max', 'pro'].map((profileId, priority) => ({ profileId, priority, createdAtMs: 1, enabled: true })),
+      memberStatesByProfileId: new Map(),
+    });
+    const { query, slice, model } = pooledLimitsSlice({ max: { used: maxUsed, limit: 100 }, pro: { used: 150, limit: 200 } }, decision);
+    return { query, model, slice: selected === null ? { ...slice, pools: slice.pools!.map(pool => ({ ...pool,
+      selection: { status: 'pending' as const, machineId: 'machine' },
+    })) } : slice };
+  };
+  const view = (selected: Member | null, maxUsed: number) => {
+    const { query, model, slice } = fixture(selected, maxUsed);
+    return <InjectedAuthProvider credentials={null}>
+      <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 1, columnSpan: 1, rowSpan: 1, width: 'full', height: 'regular' },
+        geometry: { width, height: 640 } }}>
+        <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="plans">
+          <UsageCapacityWidget id="usage_capacity" model={{ ...model, slice }} slice={slice} query={query} serverId="home" testID="capacity" />
+        </UsagePageCaptionHost>
+      </WidgetPresentationProvider>
+    </InjectedAuthProvider>;
+  };
+  const screen = await renderScreen(view('max', 26));
+  const nextLine = () => String(screen.findHostByTestId('capacity.nextAccount')?.props.children);
+  const nextLabel = t('common.next');
+  expect(nextLine()).toMatch(new RegExp(`^${nextLabel}: .*74%`));
+
+  // On a fresh mount after the flip, quota can publish before the daemon's new selection.
+  await screen.update(view(null, 85));
+  const loading = t('usage.board.plans.hintLoading');
+  expect(screen.getTextContent()).toContain('22%');
+  expect(nextLine()).toBe(`${nextLabel} · ${loading}`);
+  expect(screen.getTextContent().split(loading)).toHaveLength(2);
+
+  await screen.update(view('pro', 85));
+  expect(nextLine()).toMatch(new RegExp(`^${nextLabel}: .*25%`));
+  expect(screen.getTextContent()).not.toContain(loading);
+  expect(screen.getTextContent().split(`${nextLabel}: `)).toHaveLength(2);
+});
+
+it('leads Limits with the pool\'s remaining over its summed caps, across its counted members, one segment each (owner 12-05, lab d2top-A)', async () => {
+  // Max 74 of 100 left and Pro 50 of 200 left: 124 / 300 = 41% (an unweighted mean of the two would say 50%).
+  // Plus is outside the pool: the figure does not count it, so neither does the bar.
+  const { screen, captions } = await renderPooledLimits(pooledLimitsSlice({
+    max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 }, plus: { used: 10, limit: 100 } }), 900);
+  const text = screen.getTextContent();
+  expect(screen.findHostByTestId('capacity.pooledHeadline')).not.toBeNull();
+  expect(text).toMatch(new RegExp(`41%\\s*${t('usage.board.plans.capacityPooledUnit', { count: 2 })}`));
+  expect(captions).toEqual(['Weekly']);
+  // The pooled figure leads; no account is named as the headline.
+  expect(screen.findHostByTestId('capacity.tightest')).toBeNull();
+  expect(screen.findHostByTestId('capacity.nextMeter')).toBeNull();
+  expect(['max', 'pro', 'plus'].filter(id => screen.findHostByTestId(`capacity.cell.${id}`) !== null)).toEqual(['max', 'pro']);
+  expect(screen.findHostByTestId('capacity.cell.max')?.props.accessibilityLabel).toContain('74%');
+  expect(String(screen.findHostByTestId('capacity.others')?.props.children)).toBe(t('usage.board.plans.limitsOthers', { count: 1, usedUp: 0 }));
+});
+
+it('draws the pooled bar without labels where a segment cannot hold one, each segment naming its account on press (lab d2top at 390)', async () => {
+  const { screen } = await renderPooledLimits(pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 } }), 200);
+  expect(screen.getTextContent()).toContain('41%');
+  expect(screen.findHostByTestId('capacity.segment.max')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.segment.pro')).not.toBeNull();
+  expect(['max', 'pro'].filter(id => screen.findHostByTestId(`capacity.cell.${id}`) !== null)).toEqual([]);
+  const datums = screen.findAllByType(ChartDatum).map(datum => datum.props.datum.value);
+  expect(datums).toEqual(expect.arrayContaining(['74%', '25%']));
+});
+
+it('orders the pooled bar by daemon preference even when the daemon keeps another account active', async () => {
+  const decision = selectConnectedServiceAuthGroupCandidate({
+    nowMs: Date.now(), activeProfileId: 'max', allowCurrentProfileRetry: true,
+    policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority' },
+    members: [
+      { profileId: 'max', priority: 2, createdAtMs: 1, enabled: true },
+      { profileId: 'pro', priority: 1, createdAtMs: 1, enabled: true },
+    ],
+    memberStatesByProfileId: new Map(),
+  });
+  expect(decision.selected?.profileId).toBe('max');
+  const { screen } = await renderPooledLimits(pooledLimitsSlice({
+    max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 },
+  }, decision), 200);
+
+  const segments = screen.findAllByType(ChartDatum).map(datum => datum.props.datum.value);
+  expect(segments.filter(value => value === '25%' || value === '74%')).toEqual(['25%', '74%']);
+  expect(screen.getTextContent()).toContain('41%');
+});
+
+it('shows only the member count as the headline when a pool member has no cap', async () => {
+  // Pro reports a percentage without a cap, so only Max could be summed: a single segment is no pooled headline.
+  const { screen } = await renderPooledLimits(pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 75, limit: null } }), 900);
+  expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
+  expect(screen.findHostByTestId('capacity.segment.max')).toBeNull();
+  expect(screen.getTextContent()).not.toContain(t('usage.board.plans.capacityPooledUnit', { count: 1 }));
+  expect(screen.findHostByTestId('capacity.tightest')).toBeNull();
+  expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
+  expect(screen.findHostByTestId('capacity.cell.max')?.props.accessibilityLabel).toContain('74%');
+  expect(screen.findHostByTestId('capacity.cell.pro')?.props.accessibilityLabel).toContain('25%');
+});
+
+it('shows the borrowed rows and the selector’s next account only on Plans', async () => {
+  const { formatPlanResetPhrase } = await import('./plans/UsagePlanParts');
+  const fixture = pooledLimitsSlice({});
+  const group = fixture.slice.pools![0]!.group;
+  const now = Date.now();
+  const resetsAt = now + 86_430_000;
+  const candidates = ['team:full', 'team:low'].map((profileId, priority) => ({
+    profileId, priority, createdAtMs: 1, enabled: true, leastLimitedScore: priority === 0 ? 100 : 31,
+  }));
+  const slice = { ...fixture.slice, pools: [{ group, memberAccountIds: candidates.map(row => row.profileId), activeAccountId: null,
+    selection: { status: 'available' as const, machineId: 'machine', value: ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+      group, observedAtMs: now,
+      selection: { selected: candidates[1], reason: 'selected', excluded: [], decisionTrace: {
+        activeProfileId: candidates[1]!.profileId, reason: 'selected', strategy: 'least_limited', selectionBasis: 'active_stickiness',
+        sticky: true, orderedEligibleCandidates: candidates, candidates: [],
+      } },
+      borrowedQuota: candidates.map(row => ({ profileId: row.profileId, freshness: { capturedAtMs: now, staleAfterMs: 60_000 },
+        windows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604_800_000,
+          remainingPct: row.leastLimitedScore, resetsAt }] })),
+    }) },
+  }] };
+  const borrowed = { ...fixture, slice, model: { ...fixture.model, slice } };
+  const { screen } = await renderPooledLimits(borrowed, 390, 'plans');
+  const next = screen.findHostByTestId('capacity.nextAccount');
+  expect(next).not.toBeNull();
+  expect(next?.props.children).toContain('31%');
+  const low = screen.findHostByTestId('capacity.cell.team:low')?.props.accessibilityLabel?.split(',')[0];
+  expect(low).toBeTruthy();
+  expect(next?.props.children).toContain(low);
+  expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
+  expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
+  expect(screen.getTextContent()).toContain('100%');
+  expect(screen.getTextContent()).toContain('Weekly');
+  expect(screen.getTextContent()).toContain(`Weekly · ${formatPlanResetPhrase(resetsAt, now)}`);
+  const elsewhere = await renderPooledLimits(borrowed, 390, 'overview');
+  expect(elsewhere.screen.findHostByTestId('capacity.nextAccount')).toBeNull();
+});
+
+it.each([['large', 1180], ['medium', 480]] as const)('says "no allowance reported" once when every account reported none, with no track and no per-cell copy (%s, C93-1, C93-10)', async (size, width) => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const quota = ['studio', 'research'].map((accountId) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: Date.now(), fetchedAtMs: Date.now(), staleAfterMs: 600_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [], planLabel: null, accountLabel: accountId },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }, bundledUsageModelPriceCatalog).results[0]!;
+  const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+    freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size, footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width, height: 640 } }}>
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>);
+  // One cause, said once on the line above the accounts; each cell stays its account.
+  expect(screen.getTextContent().split(t('usage.board.plans.cellNoAllowance'))).toHaveLength(2);
+  expect(screen.findHostByTestId('capacity.accountsLine')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.cell.studio')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.cell.research')).not.toBeNull();
+  // Nothing to meter draws nothing: no empty track (it reads as 0% left) and no room held for one.
+  expect(screen.findHostByTestId('capacity.pooled.track')).toBeNull();
+  expect(screen.findHostByTestId('capacity.cell.studio.meterRoom')).toBeNull();
+  // A screen reader on one cell still hears its state.
+  expect(screen.findHostByTestId('capacity.cell.studio')?.props.accessibilityLabel).toContain(t('usage.board.plans.cellNoAllowance'));
+});
+
+it('still says "no allowance reported" once when those readings are old (reload 308: cut to "no allowance report…" per cell at 390)', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const old = Date.now() - 3_600_000;
+  const quota = ['studio', 'research'].map((accountId) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: old, fetchedAtMs: old, staleAfterMs: 60_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [], planLabel: null, accountLabel: accountId },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }, bundledUsageModelPriceCatalog).results[0]!;
+  const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+    freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width: 326, height: 640 } }}>
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>);
+  expect(screen.getTextContent().split(t('usage.board.plans.cellNoAllowance'))).toHaveLength(2);
+  expect(screen.findHostByTestId('capacity.accountsLine')).not.toBeNull();
 });

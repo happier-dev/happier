@@ -1,44 +1,28 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { isRecord } from '../../common/records.js';
 import {
-  INJECTED_CONSOLE_TEXT_MAX_LENGTH,
   INJECTED_EVENT_ALLOWED_FIELDS,
-  INJECTED_OWNER_VALUE_MAX_LENGTH,
 } from './egress/classifier.js';
 import { isSafeTelemetryHeaderName } from './egress/headers.js';
 import { rejectUnsafeBrowserEgressKeys } from './egress/keyRejection.js';
 
-const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
-// Presentation-only previews retain the existing wire bounds. Expansion carries full values.
-export const BROWSER_DIAGNOSTICS_PREVIEW_MAX_PROPERTIES = 10;
-export const BROWSER_DIAGNOSTICS_PREVIEW_MAX_VALUE_LENGTH = 1024;
 
-export const BrowserDiagnosticFamilyV1Schema = lazyZodSchema(() => z.enum([
-  'console',
-  'pageError',
-  'network',
-  'elements',
-  'resources',
-  'storage',
-  'pageInfo',
-  'performance',
-  'screenshot',
-  'proxyTunnel',
-]));
-export type BrowserDiagnosticFamilyV1 = z.infer<typeof BrowserDiagnosticFamilyV1Schema>;
-
-export const BrowserDiagnosticFidelityV1Schema = lazyZodSchema(() => z.enum([
-  'cdp',
-  'previewProxy',
-  'injectedPage',
-  'nativeCallback',
-  'streamFrame',
-  'unavailable',
-]));
-export type BrowserDiagnosticFidelityV1 = z.infer<typeof BrowserDiagnosticFidelityV1Schema>;
+import {
+  BrowserDiagnosticFamilyV1Schema,
+  BrowserDiagnosticFidelityV1Schema,
+  type BrowserDiagnosticFamilyV1,
+  type BrowserDiagnosticFidelityV1,
+} from './kinds.js';
+export {
+  BrowserDiagnosticFamilyV1Schema,
+  BrowserDiagnosticFidelityV1Schema,
+  type BrowserDiagnosticFamilyV1,
+  type BrowserDiagnosticFidelityV1,
+} from './kinds.js';
 
 export const BrowserDiagnosticRedactionLevelV1Schema = lazyZodSchema(() => z.enum([
   'none',
@@ -58,8 +42,8 @@ export type BrowserDiagnosticRedactionV1 = z.infer<typeof BrowserDiagnosticRedac
 
 export const BrowserDiagnosticCollectorV1Schema = lazyZodSchema(() => z.strictObject({
     collectorId: IdSchema,
-    nonce: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
-    version: z.string().check(z.trim(), z.minLength(1), z.maxLength(64)),
+    nonce: z.string().check(z.trim(), z.minLength(1)),
+    version: z.string().check(z.trim(), z.minLength(1)),
   }));
 export type BrowserDiagnosticCollectorV1 = z.infer<typeof BrowserDiagnosticCollectorV1Schema>;
 
@@ -106,6 +90,7 @@ export const BrowserDiagnosticEventKindV1Schema = lazyZodSchema(() => z.enum([
   'screenshot.metadata',
   'proxyTunnel.snapshot',
   'diagnostics.unavailable',
+  'diagnostics.available',
   'eval.requested',
   'eval.completed',
   'eval.failed',
@@ -219,10 +204,10 @@ function refineInjectedStorageKeyInventory(
         return;
       }
       rejectUnknownInjectedDiagnosticKeys(entry, new Set(['key', 'value', 'valueTruncated']), context);
-      if (typeof entry.key !== 'string' || entry.key.length > 256) {
+      if (typeof entry.key !== 'string') {
         addInjectedDiagnosticDataIssue(context, ['entries', index, 'key']);
       }
-      if (typeof entry.value !== 'string' || entry.value.length > INJECTED_OWNER_VALUE_MAX_LENGTH) {
+      if (typeof entry.value !== 'string') {
         addInjectedDiagnosticDataIssue(context, ['entries', index, 'value']);
       }
       if ('valueTruncated' in entry && typeof entry.valueTruncated !== 'boolean') {
@@ -246,7 +231,7 @@ function refineInjectedHeaderBag(
       addInjectedDiagnosticDataIssue(context, [...path, name]);
       continue;
     }
-    if (typeof headerValue !== 'string' || headerValue.length > INJECTED_OWNER_VALUE_MAX_LENGTH) {
+    if (typeof headerValue !== 'string') {
       addInjectedDiagnosticDataIssue(context, [...path, name]);
     }
   }
@@ -269,7 +254,7 @@ function refineInjectedNetworkResponse(
     }
   }
   for (const key of ['requestBodyText', 'responseBodyText'] as const) {
-    if (key in data && (typeof data[key] !== 'string' || data[key].length > INJECTED_OWNER_VALUE_MAX_LENGTH)) {
+    if (key in data && typeof data[key] !== 'string') {
       addInjectedDiagnosticDataIssue(context, [key]);
     }
   }
@@ -334,14 +319,13 @@ function refineInjectedDiagnosticData(
 
   switch (event.kind) {
     case 'console.entry':
-      // Allowlisted metadata + the OWNER-ONLY length-capped `text` (DEV-2). `text` is accepted at
+      // Allowlisted metadata + the OWNER-ONLY `text` (DEV-2). `text` is accepted at
       // ingestion (the local-owner producer emits it) but is stripped for agent/remote by the egress
-      // classifier (`INJECTED_OWNER_ONLY_FIELDS`). Injected events are page-tamperable, so enforce the
-      // 4 KiB cap here (fail-closed: reject an over-cap rendering rather than truncate downstream).
+      // classifier (`INJECTED_OWNER_ONLY_FIELDS`).
       rejectUnknownInjectedDiagnosticKeys(event.data, allowed, context);
       if (
         'text' in event.data
-        && (typeof event.data.text !== 'string' || event.data.text.length > INJECTED_CONSOLE_TEXT_MAX_LENGTH)
+        && typeof event.data.text !== 'string'
       ) {
         addInjectedDiagnosticDataIssue(context, ['text']);
       }
@@ -415,6 +399,11 @@ export const BrowserDiagnosticEventV1Schema = lazyZodSchema(() => z.strictObject
   })));
 export type BrowserDiagnosticEventV1 = z.infer<typeof BrowserDiagnosticEventV1Schema>;
 
+/** Current collector state is separate from the retained diagnostic content history. */
+export function isBrowserDiagnosticLifecycleEvent(event: Pick<BrowserDiagnosticEventV1, 'kind'>): boolean {
+  return event.kind === 'diagnostics.available' || event.kind === 'diagnostics.unavailable' || event.kind === 'collector.degraded';
+}
+
 export const BrowserDiagnosticEventBatchV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     kind: z.literal('browser.diagnostics.events'),
@@ -422,7 +411,7 @@ export const BrowserDiagnosticEventBatchV1Schema = lazyZodSchema(() => z.strictO
     viewId: IdSchema,
     navigationGeneration: NonNegativeIntSchema,
     collector: BrowserDiagnosticCollectorV1Schema,
-    events: z.array(BrowserDiagnosticEventV1Schema).check(z.maxLength(200)),
+    events: z.array(BrowserDiagnosticEventV1Schema),
   }).check(z.superRefine((batch, context) => {
     batch.events.forEach((event, index) => {
       if (event.browserSessionId !== batch.browserSessionId) {
@@ -477,14 +466,58 @@ export const BrowserDiagnosticsSnapshotV1Schema = lazyZodSchema(() => z.strictOb
     machineId: IdSchema,
     generatedAt: NonNegativeIntSchema,
     refreshState: z.enum(['idle', 'refreshing', 'error']),
-    events: z.array(BrowserDiagnosticEventV1Schema).check(z.maxLength(5_000)),
+    events: z.array(BrowserDiagnosticEventV1Schema),
     diagnostics: z._default(z.array(z.record(z.string(), z.unknown())), []),
   }));
 export type BrowserDiagnosticsSnapshotV1 = z.infer<typeof BrowserDiagnosticsSnapshotV1Schema>;
 
+/** Person-selected details use a separate envelope; they are never diagnostic events or Actions. */
+export const BrowserDiagnosticsBodyV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('available'), text: z.string(), encoding: z.enum(['utf8', 'base64']) }),
+  z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['not_captured', 'not_finished', 'body_unavailable']) }),
+]));
+export const BrowserDiagnosticsCookieV1Schema = lazyZodSchema(() => z.strictObject({
+  name: z.optional(z.string()), value: z.optional(z.string()), domain: z.optional(z.string()),
+  path: z.optional(z.string()), secure: z.optional(z.boolean()), httpOnly: z.optional(z.boolean()),
+  sameSite: z.optional(z.string()), expires: z.optional(z.number()), cookieLine: z.optional(z.string()),
+  blockedReasons: z.array(z.string()), exemptionReason: z.optional(z.string()),
+}));
+export type BrowserDiagnosticsCookieV1 = z.infer<typeof BrowserDiagnosticsCookieV1Schema>;
+export const BrowserDiagnosticsCookieExtraInfoV1Schema = lazyZodSchema(() => z.strictObject({
+  cookies: z.array(BrowserDiagnosticsCookieV1Schema), cookieHeader: z.optional(z.string()),
+  setCookieHeaders: z.optional(z.array(z.string())),
+}));
+export type BrowserDiagnosticsCookieExtraInfoV1 = z.infer<typeof BrowserDiagnosticsCookieExtraInfoV1Schema>;
+export const BrowserDiagnosticsRequestDetailV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('available'), requestId: IdSchema,
+    requestBody: BrowserDiagnosticsBodyV1Schema, responseBody: BrowserDiagnosticsBodyV1Schema,
+    // Independent CDP ExtraInfo stream order, matching the correlated request's hop flags.
+    requestExtraInfo: z.array(BrowserDiagnosticsCookieExtraInfoV1Schema),
+    responseExtraInfo: z.array(BrowserDiagnosticsCookieExtraInfoV1Schema),
+  }),
+  z.strictObject({ status: z.literal('unavailable'), reason: z.enum([
+    'permission_denied', 'request_evicted', 'page_unavailable', 'unsupported_engine',
+  ]) }),
+]));
+export type BrowserDiagnosticsRequestDetailV1 = z.infer<typeof BrowserDiagnosticsRequestDetailV1Schema>;
+
 export const DaemonBrowserDiagnosticsSnapshotRequestV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: IdSchema,
-  }));
+    view: z.optional(z.strictObject({
+      browserSessionId: IdSchema,
+      viewId: IdSchema,
+      navigationGeneration: NonNegativeIntSchema,
+    })),
+    sinceRevision: z.optional(NonNegativeIntSchema),
+    requestId: z.optional(IdSchema),
+  }).check(z.superRefine((request, context) => {
+    if (request.sinceRevision !== undefined && !request.view) context.addIssue({
+      code: 'custom', path: ['view'], message: 'A diagnostics watch requires a view.',
+    });
+    if (request.requestId !== undefined && (!request.view || request.sinceRevision !== undefined)) context.addIssue({
+      code: 'custom', path: ['requestId'], message: 'Selected-request details require a view and cannot watch revisions.',
+    });
+  })));
 export type DaemonBrowserDiagnosticsSnapshotRequestV1 = z.infer<
   typeof DaemonBrowserDiagnosticsSnapshotRequestV1Schema
 >;
@@ -492,6 +525,8 @@ export type DaemonBrowserDiagnosticsSnapshotRequestV1 = z.infer<
 export const DaemonBrowserDiagnosticsSnapshotResponseV1Schema = lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     snapshot: BrowserDiagnosticsSnapshotV1Schema,
+    revision: z.optional(NonNegativeIntSchema),
+    requestDetail: z.optional(BrowserDiagnosticsRequestDetailV1Schema),
   }));
 export type DaemonBrowserDiagnosticsSnapshotResponseV1 = z.infer<
   typeof DaemonBrowserDiagnosticsSnapshotResponseV1Schema
@@ -499,7 +534,7 @@ export type DaemonBrowserDiagnosticsSnapshotResponseV1 = z.infer<
 
 export const BrowserDiagnosticsRemoteObjectPreviewPropertyV1Schema = lazyZodSchema(() => z.strictObject({
     name: z.string(),
-    valuePreview: z.string().check(z.maxLength(BROWSER_DIAGNOSTICS_PREVIEW_MAX_VALUE_LENGTH)),
+    valuePreview: z.string(),
     truncated: z._default(z.optional(z.boolean()), false),
   }));
 export type BrowserDiagnosticsRemoteObjectPreviewPropertyV1 = z.infer<
@@ -512,7 +547,7 @@ export const BrowserDiagnosticsRemoteObjectV1Schema = lazyZodSchema(() => z.stri
     objectId: z.optional(IdSchema),
     className: z.optional(z.string().check(z.trim(), z.minLength(1))),
     description: z.optional(z.string()),
-    preview: z._default(z.optional(z.array(BrowserDiagnosticsRemoteObjectPreviewPropertyV1Schema).check(z.maxLength(BROWSER_DIAGNOSTICS_PREVIEW_MAX_PROPERTIES))), []),
+    preview: z._default(z.optional(z.array(BrowserDiagnosticsRemoteObjectPreviewPropertyV1Schema)), []),
     previewTruncated: z.optional(z.boolean()),
   }).check(z.superRefine((value, context) => {
     if ((value.type === 'object' || value.type === 'function') && !value.objectId) {
@@ -539,8 +574,8 @@ export const BrowserDiagnosticsEvalRequestV1Schema = lazyZodSchema(() => z.stric
     viewId: IdSchema,
     navigationGeneration: NonNegativeIntSchema,
     tier: BrowserDiagnosticsEvalTierV1Schema,
-    expression: z.string().check(z.trim(), z.minLength(1), z.maxLength(4096)),
-    timeoutMs: z._default(z.optional(z.number().check(z.int(), z.positive(), z.maximum(10_000))), 2000),
+    expression: z.string().check(z.trim(), z.minLength(1)),
+    action: z.optional(z.literal('cancel')),
     objectGroupId: IdSchema,
     diagnosticsInteractionEnabled: z.literal(true),
   }));
@@ -551,7 +586,7 @@ export const BrowserDiagnosticsEvalResultV1Schema = lazyZodSchema(() => z.strict
     evalRequestId: IdSchema,
     viewId: IdSchema,
     navigationGeneration: NonNegativeIntSchema,
-    status: z.enum(['completed', 'failed', 'timedOut', 'blocked', 'collectorDegraded']),
+    status: z.enum(['completed', 'failed', 'timedOut', 'blocked', 'collectorDegraded', 'cancelled']),
     tier: BrowserDiagnosticsEvalTierV1Schema,
     audited: z.literal(true),
     result: z.optional(BrowserDiagnosticsRemoteObjectV1Schema),
@@ -858,6 +893,8 @@ export const BrowserDiagnosticsElementPickerRequestV1Schema = lazyZodSchema(() =
     navigationGeneration: NonNegativeIntSchema,
     tier: BrowserDiagnosticsEvalTierV1Schema,
     action: BrowserDiagnosticsElementPickerActionV1Schema,
+    /** Finite hit-test in CSS viewport coordinates; omission starts the interactive picker. */
+    point: z.optional(z.strictObject({ x: z.number(), y: z.number() })),
     diagnosticsInteractionEnabled: z.literal(true),
   }));
 export type BrowserDiagnosticsElementPickerRequestV1 = z.infer<
@@ -865,7 +902,7 @@ export type BrowserDiagnosticsElementPickerRequestV1 = z.infer<
 >;
 
 export const BrowserDiagnosticsElementSourceLocationV1Schema = lazyZodSchema(() => z.strictObject({
-    file: z.string().check(z.trim(), z.minLength(1), z.maxLength(1024)),
+    file: z.string().check(z.trim(), z.minLength(1)),
     line: z.optional(z.number().check(z.int(), z.positive())),
     column: z.optional(z.number().check(z.int(), z.positive())),
   }));
@@ -882,15 +919,15 @@ export const BrowserDiagnosticsElementPickerResultV1Schema = lazyZodSchema(() =>
     status: z.enum(['selected', 'cancelled', 'blocked', 'failed', 'collectorDegraded']),
     audited: z.literal(true),
     backendNodeRef: z.optional(IdSchema),
-    selectorPath: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(2048))),
+    selectorPath: z.optional(z.string().check(z.trim(), z.minLength(1))),
     rect: z.optional(BrowserDiagnosticsElementPickerRectV1Schema),
-    accessibleName: z.optional(z.string().check(z.maxLength(512))),
+    accessibleName: z.optional(z.string()),
     /**
      * UB-7. The component that rendered the picked node and the source file it came from, read
      * from the framework metadata the page already exposes (React fiber). Absent whenever the page
      * is not a dev-build React tree — a picked element is still fully usable without them.
      */
-    componentName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
+    componentName: z.optional(z.string().check(z.trim(), z.minLength(1))),
     sourceLocation: z.optional(BrowserDiagnosticsElementSourceLocationV1Schema),
     errorCode: z.optional(BrowserDiagnosticUnavailableReasonV1Schema),
   }));

@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { useDestinationFocus as useIsFocused } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { AppState, type AppStateStatus } from 'react-native';
+import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { type AppStateStatus } from 'react-native';
 
 import {
     agentInputDraftOwnerKey,
+    areAgentInputLocalUiStatesEqual,
     clearAgentInputLocalUiState,
     flushAgentInputLocalUiState,
     isAgentInputLocalUiStateTextBasisApplicable,
@@ -33,6 +34,7 @@ import {
 
 import { useAgentInputComposerDraftGarbageCollection } from './useAgentInputComposerDraftGarbageCollection';
 import { useWebLifecycleFlush } from './useWebLifecycleFlush';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 export type AgentInputTextSelection = Readonly<{ start: number; end: number }>;
 
@@ -205,6 +207,26 @@ function isScopedComposerPersistenceStateCurrent(
 }
 
 /**
+ * The scoped state to publish: the current one while a re-read carries the same values. A focus gain re-reads
+ * the store, and each read builds new objects; publishing them would re-run the whole composer controller on
+ * every Session switch-back although nothing changed.
+ */
+function keepScopedComposerPersistenceState(
+    current: ScopedComposerPersistenceState,
+    next: ScopedComposerPersistenceState,
+): ScopedComposerPersistenceState {
+    return areOwnersEqual(current.owner, next.owner)
+        && areNullableScopesEqual(current.scope, next.scope)
+        && current.text === next.text
+        && current.textLength === next.textLength
+        && current.fontScale === next.fontScale
+        && current.expanded === next.expanded
+        && areAgentInputLocalUiStatesEqual(current.inputState, next.inputState)
+        ? current
+        : next;
+}
+
+/**
  * Identifies a restore GENERATION: it changes only when the composer adopts a
  * different owner/scope, when the persisted basis becomes applicable to the
  * live text (the draft finishing its async load on session open), or after an
@@ -236,7 +258,8 @@ export function useSessionAgentInputComposerPersistence({
         accountLifetime === null || accountLifetime === undefined || accountLifetime.isCurrent()
     ), [accountLifetime]);
     useAgentInputComposerDraftGarbageCollection(scope);
-    const isFocused = useIsFocused();
+    // Focus only starts the store read below: a subscription, so a tab switch does not render the composer.
+    const focus = useDestinationFocusSignal();
     const owner = React.useMemo(() => createSessionDraftOwner(sessionId), [sessionId]);
     const subscribeToStructuredMentions = React.useCallback((listener: () => void) => {
         if (!scope || !scopeIsCurrent() || owner?.kind !== 'session') return () => undefined;
@@ -329,7 +352,8 @@ export function useSessionAgentInputComposerPersistence({
         nextOwner: AgentInputDraftOwner | null,
         nextContext: ScopedComposerPersistenceReadContext,
     ) => {
-        setScopedState(readScopedComposerPersistenceState(nextScope, nextOwner, nextContext));
+        const next = readScopedComposerPersistenceState(nextScope, nextOwner, nextContext);
+        setScopedState((current) => keepScopedComposerPersistenceState(current, next));
     }, []);
 
     const setScopedStateWithExpanded = React.useCallback((nextExpanded: boolean) => {
@@ -338,10 +362,10 @@ export function useSessionAgentInputComposerPersistence({
             const base = isScopedComposerPersistenceStateCurrent(current, scope, owner, liveContext)
                 ? current
                 : readScopedComposerPersistenceState(scope, owner, liveContext);
-            return {
+            return keepScopedComposerPersistenceState(current, {
                 ...base,
                 expanded: nextExpanded,
-            };
+            });
         });
     }, [owner, readLiveTextContext, scope]);
 
@@ -377,9 +401,14 @@ export function useSessionAgentInputComposerPersistence({
             return;
         }
 
-        if (!isFocused) return;
-        setScopedStateFromStore(scope, owner, readLiveTextContext());
-    }, [flushPendingUiState, isFocused, owner, readLiveTextContext, scope, setScopedStateFromStore]);
+        let focused = focus.get();
+        if (focused) setScopedStateFromStore(scope, owner, readLiveTextContext());
+        return focus.subscribe(() => {
+            const next = focus.get();
+            if (next && !focused) setScopedStateFromStore(scope, owner, readLiveTextContext());
+            focused = next;
+        });
+    }, [flushPendingUiState, focus, owner, readLiveTextContext, scope, setScopedStateFromStore]);
 
     React.useEffect(() => {
         const flushForBackground = () => {
@@ -392,10 +421,8 @@ export function useSessionAgentInputComposerPersistence({
             }
         };
 
-        const subscription = AppState.addEventListener('change', handleAppStateChange);
-        return () => {
-            subscription.remove();
-        };
+        const subscription = subscribeAppStateChange(handleAppStateChange);
+        return subscription;
     }, [flushPendingUiState, scope]);
 
     const flushForWebLifecycle = React.useCallback(() => {
@@ -479,11 +506,11 @@ export function useSessionAgentInputComposerPersistence({
                 const base = isScopedComposerPersistenceStateCurrent(current, scope, owner, liveContext)
                     ? current
                     : readScopedComposerPersistenceState(scope, owner, liveContext);
-                return {
+                return keepScopedComposerPersistenceState(current, {
                     ...base,
                     expanded: shouldKeepExpanded,
                     inputState: readInputState(scope, owner, liveContext),
-                };
+                });
             });
         }
     }, [flushPendingUiState, owner, readLiveTextContext, scope, scopeIsCurrent]);
@@ -509,11 +536,11 @@ export function useSessionAgentInputComposerPersistence({
             const base = isScopedComposerPersistenceStateCurrent(current, scope, owner, liveContext)
                 ? current
                 : readScopedComposerPersistenceState(scope, owner, liveContext);
-            return {
+            return keepScopedComposerPersistenceState(current, {
                 ...base,
                 expanded: state.expanded === true,
                 inputState: readInputState(scope, owner, liveContext),
-            };
+            });
         });
         setRestoreEpoch((epoch) => epoch + 1);
     }, [owner, readLiveTextContext, scope, scopeIsCurrent]);
@@ -529,18 +556,26 @@ export function useSessionAgentInputComposerPersistence({
         });
     }, [owner, scope, scopeIsCurrent]);
 
-    const initialScrollY = inputState?.scrollY;
-    const selectionStart = inputState?.selection?.start;
-    const selectionEnd = inputState?.selection?.end;
+    // The restore payload is applied when a composer mounts or `restoreToken` changes, never per
+    // value: its scroll/selection are read from this render's state when the input reads them, so
+    // the selection persisted while typing does not hand the memoized input chrome a new prop.
+    const restorePayloadRef = React.useRef(inputState);
+    restorePayloadRef.current = inputState;
     const inputPersistence = React.useMemo(() => ({
-        ...(typeof initialScrollY === 'number' ? { initialScrollY } : {}),
-        ...(selectionStart !== undefined && selectionEnd !== undefined
-            ? { initialSelection: { start: selectionStart, end: selectionEnd } }
-            : {}),
+        get initialScrollY() {
+            const scrollY = restorePayloadRef.current?.scrollY;
+            return typeof scrollY === 'number' ? scrollY : undefined;
+        },
+        get initialSelection() {
+            const selection = restorePayloadRef.current?.selection;
+            return selection?.start !== undefined && selection.end !== undefined
+                ? { start: selection.start, end: selection.end }
+                : undefined;
+        },
         restoreToken: buildRestoreToken(owner, scope, restoreEpoch, restoreBasisAdopted),
         onScrollYChange,
         onSelectionChangePersist,
-    }), [initialScrollY, selectionStart, selectionEnd, onScrollYChange, onSelectionChangePersist, owner, restoreBasisAdopted, restoreEpoch, scope]);
+    }), [onScrollYChange, onSelectionChangePersist, owner, restoreBasisAdopted, restoreEpoch, scope]);
 
     const structuredInputPersistence = React.useMemo<SessionComposerStructuredInputPersistence>(() => ({
         get mentions() {

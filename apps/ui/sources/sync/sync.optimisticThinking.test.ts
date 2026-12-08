@@ -13,9 +13,12 @@ import { IDBFactory } from 'fake-indexeddb';
 import type { ManagedEndpointSupervisor } from '@happier-dev/connection-supervisor';
 import { createSocketIoAckTimeoutError } from '@happier-dev/sync-client';
 import { PendingResetStartSetResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { SessionDisplayProjectionV1Schema, SessionMetadataTuplePatchV1Schema, openSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1, projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { SessionDisplayProjectionV1Schema, openSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1} from '@happier-dev/protocol/sessions';
+import { SessionMetadataTuplePatchV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceVisibleReplaceV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from '@happier-dev/protocol/sessions';
+import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import type { ResumeSessionOptions } from '@/sync/ops/sessions';
@@ -461,6 +464,8 @@ describe('sync.sendMessage optimistic thinking', () => {
         storage.setState(initialStorageState, true);
         projectManager.clear();
         kvStore.clear();
+        const profile = await upsertServerProfile({ serverUrl: 'https://pending-refresh.example.test', name: 'Pending refresh' });
+        await setActiveServerId(profile.id);
         const activeScope = {
             serverId: getActiveServerSnapshot().serverId,
             accountId: 'sync-test-account',
@@ -556,7 +561,7 @@ describe('sync.sendMessage optimistic thinking', () => {
 
         await sync.sendMessage(sessionId, 'hello', undefined, undefined, {
             localId: 'local-visible-id',
-            onLocalPendingProjectionCreated: ({ localId }) => {
+            onLocalPendingProjectionCreated: ({ localId }: Readonly<{ localId: string }>) => {
                 projectionEvents.push({
                     localId,
                     pendingIds: (storage.getState().sessionPending[sessionId]?.messages ?? []).map((message) => message.id),
@@ -619,6 +624,7 @@ describe('sync.sendMessage optimistic thinking', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(9));
         await encryption.initializeSessions(new Map([[sessionId, null]]));
 
+        const encryptRawRecord = vi.spyOn(encryption.getSessionEncryption(sessionId)!, 'encryptRawRecord');
         const sessionRpcSpy = vi.spyOn(apiSocket, 'sessionRPC').mockResolvedValue({ ok: true } as any);
         const emitWithAck = vi.fn(async () => ({
             ok: true,
@@ -655,6 +661,7 @@ describe('sync.sendMessage optimistic thinking', () => {
             { timeoutMs: 7_500 },
         );
         expect(emitWithAck).not.toHaveBeenCalled();
+        expect(encryptRawRecord).not.toHaveBeenCalled();
 
         const pending = storage.getState().sessionPending[sessionId]?.messages ?? [];
         expect(pending.map((message) => message.text)).toEqual(['steer this']);
@@ -957,6 +964,89 @@ describe('sync.sendMessage optimistic thinking', () => {
 
         sessionRpcSpy.mockRestore();
         requestSpy.mockRestore();
+    });
+
+    it.each(['plain', 'e2ee'] as const)('coalesces concurrent pending refreshes through the public Sync owner (%s)', async (encryptionMode) => {
+        const { sync } = await import('./sync');
+        const sessionId = `s_pending_refresh_concurrent_${encryptionMode}`;
+        storage.getState().applySessions([{
+            ...createSession({ sessionId }),
+            encryptionMode,
+            pendingVersion: 1,
+        }]);
+        let release!: () => void;
+        const responseGate = new Promise<void>((resolve) => { release = resolve; });
+        // HTTP boundary: keep the real owner resolution, snapshot reconciliation, and store.
+        const requestSpy = vi.spyOn(apiSocket, 'request').mockImplementation(async () => {
+            await responseGate;
+            return Response.json({ pending: [] });
+        });
+        sync.encryption = await Encryption.create(new Uint8Array(32).fill(9));
+        await sync.encryption.initializeSessions(new Map([[sessionId, null]]));
+        const refreshes = Array.from({ length: 10 }, () => sync.fetchPendingMessages(sessionId));
+        try {
+            await vi.waitFor(() => expect(requestSpy).toHaveBeenCalled());
+            await flushPendingOutboxRetryMicrotasks();
+            expect(requestSpy).toHaveBeenCalledTimes(1);
+
+            refreshes.push(sync.fetchPendingMessages(sessionId, undefined, { kind: 'execution_run', runId: 'run-a' }));
+            await vi.waitFor(() => expect(requestSpy).toHaveBeenCalledTimes(2));
+
+            storage.getState().applySessions([{
+                ...storage.getState().sessions[sessionId], pendingVersion: 2,
+            }]);
+            refreshes.push(sync.fetchPendingMessages(sessionId));
+            await vi.waitFor(() => expect(requestSpy).toHaveBeenCalledTimes(3));
+        } finally {
+            release();
+            await Promise.all(refreshes);
+        }
+        expect(storage.getState().sessionPending[sessionId]?.isLoaded).toBe(true);
+        await sync.fetchPendingMessages(sessionId);
+        expect(requestSpy).toHaveBeenCalledTimes(4);
+    });
+
+    it('shares scoped refreshes and withdraws their projection when the session changes server', async () => {
+        const sessionId = 's_pending_refresh_scoped';
+        const applied = await upsertServerProfile({ serverUrl: 'https://pending-applied.example.test', name: 'Applied' });
+        const scoped = await upsertServerProfile({ serverUrl: 'https://pending-scoped.example.test', name: 'Scoped' });
+        await setActiveServerId(applied.id);
+        const snapshot = getActiveServerSnapshot();
+        publishAppliedActiveServerSnapshot(snapshot);
+        storage.getState().activateProfileScope({ serverId: applied.id, accountId: 'sync-test-account' });
+        const { sync } = await import('./sync');
+        Reflect.set(sync, 'appliedServerTarget', snapshot);
+        Reflect.set(sync, 'serverID', 'sync-test-account');
+        storage.getState().applySessions([{
+            ...createSession({ sessionId }), serverId: scoped.id, encryptionMode: 'plain', pendingVersion: 1,
+        }]);
+        // Token-only plain Account: use the real scoped authority and transport resolution.
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: tokenForSub('scoped-refresh-account') });
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        runtimeFetchWithServerReachabilityMock.mockImplementation(async ({ url }: { url: string }) => {
+            if (url.endsWith('/v1/features')) return currentPendingInputFeaturesResponse();
+            await gate;
+            return Response.json({ pending: [] });
+        });
+        const pendingRequests = () => runtimeFetchWithServerReachabilityMock.mock.calls
+            .filter(([request]) => request.url.includes('/pending?'));
+        const refreshes = Array.from({ length: 10 }, () => sync.fetchPendingMessages(sessionId));
+        try {
+            await vi.waitFor(() => expect(pendingRequests().length).toBeGreaterThan(0));
+            await flushPendingOutboxRetryMicrotasks();
+            expect(pendingRequests()).toHaveLength(1);
+            storage.getState().applySessions([{
+                ...storage.getState().sessions[sessionId], serverId: applied.id,
+            }]);
+        } finally {
+            release();
+            await Promise.all(refreshes);
+        }
+        expect(storage.getState().sessionPending[sessionId]?.isLoaded).not.toBe(true);
+        vi.spyOn(apiSocket, 'request').mockResolvedValue(Response.json({ pending: [] }));
+        await sync.fetchPendingMessages(sessionId);
+        expect(storage.getState().sessionPending[sessionId]?.isLoaded).toBe(true);
     });
 
     it('reconciles a server-delivering row when its committed twin arrives without pending-changed', async () => {
@@ -2245,6 +2335,7 @@ describe('sync.sendMessage optimistic thinking', () => {
             expect.objectContaining({
                 sid: sessionId,
                 localId: expect.any(String),
+                usageTimingV1: { v: 1, minMs: null, maxMs: null },
             }),
             expect.anything(),
         );
@@ -2826,6 +2917,7 @@ describe('sync.sendMessage optimistic thinking', () => {
                 localId: 'p-retry',
                 sentFrom: 'retry',
                 messageRole: 'user',
+                usageTimingV1: { v: 1, minMs: null, maxMs: null },
             }),
             expect.anything(),
         );
@@ -3526,16 +3618,21 @@ installDisconnectedServerSocketBoundary((socket) => {
         return socket;
     });
     vi.spyOn(socket, 'timeout').mockReturnValue(socket);
-    vi.spyOn(socket, 'emit').mockImplementation((event: string, ...args: unknown[]) => {
+    vi.spyOn(socket, 'emit').mockImplementation((event, ...args: unknown[]) => {
         accountTransport.emitted(event, ...args);
         return socket;
     });
-    vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, payload: unknown) => {
+    vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload: unknown) => {
         if (event === SOCKET_RPC_EVENTS.CALL) return { ok: false, error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
         if (event === SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT) {
             const visible = SessionHumanPresenceVisibleReplaceV1Schema.parse(payload);
             return SessionHumanPresenceVisibleReplaceResultV1Schema.parse({ v: 1, ok: true,
                 admittedSessionIds: visible.sessionIds, ...('locations' in visible ? { admittedLocations: visible.locations } : {}) });
+        }
+        if (event === SESSION_CONSUMPTION_REPLACE_EVENT) {
+            const declaration = SessionConsumptionReplaceV1Schema.parse(payload);
+            return SessionConsumptionReplaceAckV1Schema.parse({ v: 1, ok: true,
+                liveSessionIds: declaration.liveSessionIds, durableSessionIds: declaration.durableSessionIds });
         }
         return accountTransport.ack(event, payload);
     });
@@ -3777,7 +3874,7 @@ describe('sync.sendMessage rejection and auth through the applied Account', () =
         expect(hasAuthoritativeSessionRouteData(committed, { hasSessionEncryption: false })).toBe(true);
     });
 
-    it('leaves a newer permission choice pending when an earlier prompt is admitted', async () => {
+    it('carries an Agent-staged permission on the next Send and preserves a newer picker choice', async () => {
         const sessionId = 's_account_permission_frozen';
         state.getState().applySessions([createSessionFixture({
             id: sessionId, serverId: restored!.home.id, active: true,
@@ -3786,6 +3883,10 @@ describe('sync.sendMessage rejection and auth through the applied Account', () =
         state.getState().applySettingsLocal({ sessionPermissionModeApplyTiming: 'next_prompt' });
         const { applyPermissionModeSelection } = await import('./domains/permissions/permissionModeApply');
         const { createDefaultActionExecutor } = await import('./ops/actions/defaultActionExecutor');
+        const { createUiClientActionReverseHandler } = await import('./ops/actions/clientActionReverseDispatch');
+        const { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { buildUiActionDispatchRequestV1 } = await import('@happier-dev/protocol/actions/clientDispatchV1');
         const { getSessionDraftSnapshot, readSessionNextPromptPermissionModeFromDraft,
             captureSessionDraftCurrentness, clearSessionDraftCurrentnessLocal } = await import('./ops/sessionDrafts/sessionDraftRepository');
         await (await import('./ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
@@ -3793,17 +3894,34 @@ describe('sync.sendMessage rejection and auth through the applied Account', () =
         if (!accountLifetime) throw new Error('Expected the restored Account lifetime');
         const scope = accountLifetime.scope;
         const address = { kind: 'session' as const, sessionId };
-        const choosePermission = (mode: 'yolo' | 'read-only') => applyPermissionModeSelection({
-            sessionId, serverId: scope.serverId, mode, applyTiming: 'next_prompt', draftScope: scope,
-            executeAction: createDefaultActionExecutor().execute,
+        const receive = createUiClientActionReverseHandler({ ...scope, isCurrent: accountLifetime.isCurrent });
+        const agent = createActionExecutor({
+            clientActionExecute: async request => (await receive(
+                buildUiActionDispatchRequestV1(request), { signal: new AbortController().signal },
+            )).execution,
         });
-        await choosePermission('yolo');
+        const outboundBeforeStage = accountTransport.ack.mock.calls.length;
+        await expect(agent.execute(SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, {
+            sessionId, permissionMode: 'read-only', applyTiming: 'next_prompt',
+        }, {
+            surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId,
+            actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+            callerPermissionMode: 'read-only',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+            sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn-1', via: 'action' },
+        })).resolves.toMatchObject({ ok: true });
+        expect(accountTransport.ack.mock.calls.slice(outboundBeforeStage).filter(([event]) => event === 'message')).toEqual([]);
+        expect(metadataBoundary.writes).toEqual([]);
+
         const admittedDraft = captureSessionDraftCurrentness({ scope, address });
         const admittedMode = readSessionNextPromptPermissionModeFromDraft(getSessionDraftSnapshot(scope, address)?.document);
-        expect(admittedMode).toBe('yolo');
+        expect(admittedMode).toBe('read-only');
         accountTransport.ack.mockImplementation(async (event: string) => {
             if (event === 'message') {
-                await choosePermission('read-only');
+                await applyPermissionModeSelection({
+                    sessionId, serverId: scope.serverId, mode: 'yolo', applyTiming: 'next_prompt',
+                    executeAction: createDefaultActionExecutor().execute,
+                });
                 return { ok: true, id: 'admitted-message', seq: 1, localId: 'frozen-permission', didWrite: true };
             }
             throw new Error(`Unexpected socket event: ${event}`);
@@ -3817,10 +3935,10 @@ describe('sync.sendMessage rejection and auth through the applied Account', () =
             fieldIds: ['extensions.happier.nextPromptPermissionModeV1'] });
 
         expect(accountTransport.ack).toHaveBeenCalledWith('message', expect.objectContaining({
-            message: { t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({ permissionMode: 'yolo' }) }) },
+            message: { t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({ permissionMode: 'read-only' }) }) },
         }));
         expect(metadataBoundary.writes).toEqual([]);
-        expect(readSessionNextPromptPermissionModeFromDraft(getSessionDraftSnapshot(scope, address)?.document)).toBe('read-only');
+        expect(readSessionNextPromptPermissionModeFromDraft(getSessionDraftSnapshot(scope, address)?.document)).toBe('yolo');
         expect(state.getState().sessions[sessionId].permissionMode).toBe('default');
         const { readSessionOwnerMetadataView } = await import('./domains/session/readSessionOwnerMetadataView');
         expect(readSessionOwnerMetadataView(state.getState().sessions[sessionId])?.permissionMode).toBe('default');

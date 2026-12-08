@@ -26,7 +26,6 @@ import {
     applySessionCompanionMutationWithNotice,
     applySessionPresentationIntent,
     buildSessionPresentationNoticeKeyPrefix,
-    showSessionBoardItemInCompanion,
     type SessionPresentationPorts,
 } from './sessionCompanionPresentationAdapter';
 
@@ -67,7 +66,7 @@ function ports(overrides: Partial<SessionPresentationPorts> = {}): SessionPresen
     const readableItem = overrides.board?.canReadItem ?? (() => true);
     return {
         companion: controllerStub(),
-        canAddCompanionItem: (item) => canAddSessionCompanionItem(item, null, readableItem),
+        canAddCompanionItem: (item) => canAddSessionCompanionItem(item, null, widgetId => readableItem(widgetId) === true),
         board: {
             availability: 'ready',
             open: () => ({ status: 'applied', undo: () => {} }),
@@ -88,18 +87,18 @@ function ports(overrides: Partial<SessionPresentationPorts> = {}): SessionPresen
 const intent = (value: CurrentSessionPresentationIntentV1) => value;
 
 describe('chat.item.show', () => {
-    it('runs a readable item in its Chat reply, announces it once, and refuses a target it cannot read', () => {
+    it('runs a readable item in its Chat reply and announces it once, independently of Board membership', () => {
         const showItemInChat = vi.fn(() => ({ status: 'applied' as const }));
         const publishNotice = vi.fn();
         expect(applySessionPresentationIntent(ports({ showItemInChat, publishNotice }), { kind: 'chat.item.show', widgetId: 'visual-1' }))
             .toEqual({ status: 'applied' });
-        expect(showItemInChat).toHaveBeenCalledWith('visual-1');
+        expect(showItemInChat).toHaveBeenCalledWith('visual-1', undefined);
         expect(publishNotice).toHaveBeenCalledTimes(1);
 
-        const unread = ports({ showItemInChat, board: { ...ports().board, canReadItem: () => false } });
+        const transcriptOnly = ports({ showItemInChat, board: { ...ports().board, canReadItem: () => false } });
         showItemInChat.mockClear();
-        expect(applySessionPresentationIntent(unread, { kind: 'chat.item.show', widgetId: 'visual-1' })).toEqual({ status: 'invalidTarget' });
-        expect(showItemInChat).not.toHaveBeenCalled();
+        expect(applySessionPresentationIntent(transcriptOnly, { kind: 'chat.item.show', widgetId: 'visual-1' })).toEqual({ status: 'applied' });
+        expect(showItemInChat).toHaveBeenCalledWith('visual-1', undefined);
     });
 
     it('is typed unavailable when no reply that draws the item is on screen', () => {
@@ -198,56 +197,6 @@ describe('applySessionPresentationIntent', () => {
         expect(applySessionPresentationIntent(owner, { kind: 'companion.item.remove', item: retained })).toEqual({ status: 'applied' });
         expect(companion.preference.items.some((ref) => ref.kind === 'instance')).toBe(false);
     });
-    it('reveals an exact Board item only after its Companion preference mutation applied', () => {
-        const order: string[] = [];
-        const applied = {
-            previous: HIDDEN_SESSION_COMPANION_PREFERENCE_V1,
-            applied: showSessionCompanion(HIDDEN_SESSION_COMPANION_PREFERENCE_V1, {
-                kind: 'widget',
-                widgetId: 'item-1',
-            }),
-        };
-        const companion = controllerStub({
-            show: vi.fn(() => {
-                order.push('mutate');
-                return applied;
-            }),
-        });
-        const revealAfterMutation = vi.fn(() => { order.push('reveal'); });
-
-        expect(showSessionBoardItemInCompanion({
-            companion,
-            publishNotice: vi.fn(),
-            noticeKeyPrefix: 'home-a:session-1',
-            itemId: 'item-1',
-            revealAfterMutation,
-        })).toBe(applied);
-        expect(order).toEqual(['mutate', 'reveal']);
-        expect(revealAfterMutation).toHaveBeenCalledWith(applied);
-    });
-
-    it('does not reveal a Board item when its Companion mutation is unavailable or unchanged', () => {
-        const revealAfterMutation = vi.fn();
-        const unavailable = controllerStub({ availability: 'realm_unavailable' });
-        const unchanged = controllerStub({ show: vi.fn(() => null) });
-
-        expect(showSessionBoardItemInCompanion({
-            companion: unavailable,
-            publishNotice: vi.fn(),
-            noticeKeyPrefix: 'home-a:session-1',
-            itemId: 'item-1',
-            revealAfterMutation,
-        })).toBeNull();
-        expect(showSessionBoardItemInCompanion({
-            companion: unchanged,
-            publishNotice: vi.fn(),
-            noticeKeyPrefix: 'home-a:session-1',
-            itemId: 'item-1',
-            revealAfterMutation,
-        })).toBeNull();
-        expect(revealAfterMutation).not.toHaveBeenCalled();
-    });
-
     it('gives mounted human controls the same applied-only notice and safe inverse seam', () => {
         const publishNotice = vi.fn();
         const applied = {
@@ -411,7 +360,8 @@ describe('applySessionPresentationIntent', () => {
 
         expect(result).toEqual({ status: 'applied' });
         expect(companion.preference.visible).toBe(true);
-        expect(companion.preference.items).toEqual([{ kind: 'builtin', id: 'session_summary' }]);
+        // The first Show seeds the status block and the row sections (crows B).
+        expect(companion.preference.items).toEqual(['session_summary', 'environment', 'running', 'usage', 'links'].map(id => ({ kind: 'builtin', id })));
     });
 
     it('reports a no-op rather than a fake success', () => {
@@ -587,6 +537,23 @@ describe('applySessionPresentationIntent', () => {
         )).toEqual({ status: 'unavailable' });
         expect(open).not.toHaveBeenCalled();
         expect(publishNotice).not.toHaveBeenCalled();
+    });
+
+    it('keeps an unreadable Board item unavailable when the mounted Board port is unavailable', () => {
+        const revealItem = vi.fn(() => ({ status: 'applied' as const }));
+
+        expect(applySessionPresentationIntent(
+            ports({
+                board: {
+                    ...ports().board,
+                    availability: 'unavailable',
+                    canReadItem: () => false,
+                    revealItem,
+                },
+            }),
+            intent({ kind: 'board.item.reveal', widgetId: 'missing' }),
+        )).toEqual({ status: 'unavailable' });
+        expect(revealItem).not.toHaveBeenCalled();
     });
 
     it('does not publish a notice for a refused or unchanged intent', () => {

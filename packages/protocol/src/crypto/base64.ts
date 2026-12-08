@@ -1,29 +1,40 @@
 import { fromByteArray, toByteArray } from 'base64-js';
 
+// Optional Node global; browser programs deliberately have no Node ambient types.
+declare const Buffer: {
+  from(buffer: ArrayBufferLike, byteOffset: number, length: number): { toString(encoding: 'base64'): string };
+  from(input: string, encoding: 'base64'): Uint8Array;
+} | undefined;
+
 export type Base64Variant = 'base64' | 'base64url';
 
-export function readCanonicalPaddedBase64DecodedLength(input: string): number | null {
+const INVALID_BASE64_CHARACTER = /[^A-Za-z0-9+/]/;
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Structural padded-base64 grammar; unused pad bits need not be zero. */
+export function readPaddedBase64DecodedLength(input: string): number | null {
   if (input.length % 4 !== 0) return null;
   const paddingLength = input.endsWith('==') ? 2 : input.endsWith('=') ? 1 : 0;
   const paddingStart = input.length - paddingLength;
-  // Validate in place: this hot ingress check must not copy the ciphertext or
-  // run the complete payload through the RegExp engine before decoding it.
-  let last = 0;
-  for (let index = 0; index < paddingStart; index += 1) {
-    const code = input.charCodeAt(index);
-    if (code >= 65 && code <= 90) last = code - 65;
-    else if (code >= 97 && code <= 122) last = code - 71;
-    else if (code >= 48 && code <= 57) last = code + 4;
-    else if (code === 43) last = 62;
-    else if (code === 47) last = 63;
-    else return null;
-  }
+  // One native alphabet scan avoids per-character JS work and ciphertext copies.
+  // The first non-alphabet character must be exactly the terminal padding start.
+  const invalidIndex = INVALID_BASE64_CHARACTER.exec(input)?.index ?? input.length;
+  if (invalidIndex !== paddingStart) return null;
+  return (input.length / 4) * 3 - paddingLength;
+}
+
+export function readCanonicalPaddedBase64DecodedLength(input: string): number | null {
+  const length = readPaddedBase64DecodedLength(input);
+  if (length === null) return null;
+  const paddingLength = input.endsWith('==') ? 2 : input.endsWith('=') ? 1 : 0;
+  const paddingStart = input.length - paddingLength;
   // Padded encodings have unused low bits in their last alphabet character.
   // Reject alternate spellings of the same bytes at the canonical boundary.
   if (paddingLength > 0) {
+    const last = BASE64_ALPHABET.indexOf(input[paddingStart - 1]);
     if (paddingStart === 0 || (last & (paddingLength === 2 ? 15 : 3)) !== 0) return null;
   }
-  return (input.length / 4) * 3 - paddingLength;
+  return length;
 }
 
 function normalizeBase64ForDecoding(input: string, variant: Base64Variant): string {
@@ -38,9 +49,8 @@ function normalizeBase64ForDecoding(input: string, variant: Base64Variant): stri
     normalized = normalized.replace(/-/g, '+').replace(/_/g, '/');
   }
 
-  // Keep only canonical base64 alphabet characters. This matches the permissive
-  // behavior of Node's Buffer base64 decoder, and prevents `base64-js` from
-  // throwing on incidental whitespace or accidental invalid characters.
+  // Preserve the existing permissive policy, including removing embedded '='
+  // before decoding. Native decoders differ on malformed raw input.
   normalized = normalized.replace(/[^A-Za-z0-9+/]/g, '');
 
   // base64 strings with length % 4 === 1 are not decodable; truncate the final
@@ -70,7 +80,16 @@ export function encodeBase64(bytes: Uint8Array, variant: Base64Variant = 'base64
   return base64;
 }
 
-export function decodeBase64(base64: string, variant: Base64Variant = 'base64'): Uint8Array {
+/** Every branch allocates fresh ArrayBuffer-backed bytes (never a SharedArrayBuffer view). */
+export function decodeBase64(base64: string, variant: Base64Variant = 'base64'): Uint8Array<ArrayBuffer> {
   const normalized = normalizeBase64ForDecoding(base64, variant);
-  return toByteArray(normalized);
+  const nativeBytes = Uint8Array as typeof Uint8Array & {
+    fromBase64?: (input: string) => Uint8Array<ArrayBuffer>;
+  };
+  if (typeof nativeBytes.fromBase64 === 'function') return nativeBytes.fromBase64(normalized);
+  // Copy out of Buffer's pool: callers receive plain, independently owned bytes,
+  // preserving Uint8Array.slice and avoiding exposure of unrelated backing bytes.
+  if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(normalized, 'base64'));
+  // base64-js types its result as a plain Uint8Array; it always allocates a fresh `new Uint8Array(length)`.
+  return toByteArray(normalized) as Uint8Array<ArrayBuffer>;
 }

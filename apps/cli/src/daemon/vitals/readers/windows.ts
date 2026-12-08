@@ -8,7 +8,7 @@ export function createWindowsMachineVitalsReader(options: NativeMachineVitalsRea
     const run = options.execFile ?? execFileWithDeadline;
     let lastGpuAt = -Infinity;
     let gpu: MachineVitalsSampleV1['gpu'];
-    return { read: async (input: Parameters<typeof core.read>[0]) => {
+    return { ...core, read: async (input: Parameters<typeof core.read>[0]) => {
         const result = await core.read(input);
         if (result.state !== 'reporting' || !input.overviewExtras) return result;
         if (input.monotonicMs < lastGpuAt || input.monotonicMs - lastGpuAt >= 15_000) {

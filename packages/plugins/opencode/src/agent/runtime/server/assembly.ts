@@ -5,8 +5,10 @@ import type {
   AgentSessionMcpService,
   AgentSessionRuntime,
   AgentSessionRuntimeContext,
+  AgentSessionModelsSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { AGENT_DEFINITION } from '../../definition.js';
 import type {
   ManagedServiceHandle,
   ManagedServiceSnapshot,
@@ -37,7 +39,7 @@ import { createOpenCodeServerTransport } from './transport.js';
 import { createOpenCodeServerRuntime } from './runtime.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
 import { createOpenCodeExecutionRunConversation } from './executionRunRuntime.js';
-import { projectOpenCodeSessionConfiguration } from './promptConfig.js';
+import { normalizeOpenCodePromptConfigUpdate, projectOpenCodeSessionConfiguration } from './promptConfig.js';
 import { buildOpenCodeAgentRuntimeDescriptorV1 } from '../../identity/runtimeDescriptor.js';
 import {
   OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV,
@@ -110,9 +112,10 @@ async function resolveOpenCodeServer(params: Readonly<{
   directory: string;
   endpoint: OpenCodeServerEndpoint;
   env?: Readonly<Record<string, string>>;
-  providerConfigPart?: OpenCodeConfigPart;
+  hasProviderBinding: boolean;
   configParts?: readonly OpenCodeConfigPart[];
   permissionMode?: string | null;
+  workspaceWrites?: NonNullable<AgentSessionOpenRequest['configuration']>['workspaceWrites'];
   signal?: AbortSignal;
   systemToolId: OpenCodeSystemToolId;
   requestedDialect: ReturnType<typeof resolveRequestedOpenCodeServerDialect>;
@@ -124,7 +127,7 @@ async function resolveOpenCodeServer(params: Readonly<{
     if (params.requestAuthRequested) {
       throw new Error('OpenCode request authentication requires a managed server');
     }
-    if (params.providerConfigPart !== undefined) {
+    if (params.hasProviderBinding) {
       throw new Error('OpenCode Provider binding requires a managed server');
     }
     if (
@@ -162,18 +165,17 @@ async function resolveOpenCodeServer(params: Readonly<{
     dialect: managedServerResolution.dialect,
     healthPath: managedServerResolution.healthPath,
     systemToolId: params.systemToolId,
+    workspaceWrites: params.workspaceWrites,
     ...(params.env ? { env: params.env } : {}),
     ...(params.permissionMode === undefined
       ? {}
       : { permissionMode: params.permissionMode }),
-    configParts: [
-      ...(params.providerConfigPart === undefined ? [] : [params.providerConfigPart]),
-      ...(params.configParts ?? []),
-    ],
+    configParts: params.configParts,
   });
   const managedService = await params.ctx.managedServices.supervise(
     spec,
-    { signal: params.signal ?? params.ctx.abort.signal },
+    { signal: params.signal ?? params.ctx.abort.signal,
+      ...(params.ctx.nativeLaunch ? { nativeLaunch: params.ctx.nativeLaunch } : {}) },
   );
   return await observeHealthyManagedService({
     ctx: params.ctx,
@@ -191,10 +193,12 @@ type OpenCodeServerRuntimeAssemblyCommon = Readonly<{
   env?: Readonly<Record<string, string>>;
   configParts?: readonly OpenCodeConfigPart[];
   permissionMode?: string | null;
+  finiteExecutionRun?: boolean;
   mcpServers?: unknown;
   signal?: AbortSignal;
   mcpService?: AgentSessionMcpService;
   models?: AgentSessionRuntimeContext['session']['services']['models'];
+  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
   modes?: AgentSessionRuntimeContext['session']['services']['modes'];
   inputFiles?: NonNullable<AgentSessionRuntimeContext['session']['services']['inputFiles']>;
   bindActiveSkillsReader?: OpenCodeActiveSkillsReaderRegistrar;
@@ -242,7 +246,7 @@ export async function createOpenCodeServerRuntimeAssembly(
   let managedServiceObservation: Disposable | null = null;
   let disposed = false;
   try {
-    const providerConfigPart = await readOpenCodeProviderConfigPart(params.request);
+    const providerConfigPart = readOpenCodeProviderConfigPart(params.request.providerBinding, params.env);
     const launchValues: Readonly<Record<string, unknown>> = {
       ...(params.ctx.config?.values ?? {}),
       ...(params.env ?? {}),
@@ -261,7 +265,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       directory: params.directory,
       endpoint: params.endpoint,
       env: params.env,
-      providerConfigPart,
+      hasProviderBinding: params.request.providerBinding !== undefined,
       configParts: [
         ...(params.configParts ?? []),
         ...(noTools ? [{ default_agent: noToolsAgentId,
@@ -269,6 +273,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       ],
       permissionMode: params.permissionMode,
       signal: params.signal,
+      workspaceWrites: configuration?.workspaceWrites,
       systemToolId,
       requestedDialect,
       requestAuthRequested,
@@ -305,11 +310,16 @@ export async function createOpenCodeServerRuntimeAssembly(
               : { probeError: dialectDetection.probe.error }),
           }),
     });
+    const diagnosticModel = normalizeOpenCodePromptConfigUpdate({ modelId: configuration?.model.value }).model;
     const client = createOpenCodeServerClient({
       transport,
       directory: params.directory,
       dialect: dialectDetection.dialect,
       signal: params.signal ?? params.ctx.abort.signal,
+      ...(diagnosticModel ? { inventoryDiagnostic: {
+        model: diagnosticModel,
+        report: (fields: Readonly<Record<string, unknown>>) => params.ctx.logger.debug('[OpenCodeServer] provider inventory shape', fields),
+      } } : {}),
     });
     const initialProjection = buildOpenCodeSessionMcpProjection(
       params.executionRunId ?? params.happierSessionId, configuredMcpServers,
@@ -347,7 +357,10 @@ export async function createOpenCodeServerRuntimeAssembly(
       client,
       env: params.env,
       permissionMode: params.permissionMode,
+      finiteExecutionRun: params.finiteExecutionRun,
       dialect: dialectDetection.dialect,
+      workspaceWrites: configuration?.workspaceWrites,
+      ...(typeof providerConfigPart?.model === 'string' ? { providerModelId: providerConfigPart.model } : {}),
       readManagedServiceSnapshot: () => server.readSnapshot(),
       mcpRegistration,
       mcpProjection,
@@ -388,18 +401,7 @@ export async function createOpenCodeServerRuntimeAssembly(
           request: params.request,
           disposeOperations: dispose,
           runtimeCapabilities: {
-            sessionCapabilities: {
-              sessionListing: 'supported',
-              sessionFork: {
-                conversation: 'supported',
-                fromMessage: 'unsupported',
-              },
-              sessionRollback: { conversation: 'unsupported' },
-              usageLimitRecovery: { checkNow: 'unsupported' },
-              compaction: {
-                manual: 'supported',
-              },
-            },
+            sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
             tools: { delivery: 'native_mcp', support: 'supported' },
           },
           prepareTerminalPresentation: async () => {
@@ -419,6 +421,8 @@ export async function createOpenCodeServerRuntimeAssembly(
             };
           },
           ...(params.models ? { models: params.models } : {}),
+          ...(params.catalogConfidence === undefined ? {} : { catalogConfidence: params.catalogConfidence }),
+          ...(typeof providerConfigPart?.model === 'string' ? { providerModelId: providerConfigPart.model } : {}),
           ...(params.modes ? { modes: params.modes } : {}),
           ...(params.inputFiles ? { inputFiles: params.inputFiles } : {}),
           ...(params.bindActiveSkillsReader

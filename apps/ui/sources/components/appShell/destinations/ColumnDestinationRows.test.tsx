@@ -9,6 +9,7 @@ import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/pane
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { PluginPageLaunchInputScope } from '@/components/plugins/pages/pluginPageNavigation';
@@ -17,9 +18,9 @@ import type { PluginPage } from '@/components/plugins/pages/pluginPages';
 import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { resolveSessionListDensityViewState } from '@/components/sessions/shell/resolveSessionListDensityViewState';
-import { NavigationSurfacePlacementsV1Schema, type NavigationSurfacePlacementsV1 } from '@/sync/domains/settings/mobileSurfacePinning';
+import { NavigationSurfacePlacementsV1Schema, type NavigationSurfacePlacementsV1 } from '@/sync/domains/settings/navigationPlacement';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
 
 const routeState = vi.hoisted(() => ({ push: vi.fn(), pathname: '/' }));
 const openUniversalSearch = vi.hoisted(() => vi.fn());
@@ -59,7 +60,14 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
-const runtime = installSessionPaneRuntimeTestHarness({ scopeId: 'app' });
+const settingsHttp = createAccountSettingsHttpBoundary({ serverUrl: 'https://session-pane.test', initialAccounts: [] });
+beforeEach(() => {
+    settingsHttp.replaceAccountSettings('account-a', { content: { t: 'plain', v: { sessionListDensity: 'narrow' } }, version: 0 });
+});
+const runtime = installSessionPaneRuntimeTestHarness({
+    scopeId: 'app',
+    request: async (url, init) => settingsHttp.handle(url, init) ?? null,
+});
 let projection: PluginUiProjectionModel;
 
 function placement(localId: string, container: 'appPage' | 'rightSidebarTab',
@@ -96,7 +104,7 @@ function setCatalog(input: Readonly<{
     projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
         surfacePlacementsById: Object.fromEntries(placements.map(entry => [entry.id, entry])) };
     storage.setState({
-        settings: { ...storage.getState().settings, sessionListDensity: 'narrow',
+        settings: { ...storage.getState().settings,
             featureToggles: { ...storage.getState().settings.featureToggles, 'sessions.direct': input.externalSessions ?? true } },
         localSettings: { ...storage.getState().localSettings,
             navigationSurfacePlacementsV1: NavigationSurfacePlacementsV1Schema.parse(input.navigationPlacements ?? {}) },
@@ -163,9 +171,13 @@ describe('ColumnDestinationRows', () => {
         // Destinations are not sessions: quiet navigation rows on the column's surface, never a sheet.
         expect(sessions.findByType(ItemGroup).props.surface).toBe('none');
 
-        // A column with nothing placed in it draws no rows at all.
+        // The plugins column lists its own built-in entry (Bots), never a page placed in another column.
         const plugins = await render(<ColumnDestinationRows column="plugins" />);
-        expect(rowIds(plugins)).toEqual([]);
+        expect(rowIds(plugins)).toEqual(['compact-app-destination:store.bots']);
+
+        // A column with nothing placed in it draws no rows at all.
+        const discussions = await render(<ColumnDestinationRows column="discussions" />);
+        expect(rowIds(discussions)).toEqual([]);
     });
 
     it.each([
@@ -185,6 +197,35 @@ describe('ColumnDestinationRows', () => {
         expect(style.minHeight).toBe(densityHeight);
     });
 
+    it('keeps one-line destinations compact when the Account Sessions Lines choice changes', async () => {
+        surfaceState.windowWidth = 1440;
+        const { act } = await import('react-test-renderer');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { ColumnDestinationRows } = await import('./ColumnDestinationRows');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: runtime.serverId, expectedAccountId: 'account-a' };
+        const screen = await render(<ColumnDestinationRows column="sessions" />);
+        try {
+            const height = () => StyleSheet.flatten(rowFor(screen, 'compact-app-destination:plugin:acme.notes:notes')?.props.style)?.height;
+            const compactHeight = height();
+            expect(compactHeight).toBe(resolveSessionListDensityViewState('narrow', { isTablet: false, platform: 'web', windowWidth: 1440 }).rowHeight);
+            await act(async () => {
+                expect(await executor.execute('settings.set', {
+                    anchor: 'appearance.collectionDisplay', value: { kind: 'sessionWork', rowLayout: { preset: 'detailed' } },
+                }, context)).toMatchObject({ ok: true });
+            });
+            expect(storage.getState().settings.collectionDisplayPreferencesV1.sessionWork?.rowLayout?.preset).toBe('detailed');
+            expect(await executor.execute('settings.get', {
+                anchor: 'appearance.collectionDisplay',
+            }, context)).toMatchObject({ ok: true, result: { value: { sessionWork: {
+                rowLayout: { preset: 'detailed' },
+            } } } });
+            expect(height()).toBe(compactHeight);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps the desktop-web row on the session-list density grid', async () => {
         surfaceState.platformOS = 'web';
         surfaceState.isTablet = false;
@@ -196,14 +237,38 @@ describe('ColumnDestinationRows', () => {
         }).rowHeight;
         // A precise pointer only owes the WCAG pointer floor, which the density grid already clears;
         // the touch floor must not lift the desktop row.
-        const pointerFloor = resolveMinimumInteractiveTargetSize('web');
+        const pointerFloor = HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
         expect(densityHeight).toBeGreaterThanOrEqual(pointerFloor);
-        expect(densityHeight).toBeLessThan(resolveMinimumInteractiveTargetSize('ios'));
+        expect(densityHeight).toBeLessThan(resolveHappierMinimumInteractiveTargetSize('ios'));
 
         const style = await renderActionRowStyle();
 
         expect(style.height).toBe(densityHeight);
         expect(style.minHeight).toBe(densityHeight);
+    });
+
+    it('grows with the text scale exactly like the session rows beneath it', async () => {
+        surfaceState.platformOS = 'web';
+        surfaceState.windowWidth = 1440;
+        storage.setState({ localSettings: { ...storage.getState().localSettings, uiFontScale: 2 } });
+        try {
+            const scaledHeight = resolveSessionListDensityViewState('narrow', {
+                isTablet: false,
+                platform: 'web',
+                windowWidth: 1440,
+                uiFontScale: 2,
+            }).rowHeight;
+            expect(scaledHeight).toBeGreaterThan(resolveSessionListDensityViewState('narrow', {
+                isTablet: false, platform: 'web', windowWidth: 1440,
+            }).rowHeight);
+
+            const style = await renderActionRowStyle();
+
+            expect(style.height).toBe(scaledHeight);
+            expect(style.minHeight).toBe(scaledHeight);
+        } finally {
+            storage.setState({ localSettings: { ...storage.getState().localSettings, uiFontScale: 1 } });
+        }
     });
 
     it('shows a localized unavailable reason instead of a silent disabled row', async () => {

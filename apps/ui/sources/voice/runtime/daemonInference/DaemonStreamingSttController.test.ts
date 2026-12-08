@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import {
@@ -12,7 +13,17 @@ import {
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { installSessionOpsNetworkBoundary, type SessionOpsRpcRequest } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import type { SttStartParams } from '@/voice/input/sttController';
+import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
+
+// The new call-lifetime keeper crosses the actual native PCM owner too;
+// only Expo's installed native SDK is substituted.
+const nativeAudio = createNativeVoicePcmCaptureHarness();
+vi.mock('expo-modules-core', async original => {
+  const actual = await original<typeof import('expo-modules-core')>();
+  return { ...actual, requireOptionalNativeModule: (name: string) => name === 'HappierAudioStreamNative'
+    ? nativeAudio.nativeModule : actual.requireOptionalNativeModule(name) };
+});
 
 // Install the physical transport before importing its runtime consumers.
 const network = await installSessionOpsNetworkBoundary();
@@ -25,6 +36,16 @@ const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/a
 const { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
 const { createDaemonStreamingSttController } = await import('./DaemonStreamingSttController');
 const { createWebDaemonSpeechPcmCapture } = await import('./WebDaemonSpeechPcmCapture.web');
+const { createDaemonSpeechPcmCapture: createNativeDaemonSpeechPcmCapture } = await import('./DaemonSpeechPcmCapture.native');
+const { createNativeMicSession } = await import('../mic/NativeMicSession');
+const { getSharedVoicePcmCapture, getSharedVoiceAudioSessionCoordinator } = await import('@happier-dev/audio-stream-native');
+const { log } = await import('@/log');
+const { createLocalVoiceCaptureOwner } = await import('../input/LocalVoiceCaptureOwner');
+const { voiceConversationRuntimeMachine } = await import('../machine/VoiceConversationRuntimeMachine');
+const { confirmVoiceCaptureStarted, surfaceRecoverableVoiceCaptureError } = await import('../machine/voiceConversationRuntimeHelpers');
+const { deriveLocalVoiceSessionSnapshot } = await import('../machine/deriveLocalVoiceSessionSnapshot');
+const { useVoiceConversationRuntimeStore } = await import('../machine/voiceConversationRuntimeStore');
+const { resolveVoiceSurfaceState } = await import('@/components/voice/surface/resolveVoiceSurfaceState');
 const { createTurnEndpointController } = await import('@/voice/runtime/input/TurnEndpointController');
 const { daemonSpeechStreamDiagnostics } = await import('./daemonSpeechStreamDiagnostics');
 const { voiceSettingsParse, readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
@@ -132,7 +153,7 @@ beforeEach(async () => {
     handleRequest: async (path, init) => createPlainMachineReadHttpResponseFixture(path, init),
   });
   const machine = createMachineFixture({ id: 'streaming-machine', activeAt: Date.now() });
-  storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [account.home.id]: [machine] } });
+  storage.getState().applyMachines([machine], true, { sourceServerId: account.home.id });
   const voice = voiceSettingsParse({ providerId: 'local_conversation',
     executionMachine: { mode: 'fixed', machineId: machine.id } });
   const configuredVoice = writeLocalConversationVoiceSettings(voice, {
@@ -162,9 +183,61 @@ afterEach(async () => {
   resetServerFeaturesClientForTests();
   vi.useRealTimers();
 });
-afterAll(() => network.dispose());
+afterAll(async () => {
+  await network.dispose();
+  await getSharedVoiceAudioSessionCoordinator()?.dispose();
+  await nativeAudio.coordinator.dispose();
+});
 
 describe('createDaemonStreamingSttController with actual capture and daemon client', () => {
+  it('reports a call-signal-only physical stop failure and keeps strict discard retryable', async () => {
+    const call = new AbortController();
+    const attempt = new AbortController();
+    const mic = createNativeMicSession({ ensurePermission: async () => {} });
+    const runtime = createDaemonStreamingSttController({
+      getSettings: () => storage.getState().settings,
+      createPcmCapture: createNativeDaemonSpeechPcmCapture,
+    });
+    activeController = runtime;
+    const params = startParams({ micSession: mic, signal: attempt.signal, callSignal: call.signal,
+      capturePurpose: 'conversation' });
+    const capture = getSharedVoicePcmCapture();
+    if (!capture) throw new Error('Installed native PCM boundary missing');
+    const stop = nativeAudio.nativeModule.stop;
+    const originalStop = stop.getMockImplementation();
+    if (!originalStop) throw new Error('Native PCM stop boundary missing');
+    let allowStop = false;
+    const stopEntered = createDeferred<void>();
+    try {
+      await runtime.start(params);
+      expect(capture.getSnapshot().subscriberCount).toBe(1);
+      log.clear();
+      stop.mockImplementation(async args => {
+        stopEntered.resolve();
+        if (!allowStop) throw new Error('private native stop failure');
+        await originalStop(args);
+      });
+      call.abort();
+      await stopEntered.promise;
+      expect(attempt.signal.aborted).toBe(false);
+      await vi.waitFor(() => expect(log.getLogs().some(entry => entry.includes('[voiceRuntimeFailure]')
+        && entry.includes('"providerId":"daemon_streaming_stt"')
+        && entry.includes('"outcome":"provider_error"'))).toBe(true));
+      expect(log.getLogs().join('\n')).not.toContain('private native stop failure');
+      expect(runtime.hasUnretiredInput()).toBe(true);
+      await expect(runtime.discardInput()).rejects.toThrow('private native stop failure');
+      allowStop = true;
+      await runtime.discardInput();
+      expect(runtime.hasUnretiredInput()).toBe(false);
+      expect(capture.getSnapshot()).toMatchObject({ streamId: null, subscriberCount: 0 });
+    } finally {
+      allowStop = true;
+      await runtime.discardInput();
+      await mic.teardown();
+      stop.mockImplementation(originalStop);
+    }
+  });
+
   it('publishes mute immediately and fences a pending unmute when the buffered capture ends', async () => {
     const runtime = controller();
     const params = startParams();
@@ -509,21 +582,45 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
       ? DaemonVoiceInferenceSttStreamStartResponseSchema.parse({ ok: false, errorCode: 'runtime_unavailable', error: 'daemon_voice_inference_runtime_unavailable', retryable: false })
       : respond(request));
     const runtime = controller();
-    const params = startParams();
+    const sink = createSink();
+    const params = startParams({ sink });
     await runtime.start(params);
-    expect(params.sink.onError).toHaveBeenCalledWith({
+    expect(params.sink.onError).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'provider_error', phase: 'runtime', presentation: 'notice',
       reason: 'daemon_streaming_stt_runtime_unavailable', recoverable: true,
       recoveryAction: 'retry', retryPolicy: 'user_action',
-    });
+    }));
     expect(daemonSpeechStreamDiagnostics.snapshot().lastStartFailure).toMatchObject({ code: 'runtime_unavailable' });
     expect(browser.micSession.getStream()).toBeNull();
     expect(context.createMediaStreamSource).not.toHaveBeenCalled();
     expect(requests('chunk')).toHaveLength(0);
+    const { classifyVoiceMachineError } = await import('@/voice/runtime/machine/voiceMachineError');
+    const { resolveVoiceAttemptControl } = await import('@/components/voice/attempt/resolveVoiceAttemptControl');
+    const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+    const { resolveVoicePresenceCaption } = await import('@/components/voice/presence/resolveVoicePresenceCaption');
+    const { t } = await import('@/text');
+    const failure = classifyVoiceMachineError(sink.onError.mock.calls[0]?.[0]);
+    const control = resolveVoiceAttemptControl({
+      surfaceState: 'error', tone: 'error', status: 'disconnected',
+      sessionId: params.sessionId, canStop: false, muted: false, capturing: false,
+      startAdmitted: true, hasRecovery: true, canDismissFailedAttempt: true,
+    });
+    const presentation = projectVoiceAttemptPresentation({
+      control, attemptId: 'french-start', ended: false,
+      errorCode: failure.kind, errorMessage: failure.reason, recoveryAction: failure.recoveryAction,
+      recoveryContext: { connectRecoveryTarget: { kind: 'unavailable' }, runtimeRecoveryTarget: null,
+        attemptSessionId: params.sessionId, startSessionId: params.sessionId, globalStartAuthorized: false },
+      serviceTitle: 'Local conversation', agentTitle: null, agentMachineLabel: null,
+    });
+    expect(presentation.failureMessage).toBe(t('settingsVoice.local.daemonInference.states.runtimeUnavailable'));
+    expect(resolveVoicePresenceCaption({
+      ...control, captionLabel: presentation.failureMessage ?? '',
+    })).toBe(presentation.failureMessage);
   });
 
-  it('retains the sender-start cause privately while publishing a safe machine failure', async () => {
-    const boundaryFailure = new Error('private transport detail');
+  it.each([429, 503])('retains the sender-start cause with status %s while publishing a safe machine failure', async status => {
+    const failureCause = projectActionFailureCauseV1(Object.assign(new TypeError('private transport detail'), { status }), 'voice.stt');
+    const boundaryFailure = Object.assign(new Error('private transport detail'), { failureCause });
     rpc.mockImplementation(async request => {
       if (request.method === methods.start) throw boundaryFailure;
       return respond(request);
@@ -531,7 +628,7 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     const params = startParams();
     await controller().start(params);
     const failure: unknown = vi.mocked(params.sink.onError).mock.calls[0]?.[0];
-    expect(failure).toMatchObject({ reason: 'daemon_streaming_stt_start_failed' });
+    expect(failure).toMatchObject({ reason: 'daemon_streaming_stt_start_failed', failureCause });
     expect(failure).toHaveProperty('cause');
     expect(Object.getOwnPropertyDescriptor(failure, 'cause')?.enumerable).toBe(false);
     expect(JSON.stringify(failure)).not.toContain('private transport detail');
@@ -551,7 +648,8 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
       const params = startParams();
       await controller().start(params);
       expect(params.sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'daemon_streaming_stt_internal_error' }));
-      const safe = { code: 'internal_error', message: 'redacted_start_failure', step: 'sender_start', errorClass: 'Error' };
+      const safe = { code: 'internal_error', message: 'redacted_start_failure', step: 'sender_start', errorClass: 'Error',
+        failureCause: { phase: 'voice.runtime', errorClass: 'Error', errorCode: 'internal_error', httpStatus: null } };
       expect(daemonSpeechStreamDiagnostics.snapshot().lastStartFailure).toEqual(safe);
       expect(warn).toHaveBeenCalledWith('[daemonVoiceInference] streaming STT start failed ' + JSON.stringify(safe));
       expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
@@ -570,6 +668,7 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
       expect(params.sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'daemon_streaming_stt_internal_error' }));
       expect(daemonSpeechStreamDiagnostics.snapshot().lastStartFailure).toEqual({
         code: 'internal_error', message: 'daemon_voice_inference_invalid_response', step: 'sender_start', errorClass: 'Error',
+        failureCause: projectActionFailureCauseV1(Object.assign(new Error(), { code: 'internal_error' }), 'voice.runtime', { allowUnknownErrorCode: false }),
       });
       expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
       expect(requests('start')).toHaveLength(1);
@@ -585,11 +684,12 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     await runtime.start(params);
     emitPcm();
     await params.events.error;
-    expect(params.sink.onError).toHaveBeenCalledWith({
+    expect(params.sink.onError).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'provider_error', phase: 'runtime', presentation: 'notice',
       reason: 'daemon_streaming_stt_pcm_chunk_failed', recoverable: true,
       recoveryAction: 'retry', retryPolicy: 'user_action',
-    });
+      failureCause: expect.objectContaining({ errorCode: 'request_timeout' }),
+    }));
     const failure: unknown = vi.mocked(params.sink.onError).mock.calls[0]?.[0];
     expect(failure).toHaveProperty('cause');
     expect(Object.getOwnPropertyDescriptor(failure, 'cause')?.enumerable).toBe(false);
@@ -599,6 +699,141 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     expect(requests('cancel')).toHaveLength(1);
     expect(requests('finish')).toHaveLength(0);
     expect(context.processor.onaudioprocess).toBeNull();
+  });
+
+  it.each(['reconnect', 'end', 'mute', 'stop'] as const)('shows capture recovery and handles %s on the same call', async (next) => {
+    const { createDaemonSpeechStreamSender } = await import('./DaemonSpeechStreamSender');
+    const { DaemonSpeechRelayDisconnectedError } = await import('./DaemonSpeechRelayDisconnectedError');
+    const disconnected = createDeferred<void>();
+    const waiting = createDeferred<void>();
+    const connected = createDeferred<void>();
+    const replacement = createDeferred<void>();
+    const admitReplacement = createDeferred<void>();
+    const firstChunk = createDeferred<void>();
+    const releaseCleanup = createDeferred<void>();
+    const call = new AbortController();
+    const sessionId = 'active-control-session';
+    const project = () => deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+    const surface = () => resolveVoiceSurfaceState(project());
+    const notices: string[] = [];
+    const unsubscribe = useVoiceConversationRuntimeStore.subscribe(() => {
+      const { errorMessage } = project();
+      if (errorMessage) notices.push(errorMessage);
+    });
+    let starts = 0;
+    const owner = createLocalVoiceCaptureOwner({
+      getSettings: () => storage.getState().settings,
+      onCaptureStarted: confirmVoiceCaptureStarted,
+      onCaptureError: surfaceRecoverableVoiceCaptureError,
+    }, {
+      createLiveMicSession: () => browser.micSession,
+      createDaemonStreamingSttController: deps => {
+        const runtime = createDaemonStreamingSttController({
+          ...deps,
+          createPcmCapture: createWebDaemonSpeechPcmCapture,
+          createClient: () => ({
+            createStreamingSttSender: async () => createDaemonSpeechStreamSender({
+              requestId: 'capture-request-' + (starts + 1),
+              transport: {
+                start: async (request) => {
+                  const streamId = 'stream-' + ++starts;
+                  if (starts === 2) {
+                    replacement.resolve();
+                    await admitReplacement.promise;
+                  }
+                  return { ok: true, requestId: request.requestId, streamId, generation: 1,
+                    ackSeq: -1, format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT };
+                },
+                chunk: async ({ streamId, generation, seq }) => {
+                  if (streamId === 'stream-1' && seq === 0) firstChunk.resolve();
+                  if (streamId === 'stream-1' && seq === 1) {
+                    await disconnected.promise;
+                    throw new DaemonSpeechRelayDisconnectedError(signal => {
+                      waiting.resolve();
+                      return new Promise<boolean>(resolve => {
+                        signal.addEventListener('abort', () => resolve(false), { once: true });
+                        void connected.promise.then(() => resolve(!signal.aborted));
+                      });
+                    });
+                  }
+                  return { ok: true, streamId, generation, ackSeq: seq,
+                    events: [{ type: 'partial', seq, text: streamId, confidence: null, isEndpoint: false }] };
+                },
+                finish: async ({ streamId, generation, finalSeq }) =>
+                  DaemonVoiceInferenceSttStreamFinishResponseSchema.parse({
+                    ok: true, streamId, generation, ackSeq: finalSeq, finalText: '', events: [],
+                  }),
+                cancel: async ({ streamId, generation }) => {
+                  if (next === 'reconnect' && streamId === 'stream-1') await releaseCleanup.promise;
+                  return { ok: true, streamId, generation };
+                },
+              },
+            }),
+          }),
+        });
+        activeController = runtime;
+        return runtime;
+      },
+    });
+    try {
+      voiceConversationRuntimeMachine.transitionToConnected({ controlSessionId: sessionId });
+      await owner.startCapture({ sessionId, callSignal: call.signal, provider: 'local_neural',
+        localNeuralExecution: 'daemon', capturePurpose: 'conversation', handsFree: true });
+      expect(surface()).toBe('listening');
+      const originalTrack = browser.micTrack;
+      emitPcm();
+      await firstChunk.promise;
+      emitPcm();
+      disconnected.resolve();
+      await waiting.promise;
+      await vi.waitFor(() => expect(context.processor.onaudioprocess).toBeNull());
+      expect(surface()).toBe('reconnecting');
+      expect(notices).toEqual([]);
+      expect(starts).toBe(1);
+
+      if (next !== 'reconnect') {
+        if (next === 'end') {
+          voiceConversationRuntimeMachine.transitionToEnding({ controlSessionId: sessionId });
+          await owner.stopSession(sessionId);
+          voiceConversationRuntimeMachine.transitionToDisconnected({ controlSessionId: sessionId });
+          expect(surface()).toBe('idle');
+        } else if (next === 'mute') {
+          await owner.setMuted({ sessionId, muted: true });
+          expect(browser.micSession.isMuted()).toBe(true);
+        } else {
+          await owner.stopCapture({ sessionId, provider: 'local_neural' });
+        }
+        expect(surface()).not.toBe('reconnecting');
+        expect(context.processor.onaudioprocess).toBeNull();
+        expect(originalTrack.readyState).toBe('ended');
+        connected.resolve();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(starts).toBe(1);
+        expect(notices).toEqual([]);
+        return;
+      }
+
+      connected.resolve();
+      await replacement.promise;
+      expect(surface()).toBe('reconnecting');
+      expect(notices).toEqual([]);
+      admitReplacement.resolve();
+      await vi.waitFor(() => expect(surface()).toBe('listening'));
+      expect(context.processor.onaudioprocess).toBeTypeOf('function');
+      expect(originalTrack.readyState).toBe('ended');
+      expect(browser.micTrack.readyState).toBe('live');
+      expect(project().errorPresentation).toBe('notice');
+      expect(project().errorRecoveryAction).toBe('none');
+      expect(notices).toEqual(['voice_capture_recovered']);
+    } finally {
+      unsubscribe();
+      call.abort();
+      connected.resolve();
+      admitReplacement.resolve();
+      releaseCleanup.resolve();
+      await owner.stopSession(sessionId);
+      voiceConversationRuntimeMachine.reset();
+    }
   });
 
   it('does not start a late daemon sender or PCM capture after cancellation, and permits retry', async () => {

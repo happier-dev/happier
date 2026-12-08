@@ -1,0 +1,32 @@
+{
+  "basis": "Cut 91 small enrolled Machine, signed-in application with Home boot out of scope. Use the exact Machine batch body observed on the subsequent exact Link arm. The selected candidate payload uses the larger of the two Browse arms.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "current-machine",
+      "consumer": "External Sessions Browse selected Machine",
+      "reason": "security",
+      "why": "Read the exact owned Machine once when missing before addressing its daemon.",
+      "http": [
+        {
+          "endpoint": "POST /v1/machines/read-batch",
+          "count": 1,
+          "bytes": 3051
+        }
+      ]
+    },
+    {
+      "id": "selected-provider-candidates",
+      "consumer": "External Sessions Browse selected Agent list",
+      "reason": "feature",
+      "why": "Read one page of Claude candidates for this one Machine; the visible fixture is in the first page. For Devin, the same provider read opens a private copy of the vendor database and available WAL in a read transaction. This preserves the X6 vendor-file boundary and adds local filesystem work only.",
+      "rpc": [
+        {
+          "endpoint": "RPC daemon.externalSessions.candidates.list",
+          "count": 1,
+          "bytes": 749
+        }
+      ]
+    }
+  ]
+}

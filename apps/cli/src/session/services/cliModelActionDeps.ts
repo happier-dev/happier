@@ -26,7 +26,8 @@ export function createCliSessionModelActionDeps(
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
       const { setSessionModel } = await import("@/session/services/setSessionModel");
-      const mutate = () => setSessionModel({ credentials: params.credentials!, idOrPrefix: sessionId, serverId: projectHomeId, unarm: true,
+      const mutate = async () => setSessionModel({ credentials: params.credentials!, idOrPrefix: sessionId, serverId: projectHomeId, unarm: true,
+        serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
         ...(externalRequest ? { resolveAuthorizationHeaders } : {}),
         ...(externalRequest && params.externalActionMachineInstallationId && params.externalActionMachineRequestPrivateKey ? {
           externalAction: { context, effectActionId: 'session.model.unarm', installationId: params.externalActionMachineInstallationId,
@@ -38,13 +39,13 @@ export function createCliSessionModelActionDeps(
       const { sessionId: _sessionId, ...transition } = result;
       return SessionModelTransitionResultV1Schema.parse(transition);
     },
-    sessionModelSet: async ({ context, callerInputConstraints, sessionId, modelId, providerConnectionId, teamCredentialModel, teamVisibilityGrantConsent, captureBefore, expected, applyTiming }) => {
+    sessionModelSet: async ({ context, callerInputConstraints, sessionId, modelId, providerConnectionId, modelSelection, teamCredentialModel, teamVisibilityGrantConsent, captureBefore, expected, applyTiming }) => {
       const credentials = params.credentials;
       if (!credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
       const normalizedModelId = readNonBlankOpaqueIdentifier(modelId);
-      if (!normalizedModelId && teamCredentialModel === undefined) {
+      if (!normalizedModelId && modelSelection === undefined && teamCredentialModel === undefined) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
       const externalRequest = Boolean(context?.externalActionCredential || context?.externalActionExecutionAuthorization);
@@ -55,8 +56,9 @@ export function createCliSessionModelActionDeps(
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
       const { setSessionModel } = await import("@/session/services/setSessionModel");
-      const mutate = () => setSessionModel({
+      const mutate = async () => setSessionModel({
         credentials,
+        serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
         idOrPrefix: sessionId,
         serverId: projectHomeId,
         ...(applyTiming ? { applyTiming } : {}),
@@ -64,6 +66,7 @@ export function createCliSessionModelActionDeps(
         ...(expected ? { expected } : {}),
         ...(normalizedModelId ? { modelId: normalizedModelId } : {}),
         ...(providerConnectionId !== undefined ? { providerConnectionId } : {}),
+        ...(modelSelection !== undefined ? { modelSelection } : {}),
         ...(teamCredentialModel !== undefined ? { teamCredentialModel } : {}),
         ...(teamVisibilityGrantConsent !== undefined ? { teamVisibilityGrantConsent } : {}),
         ...(callerInputConstraints ? { callerInputConstraints } : {}),
@@ -79,17 +82,13 @@ export function createCliSessionModelActionDeps(
         return {
           ok: false,
           errorCode,
-          error: errorCode,
+          error: errorCode === 'restart_required'
+            ? 'This model change requires a runner restart. Create a new Session with happier session create using the requested model and Provider.'
+            : errorCode,
           ...('candidates' in res && res.candidates ? { candidates: res.candidates } : {}),
           ...('status' in res
             ? {
-                details: {
-                  status: res.status,
-                  activeSelection: 'activeSelection' in res ? res.activeSelection : undefined,
-                  requestedSelection: 'requestedSelection' in res ? res.requestedSelection : undefined,
-                  requestedTeamSelection: 'requestedTeamSelection' in res ? res.requestedTeamSelection : undefined,
-                  ...('reason' in res && res.reason ? { reason: res.reason } : {}),
-                },
+                details: res,
               }
             : {}),
         };

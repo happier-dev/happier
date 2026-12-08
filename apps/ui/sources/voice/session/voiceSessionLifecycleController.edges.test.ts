@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import {
     getStorage, loadLocalVoiceEngineWithCompatState, localVoiceHomeId, machineRpcWithServerScope,
     localVoiceSpeechOutputBoundary, registerLocalVoiceEngineHarnessHooks,
+    disconnectLocalVoiceSocketsForTest,
     setPlatformOs, warmLocalVoiceEngineHarnessGraph, waitForLocalVoiceBoundaryEvent,
 } from '@/voice/local/localVoiceEngine.testHarness';
 import { createReactNativeAppStateEmitter } from '@/dev/testkit/mocks/reactNative';
@@ -78,10 +79,10 @@ async function createOpenAiAttempt(
     } };
 }
 
-async function installSameIdHomeTargets(environment: Awaited<ReturnType<typeof createOpenAiAttempt>>['environment']) {
+async function installSameIdHomeTargets(environment: Awaited<ReturnType<typeof createOpenAiAttempt>>['environment'], sessionId = 'same-session') {
     const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
     const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
     const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -91,20 +92,24 @@ async function installSameIdHomeTargets(environment: Awaited<ReturnType<typeof c
     const credentialsB = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'lifecycle-account-b' })).toString('base64url')}.signature` };
     const writeB = await TokenStorage.setCredentialsForServerUrlWithRollback(homeB.serverUrl, { serverId: homeB.id }, credentialsB);
     if (!writeB) throw new Error('Expected saved Home credential write');
-    const targets = [homeA, homeB].map(home => ({ serverId: home.id, sessionId: 'same-session' }));
-    const sessions = [homeA, homeB].map(home => createSessionMetadataHttpBoundary(() => ({
-        'same-session': createSessionFixture({ id: 'same-session', serverId: home.id, encryptionMode: 'plain',
-            metadata: { path: '/repo', host: 'lifecycle-test', flavor: 'claude' } }),
-    })));
+    const targets = [homeA, homeB].map(home => ({ serverId: home.id, sessionId }));
+    const sessions = [homeA, homeB].map(() => {
+        const boundary = createSessionMetadataHttpBoundary(() => ({}));
+        boundary.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({
+            id: sessionId, metadata: { path: '/repo', host: 'lifecycle-test', flavor: 'claude' },
+        }));
+        return boundary;
+    });
     const reads: Array<{ serverUrl: string; path: string; authorization: string | null }> = [];
     setRuntimeFetch(createSessionReadBatchFetchBoundary(async (input, init) => {
         const url = new URL(String(input));
+        if (url.origin === 'https://api.openai.com') return environment.providerFetch(input, init);
         const index = [homeA, homeB].findIndex(home => new URL(home.serverUrl).origin === url.origin);
         if (index === -1) throw new Error('Unexpected lifecycle Home HTTP origin');
         reads.push({ serverUrl: index === 0 ? homeA.serverUrl : homeB.serverUrl, path: url.pathname,
             authorization: new Headers(init?.headers).get('authorization') });
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({});
-        if (url.pathname === '/v2/sessions/same-session') return sessions[index]!.handle(input, init)!;
+        if (url.pathname === `/v2/sessions/${encodeURIComponent(sessionId)}`) return sessions[index]!.handle(input, init)!;
         // B owns an independent empty plain prompt/settings catalog; never
         // borrow the active A Account's authoring inputs for B preparation.
         if (index === 1) {
@@ -173,7 +178,7 @@ describe('voice session lifecycle edge contracts', () => {
         let remoteStopEntered = false;
         const remoteStopStarted = createDeferred<void>();
         machineRpcWithServerScope.mockImplementation(async request => {
-            if (request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM) {
+            if (request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM) {
                 return DaemonVoiceInferenceModelsWarmResponseSchema.parse({ ok: true, models: [] });
             }
             if (request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START) {
@@ -313,7 +318,7 @@ describe('voice session lifecycle edge contracts', () => {
                 ok: false, errorCode: 'model_not_installed', error: 'Daemon model is not installed',
             }),
         ); });
-        machineRpcWithServerScope.mockImplementation(request => request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM
+        machineRpcWithServerScope.mockImplementation(request => request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM
             ? warm : incumbent(request));
         const voice = storage.getState().settings.voice;
         const config = readLocalConversationVoiceSettings(voice);
@@ -346,9 +351,9 @@ describe('voice session lifecycle edge contracts', () => {
             await controller.toggle(target);
             expect(controller.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
             expect(notes).toHaveLength(1);
-            await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM}`);
+            await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`);
             expect(machineRpcWithServerScope.mock.calls.some(([request]) =>
-                request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM)).toBe(true);
+                request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM)).toBe(true);
             const coordinator = localVoiceSpeechOutputBoundary.getAudioSessionCoordinator();
             if (!coordinator) throw new Error('Expected actual native audio session coordinator');
             expect(coordinator.getSnapshot().leaseCount).toBeGreaterThan(0);
@@ -456,7 +461,9 @@ describe('voice session lifecycle edge contracts', () => {
                 await dismissal;
                 expect(controller.getSnapshot()).toMatchObject({ ...failure, sessionId: target.sessionId });
                 await controller.retry('voice-session');
-                expect(start).toHaveBeenLastCalledWith({ sessionId: target.sessionId, requestedTargetSessionAddress: target });
+                expect(start).toHaveBeenLastCalledWith(expect.objectContaining({
+                    sessionId: target.sessionId, requestedTargetSessionAddress: target,
+                }));
                 expect(controller.getSnapshot().status).toBe('connected');
                 return;
             }
@@ -509,6 +516,8 @@ describe('voice session lifecycle edge contracts', () => {
             expect(controller.getSnapshot()).toEqual(live);
             expect(localVoiceSpeechOutputBoundary.fileRecording.stop).not.toHaveBeenCalled();
             appState.emit('background');
+            expect(isServerReachabilityNetworkAllowed()).toBe(true);
+            disconnectLocalVoiceSocketsForTest();
             expect(isServerReachabilityNetworkAllowed()).toBe(true);
             if (status === 'connecting') {
                 rejectRecording?.(new Error('Native recording unavailable'));
@@ -655,6 +664,8 @@ describe('voice session lifecycle edge contracts', () => {
             expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(1);
             appState.emit('background');
             expect(isServerReachabilityNetworkAllowed()).toBe(true);
+            disconnectLocalVoiceSocketsForTest();
+            expect(isServerReachabilityNetworkAllowed()).toBe(true);
             await controller.stop(target.sessionId);
             expect(controller.getSnapshot().canStop).toBe(false);
             expect(localVoiceSpeechOutputBoundary.fileRecording.stop).toHaveBeenCalledTimes(1);
@@ -684,6 +695,8 @@ describe('voice session lifecycle edge contracts', () => {
             expect(getVoiceAdapterRegistry().get('local_direct')?.getSnapshot().status).toBe('disconnected');
             appState.emit('background');
             expect(isServerReachabilityNetworkAllowed()).toBe(true);
+            disconnectLocalVoiceSocketsForTest();
+            expect(isServerReachabilityNetworkAllowed()).toBe(true);
             controller.setConfiguredProviderId('local_direct');
             expect(controller.getSnapshot().status).toBe('disconnected');
             expect(isServerReachabilityNetworkAllowed()).toBe(true);
@@ -701,30 +714,62 @@ describe('voice session lifecycle edge contracts', () => {
         }
     }, 120_000);
 
-    it('publishes a retryable provider-unavailable snapshot before admitting microphone capture', async () => {
+    it.each([false, true])('Start consumes Machine readiness before reporting a missing plugin adapter (Machine reachable: %s)', async (reachable) => {
+        const { storage } = await configureLocalProvider('local_conversation');
+        const settings = storage.getState().settings;
+        storage.__setState({ settings: { ...settings, voice: { ...settings.voice,
+            executionMachine: { mode: 'fixed', machineId: 'machine-1' },
+        } } });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected active Voice Account');
+        if (!reachable) recordMachineRequestFailed({ ...lifetime.scope, machineId: 'machine-1' });
+        const providerId = 'happier.voice.xai/realtime-grok';
+        const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+        const { resolveVoiceRoleReadiness } = await import('@/voice/registry/readiness');
+        const { resolveVoiceExecutionMachineSelectionFromState, projectVoiceExecutionMachineReadiness } = await import('@/voice/settings/executionMachine');
+        const { resolveVoiceSurfaceRecovery } = await import('@/components/voice/surface/resolveVoiceSurfaceRecovery');
+        const { resolveVoiceMachineErrorTranslationKey } = await import('@/voice/runtime/machine/voiceMachineErrorCopy');
+        const selection = resolveVoiceExecutionMachineSelectionFromState(storage.getState());
+        expect(selection.kind).toBe(reachable ? 'resolved' : 'selected_unreachable');
+        const readiness = resolveVoiceRoleReadiness({ registry: createDefaultVoiceProviderRegistry(),
+            providerId, role: 'realtime_conversation', platform: 'web', modeId: 'byo',
+            facts: { settings: 'ready', credential: 'ready',
+                executionMachine: projectVoiceExecutionMachineReadiness(selection.kind, 'machineId' in selection ? selection.machineId : null) } });
         const captureAdmission = createVoiceCaptureAdmissionController();
         const published = vi.fn();
         const controller = createVoiceSessionLifecycleController({
             captureAdmission,
         });
-        controller.setConfiguredProviderId(OPENAI_PROVIDER_ID);
+        controller.setConfiguredProviderId(providerId);
         const unsubscribe = controller.subscribe(published);
 
         try {
             await controller.toggle(sessionAddress('session-1'));
 
             expect(controller.getSnapshot()).toEqual({
-                adapterId: OPENAI_PROVIDER_ID,
+                adapterId: providerId,
                 sessionId: 'session-1',
                 status: 'error',
                 mode: 'idle',
                 canStop: false,
-                errorCode: 'service_temporarily_unavailable',
-                errorMessage: 'voice_provider_adapter_not_registered',
-                errorRecoveryAction: 'retry',
+                errorCode: reachable ? 'service_temporarily_unavailable' : 'execution_machine_unavailable',
+                errorMessage: reachable ? 'voice_provider_adapter_not_registered' : readiness.code,
+                errorRecoveryAction: reachable ? 'retry' : readiness.recoveryAction,
                 errorPresentation: 'error',
                 recoveryTarget: null,
             });
+            if (!reachable) {
+                const snapshot = controller.getSnapshot();
+                expect(snapshot.errorMessage).toBe('execution_machine_incompatible');
+                expect(resolveVoiceMachineErrorTranslationKey('execution_machine_unavailable', snapshot.errorMessage)).toBe(readiness.reasonKey);
+                expect(resolveVoiceSurfaceRecovery(snapshot.errorRecoveryAction)).toMatchObject({
+                    kind: 'select_execution_machine',
+                    labelKey: 'common.retry',
+                    alternate: { labelKey: 'voice.readiness.actions.select_execution_machine' },
+                });
+            }
             expect(published).toHaveBeenCalledTimes(1);
 
             // Repeated Start on the same unavailable selection retains the
@@ -735,6 +780,19 @@ describe('voice session lifecycle edge contracts', () => {
             const dictationAdmission = captureAdmission.acquire('dictation');
             expect(dictationAdmission).toMatchObject({ status: 'acquired' });
             if (dictationAdmission.status === 'acquired') dictationAdmission.lease.release();
+
+            if (!reachable) {
+                const rpc = machineRpcWithServerScope.getMockImplementation()!;
+                machineRpcWithServerScope.mockImplementation(async request => request.method === RPC_METHODS.CAPABILITIES_DETECT
+                    ? { protocolVersion: 1, results: {} } : rpc(request));
+                // A successful Machine request owns reachability recovery; retry consumes
+                // its successful request instead of repairing a known offline target.
+                const { machineCapabilitiesDetect } = await import('@/sync/ops/capabilities');
+                await machineCapabilitiesDetect('machine-1', { requests: [], bypassCache: true }, lifetime.scope);
+                await controller.retry('session-1');
+                expect(resolveVoiceExecutionMachineSelectionFromState(storage.getState()).kind).toBe('resolved');
+                expect(controller.getSnapshot()).toMatchObject({ errorMessage: 'voice_provider_adapter_not_registered' });
+            }
 
             // The refusal belongs only to the selected provider/session. A
             // later selection must not inherit that stale error.
@@ -754,7 +812,8 @@ describe('voice session lifecycle edge contracts', () => {
 
     it('retains the exact Home address when an unavailable same-id target is replaced before Retry', async () => {
         const attempt = await createOpenAiAttempt();
-        const homes = await installSameIdHomeTargets(attempt.environment);
+        // Each scenario owns its server records; A and B still share this id.
+        const homes = await installSameIdHomeTargets(attempt.environment, 'replacement-session');
         let replacement: Awaited<ReturnType<typeof attempt.environment.createRuntime>> | null = null;
         try {
             await attempt.runtime.runtime.dispose();
@@ -765,14 +824,15 @@ describe('voice session lifecycle edge contracts', () => {
             expect(attempt.controller.getSnapshot().errorCode).toBe('service_temporarily_unavailable');
             expect(attempt.environment.providerFetch).not.toHaveBeenCalled();
             replacement = await attempt.environment.createRuntime(attempt.browser);
-            await expect(sync.ensureSessionVisibleForMessageRoute('same-session', {
+            const hydration = await sync.ensureSessionVisibleForMessageRoute(homes.targets[1]!.sessionId, {
                 serverId: homes.homeB.id, forceRefresh: true, hydrateMessages: false,
-            })).resolves.toMatchObject({ kind: 'available', serverId: homes.homeB.id });
-            await attempt.controller.retry('same-session');
+            });
+            expect(hydration, JSON.stringify(hydration)).toMatchObject({ kind: 'available', serverId: homes.homeB.id });
+            await attempt.controller.retry(homes.targets[1]!.sessionId);
             expect(attempt.controller.getSnapshot(), JSON.stringify(attempt.controller.getSnapshot())).toMatchObject({ status: 'connected', canStop: true });
             expect(attempt.controller.getAttemptTargetSessionAddress()).toEqual(homes.targets[1]);
             expect(homes.reads).toContainEqual(expect.objectContaining({
-                serverUrl: homes.homeB.serverUrl, path: '/v2/sessions/same-session',
+                serverUrl: homes.homeB.serverUrl, path: `/v2/sessions/${homes.targets[1]!.sessionId}`,
                 authorization: `Bearer ${homes.credentialsB.token}`,
             }));
         } finally {

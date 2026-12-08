@@ -6,8 +6,6 @@ export type { RealtimeVoiceProviderRuntime } from '../client.js';
 export type {
   VoiceConversationCapabilities,
   VoiceConversationProviderRole,
-  VoiceConversationToolCapabilities,
-  VoiceConversationToolEffectCalls,
 } from '../client.js';
 export type { RealtimeVoiceProviderSettingsOperations } from '../client.js';
 export type { VoiceClientAuthArtifact } from '../client.js';
@@ -23,6 +21,7 @@ export type { VoiceOutputFocusApplication } from '../client.js';
 export type { VoiceOutputFocusState } from '../client.js';
 export type { VoiceMicrophoneMode } from '../client.js';
 export type { VoiceOutputInterruptionResolution } from '../client.js';
+export type { VoiceOutputDrainResult, VoiceOutputPlayback, VoiceHostTextPlayback } from '../client.js';
 export type { VoiceProviderConversationService } from '../client.js';
 export type { VoiceProviderExecutionAuthority } from '../client.js';
 export type { VoiceRealtimeCanonicalEvent } from '../client.js';
@@ -49,7 +48,21 @@ export type { VoiceTranscriptLadderObservation } from '../client.js';
 export type { VoiceTurnControlAction } from '../client.js';
 export { buildVoiceClientToolAgentPrompt } from '../client.js';
 export { createVoiceTranscriptLadderMapper } from '../client.js';
+export { createOpenAiRealtimeWebSocketDriver } from './openAiRealtimeWebSocket.js';
+export type { OpenAiRealtimeWebSocketDriverInput } from './openAiRealtimeWebSocket.js';
+export {
+  createOpenAiRealtimeTurnMapper,
+  decodeOpenAiRealtimeResponseTools,
+  decodeOpenAiRealtimeToolCall,
+  encodeOpenAiRealtimeTruncate,
+  normalizeOpenAiRealtimeEventType,
+  readOpenAiRealtimeIdentity,
+} from './openAiRealtimeWire.js';
 export { describeActionForVoiceTool } from '../client.js';
 export { describeActionInputFieldForVoice } from '../client.js';
+export { describeVoiceToolJsonArguments } from '../client.js';
+export { decodeVoiceToolJsonArguments } from '../client.js';
 export { isVoiceSdkSafeActionSpec } from '../client.js';
 export { listVoiceSdkSafeToolActionSpecs } from '../client.js';
+export { normalizeVoiceFailureCode } from '../client.js';
+export { projectVoiceRealtimeToolResultOutput } from '../client.js';

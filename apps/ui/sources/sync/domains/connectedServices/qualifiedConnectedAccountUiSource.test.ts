@@ -9,12 +9,12 @@ import { serverFetch } from '@/sync/http/client';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
-import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountGroupRequestsV4';
 import type { ConnectedServiceConfigurationActionIdV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 
 import {
     createQualifiedConnectedAccountGroupsClient,
+    fromQualifiedGroup,
     MEMBER_PRIORITY_STEP,
     nextMemberPriority,
 } from './qualifiedConnectedAccountUiSource';
@@ -46,18 +46,17 @@ const host: ConnectedServiceConfigurationActionHostV1 = {
 };
 const executor = createActionExecutor(createActionExecutorBoundaryFixture({ connectedServiceAction: ({ actionId, input }) =>
     executeConnectedServiceConfigurationActionV1(host, actionId, input) }));
+const executedActions: ConnectedServiceConfigurationActionIdV1[] = [];
 const mutation = {
     async execute(actionId: ConnectedServiceConfigurationActionIdV1, input: unknown) {
+        executedActions.push(actionId);
         const result = await executor.execute(actionId, input, { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account' });
         if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
         return result.result;
     },
-    async readGroup(group: Parameters<typeof getQualifiedConnectedAccountGroupV4>[1]['group']) {
-        return (await getQualifiedConnectedAccountGroupV4(credentials, { group, request: serverFetch })).group;
-    },
 };
 const policy = {
-    v: 1 as const,
+    v: 2 as const,
     strategy: 'least_limited' as const,
     autoSwitch: false,
     switchOn: {
@@ -69,8 +68,6 @@ const policy = {
     cooldownMs: 30_000,
     honorProviderResetsAt: true,
     autoRestorePrimaryWhenReset: false,
-    maxSwitchesPerTurn: 1,
-    maxSwitchesPerSessionHour: 3,
     softSwitchRemainingPercent: 15,
     probeIfSnapshotOlderThanMs: 300_000,
     preTurnProbeMode: 'when_stale' as const,
@@ -117,39 +114,47 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
     });
     afterEach(resetRuntimeFetch);
 
-    it('exposes active-since only when it belongs to the listed active account', async () => {
-        network.responses.push({ groups: [{
-            ...qualifiedGroup,
-            state: { activeSince: { accountId: 'account-a', atMs: 123 } },
-        }] });
-        network.responses.push({ groups: [{
-            ...qualifiedGroup,
-            state: { activeSince: { accountId: 'old-account', atMs: 12 } },
-        }] });
-        network.responses.push({ groups: [qualifiedGroup] });
-        const client = createQualifiedConnectedAccountGroupsClient({
-            credentials,
-            service,
-            source: { protocol: 'v4' },
-        });
-        const matching = (await client.list())[0];
+    it('exposes active-since only when it belongs to the projected active account', () => {
+        const matching = fromQualifiedGroup({ ...qualifiedGroup,
+            state: { activeSince: { accountId: 'account-a', atMs: 123 } } }, service);
         expect(matching?.activeSince).toEqual({ accountId: 'account-a', atMs: 123 });
-        const stale = (await client.list())[0];
+        const stale = fromQualifiedGroup({ ...qualifiedGroup,
+            state: { activeSince: { accountId: 'old-account', atMs: 12 } } }, service);
         expect(stale?.activeSince).toBeNull();
         expect(stale?.state.activeSince).toBeNull();
-        expect((await client.list())[0]?.activeSince).toBeNull();
+        expect(fromQualifiedGroup(qualifiedGroup, service).activeSince).toBeNull();
     });
 
-    it('keeps a list-only client readable and refuses edits without Action custody', async () => {
-        network.responses.push({ groups: [qualifiedGroup] });
-        const client = createQualifiedConnectedAccountGroupsClient({ credentials, service, source: { protocol: 'v4' } });
-        expect(await client.list()).toHaveLength(1);
+    it('carries shared member identity, active time and mutation targets without a personal account ref', async () => {
+        const teamCredential = { teamId: 'team-one', resourceId: 'shared-one' };
+        const memberKey = 'account-a';
+        const borrowed = { v: 1 as const, priority: 200, enabled: true, state: {}, createdAt: 1, updatedAt: 1, teamCredential, memberKey };
+        const sharedGroup = { ...qualifiedGroup, activeConnectedAccountId: null,
+            activeTeamCredentialMemberKey: memberKey,
+            state: { activeSince: { memberKey, atMs: 456 } },
+            members: [qualifiedGroup.members[0], borrowed] };
+        const projected = fromQualifiedGroup(sharedGroup, service);
+        expect(projected.members[1]).toMatchObject({ teamCredential, memberKey });
+        expect(projected.members[1]).not.toHaveProperty('ref');
+        expect(projected.activeSince).toEqual({ memberKey, atMs: 456 });
+        const client = createQualifiedConnectedAccountGroupsClient({ service, mutation });
+        network.responses.push({ group: sharedGroup }, { group: sharedGroup });
+        await client.addMember({ group: fromQualifiedGroup(qualifiedGroup, service), teamCredential });
+        await client.patchMember({ group: projected, memberKey, enabled: false });
+        expect(network.requests[0]?.body).toMatchObject({ teamCredential, expectedGeneration: 4 });
+        expect(network.requests[1]?.body).toMatchObject({ memberKey, enabled: false, expectedGeneration: 4 });
+        expect(network.requests[0]?.body).not.toHaveProperty('connectedAccountId');
+        expect(network.requests[1]?.body).not.toHaveProperty('connectedAccountId');
+    });
+
+    it('refuses edits without Action custody', async () => {
+        const client = createQualifiedConnectedAccountGroupsClient({ service });
         await expect(client.create({ groupId: 'new', displayName: 'New' })).rejects.toMatchObject({ code: 'action_authorization_unavailable' });
         expect(network.requests.every(request => request.method === 'GET')).toBe(true);
     });
 
     it('retains exact qualified refs and threads only V4 revision semantics', async () => {
-        network.responses.push({ groups: [qualifiedGroup] });
+        executedActions.length = 0;
         network.responses.push({
             group: {
                 ...qualifiedGroup,
@@ -167,13 +172,11 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
         };
         network.responses.push(switched, switched);
         const client = createQualifiedConnectedAccountGroupsClient({
-            credentials,
             service,
-            source: { protocol: 'v4' },
             mutation,
         });
 
-        const [group] = await client.list();
+        const group = fromQualifiedGroup(qualifiedGroup, service);
         expect(group).toEqual(expect.objectContaining({
             ref: { service, groupId: 'team' },
             revision: {
@@ -195,8 +198,9 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
             account: { service, accountId: 'account-a' },
             overrideRuntimeCooldown: true,
         });
+        expect(executedActions).toEqual(['connectedServices.pools.patch', 'connectedServices.pools.switchNow', 'connectedServices.pools.get']);
 
-        expect(network.requests[1]).toEqual(buildQualifiedConnectedAccountGroupMutationRequestV4('patch', {
+        expect(network.requests[0]).toEqual(buildQualifiedConnectedAccountGroupMutationRequestV4('patch', {
             service,
             groupId: 'team',
             policy: { ...policy, autoSwitch: true },
@@ -204,7 +208,7 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
             expectedIncarnation: 'qualified-group-row-team',
             expectedRuntimeStateRevision: 7,
         }));
-        expect(network.requests[2]).toEqual({ method: 'POST', path: '/v4/connect/qualified/group/active-account', body: {
+        expect(network.requests[1]).toEqual({ method: 'POST', path: '/v4/connect/qualified/group/active-account', body: {
             group: { service, groupId: 'team' },
             connectedAccountId: 'account-a',
             expectedGeneration: 4,
@@ -217,9 +221,7 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
     it('keeps admitted V4 create/member CRUD on exact qualified refs and runtime revisions', async () => {
         network.responses.push(...Array.from({ length: 4 }, () => ({ group: qualifiedGroup })));
         const client = createQualifiedConnectedAccountGroupsClient({
-            credentials,
             service,
-            source: { protocol: 'v4' },
             mutation,
         });
         const group = {
@@ -295,9 +297,7 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
             },
         });
         const client = createQualifiedConnectedAccountGroupsClient({
-            credentials,
             service,
-            source: { protocol: 'v4' },
             mutation,
         });
         const group = {
@@ -329,9 +329,7 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
             },
         });
         const client = createQualifiedConnectedAccountGroupsClient({
-            credentials,
             service,
-            source: { protocol: 'v4' },
             mutation,
         });
 

@@ -1,8 +1,9 @@
 import type { UsageAnalyticsContribution, UsageAnalyticsCostFactKind, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageObservationCost } from './usageAnalyticsContracts.js';
 import { reprojectUsageLeaders } from './usageLeaderProjection.js';
-import { aggregateUsageContributionCosts, resolveUsageContributionCosts, usageCostAggregationBasis, type AggregatedUsageCost } from './usageAggregation.js';
+import { aggregateUsageContributionCosts, resolveUsageContributionCosts, usageCostAggregationBasis, type AggregatedUsageCost, type UsageSelectedCostAccumulator } from './usageAggregation.js';
 import { canonicalUsageModelPriceId } from './usageModelPriceSchemas.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
+import { readUsageMoney, transferUsageMoney, withUsageMoney } from './usageMoney.js';
 
 export type UsageCostMode = NonNullable<UsageAnalyticsQueryRequest['costMode']> | 'auto';
 export interface UsageCostBasis {
@@ -12,25 +13,49 @@ export interface UsageCostBasis {
   source: string;
 }
 /** A best-available aggregate labels unlike witnessed kinds rather than calling them reported. */
-export type UsageSelectedCostBasis = Omit<UsageCostBasis, 'kind'> & Readonly<{ kind: UsageCostBasis['kind'] | 'mixed' }>;
+export type UsageSelectedCostBasis = Omit<UsageCostBasis, 'kind'> & Readonly<{
+  kind: UsageCostBasis['kind'] | 'mixed';
+  /** The known amount omits a contribution without the selected basis. */
+  partial?: true | undefined;
+}>;
+
+export type UsageSelectedCostMissing = NonNullable<NonNullable<UsageObservationCost['selectedBasis']>['missing']>;
+
+export const vendorApiEquivalentUsageCostSource = 'provider_reported_api_equivalent';
+
+function readVendorApiEquivalentUsageCost(cost: UsageObservationCost): UsageCostBasis | undefined {
+  const amountUsd = cost.reportedUsd;
+  if (cost.costSource !== vendorApiEquivalentUsageCostSource || amountUsd === null) return undefined;
+  return transferUsageMoney(cost, 'reportedUsd', amountUsd, {
+    kind: 'api_equivalent' as const, amountUsd, currency: cost.currency, source: vendorApiEquivalentUsageCostSource,
+  }, 'amountUsd');
+}
 
 /** Covered fallback facts remain readable, but are not another selected charge or attributed zero. */
 export function isUsageCostCoveredByReportedTotal(cost: UsageObservationCost, mode: UsageCostMode): boolean {
   return cost.reportedTotalId !== undefined && (mode === 'auto' || mode === 'reported');
 }
 
+/** Reported-total money is selectable only after the population owner resolves its scope. */
+export function hasUnresolvedUsageReportedTotalScope(cost: UsageObservationCost, mode: UsageCostMode): boolean {
+  return isUsageCostCoveredByReportedTotal(cost, mode)
+    || cost.reportedTotalContributionIds !== undefined && (mode === 'auto' || mode === 'reported');
+}
+
 export function resolveUsageCostMode(mode: UsageAnalyticsQueryRequest['costMode']): UsageCostMode {
   return mode ?? 'auto';
 }
 
+function usageCostFactPriority(mode: UsageCostMode): readonly UsageCostBasis['kind'][] {
+  return mode === 'auto' ? ['reported', 'api_equivalent', 'estimated', 'invoice'] : [mode];
+}
+
 export function resolveUsageCostFactForMode<Fact extends { kind: UsageAnalyticsCostFactKind }>(facts: readonly Fact[], mode: UsageCostMode): Fact | undefined {
-  if (mode === 'api_equivalent') return facts.find((fact) => fact.kind === 'api_equivalent');
-  if (mode === 'reported') return facts.find((fact) => fact.kind === 'reported');
-  if (mode === 'estimated') return facts.find((fact) => fact.kind === 'estimated');
-  return facts.find((fact) => fact.kind === 'reported')
-    ?? facts.find((fact) => fact.kind === 'api_equivalent')
-    ?? facts.find((fact) => fact.kind === 'estimated')
-    ?? facts.find((fact) => fact.kind === 'invoice');
+  for (const kind of usageCostFactPriority(mode)) {
+    const fact = facts.find(fact => fact.kind === kind);
+    if (fact) return fact;
+  }
+  return undefined;
 }
 
 /** Currency stays fixed; best available resolves witnessed kinds independently within each row. */
@@ -38,6 +63,7 @@ export type UsagePageCostSelection = Readonly<Pick<UsageSelectedCostBasis, 'kind
 export type UsagePageCostProjection = Readonly<{
   selection: UsagePageCostSelection | null;
   amountUsd: number | null;
+  unavailableReason: 'unpriced' | 'part_unpriced' | 'basis_unavailable' | null;
   accounting: UsageAnalyticsQueryResponse;
 }>;
 
@@ -49,9 +75,27 @@ export type UsagePageCostProjectionBasis = {
   readonly mode: UsageCostMode;
   readonly catalog: UsageModelPriceCatalog;
   readonly overrides: UsageModelPriceOverridesV1;
+  readonly partitions?: import('./usageLeaderProjection.js').UsageAnalyticsPricingPartitions;
   pageInput?: UsageAnalyticsQueryResponse;
   pageProjection?: UsagePageCostProjection;
 };
+
+/** Only the validated query transport can witness the server's original prices.
+ * A serialized private projection has the same catalog revision, so arbitrary
+ * compact values must still replay their grouped operands when overrides clear.
+ */
+export function admitUsageAnalyticsServerPrices(value: UsageAnalyticsQueryResponse,
+  query: UsageAnalyticsQueryRequest): UsageAnalyticsQueryResponse {
+  const catalog = value.priceCatalog;
+  const mode = query.costMode ?? 'auto';
+  if (value.contributions || !value.summary || !catalog || value.summary.costMode !== mode
+    || value.summary.catalogRevision !== catalog.provenance.revision) return value;
+  // Each delivered shape owns its existing projection witness; sibling detail
+  // borrowers can share the source totals without replacing each other's proof.
+  const response = { ...value, totals: { ...value.totals, cost: { ...value.totals.cost } } };
+  Object.defineProperty(response.totals.cost, usagePageCostProjectionBasis, { value: { response, mode, catalog, overrides: {} } });
+  return response;
+}
 
 export function readUsagePageCostProjectionBasis(response: UsageAnalyticsQueryResponse): UsagePageCostProjectionBasis | undefined {
   const completed = (response.totals.cost as UsageObservationCost & {
@@ -68,17 +112,24 @@ export function readUsagePageCostProjectionBasis(response: UsageAnalyticsQueryRe
     && input.coverage?.ranked === response.coverage?.ranked ? completed : undefined;
 }
 
-function selectionMode(selection: UsagePageCostSelection): UsageCostMode {
+export function resolveUsagePageCostSelectionMode(selection: UsagePageCostSelection): UsageCostMode {
   return selection.mode ?? (selection.kind === 'invoice' || selection.kind === 'mixed' ? 'auto' : selection.kind);
 }
 
-export function resolveUsageCostBasisForSelection(cost: UsageObservationCost, selection: UsagePageCostSelection | null): UsageSelectedCostBasis | null {
+function readUsageCostBasisForSelection(cost: UsageObservationCost, selection: UsagePageCostSelection | null): UsageSelectedCostBasis | null {
   if (!selection) return null;
-  const fact = selection.mode === 'auto' || selection.kind === 'mixed' ? resolveUsageCostBasis(cost, 'auto')
-    : selection.kind === 'invoice' ? resolveUsageCostFacts(cost).find(fact => fact.kind === 'invoice')
-    : resolveUsageCostBasis(cost, selectionMode(selection));
-  return fact && (selection.mode === 'auto' || selection.kind === 'mixed' || fact.kind === selection.kind)
-    && fact.currency === selection.currency ? fact : null;
+  return selection.mode === 'auto' || selection.kind === 'mixed' ? resolveUsageCostBasis(cost, 'auto')
+    : selection.kind === 'invoice' ? resolveUsageCostFacts(cost).find(fact => fact.kind === 'invoice') ?? null
+    : resolveUsageCostBasis(cost, resolveUsagePageCostSelectionMode(selection));
+}
+
+function matchUsageCostBasisToSelection(fact: UsageSelectedCostBasis | null, selection: UsagePageCostSelection | null): UsageSelectedCostBasis | null {
+  return fact && selection && fact.currency === selection.currency
+    && (selection.mode === 'auto' || selection.kind === 'mixed' || fact.kind === selection.kind) ? fact : null;
+}
+
+export function resolveUsageCostBasisForSelection(cost: UsageObservationCost, selection: UsagePageCostSelection | null): UsageSelectedCostBasis | null {
+  return matchUsageCostBasisToSelection(readUsageCostBasisForSelection(cost, selection), selection);
 }
 
 export function resolveUsageCostForSelection(cost: UsageObservationCost, selection: UsagePageCostSelection | null): number | null {
@@ -90,6 +141,80 @@ export function resolveUsagePageCostSelection(costs: readonly UsageObservationCo
   const facts = costs.flatMap(cost => { const fact = resolveUsageCostBasis(cost, mode); return fact ? [fact] : []; });
   const first = facts[0];
   return first ? { kind: facts.every(fact => fact.kind === first.kind) ? first.kind : 'mixed', currency: first.currency, mode } : null;
+}
+
+/** Whether a fact (or a fact total over several sources) is money a price or charge produced. */
+export function isMonetaryUsageFact(fact: { kind: UsageAnalyticsCostFactKind | UsageSelectedCostBasis['kind'] }
+  & ({ source: string } | { sources: readonly string[] })): boolean {
+  // A zero-token tariff is an aggregation identity, not evidence of a model price.
+  if (fact.kind === 'unpriced') return false;
+  return 'sources' in fact ? fact.sources.some(source => source !== 'no_tokens') : fact.source !== 'no_tokens';
+}
+
+function hasMonetaryUsageCost(cost: UsageObservationCost): boolean {
+  if (readVendorApiEquivalentUsageCost(cost)) return true;
+  return usageCostFactKinds.some(kind => {
+    const fact = readUsageCostFact(cost, kind);
+    return fact !== undefined && isMonetaryUsageFact(fact);
+  });
+}
+
+/** Classify each contribution once, then use the admitted evidence on every folded or compact bucket. */
+export function readUsageSelectedCostMissing(cost: UsageObservationCost, mode: UsageCostMode,
+  selected: UsageSelectedCostBasis | null): UsageSelectedCostMissing | undefined {
+  const aggregation = (cost as AggregatedUsageCost)[usageCostAggregationBasis];
+  if (aggregation?.mode === mode) return aggregation.missing ?? (aggregation.available ? undefined : 'basis_unavailable');
+
+  const compact = cost.selectedBasis;
+  if (compact?.mode === mode && compact.missing !== undefined) return compact.missing ?? undefined;
+  // A legacy compact partial amount does not identify whether the omitted
+  // contribution has another price or unresolved report scope.
+  if (selected?.partial) return 'basis_unavailable';
+  if (selected || compact?.value === null && cost.effectiveUsd === 0) return undefined;
+  return compact?.value || hasUnresolvedUsageReportedTotalScope(cost, mode) || hasMonetaryUsageCost(cost)
+    ? 'basis_unavailable' : 'unpriced';
+}
+
+type UsageCostBucketProjection = Pick<UsagePageCostProjection, 'amountUsd' | 'unavailableReason'>
+  & Readonly<{ basis: UsageSelectedCostBasis | null; partial: boolean }>;
+
+/** Admit a partition's selected money and coverage before folding chart rows. */
+export function selectUsageCostBucket(cost: UsageObservationCost, selection: UsagePageCostSelection | UsageCostMode | null):
+  UsageSelectedCostAccumulator {
+  const mode = typeof selection === 'string' ? selection : selection ? resolveUsagePageCostSelectionMode(selection)
+    : (cost as AggregatedUsageCost)[usageCostAggregationBasis]?.mode ?? cost.selectedBasis?.mode ?? 'auto';
+  const witnessed = typeof selection === 'string' ? resolveUsageCostBasis(cost, mode)
+    : readUsageCostBasisForSelection(cost, selection);
+  const selected = typeof selection === 'string' ? witnessed : matchUsageCostBasisToSelection(witnessed, selection);
+  const missing = readUsageSelectedCostMissing(cost, mode, witnessed)
+    ?? (witnessed && !selected && isMonetaryUsageFact(witnessed) ? 'basis_unavailable' : undefined);
+  return { available: true, selected, ...(missing ? { missing } : {}) };
+}
+
+/** Completeness and genuinely unpriced usage are independent chart facts. */
+export function projectUsageSelectedCostBucket({ selected: basis, missing }: UsageSelectedCostAccumulator): UsageCostBucketProjection {
+  return { basis, amountUsd: basis?.amountUsd ?? null, partial: basis?.partial === true,
+    unavailableReason: missing === 'unpriced' ? (basis ? 'part_unpriced' : 'unpriced')
+      : missing ?? (basis ? null : 'basis_unavailable') };
+}
+
+export function projectUsageCostBucket(cost: UsageObservationCost, selection: UsagePageCostSelection | UsageCostMode | null):
+  UsageCostBucketProjection {
+  return projectUsageSelectedCostBucket(selectUsageCostBucket(cost, selection));
+}
+
+function readUsagePageCostUnavailableReason(response: UsageAnalyticsQueryResponse,
+  costs: readonly UsageObservationCost[], total: UsageObservationCost, mode: UsageCostMode): NonNullable<UsagePageCostProjection['unavailableReason']> {
+  const aggregate = (total as AggregatedUsageCost)[usageCostAggregationBasis];
+  const compact = total.selectedBasis;
+  if (aggregate?.mode === mode || (compact?.mode === mode && compact.missing !== undefined)) {
+    return projectUsageCostBucket(total, mode).unavailableReason ?? 'basis_unavailable';
+  }
+  // Legacy compact responses may only carry the witnessed price in the page facts.
+  const hasMoney = (response.costPresentation !== undefined && response.costPresentation.source !== 'no_tokens')
+    || response.costFacts?.some(isMonetaryUsageFact)
+    || costs.some(hasMonetaryUsageCost);
+  return hasMoney ? 'basis_unavailable' : 'unpriced';
 }
 
 /**
@@ -126,50 +251,76 @@ export function projectUsagePageCost(response: UsageAnalyticsQueryResponse, mode
     const rawBasis = resolveUsageCostBasis(response.totals.cost, mode);
     const kind = mode === 'auto' ? rawBasis?.source === presentation.source ? rawBasis.kind : 'mixed' : mode;
     const selection = selected === undefined ? { kind, currency: presentation.currency, mode } : selected;
-    const matches = selection && selection.currency === presentation.currency && selectionMode(selection) === mode
+    const matches = selection && selection.currency === presentation.currency && resolveUsagePageCostSelectionMode(selection) === mode
       && (selection.mode === 'auto' || selection.kind === 'mixed' || selection.kind === kind);
-    return { selection, amountUsd: matches ? presentation.effectiveUsd : null, accounting: response };
+    return { selection, amountUsd: matches ? presentation.effectiveUsd : null,
+      unavailableReason: matches ? null : 'basis_unavailable', accounting: response };
   }
   const costs = (rows ? resolveUsageContributionCosts(rows, mode) : [response.totals.cost])
     .filter(cost => !(cost as AggregatedUsageCost)[usageCostAggregationBasis]?.covered);
-  const selection = selected === undefined ? resolveUsagePageCostSelection(costs, mode) : selected;
-  const amounts = costs.map(cost => resolveUsageCostForSelection(cost, selection));
-  const amountUsd = selection && amounts.length > 0 && amounts.every(amount => amount !== null)
-    ? amounts.reduce<number>((sum, amount) => sum + amount!, 0) : null;
-  if (!rows || !selection) return retain({ selection, amountUsd, accounting: response });
-  const selectedMode = selectionMode(selection);
-  const projectCost = (raw: UsageObservationCost, contributions: readonly UsageAnalyticsContribution[]): UsageObservationCost => {
-    const selectedCosts = resolveUsageContributionCosts(contributions, selectedMode)
-      .filter(cost => !(cost as AggregatedUsageCost)[usageCostAggregationBasis]?.covered);
-    const amounts = selectedCosts.map(cost => resolveUsageCostForSelection(cost, selection));
-    const { effectiveUsd: _old, ...original } = raw;
-    if (selectedCosts.length === 0 || amounts.some(amount => amount === null)) {
-      const unavailable: AggregatedUsageCost = { ...original, costSource: 'none',
-        [usageCostAggregationBasis]: { mode: selectedMode, available: false } };
-      return unavailable;
-    }
-    return aggregateUsageContributionCosts(contributions, selectedMode);
-  };
-  const ranking = reprojectUsageLeaders(response, rows, selectedMode, projectCost);
-  const projection = { selection, amountUsd, accounting: { ...response, ...ranking,
-    totals: { ...response.totals, cost: projectCost(response.totals.cost, rows) },
+  // Compact partial populations have no selectable total. Their witnessed facts
+  // still name the currency/mode for independently priced buckets and leaders;
+  // they cannot supply an amount for the incomplete whole population.
+  const availableFact = !rows ? response.costFacts?.find(fact => fact.kind !== 'unpriced'
+    && fact.amountUsd !== null && (mode === 'auto' || fact.kind === mode)) : undefined;
+  const selection = selected === undefined ? resolveUsagePageCostSelection(costs, mode)
+    ?? (availableFact ? { kind: mode === 'auto' ? 'mixed' as const : mode, currency: availableFact.currency, mode } : null) : selected;
+  const selectedMode = selection ? resolveUsagePageCostSelectionMode(selection) : mode;
+  const total = rows ? aggregateUsageContributionCosts(rows, selectedMode) : response.totals.cost;
+  const amountUsd = resolveUsageCostForSelection(total, selection)
+    ?? (resolveUsageCostBasis(total, selectedMode) === null && resolveEffectiveUsageCostUsd(total, selectedMode) === 0 ? 0 : null);
+  const unavailableReason = amountUsd === null
+    ? readUsagePageCostUnavailableReason(response, costs, total, selectedMode) : null;
+  if (!rows?.length || !selection) return retain({ selection, amountUsd, unavailableReason, accounting: response });
+  const ranking = reprojectUsageLeaders(response, rows, selectedMode,
+    (_raw, contributions) => aggregateUsageContributionCosts(contributions, selectedMode));
+  const projection = { selection, amountUsd, unavailableReason, accounting: { ...response, ...ranking,
+    totals: { ...response.totals, cost: total },
   } };
   return retain(projection);
 }
 
 /** All observed monetary kinds remain separate, including simultaneous facts. */
+function readUsageCostFact(cost: UsageObservationCost, kind: UsageCostBasis['kind']): UsageCostBasis | undefined {
+  let amountUsd: number;
+  let source: string;
+  let field: string;
+  if (kind === 'reported') {
+    const value = cost.reportedUsd;
+    if (value === null || cost.costSource === vendorApiEquivalentUsageCostSource) return undefined;
+    amountUsd = value;
+    if (!(amountUsd > 0 || cost.costSource === 'provider_reported')) return undefined;
+    source = 'provider_reported';
+    field = 'reportedUsd';
+  } else if (kind === 'estimated') {
+    const value = cost.estimatedUsd;
+    if (value === null) return undefined;
+    amountUsd = value;
+    if (!(amountUsd > 0 || cost.costSource === 'pricing_estimate')) return undefined;
+    source = 'pricing_estimate'; field = 'estimatedUsd';
+  } else if (kind === 'invoice') {
+    const value = cost.invoiceUsd;
+    if (value == null) return undefined;
+    amountUsd = value;
+    if (!(amountUsd > 0 || cost.costSource === 'invoice')) return undefined;
+    source = 'invoice'; field = 'invoiceUsd';
+  } else {
+    if (cost.apiEquivalentUsd === undefined) return undefined;
+    amountUsd = cost.apiEquivalentUsd; source = cost.pricingSource ?? 'catalog'; field = 'apiEquivalentUsd';
+  }
+  const fact = { kind, amountUsd, currency: kind === 'api_equivalent' ? 'USD' : cost.currency, source };
+  return transferUsageMoney(cost, field, fact.amountUsd, fact, 'amountUsd');
+}
+
+const usageCostFactKinds = ['reported', 'estimated', 'invoice', 'api_equivalent'] as const satisfies readonly UsageCostBasis['kind'][];
+
 export function resolveUsageCostFacts(cost: UsageObservationCost): UsageCostBasis[] {
-  const reportedSource = cost.costSource === 'provider_reported_api_equivalent' ? 'provider_reported_api_equivalent' : 'provider_reported';
-  const hasReported = cost.reportedUsd > 0 || cost.costSource === 'provider_reported' || cost.costSource === 'provider_reported_api_equivalent';
-  const hasEstimated = cost.estimatedUsd > 0 || cost.costSource === 'pricing_estimate';
-  const hasInvoice = (cost.invoiceUsd ?? 0) > 0 || cost.costSource === 'invoice';
-  const basis = (kind: UsageCostBasis['kind'], amountUsd: number, source: string): UsageCostBasis => ({ kind, amountUsd, currency: cost.currency, source });
-  const facts: UsageCostBasis[] = [];
-  if (hasReported) facts.push(basis('reported', cost.reportedUsd, reportedSource));
-  if (hasEstimated) facts.push(basis('estimated', cost.estimatedUsd, 'pricing_estimate'));
-  if (hasInvoice) facts.push(basis('invoice', cost.invoiceUsd ?? 0, 'invoice'));
-  if (cost.apiEquivalentUsd !== undefined) facts.push({ kind: 'api_equivalent', currency: 'USD', amountUsd: cost.apiEquivalentUsd, source: cost.pricingSource ?? 'catalog' });
-  return facts;
+  const vendor = readVendorApiEquivalentUsageCost(cost);
+  return usageCostFactKinds.flatMap(kind => {
+    const fact = readUsageCostFact(cost, kind);
+    if (kind === 'api_equivalent' && vendor) return fact ? [vendor, fact] : [vendor];
+    return fact ? [fact] : [];
+  });
 }
 
 /** A monetary value is available only when its selected basis is witnessed. */
@@ -178,17 +329,44 @@ export function resolveUsageCostBasis(cost: UsageObservationCost, mode: UsageCos
   if (aggregation?.mode === mode) {
     return aggregation.available ? aggregation.selected ?? null : null;
   }
-  if (isUsageCostCoveredByReportedTotal(cost, mode)) return null;
-  if (cost.reportedTotalContributionIds && (mode === 'auto' || mode === 'reported')) return null;
-  if (mode === 'api_equivalent') return cost.apiEquivalentUsd === undefined ? null
-    : { kind: 'api_equivalent', currency: 'USD', amountUsd: cost.apiEquivalentUsd, source: cost.pricingSource ?? 'catalog' };
+  if (cost.selectedBasis?.mode === mode) {
+    return cost.selectedBasis.value && cost.effectiveUsd !== undefined
+      ? withUsageMoney<UsageSelectedCostBasis>({ ...cost.selectedBasis.value, amountUsd: cost.effectiveUsd },
+        { amountUsd: readUsageMoney(cost, 'effectiveUsd', cost.effectiveUsd) }) : null;
+  }
+  if (hasUnresolvedUsageReportedTotalScope(cost, mode)) return null;
+  if (mode === 'api_equivalent') return readUsageCostFact(cost, mode) ?? null;
   if (cost.currency === 'MIXED' || cost.costSource === 'none' && cost.apiEquivalentUsd === undefined) return null;
-  return resolveUsageCostFactForMode(resolveUsageCostFacts(cost), mode) ?? null;
+  for (const kind of usageCostFactPriority(mode)) {
+    if (kind === 'api_equivalent') {
+      const vendor = readVendorApiEquivalentUsageCost(cost);
+      if (vendor) return vendor;
+    }
+    const fact = readUsageCostFact(cost, kind);
+    if (fact) return fact;
+  }
+  return null;
 }
 
-/** Legacy numeric adapter; absence is represented by the result's omitted presentation. */
-export function resolveEffectiveUsageCostUsd(cost: UsageObservationCost, mode: UsageCostMode): number {
-  return resolveUsageCostBasis(cost, mode)?.amountUsd ?? 0;
+/** Compact delivery retains the resolved selection, not the private report-scope identifiers. */
+export function serializeUsageCostBasis(cost: UsageObservationCost, mode: UsageCostMode): UsageObservationCost {
+  const selected = resolveUsageCostBasis(cost, mode);
+  const missing = readUsageSelectedCostMissing(cost, mode, selected);
+  const { effectiveUsd: _effective, selectedBasis: _previous, ...observed } = cost;
+  const emptyPopulation = cost.selectedBasis?.value === null && cost.effectiveUsd === 0;
+  const selection = { mode, ...(missing || (!selected && !emptyPopulation) ? { missing: missing ?? null } : {}) };
+  return selected ? withUsageMoney<UsageObservationCost>({ ...observed, effectiveUsd: selected.amountUsd,
+    selectedBasis: { ...selection, value: { kind: selected.kind, currency: selected.currency, source: selected.source,
+      ...(selected.partial ? { partial: selected.partial } : {}) } } },
+    { effectiveUsd: readUsageMoney(selected, 'amountUsd', selected.amountUsd) })
+    : { ...observed, ...(emptyPopulation ? { effectiveUsd: 0 } : {}),
+      selectedBasis: { ...selection, value: null } };
+}
+
+/** Empty population zero is mode-independent and attributes no report or tariff basis. */
+export function resolveEffectiveUsageCostUsd(cost: UsageObservationCost, mode: UsageCostMode): number | null {
+  return resolveUsageCostBasis(cost, mode)?.amountUsd
+    ?? (cost.selectedBasis?.value === null && cost.effectiveUsd === 0 ? 0 : null);
 }
 
 export function resolveUsageCostPresentationSource(cost: UsageObservationCost, mode: UsageCostMode): string {

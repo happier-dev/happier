@@ -9,6 +9,10 @@ export const BUILT_IN_VOICE_UI_ENTRIES: readonly VoiceUiRuntimeContribution[] = 
     presentation: { providerId: 'local_conversation', settingsSectionId: 'voice.provider.local_conversation' },
     mark: { kind: 'icon', name: 'desktop' },
   } satisfies VoiceUiRuntimeContribution),
+  Object.freeze({
+    ...readBuiltInVoiceSettingsRegistryEntry('hosted_realtime_bridge'),
+    settingsSectionId: 'voice.provider.happier_hosted',
+  } satisfies VoiceUiRuntimeContribution),
   /**
    * `local_direct` is deliberately selection-less: it declares no
    * `selectionOptions`, so `projectVoiceProviderSelectionRows` emits no picker
@@ -20,10 +24,10 @@ export const BUILT_IN_VOICE_UI_ENTRIES: readonly VoiceUiRuntimeContribution[] = 
    * the released `voice.adapters.local_direct` block is the source the
    * credential/config compatibility migration reads.
    *
-   * Current ceiling: nothing can select this provider, so its adapter,
-   * `LocalDirectSection`, and QA branch are reachable only for a settings
-   * document that already names it. Removal condition: retire this entry, its
-   * adapter, and its panel once the released-data migration canonicalizes
+   * Current ceiling: nothing can select this provider, and parsing a settings
+   * document that names it folds it into Your own stack (Talk to: The session),
+   * so its adapter and QA branch are reachable only before that parse. Removal
+   * condition: retire this entry and its adapter once the released-data migration canonicalizes
    * `providerId: 'local_direct'` away and no supported released `voiceSettings`
    * shape can still carry it. Adding `selectionOptions` here instead would
    * introduce a second "Local" picker row that no released client ever had.
@@ -69,6 +73,7 @@ export const BUILT_IN_VOICE_UI_ENTRIES: readonly VoiceUiRuntimeContribution[] = 
       stt: {
         titleKey: 'settingsVoice.local.localNeuralStt.provider.title',
         disclosureKey: 'settingsVoice.pages.privacy.localDisclosure',
+        localProcessing: true,
         facts: {
           audioDestination: { key: 'settingsVoice.pages.privacy.localAudio', fallback: 'Your device or Voice computer' },
           processor: { key: 'settingsVoice.pages.privacy.localProcessor', fallback: 'Your selected speech model' },
@@ -78,6 +83,7 @@ export const BUILT_IN_VOICE_UI_ENTRIES: readonly VoiceUiRuntimeContribution[] = 
       tts: {
         titleKey: 'settingsVoice.local.localNeuralTts.provider.title',
         disclosureKey: 'settingsVoice.pages.privacy.localDisclosure',
+        localProcessing: true,
         facts: {
           audioDestination: { key: 'settingsVoice.pages.privacy.noMicrophoneAudio', fallback: 'No microphone audio; reply text only.' },
           processor: { key: 'settingsVoice.pages.privacy.localProcessor', fallback: 'Your selected speech model' },

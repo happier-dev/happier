@@ -2,6 +2,53 @@
 // Contract basis: lima-vm/lima v2.1.0 cmd/limactl/{info,list,start,restart,shell,delete}.go
 // and pkg/{store/instance,instance/restart,instance/stop}.go (createAction lives in start.go).
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+
+// Lima v2.2.1 filenames.LongestSock includes OpenSSH's temporary 16-byte suffix.
+const longestLimaSocket = 'ssh.sock.1234567890123456';
+const acquisitionDigestWidth = Math.ceil(256 / Math.log2(36));
+
+function limaSocketPathsFit(store, instance) {
+  const unixPathMax = process.platform === 'linux' ? 108 : 104;
+  return [path.posix.join(store, instance, longestLimaSocket),
+    path.posix.join(store, '_networks', 'user-v2', 'user-v2_qemu.sock')]
+    .every(socket => Buffer.byteLength(socket) < unixPathMax);
+}
+
+function resolveLimaStorePath(store) {
+  const missing = [];
+  let existing = store;
+  while (true) {
+    try { return path.posix.join(realpathSync(existing), ...missing); }
+    catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      missing.unshift(path.posix.basename(existing));
+      existing = path.posix.dirname(existing);
+    }
+  }
+}
+
+/** Select once for acquisition; retained resource identities are never rewritten. */
+export function limaAcquisitionIdentity({ store, managedId }) {
+  const selected = resolveLimaStorePath(validateLimaStore(store));
+  const digest = value => BigInt(`0x${createHash('sha256').update(value).digest('hex')}`).toString(36);
+  const instance = `happier-${digest(managedId)}`;
+  // All acquisitions in one launch store, including prepared bases and clones,
+  // choose the same store even when their full digests have different widths.
+  if (limaSocketPathsFit(selected, `happier-${'z'.repeat(acquisitionDigestWidth)}`)) {
+    return { store: selected, instance };
+  }
+  // Lima itself uses ~/.lima specifically to fit Unix socket paths. Preserve
+  // the entire digest and selected-store scope in the shorter native name.
+  const shortStore = resolveLimaStorePath(path.posix.join(homedir(), '.lima'));
+  const shortInstance = `h${digest(`${selected}\0${managedId}`)}`;
+  if (!limaSocketPathsFit(shortStore, shortInstance)) {
+    throw limaError('LIMA_STORE_PATH_TOO_LONG', 'native home cannot fit Lima Unix socket paths');
+  }
+  return { store: shortStore, instance: shortInstance };
+}
 
 export function validateLimaInstanceName(value) {
   const instance = String(value ?? '').trim();
@@ -58,9 +105,16 @@ export function decodeLimaInstanceOutput(output, { instance: rawInstance, store 
       || limaInstanceField(records[0], 'name') !== instance) {
     throw limaError('LIMA_IDENTITY_MISMATCH', 'native inspection does not identify exactly the requested instance');
   }
-  const record = records[0];
-  if (store !== undefined && limaInstanceField(record, 'dir') !== path.posix.join(validateLimaStore(store), instance)) {
-    throw limaError('LIMA_IDENTITY_MISMATCH', 'native instance belongs to a different Lima store');
+  let record = records[0];
+  if (store !== undefined) {
+    const expectedDir = path.posix.join(validateLimaStore(store), instance);
+    const nativeDir = limaInstanceField(record, 'dir');
+    const resolvedDir = typeof nativeDir === 'string' && !path.posix.isAbsolute(nativeDir)
+      ? path.posix.resolve(store, nativeDir) : nativeDir;
+    if (resolvedDir !== expectedDir) {
+      throw limaError('LIMA_IDENTITY_MISMATCH', 'native instance belongs to a different Lima store');
+    }
+    if (nativeDir !== resolvedDir) record = { ...record, ...('dir' in record ? { dir: resolvedDir } : { Dir: resolvedDir }) };
   }
   if (Array.isArray(record.errors) && record.errors.length > 0) {
     throw limaError('LIMA_INSPECT_UNAVAILABLE', 'native instance inspection reported errors');
@@ -68,9 +122,16 @@ export function decodeLimaInstanceOutput(output, { instance: rawInstance, store 
   return record;
 }
 
-export async function runLimaCommand({ executor, store, args, input, interactive = false }) {
-  const options = { ...(store === undefined ? {} : { env: { LIMA_HOME: validateLimaStore(store) } }),
-    ...(input === undefined ? {} : { input }) };
+function limaStoreOptions(store) {
+  if (store === undefined) return {};
+  const home = validateLimaStore(store);
+  // Lima resolves the store before opening SSH/host-agent sockets. Relative
+  // LIMA_HOME cannot shorten them and also breaks VZ's unix:// URL parsing.
+  return { cwd: home, env: { LIMA_HOME: home } };
+}
+
+export async function runLimaCommand({ executor, store, instance, args, input, interactive = false }) {
+  const options = { ...limaStoreOptions(store), ...(input === undefined ? {} : { input }) };
   const result = await executor[interactive ? 'run' : 'capture']('limactl', args, options);
   return result;
 }
@@ -84,14 +145,17 @@ export async function inspectLimaCapabilities({ executor }) {
       || !Array.isArray(info.vmTypes) || info.vmTypes.some((value) => typeof value !== 'string')) {
       throw new Error('invalid native capability facts');
     }
-    return { hostOS: info.hostOS, hostArch: info.hostArch, vmTypes: info.vmTypes };
+    return { hostOS: info.hostOS, hostArch: info.hostArch, vmTypes: info.vmTypes,
+      ...(typeof info.limaHome === 'string' ? { limaHome: info.limaHome } : {}),
+      ...(info.defaultTemplate && typeof info.defaultTemplate === 'object' && !Array.isArray(info.defaultTemplate)
+        ? { defaultTemplate: info.defaultTemplate } : {}) };
   } catch (cause) { throw limaError('LIMA_INSPECT_UNAVAILABLE', 'native Lima capabilities unavailable', cause); }
 }
 
 export async function inspectLimaInstance({ executor, instance: rawInstance, store }) {
   const instance = validateLimaInstanceName(rawInstance);
   let result;
-  try { result = await runLimaCommand({ executor, store, args: ['list', '--all-fields', '--format=json', instance] }); }
+  try { result = await runLimaCommand({ executor, store, instance, args: ['list', '--all-fields', '--format=json', instance] }); }
   catch (cause) { throw limaError('LIMA_INSPECT_UNAVAILABLE', `failed to inspect ${instance}`, cause); }
   if (result.exitCode !== 0) {
     // v2.1.0 listAction uses this precise pair only when the supplied name is unmatched.
@@ -103,27 +167,35 @@ export async function inspectLimaInstance({ executor, instance: rawInstance, sto
   return decodeLimaInstanceOutput(result.out, { instance, store });
 }
 
+function limaStatus(instance) {
+  return String(limaInstanceField(instance, 'status') ?? 'Unknown');
+}
+
 export async function getLimaStatus(options) {
   const instance = await inspectLimaInstance(options);
-  return instance ? { exists: true, status: String(limaInstanceField(instance, 'status') ?? 'Unknown'), instance }
+  return instance ? { exists: true, status: limaStatus(instance), instance }
     : { exists: false, status: 'Absent', instance: null };
 }
 
-export async function changeLimaPower({ executor, instance: rawInstance, store, intent, force = false }) {
+export async function changeLimaPower({ executor, instance: rawInstance, store, intent, force = false, observedInstance, confirmFromRestart = false }) {
   const instance = validateLimaInstanceName(rawInstance);
   if (intent !== 'start' && intent !== 'stop') throw limaError('LIMA_UNSUPPORTED_INTENT', 'unsupported native power operation');
   const options = { executor, instance, store };
-  const current = await getLimaStatus(options);
-  if (!current.exists) throw limaError('MANAGED_LIMA_INSTANCE_ABSENT', `retained instance ${instance} does not exist`);
-  if ((intent === 'start') === (current.status.toLowerCase() === 'running')) return { changed: false, status: current.status };
-  if (current.status.toLowerCase() === 'broken') throw limaError('MANAGED_LIMA_INSTANCE_BROKEN', `retained instance ${instance} is broken`);
+  const current = observedInstance ?? await inspectLimaInstance(options);
+  if (!current) throw limaError('MANAGED_LIMA_INSTANCE_ABSENT', `retained instance ${instance} does not exist`);
+  const status = limaStatus(current);
+  if ((intent === 'start') === (status.toLowerCase() === 'running')) return { changed: false, status };
+  if (status.toLowerCase() === 'broken') throw limaError('MANAGED_LIMA_INSTANCE_BROKEN', `retained instance ${instance} is broken`);
   // `start NAME` can silently create a default guest after an intervening
   // deletion. v2.1.0 restartAction only inspects; StopGracefully(isRestart=true)
   // permits a stopped guest, then starts that existing instance without Create.
   const operation = intent === 'start' ? 'restart' : 'stop';
-  const result = await runLimaCommand({ executor, store, interactive: true,
+  const result = await runLimaCommand({ executor, store, instance, interactive: true,
     args: [operation, ...(intent === 'stop' && force ? ['--force'] : []), instance] });
   if (result.exitCode !== 0) throw limaError('LIMA_POWER_UNKNOWN', `native ${intent} did not confirm success`);
+  // Lima's awaited restart reports startup from the host agent. A prepared
+  // acquire can use that result because bootstrap checks the current guest again.
+  if (intent === 'start' && confirmFromRestart) return { changed: true, status: 'Running' };
   const observed = await getLimaStatus(options);
   return { changed: true, status: observed.status };
 }
@@ -138,14 +210,15 @@ export async function createLimaInstance({ executor, instance: rawInstance, stor
     throw limaError('LIMA_IDENTITY_MISMATCH', 'creation arguments do not name the requested instance');
   }
   let uncertain = false;
+  let creationFailure;
   try {
-    const result = await runLimaCommand({ executor, store, args: createArgs, interactive: true });
+    const result = await runLimaCommand({ executor, store, instance, args: createArgs, interactive: true });
     uncertain = result.exitCode !== 0;
-  } catch { uncertain = true; }
+  } catch (cause) { uncertain = true; creationFailure = cause; }
   let observed;
   try { observed = await inspectLimaInstance(options); }
-  catch (cause) { throw limaError('LIMA_ACQUIRE_UNKNOWN', 'creation outcome unavailable; inspect the same store and instance', cause); }
-  if (!observed) throw limaError('LIMA_ACQUIRE_UNKNOWN', 'creation outcome unconfirmed; inspect the same store and instance');
+  catch (cause) { throw creationFailure ?? limaError('LIMA_ACQUIRE_UNKNOWN', 'creation outcome unavailable; inspect the same store and instance', cause); }
+  if (!observed) throw creationFailure ?? limaError('LIMA_ACQUIRE_UNKNOWN', 'creation outcome unconfirmed; inspect the same store and instance');
   return { created: true, reconciled: uncertain, instance: observed };
 }
 
@@ -153,28 +226,55 @@ export async function deleteLimaInstance({ executor, instance: rawInstance, stor
   const instance = validateLimaInstanceName(rawInstance);
   const options = { executor, instance, store };
   if (!await inspectLimaInstance(options)) return { kind: 'absent' };
+  let deleteFailure;
   try {
-    const result = await runLimaCommand({ executor, store, interactive: true, args: ['delete', '--force', instance] });
+    const result = await runLimaCommand({ executor, store, instance, interactive: true, args: ['delete', '--force', instance] });
     if (result.exitCode !== 0) return { kind: 'unknown' };
-    return await inspectLimaInstance(options) ? { kind: 'unknown' } : { kind: 'absent' };
-  } catch { return { kind: 'unknown' }; }
+  } catch (error) {
+    deleteFailure = { error };
+  }
+  // A missing command reply can follow removal of the disk. Verify the same
+  // native identity, and keep the original failure when absence is unproven.
+  try {
+    if (await inspectLimaInstance(options) === null) return { kind: 'absent' };
+  } catch (error) {
+    throw deleteFailure ? deleteFailure.error : error;
+  }
+  if (deleteFailure) throw deleteFailure.error;
+  return { kind: 'unknown' };
 }
 
-export async function runLimaGuestCommand({ executor, instance: rawInstance, store, argv, input, workdir, interactive = false }) {
+function limaGuestShellArgs({ instance: rawInstance, argv, workdir }) {
   const instance = validateLimaInstanceName(rawInstance);
   if (!Array.isArray(argv) || argv.length === 0 || argv.some((arg) => typeof arg !== 'string' || arg.includes('\0'))) {
     throw limaError('LIMA_INVALID_COMMAND', 'guest command must be a nonempty argv');
   }
-  return runLimaCommand({ executor, store, args: ['shell', ...(workdir === undefined ? [] : [`--workdir=${workdir}`]), instance, '--', ...argv], input, interactive });
+  return ['shell', ...(workdir === undefined ? [] : [`--workdir=${workdir}`]), instance, '--', ...argv];
 }
 
-export async function execLimaGuest({ executor, instance: rawInstance, store, argv, input }) {
-  const instance = validateLimaInstanceName(rawInstance);
+export async function runLimaGuestCommand({ executor, instance, store, argv, input, workdir, interactive = false }) {
+  return runLimaCommand({ executor, store, instance, args: limaGuestShellArgs({ instance, argv, workdir }), input, interactive });
+}
+
+async function assertLimaGuestRunning({ executor, instance, store }) {
   const current = await getLimaStatus({ executor, instance, store });
   if (!current.exists || current.status.toLowerCase() !== 'running') {
     throw limaError('LIMA_GUEST_UNAVAILABLE', 'native guest execution requires the retained running instance');
   }
+}
+
+export async function execLimaGuest({ executor, instance: rawInstance, store, argv, input }) {
+  const instance = validateLimaInstanceName(rawInstance);
+  await assertLimaGuestRunning({ executor, instance, store });
   return runLimaGuestCommand({ executor, instance, store, argv, input, workdir: '/' });
+}
+
+/** The provisioner `stream` role: one long-lived interactive guest shell process (no PTY). */
+export async function openLimaGuestChannel({ executor, instance: rawInstance, store, argv }) {
+  const instance = validateLimaInstanceName(rawInstance);
+  if (typeof executor.channel !== 'function') throw limaError('LIMA_CHANNEL_UNSUPPORTED', 'this Lima executor carries no live channel');
+  await assertLimaGuestRunning({ executor, instance, store });
+  return executor.channel('limactl', limaGuestShellArgs({ instance, argv, workdir: '/' }), limaStoreOptions(store));
 }
 
 export async function putLimaGuestFile({ executor, instance, store, guestPath, bytes, mode = '0600' }) {

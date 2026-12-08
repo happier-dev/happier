@@ -1,9 +1,10 @@
 import { z } from "zod/mini";
-import type { RouteShorthandOptions } from "fastify";
+import type { RouteShorthandOptions, FastifyRequest } from "fastify";
 import { DIRECT_ROUTE_GRANT_TTL_MS, clampDirectRouteGrantTtlMs } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { DirectRouteGrantScopeV1Schema, VoiceMediaGrantScopeV1Schema, LiveStreamGrantScopeV1Schema, TcpTunnelGrantScopeV1Schema, type DirectRouteGrantScopeV1, type LiveStreamGrantScopeV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import { DirectRouteGrantRequestV2Schema, type DirectRouteGrantScopeV2, type IrohPeerRouteBindingV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
-import { MachineLiveStreamCapsV1Schema, type MachineLiveStreamCapsV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import { MachineLiveStreamCapsV1Schema, MachineLiveStreamSourceAdmissionV1Schema, type MachineLiveStreamCapsV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineLiveStreamCodecIdV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { PeerTcpTunnelDestinationV1Schema } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v1';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
@@ -11,14 +12,26 @@ import { PEER_TCP_TUNNEL_RELAY_SOCKET_ID_MAX_LENGTH } from '@happier-dev/protoco
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
 import { DAEMON_VOICE_AUDIO_RELAY_CAP_PROFILE_ID } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { type FeatureId } from '@happier-dev/protocol/features/catalog';
-import { type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { IrohEndpointDescriptorV1Schema, type IrohEndpointDescriptorV1 } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { type PeerFlowKindV1 } from '@happier-dev/protocol/machines/peer/mediation/flowKind';
+import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
+import { projectSessionEffectiveAccessV1, resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 
 import { readMachineLiveStreamFeatureEnv, readMachineTunnelFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import {
     readAvailableMachineIrohEndpointAuthority,
+    readAvailableMachineIrohTransportEndpointAuthority,
+    classifyMachineAvailabilityState,
 } from "@/app/machines/machineStateGuards";
-import { resolveMachineAdmission } from '@/app/machines/machineAccess';
+import {
+    resolveMachineAdmissionInTx,
+    resolveMachineAdmissionsInTx,
+    resolveMachineAdmissionsWithIrohEndpointsInTx,
+} from '@/app/machines/machineAccess';
+import { inReadSnapshot } from '@/storage/inTx';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
     createServerFeatureGatePreHandler,
     isPeerMediationGrantSigningAdvertisedForRequest,
@@ -28,6 +41,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import {
     mintDirectRouteGrantV1,
     mintDirectRouteGrantV2,
+    isWorkspaceSyncMachineCarrierGrant,
     resolvePeerMediationGrantSigningConfig,
 } from "@/app/machines/peer/mediation/mintDirectRouteGrantV1";
 import { resolveMachineLiveStreamRelayCaps } from "@/app/machines/peer/mediation/stream/relayCaps";
@@ -40,7 +54,8 @@ type PeerMediationGrantRouteRequest = Readonly<{
     body?: unknown;
     userId?: unknown;
     authAuthority?: "present_user" | "account_automation";
-}>;
+}> & Partial<Pick<FastifyRequest, 'externalActionExecutionAuthorized' | 'externalActionExecutionAuthorizationBinding'
+    | 'externalActionDeploymentChildMachineRead' | 'externalActionDeploymentChildSigner' | 'authTokenAuthenticationEvidence'>>;
 
 type RoutePreHandlerArray = Extract<NonNullable<RouteShorthandOptions["preHandler"]>, readonly unknown[]>;
 type RoutePreHandler = RoutePreHandlerArray extends readonly (infer T)[] ? T : never;
@@ -64,6 +79,7 @@ export type RegisterPeerMediationGrantRoutesOptions = Readonly<{
     env?: NodeJS.ProcessEnv;
     nowMs?: () => number;
     readMachineIrohEndpointAuthority?: PeerMediationMachineIrohEndpointAuthorityReader;
+    readMachineIrohTransportEndpointAuthority?: (params: Readonly<{ machineId: string }>) => Promise<MachineIrohEndpointAuthorityV1 | null>;
     verifyViewerSocketOwnership?: PeerMediationViewerSocketOwnershipVerifier;
 }>;
 
@@ -95,6 +111,7 @@ const LiveStreamServerRelayAuthorizationRequestSchema = z.strictObject({
     // grant is minted bound to it so the relay delivers frames to exactly that tab. It is part of
     // the signed payload, so it must round-trip mint → start-request → handler-verify unchanged.
     viewerSocketId: z.optional(z.string().check(z.minLength(1))),
+    sourceAdmission: z.optional(MachineLiveStreamSourceAdmissionV1Schema),
     scope: LiveStreamGrantScopeV1Schema,
 });
 
@@ -128,6 +145,16 @@ const PeerMediationGrantRequestSchema = z.union([
     VoiceMediaServerRelayAuthorizationRequestSchema,
 ]);
 
+const parsedGrantRequests = new WeakMap<object, ReturnType<typeof PeerMediationGrantRequestSchema.safeParse>>();
+
+function parsePeerMediationGrantRequest(request: object & Readonly<{ body?: unknown }>) {
+    const cached = parsedGrantRequests.get(request);
+    if (cached) return cached;
+    const parsed = PeerMediationGrantRequestSchema.safeParse(request.body);
+    parsedGrantRequests.set(request, parsed);
+    return parsed;
+}
+
 /**
  * The mint gate must consult the same feature bit the client uses to attempt the route and the
  * daemon uses to register the flow it accepts; `resolvePeerRouteFeatureId` in the protocol is the
@@ -141,7 +168,7 @@ function createPeerMediationGrantFeatureGatePreHandler(
     env: NodeJS.ProcessEnv,
 ): RoutePreHandler {
     return async (request, reply) => {
-        const parsed = PeerMediationGrantRequestSchema.safeParse(request.body);
+        const parsed = parsePeerMediationGrantRequest(request);
         if (!parsed.success) return undefined;
 
         const featureId = resolveRouteGrantFeatureId(parsed.data);
@@ -219,10 +246,33 @@ export function registerPeerMediationGrantRoutes(
 ): void {
     const env = options.env ?? process.env;
     const nowMs = options.nowMs ?? Date.now;
+    const hasCustomIrohEndpointAuthorityReader =
+        options.readMachineIrohEndpointAuthority !== undefined
+        || options.readMachineIrohTransportEndpointAuthority !== undefined;
     const readMachineIrohEndpointAuthority =
         options.readMachineIrohEndpointAuthority ?? readAvailableMachineIrohEndpointAuthority;
+    const readMachineIrohTransportEndpointAuthority =
+        options.readMachineIrohTransportEndpointAuthority ?? readAvailableMachineIrohTransportEndpointAuthority;
     const verifyViewerSocketOwnership =
         options.verifyViewerSocketOwnership ?? app.verifyPeerMediationViewerSocketOwnership;
+
+    function rejectAdmission(
+        accountId: string,
+        admission: Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>,
+        sharedReasonCode: 'route_unavailable' | 'machine_rpc_method_server_required' | null,
+    ): { ok: false; reasonCode: string; receipt: string } | null {
+        // Custodian carriers have one Account identity. Personal live viewing
+        // instead consumes the installed source admission at its mint boundary.
+        // A null shared code admits current shared access (transport-only grants).
+        const reasonCode = admission.kind === 'denied' ? admission.code
+            : sharedReasonCode !== null && admission.custodianAccountId !== accountId ? sharedReasonCode : null;
+        if (!reasonCode) return null;
+        return {
+            ok: false,
+            reasonCode,
+            receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected,
+        };
+    }
 
     /**
      * Validate that every referenced machine id is an `available` machine owned by the
@@ -232,21 +282,20 @@ export function registerPeerMediationGrantRoutes(
     async function rejectUnlessMachinesOwned(
         accountId: string,
         machineIds: readonly string[],
-        sharedReasonCode: 'route_unavailable' | 'machine_rpc_method_server_required' = 'route_unavailable',
+        sharedReasonCode: 'route_unavailable' | 'machine_rpc_method_server_required' | null = 'route_unavailable',
     ): Promise<{ ok: false; reasonCode: string; receipt: string } | null> {
-        for (const machineId of new Set(machineIds)) {
-            const admission = await resolveMachineAdmission({ actorAccountId: accountId, machineId });
-            // Existing signed carriers have one Account identity, not separate
-            // actor/custodian currentness. A share cannot authorize such a ticket.
-            const reasonCode = admission.kind === 'denied' ? admission.code
-                : admission.custodianAccountId !== accountId ? sharedReasonCode : null;
-            if (reasonCode) {
-                return {
-                    ok: false,
-                    reasonCode,
-                    receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected,
-                };
-            }
+        const uniqueMachineIds = [...new Set(machineIds)];
+        if (uniqueMachineIds.length === 0) return null;
+        const admissions = await inReadSnapshot(tx => resolveMachineAdmissionsInTx(tx, {
+            actorAccountId: accountId,
+            machineIds: uniqueMachineIds,
+        }));
+        for (const machineId of uniqueMachineIds) {
+            const admission = admissions.get(machineId);
+            const rejection = admission
+                ? rejectAdmission(accountId, admission, sharedReasonCode)
+                : { ok: false as const, reasonCode: 'access_denied', receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected };
+            if (rejection) return rejection;
         }
         return null;
     }
@@ -266,11 +315,8 @@ export function registerPeerMediationGrantRoutes(
         };
     }
 
-    async function rejectUnlessIrohMachineEndpointsCurrent(
-        accountId: string,
-        binding: IrohPeerRouteBindingV2,
-    ): Promise<{ ok: false; reasonCode: string; receipt: string } | null> {
-        const machineEndpoints = [
+    function expectedIrohMachineEndpoints(binding: IrohPeerRouteBindingV2) {
+        return [
             { machineId: binding.target.machineId, endpointId: binding.target.endpointId },
             ...(binding.initiator.kind === "machine"
                 ? [{
@@ -279,27 +325,133 @@ export function registerPeerMediationGrantRoutes(
                 }]
                 : []),
         ];
+    }
+
+    function rejectIrohEndpointMismatch(
+        authority: MachineIrohEndpointAuthorityV1 | null,
+        expectedEndpointId: string,
+    ): { ok: false; reasonCode: string; receipt: string } | null {
+        if (!authority) {
+            return {
+                ok: false,
+                reasonCode: "machine_iroh_endpoint_unavailable",
+                receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected,
+            };
+        }
+        if (authority.endpointId !== expectedEndpointId) {
+            return {
+                ok: false,
+                reasonCode: "machine_iroh_endpoint_mismatch",
+                receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected,
+            };
+        }
+        return null;
+    }
+
+    function toValidatedIrohEndpointDescriptor(
+        authority: MachineIrohEndpointAuthorityV1 | null,
+    ): IrohEndpointDescriptorV1 | undefined {
+        if (!authority) return undefined;
+        const { revision: _revision, ...descriptor } = authority;
+        const parsed = IrohEndpointDescriptorV1Schema.safeParse(descriptor);
+        return parsed.success ? parsed.data : undefined;
+    }
+
+    async function rejectUnlessIrohMachineEndpointsCurrent(
+        accountId: string,
+        binding: IrohPeerRouteBindingV2,
+        transportOnly = false,
+    ): Promise<{ ok: false; reasonCode: string; receipt: string } | { ok: true; targetEndpoint?: IrohEndpointDescriptorV1 }> {
+        const machineEndpoints = expectedIrohMachineEndpoints(binding);
+        let targetEndpoint: IrohEndpointDescriptorV1 | undefined;
+        if (!hasCustomIrohEndpointAuthorityReader) {
+            const uniqueMachineIds = [...new Set(machineEndpoints.map(entry => entry.machineId))];
+            const rows = await inReadSnapshot(tx => tx.machine.findMany({
+                where: {
+                    id: { in: uniqueMachineIds },
+                    ...(transportOnly ? {} : { accountId }),
+                },
+                select: {
+                    id: true,
+                    revokedAt: true,
+                    replacedByMachineId: true,
+                    operationProtocolCapabilities: true,
+                    operationProtocolCapabilitiesRevision: true,
+                },
+            }));
+            const byId = new Map(rows.map(row => [row.id, row]));
+            for (const expected of machineEndpoints) {
+                const machine = byId.get(expected.machineId) ?? null;
+                const authority = machine && classifyMachineAvailabilityState(machine) === 'available'
+                    ? readMachineIrohEndpointAuthorityV1({
+                        capabilities: machine.operationProtocolCapabilities,
+                        revision: machine.operationProtocolCapabilitiesRevision,
+                    })
+                    : null;
+                const rejection = rejectIrohEndpointMismatch(authority, expected.endpointId);
+                if (rejection) return rejection;
+                if (expected.machineId === binding.target.machineId) {
+                    targetEndpoint = toValidatedIrohEndpointDescriptor(authority);
+                }
+            }
+            return { ok: true, ...(targetEndpoint ? { targetEndpoint } : {}) };
+        }
         for (const expected of machineEndpoints) {
-            const authority = await readMachineIrohEndpointAuthority({
+            const authority = transportOnly ? await readMachineIrohTransportEndpointAuthority({ machineId: expected.machineId }) : await readMachineIrohEndpointAuthority({
                 accountId,
                 machineId: expected.machineId,
             });
-            if (!authority) {
-                return {
-                    ok: false,
-                    reasonCode: "machine_iroh_endpoint_unavailable",
-                    receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected,
-                };
-            }
-            if (authority.endpointId !== expected.endpointId) {
-                return {
-                    ok: false,
-                    reasonCode: "machine_iroh_endpoint_mismatch",
-                    receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected,
-                };
+            const rejection = rejectIrohEndpointMismatch(authority, expected.endpointId);
+            if (rejection) return rejection;
+            if (expected.machineId === binding.target.machineId) {
+                targetEndpoint = toValidatedIrohEndpointDescriptor(authority);
             }
         }
-        return null;
+        return { ok: true, ...(targetEndpoint ? { targetEndpoint } : {}) };
+    }
+
+    async function rejectUnlessDirectMachinesAndIrohEndpointsAdmitted(params: Readonly<{
+        accountId: string;
+        machineIds: readonly string[];
+        sharedReasonCode: 'route_unavailable' | 'machine_rpc_method_server_required' | null;
+        irohBinding?: IrohPeerRouteBindingV2;
+        transportOnly: boolean;
+    }>): Promise<{ ok: false; reasonCode: string; receipt: string } | { ok: true; targetEndpoint?: IrohEndpointDescriptorV1 }> {
+        if (!params.irohBinding || hasCustomIrohEndpointAuthorityReader) {
+            const ownershipRejection = await rejectUnlessMachinesOwned(params.accountId, params.machineIds, params.sharedReasonCode);
+            if (ownershipRejection) return ownershipRejection;
+            if (params.irohBinding) {
+                return rejectUnlessIrohMachineEndpointsCurrent(params.accountId, params.irohBinding, params.transportOnly);
+            }
+            return { ok: true };
+        }
+        const machineEndpoints = expectedIrohMachineEndpoints(params.irohBinding);
+        const admissionMachineIds = [...new Set(params.machineIds)];
+        const allMachineIds = [...new Set([...admissionMachineIds, ...machineEndpoints.map(entry => entry.machineId)])];
+        const entries = await inReadSnapshot(tx => resolveMachineAdmissionsWithIrohEndpointsInTx(tx, {
+            actorAccountId: params.accountId,
+            machineIds: allMachineIds,
+        }));
+        for (const machineId of admissionMachineIds) {
+            const entry = entries.get(machineId);
+            const rejection = entry
+                ? rejectAdmission(params.accountId, entry.admission, params.sharedReasonCode)
+                : { ok: false as const, reasonCode: 'access_denied', receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected };
+            if (rejection) return rejection;
+        }
+        let targetEndpoint: IrohEndpointDescriptorV1 | undefined;
+        for (const expected of machineEndpoints) {
+            const entry = entries.get(expected.machineId);
+            const ownedMatches = params.transportOnly
+                || (entry?.admission.kind === 'admitted' && entry.admission.custodianAccountId === params.accountId);
+            const authority = ownedMatches ? (entry?.irohEndpointAuthority ?? null) : null;
+            const rejection = rejectIrohEndpointMismatch(authority, expected.endpointId);
+            if (rejection) return rejection;
+            if (expected.machineId === params.irohBinding.target.machineId) {
+                targetEndpoint = toValidatedIrohEndpointDescriptor(authority);
+            }
+        }
+        return { ok: true, ...(targetEndpoint ? { targetEndpoint } : {}) };
     }
 
     app.post("/v1/machines/peer/mediation/route-grants", {
@@ -312,7 +464,7 @@ export function registerPeerMediationGrantRoutes(
             app.authenticate,
         ],
     }, async (request: PeerMediationGrantRouteRequest) => {
-        const parsed = PeerMediationGrantRequestSchema.safeParse(request.body);
+        const parsed = parsePeerMediationGrantRequest(request);
         if (!parsed.success) {
             return {
                 ok: false,
@@ -321,8 +473,11 @@ export function registerPeerMediationGrantRoutes(
             };
         }
 
-        // Only the preview access owner can mint resource/policy-bound authority.
-        if (parsed.data.scope.kind === 'tcp_tunnel' && parsed.data.scope.preview) {
+        // Preview authority belongs to its access owner. Service exports use
+        // only the endpoint-bound V2 carrier and B's local export admission.
+        if (parsed.data.scope.kind === 'tcp_tunnel' && (parsed.data.scope.preview
+            || parsed.data.scope.serviceExport && !("v" in parsed.data && parsed.data.v === 2
+                && parsed.data.routeKind === 'iroh_peer'))) {
             return { ok: false, reasonCode: 'invalid_scope', receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected };
         }
 
@@ -418,11 +573,59 @@ export function registerPeerMediationGrantRoutes(
                 "viewer_socket_not_owned",
             );
             if (viewerSocketOwnershipRejection) return viewerSocketOwnershipRejection;
-            const ownershipRejection = await rejectUnlessMachinesOwned(accountId, [
-                parsed.data.machineId,
-                parsed.data.targetMachineId,
-            ]);
-            if (ownershipRejection) return ownershipRejection;
+            const sourceAdmission = parsed.data.sourceAdmission;
+            let personalSourceCustodianAccountId: string | undefined;
+            let sessionBrowserAccess: SocketRpcSessionBrowserAuthorizationContext | undefined;
+            if (sourceAdmission) {
+                const binding = sourceAdmission.payload.liveStreamSourceAdmission;
+                const sourceDenied = { ok: false, reasonCode: 'capture_source_denied', receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected } as const;
+                if (request.authAuthority !== 'present_user' || !parsed.data.viewerSocketId
+                    || parsed.data.machineId !== parsed.data.targetMachineId
+                    || sourceAdmission.payload.machineId !== parsed.data.machineId
+                    || binding.actorAccountId !== accountId
+                    || binding.streamFamily !== parsed.data.scope.streamFamily
+                    || binding.sourceId !== parsed.data.scope.sourceId
+                    || binding.homeServerIdentityId !== await getOrCreateServerIdentityId()) return sourceDenied;
+                const admitted = await inReadSnapshot(async tx => {
+                    const machine = await tx.machine.findUnique({ where: { id: sourceAdmission.payload.machineId }, select: {
+                        accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+                    } });
+                    if (!machine?.installationPublicKey || classifyMachineAvailabilityState(machine) !== 'available'
+                        || machine.accountId !== sourceAdmission.payload.accountId
+                        || machine.installationId !== sourceAdmission.payload.installationId
+                        || !verifyMachineInstallationProof({ payload: sourceAdmission.payload,
+                            proof: sourceAdmission.proof, publicKey: machine.installationPublicKey })) return null;
+                    if (binding.sessionBrowserSessionId) {
+                        if (binding.streamFamily !== 'browser.streamed') return null;
+                        const decision = await resolveSessionAccessForOperation(tx, { accountId,
+                            sessionId: binding.sessionBrowserSessionId, capability: 'readTranscript',
+                            authentication: readSessionAccessAuthenticationFromRequest(request) });
+                        if (decision.status !== 'allowed') return null;
+                        return { custodianAccountId: machine.accountId, sessionBrowserAccess: {
+                            kind: 'session.browser' as const, sessionId: binding.sessionBrowserSessionId,
+                            actorAccountId: accountId, custodianAccountId: machine.accountId,
+                            machineId: sourceAdmission.payload.machineId, installationId: sourceAdmission.payload.installationId,
+                            effectiveAccess: projectSessionEffectiveAccessV1(decision.access),
+                        } };
+                    }
+                    const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: accountId,
+                        machineId: sourceAdmission.payload.machineId, requireOnline: true,
+                        callerAuthority: 'present_user', rpcMethod: RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT });
+                    if (admission.kind !== 'admitted') return null;
+                    if (admission.custodianAccountId !== sourceAdmission.payload.accountId
+                        || admission.installationId !== sourceAdmission.payload.installationId) return null;
+                    return { custodianAccountId: admission.custodianAccountId, sessionBrowserAccess: undefined };
+                });
+                if (!admitted) return sourceDenied;
+                personalSourceCustodianAccountId = admitted.custodianAccountId;
+                sessionBrowserAccess = admitted.sessionBrowserAccess;
+            } else {
+                const ownershipRejection = await rejectUnlessMachinesOwned(accountId, [
+                    parsed.data.machineId,
+                    parsed.data.targetMachineId,
+                ]);
+                if (ownershipRejection) return ownershipRejection;
+            }
 
             const featureEnv = readMachineLiveStreamFeatureEnv(env);
             if (!featureEnv.serverRoutedEnabled || !featureEnv.serverRoutedCaps) {
@@ -450,13 +653,17 @@ export function registerPeerMediationGrantRoutes(
             }
 
             return mintMachineLiveStreamRelayAuthorizationV1({
-                accountId,
+                accountId: personalSourceCustodianAccountId ?? accountId,
                 sourceMachineId: parsed.data.machineId,
                 targetMachineId: parsed.data.targetMachineId,
                 streamId: parsed.data.scope.streamId,
                 streamFamily: parsed.data.scope.streamFamily,
                 ...(parsed.data.scope.sourceId ? { sourceId: parsed.data.scope.sourceId } : {}),
                 ...(parsed.data.viewerSocketId ? { viewerSocketId: parsed.data.viewerSocketId } : {}),
+                ...(sourceAdmission ? { personalViewer: { viewerAccountId: accountId,
+                    sourceMachineInstallationId: sourceAdmission.payload.installationId,
+                    personalSourceAdmission: sourceAdmission.payload.liveStreamSourceAdmission,
+                    ...(sessionBrowserAccess ? { sessionBrowserAccess } : {}) } } : {}),
                 ...(parsed.data.codecId ? { codecId: parsed.data.codecId } : {}),
                 ...(parsed.data.viewerCodecs ? { viewerCodecs: parsed.data.viewerCodecs } : {}),
                 caps: effectiveCaps,
@@ -473,23 +680,51 @@ export function registerPeerMediationGrantRoutes(
         const irohBinding: IrohPeerRouteBindingV2 | undefined = "iroh" in parsed.data
             ? parsed.data.iroh
             : undefined;
-        const directOwnershipRejection = await rejectUnlessMachinesOwned(accountId, [
-            parsed.data.machineId,
-            ...(irohBinding?.initiator.kind === "machine"
-                ? [irohBinding.initiator.machineId]
-                : []),
-        ], parsed.data.flowKind === 'machine_rpc' ? 'machine_rpc_method_server_required' : 'route_unavailable');
-        if (directOwnershipRejection) return directOwnershipRejection;
-        if (irohBinding) {
-            const endpointAuthorityRejection = await rejectUnlessIrohMachineEndpointsCurrent(
+        const childAdmission = request.externalActionDeploymentChildMachineRead;
+        const childSigner = request.externalActionDeploymentChildSigner;
+        const workspaceCarrier = isWorkspaceSyncMachineCarrierGrant({
+            routeKind: parsed.data.routeKind, scope: parsed.data.scope, iroh: irohBinding,
+        });
+        // B resolves its signed binding against the current local export at
+        // inner open. Home admits only this authenticated actor's A/B access.
+        const serviceExportCarrier = parsed.data.routeKind === 'iroh_peer'
+            && parsed.data.scope.kind === 'tcp_tunnel' && parsed.data.scope.serviceExport !== undefined;
+        // Authentication already admitted the exact child and codec holder.
+        // Consume its typed result rather than repeating job/receiver admission.
+        // The exact native Sync envelope grants transport only, so current
+        // shared Machine access suffices. Its receiving prepared target owns
+        // filesystem authority and binds the signed actor.
+        let validatedTargetEndpoint: IrohEndpointDescriptorV1 | undefined;
+        if (childAdmission && !serviceExportCarrier) {
+            if (irohBinding) {
+                const endpointAuthorityResult = await rejectUnlessIrohMachineEndpointsCurrent(
+                    childAdmission.codecAdmission.custodianAccountId,
+                    irohBinding,
+                    workspaceCarrier,
+                );
+                if (!endpointAuthorityResult.ok) return endpointAuthorityResult;
+                validatedTargetEndpoint = endpointAuthorityResult.targetEndpoint;
+            }
+        } else {
+            const directAdmissionResult = await rejectUnlessDirectMachinesAndIrohEndpointsAdmitted({
                 accountId,
+                machineIds: [
+                    parsed.data.machineId,
+                    ...(irohBinding?.initiator.kind === "machine"
+                        ? [irohBinding.initiator.machineId]
+                        : []),
+                ],
+                sharedReasonCode: workspaceCarrier || serviceExportCarrier ? null
+                    : parsed.data.flowKind === 'machine_rpc' ? 'machine_rpc_method_server_required' : 'route_unavailable',
                 irohBinding,
-            );
-            if (endpointAuthorityRejection) return endpointAuthorityRejection;
+                transportOnly: workspaceCarrier || serviceExportCarrier,
+            });
+            if (!directAdmissionResult.ok) return directAdmissionResult;
+            validatedTargetEndpoint = directAdmissionResult.targetEndpoint;
         }
 
         const directGrantInput = {
-            accountId,
+            accountId: childAdmission && childSigner && !serviceExportCarrier ? childSigner.custodianAccountId : accountId,
             machineId: parsed.data.machineId,
             flowKind: parsed.data.flowKind,
             routeKind: parsed.data.routeKind,
@@ -508,20 +743,19 @@ export function registerPeerMediationGrantRoutes(
             },
         };
         if ("v" in parsed.data && parsed.data.v === 2) {
-            return mintDirectRouteGrantV2({
+            const minted = mintDirectRouteGrantV2({
                 ...directGrantInput,
                 scope: parsed.data.scope,
                 ...(parsed.data.scope.kind === 'machine_rpc'
-                    && parsed.data.scope.allowedMethods.some(method => method === RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE
-                        || method === RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START
-                        || method === RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE
-                        || method === RPC_METHODS.DAEMON_BROWSER_VIEW_LIST
-                        || method === RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH)
                     ? { callerAuthority: request.authAuthority === 'present_user' ? 'present_user' as const : 'account_automation' as const }
                     : {}),
                 ...(irohBinding ? { iroh: irohBinding } : {}),
                 ephemeralPublicKeyBase64Url: parsed.data.ephemeralPublicKeyBase64Url,
             });
+            if (minted.ok && validatedTargetEndpoint) {
+                return { ...minted, targetEndpoint: validatedTargetEndpoint };
+            }
+            return minted;
         }
         return mintDirectRouteGrantV1({
             ...directGrantInput,

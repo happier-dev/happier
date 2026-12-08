@@ -1,3 +1,4 @@
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -8,20 +9,21 @@ import {
     type SessionListRowDensity,
 } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { useIsTablet } from '@/utils/platform/responsive';
-import { WORKER_KIND_GLYPHS } from '@/components/sessions/work/workerKindGlyphs';
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { SessionAvatar } from '@/components/sessions/bots/face/SessionAvatar';
 import { Item } from '@/components/ui/lists/Item';
 import { Icon } from '@/components/ui/icons/Icon';
 import { CollectionRowLine } from '@/components/ui/lists/collection/CollectionRowContent';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useActiveServerAccountScope, useSessionDisplayNameSource } from '@/sync/domains/state/storage';
-import { getSessionAvatarId, getSessionName } from '@/utils/sessions/sessionUtils';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useWorkflowsDestinationAccess } from '@/components/workflows/gating/workflowsDestinationAccess';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { t } from '@/text';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { presentScheduleHold, readTriggerScheduleHold } from './scheduleHoldPresentation';
 import { formatNextScheduledRun, formatNextScheduledRunAccessibilityLabel, formatNextScheduledRunTime, formatTriggerSummary, readNextScheduledRunRefreshAtMs } from './formatTriggerSummary';
 import { resolveTriggerEventGroup } from './triggerEventGroups';
 import { describeTriggerTarget } from './sessionTriggerGroups';
@@ -29,6 +31,7 @@ import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
 import { projectScheduledWorkflowRows } from './scheduledWorkflowRows';
 import type { ScheduledWorkflowRow } from './scheduledWorkflowRows';
+import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 
 const ACCOUNT_SCHEDULES = { scope: 'account_all' } as const;
 
@@ -37,7 +40,10 @@ const ACCOUNT_SCHEDULES = { scope: 'account_all' } as const;
  * know whether anything is scheduled before it draws its own heading (the Session's "Writes here")
  * reads it here and hands the result to `ScheduledWorkflowRows`.
  */
-export function useScheduledWorkflowRows(sessionId?: string): {
+export function useScheduledWorkflowRows(sessionId?: string, options?: Readonly<{
+    /** A host that may not draw the group (another list scope) issues no read: it is `ready` with no rows. */
+    enabled?: boolean;
+}>): {
     available: boolean;
     rows: readonly ScheduledWorkflowRow[];
     status: ReturnType<typeof useWorkflowTriggerSets>['status'];
@@ -46,7 +52,7 @@ export function useScheduledWorkflowRows(sessionId?: string): {
 } {
     const scope = useActiveServerAccountScope();
     const access = useWorkflowsDestinationAccess();
-    const available = access.kind === 'workflows' || access.kind === 'triggersOnly';
+    const available = access.kind === 'workflows' && options?.enabled !== false;
     const read = useWorkflowTriggerSets(scope && available ? ACCOUNT_SCHEDULES : null);
     const previous = React.useRef<readonly ScheduledWorkflowRow[]>([]);
     const rows = React.useMemo(() => {
@@ -57,14 +63,17 @@ export function useScheduledWorkflowRows(sessionId?: string): {
         });
         return previous.current;
     }, [read.sets, sessionId]);
-    return { available, rows, status: read.status, retry: read.retry, serverId: scope?.serverId ?? null };
+    const serverId = scope?.serverId ?? null;
+    // One identity per answer: a host that hands the read to a retained list cell redraws it only on change.
+    return React.useMemo(() => ({ available, rows, status: read.status, retry: read.retry, serverId }),
+        [available, rows, read.status, read.retry, serverId]);
 }
 
 export type ScheduledWorkflowRowsRead = ReturnType<typeof useScheduledWorkflowRows>;
 
 /**
- * The scheduled rows of one read, then its failure line. A read in flight draws nothing extra: its
- * host either keeps the last-known rows or is not drawn yet. Mounted only where rows may show.
+ * The scheduled rows of one read. Its host owns the load state and recovery, so
+ * Account upcoming work and Session Habits each present a failure exactly once.
  */
 export const ScheduledWorkflowRows = React.memo(function ScheduledWorkflowRows(props: Readonly<{
     read: ScheduledWorkflowRowsRead; sessionId?: string;
@@ -86,19 +95,16 @@ export const ScheduledWorkflowRows = React.memo(function ScheduledWorkflowRows(p
             params: { id: set.target.ref, intent: 'schedule' } } as never);
         else router.push({ pathname: '/workflows', params: { trigger: set.automationId } } as never);
     }, [router, serverId]);
-    return <>
-        <ScheduledWorkflowSectionView rows={read.rows} onOpen={open} resolveWorkflowTitle={resolveWorkflowTitle}
-            sessionId={props.sessionId} density={props.density} />
-        {props.sessionId !== undefined ? <ScheduledWorkflowReadFailure read={read} sessionId={props.sessionId} /> : null}
-    </>;
+    return <ScheduledWorkflowSectionView rows={read.rows} onOpen={open} resolveWorkflowTitle={resolveWorkflowTitle}
+        sessionId={props.sessionId} density={props.density} />;
 });
 
 const ScheduledWorkflowReadFailure = React.memo(function ScheduledWorkflowReadFailure(props: Readonly<{
-    read: ScheduledWorkflowRowsRead; sessionId?: string;
+    read: ScheduledWorkflowRowsRead;
 }>) {
     if (props.read.status !== 'failed') return null;
     return <SurfaceFreshnessLine testID="scheduled-workflow-read" tone="warning"
-        reason={t(props.sessionId === undefined ? 'workflows.triggers.section.accountLoadFailed' : 'workflows.triggers.section.loadFailed')}
+        reason={t('workflows.triggers.section.accountLoadFailed')}
         action={{ label: t('workflows.retry'), onPress: props.read.retry }} />;
 });
 
@@ -110,9 +116,14 @@ export const ScheduledWorkflowSection = React.memo(function ScheduledWorkflowSec
 });
 
 /**
- * Drawn only once it has rows or a failure to say: the group may not exist, so a read in flight holds
- * no placeholder that would later collapse and move every session row under it.
+ * Whether the group is drawn: once it has rows or a failure to say. The group may not exist, so a read in
+ * flight holds no placeholder that would later collapse and move every session row under it; the session
+ * list instead presents once this read first settles (`SessionListVirtualizedContent`).
  */
+export function isScheduledWorkflowGroupShown(read: ScheduledWorkflowRowsRead): boolean {
+    return read.available && (read.rows.length > 0 || read.status === 'failed');
+}
+
 export const ScheduledWorkflowGroup = React.memo(function ScheduledWorkflowGroup(props: Readonly<{
     read: ScheduledWorkflowRowsRead; density?: SessionListRowDensity;
 }>) {
@@ -125,7 +136,7 @@ export const ScheduledWorkflowGroup = React.memo(function ScheduledWorkflowGroup
         () => (hidden > 0 ? { ...read, rows: read.rows.slice(0, COLLAPSED_SCHEDULE_ROWS) } : read),
         [hidden, read],
     );
-    if (!read.available || (read.rows.length === 0 && read.status !== 'failed')) return null;
+    if (!isScheduledWorkflowGroupShown(read)) return null;
     return <SessionListGroup testID="workflows-column:group:scheduled" countTestID="workflows-column:group:scheduled-count"
         title={t('sessionWork.scheduled.title')} count={read.rows.length}
         footer={<ScheduledWorkflowReadFailure read={read} />}>
@@ -142,8 +153,9 @@ export const ScheduledWorkflowSectionView = React.memo(function ScheduledWorkflo
     rows: readonly ScheduledWorkflowRow[]; onOpen: (row: ScheduledWorkflowRow) => void;
     resolveWorkflowTitle?: (ref: string) => string | null; sessionId?: string; density?: SessionListRowDensity;
 }>) {
-    return <>{props.rows.map(row => <ScheduledRow key={row.key} row={row} onOpen={props.onOpen}
-        resolveWorkflowTitle={props.resolveWorkflowTitle} sessionId={props.sessionId} density={props.density} />)}</>;
+    // The rows in drawn order: the one list-row rule runs between them (a sheet's rows keep their sheet's dividers).
+    return <CollectionRows>{props.rows.map(row => <ScheduledRow key={row.key} row={row} onOpen={props.onOpen}
+        resolveWorkflowTitle={props.resolveWorkflowTitle} sessionId={props.sessionId} density={props.density} />)}</CollectionRows>;
 });
 
 const ScheduledRow = React.memo(function ScheduledRow(props: Readonly<{
@@ -156,6 +168,7 @@ const ScheduledRow = React.memo(function ScheduledRow(props: Readonly<{
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, row.trigger.nextRunAt !== null);
     const title = describeTriggerTarget(row.set.target, props.resolveWorkflowTitle ?? (() => null));
     const enabled = row.set.enabled && row.trigger.enabled;
+    const hold = presentScheduleHold(readTriggerScheduleHold(row.set, row.trigger.id));
     const authoredLeaves = row.set.target?.kind === 'inline'
         ? new Map(walkWorkflowBlocks(row.set.target.definition.blocks).map(block => [block.id, block])) : null;
     const steps = row.set.destinations?.leaves.flatMap(leaf => {
@@ -165,13 +178,13 @@ const ScheduledRow = React.memo(function ScheduledRow(props: Readonly<{
             : t('message.provenanceWorkflow'));
         return stepTitle === title.trim() ? [] : [t('sessionWork.scheduled.step', { ordinal: leaf.ordinal, title: stepTitle })];
     }) ?? [];
-    const label = [title, formatNextScheduledRun(row.trigger.nextRunAt, enabled, nowMs), ...steps, formatTriggerSummary(row.trigger),
-        formatNextScheduledRunAccessibilityLabel(row.trigger.nextRunAt, enabled, nowMs)].join('. ');
+    const label = [title, formatNextScheduledRun(row.trigger.nextRunAt, enabled, nowMs, hold), ...steps, formatTriggerSummary(row.trigger),
+        formatNextScheduledRunAccessibilityLabel(row.trigger.nextRunAt, enabled, nowMs, hold)].join('. ');
     // One occurrence row for both hosts. The next run is the trailing meta, in the column where Runs
     // show their state word; the quiet line says which step writes where and on what schedule.
-    // In a Session's "Writes here" the row sits beside the Runs that already write there, so it leads
-    // with the workflow mark (lab lane12-final `b-habit T`); in the session list every row is
-    // scheduled, so the event glyph tells a schedule from an event, and the destinations follow.
+    // In a Session's Triggers section the row writes into that Session, so it leads with the inbound glyph its
+    // Writes-here Runs share (owner 0936 #14); in the session list every row is scheduled, so the event glyph
+    // tells a schedule from an event, and the destinations follow.
     const destinations = props.sessionId === undefined ? row.set.destinations?.targetSessionIds ?? [] : [];
     const listDensity = props.sessionId === undefined ? props.density : undefined;
     // In the session list the row takes the density, mark slot and title size of the session rows around
@@ -187,9 +200,18 @@ const ScheduledRow = React.memo(function ScheduledRow(props: Readonly<{
             // One line in the compact list, like the Session rows around it.
             ...(listDensity === 'minimal' ? { titleLines: 1 } : {}),
             pressableStyle: SESSION_LIST_GROUP_ROW_PROPS.pressableStyle,
-            style: [SESSION_LIST_GROUP_ROW_PROPS.style, { minHeight: geometry.densityViewState.rowHeight }] };
+            showDivider: SESSION_LIST_GROUP_ROW_PROPS.showDivider,
+            // A one-line row is exactly the list's row height, like the Drafts and Session rows beside it.
+            style: [SESSION_LIST_GROUP_ROW_PROPS.style, listDensity === 'minimal'
+                ? { height: geometry.densityViewState.rowHeight, minHeight: geometry.densityViewState.rowHeight, paddingVertical: 0 }
+                : { minHeight: geometry.densityViewState.rowHeight }] };
     })() : {};
-    const quiet = [...steps, formatTriggerSummary(row.trigger)].join(' · ');
+    // In a Session's section a hold is a state sentence, too wide for the title line's meta: it leads the quiet line
+    // beneath instead, so the title keeps its words on a narrow pane (R11 M8). A time stays beside the title.
+    const holdBeneath = props.sessionId !== undefined && hold !== null && enabled
+        && (row.trigger.nextRunAt === null || row.trigger.nextRunAt <= nowMs);
+    const quiet = [...(holdBeneath ? [formatNextScheduledRunTime(row.trigger.nextRunAt, enabled, nowMs, hold)] : []),
+        ...steps, formatTriggerSummary(row.trigger)].join(' · ');
     // A compact list row is one line (lab `clfamily`: "Morning brief · Mon 9:00"); its schedule, steps and
     // destinations stay in its name for assistive technology and on the page it opens.
     const oneLine = listDensity === 'minimal';
@@ -200,23 +222,29 @@ const ScheduledRow = React.memo(function ScheduledRow(props: Readonly<{
             {destinations.map(sessionId => <DestinationChip key={sessionId} sessionId={sessionId} rowKey={row.key} />)}
         </View></> : quiet}
         subtitleTestID={oneLine ? undefined : `scheduled-workflow:${row.key}-subtitle`}
-        detail={formatNextScheduledRunTime(row.trigger.nextRunAt, enabled, nowMs)}
-        detailTestID={`scheduled-workflow:${row.key}-next`}
-        icon={<Icon name={props.sessionId !== undefined ? WORKER_KIND_GLYPHS.workflow_run : resolveTriggerEventGroup(row.trigger).glyph} />}
+        // In a Session's section the next run is the title line's meta, as a Run's state word is (lab Writes here); the
+        // session list keeps it in the trailing column its Session rows use.
+        {...(props.sessionId !== undefined
+            ? holdBeneath ? {} : { titleMeta: formatNextScheduledRunTime(row.trigger.nextRunAt, enabled, nowMs, hold) }
+            : { detail: formatNextScheduledRunTime(row.trigger.nextRunAt, enabled, nowMs, hold), detailTestID: `scheduled-workflow:${row.key}-next` })}
+        icon={<Icon name={props.sessionId !== undefined ? 'sign-in' : resolveTriggerEventGroup(row.trigger).glyph} />}
         {...listRow}
         accessibilityLabel={label} showChevron={false} onPress={() => props.onOpen(row)} />;
 });
 
 const DestinationChip = React.memo(function DestinationChip(props: Readonly<{ sessionId: string; rowKey: string }>) {
     const scope = useActiveServerAccountScope();
-    const session = useSessionDisplayNameSource(props.sessionId, scope?.serverId);
+    const source = useSessionDisplayNameSource(props.sessionId, scope?.serverId);
+    const isSessionVisible = useSessionRecordingVisibility();
+    const session = isSessionVisible({ sessionId: props.sessionId, serverId: scope?.serverId }) ? source : null;
     const router = useRouter();
     const label = session ? getSessionName(session, scope?.serverId) : t('message.sessionReferenceUnavailable');
     return <HappierPressable testID={`scheduled-workflow:${props.rowKey}-destination:${props.sessionId}`}
         accessibilityRole="link" accessibilityLabel={label} style={styles.destination}
         onPress={() => router.push({ pathname: '/session/[id]', params: { id: props.sessionId,
             ...(scope ? { serverId: scope.serverId } : {}) } } as never)}>
-        <Avatar id={session ? getSessionAvatarId(session, scope?.serverId) : props.sessionId} size={16} monochrome />
+        {session ? <SessionAvatar session={session} serverId={scope?.serverId} size={16} monochrome />
+            : <Avatar id={props.sessionId} size={16} monochrome />}
         <View style={styles.destinationLabel}><CollectionRowLine density="comfortable">{label}</CollectionRowLine></View>
     </HappierPressable>;
 });

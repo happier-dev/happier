@@ -18,8 +18,11 @@ import {
     describeWorkflowRunState,
     summarizeWorkflowInvocationCoverage,
     isWorkflowAttentionInvocation,
+    resolveWorkflowRunPrimaryAction,
+    canStartWorkflowAnotherRound,
+    canStartWorkflowRunAgain,
 } from './workflowLifecyclePresentation';
-import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 /**
  * The one neutral managed-lifecycle presenter.
@@ -30,6 +33,17 @@ import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/wor
  * three claims.
  */
 describe('describeWorkflowInvocationLifecycle', () => {
+    it('keeps an interrupted condition structural while its failed child owns attention (FIN M10)', () => {
+        expect(describeWorkflowInvocationLifecycle('needs_attention', { blockKind: 'if' })).toMatchObject({
+            lifecycle: 'needs_attention', label: 'workflows.runState.interrupted', attention: false,
+        });
+        expect(describeWorkflowInvocationLifecycle('waiting_for_review', { blockKind: 'step' })).toMatchObject({
+            attention: true,
+        });
+        expect(describeWorkflowInvocationLifecycle('failed', { blockKind: 'step' })).toMatchObject({
+            label: 'workflows.invocationState.failed', attention: false,
+        });
+    });
     it('withdraws held attention as soon as the canonical Stop receipt is accepted', () => {
         expect(isWorkflowAttentionInvocation('waiting_for_review', 'executable', 'running', true)).toBe(false);
         expect(isWorkflowAttentionInvocation('waiting_for_review', 'executable', 'running', false)).toBe(true);
@@ -37,6 +51,18 @@ describe('describeWorkflowInvocationLifecycle', () => {
             kindsByInvocationId: new Map([['held', 'executable']]), historyComplete: true,
             runState: 'running', cancelRequested: true,
         }).observedLeafCounts.attention).toBe(0);
+    });
+    it('withdraws failure emphasis after acknowledgement without changing the failed outcome', () => {
+        const failed = createWorkflowRunSummaryFixture({ state: 'failed', failureUnseen: true });
+        expect(describeWorkflowRunState(failed)).toMatchObject({
+            label: 'workflows.runState.failed', variant: 'danger', terminal: true,
+        });
+        const acknowledged = { ...failed, failureUnseen: false };
+        expect(describeWorkflowRunState(acknowledged)).toMatchObject({
+            label: 'workflows.runState.failed', variant: 'neutral', terminal: true,
+        });
+        expect(describeWorkflowRunState({ ...acknowledged, attentionRequired: true, invocationAttentionRequired: true }))
+            .toMatchObject({ label: 'workflows.runState.failed', variant: 'attention', terminal: true });
     });
     it('presents every canonical Run state, including an unsettled review wait', () => {
         for (const state of WORKFLOW_RUN_STATES_V1) {
@@ -61,6 +87,9 @@ describe('describeWorkflowInvocationLifecycle', () => {
             label: 'workflows.runState.interrupted', variant: 'attention' });
         // An explicit composed word (the Run page headline) stays the caller's.
         expect(describeWorkflowRunState('running', { inAttentionWindow: true, word: 'Running' }).label).toBe('Running');
+    });
+    it.each(['pause_requested', 'paused'] as const)('keeps %s visible while a child still needs attention (RUN-BAND B2)', state => {
+        expect(describeWorkflowRunState(state, { inAttentionWindow: true }).label).toBe(`workflows.runState.${state}`);
     });
     it('covers every canonical lifecycle the Protocol declares', () => {
         for (const lifecycle of WORKFLOW_INVOCATION_LIFECYCLES_V1) {
@@ -196,5 +225,63 @@ describe('summarizeWorkflowInvocationCoverage', () => {
         expect(summarizeWorkflowInvocationCoverage(rows, { ...evidence, historyComplete: true }).coverage).toBe('partial');
         expect(summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false, runState: 'failed' }).knownFailure).toBe(true);
         expect(summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false, knownFailure: true }).knownFailure).toBe(true);
+    });
+});
+
+describe('canStartWorkflowRunAgain', () => {
+    it('withholds Run again while the Run\'s Machine is unreachable: it repeats on that Machine (offline Run, one next step)', () => {
+        const base = { run: createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' }),
+            canEdit: true, hasAcceptedContext: true };
+        expect(canStartWorkflowRunAgain(base)).toBe(true);
+        expect(canStartWorkflowRunAgain({ ...base, machineReachable: true })).toBe(true);
+        expect(canStartWorkflowRunAgain({ ...base, machineReachable: false })).toBe(false);
+        expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true })).toBe(true);
+        expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true, machineReachable: false })).toBe(false);
+    });
+});
+
+describe('resolveWorkflowRunPrimaryAction', () => {
+    const base = { terminalOutcome: null, canResume: false, canRunAgain: true, canStop: false } as const;
+
+    it('leads a failed Run with Run again, even when its failure can be opened', () => {
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'failed', terminalOutcome: 'see_failures' })).toBe('run_again');
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'failed' })).toBe('run_again');
+        // Without the replay, the failure itself stays the way forward.
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'failed', terminalOutcome: 'see_failures', canRunAgain: false }))
+            .toBe('outcome');
+    });
+
+    it('keeps the outcome primary for a finished Run, and resume ahead of a replay', () => {
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'succeeded', terminalOutcome: 'open_result' })).toBe('outcome');
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'succeeded', terminalOutcome: 'see_failures' })).toBe('outcome');
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'failed', canResume: true })).toBe('resume');
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'cancelled' })).toBe('run_again');
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'interrupted', canRunAgain: false, canStop: true })).toBe('stop');
+    });
+
+    it('fills no Stop for an interrupted Run whose resume choices wait on its Machine coming back', () => {
+        // The page says the choices appear on reconnect; Stop stays a bordered control, not the way forward.
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'interrupted', canRunAgain: false, canStop: true,
+            resumeChoicesPending: true })).toBeNull();
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'interrupted', canRunAgain: false, canStop: true,
+            resumeChoicesPending: false })).toBe('stop');
+    });
+});
+
+describe('resolveWorkflowRunPrimaryAction remedies', () => {
+    const base = { terminalOutcome: null, canResume: false, canRunAgain: true, canStop: false } as const;
+
+    it('leads a failure only the Machine owner can fix to that setting, not to a rerun that would fail again', () => {
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'failed', terminalOutcome: 'see_failures',
+            remedy: 'configure_admin_access' })).toBe('remedy');
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'failed', terminalOutcome: 'see_failures',
+            remedy: 'review_machine_setup' })).toBe('remedy');
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'failed', terminalOutcome: 'see_failures', remedy: null }))
+            .toBe('run_again');
+    });
+
+    it('keeps a healthy Run without a result calm: Inspect steps is not a filled primary', () => {
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'succeeded', terminalOutcome: 'result_absent' })).toBeNull();
+        expect(resolveWorkflowRunPrimaryAction({ ...base, state: 'succeeded', terminalOutcome: 'open_result' })).toBe('outcome');
     });
 });

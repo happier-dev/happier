@@ -1,8 +1,9 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
-import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafV1, WorkflowStepExecutionSelection } from './workflowV1.js';
-import { listWorkflowBlockOrdinalsV1, workflowBlockReferenceLabel } from './workflowStepLabel.js';
-import { z } from 'zod/mini';
+import type { WorkflowDefinitionV1, WorkflowLeafV1, WorkflowStepExecutionSelection } from './workflowV1.js';
+import { workflowBlockReferenceLabel } from './workflowStepLabel.js';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from './workflowV1.js';
+import { z } from '../zodRuntimePolicy.js';
 import { listWorkflowAcceptedLeafSelectionsV1 } from './workflowStepSelectionV1.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionTargetV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
@@ -35,25 +36,25 @@ export const WorkflowResultDeliveryV1Schema = lazyZodSchema(() => z.discriminate
 ]));
 
 /** Authored structure has one leaf traversal for admission and destination projections. */
-export function collectWorkflowLeavesV1(definition: WorkflowDefinitionV1): WorkflowLeafV1[] {
+export function collectWorkflowLeavesV1(definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0]): WorkflowLeafV1[] {
   return collectWorkflowLeafPositionsV1(definition).map(entry => entry.leaf);
 }
 
-function collectWorkflowLeafPositionsV1(definition: WorkflowDefinitionV1): Array<{ leaf: WorkflowLeafV1; ordinal: number }> {
+function collectWorkflowLeafPositionsV1(definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0]): Array<{ leaf: WorkflowLeafV1; ordinal: number }> {
   const leaves: Array<{ leaf: WorkflowLeafV1; ordinal: number }> = [];
-  const ordinals = listWorkflowBlockOrdinalsV1(definition.blocks);
-  const siblings = (blocks: readonly WorkflowBlock[]) => [...blocks].reverse();
-  const pending = siblings(definition.blocks);
-  while (pending.length > 0) {
-    const block = pending.pop()!;
-    if (block.kind === 'parallel') pending.push(...block.branches.slice().reverse().flatMap(branch => siblings(branch.blocks)));
-    else if (block.kind === 'if') pending.push(...siblings(block.otherwise), ...siblings(block.then));
-    else if (block.kind === 'loop') {
-      if (block.repetition.kind === 'evaluate') pending.push(block.repetition.evaluator);
-      pending.push(...siblings(block.body));
-    } else leaves.push({ leaf: block, ordinal: Number(ordinals.get(block.id)) });
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition), 'execution')) {
+    if (block.kind === 'step' || block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow') {
+      leaves.push({ leaf: block, ordinal: leaves.length + 1 });
+    }
   }
   return leaves;
+}
+
+function actionInputNames(leaf: WorkflowLeafV1): Set<string> {
+  if (leaf.kind !== 'action') return new Set<string>();
+  const references = Object.values(leaf.input).flatMap(binding => binding.kind === 'list' ? binding.items
+    : binding.kind === 'object' ? Object.values(binding.fields) : binding.kind === 'text' ? binding.input : [binding]);
+  return new Set(references.flatMap(reference => reference.kind === 'input' ? [reference.name] : []));
 }
 
 /** The materializer's existing per-leaf Session availability relation. */
@@ -87,10 +88,10 @@ export async function resolveWorkflowDestinationsV1(input: Parameters<typeof der
   const attempted = new Set<string>();
   let destinations = deriveWorkflowDestinationsV1({ ...input, children });
   while (destinations.unresolvedWorkflowRefs.some(ref => !attempted.has(ref))) {
-    for (const ref of destinations.unresolvedWorkflowRefs) {
-      if (attempted.has(ref)) continue;
-      attempted.add(ref);
-      const child = await read(ref);
+    const pending = [...new Set(destinations.unresolvedWorkflowRefs.filter(ref => !attempted.has(ref)))];
+    for (const ref of pending) attempted.add(ref);
+    const resolved = await Promise.all(pending.map(async (ref) => [ref, await read(ref)] as const));
+    for (const [ref, child] of resolved) {
       if (child) children[ref] = child;
     }
     destinations = deriveWorkflowDestinationsV1({ ...input, children });
@@ -123,8 +124,15 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
     const positions = new Map<string, ReturnType<typeof collectWorkflowLeafPositionsV1>>();
     positions.set('$root', collectWorkflowLeafPositionsV1(input.definition));
     for (const [key, definition] of Object.entries(input.children ?? {})) positions.set(key, collectWorkflowLeafPositionsV1(definition));
-    for (const leaf of input.materializedLeaves.flatMap(listWorkflowAcceptedLeafSelectionsV1)) visit(leaf.sourceKey, leaf.blockId, leaf.selection,
-      positions.get(leaf.sourceKey)?.find(position => position.leaf.id === leaf.blockId));
+    for (const leaf of input.materializedLeaves.flatMap(listWorkflowAcceptedLeafSelectionsV1)) {
+      const position = positions.get(leaf.sourceKey)?.find(position => position.leaf.id === leaf.blockId);
+      const names = position ? actionInputNames(position.leaf) : new Set<string>();
+      const actionTargets = leaf.sessionAuthorityBindings?.filter(binding => binding.inputName === undefined
+        ? leaf.actionId === 'review.start' : names.has(binding.inputName))
+        .flatMap(binding => binding.targets.map(target => target.address.sessionId));
+      visit(leaf.sourceKey, leaf.blockId, leaf.selection, position,
+        actionTargets?.length ? { sessionIds: [...new Set(actionTargets)], usesOriginSession: false } : undefined);
+    }
   } else {
     const pending = [{ sourceKey: '$root', definition: input.definition, inputs: input.inputs ?? {} }];
     const visited = new Set<string>();
@@ -133,17 +141,31 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
       const frameKey = JSON.stringify([frame.sourceKey, frame.inputs]);
       if (visited.has(frameKey)) continue;
       visited.add(frameKey);
+      const sessionInput = (name: string) => {
+        const field = frame.definition.inputs.find(field => field.name === name);
+        const supplied = Object.hasOwn(frame.inputs, name);
+        const address = ActionSessionAddressV1Schema.safeParse(supplied ? frame.inputs[name] : field?.default);
+        const fromOrigin = !supplied && field?.defaultFrom === 'origin_session';
+        return { sessionIds: address.success ? [address.data.sessionId] : fromOrigin && input.originSessionId ? [input.originSessionId] : [],
+          usesOriginSession: fromOrigin };
+      };
       for (const position of collectWorkflowLeafPositionsV1(frame.definition)) {
         const leaf = position.leaf;
         const conversation = leaf.execution?.conversation ?? frame.definition.defaults.conversation;
         let boundInput: Parameters<typeof visit>[4];
-        if (conversation?.kind === 'input') {
-          const field = frame.definition.inputs.find(field => field.name === conversation.name);
-          const supplied = Object.hasOwn(frame.inputs, conversation.name);
-          const address = ActionSessionAddressV1Schema.safeParse(supplied ? frame.inputs[conversation.name] : field?.default);
-          const fromOrigin = !supplied && field?.defaultFrom === 'origin_session';
-          boundInput = { sessionIds: address.success ? [address.data.sessionId] : fromOrigin && input.originSessionId ? [input.originSessionId] : [],
-            usesOriginSession: fromOrigin };
+        if (conversation?.kind === 'input') boundInput = sessionInput(conversation.name);
+        if (leaf.kind === 'action') {
+          const names = actionInputNames(leaf);
+          const sessionIds: string[] = [];
+          let usesOriginSession = false;
+          const fields = frame.definition.inputs.filter(field => names.has(field.name) && field.inputType
+            && 'hostType' in field.inputType && field.inputType.hostType === 'session');
+          for (const field of fields) {
+            const target = sessionInput(field.name);
+            sessionIds.push(...target.sessionIds);
+            usesOriginSession ||= target.usesOriginSession;
+          }
+          if (fields.length) boundInput = { sessionIds: [...new Set(sessionIds)], usesOriginSession };
         }
         visit(frame.sourceKey, leaf.id, { conversation }, position, boundInput);
         if (leaf.kind !== 'workflow') continue;

@@ -4,9 +4,8 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
+import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
 import { HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 
 import { resolveAgentInputChipPickerOptionAccessibilityLabel } from "./AgentInputChipPickerTypes";
 import type {
@@ -18,6 +17,8 @@ import {
     createAgentInputChipPickerOptionTransientStyles,
 } from './agentInputChipPickerOptionStyles';
 import { normalizeAgentInputChipPickerOptionIcon } from './agentInputChipPickerOptionIcon';
+import { useAgentInputChipPickerRovingFocus } from './useAgentInputChipPickerRovingFocus';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 
 export type AgentInputChipPickerTopSelectorProps = Readonly<{
     sections: ReadonlyArray<AgentInputChipPickerOptionSection>;
@@ -26,7 +27,8 @@ export type AgentInputChipPickerTopSelectorProps = Readonly<{
     onFocusOption: (optionId: string) => void;
 }>;
 
-// An option is a control-height chip under every pointer; a finger reaches it through the hit area.
+// An option is the Agent's mark alone in a control-height square (0.2's strip); its name is the accessible name, and a
+// finger reaches it through the hit area.
 const PICKER_OPTION_SIZE = HAPPIER_PAGE_METRICS.controlHeightPx;
 /** Half the strip's 8 px gap on each side: neighbouring options' hit areas meet, never overlap. */
 const PICKER_OPTION_HIT_REACH = { left: 4, right: 4 } as const;
@@ -39,6 +41,8 @@ type WebHoverablePressableState = Readonly<{
 export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSelectorProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
+    // The strip sits on the popover's material, so its scroll fades take the material's own colour.
+    const fadeColor = useGlassSurfaceColor(theme.colors.edge.floatingFill, 'floating', false);
     const transientStyles = React.useMemo(
         () => createAgentInputChipPickerOptionTransientStyles(theme),
         [theme],
@@ -48,6 +52,10 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
         () => props.sections.flatMap((section) => section.options),
         [props.sections],
     );
+    const roving = useAgentInputChipPickerRovingFocus({
+        options,
+        currentOptionId: props.focusedOptionId ?? props.selectedOptionId,
+    });
 
     return (
         <View testID="agent-input-chip-picker.top-selector" style={styles.container}>
@@ -56,7 +64,7 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
                 contentTestID="agent-input-chip-picker.top-selector-content"
                 containerStyle={styles.scrollContainer}
                 contentStyle={styles.scrollContent}
-                fadeColor={theme.colors.background.canvas}
+                fadeColor={fadeColor}
                 indicatorColor={theme.colors.text.tertiary}
                 fadeLeftStyle={styles.fadeLeft}
                 fadeRightStyle={styles.fadeRight}
@@ -78,6 +86,9 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
                             selected={props.selectedOptionId === option.id}
                             hitReach={PICKER_OPTION_HIT_REACH}
                             disabled={disabled}
+                            tabIndex={roving.tabIndexFor(index)}
+                            controlRef={(target) => roving.registerTarget(index, target)}
+                            onKeyDown={(key) => roving.onKeyDown(index, key)}
                             onPress={() => {
                                 if (disabled) return;
                                 props.onFocusOption(option.id);
@@ -98,6 +109,7 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
                                     active ? transientStyles.optionRowFocused : null,
                                     pressed ? transientStyles.optionRowPressed : null,
                                     (disabled || muted) ? transientStyles.optionRowDisabled : null,
+                                    focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
                                 ];
                             }}
                         >
@@ -107,7 +119,6 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
                                     <View style={styles.statusBadge} pointerEvents="none">{normalizeNodeForView(option.statusMarker)}</View>
                                 ) : null}
                             </View>
-                            <Text style={styles.optionLabel}>{option.label}</Text>
                         </HappierPressable>
                         </React.Fragment>
                     );
@@ -120,36 +131,30 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
         width: '100%',
-        backgroundColor: theme.colors.background.canvas,
     },
     scrollContainer: {
         width: '100%',
-        minHeight: PICKER_OPTION_SIZE + 20,
-        backgroundColor: theme.colors.background.canvas,
+        minHeight: PICKER_OPTION_SIZE + theme.space.s12,
     },
+    // The strip stands as far from the popover's top as from its side; the pane below brings its own top inset.
     scrollContent: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
         paddingHorizontal: theme.space.s12,
-        paddingVertical: theme.space.s10,
+        paddingTop: theme.space.s12,
+        paddingBottom: 0,
     },
     optionButton: {
+        width: PICKER_OPTION_SIZE,
         height: PICKER_OPTION_SIZE,
         minWidth: PICKER_OPTION_SIZE,
         minHeight: PICKER_OPTION_SIZE,
         flexShrink: 0,
-        flexDirection: 'row',
-        gap: theme.space.s8,
-        paddingHorizontal: theme.space.s12,
         borderRadius: AGENT_INPUT_CHIP_PICKER_OPTION_ROW_RADIUS,
         alignItems: 'center',
         justifyContent: 'center',
         backgroundColor: 'transparent',
-    },
-    optionLabel: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.primary,
     },
     iconSlot: {
         position: 'relative',

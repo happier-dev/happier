@@ -44,6 +44,10 @@ rules and failure behavior, is in
 
 ## Build and run
 
+The Happier image compiles the published iroh-relay crate. Its builder starts
+from the crate's Cargo lockfile, updates rustls to 0.23.46, and installs the
+relay with the resulting lockfile.
+
 The repository's existing Docker publisher builds and pushes
 `deploy/iroh-relay/Dockerfile` as `happierdev/iroh-relay` and
 `ghcr.io/happier-dev/iroh-relay`, including BuildKit SBOM and provenance

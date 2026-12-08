@@ -1,19 +1,24 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReadWorkspaceSyncFileResultV1Schema, ReadWorkspaceSyncFileV1Schema, WorkspaceSyncConflictPageRequestV1Schema, WorkspaceSyncConflictPageV1Schema, WorkspaceSyncRelationshipIdV1Schema, WorkspaceSyncLegacyStateInspectionV1Schema, WorkspaceSyncStatusV1Schema, WorkspaceSyncConflictResolveActionInputV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictInspectRpcRequestV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, type WorkspaceSyncConflictResolutionV1, type WorkspaceSyncConflictResolutionResultV1, type WorkspaceSyncConflictInspectRpcRequestV1, type WorkspaceSyncConflictInspectRpcResultV1, type ReadWorkspaceSyncFileResultV1, type ReadWorkspaceSyncFileV1, type WorkspaceSyncConflictPageV1, type WorkspaceSyncStatusV1, type WorkspaceSyncLegacyStateInspectionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { WorkspaceSyncRelationshipsListActionOutputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { WorkspaceSyncRelationshipsListRpcRequestV1Schema, WorkspaceSyncRelationshipsListRpcResultV1Schema,
+    type WorkspaceSyncRequesterAvailabilityV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { createRpcCallError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ProjectWorkerCopyRetireInputV1Schema, type ProjectWorkerCopyRetireInputV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import type { WorkspaceSyncCommittedCopyPreviewV1, WorkspaceSyncCommittedCopyPreviewResultV1,
 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 
 import { randomUUID } from '@/platform/randomUUID';
-import { MACHINE_WATCH_WINDOW_MS } from '@happier-dev/protocol/rpc/machineWatchWindow';
 import { WorkspaceSyncStatusWatchRequestV1Schema, WorkspaceSyncStatusWatchResultV1Schema,
     type WorkspaceSyncStatusWatchRequestV1, type WorkspaceSyncStatusWatchResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 type WorkspaceSyncControllerScope = Readonly<{
     controllerMachineId: string;
     serverId?: string | null;
+    accountId?: string | null;
     signal?: AbortSignal;
 }>;
 
@@ -63,39 +68,39 @@ async function callWorkspaceSync<R>(
     scope: WorkspaceSyncControllerScope,
     method: string,
     payload: unknown,
-    timeoutMs?: number,
 ): Promise<R> {
     const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
     const response = await machineRpcWithServerScope<R, unknown>({
         machineId: scope.controllerMachineId,
         serverId: scope.serverId,
+        accountId: scope.accountId,
         method,
         payload,
-        ...(timeoutMs === undefined ? {} : { timeoutMs }),
         ...(scope.signal ? { signal: scope.signal } : {}),
     });
     // An encrypted transport hands a daemon handler's refusal back as the response value. Raise it here, once,
     // so every caller keeps the daemon's typed code instead of reading it as an unsupported response.
-    if (isHandlerRefusal(response)) throw createRpcCallError({ error: response.error, errorCode: response.errorCode });
+    assertWorkspaceSyncRpcSuccess(response);
     return response;
 }
 
-function isHandlerRefusal(value: unknown): value is Readonly<{ error: string; errorCode?: string }> {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    const record = value as Readonly<Record<string, unknown>>;
-    return typeof record.error === 'string'
-        && (record.errorCode === undefined || typeof record.errorCode === 'string')
-        && Object.keys(record).every((key) => key === 'error' || key === 'errorCode');
+/** Filesystem roots belong to the addressed requester, separately from Machine metadata. */
+export async function readWorkspaceSyncRequesterAvailability(scope: WorkspaceSyncControllerScope): Promise<WorkspaceSyncRequesterAvailabilityV1 | null> {
+    const result = WorkspaceSyncRelationshipsListRpcResultV1Schema.parse(await callWorkspaceSync(scope,
+        RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST,
+        WorkspaceSyncRelationshipsListRpcRequestV1Schema.parse({ requesterAvailability: true })));
+    return result.requesterAvailability ?? null;
+}
+
+/** Preserve handler refusals on both the direct observation transport and subordinate Action reads. */
+export function assertWorkspaceSyncRpcSuccess(response: unknown): void {
+    readMachineActionRpcResult(response);
 }
 
 function parseStatusEnvelope(raw: unknown, method: string): WorkspaceSyncStatusV1 {
     const record = strictRecord(raw, ['status'], method);
     const parsed = WorkspaceSyncStatusV1Schema.safeParse(record.status);
     return parsed.success ? parsed.data : unsupported(method);
-}
-
-function workspaceSyncActionError(errorCode: string, message: string): Error {
-    return Object.assign(new Error(message), { code: errorCode });
 }
 
 function parseApprovedWorkspaceSyncConflictResult(
@@ -124,14 +129,13 @@ function parseApprovedWorkspaceSyncConflictResult(
         // codes to `action_failed`. Preserve the exact typed failure from this
         // synchronous subordinate RPC while the recorded result remains the
         // authority for whether the approved execution succeeded or failed.
-        const errorCode = recordedErrorCode === 'action_failed' && subordinateRpcErrorCode
-            ? subordinateRpcErrorCode
-            : recordedErrorCode;
+        if (recordedErrorCode === 'action_failed' && subordinateRpcErrorCode) throw subordinateRpcFailure;
         const recordedError = typeof executionRecord.error === 'string'
             && executionRecord.error.trim().length > 0
             ? executionRecord.error.trim()
-            : errorCode;
-        throw workspaceSyncActionError(errorCode, recordedError);
+            : recordedErrorCode;
+        const failure = readActionFailureEnvelope({ ...executionRecord, errorCode: recordedErrorCode, error: recordedError })!;
+        throw createActionExecuteFailureError(failure);
     }
 
     if (executionRecord.ok !== true) return unsupported(method);
@@ -156,19 +160,36 @@ async function runRelationshipLifecycleCommand(
     if (record.ok !== true) unsupported(method);
 }
 
+export type WorkspaceSyncStatusListSnapshot = Readonly<{
+    statuses: readonly WorkspaceSyncStatusV1[];
+    statusRevision?: number;
+}>;
+
+export async function listWorkspaceSyncStatusSnapshot(
+    scope: WorkspaceSyncControllerScope & Pick<WorkspaceSyncStatusWatchRequestV1, 'relationshipIds'>,
+): Promise<WorkspaceSyncStatusListSnapshot> {
+    const result = WorkspaceSyncRelationshipsListActionOutputV1Schema.parse(await executeWorkspaceSyncRead(
+        scope, 'workspace.sync.relationships.list', { controllerMachineId: scope.controllerMachineId,
+            ...(scope.relationshipIds === undefined ? {} : { relationshipIds: scope.relationshipIds }) },
+    ));
+    return {
+        statuses: result.relationships.flatMap(({ status }) => status ? [status] : []),
+        ...(result.statusRevision !== undefined ? { statusRevision: result.statusRevision } : {}),
+    };
+}
+
 export async function listWorkspaceSyncStatuses(
     scope: WorkspaceSyncControllerScope,
 ): Promise<readonly WorkspaceSyncStatusV1[]> {
-    const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST;
-    const record = strictRecord(await callWorkspaceSync(scope, method, {}), ['statuses'], method);
-    if (!Array.isArray(record.statuses)) unsupported(method);
-    const statuses: WorkspaceSyncStatusV1[] = [];
-    for (const value of record.statuses) {
-        const parsed = WorkspaceSyncStatusV1Schema.safeParse(value);
-        if (!parsed.success) unsupported(method);
-        statuses.push(parsed.data);
-    }
-    return statuses;
+    return (await listWorkspaceSyncStatusSnapshot(scope)).statuses;
+}
+
+async function executeWorkspaceSyncRead(scope: WorkspaceSyncControllerScope, actionId: ActionId, input: unknown): Promise<unknown> {
+    // Status-store imports participate in bootstrap; resolve the Action graph only for a read.
+    const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    return createFrontDoorUiActionExecutor(undefined, { serverId: scope.serverId ?? undefined })(actionId, input, {
+        ...(scope.signal ? { signal: scope.signal } : {}),
+    });
 }
 
 export async function watchWorkspaceSyncStatuses(
@@ -177,9 +198,10 @@ export async function watchWorkspaceSyncStatuses(
     const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_WATCH;
     const payload = WorkspaceSyncStatusWatchRequestV1Schema.parse({
         ...(input.sinceRevision === undefined ? {} : { sinceRevision: input.sinceRevision }),
+        ...(input.relationshipIds === undefined ? {} : { relationshipIds: input.relationshipIds }),
     });
     const parsed = WorkspaceSyncStatusWatchResultV1Schema.safeParse(
-        await callWorkspaceSync(input, method, payload, MACHINE_WATCH_WINDOW_MS + 10_000),
+        await callWorkspaceSync(input, method, payload),
     );
     if (!parsed.success) unsupported(method);
     if (parsed.data.changed && parsed.data.snapshot.statuses.some(status => status.controllerMachineId !== input.controllerMachineId)) {
@@ -242,7 +264,8 @@ export async function listWorkspaceSyncConflicts(
         ...(scope.cursor ? { cursor: scope.cursor } : {}),
         limit: scope.limit ?? 100,
     });
-    const parsed = WorkspaceSyncConflictPageV1Schema.safeParse(await callWorkspaceSync(scope, method, payload));
+    const parsed = WorkspaceSyncConflictPageV1Schema.safeParse(await executeWorkspaceSyncRead(scope,
+        'workspace.sync.conflicts.list', { controllerMachineId: scope.controllerMachineId, ...payload }));
     return parsed.success ? parsed.data : unsupported(method);
 }
 
@@ -251,7 +274,8 @@ export async function inspectWorkspaceSyncConflict(
 ): Promise<WorkspaceSyncConflictInspectRpcResultV1> {
     const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT;
     const request = WorkspaceSyncConflictInspectRpcRequestV1Schema.parse(input.request);
-    const parsed = WorkspaceSyncConflictInspectRpcResultV1Schema.safeParse(await callWorkspaceSync(input, method, request));
+    const parsed = WorkspaceSyncConflictInspectRpcResultV1Schema.safeParse(await executeWorkspaceSyncRead(input,
+        'workspace.sync.conflict.inspect', { controllerMachineId: input.controllerMachineId, ...request }));
     return parsed.success ? parsed.data : unsupported(method);
 }
 
@@ -292,7 +316,7 @@ export async function resolveWorkspaceSyncConflict(
         actionRequestId: randomUUID(),
         signal: input.signal,
     });
-    if (!requested.ok) throw Object.assign(new Error(requested.error), { code: requested.errorCode });
+    if (!requested.ok) throw createActionExecuteFailureError(requested);
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(requested.result);
     if (!approval.success) {
         return WorkspaceSyncConflictResolutionResultV1Schema.parse(requested.result);
@@ -302,7 +326,7 @@ export async function resolveWorkspaceSyncConflict(
         artifactId: approval.data.artifactId,
         decision: 'approve',
     }, { serverId: input.serverId ?? undefined, surface: 'ui', signal: input.signal });
-    if (!decided.ok) throw Object.assign(new Error(decided.error), { code: decided.errorCode });
+    if (!decided.ok) throw createActionExecuteFailureError(decided);
     return parseApprovedWorkspaceSyncConflictResult(decided.result, method, subordinateRpcFailure);
 }
 

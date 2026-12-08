@@ -7,6 +7,12 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
 
+const legendList = vi.hoisted(() => ({ state: null as null | import('@/dev/testkit/mocks/legendList').CapturingLegendListMockState }));
+// The rail's virtualized list is a third-party rendering boundary; the testkit's recycler substitute renders its cells.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({}, state => { legendList.state = state; });
+});
 vi.mock('react-native', () => vi.importActual('react-native-web'));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -27,6 +33,26 @@ const { createUnistylesElement } = await vi.importActual<typeof import('react-na
 vi.doMock('react-native', () => ({ ...native, View: createUnistylesElement(native.View) }));
 const { DocumentTabStrip } = await import('./DocumentTabStrip');
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it.each(['strip', 'bar', 'rail'] as const)('owns named %s tabs without absorbing their auxiliary buttons', async variant => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<DocumentTabStrip variant={variant}
+            tabs={[{ key: 'file', title: 'File', isPinned: true, isPreview: false }]} activeTabKey="file"
+            accessibilityLabel="Documents" onActivate={() => {}} onPin={() => {}} onUnpin={() => {}} onClose={() => {}}
+            renderLeadingIcon={() => null} tabNativeId={id => `tab-${id}`} panelNativeId={id => `panel-${id}`} />));
+        const list = host.querySelector('[role="tablist"]')!;
+        expect(list.getAttribute('aria-label')).toBe('Documents');
+        expect(list.querySelector('[role="button"]')).toBeNull();
+        const owned = list.getAttribute('aria-owns')?.split(' ').map(id => document.getElementById(id));
+        expect(owned?.map(tab => tab?.getAttribute('role'))).toEqual(['tab']);
+        expect(owned?.[0]?.getAttribute('aria-label')).toBeTruthy();
+        expect(owned?.[0]?.getAttribute('aria-controls')).toBe('panel-file');
+    } finally { await act(async () => root.unmount()); host.remove(); }
+});
 
 it.each(['strip', 'bar', 'rail'] as const)('closes a %s tab through onClose on middle click and preserves primary activation', async (variant) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

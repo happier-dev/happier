@@ -1,3 +1,8 @@
+import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createScmRepositoryFileSystem } from '@/scm/repositoryFileSystem';
+import { runAuthenticatedScmRepositoryCommand } from '@/scm/repositoryTransport';
+import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createScmCapabilitiesFromBackendCapabilities } from '@happier-dev/protocol/scm/capabilities';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import type {
@@ -15,14 +20,15 @@ import type {
 } from '@happier-dev/plugin-sdk/scm/backend';
 import type {
     HostingProviderRuntimeServices as ScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
-import { runWithHostingProviderRuntimeServices as runWithHostSuppliedScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
+import { runWithHostingProviderRuntimeServices as runWithHostSuppliedScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
 import { runWithBackendRuntimeServices as runWithScmBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 
 import type { ScmBackend } from '../types';
 import { withScmWorktreeMutationActivity } from '../worktreeMutationActivity';
 import { resolveScmBackendCapabilities } from '@happier-dev/protocol/scm/resolveScmBackendCapabilities';
 import type { ScmWorkspaceIntegrationPortableWorkspacePathClassification as HostPortableWorkspacePathClassification } from '../workspace/portableWorkspacePath';
-import { runScmCommand as runHostScmCommand } from '../runtime';
+import { runScmCommand as runHostScmCommand, runWithScmCommandRunner, type ScmCommandRunner } from '../runtime';
+import { readScmRequesterCredentials } from '../accountScope';
 import {
     createScmInstallableCommandAuthorization,
     rejectUnauthorizedScmInstallableCommand,
@@ -84,9 +90,15 @@ function useHandler<TInput extends object, TResult>(
     handler: ((input: TInput & Readonly<{ signal: AbortSignal }>) => Promise<TResult> | TResult) | undefined,
     input: TInput,
 ): Promise<TResult | UnsupportedResult> {
-    if (!handler) {
-        return unsupportedOperation();
-    }
+    return handler ? useRegisteredHandler(services, hostingServices, handler, input) : unsupportedOperation();
+}
+
+function useRegisteredHandler<TInput extends object, TResult>(
+    services: ScmBackendRuntimeServices,
+    hostingServices: ScmHostingProviderRuntimeServices | null,
+    handler: (input: TInput & Readonly<{ signal: AbortSignal }>) => Promise<TResult> | TResult,
+    input: TInput,
+): Promise<TResult> {
     const operationInput = withOperationSignal(input);
     return runWithScmBackendRuntimeServices(
         services,
@@ -100,6 +112,7 @@ function useHandler<TInput extends object, TResult>(
 
 function createScmBackendRuntimeServices(
     definition: ScmBackendExecutableDefinition,
+    runner?: ScmCommandRunner,
 ): ScmBackendRuntimeServices {
     const commandAuthorization = createScmInstallableCommandAuthorization(definition.commands);
     const runCommand = async (input: BackendCommandRunInput | BackendCommandStreamInput) => {
@@ -108,7 +121,7 @@ function createScmBackendRuntimeServices(
             authorization: commandAuthorization,
         });
         if (unauthorizedCommand) return unauthorizedCommand;
-        return await runHostScmCommand({
+        return await runWithScmCommandRunner(runner, () => runHostScmCommand({
             bin: input.command,
             installableKey: input.installableKey,
             cwd: input.cwd,
@@ -120,9 +133,22 @@ function createScmBackendRuntimeServices(
             env: input.env,
             signal: input.signal,
             ...('stdoutConsumer' in input ? { stdoutConsumer: input.stdoutConsumer } : {}),
-        });
+        }));
     };
-    return { runCommand, runCommandStreaming: runCommand,
+    return { readEnvironment: sessionProcessEnvironment, runCommand, runCommandStreaming: runCommand,
+        get projectFilesSource() {
+            const project = scmRpcOperationContextStorage.getStore()?.managedProject;
+            if (!project) return readHostedSessionScope()?.projectFilesSource;
+            return project.kind === 'recorded' ? project.repository : undefined;
+        },
+        get repositoryTransport() { return {
+            requiresConnectedAccount: currentWorkspaceSource().kind === 'target',
+            ...(readScmRequesterCredentials() ? { requesterAccountOnly: true as const } : {}),
+            run: ({ repositories, command }: Parameters<NonNullable<ScmBackendRuntimeServices['repositoryTransport']>['run']>[0]) =>
+                runAuthenticatedScmRepositoryCommand({ repositories, command: { ...command, bin: command.command, args: [...command.args] } },
+                    rewritten => runCommand({ ...command, args: rewritten.args, env: rewritten.env })),
+        }; },
+        get repositoryFileSystem() { return createScmRepositoryFileSystem(); },
         async renamePathNoReplace({ sourcePath, targetPath, expectedIdentity, signal }) {
             const { renameStoragePathNoReplace } = await import('@/storage/trash/renameStoragePath');
             await renameStoragePathNoReplace(sourcePath, targetPath, signal, expectedIdentity);
@@ -168,10 +194,27 @@ function createWorkspaceIntegrationAdapter(
     if (!handlers) return undefined;
 
     return {
+        ...(handlers.checkoutRef ? { checkoutRef: async (input) => await runWithScmBackendRuntimeServices(
+            services, async () => await handlers.checkoutRef!(input),
+        ) } : {}),
+        ...(handlers.fetchCommitRef ? { fetchCommitRef: async (input) => await runWithScmBackendRuntimeServices(
+            services, async () => await handlers.fetchCommitRef!(input),
+        ) } : {}),
+        ...(handlers.resolveCommitRef ? { resolveCommitRef: async (input) => await runWithScmBackendRuntimeServices(
+            services, async () => await handlers.resolveCommitRef!(input),
+        ) } : {}),
+        ...(handlers.exportCommit ? { exportCommit: async (input) => await runWithScmBackendRuntimeServices(
+            services, async () => await handlers.exportCommit!(input),
+        ) } : {}),
         ...(handlers.classifyDirectoryIgnores ? {
             classifyDirectoryIgnores: async (input) => await runWithScmBackendRuntimeServices(
                 services,
                 async () => await handlers.classifyDirectoryIgnores!(input),
+            ),
+        } : {}),
+        ...(handlers.watchInputs ? {
+            watchInputs: async (input) => await runWithScmBackendRuntimeServices(
+                services, async () => await handlers.watchInputs!(input),
             ),
         } : {}),
         ...(handlers.inspectWorkspaceLocation ? { inspectWorkspaceLocation: async (input) => await runWithScmBackendRuntimeServices(
@@ -305,10 +348,12 @@ export function createRegisteredScmBackendAdapter(input: Readonly<{
     executableDefinition: ScmBackendExecutableDefinition;
     registration: ScmBackendRuntimeRegistration;
     hostingProviderRuntimeServices?: ScmHostingProviderRuntimeServices;
+    scmCommandRunner?: ScmCommandRunner;
 }>): ScmBackend {
     const preferredMode = input.executableDefinition.repoModes[0] ?? '.git';
-    const runtimeServices = createScmBackendRuntimeServices(input.executableDefinition);
+    const runtimeServices = createScmBackendRuntimeServices(input.executableDefinition, input.scmCommandRunner);
     const hostingProviderRuntimeServices = input.hostingProviderRuntimeServices ?? null;
+    const pullRequestListStates = input.registration.handlers.hosting?.pullRequestListStates;
     const captureTarget = input.registration.handlers.commit?.captureTarget;
     const commitCaptureTarget: ScmBackend['commitCaptureTarget'] = captureTarget
         ? ({ context }) => useHandler(runtimeServices, hostingProviderRuntimeServices, captureTarget, { context })
@@ -504,6 +549,13 @@ export function createRegisteredScmBackendAdapter(input: Readonly<{
         async worktreeRetire({ context, request }) {
             return useWorktreeMutationHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.worktree?.retire, { context, request });
         },
+        async worktreeRemoveArchivedClean({ context, request }) {
+            const handler = input.registration.handlers.worktree?.removeArchivedClean;
+            if (!handler) return { status: 'unavailable' as const };
+            const result = await useWorktreeMutationHandler(runtimeServices, hostingProviderRuntimeServices,
+                handler, { context, request });
+            return 'status' in result ? result : { status: 'unavailable' as const };
+        },
         async worktreeReinstate({ context, request }) {
             return useWorktreeMutationHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.worktree?.reinstate, { context, request });
         },
@@ -567,6 +619,10 @@ export function createRegisteredScmBackendAdapter(input: Readonly<{
         async pullRequestList({ context, request }) {
             return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.hosting?.pullRequestList, { context, request });
         },
+        ...(pullRequestListStates ? {
+            pullRequestListStates: ({ context, request }) =>
+                useRegisteredHandler(runtimeServices, hostingProviderRuntimeServices, pullRequestListStates, { context, request }),
+        } : {}),
         async pullRequestGet({ context, request }) {
             return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.hosting?.pullRequestGet, { context, request });
         },

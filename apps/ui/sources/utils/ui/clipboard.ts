@@ -1,4 +1,16 @@
 import * as Clipboard from 'expo-clipboard';
+import { Platform } from 'react-native';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ClipboardWriteInput } from '@happier-dev/protocol/actions/clipboardActionFamily';
+
+export type ClipboardStringInput = Readonly<ClipboardWriteInput>;
+
+export const CANCELLED_CLIPBOARD_WRITE = { ok: false, errorCode: 'cancelled', error: 'cancelled' } as const satisfies ActionExecuteResult;
+
+export function isClipboardWriteCopied(result: ActionExecuteResult): boolean {
+    return result.ok && typeof result.result === 'object' && result.result !== null
+        && 'status' in result.result && result.result.status === 'copied';
+}
 
 /** Raw host-facing read: `null` distinguishes a failed platform read from an empty clipboard. */
 export async function getClipboardStringSafe(): Promise<string | null> {
@@ -13,15 +25,69 @@ export async function getClipboardStringTrimmedSafe(): Promise<string> {
     return (await getClipboardStringSafe())?.trim() ?? '';
 }
 
-export async function setClipboardStringSafe(value: string): Promise<boolean> {
+export async function setClipboardStringSafe(value: string | ClipboardStringInput): Promise<boolean> {
     try {
-        const copied = await Clipboard.setStringAsync(value);
+        const { text, html } = typeof value === 'string' ? { text: value } : value;
+        const copied = await (html === undefined ? setPlainClipboardString(text) : setRichClipboardString(text, html));
         if (!copied) console.warn('Clipboard write was refused by the platform.');
         return copied;
     } catch {
         console.warn('Clipboard write failed.');
         return false;
     }
+}
+
+function setPlainClipboardString(text: string): Promise<boolean> {
+    return Platform.OS === 'web' ? setClipboardStringOnWeb(text) : Clipboard.setStringAsync(text);
+}
+
+async function setRichClipboardString(text: string, html: string): Promise<boolean> {
+    if (Platform.OS !== 'web') return Clipboard.setStringAsync(html, { inputFormat: Clipboard.StringFormat.HTML });
+    // Both representations go in one item. A refused rich copy leaves the clipboard intact.
+    await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+        'text/html': new Blob([html], { type: 'text/html' }),
+    })]);
+    return true;
+}
+
+async function setClipboardStringOnWeb(value: string): Promise<boolean> {
+    try {
+        // Invoke before any await to preserve WebKit's user-gesture requirement.
+        await navigator.clipboard.writeText(value);
+        return true;
+    } catch {
+        // Preserve Expo's legacy fallback, but honor execCommand's actual result:
+        // Expo Clipboard 55.0.11 returns true even when this write is refused.
+        const textField = document.createElement('textarea');
+        textField.value = value;
+        document.body.appendChild(textField);
+        try {
+            textField.select();
+            return document.execCommand('copy');
+        } finally {
+            document.body.removeChild(textField);
+        }
+    }
+}
+
+/**
+ * UI copies share native Action admission. Web is the platform exception: WebKit requires
+ * writes in the click/touch call stack, which async Action loading/admission cannot retain.
+ * Keep that write here, before any await; never pre-copy ahead of native admission.
+ * https://webkit.org/blog/10855/async-clipboard-api/#security-and-privacy
+ */
+export async function writeClipboardStringFromUi(value: string | ClipboardStringInput, execute: (
+    actionId: 'clipboard.write', input: ClipboardStringInput,
+) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
+    if (Platform.OS !== 'web') return execute('clipboard.write', typeof value === 'string' ? { text: value } : value);
+    return writeWebClipboardStringFromUi(value);
+}
+
+export async function writeWebClipboardStringFromUi(value: string | ClipboardStringInput): Promise<ActionExecuteResult> {
+    return await setClipboardStringSafe(value)
+        ? { ok: true, result: { status: 'copied' } }
+        : { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
 }
 
 /** A PNG (standard base64, no data-URI prefix) onto the system clipboard; false when the platform refuses. */
@@ -31,5 +97,42 @@ export async function setClipboardImageSafe(base64Png: string): Promise<boolean>
         return true;
     } catch {
         return false;
+    }
+}
+
+/** Start WebKit's clipboard promise in the UI gesture; only an admitted Action supplies its Blob. */
+export function beginClipboardWriteFromUi(mimeType: 'image/png' | 'text/plain'): Readonly<{
+    write: (content: Blob) => Promise<boolean>;
+    refuse: () => Promise<void>;
+}> {
+    let supply: (content: Blob) => void = () => {};
+    let refuse: () => void = () => {};
+    const content = new Promise<Blob>((resolve, reject) => { supply = resolve; refuse = () => reject(new Error('clipboard_refused')); });
+    // An unavailable clipboard has no ClipboardItem consumer for this promise.
+    void content.catch(() => {});
+    let copied: Promise<boolean>;
+    try {
+        copied = navigator.clipboard.write([new ClipboardItem({ [mimeType]: content })]).then(() => true, () => false);
+    } catch { copied = Promise.resolve(false); }
+    return {
+        write: blob => { supply(blob); return copied; },
+        refuse: async () => { refuse(); await copied; },
+    };
+}
+
+/** Begin the web write during the gesture while the source Action resolves the text. */
+export async function writeResolvedClipboardTextFromUi(
+    resolveText: () => Promise<string | undefined>,
+    writeText: (text: string) => Promise<boolean>,
+): Promise<boolean> {
+    const pending = Platform.OS === 'web' && typeof ClipboardItem !== 'undefined'
+        && typeof globalThis.navigator?.clipboard?.write === 'function'
+        ? beginClipboardWriteFromUi('text/plain') : null;
+    try {
+        const text = await resolveText();
+        if (!text) return false;
+        return pending ? await pending.write(new Blob([text], { type: 'text/plain' })) : await writeText(text);
+    } finally {
+        await pending?.refuse();
     }
 }

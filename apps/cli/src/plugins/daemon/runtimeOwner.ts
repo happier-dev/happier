@@ -1,33 +1,42 @@
+import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
+import { PluginDiagnosticError } from '@/plugins/runtime/moduleFailure';
 import { realpath } from 'node:fs/promises';
 import { createDaemonArchivePluginChangePreparer } from '@/plugins/daemon/archiveChangePreparer';
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import type { PluginPendingChangeEntry } from './changeContract';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   createDaemonPluginChangeService,
   type DaemonPluginChangeOwner,
   type DaemonPluginChangeService,
 } from '@/plugins/daemon/changeService';
 import { createDaemonNpmPluginChangePreparer } from '@/plugins/daemon/npmChangePreparer';
-import type { MarketplaceRegistrySourcesReaderV1 } from '@/plugins/store/marketplace/service';
+import { createMarketplaceIndexService, type MarketplaceRegistrySourcesReaderV1, type MarketplaceRegistryHostV1 } from '@/plugins/store/marketplace/service';
 import { createDaemonPathPluginChangePreparer } from '@/plugins/daemon/pathChangePreparer';
+import { projectPluginTransactionChangeResult } from '@/plugins/daemon/transactionChangeResult';
 import { readServerPluginManagedResources, type PluginManagedResourcePreflightBinding } from '@/plugins/availability/serverPublisher';
-import { readCurrentDaemonPluginCatalog } from '@/plugins/daemon/currentCatalog';
+import { readCurrentDaemonPluginCatalog, readCurrentDaemonPluginList } from '@/plugins/daemon/currentCatalog';
+import { createPluginMachineAvailabilityPublication } from '@/plugins/availability/machineAvailabilityPublication';
 import { projectPluginInstalledAvailabilityInventory } from '@/plugins/availability/releaseLessDeclarations';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
-import { shouldActivateTargetAtStartup } from '@/plugins/runtime/lifecycle/activation/targets';
+import { collectActivationTargets, shouldActivateTargetAtStartup } from '@/plugins/runtime/lifecycle/activation/targets';
 import { createDaemonPluginRegistryRuntimeLifecycle } from '@/plugins/runtime/reload/registryRuntimeLifecycle';
 import {
   activatePluginRuntimeForReadiness,
-  bootstrapPrimaryAgentRuntimesForReadiness,
 } from '@/plugins/runtime/reload/readiness';
-import {
+import type {
   resolveExecutablePluginRuntimeRegistry,
-  type PluginRuntimeMachineAdmissionTransport,
+  PluginRuntimeMachineAdmissionTransport,
+  ResolvedExecutablePluginRuntimeRegistry,
 } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { getResolvedContributionRegistry, readCurrentBundledPluginEnablement } from '@/plugins/projection/registry/builtIn/snapshot';
+import { applyMachineRoleAdmission } from '@/plugins/projection/registry/builtIn/machineRoles';
+import { arePluginEnablementsEqual } from '@/plugins/projection/registry/builtIn/enablement';
 import {
   createPluginRegistryStateStore,
   type PluginRegistryAvailabilityInventory,
+  type PluginRegistryRuntimeRefresh,
 } from '@/plugins/store/registry/currentState';
 import type { PluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
 import { logger } from '@/ui/logger';
@@ -56,7 +65,7 @@ import { cleanupStaleDaemonPluginCandidateRoots } from '@/plugins/daemon/candida
 import { resolveInstalledPluginUpdate } from '@/plugins/daemon/resolveInstalledUpdate';
 import { updateSelectedPluginOptionalAccess } from '@/plugins/daemon/optionalAccessSelections';
 import type { StablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
-import type { RuntimeActionExecute } from '@happier-dev/protocol';
+import type { RuntimeActionExecute, MachineDaemonRightsV1 } from '@happier-dev/protocol';
 import type {
   AgentExternalSessionsManagedEndpointReadHost,
 } from '@/session/external/agentExternalSessionsInvocation';
@@ -64,10 +73,13 @@ import type {
   ExternalSessionPluginAdmissionOwner,
 } from '@/session/actions/externalSessions/pluginExternalSessionAdmissionOwner';
 import type { ExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
-import type { PluginDaemonDatabaseLimitsPolicy } from '@/plugins/runtime/context/daemonDatabase';
+import { usesMachineDaemonDatabaseAllocation, type PluginDaemonDatabaseLimitsPolicy } from '@/plugins/runtime/context/daemonDatabase';
 import type { AccountPluginDataStorageHostDependencies } from '@/plugins/runtime/context/accountPluginDataStorage';
+import { subscribePluginAccountAvailabilityChanges } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
+import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { RpcHandlerInvoker } from '@/api/rpc/types';
 import type { ApiMachineClient } from '@/api/apiMachine';
@@ -83,7 +95,6 @@ import {
 const COLD_START_READINESS_STAGE_REASONS = Object.freeze({
   activation: 'cold-start activation failed',
   daemonDatabases: 'cold-start daemon database preparation failed',
-  primaryAgentRuntime: 'cold-start primary Agent runtime construction failed',
 });
 
 /** Bind plugin file materialization to the current daemon's transfer owner. */
@@ -101,8 +112,12 @@ export function createDaemonPluginTransferRpcResolver(
 export type DaemonPluginRuntimeOwner = Readonly<{
   changeService: DaemonPluginChangeOwner;
   initialize: () => Promise<void>;
+  /** Retry failed Account admission when the existing Machine transport authenticates. */
+  recoverAccountCensusAfterConnect: () => Promise<void>;
   /** Replays the exact current install-registry snapshot after transport recovery. */
-  reportCurrentAvailability: () => void;
+  reportCurrentAvailability: () => Promise<void>;
+  /** Republishes only the plugins whose Machine-role admission changed (no restart). */
+  refreshMachineRoleAdmission: () => Promise<void>;
   readCatalog: () => ReturnType<typeof readCurrentDaemonPluginCatalog>;
   hardRevokeRunningSessionsForGenerationIntegrityFailure: (
     input: Readonly<{
@@ -119,6 +134,7 @@ export type DaemonPluginRuntimeOwner = Readonly<{
  */
 export type DaemonPluginAvailabilityReporter = Readonly<{
   report: (inventory: PluginRegistryAvailabilityInventory) => Promise<void>;
+  publishAccountExecutables?: (sources: NonNullable<PluginRegistryAvailabilityInventory['accountExecutableSources']>) => Promise<void>;
 }>;
 
 /**
@@ -127,27 +143,44 @@ export type DaemonPluginAvailabilityReporter = Readonly<{
  * subprocess host this owner; neither caller reimplements G3 decisions.
  */
 export function createDaemonPluginRuntimeOwner(params: Readonly<{
+  /** Existing observer snapshot, shared by every install/update source. */
+  readDaemonRights?: () => MachineDaemonRightsV1;
+  agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
   signal?: AbortSignal;
   readSpawnFailureLimits?: import('@/processes/spawnFailure/classifySpawnFailure').SpawnFailureLimitsReader;
   happyHomeDir: string;
   /** Captured daemon Account source owner, shared by staging and review revalidation. */
   readRegistrySources?: MarketplaceRegistrySourcesReaderV1;
+  marketplaceRegistryHost?: MarketplaceRegistryHostV1;
   mcpServerStore?: Pick<CliMcpServerStore, 'readCatalogForOperation' | 'mutate'>;
   managedResourcePreflight?: PluginManagedResourcePreflightBinding;
   /** Daemon-owned live machine identity for host-stamped nested Action callers. */
   resolveCurrentMachineId?: () => string | null;
+  localInference?: import('@/daemon/inference/createLocalInferenceService').DaemonLocalInferenceService;
   readDaemonRequesterWorkAttribution?: () => RequesterWorkAttributionV1 | null;
+  ensureEnvironmentServices?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
+  acquireServiceExportForward?: import('@/deployments/targets/ownServer/ownServerDeploymentHostRuntime').OwnServerDeploymentRuntimeHostInput['acquireServiceExportForward'];
   executeClientAction?: ClientContributedActionExecutor;
   /** Existing authenticated Machine admission authority for protected Session input. */
   machineAdmissionTransport?: PluginRuntimeMachineAdmissionTransport;
+  machineActionDirectTargetTransport?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['machineActionDirectTargetTransport'];
+  /** Host-private custody used to sign nested requests to this Home. */
+  externalActionHomeBinding?: ExternalActionHomeBinding;
+  deploymentAccountExecution?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['deploymentAccountExecution'];
+  executeTeamCredentialBrokerAction?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['executeTeamCredentialBrokerAction'];
+  automationEventWatcherTransport?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['automationEventWatcherTransport'];
   /** Existing daemon-local transfer carrier for host-authored Composer media. */
   resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
   /** Fresh server/machine identity; never the daemon feature cache. */
   resolveCurrentMachineExecutionOriginContext?: (
     signal?: AbortSignal,
   ) => Promise<CurrentMachineExecutionOriginContext | null>;
+  /** Private approval lifecycle reader for this daemon's Account. Packed author hosts have none. */
+  approvalStore?: Pick<ReturnType<typeof createCliApprovalsArtifactStore>, 'findOpenPluginDevelopmentApproval' | 'readPluginChangeApprovalRetirement'>;
   /** Canonical Account-change exact Session-access proof for Resource admission. */
   resolveSessionResourceAccess?: ResolveSessionResourceAccess;
+  /** The Machine connection's server-verified Account id; the one identity owner. */
+  resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string>;
   /** Process-owned Account/system boundary dependencies for the canonical host. */
   accountStorageDependencies?: AccountPluginDataStorageHostDependencies;
   /**
@@ -164,11 +197,13 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     'resolveBindingIntent'
   > & Partial<Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings'>>;
   providers?: PluginProviderOperationsSource;
+  /** Initial declaration discovery may run before the daemon's Account warmup. */
+  awaitAccountSettingsReadiness?: () => Promise<void>;
   onInitialRegistryPublished?: () => void;
   awaitInitialRuntimeActivation?: () => Promise<void>;
   /** Notifies the daemon projection after a registry is durably current. */
   onDurableRegistryApplied?: () => void;
-  /** Publishes daemon-state currentness after a live runtime projection changes in place. */
+  /** Publishes daemon-state currentness after a live runtime projection changes. */
   onRuntimeProjectionInvalidated?: () => void;
   managedProviderOperationAuthority?: ManagedProviderOperationAuthority;
   qualifiedConnectedAccountEstablishedRuntimeOwner?:
@@ -212,7 +247,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
   };
   const beforePublish = params.reconcileConnectedAccountPurposePublication
     ? async (
-        registry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>>,
+        registry: ResolvedExecutablePluginRuntimeRegistry,
         publish: () => void,
       ) => {
         const candidateActivePluginIds = new Set(registry.activatedPluginIds);
@@ -227,33 +262,17 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         });
       }
     : undefined;
-  const initialBeforePublish = (
-    params.onInitialRegistryPublished
-    || params.awaitInitialRuntimeActivation
-    || params.onDurableRegistryApplied
-    || params.signal
-  )
-    ? async (
-        registry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>>,
-        publish: () => void,
-      ) => {
-        const publishCurrent = () => {
-          params.signal?.throwIfAborted();
-          publish();
-        };
-        if (beforePublish) await beforePublish(registry, publishCurrent);
-        else publishCurrent();
-        params.onInitialRegistryPublished?.();
-        await params.awaitInitialRuntimeActivation?.();
-      }
-    : beforePublish;
   let stableEventsBroker: StablePluginEventsBroker | null = null;
   let developmentRoots: DaemonPluginDevelopmentRootsOwner | null = null;
+  let unsubscribeAccountAvailability: (() => void) | null = null;
   const resolveDevelopmentSourceAuthority: DaemonPluginDevelopmentRootsOwner['resolveDevelopmentSourceAuthority'] = (
     input,
   ) => developmentRoots?.resolveDevelopmentSourceAuthority(input) ?? null;
   const runtimeLifecycle = createDaemonPluginRegistryRuntimeLifecycle({
+    publishDaemonDeclarations: true,
+    ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
+    ...(params.availabilityReporter ? { settleEventWatcherMaterialization } : {}),
     beforeInstallPublish: async (registry, pluginIds, firstInstallPluginIds) => {
       const declarations = (registry.contributes.mcpServers ?? []).filter(entry => entry.pluginId && pluginIds.includes(entry.pluginId));
       const skillDeclarations = (registry.contributes.skills ?? []).filter(entry => firstInstallPluginIds.includes(entry.pluginId));
@@ -281,8 +300,23 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     ...(params.readDaemonRequesterWorkAttribution
       ? { readDaemonRequesterWorkAttribution: params.readDaemonRequesterWorkAttribution }
       : {}),
+    ...(params.localInference ? { localInference: params.localInference } : {}),
+    ...(params.ensureEnvironmentServices ? { ensureEnvironmentServices: params.ensureEnvironmentServices } : {}),
+    ...(params.acquireServiceExportForward ? { acquireServiceExportForward: params.acquireServiceExportForward } : {}),
     ...(params.machineAdmissionTransport
       ? { machineAdmissionTransport: params.machineAdmissionTransport }
+      : {}),
+    ...(params.machineActionDirectTargetTransport
+      ? { machineActionDirectTargetTransport: params.machineActionDirectTargetTransport }
+      : {}),
+    ...(params.deploymentAccountExecution
+      ? { deploymentAccountExecution: params.deploymentAccountExecution }
+      : {}),
+    ...(params.executeTeamCredentialBrokerAction
+      ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction }
+      : {}),
+    ...(params.externalActionHomeBinding
+      ? { externalActionHomeBinding: params.externalActionHomeBinding }
       : {}),
     ...(params.resolveComposerMediaStageTransferRpcHandler
       ? { resolveComposerMediaStageTransferRpcHandler: params.resolveComposerMediaStageTransferRpcHandler }
@@ -296,13 +330,18 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     ...(params.resolveSessionResourceAccess
       ? { resolveSessionResourceAccess: params.resolveSessionResourceAccess }
       : {}),
-    ...(params.accountStorageDependencies
-      ? { accountStorageDependencies: params.accountStorageDependencies }
+    ...(params.resolveAuthenticatedAccountId
+      ? { resolveAuthenticatedAccountId: params.resolveAuthenticatedAccountId }
       : {}),
+    accountStorageDependencies: params.accountStorageDependencies,
     ...(params.resolveServerFeaturesSnapshot
       ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot }
       : {}),
     reloadController: params.reloadController,
+    onRuntimeProjectionInvalidated: () => {
+      void reportCurrentAvailability();
+      params.onRuntimeProjectionInvalidated?.();
+    },
     resolveDevelopmentSourceAuthority,
     isDevelopmentSourceRegistered: (registeredRootId) => (
       developmentRoots?.isDevelopmentSourceRegistered(registeredRootId) === true
@@ -374,8 +413,17 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     params.onDurableRegistryApplied?.();
   };
   const preparePath = createDaemonPathPluginChangePreparer({
+    readDaemonRights: params.readDaemonRights,
     happyHomeDir: params.happyHomeDir,
+    readGitPluginPointer: createMarketplaceIndexService({
+      happyHomeDir: params.happyHomeDir, registryHost: params.marketplaceRegistryHost, readRegistrySources: params.readRegistrySources,
+    }).readGitPluginPointer,
     runtimeLifecycle,
+    readActivePluginManifest: (pluginId) => {
+      if (!params.reloadController.readCurrentPluginOccurrenceId?.(pluginId)) return null;
+      return params.reloadController.getState().activeRegistry?.contributes.pluginDeclarations
+        ?.find((declaration) => declaration.pluginId === pluginId)?.manifest ?? null;
+    },
     onRegistryApplied,
     ...(params.managedResourcePreflight ? { readManagedResources: (pluginId, dispositions) =>
       readServerPluginManagedResources(params.managedResourcePreflight!, pluginId, dispositions) } : {}),
@@ -384,8 +432,10 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       : {}),
   });
   const prepareNpm = createDaemonNpmPluginChangePreparer({
+    readDaemonRights: params.readDaemonRights,
     happyHomeDir: params.happyHomeDir,
     readRegistrySources: params.readRegistrySources,
+    marketplaceRegistryHost: params.marketplaceRegistryHost,
     runtimeLifecycle,
     onRegistryApplied,
     ...(params.generationCustodyRetirement
@@ -393,6 +443,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       : {}),
   });
   const prepareArchive = createDaemonArchivePluginChangePreparer({
+    readDaemonRights: params.readDaemonRights,
     happyHomeDir: params.happyHomeDir,
     runtimeLifecycle,
     onRegistryApplied,
@@ -400,8 +451,21 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       ? { generationCustodyRetirement: params.generationCustodyRetirement }
       : {}),
   });
+  const approvalStore = params.approvalStore;
+  const resolveApprovalOrigin = params.resolveCurrentMachineExecutionOriginContext;
   const baseChangeService = createDaemonPluginChangeService({
-    prepare: async (request) => {
+    resolveDevelopmentSourceAuthority,
+    ...(approvalStore && resolveApprovalOrigin ? {
+      findOpenDevelopmentApproval: async (review) => {
+        const origin = await resolveApprovalOrigin();
+        return origin ? await approvalStore.findOpenPluginDevelopmentApproval({ review, ...origin }) : null;
+      },
+      readApprovalRetirement: async (pendingReview: Extract<PluginPendingChangeEntry, { kind: 'reviewRequired' }>) => {
+        const origin = await resolveApprovalOrigin();
+        return origin ? await approvalStore.readPluginChangeApprovalRetirement({ pendingReview, ...origin }) : false;
+      },
+    } : {}),
+    prepare: async (request, signal, preparation) => {
       if (request.kind === 'update') {
         const installed = (
           await createPluginRegistryStateStore({ happyHomeDir: params.happyHomeDir }).read()
@@ -420,13 +484,14 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
             installedUpdate: { pluginId: request.pluginId },
           });
         }
-        return await preparePath(update.request, {
+        return await preparePath(update.request, signal, {
+          ...preparation,
           installedUpdate: { pluginId: request.pluginId },
         });
       }
-      if (request.kind === 'installNpm') return await prepareNpm(request);
+      if (request.kind === 'installNpm' || request.kind === 'installMarketplace') return await prepareNpm(request);
       if (request.kind === 'installArchive') return await prepareArchive(request);
-      return await preparePath(request);
+      return await preparePath(request, signal, preparation);
     },
     onCleanupFailure: (pluginId, error) => {
       logger.warn('[PLUGIN RUNTIME] Temporary plugin candidate cleanup failed', {
@@ -435,56 +500,74 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       });
     },
     applyDevelopment: async (candidate, decision) => {
-      if (!runtimeLifecycle.prepareDevelopment) {
+      const prepareDevelopment = runtimeLifecycle.prepareDevelopment;
+      if (!prepareDevelopment) {
         throw new Error('Plugin development runtime lifecycle is unavailable');
       }
-      const prepared = await runtimeLifecycle.prepareDevelopment(candidate);
-      try {
-        {
-          if (
-            candidate.registryRevision === undefined
-            || !candidate.priorOptionalAccess
-            || !candidate.installReviewPrincipal
-          ) {
-            throw new Error('Plugin development authority candidate is incomplete');
-          }
-          const optionalAccess = decision
-            ? updateSelectedPluginOptionalAccess({
-                pluginId: candidate.pluginId,
-                manifest: candidate.manifest,
-                existing: candidate.priorOptionalAccess,
-                decisions: decision.optionalSelections,
-                selectedAtMs: Date.now(),
-              })
-            : candidate.preservedOptionalAccess ?? null;
-          if (!optionalAccess) throw new Error('Plugin development authority requires a fresh review');
-          const principal = decision
-            ? candidate.installReviewPrincipal
-            : candidate.priorInstallReviewPrincipal;
-          const authorityCommit = await createPluginRegistryStateStore({
-            happyHomeDir: params.happyHomeDir,
-            runtimeLifecycle,
-          }).approveDevelopmentAuthorityWithResult({
+      if (
+        candidate.registryRevision === undefined
+        || !candidate.priorOptionalAccess
+        || !candidate.installReviewPrincipal
+      ) {
+        throw new Error('Plugin development authority candidate is incomplete');
+      }
+      const optionalAccess = decision
+        ? updateSelectedPluginOptionalAccess({
             pluginId: candidate.pluginId,
-            expectedRevision: candidate.registryRevision,
-            approvedAuthorityManifest: candidate.manifest,
-            catalogRecord: candidate.catalogRecord,
-            trust: candidate.trust,
-            updatePolicy: candidate.updatePolicy,
-            optionalAccess,
-            ...(principal
-              ? {
-                  installReviewPrincipalDigest: principal.digest,
-                  installReviewPrincipalPresentation: principal.presentation,
-                }
-              : {}),
+            manifest: candidate.manifest,
+            existing: candidate.priorOptionalAccess,
+            decisions: decision.optionalSelections,
+            selectedAtMs: Date.now(),
+          })
+        : candidate.preservedOptionalAccess ?? null;
+      if (!optionalAccess) throw new Error('Plugin development authority requires a fresh review');
+      const principal = decision
+        ? candidate.installReviewPrincipal
+        : candidate.priorInstallReviewPrincipal;
+      const authorityCommit = await createPluginRegistryStateStore({
+        happyHomeDir: params.happyHomeDir,
+        runtimeLifecycle,
+        onApplied: onRegistryApplied,
+      }).approveDevelopmentAuthorityWithResult({
+        pluginId: candidate.pluginId,
+        expectedRevision: candidate.registryRevision,
+        approvedAuthorityManifest: candidate.manifest,
+        catalogRecord: candidate.catalogRecord,
+        trust: candidate.trust,
+        updatePolicy: candidate.updatePolicy,
+        optionalAccess,
+        prepareRuntime: async (materializationId) => {
+          const prepared = await prepareDevelopment({
+            ...candidate, materializationId,
           });
-          if (!authorityCommit) {
+          // Reject a failed author update before committing its authority;
+          // healthy peers and the incumbent remain available.
+          if (prepared.diagnostic) {
             await prepared.abort().catch(() => undefined);
-            return Object.freeze({ kind: 'conflict' as const, pluginId: candidate.pluginId });
+            throw new PluginDiagnosticError(prepared.diagnostic);
           }
-        }
-        await prepared.adopt();
+          return prepared;
+        },
+        ...(principal
+          ? {
+              installReviewPrincipalDigest: principal.digest,
+              installReviewPrincipalPresentation: principal.presentation,
+            }
+          : {}),
+      });
+      if (!authorityCommit) {
+        return Object.freeze({
+          kind: 'failed' as const,
+          code: 'plugin_dev_conflict',
+          message: 'The plugin registry changed while this development candidate was being prepared; re-preparing against the current registry. Any active incumbent is retained.',
+        });
+      }
+      const result = projectPluginTransactionChangeResult({
+        pluginId: candidate.pluginId,
+        desiredGeneration: null,
+        transaction: authorityCommit.transaction,
+      });
+      if (result.kind === 'committed') {
         const occurrenceId = params.reloadController.readCurrentPluginOccurrenceId?.(candidate.pluginId);
         developmentRoots?.recordSourceCommit({
           sourceRootPath: candidate.sourceAuthority.registeredRootId,
@@ -492,17 +575,8 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
           pluginId: candidate.pluginId,
           ...(occurrenceId ? { occurrenceId } : {}),
         });
-        return Object.freeze({
-          kind: 'committed' as const,
-          pluginId: candidate.pluginId,
-          desiredGeneration: null,
-          appliedGeneration: null,
-          pendingSurfaces: Object.freeze([]),
-        });
-      } catch (error) {
-        await prepared.abort().catch(() => undefined);
-        throw error;
       }
+      return result;
     },
   });
   developmentRoots = createDaemonPluginDevelopmentRootsOwner({
@@ -529,7 +603,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         },
       });
     },
-    submitObservation: async (observation) => {
+    submitObservation: async (observation, preparation) => {
       const request = {
         kind: 'development' as const,
         ...(observation.request.pluginId ? { pluginId: observation.request.pluginId } : {}),
@@ -542,7 +616,9 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
           ? { sdkRegistryOrigin: observation.request.sdkRegistryOrigin }
           : {}),
       };
-      const result = await baseChangeService.requestPluginChange(request);
+      const result = await baseChangeService.requestPluginChange(request, preparation
+        ? { signal: preparation.signal }
+        : { waitForWorkspaceBuildAdmission: false });
       if (result.kind === 'reviewRequired') await publishDevelopmentReview(request.sourceRootPath);
       const status = result.kind === 'reviewRequired'
         ? await baseChangeService.statusPluginChange({ pendingChangeId: result.pendingChangeId }) : null;
@@ -592,22 +668,23 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         const registeredRootId = await realpath(request.sourceRootPath).catch(() => null);
         if (registeredRootId && !options?.signal?.aborted && !baseChangeService.isQuiescing()
           && !baseChangeService.hasPendingDevelopmentSourceChange(registeredRootId)) {
-          let observation = developmentRoots!.resolveRegisteredSourceObservation(registeredRootId);
-          if (!observation) {
-            // Direct development installs enter the same custody owner as
-            // author submissions; its initial observation owns the review.
-            const registration = await developmentRoots!.control({
-              kind: 'registerExplicit', rootPath: registeredRootId,
-              ...(request.sdkRegistryOrigin ? { sdkRegistryOrigin: request.sdkRegistryOrigin } : {}),
-            });
-            if (baseChangeService.hasPendingDevelopmentSourceChange(registeredRootId)) {
-              return await baseChangeService.requestPluginChange(request, options);
-            }
-            if (registration.kind === 'failed') {
-              return Object.freeze({ kind: 'failed' as const, code: registration.code, message: registration.message });
-            }
-            observation = developmentRoots!.resolveRegisteredSourceObservation(registeredRootId);
+          // Re-adoption refreshes through the same observation owner as a
+          // watched edit before capturing its revision. Preparing directly
+          // against the previous observation races that edit's watcher.
+          const registration = await developmentRoots!.control(
+            developmentRoots!.resolveRegisteredSourceObservation(registeredRootId)
+              ? { kind: 'reload', rootPath: registeredRootId }
+              : { kind: 'registerExplicit', rootPath: registeredRootId,
+                  ...(request.sdkRegistryOrigin ? { sdkRegistryOrigin: request.sdkRegistryOrigin } : {}) },
+            options?.signal,
+          );
+          if (baseChangeService.hasPendingDevelopmentSourceChange(registeredRootId)) {
+            return await baseChangeService.requestPluginChange(request, options);
           }
+          if (registration.kind === 'failed') {
+            return Object.freeze({ kind: 'failed' as const, code: registration.code, message: registration.message });
+          }
+          const observation = developmentRoots!.resolveRegisteredSourceObservation(registeredRootId);
           if (observation) {
             return await baseChangeService.requestPluginChange({
               ...request,
@@ -619,16 +696,21 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       }
       return await baseChangeService.requestPluginChange(request, options);
     },
-    async controlPluginDevelopment(request) {
+    async controlPluginDevelopment(request, signal) {
       const sourceRootPath = request.kind === 'registerExplicit' || request.kind === 'reload' || request.kind === 'invalidate'
         ? await realpath(request.rootPath).catch(() => null) : null;
       const rejoinsReview = sourceRootPath !== null && baseChangeService.hasPendingDevelopmentSourceChange(sourceRootPath);
-      const result = await developmentRoots!.control(request);
+      const result = await developmentRoots!.control(request, signal);
       if (rejoinsReview && sourceRootPath && baseChangeService.hasPendingDevelopmentSourceChange(sourceRootPath)) {
         await publishDevelopmentReview(sourceRootPath);
       }
       return result;
     },
+    readPluginList: (display) => readCurrentDaemonPluginList({
+      reloadController: params.reloadController,
+      happyHomeDir: params.happyHomeDir,
+      display,
+    }),
     async listPendingPluginChanges() {
       const base = await baseChangeService.listPendingPluginChanges();
       return Object.freeze({
@@ -644,14 +726,14 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         ? projectPendingWorkspaceTrust(pending)
         : await baseChangeService.statusPluginChange(request);
     },
-    async decidePluginChange(decision) {
+    async decidePluginChange(decision, signal) {
       const pending = readPendingWorkspaceTrust(decision.pendingChangeId);
       if (!pending) return await baseChangeService.decidePluginChange(decision);
       const result = await developmentRoots!.control({
         kind: 'registerWorkspace',
         projectRoot: pending.projectRoot,
         trust: decision.decision === 'cancel' ? 'deny' : 'accept',
-      });
+      }, signal);
       if (result.kind === 'failed') {
         return Object.freeze({ kind: 'failed' as const, code: result.code, message: result.message });
       }
@@ -660,6 +742,8 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         : Object.freeze({ kind: 'projectTrustAccepted' as const, projectRoot: pending.projectRoot });
     },
     async shutdown() {
+      unsubscribeAccountAvailability?.();
+      unsubscribeAccountAvailability = null;
       await developmentRoots.stop();
       await baseChangeService.shutdown();
     },
@@ -696,6 +780,27 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       ...(failures.length > 0 ? { failures } : {}),
     });
   };
+  const machineAvailability = params.availabilityReporter
+    ? createPluginMachineAvailabilityPublication(params.availabilityReporter.report)
+    : null;
+
+  async function settleEventWatcherMaterialization(registry: ResolvedExecutablePluginRuntimeRegistry): Promise<void> {
+    const lease = params.reloadController.tryAcquireRuntimeRegistry();
+    try {
+      if (!machineAvailability || lease?.registry !== registry) throw new Error('Serving Machine registry changed');
+      await machineAvailability.settle(lease, () => stateStore.readAvailabilityInventory());
+    } catch (cause) {
+      throw new PluginError({
+        code: 'target_unavailable',
+        message: 'The Home could not confirm the Event watcher on this Machine.',
+        retryable: true,
+        effectAttempted: false,
+      }, { cause });
+    } finally {
+      await lease?.release();
+    }
+  }
+
   /**
    * The install registry reports what it records. Daemon-selected plugins with
    * a release-less declaration and no registry record (bundled first-party,
@@ -703,50 +808,178 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
    * runtime knows, so the one report adds them from the serving registry.
    */
   const reportAvailability = async (
-    inventory: PluginRegistryAvailabilityInventory,
-    reporter: DaemonPluginAvailabilityReporter,
+    inventory: PluginRegistryAvailabilityInventory | null,
+    reporter: DaemonPluginAvailabilityReporter | undefined,
   ): Promise<void> => {
     const lease = params.reloadController.tryAcquireRuntimeRegistry();
     if (!lease) {
-      projectPluginInstalledAvailabilityInventory({ inventory, registry: null, registryRevision: null, runtimeMaterializations: [] });
+      if (inventory) projectPluginInstalledAvailabilityInventory({ inventory, registry: null, registryRevision: null, runtimeMaterializations: [] });
       return;
     }
+    let declarationClaims: Promise<void> | undefined;
     try {
-      const complete = projectPluginInstalledAvailabilityInventory({
-        inventory,
-        registry: lease.registry.contributes,
-        registryRevision: lease.durableRevision,
-        runtimeMaterializations: lease.registry.readReleaseLessMaterializations?.() ?? [],
-      });
-      await reporter.report(complete);
+      const failures: unknown[] = [];
+      if (inventory && reporter && machineAvailability) {
+        try {
+          const complete = await machineAvailability.publish(lease, async () => inventory);
+          if (complete.accountExecutableSources && reporter.publishAccountExecutables) {
+            void reporter.publishAccountExecutables(complete.accountExecutableSources)
+              .catch((error: unknown) => reportAvailabilityFailure(error, complete.revision));
+          }
+        } catch (error) { failures.push(error); }
+      }
       // Native provisioners need declaration admission before Save/acquire,
       // even when they declare no Account storage capability or Collections.
       // Startup, reload and reconnect reuse this same publication lifecycle.
-      await lease.registry.claimReleaseLessDeclarations();
+      // Only Machine materialization publication precedes the configured
+      // census. Unrelated Account claims are best effort, not daemon readiness.
+      declarationClaims = lease.registry.claimReleaseLessDeclarations()
+        .catch((error: unknown) => reportAvailabilityFailure(error, inventory?.revision ?? -1));
+      // Unknown publication/read state retains the incumbent eager recovery
+      // path. It must not strand configured integrations on an older Home.
+      await lease.registry.startConfiguredActivation();
+      if (failures.length > 0) throw new AggregateError(failures, 'Plugin Account declaration publication failed');
     } finally {
-      await lease.release();
+      if (declarationClaims) {
+        // The admitted claim keeps this same registry alive through settlement,
+        // including when the serving registry changes while HTTP is in flight.
+        void declarationClaims
+          .then(async () => await lease.release())
+          .catch((error: unknown) => reportAvailabilityFailure(error, inventory?.revision ?? -1));
+      } else {
+        await lease.release();
+      }
     }
   };
   reportAvailabilityAfterApplied = (record) => {
     const reporter = params.availabilityReporter;
-    if (!reporter) return;
     // Runtime application is already durable. Availability is a best-effort
     // consumer: transport failure never changes the local transaction.
-    void stateStore.readAvailabilityInventoryForCommit(record)
+    void (reporter ? stateStore.readAvailabilityInventoryForCommit(record).catch((error: unknown) => {
+      reportAvailabilityFailure(error, record.revision);
+      return null;
+    }) : Promise.resolve(null))
       .then(async (inventory) => await reportAvailability(inventory, reporter))
       .catch((error: unknown) => reportAvailabilityFailure(error, record.revision));
   };
-  const reportCurrentAvailability = (): void => {
+  const reportCurrentAvailability = async (): Promise<void> => {
     const reporter = params.availabilityReporter;
-    if (!reporter) return;
-    void stateStore.readAvailabilityInventory()
+    await (reporter ? stateStore.readAvailabilityInventory().catch((error: unknown) => {
+      reportAvailabilityFailure(error, -1);
+      return null;
+    }) : Promise.resolve(null))
       .then(async (inventory) => await reportAvailability(inventory, reporter))
       .catch((error: unknown) => reportAvailabilityFailure(error, -1));
   };
 
+  let runtimeRefresh = Promise.resolve();
+  function refreshRuntime(
+    readPluginIds: () => readonly string[],
+    reason?: PluginRegistryRuntimeRefresh,
+  ): Promise<void> {
+    // Finish a pre-reconnect refresh before selecting work for the new connection.
+    runtimeRefresh = runtimeRefresh.catch(() => undefined).then(async () => {
+      if (params.signal?.aborted) return;
+      const pluginIds = readPluginIds();
+      if (pluginIds.length > 0) await stateStore.refreshRuntime(pluginIds, reason);
+    });
+    return runtimeRefresh;
+  }
+
+  function readUnallocatedDatabasePluginIds(): readonly string[] {
+    const registry = params.reloadController.getState().activeRegistry;
+    if (!registry) return [];
+    return registry.contributes.activationTargets
+      .filter(target => registry.activatedPluginIds.has(target.pluginId)
+        && usesMachineDaemonDatabaseAllocation(target.manifest.contributes.daemonDatabases))
+      .map(target => target.pluginId)
+      .filter(pluginId => {
+        const capability = registry.readDaemonDatabaseCapability?.(pluginId);
+        return capability?.status === 'unavailable' && capability.code === 'daemon_database_policy_unavailable';
+      });
+  }
+
+  let lastEnablement: ResolvedContributionRegistry['pluginEnablementById'];
+  let failedCensusPluginIds: readonly string[] = [];
+  function readFailedAccountCensusPluginIds(): readonly string[] {
+    const enablement = params.reloadController.getState().activeRegistry?.contributes.pluginEnablementById;
+    if (enablement !== lastEnablement) {
+      lastEnablement = enablement;
+      failedCensusPluginIds = Object.entries(enablement ?? {})
+        .filter(([, fact]) => fact.unavailableCode === 'plugin_account_census_failed')
+        .map(([pluginId]) => pluginId);
+    }
+    return failedCensusPluginIds;
+  }
+
+  let accountCensusRecovery: Promise<void> | undefined;
+  function recoverFailedAccountCensus(waitForAdmission = false): Promise<void> | undefined {
+    if (!waitForAdmission && readFailedAccountCensusPluginIds().length === 0) return;
+    if (accountCensusRecovery) return accountCensusRecovery;
+    accountCensusRecovery = refreshRuntime(readFailedAccountCensusPluginIds)
+      .catch(error => {
+        // A refresh failure leaves the last typed refusal in service.
+        logger.warn('[PLUGIN RUNTIME] Account plugin census recovery failed', projectPluginFailureText(error));
+      })
+      .finally(() => { accountCensusRecovery = undefined; });
+    return accountCensusRecovery;
+  }
+
   return Object.freeze({
     changeService,
-    async initialize() {
+    initialize() {
+      const machineAllocatedDatabases = new Set<string>();
+      const isolateReadinessParticipant = async (
+        registry: ResolvedExecutablePluginRuntimeRegistry,
+        pluginId: string,
+        stage: keyof typeof COLD_START_READINESS_STAGE_REASONS,
+        run: () => Promise<void>,
+      ): Promise<void> => {
+        try {
+          params.signal?.throwIfAborted();
+          await run();
+        } catch (error) {
+          params.signal?.throwIfAborted();
+          const reason = `${COLD_START_READINESS_STAGE_REASONS[stage]}: ${
+            projectPluginFailureText(error)
+          }`;
+          const failure = stage === 'daemonDatabases' && isPluginError(error)
+            ? {
+              code: 'plugin_activation_failed' as const,
+              message: reason,
+              details: { failureCause: projectActionFailureCauseV1(error, 'plugin.activation') },
+            }
+            : reason;
+          await registry.recordPluginActivationFailure(pluginId, failure);
+          logger.warn(
+            '[PLUGIN RUNTIME] Cold startup fenced a failed plugin readiness participant',
+            { pluginId, stage, error: projectPluginFailureText(error) },
+          );
+        }
+      };
+      const prepareDaemonDatabase = (registry: ResolvedExecutablePluginRuntimeRegistry, pluginId: string) =>
+        isolateReadinessParticipant(registry, pluginId, 'daemonDatabases', async () => {
+          await registry.prepareDaemonDatabases({ pluginIds: [pluginId], deferStorageOpen: true });
+        });
+      const beforeInitialPublish = async (registry: ResolvedExecutablePluginRuntimeRegistry, publish: () => void) => {
+        const publishCurrent = () => {
+          params.signal?.throwIfAborted();
+          publish();
+        };
+        if (beforePublish) await beforePublish(registry, publishCurrent);
+        else publishCurrent();
+        params.onInitialRegistryPublished?.();
+        await params.awaitInitialRuntimeActivation?.();
+        // Registration uses the published registry. The Machine policy is
+        // hydrated by its existing binding step before background activation.
+        await Promise.all(
+          [...machineAllocatedDatabases]
+            .filter((pluginId) => registry.activatedPluginIds.has(pluginId))
+            .map((pluginId) => prepareDaemonDatabase(registry, pluginId)),
+        );
+      };
+
+      const initialization = (async () => {
       params.signal?.throwIfAborted();
       if (params.staleCandidateCleanup === 'exclusiveHome') {
         await cleanupStaleDaemonPluginCandidateRoots(params.happyHomeDir);
@@ -755,10 +988,26 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       params.signal?.throwIfAborted();
       const initialLease = await params.reloadController.acquireRuntimeRegistry({
         resolveRuntimeRegistry: async () => {
+          let census: AccountPluginDeclarationCensus | undefined;
+          const recoveryContributes = params.startupMode === 'pluginRecovery'
+            ? getResolvedContributionRegistry({ pluginEnablementById: await readCurrentBundledPluginEnablement({
+                happyHomeDir: params.happyHomeDir, accountStorageDependencies: params.accountStorageDependencies,
+                onDeclarationCensus: observed => { census = observed; },
+              }) })
+            : null;
+          const { resolveExecutablePluginRuntimeRegistry } = await import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry');
           const registry = await resolveExecutablePluginRuntimeRegistry({
+            ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
+            ...(params.automationEventWatcherTransport ? { automationEventWatcherTransport: params.automationEventWatcherTransport } : {}),
+            ...(params.availabilityReporter ? { settleEventWatcherMaterialization } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
+            ...(params.awaitAccountSettingsReadiness
+              ? { awaitAccountSettingsReadiness: params.awaitAccountSettingsReadiness }
+              : {}),
             readSpawnFailureLimits: params.readSpawnFailureLimits,
             happyHomeDir: params.happyHomeDir,
+            declarationPublication: census ? { census } : {},
+            ...(recoveryContributes ? { contributes: recoveryContributes } : {}),
             ...(params.executeClientAction ? { executeClientAction: params.executeClientAction } : {}),
             generation: params.reloadController.getState().generation + 1,
             ...(params.resolveCurrentMachineId
@@ -767,8 +1016,22 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
             ...(params.readDaemonRequesterWorkAttribution
               ? { readDaemonRequesterWorkAttribution: params.readDaemonRequesterWorkAttribution }
               : {}),
+            ...(params.localInference ? { localInference: params.localInference } : {}),
+            ...(params.ensureEnvironmentServices ? { ensureEnvironmentServices: params.ensureEnvironmentServices } : {}),
             ...(params.machineAdmissionTransport
               ? { machineAdmissionTransport: params.machineAdmissionTransport }
+              : {}),
+            ...(params.machineActionDirectTargetTransport
+              ? { machineActionDirectTargetTransport: params.machineActionDirectTargetTransport }
+              : {}),
+            ...(params.deploymentAccountExecution
+              ? { deploymentAccountExecution: params.deploymentAccountExecution }
+              : {}),
+            ...(params.executeTeamCredentialBrokerAction
+              ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction }
+              : {}),
+            ...(params.externalActionHomeBinding
+              ? { externalActionHomeBinding: params.externalActionHomeBinding }
               : {}),
             ...(params.resolveComposerMediaStageTransferRpcHandler
               ? {
@@ -785,9 +1048,10 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
             ...(params.resolveSessionResourceAccess
               ? { resolveSessionResourceAccess: params.resolveSessionResourceAccess }
               : {}),
-            ...(params.accountStorageDependencies
-              ? { accountStorageDependencies: params.accountStorageDependencies }
+            ...(params.resolveAuthenticatedAccountId
+              ? { resolveAuthenticatedAccountId: params.resolveAuthenticatedAccountId }
               : {}),
+            accountStorageDependencies: params.accountStorageDependencies,
             ...(params.resolveServerFeaturesSnapshot
               ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot }
               : {}),
@@ -860,12 +1124,10 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
             // self-target would pin them to a retired predecessor.
             currentGlobalExternalSessionsRouter:
               params.reloadController.currentGlobalExternalSessions,
+            runtimeRegistryController: params.reloadController,
             onTerminalActivationFailure,
             ...(targetedContributions
               ? { targetedContributions }
-              : {}),
-            ...(params.startupMode === 'pluginRecovery'
-              ? { contributes: getResolvedContributionRegistry() }
               : {}),
           });
           // Cold start has no serving incumbent to preserve, so isolate a rejected
@@ -875,37 +1137,9 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
           // fenced exactly like an external one. The reload path deliberately keeps
           // the opposite contract — there the changed candidate is discarded whole
           // because the incumbent is still serving.
-          const isolateReadinessParticipant = async (
-            pluginId: string,
-            stage: keyof typeof COLD_START_READINESS_STAGE_REASONS,
-            run: () => Promise<void>,
-          ): Promise<void> => {
-            try {
-              params.signal?.throwIfAborted();
-              await run();
-            } catch (error) {
-              params.signal?.throwIfAborted();
-              const reason = `${COLD_START_READINESS_STAGE_REASONS[stage]}: ${
-                projectPluginFailureText(error)
-              }`;
-              // Isolation alone would keep advertising the rejected plugin as
-              // ready. A registry that cannot fence it has no way to publish a
-              // truthful cold projection, so the whole startup fails closed.
-              if (!registry.recordPluginActivationFailure) {
-                throw new AggregateError(
-                  [error],
-                  'Prepared plugin runtime registry cannot fence a rejected cold-start readiness participant',
-                );
-              }
-              await registry.recordPluginActivationFailure(pluginId, reason);
-              logger.warn(
-                '[PLUGIN RUNTIME] Cold startup fenced a failed plugin readiness participant',
-                { pluginId, stage, error: projectPluginFailureText(error) },
-              );
-            }
-          };
           try {
-            const activationTargets = registry.contributes.activationTargets ?? [];
+            // Same admitted-target contract the lifecycle manager activates from.
+            const activationTargets = collectActivationTargets(registry.contributes);
             // The lifecycle manager owns which targets must be live before the
             // daemon can serve. Its demand-ready targets remain dormant until
             // their consumer admits the exact demand; cold-start readiness must
@@ -920,7 +1154,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
             // failures against the affected plugin; this isolates the exceptional
             // rejections it cannot absorb.
             await Promise.all(readinessPluginIds.map(async (pluginId) => {
-              await isolateReadinessParticipant(pluginId, 'activation', async () => {
+              await isolateReadinessParticipant(registry, pluginId, 'activation', async () => {
                 await activatePluginRuntimeForReadiness({
                   registry,
                   pluginIds: [pluginId],
@@ -928,33 +1162,20 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
               });
             }));
             params.signal?.throwIfAborted();
-            if (registry.prepareDaemonDatabases) {
-              const daemonDatabasePluginIds = [...new Set(
-                coldStartActivationTargets
-                  .filter((target) => (
-                    registry.activatedPluginIds.has(target.pluginId)
-                    && target.manifest.contributes.daemonDatabases.length > 0
-                  ))
-                  .map((target) => target.pluginId),
-              )].sort();
-              for (const pluginId of daemonDatabasePluginIds) {
-                await isolateReadinessParticipant(pluginId, 'daemonDatabases', async () => {
-                  await registry.prepareDaemonDatabases!({ pluginIds: [pluginId] });
-                });
+            const databasesByPlugin = new Map(coldStartActivationTargets
+              .filter(target => registry.activatedPluginIds.has(target.pluginId) && target.manifest.contributes.daemonDatabases.length > 0)
+              .map(target => [target.pluginId, target.manifest.contributes.daemonDatabases] as const));
+            const immediateDaemonDatabasePluginIds: string[] = [];
+            for (const [pluginId, declarations] of [...databasesByPlugin].sort(([left], [right]) => left.localeCompare(right))) {
+              if (params.awaitInitialRuntimeActivation && usesMachineDaemonDatabaseAllocation(declarations)) {
+                machineAllocatedDatabases.add(pluginId);
+              } else {
+                immediateDaemonDatabasePluginIds.push(pluginId);
               }
             }
-            await Promise.all(readinessPluginIds.map(async (pluginId) => {
-              // A plugin an earlier readiness step already fenced is retired.
-              // Constructing its runtime against that retired generation would
-              // only fail again and record a second reason for one rejection.
-              if (!registry.activatedPluginIds.has(pluginId)) return;
-              await isolateReadinessParticipant(pluginId, 'primaryAgentRuntime', async () => {
-                await bootstrapPrimaryAgentRuntimesForReadiness({
-                  registry,
-                  pluginIds: [pluginId],
-                });
-              });
-            }));
+            await Promise.all(
+              immediateDaemonDatabasePluginIds.map((pluginId) => prepareDaemonDatabase(registry, pluginId)),
+            );
             params.signal?.throwIfAborted();
             return registry;
           } catch (error) {
@@ -969,7 +1190,10 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
             throw error;
           }
         },
-        ...(initialBeforePublish ? { beforePublish: initialBeforePublish } : {}),
+        ...(params.onInitialRegistryPublished || params.awaitInitialRuntimeActivation
+          || params.onDurableRegistryApplied || params.signal
+          ? { beforePublish: beforeInitialPublish }
+          : beforePublish ? { beforePublish } : {}),
       });
       try {
         stableEventsBroker = initialLease.registry
@@ -978,14 +1202,62 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         await initialLease.release();
       }
       params.onDurableRegistryApplied?.();
-      // A process-local development reload replaces the serving registry
-      // without a registry commit; its runtime-only materializations follow
-      // it. Identical bodies are deduplicated by the reporter.
-      params.reloadController.subscribe(() => reportCurrentAvailability());
-      reportCurrentAvailability();
+      unsubscribeAccountAvailability = subscribePluginAccountAvailabilityChanges((accountScopeKey, pluginIds) => {
+        const currentScopeKey = params.accountStorageDependencies?.resolveAccountScopeKey
+          ? params.accountStorageDependencies.resolveAccountScopeKey()
+          : getActiveAccountSettingsSnapshot()?.scopeKey;
+        if (accountScopeKey !== currentScopeKey) return;
+        const publish = params.availabilityReporter?.publishAccountExecutables;
+        if (publish && pluginIds?.length !== 0) {
+          void stateStore.readAccountExecutableSources(pluginIds)
+            .then(publish)
+            .catch((error: unknown) => reportAvailabilityFailure(error, -1));
+        }
+        const contributes = params.reloadController.getState().activeRegistry?.contributes;
+        const changedPluginIds = [...new Set(pluginIds === null ? [
+          ...Object.keys(contributes?.pluginEnablementById ?? {}),
+          ...(contributes?.pluginDeclarations ?? []).map(declaration => declaration.pluginId),
+        ] : [
+          ...pluginIds,
+          ...Object.entries(contributes?.pluginEnablementById ?? {})
+            .filter(([, enablement]) => enablement.unavailableCode !== undefined)
+            .map(([pluginId]) => pluginId),
+        ])];
+        const relevantPluginIds = changedPluginIds.filter(pluginId => contributes?.pluginEnablementById?.[pluginId]
+          || contributes?.pluginDeclarations?.some(declaration => declaration.pluginId === pluginId));
+        if (relevantPluginIds.length === 0) return;
+        void refreshRuntime(() => relevantPluginIds).catch(error => {
+          logger.warn('[PLUGIN RUNTIME] Account availability refresh failed', error);
+        });
+      });
+      await reportCurrentAvailability();
       await developmentRoots.initialize();
+      })();
+      // The first authenticated connection can arrive before cold admission settles.
+      runtimeRefresh = initialization;
+      params.reloadController.setRuntimeInitialization(initialization, recoverFailedAccountCensus);
+      return initialization;
+    },
+    async recoverAccountCensusAfterConnect() {
+      await recoverFailedAccountCensus(true);
+    },
+    async recoverDaemonDatabaseAllocations() {
+      await refreshRuntime(readUnallocatedDatabasePluginIds, 'daemonDatabaseAllocation')
+        .catch(error => logger.warn('[PLUGIN RUNTIME] Daemon database allocation recovery failed', projectPluginFailureText(error)));
     },
     reportCurrentAvailability,
+    /**
+     * The Machine role set changed: republish only the plugins whose role admission changed,
+     * through the same admission refresh an Account enablement change uses (no restart).
+     */
+    async refreshMachineRoleAdmission() {
+      const contributes = params.reloadController.getState().activeRegistry?.contributes;
+      const current = contributes?.pluginEnablementById;
+      if (!current) return;
+      const next = applyMachineRoleAdmission({ pluginEnablementById: current, machineRoles: contributes.machineRoles ?? [] });
+      const changedPluginIds = Object.keys(next).filter(pluginId => !arePluginEnablementsEqual(current[pluginId], next[pluginId]));
+      if (changedPluginIds.length > 0) await refreshRuntime(() => changedPluginIds);
+    },
     readCatalog: async () => await readCurrentDaemonPluginCatalog({
       happyHomeDir: params.happyHomeDir,
       reloadController: params.reloadController,

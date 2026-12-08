@@ -1,9 +1,10 @@
 import * as React from 'react';
 
+import { isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { useSessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
+import { useSessionCollaborationAvailabilityState, type SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import {
     membershipHistoryPreparationScopeKey,
     type MembershipSessionDataKeyEnvelopeTarget,
@@ -13,7 +14,10 @@ import type { TeamMembershipHistoryPreparationResultV1, TeamMembershipHistoryRea
 import { getTeamMembershipHistoryReadiness, prepareTeamMembershipHistory } from '@/sync/ops/teams/teamMembershipHistoryOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
+import type { TranslationKeyNoParams } from '@/text/i18n';
 
+import { teamReadFailureLabel } from '../teamMutationPresentation';
+import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import type { TeamMemberSectionContext } from './teamMemberSectionContext';
 
 /**
@@ -33,8 +37,12 @@ type EncryptedAccess =
     | Readonly<{ kind: 'checking' }>
     | Readonly<{
         kind: 'unavailable';
-        reason: 'unsupported' | 'forbidden' | 'not_found' | 'transient';
+        reason: 'unsupported' | 'forbidden' | 'not_found' | 'transient' | 'unclassified';
         retryable: boolean;
+    }>
+    | Readonly<{
+        kind: 'refused';
+        code: string;
     }>
     | Readonly<{ kind: 'setup_required'; reason: 'plain_account' | 'encryption_setup_required' | 'encryption_inconsistent' }>
     | Readonly<{
@@ -57,7 +65,7 @@ type EncryptedAccess =
     | Readonly<{ kind: 'recipient_changed' }>
     /** The exact Team/Group membership disappeared; the host and resource are rediscovered. */
     | Readonly<{ kind: 'membership_changed' }>
-    | Readonly<{ kind: 'failed' }>;
+    | Readonly<{ kind: 'failed'; retryable: boolean }>;
 
 const CHECKING: EncryptedAccess = Object.freeze({ kind: 'checking' as const });
 const UNSUPPORTED: EncryptedAccess = Object.freeze({
@@ -65,7 +73,36 @@ const UNSUPPORTED: EncryptedAccess = Object.freeze({
     reason: 'unsupported' as const,
     retryable: false,
 });
-const FAILED: EncryptedAccess = Object.freeze({ kind: 'failed' as const });
+const FAILED: EncryptedAccess = Object.freeze({ kind: 'failed' as const, retryable: false });
+
+const historyRefusalTranslation: Readonly<Partial<Record<string, TranslationKeyNoParams>>> = Object.freeze({
+    invalid_request: 'homeGovernance.invalidRead',
+    invalid_cursor: 'teams.errors.listCursorExpired',
+    team_not_found: 'teams.errors.notFound',
+    group_not_found: 'teams.groups.notFound',
+    account_not_found: 'homeGovernance.errorAccountNotFound',
+    team_forbidden: 'teams.errors.forbidden',
+    forbidden: 'teams.errors.forbidden',
+    teams_unavailable: 'teams.unavailable.disabled',
+    recipient_key_unavailable: 'teams.members.encryption.recipientKeyUnavailable',
+    session_data_key_unavailable: 'teams.members.encryption.sessionKeyUnavailable',
+    invalid_recipient_binding: 'teams.members.encryption.recipientBindingInvalid',
+});
+
+function membershipHistoryRefusalLabel(code: string): string {
+    const message = historyRefusalTranslation[code];
+    return message ? t(message) : teamReadFailureLabel({ kind: 'forbidden', code, retryable: false });
+}
+
+/**
+ * The last settled result per exact membership-history scope, kept for this app run only.
+ *
+ * A return visit paints it at once and asks the Home again quietly (the discover pass keeps a
+ * settled state while it refreshes), instead of re-drawing "Checking…" and growing the section
+ * when the answer lands. It is observed state, never a setting, and holds only settled results;
+ * work in progress and failures are always re-read.
+ */
+const lastSettledEncryptedAccess = new Map<string, EncryptedAccess>();
 
 type TeamMemberRecipientEncryptionPresentation = 'plain_account' | 'setup_required' | 'repair_required';
 
@@ -83,8 +120,12 @@ export function classifyTeamMemberRecipientEncryptionState(
  * resources are intentionally omitted; a transient Home/network failure stays visible and can be
  * retried from the member detail surface.
  */
-export function classifyTeamMemberEncryptionDiscoveryFailure(error: unknown): Extract<EncryptedAccess, { kind: 'unavailable' }> {
+export function classifyTeamMemberEncryptionDiscoveryFailure(error: unknown): Extract<EncryptedAccess, { kind: 'unavailable' | 'refused' }> {
     if (error instanceof SessionAccessApiError) {
+        if (Object.hasOwn(historyRefusalTranslation, error.code) || error.code === 'team_authentication_required'
+            || error.code === 'team_authentication_unavailable' || isActionTurnedOffErrorCode(error.code)) {
+            return { kind: 'refused', code: error.code };
+        }
         if (error.code === 'unsupported_action' || error.code === 'session_access_sharing_unavailable') {
             return { kind: 'unavailable', reason: 'unsupported', retryable: false };
         }
@@ -93,6 +134,9 @@ export function classifyTeamMemberEncryptionDiscoveryFailure(error: unknown): Ex
         }
         if (error.status === 404 || error.code === 'membership_not_found') {
             return { kind: 'unavailable', reason: 'not_found', retryable: false };
+        }
+        if (error.status !== undefined && error.status < 500) {
+            return { kind: 'unavailable', reason: 'unclassified', retryable: false };
         }
     }
     return { kind: 'unavailable', reason: 'transient', retryable: true };
@@ -145,13 +189,13 @@ export function projectTeamMemberPreparationOutcome(
             // locally unopenable envelope is repair work even when the Home saw none.
             callerRepairRequired: (server?.callerEnvelopeRepairRequiredCount ?? 0) > 0
                 || outcome.repairRequiredCount > 0,
-            nonTransferableHistory: (server?.callerVisibleNonTransferableSessionCount ?? 0) > 0,
+            // A Session whose served key did not prove it is that Session's (an older Home, or
+            // layout 0 until its owner upgrades it) is history this device cannot share either.
+            nonTransferableHistory: (server?.callerVisibleNonTransferableSessionCount ?? 0) > 0
+                || outcome.sessionKeyUnprovenCount > 0,
         };
     }
-    // An unverifiable recipient binding is the one stable cryptographic failure left:
-    // committed pages stay correct, and nothing was sealed to a key the claiming
-    // Account did not sign.
-    return FAILED;
+    return { kind: 'refused', code: 'invalid_recipient_binding' };
 }
 
 export function TeamMemberEncryptionSection(props: Readonly<{
@@ -167,8 +211,10 @@ export function TeamMemberEncryptionSection(props: Readonly<{
     autoStartPreparation?: boolean;
 }>) {
     const { context } = props;
-    const availability = useSessionCollaborationAvailability(context.scope.serverId);
-    const [state, setState] = React.useState<EncryptedAccess>(CHECKING);
+    const readFailureAction = useTeamReadFailureAction(context.address);
+    const availabilityState = useSessionCollaborationAvailabilityState(context.scope.serverId);
+    // The preparation request is an action admission and stays fail-closed while presentation remains loading.
+    const availability: SessionCollaborationAvailability = availabilityState === 'available' ? 'available' : 'unavailable';
     const [refreshing, setRefreshing] = React.useState(false);
     // One generation guards every async write: a Home, Account or membership change makes an
     // in-flight discovery or pass stale, and a stale result must never repaint this row.
@@ -193,10 +239,16 @@ export function TeamMemberEncryptionSection(props: Readonly<{
         recipientAccountId,
         availability,
     }), [serverId, accountId, teamId, groupId, groupAccountId, membershipId, recipientAccountId, availability]);
+    const scopeKey = membershipHistoryPreparationScopeKey(request);
+    const [state, setState] = React.useState<EncryptedAccess>(() => lastSettledEncryptedAccess.get(scopeKey) ?? CHECKING);
+    React.useEffect(() => {
+        if (state.kind === 'ready' || state.kind === 'setup_required') lastSettledEncryptedAccess.set(scopeKey, state);
+    }, [scopeKey, state]);
 
-    const discover = React.useCallback(() => {
+    // `quiet`: a return revalidating its last settled result; the row keeps that result still, without a spinner.
+    const discover = React.useCallback((quiet = false) => {
         const currentGeneration = (generation.current += 1);
-        setRefreshing(true);
+        if (!quiet) setRefreshing(true);
         setState((previous) => previous.kind === 'checking' ? CHECKING : previous);
         void (async () => {
             try {
@@ -222,17 +274,24 @@ export function TeamMemberEncryptionSection(props: Readonly<{
     }, [request]);
 
     React.useEffect(() => {
-        if (availability !== 'available') {
+        if (availabilityState === 'loading') {
+            generation.current += 1;
+            setRefreshing(false);
+            // A last-known result stays while the Home's availability is read again.
+            setState((previous) => lastSettledEncryptedAccess.get(scopeKey) === previous ? previous : CHECKING);
+            return;
+        }
+        if (availabilityState !== 'available') {
             generation.current += 1;
             setRefreshing(false);
             setState(UNSUPPORTED);
             return;
         }
-        discover();
+        discover(lastSettledEncryptedAccess.has(scopeKey));
         return () => {
             generation.current += 1;
         };
-    }, [discover, availability]);
+    }, [discover, availabilityState, scopeKey]);
 
     const prepare = React.useCallback(() => {
         const previousState = state;
@@ -240,6 +299,17 @@ export function TeamMemberEncryptionSection(props: Readonly<{
         setRefreshing(false);
         setState({ kind: 'preparing', preparedCount: 0 });
         announceAccessibilityMessage(t('teams.members.encryption.preparing', { prepared: 0 }));
+        const reject = (error: unknown) => {
+            if (currentGeneration !== generation.current) return;
+            const refusal = classifyTeamMemberEncryptionDiscoveryFailure(error);
+            if (refusal.kind === 'refused') {
+                announceAccessibilityMessage(membershipHistoryRefusalLabel(refusal.code));
+                setState(refusal);
+                return;
+            }
+            announceAccessibilityMessage(t('teams.members.encryption.failed'));
+            setState(refusal.retryable ? { kind: 'failed', retryable: true } : FAILED);
+        };
         void (async () => {
             try {
                 const settle = (outcome: TeamMembershipHistoryPreparationResultV1) => {
@@ -252,7 +322,8 @@ export function TeamMemberEncryptionSection(props: Readonly<{
                         settled.kind === 'ready'
                             ? settled.actionable || settled.callerRepairRequired
                                 ? t('teams.members.encryption.pending') : t('teams.members.encryption.ready')
-                            : settled.kind === 'setup_required' ? t('teams.members.encryption.setupRequired') : t('teams.members.encryption.failed'),
+                            : settled.kind === 'setup_required' ? t('teams.members.encryption.setupRequired')
+                                : settled.kind === 'refused' ? membershipHistoryRefusalLabel(settled.code) : t('teams.members.encryption.failed'),
                     );
                     setState(settled);
                 };
@@ -268,7 +339,7 @@ export function TeamMemberEncryptionSection(props: Readonly<{
                         setState({ kind: 'preparing', preparedCount: progress.preparedCount });
                     },
                     onApprovalSucceeded: settle,
-                    onApprovalFailed: () => { if (currentGeneration === generation.current) setState(FAILED); },
+                    onApprovalFailed: reject,
                 });
                 settle(outcome);
             } catch (cause) {
@@ -278,8 +349,7 @@ export function TeamMemberEncryptionSection(props: Readonly<{
                     context.requestApproval(cause.registration);
                     return;
                 }
-                announceAccessibilityMessage(t('teams.members.encryption.failed'));
-                setState(FAILED);
+                reject(cause);
             }
         })();
     }, [context, discover, request, state]);
@@ -289,7 +359,7 @@ export function TeamMemberEncryptionSection(props: Readonly<{
     // actionable work and on this exact membership, so a rerender, a retry, or an
     // ordinary visit to the same detail never starts another one.
     const autoStarted = React.useRef<string | null>(null);
-    const autoStartKey = membershipHistoryPreparationScopeKey(request);
+    const autoStartKey = scopeKey;
     React.useEffect(() => {
         if (props.autoStartPreparation !== true) return;
         if (autoStarted.current === autoStartKey) return;
@@ -298,28 +368,37 @@ export function TeamMemberEncryptionSection(props: Readonly<{
         prepare();
     }, [props.autoStartPreparation, autoStartKey, state, context.mutationsAvailable, prepare]);
 
-    if (state.kind === 'unavailable') {
-        if (!state.retryable) return null;
+    if (state.kind === 'unavailable' || state.kind === 'refused') {
+        if (state.kind === 'unavailable' && !state.retryable) return null;
+        const refusal = state.kind === 'refused'
+            ? { kind: 'forbidden' as const, retryable: false, code: state.code }
+            : null;
+        const retry = () => discover();
+        const reread = refusal?.code === 'invalid_cursor' || refusal?.code === 'recipient_key_unavailable';
+        const action = reread
+            ? { label: t('common.refresh'), onPress: retry }
+            : refusal
+                ? readFailureAction(refusal, { onPress: retry })
+                : { label: t('common.retry'), onPress: retry };
         return (
-            <ItemGroup
-                title={t('teams.members.encryption.title')}
-                description={t('teams.unavailable.offline')}
-            >
+            <ItemGroup title={t('teams.members.encryption.title')}>
                 <Item
                     testID="team-member-encryption-unavailable"
-                    title={t('teams.unavailable.offline')}
-                    detail={t('common.retry')}
+                    title={refusal ? membershipHistoryRefusalLabel(refusal.code) : t('teams.unavailable.offline')}
+                    detail={action?.label}
                     loading={refreshing}
-                    onPress={discover}
+                    onPress={action?.onPress}
                     showChevron={false}
                 />
             </ItemGroup>
         );
     }
 
+    // The ready section's own description is there from the first frame, so the answer
+    // never inserts a line above the rows below it.
     if (state.kind === 'checking') {
         return (
-            <ItemGroup title={t('teams.members.encryption.title')}>
+            <ItemGroup title={t('teams.members.encryption.title')} description={t('teams.members.encryption.scopeBody')}>
                 <Item
                     testID="team-member-encryption-checking"
                     title={t('teams.members.encryption.checking')}
@@ -358,7 +437,7 @@ export function TeamMemberEncryptionSection(props: Readonly<{
                         testID="team-member-encryption-check-again"
                         title={t('externalSessions.settingsIntegrationActionCheckAgain')}
                         disabled={refreshing}
-                        onPress={discover}
+                        onPress={() => discover()}
                         showChevron={false}
                     />
                 ) : null}
@@ -368,7 +447,7 @@ export function TeamMemberEncryptionSection(props: Readonly<{
 
     if (state.kind === 'preparing') {
         return (
-            <ItemGroup title={t('teams.members.encryption.title')}>
+            <ItemGroup title={t('teams.members.encryption.title')} description={t('teams.members.encryption.scopeBody')}>
                 <Item
                     testID="team-member-encryption-preparing"
                     title={t('teams.members.encryption.preparing', { prepared: state.preparedCount })}
@@ -386,7 +465,7 @@ export function TeamMemberEncryptionSection(props: Readonly<{
                     testID="team-member-encryption-recipient-changed"
                     title={t('teams.members.encryption.recipientChanged')}
                     detail={t('common.retry')}
-                    onPress={discover}
+                    onPress={() => discover()}
                     showChevron={false}
                 />
             </ItemGroup>
@@ -398,14 +477,16 @@ export function TeamMemberEncryptionSection(props: Readonly<{
     if (state.kind === 'failed') {
         return (
             <ItemGroup title={t('teams.members.encryption.title')} description={t('teams.members.encryption.failed')}>
-                <Item
-                    testID="team-member-encryption-retry"
-                    title={t('teams.members.encryption.retry')}
-                    loading={refreshing}
-                    disabled={!context.mutationsAvailable || refreshing}
-                    onPress={prepare}
-                    showChevron={false}
-                />
+                {state.retryable ? (
+                    <Item
+                        testID="team-member-encryption-retry"
+                        title={t('teams.members.encryption.retry')}
+                        loading={refreshing}
+                        disabled={!context.mutationsAvailable || refreshing}
+                        onPress={prepare}
+                        showChevron={false}
+                    />
+                ) : null}
             </ItemGroup>
         );
     }

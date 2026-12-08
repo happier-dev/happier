@@ -3,6 +3,7 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -11,9 +12,10 @@ import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permiss
 import { buildPermissionToolCallRoute, canOpenPermissionToolCallRoute } from '@/utils/sessions/permissions/buildPermissionToolCallRoute';
 
 import { Text } from '@/components/ui/text/Text';
-import { ToolInlineBody } from '@/components/tools/shell/views/ToolInlineBody';
+import { LazyToolInlineBody } from '@/components/tools/shell/views/LazyToolInlineBody';
 import { buildPermissionPromptModel } from '@/components/tools/shell/permissions/presentation/buildPermissionPromptModel';
 import { t } from '@/text';
+import { PresentedQuestionRequest, type QuestionPresentation } from '@/components/tools/renderers/workflow/useQuestionForm';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { PromptResponseOrigin } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import {
@@ -31,6 +33,9 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     canApprovePermissions: boolean;
     disabledReason?: TranscriptPermissionDisabledReason;
     chrome?: 'card' | 'inline';
+    questionPresentation?: QuestionPresentation;
+    /** The composer tray's line under the title: who asks and that its turn waits on this (lab R6 A1). */
+    waitsLine?: string;
 }>;
 
 const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptCard(props: UserActionPromptCardProps) {
@@ -44,6 +49,10 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
     }, [props.metadata, props.request]);
     const headerText = model.headerText;
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
+    const presentedQuestion = React.useMemo(() => ({
+        request: props.request,
+        presentation: props.questionPresentation ?? 'surface',
+    } as const), [props.request, props.questionPresentation]);
 
     const onViewTool = React.useCallback(() => {
         if (props.sessionId === undefined) return;
@@ -63,13 +72,19 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
         <View testID="user-action-prompt-card" style={[styles.container, chrome === 'inline' ? styles.containerInline : null]}>
             <View style={styles.header}>
                 <View style={styles.icon}>
-                    <Icon name="chat-circle-dots" size={16} color={theme.colors.state.neutral.foreground} />
+                    {/* A waiting question needs the person: its one mark of state is the attention ink. */}
+                    <Icon name="chat-circle-dots" size={16} color={theme.colors.state.attention.foreground} />
                 </View>
                 <View style={styles.headerText}>
                     <Text style={styles.title} numberOfLines={1}>
                         {headerText.title}
                     </Text>
-                    {/* A question's body states its title and prompt in full: a subtitle here would say it twice. */}
+                    {/* A question's body states its title and prompt in full: the subline only says who waits on it. */}
+                    {props.waitsLine ? (
+                        <Text testID="user-action-prompt-card.waits" style={styles.subtitle} numberOfLines={1}>
+                            {props.waitsLine}
+                        </Text>
+                    ) : null}
                 </View>
                 {headerActions ? <View style={styles.headerActions}>{headerActions}</View> : null}
                 {canOpenToolRoute ? (
@@ -86,24 +101,26 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
             </View>
 
             <View style={styles.preview}>
-                <ToolInlineBody
-                    mode="timeline"
-                    tool={model.tool}
-                    normalizedToolName={headerText.normalizedToolName}
-                    metadata={props.metadata}
-                    messages={[]}
-                    sessionId={props.sessionId}
-                    serverId={props.serverId}
-                    session={props.session}
-                    executionRun={props.executionRun}
-                    interaction={{
-                        canSendMessages: sourceInteraction.canSendMessages,
-                        canApprovePermissions: props.canApprovePermissions,
-                        permissionDisabledReason: props.disabledReason,
-                    }}
-                    detailLevel="full"
-                    setHeaderActions={setHeaderActions}
-                />
+                <PresentedQuestionRequest.Provider value={presentedQuestion}>
+                    <LazyToolInlineBody
+                        mode="timeline"
+                        tool={model.tool}
+                        normalizedToolName={headerText.normalizedToolName}
+                        metadata={props.metadata}
+                        messages={[]}
+                        sessionId={props.sessionId}
+                        serverId={props.serverId}
+                        session={props.session}
+                        executionRun={props.executionRun}
+                        interaction={{
+                            canSendMessages: sourceInteraction.canSendMessages,
+                            canApprovePermissions: props.canApprovePermissions,
+                            permissionDisabledReason: props.disabledReason,
+                        }}
+                        detailLevel="full"
+                        setHeaderActions={setHeaderActions}
+                    />
+                </PresentedQuestionRequest.Provider>
             </View>
         </View>
     );
@@ -131,7 +148,7 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: 12,
         borderWidth: 1,
         borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.elevated,
+        backgroundColor: glassContentFill(theme.colors.surface.elevated, theme.colors),
         overflow: 'hidden',
     },
     containerInline: {
@@ -162,6 +179,10 @@ const styles = StyleSheet.create((theme) => ({
     title: {
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
+    },
+    subtitle: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
     },
     viewButton: {
         padding: theme.space.s6,

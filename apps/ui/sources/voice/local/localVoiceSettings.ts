@@ -13,7 +13,6 @@ import {
 } from '@/voice/runtime/input/resolveBackchannelDecision';
 import {
   readLocalConversationVoiceSettings,
-  readLocalDirectVoiceSettings,
   readVoiceProviderSettingsConfig,
   voiceSettingsParse,
   type VoiceSettings,
@@ -22,25 +21,16 @@ import { resolveVoiceProviderIdFromSettings } from '@/voice/settings/resolveVoic
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 
 export function resolveLocalVoiceAdapterSettings(settings: any): {
-  adapterId: 'local_direct' | 'local_conversation';
-  config: any;
+  adapterId: 'local_conversation';
+  config: ReturnType<typeof readLocalConversationVoiceSettings>;
 } {
   return resolveLocalVoiceAdapterSettingsFromVoice(voiceSettingsParse(settings?.voice));
 }
 
 /** Already-normalized Voice inputs retain provider-owned config validation without repeating root migration. */
-export function resolveLocalVoiceAdapterSettingsFromVoice(voice: VoiceSettings):
-  | Readonly<{ adapterId: 'local_direct'; config: ReturnType<typeof readLocalDirectVoiceSettings> }>
-  | Readonly<{ adapterId: 'local_conversation'; config: ReturnType<typeof readLocalConversationVoiceSettings> }> {
-  const providerId = resolveVoiceProviderIdFromSettings(voice);
-  if (providerId === 'local_direct') {
-    return { adapterId: 'local_direct', config: readLocalDirectVoiceSettings(voice) };
-  }
-  if (providerId === 'local_conversation') {
-    return { adapterId: 'local_conversation', config: readLocalConversationVoiceSettings(voice) };
-  }
+export function resolveLocalVoiceAdapterSettingsFromVoice(voice: VoiceSettings) {
   return {
-    adapterId: 'local_conversation',
+    adapterId: 'local_conversation' as const,
     config: readLocalConversationVoiceSettings(voice),
   };
 }
@@ -92,7 +82,7 @@ export function resolveLocalVoiceRecognitionLanguage(
   const voice = voiceSettingsParse(settings && typeof settings === 'object' && 'voice' in settings ? settings.voice : undefined);
   // Null explicitly requests this engine's default, not the conversation's language.
   if (capturePurpose === 'dictation') return normalizeNonEmptyString(voice.dictation.language);
-  const { config } = resolveLocalVoiceAdapterSettings({ voice });
+  const { config } = resolveLocalVoiceAdapterSettingsFromVoice(voice);
   const stt = parseLocalVoiceSttSettings(config?.stt);
   if (stt.provider === 'device') return null;
   const language = stt.provider === 'local_neural'
@@ -103,7 +93,7 @@ export function resolveLocalVoiceRecognitionLanguage(
 
 export function isHandsFreeDeviceSttEnabled(settings: any): boolean {
   const { config } = resolveLocalVoiceAdapterSettings(settings);
-  return resolveLocalSttProvider(settings) === 'device' && config?.handsFree?.enabled === true;
+  return config.stt.provider === 'device' && config.handsFree.enabled === true;
 }
 
 export function isVoiceBargeInEnabled(settings: any): boolean {
@@ -122,8 +112,8 @@ export function resolveAdaptiveInterruptionConfig(): AdaptiveInterruptionConfig 
 }
 
 export function resolveLocalConversationControlSessionId(settings: any, sessionId: string): string {
-  const { adapterId, config } = resolveLocalVoiceAdapterSettings(settings);
-  if (adapterId === 'local_conversation' && (config?.conversationMode ?? 'direct_session') === 'agent') {
+  const { config } = resolveLocalVoiceAdapterSettings(settings);
+  if (config.conversationMode === 'agent') {
     return VOICE_AGENT_GLOBAL_SESSION_ID;
   }
   return sessionId;

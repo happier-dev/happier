@@ -3,6 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { buildClaudeSdkResultUsageObservation } from './buildSdkResultObservation.js';
 
 describe('buildClaudeSdkResultUsageObservation', () => {
+    it('distinguishes measured zero billing from an unmeasured estimate and reasoning category', () => {
+        const observation = buildClaudeSdkResultUsageObservation({ modelId: 'claude-sonnet-4-6', result: {
+            type: 'result', subtype: 'success', total_cost_usd: 0,
+            modelUsage: { 'claude-sonnet-4-6': { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
+        } });
+        expect(observation?.tokens).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: null, total: 0 });
+        expect(observation?.cost?.reportedUsd).toBe(0);
+        expect(observation?.cost?.estimatedUsd).toBeNull();
+    });
     // Claude 2.1.295's kQ terminal producer shares whole-call modelUsage across these variants.
     it.each(['error_max_turns', 'error_during_execution', 'error_max_budget_usd', 'error_max_structured_output_retries'])(
         'preserves validated whole-call accounting from %s without claiming provider billing', (subtype) => {
@@ -25,22 +34,26 @@ describe('buildClaudeSdkResultUsageObservation', () => {
             ...result, modelUsage: { 'claude-sonnet-4-6': { inputTokens: 100 } },
         } })).toBeNull();
     });
-    it('uses whole-call model usage rather than the latest main-loop turn for resumed multi-model results', () => {
+    it.each(['claude-sonnet-4-6', null])('preserves resumed multi-model accounting with main-model evidence %s', (mainModelId) => {
         const observation = buildClaudeSdkResultUsageObservation({
-            modelId: 'claude-sonnet-4-6',
+            modelId: mainModelId,
             result: {
                 type: 'result', subtype: 'success', uuid: 'summary-record', session_id: 'resumed-session',
-                usage: { input_tokens: 10, output_tokens: 2 }, total_cost_usd: 0.3,
+                usage: { input_tokens: 10, output_tokens: 2, iterations: [{ type: 'message', input_tokens: 10, output_tokens: 2 }] }, total_cost_usd: 0.3,
                 modelUsage: {
-                    'claude-sonnet-4-6': { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 3, cacheCreationInputTokens: 4 },
+                    'claude-sonnet-4-6': { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 3, cacheCreationInputTokens: 4, contextWindow: 200_000 },
                     'claude-haiku-4-5': { inputTokens: 80, outputTokens: 5, cacheReadInputTokens: 2, cacheCreationInputTokens: 1 },
                 },
             },
         });
         expect(observation).toMatchObject({ scope: 'session_final', modelId: null, nativeRecordId: 'summary-record',
-            tokens: { input: 180, output: 25, cacheRead: 5, cacheWrite: 5, reasoning: 0, total: 215 },
+            tokens: { input: 180, output: 25, cacheRead: 5, cacheWrite: 5, reasoning: null, total: 215 },
             cost: { reportedUsd: 0.3, costSource: 'provider_reported_api_equivalent' } });
         expect(observation).not.toHaveProperty('inferenceId');
+        expect(observation).toMatchObject({
+            contextWindowTokens: mainModelId ? 200_000 : null,
+            contextSnapshot: { modelId: mainModelId, usedTokens: 12 },
+        });
     });
 
     it('rejects a summary missing whole-call counters instead of publishing a false zero or per-turn final total', () => {
@@ -99,13 +112,13 @@ describe('buildClaudeSdkResultUsageObservation', () => {
                 total: 40,
                 input: 11,
                 output: 22,
-                reasoning: 0,
+                reasoning: null,
                 cacheRead: 3,
                 cacheWrite: 4,
             },
             cost: {
                 reportedUsd: 0.123,
-                estimatedUsd: 0,
+                estimatedUsd: null,
                 billingContext: 'unknown',
                 costSource: 'provider_reported_api_equivalent',
                 currency: 'USD',
@@ -176,7 +189,7 @@ describe('buildClaudeSdkResultUsageObservation', () => {
         expect(observation?.tokens?.total).toBe(44_025_000);
         expect(observation?.cost).toMatchObject({
             reportedUsd: 100,
-            estimatedUsd: 0,
+            estimatedUsd: null,
             costSource: 'provider_reported_api_equivalent',
         });
         expect(observation?.contextSnapshot).toEqual({
@@ -222,7 +235,7 @@ describe('buildClaudeSdkResultUsageObservation', () => {
         }));
     });
 
-    it('uses estimated cost when the provider omits total_cost_usd', () => {
+    it('leaves cost unknown when reported billing and the reasoning split are unavailable', () => {
         const result = {
             type: 'result',
             subtype: 'success',
@@ -248,13 +261,7 @@ describe('buildClaudeSdkResultUsageObservation', () => {
             result,
         });
 
-        expect(observation?.cost).toMatchObject({
-            estimatedUsd: expect.any(Number),
-            reportedUsd: 0,
-            costSource: 'pricing_estimate',
-        });
-        expect(observation?.cost?.estimatedUsd).toBeGreaterThan(0);
-        expect(observation?.cost?.reportedUsd).toBe(0);
+        expect(observation?.cost).toBeNull();
     });
 
     it('keeps Provider-bound cost unavailable when the upstream omits it', () => {

@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
 import { TRANSCRIPT_NAVIGATION_RAIL_SOFT_EXIT_MS } from './useTranscriptNavigationRailSoftPresence';
 import { TranscriptNavigationRailPreview } from './TranscriptNavigationRailPreview';
@@ -173,6 +174,50 @@ describe('TranscriptNavigationRail', () => {
             <TranscriptNavigationRail {...baseProps()} entries={[entries[0]]} />,
         );
         expect(singleton.findByTestId('transcript-navigation-rail')).toBeNull();
+    });
+
+    it('requests history only during hover or keyboard focus on the visible rail', async () => {
+        const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
+        const onHistoryDemandChange = vi.fn();
+        const props = { ...baseProps(), onHistoryDemandChange };
+        const screen = await renderScreen(<TranscriptNavigationRail {...props} />);
+        const rail = screen.findByTestId('transcript-navigation-rail');
+        const tabStop = screen.findByTestId('transcript-navigation-rail.roving-tabstop');
+        const pointer = (pointerType: 'touch' | 'mouse') => ({ nativeEvent: { pointerType } });
+
+        await act(async () => rail?.props.onPointerEnter(pointer('touch')));
+        expect(onHistoryDemandChange).not.toHaveBeenCalled();
+        await act(async () => rail?.props.onPointerEnter(pointer('mouse')));
+        expect(onHistoryDemandChange.mock.calls).toEqual([[true]]);
+
+        await act(async () => tabStop?.props.onFocus({}));
+        await act(async () => rail?.props.onPointerLeave(pointer('mouse')));
+        expect(onHistoryDemandChange.mock.calls).toEqual([[true]]);
+        await act(async () => tabStop?.props.onBlur({}));
+        expect(onHistoryDemandChange.mock.calls).toEqual([[true], [false]]);
+
+        await act(async () => tabStop?.props.onFocus({}));
+        await screen.update(<TranscriptNavigationRail {...props} paneWidthPx={700} />);
+        await screen.update(<TranscriptNavigationRail {...props} />);
+        expect(onHistoryDemandChange.mock.calls).toEqual([[true], [false], [true], [false]]);
+    });
+
+    it('keeps the keyboard jump on the selected entry when older history is prepended', async () => {
+        const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
+        const onJump = vi.fn();
+        const props = baseProps(onJump);
+        const screen = await renderScreen(<TranscriptNavigationRail {...props} />);
+        const key = async (name: string) => {
+            await act(async () => screen.findByTestId('transcript-navigation-rail.roving-tabstop')?.props.onKeyDown({
+                key: name, preventDefault: vi.fn(),
+            }));
+        };
+
+        await key('ArrowDown');
+        const older = entry({ id: 'older', kind: 'user-turn', label: 'Older prompt', seq: 1 });
+        await screen.update(<TranscriptNavigationRail {...props} entries={[older, ...entries]} />);
+        await key('Enter');
+        expect(onJump).toHaveBeenCalledWith(entries[1], expect.objectContaining({ source: 'rail' }));
     });
 
     it('calls the jump callback with the selected entry and alignment when a marker is pressed', async () => {
@@ -378,7 +423,8 @@ describe('TranscriptNavigationRail', () => {
         expect(screen.findByTestId('transcript-navigation-rail.edge.top')).toBeNull();
         expect(screen.findByTestId('transcript-navigation-rail.edge.bottom')).toBeTruthy();
 
-        const marker = screen.findByTestId('transcript-navigation-rail.marker:turn-31');
+        // A marker the 192 px rail viewport shows: off-viewport markers are not mounted to hover.
+        const marker = screen.findByTestId('transcript-navigation-rail.marker:turn-12');
         await act(async () => {
             marker?.props.onPointerEnter?.({ nativeEvent: { pointerType: 'mouse' } });
         });
@@ -463,6 +509,62 @@ describe('TranscriptNavigationRail', () => {
 
         expect(readSelected('turn-1')).toBe(false);
         expect(readSelected('turn-2')).toBe(true);
+    });
+
+    // A transcript scroll moves the visible set every few frames while the current turn stays put:
+    // only the markers whose visibility changed may redraw, never the rail and its scroller.
+    it('redraws only the markers whose visibility changed while the transcript scrolls', async () => {
+        const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
+        const { TranscriptNavigationRailMarker } = await import('./TranscriptNavigationRailMarker');
+        const counts = createCommittedFiberRenderCounter();
+        let readRoot: (() => ReturnType<ReturnType<typeof readTestRendererRoot>>) | null = null;
+        const many = buildEntries(40);
+        const store = getTranscriptNavigationVisibilityStore(RAIL_SESSION_ID);
+        act(() => { store.set({ currentAnchorId: 'turn-1', visibleAnchorIds: ['turn-1', 'turn-2'] }); });
+        const screen = await renderScreen(<React.Profiler id="rail" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+            <TranscriptNavigationRail {...baseProps()} entries={many} />
+        </React.Profiler>);
+        readRoot = readTestRendererRoot(screen.tree.root);
+        counts.start();
+        for (let step = 2; step <= 11; step += 1) {
+            await act(async () => {
+                store.set({ currentAnchorId: 'turn-1', visibleAnchorIds: [`turn-${step}`, `turn-${step + 1}`] });
+            });
+        }
+        counts.stop();
+        const read = counts.read();
+        expect(read.rendersFor(TranscriptNavigationRail)).toBe(0);
+        // Each step hides one marker and shows another.
+        expect(read.rendersFor(TranscriptNavigationRailMarker)).toBe(20);
+        expect(readStyleNumber(screen.findByTestId('transcript-navigation-rail.marker-line:turn-12')?.props.style, 'opacity'))
+            .toBeGreaterThan(readStyleNumber(screen.findByTestId('transcript-navigation-rail.marker-line:turn-2')?.props.style, 'opacity'));
+    });
+
+    // On a thread of short turns the current anchor changes at scroll rate: the rail follows it,
+    // but its edge chrome (gradients, chevrons) has nothing new to draw.
+    it('keeps the edge chrome out of a current-anchor change', async () => {
+        const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
+        const { TranscriptNavigationRailEdgeAffordance } = await import('./TranscriptNavigationRailEdgeAffordance');
+        const counts = createCommittedFiberRenderCounter();
+        let readRoot: (() => ReturnType<ReturnType<typeof readTestRendererRoot>>) | null = null;
+        const many = buildEntries(200);
+        const store = getTranscriptNavigationVisibilityStore(RAIL_SESSION_ID);
+        act(() => { store.set({ currentAnchorId: 'turn-1', visibleAnchorIds: ['turn-1'] }); });
+        const screen = await renderScreen(<React.Profiler id="rail" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+            <TranscriptNavigationRail {...baseProps()} entries={many} />
+        </React.Profiler>);
+        readRoot = readTestRendererRoot(screen.tree.root);
+        expect(screen.findByTestId('transcript-navigation-rail.edge.bottom')).toBeTruthy();
+        counts.start();
+        for (let step = 2; step <= 6; step += 1) {
+            await act(async () => {
+                store.set({ currentAnchorId: `turn-${step}`, visibleAnchorIds: [`turn-${step}`] });
+            });
+        }
+        counts.stop();
+        const read = counts.read();
+        expect(read.rendersFor(TranscriptNavigationRail)).toBeGreaterThan(0);
+        expect(read.rendersFor(TranscriptNavigationRailEdgeAffordance)).toBe(0);
     });
 
     it('fades the rail out softly when it drops below the width threshold', async () => {
@@ -565,7 +667,8 @@ describe('TranscriptNavigationRail', () => {
             />,
         );
 
-        const marker = screen.findByTestId('transcript-navigation-rail.marker:turn-120');
+        // The last marker the 192 px rail viewport shows at rest.
+        const marker = screen.findByTestId('transcript-navigation-rail.marker:turn-16');
         await act(async () => {
             marker?.props.onPointerEnter?.({ nativeEvent: { pointerType: 'mouse' } });
         });
@@ -589,6 +692,57 @@ describe('TranscriptNavigationRail', () => {
         // 240 - 24 - 120 - 8 = 88px for a 120px-tall preview.
         expect(topAfterMeasure).toBeLessThan(topBeforeMeasure);
         expect(topAfterMeasure).toBeLessThanOrEqual(88);
+    });
+
+    // Ported from 0.2 #864: the rail remounts per Session and its entries grow with loaded and
+    // remote turns, so mounting one marker per entry made its cost follow the transcript length.
+    it('mounts only the markers within reach of the rail viewport and follows the rail scroll', async () => {
+        const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
+        const screen = await renderScreen(
+            <TranscriptNavigationRail {...baseProps()} entries={buildEntries(400)} paneHeightPx={800} />,
+        );
+        const markerIds = () => new Set(screen
+            .findAll((node) => typeof node.type === 'string'
+                && /^transcript-navigation-rail\.marker:/.test(String(node.props?.testID ?? '')))
+            .map((node) => String(node.props.testID)));
+        const mountedAtTop = markerIds();
+        // A 640 px rail viewport at a 12 px pitch shows ~54 markers, plus half a viewport of overscan.
+        expect(mountedAtTop.size).toBeGreaterThanOrEqual(54);
+        expect(mountedAtTop.size).toBeLessThanOrEqual(81);
+        expect(mountedAtTop.has('transcript-navigation-rail.marker:turn-1')).toBe(true);
+        expect(mountedAtTop.has('transcript-navigation-rail.marker:turn-300')).toBe(false);
+
+        await act(async () => {
+            screen.findByTestId('transcript-navigation-rail.scroll')?.props.onScroll?.({
+                nativeEvent: { contentOffset: { y: 3_588 } },
+            });
+        });
+        const mountedAfterScroll = markerIds();
+        expect(mountedAfterScroll.has('transcript-navigation-rail.marker:turn-300')).toBe(true);
+        // The window plus the active marker, which stays mounted wherever it is.
+        expect(mountedAfterScroll.size).toBeLessThanOrEqual(108);
+        expect(mountedAfterScroll.has('transcript-navigation-rail.marker:turn-1')).toBe(true);
+    });
+
+    it('keeps mounted marker press handlers stable when entries append', async () => {
+        const { TranscriptNavigationRail } = await import('./TranscriptNavigationRail');
+        const onJump = vi.fn();
+        const screen = await renderScreen(
+            <TranscriptNavigationRail {...baseProps(onJump)} entries={buildEntries(20)} />,
+        );
+        const before = screen.findByTestId('transcript-navigation-rail.marker:turn-3')?.props.onClick;
+        await act(async () => {
+            screen.update(<TranscriptNavigationRail {...baseProps(onJump)} entries={buildEntries(21)} />);
+        });
+        const marker = screen.findByTestId('transcript-navigation-rail.marker:turn-3');
+        expect(marker?.props.onClick).toBe(before);
+        await act(async () => {
+            marker?.props.onClick?.();
+        });
+        expect(onJump).toHaveBeenCalledWith(
+            expect.objectContaining({ id: 'turn-3' }),
+            expect.objectContaining({ source: 'rail' }),
+        );
     });
 
     it('renders a quiet pinned marker distinction separate from the active state', async () => {

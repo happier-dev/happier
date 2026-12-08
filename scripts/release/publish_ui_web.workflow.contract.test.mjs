@@ -137,7 +137,7 @@ test('publish-ui-web uploads source maps from the exact opaque candidate only in
 
 test('publish-ui-web pins every trusted control checkout to the called workflow SHA', async () => {
   const jobs = YAML.parse(await loadWorkflow('publish-ui-web.yml')).jobs;
-  for (const jobName of ['release_actor_guard', 'prepare', 'publish', 'promote_existing']) {
+  for (const jobName of ['prepare', 'publish', 'promote_existing']) {
     const trustedCheckout = (jobs[jobName].steps ?? []).find(
       (step) => usesAction(step, 'actions/checkout') && step.with?.path !== '.candidate-source',
     );
@@ -159,7 +159,7 @@ test('publish-ui-web passes a malicious release message only through quoted envi
     ));
     assert.ok(step, `${jobName} release-message step`);
     assert.equal(step.env?.RELEASE_MESSAGE, '${{ inputs.release_message }}');
-    assert.match(String(step.run), /--release-message "\$RELEASE_MESSAGE"/);
+    assert.match(String(step.run), /--release-message(?:=|\s+)"\$RELEASE_MESSAGE"/);
     assert.doesNotMatch(String(step.run), /\$\{\{\s*inputs\.release_message\s*\}\}/);
   }
 });

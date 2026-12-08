@@ -80,7 +80,7 @@
   "plugins.triage.detailStory.noLineCounts": "未提供行数",
   "plugins.triage.detailStory.fileLines": "{path}：新增 {additions} 行，删除 {deletions} 行",
   "plugins.triage.detailStory.notAllRead": "还有检查未读取",
-  "plugins.triage.detailStory.showMore": "显示更多",
+  "plugins.triage.detailStory.showMore": "阅读更多",
   "plugins.triage.detailStory.showLess": "收起",
   "plugins.triage.detailStory.inFiles.one": "涉及 {count} 个文件",
   "plugins.triage.detailStory.inFiles.few": "涉及 {count} 个文件",
@@ -155,7 +155,14 @@
   "plugins.triage.sourceWrite.uncertain.description": "请先在那里检查，再重试。",
   "plugins.triage.sourceWrite.open": "在 {source} 中打开",
   "plugins.triage.sourceWrite.comment.label": "评论",
-  "plugins.triage.sourceWrite.comment.placeholder": "写评论",
-  "plugins.triage.sourceWrite.comment.publish": "发布评论",
-  "plugins.triage.sourceWrite.comment.published": "评论已发布"
+  "plugins.triage.sourceWrite.comment.placeholder": "在 {source} 上回复…",
+  "plugins.triage.sourceWrite.comment.publish": "发布到 {source}",
+  "plugins.triage.sourceWrite.comment.published": "评论已发布",
+  "plugins.triage.readPartial": "已显示已读取的内容",
+  "plugins.linear.activity.commented": "已评论",
+  "plugins.linear.activity.empty": "还没有评论",
+  "plugins.linear.activity.label": "此 Linear 问题的评论",
+  "plugins.linear.activity.empty.description": "此问题在 Linear 中的评论会显示在这里。",
+  "plugins.linear.activity.more": "显示更多评论",
+  "plugins.linear.activity.refresh": "从 Linear 重新读取评论"
 }

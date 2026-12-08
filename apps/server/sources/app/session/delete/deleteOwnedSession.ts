@@ -9,10 +9,15 @@ import { deleteAutomationTx } from '@/app/automations/automationCrudService';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/providers/brokerConsumerChanges';
+import { readNativeCredentialPolicyPublicationAccountIdsInTx } from '@/app/teams/credentials/nativePolicyChanges';
+import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
 
 import { deleteSessionTree, SessionDeleteConditionLostError } from './deleteSessionTree';
+import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managedCreationBirth';
 import { emitSessionDeletedUpdate } from './emitSessionDeletedUpdate';
 import { loadSessionDeleteRecipients } from './loadSessionDeleteRecipients';
+import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { readMachineOnlineAvailabilityDiagnostic } from '@/app/machines/machineStateGuards';
 
 /**
  * Deletion outcomes are kept apart because callers act on them differently.
@@ -24,8 +29,8 @@ import { loadSessionDeleteRecipients } from './loadSessionDeleteRecipients';
  *   between the read and the write (a concurrent metadata write, or a retention
  *   guard that stopped matching). Nothing was deleted and the row still exists,
  *   so this is retryable and must never be read as "already gone".
- * - `active`: a caller initiated deletion before stopping the Session. Nothing
- *   was deleted; the caller must stop the Session before requesting deletion.
+ * - `active`: a caller initiated deletion of a running Session whose committed
+ *   Machine is online or cannot be established. Stop it before deletion.
  */
 export type DeleteOwnedSessionResult =
     | Readonly<{ ok: true }>
@@ -47,6 +52,12 @@ export type DeleteOwnedSessionParams =
     | (DeleteOwnedSessionCommonParams & Readonly<{
         reason: 'retention_policy';
         ownerAccountId?: string | null;
+    }>);
+
+type DeleteSessionWithRecipientsParams = DeleteOwnedSessionParams
+    | (DeleteOwnedSessionCommonParams & Readonly<{
+        reason: 'account_erasure';
+        ownerAccountId: string;
     }>);
 
 export async function deleteOwnedSession(
@@ -77,11 +88,13 @@ export async function deleteOwnedSession(
  * The guarded Session-deletion lifecycle for an existing transaction. Account
  * erasure composes it before deleting the Account, so recipient capture, drafts,
  * durable changes, and after-commit events have the same owner as ordinary delete.
+ * Erasure of an already-retired Account uses ownership as its target guard,
+ * independent of Session liveness and placement.
  * A lost write condition must escape and roll back the caller's transaction.
  */
 export async function deleteSessionWithRecipientsInTx(
     tx: Tx,
-    params: DeleteOwnedSessionParams,
+    params: DeleteSessionWithRecipientsParams,
 ): Promise<DeleteOwnedSessionResult> {
     const session = await loadSessionDeleteRecipients(tx, {
         sessionId: params.sessionId,
@@ -97,9 +110,17 @@ export async function deleteSessionWithRecipientsInTx(
         return { ok: false, error: 'not-found' } as const;
     }
 
-    const isCallerInitiated = params.reason === 'user_request';
-    if (isCallerInitiated && session.active) {
-        return { ok: false, error: 'active' } as const;
+    const isIndividualDelete = params.reason === 'user_request';
+    if (isIndividualDelete && session.active) {
+        // A stopped daemon cannot perform native cleanup. The Session's runner
+        // may still publish as active; explicit owner deletion may retire that
+        // history while its managed folder stays on the offline Machine.
+        const target = readStoredCommittedSessionInputMachineTarget(session);
+        const machine = target ? await tx.machine.findUnique({ where: { id: target.machineId },
+            select: { active: true } }) : null;
+        if (!machine || !readMachineOnlineAvailabilityDiagnostic(machine, true)) {
+            return { ok: false, error: 'active' } as const;
+        }
     }
 
     // Resolve recipients before the row disappears, and resolve them through
@@ -123,14 +144,15 @@ export async function deleteSessionWithRecipientsInTx(
         ...followEdges.map(edge => edge.destinationSessionId), ...managerEdges.filter(hasSessionFollowSessionSource).flatMap(edge => [edge.sourceSessionId, edge.destinationSessionId]),
     ] });
     await acquireAccountChangePublicationLocksInTx(tx, [...recipientAccountIds, ...[...relationRecipients.values()].flat(),
+        ...await readNativeCredentialPolicyPublicationAccountIdsInTx(tx, { sessionIds: [params.sessionId] }),
         ...(runnerActivation ? [runnerActivation.creatorAccountId] : [])]);
 
     const sessionDeleteWhere = {
         ...(params.sessionWhereGuard ?? {}),
         ...(params.ownerAccountId ? { accountId: params.ownerAccountId } : {}),
-        ...(isCallerInitiated
+        ...(isIndividualDelete
             ? {
-                active: false,
+                active: session.active,
                 metadataLayoutVersion:
                     session.metadataLayoutVersion,
             }
@@ -163,6 +185,10 @@ export async function deleteSessionWithRecipientsInTx(
         reason: params.reason,
         sessionDeleteWhere: Object.keys(sessionDeleteWhere).length > 0 ? sessionDeleteWhere : undefined,
         afterSessionWriteBoundary: async () => {
+            if (session.archivedAt === null && session.managedCreationId) {
+                await applyManagedCreationScopeEndInTx(tx, { managedId: session.managedCreationId, accountId: session.accountId,
+                    source: { kind: 'session', sessionId: session.id }, endedAt: Date.now(), sessionDeleted: true });
+            }
             await publishSessionProviderBrokerConsumersChangedInTx(tx, params.sessionId);
             recipientCursors.push(...await markAccountsChanged(tx, { accountIds: [...recipientAccountIds],
                 kind: 'session', entityId: params.sessionId, hint: deletionHint }));
@@ -182,23 +208,16 @@ export async function deleteSessionWithRecipientsInTx(
             },
             'Session deleted successfully',
         );
-        void Promise.all(recipientCursors.map(publication =>
-            emitSessionDeletedUpdate({
-                sessionId: params.sessionId,
-                accountId: publication.accountId,
-                cursor: publication.resolveCursor(),
-            }),
-        )).catch((error: unknown) => {
-            log(
-                {
-                    module: 'session-delete',
-                    userId: session.accountId,
+        // The delete update joins the Session's fan-out queue, after every push committed
+        // before it (a queued turn push must not land after the delete and restore the row).
+        void publishSessionAfterCommit(params.sessionId, 'Session delete', async () => {
+            await Promise.all(recipientCursors.map(publication =>
+                emitSessionDeletedUpdate({
                     sessionId: params.sessionId,
-                    reason: params.reason,
-                    error,
-                },
-                'Failed to emit one or more delete-session updates',
-            );
+                    accountId: publication.accountId,
+                    cursor: publication.resolveCursor(),
+                }),
+            ));
         });
     });
 

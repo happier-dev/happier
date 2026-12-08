@@ -63,7 +63,7 @@ export const ProjectFileLinkPickerModal = React.memo((props: ProjectFileLinkPick
                 <Text style={styles.title} numberOfLines={1}>
                     {t('files.projectLinkPicker.title')}
                 </Text>
-                <Pressable onPress={props.onClose} style={styles.closeButton} accessibilityRole="button">
+                <Pressable onPress={props.onClose} style={styles.closeButton} accessibilityRole="button" accessibilityLabel={t('common.close')}>
                     <Icon name="x" size={16} color={theme.colors.text.secondary} />
                 </Pressable>
             </View>

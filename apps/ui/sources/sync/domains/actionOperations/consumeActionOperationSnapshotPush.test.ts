@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol';
+import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { getActionOperation, type ActionOperationRpc } from '@/sync/ops/actionOperations';
 
 import { createActionOperationStore } from './actionOperationStore';
+import { actionOperationSelectors } from './actionOperationSelectors';
 import { consumeActionOperationSnapshotPush } from './consumeActionOperationSnapshotPush';
 
 const snapshot: ActionOperationSnapshotV1 = {
@@ -29,6 +30,141 @@ const readSnapshot = (operationId: string) => getActionOperation({
 });
 
 describe('consumeActionOperationSnapshotPush', () => {
+    it.each(['succeeded', 'failed'] as const)('updates an acknowledged uncertain Setup to %s without returning it to Inbox', async state => {
+        const store = createActionOperationStore();
+        const address = { serverId: 'home-1', operationId: snapshot.operationId };
+        const error = { errorCode: 'action_outcome_unknown', error: 'Outcome unknown' };
+        const unknown = ActionOperationSnapshotV1Schema.parse({ ...snapshot, actionId: 'machines.setup.apply',
+            revision: 3, state: 'failed', settledAt: 3, error, result: { operationId: snapshot.operationId, runId: 'setup-run' } });
+        const advanced = ActionOperationSnapshotV1Schema.parse({ ...unknown, revision: 4, state,
+            error: state === 'failed' ? { errorCode: 'platform_unsupported', error: 'Platform unsupported' } : undefined });
+        store.mergeSnapshots({ serverId: address.serverId, snapshots: [unknown], snapshotComplete: true });
+        expect(store.markTerminalSeen(address)).toBe(true);
+        const readSnapshot = vi.fn(async () => ({ kind: 'found' as const, operation: advanced }));
+        const push = async (operation: ActionOperationSnapshotV1) => await consumeActionOperationSnapshotPush({
+            update: { type: 'action-operation-updated', machineId: operation.scope.machineId, content: { t: 'plain', v: operation } },
+            accountEncryptionMode: 'plain', accountId: 'account-1', sourceServerId: address.serverId, store, readSnapshot,
+        });
+
+        await push({ ...advanced, scope: { ...advanced.scope, machineId: 'another-machine' } });
+        expect(readSnapshot).not.toHaveBeenCalled();
+        expect(actionOperationSelectors.selectById(store.getSnapshot(), address)?.snapshot).toEqual(unknown);
+        await push(advanced);
+        await push(advanced);
+        expect(readSnapshot).toHaveBeenCalledTimes(1);
+        expect(actionOperationSelectors.selectById(store.getSnapshot(), address)?.snapshot).toMatchObject({
+            state, revision: 4, result: unknown.result, ...(advanced.error ? { error: advanced.error } : {}),
+        });
+        expect(actionOperationSelectors.selectInbox(store.getSnapshot())).toEqual([]);
+    });
+    it.each(['running', 'succeeded'] as const)('retains historical state and scopes a definitive missing read to its live operation (%s)', async state => {
+        const store = createActionOperationStore();
+        const other = { ...snapshot, operationId: 'other-operation' };
+        const reported = state === 'running' ? snapshot : { ...snapshot, state, settledAt: 3 };
+        store.mergeSnapshots({ serverId: 'home-1', snapshots: [reported, other] });
+        const missing = (async () => ({ kind: 'not_found' })) as ActionOperationRpc;
+        await consumeActionOperationSnapshotPush({
+            update: { type: 'action-operation-updated', machineId: 'machine-1', content: { t: 'plain', v: reported } },
+            accountEncryptionMode: 'plain', accountId: 'account-1', sourceServerId: 'home-1', store,
+            readSnapshot: operationId => getActionOperation({ machineId: 'machine-1', serverId: 'home-1',
+                accountId: 'account-1', requireCurrentDomainFacts: true, operationId, rpc: missing }),
+        });
+        expect(actionOperationSelectors.selectById(store.getSnapshot(), { serverId: 'home-1', operationId: snapshot.operationId }))
+            .toMatchObject({ snapshot: reported, isUnavailableProjection: state === 'running' });
+        expect(actionOperationSelectors.selectById(store.getSnapshot(), { serverId: 'home-1', operationId: other.operationId }))
+            .toMatchObject({ snapshot: other, observation: 'available', isUnavailableProjection: false });
+    });
+    it.each(['plain', 'e2ee'] as const)('retains the admitted pre-dispatch reboot basis when the target disappears (%s)', async mode => {
+        const store = createActionOperationStore();
+        const reboot = ActionOperationSnapshotV1Schema.parse({ ...snapshot, actionId: 'machines.reboot',
+            domainRef: { kind: 'machineReboot', serverId: 'home-1', machineId: 'machine-1', installationId: 'installation',
+                task: { id: 'task', taskKind: 'machine.reboot.v1' }, basis: { bootedAt: 1000,
+                    expectedRunningServiceIds: ['worker'], expectedRunningServicesKnown: true, dispatchStarted: true } } });
+        // Only the Machine network transport disappears; parsing, admission scope,
+        // revision checks and the actual surviving client store remain real.
+        const unavailable = vi.fn(async () => { throw new Error('Target disconnected'); }) as unknown as ActionOperationRpc;
+        await consumeActionOperationSnapshotPush({
+            update: { type: 'action-operation-updated', machineId: 'machine-1', content: mode === 'plain'
+                ? { t: 'plain', v: reboot } : { t: 'encrypted', c: 'sealed' } },
+            accountEncryptionMode: mode, accountId: 'account-1', sourceServerId: 'home-1',
+            openSnapshot: () => reboot, store,
+            readSnapshot: operationId => getActionOperation({ machineId: 'machine-1', serverId: 'home-1',
+                accountId: 'account-1', requireCurrentDomainFacts: true, operationId, rpc: unavailable }),
+        });
+        expect(unavailable).not.toHaveBeenCalled();
+        expect([...store.getSnapshot().operationsByKey.values()]).toEqual([{ serverId: 'home-1', snapshot: reboot, snapshotComplete: true }]);
+        expect([...store.getSnapshot().machineObservationByKey.values()]).toEqual(['available']);
+    });
+    it('does not let abandoned read cleanup discard a replacement observer\'s pending revision', async () => {
+        const store = createActionOperationStore();
+        let oldCurrent = true;
+        let reads = 0;
+        const pending: Array<(response: Awaited<ReturnType<typeof readSnapshot>>) => void> = [];
+        // Genuine Machine transport only; retain the qualified response parser.
+        const rpc = (async () => { reads++; return await new Promise<Awaited<ReturnType<typeof readSnapshot>>>(resolve => pending.push(resolve)); }) as ActionOperationRpc;
+        const consume = (shouldContinue: () => boolean) => consumeActionOperationSnapshotPush({
+            update: { type: 'action-operation-updated', machineId: 'machine-1', content: { t: 'plain', v: snapshot } },
+            accountEncryptionMode: 'plain', accountId: 'account-1', sourceServerId: 'home-1', store, shouldContinue,
+            readSnapshot: operationId => getActionOperation({ machineId: 'machine-1', serverId: 'home-1',
+                accountId: 'account-1', requireCurrentDomainFacts: true, operationId, rpc }),
+        });
+        const abandoned = consume(() => oldCurrent);
+        oldCurrent = false;
+        const replacement = consume(() => true);
+        pending[1]!({ kind: 'not_found' });
+        await replacement;
+        const current = consume(() => true);
+        pending[0]!({ kind: 'found', operation: snapshot });
+        await abandoned;
+        const joined = consume(() => true);
+        const beforeReplies = reads;
+        pending[2]!({ kind: 'found', operation: snapshot });
+        pending[3]?.({ kind: 'found', operation: snapshot });
+        await Promise.all([current, joined]);
+        expect(beforeReplies).toBe(3);
+        expect([...store.getSnapshot().operationsByKey.values()]).toEqual([{ serverId: 'home-1', snapshot, snapshotComplete: true }]);
+    });
+    it('coalesces concurrent notifications per operation address while queueing a fresh read for a newer revision', async () => {
+        const store = createActionOperationStore();
+        const pending: Array<(response: Awaited<ReturnType<typeof readSnapshot>>) => void> = [];
+        const read = vi.fn(() => new Promise<Awaited<ReturnType<typeof readSnapshot>>>(resolve => pending.push(resolve)));
+        const consume = (pushed: ActionOperationSnapshotV1) => consumeActionOperationSnapshotPush({
+            update: { type: 'action-operation-updated', machineId: 'machine-1', content: { t: 'plain', v: pushed } },
+            accountEncryptionMode: 'plain', accountId: 'account-1', sourceServerId: 'home-1', store, readSnapshot: read,
+        });
+        const requests = Array.from({ length: 20 }, () => consume(snapshot));
+        expect(read).toHaveBeenCalledTimes(1);
+        const newer: ActionOperationSnapshotV1 = { ...snapshot, revision: 3, state: 'succeeded', settledAt: 4, result: { sessionId: 'created' } };
+        requests.push(consume(newer));
+        expect(read).toHaveBeenCalledTimes(1);
+        pending[0]!({ kind: 'found', operation: snapshot });
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+        pending[1]!({ kind: 'found', operation: newer });
+        await Promise.all(requests);
+        expect([...store.getSnapshot().operationsByKey.values()]).toEqual([{ serverId: 'home-1', snapshot: newer, snapshotComplete: true }]);
+    });
+    it('does not re-admit unchanged pushed revisions and admits one changed revision exactly once', async () => {
+        const store = createActionOperationStore();
+        store.mergeSnapshots({ serverId: 'home-1', snapshots: [snapshot], snapshotComplete: true });
+        let current = snapshot;
+        let reads = 0;
+        // The external generic RPC transport returns this owner's parsed response.
+        const rpc = (async () => { reads++; return { kind: 'found', operation: current }; }) as ActionOperationRpc;
+        const onSnapshot = vi.fn();
+        const consume = (pushed: ActionOperationSnapshotV1) => consumeActionOperationSnapshotPush({
+            update: { type: 'action-operation-updated', machineId: 'machine-1', content: { t: 'plain', v: pushed } },
+            accountEncryptionMode: 'plain', accountId: 'account-1', sourceServerId: 'home-1', store, onSnapshot,
+            readSnapshot: operationId => getActionOperation({ machineId: 'machine-1', serverId: 'home-1',
+                accountId: 'account-1', requireCurrentDomainFacts: true, operationId, rpc }),
+        });
+        for (let i = 0; i < 100; i++) await consume({ ...snapshot });
+        expect(reads).toBe(0);
+        current = { ...snapshot, revision: 3, state: 'succeeded', settledAt: 4, result: { sessionId: 'created' } };
+        await consume(current);
+        expect(reads).toBe(1);
+        expect([...store.getSnapshot().operationsByKey.values()]).toEqual([{ serverId: 'home-1', snapshot: current, snapshotComplete: true }]);
+        expect(onSnapshot).toHaveBeenCalledWith({ serverId: 'home-1', snapshot: current, snapshotComplete: true });
+    });
     it('does not present an older recovery result after a newer owner observation has arrived', async () => {
         const store = createActionOperationStore();
         const newer: ActionOperationSnapshotV1 = { ...snapshot, revision: 3, state: 'succeeded', settledAt: 4,
@@ -68,9 +204,9 @@ describe('consumeActionOperationSnapshotPush', () => {
             onSnapshot,
         });
 
-        expect([...store.getSnapshot().operationsByKey.values()]).toStrictEqual([{ serverId: 'home-1', snapshot }]);
+        expect([...store.getSnapshot().operationsByKey.values()]).toStrictEqual([{ serverId: 'home-1', snapshot, snapshotComplete: true }]);
         expect([...store.getSnapshot().machineObservationByKey.values()]).toEqual(['available']);
-        expect(onSnapshot).toHaveBeenCalledWith({ serverId: 'home-1', snapshot });
+        expect(onSnapshot).toHaveBeenCalledWith({ serverId: 'home-1', snapshot, snapshotComplete: true });
     });
 
     it.each([

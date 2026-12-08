@@ -6,24 +6,7 @@ import { HappierUiEnvironmentProvider, type HappierUiTheme } from '@happier-dev/
 import { renderInertDeclarativeView, type InertDeclarativeLabels } from '@happier-dev/plugin-ui/declarative';
 import { normalizeSessionSurfaceDeclarativeDocumentV1 } from '@happier-dev/protocol/sessions/board';
 
-/** The isolated public shell follows browser system colours; app styling is host-owned. */
-function readPublicViewerTheme(root: HTMLElement): HappierUiTheme {
-    const fontSize = Number.parseFloat(root.ownerDocument.defaultView?.getComputedStyle(root).fontSize ?? '') || 16;
-    const body = { fontSize, lineHeight: fontSize * 1.5, fontWeight: '400' };
-    return {
-        version: 1,
-        colors: {
-            canvas: 'Canvas', surface: 'Canvas', elevatedSurface: 'Canvas', text: 'CanvasText',
-            secondaryText: 'CanvasText', mutedText: 'GrayText', border: 'GrayText', divider: 'GrayText',
-            focus: 'Highlight', accent: 'Highlight', onAccent: 'HighlightText', success: 'CanvasText',
-            warning: 'CanvasText', attention: 'CanvasText', danger: 'CanvasText', info: 'CanvasText',
-            control: 'ButtonFace', controlDisabled: 'ButtonFace', overlay: 'Canvas',
-        },
-        spacing: { xsmall: 4, small: 8, medium: 12, large: 16, xlarge: 20 },
-        radii: { small: 4, control: 8, panel: 12, pill: 999 },
-        typography: { body, reading: body, label: body, title: body, caption: body, code: { ...body, fontFamily: 'monospace' } },
-    };
-}
+import { readPublicViewerTheme } from '../../../../../../ui/sources/components/artifacts/publicViewerTheme';
 
 /** The anonymous shell is not localized yet; its labels stay this viewer's English copy. */
 const publicViewerLabels: InertDeclarativeLabels = { success: 'Success', warning: 'Warning', error: 'Error', incomplete: 'More in source' };

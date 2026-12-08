@@ -1,5 +1,6 @@
-import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
+import type { ActionExecutionOptions, PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { openSessionInputDestinationV1, type SessionId } from '@happier-dev/plugin-sdk/sessions';
+import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 
 /**
  * Opening a linked Session.
@@ -32,7 +33,7 @@ export type TriageSessionActionIdV1 =
 export type TriageSessionActionInvokerV1 = <TActionId extends TriageSessionActionIdV1>(
     actionId: TActionId,
     input: PluginActionInputById[TActionId],
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: ActionExecutionOptions,
 ) => Promise<PluginActionResultById[TActionId]>;
 
 /** The narrow host boundary needed by a read-only linked-Session opener. */
@@ -44,7 +45,7 @@ export type TriageSessionOpenInvokerV1 = (
 
 export type TriageOpenLinkedSessionResultV1 =
     | Readonly<{ status: 'opened' }>
-    | Readonly<{ status: 'failed' }>;
+    | Readonly<{ status: 'failed'; failure?: TriageNewSessionFailureV1 }>;
 
 export async function openLinkedSession(input: Readonly<{
     execute: TriageSessionOpenInvokerV1;
@@ -53,19 +54,5 @@ export async function openLinkedSession(input: Readonly<{
     destination?: PluginActionInputById['session.open']['destination'];
     signal?: AbortSignal;
 }>): Promise<TriageOpenLinkedSessionResultV1> {
-    try {
-        await input.execute(
-            'session.open',
-            { sessionId: input.sessionId,
-                ...(input.serverId === undefined ? {} : { serverId: input.serverId }),
-                ...(input.destination === undefined ? {} : { destination: input.destination }),
-            },
-            input.signal ? { signal: input.signal } : undefined,
-        );
-    } catch {
-        // An already-open Session is satisfied by the generic Action itself, so
-        // a rejection here is a real navigation failure and stays retryable.
-        return { status: 'failed' };
-    }
-    return { status: 'opened' };
+    return openSessionInputDestinationV1({ ...input, projectFailure: projectTriageNewSessionFailureV1 });
 }

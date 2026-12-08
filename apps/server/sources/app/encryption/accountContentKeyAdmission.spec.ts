@@ -1,4 +1,3 @@
-import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import * as bindingCrypto from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -18,7 +17,7 @@ function createBinding() {
             Buffer.from(signing.publicKey).toString("hex"),
         contentPublicKey: new Uint8Array(content.publicKey),
         contentPublicKeySignature: new Uint8Array(
-            signAccountContentKeyBindingV1({
+            bindingCrypto.signAccountContentKeyBindingV1({
                 accountSigningSecretKey: signing.secretKey,
                 contentPublicKey: content.publicKey,
             }),
@@ -49,12 +48,13 @@ function createAccountClient(params: Readonly<{
         publicKey: string;
         contentPublicKey: Uint8Array | null;
         contentPublicKeySig: Uint8Array | null;
+        pqSigningPublicKey?: Uint8Array | null;
     }>;
     updateCounts?: ReadonlyArray<number>;
 }>) {
     const findUnique = vi.fn();
     for (const row of params.rows) {
-        findUnique.mockResolvedValueOnce(row);
+        findUnique.mockResolvedValueOnce({ pqSigningPublicKey: null, ...row });
     }
     const updateMany = vi.fn();
     for (const count of params.updateCounts ?? []) {
@@ -73,33 +73,73 @@ function createAccountClient(params: Readonly<{
 }
 
 describe("accountContentKeyAdmission", () => {
-    it("reuses only the exact last verified public binding across fresh currentness derivations", () => {
-        const binding = createBinding();
-        // Transparent instrumentation: the real Protocol verifier and crypto run.
+    it("verifies each distinct recipient binding only on the first read", () => {
+        const rows = Array.from({ length: 24 }, () => {
+            const binding = createBinding();
+            return {
+                encryptionMode: "e2ee",
+                publicKey: binding.accountPublicKeyHex,
+                contentPublicKey: binding.contentPublicKey,
+                contentPublicKeySig: binding.contentPublicKeySignature,
+            };
+        });
+        // Every real V1 verifier call for these valid bindings invokes Ed25519 once.
         const verify = vi.spyOn(bindingCrypto, "verifyAccountContentKeyBindingV1");
         try {
-            for (let read = 0; read < 25; read += 1) {
-                expect(deriveAccountEncryptionCurrentnessFromRow({
-                    encryptionMode: "e2ee",
-                    publicKey: binding.accountPublicKeyHex,
-                    contentPublicKey: new Uint8Array(binding.contentPublicKey),
-                    contentPublicKeySig: new Uint8Array(binding.contentPublicKeySignature),
-                }).status).toBe("ready");
+            const counts = [];
+            const milliseconds = [];
+            for (let read = 0; read < 2; read += 1) {
+                const start = performance.now();
+                for (const row of rows) {
+                    expect(deriveAccountEncryptionCurrentnessFromRow(structuredClone(row)).status).toBe("ready");
+                }
+                counts.push(verify.mock.calls.length);
+                milliseconds.push(performance.now() - start);
             }
-            expect(verify).toHaveBeenCalledTimes(1);
+            console.info("recipient-binding-verification-counts", { counts, milliseconds });
             expect(deriveAccountEncryptionCurrentnessFromRow({
+                ...rows[0]!,
                 encryptionMode: "unknown",
-                publicKey: binding.accountPublicKeyHex,
-                contentPublicKey: binding.contentPublicKey,
-                contentPublicKeySig: binding.contentPublicKeySignature,
             })).toEqual({ status: "inconsistent", reason: "invalid_encryption_mode" });
-            const plain = deriveAccountEncryptionCurrentnessFromRow({
-                encryptionMode: "plain",
+            const plain = deriveAccountEncryptionCurrentnessFromRow({ ...rows[0]!, encryptionMode: "plain" });
+            expect(plain.status === "ready" && plain.currentness.encryptionMode).toBe("plain");
+            expect(counts).toEqual([rows.length, rows.length]);
+        } finally {
+            verify.mockRestore();
+        }
+    });
+
+    it("caches at least 200 concurrent active account bindings without LRU thrashing while still rejecting tampered signatures", () => {
+        const rows = Array.from({ length: 200 }, () => {
+            const binding = createBinding();
+            return {
+                encryptionMode: "e2ee",
                 publicKey: binding.accountPublicKeyHex,
                 contentPublicKey: binding.contentPublicKey,
                 contentPublicKeySig: binding.contentPublicKeySignature,
-            });
-            expect(plain.status === "ready" && plain.currentness.encryptionMode).toBe("plain");
+            };
+        });
+        const verify = vi.spyOn(bindingCrypto, "verifyAccountContentKeyBindingV1");
+        try {
+            const counts: number[] = [];
+            for (let pass = 0; pass < 3; pass += 1) {
+                for (const row of rows) {
+                    expect(deriveAccountEncryptionCurrentnessFromRow(row).status).toBe("ready");
+                }
+                counts.push(verify.mock.calls.length);
+            }
+            expect(counts).toEqual([200, 200, 200]);
+
+            // Tampered signature must never hit the positive cache and must fail closed every time.
+            const tamperedSig = new Uint8Array(rows[0]!.contentPublicKeySig);
+            tamperedSig[0] ^= 0xff;
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                expect(deriveAccountEncryptionCurrentnessFromRow({
+                    ...rows[0]!,
+                    contentPublicKeySig: tamperedSig,
+                })).toEqual({ status: "inconsistent", reason: "invalid_content_key_binding" });
+            }
+            expect(verify.mock.calls.length).toBe(203);
         } finally {
             verify.mockRestore();
         }
@@ -117,9 +157,11 @@ describe("accountContentKeyAdmission", () => {
             const changed = new Uint8Array(params[field]);
             changed[0] ^= 1;
             expect(verifyAccountContentKeyBinding({ ...params, [field]: changed })).toBeNull();
-            params[field][0] ^= 1;
-            expect(verifyAccountContentKeyBinding(params)).toBeNull();
-            params[field][0] ^= 1;
+            for (let index = 0; index < params[field].length; index += 1) {
+                params[field][index] ^= 1;
+                expect(verifyAccountContentKeyBinding(params), `${field} byte ${index}`).toBeNull();
+                params[field][index] ^= 1;
+            }
         }
         const verified = verifyAccountContentKeyBinding(params);
         expect(verified).not.toBeNull();
@@ -224,6 +266,52 @@ describe("accountContentKeyAdmission", () => {
 
         expect(result).toEqual({ status: "invalid_binding" });
         expect(client.findUnique).toHaveBeenCalledTimes(3);
+    });
+
+    it("refuses request-driven legacy binding repair after enrollment wins the Account fence", async () => {
+        const binding = createBinding();
+        const account = {
+            publicKey: binding.accountPublicKeyHex,
+            contentPublicKey: binding.contentPublicKey,
+            contentPublicKeySig: null,
+        };
+        const client = createAccountClient({
+            rows: [
+                { ...account, pqSigningPublicKey: null },
+                { ...account, pqSigningPublicKey: new Uint8Array(1952) },
+                { ...account, contentPublicKeySig: binding.contentPublicKeySignature },
+            ],
+            updateCounts: [0],
+        });
+
+        await expect(admitAccountContentKey(client.client, {
+            accountId: "account-1",
+            contentPublicKey: binding.contentPublicKey,
+            contentPublicKeySignature: binding.contentPublicKeySignature,
+        })).resolves.toEqual({ status: "invalid_binding" });
+        expect(client.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("uses the stored binding during an enrolled Account rejoin", async () => {
+        const binding = createBinding();
+        const account = {
+            publicKey: binding.accountPublicKeyHex,
+            contentPublicKey: binding.contentPublicKey,
+            contentPublicKeySig: binding.contentPublicKeySignature,
+            pqSigningPublicKey: new Uint8Array(1952),
+        };
+        const client = createAccountClient({ rows: [account, account] });
+        const requested = {
+            accountId: "account-1",
+            contentPublicKey: binding.contentPublicKey,
+            contentPublicKeySignature: new Uint8Array(tweetnacl.sign.signatureLength),
+        };
+        await expect(admitAccountContentKey(client.client, requested)).resolves.toMatchObject({
+            status: "unchanged", binding: { contentPublicKeySignature: binding.contentPublicKeySignature },
+        });
+        await expect(admitAccountContentKey(client.client, { ...requested, contentPublicKey: createBinding().contentPublicKey }))
+            .resolves.toEqual({ status: "key_mismatch" });
+        expect(client.updateMany).not.toHaveBeenCalled();
     });
 
     it("reports an e2ee Account missing its signing key as inconsistent", () => {

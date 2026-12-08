@@ -1,5 +1,9 @@
 import * as React from 'react';
 
+import { PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
+
+import type { SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useClaimableSurfaceNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
 import type { PluginMachineExecutionOriginStateV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { t } from '@/text';
 import { resolvePluginExecutionOriginReasonDetail } from '@/sync/domains/surfaces/copy';
@@ -32,20 +36,57 @@ export const PluginSurfaceCompanionContext = React.createContext(false);
  */
 export type PluginSurfacePageIdentity = Readonly<{
     header: React.ReactNode;
-    loadingFrame: 'column' | 'collection';
+    loadingHeader?: React.ReactNode;
+    loadingFrame: 'column' | 'collection' | 'collection-detail';
 }>;
 
 export const PluginSurfacePageHeaderContext = React.createContext<PluginSurfacePageIdentity | null>(null);
 
+/** Machine-owner recovery presented outside the surface's inert snapshot. */
+export const PluginSurfaceMachineRecoveryContext = React.createContext<Readonly<{
+    retry?: SurfaceStateAction;
+    chooseMachine?: SurfaceStateAction;
+}> | null>(null);
+
 /**
  * Why a machine-backed surface is not live yet, when the cause is not the machine's presence:
  * `unavailable` (the chosen or only source is gone, changed or refused), `required` (several sources could
- * run it and none is chosen) or `connecting` (a source is chosen and admitted; its view has not answered
- * yet). `null` leaves the machine as the stated cause.
+ * run it and none is chosen) or `connecting` (selection is still resolving, or a source is chosen and
+ * admitted but its view has not answered yet). `null` leaves the machine as the stated cause.
  */
 type PluginSurfacePreciseSourceCause = 'home_unreachable' | 'release_unavailable' | 'non_portable' | 'source_not_ready'
-    | 'daemon_unsupported' | 'daemon_invalid_response' | 'daemon_unavailable' | 'activation_refused' | 'no_materialization';
+    | 'daemon_unsupported' | 'daemon_invalid_response' | 'daemon_unavailable' | 'activation_refused' | 'no_materialization' | 'unknown';
 export type PluginSurfaceSourceCause = 'unavailable' | 'required' | 'connecting' | PluginSurfacePreciseSourceCause;
+
+/**
+ * Whether the execution-origin selection says this surface's Machine is offline, which is what offers the Machine
+ * recovery (Retry, Choose another) and announces the surface as offline. Only a settled selection says so: while it
+ * still resolves (its chip reads "Loading…"), interim refusals from other candidates are not this surface's state.
+ */
+export function isPluginSurfaceSelectionOffline(selection: Readonly<{
+    state: PluginMachineExecutionOriginStateV1;
+    loading: boolean;
+}>): boolean {
+    return !selection.loading && selection.state.kind === 'unavailable' && selection.state.reasons.includes('offline');
+}
+
+/**
+ * Whether this surface still waits on a Machine: its execution-origin selection is resolving, or the Machine it
+ * selected has not answered the mounted target read yet. An Account-origin read with no Machine involved is the
+ * plugin's own loading, not a Machine connection, so a Machine-less Account settles to its no-Machine state.
+ * A failed read is an outage, not pending.
+ */
+export function isPluginSurfaceMachineConnectionPending(input: Readonly<{
+    needsMachineExecution: boolean;
+    executionLoading: boolean;
+    targetReadRequired: boolean;
+    targetReadReady: boolean;
+    targetReadLoading: boolean;
+    machineId: string | null | undefined;
+}>): boolean {
+    return (input.needsMachineExecution && input.executionLoading)
+        || (input.targetReadRequired && Boolean(input.machineId) && !input.targetReadReady && input.targetReadLoading);
+}
 
 /** Provided by the mount that owns the execution-origin selection; read by the cold state below. */
 export const PluginSurfaceSourceCauseContext = React.createContext<PluginSurfaceSourceCause | null>(null);
@@ -55,7 +96,10 @@ export const PluginSurfaceSourceCauseContext = React.createContext<PluginSurface
  */
 export function resolvePluginSurfaceSourceCause(
     state: PluginMachineExecutionOriginStateV1,
+    loading: boolean,
 ): PluginSurfaceSourceCause | null {
+    // Administration's pending election is not a settled source refusal.
+    if (loading) return 'connecting';
     switch (state.kind) {
         // A chosen source the resolver admitted is not offline: until its view answers, it is connecting.
         case 'selected': return 'connecting';
@@ -73,7 +117,8 @@ export function resolvePluginSurfaceSourceCause(
                     case 'daemon_invalid_response':
                     case 'daemon_unavailable':
                     case 'activation_refused':
-                    case 'no_materialization': return reason;
+                    case 'no_materialization':
+                    case 'unknown': return reason;
                 }
             }
             return state.reasons.some(reason => reason !== 'offline' && reason !== 'stale')
@@ -110,7 +155,9 @@ export function useOfflineSurfaceNotice(available: boolean, snapshotTitle: strin
     if ((available || hasContent) && !wasLoaded) setWasLoaded(true);
     return wasLoaded
         ? {
-            title: t('pluginSurfaces.state.offline.title'),
+            title: sourceCause === 'unknown'
+                ? t('pluginSurfaces.state.sourceUnavailable.title')
+                : t('pluginSurfaces.state.offline.title'),
             reason: preciseReason ?? t('pluginSurfaces.state.offline.reason'),
             accessibilityLabel: t('pluginSurfaces.offlineSnapshot.accessibilityLabel', { title: snapshotTitle }),
             nothingLoaded: false,
@@ -147,4 +194,28 @@ export function useOfflineSurfaceNotice(available: boolean, snapshotTitle: strin
             nothingLoaded: !available,
             kind: 'unavailable',
         };
+}
+
+/**
+ * The offline notice of a surface that was live, offered to the body as its one sentence (the plugin-ui claim seam,
+ * `PluginUiSurfaceNoticeContext`). A body that still shows cached content claims nothing, and the boundary says
+ * "showing the last available content" above it. A body with nothing cached for this part says so where it would have
+ * shown it, with the boundary's Retry, by claiming the notice from its failure state. The boundary then draws no line
+ * of its own, and tells the frame the body is one line so the card shrinks to it (owner 2026-11-11, B capture).
+ */
+export function useClaimableOfflineNotice(input: Readonly<{ offline: boolean; retry?: SurfaceStateAction }>): Readonly<{
+    claimed: boolean;
+    provide: (children: React.ReactNode) => React.ReactNode;
+}> {
+    const outer = React.useContext(PluginUiSurfaceNoticeContext);
+    const retry = input.retry;
+    const content = React.useMemo(() => input.offline ? {
+        sentence: t('pluginSurfaces.state.offline.nothingCached'),
+        ...(retry ? { action: { label: retry.label, onPress: () => { void retry.onPress(); } } } : {}),
+    } : null, [input.offline, retry]);
+    const { notice, claimed } = useClaimableSurfaceNotice(content);
+    const provide = React.useCallback((children: React.ReactNode) => React.createElement(
+        PluginUiSurfaceNoticeContext.Provider, { value: notice ?? outer }, children,
+    ), [notice, outer]);
+    return { claimed, provide };
 }

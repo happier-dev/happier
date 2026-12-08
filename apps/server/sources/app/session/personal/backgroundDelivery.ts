@@ -1,9 +1,16 @@
 import { db } from "@/storage/db";
-import { resolveSessionAccessForAccountsInTx, type EffectiveSessionAccess } from "@/app/session/access/sessionAccess";
+import {
+    resolveSessionAccessForAccountsInTx,
+    resolveSessionAccessForSessionsInTx,
+    type EffectiveSessionAccess,
+} from "@/app/session/access/sessionAccess";
 import { backgroundDeliveryAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import type { Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 
-import { listRelevantAccountIdsForSessionBadgeRefresh } from "./readState";
+import {
+    listRelevantAccountIdsBySessionForBadgeRefreshInTx,
+    listRelevantAccountIdsForSessionBadgeRefresh,
+} from "./readState";
 
 /**
  * The one admission every background delivery leg takes.
@@ -50,4 +57,37 @@ export async function listSessionBadgeRefreshPushAccountIds(sessionId: string): 
     if (tracked.length === 0) return [];
     const admitted = await admitSessionBackgroundDeliveryInTx(db, { sessionId, accountIds: tracked });
     return tracked.filter((accountId) => admitted.has(accountId));
+}
+
+/**
+ * Set-oriented sibling of `listSessionBadgeRefreshPushAccountIds` for coalesced
+ * multi-Session badge refreshes. Resolves tracking relations and background-delivery
+ * admission once across the Session set inside one read snapshot.
+ */
+export async function listSessionBadgeRefreshPushAccountIdsForSessions(
+    sessionIds: readonly string[],
+): Promise<readonly string[]> {
+    const unique = [...new Set(sessionIds)];
+    if (unique.length === 0) return [];
+    if (unique.length === 1) return await listSessionBadgeRefreshPushAccountIds(unique[0]!);
+    return await inReadSnapshot(async (tx) => {
+        const trackedBySession = await listRelevantAccountIdsBySessionForBadgeRefreshInTx(tx, unique);
+        if (trackedBySession.size === 0) return [];
+        const allTrackedAccountIds = [...new Set([...trackedBySession.values()].flat())];
+        if (allTrackedAccountIds.length === 0) return [];
+        const accessBySession = await resolveSessionAccessForSessionsInTx(tx, {
+            sessionIds: [...trackedBySession.keys()],
+            accountIds: allTrackedAccountIds,
+            authentication: backgroundDeliveryAuthentication(),
+        });
+        const admitted = new Set<string>();
+        for (const [sessionId, trackedAccountIds] of trackedBySession) {
+            const perAccount = accessBySession.get(sessionId);
+            if (!perAccount) continue;
+            for (const accountId of trackedAccountIds) {
+                if (perAccount.get(accountId)?.capabilities.readTranscript) admitted.add(accountId);
+            }
+        }
+        return [...admitted];
+    });
 }

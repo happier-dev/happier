@@ -93,6 +93,14 @@ describe('Script row title line', () => {
     await screen.unmount();
   });
 
+  it('invites the person to run a script whose output has never been produced', async () => {
+    const screen = await renderScreen(row());
+    await screen.pressByTestIdAsync('script');
+    expect(screen.getTextContent()).toContain('projects.scripts.output.empty');
+    expect(screen.getTextContent()).not.toContain('tools.fullView.noOutput');
+    await screen.unmount();
+  });
+
   it('leaves the phone row to its name and source badge, so the name never wraps by letter', async () => {
     device.current = 'phone';
     const screen = await renderScreen(row());
@@ -172,7 +180,7 @@ describe('Script output before a terminal exists', () => {
         workerCopy: { serverId: workspace.serverId, sourceWorkspaceRefId: workspace.workspaceId,
           sourceMachineId: workspace.machineId, targetMachineId: 'worker-machine' } }} />);
     await screen.pressByTestIdAsync('script.noWorker.setUpCopy');
-    expect(modal.show).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     const summary: WorkspaceSyncRelationshipSummary = {
       serverId: workspace.serverId, relationshipId: 'worker-link', status: null,
@@ -195,6 +203,22 @@ describe('Script output before a terminal exists', () => {
       workspaceRefId: workspace.workspaceId, controllerMachineId: 'source-machine',
     });
     expect(onRun).not.toHaveBeenCalled();
+  });
+
+  it('describes paused and conflicted worker sync refusals without copy-setup guidance', async () => {
+    const workspace: WorkspaceAddressV1 = { serverId: 'source-home', machineId: 'source-machine', workspaceId: 'source-workspace', rootPath: '/source' };
+    for (const [reason, expectedKey] of [
+      ['workspace_sync_paused', 'projectWorkers.syncPaused'],
+      ['workspace_sync_conflicted', 'projectWorkers.syncConflicted'],
+    ] as const) {
+      const screen = await renderScreen(<ProjectScriptRow testID="script" workspace={workspace}
+        name="Build" badge={null} command="build" portable operation={null}
+        idleText="Not run" pending={false} failureCode={null} compact={false} onRun={() => {}}
+        workerRefusal={{ kind: 'no_worker_can_accept', reason, unavailable: 'fail' }} />);
+      expect(screen.getTextContent()).toContain(expectedKey);
+      expect(screen.findByTestId('script.noWorker.setUpCopy')).toBeNull();
+      await screen.unmount();
+    }
   });
 });
 

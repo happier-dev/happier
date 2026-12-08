@@ -4,15 +4,12 @@ import * as envelopes from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelop
 import { encodeBase64 } from '@/encryption/base64';
 
 import { Encryption } from './encryption';
+import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
 import { createFakeCryptoWorker } from './nativeCryptoWorker/fakeCryptoWorker';
 import { resetNativeCryptoWorkerCapabilityCacheForTests } from './nativeCryptoWorker/nativeCryptoWorkerRouting';
 import { resetNativeCryptoWorkerQueueLifecycleForTests } from './nativeCryptoWorker/nativeCryptoWorkerQueue';
 import { resetDefaultNativeCryptoWorkerRoutingForTests } from './nativeCryptoWorker/nativeCryptoWorkerRoutingConfig';
-import type {
-    CryptoWorkerBatchRequest,
-    NativeCryptoWorker,
-    NativeCryptoWorkerDataKeyEnvelopeItem,
-} from './nativeCryptoWorker/types';
+import type { NativeCryptoWorker } from './nativeCryptoWorker/types';
 
 /**
  * Wraps the canonical fake worker and replaces one opened item with a
@@ -23,7 +20,7 @@ function createWrongSizedResultWorker(replacements: ReadonlyMap<number, Uint8Arr
     const inner = createFakeCryptoWorker();
     return {
         probe: () => inner.probe(),
-        decryptDataKeyEnvelopeV1: async (request: CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>) => {
+        decryptDataKeyEnvelopeV1: async (request) => {
             const result = await inner.decryptDataKeyEnvelopeV1(request);
             if (result.status !== 'ok') return result;
             return {
@@ -42,7 +39,7 @@ function createWrongSizedResultWorker(replacements: ReadonlyMap<number, Uint8Arr
 async function sealDataKeys(encryption: Encryption, dataKeys: readonly Uint8Array[]): Promise<string[]> {
     const envelopes: string[] = [];
     for (const dataKey of dataKeys) {
-        envelopes.push(encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'));
+        envelopes.push(encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64'));
     }
     return envelopes;
 }
@@ -63,8 +60,9 @@ describe('Encryption fixed data-key envelope contract', () => {
             expect(await encryption.decryptEncryptionKeys([envelope!])).toEqual([dataKey]);
             expect(open).toHaveBeenCalledTimes(1);
             signal.abort();
-            expect(await encryption.decryptEncryptionKeys([envelope!], { signal: signal.signal })).toEqual([null]);
-            expect(await encryption.decryptEncryptionKeys([envelope!], { shouldContinue: () => false })).toEqual([null]);
+            // A stopped opening is cancellation, never a refusal (null).
+            await expect(encryption.decryptEncryptionKeys([envelope!], { signal: signal.signal })).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+            await expect(encryption.decryptEncryptionKeys([envelope!], { shouldContinue: () => false })).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
             const other = await Encryption.create(new Uint8Array(32).fill(18));
             other.configureNativeCryptoWorker({ routing: { mode: 'off' } });
             expect(await other.decryptEncryptionKeys([envelope!])).toEqual([null]);
@@ -124,7 +122,7 @@ describe('Encryption fixed data-key envelope contract', () => {
     it('refuses to seal an envelope around a key that is not exactly 32 bytes', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(12));
 
-        await expect(encryption.encryptEncryptionKey(new Uint8Array(31).fill(7))).rejects.toThrow(/data key length/i);
-        await expect(encryption.encryptEncryptionKey(new Uint8Array(33).fill(8))).rejects.toThrow(/data key length/i);
+        await expect(encryption.encryptEncryptionKey(new Uint8Array(31).fill(7), { suite: 'legacy', purpose: 'session' })).rejects.toThrow(/data key length/i);
+        await expect(encryption.encryptEncryptionKey(new Uint8Array(33).fill(8), { suite: 'legacy', purpose: 'session' })).rejects.toThrow(/data key length/i);
     });
 });

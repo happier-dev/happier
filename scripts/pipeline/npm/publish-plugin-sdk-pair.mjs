@@ -147,8 +147,8 @@ function main() {
     allowPositionals: false,
   });
   const channel = String(values.channel ?? '').trim();
-  if (channel !== 'preview' && channel !== 'production') {
-    fail(`--channel must be preview or production (got '${channel || '<empty>'}')`);
+  if (!['preview', 'production', 'dev', 'alpha'].includes(channel)) {
+    fail(`--channel must be preview, production, dev, or alpha (got '${channel || '<empty>'}')`);
   }
   const sdkTarballInput = String(values['sdk-tarball'] ?? '').trim();
   const uiTarballInput = String(values['ui-tarball'] ?? '').trim();
@@ -162,7 +162,7 @@ function main() {
   const fromDirectory = tarballDirInput ? resolvePairTarballsFromDirectory(path.resolve(tarballDirInput)) : null;
   const sdkTarball = fromDirectory?.sdkTarball ?? path.resolve(sdkTarballInput);
   const uiTarball = fromDirectory?.uiTarball ?? path.resolve(uiTarballInput);
-  const finalTag = normalizeTag(values.tag || (channel === 'preview' ? 'next' : 'latest'), '--tag');
+  const finalTag = normalizeTag(values.tag || (channel === 'production' ? 'latest' : channel === 'preview' ? 'next' : channel), '--tag');
   const stagingTag = normalizeTag(values['staging-tag'] || `${finalTag}-staging`, '--staging-tag');
   const npmVersion = String(values['npm-version'] ?? '').trim();
   const githubOutput = String(values['github-output'] ?? '').trim();

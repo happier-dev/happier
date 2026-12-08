@@ -3,7 +3,7 @@ import { ProviderSettingsV1Schema } from '@happier-dev/protocol/providers/settin
 import { createProviderDiscoveryCandidateIdV1 } from '@happier-dev/protocol/providers/detection/v1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { QualifiedConnectedAccountPurposeBindingsV1, ProviderConnectionV1, ProviderSettingsV1 } from '@happier-dev/protocol';
-import { createProviderManagedRuntimeBindingEqualityKeyV1 } from '@happier-dev/protocol/providers/contributions';
+import { createProviderManagedRuntimeBindingEqualityKeyV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 
 import { buildProviderDiscoveryEndpointOverrides } from '@/providers/discovery/bridge';
 import { resolveProviderContributionRegistryView } from '@/providers/registry';
@@ -19,10 +19,8 @@ import { prepareProviderConnectionCreationV1 } from '@happier-dev/protocol/provi
 import { errorForProviderResolution, type ProviderConnectionServiceContext } from './context';
 import { bindProviderConnectionSecret, setProviderConnectionGrant } from './grants';
 import {
-  parseProviderError,
   readSettings,
   readSnapshotSettings,
-  requireSavedSecretReferenceReady,
 } from './settings';
 import type {
   ProviderConnectionServiceResult,
@@ -93,23 +91,6 @@ export function createProviderLocalOperations(context: ProviderConnectionService
         { connectionId: input.connectionId, machineId: input.machineId },
       ) };
     }
-    if (input.savedSecretId !== null) {
-      try {
-        requireSavedSecretReferenceReady({
-          rawAccountSettings: snapshot.rawAccountSettings,
-          savedSecretId: input.savedSecretId,
-          savedSecretResources: snapshot.savedSecretResources,
-          savedSecretCatalogState: snapshot.savedSecretCatalogState,
-          connectionId: input.connectionId,
-          machineId: input.machineId,
-        });
-      } catch (error) {
-        const providerError = parseProviderError(error);
-        if (providerError) return { status: 'error', error: providerError };
-        throw error;
-      }
-    }
-
     const matchedConnectionId = candidate.connection.status === 'matched'
       ? candidate.connection.connectionId
       : null;
@@ -220,7 +201,7 @@ export function createProviderLocalOperations(context: ProviderConnectionService
         endpointSetFingerprint: resolution.record.endpointSetFingerprint,
         now: deps.now(),
       });
-    });
+    }, { selectedSavedSecretId: input.savedSecretId });
     if (deps.refreshOnEnable) {
       await deps.refreshOnEnable(
         { connectionId: preview.connection.id, machineId: input.machineId },
@@ -275,14 +256,19 @@ export function createProviderLocalOperations(context: ProviderConnectionService
       const snapshot = await deps.loadSnapshot(registryProjection);
       const resolved = resolveProviderContributionRegistryEntry(snapshot.registry, input.contributionKey);
       const contribution = resolved?.contribution;
-      const managedRuntime = contribution?.definition.managedRuntime;
-      if (!resolved || !contribution || managedRuntime?.kind !== 'managed') {
+      const declaration = contribution?.definition.managedRuntime;
+      if (!resolved || !contribution || declaration?.kind !== 'managed') {
         return { status: 'error', error: createProviderErrorV1('provider_connection_invalid', {
           ...(input.connectionId ? { connectionId: input.connectionId } : {}),
           machineId: input.machineId,
         }) };
       }
 
+      const managedRuntime = resolveProviderManagedRuntimeFromContributionV1({
+        implementationIdentity: contribution.identity,
+        definition: { ...contribution.definition, managedRuntime: declaration },
+        connectedAccountDeclarations: contribution.connectedAccountDeclarations,
+      });
       const resolvePurposeBindings = async (
         candidateSnapshot: typeof snapshot,
         candidateResolved: NonNullable<typeof resolved>,
@@ -322,9 +308,11 @@ export function createProviderLocalOperations(context: ProviderConnectionService
           // source, deployment, and purpose-binding intent.
           dnsEvidence: new Map(),
         });
+        if (connectionResolution.status !== 'resolved') {
+          return { status: 'refused' as const, error: errorForProviderResolution(connectionResolution, input.machineId) };
+        }
         if (
-          connectionResolution.status !== 'resolved'
-          || connectionResolution.record.deployment.kind !== 'managedLocal'
+          connectionResolution.record.deployment.kind !== 'managedLocal'
           || connectionResolution.record.source.kind !== 'contribution'
           || normalizeProviderContributionRegistryKey(
             connectionResolution.record.source.contributionKey,
@@ -365,9 +353,7 @@ export function createProviderLocalOperations(context: ProviderConnectionService
             })]),
           };
         } catch (error) {
-          const failure = providerManagedPurposeBindingError(error, { connectionId: record.connectionId, machineId: input.machineId });
-          if (failure.retryable) throw failure;
-          return { status: 'invalid' as const };
+          throw providerManagedPurposeBindingError(error, { connectionId: record.connectionId, machineId: input.machineId });
         }
       };
 
@@ -377,6 +363,9 @@ export function createProviderLocalOperations(context: ProviderConnectionService
         contribution,
         managedRuntime,
       );
+      if (purposeBindingResolution.status === 'refused') {
+        return { status: 'error', error: purposeBindingResolution.error };
+      }
       if (purposeBindingResolution.status === 'missing_default') {
         return { status: 'error', error: createProviderErrorV1('provider_connection_not_found', {
           ...(input.connectionId ? { connectionId: input.connectionId } : {}),
@@ -396,21 +385,21 @@ export function createProviderLocalOperations(context: ProviderConnectionService
       }
 
       let authorizationCurrent = true;
-      const isAuthorizationCurrent = () => authorizationCurrent
-        && deps.featureGate.isEnabled('providers');
+      const isAuthorizationCurrent = () => authorizationCurrent;
       const revalidateAuthorization = async (): Promise<boolean> => {
+        authorizationCurrent = authorizationCurrent && deps.featureGate.isEnabled('providers');
         if (!isAuthorizationCurrent()) return false;
         const current = await deps.loadSnapshot(registryProjection);
         const currentResolved = resolveProviderContributionRegistryEntry(
           current.registry,
           resolved.contributionKey,
         );
-        const currentRuntime = currentResolved?.contribution.definition.managedRuntime;
+        const currentDeclaration = currentResolved?.contribution.definition.managedRuntime;
         if (
           !currentResolved
           || currentResolved.contribution.identity.pluginId !== contribution.identity.pluginId
           || currentResolved.contribution.identity.localId !== contribution.identity.localId
-          || currentRuntime?.kind !== 'managed'
+          || currentDeclaration?.kind !== 'managed'
         ) {
           authorizationCurrent = false;
           return false;
@@ -419,7 +408,11 @@ export function createProviderLocalOperations(context: ProviderConnectionService
           current,
           currentResolved,
           currentResolved.contribution,
-          currentRuntime,
+          resolveProviderManagedRuntimeFromContributionV1({
+            implementationIdentity: currentResolved.contribution.identity,
+            definition: { ...currentResolved.contribution.definition, managedRuntime: currentDeclaration },
+            connectedAccountDeclarations: currentResolved.contribution.connectedAccountDeclarations,
+          }),
         );
         authorizationCurrent = currentPurposeBindingResolution.status
           === purposeBindingResolution.status

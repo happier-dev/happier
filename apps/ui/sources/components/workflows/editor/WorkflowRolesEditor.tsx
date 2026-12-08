@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
-import { walkWorkflowBlocks, type WorkflowDefinitionEditOpV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowDefinitionEditOpV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { workflowUsedRoleIds } from '../run/WorkflowRunRoles';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -16,6 +19,11 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+
+/** Text paints no colour of its own; role status lines read in primary ink in both themes. */
+const styles = StyleSheet.create((theme) => ({
+    primary: { color: theme.colors.text.primary },
+}));
 
 /** Definition-local role pins. No Settings write or per-run override is made here:
  * every edit is a draft change recorded by the editor's existing history owner. */
@@ -32,11 +40,7 @@ export function WorkflowRolesEditor(props: Readonly<{
     const editable = props.editable !== false;
     const roleIds = [...new Set([
         ...roles.map((role) => role.roleId),
-        ...walkWorkflowBlocks(props.draft.blocks).flatMap((block) => {
-            if (block.kind !== 'step') return [];
-            const engine = block.execution?.engine ?? props.draft.defaults.engine;
-            return engine && 'role' in engine ? [engine.role] : [];
-        }),
+        ...workflowUsedRoleIds(props.draft),
     ])];
     const addInline = () => {
         let ordinal = 1;
@@ -46,7 +50,7 @@ export function WorkflowRolesEditor(props: Readonly<{
     };
     return <View>
         {catalog.status === 'failed' ? <View>
-            <Text accessibilityRole="alert">{t('roles.settings.loadFailed')}</Text>
+            <Text accessibilityRole="alert" style={styles.primary}>{t('roles.settings.loadFailed')}</Text>
             <RoundButton size="small" title={t('common.retry')} onPress={catalog.refresh} />
         </View> : null}
         {roleIds.map((roleId) => {
@@ -73,7 +77,7 @@ export function WorkflowRolesEditor(props: Readonly<{
                     </FieldItem>
                 </> : null}
                 {effective.ok ? <>
-                    <FieldItem label={effective.selection.name}>
+                    <FieldItem label={roleDisplayName(effective.selection)}>
                         <RoleEngineField engine={effective.selection.engine} label={engine?.label ?? null} leading={engine?.icon}
                             disabled={!editable} onChange={(value) => { if (editable) change({ engine: value }); }} testID={`${prefix}-engine`} />
                     </FieldItem>
@@ -84,7 +88,7 @@ export function WorkflowRolesEditor(props: Readonly<{
                             { id: 'background_run', label: describeRoleRunsAs('background_run') },
                         ]} testIDPrefix={`${prefix}-target`}
                         onChange={(kind) => change({ runsAs: resolveRoleRunsAsKindV1(kind, effective.selection.runsAs) })} />
-                </> : <Text accessibilityRole="alert">{`${inline?.name ?? roleId} · ${t(catalog.status === 'loading' ? 'common.loading' : 'roles.settings.engineUnavailable')}`}</Text>}
+                </> : <Text accessibilityRole="alert" style={styles.primary}>{`${inline?.name ?? roleId} · ${t(catalog.status === 'loading' ? 'common.loading' : 'roles.settings.engineUnavailable')}`}</Text>}
                 {pin && editable ? <RoundButton size="small" display="inverted" title={t(inline ? 'common.remove' : 'roles.session.reset')}
                     testID={`${prefix}-reset`} onPress={() => props.onEdit([{ kind: 'remove_role', roleId }])} /> : null}
             </View>;
@@ -94,7 +98,7 @@ export function WorkflowRolesEditor(props: Readonly<{
                 testID={`${props.prefix}-add-role-trigger`} onPress={toggle} />}
             items={[
                 ...catalog.entries.filter((entry) => !roles.some((role) => role.roleId === entry.roleId))
-                    .map((entry) => ({ id: `catalog:${entry.roleId}`, title: entry.role.name })),
+                    .map((entry) => ({ id: `catalog:${entry.roleId}`, title: roleDisplayName({ roleId: entry.roleId, name: entry.role.name }) })),
                 { id: 'new-inline-role', title: t('roles.settings.newRole'), testID: `${props.prefix}-add-role-inline` },
             ]}
             onSelect={(choiceId) => {

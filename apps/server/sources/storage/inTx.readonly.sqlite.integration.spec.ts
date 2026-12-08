@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
-import { db, initDbSqlite, shutdownDbClient } from "@/storage/db";
+import { db, initDbSqlite, shutdownDbClient, withSqliteReadSnapshot } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { holdSqliteWriteLock } from "@/testkit/sqliteWriteLock";
@@ -60,11 +60,19 @@ describe("SQLite read snapshots", () => {
     it("keeps one snapshot across a committed writer, rejects writes, and recovers after callback failure", async () => {
         await db.account.update({ where: { id: "snapshot-account" }, data: { seq: 3 } });
         await inTx(async tx => {
-            const read = () => tx.account.findUniqueOrThrow({ where: { id: "snapshot-account" }, select: { seq: true } });
-            expect(await read()).toEqual({ seq: 3 });
+            // Prisma splits the relation's parent lookup at its SQLite parameter boundary.
+            const ids = ["snapshot-account", ...Array.from({ length: 1_000 }, (_, index) => `missing-${index}`)];
+            const read = () => tx.account.findMany({ where: { id: { in: ids } },
+                select: { seq: true, AccountEmail: { select: { address: true } } } });
+            expect(await read()).toEqual([{ seq: 3, AccountEmail: [] }]);
             await db.account.update({ where: { id: "snapshot-account" }, data: { seq: 4 } });
-            expect(await read()).toEqual({ seq: 3 });
+            expect(await read()).toEqual([{ seq: 3, AccountEmail: [] }]);
         }, { readOnly: true });
+        // An autocommit reader can also encounter Prisma's internal chunk transaction.
+        expect(await withSqliteReadSnapshot(tx => tx.account.findMany({
+            where: { id: { in: ["snapshot-account", ...Array.from({ length: 1_000 }, (_, index) => `missing-${index}`)] } },
+            select: { seq: true, AccountEmail: { select: { address: true } } },
+        }), { singleStatement: true })).toEqual([{ seq: 4, AccountEmail: [] }]);
         const failure = new Error("read failed");
         await expect(inTx(async () => { throw failure; }, { readOnly: true })).rejects.toBe(failure);
         await expect(inTx(tx => tx.account.update({ where: { id: "snapshot-account" }, data: { seq: 5 } }),
@@ -91,7 +99,7 @@ describe("SQLite read snapshots", () => {
                     fetch(`${app.listeningOrigin}/v2/sessions/${session.id}`, { headers }),
                     fetch(`${app.listeningOrigin}/v2/sessions/query`, { method: "POST", headers,
                         body: JSON.stringify({ v: 1, storage: "active", includeInactive: true,
-                            scope: "my_work", attention: "any", audiences: [], tagIds: [], limit: 1 }) }),
+                            scope: "my_work", attention: "any", audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 1 }) }),
                 ]);
                 expect(responses.map(response => response.status)).toEqual([200, 200, 200]);
                 const bodies = await Promise.all(responses.map(response => response.json()));
@@ -106,12 +114,12 @@ describe("SQLite read snapshots", () => {
         const account = await db.account.create({ data: {
             ...createSignedAccountContentBinding(), encryptionMode: "e2ee", settings: "ciphertext", settingsVersion: 7, seq: 1,
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         await db.accountSettingsSnapshot.create({ data: {
             accountId: account.id, version: 7, encryptionMode: "e2ee", contentKind: "encrypted", settingsDbValue: "history-ciphertext",
         } });
         const profileId = "snapshot-profile";
-        const profileCiphertext = sealAccountScopedBlobCiphertext({ kind: "account_profile_record",
+        const profileCiphertext = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: "account_profile_record",
             material: { type: "legacy", secret: tweetnacl.randomBytes(32) }, payload: { id: profileId }, randomBytes: tweetnacl.randomBytes });
         await db.userKVStore.create({ data: { accountId: account.id, key: buildProfilePhysicalKey(profileId), version: 1,
             value: Buffer.from(JSON.stringify({ t: "encrypted", c: profileCiphertext })),
@@ -119,6 +127,8 @@ describe("SQLite read snapshots", () => {
         const artifact = await db.artifact.create({ data: {
             id: "44444444-4444-4444-8444-444444444444", accountId: account.id, header: Buffer.from("header"), headerVersion: 1,
             body: Buffer.from("body"), bodyVersion: 1, dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'artifact',
+                suite: 'legacy',
                 dataKey: tweetnacl.randomBytes(32), recipientPublicKey: account.contentPublicKey!,
                 randomBytes: tweetnacl.randomBytes,
             }), seq: 1,
@@ -237,6 +247,33 @@ describe("SQLite read snapshots", () => {
         // A snapshot must not turn the warm crypto cache into stale authorization.
         await db.account.update({ where: { id: account.id }, data: { tokenEpoch: { increment: 1 } } });
         await expect(auth.verifyToken(token)).resolves.toBeNull();
+    });
+
+    it("serves a single-statement read on the read connection with no transaction frame", async () => {
+        // Prisma's tracing helper is the client's own instrumentation boundary: every client operation passes it.
+        const operations: string[] = [];
+        const instrumented = globalThis as { PRISMA_INSTRUMENTATION?: unknown };
+        const previous = instrumented.PRISMA_INSTRUMENTATION;
+        instrumented.PRISMA_INSTRUMENTATION = { helper: {
+            isEnabled: () => false,
+            getTraceParent: () => "00-10-10-00",
+            dispatchEngineSpans: () => undefined,
+            getActiveContext: () => undefined,
+            runInChildSpan: (options: { name?: string; attributes?: { name?: string } } | string, callback: () => unknown) => {
+                if (typeof options === "object" && options.name === "operation") operations.push(options.attributes?.name ?? "?");
+                return callback();
+            },
+        } };
+        const writer = await holdSqliteWriteLock();
+        try {
+            // Still off the writer queue: a separate process holds the writer lock.
+            await expect(inTx(tx => tx.account.findUniqueOrThrow({ where: { id: "snapshot-account" }, select: { seq: true } }),
+                { readOnly: true, singleStatementRead: true })).resolves.toEqual({ seq: 4 });
+        } finally {
+            await writer.release();
+            instrumented.PRISMA_INSTRUMENTATION = previous;
+        }
+        expect(operations).toEqual(["Account.findUniqueOrThrow"]);
     });
 
     it("drains an active read on shutdown and creates a fresh read connection after initialization", async () => {

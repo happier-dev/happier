@@ -1,15 +1,18 @@
 import axios from '@/api/client/credentialAxios';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { $ZodError } from 'zod/v4/core';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { loadProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
+import { loadProviderConnectionsCatalogV1, providerConnectionsSourceNeedsCleanupV1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema,
   ProviderConnectionsRowMutationV1Schema, ProviderConnectionsRowMutationResponseV1Schema,
   sealProviderConnectionsContentV1, listProviderConnectionsCatalogSavedSecretRefsV1, readRetainedProviderConnectionsCatalogV1,
-  type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+  rewriteProviderConnectionsCatalogSavedSecretRefsV1,
+  type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
@@ -19,11 +22,23 @@ import { commitActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot,
 import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
+import { createLaunchSecretReferenceOverlayProviderErrorV1 } from '@/settings/secrets/secretReferenceOverlay';
 import { logger } from '@/ui/logger';
-import { runWithRequesterSessionCurrentnessCheckpoint, runWithoutRequesterSessionCurrentnessCheckpoint } from "@/daemon/sessionEncryption/requesterCurrentness";
+
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 type CatalogReadPhase = 'admission_currentness' | 'account_currentness' | 'storage_currentness' | 'row' | 'source' | 'history';
+
+export function projectProviderCatalogReadFailure(error: unknown, signal?: AbortSignal):
+  Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'unavailable' }> {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  return { status: 'unavailable', reason: signal?.aborted ? 'cancelled'
+    : code === 'scope-retired' || code === 'unauthorized' || code === 'forbidden' || code === 'unsupported' || code === 'account-mode-mismatch' ? code
+    : isRetryableAccountEncryptionCurrentnessError(error) ? 'unreachable'
+    : code === 'account_storage_currentness_unavailable' || code === 'account_encryption_currentness_unavailable' ? 'encryption-material-unavailable'
+    : error instanceof $ZodError ? 'invalid-stored-content' : 'unreachable' };
+}
 
 /** File-only catalog observations never serialize Account content or transport errors. */
 export async function observeProviderCatalogPhase<T>(input: Readonly<{ catalogReadId: string; phase: CatalogReadPhase }>, work: () => Promise<T>): Promise<T> {
@@ -65,6 +80,21 @@ export function createCliProviderConnectionsStoreForOperation(input: Readonly<{ 
 
 function retired(): never { throw Object.assign(new Error('Captured Provider Account retired'), { code: 'scope-retired' }); }
 
+/** Action admission can be cold even when its signed policy is already bound. */
+export async function prepareCliProviderConnectionsStore(input: Readonly<{
+  credentials: StoredCredentials; operationContext?: SavedSecretOperationContextV1;
+  signal?: AbortSignal; isCredentialCurrent?(): boolean | Promise<boolean>;
+}>) {
+  if (input.operationContext) return createCliProviderConnectionsStoreForOperation({
+    operationContext: input.operationContext, signal: input.signal,
+  });
+  if (!getActiveAccountSettingsSnapshot()) {
+    const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+    await bootstrapAccountSettingsContext({ credentials: input.credentials, mode: 'blocking', signal: input.signal });
+  }
+  return createCliProviderConnectionsStore(input);
+}
+
 function createCapturedStore(input: Readonly<{
   credentials: StoredCredentials; scopeKey: string; serverHttpBaseUrl: string; signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1; assertCurrent(): void; verifyCurrent?(): Promise<void>;
@@ -100,6 +130,7 @@ function createCapturedStore(input: Readonly<{
     return response.data as unknown;
   };
   const readRow = () => observePhase('row', async () => ProviderConnectionsRowReadResponseV1Schema.parse(await request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)));
+  const readCatalogRow = () => readRow().catch(error => projectProviderCatalogReadFailure(error, input.signal));
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await verifyCurrent();
     const context = await observePhase('storage_currentness', () => resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
@@ -107,8 +138,8 @@ function createCapturedStore(input: Readonly<{
     await verifyCurrent();
     return context;
   };
-  const readSourceSnapshot = () => observePhase('source', async () => {
-    const context = await readStorageContext();
+  const readSourceSnapshot = (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => observePhase('source', async () => {
+    const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => context.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
@@ -116,22 +147,33 @@ function createCapturedStore(input: Readonly<{
     await verifyCurrent();
     return { ...source, ...context };
   });
-  const mutateCatalog = async (value: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number }>) => runWithoutRequesterSessionCurrentnessCheckpoint(async () => {
+  const mutateCatalog = async (value: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number | 'absent';
+    sourceSettingsVersion?: number; selectedSavedSecretId?: string | null }>) => (async () => {
     const context = await readStorageContext();
     const { captureSavedSecretReferencesForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
     const capture = await runWithServerHttpBaseUrl(base, () => captureSavedSecretReferencesForOperation({ expectedScopeKey: input.scopeKey,
       references: listProviderConnectionsCatalogSavedSecretRefsV1(value.catalog).map(ref => ref.secretId),
-      operationContext: input.operationContext, signal: input.signal }));
+      canResolveResourceId: id => id === value.selectedSavedSecretId,
+      operationContext: input.operationContext, signal: input.signal })).catch(error => {
+        if (input.signal?.aborted) throw error;
+        throw createLaunchSecretReferenceOverlayProviderErrorV1(error instanceof SavedSecretOperationAdmissionError
+          ? error.reason : 'reference_unavailable');
+      });
     await verifyCurrent();
     const admitted = await readStorageContext();
     if (admitted.mode !== context.mode) throw Object.assign(new Error('Provider Account mode changed'), { code: 'account-mode-mismatch' });
+    const { referenceRemapping, ...proof } = capture;
+    let catalog = value.catalog;
+    for (const [id, ref] of Object.entries(referenceRemapping ?? {})) {
+      catalog = rewriteProviderConnectionsCatalogSavedSecretRefsV1(catalog, id, ref);
+    }
     const result = ProviderConnectionsRowMutationResponseV1Schema.safeParse(await request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
       ProviderConnectionsRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
         ...(value.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: value.sourceSettingsVersion }),
-        content: sealProviderConnectionsContentV1({ ...admitted, catalog: value.catalog }), ...capture })));
+        content: sealProviderConnectionsContentV1({ ...admitted, catalog }), ...proof })));
     if (!result.success) throw Object.assign(new Error('Provider mutation acknowledgement is invalid'), { code: 'outcome_unknown' });
     return result.data;
-  });
+  })();
   const replaceSource = async (value: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number }>) => {
     const context = await readStorageContext();
     let response: ReturnType<typeof AccountSettingsV2UpdateResponseSchema.parse>;
@@ -157,47 +199,44 @@ function createCapturedStore(input: Readonly<{
     return { status: 'applied' as const, settingsVersion: response.version };
   };
   /** Mutations require existing row authority and never initialize or clean a retained source. */
-  const readCatalogForMutation = async () => runWithRequesterSessionCurrentnessCheckpoint(async () => {
+  const readCatalogForMutation = async (observedRow?: Awaited<ReturnType<typeof readRow>>) => (async () => {
     const context = await readStorageContext('identity');
-    const catalog = await loadProviderConnectionsCatalogV1({ ...context, signal: input.signal, readRow });
+    const catalog = await loadProviderConnectionsCatalogV1({ ...context, signal: input.signal,
+      readRow: observedRow ? async () => observedRow : readCatalogRow });
     const admitted = await readStorageContext();
     await verifyCurrent();
     return admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' };
-  });
+  })();
   const readCatalog = async (options?: Pick<Parameters<typeof loadProviderConnectionsCatalogV1>[0], 'onReadyBeforeCleanup' | 'hasPendingCleanup'>
-    & Readonly<{ sourceCleanupPending?: boolean }>) => runWithRequesterSessionCurrentnessCheckpoint(async () => {
+    & Readonly<{ sourceCleanupPending?: boolean }>) => (async () => {
     const context = await readStorageContext('identity');
-    let initializeSource = false;
-    const catalog = await loadProviderConnectionsCatalogV1({ ...context, signal: input.signal, readRow: async () => {
-      const row = await readRow();
-      initializeSource = row.status === 'absent';
-      return row;
-    }, ...options, onReadyBeforeCleanup: options?.onReadyBeforeCleanup ? async ready => {
-      const admitted = await readStorageContext();
+    const catalog = await loadProviderConnectionsCatalogV1({ ...context, signal: input.signal, readRow: readCatalogRow,
+      ...options, onReadyBeforeCleanup: options?.onReadyBeforeCleanup ? async ready => {
+      const admitted = await readStorageContext('identity');
       if (admitted.mode !== context.mode) throw Object.assign(new Error('Provider Account mode changed'), { code: 'account-mode-mismatch' });
       await verifyCurrent();
       await options.onReadyBeforeCleanup?.(ready);
     } : undefined, transfer: {
       needsSourceCleanup: () => {
         const snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
-        return options?.sourceCleanupPending === true || snapshot?.rawSettings === undefined
-          || Object.hasOwn(snapshot.rawSettings, 'providerSettingsV1')
-          || snapshot.providerConnectionsCatalog?.status === 'ready'
-            && snapshot.providerConnectionsCatalog.cleanup?.status === 'cleanup-pending';
+        return providerConnectionsSourceNeedsCleanupV1({ rawSettings: snapshot?.rawSettings,
+          cleanupPending: options?.sourceCleanupPending === true || snapshot?.providerConnectionsCatalog?.status === 'ready'
+            && snapshot.providerConnectionsCatalog.cleanup?.status === 'cleanup-pending' });
       },
-      readSourceSnapshot: async () => {
-        let source = await readSourceSnapshot();
+      readSourceSnapshot: async purpose => {
+        // The row and retained source share one read admission. Activation,
+        // personal promotion and post-write verification still admit fresh authority.
+        let source = await readSourceSnapshot(context);
         // Only actual personal bindings in this inactive source require S2 promotion.
-        if (initializeSource) {
-          initializeSource = false;
+        if (purpose === 'initialization') {
           const hasPersonalReferences = (catalog: ProviderConnectionsCatalogV1) =>
             listProviderConnectionsCatalogSavedSecretRefsV1(catalog)
               .some(reference => parseSavedSecretRefV1(reference.secretId).kind === 'personal');
           const retained = readRetainedProviderConnectionsCatalogV1(source.raw);
           if (retained.status === 'ready' && hasPersonalReferences(retained.catalog)) {
             const { importLegacySavedSecretsForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-            await runWithoutRequesterSessionCurrentnessCheckpoint(() => runWithServerHttpBaseUrl(base, () => importLegacySavedSecretsForOperation({ expectedScopeKey: input.scopeKey,
-              refreshCatalog: true, operationContext: input.operationContext, signal: input.signal })));
+            await (() => runWithServerHttpBaseUrl(base, () => importLegacySavedSecretsForOperation({ expectedScopeKey: input.scopeKey,
+              refreshCatalog: true, operationContext: input.operationContext, signal: input.signal })))();
             source = await readSourceSnapshot();
             const normalized = readRetainedProviderConnectionsCatalogV1(source.raw);
             if (normalized.status === 'ready' && hasPersonalReferences(normalized.catalog)) {
@@ -206,15 +245,16 @@ function createCapturedStore(input: Readonly<{
           }
         }
         return source;
-      }, initializeCatalog: mutateCatalog, replaceSource: value => runWithoutRequesterSessionCurrentnessCheckpoint(() => replaceSource(value)),
+      }, initializeCatalog: mutateCatalog, replaceSource: value => (() => replaceSource(value))(),
       normalizeHistory: value => observePhase('history', () => normalizeCliAccountSettingsHistoryAfterTransfer({ credentials: input.credentials, serverBaseUrl: base,
         signal: input.signal, isCurrent: async () => { try { await verifyCurrent(); return true; } catch { return false; } },
         destinationAuthority: { activeTransferredRoots: value.activeTransferredRoots } })),
     } });
-    const admitted = await readStorageContext();
+    const admitted = await readStorageContext('identity');
     await verifyCurrent();
     return admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' };
-  }, { readOnly: true });
-  return { assertCurrent: input.assertCurrent, verifyCurrent, readRow, readStorageContext, readSourceSnapshot, readCatalog,
+  })();
+  return { assertCurrent: input.assertCurrent, verifyCurrent, readRow, readStorageContext,
+    readSourceSnapshot: () => readSourceSnapshot(), readCatalog,
     readCatalogForMutation, mutateCatalog };
 }

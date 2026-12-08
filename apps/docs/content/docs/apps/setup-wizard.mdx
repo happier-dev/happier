@@ -105,15 +105,16 @@ another to get past the screen. Its subtitle is explicit — *Leave this local H
 untouched and choose from your Homes.*
 
 If this computer already hosts a local Home, the wizard stops and asks rather than
-guessing: *Happier found an existing local Home on this computer. Choose how to
-continue.* **Use this local Home** verifies its access and secure signup without
-changing your focused Home; **Use another Home** leaves it alone.
+guessing: *A Home is already set up on this computer.* **Use this local Home**
+verifies its access and secure signup without changing your focused Home;
+**Use another Home** leaves it alone.
 
-When setup cannot continue, it names which of the four situations you are in rather
-than showing one generic error: the local Home needs attention before it can start,
-Home authentication needs attention, an existing local Home needs a choice, or the
-Personal Home was erased. The erased case says so plainly — the data is gone,
-nothing here can recover it, and the way forward is a new Personal Home or a
+If that Home is an older version, setup says so and offers **Update it**, which
+updates that Home in place and then uses it; or choose **Use another Home**. If the Home on this computer isn't answering, check
+that its background service is running before retrying. Each failure keeps its
+reason code and the runtime's own message under **Technical details**. Setup also tells
+you when Home authentication needs attention. If the Personal Home was erased,
+setup cannot recover its data. You can continue with a new Personal Home or a
 different Home.
 
 ### Operate a generic Relay runtime (advanced)

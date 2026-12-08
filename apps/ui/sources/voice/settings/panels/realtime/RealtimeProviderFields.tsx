@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { VoiceGreetingItem } from '@/voice/settings/panels/VoiceGreetingItem';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import type { VoiceWelcomeSelection } from '@/voice/settings/welcome';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuItem, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { Slider } from '@/components/ui/forms/Slider';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -33,6 +34,9 @@ import { useVoiceContributedSettingRefs } from '@/voice/settings/useVoiceContrib
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { isVoiceWelcomeLanguageSupported } from '@/voice/agent/voiceWelcomeText';
+import { listAccountCustomProviderBearerConnectionsV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
+import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 
 export type { RealtimeCatalogState } from './realtimeVoiceCatalogMenu';
 
@@ -58,6 +62,23 @@ function translate(key: unknown, fallback = ''): string {
 
 function fieldTestId(field: RealtimeSettingsFieldDescriptor): string {
   return `voice-realtime-field-${field.path.replaceAll('.', '-')}`;
+}
+
+/** Only the range's displayed value follows a drag; its declared setting commits on release. */
+function RealtimeRangeControl(props: Readonly<{
+  value: number; min: number; max: number; step: number; testID: string; label: string;
+  format: (value: number) => string; onCommit: (value: number) => void; reset: React.ReactNode;
+}>) {
+  const { theme } = useUnistyles();
+  const [preview, setPreview] = React.useState<number | undefined>();
+  return <View style={{ gap: theme.space.s4, minWidth: 180, flex: 1 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 }}>
+      <Text style={{ ...Typography.default(), fontVariant: ['tabular-nums'], color: theme.colors.text.secondary }}>{props.format(preview ?? props.value)}</Text>
+      {props.reset}
+    </View>
+    <Slider testID={props.testID} value={props.value} min={props.min} max={props.max} step={props.step}
+      accessibilityLabel={props.label} formatValueText={props.format} onValuePreview={setPreview} onValueChange={props.onCommit} />
+  </View>;
 }
 
 function readOptionRows(field: RealtimeSettingsFieldDescriptor): DropdownMenuItem[] {
@@ -111,6 +132,42 @@ function detail(value: unknown): string {
   return String(value);
 }
 
+/** Show the linked Account records by name while persisting only the selected reference. */
+const selectProviderCatalogData = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data;
+
+function ProviderConnectionField(props: Readonly<{
+  field: RealtimeSettingsFieldDescriptor;
+  current: string;
+  onSelect: (id: string) => Promise<boolean>;
+  popoverBoundaryRef?: DropdownMenuProps['popoverBoundaryRef'];
+}>) {
+  const { field } = props;
+  const catalog = useProviderCatalogSelection(selectProviderCatalogData);
+  const protocol = field.providerProtocol;
+  const items = React.useMemo<readonly DropdownMenuItem[]>(() => {
+    if (!catalog || !protocol) return [];
+    return listAccountCustomProviderBearerConnectionsV1(catalog, protocol)
+      .map(connection => ({ id: connection.id, title: connection.displayName }));
+  }, [catalog, protocol]);
+  const [open, setOpen] = React.useState(false);
+  const selection = items.find(item => item.id === props.current);
+  return <DropdownMenu
+    open={open}
+    onOpenChange={setOpen}
+    testID={fieldTestId(field)}
+    selectedId={props.current}
+    variant="selectable"
+    matchTriggerWidth
+    connectToTrigger
+    rowKind="item"
+    popoverBoundaryRef={props.popoverBoundaryRef}
+    itemTrigger={{ title: translate(field.titleKey), subtitle: translate(field.subtitleKey),
+      detailFormatter: () => selection?.title ?? (props.current ? t('common.unavailable') : t('common.none')) }}
+    items={items}
+    onSelect={async id => { if (await props.onSelect(id)) setOpen(false); }}
+  />;
+}
+
 export function RealtimeProviderFields(props: Readonly<{
   providerId: string;
   descriptor: RealtimeSettingsDescriptor;
@@ -119,7 +176,7 @@ export function RealtimeProviderFields(props: Readonly<{
   credentialStatus: AccountVoiceCredentialUseStatus;
   catalog: RealtimeCatalogState;
   onRequestCatalog: () => void;
-  popoverBoundaryRef?: React.RefObject<any> | null;
+  popoverBoundaryRef?: DropdownMenuProps['popoverBoundaryRef'];
   welcomeSelection?: string;
   assistantLanguage?: string | null;
   renderAfterField?: (field: RealtimeSettingsFieldDescriptor) => React.ReactNode;
@@ -152,9 +209,7 @@ export function RealtimeProviderFields(props: Readonly<{
     config: props.config,
   };
   const credentialUsable = props.credentialStatus === 'ready';
-  const credentialUnavailableDetail = props.credentialStatus === 'review_required'
-    ? tLoose('settingsVoice.externalCredentials.reviewRequired')
-    : props.credentialStatus === 'unknown'
+  const credentialUnavailableDetail = props.credentialStatus === 'unknown'
       // The snapshot could not be read; asking for a credential that may
       // already be stored is the same falsehood the row above avoids.
       ? tLoose('voice.readiness.credential_unknown')
@@ -192,12 +247,12 @@ export function RealtimeProviderFields(props: Readonly<{
     try {
       const result = await writeSetting(setting, parsed.value, { signal: fieldLifetime.controller.signal });
       if (!result.ok || result.result && typeof result.result === 'object' && 'ok' in result.result && result.result.ok === false) {
-        if (!fieldLifetime.controller.signal.aborted) Modal.alert(t('common.error'), tLoose('settingsVoice.realtimeProviders.operationFailed'));
+        if (!fieldLifetime.controller.signal.aborted) presentSettingWriteFailure(result);
         return false;
       }
       return true;
-    } catch {
-      if (!fieldLifetime.controller.signal.aborted) Modal.alert(t('common.error'), tLoose('settingsVoice.realtimeProviders.operationFailed'));
+    } catch (error) {
+      if (!fieldLifetime.controller.signal.aborted) presentSettingWriteFailure(error);
       return false;
     }
   }, [fieldLifetime, settingRef, writeSetting]);
@@ -246,16 +301,12 @@ export function RealtimeProviderFields(props: Readonly<{
       const format = (number: number) => `${typeof field.fractionDigits === 'number' ? number.toFixed(field.fractionDigits) : number}${typeof field.valueSuffix === 'string' ? field.valueSuffix : ''}`;
       return <Item key={key} testID={fieldTestId(field)} title={translate(title)} subtitle={translate(subtitle)}
         subtitleLines={0} showChevron={false} accessoryLayout="adaptive" rightElementOutsidePressable
-        rightElement={<View style={{ gap: theme.space.s4, minWidth: 180, flex: 1 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 }}>
-            <Text style={{ ...Typography.default(), fontVariant: ['tabular-nums'], color: theme.colors.text.secondary }}>{format(value)}</Text>
-            {value !== defaultValue ? <RoundButton testID={`${fieldTestId(field)}.default`} title={t('common.default')} size="small" display="inverted"
-              onPress={() => { if (field.nullable === true) write(field, null, props.providerId); else commitNumber(field, current, ''); }} /> : null}
-          </View>
-          <Slider testID={`${fieldTestId(field)}.slider`} value={value} min={field.min} max={field.max} step={field.step}
-            accessibilityLabel={translate(title)} formatValueText={format}
-            onValueChange={(next) => commitNumber(field, current, String(next))} />
-        </View>} />;
+        rightElement={<RealtimeRangeControl value={value} min={field.min} max={field.max} step={field.step}
+          testID={`${fieldTestId(field)}.slider`} label={translate(title)} format={format}
+          onCommit={(next) => { commitNumber(field, current, String(next)); }}
+          reset={value !== defaultValue ? <RoundButton testID={`${fieldTestId(field)}.default`} title={t('common.default')} size="small" display="inverted"
+            onPress={() => { if (field.nullable === true) write(field, null, props.providerId); else commitNumber(field, current, ''); }} /> : null}
+        />} />;
     }
     return (
     <FieldValueItem
@@ -372,6 +423,11 @@ export function RealtimeProviderFields(props: Readonly<{
 
       if (field.kind === 'number' || field.kind === 'range') {
         return renderNumberField(field, value, key, field.titleKey, field.subtitleKey);
+      }
+
+      if (field.kind === 'provider_connection') {
+        return <ProviderConnectionField key={key} field={field} current={textValue(value)}
+          popoverBoundaryRef={props.popoverBoundaryRef} onSelect={id => write(field, id, props.providerId)} />;
       }
 
       if (field.kind === 'text' || field.kind === 'instructions') {

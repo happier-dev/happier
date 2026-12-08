@@ -1,0 +1,510 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { computeSha256HexDigest, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+
+import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
+import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
+import { createDesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
+import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
+import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import * as design from '../manifest.js';
+import { readRepoDesignEditor } from '../ui/repoDesignEditor.js';
+import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { DesignRepoListResultSchema, DesignRepoReadResultSchema } from './designRepoContracts.js';
+import { copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
+
+const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' } as const;
+const folder = '.happier/designs/launch/';
+const image = createDesignPackageAssetV1('image/png', new Uint8Array(512 * 1024).fill(28));
+const work = DesignWorkV1Schema.parse({
+    v: 1, kind: 'design_work.v1', roots: ['CON', 'Frame', 'frame'], breakpoints: [1200, 360],
+    nodes: Object.fromEntries(['CON', 'Frame', 'frame'].map(id => [id, { kind: 'frame', title: id, children: [] }])),
+    frames: Object.fromEntries(['CON', 'Frame', 'frame'].map(frameId => [frameId, {
+        frameId, frameRevision: 42, styles: {}, stylesheet: '.photo { width: 48px; }\n',
+        layerTree: { roots: ['title', 'image'], nodes: {
+            title: { kind: 'text', text: 'Launch' },
+            image: { kind: 'element', namespace: 'html', tag: 'img', attributes: {}, styles: {}, children: [], assetId: image.assetId },
+        } },
+    }])),
+    viewports: [], themeModes: [], assets: [image.assetId],
+});
+const utf8 = new TextEncoder();
+const decode = new TextDecoder();
+let root: string;
+
+beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'happier-design-repo-'));
+    execFileSync('git', ['init', '-q', root]);
+});
+afterEach(async () => { await rm(root, { force: true, recursive: true }); });
+
+async function checkout(rootPath = root, signal?: AbortSignal) {
+    const admitted = await openLocalWorktreeCheckout({ rootPath, signal, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+    if (!admitted) throw new Error('Temporary Git checkout could not be opened.');
+    const reads: string[][] = [];
+    const writes: string[] = [];
+    const listings: string[] = [];
+    let beforeWrite: ((path: string) => Promise<void>) | undefined;
+    const port: DesignRepoCheckout = {
+        async readFiles(paths) {
+            reads.push([...paths]);
+            return admitted.readFiles(paths);
+        },
+        async replaceFile(input) {
+            writes.push(input.path);
+            await beforeWrite?.(input.path);
+            return admitted.replaceFile(input);
+        },
+        async listDirectory(path) {
+            listings.push(path);
+            return admitted.listDirectory(path);
+        },
+    };
+    return { port, reads, writes, listings, beforeWrite(effect: typeof beforeWrite) { beforeWrite = effect; } };
+}
+
+async function seed(port: DesignRepoCheckout) {
+    await copyDesignWorkToRepo(port, { ref, title: 'Launch', work, media: { assets: [image] } });
+    return decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+}
+
+function edit(opened: DesignWorkV1, text: string, css?: string): DesignWorkV1 {
+    const frame = opened.frames.Frame!;
+    return { ...opened, frames: { ...opened.frames, Frame: {
+        ...frame, frameRevision: frame.frameRevision + 1,
+        stylesheet: css ?? frame.stylesheet, layerTree: { ...frame.layerTree, nodes: { ...frame.layerTree.nodes,
+            title: { kind: 'text', text } } },
+    } } };
+}
+
+it('opens a populated Work in two reads, then saves consecutive frame edits with stable revision and a single-file diff', async () => {
+    const { port, reads, listings, writes } = await checkout();
+    const manifest = await seed(port);
+    const framePath = folder + manifest.frames.Frame!.file;
+    expect(writes.at(-1)).toBe(ref.path);
+    await copyDesignWorkToRepo(port, { ref: { ...ref, path: '.happier/designs/neighbor/work.json' },
+        title: 'Neighbor', work, media: { assets: [image] } });
+    const raw = decode.decode(await readFile(join(root, framePath)));
+    await writeFile(join(root, framePath), raw.replaceAll('\n', '\r\n'));
+    execFileSync('git', ['-C', root, 'add', '.happier']);
+    reads.length = writes.length = 0;
+    const opened = await openDesignRepoWork(port, ref, { includeAssets: false });
+    const demanded = Object.values(manifest.frames).flatMap(entry => [folder + entry.file, folder + entry.stylesheetFile!]);
+    expect(reads).toEqual([[ref.path], demanded]);
+    expect(listings).toEqual([]);
+    const sourceFrames = Object.fromEntries(Object.entries(work.frames).map(([id, frame]) => [id, {
+        ...frame, frameRevision: opened.work.frames[id]?.frameRevision,
+    }]));
+    expect(opened.work).toEqual({ ...work, frames: sourceFrames });
+    const first = edit(opened.work, 'Launch day');
+    const ack = await saveDesignRepoWork(port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work, work: first });
+    const second = edit(first, 'Launch today');
+    const saved = await saveDesignRepoWork(port, { ref, repoSaveBasis: ack.repoSaveBasis, before: first, work: second });
+    expect(writes).toEqual([framePath, framePath]);
+    expect(execFileSync('git', ['-C', root, 'diff', '--name-only'], { encoding: 'utf8' }).trim()).toBe(framePath);
+    const frameBytes = await readFile(join(root, framePath));
+    expect(decode.decode(frameBytes)).toContain('Launch today\r\n');
+    expect(decode.decode(frameBytes)).not.toMatch(/(?<!\r)\n/u);
+    const reopened = await openDesignRepoWork(port, ref);
+    expect(reopened.work.frames.Frame?.frameRevision).toBe(saved.frameRevisions.Frame);
+    expect(reopened.repoSaveBasis.files[manifest.frames.Frame!.file]).toBe(computeSha256HexDigest(frameBytes));
+    expect(reopened.media?.assets.get(image.assetId)?.bytes).toEqual(Buffer.from(image.bytes));
+});
+
+it('refuses a concurrent stylesheet edit during a single-file save with the manifest unchanged', async () => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref);
+    const html = join(root, folder + manifest.frames.Frame!.file);
+    const css = join(root, folder + manifest.frames.Frame!.stylesheetFile!);
+    const oldHtml = await readFile(html);
+    const oldManifest = await readFile(join(root, ref.path));
+    io.beforeWrite(async path => {
+        if (path === folder + manifest.frames.Frame!.file) await writeFile(css, '.photo { width: 80px; }\n');
+    });
+    await expect(saveDesignRepoWork(io.port, { ref, repoSaveBasis: opened.repoSaveBasis,
+        before: opened.work, work: edit(opened.work, 'Conflict') })).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(await readFile(html)).toEqual(oldHtml);
+    expect(await readFile(join(root, ref.path))).toEqual(oldManifest);
+});
+
+it('leaves every old scene reference readable after a staged edit loses the final manifest compare and swap', async () => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref);
+    const previousHtml = await readFile(join(root, folder + manifest.frames.Frame!.file));
+    io.writes.length = 0;
+    io.beforeWrite(async path => {
+        if (path !== ref.path) return;
+        const remappedFile = 'frames/remapped.html';
+        await writeFile(join(root, folder + remappedFile), previousHtml);
+        const frames = { ...manifest.frames, Frame: { ...manifest.frames.Frame!, file: remappedFile } };
+        await writeFile(join(root, path), encodeDesignRepoManifest({ ...manifest, title: 'Changed in Git', frames }));
+    });
+    await expect(saveDesignRepoWork(io.port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
+        work: edit(opened.work, 'Mixed edit', '.photo { width: 200px; }\n') })).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(io.writes).toHaveLength(3);
+    expect(io.writes.at(-1)).toBe(ref.path);
+    expect(io.writes).not.toContain(folder + manifest.frames.Frame!.file);
+    expect(await readFile(join(root, folder + manifest.frames.Frame!.file))).toEqual(previousHtml);
+    const reopened = await openDesignRepoWork(io.port, ref);
+    expect(reopened.title).toBe('Changed in Git');
+    expect(reopened.work).toEqual(opened.work);
+});
+
+it('publishes combined HTML, CSS and image changes while retaining untouched files and returning the reopened revision', async () => {
+    const io = await checkout();
+    await writeFile(join(root, 'DESIGN.md'), '# System');
+    await writeFile(join(root, 'tokens.css'), ':root { --ink: blue; }');
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref);
+    const untouched = manifest.frames.frame!;
+    const added = createDesignPackageAssetV1('image/png', new Uint8Array([19, 20]));
+    const edited = edit(opened.work, 'New artwork', '.photo { width: 91px; }\n');
+    const next = Object.values(edited.frames.Frame!.layerTree.nodes).find(node => node.kind === 'element');
+    if (!next || next.kind !== 'element') throw new Error('Expected the image fixture.');
+    next.assetId = added.assetId;
+    edited.assets = [...edited.assets, added.assetId];
+    io.writes.length = 0;
+    const ack = await saveDesignRepoWork(io.port, { ref, repoSaveBasis: opened.repoSaveBasis,
+        before: opened.work, work: edited, media: { assets: [added] } });
+    expect(io.writes).toHaveLength(4);
+    expect(io.writes.at(-1)).toBe(ref.path);
+    expect(io.writes).not.toContain(folder + untouched.file);
+    expect(io.writes).not.toContain(folder + manifest.assets[image.assetId]!.file);
+    const reopened = await openDesignRepoWork(io.port, ref);
+    expect(reopened.repoSaveBasis).toEqual(ack.repoSaveBasis);
+    expect(reopened.designSystemRef).toEqual({ kind: 'repo', designMdPath: 'DESIGN.md', tokensCssPath: 'tokens.css' });
+    expect(reopened.work.frames.Frame?.frameRevision).toBe(ack.frameRevisions.Frame);
+    expect(reopened.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: added.assetId });
+    expect(reopened.work.frames.frame).toEqual(opened.work.frames.frame);
+});
+
+it('requires an observed asset hash before replacing its binding, without writing any files', async () => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const manifestPath = join(root, ref.path);
+    const before = await readFile(manifestPath);
+    const opened = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+    const added = createDesignPackageAssetV1('image/png', new Uint8Array([19, 20]));
+    const edited = edit(opened.work, 'New artwork');
+    const layer = edited.frames.Frame!.layerTree.nodes.image;
+    if (layer?.kind !== 'element') throw new Error('Expected the image fixture.');
+    edited.frames.Frame!.layerTree.nodes.image = { ...layer, assetId: added.assetId };
+    edited.assets = [...edited.assets, added.assetId];
+
+    io.writes.length = 0;
+    await expect(saveDesignRepoWork(io.port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
+        work: edited, media: { assets: [added] } })).rejects.toMatchObject({
+        code: 'version_mismatch', details: { file: manifest.assets[image.assetId]!.file },
+    });
+    expect(await readFile(manifestPath)).toEqual(before);
+    expect(io.writes).toEqual([]);
+});
+
+it('rebinds a retained image from the selected bytes when the scene read omitted it', async () => {
+    const io = await checkout();
+    const retained = createDesignPackageAssetV1('image/gif', utf8.encode('GIF89a'));
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work: { ...work, assets: [...work.assets, retained.assetId] },
+        media: { assets: [image, retained] } });
+    const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+    const opened = await openDesignRepoWork(io.port, ref, { includeAssets: 'scene' });
+    const operand = manifest.assets[retained.assetId]!.file;
+    const assetPath = join(root, folder + operand);
+    expect(opened.media?.assets.has(retained.assetId)).toBe(false);
+    const edited = editDesignWorkLayers(opened.work, 'Frame', [
+        { op: 'set_asset', nodeId: 'image', assetId: retained.assetId },
+    ], opened.work.frames.Frame!.frameRevision).work;
+    const write = { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work, work: edited, media: { assets: [retained] } };
+    const framePath = folder + manifest.frames.Frame!.file;
+    const originalFrame = await readFile(join(root, framePath));
+    await writeFile(assetPath, utf8.encode('GIF87a'));
+    await expect(saveDesignRepoWork(io.port, write)).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(await readFile(join(root, framePath))).toEqual(originalFrame);
+    await writeFile(assetPath, retained.bytes);
+    io.writes.length = 0;
+    const receipt = await saveDesignRepoWork(io.port, write);
+    expect(receipt.repoSaveBasis.files[operand]).toBe(computeSha256HexDigest(retained.bytes));
+    expect(io.writes).toEqual([framePath]);
+    const reopened = await openDesignRepoWork(io.port, ref, { includeAssets: 'scene' });
+    expect(reopened.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: retained.assetId });
+    expect(Array.from(reopened.media?.assets.get(retained.assetId)?.bytes ?? [])).toEqual(Array.from(retained.bytes));
+});
+
+it('publishes Make Token and Undo together with their HTML and leaves the previous scene open across interruption and conflict', async () => {
+    const io = await checkout();
+    const initial = DesignWorkV1Schema.parse({ ...work, roots: ['Frame'], nodes: { Frame: work.nodes.Frame }, assets: [],
+        themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: {} }],
+        frames: { Frame: { ...work.frames.Frame, modeId: 'light', layerTree: { roots: ['label'], nodes: {
+            label: { kind: 'element', namespace: 'html', tag: 'h1', attributes: {}, styles: { width: '48px' }, children: ['title'] },
+            title: { kind: 'text', text: 'Launch' },
+        } } } },
+    });
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work: initial });
+    const original = await openDesignRepoWork(io.port, ref);
+    const originalManifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+    const make = editDesignWorkLayers(original.work, 'Frame', [
+        { op: 'make_token', nodeId: 'label', modeId: 'light', token: '--sc-headline-width', value: '48px' },
+    ], original.work.frames.Frame!.frameRevision);
+    const pending = { ref, repoSaveBasis: original.repoSaveBasis, before: original.work, work: make.work };
+    const cancel = new AbortController();
+    const interrupted = await checkout(root, cancel.signal);
+    interrupted.beforeWrite(async path => { if (path === ref.path) cancel.abort(); });
+    await expect(saveDesignRepoWork(interrupted.port, pending)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(await openDesignRepoWork(io.port, ref)).toEqual(original);
+
+    io.writes.length = 0;
+    const ack = await saveDesignRepoWork(io.port, pending);
+    const tokenized = await openDesignRepoWork(io.port, ref);
+    const tokenManifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+    expect(io.writes).toEqual([folder + tokenManifest.frames.Frame!.file, ref.path]);
+    expect(tokenManifest.frames.Frame!.file).not.toBe(originalManifest.frames.Frame!.file);
+    expect(tokenized.work.frames.Frame?.frameRevision).toBe(ack.frameRevisions.Frame);
+    expect(tokenized.work.themeModes[0]?.tokens).toEqual({ '--sc-headline-width': '48px' });
+    expect(tokenized.work.frames.Frame?.layerTree.nodes.label).toMatchObject({ styles: { width: 'var(--sc-headline-width)' } });
+
+    const undo = editDesignWorkLayers(tokenized.work, 'Frame', make.inverse, tokenized.work.frames.Frame!.frameRevision);
+    const cssPath = join(root, folder + tokenManifest.frames.Frame!.stylesheetFile!);
+    const externalCss = 'h1 { margin: 0; }\n';
+    io.beforeWrite(async path => { if (path === ref.path) await writeFile(cssPath, externalCss); });
+    await expect(saveDesignRepoWork(io.port, { ref, repoSaveBasis: ack.repoSaveBasis, before: tokenized.work, work: undo.work }))
+        .rejects.toMatchObject({ code: 'version_mismatch' });
+    const refreshed = await openDesignRepoWork(io.port, ref);
+    expect(refreshed.repoSaveBasis.manifestHash).toBe(ack.repoSaveBasis.manifestHash);
+    expect(refreshed.work.themeModes[0]?.tokens).toEqual({ '--sc-headline-width': '48px' });
+    expect(refreshed.work.frames.Frame?.layerTree.nodes.label).toMatchObject({ styles: { width: 'var(--sc-headline-width)' } });
+    io.beforeWrite(undefined);
+    const retry = editDesignWorkLayers(refreshed.work, 'Frame', make.inverse, refreshed.work.frames.Frame!.frameRevision);
+    await saveDesignRepoWork(io.port, { ref, repoSaveBasis: refreshed.repoSaveBasis, before: refreshed.work, work: retry.work });
+    const undone = await openDesignRepoWork(io.port, ref);
+    expect(undone.work.themeModes[0]?.tokens).toEqual({});
+    expect(undone.work.frames.Frame?.layerTree.nodes.label).toMatchObject({ styles: { width: '48px' } });
+    expect(undone.work.frames.Frame?.stylesheet).toBe(externalCss);
+});
+
+it('reads mutation demand without fetching unrelated assets and classifies deleted observed files as conflicts', async () => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref);
+    const assetPath = folder + manifest.assets[image.assetId]!.file;
+    await rm(join(root, assetPath));
+    await expect(openDesignRepoWork(io.port, ref, { includeAssets: false, repoSaveBasis: opened.repoSaveBasis }))
+        .rejects.toMatchObject({ code: 'version_mismatch' });
+    const read = { includeAssets: false, repoSaveBasis: opened.repoSaveBasis, verifyAllObserved: false };
+    io.reads.length = 0;
+    await expect(openDesignRepoWork(io.port, ref, read)).resolves.toMatchObject({ work: opened.work });
+    expect(io.reads.flat()).not.toContain(assetPath);
+    await rm(join(root, folder + manifest.frames.Frame!.file));
+    await expect(openDesignRepoWork(io.port, ref, read)).rejects.toMatchObject({ code: 'version_mismatch' });
+    await rm(join(root, ref.path));
+    await expect(openDesignRepoWork(io.port, ref, read)).rejects.toMatchObject({ code: 'version_mismatch' });
+});
+
+it('fetches scene media through the Studio read without opening unrelated asset bodies, and exports current linked tokens', async () => {
+    const io = await checkout();
+    const unused = createDesignPackageAssetV1('image/png', new Uint8Array(2 * 1024 * 1024).fill(17));
+    await writeFile(join(root, 'DESIGN.md'), '# System');
+    await writeFile(join(root, 'tokens.css'), ':root { --sc-ink: blue; }');
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work: { ...work, assets: [...work.assets, unused.assetId] },
+        media: { assets: [image, unused] } });
+    await copyDesignWorkToRepo(io.port, { ref: { ...ref, path: '.happier/designs/neighbor/work.json' },
+        title: 'Neighbor', work, media: { assets: [image] } });
+    const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+            admitCheckout: async () => io.port },
+    } });
+    const accountScope = { accountId: 'requester', serverId: 'home' };
+    const actions = { async execute(target: string | { localId: string }, input: JsonValue) {
+        if (typeof target === 'string') throw new Error(`Unexpected Action ${target}`);
+        return daemon.invokeAction(target.localId, input, { surface: 'plugin', requesterAccount: { accountId: 'requester' } });
+    } } as ActionsService;
+    const storage = { account: { kv: { async get() { return null; } } } } as import('@happier-dev/plugin-sdk/storage').StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    try {
+        const openStudio = () => readRepoDesignEditor((id, inputs) => account.invokeAction(id, inputs,
+            { surface: 'ui', accountScope }), ref, new AbortController().signal);
+        io.reads.length = 0;
+        const opened = await openStudio();
+        expect(Array.from(opened.media?.assets.keys() ?? [])).toEqual([image.assetId]);
+        expect(io.reads.flat()).toContain(folder + manifest.assets[image.assetId]!.file);
+        expect(io.reads.flat()).not.toContain(folder + manifest.assets[unused.assetId]!.file);
+        expect(io.reads.flat().every(path => !path.includes('/neighbor/'))).toBe(true);
+        expect(opened.repoTokenModes?.[0]?.tokens['--sc-ink']).toBe('blue');
+        await writeFile(join(root, 'tokens.css'), ':root { --sc-ink: green; }');
+        io.reads.length = 0;
+        const exported = await account.invokeAction(DESIGN_ACTION_IDS.exportCode, { ref, frameId: 'Frame', format: 'html-css' }, { surface: 'cli', accountScope });
+        expect(JSON.stringify(exported)).toMatch(/--sc-ink:\s*green/u);
+        expect(io.reads.flat()).not.toContain(folder + manifest.assets[unused.assetId]!.file);
+        expect(io.reads.flat().every(path => !path.includes('/neighbor/'))).toBe(true);
+        const tokens = await account.invokeAction(DESIGN_ACTION_IDS.exportTokens, { ref, format: 'css-tokens' }, { surface: 'cli', accountScope });
+        expect(JSON.stringify(tokens)).toMatch(/--sc-ink:\s*green/u);
+        const refreshed = await openStudio();
+        expect(refreshed.repoTokenModes?.[0]?.tokens['--sc-ink']).toBe('green');
+    } finally { await account.dispose(); await daemon.dispose(); }
+});
+
+it.each(['image default', 'font face'] as const)('guards the existing media newly referenced by a manifest-only %s change', async kind => {
+    const io = await checkout();
+    const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 1));
+    const unused = createDesignPackageAssetV1('image/png', new Uint8Array([31, 32]));
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work: { ...work, assets: [image.assetId, font.assetId, unused.assetId] },
+        media: { assets: [image, font, unused] } });
+    const original = await readFile(join(root, ref.path));
+    const manifest = decodeDesignRepoManifest(original).value;
+    const opened = await openDesignRepoWork(io.port, ref);
+    const external = kind === 'image default' ? image : font;
+    const operand = manifest.assets[external.assetId]!.file;
+    const file = join(root, folder + operand);
+    const input = { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
+        work: kind === 'image default' ? { ...opened.work, parameters: [{ key: 'photo', label: 'Photo', kind: 'image' as const,
+            defaultAssetId: image.assetId }] } : opened.work,
+        ...(kind === 'font face' ? { media: { assets: [], fontFaces: [{ assetId: font.assetId, family: 'Inter' }] } } : {}),
+    };
+    await writeFile(file, new Uint8Array([40, 41]));
+    await expect(saveDesignRepoWork(io.port, input)).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(await readFile(join(root, ref.path))).toEqual(original);
+    await writeFile(file, external.bytes);
+    io.reads.length = io.writes.length = 0;
+    await expect(saveDesignRepoWork(io.port, input)).resolves.toMatchObject({ repoSaveBasis: { manifestHash: expect.any(String) } });
+    expect(io.writes).toEqual([ref.path]);
+    expect(io.reads.flat()).not.toContain(folder + manifest.assets[unused.assetId]!.file);
+    expect(await readFile(join(root, ref.path))).not.toEqual(original);
+});
+
+it('lists manifest metadata only and requires explicit confirmation before overwriting stripped markup', async () => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const framePath = folder + manifest.frames.Frame!.file;
+    const raw = await readFile(join(root, framePath));
+    await writeFile(join(root, framePath), Buffer.concat([raw, utf8.encode('<script>untrusted()</script>\n')]));
+    io.reads.length = io.writes.length = 0;
+    expect(await listDesignRepoWorks(io.port, { workspaceId: ref.workspaceId, machineId: ref.machineId })).toEqual([{ ref, title: 'Launch' }]);
+    expect(io.reads).toEqual([[ref.path]]);
+    const opened = await openDesignRepoWork(io.port, ref);
+    expect(opened.diagnostics).toEqual([expect.objectContaining({ code: 'unsupported_markup', file: manifest.frames.Frame!.file,
+        line: decode.decode(raw).split('\n').length })]);
+    const input = { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work, work: edit(opened.work, 'Confirmed') };
+    await expect(saveDesignRepoWork(io.port, input)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
+    expect(io.writes).toEqual([]);
+    await saveDesignRepoWork(io.port, { ...input, confirmUnsupportedMarkup: true });
+    expect(decode.decode(await readFile(join(root, framePath)))).not.toContain('<script>');
+});
+
+it('opens the exact admitted checkout through the daemon Action and preserves typed write refusal', async () => {
+    const chosen = await checkout();
+    const alternateRoot = join(root, 'alternate');
+    await mkdir(alternateRoot);
+    const alternate = await checkout(alternateRoot);
+    await copyDesignWorkToRepo(chosen.port, { ref, title: 'Requester edition', work, media: { assets: [image] } });
+    await copyDesignWorkToRepo(alternate.port, { ref, title: 'Other checkout', work, media: { assets: [image] } });
+    const admissions: Array<{ workspaceId: string; machineId: string; access: 'read' | 'write' }> = [];
+    const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        worktreeEnvironment: {
+            readDotenv: async () => undefined, listDotenv: async () => undefined,
+            async admitCheckout(request) {
+                admissions.push(request);
+                if (request.workspaceId !== ref.workspaceId || request.machineId !== ref.machineId) return undefined;
+                if (request.access === 'write') throw new PluginError({ code: 'access_denied' });
+                return chosen.port;
+            },
+        },
+    } });
+    const context = { surface: 'plugin', requesterAccount: { accountId: 'requester' }, agentCaller: true } as const;
+    try {
+        const opened = DesignRepoReadResultSchema.parse(await kit.invokeAction(DESIGN_ACTION_IDS.repoRead,
+            { ref, includeAssets: false }, context));
+        expect(opened.title).toBe('Requester edition');
+        const address = { workspaceId: ref.workspaceId, machineId: ref.machineId };
+        expect(DesignRepoListResultSchema.parse(await kit.invokeAction(DESIGN_ACTION_IDS.repoList, address, context))).toEqual({
+            works: [{ ref, title: 'Requester edition' }],
+        });
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.repoSave, { ref, before: opened.work,
+            work: edit(opened.work, 'Refused'), repoSaveBasis: opened.repoSaveBasis }, context))
+            .rejects.toMatchObject({ code: 'access_denied' });
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.repoRead, { ref: { ...ref, machineId: 'offline' } }, context))
+            .rejects.toMatchObject({ code: 'source_unavailable' });
+        expect(admissions).toEqual([
+            { ...address, access: 'read' },
+            { ...address, access: 'read' },
+            { ...address, access: 'write' },
+            { ...address, machineId: 'offline', access: 'read' },
+        ]);
+        expect((await openDesignRepoWork(alternate.port, ref)).title).toBe('Other checkout');
+    } finally { await kit.dispose(); }
+});
+
+it('returns a checkout acknowledgement for the file that published a Work, with no receipt for a no-op', async () => {
+    const io = await checkout();
+    const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+            admitCheckout: async () => io.port },
+    } });
+    const context = { surface: 'plugin', requesterAccount: { accountId: 'requester' } } as const;
+    try {
+        const { assets: _assets, ...empty } = work;
+        const source = { ...empty, assets: [], frames: {}, nodes: {}, roots: [] };
+        const create = await kit.invokeAction(DESIGN_ACTION_IDS.repoCreate, { ref, title: 'Launch', work: source }, context);
+        expect(create).toMatchObject({ workspaceFileWrite: { workspaceId: ref.workspaceId, path: ref.path,
+            hash: computeSha256HexDigest(await readFile(join(root, ref.path))) } });
+        const opened = DesignRepoReadResultSchema.parse(await kit.invokeAction(DESIGN_ACTION_IDS.repoRead, { ref }, context));
+        const input = { ref, before: opened.work, work: opened.work, repoSaveBasis: opened.repoSaveBasis };
+        const save = await kit.invokeAction(DESIGN_ACTION_IDS.repoSave, { ...input, title: 'Renamed' }, context);
+        expect(save).toMatchObject({ workspaceFileWrite: { workspaceId: ref.workspaceId, path: ref.path,
+            hash: computeSha256HexDigest(await readFile(join(root, ref.path))) } });
+        const after = DesignRepoReadResultSchema.parse(await kit.invokeAction(DESIGN_ACTION_IDS.repoRead, { ref }, context));
+        expect(await kit.invokeAction(DESIGN_ACTION_IDS.repoSave, { ...input, repoSaveBasis: after.repoSaveBasis }, context))
+            .not.toHaveProperty('workspaceFileWrite');
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.repoSave, input, context)).rejects.toMatchObject({ code: 'version_mismatch' });
+    } finally { await kit.dispose(); }
+});
+
+it('stages independent frame and asset writes concurrently before the atomic manifest publication', async () => {
+    const io = await checkout();
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    io.beforeWrite(async path => {
+        if (path === ref.path) return;
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        await new Promise(resolve => setTimeout(resolve, 15));
+        inFlight -= 1;
+    });
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work, media: { assets: [image] } });
+    // 3 frames (HTML + CSS each) + 1 image asset = 7 independent staged files before work.json.
+    expect(maxConcurrent).toBe(7);
+    expect(io.writes.at(-1)).toBe(ref.path);
+
+    const opened = await openDesignRepoWork(io.port, ref);
+    const secondImage = createDesignPackageAssetV1('image/png', new Uint8Array(64).fill(99));
+    const edited: DesignWorkV1 = {
+        ...opened.work,
+        assets: [...opened.work.assets, secondImage.assetId],
+        frames: Object.fromEntries(Object.entries(opened.work.frames).map(([id, frame]) => [id, {
+            ...frame,
+            frameRevision: frame.frameRevision + 1,
+            stylesheet: `${frame.stylesheet}/* updated */\n`,
+            layerTree: {
+                ...frame.layerTree,
+                nodes: { ...frame.layerTree.nodes, title: { kind: 'text', text: `Updated ${id}` } },
+            },
+        }])),
+    };
+    inFlight = 0;
+    maxConcurrent = 0;
+    await saveDesignRepoWork(io.port, {
+        ref,
+        repoSaveBasis: opened.repoSaveBasis,
+        before: opened.work,
+        work: edited,
+        media: { assets: [secondImage] },
+    });
+    // 3 frames (HTML + CSS each) + 1 new asset = 7 independent staged writes before work.json.
+    expect(maxConcurrent).toBe(7);
+});

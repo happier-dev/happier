@@ -5,7 +5,6 @@ import { useUnistyles } from 'react-native-unistyles';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -17,7 +16,7 @@ import type { VoiceLocalTtsSettings } from '@/sync/domains/settings/voiceLocalTt
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
 import { describeTtsSampleFailure } from '@/voice/settings/panels/localTts/ttsSampleFailureMessage';
-import { getLocalTtsProviderSpec, useLocalTtsProviderSpecs } from '@/voice/settings/panels/localTts/providers/registry';
+import { useLocalTtsProviderSpecs } from '@/voice/settings/panels/localTts/providers/registry';
 import type { VoiceDaemonRouteDiagnosticReason } from '@/voice/settings/voiceProviderLocalAvailability';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -48,7 +47,7 @@ export function LocalVoiceTtsGroup(props: {
 }) {
   const searchPrerequisite = useVoiceSettingsSearchPrerequisite();
   const scope = useAccountSettingsScope();
-  const { execute } = useMountedActionExecution(scope, { openOnRequest: true });
+  const { execute } = useMountedActionExecution(scope);
   const { theme } = useUnistyles();
   const providerSpecs = useLocalTtsProviderSpecs();
   const declarations = useVoiceContributedSettingsDeclarations('voiceConversations');
@@ -56,14 +55,11 @@ export function LocalVoiceTtsGroup(props: {
   const [testStatus, setTestStatus] = React.useState<'idle' | 'speaking'>('idle');
 
   const cfg = props.cfgTts;
-  const providerSpec = getLocalTtsProviderSpec(cfg.provider);
+  const providerSpec = providerSpecs.find(spec => spec.id === cfg.provider);
   const setCfg = (patch: Partial<VoiceLocalTtsSettings>) => props.setTts({ ...cfg, ...patch });
 
   return (
-    <ItemGroup
-      title={t('settingsVoice.pages.conversations.speakTitle')}
-      description={t('settingsVoice.pages.conversations.speakDescription')}
-    >
+    <>
       <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.ttsProvider}>
       <DropdownMenu
         open={openMenu === 'ttsProvider'}
@@ -78,6 +74,8 @@ export function LocalVoiceTtsGroup(props: {
         popoverBoundaryRef={props.popoverBoundaryRef}
         itemTrigger={{
           title: t('settingsVoice.pages.conversations.voiceEngineTitle'),
+          // Where replies are spoken is said once, in the stack's privacy line.
+          showSelectedSubtitle: false,
         }}
         items={providerSpecs.map((spec) => ({
           id: spec.id,
@@ -160,6 +158,6 @@ export function LocalVoiceTtsGroup(props: {
         />}
       />
       </SettingAnchor>
-    </ItemGroup>
+    </>
   );
 }

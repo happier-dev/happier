@@ -1,15 +1,32 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createMachineMetadataFixture, createSessionFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { collectUnexpectedRawTextNodes } from '@/dev/testkit/render/renderScreen';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { getStorage } from '@/sync/domains/state/storage';
+import { setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
+import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { AppShellPluginUiProjectionValueProvider, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { createPluginUiTranslationRuntime, PluginUiTranslationRuntimeProvider } from '@/sync/domains/plugins/ui/i18n';
+import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel, type PluginUiSurfacePlacementProjection,
+    type PluginUiTranslationsProjection } from '@/sync/domains/plugins/ui/projection';
+import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredLanguage';
 
 const nativeAppState = vi.hoisted(() => ({
     currentState: 'active' as string,
     platformOS: 'ios' as string,
     listeners: new Set<(state: string) => void>(),
+    backListeners: new Set<() => boolean>(),
 }));
 
 const hostView = vi.hoisted(() => ({
@@ -35,6 +52,12 @@ vi.mock('react-native', async () => {
                 return { remove: () => nativeAppState.listeners.delete(listener) };
             },
         },
+        BackHandler: {
+            addEventListener: (_event: string, listener: () => boolean) => {
+                nativeAppState.backListeners.add(listener);
+                return { remove: () => nativeAppState.backListeners.delete(listener) };
+            },
+        },
     });
 });
 
@@ -42,7 +65,7 @@ vi.mock('react-native', async () => {
 // The lifecycle fact itself is exercised through real browser/native
 // boundaries in useHostActivelyViewed.test.tsx; this is not integration proof
 // of that owner.
-vi.mock('@/utils/runtime/useHostActivelyViewed', async () => {
+vi.mock('@/utils/runtime/useHostActivelyViewed', async (importOriginal) => {
     const ReactModule = await import('react');
     const readHostActivelyViewed = (): boolean => (
         nativeAppState.currentState === 'active'
@@ -56,7 +79,9 @@ vi.mock('@/utils/runtime/useHostActivelyViewed', async () => {
         };
     };
     return {
+        ...await importOriginal<typeof import('@/utils/runtime/useHostActivelyViewed')>(),
         readHostActivelyViewed,
+        subscribeToHostActivelyViewed,
         useHostActivelyViewed: (): boolean => ReactModule.useSyncExternalStore(
             subscribeToHostActivelyViewed,
             readHostActivelyViewed,
@@ -66,29 +91,29 @@ vi.mock('@/utils/runtime/useHostActivelyViewed', async () => {
 });
 
 const providerState = vi.hoisted(() => ({
-    focusedSessionId: 'session-b' as string | null,
-    routeParams: { id: 'session-a' } as Record<string, unknown>,
+    routeParams: { id: 'session-a' } as Record<string, string | string[] | undefined>,
     routeSegments: ['(app)', 'session', '[id]'] as string[],
     visibleModalKind: null as string | null,
     focusedDetailsWorkspace: false,
     settingsTitle: null as string | null,
-    session: null as object | null,
-    sessionDisplaySource: null as object | null,
-    machine: null as object | null,
-    voiceSettings: null as unknown,
 }));
 
-vi.mock('expo-router', () => ({
-    useGlobalSearchParams: () => providerState.routeParams,
-    useSegments: () => providerState.routeSegments,
-}));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ params: () => providerState.routeParams,
+        segments: () => providerState.routeSegments }).module;
+});
 
-vi.mock('@/modal', () => ({
+vi.mock('@/modal/ModalProvider', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/modal/ModalProvider')>(),
     useVisibleModalKind: () => providerState.visibleModalKind,
 }));
 
-vi.mock('@/components/appShell/panes/AppPaneProvider', () => ({
-    useAppPaneContext: () => ({
+vi.mock('@/components/appShell/panes/AppPaneProvider', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/appShell/panes/AppPaneProvider')>(),
+    // The provider reads one pane fact through the owner's selector form.
+    useAppPaneContext: (select?: (value: unknown) => unknown) => (value => select ? select(value) : value)({
+        getDriver: () => null,
         state: providerState.focusedDetailsWorkspace
             ? {
                 activeScopeId: 'details',
@@ -105,27 +130,6 @@ vi.mock('@/components/appShell/panes/AppPaneProvider', () => ({
     }),
 }));
 
-vi.mock('@/components/appShell/plugins/AppShellPluginUiProjection', () => ({
-    useAppShellPluginUiProjection: () => ({ pluginUiProjection: null }),
-    // Mirrors the real resolver bound to a null projection: strings pass
-    // through and only the declared fallback can answer.
-    useProjectedPluginLocalizedTextResolver: () => (_pluginId: string, value: unknown) => {
-        if (typeof value === 'string') return value;
-        const fallback = (value as { fallback?: unknown } | null)?.fallback;
-        return typeof fallback === 'string' ? fallback : '';
-    },
-}));
-
-vi.mock('@/components/appShell/plugins/pluginAppPageRoute', () => ({
-    readPluginAppPageRouteIdentity: () => ({ pluginId: null, localId: null }),
-}));
-
-vi.mock('@/components/appShell/plugins/pluginAppPages', () => ({
-    resolvePluginAppPageForRoute: () => null,
-    resolvePluginAppPages: () => [],
-    selectPluginAppPagePlacements: () => [],
-}));
-
 vi.mock('@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity', () => ({
     useResolvedSettingsPageIdentity: () => providerState.settingsTitle === null
         ? { activePageId: null, tree: [] }
@@ -139,48 +143,38 @@ vi.mock('@/components/navigation/mobile/chrome/MainAppTabStateProvider', () => (
     useMainAppTabState: () => ({ activeTab: null }),
 }));
 
-vi.mock('@/sync/domains/session/sessionSurfaceVisibility', () => ({
-    useFocusedSessionId: () => providerState.focusedSessionId,
-}));
-
-vi.mock('@/sync/store/hooks', async () => {
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({
-        useMachine: () => providerState.machine as never,
-        useSession: () => providerState.session as never,
-        useSessionDisplayNameSource: () => (providerState.sessionDisplaySource ?? providerState.session) as never,
-        useSetting: (key: string) => key === 'secrets' ? [] : providerState.voiceSettings as never,
-    });
-});
-
-vi.mock('@/sync/domains/state/storage', async () => {
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    // These provider fixtures supply every consumed storage value. Importing
-    // the real hook graph here cycles through dictation back to this provider.
-    return createStorageModuleStub({
-        useActiveServerAccountScope: () => null,
-        useProfile: () => null,
-        useSetting: (key: string) => key === 'secrets' ? [] : providerState.voiceSettings as never,
-    });
-});
-
 import {
     type CurrentUiContextMountedEnrichment,
+    type CurrentUiContextMountedCommand,
 } from './currentUiContextModel';
 import {
     CurrentUiContextProvider,
+    CurrentUiContextWorkspaceBoundary,
     type CurrentUiContextReader,
     useCurrentUiContextMountPublisher,
     useOptionalCurrentUiContextReader,
     usePublishCurrentUiContext,
 } from './CurrentUiContextProvider';
+import { useCurrentUiContextLocalCommands } from './CurrentUiContextCommands';
 import { createCurrentUiContextVoiceToolPort } from './currentUiContextVoiceToolPort';
+import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
 
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+let currentUiHome: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
+let currentUiCredentials: AuthCredentials;
+
+function applyVoicePrivacy(privacy: Partial<VoiceSettings['privacy']>): void {
+    const state = getStorage().getState();
+    state.applySettingsLocal(normalizeVoiceSettingsLocalDelta({
+        voice: { ...state.settings.voice, privacy: { ...state.settings.voice.privacy, ...privacy } },
+    }, state.settings));
+}
+
 function CurrentUiContextTestProvider(props: React.PropsWithChildren): React.ReactElement {
-    return React.createElement(CurrentUiContextProvider, null, props.children);
+    return React.createElement(InjectedAuthProvider, { credentials: currentUiCredentials,
+        children: React.createElement(CurrentUiContextProvider, null, props.children) });
 }
 
 function StrictCurrentUiContextTestProvider(props: React.PropsWithChildren): React.ReactElement {
@@ -241,25 +235,27 @@ afterAll(() => {
     nativeAppState.listeners.clear();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
     nativeAppState.currentState = 'active';
     nativeAppState.platformOS = 'ios';
     hostView.visibility = 'visible';
     hostView.focused = true;
     setDesktopHost(false);
-    providerState.focusedSessionId = 'session-b';
     providerState.routeParams = { id: 'session-a' };
     providerState.routeSegments = ['(app)', 'session', '[id]'];
     providerState.visibleModalKind = null;
     providerState.focusedDetailsWorkspace = false;
     providerState.settingsTitle = null;
-    providerState.session = null;
-    providerState.sessionDisplaySource = null;
-    providerState.machine = null;
-    providerState.voiceSettings = null;
+    currentUiHome = await serveActionHomes({ homes: [{ key: 'context',
+        serverUrl: 'https://current-ui-context.test', accountId: 'context-account', currentAccount: true }],
+        route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+    const credentials = await TokenStorage.getCredentialsForServerUrl(currentUiHome.homes.context!.serverUrl);
+    if (!credentials) throw new Error('Current UI context Home credentials unavailable');
+    currentUiCredentials = credentials;
+    setFocusedSessionId('session-b', currentUiHome.homes.context!.id);
 });
 
-afterEach(() => {
+afterEach(async () => {
     standardCleanup();
     nativeAppState.currentState = 'active';
     nativeAppState.platformOS = 'ios';
@@ -267,10 +263,80 @@ afterEach(() => {
     hostView.focused = true;
     setDesktopHost(false);
     setHostVisibility('visible');
-    vi.doUnmock('@/voice/adapters/registerBuiltinVoiceAdapters');
+    await currentUiHome?.dispose();
+    currentUiHome = undefined;
 });
 
 describe('CurrentUiContextProvider', () => {
+    it('publishes selected typed identities privately and withdraws them with their focused mount', async () => {
+        const hook = await renderHook(() => ({ publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader() }),
+            { wrapper: CurrentUiContextTestProvider });
+        const reader = requireCurrentUiContextReader(hook.getCurrent().reader);
+        const publication = hook.getCurrent().publisher!.createMount();
+        const selectedActionTargets = [{ kind: 'machine' as const, id: 'machine-a', serverId: 'home-a', label: 'Build machine' }];
+        try {
+            await act(async () => { publication.publish({ selectedActionTargets }); });
+            expect(reader.readSelectedActionTargets?.()).toBe(selectedActionTargets);
+            expect(reader.readCurrentUiContext()).not.toHaveProperty('selectedActionTargets');
+            await act(async () => { publication.clear(); });
+            expect(reader.readSelectedActionTargets?.()).toEqual([]);
+        } finally { publication.dispose(); await hook.unmount(); }
+    });
+
+    it('reuses the committed descriptor projection while resolving commands from one publication', async () => {
+        const hook = await renderHook(() => ({ publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader() }),
+            { wrapper: CurrentUiContextTestProvider });
+        const reader = requireCurrentUiContextReader(hook.getCurrent().reader);
+        const publication = hook.getCurrent().publisher!.createMount();
+        const commands = Array.from({ length: 128 }, (_, index) => ({ title: `Filter ${index}`,
+            command: { kind: 'hostLocal' as const, invoke: () => ({ ok: true as const }) } }));
+        try {
+            await act(async () => { publication.publish({ entity: { kind: 'usage_summary', label: 'Usage' }, commands }); });
+            const admitted = reader.readCurrentUiContext()!;
+            for (const descriptor of admitted.commands) {
+                expect(reader.resolveCurrentUiCommand(descriptor.id)?.command).toBe(commands.find(command => command.title === descriptor.title)!.command);
+            }
+            expect(reader.readCurrentUiContext()).toBe(admitted);
+            // Withdrawal takes effect before React commits its next projection.
+            await act(async () => {
+                publication.clear();
+                expect(reader.readCurrentUiContext()!.commands).toEqual([]);
+                expect(reader.resolveCurrentUiCommand(admitted.commands[0]!.id)).toBeNull();
+            });
+        } finally { await hook.unmount(); }
+    });
+
+    it('matches a refreshed command publication in work proportional to its named commands', async () => {
+        const hook = await renderHook(() => ({ publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader() }),
+            { wrapper: CurrentUiContextTestProvider });
+        const reader = requireCurrentUiContextReader(hook.getCurrent().reader);
+        const publication = hook.getCurrent().publisher!.createMount();
+        const refreshCost = async (count: number) => {
+            const commands = Array.from({ length: count }, (_, index) => ({
+                title: `Filter ${index}`,
+                command: { kind: 'hostLocal' as const, invoke: () => ({ ok: true as const }) },
+            }));
+            const publish = () => publication.publish({ entity: { kind: 'usage_summary', label: 'Usage' }, commands });
+            await act(async () => { publish(); });
+            const addresses = reader.readCurrentUiContext()!.commands.map(command => command.id);
+            // Count actual candidate-membership probes through the native Set;
+            // retained candidates short-circuit before reading their titles.
+            const probes = vi.spyOn(Set.prototype, 'has');
+            let cost: number;
+            try {
+                await act(async () => { publish(); });
+                cost = probes.mock.calls.length;
+            } finally { probes.mockRestore(); }
+            expect(reader.readCurrentUiContext()!.commands.map(command => command.id)).toEqual(addresses);
+            return cost;
+        };
+        try {
+            const small = await refreshCost(128);
+            const large = await refreshCost(256);
+            expect(large, 'doubling distinct commands doubles publication matching work').toBeLessThanOrEqual(small * 2);
+        } finally { await hook.unmount(); }
+    });
+
     it('retains unchanged author commands across refresh, reorder and sibling changes, retiring only changed meanings', async () => {
         const hook = await renderHook(() => ({ publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader() }),
             { wrapper: CurrentUiContextTestProvider });
@@ -307,6 +373,29 @@ describe('CurrentUiContextProvider', () => {
         expect(update.retirementSignal.aborted).toBe(true);
     });
 
+    it('retains the exact host-local command across descriptive entity changes while retiring replaced author commands', async () => {
+        const hook = await renderHook(() => ({ publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader() }),
+            { wrapper: CurrentUiContextTestProvider });
+        const reader = requireCurrentUiContextReader(hook.getCurrent().reader);
+        const publication = hook.getCurrent().publisher!.createMount();
+        const local: CurrentUiContextMountedCommand = { kind: 'hostLocal', invoke: () => ({ ok: true as const }) };
+        const author = { kind: 'executeAction' as const, action: { pluginId: 'triage', localId: 'file-remote-update' } };
+        const publish = (summary: string) => publication.publish({ entity: { kind: 'usage_summary', label: 'Usage', summary },
+            commands: [{ title: 'Today', command: local }, { title: 'File update', command: author }] });
+        await act(async () => { publish('Last 7 days'); });
+        const [localDescriptor, authorDescriptor] = reader.readCurrentUiContext()!.commands;
+        const localSignal = reader.resolveCurrentUiCommand(localDescriptor!.id)!.retirementSignal;
+        const authorSignal = reader.resolveCurrentUiCommand(authorDescriptor!.id)!.retirementSignal;
+        await act(async () => { publish('Today'); });
+        expect(reader.readCurrentUiContext()!.entity?.summary).toBe('Today');
+        expect(reader.readCurrentUiContext()!.commands[0]!.id).toBe(localDescriptor!.id);
+        expect(localSignal.aborted).toBe(false);
+        expect(authorSignal.aborted).toBe(true);
+        expect(reader.resolveCurrentUiCommand(authorDescriptor!.id)).toBeNull();
+        await hook.unmount();
+        expect(localSignal.aborted).toBe(true);
+    });
+
     it('executes a private mounted host command and refuses its retired descriptor', async () => {
         const hook = await renderHook(() => ({
             publisher: useCurrentUiContextMountPublisher(),
@@ -335,7 +424,7 @@ describe('CurrentUiContextProvider', () => {
         expect(selectedPeriod).toBe('today');
         await act(async () => { publication.publish({ ...enrichment, commands: [] }); });
         selectedPeriod = '7days';
-        await expect(port.invokeCurrentUiCommand!({ commandId })).resolves.toEqual({ ok: false, code: 'unavailable' });
+        await expect(port.invokeCurrentUiCommand!({ commandId })).resolves.toEqual({ ok: false, code: 'unavailable', errorCode: 'unsupported_action' });
         expect(selectedPeriod).toBe('7days');
         await hook.unmount();
     });
@@ -375,7 +464,7 @@ describe('CurrentUiContextProvider', () => {
                 } }] });
             });
             const port = createCurrentUiContextVoiceToolPort({ reader, readProjection: () => null, readNavigationBinding: () => null });
-            await expect(port.invokeCurrentUiCommand!({ commandId: oldCommandId })).resolves.toEqual({ ok: false, code: 'unavailable' });
+            await expect(port.invokeCurrentUiCommand!({ commandId: oldCommandId })).resolves.toEqual({ ok: false, code: 'unavailable', errorCode: 'unsupported_action' });
             expect(selectedPeriod).toBe('7days');
             expect(reader.resolveCurrentUiCommand(oldCommandId)).toBeNull();
 
@@ -581,33 +670,47 @@ describe('CurrentUiContextProvider', () => {
         expect(reader.resolveCurrentUiCommand(commandId)).not.toBeNull();
     });
 
+    it('withdraws and restores web reads across a hide by notifying readers, without rendering the provider', async () => {
+        nativeAppState.platformOS = 'web';
+        setHostVisibility('visible');
+        let commits = 0;
+        let reader: CurrentUiContextReader | null = null;
+        await renderScreen(React.createElement(React.Profiler, { id: 'provider', onRender: () => { commits += 1; } },
+            React.createElement(CurrentUiContextTestProvider, null,
+                React.createElement(CurrentUiContextReaderProbe, { onReader: (next) => { reader = next; } }))));
+        const current = requireCurrentUiContextReader(reader);
+        const reads: Array<boolean> = [];
+        current.subscribe(() => { reads.push(current.readCurrentUiContext() !== null); });
+        commits = 0;
+        await act(async () => { setHostVisibility('hidden'); });
+        await act(async () => { setHostVisibility('visible'); });
+        expect(reads).toEqual([false, true]);
+        expect(commits).toBe(0);
+    });
+
     it('provides VoiceSessionRuntime its non-null reader through the AppShell provider wiring', async () => {
-        const { CanonicalVoiceSettingsSchema } = await import('@/sync/domains/settings/voiceSettings');
-        providerState.voiceSettings = CanonicalVoiceSettingsSchema.parse({});
-        const createAssembly = vi.fn(() => ({ adapters: [], dispose: vi.fn(async () => {}) }));
-        vi.doMock('@/voice/adapters/registerBuiltinVoiceAdapters', () => ({
-            createBuiltinVoiceAdapterAssembly: createAssembly,
-        }));
-
+        nativeAppState.platformOS = 'web';
+        applyVoicePrivacy({ currentUiContextMode: 'on_demand' });
         const { VoiceSessionRuntime } = await import('@/voice/session/VoiceSessionRuntime');
-        await renderScreen(
-            React.createElement(
-                CurrentUiContextProvider,
-                null,
-                React.createElement(VoiceSessionRuntime),
-            ),
-        );
-
-        expect(createAssembly).toHaveBeenCalledTimes(1);
-        expect(createAssembly).toHaveBeenCalledWith({
-            currentUiContext: expect.objectContaining({
-                readCurrentUiContext: expect.any(Function),
-                resolveCurrentUiCommand: expect.any(Function),
-                subscribe: expect.any(Function),
-                invokeCurrentUiCommand: expect.any(Function),
-                invokeAction: expect.any(Function),
-            }),
-        });
+        const { getCurrentBundledConversationRuntimeHost } = await import('@/voice/registry/bundledConversationRuntimeHost');
+        let reader: CurrentUiContextReader | null = null;
+        await renderScreen(React.createElement(CurrentUiContextTestProvider, null,
+            React.createElement(CurrentUiContextReaderProbe, { onReader: next => { reader = next; } }),
+            React.createElement(BuiltInCurrentUiContextSurface, { enrichment: {
+                entity: { kind: 'usage_summary', label: 'Usage' },
+                commands: [{ title: 'Refresh', command: { kind: 'hostLocal', invoke: () => ({ ok: true as const }) } }],
+            } }),
+            React.createElement(VoiceSessionRuntime)));
+        const current = requireCurrentUiContextReader(reader);
+        const snapshot = current.readCurrentUiContext();
+        expect(snapshot).not.toBeNull();
+        const host = getCurrentBundledConversationRuntimeHost();
+        expect(host).not.toBeNull();
+        const readToolName = getActionSpec('ui.current_context.read').bindings?.voiceClientToolName;
+        const readTool = host!.getRealtimeClientToolDefinitions({ exposure: 'current_ui_only' })
+            .find(tool => tool.name === readToolName);
+        expect(readTool).toBeDefined();
+        expect(await readTool!.execute({})).toEqual(snapshot);
     });
 
     it('lets a reader observe the current snapshot without granting a stale focused Session route', async () => {
@@ -618,7 +721,7 @@ describe('CurrentUiContextProvider', () => {
         expect(hook.getCurrent()?.readCurrentUiContext()?.navigation.area).toBe('app');
         expect(hook.getCurrent()?.readCurrentSessionId?.()).toBeNull();
 
-        providerState.focusedSessionId = 'session-a';
+        await act(async () => { setFocusedSessionId('session-a', currentUiHome!.homes.context!.id); });
         await hook.rerender();
         expect(hook.getCurrent()?.readCurrentUiContext()?.navigation.area).toBe('session');
         expect(hook.getCurrent()?.readCurrentSessionId?.()).toBe('session-a');
@@ -631,8 +734,8 @@ describe('CurrentUiContextProvider', () => {
             presentation: 'modal',
             screen: 'confirm',
         });
-        providerState.focusedSessionId = 'session-b';
         providerState.routeParams = { id: 'session-b' };
+        await act(async () => { setFocusedSessionId('session-b', currentUiHome!.homes.context!.id); });
         await hook.rerender();
         expect(hook.getCurrent()?.readCurrentSessionId?.()).toBe('session-b');
         const retainedReader = hook.getCurrent();
@@ -640,29 +743,82 @@ describe('CurrentUiContextProvider', () => {
         expect(retainedReader?.readCurrentSessionId?.()).toBeNull();
     });
 
+    it('follows the workspace URL to the switched Session while Expo still mirrors the previous one', async () => {
+        // Expo's mirror keeps /session/session-a; the workspace switched the same route pattern to session-b.
+        setFocusedSessionId('session-b', currentUiHome!.homes.context!.id);
+        providerState.routeParams = { id: 'session-a' };
+        const location = { pathname: '/session/session-b', params: { id: 'session-b' } };
+        const hook = await renderHook(() => useOptionalCurrentUiContextReader(), {
+            wrapper: (props: React.PropsWithChildren) => React.createElement(CurrentRouteLocationProvider, { value: location },
+                React.createElement(CurrentUiContextTestProvider, null, props.children)),
+        });
+
+        expect(hook.getCurrent()?.readCurrentSessionId?.()).toBe('session-b');
+    });
+
+    it('reads copy only for the Plugin page that names the current route', async () => {
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => commitPreferredLanguage(previousLanguage));
+        commitPreferredLanguage('en');
+        const plugins = ['acme.review', 'acme.deploy'];
+        const projection: PluginUiProjectionModel = {
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            surfacePlacementsById: Object.fromEntries(plugins.map(pluginId => {
+                const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'inspect',
+                    rendererId: 'main', container: 'appPage', target: { kind: 'app' } });
+                if (!binding) throw new Error('Invalid Plugin page fixture');
+                return [pluginId, { id: pluginId, pluginId, contributionKind: 'surfacePlacement', descriptorId: 'inspect',
+                    target: binding.target, binding, renderer: { kind: 'reactNative', contributionId: 'main' }, headerActions: [],
+                    display: { titleKey: 'inspect.title', developerFallback: 'Inspect' },
+                    availability: { state: 'available', reason: 'available', diagnostics: [] } } satisfies PluginUiSurfacePlacementProjection];
+            })),
+            translationsByPluginId: Object.fromEntries(plugins.map(pluginId => [pluginId, {
+                id: `translations:${pluginId}`, pluginId, contributionKind: 'translations',
+                locales: ['en'], resourceIdsByLocale: { en: 'copy-en' },
+            } satisfies PluginUiTranslationsProjection])),
+        };
+        const readResourceBytes = vi.fn(async (_projection: PluginUiProjectionModel, pluginId: string) =>
+            new TextEncoder().encode(JSON.stringify({ 'inspect.title': `Inspect ${pluginId}` })));
+        const runtime = createPluginUiTranslationRuntime({ projection, readResourceBytes });
+        onTestFinished(() => runtime.dispose());
+        const value: AppShellPluginUiProjectionValue = { pluginUiProjection: projection, pluginBrowserProjection: null,
+            phase: 'current', interactionEnabled: true, machineId: null, serverId: null, platform: 'web',
+            accountLifetime: captureActiveServerAccountScopeLifetime(), connectedAccountProjectionRevision: 1,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+        };
+        let reader: CurrentUiContextReader | null = null;
+        const render = (pathname: string, params: Record<string, string>) =>
+            React.createElement(CurrentRouteLocationProvider, { value: { pathname, params } },
+                React.createElement(AppShellPluginUiProjectionValueProvider, { value,
+                    children: React.createElement(PluginUiTranslationRuntimeProvider, { runtime },
+                        React.createElement(CurrentUiContextTestProvider, null,
+                            React.createElement(CurrentUiContextReaderProbe, { onReader: next => { reader = next; } }))) }));
+        const screen = await renderScreen(render('/inbox', {}));
+        await flushHookEffects();
+        expect(readResourceBytes).not.toHaveBeenCalled();
+        await screen.update(render('/plugins/acme.review/inspect', { pluginId: 'acme.review', localId: 'inspect' }));
+        await flushHookEffects();
+        expect(readResourceBytes.mock.calls.map(([, pluginId]) => pluginId)).toEqual(['acme.review']);
+        expect(requireCurrentUiContextReader(reader).readCurrentUiContext()?.navigation.title).toBe('Inspect acme.review');
+        await screen.unmount();
+    });
+
     it('does not notify current-context readers for a foreground Session activity update that preserves display metadata', async () => {
-        providerState.focusedSessionId = 'session-a';
-        providerState.session = {
-            id: 'session-a',
-            metadata: { summary: { text: 'Stable title' } },
-            active: true,
-            thinking: false,
-        };
-        providerState.sessionDisplaySource = {
-            id: 'session-a',
-            metadata: { summary: { text: 'Stable title' } },
-        };
-        providerState.voiceSettings = {
-            privacy: {
+        setFocusedSessionId('session-a', currentUiHome!.homes.context!.id);
+        const session = createSessionFixture({
+            id: 'session-a', serverId: currentUiHome!.homes.context!.id,
+            metadata: { ...createSessionFixture().metadata!, summary: { text: 'Stable title', updatedAt: 1 } }, active: true, thinking: false,
+        });
+        getStorage().getState().applySessions([session]);
+        await act(async () => { applyVoicePrivacy({
                 shareSessionSummary: true,
                 shareFilePaths: false,
                 shareDeviceInventory: false,
-            },
-        };
+        }); });
 
         let reader: CurrentUiContextReader | null = null;
         const renderProvider = () => React.createElement(
-            CurrentUiContextProvider,
+            CurrentUiContextTestProvider,
             null,
             React.createElement(CurrentUiContextReaderProbe, { onReader: (next) => { reader = next; } }),
         );
@@ -671,10 +827,7 @@ describe('CurrentUiContextProvider', () => {
         const onSnapshotChange = vi.fn();
         const unsubscribe = currentReader.subscribe(onSnapshotChange);
 
-        providerState.session = {
-            ...providerState.session,
-            thinking: true,
-        };
+        await act(async () => { getStorage().getState().applySessions([{ ...session, thinking: true }]); });
         await screen.update(renderProvider());
 
         expect(currentReader.readCurrentUiContext()?.navigation).toMatchObject({
@@ -686,21 +839,20 @@ describe('CurrentUiContextProvider', () => {
     });
 
     it('enriches only the exact foreground Session or machine with privacy-approved incumbent labels', async () => {
-        providerState.focusedSessionId = 'session-a';
-        providerState.session = {
-            id: 'session-a',
+        setFocusedSessionId('session-a', currentUiHome!.homes.context!.id);
+        getStorage().getState().applySessions([createSessionFixture({
+            id: 'session-a', serverId: currentUiHome!.homes.context!.id,
             metadata: {
+                ...createSessionFixture().metadata!,
                 summary: { text: 'FOCUSED_SESSION_TITLE', updatedAt: 1 },
                 path: '/Users/alice/SECRET_PROVIDER_WORKSPACE',
             },
-        };
-        providerState.voiceSettings = {
-            privacy: {
+        })]);
+        await act(async () => { applyVoicePrivacy({
                 shareSessionSummary: true,
                 shareFilePaths: false,
                 shareDeviceInventory: false,
-            },
-        };
+        }); });
 
         const hook = await renderHook(() => useOptionalCurrentUiContextReader(), {
             wrapper: CurrentUiContextTestProvider,
@@ -713,54 +865,48 @@ describe('CurrentUiContextProvider', () => {
 
         // The provider must use the canonical fail-closed reader, rather than
         // treating a truthy raw settings value as disclosure authority.
-        providerState.voiceSettings = {
-            privacy: {
-                shareSessionSummary: 'true',
-                shareFilePaths: false,
-                shareDeviceInventory: false,
-            },
-        };
+        await act(async () => {
+            const state = getStorage().getState();
+            const invalidVoice = { ...state.settings.voice, privacy: { ...state.settings.voice.privacy } };
+            // Deliberately corrupt persisted disclosure data; the reader must fail closed.
+            // @ts-expect-error A non-boolean persisted value must not grant disclosure.
+            invalidVoice.privacy.shareSessionSummary = 'true';
+            getStorage().setState({ settings: { ...state.settings, voice: invalidVoice } });
+        });
         await hook.rerender();
         expect(hook.getCurrent()?.readCurrentUiContext()?.navigation).not.toHaveProperty('title');
 
-        providerState.voiceSettings = {
-            privacy: {
+        await act(async () => { applyVoicePrivacy({
                 shareSessionSummary: false,
                 shareFilePaths: false,
                 shareDeviceInventory: false,
-            },
-        };
+        }); });
         await hook.rerender();
         expect(hook.getCurrent()?.readCurrentUiContext()?.navigation).not.toHaveProperty('title');
 
-        providerState.focusedSessionId = null;
-        providerState.session = null;
         providerState.routeSegments = ['(app)', 'machine', '[id]'];
         providerState.routeParams = { id: 'machine-a' };
-        providerState.machine = {
-            id: 'machine-a',
-            metadata: { displayName: 'FOCUSED_MACHINE_LABEL' },
-        };
-        providerState.voiceSettings = {
-            privacy: {
+        await act(async () => {
+            setFocusedSessionId(null);
+            getStorage().getState().applyMachines([createMachineFixture({ id: 'machine-a',
+                metadata: createMachineMetadataFixture({ displayName: 'FOCUSED_MACHINE_LABEL' }) })]);
+        });
+        await act(async () => { applyVoicePrivacy({
                 shareSessionSummary: false,
                 shareFilePaths: false,
                 shareDeviceInventory: true,
-            },
-        };
+        }); });
         await hook.rerender();
         expect(hook.getCurrent()?.readCurrentUiContext()?.navigation).toMatchObject({
             area: 'machine',
             title: 'FOCUSED_MACHINE_LABEL',
         });
 
-        providerState.voiceSettings = {
-            privacy: {
+        await act(async () => { applyVoicePrivacy({
                 shareSessionSummary: false,
                 shareFilePaths: false,
                 shareDeviceInventory: false,
-            },
-        };
+        }); });
         await hook.rerender();
         expect(hook.getCurrent()?.readCurrentUiContext()?.navigation).not.toHaveProperty('title');
     });
@@ -910,6 +1056,50 @@ describe('CurrentUiContextProvider', () => {
         expect(tornDown?.aborted).toBe(true);
     });
 
+    // TL-C (READY156, 390): PR63's detail hosted in Session Details acquired the record, yet area=workspace withheld it.
+    it('keeps a surface hosted in the focused Details workspace current, entity and commands alike', async () => {
+        const hook = await renderHook(() => ({ publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader() }), {
+            wrapper: (props: React.PropsWithChildren) => React.createElement(CurrentUiContextTestProvider, null,
+                React.createElement(CurrentUiContextWorkspaceBoundary, null, props.children)),
+        });
+        const reader = requireCurrentUiContextReader(hook.getCurrent().reader);
+        const publication = hook.getCurrent().publisher!.createMount();
+        await act(async () => {
+            expect(publication.publish({ entity: { kind: 'pull-request', label: 'PR 63' }, commands: [{
+                title: 'Refresh', command: { kind: 'executeAction', action: { pluginId: 'triage', localId: 'refresh' } },
+            }] })).toBe(true);
+        });
+        providerState.focusedDetailsWorkspace = true;
+        await hook.rerender();
+        const snapshot = reader.readCurrentUiContext()!;
+        expect(snapshot.navigation.area).toBe('workspace');
+        expect(snapshot.entity?.label).toBe('PR 63');
+        expect(snapshot.commands.map(command => command.title)).toEqual(['Refresh']);
+        expect(reader.resolveCurrentUiCommand(snapshot.commands[0]!.id)).not.toBeNull();
+        await hook.unmount();
+    });
+
+    it('withholds the page host controls beneath the focused Details workspace', async () => {
+        expect(captureActiveServerAccountScopeLifetime()?.isCurrent()).toBe(true);
+        const pageControls = [{ key: 'send', title: 'Send draft', invoke: () => true }];
+        function PageControls() { useCurrentUiContextLocalCommands(pageControls); return null; }
+        const hook = await renderHook(() => {
+            return { publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader() };
+        }, { wrapper: (props: React.PropsWithChildren) => React.createElement(CurrentUiContextTestProvider, null,
+            React.createElement(PageControls),
+            React.createElement(CurrentUiContextWorkspaceBoundary, null, props.children)) });
+        const reader = requireCurrentUiContextReader(hook.getCurrent().reader);
+        const publication = hook.getCurrent().publisher!.createMount();
+        await act(async () => {
+            publication.publish({ commands: [{ title: 'Refresh', command: { kind: 'hostLocal', invoke: () => ({ ok: true as const }) } }] });
+        });
+        expect(reader.readCurrentUiContext()!.commands.map(command => command.title)).toEqual(['Refresh', 'Send draft']);
+        providerState.focusedDetailsWorkspace = true;
+        await hook.rerender();
+        expect(reader.readCurrentUiContext()!.commands.map(command => command.title)).toEqual(['Refresh']);
+        await hook.unmount();
+    });
+
     it('resolves only commands advertised by the current composed snapshot', async () => {
         const hook = await renderHook(() => ({
             publisher: useCurrentUiContextMountPublisher(),
@@ -1010,7 +1200,7 @@ describe('CurrentUiContextProvider', () => {
                 React.StrictMode,
                 null,
                 React.createElement(
-                    CurrentUiContextProvider,
+                    CurrentUiContextTestProvider,
                     null,
                     React.createElement(
                         PluginSurfaceFocusEligibilityProvider,
@@ -1035,6 +1225,196 @@ describe('CurrentUiContextProvider', () => {
         expect(currentReader.resolveCurrentUiCommand(commandId)?.retirementSignal.aborted).toBe(false);
 
         await screen.unmount();
+    });
+
+    it('withholds pinned context and mounted commands after the active record changes', async () => {
+        const hook = await renderHook(() => ({
+            publisher: useCurrentUiContextMountPublisher(),
+            reader: useOptionalCurrentUiContextReader(),
+        }), { wrapper: CurrentUiContextTestProvider });
+        const { publisher, reader } = hook.getCurrent();
+        const mount = publisher!.createMount();
+        const pin = { kind: 'workflow', id: 'one' };
+        const publish = (recordRef: typeof pin) => mount.publish({
+            recordRef,
+            entity: { kind: 'workflow', label: recordRef.id },
+            commands: [{ title: 'Open workflow', command: { kind: 'openSurface', destination: { pluginId: 'triage', localId: 'entries' } } }],
+        });
+        await act(async () => { expect(publish(pin)).toBe(true); });
+        const commandId = reader!.readCurrentUiContext(pin)?.commands[0]?.id ?? '';
+        const command = reader!.resolveCurrentUiCommand(commandId, pin);
+        expect(command).not.toBeNull();
+        await act(async () => {
+            mount.clear();
+            expect(command?.retirementSignal.aborted).toBe(true);
+            expect(publish({ ...pin, id: 'two' })).toBe(true);
+            expect(reader!.readCurrentUiContext(pin)).toBeNull();
+            expect(reader!.resolveCurrentUiCommand(commandId, pin)).toBeNull();
+        });
+        expect(reader!.readCurrentUiContext()?.entity?.label).toBe('two');
+        const newCommandId = reader!.readCurrentUiContext()?.commands[0]?.id ?? '';
+        expect(reader!.resolveCurrentUiCommand(newCommandId, pin)).toBeNull();
+        const secondPin = { ...pin, id: 'two' };
+        const secondCommand = reader!.resolveCurrentUiCommand(newCommandId, secondPin);
+        expect(secondCommand).not.toBeNull();
+
+        // A route may change identity while a mounted controller is retained.
+        providerState.routeParams = { id: 'a-different-route-record' };
+        await hook.rerender();
+        expect(secondCommand?.retirementSignal.aborted).toBe(true);
+        expect(reader!.readCurrentUiContext(secondPin)).toBeNull();
+        expect(reader!.resolveCurrentUiCommand(newCommandId, secondPin)).toBeNull();
+    });
+
+    it('keeps the mounted page current while the shell presents one Side Chat across navigation', async () => {
+        nativeAppState.platformOS = 'android';
+        const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
+        const { useSideChat } = await import('@/components/sessions/sideChat/SideChatProvider');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { t } = await import('@/text');
+        const { StyleSheet, useWindowDimensions } = await import('react-native');
+        const home = currentUiHome!.homes.context!.id;
+        const focusLauncher = vi.fn();
+        let sideChat: ReturnType<typeof useSideChat> = null;
+        let reader: CurrentUiContextReader | null = null;
+        let height = 0;
+        function Controls(): null {
+            sideChat = useSideChat();
+            reader = useOptionalCurrentUiContextReader();
+            height = useWindowDimensions().height;
+            return null;
+        }
+        providerState.routeSegments = ['(app)', 'workflows', '[id]'];
+        const renderPage = (id: string) => React.createElement(AppPaneProvider, { children:
+            React.createElement(CurrentUiContextTestProvider, null,
+            React.createElement(SessionCockpitBottomChromeHeightContext.Provider, { value: 80 },
+                React.createElement(SideChatHost, { enabled: true },
+                    React.createElement(PluginSurfaceFocusEligibilityProvider, { active: true, currentUiContextActive: true,
+                        children: React.createElement(BuiltInCurrentUiContextSurface, { enrichment: { entity: { kind: 'workflow', label: id } } }) }),
+                    React.createElement(Controls)))) });
+        const screen = await renderScreen(renderPage('First workflow'), {
+            createNodeMock: ({ props }) => props.testID === 'side-chat-launcher' ? { focus: focusLauncher } : null,
+        });
+        const controls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
+        if (!controls) throw new Error('Expected authenticated Side Chat controls');
+        const currentReader = requireCurrentUiContextReader(reader);
+        const readSheetGeometry = () => StyleSheet.flatten(screen.findHostByTestId('side-chat-sheet')?.props.style);
+        expect(screen.findAllByTestId('side-chat-sheet')).toHaveLength(0);
+        await act(async () => { expect(await controls.open({ serverId: 'another-home', sessionId: 'session-a' })).toEqual({ status: 'unavailable', reason: 'side_chat_target_unavailable' }); });
+        await act(async () => { expect(controls.presentation?.open({ serverId: home, sessionId: 'session-a' })).toBe(true); });
+        await act(async () => { await vi.dynamicImportSettled(); });
+        expect(screen.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('session-in-pane:session-a')).toHaveLength(1);
+        // Raw icon names inside a native View are invalid host text nodes.
+        expect(collectUnexpectedRawTextNodes(screen.tree.toJSON()).map(node => node.value))
+            .not.toContain('sparkle');
+        expect(readSheetGeometry()).toMatchObject({ height: height * 0.56, bottom: 80 });
+        expect(currentReader.readCurrentUiContext()?.entity?.label).toBe('First workflow');
+        expect(currentReader.readCurrentSessionId?.()).toBeNull();
+
+        await screen.update(renderPage('Second workflow'));
+        expect(screen.findAllByTestId('side-chat-sheet').length).toBeGreaterThan(0);
+        expect(currentReader.readCurrentUiContext()?.entity?.label).toBe('Second workflow');
+        await act(async () => { expect(controls.presentation?.open({ serverId: home, sessionId: 'session-b' })).toBe(true); });
+        expect(screen.findAllHostsByTestId('session-in-pane:session-b')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
+        expect(screen.findAllByTestId('session-in-pane:session-a')).toHaveLength(0);
+        const expand = screen.findAllByProps({ accessibilityLabel: t('sideChat.expand') })
+            .find(node => typeof node.props.onPress === 'function');
+        expect(expand).toBeDefined();
+        await act(async () => { await expand?.props.onPress(); });
+        expect(readSheetGeometry()).toMatchObject({ height: height * 0.74, bottom: 80 });
+        await act(async () => {
+            expect([...nativeAppState.backListeners].reverse().some(handle => handle())).toBe(true);
+        });
+        expect(screen.findAllByTestId('side-chat-sheet')).toHaveLength(0);
+        expect(screen.findAllByTestId('session-in-pane:session-b')).toHaveLength(0);
+        expect(nativeAppState.backListeners.size).toBe(0);
+        expect(focusLauncher).toHaveBeenCalledOnce();
+    });
+
+    it('presents one expanded phone overlay at a time and gives the draft its detents', async () => {
+        nativeAppState.platformOS = 'android';
+        const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
+        const { useSideChat } = await import('@/components/sessions/sideChat/SideChatProvider');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { StyleSheet, useWindowDimensions } = await import('react-native');
+        const home = currentUiHome!.homes.context!.id;
+        let sideChat: ReturnType<typeof useSideChat> = null;
+        let height = 0;
+        function Controls(): null {
+            sideChat = useSideChat();
+            height = useWindowDimensions().height;
+            return null;
+        }
+        providerState.routeSegments = ['(app)', 'workflows', '[id]'];
+        const screen = await renderScreen(React.createElement(AppPaneProvider, { children:
+            React.createElement(CurrentUiContextTestProvider, null,
+            React.createElement(SessionCockpitBottomChromeHeightContext.Provider, { value: 80 },
+                React.createElement(SideChatHost, { enabled: true }, React.createElement(Controls)))) }));
+        const controls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
+        if (!controls) throw new Error('Expected authenticated Side Chat controls');
+        const readSheet = () => StyleSheet.flatten(screen.findHostByTestId('side-chat-sheet')?.props.style);
+        const pressable = (testID: string) => screen.findAllByProps({ testID }).find(node => typeof node.props.onPress === 'function');
+        try {
+            // Admission is the host's open owner (covered above); this case starts from an already presented chat.
+            await act(async () => { expect(controls.presentation?.open({ serverId: home, sessionId: 'session-b' })).toBe(true); });
+            await act(async () => { await vi.dynamicImportSettled(); });
+            // The switcher's sheet and the chat sheet are never expanded together; the chat keeps its body and detent.
+            await act(async () => { await pressable('side-chat-sheet-grabber')?.props.onPress(); });
+            expect(readSheet()).toMatchObject({ height: height * 0.74 });
+            await act(async () => { await pressable('side-chat-launcher')?.props.onPress(); });
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(readSheet()).toMatchObject({ display: 'none' });
+            expect(screen.findAllHostsByTestId('session-in-pane:session-b')).toHaveLength(1);
+            await act(async () => { await pressable('side-chat-launcher')?.props.onPress(); });
+            expect(readSheet()?.display).not.toBe('none');
+            expect(readSheet()).toMatchObject({ height: height * 0.74 });
+
+            // A new chat's draft sheet steps between the same two detents.
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected an active Account scope');
+            await act(async () => { expect(controls.openDraft(lifetime.scope, { params: {} })).toBe(true); });
+            expect(screen.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
+            expect(readSheet()).toMatchObject({ height: height * 0.56 });
+            await act(async () => { await pressable('side-chat-sheet-grabber')?.props.onPress(); });
+            expect(readSheet()).toMatchObject({ height: height * 0.74 });
+        } finally {
+            await act(async () => screen.unmount());
+        }
+    });
+
+    it('keeps the shell launcher in the page column so it never covers a desktop Side Chat header control', async () => {
+        nativeAppState.platformOS = 'web';
+        const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
+        const { useSideChat } = await import('@/components/sessions/sideChat/SideChatProvider');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const home = currentUiHome!.homes.context!.id;
+        let sideChat: ReturnType<typeof useSideChat> = null;
+        function Controls(): null {
+            sideChat = useSideChat();
+            return null;
+        }
+        providerState.routeSegments = ['(app)', 'workflows', '[id]'];
+        const screen = await renderScreen(React.createElement(AppPaneProvider, { children:
+            React.createElement(CurrentUiContextTestProvider, null,
+                React.createElement(SideChatHost, { enabled: true }, React.createElement(Controls))) }));
+        const controls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
+        if (!controls) throw new Error('Expected authenticated Side Chat controls');
+        try {
+            await act(async () => { expect(controls.presentation?.open({ serverId: home, sessionId: 'session-a' })).toBe(true); });
+            await act(async () => { await vi.dynamicImportSettled(); });
+            // Real Chromium hit-tested the docked header's Close to the launcher that floated over the shell's corner.
+            const dock = screen.findHostByTestId('side-chat-docked');
+            expect(dock).not.toBeNull();
+            const page = screen.findHostByTestId('side-chat-page');
+            expect(page?.findAll(node => node.props.testID === 'side-chat-launcher').length).toBeGreaterThan(0);
+            expect(dock?.findAll(node => node.props.testID === 'side-chat-launcher')).toHaveLength(0);
+        } finally {
+            await act(async () => screen.unmount());
+        }
     });
 
     it('projects only one exact mounted record, never leaks command payloads, and fences a retired A mount from B', async () => {
@@ -1093,7 +1473,7 @@ describe('CurrentUiContextProvider', () => {
     it('omits simultaneous pane-like publications without a named current-focus owner, including after A retires', async () => {
         let reader: CurrentUiContextReader | null = null;
         const renderAmbiguousSurfaces = (showA: boolean) => React.createElement(
-            CurrentUiContextProvider,
+            CurrentUiContextTestProvider,
             null,
             React.createElement(
                 PluginSurfaceFocusEligibilityProvider,
@@ -1153,7 +1533,7 @@ describe('CurrentUiContextProvider', () => {
             enrichment: CurrentUiContextMountedEnrichment | null,
             mounted = true,
         ) => React.createElement(
-            CurrentUiContextProvider,
+            CurrentUiContextTestProvider,
             null,
             React.createElement(
                 PluginSurfaceFocusEligibilityProvider,
@@ -1219,7 +1599,7 @@ describe('CurrentUiContextProvider', () => {
             enrichment: CurrentUiContextMountedEnrichment,
             focusEligible = true,
         ) => React.createElement(
-            CurrentUiContextProvider,
+            CurrentUiContextTestProvider,
             null,
             React.createElement(
                 PluginSurfaceFocusEligibilityProvider,
@@ -1286,7 +1666,7 @@ describe('CurrentUiContextProvider', () => {
             }],
         };
         const renderCurrentSurface = () => React.createElement(
-            CurrentUiContextProvider,
+            CurrentUiContextTestProvider,
             null,
             React.createElement(
                 PluginSurfaceFocusEligibilityProvider,

@@ -1,4 +1,5 @@
 import type { LazyDirectoryTreeEntry, LazyDirectoryTreeNode } from './lazyDirectoryTreeTypes';
+import { isLoadedDirectory } from './lazyDirectoryTreeEntries';
 
 export function flattenLazyDirectoryTree(input: {
     directoryPath: string;
@@ -8,6 +9,8 @@ export function flattenLazyDirectoryTree(input: {
     expandedDirectories: Set<string>;
     loadingDirectories: Set<string>;
     directoryErrors: Map<string, string>;
+    /** While the root's own listing has failed, that one error speaks for the tree: a folder that failed for the same cause adds no second row. */
+    rootFailed?: boolean;
     visited: Set<string>;
 }): LazyDirectoryTreeNode[] {
     if (input.visited.has(input.directoryPath)) return [];
@@ -16,9 +19,24 @@ export function flattenLazyDirectoryTree(input: {
     const entries = input.directoryEntriesByPath.get(input.directoryPath) ?? [];
     const out: LazyDirectoryTreeNode[] = [];
 
+    // A capped listing signals incompleteness before its children fill the viewport.
+    if (input.directoryTruncationByPath.get(input.directoryPath) === true) {
+        out.push({
+            path: `${input.directoryPath}#truncated`,
+            name: '',
+            type: 'info',
+            depth: input.depth,
+            isExpanded: false,
+            isLoadingChildren: false,
+            parentDirectoryPath: input.directoryPath,
+            infoKind: 'truncated',
+            entryCount: entries.length,
+        });
+    }
+
     for (const entry of entries) {
         const isExpanded = entry.type === 'directory' && input.expandedDirectories.has(entry.path);
-        const hasChildrenLoaded = entry.type === 'directory' && input.directoryEntriesByPath.has(entry.path);
+        const hasChildrenLoaded = entry.type === 'directory' && isLoadedDirectory(input.directoryEntriesByPath.get(entry.path));
         const dirErrorMessage = entry.type === 'directory' ? input.directoryErrors.get(entry.path) : undefined;
         const isLoadingChildren = entry.type === 'directory'
             && (input.loadingDirectories.has(entry.path) || (isExpanded && !hasChildrenLoaded && !dirErrorMessage));
@@ -38,6 +56,7 @@ export function flattenLazyDirectoryTree(input: {
 
         if (entry.type === 'directory' && isExpanded) {
             if (dirErrorMessage) {
+                if (input.rootFailed) continue;
                 out.push({
                     path: entry.path,
                     name: '',
@@ -60,23 +79,10 @@ export function flattenLazyDirectoryTree(input: {
                     expandedDirectories: input.expandedDirectories,
                     loadingDirectories: input.loadingDirectories,
                     directoryErrors: input.directoryErrors,
+                    rootFailed: input.rootFailed,
                     visited: input.visited,
                 })
             );
-
-            if (input.directoryTruncationByPath.get(entry.path) === true) {
-                out.push({
-                    path: `${entry.path}#truncated`,
-                    name: '',
-                    type: 'info',
-                    depth: input.depth + 1,
-                    isExpanded: false,
-                    isLoadingChildren: false,
-                    parentDirectoryPath: entry.path,
-                    infoKind: 'truncated',
-                    entryCount: input.directoryEntriesByPath.get(entry.path)?.length ?? 0,
-                });
-            }
         }
     }
 

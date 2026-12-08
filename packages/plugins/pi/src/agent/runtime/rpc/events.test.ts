@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 
 import { createPiRuntimeEventProjector } from './events.js';
 
@@ -9,6 +10,25 @@ const context = {
 } as const;
 
 type ProjectedEvents = ReturnType<ReturnType<typeof createPiRuntimeEventProjector>['project']>;
+
+describe('host idle compaction correlation', () => {
+  it('retains the idle origin while matching the native manual lifecycle exactly once', () => {
+    const projector = createPiRuntimeEventProjector();
+    const idleContext = { ...context, turnId: null };
+    projector.expectHostCompaction({ compactionId: 'idle-compact', trigger: 'idle' });
+    const started = projector.project({ type: 'compaction_start', reason: 'manual' }, idleContext);
+    expect(started).toMatchObject([{ kind: 'context-compaction', phase: 'started', trigger: 'idle', compactionId: 'idle-compact' }]);
+    expect(started[0]).not.toHaveProperty('turnId');
+    for (const reason of ['auto', 'threshold', 'overflow']) {
+      expect(projector.project({ type: 'compaction_end', reason, aborted: true }, idleContext)).toEqual([]);
+    }
+    const terminal = { type: 'compaction_end', reason: 'manual', aborted: true };
+    expect(projector.project(terminal, idleContext)).toMatchObject([
+      { kind: 'context-compaction', phase: 'cancelled', trigger: 'idle', compactionId: 'idle-compact' },
+    ]);
+    expect(projector.project(terminal, idleContext)).toEqual([]);
+  });
+});
 
 function channelTexts(events: ProjectedEvents, channel: 'assistant' | 'reasoning'): string[] {
   return events
@@ -23,6 +43,18 @@ function reasoningTexts(events: ProjectedEvents): string[] {
 function assistantTexts(events: ProjectedEvents): string[] {
   return channelTexts(events, 'assistant');
 }
+
+it('keeps recorded Pi 0.82.1 native tool scaffolding out of assistant text', () => {
+  // Recorded native Pi RPC frames with an isolated synthetic model and MCP;
+  // provenance and sanitization are carried in the fixture's producer metadata.
+  const fixture = JSON.parse(readFileSync(new URL('../../transcripts/__fixtures__/pi-rpc-mcp-0.82.1.json', import.meta.url), 'utf8')) as { frames: unknown[] };
+  const projector = createPiRuntimeEventProjector();
+  const events = fixture.frames.flatMap(frame => projector.project(frame, context));
+  expect(assistantTexts(events)).toEqual(['Finished']);
+  expect(events.filter(event => event.kind === 'transcript-message-committed').map(event => event.text)).toEqual(['Finished']);
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolName: 'mcp__a__echo' }));
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-result' }));
+});
 
 describe('createPiRuntimeEventProjector assistant snapshots', () => {
   it('commits an empty final snapshot to remove a streamed draft', () => {
@@ -119,7 +151,7 @@ describe('createPiRuntimeEventProjector assistant snapshots', () => {
   it('does not treat a shared prefix from an earlier assistant segment as streamed current text', () => {
     const projector = createPiRuntimeEventProjector();
 
-    projector.project({
+    const earlier = projector.project({
       type: 'message_update',
       assistantMessageEvent: { type: 'text_delta', delta: 'Shared prefix' },
     }, context);
@@ -129,6 +161,16 @@ describe('createPiRuntimeEventProjector assistant snapshots', () => {
       toolName: 'Read',
       args: {},
     }, context);
+
+    const current = projector.project({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: 'Shared prefix continued' },
+    }, context);
+    expect(assistantTexts(current)).toEqual(['Shared prefix continued']);
+    expect(current).toMatchObject([{ messageId: expect.any(String) }]);
+    const currentDelta = current.find((event) => event.kind === 'message-delta');
+    const earlierDelta = earlier.find((event) => event.kind === 'message-delta');
+    expect(currentDelta?.messageId).not.toBe(earlierDelta?.messageId);
 
     expect(projector.project({
       type: 'message_end',

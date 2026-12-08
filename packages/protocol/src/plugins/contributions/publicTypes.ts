@@ -1,5 +1,13 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+export { PluginSecretSourceContributionV1Schema, PluginSecretSourceFailureV1Schema,
+  PluginSecretSourceOperationFailureV1Schema, PluginSecretSourceFieldV1Schema, PluginSecretSourceListRequestV1Schema,
+  PluginSecretSourceListResultV1Schema, PluginSecretSourceStoreRequestV1Schema, PluginSecretSourceStoreResultV1Schema,
+  PluginSecretSourceVerifyRequestV1Schema, PluginSecretSourceVerifyResultV1Schema,
+  type PluginSecretSourceContributionV1, type PluginSecretSourceFailureV1, type PluginSecretSourceOperationFailureV1,
+  type PluginSecretSourceFieldV1, type PluginSecretSourceListRequestV1, type PluginSecretSourceListResultV1,
+  type PluginSecretSourceStoreRequestV1, type PluginSecretSourceStoreResultV1,
+  type PluginSecretSourceVerifyRequestV1, type PluginSecretSourceVerifyResultV1 } from './secretSources.js';
+import { z } from '../../zodRuntimePolicy.js';
 import type { PluginPolicyExpressionV2 } from './policyEvaluation.js';
 export {
   evaluatePluginPolicyExpressionV2,
@@ -94,7 +102,7 @@ export const PluginPolicyExpressionV2Schema: z.ZodMiniType<PluginPolicyExpressio
   z.strictObject({ fact: z.enum(['plugin.enabled', 'session.exists', 'project.exists', 'browser.exists']), operator: z.literal('equals'), value: z.boolean() }),
   z.strictObject({ fact: z.literal('host.platform'), operator: z.enum(['equals', 'notEquals']), value: z.enum(['web', 'ios', 'android', 'desktop']) }),
   z.strictObject({ fact: z.literal('host.feature'), operator: z.literal('enabled'), value: z.string().check(z.trim(), z.minLength(1)) }),
-  z.strictObject({ fact: z.enum(['session.agentId', 'session.state', 'project.id', 'machine.id', 'browser.origin']), operator: z.enum(['equals', 'notEquals']), value: z.string() }),
+  z.strictObject({ fact: z.enum(['session.agentId', 'session.state', 'project.id', 'project.repository.kind', 'machine.id', 'browser.origin']), operator: z.enum(['equals', 'notEquals']), value: z.string() }),
   z.strictObject({ fact: z.literal('session.capability'), operator: z.literal('contains'), value: z.string().check(z.trim(), z.minLength(1)) }),
   z.strictObject({ all: z.array(PluginPolicyExpressionV2Schema) }),
   z.strictObject({ any: z.array(PluginPolicyExpressionV2Schema) }),
@@ -107,3 +115,5 @@ export const PluginAvailabilityDescriptorV2Schema = lazyZodSchema(() => z.union(
   z.strictObject({ when: z.optional(PluginPolicyExpressionV2Schema), disabledWhen: PluginPolicyExpressionV2Schema, disabledReason: PluginLocalizedStringV2Schema }),
 ]));
 export type PluginAvailabilityDescriptorV2 = z.infer<typeof PluginAvailabilityDescriptorV2Schema>;
+
+export type { PluginThemeContributionV1 } from './themes.js';

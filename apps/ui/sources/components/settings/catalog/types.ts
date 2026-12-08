@@ -1,6 +1,6 @@
 import type * as React from 'react';
 import type { UnistylesThemes } from 'react-native-unistyles';
-import type { FeatureId } from '@happier-dev/protocol';
+import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 
 import type { TranslationKey, TranslationKeyNoParams } from '@/text';
 
@@ -23,6 +23,9 @@ export const SETTINGS_PAGE_IDS = {
     apiTokens: 'apiTokens',
     secrets: 'secrets',
     usage: 'usage',
+    storage: 'storage',
+    planFunding: 'planFunding',
+    deployments: 'deployments',
     machines: 'machines',
     machinePoolsNew: 'machinePoolsNew',
     machinesAdd: 'machinesAdd',
@@ -37,12 +40,13 @@ export const SETTINGS_PAGE_IDS = {
 
     agents: 'agents',
     providers: 'providers',
+    backgroundTasks: 'backgroundTasks',
     subAgent: 'subAgent',
     profiles: 'profiles',
     roles: 'roles',
-    delegation: 'delegation',
     connectedServices: 'connectedServices',
     connectedServicesAgentSignIn: 'connectedServicesAgentSignIn',
+    connectedServicesPools: 'connectedServicesPools',
     skills: 'skills',
     mcp: 'mcp',
     plugins: 'plugins',
@@ -56,6 +60,7 @@ export const SETTINGS_PAGE_IDS = {
     voiceDictation: 'voiceDictation',
     voicePrivacy: 'voicePrivacy',
     voiceAdvanced: 'voiceAdvanced',
+    voiceHistory: 'voiceHistory',
     memory: 'memory',
     search: 'search',
 

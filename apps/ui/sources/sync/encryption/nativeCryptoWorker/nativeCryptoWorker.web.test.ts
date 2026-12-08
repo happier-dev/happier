@@ -3,8 +3,10 @@ import { encodeBase64 } from '@/encryption/base64';
 import { decodeHex } from '@/encryption/hex';
 import { CRYPTO_GOLDEN_VECTORS } from '@happier-dev/protocol/crypto/cryptoGoldenVectors';
 import * as dataKeyEnvelope from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { Encryption } from '../encryption';
+import { DataKeyOpeningCancelledError } from '../dataKeyOpenings';
 import { createNativeCryptoWorker } from './nativeCryptoWorker.web';
 import { runNativeCryptoWorkerQueuedBatch } from './nativeCryptoWorkerQueue';
 import { NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON } from './types';
@@ -43,7 +45,7 @@ describe('web crypto worker through Encryption', () => {
     it('opens even one envelope through the default adapter and transfers owned buffers both ways', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const key = new Uint8Array(32).fill(11);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key));
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
         await expect(encryption.decryptEncryptionKey(envelope)).resolves.toEqual(key);
         expect(TestWorker.instances).toHaveLength(1);
         const transport = TestWorker.instances[0]!;
@@ -55,7 +57,7 @@ describe('web crypto worker through Encryption', () => {
         expect(transport.terminated).toBe(false);
         // Transferring a request must not detach the Account's own key.
         const nextKey = new Uint8Array(32).fill(12);
-        const nextEnvelope = encodeBase64(await encryption.encryptEncryptionKey(nextKey));
+        const nextEnvelope = encodeBase64(await encryption.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'session' }));
         await expect(encryption.decryptEncryptionKey(nextEnvelope)).resolves.toEqual(nextKey);
         expect(TestWorker.instances).toHaveLength(1);
     });
@@ -64,10 +66,10 @@ describe('web crypto worker through Encryption', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(5));
         const other = await Encryption.create(new Uint8Array(32).fill(6));
         const key = new Uint8Array(32).fill(13);
-        const good = await encryption.encryptEncryptionKey(key);
+        const good = await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' });
         const tampered = good.slice();
         tampered[tampered.length - 1]! ^= 1;
-        const wrongRecipient = await other.encryptEncryptionKey(key);
+        const wrongRecipient = await other.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' });
         await expect(encryption.decryptEncryptionKeys([
             encodeBase64(tampered), encodeBase64(good), 'invalid', encodeBase64(wrongRecipient),
         ])).resolves.toEqual([null, key, null, null]);
@@ -75,10 +77,31 @@ describe('web crypto worker through Encryption', () => {
         expect(TestWorker.instances[0]!.terminated).toBe(false);
     });
 
+    it('transfers one X-Wing seed for a batch of OTHER Session envelopes', async () => {
+        const seed = new Uint8Array(32).fill(133);
+        const recipient = await createXWingDraft11Recipient(seed);
+        const kem = await loadXWingDraft11();
+        const keys = [new Uint8Array(32).fill(17), new Uint8Array(32).fill(18)];
+        const items = keys.map((dataKey, index) => ({
+            envelopeBase64: encodeBase64(dataKeyEnvelope.sealEncryptedDataKeyEnvelopeV1({
+                suite: 'other', purpose: 'session', dataKey, recipientPublicKey: recipient.publicKey, kem,
+                randomBytes: (length) => new Uint8Array(length).fill(70 + index),
+            })),
+        }));
+
+        const worker = createNativeCryptoWorker();
+        await expect(worker.decryptDataKeyEnvelopeV1({
+            scope, items, material: {}, other: { recipientSeedBase64: encodeBase64(seed), purpose: 'session' },
+        })).resolves.toMatchObject({ status: 'ok', items: keys.map(key => encodeBase64(key)) });
+
+        expect(TestWorker.instances).toHaveLength(1);
+        expect(TestWorker.instances[0]!.requestBuffers).toHaveLength(items.length + 1);
+    });
+
     it('accepts a valid first Worker response delayed beyond the native bridge deadline', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(19));
         const key = new Uint8Array(32).fill(20);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key));
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
         encryption.configureNativeCryptoWorker({ routing: { mode: 'auto', timeoutMs: 5000 } });
         TestWorker.responseDelayMs = 6000;
         vi.useFakeTimers();
@@ -91,7 +114,7 @@ describe('web crypto worker through Encryption', () => {
     it('falls back when a cold Worker script never reaches its startup handshake', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(49));
         const key = new Uint8Array(32).fill(50);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key));
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
         encryption.configureNativeCryptoWorker({ routing: { mode: 'auto', minPayloadBytes: 0, timeoutMs: 100 } });
         TestWorker.holdStartup = true;
         TestWorker.hold = true;
@@ -122,22 +145,21 @@ describe('web crypto worker through Encryption', () => {
         });
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
         const key = new Uint8Array(32).fill(14);
-        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(key)))).resolves.toEqual(key);
+        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })))).resolves.toEqual(key);
         expect(TestWorker.instances).toHaveLength(0);
     });
 
     it('preserves the canonical direct-key and seed vectors and rejects non-32-byte data keys', async () => {
         const vectors = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1;
         const selected = [vectors.directSecretKey, vectors.compatibilitySeed, vectors.undersizedDataKeyEnvelope, vectors.oversizedDataKeyEnvelope];
-        const result = await createNativeCryptoWorker().decryptDataKeyEnvelopeV1({
+        const worker = createNativeCryptoWorker();
+        const results = await Promise.all(selected.map(vector => worker.decryptDataKeyEnvelopeV1({
             scope,
-            items: selected.map(vector => ({
-                envelopeBase64: encodeBase64(decodeHex(vector.envelope.hex)),
-                recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)),
-            })),
-        });
-        expect(result.status).toBe('ok');
-        expect(result.items).toEqual([
+            items: [{ envelopeBase64: encodeBase64(decodeHex(vector.envelope.hex)) }],
+            material: { recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)) },
+        })));
+        expect(results.map(result => result.status)).toEqual(selected.map(() => 'ok'));
+        expect(results.flatMap(result => result.items)).toEqual([
             encodeBase64(decodeHex(vectors.directSecretKey.dataKey.hex)),
             encodeBase64(decodeHex(vectors.compatibilitySeed.dataKey.hex)), null, null,
         ]);
@@ -148,12 +170,12 @@ describe('web crypto worker through Encryption', () => {
         TestWorker.failure = new Error('worker transport failed');
         const encryption = await Encryption.create(new Uint8Array(32).fill(8));
         const key = new Uint8Array(32).fill(15);
-        const encrypted = encodeBase64(await encryption.encryptEncryptionKey(key));
+        const encrypted = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
         await expect(encryption.decryptEncryptionKey(encrypted)).resolves.toEqual(key);
         expect(TestWorker.instances[0]!.terminated).toBe(true);
         TestWorker.failure = null;
         const nextKey = new Uint8Array(32).fill(21);
-        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(nextKey))))
+        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'session' }))))
             .resolves.toEqual(nextKey);
         expect(TestWorker.instances).toHaveLength(2);
         expect(TestWorker.instances[1]!.terminated).toBe(false);
@@ -164,11 +186,11 @@ describe('web crypto worker through Encryption', () => {
         TestWorker.constructorFailure = new Error('Worker blocked by policy');
         const encryption = await Encryption.create(new Uint8Array(32).fill(22));
         const key = new Uint8Array(32).fill(23);
-        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(key))))
+        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }))))
             .resolves.toEqual(key);
         TestWorker.constructorFailure = null;
         const nextKey = new Uint8Array(32).fill(24);
-        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(nextKey))))
+        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'session' }))))
             .resolves.toEqual(nextKey);
         expect(TestWorker.instances).toHaveLength(1);
     });
@@ -176,13 +198,13 @@ describe('web crypto worker through Encryption', () => {
     it.each(['post', 'message', 'response', 'runtime'] as const)('falls back and recovers after a %s boundary failure', async (fault) => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(34));
         const key = new Uint8Array(32).fill(35);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key));
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
         TestWorker.transportFault = fault;
         await expect(encryption.decryptEncryptionKeys([envelope, 'invalid'])).resolves.toEqual([key, null]);
         expect(TestWorker.instances[0]!.terminated).toBe(true);
         TestWorker.transportFault = null;
         const nextKey = new Uint8Array(32).fill(36);
-        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(nextKey))))
+        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'session' }))))
             .resolves.toEqual(nextKey);
         expect(TestWorker.instances).toHaveLength(2);
         expect(TestWorker.instances[1]!.terminated).toBe(false);
@@ -192,8 +214,8 @@ describe('web crypto worker through Encryption', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(25));
         const firstKey = new Uint8Array(32).fill(26);
         const secondKey = new Uint8Array(32).fill(27);
-        const firstEnvelope = encodeBase64(await encryption.encryptEncryptionKey(firstKey));
-        const secondEnvelope = encodeBase64(await encryption.encryptEncryptionKey(secondKey));
+        const firstEnvelope = encodeBase64(await encryption.encryptEncryptionKey(firstKey, { suite: 'legacy', purpose: 'session' }));
+        const secondEnvelope = encodeBase64(await encryption.encryptEncryptionKey(secondKey, { suite: 'legacy', purpose: 'session' }));
         await expect(Promise.all([
             encryption.decryptEncryptionKey(firstEnvelope, { accountId: 'first' }),
             encryption.decryptEncryptionKey(secondEnvelope, { accountId: 'second' }),
@@ -207,8 +229,8 @@ describe('web crypto worker through Encryption', () => {
         const second = await Encryption.create(new Uint8Array(32).fill(43));
         const firstKey = new Uint8Array(32).fill(44);
         const secondKey = new Uint8Array(32).fill(45);
-        const firstEnvelope = encodeBase64(await first.encryptEncryptionKey(firstKey));
-        const secondEnvelope = encodeBase64(await second.encryptEncryptionKey(secondKey));
+        const firstEnvelope = encodeBase64(await first.encryptEncryptionKey(firstKey, { suite: 'legacy', purpose: 'session' }));
+        const secondEnvelope = encodeBase64(await second.encryptEncryptionKey(secondKey, { suite: 'legacy', purpose: 'session' }));
         await expect(Promise.all([
             first.decryptEncryptionKey(firstEnvelope),
             second.decryptEncryptionKey(secondEnvelope),
@@ -222,11 +244,11 @@ describe('web crypto worker through Encryption', () => {
     it.each(['same', 'different'] as const)('opens an interactive %s envelope through Encryption before held bulk inventory', async (envelopeSelection) => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(51));
         const bulkKeys = Array.from({ length: 500 }, (_, index) => new Uint8Array(32).fill(index % 256));
-        const bulkEnvelopes = await Promise.all(bulkKeys.map(async key => encodeBase64(await encryption.encryptEncryptionKey(key))));
+        const bulkEnvelopes = await Promise.all(bulkKeys.map(async key => encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }))));
         const exactKey = envelopeSelection === 'same' ? bulkKeys[0]! : new Uint8Array(32).fill(52);
         const exactEnvelope = envelopeSelection === 'same'
             ? bulkEnvelopes[0]!
-            : encodeBase64(await encryption.encryptEncryptionKey(exactKey));
+            : encodeBase64(await encryption.encryptEncryptionKey(exactKey, { suite: 'legacy', purpose: 'session' }));
         const open = vi.spyOn(dataKeyEnvelope, 'openEncryptedDataKeyEnvelopeV1');
         const exactBytes = Buffer.from(exactEnvelope, 'base64');
         const exactOpenCount = () => open.mock.calls.filter(([request]) => request.envelope.length === exactBytes.length
@@ -272,8 +294,8 @@ describe('web crypto worker through Encryption', () => {
         const vector = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.directSecretKey;
         const item = {
             envelopeBase64: encodeBase64(decodeHex(vector.envelope.hex)),
-            recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)),
         };
+        const material = { recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)) };
         const owner = {};
         const worker = createNativeCryptoWorker();
         const controller = new AbortController();
@@ -283,7 +305,7 @@ describe('web crypto worker through Encryption', () => {
                 workClass, items, signal: controller.signal,
                 dispatch: async (batch, context) => {
                     const result = await worker.decryptDataKeyEnvelopeV1({
-                        scope, workClass, items: batch, signal: context.signal,
+                        scope, workClass, items: batch, material, signal: context.signal,
                     });
                     if (result.status !== 'ok') throw new Error('Worker request cancelled');
                     return result.items;
@@ -298,7 +320,7 @@ describe('web crypto worker through Encryption', () => {
             await vi.advanceTimersByTimeAsync(0);
             expect(TestWorker.instances).toHaveLength(1);
             const bulkWorker = TestWorker.instances[0]!;
-            expect(bulkWorker.requestBuffers).toHaveLength(128);
+            expect(bulkWorker.requestBuffers).toHaveLength(65);
             TestWorker.hold = false;
             const interactive = run('interactive', [item]).then(items => ({ items }), error => ({ error }));
             await vi.advanceTimersByTimeAsync(0);
@@ -322,16 +344,16 @@ describe('web crypto worker through Encryption', () => {
         const vector = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.directSecretKey;
         const items = [{
             envelopeBase64: encodeBase64(decodeHex(vector.envelope.hex)),
-            recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)),
         }];
+        const material = { recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)) };
         const expected = { status: 'ok', source: 'native', items: [encodeBase64(decodeHex(vector.dataKey.hex))] };
         const bulkController = new AbortController();
         const interactiveController = new AbortController();
         TestWorker.hold = true;
         vi.useFakeTimers();
-        const bulk = createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, items, signal: bulkController.signal });
+        const bulk = createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, items, material, signal: bulkController.signal });
         const interactive = createNativeCryptoWorker().decryptDataKeyEnvelopeV1({
-            scope, items, workClass: 'interactive', signal: interactiveController.signal,
+            scope, items, material, workClass: 'interactive', signal: interactiveController.signal,
         }).then(result => ({ result }), error => ({ error }));
         try {
             await vi.advanceTimersByTimeAsync(0);
@@ -348,12 +370,12 @@ describe('web crypto worker through Encryption', () => {
             expect(bulkWorker!.terminated).toBe(false);
             TestWorker.hold = false;
             await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({
-                scope: { ...scope, accountId: 'other-account' }, items, workClass: 'interactive',
+                scope: { ...scope, accountId: 'other-account' }, items, material, workClass: 'interactive',
             })).resolves.toEqual(expected);
             expect(TestWorker.instances).toHaveLength(3);
             await bulkWorker!.pendingReplies.shift()!();
             await expect(bulk).resolves.toEqual(expected);
-            await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, items, workClass: 'interactive' }))
+            await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, items, material, workClass: 'interactive' }))
                 .resolves.toEqual(expected);
             expect(TestWorker.instances).toHaveLength(3);
         } finally {
@@ -368,8 +390,8 @@ describe('web crypto worker through Encryption', () => {
         const vector = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.directSecretKey;
         const items = [{
             envelopeBase64: encodeBase64(decodeHex(vector.envelope.hex)),
-            recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)),
         }];
+        const material = { recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)) };
         const expected = { result: { status: 'ok', source: 'native', items: [encodeBase64(decodeHex(vector.dataKey.hex))] } };
         const controller = new AbortController();
         const worker = createNativeCryptoWorker();
@@ -380,7 +402,7 @@ describe('web crypto worker through Encryption', () => {
         syncPerformanceTelemetry.reset();
         TestWorker.hold = true;
         const run = (workClass: 'bulk' | 'interactive') => worker.decryptDataKeyEnvelopeV1({
-            scope, items, workClass, signal: controller.signal,
+            scope, items, material, workClass, signal: controller.signal,
         }).then(result => ({ result }), error => ({ error }));
         const first = run('bulk');
         const pending = [first];
@@ -408,6 +430,9 @@ describe('web crypto worker through Encryption', () => {
             expect(events.find(event => event.name === 'sync.crypto.worker.web.serviceMs')).toMatchObject({
                 count: 3, totalMs: 90, fields: { items: 3, interactive: 1 },
             });
+            expect(events.find(event => event.name === 'sync.crypto.worker.web.processMs')).toMatchObject({
+                count: 3, totalMs: 0, fields: { items: 3, interactive: 1 },
+            });
             expect(events.find(event => event.name === 'sync.crypto.worker.web.transportDepth')).toMatchObject({
                 fieldStats: { queued: { max: 1, last: 0 }, inFlight: { max: 1, last: 0 } },
             });
@@ -422,7 +447,7 @@ describe('web crypto worker through Encryption', () => {
     it.each(['error', 'messageerror'] as const)('replaces a Worker that reports %s while idle and ignores retired Worker events', async (eventKind) => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(37));
         const firstKey = new Uint8Array(32).fill(38);
-        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(firstKey))))
+        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(firstKey, { suite: 'legacy', purpose: 'session' }))))
             .resolves.toEqual(firstKey);
         const idleWorker = TestWorker.instances[0]!;
         const event = { error: new Error('Idle Worker failed'), preventDefault() {} } as ErrorEvent;
@@ -432,7 +457,7 @@ describe('web crypto worker through Encryption', () => {
         else oldMessageError?.();
         expect(idleWorker.terminated).toBe(true);
         const nextKey = new Uint8Array(32).fill(39);
-        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(nextKey))))
+        await expect(encryption.decryptEncryptionKey(encodeBase64(await encryption.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'session' }))))
             .resolves.toEqual(nextKey);
         expect(TestWorker.instances).toHaveLength(2);
         oldError?.(event);
@@ -443,7 +468,7 @@ describe('web crypto worker through Encryption', () => {
     it.each([false, true])('drops a retired generation even when Worker failure triggers fallback: %s', async (failWorker) => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(40));
         const key = new Uint8Array(32).fill(41);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key));
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
         TestWorker.hold = true;
         vi.useFakeTimers();
         const pending = encryption.decryptEncryptionKey(envelope);
@@ -451,7 +476,7 @@ describe('web crypto worker through Encryption', () => {
         encryption.configureNativeCryptoWorker({ scope: { accountId: 'local', serverId: null, generation: 1 } });
         if (failWorker) TestWorker.failure = new Error('Retired scope Worker failed');
         await TestWorker.instances[0]!.pendingReplies.shift()!();
-        await expect(pending).resolves.toBeNull();
+        await expect(pending).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
         TestWorker.failure = null;
         TestWorker.hold = false;
         await expect(encryption.decryptEncryptionKey(envelope)).resolves.toEqual(key);
@@ -462,7 +487,8 @@ describe('web crypto worker through Encryption', () => {
         const controller = new AbortController();
         const pending = createNativeCryptoWorker().decryptDataKeyEnvelopeV1({
             scope, signal: controller.signal,
-            items: [{ envelopeBase64: 'AA==', recipientSecretKeyOrSeedBase64: 'AA==' }],
+            items: [{ envelopeBase64: 'AA==' }],
+            material: { recipientSecretKeyOrSeedBase64: 'AA==' },
         });
         await Promise.resolve();
         controller.abort();
@@ -474,8 +500,8 @@ describe('web crypto worker through Encryption', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(28));
         const firstKey = new Uint8Array(32).fill(29);
         const cancelledKey = new Uint8Array(32).fill(30);
-        const firstEnvelope = encodeBase64(await encryption.encryptEncryptionKey(firstKey));
-        const cancelledEnvelope = encodeBase64(await encryption.encryptEncryptionKey(cancelledKey));
+        const firstEnvelope = encodeBase64(await encryption.encryptEncryptionKey(firstKey, { suite: 'legacy', purpose: 'session' }));
+        const cancelledEnvelope = encodeBase64(await encryption.encryptEncryptionKey(cancelledKey, { suite: 'legacy', purpose: 'session' }));
         TestWorker.hold = true;
         vi.useFakeTimers();
         const first = encryption.decryptEncryptionKey(firstEnvelope, { accountId: 'first' });
@@ -484,19 +510,19 @@ describe('web crypto worker through Encryption', () => {
         const cancelled = encryption.decryptEncryptionKey(cancelledEnvelope, { accountId: 'second', signal: controller.signal });
         await vi.advanceTimersByTimeAsync(0);
         controller.abort();
-        await expect(cancelled).resolves.toBeNull();
+        await expect(cancelled).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
         expect(TestWorker.instances).toHaveLength(1);
         expect(TestWorker.instances[0]!.terminated).toBe(false);
         await TestWorker.instances[0]!.pendingReplies.shift()!();
         await expect(first).resolves.toEqual(firstKey);
     });
 
-    it('replaces an actively cancelled Worker while preserving another scope and ignoring the old response', async () => {
+    it('replaces a scope-retired Worker while preserving another scope and ignoring the old response', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(31));
         const cancelledKey = new Uint8Array(32).fill(32);
         const nextKey = new Uint8Array(32).fill(33);
-        const cancelledEnvelope = encodeBase64(await encryption.encryptEncryptionKey(cancelledKey));
-        const nextEnvelope = encodeBase64(await encryption.encryptEncryptionKey(nextKey));
+        const cancelledEnvelope = encodeBase64(await encryption.encryptEncryptionKey(cancelledKey, { suite: 'legacy', purpose: 'session' }));
+        const nextEnvelope = encodeBase64(await encryption.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'session' }));
         const controller = new AbortController();
         TestWorker.hold = true;
         vi.useFakeTimers();
@@ -507,7 +533,10 @@ describe('web crypto worker through Encryption', () => {
         const next = encryption.decryptEncryptionKey(nextEnvelope, { accountId: 'second' });
         await vi.advanceTimersByTimeAsync(0);
         controller.abort();
-        await expect(cancelled).resolves.toBeNull();
+        await expect(cancelled).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(oldWorker.terminated).toBe(false);
+        encryption.configureNativeCryptoWorker({ scope: { accountId: 'first', serverId: null, generation: 1 } });
         await vi.advanceTimersByTimeAsync(0);
         expect(oldWorker.terminated).toBe(true);
         oldResponse({ data: { status: 'ok', items: [cancelledKey] } } as MessageEvent);
@@ -518,23 +547,26 @@ describe('web crypto worker through Encryption', () => {
         expect(TestWorker.instances).toHaveLength(2);
     });
 
-    it('keeps web work pending beyond the native deadline and terminates it on caller cancellation', async () => {
+    it('keeps web work pending beyond the native deadline and caller detach until scope retirement', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(9));
-        const encrypted = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(16)));
+        const encrypted = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(16), { suite: 'legacy', purpose: 'session' }));
         encryption.configureNativeCryptoWorker({ routing: { mode: 'auto', timeoutMs: 100 } });
         TestWorker.hold = true;
         vi.useFakeTimers();
         const controller = new AbortController();
         const pending = encryption.decryptEncryptionKey(encrypted, { signal: controller.signal });
         let settled = false;
-        void pending.then(() => { settled = true; });
+        const markSettled = () => { settled = true; };
+        void pending.then(markSettled, markSettled);
         await vi.advanceTimersByTimeAsync(0);
         expect(TestWorker.instances).toHaveLength(1);
         await vi.advanceTimersByTimeAsync(5000);
         expect(settled).toBe(false);
         expect(TestWorker.instances[0]!.terminated).toBe(false);
         controller.abort();
-        await expect(pending).resolves.toBeNull();
+        await expect(pending).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+        expect(TestWorker.instances[0]!.terminated).toBe(false);
+        encryption.retireAccountMaterial();
         expect(TestWorker.instances[0]!.terminated).toBe(true);
     });
 
@@ -547,7 +579,7 @@ describe('web crypto worker through Encryption', () => {
         const artifacts = await Promise.all(Array.from({ length: 500 }, async (_, index) => ({
             id: `artifact-${index}`, ownerAccountId: 'test-account', access: 'owner' as const,
             encryptionMode: 'e2ee' as const, header, headerVersion: 1,
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey)),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
             seq: index, createdAt: 0, updatedAt: 0,
         })));
         encryption.configureNativeCryptoWorker({ routing: { mode: 'auto', maxBatchSize: 64, timeoutMs: 5000 } });
@@ -566,9 +598,9 @@ describe('web crypto worker through Encryption', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(46));
         const key = new Uint8Array(32).fill(47);
         const envelopes = await Promise.all(Array.from({ length: 500 }, async () =>
-            encodeBase64(await encryption.encryptEncryptionKey(key))));
+            encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }))));
         const otherKey = new Uint8Array(32).fill(48);
-        const otherEnvelope = encodeBase64(await encryption.encryptEncryptionKey(otherKey));
+        const otherEnvelope = encodeBase64(await encryption.encryptEncryptionKey(otherKey, { suite: 'legacy', purpose: 'session' }));
         TestWorker.hold = true;
         TestWorker.failNextDispatch = true;
         vi.useFakeTimers();

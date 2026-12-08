@@ -1,6 +1,7 @@
 import type {
   ExecutionRunHostRuntime,
   ExecutionRunHostRuntimeMessageHandler,
+  ExecutionRunHostRuntimeEvent,
   ExecutionRunPermissionCapability,
 } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { wrapExecutionRunHostRuntime } from './wrap';
@@ -45,17 +46,21 @@ function readRuntimePermissionCapability(
 
 export function createLazyExecutionRunHostRuntime(params: Readonly<{
   resolveRuntime: (signal: AbortSignal) => Promise<ExecutionRunHostRuntime>;
+  ownsDetachedAgentProcesses?: boolean;
   onProvisionRuntime?: (runtimeId: string) => Promise<void>;
   /** Exact materialization recovery; only a proven, unaccepted initial input reaches it. */
   recoverRejectedStart?: (error: ExecutionRunRejectedStartError) => Promise<boolean>;
 }>): ExecutionRunHostRuntime {
   const handlers = new Set<ExecutionRunHostRuntimeMessageHandler>();
   const unsubscribeByHandler = new Map<ExecutionRunHostRuntimeMessageHandler, () => void>();
+  const runtimeEventHandlers = new Set<(event: ExecutionRunHostRuntimeEvent) => void>();
+  const unsubscribeRuntimeEvents = new Map<(event: ExecutionRunHostRuntimeEvent) => void, () => void>();
   let resolvedRuntimePromise: Promise<ExecutionRunHostRuntime> | null = null;
   let resolvedRuntime: ExecutionRunHostRuntime | null = null;
   let runtimeProvisionPromise: Promise<string> | null = null;
   let disposePromise: Promise<void> | null = null;
   let disposed = false;
+  let ownedProcessStopRequested = false;
   let activeRuntimeId: string | null = null;
   let permissionCapability: ExecutionRunPermissionCapability | null = null;
   const lifetime = new AbortController();
@@ -65,6 +70,12 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
   let startupRecoveryActive = false;
 
   const attachQueuedHandlers = (runtime: ExecutionRunHostRuntime): void => {
+    for (const handler of runtimeEventHandlers) {
+      if (!unsubscribeRuntimeEvents.has(handler)) {
+        const unsubscribe = runtime.subscribeRuntimeEvents?.(handler);
+        if (unsubscribe) unsubscribeRuntimeEvents.set(handler, unsubscribe);
+      }
+    }
     for (const handler of handlers) {
       if (!handlers.has(handler) || unsubscribeByHandler.has(handler)) continue;
       unsubscribeByHandler.set(handler, runtime.subscribeMessages((message) => {
@@ -80,14 +91,14 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
   };
 
   const resolveRuntime = async (): Promise<ExecutionRunHostRuntime> => {
-    if (disposed) throw new Error('Lazy execution-run runtime is disposed');
+    if (disposed || ownedProcessStopRequested) throw new Error('Lazy execution-run runtime is disposed');
     if (resolvedRuntimePromise) {
       return await resolvedRuntimePromise;
     }
 
     resolvedRuntimePromise = (async () => {
       const runtime = await params.resolveRuntime(lifetime.signal);
-      if (disposed) {
+      if (disposed || ownedProcessStopRequested) {
         await runtime.dispose();
         throw new Error('Lazy execution-run runtime is disposed');
       }
@@ -126,6 +137,8 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
       unsubscribeLifetime = null;
       for (const unsubscribe of unsubscribeByHandler.values()) unsubscribe();
       unsubscribeByHandler.clear();
+      for (const unsubscribe of unsubscribeRuntimeEvents.values()) unsubscribe();
+      unsubscribeRuntimeEvents.clear();
       await resolvedRuntime?.dispose();
       lifetime.signal.throwIfAborted();
       resolvedRuntime = null;
@@ -138,7 +151,7 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
     }
   };
 
-  const respondToPermission = async (requestId: string, approved: boolean) => {
+  const respondToPermission = async (...args: Parameters<NonNullable<ExecutionRunHostRuntime['respondToPermission']>>) => {
     if (!activeRuntimeId) {
       if (!runtimeProvisionPromise) {
         return { delivered: false as const, reason: 'no_active_session' as const };
@@ -152,17 +165,39 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
     if (!runtimeResponder) {
       return { delivered: false as const, reason: 'no_active_session' as const };
     }
-    return await runtimeResponder(requestId, approved);
+    return await runtimeResponder(...args);
+  };
+
+  const stopOwnedProcesses = async (): Promise<void> => {
+    // An unresolved backend cannot start an Agent after Stop succeeds. A
+    // resolved backend already owns any process it has admitted.
+    ownedProcessStopRequested = true;
+    await resolvedRuntime?.stopOwnedProcesses?.();
   };
 
   return wrapExecutionRunHostRuntime({
     readPermissionCapability: () => permissionCapability ?? undefined,
+    readPendingPermissionRequests: () => resolvedRuntime?.readPendingPermissionRequests?.bind(resolvedRuntime),
     readInteraction: () => resolvedRuntime?.interaction,
+    readDirectVoiceTurn: () => resolvedRuntime?.streamDirectVoiceTurn,
+    readExecuteAction: () => async (actionId, input, actionRequestId) => {
+      const runtime = await resolveRuntime();
+      return runtime.executeAction
+        ? await runtime.executeAction(actionId, input, actionRequestId)
+        : { ok: false, errorCode: 'execution_run_not_allowed', error: 'This runtime has no Session Action transport.' };
+    },
+    readToolNormalizationSource: () => resolvedRuntime?.toolNormalizationSource,
+    readStopOwnedProcesses: () => params.ownsDetachedAgentProcesses ? stopOwnedProcesses : resolvedRuntime?.stopOwnedProcesses?.bind(resolvedRuntime),
     async readResumeSupport(opts) {
       const runtime = await resolveRuntime();
       return await runtime.readResumeSupport(opts);
     },
+    readPrepareInputBudget: () => async () => {
+      const runtime = await resolveRuntime();
+      return await runtime.prepareInputBudget?.();
+    },
     readProviderSessionId: () => resolvedRuntime?.readProviderSessionId?.bind(resolvedRuntime),
+    readModelContextWindowTokens: () => resolvedRuntime?.readModelContextWindowTokens?.bind(resolvedRuntime),
     readCanContinueAfterCancellation: () => resolvedRuntime?.canContinueAfterCancellation?.bind(resolvedRuntime),
     async provisionRuntime(opts) {
       resumed = Boolean(opts?.resumeRuntimeId);
@@ -227,7 +262,15 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
     },
     getRuntimeLifetimeSignal: () => lifetime.signal,
     readSubscribeProviderInputOutcomes: () => resolvedRuntime?.subscribeProviderInputOutcomes?.bind(resolvedRuntime),
-    readSubscribeRuntimeEvents: () => resolvedRuntime?.subscribeRuntimeEvents?.bind(resolvedRuntime),
+    readSubscribeRuntimeEvents: () => handler => {
+      runtimeEventHandlers.add(handler);
+      if (resolvedRuntime) attachQueuedHandlers(resolvedRuntime);
+      return () => {
+        runtimeEventHandlers.delete(handler);
+        unsubscribeRuntimeEvents.get(handler)?.();
+        unsubscribeRuntimeEvents.delete(handler);
+      };
+    },
     readActiveTurnAdmissionWitness: () => resolvedRuntime?.readActiveTurnAdmissionWitness?.bind(resolvedRuntime),
     async cancel(runtimeId) {
       if (startupRecoveryActive) {
@@ -284,11 +327,14 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
       unsubscribeLifetime = null;
       activeRuntimeId = null;
       handlers.clear();
+      runtimeEventHandlers.clear();
       disposePromise = (async () => {
         for (const unsubscribe of unsubscribeByHandler.values()) {
           unsubscribe();
         }
         unsubscribeByHandler.clear();
+        for (const unsubscribe of unsubscribeRuntimeEvents.values()) unsubscribe();
+        unsubscribeRuntimeEvents.clear();
         if (resolvedRuntime) {
           await resolvedRuntime.dispose();
           return;

@@ -1,0 +1,14 @@
+{
+  "id": "open-workflows",
+  "intent": "Open the Workflows library, select Runs, and wait for the Runs collection.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/workflows?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"workflows-column:view:runs\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"workflows-column:view:runs\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"workflow-runs:collection\"]"] }
+  ]
+}

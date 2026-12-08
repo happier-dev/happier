@@ -1,3 +1,5 @@
+import { lazyActionSpecArray } from '@happier-dev/protocol/actions/lazyActionSpecValue';
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 import { McpServerCatalogEntryV1Schema, McpServerRuleV1Schema, McpServerPluginSettingsMapV1Schema,
   McpPluginItemMetadataV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
@@ -10,8 +12,9 @@ const Server = z.strictObject({
   title: z.optional(z.nullable(z.string())),
   transport: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('stdio') }),
-    z.strictObject({ kind: z.literal('http'), url: McpRemoteUrlV1Schema }),
-    z.strictObject({ kind: z.literal('sse'), url: McpRemoteUrlV1Schema }),
+    // headers: the hosted endpoint's own credential (daemon → runner over the authenticated runner channel).
+    z.strictObject({ kind: z.literal('http'), url: McpRemoteUrlV1Schema, headers: z.optional(z.record(z.string(), z.string())) }),
+    z.strictObject({ kind: z.literal('sse'), url: McpRemoteUrlV1Schema, headers: z.optional(z.record(z.string(), z.string())) }),
   ]),
 });
 
@@ -21,18 +24,21 @@ export const RUNNER_PLUGIN_MCP_OPERATIONS = [
     directory: z.string().check(z.minLength(1)),
     catalog: z.strictObject({ bindings: z.array(McpServerRuleV1Schema), pluginServers: z.optional(McpServerPluginSettingsMapV1Schema) }) }),
   z.strictObject({ kind: z.literal('mcp.plugin.materialize'), preparationId: PreparationId, servers: z.array(Server) }),
+  z.strictObject({ kind: z.literal('mcp.plugin.discover'), preparationId: PreparationId }),
   z.strictObject({ kind: z.literal('mcp.plugin.close'), preparationId: PreparationId }),
 ] as const;
 export const RunnerPluginMcpOperationSchema = z.discriminatedUnion('kind', RUNNER_PLUGIN_MCP_OPERATIONS);
 export type RunnerPluginMcpOperation = z.infer<typeof RunnerPluginMcpOperationSchema>;
 
-export const RUNNER_PLUGIN_MCP_RESULTS = [
+export const RUNNER_PLUGIN_MCP_RESULTS = lazyActionSpecArray(() => [
   z.strictObject({ kind: z.literal('mcp.plugin.prepared'), items: z.array(z.strictObject({
     itemId: McpPluginItemMetadataV1Schema.shape.id, name: z.string(), title: z.optional(z.string()),
     config: McpServerCatalogEntryV1Schema, rules: z.array(McpServerRuleV1Schema),
-  })), detectedServers: z.array(DetectedMcpServerV1Schema) }),
+  })) }),
+  z.strictObject({ kind: z.literal('mcp.plugin.discovered'), detectedServers: z.array(DetectedMcpServerV1Schema),
+    unavailableReason: z.optional(z.literal('requester_native_discovery_unavailable')) }),
   z.strictObject({ kind: z.literal('mcp.plugin.materialized'), servers: z.array(Server) }),
   z.strictObject({ kind: z.literal('mcp.plugin.closed') }),
-] as const;
-export const RunnerPluginMcpResultSchema = z.discriminatedUnion('kind', RUNNER_PLUGIN_MCP_RESULTS);
+] as const);
+export const RunnerPluginMcpResultSchema = lazyZodSchema(() => z.discriminatedUnion('kind', RUNNER_PLUGIN_MCP_RESULTS));
 export type RunnerPluginMcpResult = z.infer<typeof RunnerPluginMcpResultSchema>;

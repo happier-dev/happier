@@ -1,20 +1,26 @@
+import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, renderHook } from '@/dev/testkit';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
 import { createNewSessionPromptStore } from './screenModel/newSessionPromptStore';
-import { AccountProfileSchema, MACHINE_PLAIN_DATA_KEY_MARKER, PluginProjectionV2Schema, SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2, type SessionSpawnNewResultV1 } from '@happier-dev/protocol';
+import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
+import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { HandleCreateSessionOptions, useCreateNewSession } from './useCreateNewSession';
@@ -27,6 +33,7 @@ import type { NewSessionLaunchAttempt } from '../modules/newSessionLaunchAttempt
 import type { NewSessionConnectedServicesSelectionContentProps } from '../components/NewSessionConnectedServicesSelectionContent';
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedAccountCatalogRowMutationV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
@@ -34,7 +41,13 @@ import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { buildNewSessionLaunchIntentSignature, type NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
+// Register the person-dialog boundary before the runtime harness imports its owners.
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
 // Static owner imports can reach Socket.IO before runtime setup; replace only its external transport.
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
@@ -51,7 +64,10 @@ let retainedPurposeDefaults: Record<string, unknown> | null = null;
 let initializedPurposeContent: ConnectedAccountCatalogRowMutationV1['content'] | null = null;
 let purposeRowReadGate: ReturnType<typeof createDeferred<void>> | null = null;
 let purposeRowReadCount = 0;
+let purposeRowForbidden = false;
+let sharedGuestMachine = false;
 let spawnResult: ReturnType<typeof createDeferred<SessionSpawnNewResultV1>>;
+let spawnOperationTerminal: ReturnType<typeof createDeferred<void>> | null = null;
 let authoringHttp: ReturnType<typeof createAuthoringMemoryHttpBoundary>;
 let instructionsArtifacts: ReturnType<typeof createArtifactStoreBoundary>;
 let instructionsCreateUnavailable = false;
@@ -63,11 +79,16 @@ let managedOperationSettled = false;
 let managedOperationWait: Promise<void> | null = null;
 let managedDeleteSettings: ReturnType<typeof ActionsSettingsV1Schema.parse> | null = null;
 const managedDeleteRequests: Array<{ actionId: string; target: unknown; input: unknown }> = [];
-let observeFreshManagedAcquire = false;
+let managedActionHttp: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
 const managedAcquireRequests: unknown[] = [];
+let managedConsentHttp: ((path: string, init?: RequestInit) => Promise<Response | null>) | null = null;
+let managedConsentRpc: ((method: string, params: unknown) => Promise<unknown | null>) | null = null;
 const scopeRules = new Map<string, AutomationDefinitionDetail>();
 
 beforeEach(async () => {
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
+    vi.mocked(Modal.prompt).mockReset().mockResolvedValue(null);
     spawnRequests.length = 0;
     projectionBoundaryRequests.length = 0;
     purposeInitializationRequests.length = 0;
@@ -76,15 +97,20 @@ beforeEach(async () => {
     initializedPurposeContent = null;
     purposeRowReadGate = null;
     purposeRowReadCount = 0;
+    purposeRowForbidden = false;
+    sharedGuestMachine = false;
     managedMachine = null;
     managedOperationSettled = false;
     managedOperationWait = null;
     managedDeleteSettings = null;
     managedDeleteRequests.length = 0;
-    observeFreshManagedAcquire = false;
+    managedActionHttp = null;
     managedAcquireRequests.length = 0;
+    managedConsentHttp = null;
+    managedConsentRpc = null;
     scopeRules.clear();
     spawnResult = createDeferred<SessionSpawnNewResultV1>();
+    spawnOperationTerminal = null;
     authoringHttp = createAuthoringMemoryHttpBoundary();
     instructionsArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
     instructionsCreateUnavailable = false;
@@ -103,17 +129,20 @@ const runtime = installSessionPaneRuntimeTestHarness({
         provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }),
     })).toString('base64url')}.signature` },
     accountCurrentness: () => createPlainAccountEncryptionCurrentnessFixture(retainedPurposeDefaults ? { settingsVersion: 1 } : {}),
+    features: () => createRootLayoutFeaturesResponse(managedConsentHttp || sharedGuestMachine || managedActionHttp ? { features: {
+        encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } },
+    } } : {}),
     request: async (url, init) => {
         const requestUrl = new URL(String(url));
-        if (observeFreshManagedAcquire && requestUrl.pathname === '/v1/machines') {
-            return Response.json([{ ...createPlainMachineRowFixture({ id: 'controller', accountId: 'account-a' }),
-                installationId: 'installation' }]);
-        }
-        if (observeFreshManagedAcquire && requestUrl.pathname === '/v1/actions/machines.managed.acquire') {
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
-            managedAcquireRequests.push(envelope.input);
-            return Response.json({ v: 1, actionId: 'machines.managed.acquire', requestId: envelope.requestId,
-                execution: { ok: false, errorCode: 'policy_denied_field', error: 'policy_denied_field' } });
+        const consentResponse = await managedConsentHttp?.(requestUrl.pathname, init);
+        if (consentResponse) return consentResponse;
+        const actionBoundary = managedActionHttp;
+        if (actionBoundary) {
+            if (requestUrl.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
+                id => id === actionBoundary.machine.id ? actionBoundary.machine
+                    : createPlainMachineRowFixture({ id, accountId: 'account-a' }));
+            const actionResponse = await actionBoundary.handle(requestUrl, init);
+            if (actionResponse) return actionResponse;
         }
         if (retainedPurposeDefaults) {
             if (requestUrl.pathname === '/v1/account/saved-secrets/resources/materials') {
@@ -125,6 +154,20 @@ const runtime = installSessionPaneRuntimeTestHarness({
                 savedSecretImportRequests.push(requestUrl.pathname);
                 return Response.json({ snapshots: [] });
             }
+        }
+        // Delete's real dependency reader crosses these Home HTTP boundaries before presenting its review.
+        if (managedDeleteSettings && managedMachine) {
+            if (requestUrl.pathname === '/v1/deployments/machine-references') return Response.json({
+                homeId: managedMachine.homeId, machineId: managedMachine.enrolledMachineId,
+                coverage: 'complete', references: [], nextCursor: null,
+            });
+            if (requestUrl.pathname === '/v1/machines/pools/list') return Response.json({ pools: [] });
+            if (requestUrl.pathname === PROFILE_ROWS_ROUTE_V1) return Response.json(ProfileRowsListResponseV1Schema.parse({
+                status: 'listed', rows: [], nextCursor: null, complete: true, diagnostics: [],
+                referenceGuardRevision: 'absent', transferControl: { status: 'absent' },
+            }));
+            if (requestUrl.pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 'absent' });
+            if (requestUrl.pathname === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
         }
         if (requestUrl.pathname === '/v3/automations') {
             if ((init?.method ?? 'GET') === 'GET') return Response.json({ automations: [...scopeRules.values()].map(({ executionRecipe: _private, ...row }) => ({
@@ -152,23 +195,14 @@ const runtime = installSessionPaneRuntimeTestHarness({
         if (managedMachine && new URL(String(url)).pathname === managedMachineActionEndpointPathV1('machines.managed.get')) {
             return Response.json(managedMachine);
         }
-        if (managedMachine && ['/v1/actions/machines.managed.references.get', '/v1/actions/machines.managed.delete'].includes(requestUrl.pathname)) {
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
-            const actionId = requestUrl.pathname.slice('/v1/actions/'.length);
-            managedDeleteRequests.push({ actionId, target: envelope.target, input: envelope.input });
-            const census = { homeId: managedMachine.homeId, machineId: managedMachine.enrolledMachineId ?? null,
-                coverage: 'complete', references: [], unavailable: [] };
-            return Response.json({ v: 1, actionId, requestId: envelope.requestId, execution: { ok: true,
-                result: actionId === 'machines.managed.references.get' ? census : { kind: 'accepted',
-                    managedId: managedMachine.id, intentRevision: managedMachine.intentRevision + 1,
-                    operation: { operationId: 'delete' }, machineReferences: census } } });
-        }
         if (new URL(String(url)).pathname === '/v2/account/settings') {
             if (managedDeleteSettings) return Response.json({ content: { t: 'plain', v: { actionsSettingsV1: managedDeleteSettings } }, version: 1 });
             if (retainedPurposeDefaults) return Response.json({ content: { t: 'plain', v: retainedPurposeDefaults }, version: 1 });
             return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
         }
         if (requestUrl.pathname === '/v1/account/entity-rows/connected-accounts/purposes') {
+            if (init?.method !== 'POST') purposeRowReadCount += 1;
+            if (purposeRowForbidden) return Response.json({ error: 'forbidden' }, { status: 403 });
             if (retainedPurposeDefaults) {
                 if (init?.method === 'POST') {
                     const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
@@ -176,7 +210,6 @@ const runtime = installSessionPaneRuntimeTestHarness({
                     initializedPurposeContent = mutation.content;
                     return Response.json({ status: 'updated', revision: 1, cursor: 1 });
                 }
-                purposeRowReadCount += 1;
                 await purposeRowReadGate?.promise;
                 return Response.json(initializedPurposeContent
                     ? { status: 'present', revision: 1, content: initializedPurposeContent } : { status: 'absent' });
@@ -185,20 +218,31 @@ const runtime = installSessionPaneRuntimeTestHarness({
                 content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } });
         }
         if (requestUrl.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
-            return createMachineReadBatchResponseFixture(init.body, id => createPlainMachineRowFixture({ id, accountId: 'account-a' }));
+            return createMachineReadBatchResponseFixture(init.body, id => createPlainMachineRowFixture({ id,
+                accountId: sharedGuestMachine && id === 'm1' ? 'guest-owner' : 'account-a',
+                ...(sharedGuestMachine && id === 'm1' ? { machine: createMachineFixture({ id, isShared: true, access: {
+                    custodian: { accountId: 'guest-owner', displayName: 'Guest owner' },
+                    role: 'use', resourceMode: 'plain', accessState: 'ready',
+                } }) } : {}),
+            }));
         }
         const machineRead = /^\/v1\/machines\/(m1|controller)$/.exec(new URL(String(url)).pathname);
         if (machineRead) {
-            return Response.json({ machine: { id: machineRead[1], dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } });
+            const id = machineRead[1]!;
+            return Response.json({ machine: createPlainMachineRowFixture({ id,
+                accountId: sharedGuestMachine && id === 'm1' ? 'guest-owner' : 'account-a' }) });
         }
         const machineAccessRead = /^\/v1\/machines\/(m1|controller)\/access$/.exec(new URL(String(url)).pathname);
         if (machineAccessRead) {
             const custodian = machineAccessRead[1] === 'controller' && managedMachine
                 ? { accountId: managedMachine.custodianAccountId, displayName: 'Controller owner' }
+                : sharedGuestMachine && machineAccessRead[1] === 'm1'
+                ? { accountId: 'guest-owner', displayName: 'Guest owner' }
                 : { accountId: 'account-a', displayName: 'Account A' };
+            const canManage = custodian.accountId === 'account-a';
             return Response.json({ machineId: machineAccessRead[1], custodian,
-                access: { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-                canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+                access: { custodian, role: canManage ? 'manage' : 'use', resourceMode: 'plain', accessState: 'ready' },
+                canManage, grants: [], ownDirectGrant: false, ownAccessSources: [],
             });
         }
         return await authoringHttp.handle(url, init);
@@ -214,10 +258,21 @@ const runtime = installSessionPaneRuntimeTestHarness({
                 throw new Error('Malformed daemon RPC');
             }
             const method = payload.method.slice(payload.method.indexOf(':') + 1);
+            const consentResponse = await managedConsentRpc?.(method, payload.params);
+            if (consentResponse) return consentResponse;
             if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
                 return { ok: true, result: createExistingSessionDirectoryPreflightResult(payload.params) };
             }
             projectionBoundaryRequests.push(method);
+            if (method === ACTION_OPERATION_RPC_METHODS_V2.get && spawnOperationTerminal) {
+                await spawnOperationTerminal.promise;
+                return { ok: true, result: { kind: 'found', operation: {
+                    version: 1, operationId: 'r71-accepted-launch', revision: 2,
+                    actionId: 'session.spawn_new', state: 'failed', scope: { accountId: 'account-a', machineId: 'm1' },
+                    title: 'Start Session', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported',
+                    error: { errorCode: 'target_unavailable', error: 'target_unavailable' },
+                } } };
+            }
             if (method === ACTION_OPERATION_RPC_METHODS_V2.get && managedMachine) {
                 await managedOperationWait;
                 const state = managedOperationSettled ? 'succeeded' : 'running';
@@ -237,9 +292,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
                         v: 2, generation: 7, agentsById: {
                             [agentId]: { id: agentId, identity, title: 'Acme Review Provider', connectedAccounts: [connectedAccountDeclaration] },
                             codex: { id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, isBuiltIn: true,
+                                providerRequirements: Object.values(BUNDLED_CANONICAL_AGENT_DECLARATIONS).find(agent => agent.identity.localId === 'codex')?.providerRequirements,
                                 connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }] },
                         },
-                        installedPackagesById: {}, actionsById: {}, toolsById: {}, commandsById: {},
+                        installedPackagesById: {}, actionsById: {},
                         resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
                     }),
                 } };
@@ -253,6 +309,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
     },
 });
 
+// Prepare after the transport harness installs its real-store boundary, before per-case bootstrap.
+await import('@/sync/ops/actions/defaultActionExecutor');
+
 async function readCurrentProjection() {
     const { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionInputs,
         readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
@@ -260,9 +319,9 @@ async function readCurrentProjection() {
     const { storage } = await import('@/sync/domains/state/storageStore');
     storage.setState({ profileScope: { serverId: runtime.serverId, accountId: 'account-a' },
         profile: AccountProfileSchema.parse({ id: 'account-a' }) });
-    storage.getState().applyMachines([createMachineFixture({ id: 'm1' })], true, { sourceServerId: runtime.serverId });
+    storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain' })], true, { sourceServerId: runtime.serverId });
     clearDaemonMergedProjectionCacheForTests();
-    const inputs = await loadDaemonMergedProjectionInputs({
+    const inputs = await loadDaemonMergedProjectionInputs({ sections: 'complete',
         machineId: 'm1', serverId: runtime.serverId,
         accountLifetime: captureActiveServerAccountScopeLifetime(),
     });
@@ -275,12 +334,14 @@ async function readCurrentProjection() {
 
 async function mount(inputs: DaemonMergedProjectionInputs | null, authoringCommitPending = false,
     overrides: Partial<Parameters<typeof useCreateNewSession>[0]> = {},
-    projectParams: (params: Parameters<typeof useCreateNewSession>[0]) => Parameters<typeof useCreateNewSession>[0] = params => params) {
+    projectParams: (params: Parameters<typeof useCreateNewSession>[0]) => Parameters<typeof useCreateNewSession>[0] = params => params,
+    throughCaller = false) {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { useCreateNewSession: owner } = await import('./useCreateNewSession');
-    const machine = overrides.selectedMachine ?? createMachineFixture({ id: 'm1' });
+    const { useNewSessionCreateSessionAction } = await import('./screenModel/useNewSessionCreateSessionAction');
+    const machine = overrides.selectedMachine ?? createMachineFixture({ id: 'm1', storageMode: 'plain' });
     storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
-    if (managedMachine) storage.getState().applyMachines([createMachineFixture({ id: 'controller',
+    if (managedMachine && !managedConsentHttp) storage.getState().applyMachines([createMachineFixture({ id: 'controller',
         isShared: managedMachine.custodianAccountId !== 'account-a', access: {
             custodian: { accountId: managedMachine.custodianAccountId, displayName: 'Controller owner' },
             role: 'manage', resourceMode: 'plain', accessState: 'ready',
@@ -310,7 +371,13 @@ async function mount(inputs: DaemonMergedProjectionInputs | null, authoringCommi
         daemonMergedProjectionInputs: inputs,
         ...overrides,
     };
-    const hook = await renderHook((input: Parameters<typeof useCreateNewSession>[0]) => owner(projectParams(input)), { initialProps: params, wrapper: runtime.Wrapper });
+    const hook = await renderHook((input: Parameters<typeof useCreateNewSession>[0]) => {
+        const projected = projectParams(input);
+        if (!throughCaller) return owner(projected);
+        const { authoringDraft, allowedTargetServerIds, ...callerParams } = projected;
+        return useNewSessionCreateSessionAction({ ...callerParams, currentAuthoringDraft: authoringDraft,
+            allowedTargetServerIds: allowedTargetServerIds ?? [], resolvedSettingsAllowedServerIds: [runtime.serverId] });
+    }, { initialProps: params, wrapper: runtime.Wrapper });
     return { ...hook, params };
 }
 
@@ -332,6 +399,7 @@ async function createManagedDraft(archiveEffect: 'keep' | 'stop' | 'delete' = 'k
         const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'Guest', choices: {} };
         const controller = { machineId: 'controller', installationId: 'installation' };
         return createManagedMachineSelectionDraft({
+            enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
             selection: { kind: 'one-off', homeId: runtime.serverIdentityId, launch, controller,
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
             receipt: { launch, controller, optionStatus: 'current', prerequisites: [],
@@ -341,6 +409,80 @@ async function createManagedDraft(archiveEffect: 'keep' | 'stop' | 'delete' = 'k
             archiveEffect,
         });
 }
+
+describe('shared guest Send through the screen action caller', () => {
+    it('dispatches a brokered Team model without reading suppressed native Account defaults or passing settings', async () => {
+        purposeRowForbidden = true;
+        sharedGuestMachine = true;
+        const inputs = await readCurrentProjection();
+        const { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2 } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'm1',
+            custodian: { accountId: 'guest-owner', displayName: 'Guest owner' },
+            actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'credentials',
+            execute: async input => {
+                spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input)));
+                return await spawnResult.promise;
+            },
+        });
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { useNewSessionConnectedServicesAgentOptions } = await import('./screenModel/useNewSessionConnectedServicesAgentOptions');
+        const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+        const { TeamCredentialResourceCatalogEntryV1Schema } = await import('@happier-dev/protocol/teams');
+        const { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent } = await import('@happier-dev/protocol/providers/selection/v2');
+        const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const targetKey = 'agent:happier.agent.codex/codex';
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'shared-model', teamId: 'engineering', displayName: { content: { t: 'plain', v: 'Engineering models' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1, resourceRevision: 2,
+            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', sourcePresentation: null,
+            providerModels: [{ selection: { kind: 'team_credential_provider_model', teamId: 'engineering', resourceId: 'shared-model',
+                expectedResourceRevision: 2, agentTargetKey: targetKey, modelId: 'gpt-5.6-luna', deliveryMode: 'brokered' },
+                descriptor: { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' }, availability: 'available', sourceRevision: 'source-2',
+                application: { agentTargetKey: targetKey, implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+                    endpointTemplateId: 'responses', protocol: 'openai-responses' } }],
+        });
+        const { kind: _providerModelKind, ...model } = resource.providerModels[0]!.selection;
+        const selection = { ...model, source: 'team_resource' as const };
+        const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: selection });
+        const teamBinding = sessionModelSelectionV2TeamBindingIntent(modelSelection);
+        const statuses = new Map([['engineering:shared-model', { kind: 'current' as const }]]);
+        const declaration = inputs?.mergedProviderProjectionById.codex;
+        if (!declaration?.identity) throw new Error('Expected Codex Machine declaration');
+        applyConnectedAccountCatalogSnapshot({ serverId: runtime.serverId, accountId: 'account-a' }, 'purposes',
+            { status: 'unavailable', reason: 'forbidden' }, true);
+        const draft = buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/home/member/workspace', prompt: 'Ready',
+            agentTarget: target, modelSelection: modelSelection,
+            teamCredentialBindings: [teamBinding], connectedServices: null });
+        const hook = await mount(inputs, false, {
+            selectedMachine: createMachineFixture({ id: 'm1', isShared: true, access: {
+                custodian: { accountId: 'guest-owner', displayName: 'Guest owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready',
+            } }),
+            selectedPath: '/home/member/workspace', agentType: 'codex', staticAgentId: 'codex', runtimeCarrierAgentId: 'codex',
+            backendTarget: target, spawnBackendTarget: target, authoringDraft: draft,
+        }, params => {
+            const connected = useNewSessionConnectedServicesAgentOptions({
+                staticAgentId: 'codex', runtimeCarrierAgentId: 'codex', selectedMachineId: params.selectedMachineId,
+                targetServerId: runtime.serverId, selectedBackendTargetKey: targetKey,
+                connectedAccounts: declaration.connectedAccounts ?? undefined, agentIdentity: declaration.identity,
+                modelSelection: selection, providerProjection: inputs?.pluginProjectionV2,
+                teamCredentialResources: [resource], teamCredentialResourceStatusByKey: statuses,
+                agentOptionState: null, settings: { connectedServicesDefaultProfileByServiceId: {} },
+                router: params.router, setBackendNewSessionOptionStateByTargetKey() {},
+            });
+            return { ...params, agentNewSessionOptions: connected.agentNewSessionOptions,
+                requireConnectedAccountDefaultsReady: connected.requireConnectedAccountDefaultsReady };
+        }, true);
+        try {
+            spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            await act(async () => { await startCreation(hook, {}); });
+            expect(spawnRequests).toHaveLength(1);
+            expect(spawnRequests[0]).toMatchObject({ teamCredentialBindings: [teamBinding] });
+            expect(purposeRowReadCount).toBe(0);
+        } finally { await hook.unmount(); }
+    });
+});
 
 describe('useCreateNewSession (projection currentness admission)', () => {
     it.each(['Team currentness refresh', 'Team availability refresh', 'launch attempt persistence', 'Send composer flush', 'Send composer flush with retained attempt', 'Instructions materialization', 'Instructions edit during preparation',
@@ -363,7 +505,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const teamAddress = { serverId: runtime.serverId, teamId: 'team-launch' };
         const selection = { source: 'team_resource', resourceId: 'resource-launch', deliveryMode: 'brokered' } as const;
         const bindings = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: { 'acme.review/auth': selection } });
-        const resource: TeamCredentialResourceCatalogEntryV1 = { id: selection.resourceId, teamId: teamAddress.teamId, displayName: 'Shared sign-in', resourceRevision: 3,
+        const resource: TeamCredentialResourceCatalogEntryV1 = { id: selection.resourceId, teamId: teamAddress.teamId, displayName: { content: { t: 'plain', v: 'Shared sign-in' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1, sourceOwnerDisplayName: null, resourceRevision: 3,
             readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
             directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
             connectedServiceSelections: [selection], sourcePresentation: { kind: 'connected_service', service: connectedAccountDeclaration.service },
@@ -565,6 +707,158 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             alert.mockClear(); lockSpy.mockRestore(); locks.restore(); await hook.unmount();
         }
     });
+    it.each(['Send and start another', 'Start another pressed during launch'] as const)('keeps launching behind a fresh draft after %s', async (entry) => {
+        const { installWebLockManagerMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
+        const { readSpawnAttemptCustodyState } = await import('@/sync/domains/session/spawn/spawnAttemptNonceStore');
+        const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
+        const { Modal } = await import('@/modal');
+        newSessionBackgroundLaunches.resetForTests();
+        const onStartAnother = vi.fn();
+        const inputs = await readCurrentProjection();
+        const hook = await mount(inputs, false, { onStartAnother });
+        spawnOperationTerminal = createDeferred<void>();
+        const locks = installWebLockManagerMock();
+        const request = navigator.locks.request.bind(navigator.locks);
+        const custodyReached = createDeferred<void>();
+        const releaseCustody = createDeferred<void>();
+        let reached = false;
+        const lockSpy = vi.spyOn(navigator.locks, 'request').mockImplementation(async (name, options, callback) => {
+            const result = await request(name, options, callback);
+            const custody = readSpawnAttemptCustodyState({ serverId: runtime.serverId, accountId: 'account-a' });
+            if (!reached && name.startsWith('happier:session-spawn-attempts-v2:') && custody.status === 'valid'
+                && Object.values(custody.attempts).some(attempt => attempt.submissionState === 'submitted')) {
+                reached = true;
+                expect(spawnRequests).toEqual([]);
+                custodyReached.resolve();
+                await releaseCustody.promise;
+            }
+            return result;
+        });
+        const alert = vi.mocked(Modal.alert);
+        alert.mockClear();
+        let send: Promise<void> | undefined;
+        try {
+            await act(async () => {
+                send = startCreation(hook, { initialMessage: 'skip',
+                    ...(entry === 'Send and start another' ? { afterSend: 'startAnother' as const } : {}) });
+            });
+            if (entry === 'Start another pressed during launch') hook.getCurrent().handOffLaunchToBackground();
+            await custodyReached.promise;
+            if (entry === 'Send and start another') {
+                expect(onStartAnother).not.toHaveBeenCalled();
+                expect(newSessionBackgroundLaunches.read().starting).toBe(0);
+                releaseCustody.resolve();
+                spawnResult.resolve({ type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true,
+                    operation: { serverId: runtime.serverId, machineId: 'm1', operationId: 'r71-accepted-launch' } });
+                await vi.waitFor(() => expect(onStartAnother).toHaveBeenCalledTimes(1));
+            }
+            expect(newSessionBackgroundLaunches.read().starting).toBe(1);
+            await hook.unmount();
+            releaseCustody.resolve();
+            spawnResult.resolve({ type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true,
+                operation: { serverId: runtime.serverId, machineId: 'm1', operationId: 'r71-accepted-launch' } });
+            spawnOperationTerminal.resolve();
+            await act(async () => { await send; });
+            expect(spawnRequests).toHaveLength(1);
+            expect(alert).not.toHaveBeenCalled();
+            expect(newSessionBackgroundLaunches.read()).toEqual({
+                starting: 0,
+                latest: expect.objectContaining({ kind: 'failed', message: expect.any(String) }),
+            });
+        } finally {
+            releaseCustody.resolve();
+            spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            spawnOperationTerminal.resolve();
+            await send;
+            lockSpy.mockRestore();
+            locks.restore();
+            await hook.unmount();
+            newSessionBackgroundLaunches.resetForTests();
+        }
+    });
+
+    it.each(['Send and start another', 'Start another during preparation', 'refused Send'] as const)(
+        'keeps a ready Connected Account launch and its draft continuous after %s', async entry => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { applyConnectedAccountCatalogSnapshot, getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+        const { useNewSessionConnectedServices } = await import('../modules/useNewSessionConnectedServices');
+        const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
+        const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { buildNewSessionAuthoringDraftFromPersistedDraft } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        const inputs = await readCurrentProjection();
+        const declarations = inputs?.mergedProviderProjectionById[agentId]?.connectedAccounts;
+        if (!declarations) throw new Error('Expected projected Connected Account purpose');
+        applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1,
+            record: { key: 'purposes', value: { v: 1, bindings: [] } } }, true);
+        const draftId = `r71-connected-handoff-${entry}`;
+        const instructionsDraft = { title: 'Launch instructions', markdown: 'Keep the submitted choices.' };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: 'Keep the submitted prompt', instructionsDraft, selectedMachineId: 'm1', selectedPath: '/tmp',
+            targetServerId: runtime.serverId, selectedProfileId: null, selectedSecretId: null,
+            agentType: agentId, agentTarget, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+        } });
+        const draft = readNewSessionDraftFromRepository({ scope, draftId });
+        if (!draft) throw new Error('Expected submitted handoff draft');
+        if (entry === 'Start another during preparation') {
+            instructionsCreateGate = createDeferred<void>();
+            instructionsCreateReached = createDeferred<void>();
+        }
+        newSessionBackgroundLaunches.resetForTests();
+        let hook: Awaited<ReturnType<typeof mount>>;
+        let unmount: Promise<void> | undefined;
+        const onStartAnother = vi.fn(() => { unmount = hook.unmount(); });
+        hook = await mount(inputs, false, { draftId, onStartAnother,
+            promptStore: createNewSessionPromptStore(draft.input),
+            authoringDraft: buildNewSessionAuthoringDraftFromPersistedDraft(draft),
+            getInstructionsDraft: () => instructionsDraft,
+        }, params => {
+            const connected = useNewSessionConnectedServices({
+                agentCore: null, defaultAuthAgentId: agentId, defaultAuthConsumer: identity, connectedAccounts: declarations,
+                agentOptionState: null, settings: storage.getState().settings,
+                targetServerId: runtime.serverId, router: params.router, setAgentOptionStateForCurrentAgent() {},
+            });
+            return { ...params, requireConnectedAccountDefaultsReady: connected.requireConnectedAccountDefaultsReady };
+        });
+        if (entry === 'refused Send') spawnResult.resolve({ type: 'error', code: 'permission_denied', retryable: false });
+        else {
+            spawnOperationTerminal = createDeferred<void>();
+            spawnResult.resolve({ type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true,
+                operation: { serverId: runtime.serverId, machineId: 'm1', operationId: 'r71-accepted-launch' } });
+        }
+        let send: Promise<void> | undefined;
+        try {
+            await act(async () => { send = startCreation(hook, { initialMessage: 'skip',
+                afterSend: entry === 'Start another during preparation' ? 'open' : 'startAnother' }); });
+            if (entry === 'Start another during preparation') {
+                await instructionsCreateReached?.promise;
+                hook.getCurrent().handOffLaunchToBackground();
+                await hook.unmount();
+                instructionsCreateGate?.resolve();
+            }
+            if (entry === 'Send and start another') await vi.waitFor(() => expect(onStartAnother).toHaveBeenCalledTimes(1));
+            spawnOperationTerminal?.resolve();
+            await act(async () => { await send; });
+            await unmount;
+            expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready' });
+            expect(spawnRequests).toHaveLength(1);
+            expect(onStartAnother).toHaveBeenCalledTimes(entry === 'Send and start another' ? 1 : 0);
+            if (entry === 'refused Send') {
+                expect(hook.params.promptStore.getPrompt()).toBe(draft.input);
+                expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                    input: draft.input, selectedMachineId: 'm1', agentType: draft.agentType, agentTarget,
+                });
+                expect(newSessionBackgroundLaunches.read()).toEqual({ starting: 0, latest: null });
+            } else expect(newSessionBackgroundLaunches.read()).toMatchObject({ starting: 0, latest: { kind: 'failed' } });
+        } finally {
+            instructionsCreateGate?.resolve();
+            spawnOperationTerminal?.resolve();
+            await send;
+            await hook.unmount();
+            newSessionBackgroundLaunches.resetForTests();
+        }
+    });
+
     it('keeps a retained managed draft readable before its Account scope and operation hydrate', async () => {
         const selection = await createManagedDraft();
         const hook = await mount(null, false, {
@@ -683,9 +977,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             resetSessionDraftRepositoryForTests();
         }
     });
-    it('submits the authored Session continuation to managed admission before acquiring a fresh target', async () => {
-        observeFreshManagedAcquire = true;
+    it.each([false, true])('submits only the reviewed creation to managed admission when requested (createOnly=%s)', async (managedMachineOnly) => {
+        const { Modal } = await import('@/modal');
         const selection = await createManagedDraft();
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
+            execute: input => { managedAcquireRequests.push(input); return null; },
+            failure: () => ({ errorCode: 'policy_denied_field', error: 'policy_denied_field' }),
+        });
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
         const authoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Submitted work',
             agentTarget, profileId: 'review-profile', permissionMode: 'read-only', sessionName: 'Submitted Session',
@@ -699,11 +999,14 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const hook = await mount(null, false, { managedMachineSelection: selection, authoringDraft,
             selectedMachineId: null, selectedMachine: null, permissionMode: 'read-only', launchUserAttemptId: 'fresh-send',
             promptStore: createNewSessionPromptStore('Submitted work'),
+            ...(managedMachineOnly ? { agentType: 'claude', backendTarget: { kind: 'agent' as const,
+                identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } : {}),
             onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => { throw new Error('unexpected_enrollment'); } });
         try {
-            await act(async () => { await hook.getCurrent().handleCreateSession(); });
+            await act(async () => { await hook.getCurrent().handleCreateSession({ managedMachineOnly }); });
             expect(managedAcquireRequests).toHaveLength(1);
-            expect(managedAcquireRequests[0]).toMatchObject({ selection: selection.selection, agentStart: {
+            if (managedMachineOnly) expect(managedAcquireRequests[0]).not.toHaveProperty('agentStart');
+            else expect(managedAcquireRequests[0]).toMatchObject({ selection: selection.selection, agentStart: {
                 title: 'Submitted Session', agentTarget, profileId: 'review-profile', permissionMode: 'read-only',
                 initialInput: { text: 'Submitted work' },
                 configuration: { options: { reasoning_effort: { value: 'high', updatedAtMs: 23 } } },
@@ -711,8 +1014,310 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(managedAcquireRequests[0]).not.toHaveProperty('agentStart.executionTarget');
             expect(spawnRequests).toEqual([]);
             expect(hook.params.promptStore.getPrompt()).toBe('Submitted work');
+            if (managedMachineOnly) expect(Modal.confirm).not.toHaveBeenCalled();
             expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' });
         } finally { await hook.unmount(); }
+    });
+    // Owner ruling 2026-12-05: the creation stands above the draft's composer; no Session exists until the machine is ready.
+    it('keeps a refused creation on the draft with its ways forward, and Retry sends the same draft again', async () => {
+        const { presentNewSessionManagedRun } = await import('./screenModel/newSessionManagedRun');
+        const selection = await createManagedDraft();
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
+            execute: input => { managedAcquireRequests.push(input); return null; },
+            failure: () => ({ errorCode: 'policy_denied_field', error: 'policy_denied_field' }),
+        });
+        managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['ui'] } });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.getState().applySettingsForScope({ serverId: runtime.serverId, accountId: 'account-a' },
+            { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
+        const hook = await mount(null, false, { managedMachineSelection: selection,
+            selectedMachineId: null, selectedMachine: null, launchUserAttemptId: 'fresh-send',
+            promptStore: createNewSessionPromptStore('Fix the flaky checkout test'),
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => { throw new Error('unexpected_enrollment'); } });
+        try {
+            await act(async () => { await hook.getCurrent().handleCreateSession({ managedMachineOnly: true }); });
+            const changeMachine = vi.fn();
+            const editSettings = vi.fn();
+            const cancel = vi.fn();
+            const current = hook.getCurrent();
+            const run = presentNewSessionManagedRun({ selection, acquisition: null, select: () => {},
+                progress: current.managedMachineCreationProgress, retryInstallation: current.retryManagedMachineInstallation,
+                retryCreation: current.retryManagedMachineCreation, changeMachine, editSettings, cancel });
+            expect(run).toMatchObject({ kind: 'run', onChooseAnother: changeMachine, onEditSettings: editSettings, onCancel: cancel });
+            expect(run?.kind === 'run' && run.failure?.cause).toContain('policy_denied_field)');
+            // No Session was asked for, and the draft keeps its text.
+            expect(spawnRequests).toEqual([]);
+            expect(hook.params.promptStore.getPrompt()).toBe('Fix the flaky checkout test');
+            await act(async () => { if (run?.kind === 'run') run.onRetry?.(); });
+            await vi.waitFor(() => expect(managedAcquireRequests).toHaveLength(2));
+            expect(managedAcquireRequests[1]).toMatchObject({ selection: selection.selection });
+            expect(spawnRequests).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+    it.each(['', 'Keep my drafted prompt'])('creates a Machine in the composer without starting a Session or changing its prompt (%s)', async prompt => {
+        const { Modal } = await import('@/modal');
+        const selection = await createManagedDraft();
+        managedMachine = { id: 'create-only-paid', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} }, creationState: 'active',
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        const onManagedMachineEnrolled = vi.fn();
+        const hook = await mount(await readCurrentProjection(), false, { managedMachineSelection: selection,
+            managedMachineAcquisition: { requestId: 'create-only', selection: selection.selection, managedId: managedMachine.id },
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled,
+            promptStore: createNewSessionPromptStore(prompt) });
+        let creating: unknown;
+        try {
+            await act(async () => { creating = hook.getCurrent().handleCreateSession({ managedMachineOnly: true }); });
+            await vi.waitFor(() => expect(onManagedMachineEnrolled).toHaveBeenCalledWith('m1', expect.any(AbortSignal), { waitForAgent: false }));
+            await act(async () => { await creating; });
+            expect(spawnRequests).toEqual([]);
+            expect(managedAcquireRequests).toEqual([]);
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(hook.params.promptStore.getPrompt()).toBe(prompt);
+            expect(hook.params.router.replace).not.toHaveBeenCalled();
+        } finally {
+            spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            await act(async () => { await creating; });
+            await hook.unmount();
+        }
+    });
+    it('continues the Composer requester enrollment question through the real managed Action (approve)', async () => {
+        // The Composer journey proves its admitted-pairing continuation. Administrator
+        // password/decline belongs to the canonical creation-owner coverage in
+        // newSessionManagedCreation.
+        const { Modal } = await import('@/modal');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+        const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
+            projectExternalActionManagedAdmissionV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+        const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+        const { ManagedInstallationResponseV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { createDelegatedManagedPresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const nacl = (await import('tweetnacl')).default;
+        const ordinary = await createManagedDraft();
+        const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6));
+        const installationPublicKey = encodeBase64(installationKeys.publicKey, 'base64url');
+        const machineInstallationPublicKey = encodeBase64(installationKeys.publicKey, 'base64');
+        const preset = createDelegatedManagedPresetFixture({ preset: { id: 'team-preset', homeId: runtime.serverIdentityId,
+            revision: 1, name: 'Team sandbox', owner: { kind: 'team', teamId: 'team' }, launch: ordinary.receipt.launch,
+            controller: ordinary.receipt.controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            custodianAccountId: 'company', installationPublicKey, descriptor: { id: 'native', title: 'Compute', icon: 'server',
+                resourceKind: 'VM', schemaVersion: 1, launchSchema: { type: 'object', properties: {}, additionalProperties: false },
+                resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
+                billing: ordinary.receipt.billing, retention: ordinary.receipt.retentionCapabilities,
+                actions: { check: 'check', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' },
+            } });
+        const enrollmentIdentity = { kind: 'guestProcess' as const, role: 'sandbox' as const };
+        const { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1, ManagedMachinePresetStoredContentV1Schema } = await import(
+            '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1',
+        );
+        const { ManagedOpaquePresetMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const { prepareManagedOpaquePresetReportV1 } = await import('@happier-dev/cli-common/machines/managed');
+        const presetContentOverride = createManagedMachinePresetAcquireOverrideV1({
+            presetId: preset.id,
+            mode: 'plain',
+            projection: projectManagedMachinePresetForRecipientV1({
+                content: preset.content,
+                recipients: preset.recipients,
+                recipientAccountId: 'account-a',
+            }),
+            enrollmentIdentity,
+        });
+        if (!presetContentOverride) throw new Error('Expected exact opaque preset acquire override');
+        const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+        const selection = createManagedMachineSelectionDraft({
+            selection: { kind: 'preset' as const, homeId: runtime.serverIdentityId, id: preset.id, revision: preset.revision },
+            receipt: preset.opened.reviewedFacts,
+            enrollmentIdentity,
+            presetContentOverride,
+            presetOrigin: {
+                id: preset.id,
+                homeId: preset.homeId,
+                revision: preset.revision,
+                ...(preset.controller ? { controller: preset.controller } : {}),
+                ...(preset.controllerPoolId ? { controllerPoolId: preset.controllerPoolId } : {}),
+                ...(preset.retention ? { retention: preset.retention } : {}),
+                ...(preset.wakeOnAcceptedMessage !== undefined ? { wakeOnAcceptedMessage: preset.wakeOnAcceptedMessage } : {}),
+            },
+        });
+        const managedResource = { contributionRef: ordinary.receipt.launch.provider, schemaVersion: 1,
+            value: { nativeId: 'requester-native' } };
+        const row = ManagedOpaquePresetMachineV1Schema.parse({ id: 'requester-paid', homeId: runtime.serverIdentityId,
+            custodianAccountId: 'company', enrollmentAccountId: 'account-a', preset: {
+                id: preset.id, revision: preset.revision, contentEncryptionMode: preset.contentEncryptionMode,
+            },
+            controller: ordinary.receipt.controller,
+            controllerAccess: { custodian: { accountId: 'company' }, installationPublicKey },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now',
+            intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const admittedSnapshot = prepareManagedOpaquePresetReportV1({
+            machine: row,
+            content: ManagedMachinePresetStoredContentV1Schema.parse(preset.content),
+            recipients: preset.recipients,
+            opened: { ...preset.opened.content, launch: preset.opened.launch, reviewedFacts: { ...preset.opened.reviewedFacts,
+                provisioner: preset.opened.provisioner } },
+            accountId: row.custodianAccountId,
+            randomBytes: length => new Uint8Array(length).fill(7),
+            nativeResult: { kind: 'bound', resource: managedResource },
+        });
+        if (!admittedSnapshot) throw new Error('Expected daemon-sealed admitted preset snapshot');
+        managedMachine = row;
+        const controller = row.controller;
+        if (!controller) throw new Error('Expected a controller-bound managed Machine');
+        const question = { kind: 'auth.approveRemoteProvisioning' as const, message: 'Sign this guest into your Account?' };
+        const operation = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'requester-install', revision: 1,
+            actionId: 'machines.managed.acquire', state: 'running', scope: { accountId: 'account-a', machineId: 'controller' },
+            title: 'Create Team sandbox', createdAt: 1, startedAt: 1, cancellation: 'supported',
+            domainRef: { kind: 'managedMachine', id: row.id, controller: row.controller, resource: managedResource,
+                bootstrapTask: { id: 'requester-task', taskKind: 'remote.ssh.bootstrapMachine.v1', prompt: question } } });
+        let answer: boolean | undefined;
+        const operationReads: unknown[] = [];
+        const taskResponses: ReturnType<typeof ManagedInstallationResponseV1Schema.parse>[] = [];
+        const pairingApprovals: unknown[] = [];
+        const controllerReads: string[] = [];
+        const consentRequests: string[] = [];
+        const guest = nacl.box.keyPair();
+        managedConsentHttp = async (path, init) => {
+            consentRequests.push(path);
+            if (path === managedMachineActionEndpointPathV1('machines.managed.get')) return Response.json({
+                machine: managedMachine,
+                presetContent: projectManagedMachinePresetForRecipientV1({
+                    content: admittedSnapshot.content,
+                    recipients: preset.recipients,
+                    recipientAccountId: 'account-a',
+                }),
+            });
+            if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => {
+                if (id === controller.machineId) {
+                    controllerReads.push(path);
+                    return {
+                        ...createPlainSharedMachineRowFixture({ id, custodianAccountId: 'company',
+                            machine: createMachineFixture({ id, activeAt: Date.now() }) }),
+                        installationId: controller.installationId,
+                        installationPublicKey: machineInstallationPublicKey,
+                    };
+                }
+                return createPlainMachineRowFixture({ id, accountId: 'account-a' });
+            });
+            if (path === '/v1/actions/action.operations.get/execution-authorization'
+                || path === '/v1/actions/machines.managed.acquire/execution-authorization') {
+                const actionId = path.includes('machines.managed.acquire') ? 'machines.managed.acquire' : 'action.operations.get';
+                const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                const managedAdmission = envelope.v === 1
+                    ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-resource-root', binding: {
+                    serverIdentityId: row.homeId, accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 },
+                    machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
+                    accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,
+                    target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    ...(actionId === 'action.operations.get' ? { managedAdmission } : {}),
+                } }));
+            }
+            if (path === '/v1/actions/machines.managed.acquire') {
+                const body: unknown = JSON.parse(String(init?.body));
+                if (!body || typeof body !== 'object' || !('envelope' in body)) throw new Error('Expected signed acquire');
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
+                managedAcquireRequests.push(envelope);
+                return Response.json({ v: 1, actionId: 'machines.managed.acquire', requestId: envelope.requestId,
+                    execution: { ok: true, result: { managedId: row.id, operation: { operationId: operation.operationId } } } });
+            }
+            if (path === '/v1/actions/action.operations.get') {
+                const body: unknown = JSON.parse(String(init?.body));
+                if (!body || typeof body !== 'object' || !('envelope' in body)) throw new Error('Expected signed operation read');
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
+                operationReads.push(envelope.input);
+                if (answer === true) managedMachine = { ...row, enrolledMachineId: 'm1' };
+                return Response.json({ v: 1, actionId: 'action.operations.get', requestId: envelope.requestId,
+                    execution: { ok: true, result: { kind: 'found', operation: answer === undefined ? operation
+                        : { ...operation, revision: 2, state: answer ? 'succeeded' : 'cancelled', settledAt: 2 } } } });
+            }
+            if (path === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
+            if (path === '/v1/auth/response') {
+                pairingApprovals.push(JSON.parse(String(init?.body)));
+                return Response.json({ success: true });
+            }
+            if (path === '/v1/machines/controller' || path === '/v1/machines/controller/access') {
+                controllerReads.push(path);
+                return Response.json({}, { status: 403 });
+            }
+            return null;
+        };
+        managedConsentRpc = async (method, params) => {
+            if (method !== RPC_METHODS.CAPABILITIES_INVOKE) return null;
+            if (!params || typeof params !== 'object' || !('params' in params)) throw new Error('Expected managed task response');
+            const response = ManagedInstallationResponseV1Schema.parse(params.params);
+            taskResponses.push(response);
+            if (response.delivery) return { ok: true, result: { ok: true, result: {
+                publicKey: encodeBase64(guest.publicKey), homeServerIdentityId: row.homeId,
+                enrollmentAccountId: 'account-a', supportsTokenOnly: true, pairingRequirement: 'v3',
+                pairing: { secretB64Url: encodeBase64(new Uint8Array(32).fill(9), 'base64url'),
+                    createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 },
+                // The admitted acquire is the sole approval root. The ordinary requester
+                // fallback is covered by newSessionManagedCreation's presenter contract.
+                reviewedParent: { actionId: 'machines.managed.acquire' },
+            } } };
+            if (response.answer && typeof response.answer === 'object' && 'password' in response.answer
+                && typeof response.answer.password === 'string') answer = true;
+            else if (!response.answer || typeof response.answer !== 'object' || !('approved' in response.answer)
+                || typeof response.answer.approved !== 'boolean') throw new Error('Expected the human enrollment answer');
+            else answer = response.answer.approved;
+            return { ok: true, result: { ok: true, result: { ok: true } } };
+        };
+        const enrolled = vi.fn();
+        let hook: Awaited<ReturnType<typeof mount>>;
+        hook = await mount(await readCurrentProjection(), false, {
+            managedMachineSelection: selection, managedMachineAcquisition: null, selectedMachineId: null, selectedMachine: null,
+            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Do the submitted work',
+                agentTarget, connectedServices: null }),
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async machineId => {
+                enrolled(machineId);
+                await hook.rerender({ ...hook.params, selectedMachineId: machineId, selectedMachine: createMachineFixture({ id: machineId }) });
+            },
+        });
+        let send: Promise<void> | undefined;
+        try {
+            expect(storage.getState().machines.controller).toBeUndefined();
+            await act(async () => { send = startCreation(hook, { initialMessage: 'skip' }); });
+            await vi.waitFor(() => expect(taskResponses).toContainEqual(
+                expect.objectContaining({ delivery: { kind: 'terminalPairing' } }),
+            ));
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            await vi.waitFor(() => expect(spawnRequests, JSON.stringify({
+                progress: hook.getCurrent().managedMachineCreationProgress, taskResponseCount: taskResponses.length,
+                pairingApprovalCount: pairingApprovals.length, operationReadCount: operationReads.length,
+            })).toHaveLength(1));
+            expect(enrolled).toHaveBeenCalledWith('m1');
+            expect(spawnRequests[0]?.executionTarget).toEqual({ serverId: runtime.serverId, machineId: 'm1' });
+            expect(pairingApprovals).toEqual([expect.objectContaining({ responseKind: 'tokenOnly' })]);
+            expect(operationReads).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
+                managed: { homeId: row.homeId, managedId: row.id }, operationId: operation.operationId,
+                waitForTerminal: true, includeManagedPrompt: true,
+            })));
+            expect(taskResponses).toEqual([
+                expect.objectContaining({ delivery: { kind: 'terminalPairing' } }),
+                expect.objectContaining({ homeId: row.homeId, managedId: row.id, operationId: operation.operationId,
+                    taskId: 'requester-task', controller: row.controller, resource: managedResource, expectedIntentRevision: 1,
+                    expectedPromptKind: question.kind, answer: { approved: true } }),
+            ]);
+            // A direct structural origin proves its current foreign controller through the one
+            // canonical Machine-row read; it never re-fetches the selected preset.
+            expect(controllerReads).toEqual(['/v1/machines/read-batch']);
+            expect(consentRequests).not.toContain('/v1/machines/presets/get');
+            expect(managedAcquireRequests).toHaveLength(1);
+            expect(managedAcquireRequests[0]).toMatchObject({ target: { kind: 'machine', machineId: controller.machineId },
+                input: { selection: selection.selection, presetContentOverride } });
+            expect(managedAcquireRequests[0]).not.toMatchObject({ input: { enrollmentIdentity: expect.anything() } });
+        } finally {
+            hook.getCurrent().cancelManagedMachineCreation();
+            spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            await act(async () => { await send; });
+            await hook.unmount();
+        }
     });
     it('retires acknowledged failed-setup Delete custody without sending the held prompt or replaying its request', async () => {
         const selection = await createManagedDraft();
@@ -720,10 +1325,19 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
             resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } },
             creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
-            preset: { id: 'preset', revision: 1 }, environmentSetup: { environment: { setupScript: 'echo setup' },
+            preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, machineSetup: { setup: { scripts: [{ body: 'echo setup' }] },
                 state: 'failed', errorCode: 'setup_failed' },
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
         managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.delete', tokenEpoch: 0,
+            execute: (input, context) => {
+                managedDeleteRequests.push({ actionId: 'machines.managed.delete', target: context.target, input });
+                return { kind: 'accepted', managedId: 'delete-paid', intentRevision: 5, operation: { operationId: 'delete' },
+                    machineReferences: { homeId: runtime.serverIdentityId, machineId: 'm1', coverage: 'complete', references: [], unavailable: [] } };
+            },
+        });
         const inputs = await readCurrentProjection();
         const { storage } = await import('@/sync/domains/state/storageStore');
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
@@ -746,7 +1360,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress)
                 .toMatchObject({ kind: 'failed', code: 'setup_failed' }));
             hook.params.promptStore.setPrompt('Preserve my later edits too');
-            await act(async () => { hook.getCurrent().deleteManagedMachineAfterFailedSetup(); });
+            await act(async () => { hook.getCurrent().deleteManagedMachineAfterFailedCreation(); });
             await vi.waitFor(() => expect(retired, JSON.stringify({
                 progress: hook.getCurrent().managedMachineCreationProgress, requests: managedDeleteRequests,
                 acquisitions, attempts, confirmation: vi.mocked(Modal.confirm).mock.calls,
@@ -761,11 +1375,137 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await act(async () => {
                 hook.getCurrent().retryManagedMachineSetup();
                 hook.getCurrent().continueWithoutManagedMachineSetup();
-                hook.getCurrent().deleteManagedMachineAfterFailedSetup();
+                hook.getCurrent().deleteManagedMachineAfterFailedCreation();
             });
             expect(managedDeleteRequests.filter(request => request.actionId === 'machines.managed.delete')).toHaveLength(1);
             expect(spawnRequests).toEqual([]);
         } finally { await hook.unmount(); }
+    });
+    it('releases a failed creation through the same reviewed Delete before a replacement machine applies', async () => {
+        const selection = await createManagedDraft();
+        managedMachine = { id: 'replace-paid', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, machineSetup: { setup: { scripts: [{ body: 'echo setup' }] },
+                state: 'failed', errorCode: 'setup_failed' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.delete', tokenEpoch: 0,
+            execute: (input, context) => {
+                managedDeleteRequests.push({ actionId: 'machines.managed.delete', target: context.target, input });
+                return { kind: 'accepted', managedId: 'replace-paid', intentRevision: 5, operation: { operationId: 'delete' },
+                    machineReferences: { homeId: runtime.serverIdentityId, machineId: 'm1', coverage: 'complete', references: [], unavailable: [] } };
+            },
+        });
+        const inputs = await readCurrentProjection();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
+        const { Modal } = await import('@/modal');
+        const order: string[] = [];
+        const retired = vi.fn(() => { order.push('released'); });
+        const hook = await mount(inputs, false, {
+            managedMachineSelection: selection,
+            managedMachineAcquisition: { requestId: 'replaced-send', selection: selection.selection, managedId: 'replace-paid' },
+            launchUserAttemptId: 'replaced-send', onLaunchUserAttemptIdChange: () => {},
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => {}, onManagedMachineDeleteRequested: retired,
+        });
+        const deletes = () => managedDeleteRequests.filter(request => request.actionId === 'machines.managed.delete');
+        try {
+            await act(async () => { await hook.getCurrent().handleCreateSession({ inputTextOverride: 'Held prompt' }); });
+            await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress)
+                .toMatchObject({ kind: 'failed', code: 'setup_failed' }));
+            // Declining the Delete review keeps the failed draft and its machine: nothing is replaced or removed.
+            vi.mocked(Modal.confirm).mockClear();
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+            const declined = vi.fn();
+            let releasing: Promise<void> | undefined;
+            await act(async () => { releasing = hook.getCurrent().releaseFailedCreationThen(declined); });
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+            await act(async () => { await releasing; });
+            expect(declined).not.toHaveBeenCalled();
+            expect(deletes()).toEqual([]);
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            const replaced = vi.fn(() => { order.push('replaced'); });
+            await act(async () => { releasing = hook.getCurrent().releaseFailedCreationThen(replaced); });
+            await vi.waitFor(() => expect(replaced).toHaveBeenCalledOnce());
+            await act(async () => { await releasing; });
+            expect(order).toEqual(['released', 'replaced']);
+            expect(deletes()).toEqual([{ actionId: 'machines.managed.delete', target: { kind: 'machine', machineId: 'controller' },
+                input: { homeId: runtime.serverIdentityId, managedId: 'replace-paid', when: 'now', expectedRevision: 4,
+                    intent: 'delete', reviewedDependencies: true } }]);
+            // Nothing is allocated any more: the next replacement applies at once and removes nothing.
+            const next = vi.fn();
+            await act(async () => { await hook.getCurrent().releaseFailedCreationThen(next); });
+            expect(next).toHaveBeenCalledOnce();
+            expect(deletes()).toHaveLength(1);
+            expect(spawnRequests).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+    it('shows a refused replacement Delete after prompt edits and keeps the failed draft', async () => {
+        const selection = await createManagedDraft();
+        const deleteReached = createDeferred<void>();
+        const deleteResult = createDeferred<void>();
+        managedMachine = { id: 'replace-paid', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, machineSetup: { setup: { scripts: [{ body: 'echo setup' }] },
+                state: 'failed', errorCode: 'setup_failed' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.delete', tokenEpoch: 0,
+            execute: async (input, context) => {
+                managedDeleteRequests.push({ actionId: 'machines.managed.delete', target: context.target, input });
+                deleteReached.resolve();
+                await deleteResult.promise;
+                return { kind: 'refused', code: 'controller_unavailable',
+                    machineReferences: { homeId: runtime.serverIdentityId, machineId: 'm1', coverage: 'complete', references: [], unavailable: [] } };
+            },
+        });
+        const inputs = await readCurrentProjection();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
+        const { Modal } = await import('@/modal');
+        const retired = vi.fn();
+        const hook = await mount(inputs, false, {
+            managedMachineSelection: selection,
+            managedMachineAcquisition: { requestId: 'replaced-send', selection: selection.selection, managedId: 'replace-paid' },
+            launchUserAttemptId: 'replaced-send', onLaunchUserAttemptIdChange: () => {},
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => {}, onManagedMachineDeleteRequested: retired,
+        }, params => ({ ...params,
+            launchIntentSignature: params.promptStore.getPrompt(),
+            readLaunchIntentSignature: () => params.promptStore.getPrompt(),
+        }));
+        try {
+            await act(async () => { await hook.getCurrent().handleCreateSession({ inputTextOverride: 'Held prompt' }); });
+            await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress)
+                .toMatchObject({ kind: 'failed', code: 'setup_failed' }));
+            hook.params.promptStore.setPrompt('Edited before replacement');
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            const replaced = vi.fn();
+            let releasing: Promise<void> | undefined;
+            await act(async () => { releasing = hook.getCurrent().releaseFailedCreationThen(replaced); });
+            await deleteReached.promise;
+            await act(async () => {
+                hook.params.promptStore.setPrompt('Preserve edits made during Delete too');
+                await hook.rerender({ ...hook.params });
+            });
+            await act(async () => { deleteResult.resolve(); await releasing; });
+            expect(replaced).not.toHaveBeenCalled();
+            expect(retired).not.toHaveBeenCalled();
+            expect(hook.params.promptStore.getPrompt()).toBe('Preserve edits made during Delete too');
+            expect(hook.params.managedMachineAcquisition?.managedId).toBe('replace-paid');
+            expect(hook.getCurrent().managedMachineCreationProgress)
+                .toMatchObject({ kind: 'failed', code: 'controller_unavailable' });
+            expect(spawnRequests).toEqual([]);
+        } finally { deleteResult.resolve(); await hook.unmount(); }
     });
     it.each(['settled', 'in-flight', 'same-turn'] as const)('activates retained ordinary purpose defaults only after the selected Machine supplies an admitted Agent descriptor (%s generic read)', async (phase) => {
         retainedPurposeDefaults = { connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
@@ -869,8 +1609,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         } finally { await hook.unmount(); await defaults.unmount(); }
     });
     it.each([['keep', 'account-a'], ['stop', 'account-a'], ['delete', 'account-a'], ['stop', 'alice'], ['delete', 'alice']] as const)(
-        'settles the managed Bot %s scope through controller custodian %s before finalizing its creation draft', async (effect, custodianAccountId) => {
-        const bindsRule = effect !== 'keep' && custodianAccountId === 'account-a';
+        'settles the admitted managed Bot %s Home retention with controller custodian %s before finalizing its creation draft', async (effect, custodianAccountId) => {
         const selection = await createManagedDraft(effect);
         const promptStack = [{ id: 'session.instructions',
             ref: { kind: 'doc', serverId: runtime.serverId, artifactId: 'scope-bot-instructions' },
@@ -886,6 +1625,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
             resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} }, creationState: 'active',
             desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        if (effect !== 'keep') managedMachine = { ...managedMachine, creationScopeRetention: { effect } };
         const settlements: unknown[] = [];
         const completedCallbacks: string[] = [];
         const launchFailures: string[] = [];
@@ -899,11 +1639,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await act(async () => { send = startCreation(hook, { initialMessage: 'skip',
                 deferAcceptedDraftClearToDocument: true,
                 afterCreated: async created => {
-                    expect(scopeRules.size).toBe(bindsRule ? 1 : 0);
-                    if (bindsRule) expect([...scopeRules.values()][0]).toMatchObject({ scopeSessionId: created.sessionId,
-                        assignments: [{ machineId: 'controller' }], executionRecipe: { workflow: { t: 'plain', v: {
-                            inlineDefinition: { blocks: [{ actionId: effect === 'stop' ? 'machines.managed.power.set' : 'machines.managed.delete' }] },
-                        } } } });
+                    expect(scopeRules.size).toBe(0);
+                    expect(managedMachine?.creationScopeRetention).toEqual(effect === 'keep' ? undefined
+                        : { effect, source: { kind: 'session', sessionId: created.sessionId } });
                     await hook.rerender({ ...hook.params, managedMachineSelection: null }); completedCallbacks.push(created.sessionId);
                 },
                 onAfterCreatedSettled: settlement => { settlements.push(settlement); } }); });
@@ -914,6 +1652,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             const { storage } = await import('@/sync/domains/state/storageStore');
             storage.getState().applySessions([createSessionFixture({ id: 'created-session', serverId: runtime.serverId,
                 metadata: { machineId: 'm1', path: '/tmp', host: 'test' } })]);
+            // The Home birth owner attaches the accepted Session to the acquisition's retention choice.
+            if (effect !== 'keep') managedMachine = { ...managedMachine, creationScopeRetention: {
+                effect, source: { kind: 'session', sessionId: 'created-session' },
+            } };
             spawnResult.resolve(SessionSpawnNewResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId: 'created-session',
                 executionTarget: { serverId: runtime.serverId, machineId: 'm1' },
                 organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }));
@@ -1272,7 +2014,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('keeps the authored draft and says its Instructions could not be prepared when the document store refuses', async () => {
+    it.each(['open', 'startAnother'] as const)('keeps the shown prompt and launch choices after Instructions refusal with afterSend=%s', async afterSend => {
         instructionsCreateUnavailable = true;
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
         const draftId = 'authored-instructions-document-failed';
@@ -1282,24 +2024,31 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { buildNewSessionAuthoringDraftFromPersistedDraft } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
-            input: '', sessionName: 'Build helper', initialSessionFacts: { bot: { kind: 'bot' }, createdAsBot: true }, instructionsDraft,
+            input: 'Keep this authored prompt', sessionName: 'Build helper', initialSessionFacts: { bot: { kind: 'bot' }, createdAsBot: true }, instructionsDraft,
             selectedMachineId: 'm1', selectedPath: '/tmp', targetServerId: runtime.serverId,
             selectedProfileId: null, selectedSecretId: null, agentType: agentId, agentTarget,
             permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
         } });
         const reopened = readNewSessionDraftFromRepository({ scope, draftId });
         if (!reopened) throw new Error('Expected ordinary authored Bot draft');
-        const hook = await mount(await readCurrentProjection(), false, { draftId,
+        const onStartAnother = vi.fn();
+        const promptStore = createNewSessionPromptStore(reopened.input);
+        const hook = await mount(await readCurrentProjection(), false, { draftId, promptStore, onStartAnother,
             authoringDraft: buildNewSessionAuthoringDraftFromPersistedDraft(reopened), getInstructionsDraft: () => instructionsDraft });
         const { Modal } = await import('@/modal');
         const { t } = await import('@/text');
         vi.mocked(Modal.alert).mockClear();
         try {
-            await act(async () => { await hook.getCurrent().handleCreateSession({ initialMessage: 'skip' }); });
+            await act(async () => { await startCreation(hook, { afterSend }); });
             expect(spawnRequests).toEqual([]);
             expect(instructionsArtifacts.list()).toEqual([]);
-            expect(vi.mocked(Modal.alert).mock.calls).toContainEqual([t('common.error'), t('bots.create.documentFailed')]);
-            expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ sessionName: 'Build helper', instructionsDraft });
+            expect(onStartAnother).not.toHaveBeenCalled();
+            expect(promptStore.getPrompt()).toBe('Keep this authored prompt');
+            expect(vi.mocked(Modal.alert).mock.calls).toContainEqual([t('common.error'), t('bots.create.documentFailed'), undefined]);
+            expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                input: 'Keep this authored prompt', sessionName: 'Build helper', instructionsDraft,
+                selectedMachineId: 'm1', selectedPath: '/tmp', agentType: reopened.agentType, agentTarget, permissionMode: 'default',
+            });
         } finally { await hook.unmount(); }
     });
 
@@ -1313,8 +2062,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'native_intent_unsupported' });
         await hook.unmount();
     });
-    it('uses a fresh request after explicit replacement cleared the previous paid reference, even for the same recipe', async () => {
-        const managedDraft = await createManagedDraft();
+    it('uses a fresh request after explicit replacement, including archive Stop on a suspend-only provider', async () => {
+        const draft = await createManagedDraft('stop');
+        const managedDraft = { ...draft, receipt: { ...draft.receipt,
+            retentionCapabilities: { supportedIntents: ['start' as const, 'suspend' as const, 'delete' as const] } } };
         const references: Array<NonNullable<Parameters<typeof useCreateNewSession>[0]['managedMachineAcquisition']>> = [];
         const hook = await mount(null, false, {
             managedMachineSelection: managedDraft,
@@ -1340,6 +2091,47 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(spawnRequests[0]?.agentTarget).toEqual(agentTarget);
             expect(spawnRequests[0]?.agentTarget.identity).toEqual(identity);
         } finally {
+            spawnResult.resolve({ type: 'error', code: 'machine_offline', retryable: true });
+            await act(async () => { await pending; });
+            await hook.unmount();
+        }
+    });
+
+    it.each([
+        { reportedPath: '/tmp', confirm: false, warning: true, admitted: false },
+        { reportedPath: '/tmp', confirm: true, warning: true, admitted: true },
+        { reportedPath: '/different-checkout', confirm: false, warning: false, admitted: true },
+    ])('warns before a fresh Default launch only for its current folder with configured model evidence $reportedPath, continue $confirm', async ({ reportedPath, confirm, warning, admitted }) => {
+        const { Modal } = await import('@/modal');
+        const answer = createDeferred<boolean>();
+        vi.mocked(Modal.confirm).mockReturnValue(answer.promise);
+        const beginLaunch = vi.fn();
+        const promptStore = createNewSessionPromptStore('Keep this draft');
+        const hook = await mount(await readCurrentProjection(), false, {
+            unavailableConfiguredDefaultModel: { cwd: reportedPath, modelId: 'configured-model' },
+            onLaunchUserAttemptIdChange: beginLaunch,
+            promptStore,
+        });
+        let pending: void | Promise<void> = undefined;
+        try {
+            await act(async () => { pending = hook.getCurrent().handleCreateSession(); });
+            if (warning) {
+                await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledWith(expect.any(String),
+                    expect.stringContaining('configured-model'), expect.any(Object)));
+                expect(beginLaunch).not.toHaveBeenCalled();
+                expect(spawnRequests).toEqual([]);
+                await act(async () => { answer.resolve(confirm); });
+            }
+            if (admitted) await vi.waitFor(() => expect(beginLaunch).toHaveBeenCalledWith(expect.any(String)));
+            else {
+                await vi.waitFor(() => expect(hook.params.setIsCreating).toHaveBeenLastCalledWith(false));
+                expect(beginLaunch).not.toHaveBeenCalled();
+                expect(spawnRequests).toEqual([]);
+                expect(promptStore.getPrompt()).toBe('Keep this draft');
+            }
+            expect(Modal.confirm).toHaveBeenCalledTimes(warning ? 1 : 0);
+        } finally {
+            answer.resolve(false);
             spawnResult.resolve({ type: 'error', code: 'machine_offline', retryable: true });
             await act(async () => { await pending; });
             await hook.unmount();

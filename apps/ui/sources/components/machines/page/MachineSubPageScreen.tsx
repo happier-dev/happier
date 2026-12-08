@@ -4,34 +4,39 @@ import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation'
 
 import { Redirect, Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { AgentSignInPaneHost } from '@/components/machines/agents/AgentSignInPaneHost';
+import { MachineProjectTerminalsSection } from '@/components/machines/MachineProjectTerminalsSection';
+import { MachineRunsSection } from '@/components/machines/runs/MachineRunsSection';
+import { MachineSharedWorkflowRunsSection } from '@/components/machines/runs/MachineSharedWorkflowRunsSection';
+import { MachineRecentSessionsSection } from '@/components/machines/sessions/MachineRecentSessionsSection';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { MachineAgentsSection } from '@/components/machines/agents/MachineAgentsSection';
 import { MachineDetailsSection } from '@/components/machines/details/MachineDetailsSection';
 import { MachineDoctorPageBody } from '@/components/machines/doctorSnapshot/MachineDoctorPageBody';
-import { MachineInstallablesSection } from '@/components/machines/installables/MachineInstallablesSection';
 import { MachineTerminalPageBody } from '@/components/machines/terminal/MachineTerminalPageBody';
+import { MachineComputerUseSection } from '@/components/machines/computer/MachineComputerUseSection';
+import { MachineComputerScreen } from '@/components/computer/MachineComputerScreen';
 import { MachineAlertsPage } from '@/components/machines/vitals/MachineAlertsPage';
 import { MachineDirectConnectionSection } from '@/components/settings/connections/DirectConnectionSettings';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
-import { MachineSharingSection } from '@/components/sharing/machines/MachineSharingSection';
-import { MachineWorkSummaryReader } from '@/components/sharing/machines/MachineWorkSummaryReader';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { isMachineDisplayHydrating } from '@/utils/sessions/machineDisplayNames';
 import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagnostics';
+import { sync } from '@/sync/sync';
 
 import { MachineTabSubHead } from './MachineTabSubHead';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { useMachinesDoor } from './machinesDoor';
-import { isMachineSubPageId, MACHINE_SUB_PAGE_TITLE_KEYS, type MachineSubPageId } from './machineSubPages';
+import { isMachineSubPageId, MACHINE_SUB_PAGE_TITLE_KEYS, machineSubPageMovedToTab, type MachineSubPageId } from './machineSubPages';
 import { useMachinePageTarget, type MachinePageTarget } from './useMachinePageTarget';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useMachinePagePresenceTarget } from './machinePagePresence';
 
 /**
  * A page "This machine" pushes in the detail pane (lab `DD`), in both doors, with the one head every page a machine
@@ -41,34 +46,37 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
  */
 export function MachineSubPageScreen() {
     const language = usePreferredLanguage();
-    const target = useMachinePageTarget();
-    const door = useMachinesDoor();
-    const router = useRouter();
     const params = useLocalSearchParams<{ page?: string }>();
     const page = params.page;
+    const target = useMachinePageTarget('full', { captureLastSeenOnOpen: page === 'details' });
+    const door = useMachinesDoor();
+    const router = useRouter();
     const hostedInCollection = useHappierCollectionLayout() !== null;
-    // Under a phone's title chrome the head keeps the shorter top inset; its crumb stays (the chrome draws no back of its own here).
+    // Under a phone's title chrome the head keeps the shorter top inset; the head drops its crumb when that bar draws a Back.
     const underChrome = useNavigationTitleChromeShowsTitle();
     const [refreshKey, bumpRefreshKey] = React.useReducer((value: number) => value + 1, 0);
     const [isRefreshing, setIsRefreshing] = React.useState(false);
-    const { execute: refreshInventory } = useMountedActionExecution(target.serverId);
+    const { serverId, machineId } = target;
     const handleRefresh = React.useCallback(async () => {
+        if (!machineId) return;
         setIsRefreshing(true);
         try {
             await runRefreshDiagnosticAction({ action: 'pull_to_refresh', screen: 'machine_detail' }, async () => {
                 bumpRefreshKey();
-                const result = await refreshInventory('machines.list', { serverId: target.serverId, refresh: true });
-                if (!result.ok) throw new Error(result.error);
+                await sync.refreshMachines({ serverId, machineId });
             });
         } finally {
             setIsRefreshing(false);
         }
-    }, [refreshInventory, target.serverId]);
+    }, [machineId, serverId]);
+    // The way back names the machine once its name is read; while its details are still being read it says Back,
+    // never the loading placeholder as if it were the name.
+    const backLabel = target.machine && !isMachineDisplayHydrating(target.machine) ? target.machineName : t('machine.back');
     const screenOptions = React.useMemo(() => ({
         headerShown: !hostedInCollection,
         headerTitle: '',
-        headerBackTitle: target.machine ? target.machineName : t('machine.back'),
-    } as const), [language, hostedInCollection, target.machine, target.machineName]);
+        headerBackTitle: backLabel,
+    } as const), [language, hostedInCollection, backLabel]);
 
     const pageHref = target.machineId ? machinePageHref({ door, target: { machineId: target.machineId, serverId: target.serverId || undefined } }) : null;
     const goBack = React.useCallback(() => {
@@ -76,7 +84,14 @@ export function MachineSubPageScreen() {
         const result = runGuardedNavigation(() => router.dismissTo(pageHref as never));
         if (result !== true) fireAndForget(result, { tag: 'MachineSubPage.back' });
     }, [pageHref, router]);
-    if (!isMachineSubPageId(page)) return pageHref ? <Redirect href={pageHref as never} /> : null;
+    if (!isMachineSubPageId(page)) {
+        // A page that moved into a tab (Security, Network, Sharing, Tools) opens its place there; anything else opens the machine.
+        const movedTo = machineSubPageMovedToTab(page);
+        const href = movedTo && target.machineId
+            ? machinePageHref({ door, target: { machineId: target.machineId, serverId: target.serverId || undefined }, tab: movedTo })
+            : pageHref;
+        return href ? <Redirect href={href as never} /> : null;
+    }
 
     const content = (
         <ItemList pageColumn="wide" refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />} keyboardShouldPersistTaps="handled">
@@ -85,12 +100,8 @@ export function MachineSubPageScreen() {
                 placement="page"
                 underNativeChrome={underChrome}
                 title={t(MACHINE_SUB_PAGE_TITLE_KEYS[page])}
-                back={!pageHref ? null : { label: target.machine ? target.machineName : t('machine.back'), onPress: goBack, testID: `machine-sub-page-back-${page}` }}
-                // Sharing's page is its one section (lab m-share A): the head says what it does, the section repeats nothing.
-                // Someone the machine is shared with reads what they can do here, not what adding people does.
-                description={target.machine && page === 'sharing'
-                    ? t(target.machine.isShared ? 'machines.sharing.recipientDescription' : 'machines.sharing.description', { machine: target.machineSentenceName })
-                    : null}
+                back={!pageHref ? null : { label: backLabel, onPress: goBack, testID: `machine-sub-page-back-${page}` }}
+                description={target.machine && page === 'computer' ? t('computerUse.providers.pageDescription', { machine: target.machineSentenceName }) : null}
             />
             {target.machine ? (
                 <MachineSubPageBody page={page} target={target} machine={target.machine} refreshKey={refreshKey} />
@@ -98,7 +109,7 @@ export function MachineSubPageScreen() {
                 <ItemGroup surface="none">
                     {target.isHydratingMachine
                         ? <SurfaceStateCard testID="machine-detail-loading" kind="loading" title={t('common.loading')} />
-                        : <SurfaceStateCard testID="machine-detail-not-found" kind="unavailable" title={t('machine.notFound')} />}
+                        : <SurfaceStateCard testID="machine-detail-not-found" kind="unavailable" title={t('machine.notFound')} reason={t('machine.notFoundReason')} />}
                 </ItemGroup>
             )}
         </ItemList>
@@ -121,36 +132,54 @@ function MachineSubPageBody(props: Readonly<{
     machine: Machine;
     refreshKey: number;
 }>) {
-    const { target, machine } = props;
+    const { machine } = props;
+    const target = useMachinePagePresenceTarget(props.target);
     const serverId = target.serverId;
-    const activeAccountScope = useActiveServerAccountScope();
     switch (props.page) {
-        case 'sharing':
-            return activeAccountScope && areServerProfileIdentifiersEquivalent(activeAccountScope.serverId, serverId) ? (
-                <>
-                    <MachineSharingSection machineId={machine.id} machineName={target.machineSentenceName} scope={activeAccountScope} online={target.online} />
-                    {/* Who else works here is read by the machine for its owner and managers only (D8). */}
-                    {!machine.isShared || machine.access?.role === 'manage' ? (
-                        <MachineWorkSummaryReader machineId={machine.id} machineName={target.machineSentenceName} scope={activeAccountScope}
-                            online={target.online} refreshKey={props.refreshKey} />
-                    ) : null}
-                </>
-            ) : null;
         case 'agents':
             // The page's header is already "Agents": the section does not repeat it.
             return <MachineAgentsSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} titled={false} />;
         case 'terminal':
             return <MachineTerminalPageBody machine={machine} serverId={serverId} isServerSwitching={target.isServerSwitching} refreshKey={props.refreshKey} />;
+        case 'computer':
+            return <>
+                <MachineComputerScreen serverId={serverId} machineId={machine.id} />
+                <MachineComputerUseSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} online={target.online === true} />
+            </>;
         case 'connection':
             return <MachineDirectConnectionSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} />;
-        case 'installables':
-            return <MachineInstallablesSection machineId={machine.id} serverId={serverId} />;
         case 'doctor':
             return <MachineDoctorPageBody machine={machine} serverId={serverId} switchReady={target.switchReady} refreshKey={props.refreshKey} />;
         case 'details':
-            return <MachineDetailsSection machine={machine} serverId={serverId} />;
+            return <MachineDetailsSection machine={machine} serverId={serverId} lastSeenAtOnOpen={target.lastSeenAtOnOpen} />;
         case 'alerts':
             return <MachineAlertsPage serverId={serverId} machine={machine} machineName={target.machineSentenceName} />;
+        case 'sessions':
+            return <MachineRecentSessionsSection machineId={machine.id} serverId={serverId} />;
+        case 'terminals':
+            return <MachineProjectTerminalsSection machineId={machine.id} serverId={serverId} />;
+        case 'runs':
+            return <MachineWorkRunsBody machine={machine} serverId={serverId} online={target.online} isServerSwitching={target.isServerSwitching}
+                refreshKey={props.refreshKey} />;
     }
+}
+
+/** Runs and workflows: this machine's runs, then the workflows other people run on it (owner/manager only). */
+function MachineWorkRunsBody(props: Readonly<{ machine: Machine; serverId: string; online: boolean | null; isServerSwitching: boolean; refreshKey: number }>) {
+    const canManage = canManageMachine(props.machine);
+    return (
+        <>
+            <MachineRunsSection machine={props.machine} serverId={props.serverId} online={props.online}
+                isServerSwitching={props.isServerSwitching} refreshKey={props.refreshKey} />
+            {canManage ? (
+                <MachineOwnedSharedWorkflowRunsSection machineId={props.machine.id} serverId={props.serverId} refreshKey={props.refreshKey} />
+            ) : null}
+        </>
+    );
+}
+
+function MachineOwnedSharedWorkflowRunsSection(props: Readonly<{ machineId: string; serverId: string; refreshKey: number }>) {
+    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    return <MachineSharedWorkflowRunsSection machineId={props.machineId} lifetime={binding ?? null} refreshKey={props.refreshKey} />;
 }
 

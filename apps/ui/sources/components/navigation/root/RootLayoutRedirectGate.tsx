@@ -1,4 +1,6 @@
-import { Redirect, router, useGlobalSearchParams, usePathname, useSegments } from 'expo-router';
+import { Redirect, router } from 'expo-router';
+import { useCurrentRouteParams, useCurrentRoutePathname, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
+import { AppLaunchState } from '@/components/appShell/workspace/AppLaunchState';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -14,22 +16,70 @@ import { resolveWebServerUrlOverrideAction } from '@/sync/domains/server/url/res
 import {
     commitWebServerUrlOverride,
     consumeWebServerUrlOverrideFromLocation,
+    readWebDestinationServerIdFromLocation,
+    resolveWebServerEntrySignInRoute,
 } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
-import { resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
+import { KnownHomeGate } from '@/components/sessions/access/KnownHomeGate';
+import { areServerProfileIdentifiersEquivalent, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
-import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
-import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
+import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
+import { connectHomeAtAddress, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
+import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, describeUnreachableHome, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
-import { isDesktopHost } from '@/utils/platform/desktopHost';
-import {
-    doesOnboardingJourneyOwnTransientDemoServer,
-    useOnboardingJourneySessionActive,
-} from '@/components/onboarding/tour/state/journeySession';
+import { desktopHostKind, isDesktopHost } from '@/utils/platform/desktopHost';
+import { useDesktopMainWindowContentReady } from '@/desktop/window/useDesktopMainWindowContentReady';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
+import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { admitOpaqueInternalReturnPath, tryAdmitInternalRouteHref, withInternalRouteQueryParams } from '@/utils/path/routeUtils';
+import { parseToken } from '@/utils/auth/parseToken';
+import { SignedOutRecoveryWorkflow } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
+import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
 
 class HomeConnectRequiresDraft extends Error {}
+class HomeConnectRefusal extends Error {
+    constructor(readonly result: ConnectHomeAtAddressResult) { super(); }
+}
+
+const PROTECTED_DESTINATION_PARAM = 'onboardingDestination';
+
+function matchesSignedInAccount(expectedAccountId: string | null, token: string | undefined): boolean {
+    if (expectedAccountId === null) return true;
+    try {
+        return Boolean(token && parseToken(token) === expectedAccountId);
+    } catch {
+        return false;
+    }
+}
+
+function admitProtectedPath(value: unknown): string | null {
+    const path = admitOpaqueInternalReturnPath(value);
+    if (!path || path === '/' || path.includes('?') || path.includes('#')) return null;
+    return path;
+}
+
+function readProtectedDestination(value: string): Readonly<{
+    path: string;
+    homeId: string | null;
+    explicitHome: boolean;
+    accountId: string | null;
+}> | null {
+    try {
+        const parsed: unknown = JSON.parse(value);
+        if (!Array.isArray(parsed) || parsed.length !== 4) return null;
+        const [rawPath, homeId, explicitHome, accountId]: unknown[] = parsed;
+        const path = admitProtectedPath(rawPath);
+        if (!path || typeof explicitHome !== 'boolean') return null;
+        if (homeId !== null && (typeof homeId !== 'string' || !homeId)) return null;
+        if (explicitHome && homeId === null) return null;
+        if (accountId !== null && (typeof accountId !== 'string' || !accountId)) return null;
+        return { path, homeId, explicitHome, accountId };
+    } catch {
+        return null;
+    }
+}
 
 const WebServerOverrideNavigationContext = React.createContext<Readonly<{
     draftHref: string | null;
@@ -39,7 +89,7 @@ const WebServerOverrideNavigationContext = React.createContext<Readonly<{
 /**
  * Single navigation-subscribing render owner for the app root layout.
  *
- * It subscribes to `useSegments()` / `usePathname()` / `useGlobalSearchParams()` (which change per
+ * It subscribes to `useCurrentRouteSegments()` / `usePathname()` / `useGlobalSearchParams()` (which change per
  * navigation) plus the connectivity/server signals that drive the unauthenticated redirect and the
  * session-route auth-recovery hold. It is the
  * ONLY navigation-subscribing owner in the root-layout render path: when no redirect/hold applies it
@@ -50,9 +100,9 @@ const WebServerOverrideNavigationContext = React.createContext<Readonly<{
 export function RootLayoutRedirectGate({ children }: { children: React.ReactNode }): React.ReactElement | null {
     const auth = useAuth();
     const isAuthenticated = auth.isAuthenticated;
-    const segments = useSegments();
-    const pathname = usePathname();
-    const globalSearchParams = useGlobalSearchParams();
+    const segments = useCurrentRouteSegments();
+    const pathname = useCurrentRoutePathname();
+    const globalSearchParams = useCurrentRouteParams();
     const endpointConnectivity = useEndpointConnectivity();
     const syncError = useSyncError();
     const activeServerSnapshot = useActiveServerSnapshot();
@@ -95,18 +145,77 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
 
     const shouldRedirect =
         !isAuthenticated
-        && !isPublicRouteForUnauthenticated(segments)
+        && !isPublicRouteForUnauthenticated([...segments])
         && !shouldHoldProtectedRouteForAuthRecovery;
 
+    const pending = pathname === '/' ? firstRouteParam(globalSearchParams[PROTECTED_DESTINATION_PARAM]) : '';
+    const destination = React.useMemo(() => pending ? readProtectedDestination(pending) : null, [pending]);
+    const signInEntry = React.useMemo(() => {
+        if (!destination) return null;
+        const entry = resolveWebServerEntrySignInRoute();
+        return {
+            returnTo: withInternalRouteQueryParams(entry, { [PROTECTED_DESTINATION_PARAM]: pending }),
+            abandon: () => router.replace(entry),
+        };
+    }, [destination, pending]);
+    const finishSignIn = isAuthenticated && Boolean(pending) && !suppliedHomeNavigation?.draftHref;
+    React.useLayoutEffect(() => {
+        if (!finishSignIn) return;
+        const activeHomeId = activeServerSnapshot.serverId;
+        if (!destination || !activeHomeId
+            || (destination.homeId !== null && !areServerProfileIdentifiersEquivalent(destination.homeId, activeHomeId))
+            || !matchesSignedInAccount(destination.accountId, auth.credentials?.token)) {
+            router.replace('/');
+            return;
+        }
+        const path = destination.explicitHome || destination.path.startsWith('/session/')
+            ? withInternalRouteQueryParams(destination.path, { serverId: activeHomeId })
+            : destination.path;
+        const continuation = tryAdmitInternalRouteHref(path);
+        if (continuation) resolvePostAuthLanding({ replace: router.replace, continuation });
+        else router.replace('/');
+    }, [activeServerSnapshot.serverId, auth.credentials?.token, destination, finishSignIn]);
+
     // Avoid rendering protected screens for a frame during redirect.
-    if (suppliedHomeNavigation?.draftHref) {
+    if (suppliedHomeNavigation?.draftHref || finishSignIn) {
         return null;
     }
     if (shouldRedirect) {
-        return <Redirect href="/" />;
+        const homeIdInPath = segments.includes('[serverId]');
+        const routeHomeId = firstRouteParam(globalSearchParams.serverId) || null;
+        const queryHomeId = Platform.OS === 'web'
+            ? readWebDestinationServerIdFromLocation()
+            : homeIdInPath ? null : routeHomeId;
+        const accountId = segments.includes('[accountId]') ? null : firstRouteParam(globalSearchParams.accountId) || null;
+        const path = admitProtectedPath(pathname);
+        const homeId = queryHomeId ?? (homeIdInPath ? routeHomeId : null) ?? (activeServerSnapshot.serverId || null);
+        const entry = resolveWebServerEntrySignInRoute();
+        // A bare link on a fresh device awaits the Home chosen in this attempt.
+        // The auth operation and the destination's own access policy still own access.
+        const href = path
+            ? withInternalRouteQueryParams(entry, { [PROTECTED_DESTINATION_PARAM]: JSON.stringify([path, homeId, Boolean(queryHomeId), accountId]) })
+            : entry;
+        return queryHomeId
+            ? <UnauthenticatedDestinationHome serverId={queryHomeId} href={href} />
+            : <Redirect href={href as never} />;
     }
 
-    return <>{children}</>;
+    return <WizardAuthReturnRouteContext.Provider value={signInEntry}>
+        <SignedOutRecoveryWorkflow
+            pathname={pathname}
+            signedIn={isAuthenticated}
+            homeTarget={firstRouteParam(globalSearchParams.target) || null}
+            navigation={router}
+        >
+            {children}
+        </SignedOutRecoveryWorkflow>
+    </WizardAuthReturnRouteContext.Provider>;
+}
+
+/** Boot refuses unknown Home credentials; retain that refusal without mounting the protected route. */
+function UnauthenticatedDestinationHome({ serverId, href }: Readonly<{ serverId: string; href: string }>): React.ReactElement {
+    // Profile knowledge cannot override boot's credential-adoption decision, including first-key custody.
+    return <KnownHomeGate serverId={serverId} testIDPrefix="root-destination"><Redirect href={href as never} /></KnownHomeGate>;
 }
 
 /** Keep routes registered while withholding protected scenes during a redirect. */
@@ -115,38 +224,33 @@ export function renderRootLayoutRedirectGate(props: { children: React.ReactNode 
 }
 
 /** Admit a supplied Home below modal ownership and before shell or cache consumers mount. */
-export function WebServerOverrideGate({ children }: { children: React.ReactNode }): React.ReactElement | null {
+export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<{
+    children: React.ReactNode;
+    serverUrlOverride?: string | null;
+}>): React.ReactElement | null {
+    const onContentLayout = useDesktopMainWindowContentReady();
     const { refreshFromActiveServer: refreshAuth } = useAuth();
     const activeServerSnapshot = useActiveServerSnapshot();
     const bootstrappedServerUrlRef = React.useRef(activeServerSnapshot.serverUrl ?? null);
-    const onboardingJourneyActive = useOnboardingJourneySessionActive();
-    const onboardingJourneyOwnsTransientDemoServer = doesOnboardingJourneyOwnTransientDemoServer(onboardingJourneyActive);
     const [isApplyingWebServerOverride, setIsApplyingWebServerOverride] = React.useState(() =>
-        !onboardingJourneyOwnsTransientDemoServer
-        && resolveWebServerUrlOverrideAction({ bootstrappedServerUrl: bootstrappedServerUrlRef.current }).kind === 'switch_server',
+        resolveWebServerUrlOverrideAction({ bootstrappedServerUrl: bootstrappedServerUrlRef.current, serverUrlOverride }).kind === 'switch_server',
     );
     const webServerOverrideHandledRef = React.useRef(false);
     const [draftHref, setDraftHref] = React.useState<string | null>(null);
     const consumeDraft = React.useCallback(() => { setDraftHref(null); }, []);
     const navigation = React.useMemo(() => ({ draftHref, consumeDraft }), [draftHref, consumeDraft]);
     React.useEffect(() => {
-        if (onboardingJourneyOwnsTransientDemoServer) {
-            // The journey's seeded relay is presentation-only. Keep both the override
-            // action and the root hold pending until that temporary ownership ends.
-            setIsApplyingWebServerOverride(false);
-            return;
-        }
         if (webServerOverrideHandledRef.current) return;
         const overrideAction = resolveWebServerUrlOverrideAction({
             bootstrappedServerUrl:
                 bootstrappedServerUrlRef.current,
+            serverUrlOverride,
         });
         if (overrideAction.kind === 'none') {
             setIsApplyingWebServerOverride(false);
             return;
         }
-        // Same-server refresh/URL cleanup must not unmount a still-live journey after
-        // its demo act tears down. Only a real cross-server switch owns a root hold.
+        // Same-server refresh/URL cleanup holds nothing. Only a real cross-server switch owns a root hold.
         setIsApplyingWebServerOverride(overrideAction.kind === 'switch_server');
         const suppliedNewHome = overrideAction.kind === 'switch_server'
             && !resolveUniqueServerProfileByUrl(overrideAction.serverUrl);
@@ -174,7 +278,7 @@ export function WebServerOverrideGate({ children }: { children: React.ReactNode 
                                 });
                                 if (connected.kind === 'connected') return connected.profile;
                                 if (connected.kind === 'declined') throw new HomeConnectRequiresDraft();
-                                throw new Error(homeConnectFailureMessage(connected) ?? t('common.error'));
+                                throw new HomeConnectRefusal(connected);
                             })();
                             const switched = await setActiveServerAndSwitch({
                                 serverId: profile.id,
@@ -205,12 +309,18 @@ export function WebServerOverrideGate({ children }: { children: React.ReactNode 
                         await dismissOverride();
                         return;
                     }
+                    const refusal = error instanceof HomeConnectRefusal ? error.result : undefined;
+                    console.warn('Supplied Home admission failed:', refusal?.kind ?? 'unexpected',
+                        refusal?.kind === 'unreachable' ? refusal.cause?.status : undefined);
+                    const unreachable = refusal?.kind === 'unreachable'
+                        ? describeUnreachableHome(toServerUrlDisplay(overrideAction.serverUrl))
+                        : undefined;
                     const shouldRetry = await Modal.confirm(
-                        t('common.error'),
-                        error instanceof Error ? error.message : t('common.error'),
+                        unreachable?.title ?? t('common.error'),
+                        unreachable ? '' : (refusal && homeConnectFailureMessage(refusal)) || t('errors.operationFailed'),
                         {
-                            cancelText: t('common.cancel'),
-                            confirmText: t('common.retry'),
+                            cancelText: unreachable ? t('addFlows.addHome') : t('common.cancel'),
+                            confirmText: unreachable?.retryLabel ?? t('common.retry'),
                         },
                     );
                     if (cancelled) return;
@@ -221,10 +331,14 @@ export function WebServerOverrideGate({ children }: { children: React.ReactNode 
             }
         })(), { tag: 'WebServerOverrideGate' });
         return () => { cancelled = true; controller.abort(); };
-    }, [onboardingJourneyOwnsTransientDemoServer, refreshAuth]);
+    }, [refreshAuth, serverUrlOverride]);
 
-    if (isApplyingWebServerOverride && !onboardingJourneyOwnsTransientDemoServer) {
-        return null;
+    if (isApplyingWebServerOverride) {
+        // The native main window waits for a content layout, and Home discovery waits
+        // for visibility. The boot Loading surface can reveal the window while the shell is held.
+        return serverUrlOverride === undefined && desktopHostKind() === 'tauri'
+            ? <AppLaunchState testID="app-boot-home-admission" onLayout={onContentLayout} />
+            : null;
     }
 
     return <WebServerOverrideNavigationContext.Provider value={navigation}>{children}</WebServerOverrideNavigationContext.Provider>;

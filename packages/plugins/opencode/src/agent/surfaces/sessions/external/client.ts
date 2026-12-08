@@ -6,9 +6,7 @@ import type {
   AgentExternalSessionSource,
   AgentExternalSessionsManagedEndpointRead,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import type {
-  OpenCodeNativeFetch,
-} from '../../../runtime/server/transport.js';
+import type { OpenCodeNativeFetch } from '../../../runtime/server/transport.js';
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
   normalizeOpenCodeV2Messages,
@@ -81,6 +79,7 @@ export type OpenCodeExternalSessionClient = Readonly<{
 }>;
 
 type OpenCodeFetch = OpenCodeNativeFetch;
+
 const OPENCODE_SOURCE_FIELD_MAX_LENGTH = 10_000;
 type OpenCodeNormalizedSourceFieldResult =
   | Readonly<{ ok: true; value: string | null }>
@@ -234,6 +233,12 @@ async function readResponseText(
   return new TextDecoder().decode(bytes);
 }
 
+export class OpenCodeExternalSessionHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 async function fetchJsonResponse<T>(
   url: string,
   fetchFn: OpenCodeFetch,
@@ -246,7 +251,7 @@ async function fetchJsonResponse<T>(
   });
   if (!response.ok) {
     await readResponseText(response, maxResponseBytes);
-    throw new Error(`OpenCode HTTP GET ${url} failed: ${response.status} ${response.statusText}`);
+    throw new OpenCodeExternalSessionHttpError(response.status, `OpenCode HTTP GET ${url} failed: ${response.status} ${response.statusText}`);
   }
   return {
     value: JSON.parse(await readResponseText(response, maxResponseBytes)) as T,
@@ -389,9 +394,29 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   const directory = resolveDirectory(validated.source);
   const directoryQuery = directory ? { directory } : {};
   const maxResponseBytes = readPositiveResponseByteBudget(params.maxResponseBytes);
-
-  if (params.dialect === 'v2') {
+  const v2 = params.dialect === 'v2';
+  const sessionTarget = (sessionId: string) => {
+    const id = readNonBlankOpaqueIdentifier(sessionId);
+    if (!id || id === '.' || id === '..') throw new Error('Invalid OpenCode session identity');
+    // V2 resolves location from the stored session row; V1 uses the admitted directory.
+    return buildRequestTarget(`${v2 ? '/api/session' : '/session'}/${encodeURIComponent(id)}`, v2 ? undefined : directoryQuery);
+  };
+  const sessionGet: OpenCodeExternalSessionClient['sessionGet'] = async ({ sessionId, signal }) => {
+    const value = await fetchJson<unknown>(sessionTarget(sessionId), fetchFn, maxResponseBytes, signal);
+    return v2 ? normalizeOpenCodeV2SessionInfo(readOpenCodeV2Data(value)) : value;
+  };
+  const sessionStatusList: OpenCodeExternalSessionClient['sessionStatusList'] = async (opts) => {
+    const raw = await fetchJson<unknown>(
+      v2 ? buildRequestTarget('/api/session/active') : buildRequestTarget('/session/status', directoryQuery),
+      fetchFn,
+      maxResponseBytes,
+      opts?.signal,
+    );
+    return v2 ? readOpenCodeV2ActiveSessionStatusMap(raw) : parseOpenCodeSessionStatusMap(raw);
+  };
+  if (v2) {
     return {
+      sessionGet,
       sessionList: async ({ limit, search, cursor, signal }) => {
         const sourceToken = readSourceTokenSessionListCursor(cursor, params.dialect);
         // A continuation sends the token alone: it already carries the search,
@@ -417,25 +442,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
           nextCursor: page.nextCursor,
         };
       },
-      sessionGet: async ({ sessionId, signal }) => {
-        // `/api/session/:sessionID` is resolved from the stored session row by
-        // the server's session-location middleware, so it takes no location
-        // query at all.
-        return normalizeOpenCodeV2SessionInfo(readOpenCodeV2Data(await fetchJson<unknown>(
-          buildRequestTarget(`/api/session/${encodeURIComponent(sessionId)}`),
-          fetchFn,
-          maxResponseBytes,
-          signal,
-        )));
-      },
-      sessionStatusList: async (opts) => {
-        return readOpenCodeV2ActiveSessionStatusMap(await fetchJson<unknown>(
-          buildRequestTarget('/api/session/active'),
-          fetchFn,
-          maxResponseBytes,
-          opts?.signal,
-        ));
-      },
+      sessionStatusList,
       sessionMessagesList: async ({ sessionId, limit, before, signal }) => {
         const page = readOpenCodeV2MessagePage(await fetchJson<unknown>(
           buildRequestTarget(`/api/session/${encodeURIComponent(sessionId)}/message`, {
@@ -463,6 +470,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   }
 
   return {
+    sessionGet,
     sessionList: async ({ limit, search, cursor, signal }) => {
       const sessionCursor = readUpdatedAtMsSessionListCursor(cursor, params.dialect);
       const result = await fetchJsonResponse<unknown>(buildRequestTarget('/experimental/session', {
@@ -476,23 +484,7 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
         nextCursor: result.response.headers.get('x-next-cursor'),
       };
     },
-    sessionGet: async ({ sessionId, signal }) => {
-      return await fetchJson<unknown>(
-        buildRequestTarget(`/session/${encodeURIComponent(sessionId)}`, directoryQuery),
-        fetchFn,
-        maxResponseBytes,
-        signal,
-      );
-    },
-    sessionStatusList: async (opts) => {
-      const raw = await fetchJson<unknown>(
-        buildRequestTarget('/session/status', directoryQuery),
-        fetchFn,
-        maxResponseBytes,
-        opts?.signal,
-      );
-      return parseOpenCodeSessionStatusMap(raw);
-    },
+    sessionStatusList,
     sessionMessagesList: async ({ sessionId, limit, before, signal }) => {
       const result = await fetchJsonResponse<unknown>(
         buildRequestTarget(`/session/${encodeURIComponent(sessionId)}/message`, {

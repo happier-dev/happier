@@ -14,6 +14,7 @@ import type {
 import { PluginError, isPluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { AccountKvTransaction } from '@happier-dev/plugin-sdk/storage';
+import type { HostedWebArtifactBinary } from './hostedWebArtifactBinary';
 
 type ActiveHostedWebAccountData = {
     readonly queryId: string;
@@ -30,6 +31,7 @@ type ActiveHostedWebAccountKvTransaction = Readonly<{
 }>;
 
 export type HostedWebAccountDataBridge = Readonly<{
+    artifactBinaryAvailable?: true;
     handle(
         operation: PluginHostedWebAccountDataBridgeOperationV1,
         options?: Readonly<{ signal?: AbortSignal }>,
@@ -56,11 +58,13 @@ function isAccountUnavailable(error: unknown): boolean {
  */
 export function createHostedWebAccountDataBridge(input: Readonly<{
     dataClient: PluginUiDataClient;
+    artifactBinary?: ReturnType<HostedWebArtifactBinary['mount']>;
     publish(change: PluginHostedWebAccountDataBridgeChangeV1): void;
 }>): HostedWebAccountDataBridge {
     let nextQueryId = 0;
     let nextTransactionId = 0;
     let disposed = false;
+    const dataWatches = new Map<string, Readonly<{ dispose(): void }>>();
     const activeQueries = new Map<string, ActiveHostedWebAccountData>();
     const activeTransactions = new Map<string, ActiveHostedWebAccountKvTransaction>();
 
@@ -233,6 +237,21 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
         const args = operation.arguments;
         const signalOptions = signal === undefined ? undefined : { signal };
         try {
+            if (operation.operation === 'artifact.blob.read' || operation.operation === 'artifact.blob.stage'
+                || operation.operation === 'artifact.blob.release') {
+                if (!input.artifactBinary) throw new PluginError({
+                    code: 'artifact_blob_stage_unavailable', message: 'Artifact transfer is unavailable on this surface.',
+                });
+                try {
+                    return dataResponse(await input.artifactBinary.handle(operation, signal));
+                } catch (error) {
+                    if (isPluginError(error)) throw error;
+                    throw new PluginError({
+                        code: readErrorCode(error) ?? 'content_unavailable',
+                        message: 'The Artifact package could not be transferred.',
+                    });
+                }
+            }
             let value: JsonValue = null;
             if (operation.operation === 'accountKv.transaction.begin') {
                 const transactionId = createTransactionId();
@@ -330,6 +349,24 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
                     operation.definition as unknown as PluginAccountCollectionDefinition,
                 ) as PluginUiAccountCollectionForDefinition<PluginAccountCollectionDefinition>;
                 switch (operation.operation) {
+                    case 'collection.sharing.setGrant':
+                        value = await collection.sharing.setGrant(operation.arguments[0], operation.arguments[1], signalOptions) as unknown as JsonValue;
+                        break;
+                    case 'collection.sharing.listGrants':
+                        value = await collection.sharing.listGrants(operation.arguments[0], signalOptions) as unknown as JsonValue;
+                        break;
+                    case 'collection.sharing.revokeGrant':
+                        value = await collection.sharing.revokeGrant(operation.arguments[0], operation.arguments[1], signalOptions) as unknown as JsonValue;
+                        break;
+                    case 'collection.sharing.sharedWithMe':
+                        value = await collection.sharing.sharedWithMe(operation.arguments[0], signalOptions) as unknown as JsonValue;
+                        break;
+                    case 'collection.sharing.get':
+                        value = await collection.sharing.get(operation.arguments[0], signalOptions) as unknown as JsonValue;
+                        break;
+                    case 'collection.sharing.put':
+                        value = await collection.sharing.put(operation.arguments[0], signalOptions) as unknown as JsonValue;
+                        break;
                     case 'collection.identityTag':
                         value = await collection.identityTag(args[0] as never, signalOptions);
                         break;
@@ -369,8 +406,26 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
                 }
             } else {
                 switch (operation.operation) {
+                    case 'accountData.watch': {
+                        const queryId = createQueryId();
+                        const watch = await input.dataClient.watchAccountData(operation.arguments[0],
+                            accountDataChange => { if (!disposed) input.publish({ kind: 'change', queryId,
+                                ...(accountDataChange === undefined ? {} : { accountDataChange }) }); }, { signal });
+                        if (disposed || signal?.aborted) watch.dispose();
+                        else dataWatches.set(queryId, watch);
+                        value = queryId;
+                        break;
+                    }
+                    case 'accountData.unwatch': {
+                        const queryId = operation.arguments[0];
+                        dataWatches.get(queryId)?.dispose();
+                        dataWatches.delete(queryId);
+                        value = null;
+                        break;
+                    }
                     case 'accountKv.get':
-                        value = await input.dataClient.accountKv.get(args[0] as string, signalOptions) as unknown as JsonValue;
+                        value = await input.dataClient.accountKv.get(operation.arguments[0],
+                            operation.fresh ? { ...signalOptions, fresh: true } : signalOptions) as unknown as JsonValue;
                         break;
                     case 'accountKv.set':
                         value = await input.dataClient.accountKv.set(args[0] as string, args[1] as JsonValue, {
@@ -386,8 +441,9 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
                         break;
                     case 'accountKv.list':
                         value = await input.dataClient.accountKv.list({
-                            ...(args[0] as Readonly<{ cursor?: string; limit?: number; prefix?: string }>),
-                            ...(signal === undefined ? {} : { signal }),
+                            ...operation.arguments[0],
+                            ...signalOptions,
+                            ...(operation.fresh ? { fresh: true } : {}),
                         }) as unknown as JsonValue;
                         break;
                 }
@@ -399,6 +455,7 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
     };
 
     return Object.freeze({
+        ...(input.artifactBinary ? { artifactBinaryAvailable: true as const } : {}),
         async handle(operation, options) {
             const parsed = PluginHostedWebAccountDataBridgeOperationV1Schema.parse(operation);
             if (disposed) {
@@ -419,6 +476,9 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
         dispose() {
             if (disposed) return;
             disposed = true;
+            input.artifactBinary?.dispose();
+            for (const watch of dataWatches.values()) watch.dispose();
+            dataWatches.clear();
             for (const queryId of [...activeQueries.keys()]) close(queryId);
             for (const [transactionId, transaction] of activeTransactions) {
                 activeTransactions.delete(transactionId);

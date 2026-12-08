@@ -1,26 +1,26 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { resolveHomeEnrollmentPresentation } from '@/auth/pairing/pairingPresentation';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import {
-    sealTerminalProvisioningV3Payload,
-    sealTerminalProvisioningV3TokenOnlyPayload,
-} from '@happier-dev/protocol';
+import { sealHomeQrProvisioningResponseV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealXWingBoxV1, type XWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 import { encodeBase64 } from '@/encryption/base64';
 import { encryptBox } from '@/encryption/libsodium';
 import { generateAuthKeyPair } from './qrStart';
 import { authQRWait, type AuthQrWaitOptions, type HomeQrEnrollmentTarget } from './qrWait';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 const endpointFetchMock = vi.hoisted(() => vi.fn());
-const createServerFetchAtEndpointMock = vi.hoisted(() => vi.fn<(input: unknown) => typeof endpointFetchMock>(() => endpointFetchMock));
-const serverFetchMock = vi.hoisted(() => vi.fn());
 const trackAuthEnrollmentTransientRetryMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@/sync/http/client', () => ({
-    createServerFetchAtEndpoint: (input: unknown) => createServerFetchAtEndpointMock(input),
-    serverFetch: (...args: unknown[]) => serverFetchMock(...args),
-}));
-vi.mock('@/utils/runtime/isRuntimeActive', () => ({ isRuntimeActive: () => true }));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ AppState: { currentState: 'active' } });
+});
 vi.mock('@/track', () => ({
     trackAuthEnrollmentTransientRetry: trackAuthEnrollmentTransientRetryMock,
 }));
@@ -29,13 +29,13 @@ function json(status: number, payload: unknown): Response {
     return new Response(JSON.stringify(payload), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-const HOME_B_DESCRIPTOR = {
+const HOME_B_DESCRIPTOR = HomeConnectionDescriptorV1Schema.parse({
         v: 1 as const,
         homeServerIdentityId: 'srv_home_b',
         canonicalServerUrl: 'https://home-b.test',
         revision: 1,
         endpoints: [{ kind: 'https' as const, url: 'https://home-b.test' }],
-};
+});
 let HOME_B_TARGET: HomeQrEnrollmentTarget;
 
 function createV2Context(overrides: Partial<NonNullable<AuthQrWaitOptions['v2Context']>> = {}) {
@@ -43,7 +43,7 @@ function createV2Context(overrides: Partial<NonNullable<AuthQrWaitOptions['v2Con
     return {
         pairId: 'pair-home-b',
         homeServerIdentityId: 'srv_home_b',
-        bindingSecret: new Uint8Array(32).fill(17),
+        qrSecret: new Uint8Array(32).fill(17),
         bindingProof: 'bound-proof',
         direction: 'trusted_home_displays' as const,
         issuedAtMs,
@@ -52,37 +52,42 @@ function createV2Context(overrides: Partial<NonNullable<AuthQrWaitOptions['v2Con
     };
 }
 
+let kem: XWingDraft11Kem;
+
 function authorizedV2(params: Readonly<{
-    keypair: ReturnType<typeof generateAuthKeyPair>;
+    keypair: Awaited<ReturnType<typeof generateAuthKeyPair>>;
     context: NonNullable<AuthQrWaitOptions['v2Context']>;
     token: string;
     dataKey?: Uint8Array;
     rawResponse?: Uint8Array;
 }>) {
-    const response = params.rawResponse ?? (params.dataKey
-        ? sealTerminalProvisioningV3Payload({
-            contentPrivateKey: params.dataKey,
-            terminalEphemeralPublicKey: params.keypair.publicKey,
-            pairingSecret: params.context.bindingSecret,
-            createdAtMs: params.context.issuedAtMs,
-            expiresAtMs: params.context.expiresAtMs,
-            randomBytes: tweetnacl.randomBytes,
-        })
-        : sealTerminalProvisioningV3TokenOnlyPayload({
-            terminalEphemeralPublicKey: params.keypair.publicKey,
-            pairingSecret: params.context.bindingSecret,
-            createdAtMs: params.context.issuedAtMs,
-            expiresAtMs: params.context.expiresAtMs,
-            randomBytes: tweetnacl.randomBytes,
-        }));
+    const response = params.rawResponse ?? sealHomeQrProvisioningResponseV2(
+        { ...params.context, requesterPublicKey: params.keypair.publicKey },
+        params.dataKey ? { type: 'dataKey', key: params.dataKey, contentRoot: new Uint8Array(32).fill(91) } : { type: 'tokenOnly' },
+        tweetnacl.randomBytes,
+    );
     return {
         state: 'authorized',
-        tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(params.token), params.keypair.publicKey)),
+        homeAccountId: 'home-account',
+        tokenEncrypted: encodeBase64(sealXWingBoxV1({
+            purpose: 'qr-token',
+            plaintext: new TextEncoder().encode(params.token),
+            recipientPublicKey: params.keypair.publicKey,
+            context: new TextEncoder().encode(createCanonicalJsonSigningInput({
+                accountId: 'home-account',
+                admissionId: params.context.pairId,
+                direction: 'home-to-requester',
+                homeId: params.context.homeServerIdentityId,
+            })),
+            kem,
+            randomBytes: tweetnacl.randomBytes,
+        })),
         response: encodeBase64(response),
     };
 }
 
 beforeAll(async () => {
+    kem = await loadXWingDraft11();
     const resolution = await resolveHomeEnrollmentTransport(HOME_B_DESCRIPTOR);
     if (!resolution.ok) throw new Error('Expected test Home transport');
     HOME_B_TARGET = { ...resolution.transport, serverId: 'profile-b' };
@@ -94,42 +99,67 @@ async function settle<T>(promise: Promise<T>): Promise<T> {
 }
 
 describe('authQRWait explicit-target enrollment', () => {
+    beforeEach(() => setRuntimeFetch(endpointFetchMock));
     afterEach(() => {
         endpointFetchMock.mockReset();
-        createServerFetchAtEndpointMock.mockClear();
-        createServerFetchAtEndpointMock.mockImplementation(() => endpointFetchMock);
-        serverFetchMock.mockReset();
+        resetRuntimeFetch();
         trackAuthEnrollmentTransientRetryMock.mockReset();
         vi.useRealTimers();
     });
 
     it('polls only the explicit Home and opens canonical token-only v3 material', async () => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         endpointFetchMock.mockResolvedValueOnce(json(200, authorizedV2({ keypair, context, token: 'home-b-token' })));
 
         const result = await settle(authQRWait(keypair, HOME_B_TARGET, { v2Context: context }));
 
         expect(result).toEqual({ ok: true, credentials: { token: 'home-b-token' }, homeServerIdentityId: 'srv_home_b' });
-        expect(createServerFetchAtEndpointMock).toHaveBeenCalledWith(expect.objectContaining({
-            endpointUrl: 'https://home-b.test',
-            serverId: 'profile-b',
-            credentials: null,
-        }));
-        expect(endpointFetchMock).toHaveBeenCalledWith('/v2/auth/account/request', expect.objectContaining({
+        expect(endpointFetchMock).toHaveBeenCalledWith('https://home-b.test/v2/auth/account/request', expect.objectContaining({
             body: JSON.stringify({
                 publicKey: encodeBase64(keypair.publicKey),
                 pairId: context.pairId,
                 homeServerIdentityId: context.homeServerIdentityId,
             }),
-        }), expect.anything());
-        expect(serverFetchMock).not.toHaveBeenCalled();
+        }));
     });
+
+    it.each(['valid', 'wrong-home', 'wrong-account', 'wrong-exchange', 'wrong-recipient', 'classical'] as const)(
+        'admits a %s protected token only for the exact QR response', async (scenario) => {
+            const keypair = await generateAuthKeyPair();
+            const context = createV2Context();
+            const payload = authorizedV2({ keypair, context, token: 'home-b-token' });
+            const otherRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(92));
+            const authContext = new TextEncoder().encode(JSON.stringify({
+                accountId: scenario === 'wrong-account' ? 'other-home-account' : 'home-account',
+                admissionId: scenario === 'wrong-exchange' ? 'other-pair' : context.pairId,
+                direction: 'home-to-requester',
+                homeId: scenario === 'wrong-home' ? 'srv_home_other' : context.homeServerIdentityId,
+            }));
+            const tokenEncrypted = scenario === 'classical' ? encodeBase64(encryptBox(
+                new TextEncoder().encode('home-b-token'), tweetnacl.box.keyPair().publicKey,
+            )) : encodeBase64(sealXWingBoxV1({
+                purpose: 'qr-token',
+                plaintext: new TextEncoder().encode('home-b-token'),
+                recipientPublicKey: scenario === 'wrong-recipient' ? otherRecipient.publicKey : keypair.publicKey,
+                context: authContext,
+                kem,
+                randomBytes: tweetnacl.randomBytes,
+            }));
+            endpointFetchMock.mockResolvedValueOnce(json(200, { ...payload, homeAccountId: 'home-account', tokenEncrypted }));
+
+            const result = await authQRWait(keypair, HOME_B_TARGET, { v2Context: context });
+            expect(result).toEqual(scenario === 'valid'
+                ? { ok: true, credentials: { token: 'home-b-token' }, homeServerIdentityId: 'srv_home_b' }
+                : { ok: false, reason: 'malformed_response' });
+            expect(endpointFetchMock).toHaveBeenCalledTimes(1);
+        },
+    );
 
     it('maps canonical dataKey v3 material using X25519 scalar public derivation', async () => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         const dataKey = new Uint8Array(Array.from({ length: 32 }, (_, index) => index + 1));
         const publicKey = tweetnacl.box.keyPair.fromSecretKey(dataKey).publicKey;
@@ -139,15 +169,15 @@ describe('authQRWait explicit-target enrollment', () => {
             ok: true,
             credentials: {
                 token: 'data-key-token',
-                encryption: { machineKey: encodeBase64(dataKey), publicKey: encodeBase64(publicKey) },
+                encryption: { machineKey: encodeBase64(dataKey), publicKey: encodeBase64(publicKey), contentRoot: encodeBase64(new Uint8Array(32).fill(91)) },
             },
             homeServerIdentityId: 'srv_home_b',
         });
     });
 
-    it('rejects raw legacy/custom JSON instead of opening a competing envelope', async () => {
+    it('reports an unknown pairing envelope to the requester', async () => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         endpointFetchMock.mockResolvedValueOnce(json(200, authorizedV2({
             keypair,
@@ -157,21 +187,24 @@ describe('authQRWait explicit-target enrollment', () => {
         })));
 
         const result = await settle(authQRWait(keypair, HOME_B_TARGET, { v2Context: context }));
-        expect(result).toEqual({ ok: false, reason: 'malformed_response' });
+        expect(result).toEqual({ ok: false, reason: 'unknown_pairing_envelope' });
+        if (result.ok || result.reason !== 'unknown_pairing_envelope') throw new Error('Expected typed pairing failure');
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: 'invalid', failure: result.reason }))
+            .toMatchObject({ primaryTranslationKey: 'connect.unsupportedEnrollmentResponseBody', recoveryAction: 'create_new_qr' });
         expect(JSON.stringify(result)).not.toContain('must-not-leak');
     });
 
     it.each([
         ['oversized', 'malformed_response'],
-        ['tampered', 'malformed_response'],
+        ['tampered', 'wrong_pairing_transcript'],
     ])('rejects %s response terminally', async (variant, expectedReason) => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         const valid = authorizedV2({ keypair, context, token: 't' });
         const payload = variant === 'oversized'
                 ? { ...valid, response: 'A'.repeat(20_000) }
-                : { ...valid, response: `${valid.response.startsWith('A') ? 'B' : 'A'}${valid.response.slice(1)}` };
+                : { ...valid, response: `${valid.response.slice(0, 40)}${valid.response[40] === 'A' ? 'B' : 'A'}${valid.response.slice(41)}` };
         endpointFetchMock.mockResolvedValueOnce(json(200, payload));
 
         await expect(settle(authQRWait(keypair, HOME_B_TARGET, { v2Context: context })))
@@ -183,7 +216,7 @@ describe('authQRWait explicit-target enrollment', () => {
         ['whitespace-contaminated', (value: string) => `${value.slice(0, 4)} ${value.slice(4)}`],
     ])('rejects noncanonical %s tokenEncrypted base64 instead of lenient decoding', async (_variant, mutateTokenEncrypted) => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         const valid = authorizedV2({ keypair, context, token: 'home-b-token' });
         endpointFetchMock.mockResolvedValueOnce(json(200, {
@@ -201,7 +234,7 @@ describe('authQRWait explicit-target enrollment', () => {
         ['whitespace-only', '   '],
     ])('rejects %s in the decrypted raw token', async (_variant, token) => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         endpointFetchMock.mockResolvedValueOnce(json(200, authorizedV2({ keypair, context, token })));
 
@@ -212,7 +245,7 @@ describe('authQRWait explicit-target enrollment', () => {
 
     it('retries transient transport failure and then succeeds', async () => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         endpointFetchMock
             .mockRejectedValueOnce(new TypeError('network'))
@@ -231,7 +264,7 @@ describe('authQRWait explicit-target enrollment', () => {
 
     it('returns a direct-QR rejection as a typed terminal result', async () => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         endpointFetchMock.mockResolvedValueOnce(json(200, { state: 'rejected' }));
 
@@ -241,7 +274,7 @@ describe('authQRWait explicit-target enrollment', () => {
     });
 
     it('aborts the in-flight poll without scheduling another request', async () => {
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         const controller = new AbortController();
         endpointFetchMock.mockImplementationOnce((_path: string, init: RequestInit) => new Promise((_resolve, reject) => {
@@ -263,7 +296,7 @@ describe('authQRWait explicit-target enrollment', () => {
 
     it('cancels immediately during transient retry backoff', async () => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         const controller = new AbortController();
         endpointFetchMock.mockRejectedValueOnce(new TypeError('network'));
@@ -282,7 +315,7 @@ describe('authQRWait explicit-target enrollment', () => {
 
     it('stops at the invite expiry instead of sleeping through a longer retry backoff', async () => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const issuedAtMs = Date.now();
         const context = createV2Context({
             issuedAtMs,
@@ -307,7 +340,7 @@ describe('authQRWait explicit-target enrollment', () => {
 
     it('aborts an in-flight status request at the invite deadline', async () => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const issuedAtMs = Date.now();
         const context = createV2Context({ issuedAtMs, expiresAtMs: issuedAtMs + 500 });
         // Collected rather than held in a single `let`: a variable only ever assigned inside
@@ -334,23 +367,22 @@ describe('authQRWait explicit-target enrollment', () => {
         { label: 'a request bound to another target', status: 403, reason: 'wrong_target' },
     ])('never falls back from V2 to V1 or accepts plaintext token response ($label)', async ({ status, reason }) => {
         vi.useFakeTimers();
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         const context = createV2Context();
         endpointFetchMock.mockResolvedValueOnce(json(status, { state: 'authorized', token: 'plaintext' }));
 
         const result = await settle(authQRWait(keypair, HOME_B_TARGET, { v2Context: context }));
         expect(result).toEqual({ ok: false, reason });
         expect(JSON.stringify(result)).not.toContain('plaintext');
-        expect(endpointFetchMock.mock.calls.map((call) => call[0])).toEqual(['/v2/auth/account/request']);
+        expect(endpointFetchMock.mock.calls.map((call) => call[0])).toEqual(['https://home-b.test/v2/auth/account/request']);
     });
 
     it('fails closed before network use without immutable V2 binding context', async () => {
-        const keypair = generateAuthKeyPair();
+        const keypair = await generateAuthKeyPair();
         await expect(authQRWait(keypair, HOME_B_TARGET)).resolves.toEqual({
             ok: false,
             reason: 'update_required',
         });
         expect(endpointFetchMock).not.toHaveBeenCalled();
-        expect(serverFetchMock).not.toHaveBeenCalled();
     });
 });

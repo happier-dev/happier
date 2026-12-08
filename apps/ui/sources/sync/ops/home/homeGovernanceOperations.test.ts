@@ -23,6 +23,8 @@ vi.mock('@/modal', async () => {
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// Cold source transformation belongs to collection, before the first mutation.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 // Cold source transformation is collection work, outside the contract's mutation deadline.
 const homeOperations = await import('./homeGovernanceOperations');
@@ -158,7 +160,7 @@ describe('home governance mutations', () => {
             'home.accounts.role.set',
             { accountId: 'acc_target', homeRole: 'admin' },
             { surface: 'ui', serverId: homeA },
-        )).rejects.toThrow('action_home_signed_out');
+        )).resolves.toMatchObject({ ok: false, errorCode: 'action_home_signed_out' });
         expect(harness.requestsFor('/v1/home/accounts/role/set')).toEqual([]);
     });
 
@@ -190,6 +192,8 @@ describe('home governance mutations', () => {
 
     it('re-reads the same Home only after a change it actually accepted', async () => {
         const home = await addHome();
+        // An administered Home: its eligibility admits the governance re-read.
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
         harness.answer(home, '/v1/home/accounts/disable', {
             body: homeAccountRowFixture('acc_target', { status: 'suspended' }),
         });
@@ -252,6 +256,8 @@ describe('home governance mutations', () => {
 
     it('keeps an unfinished erasure distinguishable from a completed one', async () => {
         const home = await addHome();
+        // An administered Home: its eligibility admits the governance re-read.
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
         harness.answer(home, '/v1/home/accounts/delete', {
             body: { status: 'disabled_pending_completion' },
         });
@@ -381,6 +387,8 @@ describe('home governance mutations', () => {
 
     it('claims an ownerless Home with its code and re-reads the Home only once it was accepted', async () => {
         const home = await addHome();
+        // An administered Home: its eligibility admits the governance re-read.
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
         const { claimHomeWithCode } = await operations();
         const scope = { serverId: home, accountId: 'account-admin' } as const;
 

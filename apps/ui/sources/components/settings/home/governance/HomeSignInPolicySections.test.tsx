@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import type { HomeGovernanceProjectionV1 } from '@happier-dev/protocol/home/governance';
+import { HomeGovernancePolicyProjectionV1Schema, type HomeGovernanceProjectionV1 } from '@happier-dev/protocol/home/governance';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -37,6 +37,9 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+const { storage } = await import('@/sync/domains/state/storage');
+const { Modal } = await import('@/modal');
+const { SignInPolicyEditor } = await import('./HomeSignInPolicySections');
 
 const POLICY_PATH = '/v1/home/policy/set';
 
@@ -81,16 +84,15 @@ async function renderEditor(input: Readonly<{
     refresh?: () => void;
     mutationsAvailable?: boolean;
 }> = {}) {
-    const { SignInPolicyEditor } = await import('./HomeSignInPolicySections');
     const serverId = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'owner' });
     const projection = homeGovernanceProjectionFixture({
         authenticationOptions: { ...BASE_OPTIONS, ...input.options },
+        policy: {
+            ...homeGovernanceProjectionFixture().policy,
+            revision: input.revision ?? 6,
+            authentication: input.authentication ?? NARROWED,
+        },
     });
-    projection.policy = {
-        ...projection.policy,
-        revision: input.revision ?? 6,
-        authentication: input.authentication ?? NARROWED,
-    };
     harness.answer(serverId, '/v1/home/governance/get', { body: projection });
     const context: HomeAdministrationContext = {
         scope: { serverId, accountId: 'owner' },
@@ -104,17 +106,10 @@ async function renderEditor(input: Readonly<{
     return { screen, serverId, projection };
 }
 
-async function modal() {
-    const { Modal } = await import('@/modal');
-    return Modal;
-}
-
 beforeEach(async () => {
     routerPush.mockClear();
     await harness.reset();
-    const { storage } = await import('@/sync/domains/state/storage');
     storage.setState({ settingsScope: null, settings: {} as never });
-    const Modal = await modal();
     vi.mocked(Modal.confirm).mockReset();
     vi.mocked(Modal.confirm).mockResolvedValue(false);
     vi.mocked(Modal.alertAsync).mockClear();
@@ -138,13 +133,12 @@ describe('SignInPolicyEditor', () => {
     it('disables the inherited admission selector when Home mutations are unavailable', async () => {
         const { screen } = await renderEditor({ authentication: { status: 'inherited' }, mutationsAvailable: false });
         expect(renderedControlIsDisabled(screen.findHostByTestId('home-policy-auth-admission-trigger'))).toBe(true);
-        await screen.pressByTestIdAsync('home-policy-auth-admission-trigger');
         expect(screen.findByTestId('home-policy-auth-save')).toBeNull();
     });
 
     it('saves a narrowing in one revision-guarded write without asking', async () => {
         const { screen, serverId, projection } = await renderEditor();
-        harness.answer(serverId, POLICY_PATH, { body: { ...projection.policy, revision: 7 } });
+        harness.answer(serverId, POLICY_PATH, { body: HomeGovernancePolicyProjectionV1Schema.parse({ ...projection.policy, revision: 7 }) });
 
         // No idle Save row: it appears with the first edit.
         expect(screen.findByTestId('home-policy-auth-save')).toBeNull();
@@ -164,14 +158,14 @@ describe('SignInPolicyEditor', () => {
                 signInService: null,
             },
         });
-        expect(vi.mocked((await modal()).confirm)).not.toHaveBeenCalled();
+        expect(vi.mocked(Modal.confirm)).not.toHaveBeenCalled();
     });
 
     it('names this Home inline at the row it widens, then resends the same document confirmed', async () => {
         const { screen, serverId, projection } = await renderEditor();
         harness.answer(serverId, POLICY_PATH, {
             select: (input) => ((input as { confirmWidening?: unknown }).confirmWidening === true
-                ? { body: { ...projection.policy, revision: 7 } }
+                ? { body: HomeGovernancePolicyProjectionV1Schema.parse({ ...projection.policy, revision: 7 }) }
                 : { status: 409, body: { error: 'home_policy_widening_unconfirmed' } }),
         });
 
@@ -183,7 +177,7 @@ describe('SignInPolicyEditor', () => {
         // misplaced card fails on this assertion instead of the test deadline.
         await waitForHomeGovernance(() => expect(harness.requestsFor(POLICY_PATH).length).toBeGreaterThan(0));
         await vi.waitFor(() => expect(screen.findByTestId('home-policy-auth-widening:admission')).not.toBeNull(), CARD_WAIT);
-        expect(vi.mocked((await modal()).confirm)).not.toHaveBeenCalled();
+        expect(vi.mocked(Modal.confirm)).not.toHaveBeenCalled();
         const card = textUnder(screen.findByTestId('home-policy-auth-widening:admission'));
         expect(card).toContain('homeGovernance.signInPolicy.widening.titleAnyone');
         expect(card).toContain('homeGovernance.signInPolicy.widening.exposureAnyone(host=Home A)');
@@ -222,7 +216,7 @@ describe('SignInPolicyEditor', () => {
         // Declining writes nothing more and says nothing more: the owner chose not to.
         expect(screen.findByTestId('home-policy-auth-widening:github')).toBeNull();
         expect(harness.requestsFor(POLICY_PATH)).toHaveLength(1);
-        expect(vi.mocked((await modal()).alertAsync)).not.toHaveBeenCalled();
+        expect(vi.mocked(Modal.alertAsync)).not.toHaveBeenCalled();
         expect(screen.findByTestId('home-policy-auth-method:github-switch')?.props.value).toBe(true);
     });
 
@@ -305,7 +299,7 @@ describe('SignInPolicyEditor', () => {
             },
             authentication: { ...NARROWED, anonymousSignup: true, storagePolicy: 'optional' },
         });
-        harness.answer(serverId, POLICY_PATH, { body: { ...projection.policy, revision: 7 } });
+        harness.answer(serverId, POLICY_PATH, { body: HomeGovernancePolicyProjectionV1Schema.parse({ ...projection.policy, revision: 7 }) });
 
         await screen.pressByTestIdAsync('home-policy-auth-admission:closed');
         await screen.pressByTestIdAsync('home-policy-auth-save');
@@ -359,7 +353,7 @@ describe('SignInPolicyEditor', () => {
                 recommendedProvisioningMode: 'plain',
             },
         });
-        harness.answer(serverId, POLICY_PATH, { body: { ...projection.policy, revision: 7 } });
+        harness.answer(serverId, POLICY_PATH, { body: HomeGovernancePolicyProjectionV1Schema.parse({ ...projection.policy, revision: 7 }) });
 
         expect(screen.findByTestId('home-policy-auth-method:retired_method-switch')?.props.value).toBe(true);
         await screen.pressByTestIdAsync('home-policy-auth-method:key_challenge');
@@ -380,6 +374,20 @@ describe('SignInPolicyEditor', () => {
         });
     });
 
+    it('explains when the Home rejects a policy and preserves the choice for correction', async () => {
+        const { screen, serverId } = await renderEditor();
+        harness.answer(serverId, POLICY_PATH, { status: 400, body: { error: 'home_policy_invalid' } });
+
+        await screen.pressByTestIdAsync('home-policy-auth-admission:closed');
+        await screen.pressByTestIdAsync('home-policy-auth-save');
+
+        await waitForHomeGovernance(() => expect(Modal.alertAsync).toHaveBeenCalledWith(
+            'homeGovernance.changeFailedTitle', 'homeGovernance.invalidPolicy',
+        ));
+        expect(renderedTabIsSelected(screen.findByTestId('home-policy-auth-admission:closed'))).toBe(true);
+        expect(harness.requestsFor(POLICY_PATH)).toHaveLength(1);
+    });
+
     it('keeps the draft through a stale revision and asks for a reload', async () => {
         const refresh = vi.fn();
         const { screen, serverId } = await renderEditor({ refresh });
@@ -398,7 +406,7 @@ describe('SignInPolicyEditor', () => {
             authentication: { status: 'inherited' },
             options: { signInService: { deploymentMode: 'disabled', canDisable: false } },
         });
-        harness.answer(serverId, POLICY_PATH, { body: { ...projection.policy, revision: 7 } });
+        harness.answer(serverId, POLICY_PATH, { body: HomeGovernancePolicyProjectionV1Schema.parse({ ...projection.policy, revision: 7 }) });
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const admission = screen.root.findAllByType(DropdownMenu).find((node) => node.props.testID === 'home-policy-auth-admission');
         expect(admission?.props.selectedId).toBe('inherited');

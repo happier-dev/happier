@@ -110,6 +110,9 @@ function resetCaptures(): void {
     state.selectionList = null;
 }
 
+// Collect the cold dependency graph before the interaction test's timeout starts.
+await import('./AgentInputSelectionListPopover');
+
 describe('AgentInputSelectionListPopover', () => {
     it('mounts the SelectionList inside the shared selection popover shell with the surface scroll disabled', async () => {
         resetCaptures();
@@ -247,5 +250,7 @@ describe('AgentInputSelectionListPopover', () => {
 
         expect(snap().selectionList?.maxHeight).toBe(312);
         expect(snap().selectionList?.heightBehavior).toBe('fixedToMaxHeight');
+        // A list that keeps its whole height needs its whole cap on the side it opens toward.
+        expect((snap().selectionPopover as { contentRoom?: number } | null)?.contentRoom).toBe(620);
     });
 });

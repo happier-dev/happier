@@ -1,5 +1,11 @@
 import type { PluginWorkItemsContributionV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
+import type { PluginSoundContributionV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import type { ParsedPluginEventContributionV1 } from '@happier-dev/protocol/plugins/contributions/events';
+import type { PluginWebhookEndpointAuthoringSetupV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import type { PluginBotTemplateContributionV1 } from '@happier-dev/protocol/plugins/contributions/botTemplates';
 import type { PluginLanguageServerContributionV1 } from '@happier-dev/protocol/plugins/contributions/languageServers';
+import type { ResolvedProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 import type {
     BackendCatalogDefinition,
     BackendDefinitionContractV1,
@@ -13,6 +19,7 @@ import type {
   AgentDefinitionV1,
   PluginAgentContributionV2,
   PluginActionContributionV2,
+  PluginActionConnectedAccountPurposeBindingV2,
   PluginBackendDefinitionV1,
   BackendSurfaceDeclarationV1,
   PluginBackendCapabilitiesV1,
@@ -27,6 +34,7 @@ import type {
   PluginWorkflowContributionV1,
   PluginInputTypeContributionV1,
   PluginAtmospherePictureContributionV1,
+  PluginThemeContributionV1,
   PluginDragSourceContributionV1,
   PluginDropTargetContributionV1,
   PluginSessionHeaderActionDescriptorV1,
@@ -42,19 +50,17 @@ import type {
   PluginSystemToolContributionV1,
   ScmHostingProviderContribution,
   PluginConnectedAccountDescriptorContributionV2,
-  PluginEventContributionV1,
+  PluginSourceKindV1,
   PluginSourceSpecV1,
   PluginContributionIdentityV1,
-  PluginToolContributionV2,
-  PluginCommandContributionV2,
   ProviderContributionV1,
   PluginAgentCliMetadata,
   PluginUiRendererV2,
   PluginUiSettingsGroupV1,
   PluginUiSettingsPageV1,
+  PluginCollectionListExtensionV1,
   PluginUiViewV2,
   PluginUiTranslationBundleV2,
-  VoiceModelPackContributionV1,
   VoiceProviderContribution,
   NormalizedPluginAccountCollectionContractV1,
   PluginCollectionMigrationArtifactReferenceV1,
@@ -68,19 +74,21 @@ import type {
 } from '@happier-dev/protocol';
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import type { AccessProviderContributionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import type { HostStructuredMessageDescriptorV1 } from '@/plugins/runtime/invocation/services/structuredMessageDescriptor';
 import type { PluginUiArtifactsManifestV2 } from '@happier-dev/protocol/plugins/ui';
-import type { PluginRuntimeRegistration } from '@happier-dev/plugin-sdk/host/registration';
+import type { PluginRuntimeRegistration } from '@/plugins/runtime/api/registrationScope';
 import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
+import type { ResolvedPluginManifestHostAccessRequestV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import type { PluginContributionIntrospectionCandidate } from '@/plugins/projection/introspection/types';
 
 export type ResolvedContributionProvenance = 'first_party' | 'external';
 
-export type ResolvedContributionSourceKind = 'bundled' | 'path' | 'archive' | 'marketplace' | 'package';
+export type ResolvedContributionSourceKind = PluginSourceKindV1;
 
 export type ResolvedContributionSource = Readonly<{
     kind: ResolvedContributionSourceKind;
@@ -104,6 +112,7 @@ export type ResolvedUiViewV2Contribution = ResolvedTargetUiContribution<PluginUi
 export type ResolvedOpenableContentViewerContribution = ResolvedTargetUiContribution<PluginOpenableContentViewerContributionV1>;
 export type ResolvedUiSettingsGroupV2Contribution = ResolvedTargetUiContribution<PluginUiSettingsGroupV1>;
 export type ResolvedUiSettingsPageV2Contribution = ResolvedTargetUiContribution<PluginUiSettingsPageV1>;
+export type ResolvedUiListExtensionV1Contribution = ResolvedTargetUiContribution<PluginCollectionListExtensionV1>;
 export type ResolvedUiRendererV2Contribution = ResolvedTargetUiContribution<PluginUiRendererV2> & Readonly<{
     pluginRootPath?: string;
     generatedUiArtifactsManifest?: PluginUiArtifactsManifestV2;
@@ -121,15 +130,30 @@ export type ResolvedComposerReferenceContribution = ResolvedTargetUiContribution
 >;
 export type ResolvedRoleContribution = ResolvedTargetUiContribution<PluginRoleDeclarationV1> & Readonly<{ displayName?: string }>;
 export type ResolvedWorkflowContribution = ResolvedTargetUiContribution<PluginWorkflowContributionV1>;
+export type ResolvedBotTemplateContribution = ResolvedTargetUiContribution<PluginBotTemplateContributionV1>;
 export type ResolvedInputTypeContribution = ResolvedTargetUiContribution<PluginInputTypeContributionV1>;
 export type ResolvedAtmospherePictureContribution = ResolvedTargetUiContribution<PluginAtmospherePictureContributionV1>;
-export type ResolvedRegistrySourceContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginRegistrySourceContributionV1>;
+export type ResolvedSoundContribution = ResolvedTargetUiContribution<PluginSoundContributionV1>;
+export type ResolvedThemeContribution = ResolvedTargetUiContribution<PluginThemeContributionV1> & Readonly<{ pluginName?: string }>;
+export type ResolvedRegistrySourceContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginRegistrySourceContributionV1> & Readonly<{
+    pluginRootPath: string;
+}>;
+export type ResolvedBackupDestinationContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').BackupDestinationContributionV1>;
+/** Machine roles a plugin adds or (`partOf`) joins; the daemon roles runtime resolves them with core roles. */
+export type ResolvedMachineRoleContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol/machines/roles/machineRolesV1').MachineRoleDeclarationV1>;
+export type ResolvedDeploymentTargetContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').DeploymentTargetContributionV1>;
+export type ResolvedSubjectKindContribution = ResolvedTargetUiContribution<PluginSubjectKindContributionV1>;
+export type ResolvedHealthCheckKindContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').HealthCheckKindContributionV1>;
+export type ResolvedStoreKindContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginStoreKindContributionV1>;
+export type ResolvedMachineRecipeContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').MachineRecipeV1>;
+export type ResolvedMachineSetupPresetContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').MachineSetupPresetContributionV1>;
 export type ResolvedLanguageServerContribution = ResolvedTargetUiContribution<PluginLanguageServerContributionV1>;
 export type ResolvedSkillContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginSkillContributionV1> & Readonly<{
     pluginRootPath: string;
     pluginName?: string;
 }>;
 export type ResolvedMachineProvisionerContribution = ResolvedTargetUiContribution<MachineProvisionerContributionV1>;
+export type ResolvedAccessProviderContribution = ResolvedTargetUiContribution<AccessProviderContributionV1>;
 export type ResolvedClientExecutableContribution<T> = ResolvedTargetUiContribution<T> & Readonly<{
     pluginRootPath: string;
     generatedUiArtifactsManifest?: PluginUiArtifactsManifestV2;
@@ -146,11 +170,6 @@ export type ResolvedComposerControlContribution = ResolvedTargetUiContribution<
 export type ResolvedComposerRegionContribution = ResolvedTargetUiContribution<
     PluginComposerRegionContributionV1
 >;
-export type ResolvedVoiceModelPackContribution = ResolvedTargetUiContribution<VoiceModelPackContributionV1> & Readonly<{
-    daemonEntryPath?: string | null;
-    devDaemonEntryPath?: string | null;
-    sourceSpec?: PluginSourceSpecV1;
-}>;
 export type ResolvedVoiceProviderContribution = ResolvedTargetUiContribution<VoiceProviderContribution> & Readonly<{
     pluginRootPath?: string;
     sourceSpec?: PluginSourceSpecV1;
@@ -166,12 +185,12 @@ export type ResolvedPluginContributionPointDeclaration = ResolvedTargetUiContrib
 /** Cold contributor declarations; they have no execution authority until admitted. */
 export type ResolvedTargetedPluginContributionDeclaration = ResolvedTargetUiContribution<PluginTargetedContributionV1>;
 
-export type AdmittedTargetedContributionContributor = import('@happier-dev/plugin-sdk/host/registration').AdmittedTargetedContributionOperation<PluginRuntimeOccurrenceId>['contributor'];
-export type AdmittedTargetedContributionActionInputSelection = import('@happier-dev/plugin-sdk/host/registration').AdmittedTargetedContributionOperation['selectedActionInput'];
-export type AdmittedTargetedContributionOperation = import('@happier-dev/plugin-sdk/host/registration').AdmittedTargetedContributionOperation<PluginRuntimeOccurrenceId>;
-export type AdmittedTargetedContributionSurface = import('@happier-dev/plugin-sdk/host/registration').AdmittedTargetedContributionSurface<ResolvedUiRendererV2Contribution, PluginRuntimeOccurrenceId>;
-export type AdmittedTargetedContribution = import('@happier-dev/plugin-sdk/host/registration').AdmittedTargetedContribution<ResolvedUiRendererV2Contribution, PluginRuntimeOccurrenceId>;
-export type AdmittedTargetedContributionSnapshot = import('@happier-dev/plugin-sdk/host/registration').AdmittedTargetedContributionSnapshot<ResolvedUiRendererV2Contribution, PluginRuntimeOccurrenceId>;
+export type AdmittedTargetedContributionContributor = import('@happier-dev/cli-common/plugins/registration').AdmittedTargetedContributionOperation<PluginRuntimeOccurrenceId>['contributor'];
+export type AdmittedTargetedContributionActionInputSelection = import('@happier-dev/cli-common/plugins/registration').AdmittedTargetedContributionOperation['selectedActionInput'];
+export type AdmittedTargetedContributionOperation = import('@happier-dev/cli-common/plugins/registration').AdmittedTargetedContributionOperation<PluginRuntimeOccurrenceId>;
+export type AdmittedTargetedContributionSurface = import('@happier-dev/cli-common/plugins/registration').AdmittedTargetedContributionSurface<ResolvedUiRendererV2Contribution, PluginRuntimeOccurrenceId>;
+export type AdmittedTargetedContribution = import('@happier-dev/cli-common/plugins/registration').AdmittedTargetedContribution<ResolvedUiRendererV2Contribution, PluginRuntimeOccurrenceId>;
+export type AdmittedTargetedContributionSnapshot = import('@happier-dev/cli-common/plugins/registration').AdmittedTargetedContributionSnapshot<ResolvedUiRendererV2Contribution, PluginRuntimeOccurrenceId>;
 
 export type ResolvedAgentDefinitionContract = AgentDefinitionContractV1 & Readonly<
     Partial<Omit<AgentDefinitionV1, keyof AgentDefinitionContractV1>>
@@ -267,6 +286,8 @@ type ResolvedProviderContributionBase = Readonly<{
     devDaemonEntryPath?: string | null;
     sourceSpec?: PluginSourceSpecV1;
     definition: ProviderContributionV1;
+    /** Provider-owned purpose declarations with contribution-local service identities resolved. */
+    connectedAccountDeclarations?: ResolvedProviderConnectedAccountDeclarationsV1;
     /** Exact activation-owned public managed Provider runtime for this projected generation. */
     managedRuntime?: ResolvedManagedProviderRuntime;
     /**
@@ -274,6 +295,8 @@ type ResolvedProviderContributionBase = Readonly<{
      * contributes, keyed by the `parser` id its declared probes name.
      */
     catalogParsers?: ResolvedProviderCatalogParsers;
+    usageParsers?: ResolvedProviderUsageParsers;
+    requestCostParser?: ResolvedProviderRequestCostParser;
 }>;
 
 type ProviderRuntimeRegistrationValue = Extract<
@@ -294,6 +317,19 @@ export type ResolvedProviderCatalogParsers = Readonly<{
     sourceCustody: import('@/plugins/runtime/sourceAuthority').PluginSourceCustody;
     isCurrent(): boolean;
 }>;
+export type ResolvedProviderUsageParsers = Readonly<{
+    parsersByFormat: NonNullable<ProviderRuntimeRegistrationValue['usageParsers']>;
+    activationOccurrenceId: string;
+    sourceCustody: import('@/plugins/runtime/sourceAuthority').PluginSourceCustody;
+    isCurrent(): boolean;
+}>;
+export type ResolvedProviderRequestCostParser = Readonly<{
+    parse: NonNullable<ProviderRuntimeRegistrationValue['requestCostParser']>;
+    endpointTemplateIds: readonly string[];
+    activationOccurrenceId: string;
+    sourceCustody: import('@/plugins/runtime/sourceAuthority').PluginSourceCustody;
+    isCurrent(): boolean;
+}>;
 
 export type ResolvedProviderContribution = ResolvedProviderContributionBase;
 
@@ -307,6 +343,26 @@ export type ResolvedActionLocalizedPresentation = Readonly<{
     title: PluginActionContributionV2['title'];
     description?: PluginActionContributionV2['description'];
     inputHints?: PluginActionContributionV2['inputHints'];
+}>;
+
+/** Host-private admitted declaration facts; never wire projection or live authority. */
+/** Producer-indexed runtime role facts; these do not grant execution authority. */
+export type ResolvedDeploymentTargetActionRole = Readonly<{
+    targetLocalId: string;
+    targetKind: string;
+    role: string;
+}>;
+
+export type ResolvedActionAdmittedTarget = Readonly<{
+    declaration: PluginActionContributionV2;
+    hostAccessRequests: readonly ResolvedPluginManifestHostAccessRequestV2[];
+    historyGapSources: readonly Readonly<{
+        eventLocalId: string;
+        purposeBindings: readonly PluginActionConnectedAccountPurposeBindingV2[];
+    }>[];
+    /** Host invocation surfaces, including the host-owned API surface. */
+    surfaces: readonly string[];
+    deploymentTargetRoles?: readonly ResolvedDeploymentTargetActionRole[];
 }>;
 
 export type ResolvedActionContribution = Readonly<{
@@ -323,6 +379,8 @@ export type ResolvedActionContribution = Readonly<{
     /** Signed generated UI graph retained only for the Action's exact client executable. */
     generatedUiArtifactsManifest?: PluginUiArtifactsManifestV2;
     localizedPresentation?: ResolvedActionLocalizedPresentation;
+    /** Present for manifest-owned V2 contributions, absent for the distinct legacy Action domain. */
+    admittedTarget?: ResolvedActionAdmittedTarget;
     definition: ResolvedActionDefinition;
 }>;
 
@@ -360,15 +418,21 @@ type ResolvedActionDefinitionBase = Readonly<
 >;
 
 type ResolvedActionPresentation = Readonly<{
+    availability?: PluginActionContributionV2['availability'];
     /** Authored contribution surfaces retained by the canonical Action projection. */
     contributionSurfaces?: PluginActionContributionV2['surfaces'];
     confirmationWhen?: PluginActionContributionV2['confirmationWhen'];
+    approvalScope?: PluginActionContributionV2['approvalScope'];
+    approvalInputCustody?: PluginActionContributionV2['approvalInputCustody'];
+    secretInputPaths?: PluginActionContributionV2['secretInputPaths'];
+    readOnly?: PluginActionContributionV2['readOnly'];
     /** Manifest Action icon retained for host-rendered catalog consumers. */
     icon?: PluginActionContributionV2['icon'];
     /** Canonical V2 semantic bindings retained through the legacy passthrough shell. */
     placementBindings?: PluginActionContributionV2['placementBindings'];
     /** Canonical Action presentation order retained through the legacy passthrough shell. */
     priority?: PluginActionContributionV2['priority'];
+    widgetMetric?: PluginActionContributionV2['widgetMetric'];
 }>;
 type ResolvedActionSafety =
     | Readonly<{
@@ -404,40 +468,6 @@ export type ResolvedActionDefinition =
     (LegacyResolvedActionDefinition | ResolvedContributedActionDefinition)
     & Readonly<Pick<PluginActionContributionV2, 'connectedAccountPurposeBindings'>>;
 
-export type ResolvedToolDefinition = Readonly<PluginToolContributionV2 & {
-    kindVersion: 1;
-    actionId: string;
-}>;
-
-export type ResolvedToolContribution = Readonly<{
-    provenance: ResolvedContributionProvenance;
-    source: ResolvedContributionSource;
-    pluginId?: string;
-    manifestPath?: string;
-    daemonEntryPath?: string | null;
-    devDaemonEntryPath?: string | null;
-    sourceSpec?: PluginSourceSpecV1;
-    definition: ResolvedToolDefinition;
-}>;
-
-export type ResolvedCommandVisibility = 'default' | 'advanced' | 'internal';
-
-export type ResolvedCommandDefinition = Readonly<PluginCommandContributionV2 & {
-    kindVersion: 1;
-    actionId: string;
-}>;
-
-export type ResolvedCommandContribution = Readonly<{
-    provenance: ResolvedContributionProvenance;
-    source: ResolvedContributionSource;
-    pluginId?: string;
-    manifestPath?: string;
-    daemonEntryPath?: string | null;
-    devDaemonEntryPath?: string | null;
-    sourceSpec?: PluginSourceSpecV1;
-    definition: ResolvedCommandDefinition;
-}>;
-
 export type ResolvedResourceDefinition = Readonly<{
     kindVersion: 1;
     id: string;
@@ -450,6 +480,8 @@ export type ResolvedResourceDefinition = Readonly<{
     source?: string | null;
     /** Dynamic arm only: immutable producer scope, defaulted by Protocol. */
     scope?: string | null;
+    execution?: import('@happier-dev/protocol/plugins/contributions/v2').PluginDynamicResourceExecutionV1;
+    sessionInbox?: import('@happier-dev/protocol/plugins/contributions/ui/sessionInbox').PluginSessionInboxResourceBindingV1;
     /** Dynamic arm only: exact manifest HostAccess request ids. */
     hostAccess?: readonly string[];
     title?: string | null;
@@ -464,6 +496,8 @@ export type ResolvedResourceContribution = Readonly<{
     provenance: ResolvedContributionProvenance;
     source: ResolvedContributionSource;
     pluginId?: string;
+    pluginVersion?: string;
+    generatedUiArtifactsManifest?: PluginUiArtifactsManifestV2;
     pluginRootPath?: string;
     manifestPath?: string;
     daemonEntryPath?: string | null;
@@ -534,6 +568,7 @@ export type ResolvedNotificationCategoryContribution = Readonly<{
     provenance: ResolvedContributionProvenance;
     source: ResolvedContributionSource;
     pluginId?: string;
+    pluginVersion?: string;
     manifestPath?: string;
     daemonEntryPath?: string | null;
     devDaemonEntryPath?: string | null;
@@ -552,7 +587,7 @@ export type ResolvedNotificationChannelContribution = Readonly<{
     definition: PluginNotificationChannelContributionV2;
 }>;
 
-export type ResolvedEventDefinition = Readonly<PluginEventContributionV1 & {
+export type ResolvedEventDefinition = Readonly<ParsedPluginEventContributionV1 & {
     id: string;
     localId: string;
 }>;
@@ -595,12 +630,17 @@ export type ResolvedAutomationEligibleEvent = Readonly<{
         occurrenceId: PluginRuntimeOccurrenceId;
         title: string;
         description: string | null;
+        localizedPresentation?: Readonly<{
+            title: ResolvedEventDeclaration['title'];
+            description?: ResolvedEventDeclaration['description'];
+        }>;
         payloadSchema?: ResolvedEventDeclaration['payloadSchema'];
         automation: NonNullable<ResolvedEventDeclaration['automation']>;
     }>;
     setupAction: ResolvedAutomationEligibleEventAction;
     /** Optional current recovery binding; absent is not a second owner or fallback. */
     historyGapResetAction?: ResolvedAutomationEligibleEventAction;
+    webhookEndpointSetup?: PluginWebhookEndpointAuthoringSetupV1;
 }>;
 
 export type ResolvedSettingsContribution = Readonly<{
@@ -662,6 +702,7 @@ export type ResolvedSystemToolContribution = Readonly<{
     provenance: ResolvedContributionProvenance;
     source: ResolvedContributionSource;
     pluginId?: string;
+    pluginVersion?: string;
     manifestPath?: string;
     daemonEntryPath?: string | null;
     devDaemonEntryPath?: string | null;
@@ -710,6 +751,9 @@ export type ResolvedConnectedAccountDescriptorContribution = Readonly<{
     provenance: ResolvedContributionProvenance;
     source: ResolvedContributionSource;
     pluginId?: string;
+    pluginVersion?: string;
+    pluginRootPath?: string;
+    generatedUiArtifactsManifest?: PluginUiArtifactsManifestV2;
     manifestPath?: string;
     daemonEntryPath?: string | null;
     devDaemonEntryPath?: string | null;
@@ -726,7 +770,6 @@ export type ResolvedActivatedHookRegistration = Readonly<{
     devDaemonEntryPath?: string | null;
     sourceSpec: PluginSourceSpecV1;
     definition: Readonly<{
-        hookApiVersion: 1;
         id: string;
         eventId?: string;
         category: HookCategoryV1;
@@ -745,8 +788,6 @@ export type ResolvedActivatedHookRegistration = Readonly<{
         aggregation?: string;
         failureMode?: string;
         priority?: number;
-        compatibility?: Readonly<Record<string, unknown>>;
-        metadata?: Readonly<Record<string, unknown>>;
     }>;
 }>;
 
@@ -766,7 +807,34 @@ export type ResolvedActivationTarget = Readonly<{
     manifest: CanonicalPluginManifest;
 }>;
 
+export type ResolvedPluginEnablement = Readonly<{
+    accountEnabled?: boolean;
+    projectScope?: import('@happier-dev/protocol/plugins/availability/v1').PluginProjectScopeV1;
+    machineEnabled: boolean;
+    enabled: boolean;
+    unavailableCode?: 'plugin_account_execution_unavailable' | 'plugin_account_census_failed'
+        | import('@happier-dev/protocol/plugins/availability/v1').PluginProjectAdmissionRefusalV1;
+    unavailableCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1;
+    unavailableRequestId?: string;
+    /**
+     * The plugin's qualified `machineRoles` ids that are off on this Machine. The plugin
+     * stays admitted and serves demanded work (Actions, notifications); the activation
+     * owner never starts those roles' background services and does not activate the
+     * plugin automatically (startup or configuration) for them.
+     */
+    inactiveMachineRoleIds?: readonly string[];
+}>;
+
+export type UnavailableAgentPlugin = ResolvedPluginEnablement & Readonly<{
+    pluginId: string;
+    code: 'plugin_disabled' | NonNullable<ResolvedPluginEnablement['unavailableCode']>;
+}>;
+
 export type ResolvedContributionInputs = Readonly<{
+    unavailablePlugins?: readonly import('@happier-dev/protocol/plugins/manifest/ingest').PluginUnavailableSourceDiagnostic[];
+    /** One bundled admission result shared by runtime, catalog and recovery. */
+    pluginEnablementById?: Readonly<Record<string, ResolvedPluginEnablement>>;
+    unavailableAgentPluginsByBackendId?: Readonly<Record<string, UnavailableAgentPlugin>>;
     /** Complete admitted source declarations, including sources with no executable entry. */
     pluginDeclarations?: readonly import('@/plugins/discovery/load/installed').LoadedPlugin[];
     introspectionContributions?: readonly PluginContributionIntrospectionCandidate[];
@@ -774,6 +842,7 @@ export type ResolvedContributionInputs = Readonly<{
     openableContentViewers?: readonly ResolvedOpenableContentViewerContribution[];
     uiSettingsGroupsV2?: readonly ResolvedUiSettingsGroupV2Contribution[];
     uiSettingsPagesV2?: readonly ResolvedUiSettingsPageV2Contribution[];
+    uiListExtensionsV1?: readonly ResolvedUiListExtensionV1Contribution[];
     uiRenderersV2?: readonly ResolvedUiRendererV2Contribution[];
     uiTranslationsV2?: readonly ResolvedUiTranslationBundleV2Contribution[];
     composerReferences?: readonly ResolvedComposerReferenceContribution[];
@@ -785,8 +854,6 @@ export type ResolvedContributionInputs = Readonly<{
     providers?: readonly ResolvedProviderContribution[];
     catalogEntries?: readonly ResolvedCatalogEntry[];
     actions?: readonly ResolvedActionContribution[];
-    tools?: readonly ResolvedToolContribution[];
-    commands?: readonly ResolvedCommandContribution[];
     resources?: readonly ResolvedResourceContribution[];
     promptAssets?: readonly ResolvedPromptAssetContribution[];
     structuredMessages?: readonly ResolvedStructuredMessageContribution[];
@@ -802,12 +869,24 @@ export type ResolvedContributionInputs = Readonly<{
     executionRunProfiles?: readonly ResolvedExecutionRunProfileContribution[];
     roles?: readonly ResolvedRoleContribution[];
     workflows?: readonly ResolvedWorkflowContribution[];
+    botTemplates?: readonly ResolvedBotTemplateContribution[];
     inputTypes?: readonly ResolvedInputTypeContribution[];
     atmospherePictures?: readonly ResolvedAtmospherePictureContribution[];
+    sounds?: readonly ResolvedSoundContribution[];
+    themes?: readonly ResolvedThemeContribution[];
     registrySources?: readonly ResolvedRegistrySourceContribution[];
+    backupDestinations?: readonly ResolvedBackupDestinationContribution[];
+    machineRoles?: readonly ResolvedMachineRoleContribution[];
+    deploymentTargets?: readonly ResolvedDeploymentTargetContribution[];
+    subjectKinds?: readonly ResolvedSubjectKindContribution[];
+    healthCheckKinds?: readonly ResolvedHealthCheckKindContribution[];
+    storeKinds?: readonly ResolvedStoreKindContribution[];
+    machineRecipes?: readonly ResolvedMachineRecipeContribution[];
+    machineSetupPresets?: readonly ResolvedMachineSetupPresetContribution[];
     languageServers?: readonly ResolvedLanguageServerContribution[];
     skills?: readonly ResolvedSkillContribution[];
     machineProvisioners?: readonly ResolvedMachineProvisionerContribution[];
+    accessProviders?: readonly ResolvedAccessProviderContribution[];
     dragSources?: readonly ResolvedDragSourceContribution[];
     workItems?: readonly ResolvedWorkItemsContribution[];
     dropTargets?: readonly ResolvedDropTargetContribution[];
@@ -819,7 +898,6 @@ export type ResolvedContributionInputs = Readonly<{
     scmHostingProviders?: readonly ResolvedScmHostingProviderContribution[];
     scmBackends?: readonly ResolvedScmBackendContribution[];
     connectedAccountDescriptors?: readonly ResolvedConnectedAccountDescriptorContribution[];
-    voiceModelPacks?: readonly ResolvedVoiceModelPackContribution[];
     voiceProviders?: readonly ResolvedVoiceProviderContribution[];
     accountCollections?: readonly ResolvedAccountCollectionContribution[];
     pluginContributionPoints?: readonly ResolvedPluginContributionPointDeclaration[];
@@ -835,11 +913,15 @@ export type ResolvedContributionInputs = Readonly<{
 }>;
 
 export type ResolvedContributionRegistry = Readonly<{
+    unavailablePlugins?: readonly import('@happier-dev/protocol/plugins/manifest/ingest').PluginUnavailableSourceDiagnostic[];
+    pluginEnablementById?: Readonly<Record<string, ResolvedPluginEnablement>>;
+    unavailableAgentPluginsByBackendId?: Readonly<Record<string, UnavailableAgentPlugin>>;
     introspectionContributions?: readonly PluginContributionIntrospectionCandidate[];
     uiViewsV2?: readonly ResolvedUiViewV2Contribution[];
     openableContentViewers?: readonly ResolvedOpenableContentViewerContribution[];
     uiSettingsGroupsV2?: readonly ResolvedUiSettingsGroupV2Contribution[];
     uiSettingsPagesV2?: readonly ResolvedUiSettingsPageV2Contribution[];
+    uiListExtensionsV1?: readonly ResolvedUiListExtensionV1Contribution[];
     uiRenderersV2?: readonly ResolvedUiRendererV2Contribution[];
     uiTranslationsV2?: readonly ResolvedUiTranslationBundleV2Contribution[];
     composerReferences?: readonly ResolvedComposerReferenceContribution[];
@@ -850,8 +932,6 @@ export type ResolvedContributionRegistry = Readonly<{
     agents: readonly ResolvedAgentContribution[];
     providers?: readonly ResolvedProviderContribution[];
     actions: readonly ResolvedActionContribution[];
-    tools?: readonly ResolvedToolContribution[];
-    commands?: readonly ResolvedCommandContribution[];
     resources: readonly ResolvedResourceContribution[];
     promptAssets?: readonly ResolvedPromptAssetContribution[];
     structuredMessages?: readonly ResolvedStructuredMessageContribution[];
@@ -869,12 +949,24 @@ export type ResolvedContributionRegistry = Readonly<{
     executionRunProfiles?: readonly ResolvedExecutionRunProfileContribution[];
     roles?: readonly ResolvedRoleContribution[];
     workflows?: readonly ResolvedWorkflowContribution[];
+    botTemplates?: readonly ResolvedBotTemplateContribution[];
     inputTypes?: readonly ResolvedInputTypeContribution[];
     atmospherePictures?: readonly ResolvedAtmospherePictureContribution[];
+    sounds?: readonly ResolvedSoundContribution[];
+    themes?: readonly ResolvedThemeContribution[];
     registrySources?: readonly ResolvedRegistrySourceContribution[];
+    backupDestinations: readonly ResolvedBackupDestinationContribution[];
+    machineRoles?: readonly ResolvedMachineRoleContribution[];
+    deploymentTargets?: readonly ResolvedDeploymentTargetContribution[];
+    subjectKinds?: readonly ResolvedSubjectKindContribution[];
+    healthCheckKinds?: readonly ResolvedHealthCheckKindContribution[];
+    storeKinds?: readonly ResolvedStoreKindContribution[];
+    machineRecipes?: readonly ResolvedMachineRecipeContribution[];
+    machineSetupPresets?: readonly ResolvedMachineSetupPresetContribution[];
     languageServers?: readonly ResolvedLanguageServerContribution[];
     skills?: readonly ResolvedSkillContribution[];
     machineProvisioners?: readonly ResolvedMachineProvisionerContribution[];
+    accessProviders?: readonly ResolvedAccessProviderContribution[];
     dragSources?: readonly ResolvedDragSourceContribution[];
     workItems?: readonly ResolvedWorkItemsContribution[];
     dropTargets?: readonly ResolvedDropTargetContribution[];
@@ -886,7 +978,6 @@ export type ResolvedContributionRegistry = Readonly<{
     scmHostingProviders?: readonly ResolvedScmHostingProviderContribution[];
     scmBackends?: readonly ResolvedScmBackendContribution[];
     connectedAccountDescriptors?: readonly ResolvedConnectedAccountDescriptorContribution[];
-    voiceModelPacks?: readonly ResolvedVoiceModelPackContribution[];
     voiceProviders: readonly ResolvedVoiceProviderContribution[];
     accountCollections?: readonly ResolvedAccountCollectionContribution[];
     pluginContributionPoints?: readonly ResolvedPluginContributionPointDeclaration[];
@@ -906,8 +997,6 @@ export type ResolvedContributionRegistry = Readonly<{
     immutableGenerationIdsByPluginId?: Readonly<Record<string, string>>;
     occurrenceIdsByPluginId?: Readonly<Record<string, PluginRuntimeOccurrenceId>>;
     actionsById?: ReadonlyMap<string, ResolvedActionContribution>;
-    toolsById?: ReadonlyMap<string, ResolvedToolContribution>;
-    commandsById?: ReadonlyMap<string, ResolvedCommandContribution>;
     resourcesById?: ReadonlyMap<string, ResolvedResourceContribution>;
     promptAssetsById?: ReadonlyMap<string, ResolvedPromptAssetContribution>;
     structuredMessagesById?: ReadonlyMap<string, ResolvedStructuredMessageContribution>;
@@ -930,5 +1019,6 @@ export type ResolvedContributionRegistry = Readonly<{
     agentDefinitionsById: ReadonlyMap<string, ResolvedAgentContribution>;
     providersByContributionKey: ReadonlyMap<string, ResolvedProviderContribution>;
     machineProvisionersByContributionKey?: ReadonlyMap<string, ResolvedMachineProvisionerContribution>;
+    accessProvidersByContributionKey?: ReadonlyMap<string, ResolvedAccessProviderContribution>;
     pluginDiagnosticsByPluginId: Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>>;
 }>;

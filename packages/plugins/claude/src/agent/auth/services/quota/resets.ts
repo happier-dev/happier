@@ -1,6 +1,6 @@
 import type { ConnectedServiceQuotaRecoveryCreditV1, ConnectedServiceQuotaRecoveryCreditsV1,
   ConnectedServiceQuotaRecoveryCreditDetailsByIdV1 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { createHash } from 'node:crypto';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -53,7 +53,9 @@ export function parseClaudeQuotaResets(payload: unknown, now: number): Readonly<
       const grantedAtMs = timestamp(raw.starts_at);
       const expiresAtMs = timestamp(raw.ends_at);
       const expired = expiresAtMs !== null && expiresAtMs <= now;
-      const available = cedar.eligible && cedar.next_grant_id === raw.id && raw.usable_now === true
+      // next_grant_id is the provider's default suggestion, not an exclusive selection: Claude Code
+      // 2.1.319 offers every grant whose own usable_now is true (verified against a November 2026 read).
+      const available = cedar.eligible && raw.usable_now === true
         && raw.paused !== true && remaining > 0 && !expired
         && (grantedAtMs === null || grantedAtMs <= now) && (cooldownUntil === null || cooldownUntil <= now);
       if (available) availableCount += remaining;
@@ -62,7 +64,7 @@ export function parseClaudeQuotaResets(payload: unknown, now: number): Readonly<
           : !cedar.eligible ? 'ineligible' : raw.paused === true ? 'paused'
             : cooldownUntil !== null && cooldownUntil > now ? 'cooldown'
               : grantedAtMs !== null && grantedAtMs > now ? 'not_started'
-                : cedar.next_grant_id !== raw.id ? 'not_selected' : 'provider_unavailable' }) };
+                : 'provider_unavailable' }) };
       credits.push({ id: raw.id, kind: 'quota_reset', providerResetType: 'cedar_ember',
         status: expired ? 'expired' : remaining === 0 ? 'redeemed' : available ? 'available' : 'unknown',
         title: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : null,
@@ -99,9 +101,7 @@ export function parseClaudeQuotaResets(payload: unknown, now: number): Readonly<
 
 /** UUID form of the daemon's account-scoped operation identity; no server retry guarantee is assumed. */
 export function claudeResetRequestId(idempotencyKey: string): string {
-  const bytes = createHash('sha256').update(idempotencyKey).digest().subarray(0, 16);
-  bytes[6] = (bytes[6] & 0x0f) | 0x80;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = bytes.toString('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  const hex = computeSha256HexDigest(idempotencyKey).slice(0, 32);
+  const variant = ((Number.parseInt(hex.charAt(16), 16) & 0x03) | 0x08).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20)}`;
 }

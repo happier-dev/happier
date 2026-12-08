@@ -7,11 +7,19 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { Icon } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
+import type { PopoverAnchor } from '@/components/ui/popover/_types';
 
-export type PageHeaderMenuIntent = Readonly<{ altKey?: boolean }>;
+/** The gap between a header's action controls: their finger frames split it, so neighbours never overlap. */
+export const HEADER_ACTIONS_GAP_PX = 8;
+
+export type PageHeaderMenuIntent = Readonly<{
+    altKey?: boolean;
+    /** The menu's ⋯: an operation that opens a surface (Share…) hangs it from the control the menu came from. */
+    anchor?: PopoverAnchor;
+}>;
 
 /** One rare operation in an entity page's `⋯` menu. */
 export type PageHeaderMenuAction = Readonly<{
@@ -35,6 +43,10 @@ export type PageHeaderMenuAction = Readonly<{
     subtitle?: string;
     /** Rows of one kind sit together; the menu draws a divider between kinds. */
     category?: string;
+    /** The row's glyph. A menu shows its rows' glyphs only when every row has one (`PageHeaderMenu` decides). */
+    icon?: IconName;
+    /** The row opens a chooser's sheet (a folded Machine chooser): it takes the menu's own "›", as a submenu row does. */
+    opensChooser?: boolean;
 }>;
 
 /**
@@ -55,6 +67,8 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
      * view. The page wraps the menu in that setting's `SettingAnchor`, which marks the trigger.
      */
     openRequested?: boolean;
+    /** Observes the menu lifetime, for operations that demand resources only while it is open. */
+    onOpenChange?: (open: boolean) => void;
     /** The gap to the neighbouring header action, when one sits beside it: their finger frames split it. */
     interactiveTargetGapPx?: number;
 }>) {
@@ -66,6 +80,12 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
     React.useEffect(() => {
         if (props.openRequested) setOpen(true);
     }, [props.openRequested]);
+    const onOpenChange = props.onOpenChange;
+    React.useEffect(() => {
+        onOpenChange?.(open);
+    }, [onOpenChange, open]);
+    // One menu, one icon column: its rows show their glyphs only when every row has one.
+    const showsIcons = props.actions.length > 0 && props.actions.every((action) => action.icon !== undefined);
     const toItem = React.useCallback((action: PageHeaderMenuAction): DropdownMenuItem => ({
         id: action.id,
         title: altHeld && action.alternateTitle !== undefined ? action.alternateTitle : action.title,
@@ -75,15 +95,16 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
         ...(action.subtitle ? { subtitle: action.subtitle } : {}),
         ...(action.category ? { category: action.category } : {}),
         ...(action.checked === undefined ? {} : { checked: action.checked }),
+        ...(showsIcons && action.icon ? { icon: <Icon name={action.icon} size={16} color={theme.colors.text.secondary} /> } : {}),
+        // The menu draws the check of a checked row.
         ...(action.loading
             ? { rightElement: <ActivitySpinner size="small" color={theme.colors.text.secondary} /> }
-            : action.checked
-                ? { rightElement: <Icon name="check" size={16} color={theme.colors.text.secondary} /> }
-                : {}),
+            : {}),
+        ...(action.opensChooser ? { opensMore: true } : {}),
         ...(action.children && action.children.length > 0
             ? { submenu: { items: action.children.map((child) => toItem(child)), showCategoryTitles: false } }
             : {}),
-    }), [altHeld, theme.colors.text.secondary]);
+    }), [altHeld, showsIcons, theme.colors.text.secondary]);
     const items = React.useMemo(() => props.actions.map(toItem), [props.actions, toItem]);
     return (
         <DropdownMenu
@@ -96,10 +117,10 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
             allowEmptySelection
             header={content ? <View style={stylesheet.menuContent}>{content}</View> : undefined}
             emptyLabel={content ? null : undefined}
-            onSelect={(id) => {
+            onSelect={(id, selection) => {
                 setOpen(false);
                 return props.actions.flatMap((action) => [action, ...(action.children ?? [])])
-                    .find((action) => action.id === id)?.onSelect(altHeld ? { altKey: true } : undefined);
+                    .find((action) => action.id === id)?.onSelect({ ...(altHeld ? { altKey: true } : {}), ...(selection ? { anchor: selection.anchor } : {}) });
             }}
             placement="bottom"
             popoverAnchorAlign="end"
@@ -108,6 +129,8 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
             // Room for a checked row's title beside its check ("Don't pause this Discussion ✓") without truncating.
             maxWidthCap={280}
             showCategoryTitles={false}
+            // Grouped operations read as groups: a hairline between categories, never a heading.
+            separateCategories={new Set(props.actions.map((action) => action.category)).size > 1}
             popoverPortalWebTarget="body"
             trigger={({ toggle }) => (
                 <IconButton

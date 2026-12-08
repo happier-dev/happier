@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { VoiceAccountOperationService } from '@happier-dev/plugin-sdk/voice';
+
+
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { createElevenLabsAutoprovision } from './autoprovision.js';
+import { createElevenLabsSessionPreparationService } from './runtime/sessionPreparation.js';
 
 import {
+  ELEVENLABS_AGENT_CLIENT_EVENTS,
   isElevenLabsAgentConfigurationCurrent,
   listElevenLabsVoicesWithAccountOperations,
   mintElevenLabsConversationAuthWithAccountOperations,
@@ -34,14 +40,25 @@ const ACCOUNT_VOICE_CATALOG = Object.freeze({
 });
 
 const EXACT_SEND_MESSAGE_TOOL_CONFIG = Object.freeze({
+  disable_interruptions: false,
+  force_pre_tool_speech: false,
+  assignments: [],
+  tool_call_sound: null,
+  dynamic_variables: { dynamic_variable_placeholders: {} },
   tool_error_handling_mode: 'passthrough',
   tool_call_sound_behavior: 'auto',
   pre_tool_speech: 'auto',
   interruption_mode: 'allow',
-  response_timeout_secs: 60,
+  response_timeout_secs: 120,
   execution_mode: 'immediate',
   expects_response: true,
-  parameters: { properties: {}, type: 'object' },
+  parameters: { type: 'object', description: '', dynamic_variable: '', is_omitted: false,
+    required: ['arguments_json'], properties: {
+    arguments_json: { type: 'string', enum: null, is_system_provided: false,
+      dynamic_variable: '', allowed_values: null, allowed_values_dynamic_variable: '',
+      constant_value: '', is_omitted: false,
+      description: 'A JSON-encoded argument object matching this JSON Schema: {"type":"object","properties":{}}' },
+  } },
   description: 'Send a message.',
   name: 'sendMessage',
   type: 'client',
@@ -98,11 +115,106 @@ function provisionAccountRequest<T extends Readonly<{ operationId: string; param
 }
 
 describe('ElevenLabs public account operations', () => {
+  it('loads every provider page using its continuation token', async () => {
+    const request = vi.fn(async (input: Parameters<VoiceAccountOperationService['request']>[0]) => ({ status: 200,
+      finalUrl: 'https://api.elevenlabs.io/v2/voices', headers: {}, body: new TextEncoder().encode(JSON.stringify(
+        input.parameters.nextPageToken ? { voices: [{ voice_id: 'last', name: 'Last' }], has_more: false, next_page_token: null }
+          : { voices: [{ voice_id: 'first', name: 'First' }], has_more: true, next_page_token: 'page-two' })) }));
+    const result = await listElevenLabsVoicesWithAccountOperations({ accountOperations: { request }, signal: new AbortController().signal });
+    expect(result.map(voice => voice.id)).toEqual(['first', 'last']);
+    expect(request.mock.calls.map(([input]) => input.parameters)).toEqual([{}, { nextPageToken: 'page-two' }]);
+  });
+
+  it('retains every valid voice beyond the former 500 row cutoff', async () => {
+    const voices = Array.from({ length: 501 }, (_, i) => ({ voice_id: `voice_${i}`, name: `Voice ${i}` }));
+    const result = await listElevenLabsVoicesWithAccountOperations({
+      accountOperations: { request: async () => ({ status: 200, finalUrl: 'https://example.test/voices', headers: {},
+        body: new TextEncoder().encode(JSON.stringify({ voices: [...voices, { voice_id: '', name: 'invalid' }] })) }) },
+
+      signal: new AbortController().signal,
+    });
+    expect(result).toHaveLength(501);
+    expect(result).toContainEqual(expect.objectContaining({ id: 'voice_500' }));
+  });
+  it('requires updating a pre-Inbox agent and registers the canonical Inbox tool before the next conversation', async () => {
+    const agentId = 'agent_inbox';
+    let agent: Record<string, unknown> = {
+      agent_id: agentId, tags: ['happier_voice_config_v1'],
+      conversation_config: { conversation: { client_events: ELEVENLABS_AGENT_CLIENT_EVENTS },
+        agent: { prompt: { prompt: 'Previous prompt', tool_ids: ['tool_previous'] } } },
+      platform_settings: { auth: { enable_auth: true }, overrides: { conversation_config_override: {
+        agent: { first_message: true, language: true, prompt: { prompt: true } },
+        conversation: { text_only: true }, tts: { voice_id: true },
+      } } },
+    };
+    const registeredTools: Record<string, unknown>[] = [];
+    const remoteTools = new Map<string, Record<string, unknown>>([
+      ['tool_previous', EXACT_SEND_MESSAGE_TOOL_CONFIG],
+    ]);
+    const requests: string[] = [];
+    const accountOperations = { request: vi.fn(async (input: Readonly<{
+      operationId: string; parameters: Readonly<Record<string, unknown>>;
+    }>) => {
+      requests.push(input.operationId);
+      let body: unknown = {};
+      if (input.operationId === 'agent') body = agent;
+      if (input.operationId === 'voices') body = ACCOUNT_VOICE_CATALOG;
+      if (input.operationId === 'tools') body = { tools: [...remoteTools].map(([id, tool_config]) => ({ id, tool_config })) };
+      if (input.operationId === 'create-tool') {
+        const parameters = input.parameters as Readonly<{ body: { tool_config: Record<string, unknown> } }>;
+        registeredTools.push(parameters.body.tool_config);
+        remoteTools.set('tool_inbox', parameters.body.tool_config);
+        body = { id: 'tool_inbox' };
+      }
+      if (input.operationId === 'delete-tool') remoteTools.delete(String(input.parameters.toolId));
+      if (input.operationId === 'update-agent') {
+        const parameters = input.parameters as Readonly<{ body: Record<string, unknown> }>;
+        agent = { ...parameters.body, agent_id: agentId };
+      }
+      if (input.operationId === 'conversation-token') body = { token: 'ephemeral-inbox-token' };
+      return { status: 200, finalUrl: 'https://api.elevenlabs.io/v1/convai/agents/agent_inbox', headers: {},
+        body: new TextEncoder().encode(JSON.stringify(body)) };
+    }) };
+    const providerId = 'happier.voice.elevenlabs/realtime-elevenlabs';
+    const providerConfig = ElevenLabsVoiceProviderSettingsSchema.parse({
+      ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, billingMode: 'byo', agentId,
+    });
+    const service = createElevenLabsSessionPreparationService({ providerId,
+      projectVoiceSettings: () => ({ providerId, providerConfig, assistantLanguage: null,
+        welcome: { enabled: false, mode: 'immediate' } }),
+      alert: () => { throw new Error('Unexpected preparation alert'); },
+    });
+    const signal = new AbortController().signal;
+    const prepare = () => service.prepare({ controlSessionId: 'voice-inbox', requestedTargetSessionId: null,
+      settings: {}, credentials: { phase: 'prepare', mediated: accountOperations, raw: null },
+      hostedConversation: null, signal, platform: 'web', textOnly: false });
+    await expect(prepare()).resolves.toMatchObject({ kind: 'declined', failure: { reason: 'realtime_agent_update_required' } });
+    expect(requests).toEqual(['agent']);
+
+    const inbox = getActionSpec('inbox.get');
+    await createElevenLabsAutoprovision({
+      client: { provision: (request, provisionSignal) => provisionElevenLabsWithAccountOperations({
+        accountOperations, request, signal: provisionSignal,
+      }) },
+      defaultVoiceId: 'voice_1',
+      tools: [{ name: inbox.bindings!.voiceClientToolName!, description: inbox.description || inbox.title,
+        parameters: zodSchemaToJsonSchemaObject(inbox.inputSchema),
+        execute: async () => { throw new Error('Provisioning must not execute the Inbox tool'); } }],
+    }).updateAgent({ agentId, tts: createProvisionTtsSettings() }, signal);
+    expect(registeredTools).toEqual([expect.objectContaining({ name: 'inbox_get', type: 'client',
+      parameters: expect.objectContaining({ required: ['arguments_json'] }) })]);
+    expect(agent).toMatchObject({ tags: ['happier_voice_config_v2'],
+      conversation_config: { agent: { prompt: { tool_ids: ['tool_inbox'], prompt: expect.stringContaining('inbox_get') } } } });
+    expect([...remoteTools.keys()]).toEqual(['tool_inbox']);
+    await expect(prepare()).resolves.toMatchObject({ kind: 'prepared' });
+  });
+
   it.each([undefined, false, true])('requires actual voice override permission despite the current tag (%s)', async (voicePermission) => {
     const request = vi.fn(async () => ({
       status: 200, finalUrl: 'https://api.elevenlabs.io/v1/convai/agents/agent_1', headers: {},
       body: new TextEncoder().encode(JSON.stringify({
-        agent_id: 'agent_1', tags: ['happier_voice_config_v1'],
+        agent_id: 'agent_1', tags: ['happier_voice_config_v2'],
+        conversation_config: { conversation: { client_events: ELEVENLABS_AGENT_CLIENT_EVENTS } },
         platform_settings: {
           auth: { enable_auth: true }, overrides: { conversation_config_override: {
             agent: { first_message: true, language: true, prompt: { prompt: true } },
@@ -117,7 +229,7 @@ describe('ElevenLabs public account operations', () => {
   });
 
   it.each(['create', 'update'] as const)('verifies %s voice permission before reporting provisioning success', async (kind) => {
-    let remoteAgent: Record<string, unknown> = { agent_id: 'agent_1', tags: ['happier_voice_config_v1'] };
+    let remoteAgent: Record<string, unknown> = { agent_id: 'agent_1', tags: ['happier_voice_config_v2'] };
     const request = provisionAccountRequest(async (input: Readonly<{ operationId: string; parameters: unknown }>) => {
       const parameters = input.parameters as Readonly<{ body?: Record<string, unknown> }>;
       let body: unknown = {};
@@ -150,13 +262,34 @@ describe('ElevenLabs public account operations', () => {
       }
       const body = input.operationId === 'voices' ? ACCOUNT_VOICE_CATALOG
         : input.operationId === 'tools' ? { tools: [] }
-        : { agent_id: 'agent_1', tags: ['happier_voice_config_v1'] };
+        : { agent_id: 'agent_1', tags: ['happier_voice_config_v2'] };
       return { status: 200, finalUrl: 'https://api.elevenlabs.io/v1/convai/agents/agent_1', headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
     });
     await expect(provisionElevenLabsWithAccountOperations({
       accountOperations: { request }, request: { kind: 'update', agentId: 'agent_1', prompt: 'Current prompt', tools: [], tts: createProvisionTtsSettings() },
       signal: controller.signal,
     })).rejects.toMatchObject(outcome === 'cancelled' ? { code: 'voice_account_operation_cancelled' } : { code: 'provider_response_invalid', stage: 'read_agent' });
+    expect(written).toBe(true);
+  });
+
+  it.each(['create', 'update'] as const)('preserves an accepted %s as unconfirmed when verification loses credential authority', async kind => {
+    let written = false;
+    const request = vi.fn(async (input: Parameters<VoiceAccountOperationService['request']>[0]) => {
+      if (input.operationId === 'agent' && written) {
+        throw Object.assign(new Error('voice_account_operation_cancelled'), { code: 'voice_account_operation_cancelled' });
+      }
+      if (input.operationId === 'create-agent' || input.operationId === 'update-agent') written = true;
+      const body = input.operationId === 'voices' ? ACCOUNT_VOICE_CATALOG
+        : input.operationId === 'tools' ? { tools: [] }
+        : { agent_id: 'agent_1', tags: ['happier_voice_config_v2'] };
+      return { status: 200, finalUrl: 'https://api.elevenlabs.io/v1/convai/agents/agent_1', headers: {},
+        body: new TextEncoder().encode(JSON.stringify(body)) };
+    });
+    await expect(provisionElevenLabsWithAccountOperations({
+      accountOperations: { request },
+      request: { kind, ...(kind === 'update' ? { agentId: 'agent_1' } : {}), prompt: 'Current prompt', tools: [], tts: createProvisionTtsSettings() },
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'voice_account_operation_outcome_unknown', stage: 'read_agent' });
     expect(written).toBe(true);
   });
 
@@ -204,6 +337,10 @@ describe('ElevenLabs public account operations', () => {
     expect(createdToolConfig).toEqual({
       ...EXACT_SEND_MESSAGE_TOOL_CONFIG,
       ...tool,
+      parameters: { ...EXACT_SEND_MESSAGE_TOOL_CONFIG.parameters, properties: {
+        arguments_json: { ...EXACT_SEND_MESSAGE_TOOL_CONFIG.parameters.properties.arguments_json,
+          description: `A JSON-encoded argument object matching this JSON Schema: ${JSON.stringify(tool.parameters)}` },
+      } },
       response_timeout_secs: 120,
     });
 
@@ -218,6 +355,45 @@ describe('ElevenLabs public account operations', () => {
     expect(calls.find((call) => call.operationId === 'update-agent')?.parameters).toMatchObject({
       agentId: 'agent_spawn',
       body: { conversation_config: { agent: { prompt: { tool_ids: ['tool_spawn'] } } } },
+    });
+  });
+
+  it('reuses selected tools after ElevenLabs materializes neutral defaults on readback', async () => {
+    // Real GET /v1/convai/tools readback, observed 2026-11-06 after POST succeeded.
+    const vendorConfig = {
+      ...EXACT_SEND_MESSAGE_TOOL_CONFIG,
+      disable_interruptions: false, force_pre_tool_speech: false, assignments: [], tool_call_sound: null,
+      dynamic_variables: { dynamic_variable_placeholders: {} },
+      parameters: {
+        ...EXACT_SEND_MESSAGE_TOOL_CONFIG.parameters,
+        description: '', dynamic_variable: '', is_omitted: false,
+        properties: { arguments_json: {
+          ...EXACT_SEND_MESSAGE_TOOL_CONFIG.parameters.properties.arguments_json,
+          enum: null, is_system_provided: false, dynamic_variable: '', allowed_values: null,
+          allowed_values_dynamic_variable: '', constant_value: '', is_omitted: false,
+        } },
+      },
+    };
+    let createdTools = 0;
+    const request = provisionAccountRequest(async (input: Readonly<{ operationId: string; parameters: unknown }>) => {
+      if (input.operationId === 'create-tool') createdTools += 1;
+      const body = input.operationId === 'voices' ? ACCOUNT_VOICE_CATALOG
+        : input.operationId === 'agent'
+          ? { agent_id: 'agent_1', conversation_config: { agent: { prompt: { tool_ids: ['tool_selected'] } } } }
+          : input.operationId === 'tools' ? { tools: [{ id: 'tool_selected', tool_config: vendorConfig }], has_more: false }
+            : input.operationId === 'create-tool' ? { id: 'tool_replacement' } : { agent_id: 'agent_1' };
+      return { status: 200, finalUrl: `https://api.elevenlabs.io/${input.operationId}`, headers: {},
+        body: new TextEncoder().encode(JSON.stringify(body)) };
+    });
+    await expect(provisionElevenLabsWithAccountOperations({
+      accountOperations: { request },
+      request: { kind: 'update', agentId: 'agent_1', prompt: 'Current prompt', tts: createProvisionTtsSettings(),
+        tools: [{ name: 'sendMessage', description: 'Send a message.', parameters: { type: 'object', properties: {} } }] },
+      signal: new AbortController().signal,
+    })).resolves.toEqual({ ok: true, updated: true });
+    expect(createdTools).toBe(0);
+    expect(request.mock.calls.find(([input]) => input.operationId === 'update-agent')?.[0].parameters).toMatchObject({
+      body: { conversation_config: { agent: { prompt: { tool_ids: ['tool_selected'] } } } },
     });
   });
 
@@ -382,14 +558,14 @@ describe('ElevenLabs public account operations', () => {
       body: {
         tool_config: {
           name: 'sendMessage',
-          response_timeout_secs: 60,
+          response_timeout_secs: 120,
         },
       },
     });
     expect(calls[3]?.parameters).toMatchObject({
       body: {
         name: 'Happier Voice',
-        tags: ['happier_voice_config_v1'],
+        tags: ['happier_voice_config_v2'],
         platform_settings: {
           auth: { enable_auth: true },
           overrides: {
@@ -559,6 +735,73 @@ describe('ElevenLabs public account operations', () => {
     });
   });
 
+  it.each([
+    { deleteStatus: 200, shared: false },
+    { deleteStatus: 204, shared: false },
+    { deleteStatus: 409, shared: true },
+  ])('removes only the tagged agent dependency it replaced (DELETE $deleteStatus, shared=$shared)', async ({ deleteStatus, shared }) => {
+    const tools = new Map([
+      ['tool_old', { ...EXACT_SEND_MESSAGE_TOOL_CONFIG, description: 'Earlier catalog.' }],
+      ['tool_retired', { ...EXACT_SEND_MESSAGE_TOOL_CONFIG, name: 'retiredCatalogTool' }],
+      ['tool_foreign', EXACT_SEND_MESSAGE_TOOL_CONFIG],
+    ]);
+    const deleted: string[] = [];
+    let createdCount = 0;
+    const request = provisionAccountRequest(async (input: Readonly<{
+      operationId: string;
+      parameters?: Readonly<{ toolId?: string; body?: { tool_config?: typeof EXACT_SEND_MESSAGE_TOOL_CONFIG } }>;
+    }>) => {
+      let body: unknown = {};
+      if (input.operationId === 'voices') body = ACCOUNT_VOICE_CATALOG;
+      if (input.operationId === 'agent') body = {
+        agent_id: 'agent_selected', tags: ['happier_voice_config_v2'],
+        conversation_config: { agent: { prompt: { tool_ids: ['tool_old', 'tool_retired'] } } },
+      };
+      if (input.operationId === 'tools') body = {
+        tools: [...tools].map(([id, tool_config]) => ({ id, tool_config })),
+      };
+      if (input.operationId === 'create-tool') {
+        createdCount += 1;
+        tools.set('tool_new', input.parameters!.body!.tool_config!);
+        body = { id: 'tool_new' };
+      }
+      const sharedTool = shared && input.parameters?.toolId === 'tool_old';
+      if (input.operationId === 'delete-tool') {
+        deleted.push(input.parameters!.toolId!);
+        if (!sharedTool) tools.delete(input.parameters!.toolId!);
+      }
+      return {
+        status: input.operationId === 'delete-tool' ? (sharedTool ? 409 : shared ? 204 : deleteStatus) : 200,
+        finalUrl: `https://api.elevenlabs.io/${input.operationId}`,
+        headers: input.operationId === 'delete-tool' ? {} : { 'content-type': 'application/json' },
+        body: input.operationId === 'delete-tool' ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(body)),
+      };
+    });
+    const input = {
+      accountOperations: { request },
+      request: {
+        kind: 'update', agentId: 'agent_selected', prompt: 'Keep helping.',
+        tools: [{ name: 'sendMessage', description: 'Send a message.', parameters: { type: 'object', properties: {} } }],
+        tts: createProvisionTtsSettings(),
+      },
+      signal: new AbortController().signal,
+    };
+    if (shared) {
+      await expect(provisionElevenLabsWithAccountOperations(input)).rejects.toMatchObject({
+        stage: 'delete_tool', cleanupIncomplete: true,
+      });
+      expect(deleted).toEqual(['tool_old', 'tool_retired']);
+      expect([...tools.keys()].sort()).toEqual(['tool_foreign', 'tool_new', 'tool_old']);
+      return;
+    }
+    await expect(provisionElevenLabsWithAccountOperations(input)).resolves.toEqual({ ok: true, updated: true });
+    expect(deleted).toEqual(['tool_old', 'tool_retired']);
+    expect([...tools.keys()].sort()).toEqual(['tool_foreign', 'tool_new']);
+    await expect(provisionElevenLabsWithAccountOperations(input)).resolves.toEqual({ ok: true, updated: true });
+    expect(createdCount).toBe(1);
+    expect(deleted).toEqual(['tool_old', 'tool_retired']);
+  });
+
   it('reuses an exact selected-agent dependency and only updates the agent', async () => {
     const calls: Array<Readonly<{ operationId: string; parameters?: unknown }>> = [];
     const request = provisionAccountRequest(async (input: Readonly<{
@@ -620,7 +863,7 @@ describe('ElevenLabs public account operations', () => {
       tts: { stability: 0.4, similarity_boost: 0.8, speed: 1.1 },
     });
     expect(updateAgentParameters.body).toMatchObject({
-      tags: ['operator_tag', 'happier_voice_config_v1'],
+      tags: ['operator_tag', 'happier_voice_config_v2'],
       platform_settings: {
         auth: { enable_auth: true },
         overrides: {
@@ -1437,9 +1680,12 @@ describe('ElevenLabs public account operations', () => {
     })).rejects.toMatchObject({ code: 'provider_response_invalid' });
   });
 
-  it('classifies an unauthorized bounded account operation as unavailable credentials', async () => {
+  it.each([
+    { status: 401, code: 'credential_unavailable' },
+    { status: 429, code: 'rate_limited' },
+  ])('retains HTTP $status on a classified account-operation refusal', async ({ status, code }) => {
     const request = vi.fn(async () => ({
-      status: 401,
+      status,
       finalUrl: 'https://api.elevenlabs.io/v1/convai/conversation/get-signed-url?agent_id=agent_1',
       headers: { 'content-type': 'application/json' },
       body: new TextEncoder().encode('private provider response'),
@@ -1451,8 +1697,9 @@ describe('ElevenLabs public account operations', () => {
       connectionType: 'websocket',
       signal: new AbortController().signal,
     })).rejects.toMatchObject({
-      code: 'credential_unavailable',
-      message: 'credential_unavailable',
+      code,
+      message: code,
+      status,
     });
   });
 

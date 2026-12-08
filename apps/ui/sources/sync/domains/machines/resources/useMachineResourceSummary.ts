@@ -1,11 +1,18 @@
 import * as React from 'react';
-import { MachineResourceAttentionV1Schema, type MachineResourceAttentionV1, type MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import type { MachineResourceAttentionV1, MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { useMachineDaemonReadIdentities } from '../useMachineDaemonReadTarget';
+import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
+import { subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { useMachineDaemonReadIdentities, useMachineDaemonRevisionObserver } from '../useMachineDaemonReadTarget';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
-import { EMPTY_MACHINE_RESOURCE_STATE, isMachineResourceStateStale, machineResourceStore, type MachineResourceState } from './machineResourceStore';
+import { EMPTY_MACHINE_RESOURCE_STATE, isMachineResourceStateStale, machineResourceStore } from './machineResourceStore';
 import type { MachineResourceKey, MachineVitalsView } from './machineRpc';
+import { readMachineResourceObservation, type MachineVitalsPublication } from './machineResourceAvailability';
+import { readMachineMonitoringMode } from './useMachineMonitoringMode';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { readMachineEnrollmentRecovery, type MachineEnrollmentRecovery } from '../machineDaemonRpcErrors';
 
 export type MachineResourceAvailability =
     | Readonly<{ kind: 'reporting'; summary: MachineResourceSummaryV1 | null; freshness: 'live' | 'held' | 'stale';
@@ -14,72 +21,139 @@ export type MachineResourceAvailability =
         /** Canonical attention is separate from transient metric values; absence is unknown. */
         attention?: MachineResourceAttentionV1 | null }>
     | Readonly<{ kind: 'never_sampled' }>
+    | Readonly<{ kind: 'monitoring_off' }>
     | Readonly<{ kind: 'unavailable'; errorCode?: string }>
-    | Readonly<{ kind: 'not_reported'; reason: 'older_happier' | 'unsupported' }>;
+    | Readonly<{ kind: 'not_reported'; reason: 'older_happier' | 'unsupported' }>
+    | MachineEnrollmentRecovery;
 
 const NEVER_SAMPLED: MachineResourceAvailability = { kind: 'never_sampled' };
+const MONITORING_OFF: MachineResourceAvailability = { kind: 'monitoring_off' };
 const OLDER_HAPPIER: MachineResourceAvailability = { kind: 'not_reported', reason: 'older_happier' };
 const UNSUPPORTED: MachineResourceAvailability = { kind: 'not_reported', reason: 'unsupported' };
 const UNAVAILABLE: MachineResourceAvailability = { kind: 'unavailable' };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** The one reading of a held state's failed watch or read: surfaces say it from here, never from the raw status. */
-export function readMachineResourceReadStatus(state: Pick<MachineResourceState, 'status'>): 'slow' | 'error' | undefined {
-    return state.status === 'slow' || state.status === 'error' ? state.status : undefined;
-}
+type MachineResourceStoreFacts = Readonly<{
+    hasMachine: boolean;
+    monitoring: ReturnType<typeof readMachineMonitoringMode>;
+    publishedRecovery: ReturnType<typeof readMachineEnrollmentRecovery>;
+    publication: MachineVitalsPublication | null;
+    host: NonNullable<ReturnType<typeof readMachineVitalsResourcesProjectionV1>>['host'] | undefined;
+    attention: NonNullable<ReturnType<typeof readMachineVitalsResourcesProjectionV1>>['attention'] | undefined;
+}>;
 
 /** Row-local read of already demanded state; this hook is deliberately passive. */
 export function useMachineResourceSummary(input: MachineResourceKey): MachineResourceAvailability | null {
     const target = useMachineDaemonReadIdentities([input])[0]!;
     const presence = useMachinePresenceSummary(target.key.serverId, input.machineId);
-    const selectMachine = React.useCallback((state: Parameters<typeof resolveServerScopedMachine>[0]) => resolveServerScopedMachine(state, target.key.serverId, input.machineId), [input.machineId, target.key.serverId]);
-    const machine = storage(selectMachine);
+    const serverId = target.key.serverId;
+    const machineId = input.machineId;
+    // Single machine-scoped subscription: never invoked on unrelated chat/session/settings store writes,
+    // and decoupled from live vitals ticks so `lastResources` is preserved across sample arrivals.
+    const subscribeMachineFacts = React.useCallback((listener: () => void) => {
+        const stopStore = storage.subscribe(listener, {
+            machines: [machineId],
+            machineListByServerId: true,
+            machineListStatusByServerId: true,
+            profileScope: true,
+        });
+        const stopHome = subscribeActiveServer(listener);
+        const stopProfiles = subscribeServerProfiles(listener);
+        return () => {
+            stopStore();
+            stopHome();
+            stopProfiles();
+        };
+    }, [machineId]);
+    const getMachineFactsSnapshot = React.useMemo(() => {
+        let lastMachine: unknown = Symbol('uninitialized');
+        let lastResources: unknown = Symbol('uninitialized');
+        let lastParsedResources: Readonly<{
+            publication: MachineVitalsPublication | null;
+            host: MachineResourceStoreFacts['host'];
+            attention: MachineResourceStoreFacts['attention'];
+        }> = { publication: null, host: undefined, attention: undefined };
+        let lastFacts: MachineResourceStoreFacts | undefined;
+        return (): MachineResourceStoreFacts => {
+            const machine = resolveServerScopedMachine(storage.getState(), serverId, machineId);
+            if (lastFacts && lastMachine === machine) return lastFacts;
+            lastMachine = machine;
+            const daemonState: unknown = machine?.daemonState;
+            const resources = isRecord(daemonState) ? daemonState.resources ?? null : null;
+            if (lastResources !== resources) {
+                lastResources = resources;
+                const vitals = isRecord(resources) ? resources.vitals : null;
+                const publication: MachineVitalsPublication | null = isRecord(vitals)
+                    && (vitals.state === 'reporting' || vitals.state === 'unavailable') ? {
+                        state: vitals.state,
+                        reason: typeof vitals.reason === 'string' ? vitals.reason : null,
+                        since: typeof vitals.since === 'number' ? vitals.since : null,
+                    } : null;
+                const parsed = readMachineVitalsResourcesProjectionV1(resources === null ? null : { resources });
+                lastParsedResources = retainDeep(lastParsedResources, {
+                    publication,
+                    host: parsed?.host,
+                    attention: parsed?.attention,
+                });
+            }
+            const nextFacts: MachineResourceStoreFacts = {
+                hasMachine: machine !== null,
+                monitoring: readMachineMonitoringMode(machine?.metadata ?? null),
+                publishedRecovery: readMachineEnrollmentRecovery(machine?.operationProtocolCapabilities),
+                publication: lastParsedResources.publication,
+                host: lastParsedResources.host,
+                attention: lastParsedResources.attention,
+            };
+            lastFacts = retainDeep(lastFacts, nextFacts);
+            return lastFacts;
+        };
+    }, [machineId, serverId]);
+    const {
+        hasMachine,
+        monitoring,
+        publishedRecovery,
+        publication,
+        host: publishedHost,
+        attention: publishedAttention,
+    } = React.useSyncExternalStore(subscribeMachineFacts, getMachineFactsSnapshot, getMachineFactsSnapshot);
     const viewed = target.enabled;
     const key = React.useMemo(() => ({ ...target.key, view: 'summary' as const }), [target.key]);
     const subscribe = React.useCallback((listener: () => void) => machineResourceStore.observe(key, listener), [key]);
     const getSnapshot = React.useCallback(() => target.accountMatches ? machineResourceStore.getState(key) : EMPTY_MACHINE_RESOURCE_STATE, [key, target.accountMatches]);
     const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const stale = isMachineResourceStateStale(state, Date.now());
-    const daemonState: unknown = machine?.daemonState;
-    const publication = React.useMemo(() => {
-        const resources = isRecord(daemonState) ? daemonState.resources : null;
-        const vitals = isRecord(resources) ? resources.vitals : null;
-        return isRecord(vitals) && (vitals.state === 'reporting' || vitals.state === 'unavailable')
-            ? { state: vitals.state, reason: typeof vitals.reason === 'string' ? vitals.reason : null,
-                since: typeof vitals.since === 'number' ? vitals.since : null } : null;
-    }, [daemonState]);
-    const publishedAttention = React.useMemo(() => {
-        const resources = isRecord(daemonState) ? daemonState.resources : null;
-        const parsed = MachineResourceAttentionV1Schema.safeParse(isRecord(resources) ? resources.attention : null);
-        return parsed.success ? parsed.data : null;
-    }, [daemonState]);
+    const available = publication !== null;
+    const observation = React.useMemo(
+        () => readMachineResourceObservation({ ...state, stale }, publication),
+        [publication, stale, state],
+    );
     React.useEffect(() => {
-        if (publishedAttention) machineResourceStore.setPublishedAttention(key, publishedAttention);
-    }, [key, publishedAttention, state.snapshot?.attention, state.snapshot?.sample?.sampledAt]);
+        if (target.accountMatches) machineResourceStore.setPublishedHost(key, publishedHost);
+    }, [key, publishedHost, target.accountMatches]);
     React.useEffect(() => {
-        if (machine && key.expectedAccountId) machineResourceStore.daemonStateChanged(key, machine.daemonStateVersion);
-    }, [key, machine?.daemonStateVersion]);
-    const online = machine ? presence.reachability === 'reachable' : true;
+        if (target.accountMatches && publishedAttention) machineResourceStore.setPublishedAttention(key, publishedAttention);
+    }, [key, publishedAttention, target.accountMatches]);
+    useMachineDaemonRevisionObserver(key, React.useCallback(version => {
+        machineResourceStore.daemonStateChanged(key, version);
+    }, [key]));
+    const online = hasMachine ? presence.reachability === 'reachable' : true;
     return React.useMemo<MachineResourceAvailability | null>(() => {
         if (!target.accountMatches) return null;
+        const recovery = publishedRecovery === undefined ? state.failure?.recovery : publishedRecovery;
+        if (recovery) return recovery;
+        if (monitoring === 'off') return MONITORING_OFF;
         if (state.status === 'not_reported') return OLDER_HAPPIER;
-        if (publication?.reason === 'helper_missing' || state.snapshot?.reason === 'helper_missing') return UNSUPPORTED;
+        if (observation.unsupported) return UNSUPPORTED;
         if (state.status === 'error' && !state.summary) return state.errorCode ? { kind: 'unavailable', errorCode: state.errorCode } : UNAVAILABLE;
         if (state.snapshot?.state === 'reporting' && !state.snapshot.sample) return NEVER_SAMPLED;
         // An unanswered read (including metadata hydration) establishes no support fact.
-        if (!state.snapshot && !publication) return null;
-        // A publication can lag recovery; an authorized reporting answer is the live-value owner.
-        const reportingAt = state.status === 'ready' && state.snapshot?.state === 'reporting'
-            ? state.snapshot.sample?.sampledAt ?? null : null;
-        const publishedReaderFailed = publication?.reason === 'reader_failed'
-            && (reportingAt === null || (publication.since !== null && publication.since >= reportingAt));
-        const readStatus = readMachineResourceReadStatus(state);
-        const freshness = stale || publishedReaderFailed ? 'stale'
-            : !viewed || !online || state.status === 'slow' || state.status === 'error' || state.snapshot?.state === 'unavailable' ? 'held' : 'live';
+        if (!state.snapshot && !available) return null;
+        const { readStatus } = observation;
+        const freshness = observation.freshness === 'live' && (!viewed || !online) ? 'held' : observation.freshness;
         return { kind: 'reporting', summary: state.summary, freshness,
             ...(readStatus ? { readStatus } : {}),
             attention: publishedAttention ?? state.snapshot?.attention ?? null };
-    }, [machine, online, publication, publishedAttention, stale, state, target.accountMatches, viewed]);
+    }, [available, monitoring, observation, online, publishedAttention, publishedRecovery, state, target.accountMatches, viewed]);
 }
 
 /** A surface's retained summaries are being revalidated by the same demand owner. */
@@ -87,16 +161,43 @@ export function useMachineResourceRefreshing(inputs: readonly MachineResourceKey
     const identities = useMachineDaemonReadIdentities(inputs);
     const keys = React.useMemo(() => identities.filter(identity => identity.accountMatches)
         .map(identity => ({ ...identity.key, view })), [identities, view]);
-    const subscribe = React.useCallback((listener: () => void) => {
-        const releases = keys.flatMap(key => [
-            machineResourceStore.observe(key, listener),
-            machineResourceStore.observeRefreshing(key, listener),
-        ]);
-        return () => { for (const release of releases) release(); };
+    const { subscribe, read } = React.useMemo(() => {
+        type Key = (typeof keys)[number];
+        let refreshing: Set<Key> | undefined;
+        return {
+            subscribe(listener: () => void) {
+                const retained = new Set<Key>();
+                const releases = keys.map(key => {
+                    let stopSummary: (() => void) | undefined;
+                    const update = () => {
+                        const wasRefreshing = retained.size > 0;
+                        if (stopSummary && machineResourceStore.getState(key).summary !== null) retained.add(key);
+                        else retained.delete(key);
+                        if (refreshing && wasRefreshing !== (retained.size > 0)) listener();
+                    };
+                    const onRefresh = () => {
+                        // Only an active refresh can change this flag when a sample first arrives or the summary clears.
+                        if (machineResourceStore.isRefreshing(key)) {
+                            stopSummary ??= machineResourceStore.observe(key, update);
+                        } else {
+                            stopSummary?.();
+                            stopSummary = undefined;
+                        }
+                        update();
+                    };
+                    const stopRefresh = machineResourceStore.observeRefreshing(key, onRefresh);
+                    onRefresh();
+                    return () => { stopRefresh(); stopSummary?.(); };
+                });
+                refreshing = retained;
+                return () => {
+                    refreshing = undefined;
+                    for (const release of releases) release();
+                };
+            },
+            read: () => refreshing ? refreshing.size > 0 : keys.some(key =>
+                machineResourceStore.isRefreshing(key) && machineResourceStore.getState(key).summary !== null),
+        };
     }, [keys]);
-    const read = React.useCallback(() => keys.some(key => {
-        const state = machineResourceStore.getState(key);
-        return state.summary !== null && machineResourceStore.isRefreshing(key);
-    }), [keys]);
     return React.useSyncExternalStore(subscribe, read, read);
 }

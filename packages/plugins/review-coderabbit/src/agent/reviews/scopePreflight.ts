@@ -3,12 +3,14 @@ import {
   type ReviewScmScopeV1,
   type ReviewStartInput,
 } from '@happier-dev/plugin-sdk/reviews';
+import { isPluginActionApprovalRequestCreated, type ActionsService,
+  type ActionApprovalRequestCreatedResult, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 
-import { normalizeCodeRabbitReviewStartInput } from './startInput.js';
 import { CODERABBIT_REVIEW_SCOPES } from './profile.js';
 
 export type CodeRabbitReviewScopePreflightResult =
-  | Readonly<{ ok: true; eligibleFileCount: number }>
+  | Readonly<{ ok: true; eligibleFileCount: number; changeType: ReviewStartInput['changeType'];
+      base: Readonly<{ kind: 'branch' | 'commit'; ref: string }> | null }>
   | Readonly<{ ok: false; error: string }>;
 
 export type CodeRabbitReviewScopeFacts = ReviewScmScopeV1;
@@ -22,7 +24,7 @@ function uniquePaths(paths: readonly string[]): readonly string[] {
   return Array.from(new Set(paths.map((path) => path.trim()).filter(Boolean)));
 }
 
-export function resolveCodeRabbitBaseRef(params: Readonly<{
+function resolveCodeRabbitBaseRef(params: Readonly<{
   reviewInput: ReviewStartInput;
   scope?: CodeRabbitReviewScopeFacts | null;
 }>): string | null {
@@ -40,9 +42,10 @@ function selectedPathsForInput(params: Readonly<{
 
 export async function preflightCodeRabbitReviewScope(params: Readonly<{
   cwd: string;
-  intentInput: unknown;
+  reviewInput: ReviewStartInput;
   scope?: CodeRabbitReviewScopeFacts | null;
-  maxEligibleFiles?: number | null;
+  actions?: Pick<ActionsService, 'execute'>;
+  signal?: AbortSignal;
 }>): Promise<CodeRabbitReviewScopePreflightResult> {
   const cwd = String(params.cwd ?? '').trim();
   if (!cwd) return { ok: false, error: 'CodeRabbit review requires a session working directory.' };
@@ -56,33 +59,13 @@ export async function preflightCodeRabbitReviewScope(params: Readonly<{
     };
   }
   if (scope.scmMode !== '.git') return { ok: false, error: 'CodeRabbit review requires a git worktree in the current session scope.' };
-
-  let reviewInput: ReviewStartInput;
-  try {
-    reviewInput = normalizeCodeRabbitReviewStartInput({
-      intentInput: params.intentInput ?? {},
-      fallbackInstructions: 'Review.',
-    });
-  } catch {
-      return { ok: false, error: 'Invalid CodeRabbit review input.' };
-  }
+  const reviewInput = params.reviewInput;
 
   if (
     !CODERABBIT_REVIEW_SCOPES.includes('paths')
-    && params.intentInput !== null
-    && typeof params.intentInput === 'object'
-    && !Array.isArray(params.intentInput)
-    && ('selectedPaths' in params.intentInput || 'selectedFiles' in params.intentInput)
+    && ('selectedPaths' in reviewInput || 'selectedFiles' in reviewInput)
   ) {
     return { ok: false, error: 'CodeRabbit cannot review exact file paths; choose a worktree scope or another engine.' };
-  }
-
-  if (
-    (reviewInput.changeType === 'committed' || reviewInput.changeType === 'all')
-    && reviewInput.base.kind === 'none'
-    && !resolveCodeRabbitBaseRef({ reviewInput, scope })
-  ) {
-    return { ok: false, error: 'CodeRabbit review requires a host-resolved base ref for committed review scopes.' };
   }
 
   const eligibleFileCount = selectedPathsForInput({ scope }).length;
@@ -94,17 +77,46 @@ export async function preflightCodeRabbitReviewScope(params: Readonly<{
     };
   }
 
-  const maxEligibleFiles =
-    typeof params.maxEligibleFiles === 'number' && Number.isFinite(params.maxEligibleFiles)
-      ? Math.max(1, Math.trunc(params.maxEligibleFiles))
-      : null;
-  if (maxEligibleFiles !== null && eligibleFileCount > maxEligibleFiles) {
-    return {
-      ok: false,
-      error:
-        `Too many reviewable files found in the current session scope for CodeRabbit (${eligibleFileCount} > ${maxEligibleFiles}). Narrow the review scope, choose another change type, or increase HAPPIER_CODERABBIT_REVIEW_MAX_ELIGIBLE_FILES if the provider limit has changed.`,
-    };
+  let changeType = reviewInput.changeType;
+  const baseRef = resolveCodeRabbitBaseRef({ reviewInput, scope });
+  let base: Readonly<{ kind: 'branch' | 'commit'; ref: string }> | null = baseRef
+    ? { kind: reviewInput.base.kind === 'commit' ? 'commit' : 'branch', ref: baseRef } : null;
+  if (scope.comparison || scope.revisionRange) {
+    const unsupported = { ok: false as const,
+      error: 'CodeRabbit requires the captured comparison to match this checkout HEAD and base or whole working-tree scope. Choose another review engine for a different checkout or partial working-tree scope.' };
+    if (!params.actions) return { ok: false, error: 'CodeRabbit cannot read live SCM checkout facts for this comparison.' };
+    let status: PluginActionResultById['scm.status.snapshot'] | ActionApprovalRequestCreatedResult;
+    try {
+      status = await params.actions.execute('scm.status.snapshot', { cwd, detail: 'facts', includeWorktreeStatus: false },
+        params.signal ? { signal: params.signal } : undefined);
+    } catch {
+      return { ok: false, error: 'CodeRabbit cannot read live SCM checkout facts for this comparison.' };
+    } finally {
+      params.signal?.throwIfAborted();
+    }
+    if (isPluginActionApprovalRequestCreated(status) || !status.success || !status.snapshot?.repo.isRepo
+      || status.snapshot.repo.mode !== '.git' || !status.snapshot.branch.headOid) {
+      return { ok: false, error: 'CodeRabbit cannot read live SCM checkout facts for this comparison.' };
+    }
+    if (status.snapshot.repo.rootPath !== scope.repositoryRoot) return unsupported;
+    const headOid = status.snapshot.branch.headOid;
+    const comparison = scope.comparison;
+    if (comparison?.source.kind === 'workingTree') {
+      if ((comparison.source.area ?? 'both') !== 'both' || comparison.endpoints.before !== headOid) return unsupported;
+      changeType = 'uncommitted';
+      base = null;
+    } else {
+      if (comparison && comparison.source.kind !== 'branch' && comparison.source.kind !== 'commit'
+        && comparison.source.kind !== 'revisionRange' && comparison.source.kind !== 'pullRequest') return unsupported;
+      const before = comparison?.endpoints.before ?? scope.revisionRange?.baseOid;
+      const after = comparison?.endpoints.after ?? scope.revisionRange?.headOid;
+      if (!before || after !== headOid) return unsupported;
+      changeType = 'committed';
+      base = { kind: 'commit', ref: before };
+    }
   }
-
-  return { ok: true, eligibleFileCount };
+  if ((changeType === 'committed' || changeType === 'all') && !base) {
+    return { ok: false, error: 'CodeRabbit review requires a host-resolved base ref for committed review scopes.' };
+  }
+  return { ok: true, eligibleFileCount, changeType, base };
 }

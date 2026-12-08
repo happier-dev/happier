@@ -1,17 +1,17 @@
 import * as React from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import {
     presentExternalSessionOperationActionError,
+    tryAlertExternalSessionOperationActionFailure,
 } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
-import {
-    machineExternalSessionMaterializeStart,
-} from '@/sync/ops/machineExternalSessions';
+import type { ExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import { startUiExternalSessionMaterialization } from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { t } from '@/text';
 
 type UseExternalSessionMaterializeParams = Readonly<{
@@ -20,23 +20,29 @@ type UseExternalSessionMaterializeParams = Readonly<{
     externalSessionRuntime:
         Pick<
             UseExternalSessionRuntimeResult,
-            'externalSessionLink' | 'sessionServerId' | 'status' | 'refreshNow'
+            'externalSessionLink' | 'sessionServerId'
         >;
 }>;
 
 export type UseExternalSessionMaterializeResult = Readonly<{
     materializeInFlight: boolean;
-    requestMaterialize: () => Promise<boolean>;
+    /**
+     * Resolves to the operation the daemon started or converged on, so a caller can follow that exact
+     * operation to settlement; `null` when nothing was started (every refusal is already shown).
+     */
+    requestMaterialize: () => Promise<ExternalSessionOperationProgressV1 | null>;
 }>;
 
 export function useExternalSessionMaterialize(
     params: UseExternalSessionMaterializeParams,
 ): UseExternalSessionMaterializeResult {
-    const presentationActive = useLayoutPresentationActive();
+    // Presentation only starts and stops this owner's request lifetime: a subscription, so hiding or
+    // showing the surface does not render the Session view that hosts it.
+    const presentation = useLayoutPresentationSignal();
     const [materializeInFlight, setMaterializeInFlight] = React.useState(false);
     const mountedRef = React.useRef(true);
     const generationRef = React.useRef(0);
-    const requestPromiseRef = React.useRef<Promise<boolean> | null>(null);
+    const requestPromiseRef = React.useRef<Promise<ExternalSessionOperationProgressV1 | null> | null>(null);
     const idempotencyKeyRef = React.useRef<string | null>(null);
     const requestControllerRef = React.useRef<AbortController | null>(null);
     const normalizedSessionId = React.useMemo(
@@ -56,108 +62,99 @@ export function useExternalSessionMaterialize(
     }, [normalizedSessionId, params.externalSessionRuntime.externalSessionLink]);
 
     React.useEffect(() => {
-        mountedRef.current = presentationActive;
-        const controller = new AbortController();
-        requestControllerRef.current = controller;
-        const retirement = captureActiveServerAccountScopeCurrentness().onRetire(() => controller.abort());
-        generationRef.current += 1;
-        requestPromiseRef.current = null;
-        idempotencyKeyRef.current = null;
-        setMaterializeInFlight(false);
-        return () => {
-            controller.abort();
-            retirement.dispose();
-            mountedRef.current = false;
+        const begin = (presentationActive: boolean) => {
+            mountedRef.current = presentationActive;
+            const controller = new AbortController();
+            requestControllerRef.current = controller;
+            const retirement = captureActiveServerAccountScopeCurrentness().onRetire(() => controller.abort());
             generationRef.current += 1;
             requestPromiseRef.current = null;
+            idempotencyKeyRef.current = null;
+            setMaterializeInFlight(false);
+            return () => {
+                controller.abort();
+                retirement.dispose();
+                mountedRef.current = false;
+                generationRef.current += 1;
+                requestPromiseRef.current = null;
+            };
         };
-    }, [materializeScopeKey, params.externalSessionRuntime.sessionServerId, presentationActive]);
+        let presented = presentation.get();
+        let end = begin(presented);
+        const unsubscribe = presentation.subscribe(() => {
+            if (presentation.get() === presented) return;
+            presented = presentation.get();
+            end();
+            end = begin(presented);
+        });
+        return () => {
+            unsubscribe();
+            end();
+        };
+    }, [materializeScopeKey, params.externalSessionRuntime.sessionServerId, presentation]);
 
-    const requestMaterialize = React.useCallback((): Promise<boolean> => {
+    const requestMaterialize = React.useCallback((): Promise<ExternalSessionOperationProgressV1 | null> => {
         const signal = requestControllerRef.current?.signal;
-        if (!mountedRef.current || !signal || signal.aborted) return Promise.resolve(false);
+        if (!mountedRef.current || !signal || signal.aborted) return Promise.resolve(null);
         if (requestPromiseRef.current) {
             return requestPromiseRef.current;
         }
         if (!params.hasWriteAccess) {
             Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
-            return Promise.resolve(false);
+            return Promise.resolve(null);
         }
         const link = params.externalSessionRuntime.externalSessionLink;
         if (!link) {
-            return Promise.resolve(false);
+            return Promise.resolve(null);
         }
 
         const requestGeneration = generationRef.current;
-        // Materialize is Account-scoped: it converts Account A's linked session on
-        // Account A's machine. If the UI switches Account while the status read is
-        // in flight, Account A's intent must not emit against Account B.
         const accountCurrentness = captureActiveServerAccountScopeCurrentness();
         const isRequestCurrent = () => (
             mountedRef.current
+            && !signal.aborted
             && generationRef.current === requestGeneration
             && accountCurrentness.isCurrent()
         );
-        let requestPromise: Promise<boolean> | null = null;
+        let requestPromise: Promise<ExternalSessionOperationProgressV1 | null> | null = null;
         requestPromise = (async () => {
             setMaterializeInFlight(true);
             try {
-                const latestStatus = await params.externalSessionRuntime.refreshNow();
                 if (!isRequestCurrent()) {
-                    return false;
-                }
-                if (!latestStatus) {
-                    Modal.alert(
-                        t('common.error'),
-                        t('chatFooter.externalSessionStatusUnavailable'),
-                    );
-                    return false;
-                }
-                if (!latestStatus.machineOnline) {
-                    Modal.alert(
-                        t('common.error'),
-                        t('chatFooter.externalSessionMachineOffline'),
-                    );
-                    return false;
-                }
-
-                if (!isRequestCurrent()) {
-                    return false;
+                    return null;
                 }
                 idempotencyKeyRef.current ??= randomUUID();
-                const result = await machineExternalSessionMaterializeStart({
-                    machineId: link.machineId,
-                    request: {
-                        v: 1,
-                        idempotencyKey: idempotencyKeyRef.current,
-                        sessionId: normalizedSessionId,
-                        plan: 'materialize',
-                        targetStorageMode: 'external-linked',
-                        targetRuntimeMode: null,
-                    },
-                }, {
+                const receipt: { progress?: ExternalSessionOperationProgressV1 } = {};
+                const result = await startUiExternalSessionMaterialization({
+                    sessionId: normalizedSessionId,
+                    idempotencyKey: idempotencyKeyRef.current,
                     serverId: params.externalSessionRuntime.sessionServerId,
                     signal,
+                    captureProgress: progress => { receipt.progress = progress; },
                 });
                 if (!isRequestCurrent()) {
-                    return false;
+                    return null;
                 }
                 if (!result.ok) {
                     Modal.alert(
                         t('common.error'),
                         t(presentExternalSessionOperationActionError(result.error.code)),
                     );
-                    return false;
+                    return null;
                 }
-                return true;
-            } catch {
-                if (isRequestCurrent()) {
+                if (!receipt.progress) {
+                    Modal.alert(t('common.error'), t('externalSessions.operationActionErrorUnavailable'));
+                    return null;
+                }
+                return receipt.progress;
+            } catch (error) {
+                if (isRequestCurrent() && !tryAlertExternalSessionOperationActionFailure(error)) {
                     Modal.alert(
                         t('common.error'),
                         t('externalSessions.operationActionErrorUnavailable'),
                     );
                 }
-                return false;
+                return null;
             } finally {
                 if (
                     requestPromiseRef.current === requestPromise

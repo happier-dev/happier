@@ -1,0 +1,438 @@
+/**
+ * The Studio's component-library chrome: the "N updates" pill and its popover (one row per placement that is behind
+ * its library, then Update all), and the Save to library sheet. Both read and write through the mount's library owner
+ * (`DesignLibraryControls`); the editor only presents them.
+ */
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+
+import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
+import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { DesignIcon, type DesignIconName } from './designIcons.js';
+import { DesignMenu } from './DesignMenu.js';
+import type { DesignLibraryPlacement } from './designLibraryPlacements.js';
+
+export type DesignLibraryDestination = Readonly<{
+  artifactId: string;
+  title: string;
+  context?: string;
+}>;
+
+export type DesignLibrarySaveRequest = Readonly<{
+  destination: DesignLibraryDestination;
+  frameId: string;
+  nodeId: string;
+  title: string;
+  category?: string;
+}>;
+
+export type DesignLibraryControls = Readonly<{
+  behind: readonly DesignLibraryPlacement[];
+  /** Brings these placements up to their library's latest revision; matching parameter values are kept. */
+  onUpdate(placements: readonly DesignLibraryPlacement[]): Promise<void>;
+  save?: Readonly<{
+    /** The Design systems the person can save a block to, read when the sheet opens. */
+    destinations(
+      signal: AbortSignal,
+    ): Promise<readonly DesignLibraryDestination[]>;
+    onSave(request: DesignLibrarySaveRequest): Promise<void>;
+  }>;
+}>;
+
+const plural = (count: number, one: string, many = `${one}s`) =>
+  `${count} ${count === 1 ? one : many}`;
+
+function frameName(work: DesignWorkV1, frameId: string) {
+  return work.nodes[frameId]?.title || 'Frame';
+}
+
+/** "2 updates" beside Share; absent while every placement is current. */
+export function DesignLibraryUpdates({
+  library,
+  work,
+}: {
+  library: DesignLibraryControls;
+  work: DesignWorkV1;
+}) {
+  const [running, setRunning] = useState<'all' | string | null>(null);
+  const { behind } = library;
+  if (!behind.length) return null;
+  const run = (
+    key: 'all' | string,
+    placements: readonly DesignLibraryPlacement[],
+  ) => {
+    if (running) return;
+    setRunning(key);
+    void library.onUpdate(placements).finally(() => setRunning(null));
+  };
+  const label = plural(behind.length, 'update');
+  return (
+    <DesignMenu
+      label="Library updates"
+      triggerLabel={`${label} from your libraries`}
+      role="dialog"
+      align="end"
+      triggerClassName="dce-libpill"
+      menuClassName="dce-libpop"
+      trigger={
+        <>
+          <i aria-hidden />
+          {label}
+        </>
+      }
+    >
+      {() => (
+        <>
+          <div className="dce-libhead">
+            <b>Library updates</b>
+            <span>
+              {plural(behind.length, 'placement')} in this design{' '}
+              {behind.length === 1 ? 'is' : 'are'} behind
+            </span>
+          </div>
+          <div className="dce-librows" role="list">
+            {behind.map((placement) => {
+              const key = `${placement.frameId}:${placement.nodeId}`;
+              return (
+                <div key={key} className="dce-librow" role="listitem">
+                  <span className="g" aria-hidden>
+                    <DesignIcon name="component" size={14} />
+                  </span>
+                  <span className="x">
+                    <b>{placement.title ?? 'Library block'}</b>
+                    <span>
+                      {frameName(work, placement.frameId)} · v
+                      {placement.revision} → v{placement.latest}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="dce-btn secondary"
+                    disabled={running !== null}
+                    aria-label={`Update ${placement.title ?? 'block'} on ${frameName(work, placement.frameId)}`}
+                    onClick={() => run(key, [placement])}
+                  >
+                    {running === key ? <i className="dce-spin" /> : null}Update
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <div className="dce-libfoot">
+            <span>
+              Matching text and image values are kept. Anything dropped is
+              listed.
+            </span>
+            <button
+              type="button"
+              className="dce-btn primary"
+              disabled={running !== null}
+              onClick={() => run('all', behind)}
+            >
+              {running === 'all' ? <i className="dce-spin" /> : null}Update all
+            </button>
+          </div>
+        </>
+      )}
+    </DesignMenu>
+  );
+}
+
+type SaveSource = Readonly<{ frameId: string; nodeId: string; name: string }>;
+
+function boundParameters(work: DesignWorkV1, source: SaveSource) {
+  const tree = work.frames[source.frameId]?.layerTree;
+  if (!tree) return [];
+  const keys = new Set<string>();
+  const visit = (id: string) => {
+    const node = tree.nodes[id];
+    if (node?.kind !== 'element') return;
+    const key = node.attributes['data-design-param'];
+    if (key) keys.add(key);
+    node.children.forEach(visit);
+  };
+  visit(source.nodeId);
+  return (work.parameters ?? []).filter((parameter) => keys.has(parameter.key));
+}
+
+const PARAMETER_GLYPH = {
+  text: 'text',
+  image: 'image',
+  color: 'swatch',
+  range: 'sliders',
+  enum: 'list',
+  boolean: 'check',
+  mode: 'sun',
+} as const satisfies Record<DesignParameterV1['kind'], DesignIconName>;
+
+/** Save to library: the selected layer becomes a reusable block in a Design system; the source stays unlinked. */
+export function DesignSaveToLibrary({
+  save,
+  work,
+  source,
+  onClose,
+  sheet,
+}: {
+  save: NonNullable<DesignLibraryControls['save']>;
+  work: DesignWorkV1;
+  source: SaveSource;
+  onClose(): void;
+  /** Wraps the body: the desktop dialog, or the phone sheet. */
+  sheet(body: ReactNode): ReactNode;
+}) {
+  const ids = useId();
+  const [destinations, setDestinations] = useState<
+    readonly DesignLibraryDestination[] | null
+  >(null);
+  const [failed, setFailed] = useState<string>();
+  const [destination, setDestination] = useState<DesignLibraryDestination>();
+  const [title, setTitle] = useState(source.name);
+  const [category, setCategory] = useState('');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    const request = new AbortController();
+    save.destinations(request.signal).then(
+      (rows) => {
+        if (request.signal.aborted) return;
+        setDestinations(rows);
+        setDestination((current) => current ?? rows[0]);
+      },
+      (error: unknown) => {
+        if (!request.signal.aborted)
+          setFailed(
+            error instanceof Error
+              ? error.message
+              : 'Your design systems could not be listed.',
+          );
+      },
+    );
+    return () => request.abort();
+  }, [save]);
+  const parameters = useMemo(
+    () => boundParameters(work, source),
+    [work, source],
+  );
+  const name = title.trim();
+  const submit = () => {
+    if (!destination || !name || saving) return;
+    setSaving(true);
+    setFailed(undefined);
+    save
+      .onSave({
+        destination,
+        frameId: source.frameId,
+        nodeId: source.nodeId,
+        title: name,
+        ...(category.trim() ? { category: category.trim() } : {}),
+      })
+      .then(onClose, (error: unknown) => {
+        setSaving(false);
+        setFailed(
+          error instanceof Error
+            ? error.message
+            : 'The block could not be saved.',
+        );
+      });
+  };
+  const reach = destination
+    ? `Adds ${name || 'this block'} to ${destination.title}. People and agents who can open it can reuse it.`
+    : 'Choose the Design system this block joins.';
+  return sheet(
+    <form
+      className="dce-libsave"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      <div className="dce-libsave-head">
+        <h2 id={`${ids}-title`}>Save to library</h2>
+        <p>{reach}</p>
+        <button
+          type="button"
+          className="dce-ib"
+          aria-label="Close"
+          onClick={onClose}
+        >
+          <DesignIcon name="x" />
+        </button>
+      </div>
+      <div className="dce-libsave-body">
+        <div className="dce-fld">
+          <span className="dce-lbl" id={`${ids}-dest`}>
+            Save to
+          </span>
+          {destinations === null && !failed ? (
+            <span className="dce-fbox quiet">
+              <i className="dce-spin" />
+              Reading your design systems…
+            </span>
+          ) : destinations?.length ? (
+            <DesignMenu
+              label="Save to"
+              triggerLabel={`Save to: ${destination?.title ?? 'Choose…'}`}
+              role="menu"
+              triggerClassName="dce-fbox"
+              menuClassName="dce-libdest"
+              trigger={
+                <>
+                  <span className="v">
+                    {destination?.title ?? 'Choose…'}
+                    {destination?.context ? (
+                      <em> · {destination.context}</em>
+                    ) : null}
+                  </span>
+                  <DesignIcon name="chevD" size={12} />
+                </>
+              }
+            >
+              {(close) =>
+                destinations.map((row) => (
+                  <button
+                    key={row.artifactId}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={row.artifactId === destination?.artifactId}
+                    className="dce-mi2"
+                    onClick={() => {
+                      close();
+                      setDestination(row);
+                    }}
+                  >
+                    <span className="t">
+                      {row.title}
+                      {row.context ? <em> · {row.context}</em> : null}
+                    </span>
+                  </button>
+                ))
+              }
+            </DesignMenu>
+          ) : destinations ? (
+            <span className="dce-fbox quiet">
+              No Design system yet. Create one from Design Home, then save here.
+            </span>
+          ) : null}
+        </div>
+        <div className="dce-libpair">
+          <label className="dce-fld">
+            <span className="dce-lbl">Name</span>
+            <input
+              className="dce-fbox"
+              value={title}
+              onChange={(event) => setTitle(event.currentTarget.value)}
+              required
+              autoComplete="off"
+            />
+          </label>
+          <label className="dce-fld">
+            <span className="dce-lbl">Category</span>
+            <input
+              className="dce-fbox"
+              value={category}
+              placeholder="Cards"
+              onChange={(event) => setCategory(event.currentTarget.value)}
+              autoComplete="off"
+            />
+          </label>
+        </div>
+        {parameters.length ? (
+          <div className="dce-fld">
+            <span className="dce-lbl dce-libcount">
+              Editable parameters<span>{parameters.length}</span>
+            </span>
+            <div className="dce-libparams" role="list">
+              {parameters.map((parameter) => (
+                <div
+                  key={parameter.key}
+                  className="dce-libparam"
+                  role="listitem"
+                >
+                  <DesignIcon name={PARAMETER_GLYPH[parameter.kind]} size={14} />
+                  <span className="x">
+                    <b>{parameter.label}</b>
+                    <span>{parameter.kind}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+            <span className="dce-hint">
+              Each design keeps its own values when the library updates.
+            </span>
+          </div>
+        ) : null}
+        {failed ? (
+          <p className="dce-liberr" role="alert">
+            {failed}
+          </p>
+        ) : null}
+      </div>
+      <div className="dce-libsave-foot">
+        <span className="note">From {frameName(work, source.frameId)}</span>
+        <button type="button" className="dce-btn ghost" onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className="dce-btn primary"
+          disabled={!destination || !name || saving}
+        >
+          {saving ? <i className="dce-spin" /> : null}Save to library
+        </button>
+      </div>
+    </form>,
+  );
+}
+
+/** Pill, popover and sheet geometry on the Studio's own control metrics (DESIGN.md flow sheet: 560 wide, question head). */
+export const DESIGN_LIBRARY_CSS = `
+.dce-libpill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;background:var(--dce-row-sel);font-size:var(--dce-label-size);font-weight:var(--dce-medium);white-space:nowrap}
+.dce-libpill:hover{background:color-mix(in srgb,var(--dce-text) 9%,transparent)}
+.dce-libpill i{width:6px;height:6px;border-radius:50%;background:var(--happier-plugin-color-orange,#E0890B);flex:none}
+.dce-libpop{width:352px;padding:0;border-radius:14px;display:flex;flex-direction:column}
+.dce-libhead{display:flex;flex-direction:column;gap:2px;padding:14px 16px 8px}
+.dce-libhead b{font-weight:var(--dce-semi)}
+.dce-libhead span,.dce-librow .x span,.dce-libfoot span{color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
+.dce-librows{display:flex;flex-direction:column;padding:0 8px 8px}
+.dce-librow{display:flex;align-items:center;gap:10px;padding:8px}
+.dce-librow .g{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:var(--dce-field);color:var(--dce-text2);flex:none}
+.dce-librow .x{flex:1;min-width:0;display:flex;flex-direction:column}
+.dce-librow .x b{font-weight:var(--dce-medium);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dce-librow .dce-btn,.dce-libfoot .dce-btn{height:28px;padding:0 10px}
+.dce-btn.secondary{box-shadow:inset 0 0 0 1px var(--dce-border);background:var(--dce-base)}
+.dce-libfoot{display:flex;align-items:center;gap:12px;padding:12px 16px;border-top:1px solid var(--dce-divider)}
+.dce-libfoot span{flex:1}
+.dce-libmodal{position:fixed;inset:0;z-index:60;display:grid;place-items:center;background:color-mix(in srgb,#000 32%,transparent);padding:24px}
+.dce-libmodal > .dce-libsave{width:min(560px,100%);max-height:100%;overflow:auto;border-radius:20px;background:var(--dce-float);box-shadow:var(--dce-rim);user-select:text}
+.dce-libsave-head{position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;padding:20px 48px 4px;text-align:center}
+.dce-libsave-head h2{margin:0;font-size:28px;line-height:34px;font-weight:600;letter-spacing:-.01em}
+.dce-libsave-head p{margin:0;max-width:440px;color:var(--dce-text2)}
+.dce-libsave-head .dce-ib{position:absolute;top:12px;right:12px}
+.dce-libsave-body{display:flex;flex-direction:column;gap:16px;padding:20px 24px 8px}
+.dce-fld{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dce-lbl{font-size:14px;line-height:20px;font-weight:var(--dce-medium)}
+.dce-libcount{display:flex;justify-content:space-between}
+.dce-libcount span{color:var(--dce-text2);font-weight:var(--dce-regular)}
+.dce-fbox{display:flex;align-items:center;gap:8px;width:100%;height:var(--dce-control-h);padding:0 8px 0 12px;border-radius:var(--dce-control-r);background:var(--dce-base);box-shadow:inset 0 0 0 1px var(--dce-divider);font:inherit;color:inherit;text-align:left}
+.dce-fbox:focus-visible,.dce-fbox:focus{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
+.dce-fbox.quiet{color:var(--dce-text2)}
+.dce-fbox .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dce-fbox em,.dce-libdest em{font-style:normal;color:var(--dce-text3)}
+.dce-libdest{width:var(--dce-menu-w,360px);padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
+.dce-libdest .dce-mi2[aria-checked=true]{font-weight:var(--dce-medium);background:var(--dce-row-sel)}
+.dce-libpair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.dce-libparams{display:flex;flex-direction:column;padding:6px 14px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-divider)}
+.dce-libparam{display:flex;align-items:center;gap:12px;padding:8px 0;color:var(--dce-text2)}
+.dce-libparam .x{display:flex;flex-direction:column;min-width:0}
+.dce-libparam b{color:var(--dce-text);font-weight:var(--dce-regular);font-size:14px;line-height:20px}
+.dce-libparam .x span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
+.dce-hint{color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
+.dce-liberr{margin:0;color:var(--happier-plugin-color-danger,#D70015)}
+.dce-libsave-foot{display:flex;align-items:center;gap:8px;padding:16px 24px 20px}
+.dce-libsave-foot .note{flex:1;min-width:0;color:var(--dce-text2);font-size:var(--dce-meta-size)}
+.dce-touch .dce-libsave-head{padding:8px 20px 4px}
+.dce-touch .dce-libsave-head .dce-ib{display:none}
+.dce-touch .dce-libsave-body{padding:16px 20px 8px}
+.dce-touch .dce-libpair{grid-template-columns:1fr}
+.dce-touch .dce-libsave-foot{padding:12px 20px 20px}
+.dce-touch .dce-libsave-foot .note,.dce-touch .dce-libsave-foot .ghost{display:none}
+.dce-touch .dce-libsave-foot .primary{flex:1;justify-content:center;height:44px}
+`;

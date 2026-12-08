@@ -1,0 +1,350 @@
+import { DaemonContributionRegistryProjectionSectionsResponseSchema, reassembleDaemonProjectionSections,
+    applyDaemonProjectionSectionBindings,
+    DaemonProjectionSectionBodyResponseSchema, computeDaemonProjectionSectionDigestAsync, demandedDaemonProjectionSections,
+    DAEMON_PROJECTION_SECTION_STALE_CODE, DAEMON_PROJECTION_SECTION_FRAME_BYTES,
+    groupDaemonProjectionSectionDemand, isDaemonProjectionSectionPartDemanded,
+    type DaemonProjectionDeferredSectionsResponse, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { digest as platformDigest } from '@/platform/digest';
+import { parseDaemonContributionRegistryProjectionDescribeResponse } from '@/sync/api/daemon/daemonContributionRegistryProjectionProtocol';
+import { RpcError } from '@/sync/runtime/rpcErrors';
+import type { DaemonProjectionHydrationRejection } from './machineContributionRegistryProjection';
+import type { DaemonProjectionSectionStore } from './machineProjectionSectionStore';
+
+export type DeferredDaemonProjection = Readonly<{
+    manifest: DaemonProjectionDeferredSectionsResponse;
+    loadedSections: readonly string[];
+}>;
+export class InvalidDaemonProjectionSection extends Error {
+    constructor(readonly reason: DaemonProjectionHydrationRejection) { super(reason); }
+}
+
+/** Account/locale-qualified bytes only; each Machine still admits its own manifest. */
+export type DaemonProjectionSectionCache = Readonly<{
+    bodies: Map<string, readonly string[]>;
+    pendingReads: Map<string, Promise<readonly string[] | undefined>>;
+    retainVerifiedOnAbort?(projectionDigest: string, bodies: ReadonlyMap<string, readonly string[]>): void;
+}>;
+
+/** Let a browser service input and paint between complete projection work units. */
+export function waitForDaemonProjectionIdle(signal?: AbortSignal): Promise<void> | undefined {
+    if (typeof document === 'undefined' || signal?.aborted) return undefined;
+    return new Promise(resolve => {
+        const finish = () => {
+            signal?.removeEventListener('abort', abort);
+            resolve();
+        };
+        let cancel: () => void;
+        if (typeof globalThis.requestIdleCallback === 'function' && typeof globalThis.cancelIdleCallback === 'function') {
+            const handle = globalThis.requestIdleCallback(finish);
+            cancel = () => globalThis.cancelIdleCallback(handle);
+        } else {
+            const handle = setTimeout(finish, 0);
+            cancel = () => clearTimeout(handle);
+        }
+        function abort() {
+            cancel();
+            finish();
+        }
+        signal?.addEventListener('abort', abort, { once: true });
+    });
+}
+
+/**
+ * A section digest's bytes inside the request's `includeDigests` array: a JSON string of 64
+ * lowercase hex characters. The protocol fixes that width (the request schema rejects any other
+ * digest), so each admitted peer costs the same bytes and is never serialized to be sized.
+ */
+const DIGEST_JSON_BYTES = 2 + 64;
+
+/**
+ * Packs omitted peer digests into one section-read request within the frame
+ * budget: the longest candidate prefix whose complete request fits. Only the
+ * digest array grows, by one fixed-width digest plus a separator per peer, so
+ * the request is sized once and the fit is arithmetic. Sizing each peer made
+ * every omitted-peer read of every Machine re-measure up to a frame of digests.
+ */
+export function packSectionReadIncludeDigests(
+    requestBytes: (includeDigests: readonly string[]) => number,
+    candidates: readonly string[],
+    frameBytes: number,
+): string[] {
+    // n peers add n digests and n - 1 separators to the empty array.
+    const fit = Math.floor((frameBytes - requestBytes([]) + 1) / (DIGEST_JSON_BYTES + 1));
+    return candidates.slice(0, Math.max(0, fit));
+}
+
+/** The protocol content address, hashed on the platform's native SHA-256 (WebCrypto / expo-crypto). */
+function computeSectionDigest(body: readonly string[]): Promise<string> {
+    return computeDaemonProjectionSectionDigestAsync(body, bytes => platformDigest('SHA-256', bytes));
+}
+
+export async function readDeferredProjection(params: Readonly<{
+    manifest: DaemonProjectionDeferredSectionsResponse;
+    deferSectionWork?: boolean;
+    sections?: readonly string[];
+    held: ReadonlyMap<string, readonly string[]>;
+    /** Already admitted for this exact held manifest and Account lifetime. */
+    admittedInstalledPackages?: PluginProjectionV2['installedPackagesById'];
+    shared?: DaemonProjectionSectionCache;
+    /** Completed, digest-verified transfers. The caller may retain them if assembly is cancelled. */
+    fetched?: Map<string, readonly string[]>;
+    /** The Account's device copy of bodies; a reload reads only digests it lacks. */
+    store?: DaemonProjectionSectionStore | null;
+    signal?: AbortSignal;
+    read(digest: string, offset: number, includeDigests: readonly string[]): Promise<unknown>;
+}>) {
+    const bodies = new Map<string, readonly string[]>(params.admittedInstalledPackages ? params.held : undefined);
+    /** Bodies this hydration read from the Machine, for the device store. */
+    const fetched = params.fetched ?? new Map<string, readonly string[]>();
+    const pendingReads = params.shared?.pendingReads ?? new Map<string, Promise<readonly string[] | undefined>>();
+    const json = (text: string): unknown => {
+        try { return JSON.parse(text); } catch { throw new InvalidDaemonProjectionSection('section-json'); }
+    };
+    // Included-peer sizes the admitted indexes advertise. The answering Machine
+    // still decides inclusion; a reader only stops naming peers that cannot fit
+    // beside the others, which a cold catalogue otherwise resent every frame.
+    const peerBytes = new Map<string, number>();
+    const framePeers = (carrier: string, peers: readonly string[]): readonly string[] => {
+        const carrierBytes = peerBytes.get(carrier);
+        if (carrierBytes === undefined) return peers;
+        // A carrier larger than a frame pages after its peers and reserves only progress.
+        let used = carrierBytes > DAEMON_PROJECTION_SECTION_FRAME_BYTES ? 0 : carrierBytes;
+        const named: string[] = [];
+        for (const peer of peers) {
+            const bytes = peerBytes.get(peer);
+            if (bytes !== undefined) {
+                if (used + bytes + 1 > DAEMON_PROJECTION_SECTION_FRAME_BYTES) continue;
+                used += bytes + 1;
+            }
+            named.push(peer);
+        }
+        return named;
+    };
+    const readBody = async (digest: string, includeDigests: readonly string[], frame: boolean,
+        revealIncluded: (repack: boolean) => void): Promise<readonly string[]> => {
+        const chunks: string[] = [];
+        let offset = 0;
+        for (;;) {
+            const response = await params.read(digest, offset, offset === 0 ? includeDigests : []);
+            if (response && typeof response === 'object' && 'errorCode' in response
+                && response.errorCode === DAEMON_PROJECTION_SECTION_STALE_CODE) {
+                throw new RpcError('Projection section is no longer current', DAEMON_PROJECTION_SECTION_STALE_CODE);
+            }
+            const admitted = DaemonProjectionSectionBodyResponseSchema.safeParse(response);
+            if (!admitted.success) throw new InvalidDaemonProjectionSection('section-page');
+            const page = admitted.data;
+            if (page.digest !== digest || page.offset !== offset || !page.chunk.length
+                || (page.nextOffset !== null && page.nextOffset !== offset + page.chunk.length)) throw new InvalidDaemonProjectionSection('section-page-position');
+            chunks.push(page.chunk);
+            const extras = page.bodies ?? [];
+            if (extras.some(extra => !includeDigests.includes(extra.digest))) throw new InvalidDaemonProjectionSection('included-section');
+            const extraDigests = await Promise.all(extras.map(extra => computeSectionDigest(extra.body)));
+            if (extras.some((extra, index) => extraDigests[index] !== extra.digest)) throw new InvalidDaemonProjectionSection('included-section');
+            for (const extra of extras) {
+                bodies.set(extra.digest, extra.body);
+                fetched.set(extra.digest, extra.body);
+                params.shared?.bodies.set(extra.digest, extra.body);
+            }
+            // The first frame has answered the peer inclusion question. An
+            // omitted digest can start now, independently of this body's pages.
+            if (offset === 0) revealIncluded(page.nextOffset === null || Boolean(page.bodies?.length));
+            if (page.nextOffset === null) break;
+            offset = page.nextOffset;
+        }
+        // An index frame travels as its raw index text; bodies travel as their span array.
+        const value = frame ? [chunks.join('')] : json(chunks.join(''));
+        if (!Array.isArray(value) || !value.every((span): span is string => typeof span === 'string')) {
+            throw new InvalidDaemonProjectionSection('section-spans');
+        }
+        if (await computeSectionDigest(value) !== digest) throw new InvalidDaemonProjectionSection('section-digest');
+        bodies.set(digest, value);
+        fetched.set(digest, value);
+        params.shared?.bodies.set(digest, value);
+        return value;
+    };
+    const getHeldBody = (digest: string) => bodies.get(digest) ?? params.shared?.bodies.get(digest) ?? params.held.get(digest);
+    const isHeld = (digest: string) => bodies.has(digest) || params.held.has(digest)
+        || Boolean(params.shared?.bodies.has(digest)) || pendingReads.has(digest);
+    // Device-stored bodies join before any Machine read is packed, so held
+    // digests are never named as peers. A body whose bytes no longer hash to
+    // its digest is ignored and read from the Machine.
+    const restore = async (digests: readonly string[]) => {
+        const store = params.store;
+        const missing = store ? digests.filter(digest => !isHeld(digest)) : [];
+        if (!store || !missing.length) return;
+        const stored = await store.read(missing);
+        await Promise.all([...stored].map(async ([digest, value]) => {
+            if (isHeld(digest) || await computeSectionDigest(value) !== digest) return;
+            bodies.set(digest, value);
+            params.shared?.bodies.set(digest, value);
+        }));
+        params.signal?.throwIfAborted();
+    };
+    const body = async (digest: string, includeDigests: readonly string[] = [], frame = false): Promise<readonly string[]> => {
+        let previous = getHeldBody(digest);
+        if (previous) { bodies.set(digest, previous); return previous; }
+        let pending = pendingReads.get(digest);
+        while (pending) {
+            try {
+                previous = await pending;
+                if (previous) { bodies.set(digest, previous); return previous; }
+            } catch (error) {
+                // A peer's failed/cancelled byte read is not this Machine's
+                // authority. Its live consumer can read the same digest here.
+                if (params.signal?.aborted) throw error;
+            }
+            previous = getHeldBody(digest);
+            if (previous) { bodies.set(digest, previous); return previous; }
+            const successor = pendingReads.get(digest);
+            // Omitted peers wake together. Join the reader that has already
+            // replaced the inclusion claim instead of dispatching a duplicate.
+            if (successor === pending) break;
+            pending = successor;
+        }
+        const candidates = framePeers(digest, includeDigests.filter(peer => peer !== digest && !isHeld(peer)));
+        // Reserve only peers named in this frame. Known non-fitting bodies can
+        // start their own read before the carrier's first reply.
+        let revealIncluded!: (repack: boolean) => void;
+        const firstPage = new Promise<boolean>(resolve => { revealIncluded = resolve; });
+        const read = Promise.resolve().then(() => readBody(digest, candidates, frame, revealIncluded));
+        // Failed/cancelled issuers also release peers to their own live reader.
+        void read.then(() => revealIncluded(false), () => revealIncluded(false));
+        const claims = new Map<string, Promise<readonly string[] | undefined>>([[digest, read]]);
+        for (const peer of candidates) {
+            const included = firstPage.then(repack => {
+                // The first page has settled this inclusion claim. Release it
+                // before omitted waiters resume so their next frame can pack
+                // the remaining peers instead of dispatching one read each.
+                // A completed or peer-packing frame can batch small peers
+                // again. If none fit beside an unfinished carrier, keep the
+                // omitted large bodies independent rather than serializing them.
+                if (repack && pendingReads.get(peer) === included) pendingReads.delete(peer);
+                return bodies.get(peer);
+            });
+            claims.set(peer, included);
+        }
+        for (const [key, claim] of claims) pendingReads.set(key, claim);
+        try { return await read; }
+        finally {
+            for (const [key, claim] of claims) {
+                if (pendingReads.get(key) === claim) pendingReads.delete(key);
+            }
+        }
+    };
+    const projection: Record<string, unknown> = { installedPackagesById: {}, agentsById: {}, actionsById: {},
+        resourcesById: {}, settingsById: {}, familiesById: {} };
+    const response: Record<string, unknown> = { projection };
+    const { bodies: initialBodies, ...digestManifest } = params.manifest;
+    if (initialBodies?.length) {
+        const digests = await Promise.all(initialBodies.map(({ body }) => computeSectionDigest(body)));
+        if (initialBodies.some(({ digest }, index) => digest !== digests[index])) throw new InvalidDaemonProjectionSection('section-digest');
+        params.signal?.throwIfAborted();
+        for (const { digest, body } of initialBodies) {
+            bodies.set(digest, body);
+            fetched.set(digest, body);
+            params.shared?.bodies.set(digest, body);
+        }
+    }
+    const loadedSections = demandedDaemonProjectionSections(params.manifest, params.sections);
+    // A plugin-sliced demand reads its section's index once and only the
+    // selected plugins' bodies; a whole-section demand reads every body.
+    const pluginsBySection = groupDaemonProjectionSectionDemand(loadedSections);
+    const indexSections = [...pluginsBySection.keys()].filter(section =>
+        section !== 'installedPackagesById' || !params.admittedInstalledPackages);
+    const indexDigests = indexSections.flatMap(section => {
+        const binding = params.manifest.bindingSections?.[section];
+        return binding ? [params.manifest.sections[section]!, binding] : [params.manifest.sections[section]!];
+    });
+    // Without a device store hydration keeps its synchronous claim order.
+    if (params.store) await restore(indexDigests);
+    const frames = new Map(await Promise.all(indexSections.map(async section => {
+        const digest = params.manifest.sections[section]!;
+        const binding = params.manifest.bindingSections?.[section];
+        const [index, values] = await Promise.all([
+            body(digest, indexDigests, true),
+            binding ? body(binding, indexDigests) : undefined,
+        ]);
+        if (index.length !== 1) throw new InvalidDaemonProjectionSection('section-index');
+        const admitted = DaemonContributionRegistryProjectionSectionsResponseSchema.safeParse(json(index[0]!));
+        if (!admitted.success) throw new InvalidDaemonProjectionSection('section-index-schema');
+        const framed = values ? applyDaemonProjectionSectionBindings(admitted.data, values) : admitted.data;
+        if (!framed) throw new InvalidDaemonProjectionSection('section-index-schema');
+        return [section, framed] as const;
+    })));
+    // Indexes disclose the body demand. Gather across every selected section
+    // before awaiting a body so the existing wire-frame owner can include peers.
+    const digests = new Set<string>();
+    for (const [section, frame] of frames) {
+        const plugins = pluginsBySection.get(section);
+        for (const part of frame.parts) {
+            if (typeof part === 'string' || !isDaemonProjectionSectionPartDemanded(frame, part, plugins)) continue;
+            digests.add(part.digest);
+            if (part.peerBytes !== undefined) peerBytes.set(part.digest, part.peerBytes);
+        }
+    }
+    if (params.store) await restore([...digests]);
+    // Held bodies join by digest. Only missing bodies enter the read/peer claim
+    // path, including live claims that may be released and needed by a new frame.
+    const missingDigests: string[] = [];
+    for (const digest of digests) {
+        const held = getHeldBody(digest);
+        if (held) bodies.set(digest, held);
+        else missingDigests.push(digest);
+    }
+    await Promise.all(missingDigests.map(digest => body(digest, missingDigests)));
+    for (const [section, framed] of frames) {
+        const idle = params.deferSectionWork ? waitForDaemonProjectionIdle(params.signal) : undefined;
+        if (idle) await idle;
+        params.signal?.throwIfAborted();
+        const assembled = reassembleDaemonProjectionSections(framed, bodies, pluginsBySection.get(section) ?? undefined);
+        if (!assembled || !assembled.response || typeof assembled.response !== 'object' || Array.isArray(assembled.response)) throw new InvalidDaemonProjectionSection('section-assembly');
+        const fragment = assembled.response as Record<string, unknown>;
+        const keysAre = (value: unknown, keys: readonly string[]): value is Record<string, unknown> => Boolean(value
+            && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length
+            && keys.every(key => Object.hasOwn(value, key)));
+        const validFragment = section === 'searchProviders'
+            ? keysAre(fragment, ['projection']) && keysAre(fragment.projection, ['actionsById', 'familiesById'])
+                && keysAre(fragment.projection.familiesById, ['pluginUi'])
+            : section === 'base'
+            ? keysAre(fragment, ['protocolVersion', 'projectionDigest', 'projection'])
+                && keysAre(fragment.projection, ['v', 'generation', 'diagnostics'])
+            : section.startsWith('familiesById.')
+                ? keysAre(fragment, ['projection']) && keysAre(fragment.projection, ['familiesById'])
+                    && keysAre(fragment.projection.familiesById, [section.slice('familiesById.'.length)])
+                : keysAre(fragment, ['projection']) ? keysAre(fragment.projection, [section]) : keysAre(fragment, [section]);
+        if (!validFragment) throw new InvalidDaemonProjectionSection('section-identity');
+        for (const [key, value] of Object.entries(fragment)) {
+            if (key !== 'projection') Object.defineProperty(response, key, { value, enumerable: true, configurable: true });
+            else {
+                if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InvalidDaemonProjectionSection('section-projection');
+                for (const [field, child] of Object.entries(value)) Object.defineProperty(projection, field, {
+                    value: field === 'familiesById' ? { ...(projection.familiesById as object), ...(child as object) } : child,
+                    enumerable: true, configurable: true,
+                });
+            }
+        }
+    }
+    const idle = params.deferSectionWork ? waitForDaemonProjectionIdle(params.signal) : undefined;
+    if (idle) await idle;
+    params.signal?.throwIfAborted();
+    let parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response);
+    if (params.admittedInstalledPackages) {
+        if (!parsed) {
+            // Protocol repair of a malformed optional family consults the
+            // plugin's installed source to produce a typed diagnostic.
+            projection.installedPackagesById = params.admittedInstalledPackages;
+            parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response);
+        }
+        if (parsed) parsed = Object.freeze({ ...parsed, projection: Object.freeze({
+            ...parsed.projection, installedPackagesById: params.admittedInstalledPackages,
+        }) });
+    }
+    if (!parsed || parsed.projectionDigest !== params.manifest.projectionDigest) throw new InvalidDaemonProjectionSection('projection-admission');
+    // Only an admitted answer's bodies are stored; nothing new, nothing written.
+    if (params.store && fetched.size) {
+        void params.store.retain({ projectionDigest: params.manifest.projectionDigest, used: [...bodies.keys()], fetched });
+    }
+    return { ...parsed, sectionBodies: bodies, deferredProjection: {
+        manifest: initialBodies === undefined ? params.manifest : digestManifest, loadedSections,
+    } };
+}

@@ -1,17 +1,10 @@
 import type { ActionPluginCallerPolicy, ActionSpecWithoutApproval } from './definition.js';
 import { isRuntimeActionIdV1, type ActionId } from '../actionIds.js';
+import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 
 
 export const HOST_DOMAIN_PLUGIN_CALLER_POLICY: ActionPluginCallerPolicy = {
   kind: 'caller',
-};
-export const PLUGIN_RELOAD_CALLER_POLICY: ActionPluginCallerPolicy = {
-  kind: 'self_or_inspector_admin',
-  targetPluginIdField: 'pluginId',
-  administrativeCallers: [{
-    pluginId: 'happier.inspector',
-    contributionLocalId: 'inspector-app',
-  }],
 };
 /**
  * The one declaration census for host Actions with a caller policy on the
@@ -22,13 +15,14 @@ export const PLUGIN_RELOAD_CALLER_POLICY: ActionPluginCallerPolicy = {
  * identity projection occurs only when the incumbent domain owner has
  * caller-dependent authorization — Account scope, publisher proof, and current
  * materialization are that owner's fences, and they do not depend on which
- * plugin is asking. Reload is the one plugin-*targeted* Action: it administers
- * a peer plugin's development generation, so its self scope and the exact
- * Inspector administrative surface live here rather than in any consumer.
+ * plugin is asking. Plugins are trusted, so a plugin may reload any installed
+ * development plugin; the reload effect owner qualifies the target.
  */
 export const ACTION_PLUGIN_CALLER_POLICY_BY_ID: Readonly<
   Partial<Record<ActionId, ActionPluginCallerPolicy>>
 > = Object.freeze({
+  [HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1]: HOST_DOMAIN_PLUGIN_CALLER_POLICY,
+  [HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1]: HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'action.invoke': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'action.operations.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'machines.managed.list': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
@@ -36,6 +30,9 @@ export const ACTION_PLUGIN_CALLER_POLICY_BY_ID: Readonly<
   'connectedServices.billing.open': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'connectedServices.pools.selection.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'discussion.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
+  'review.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
+  'reviews.comments.list': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
+  'deployments.environments.list': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'usage.query': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'usage.prices.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'usage.prices.refresh': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
@@ -52,7 +49,7 @@ export const ACTION_PLUGIN_CALLER_POLICY_BY_ID: Readonly<
   'usage.coach.dismiss': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'usage.coach.snooze': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'capture.view': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
-  'plugins.reload': PLUGIN_RELOAD_CALLER_POLICY,
+  'plugins.reload': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'plugins.permissions.grants.request': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'plugins.permissions.grants.revoke': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'automation.event.admit': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
@@ -90,6 +87,8 @@ export const ACTION_PLUGIN_CALLER_POLICY_BY_ID: Readonly<
   'session.pendingInput.interruptAndRun': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'session.pending.action.set': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'session.pending.edit': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
+  'session.pending.sendNow': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
+  'session.pending.requeue': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'session.pending.withdraw': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'session.pending.markHandled': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'session.pending.dismiss': HOST_DOMAIN_PLUGIN_CALLER_POLICY,

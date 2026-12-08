@@ -35,6 +35,7 @@ const PERMISSION_MODE_POLICY_BY_INTENT: Readonly<Record<ExecutionRunIntent, Exec
   agent: 'permissive',
   task: 'safe_only',
   voice_agent: 'permissive',
+  side_question: 'safe_only',
   memory_hints: 'safe_only',
   scm_commit_message: 'safe_only',
   scm_diff_summary: 'safe_only',

@@ -2,14 +2,13 @@ import React from 'react';
 import { Platform } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { DEFAULT_AGENT_ID, type AgentId } from '@/agents/catalog/catalog';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { createScmUiBackendRegistry } from '@/scm/registry/scmUiBackendRegistry';
 import { getFirstPartyScmBackendLegacyLocalId } from '@/scm/registry/firstPartyScmBackendIdentity';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { useLocalSettingMutable, useSettingMutable } from '@/sync/domains/state/storage';
+import { useLocalSettingMutable, useSetting, useSettingMutable } from '@/sync/domains/state/storage';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { createScmBackendSettingsRegistry } from '@/scm/settings/scmBackendSettingsRegistry';
@@ -18,7 +17,8 @@ import { MachineAdministrationTargetSelector } from '@/components/settings/machi
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import type { ScmCommitStrategy } from '@/scm/settings/commitStrategy';
-import type { ScmDiffArea } from '@happier-dev/protocol';
+import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { getLanguageEnglishName, getLanguageNativeName, SUPPORTED_LANGUAGE_CODES, t, type TranslationKey } from '@/text';
 import type { ImageBackground, ImageBackgroundByKind } from '@/sync/domains/settings/registry/local/localSettingDefinitions.files';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -33,16 +33,21 @@ import {
     normalizeScmRemoteConfirmPolicy,
     shouldConfirmRemoteOperation,
 } from '@/scm/settings/remoteConfirmationPolicy';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
-import { getAgentDropdownMenuItems } from '@/components/settings/pickers/agentDropdownItems';
+import { CommitMessageInstructionsSetting } from './CommitMessageInstructionsSetting';
+import { GitIdentitySetting } from './GitIdentitySetting';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { SOURCE_CONTROL_SETTINGS } from '@/components/settings/sourceControl/sourceControlSettings';
-import { ScmDiffSummaryModelPicker } from '@/components/settings/sourceControl/ScmDiffSummaryModelPicker';
+import { BACKGROUND_TASKS_SETTINGS } from '@/components/settings/llmTasks/backgroundTasksSettings';
+import { backgroundRunnerSummary } from '@/components/settings/llmTasks/backgroundRunnerSummary';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import { WalkthroughSavedSettings } from '@/components/settings/sourceControl/WalkthroughSavedSettings';
+import { FileEditorAiSuggestionSettings } from '@/components/settings/sourceControl/FileEditorAiSuggestionSettings';
+import { ResourceOpenLocationSetting } from '@/components/settings/sourceControl/ResourceOpenLocationSetting';
 
 
 /**
@@ -221,6 +226,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
     const [scmGitRepoPreferredBackend] = useSettingMutable('scmGitRepoPreferredBackend');
     const [scmGitRepoPreferredBackendQualifiedId] = useSettingMutable('scmGitRepoPreferredBackendQualifiedId');
     const { setSetting } = useSettingActionFeedback();
+    const reviewQualityAggregation = useSetting('reviewQualityAggregation');
     const [explainChanges, setExplainChanges] = useSettingMutable('scm.diffSummary.enabled');
     const [prepareAfterTurn] = useSettingMutable('scm.diffSummary.prefetch');
     const [investigateSurroundingFiles] = useSettingMutable('scm.diffSummary.investigateSurroundingFiles');
@@ -238,7 +244,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
         ...(selectedOutputLanguage && !SUPPORTED_LANGUAGE_CODES.some((code) => code === selectedOutputLanguage)
             ? [{ id: selectedOutputLanguage, title: selectedOutputLanguage }] : []),
     ], [selectedOutputLanguage]);
-    const [summaryModel] = useSettingMutable('scm.diffSummary.modelProfileOverride');
+    const [summaryRunnerChoice] = useSettingMutable('scm.diffSummary.runnerV1');
     const [summaryModelAvailable, setSummaryModelAvailable] = React.useState(false);
     const [scmRemoteConfirmPolicy] = useSettingMutable('scmRemoteConfirmPolicy');
     const [scmPushRejectPolicy, setScmPushRejectPolicy] = useSettingMutable('scmPushRejectPolicy');
@@ -257,10 +263,13 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
     const [showLineNumbersInToolViews, setShowLineNumbersInToolViews] = useSettingMutable('showLineNumbersInToolViews');
     const [wrapLinesInDiffs, setWrapLinesInDiffs] = useSettingMutable('wrapLinesInDiffs');
     const [scmCommitMessageGeneratorEnabled, setScmCommitMessageGeneratorEnabled] = useSettingMutable('scmCommitMessageGeneratorEnabled');
-    const [scmCommitMessageGeneratorBackendId] = useSettingMutable('scmCommitMessageGeneratorBackendId');
-    const [scmCommitMessageGeneratorInstructions, setScmCommitMessageGeneratorInstructions] = useSettingMutable('scmCommitMessageGeneratorInstructions');
+    const scmCommitMessageGeneratorRunnerV1 = useSetting('scmCommitMessageGeneratorRunnerV1');
+    const backgroundTasksDefaultRunnerV1 = useSetting('backgroundTasksDefaultRunnerV1');
     const [scmIncludeCoAuthoredBy, setScmIncludeCoAuthoredBy] = useSettingMutable('scmIncludeCoAuthoredBy');
     const [filesEditorAutoSave, setFilesEditorAutoSave] = useSettingMutable('filesEditorAutoSave');
+    const [formatOnSave, setFormatOnSave] = useSettingMutable('filesEditorFormatOnSave');
+    const [inlayHints, setInlayHints] = useSettingMutable('filesEditorInlayHints');
+    const [semanticHighlighting, setSemanticHighlighting] = useSettingMutable('filesEditorSemanticHighlighting');
     const [markdownDefaultEditMode, setMarkdownDefaultEditMode] = useSettingMutable('markdownDefaultEditMode');
     const markdownRichEditorEnabled = useFeatureEnabled('files.markdownRichEditor');
     const backendSettingsRegistry = React.useMemo(
@@ -276,7 +285,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
     const contributionCatalogIsStale = contributionCatalog.state === 'stale';
     const describeProjectedMetadata = React.useCallback((description: string) => (
         contributionCatalogIsStale
-            ? [description, t('status.offline')].filter(Boolean).join(' · ')
+            ? [description, t('common.unavailable')].filter(Boolean).join(' · ')
             : description
     ), [contributionCatalogIsStale]);
     const currentDiffModeByBackend = scmDefaultDiffModeByBackend ?? {};
@@ -288,18 +297,6 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
     const effectiveFilesChangedFilesRowDensity = filesChangedFilesRowDensity === 'compact' ? 'compact' : 'comfortable';
     const effectiveMarkdownDefaultEditMode = markdownDefaultEditMode === 'raw' ? 'raw' : 'rich';
     const effectiveCommitMessageGeneratorEnabled = scmCommitMessageGeneratorEnabled === true;
-    const effectiveCommitMessageGeneratorBackendId = typeof scmCommitMessageGeneratorBackendId === 'string' && scmCommitMessageGeneratorBackendId.trim()
-        ? scmCommitMessageGeneratorBackendId.trim()
-        : DEFAULT_AGENT_ID;
-    const enabledAgentIds = useEnabledAgentIds();
-    // A stored Agent that is not enabled here (say, an externally installed one) stays listed as the current choice.
-    const commitMessageAgentItems = React.useMemo(() => getAgentDropdownMenuItems({
-        agentIds: enabledAgentIds.includes(effectiveCommitMessageGeneratorBackendId as AgentId)
-            ? enabledAgentIds : [...enabledAgentIds, effectiveCommitMessageGeneratorBackendId as AgentId],
-    }), [effectiveCommitMessageGeneratorBackendId, enabledAgentIds]);
-    const effectiveCommitMessageGeneratorInstructions = typeof scmCommitMessageGeneratorInstructions === 'string'
-        ? scmCommitMessageGeneratorInstructions
-        : '';
     const effectiveIncludeCoAuthoredBy = scmIncludeCoAuthoredBy === true;
     const effectiveRemoteConfirmPolicy = normalizeScmRemoteConfirmPolicy(scmRemoteConfirmPolicy);
     const confirmsPull = shouldConfirmRemoteOperation(effectiveRemoteConfirmPolicy, 'pull');
@@ -333,7 +330,6 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
         }));
     const selectedRoutingOption = routingOptions.find((option) => option.id === effectiveScmGitRepoPreferredBackendId);
     const [routingMenuOpen, setRoutingMenuOpen] = React.useState(false);
-    const [commitAgentMenuOpen, setCommitAgentMenuOpen] = React.useState(false);
 
     // One anchor per page for the per-backend default diff: search reveals the first backend that
     // offers a choice, and the first backend's section answers when none does.
@@ -341,18 +337,21 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
         backendUiRegistry.getPlugin(plugin.backendId).diffModeConfig(null).availableModes
             .some((mode) => DIFF_MODE_OPTIONS.some((option) => option.id === mode))
     ));
+    // Independent setting bindings settle without changing the Machine control.
+    // Keep its node stable so phone chrome does not withdraw and republish it on each settlement.
+    const headerActions = React.useMemo(() => scmWriteOperationsEnabled ? (
+        <MachineAdministrationTargetSelector
+            selection={administrationTargetSelection}
+            testIDPrefix="settings.sourceControl.administration.target"
+            presentation="chip"
+        />
+    ) : undefined, [administrationTargetSelection, scmWriteOperationsEnabled]);
 
     return (
         <ItemList style={{ paddingTop: 0 }}>
             <SettingsPageHeader
                 description={t('settingsSourceControl.page.description')}
-                actions={scmWriteOperationsEnabled ? (
-                    <MachineAdministrationTargetSelector
-                        selection={administrationTargetSelection}
-                        testIDPrefix="settings.sourceControl.administration.target"
-                        presentation="chip"
-                    />
-                ) : undefined}
+                actions={headerActions}
             />
 
             {scmWriteOperationsEnabled ? <>
@@ -362,6 +361,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                 title={t('settingsSourceControl.page.commits.title')}
                 description={t('settingsSourceControl.page.commits.description')}
             >
+                <GitIdentitySetting />
                 <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.commitStrategy}>
                     <SegmentedChoiceItem<ScmCommitStrategy>
                         subtitleLines={0}
@@ -385,42 +385,12 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     showChevron={false}
                 />
                 {effectiveCommitMessageGeneratorEnabled ? (
-                    <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.commitMessageAgent}>
-                        <DropdownMenu
-                            open={commitAgentMenuOpen}
-                            onOpenChange={setCommitAgentMenuOpen}
-                            items={commitMessageAgentItems}
-                            selectedId={effectiveCommitMessageGeneratorBackendId}
-                            variant="selectable"
-                            matchTriggerWidth
-                            connectToTrigger
-                            onSelect={(id) => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.commitMessageAgent, id); setCommitAgentMenuOpen(false); }}
-                            itemTrigger={{
-                                title: t(SOURCE_CONTROL_SETTINGS.settings.commitMessageAgent.titleKey),
-                                subtitle: t('settingsSourceControl.page.generator.agentDescription'),
-                                itemProps: { testID: 'settings.sourceControl.commitMessageAgent', subtitleLines: 0 },
-                            }}
-                        />
-                    </SettingAnchor>
+                    <Item title={t(BACKGROUND_TASKS_SETTINGS.settings.commitMessageRunner.titleKey)}
+                        detail={backgroundRunnerSummary(scmCommitMessageGeneratorRunnerV1 ?? backgroundTasksDefaultRunnerV1, 'auto')}
+                        onPress={() => push(buildSettingHref(SETTINGS_ROUTES.backgroundTasks, BACKGROUND_TASKS_SETTINGS.settings.commitMessageRunner))} />
                 ) : null}
                 {effectiveCommitMessageGeneratorEnabled ? (
-                    <SettingRow
-                        subtitleLines={0}
-                        setting={SOURCE_CONTROL_SETTINGS.settings.commitMessageInstructions}
-                        accessoryLayout="stacked"
-                        showChevron={false}
-                        rightElement={(
-                            <FieldTextInput
-                                testID="settings.sourceControl.commitMessageInstructions"
-                                accessibilityLabel={t(SOURCE_CONTROL_SETTINGS.settings.commitMessageInstructions.titleKey)}
-                                placeholder={t('settingsSourceControl.commitMessageGenerator.instructionsPlaceholder')}
-                                value={effectiveCommitMessageGeneratorInstructions}
-                                multiline
-                                autoCapitalize="sentences"
-                                onChangeText={(value) => setScmCommitMessageGeneratorInstructions(String(value))}
-                            />
-                        )}
-                    />
+                    <CommitMessageInstructionsSetting />
                 ) : null}
                 <SettingRow
                     subtitleLines={0}
@@ -436,17 +406,25 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                 />
             </ItemGroup>
             </SettingSection>
+            </> : null}
 
             <SettingSection section={SOURCE_CONTROL_SETTINGS.sectionRefs.walkthroughs}>
                 <ItemGroup title={t('walkthroughSettings.title')} description={t('walkthroughSettings.description')}>
+                    {scmWriteOperationsEnabled ? <>
                     <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.explainChanges} subtitleLines={0} showChevron={false}
                         rightElement={<Switch value={explainChanges !== false} onValueChange={setExplainChanges} />}
                         onPress={() => setExplainChanges(explainChanges === false)} />
                     <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.summaryModel}>
-                        <ScmDiffSummaryModelPicker value={typeof summaryModel === 'string' ? summaryModel : ''}
-                            onChange={value => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.summaryModel, value); }}
+                        <LlmTaskRunnerPicker
+                            task="scm_diff_summary"
+                            value={summaryRunnerChoice}
+                            onChange={next => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.summaryModel, projectNativeJsonValueForTransport(next)); }}
                             onAvailabilityChange={setSummaryModelAvailable}
-                            machineId={executionTarget?.machine.id} serverId={executionTarget?.serverId} testID="settings.sourceControl.summaryModel" />
+                            machineId={executionTarget?.machine.id ?? null}
+                            serverId={executionTarget?.serverId ?? null}
+                            engineFieldTitle={t(SOURCE_CONTROL_SETTINGS.settings.summaryModel.titleKey)}
+                            testIDPrefix="settings.sourceControl.summaryModel"
+                        />
                     </SettingAnchor>
                     <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.outputLanguage}>
                         <DropdownMenu
@@ -479,9 +457,25 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                         machineName={administrationTargetSelection.candidates.find(candidate => candidate.target.machineId === executionTarget?.machine.id)?.displayName ?? routingScopeMachineName ?? ''}
                         prepareAfterTurn={prepareAfterTurn === true}
                         onPrepareAfterTurn={value => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.prepareAfterTurn, value); }} modelAvailable={summaryModelAvailable} />
+                    </> : null}
+                    <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.reviewQualityAggregation}>
+                        <SegmentedChoiceItem
+                            title={t('walkthroughSettings.qualityScoreTitle')}
+                            subtitle={t('walkthroughSettings.qualityScoreDescription')}
+                            subtitleLines={0}
+                            testIDPrefix="settings.sourceControl.reviewQualityAggregation"
+                            options={[
+                                { id: 'lowest', label: t('walkthroughSettings.qualityScoreLowest') },
+                                { id: 'median', label: t('walkthroughSettings.qualityScoreMedian') },
+                            ]}
+                            value={reviewQualityAggregation}
+                            onChange={value => { void setSetting(SOURCE_CONTROL_SETTINGS.settings.reviewQualityAggregation, value); }}
+                        />
+                    </SettingAnchor>
                 </ItemGroup>
             </SettingSection>
 
+            {scmWriteOperationsEnabled ? <>
             {/* The layout row exists only with the Pierre renderer; the section (with its Renderer row) answers otherwise. */}
             <SettingSection section={SOURCE_CONTROL_SETTINGS.sectionRefs.files}>
             <ItemGroup
@@ -597,11 +591,10 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                 <ImageBackgroundRow value={filesImageBackgroundByKind} onChange={setFilesImageBackgroundByKind} />
             </ItemGroup>
             </SettingSection>
+            </> : null}
 
-            <ItemGroup
-                title={t('settingsSourceControl.page.remote.title')}
-                description={t('settingsSourceControl.page.remote.description')}
-            >
+            <ResourceOpenLocationSetting>
+                {scmWriteOperationsEnabled ? <>
                 <SettingRow
                     subtitleLines={0}
                     setting={SOURCE_CONTROL_SETTINGS.settings.confirmBeforePulling}
@@ -647,8 +640,10 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                         onChange={setScmPullRequestPlacement}
                     />
                 </SettingAnchor>
-            </ItemGroup>
+                </> : null}
+            </ResourceOpenLocationSetting>
 
+            {scmWriteOperationsEnabled ? <>
             <SettingSection section={SOURCE_CONTROL_SETTINGS.sectionRefs.routing} answersFor={backendPlugins.length > 0 ? undefined : BACKEND_SECTIONS}>
             <ItemGroup
                 title={t('settingsSourceControl.page.routing.title')}
@@ -807,6 +802,14 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     onPress={() => setFilesEditorAutoSave(filesEditorAutoSave !== true)}
                     showChevron={false}
                 />
+                <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.editorFormatOnSave} showChevron={false}
+                    rightElement={<Switch value={formatOnSave} onValueChange={setFormatOnSave} />} onPress={() => setFormatOnSave(!formatOnSave)} />
+                <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.editorInlayHints}>
+                    <SegmentedChoiceItem<'off' | 'parameters' | 'all'> title={t('files.pane.menu.inlayHints')} value={inlayHints} onChange={setInlayHints}
+                        options={[{ id: 'off', label: t('files.pane.menu.inlayOff') }, { id: 'parameters', label: t('files.pane.menu.inlayParameters') }, { id: 'all', label: t('files.pane.menu.inlayAll') }]} />
+                </SettingAnchor>
+                <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.editorSemanticHighlighting} showChevron={false}
+                    rightElement={<Switch value={semanticHighlighting} onValueChange={setSemanticHighlighting} />} onPress={() => setSemanticHighlighting(!semanticHighlighting)} />
                 {markdownRichEditorEnabled ? (
                     <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.markdownEditMode}>
                         <SegmentedChoiceItem<'rich' | 'raw'>
@@ -820,6 +823,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     </SettingAnchor>
                 ) : null}
             </ItemGroup>
+            <FileEditorAiSuggestionSettings machineId={executionTarget?.machine.id ?? null} serverId={executionTarget?.serverId ?? null} />
         </ItemList>
     );
 });

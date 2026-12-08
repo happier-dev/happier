@@ -41,8 +41,8 @@ export type StatusProps = Readonly<{
    * still decides whether the indicator actually animates.
    */
   pulsing?: boolean;
-  /** Inline metadata truncates to one line and does not announce row refreshes. */
-  presentation?: 'notice' | 'inline';
+  /** A single-line notice keeps its action beside the label and announces updates. */
+  presentation?: 'notice' | 'inline' | 'singleLineNotice';
   /** Quiet states may omit the decorative indicator while retaining their words. */
   indicator?: boolean;
   /** Optional decorative source/agent mark before the status. */
@@ -73,7 +73,7 @@ export function Status({ tone, label, labelKey, value, valueKey, pulsing, presen
   return (
     <HappierStatus
       label={resolvedLabel}
-      {...(resolvedValue === undefined || presentation === 'inline' ? {} : { value: resolvedValue })}
+      {...(resolvedValue === undefined || presentation === 'inline' || presentation === 'singleLineNotice' ? {} : { value: resolvedValue })}
       tone={tone}
       theme={theme}
       isPulsing={pulsing}

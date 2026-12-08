@@ -1,9 +1,11 @@
 import { normalizeInputHintsText as normalizeActionInputHintsText, type InputHints as ActionInputHints } from '@happier-dev/protocol/inputs/inputFields';
 import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
-import { resolvePluginUiText } from './i18n';
-import type { PluginUiProjectionModel } from './projection';
+import { resolvePluginLocalizedText, type PluginLocalizedTextResolver } from './i18n';
+import { createPluginUiProjectedActionResolver, type PluginUiProjectionModel } from './projection';
+import type { PluginProjectedActionReviewPresentation } from './actionPresentationContract';
 
 /**
  * The wire-carried presentation subset of an admitted Action. Keeping this
@@ -15,25 +17,57 @@ export type PluginProjectedActionPresentation = Pick<
     'title' | 'description' | 'inputHints'
 >;
 
+export type { PluginProjectedActionReviewPresentation } from './actionPresentationContract';
+
 export type ResolvedPluginProjectedActionPresentation = Readonly<{
     title: string;
     description: string | null;
     inputHints: ActionInputHints | null;
 }>;
 
+/** Resolves presentation for an exact Action already known to the caller. */
+export function createPluginProjectedActionReviewResolver(projection: PluginUiProjectionModel | null) {
+    const resolveAction = createPluginUiProjectedActionResolver(projection?.actionsById);
+    return ({ pluginId, localId }: PluginContributionIdentityV1): PluginProjectedActionReviewPresentation | undefined => {
+        const action = resolveAction({ pluginId, localId });
+        if (action) return action;
+        const presentations = projection?.installedPackagesById[pluginId]?.actionPresentationsById;
+        return presentations && Object.hasOwn(presentations, localId) ? presentations[localId] : undefined;
+    };
+}
+
+export function createPluginProjectedActionTitleResolver(projection: PluginUiProjectionModel | null) {
+    const resolveAction = createPluginProjectedActionReviewResolver(projection);
+    return (identity: PluginContributionIdentityV1) => resolveAction(identity)?.title;
+}
+
+/** The immediate and retained Action confirmations share the declaration's decision copy and tone. */
+export function resolvePluginActionConfirmationDecision(
+    action: PluginProjectedActionReviewPresentation,
+    confirmation: Pick<NonNullable<PluginProjectedActionV2['confirmation']>, 'confirmLabel'> | undefined,
+    resolveText: (value: PluginLocalizedStringV2) => string,
+) {
+    return {
+        confirmLabel: resolveText(action.confirmVerb ?? confirmation?.confirmLabel ?? action.title),
+        destructive: action.dangerLevel === 'destructive' || action.irreversible === true,
+    };
+}
+
 function resolveActionText(params: Readonly<{
     value: PluginLocalizedStringV2;
     pluginId: string;
     projection: PluginUiProjectionModel | null | undefined;
     locale?: string | null;
+    localize?: PluginLocalizedTextResolver;
 }>): string {
     const { value } = params;
-    return resolvePluginUiText({
+    if (params.localize) return params.localize(params.pluginId, value);
+    if (typeof value === 'string') return value.trim();
+    return resolvePluginLocalizedText({
         projection: params.projection,
         pluginId: params.pluginId,
-        key: typeof value === 'string' ? null : value.key,
         locale: params.locale,
-        fallback: typeof value === 'string' ? value : value.fallback,
+        value,
     });
 }
 
@@ -48,12 +82,14 @@ export function resolvePluginProjectedActionPresentation(params: Readonly<{
     presentation: PluginProjectedActionPresentation;
     projection: PluginUiProjectionModel | null | undefined;
     locale?: string | null;
+    localize?: PluginLocalizedTextResolver;
 }>): ResolvedPluginProjectedActionPresentation {
     const resolveText = (value: PluginLocalizedStringV2): string => resolveActionText({
         value,
         pluginId: params.pluginId,
         projection: params.projection,
         locale: params.locale,
+        localize: params.localize,
     });
     const description = params.presentation.description;
     const inputHints = params.presentation.inputHints;

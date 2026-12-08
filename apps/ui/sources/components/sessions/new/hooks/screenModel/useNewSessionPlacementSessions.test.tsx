@@ -1,8 +1,10 @@
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createSessionFixture, renderHook } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { storage } from '@/sync/domains/state/storageStore';
+import { getRecentPathsForMachine } from '@/utils/sessions/recentPaths';
 
 import { useNewSessionPlacementSessions } from './useNewSessionPlacementSessions';
 
@@ -58,6 +60,43 @@ describe('useNewSessionPlacementSessions', () => {
         expect(readSessions()?.[1]?.metadata?.path).toBe('/w/other');
         expect(renders).toBe(rendersAfterMount);
 
+        await hook.unmount();
+    });
+
+    it('renders the live wizard history only when its folder order changes', async () => {
+        const first = createSessionFixture({ id: 's1', updatedAt: 20, metadata: { path: '/w/app', host: 'mac', machineId: 'm1' } as never });
+        const second = createSessionFixture({ id: 's2', updatedAt: 10, metadata: { path: '/w/site', host: 'mac', machineId: 'm1' } as never });
+        storage.setState({ sessions: { s1: first, s2: second }, isDataReady: true });
+
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            const sessions = useNewSessionPlacementSessions(true);
+            return getRecentPathsForMachine({ machineId: 'm1', recentMachinePaths: [], sessions: sessions() });
+        });
+        expect(hook.getCurrent()).toEqual(['/w/app', '/w/site']);
+        const rendersAfterMount = renders;
+
+        for (let index = 0; index < 10; index += 1) {
+            await act(async () => {
+                const session = storage.getState().sessions.s1;
+                storage.setState({ sessions: { s1: {
+                    ...session,
+                    seq: session.seq + 1,
+                    thinking: true,
+                    updatedAt: 21 + index,
+                    metadata: { ...first.metadata!, summary: { text: `Title ${index}`, updatedAt: 21 + index } },
+                }, s2: second } });
+            });
+        }
+        expect(renders - rendersAfterMount).toBe(0);
+
+        await act(async () => {
+            const sessions = storage.getState().sessions;
+            storage.setState({ sessions: { ...sessions, s2: { ...second, updatedAt: 40 } } });
+        });
+        expect(hook.getCurrent()).toEqual(['/w/site', '/w/app']);
+        expect(renders - rendersAfterMount).toBe(1);
         await hook.unmount();
     });
 

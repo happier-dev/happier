@@ -1,14 +1,19 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
 import type { PluginModuleNamespace } from './loadPluginModule';
 import {
     loadPluginModule,
+    createPluginTypeScriptCandidateScope,
+    createPluginTypeScriptGenerationScope,
+    loadPluginAuthorSourceModule,
+    loadVerifiedPluginModule,
     resolveNativePluginModuleUrl,
     resolvePluginModuleCandidatePaths,
     resolvePluginModuleLoadMode,
@@ -34,18 +39,71 @@ function createCommittedAuthorization(
 }
 
 describe('loadPluginModule', () => {
-    it('loads the portable CommonJS artifact through the existing admitted module loader', async () => {
-        const entryPath = await writeDaemonModule({
-            extension: 'cjs.bundle',
-            contents: 'exports.activateAccount = (api) => api.actions.register("read", async () => ({ value: 7 }));',
-        });
+    it.each(['author', 'generation', 'candidate'] as const)('preserves native CommonJS dynamic-import namespaces through the %s loader', async (kind) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-plugin-cjs-import-'));
+        const entryPath = join(root, 'plugin.ts');
         try {
-            const loaded = await loadPluginModule({ source: {
-                kind: 'file_backed', entryPath, committedAuthorization: createCommittedAuthorization(entryPath),
-            } });
-            expect(loaded.activateAccount).toEqual(expect.any(Function));
+            await writeFile(join(root, 'dependency.cjs'), [
+                'module.exports = class Mailbox {};',
+                'module.exports.marker = "mailbox";',
+            ].join('\n'));
+            await writeFile(join(root, 'object.cjs'), 'exports.parse = text => JSON.parse(text);');
+            await writeFile(entryPath, [
+                'import Mailbox from "./dependency.cjs";',
+                'export async function read() {',
+                '  const first = await import("./dependency.cjs");',
+                '  const second = await import("./dependency.cjs");',
+                '  const parser = await import("./object.cjs");',
+                '  return { defaultType: typeof first.default, marker: first.marker,',
+                '    sameDefault: first.default === Mailbox, sameNamespace: first === second,',
+                '    parsed: parser.default.parse("{\\"connected\\":true}") };',
+                '}',
+            ].join('\n'));
+            const loaded = kind === 'author'
+                ? await loadPluginAuthorSourceModule(entryPath)
+                : await loadPluginModule({ source: {
+                    kind: 'file_backed', entryPath, devEntryPath: entryPath,
+                    useDevelopmentEntry: true, sourceAuthority: { kind: 'development', registeredRootId: 'cjs-import', canonicalRoot: root, observedRevision: 1 },
+                    generationScope: kind === 'candidate'
+                        ? await createPluginTypeScriptCandidateScope({ rootPath: root })
+                        : createPluginTypeScriptGenerationScope(),
+                } });
+            const read = loaded.read;
+            if (typeof read !== 'function') throw new Error('Fixture read export is missing');
+            await expect(read()).resolves.toEqual({ defaultType: 'function', marker: 'mailbox', sameDefault: true, sameNamespace: true, parsed: { connected: true } });
         } finally {
-            await rm(entryPath, { force: true });
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('evaluates every workspace source module that imports JSON through the TypeScript generation graph', async () => {
+        // Source-runtime daemons (Stack source trees) evaluate first-party plugin
+        // leaves and their workspace package sources as source-ts. Jiti cannot
+        // import a top-level primitive JSON value, and bundles never see it.
+        const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+        const jsonImporters: string[] = [];
+        const visit = async (directory: string): Promise<void> => {
+            for (const entry of await readdir(directory, { withFileTypes: true })) {
+                const path = join(directory, entry.name);
+                if (entry.isDirectory()) {
+                    if (entry.name !== 'node_modules') await visit(path);
+                } else if (/\.m?ts$/.test(entry.name) && !/\.(test|spec|test-d|d)\.m?ts$|testkit|test-support/.test(entry.name)
+                    && /from\s+['"][^'"]+\.json['"]/.test(await readFile(path, 'utf8'))) {
+                    jsonImporters.push(path);
+                }
+            }
+        };
+        for (const workspace of ['packages', 'packages/plugins']) {
+            for (const entry of await readdir(join(repoRoot, workspace), { withFileTypes: true })) {
+                const sourceDir = join(repoRoot, workspace, entry.name, 'src');
+                if (entry.isDirectory() && await stat(sourceDir).then(info => info.isDirectory(), () => false)) await visit(sourceDir);
+            }
+        }
+        expect(jsonImporters.some(path => path.endsWith(join('protocol', 'src', 'browser', 'context', 'privacy.ts')))).toBe(true);
+        const generationScope = createPluginTypeScriptGenerationScope();
+        for (const entryPath of jsonImporters) {
+            await expect(loadVerifiedPluginModule({ entryPath, loadMode: 'source-ts', generationScope }),
+                entryPath).resolves.toBeTypeOf('object');
         }
     });
 

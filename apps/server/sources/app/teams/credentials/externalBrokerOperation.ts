@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
-import { ProviderBrokerRouteGrantPayloadV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { ProviderBrokerModelRouteGrantPayloadV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import type { Tx } from "@/storage/inTx";
 
@@ -9,7 +9,7 @@ const ExternalBrokerOperationSchema = z.strictObject({
     v: z.literal(1),
     operationId: z.string().check(z.uuid()),
     brokerMachineId: z.string().check(z.minLength(1)),
-    brokerPlacementFingerprint: ProviderBrokerRouteGrantPayloadV1Schema.shape.brokerPlacementFingerprint,
+    brokerPlacementFingerprint: ProviderBrokerModelRouteGrantPayloadV1Schema.shape.brokerPlacementFingerprint,
     sourceBindingJson: z.string().check(z.minLength(1)),
 });
 
@@ -25,6 +25,36 @@ export function readExternalBrokerOperation(value: string): ExternalBrokerOperat
     } catch {
         return null;
     }
+}
+
+/** The key row owns the retained operation and its immutable assignee. */
+export async function readExternalBrokerOperationKeyInTx(tx: Tx, keyId: string) {
+    const key = await tx.teamCredentialExternalApiKey.findUnique({
+        where: { id: keyId },
+        select: {
+            id: true, resourceId: true, teamMembershipId: true, currentBrokerOperationJson: true,
+            membership: { select: { accountId: true } },
+            resource: { select: {
+                teamId: true, custodianAccountId: true, revision: true, quotaVisible: true, sourceBindingJson: true,
+                brokerMachineId: true, brokerPoolId: true,
+            } },
+        },
+    });
+    if (!key) return null;
+    return {
+        keyId: key.id,
+        resourceId: key.resourceId,
+        assignedTeamMembershipId: key.teamMembershipId,
+        assignedAccountId: key.membership.accountId,
+        currentBrokerOperationJson: key.currentBrokerOperationJson,
+        teamId: key.resource.teamId,
+        custodianAccountId: key.resource.custodianAccountId,
+        resourceRevision: key.resource.revision,
+        quotaVisible: key.resource.quotaVisible,
+        sourceBindingJson: key.resource.sourceBindingJson,
+        brokerMachineId: key.resource.brokerMachineId,
+        brokerPoolId: key.resource.brokerPoolId,
+    };
 }
 
 /** Called only with the exact Machine identity authenticated by the Machine socket owner. */

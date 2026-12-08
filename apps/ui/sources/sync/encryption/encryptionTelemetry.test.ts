@@ -1,5 +1,5 @@
-import { type SessionMessageV1 } from '@happier-dev/protocol';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
@@ -14,6 +14,7 @@ import { ArtifactEncryption } from './artifactEncryption';
 import { AES256Encryption } from './encryptor';
 import { EncryptionCache } from './encryptionCache';
 import { Encryption } from './encryption';
+import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
 import {
     MACHINE_ENCRYPT_RAW_ATTRIBUTION_EVENTS,
     MachineEncryption,
@@ -169,7 +170,7 @@ describe('encryption telemetry', () => {
     it('records account data-key envelope operations', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
 
-        const wrapped = await encryption.encryptEncryptionKey(new Uint8Array(32).fill(5));
+        const wrapped = await encryption.encryptEncryptionKey(new Uint8Array(32).fill(5), { suite: 'legacy', purpose: 'session' });
         const opened = await encryption.decryptEncryptionKey(Buffer.from(wrapped).toString('base64'));
 
         expect(opened).toEqual(new Uint8Array(32).fill(5));
@@ -293,7 +294,7 @@ describe('encryption telemetry', () => {
     it('records data-key bridge serialization when native dispatch falls back', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const dataKey = new Uint8Array(32).fill(5);
-        const wrapped = await encryption.encryptEncryptionKey(dataKey);
+        const wrapped = await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' });
         const worker: NativeCryptoWorker = {
             async probe() {
                 return {
@@ -341,7 +342,7 @@ describe('encryption telemetry', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const dataKeys = [new Uint8Array(32).fill(101), new Uint8Array(32).fill(102)];
         const envelopes = await Promise.all(dataKeys.map(async (key) =>
-            encodeBase64(await encryption.encryptEncryptionKey(key), 'base64')));
+            encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64')));
         const inputs = [envelopes[0]!, 'not-reference-decodable', envelopes[1]!];
         const referenceWorker = createFakeCryptoWorker();
         let retireScopeDuringDispatch = true;
@@ -372,14 +373,15 @@ describe('encryption telemetry', () => {
             },
         });
 
-        await expect(encryption.decryptEncryptionKeys(inputs)).resolves.toEqual([null, null, null]);
+        // A stale scope opened nothing: the whole batch is cancelled, never three refusals.
+        await expect(encryption.decryptEncryptionKeys(inputs)).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
         await expect(encryption.decryptEncryptionKeys(inputs)).resolves.toEqual([dataKeys[0], null, dataKeys[1]]);
     });
 
     it('falls back when native data-key decrypt returns non-ok status', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const dataKey = new Uint8Array(32).fill(103);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
         const worker: NativeCryptoWorker = {
             async probe() {
                 return {
@@ -424,7 +426,7 @@ describe('encryption telemetry', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const dataKeys = [new Uint8Array(32).fill(104), new Uint8Array(32).fill(105)];
         const envelopes = await Promise.all(dataKeys.map(async (key) =>
-            encodeBase64(await encryption.encryptEncryptionKey(key), 'base64')));
+            encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64')));
         const nativeDataKey = new Uint8Array(32).fill(102);
         const worker: NativeCryptoWorker = {
             async probe() {
@@ -658,6 +660,22 @@ describe('encryption telemetry', () => {
             count: 1,
             fields: { items: 1 },
         });
+    });
+
+    it('keeps a handled metadata parse failure in diagnostics instead of emitting a developer error toast', async () => {
+        const encryptor = new AES256Encryption(new Uint8Array(32).fill(6));
+        const machine = new MachineEncryption('machine-invalid-metadata', encryptor, new EncryptionCache());
+        const [ciphertext] = await encryptor.encrypt([{ host: 42 }]);
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+        try {
+            expect(await machine.decryptMetadata(1, encodeBase64(ciphertext, 'base64'))).toBeNull();
+            expect(error).not.toHaveBeenCalled();
+            expect(info).toHaveBeenCalledWith('Failed to parse machine metadata:', expect.any(Error));
+        } finally {
+            error.mockRestore();
+            info.mockRestore();
+        }
     });
 
     it('records machine raw encryption attribution event names with numeric fields', async () => {

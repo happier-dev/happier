@@ -31,17 +31,13 @@ function effortOptions(raw: readonly unknown[]): AgentAcpModelOption[] {
   });
 }
 
-export function projectCopilotPreflightModels(response: unknown): unknown[] | null {
-  const session = record(response);
-  if (!session) return null;
-  const configOptions = Array.isArray(session.configOptions) ? session.configOptions : null;
-  const selector = configOptions?.map(record).find((option) => option?.id === 'model');
-  const state = record(session.models);
-  const currentModelId = selector?.currentValue ?? state?.currentModelId;
-  const models = Array.isArray(state?.availableModels) ? state.availableModels
-    : selector ? choices(selector.options).map((option) => ({ modelId: option.value, name: option.name })) : null;
+export function projectCopilotPreflightModels({ currentModelId, models, configOptions }: Readonly<{
+  currentModelId?: string;
+  models: readonly unknown[] | null;
+  configOptions: unknown;
+}>): unknown[] | null {
   if (!models) return null;
-  const observedOptions = configOptions ? effortOptions(configOptions) : null;
+  const observedOptions = Array.isArray(configOptions) ? effortOptions(configOptions) : null;
   return models.map((rawModel) => {
     const model = record(rawModel);
     if (!model || (model.id ?? model.modelId) !== currentModelId || !observedOptions?.length) return rawModel;

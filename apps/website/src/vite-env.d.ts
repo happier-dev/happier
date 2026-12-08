@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
+    readonly HAPPIER_SITE_ORIGIN: string;
     /**
      * PostHog project 129992's public write key (EU cloud).
      *

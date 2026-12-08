@@ -1,7 +1,10 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+
+import { SelectionList } from '../SelectionList';
 
 import type { SelectionListProps, SelectionListStep } from '../_types';
 
@@ -58,8 +61,6 @@ function defaultProps(overrides: Partial<SelectionListProps> = {}): SelectionLis
 
 describe('SelectionList headerless keyboard host (FR3-4)', () => {
     it('handles ArrowDown via the headerless keyboard host', async () => {
-        const { act } = await import('react-test-renderer');
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(<SelectionList {...defaultProps()} />);
         const container = screen.findByTestId('sl');
         expect(container).not.toBeNull();
@@ -81,8 +82,6 @@ describe('SelectionList headerless keyboard host (FR3-4)', () => {
     });
 
     it('routes Escape to onRequestClose via the headerless keyboard host', async () => {
-        const { act } = await import('react-test-renderer');
-        const { SelectionList } = await import('../SelectionList');
         const onRequestClose = vi.fn();
         const screen = await renderScreen(
             <SelectionList {...defaultProps({ onRequestClose })} />,
@@ -101,8 +100,6 @@ describe('SelectionList headerless keyboard host (FR3-4)', () => {
     });
 
     it('routes Enter to onSelect on the focused option via the headerless keyboard host', async () => {
-        const { act } = await import('react-test-renderer');
-        const { SelectionList } = await import('../SelectionList');
         const onSelect = vi.fn();
         const screen = await renderScreen(
             <SelectionList {...defaultProps({ onSelect })} />,
@@ -125,11 +122,27 @@ describe('SelectionList headerless keyboard host (FR3-4)', () => {
         );
     });
 
+    it('activates a quick action from row focus when the list also has a search input', async () => {
+        const activateFavorite = vi.fn();
+        const screen = await renderScreen(<SelectionList {...defaultProps({
+            rootStep: makeListOnlyStep({ inputPlaceholder: 'Search' }),
+            quickActionShortcuts: [{ shortcut: 'cmd+1', onActivate: activateFavorite }],
+        })} />);
+        try {
+            const handler = screen.findByTestId('sl')?.props.onKeyDown;
+            await act(async () => {
+                handler?.({ key: '1', ctrlKey: true, preventDefault: vi.fn(), stopPropagation: vi.fn() });
+            });
+            expect(activateFavorite).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('does NOT expose a redundant container key handler when the search header is mounted', async () => {
         // When the header is mounted, the input row owns the keyboard event
         // surface. The container key handler must NOT be added too, otherwise
         // events would fire twice when bubbling up from the input.
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(
             <SelectionList
                 {...defaultProps({

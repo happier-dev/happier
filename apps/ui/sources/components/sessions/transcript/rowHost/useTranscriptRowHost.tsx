@@ -1,25 +1,30 @@
 import * as React from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { Platform } from 'react-native';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { TranscriptOriginSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
-import { View } from 'react-native';
-import type { ExternalSessionOperationSharedPresentationV1 } from '@happier-dev/protocol';
+import type { ExternalSessionOperationSharedPresentationV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
-import { resolveMessageRouteIdForDisplay } from '@happier-dev/session-core/messages';
+import { resolveTranscriptToolRouteMessageId } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { selectToolApprovalRequestsForMessages, useToolApprovalRequestsIndex } from '@/components/tools/shell/views/toolApprovalPromptMatching';
-import type { TranscriptListOrientation } from '@/components/sessions/transcript/listOrientation';
-import { resolveNewerNeighborRenderedIndex } from '@/components/sessions/transcript/listOrientation';
 import type { ChatListInternalProps, ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
 import { ChatListMessageRow, TranscriptRowShell } from '@/components/sessions/transcript/ChatListRows';
+import { runRowTrailingGapStyle } from './transcriptRowRhythm';
+import { resolveNewerNeighborRenderedIndex, resolveTranscriptListPresentation } from '@/components/sessions/transcript/listOrientation';
 import {
     ChatListFooterWithKeyboardInset,
     ListHeader,
 } from '@/components/sessions/transcript/ChatListFrameSlots';
 import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/transcript/forkContext/deriveReadOnlyTranscriptInteraction';
 import { ForkDividerRow } from '@/components/sessions/transcript/forkContext/ForkDividerRow';
+import { TranscriptMarkerRow } from '@/components/sessions/transcript/markers/TranscriptMarkerRow';
+import { TranscriptPlanStepRow } from '@/components/sessions/transcript/planSteps/TranscriptPlanStepRow';
+import {
+    resolveToolCallsGroupChromeVariant,
+    ToolCallsGroupUnitRowFrame,
+} from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
-import { SessionActionDraftCard } from '@/components/sessions/actions/SessionActionDraftCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { ToolCallsGroupRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/ToolCallsGroupRow';
 import { ToolCallsGroupUnitHeaderRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitHeaderRow';
@@ -52,22 +57,20 @@ import {
 import { resolveExternalSessionOperationRowCapabilities } from '@/components/sessions/external/progress/externalSessionOperationRowCapabilities';
 import { Modal } from '@/modal';
 import {
-    machineExternalSessionOperationCancel,
-    machineExternalSessionOperationDiscard,
-    machineExternalSessionOperationResume,
-    machineExternalSessionOperationRetry,
-} from '@/sync/ops/machineExternalSessions';
+    executeUiExternalSessionOperationControl,
+    type ExternalSessionOperationControlActionId,
+} from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { t } from '@/text';
-import { presentExternalSessionOperationActionError } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
+import { presentExternalSessionOperationActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import { PluginTranscriptActivityCard } from '@/components/sessions/transcript/PluginTranscriptActivityCard';
-import { matchesExternalSessionOperationPresentation } from '@/sync/runtime/external/externalSessionOperationPresentationIdentity';
+import { createExternalSessionOperationPresentationIdentity } from '@/sync/runtime/external/externalSessionOperationPresentationIdentity';
 import { TurnViewWithSessionCommon } from '../turns/TurnView';
 import { QuietWorkflowTurn } from '../turns/QuietWorkflowTurn';
 import { WorkflowRunFold } from '../turns/WorkflowRunFold';
 import { collectMessageIdsFromTurn } from '../measurement/transcriptRowShellSignature';
 import { useCommittedTranscriptRef } from '../viewport/lifecycle/host/useCommittedTranscriptRef';
+import { areReactNodesStructurallyEqual } from '@/utils/react/areReactNodesStructurallyEqual';
 
-type Ref<T> = { current: T };
 
 type ToolCallsGroupExpansionRequest = Readonly<{
     expanded: boolean;
@@ -83,6 +86,7 @@ type ExternalSessionOperationFocusTransitionKind =
     | 'cancel'
     | 'discard';
 
+
 export type TranscriptItemRendererDeps = Readonly<{
     buildRowShellSignature: (item: ChatTranscriptListItem) => TranscriptItemHeightValiditySignature;
     expandedToolCallsAnchorMessageIds: ReadonlySet<string>;
@@ -90,21 +94,44 @@ export type TranscriptItemRendererDeps = Readonly<{
     getMessageRevisionById: (messageId: string) => number | null;
     handleRowLayoutMutation: (params: Readonly<{ itemId: string; mutation: TranscriptRowLayoutMutation; rowKind: string }>) => void;
     handleRowShellMeasured: (params: Readonly<{ itemId: string; rowKind: string; heightPx: number }>) => void;
-    itemsRef: Ref<readonly ChatTranscriptListItem[]>;
     listData: readonly ChatTranscriptListItem[];
-    listOrientation: TranscriptListOrientation;
     measurementReconciler: TranscriptMeasurementReconciler;
     props: ChatListInternalProps;
-    resolveKindForMessageId: (messageId: string) => string | null;
+    /** The space after a run row, decided from its neighbour; `null` for a row that draws its own band. */
+    resolveRunRowTrailingGapPx: (itemId: string) => number | null;
+    /** The row sits in an open plan step's body (`buildTranscriptFoldBodyRowIds`). */
+    resolveRowInFoldBody?: (itemId: string) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     /** Stable, mounted transcript viewport target for operation cards that retire themselves. */
     returnFocusToTranscriptViewport: () => void;
     resolveToolCallMessagesForIds: (toolMessageIds: readonly string[]) => ToolCallMessage[];
     setThinkingExpanded: (messageId: string, expanded: boolean) => void;
     setToolCallsGroupExpanded: (request: ToolCallsGroupExpansionRequest) => void;
-    toolTimelineChromeMode: unknown;
+    /** A person's open or close of a plan step (`useTranscriptExpansionState`). */
+    setPlanStepExpanded?: (stepId: string, expanded: boolean) => void;
     toolRouteCommon: ChatListInternalProps['toolRouteCommon'];
 }>;
+
+type SelectionLeads = Readonly<{ byRowId: ReadonlyMap<string, string>; messageIds: ReadonlySet<string> }>;
+const NO_SELECTION_LEADS: SelectionLeads = { byRowId: new Map(), messageIds: new Set() };
+
+/**
+ * Each row whose newer neighbour (the row drawn below it) is a message: that row draws the top of the message's
+ * selection tint (`MessageSelectionTintLead`), since the list's cells clip what a row paints above itself.
+ */
+function buildSelectionLeads(items: readonly ChatTranscriptListItem[]): SelectionLeads {
+    const orientation = resolveTranscriptListPresentation({ platformIsWeb: Platform.OS === 'web' }).orientation;
+    const leads = new Map<string, string>();
+    items.forEach((item, index) => {
+        const nextIndex = resolveNewerNeighborRenderedIndex(index, items.length, orientation);
+        const next = nextIndex == null ? undefined : items[nextIndex];
+        if (next?.kind === 'message') leads.set(item.id, next.messageId);
+    });
+    return { byRowId: leads, messageIds: new Set(leads.values()) };
+}
+
+const NO_PLAN_STEP_DISCLOSURE = (): void => {};
+const NO_FOLD_BODY = (): boolean => false;
 
 export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
     const {
@@ -114,19 +141,23 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         getMessageRevisionById,
         handleRowLayoutMutation,
         handleRowShellMeasured,
-        itemsRef,
         listData,
-        listOrientation,
         measurementReconciler,
-        resolveKindForMessageId,
+        resolveRunRowTrailingGapPx,
+        resolveRowInFoldBody = NO_FOLD_BODY,
         resolveThinkingExpanded,
         returnFocusToTranscriptViewport,
         resolveToolCallMessagesForIds,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        setPlanStepExpanded = NO_PLAN_STEP_DISCLOSURE,
         toolRouteCommon,
-        toolTimelineChromeMode,
     } = deps;
+    const selectionEnabled = deps.props.messageDisplayCommon?.transcriptMessageSelectionEnabled === true;
+    const selectionLeads = React.useMemo(
+        () => selectionEnabled ? buildSelectionLeads(listData) : NO_SELECTION_LEADS,
+        [listData, selectionEnabled],
+    );
     // ChatList re-renders pass a fresh props object literal with stable fields. Keep row
     // renderer identity derived only from the fields it consumes so unchanged rows retain
     // their mounted render path.
@@ -218,9 +249,10 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         externalSessionOperationOwnerTarget?.machineId ?? null;
     const operationServerId =
         externalSessionOperationOwnerTarget?.serverId ?? null;
-    const presentationActive = useLayoutPresentationActive();
+    // Presentation only retires this caller: followed by subscription, so a hide or show does not render the list.
+    const presentation = useLayoutPresentationSignal();
     const operationControllerRef = React.useRef<AbortController | null>(null);
-    React.useEffect(() => {
+    React.useEffect(() => followSignal(presentation, (presentationActive) => {
         const controller = new AbortController();
         operationControllerRef.current = controller;
         const retirement = captureActiveServerAccountScopeCurrentness().onRetire(() => controller.abort());
@@ -230,7 +262,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
             controller.abort();
             retirement.dispose();
         };
-    }, [operationMachineId, operationServerId, presentationActive, sessionId]);
+    }), [operationMachineId, operationServerId, presentation, sessionId]);
     const operationRowCapabilities = React.useMemo(
         () => resolveExternalSessionOperationRowCapabilities({
             canSendMessages: transcriptInteraction.canSendMessages,
@@ -264,11 +296,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         }
     }, [clearExternalSessionOperationFocusTransition]);
     const invokeExternalSessionOperationAction = React.useCallback(async (
-        action:
-            | typeof machineExternalSessionOperationResume
-            | typeof machineExternalSessionOperationRetry
-            | typeof machineExternalSessionOperationCancel
-            | typeof machineExternalSessionOperationDiscard,
+        actionId: ExternalSessionOperationControlActionId,
         actionRef: ExternalSessionOperationActionRef,
         focusTransition: Readonly<{
             itemId: string;
@@ -282,23 +310,15 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
             focusTransition.itemId,
             focusTransition.kind,
         );
-        if (!operationMachineId) {
-            clearExternalSessionOperationFocusTransition(
-                focusTransition.itemId,
-                focusTransition.kind,
-            );
-            Modal.alert(
-                t('common.error'),
-                t('chatFooter.externalSessionStatusUnavailable'),
-            );
-            return;
-        }
         try {
-            const result = await action({
-                machineId: operationMachineId,
+            const result = await executeUiExternalSessionOperationControl(actionId, {
                 sessionId,
                 ...actionRef,
-            }, { serverId: operationServerId, signal });
+            }, {
+                serverId: operationServerId,
+                signal,
+                confirmed: focusTransition.kind === 'discard' ? true : undefined,
+            });
             if (signal.aborted) return;
             if (!result.ok) {
                 clearExternalSessionOperationFocusTransition(
@@ -311,7 +331,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 );
                 return;
             }
-            if (result.progress.operationId !== actionRef.operationId) {
+            if (result.operation.operationId !== actionRef.operationId) {
                 clearExternalSessionOperationFocusTransition(
                     focusTransition.itemId,
                     focusTransition.kind,
@@ -322,22 +342,20 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 );
                 return;
             }
-            if (matchesExternalSessionOperationPresentation(
-                result.progress,
-                focusTransition.presentation,
-            )) {
+            if (createExternalSessionOperationPresentationIdentity(result.presentation) ===
+                createExternalSessionOperationPresentationIdentity(focusTransition.presentation)) {
                 clearExternalSessionOperationFocusTransition(
                     focusTransition.itemId,
                     focusTransition.kind,
                 );
             }
-            onExternalSessionOperationActionResult(result.progress);
-        } catch {
+            onExternalSessionOperationActionResult(result.presentation);
+        } catch (error) {
             clearExternalSessionOperationFocusTransition(
                 focusTransition.itemId,
                 focusTransition.kind,
             );
-            if (signal.aborted) return;
+            if (signal.aborted || tryAlertExternalSessionOperationActionFailure(error)) return;
             Modal.alert(
                 t('common.error'),
                 t('externalSessions.operationActionErrorUnavailable'),
@@ -347,7 +365,6 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         armExternalSessionOperationFocusTransition,
         clearExternalSessionOperationFocusTransition,
         onExternalSessionOperationActionResult,
-        operationMachineId,
         operationServerId,
         sessionId,
     ]);
@@ -384,6 +401,10 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
             <TranscriptRowShell
                 reconciler={measurementReconciler}
                 itemId={item.id}
+                contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
+                foldBody={resolveRowInFoldBody(item.id)}
+                selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
+                selectionLeadAbove={item.kind === 'message' && selectionLeads.messageIds.has(item.messageId)}
                 onRowLayoutMutation={handleRowLayoutMutation}
                 onRowMeasured={handleRowShellMeasured}
                 signature={signature}
@@ -391,16 +412,13 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 {node}
             </TranscriptRowShell>
         );
-    }, [buildRowShellSignature, handleRowLayoutMutation, handleRowShellMeasured, measurementReconciler]);
+    }, [buildRowShellSignature, handleRowLayoutMutation, handleRowShellMeasured, measurementReconciler, resolveRowInFoldBody, resolveRunRowTrailingGapPx, selectionLeads]);
 
     const renderItemContent = React.useCallback(({ item, index }: { item: ChatTranscriptListItem; index: number }) => {
         if (item.kind === 'transcript-window-gap') {
             // Projection-only pagination geometry must not publish an anchor
             // identity that disappears as soon as the window closes the gap.
             return <TranscriptWindowGapRow gap={item} />;
-        }
-        if (item.kind === 'action-draft') {
-            return wrapTranscriptItemForAnchor(item, <SessionActionDraftCard draft={item.draft} />);
         }
         if (item.kind === 'fork-divider') {
             return wrapTranscriptItemForAnchor(item, (
@@ -413,6 +431,46 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     />
                 </TranscriptEnterWrapper>
             ));
+        }
+        if (item.kind === 'transcript-marker') {
+            return wrapTranscriptItemForAnchor(item, <TranscriptMarkerRow marker={item.marker} />);
+        }
+        if (item.kind === 'transcript-plan-step') {
+            const stepToolMessageRefs = item.toolMessageIds.map((messageId) => ({
+                sessionId: forkMessageMetadataById?.[messageId]?.originSessionId ?? sessionId,
+                messageId,
+            }));
+            return (
+                <TranscriptLiveMessagesRowShell
+                    item={item}
+                    messageRefs={stepToolMessageRefs}
+                    initialMessages={resolveToolCallMessagesForIds(item.toolMessageIds)}
+                    buildRowShellSignature={buildRowShellSignature}
+                    contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
+                    foldBody={resolveRowInFoldBody(item.id)}
+                    selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
+                    measurementReconciler={measurementReconciler}
+                    onRowLayoutMutation={handleRowLayoutMutation}
+                    onRowMeasured={handleRowShellMeasured}
+                >
+                    {(messages) => (
+                        <ToolCallsGroupUnitRowFrame
+                            variant={resolveToolCallsGroupChromeVariant(toolChromeCommon)}
+                            position="header"
+                            unitTestID="transcript-plan-step-row"
+                        >
+                            <TranscriptPlanStepRow
+                                step={item}
+                                toolMessages={messages.filter((message): message is ToolCallMessage => message.kind === 'tool-call')}
+                                sessionId={sessionId}
+                                permissionDisabledReason={transcriptInteraction.permissionDisabledReason}
+                                approvalRequests={approvalRequests}
+                                onSetExpanded={setPlanStepExpanded}
+                            />
+                        </ToolCallsGroupUnitRowFrame>
+                    )}
+                </TranscriptLiveMessagesRowShell>
+            );
         }
         if (item.kind === 'pending-queue') {
             const createdAt = item.pendingMessages[0]?.createdAt ?? item.discardedMessages[0]?.createdAt ?? 0;
@@ -431,6 +489,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                         sessionId={sessionId}
                         serverId={sessionServerId ?? null}
                         pendingMessages={item.pendingMessages}
+                        pendingQueueContexts={item.pendingQueueContexts}
                         discardedMessages={item.discardedMessages}
                         onEditPendingMessage={onEditPendingMessage}
                         onPaintedUtteranceBubbleMeasured={recordPaintedUtteranceBubbleHeight}
@@ -443,6 +502,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 <TranscriptEnterWrapper id={item.id} createdAt={item.createdAt}>
                     <UserActionPromptCard
                         chrome="card"
+                        questionPresentation="transcript"
                         request={item.request}
                         location={null}
                         sessionId={sessionId}
@@ -472,7 +532,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                             onResume={operationRowCapabilities.canInvokeOwnerActions
                                 ? async (actionRef) =>
                                 await invokeExternalSessionOperationAction(
-                                    machineExternalSessionOperationResume,
+                                    'sessions.external.operation.resume',
                                     actionRef,
                                     { itemId: item.id, kind: 'resume', presentation: item.presentation },
                                 )
@@ -480,7 +540,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                             onRetry={operationRowCapabilities.canInvokeOwnerActions
                                 ? async (actionRef) =>
                                 await invokeExternalSessionOperationAction(
-                                    machineExternalSessionOperationRetry,
+                                    'sessions.external.operation.retry',
                                     actionRef,
                                     { itemId: item.id, kind: 'retry', presentation: item.presentation },
                                 )
@@ -488,7 +548,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                             onCancel={operationRowCapabilities.canInvokeOwnerActions
                                 ? async (actionRef) =>
                                 await invokeExternalSessionOperationAction(
-                                    machineExternalSessionOperationCancel,
+                                    'sessions.external.operation.cancel',
                                     actionRef,
                                     { itemId: item.id, kind: 'cancel', presentation: item.presentation },
                                 )
@@ -496,7 +556,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                             onDiscard={operationRowCapabilities.canInvokeOwnerActions
                                 ? async (actionRef) =>
                                 await invokeExternalSessionOperationAction(
-                                    machineExternalSessionOperationDiscard,
+                                    'sessions.external.operation.discard',
                                     actionRef,
                                     { itemId: item.id, kind: 'discard', presentation: item.presentation },
                                 )
@@ -541,6 +601,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
             return <TranscriptLiveMessagesRowShell item={item} messageRefs={messageRefs}
                 initialMessages={messageIds.flatMap((id) => { const message = getMessageById(id); return message ? [message] : []; })}
                 buildRowShellSignature={buildRowShellSignature} measurementReconciler={measurementReconciler}
+                selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
                 onRowLayoutMutation={handleRowLayoutMutation} onRowMeasured={handleRowShellMeasured}>
                 {(messages) => {
                     const liveMessagesById = new Map(messages.map((message) => [message.id, message]));
@@ -608,6 +669,9 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     messageRefs={messageRefs}
                     initialMessages={initialToolMessages}
                     buildRowShellSignature={buildRowShellSignature}
+                    contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
+                    foldBody={resolveRowInFoldBody(item.id)}
+                    selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
                     measurementReconciler={measurementReconciler}
                     onRowLayoutMutation={handleRowLayoutMutation}
                     onRowMeasured={handleRowShellMeasured}
@@ -671,6 +735,9 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     messageRefs={messageRefs}
                     initialMessages={toolMessage ? [toolMessage] : []}
                     buildRowShellSignature={buildRowShellSignature}
+                    contentStyle={runRowTrailingGapStyle(resolveRunRowTrailingGapPx(item.id))}
+                    foldBody={resolveRowInFoldBody(item.id)}
+                    selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
                     measurementReconciler={measurementReconciler}
                     onRowLayoutMutation={handleRowLayoutMutation}
                     onRowMeasured={handleRowShellMeasured}
@@ -678,8 +745,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     {(messages) => {
                         const message = messages[0];
                         if (message?.kind !== 'tool-call') return null;
-                        const messageId = resolveMessageRouteIdForDisplay({ message,
-                            messagesById: toolRouteCommon.messagesById, reducerState: toolRouteCommon.reducerState });
+                        const messageId = resolveTranscriptToolRouteMessageId(message, toolRouteCommon);
                         return (
                             <ToolCallsGroupUnitToolRowWithSessionCommon
                                 sessionId={sessionId}
@@ -720,59 +786,37 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         }
         if (item.kind === 'message') {
             const rowActiveThinkingMessageId = resolveTranscriptItemActiveThinkingMessageId(item, activeThinkingMessageId);
-            const toolChromeMode = toolTimelineChromeMode === 'activity_feed' ? 'activity_feed' : 'cards';
-            const neighborItems = listData[index]?.id === item.id
-                ? listData
-                : itemsRef.current;
-            const newerNeighborIndex = resolveNewerNeighborRenderedIndex(
-                index,
-                neighborItems.length,
-                listOrientation,
-            );
-            const next = newerNeighborIndex != null
-                ? neighborItems[newerNeighborIndex]
-                : undefined;
-            // A recycler cell paints inside its own box, so a row cannot be pulled above its top
-            // edge. A tool row followed by another tool row gives up part of its own trailing gap.
-            const shouldTightenToolStack =
-                toolChromeMode === 'activity_feed' &&
-                resolveKindForMessageId(item.messageId) === 'tool-call' &&
-                next?.kind === 'message' &&
-                resolveKindForMessageId(next.messageId) === 'tool-call';
-            const wrapperStyle = shouldTightenToolStack ? { marginBottom: -12 } : undefined;
             return wrapTranscriptItemForAnchor(item, (
                 <TranscriptEnterWrapper
                     id={item.id}
                     createdAt={item.createdAt}
                     paintedIds={resolveTranscriptRowPaintedIdentities(item, getMessageById)}
                 >
-                    <View style={wrapperStyle}>
-                        <ChatListMessageRow
-                            sessionId={sessionId}
-                            messageId={item.messageId}
-                            messageOverride={item.originSessionId && (item.originSessionId !== sessionId || item.isReadOnlyContext === true)
-                                ? (messagesById[item.messageId] ?? null) : undefined}
-                            originSessionId={item.originSessionId}
-                            isReadOnlyContext={item.isReadOnlyContext}
-                            getMessageRevisionById={getMessageRevisionById}
-                            metadata={metadata}
-                            activeThinkingMessageId={rowActiveThinkingMessageId}
-                            resolveThinkingExpanded={resolveThinkingExpanded}
-                            setThinkingExpanded={setThinkingExpanded}
-                            interaction={transcriptInteraction}
-                            eventEmphasisByMessageId={eventEmphasisByMessageId}
-                            hostWakeCount={hostWakeCountByMessageId?.[item.messageId]}
-                            rollbackAction={rollbackActionsByMessageId[item.messageId] ?? null}
-                            rollbackRanges={rollbackRanges}
-                            approvalRequests={approvalRequests}
-                            messagePins={messagePins}
-                            onToggleMessagePin={onToggleMessagePin}
-                            forkCommon={forkCommon}
-                            messageDisplayCommon={messageDisplayCommon}
-                            toolChromeCommon={toolChromeCommon}
-                            toolRouteCommon={toolRouteCommon}
-                        />
-                    </View>
+                    <ChatListMessageRow
+                        sessionId={sessionId}
+                        messageId={item.messageId}
+                        messageOverride={item.originSessionId && (item.originSessionId !== sessionId || item.isReadOnlyContext === true)
+                            ? (messagesById[item.messageId] ?? null) : undefined}
+                        originSessionId={item.originSessionId}
+                        isReadOnlyContext={item.isReadOnlyContext}
+                        getMessageRevisionById={getMessageRevisionById}
+                        metadata={metadata}
+                        activeThinkingMessageId={rowActiveThinkingMessageId}
+                        resolveThinkingExpanded={resolveThinkingExpanded}
+                        setThinkingExpanded={setThinkingExpanded}
+                        interaction={transcriptInteraction}
+                        eventEmphasisByMessageId={eventEmphasisByMessageId}
+                        hostWakeCount={hostWakeCountByMessageId?.[item.messageId]}
+                        rollbackAction={rollbackActionsByMessageId[item.messageId] ?? null}
+                        rollbackRanges={rollbackRanges}
+                        approvalRequests={approvalRequests}
+                        messagePins={messagePins}
+                        onToggleMessagePin={onToggleMessagePin}
+                        forkCommon={forkCommon}
+                        messageDisplayCommon={messageDisplayCommon}
+                        toolChromeCommon={toolChromeCommon}
+                        toolRouteCommon={toolRouteCommon}
+                    />
                 </TranscriptEnterWrapper>
             ));
         }
@@ -782,9 +826,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         getMessageById,
         getMessageRevisionById,
         invokeExternalSessionOperationAction,
-        itemsRef,
         listData,
-        listOrientation,
         activeThinkingMessageId,
         approvalRequests,
         forkCommon,
@@ -811,16 +853,18 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         sessionId,
         sessionServerId,
         toolChromeCommon,
-        resolveKindForMessageId,
+        resolveRunRowTrailingGapPx,
+        resolveRowInFoldBody,
+        selectionLeads,
         resolveThinkingExpanded,
         resolveToolCallMessagesForIds,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        setPlanStepExpanded,
         toolRouteCommon,
-        toolTimelineChromeMode,
         wrapTranscriptItemForAnchor,
     ]);
-    const renderItem = React.useCallback((info: { item: ChatTranscriptListItem; index: number }) => {
+    const renderItemElement = React.useCallback((info: { item: ChatTranscriptListItem; index: number }) => {
         const item = info.item;
         if (!('isReadOnlyContext' in item) || item.isReadOnlyContext !== true) {
             return renderItemContent(info);
@@ -840,6 +884,21 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
             </TranscriptOriginSourceProvider>
         );
     }, [forkMessageMetadataById, renderItemContent]);
+    // A new row, a tool call or a turn end gives the renderer a new identity, and the list then asks
+    // every mounted cell for its element again. A cell whose element is equivalent to the one it holds
+    // keeps that element, so React redraws only the cells whose own inputs moved.
+    const cellElementsRef = React.useRef(new Map<string, ReturnType<typeof renderItemElement>>());
+    React.useEffect(() => {
+        const liveIds = new Set(listData.map((item) => item.id));
+        for (const id of cellElementsRef.current.keys()) if (!liveIds.has(id)) cellElementsRef.current.delete(id);
+    }, [listData]);
+    const renderItem = React.useCallback((info: { item: ChatTranscriptListItem; index: number }) => {
+        const next = renderItemElement(info);
+        const previous = cellElementsRef.current.get(info.item.id);
+        if (previous !== undefined && areReactNodesStructurallyEqual(previous, next)) return previous;
+        cellElementsRef.current.set(info.item.id, next);
+        return next;
+    }, [renderItemElement]);
     const renderTranscriptItemAtIndex = React.useCallback((item: ChatTranscriptListItem, index: number) => {
         return renderItem({ item, index });
     }, [renderItem]);
@@ -853,15 +912,10 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
 export type TranscriptItemsEdgeSlotsDeps = Readonly<{
     serverId?: string | null;
     showToolCalls?: boolean;
-    bottomNotice: ChatListInternalProps['bottomNotice'];
     composerInsetHeight: number;
-    controlSwitchTo: ChatListInternalProps['controlSwitchTo'];
-    controlledByUserOverride: ChatListInternalProps['controlledByUserOverride'];
-    externalControlFooter: ChatListInternalProps['externalControlFooter'];
     handleComposerInsetHeightChange: (height: number) => void;
     isLoadingOlder: boolean;
     mainTranscriptListShellFrame: Parameters<typeof resolveTranscriptListShellEdgeSlots>[0]['frame'];
-    onRequestSwitchToRemote: ChatListInternalProps['onRequestSwitchToRemote'];
     olderPaginationIsLoadingOlder: boolean;
     olderPaginationLoadFailed: boolean;
     olderPaginationCanContinue: boolean;
@@ -878,15 +932,10 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
     const {
         serverId,
         showToolCalls,
-        bottomNotice,
         composerInsetHeight,
-        controlSwitchTo,
-        controlledByUserOverride,
-        externalControlFooter,
         handleComposerInsetHeightChange,
         isLoadingOlder,
         mainTranscriptListShellFrame,
-        onRequestSwitchToRemote,
         olderPaginationIsLoadingOlder,
         olderPaginationLoadFailed,
         olderPaginationCanContinue,
@@ -906,22 +955,12 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
             serverId={serverId}
             showToolCalls={showToolCalls}
             sessionId={sessionId}
-            bottomNotice={bottomNotice}
-            controlledByUserOverride={controlledByUserOverride}
-            controlSwitchTo={controlSwitchTo ?? null}
-            onRequestSwitchToRemote={onRequestSwitchToRemote}
-            externalControl={externalControlFooter}
             onComposerInsetHeightChange={handleComposerInsetHeightChange}
         />
     ), [
         serverId,
         showToolCalls,
-        bottomNotice,
-        controlSwitchTo,
-        controlledByUserOverride,
-        externalControlFooter,
         handleComposerInsetHeightChange,
-        onRequestSwitchToRemote,
         sessionId,
     ]);
     const edgeSlots = React.useMemo(() => resolveTranscriptListShellEdgeSlots({

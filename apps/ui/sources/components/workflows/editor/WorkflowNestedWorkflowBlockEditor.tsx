@@ -3,7 +3,7 @@ import { View } from 'react-native';
 
 import type { WorkflowNestedLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowInputToFieldHint, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import { useWorkflowReferenceDefinition } from '@/components/workflows/presentation/useWorkflowReferenceDefinition';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
@@ -19,19 +19,20 @@ import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { resolveWorkflowBuiltinInputPresentation } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
+import { resolveWorkflowInputCopy } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
 import { WorkflowKindCard } from './WorkflowKindCard';
-import { formatWorkflowBlockOptionsSummary, WorkflowStepOptionsFootChip } from './WorkflowStepOptionsChip';
+import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
 import {
     listBuiltinWorkflowReferenceOptions,
-    useWorkflowReferenceLibrary,
+    useWorkflowReferenceTitles,
 } from '@/components/workflows/presentation/workflowReferenceOptions';
 
 import { workflowEditorStyles } from './workflowEditorStyles';
-import { formatWorkflowBindingLiteral, formatWorkflowFieldLabel, WorkflowBindingRow, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
+import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
+import { formatWorkflowBindingLiteral, WorkflowBindingRow, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
 
 /** "Open ›": the child workflow's own page (its definition, built-in or saved). */
 function WorkflowNestedOpenAction(props: Readonly<{ workflowRef: string; workflowName: string; testID: string }>): React.ReactElement {
@@ -57,10 +58,13 @@ function WorkflowNestedOpenAction(props: Readonly<{ workflowRef: string; workflo
 function formatChildInputDefault(
     draft: WorkflowEditorDraft,
     input: WorkflowInputDefinition | undefined,
-    optionLabels: Readonly<Record<string, string>> | undefined,
+    optionLabel: (value: string) => string | undefined,
 ): string | undefined {
     if (input?.default === undefined) return undefined;
-    if (typeof input.default === 'string' && optionLabels?.[input.default] !== undefined) return optionLabels[input.default];
+    if (typeof input.default === 'string') {
+        const label = optionLabel(input.default);
+        if (label !== undefined) return label;
+    }
     return formatWorkflowBindingLiteral(draft, { kind: 'literal', value: input.default });
 }
 
@@ -99,13 +103,13 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
     const { theme } = useUnistyles();
     const editable = props.editable !== false;
     const frozen = props.slots?.nestedDefinition;
-    const library = useWorkflowReferenceLibrary({ enabled: frozen === undefined });
-    const libraryOptions = library.options;
-    const known = [...listBuiltinWorkflowReferenceOptions(), ...libraryOptions]
+    const known = listBuiltinWorkflowReferenceOptions()
         .find((option) => option.ref === block.workflowRef) ?? null;
-    const childName = known?.title ?? t('workflows.page.blocks.menuRun');
-    const displayName = workflowBlockReferenceLabel(block, childName);
     const child = useWorkflowReferenceDefinition(frozen === undefined ? block.workflowRef : null, frozen === undefined);
+    const titleRefs = React.useMemo(() => [block.workflowRef], [block.workflowRef]);
+    const referenceTitle = useWorkflowReferenceTitles(titleRefs);
+    const childName = known?.title ?? referenceTitle(block.workflowRef) ?? child.title ?? t('workflows.page.blocks.menuRun');
+    const displayName = workflowBlockReferenceLabel(block, childName);
     const definition = frozen === undefined ? child.definition : frozen;
     const declared = React.useMemo(() => definition === null ? null
         : projectWorkflowRunInputFields({ inputs: definition.inputs, values: {} }).map((field) => field.definition), [definition]);
@@ -114,8 +118,6 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
         for (const name of Object.keys(block.input)) if (!names.includes(name)) names.push(name);
         return names;
     }, [block.input, declared]);
-    // A built-in names its inputs for people; an authored child names its own.
-    const presentation = resolveWorkflowBuiltinInputPresentation(block.workflowRef);
     const rowPrefix = `${testIDPrefix}-workflow-${block.id}`;
     // Unnamed, the heading carries the card's identity (mark, title, Built-in, Open ›); the card shows its rows.
     const headingCarriesCard = resolveWorkflowUnnamedHeading(block) === 'card';
@@ -157,13 +159,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                 header={!headingCarriesCard}
                 note={t('workflows.page.blocks.workflowSub')}
                 footAccessory={props.onOpenOptions === undefined || !editable ? undefined : (
-                    <WorkflowStepOptionsFootChip
-                        label={formatWorkflowBlockOptionsSummary(block).label}
-                        changed={formatWorkflowBlockOptionsSummary(block).changed}
-                        onOpen={props.onOpenOptions}
-                        testID={`${rowPrefix}-options`}
-                        labelTestID={`${rowPrefix}-options-label`}
-                    />
+                    <WorkflowStepOptionsMore onOpen={props.onOpenOptions} blockLabel={childName} testID={`${rowPrefix}-options`} />
                 )}
             >
                 {child.status === 'loading' && inputNames.length === 0
@@ -182,14 +178,17 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                 {inputNames.map((name) => {
                     const binding = block.input[name];
                     const declaration = declared?.find((input) => input.name === name);
-                    const shown = presentation?.[name];
+                    const hint = declaration && workflowInputToFieldHint(declaration, resolveWorkflowInputCopy);
+                    const optionLabel = (value: string) => declaration?.presentation?.optionLabels
+                        && Object.hasOwn(declaration.presentation.optionLabels, value)
+                        ? hint?.options?.find(option => option.value === value)?.label : undefined;
                     const fieldId = `${rowPrefix}-input-${name}`;
-                    const defaultLabel = formatChildInputDefault(props.draft, declaration, shown?.optionLabels);
+                    const defaultLabel = formatChildInputDefault(props.draft, declaration, optionLabel);
                     return (
                         <WorkflowBindingRow
                             key={name}
                             testID={fieldId}
-                            label={shown?.title ?? formatWorkflowFieldLabel(name)}
+                            label={declaration?.presentation?.title === undefined ? formatWorkflowFieldLabel(name) : hint!.title}
                             required={declaration?.required === true}
                             binding={binding}
                             {...(defaultLabel === undefined ? {} : { defaultLabel })}
@@ -198,8 +197,8 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                             editing={props.selected === true}
                             onEdit={props.onSelect}
                             {...(props.fieldIssues?.[name] === undefined ? {} : { issue: props.fieldIssues[name] })}
-                            {...(shown?.optionLabels === undefined ? {} : { formatLiteral: (value: unknown) =>
-                                typeof value === 'string' ? shown.optionLabels?.[value] ?? null : null })}
+                            {...(declaration?.presentation?.optionLabels === undefined ? {} : { formatLiteral: (value: unknown) =>
+                                typeof value === 'string' ? optionLabel(value) ?? null : null })}
                             onSet={() => { setBinding(name, { kind: 'literal', value: declaration?.default ?? '' }); props.onSelect(); }}
                             renderEditor={() => binding === undefined ? null : (
                                 <WorkflowValueReferenceEditor

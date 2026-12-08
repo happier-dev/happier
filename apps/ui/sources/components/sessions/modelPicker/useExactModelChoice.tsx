@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { providerDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { providerDeclarationContext, PROVIDER_DECLARATION_CONTEXT_SECTIONS } from '@/providers/catalog/accountProviderDeclarations';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { DaemonProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/rpc';
 import { BackendTargetKeyV2Schema, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
@@ -21,6 +22,7 @@ import { useConfirmExperimentalProviderModel } from '@/providers/hooks/useConfir
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 
 type ProjectionGroups = NonNullable<
   ReturnType<typeof useProviderModelProjection>['data']
@@ -28,14 +30,19 @@ type ProjectionGroups = NonNullable<
 
 const EMPTY_GROUPS: ProjectionGroups = [];
 
-type TeamModelChoiceProps = Pick<SessionModelPickerProps, 'teamCredentialResources' | 'teamNameById' | 'homeNameByTeamId'
-  | 'currentTeamCredentialResourceKeys' | 'selectedTeamCredentialModel' | 'onSelectTeamCredentialModel' | 'experimentalConfirmation'>;
+type TeamModelChoiceProps = Pick<SessionModelPickerProps, 'teamCredentialResources' | 'teamCredentialDisplayNames' | 'teamNameById' | 'homeNameByTeamId'
+  | 'teamCredentialResourceStatusByKey' | 'selectedTeamCredentialModel' | 'onSelectTeamCredentialModel' | 'experimentalConfirmation' | 'probe'>;
 
 function ExactModelChoiceModal(
   props: Readonly<{
     agentTargetKey: string;
+    purpose?: SessionModelPickerProps['purpose'];
+    clearOption?: SessionModelPickerProps['clearOption'];
     declarationContext: NonNullable<SessionModelPickerProps['declarationContext']>;
     sourceBrowse?: SessionModelPickerProps['sourceBrowse'];
+    connectedServices?: SessionModelPickerProps['connectedServices'];
+    includeProviderConnectedAccounts?: boolean;
+    providerProtocols?: SessionModelPickerProps['providerProtocols'];
     nativeModels: readonly {
       value: string;
       label: string;
@@ -43,44 +50,54 @@ function ExactModelChoiceModal(
     }[];
     providerGroups: ProjectionGroups;
     providerProjectionAuthoritative: boolean;
+    providerProjectionResolving: boolean;
     projectionError: SessionModelPickerProps['projectionError'];
     projectionFailures: SessionModelPickerProps['projectionFailures'];
     retryProjection: SessionModelPickerProps['retryProjection'];
+    projectionApproval: SessionModelPickerProps['projectionApproval'];
     probe: SessionModelPickerProps['probe'];
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys: ReadonlySet<string>;
-    selected: ProviderBoundModelRef | null;
-    effectiveLabel: string;
+    selected: PersonalSessionModelRef | null;
     experimentalConfirmation: SessionModelPickerExperimentalConfirmationController;
-    onSelect: (selection: ProviderBoundModelRef | null) => void;
+    onSelect: SessionModelPickerProps['onSelect'];
     onClose: () => void;
+    onPresented: () => () => void;
   }> & Omit<TeamModelChoiceProps, 'experimentalConfirmation'>,
 ) {
+  React.useEffect(props.onPresented, [props.onPresented]);
   return (
     <SessionModelPicker
       agentTargetKey={props.agentTargetKey}
+      purpose={props.purpose}
+      clearOption={props.clearOption}
       declarationContext={props.declarationContext}
       sourceBrowse={props.sourceBrowse}
+      connectedServices={props.connectedServices}
+      includeProviderConnectedAccounts={props.includeProviderConnectedAccounts}
+      providerProtocols={props.providerProtocols}
       nativeModels={props.nativeModels}
       providerGroups={props.providerGroups}
       providerProjectionAuthoritative={props.providerProjectionAuthoritative}
+      providerProjectionResolving={props.providerProjectionResolving}
       projectionError={props.projectionError}
       projectionFailures={props.projectionFailures}
       retryProjection={props.retryProjection}
+      projectionApproval={props.projectionApproval}
       probe={props.probe}
       currentSelectionRecovery={props.currentSelectionRecovery}
       hiddenNativeModelKeys={props.hiddenNativeModelKeys}
       selected={props.selected}
-      effectiveLabel={props.effectiveLabel}
       experimentalConfirmation={props.experimentalConfirmation}
       teamCredentialResources={props.teamCredentialResources}
+      teamCredentialDisplayNames={props.teamCredentialDisplayNames}
       teamNameById={props.teamNameById}
       homeNameByTeamId={props.homeNameByTeamId}
-      currentTeamCredentialResourceKeys={props.currentTeamCredentialResourceKeys}
+      teamCredentialResourceStatusByKey={props.teamCredentialResourceStatusByKey}
       selectedTeamCredentialModel={props.selectedTeamCredentialModel}
       onSelectTeamCredentialModel={props.onSelectTeamCredentialModel}
-      onSelect={(selection) => {
-        props.onSelect(selection);
+      onSelect={(selection, binding) => {
+        props.onSelect(selection, binding);
         props.onClose();
       }}
     />
@@ -92,14 +109,18 @@ function ExactModelChoiceModal(
  * profile's preferred model, the Account default, a Run that cannot follow its Session. The row
  * reads `presentation`; `open` shows the same model picker the composer uses, in a card.
  */
-export function useExactModelChoice(
-  params: Readonly<{
+type ExactModelChoiceParams = Readonly<{
     agentTargetKey: string | null;
+    purpose?: SessionModelPickerProps['purpose'];
     /** The Agent whose own models lead the picker; null offers Provider sources only. */
     agentId: string | null;
     machineId: string | null;
     serverId: string | null;
-    selected: ProviderBoundModelRef | null;
+    selected: PersonalSessionModelRef | null;
+    /** Execution hosts apply the exact purpose binding alongside the selected model. */
+    includeProviderConnectedAccounts?: boolean;
+    connectedServices?: SessionModelPickerProps['connectedServices'];
+    providerProtocols?: SessionModelPickerProps['providerProtocols'];
     title: string;
     fallbackLabel: string;
     /** Offers clearing the choice as the picker's first row (it selects `null`). */
@@ -108,8 +129,23 @@ export function useExactModelChoice(
     enabled?: boolean;
     /** Team-capable callers supply the same catalog and selection owner as Session authoring. */
     teamModelChoice?: TeamModelChoiceProps;
-  }>,
-) {
+  }>;
+
+type ExactModelChoice = ReturnType<typeof useExactModelChoiceDialog>;
+type ProviderModelChoice = Omit<ExactModelChoice, 'open'> & Readonly<{
+  open: (onSelect: (selection: ProviderBoundModelRef | null) => void) => void;
+}>;
+
+export function useExactModelChoice(params: ExactModelChoiceParams & { includeProviderConnectedAccounts: true }): ExactModelChoice;
+export function useExactModelChoice(params: Omit<ExactModelChoiceParams, 'selected' | 'includeProviderConnectedAccounts'> & {
+  selected: ProviderBoundModelRef | null;
+  includeProviderConnectedAccounts?: false;
+}): ProviderModelChoice;
+export function useExactModelChoice(params: ExactModelChoiceParams): ExactModelChoice {
+  return useExactModelChoiceDialog(params);
+}
+
+function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: boolean) {
   const providersEnabled = useFeatureEnabled('providers', {
     scopeKind: 'spawn',
     serverId: params.serverId,
@@ -117,6 +153,7 @@ export function useExactModelChoice(
   const enabled = params.enabled !== false;
   // Closed rows observe the exact Machine's admitted cache without initiating discovery.
   const declarations = useDaemonMergedProjectionInputs({ machineId: params.machineId, serverId: params.serverId,
+    sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS,
     enabled: enabled && Boolean(params.machineId), load: false });
   const declarationProjection = declarations.phase === 'ready' ? declarations.inputs?.pluginProjectionV2 : undefined;
   const declarationContext = React.useMemo(() => providerDeclarationContext(params.machineId, declarationProjection),
@@ -133,11 +170,12 @@ export function useExactModelChoice(
     runtimeCarrierAgentId: params.agentId,
     selectedMachineId: params.machineId,
     capabilityServerId: params.serverId ?? '',
-    enabled: enabled && params.agentId !== null && backendTarget !== null && params.machineId !== null,
+    enabled: demanded && enabled && params.agentId !== null && backendTarget !== null && params.machineId !== null,
   });
   const providerSettings = useProviderSettingsForServer(params.serverId);
   const projection = useProviderModelProjection({
     enabled: providersEnabled && enabled,
+    open: demanded,
     machineId: params.machineId,
     serverId: params.serverId,
     agentTargetKey: params.agentTargetKey,
@@ -145,19 +183,17 @@ export function useExactModelChoice(
     ...(params.selected ? { currentSelection: params.selected } : {}),
   });
   const confirmExperimentalModel = useConfirmExperimentalProviderModel({
-    enabled: providersEnabled && enabled,
+    enabled: providersEnabled && enabled && params.purpose !== 'preference',
     machineId: params.machineId,
     serverId: params.serverId,
     agentTargetKey: params.agentTargetKey,
     refresh: projection.refresh,
   });
-  const nativeModels = React.useMemo(() => {
-    // The picker reads a native `default` row as "no explicit model" and selects `null`.
-    const clear = params.clearOptionLabel ? [{ value: 'default', label: params.clearOptionLabel,
-      ...(params.clearOptionDescription ? { description: params.clearOptionDescription } : {}) }] : [];
-    if (!params.agentId) return clear;
-    return [...clear, ...nativeCatalog.modelOptions.filter((model) => !params.clearOptionLabel || model.value !== 'default')];
-  }, [nativeCatalog.modelOptions, params.agentId, params.clearOptionDescription, params.clearOptionLabel]);
+  const nativeModels = React.useMemo(() => params.agentId ? nativeCatalog.modelOptions : [],
+    [nativeCatalog.modelOptions, params.agentId]);
+  const clearOption = React.useMemo(() => params.clearOptionLabel ? { label: params.clearOptionLabel,
+    ...(params.clearOptionDescription ? { description: params.clearOptionDescription } : {}) } : undefined,
+  [params.clearOptionDescription, params.clearOptionLabel]);
   const hiddenNativeModelKeys = React.useMemo(
     () =>
       hiddenModelVisibilityKeys(providerSettings, {
@@ -179,12 +215,12 @@ export function useExactModelChoice(
     nativeCatalog.probe.onRefresh?.();
     if (providersEnabled) void projection.refresh();
   }, [nativeCatalog.probe.onRefresh, projection.refresh, providersEnabled]);
-  const probe = React.useMemo<SessionModelPickerProps['probe']>(() => ({
+  const probe = React.useMemo<SessionModelPickerProps['probe']>(() => mergeOptionPickerProbes([{
     ...nativeCatalog.probe,
     phase: nativeCatalog.probe.phase !== 'idle' ? nativeCatalog.probe.phase
       : providersEnabled && projection.loading ? projection.data ? 'refreshing' : 'loading' : 'idle',
     ...(nativeCatalog.probe.onRefresh || providersEnabled ? { onRefresh: refreshCatalogs } : {}),
-  }), [nativeCatalog.probe, projection.data, projection.loading, providersEnabled, refreshCatalogs]);
+  }, params.teamModelChoice?.probe]), [nativeCatalog.probe, params.teamModelChoice?.probe, projection.data, projection.loading, providersEnabled, refreshCatalogs]);
   const presentation = React.useMemo(
     () =>
       buildSessionModelSelectedTriggerPresentation({
@@ -219,32 +255,43 @@ export function useExactModelChoice(
   // failing) through the modal's own update, so it never shows what was true when it opened.
   const live = React.useMemo(
     () => ({
+      purpose: params.purpose,
+      clearOption,
       declarationContext,
       sourceBrowse: { machineId: params.machineId, serverId: params.serverId },
+      connectedServices: params.connectedServices,
+      includeProviderConnectedAccounts: params.includeProviderConnectedAccounts,
+      providerProtocols: params.providerProtocols,
       nativeModels,
       providerGroups,
       providerProjectionAuthoritative,
+      providerProjectionResolving: providersEnabled && projection.status === 'pending',
       projectionError: providersEnabled ? projection.error : null,
       projectionFailures: providersEnabled ? projection.refreshFailures : undefined,
       retryProjection: providersEnabled ? projection.refresh : null,
-      probe,
+      projectionApproval: providersEnabled ? projection.pendingApproval : null,
       currentSelectionRecovery,
       hiddenNativeModelKeys,
       selected: params.selected,
-      effectiveLabel: params.selected?.modelId ?? params.fallbackLabel,
       ...params.teamModelChoice,
+      probe,
       experimentalConfirmation: params.teamModelChoice?.experimentalConfirmation?.pending || params.teamModelChoice?.experimentalConfirmation?.error
         ? params.teamModelChoice.experimentalConfirmation : confirmExperimentalModel,
     }),
     [
       confirmExperimentalModel,
+      clearOption,
       declarationContext,
       currentSelectionRecovery,
       hiddenNativeModelKeys,
       nativeModels,
       probe,
       params.fallbackLabel,
+      params.purpose,
       params.machineId,
+      params.connectedServices,
+      params.includeProviderConnectedAccounts,
+      params.providerProtocols,
       params.serverId,
       params.selected,
       params.teamModelChoice,
@@ -253,64 +300,69 @@ export function useExactModelChoice(
       projection.error,
       projection.refreshFailures,
       projection.refresh,
+      projection.pendingApproval,
+      projection.status,
       providersEnabled,
     ],
   );
-  const openDialog = React.useRef<Readonly<{
+  return { live, presentation, loading: projection.loading };
+}
+
+function useExactModelChoiceDialog(params: ExactModelChoiceParams) {
+  const [dialog, setDialog] = React.useState<Readonly<{
     id: string;
     agentTargetKey: string;
-    onSelect: (selection: ProviderBoundModelRef | null) => void;
+    onSelect: SessionModelPickerProps['onSelect'];
+    onPresented: () => () => void;
   }> | null>(null);
+  const { live, presentation, loading } = useExactModelChoiceOwner(params, dialog !== null);
   // Popovers may retain an opener while its catalogs settle before any modal
   // exists. Read current owner data on invocation as well as while open.
   const openState = React.useRef({ agentTargetKey: params.agentTargetKey, title: params.title, live });
   openState.current = { agentTargetKey: params.agentTargetKey, title: params.title, live };
   React.useEffect(() => {
-    const dialog = openDialog.current;
     if (dialog) {
-      Modal.update(dialog.id, { agentTargetKey: dialog.agentTargetKey, onSelect: dialog.onSelect, ...live });
+      const { id, ...dialogProps } = dialog;
+      Modal.update(id, { ...dialogProps, ...live });
     }
-  }, [live]);
+  }, [dialog, live]);
   const open = React.useCallback(
-    (onSelect: (selection: ProviderBoundModelRef | null) => void) => {
+    (onSelect: SessionModelPickerProps['onSelect']) => {
       const { agentTargetKey, title, live: currentLive } = openState.current;
       if (!agentTargetKey) return;
-      const selectAndRelease = (selection: ProviderBoundModelRef | null) => {
-        openDialog.current = null;
-        onSelect(selection);
+      const onDismiss = (): void => setDialog(current => current?.id === id ? null : current);
+      const selectAndRelease: SessionModelPickerProps['onSelect'] = (selection, binding) => {
+        onDismiss();
+        if (binding) onSelect(selection, binding);
+        else onSelect(selection);
       };
-      const id = Modal.show({
+      const onPresented = () => {
+        setDialog({ id, agentTargetKey, onSelect: selectAndRelease, onPresented });
+        return onDismiss;
+      };
+      const id: string = Modal.show({
         component: ExactModelChoiceModal,
-        props: { agentTargetKey, onSelect: selectAndRelease, ...currentLive },
+        props: { agentTargetKey, onSelect: selectAndRelease, onPresented, ...currentLive },
         chrome: {
           kind: 'card',
           title,
           dimensions: { size: 'lg' },
         },
         closeOnBackdrop: true,
-        onRequestClose: () => {
-          openDialog.current = null;
-        },
+        onRequestClose: onDismiss,
       });
-      openDialog.current = id ? { id, agentTargetKey, onSelect: selectAndRelease } : null;
     },
     [],
   );
 
-  return {
-    presentation,
-    open,
-    pickerProps: params.agentTargetKey ? { agentTargetKey: params.agentTargetKey, ...live } : null,
-    loading: projection.loading,
-    error: providersEnabled ? projection.error : null,
-    refresh: projection.refresh,
-  };
+  return { presentation, open, loading };
 }
 
 /** The same exact-model owner in an Agent popover's existing detail pane. */
-export function ExactModelChoicePicker(props: Parameters<typeof useExactModelChoice>[0] & Readonly<{
-  onSelect: (selection: ProviderBoundModelRef | null) => void;
-}>) {
-  const { pickerProps } = useExactModelChoice(props);
-  return pickerProps ? <SessionModelPicker {...pickerProps} multiColumn fillAvailableSpace onSelect={props.onSelect} /> : null;
+export function ExactModelChoicePicker(props: ExactModelChoiceParams & Pick<SessionModelPickerProps,
+  'onSelect' | 'showTitle' | 'multiColumn' | 'fillAvailableSpace'>) {
+  const { live } = useExactModelChoiceOwner(props, true);
+  return props.agentTargetKey ? <SessionModelPicker {...live} agentTargetKey={props.agentTargetKey}
+    multiColumn={props.multiColumn ?? true} fillAvailableSpace={props.fillAvailableSpace ?? true}
+    showTitle={props.showTitle} onSelect={props.onSelect} /> : null;
 }

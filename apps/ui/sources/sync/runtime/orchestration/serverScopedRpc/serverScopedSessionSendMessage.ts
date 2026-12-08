@@ -1,3 +1,4 @@
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readIngressComposerAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -39,7 +40,7 @@ type ScopedSessionEncryptionLike = Readonly<{
 
 export type ServerScopedSessionSendMessageResult =
   | Readonly<{ ok: true; ack?: unknown }>
-  | Readonly<{ ok: false; errorCode: string; error: string }>;
+  | ActionExecuteFailure;
 
 /** One Action projection of the Session sender's transport/admission receipt. */
 export function projectServerScopedSessionSendMessageResult(
@@ -67,7 +68,8 @@ export type ServerScopedSessionSendMessageDeps = Readonly<{
     message: string,
     displayText: string | undefined,
     metaOverrides: Record<string, unknown> | undefined,
-    options: Readonly<{ localId: string; requestedAction: PendingRequestedActionV1; recipient?: ParticipantRecipientV1; hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin }>,
+    options: Readonly<{ localId: string; requestedAction: PendingRequestedActionV1; recipient?: ParticipantRecipientV1;
+      hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin; resumeWhenAvailable?: true }>,
   ) => Promise<Readonly<{ localId: string; accepted: boolean; cancelled?: true; terminal?: true }>>;
   schedulePendingOutboxRetry: (params: Readonly<{
     sessionId: string;
@@ -130,6 +132,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
     messageLocalId?: string | null;
     providerDeliveryIntent?: 'immediate' | 'first_turn' | null;
     requestedAction?: PendingRequestedActionV1;
+    resumeWhenAvailable?: true;
     recipient?: ParticipantRecipientV1;
     hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;
     signal?: AbortSignal;
@@ -205,6 +208,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
             requestedAction,
             ...(args.recipient ? { recipient: args.recipient } : {}),
             ...(args.hostAdmissionOrigin ? { hostAdmissionOrigin: args.hostAdmissionOrigin } : {}),
+            ...(args.resumeWhenAvailable ? { resumeWhenAvailable: args.resumeWhenAvailable } : {}),
           },
         );
       } else {
@@ -279,6 +283,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           displayText,
           localId,
           requestedAction,
+          ...(args.resumeWhenAvailable ? { resumeWhenAvailable: args.resumeWhenAvailable } : {}),
           hostAdmissionOrigin: args.hostAdmissionOrigin,
           metaOverrides: Object.keys(metaOverrides).length > 0 ? metaOverrides : undefined,
           encryption: {
@@ -318,7 +323,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
             : undefined,
         );
         if (rejection.success) {
-          return { ok: false, errorCode: rejection.data, error: rejection.data };
+          return parseActionExecuteFailure(error) ?? { ok: false, errorCode: rejection.data, error: rejection.data };
         }
         throw error;
       } finally {

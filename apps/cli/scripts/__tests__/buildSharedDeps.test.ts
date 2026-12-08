@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -449,6 +449,48 @@ describe('buildSharedDeps', () => {
       ]);
     } finally {
       cleanup();
+    }
+  });
+
+  it('loads relative emitted JavaScript specifiers from TypeScript in the publisher child', async () => {
+    const repoRoot = createTempDirSync('happier-cli-publisher-source-loader-');
+    const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+    try {
+      const scriptDir = resolve(repoRoot, 'apps/cli/scripts');
+      const generatorDir = resolve(scriptDir, 'build-owned');
+      const conditionalPackageDir = resolve(repoRoot, 'node_modules/source-fixture');
+      mkdirSync(generatorDir, { recursive: true });
+      mkdirSync(conditionalPackageDir, { recursive: true });
+      mkdirSync(resolve(repoRoot, 'packages'), { recursive: true });
+      mkdirSync(resolve(repoRoot, 'apps/stack/bin'), { recursive: true });
+      // Keep the real runtime and heap-wrapper process boundary. No inherited
+      // preload may hide a missing loader on the publisher's explicit launch.
+      symlinkSync(resolve(sourceRoot, 'packages/cli-common'), resolve(repoRoot, 'packages/cli-common'), 'junction');
+      symlinkSync(resolve(sourceRoot, 'scripts'), resolve(repoRoot, 'scripts'), 'junction');
+      cpSync(resolve(sourceRoot, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs'),
+        resolve(repoRoot, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs'));
+      cpSync(resolve(sourceRoot, 'apps/cli/scripts/withNodeHeapLimit.mjs'), resolve(scriptDir, 'withNodeHeapLimit.mjs'));
+      writeFileSync(resolve(repoRoot, 'package.json'), JSON.stringify({ type: 'module' }));
+      writeFileSync(resolve(conditionalPackageDir, 'package.json'), JSON.stringify({
+        name: 'source-fixture', type: 'module',
+        exports: { 'happier-source': './value.mjs', default: './missing-dist.js' },
+      }));
+      writeFileSync(resolve(conditionalPackageDir, 'value.mjs'), "export const authority = 'source';\n");
+      writeFileSync(resolve(generatorDir, 'value.ts'), 'export const value: number = 42;\n');
+      writeFileSync(resolve(generatorDir, 'generateBundledPluginEntries.ts'), [
+        "import { value } from './value.js';",
+        "import { authority } from 'source-fixture';",
+        "import { writeFileSync } from 'node:fs';",
+        "writeFileSync('publisher-result.json', JSON.stringify({ value, authority }));",
+      ].join('\n'));
+
+      await runCanonicalBundledPluginArtifactPublisher({
+        repoRoot, mode: 'check', quiet: true,
+        env: { ...process.env, NODE_OPTIONS: '', TSX_TSCONFIG_PATH: '' },
+      });
+      expect(JSON.parse(readFileSync(resolve(repoRoot, 'publisher-result.json'), 'utf8'))).toEqual({ value: 42, authority: 'source' });
+    } finally {
+      removeTempDirSync(repoRoot);
     }
   });
 
@@ -3717,6 +3759,90 @@ describe('buildSharedDeps', () => {
     }
   });
 
+  it('keeps source-dev publication current across Metro-only dependency refreshes and rebuilds only changed closure inputs', async () => {
+    const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-source-dev-dependency-closure-');
+    const names = ['leaf', 'consumer', 'unrelated'];
+    const packageNames = names.map((name) => `@happier-dev/${name}`);
+    const dirs = names.map((name) => writeWorkspacePackageFixture({
+      repoRoot, workspacePath: `packages/${name}`, packageName: `@happier-dev/${name}`,
+      manifestOverrides: name === 'consumer' ? { dependencies: { '@happier-dev/leaf': 'workspace:*' } }
+        : name === 'leaf' ? { dependencies: { 'fixture-runtime': '^1.0.0' },
+          devDependencies: { 'fixture-build-types': '1.0.0' } } : {},
+      files: { 'src/index.ts': 'export const value = 1;\n', 'tsconfig.json': '{}\n' },
+    }));
+    try {
+      const runtimeDir = join(repoRoot, 'node_modules/fixture-runtime');
+      mkdirSync(runtimeDir, { recursive: true });
+      writeFileSync(join(runtimeDir, 'package.json'), JSON.stringify({ name: 'fixture-runtime', version: '1.0.0', main: './index.js' }));
+      writeFileSync(join(runtimeDir, 'index.js'), 'module.exports = 1;\n');
+      const typesDir = join(repoRoot, 'node_modules/fixture-build-types');
+      const metroDir = join(repoRoot, 'node_modules/metro');
+      for (const [dir, manifest] of [
+        [typesDir, { name: 'fixture-build-types', dependencies: { metro: '1.0.0' } }],
+        [metroDir, { name: 'metro', version: '1.0.0' }],
+      ] as const) {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest));
+        writeFileSync(join(dir, 'index.js'), 'module.exports = 1;\n');
+      }
+      writeFileSync(join(typesDir, 'index.d.ts'), 'export declare const value: number;\n');
+      writeCliBundledHostPackage({ happyCliDir, bundledDependencies: packageNames });
+      const compiled: string[] = [];
+      const buildOwner = createWorkspaceCompilerBoundary(repoRoot, packageNames, (dir, outDir) => {
+        compiled.push(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).name as string);
+        writeFileSync(join(outDir, 'index.js'), readFileSync(join(dir, 'src/index.ts')));
+        writeFileSync(join(outDir, 'index.d.ts'), 'export declare const value: number;\n');
+      });
+      const sync = () => syncSharedDepsForSourceDev({
+        repoRoot, includeRuntimeDependencies: false,
+        ensureWorkspacePackagesBuiltByNameImpl: buildOwner,
+      });
+      await sync();
+      compiled.length = 0;
+      const outputIdentities = () => dirs.map((dir) => {
+        const info = statSync(join(dir, 'dist'));
+        return [info.ino, info.mtimeMs];
+      });
+      const published = outputIdentities();
+      mkdirSync(join(repoRoot, 'patches'), { recursive: true });
+      writeFileSync(join(repoRoot, 'patches/metro.patch'), 'Metro UI-only patch changed\n');
+      writeFileSync(join(metroDir, 'index.js'), 'module.exports = 2;\n');
+      writeFileSync(join(typesDir, 'index.d.ts'), 'export declare const value: number;\n');
+      writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), '# unrelated Metro patch refresh\n');
+      writeFileSync(join(repoRoot, 'pnpm-workspace.yaml'), `${FIXTURE_PNPM_WORKSPACE_YAML}\n# unrelated UI workspace wiring\n`);
+      expect(await sync()).toEqual({ synced: false, reason: 'current' });
+      expect(compiled).toEqual([]);
+      expect(outputIdentities()).toEqual(published);
+      expect(inspectSourceDevSharedDepsForSourceDev({ repoRoot, includeRuntimeDependencies: false }).current).toBe(true);
+
+      writeFileSync(join(runtimeDir, 'index.js'), 'module.exports = 2;\n');
+      expect(await sync()).toEqual({ synced: true, stamped: true });
+      expect(compiled).toEqual(['@happier-dev/leaf']);
+      compiled.length = 0;
+      expect(await sync()).toEqual({ synced: false, reason: 'current' });
+      expect(compiled).toEqual([]);
+
+      writeFileSync(join(typesDir, 'index.d.ts'), 'export declare const value: string;\n');
+      expect(await sync()).toEqual({ synced: true, stamped: true });
+      expect(compiled).toEqual(['@happier-dev/leaf']);
+      compiled.length = 0;
+      expect(await sync()).toEqual({ synced: false, reason: 'current' });
+      expect(compiled).toEqual([]);
+
+      const nextRuntimeDir = join(repoRoot, 'installed-runtime-next');
+      mkdirSync(nextRuntimeDir);
+      writeFileSync(join(nextRuntimeDir, 'package.json'), JSON.stringify({ name: 'fixture-runtime', version: '1.0.1', main: './index.js' }));
+      writeFileSync(join(nextRuntimeDir, 'index.js'), 'module.exports = 2;\n');
+      rmSync(runtimeDir, { recursive: true });
+      symlinkSync(nextRuntimeDir, runtimeDir, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(await sync()).toEqual({ synced: true, stamped: true });
+      expect(compiled).toEqual(['@happier-dev/leaf']);
+      compiled.length = 0;
+      expect(await sync()).toEqual({ synced: false, reason: 'current' });
+      expect(compiled).toEqual([]);
+    } finally { cleanup(); }
+  });
+
   it('prepares newly invalidated declaration dependents in one watch sync without rebuilding unrelated plugins', async () => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-watch-dependent-');
     const names = ['leaf', 'consumer', 'plugins-unrelated'];
@@ -4681,6 +4807,34 @@ describe('buildSharedDeps', () => {
 
     expect(cpSync).toHaveBeenCalledTimes(1);
     expect(cpSync.mock.calls[0]?.[0]).toBe('/repo/packages/plugins/opencode/dist');
+  });
+
+  it('keeps package-manager dependency links intact when the CLI consumes a source workspace link', () => {
+    const repoRoot = createTempDirSync('happy-cli-live-runtime-links-');
+    try {
+      const cliDir = resolve(repoRoot, 'apps/cli');
+      const sourceDir = resolve(repoRoot, 'packages/protocol');
+      const dependencyDir = resolve(repoRoot, 'node_modules/fixture-dependency');
+      const dependencyLink = resolve(sourceDir, 'node_modules/fixture-dependency');
+      const destinationDir = resolve(cliDir, 'node_modules/@happier-dev/protocol');
+      for (const dir of [cliDir, sourceDir, dependencyDir, dirname(dependencyLink), dirname(destinationDir)]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      writeFileSync(resolve(cliDir, 'package.json'), JSON.stringify({ bundledDependencies: ['@happier-dev/protocol'] }));
+      writeFileSync(resolve(sourceDir, 'package.json'), JSON.stringify({
+        name: '@happier-dev/protocol', version: '1.0.0', dependencies: { 'fixture-dependency': '1.0.0' },
+      }));
+      writeFileSync(resolve(dependencyDir, 'package.json'), JSON.stringify({ name: 'fixture-dependency', version: '1.0.0', main: 'index.js' }));
+      writeFileSync(resolve(dependencyDir, 'index.js'), 'module.exports = "current";\n');
+      symlinkSync(dependencyDir, dependencyLink, process.platform === 'win32' ? 'junction' : 'dir');
+      symlinkSync(sourceDir, destinationDir, process.platform === 'win32' ? 'junction' : 'dir');
+      syncBundledWorkspaceRuntimeDependencies({ repoRoot });
+      expect(lstatSync(dependencyLink).isSymbolicLink()).toBe(true);
+      writeFileSync(resolve(dependencyDir, 'index.js'), 'module.exports = "updated";\n');
+      expect(readFileSync(resolve(dependencyLink, 'index.js'), 'utf8')).toContain('updated');
+    } finally {
+      removeTempDirSync(repoRoot);
+    }
   });
 
   it('vendors runtime dependencies only for explicitly targeted bundled workspaces', () => {

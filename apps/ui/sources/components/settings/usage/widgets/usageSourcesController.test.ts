@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/executor/usageSourceActions';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { ActionsSettingsV1Schema, isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { USAGE_SOURCE_ACTION_IDS } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
+
 import type { UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createDeferred, renderHook } from '@/dev/testkit';
@@ -11,6 +13,7 @@ import { act } from 'react-test-renderer';
 import { createUsageSourcesController } from './usageSourcesController';
 import { useUsageSourcesController, type UsageSourcesHookOptions } from './useUsageSources';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
 const source: UsageSourceV1 = {
@@ -32,10 +35,12 @@ function lifetimeHarness() {
 
 function harness(rpc: Parameters<typeof createUsageSourceActionPort>[0]['rpc'], options: Readonly<{
     approve?: boolean;
-    dismiss?: Parameters<typeof createUsageSourceActionPort>[0]['dismiss'];
+    agentDisabled?: boolean;
 }> = {}) {
     const scope = lifetimeHarness();
-    const settings = ActionsSettingsV1Schema.parse({ v: 1, ...(options.approve === false ? {} : {
+    const settings = ActionsSettingsV1Schema.parse({ v: 1,
+        ...(options.agentDisabled ? { actions: Object.fromEntries(USAGE_SOURCE_ACTION_IDS.map(id => [id, { disabledSurfaces: ['agent'] }])) } : {}),
+        ...(options.approve === false ? {} : {
         approvalWaivedSurfaces: {
             'usage.sources.consent.set': ['ui'], 'usage.sources.stop': ['ui'],
             'usage.sources.root.set': ['ui'], 'usage.sources.history.delete': ['ui'],
@@ -49,9 +54,10 @@ function harness(rpc: Parameters<typeof createUsageSourceActionPort>[0]['rpc'], 
             assertCurrent: context => {
                 context.signal?.throwIfAborted();
                 if (!scope.lifetime.isCurrent()) throw new Error('retired');
-            }, rpc, ...(options.dismiss ? { dismiss: options.dismiss } : {}),
+            }, rpc,
         }),
-        isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, settings, context),
+        isActionEnabled: (id, context) => isActionEnabledByActionsSettings(id, settings, context),
+        readActionsSettings: () => settings,
     } satisfies Partial<ActionExecutorDeps>;
     const executor = createActionExecutor(deps as ActionExecutorDeps);
     const controller = createUsageSourcesController({ machineId: 'machine', lifetime: scope.lifetime, executor });
@@ -59,6 +65,121 @@ function harness(rpc: Parameters<typeof createUsageSourceActionPort>[0]['rpc'], 
 }
 
 describe('Usage Sources consent controller', () => {
+    it('opens a revisit on the machine\'s last-known sources while it re-reads them, within the same Account scope (R139)', async () => {
+        const first = harness(async () => ({ sources: [source] }));
+        await first.controller.discover();
+        expect(first.controller.getSnapshot()).toMatchObject({ loaded: true, sources: [source] });
+        first.controller.dispose();
+        const revisit = createUsageSourcesController({ machineId: 'machine', lifetime: first.lifetime, executor: first.executor });
+        // Shown at once, before any read: the list it read seconds earlier, never loading rows over it.
+        expect(revisit.getSnapshot()).toMatchObject({ loaded: true, sources: [source] });
+        // Its re-read in progress is not a failure, and a failed re-read keeps every row's own status (R140).
+        let fail = true;
+        const held = harness(async () => { if (fail) throw new Error('machine busy'); return { sources: [source] }; });
+        fail = false;
+        await held.controller.discover();
+        held.controller.dispose();
+        fail = true;
+        const reread = createUsageSourcesController({ machineId: 'machine', lifetime: held.lifetime, executor: held.executor });
+        const pending = reread.discover();
+        expect(reread.getSnapshot()).toMatchObject({ loaded: true, sources: [source], error: null });
+        await pending;
+        expect(reread.getSnapshot().sources).toEqual([source]);
+        expect(reread.getSnapshot().error).toMatchObject({ errorCode: 'usage_source_unavailable' });
+        reread.dispose();
+        // A source last known failed keeps that status while a machine read reports it only as re-checking ('reading'),
+        // until its own answer arrives (R141: the Machine clears the error on rediscovery, then fails it again).
+        const failed: UsageSourceV1 = { ...source, consent: 'enabled', status: 'unavailable', errorCode: 'source_unavailable' };
+        let answer: UsageSourceV1 = failed;
+        const flaky = harness(async () => ({ sources: [answer] }));
+        await flaky.controller.discover();
+        answer = { ...failed, status: 'reading' };
+        delete (answer as { errorCode?: string }).errorCode;
+        await flaky.controller.discover();
+        expect(flaky.controller.getSnapshot().sources).toEqual([failed]);
+        answer = { ...failed, status: 'ready' };
+        delete (answer as { errorCode?: string }).errorCode;
+        await flaky.controller.discover();
+        expect(flaky.controller.getSnapshot().sources[0]).toMatchObject({ status: 'ready' });
+        flaky.controller.dispose();
+        // Another Account scope never sees it.
+        const other = lifetimeHarness();
+        expect(createUsageSourcesController({ machineId: 'machine', lifetime: other.lifetime, executor: first.executor })
+            .getSnapshot()).toMatchObject({ loaded: false, sources: [] });
+    });
+    it('retains agent restrictions for mounted metadata retry and folder changes', async () => {
+        const requests: string[] = [];
+        const { controller } = harness(async request => {
+            requests.push(request.actionId);
+            return request.actionId === 'usage.sources.root.set' ? { source } : { sources: [source] };
+        }, { agentDisabled: true });
+        try {
+            expect(await controller.discover({ surface: 'agent' })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+            expect(await controller.setRoot(source.sourceId, '/new/root', { surface: 'agent' }))
+                .toMatchObject({ ok: false, errorCode: 'action_disabled' });
+            expect(requests).toEqual([]);
+        } finally { controller.dispose(); }
+    });
+    it.each(['enabled', 'disabled'] as const)('retries failed capture only with existing %s consent and keeps push reads passive', async consent => {
+        let currentSource: UsageSourceV1 = { ...source, consent, status: 'unavailable', errorCode: 'source_unavailable' };
+        let captures = 0;
+        let reads = 0;
+        const { controller } = harness(async request => {
+            if (request.actionId === 'usage.sources.consent.set') {
+                expect(request.input).toMatchObject({ sourceId: source.sourceId, enabled: true });
+                captures += 1;
+                currentSource = { ...source, consent: 'enabled', status: 'ready', coverage: 'complete', asOfMs: 100 };
+                return { source: currentSource };
+            }
+            reads += 1;
+            return { sources: [currentSource] };
+        });
+        try {
+            await controller.discover();
+            await controller.refresh();
+            for (let index = 0; index < 25; index++) {
+                publishHomeAccountChange('home', [], { usageSourcesMachineIds: ['machine'] });
+            }
+            await vi.waitFor(() => expect(controller.getSnapshot().pending).toEqual([]));
+            expect(captures).toBe(0);
+            const before = reads;
+            await controller.refresh(source.sourceId);
+            expect(captures).toBe(consent === 'enabled' ? 1 : 0);
+            expect(controller.getSnapshot().sources[0]).toMatchObject(consent === 'enabled'
+                ? { status: 'ready', consent: 'enabled', asOfMs: 100 } : { status: 'unavailable', consent: 'disabled' });
+            expect(reads - before).toBe(consent === 'enabled' ? 0 : 1);
+            expect(controller.getSnapshot().pending).toEqual([]);
+        } finally { controller.dispose(); }
+    });
+    it('retires admitted private roots after an actual RPC refusal and never revives them on a later outage', async () => {
+        let error: Error | undefined;
+        let reads = 0;
+        const { controller } = harness(async () => {
+            reads++;
+            if (error) throw error;
+            return { sources: [source] };
+        });
+        try {
+            await controller.discover();
+            expect(controller.getSnapshot().sources).toEqual([source]);
+            error = new RpcError('Transport unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
+            await controller.refresh();
+            expect(controller.getSnapshot().sources).toHaveLength(1);
+            error = new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN);
+            await controller.refresh();
+            expect(controller.getSnapshot()).toMatchObject({ sources: [], loaded: false, pending: [],
+                error: { errorCode: RPC_ERROR_CODES.FORBIDDEN } });
+            expect(reads).toBe(3);
+            await Promise.resolve();
+            expect(reads).toBe(3);
+            error = new RpcError('Transport unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
+            await controller.refresh();
+            expect(controller.getSnapshot().sources).toEqual([]);
+            error = undefined;
+            await controller.refresh();
+            expect(controller.getSnapshot()).toMatchObject({ sources: [source], error: null });
+        } finally { controller.dispose(); }
+    });
     it('marks retained metadata unreadable after terminal HTTP failure and clears it on denial', async () => {
         let status = 200;
         const reading: UsageSourceV1 = { ...source, consent: 'enabled', status: 'reading', pendingCount: 7, asOfMs: 500 };
@@ -76,7 +197,8 @@ describe('Usage Sources consent controller', () => {
             status = 503;
             for (let attempt = 0; attempt < 2; attempt++) {
                 await controller.refresh();
-                expect.soft(controller.getSnapshot()).toMatchObject({ sources: [{ ...reading, status: 'unavailable' }],
+                // A failed whole-machine read keeps each source's last-known status; the machine carries the one error (R140).
+                expect.soft(controller.getSnapshot()).toMatchObject({ sources: [reading],
                     pending: [], error: { errorCode: 'usage_source_unavailable' } });
                 expect(controller.getSnapshot().sources[0]?.root).toBe(admitted.root);
             }
@@ -105,23 +227,53 @@ describe('Usage Sources consent controller', () => {
         expect(after.root).toBe(before.root);
         controller.dispose();
     });
-    it('refreshes background progress on the existing Home wake and retires that demand with its Account', async () => {
+    it('reads only matching source facts and recovery, delivering progress to its subscriber until Account retirement', async () => {
         let currentSource: UsageSourceV1 = { ...source, consent: 'enabled', status: 'reading', pendingCount: 7 };
-        const settled = createDeferred<void>();
+        let reads = 0;
         const { controller, retire } = harness(async request => {
-            if (request.actionId === 'usage.sources.get') settled.resolve();
+            if (request.actionId === 'usage.sources.get') reads++;
             return { sources: [currentSource] };
         });
-        await controller.discover();
-        currentSource = { ...currentSource, status: 'ready', pendingCount: 0, asOfMs: 500 };
-        publishHomeAccountChange('other-home');
-        expect(controller.getSnapshot().sources[0]?.status).toBe('reading');
-        publishHomeAccountChange('home');
-        await settled.promise;
-        await vi.waitFor(() => expect(controller.getSnapshot().sources).toEqual([currentSource]));
-        retire();
-        publishHomeAccountChange('home');
-        expect(controller.getSnapshot()).toMatchObject({ sources: [], retired: true, pending: [] });
+        let consumed = controller.getSnapshot();
+        const detach = controller.subscribe(() => { consumed = controller.getSnapshot(); });
+        try {
+            await controller.discover();
+            const before = consumed.sources;
+            await act(async () => {
+                for (let index = 0; index < 20; index++) {
+                    publishHomeAccountChange('home', [`session-${index}`], { changeKinds: ['session'] });
+                }
+                applyUsageSocketUpdate({ type: 'usage', id: null, key: 'codex:model', tokens: { total: 1 },
+                    cost: { total: 0 }, timestamp: 1000 }, 'home', 'account');
+                applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'other-machine',
+                    installationId: 'other-installation' }, 'home', 'account');
+                applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
+                    installationId: 'installation' }, 'other-home', 'account');
+            });
+            expect.soft(reads, 'Unrelated Home and Machine facts perform no Source RPC reads').toBe(0);
+            expect(consumed.sources).toBe(before);
+            currentSource = { ...currentSource, status: 'ready', pendingCount: 0, asOfMs: 500 };
+            await act(async () => {
+                applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
+                    installationId: 'installation' }, 'home', 'account');
+            });
+            expect(reads).toBe(1);
+            expect(consumed.sources).toEqual([currentSource]);
+            for (const recovery of ['connected', 'snapshot'] as const) {
+                currentSource = { ...currentSource, asOfMs: currentSource.asOfMs! + 1 };
+                await act(async () => { publishHomeAccountChange('home', undefined, { source: recovery }); });
+                expect(consumed.sources).toEqual([currentSource]);
+            }
+            expect(reads).toBe(3);
+            retire();
+            await act(async () => {
+                applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
+                    installationId: 'installation' }, 'home', 'account');
+                publishHomeAccountChange('home', undefined, { source: 'connected' });
+            });
+            expect(reads).toBe(3);
+            expect(consumed).toMatchObject({ sources: [], retired: true, pending: [] });
+        } finally { detach(); controller.dispose(); }
     });
     it('discovers metadata lazily through the admitted Action without granting consent', async () => {
         const { lifetime } = lifetimeHarness();
@@ -145,10 +297,16 @@ describe('Usage Sources consent controller', () => {
         const reading: UsageSourceV1 = { ...source, consent: 'enabled', status: 'reading', coverage: 'partial', pendingCount: 7 };
         const stopped: UsageSourceV1 = { ...reading, consent: 'disabled', status: 'stopped' };
         const history: string[] = ['retained'];
+        let refuseDelete = true;
         const { controller } = harness(async request => {
             if (request.actionId === 'usage.sources.consent.set') { entered.resolve(); return consent.promise; }
             if (request.actionId === 'usage.sources.stop') return { source: stopped };
-            if (request.actionId === 'usage.sources.history.delete') { history.splice(0); return { success: true, deletedEventCount: 4 }; }
+            if (request.actionId === 'usage.sources.history.delete') {
+                if (refuseDelete) return { ok: false, errorCode: 'machine-not-found', error: 'machine-not-found',
+                    details: { consent: 'disabled', discardedPendingCount: 4 } };
+                history.splice(0);
+                return { success: true, deletedEventCount: 4 };
+            }
             return { sources: [source] };
         });
         await controller.discover();
@@ -161,6 +319,14 @@ describe('Usage Sources consent controller', () => {
         await controller.stop('source');
         expect(controller.getSnapshot()).toMatchObject({ sources: [stopped], historyDeletion: null });
         expect(history).toEqual(['retained']);
+        await expect(controller.deleteHistory('source', { startMs: 10, endMs: 20 }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'machine-not-found' });
+        expect(history).toEqual(['retained']);
+        expect(controller.getSnapshot().historyDeletion).toMatchObject({
+            sourceId: 'source', dateRange: { startMs: 10, endMs: 20 },
+            local: { consent: 'disabled', discardedPendingCount: 4 }, error: { errorCode: 'machine-not-found' },
+        });
+        refuseDelete = false;
         await controller.deleteHistory('source', { startMs: 10, endMs: 20 });
         expect(history).toEqual([]);
         expect(controller.getSnapshot()).toMatchObject({ sources: [stopped], historyDeletion: {
@@ -195,12 +361,21 @@ describe('Usage Sources consent controller', () => {
         offline = true;
         await controller.refresh();
         expect(controller.getSnapshot()).toMatchObject({ loaded: true, error: { errorCode: 'usage_source_unavailable' }, pending: [] });
-        expect(controller.getSnapshot().sources).toEqual([{ ...source, status: 'unavailable' }]);
+        // The rows keep their own statuses (and identities); the failure is the machine's, said once (R140).
+        expect(controller.getSnapshot().sources).toBe(rows);
         expect(controller.getSnapshot().sources[0]?.root).toBe(rows[0]?.root);
         offline = false;
         await controller.refresh();
         expect(controller.getSnapshot()).toMatchObject({ error: null, sources: [source] });
         controller.dispose();
+    });
+
+    it('refuses malformed Machine data before updating mounted Sources', async () => {
+        const { controller } = harness(async () => ({ sources: [{ ...source, pendingCount: 'not a count' }] }));
+        try {
+            expect(await controller.discover()).toMatchObject({ ok: false, errorCode: 'usage_source_response_invalid' });
+            expect(controller.getSnapshot()).toMatchObject({ loaded: false, sources: [] });
+        } finally { controller.dispose(); }
     });
 
     it.each(['serverId', 'machineId', 'sourceId'] as const)('rejects a foreign %s source response', async field => {
@@ -228,16 +403,28 @@ describe('Usage Sources consent controller', () => {
         const held = createDeferred<unknown>();
         const entered = createDeferred<void>();
         const replacement: UsageSourceV1 = { ...source, sourceId: 'replacement', root: { kind: 'override', path: '/new/root' } };
-        const { controller } = harness(async request => {
+        const { controller: unused, executor, lifetime } = harness(async request => {
             if (request.actionId === 'usage.sources.get') { entered.resolve(); return held.promise; }
             if (request.actionId === 'usage.sources.root.set') return { source: replacement };
             return { sources: [source] };
+        });
+        unused.dispose();
+        let admittedRootChange: unknown;
+        const controller = createUsageSourcesController({
+            machineId: 'machine', lifetime,
+            executor: { execute: async (id, input, context) => {
+                const result = await executor.execute(id, input, context);
+                if (id === 'usage.sources.root.set' && result.ok) admittedRootChange = result.result;
+                return result;
+            } },
         });
         await controller.discover();
         expect(controller.getSnapshot().sources).toEqual([source]);
         const oldRead = controller.refresh('source');
         await entered.promise;
-        await controller.setRoot('source', '/new/root');
+        const changed = await controller.setRoot('source', '/new/root');
+        expect(changed).toMatchObject({ ok: true, result: { source: replacement } });
+        if (changed.ok) expect.soft(changed.result).toBe(admittedRootChange);
         expect(controller.getSnapshot()).toMatchObject({ sources: [replacement], pending: [] });
         held.resolve({ sources: [source] });
         await oldRead;
@@ -264,18 +451,11 @@ describe('Usage Sources consent controller', () => {
         expect(controller.getSnapshot().sources).toEqual([]);
     });
 
-    it('records Not now only after the client-local Action acknowledges it, without changing consent', async () => {
-        let available = false;
-        const { controller } = harness(async () => ({ sources: [source] }), {
-            dismiss: async () => ({ status: available ? 'dismissed' : 'unavailable' }),
-        });
+    it('keeps a source visible when the Action reports dismissal unavailable', async () => {
+        const { controller } = harness(async () => ({ sources: [source] }));
         await controller.discover();
-        await controller.notNow('source');
-        expect(controller.getSnapshot()).toMatchObject({ sources: [source], dismissedSourceIds: [], error: { errorCode: 'usage_source_dismiss_unavailable' } });
-        available = true;
-        await controller.notNow('source');
-        await controller.refresh();
-        expect(controller.getSnapshot()).toMatchObject({ sources: [source], dismissedSourceIds: ['source'], error: null });
+        expect(await controller.notNow('source')).toMatchObject({ ok: true, result: { status: 'unavailable' } });
+        expect(controller.getSnapshot()).toMatchObject({ sources: [source], error: { errorCode: 'usage_source_dismiss_unavailable' } });
         controller.dispose();
     });
 

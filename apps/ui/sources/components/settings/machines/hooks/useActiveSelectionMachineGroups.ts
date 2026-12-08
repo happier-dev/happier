@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import type { ActiveServerSnapshot, ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { resolveServerProfileScopeId, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { filterVisibleMachines, resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getEffectiveServerSelectionFromRawSettings } from '@/sync/domains/server/selection/serverSelectionResolution';
 import {
     listServerProfileScopeIds,
@@ -12,6 +12,8 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+
+const EMPTY_MACHINES: readonly Machine[] = [];
 
 type MachineListStatus = 'idle' | 'loading' | 'signedOut' | 'error';
 
@@ -25,9 +27,9 @@ export type ActiveSelectionMachineGroup = Readonly<{
 
 export function useActiveSelectionMachineGroups(params: Readonly<{
     activeServerSnapshot: ActiveServerSnapshot;
-    allMachines: ReadonlyArray<Machine>;
+    visibleActiveMachines: ReadonlyArray<Machine>;
     serverProfiles: ReadonlyArray<ServerProfile>;
-    machineListByServerId: Readonly<Record<string, Machine[] | null>>;
+    visibleMachineListByServerId: Readonly<Record<string, Machine[] | null>>;
     machineListStatusByServerId: Readonly<Record<string, MachineListStatus>>;
     settings: Readonly<{
         serverSelectionGroups: unknown;
@@ -64,7 +66,7 @@ export function useActiveSelectionMachineGroups(params: Readonly<{
         const serverNameById = new Map<string, string>();
         for (const server of params.serverProfiles) {
             // Every group uses the Home label owner, including unnamed Homes.
-            const label = resolveHomeDisplayLabel(server, server.id);
+            const label = resolveHomeDisplayLabel(server, server.id, params.activeServerSnapshot.serverId);
             serverNameById.set(server.id, label);
             serverNameById.set(resolveServerProfileScopeId(server), label);
         }
@@ -73,24 +75,23 @@ export function useActiveSelectionMachineGroups(params: Readonly<{
             const inventory = resolveServerScopedMachineInventory({
                 serverId,
                 activeServerId: params.activeServerSnapshot.serverId,
-                activeMachines: params.allMachines,
-                machineListByServerId: params.machineListByServerId,
+                activeMachines: params.visibleActiveMachines,
+                machineListByServerId: params.visibleMachineListByServerId,
                 machineListStatusByServerId: params.machineListStatusByServerId,
             });
             const status = inventory.status ?? 'loading';
-            const visibleMachines = filterVisibleMachines(inventory.machines ?? []);
             return {
                 serverId,
                 accountScope: binding?.isCurrent() ? binding.scope : null,
-                serverName: serverNameById.get(serverId) ?? resolveHomeDisplayLabel(null, serverId),
-                machines: visibleMachines,
+                serverName: serverNameById.get(serverId) ?? resolveHomeDisplayLabel(null, serverId, params.activeServerSnapshot.serverId),
+                machines: inventory.machines ?? EMPTY_MACHINES,
                 status,
             };
         });
     }, [
         params.activeServerSnapshot.serverId,
-        params.allMachines,
-        params.machineListByServerId,
+        params.visibleActiveMachines,
+        params.visibleMachineListByServerId,
         params.machineListStatusByServerId,
         params.serverProfiles,
         visibleMachineServerIds,

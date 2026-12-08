@@ -1,0 +1,511 @@
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import type {
+    DatabaseAccessSummaryV1,
+    DatabaseCompletenessV1,
+    DatabaseRelationsListInputV1,
+    DatabaseRelationV1,
+    DatabaseStatsReadV1,
+    DatabaseTargetsListInputV1,
+} from '@happier-dev/plugin-sdk/database';
+import { cellStateFromDraft, draftKeyFromReviewKey, type WorkbenchInstance } from './workbench.js';
+import type { WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation } from './models.js';
+import { projectWorkbenchStatus, useResource, useTargetCatalogue } from './resourceHooks.js';
+import type { CodeEditorProps, CodeEditorSelectionRange } from '@happier-dev/plugin-ui/components';
+import { useHostDatabaseWorkbench, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
+import { createDatabaseCompletionSource } from './completions.js';
+import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
+import { projectConsoleParameterSlots, readConsoleStatementLayout, type ConsoleParameterSlot } from './consoleSelection.js';
+import type { ConsoleExecution } from './console.js';
+import { savedQueryBadge } from './savedQueries.js';
+
+const paneState = createWorkbenchPaneState();
+
+/** Scope is supplied by the opened Project/Session; the targets owner decides membership. */
+export function useDatabasePaneState(scope: DatabaseTargetsListInputV1['scope'], identity?: WorkbenchPaneIdentity) {
+    const key = workbenchPaneKey(scope, identity);
+    const subscribe = useCallback((listener: () => void) => paneState.subscribe(key, listener), [key]);
+    const get = useCallback(() => paneState.get(key), [key]);
+    const pane = useSyncExternalStore(subscribe, get, get);
+    const setPane = useCallback((value: WorkbenchPaneState) => paneState.set(key, value), [key]);
+    return useMemo(() => ({ pane, setPane }), [pane, setPane]);
+}
+
+export function useDatabasePicker(scope: DatabaseTargetsListInputV1['scope'], identity?: WorkbenchPaneIdentity) {
+    const targets = useDatabaseTargets(scope);
+    const key = workbenchPaneKey(scope, identity);
+    const subscribe = useCallback((listener: () => void) => paneState.subscribe(key, listener), [key]);
+    const get = useCallback(() => paneState.get(key).targetKey, [key]);
+    const selectedTargetKey = useSyncExternalStore(subscribe, get, get);
+    const select = useCallback((targetKey: string) => paneState.select(key, targetKey), [key]);
+    const getOpened = useCallback(() => paneState.get(key).opened ?? null, [key]);
+    const opened = useSyncExternalStore(subscribe, getOpened, getOpened);
+    const setOpened = useCallback((item: string | null) => {
+        const { opened: current, ...pane } = paneState.get(key);
+        if ((current ?? null) !== item) paneState.set(key, item === null ? pane : { ...pane, opened: item });
+    }, [key]);
+    return useMemo(() => ({ ...targets, selectedTargetKey, select, opened, setOpened }),
+        [targets, selectedTargetKey, select, opened, setOpened]);
+}
+
+const WorkbenchContext = createContext<WorkbenchInstance | null>(null);
+const EnvironmentViewerAccess = createContext<Readonly<{ targetKey: string; summary: DatabaseAccessSummaryV1 | undefined }> | null>(null);
+type EnvironmentTarget = Extract<ReturnType<WorkbenchInstance['target']>['target'], { environment: unknown }>;
+const useNoEnvironmentViewerAccess = () => undefined;
+
+function EnvironmentViewerAccessProvider({ target, targetKey, children }: Readonly<{
+    target: EnvironmentTarget;
+    targetKey: string;
+    children?: ReactNode;
+}>) {
+    const viewerAccessHook = useHostDatabaseWorkbench()?.useEnvironmentViewerAccess;
+    const useViewerAccess = viewerAccessHook ?? useNoEnvironmentViewerAccess;
+    const summary = useViewerAccess(target);
+    const value = useMemo(() => viewerAccessHook ? { targetKey, summary } : null, [viewerAccessHook, targetKey, summary]);
+    return createElement(EnvironmentViewerAccess.Provider, { value }, children);
+}
+
+export function WorkbenchProvider({ instance, targetKey, children }: Readonly<{
+    instance: WorkbenchInstance;
+    targetKey?: string;
+    children?: ReactNode;
+}>) {
+    const target = targetKey ? instance.target(targetKey).target : null;
+    return createElement(WorkbenchContext.Provider, { value: instance },
+        targetKey && target && 'environment' in target
+            ? createElement(EnvironmentViewerAccessProvider, { target, targetKey }, children)
+            : children);
+}
+export function useWorkbenchInstance(): WorkbenchInstance {
+    const instance = useContext(WorkbenchContext);
+    if (!instance) throw new Error('Database hooks require a WorkbenchProvider');
+    return instance;
+}
+/** Page intent stays local; acquisition and revisits use the instance's existing resources. */
+function usePageCursor<T>(identity: object, firstAfter?: T) {
+    const initial = useMemo(() => ({ identity, cursors: [firstAfter] }), [identity, firstAfter]);
+    const [held, setHeld] = useState(initial);
+    const history = held.identity === identity ? held : initial;
+    const next = useCallback((after: T) => setHeld({ identity, cursors: [...history.cursors, after] }), [identity, history]);
+    const previous = useCallback(() => setHeld({ identity, cursors: history.cursors.slice(0, -1) }), [identity, history]);
+    return { after: history.cursors[history.cursors.length - 1], next,
+        previousPage: history.cursors.length > 1 ? previous : undefined };
+}
+function catalogueContinuation(completeness: DatabaseCompletenessV1 | undefined) {
+    return completeness && !completeness.complete && completeness.continuation?.kind === 'catalog'
+        ? completeness.continuation : undefined;
+}
+function useLocationValue<T>(instance: WorkbenchInstance, select: (location: WorkbenchLocation) => T): T {
+    const subscribe = useCallback((listener: () => void) => instance.local.subscribe('location', listener), [instance]);
+    const get = useCallback(() => select(instance.local.get('location')), [instance, select]);
+    return useSyncExternalStore(subscribe, get, get);
+}
+const selectLocation = (location: WorkbenchLocation) => location;
+const selectRelation = (location: WorkbenchLocation) => location.relation;
+const selectTargetKey = (location: WorkbenchLocation) => location.targetKey;
+const emptySchemas = Object.freeze([]);
+const emptyColumns = Object.freeze([]);
+const emptyRows = Object.freeze([]);
+export function useDatabaseTargets(scope: DatabaseTargetsListInputV1['scope']) {
+    return useTargetCatalogue(useWorkbenchInstance().targets(scope), scope);
+}
+export function useDatabaseMachineDisplayName(targetKey: string) {
+    return useResource(useWorkbenchInstance().machineDisplayName(targetKey)).data ?? null;
+}
+export function useDatabaseRelations(targetKey: string, after?: string) {
+    const instance = useWorkbenchInstance();
+    const cursor = usePageCursor(instance.relations(targetKey, after), after);
+    const resource = instance.relations(targetKey, cursor.after);
+    const snapshot = useResource(resource);
+    return useMemo(() => {
+        const completeness = snapshot.data?.completeness;
+        const continuation = catalogueContinuation(completeness);
+        const nextPageAfter = continuation?.operation === 'schemas.list' ? continuation.after : undefined;
+        return { schemas: snapshot.data?.schemas ?? emptySchemas, completeness, nextPageAfter,
+            nextPage: nextPageAfter === undefined ? undefined : () => cursor.next(nextPageAfter), previousPage: cursor.previousPage,
+            status: projectWorkbenchStatus(snapshot, snapshot.data?.schemas.length === 0),
+            error: snapshot.error, refresh: () => resource.invalidate() };
+    }, [snapshot, resource, cursor.next, cursor.previousPage]);
+}
+/** Unopened schemas acquire no relation resource. */
+type RelationCursor = NonNullable<DatabaseRelationsListInputV1['page']['after']>;
+export function useDatabaseSchemaRelations(targetKey: string, schema: string, { after, expanded = true }: Readonly<{
+    after?: RelationCursor;
+    expanded?: boolean;
+}> = {}) {
+    const instance = useWorkbenchInstance();
+    const identity = useMemo(() => ({ instance, targetKey, schema, expanded }), [instance, targetKey, schema, expanded]);
+    const cursor = usePageCursor(identity, after);
+    return useRelationCataloguePage(expanded ? instance.schemaRelations(targetKey, schema, cursor.after) : null, cursor);
+}
+export function useDatabaseRelationSearch(targetKey: string, search: string) {
+    const instance = useWorkbenchInstance();
+    const identity = useMemo(() => ({ targetKey, search }), [targetKey, search]);
+    const cursor = usePageCursor<RelationCursor>(identity);
+    const resource = useMemo(() => instance.searchRelations(targetKey, search, cursor.after), [instance, targetKey, search, cursor.after]);
+    useEffect(() => resource.cancel, [resource]);
+    return useRelationCataloguePage(resource, cursor);
+}
+function useRelationCataloguePage(
+    resource: ReturnType<WorkbenchInstance['schemaRelations']> | null,
+    cursor: ReturnType<typeof usePageCursor<RelationCursor>>,
+) {
+    const snapshot = useResource(resource);
+    return useMemo(() => {
+        const completeness = snapshot.data?.completeness;
+        const continuation = catalogueContinuation(completeness);
+        const nextPageAfter = continuation?.operation === 'relations.list' ? continuation.after : undefined;
+        return { relations: snapshot.data?.relations ?? emptyRows, completeness,
+            nextPageAfter, nextPage: nextPageAfter === undefined ? undefined : () => cursor.next(nextPageAfter),
+            previousPage: cursor.previousPage,
+            status: projectWorkbenchStatus(snapshot, snapshot.data?.relations.length === 0), error: snapshot.error,
+            refresh: () => resource?.invalidate() };
+    }, [snapshot, resource, cursor.next, cursor.previousPage]);
+}
+export function useRelationSummary(targetKey: string, relation: DatabaseRelationV1, railCatalogue: boolean) {
+    const instance = useWorkbenchInstance();
+    // MySQL bulk pages carry identities. Only the selected read asks for estimates.
+    const mysql = instance.target(targetKey).engine === 'mysql';
+    const useCatalogue = railCatalogue && !mysql;
+    const catalogue = useResource(instance.schemaRelations(targetKey, relation.schema), {
+        demand: useCatalogue,
+        observeWithoutDemand: true,
+    });
+    const held = catalogue.data?.relations.find(candidate => candidate.name === relation.name);
+    const exact = useResource(instance.relationSummary(targetKey, relation), {
+        demand: mysql || (held === undefined && (!useCatalogue || catalogue.status !== 'loading')),
+    });
+    const summary = mysql ? exact.status === 'loading' ? held : exact.data : held ?? exact.data;
+    const estimatesUnavailable = mysql && exact.status === 'ready'
+        && summary?.kind === 'table' && summary.approxRows === null && summary.size === undefined;
+    return useMemo(() => ({ summary, estimatesUnavailable }), [summary, estimatesUnavailable]);
+}
+export function useRelationPage(location: WorkbenchLocation) {
+    const instance = useWorkbenchInstance();
+    const resource = instance.page(location);
+    const snapshot = useResource(resource);
+    const access = useDatabaseAccess(location.targetKey, false);
+    const denied = !access.canWrite;
+    const accessReason = denied ? access.summary?.reason : undefined;
+    return useMemo(() => ({ ...snapshot.data, columns: snapshot.data?.columns ?? emptyColumns, rows: snapshot.data?.rows ?? emptyRows,
+        page: snapshot.data?.page ?? { offset: location.page.offset, limit: location.page.rows, approxTotal: null, hasNext: false },
+        sort: location.sort, conditions: location.conditions,
+        capabilities: denied || !snapshot.data ? { edit: false, insert: false, delete: false } : snapshot.data.capabilities,
+        accessReason,
+        environmentAccess: access.environmentTarget !== null,
+        status: projectWorkbenchStatus(snapshot, snapshot.data?.rows.length === 0), error: snapshot.error,
+        cellValue: snapshot.data?.cellValue, inspectJson: snapshot.data?.inspectJson, foreignKey: snapshot.data?.foreignKey,
+        exportInput: snapshot.data?.exportInput, refresh: () => resource.invalidate() }), [snapshot, resource, location, denied, accessReason, access.environmentTarget]);
+}
+export function useStructure(relation: DatabaseRelationV1) {
+    const instance = useWorkbenchInstance();
+    const targetKey = useLocationValue(instance, selectTargetKey);
+    const resource = instance.structure(targetKey, relation);
+    const snapshot = useResource(resource);
+    return useMemo(() => ({ targetKey, columns: snapshot.data?.columns.map(column => ({ name: column.name, type: column.nativeType,
+        nullable: column.nullable, default: column.defaultExpression ?? null })) ?? emptyColumns,
+        relationStructure: snapshot.data,
+        viewDefinition: snapshot.data?.viewDefinition,
+        primaryKey: snapshot.data?.primaryKey ?? emptyColumns, foreignKeys: snapshot.data?.foreignKeys ?? emptyRows,
+        incomingForeignKeys: snapshot.data?.incomingForeignKeys ?? emptyRows,
+        indexes: snapshot.data?.indexes.map(index => ({ ...index, method: null })) ?? emptyRows,
+        status: snapshot.status === 'failed' ? 'unsupported' as const : snapshot.status === 'loading' ? 'loading' as const
+            : snapshot.data?.columns.length ? 'loaded' as const : 'empty' as const,
+        error: snapshot.error, refresh: () => resource.invalidate() }), [snapshot, resource, targetKey]);
+}
+export function useWorkbenchLocation() {
+    const instance = useWorkbenchInstance();
+    const location = useLocationValue(instance, selectLocation);
+    return useMemo(() => ({ ...location, navigate: instance.navigate, back: instance.back }), [instance, location]);
+}
+/** Call from the resize-end intent; pointer movement stays inside Collection. */
+export function useWorkbenchColumnWidths(relation: DatabaseRelationV1) {
+    const instance = useWorkbenchInstance();
+    const select = useCallback((location: WorkbenchLocation) => JSON.stringify([location.targetKey, relation]),
+        [relation.database, relation.schema, relation.name]);
+    const key = useLocationValue(instance, select);
+    const subscribe = useCallback((listener: () => void) => instance.widths.subscribe(key, listener), [instance, key]);
+    const get = useCallback(() => instance.widths.get(key), [instance, key]);
+    const value = useSyncExternalStore(subscribe, get, get);
+    const commit = useCallback((column: string, width: number) => {
+        const held = instance.widths.get(key);
+        instance.widths.set(key, { ...held, [column]: width });
+    }, [instance, key]);
+    return useMemo(() => ({ widths: value, commit }), [value, commit]);
+}
+export function useDatabaseAccess(targetKey: string, demand = true) {
+    const instance = useWorkbenchInstance();
+    const descriptor = instance.target(targetKey);
+    const resource = instance.access(targetKey);
+    const snapshot = useResource(resource, { demand, observeWithoutDemand: true });
+    const target = descriptor.target;
+    const environmentTarget = target.kind === 'managed_deployment' || target.kind === 'deployment_service' ? target : null;
+    const viewerAccess = useContext(EnvironmentViewerAccess);
+    const liveViewerAccess = environmentTarget !== null && viewerAccess?.targetKey === targetKey;
+    const liveSummary = liveViewerAccess ? viewerAccess.summary : undefined;
+    const refresh = useCallback(() => {
+        resource.invalidate();
+        void resource.demand();
+    }, [resource]);
+    return useMemo(() => {
+        const status = projectWorkbenchStatus(snapshot);
+        const summary = liveViewerAccess ? liveSummary : snapshot.data?.access ?? descriptor.access;
+        const canWrite = (liveViewerAccess || (status !== 'stale' && status !== 'unavailable')) && summary?.canWrite === true;
+        return { value: snapshot.data, summary, environmentTarget, liveViewerAccess, canWrite, status, error: snapshot.error,
+            refresh };
+    }, [descriptor, environmentTarget, refresh, snapshot, liveSummary, liveViewerAccess]);
+}
+export function useWorkbenchDraft(instance: WorkbenchInstance, scope?: Readonly<{ targetKey: string; relation: DatabaseRelationV1 }>) {
+    const select = useCallback((location: WorkbenchLocation) => {
+        const targetKey = scope?.targetKey ?? location.targetKey;
+        const relation = scope?.relation ?? location.relation;
+        return relation ? instance.reviewKey({ targetKey, relation }) : '';
+    }, [instance, scope?.targetKey, scope?.relation]);
+    const key = useLocationValue(instance, select);
+    const subscribeChanges = useCallback((listener: () => void) => instance.drafts.subscribeGroup(key, listener), [instance, key]);
+    const getChanges = useCallback(() => instance.drafts.changesIn(key), [instance, key]);
+    const selected = useSyncExternalStore(subscribeChanges, getChanges, getChanges);
+    const location = instance.local.get('location');
+    const targetKey = scope?.targetKey ?? location.targetKey;
+    const relation = scope?.relation ?? location.relation;
+    const subscribe = useCallback((listener: () => void) => instance.applyOutcomes.subscribe(key, listener), [instance, key]);
+    const get = useCallback(() => instance.applyOutcomes.get(key), [instance, key]);
+    const outcome = useSyncExternalStore(subscribe, get, get);
+    return useMemo(() => {
+        return {
+            counts: { edits: selected.filter(item => item.change.kind === 'update').length, inserts: selected.filter(item => item.change.kind === 'insert').length,
+                removals: selected.filter(item => item.change.kind === 'delete').length },
+            stage: (change: WorkbenchChange) => instance.drafts.stage(instance.draftKey(change), change),
+            takeBack: (change: Pick<WorkbenchChange, 'rowKey' | 'relation' | 'targetKey'>) => instance.takeBackChanges(change, [change.rowKey]),
+            discard: () => { if (relation) instance.takeBackChanges({ targetKey, relation }, selected.map(change => change.rowKey)); },
+            cellState: (rowKey: string, column: string) => instance.cellState(rowKey, column),
+            review: () => instance.review(selected),
+            apply: (relation: DatabaseRelationV1) => instance.apply(relation, targetKey),
+            outcome,
+        };
+    }, [selected, instance, outcome, targetKey, relation]);
+}
+
+/** Completion reads held metadata only; unopened schemas and columns stay unread. */
+export function useDatabaseCompletions(targetKey: string, relation?: DatabaseRelationV1) {
+    const instance = useWorkbenchInstance();
+    return useMemo(() => createDatabaseCompletionSource(offset => {
+        const sql = instance.consoleState(targetKey).get().sql;
+        const qualifier = /([\p{L}_][\p{L}\p{N}_$]*)\.[\p{L}\p{N}_$]*$/u.exec(sql.slice(0, offset))?.[1];
+        return instance.completionMetadata(targetKey, relation, qualifier);
+    }), [instance, targetKey, relation?.database, relation?.schema, relation?.name]);
+}
+
+export function useDatabaseConsole(targetKey: string) {
+    const controller = useWorkbenchInstance().console(targetKey);
+    const getHistory = useCallback(() => controller.text.get().history, [controller]);
+    const history = useSyncExternalStore(controller.text.subscribe, getHistory, getHistory);
+    const subscribeExecution = useCallback((listener: () => void) => controller.execution.subscribe('run', listener), [controller]);
+    const getExecution = useCallback(() => controller.execution.get('run'), [controller]);
+    const execution = useSyncExternalStore(subscribeExecution, getExecution, getExecution);
+    return useMemo(() => ({ history, ...execution, setText: controller.setText, setMode: controller.setMode,
+        run: controller.run, explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
+}
+
+/** Only the saved query the Console holds, without reading its text (the rail marks the open one). */
+export function useDatabaseSavedQueryRecord(targetKey: string) {
+    const controller = useWorkbenchInstance().console(targetKey);
+    const subscribe = useCallback((listener: () => void) => controller.saved.subscribe('saved', listener), [controller]);
+    const getSaved = useCallback(() => controller.saved.get('saved'), [controller]);
+    return useSyncExternalStore(subscribe, getSaved, getSaved);
+}
+
+/** The saved query the Console holds, and its badge: it changes only when the trust word would. */
+export function useDatabaseSavedQuery(targetKey: string) {
+    const controller = useWorkbenchInstance().console(targetKey);
+    const subscribe = useCallback((listener: () => void) => controller.saved.subscribe('saved', listener), [controller]);
+    const getSaved = useCallback(() => controller.saved.get('saved'), [controller]);
+    const saved = useSyncExternalStore(subscribe, getSaved, getSaved);
+    const getBadge = useCallback(() => {
+        const held = controller.saved.get('saved');
+        return held ? savedQueryBadge(held, controller.text.get().sql) : null;
+    }, [controller]);
+    const subscribeBadge = useCallback((listener: () => void) => {
+        const offText = controller.text.subscribe(listener);
+        const offSaved = controller.saved.subscribe('saved', listener);
+        return () => { offText(); offSaved(); };
+    }, [controller]);
+    const badge = useSyncExternalStore(subscribeBadge, getBadge, getBadge);
+    return useMemo(() => ({ saved, badge, openSaved: controller.openSaved, adoptSaved: controller.adoptSaved,
+        closeSaved: controller.closeSaved }), [saved, badge, controller]);
+}
+
+/** Only the editor and its diagnostics need every draft change. */
+export function useDatabaseConsoleEditor(targetKey: string) {
+    const instance = useWorkbenchInstance();
+    const relation = useLocationValue(instance, selectRelation);
+    const completionSource = useDatabaseCompletions(targetKey, relation);
+    const controller = instance.console(targetKey);
+    const getText = useCallback(() => controller.text.get().sql, [controller]);
+    const text = useSyncExternalStore(controller.text.subscribe, getText, getText);
+    const onSelection = useCallback((range: CodeEditorSelectionRange | null) => { if (range) controller.setSelection(range); }, [controller]);
+    const editorProps = useMemo(() => ({ value: text, onChange: controller.setEditorText, onSelection, completionSource,
+        language: 'sql', resetKey: targetKey } satisfies CodeEditorProps), [controller, onSelection, completionSource, targetKey, text]);
+    return useMemo(() => ({ text, editorProps, flushDraft: controller.flushDraft }), [text, editorProps, controller]);
+}
+
+/** Parameter fields subscribe to the selected statements' bind slots and their values. */
+export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExecution['mode']) {
+    const instance = useWorkbenchInstance();
+    const controller = instance.console(targetKey);
+    const engine = instance.target(targetKey).engine;
+    const subscribeSlots = useCallback((listener: () => void) => {
+        const unsubscribeText = controller.text.subscribe(listener);
+        const unsubscribeSelection = controller.selection.subscribe('selection', listener);
+        return () => { unsubscribeText(); unsubscribeSelection(); };
+    }, [controller]);
+    const getSlots = useMemo(() => {
+        let lastText: string | undefined;
+        let lastSelection: ReturnType<typeof controller.selection.get> | undefined;
+        let layout: ReturnType<typeof readConsoleStatementLayout> = [];
+        let slots: readonly (readonly ConsoleParameterSlot[])[] = [];
+        return () => {
+            const text = controller.text.get().sql;
+            const selection = controller.selection.get('selection');
+            if (text === lastText && selection === lastSelection) return slots;
+            if (text !== lastText) layout = readConsoleStatementLayout(text, engine);
+            lastText = text;
+            lastSelection = selection;
+            const next = projectConsoleParameterSlots(text, selection, mode, engine, layout);
+            // Field identity is the bind index and placeholder within each selected statement.
+            if (next.length !== slots.length || next.some((statement, at) =>
+                statement.length !== slots[at]!.length || statement.some((slot, index) =>
+                    slot.index !== slots[at]![index]!.index || slot.placeholder !== slots[at]![index]!.placeholder))) {
+                slots = next;
+            }
+            return slots;
+        };
+    }, [controller, engine, mode]);
+    const parameterSlots = useSyncExternalStore(subscribeSlots, getSlots, getSlots);
+    const subscribeParameters = useCallback((listener: () => void) => controller.parameterInputs.subscribe('parameters', listener), [controller]);
+    const getParameters = useCallback(() => controller.parameterInputs.get('parameters'), [controller]);
+    const parameterInputs = useSyncExternalStore(subscribeParameters, getParameters, getParameters);
+    return { parameterInputs, parameterSlots, setParameterInputs: controller.setParameterInputs };
+}
+export function useWorkbenchCellState(rowKey: string, column: string) {
+    const instance = useWorkbenchInstance();
+    const select = useCallback((location: WorkbenchLocation) => location.relation
+        ? instance.draftKey({ targetKey: location.targetKey, relation: location.relation, rowKey }) : '', [instance, rowKey]);
+    const key = useLocationValue(instance, select);
+    const subscribe = useCallback((listener: () => void) => instance.drafts.subscribeRow(key, listener), [instance, key]);
+    const get = useCallback(() => instance.drafts.get(key), [instance, key]);
+    const row = useSyncExternalStore(subscribe, get, get);
+    return useMemo(() => cellStateFromDraft(row, column), [row, column]);
+}
+
+/** Subscribes a table cell directly to its row draft without per-cell location listeners or redundant key serialization. */
+export function useWorkbenchStagedCell(reviewKey: string, rowKey: string, column: string) {
+    const instance = useWorkbenchInstance();
+    const key = useMemo(() => draftKeyFromReviewKey(reviewKey, rowKey), [reviewKey, rowKey]);
+    const subscribe = useCallback((listener: () => void) => instance.drafts.subscribeRow(key, listener), [instance, key]);
+    const get = useCallback(() => instance.drafts.get(key), [instance, key]);
+    const row = useSyncExternalStore(subscribe, get, get);
+    return useMemo(() => {
+        const state = cellStateFromDraft(row, column);
+        const staged = (state.kind === 'edited' || state.kind === 'inserted') && row && row.change.kind !== 'delete'
+            ? row.change.values.find(value => value.column === column)?.value
+            : undefined;
+        return { state, staged };
+    }, [row, column]);
+}
+
+/** Statements, tables or indexes: one read per open or Refresh. Unavailable is an answer, not a failure. */
+export function useDatabaseInsights(targetKey: string, request: Exclude<DatabaseStatsReadV1, { group: 'activity' }>, presented = true) {
+    const instance = useWorkbenchInstance();
+    const resource = instance.stats(targetKey, request);
+    const snapshot = useResource(resource, { demand: presented });
+    return useMemo(() => ({ observation: snapshot.data, status: projectWorkbenchStatus(snapshot), error: snapshot.error,
+        refresh: () => {
+            if (request.group === 'statements' && snapshot.data?.status !== 'available') {
+                instance.client.releaseReadDemand?.(instance.target(targetKey).target);
+            }
+            resource.invalidate();
+        } }), [snapshot, resource, instance, targetKey, request.group]);
+}
+
+export function useDatabaseTableStats(targetKey: string, schema: string, rows: number) {
+    const identity = useMemo(() => ({ targetKey, schema, rows }), [targetKey, schema, rows]);
+    const cursor = usePageCursor(identity, 0);
+    const tableStats = useDatabaseInsights(targetKey, {
+        kind: 'stats.read', group: 'tables', selection: { schema, page: { rows, offset: cursor.after ?? 0 } },
+    });
+    const observation = tableStats.observation;
+    const continuation = observation?.status === 'available' && !observation.completeness.complete
+        ? observation.completeness.continuation : undefined;
+    const offset = continuation?.kind === 'stats' ? continuation.offset : undefined;
+    return useMemo(() => ({ ...tableStats, previousPage: cursor.previousPage,
+        nextPage: offset === undefined ? undefined : () => cursor.next(offset) }),
+    [tableStats, cursor.previousPage, cursor.next, offset]);
+}
+
+/**
+ * "Since your last look" for the statements on screen (R13). One host lifetime per mounted target: the first
+ * successful sample of this view records the shown rows once; Refresh compares to that held baseline.
+ */
+export function useStatementsLastLook(targetKey: string, observation: WorkbenchStatementsObservation | undefined,
+    shownKeys: readonly string[]) {
+    const instance = useWorkbenchInstance();
+    const lastLook = useMemo(() => {
+        try { return instance.lastLook(targetKey); } catch { return null; }
+    }, [instance, targetKey]);
+    const shown = shownKeys.join('\n');
+    return useMemo(() => observation && lastLook ? lastLook.observe(observation, shownKeys) : null,
+        // The shown keys are compared by value; a new array with the same rows is the same look.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [lastLook, observation, shown]);
+}
+
+const noActivity = { value: null, loading: true, error: null } as const;
+const useManualActivityRefreshInterval = () => 0;
+const useUnknownActivityMachine = () => false;
+type ActivityRead = Extract<DatabaseStatsReadV1, { group: 'activity' }>;
+
+/** Live activity: the host's presented-demand owner refreshes it only while this view is shown. */
+export function useDatabaseActivity(targetKey: string, request: ActivityRead, presented: boolean) {
+    const useInterval = useHostDatabaseWorkbench()?.useActivityRefreshIntervalMs ?? useManualActivityRefreshInterval;
+    return useRetainedDatabaseActivity(targetKey, request, presented, useInterval(presented));
+}
+
+/** Overview reads Connections from the same resource with the scheduler's manual cadence. */
+export function useDatabaseActivitySnapshot(targetKey: string, request: ActivityRead, presented: boolean) {
+    return useRetainedDatabaseActivity(targetKey, request, presented, 0, false);
+}
+
+function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, presented: boolean,
+    intervalMs: number | null, refreshOnReveal = true) {
+    const instance = useWorkbenchInstance();
+    const useActivityMachineOffline = useHostDatabaseWorkbench()?.useActivityMachineOffline ?? useUnknownActivityMachine;
+    const selected = useMemo(() => {
+        if (!presented) return null;
+        try {
+            return { resource: instance.activity(targetKey, request), placement: instance.target(targetKey).placement };
+        } catch { return null; }
+    }, [instance, targetKey, request, presented]);
+    const { resource, placement } = selected ?? {};
+    const offline = useActivityMachineOffline(placement?.serverId, placement?.machineId);
+    const subscribe = useCallback((listener: () => void) => resource?.subscribe(listener) ?? (() => undefined), [resource]);
+    const get = useCallback(() => resource?.getSnapshot() ?? noActivity, [resource]);
+    const snapshot = useSyncExternalStore(subscribe, get, get);
+    const releaseActivity = useRef<(() => void) | null>(null);
+    useEffect(() => () => {
+        releaseActivity.current?.();
+        releaseActivity.current = null;
+    }, [resource, offline, refreshOnReveal]);
+    useEffect(() => {
+        if (!resource || offline) return;
+        const previous = releaseActivity.current;
+        const { value, error } = resource.getSnapshot();
+        // Keep the selected read alive while the Account cadence changes.
+        releaseActivity.current = resource.retainAutoRefresh({ intervalMs: intervalMs ?? 0,
+            ...(previous || (!refreshOnReveal && value !== null && error === null) ? { refreshOnRetain: false } : {}) });
+        previous?.();
+    }, [resource, offline, intervalMs, refreshOnReveal]);
+    return useMemo(() => ({ observation: snapshot.value ?? undefined,
+        loading: snapshot.loading, error: snapshot.error,
+        supported: resource !== undefined, offline, autoRefreshEnabled: (intervalMs ?? 0) > 0 && !offline, refresh: () => resource?.refresh() }),
+    [snapshot, resource, intervalMs, offline]);
+}

@@ -8,6 +8,7 @@ export type RolesTranslations = Readonly<{
         empty: string;
         emptyWithManage: string;
         footer: string;
+        uses: (params: Readonly<{ label: string }>) => string;
         manage: string;
         engineAppliesOnStart: string;
         defaultEngine: string;
@@ -74,6 +75,9 @@ export type RolesTranslations = Readonly<{
         previewTitle: string;
         previewDescription: string;
         deleteRole: string;
+        bulkDeleteTitle: (params: Readonly<{ count: number }>) => string;
+        bulkDeleteConfirm: (params: Readonly<{ count: number }>) => string;
+        bulkDeleteBody: string;
         deleteConfirmTitle: string;
         deleteConfirmBody: (params: Readonly<{ name: string }>) => string;
         share: string;
@@ -87,8 +91,6 @@ export type RolesTranslations = Readonly<{
         approvalReviewer: string;
         approvalReviewerDescription: string;
         approvedByReviewer: string;
-        title: string;
-        description: string;
         depthTitle: string;
         depthDescription: string;
         depthSetting: string;
@@ -162,7 +164,8 @@ export const rolesTranslationsEnglish = { en: {
             searchPlaceholder: 'Search roles…',
             empty: 'No roles yet.',
             emptyWithManage: 'No roles yet. Add one in Manage roles.',
-            footer: 'A role brings its own instructions, engine and how it runs, so workflows stay portable.',
+            footer: 'A role brings its own instructions, agent and model, and how it runs.',
+            uses: ({ label }: { label: string }) => `Uses ${label}`,
             manage: 'Manage roles',
             engineAppliesOnStart: 'Engine applies when starting this role',
             defaultEngine: 'Default agent',
@@ -182,11 +185,11 @@ export const rolesTranslationsEnglish = { en: {
             duplicate: 'Duplicate',
             duplicateName: ({ name }) => `${name} copy`,
             platformDefault: 'Platform default · follows updates',
-            runsAsThisSession: 'This session',
-            runsAsOrchestratorDescription: 'An orchestrator is the session you switch it on in.',
+            runsAsThisSession: 'Runs in the session',
+            runsAsOrchestratorDescription: 'A coordinator is the session you switch it on in.',
             readOnly: 'Read-only',
             engineChooseMigrated: 'No engine came over from 0.2. Choose one, or it follows your default agent.',
-            description: 'Who does each kind of work. Workflows and orchestrators ask for a role; the role says how to run it.',
+            description: 'Who does each kind of work. Workflows and coordinators ask for a role; the role says how to run it.',
             count: ({ count }) => (count === 1 ? '1 role' : `${count} roles`),
             newRole: 'New role',
             groupBuiltIn: 'Built-in',
@@ -219,7 +222,7 @@ export const rolesTranslationsEnglish = { en: {
             runsAsBackgroundDescription: 'Runs in the background and reports back; there is no session to steer.',
             handsOffTitle: 'Hands-off',
             handsOffDescription: 'Plans and delegates; it doesn’t edit files itself.',
-            secondOpinionTitle: 'Second opinion',
+            secondOpinionTitle: 'Independent check',
             secondOpinionDescription: 'Encouraged asks it to consider a second opinion before a pull request or before calling work done.',
             secondOpinionOff: 'Off',
             secondOpinionEncouraged: 'Encouraged',
@@ -235,6 +238,9 @@ export const rolesTranslationsEnglish = { en: {
             previewTitle: 'What agents read',
             previewDescription: 'The block sent with each turn, exactly.',
             deleteRole: 'Delete role',
+            bulkDeleteTitle: ({ count }: { count: number }) => `Delete ${count} selected roles?`,
+            bulkDeleteConfirm: ({ count }: { count: number }) => `Delete ${count} roles`,
+            bulkDeleteBody: 'These roles are removed for you and everyone they are shared with. Sessions that already use them keep their copy.',
             deleteConfirmTitle: 'Delete this role?',
             deleteConfirmBody: ({ name }) => `${name} is removed for you and everyone it is shared with. Sessions that already use it keep their copy.`,
             share: 'Share…',
@@ -245,8 +251,6 @@ export const rolesTranslationsEnglish = { en: {
             emptyDetailBody: 'Pick a role to see its instructions and how it runs.',
         },
         delegation: {
-            title: 'Delegation',
-            description: 'How agents hand work to other agents.',
             depthTitle: 'Work depth',
             approvalReviewer: 'Approval reviewer',
             approvalReviewerDescription: 'Review low-risk requests automatically, once only. Sensitive actions still need you. Applies in Default and Accept edits modes.',

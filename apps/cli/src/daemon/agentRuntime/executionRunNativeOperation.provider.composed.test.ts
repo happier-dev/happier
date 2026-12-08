@@ -1,0 +1,183 @@
+import { Readable } from 'node:stream';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import * as nativeProcess from '@happier-dev/cli-common/process';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { readLeasedAgentProviderBindingAdapter, readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
+import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
+import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
+import { runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
+import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
+import { createExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
+import { prepareExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1, OPENCODE_PROVIDER_OWNED_ENV_KEYS } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
+import { createOpenCodeServerRuntimeAssembly } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
+import { createContextFixture } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
+
+it.skipIf(process.platform !== 'linux').each(['fx', 'kimi'])('keeps the admitted %s Run config and history home through preflight and ACP', async agentId => {
+  const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [`happier.agent.${agentId}`] } });
+  const lifetime = new AbortController();
+  const requester = { kind: 'isolated' as const, separationRequired: true,
+    requester: { serverId: 'requester-home', accountId: 'requester', machineId: 'machine', installationId: 'installation' },
+    homeServerIdentityId: 'requester-home' };
+  const member = { ...deriveAgentIsolationMemberIdentity(requester), agentUid: 2401, agentGid: 2401 };
+  const native = nativeProcess.execFileWithDeadline;
+  const retiredHomes: string[] = [];
+  const spy = vi.spyOn(nativeProcess, 'execFileWithDeadline').mockImplementation(async (...request) => {
+    const observed = await runAgentIsolationMemberReadinessBoundary({ request, nativeHome: { path: member.home, uid: member.agentUid } });
+    if (observed && request[2]?.inputBytes) {
+      const frame = await readAgentLaunchFrame(Readable.from([request[2].inputBytes], { objectMode: false }), undefined, true);
+      if ('action' in frame && frame.action === 'retire_operation') retiredHomes.push(frame.runtimeHome);
+    }
+    return observed ?? native(...request);
+  });
+  const machine = { managedHappierBinaryPath: '/fixture/happier',
+    read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1' as const,
+      status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [fixture.happyHomeDir] }),
+    readMember: async () => ({ identity: member,
+      daemonObservation: { daemonIdentity: 'nonRoot' as const, daemonUid: 1001, daemonUsername: 'daemon', daemonPrimaryGroup: 'daemon' } }),
+  };
+  let owner: ReturnType<typeof createExecutionRunNativeOperationOwner> | undefined;
+  let provider: Awaited<ReturnType<typeof composeProviderBindingMaterialization>> | undefined;
+  try {
+    await fixture.registry.activateContributionsOnDemand([{ pluginId: `happier.agent.${agentId}`, localId: agentId, family: 'agents' }]);
+    const lease = fixture.lease;
+    const adapter = readLeasedAgentProviderBindingAdapter({ lease, agentId });
+    const nativeHome = readLeasedAgentProviderNativeHome({ lease, agentId });
+    if (!adapter || !nativeHome) throw new Error('Missing admitted Agent Provider contribution');
+    const transport = { id: 'fixture-runtime', protocols: ['openai-chat'], uses: ['runtime'],
+      destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } as const;
+    const model = { id: 'run-selected', name: 'Run selected', contextWindowTokens: 200000 };
+    const materialization = await adapter.adapter.materialize({ v: 1, prepared: { v: 1, materialization: 'configFile' },
+      binding: { v: 1, agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`, contributionKey: null,
+        selection: { connectionId: 'run-provider', model }, endpoint: { endpointTemplateId: 'custom', normalizedUrl: 'https://requester.test/v1',
+          protocol: 'openai-chat', publicHeaders: {} }, runtimeCredentialTransport: transport, compatibilityFingerprint: 'pcf1:fixture' },
+      credential: { kind: 'apiKey', transport, value: 'synthetic-requester-selection' } });
+    provider = await composeProviderBindingMaterialization({ materializationBaseDir: join(fixture.happyHomeDir, 'provider'), materialization,
+      nativeHome: { descriptor: nativeHome.descriptor,
+        sourceEnvironment: { HOME: join(fixture.happyHomeDir, 'empty-home') }, homeDir: join(fixture.happyHomeDir, 'empty-home') } });
+    const environment = Object.fromEntries(provider.providerEnvironmentOverlay.flatMap(entry => typeof entry.value === 'string' ? [[entry.name, entry.value]] : []));
+    owner = createExecutionRunNativeOperationOwner({ ingress: { signal: lifetime.signal }, agentIsolation: machine,
+      resolveRequesterIdentity: async () => requester,
+      providerEnvironmentKeys: adapter.support.authIsolation.ownedEnvKeys,
+      providerLaunch: { agentId, descriptor: nativeHome.descriptor, read: async () => ({
+        providerAccountId: requester.requester.accountId, environment, memberNativeConfig: provider!.memberNativeConfig }) },
+      machine: { readMemberFolderOwner: async () => null,
+        prepareNativeOperation: input => prepareRequesterNativeOperation(input, { machine, homeServerIdentityId: requester.homeServerIdentityId,
+          machineId: 'machine', installationId: 'installation' }) },
+    });
+    const operation = await owner.prepareNativeOperation(fixture.happyHomeDir, lifetime.signal, 'attached-run');
+    if (!operation) throw new Error('Missing admitted Run native operation');
+    const expectedRoot = resolveConnectedServiceMaterializedRootDir({ baseDir: member.home, agentId, materializationKey: 'attached-run' });
+    for (const args of [['status'], ['--acp']]) {
+      const launch = await authorizeResolvedProjectExecLaunchForHost({ agentIsolation: operation.agentIsolation,
+        launch: { command: '/installed/agent', args, cwd: fixture.happyHomeDir, env: {} },
+        signal: operation.signal, assertCurrent() {} });
+      const frame = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }), undefined, true);
+      if ('action' in frame) throw new Error('Expected native Agent payload');
+      expect(frame.runtimeHome).toBe(expectedRoot);
+      expect(frame.retireOperationRuntime).toBeUndefined();
+      expect(frame.environment[agentId === 'fx' ? 'FX_HOME' : 'KIMI_CODE_HOME']).toBe(join(expectedRoot, 'native-home', ...(agentId === 'fx' ? ['.fx'] : [])));
+      expect(frame.selectedMaterials.map(file => file.relativePath)).toContain(agentId === 'fx' ? 'native-home/.fx/settings.json' : 'native-home/config.toml');
+      const config = frame.selectedMaterials.find(file => file.relativePath.endsWith(agentId === 'fx' ? 'settings.json' : 'config.toml'))!;
+      expect(Buffer.from(config.contentBase64, 'base64').toString()).toContain('run-selected');
+      expect(frame.environment.HAPPIER_SESSION_MCP_CONTEXT_FILE).toBeUndefined();
+      launch.release?.();
+    }
+    await owner.disposeNativeOperation();
+    expect(retiredHomes).not.toContain(expectedRoot);
+    expect(retiredHomes).toHaveLength(1);
+  } finally {
+    await owner?.disposeNativeOperation();
+    await provider?.cleanup?.();
+    spy.mockRestore();
+    await fixture.dispose();
+  }
+}, 120_000);
+
+describe('Team OpenCode child Run Provider admission', () => {
+  it.each([
+    { scenario: 'reaches placement with the selected binding', undeclared: false },
+    { scenario: 'refuses an unprepared Provider input before placement', undeclared: true },
+  ])('$scenario', async ({ undeclared }) => {
+    await withTempDir('team-opencode-child-', async cwd => {
+      const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49199' });
+      const signal = ctx.abort.signal;
+      const runId = 'team-child';
+      const agentTargetKey = 'backend:opencode:built_in';
+      const connectionId = ProviderConnectionIdSchema.parse('pc_team_child');
+      const model = { id: 'vendor/model', name: 'Team model' };
+      const normalizedUrl = 'http://127.0.0.1:39141/v1';
+      const adapter = OPENCODE_PROVIDER_BINDING_ADAPTER_V1;
+      const prepared = adapter.prepare({ v: 1, agentTargetKey, connectionId });
+      if (!prepared.adapterBindingKey) throw new Error('Expected the prepared OpenCode binding key');
+      const adapterBindingKey = prepared.adapterBindingKey;
+      const materialization = await adapter.materialize({
+        v: 1, prepared,
+        binding: { v: 1, agentTargetKey, selection: { connectionId, model }, contributionKey: null,
+          endpoint: { endpointTemplateId: 'openrouter-openai-chat', normalizedUrl, protocol: 'openai-chat', publicHeaders: {} },
+          runtimeCredentialTransport: null, compatibilityFingerprint: 'pcf1:opencode-fixture' },
+        credential: { kind: 'none' },
+      });
+      const composed = await composeProviderBindingMaterialization({ materialization, materializationBaseDir: cwd });
+      const launch = await prepareExecutionRunProviderLaunch({
+        backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+        agentId: 'opencode', runId, happyHomeDir: cwd, featureEnabled: true,
+        prepareTeamCredentialProviderBinding: async () => ({
+          providerBinding: { source: { kind: 'team_resource', resourceId: 'team-model', resourceRevision: 1 },
+            model, upstream: { protocol: 'openai-chat', normalizedUrl, credential: 'none' },
+            materialization: composed.launchMaterialization },
+          environmentOverlay: composed.providerEnvironmentOverlay, additionalRedactionValues: [],
+          cleanup: () => composed.cleanup?.(),
+        }),
+      });
+      const requester = { kind: 'isolated' as const, separationRequired: false, accountAutomation: true,
+        requester: { serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation' } };
+      let placementReached = false;
+      const owner = createExecutionRunNativeOperationOwner({
+        ingress: { signal },
+        agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+        resolveRequesterIdentity: async () => { placementReached = true; return requester; },
+        providerEnvironmentKeys: OPENCODE_PROVIDER_OWNED_ENV_KEYS,
+        providerLaunch: { agentId: 'opencode', read: async () => ({ ...launch, providerAccountId: requester.requester.accountId }) },
+        machine: {
+          readMemberFolderOwner: async () => { throw new Error('Unexpected member folder lookup'); },
+          prepareNativeOperation: async () => { throw new Error('Unexpected OS preparation'); },
+        },
+      });
+      const placed = new Error('Stop before starting the native OpenCode process');
+      vi.mocked(ctx.managedServices.supervise).mockImplementationOnce(async spec => {
+        if (spec.mode.kind !== 'spawn') throw new Error('Expected owned OpenCode server');
+        const env = spec.mode.launch.env;
+        expect(JSON.parse(env?.OPENCODE_CONFIG_CONTENT ?? '{}')).toMatchObject({
+          model: `${adapterBindingKey}/${model.id}`,
+          provider: { [adapterBindingKey]: { options: { baseURL: normalizedUrl } } },
+        });
+        const operation = await owner.prepareNativeOperation(cwd, signal, runId, undeclared
+          ? { ...env, OPENCODE_AUTH_CONTENT: 'unprepared-auth' } : env);
+        expect(operation?.workingDirectory).toBe(cwd);
+        throw placed;
+      });
+      try {
+        const assembled = createOpenCodeServerRuntimeAssembly({ ctx, directory: cwd, executionRunId: runId,
+          endpoint: { mode: 'managed-spawn' }, env: launch.environment,
+          request: { kind: 'create', runId, cwd, profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+            input: { text: 'Child task' }, providerBinding: launch.providerBinding } });
+        if (undeclared) {
+          await expect(assembled).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        } else {
+          await expect(assembled).rejects.toBe(placed);
+        }
+        expect(placementReached).toBe(!undeclared);
+      } finally {
+        await owner.disposeNativeOperation();
+        await launch.cleanupOnExit?.();
+      }
+    });
+  });
+});

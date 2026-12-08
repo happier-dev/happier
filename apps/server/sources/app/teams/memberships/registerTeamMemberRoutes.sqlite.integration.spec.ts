@@ -1,8 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { decodeBase64 } from "privacy-kit";
 import {
     NO_TEAM_CAPABILITIES_V1,
+    TeamMemberMutationResultV1Schema,
     TeamSummaryV1Schema,
     TeamsPageV1Schema,
     openEncryptedDataKeyEnvelopeV1,
@@ -72,6 +74,8 @@ describe("Team member and Group routes (SQLite integration)", () => {
 
     function seal(dataKey: Uint8Array, recipientPublicKey: Uint8Array): Uint8Array {
         return new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'private-label',
+            suite: 'legacy',
             dataKey,
             recipientPublicKey,
             randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -136,7 +140,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
         const { teamId, ownerAccountId } = await teamWithOwner("Leave route");
         const person = await account();
         const admitted = await inTx((tx) => admitTeamMemberInTx(tx, { teamId, accountId: person.id, role: "member", historyAccess: "from_membership" }));
-        if (!admitted.ok) throw new Error("member admission failed");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("member admission failed");
         const before = await inTx((tx) => listTeamsForActorInTx(tx, { v: 1, actorAccountId: person.id, scope: "member", archived: "active" }));
         expect(before.ok && before.page.items.find((item) => item.id === teamId)?.capabilities.leave).toBe(true);
         const badInput = await post("/v1/teams/members/leave", person.id, { v: 1, teamId, membershipId: "other" });
@@ -168,7 +172,11 @@ describe("Team member and Group routes (SQLite integration)", () => {
         expect(added.statusCode).toBe(200);
         const membershipId = added.json().id as string;
         const group = await post("/v1/teams/groups/create", ownerAccountId, {
-            v: 1, teamId, name: "Developers", requestKey: crypto.randomUUID(),
+            v: 1,
+            teamId,
+            groupId: crypto.randomUUID(),
+            name: plainPrivateLabel("Developers"),
+            requestKey: crypto.randomUUID(),
         });
         expect(group.statusCode).toBe(200);
         expect((await post("/v1/teams/groups/members/add", ownerAccountId, {
@@ -176,8 +184,8 @@ describe("Team member and Group routes (SQLite integration)", () => {
         })).statusCode).toBe(200);
         const session = await db.session.create({ data: {
             accountId: ownerAccountId, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}",
-            teamGrants: { create: { teamId, accessLevel: "view", effectiveAt: new Date(0) } },
-            groupGrants: { create: { teamGroupId: group.json().id, accessLevel: "view", effectiveAt: new Date(0) } },
+            grants: { create: [{ principalKind: 'team',  teamId, accessLevel: "view", effectiveAt: new Date(0)  }, { principalKind: 'group',  teamGroupId: group.json().id, accessLevel: "view", effectiveAt: new Date(0)  }] },
+            
         } });
         const access = () => resolveEffectiveSessionAccess(db, {
             sessionId: session.id, accountId: person.id,
@@ -243,7 +251,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
         const admitted = await inTx((tx) => admitTeamMemberInTx(tx, {
             teamId, accountId: person.id, role: "member", historyAccess: "from_membership",
         }));
-        if (!admitted.ok) throw new Error("member admission failed");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("member admission failed");
         expect((await post("/v1/teams/members/suspend", ownerAccountId, {
             v: 1, teamId, membershipId: admitted.membership.teamMembershipId,
         })).statusCode).toBe(200);
@@ -315,6 +323,28 @@ describe("Team member and Group routes (SQLite integration)", () => {
         expect(removed.json()).toEqual({ status: "removed", membershipId });
     });
 
+    it("returns a schema-valid pending seat instead of a paid membership", async () => {
+        const { teamId, ownerAccountId } = await teamWithOwner("Paid pending route");
+        await db.team.update({ where: { id: teamId }, data: { paidSeats: 1 } });
+        const target = await account();
+        vi.stubEnv("HAPPIER_FEATURE_PLANS__ENABLED", "true");
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
+        try {
+            const response = await post("/v1/teams/members/add", ownerAccountId, {
+                v: 1, teamId, accountId: target.id, role: "member", historyAccess: "from_membership",
+            });
+            expect(response.statusCode).toBe(200);
+            expect(TeamMemberMutationResultV1Schema.parse(response.json()))
+                .toMatchObject({ outcome: "seat_pending", requestId: expect.any(String) });
+            expect(await db.teamMembership.findUnique({
+                where: { teamId_accountId: { teamId, accountId: target.id } },
+            })).toBeNull();
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("maps each domain refusal to its one wire status", async () => {
         const { teamId, ownerAccountId } = await teamWithOwner("Refusals");
         const ownerRoster = await post("/v1/teams/members/list", ownerAccountId, {
@@ -359,13 +389,19 @@ describe("Team member and Group routes (SQLite integration)", () => {
         const membershipId = memberAdded.json().id;
 
         const created = await post("/v1/teams/groups/create", ownerAccountId, {
-            v: 1, teamId, name: "Developers", requestKey: crypto.randomUUID(),
+            v: 1,
+            teamId,
+            groupId: crypto.randomUUID(),
+            name: plainPrivateLabel("Developers"),
+            requestKey: crypto.randomUUID(),
         });
         expect(created.statusCode).toBe(200);
         const group = created.json();
-        expect(group.name).toBe("Developers");
+        expect(group.name).toEqual({
+            kind: "available",
+            label: { content: { t: "plain", v: "Developers" }, recipientEnvelope: null },
+        });
         expect(group.memberCount).toBe(0);
-        expect(group.nameKey).toBeUndefined();
 
         const added = await post("/v1/teams/groups/members/add", ownerAccountId, {
             v: 1, teamId, groupId: group.id, accountId: person.id, historyAccess: "all_existing",
@@ -411,58 +447,6 @@ describe("Team member and Group routes (SQLite integration)", () => {
         expect(restored.json().archivedAt).toBeNull();
     });
 
-    it("rejects a duplicate Group name in the same Team through the wire", async () => {
-        const { teamId, ownerAccountId } = await teamWithOwner("Group name");
-        await post("/v1/teams/groups/create", ownerAccountId, {
-            v: 1, teamId, name: "Design", requestKey: crypto.randomUUID(),
-        });
-        const duplicate = await post("/v1/teams/groups/create", ownerAccountId, {
-            v: 1, teamId, name: "design", requestKey: crypto.randomUUID(),
-        });
-        expect(duplicate.statusCode).toBe(409);
-        expect(duplicate.json()).toEqual({ error: "group_name_taken" });
-    });
-
-    it("maps a commit-time Group rename collision to the canonical typed refusal", async () => {
-        const { teamId, ownerAccountId } = await teamWithOwner("Concurrent Group rename");
-        const created = await post("/v1/teams/groups/create", ownerAccountId, {
-            v: 1, teamId, name: "Original", requestKey: crypto.randomUUID(),
-        });
-        expect(created.statusCode).toBe(200);
-
-        // Force the database boundary to introduce the competing name only
-        // after the service's ordinary collision read. This deterministically
-        // exercises the same unique-constraint race as two concurrent renames,
-        // while keeping the internal service path real.
-        await db.$executeRawUnsafe(`
-            CREATE TRIGGER "TeamGroup_commit_time_name_collision"
-            BEFORE UPDATE OF "nameKey" ON "TeamGroup"
-            WHEN NEW."nameKey" = 'concurrent name'
-            BEGIN
-                INSERT INTO "TeamGroup" (
-                    "id", "teamId", "name", "nameKey", "createdAt", "updatedAt"
-                ) VALUES (
-                    'commit-time-collision', NEW."teamId", 'Concurrent name',
-                    'concurrent name', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-                );
-            END
-        `);
-        try {
-            const response = await post("/v1/teams/groups/update", ownerAccountId, {
-                v: 1,
-                teamId,
-                groupId: created.json().id,
-                name: "Concurrent name",
-            });
-            expect(response.statusCode).toBe(409);
-            expect(response.json()).toEqual({ error: "group_name_taken" });
-        } finally {
-            await db.$executeRawUnsafe(
-                'DROP TRIGGER IF EXISTS "TeamGroup_commit_time_name_collision"',
-            );
-        }
-    });
-
     /**
      * The nested membership-history envelope addresses.
      *
@@ -479,7 +463,11 @@ describe("Team member and Group routes (SQLite integration)", () => {
         const roster = await post("/v1/teams/members/list", ownerAccountId, { v: 1, teamId, filter: "members" });
         const membershipId = roster.json().items[0].id;
         const created = await post("/v1/teams/groups/create", ownerAccountId, {
-            v: 1, teamId, name: "History", requestKey: crypto.randomUUID(),
+            v: 1,
+            teamId,
+            groupId: crypto.randomUUID(),
+            name: plainPrivateLabel("History"),
+            requestKey: crypto.randomUUID(),
         });
         const groupId = created.json().id;
         await post("/v1/teams/groups/members/add", ownerAccountId, {
@@ -547,12 +535,13 @@ describe("Team member and Group routes (SQLite integration)", () => {
                 historyAccess: "all_existing",
             }),
         }));
-        if (!admitted.manager.ok || !admitted.target.ok) throw new Error("encrypted membership admission failed");
+        if (!admitted.manager.ok || !admitted.target.ok || admitted.target.outcome === "seat_pending") {
+            throw new Error("encrypted membership admission failed");
+        }
 
         const group = await db.teamGroup.create({ data: {
             teamId: team.id,
-            name: "Mounted encrypted group",
-            nameKey: crypto.randomUUID(),
+            name: storedPlainPrivateLabel("Mounted encrypted group"),
         } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id,
@@ -568,7 +557,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
             metadata: JSON.stringify({ t: "encrypted", c: "" }),
             seq: 1,
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: teamSession.id,
             teamId: team.id,
             accessLevel: "view",
@@ -581,7 +570,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
             metadata: JSON.stringify({ t: "encrypted", c: "" }),
             seq: 1,
         } });
-        await db.sessionGroupGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'group',
             sessionId: groupSession.id,
             teamGroupId: group.id,
             accessLevel: "view",

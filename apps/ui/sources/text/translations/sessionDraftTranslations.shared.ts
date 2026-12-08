@@ -13,6 +13,9 @@ export const en = {
     untitled: 'Untitled draft',
     continueEditing: 'Continue editing',
     startAnother: 'Start another',
+    startingInBackground: "Starting session…",
+    // The receipt for a Session started from the composer, once it has a title.
+    startedTitled: ({ title }: { title: string }) => `Started · ${title}`,
     // Run-start outcome states for the interactive Agent-conversation draft. An unknown outcome
     // is never presented as a failure: it may already have started, so a second Start is a
     // deliberate, informed choice.
@@ -32,6 +35,11 @@ export const en = {
         // this device permanently rather than waiting for a reconnect.
         unsupported: 'Not synced — this Home can’t sync this draft',
         startInterrupted: 'Start interrupted',
+        storageError: 'This device couldn’t save the draft locally.',
+        cryptoError: 'This device couldn’t sync the draft because it couldn’t encrypt or open it.',
+        transportError: 'This device couldn’t sync the draft with its Home.',
+        cleanupError: 'The draft was removed from its Home, but this device couldn’t finish cleaning up its local copy.',
+        unknownError: 'This device couldn’t finish saving or syncing the draft.',
     },
     availability: {
         machineUnavailable: 'Machine unavailable',
@@ -43,7 +51,10 @@ export const en = {
         action: 'Delete draft',
         confirmTitle: 'Delete this draft?',
         confirmDescription: 'This removes the draft from your synced devices.',
+        failedTitle: 'Couldn’t delete this draft',
+        launchInCustody: 'This draft is starting a session. You can delete it once the start finishes.',
     },
+    botActionTitles: { open: 'Open a saved bot draft', delete: 'Delete bot draft', directorySet: 'Set bot draft folder', modelSet: 'Set bot draft model' },
     conflict: {
         title: 'Review conflicting changes',
         description: 'Choose which version to keep for each field. You can copy your device version before replacing it.',

@@ -10,7 +10,8 @@ import { createProjectWorkerAdmission, type ProjectWorkerMemoryObservation } fro
 import { createProjectWorkerAction } from './projectWorkerAction';
 import { createProjectAccountSnapshotMutation, readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { createWorkspaceSyncRelationshipOwner } from '@/workspaces/sync/workspaceSyncRelationshipOwner';
-import { computeWorkspaceSyncPolicyDigest, type ProjectWorkerStatusInputV1 } from '@happier-dev/protocol';
+import { computeWorkspaceSyncPolicyDigest, type ProjectWorkerStatusInputV1,
+  type WorkspaceSyncRelationshipV1, type WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowMutationResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -21,6 +22,11 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { assertActionOutputContract } from '@/testkit/actionOutputContract';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -37,7 +43,67 @@ function workerHomeGetData(url: string) {
   return { mode: 'plain', updatedAt: 0 };
 }
 
+function workerControllerStatus(relationship: Pick<WorkspaceSyncRelationshipV1, 'relationshipId' | 'controllerMachineId' | 'mode'>): WorkspaceSyncStatusV1 {
+  return { relationshipId: relationship.relationshipId, controllerMachineId: relationship.controllerMachineId,
+    state: 'watching', alphaPath: '/source', betaPath: '/target', mode: relationship.mode, conflictCount: 0,
+    lastCycleObservedAtMs: null, endpointStates: {
+      alpha: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
+      beta: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 } } };
+}
+
 describe('exact target worker status Action', () => {
+  it.each(['paused', 'unavailable', 'watching'] as const)(
+    'uses native copy readiness at the standalone status Action when the retained copy is %s', async retained => {
+      await withTempDir('worker-usable-copy-', async rootPath => {
+        const credentials = { token: 'worker-usable-copy-owner', encryption: null };
+        const source = { id: 'source', serverId: 'home', machineId: 'source', rootPath: '/source', createdAtMs: 1 };
+        const fresh = { ...source, id: 'fresh', machineId: 'target', rootPath };
+        const old = { ...fresh, id: 'retained', rootPath: join(rootPath, 'retained') };
+        const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const relationships = [fresh, old].map(target => ({ v: 1 as const, relationshipId: target.id,
+          controllerMachineId: source.machineId, alphaWorkspaceRefId: source.id, betaWorkspaceRefId: target.id,
+          mode: 'keep_synced' as const, enabled: true, createdAtMs: 1, updatedAtMs: 1,
+          contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+          provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: source.id, targetWorkspaceRefId: target.id } }));
+        const graphKey = { kind: 'relationship-graph' };
+        vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: workerHomeGetData(url) }));
+        vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'listed', coverage: 'complete', rows: [
+          ...[source, fresh, old].map(value => { const key = { kind: 'workspace-ref', serverId: 'home', id: value.id };
+            return { key, revision: 0, content: { t: 'plain', v: { key, value } } }; }),
+          { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships } } } },
+        ] } });
+        const status = (id: string, state: 'watching' | 'paused') => ({ relationshipId: id,
+          controllerMachineId: source.machineId, state, alphaPath: source.rootPath, betaPath: rootPath,
+          mode: 'keep_synced', conflictCount: 0, lastCycleObservedAtMs: 1, lastCleanSyncAtMs: null,
+          endpointStates: { alpha: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
+            beta: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 } } });
+        // Authenticated controller RPC is the network boundary; all selection and admission stay real.
+        const controller = vi.spyOn(machineRpcTransport, 'callMachineRpc').mockImplementation(async request => {
+          expect(request.machineId).toBe(source.machineId);
+          if (request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST) return { statuses: [status(fresh.id, 'watching'),
+            ...(retained === 'unavailable' ? [] : [status(old.id, retained)])] };
+          expect(request.method).toBe(RPC_METHODS.DAEMON_WORKSPACE_SYNC_GET);
+          expect(request.request).toEqual({ relationshipId: fresh.id });
+          return { status: status(fresh.id, 'watching') };
+        });
+        const admission = createProjectWorkerAdmission({ machineId: fresh.machineId, admissionDrain: createDaemonAdmissionDrain(),
+          readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'stored', metadataVersion: 1 }),
+          readMemory: () => ({ totalBytes: 100, availableBytes: 100 }) });
+        const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'home', serverApiUrl: 'https://home.invalid',
+          pluginActionExecutionOwner: 'current_process', projectWorkerAction: createProjectWorkerAction({ machineId: fresh.machineId,
+            serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', credentials, admission, isFiniteExecutionLive: () => true }) });
+        const result = await executor.execute('projects.worker.status', { workspace: { serverId: 'home', refId: source.id },
+          destination: { kind: 'machine', machineId: fresh.machineId }, purpose: 'finite' },
+        { surface: 'cli', authority: 'account_automation', serverId: 'home' });
+        expect(result).toMatchObject(retained === 'watching'
+          ? { ok: false, errorCode: 'workspace_sync_target_ambiguous', details: { targetCount: 2 },
+              failureCause: { errorCode: 'workspace_sync_target_ambiguous', phase: 'worker_status.topology' } }
+          : { ok: true, result: { eligible: true, explanation: 'eligible' } });
+        // One current native observation per real controller, independent of candidate count.
+        expect(controller.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST)).toHaveLength(1);
+        expect(admission.dependencies()).toEqual([]);
+      });
+    });
   it.each(['eligible', 'memory_insufficient', 'policy_unavailable', 'worker_copy_missing'] as const)(
     'emits the registered status contract from real row/placement/admission owners (%s)', async observation => {
     await withTempDir('worker-output-contract-', async rootPath => {
@@ -45,8 +111,8 @@ describe('exact target worker status Action', () => {
       const source = { id: 'source-世界', serverId: 'home', machineId: 'source', rootPath: '/source/世界', createdAtMs: 1 };
       const target = { ...source, id: 'copy-世界', machineId: 'target', rootPath };
       const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-      const relationship = { v: 1, relationshipId: 'source-copy', controllerMachineId: 'source',
-        alphaWorkspaceRefId: source.id, betaWorkspaceRefId: target.id, mode: 'keep_synced', enabled: true,
+      const relationship = { v: 1 as const, relationshipId: 'source-copy', controllerMachineId: 'source',
+        alphaWorkspaceRefId: source.id, betaWorkspaceRefId: target.id, mode: 'keep_synced' as const, enabled: true,
         contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1,
         provenance: { kind: 'worker_clean_copy', sourceWorkspaceRefId: source.id, targetWorkspaceRefId: target.id } };
       const rows = (observation === 'worker_copy_missing' ? [source] : [source, target]).map(value => {
@@ -60,8 +126,8 @@ describe('exact target worker status Action', () => {
           key: graphKey, value: { relationships: observation === 'worker_copy_missing' ? [] : [relationship] },
         } } },
       ] } });
-      // The controller's missing clean-time observation is a network boundary.
-      vi.spyOn(machineRpcTransport, 'callMachineRpc').mockRejectedValue(new Error('controller offline'));
+      // Native usability and an absent optional clean timestamp are independent.
+      vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({ statuses: [workerControllerStatus(relationship)] });
       const admission = createProjectWorkerAdmission({ machineId: 'target', admissionDrain: createDaemonAdmissionDrain(),
         readPolicy: async () => observation === 'policy_unavailable' ? { status: 'unavailable' }
           : { status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'stored', metadataVersion: 1 },
@@ -177,7 +243,7 @@ describe('exact target worker status Action', () => {
       data: url.endsWith('/v2/account/settings') ? { content: { t: 'plain', v: {} }, version: 0 } : { mode: 'plain', updatedAt: 0 } }));
     let writes = 0;
     vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
-      if (url.endsWith('/list')) return { status: 200, data: { status: 'listed', coverage: 'complete', rows } };
+      if (url.endsWith('/list') || url.endsWith('/read')) return projectAccountRowsReadHttpResponse(rows, url, raw);
       writes++;
       const mutation = ProjectAccountRowMutationRequestV1Schema.parse(raw);
       return { status: 200, data: ProjectAccountRowMutationResponseV1Schema.parse({ status: 'updated', cursor: 1,
@@ -189,8 +255,9 @@ describe('exact target worker status Action', () => {
     const unused = async (): Promise<never> => { throw new Error('Unproven retirement must not touch target effects'); };
     const owner = createWorkspaceSyncRelationshipOwner({ localMachineId: 'controller',
       mutateProjectSnapshot: createProjectAccountSnapshotMutation(credentials),
-      readProjectSnapshot: () => readProjectAccountRows({ credentials, serverId: 'home' }),
-      readRelationshipDependencies: async () => admission.dependencies(),
+      readProjectSnapshot: () => readProjectAccountRows({ credentials, serverId: 'home',
+        selection: { kinds: ['workspace-ref', 'relationship-graph'] } }),
+      readRelationshipDependencies: async () => ({ dependencies: admission.dependencies() }),
       ensureRelationship: unused, flushRelationship: unused, commitRelationshipTarget: unused,
       terminateRelationshipRuntime: unused, waitForProjectReconciliation: async () => undefined });
     const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'home', serverApiUrl: 'https://home.invalid', machineId: 'controller',
@@ -203,7 +270,8 @@ describe('exact target worker status Action', () => {
       presentUserConfirmation: { actionId: 'projects.worker.copy.retire' } });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'workspace_copy_not_worker' });
     expect(writes).toBe(0);
-    expect((await readProjectAccountRows({ credentials, serverId: 'home' })).relationships).toHaveLength(1);
+    expect((await readProjectAccountRows({ credentials, serverId: 'home',
+      selection: { kinds: ['workspace-ref', 'relationship-graph'] } })).relationships).toHaveLength(1);
   });
 
   it('reads only the actual target-edge clean timestamp without flushing or starting accepted work', async () => {
@@ -236,13 +304,13 @@ describe('exact target worker status Action', () => {
     // The authenticated controller Machine RPC is the external network boundary.
     const controllerRead = vi.spyOn(machineRpcTransport, 'callMachineRpc').mockImplementation(async request => {
       expect(request).toMatchObject({ credentials, machineId: hub.machineId, serverUrl: 'https://home.invalid',
-        method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_GET, request: { relationshipId: 'hub-target' } });
-      return { status: { relationshipId: 'hub-target', controllerMachineId: hub.machineId, state: 'watching',
+        method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST, request: {} });
+      return { statuses: [workerControllerStatus(relationships[0]!), { relationshipId: 'hub-target', controllerMachineId: hub.machineId, state: 'watching',
         alphaPath: hub.rootPath, betaPath: target.rootPath, mode: 'keep_synced',
         endpointStates: {
           alpha: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
           beta: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
-        }, conflictCount: 0, lastCycleObservedAtMs: 999, lastCleanSyncAtMs: cleanAt } };
+        }, conflictCount: 0, lastCycleObservedAtMs: 999, lastCleanSyncAtMs: cleanAt }] };
     });
     let availableBytes = 0;
     const admission = createProjectWorkerAdmission({ machineId: target.machineId, admissionDrain: createDaemonAdmissionDrain(),
@@ -275,20 +343,21 @@ describe('exact target worker status Action', () => {
       cleanAt = 450;
       expect(await executor.execute('projects.worker.status', input, context)).toMatchObject({ ok: true,
         result: { eligible: true, lastCleanSyncAtMs: 450, load: { kind: 'known', running: 0, queued: 1 } } });
-      controllerRead.mockResolvedValueOnce({ status: { relationshipId: 'source-hub', controllerMachineId: hub.machineId,
+      controllerRead.mockResolvedValueOnce({ statuses: [{ relationshipId: 'source-hub', controllerMachineId: hub.machineId,
         state: 'watching', alphaPath: hub.rootPath, betaPath: source.rootPath, mode: 'keep_both_in_sync',
         endpointStates: {
           alpha: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
           beta: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 },
-        }, conflictCount: 0, lastCycleObservedAtMs: 999, lastCleanSyncAtMs: 222 } });
+        }, conflictCount: 0, lastCycleObservedAtMs: 999, lastCleanSyncAtMs: 222 }] });
       const wrongEdge = await executor.execute('projects.worker.status', input, context);
       expect(wrongEdge).toMatchObject({ ok: true,
-        result: { eligible: true, load: { kind: 'known', running: 0, queued: 1 } } });
+        result: { eligible: false, explanation: 'worker_copy_missing' } });
       expect(wrongEdge).not.toHaveProperty('result.lastCleanSyncAtMs');
       controllerRead.mockRejectedValueOnce(new Error('External controller observation unavailable'));
       const unavailable = await executor.execute('projects.worker.status', input, context);
+      // A failed controller read cannot establish that the copy is missing.
       expect(unavailable).toMatchObject({ ok: true,
-        result: { eligible: true, load: { kind: 'known', running: 0, queued: 1 } } });
+        result: { eligible: false, explanation: 'unavailable' } });
       expect(unavailable).not.toHaveProperty('result.lastCleanSyncAtMs');
       expect(launched).toBe(false);
       expect(admission.dependencies()).toMatchObject([{ operationId: 'queued-clean-work', state: 'queued' }]);
@@ -299,7 +368,7 @@ describe('exact target worker status Action', () => {
     }
   });
 
-  it.each(['retired', 'confirmed', 'lost_ack'] as const)('emits registered retirement or truthful unknown settlement through the real graph owner (%s)', async settlement => {
+  it.each(['retired', 'confirmed', 'lost_ack', 'native_rpc', 'native_rpc_unknown', 'dependent_work'] as const)('emits registered retirement or truthful unknown settlement through the real graph owner (%s)', async settlement => {
     const credentials = { token: `worker-owner-token-${settlement}`, encryption: null, credentialProvenance: 'stored_session' as const };
     const ref = { id: 'worker-copy', serverId: 'home', machineId: 'target', rootPath: '/worker-copy', createdAtMs: 1 };
     const source = { ...ref, id: 'source', machineId: 'controller', rootPath: '/source' };
@@ -316,7 +385,11 @@ describe('exact target worker status Action', () => {
     });
     const graphKey = { kind: 'relationship-graph' };
     let networkRows: unknown[] = [...rows, { key: graphKey, revision: 0,
-      content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } }];
+      content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } },
+      ...Array.from({ length: 1024 }, (_, index) => {
+        const key = { kind: 'project-organization', serverId: 'home', projectKey: `unrelated-${index}` };
+        return { key, revision: 0, content: { t: 'plain', v: { key, value: {} } } };
+      })];
     vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
       data: url.endsWith('/v2/account/settings')
         ? { content: { t: 'plain', v: {} }, version: 0 }
@@ -324,9 +397,14 @@ describe('exact target worker status Action', () => {
     }));
     let writes = 0;
     let graphRetired = false;
+    const readDemands: unknown[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
-      if (graphRetired && settlement !== 'retired') return { status: 503, data: { status: 'unavailable' } };
-      if (url.endsWith('/list')) return { status: 200, data: { status: 'listed', coverage: 'complete', rows: networkRows } };
+      if (graphRetired && (settlement === 'confirmed' || settlement === 'lost_ack')) return { status: 503, data: { status: 'unavailable' } };
+      if (url.endsWith('/list') || url.endsWith('/read')) {
+        const response = projectAccountRowsReadHttpResponse(networkRows, url, raw);
+        readDemands.push(raw);
+        return response;
+      }
       writes++;
       const mutation = ProjectAccountRowMutationRequestV1Schema.parse(raw);
       graphRetired = true;
@@ -337,16 +415,35 @@ describe('exact target worker status Action', () => {
       return { status: 200, data: ProjectAccountRowMutationResponseV1Schema.parse({ status: 'updated', cursor: 1, rows: changed }) };
     });
     const admission = createProjectWorkerAdmission({ machineId: 'controller', admissionDrain: createDaemonAdmissionDrain(),
-      readPolicy: async () => ({ status: 'unavailable' }) });
+      readPolicy: async () => settlement === 'dependent_work'
+        ? { status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'stored', metadataVersion: 1 }
+        : { status: 'unavailable' },
+      readMemory: () => ({ totalBytes: 100, availableBytes: 0 }) });
     const unused = async (): Promise<never> => { throw new Error('Retirement must not launch or bootstrap'); };
+    const recoveryCause = projectActionFailureCauseV1(new TypeError('Remote recovery failed'), 'rpc.handler');
+    const nativeRpcCode = settlement === 'native_rpc_unknown' ? 'project_account_row_outcome_unknown' : 'agent_isolation_unavailable';
+    // The remote daemon is the boundary; its codec, exception envelope and receiver remain real.
+    const reconciliationRpc = createEncryptedRpcTestClient({ scopePrefix: 'target', registerHandlers(manager) {
+      manager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_FLUSH, async () => {
+        throw new RpcError(nativeRpcCode, nativeRpcCode, recoveryCause);
+      });
+    } });
     const owner = createWorkspaceSyncRelationshipOwner({ localMachineId: 'controller',
       mutateProjectSnapshot: createProjectAccountSnapshotMutation(credentials),
-      readProjectSnapshot: () => readProjectAccountRows({ credentials, serverId: 'home' }),
-      readRelationshipDependencies: async () => admission.dependencies(),
+      readProjectSnapshot: () => readProjectAccountRows({ credentials, serverId: 'home',
+        selection: { kinds: ['workspace-ref', 'relationship-graph'] } }),
+      readRelationshipDependencies: async () => ({ dependencies: admission.dependencies() }),
       ensureRelationship: unused, flushRelationship: unused, commitRelationshipTarget: unused,
       // The external Sync process has no running handle in this fixture.
       terminateRelationshipRuntime: async () => {},
-      waitForProjectReconciliation: async () => { await readProjectAccountRows({ credentials, serverId: 'home' }); } });
+      waitForProjectReconciliation: async () => {
+        if (settlement === 'native_rpc' || settlement === 'native_rpc_unknown') {
+          readMachineActionRpcResult(await reconciliationRpc.call(RPC_METHODS.DAEMON_WORKSPACE_SYNC_FLUSH,
+            { relationshipId: relationship.relationshipId }));
+          return;
+        }
+        await readProjectAccountRows({ credentials, serverId: 'home',
+        selection: { kinds: ['workspace-ref', 'relationship-graph'] } }); } });
     const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'home', serverApiUrl: 'https://home.invalid', machineId: 'controller',
       pluginActionExecutionOwner: 'current_process', projectWorkerAction: createProjectWorkerAction({
         machineId: 'controller', serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', credentials,
@@ -358,22 +455,54 @@ describe('exact target worker status Action', () => {
       presentUserConfirmation: { actionId: 'projects.worker.copy.retire' } });
     expect(result).toMatchObject({ ok: false, errorCode: 'workspace_unavailable' });
     expect(writes).toBe(0);
+    const queuedAbort = new AbortController();
+    let completion: Promise<unknown> | undefined;
+    if (settlement === 'dependent_work') {
+      let accepted!: () => void;
+      const acceptance = new Promise<void>(resolve => { accepted = resolve; });
+      completion = admission.execute({ operationId: 'retirement-dependent-work', workspaceRefId: ref.id,
+        memoryDemand: { bytes: 10, basis: { kind: 'declared' } }, signal: queuedAbort.signal, accept: accepted,
+        run: unused });
+      await acceptance;
+    }
     const settledDefinition = await executor.execute('projects.worker.copy.retire', {
       workspace: { serverId: 'home', refId: ref.id }, machineId: 'controller', expectedRelationship: relationship,
     }, { surface: 'cli', authority: 'present_user', serverId: 'home',
-      presentUserConfirmation: { actionId: 'projects.worker.copy.retire' } });
+      presentUserConfirmation: { actionId: 'projects.worker.copy.retire' } }).finally(async () => {
+        queuedAbort.abort();
+        await completion;
+      });
+    if (settlement === 'dependent_work') {
+      expect(graphRetired).toBe(false);
+      expect(writes).toBe(0);
+      expect(settledDefinition).toMatchObject({ ok: false, errorCode: 'workspace_sync_relationship_in_use',
+        details: { dependencies: [{ operationId: 'retirement-dependent-work', state: 'queued' }] } });
+      return;
+    }
+    if (settlement === 'native_rpc' || settlement === 'native_rpc_unknown') {
+      expect(graphRetired).toBe(true);
+      expect(writes).toBe(1);
+      expect(settledDefinition).toMatchObject({ ok: false, errorCode: nativeRpcCode,
+        failureCause: recoveryCause, details: { kind: 'outcomeUnknown' } });
+      return;
+    }
     expect(graphRetired).toBe(true);
     expect(writes).toBe(1);
     if (settlement === 'retired') {
-      expect(settledDefinition).toEqual({ ok: true, result: { status: 'retired' } });
+      expect(settledDefinition).toMatchObject({ ok: true, result: { status: 'retired' },
+        automationNotices: [expect.objectContaining({ code: 'action_automations_not_checked' })] });
       if (!settledDefinition.ok) throw new Error('Retirement did not settle');
       assertActionOutputContract('projects.worker.copy.retire', settledDefinition.result);
-      return;
+    } else {
+      // The post-commit reconciliation read is refused with HTTP 503. Its typed
+      // Project-row failure code reaches the Action with the confirmed-retirement marker.
+      expect(settledDefinition).toMatchObject({ ok: false, errorCode: settlement === 'confirmed' ? 'project_account_rows_unavailable' : 'indeterminate',
+        details: { kind: 'outcomeUnknown' } });
     }
-    // The post-commit reconciliation read is refused with HTTP 503. Its typed
-    // Project-row failure code reaches the Action with the confirmed-retirement marker.
-    expect(settledDefinition).toMatchObject({ ok: false, errorCode: settlement === 'confirmed' ? 'project_account_rows_unavailable' : 'indeterminate',
-      details: { kind: 'outcomeUnknown' } });
+    // The graph owner validates both endpoint refs before its CAS. Retirement
+    // must not spend a second Account metadata purpose in the host adapter.
+    expect(readDemands[0]).toEqual({ kinds: ['workspace-ref', 'relationship-graph'] });
+    expect(readDemands).not.toContainEqual({ key: { kind: 'workspace-ref', serverId: 'home', id: ref.id } });
   });
 
   it('observes the actual queue without starting its accepted work, rejects pools and current missing roots', async () => {
@@ -395,6 +524,7 @@ describe('exact target worker status Action', () => {
     vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
       data: workerHomeGetData(url),
     }));
+    vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({ statuses: [workerControllerStatus(relationship)] });
     let rowsAvailable = true;
     vi.spyOn(axios, 'post').mockImplementation(async () => {
       if (!rowsAvailable) throw new Error('Home row observation unavailable');
@@ -484,10 +614,10 @@ describe('exact target worker status Action', () => {
       expect(await executor.execute('projects.worker.status', service, context))
         .toMatchObject({ ok: true, result: { eligible: false, explanation: 'unsupported' } });
       serviceLive = true;
-      drain.beginTemporaryDrain();
+      const releaseDrain = drain.beginTemporaryDrain();
       expect(await executor.execute('projects.worker.status', service, context))
         .toMatchObject({ ok: true, result: { eligible: false, explanation: 'draining' } });
-      drain.resume();
+      releaseDrain();
       rowsAvailable = false;
       expect(await executor.execute('projects.worker.status', service, context))
         .toMatchObject({ ok: true, result: { eligible: false, explanation: 'unavailable' } });
@@ -502,5 +632,157 @@ describe('exact target worker status Action', () => {
       await completion;
       await rm(rootPath, { recursive: true, force: true });
     }
+  });
+
+  it('surfaces workspace_sync_paused and workspace_sync_conflicted without workerCopy creation guidance', async () => {
+    for (const mode of ['paused_disabled', 'conflicted'] as const) {
+      await withTempDir(`worker-sync-refusal-${mode}-`, async rootPath => {
+        const credentials = { token: `worker-sync-refusal-${mode}`, encryption: null };
+        const source = { id: 'source', serverId: 'home', machineId: 'source', rootPath: '/source', createdAtMs: 1 };
+        const target = { ...source, id: 'copy', machineId: 'target', rootPath };
+        const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const relationship = { v: 1 as const, relationshipId: 'source-copy', controllerMachineId: 'source',
+          alphaWorkspaceRefId: source.id, betaWorkspaceRefId: target.id, mode: 'keep_both_in_sync' as const,
+          enabled: mode !== 'paused_disabled',
+          contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1,
+          provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: source.id, targetWorkspaceRefId: target.id } };
+        const graphKey = { kind: 'relationship-graph' };
+        vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: workerHomeGetData(url) }));
+        vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'listed', coverage: 'complete', rows: [
+          ...[source, target].map(value => { const key = { kind: 'workspace-ref', serverId: 'home', id: value.id };
+            return { key, revision: 0, content: { t: 'plain', v: { key, value } } }; }),
+          { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } },
+        ] } });
+        vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({
+          statuses: [{
+            ...workerControllerStatus(relationship),
+            state: mode === 'conflicted' ? 'conflicted' : 'paused',
+            conflictCount: mode === 'conflicted' ? 1 : 0,
+          }],
+        });
+        const admission = createProjectWorkerAdmission({ machineId: 'target', admissionDrain: createDaemonAdmissionDrain(),
+          readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'stored', metadataVersion: 1 }),
+          readMemory: () => ({ totalBytes: 8 * 1024 ** 3, availableBytes: 4 * 1024 ** 3 }) });
+        const producer = createProjectWorkerAction({ machineId: 'target', serverId: 'home',
+          serverHttpBaseUrl: 'https://home.invalid', credentials, admission, isFiniteExecutionLive: () => true });
+        const output = await producer({ actionId: 'projects.worker.status', input: {
+          workspace: { serverId: 'home', refId: source.id }, destination: { kind: 'machine', machineId: 'target' },
+          purpose: 'finite',
+        }, context: { serverId: 'home' } });
+        assertActionOutputContract('projects.worker.status', output);
+        expect(output).toMatchObject({
+          eligible: false,
+          explanation: mode === 'conflicted' ? 'workspace_sync_conflicted' : 'workspace_sync_paused',
+        });
+        expect(output).not.toHaveProperty('workerCopy');
+      });
+    }
+  });
+
+  it('emits live observedMemory on eligible workers and drives memory-aware pool candidate tiebreaking', async () => {
+    const { resolveMachinePoolWorkerCandidateV1 } = await import('@happier-dev/protocol/machines/pools/machinePoolWorkerPlacement');
+    await withTempDir('worker-observed-memory-', async rootPath => {
+      const gib = 1024 ** 3;
+      const credentials = { token: 'worker-observed-memory-owner', encryption: null };
+      const source = { id: 'source', serverId: 'home', machineId: 'source', rootPath: '/source', createdAtMs: 1 };
+      const copyLow = { ...source, id: 'copy-low', machineId: 'worker-low', rootPath };
+      const copyHigh = { ...source, id: 'copy-high', machineId: 'worker-high', rootPath };
+      const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+      const makeRel = (id: string, targetId: string) => ({ v: 1 as const, relationshipId: id, controllerMachineId: 'source',
+        alphaWorkspaceRefId: source.id, betaWorkspaceRefId: targetId, mode: 'keep_synced' as const, enabled: true,
+        contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1,
+        provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: source.id, targetWorkspaceRefId: targetId } });
+      const rels = [makeRel('rel-low', copyLow.id), makeRel('rel-high', copyHigh.id)];
+      const graphKey = { kind: 'relationship-graph' };
+      vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: workerHomeGetData(url) }));
+      vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'listed', coverage: 'complete', rows: [
+        ...[source, copyLow, copyHigh].map(value => { const key = { kind: 'workspace-ref', serverId: 'home', id: value.id };
+          return { key, revision: 0, content: { t: 'plain', v: { key, value } } }; }),
+        { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships: rels } } } },
+      ] } });
+      vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({
+        statuses: rels.map(rel => workerControllerStatus(rel)),
+      });
+      const makeProducer = (machineId: string, memory: ProjectWorkerMemoryObservation) => createProjectWorkerAction({
+        machineId, serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', credentials, isFiniteExecutionLive: () => true,
+        admission: createProjectWorkerAdmission({ machineId, admissionDrain: createDaemonAdmissionDrain(),
+          readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 2 }, source: 'stored', metadataVersion: 1 }),
+          readMemory: () => memory }),
+      });
+      const lowMemory = { totalBytes: 8 * gib, availableBytes: 2 * gib };
+      const highMemory = { totalBytes: 16 * gib, availableBytes: 12 * gib };
+      const producers = new Map([
+        ['worker-low', makeProducer('worker-low', lowMemory)],
+        ['worker-high', makeProducer('worker-high', highMemory)],
+      ]);
+
+      const highStatus = await producers.get('worker-high')!({ actionId: 'projects.worker.status', input: {
+        workspace: { serverId: 'home', refId: source.id }, destination: { kind: 'machine', machineId: 'worker-high' }, purpose: 'finite',
+      }, context: { serverId: 'home' } });
+      assertActionOutputContract('projects.worker.status', highStatus);
+      expect(highStatus).toMatchObject({ eligible: true, explanation: 'eligible', observedMemory: highMemory });
+
+      const poolId = '4e9648b6-6b2d-47dc-9e3f-d927a430102d';
+      for (const requestKey of ['req-1', 'req-2', 'req-3', 'req-4', 'req-5']) {
+        const selected = await resolveMachinePoolWorkerCandidateV1({
+          request: { poolId, requestKey, purpose: 'finite', workspace: { serverId: 'home', refId: source.id } },
+          pool: {
+            pool: {
+              id: poolId, name: 'Workers', revision: 1,
+              members: [
+                { machineId: 'worker-low', priorityTier: 0, enabled: true, state: 'connected' },
+                { machineId: 'worker-high', priorityTier: 0, enabled: true, state: 'connected' },
+              ],
+            },
+            availability: { state: 'ready', connectedCount: 2, enabledCount: 2 },
+          },
+          status: async req => ({ ok: true, result: await producers.get(req.destination.machineId)!({
+            actionId: 'projects.worker.status', input: req, context: { serverId: 'home' },
+          }) }),
+        });
+        expect(selected).toEqual({ kind: 'resolved', poolId, machineId: 'worker-high', priorityTier: 0 });
+      }
+    });
+  });
+
+  it('starts host eligibility observation in parallel with workspace snapshot reads inside projects.worker.status (F3)', async () => {
+    await withTempDir('worker-parallel-status-', async rootPath => {
+      const credentials = { token: 'worker-parallel-owner', encryption: null };
+      const source = { id: 'source', serverId: 'home', machineId: 'target', rootPath, createdAtMs: 1 };
+      const key = { kind: 'workspace-ref', serverId: 'home', id: source.id };
+      let releaseProjectRows!: () => void;
+      const projectRowsHeld = new Promise<void>(resolve => { releaseProjectRows = resolve; });
+      let policyStarted = false;
+      vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: workerHomeGetData(url) }));
+      vi.spyOn(axios, 'post').mockImplementation(async () => {
+        await projectRowsHeld;
+        return { status: 200, data: { status: 'listed', coverage: 'complete',
+          rows: [{ key, revision: 0, content: { t: 'plain', v: { key, value: source } } }] } };
+      });
+      const admission = createProjectWorkerAdmission({
+        machineId: 'target',
+        admissionDrain: createDaemonAdmissionDrain(),
+        readPolicy: async () => {
+          policyStarted = true;
+          return { status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'stored', metadataVersion: 1 };
+        },
+        readMemory: () => ({ totalBytes: 100, availableBytes: 100 }),
+      });
+      const producer = createProjectWorkerAction({
+        machineId: 'target', serverId: 'home', serverHttpBaseUrl: 'https://home.invalid',
+        credentials, admission, isFiniteExecutionLive: () => true,
+      });
+      const pending = producer({
+        actionId: 'projects.worker.status',
+        input: { workspace: { serverId: 'home', refId: source.id }, destination: { kind: 'machine', machineId: 'target' }, purpose: 'finite' },
+        context: { serverId: 'home' },
+      });
+      try {
+        await vi.waitFor(() => expect(policyStarted).toBe(true));
+      } finally {
+        releaseProjectRows();
+      }
+      expect(await pending).toMatchObject({ eligible: true, explanation: 'eligible' });
+    });
   });
 });

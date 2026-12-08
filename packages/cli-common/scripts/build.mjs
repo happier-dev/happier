@@ -12,6 +12,7 @@ import { resolveRemoteCommandPolicy } from '../../../apps/stack/scripts/utils/de
 import { createPackageDistBuildPlan } from './packageDistBuildPlan.mjs';
 import {
   cleanupPackageDistBuildArtifacts,
+  prepareTypeScriptBuildInvocation,
   resolveTypeScriptBuildInvocation,
   restorePackageDistFromBackup,
   stagePackageDistBuild,
@@ -19,6 +20,7 @@ import {
   verifyStagedPackageDistExports,
 } from './packageDistBuildPhases.mjs';
 import { verifyPackageExportTargets } from './verifyExports.mjs';
+import { bakeBuildDefaultProfile } from './bakeBuildDefaultProfile.mjs';
 
 export {
   cleanupPackageDistBuildArtifacts,
@@ -119,12 +121,14 @@ async function runTscBuild({
   stdio = 'inherit',
   runCommandImpl = spawnSync,
 }) {
-  const invocation = resolveTypeScriptBuildInvocation({
+  const invocation = await prepareTypeScriptBuildInvocation({
     packageDir,
-    outDir: stagingDistDir,
+    stagingDistDir,
     env,
   });
-  runChecked(invocation.command, invocation.args, { cwd: packageDir, env, stdio }, runCommandImpl);
+  runChecked(invocation.command, invocation.args, {
+    cwd: packageDir, env: { ...env, ...invocation.compilerThreadEnv }, stdio,
+  }, runCommandImpl);
 }
 
 function resolveDefaultPackageDir() {
@@ -134,7 +138,7 @@ function resolveDefaultPackageDir() {
 
 export async function buildPackageDistAtomically(options = {}) {
   const scope = resolvePackageDistBuildScope(options);
-  const { commandEnv, workspaceOutputDir, packageDir, packageJson, buildPlan,
+  const { commandEnv, workspaceOutputDir, packageDir, buildPlan,
     lockPath, lockTimeoutMs, lockPollMs } = scope;
   // The outer workspace publisher owns the joint package/admission scope for a
   // supplied stage. Injected compilers replace the genuine process boundary in
@@ -153,8 +157,10 @@ export async function buildPackageDistAtomically(options = {}) {
   const result = await runWorkspaceBuildAdmission({
     repoDir,
     command: process.execPath,
+    // The worker reads package.json from packageDir. The exports map alone
+    // can push a serialized manifest past the Windows command-line limit.
     args: [scriptPath, `--workspace-build-worker=${JSON.stringify({
-      packageDir, packageJson, buildPlan, lockPath, lockTimeoutMs, lockPollMs,
+      packageDir, buildPlan, lockPath, lockTimeoutMs, lockPollMs,
     })}`],
     locks: [{ path: lockPath, kind: 'workspace', timeoutMs: lockTimeoutMs,
       pollIntervalMs: lockPollMs, staleAfterMs: lockTimeoutMs }],
@@ -225,6 +231,8 @@ async function buildPackageDistUnderLock(options = {}, scope = resolvePackageDis
         },
       });
       stageRoot = stagedBuild.stageRoot;
+
+      await bakeBuildDefaultProfile({ stageDistDir: stagedBuild.stageDistDir, env: commandEnv });
 
       verifyStagedPackageDistExports({
         stageRoot: stagedBuild.stageRoot,

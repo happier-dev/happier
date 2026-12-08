@@ -52,10 +52,8 @@ export type SyncTuning = Readonly<{
     /** Debounce window for coalescing transcript retention sweeps. */
     sessionTranscriptRetentionSweepDebounceMs: number;
     sessionListEagerHydrationCount: number;
-    sessionListAppendEagerHydrationCount: number;
     sessionListBackgroundHydrationConcurrencyLimit: number;
     sessionListBackgroundHydrationMaxRows: number;
-    sessionViewportHydrationPriorityMaxRows: number;
     sessionListBackgroundHydrationYieldDelayMs: number;
     sessionListBackgroundHydrationYieldEveryRows: number;
     sessionListBackgroundHydrationApplyBatchSize: number;
@@ -68,14 +66,8 @@ export type SyncTuning = Readonly<{
     sessionSocketApplyCoalescingEnabled: boolean;
     sessionSocketApplyCoalescingWindowMs: number;
     sessionSocketApplyCoalescingMaxBatchSize: number;
-    sessionRealtimeProjectionMode: 'disabled' | 'shadow' | 'enabled';
     changesPageLimit: number;
-    changesMaxPagesPerResume: number;
-    webSyncInstanceLiveTtlMs: number;
-    webSyncInstanceHeartbeatMs: number;
     webSyncInstanceCursorRetentionMs: number;
-    webLifecycleHeartbeatTickMs: number;
-    webLifecycleHeartbeatDriftMs: number;
     nativeInactiveCheckpointDebounceMs: number;
     activityUpdateDebounceMs: number;
     safeCursorLagAlertMs: number;
@@ -88,10 +80,6 @@ export type SyncTuning = Readonly<{
      * (e.g. steering-capable send paths).
      */
     sessionRpcTimeoutMs: number;
-    /**
-     * Timeout for socket emit-with-ack operations (message commits, etc.).
-     */
-    socketAckTimeoutMs: number;
     syncPerformanceTelemetryEnabled: boolean;
     syncPerformanceTelemetrySlowThresholdMs: number;
     syncPerformanceTelemetryFlushIntervalMs: number;
@@ -176,11 +164,6 @@ function readNativeCryptoWorkerMode(obj: Record<string, unknown>): SyncTuning['n
     return value === 'off' || value === 'auto' || value === 'require' ? value : null;
 }
 
-function readSessionRealtimeProjectionMode(obj: Record<string, unknown>): SyncTuning['sessionRealtimeProjectionMode'] | null {
-    const value = obj.sessionRealtimeProjectionMode;
-    return value === 'disabled' || value === 'shadow' || value === 'enabled' ? value : null;
-}
-
 function readRatio(obj: Record<string, unknown>, key: keyof SyncTuning): number | null {
     const value = obj[key as string];
     if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -229,10 +212,8 @@ export function loadSyncTuning(opts?: {
         sessionTranscriptRetentionGraceMs: 3 * 60 * 1000,
         sessionTranscriptRetentionSweepDebounceMs: 1_000,
         sessionListEagerHydrationCount: 4,
-        sessionListAppendEagerHydrationCount: 50,
         sessionListBackgroundHydrationConcurrencyLimit: 1,
         sessionListBackgroundHydrationMaxRows: 0,
-        sessionViewportHydrationPriorityMaxRows: 4,
         sessionListBackgroundHydrationYieldDelayMs: 16,
         sessionListBackgroundHydrationYieldEveryRows: 4,
         sessionListBackgroundHydrationApplyBatchSize: 4,
@@ -245,14 +226,8 @@ export function loadSyncTuning(opts?: {
         sessionSocketApplyCoalescingEnabled: true,
         sessionSocketApplyCoalescingWindowMs: 16,
         sessionSocketApplyCoalescingMaxBatchSize: 64,
-        sessionRealtimeProjectionMode: 'enabled',
         changesPageLimit: 200,
-        changesMaxPagesPerResume: 5,
-        webSyncInstanceLiveTtlMs: 45_000,
-        webSyncInstanceHeartbeatMs: 15_000,
         webSyncInstanceCursorRetentionMs: 7 * 24 * 60 * 60 * 1000,
-        webLifecycleHeartbeatTickMs: 30_000,
-        webLifecycleHeartbeatDriftMs: 60_000,
         nativeInactiveCheckpointDebounceMs: 300,
         activityUpdateDebounceMs: 5_000,
         safeCursorLagAlertMs: 300_000,
@@ -261,7 +236,6 @@ export function loadSyncTuning(opts?: {
         invalidateSyncBackoffMinDelayMs: 500,
         invalidateSyncBackoffMaxDelayMs: 30_000,
         sessionRpcTimeoutMs: 7_500,
-        socketAckTimeoutMs: 7_500,
         syncPerformanceTelemetryEnabled: false,
         syncPerformanceTelemetrySlowThresholdMs: 50,
         syncPerformanceTelemetryFlushIntervalMs: 30_000,
@@ -329,10 +303,8 @@ export function loadSyncTuning(opts?: {
         sessionTranscriptRetentionGraceMs: readNumber(merged, 'sessionTranscriptRetentionGraceMs', { min: 0, max: 24 * 60 * 60 * 1000 }) ?? defaults.sessionTranscriptRetentionGraceMs,
         sessionTranscriptRetentionSweepDebounceMs: readNumber(merged, 'sessionTranscriptRetentionSweepDebounceMs', { min: 0, max: 60_000 }) ?? defaults.sessionTranscriptRetentionSweepDebounceMs,
         sessionListEagerHydrationCount: readNumber(merged, 'sessionListEagerHydrationCount', { min: 0, max: 200 }) ?? defaults.sessionListEagerHydrationCount,
-        sessionListAppendEagerHydrationCount: readNumber(merged, 'sessionListAppendEagerHydrationCount', { min: 0, max: 200 }) ?? defaults.sessionListAppendEagerHydrationCount,
         sessionListBackgroundHydrationConcurrencyLimit: readNumber(merged, 'sessionListBackgroundHydrationConcurrencyLimit', { min: 1, max: 20 }) ?? defaults.sessionListBackgroundHydrationConcurrencyLimit,
         sessionListBackgroundHydrationMaxRows: readNumber(merged, 'sessionListBackgroundHydrationMaxRows', { min: 0, max: 200 }) ?? defaults.sessionListBackgroundHydrationMaxRows,
-        sessionViewportHydrationPriorityMaxRows: readNumber(merged, 'sessionViewportHydrationPriorityMaxRows', { min: 0, max: 100 }) ?? defaults.sessionViewportHydrationPriorityMaxRows,
         sessionListBackgroundHydrationYieldDelayMs: readNumber(merged, 'sessionListBackgroundHydrationYieldDelayMs', { min: 0, max: 1_000 }) ?? defaults.sessionListBackgroundHydrationYieldDelayMs,
         sessionListBackgroundHydrationYieldEveryRows: readNumber(merged, 'sessionListBackgroundHydrationYieldEveryRows', { min: 1, max: 20 }) ?? defaults.sessionListBackgroundHydrationYieldEveryRows,
         sessionListBackgroundHydrationApplyBatchSize: readNumber(merged, 'sessionListBackgroundHydrationApplyBatchSize', { min: 1, max: 20 }) ?? defaults.sessionListBackgroundHydrationApplyBatchSize,
@@ -345,14 +317,8 @@ export function loadSyncTuning(opts?: {
         sessionSocketApplyCoalescingEnabled: readBoolean(merged, 'sessionSocketApplyCoalescingEnabled') ?? defaults.sessionSocketApplyCoalescingEnabled,
         sessionSocketApplyCoalescingWindowMs: readNumber(merged, 'sessionSocketApplyCoalescingWindowMs', { min: 0, max: 200 }) ?? defaults.sessionSocketApplyCoalescingWindowMs,
         sessionSocketApplyCoalescingMaxBatchSize: readNumber(merged, 'sessionSocketApplyCoalescingMaxBatchSize', { min: 2, max: 1000 }) ?? defaults.sessionSocketApplyCoalescingMaxBatchSize,
-        sessionRealtimeProjectionMode: readSessionRealtimeProjectionMode(merged) ?? defaults.sessionRealtimeProjectionMode,
         changesPageLimit: readNumber(merged, 'changesPageLimit', { min: 1, max: 10_000 }) ?? defaults.changesPageLimit,
-        changesMaxPagesPerResume: readNumber(merged, 'changesMaxPagesPerResume', { min: 1, max: 100 }) ?? defaults.changesMaxPagesPerResume,
-        webSyncInstanceLiveTtlMs: readNumber(merged, 'webSyncInstanceLiveTtlMs', { min: 1_000, max: 24 * 60 * 60 * 1000 }) ?? defaults.webSyncInstanceLiveTtlMs,
-        webSyncInstanceHeartbeatMs: readNumber(merged, 'webSyncInstanceHeartbeatMs', { min: 1_000, max: 60 * 60 * 1000 }) ?? defaults.webSyncInstanceHeartbeatMs,
         webSyncInstanceCursorRetentionMs: readNumber(merged, 'webSyncInstanceCursorRetentionMs', { min: 60_000, max: 365 * 24 * 60 * 60 * 1000 }) ?? defaults.webSyncInstanceCursorRetentionMs,
-        webLifecycleHeartbeatTickMs: readNumber(merged, 'webLifecycleHeartbeatTickMs', { min: 1_000, max: 60 * 60 * 1000 }) ?? defaults.webLifecycleHeartbeatTickMs,
-        webLifecycleHeartbeatDriftMs: readNumber(merged, 'webLifecycleHeartbeatDriftMs', { min: 1_000, max: 24 * 60 * 60 * 1000 }) ?? defaults.webLifecycleHeartbeatDriftMs,
         nativeInactiveCheckpointDebounceMs: readNumber(merged, 'nativeInactiveCheckpointDebounceMs', { min: 0, max: 10_000 }) ?? defaults.nativeInactiveCheckpointDebounceMs,
         activityUpdateDebounceMs: readNumber(merged, 'activityUpdateDebounceMs', { min: 1_000, max: 60_000 }) ?? defaults.activityUpdateDebounceMs,
         safeCursorLagAlertMs: readNumber(merged, 'safeCursorLagAlertMs', { min: 1_000, max: 24 * 60 * 60 * 1000 }) ?? defaults.safeCursorLagAlertMs,
@@ -361,7 +327,6 @@ export function loadSyncTuning(opts?: {
         invalidateSyncBackoffMinDelayMs: readNumber(merged, 'invalidateSyncBackoffMinDelayMs', { min: 50, max: 60_000 }) ?? defaults.invalidateSyncBackoffMinDelayMs,
         invalidateSyncBackoffMaxDelayMs: readNumber(merged, 'invalidateSyncBackoffMaxDelayMs', { min: 50, max: 10 * 60_000 }) ?? defaults.invalidateSyncBackoffMaxDelayMs,
         sessionRpcTimeoutMs: readNumber(merged, 'sessionRpcTimeoutMs', { min: 250, max: 10 * 60_000 }) ?? defaults.sessionRpcTimeoutMs,
-        socketAckTimeoutMs: readNumber(merged, 'socketAckTimeoutMs', { min: 250, max: 10 * 60_000 }) ?? defaults.socketAckTimeoutMs,
         syncPerformanceTelemetryEnabled: readBoolean(merged, 'syncPerformanceTelemetryEnabled') ?? defaults.syncPerformanceTelemetryEnabled,
         syncPerformanceTelemetrySlowThresholdMs: readNumber(merged, 'syncPerformanceTelemetrySlowThresholdMs', { min: 1, max: 60_000 }) ?? defaults.syncPerformanceTelemetrySlowThresholdMs,
         syncPerformanceTelemetryFlushIntervalMs: readNumber(merged, 'syncPerformanceTelemetryFlushIntervalMs', { min: 1_000, max: 10 * 60_000 }) ?? defaults.syncPerformanceTelemetryFlushIntervalMs,

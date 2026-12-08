@@ -1,63 +1,37 @@
 /**
- * Global configuration for Happier CLI
+ * Host identity and Session runtime configuration for Happier CLI
  * 
- * Centralizes all configuration including environment variables and paths
+ * Host bootstrap owns persisted paths; hosted Sessions supply their admitted runtime policy.
  * Environment files should be loaded using Node's --env-file flag
  */
 
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveCliHomeStoragePaths } from './configuration/homeStoragePaths'
-import { readCliProcessArgs } from './cli/parseArgs'
+import { readCliProcessArgs } from './cli/processArgs'
 import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from './utils/env/runtimeContextArgv'
-import {
-  resolveManagedCliReleaseChannelSync,
-} from '@happier-dev/cli-common/firstPartyRuntime'
+import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel'
+import { resolveBuildDefaultProfile, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud'
+import { applyPersistedManagedToolsRoot } from '@happier-dev/cli-common/firstPartyRuntime/managedToolsLayout'
 import { CANONICAL_DAEMON_STATE_BASENAME } from './daemon/ownership/daemonOwnershipPaths'
 import { isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from './server/serverId'
-import packageJson from '../package.json'
+import packageJson from '../package.json' with { type: 'json' }
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings'
 import { resolveIntEnvWithBounds } from './configuration/resolveIntEnvWithBounds'
-import { HappierReplayWritableMaxSeedCharsSchema } from '@happier-dev/protocol/sessions/replay-seed-budget';
 import { resolveCliHappyHomeDir } from './configuration/resolveCliHappyHomeDir'
+import { ensurePrivateDirectoryPreservingTraversalSync } from './utils/fs/protectedLocalState'
 import {
   readActiveServerFromSettingsFile,
   resolveServerSelection,
 } from './configuration/serverSelection'
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
-import type { ClientEncryptionRequirement } from '@happier-dev/protocol';
-import { readFiniteTransferConfig } from '@happier-dev/transfers/node'
-import { TerminalPresentUserPolicySchema } from '@happier-dev/protocol/actions/invocationAuthority';
-import type { TerminalPresentUserPolicy } from '@happier-dev/protocol/actions/invocationAuthority';
+import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { loadOrganizationPolicy } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
+import { SessionRuntimeConfiguration } from './configuration/sessionRuntimeConfiguration';
+import { readHostedSessionScope } from './agent/runtime/lifecycle/hostedSessionScope';
 
-export const DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS = 100_000_000;
-export const DEFAULT_EXECUTION_RUN_WAIT_MCP_TIMEOUT_GRACE_MS = 60_000;
-const MAX_SAFE_NODE_TIMEOUT_MS = 2_147_000_000;
-
-export type ShellBridgeContextEnvMode = 'off' | 'home' | 'full';
-
-function resolveShellBridgeContextEnvMode(env: NodeJS.ProcessEnv): ShellBridgeContextEnvMode {
-  const raw = String(env.HAPPIER_SHELL_BRIDGE_CONTEXT_ENV ?? '').trim().toLowerCase();
-  if (raw === 'home' || raw === 'full') return raw;
-  return 'off';
-}
-
-function resolveClientEncryptionRequirementEnv(env: NodeJS.ProcessEnv): ClientEncryptionRequirement {
-  const raw = String(env.HAPPIER_ENCRYPTION_REQUIREMENT ?? '').trim().toLowerCase();
-  if (!raw || raw === 'follow_account') return 'follow_account';
-  if (raw === 'require_e2ee') return 'require_e2ee';
-  throw new Error(
-    'Invalid HAPPIER_ENCRYPTION_REQUIREMENT; expected "follow_account" or "require_e2ee"',
-  );
-}
-
-function resolveTerminalPresentUserPolicyEnv(env: NodeJS.ProcessEnv): TerminalPresentUserPolicy | undefined {
-  const raw = String(env.HAPPIER_CLI_PRESENT_USER ?? '').trim().toLowerCase();
-  if (!raw) return undefined;
-  const parsed = TerminalPresentUserPolicySchema.safeParse(raw);
-  if (parsed.success) return parsed.data;
-  throw new Error('Invalid HAPPIER_CLI_PRESENT_USER; expected "allowed" or "disallowed"');
-}
+export { DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS, DEFAULT_EXECUTION_RUN_WAIT_MCP_TIMEOUT_GRACE_MS } from './configuration/sessionRuntimeConfiguration';
+export type { ShellBridgeContextEnvMode } from './configuration/sessionRuntimeConfiguration';
 
 export function isDaemonProcessArgv(args: readonly string[]): boolean {
   if (args.length < 2) return false
@@ -87,7 +61,8 @@ function normalizeDaemonProcessInheritedEnv(params: Readonly<{
   }
 }
 
-class Configuration {
+class Configuration extends SessionRuntimeConfiguration {
+  public readonly organizationPolicy: OrganizationPolicyLoadResult;
   /** Canonical Home identity for profiles, enrollment and links; not the runtime HTTP destination. */
   public readonly serverUrl: string
   /** Configured profile route. Runtime requests use resolveServerHttpBaseUrl() instead. */
@@ -101,6 +76,7 @@ class Configuration {
   public readonly activeServerId: string
   public readonly isDaemonProcess: boolean
   public readonly publicReleaseRing: PublicReleaseRingId;
+  public readonly buildDefaultProfile: BuildDefaultProfile;
 
   // Directories and paths (from persistence)
   public readonly happyHomeDir: string
@@ -116,10 +92,6 @@ class Configuration {
   public readonly daemonLockFile: string
   // Session attach file pruning (best-effort; defense-in-depth for crash-before-read scenarios).
   public readonly sessionAttachFileMaxAgeMs: number
-  // Session control HTTP timeouts (v2 sessions endpoints; archive/unarchive, list, etc).
-  public readonly sessionControlHttpTimeoutMs: number
-  // Vendor CLI `--help` invocation timeout (defense-in-depth against hung vendor CLIs).
-  public readonly vendorCliHelpTimeoutMs: number
   // Spawn/restart coordination: when resuming an existing session while a stop is in-flight, wait
   // briefly for the runner to exit so we don't strand the session stopped due to idempotency.
   public readonly daemonSpawnExistingSessionWaitForExitMs: number
@@ -133,145 +105,13 @@ class Configuration {
   public readonly daemonStopSessionWaitForExitPollIntervalMs: number
   // Managed runtime installable auto-update background check interval.
   public readonly installablesRuntimeAutoUpdateCheckIntervalMs: number
-  // File system RPC limits (Files tab + transfers).
-  public readonly filesReadMaxBytes: number
-  public readonly filesDirectoryListMaxEntries: number
-  public readonly filesDirectoryTreeMaxDepth: number
-  public readonly filesDirectoryTreeMaxNodes: number
-  // Prompt transfer payload limits (prompt assets + prompt registry items).
-  public readonly promptTransferJsonMaxBytes: number
-  public readonly filesTransferChunkBytes: number
-  public readonly filesTransferSessionTtlMs: number
-  public readonly filesUploadMaxFileBytes: number
-  public readonly filesDownloadMaxFileBytes: number
-  public readonly filesZipMaxTotalBytes: number
-  public readonly filesZipMaxEntryCount: number
-  public readonly sessionMediaMaxBytesPerSession: number
-  public readonly sessionMediaMaxBytesPerWorkspace: number
-  public readonly filesZipExcludedTopLevelDirs: readonly string[]
   public readonly currentCliVersion: string
-
-  public readonly isExperimentalEnabled: boolean
-  public readonly socketForceWebsocketOnly: boolean
-  public readonly socketIoTransports: string[]
-
-  // Session connection keep-alive (ephemeral thinking state + online presence).
-  public readonly sessionKeepAliveIdleMs: number
-  public readonly sessionKeepAliveThinkingMs: number
-
-  public readonly pendingQueueStateReconcileThrottleMs: number
-  public readonly promptLoopUserMessageSeqWaitTimeoutMs: number
-
-  // Codex app-server terminal notification settle time (allows slightly late item notifications to land before flushing).
-  public readonly codexAppServerTurnCompletionSettleMs: number
-
-  // MCP server SSE keepalive (prevents client idle timeouts on long-lived streams).
-  public readonly mcpSseKeepAliveIntervalMs: number | null
-  // MCP client request timeouts for tool calls proxied by Happier-owned bridges.
-  public readonly mcpToolCallTimeoutMs: number
-  public readonly mcpExecutionRunWaitTimeoutGraceMs: number
-
-  // Transcript lookup / recovery (fallback path when socket ACK/broadcast is missed).
-  public readonly transcriptLookupRequestTimeoutMs: number
-  public readonly transcriptLookupPollIntervalMs: number
-  public readonly transcriptLookupErrorBackoffBaseMs: number
-  public readonly transcriptLookupErrorBackoffMaxMs: number
-  public readonly transcriptLookupKeepAliveEnabled: boolean
-
-  public readonly transcriptRecoveryDelayMs: number
-  public readonly transcriptRecoveryMaxWaitMs: number
-  public readonly transcriptRecoveryMaxConcurrent: number
-  public readonly transcriptRecoveryErrorLogThrottleMs: number
-
-  // Startup transcript catch-up (avoids missing early prompts; prevents replaying entire history into the agent queue).
-  public readonly startupTranscriptCatchUpSeqRewind: number
-
-  // Claude remote TaskOutput sidechain import limits (defense-in-depth against huge transcripts).
-  public readonly claudeTaskOutputMaxPendingPerAgent: number
-  public readonly claudeTaskOutputMaxSeenUuidsPerSidechain: number
-  public readonly claudeTaskOutputMaxToolUseEntries: number
-  public readonly claudeTaskOutputMaxAgentMappings: number
-
-  // Claude subagent local JSONL follower (used in remote mode when Task returns output_file).
-  public readonly claudeSubagentJsonlPollIntervalMs: number
-
-  // Claude permission handler metadata watcher (prevents tight loops when metadata updates are unavailable).
-  public readonly claudeMetadataWatcherIdleBackoffMs: number
-
-  // Claude local transcript scanner (UI-facing missing-transcript warning delay).
-  public readonly claudeTranscriptMissingWarningMs: number
-
-	  // Claude JSONL transcript repair (missing tool_result injection for interrupted tool calls).
-	  public readonly claudeTranscriptRepairWaitForToolUseIdsTimeoutMs: number
-	  public readonly claudeTranscriptRepairWaitForToolUseIdsPollIntervalMs: number
-	
-	  // Claude remote launcher: grace window between requesting a turn interrupt and force-aborting
-	  // the underlying Claude Code subprocess during teardown (switch/exit).
-  public readonly claudeRemoteInterruptThenTeardownGraceMs: number
-  public readonly claudeLocalAbortEscalateAfterMs: number
-  public readonly claudeLocalAbortKillAfterMs: number
-
-	  // Claude Task tool policy (remote mode).
-	  public readonly claudeTaskAllowRunInBackground: boolean
-  /**
-   * When a user aborts a Claude session, the vendor SDK may surface a cancellation as a process-level
-   * unhandledRejection (known "Operation aborted" error). Within this short window after a user abort,
-   * the CLI treats that specific error as non-fatal so the session runner does not crash and respawn.
-   */
-  public readonly claudeAbortUnhandledRejectionIgnoreWindowMs: number
-  /**
-   * When a user approves ExitPlanMode, the UI/metadata update that clears plan mode may arrive slightly
-   * after Claude resumes tool execution. This latch window ensures same-turn tool calls are not denied
-   * as "still in plan mode" while the metadata update propagates.
-   */
-  public readonly claudeExitPlanModeLatchMs: number
-  /** Max number of per-message localIds remembered for ExitPlanMode latch. */
-  public readonly claudeExitPlanModeLatchMaxEntries: number
-
-  // Permission-request push notifications (best-effort; bounded retries).
-  public readonly permissionRequestPushRetryDelaysMs: readonly number[]
-  public readonly permissionRequestPushRetryMaxMs: number
-  public readonly permissionRequestPushDedupeMaxEntries: number
-  public readonly readyNotificationAssistantTextMaxChars: number
-
-  // Execution runs and one-shot tasks (session-process budgets).
-  public readonly executionRunsMaxConcurrentPerSession: number | null
-  public readonly oneShotTasksMaxConcurrentPerSession: number | null
-  public readonly executionRunsBoundedTimeoutMs: number | null
-  public readonly executionRunsReviewBoundedTimeoutMs: number | null
-  public readonly voiceAgentResponseTimeoutMs: number
-  public readonly executionRunsMaxTurns: number | null
-  public readonly executionBudgetMaxConcurrentTotalPerSession: number | null
-  public readonly executionBudgetMaxConcurrentByClass: Readonly<Record<string, number>>
-
-  // Memory search (daemon-local indexing) limits.
-  public readonly memoryMaxTranscriptWindowMessages: number
+  // Daemon-local memory embedding requests; transcript window policy is Session-scoped.
   public readonly memoryEmbeddingsRemoteRequestTimeoutMs: number
 
-  // Replay-fork synopsis lookup (memory artifacts may be older than the most recent replay page).
-  public readonly replaySynopsisScanMaxPages: number
-  public readonly replaySynopsisScanPageSize: number
-  // Replay seed prompt budget (prevents oversized provider prompts).
-  public readonly replaySeedMaxChars: number
-  // Replay transcript fetch size for seed hydration (best-effort; bounded by server /v1/messages limit).
-  public readonly replaySeedCandidateLimit: number
-  // Requests ONE seed hydration may spend walking the transcript backwards.
-  public readonly replaySeedMaxTranscriptRequests: number
-  // Wall clock for that whole walk (it runs while the user is waiting).
-  public readonly replaySeedTranscriptDeadlineMs: number
-
-  // Startup coordinator / deferred session buffering (fast-start).
-  public readonly startupTimingEnabled: boolean
-  public readonly startupDeferredSessionBufferMaxEntries: number
-  public readonly startupDeferredSessionBufferMaxBytes: number
-  public readonly startupPermissionSeedTranscriptTake: number
-  public readonly startupOverridesCacheMaxAgeMs: number
-  // Shell-bridge command context env policy (default: off).
-  public readonly shellBridgeContextEnvMode: ShellBridgeContextEnvMode
-  public readonly clientEncryptionRequirement: ClientEncryptionRequirement
-  public readonly terminalPresentUserPolicy: TerminalPresentUserPolicy | undefined
-
-  constructor() {
+  constructor(organizationPolicy: OrganizationPolicyLoadResult = loadOrganizationPolicy()) {
+    super(process.env);
+    this.organizationPolicy = organizationPolicy;
     // Check if we're running as daemon based on process args
     const { args } = parseRuntimeContextPrefixArgs(readCliProcessArgs())
     this.isDaemonProcess = isDaemonProcessArgv(args)
@@ -280,14 +120,23 @@ class Configuration {
       isDaemonProcess: this.isDaemonProcess,
     })
     this.publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv }).ringId
+    this.buildDefaultProfile = resolveBuildDefaultProfile(undefined, this.publicReleaseRing)
 
     // Directory configuration - Priority: HAPPIER_HOME_DIR env > default home dir
-    this.happyHomeDir = resolveCliHappyHomeDir(process.env)
+    this.happyHomeDir = resolveCliHappyHomeDir(process.env, this.publicReleaseRing)
+    applyPersistedManagedToolsRoot({ env: process.env, happyHomeDir: this.happyHomeDir })
 
     const homeStoragePaths = resolveCliHomeStoragePaths(this.happyHomeDir)
     this.logsDir = homeStoragePaths.logsDir
     this.settingsFile = homeStoragePaths.settingsFile
     this.serversDir = homeStoragePaths.serversDir
+    if (process.platform !== 'win32') {
+      try {
+        if (existsSync(this.settingsFile)) chmodSync(this.settingsFile, 0o600)
+      } catch {
+        // Best-effort tightening before the settings snapshot observes the file.
+      }
+    }
 
     const envServerUrl = (process.env.HAPPIER_SERVER_URL ?? '').toString().trim();
     const envLocalServerUrl = (process.env.HAPPIER_LOCAL_SERVER_URL ?? '').toString().trim();
@@ -310,6 +159,8 @@ class Configuration {
       envActiveServerId,
       persisted,
       serversDir: this.serversDir,
+      organizationPolicy: this.organizationPolicy,
+      buildDefaultProfile: this.buildDefaultProfile,
     });
 
     this.serverUrl = resolved.serverUrl
@@ -319,9 +170,6 @@ class Configuration {
     this.activeServerId = sanitizeServerIdForFilesystem(resolved.activeServerId, 'cloud')
 
     this.activeServerDir = join(this.serversDir, this.activeServerId)
-    this.shellBridgeContextEnvMode = resolveShellBridgeContextEnvMode(process.env)
-    this.clientEncryptionRequirement = resolveClientEncryptionRequirementEnv(process.env)
-    this.terminalPresentUserPolicy = resolveTerminalPresentUserPolicyEnv(process.env)
     this.legacyPrivateKeyFile = join(this.happyHomeDir, 'access.key')
     this.privateKeyFile = join(this.activeServerDir, 'access.key')
     this.installationIdentityFile = join(this.happyHomeDir, 'installation-identity.json')
@@ -341,21 +189,6 @@ class Configuration {
         : Number.isFinite(attachMaxAgeMs) && attachMaxAgeMs >= 1
           ? attachMaxAgeMs
           : 10 * 60_000;
-
-    // Default: 60s. Defensive minimum: 1s.
-    this.sessionControlHttpTimeoutMs = resolveIntEnvWithBounds('HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS', {
-      min: 1000, default: 60_000,
-    });
-
-    const vendorHelpTimeoutRaw = String(process.env.HAPPIER_VENDOR_CLI_HELP_TIMEOUT_MS ?? '').trim();
-    const vendorHelpTimeoutMs = Number.parseInt(vendorHelpTimeoutRaw, 10);
-    // Default: 5s. Set to 0 to disable timeouts.
-    this.vendorCliHelpTimeoutMs =
-      vendorHelpTimeoutRaw === '0'
-        ? 0
-        : Number.isFinite(vendorHelpTimeoutMs) && vendorHelpTimeoutMs >= 250
-          ? Math.min(vendorHelpTimeoutMs, 60_000)
-          : 5_000;
 
     // Default: 5s. Set to 0 to disable waiting.
     this.daemonSpawnExistingSessionWaitForExitMs = resolveIntEnvWithBounds(
@@ -388,444 +221,10 @@ class Configuration {
       { min: 60_000, default: 6 * 60 * 60_000 },
     );
 
-    // Default: 2.5MB. Defensive minimum: 1 byte.
-    this.filesReadMaxBytes = resolveIntEnvWithBounds('HAPPIER_FILES_READ_MAX_BYTES', {
-      min: 1, default: 2_500_000,
-    });
-    this.filesDirectoryListMaxEntries = resolveIntEnvWithBounds('HAPPIER_FILES_DIRECTORY_LIST_MAX_ENTRIES', {
-      min: 1, max: 20_000, default: 500,
-    });
-    this.filesDirectoryTreeMaxDepth = resolveIntEnvWithBounds('HAPPIER_FILES_DIRECTORY_TREE_MAX_DEPTH', {
-      min: 0, max: 25, default: 5,
-    });
-    this.filesDirectoryTreeMaxNodes = resolveIntEnvWithBounds('HAPPIER_FILES_DIRECTORY_TREE_MAX_NODES', {
-      min: 1, max: 100_000, default: 2_000,
-    });
-
-    // Default: 2.5MB. Defensive min: 1 byte; max: 10MB.
-    this.promptTransferJsonMaxBytes = resolveIntEnvWithBounds('HAPPIER_PROMPT_TRANSFER_JSON_MAX_BYTES', {
-      min: 1, max: 10_000_000, default: 2_500_000,
-    });
-
-    const fileTransferConfig = readFiniteTransferConfig(process.env);
-    this.filesTransferChunkBytes = fileTransferConfig.chunkSizeBytes;
-    this.filesTransferSessionTtlMs = fileTransferConfig.ttlMs;
-
-    // Default: 50MB. Defensive minimum: 1 byte.
-    this.filesUploadMaxFileBytes = resolveIntEnvWithBounds('HAPPIER_FILES_UPLOAD_MAX_FILE_BYTES', {
-      min: 1, default: 50 * 1024 * 1024,
-    });
-
-    // Default: 50MB. Defensive minimum: 1 byte.
-    this.filesDownloadMaxFileBytes = resolveIntEnvWithBounds('HAPPIER_FILES_DOWNLOAD_MAX_FILE_BYTES', {
-      min: 1, default: 50 * 1024 * 1024,
-    });
-
-    // Default: 100MB. Defensive minimum: 1 byte.
-    this.filesZipMaxTotalBytes = resolveIntEnvWithBounds('HAPPIER_FILES_ZIP_MAX_TOTAL_BYTES', {
-      min: 1, default: 100 * 1024 * 1024,
-    });
-
-    // Default: 10k. Defensive minimum: 1 entry; max: 100k.
-    this.filesZipMaxEntryCount = resolveIntEnvWithBounds('HAPPIER_FILES_ZIP_MAX_ENTRY_COUNT', {
-      min: 1, max: 100_000, default: 10_000,
-    });
-
-    // Default: 512MB per session and 2GB per workspace for local session media.
-    this.sessionMediaMaxBytesPerSession = resolveIntEnvWithBounds('HAPPIER_SESSION_MEDIA_MAX_BYTES_PER_SESSION', {
-      min: 1, default: 512 * 1024 * 1024,
-    });
-    this.sessionMediaMaxBytesPerWorkspace = resolveIntEnvWithBounds('HAPPIER_SESSION_MEDIA_MAX_BYTES_PER_WORKSPACE', {
-      min: 1, default: 2 * 1024 * 1024 * 1024,
-    });
-
-    const defaultZipExcludedTopLevelDirs = '.git,.sl,node_modules,.happier';
-    const filesZipExcludedTopLevelDirsRaw = String(process.env.HAPPIER_FILES_ZIP_EXCLUDED_TOP_LEVEL_DIRS ?? '').trim();
-    const zipExcludedTopLevelDirsCsv = filesZipExcludedTopLevelDirsRaw || defaultZipExcludedTopLevelDirs;
-    const zipExcludedTopLevelDirs = zipExcludedTopLevelDirsCsv
-      .split(',')
-      .map((value) => value.trim())
-      .filter((value) => value.length > 0);
-    const zipExcludedUnique = new Set<string>();
-    const zipExcludedOut: string[] = [];
-    for (const value of zipExcludedTopLevelDirs) {
-      if (zipExcludedUnique.has(value)) continue;
-      zipExcludedUnique.add(value);
-      zipExcludedOut.push(value);
-    }
-    this.filesZipExcludedTopLevelDirs = zipExcludedOut;
-
-    this.isExperimentalEnabled = ['true', '1', 'yes'].includes(process.env.HAPPIER_EXPERIMENTAL?.toLowerCase() || '');
-    const forceWebsocketRaw = (process.env.HAPPIER_SOCKET_FORCE_WEBSOCKET ?? '').toString().trim().toLowerCase();
-    this.socketForceWebsocketOnly = ['true', '1', 'yes', 'on'].includes(forceWebsocketRaw);
-
-    const socketTransportsRaw = (process.env.HAPPIER_SOCKET_TRANSPORTS ?? '').toString().trim().toLowerCase();
-    const parsedSocketTransports = (() => {
-      if (!socketTransportsRaw) return null;
-      const allowed = new Set(['websocket', 'polling']);
-      const seen = new Set<string>();
-      const out: string[] = [];
-      for (const raw of socketTransportsRaw.split(',')) {
-        const value = raw.trim().toLowerCase();
-        if (!value) continue;
-        if (!allowed.has(value)) continue;
-        if (seen.has(value)) continue;
-        seen.add(value);
-        out.push(value);
-      }
-      return out.length > 0 ? out : null;
-    })();
-
-    // Default to polling-first so Socket.IO can reliably upgrade to websocket when the reverse proxy supports it.
-    // This avoids "websocket-first" failure modes where some proxies/CDNs break the upgrade path and do not cleanly
-    // fall back, which can leave machines appearing offline even though HTTP polling is functional.
-    this.socketIoTransports =
-      parsedSocketTransports
-      ?? (this.socketForceWebsocketOnly ? ['websocket'] : ['polling', 'websocket']);
-
-    // Defaults chosen to balance UI responsiveness and background traffic:
-    // - thinking: ~2s so UI connecting mid-turn sees 'thinking' quickly
-    // - idle: ~15s to reduce noise while maintaining presence
-    this.sessionKeepAliveIdleMs = resolveIntEnvWithBounds('HAPPIER_SESSION_KEEPALIVE_IDLE_MS', {
-      min: 1000, default: 15_000,
-    });
-    this.sessionKeepAliveThinkingMs = resolveIntEnvWithBounds('HAPPIER_SESSION_KEEPALIVE_THINKING_MS', {
-      min: 500, default: 2_000,
-    });
-
-    this.pendingQueueStateReconcileThrottleMs = resolveIntEnvWithBounds(
-      'HAPPIER_PENDING_QUEUE_STATE_RECONCILE_THROTTLE_MS',
-      { min: 1_000, max: 60_000, default: 15_000 },
-    );
-
-    this.promptLoopUserMessageSeqWaitTimeoutMs = resolveIntEnvWithBounds(
-      'HAPPIER_PROMPT_LOOP_USER_MESSAGE_SEQ_WAIT_TIMEOUT_MS',
-      { min: 0, max: 10_000, default: 1_000 },
-    );
-
-    this.codexAppServerTurnCompletionSettleMs = resolveIntEnvWithBounds(
-      'HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS',
-      { min: 0, max: 5_000, default: 25 },
-    );
-
-    const mcpKeepAliveRaw = String(process.env.HAPPIER_MCP_SSE_KEEPALIVE_INTERVAL_MS ?? '').trim();
-    const mcpKeepAliveMs = Number.parseInt(mcpKeepAliveRaw, 10);
-    // Default: 15s. Must be < client idle timeouts (~5 minutes observed in Claude Code logs).
-    // Set to 0 to disable (not recommended).
-    this.mcpSseKeepAliveIntervalMs =
-      mcpKeepAliveRaw === '0' ? null : (Number.isFinite(mcpKeepAliveMs) && mcpKeepAliveMs >= 10 ? mcpKeepAliveMs : 15_000);
-    this.mcpToolCallTimeoutMs = resolveIntEnvWithBounds('HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS', {
-      min: 1,
-      max: MAX_SAFE_NODE_TIMEOUT_MS,
-      default: DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS,
-    });
-    this.mcpExecutionRunWaitTimeoutGraceMs = resolveIntEnvWithBounds(
-      'HAPPIER_MCP_EXECUTION_RUN_WAIT_TIMEOUT_GRACE_MS',
-      {
-        min: 0,
-        max: MAX_SAFE_NODE_TIMEOUT_MS,
-        default: DEFAULT_EXECUTION_RUN_WAIT_MCP_TIMEOUT_GRACE_MS,
-      },
-    );
-
-    const parseCsvNumberList = (raw: string, opts: { min: number; max: number }): number[] | null => {
-      const value = raw.trim();
-      if (!value) return null;
-      const out: number[] = [];
-      const seen = new Set<number>();
-      for (const part of value.split(',')) {
-        const trimmed = part.trim();
-        if (!trimmed) continue;
-        const parsed = Number.parseInt(trimmed, 10);
-        if (!Number.isFinite(parsed)) continue;
-        const clamped = Math.max(opts.min, Math.min(opts.max, parsed));
-        if (seen.has(clamped)) continue;
-        seen.add(clamped);
-        out.push(clamped);
-      }
-      return out.length > 0 ? out : null;
-    };
-
-    const pushRetryDelays =
-      parseCsvNumberList(String(process.env.HAPPIER_PERMISSION_REQUEST_PUSH_RETRY_DELAYS_MS ?? ''), { min: 0, max: 600_000 })
-      ?? [2_500, 10_000, 30_000, 60_000];
-    this.permissionRequestPushRetryDelaysMs = pushRetryDelays;
-
-    this.permissionRequestPushRetryMaxMs = resolveIntEnvWithBounds(
-      'HAPPIER_PERMISSION_REQUEST_PUSH_RETRY_MAX_MS',
-      { min: 0, max: 60 * 60_000, default: 10 * 60_000 },
-    );
-    this.permissionRequestPushDedupeMaxEntries = resolveIntEnvWithBounds(
-      'HAPPIER_PERMISSION_REQUEST_PUSH_DEDUPE_MAX',
-      { min: 0, max: 50_000, default: 2_000 },
-    );
-    this.readyNotificationAssistantTextMaxChars = resolveIntEnvWithBounds(
-      'HAPPIER_READY_NOTIFICATION_ASSISTANT_TEXT_MAX_CHARS',
-      { min: 40, max: 2_000, default: 500 },
-    );
-
-    this.transcriptLookupRequestTimeoutMs = resolveIntEnvWithBounds(
-      'HAPPIER_TRANSCRIPT_LOOKUP_REQUEST_TIMEOUT_MS',
-      { min: 250, default: 10_000 },
-    );
-    this.transcriptLookupPollIntervalMs = resolveIntEnvWithBounds(
-      'HAPPIER_TRANSCRIPT_LOOKUP_POLL_INTERVAL_MS',
-      { min: 10, default: 150 },
-    );
-
-    const transcriptLookupErrorBackoffBaseRaw = Number.parseInt(
-      String(process.env.HAPPIER_TRANSCRIPT_LOOKUP_ERROR_BACKOFF_BASE_MS ?? ''),
-      10,
-    );
-    this.transcriptLookupErrorBackoffBaseMs =
-      Number.isFinite(transcriptLookupErrorBackoffBaseRaw) && transcriptLookupErrorBackoffBaseRaw >= 10
-        ? transcriptLookupErrorBackoffBaseRaw
-        : Math.max(50, this.transcriptLookupPollIntervalMs);
-
-    const transcriptLookupErrorBackoffMaxRaw = Number.parseInt(
-      String(process.env.HAPPIER_TRANSCRIPT_LOOKUP_ERROR_BACKOFF_MAX_MS ?? ''),
-      10,
-    );
-    this.transcriptLookupErrorBackoffMaxMs =
-      Number.isFinite(transcriptLookupErrorBackoffMaxRaw) && transcriptLookupErrorBackoffMaxRaw >= this.transcriptLookupErrorBackoffBaseMs
-        ? transcriptLookupErrorBackoffMaxRaw
-        : Math.max(this.transcriptLookupErrorBackoffBaseMs, 2_000);
-
-    const transcriptLookupKeepAliveRaw = String(process.env.HAPPIER_TRANSCRIPT_LOOKUP_KEEPALIVE ?? '').trim().toLowerCase();
-    this.transcriptLookupKeepAliveEnabled =
-      transcriptLookupKeepAliveRaw.length === 0 ? true : ['1', 'true', 'yes', 'on'].includes(transcriptLookupKeepAliveRaw);
-
-    this.transcriptRecoveryDelayMs = resolveIntEnvWithBounds('HAPPIER_TRANSCRIPT_RECOVERY_DELAY_MS', {
-      min: 0, default: 500,
-    });
-    this.transcriptRecoveryMaxWaitMs = resolveIntEnvWithBounds('HAPPIER_TRANSCRIPT_RECOVERY_MAX_WAIT_MS', {
-      min: 250, default: 7_500,
-    });
-
-    this.transcriptRecoveryMaxConcurrent = resolveIntEnvWithBounds('HAPPIER_TRANSCRIPT_RECOVERY_MAX_CONCURRENT', {
-      min: 1, default: 3,
-    });
-
-    this.transcriptRecoveryErrorLogThrottleMs = resolveIntEnvWithBounds(
-      'HAPPIER_TRANSCRIPT_RECOVERY_ERROR_LOG_THROTTLE_MS',
-      { min: 0, default: 5_000 },
-    );
-
-    this.startupTranscriptCatchUpSeqRewind = resolveIntEnvWithBounds(
-      'HAPPIER_STARTUP_TRANSCRIPT_CATCH_UP_SEQ_REWIND',
-      { min: 0, default: 1, max: 1000 },
-    );
-
-    this.claudeTaskOutputMaxPendingPerAgent = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_TASKOUTPUT_MAX_PENDING_PER_AGENT', { min: 0, default: 2000 },
-    );
-    this.claudeTaskOutputMaxSeenUuidsPerSidechain = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_TASKOUTPUT_MAX_SEEN_UUIDS_PER_SIDECHAIN', { min: 0, default: 5000 },
-    );
-    this.claudeTaskOutputMaxToolUseEntries = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_TASKOUTPUT_MAX_TOOLUSE_ENTRIES', { min: 0, default: 5000 },
-    );
-    this.claudeTaskOutputMaxAgentMappings = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_TASKOUTPUT_MAX_AGENT_MAPPINGS', { min: 0, default: 2000 },
-    );
-
-    // Default: 250ms. Most imports will be watcher-driven; this is a safety net if fs watch misses events.
-    this.claudeSubagentJsonlPollIntervalMs = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_SUBAGENT_JSONL_POLL_INTERVAL_MS', { min: 25, default: 250 },
-    );
-
-    // Default: 250ms. Prevents tight loops when waitForMetadataUpdate returns false (e.g. detached session client).
-    this.claudeMetadataWatcherIdleBackoffMs = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_METADATA_WATCHER_IDLE_BACKOFF_MS',
-      { min: 25, max: 60_000, default: 250 },
-    );
-
-    // Default: 15s. Set to 0 to disable.
-    this.claudeTranscriptMissingWarningMs = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_TRANSCRIPT_MISSING_WARNING_MS',
-      { min: 0, max: 2 * 60_000, default: 15_000 },
-    );
-
-    // Default: 250ms. Best-effort grace window for the transcript to settle and for tool_use/tool_result
-    // blocks to flush to disk before we attempt to patch missing tool_result entries after an interrupt.
-    this.claudeTranscriptRepairWaitForToolUseIdsTimeoutMs = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_TRANSCRIPT_REPAIR_WAIT_TOOL_USE_IDS_TIMEOUT_MS',
-      { min: 0, max: 60_000, default: 250 },
-    );
-    this.claudeTranscriptRepairWaitForToolUseIdsPollIntervalMs = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_TRANSCRIPT_REPAIR_WAIT_TOOL_USE_IDS_POLL_INTERVAL_MS',
-      { min: 10, max: 5_000, default: 25 },
-    );
-
-    // Default: 5000ms. On switch/exit we prefer to request a turn interrupt first, then allow a brief
-    // window for Claude to cleanly settle before we force-abort the subprocess.
-    this.claudeRemoteInterruptThenTeardownGraceMs = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_REMOTE_INTERRUPT_THEN_TEARDOWN_GRACE_MS',
-      { min: 0, max: 30_000, default: 5_000 },
-    );
-
-    // Default: 3000ms. On local mode switching we send SIGINT first, then give Claude Code some time
-    // to close cleanly before escalating signals.
-    this.claudeLocalAbortEscalateAfterMs = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_LOCAL_ABORT_ESCALATE_AFTER_MS',
-      { min: 0, max: 60_000, default: 3_000 },
-    );
-    // Default: 15000ms. Hard kill is a last resort; allow generous time for shutdown.
-    this.claudeLocalAbortKillAfterMs = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_LOCAL_ABORT_KILL_AFTER_MS',
-      { min: 0, max: 5 * 60_000, default: 15_000 },
-    );
-
-    const allowTaskBackgroundRaw = String(process.env.HAPPIER_CLAUDE_TASK_ALLOW_RUN_IN_BACKGROUND ?? '')
-      .trim()
-      .toLowerCase();
-    this.claudeTaskAllowRunInBackground = ['1', 'true', 'yes', 'on'].includes(allowTaskBackgroundRaw);
-
-    // Default: 10s. Set to 0 to disable suppression.
-    this.claudeAbortUnhandledRejectionIgnoreWindowMs = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_ABORT_UNHANDLED_REJECTION_IGNORE_WINDOW_MS',
-      { min: 0, max: 60_000, default: 10_000 },
-    );
-
-    // Default: 15s. Needs to be long enough to cover same-turn tool calls while metadata update propagates.
-    this.claudeExitPlanModeLatchMs = resolveIntEnvWithBounds('HAPPIER_CLAUDE_EXIT_PLAN_MODE_LATCH_MS', {
-      min: 0, max: 5 * 60_000, default: 15_000,
-    });
-    this.claudeExitPlanModeLatchMaxEntries = resolveIntEnvWithBounds(
-      'HAPPIER_CLAUDE_EXIT_PLAN_MODE_LATCH_MAX_ENTRIES',
-      { min: 1, max: 2_000, default: 100 },
-    );
-
-    const maxConcurrentRunsRaw = Number.parseInt(String(process.env.HAPPIER_EXECUTION_RUNS_MAX_CONCURRENT_PER_SESSION ?? ''), 10);
-    const boundedTimeoutRaw = Number.parseInt(String(process.env.HAPPIER_EXECUTION_RUNS_BOUNDED_TIMEOUT_MS ?? ''), 10);
-    const reviewBoundedTimeoutRaw = Number.parseInt(
-      String(process.env.HAPPIER_EXECUTION_RUNS_REVIEW_BOUNDED_TIMEOUT_MS ?? ''),
-      10,
-    );
-    const maxTurnsRaw = Number.parseInt(String(process.env.HAPPIER_EXECUTION_RUNS_MAX_TURNS ?? ''), 10);
-    const budgetTotalRaw = Number.parseInt(String(process.env.HAPPIER_EXECUTION_BUDGET_MAX_CONCURRENT_TOTAL_PER_SESSION ?? ''), 10);
-    const budgetByClassRaw = String(process.env.HAPPIER_EXECUTION_BUDGET_MAX_CONCURRENT_BY_CLASS_JSON ?? '').trim();
-
-    // Intentionally unlimited by default: execution runs are first-class sub-sessions and should not
-    // inherit an arbitrary product cap unless an operator explicitly configures one.
-    this.executionRunsMaxConcurrentPerSession =
-      Number.isFinite(maxConcurrentRunsRaw) && maxConcurrentRunsRaw >= 1 ? maxConcurrentRunsRaw : null;
-    const maxConcurrentOneShotTasksRaw = Number.parseInt(
-      String(process.env.HAPPIER_ONE_SHOT_TASKS_MAX_CONCURRENT_PER_SESSION ?? ''),
-      10,
-    );
-    // Intentionally unlimited by default: one-shot tasks can be long-lived,
-    // and concurrency limits should only be applied when an operator explicitly configures them.
-    this.oneShotTasksMaxConcurrentPerSession =
-      Number.isFinite(maxConcurrentOneShotTasksRaw) && maxConcurrentOneShotTasksRaw >= 1
-        ? maxConcurrentOneShotTasksRaw
-        : null;
-    // Intentionally no wall-clock timeout by default: users should stop long-running plan/delegate/review
-    // runs explicitly, while operators can still opt into caps via env overrides.
-    this.executionRunsBoundedTimeoutMs =
-      Number.isFinite(boundedTimeoutRaw) && boundedTimeoutRaw >= 1_000 ? boundedTimeoutRaw : null;
-    this.executionRunsReviewBoundedTimeoutMs =
-      Number.isFinite(reviewBoundedTimeoutRaw) && reviewBoundedTimeoutRaw >= 1_000 ? reviewBoundedTimeoutRaw : null;
-    this.voiceAgentResponseTimeoutMs = resolveIntEnvWithBounds('HAPPIER_VOICE_AGENT_RESPONSE_TIMEOUT_MS', {
-      min: 1_000,
-      default: 120_000,
-    });
-    // Intentionally unlimited by default: long-lived execution runs should not stop unexpectedly.
-    this.executionRunsMaxTurns = Number.isFinite(maxTurnsRaw) && maxTurnsRaw >= 1 ? Math.trunc(maxTurnsRaw) : null;
-
-    this.executionBudgetMaxConcurrentTotalPerSession =
-      Number.isFinite(budgetTotalRaw) && budgetTotalRaw >= 1 ? budgetTotalRaw : null;
-
-    const parsedBudgetByClass: Record<string, number> = {};
-    if (budgetByClassRaw) {
-      try {
-        const parsed = JSON.parse(budgetByClassRaw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-            const cls = String(key ?? '').trim();
-            if (!cls) continue;
-            const num = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10);
-            if (!Number.isFinite(num)) continue;
-            const int = Math.floor(num);
-            if (int < 1) continue;
-            parsedBudgetByClass[cls] = int;
-          }
-        }
-      } catch {
-        // ignore invalid json
-      }
-    }
-    this.executionBudgetMaxConcurrentByClass = Object.freeze(parsedBudgetByClass);
-
-    // Default: 250 messages. Hard bounds protect daemon from excessive replay windows.
-    // Min 50 ensures meaningful windows; max 500 matches server enforcement.
-    this.memoryMaxTranscriptWindowMessages = resolveIntEnvWithBounds(
-      'HAPPIER_MEMORY_MAX_TRANSCRIPT_WINDOW_MESSAGES',
-      { min: 50, max: 500, default: 250 },
-    );
     this.memoryEmbeddingsRemoteRequestTimeoutMs = resolveIntEnvWithBounds(
       'HAPPIER_MEMORY_EMBEDDINGS_REMOTE_REQUEST_TIMEOUT_MS',
       { min: 1_000, default: 15_000 },
     );
-
-    // Default: 6 pages (enough to find the latest memory synopsis without scanning arbitrarily far back).
-    // Min 0 disables the scan; max 25 is a hard safety cap.
-    this.replaySynopsisScanMaxPages = resolveIntEnvWithBounds('HAPPIER_REPLAY_SYNOPSIS_SCAN_MAX_PAGES', {
-      min: 0, max: 25, default: 6,
-    });
-    // Default: 500 (server max). Min 1; max 500 to match server enforcement.
-    this.replaySynopsisScanPageSize = resolveIntEnvWithBounds('HAPPIER_REPLAY_SYNOPSIS_SCAN_PAGE_SIZE', {
-      min: 1, max: 500, default: 500,
-    });
-    // The operator's total cap remains authoritative at dispatch, including
-    // for an already-sealed seed. A positive configured total is kept exactly;
-    // the actual frame and reservation determine whether context can fit.
-    const replaySeedMaxChars = HappierReplayWritableMaxSeedCharsSchema.safeParse(
-      Number(process.env.HAPPIER_REPLAY_MAX_SEED_CHARS),
-    );
-    this.replaySeedMaxChars = replaySeedMaxChars.success ? replaySeedMaxChars.data : 120_000;
-    // Default: 500 (server max). Min 50 ensures meaningful context; max 500 matches server enforcement.
-    this.replaySeedCandidateLimit = resolveIntEnvWithBounds('HAPPIER_REPLAY_SEED_CANDIDATE_LIMIT', {
-      min: 50, max: 500, default: 500,
-    });
-    // Default: 8 requests per hydration. `/v1/sessions/:id/messages` is shared and
-    // rate-limited per user, and the walk is bounded by CHARACTERS, not requests —
-    // 8 full pages is what it takes to fill the default 120k budget even when the
-    // server ignores the role filter and the yield collapses to raw-row density.
-    // The ceiling is per hydration, never per chain segment.
-    this.replaySeedMaxTranscriptRequests = resolveIntEnvWithBounds('HAPPIER_REPLAY_SEED_MAX_TRANSCRIPT_REQUESTS', {
-      min: 1, max: 24, default: 8,
-    });
-    // Default: 15s for the whole walk. The per-request timeout is 10s, so an
-    // unbounded walk could sit for 80s in a path that runs AFTER the source
-    // runtime was stopped and while the user is waiting for the switch.
-    this.replaySeedTranscriptDeadlineMs = resolveIntEnvWithBounds('HAPPIER_REPLAY_SEED_TRANSCRIPT_DEADLINE_MS', {
-      min: 1_000, max: 120_000, default: 15_000,
-    });
-
-    const startupTimingRaw = String(process.env.HAPPIER_STARTUP_TIMING_ENABLED ?? '').trim().toLowerCase();
-    this.startupTimingEnabled = startupTimingRaw === '1' || startupTimingRaw === 'true' || startupTimingRaw === 'yes' || startupTimingRaw === 'on';
-
-    // Defaults: conservative bounds to buffer early startup writes until the server session attaches.
-    this.startupDeferredSessionBufferMaxEntries = resolveIntEnvWithBounds(
-      'HAPPIER_STARTUP_DEFERRED_SESSION_MAX_ENTRIES', { min: 10, default: 500 },
-    );
-    this.startupDeferredSessionBufferMaxBytes = resolveIntEnvWithBounds(
-      'HAPPIER_STARTUP_DEFERRED_SESSION_MAX_BYTES', { min: 1024, default: 256_000 },
-    );
-
-    // Default: 50 messages (enough to recover the latest permission intent without excessive transcript fetches).
-    this.startupPermissionSeedTranscriptTake = resolveIntEnvWithBounds(
-      'HAPPIER_STARTUP_PERMISSION_SEED_TRANSCRIPT_TAKE',
-      { min: 1, max: 500, default: 50 },
-    );
-
-    // Default: 7 days. Used only to seed fast-start permission/model defaults when explicit args are missing.
-    this.startupOverridesCacheMaxAgeMs = resolveIntEnvWithBounds(
-      'HAPPIER_STARTUP_OVERRIDES_CACHE_MAX_AGE_MS',
-      { min: 0, default: 7 * 24 * 60 * 60 * 1000 },
-    );
-
     this.currentCliVersion = packageJson.version
 
     // Variant configuration is handled by caller/UX; configuration must not write to stdout/stderr.
@@ -835,7 +234,7 @@ class Configuration {
     }
     if (process.platform !== 'win32') {
       try {
-        chmodSync(this.happyHomeDir, 0o700)
+        ensurePrivateDirectoryPreservingTraversalSync(this.happyHomeDir)
       } catch {
         // best-effort
       }
@@ -872,7 +271,6 @@ class Configuration {
     // Best-effort tightening for existing sensitive files (covers upgrades from older versions).
     if (process.platform !== 'win32') {
       const maybeSensitiveFiles = [
-        this.settingsFile,
         this.legacyPrivateKeyFile,
         this.privateKeyFile,
         this.installationIdentityFile,
@@ -892,8 +290,29 @@ class Configuration {
 }
 
 applyRuntimeContextPrefixEnv(readCliProcessArgs(), process.env)
-export let configuration: Configuration = new Configuration()
+
+/** Keep existing typed property consumers while selecting policy at its Session owner. */
+function configurationView(host: Configuration): Configuration {
+  return new Proxy(host, {
+    get(target, property, receiver) {
+      const policy = readHostedSessionScope()?.runtimeConfiguration;
+      return policy && Object.hasOwn(policy, property)
+        ? Reflect.get(policy, property)
+        : Reflect.get(target, property, receiver);
+    },
+    set(target, property, value, receiver) {
+      const policy = readHostedSessionScope()?.runtimeConfiguration;
+      return policy && Object.hasOwn(policy, property)
+        ? Reflect.set(policy, property, value)
+        : Reflect.set(target, property, value, receiver);
+    },
+  });
+}
+
+export let configuration: Configuration = configurationView(new Configuration())
 
 export function reloadConfiguration(): void {
-  configuration = new Configuration()
+  configuration = configurationView(new Configuration(configuration.organizationPolicy))
+  const scope = readHostedSessionScope();
+  if (scope) scope.runtimeConfiguration = new SessionRuntimeConfiguration(scope.environment);
 }

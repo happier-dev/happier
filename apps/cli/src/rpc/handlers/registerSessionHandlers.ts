@@ -7,7 +7,7 @@ import { registerTransferUploadRpcHandlers } from '@/transfers/rpc/registerTrans
 import { registerTransferDownloadRpcHandlers } from '@/transfers/rpc/registerTransferDownloadRpcHandlers';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import { resolveServerRoutedTransferMaxBytes } from '@/transfers/policy/serverRoutedTransferPolicy';
-export { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+export { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 export type { SpawnSessionErrorCode, SpawnSessionErrorDetail } from '@happier-dev/protocol';
 export type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { registerCapabilitiesHandlers } from './capabilities';
@@ -20,6 +20,8 @@ import { registerWorkspaceFileReplaceHandlers } from './workspaceFileReplace';
 import { registerDifftasticHandler } from './difftastic';
 import { registerSessionUserMessageSendHandler } from './sessionUserMessageSend';
 import { registerSessionControlHandlers, type SessionRuntimeControls } from './sessionControls';
+import { registerSessionAgentTerminalHandlers } from './sessionAgentTerminal';
+import { registerSessionPermissionRpcHandlers } from './sessionPermissions';
 import {
     registerDaemonContributionRegistryProjectionHandler,
     type DaemonContributionRegistryProjectionRegistrationOptions,
@@ -37,6 +39,9 @@ import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import { SESSION_TRANSCRIPT_RPC_SCOPES } from './actionSpecRpcRegistration';
 import { registerActionSpecRpcHandlers } from './registerActionSpecRpcHandlers';
 import type { FilesystemAccessPolicy } from './fileSystem/accessPolicy/filesystemAccessPolicy';
+import { createFilesystemEffectAdmission, createFilesystemEffectRpcRegistrar, type FilesystemEffectAdmission } from './fileSystem/accessPolicy/filesystemEffectAdmission';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { createSessionAttachmentNativeRegistrar, type SessionAttachmentNativeRuntime, type SessionAttachmentRequester } from './fileSystem/sessionAttachmentIntake';
 import type { LocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
 import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
@@ -151,8 +156,13 @@ export function registerSessionHandlers(
         revalidateExplicitUserRequest?: Parameters<typeof registerSessionUserMessageSendHandler>[1]['revalidateExplicitUserRequest'];
         waitForSessionRuntimeControls?: (signal?: AbortSignal) => Promise<boolean>;
         accessPolicy?: FilesystemAccessPolicy;
+        filesystemEffectAdmission?: FilesystemEffectAdmission;
+        readSessionAttachmentNativeRuntime?: () => SessionAttachmentNativeRuntime | null | undefined;
         executionBudgetRegistry?: ExecutionBudgetRegistry;
         admissionDrain?: DaemonAdmissionDrain;
+        nativeOperationRuntime?: NonNullable<Parameters<typeof registerBashHandler>[2]>['nativeOperationRuntime'];
+        readAgentIsolation?: NonNullable<Parameters<typeof registerBashHandler>[2]>['readAgentIsolation'];
+        resolveHostHomeServerIdentityId?: (signal?: AbortSignal) => Promise<string | null>;
         transcriptActionExecutor?: RpcActionExecutor | null;
         workspaceFileReplaceActionExecutor?: RpcActionExecutor;
         resolveWorkspaceFileReplaceActionExecutor?: () => RpcActionExecutor | null;
@@ -180,21 +190,42 @@ export function registerSessionHandlers(
     }>,
 ): Readonly<{
     dispose: () => Promise<void>;
+    readSessionAttachmentRequester: (method: string) => SessionAttachmentRequester | null | undefined;
     resolveSessionAttachment: (handle: import('@happier-dev/protocol').SessionAttachmentHandleV1) => ReturnType<TransferSessionStore['getIssuedAttachment']>;
 }> {
     const accessPolicy = opts?.accessPolicy ?? { kind: 'osUser' };
+    const filesystemServerProfileId = configuration.activeServerId;
+    const filesystemEffectAdmission = opts?.filesystemEffectAdmission ?? createFilesystemEffectAdmission({
+        resolveHomeServerIdentityId: () => resolveServerProfileHomeIdentityId(filesystemServerProfileId),
+    });
     const authorizedSessionRpcHandlerManager = createAuthorizedSessionRpcRegistrar(
         rpcHandlerManager,
         opts?.sessionId ?? null,
     );
+    // Remote mediation is routed to the Session process that owns the live
+    // permission handler, not the Machine registrar. Install generic routes
+    // before specialized Session controls/permission handlers replace theirs.
+    if (opts?.sessionId) registerSessionPermissionRpcHandlers({
+        rpcHandlerManager: authorizedSessionRpcHandlerManager,
+        // ApiSessionClient supplies its Home-bound shared Action executor here.
+        ...(opts.transcriptActionExecutor ? { actionExecutor: opts.transcriptActionExecutor } : {}),
+    });
     const sessionAttachmentStore = opts?.sessionId
         ? new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs, expiryTrigger: 'self' })
         : null;
+    let nativeAttachments: ReturnType<typeof createSessionAttachmentNativeRegistrar> | undefined;
     if (sessionAttachmentStore && opts?.sessionId) {
         const sessionId = opts.sessionId;
         const pathAllowanceRegistry = createTransferPathAllowanceRegistry();
         const sessionRpcTransferMaxBytes = resolveServerRoutedTransferMaxBytes();
-        registerTransferUploadRpcHandlers(authorizedSessionRpcHandlerManager, {
+        nativeAttachments = createSessionAttachmentNativeRegistrar({
+            delegate: authorizedSessionRpcHandlerManager,
+            readRuntime: opts.readSessionAttachmentNativeRuntime,
+            store: sessionAttachmentStore,
+            configuration: { sessionAttachment: { sessionId }, sessionRpcTransferMaxBytes },
+        });
+        const attachmentRpcHandlerManager = createFilesystemEffectRpcRegistrar(nativeAttachments.registrar, filesystemEffectAdmission);
+        registerTransferUploadRpcHandlers(attachmentRpcHandlerManager, {
             workingDirectory,
             accessPolicy,
             store: sessionAttachmentStore,
@@ -205,7 +236,7 @@ export function registerSessionHandlers(
                 resolveSessionWorkingDirectory: async (requestedSessionId) => requestedSessionId === sessionId ? workingDirectory : null,
             },
         });
-        registerTransferDownloadRpcHandlers(authorizedSessionRpcHandlerManager, {
+        registerTransferDownloadRpcHandlers(attachmentRpcHandlerManager, {
             workingDirectory,
             accessPolicy,
             store: sessionAttachmentStore,
@@ -215,9 +246,13 @@ export function registerSessionHandlers(
         });
     }
 
-    registerBashHandler(rpcHandlerManager, workingDirectory, { accessPolicy, executionBudgetRegistry: opts?.executionBudgetRegistry, admissionDrain: opts?.admissionDrain });
+    registerBashHandler(rpcHandlerManager, workingDirectory, { accessPolicy, executionBudgetRegistry: opts?.executionBudgetRegistry, admissionDrain: opts?.admissionDrain,
+        nativeOperationRuntime: opts?.nativeOperationRuntime,
+        readAgentIsolation: opts?.readAgentIsolation,
+        resolveHostHomeServerIdentityId: opts?.resolveHostHomeServerIdentityId });
     // Checklist-based machine capability registry (replaces legacy detect-cli / detect-capabilities / dep-status).
     registerCapabilitiesHandlers(rpcHandlerManager, {
+        filesystemEffectAdmission,
         ...(opts?.getAgentCatalogObservation
             ? { getAgentCatalogObservation: opts.getAgentCatalogObservation }
             : {}),
@@ -245,23 +280,26 @@ export function registerSessionHandlers(
         browserControl: opts?.browserControl ?? null,
     });
     registerDaemonBrowserDiagnosticsSnapshotHandler(rpcHandlerManager, {
-        browserDiagnostics: opts?.browserDiagnostics ?? null,
+        browserDiagnostics: opts?.browserDiagnostics ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
     });
     registerDaemonBrowserRecordingHandlers(rpcHandlerManager, {
-        browserRecording: opts?.browserRecording ?? null,
+        browserRecording: opts?.browserRecording ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
     });
     registerDaemonSimulatorPreviewHandlers(rpcHandlerManager, {
         simulatorPreview: opts?.simulatorPreview ?? null,
     });
     registerPreviewEnvHandler(rpcHandlerManager);
-    registerWorkspaceFileListHandler(rpcHandlerManager, workingDirectory, { accessPolicy });
-    registerWorkspaceFileSearchHandler(rpcHandlerManager, workingDirectory, { accessPolicy });
-    registerWorkspaceFileReplaceHandlers(rpcHandlerManager, workingDirectory, { accessPolicy,
+    registerWorkspaceFileListHandler(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission,
+        failure => ({ ok: false, errorCode: failure.errorCode, details: failure.details })), workingDirectory, { accessPolicy });
+    registerWorkspaceFileSearchHandler(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission,
+        failure => ({ ok: false, code: failure.errorCode, message: failure.error, details: failure.details })), workingDirectory, { accessPolicy });
+    registerWorkspaceFileReplaceHandlers(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission,
+        failure => ({ ok: false, code: failure.errorCode, details: failure.details })), workingDirectory, { accessPolicy,
         actionExecutor: opts?.workspaceFileReplaceActionExecutor,
         resolveActionExecutor: opts?.resolveWorkspaceFileReplaceActionExecutor,
         machineId: opts?.workspaceFileReplaceMachineId,
     });
-    registerDifftasticHandler(rpcHandlerManager, workingDirectory, { accessPolicy });
+    registerDifftasticHandler(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission), workingDirectory, { accessPolicy });
     registerSessionUserMessageSendHandler(authorizedSessionRpcHandlerManager, {
         workingDirectory,
         sessionId: opts?.sessionId ?? null,
@@ -279,6 +317,11 @@ export function registerSessionHandlers(
         waitForSessionRuntimeControls: opts?.waitForSessionRuntimeControls,
         notifyUsageLimitWaitResumeCancelled: opts?.notifyUsageLimitWaitResumeCancelled ?? null,
     });
+    if (opts?.sessionId) registerSessionAgentTerminalHandlers(authorizedSessionRpcHandlerManager, {
+        sessionId: opts.sessionId,
+        sessionRuntimeControls: opts.sessionRuntimeControls,
+        waitForSessionRuntimeControls: opts.waitForSessionRuntimeControls,
+    });
     registerSessionTranscriptRpcHandlers({
         rpcHandlerManager: authorizedSessionRpcHandlerManager,
         ...(opts?.transcriptActionExecutor ? { actionExecutor: opts.transcriptActionExecutor } : {}),
@@ -291,9 +334,13 @@ export function registerSessionHandlers(
         }),
     });
     return {
+        readSessionAttachmentRequester: method => nativeAttachments?.readRequester(method),
         resolveSessionAttachment: handle => handle.sessionId === opts?.sessionId
             ? sessionAttachmentStore?.getIssuedAttachment(handle) ?? null
             : null,
-        dispose: async () => { await sessionAttachmentStore?.dispose(); },
+        dispose: async () => {
+            try { await nativeAttachments?.dispose(); }
+            finally { await sessionAttachmentStore?.dispose(); }
+        },
     };
 }

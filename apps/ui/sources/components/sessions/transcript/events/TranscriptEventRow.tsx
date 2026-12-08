@@ -3,7 +3,7 @@ import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { readSessionAgentTransitionDividerV1 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { readSessionTransitionDivider } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { isConnectedServiceRuntimeAuthRecoveryCancellation } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
@@ -11,19 +11,24 @@ import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { AgentTransitionDividerRow } from '@/components/sessions/transcript/agentTransition/AgentTransitionDividerRow';
 import { Text } from '@/components/ui/text/Text';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
+import { presentSessionAuthSwitchFailure, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import {
     isTerminalComposerDraftBlockedEvent,
     readTerminalComposerDraftBlockedStateAtMs,
 } from '@/components/sessions/terminalComposer/terminalComposerDraftBlockedEvent';
 import { useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
-import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
+import { useQualifiedConnectedAccountTargetPresentations, type QualifiedConnectedAccountPresentationTarget } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
+import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { AgentEvent } from "@happier-dev/session-core/raw";
 import { t } from '@/text';
+import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { TranscriptEventEmphasis } from './transcriptEventEmphasis';
 
@@ -50,12 +55,35 @@ import { followInputNeedsYou } from '@/sync/domains/session/input/hostAuthoredIn
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { HappierBodyEdgeContext, HappierPressable, HAPPIER_STATE_LINE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 
 const EVENT_ICON_SIZE = 18;
 // Derived, not chosen: the spinner replaces the glyph in the same slot, so it must paint the same
 // amount of ink. It was 20 against an 18pt glyph, i.e. larger than the checkmark it settles into.
 const EVENT_SPINNER_SIZE = iconMatchedSpinnerSize(EVENT_ICON_SIZE);
 export const EVENT_ICON_CONTAINER_SIZE = 20;
+
+/**
+ * A quiet one-line event in the transcript's event column (a Voice conversation continuing on another
+ * device, a Voice call ending): glyph and words in the event row's slot and type, no card.
+ */
+export function TranscriptEventLine(props: Readonly<{
+    icon: IconName;
+    testID?: string;
+    /** Renders the words in the event row's text style (a caller may need its own Find highlighting). */
+    renderText: (textStyle: typeof styles.lineText) => React.ReactNode;
+}>) {
+    const { theme } = useUnistyles();
+    return <View testID={props.testID} style={[styles.container, styles.row]}>
+        {/* The glyph steps down with the meta-size words, on the event column's axis. */}
+        <View style={[styles.iconContainer, styles.lineIconContainer]}>
+            <Icon name={props.icon} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+        </View>
+        <View style={styles.textColumn}>{props.renderText(styles.lineText)}</View>
+    </View>;
+}
 
 /** One presenter shared by original Follow inputs and their WorkerUpdate cards. */
 export function TranscriptHostWakeNotice(props: Readonly<{ count: number }>) {
@@ -139,17 +167,16 @@ function CapabilityNoticeLink(props: Readonly<{ notice: CapabilityNoticePresenta
     const { theme } = useUnistyles();
     const router = useRouter();
     return (
-        <Pressable
+        <HappierPressable
             testID="transcript-event-capability-notice-open"
             accessibilityRole="link"
             accessibilityLabel={props.notice.linkLabel}
             onPress={() => router.push(props.notice.href as never)}
-            hitSlop={8}
             style={({ pressed }) => [styles.noticeLink, { opacity: pressed ? motionTokens.press.opacitySubtle : 1 }]}
         >
             <Text style={[styles.detailText, { color: theme.colors.text.secondary }]}>{props.notice.linkLabel}</Text>
             <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-        </Pressable>
+        </HappierPressable>
     );
 }
 
@@ -202,7 +229,7 @@ function TerminalComposerClearEventAction(props: Readonly<{
             ) : (
                 <Icon name="x-circle" size={14} color={theme.colors.state.danger.foreground} />
             )}
-            <Text style={[styles.actionText, { color: theme.colors.state.danger.foreground }]}>
+            <Text style={[styles.actionText, { color: theme.colors.state.danger.textForeground }]}>
                 {terminalComposerClear.busy
                     ? t('session.pendingMessages.clearComposer.clearing')
                     : t('session.pendingMessages.clearComposer.action')}
@@ -232,13 +259,9 @@ function formatQuotaResetTime(timestampMs: number): string {
 function formatConnectedServiceSwitchAttemptFailureText(event: Extract<AgentEvent, { type: 'connected-service-account-switch-attempt' }>): string {
     const diagnostic = 'diagnostic' in event ? event.diagnostic : undefined;
     const diagnosticPresentation = resolveConnectedServiceUxDiagnosticPresentation(diagnostic);
-    const text = diagnosticPresentation
+    return diagnosticPresentation
         ? t(diagnosticPresentation.statusKey)
-        : t('connectedServices.authSwitch.switchFailed');
-    if (diagnosticPresentation) return text;
-    return typeof event.errorCode === 'string' && event.errorCode.trim().length > 0
-        ? `${text} (${event.errorCode.trim()})`
-        : text;
+        : presentSessionAuthSwitchFailure(event.errorCode ?? undefined);
 }
 
 function formatConnectedServiceSwitchAttemptSuccessText(event: Extract<AgentEvent, { type: 'connected-service-account-switch-attempt' }>): string {
@@ -401,7 +424,7 @@ function formatRuntimeConfigOutcomeSessionModeChange(changes: RuntimeConfigOutco
         : label;
 }
 
-export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: {
+type TranscriptEventRowProps = {
     messageId?: string;
     event: AgentEvent;
     /**
@@ -413,8 +436,6 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
     sessionId?: string | null;
     serverId?: string | null;
     emphasis?: TranscriptEventEmphasis;
-    /** A failed turn or rejected input: the same row, with its glyph in the failure colour. */
-    tone?: 'failure';
     /** Find ranges in the displayed primary text, supplied by the transcript row owner. */
     findSourceRanges?: readonly FindTextRange[];
     navigationEnabled?: boolean;
@@ -426,23 +447,46 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
     noticeState?: string;
     /** Several queued updates from one source read as this one notice: how many it stands for. */
     noticeCount?: number;
-}) {
+    /** What follows the notice in its text column: a recovery the row's owner presents (a refused turn's next step). */
+    footer?: React.ReactNode;
+};
+
+export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: TranscriptEventRowProps) {
+    return props.event.type === 'connected-service-account-switch'
+        ? <ConnectedServiceAccountSwitchEventRow {...props} event={props.event} />
+        : <TranscriptEventRowContent {...props} />;
+});
+
+function ConnectedServiceAccountSwitchEventRow(props: TranscriptEventRowProps & Readonly<{
+    event: Extract<AgentEvent, { type: 'connected-service-account-switch' }>;
+}>) {
+    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    const switchTargets = React.useMemo((): readonly QualifiedConnectedAccountPresentationTarget[] => {
+        const key = resolveQualifiedConnectedAccountServiceKey(props.event.serviceId);
+        const service = key ? parseQualifiedPluginContributionKey(key) : null;
+        return service ? [props.event.fromProfileId, props.event.toProfileId].flatMap(accountId => accountId
+            ? [{ key: accountId, target: { kind: 'account' as const, account: { service, accountId } } }] : []) : [];
+    }, [props.event]);
+    const { accounts, labelsByKey, presentIdentity } = useQualifiedConnectedAccountTargetPresentations({ binding, targets: switchTargets });
+    return <TranscriptEventRowContent {...props} connectedServiceSwitchMessage={buildConnectedServiceAccountSwitchMessage({
+        event: props.event, accounts, labelsByKey, presentIdentity,
+    })} />;
+}
+
+function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ connectedServiceSwitchMessage?: string }>) {
     const { theme } = useUnistyles();
-    const needsConnectedLabel = props.event.type === 'connected-service-account-switch';
-    const { binding } = useServerCredentialAccountScopeBinding(needsConnectedLabel ? props.serverId : null);
-    const labelsByKey = useConnectedMetadataCatalog(needsConnectedLabel
-        ? props.serverId ? binding?.scope ?? null : undefined : null, selectConnectedMetadataLabels);
     const deemphasized = props.emphasis === 'deemphasized';
     // Host accounting evidence is retained for Usage/Coach, not a conversation
     // notification. Keep unknown event types on the visible fallback below.
     if (props.event.type === 'mcp-binding-usage') return null;
-    const eventColor = props.tone === 'failure' ? theme.colors.state.danger.foreground
-        : deemphasized ? theme.colors.text.tertiary : theme.colors.text.secondary;
+    const eventColor = deemphasized ? theme.colors.text.tertiary : theme.colors.text.secondary;
     let iconName: IconName = 'info';
     let text = t('message.unknownEvent');
     let detailText: string | undefined;
     let testID: string | undefined;
     let capabilityNotice: CapabilityNoticePresentation | null = null;
+    /** Background work nobody asked for: its glyph and words take tertiary ink. */
+    let quiet = false;
     const stopRecord = readSessionStopTranscriptRecordV1(props.event);
     const terminalComposerDraftBlocked = isTerminalComposerDraftBlockedEvent(props.event);
     const terminalComposerClearSessionId = typeof props.sessionId === 'string' ? props.sessionId.trim() : '';
@@ -456,10 +500,11 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
     // aside — so it leaves the generic arm entirely rather than restyling it.
     // Recognition goes through the protocol's single divider reader; neither the
     // sidecar shape nor the reserved-localId check is repeated here.
-    const agentTransitionDivider = readSessionAgentTransitionDividerV1({
+    const dividerRow = {
         localId: props.localId ?? null,
         event: props.event,
-    });
+    };
+    const agentTransitionDivider = readSessionTransitionDivider(dividerRow);
     if (agentTransitionDivider) {
         return <AgentTransitionDividerRow divider={agentTransitionDivider} sessionId={props.sessionId ?? null} />;
     }
@@ -482,6 +527,11 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
         iconName = 'pause-circle';
         text = readTerminalComposerDraftBlockedMessage(props.event)
             ?? t('session.pendingMessages.steerBlockedTerminalDraftNotice');
+    } else if (props.event.type === 'task-lifecycle') {
+        // The reducer publishes only user-stopped lifecycle markers as visible rows.
+        testID = 'transcript-event-turn-stopped';
+        iconName = 'stop-circle';
+        text = t('machineGuard.session.stopped');
     } else if (props.event.type === 'worker-report') {
         testID = 'transcript-event-worker-report';
         text = props.event.summary;
@@ -494,8 +544,7 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
         iconName = 'arrows-left-right';
         text = t('message.switchedToMode', { mode: props.event.mode });
     } else if (props.event.type === 'message') {
-        iconName = props.tone === 'failure' ? 'warning' : 'info';
-        if (props.tone === 'failure') testID = 'transcript-event-runtime-issue';
+        iconName = 'info';
         capabilityNotice = describeCapabilityNotice(props.event);
         // The Follow wake commits one fixed Protocol sentence as the persisted
         // event content so every host recognises it; the reader localizes it the
@@ -525,6 +574,33 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
             formatRuntimeConfigOutcomeTiming(props.event.timing),
         ].filter((part): part is string => Boolean(part));
         detailText = detailParts.length > 0 ? detailParts.join(' · ') : undefined;
+    } else if (props.event.type === 'context-compaction' && props.event.trigger === 'idle') {
+        // Nobody asked for it, so it stays quiet: idle words, a static glyph while it runs, and a
+        // failure or cancellation in tertiary ink with nothing asked of the reader. The paused
+        // continuation copy never applies; the idle words say what happened.
+        const phase = props.event.phase === 'progress' ? 'started' : props.event.phase;
+        testID = `transcript-event-context-compaction-${phase}`;
+        if (phase === 'started') {
+            iconName = 'hourglass';
+            text = t('message.contextCompactionIdleStarted');
+        } else if (phase === 'failed') {
+            iconName = 'warning';
+            text = t('message.contextCompactionIdleFailed');
+            detailText = t('message.contextCompactionIdleFailedDetail');
+            quiet = true;
+        } else if (phase === 'cancelled') {
+            iconName = 'x-circle';
+            text = t('message.contextCompactionCancelled');
+            quiet = true;
+        } else {
+            iconName = 'check-circle';
+            text = t('message.contextCompactionIdleCompleted');
+            // Measured counts only (C2), and only when both are present; never an estimate.
+            const { tokenCountBefore: before, tokenCountAfter: after, tokenCountSource } = props.event;
+            detailText = tokenCountSource === 'providerReported' && before !== undefined && after !== undefined
+                ? t('message.contextCompactionIdleDetailCounts', { before: formatTokenCount(before), after: formatTokenCount(after) })
+                : t('message.contextCompactionIdleDetail');
+        }
     } else if (props.event.type === 'context-compaction') {
         const isPaused = props.event.phase === 'completed' && props.event.continuation === 'paused';
         testID = `transcript-event-context-compaction-${isPaused ? 'paused' : props.event.phase}`;
@@ -550,9 +626,9 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
     } else if (props.event.type === 'connected-service-account-switch') {
         testID = 'transcript-event-connected-service-account-switch';
         iconName = 'arrows-left-right';
-        text = buildConnectedServiceAccountSwitchMessage({
+        text = props.connectedServiceSwitchMessage ?? buildConnectedServiceAccountSwitchMessage({
             event: props.event,
-            labelsByKey,
+            labelsByKey: undefined,
         });
     } else if (props.event.type === 'agent-quota-wait') {
         testID = 'transcript-event-agent-quota-wait';
@@ -629,10 +705,10 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
         <>
             <View style={styles.row}>
                 <View style={styles.iconContainer}>
-                    <Icon name={iconName} size={EVENT_ICON_SIZE} color={eventColor} />
+                    <Icon name={iconName} size={EVENT_ICON_SIZE} color={quiet ? theme.colors.text.tertiary : eventColor} />
                 </View>
                 <View style={styles.textColumn} testID={testID ? `${testID}-body` : undefined}>
-                    <Text selectable style={[styles.text, deemphasized ? styles.deemphasizedText : null]}>
+                    <Text selectable style={[styles.text, deemphasized || quiet ? styles.deemphasizedText : null]}>
                         {props.findSourceRanges?.length ? <FindHighlightedText text={text} ranges={props.findSourceRanges} selectable /> : text}
                         {props.noticeCount && props.noticeCount > 1
                             ? <Text style={styles.noticeCount}>{` · ${t('sessionWork.workerUpdate.updateCount', { count: props.noticeCount })}`}</Text> : null}
@@ -643,7 +719,15 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
                             {detailText}
                         </Text>
                     ) : null}
-                    {capabilityNotice ? <CapabilityNoticeLink notice={capabilityNotice} /> : null}
+                    {capabilityNotice && props.navigationEnabled !== false ? <CapabilityNoticeLink notice={capabilityNotice} /> : null}
+                    {capabilityNotice?.technicalDetails.length && props.navigationEnabled !== false ? (
+                        <TechnicalDetailsDisclosure
+                            title={t('approvals.technicalDetails')}
+                            testID="transcript-event-capability-notice-technical-details"
+                            lines={capabilityNotice.technicalDetails}
+                        />
+                    ) : null}
+                    {props.footer}
                     {showTerminalComposerClearAction ? (
                         <TerminalComposerClearEventAction
                             event={props.event}
@@ -665,7 +749,40 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
             ) : content}
         </View>
     );
-});
+}
+
+/**
+ * A failed turn or rejected input in the transcript: the app's one inline failure notice (A2, `SurfaceStateCard`
+ * line) on the transcript's row rhythm. The cause reads as its sentence, the typed raw cause sits behind its
+ * Details, and a recovery the row's owner offers (a refused Team credential, a missing sign-in) stands under the
+ * sentence's words.
+ */
+export function TranscriptFailureNotice(props: Readonly<{
+    text: string;
+    findSourceRanges?: readonly FindTextRange[];
+    issue: SessionRuntimeIssueV1 | null;
+    recovery?: React.ReactNode;
+}>) {
+    const technicalLines = props.issue ? presentSessionRuntimeIssue(props.issue).technicalLines : [];
+    return (
+        <View style={styles.container}>
+            <HappierBodyEdgeContext.Provider value>
+                <SurfaceStateCard
+                    testID="transcript-event-runtime-issue"
+                    size="line"
+                    kind="error"
+                    title={props.text}
+                    titleContent={props.findSourceRanges?.length
+                        ? <FindHighlightedText text={props.text} ranges={props.findSourceRanges} selectable /> : undefined}
+                />
+            </HappierBodyEdgeContext.Provider>
+            {technicalLines.length ? <View style={styles.failureRecovery}><TechnicalDetailsDisclosure
+                testID="transcript-event-runtime-issue-details-toggle"
+                title={t('approvals.technicalDetails')} lines={technicalLines} /></View> : null}
+            {props.recovery ? <View style={styles.failureRecovery}>{props.recovery}</View> : null}
+        </View>
+    );
+}
 
 const styles = StyleSheet.create((theme) => ({
     container: {
@@ -693,6 +810,15 @@ const styles = StyleSheet.create((theme) => ({
     text: {
         color: theme.colors.text.secondary,
         ...Typography.variant('label'),
+        flexShrink: 1,
+    },
+    lineIconContainer: {
+        alignSelf: 'stretch',
+    },
+    // A quiet event line reads at meta size in tertiary ink, under the conversation it annotates.
+    lineText: {
+        color: theme.colors.text.tertiary,
+        ...Typography.variant('meta'),
         flexShrink: 1,
     },
     stopMarkerText: {
@@ -749,5 +875,10 @@ const styles = StyleSheet.create((theme) => ({
     },
     actionText: {
         ...Typography.variant('meta', 'semiBold'),
+    },
+    // Under the notice's sentence, on its words (past the line's glyph column).
+    failureRecovery: {
+        marginTop: theme.space.s8,
+        paddingLeft: HAPPIER_STATE_LINE_METRICS.glyphPx + HAPPIER_STATE_LINE_METRICS.gapPx,
     },
 }));

@@ -1,16 +1,257 @@
-import { cp, mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises';
+import { chmod, cp, mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, transform } from 'esbuild';
-import { createRequire } from 'node:module';
+import { createRequire, findPackageJSON } from 'node:module';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { createWorkspaceSourceResolver, readCliSourceEntries, readWorkspacePackages, resolveWorkspaceSource, workspaceSourceCompilerPaths } from '../sourceRuntimeEntries.mjs';
+import { bundleCliSourceSidecars, createWorkspaceSourceResolver, readCliSourceEntries, readWorkspacePackages, resolveWorkspaceSource, workspaceSourceCompilerPaths } from '../sourceRuntimeEntries.mjs';
+
+import { CLI_RUNTIME_SIDECAR_ENTRIES } from '../cliRuntimeSidecars.mjs';
+
+import { initialize, resolve as resolveSourceImport } from '../sourceRuntimeEntries.mjs';
 
 describe('CLI source entry ownership', () => {
+  it.each([
+    ['the tsx CLI', createRequire(import.meta.url).resolve('tsx/cli')],
+    ['the Server tsx launcher', fileURLToPath(new URL('../../../apps/server/scripts/runTsx.mjs', import.meta.url))],
+  ])('lets %s exit when it inherits the source runtime preload', async (_, launcher) => {
+    const fixture = await mkdtemp(join(tmpdir(), 'happier-source-tsx-cli-'));
+    try {
+      const entry = join(fixture, 'entry.mts');
+      await writeFile(entry, 'enum FixtureValue { Ready = 42 }\nconsole.log(FixtureValue.Ready);\n');
+      const preload = new URL('../registerSourceRuntime.mjs', import.meta.url).href;
+      const env = { ...process.env, HAPPIER_STACK_TOOLING_PACKAGES: 'live' };
+      delete env.NODE_OPTIONS;
+      const run = promisify(execFile);
+      const args = [launcher, entry];
+      const control = await run(process.execPath, args, { env, timeout: 12_000 });
+      expect(control.stdout.trim()).toBe('42');
+      const inherited = await run(process.execPath, args, {
+        env: { ...env, NODE_OPTIONS: `--import=${preload}` },
+        timeout: 12_000,
+      });
+      expect(inherited.stdout.trim()).toBe(control.stdout.trim());
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it.skipIf(process.platform !== 'linux')('reaps source transform helpers after Workers close', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'happier-source-worker-reaping-'));
+    const esmWorker = join(fixture, 'worker.mts');
+    const cjsWorker = join(fixture, 'worker.cts');
+    const parent = join(fixture, 'parent.mjs');
+    try {
+      await writeFile(esmWorker, `
+import { parentPort, workerData } from 'node:worker_threads';
+enum FixtureValue { Ready = 42 }
+parentPort!.postMessage(FixtureValue.Ready);
+if (workerData.hold) parentPort!.on('message', () => {});
+`);
+      await writeFile(cjsWorker, `
+const { parentPort, workerData } = require('node:worker_threads');
+enum FixtureValue { Ready = 42 }
+parentPort.postMessage(FixtureValue.Ready);
+if (workerData.hold) parentPort.on('message', () => {});
+`);
+      await writeFile(parent, String.raw`
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readdir, readFile } from 'node:fs/promises';
+import { Worker } from 'node:worker_threads';
+
+const preload = process.argv[2];
+const execArgv = preload ? ['--import', preload] : process.execArgv;
+for (let i = 0; i < 6; i += 1) {
+  const extension = i % 2 === 0 ? 'mts' : 'cts';
+  const hold = i % 3 === 1;
+  const worker = new Worker(new URL('./worker.' + extension, import.meta.url), { execArgv, workerData: { hold } });
+  const exit = once(worker, 'exit');
+  assert.deepEqual(await once(worker, 'message'), [42]);
+  if (hold) await worker.terminate();
+  assert.deepEqual(await exit, [hold ? 1 : 0]);
+}
+const zombies = new Set();
+for (const tid of await readdir('/proc/self/task')) {
+  try {
+    const children = await readFile('/proc/self/task/' + tid + '/children', 'utf8');
+    for (const pid of children.trim().split(/\s+/u).filter(Boolean)) {
+      try {
+        const stat = await readFile('/proc/' + pid + '/stat', 'utf8');
+        if (/^\d+ \(esbuild\) Z /u.test(stat)) zombies.add(pid);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+assert.equal(zombies.size, 0, 'defunct esbuild children after six source Worker closes');
+`);
+      const preload = fileURLToPath(new URL('../registerSourceRuntime.mjs', import.meta.url));
+      const env = { ...process.env, HAPPIER_STACK_TOOLING_PACKAGES: 'live' };
+      delete env.NODE_OPTIONS;
+      for (const args of [['--import', preload, parent], [parent, preload]]) {
+        await promisify(execFile)(process.execPath, args, { env, timeout: 25_000 });
+      }
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('builds sidecars from read-only source without changing source permissions', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'happier-sidecars-readonly-'));
+    const source = join(fixture, 'apps/cli/scripts');
+    const output = join(fixture, 'payload/scripts');
+    const content = 'module.exports = { answer: 43 };\n';
+    const bundledContent = "module.exports = require('@happier-dev/example');\n";
+    async function writable(directory) {
+      await chmod(directory, 0o700);
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) await writable(path);
+        else await chmod(path, 0o600);
+      }
+    }
+    try {
+      await mkdir(source, { recursive: true });
+      const dependency = join(fixture, 'packages/example');
+      await mkdir(dependency, { recursive: true });
+      await writeFile(join(dependency, 'package.json'), JSON.stringify({
+        name: '@happier-dev/example',
+        exports: { '.': { 'happier-source': './value.cjs' } },
+      }));
+      await writeFile(join(dependency, 'value.cjs'), content);
+      for (const [name] of CLI_RUNTIME_SIDECAR_ENTRIES) {
+        const path = join(source, name);
+        if (name.includes('.')) await writeFile(path, name === 'childProcessOptions.cjs' ? bundledContent : content, { mode: 0o444 });
+        else {
+          await mkdir(path);
+          await writeFile(join(path, 'nested.cjs'), content, { mode: 0o444 });
+          await chmod(path, 0o555);
+        }
+      }
+      await chmod(source, 0o555);
+      await bundleCliSourceSidecars({ repoDir: fixture, outputDir: output, build,
+        workspacePackages: await readWorkspacePackages(fixture), requireFromProject: createRequire(import.meta.url) });
+      const require = createRequire(import.meta.url);
+      expect(require(join(output, 'childProcessOptions.cjs')).answer).toBe(43);
+      expect(require(join(output, 'runtime/nested.cjs')).answer).toBe(43);
+      expect(await readFile(join(source, 'childProcessOptions.cjs'), 'utf8')).toBe(bundledContent);
+      if (process.platform !== 'win32') {
+        expect((await stat(join(source, 'childProcessOptions.cjs'))).mode & 0o777).toBe(0o444);
+        expect((await stat(join(source, 'runtime'))).mode & 0o777).toBe(0o555);
+      }
+    } finally {
+      await writable(fixture);
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+  it('keeps source module-format lookup from parsing the publication export map', async () => {
+    const source = new URL('../../protocol/src/zodRuntimePolicy.ts', import.meta.url);
+    const scope = JSON.parse(await readFile(findPackageJSON(source), 'utf8'));
+    const published = JSON.parse(await readFile(new URL('../../protocol/package.json', import.meta.url), 'utf8'));
+    expect(Object.keys(scope.exports ?? {}), 'publication exports parsed per source format lookup').toHaveLength(0);
+    expect(scope.type).toBe(published.type);
+  });
+
+  it('resolves authored workspace exports without repeating Node package-scope resolution per import', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'happier-source-resolution-cost-'));
+    try {
+      const owner = join(fixture, 'packages/example');
+      await mkdir(owner, { recursive: true });
+      await writeFile(join(owner, 'package.json'), JSON.stringify({
+        name: '@happier-dev/example',
+        exports: { './value': { 'happier-source': './value.ts', default: './dist/value.js' } },
+      }));
+      await writeFile(join(owner, 'value.ts'), 'export const value = 42;');
+      await initialize(fixture);
+      let delegated = 0;
+      const nextResolve = (specifier) => { delegated++; return { url: specifier }; };
+      for (const entry of ['cold.ts', 'warm.ts']) {
+        const result = resolveSourceImport('@happier-dev/example/value', {
+          conditions: ['node', 'import'], parentURL: pathToFileURL(join(owner, entry)).href,
+        }, nextResolve);
+        expect(result.url).toBe(pathToFileURL(join(owner, 'value.ts')).href);
+        expect(result.shortCircuit).toBe(true);
+      }
+      expect(delegated, 'authored workspace targets need zero generic package-scope resolutions').toBe(0);
+      resolveSourceImport('node:fs', { conditions: ['node', 'import'] }, nextResolve);
+      expect(delegated).toBe(1);
+    } finally { await rm(fixture, { recursive: true, force: true }); }
+  });
+
+  it('keeps source-tool registration out of the CJS daemon runtime graph', async () => {
+    const result = await build({
+      entryPoints: [fileURLToPath(new URL('../sourceRuntimeEntries.mjs', import.meta.url))],
+      bundle: true, packages: 'external', platform: 'node', format: 'cjs',
+      write: false, metafile: true, logLevel: 'silent',
+    });
+    expect(Object.keys(result.metafile.inputs).some((path) => path.endsWith('/registerSourceRuntime.mjs'))).toBe(false);
+  });
+
+  it('loads newly reachable CLI aliases in daemon and generator entries from every caller cwd', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'happier-source-entry-alias-'));
+    const repoDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+    try {
+      const common = join(fixture, 'packages/cli-common');
+      const cli = join(fixture, 'apps/cli');
+      const ui = join(fixture, 'apps/ui');
+      for (const directory of [common, join(cli, 'scripts/build-owned'), join(cli, 'src/daemon'),
+        join(cli, 'src/cli/actions'), join(cli, 'src/cli/commands/shared'), join(ui, 'sources'), join(ui, 'scripts')]) {
+        await mkdir(directory, { recursive: true });
+      }
+      for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs', 'cliSourceLoader.mjs']) {
+        await cp(join(repoDir, 'packages/cli-common', name), join(common, name));
+      }
+      await cp(join(repoDir, 'apps/cli/src/cli/readStartedByArg.mjs'), join(cli, 'src/cli/readStartedByArg.mjs'));
+      await symlink(join(repoDir, 'node_modules'), join(fixture, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await writeFile(join(fixture, 'package.json'), JSON.stringify({ type: 'module' }));
+      await writeFile(join(cli, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', type: 'module' }));
+      await writeFile(join(cli, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }));
+      await writeFile(join(cli, 'tsconfig.runtime.json'), JSON.stringify({ extends: './tsconfig.json' }));
+      await writeFile(join(cli, 'src/cli/commands/shared/argvFlags.ts'), 'export const value = 42;');
+      await writeFile(join(cli, 'src/cli/actions/newFile.ts'),
+        "export { value } from '@/cli/commands/shared/argvFlags';");
+      await writeFile(join(cli, 'src/cli/actions/newFile.cts'),
+        "module.exports = require('@/cli/commands/shared/argvFlags');");
+      await writeFile(join(cli, 'src/daemon/startDaemon.ts'), "export { value } from '../cli/actions/newFile';");
+      await writeFile(join(cli, 'src/index.ts'), `import { createRequire } from 'node:module';
+import { value } from './daemon/startDaemon';
+const cjs = createRequire(import.meta.url)('./cli/actions/newFile.cts');
+console.log(value, cjs.value, process.env.TSX_TSCONFIG_PATH === '');`);
+      const generator = join(cli, 'scripts/build-owned/generator.ts');
+      await writeFile(generator, `import '../../../../packages/cli-common/registerSourceRuntime.mjs';
+const { value } = await import('../../src/daemon/startDaemon.ts'); console.log(value);`);
+      await writeFile(join(ui, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '@/*': ['./sources/*'] } } }));
+      await writeFile(join(ui, 'sources/value.ts'), 'export const value = 43;');
+      await writeFile(join(ui, 'sources/index.ts'), "import { value } from '@/value'; console.log(value);");
+      const prebuild = join(ui, 'scripts/prebuild.mjs');
+      await writeFile(prebuild, `import { createCliSourceLoader } from '../../../packages/cli-common/cliSourceLoader.mjs';
+const loader = await createCliSourceLoader('fixture-ui-prebuild');
+try {
+  await loader.import(${JSON.stringify(pathToFileURL(generator).href)}, import.meta.url);
+  await import('../sources/index.ts');
+}
+finally { await loader.unregister(); }`);
+      for (const cwd of [fixture, cli, ui]) {
+        for (const entry of [join(cli, 'src/index.ts'), generator, join(ui, 'sources/index.ts'), prebuild]) {
+          const { stdout } = await promisify(execFile)(process.execPath, [
+            '--experimental-strip-types', '--import', join(common, 'registerSourceRuntime.mjs'), entry,
+          ], { cwd, env: { ...process.env, NODE_OPTIONS: '', TSX_TSCONFIG_PATH: '', TMPDIR: fixture, TEMP: fixture, TMP: fixture } });
+          const expected = entry === join(cli, 'src/index.ts') ? '42 42 true'
+            : entry === join(ui, 'sources/index.ts') ? '43' : entry === prebuild ? '42\n43' : '42';
+          expect(stdout.trim()).toBe(expected);
+        }
+      }
+    } finally { await rm(fixture, { recursive: true, force: true }); }
+  });
+
   it('links source-only SDK exports before tsx can select stale UI declaration paths', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'happier-source-ui-declarations-'));
     const repoDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -19,7 +260,7 @@ describe('CLI source entry ownership', () => {
       const ui = join(fixture, 'apps/ui');
       await mkdir(common, { recursive: true });
       await mkdir(ui, { recursive: true });
-      for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'cliRuntimeSidecars.mjs']) {
+      for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs']) {
         await cp(join(repoDir, 'packages/cli-common', name), join(common, name));
       }
       await symlink(join(repoDir, 'node_modules'), join(fixture, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -67,11 +308,13 @@ console.log(JSON.stringify([imported.evidence, required.evidence]));
     }
   });
 
-  it('retains importer dependencies and import/require conditions in lazy shared chunks', async () => {
+  it('retains importer dependencies and conditions across a host dependency relayout', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-source-import-owner-'));
     try {
       const plugin = join(root, 'installed plugin#owner');
-      const output = join(root, 'runtime');
+      const host = join(root, 'apps/cli');
+      const outputRoot = join(root, 'runtime');
+      const output = join(outputRoot, 'apps/cli');
       for (const directory of [root, plugin]) {
         const dependency = join(directory, 'node_modules', 'fixture-css');
         await mkdir(dependency, { recursive: true });
@@ -84,18 +327,38 @@ console.log(JSON.stringify([imported.evidence, required.evidence]));
       await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
       await writeFile(join(plugin, 'shape.js'), "import { generate } from 'fixture-css'; export { generate }; export const required = require('fixture-css').generate;");
       await writeFile(join(plugin, 'index.js'), "export async function parse() { const shape = await import('./shape.js'); return [shape.generate, shape.required]; } export async function optional() { return import('fixture-uninstalled'); }");
-      await build({ entryPoints: [join(plugin, 'index.js')], outdir: output, bundle: true,
+      const nested = join(host, 'node_modules/fixture-relayout');
+      await mkdir(nested, { recursive: true });
+      await writeFile(join(nested, 'package.json'), JSON.stringify({ name: 'fixture-relayout', type: 'module',
+        exports: { import: './index.js', require: './index.cjs' } }));
+      await writeFile(join(nested, 'index.js'), "export const value = 'host-import';");
+      await writeFile(join(nested, 'index.cjs'), "module.exports = { value: 'host-require' };");
+      await writeFile(join(host, 'index.js'), `export { parse, optional } from '../../installed plugin#owner/index.js';
+import { value } from 'fixture-relayout';
+export const hostValues = [value, require('fixture-relayout').value];
+export async function lazyHost() { return (await import('fixture-relayout')).value; }`);
+      await mkdir(output, { recursive: true });
+      await symlink(join(root, 'node_modules'), join(outputRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await symlink(join(host, 'node_modules'), join(output, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await build({ entryPoints: [join(host, 'index.js')], outdir: output, bundle: true,
         splitting: true, format: 'esm', platform: 'node',
         banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
-        plugins: [createWorkspaceSourceResolver({ workspacePackages: new Map(), requireFromProject: createRequire(join(root, 'package.json')) })],
+        plugins: [createWorkspaceSourceResolver({ workspacePackages: new Map(), requireFromProject: createRequire(join(host, 'package.json')) })],
       });
       // Native import observes the emitted graph without Vitest re-resolving it.
-      const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+      const probe = async () => {
+        const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
 const m = await import(${JSON.stringify(pathToFileURL(join(output, 'index.js')).href)});
 let missing; try { await m.optional(); } catch (e) { missing = e.code; }
-console.log(JSON.stringify({ parsed: await m.parse(), missing }));
+console.log(JSON.stringify({ parsed: await m.parse(), missing, hostValues: m.hostValues, lazyHost: await m.lazyHost() }));
 `]);
-      expect(JSON.parse(stdout)).toEqual({ parsed: ['plugin-import', 'plugin-require'], missing: 'ERR_MODULE_NOT_FOUND' });
+        expect(JSON.parse(stdout)).toEqual({ parsed: ['plugin-import', 'plugin-require'], missing: 'ERR_MODULE_NOT_FOUND',
+          hostValues: ['host-import', 'host-require'], lazyHost: 'host-import' });
+      };
+      await probe();
+      await cp(nested, join(root, 'node_modules/fixture-relayout'), { recursive: true });
+      await rm(nested, { recursive: true });
+      await probe();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -171,6 +434,100 @@ console.log(JSON.stringify([esm.Value.answer, cjs.Value.answer]));
     }
   });
 
+  it('reuses finite CLI source transforms while scoping daemon-hosted cache indexes', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'happier-finite-source-cache-'));
+    const repoDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+    try {
+      const common = join(fixture, 'packages/cli-common');
+      const cli = join(fixture, 'apps/cli/src');
+      await mkdir(common, { recursive: true });
+      await mkdir(join(cli, 'cli'), { recursive: true });
+      for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
+        'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs']) {
+        await cp(join(repoDir, 'packages/cli-common', name), join(common, name));
+      }
+      await cp(join(repoDir, 'apps/cli/src/cli/readStartedByArg.mjs'), join(cli, 'cli/readStartedByArg.mjs'));
+      await symlink(join(repoDir, 'node_modules'), join(fixture, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await writeFile(join(fixture, 'package.json'), JSON.stringify({ type: 'module' }));
+      const indexed = join(fixture, 'cache-indexed');
+      const reused = join(fixture, 'cache-read');
+      const observer = join(fixture, 'observe-cache.mjs');
+      // Observe tsx's real cache IO; transforms and source resolution stay real.
+      await writeFile(observer, `
+import fs from 'node:fs';
+import { basename, dirname } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+const readdirSync = fs.readdirSync;
+fs.readdirSync = function(path, ...args) {
+  if (basename(String(path)).startsWith('tsx-')) fs.writeFileSync(${JSON.stringify(indexed)}, String(path));
+  return readdirSync.call(this, path, ...args);
+};
+const readFileSync = fs.readFileSync;
+fs.readFileSync = function(path, ...args) {
+  if (basename(dirname(String(path))).startsWith('tsx-')) fs.writeFileSync(${JSON.stringify(reused)}, 'read');
+  return readFileSync.call(this, path, ...args);
+};
+syncBuiltinESMExports();
+`);
+      const entry = join(cli, 'index.mjs');
+      const value = join(cli, 'value.mts');
+      await writeFile(entry, `await import(${JSON.stringify(pathToFileURL(join(common, 'registerSourceRuntime.mjs')).href)});
+const { tmpdir } = await import('node:os');
+console.log(JSON.stringify({ value: (await import('./value.mts')).Value.answer, temp: tmpdir() }));`);
+      await writeFile(value, 'export enum Value { answer = 42 }');
+      const run = async (args = ['actions', 'invoke', 'inbox.get']) => {
+        const { stdout } = await promisify(execFile)(process.execPath, ['--import', observer, entry, ...args], {
+          env: { ...process.env, NODE_OPTIONS: '', TSX_DISABLE_CACHE: '1', TMPDIR: fixture, TEMP: fixture, TMP: fixture },
+        });
+        const result = JSON.parse(stdout);
+        expect(result.temp).toBe(fixture);
+        return String(result.value);
+      };
+      expect(await run()).toBe('42');
+      expect(existsSync(indexed), 'finite CLI must reuse tsx-owned disk transforms').toBe(true);
+      await rm(reused, { force: true });
+      expect(await run()).toBe('42');
+      expect(existsSync(reused), 'a subsequent finite invocation must read the existing transform').toBe(true);
+      await writeFile(value, 'export enum Value { answer = 43 }');
+      expect(await run()).toBe('43');
+      for (const args of [['daemon', 'start-sync'], ['daemon', 'background-service-worker'],
+        ['codex', '--started-by', 'daemon'], ['codex', '--started-by=daemon']]) {
+        await rm(indexed, { force: true });
+        expect(await run(args)).toBe('43');
+        expect(dirname(await readFile(indexed, 'utf8'))).toBe(join(fixture, '.happier', 'tsx-cache'));
+      }
+
+      await writeFile(join(fixture, '.happier-revision-tree-ref.json'), JSON.stringify({ revision: 'a'.repeat(40) }));
+      await rm(indexed, { force: true });
+      await rm(reused, { force: true });
+      expect(await run(['daemon', 'start-sync'])).toBe('43');
+      expect(existsSync(indexed), 'an immutable revision host must index its own cache').toBe(true);
+      const scopedTempDir = join(fixture, '.happier-tsx-cache');
+      expect(dirname(await readFile(indexed, 'utf8'))).toBe(scopedTempDir);
+      expect(existsSync(reused), 'a cold revision must not reuse the ambient cache').toBe(false);
+      expect(await run(['session-host'])).toBe('43');
+      expect(dirname(await readFile(indexed, 'utf8'))).toBe(scopedTempDir);
+      expect(existsSync(reused), 'the second host must read the revision transform').toBe(true);
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it('compiler source paths retain authored JavaScript types without using built declarations', () => {
+    const root = resolve('fixture-compiler-source');
+    const packages = new Map([['fixture-compiler-source', { root, manifest: { exports: {
+      './javascript': { types: './javascript.d.mts', default: './javascript.mjs' },
+      './typescript': { types: './dist/typescript.d.ts', 'happier-source': './src/typescript.ts' },
+      './generated-types': { types: './dist/generated.d.mts', 'happier-source': './src/generated.mjs' },
+    } } }]]);
+    expect(workspaceSourceCompilerPaths(packages)).toEqual({
+      'fixture-compiler-source/javascript': [join(root, 'javascript.d.mts')],
+      'fixture-compiler-source/typescript': [join(root, 'src/typescript.ts')],
+      'fixture-compiler-source/generated-types': [join(root, 'src/generated.mjs')],
+    });
+    expect(resolveWorkspaceSource(packages, 'fixture-compiler-source/javascript')).toBe(join(root, 'javascript.mjs'));
+  });
+
   it('selects the declared portable SDK source while preserving Node source ownership', async () => {
     const repoDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
     const packages = await readWorkspacePackages(repoDir);
@@ -236,6 +593,49 @@ console.log(JSON.stringify([esm.Value.answer, cjs.Value.answer]));
       const { entries } = await readCliSourceEntries({ repoDir, manifest: {}, transform });
       expect(entries['packages/plugins/native-worker/dist/machine/worker']).toBe(join(pluginDir, 'src/machine/worker.ts'));
       expect(entries['packages/plugins/native-worker/.happier-plugin/daemon']).toBe(join(pluginDir, 'src/index.ts'));
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['indexed', 'legacy'])('uses a %s bundled manifest for source entry and package metadata', async format => {
+    const repoDir = await mkdtemp(join(tmpdir(), 'happier-indexed-plugin-source-'));
+    try {
+      const projectionRoot = join(repoDir, 'projection');
+      const cliDir = join(projectionRoot, 'apps/cli');
+      const locatorDir = join(cliDir, 'src/plugins/projection/registry/sources');
+      const assetDir = join(cliDir, 'assets/bundled-plugin-manifests');
+      const pluginDir = join(repoDir, 'packages/plugins/test-indexed');
+      for (const directory of [locatorDir, assetDir, join(pluginDir, 'src')]) {
+        await mkdir(directory, { recursive: true });
+      }
+      const { renderIndexedBundledDeclaration } = await import('../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
+      const daemon = './.happier-plugin/daemon.js';
+      const inputSchema = { type: 'object' };
+      const manifest = {
+        entrypoints: { daemon },
+        runtime: {},
+        contributes: { actions: [{ id: 'test-indexed.inspect', inputSchema: format === 'indexed' ? null : inputSchema }] },
+      };
+      await writeFile(join(assetDir, 'test-indexed.json'), format === 'legacy' ? JSON.stringify(manifest) : renderIndexedBundledDeclaration({
+        summary: { v: 1, declarationDigest: 'fixture', canonicalDeclarationDigest: 'fixture', manifest, inputHintsByActionId: {} },
+        inputSchema: { valuesByActionId: { 'test-indexed.inspect': inputSchema } },
+        resultSchema: { valuesByActionId: {} },
+      }));
+      await writeFile(join(pluginDir, 'package.json'), JSON.stringify({
+        name: '@happier-dev/plugins-test-indexed',
+        exports: { '.': { 'happier-source': './src/index.ts', default: './dist/index.js' } },
+      }));
+      await writeFile(join(pluginDir, 'src/index.ts'), 'export const activate = () => {};');
+      await writeFile(join(locatorDir, 'generatedBundledPluginManifests.ts'),
+        `export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS = ${JSON.stringify([{
+          daemonEntryPath: daemon,
+          sourceSpec: { locator: '@happier-dev/plugins-test-indexed' },
+          manifestRelativePath: 'assets/bundled-plugin-manifests/test-indexed.json',
+        }])};`);
+      const { entries, pluginMetadata } = await readCliSourceEntries({ repoDir, projectionRoot, manifest: {}, transform });
+      expect(entries['packages/plugins/test-indexed/.happier-plugin/daemon']).toBe(join(pluginDir, 'src/index.ts'));
+      expect(pluginMetadata[0].manifest.contributes.actions[0].inputSchema).toEqual(inputSchema);
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }

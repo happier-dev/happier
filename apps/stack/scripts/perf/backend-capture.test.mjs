@@ -5,7 +5,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:net';
@@ -114,9 +114,48 @@ async function fixture(t) {
     inspectorStarts: child => inspectorStarts.get(child.pid) ?? 0 };
 }
 
+test('continuous observer keeps projected H5 phase and freeze records beside HTTP traces', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t);
+  const atMs = Date.now() + 10_000;
+  const clock = `[${new Date(atMs).toISOString().slice(11, 23)}]`;
+  const line = event => JSON.stringify({ time: atMs, ...event });
+  await writeFile(f.root + '/logs/server.log', [
+    line({ module: 'runtime-metrics', msg: 'Long event-loop block', durationMs: 650, httpRoutes: [{ route: '/v1/sessions/:id/inputs' }] }),
+    line({ module: 'session-input-journey', phase: 'home_pending_input_accepted', sessionId: 'session-1', localId: 'input-1', durationMs: 9 }),
+    line({ module: 'web-latency', phase: 'http.GET./v1/sessions' }),
+    line({ module: 'unknown', requestId: 'secret' }),
+  ].join('\n') + '\n');
+  await writeFile(f.root + `/cli/logs/2026-10-22-pid-${f.daemon.pid}-daemon.log`, [
+    `${clock} [Session launch] Phase timing ${line({ phase: 'runner_selection', operationId: 'creation-1' })}`,
+    `${clock} [WARN] [Event loop] Freeze detected ${line({ processRole: 'daemon', operation: 'spawn_session', maxDelayMs: 800, sampleStartedAtMs: atMs - 800 })}`,
+    `${clock} [CONTROL SERVER] ${line({ route: '/rpc' })}`,
+    line({ module: 'unknown', requestId: 'secret' }),
+  ].join('\n') + '\n');
+  const observer = await f.startObserver();
+  try {
+    await new Promise((resolve, reject) => {
+      const interval = setInterval(() => {
+        if (observer.records.some(record => record.module === 'web-latency') &&
+          observer.records.some(record => record.module === 'daemon-control')) {
+          clearInterval(interval); clearTimeout(timeout); resolve();
+        }
+      }, 10);
+      const timeout = setTimeout(() => { clearInterval(interval); reject(new Error(`Observer did not emit control traces: ${observer.records.map(record => record.module)}`)); }, 3_000);
+    });
+  } finally {
+    const stopped = await observer.stop();
+    assert.equal(stopped.status, 'CLOSED');
+  }
+  assert.deepEqual(observer.records.filter(record => record.module === 'event-loop-freeze')
+    .map(record => record.processRole).sort(), ['daemon', 'home']);
+  assert.ok(observer.records.some(record => record.phase === 'home_pending_input_accepted' && record.localId === 'input-1'));
+  assert.ok(observer.records.some(record => record.phase === 'runner_selection' && record.operationId === 'creation-1'));
+  assert.doesNotMatch(JSON.stringify(observer.records), /secret/);
+});
+
 test('observer captures both owned backends through journey control and writes reduced artifacts once', { skip: process.platform === 'win32' }, async t => {
   const f = await fixture(t);
-  const result = await f.observe({ explicitFinish: true });
+  const result = await f.observe({ explicitFinish: true, beforeStop: () => delay(150) });
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.backendProfiles?.status, 'CAPTURED', JSON.stringify(Object.fromEntries(
     Object.entries(result.backendProfiles?.roles ?? {}).map(([role, value]) => [role, { status: value.status, error: value.error, cleanup: value.cleanup }]),
@@ -131,6 +170,11 @@ test('observer captures both owned backends through journey control and writes r
     assert.ok(profile.metrics.cpu.user + profile.metrics.cpu.system > 0);
     assert.ok(profile.metrics.endMs >= profile.metrics.startMs);
     assert.ok(profile.metrics.delay.count > 0);
+    const memoryWindow = profile.metrics.memoryWindow;
+    assert.ok(memoryWindow?.samples >= 3, 'memory includes a sample between the endpoints');
+    assert.ok(memoryWindow.maxHeapUsedBytes >= memoryWindow.startHeapUsedBytes);
+    assert.ok(memoryWindow.maxRssBytes >= memoryWindow.startRssBytes);
+    assert.deepEqual(metadata.roles[role].metrics.memoryWindow, memoryWindow);
     assert.equal(profile.cleanup.inspectorReleased, true);
     const savedProfile = JSON.parse(await readFile(f.root + '/' + metadata.roles[role].artifacts.profile, 'utf8'));
     const savedSummary = JSON.parse(await readFile(f.root + '/' + metadata.roles[role].artifacts.cpu, 'utf8'));
@@ -217,23 +261,45 @@ test('the journey entrypoint bundles real backend and browser evidence together 
   const discovery = await (await fetch(`http://127.0.0.1:${endpoint.port}/json/list`)).json();
   const pageId = discovery.find(target => target.url === page.url()).id;
   const previousExitCode = process.exitCode;
+  let sampleStartedAtMs;
   try {
     await runPerformanceCli(['journey', 'backend-fixture', '--session=BACKPROF-fixture', '--cache=warm', '--ui-mode=export',
       '--capture-mode=timing', '--backend-profile=server,daemon', `--cdp=http://127.0.0.1:${endpoint.port}`,
       `--page-id=${pageId}`, `--url=${url}`, '--home-selector=[data-testid="session-list-view-options-trigger"]', `--out=${f.root}/journey`], {
-      definition: { id: 'backend-fixture', intent: 'Real browser and backend bundle contract', steps: [{ op: 'idle', ms: 100 }] },
-      startHostObserver: f.startObserver,
+      definition: { id: 'backend-fixture', intent: 'Real browser and backend bundle contract',
+        assertions: { completeJourney: 'session-turn' }, steps: [{ op: 'idle', ms: 100 }] },
+      runStep: async () => { sampleStartedAtMs = Date.now(); await delay(100); return true; },
+      startHostObserver: async () => {
+        const observer = await f.startObserver();
+        return { ...observer, finishBackendProfiles: async () => {
+          const result = await observer.finishBackendProfiles();
+          const report = delay(250).then(async () => {
+            const event = { time: Date.now(), processRole: 'daemon', operation: 'spawn_session',
+              maxDelayMs: 650, sampleStartedAtMs };
+            await appendFile(f.root + `/cli/logs/2026-10-22-pid-${f.daemon.pid}-daemon.log`,
+              `[${new Date(event.time).toISOString().slice(11, 23)}] [WARN] [Event loop] Freeze detected ${JSON.stringify(event)}\n`);
+          });
+          t.after(() => report);
+          return result;
+        } };
+      },
     });
   } finally { process.exitCode = previousExitCode; }
   const read = async name => JSON.parse(await readFile(`${f.root}/journey/${name}`, 'utf8'));
   const bundle = await read('bundle.json');
   assert.notEqual(bundle.status, 'FAILED', JSON.stringify(await read('failure.json').catch(() => bundle)));
+  assert.equal(bundle.status, 'INCOMPLETE');
+  assert.ok(bundle.gaps.includes('session-turn: no correlated UI action and completion'));
   assert.equal(bundle.backendProfiles.status, 'CAPTURED');
   assert.deepEqual(bundle.backendProfileRoles, ['server', 'daemon']);
   assert.ok((await read('cpu.cpuprofile')).samples.length > 0, 'browser profile stays beside backend artifacts');
   assert.equal((await read('backend-profiles.json')).roles.server.identity, 'server-fixture');
   assert.equal((await read('cleanup.json')).status, 'CLEANED');
   assert.equal((await read('host-observer.json')).status, 'CLOSED');
+  const freeze = (await read('server-daemon.json')).records.find(row => row.module === 'event-loop-freeze');
+  assert.equal(freeze?.operation, 'spawn_session');
+  assert.ok(freeze.atMs > bundle.endMs, 'the report was emitted after the browser window');
+  assert.ok(freeze.sampleStartedAtMs < bundle.endMs, 'the sample overlaps the measured window');
   for (const role of ['server', 'daemon']) {
     assert.ok((await read(`${role}.cpuprofile`)).samples.length > 0);
     assert.deepEqual(await f.inspect(f[role]), { inspectorClosed: true, monitors: 0 });

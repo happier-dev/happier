@@ -1,0 +1,114 @@
+# Organization policy
+
+Organization policy supplies machine-level defaults and locks for the Tauri desktop app and the CLI/daemon on that machine. It keeps Account-service selection, Home selection, Personal Home admission, feature decisions, and local Iroh relay configuration at their existing owners.
+
+**Release basis:** unreleased 0.3 development. The operator guide is [Organization policy](../apps/docs/content/docs/self-hosting/organization-policy.mdx).
+
+## Scope and authority
+
+The system administrator supplies a machine JSON file or a device-channel macOS managed preference. The desktop and CLI/daemon read local sources at startup. Browser and mobile clients read the selected Machine's published summary. The full policy stays on the Machine.
+
+Policy does not distribute itself, protect against a modified binary, or replace filesystem administration. Administrators must control the file and its parent directory. The file contains no credentials, tokens, private keys, or other secrets.
+
+Account service, Home, and Iroh transport relay remain separate destinations. Selecting an Account service does not select a Home. Configuring Iroh relays does not select either service or Home.
+
+## File boundary and lifecycle
+
+| Platform | Machine policy file |
+| --- | --- |
+| macOS | `/Library/Application Support/Happier/policy.json` |
+| Linux | `/etc/happier/policy.json` |
+| Windows | `<KnownFolder ProgramFiles>\Happier\policy.json` |
+
+Windows resolves the operating system's Program Files known folder. On macOS, the CLI and desktop read `OrganizationPolicy` from the device-wide `/Library/Managed Preferences/dev.happier.app.plist` via `/usr/bin/plutil`. The process accepts a managed string containing policy JSON. Group Policy template output and registry ingestion remain pending the Windows Group Policy editor-to-registry verification.
+
+The Rust desktop adapter supplies file and managed-preference observations through the existing `web_runtime_config.rs` initialization script. The CLI observes the same sources at `Configuration` construction. Both pass those observations to `resolveInstalledOrganizationPolicy`, which selects the effective source and decodes one policy document. The macOS managed source takes precedence when present, including when invalid. An existing fallback file is recorded as shadowed. Each process retains its startup result through reconnect.
+
+If both sources are absent the Machine is unmanaged. A present unreadable or invalid source resolves to a typed invalid result. Reads occur at process startup and explicit operator inspection.
+
+## Schema owner
+
+`packages/protocol/src/organizationPolicy/organizationPolicyV1.ts` owns the strict, versioned Zod schema, parsing result, errors, and lock metadata. Shared profile field definitions live alongside it in `buildDefaultProfile.ts`. The existing `resolveBuildDefaultProfile` API in `packages/cli-common/src/happierCloud.ts` consumes and re-exports those definitions; policy does not introduce a competing profile parser.
+
+All versions require a nonempty `organization`. Optional `supportUrl` supplies the organization's support destination. Version 1 retains its shape. Version 2 requires `sessionDefaults: { values, locked }`, whose values use `ManagedSessionDefaultsV1Schema`. Version 3 supports optional `sessionDefaults` and optional Agent/permission `limits`. Unknown fields, feature ids, unsupported versions, malformed URLs, inconsistent relays, and locked permission defaults above the ceiling are invalid.
+
+For the exact accepted field shapes, use the schema owner rather than maintaining a separate settings catalog here. A complete deployment example appears in the operator guide.
+
+## Precedence and projection
+
+For fields with defaults and locks, effective precedence is:
+
+```text
+built-in < baked build default < organization policy default
+         < explicit user choice < organization policy lock
+```
+
+A policy default fills an unset choice. Each supplied `accountService`, `home`, or `personalHome` field requires an explicit boolean `locked`: `false` supplies a default; `true` fixes that field's effective value and refuses selection changes at its existing owner. Policy does not overwrite saved user choices with its projected values; setting the lock to `false` or removing the field and restarting restores normal selection precedence.
+
+Feature denies and forced relay configuration have their own semantics below. They are not editable defaults.
+
+### Session defaults
+
+Version 2 uses the shared managed-defaults schema for Session placement, per-Agent permission intent and model selection, approval profiles, and per-purpose connected-service defaults. A declared field does not by itself establish a live consumer. Each consumed field resolves from highest to lowest priority: a locked organization policy value, an explicit caller or draft choice, the person's selected-project default, the selected project's shared default, a deliberately saved member default, an unambiguous Group value, a Team value, a Home value, then an unlocked organization policy value. The two project layers are an unreleased 0.3 implementation; their storage and context owners are described in [Managed Session defaults](teams.md#managed-session-defaults). Conflicting Group values fall through to the Team and lower layers. A lock applies only to fields supplied by that policy.
+
+Team and Group defaults preselect choices without locking controls or writing Account preferences. Explicit draft, profile, and Account permission choices remain personal choices; an implicit permission fallback does not outrank managed defaults. The new-Session permission owner applies later-arriving managed context while preserving authored intent and enforcing policy locks. The policy file keeps its desktop-only startup lifecycle; browser and mobile clients do not acquire a machine policy through Team defaults.
+
+The daemon applies Version 3 limits to the resolved Agent and permission intent at the new-process boundary. The pure protocol evaluator compares Agent identity through the catalog matcher and permission intent through the shared privilege comparison. A refusal carries the policy field and, for invalid policy, its issue code.
+
+### Account service
+
+`resolveSelectedAccountServiceEndpoint` owns the effective Account-service endpoint. An unlocked policy endpoint supplies its default; an explicit saved selection wins. A locked endpoint wins over saved or caller-supplied alternatives, and `setAccountServiceEndpoint` refuses a selection change while locked.
+
+Selection continues through the existing Account-service discovery and sign-in flow. Policy does not migrate identity or grant access to an alternate service.
+
+### Home
+
+`readConfiguredServerUrlEnv` owns the configured Home URL input. A policy default participates below explicit choice; a locked URL feeds the existing setup policy's `enforcedServerUrl`. Home selection paths, including URL/QR entry, tabs, and environment configuration, consume that owner instead of deciding a separate exception.
+
+The lock constrains selection. It does not stop or delete an existing Home, rewrite its identity, or remove its data.
+
+### Personal Home
+
+`resolvePersonalHomeAdmission` in `setupSurfacePolicy.ts` owns `auto`, `offer`, and `off`. It combines the existing platform and setup-policy facts with the effective profile/policy value. Automatic bootstrap requires `auto`; `offer` exposes the full Personal Home bootstrap when chosen; `off` prevents new local Personal Home installation.
+
+Existing Home lifecycle and recovery remain available. A policy change does not stop or delete an already installed Home. Allowing organization policy to choose `off` is an owner assumption pending veto, recorded in the approved synthesis; its scope is new installs only.
+
+The local `relayHostEngine` also consumes the startup policy through its existing `localInstallPolicy` input at the install boundary. It rejects a fresh Personal Home install for an invalid policy or effective `off`, while retained Home purpose or preserved data keeps existing-runtime lifecycle and recovery separate from new installation.
+
+### Features
+
+`features.deny` adds deny-only input to the existing UI and CLI build-policy owners. It cannot force a feature on or fabricate a server-enabled bit. The canonical feature decision engine still applies server narrowing and feature dependencies. See [Feature gating](feature-gating.md).
+
+### Iroh relays
+
+`relays` is forced configuration for the local Home/daemon, projected into the existing `IrohRelayEnvConfig` contract. `automatic` can carry a configured relay URL list; `disabled` cannot carry relay URLs. This does not disable ordinary Home/server connectivity.
+
+`resolveDaemonServiceIrohRelayConfig` gives the startup policy priority over process and installed-service inputs. The local `relayHostEngine` applies the same forced relay settings to its install environment. Neither consumer reparses the policy file.
+
+The policy does not implement relay defaults, editable user-added relay lists, or restrictions on the desktop's peer candidates when connecting to other people's Homes. The existing Iroh owner remains responsible for transport behavior.
+
+## Invalid policy and locked presentation
+
+Invalid policy produces a visible typed diagnostic. First-run installation and Account-service/Home selection fail closed until the file is corrected or removed and the owning process restarts. Other runtime and recovery paths continue; invalid policy is not a reason to exit the whole app or daemon.
+
+Lock metadata comes from the owning projection. Governed fields show their effective value and omit choices that cannot succeed. The shared affordance displays **Managed by {organization}**, exposes an accessible explanation, and offers `supportUrl` when supplied. Consumers do not infer a lock from a URL or reparse the document.
+
+Action diagnostics distinguish `organization_policy_invalid`, `organization_policy_locked`, and `organization_policy_off`. Policy inspection and launch decisions project schema paths and issue codes. Native paths and rejected document values stay out of those results.
+
+## Inspection and templates
+
+`policy.show` and `policy.check` return the normalized projection with source provenance, lock keys, and limits. It includes endpoint origins and declared Session-default field names. The receiving Machine reads its startup snapshot; checking supplied draft JSON passes those bytes to the same parser. The local compiled CLI leaves run offline and load the effective installed policy only when the command needs it.
+
+`policy.templates --format mobileconfig` serializes one validated document into the Apple managed-preferences payload. The CLI can emit it to stdout or create it in an operator-selected directory. It does not install profiles. The Windows formats remain unavailable until their Group Policy registry representation is verified.
+
+## Verification boundary
+
+Owner-level coverage must distinguish absent, default, locked, lock removal, invalid, and bypass attempts. The composed implementation check starts the Linux desktop with no file and then with a locked file, and exercises the reachable Account-service, Home, and Personal Home paths.
+
+macOS/Windows startup absence cost and signed-installer behavior are named release checks. They are not implied by source tests or a Linux desktop run. There is no measured zero-cost startup claim.
+
+## Related
+
+- [Feature gating](feature-gating.md) — feature catalog and decision engine ownership.
+- [CLI architecture](cli-architecture.md) — Configuration and daemon lifecycle.
+- [Organization policy operator guide](../apps/docs/content/docs/self-hosting/organization-policy.mdx) — deployment and recovery.

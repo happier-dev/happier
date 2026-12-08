@@ -2,29 +2,32 @@ import { TeamCredentialErrorCodeV1Schema, teamCredentialErrorHttpStatusV1, TeamC
 import { TeamCredentialTestActionInputV1Schema, TeamCredentialTestActionOutputV1Schema, TeamCredentialPreparationOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialSourceCandidateListInputV1Schema, TeamCredentialSourceCandidateListOutputV1Schema, TeamCredentialSourceResourceListInputV1Schema, TeamCredentialSourceResourceListOutputV1Schema, TeamCredentialSourceResourceAdministrationV1Schema, TeamCredentialUsageLimitDeleteInputV1Schema, TeamCredentialUsageLimitListInputV1Schema, TeamCredentialUsageLimitListOutputV1Schema, TeamCredentialUsageLimitUpsertInputV1Schema, TeamCredentialUsageLimitUpsertOutputV1Schema, TeamCredentialUsageQueryInputV1Schema, TeamCredentialUsageQueryResultV1Schema, TeamCredentialExternalApiKeyCreateInputV1Schema, TeamCredentialExternalApiKeyAuthorizeInputV1Schema, TeamCredentialExternalApiKeyAuthorizeOutputV1Schema, TeamCredentialExternalApiKeyCreateOutputV1Schema, TeamCredentialExternalApiKeyListInputV1Schema, TeamCredentialExternalApiKeyListOutputV1Schema, TeamCredentialExternalApiKeyRevokeInputV1Schema, TeamCredentialExternalApiKeyRevokeOutputV1Schema, TeamCredentialExternalApiKeyRevokeAllInputV1Schema, TeamCredentialExternalApiKeyRevokeAllOutputV1Schema } from '@happier-dev/protocol/teams';
+import { readTeamCredentialActionDeclaration } from './actionDeclarationAdmission';
 import { RunnerBrokerReadinessRequestV1Schema } from '@happier-dev/protocol/ephemeralRunner/brokerReadinessRequestV1';
 import { RunnerBrokerReadinessResponseV1Schema } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { TeamCredentialDirectMaterialRouteParamsV1Schema, TeamCredentialDirectMaterialReadQueryV1Schema, TeamCredentialDirectMaterialMineResponseV1Schema, TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialDirectMaterialPreparationResponseV1Schema, TeamCredentialDirectMaterialUpsertRequestV1Schema, TeamCredentialDirectMaterialUpsertResponseV1Schema, TeamCredentialDirectMaterialWithdrawRequestV1Schema, TeamCredentialDirectMaterialWithdrawResponseV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { TeamCredentialNativeBindingReadRequestV1Schema, TeamCredentialNativeBindingReadResponseV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { readManagedNativeCredentialBindingForGuestInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { TeamCredentialDirectMaterialCensusOutputV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialCensusV1';
 import { PROVIDER_BROKER_READINESS_AUTHORIZE_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveTeamCredentialExternalApiAvailability } from '@happier-dev/protocol/features/payload/capabilities/teamCredentialCapabilities';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { parseProviderContributionIdentityV1 } from "@happier-dev/protocol/providers/contribution-identity";
-import { DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema, DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { z } from "zod/mini";
 import { logger } from "@/utils/logging/log";
 import type { Fastify } from "@/app/api/types";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { db } from "@/storage/db";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { readHomeEffectiveEnv, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readTeamOperationAuthenticationFromRequest } from "../actorContext";
-import { publishTeamChangedInTx } from "../teamChanges";
-import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
-import { classifyMachineDaemonPresence, getMachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
+import { readTeamCredentialCustodianResourcePageInTx } from './resourceCustodianRead';
+import { publishTeamCredentialMaterialChangedInTx } from "../teamChanges";
+import { classifyMachineDaemonPresence, getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
 import {
     getMachinePoolCandidateSnapshot,
     getMachinePoolCandidateSnapshots,
@@ -47,13 +50,17 @@ import {
 } from "./externalApiKey";
 import { authorizeRunnerBrokerReadiness } from "./runnerBrokerReadinessAuthorization";
 import { registerTeamCredentialProviderBrokerRoutes } from "./providerBrokerRoutes";
+import { projectTeamCredentialCatalogModels } from './catalogModels';
+import { isTeamCredentialModelAllowed } from './providerModelProjection';
 import { readTeamCredentialBrokerPresenceDemand } from './brokerPlacementResolver';
+import { projectTeamCredentialCatalogBrokerReadiness, projectTeamCredentialBrokerSourceRefusal,
+    readTeamCredentialBrokerReadiness, readTeamCredentialBrokerSourceEligibility, type TeamCredentialBrokerEligibility } from './brokerReadiness';
 import {
     prepareTeamCredentialRecipientMaterialInTx,
     readTeamCredentialDirectMaterialCensusInTx,
     readTeamCredentialPreparationInTx,
     readCurrentTeamCredentialRecipientMaterialInTx,
-    upsertTeamCredentialRecipientMaterialInTx,
+    upsertTeamCredentialRecipientMaterialsBatchInTx,
     withdrawTeamCredentialRecipientMaterialInTx,
 } from "./recipientMaterial";
 import {
@@ -73,10 +80,6 @@ import {
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { createExecutionRunBrokerCurrentnessResolver } from "./executionRunBrokerAuthorityResolver";
 import {
-    projectTeamCredentialProviderModels,
-    selectPoolBackedTeamCredentialProviderModels,
-} from "./providerModelProjection";
-import {
     prepareTeamCredentialRequestPolicySupportInTx,
     readTeamCredentialBrokerRefusalReason,
     resolveTeamCredentialRequestPolicySupport,
@@ -89,7 +92,7 @@ const errors = { 400: TeamCredentialResourceErrorV1Schema,
     503: TeamCredentialResourceErrorV1Schema } as const;
 type ErrorReply = Readonly<{
     code: (status: 400 | 403 | 404 | 409 | 503) => {
-        send: (body: Readonly<{ error: TeamCredentialErrorCodeV1 }>) => void;
+        send: (body: Readonly<{ error: TeamCredentialErrorCodeV1; message?: string }>) => void;
     };
 }>;
 /**
@@ -98,10 +101,10 @@ type ErrorReply = Readonly<{
  * sent it. An unrecognized string keeps the previous default instead of becoming
  * a 500.
  */
-function fail(reply: ErrorReply, error: TeamCredentialErrorCodeV1): void {
+function fail(reply: ErrorReply, error: TeamCredentialErrorCodeV1, message?: string): void {
     const parsed = TeamCredentialErrorCodeV1Schema.parse(error);
     const status = teamCredentialErrorHttpStatusV1(parsed);
-    reply.code(status).send({ error });
+    reply.code(status).send({ error, ...(message === undefined ? {} : { message }) });
 }
 
 class TeamCredentialCreateProjectionFailure extends Error {
@@ -111,9 +114,25 @@ class TeamCredentialCreateProjectionFailure extends Error {
 }
 
 type TeamCredentialResourceSummary = z.infer<typeof TeamCredentialResourceSummaryV1Schema>;
+type BrokerPresentation = TeamCredentialResourceSummary['brokerPresentation'];
+type BrokerPoolAvailability = Pick<BrokerPresentation['eligiblePools'][number], 'availability' | 'availableMachineCount' | 'reason'>;
+
+function projectTeamCredentialBrokerTargets(
+    targets: readonly BrokerPresentation['eligibleTargets'][number][],
+    presence: MachineDaemonPresenceInventory,
+): BrokerPresentation['eligibleTargets'] {
+    return targets.map(({ machineId, displayName, availability }) => {
+        const target = { machineId, displayName };
+        if (availability === 'update_required') return { ...target, availability };
+        switch (classifyMachineDaemonPresence(presence, machineId)) {
+            case 'connected': return { ...target, availability: 'available' };
+            case 'disconnected': return { ...target, availability: 'offline' };
+            case 'unknown': return { ...target, availability: 'not_verified', reason: 'broker_presence_unknown' };
+        }
+    });
+}
 type TeamCredentialResourceTestCandidate = z.infer<typeof DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema>
     | Readonly<{ status: 'unavailable'; reason: 'response_invalid' }>;
-type TeamCredentialBrokerEligibility = z.infer<typeof DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema>;
 
 async function readTeamCredentialProviderConnectionPresentation(
     app: Fastify,
@@ -183,36 +202,6 @@ async function readTeamCredentialResourceCandidates(
     }));
 }
 
-async function readTeamCredentialBrokerSourceEligibility(
-    app: Fastify,
-    input: Readonly<{
-        custodianAccountId: string;
-        machineIds: readonly string[];
-        teamId: string;
-        resourceId: string;
-        resourceRevision: number;
-        source: NonNullable<TeamCredentialResourceSummary['source']>;
-    }>,
-): Promise<readonly Readonly<{ machineId: string; eligibility: TeamCredentialBrokerEligibility | null }>[]> {
-    return await Promise.all(input.machineIds.map(async machineId => {
-        const rpc = await app.forwardRpcForUser({
-            userId: input.custodianAccountId,
-            method: `${machineId}:${RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY}`,
-            params: {
-                machineId,
-                teamId: input.teamId,
-                resourceId: input.resourceId,
-                expectedResourceRevision: input.resourceRevision,
-                source: input.source,
-                scope: 'source_any' as const,
-            },
-        });
-        if (!rpc.ok) return { machineId, eligibility: null };
-        const parsed = DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema.safeParse(rpc.result);
-        return { machineId, eligibility: parsed.success ? parsed.data : null };
-    }));
-}
-
 /**
  * Composes the source owner's current broker/Provider facts into administration.
  * Other Team managers receive only safe readiness and Provider identity; exact
@@ -224,23 +213,37 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
     resources: readonly TeamCredentialResourceSummary[],
     privateReadinessResources?: ReadonlyMap<string, TeamCredentialResourceSummary>,
 ): Promise<TeamCredentialResourceSummary[]> {
-    const sourceViews = (await Promise.all(resources.map(async resource => {
+    const missingForProjection = resources.filter(resource =>
+        privateReadinessResources?.get(resource.id) === undefined
+        && !(resource.custodianAccountId === viewerAccountId && resource.source !== null),
+    );
+    const projectedMissingById = new Map<string, TeamCredentialResourceSummary>();
+    if (missingForProjection.length > 0) {
+        await inReadSnapshot(async tx => {
+            for (const resource of missingForProjection) {
+                const projected = await projectTeamCredentialResourceSummaryInTx(
+                    tx,
+                    resource.id,
+                    resource.custodianAccountId,
+                    resource.sourceOwnerDisplayName,
+                );
+                if (projected.ok && projected.resource.source !== null) {
+                    projectedMissingById.set(resource.id, projected.resource);
+                }
+            }
+        });
+    }
+    const sourceViews = resources.flatMap(resource => {
         const prepared = privateReadinessResources?.get(resource.id);
         if (prepared !== undefined) {
-            return { visible: resource, sourceView: prepared, revealPlacement: resource.custodianAccountId === viewerAccountId } as const;
+            return [{ visible: resource, sourceView: prepared, revealPlacement: resource.custodianAccountId === viewerAccountId } as const];
         }
         if (resource.custodianAccountId === viewerAccountId && resource.source !== null) {
-            return { visible: resource, sourceView: resource, revealPlacement: true } as const;
+            return [{ visible: resource, sourceView: resource, revealPlacement: true } as const];
         }
-        const projected = await inTx(tx => projectTeamCredentialResourceSummaryInTx(
-            tx,
-            resource.id,
-            resource.custodianAccountId,
-        ));
-        return projected.ok && projected.resource.source !== null
-            ? { visible: resource, sourceView: projected.resource, revealPlacement: false } as const
-            : null;
-    }))).filter(entry => entry !== null);
+        const projected = projectedMissingById.get(resource.id);
+        return projected ? [{ visible: resource, sourceView: projected, revealPlacement: false } as const] : [];
+    });
     if (sourceViews.length === 0) return [...resources];
     const presenceByAccountId = new Map<string, Awaited<ReturnType<typeof getMachineDaemonPresenceInventory>>>();
     await Promise.all([...new Set(sourceViews.map(entry => entry.sourceView.custodianAccountId))].map(async accountId => {
@@ -267,6 +270,11 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
             poolSnapshots.set(`${accountId}\u0000${poolId}`, snapshot);
         }
     }));
+    const { unavailable: placementReadiness } = await readTeamCredentialBrokerReadiness(app, sourceViews.map(({ sourceView }) => ({
+        id: sourceView.id, custodianAccountId: sourceView.custodianAccountId,
+        brokerMachineId: sourceView.brokerPlacement?.kind === 'machine' ? sourceView.brokerPlacement.machineId : null,
+        brokerPoolId: sourceView.brokerPlacement?.kind === 'machine_pool' ? sourceView.brokerPlacement.poolId : null,
+    })), presenceByAccountId, new Set(), poolSnapshots);
     const brokerEligibilityPromises = new Map<string, Promise<Readonly<{
         machineId: string;
         eligibility: TeamCredentialBrokerEligibility | null;
@@ -284,11 +292,8 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
         source: NonNullable<TeamCredentialResourceSummary['source']>,
         machineIds: readonly string[],
     ) => await Promise.all([...new Set(machineIds)].map(machineId => {
-        // `source_any` asks only whether this exact source can be materialized
-        // on the Machine. Resource policy and audience are enforced by the
-        // Home before this projection, so resources sharing one immutable
-        // source binding share the Machine-local observation instead of
-        // multiplying the same RPC by resource count.
+        // Home enforces resource policy and audience before this projection.
+        // Resources with the same immutable source share one Machine observation.
         const key = `${resource.custodianAccountId}\u0000${machineId}\u0000${JSON.stringify(source)}`;
         const existing = brokerEligibilityPromises.get(key);
         if (existing) return existing;
@@ -325,28 +330,13 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
         if (source === null) return;
         const presence = presenceByAccountId.get(resource.custodianAccountId);
         if (!presence) return;
-        const onlineMachineIds = resource.brokerPresentation.eligibleTargets.flatMap(target => (
-            target.availability !== 'update_required'
-            && classifyMachineDaemonPresence(presence, target.machineId) === 'connected'
-                ? [target.machineId]
-                : []
-        ));
-        const eligibleTargets = resource.brokerPresentation.eligibleTargets.map(target => ({
-            ...target,
-            availability: target.availability === 'update_required'
-                ? 'update_required' as const
-                : onlineMachineIds.includes(target.machineId)
-                    ? 'available' as const
-                    : presence.state === 'known' ? 'offline' as const : 'not_verified' as const,
-        }));
+        const eligibleTargets = projectTeamCredentialBrokerTargets(resource.brokerPresentation.eligibleTargets, presence);
+        const onlineMachineIds = eligibleTargets.flatMap(target => target.availability === 'available' ? [target.machineId] : []);
         const selectedTarget = resource.brokerPresentation.selectedTarget === null
             ? null
             : eligibleTargets.find(target => target.machineId === resource.brokerPresentation.selectedTarget?.machineId)
                 ?? resource.brokerPresentation.selectedTarget;
-        const availability = new Map<string, Readonly<{
-            availability: 'available' | 'unavailable' | 'not_verified';
-            availableMachineCount: number | null;
-        }>>();
+        const availability = new Map<string, BrokerPoolAvailability>();
         const eligibilityByPoolId = new Map<string, readonly Readonly<{
             machineId: string;
             eligibility: TeamCredentialBrokerEligibility | null;
@@ -356,6 +346,7 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
             if (!snapshot.ok || snapshot.value.presenceState === 'unavailable') {
                 availability.set(pool.poolId, {
                     availability: 'not_verified',
+                    reason: snapshot.ok ? 'broker_presence_unknown' : snapshot.error.code,
                     availableMachineCount: null,
                 });
                 return;
@@ -370,31 +361,28 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
             if (candidates.some(result => result.eligibility === null)) {
                 availability.set(pool.poolId, {
                     availability: 'not_verified',
+                    reason: 'source_eligibility_unknown',
                     availableMachineCount: null,
                 });
                 return;
             }
             const availableMachineCount = candidates.filter(result => result.eligibility?.status === 'eligible').length;
+            const presenceKnown = snapshot.value.presenceState === 'known';
             availability.set(pool.poolId, {
-                availability: availableMachineCount > 0 ? 'available'
-                    : snapshot.value.presenceState === 'known' ? 'unavailable' : 'not_verified',
-                availableMachineCount: snapshot.value.presenceState === 'known' ? availableMachineCount : null,
+                ...(availableMachineCount > 0 ? { availability: 'available' }
+                    : presenceKnown ? { availability: 'unavailable' }
+                    : { availability: 'not_verified', reason: 'broker_presence_unknown' }),
+                availableMachineCount: presenceKnown ? availableMachineCount : null,
             });
         }));
-        const eligiblePools = resource.brokerPresentation.eligiblePools.map(pool => ({
-            ...pool,
-            ...(availability.get(pool.poolId) ?? {
-                availability: 'not_verified' as const,
-                availableMachineCount: null,
-            }),
-        }));
+        const eligiblePools = resource.brokerPresentation.eligiblePools.map(pool => {
+            const observed = availability.get(pool.poolId);
+            return observed ? { poolId: pool.poolId, displayName: pool.displayName, ...observed } : pool;
+        });
         const selectedPool = resource.brokerPresentation.selectedPool === null
             ? null
-            : eligiblePools.find(pool => pool.poolId === resource.brokerPresentation.selectedPool?.poolId) ?? {
-                ...resource.brokerPresentation.selectedPool,
-                availability: 'not_verified' as const,
-                availableMachineCount: null,
-            };
+            : eligiblePools.find(pool => pool.poolId === resource.brokerPresentation.selectedPool?.poolId)
+                ?? resource.brokerPresentation.selectedPool;
         let candidateMachineIds = resource.brokerPlacement?.kind === 'machine'
             ? selectedTarget?.availability === 'available' ? [resource.brokerPlacement.machineId] : []
             : [];
@@ -415,28 +403,33 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
             ? eligibilityByPoolId.get(resource.brokerPlacement.poolId) ?? []
             : candidateMachineIds.length === 0 ? [] : await readBrokerEligibility(resource, source, candidateMachineIds);
         const hasEligibleSource = eligibility.some(candidate => candidate.eligibility?.status === 'eligible');
-        const hasChangedSource = eligibility.some(candidate => candidate.eligibility?.status === 'unavailable'
-            && (candidate.eligibility.reason === 'source_changed' || candidate.eligibility.reason === 'source_unavailable'));
         const brokerRefusalReason = readTeamCredentialBrokerRefusalReason(eligibility.map(({ eligibility }) => (
             eligibility?.status === 'unavailable' ? eligibility.reason : null
         )));
         let sourcePresentation = resource.sourcePresentation;
         let providerSourceState: 'current' | 'changed' | 'unknown' = source.kind === 'provider_connection' ? 'unknown' : 'current';
         if (source.kind === 'provider_connection') {
-            for (const machineId of candidateMachineIds) {
-                const inspected = await readProviderPresentation(resource, source, machineId);
-                if (inspected.status === 'current') {
-                    providerSourceState = 'current';
-                    sourcePresentation = inspected.sourcePresentation;
-                    break;
-                }
-                if (inspected.status === 'changed') providerSourceState = 'changed';
+            const presentations = await Promise.all(candidateMachineIds.map(machineId =>
+                readProviderPresentation(resource, source, machineId)));
+            const current = presentations.find(presentation => presentation.status === 'current');
+            if (current) {
+                providerSourceState = 'current';
+                sourcePresentation = current.sourcePresentation;
+            } else if (presentations.some(presentation => presentation.status === 'changed')) {
+                providerSourceState = 'changed';
             }
         }
-        const sourceChanged = hasChangedSource || providerSourceState === 'changed';
-        const brokerReady = resource.disclosureCeiling === 'direct_allowed'
+        // A Provider connection can still match its offer while the broker has no usable model.
+        const sourceRefusal = projectTeamCredentialBrokerSourceRefusal(eligibility);
+        const sourceReadiness = source.kind === 'provider_connection' && providerSourceState === 'changed'
+            ? { kind: 'source_unavailable' as const }
+            : source.kind === 'provider_connection' && sourceRefusal?.reason === undefined
+                ? null
+                : sourceRefusal;
+        const nonBrokerAllowed = resource.deliveryPolicy.preferredAllowedModes.some(route => route !== 'brokered');
+        const brokerReady = nonBrokerAllowed
             ? hasEligibleSource
-            : resource.brokerPlacement !== null && hasEligibleSource;
+            : !placementReadiness.has(resource.id) && hasEligibleSource;
         const brokerObservationUnknown = presence.state !== 'known'
             || eligibility.some(candidate => candidate.eligibility === null)
             || selectedPool?.availability === 'not_verified'
@@ -445,10 +438,12 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
             || resource.readiness.kind === 'resource_corrupt'
             || resource.readiness.kind === 'source_unavailable'
             ? resource.readiness
-            : source.kind !== 'provider_connection' && resource.disclosureCeiling === 'direct_allowed'
+            : source.kind !== 'provider_connection' && nonBrokerAllowed
                 ? resource.readiness
-            : sourceChanged
-            ? { kind: 'source_unavailable' as const }
+            : sourceReadiness
+            ? sourceReadiness
+            : !nonBrokerAllowed && placementReadiness.has(resource.id)
+                ? placementReadiness.get(resource.id)!
             : brokerReady && (source.kind !== 'provider_connection' || providerSourceState === 'current')
                 ? { kind: 'available' as const }
                 : resource.readiness.kind === 'update_required'
@@ -508,7 +503,7 @@ export function registerTeamCredentialResourceRoutes(
     );
     // Personal Provider connections use their own feature and Account admission;
     // only the Team source arm consumes the Team-resource gate.
-    registerTeamCredentialProviderBrokerRoutes(routes, app);
+    registerTeamCredentialProviderBrokerRoutes(routes, app, env);
     const resolveExecutionRunCurrentness = createExecutionRunBrokerCurrentnessResolver({
         app,
         resolveServerIdentityId: () => getOrCreateServerIdentityId(env),
@@ -532,7 +527,7 @@ export function registerTeamCredentialResourceRoutes(
                 ...params.data, ...body.data, actorAccountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
             });
-            if (withdrawn.ok && withdrawn.changed) await publishTeamChangedInTx(tx, { teamId: params.data.teamId });
+            if (withdrawn.ok && withdrawn.changed) await publishTeamCredentialMaterialChangedInTx(tx, { teamId: params.data.teamId });
             return withdrawn;
         }, { isolationLevel: "ReadCommitted" /* Exclusive complete Account admission precedes withdrawal's Team/resource and source-version checks. */ });
         if (!result.ok) return fail(reply, result.reason === 'source_changed' || result.reason === 'resource_changed'
@@ -560,16 +555,16 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError || !params.success || !query.success) return fail(reply, "invalid_resource_input");
         const queryData = query.data;
         if (queryData.view === "census" || queryData.view === "readiness") {
-            const result = await inTx(async tx => queryData.view === "readiness" ? await readTeamCredentialPreparationInTx(tx, {
+            const result = await inReadSnapshot(async tx => queryData.view === "readiness" ? readTeamCredentialPreparationInTx(tx, {
                 actorAccountId: request.userId,
                 ...params.data,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
-            }) : await readTeamCredentialDirectMaterialCensusInTx(tx, {
+            }) : readTeamCredentialDirectMaterialCensusInTx(tx, {
                 actorAccountId: request.userId,
                 ...params.data,
                 cursor: queryData.cursor ?? null,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
-            }), { isolationLevel: "Serializable" /* Credential preparation and direct-material census must share one authority snapshot. */ });
+            }));
             if (!result.ok) {
                 if (result.reason === "team_authentication_required"
                     || result.reason === "team_authentication_policy_unavailable") return fail(reply, result.reason);
@@ -619,20 +614,37 @@ export function registerTeamCredentialResourceRoutes(
         attachValidation: true,
         schema: {
             params: TeamCredentialDirectMaterialRouteParamsV1Schema,
-            body: TeamCredentialDirectMaterialOpenRequestV1Schema,
-            response: { 200: TeamCredentialDirectMaterialMineResponseV1Schema, ...errors },
+            body: z.union([TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialNativeBindingReadRequestV1Schema]),
+            response: { 200: z.union([TeamCredentialDirectMaterialMineResponseV1Schema, TeamCredentialNativeBindingReadResponseV1Schema]), ...errors },
         },
     }, async (request, reply) => {
         const params = TeamCredentialDirectMaterialRouteParamsV1Schema.safeParse(request.params);
+        const native = TeamCredentialNativeBindingReadRequestV1Schema.safeParse(request.body);
+        if (native.success) {
+            if (request.validationError || !params.success || native.data.resourceId !== params.data.resourceId
+                || native.data.teamId !== params.data.teamId) return fail(reply, 'invalid_resource_input');
+            const homeId = await getOrCreateServerIdentityId(env);
+            const result = await inTx(tx => readManagedNativeCredentialBindingForGuestInTx(tx, {
+                actorAccountId: request.userId, homeId, request: native.data,
+                authentication: readSessionAccessAuthenticationFromRequest(request),
+            }), { isolationLevel: 'Serializable' });
+            return reply.send(TeamCredentialNativeBindingReadResponseV1Schema.parse(result));
+        }
         const body = TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse(request.body);
         if (request.validationError || !params.success || !body.success
             || body.data.resourceId !== params.data.resourceId) return fail(reply, "invalid_resource_input");
+        const actionBinding = request.externalActionExecutionAuthorizationBinding;
+        if (body.data.consumer.kind === 'platform_operation' && !request.externalActionPlatformMaterialAdmission
+            || body.data.consumer.kind === 'action_operation' && (!request.externalActionActionMaterialAdmission || !actionBinding)) {
+            return reply.send(TeamCredentialDirectMaterialMineResponseV1Schema.parse({ status: 'unavailable', reason: 'access_removed' }));
+        }
         const run = body.data.consumer.kind === "execution_run"
             ? await resolveExecutionRunCurrentness({
                 executionRunId: body.data.consumer.executionRunId,
                 requestingAccountId: request.userId,
                 workerMachineId: body.data.consumer.workerMachineId,
                 expectedOccurrenceId: null,
+                resolveCredentialContext: true,
                 expectedDirectMaterialUse: {
                     resourceId: body.data.resourceId,
                     ...("sourceMemberKey" in body.data
@@ -646,24 +658,37 @@ export function registerTeamCredentialResourceRoutes(
                 status: "unavailable", reason: "access_removed",
             }));
         }
+        const verifiedAction = request.externalActionActionMaterialAdmission;
+        // A shared controller runs its owning Account's declaration. The Team
+        // credential binding separately admits the requester.
+        const actionAdmission = verifiedAction && actionBinding ? { ...verifiedAction,
+            declarationAccountId: actionBinding.custodianAccountId, installationId: actionBinding.installationId } : undefined;
+        // Declaration bodies are read before the material transaction's Account lock.
+        const preparedDeclaration = actionAdmission && body.data.consumer.kind === "action_operation"
+            ? await readTeamCredentialActionDeclaration({ accountId: actionAdmission.declarationAccountId,
+                machineId: actionAdmission.machineId, machineInstallationId: actionAdmission.installationId,
+                consumer: body.data.consumer, directRootActionId: actionAdmission.rootActionId })
+            : null;
         const result = await inTx(tx => readCurrentTeamCredentialRecipientMaterialInTx(tx, {
             ...params.data,
             recipientAccountId: request.userId,
+            ...(actionAdmission ? { actionAdmission: { ...actionAdmission, preparedDeclaration } } : {}),
             ...("sourceMemberKey" in body.data
                 ? { slot: body.data.slot, sourceMemberKey: body.data.sourceMemberKey }
                 : { slot: body.data.slot, disclosedMember: body.data.disclosedMember }),
-            consumer: body.data.consumer.kind === "session"
+            consumer: body.data.consumer.kind !== "execution_run"
                 ? body.data.consumer
                 : {
                     kind: "execution_run" as const,
-                    executionRunId: body.data.consumer.executionRunId,
-                    parentSessionId: run?.ok ? run.parentSessionId : null,
+                    parentSessionId: run?.parentSessionId ?? null,
+                    ...run?.credentialContext,
                 },
             sessionAuthentication: readSessionAccessAuthenticationFromRequest(request),
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }), { isolationLevel: "Serializable" /* Material disclosure composes access, source version and recipient encryption epoch. */ });
         if (!result.ok) {
             if (result.outcome === "operation_error") return fail(reply, result.error);
+            if (result.reason === 'team_seat_required') return reply.code(403).send({ error: result.reason });
             return reply.send(TeamCredentialDirectMaterialMineResponseV1Schema.parse({ status: "unavailable", reason: result.reason }));
         }
         return reply.send(TeamCredentialDirectMaterialMineResponseV1Schema.parse({
@@ -696,34 +721,17 @@ export function registerTeamCredentialResourceRoutes(
         const body = TeamCredentialDirectMaterialUpsertRequestV1Schema.safeParse(request.body);
         if (request.validationError || !params.success || !body.success) return fail(reply, "invalid_resource_input");
         const results = await inTx(async tx => {
-            const resource = await tx.teamCredentialResource.findUnique({
-                where: { id: params.data.resourceId },
-                select: { teamId: true },
-            });
-            if (resource?.teamId !== params.data.teamId) {
-                return { ok: false as const, error: "resource_not_found" as const };
-            }
-            // Admit every batch recipient before the first tuple takes the
-            // Team guard; later unavailable recipients still need Account order.
-            await acquireTeamMutationAccountAdmissionInTx(tx, {
+            const batch = await upsertTeamCredentialRecipientMaterialsBatchInTx(tx, {
+                actorAccountId: request.userId,
                 teamId: params.data.teamId,
-                accountIds: [request.userId, ...body.data.items.map(item => item.recipientAccountId)],
+                resourceId: params.data.resourceId,
+                items: body.data.items,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
             });
-            const itemResults: z.infer<typeof TeamCredentialDirectMaterialUpsertResponseV1Schema>["results"] = [];
-            let changedAnyTuple = false;
-            for (const item of body.data.items) {
-                const result = await upsertTeamCredentialRecipientMaterialInTx(tx, {
-                    actorAccountId: request.userId,
-                    resourceId: params.data.resourceId,
-                    authentication: readTeamOperationAuthenticationFromRequest(request),
-                    ...item,
-                });
-                if (!result.ok && (result.reason === "team_authentication_required"
-                    || result.reason === "team_authentication_policy_unavailable")) {
-                    return { ok: false as const, error: result.reason };
-                }
-                if (result.ok && result.changed) changedAnyTuple = true;
-                itemResults.push(result.ok ? {
+            if (!batch.ok) return batch;
+            const itemResults: z.infer<typeof TeamCredentialDirectMaterialUpsertResponseV1Schema>["results"] = batch.results.map((result, index) => {
+                const item = body.data.items[index]!;
+                return result.ok ? {
                     status: "stored" as const,
                     recipientAccountId: result.recipientAccountId,
                     sourceMemberKey: result.sourceMemberKey,
@@ -739,14 +747,13 @@ export function registerTeamCredentialResourceRoutes(
                             : result.reason === "team_authentication_required"
                                 || result.reason === "team_authentication_policy_unavailable"
                                 ? "temporarily_unavailable" as const
-                            : result.reason,
-                });
-            }
-            // Only a changed logical tuple is news to the Team. Waking it for an
-            // idempotent re-upload re-hydrates the source daemon's catalog,
-            // whose settings snapshot starts the next reconciliation.
-            if (changedAnyTuple) {
-                await publishTeamChangedInTx(tx, { teamId: params.data.teamId });
+                                : result.reason,
+                };
+            });
+            // Only changed material is news to its readers. It does not change
+            // source authority and must not start another source census.
+            if (batch.changedAnyTuple) {
+                await publishTeamCredentialMaterialChangedInTx(tx, { teamId: params.data.teamId });
             }
             return { ok: true as const, results: itemResults };
         }, { isolationLevel: "ReadCommitted" /* Complete batch Account admission precedes the Team guard and fresh tuple currentness checks. */ });
@@ -799,26 +806,27 @@ export function registerTeamCredentialResourceRoutes(
         schema: { body: TeamCredentialResourceListInputV1Schema, response: { 200: TeamCredentialResourcePageV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_resource_input");
-        const body = TeamCredentialResourceListInputV1Schema.safeParse(request.body);
-        if (!body.success) return fail(reply, "invalid_resource_input");
         const authentication = readTeamOperationAuthenticationFromRequest(request);
-        const result = await inTx(tx => readTeamCredentialResourcePageInTx(tx, {
-                teamId: body.data.teamId,
-                cursor: body.data.cursor,
-                limit: body.data.limit,
-                search: body.data.search,
-                filter: body.data.filter,
+        const selection = request.body;
+        const result = await inReadSnapshot(tx => 'scope' in selection ? readTeamCredentialCustodianResourcePageInTx(tx, {
+                actorAccountId: request.userId, authentication, cursor: selection.cursor, limit: selection.limit, projection: selection.projection,
+            }) : readTeamCredentialResourcePageInTx(tx, {
+                teamId: selection.teamId,
+                cursor: selection.cursor,
+                limit: selection.limit,
+                filter: selection.filter,
                 actorAccountId: request.userId,
                 authentication,
             }));
             if (!result.ok) return fail(reply, result.error);
+            if ('directSources' in result.page) return reply.send({ ...result.page, resources: [] });
             const enriched = await projectTeamCredentialBrokerAdministrationReadiness(
                 app,
                 request.userId,
                 result.page.resources,
                 new Map(result.readinessResources.map(resource => [resource.id, resource])),
             );
-            if (body.data.filter !== 'needs_attention') {
+            if ('scope' in selection || selection.filter !== 'needs_attention') {
                 return reply.send({ ...result.page, resources: enriched });
             }
             const attention = enriched.filter(resource => resource.readiness.kind !== 'available');
@@ -858,7 +866,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialSourceCandidateListInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inTx(async tx => {
+        const result = await inReadSnapshot(async tx => {
             const sources = await listTeamCredentialSourceCandidatesInTx(tx, {
                 actorAccountId: request.userId, teamId: body.data.teamId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -867,10 +875,21 @@ export function registerTeamCredentialResourceRoutes(
             return { ...sources, brokerPresentation: await projectTeamCredentialBrokerPresentationInTx(tx, request.userId) };
         });
         if (!result.ok) return fail(reply, result.error);
+        const { eligibleTargets, eligiblePools } = result.brokerPresentation;
+        const presence = await getMachineDaemonPresenceInventory({
+            accountId: request.userId,
+            io: app.machineDaemonPresence,
+            machineIds: eligibleTargets.flatMap(target => target.availability === 'update_required' ? [] : [target.machineId]),
+        });
         return reply.send(TeamCredentialSourceCandidateListOutputV1Schema.parse({
             candidates: result.candidates,
             supportedKinds: result.supportedKinds,
-            brokerPresentation: { selectedTarget: null, selectedPool: null, ...result.brokerPresentation },
+            brokerPresentation: {
+                selectedTarget: null,
+                selectedPool: null,
+                eligibleTargets: projectTeamCredentialBrokerTargets(eligibleTargets, presence),
+                eligiblePools,
+            },
         }));
     });
 
@@ -884,7 +903,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialSourceResourceListInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const sourceRows = await inTx(tx => readTeamCredentialSourceResourceAdministrationInTx(tx, {
+        const sourceRows = await inReadSnapshot(tx => readTeamCredentialSourceResourceAdministrationInTx(tx, {
             actorAccountId: request.userId,
             source: body.data.source,
             ...(body.data.cursor ? { cursor: body.data.cursor } : {}),
@@ -904,7 +923,8 @@ export function registerTeamCredentialResourceRoutes(
                 displayName: resource.displayName,
                 enabled: resource.enabled,
                 revision: resource.revision,
-                disclosureCeiling: resource.disclosureCeiling,
+                deliveryPolicy: resource.deliveryPolicy,
+                ...(resource.directExportFailure ? { directExportFailure: resource.directExportFailure } : {}),
                 brokerPlacement: resource.brokerPlacement,
                 brokerPresentation: resource.brokerPresentation,
                 readiness: resource.readiness,
@@ -925,13 +945,14 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialResourceGetInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inTx(tx => readTeamCredentialResourceAdministrationInTx(tx, {
+        const result = await inReadSnapshot(tx => readTeamCredentialResourceAdministrationInTx(tx, {
             resourceId: body.data.resourceId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }));
         if (!result.ok) return fail(reply, result.error);
-        const [resource] = await projectTeamCredentialBrokerAdministrationReadiness(app, request.userId, [result.resource]);
+        const [resource] = await projectTeamCredentialBrokerAdministrationReadiness(app, request.userId,
+            [result.resource], new Map([[result.resource.id, result.readinessResource]]));
         return reply.send(resource!);
     });
 
@@ -946,18 +967,26 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialTestActionInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const authorized = await inTx(tx => authorizeTeamCredentialResourceTestInTx(tx, {
+        const sendResult = (result: z.infer<typeof TeamCredentialTestActionOutputV1Schema>) => reply.send(
+            TeamCredentialTestActionOutputV1Schema.parse({ ...result, requestId: result.requestId ?? request.id }),
+        );
+        const authorized = await inReadSnapshot(tx => authorizeTeamCredentialResourceTestInTx(tx, {
             actorAccountId: request.userId,
             ...body.data,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }));
         if (!authorized.ok) return fail(reply, authorized.error);
+        if (authorized.authenticationFailure) return sendResult({
+            result: "needs_attention", code: authorized.authenticationFailure,
+            readiness: { kind: "source_unavailable", reason: authorized.authenticationFailure },
+            recovery: "Reconnect the shared account and try again.",
+        });
         const brokerPresence = await getMachineDaemonPresenceInventory({
             accountId: authorized.authorization.custodianAccountId,
             io: app.machineDaemonPresence,
             machineIds: await readTeamCredentialBrokerPresenceDemand({ resource: authorized.authorization }),
         });
-        const prepared = await inTx(tx => resolveAuthorizedTeamCredentialResourceTestPlacementInTx(tx, {
+        const prepared = await inReadSnapshot(tx => resolveAuthorizedTeamCredentialResourceTestPlacementInTx(tx, {
             authorization: authorized.authorization,
             actorAccountId: request.userId,
             brokerPresence,
@@ -967,13 +996,13 @@ export function registerTeamCredentialResourceRoutes(
                 if (prepared.error === "broker_unavailable") {
                     logger.warn({ module: "team-credential-resource-test", stage: "placement", code: "broker_unavailable" });
                 }
-                return reply.send(TeamCredentialTestActionOutputV1Schema.parse({
+                return sendResult({
                     result: "needs_attention",
                     readiness: { kind: prepared.error },
                     recovery: prepared.error === "update_required"
                         ? "Update the selected broker Machine and try again."
                         : "Reconnect or select the broker Machine and try again.",
-                }));
+                });
             }
             return fail(reply, prepared.error);
         }
@@ -997,7 +1026,7 @@ export function registerTeamCredentialResourceRoutes(
                 io: app.machineDaemonPresence,
                 machineIds: snapshot.candidateMachineIds,
             });
-            const selection = await inTx(tx => selectAuthorizedTeamCredentialResourceTestBrokerInTx(tx, {
+            const selection = await inReadSnapshot(tx => selectAuthorizedTeamCredentialResourceTestBrokerInTx(tx, {
                 authorization: authorized.authorization,
                 actorAccountId: request.userId,
                 brokerPresence: currentPresence,
@@ -1008,6 +1037,13 @@ export function registerTeamCredentialResourceRoutes(
         }
         const selected = candidateResults.find(result => result.machineId === brokerMachineId)?.candidate ?? null;
         if (brokerMachineId === null || selected === null || selected.status === "unavailable") {
+            const authenticationFailure = candidateResults.some(({ candidate }) => candidate?.status === 'unavailable'
+                && candidate.reason === 'connected_service_credential_reconnect_required');
+            if (authenticationFailure) return sendResult({
+                result: 'needs_attention', code: 'connected_service_credential_reconnect_required',
+                readiness: { kind: 'source_unavailable', reason: 'connected_service_credential_reconnect_required' },
+                recovery: 'Reconnect the shared account and try again.',
+            });
             const sourceUnavailable = candidateResults.some(({ candidate }) => candidate?.status === "unavailable"
                 && candidate.reason === "source_unavailable");
             const brokerRefusalReason = readTeamCredentialBrokerRefusalReason(candidateResults.map(({ candidate }) => (
@@ -1016,7 +1052,7 @@ export function registerTeamCredentialResourceRoutes(
             if (sourceUnavailable || brokerRefusalReason === null) {
                 logger.warn({ module: "team-credential-resource-test", stage: "candidate", code: sourceUnavailable ? "source_unavailable" : "candidate_unavailable" });
             }
-            return reply.send(TeamCredentialTestActionOutputV1Schema.parse({
+            return sendResult({
                 result: "needs_attention",
                 readiness: sourceUnavailable
                     ? { kind: "source_unavailable" }
@@ -1029,26 +1065,26 @@ export function registerTeamCredentialResourceRoutes(
                         : brokerRefusalReason
                             ? "Review the broker application and model availability, then try again."
                             : "Reconnect the broker Machine and try again.",
-            }));
+            });
         }
         if (
             selected.request.teamId !== snapshot.teamId
             || selected.request.resourceId !== snapshot.resourceId
         ) {
-            return reply.send(TeamCredentialTestActionOutputV1Schema.parse({
+            return sendResult({
                 result: "needs_attention",
                 readiness: { kind: "resource_unavailable" },
                 recovery: "Refresh the credential resource and try again.",
-            }));
+            });
         }
         const dispatch = app.forwardTeamCredentialBrokerResourceTest;
         if (!dispatch) {
             logger.warn({ module: "team-credential-resource-test", stage: "dispatch", code: "dispatcher_unavailable" });
-            return reply.send(TeamCredentialTestActionOutputV1Schema.parse({
+            return sendResult({
                 result: "needs_attention",
                 readiness: { kind: "broker_unavailable" },
                 recovery: "Reconnect the broker Machine and try again.",
-            }));
+            });
         }
         const cancellation = new AbortController();
         const abort = () => cancellation.abort();
@@ -1073,234 +1109,80 @@ export function registerTeamCredentialResourceRoutes(
                     : dispatched.error === "policy_denied"
                         ? "policy_denied" as const
                         : "source_unavailable" as const;
-                const code = dispatched.applicationCode ?? dispatched.error;
+                const code = dispatched.failureDetail?.code ?? dispatched.error;
                 logger.warn({ module: "team-credential-resource-test", stage, code });
-                return reply.send(TeamCredentialTestActionOutputV1Schema.parse({
+                return sendResult({
                     result: "needs_attention",
                     code,
-                    readiness: { kind: readiness, ...(readiness === "broker_unavailable" && "reason" in dispatched
-                        ? { reason: dispatched.reason } : {}) },
+                    requestId: selected.request.requestId,
+                    failureDetail: dispatched.failureDetail,
+                    // Each readiness kind carries only the reason its schema admits.
+                    readiness: readiness === "broker_unavailable"
+                        ? { kind: readiness, ...("reason" in dispatched && dispatched.reason === "incompatible"
+                            ? { reason: dispatched.reason } : {}) }
+                        : readiness === "source_unavailable"
+                            ? { kind: readiness, ...(code === 'connected_service_credential_reconnect_required' ? { reason: code } : {}) }
+                            : { kind: readiness },
                     recovery: readiness === "broker_unavailable"
                         ? "reason" in dispatched && dispatched.reason === "incompatible"
                             ? "Update the broker Machine and try again."
                             : "Reconnect the broker Machine and try again."
                         : "Review the credential source and policy, then try again.",
-                }));
+                });
             }
             stage = "response_body";
             for await (const _chunk of dispatched.body) {
                 // Drain the bounded production response so the carrier closes.
             }
-            return reply.send(TeamCredentialTestActionOutputV1Schema.parse({
+            return sendResult({
                 result: "available",
+                requestId: selected.request.requestId,
                 readiness: { kind: "available" },
-            }));
+            });
         } catch {
             logger.warn({ module: "team-credential-resource-test", stage,
                 code: cancellation.signal.aborted ? "request_cancelled" : "exception" });
-            return reply.send(TeamCredentialTestActionOutputV1Schema.parse({
+            return sendResult({
                 result: "needs_attention",
+                requestId: selected.request.requestId,
+                failureDetail: { code: "broker_unavailable", stage },
                 readiness: { kind: "broker_unavailable" },
                 recovery: "Reconnect the broker Machine and try again.",
-            }));
+            });
         } finally {
             request.raw.off("aborted", abort);
             reply.raw.off("close", abort);
         }
     });
 
-    async function projectTeamCredentialCatalogModels(
-        result: Extract<Awaited<ReturnType<typeof readTeamCredentialCatalogInTx>>, { ok: true }>,
-        application: NonNullable<z.infer<typeof TeamCredentialResourceReadInputV1Schema>["application"]>,
-    ) {
-        const resourcesById = new Map(result.page.resources.map(resource => [resource.id, resource] as const));
-        const directAccountIds = new Set<string>();
-        const poolIdsByAccount = new Map<string, Set<string>>();
-        for (const projectionRequest of result.projectionRequests) {
-            if (!resourcesById.has(projectionRequest.resourceId)) continue;
-            if (projectionRequest.deliveryMode === 'direct') directAccountIds.add(projectionRequest.custodianAccountId);
-            if (projectionRequest.deliveryMode === 'brokered' && projectionRequest.brokerPoolId) {
-                const poolIds = poolIdsByAccount.get(projectionRequest.custodianAccountId) ?? new Set<string>();
-                poolIds.add(projectionRequest.brokerPoolId);
-                poolIdsByAccount.set(projectionRequest.custodianAccountId, poolIds);
-            }
-        }
-        const presenceByAccount = new Map<string, ReturnType<typeof getMachineDaemonPresenceInventory>>();
-        for (const accountId of directAccountIds) {
-            presenceByAccount.set(accountId, getMachineDaemonPresenceInventory({ accountId, io: app.machineDaemonPresence }));
-        }
-        const poolSnapshotsByAccount = new Map<string, ReturnType<typeof getMachinePoolCandidateSnapshots>>();
-        for (const [accountId, poolIds] of poolIdsByAccount) {
-            const directPresence = presenceByAccount.get(accountId);
-            poolSnapshotsByAccount.set(accountId, directPresence
-                ? directPresence.then(presence => getMachinePoolCandidateSnapshots({ accountId, poolIds: [...poolIds], presence }))
-                : getMachinePoolCandidateSnapshots({ accountId, poolIds: [...poolIds], io: app.machineDaemonPresence }));
-        }
-        const projectionRpcByKey = new Map<string, ReturnType<typeof app.forwardRpcForUser>>();
-        type ProjectionFailureReason = 'projection_unavailable' | 'response_invalid' | 'not_granted' | 'incompatible' | 'catalog_empty';
-        const projectionFailuresByResourceId = new Map<string, ProjectionFailureReason[]>();
-        await Promise.all(result.projectionRequests.map(async projectionRequest => {
-            const resource = resourcesById.get(projectionRequest.resourceId);
-            if (!resource) return;
-            const poolSnapshot = projectionRequest.deliveryMode === 'brokered' && projectionRequest.brokerPoolId
-                ? await (async () => {
-                    const snapshots = await poolSnapshotsByAccount.get(projectionRequest.custodianAccountId);
-                    const snapshot = snapshots?.get(projectionRequest.brokerPoolId!);
-                    return snapshot ? { ok: true as const, value: snapshot } : null;
-                })()
-                : null;
-            const machineIds = projectionRequest.deliveryMode === 'direct'
-                ? await (async () => {
-                    const presence = await presenceByAccount.get(projectionRequest.custodianAccountId)!;
-                    return presence.state !== 'unavailable' ? [...presence.machineIds] : [];
-                })()
-                : projectionRequest.brokerMachineId
-                    ? [projectionRequest.brokerMachineId]
-                    : poolSnapshot?.ok
-                        ? poolSnapshot.value.members.flatMap(member => (
-                            member.enabled && poolSnapshot.value.availableMachineIds.has(member.machineId)
-                                ? [member.machineId]
-                                : []
-                        ))
-                        : [];
-            const projections = await Promise.all(machineIds.map(async machineId => {
-                const rpcKey = JSON.stringify([projectionRequest.custodianAccountId, machineId,
-                    projectionRequest.source, application,
-                    projectionRequest.deliveryMode === 'direct' && projectionRequest.directMaterialReferences.length === 1]);
-                let rpc = projectionRpcByKey.get(rpcKey);
-                if (!rpc) {
-                    rpc = app.forwardRpcForUser({
-                    userId: projectionRequest.custodianAccountId,
-                    method: `${machineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`,
-                    params: {
-                    machineId,
-                    agentTargetKey: application!.agentTargetKey,
-                    application: application,
-                    sourceCatalog: true,
-                    ...(poolSnapshot?.ok ? { refreshPolicy: "current_only" as const } : {}),
-                    ...(projectionRequest.deliveryMode === 'direct'
-                        && projectionRequest.directMaterialReferences.length === 1
-                        ? { includeDirectMaterialization: true as const }
-                        : {}),
-                    ...(projectionRequest.source.kind === 'provider_connection'
-                        ? { providerConnection: {
-                            connectionId: projectionRequest.source.connectionId,
-                            expectedConnectionSecurityFingerprint: projectionRequest.source.connectionSecurityFingerprint,
-                        } }
-                        : { connectedAccountTarget: projectionRequest.source.target }),
-                    },
-                    });
-                    projectionRpcByKey.set(rpcKey, rpc);
-                }
-                const rpcResult = await rpc.catch(() => ({ ok: false as const, error: 'projection_unavailable' }));
-                if (!rpcResult.ok) return { machineId, models: [], response: null, failure: 'projection_unavailable' as const };
-                const projection = projectTeamCredentialProviderModels({
-                    response: rpcResult.result,
-                    resourceId: projectionRequest.resourceId,
-                    teamId: projectionRequest.teamId,
-                    resourceRevision: projectionRequest.resourceRevision,
-                    agentTargetKey: application!.agentTargetKey,
-                    application: application!,
-                    allowedModelIds: projectionRequest.allowedModelIds,
-                    source: projectionRequest.source,
-                    deliveryMode: projectionRequest.deliveryMode,
-                    directMaterialReferences: projectionRequest.directMaterialReferences,
-                });
-                return {
-                    machineId,
-                    models: [...projection.models],
-                    failure: projection.status === 'unavailable' ? projection.reason : null,
-                    response: rpcResult.result,
-                };
-            }));
-            const projectedModels = poolSnapshot?.ok
-                ? selectPoolBackedTeamCredentialProviderModels({
-                    members: poolSnapshot.value.members,
-                    availableMachineIds: poolSnapshot.value.availableMachineIds,
-                    candidates: projections.flatMap(({ machineId, models }) => models.map(model => ({ machineId, model }))),
-                    requestKey: `credential-catalog\u0000${projectionRequest.resourceId}\u0000${projectionRequest.resourceRevision}`,
-                })
-                : projections.flatMap(projection => projection.models);
-            const models = new Map<string, (typeof resource.providerModels)[number]>();
-            for (const model of [...resource.providerModels, ...projectedModels]) {
-                const key = [model.selection.modelId, model.sourceRevision,
-                    model.selection.deliveryMode,
-                    model.application.agentTargetKey, model.application.implementationIdentity.pluginId,
-                    model.application.implementationIdentity.localId, model.application.endpointTemplateId,
-                    model.application.protocol].join('\u0000');
-                models.set(key, model);
-            }
-            resource.providerModels = [...models.values()];
-            if (projectedModels.length === 0) {
-                const reasons: ProjectionFailureReason[] = projections.length === 0
-                    ? ['projection_unavailable']
-                    : projections.map(projection => projection.failure ?? 'catalog_empty');
-                const current = projectionFailuresByResourceId.get(resource.id) ?? [];
-                projectionFailuresByResourceId.set(resource.id, [...current, ...reasons]);
-            }
-            if (projectionRequest.source.kind === 'provider_connection') {
-                const providerConnectionSource = projectionRequest.source;
-                const sourceAuthority = projections.flatMap(({ response }) => {
-                    const projection = DaemonProviderModelProjectionResponseV1Schema.safeParse(response);
-                    if (!projection.success || projection.data.status !== 'success') return [];
-                    const authority = projection.data.groups.find(group => (
-                        group.connectionId === providerConnectionSource.connectionId
-                        && group.sourceAuthority?.connectionSecurityFingerprint
-                            === providerConnectionSource.connectionSecurityFingerprint
-                    ))?.sourceAuthority;
-                    return authority ? [authority] : [];
-                })[0];
-                if (!sourceAuthority || resource.providerModels.length === 0) return;
-                resource.sourcePresentation = {
-                    kind: 'provider',
-                    provider: sourceAuthority.provider,
-                };
-            }
-        }));
-        for (const resource of resourcesById.values()) {
-            // Live catalog observations never clear a configured allowance or
-            // an independently observed structural source/entitlement refusal.
-            if (resource.readiness.kind !== 'available'
-                && resource.readiness.kind !== 'broker_unavailable'
-                && !(resource.readiness.kind === 'source_unavailable'
-                    && result.projectionRequests.some(request => request.resourceId === resource.id
-                        && request.source.kind === 'provider_connection'))) continue;
-            if (resource.providerModels.some(model => model.availability === 'available')) {
-                resource.readiness = { kind: 'available' };
-                resource.recoveryAction = null;
-            } else if (resource.providerModels.length === 0) {
-                const reasons = projectionFailuresByResourceId.get(resource.id);
-                if (!reasons?.length) continue;
-                const reason = reasons.every(candidate => candidate === reasons[0]) ? reasons[0]! : 'projection_unavailable';
-                resource.readiness = { kind: 'broker_unavailable', reason };
-                resource.recoveryAction = reason === 'not_granted' || reason === 'incompatible'
-                    ? 'source_owner_action' : 'retry';
-            }
-        }
-        return TeamCredentialResourceEntitledPageV1Schema.parse({
-            resources: [...resourcesById.values()],
-            nextCursor: result.page.nextCursor,
-        });
-    }
 
     routes.post(homeDomainActionPathForMethod("teams.credentials.entitled.list", "POST"), {
         preHandler: app.authenticate, attachValidation: true,
         schema: { body: TeamCredentialResourceReadInputV1Schema, response: { 200: TeamCredentialResourceEntitledPageV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_resource_input");
-        const body = TeamCredentialResourceReadInputV1Schema.safeParse(request.body);
-        if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inTx(tx => readTeamCredentialCatalogInTx(tx, {
-            teamId: body.data.teamId,
+        const body = request.body;
+        const result = await inReadSnapshot(tx => readTeamCredentialCatalogInTx(tx, {
+            teamId: body.teamId,
             actorAccountId: request.userId,
-            ...(body.data.application ? { application: body.data.application } : {}),
-            ...(body.data.cursor ? { cursor: body.data.cursor } : {}),
-            limit: body.data.limit,
+            ...(body.resourceId ? { resourceId: body.resourceId } : {}),
+            ...(body.application ? { application: body.application } : {}),
+            ...(body.executionMachineId ? { executionMachineId: body.executionMachineId } : {}),
+            ...(body.cursor ? { cursor: body.cursor } : {}),
+            limit: body.limit,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }));
         if (!result.ok) return fail(reply, result.error);
-        if (!body.data.application || result.projectionRequests.length === 0) return reply.send(result.page);
-        return reply.send(await projectTeamCredentialCatalogModels(result, body.data.application));
+        if (body.brokerModelId !== undefined) {
+            const brokerModel = result.projectionRequests.find(request =>
+                request.resourceId === body.resourceId && request.deliveryMode === 'brokered');
+            if (brokerModel && !isTeamCredentialModelAllowed(brokerModel.allowedModelIds, body.brokerModelId)) {
+                return fail(reply, 'model_not_allowed');
+            }
+        }
+        const current = await projectTeamCredentialCatalogBrokerReadiness(app, result);
+        if (!body.application || current.projectionRequests.length === 0) return reply.send(current.page);
+        return reply.send(await projectTeamCredentialCatalogModels(app, current, body.application));
     });
 
     routes.post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
@@ -1308,16 +1190,33 @@ export function registerTeamCredentialResourceRoutes(
         schema: { body: TeamCredentialResourceDiscoverInputV1Schema, response: { 200: TeamCredentialResourceDiscoveryPageV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_resource_input");
-        const body = TeamCredentialResourceDiscoverInputV1Schema.safeParse(request.body);
-        if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inTx(tx => readTeamCredentialDiscoveryInTx(tx, {
-            ...body.data,
+        const body = request.body;
+        const result = await inReadSnapshot(tx => readTeamCredentialDiscoveryInTx(tx, {
+            ...body,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }));
         if (!result.ok) return fail(reply, result.error);
-        const page = body.data.application && result.projectionRequests.length > 0
-            ? await projectTeamCredentialCatalogModels(result, body.data.application) : result.page;
+        const current = await projectTeamCredentialCatalogBrokerReadiness(app, result);
+        if (body.applications) {
+            const applicationPages = await Promise.all(body.applications.map(application => {
+                // The application projector owns its mutable rows and per-application refusals.
+                const page = { nextCursor: current.page.nextCursor, resources: current.page.resources.map(resource => ({
+                    ...resource,
+                    providerModels: [...resource.providerModels],
+                    ...(result.unavailableNativeResourceIds.has(resource.id) ? {
+                        deliveryUnavailableReason: 'provider_credential_transport_unavailable' as const,
+                        recoveryAction: 'choose_another_resource' as const,
+                    } : {}),
+                })) };
+                return current.projectionRequests.length > 0
+                    ? projectTeamCredentialCatalogModels(app, { ...current, page }, application)
+                    : page;
+            }));
+            return reply.send({ ...current.page, failures: result.page.failures, applicationPages });
+        }
+        const page = body.application && current.projectionRequests.length > 0
+            ? await projectTeamCredentialCatalogModels(app, current, body.application) : current.page;
         return reply.send({ ...page, failures: result.page.failures });
     });
 
@@ -1328,7 +1227,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialResourceActivityReadInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inTx(tx => readTeamCredentialActivityInTx(tx, {
+        const result = await inReadSnapshot(tx => readTeamCredentialActivityInTx(tx, {
             actorAccountId: request.userId,
             resourceId: body.data.resourceId,
             cursor: body.data.cursor,
@@ -1346,7 +1245,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_limit");
         const body = TeamCredentialUsageLimitListInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_limit");
-        const result = await inTx(tx => listTeamCredentialUsageLimitsInTx(tx, {
+        const result = await inReadSnapshot(tx => listTeamCredentialUsageLimitsInTx(tx, {
             actorAccountId: request.userId,
             resourceId: body.data.resourceId,
             cursor: body.data.cursor,
@@ -1409,7 +1308,7 @@ export function registerTeamCredentialResourceRoutes(
             readTeamOperationAuthenticationFromRequest(request),
         );
         if ("ok" in result && !result.ok) return fail(reply, result.error);
-        return reply.send(TeamCredentialUsageQueryResultV1Schema.parse(result));
+        return reply.send(result);
     });
 
     // One admission decision for the external Provider API family, taken by the
@@ -1423,7 +1322,14 @@ export function registerTeamCredentialResourceRoutes(
         const availability = resolveTeamCredentialExternalApiAvailability(
             resolveServerFeaturesForGating(await readHomeEffectiveEnv({ env, request })),
         );
-        if (!availability.available) return reply.code(503).send({ error: "feature_disabled" });
+        if (!availability.available) {
+            // This is the deployment's public readiness answer. It contains
+            // no facts about the Team or the requested credential.
+            return reply.code(503).send({
+                error: "feature_disabled",
+                ...(availability.reason === "feature_disabled" ? {} : { externalApiUnavailableReason: availability.reason }),
+            });
+        }
     };
 
     routes.post(homeDomainActionPathForMethod("teams.credentials.externalKeys.create", "POST"), {
@@ -1465,7 +1371,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialExternalApiKeyListInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inTx(tx => listTeamCredentialExternalApiKeysInTx(tx, {
+        const result = await inReadSnapshot(tx => listTeamCredentialExternalApiKeysInTx(tx, {
             actorAccountId: request.userId,
             resourceId: body.data.resourceId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -1524,7 +1430,7 @@ export function registerTeamCredentialResourceRoutes(
                         requestPolicySupport,
                         ...body.data,
                     });
-                    if (!created.ok) return { ok: false as const, error: created.error };
+                    if (!created.ok) return created;
                     const projected = await projectTeamCredentialResourceSummaryInTx(tx, created.resourceId, request.userId);
                     if (!projected.ok) throw new TeamCredentialCreateProjectionFailure(projected.error);
                     return { ok: true as const, resource: projected.resource };
@@ -1543,7 +1449,8 @@ export function registerTeamCredentialResourceRoutes(
                         if ("error" in prepared) return { ok: false as const, error: prepared.error };
                         return {
                             ok: false as const,
-                            error: prepared.unavailable === "broker_unavailable"
+                            error: prepared.unavailable === 'connected_service_credential_reconnect_required'
+                                ? prepared.unavailable : prepared.unavailable === "broker_unavailable"
                                 ? "broker_unavailable" as const
                                 : prepared.unavailable === "source_unavailable"
                                     ? "source_replaced_or_missing" as const
@@ -1554,7 +1461,8 @@ export function registerTeamCredentialResourceRoutes(
                     if (support.status !== "available") {
                         return {
                             ok: false as const,
-                            error: support.reason === "broker_unavailable"
+                            error: support.reason === 'connected_service_credential_reconnect_required'
+                                ? support.reason : support.reason === "broker_unavailable"
                                 ? "broker_unavailable" as const
                                 : support.reason === "source_unavailable"
                                     ? "source_replaced_or_missing" as const
@@ -1578,7 +1486,7 @@ export function registerTeamCredentialResourceRoutes(
             }
         })();
         if (result === null) return;
-        if (!result.ok) return fail(reply, result.error);
+        if (!result.ok) return fail(reply, result.error, 'message' in result && typeof result.message === 'string' ? result.message : undefined);
         const [resource] = await projectTeamCredentialBrokerAdministrationReadiness(app, request.userId, [result.resource]);
         return reply.send(resource!);
     });
@@ -1600,7 +1508,7 @@ export function registerTeamCredentialResourceRoutes(
                 ? { resourceId: changed.resourceId, revision: changed.revision }
                 : changed;
         }, { isolationLevel: "ReadCommitted" /* The canonical Team guard serializes fresh audience authority and recipient cleanup with material production. */ });
-        if ('ok' in result && !result.ok) return fail(reply, result.error);
+        if ('ok' in result && !result.ok) return fail(reply, result.error, 'message' in result && typeof result.message === 'string' ? result.message : undefined);
         return reply.send(TeamCredentialResourceMutationResultV1Schema.parse(result));
     });
 
@@ -1641,8 +1549,10 @@ export function registerTeamCredentialResourceRoutes(
                     : {}),
             }));
             if (!prepared.ok && "error" in prepared) return fail(reply, prepared.error);
+            if (!prepared.ok && prepared.unavailable === 'connected_service_credential_reconnect_required') return fail(reply, prepared.unavailable);
             if (prepared.ok) {
                 const support = await resolveTeamCredentialRequestPolicySupport(app, prepared);
+                if (support.status === 'unavailable' && support.reason === 'connected_service_credential_reconnect_required') return fail(reply, support.reason);
                 if (support.status === "available") {
                     result = await attempt({
                         source: prepared.source,
@@ -1652,7 +1562,7 @@ export function registerTeamCredentialResourceRoutes(
                 }
             }
         }
-        if ('ok' in result && !result.ok) return fail(reply, result.error);
+        if ('ok' in result && !result.ok) return fail(reply, result.error, 'message' in result && typeof result.message === 'string' ? result.message : undefined);
         return reply.send(TeamCredentialResourceMutationResultV1Schema.parse(result));
     });
 

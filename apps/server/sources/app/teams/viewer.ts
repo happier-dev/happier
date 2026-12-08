@@ -1,10 +1,12 @@
 import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
 
 import type { Tx } from "@/storage/inTx";
-import type { TeamRole } from "@/storage/enums.generated";
+import { AccountStatus, type TeamRole } from "@/storage/enums.generated";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { resolveHomeGovernanceAuthority, type HomeGovernanceAccountFacts } from "@/app/home/governance/homeCapabilities";
 
-import { resolveTeamActorContextInTx, type TeamActorContext } from "./actorContext";
-import type { TeamRecord } from "./projections";
+import { composeTeamActorContext, countActiveTeamOwnersInTx, resolveTeamActorContextInTx, type TeamActorContext } from "./actorContext";
+import { TEAM_PROJECTION_SELECT, type TeamRecord } from "./projections";
 
 /**
  * One viewer's current relationship to one Team.
@@ -57,4 +59,65 @@ export async function resolveTeamViewerInTx(
     input: Readonly<{ teamId: string; actorAccountId: string }>,
 ): Promise<TeamViewer | null> {
     return toTeamViewer(await resolveTeamActorContextInTx(tx, input));
+}
+
+/**
+ * Resolve which Accounts in a bounded recipient set can currently view one Team
+ * (`viewTeam`), using the same canonical actor-context and viewer decision.
+ */
+export async function resolveTeamViewableAccountIdsInTx(
+    tx: Tx,
+    input: Readonly<{ teamId: string; accountIds: readonly string[] }>,
+): Promise<ReadonlySet<string>> {
+    const accountIds = [...new Set(input.accountIds)];
+    if (accountIds.length === 0) return new Set();
+    const team = await tx.team.findUnique({
+        where: { id: input.teamId },
+        select: TEAM_PROJECTION_SELECT,
+    });
+    if (!team) return new Set();
+    const accountsById = new Map<string, HomeGovernanceAccountFacts>();
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1 })) {
+        const rows = await tx.account.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, homeRole: true, status: true },
+        });
+        for (const row of rows) {
+            accountsById.set(row.id, { accountId: row.id, homeRole: row.homeRole, status: row.status });
+        }
+    }
+    const membershipByAccountId = new Map<string, NonNullable<TeamActorContext["membership"]>>();
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const memberships = await tx.teamMembership.findMany({
+            where: { teamId: team.id, accountId: { in: [...ids] } },
+            select: {
+                id: true, accountId: true, role: true, status: true, createdAt: true,
+                provisionedIdentity: { select: { id: true } },
+                identityConnectionManagement: { select: { teamMembershipId: true } },
+            },
+        });
+        for (const { accountId, createdAt, provisionedIdentity, identityConnectionManagement, ...membership } of memberships) {
+            membershipByAccountId.set(accountId, {
+                ...membership,
+                joinedAt: createdAt.getTime(),
+                managedExternally: provisionedIdentity !== null || identityConnectionManagement !== null,
+            });
+        }
+    }
+    const activeOwnerCount = await countActiveTeamOwnersInTx(tx, { teamId: team.id });
+    const viewable = new Set<string>();
+    for (const accountId of accountIds) {
+        const account = accountsById.get(accountId) ?? null;
+        const context = composeTeamActorContext({
+            team,
+            actorAccountId: accountId,
+            accountStatus: account?.status ?? AccountStatus.disabled,
+            membership: membershipByAccountId.get(accountId) ?? null,
+            homeAuthority: resolveHomeGovernanceAuthority(account),
+            ownerRequired: activeOwnerCount === 0,
+            activeOwnerCount,
+        });
+        if (toTeamViewer(context)?.capabilities.viewTeam) viewable.add(accountId);
+    }
+    return viewable;
 }

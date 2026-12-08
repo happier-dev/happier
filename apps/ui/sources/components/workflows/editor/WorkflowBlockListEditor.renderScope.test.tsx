@@ -184,19 +184,17 @@ describe('workflow authoring render scope', () => {
         for (const [blockId, count] of before) {
             if (blockId !== changedId) expect(composerRenders.byBlockId.get(blockId)).toBe(count);
         }
-        if (kind === 'wait') {
-            const siblingHeading = `workflow-editor-wait-${siblingId}-label`;
-            expect(headingsBefore.get(siblingHeading)).toBeGreaterThan(0);
-            expect(composerRenders.headings.get(siblingHeading)).toBe(headingsBefore.get(siblingHeading));
-            // An isolated sibling still writes against the latest complete draft.
-            await act(async () => {
-                screen.findAllByType(WorkflowBlockHeading).find(node => node.props.testID === siblingHeading)!
-                    .props.nameEditor.onChangeText('Renamed sibling');
-            });
-            expect(screen.findAllByType(AgentInput).find(node => node.props.composerRef?.blockId === changedId)?.props.value)
-                .toBe('Prompt 3 edited');
-            expect(screen.findAllByType(WorkflowBlockHeading).find(node => node.props.testID === siblingHeading)?.props.nameEditor.value)
-                .toBe('Renamed sibling');
-        }
+        const siblingHeading = `workflow-editor-${kind}-${siblingId}-label`;
+        expect(headingsBefore.get(siblingHeading)).toBeGreaterThan(0);
+        expect(composerRenders.headings.get(siblingHeading)).toBe(headingsBefore.get(siblingHeading));
+        // An isolated sibling still writes against the latest complete draft.
+        await act(async () => {
+            screen.findAllByType(WorkflowBlockHeading).find(node => node.props.testID === siblingHeading)!
+                .props.nameEditor.onChangeText('Renamed sibling');
+        });
+        expect(screen.findAllByType(AgentInput).find(node => node.props.composerRef?.blockId === changedId)?.props.value)
+            .toBe('Prompt 3 edited');
+        expect(screen.findAllByType(WorkflowBlockHeading).find(node => node.props.testID === siblingHeading)?.props.nameEditor.value)
+            .toBe('Renamed sibling');
     });
 });

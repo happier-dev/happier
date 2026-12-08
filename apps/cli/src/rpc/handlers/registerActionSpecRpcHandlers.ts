@@ -1,17 +1,29 @@
 import * as z from 'zod/mini';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MACHINE_SERVICE_CONTROL_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
+import { MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityBusyFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { ActionCurrentSessionScopeFailureDetailsV1Schema } from '@happier-dev/protocol/actions/executor/sessionListAccess';
-import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { FilesystemEffectFailureDetailsV1Schema } from '@happier-dev/protocol/machines/filesystemFailure';
+import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
+import { WorkflowTargetUnavailableReasonV1Schema } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
+import { TargetedActionRpcRequestV1Schema, listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol/actions';
-import { ACTION_SPECS, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { logger } from '@/ui/logger';
-import type { ActionSpecSurfaceBindings, ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionSpec, ActionSpecSurfaceBindings, ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionFollowSourceKeyPreparationResultV1Schema, SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1, projectSessionFollowSourceKeyPreparationAfterSetV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ActionOperationFailureV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
+import { ManagedMachineActionIdV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { SKILL_MACHINE_ACTION_OUTPUT_SCHEMAS_V1, type SkillMachineActionIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 
 import {
@@ -21,10 +33,7 @@ import {
 } from './_actionDispatchAdapter';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
-import { canUseCustodianAccountForMachineRequest } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { isAdmittedRequesterSessionBootstrapCurrent } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { ACTION_SPEC_RPC_EXCEPTIONS } from './actionSpecRpcExceptions';
-import { runHostActionOperation } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import {
     type ActionSpecRpcRegistrationScope,
     isActionSpecRpcSpecInScopes,
@@ -33,7 +42,7 @@ import {
 export type ActionSpecRpcHandlerSpec = Readonly<{
     id: ActionId;
     operation?: unknown;
-    sideEffectClass?: ReturnType<typeof getActionSpec>['sideEffectClass'];
+    sideEffectClass?: ActionSpec['sideEffectClass'];
     surfaces?: Readonly<{ rpc?: boolean }>;
     bindings?: Readonly<{ rpcMethod?: string | null; rpcMethodAliases?: readonly string[] }>;
     surfaceBindings?: ActionSpecSurfaceBindings;
@@ -91,10 +100,10 @@ type ActionSpecRpcHandlerParams<TActionId extends ActionId> = Readonly<{
         isAlias: boolean;
         input: unknown;
     }>) => Readonly<
-        | { accepted: true; input: unknown }
+        | { accepted: true; input: unknown; actionRequestId?: string }
         | { accepted: false; response: unknown }
     > | Promise<Readonly<
-        | { accepted: true; input: unknown }
+        | { accepted: true; input: unknown; actionRequestId?: string }
         | { accepted: false; response: unknown }
     >>;
 }>;
@@ -126,18 +135,25 @@ export function readServerIdFromRpcInput(input: unknown): string | undefined {
     return normalizeOptionalString(readObjectValue(input, 'serverId'));
 }
 
-export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecuteResult): unknown {
+export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecuteResult, receivingMachineId?: string): unknown {
     if (result.ok) {
         return result.result;
     }
-    let details: unknown = (actionId === 'execution.run.start'
+    let details: unknown = projectSessionHandoffFailureDetails(actionId, result) ?? ((actionId === 'execution.run.start'
         || (actionId === 'execution.run.ensure_or_start'
             && readObjectValue(result.details, 'executionRunStart') !== undefined))
         ? withExecutionRunStartFailureDetails(
             result.details,
             readExecutionRunStartRunCreation(result.details),
         )
-        : undefined;
+        : undefined);
+    if (actionId === 'execution.run.action') {
+        const runtimeIssueV1 = sanitizeSessionRuntimeIssueV1(readObjectValue(result.details, 'runtimeIssueV1'));
+        const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(result);
+        if (runtimeIssueV1 || uxDiagnostic) {
+            details = { ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}), ...(uxDiagnostic ? { uxDiagnostic } : {}) };
+        }
+    }
     if (result.errorCode === 'unsupported_action') {
         const scopeFailure = ActionCurrentSessionScopeFailureDetailsV1Schema.safeParse(result.details);
         if (scopeFailure.success) details = scopeFailure.data;
@@ -149,6 +165,27 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
     if (Object.prototype.hasOwnProperty.call(PROJECT_FINITE_ACTION_RPC_METHODS_V1, actionId)) {
         const projected = ActionOperationFailureV1Schema.safeParse({ errorCode: result.errorCode, error: result.error, details: result.details });
         details = projected.success ? projected.data.details : undefined;
+    }
+    if (ManagedMachineActionIdV1Schema.safeParse(actionId).success) {
+        const projected = ActionOperationFailureV1Schema.safeParse({ errorCode: result.errorCode, error: result.error, details: result.details });
+        if (projected.success && projected.data.details && 'kind' in projected.data.details
+            && projected.data.details.kind === 'machineSetup') details = projected.data.details;
+    }
+    if (result.errorCode === 'filesystem_identity_custody_unavailable') {
+        const projected = FilesystemEffectFailureDetailsV1Schema.safeParse(result.details);
+        details = projected.success ? projected.data : undefined;
+    }
+    if (actionId === MACHINE_SERVICE_CONTROL_ACTION_ID) {
+        details = result.details;
+    }
+    const reachability = MACHINE_REACHABILITY_ACTION_IDS_V1.some(id => id === actionId);
+    if (reachability) {
+        const schema = actionId === 'machines.reachability.configure'
+            ? result.errorCode === 'effect_in_progress'
+                ? MachineReachabilityBusyFailureDetailsV1Schema : MachineReachabilityConfigureFailureDetailsV1Schema
+            : MachineReachabilityNativeFailureDetailsV1Schema;
+        const projected = schema.safeParse(result.details);
+        if (projected.success) details = projected.data;
     }
     if (actionId === 'projects.worker.copy.retire') {
         const outcomeUnknown = readObjectValue(result.details, 'kind') === 'outcomeUnknown';
@@ -169,14 +206,26 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
         if (source.success && source.data.type === 'success' && preparation.success) {
             const projected = projectSessionFollowSourceKeyPreparationAfterSetV1({ source: source.data }, preparation.data);
             if ('ok' in projected) {
-                return { ok: false, errorCode: result.errorCode, error: result.error, details: projected.details };
+                return { ok: false, errorCode: result.errorCode, error: result.error,
+                    ...(result.failureCause ? { failureCause: result.failureCause } : {}), details: projected.details };
             }
         }
+    }
+    // The executor owns this review; carry it unchanged to the originating UI presenter.
+    if (result.errorCode === 'action_interactive_review_required') details = result.details;
+    if (details === undefined && result.errorCode === 'target_unavailable'
+        && readObjectValue(result.details, 'code') === result.errorCode) {
+        const reason = WorkflowTargetUnavailableReasonV1Schema.safeParse(readObjectValue(result.details, 'reason'));
+        if (reason.success) details = { code: result.errorCode, reason: reason.data,
+            ...(receivingMachineId ? { machineId: receivingMachineId } : {}) };
     }
     return {
         ok: false,
         errorCode: result.errorCode,
         error: result.error,
+        ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+        ...(typeof result.effectAttempted === 'boolean'
+            ? { effectAttempted: result.effectAttempted } : {}),
         ...(details !== undefined ? { details } : {}),
     };
 }
@@ -274,7 +323,9 @@ function buildRpcSurfaceBindingContext(
 }
 
 export function registerActionSpecRpcHandlers<TActionId extends ActionId = ActionId>(params: RegisterActionSpecRpcHandlersParams<NoInfer<TActionId>>): void {
-    const actionSpecs = params.actionSpecs ?? ACTION_SPECS;
+    // Registration reads only the id → RPC-method index; a handler normalizes its
+    // own spec on first call, so boot never builds the whole Action catalog.
+    const actionSpecs: readonly ActionSpecRpcHandlerSpec[] = params.actionSpecs ?? listActionSpecRpcRegistrations();
     const isSelectedActionId = buildActionFamilySelection<TActionId>(params);
     const methods = buildIncludedSet(params.methods);
     const scopes = params.scopes ?? null;
@@ -282,19 +333,19 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
     const registeredMethods = new Map<string, string>();
     const targetMachineId = normalizeOptionalString(params.targetMachineId);
 
-    for (const spec of actionSpecs) {
-        if (spec.surfaces?.rpc !== true) {
+    for (const declaration of actionSpecs) {
+        if (declaration.surfaces?.rpc !== true) {
             continue;
         }
-        const actionId = spec.id;
-        const rpcMethod = normalizeOptionalString(spec.bindings?.rpcMethod);
+        const actionId = declaration.id;
+        const rpcMethod = normalizeOptionalString(declaration.bindings?.rpcMethod);
         if (!actionId || !rpcMethod) {
             continue;
         }
         if (!isSelectedActionId(actionId) || !isIncluded(rpcMethod, methods)) {
             continue;
         }
-        if (scopes && !isActionSpecRpcSpecInScopes(spec, scopes)) {
+        if (scopes && !isActionSpecRpcSpecInScopes(declaration, scopes)) {
             continue;
         }
         if (exceptionMethods.has(rpcMethod)) {
@@ -307,14 +358,19 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
             method: string = rpcMethod,
             isAlias: boolean = method !== rpcMethod,
         ) => {
+            const spec = params.actionSpecs ? declaration
+                : (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(actionId);
             const typedActionId = actionId;
             if (context?.machineAdmission
                 && (typedActionId === 'session.spawn_new' || typedActionId === 'execution.run.start'
                     || typedActionId === 'workflow.run.start')
-                && !await canUseCustodianAccountForMachineRequest(context)
+                && !await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseCustodianAccountForMachineRequest(context)
                 && !(typedActionId !== 'session.spawn_new' && context.callerInputAuthorization?.requesterAccountExecutor
                     && await context.callerInputAuthorization.requesterAccountProjection?.isCurrent())
-                && !(typedActionId === 'session.spawn_new' && await isAdmittedRequesterSessionBootstrapCurrent(context))) {
+                // The admitted requester's own custody (e.g. a claimed Workflow Run)
+                // never borrows the custodian Account for any of these starts.
+                && !await (await import('@/daemon/sessionEncryption/requesterSessionCredentials'))
+                    .isAdmittedRequesterSessionBootstrapCurrent(context)) {
                 return unwrapActionResultForRpc(typedActionId, {
                     ok: false, errorCode: context.signal.aborted ? 'cancelled' : 'target_unavailable',
                     error: context.signal.aborted ? 'cancelled' : 'target_unavailable',
@@ -332,30 +388,45 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                 method,
                 isAlias,
                 input,
-            }) ?? { accepted: true as const, input };
+            }) ?? { accepted: true as const, input, actionRequestId: undefined };
             if (!mappedRequest.accepted) {
                 return mappedRequest.response;
             }
             let externalActionTarget: ActionExecutorContext['externalActionTarget'] = params.defaultMachineTarget && targetMachineId
                 ? { kind: 'machine', machineId: targetMachineId } : undefined;
             let envelopeDefaultSessionId: string | undefined;
+            let transportPluginCaller: Parameters<typeof dispatchActionFromRpc>[0]['transportPluginCaller'];
             let transportInput = mappedRequest.input;
             if (readObjectValue(mappedRequest.input, 'kind') === 'targeted_action_rpc') {
                 const envelope = TargetedActionRpcRequestV1Schema.safeParse(mappedRequest.input);
-                if (
-                    !envelope.success
-                    || !targetMachineId
-                    || envelope.data.target.kind !== 'machine'
-                    || envelope.data.target.machineId !== targetMachineId
-                ) {
+                if (!envelope.success) {
                     return unwrapActionResultForRpc(
                         typedActionId,
                         transportFailure(typedActionId, 'invalid_action_transport_input'),
                     );
                 }
+                const target = envelope.data.target;
+                if (target.kind === 'session') {
+                    // Home's sessionOwner admission excludes other Accounts.
+                    // The stamp preserves trusted installed-code attribution;
+                    // it is not a separate plugin credential or sandbox.
+                    if (context?.authorization?.kind !== 'session.write'
+                        || context.authorization.sessionId !== target.sessionId
+                        || !envelope.data.pluginCaller
+                        || !(await import('@happier-dev/protocol/actions/actionSpecs')).isPluginProvenanceOnlyActionId(typedActionId)
+                        || (envelope.data.defaultSessionId !== undefined
+                            && envelope.data.defaultSessionId !== target.sessionId)) {
+                        return unwrapActionResultForRpc(typedActionId, transportFailure(typedActionId, 'invalid_action_transport_input'));
+                    }
+                    transportPluginCaller = { kind: 'plugin', ...envelope.data.pluginCaller };
+                    envelopeDefaultSessionId = target.sessionId;
+                } else if (target.kind !== 'machine' || !targetMachineId || target.machineId !== targetMachineId) {
+                    return unwrapActionResultForRpc(typedActionId, transportFailure(typedActionId, 'invalid_action_transport_input'));
+                } else {
+                    envelopeDefaultSessionId = envelope.data.defaultSessionId;
+                }
                 transportInput = envelope.data.input;
-                externalActionTarget = envelope.data.target;
-                envelopeDefaultSessionId = envelope.data.defaultSessionId;
+                externalActionTarget = target;
             }
             const rpcBinding = spec.surfaceBindings?.rpc;
             let semanticInput = transportInput;
@@ -383,6 +454,12 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                 return unwrapActionResultForRpc(typedActionId, transportFailure(typedActionId, 'invalid_action_transport_input'));
             }
             const effectSessionId = inputSessionId ?? envelopeDefaultSessionId;
+            // Saved-reference reads also carry their parent deployment child. Only the
+            // declared archive methods consume that packet as filesystem authority.
+            const deploymentArchiveAdmission = context?.workspaceSyncSourceExecution?.externalActionExecution.deploymentChildExecution
+                && readDeploymentArchiveRpcEffectV1(method)
+                ? await (await import('@/deployments/targets/ownServer/archiveFilesystemAdmission'))
+                    .readDeploymentArchiveRpcAdmission(context, method) : null;
             if (effectSessionId && spec.sideEffectClass && spec.sideEffectClass !== 'read' && spec.sideEffectClass !== 'none') {
                 context?.reportSessionEffect?.({ sessionId: effectSessionId, actionId: typedActionId });
             }
@@ -392,11 +469,15 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                 signal?: AbortSignal;
                 runActionOperation?: ActionExecutorContext['runActionOperation'];
             }>): Promise<ActionExecuteResult> => {
-                const actionRequestId = context?.localActionContext?.actionRequestId ?? context?.transportRequestId;
+                const actionRequestId = context?.localActionContext?.actionRequestId
+                    ?? mappedRequest.actionRequestId ?? context?.transportRequestId;
                 return await dispatchActionFromRpc({
                     actionId: typedActionId,
                     input: semanticInput,
                     ...buildActionExecutorContextHints(semanticInput),
+                    // The finite archive copy carries the reviewed Home without the requester’s local profile.
+                    ...(deploymentArchiveAdmission && typedActionId === 'daemon.filesystem.copy'
+                        ? { serverId: deploymentArchiveAdmission.proof.externalActionExecution.authorization.binding.serverIdentityId } : {}),
                     // The caller's invoking Session travels as transport context, never as Action input.
                     ...(envelopeDefaultSessionId ? { defaultSessionId: envelopeDefaultSessionId } : {}),
                     ...(externalActionTarget ? { externalActionTarget } : {}),
@@ -404,6 +485,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     ...(context?.deadlineAtMs === undefined ? {} : { deadlineAtMs: context.deadlineAtMs }),
                     ...(context?.requestStartedAtMs === undefined ? {} : { requestStartedAtMs: context.requestStartedAtMs }),
                     ...(context?.callerAuthority ? { callerAuthority: context.callerAuthority } : {}),
+                    ...(transportPluginCaller ? { transportPluginCaller } : {}),
                     ...(context?.sessionActionOrigin ? { sessionActionOrigin: context.sessionActionOrigin } : {}),
                     ...(typedActionId === 'approval.request.decide' && context?.requesterApprovalDecision
                         ? { requesterApprovalDecision: context.requesterApprovalDecision } : {}),
@@ -416,10 +498,25 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     ...(context?.callerInputAuthorization ? { callerInputAuthorization: context.callerInputAuthorization } : {}),
                     ...(context?.originalActionEnvelope ? { originalActionEnvelope: context.originalActionEnvelope } : {}),
                     ...(context?.workspaceSyncSourceExecution ? { workspaceSyncSourceExecution: context.workspaceSyncSourceExecution } : {}),
+                    ...(context?.reviewedChildActionContext ? { reviewedChildActionContext: context.reviewedChildActionContext } : {}),
                     ...(context?.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
-                    ...(context?.callerInputAuthorization && (context.callerInputAuthorization.requesterAccountProjection
+                    ...(context?.callerInputAuthorization && (deploymentArchiveAdmission || context.callerInputAuthorization.requesterAccountProjection
                         || context.sessionActionOrigin && 'authentication' in context.callerInputAuthorization.binding
-                          && context.callerInputAuthorization.binding.sessionActionOrigin)
+                          && context.callerInputAuthorization.binding.sessionActionOrigin
+                        || (typedActionId === 'action.options.resolve'
+                          && !('grant' in context.callerInputAuthorization.binding)
+                          && !context.sessionActionOrigin
+                          && !context.callerInputAuthorization.binding.sessionActionOrigin
+                          && !context.callerInputAuthorization.binding.workflowActionOrigin
+                          && Boolean(context.machineAdmission && context.verifyMachineAdmissionCurrent)
+                          && context.callerInputAuthorization.binding.actionId === typedActionId
+                          && context.callerInputAuthorization.binding.accountId === context.machineAdmission?.actorAccountId
+                          && context.callerInputAuthorization.binding.custodianAccountId === context.machineAdmission?.custodianAccountId
+                          && context.callerInputAuthorization.binding.accountId === context.callerInputAuthorization.binding.custodianAccountId
+                          && context.callerInputAuthorization.binding.machineId === context.machineAdmission?.machineId
+                          && context.callerInputAuthorization.binding.installationId === context.machineAdmission?.installationId
+                          && context.callerInputAuthorization.binding.requestId === actionRequestId
+                          && Boolean(externalActionTarget && sameStrictJsonValue(externalActionTarget, context.callerInputAuthorization.binding.target))))
                         ? { externalActionExecutionAuthorization: context.callerInputAuthorization } : {}),
                     ...(
                         context?.localActionContext || actionRequestId || execution.runActionOperation
@@ -434,16 +531,25 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                             }
                             : {}
                     ),
-                    executor,
+                    executor: deploymentArchiveAdmission ? {
+                        // The verified finite child already spent the deploy's admission.
+                        execute: (id, input, executorContext) => executor.execute(id, input, {
+                            ...executorContext, bypassApprovals: true, deploymentArchiveAdmission,
+                        }),
+                    } : executor,
                 });
             };
             const observeExecution = params.observeExecution;
             const result = await execute({ ...(context?.signal ? { signal: context.signal } : {}),
                 ...(observeExecution && spec.operation ? {
-                    runActionOperation: request => runHostActionOperation(observeExecution, request, context),
+                    runActionOperation: async request => {
+                        const { runHostActionOperation } = await import('@/daemon/actionOperations/createHostActionOperationRuntime');
+                        return await runHostActionOperation(observeExecution, request, context);
+                    },
                 } : {}),
             });
             if (typedActionId === 'scm.diffSummary.generate' && !result.ok && result.errorCode === 'invalid_parameters') {
+                const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
                 const validated = getActionSpec(typedActionId).inputSchema.safeParse(semanticInput);
                 if (!validated.success) logger.infoFile('[RPC] SCM input validation failed', {
                     actionId: typedActionId,
@@ -456,22 +562,33 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     }),
                 });
             }
-            if (!result.ok || !rpcBinding) {
-                return unwrapActionResultForRpc(typedActionId, result);
+            const isSessionSpawnRefusal = !result.ok
+                && typedActionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+                && readObjectValue(result.details, 'type') === 'error'
+                && readObjectValue(result.details, 'code') === result.errorCode;
+            if ((!result.ok && !isSessionSpawnRefusal) || !rpcBinding) {
+                return unwrapActionResultForRpc(typedActionId, result, readDeploymentArchiveRpcEffectV1(method)
+                    && externalActionTarget?.kind === 'machine' ? externalActionTarget.machineId : undefined);
             }
-            const deferredApproval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
-            if (deferredApproval.success) {
-                return deferredApproval.data.actionId === typedActionId
-                    ? deferredApproval.data
-                    : unwrapActionResultForRpc(
-                        typedActionId,
-                        transportFailure(typedActionId, 'invalid_action_transport_output'),
-                    );
+            if (result.ok) {
+                if (spec.operation) {
+                    const accepted = ActionOperationAcceptedResultSchema.safeParse(result.result);
+                    if (accepted.success) return accepted.data;
+                }
+                const deferredApproval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+                if (deferredApproval.success) {
+                    return deferredApproval.data.actionId === typedActionId
+                        ? deferredApproval.data
+                        : unwrapActionResultForRpc(
+                            typedActionId,
+                            transportFailure(typedActionId, 'invalid_action_transport_output'),
+                        );
+                }
             }
             let encoded: unknown;
             try {
                 encoded = await rpcBinding.encodeOutput(
-                    result.result,
+                    result.ok ? result.result : result.details,
                     buildRpcSurfaceBindingContext(
                         typedActionId,
                         semanticInput,
@@ -480,15 +597,17 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     ),
                 );
             } catch {
-                return unwrapActionResultForRpc(typedActionId, transportFailure(typedActionId, 'invalid_action_transport_output'));
+                return unwrapActionResultForRpc(typedActionId, result.ok
+                    ? transportFailure(typedActionId, 'invalid_action_transport_output') : result);
             }
             const transportOutput = rpcBinding.outputSchema.safeParse(encoded);
             return transportOutput.success
                 ? transportOutput.data
-                : unwrapActionResultForRpc(typedActionId, transportFailure(typedActionId, 'invalid_action_transport_output'));
+                : unwrapActionResultForRpc(typedActionId, result.ok
+                    ? transportFailure(typedActionId, 'invalid_action_transport_output') : result);
         };
 
-        for (const method of collectRpcMethodsForSpec(spec)) {
+        for (const method of collectRpcMethodsForSpec(declaration)) {
             if (exceptionMethods.has(method)) {
                 continue;
             }

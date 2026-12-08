@@ -18,6 +18,7 @@ import {
   normalizeString,
   readNonBlankOpaqueIdentifier,
 } from '../../../runtime/server/openCodeParsing.js';
+import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
   createOpenCodeExternalSessionClient,
   type OpenCodeExternalSessionSource,
@@ -28,6 +29,7 @@ import {
   MANAGED_ENDPOINT_TRANSPORT_BASE_URL,
 } from './managedEndpointFetch.js';
 import { resolveOpenCodeExternalSessionsDialect } from './managedServer.js';
+import { normalizeOpenCodePaidUsage } from '../../../usage/paidUsage.js';
 
 const OBSERVATION_FACT_TTL_MS = 30_000;
 const RESOURCE_KEY_PREFIX = 'opencode-resource-v2:';
@@ -111,7 +113,9 @@ function buildResourceKey(source: NormalizedOpenCodeObservationSource): string {
 /** Source-wide accounting and linked Session observation share the endpoint. */
 export function describeOpenCodeAccountingSource(source: AgentExternalSessionsResolvedIdentity['source'],
   env: Readonly<Record<string, string | undefined>>) {
-  return { resourceKey: buildResourceKey(normalizedSourceOrThrow({ source, remoteSessionId: '', linkData: {} }, env)),
+  const normalized = normalizedSourceOrThrow({ source, remoteSessionId: '', linkData: {} }, env);
+  return { resourceKey: buildResourceKey(normalized),
+    rootField: 'directory', ...(normalized.directory ? { rootPath: normalized.directory } : {}),
     changeObservation: 'observe_resource' as const };
 }
 
@@ -221,7 +225,7 @@ function readEventPayload(event: OpenCodeGlobalEvent): Readonly<{
   };
 }
 
-function readEventTranscriptChange(event: OpenCodeGlobalEvent):
+function readEventTranscriptChange(event: OpenCodeGlobalEvent, payload: ReturnType<typeof readEventPayload>):
   | Readonly<{
     kind: 'correlated';
     directory: string;
@@ -229,7 +233,6 @@ function readEventTranscriptChange(event: OpenCodeGlobalEvent):
   }>
   | Readonly<{ kind: 'reconcile'; nativeSessionId?: string }>
   | null {
-  const payload = readEventPayload(event);
   const directory = normalizeString(event.directory);
   const remoteSessionId = readNonBlankOpaqueIdentifier(payload.properties?.sessionID)
     ?? readNonBlankOpaqueIdentifier(asRecord(payload.properties?.session)?.id)
@@ -248,6 +251,29 @@ function readEventTranscriptChange(event: OpenCodeGlobalEvent):
   return directory && remoteSessionId
     ? { kind: 'correlated', directory, remoteSessionId }
     : { kind: 'reconcile', ...(remoteSessionId ? { nativeSessionId: remoteSessionId } : {}) };
+}
+
+const TRANSCRIPT_ONLY = { accounting: false } as const;
+
+function readPaidMessageFact(payload: ReturnType<typeof readEventPayload>): string | null | undefined {
+  if (payload.type !== 'message.updated') return undefined;
+  const info = asRecord(payload.properties?.info);
+  if (info?.role === 'user') return null;
+  if (info?.role !== 'assistant') return undefined;
+  const usage = normalizeOpenCodePaidUsage(info, 'v1');
+  if (!usage) return null;
+  const sessionId = readNonBlankOpaqueIdentifier(info.sessionID) ?? readNonBlankOpaqueIdentifier(payload.properties?.sessionID);
+  const messageId = readNonBlankOpaqueIdentifier(info.id);
+  if (!sessionId || !messageId) return undefined;
+  const time = asRecord(info.time);
+  return JSON.stringify([sessionId, messageId, time?.completed ?? time?.created, info.modelID, usage]);
+}
+
+function isTranscriptOnlyEvent(type: string): boolean {
+  return type === 'message.part.delta' || type === 'message.part.updated' || type === 'message.part.created'
+    || type === 'session.updated' || type === 'session.status'
+    || type.startsWith('session.next.text.') || type.startsWith('session.next.reasoning.')
+    || type.startsWith('session.next.tool.');
 }
 
 function retrievalFailedFact(observedAtMs: number): ExternalAgentObservationLeafFact {
@@ -299,6 +325,7 @@ export function createOpenCodeExternalSessionObservationContribution(params: Rea
         request.signal.addEventListener('abort', abort, { once: true });
       }
       let disposed = false;
+      let lastPaidMessageFact: string | undefined;
       void resolveDialect({
         source: { kind: 'opencodeServer', managedEndpoint: true },
         managedEndpointRead: request.managedEndpointRead,
@@ -317,24 +344,32 @@ export function createOpenCodeExternalSessionObservationContribution(params: Rea
         onEvent(event, delivery: OpenCodeGlobalEventDelivery) {
           if (controller.signal.aborted) return;
           if (delivery.provenance === 'connection-boundary') {
+            lastPaidMessageFact = undefined;
             request.requestReconcile();
             return;
           }
           // The native V1 keepalive is an event frame, not a source change.
-          if (readEventPayload(event).type === 'server.heartbeat') return;
-          const transcriptChange = readEventTranscriptChange(event);
+          const payload = readEventPayload(event);
+          if (payload.type === 'server.heartbeat') return;
+          const paidMessageFact = dialect === 'v1' ? readPaidMessageFact(payload) : undefined;
+          const accountingUnchanged = isTranscriptOnlyEvent(payload.type) || paidMessageFact === null
+            || (paidMessageFact !== undefined && paidMessageFact === lastPaidMessageFact);
+          if (typeof paidMessageFact === 'string') lastPaidMessageFact = paidMessageFact;
+          const options = accountingUnchanged ? TRANSCRIPT_ONLY : undefined;
+          const transcriptChange = readEventTranscriptChange(event, payload);
           if (transcriptChange?.kind === 'correlated') {
             request.requestTranscriptRefresh(buildLinkKey(
               transcriptChange.directory,
               transcriptChange.remoteSessionId,
-            ), transcriptChange.remoteSessionId);
+            ), transcriptChange.remoteSessionId, options);
             return;
           }
           if (transcriptChange?.kind === 'reconcile') {
-            request.requestReconcile(transcriptChange.nativeSessionId);
+            request.requestReconcile(transcriptChange.nativeSessionId, options);
             return;
           }
-          request.requestReconcile();
+          if (accountingUnchanged) request.requestReconcile(undefined, TRANSCRIPT_ONLY);
+          else request.requestReconcile();
         },
       })).then(() => {
         if (!controller.signal.aborted) request.requestReconcile();
@@ -463,54 +498,99 @@ export function createOpenCodeExternalSessionObservationContribution(params: Rea
         }
       }
 
-      await Promise.all([...linksByDirectory.entries()].map(
-        async ([_directory, directoryGroup]) => {
+      const groups = [...linksByDirectory.values()];
+      if (groups.length === 0) {
+        return {
+          purpose: 'observation_evidence',
+          outcomes,
+        };
+      }
+
+      const applyStatuses = (
+        links: readonly DirectoryLink[],
+        statuses: Readonly<Record<string, { type?: string }>>,
+      ) => {
+        for (const link of links) {
+          if (!Object.prototype.hasOwnProperty.call(statuses, link.remoteSessionId)) {
+            outcomes[link.index] = {
+              linkKey: link.linkKey,
+              facts: [{
+                kind: 'successful_empty',
+                evidenceClass: 'reconciliation',
+                observedAtMs,
+                expiresAtMs: observedAtMs + OBSERVATION_FACT_TTL_MS,
+                emptyTurnPhase: 'idle',
+              }],
+            };
+            continue;
+          }
+          const value = mapOpenCodeStatus(statuses[link.remoteSessionId]?.type);
+          outcomes[link.index] = {
+            linkKey: link.linkKey,
+            facts: [
+              value
+                ? turnPhaseFact(value, 'reconciliation', observedAtMs)
+                : retrievalFailedFact(observedAtMs),
+            ],
+          };
+        }
+      };
+
+      let dialect: OpenCodeServerDialect;
+      try {
+        dialect = await resolveDialect({
+          source: groups[0]!.source,
+          managedEndpointRead: request.managedEndpointRead,
+          signal: request.signal,
+        });
+      } catch {
+        return {
+          purpose: 'observation_evidence',
+          outcomes,
+        };
+      }
+
+      if (dialect === 'v2') {
+        try {
+          const client = await createOpenCodeExternalSessionClient({
+            source: groups[0]!.source,
+            dialect,
+            env,
+            baseUrlAuthority: 'canonical',
+            managedEndpointRead: request.managedEndpointRead,
+          });
+          try {
+            const statuses = await client.sessionStatusList({ signal: request.signal });
+            for (const directoryGroup of groups) {
+              applyStatuses(directoryGroup.links, statuses);
+            }
+          } finally {
+            await client.dispose();
+          }
+        } catch {
+          // Prefilled retrieval_failed outcomes remain for every link in this resource.
+        }
+      } else {
+        await Promise.all(groups.map(async (directoryGroup) => {
           try {
             const client = await createOpenCodeExternalSessionClient({
               source: directoryGroup.source,
-              dialect: await resolveDialect({
-                source: directoryGroup.source,
-                managedEndpointRead: request.managedEndpointRead,
-                signal: request.signal,
-              }),
+              dialect,
               env,
               baseUrlAuthority: 'canonical',
               managedEndpointRead: request.managedEndpointRead,
             });
             try {
               const statuses = await client.sessionStatusList({ signal: request.signal });
-              for (const link of directoryGroup.links) {
-                if (!Object.prototype.hasOwnProperty.call(statuses, link.remoteSessionId)) {
-                  outcomes[link.index] = {
-                    linkKey: link.linkKey,
-                    facts: [{
-                      kind: 'successful_empty',
-                      evidenceClass: 'reconciliation',
-                      observedAtMs,
-                      expiresAtMs: observedAtMs + OBSERVATION_FACT_TTL_MS,
-                      emptyTurnPhase: 'idle',
-                    }],
-                  };
-                  continue;
-                }
-                const value = mapOpenCodeStatus(statuses[link.remoteSessionId]?.type);
-                outcomes[link.index] = {
-                  linkKey: link.linkKey,
-                  facts: [
-                    value
-                      ? turnPhaseFact(value, 'reconciliation', observedAtMs)
-                      : retrievalFailedFact(observedAtMs),
-                  ],
-                };
-              }
+              applyStatuses(directoryGroup.links, statuses);
             } finally {
               await client.dispose();
             }
           } catch {
             // This directory's prefilled failures do not poison other directory groups.
           }
-        },
-      ));
+        }));
+      }
 
       return {
         purpose: 'observation_evidence',

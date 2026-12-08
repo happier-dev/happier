@@ -3,6 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { FEATURE_CATALOG, FEATURE_IDS, featureRequiresServerSnapshot, isFeatureId } from './catalog.js';
 
 describe('feature catalog', () => {
+  it('negotiates Code Mode through the Home with a Sessions dependency', () => {
+    expect(FEATURE_CATALOG['sessions.codeMode']).toMatchObject({
+      representation: 'server', defaultFailMode: 'fail_closed', dependencies: ['sessions'],
+    });
+  });
   it('requires a server snapshot for server features and for client features that depend on one', () => {
     expect(featureRequiresServerSnapshot('terminal.embeddedPty')).toBe(true);
     // Client feature whose dependency chain reaches a server feature (voice.agent -> voice).
@@ -14,12 +19,13 @@ describe('feature catalog', () => {
     expect(isFeatureId('mcp.servers')).toBe(false);
     expect(FEATURE_IDS).not.toContain('mcp.servers');
   });
-  it('owns Workflow activation as a fail-closed server feature behind Automations', () => {
+  it('owns one fail-closed Workflows feature with the released Automations alias', () => {
     expect(FEATURE_CATALOG.workflows).toMatchObject({
       representation: 'server',
       defaultFailMode: 'fail_closed',
-      dependencies: ['automations'],
+      dependencies: [],
     });
+    expect(FEATURE_CATALOG.automations.aliasFor).toBe('workflows');
   });
   it('keeps external Team credential API access fail-closed behind credential resources', () => {
     expect(FEATURE_CATALOG['teams.credentialResources.externalApi']).toMatchObject({

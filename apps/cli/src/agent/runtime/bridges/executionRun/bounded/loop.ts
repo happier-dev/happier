@@ -26,13 +26,10 @@ import {
   type ExecutionRunTimeoutError,
 } from '../errors';
 import { logger } from '@/ui/logger';
-import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import { projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { settleExecutionRunController } from '../settleExecutionRunController';
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
-
-const UNPROBEABLE_LIVENESS_SETTLE_GRACE_MS = 50;
-const MAX_UNPROBEABLE_LIVENESS_SETTLE_GRACE_MS = 250;
 
 export async function executeBoundedBackendRun(args: Readonly<{
   runId: string;
@@ -96,6 +93,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendId: resolveExecutionRunRuntimeBackendId(params.backendTarget),
       backendTarget: params.backendTarget,
       instructions: params.instructions ?? '',
+      sideQuestionReplaySeed: params.sideQuestionReplaySeed,
       intentInput: params.intentInput,
       ...(params.resultContract ? { resultContract: params.resultContract } : {}),
       permissionMode: params.permissionMode,
@@ -107,6 +105,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     } as const;
     let effectiveInstructions = start.instructions;
     const prompt = profile.buildPrompt({ ...start, instructions: effectiveInstructions });
+    const outputSchema = profile.buildNativeOutputSchema?.(start);
 
     function waitForLiveIntervention(): Promise<void> {
       if (backendCtrl.admittedLiveInterventions.length > 0) return Promise.resolve();
@@ -133,11 +132,12 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.turnEpoch += 1;
       backendCtrl.turnInFlight = true;
       backendCtrl.buffer = '';
+      backendCtrl.turnResultContract = exactInput?.resultContract ?? params.resultContract;
       backendCtrl.sidechainStreamBuffer = '';
       backendCtrl.sidechainStreamKey = '';
       const result = await backendCtrl.backend.deliverInput(
         backendCtrl.runtimeId!,
-        { text: turnPrompt },
+        { text: turnPrompt, ...(outputSchema ? { outputSchema } : {}) },
         causalPermissionAuthority || exactInput || effectiveCallerPermissionMode !== undefined
           ? {
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
@@ -264,10 +264,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
                 : undefined,
             );
             if (result.status !== 'admitted') {
-              next.reject(createExecutionRunCodedError(
-                result.diagnostic.code,
-                result.diagnostic.message ?? result.diagnostic.code,
-              ));
+              const refusal = projectExecutionRunError(createExecutionRunDiagnosticError(
+                result.diagnostic, args.getNowMs(), args.runs?.get(runId)?.backendId,
+              ), { runId });
+              next.reject(createExecutionRunCodedError(refusal.code, refusal.message));
               retireLiveIntervention();
               continue;
             }
@@ -336,6 +336,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
         inputIds: [params.localInputId],
         state: 'active',
       };
+      const permissionBinding = backendCtrl.currentInputPermissionRequestStore;
+      if (permissionBinding) {
+        backendCtrl.currentInputPermissionRequestStore = { ...permissionBinding, turnId: exactTurnId };
+      }
       const run = args.runs?.get(runId);
       if (run) {
         args.runs!.set(runId, {
@@ -376,28 +380,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
         | { type: 'error'; error: unknown }
         | { type: 'pending' }
       > {
-        return readRunPromiseOutcomeAfterDelay(0);
-      }
-
-      async function readRunPromiseOutcomeAfterDelay(delayMs: number): Promise<
-        | { type: 'complete' }
-        | { type: 'error'; error: unknown }
-        | { type: 'pending' }
-      > {
         return Promise.race([
           runPromise.then(() => ({ type: 'complete' as const })).catch((error) => ({ type: 'error' as const, error })),
           new Promise<{ type: 'pending' }>((resolve) => {
-            const timer = setTimeout(() => resolve({ type: 'pending' }), delayMs);
+            const timer = setTimeout(() => resolve({ type: 'pending' }), 0);
             timer.unref?.();
           }),
         ]);
-      }
-
-      function resolveUnprobeableLivenessSettleGraceMs(): number {
-        return Math.min(
-          Math.max(boundedTimeoutMs, UNPROBEABLE_LIVENESS_SETTLE_GRACE_MS),
-          MAX_UNPROBEABLE_LIVENESS_SETTLE_GRACE_MS,
-        );
       }
 
       while (true) {
@@ -415,19 +404,6 @@ export async function executeBoundedBackendRun(args: Readonly<{
         if (outcome.type === 'error') throw outcome.error;
 
         const livenessProbe = await probeTurnLiveness();
-        if (!livenessProbe || typeof livenessProbe !== 'object') {
-          const graceMs = resolveUnprobeableLivenessSettleGraceMs();
-          logger.debug('[ExecutionRuns] bounded timeout interval elapsed without backend liveness proof; waiting for settlement grace', {
-            runId,
-            callId,
-            sidechainId,
-            timeoutMs: boundedTimeoutMs,
-            graceMs,
-          });
-          const graceOutcome = await readRunPromiseOutcomeAfterDelay(graceMs);
-          if (graceOutcome.type === 'complete') return;
-          if (graceOutcome.type === 'error') throw graceOutcome.error;
-        }
         if (
           livenessProbe
           && typeof livenessProbe === 'object'
@@ -462,6 +438,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
       return;
     }
 
+    // The profile decodes this exact text and masks the prose of its decoded result while the
+    // registered secrets are live; the sidechain line below goes through the message writer.
     const rawText = backendCtrl.buffer.trim();
     const finishedAtMs = args.getNowMs();
     let completion = profile.onBoundedComplete({
@@ -518,7 +496,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     if (shouldMaterializeInTranscript && (shouldEmitFinalSidechainMessageWhenStreamed || !streamed)) {
       // Even when streaming progress, emit a final terminal summary line so users get a clear completion status.
       if (sidechainMessage && sidechainMessage.trim().length > 0) {
-        await args.sendAcp(args.parentProvider, { type: 'message', message: sidechainMessage.trim(), sidechainId });
+        const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
+        await args.sendAcp(args.parentProvider, { type: 'message', message: sidechainMessage.trim(), sidechainId }, meta ? { meta } : undefined);
       }
     }
 
@@ -539,6 +518,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     const completionErrorMessage = typeof completionOutputError?.message === 'string' && completionOutputError.message.trim()
       ? completionOutputError.message
       : completion.summary;
+    const completionError = completion.status === 'failed'
+      ? { code: completionErrorCode, message: completionErrorMessage } : undefined;
 
     if (params.localInputId && exactTurnId) {
       const output = completion.toolResultOutput;
@@ -556,6 +537,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         turnId: exactTurnId,
         inputIds: [params.localInputId],
         state: completion.status === 'succeeded' ? 'completed' : 'failed',
+        ...(completionError ? { error: completionError } : {}),
         ...(result ? { result } : {}),
       };
       backendCtrl.currentInputTurn = undefined;
@@ -575,9 +557,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         status: completion.status,
         summary: completion.summary,
         finishedAtMs,
-        ...(completion.status === 'failed'
-          ? { error: { code: completionErrorCode, message: completionErrorMessage } }
-          : {}),
+        ...(completionError ? { error: completionError } : {}),
       },
       {
         output: completion.toolResultOutput,
@@ -587,12 +567,15 @@ export async function executeBoundedBackendRun(args: Readonly<{
       completion.structuredMeta,
     );
   } catch (e: any) {
-    rejectInitialInputAdmission(e instanceof Error ? e : new Error('Execution failed'));
+    if (backendCtrl.cancelled && (!args.initialInputAdmission || initialInputAdmissionSettled)) return;
+    const error = projectExecutionRunError(e, { runId: args.runId });
+    rejectInitialInputAdmission(createExecutionRunCodedError(error.code, error.message));
     if (backendCtrl.cancelled) return;
     if (params.localInputId && backendCtrl.currentInputTurn) {
       backendCtrl.lastInputTurn = {
         ...backendCtrl.currentInputTurn,
         state: 'failed',
+        error,
       };
       backendCtrl.currentInputTurn = undefined;
       const run = args.runs?.get(runId);
@@ -604,7 +587,6 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
       args.onPublicStateUpdated?.(runId);
     }
-    const error = projectExecutionRunError(e, { runId: args.runId });
     const message = error.message;
     if (isExecutionRunTimeoutError(e)) {
       backendCtrl.cancelled = true;

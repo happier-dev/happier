@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -15,7 +15,7 @@ import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { SystemTaskRunState, SystemTaskRunner } from '@/components/systemTasks/types';
-import type { SystemTaskSpec } from '@happier-dev/protocol';
+import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import type { RelayAccessTaskTarget } from '@happier-dev/cli-common/systemTasks';
 
 import type { RemoteSshChecklistMode } from './types';
@@ -105,6 +105,26 @@ vi.mock('@/sync/domains/features/featureDecisionRuntime', async () => {
         }),
     };
 });
+
+// Keep the cold module transform in collection, outside the interactive test's timeout.
+const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
+const { useWizardChromeOverrides } = await import('@/components/onboarding/hooks/useWizardChromeOverrides');
+
+type RenderedScreen = Awaited<ReturnType<typeof renderScreen>>;
+
+/** The step's sign-in way is a field select: its menu (a boundary stand-in above) hands the chosen id to the form. */
+function authMethodSelect(screen: RenderedScreen) {
+    const [select] = screen.findAll((node) => node.props?.testID === 'remote-ssh-step-ssh-sshAuthMethod'
+        && typeof node.props?.onSelect === 'function');
+    if (!select) throw new Error('Expected the authentication method select');
+    return select as unknown as { props: { selectedId: string; onSelect: (id: string) => void } };
+}
+
+async function chooseAuthMethod(screen: RenderedScreen, mode: 'agent' | 'keyfile' | 'password') {
+    await act(async () => {
+        authMethodSelect(screen).props.onSelect(mode);
+    });
+}
 
 function createRunner({
     snapshot,
@@ -213,41 +233,42 @@ describe('RemoteSshChecklistStep', () => {
         await resetProfileRegistry();
     });
 
-    it('does not trigger a maximum update depth loop when wired to the wizard chrome override store', async () => {
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
-        const { useWizardChromeOverrides } = await import('@/components/onboarding/hooks/useWizardChromeOverrides');
+    it('settles the StrictMode wizard chrome and advances with its registered Continue button', async () => {
         const runnerHarness = createRunner();
 
         const Harness = () => {
             const overrides = useWizardChromeOverrides('host_relay_remote');
-            return React.createElement(RemoteSshChecklistStep, {
-                testID: 'remote-ssh-step',
-                mode: 'remoteRelayHost',
-                relayUrl: 'https://relay.example.test',
-                runner: runnerHarness.runner,
-                initialDraft: {
-                    username: 'dev',
-                    host: 'example.test',
-                },
-                onWizardPrimaryChange: overrides.setWizardPrimaryOverride,
-                onWizardBackChange: overrides.setWizardBackOverride,
-                onWizardSkipChange: overrides.setWizardSkipOverride,
-                onRequestAdvance: () => undefined,
-            });
+            return <>
+                {React.createElement(RemoteSshChecklistStep, {
+                    testID: 'remote-ssh-step',
+                    mode: 'remoteRelayHost',
+                    relayUrl: 'https://relay.example.test',
+                    runner: runnerHarness.runner,
+                    initialDraft: {
+                        username: 'dev',
+                        host: 'example.test',
+                    },
+                    onWizardPrimaryChange: overrides.setWizardPrimaryOverride,
+                    onWizardBackChange: overrides.setWizardBackOverride,
+                    onWizardSkipChange: overrides.setWizardSkipOverride,
+                    onRequestAdvance: () => undefined,
+                })}
+                <button data-testid="wizard-primary" disabled={overrides.activePrimaryOverride?.disabled ?? true}
+                    onClick={overrides.activePrimaryOverride?.onPress}>
+                    {overrides.activePrimaryOverride?.label}
+                </button>
+            </>;
         };
 
-        let error: unknown = null;
-        try {
-            await renderScreen(React.createElement(React.StrictMode, null, React.createElement(Harness)));
-        } catch (err) {
-            error = err;
-        }
-
-        expect(error).toBeNull();
+        const screen = await renderScreen(<React.StrictMode><Harness /></React.StrictMode>);
+        expect(screen.findHostByTestId('wizard-primary')?.props.disabled).toBe(false);
+        await act(async () => screen.findHostByTestId('wizard-primary')?.props.onClick());
+        // Entering the checklist is still local; installation starts only after confirming the plan.
+        expect(screen.findByTestId('remote-ssh-step-plan')).not.toBeNull();
+        expect(runnerHarness.startSpy).not.toHaveBeenCalled();
     });
 
     it('defaults save-host off on non-desktop platforms (so password saving is never preselected)', async () => {
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner();
 
         const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
@@ -261,10 +282,7 @@ describe('RemoteSshChecklistStep', () => {
             },
         }));
 
-        const passwordAuthChoice = screen.findByProps({ testID: 'remote-ssh-step-ssh-sshAuthMethod:password' }) as unknown as { props: { onPress?: () => void } };
-        await act(async () => {
-            passwordAuthChoice.props.onPress?.();
-        });
+        await chooseAuthMethod(screen, 'password');
 
         expect(screen.findAllByTestId('remote-ssh-step-save-password')).toHaveLength(0);
     });
@@ -272,7 +290,6 @@ describe('RemoteSshChecklistStep', () => {
     it('defaults save-host on for desktop (so users can opt-in to saving secrets after selecting password auth)', async () => {
         tauriState.isDesktop = true;
 
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner();
 
         const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
@@ -286,10 +303,7 @@ describe('RemoteSshChecklistStep', () => {
             },
         }));
 
-        const passwordAuthChoice = screen.findByProps({ testID: 'remote-ssh-step-ssh-sshAuthMethod:password' }) as unknown as { props: { onPress?: () => void } };
-        await act(async () => {
-            passwordAuthChoice.props.onPress?.();
-        });
+        await chooseAuthMethod(screen, 'password');
 
         expect(screen.findByTestId('remote-ssh-step-save-password')).toBeTruthy();
     });
@@ -297,7 +311,6 @@ describe('RemoteSshChecklistStep', () => {
     it('defaults save-host on for desktop (so users can opt-in to saving a private key after selecting keyfile auth)', async () => {
         tauriState.isDesktop = true;
 
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner();
 
         const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
@@ -311,10 +324,7 @@ describe('RemoteSshChecklistStep', () => {
             },
         }));
 
-        const keyfileAuthChoice = screen.findByProps({ testID: 'remote-ssh-step-ssh-sshAuthMethod:keyfile' }) as unknown as { props: { onPress?: () => void } };
-        await act(async () => {
-            keyfileAuthChoice.props.onPress?.();
-        });
+        await chooseAuthMethod(screen, 'keyfile');
 
         expect(screen.findByTestId('remote-ssh-step-save-private-key')).toBeTruthy();
         expect(screen.findAllByTestId('remote-ssh-step-save-password')).toHaveLength(0);
@@ -323,7 +333,6 @@ describe('RemoteSshChecklistStep', () => {
     it('hides the saved-host picker when remote host management is disabled', async () => {
         featureGateState.managementEnabled = false;
 
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner();
 
         const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
@@ -338,13 +347,12 @@ describe('RemoteSshChecklistStep', () => {
         }));
 
         expect(screen.findAllByTestId('remote-ssh-step-remote-host-picker')).toHaveLength(0);
-        expect(screen.findByProps({ testID: 'remote-ssh-step-ssh-sshAuthMethod:agent' })).toBeTruthy();
+        expect(authMethodSelect(screen).props.selectedId).toBe('agent');
     });
 
     it('forwards an encrypted private key from the wizard form into the bootstrap task spec when keyfile auth is selected', async () => {
         tauriState.isDesktop = true;
 
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner();
 
         let primary: { onPress: (() => void) | (() => Promise<void>); disabled: boolean } | null = null;
@@ -370,11 +378,9 @@ describe('RemoteSshChecklistStep', () => {
             return primary;
         };
 
-        const keyfileAuthChoice = screen.findByProps({ testID: 'remote-ssh-step-ssh-sshAuthMethod:keyfile' }) as unknown as { props: { onPress?: () => void } };
-        await act(async () => {
-            keyfileAuthChoice.props.onPress?.();
-        });
+        await chooseAuthMethod(screen, 'keyfile');
 
+        await screen.pressByTestIdAsync('remote-ssh-step-ssh-sshPrivateKeyMaterialOpen');
         await act(async () => {
             screen.changeTextByTestId('remote-ssh-step-ssh-sshPrivateKeyMaterialInput', 'MY_PRIVATE_KEY');
         });
@@ -430,7 +436,6 @@ describe('RemoteSshChecklistStep', () => {
         const catalog = await import('@/sync/engine/settings/remoteHostCatalogEngine');
         await catalog.refreshRemoteHostCatalog({ serverId: source, accountId: 'source-account' });
 
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner();
 
         let primary: { onPress: (() => void) | (() => Promise<void>); disabled: boolean } | null = null;
@@ -452,7 +457,8 @@ describe('RemoteSshChecklistStep', () => {
             return primary;
         };
 
-        const hostPicker = screen.findByType('DropdownMenu' as never) as unknown as { props: { onSelect: (id: string) => void } };
+        const hostPicker = screen.findAll((node) => node.props?.testID === 'remote-ssh-step-remote-host-picker'
+            && typeof node.props?.onSelect === 'function')[0] as unknown as { props: { onSelect: (id: string) => void } };
         await act(async () => {
             hostPicker.props.onSelect('rh1');
         });
@@ -480,7 +486,6 @@ describe('RemoteSshChecklistStep', () => {
 
     it('prefills the inline SSH form from a configured-host suggestion without selecting a saved host', async () => {
         tauriState.isDesktop = true;
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner({
             startBehavior: (spec, taskId) => {
                 if (spec.kind !== 'local.ssh.discoverConfiguredHosts.v1') {
@@ -526,14 +531,9 @@ describe('RemoteSshChecklistStep', () => {
 
         await flushHookEffects({ cycles: 3, turns: 3 });
 
-        const menu = screen.findByTestId('remote-ssh-step-configured-host-picker-menu') as unknown as {
-            props: { onSelect: (id: string) => void };
-        } | null;
-        expect(menu).toBeTruthy();
-
-        await act(async () => {
-            menu?.props.onSelect('ssh-config:devbox');
-        });
+        expect(screen.findByTestId('remote-ssh-step-ssh-sshHostInput')).toBeNull();
+        expect(screen.findByTestId('remote-ssh-step-new-host')).toBeTruthy();
+        await screen.pressByTestIdAsync('remote-ssh-step-configured-host-picker-ssh-config:devbox');
 
         expect(screen.findByTestId('remote-ssh-step-ssh-sshUsernameInput')?.props.value).toBe('ubuntu');
         expect(screen.findByTestId('remote-ssh-step-ssh-sshHostInput')?.props.value).toBe('devbox');
@@ -541,8 +541,29 @@ describe('RemoteSshChecklistStep', () => {
         expect(screen.findAllByTestId('remote-ssh-step-remote-host-picker')).toHaveLength(0);
     });
 
+    it('opens the credentials form directly after SSH discovery finds no hosts', async () => {
+        tauriState.isDesktop = true;
+        const runnerHarness = createRunner({
+            startBehavior: (spec, taskId) => spec.kind === 'local.ssh.discoverConfiguredHosts.v1' ? {
+                taskId,
+                snapshot: {
+                    taskId, status: 'succeeded', currentStepId: null, latestMessage: null,
+                    awaitingInput: false, cancelRequested: false, events: [],
+                    result: { protocolVersion: 1, taskId, ok: true, data: [] },
+                },
+            } : undefined,
+        });
+        const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
+            testID: 'remote-ssh-step', mode: 'remoteRelayHost', relayUrl: 'https://relay.example.test',
+            runner: { ...runnerHarness.runner, mode: 'tauri' },
+        }));
+        await flushHookEffects({ cycles: 3, turns: 3 });
+
+        expect(screen.findByTestId('remote-ssh-step-ssh-sshHostInput')).toBeTruthy();
+        expect(screen.findByTestId('remote-ssh-step-configured-host-picker')).toBeNull();
+    });
+
     it('routes the remote Personal Home plan through the canonical remote host action', async () => {
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner();
         let primary: { onPress: (() => void) | (() => Promise<void>); disabled: boolean } | null = null;
 
@@ -611,7 +632,6 @@ describe('RemoteSshChecklistStep', () => {
     });
 
     it('prefers the explicit public relay URL when completing remote relay hosting', async () => {
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner({
             snapshot: {
                 status: 'running',
@@ -702,7 +722,6 @@ describe('RemoteSshChecklistStep', () => {
     });
 
     it('does not emit a loopback relay URL when remote relay hosting only discovers a local bind URL', async () => {
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner({
             snapshot: {
                 status: 'running',
@@ -770,7 +789,6 @@ describe('RemoteSshChecklistStep', () => {
     });
 
     it('uses wizard chrome actions for SSH password prompts', async () => {
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner({
             snapshot: {
                 status: 'running',
@@ -859,7 +877,6 @@ describe('RemoteSshChecklistStep', () => {
     });
 
     it('answers remote background service replacement prompts through wizard chrome actions', async () => {
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner({
             snapshot: {
                 status: 'running',
@@ -933,8 +950,49 @@ describe('RemoteSshChecklistStep', () => {
         expect(runnerHarness.respondSpy).toHaveBeenCalledWith(expect.any(String), { replaceExistingServices: true });
     });
 
+    it('asks a new host key in the one trust sheet, never inline, and continues with the trusted key', async () => {
+        const { Modal } = await import('@/modal');
+        const shown: { chrome?: { testID?: string }; props?: { onResolve?: (trusted: boolean) => void } }[] = [];
+        const show = vi.spyOn(Modal, 'show').mockImplementation(((config: (typeof shown)[number]) => { shown.push(config); return `sheet-${shown.length}`; }) as never);
+        onTestFinished(() => show.mockRestore());
+        const runnerHarness = createRunner({
+            snapshot: {
+                status: 'running',
+                currentStepId: 'ssh.trust',
+                latestMessage: 'Verify the server',
+                awaitingInput: true,
+                events: [{ type: 'prompt', stepId: 'ssh.trust', message: 'Trust this host?',
+                    data: { kind: 'ssh.trustHost', host: 'atlas.example', keyType: 'ssh-ed25519', fingerprint: 'SHA256:p3Ox1q9Z' } }],
+                result: null,
+            } as any,
+        });
+        let primary: { label?: string; onPress: (() => void) | (() => Promise<void>); disabled: boolean } | null = null;
+        const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
+            testID: 'remote-ssh-step',
+            mode: 'remoteMachine',
+            relayUrl: 'https://relay.example.test',
+            runner: runnerHarness.runner,
+            initialDraft: { username: 'dev', host: 'atlas.example' },
+            onWizardPrimaryChange: (state) => { primary = state as any; },
+        }));
+        const pressPrimary = async () => { await act(async () => { await (primary as any)?.onPress?.(); }); };
+        await pressPrimary();
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        await pressPrimary();
+        await flushHookEffects({ cycles: 3, turns: 3 });
+
+        // The key is the sheet's: the page shows no fingerprint and no inline Trust.
+        expect(shown.filter(config => config.chrome?.testID === 'ssh-host-key-modal')).toHaveLength(1);
+        expect(screen.getTextContent()).not.toContain('SHA256:p3Ox1q9Z');
+        const startsBefore = runnerHarness.startSpy.mock.calls.length;
+        await act(async () => { shown[0]!.props?.onResolve?.(true); });
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        // Trusting continues setup with exactly that key.
+        expect(runnerHarness.startSpy.mock.calls.length).toBe(startsBefore + 1);
+        expect(JSON.stringify(runnerHarness.startSpy.mock.calls.at(-1))).toContain('SHA256:p3Ox1q9Z');
+    });
+
     it('answers a declined remote release-channel switch instead of cancelling the task', async () => {
-        const { RemoteSshChecklistStep } = await import('./RemoteSshChecklistStep');
         const runnerHarness = createRunner({
             snapshot: {
                 status: 'running',

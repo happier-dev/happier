@@ -1,3 +1,5 @@
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { DEFAULT_MACHINE_TUNNEL_CAPABILITIES, MachineTunnelCapabilitiesSchema, type MachineTunnelCapabilities } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -10,12 +12,11 @@ import { PeerTcpTunnelRelayAuthorizationV2Schema, type PeerTcpTunnelRelayAuthori
 import { SignedDirectRouteGrantV2Schema, type SignedDirectRouteGrantV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { createEphemeralPeerRouteProofHandleV2, type PeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
 import { createVoiceMediaRelayTunnelId, resolveMachineRpcRelayFallbackDecision, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import { createPeerApplicationAuthorityDigestV1, createSpeechTranscriptionApplicationAuthorityDigestV1, type PeerApplicationEncryptionAuthorityBindingV1 } from '@happier-dev/protocol/machines/peer/mediation/peerApplicationEncryptionV1';
 import { readMachineLiveStreamRelayCaps } from '@happier-dev/protocol/features/payload/capabilities/machineLiveStreamCapabilities';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { PeerLoopbackEndpointCandidateV1 } from '@happier-dev/protocol/machines/peer/mediation/loopbackEndpointV1';
-import type { VoiceMediaApplicationAuthorityV1 } from '@happier-dev/protocol/machines/peer/mediation/voiceMediaV1';
+import { createSpeechTranscriptionApplicationAuthorityDigestV1, type VoiceMediaApplicationAuthorityV1 } from '@happier-dev/protocol/machines/peer/mediation/voiceMediaV1';
 import { resolveEffectivePeerDirectRoutePolicy } from '@happier-dev/peer-mediation';
 
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -30,14 +31,19 @@ import {
   resolveTargetServer,
   type TargetServer,
 } from '@/sync/domains/machines/peer/mediation/stream/productionRouteHttp';
+import { requestPeerMediationServerJsonForCredential } from '@/sync/domains/machines/peer/mediation/peerMediationServerRequest';
+
+/** Grants travel through the shared credential-scoped Home request owner (including its carrier). */
+const PEER_ROUTE_GRANTS_PATH = '/v1/machines/peer/mediation/route-grants';
 import { storage } from '@/sync/domains/state/storage';
 import { readPeerEndpointForServerScope } from '@/sync/domains/machines/peer/mediation/readPeerEndpointForServerScope';
 import { resolvePeerMediationDirectPreferencesForScope } from '@/sync/domains/settings/peerMediationPreferences';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createServerScopedRelaySocket } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRelaySocket';
+import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 
 import { createDaemonSpeechStreamCarrierAdapter } from './DaemonSpeechStreamCarrier';
-import { createDaemonSpeechStreamTunnelTransport } from './DaemonSpeechStreamTunnelTransport';
+import { createDaemonSpeechStreamTunnelTransport, type DaemonSpeechStreamControlTransport } from './DaemonSpeechStreamTunnelTransport';
 import { daemonSpeechStreamDiagnostics } from './daemonSpeechStreamDiagnostics';
 import { readDaemonSpeechStreamQaRouteRequirement } from './daemonSpeechStreamQaRouteRequirement';
 import type {
@@ -45,9 +51,6 @@ import type {
   DaemonVoiceInferenceStreamingSttTransportSelection,
 } from './DaemonVoiceInferenceClient';
 import type { DaemonSpeechStreamTransport } from './DaemonSpeechStreamSender';
-
-export const VOICE_MEDIA_TUNNEL_REQUEST_TIMEOUT_MS = 5_000;
-const VOICE_STT_TUNNEL_FETCH_TIMEOUT_MS = VOICE_MEDIA_TUNNEL_REQUEST_TIMEOUT_MS;
 
 // The server mints voice-media route grants behind these same bits (`resolvePeerRouteFeatureId`
 // is the single owner), so attempting a route this client is allowed to use is exactly the set
@@ -95,17 +98,9 @@ export type OpenedProductionVoiceMediaTunnel = Readonly<{
   routeKind: 'loopback_direct' | 'server_relay';
   tunnelId: string;
   machineId: string;
-  peerApplicationEncryption?: PeerApplicationEncryptionAuthorityBindingV1;
   close(): Promise<void>;
+  waitForRelayReconnect?: (signal: AbortSignal) => Promise<boolean>;
 }>;
-
-function normalizeBaseUrl(url: string): string {
-  return String(url ?? '').trim().replace(/\/+$/, '');
-}
-
-function joinBaseAndPath(serverUrl: string, path: string): string {
-  return `${normalizeBaseUrl(serverUrl)}${path.startsWith('/') ? path : `/${path}`}`;
-}
 
 function resolveEndpointPath(endpointUrl: string, path: string): string {
   const parsed = new URL(endpointUrl);
@@ -153,40 +148,17 @@ function readTunnelCapabilities(serverFeatures: unknown): MachineTunnelCapabilit
 async function fetchJson(params: Readonly<{
   url: string;
   init: RequestInit;
-  timeoutMs?: number;
   signal?: AbortSignal | null;
 }>): Promise<Readonly<{ ok: boolean; status: number; body: unknown }>> {
-  const timeoutMs = typeof params.timeoutMs === 'number' && params.timeoutMs > 0
-    ? params.timeoutMs
-    : null;
-  const controller = timeoutMs !== null && typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId = controller && timeoutMs !== null ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  const externalSignal = params.signal ?? null;
-  const abort = controller && externalSignal ? () => controller.abort() : null;
-  if (controller && externalSignal && abort) {
-    if (externalSignal.aborted) {
-      controller.abort();
-    } else {
-      externalSignal.addEventListener('abort', abort, { once: true });
-    }
-  }
-  try {
-    const signal = controller?.signal ?? externalSignal;
-    const response = await fetch(params.url, {
-      ...params.init,
-      ...(signal ? { signal } : {}),
-    });
-    return {
-      ok: response.ok,
-      status: response.status,
-      body: await response.json().catch(() => null),
-    };
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
-    if (externalSignal && abort) {
-      externalSignal.removeEventListener('abort', abort);
-    }
-  }
+  const response = await fetchWithCredentialRedirectRefusal(params.url, {
+    ...params.init,
+    ...(params.signal ? { signal: params.signal } : {}),
+  }, runtimeFetchManualResponse);
+  return {
+    ok: response.ok,
+    status: response.status,
+    body: await response.json().catch(() => null),
+  };
 }
 
 
@@ -201,12 +173,14 @@ async function requestTcpTunnelRouteGrantV2(input: Readonly<{
   signal?: AbortSignal | null;
 }>): Promise<OperationResult<SignedDirectRouteGrantV2>> {
   try {
-    const response = await fetchJson({
-      url: joinBaseAndPath(input.server.serverUrl, '/v1/machines/peer/mediation/route-grants'),
-      signal: input.signal,
+    const response = await requestPeerMediationServerJsonForCredential({
+      serverId: input.server.serverId,
+      token: input.credentials.token,
+      path: PEER_ROUTE_GRANTS_PATH,
       init: {
         method: 'POST',
-        headers: { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
+        ...(input.signal ? { signal: input.signal } : {}),
         body: JSON.stringify({
           v: 2,
           kind: 'ephemeral_ed25519',
@@ -230,7 +204,8 @@ async function requestTcpTunnelRouteGrantV2(input: Readonly<{
     if (body?.ok !== true) return { ok: false, reasonCode: typeof body?.reasonCode === 'string' ? body.reasonCode : 'grant_missing' };
     const parsed = SignedDirectRouteGrantV2Schema.safeParse(body.grant);
     return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reasonCode: 'grant_invalid' };
-  } catch {
+  } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return { ok: false, reasonCode: 'grant_missing' };
   }
 }
@@ -248,15 +223,14 @@ async function requestTcpTunnelRelayAuthorization(input: Readonly<{
   signal?: AbortSignal | null;
 }>): Promise<OperationResult<PeerTcpTunnelRelayAuthorizationV2>> {
   try {
-    const response = await fetchJson({
-      url: joinBaseAndPath(input.server.serverUrl, '/v1/machines/peer/mediation/route-grants'),
-      signal: input.signal,
+    const response = await requestPeerMediationServerJsonForCredential({
+      serverId: input.server.serverId,
+      token: input.credentials.token,
+      path: PEER_ROUTE_GRANTS_PATH,
       init: {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${input.credentials.token}`,
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
+        ...(input.signal ? { signal: input.signal } : {}),
         body: JSON.stringify({
           v: 2,
           machineId: input.machineId,
@@ -287,7 +261,8 @@ async function requestTcpTunnelRelayAuthorization(input: Readonly<{
     }
     const parsed = PeerTcpTunnelRelayAuthorizationV2Schema.safeParse(body.relayAuthorization);
     return parsed.success ? { ok: true, value: parsed.data } : { ok: false, reasonCode: 'grant_invalid' };
-  } catch {
+  } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return { ok: false, reasonCode: 'grant_missing' };
   }
 }
@@ -296,12 +271,10 @@ async function requestTcpTunnelRelayAuthorization(input: Readonly<{
 async function postTcpTunnelOpen(input: Readonly<{
   endpoint: PeerLoopbackEndpointCandidateV1;
   open: PeerTcpTunnelOpenV1 | PeerTcpTunnelOpenV2;
-  timeoutMs?: number;
   signal?: AbortSignal | null;
 }>) {
   const response = await fetchJson({
     url: resolveEndpointPath(input.endpoint.url, input.open.v === 2 ? PEER_TCP_TUNNEL_OPEN_PATH_V2 : PEER_TCP_TUNNEL_OPEN_PATH),
-    timeoutMs: input.timeoutMs,
     signal: input.signal,
     init: {
       method: 'POST',
@@ -347,7 +320,8 @@ async function prepareDirectTunnelRouteV2(params: TunnelAttemptParams & Readonly
         endpointFingerprint: params.endpoint.endpointFingerprint,
       },
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return null;
   } finally {
     proofHandle.dispose();
@@ -378,29 +352,20 @@ function createSelection(input: Readonly<{
   routeKind: 'loopback_direct' | 'server_relay';
   tunnelId: string;
   machineId: string;
-  compatibilityTransport: DaemonSpeechStreamTransport;
+  compatibilityTransport: DaemonSpeechStreamTransport & DaemonSpeechStreamControlTransport;
   cleanup?: () => Promise<void> | void;
-  peerApplicationEncryption?: PeerApplicationEncryptionAuthorityBindingV1;
+  callSignal?: AbortSignal;
+  waitForRelayReconnect?: (signal: AbortSignal) => Promise<boolean>;
 }>): DaemonVoiceInferenceStreamingSttTransportSelection {
   const receipt = daemonSpeechStreamDiagnostics.beginBinaryTunnelReceipt({
     routeKind: input.routeKind,
     frameEncoding: PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
     carrierKind: 'binary_tunnel_frame_v2',
   });
-  const tunnelTransport = createDaemonSpeechStreamTunnelTransport({
-    tunnelId: input.tunnelId,
-    maxFrameBytes: input.maxFrameBytes,
-    stream: input.stream,
-    controlTransport: input.compatibilityTransport,
-    fallbackTransport: input.compatibilityTransport,
-    ...(input.peerApplicationEncryption ? {
-      peerApplicationEncryption: input.peerApplicationEncryption,
-      onRelayAuthenticatedEvidence: receipt.recordRelayEvidence,
-      onRelayEncryptionFailure: receipt.recordRelayEncryptionFailure,
-    } : {}),
-  });
   let localTransportClosePromise: Promise<void> | null = null;
+  const closeCall = () => { void recordLocalTransportClose().catch(() => undefined); };
   const recordLocalTransportClose = (): Promise<void> => {
+    input.callSignal?.removeEventListener('abort', closeCall);
     localTransportClosePromise ??= Promise.resolve()
       .then(async () => {
         if (input.cleanup) {
@@ -420,12 +385,18 @@ function createSelection(input: Readonly<{
       );
     return localTransportClosePromise;
   };
-  return {
-    carrierAdapter: createDaemonSpeechStreamCarrierAdapter({
-      routeKind: input.routeKind,
-      binaryCapable: true,
-    }),
-    transport: {
+  const createStreamTransport = (controlTransport: DaemonSpeechStreamTransport & DaemonSpeechStreamControlTransport): DaemonSpeechStreamTransport => {
+    let cancelled = false;
+    const tunnelTransport = createDaemonSpeechStreamTunnelTransport({
+      tunnelId: input.tunnelId,
+      maxFrameBytes: input.maxFrameBytes,
+      stream: input.stream,
+      controlTransport,
+      onRelayAuthenticatedEvidence: receipt.recordRelayEvidence,
+      onRelayEncryptionFailure: receipt.recordRelayEncryptionFailure,
+      waitForRelayReconnect: input.waitForRelayReconnect,
+    });
+    return {
       maxPcm16ChunkBytes: tunnelTransport.maxPcm16ChunkBytes,
       measureInFlightChunkBytes: tunnelTransport.measureInFlightChunkBytes,
       start: async (payload) => {
@@ -451,7 +422,16 @@ function createSelection(input: Readonly<{
         });
         return response;
       },
-      chunk: tunnelTransport.chunk,
+      chunk: async (payload) => {
+        try {
+          const response = await tunnelTransport.chunk(payload);
+          if (!response.ok && !cancelled) await recordLocalTransportClose();
+          return response;
+        } catch (error) {
+          if (!cancelled) await recordLocalTransportClose().catch(() => undefined);
+          throw error;
+        }
+      },
       finish: async (payload) => {
         let result: 'ok' | 'error' = 'error';
         try {
@@ -460,10 +440,13 @@ function createSelection(input: Readonly<{
           return response;
         } finally {
           receipt.recordOperationResult('finish', result);
-          await recordLocalTransportClose();
+          if (!input.callSignal || result === 'error') await recordLocalTransportClose();
         }
       },
       cancel: async (payload) => {
+        // A cancelled utterance can still receive an in-flight PCM failure.
+        // That reply no longer owns the tunnel retained by the next utterance.
+        cancelled = true;
         let result: 'ok' | 'error' = 'error';
         try {
           const response = await tunnelTransport.cancel(payload);
@@ -471,11 +454,31 @@ function createSelection(input: Readonly<{
           return response;
         } finally {
           receipt.recordOperationResult('cancel', result);
-          await recordLocalTransportClose();
+          if (!input.callSignal || result === 'error') await recordLocalTransportClose();
         }
       },
-    },
+    };
   };
+  if (input.callSignal?.aborted) closeCall();
+  else input.callSignal?.addEventListener('abort', closeCall, { once: true });
+  return {
+    carrierAdapter: createDaemonSpeechStreamCarrierAdapter({
+      routeKind: input.routeKind,
+      binaryCapable: true,
+    }),
+    transport: createStreamTransport(input.compatibilityTransport),
+    createStreamTransport,
+    close: recordLocalTransportClose,
+    get closed() { return localTransportClosePromise !== null || input.stream.relaySocketLost === true; },
+  };
+}
+
+// Only a failed network open withdraws this endpoint. Auth/protocol refusals remain
+// per-attempt results; a new advertised endpoint or explicit retry restores direct.
+const failedDirectEndpointByMachine = new Map<string, string>();
+
+export function resetProductionVoiceMediaDirectRouteFailures(): void {
+  failedDirectEndpointByMachine.clear();
 }
 
 async function tryOpenDirectTunnel(
@@ -486,7 +489,7 @@ async function tryOpenDirectTunnel(
   const directDecision = await resolveRuntimeFeatureDecision({
     featureId: VOICE_MEDIA_DIRECT_ROUTE_FEATURE_ID,
     serverId: params.server.serverId,
-    timeoutMs: VOICE_STT_TUNNEL_FETCH_TIMEOUT_MS,
+    signal: params.input.signal ?? undefined,
   }).catch(() => null);
   const open: PeerTcpTunnelOpenV2 = {
         v: 2,
@@ -506,15 +509,26 @@ async function tryOpenDirectTunnel(
     directPeerDecision: directDecision,
     serverRoutedDecision: null,
     resolveLoopback: async () => params.direct.availability,
-    postOpen: async ({ open: selectedOpen }) => await postTcpTunnelOpen({
-      endpoint: params.direct.endpoint,
-      open: selectedOpen,
-      timeoutMs: VOICE_STT_TUNNEL_FETCH_TIMEOUT_MS,
-      signal: params.input.signal,
-    }),
+    postOpen: async ({ open: selectedOpen }) => {
+      try {
+        return await postTcpTunnelOpen({ endpoint: params.direct.endpoint,
+          open: selectedOpen, signal: params.input.signal });
+      } catch (error) {
+        if (error instanceof TypeError && !params.input.signal?.aborted) {
+          failedDirectEndpointByMachine.set(
+            JSON.stringify([params.server.serverId, params.input.machineTarget.machineId]),
+            params.direct.endpoint.url,
+          );
+        }
+        throw error;
+      }
+    },
     loopbackEndpointUrl: params.direct.endpoint.url,
     signal: params.input.signal,
-  }).catch(() => null);
+  }).catch((error: unknown) => {
+    if (error instanceof CredentialRequestRedirectError) throw error;
+    return null;
+  });
   if (!result?.ok) return null;
   if (result.response.encoding !== PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2) {
     await Promise.resolve(result.stream.close()).catch(() => {});
@@ -552,7 +566,7 @@ async function tryOpenServerRelayTunnel(
   const serverRoutedDecision = await resolveRuntimeFeatureDecision({
     featureId: VOICE_MEDIA_SERVER_RELAY_FEATURE_ID,
     serverId: params.server.serverId,
-    timeoutMs: VOICE_STT_TUNNEL_FETCH_TIMEOUT_MS,
+    signal: params.input.signal ?? undefined,
   }).catch(() => null);
   const voiceRelayCaps = readMachineLiveStreamRelayCaps(params.serverFeatures);
   const voiceRelayPolicy = resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK);
@@ -564,10 +578,13 @@ async function tryOpenServerRelayTunnel(
   });
   if (!voiceRelayDecision.ok) return null;
 
+  // Voice media opens on the applied Home. A fresh attempt can borrow that
+  // Account's new socket, while Account retirement ends recovery.
+  const accountScope = captureActiveServerAccountScopeCurrentness();
   const relaySocket = await createServerScopedRelaySocket<PeerTcpTunnelRelayEnvelope>({
     machineId: params.input.machineTarget.machineId,
     serverId: params.server.serverId,
-    timeoutMs: VOICE_STT_TUNNEL_FETCH_TIMEOUT_MS,
+    signal: params.input.signal ?? undefined,
     missingScopeUserProfileErrorMessage: 'Active account profile id is unavailable for daemon speech tunnel relay',
     createActiveTransport: {
       send: (payload) => {
@@ -576,6 +593,7 @@ async function tryOpenServerRelayTunnel(
       on: (listener) => apiSocket.onMessage(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, listener),
     },
     getActiveSocketId: () => apiSocket.getSocketId(),
+    onActiveSocketIdChange: listener => apiSocket.onStatusChange(listener),
     createScopedTransport: (socket) => ({
       send: (payload) => {
         socket.emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, payload);
@@ -607,6 +625,9 @@ async function tryOpenServerRelayTunnel(
     // Grant preparation belongs to the captured Voice attempt. A separate
     // phase timer can discard valid admission before that attempt ends.
     signal: params.input.signal,
+  }).catch((error: unknown) => {
+    relaySocket.disconnect();
+    throw error;
   });
   if (!relayAuthorization.ok) {
     relaySocket.disconnect();
@@ -649,6 +670,10 @@ async function tryOpenServerRelayTunnel(
     serverRelayScopeUserId: relaySocket.scopeUserId,
     serverRelaySocket: {
       socketId: relaySocketId,
+      socketLifecycle: {
+        getSocketId: () => relaySocket.socketId ?? '',
+        onSocketIdChange: relaySocket.onSocketIdChange,
+      },
       send: (_event, envelope) => {
         relaySocket.sendEnvelope(envelope);
       },
@@ -671,18 +696,28 @@ async function tryOpenServerRelayTunnel(
     maxFrameBytes: Math.min(result.response.maxFrameBytes, relayAuthority.maxFrameBytes),
     tunnelId: params.tunnelId,
     machineId: params.input.machineTarget.machineId,
-    peerApplicationEncryption: {
-      v: 1,
-      suite: 'aes-256-gcm',
-      flowKind: 'voice_media',
-      routeKind: 'server_relay',
-      authorityDigest: createPeerApplicationAuthorityDigestV1(relayAuthorization.value),
-      accountId: relayAuthorization.value.payload.accountId,
-      machineId: relayAuthorization.value.payload.targetMachineId,
-      tunnelId: relayAuthorization.value.payload.tunnelId,
-      applicationKind: relayAuthority.applicationKind,
-      applicationAttemptId: relayAuthority.applicationAttemptId,
-      applicationAuthorityDigest: relayAuthority.applicationAuthorityDigest,
+    async waitForRelayReconnect(signal) {
+      if (signal.aborted || !accountScope.isCurrent()) return false;
+      let unsubscribe = () => {};
+      let release = () => {};
+      let onAbort = () => {};
+      try {
+        return await new Promise<boolean>(resolve => {
+          onAbort = () => resolve(false);
+          signal.addEventListener('abort', onAbort, { once: true });
+          const retirement = accountScope.onRetire(onAbort);
+          release = () => retirement.dispose();
+          unsubscribe = apiSocket.onStatusChange(status => {
+            if (status === 'connected' && apiSocket.getSocketId()) {
+              resolve(accountScope.isCurrent());
+            }
+          });
+        });
+      } finally {
+        unsubscribe();
+        release();
+        signal.removeEventListener('abort', onAbort);
+      }
     },
     async close() {
       await Promise.resolve(result.stream.close()).finally(() => {
@@ -703,7 +738,7 @@ export async function openProductionVoiceMediaTunnel(
   const [serverFeatures, credentials] = await Promise.all([
     getReadyServerFeatures({
       serverId: server.serverId,
-      timeoutMs: VOICE_STT_TUNNEL_FETCH_TIMEOUT_MS,
+      signal: input.signal ?? undefined,
     }).catch(() => null),
     TokenStorage.getCredentialsForServerUrl(server.serverUrl, {
       serverId: server.serverId,
@@ -750,7 +785,11 @@ export async function openProductionVoiceMediaTunnel(
         serverId: server.serverId,
         machineId: input.machineTarget.machineId,
       });
-      const direct = endpoint
+      const failureKey = JSON.stringify([server.serverId, input.machineTarget.machineId]);
+      if (failedDirectEndpointByMachine.get(failureKey) !== endpoint?.url) {
+        failedDirectEndpointByMachine.delete(failureKey);
+      }
+      const direct = endpoint && failedDirectEndpointByMachine.get(failureKey) !== endpoint.url
         ? await prepareDirectTunnelRouteV2({
           input,
           server,
@@ -814,9 +853,8 @@ export async function createProductionDaemonSpeechStreamingSttTransport(
     tunnelId: opened.tunnelId,
     machineId: opened.machineId,
     compatibilityTransport: input.compatibilityTransport,
-    ...(opened.peerApplicationEncryption
-      ? { peerApplicationEncryption: opened.peerApplicationEncryption }
-      : {}),
     cleanup: opened.close,
+    waitForRelayReconnect: opened.waitForRelayReconnect,
+    ...(input.callSignal ? { callSignal: input.callSignal } : {}),
   });
 }

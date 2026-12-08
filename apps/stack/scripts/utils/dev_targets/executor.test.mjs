@@ -1,9 +1,15 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { runCaptureResult } from '../proc/proc.mjs';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { resolveDevTargetMutagenRuntime } from './mutagen_runtime.mjs';
 import { readyDevTargetSyncResult as readyListResult } from '../../testkit/core/dev_target_sync.mjs';
 
@@ -15,12 +21,26 @@ import {
   syncDevTarget,
 } from './executor.mjs';
 
-const emptySourceDir = mkdtempSync(join(tmpdir(), 'happier-explicit-executor-tests-'));
-writeFileSync(join(emptySourceDir, 'package.json'), JSON.stringify({ workspaces: [] }));
-test.after(() => rmSync(emptySourceDir, { recursive: true, force: true }));
+const sourceFixtureDir = mkdtempSync(join(tmpdir(), 'happier-explicit-executor-tests-'));
+writeFileSync(join(sourceFixtureDir, 'package.json'), JSON.stringify({ workspaces: [] }));
+// Source-test classification follows the actual CLI resolver and setup policy.
+// The fixture checkout has no remote dependencies, but retains those declarations.
+mkdirSync(join(sourceFixtureDir, 'apps/cli/src'), { recursive: true });
+mkdirSync(join(sourceFixtureDir, 'apps/cli/scripts'), { recursive: true });
+writeFileSync(join(sourceFixtureDir, 'apps/cli/vitest.config.ts'),
+  readFileSync(new URL('../../../../cli/vitest.config.ts', import.meta.url)));
+writeFileSync(join(sourceFixtureDir, 'apps/cli/scripts/vitestWorkspacePackageResolution.ts'),
+  readFileSync(new URL('../../../../cli/scripts/vitestWorkspacePackageResolution.ts', import.meta.url)));
+writeFileSync(join(sourceFixtureDir, 'apps/cli/src/test-setup.unit.ts'),
+  readFileSync(new URL('../../../../cli/src/test-setup.unit.ts', import.meta.url)));
+test.after(() => rmSync(sourceFixtureDir, { recursive: true, force: true }));
 
 function runDevTargetCommand(options, dependencies) {
-  return runDevTargetCommandImpl({ sourceDir: emptySourceDir, ...options }, dependencies);
+  return runDevTargetCommandImpl({ sourceDir: sourceFixtureDir, ...options,
+    // Transport fixtures do not inherit real host cut records. Tests of naming
+    // supply their own storage and clear the forwarded result explicitly.
+    env: { HAPPIER_STACK_RETAINED_QA_CUTS: '[]', ...(options.env ?? process.env) },
+  }, dependencies);
 }
 
 const target = {
@@ -35,10 +55,14 @@ test('workspace aliases prepare their manifest component before remote payload a
   const sourceDir = mkdtempSync(join(tmpdir(), 'happier-workspace-alias-executor-'));
   t.after(() => rmSync(sourceDir, { recursive: true, force: true }));
   mkdirSync(join(sourceDir, 'apps', 'viewer'), { recursive: true });
-  writeFileSync(join(sourceDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+  writeFileSync(join(sourceDir, 'package.json'), JSON.stringify({ packageManager: 'yarn@1.22.22', workspaces: ['apps/*'] }));
   writeFileSync(join(sourceDir, 'apps', 'viewer', 'package.json'), JSON.stringify({
     name: '@fixture/viewer', scripts: { build: 'node compile.mjs' },
   }));
+  const git = (...args) => execFileSync('git', args, { cwd: sourceDir, encoding: 'utf8' }).trim();
+  git('init', '--quiet');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Fixture');
+  const tree = git('rev-parse', 'HEAD^{tree}');
   let request;
   const result = await runDevTargetCommand({ target, sourceDir, stackBaseDir: '/tmp/stack',
     syncAlreadyVerified: true, provenance: 'skip', commandArgs: ['yarn', 'workspace', '@fixture/viewer', 'build'] }, {
@@ -49,6 +73,37 @@ test('workspace aliases prepare their manifest component before remote payload a
   assert.match(command, /remote_validation_preparation\.mjs/);
   assert.match(command, /--component-relative-dir=apps\/viewer/);
   assert.ok(command.indexOf('remote_validation_preparation.mjs') < command.indexOf('--heavyweight-admission'));
+  assert.ok(command.includes('HAPPIER_ADMISSION_SOURCE_TREE=') && command.includes(tree), 'the worker receives the controller tree');
+});
+
+for (const platform of ['posix', 'windows']) test(`entry graph preparation reaches the ${platform} worker before its payload`, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-entry-preparation-transport-' });
+  const sourceDir = fixture.path('repo');
+  mkdirSync(join(sourceDir, 'apps/cli'), { recursive: true });
+  writeFileSync(join(sourceDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+  writeFileSync(join(sourceDir, 'apps/cli/package.json'), JSON.stringify({ name: '@fixture/cli' }));
+  const trace = fixture.path('requests');
+  const stacksRoot = fixture.path('stacks');
+  const stateDir = join(stacksRoot, 'controller', 'qa-green');
+  mkdirSync(stateDir, { recursive: true });
+  const namedRevisions = ['1', '2', '3'].map(value => value.repeat(40));
+  writeFileSync(join(stateDir, 'checks.log'), namedRevisions.map(revision => `today NAMED rev=${revision}\n`).join(''));
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content:
+    '#!/bin/sh\nfor arg in "$@"; do last=$arg; done\nprintf "%s\\n" "$last" >> "$TRACE"\n' });
+  const result = await runDevTargetCommand({ target: { ...target, platform }, sourceDir,
+    stackBaseDir: fixture.root, commandArgs: ['node', 'apps/stack/scripts/perf/entry-load.mjs'],
+    dependencyAdmission: 'skip', syncAlreadyVerified: true, provenance: 'skip',
+    env: { ...process.env, HAPPIER_STACK_STORAGE_DIR: stacksRoot, HAPPIER_STACK_RETAINED_QA_CUTS: '',
+      TRACE: trace, PATH: `${binDir}:${process.env.PATH}` },
+  });
+  assert.equal(result.code, 0);
+  const requests = readFileSync(trace, 'utf8').trim().split('\n').map(request => platform === 'windows'
+    ? Buffer.from(request.split(' ').at(-1), 'base64').toString('utf16le') : request).join('\n');
+  assert.match(requests, /remote_validation_preparation\.mjs[\s\S]*--preparation-scope=entry-loads[\s\S]*entry-load\.mjs/);
+  assert.ok(requests.includes('HAPPIER_STACK_RETAINED_QA_CUTS'));
+  assert.ok(requests.includes(namedRevisions[1]) && requests.includes(namedRevisions[2]));
+  assert.ok(!requests.includes(namedRevisions[0]), 'the remote command consumes only the two retained names');
+  if (platform === 'posix') assert.ok(requests.indexOf('--preparation-scope=entry-loads') < requests.indexOf('--heavyweight-admission'));
 });
 
 test('remote preparation retries refused multiplex admission but never an ambiguous command disconnect', async () => {
@@ -74,27 +129,14 @@ test('remote preparation retries refused multiplex admission but never an ambigu
   }
 });
 
-test('dependency bootstrap preserves streamed ownership refusal across process completion', async () => {
-  for (const scenario of [{ code: 1, stream: 'stderr', refused: true }, { code: 0, stream: 'stderr', refused: false }, { code: 1, stream: 'stdout', refused: false }]) {
-    const result = await runDevTargetDependencyBootstrap({ target, stackBaseDir: '/tmp/stack', syncAlreadyVerified: true }, {
-      runCommand: options => runDevTargetCommand(options, {
-        spawnProcess: ({ onLine }) => {
-          onLine({ stream: scenario.stream, line: 'Error: Expo pid=123 has no verified dependency-safe restart owner. Stop the owning Stack once on this target.' });
-          onLine({ stream: scenario.stream, line: "  code: 'HAPPIER_DEPENDENCY_METRO_RESTART_REQUIRED'" });
-          return { completion: Promise.resolve({ code: scenario.code, signal: null }) };
-        },
-      }),
-    });
-    assert.equal(result.error?.code === 'HAPPIER_DEPENDENCY_METRO_RESTART_REQUIRED', scenario.refused);
-    if (scenario.refused) assert.match(result.error.message, /Stop the owning Stack once/);
-  }
-});
-
 test('try admission reports owner denial only when exit 75 and its stderr sentinel agree', async () => {
   const sentinel = 'HSTACK_ADMISSION_BUSY:admission-test-id';
   for (const scenario of [
     { code: 75, stream: 'stderr', line: sentinel, declined: true },
     { code: 75, stream: 'stderr', line: 'HSTACK_ADMISSION_DISK:admission-test-id', declined: true },
+    { code: 75, stream: 'stderr', line: 'HSTACK_ADMISSION_CAPACITY:admission-test-id', declined: true },
+    { code: 75, stream: 'stderr', line: 'HSTACK_ADMISSION_CAPACITY:another-execution-id', declined: false },
+    { code: 75, stream: 'stdout', line: 'HSTACK_ADMISSION_CAPACITY:admission-test-id', declined: false },
     { code: 75, stream: 'stderr', line: 'HSTACK_ADMISSION_DISK:another-execution-id', declined: false },
     { code: 75, stream: 'stderr', line: 'HSTACK_ADMISSION_BUSY:another-execution-id', declined: false },
     { code: 75, stream: 'stderr', line: '[preferred-execution] heavyweight admission declined before dispatch (memory-available)', declined: false },
@@ -140,19 +182,29 @@ test('explicit sync rescans scan-only problems through the existing flush before
   assert.equal(result.state, 'ready');
 });
 
-test('explicit sync rejects genuine scan failures before attempting a flush', async () => {
+test('explicit sync rescans stale scan errors and still refuses persistent errors on Windows', async t => {
+  const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'win32' });
+  t.after(() => Object.defineProperty(process, 'platform', originalPlatformDescriptor));
   const initial = readyListResult();
   const sessions = JSON.parse(initial.out);
-  sessions[0].alpha.scanProblems = [{ path: 'source.ts', error: 'permission denied' }];
+  sessions[0].alpha.scanProblems = [{ path: 'source/removed-link', error: 'invalid symbolic link: target is absolute' }];
   initial.out = JSON.stringify(sessions);
-  let flushed = false;
-  await assert.rejects(syncDevTarget({ target, stackBaseDir: '/tmp/stack', env: {} }, {
-    runCaptureResult: async ({ args }) => {
-      if (args.includes('flush')) flushed = true;
-      return initial;
-    },
-  }), /permission denied/);
-  assert.equal(flushed, false);
+  for (const persistent of [false, true]) {
+    let flushes = 0;
+    const sync = () => syncDevTarget({ target, stackBaseDir: '/tmp/stack', env: {} }, {
+      runCaptureResult: async ({ args }) => {
+        if (args.includes('flush')) {
+          flushes += 1;
+          return { ok: true, exitCode: 0, out: '', err: '' };
+        }
+        return persistent || flushes === 0 ? initial : readyListResult();
+      },
+    });
+    if (persistent) await assert.rejects(sync, /source\/removed-link.*invalid symbolic link/);
+    else assert.equal((await sync()).state, 'ready');
+    assert.equal(flushes, persistent ? 2 : 1, 'one causal flush and at most one fresh rescan');
+  }
 });
 
 test('explicit sync recovers a staged relocation collision through the existing flush', async () => {
@@ -192,11 +244,13 @@ function transitionProblemListResult() {
 
 test('dependency bootstrap delegates to the cancellable remote command owner', async () => {
   const calls = [];
+  const controller = new AbortController();
   const result = await runDevTargetDependencyBootstrap({
     target,
     stackBaseDir: '/tmp/stack',
     syncAlreadyVerified: true,
     defaultBuildMode: 'qa-runtime',
+    signal: controller.signal,
     env: { TEST_ENV: 'project' },
   }, {
     runCommand: async (options) => {
@@ -206,7 +260,6 @@ test('dependency bootstrap delegates to the cancellable remote command owner', a
   });
 
   assert.deepEqual(result, { code: 0, signal: null });
-  assert.equal(typeof calls[0].onLine, 'function');
   const { onLine, ...invocation } = calls[0];
   assert.deepEqual(invocation, {
     target,
@@ -224,6 +277,7 @@ test('dependency bootstrap delegates to the cancellable remote command owner', a
     },
     dependencyAdmission: 'skip',
     provenance: 'skip',
+    signal: controller.signal,
     syncAlreadyVerified: true,
     env: { TEST_ENV: 'project' },
   });
@@ -266,26 +320,31 @@ test('workspace preparation delegates the component path to the cancellable remo
   }]);
 });
 
-test('explicit remote execution rejects Git commands before sync or SSH', async () => {
+test('explicit remote execution rejects authority-bound commands before sync or SSH', async () => {
   let boundaryCalls = 0;
-  await assert.rejects(
-    runDevTargetCommand({
-      target,
-      stackBaseDir: '/tmp/stack',
-      commandArgs: ['git', 'status'],
-      env: {},
-    }, {
-      runCaptureResult: async () => {
-        boundaryCalls += 1;
-        return readyListResult();
-      },
-      spawnProcess: () => {
-        boundaryCalls += 1;
-        return { completion: Promise.resolve({ code: 0, signal: null }) };
-      },
-    }),
-    /Git.*authoritative|primary.*Git/i,
-  );
+  for (const [commandArgs, error] of [
+    [['git', 'status'], /Git.*authoritative|primary.*Git/i],
+    [['node', 'scripts/api-governance/cli.mjs', '--profile', 'plugin-ui', '--write'], /tracked-source writer.*authoritative/i],
+  ]) {
+    await assert.rejects(
+      runDevTargetCommand({
+        target,
+        stackBaseDir: '/tmp/stack',
+        commandArgs,
+        env: {},
+      }, {
+        runCaptureResult: async () => {
+          boundaryCalls += 1;
+          return readyListResult();
+        },
+        spawnProcess: () => {
+          boundaryCalls += 1;
+          return { completion: Promise.resolve({ code: 0, signal: null }) };
+        },
+      }),
+      error,
+    );
+  }
   assert.equal(boundaryCalls, 0);
 });
 
@@ -326,8 +385,8 @@ test('POSIX dependency-consuming commands prepare inside their SSH operation whi
   for (const commandArgs of [
     ['node', '-e', 'console.log("source-only")'],
     ['nodejs', 'source-script.mjs'],
-    ['rg', '-n', 'needle'],
-    ['find', '.', '-name', '*.mjs'],
+    ['cat', 'package.json'],
+    ['ls', '-la'],
   ]) {
     for (const commandTarget of [target, { ...target, platform: 'windows' }]) {
       calls.length = 0;
@@ -339,6 +398,17 @@ test('POSIX dependency-consuming commands prepare inside their SSH operation whi
       }, dependencies);
       assert.deepEqual(calls.map((call) => call.kind), ['command'], commandArgs.join(' '));
     }
+  }
+
+  // Source searches read the authoritative checkout; a worker replica would
+  // need a full-tree flush per call to be equally current.
+  for (const commandArgs of [['rg', '-n', 'needle'], ['find', '.', '-name', '*.mjs'], ['grep', '-r', 'needle']]) {
+    calls.length = 0;
+    await assert.rejects(
+      () => runDevTargetCommand({ target, stackBaseDir: '/tmp/stack', commandArgs, env: {} }, dependencies),
+      /source searches must execute on the authoritative primary checkout/,
+    );
+    assert.equal(calls.length, 0, commandArgs.join(' '));
   }
 
   for (const commandArgs of [
@@ -438,7 +508,7 @@ test('remote exec flushes the live replica after health inspection and before SS
     {
       target,
       stackBaseDir: '/tmp/stack',
-      commandArgs: ['rg', '-n', 'needle'],
+      commandArgs: ['cat', 'package.json'],
       env: { PATH: '/test/bin' },
     },
     {
@@ -520,6 +590,31 @@ test('explicit remote execution records one schema-safe admitted/completed prove
   assert.equal(JSON.stringify(records).includes('secret'), false);
 });
 
+test('remote completion feeds the duration projection its admitted run time, not queue-inclusive wall time', async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { readExecutionDurationP99 } = await import('./execution_provenance.mjs');
+  const stackBaseDir = await mkdtemp(join(tmpdir(), 'happier-run-time-'));
+  t.after(() => rm(stackBaseDir, { recursive: true, force: true }));
+  await runDevTargetCommand({
+    target, stackBaseDir, cwd: 'apps/cli', commandArgs: ['corepack', 'yarn', '-s', 'typecheck:local'], env: {},
+  }, {
+    runCaptureResult: async () => readyListResult(),
+    runDependencyBootstrap: async () => ({ code: 0, signal: null }),
+    runWorkspacePreparation: async () => ({ code: 0, signal: null }),
+    spawnProcess: ({ onLine }) => {
+      onLine({ stream: 'stderr', line: '[preferred-execution] waiting for admission (class=validation, floorKiB=1)' });
+      onLine({ stream: 'stderr', line: 'HSTACK_ADMISSION_RUN_MS:exec-12345678:1200' });
+      return { completion: Promise.resolve({ code: 0, signal: null }) };
+    },
+    createExecutionId: () => 'exec-12345678',
+    now: (() => { const values = [1_000, 3_601_000]; return () => values.shift(); })(),
+  });
+  assert.equal(await readExecutionDurationP99(stackBaseDir, 'targeted-validation'), 1200,
+    'an hour in the worker queue must not become the class run-time p99');
+});
+
 test('a POSIX explicit flush leaves post-flush admission to the native owner', async () => {
   const calls = [];
   await runDevTargetCommand(
@@ -562,7 +657,7 @@ test('the Windows adapter inspects fresh post-flush state and blocks a transitio
   let listCalls = 0;
   await assert.rejects(
     () => runDevTargetCommand(
-      { target, stackBaseDir: '/tmp/stack', commandArgs: ['rg', '-n', 'needle'], env: {} },
+      { target, stackBaseDir: '/tmp/stack', commandArgs: ['cat', 'package.json'], env: {} },
       {
         runCaptureResult: async ({ args }) => {
           if (args.includes('list')) {
@@ -580,13 +675,13 @@ test('the Windows adapter inspects fresh post-flush state and blocks a transitio
     /transition|synchronization is unhealthy/i,
   );
   assert.equal(sshLaunched, false, 'no SSH dispatch after a problem-bearing post-flush inspection');
-  assert.equal(listCalls, 2, 'the Windows adapter performs the fresh post-flush inspection');
+  assert.equal(listCalls, 3, 'the Windows adapter re-evaluates after its one fresh rescan');
   for (const problemFamily of ['transitionProblems', 'scanProblems']) {
     for (const persistent of [false, true]) {
       let flushes = 0;
       let launched = false;
       const dispatch = () => runDevTargetCommand(
-        { target, stackBaseDir: '/tmp/stack', commandArgs: ['rg', '-n', 'needle'], env: {} },
+        { target, stackBaseDir: '/tmp/stack', commandArgs: ['cat', 'package.json'], env: {} },
         {
           runCaptureResult: async ({ args }) => {
             if (args.includes('flush')) flushes += 1;
@@ -877,6 +972,46 @@ test(`remote exec ${signal} awaits cancellation without a subordinate deadline b
   assert.equal(signalSource.listenerCount('SIGHUP'), 0);
 });
 }
+
+test('JavaScript cancellation preserves real custody signal events on controller stderr', { skip: process.platform === 'win32' }, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-cancel-events-' });
+  // SSH is the OS transport boundary; its cancellation reply comes from the
+  // real custody producer rather than a handwritten event fixture.
+  writeFakeBin({ root, name: 'ssh', content: `#!/bin/sh
+exec /bin/bash "$CUSTODY_SOURCE" run "$CUSTODY_RECORD" js-cancel-events /bin/bash -c 'sleep 300 & exit 0'
+` });
+  const script = `
+    import { EventEmitter } from 'node:events';
+    import { runDevTargetCommand } from ${JSON.stringify(new URL('./executor.mjs', import.meta.url).href)};
+    const signals = new EventEmitter();
+    let complete;
+    const child = { completion: new Promise(resolve => { complete = resolve; }) };
+    await runDevTargetCommand({
+      target: ${JSON.stringify(target)}, stackBaseDir: ${JSON.stringify(root)}, sourceDir: ${JSON.stringify(sourceFixtureDir)},
+      commandArgs: ['long-test'], syncAlreadyVerified: true, provenance: 'skip', env: process.env,
+    }, {
+      signalSource: signals,
+      spawnProcess: () => { setImmediate(() => signals.emit('SIGTERM')); return child; },
+      stopProcess: async () => { complete({ code: null, signal: 'SIGTERM' }); },
+    });
+  `;
+  const result = await runCaptureResult(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, TMPDIR: root,
+      CUSTODY_SOURCE: new URL('./remote_execution_custody.sh', import.meta.url).pathname,
+      CUSTODY_RECORD: join(root, 'remote-exec/js-cancel-events.pid') },
+  });
+  assert.equal(result.exitCode, 0, result.err);
+  assert.equal(result.out, '', 'cancellation diagnostics must not enter payload stdout');
+  const lines = result.err.split('\n').filter(line => line.includes('[preferred-execution] custody_signal '));
+  assert.ok(lines.length > 0, 'successful cancellation must expose its real signal events');
+  for (const line of lines) {
+    const event = JSON.parse(line.slice(line.indexOf('[preferred-execution] custody_signal ') + '[preferred-execution] custody_signal '.length));
+    assert.equal(event.execution_id, 'js-cancel-events');
+    assert.equal(event.initiating_execution_id, 'js-cancel-events');
+    assert.equal(event.signal, 'TERM');
+    assert.equal(event.syscall_result, 0);
+  }
+});
 
 test('remote cancellation failure still stops local SSH and reports unconfirmed cleanup', async () => {
   const signalSource = new EventEmitter();

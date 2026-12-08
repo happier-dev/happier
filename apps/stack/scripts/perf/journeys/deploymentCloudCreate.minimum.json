@@ -1,0 +1,42 @@
+{
+  "basis": "D03 Deploy to cloud (deploymentCloudCreate) on disposable bed with cloud provider target; same zero-based Home contract as D02.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "cloud-environment-artifact",
+      "consumer": "deploymentCloudCreate (content artifact write)",
+      "reason": "feature",
+      "why": "Store the cloud Environment's content artifact once.",
+      "http": [
+        { "endpoint": "POST /v1/artifacts", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "cloud-environment-create",
+      "consumer": "deploymentCloudCreate (cloud environment admission)",
+      "reason": "feature",
+      "why": "Admit and create the cloud Environment once.",
+      "http": [
+        { "endpoint": "POST /v1/deployments/environments", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "cloud-environment-readback",
+      "consumer": "deploymentCloudCreate (post-create readback)",
+      "reason": "correctness",
+      "why": "Read back the created cloud Environment once.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments/:id", "count": 1, "bytes": 8192 }
+      ]
+    },
+    {
+      "id": "cloud-receipt-readback",
+      "consumer": "deploymentCloudCreate (operational receipt observation)",
+      "reason": "correctness",
+      "why": "Observe the cloud deployment receipt once.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments/:id/deployments", "count": 1, "bytes": 4096 }
+      ]
+    }
+  ]
+}

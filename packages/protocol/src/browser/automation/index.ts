@@ -8,13 +8,13 @@ export * from './reverseDispatchV1.js';
 export * from './locators.js';
 
 export {
-  BROWSER_AUTOMATION_MAX_ACTION_TIMEOUT_MS,
   BrowserAutomationActionCapabilityMapV1Schema,
   BrowserAutomationActionCapabilityV1Schema,
   BrowserAutomationActionKindV1Schema,
   BrowserAutomationActionRequestV1Schema,
   BrowserAutomationSecretFillRequestV1Schema,
   BrowserAutomationActionResultV1Schema,
+  BrowserInteractionResultV1Schema,
   BrowserAutomationCancelActiveInputV1Schema,
   BrowserAutomationCancelActiveResultV1Schema,
   BrowserAutomationActionStatusV1Schema,
@@ -45,6 +45,7 @@ export {
   type BrowserAutomationActionRequestV1,
   type BrowserAutomationSecretFillRequestV1,
   type BrowserAutomationActionResultV1,
+  type BrowserInteractionResultV1,
   type BrowserAutomationCancelActiveInputV1,
   type BrowserAutomationCancelActiveResultV1,
   type BrowserAutomationActionStatusV1,

@@ -1,0 +1,24 @@
+{
+  "basis": "D04 Deployment lifecycle check (deploymentLifecycle) on one target Environment; reads only the exact Environment and its receipt history.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "lifecycle-environment-read",
+      "consumer": "deploymentLifecycle (target environment state)",
+      "reason": "feature",
+      "why": "Read the target Environment's current revision and state once.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments/:id", "count": 1, "bytes": 8192 }
+      ]
+    },
+    {
+      "id": "lifecycle-receipts-read",
+      "consumer": "deploymentLifecycle (receipt history verification)",
+      "reason": "correctness",
+      "why": "Read the Environment's receipt history once to verify redeploy, rollback, or health settlement.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments/:id/deployments", "count": 1, "bytes": 4096 }
+      ]
+    }
+  ]
+}

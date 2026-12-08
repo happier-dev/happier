@@ -5,7 +5,9 @@ import { encodeTerminalPasteInput } from '@happier-dev/protocol';
 import type { Disposable, PtyExitEvent, PtyProcess, PtyProvider, PtySpawnParams } from './provider';
 import { TERMINAL_SHIFT_TAB_SEQUENCE } from '@/integrations/terminalHost/controlTypes';
 import { createPtyTerminalHostAdapter } from './hostAdapter';
-import { createVirtualTerminalScreen } from './virtualTerminalScreen';
+import { createTerminalScreen, loadTerminalScreenModel } from './terminalScreen';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createPluginTerminalHostService } from '@/plugins/runtime/context/terminalHost';
 
 class FakePtyProcess implements PtyProcess {
   readonly pid = 4321;
@@ -81,15 +83,85 @@ function createFakeProviderWithProcess(factory: () => FakePtyProcess) {
   return { provider, processes, spawnCalls };
 }
 
-describe('createVirtualTerminalScreen', () => {
-  it('tracks clear-screen and cursor-position terminal writes', () => {
-    const screen = createVirtualTerminalScreen({ cols: 20, rows: 4 });
+describe('createTerminalScreen', () => {
+  const createScreen = async (size: Readonly<{ cols: number; rows: number }>) => createTerminalScreen(await loadTerminalScreenModel(), size);
+
+  it('overwrites stale footer cells when Claude redraws a Japanese composer', async () => {
+    const screen = await createScreen({ cols: 40, rows: 24 });
+
+    // Reduced from Claude Code 2.1.319's real 40-column PTY output: the
+    // Japanese row overwrites the footer before an absolute-column erase.
+    screen.write('\u001b[2;21H◐ medium · /effort');
+    screen.write(`\u001b[H❯ これでいくわないす\r\n  ほで書類の保存場所わかるか？\u001b[32G\u001b[K\r\n  今回の元動画との馴染ませる方法をのこ\r\n  しといてくれへんかmdで\r\n${'─'.repeat(40)}`);
+
+    expect((await screen.capture()).text).toBe(`❯ これでいくわないす\n  ほで書類の保存場所わかるか？\n  今回の元動画との馴染ませる方法をのこ\n  しといてくれへんかmdで\n${'─'.repeat(40)}`);
+  });
+
+  it('wraps wide characters by terminal columns and keeps combining marks on their base', async () => {
+    const screen = await createScreen({ cols: 5, rows: 3 });
+    screen.write('abc界e');
+    screen.write('\u0301');
+    expect(await screen.capture()).toMatchObject({ text: 'abc界\né', cursor: { x: 1, y: 1 } });
+
+    screen.write('\u001b[Habcd界');
+    expect(await screen.capture()).toMatchObject({ text: 'abcd\n界', cursor: { x: 2, y: 1 } });
+  });
+
+  it('clears both cells of a wide character when overwriting or erasing either half', async () => {
+    const screen = await createScreen({ cols: 8, rows: 3 });
+    screen.write('a界b\r\u001b[3GX');
+    expect((await screen.capture()).text).toBe('a Xb');
+    screen.write('\r界b\r\u001b[1K');
+    expect((await screen.capture()).text).toBe('  bb');
+    screen.write('\r界\r\u001b[2G\u001b[K');
+    expect((await screen.capture()).text).toBe('');
+  });
+
+  it('reflows a wide character a narrower width would cut in half', async () => {
+    const screen = await createScreen({ cols: 5, rows: 3 });
+    screen.write('abc界');
+    screen.resize(4, 3);
+    expect((await screen.capture()).text).toBe('abc\n界');
+  });
+
+  it('keeps an emoji modifier on its base across writes and cursor overwrites', async () => {
+    const screen = await createScreen({ cols: 5, rows: 3 });
+    screen.write('👍\u0301');
+    screen.write('🏽XYZ');
+    expect(await screen.capture()).toMatchObject({ text: '👍́🏽XYZ', cursor: { x: 5, y: 0 } });
+
+    screen.write('\u001b[3GX');
+    expect((await screen.capture()).text).toBe('👍́🏽XYZ');
+  });
+
+  it('keeps a standalone emoji modifier and the text after it', async () => {
+    // Its width is not settled: string-width (Claude's renderer) clusters it with the letter
+    // before it, terminals give it its own cells. Only the text is asserted.
+    const screen = await createScreen({ cols: 5, rows: 3 });
+    screen.write('a🏽X');
+    expect((await screen.capture()).text).toBe('a🏽X');
+  });
+
+  it.each([
+    ['❤', '\ufe0f', '❤️'],
+    ['1', '\ufe0f\u20e3', '1️⃣'],
+  ])('updates cell width when %s gains an emoji presentation', async (base, marks, glyph) => {
+    const screen = await createScreen({ cols: 5, rows: 3 });
+    screen.write(base);
+    screen.write(`${marks}XYZ`);
+    expect(await screen.capture()).toMatchObject({ text: `${glyph}XYZ`, cursor: { x: 5, y: 0 } });
+    screen.write('\u001b[3GX');
+    expect((await screen.capture()).text).toBe(`${glyph}XYZ`);
+  });
+
+  it('tracks clear-screen and cursor-position terminal writes', async () => {
+    const screen = await createScreen({ cols: 20, rows: 4 });
 
     screen.write('old line');
     screen.write('\u001b[2J\u001b[H> ready');
     screen.write('\u001b[2;3Hbox');
 
-    expect(screen.capture()).toEqual({
+    expect(await screen.capture()).toMatchObject({
       text: '> ready\n  box',
       cursor: { x: 5, y: 1 },
     });
@@ -97,6 +169,39 @@ describe('createVirtualTerminalScreen', () => {
 });
 
 describe('createPtyTerminalHostAdapter', () => {
+  it('retains each registering Session environment when Windows host launches run outside its scope', async () => {
+    const fixtures = await Promise.all(['alpha', 'beta'].map(async (name) => {
+      const fake = createFakeProvider();
+      const adapter = await runAddedHostedSession({
+        environment: { NODE_ENV: 'test', SESSION_VALUE: name, TERM: `${name}-term`, REMOVE_ME: name },
+        workingDirectory: `C:\\${name}`,
+        end: () => {},
+      }, async () => {
+        await Promise.resolve();
+        return createPtyTerminalHostAdapter({ ptyProvider: fake.provider });
+      });
+      return { name, fake, adapter };
+    }));
+
+    await Promise.all(fixtures.map(({ name, adapter }) => adapter.createOrAttachHost({
+      sessionName: name,
+      workingDirectory: `C:\\${name}`,
+      spawnArgv: ['cmd.exe'],
+      spawnEnv: { EXPLICIT_VALUE: name, TERM: 'explicit-term' },
+      isolatedEnv: false,
+      unsetEnvKeys: ['remove_me'],
+    })));
+
+    for (const { name, fake } of fixtures) {
+      expect(fake.spawnCalls[0]?.options.cwd).toBe(`C:\\${name}`);
+      const env = fake.spawnCalls[0]?.options.env;
+      expect(env?.SESSION_VALUE).toBe(name);
+      expect(env?.EXPLICIT_VALUE).toBe(name);
+      expect(env?.TERM).toBe('explicit-term');
+      expect(Object.keys(env ?? {}).sort()).toEqual(['EXPLICIT_VALUE', 'NODE_ENV', 'SESSION_VALUE', 'TERM']);
+    }
+  });
+
   it('spawns a PTY process and captures the virtual terminal screen', async () => {
     const fake = createFakeProvider();
     const adapter = createPtyTerminalHostAdapter({
@@ -117,7 +222,7 @@ describe('createPtyTerminalHostAdapter', () => {
     fake.processes[0]?.emitData('\u001b[2J\u001b[HWhat would you like to work on?\r\n> ');
 
     expect(handle).toMatchObject({
-      kind: 'windows_console',
+      kind: 'pty',
       sessionName: 'happier-claude-windows',
       paneId: 'happier-claude-windows',
       attachMetadata: {
@@ -146,7 +251,7 @@ describe('createPtyTerminalHostAdapter', () => {
       capture: {
         text: 'What would you like to work on?\n>',
         cursor: { x: 2, y: 1 },
-        hostKind: 'windows_console',
+        hostKind: 'pty',
       },
     });
   });
@@ -248,7 +353,7 @@ describe('createPtyTerminalHostAdapter', () => {
       status: 'injected',
       injectedAt: 456,
       bytesWritten: 17,
-      hostKind: 'windows_console',
+      hostKind: 'pty',
       hostSessionName: 'happier-claude-windows',
       paneId: 'happier-claude-windows',
     });
@@ -488,7 +593,7 @@ describe('createPtyTerminalHostAdapter', () => {
       status: 'failed',
       reason: 'pane_dead',
       recoverable: false,
-      hostKind: 'windows_console',
+      hostKind: 'pty',
       hostSessionName: 'happier-claude-windows',
     });
   });
@@ -515,9 +620,6 @@ describe('createPtyTerminalHostAdapter', () => {
 
     fake.processes[0]?.emitExit({ exitCode: 0 });
 
-    expect(fake.processes[0]?.dataListenerCount).toBe(0);
-    expect(fake.processes[0]?.exitListenerCount).toBe(0);
-
     const respawnedHandle = await adapter.createOrAttachHost({
       sessionName: 'shared-session',
       workingDirectory: 'C:\\repo',
@@ -529,6 +631,9 @@ describe('createPtyTerminalHostAdapter', () => {
     fake.processes[1]?.emitData('\u001b[2J\u001b[Hnew session');
 
     expect(fake.spawnCalls).toHaveLength(2);
+    // The exited terminal kept its output for readers until the respawn released it.
+    expect(fake.processes[0]?.dataListenerCount).toBe(0);
+    expect(fake.processes[0]?.exitListenerCount).toBe(0);
     await expect(adapter.captureInputState?.(respawnedHandle)).resolves.toMatchObject({
       currentInput: 'new session',
     });
@@ -569,7 +674,7 @@ describe('createPtyTerminalHostAdapter', () => {
       phase: 'after_enter_unknown',
       duplicateRisk: 'possible',
       recoverable: true,
-      hostKind: 'windows_console',
+      hostKind: 'pty',
       hostSessionName: 'happier-claude-windows',
     });
     await expect(adapter.evaluateLiveness(handle)).resolves.toMatchObject({
@@ -577,6 +682,65 @@ describe('createPtyTerminalHostAdapter', () => {
       paneDead: false,
     });
     expect(fake.processes[0]?.writes).toEqual([prompt, '\r']);
+  });
+
+  it('declares its Escape interrupt to Agents and delivers exactly that key', async () => {
+    const fake = createFakeProvider();
+    const adapter = createPtyTerminalHostAdapter({ ptyProvider: fake.provider, inputStabilityDelayMs: 0 });
+    const service = createPluginTerminalHostService({
+      hasCapability: (capability) => capability === 'terminalHost',
+      resolveTerminalHost: () => ({ status: 'resolved', adapter, reason: 'windows_console_forced' }),
+      resolveAgentCliLaunch: () => ({ command: 'claude', args: [] }),
+      disposeHost: async () => undefined,
+    });
+    const handle = await service.createOrAttachHost({
+      preference: 'windows_console',
+      sessionName: 'happier-claude-interrupt',
+      workingDirectory: 'C:\\repo',
+      launch: { kind: 'agent-cli', agentId: 'claude' },
+      isolatedEnv: true,
+    });
+
+    expect(service.interruptSendsEscape(handle)).toBe(true);
+    await service.interruptTurn(handle);
+    expect(fake.processes[0]?.writes).toEqual(['\u001b']);
+  });
+
+  it('ends a staged prompt whose Enter the exiting PTY could not take', async () => {
+    const prompt = 'Prompt staged before the Agent exits.';
+    const fake = createFakeProviderWithProcess(() => new FakePtyProcess((process, data) => {
+      if (data === prompt) process.emitData(`\u001b[2J\u001b[H> ${prompt}`);
+      if (data === '\r') queueMicrotask(() => process.emitExit({ exitCode: 1 }));
+    }));
+    const adapter = createPtyTerminalHostAdapter({
+      ptyProvider: fake.provider,
+      inputStabilityDelayMs: 0,
+      postWriteLivenessDelayMs: 0,
+      promptSubmitVerification: {
+        shouldVerifyAfterSubmit: () => true,
+        verifyAfterSubmit: ({ screenText }) => screenText.includes(prompt),
+      },
+    });
+    const handle = await adapter.createOrAttachHost({
+      sessionName: 'happier-claude-windows',
+      workingDirectory: 'C:\\repo',
+      spawnArgv: ['node.exe'],
+      spawnEnv: {},
+      isolatedEnv: true,
+    });
+
+    await expect(adapter.injectUserPrompt(handle, {
+      text: prompt,
+      multiline: false,
+      origin: { kind: 'ui_pending', nonce: 'n-enter-exit' },
+      scheduling: { timeoutMs: 1_000 },
+    })).resolves.toMatchObject({
+      status: 'failed',
+      reason: 'submit_failed',
+      phase: 'after_enter_unknown',
+      duplicateRisk: 'possible',
+      recoverable: false,
+    });
   });
 
   it('does not report a prompt as injected when the PTY closes immediately after the write', async () => {
@@ -607,7 +771,7 @@ describe('createPtyTerminalHostAdapter', () => {
       phase: 'after_enter_unknown',
       duplicateRisk: 'possible',
       recoverable: true,
-      hostKind: 'windows_console',
+      hostKind: 'pty',
       hostSessionName: 'happier-claude-windows',
     });
   });

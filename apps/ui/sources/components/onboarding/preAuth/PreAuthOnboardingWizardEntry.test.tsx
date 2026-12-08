@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiState';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type {
     DesktopWindowChromePolicy,
     DesktopWindowState,
@@ -43,32 +45,6 @@ const runtimeFetchMock = vi.hoisted(() => vi.fn());
 const serverRuntimeState = vi.hoisted(() => ({
     serverUrl: null as string | null,
 }));
-const applyBrandHeroSeenMock = vi.hoisted(() => vi.fn());
-const onboardingTourFeatureState = vi.hoisted(() => ({
-    state: 'disabled' as 'enabled' | 'disabled' | 'unsupported' | 'unknown' | null,
-    calls: [] as Array<readonly [string, unknown]>,
-}));
-const journeyHostState = vi.hoisted(() => {
-    let releaseDeferredModuleLoad: (() => void) | null = null;
-    const state = {
-        moduleLoads: 0,
-        renderCount: 0,
-        throwOnRender: false,
-        deferModuleLoad: false,
-        moduleLoadPromise: null as Promise<void> | null,
-        lastProps: null as Record<string, unknown> | null,
-        resetModuleLoadDeferred: () => {
-            state.moduleLoadPromise = new Promise<void>((resolve) => {
-                releaseDeferredModuleLoad = resolve;
-            });
-        },
-        releaseModuleLoad: () => {
-            releaseDeferredModuleLoad?.();
-            releaseDeferredModuleLoad = null;
-        },
-    };
-    return state;
-});
 const wizardControllerMock = vi.hoisted(() => {
     const goToStep = vi.fn();
     return {
@@ -87,7 +63,6 @@ const wizardControllerMock = vi.hoisted(() => {
             stepId: 'welcome',
             currentStepIndex: 0,
             stepCount: 4,
-            contentTransitionDirection: 'replace',
             showBack: false,
             showSkip: undefined,
             onBack: null,
@@ -119,17 +94,8 @@ const authEntryOptionsState = vi.hoisted(() => ({
         retryServerCheck: () => {},
     },
 }));
-const localSettingsState = vi.hoisted(() => ({
-    hasCompletedAuthOnce: false as boolean,
-}));
-const journeySessionState = vi.hoisted(() => ({
-    active: false as boolean,
-}));
 const authState = vi.hoisted(() => ({
     isAuthenticated: false as boolean,
-}));
-const pendingSetupIntentState = vi.hoisted(() => ({
-    value: null as null | Readonly<{ branch: string; phase: string; relayUrl: string | null }>,
 }));
 const desktopWindowBridgeState = vi.hoisted(() => ({
     getDesktopWindowChromePolicy: vi.fn<() => Promise<DesktopWindowChromePolicy>>(async () => ({ strategy: 'none' })),
@@ -171,46 +137,26 @@ vi.mock('@/auth/context/AuthContext', () => ({
     }),
 }));
 
-vi.mock('@/components/account/auth/useAuthEntryOptions', () => ({
-    useAuthEntryOptions: () => authEntryOptionsState.current,
-}));
+vi.mock('@/components/account/auth/useAuthEntryOptions', async () => {
+    const { useAccountServiceEntryOptions } = await import('@/components/account/auth/useAccountServiceEntryOptions');
+    return {
+        useAuthEntryOptions: () => authEntryOptionsState.current,
+        useWelcomeAuthEntryOptions: () => ({
+            authEntryOptions: authEntryOptionsState.current,
+            accountServiceEntry: useAccountServiceEntryOptions(),
+        }),
+    };
+});
 
-vi.mock('@/hooks/server/useFeatureDecision', () => ({
-    useFeatureDecision: (featureId: string, scope?: unknown) => {
-        onboardingTourFeatureState.calls.push([featureId, scope] as const);
-        if (onboardingTourFeatureState.state == null) {
-            return null;
-        }
-        return {
-            featureId,
-            state: onboardingTourFeatureState.state,
-            blockedBy: onboardingTourFeatureState.state === 'enabled' ? null : 'server',
-            blockerCode: onboardingTourFeatureState.state === 'enabled' ? 'none' : 'feature_disabled',
-            diagnostics: [],
-            evaluatedAt: 0,
-            scope: scope ?? { scopeKind: 'runtime' },
-        };
-    },
-}));
-
-vi.mock('@/sync/store/settingsReadHooks', () => ({
-    useLocalSetting: (key: string) => (localSettingsState as Record<string, unknown>)[key],
-}));
-
-vi.mock('@/components/onboarding/tour/state/journeySession', () => ({
-    useOnboardingJourneySessionActive: () => journeySessionState.active,
-}));
-
-vi.mock('@/components/onboarding/state/usePendingSetupIntent', () => ({
-    usePendingSetupIntent: () => pendingSetupIntentState.value,
-}));
 
 const tauriDesktopState = vi.hoisted(() => ({ value: false }));
-vi.mock('@/utils/platform/desktopHost', () => ({
+vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
+    ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
     isDesktopHost: () => tauriDesktopState.value,
 }));
 
-vi.mock('@/utils/platform/desktopWindowBridge', () => ({
+vi.mock('@/utils/platform/desktopWindowBridge', async importOriginal => ({
+    ...await importOriginal<typeof import('@/utils/platform/desktopWindowBridge')>(),
     getDesktopWindowChromePolicy: () => desktopWindowBridgeState.getDesktopWindowChromePolicy(),
     getDesktopWindowState: () => desktopWindowBridgeState.getDesktopWindowState(),
     listenDesktopWindowState: (handler: (state: { isMaximized: boolean }) => void) =>
@@ -224,10 +170,6 @@ vi.mock('@/utils/platform/desktopWindowBridge', () => ({
 vi.mock('@/sync/domains/pending/pendingSetupIntent', () => ({
     getPendingSetupIntent: () => null,
     clearPendingSetupIntent: () => {},
-}));
-
-vi.mock('@/utils/system/runtimeFetch', () => ({
-    runtimeFetch: (...args: unknown[]) => runtimeFetchMock(...args),
 }));
 
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
@@ -258,36 +200,9 @@ vi.mock('@/components/onboarding/surfaces/useOnboardingWizardController', () => 
     },
 }));
 
-vi.mock('@/components/onboarding/tour/OnboardingJourneyHost', async () => {
-    if (journeyHostState.deferModuleLoad) {
-        await journeyHostState.moduleLoadPromise;
-    }
-    journeyHostState.moduleLoads += 1;
-    return {
-        OnboardingJourneyHost: (props: Record<string, unknown>) => {
-            journeyHostState.renderCount += 1;
-            journeyHostState.lastProps = props;
-            if (journeyHostState.throwOnRender) {
-                throw new Error('stage mount failed');
-            }
-            return React.createElement('OnboardingJourneyHost', props);
-        },
-    };
-});
-
 vi.mock('@/components/onboarding/unauthShell', () => ({
     UnauthenticatedSplitShell: (props: Record<string, unknown>) =>
-        React.createElement(
-            'UnauthenticatedSplitShell',
-            props,
-            props.children as React.ReactNode,
-            React.createElement('BrandHeroGetStarted', {
-                key: 'brand-hero-get-started',
-                testID: 'brand-hero-get-started',
-                onPress: props.onBrandHeroGetStarted,
-            }),
-        ),
-    useApplyBrandHeroSeen: () => applyBrandHeroSeenMock,
+        React.createElement('UnauthenticatedSplitShell', props, props.children as React.ReactNode),
 }));
 
 vi.mock('@/components/updates/UpdatesPopoverButton', () => ({
@@ -304,12 +219,6 @@ vi.mock('@/text', async () => {
 
 // Load the entry graph once during collection rather than inside the first test.
 await import('./PreAuthOnboardingWizardEntry');
-
-// The entry caches its journey chunk in module state; only tests that observe chunk loading need a fresh instance.
-async function importFreshEntry() {
-    vi.resetModules();
-    return import('./PreAuthOnboardingWizardEntry');
-}
 
 describe('PreAuthOnboardingWizardEntry', () => {
     const originalDebug = process.env.EXPO_PUBLIC_DEBUG;
@@ -340,26 +249,14 @@ describe('PreAuthOnboardingWizardEntry', () => {
             kind: 'completed',
         });
         runtimeFetchMock.mockReset();
-        applyBrandHeroSeenMock.mockReset();
-        onboardingTourFeatureState.state = 'disabled';
-        onboardingTourFeatureState.calls = [];
-        localSettingsState.hasCompletedAuthOnce = false;
-        journeySessionState.active = false;
+        setRuntimeFetch((input, init) => runtimeFetchMock(input, init));
+        onboardingAuthHistoryState.set('completed', false);
         authState.isAuthenticated = false;
-        pendingSetupIntentState.value = null;
-        journeyHostState.moduleLoads = 0;
-        journeyHostState.renderCount = 0;
-        journeyHostState.throwOnRender = false;
-        journeyHostState.deferModuleLoad = false;
-        journeyHostState.moduleLoadPromise = null;
-        journeyHostState.releaseModuleLoad();
-        journeyHostState.lastProps = null;
         wizardControllerMock.goToStep.mockReset();
         wizardControllerMock.lastProps = null;
         wizardControllerMock.current = {
             ...wizardControllerMock.current,
             stepId: 'welcome',
-            contentTransitionDirection: 'replace',
             showBack: false,
             onBack: null,
             body: React.createElement('WizardBody', { testID: 'wizard-body' }),
@@ -382,12 +279,12 @@ describe('PreAuthOnboardingWizardEntry', () => {
         desktopWindowBridgeState.listenDesktopWindowState.mockResolvedValue(async () => {});
     });
 
-    afterEach(() => {
+    afterEach(async () => {
         browser?.restore();
         browser = undefined;
         process.env.EXPO_PUBLIC_DEBUG = originalDebug;
         vi.unstubAllGlobals();
-        standardCleanup();
+        await standardCleanup();
     });
 
     it('renders the unauth split shell on narrow web with a bare, non-fullscreen wizard', async () => {
@@ -398,42 +295,6 @@ describe('PreAuthOnboardingWizardEntry', () => {
         const wizard = screen.findByType('OnboardingWizardSurfacePresentation' as never);
         expect(wizard.props.wizardChromeMode).toBe('bare');
         expect(wizard.props.wizardLayoutPresentation).toBeUndefined();
-    });
-
-    it('falls back to the current wizard and does not load tour code when onboardingTour is disabled', async () => {
-        onboardingTourFeatureState.state = 'disabled';
-
-        const { PreAuthOnboardingWizardEntry } = await importFreshEntry();
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        expect(onboardingTourFeatureState.calls).toContainEqual([
-            'app.ui.onboardingTour',
-            { scopeKind: 'runtime' },
-        ]);
-        expect(journeyHostState.moduleLoads).toBe(0);
-        expect(journeyHostState.renderCount).toBe(0);
-        expect(personalizeChunkState.loads).toBe(0);
-        expect(screen.findByType('OnboardingWizardSurfacePresentation' as never)).toBeTruthy();
-    });
-
-    it('renders an accessible progress status while the onboardingTour decision is resolving', async () => {
-        onboardingTourFeatureState.state = null;
-
-        const { PreAuthOnboardingWizardEntry } = await importFreshEntry();
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        const loadingSurface = screen.findByTestId('onboarding-journey-loading');
-        expect(loadingSurface?.props.accessibilityRole).toBe('progressbar');
-        expect(loadingSurface?.props.accessibilityLabel).toBeTruthy();
-        expect(loadingSurface?.props.accessibilityLiveRegion).toBe('polite');
-        expect(loadingSurface?.props.role).toBe('status');
-        expect(loadingSurface?.props['aria-live']).toBe('polite');
-        expect(screen.findByTestId('onboarding-journey-loading-spinner')).toBeTruthy();
-        expect(screen.findByTestId('onboarding-journey-loading-label')).toBeTruthy();
-        expect(screen.findAllByType('UnauthenticatedSplitShell' as never)).toHaveLength(0);
-        expect(screen.findAllByType('OnboardingWizardSurfacePresentation' as never)).toHaveLength(0);
-        expect(journeyHostState.moduleLoads).toBe(0);
-        expect(journeyHostState.renderCount).toBe(0);
     });
 
     it('preserves the debug query initial step override for the wizard controller', async () => {
@@ -451,7 +312,6 @@ describe('PreAuthOnboardingWizardEntry', () => {
     });
 
     it('hands a supplied Home address to the connection step without consuming the URL first', async () => {
-        onboardingTourFeatureState.state = 'enabled';
         const retainedEntry = { id: 'onboarding-entry' };
         browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/?server=https%3A%2F%2Fhome.example.test' });
         browser.window.history.replaceState(retainedEntry, '');
@@ -461,180 +321,11 @@ describe('PreAuthOnboardingWizardEntry', () => {
         const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
 
         expect(wizardControllerMock.lastProps?.initialServerUrl).toBe('https://home.example.test');
-        expect(wizardControllerMock.lastProps?.initialStepId).toBe('relay_enter_url');
+        expect(wizardControllerMock.lastProps?.initialStepId).toBe('connect_home');
         expect(screen.findAllByType('OnboardingWizardSurfacePresentation' as never)).toHaveLength(1);
         expect(replaceState).not.toHaveBeenCalled();
         (wizardControllerMock.lastProps?.onInitialServerUrlConnected as (() => void) | undefined)?.();
         expect(replaceState).toHaveBeenCalledWith(retainedEntry, '', '/');
-    });
-
-    it('does not flash the current wizard while the enabled journey chunk is loading', async () => {
-        onboardingTourFeatureState.state = 'enabled';
-        journeyHostState.deferModuleLoad = true;
-        journeyHostState.resetModuleLoadDeferred();
-
-        const { PreAuthOnboardingWizardEntry } = await importFreshEntry();
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        try {
-            expect(screen.findByTestId('onboarding-journey-loading')).toBeTruthy();
-            expect(screen.findAllByType('UnauthenticatedSplitShell' as never)).toHaveLength(0);
-            expect(screen.findAllByType('OnboardingWizardSurfacePresentation' as never)).toHaveLength(0);
-            expect(journeyHostState.renderCount).toBe(0);
-        } finally {
-            await act(async () => {
-                journeyHostState.releaseModuleLoad();
-                await vi.dynamicImportSettled();
-            });
-        }
-
-        expect(screen.findByType('OnboardingJourneyHost' as never)).toBeTruthy();
-        expect(screen.findAllByType('OnboardingWizardSurfacePresentation' as never)).toHaveLength(0);
-    });
-
-    it('renders the lazy journey host as the unauth shell replacement when onboardingTour is enabled', async () => {
-        onboardingTourFeatureState.state = 'enabled';
-        authEntryOptionsState.current.retentionDisclosure = { kind: 'summary', summary: 'This relay cleans up subagent transcripts after 7 days.' };
-
-        const { PreAuthOnboardingWizardEntry } = await importFreshEntry();
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        expect(screen.findAllByType('UnauthenticatedSplitShell' as never)).toHaveLength(0);
-        expect(screen.findByType('OnboardingJourneyHost' as never)).toBeTruthy();
-        expect(screen.findAllByType('OnboardingWizardSurfacePresentation' as never)).toHaveLength(0);
-        expect(journeyHostState.renderCount).toBe(1);
-        expect(journeyHostState.lastProps).toMatchObject({
-            isDesktopShell: false,
-            surface: 'web',
-            retentionDisclosure: { kind: 'summary', summary: 'This relay cleans up subagent transcripts after 7 days.' },
-            preAuthController: wizardControllerMock.current,
-        });
-    });
-
-    it('renders the classic welcome shell for returning users even when onboardingTour is enabled', async () => {
-        onboardingTourFeatureState.state = 'enabled';
-        localSettingsState.hasCompletedAuthOnce = true;
-
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        expect(screen.findByType('UnauthenticatedSplitShell' as never)).toBeTruthy();
-        expect(screen.findByType('OnboardingWizardSurfacePresentation' as never)).toBeTruthy();
-        expect(screen.findAllByType('OnboardingJourneyHost' as never)).toHaveLength(0);
-        expect(journeyHostState.renderCount).toBe(0);
-    });
-
-    it.each([true, false])('does not personalize a setup dismissal or an unauthenticated completion (authenticated=%s)', async (isAuthenticated) => {
-        onboardingTourFeatureState.state = 'enabled';
-        authState.isAuthenticated = isAuthenticated;
-        journeySessionState.active = true;
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-        const exit = journeyHostState.lastProps?.onExit;
-        expect(exit).toBeTypeOf('function');
-        await act(async () => { (exit as (completion?: { completedBeatId: 'S5' }) => void)(isAuthenticated ? undefined : { completedBeatId: 'S5' }); });
-        expect(modalSpies.show).not.toHaveBeenCalled();
-        expect(routerMocks.push).not.toHaveBeenCalled();
-    });
-
-    it('keeps rendering the journey for a returning user while a journey session is active', async () => {
-        onboardingTourFeatureState.state = 'enabled';
-        localSettingsState.hasCompletedAuthOnce = true;
-        journeySessionState.active = true;
-
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        expect(screen.findByType('OnboardingJourneyHost' as never)).toBeTruthy();
-        expect(screen.findAllByType('UnauthenticatedSplitShell' as never)).toHaveLength(0);
-        expect(screen.findAllByType('OnboardingWizardSurfacePresentation' as never)).toHaveLength(0);
-    });
-
-    it('renders the journey replay deep-link for a returning user in a production (non-debug) build', async () => {
-        delete process.env.EXPO_PUBLIC_DEBUG;
-        onboardingTourFeatureState.state = 'enabled';
-        localSettingsState.hasCompletedAuthOnce = true;
-        vi.stubGlobal('window', {
-            location: {
-                href: 'http://localhost:8081/?happier_journey_beat=A5',
-                search: '?happier_journey_beat=A5',
-            },
-        });
-
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        expect(screen.findByType('OnboardingJourneyHost' as never)).toBeTruthy();
-        expect(screen.findAllByType('UnauthenticatedSplitShell' as never)).toHaveLength(0);
-    });
-
-    it('ignores the journey replay deep-link when the onboardingTour feature flag is off', async () => {
-        delete process.env.EXPO_PUBLIC_DEBUG;
-        onboardingTourFeatureState.state = 'disabled';
-        localSettingsState.hasCompletedAuthOnce = true;
-        vi.stubGlobal('window', {
-            location: {
-                href: 'http://localhost:8081/?happier_journey_beat=A5',
-                search: '?happier_journey_beat=A5',
-            },
-        });
-
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        expect(screen.findAllByType('OnboardingJourneyHost' as never)).toHaveLength(0);
-    });
-
-    it('re-latches the journey at the setup act for an authed returning user with a pending setup continuation', async () => {
-        onboardingTourFeatureState.state = 'enabled';
-        localSettingsState.hasCompletedAuthOnce = true;
-        journeySessionState.active = false;
-        authState.isAuthenticated = true;
-        pendingSetupIntentState.value = {
-            branch: 'thisComputer',
-            phase: 'post_auth',
-            relayUrl: 'https://relay.example.test',
-        };
-
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        expect(screen.findByType('OnboardingJourneyHost' as never)).toBeTruthy();
-        expect(screen.findAllByType('UnauthenticatedSplitShell' as never)).toHaveLength(0);
-        expect(journeyHostState.lastProps).toMatchObject({
-            initialBeatId: 'S3',
-        });
-    });
-
-    it('passes the debug query initial beat to the enabled journey host', async () => {
-        onboardingTourFeatureState.state = 'enabled';
-        vi.stubGlobal('window', {
-            location: {
-                href: 'http://localhost:8081/?happier_journey_beat=S5',
-                search: '?happier_journey_beat=S5',
-            },
-        });
-
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        expect(journeyHostState.lastProps).toMatchObject({
-            initialBeatId: 'S5',
-        });
-    });
-
-    it('falls back to the current wizard when the journey host cannot mount', async () => {
-        onboardingTourFeatureState.state = 'enabled';
-        journeyHostState.throwOnRender = true;
-        const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        consoleErrorSpy.mockRestore();
-        expect(journeyHostState.renderCount).toBeGreaterThan(0);
-        expect(screen.findAllByType('OnboardingJourneyHost' as never)).toHaveLength(0);
-        expect(screen.findByType('OnboardingWizardSurfacePresentation' as never)).toBeTruthy();
     });
 
     it('renders the unauth split shell on Tauri desktop with a fullscreen desktop-shell wizard', async () => {
@@ -661,7 +352,11 @@ describe('PreAuthOnboardingWizardEntry', () => {
         expect(wizard.props.shellChrome).toBeTruthy();
         expect(screen.findByTestId('desktop-window-controls-host')).toBeTruthy();
         expect(screen.findByTestId('desktop-window-controls-slot')).toBeTruthy();
-        expect(screen.findAllByType('UpdatesEntry' as never)).toHaveLength(1);
+        // The top-left chrome keeps only the window controls; Updates lives in the workflow pane's footer slot.
+        expect(screen.findAllByType('UpdatesEntry' as never)).toHaveLength(0);
+        const shell = screen.findByType('UnauthenticatedSplitShell' as never);
+        const accessory = shell.props.footerAccessory as React.ReactElement<{ variant?: string }> | undefined;
+        expect(accessory?.props.variant).toBe('footer');
     });
 
     it('does not inject pre-auth shell chrome on non-desktop flows', async () => {
@@ -671,27 +366,9 @@ describe('PreAuthOnboardingWizardEntry', () => {
         const wizard = screen.findByType('OnboardingWizardSurfacePresentation' as never);
         expect(wizard.props.shellChrome ?? null).toBeNull();
         expect(screen.findAllByType('UpdatesEntry' as never)).toHaveLength(0);
+        expect(screen.findByType('UnauthenticatedSplitShell' as never).props.footerAccessory ?? null).toBeNull();
     });
 
-    it('routes the shell footer relay action to the wizard relay selection step', async () => {
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        const shell = screen.findByType('UnauthenticatedSplitShell' as never);
-        await shell.props.onOpenRelayCustomFlow?.();
-
-        expect(wizardControllerMock.goToStep).toHaveBeenCalledWith('relay_select');
-    });
-
-    it('writes the shell-local brand hero seen flag without changing wizard step history', async () => {
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));
-
-        screen.pressByTestId('brand-hero-get-started');
-
-        expect(applyBrandHeroSeenMock).toHaveBeenCalledTimes(1);
-        expect(wizardControllerMock.goToStep).not.toHaveBeenCalled();
-    });
 
     it('uses runtimeFetch instead of global fetch for web mtls login', async () => {
         serverRuntimeState.serverUrl = 'https://api.example.test';
@@ -736,13 +413,14 @@ describe('PreAuthOnboardingWizardEntry', () => {
         await act(async () => { await login; });
 
         expect(fetchMock).not.toHaveBeenCalled();
-        expect(runtimeFetchMock).toHaveBeenCalledWith('https://api.example.test/v1/auth/mtls', expect.objectContaining({
+        const mtlsRequest = runtimeFetchMock.mock.calls.find(([url]) => url === 'https://api.example.test/v1/auth/mtls');
+        expect(mtlsRequest?.[1]).toEqual(expect.objectContaining({
             method: 'POST',
             signal: expect.any(AbortSignal),
         }));
         expect(loginWithCredentialsMock).toHaveBeenCalledWith(
             { token: 'mtls-token' },
-            { target: { serverId: 'server-a', serverUrl: 'https://api.example.test' } },
+            { target: { serverId: 'server-a', serverUrl: 'https://api.example.test' }, signInMethodId: 'mtls' },
         );
     });
 

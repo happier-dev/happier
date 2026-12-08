@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol';
+import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderContributionV1Schema, ProviderSettingsV1Schema,
+  createProviderErrorV1, splitProviderSettingsV1, type ProviderErrorV1 } from '@happier-dev/protocol';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createProviderRuntimeStateStore } from '../runtimeState';
+import { resolveProviderConnectionForMachine } from '../registry';
+import { createRuntimeProviderModelManagementServices } from './runtimeServices';
 
 import {
   createProviderModelLoadHttpPort,
@@ -19,6 +27,14 @@ import {
   createProviderProbeHttpClient,
   type ProviderProbeTransport,
 } from '../probe/client';
+import { parseLmStudioModels } from '../../../../../packages/plugins/lmstudio/src/provider/contribution';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { configuration } from '@/configuration';
 
 type Ticket = Readonly<{ revision: number }>;
 type CredentialRef = Readonly<{ id: string }>;
@@ -30,6 +46,109 @@ const descriptor = {
   confirmation: 'refresh-catalog-load-state',
   preflightPolicy: 'advisory',
 } as const;
+
+it('coalesces admitted model loads past the former ten-minute cutoff and a connection rename', async () => {
+  const homeDir = await mkdtemp(join(tmpdir(), 'happier-admitted-load-'));
+  const definition = ProviderContributionV1Schema.parse({
+    v: 1, id: 'loader', name: 'Loader', kind: 'local',
+    endpointTemplates: [{ id: 'management', protocol: 'openai-chat', localUrlCandidates: ['http://127.0.0.1:1234/'],
+      capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+    catalog: { source: 'probe', manualModelPolicy: 'allowed',
+      probes: [{ endpointTemplateId: 'management', path: '/api/v1/models', reportsModelLoadState: true, parser: 'lmstudio-native-models' }] },
+    modelLoad: descriptor,
+  });
+  const registry = { providersByContributionKey: new Map([['acme.loader/loader', {
+    provenance: 'external' as const, source: { kind: 'path' as const }, pluginId: 'acme.loader',
+    identity: { pluginId: 'acme.loader', localId: 'loader' }, definition,
+  }]]) };
+  // A descriptor-only Provider declares no managed runtime at all.
+  const { managedRuntime: _managedRuntime, ...descriptorOnlyDeclaration } = definition;
+  const plugin = definePlugin({ id: 'acme.loader', version: '1.0.0', displayName: 'Loader',
+    entrypoints: { daemon: './daemon.mjs' },
+    providers: { loader: { declaration: descriptorOnlyDeclaration,
+      catalogParsers: { 'lmstudio-native-models': parseLmStudioModels } } },
+  });
+  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+    happyHomeDir: homeDir, controller: pluginReloadController, coldStart: true,
+    plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+      instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
+    async resolveContributes(happyHomeDir) {
+      return createResolvedContributionRegistry(projectLoadedPluginContributes({
+        loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
+      }));
+    },
+  });
+  const baseSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
+    v: 1, id: 'connection-a', source: { kind: 'contribution', contributionKey: 'acme.loader/loader' },
+    role: 'default', displayName: 'Loader', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1,
+  }] });
+  const resolved = resolveProviderConnectionForMachine({ connectionId: 'connection-a', machineId: 'machine-a',
+    providerSettings: baseSettings, registry, dnsEvidenceByEndpointUrl: new Map() });
+  if (resolved.status !== 'resolved') throw new Error('Expected local model-load source');
+  const settings = ProviderSettingsV1Schema.parse({ ...baseSettings, machineGrants: [{
+    v: 1, machineId: 'machine-a', connectionId: 'connection-a', confirmedAt: 1,
+    endpointSetFingerprint: resolved.record.endpointSetFingerprint,
+    connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
+  }] });
+  let snapshot: ActiveAccountSettingsSnapshot = {
+    source: 'cache', settings: AccountSettingsSchema.parse({}),
+    providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
+    settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-a',
+  };
+  let loaded = false;
+  let enterPost!: () => void;
+  let releasePost!: () => void;
+  const postEntered = new Promise<void>(resolve => { enterPost = resolve; });
+  const postReleased = new Promise<void>(resolve => { releasePost = resolve; });
+  let postCount = 0;
+  const client = createProviderProbeHttpClient({
+    resolveAddresses: async () => ['127.0.0.1'],
+    // DNS and HTTP are the system boundaries; authorization, catalog parsing,
+    // runtime persistence, load orchestration and confirmation stay real.
+    transport: async input => {
+      if (input.method === 'POST') {
+        postCount++;
+        enterPost();
+        await postReleased;
+        loaded = true;
+      }
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({
+        models: [{ key: 'model-a', type: 'llm', loaded_instances: loaded ? [{ id: 'instance-a' }] : [] }],
+      })) };
+    },
+  });
+  const services = createRuntimeProviderModelManagementServices({ machineId: 'machine-a', happyHomeDir: configuration.happyHomeDir,
+    registry, featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => snapshot,
+    resolveAddresses: async () => ['127.0.0.1'], runtimeStore: createProviderRuntimeStateStore({ happyHomeDir: homeDir, machineId: 'machine-a' }), client,
+    modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected model-settings mutation'); },
+  });
+  let pending: Promise<Awaited<ReturnType<typeof services.loadModel>>[]> | undefined;
+  const startedAt = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+  try {
+    await expect(services.probe({ machineId: 'machine-a', connectionId: 'connection-a' })).resolves.toMatchObject({ status: 'success' });
+    const request = { machineId: 'machine-a', connectionId: 'connection-a', modelId: 'model-a' };
+    pending = Promise.all([services.loadModel(request), services.loadModel(request)]);
+    await postEntered;
+    clock.mockReturnValue(startedAt + 601_000);
+    const renamed = ProviderSettingsV1Schema.parse({ ...settings, connections: settings.connections.map(connection => ({
+      ...connection, displayName: 'Renamed loader', displayNameMode: 'custom', revision: connection.revision + 1,
+    })) });
+    snapshot = { ...snapshot, providerConnectionsCatalog: { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(renamed).catalog } };
+    releasePost();
+    await expect(pending).resolves.toEqual([
+      { status: 'loaded', source: 'requested' },
+      { status: 'loaded', source: 'requested' },
+    ]);
+    expect(postCount).toBe(1);
+  } finally {
+    releasePost();
+    await pending;
+    clock.mockRestore();
+    await fixture.dispose();
+    await rm(homeDir, { recursive: true, force: true });
+  }
+});
 
 function authorization(overrides: Partial<ProviderModelLoadAuthorization<Ticket, CredentialRef>> = {}): ProviderModelLoadAuthorization<Ticket, CredentialRef> {
   return {
@@ -55,7 +174,6 @@ function harness(input: Readonly<{
   authorization?: ProviderModelLoadAuthorization<Ticket, CredentialRef> | ProviderErrorV1 | 'unavailable';
   post?: ProviderModelLoadServiceDependencies<Ticket, CredentialRef>['http']['postJsonModelId'];
   authorize?: ProviderModelLoadServiceDependencies<Ticket, CredentialRef>['authorization']['authorize'];
-  revalidate?: ProviderModelLoadServiceDependencies<Ticket, CredentialRef>['authorization']['revalidate'];
   authorizeDestination?: ProviderModelLoadServiceDependencies<Ticket, CredentialRef>['authorization']['authorizeDestination'];
   refresh?: ProviderModelLoadServiceDependencies<Ticket, CredentialRef>['catalog']['refresh'];
   http?: ProviderModelLoadServiceDependencies<Ticket, CredentialRef>['http'];
@@ -72,7 +190,6 @@ function harness(input: Readonly<{
     refreshed = true;
     return { status: 'success' as const };
   }));
-  const revalidate = vi.fn(input.revalidate ?? (async () => ({ ok: true as const })));
   const authorize = vi.fn(input.authorize ?? (async () => auth === 'unavailable'
     ? { status: 'unavailable' as const }
     : 'code' in auth
@@ -90,7 +207,6 @@ function harness(input: Readonly<{
     isFeatureEnabled: input.isEnabled ?? (() => input.enabled ?? true),
     authorization: {
       authorize,
-      revalidate,
       authorizeDestination: vi.fn(input.authorizeDestination ?? (async () => ({ ok: true as const }))),
       resolveCredential,
     },
@@ -103,7 +219,6 @@ function harness(input: Readonly<{
     postJsonModelId,
     readCurrentModel,
     refresh,
-    revalidate,
     resolveCredential,
   };
 }
@@ -140,8 +255,6 @@ describe('provider model-load safe-client adapter', () => {
     }),
     authorizeDestination: async () => {},
     redirectPolicy: 'reject',
-    wallTimeMs: 600_000,
-    maxDecodedBodyBytes: 1_048_576,
     signal: new AbortController().signal,
   } as const;
 
@@ -264,20 +377,6 @@ describe('explicit provider model loading', () => {
     expect(test.postJsonModelId).not.toHaveBeenCalled();
   });
 
-  it('revalidates the exact ticket before reading the current catalog or resolving a credential', async () => {
-    const changed = createProviderErrorV1('provider_authorization_changed', {
-      connectionId: request.connectionId, machineId: request.machineId,
-    });
-    const test = harness({
-      authorization: authorization({ credentialRef: { id: 'credential-a' } }),
-      revalidate: async () => ({ ok: false, error: changed }),
-    });
-    await expect(test.service.loadNow(request)).resolves.toEqual({ status: 'error', error: changed });
-    expect(test.readCurrentModel).not.toHaveBeenCalled();
-    expect(test.resolveCredential).not.toHaveBeenCalled();
-    expect(test.postJsonModelId).not.toHaveBeenCalled();
-  });
-
   it('constructs only the fixed request and reports success after exact catalog confirmation', async () => {
     const test = harness({
       authorization: authorization({ credentialRef: { id: 'credential-a' } }),
@@ -288,18 +387,10 @@ describe('explicit provider model loading', () => {
       path: '/api/v1/models/load',
       body: { model: 'model-a' },
       redirectPolicy: 'reject',
-      wallTimeMs: 600_000,
-      maxDecodedBodyBytes: 1_048_576,
       resolveCredential: expect.any(Function),
     }));
     expect(test.refresh).toHaveBeenCalledTimes(1);
     expect(test.readCurrentModel).toHaveBeenCalledTimes(2);
-  });
-
-  it('allows an adopted process because explicit loading does not imply lifecycle ownership', async () => {
-    const test = harness();
-    await expect(test.service.loadNow(request)).resolves.toEqual({ status: 'loaded', source: 'requested' });
-    expect(test.postJsonModelId).toHaveBeenCalledTimes(1);
   });
 
   it('does not POST when a current refresh observes an external load', async () => {
@@ -307,22 +398,6 @@ describe('explicit provider model loading', () => {
     await expect(test.service.loadNow(request)).resolves.toEqual({ status: 'loaded', source: 'already_loaded' });
     expect(test.postJsonModelId).not.toHaveBeenCalled();
     expect(test.refresh).not.toHaveBeenCalled();
-  });
-
-  it('coalesces concurrent clicks that resolve to the same exact endpoint generation', async () => {
-    let release!: () => void;
-    const test = harness({
-      post: () => new Promise((resolve) => { release = () => resolve({ ok: true, statusCode: 200 }); }),
-    });
-    const first = test.service.loadNow(request);
-    const second = test.service.loadNow(request);
-    await vi.waitFor(() => expect(test.postJsonModelId).toHaveBeenCalledTimes(1));
-    release();
-    await expect(Promise.all([first, second])).resolves.toEqual([
-      { status: 'loaded', source: 'requested' },
-      { status: 'loaded', source: 'requested' },
-    ]);
-    expect(test.postJsonModelId).toHaveBeenCalledTimes(1);
   });
 
   it('runs a separate operation when the endpoint generation rotates under one model', async () => {
@@ -367,91 +442,31 @@ describe('explicit provider model loading', () => {
     }
   });
 
-  it('keeps distinct model ids separate even when their captured endpoint generations differ', async () => {
-    let authorizations = 0;
-    const test = harness({
-      authorize: async () => ({
-        status: 'authorized',
-        authorization: authorization({
-          endpoint: {
-            endpointTemplateId: 'management',
-            endpointUrl: 'http://127.0.0.1:1234/',
-            endpointFingerprint: `endpoint-${++authorizations}`,
-            publicHeaders: {},
-          },
-        }),
-      }),
-    });
-    await Promise.all([
+  it('keeps distinct model ids separate under the same endpoint generation', async () => {
+    const releases: Array<() => void> = [];
+    const test = harness({ post: () => new Promise(resolve => {
+      releases.push(() => resolve({ ok: true, statusCode: 200 }));
+    }) });
+    const pending = Promise.all([
       test.service.loadNow(request),
       test.service.loadNow({ ...request, modelId: 'model-b' }),
     ]);
-    expect(test.postJsonModelId).toHaveBeenCalledTimes(2);
+    try {
+      await vi.waitFor(() => expect(test.postJsonModelId).toHaveBeenCalledTimes(2));
+      expect(test.postJsonModelId.mock.calls.map(([input]) => input.body)).toEqual([
+        { model: 'model-a' }, { model: 'model-b' },
+      ]);
+    } finally {
+      for (const release of releases) release();
+      await pending;
+    }
   });
 
-  it('discards a successful response when the authorization ticket changes', async () => {
-    let calls = 0;
-    const changed = createProviderErrorV1('provider_authorization_changed', {
-      connectionId: request.connectionId, machineId: request.machineId,
-    });
-    const test = harness({ revalidate: async () => (++calls < 4 ? { ok: true } : { ok: false, error: changed }) });
-    await expect(test.service.loadNow(request)).resolves.toEqual({ status: 'error', error: changed });
-    expect(test.postJsonModelId).toHaveBeenCalledTimes(1);
-    expect(test.refresh).not.toHaveBeenCalled();
-  });
-
-  it('prefers a current ticket refusal over an obsolete HTTP or refresh failure', async () => {
-    const changed = createProviderErrorV1('provider_machine_grant_stale', {
-      connectionId: request.connectionId, machineId: request.machineId,
-    });
-    let httpChecks = 0;
-    const httpFailure = harness({
-      revalidate: async () => (++httpChecks < 4 ? { ok: true } : { ok: false, error: changed }),
-      post: async () => ({
-        ok: false,
-        error: createProviderErrorV1('provider_endpoint_unavailable', {
-          connectionId: request.connectionId, machineId: request.machineId,
-        }),
-      }),
-    });
-    await expect(httpFailure.service.loadNow(request)).resolves.toEqual({ status: 'error', error: changed });
-
-    let refreshChecks = 0;
-    const refreshFailure = harness({
-      revalidate: async () => (++refreshChecks < 5 ? { ok: true } : { ok: false, error: changed }),
-      refresh: async () => ({
-        status: 'error',
-        error: createProviderErrorV1('provider_endpoint_unavailable', {
-          connectionId: request.connectionId, machineId: request.machineId,
-        }),
-      }),
-    });
-    await expect(refreshFailure.service.loadNow(request)).resolves.toEqual({ status: 'error', error: changed });
-  });
-
-  it('revalidates after an unexpected catalog read failure before returning a generic error', async () => {
-    const changed = createProviderErrorV1('provider_authorization_changed', {
-      connectionId: request.connectionId, machineId: request.machineId,
-    });
-    let checks = 0;
-    const test = harness({
-      revalidate: async () => (++checks === 1 ? { ok: true } : { ok: false, error: changed }),
-    });
+  it('redacts an unexpected catalog read failure without dispatching a model load', async () => {
+    const test = harness();
     test.readCurrentModel.mockRejectedValueOnce(new Error('catalog resolver raced'));
-    await expect(test.service.loadNow(request)).resolves.toEqual({ status: 'error', error: changed });
+    await expect(test.service.loadNow(request)).resolves.toMatchObject({ status: 'error', error: { code: 'provider_endpoint_unavailable' } });
     expect(test.postJsonModelId).not.toHaveBeenCalled();
-  });
-
-  it.each([5, 6])('discards confirmation when ticket revalidation step %s changes', async (failAt) => {
-    let calls = 0;
-    const changed = createProviderErrorV1('provider_authorization_changed', {
-      connectionId: request.connectionId, machineId: request.machineId,
-    });
-    const test = harness({
-      revalidate: async () => (++calls === failAt ? { ok: false, error: changed } : { ok: true }),
-    });
-    await expect(test.service.loadNow(request)).resolves.toEqual({ status: 'error', error: changed });
-    expect(test.postJsonModelId).toHaveBeenCalledTimes(1);
   });
 
   it('preserves the exact destination-authorization error and issues no accepted POST', async () => {
@@ -899,9 +914,9 @@ describe('explicit provider model loading', () => {
   it('aborts a newly-created single-flight when its first subscriber is already cancelled', async () => {
     const controller = new AbortController();
     const test = harness({
-      revalidate: () => {
+      authorize: () => {
         controller.abort();
-        return Promise.resolve({ ok: true });
+        return Promise.resolve({ status: 'authorized', authorization: authorization() });
       },
     });
     await expect(test.service.loadNow({ ...request, signal: controller.signal })).resolves.toEqual({

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { decodeBase64, encodeBase64 } from './base64';
 
@@ -64,5 +64,52 @@ describe('base64 helpers', () => {
         // Independent alphabet witness: a matching, but standard-base64, pair must not pass.
         expect(encodeBase64(Uint8Array.from([251, 255]), 'base64url')).toBe('-_8');
         expect(decodeBase64('-_8', 'base64url')).toEqual(Uint8Array.from([251, 255]));
+    });
+
+    it('routes native base64 through JSI zero-copy full-buffer encode and removeLinebreaks=false for single-line decode', async () => {
+        const toByteArray = vi.fn((input: string, _removeLinebreaks?: boolean) => new Uint8Array(Buffer.from(input.replace(/\n/g, ''), 'base64')));
+        const fromByteArray = vi.fn((buf: Uint8Array, urlSafe?: boolean) => {
+            const out = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString('base64');
+            return urlSafe ? out.replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '') : out;
+        });
+        const jsiEncode = vi.fn((buf: ArrayBuffer, urlSafe?: boolean) => {
+            const out = Buffer.from(buf).toString('base64');
+            return urlSafe ? out.replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '') : out;
+        });
+        vi.resetModules();
+        vi.doMock('react-native-quick-base64', () => ({ toByteArray, fromByteArray }));
+        vi.stubGlobal('base64FromArrayBuffer', jsiEncode);
+        const sliceSpy = vi.spyOn(ArrayBuffer.prototype, 'slice');
+        try {
+            const nativeBase64 = await import('./base64.native');
+            const full = createDeterministicBytes(256);
+            expect(nativeBase64.encodeBase64(full, 'base64')).toBe(encodeBase64(full, 'base64'));
+            expect(nativeBase64.encodeBase64(full, 'base64url')).toBe(encodeBase64(full, 'base64url'));
+            expect(sliceSpy).not.toHaveBeenCalled();
+            expect(jsiEncode).toHaveBeenCalledTimes(2);
+            expect(fromByteArray).not.toHaveBeenCalled();
+
+            // Subarrays delegate cleanly without reading outside the slice.
+            const sub = full.subarray(5, 69);
+            expect(nativeBase64.encodeBase64(sub, 'base64')).toBe(encodeBase64(sub, 'base64'));
+            expect(fromByteArray).toHaveBeenCalledTimes(1);
+
+            // Empty inputs short-circuit with 0 JSI calls.
+            expect(nativeBase64.encodeBase64(new Uint8Array(0))).toBe('');
+            expect(nativeBase64.decodeBase64('')).toEqual(new Uint8Array(0));
+
+            // Single-line base64 passes removeLinebreaks=false (0 C++ string copies); multiline passes true.
+            const encoded = encodeBase64(full, 'base64');
+            expect(nativeBase64.decodeBase64(encoded)).toEqual(full);
+            expect(nativeBase64.decodeBase64(`${encoded.slice(0, 16)}\n${encoded.slice(16)}`)).toEqual(full);
+            expect(toByteArray).toHaveBeenCalledTimes(2);
+            expect(toByteArray.mock.calls[0]?.[1]).toBe(false);
+            expect(toByteArray.mock.calls[1]?.[1]).toBe(true);
+        } finally {
+            sliceSpy.mockRestore();
+            vi.unstubAllGlobals();
+            vi.doUnmock('react-native-quick-base64');
+            vi.resetModules();
+        }
     });
 });

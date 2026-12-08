@@ -2,14 +2,21 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { bindSessionAccessActionHttpRequestV1, isSessionAccessActionIdV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionGrantMutationV1Schema, type SessionGrantIntentV1, type SessionGrantMutationV1 } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
+import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { UserRecipientEnvelopeResponseSchema } from '@happier-dev/protocol/social/friends';
-import { SessionAccessGrantsListResponseV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { PrepareSessionGrantRecipientRequestV1Schema, PrepareSessionGrantRecipientResponseV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1, type SessionAccessCreationRefusalV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionPublicLinkGetActionResultV1Schema, SessionPublicLinkRemoveActionResultV1Schema, SessionPublicLinkCreateActionInputV1Schema, SessionPublicLinkCreateActionResultV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionAccessAccountSummaryV1 } from '@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1';
 import { generateStoredContentPublicShareMaterialV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { randomUUID } from '@/platform/randomUUID';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -22,15 +29,18 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 import { searchUsersPageByUsername } from '@/sync/api/social/apiFriends';
-import { readSessionAccessHttpFailureCode, SessionAccessApiError } from './sessionAccessHttpFailure';
-export { SessionAccessApiError } from './sessionAccessHttpFailure';
+import { createSessionAccessApiErrorFromResponse, SessionAccessApiError } from './sessionAccessHttpFailure';
+export { createSessionAccessApiErrorFromResponse, SessionAccessApiError } from './sessionAccessHttpFailure';
 import type { SessionPublicVisualNetworkConsequence } from './sessionPublicVisualNetworkConsequence';
 import { SessionAccessCandidatesInspectRequestV1Schema, SessionAccessCandidatesInspectResponseV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionAccessEncryptionPrepareResultV1Schema, SessionAccessLayoutUpdateResultV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import { prepareSessionDataKeyEnvelopesDetached } from './sessionDataKeyEnvelopesApi';
 import type { CurrentSessionPreparationProgress } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
 import { migrateSessionForSharing } from '@/sync/ops/sessions/migrateSessionForSharing';
+import { recordSessionTeamShareStatement } from '@/sync/ops/sessions/recordSessionTeamShareStatement';
+import { log } from '@/log';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
+import { readServedSessionKeyRow } from './servedSessionKeyRow';
 
 /** Batch preview from the same Home policy owner that admits a grant. Older Homes fail closed. */
 export async function inspectSessionAccessCandidates(options: SessionAccessRequestOptions & Readonly<{
@@ -79,27 +89,52 @@ export class SessionAccessApprovalPendingError extends Error {
 }
 
 /** Preserve the Protocol-owned typed Session-access error at every HTTP consumer. */
-export function createSessionAccessApiErrorFromResponse(
-    payload: unknown,
-    status: number,
-): SessionAccessApiError {
-    return new SessionAccessApiError(readSessionAccessHttpFailureCode(payload, status), status);
-}
-
 export type SessionAccessRequestOptions = Readonly<{
     scope: ServerAccountScope;
     availability: SessionCollaborationAvailability;
     isCurrent?: () => boolean;
     signal?: AbortSignal;
-    /** Optional mounted-sheet notification; the approved result also carries the full URL. */
-    onPublicLinkIssued?: (material: Readonly<{ lookupId: string; secret: string }>) => void;
+    /** Private delivery removes the capability from the returned Action result. */
+    onPublicLinkIssued?: (material: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
     /** View observation only; the existing detached preparation owner retains the work. */
     onEncryptionPreparationProgress?: (progress: CurrentSessionPreparationProgress) => void;
 }>;
 
+/**
+ * On a device holding the key, states the Team share before it reaches the Home so a member's
+ * wake finds it. Failing it never fails the share: the Session stays on the manager path.
+ */
+async function recordTeamShareWhenKeyHeld(params: Readonly<{
+    authority: ServerAccountRequestAuthority;
+    check(): void;
+    sessionId: string;
+    teamId: string;
+    readSnapshot: () => ReturnType<typeof readSessionSnapshotForAuthority>;
+    rereadKeyAfterMigration?: boolean;
+}>): Promise<void> {
+    try {
+        const snapshot = await params.readSnapshot();
+        params.check();
+        if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') return;
+        const sessionDataKey = await readTransferableSessionDataKey({
+            session: params.rereadKeyAfterMigration ? await readServedSessionKeyRow(params) : snapshot.servedKeyRow ?? null,
+            encryption: params.authority.context.encryption,
+        });
+        params.check();
+        if (!sessionDataKey) return;
+        await recordSessionTeamShareStatement({ scope: params.authority.scope, sessionId: params.sessionId,
+            teamId: params.teamId, isCurrent: () => { params.check(); return true; } });
+    } catch (error) {
+        params.check();
+        log.log(`[session access] Team share statement not recorded: ${error instanceof Error && 'code' in error ? String(error.code) : 'unknown'}`);
+    }
+    params.check();
+}
+
 async function materializeSessionGrant(params: Readonly<{
     authority: ServerAccountRequestAuthority;
     check(): void;
+    signal?: AbortSignal;
     sessionId: string;
     mutation: SessionGrantMutationV1;
 }>): Promise<Readonly<{
@@ -120,6 +155,12 @@ async function materializeSessionGrant(params: Readonly<{
     const snapshot = await readSessionSnapshotForAuthority({
         authority: params.authority,
         sessionId: params.sessionId,
+        // The admitted grant migrates historical layouts below. This read must
+        // not start a competing display-maintenance write for the same tuple.
+        includeMetadataTupleMutationSnapshot: false,
+        includeTurns: false,
+        includeServedKeyRow: true,
+        signal: params.signal,
         isCurrent: () => { checkEncryptionScope(); return true; },
     }).catch((error: unknown) => {
         if (error instanceof SessionSnapshotReadError && error.errorCode === 'stale_response') {
@@ -132,23 +173,77 @@ async function materializeSessionGrant(params: Readonly<{
     // preparation of the admitted grant, including generic approval replay;
     // no mounted control may migrate before grant admission. The tuple owner
     // rechecks ownership, currentness and CAS from the actual stored tuple.
-    if (readSessionMetadataLayoutVersion(snapshot.session.metadataLayoutVersion) === 0) {
+    const requiresLayoutMigration = readSessionMetadataLayoutVersion(snapshot.session.metadataLayoutVersion) === 0;
+    if (requiresLayoutMigration) {
         await migrateSessionForSharing({ scope: params.authority.scope, sessionId: params.sessionId,
             isCurrent: () => { checkEncryptionScope(); return true; } });
         checkEncryptionScope();
     }
     if (params.mutation.subject.kind !== 'account') {
+        await recordTeamShareWhenKeyHeld({ authority: params.authority, check: checkEncryptionScope, sessionId: params.sessionId,
+            teamId: params.mutation.subject.teamId, readSnapshot: async () => snapshot, rereadKeyAfterMigration: requiresLayoutMigration });
         return { mutation: params.mutation, retainedEnvelopeFallback: false, checkCurrentness: checkEncryptionScope };
     }
     if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') {
         return { mutation: params.mutation, retainedEnvelopeFallback: false, checkCurrentness: checkEncryptionScope };
     }
 
-    const response = await params.authority.request(`/v1/user/${encodeURIComponent(params.mutation.subject.accountId)}`);
+    const recipientAccountId = params.mutation.subject.accountId;
+    const readTransferableKey = async () => await readTransferableSessionDataKey({
+        session: requiresLayoutMigration
+            ? await readServedSessionKeyRow({ authority: params.authority, sessionId: params.sessionId, check: checkEncryptionScope })
+            : snapshot.servedKeyRow ?? null,
+        encryption,
+    });
+    const callerEnvelope = snapshot.servedKeyRow?.dataEncryptionKey;
+    const tag = typeof callerEnvelope === 'string' ? decodeEncryptedDataKeyEnvelopeV1Base64(callerEnvelope)?.[0] : undefined;
+    if (tag === ENCRYPTED_DATA_KEY_SELF_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+        const homeId = resolvePortableServerIdentityForRoutingId(params.authority.scope.serverId);
+        if (!homeId) throw new SessionAccessApiError('session_access_invalid_recipient_envelope');
+        const body = PrepareSessionGrantRecipientRequestV1Schema.parse({
+            sessionId: params.sessionId, recipientAccountId, prepareRecipientEnvelope: true,
+        });
+        const response = await params.authority.request('/v2/sessions/access-grants/list', {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: params.signal,
+        });
+        checkEncryptionScope();
+        const payload: unknown = await response.json().catch(() => null);
+        checkEncryptionScope();
+        if (!response.ok) throw createSessionAccessApiErrorFromResponse(payload, response.status);
+        const projection = PrepareSessionGrantRecipientResponseV1Schema.safeParse(payload);
+        if (!projection.success || projection.data.recipientAccountId !== recipientAccountId) {
+            throw new SessionAccessApiError('session_access_invalid_recipient_envelope');
+        }
+        const verified = await verifyAccountPqCurrentBinding(projection.data.pqEnrollment, {
+            homeId, accountId: recipientAccountId, ed25519Pk: projection.data.recipientEd25519Pk,
+        });
+        checkEncryptionScope();
+        if (!verified) throw new SessionAccessApiError('session_access_invalid_recipient_envelope');
+        const dataKey = await readTransferableKey();
+        checkEncryptionScope();
+        if (!dataKey) throw new SessionAccessApiError('session_data_key_unavailable');
+        const kem = await loadXWingDraft11();
+        checkEncryptionScope();
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+            recipient: projectVerifiedOtherResourceRecipientV1(verified.binding),
+            dataKey, kem, purpose: 'session', randomBytes: getRandomBytes,
+        });
+        checkEncryptionScope();
+        return {
+            mutation: { ...params.mutation, accountEnvelopeInput: { v: 1, encryptedDataKey, recipientContentPublicKeyFingerprint } },
+            retainedEnvelopeFallback: false,
+            checkCurrentness: checkEncryptionScope,
+        };
+    }
+
+    const response = await params.authority.request(`/v1/user/${encodeURIComponent(recipientAccountId)}`);
     checkEncryptionScope();
     const payload: unknown = await response.json();
     checkEncryptionScope();
-    if (!response.ok) throw new SessionAccessApiError(response.status === 404 ? 'session_access_subject_not_found' : 'session_access_request_failed', response.status);
+    if (!response.ok) {
+        if (response.status === 404) throw new SessionAccessApiError('session_access_subject_not_found', response.status);
+        throw createSessionAccessApiErrorFromResponse(payload, response.status);
+    }
     const recipientProjection = UserRecipientEnvelopeResponseSchema.safeParse(payload);
     if (!recipientProjection.success) throw new SessionAccessApiError('unsupported_action');
     const recipient = recipientProjection.data.user;
@@ -167,10 +262,7 @@ async function materializeSessionGrant(params: Readonly<{
         contentPublicKeyB64: recipient.contentPublicKey,
         contentPublicKeySigB64: recipient.contentPublicKeySig,
     })) throw new SessionAccessApiError('session_access_invalid_recipient_envelope');
-    const sessionDataKey = await readTransferableSessionDataKey({
-        callerDataKeyEnvelope: snapshot.callerDataKeyEnvelope,
-        encryption,
-    });
+    const sessionDataKey = await readTransferableKey();
     checkEncryptionScope();
     if (!sessionDataKey) {
         // Revocation deliberately leaves a recipient tuple inert. Only the
@@ -224,6 +316,9 @@ async function materializePublicLinkCreateMaterial(params: Readonly<{
     const snapshot = await readSessionSnapshotForAuthority({
         authority: params.authority,
         sessionId: params.sessionId,
+        includeTurns: false,
+        includeServedKeyRow: true,
+        includeMetadataTupleMutationSnapshot: false,
         isCurrent: () => { checkEncryptionScope(); return true; },
     }).catch((error: unknown) => {
         if (error instanceof SessionSnapshotReadError && error.errorCode === 'stale_response') {
@@ -239,7 +334,7 @@ async function materializePublicLinkCreateMaterial(params: Readonly<{
         return { ...material, checkCurrentness: checkEncryptionScope };
     }
     const sessionDataKey = await readTransferableSessionDataKey({
-        callerDataKeyEnvelope: snapshot.callerDataKeyEnvelope,
+        session: snapshot.servedKeyRow ?? null,
         encryption,
     });
     checkEncryptionScope();
@@ -338,11 +433,19 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                 checkMaterializationCurrentness = materialized.checkCurrentness;
                 issuedPublicLink = { lookupId: materialized.lookupId, secret: materialized.secret };
             }
+            if (actionId === 'session.access.context.set') {
+                const { sessionId, primaryTeamId } = SetSessionAccessContextRequestV1Schema.parse(publicInput);
+                if (primaryTeamId !== null) {
+                    await recordTeamShareWhenKeyHeld({ authority, check, sessionId, teamId: primaryTeamId,
+                        readSnapshot: () => readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false, includeServedKeyRow: true, includeMetadataTupleMutationSnapshot: false, isCurrent: () => { check(); return true; } }) });
+                }
+            }
             if (actionId === 'session.access.grant.set') {
-                const { sessionId, ...grant } = publicInput as Record<string, unknown> & { sessionId: string };
+                const { sessionId, requiredTeamCredential: _requiredTeamCredential, ...grant } = publicInput as Record<string, unknown> & { sessionId: string };
                 const materialized = await materializeSessionGrant({
                     authority,
                     check,
+                    signal,
                     sessionId,
                     mutation: SessionGrantMutationV1Schema.parse(grant),
                 });
@@ -413,12 +516,10 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                     return spec.outputSchema!.parse({ changed: false });
                 }
                 const responseError = createSessionAccessApiErrorFromResponse(payload, response.status);
-                throw new SessionAccessApiError(
-                    retainedEnvelopeFallback && responseError.code === 'recipient_envelope_required'
-                        ? 'session_data_key_unavailable'
-                        : responseError.code,
-                    response.status,
-                );
+                if (retainedEnvelopeFallback && responseError.code === 'recipient_envelope_required') {
+                    throw new SessionAccessApiError('session_data_key_unavailable', responseError.status);
+                }
+                throw responseError;
             }
             try {
                 if (actionId === 'session.public_link.remove') {
@@ -433,7 +534,14 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                     ? projectSessionPublicLinkCreateActionResultV1(payload, issuedPublicLink,
                         SessionPublicLinkCreateActionInputV1Schema.parse(publicInput).networkOff === true)
                     : actionId === 'session.public_link.get' ? projectSessionPublicLinkActionResultV1(payload) : payload;
-                if (issuedPublicLink) params.onPublicLinkIssued?.(issuedPublicLink);
+                if (issuedPublicLink && params.onPublicLinkIssued) {
+                    const publication = SessionPublicLinkCreateActionResultV1Schema.parse(value);
+                    if (!publication.url) throw new Error('public_link_publication_unconfirmed');
+                    await params.onPublicLinkIssued({ ...issuedPublicLink, shareId: publication.id,
+                        url: publication.url, audience: 'anonymous' });
+                    return projectSessionPublicLinkCreateActionResultV1(payload, issuedPublicLink,
+                        SessionPublicLinkCreateActionInputV1Schema.parse(publicInput).networkOff === true, true);
+                }
                 return spec.outputSchema!.parse(value);
             } catch (error) {
                 if (!mutation) throw error;
@@ -609,7 +717,7 @@ export async function resolveSessionAccessPrincipals(options: SessionAccessReque
  */
 export async function resolveSessionAccessCreationDecision(options: SessionAccessRequestOptions & Readonly<{
     teamId: string;
-}>): Promise<SessionAccessCreationDecisionV1 | null> {
+}>): Promise<SessionAccessCreationDecisionV1 | SessionAccessCreationRefusalV1 | null> {
     const assertCurrent = () => {
         if (options.signal?.aborted || options.isCurrent?.() === false) throw new SessionAccessApiError('session_access_stale_scope');
     };
@@ -625,6 +733,7 @@ export async function resolveSessionAccessCreationDecision(options: SessionAcces
         assertCurrent();
         if (!response.ok) throw createSessionAccessApiErrorFromResponse(await response.json().catch(() => null), response.status);
         const parsed = ResolveSessionAccessPrincipalsResponseV1Schema.parse(await response.json());
-        return parsed.creationDecision ?? null;
+        // A member whose sign-in this Team does not accept gets the refusal the Session write would give.
+        return parsed.creationRefusal ?? parsed.creationDecision ?? null;
     });
 }

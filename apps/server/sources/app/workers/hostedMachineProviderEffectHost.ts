@@ -1,0 +1,153 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import type { PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
+import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed/controllerErrors';
+import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
+import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+
+const RELEASED_GUEST_INSTALLATION_KEY_COMMAND = 'umask 077; mkdir -p "$HOME/.happier"; test -s "$HOME/.happier/installation-ed25519.pem" || openssl genpkey -algorithm Ed25519 -out "$HOME/.happier/installation-ed25519.pem"; openssl pkey -in "$HOME/.happier/installation-ed25519.pem" -pubout -outform DER | tail -c 32 | base64 | tr "+/" "-_" | tr -d "=\\n"';
+
+type Policy = Readonly<{ allowedOrigins: readonly string[]; allowedHttpsHostSuffixes?: readonly string[];
+    allowedMethods: readonly string[] }>;
+type Materialize = PluginInvocationContext['services']['connectedAccounts']['materialize'];
+
+export function createManagedMachineProviderEffectContext(input: Policy & Readonly<{
+    pluginId: string; localId: string; signal: AbortSignal; fetch: typeof fetch; materialize: Materialize;
+}>): PluginInvocationContext {
+    const transport = createFetchPluginHttpRuntime(input.fetch);
+    const seed = { plugin: { id: input.pluginId }, signal: input.signal,
+        isOccurrenceCurrent: () => !input.signal.aborted };
+    const purposeHost = createConnectedAccountHttpPurposeHost({ bind: () => ({ materialize: input.materialize }) });
+    const admit = (url: string, method: string) => {
+        let parsed: URL;
+        try { parsed = new URL(url); } catch { throw new PluginError({ code: 'provider_unavailable' }); }
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port
+            || !(input.allowedOrigins.includes(parsed.origin)
+                || input.allowedHttpsHostSuffixes?.some(suffix => parsed.hostname.endsWith(`.${suffix}`)))
+            || !input.allowedMethods.includes(method.toUpperCase())) {
+            throw new PluginError({ code: 'provider_unavailable' });
+        }
+    };
+    const http: Pick<HttpService, 'request'> = { async request(request, options) {
+        const signal = options?.signal ? AbortSignal.any([input.signal, options.signal]) : input.signal;
+        signal.throwIfAborted();
+        const method = request.method ?? 'GET';
+        admit(request.url, method);
+        return await purposeHost.request({ request, seed, serviceBinding: {}, signal, async execute(injection) {
+            const result = await transport.request({ ...request, redirect: 'error',
+                ...(injection ? { headers: { ...request.headers, ...injection.headers } } : {}) }, { signal });
+            if (result.finalUrl !== request.url || result.status >= 300 && result.status < 400)
+                throw new PluginError({ code: 'provider_unavailable' });
+            return result;
+        } });
+    } };
+    return {
+        plugin: { id: input.pluginId, version: '0.0.0' },
+        contribution: { id: input.localId, qualifiedId: `${input.pluginId}/${input.localId}` },
+        surface: 'plugin', signal: input.signal, invokedAtMs: Date.now(),
+        services: { http, connectedAccounts: { materialize: input.materialize },
+            machineProvisioners: { waitForNativeObservation: createManagedNativeObservationWait(input.signal) } } as unknown as PluginInvocationContext['services'],
+    } as PluginInvocationContext;
+}
+
+type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
+    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string; destroy?: string; power?: string; renew?: string }>;
+        reconciliation?: Readonly<{ action: string }>;
+        bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
+    activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
+
+/** An inconclusive native lookup exhausted this Run's finite recovery attempt. */
+export class HostedPresetRecoveryExhausted extends Error {
+    readonly code = 'provider_unavailable';
+    constructor() { super('provider_unavailable'); }
+}
+
+export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
+    plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
+    signal: AbortSignal; fetch: typeof fetch;
+}>) {
+    const context = createManagedMachineProviderEffectContext({
+        ...input, materialize: (...args) => materialize(...args),
+    });
+    const materialize = input.bindMaterializer(context);
+    const provisioner = input.plugin.manifest.contributes.machineProvisioners?.find(item => item.id === input.localId);
+    if (!provisioner) throw new PluginError({ code: 'provider_unavailable' });
+    const handlers = new Map<string, (value: never, context: PluginInvocationContext) => unknown>();
+    input.plugin.activateAccount({
+        actions: { register(id, handler) { handlers.set(id, handler as (value: never, context: PluginInvocationContext) => unknown); } },
+        connectedAccounts: { register() {} }, resources: { registerDynamicResource() {} },
+    } as PluginAccountApi, { artifactId: 'account-runtime', exportName: 'activateAccount' });
+    const invoke = async (action: string, value: unknown) => {
+        if (input.signal.aborted) throw new ManagedMachineControllerError('cancelled');
+        const handler = handlers.get(action);
+        if (!handler) throw new PluginError({ code: 'provider_unavailable' });
+        return await handler(value as never, context) as Record<string, unknown>;
+    };
+    return { context, provisioner, invoke };
+}
+
+export async function runManagedMachineProviderSandboxProvision(input: Policy & Readonly<{
+    plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
+    choices: Record<string, unknown>; managedId: string; signal: AbortSignal; fetch: typeof fetch;
+    retainedResult?: AcquireResultV1;
+    recoverUnreportedSubmission?: boolean; requestId?: string;
+    reportResult(result: AcquireResultV1): Promise<void>;
+}>) {
+    const { context, provisioner, invoke } = openManagedMachineProviderEffectHost(input);
+    if (provisioner.bootstrapTransport?.kind !== 'native' || !provisioner.actions?.acquire) {
+        throw new PluginError({ code: 'provider_unavailable' });
+    }
+    const report = async (value: unknown, previous?: AcquireResultV1) => {
+        const result = AcquireResultV1Schema.parse(value);
+        if (!sameStrictJsonValue(result, previous)) await input.reportResult(result);
+        return result;
+    };
+    const recoverByCorrelation = async () => {
+        if (!provisioner.reconciliation?.action || !input.requestId) throw new PluginError({ code: 'provider_unavailable' });
+        return await report(await invoke(provisioner.reconciliation.action, { correlation: {
+            managedId: input.managedId, requestId: input.requestId, launch: input.choices,
+        } }), input.retainedResult);
+    };
+    let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
+        ? await recoverByCorrelation()
+        : input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
+            { managedId: input.managedId, launch: input.choices, finiteRun: true }));
+    let unresolvedObservations = 0;
+    while (result.kind === 'pending' || result.kind === 'unknown') {
+        if (result.kind === 'unknown') {
+            // The provider may have created the resource. Reconcile only; a
+            // repeated acquire could create a second billable sandbox.
+            if (++unresolvedObservations === 3) throw new HostedPresetRecoveryExhausted();
+            await context.services.machineProvisioners.waitForNativeObservation();
+            result = await recoverByCorrelation();
+        } else {
+            if (!provisioner.reconciliation?.action) throw new PluginError({ code: 'provider_unavailable' });
+            await context.services.machineProvisioners.waitForNativeObservation();
+            result = await report(await invoke(provisioner.reconciliation.action,
+                { nativeOperation: result.nativeOperationRef.value }), result);
+        }
+    }
+    if (result.kind === 'rejected') throw new PluginError({ code: result.code });
+    if (result.kind !== 'bound') throw new PluginError({ code: 'provider_unavailable' });
+    const parsedResource = StrictJsonValueSchema.safeParse(result.resource.value);
+    if (!parsedResource.success || !isJsonObject(parsedResource.data)) {
+        throw new PluginError({ code: 'provider_unavailable' });
+    }
+    const nativeResource = parsedResource.data;
+    const argv = pqcWriterActivationEnabled
+        ? ['happier', 'machine', 'installation-public-key']
+        : ['sh', '-c', RELEASED_GUEST_INSTALLATION_KEY_COMMAND];
+    const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource, argv, allowWake: false });
+    if (typeof executed.stdoutBase64 !== 'string' || (executed.termination as { observed?: { exitCode?: number } })?.observed?.exitCode !== 0)
+        throw new PluginError({ code: 'provider_unavailable' });
+    let publicKey: Uint8Array;
+    try {
+        const encoded = new TextDecoder().decode(decodeBase64(executed.stdoutBase64, 'base64')).trim();
+        publicKey = decodeBase64(encoded, 'base64url');
+        if (publicKey.length !== 32 || encodeBase64(publicKey, 'base64url') !== encoded) throw new Error('Invalid public key');
+    } catch { throw new PluginError({ code: 'provider_unavailable' }); }
+    return { nativeResource, installationPublicKey: publicKey };
+}

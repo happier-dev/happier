@@ -6,7 +6,10 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import { createOrRejoinLayout1SessionByTag } from "./createOrRejoinLayout1SessionByTag";
+import { observePrismaReads } from "@/testkit/observePrismaReads";
+import { createOrRejoinLayout1SessionByTag, rejoinLayout1SessionByTagInTx } from "./createOrRejoinLayout1SessionByTag";
+import { ExternalActionExecutionAuthorizationBindingV1Schema } from "@happier-dev/protocol/actions/externalActionApi";
+import type { SessionCreationExecutionAuthorization } from "./apiTokenSessionCreationAuthorization";
 import { createFreshBoundLayout1SessionInTx } from "./createFreshBoundLayout1Session";
 import { prepareLayout1SessionCreate } from "./prepareLayout1SessionCreate";
 import { deleteSessionOrganizationFolder, deleteSessionOrganizationTag } from "@/app/session/organization/organizationMutations";
@@ -18,8 +21,22 @@ import { revokeMachineInTx } from "@/app/machines/machineMutations";
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
 import { AutomationTriggerIdSchema, type SessionInitialTriggerAdmissionV1 } from "@happier-dev/protocol";
 import { replaceAutomationAssignmentsTx } from "@/app/automations/automationAssignmentService";
+import { AutomationDefinitionCreateRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
+import { decodeBase64 } from "privacy-kit";
+import { createAutomation } from "@/app/automations/automationCrudService";
+import nacl from "tweetnacl";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_LAUNCH_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
+import { projectAutomationSessionLifecycleLaunchProfileId } from "@happier-dev/protocol/automations/automationSessionLifecycle";
+import { registerSessionCreateOrLoadRoute } from "@/app/api/routes/session/registerSessionCreateOrLoadRoute";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { applySessionTurnMutation, updateSessionMetadataEnvelopeTuple } from "@/app/session/sessionWriteService";
+import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 
 const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
+// Server identity is cached for the process, so all launch cases share it.
+const sessionStartServerId = "srv_sessionstartscope";
 
 function initialTrigger(machineId: string): SessionInitialTriggerAdmissionV1 {
     const automationId = randomUUID();
@@ -34,6 +51,18 @@ function initialTrigger(machineId: string): SessionInitialTriggerAdmissionV1 {
         triggers: [{ triggerId: AutomationTriggerIdSchema.parse(`${automationId}-start`),
             trigger: { kind: "sessionLifecycle", enabled: true, events: ["sessionStarted"], policy: { kind: "everyMatch" } } }],
     };
+}
+
+async function createSessionStartMachine(accountId: string) {
+    const keys = nacl.sign.keyPair();
+    const installationId = randomUUID();
+    const machine = await db.machine.create({ data: {
+        id: randomUUID(), accountId, installationId, installationPublicKey: Buffer.from(keys.publicKey),
+        metadata: encodePlainMachineStoredContent({ host: "session-start", platform: "linux", happyCliVersion: "test",
+            homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+        dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+    } });
+    return { machine, installationId, privateKey: keys.secretKey };
 }
 
 async function credentialFixture(accountId: string, teamId: string) {
@@ -74,6 +103,203 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
         await db.$connect();
     });
     afterAll(async () => { await db.$disconnect(); });
+
+    it("commits one of two competing Fresh births with an inactive Account in the Session's Team", async () => {
+        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", sessionStartServerId);
+        const requester = await db.account.create({ data: { encryptionMode: "plain" } });
+        const inactiveMember = await db.account.create({ data: { encryptionMode: "plain", status: "disabled" } });
+        const team = await db.team.create({ data: {
+            name: "Fresh Session Team",
+            memberships: { create: [{ accountId: requester.id, role: "owner" }, { accountId: inactiveMember.id, role: "member" }] },
+        } });
+        try {
+            const { machine, installationId } = await createSessionStartMachine(requester.id);
+            const fixture = { pluginId: "example.vm", localId: "lima" };
+            const resource = await db.managedMachine.create({ data: {
+                homeId: sessionStartServerId, custodianAccountId: requester.id,
+                controllerMachineId: machine.id, controllerInstallationId: installationId,
+                admittedActionRequestId: randomUUID(),
+                admittedInput: { enrollmentAccountId: requester.id, acquisitionMode: "resource-bound",
+                    creationScopeRetention: { effect: "delete" } },
+                launch: { provider: fixture, schemaVersion: 1, name: "Fresh guest", choices: {} },
+                resource: { contributionRef: fixture, schemaVersion: 1, value: {} },
+                allocation: "bound", creationState: "active", retention: { kind: "until-delete" }, wakeOnAcceptedMessage: false,
+            } });
+            const managedCreation = { homeId: sessionStartServerId, managedId: resource.id,
+                controller: { machineId: machine.id, installationId } };
+            const attempts = await Promise.allSettled([randomUUID(), randomUUID()].map(tag =>
+                createOrRejoinLayout1SessionByTag({
+                    ...prepared(requester.id, "unused", tag), originKind: "none", originSessionId: undefined,
+                    manager: undefined, managedCreation, primaryTeamId: team.id,
+                    initialAccess: { grants: [{ subject: { kind: "team", teamId: team.id },
+                        accessLevel: "view", canApprovePermissions: false }] },
+                }, authentication)));
+            const outcomes = attempts.map(attempt => {
+                if (attempt.status === "rejected") throw attempt.reason;
+                return attempt.value;
+            });
+            expect(outcomes.map(outcome => outcome.kind).sort()).toEqual(["created", "rejected"]);
+            expect(outcomes.find(outcome => outcome.kind === "rejected")).toMatchObject({
+                rejection: { reason: "session-managed-target-busy" },
+            });
+            const sessions = await db.session.findMany({ where: { managedCreationId: resource.id } });
+            expect(sessions).toHaveLength(1);
+            expect(sessions[0]?.accountId).toBe(requester.id);
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: resource.id } })).toMatchObject({
+                admittedInput: { creationScopeRetention: { effect: "delete", source: { kind: "session", sessionId: sessions[0]?.id } } },
+            });
+            expect(await db.accountChange.findMany({ where: { entityId: resource.id, kind: "account" } }))
+                .toEqual([expect.objectContaining({ accountId: requester.id })]);
+            expect(await db.sessionGrant.findMany({ where: { sessionId: sessions[0]?.id } }))
+                .toEqual([expect.objectContaining({ teamId: team.id, accessLevel: "view" })]);
+            expect(await db.accountChange.count({ where: { accountId: inactiveMember.id, entityId: sessions[0]?.id } })).toBe(0);
+        } finally {
+            vi.unstubAllEnvs();
+            await db.session.deleteMany({ where: { accountId: requester.id } });
+            await db.managedMachine.deleteMany({ where: { custodianAccountId: requester.id } });
+            await db.machine.deleteMany({ where: { accountId: requester.id } });
+            await db.team.delete({ where: { id: team.id } });
+            await db.account.deleteMany({ where: { id: { in: [requester.id, inactiveMember.id] } } });
+        }
+    });
+
+    it.each(["CLI", "Home", "unplaced"] as const)("commits the eligible Session-start Runs for a %s birth", async launch => {
+        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", sessionStartServerId);
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        try {
+            const { machine, installationId, privateKey } = await createSessionStartMachine(account.id);
+            const profileId = "draft-parity-qa";
+            const template = initialTrigger(machine.id).triggers[0]!.trigger;
+            const subject = { kind: "machine", serverId: sessionStartServerId, machineId: machine.id } as const;
+            const filter = { v: 1, all: [{ op: "eq", field: "/launchProfileId", value: profileId }] } as const;
+            const triggers = [template, { ...template, subject }, { ...template, filter }, { ...template, subject, filter },
+                { ...template, filter, events: ["sessionArchived"] },
+                { ...template, filter, events: ["userActionRequired"] },
+                { ...template, filter, events: ["parentTurnCompleted"] }];
+            const ids: string[] = [];
+            for (const trigger of triggers) {
+                const definition = initialTrigger(machine.id);
+                const triggerId = definition.triggers[0]!.triggerId;
+                await createAutomation({ accountId: account.id, input: AutomationDefinitionCreateRequestSchema.parse({
+                    ...definition, triggers: [{ triggerId, trigger }],
+                }) });
+                ids.push(triggerId);
+            }
+            await withAuthenticatedTestApp(registerSessionCreateOrLoadRoute, async app => {
+                const body = { tag: randomUUID(), metadataLayoutVersion: 1, encryptionMode: "plain",
+                    sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+                    ownerMetadata: { t: "plain" as const, v: { v: 1 as const } }, dataEncryptionKey: null };
+                const proof = signMachineInstallationProof({ privateKey,
+                    payload: buildManagedSessionBirthProofPayloadV1({ accountId: account.id, machineId: machine.id, installationId, body }) });
+                const headers = { "x-test-user-id": account.id, "x-happier-account-stored-content-protocol": "4",
+                    [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({
+                        ...(launch === "Home" ? { machineId: machine.id } : {}),
+                        profileDigest: projectAutomationSessionLifecycleLaunchProfileId(profileId),
+                    }),
+                    ...(launch === "CLI" ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: JSON.stringify({ machineId: machine.id, proof }) } : {}),
+                };
+                const first = await app.inject({ method: "POST", url: "/v1/sessions", headers, payload: body });
+                expect(first.statusCode, first.body).toBe(200);
+                const sessionId: string = first.json().session.id;
+                const startRuns = () => db.automationRun.findMany({ where: { causeSourceSessionId: sessionId,
+                    causeSessionLifecycleEvent: "sessionStarted" }, select: { triggerId: true } });
+                const expected = (launch === "unplaced" ? ids.slice(0, 1) : ids.slice(0, 4)).sort();
+                expect.soft((await startRuns()).map(run => run.triggerId).sort()).toEqual(expected);
+                expect((await db.session.findUniqueOrThrow({ where: { id: sessionId } })).runtimeMachineTarget).toBeNull();
+                const repeated = await app.inject({ method: "POST", url: "/v1/sessions", headers, payload: body });
+                expect(repeated.json()).toMatchObject({ created: false, session: { id: sessionId } });
+                expect.soft((await startRuns()).map(run => run.triggerId).sort()).toEqual(expected);
+                const turn = { v: 1, sessionId, turnId: randomUUID() } as const;
+                const observedAt = Date.now();
+                await expect(applySessionTurnMutation({ actorUserId: account.id, authentication,
+                    mutation: { ...turn, mutationId: randomUUID(), action: "begin", observedAt, initiator: "user" },
+                })).resolves.toMatchObject({ ok: true, didApply: true });
+                const requestId = randomUUID();
+                await expect(updateSessionMetadataEnvelopeTuple({ actorUserId: account.id, sessionId,
+                    mode: "owner", metadataLayoutVersion: 1,
+                    expectedOwnerMetadata: body.ownerMetadata, ownerMetadata: body.ownerMetadata,
+                    sharedMetadata: { ...body.sharedMetadata, expectedVersion: 0 },
+                    agentState: { ciphertext: JSON.stringify({ requests: { [requestId]: {
+                        kind: "user_action", tool: "AskUserQuestion", arguments: {}, createdAt: observedAt,
+                    } } }), expectedVersion: 0 },
+                    activitySummaryV1: { pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1,
+                        pendingRequestNewestCreatedAt: observedAt, newUserActionRequiredOccurrences: [
+                            { sourceTurnId: turn.turnId, requestId, requestKind: "user_action", occurredAt: observedAt },
+                        ] },
+                })).resolves.toMatchObject({ ok: true });
+                await expect(applySessionTurnMutation({ actorUserId: account.id, authentication,
+                    mutation: { ...turn, mutationId: randomUUID(), action: "complete", observedAt: observedAt + 1 },
+                })).resolves.toMatchObject({ ok: true, didApply: true });
+                await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId, wasArchived: false, archivedAt: new Date() }));
+                const siblingRuns = await db.automationRun.findMany({ where: { causeSourceSessionId: sessionId,
+                    causeSessionLifecycleEvent: { in: ["sessionArchived", "userActionRequired", "parentTurnCompleted"] } },
+                select: { triggerId: true } });
+                expect(siblingRuns.map(run => run.triggerId).sort()).toEqual(launch === "unplaced" ? [] : ids.slice(4).sort());
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it.each(["foreign Machine header without a grant", "revoked Machine signature", "replaced Machine signature"] as const)(
+        "admits only the unscoped Session-start Run for a %s", async placement => {
+            vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", sessionStartServerId);
+            vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+            try {
+                const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+                const isForeign = placement === "foreign Machine header without a grant";
+                const owner = isForeign
+                    ? await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } })
+                    : account;
+                const { machine, installationId, privateKey } = await createSessionStartMachine(owner.id);
+                // Keep the workflow's execution Machine independent of the launch subject.
+                const { machine: executionMachine } = await createSessionStartMachine(account.id);
+                const definition = initialTrigger(executionMachine.id);
+                const unscoped = definition.triggers[0]!;
+                const scoped = {
+                    triggerId: AutomationTriggerIdSchema.parse(`${definition.automationId}-scoped-start`),
+                    trigger: { ...unscoped.trigger,
+                        subject: { kind: "machine", serverId: sessionStartServerId, machineId: machine.id } },
+                };
+                await createAutomation({ accountId: account.id, input: AutomationDefinitionCreateRequestSchema.parse({
+                    ...definition, triggers: [unscoped, scoped],
+                }) });
+                const body = { tag: randomUUID(), metadataLayoutVersion: 1, encryptionMode: "plain",
+                    sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+                    ownerMetadata: { t: "plain" as const, v: { v: 1 as const } }, dataEncryptionKey: null };
+                const profileDigest = projectAutomationSessionLifecycleLaunchProfileId("draft-parity-qa");
+                const headers = { "x-test-user-id": account.id, "x-happier-account-stored-content-protocol": "4",
+                    [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ ...(isForeign ? { machineId: machine.id } : {}), profileDigest }),
+                    ...(!isForeign ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: JSON.stringify({ machineId: machine.id,
+                        proof: signMachineInstallationProof({ privateKey, payload: buildManagedSessionBirthProofPayloadV1({
+                            accountId: account.id, machineId: machine.id, installationId, body,
+                        }) }),
+                    }) } : {}),
+                };
+                if (placement === "revoked Machine signature") {
+                    await expect(inTx(tx => revokeMachineInTx(tx, { accountId: account.id, machineId: machine.id })))
+                        .resolves.toMatchObject({ ok: true });
+                } else if (placement === "replaced Machine signature") {
+                    await inTx(tx => applyMachineReplacement({ tx, accountId: account.id, oldMachineId: machine.id,
+                        replacementMachineId: executionMachine.id, reason: "Session birth proof", source: "manual",
+                        actorUserId: account.id, confirmActiveOldMachine: true }));
+                }
+                await withAuthenticatedTestApp(registerSessionCreateOrLoadRoute, async app => {
+                    const response = await app.inject({ method: "POST", url: "/v1/sessions", headers, payload: body });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const sessionId: string = response.json().session.id;
+                    const runs = await db.automationRun.findMany({ where: { causeSourceSessionId: sessionId,
+                        causeSessionLifecycleEvent: "sessionStarted" }, select: { triggerId: true } });
+                    expect.soft(runs.map(run => run.triggerId)).toEqual([unscoped.triggerId]);
+                    const session = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { launchProfileDigest: true } });
+                    expect(session.launchProfileDigest).toBeNull();
+                });
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        },
+    );
 
     it.each(["grant", "primary-team", "credential-binding", "initial-trigger"] as const)("creates with %s admission while an independent publisher advances the Account cursor on every attempt", async admission => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -126,8 +352,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
             expect(result.kind).toBe("created");
             if (result.kind !== "created") throw new Error("Expected Session birth");
             expect(await db.session.count({ where: { accountId: account.id, tag: input.tag } })).toBe(1);
-            if (admission === "grant") expect(await db.sessionShare.findUnique({ where: {
-                sessionId_sharedWithUserId: { sessionId: result.session.id, sharedWithUserId: recipient.id },
+            if (admission === "grant") expect(await db.sessionGrant.findUnique({ where: { principalKind: 'account',
+                sessionId_accountId: { sessionId: result.session.id, accountId: recipient.id },
             } })).toMatchObject({ accessLevel: "view" });
             else if (credential) expect(await db.sessionTeamCredentialBinding.findFirst({ where: { sessionId: result.session.id } }))
                 .toMatchObject({ resourceId: credential.resource.id, resourceRevision: credential.resource.revision });
@@ -137,6 +363,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
             }
             else expect(result.session.primaryTeamId).toBe(team.id);
         } finally {
+            console.info("SESSION_CREATE_HOT_CURSOR", { admission, publications });
             db.$transaction = transaction;
             vi.unstubAllEnvs();
             if (machine) {
@@ -150,7 +377,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
         }
     });
 
-    it("rejects initial trigger assignments when Machine revocation commits after assignment admission", async () => {
+    it("finishes admitted initial triggers and refuses the next birth after Machine revocation", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
         const trigger = { ...initialTrigger(machine.id), enabled: false };
@@ -166,7 +393,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                 if (property !== "automationAssignment") return delegate;
                 return new Proxy(delegate, { get(model, method, modelReceiver) {
                     const operation = Reflect.get(model, method, modelReceiver);
-                    if (method !== "deleteMany") return operation;
+                    if (method !== "createMany") return operation;
                     return async (...values: unknown[]) => {
                         if (!withdrawal) {
                             withdrawal = inTx(peer => revokeMachineInTx(peer, { accountId: account.id, machineId: machine.id }));
@@ -178,13 +405,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
             } })), ...args.slice(1)]);
         } });
         try {
-            expect(await createOrRejoinLayout1SessionByTag(input, authentication)).toMatchObject({ kind: "rejected",
-                rejection: { reason: "session-initial-trigger-invalid", code: "invalid_input" } });
+            expect(await createOrRejoinLayout1SessionByTag(input, authentication)).toMatchObject({ kind: "created" });
+            expect(await createOrRejoinLayout1SessionByTag({ ...input, tag: randomUUID(),
+                initialTriggers: [{ ...initialTrigger(machine.id), enabled: false }] }, authentication))
+                .toMatchObject({ kind: "rejected", rejection: { reason: "session-initial-trigger-invalid", code: "invalid_input" } });
             expect(withdrawal).toBeDefined();
-            expect(await db.session.count({ where: { accountId: account.id } })).toBe(0);
-            expect(await db.automation.count({ where: { accountId: account.id } })).toBe(0);
+            expect(await db.session.count({ where: { accountId: account.id } })).toBe(1);
+            expect(await db.automation.count({ where: { accountId: account.id } })).toBe(1);
             expect(await db.automationRun.count({ where: { accountId: account.id } })).toBe(0);
-            expect(await db.accountChange.count({ where: { accountId: account.id, kind: "session" } })).toBe(0);
+            expect(await db.accountChange.count({ where: { accountId: account.id, kind: "session" } })).toBe(1);
         } finally {
             db.$transaction = transaction;
             await withdrawal;
@@ -196,7 +425,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
         }
     });
 
-    it.each(["revocation", "replacement-new", "replacement-incumbent"] as const)("rechecks the canonical assignment owner against Machine %s before publication", async operation => {
+    it.each(["revocation", "replacement-new", "replacement-incumbent"] as const)("finishes an admitted assignment during Machine %s and refuses a new assignment", async operation => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
         const automation = await db.automation.create({ data: { accountId: account.id, name: "Assignment admission",
@@ -216,7 +445,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                 if (property !== "automationAssignment") return delegate;
                 return new Proxy(delegate, { get(model, method, modelReceiver) {
                     const operation = Reflect.get(model, method, modelReceiver);
-                    if (method !== "deleteMany") return operation;
+                    if (method !== (incumbent ? "updateMany" : "createMany")) return operation;
                     return async (...values: unknown[]) => {
                         if (!withdrawal) {
                             withdrawal = inTx(async peer => {
@@ -238,15 +467,21 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
         try {
             const write = inTx(async tx => {
                 await acquireAccountChangePublicationLocksInTx(tx, [account.id], { includeSingleAccount: true });
-                await replaceAutomationAssignmentsTx({ tx, accountId: account.id, automationId: automation.id,
-                    assignments: [{ machineId: machine.id, enabled: true, priority: 0 }] });
+                await replaceAutomationAssignmentsTx({ tx, accountId: account.id, automationId: automation.id, templateCiphertext: automation.templateCiphertext,
+                    assignments: [{ machineId: machine.id, enabled: true, priority: 1 }] });
                 await markAccountChanged(tx, { accountId: account.id, kind: "automation", entityId: automation.id });
             }, { isolationLevel: "ReadCommitted" });
-            if (incumbent) await expect(write).resolves.toBeUndefined();
-            else await expect(write).rejects.toMatchObject({ name: "AutomationValidationError" });
+            await expect(write).resolves.toBeUndefined();
             expect(withdrawal).toBeDefined();
-            expect(await db.automationAssignment.count({ where: { automationId: automation.id } })).toBe(incumbent ? 1 : 0);
-            expect(await db.accountChange.count({ where: { accountId: account.id, kind: "automation", entityId: automation.id } })).toBe(incumbent ? 1 : 0);
+            const next = await db.automation.create({ data: { accountId: account.id, name: "Next assignment",
+                enabled: false, templateCiphertext: "{}" } });
+            try {
+                await expect(inTx(tx => replaceAutomationAssignmentsTx({ tx, accountId: account.id, automationId: next.id,
+                    templateCiphertext: next.templateCiphertext, assignments: [{ machineId: machine.id, enabled: true }] })))
+                    .rejects.toMatchObject({ name: "AutomationValidationError" });
+            } finally { await db.automation.delete({ where: { id: next.id } }); }
+            expect(await db.automationAssignment.count({ where: { automationId: automation.id } })).toBe(1);
+            expect(await db.accountChange.count({ where: { accountId: account.id, kind: "automation", entityId: automation.id } })).toBe(1);
         } finally {
             db.$transaction = transaction;
             await withdrawal;
@@ -257,109 +492,65 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
         }
     });
 
-    it("replays Machine withdrawal when a new assignment commits before withdrawal publication", async () => {
-        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
-        const automation = await db.automation.create({ data: { accountId: account.id, name: "Assignment withdrawal order",
-            enabled: false, templateCiphertext: "{}" } });
-        const transaction = db.$transaction;
-        let withdrawal: Promise<unknown> | undefined;
-        let launchingWithdrawal = false;
-        let paused = false;
-        let signalReady!: () => void;
-        const ready = new Promise<void>(resolve => { signalReady = resolve; });
-        let releasePeer!: () => void;
-        const release = new Promise<void>(resolve => { releasePeer = resolve; });
-        db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
-            const callback = args[0];
-            const peer = launchingWithdrawal;
-            if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
-            return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, { get(client, property, clientReceiver) {
-                const delegate = Reflect.get(client, property, clientReceiver);
-                if (peer && property === "$queryRawUnsafe") return async (query: string, ...values: unknown[]) => {
-                    if (!paused && query.includes('FROM "Account"') && query.includes("FOR NO KEY UPDATE")) {
-                        paused = true;
-                        signalReady();
-                        await release;
-                    }
-                    return client.$queryRawUnsafe(query, ...values);
-                };
-                if (peer || property !== "automationAssignment") return delegate;
-                return new Proxy(delegate, { get(model, method, modelReceiver) {
-                    const operation = Reflect.get(model, method, modelReceiver);
-                    if (method !== "deleteMany") return operation;
-                    return async (...values: unknown[]) => {
-                        if (!withdrawal) {
-                            launchingWithdrawal = true;
-                            withdrawal = inTx(peerTx => revokeMachineInTx(peerTx, { accountId: account.id, machineId: machine.id }))
-                                .finally(() => { launchingWithdrawal = false; signalReady(); });
-                            await ready;
-                        }
-                        return Reflect.apply(operation, model, values);
-                    };
-                } });
-            } })), ...args.slice(1)]);
-        } });
-        try {
-            await inTx(async tx => {
-                await acquireAccountChangePublicationLocksInTx(tx, [account.id], { includeSingleAccount: true });
-                await replaceAutomationAssignmentsTx({ tx, accountId: account.id, automationId: automation.id,
-                    assignments: [{ machineId: machine.id, enabled: true, priority: 0 }] });
-                await markAccountChanged(tx, { accountId: account.id, kind: "automation", entityId: automation.id });
-            }, { isolationLevel: "ReadCommitted" });
-            expect(paused).toBe(true);
-            releasePeer();
-            await expect(withdrawal).resolves.toMatchObject({ ok: true });
-            expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).toMatchObject({ revokedAt: expect.any(Date) });
-            expect(await db.automationAssignment.count({ where: { automationId: automation.id, machineId: machine.id } })).toBe(0);
-        } finally {
-            releasePeer();
-            await withdrawal;
-            db.$transaction = transaction;
-            await db.automation.delete({ where: { id: automation.id } });
-            await db.machine.delete({ where: { id: machine.id } });
-            await db.account.delete({ where: { id: account.id } });
-        }
-    });
-
-    it("rejects a credential binding if its source authority changes after admission", async () => {
+    it.each([
+        { change: "the resource is disabled", patch: { enabled: false }, enabled: false, reason: "disabled" },
+        { change: "personal use is withdrawn while the resource remains enabled",
+            patch: { sessionUsePolicy: "team_context_required" }, enabled: true, reason: "resource_changed" },
+    ] as const)("rolls back Session creation when $change after binding admission", async ({ patch, enabled, reason }) => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Session birth credential currentness" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "owner" } });
         const credential = await credentialFixture(account.id, team.id);
+        const retained = await credentialFixture(account.id, team.id);
         const input = { ...prepared(account.id, "unused"), originKind: "none" as const, originSessionId: undefined,
-            manager: undefined, teamCredentialBindings: [credential.binding] };
+            manager: undefined, teamCredentialBindings: [retained.binding, {
+                ...credential.binding, slot: { kind: "connected_service_purpose" as const,
+                    purpose: { consumer: { pluginId: "fixture.consumer", localId: "tool" }, purpose: "search" } },
+            }] };
         const transaction = db.$transaction;
         let withdrawal: Promise<unknown> | undefined;
+        let terminalReads: string[] = [];
         db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
             const callback = args[0];
             if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
-            return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, { get(client, property, clientReceiver) {
-                const delegate = Reflect.get(client, property, clientReceiver);
-                if (property !== "sessionTeamCredentialBinding") return delegate;
-                return new Proxy(delegate, { get(model, method, modelReceiver) {
-                    const operation = Reflect.get(model, method, modelReceiver);
-                    if (method !== "upsert") return operation;
-                    return async (...values: unknown[]) => {
-                        if (!withdrawal) {
-                            withdrawal = inTx(peer => updateTeamCredentialResourceInTx(peer, { actorAccountId: account.id,
-                                authentication: { authenticationAuthority: "present_user", env: {} },
-                                patch: { resourceId: credential.resource.id, expectedRevision: credential.resource.revision, enabled: false } }));
-                            await expect(withdrawal).resolves.toMatchObject({ ok: true });
-                        }
-                        return Reflect.apply(operation, model, values);
-                    };
-                } });
-            } })), ...args.slice(1)]);
+            return Reflect.apply(target, receiver, [async (tx: Tx) => {
+                const observed = observePrismaReads(tx, ["session"]);
+                return callback(new Proxy(observed.tx, { get(client, property, clientReceiver) {
+                    const delegate = Reflect.get(client, property, clientReceiver);
+                    if (property !== "sessionTeamCredentialBinding") return delegate;
+                    return new Proxy(delegate, { get(model, method, modelReceiver) {
+                        const operation = Reflect.get(model, method, modelReceiver);
+                        if (method !== "upsert") return operation;
+                        return async (...values: unknown[]) => {
+                            if (!withdrawal) {
+                                withdrawal = inTx(peer => updateTeamCredentialResourceInTx(peer, { actorAccountId: account.id,
+                                    authentication: { authenticationAuthority: "present_user", env: {} },
+                                    patch: { resourceId: credential.resource.id, expectedRevision: credential.resource.revision, ...patch } }));
+                                await expect(withdrawal).resolves.toMatchObject({ ok: true, revision: credential.resource.revision + 1 });
+                            }
+                            const result = await Reflect.apply(operation, model, values);
+                            observed.reads.length = 0;
+                            terminalReads = observed.reads;
+                            return result;
+                        };
+                    } });
+                } }));
+            }, ...args.slice(1)]);
         } });
         vi.stubEnv("HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED", "1");
         try {
             expect(await createOrRejoinLayout1SessionByTag(input, authentication)).toMatchObject({ kind: "rejected",
-                rejection: { reason: "team-credential-binding-invalid", code: "resource_changed" } });
+                rejection: { reason: "team-credential-binding-invalid", code: reason } });
             expect(withdrawal).toBeDefined();
+            await expect(db.teamCredentialResource.findUniqueOrThrow({
+                where: { id: credential.resource.id }, select: { enabled: true, revision: true },
+            })).resolves.toEqual({ enabled, revision: credential.resource.revision + 1 });
             expect(await db.session.count({ where: { accountId: account.id } })).toBe(0);
-            expect(await db.sessionTeamCredentialBinding.count({ where: { resourceId: credential.resource.id } })).toBe(0);
+            expect(await db.sessionTeamCredentialBinding.count({ where: {
+                resourceId: { in: [retained.resource.id, credential.resource.id] },
+            } })).toBe(0);
             expect(await db.accountChange.count({ where: { accountId: account.id, kind: "session" } })).toBe(0);
+            expect(terminalReads.filter(read => read === "session.findUnique")).toHaveLength(1);
         } finally {
             db.$transaction = transaction;
             vi.unstubAllEnvs();
@@ -370,7 +561,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
         }
     });
 
-    it.each(["grant", "primary-team"] as const)("rejects %s birth atomically when its admitted membership is withdrawn before publication", async admission => {
+    it.each(["grant", "primary-team"] as const)("finishes an admitted %s birth and refuses the next birth after membership withdrawal", async admission => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const recipient = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Session birth membership currentness",
@@ -396,7 +587,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                 const delegate = Reflect.get(inner, property, innerReceiver);
                 // The Session row exists, and grant admission has finished. Pause
                 // at the native persistence boundary before a grant is visible.
-                const boundary = admission === "grant" ? "sessionShare" : "sessionTeamGrant";
+                const boundary = "sessionGrant";
                 if (property !== boundary) return delegate;
                 return new Proxy(delegate, { get(model, method, modelReceiver) {
                     const operation = Reflect.get(model, method, modelReceiver);
@@ -419,10 +610,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
         try {
             const result = await createOrRejoinLayout1SessionByTag(input, authentication);
             expect(withdrawal).toBeDefined();
-            expect(result).toMatchObject({ kind: "rejected", rejection: { reason: "session-initial-access-invalid", code: "session_access_subject_ineligible" } });
-            expect(await db.session.count({ where: { accountId: owner.id, tag: input.tag } })).toBe(0);
-            expect(await db.sessionShare.count({ where: { sharedByUserId: owner.id } })).toBe(0);
-            expect(await db.accountChange.count({ where: { accountId: owner.id, kind: "session" } })).toBe(0);
+            expect(result.kind).toBe("created");
+            expect(await db.session.count({ where: { accountId: owner.id, tag: input.tag } })).toBe(1);
+            expect(await db.sessionGrant.count({ where: { principalKind: 'account', createdByAccountId: owner.id } })).toBe(admission === "grant" ? 1 : 0);
+            expect(await createOrRejoinLayout1SessionByTag({ ...input, tag: randomUUID() }, authentication))
+                .toMatchObject({ kind: "rejected", rejection: { reason: "session-initial-access-invalid", code: "session_access_subject_ineligible" } });
+            expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
         } finally {
             db.$transaction = transaction;
             await withdrawal;

@@ -6,10 +6,16 @@ import {
   ProviderConnectionIdSchema,
   ProviderContributionV1Schema,
   ProviderSettingsV1Schema,
+  TeamCredentialDirectMaterialPreparationResponseV1Schema,
   formatSavedSecretCatalogReferenceV1,
   sealSavedSecretResourceStoredContentV1,
   splitProviderSettingsV1,
 } from '@happier-dev/protocol';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import {
+  computeTeamCredentialSourceMemberKeyV1,
+  materializeTeamCredentialDirectMaterialV1,
+} from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
@@ -22,10 +28,19 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
+import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
+import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
+import { reconcileTeamCredentialDirectMaterial } from '@/daemon/connectedServices/directMaterial/reconcileTeamCredentialDirectMaterial';
+import { createProviderConnectionTeamCredentialSourceSnapshot } from './teamCredentialSourceSnapshot';
+import { prepareTeamCredentialNativeProviderSource, type TeamCredentialNativeProviderSourceAuthority } from './teamCredentialNativeProviderSource';
 
 import {
+  isProviderConnectionDirectSourceCurrent,
   materializeProviderConnectionDirectCredential,
   resolveAdmittedProviderConnectionDirectSourceSnapshot,
+  resolveAdmittedProviderConnectionSourceSnapshot,
 } from './providerConnectionSource';
 
 // System boundaries only: the Home HTTP transport (catalog list and features)
@@ -59,6 +74,7 @@ const definition = ProviderContributionV1Schema.parse({
     id: 'responses',
     protocol: 'openai-responses',
     baseUrl: 'https://gateway.example/v1',
+    publicHeaders: { 'http-referer': 'https://happier.dev', 'x-title': 'Happier' },
     capabilities: {
       streaming: 'supported', toolRoundTrips: 'supported',
       statefulResponses: 'supported', reasoningControls: 'supported',
@@ -119,12 +135,23 @@ const sharedRow = {
   recipientEnvelope: null,
 };
 
-function sourceSettings() {
+function sourceSettings(custom = false) {
+  const connectionSource = custom
+    ? { kind: 'custom', template: {
+      v: 1, name: 'Custom gateway',
+      endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:8080/v1',
+        capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+      credential: { kind: 'apiKey', slotId: 'apiKey', required: true,
+        transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: ['runtime'],
+          destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
+      catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+    } }
+    : { kind: 'contribution', contributionKey };
   const initial = ProviderSettingsV1Schema.parse({
     ...DEFAULT_PROVIDER_SETTINGS_V1,
     connections: [{
-      v: 1, id: connectionId, source: { kind: 'contribution', contributionKey },
-      role: 'default', displayName: 'Gateway', displayNameMode: 'automatic',
+      v: 1, id: connectionId, source: connectionSource,
+      role: custom ? 'named' : 'default', displayName: 'Gateway', displayNameMode: custom ? 'custom' : 'automatic',
       revision: 1, createdAt: 1, updatedAt: 1,
     }],
   });
@@ -135,11 +162,17 @@ function sourceSettings() {
   if (resolution.status !== 'resolved') throw new Error('expected resolved connection');
   const { catalog, defaults } = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
     ...initial,
-    accountGrants: [{
+    accountGrants: custom ? [] : [{
       v: 1, connectionId,
       connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint,
       confirmedAt: 1,
     }],
+    machineGrants: custom ? [{
+      v: 1, connectionId, machineId: 'machine-a',
+      connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint,
+      endpointSetFingerprint: resolution.record.endpointSetFingerprint,
+      confirmedAt: 1,
+    }] : [],
     secretBindingsByConnectionId: {
       [connectionId]: { account: { apiKey: sharedRef } },
     },
@@ -190,7 +223,7 @@ describe('Provider direct source admits its shared Saved Secret before preparati
       scopeKey,
     });
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [sharedRow] } });
-    await hydrateSavedSecretCatalog({ token, serverFeatures: teamsEnabled });
+    await hydrateSavedSecretCatalog({ token });
   });
 
   afterEach(() => {
@@ -198,11 +231,204 @@ describe('Provider direct source admits its shared Saved Secret before preparati
     vi.unstubAllGlobals();
   });
 
+  it.each(['contribution', 'custom', 'custom without Machine grant'] as const)('publishes the prepared %s static key only with current consent for a distinct E2EE recipient', async kind => {
+    const observed = sourceSettings(kind !== 'contribution');
+    const snapshot = getActiveAccountSettingsSnapshot()!;
+    const catalog = observed.providerConnectionsCatalog.catalog;
+    setActiveAccountSettingsSnapshot({ ...snapshot, settings: observed.settings, settingsVersion: 2,
+      providerConnectionsCatalog: { status: 'ready', revision: 2,
+        catalog: kind === 'custom without Machine grant' ? { ...catalog, machineGrants: [] } : catalog } });
+    const custodianAccountId = 'custodian';
+    const recipientAccountId = 'recipient';
+    const seed = new Uint8Array(32).fill(7);
+    const sourceMember = { kind: 'provider_credential_slot' as const, connectionId, credentialSlotId: 'apiKey' };
+    const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+    const page = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
+      homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 0,
+      source: { ...source, connectionSecurityFingerprint: observed.fingerprint },
+      sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: null,
+      recipients: [{ recipientAccountId, recipientMode: 'e2ee', recipientContentPublicKeyFingerprint: 'recipient-key',
+        recipientContentPublicKey: Buffer.from(deriveBoxPublicKeyFromSeed(seed)).toString('base64'),
+        expectedStoredSourceVersion: null, storedTupleCurrent: false }],
+      nextCursor: null,
+    });
+    const facts = { registry, dnsEvidenceByEndpointUrl, getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot };
+    const upsert = vi.fn<Parameters<typeof reconcileTeamCredentialDirectMaterial>[0]['upsert']>(async ({ items }) => ({
+      results: items.map(item => ({ status: 'stored', recipientAccountId: item.recipientAccountId,
+        sourceMemberKey: item.sourceMemberKey, sourceVersion: item.sourceVersion })),
+    }));
+    const result = await reconcileTeamCredentialDirectMaterial({
+      teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey, fetchPreparation: async () => page,
+      resolveSourceSnapshot: async ({ source: preparedSource }) => {
+        if (preparedSource.kind !== 'provider_connection') throw new Error('Expected Provider source');
+        const admitted = await resolveAdmittedProviderConnectionDirectSourceSnapshot({
+          ...facts, source: preparedSource, machineId: 'machine-a', expectedScopeKey: scopeKey,
+        });
+        if (!admitted.ok) throw admitted.error;
+        const materialized = await materializeProviderConnectionDirectCredential({ ...facts, expected: admitted.snapshot });
+        if (!materialized.ok) throw materialized.error;
+        return createProviderConnectionTeamCredentialSourceSnapshot({
+          sourceAccountId: custodianAccountId, expected: admitted.snapshot, resolvedCredential: materialized.credential,
+          isPersistedSourceCurrent: () => true,
+          isProviderSourceCurrent: expected => isProviderConnectionDirectSourceCurrent({ ...facts, expected }),
+        });
+      },
+      upsert, withdrawPublication: async () => ({ ok: true }),
+    });
+    if (kind === 'custom without Machine grant') {
+      expect(result).toEqual({ ok: false, reason: 'provider_not_enabled_on_machine', prepared: 0 });
+      expect(upsert).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result, JSON.stringify(result)).toEqual({ ok: true, prepared: 1 });
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const [item] = upsert.mock.calls[0]![0].items;
+    expect(item).toMatchObject({ recipientAccountId, sourceMemberKey, expectedPublishedSourceVersion: null,
+      stored: { t: 'encrypted' } });
+    expect(item!.sourceVersion).toBeTruthy();
+    const expected = { homeServerIdentityId: page.homeServerIdentityId, teamId: page.teamId, resourceId: page.resourceId,
+      resourceRevision: page.resourceRevision, sourceMemberKey, sourceVersion: item!.sourceVersion, recipientAccountId };
+    expect(materializeTeamCredentialDirectMaterialV1({ stored: item!.stored, recipientMode: 'e2ee',
+      recipientSecretKeyOrSeed: seed, expected })).toMatchObject({
+      material: { kind: 'provider_api_key', value: 'shared-provider-value',
+        runtimeBinding: { provider: kind === 'custom' ? null : { identity: contribution.identity, definitionRevision: 1 } } },
+    });
+    expect(materializeTeamCredentialDirectMaterialV1({ stored: item!.stored, recipientMode: 'e2ee',
+      recipientSecretKeyOrSeed: seed, expected: { ...expected, recipientAccountId: custodianAccountId } })).toBeNull();
+  });
+
+  it.each(['direct', 'native'] as const)('admits the selected shared key from a cold catalog for %s preparation', async (mode) => {
+    resetActiveAccountSettingsSnapshotForTests();
+    setActiveAccountSettingsSnapshot({ source: 'network', settings, providerConnectionsCatalog,
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
+    vi.mocked(axios.get).mockClear();
+
+    const resolved = mode === 'direct' ? await resolve() : await resolveAdmittedProviderConnectionSourceSnapshot({
+      source, machineId: 'machine-a', expectedScopeKey: scopeKey, registry, dnsEvidenceByEndpointUrl,
+      getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+      endpoint: { endpointTemplateId: 'responses', protocol: 'openai-responses',
+        credentialTransport: definition.credential!.transports[0]! },
+    });
+    expect(resolved).toMatchObject({ ok: true });
+    if (!resolved.ok) throw new Error(resolved.error.code);
+    await expect(materializeProviderConnectionDirectCredential({ expected: resolved.snapshot,
+      registry, dnsEvidenceByEndpointUrl, getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+    })).resolves.toEqual({ ok: true, credential: { kind: 'apiKey', value: 'shared-provider-value' } });
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(axios.get).mock.calls[0]?.[1]).toMatchObject({ params: { resourceIds: [resourceId] } });
+  });
+
+  it.each(['warm', 'cold', 'partial'] as const)('prepares private native metadata from a %s catalog, refreshes the selected key before rendering and refuses missed revocation', async (catalogState) => {
+    if (catalogState !== 'warm') {
+      resetActiveAccountSettingsSnapshotForTests();
+      setActiveAccountSettingsSnapshot({ source: 'network', settings, providerConnectionsCatalog,
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey,
+        ...(catalogState === 'partial' ? { savedSecretCatalogState: 'ready' } : {}) });
+    }
+    const runtime = await createManagedRunLaunchFixture();
+    try {
+    const agentTargetKey = runtime.agentTargetKey;
+    const adapter = readLeasedAgentProviderBindingAdapter({ lease: runtime.lease, agentId: runtime.agentId });
+    if (!adapter) throw new Error('Expected registered Agent Provider adapter');
+    let authority: TeamCredentialNativeProviderSourceAuthority = {
+      resourceId: 'team-resource', resourceRevision: 7, sourceRevision: 'source-current',
+      custodianAccountId: 'controller-account', enabled: true, source,
+      deliveryPolicy: { preferredAllowedModes: ['vendor-native'] },
+    };
+    const current = getActiveAccountSettingsSnapshot()!;
+    const resolution = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a',
+      providerSettings: readProviderSettingsForCli(current).settings, registry, dnsEvidenceByEndpointUrl });
+    if (resolution.status !== 'resolved') throw new Error('Expected source');
+    if (definition.catalog.source !== 'static') throw new Error('Expected a static catalog');
+    const model = definition.catalog.staticModels[0]!;
+    const compatibility = resolveProviderModelCompatibility({ record: resolution.record,
+      providerSettings: readProviderSettingsForCli(current).settings, agentTargetKey,
+      support: adapter.support,
+      adapterVersion: adapter.adapter.adapterVersion, model });
+    if (compatibility.result.status !== 'experimental') throw new Error('Expected experimental Gateway');
+    expect(readProviderSettingsForCli(current).settings.experimentalBindingConfirmations).toEqual([]);
+    let sourceReadFailure: Error | null = null;
+    const input = { controllerAccountId: 'controller-account', controllerMachineId: 'machine-a', accountScopeKey: scopeKey,
+      resource: authority, application: { agentTargetKey, implementationIdentity: contribution.identity,
+        endpointTemplateId: 'responses', protocol: 'openai-responses' as const },
+      binding: { selection: { v: 1 as const, ref: { agentTargetKey, providerConnectionId: connectionId,
+        modelId: model.id }, updatedAt: 1 }, agentId: runtime.agentId, agentTargetKey, lease: runtime.lease },
+      withRegistry: async <T,>(read: (value: typeof registry) => T | Promise<T>) => await read(registry),
+      collectDnsEvidence: async () => dnsEvidenceByEndpointUrl, getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+      readCurrentResource: async () => { if (sourceReadFailure) throw sourceReadFailure; return authority; }, signal: new AbortController().signal };
+    const sourceFailureCause = { phase: 'provider.source_read', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    sourceReadFailure = Object.assign(new Error('private Home detail'), { failureCause: sourceFailureCause });
+    await expect(prepareTeamCredentialNativeProviderSource(input)).resolves.toMatchObject({ ok: false,
+      error: { code: 'provider_authorization_changed', failureCause: sourceFailureCause } });
+    sourceReadFailure = null;
+    const prepared = await prepareTeamCredentialNativeProviderSource(input);
+    expect(prepared, prepared.ok ? 'prepared' : prepared.error.code).toMatchObject({ ok: true });
+    if (!prepared.ok) throw new Error(prepared.error.code);
+    try {
+      const metadataReads = catalogState === 'warm' ? 1 : 2;
+      expect(axios.get).toHaveBeenCalledTimes(metadataReads);
+      expect(prepared.source.providerTicket).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(prepared.source.endpoint.publicHeaders).toEqual({ 'http-referer': 'https://happier.dev', 'x-title': 'Happier' });
+      expect(JSON.stringify(prepared.source)).not.toContain('shared-provider-value');
+      const rendered = await prepared.source.readRenderedHeaders();
+      expect(axios.get).toHaveBeenCalledTimes(metadataReads + 1);
+      expect.soft(rendered).toEqual({ ok: true, headers: { authorization: 'Bearer shared-provider-value' } });
+      expect(prepared.source.redact('Bearer shared-provider-value shared-provider-value')).toBe('[REDACTED] [REDACTED]');
+      expect(await prepareTeamCredentialNativeProviderSource({ ...input, expectedProviderTicket: 'x'.repeat(43) }))
+        .toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+      authority = { ...authority, sourceRevision: 'replaced-source' };
+      expect(await prepared.source.readRenderedHeaders()).toMatchObject({ ok: true });
+      expect(await prepareTeamCredentialNativeProviderSource(input)).toMatchObject({ ok: false,
+        error: { code: 'provider_authorization_changed' } });
+      authority = { ...authority, sourceRevision: 'source-current' };
+      vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [] } });
+      expect(await prepared.source.readRenderedHeaders()).toMatchObject({ ok: false });
+      authority = { ...authority, custodianAccountId: 'other-account' };
+      expect(await prepareTeamCredentialNativeProviderSource(input)).toMatchObject({ ok: false,
+        error: { code: 'provider_authorization_changed' } });
+    } finally { await prepared.source.cleanup(); }
+    expect(await prepared.source.readRenderedHeaders()).toMatchObject({ ok: false });
+    } finally { await runtime.cleanup(); }
+  });
+
   it('refuses a revoked shared key whose AccountChange hint was missed', async () => {
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [] } });
 
     await expect(resolve()).resolves.toMatchObject({ ok: false });
     expect(axios.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses an unbound source without reading Saved Secret material', async () => {
+    resetActiveAccountSettingsSnapshotForTests();
+    setActiveAccountSettingsSnapshot({ source: 'network', settings,
+      providerConnectionsCatalog: { ...providerConnectionsCatalog,
+        catalog: { ...providerConnectionsCatalog.catalog, secretBindingsByConnectionId: {} } },
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
+    vi.mocked(axios.get).mockClear();
+    await expect(resolve()).resolves.toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+    expect(axios.get).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'forbidden'] as const)('keeps a cold selected key denied when Home reports %s', async (reason) => {
+    resetActiveAccountSettingsSnapshotForTests();
+    setActiveAccountSettingsSnapshot({ source: 'network', settings, providerConnectionsCatalog,
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
+    vi.mocked(axios.get).mockClear();
+    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: {
+      resources: reason === 'missing' ? [] : [{ ...sharedRow, storedContent: null, entry: { ...sharedRow.entry,
+        materialStatus: 'access_removed', capabilities: { ...sharedRow.entry.capabilities, use: false } } }],
+    } });
+
+    await expect(resolve()).resolves.toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+    expect(axios.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains the typed transport cause when refreshing the selected shared key fails', async () => {
+    const failureCause = { phase: 'provider.credential_resolution', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    vi.mocked(axios.get).mockRejectedValue(Object.assign(new Error('private source detail'), { failureCause }));
+    await expect(resolve()).resolves.toMatchObject({ ok: false,
+      error: { code: 'provider_secret_missing', failureCause },
+    });
   });
 
   it('prepares from a still-authorized key without republishing an unchanged catalog', async () => {

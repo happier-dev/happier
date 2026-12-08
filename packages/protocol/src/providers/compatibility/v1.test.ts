@@ -11,6 +11,21 @@ const requirements = {
 } as const;
 
 describe('provider compatibility contracts', () => {
+  it('admits qualified contributed service suppression through canonical legacy ingress', () => {
+    const authIsolation = { ...requirements.authIsolation,
+      suppressConnectedServiceIds: ['acme.agent/native-auth', 'openai-codex'] };
+    expect(AgentProviderRequirementsV1Schema.parse({ ...requirements, authIsolation }).authIsolation.suppressConnectedServiceIds)
+      .toEqual(['acme.agent/native-auth', 'happier.agent.codex/openai-codex']);
+    expect(AgentProviderRequirementsV1Schema.safeParse({ ...requirements,
+      authIsolation: { ...authIsolation, suppressConnectedServiceIds: ['unknown-scalar'] } }).success).toBe(false);
+  });
+
+  it('preserves contributed model roles for runtime admission and portable editors', () => {
+    const modelRoles = [{ id: 'reviewer', title: 'Code reviewer' }];
+    expect(AgentProviderRequirementsV1Schema.parse({ ...requirements, modelRoles }))
+      .toMatchObject({ modelRoles });
+  });
+
   it('admits optional environment ownership without weakening or overlapping required ownership', () => {
     const withOptionalKeys = (keys: readonly string[]) => ({
       ...requirements,
@@ -40,11 +55,16 @@ describe('provider compatibility contracts', () => {
     }).success).toBe(true);
   });
 
-  it('uses canonical uppercase environment ownership keys so Windows aliases cannot collide', () => {
-    expect(AgentProviderRequirementsV1Schema.safeParse({
-      ...requirements,
-      authIsolation: { ...requirements.authIsolation, ownedEnvKeys: ['PATH', 'Path'] },
-    }).success).toBe(false);
+  it('reports case aliases as duplicate ownership within and across declaration fields', () => {
+    for (const [authIsolation, field] of [
+      [{ ...requirements.authIsolation, ownedEnvKeys: ['Path', 'PATH'] }, 'ownedEnvKeys'],
+      [{ ...requirements.authIsolation, ownedEnvKeys: ['Path'], optionalOwnedEnvKeys: ['PATH'] }, 'optionalOwnedEnvKeys'],
+    ] as const) {
+      const result = AgentProviderRequirementsV1Schema.safeParse({ ...requirements, authIsolation });
+      expect(result.error?.issues).toContainEqual(expect.objectContaining({
+        code: 'custom', path: ['authIsolation', field], params: { reason: 'duplicate_environment_name' },
+      }));
+    }
   });
 
   it('treats header support names as case-insensitive and query support names as case-sensitive', () => {

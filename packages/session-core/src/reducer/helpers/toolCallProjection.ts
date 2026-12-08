@@ -18,6 +18,9 @@ export type ReducerStoredPermission = {
     // Backward-compatible field name used by some clients/agents.
     allowTools?: string[];
     suggestions?: unknown;
+    nativeChoices?: NonNullable<ToolCall['permission']>['nativeChoices'];
+    nativeChoiceAvailability?: NonNullable<ToolCall['permission']>['nativeChoiceAvailability'];
+    nativeChoice?: NonNullable<ToolCall['permission']>['nativeChoice'];
     mcpTool?: NonNullable<ToolCall['permission']>['mcpTool'];
     decision?: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort';
     decisionActor?: NonNullable<ToolCall['permission']>['decisionActor'];
@@ -43,6 +46,9 @@ export function buildToolPermissionFromStored(
         allowedTools: resolveStoredPermissionAllowedTools(permission),
         decision: permission.decision,
         suggestions: permission.suggestions,
+        ...(permission.nativeChoices ? { nativeChoices: permission.nativeChoices } : {}),
+        ...(permission.nativeChoiceAvailability ? { nativeChoiceAvailability: permission.nativeChoiceAvailability } : {}),
+        ...(permission.nativeChoice ? { nativeChoice: permission.nativeChoice } : {}),
         ...(permission.mcpTool ? { mcpTool: permission.mcpTool } : {}),
         ...(permission.decisionActor ? { decisionActor: permission.decisionActor } : {}),
         ...(permission.answeredBy ? { answeredBy: permission.answeredBy } : {}),
@@ -104,14 +110,25 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
     permissionDecisionClaimV1?: unknown;
     answeredBy?: unknown;
     mcpTool?: unknown;
+    nativeChoices?: ReducerStoredPermission['nativeChoices'];
+    nativeChoiceAvailability?: ReducerStoredPermission['nativeChoiceAvailability'];
+    nativeChoice?: ReducerStoredPermission['nativeChoice'];
 }>): ReducerStoredPermission {
-    const actor = SessionPermissionDecisionActorV1Schema.safeParse(completed.permissionDecisionActorV1);
-    const answeredBy = SessionQuestionHandlerV1Schema.safeParse(completed.answeredBy);
-    const mcpTool = ResolvedMcpToolIdentityV1Schema.safeParse(completed.mcpTool);
-    const reviewerClaim = SessionPermissionApprovalReviewerClaimV1Schema.safeParse(completed.permissionDecisionClaimV1);
-    const decisionActor = reviewerClaim.success && completed.status === 'approved'
+    const actor = completed.permissionDecisionActorV1 !== undefined
+        ? SessionPermissionDecisionActorV1Schema.safeParse(completed.permissionDecisionActorV1)
+        : null;
+    const answeredBy = completed.answeredBy !== undefined
+        ? SessionQuestionHandlerV1Schema.safeParse(completed.answeredBy)
+        : null;
+    const mcpTool = completed.mcpTool !== undefined
+        ? ResolvedMcpToolIdentityV1Schema.safeParse(completed.mcpTool)
+        : null;
+    const reviewerClaim = completed.permissionDecisionClaimV1 !== undefined
+        ? SessionPermissionApprovalReviewerClaimV1Schema.safeParse(completed.permissionDecisionClaimV1)
+        : null;
+    const decisionActor = reviewerClaim?.success && completed.status === 'approved'
         ? { kind: 'approvalReviewer' as const }
-        : actor.success && actor.data.kind !== 'approvalReviewer' ? actor.data : undefined;
+        : actor?.success && actor.data.kind !== 'approvalReviewer' ? actor.data : undefined;
     return {
         tool: completed.tool,
         arguments: completed.arguments,
@@ -125,9 +142,12 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
         mode: completed.mode || undefined,
         allowedTools: getCompletedAllowedTools(completed),
         decision: completed.decision || undefined,
-        ...(mcpTool.success ? { mcpTool: mcpTool.data } : {}),
+        ...(completed.nativeChoices ? { nativeChoices: completed.nativeChoices } : {}),
+        ...(completed.nativeChoiceAvailability ? { nativeChoiceAvailability: completed.nativeChoiceAvailability } : {}),
+        ...(completed.nativeChoice ? { nativeChoice: completed.nativeChoice } : {}),
+        ...(mcpTool?.success ? { mcpTool: mcpTool.data } : {}),
         ...(decisionActor ? { decisionActor } : {}),
-        ...(answeredBy.success ? { answeredBy: answeredBy.data } : {}),
+        ...(answeredBy?.success ? { answeredBy: answeredBy.data } : {}),
     };
 }
 
@@ -153,14 +173,23 @@ export function createTranscriptToolCallProjection(params: Readonly<{
     description: string | null;
     messageCreatedAt: number;
     permission?: ReducerStoredPermission;
+    transcriptPermission?: Pick<ReducerStoredPermission, 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
     isPendingPermissionRequest: boolean;
 }>): Readonly<{
     toolCall: ToolCall;
-    shouldStorePendingPermission: boolean;
+    pendingPermission?: ReducerStoredPermission;
 }> {
     const toolInput = params.permission ? params.permission.arguments : params.toolInput;
     const toolCreatedAt = params.permission ? params.permission.createdAt : params.messageCreatedAt;
-    const pendingPermission = !params.permission && params.isPendingPermissionRequest;
+    const pendingPermission: ReducerStoredPermission | undefined = !params.permission
+        && (params.transcriptPermission || params.isPendingPermissionRequest)
+        ? {
+            tool: params.toolName,
+            arguments: params.toolInput,
+            createdAt: params.messageCreatedAt,
+            status: 'pending',
+            ...params.transcriptPermission,
+        } : undefined;
     const toolCall: ToolCall = {
         id: params.toolId,
         ...(params.sourceToolId ? { sourceToolId: params.sourceToolId } : {}),
@@ -178,11 +207,13 @@ export function createTranscriptToolCallProjection(params: Readonly<{
         toolCall.permission = buildToolPermissionFromStored(params.toolId, params.permission);
         applyStoredPermissionTerminalState(toolCall, params.permission, params.messageCreatedAt);
     } else if (pendingPermission) {
-        toolCall.permission = { id: params.toolId, status: 'pending' };
+        toolCall.permission = params.transcriptPermission
+            ? buildToolPermissionFromStored(params.toolId, pendingPermission)
+            : { id: params.toolId, status: 'pending' };
     }
 
     return {
         toolCall,
-        shouldStorePendingPermission: pendingPermission,
+        pendingPermission,
     };
 }

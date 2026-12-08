@@ -12,7 +12,8 @@ import { advanceSessionPullRequestFixProgress, isSessionPullRequestFixSequenceEx
 import type { SessionPullRequestWatchContext } from './sessionPullRequestWatch.js';
 
 type ProgressContext = Pick<SessionPullRequestWatchContext, 'services' | 'signal'>;
-type BindingRead = Readonly<{ row: ChannelStateRow; binding: ConversationBindingV1;
+type BindingSnapshot = Readonly<{ row: ChannelStateRow; binding: ConversationBindingV1 }>;
+type BindingRead = BindingSnapshot & Readonly<{
     /** Read-only recovery evidence for the incumbent ingress lifecycle writer. */
     unstartedPreparation?: ChannelStateRow;
 }>;
@@ -23,12 +24,19 @@ function record(value: JsonValue | undefined): value is Readonly<Record<string, 
 function error(code: string): PluginError {
     return new PluginError({ code, message: 'The PR fixing input or binding changed; retain its custody and retry the current state.', retryable: true });
 }
-async function read(bindingId: string, context: ProgressContext): Promise<BindingRead | null> {
-    const row = await requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION).get(bindingId, { signal: context.signal });
-    if (!row) return null;
-    const { binding } = readConversationBindingUpdateRow({ row, bindingId });
+async function read(input: string | BindingSnapshot, context: ProgressContext): Promise<BindingRead | null> {
+    let current: BindingSnapshot;
+    if (typeof input === 'string') {
+        const row = await requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION).get(input, { signal: context.signal });
+        if (!row) return null;
+        const { binding } = readConversationBindingUpdateRow({ row, bindingId: input });
+        current = { row, binding };
+    } else {
+        current = input;
+    }
+    const { binding } = current;
     if (binding.target.kind !== 'session' || !binding.target.pullRequestLink || binding.deletionState !== 'none') return null;
-    return { row, binding };
+    return current;
 }
 async function write(current: BindingRead, progress: SessionPullRequestFixProgressV1, context: ProgressContext,
     observedEnding?: Readonly<{ row: ChannelStateRow; value?: Readonly<Record<string, JsonValue>> }>,
@@ -84,11 +92,11 @@ export function resolveSessionPullRequestFixResolutionProgress(progress: Session
     return advanceSessionPullRequestFixProgress(progress, { kind: 'outstandingWorkResolved' });
 }
 
-/** Reconcile one incumbent input, never transcript/history scans or send-as-start inference. */
-export async function reconcileSessionPullRequestFixProgress(bindingId: string, context: ProgressContext): Promise<BindingRead | null> {
-    let current = await read(bindingId, context);
+/** Reconcile one incumbent input. A row handed off by discovery carries the expected CAS revision. */
+export async function reconcileSessionPullRequestFixProgress(input: string | BindingSnapshot, context: ProgressContext): Promise<BindingRead | null> {
+    let current = await read(input, context);
     if (!current || current.binding.target.kind !== 'session') return current;
-    const target = current.binding.target;
+    const { id: bindingId, target } = current.binding;
     const progress = target.pullRequestWatch?.progress;
     const active = progress?.activeRound;
     if (!progress || !active) return current;
@@ -118,7 +126,7 @@ export async function reconcileSessionPullRequestFixProgress(bindingId: string, 
         const frozenTarget = payload.target;
         if (!active.started && readSessionPullRequestWatchPolicy(current.binding).mode === 'autoFix'
             && payload.prRoundPrepared !== true && accepted === undefined && record(lifecycle) && lifecycle.phase === 'blocked'
-            && record(sourceAuthority) && sourceAuthority.bindingAuthorityEpoch === current.binding.authorityEpoch
+            && record(sourceAuthority)
             && record(frozenTarget) && frozenTarget.kind === 'session' && frozenTarget.sessionId === target.sessionId) {
             return { ...current, unstartedPreparation: original };
         }

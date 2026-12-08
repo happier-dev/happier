@@ -29,8 +29,8 @@ describe('sessionControl.sessionSystemRecordsHttp', () => {
           address, content: { t: 'plain', v: canonical.content.v }, expectedRevision: null,
         } });
     await expect(open()).resolves.toEqual(canonical);
-    await expect(open()).rejects.toThrow();
-    await expect(open()).rejects.toThrow();
+    await expect(open()).rejects.toMatchObject({ code: 'plugin_session_record_invalid_response' });
+    await expect(open()).rejects.toMatchObject({ code: 'plugin_session_record_invalid_response' });
   });
 
   it('reads host V1 records at a captured Home without fabricating plugin authority', async () => {
@@ -64,6 +64,14 @@ describe('sessionControl.sessionSystemRecordsHttp', () => {
     // An untyped authentication failure keeps the authentication disposition.
     await expect(readSessionSystemRecordV1({ token: 'token', sessionId: 'session', address }))
       .rejects.toMatchObject({ code: 'not_authenticated' });
+  });
+
+  it('retains the Home refusal when a legacy Host record is forbidden', async () => {
+    const { fetchSessionSystemRecordsPage } = await import('./sessionSystemRecordsHttp');
+    vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 403, data: { error: 'Forbidden' } });
+
+    await expect(fetchSessionSystemRecordsPage({ token: 'token', sessionId: 'session' }))
+      .rejects.toMatchObject({ response: { status: 403 }, code: 'Forbidden' });
   });
 
   it('rejects V1 records outside the requested address before any consumer opens them', async () => {

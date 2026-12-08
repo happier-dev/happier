@@ -17,6 +17,23 @@ import {
 
 const PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN = "happier.machine-route-grant.v1";
 
+type MemoizedMasterSecretSigningConfig = Readonly<{
+    masterSecret: string;
+    keyId: string;
+    secretKey: Uint8Array;
+    publicKeyBase64Url: string;
+}>;
+
+type MemoizedExplicitSigningKey = Readonly<{
+    privateKey: string;
+    secretKey: Uint8Array;
+    publicKeyBase64Url: string;
+}>;
+
+// Single-entry caches keyed by exact secret material so rotated secrets are dropped immediately.
+let memoizedMasterSecretSigningConfig: MemoizedMasterSecretSigningConfig | null = null;
+let memoizedExplicitSigningKey: MemoizedExplicitSigningKey | null = null;
+
 export type PeerMediationGrantSigningConfig =
     | Readonly<{
         ok: true;
@@ -146,36 +163,66 @@ export function resolvePeerMediationGrantSigningConfig(
         env[FEATURE_ENV_KEYS.peerMediationRouteGrantSigningExpiresAt],
     ];
     if (explicitFields.every((value) => value === undefined)) {
+        memoizedExplicitSigningKey = null;
         const masterSecret = (env.HANDY_MASTER_SECRET ?? "").trim();
         if (masterSecret) {
-            const keyPair = createEd25519SigningKeyPairFromSeed(
-                deriveEd25519SigningSeed(masterSecret, PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN),
-            );
-            const keyId = createEd25519PublicKeyId(keyPair.publicKey);
+            let resolved = memoizedMasterSecretSigningConfig;
+            if (!resolved || resolved.masterSecret !== masterSecret) {
+                const keyPair = createEd25519SigningKeyPairFromSeed(
+                    deriveEd25519SigningSeed(masterSecret, PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN),
+                );
+                resolved = {
+                    masterSecret,
+                    keyId: createEd25519PublicKeyId(keyPair.publicKey),
+                    secretKey: keyPair.secretKey,
+                    publicKeyBase64Url: toBase64Url(keyPair.publicKey),
+                };
+                memoizedMasterSecretSigningConfig = resolved;
+            }
             return {
                 ok: true,
-                keyId,
-                secretKey: keyPair.secretKey,
+                keyId: resolved.keyId,
+                secretKey: new Uint8Array(resolved.secretKey),
                 capability: {
-                    keyId,
-                    publicKey: toBase64Url(keyPair.publicKey),
+                    keyId: resolved.keyId,
+                    publicKey: resolved.publicKeyBase64Url,
                     expiresAt: null,
                 },
             };
         }
+        memoizedMasterSecretSigningConfig = null;
+    } else {
+        memoizedMasterSecretSigningConfig = null;
     }
 
     const keyId = env[FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]?.trim() ?? "";
-    if (!keyId) return { ok: false, reasonCode: "missing_key_id" };
+    if (!keyId) {
+        memoizedExplicitSigningKey = null;
+        return { ok: false, reasonCode: "missing_key_id" };
+    }
 
     const privateKey = env[FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]?.trim() ?? "";
-    if (!privateKey) return { ok: false, reasonCode: "missing_private_key" };
+    if (!privateKey) {
+        memoizedExplicitSigningKey = null;
+        return { ok: false, reasonCode: "missing_private_key" };
+    }
 
-    const secretKey = normalizeSigningSecretKey(privateKey);
-    if (!secretKey) return { ok: false, reasonCode: "invalid_private_key" };
-
-    const publicKey = tweetnacl.sign.keyPair.fromSecretKey(secretKey).publicKey;
-    const publicKeyBase64Url = toBase64Url(publicKey);
+    let resolvedExplicit = memoizedExplicitSigningKey;
+    if (!resolvedExplicit || resolvedExplicit.privateKey !== privateKey) {
+        const secretKey = normalizeSigningSecretKey(privateKey);
+        if (!secretKey) {
+            memoizedExplicitSigningKey = null;
+            return { ok: false, reasonCode: "invalid_private_key" };
+        }
+        const publicKey = tweetnacl.sign.keyPair.fromSecretKey(secretKey).publicKey;
+        resolvedExplicit = {
+            privateKey,
+            secretKey,
+            publicKeyBase64Url: toBase64Url(publicKey),
+        };
+        memoizedExplicitSigningKey = resolvedExplicit;
+    }
+    const { secretKey, publicKeyBase64Url } = resolvedExplicit;
     const configuredPublicKey = env[FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPublicKey]?.trim() ?? "";
     if (configuredPublicKey) {
         const decodedPublicKey = decodeBase64Url(configuredPublicKey);
@@ -195,7 +242,7 @@ export function resolvePeerMediationGrantSigningConfig(
     return {
         ok: true,
         keyId,
-        secretKey,
+        secretKey: new Uint8Array(secretKey),
         capability: {
             keyId,
             publicKey: publicKeyBase64Url,
@@ -258,6 +305,20 @@ function validateDirectRouteGrantMintInput(input: MintDirectRouteGrantV1Input):
     return { ok: true, scope: scope.data, grantExpiresAt: envelope.grantExpiresAt };
 }
 
+/** The native stream opens only a prepared Sync target; it is not a Machine RPC. */
+export function isWorkspaceSyncMachineCarrierGrant(input: Pick<MintDirectRouteGrantV2Input, 'routeKind' | 'iroh' | 'scope'>): boolean {
+    const scope = input.scope;
+    return scope.kind === 'machine_rpc'
+        && input.routeKind === 'iroh_peer'
+        && input.iroh?.operationKind === 'workspace_sync'
+        && input.iroh.initiator.kind === 'machine'
+        && scope.allowedMethods.length === 1
+        && scope.allowedMethods[0] === 'workspace.sync'
+        && scope.sessionId === undefined
+        && scope.highRiskSingleUseMethods?.length === 1
+        && scope.highRiskSingleUseMethods[0] === 'workspace.sync';
+}
+
 function validateDirectRouteGrantV2MintInput(input: MintDirectRouteGrantV2Input):
     | Readonly<{ ok: true; scope: DirectRouteGrantScopeV2; grantExpiresAt: number | null }>
     | MintDirectRouteGrantFailure {
@@ -277,15 +338,7 @@ function validateDirectRouteGrantV2MintInput(input: MintDirectRouteGrantV2Input)
         // workspace.sync labels the native Mutagen stream, not a dispatchable
         // Machine RPC. Admit only its existing single-operation machine/1
         // envelope; ordinary RPC grants still use the canonical RPC policy.
-        const workspaceCarrier = input.routeKind === "iroh_peer"
-            && input.iroh?.operationKind === "workspace_sync"
-            && input.iroh.initiator.kind === "machine"
-            && scope.data.allowedMethods.length === 1
-            && scope.data.allowedMethods[0] === "workspace.sync"
-            && scope.data.maxCalls === 1
-            && scope.data.sessionId === undefined
-            && scope.data.highRiskSingleUseMethods?.length === 1
-            && scope.data.highRiskSingleUseMethods[0] === "workspace.sync";
+        const workspaceCarrier = isWorkspaceSyncMachineCarrierGrant({ ...input, scope: scope.data });
         if (!workspaceCarrier) {
             const methods = validateMachineRpcGrantAllowedMethods(scope.data.allowedMethods);
             if (!methods.ok) return rejectMint(methods.reasonCode);

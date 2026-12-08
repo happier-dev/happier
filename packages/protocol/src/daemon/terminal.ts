@@ -1,8 +1,9 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
+import { z } from '../zodRuntimePolicy.js';
+import { WorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 import { SpawnFailureV1Schema } from '../machines/processes/spawnFailureV1.js';
 import { TerminalGuardStateV1Schema } from '../machines/guard/terminalGuardStateV1.js';
+import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 
 export const DaemonTerminalErrorCodeSchema = lazyZodSchema(() => z.enum([
   'terminal_disabled',
@@ -13,22 +14,30 @@ export const DaemonTerminalErrorCodeSchema = lazyZodSchema(() => z.enum([
   'terminal_spawn_failed',
   'terminal_invalid_request',
   'terminal_busy',
+  'service_generation_changed',
+  'effect_in_progress',
+  'service_unavailable',
+  'service_admission_unavailable',
   'terminal_resize_unavailable',
   'agent_login_unsupported',
   'agent_cli_missing',
 ]));
 export type DaemonTerminalErrorCode = z.infer<typeof DaemonTerminalErrorCodeSchema>;
 
-export const DaemonTerminalErrorSchema = lazyZodSchema(() => z.looseObject({
+const DaemonNativeTerminalErrorSchema = lazyZodSchema(() => z.looseObject({
   ok: z.literal(false),
   errorCode: DaemonTerminalErrorCodeSchema,
   error: z.string().check(z.minLength(1)),
   spawnFailure: z.optional(SpawnFailureV1Schema),
 }));
+export const DaemonTerminalErrorSchema = lazyZodSchema(() => z.union([
+  DaemonNativeTerminalErrorSchema, ActionExecuteFailureSchema,
+]));
 export type DaemonTerminalError = z.infer<typeof DaemonTerminalErrorSchema>;
 
 export const DaemonTerminalListRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  workspace: z.optional(WorkspaceAddressV1Schema),
+  workspace: z.optional(WorkspaceAddressV2Schema),
+  machineShell: z.optional(z.literal(true)),
 }));
 export type DaemonTerminalListRequestV1 = z.infer<typeof DaemonTerminalListRequestV1Schema>;
 
@@ -46,16 +55,37 @@ export const DaemonTerminalListEntryV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type DaemonTerminalListEntryV1 = z.infer<typeof DaemonTerminalListEntryV1Schema>;
 
+/** Requester default for the existing Machine Shell admission, never Machine metadata. */
+export const DaemonTerminalShellAvailabilityV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ok: z.literal(true), cwd: z.string().check(z.minLength(1), z.maxLength(10_000)),
+    preparation: z.optional(z.literal('member_not_prepared')) }),
+  DaemonTerminalErrorSchema,
+]));
+export type DaemonTerminalShellAvailabilityV1 = z.infer<typeof DaemonTerminalShellAvailabilityV1Schema>;
+
 export const DaemonTerminalListResponseV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ok: z.literal(true), terminals: z.array(DaemonTerminalListEntryV1Schema) }),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(DaemonTerminalErrorSchema),
+  z.strictObject({ ok: z.literal(true), terminals: z.array(DaemonTerminalListEntryV1Schema),
+    machineShell: z.optional(DaemonTerminalShellAvailabilityV1Schema) }),
+  z.strictObject(DaemonNativeTerminalErrorSchema.shape),
+  ActionExecuteFailureSchema,
 ]));
 export type DaemonTerminalListResponseV1 = z.infer<typeof DaemonTerminalListResponseV1Schema>;
 
 export const DaemonTerminalLaunchIntentSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
+    kind: z.literal('shell_command'),
+    command: z.string().check(z.maxLength(100_000)),
+  }),
+  z.strictObject({
     kind: z.literal('package_script'),
     runTargetId: z.string().check(z.trim(), z.minLength(1)),
+  }),
+  z.strictObject({
+    kind: z.literal('service_shell'),
+    serviceId: z.string().check(z.trim(), z.minLength(1)),
+    expectedGeneration: z.string().check(z.trim(), z.minLength(1)),
+    /** One Compose member of a project-level Machine watch, validated by its native owner. */
+    service: z.optional(z.string().check(z.trim(), z.minLength(1))),
   }),
   z.strictObject({
     kind: z.literal('agent_login'),
@@ -76,16 +106,34 @@ export type DaemonTerminalLaunchIntent = z.infer<typeof DaemonTerminalLaunchInte
 export const DaemonTerminalEnsureRequestSchema = lazyZodSchema(() => z.strictObject({
   terminalKey: z.string().check(z.minLength(1), z.maxLength(2000)),
   cwd: z.optional(z.string().check(z.minLength(1), z.maxLength(10_000))),
-  workspace: z.optional(WorkspaceAddressV1Schema),
+  workspace: z.optional(WorkspaceAddressV2Schema),
   cols: z.optional(z.number().check(z.int(), z.minimum(2), z.maximum(500))),
   rows: z.optional(z.number().check(z.int(), z.minimum(2), z.maximum(500))),
-  initialCommand: z.optional(z.string().check(z.maxLength(100_000))),
   launch: z.optional(DaemonTerminalLaunchIntentSchema),
+  // Reader-only 0.2 seam; normalize before either RPC or Action admission.
+  initialCommand: z.optional(z.string().check(z.maxLength(100_000))),
   // Attribution is not authority: the receiving Session owner must prove this
   // identity before admitting a Session-scoped terminal.
   sessionId: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
-}).check(z.refine((value) => value.initialCommand === undefined || value.launch === undefined, { message: 'initialCommand and launch are mutually exclusive' })));
-export type DaemonTerminalEnsureRequest = z.infer<typeof DaemonTerminalEnsureRequestSchema>;
+}).check(
+  z.refine(value => value.initialCommand === undefined || value.launch === undefined,
+    { path: ['initialCommand'], message: 'initialCommand cannot be combined with launch' }),
+  z.refine(value => value.workspace?.kind !== 'managed'
+    || value.sessionId === undefined && value.launch === undefined && value.initialCommand === undefined,
+    { path: ['workspace'], message: 'A managed Project terminal opens its workspace shell' }),
+  z.refine(value => value.launch?.kind === 'service_shell'
+    ? value.cwd === undefined && value.workspace === undefined && value.sessionId === undefined
+    : value.launch?.kind !== 'agent_login' || value.workspace === undefined && value.sessionId === undefined,
+    { path: ['launch'], message: 'Native machine launches resolve their target context on the daemon' }),
+  z.overwrite(value => {
+    const { initialCommand, ...request } = value;
+    return initialCommand === undefined ? request : {
+      ...request, launch: { kind: 'shell_command' as const, command: initialCommand },
+    };
+  }),
+));
+// Current writers never emit the reader-only predecessor field.
+export type DaemonTerminalEnsureRequest = Omit<z.infer<typeof DaemonTerminalEnsureRequestSchema>, 'initialCommand'>;
 
 export const DaemonTerminalEnsureResponseSchema = lazyZodSchema(() => z.union([
   z.looseObject({
@@ -97,20 +145,6 @@ export const DaemonTerminalEnsureResponseSchema = lazyZodSchema(() => z.union([
 ]));
 export type DaemonTerminalEnsureResponse = z.infer<typeof DaemonTerminalEnsureResponseSchema>;
 
-export const DaemonTerminalStreamReadRequestSchema = lazyZodSchema(() => z.strictObject({
-  terminalId: z.string().check(z.minLength(1)),
-  cursor: z.number().check(z.int(), z.minimum(0)),
-  maxBytes: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(1024 * 1024))),
-  maxEvents: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(2048))),
-}));
-export type DaemonTerminalStreamReadRequest = z.infer<typeof DaemonTerminalStreamReadRequestSchema>;
-
-export const DaemonTerminalStreamEventDataSchema = lazyZodSchema(() => z.looseObject({
-  t: z.literal('data'),
-  data: z.string(),
-}));
-export type DaemonTerminalStreamEventData = z.infer<typeof DaemonTerminalStreamEventDataSchema>;
-
 export const DaemonTerminalStreamEventUrlSchema = lazyZodSchema(() => z.looseObject({
   t: z.literal('url'),
   url: z.string().check(z.url()),
@@ -118,39 +152,6 @@ export const DaemonTerminalStreamEventUrlSchema = lazyZodSchema(() => z.looseObj
   suggestOpen: z.optional(z.boolean()),
 }));
 export type DaemonTerminalStreamEventUrl = z.infer<typeof DaemonTerminalStreamEventUrlSchema>;
-
-export const DaemonTerminalStreamEventGapSchema = lazyZodSchema(() => z.looseObject({
-  t: z.literal('gap'),
-  droppedBefore: z.number().check(z.int(), z.minimum(0)),
-}));
-export type DaemonTerminalStreamEventGap = z.infer<typeof DaemonTerminalStreamEventGapSchema>;
-
-export const DaemonTerminalStreamEventExitSchema = lazyZodSchema(() => z.looseObject({
-  t: z.literal('exit'),
-  exitCode: z.nullable(z.number().check(z.int())),
-  signal: z.nullable(z.number().check(z.int())),
-}));
-export type DaemonTerminalStreamEventExit = z.infer<typeof DaemonTerminalStreamEventExitSchema>;
-
-export const DaemonTerminalStreamEventSchema = lazyZodSchema(() => z.discriminatedUnion('t', [
-  DaemonTerminalStreamEventDataSchema,
-  DaemonTerminalStreamEventUrlSchema,
-  DaemonTerminalStreamEventGapSchema,
-  DaemonTerminalStreamEventExitSchema,
-]));
-export type DaemonTerminalStreamEvent = z.infer<typeof DaemonTerminalStreamEventSchema>;
-
-export const DaemonTerminalStreamReadResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({
-    ok: z.literal(true),
-    terminalId: z.string().check(z.minLength(1)),
-    events: z.array(DaemonTerminalStreamEventSchema),
-    nextCursor: z.number().check(z.int(), z.minimum(0)),
-    done: z.boolean(),
-  }),
-  DaemonTerminalErrorSchema,
-]));
-export type DaemonTerminalStreamReadResponse = z.infer<typeof DaemonTerminalStreamReadResponseSchema>;
 
 export const DaemonTerminalInputRequestSchema = lazyZodSchema(() => z.strictObject({
   terminalId: z.string().check(z.minLength(1)),
@@ -189,7 +190,7 @@ export const DaemonTerminalCloseResponseSchema = lazyZodSchema(() => z.union([
 export type DaemonTerminalCloseResponse = z.infer<typeof DaemonTerminalCloseResponseSchema>;
 
 export const DaemonTerminalRestartRequestSchema = DaemonTerminalEnsureRequestSchema;
-export type DaemonTerminalRestartRequest = z.infer<typeof DaemonTerminalRestartRequestSchema>;
+export type DaemonTerminalRestartRequest = DaemonTerminalEnsureRequest;
 
 export const DaemonTerminalRestartResponseSchema = DaemonTerminalEnsureResponseSchema;
 export type DaemonTerminalRestartResponse = z.infer<typeof DaemonTerminalRestartResponseSchema>;

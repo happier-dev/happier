@@ -4,7 +4,7 @@ import {
     EXTERNAL_SESSION_OPERATION_TIMELINES_V1,
     ExternalSessionOperationProgressV1Schema,
     type ExternalSessionOperationProgressV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/external/operationV1';
 
 import { presentExternalSessionOperationProgress } from './externalSessionOperationProgressPresentation';
 
@@ -239,6 +239,23 @@ describe('presentExternalSessionOperationProgress', () => {
         ]);
     });
 
+    // An unknown total reads as indeterminate activity only while the import runs; paused, it shows what was
+    // really imported (nothing yet), so a stopped import never animates as if it were working.
+    it('shows an unknown total as activity only while running, and as the real count while paused', () => {
+        const checkpoint = { sourcePagesRead: 0, stagedItemCount: 0, importedItemCount: 0, requiredItemFailures: EMPTY_FAILURES };
+        const running = presentExternalSessionOperationProgress(
+            createProgress({ status: 'running', phase: 'staging', checkpoint }),
+            { observationContext: 'live', originAvailability: 'online' },
+        );
+        expect(running.importProgress).toEqual({ importedItemCount: 0, totalItemEstimate: null, ratio: null });
+
+        const paused = presentExternalSessionOperationProgress(
+            createProgress({ status: 'awaiting_user_resume', phase: 'staging', retryTargetPhase: 'staging', checkpoint }),
+            { observationContext: 'hydrated', originAvailability: 'online' },
+        );
+        expect(paused.importProgress).toEqual({ importedItemCount: 0, totalItemEstimate: null, ratio: 0 });
+    });
+
     it('reports an unknown origin as unknown instead of asserting it is offline', () => {
         const progress = createProgress({
             status: 'awaiting_user_resume',
@@ -265,11 +282,43 @@ describe('presentExternalSessionOperationProgress', () => {
         ]);
     });
 
-    it('offers separately confirmed whole-session discard only for an initial partial fence', () => {
-        const initialPartial = createProgress({
-            status: 'awaiting_user_resume',
+    it.each([
+        ['running', 'externalSessions.operationStatusRunning'],
+        ['cancel_requested', 'externalSessions.operationStatusCancelling'],
+    ] as const)('reports an active import with a committed batch as %s', (status, summaryKey) => {
+        const progress = createProgress({
+            status,
             phase: 'importing',
-            retryTargetPhase: 'importing',
+            currentStorageState: 'server_partial',
+            checkpoint: {
+                sourcePagesRead: 2,
+                stagedItemCount: 12,
+                importedItemCount: 8,
+                requiredItemFailures: EMPTY_FAILURES,
+                acceptedThroughServerSeq: 8,
+            },
+            fence: {
+                kind: 'initial_server_partial',
+                acceptedThroughServerSeq: 8,
+            },
+        });
+
+        const presentation = presentExternalSessionOperationProgress(progress, {
+            observationContext: 'live',
+            originAvailability: 'online',
+        });
+
+        expect(presentation.summaryKey).toBe(summaryKey);
+    });
+
+    it.each([
+        ['awaiting_user_resume', ['resume', 'cancel', 'discard']],
+        ['cancelled', ['discard']],
+    ] as const)('keeps recovery visible for a hydrated initial partial in %s', (status, actions) => {
+        const initialPartial = createProgress({
+            status,
+            phase: 'importing',
+            ...(status === 'awaiting_user_resume' ? { retryTargetPhase: 'importing' } : {}),
             currentStorageState: 'server_partial',
             checkpoint: {
                 sourcePagesRead: 2,
@@ -290,7 +339,7 @@ describe('presentExternalSessionOperationProgress', () => {
         });
 
         expect(presentation.summaryKey).toBe('externalSessions.operationStatusImportIncomplete');
-        expect(presentation.actions.map((action) => action.kind)).toEqual(['resume', 'cancel', 'discard']);
+        expect(presentation.actions.map((action) => action.kind)).toEqual(actions);
         expect(presentation.discardRequiresConfirmation).toBe(true);
     });
 
@@ -354,38 +403,48 @@ describe('presentExternalSessionOperationProgress', () => {
         },
     );
 
-    it('preserves the published snapshot and never offers discard for an incomplete catch-up', () => {
+    it.each([
+        ['running', 'importing', ['cancel']],
+        ['cancel_requested', 'importing', ['cancel']],
+        ['failed', 'importing', []],
+        ['awaiting_user_resume', 'importing', ['resume']],
+        ['awaiting_user_resume', 'validating', ['resume']],
+    ] as const)('preserves the snapshot and valid controls during catch-up in %s/%s', (status, phase, actions) => {
         const publication = {
             materializationPublicationId: 'publication-1',
             materializedThroughSourceAt: 100,
             publishedThroughServerSeq: 24,
         };
         const incompleteUpdate = createProgress({
-            status: 'failed',
-            phase: 'importing',
-            retryTargetPhase: 'importing',
+            status,
+            phase,
+            ...(status === 'failed' || status === 'awaiting_user_resume' ? { retryTargetPhase: phase } : {}),
             priorStableStorage: {
                 state: 'snapshot_complete',
                 publication,
             },
             currentStorageState: 'snapshot_complete',
-            checkpoint: {
-                sourcePagesRead: 2,
-                stagedItemCount: 12,
-                importedItemCount: 8,
-                requiredItemFailures: EMPTY_FAILURES,
-                acceptedThroughServerSeq: 28,
-            },
+            ...(phase === 'importing' ? {
+                checkpoint: {
+                    sourcePagesRead: 2,
+                    stagedItemCount: 12,
+                    importedItemCount: 8,
+                    requiredItemFailures: EMPTY_FAILURES,
+                    acceptedThroughServerSeq: 28,
+                },
+            } : {}),
             fence: {
                 kind: 'incomplete_update',
                 publication,
             },
             publication,
-            error: {
-                code: 'historical_import_failed',
-                retryable: false,
-                occurredAtMs: 1_700_000_000_000,
-            },
+            ...(status === 'failed' ? {
+                error: {
+                    code: 'historical_import_failed',
+                    retryable: false,
+                    occurredAtMs: 1_700_000_000_000,
+                },
+            } : {}),
         });
 
         const presentation = presentExternalSessionOperationProgress(incompleteUpdate, {
@@ -393,12 +452,13 @@ describe('presentExternalSessionOperationProgress', () => {
             originAvailability: 'online',
         });
 
-        expect(presentation.summaryKey).toBe('externalSessions.operationStatusUpdateIncomplete');
-        expect(presentation.actions).toEqual([]);
+        expect(presentation.actions.map((action) => action.kind)).toEqual(actions);
         expect(presentation.publishedThroughServerSeq).toBe(24);
     });
 
-    it('offers Resume only for the exact persisted-takeover admission recovery shape', () => {
+    it.each([
+        'admission_failed', 'source_changed', 'required_items_failed',
+    ] as const)('offers Resume for the persisted-takeover admission failure %s', (code) => {
         const progress = createProgress({
             request: {
                 plan: 'takeover',
@@ -417,7 +477,7 @@ describe('presentExternalSessionOperationProgress', () => {
                 publishedThroughServerSeq: 24,
             },
             error: {
-                code: 'admission_failed',
+                code,
                 retryable: true,
                 occurredAtMs: 1_700_000_000_000,
             },
@@ -551,8 +611,67 @@ describe('presentExternalSessionOperationProgress', () => {
         ]);
     });
 
+    it('keeps a failed read actionable without asking to reconnect the source Machine', () => {
+        const progress = ExternalSessionOperationProgressV1Schema.parse({
+            ...createProgress({
+                request: {
+                    plan: 'takeover',
+                    targetStorageMode: 'external-linked',
+                    targetRuntimeMode: 'terminal',
+                },
+                status: 'failed',
+                phase: 'admitting',
+                retryTargetPhase: 'admitting',
+                error: { code: 'admission_failed', retryable: true, occurredAtMs: 1_700_000_000_000 },
+            }),
+            error: {
+                code: 'read_failed',
+                retryable: true,
+                occurredAtMs: 1_700_000_000_000,
+            },
+        });
+
+        expect(presentExternalSessionOperationProgress(progress, {
+            observationContext: 'hydrated',
+            originAvailability: 'online',
+        })).toMatchObject({
+            detailKey: 'externalSessions.transcriptLoadFailed',
+            actions: expect.arrayContaining([expect.objectContaining({ kind: 'retry', enabled: true })]),
+        });
+    });
+
+    it.each([
+        ['timeout', 'externalSessions.operationErrorNativeLaunchTimeout'],
+        ['not_authorized', 'externalSessions.operationErrorNativeLaunchDenied'],
+    ] as const)('presents a native Takeover launch refusal (%s) with the existing Retry', (nativeErrorCode, detailKey) => {
+        const progress = createProgress({
+            request: { plan: 'takeover', targetStorageMode: 'external-linked', targetRuntimeMode: 'terminal' },
+            status: 'failed',
+            phase: 'admitting',
+            retryTargetPhase: 'admitting',
+            error: {
+                code: 'admission_failed',
+                retryable: true,
+                occurredAtMs: 1_700_000_000_000,
+                failureCause: {
+                    phase: 'external_session.takeover_launch', errorClass: 'Error', errorCode: null,
+                    nativeErrorCode, httpStatus: null,
+                },
+            },
+        });
+
+        expect(presentExternalSessionOperationProgress(progress, {
+            observationContext: 'hydrated', originAvailability: 'online',
+        })).toMatchObject({
+            detailKey,
+            actions: expect.arrayContaining([expect.objectContaining({ kind: 'retry', enabled: true })]),
+        });
+    });
+
     it.each([
         ['admitting', 'admission_failed', true],
+        ['admitting', 'source_changed', true],
+        ['admitting', 'required_items_failed', true],
         ['spawning', 'spawn_failed', false],
     ] as const)('offers Retry and only canonical safe cancellation for external-linked %s recovery', (
         phase,

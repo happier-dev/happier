@@ -32,6 +32,36 @@ const validContent = {
 } as const;
 
 describe('PluginWebhookDeliveryContentV1Schema', () => {
+  it('retains Bitbucket colon event keys only with its selected verified header', () => {
+    const content = { ...validContent, headers: [{ name: 'x-event-key', value: 'pullrequest:created' }],
+      verified: { ...validContent.verified, verifier: 'bitbucket_hmac_sha256_v1', eventType: 'pullrequest:created' } };
+    expect(PluginWebhookDeliveryContentV1Schema.parse(content)).toEqual(content);
+    expect(PluginWebhookDeliveryContentV1Schema.safeParse({ ...content,
+      headers: [{ name: 'x-hub-signature', value: 'secret' }] }).success).toBe(false);
+    expect(PluginWebhookDeliveryContentV1Schema.safeParse({ ...validContent,
+      headers: [{ name: 'x-github-event', value: 'pullrequest:created' }],
+      verified: { ...validContent.verified, eventType: 'pullrequest:created' } }).success).toBe(false);
+  });
+  it('retains GitLab event names with spaces while rejecting token retention and unrelated header relaxation', () => {
+    const content = { ...validContent, headers: [{ name: 'x-gitlab-event', value: 'Push Hook' }],
+      verified: { ...validContent.verified, verifier: 'gitlab_token_v1', eventType: 'Push Hook' } };
+    expect(PluginWebhookDeliveryContentV1Schema.parse(content)).toEqual(content);
+    expect(PluginWebhookDeliveryContentV1Schema.safeParse({ ...content,
+      headers: [{ name: 'x-gitlab-token', value: 'secret' }] }).success).toBe(false);
+    expect(PluginWebhookDeliveryContentV1Schema.safeParse({ ...validContent,
+      headers: [{ name: 'x-github-event', value: 'Push Hook' }],
+      verified: { ...validContent.verified, eventType: 'Push Hook' } }).success).toBe(false);
+    expect(PluginWebhookDeliveryContentV1Schema.safeParse({ ...content,
+      headers: [{ name: 'x-gitlab-event', value: 'Push Hook\n' }] }).success).toBe(false);
+  });
+  it('carries capability-authenticated handler content without a fabricated signing credential', () => {
+    const content = { ...validContent, headers: [], verified: {
+      verifier: 'capabilityUrl_v1', providerDeliveryId: 'sha256:body-digest',
+    } };
+    expect(PluginWebhookDeliveryContentV1Schema.parse(content)).toEqual(content);
+    expect(PluginWebhookDeliveryContentV1Schema.safeParse({ ...content,
+      headers: validContent.headers }).success).toBe(false);
+  });
   it('accepts the strict canonical GitHub content envelope', () => {
     expect(PluginWebhookDeliveryContentV1Schema.parse(validContent)).toEqual(validContent);
     expect(StoredPluginWebhookDeliveryContentV1Schema.parse({ t: 'plain', v: validContent })).toEqual({
@@ -159,6 +189,81 @@ describe('PluginWebhookDeliveryContentV1Schema', () => {
   });
 });
 
+describe('Sentry-verified webhook content and Action input', () => {
+  const sentryContent = {
+    ...validContent,
+    headers: [{ name: 'sentry-hook-resource', value: 'issue' }],
+    verified: {
+      verifier: 'sentry_hmac_sha256_v1',
+      providerDeliveryId: '6f1d4c4e-2a7b-4a51-9f3e-7f4a0a5b9c11',
+      eventType: 'issue',
+      credentialVersionId: 'wh_cred_1',
+    },
+  } as const;
+  const sentryActionInput = {
+    v: 1,
+    endpoint: { webhookContribution: { pluginId: 'acme.sentry', localId: 'sentry-events' }, sourceInstanceId: 'source-1' },
+    delivery: { deliveryId: 'delivery-1', attempt: 1, replay: 0, receivedAtMs: 1_700_000_000_000, providerDeliveryId: '6f1d4c4e-2a7b-4a51-9f3e-7f4a0a5b9c11' },
+    request: { contentType: 'application/json', headers: [{ name: 'sentry-hook-resource', value: 'issue' }], rawBodyBytes: 2, rawBodyBase64: 'e30=' },
+    verified: { verifier: 'sentry_hmac_sha256_v1', eventType: 'issue' },
+  } as const;
+
+  it('accepts the Sentry resource header as the verified event type', () => {
+    expect(PluginWebhookDeliveryContentV1Schema.parse(sentryContent)).toEqual(sentryContent);
+    expect(PluginWebhookActionInputV1Schema.parse(sentryActionInput)).toEqual(sentryActionInput);
+  });
+  it('carries the signed Linear event header into its webhook Action', () => {
+    const linearInput = {
+      ...sentryActionInput,
+      request: { ...sentryActionInput.request, headers: [{ name: 'linear-event', value: 'Comment' }] },
+      verified: { verifier: 'linear_hmac_sha256_v1', eventType: 'Comment' },
+    };
+    expect(PluginWebhookActionInputV1Schema.parse(linearInput)).toEqual(linearInput);
+  });
+
+  it('accepts standard_webhooks_v1 verified delivery content with no provider event header', () => {
+    const stdContent = {
+      ...validContent,
+      headers: [],
+      verified: {
+        verifier: 'standard_webhooks_v1',
+        providerDeliveryId: 'msg_01JSEP3415',
+        credentialVersionId: 'wh_cred_1',
+      },
+    } as const;
+    expect(PluginWebhookDeliveryContentV1Schema.parse(stdContent)).toEqual(stdContent);
+  });
+
+  it('accepts GitLab spaced Action events but refuses them under other verifiers or without the matching header', () => {
+    const input = { ...sentryActionInput,
+      request: { ...sentryActionInput.request, headers: [{ name: 'x-gitlab-event', value: 'Push Hook' }] },
+      verified: { verifier: 'gitlab_token_v1', eventType: 'Push Hook' } };
+    expect(PluginWebhookActionInputV1Schema.parse(input)).toEqual(input);
+    for (const verifier of ['github_hmac_sha256_v1', 'sentry_hmac_sha256_v1']) {
+      for (const headers of [[], [{ name: 'x-gitlab-event', value: 'Push Hook' }],
+        [{ name: verifier === 'github_hmac_sha256_v1' ? 'x-github-event' : 'sentry-hook-resource', value: 'Push Hook' }]]) {
+        expect(PluginWebhookActionInputV1Schema.safeParse({ ...input,
+          request: { ...input.request, headers }, verified: { verifier, eventType: 'Push Hook' } }).success).toBe(false);
+      }
+    }
+  });
+
+  it('refuses a selected header that belongs to another verifier', () => {
+    expect(PluginWebhookDeliveryContentV1Schema.safeParse({
+      ...sentryContent,
+      headers: [{ name: 'x-github-event', value: 'issue' }],
+    }).success).toBe(false);
+    expect(PluginWebhookDeliveryContentV1Schema.safeParse({
+      ...validContent,
+      headers: [{ name: 'sentry-hook-resource', value: 'issues' }],
+    }).success).toBe(false);
+    expect(PluginWebhookActionInputV1Schema.safeParse({
+      ...sentryActionInput,
+      request: { ...sentryActionInput.request, headers: [{ name: 'x-github-event', value: 'issue' }] },
+    }).success).toBe(false);
+  });
+});
+
 describe('PluginWebhookActionResultV1Schema', () => {
   it('keeps the result union and diagnostic code closed and bounded', () => {
     expect(PluginWebhookActionResultV1Schema.parse({ kind: 'settled', disposition: 'accepted' })).toEqual({
@@ -181,7 +286,7 @@ describe('PluginWebhookActionResultV1Schema', () => {
 });
 
 describe('PluginWebhookActionInputV1Schema', () => {
-  it('rejects plugin-supplied endpoint authority', () => {
+  it('carries the worker endpoint identity while refusing routing authority operands', () => {
     const input = {
       v: 1,
       endpoint: {
@@ -207,6 +312,9 @@ describe('PluginWebhookActionInputV1Schema', () => {
     expect(PluginWebhookActionInputV1Schema.safeParse({
       ...input,
       endpoint: { ...input.endpoint, webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA' },
+    }).success).toBe(true);
+    expect(PluginWebhookActionInputV1Schema.safeParse({ ...input,
+      endpoint: { ...input.endpoint, revision: 1, setup: { kind: 'capabilityUrl' } },
     }).success).toBe(false);
   });
 });

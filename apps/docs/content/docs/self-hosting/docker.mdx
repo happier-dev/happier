@@ -8,18 +8,20 @@ This page explains how to deploy **your own Happier Server** with Docker. It foc
 Use `/apps/server/.env.example` as your base env template and load the same values in Docker/Compose.
 If you want your Docker deployment to match the default port used by Happier’s managed self-host flows, set `PORT=53288` and publish `53288` (the examples below assume this).
 
+Preview no longer receives independent releases. After the next stable publication, the `:preview` Docker tag follows stable as a compatibility alias; use `:latest` for new deployments. Immutable preview tags retain their historical images.
+
 ## Prebuilt images (recommended)
 
 We publish preview Docker images on Docker Hub (recommended):
 
 ```bash
-docker pull happierdev/relay-server:preview
+docker pull happierdev/relay-server:latest
 ```
 
 We also publish the same images to GitHub Container Registry (GHCR):
 
 ```bash
-docker pull ghcr.io/happier-dev/relay-server:preview
+docker pull ghcr.io/happier-dev/relay-server:latest
 ```
 
 Published images:
@@ -35,16 +37,16 @@ Prebuilt `relay-server` images support the default SQLite setup and the document
 
 Tags:
 
-- `:preview` (floating preview tag)
+- `:preview` (compatibility alias following stable after the next stable publication)
 - `:preview-<short-sha>` (immutable preview build)
-- `:stable` / `:latest` (stable channel, when enabled)
+- `:stable` / `:latest` (stable channel)
 
 ## Updates
 
 Docker images do **not** update themselves. To upgrade, pull a newer tag and restart/recreate your container:
 
 ```bash
-docker pull happierdev/relay-server:preview
+docker pull happierdev/relay-server:latest
 docker compose up -d --force-recreate
 ```
 
@@ -73,7 +75,7 @@ The `relay-server` image defaults to the **light flavor + SQLite**, with all dat
 docker run --rm -p 53288:53288 \
   -e PORT=53288 \
   -v happier-server-data:/data \
-  happierdev/relay-server:preview
+  happierdev/relay-server:latest
 ```
 
 Configuration docs:
@@ -108,7 +110,7 @@ services:
       - pgdata:/var/lib/postgresql/data
 
   relay:
-    image: happierdev/relay-server:preview
+    image: happierdev/relay-server:latest
     ports:
       - "53288:53288"
     environment:
@@ -131,6 +133,46 @@ volumes:
 
 For S3/Minio instead of local files, set `HAPPIER_FILES_BACKEND=s3` and the `S3_*` env vars (see [Environment variables](/self-hosting/env)).
 
+### Prebuilt image: separate API, worker and web app
+
+To serve the web app separately and split the API from the worker, run the same
+pinned `relay-server` image twice with these runtime values:
+
+```dotenv
+HAPPIER_SERVER_FLAVOR=full
+HAPPIER_DB_PROVIDER=postgres
+HAPPIER_SERVER_UI_REQUIRED=0
+HAPPIER_SERVER_UI_DIR=
+HAPPIER_SOCKET_ADAPTER=redis-streams
+SERVER_ROLE=api        # worker on the second container
+RUN_MIGRATIONS=1       # 0 on the worker
+```
+
+Keep the same `DATABASE_URL`, `REDIS_URL`, `HANDY_MASTER_SECRET` and file-storage
+settings on both. Clearing `HAPPIER_SERVER_UI_DIR` turns off the bundled UI. A
+separate worker needs Redis and `HAPPIER_SOCKET_ADAPTER=redis-streams` on both
+containers. The API accepts client connections on port 3005; the worker does not
+serve the client API. Only the API runs migrations.
+
+Development change, pending publication: the generic `happierdev/webapp` and
+`ghcr.io/happier-dev/webapp` images serve the web app on port 8080. Set
+`HAPPIER_WEBAPP_SERVER_URL=https://your-api.example.com` when the container starts
+to pick your server without rebuilding. When it is unset, the build-time defaults
+and in-app server selection apply. Restart the container after changing it.
+
+The web app image sends no analytics or error reports by default. Set these
+optional values only to report to your own PostHog or Sentry project:
+
+```dotenv
+HAPPIER_WEBAPP_POSTHOG_KEY=phc_your_project_key
+HAPPIER_WEBAPP_POSTHOG_HOST=https://eu.i.posthog.com
+HAPPIER_WEBAPP_SENTRY_DSN=https://public-key@o0.ingest.sentry.io/0
+HAPPIER_WEBAPP_SENTRY_ENVIRONMENT=production
+```
+
+Leave a value unset to keep that service off. In-app analytics and crash-report
+opt-outs still apply.
+
 ## Optional: expose a relay securely with Tailscale
 
 If you want to access your self-hosted relay from a phone or remote machine without opening inbound ports, we recommend using **Tailscale** as a sidecar and publishing the server via **Tailscale Serve**.
@@ -141,12 +183,12 @@ This approach:
 - gives you a stable HTTPS URL inside your tailnet
 - keeps the Happier server image unprivileged (Tailscale runs in its own container)
 
-Minimal `docker-compose.yml` example (preview channel):
+Minimal `docker-compose.yml` example (stable channel):
 
 ```yaml
 services:
   relay:
-    image: happierdev/relay-server:preview
+    image: happierdev/relay-server:latest
     environment:
       PORT: "53288"
       # Optional:
@@ -207,9 +249,9 @@ The `server` and `server-worker` targets build from the source tree. The `relay-
 
 ```bash
 docker build -t happier-relay-server --target relay-server \
-  --build-arg HAPPIER_RELAY_SERVER_RELEASE_TAG=server-preview \
+  --build-arg HAPPIER_RELAY_SERVER_RELEASE_TAG=server-stable \
   --build-arg HAPPIER_RELAY_SERVER_VERSION=<server-runtime-version> \
-  --build-arg HAPPIER_RELAY_UI_WEB_RELEASE_TAG=ui-web-preview \
+  --build-arg HAPPIER_RELAY_UI_WEB_RELEASE_TAG=ui-web-stable \
   --build-arg HAPPIER_RELAY_UI_WEB_VERSION=<ui-web-version> \
   .
 ```
@@ -336,6 +378,17 @@ Image support depends on how the image was built. Prebuilt `relay-server` images
 
 This is useful for quick experiments. For production, prefer Docker Compose (next section) or set a restart policy and use an env file.
 
+For 0.3 development images, provision a separate private bucket for binary
+Artifacts and new Account Pet assets. Keep anonymous access disabled. If you
+omit `S3_PRIVATE_BUCKET`, public uploads still work and binary Artifact uploads
+return HTTP 503 with the reason `s3_private_bucket_missing`. Keep the existing
+private files volume when upgrading a Home with Pets already stored on disk.
+
+If the public S3 bucket cannot be opened at startup, the Home still serves
+sign-in, API and Sessions. Operations that need an unavailable bucket return
+an error. Check the startup warning and `/v1/features`, fix the reported
+configuration or S3 access, and restart the container.
+
 ### Full flavor (Postgres)
 
 ```bash
@@ -348,6 +401,7 @@ docker run --rm -p 53288:53288 \
   -e S3_PORT='9000' \
   -e S3_USE_SSL='false' \
   -e S3_BUCKET='happier-public' \
+  -e S3_PRIVATE_BUCKET='happier-private' \
   -e S3_PUBLIC_URL='https://files.example.com/happier-public' \
   -e S3_ACCESS_KEY='...' \
   -e S3_SECRET_KEY='...' \
@@ -373,6 +427,7 @@ docker run --rm -p 53288:53288 \
   -e S3_PORT='9000' \
   -e S3_USE_SSL='false' \
   -e S3_BUCKET='happier-public' \
+  -e S3_PRIVATE_BUCKET='happier-private' \
   -e S3_PUBLIC_URL='https://files.example.com/happier-public' \
   -e S3_ACCESS_KEY='...' \
   -e S3_SECRET_KEY='...' \
@@ -486,6 +541,8 @@ services:
       S3_PORT: "9000"
       S3_USE_SSL: "false"
       S3_BUCKET: happier-public
+      # 0.3 development: provision this bucket with anonymous access disabled.
+      S3_PRIVATE_BUCKET: happier-private
       # For Minio behind a reverse proxy, set this to your public files URL.
       S3_PUBLIC_URL: https://files.example.com/happier-public
       S3_ACCESS_KEY: minioadmin
@@ -542,6 +599,8 @@ services:
       S3_PORT: "9000"
       S3_USE_SSL: "false"
       S3_BUCKET: happier-public
+      # 0.3 development: provision this bucket with anonymous access disabled.
+      S3_PRIVATE_BUCKET: happier-private
       S3_PUBLIC_URL: https://files.example.com/happier-public
       S3_ACCESS_KEY: minioadmin
       S3_SECRET_KEY: minioadmin
@@ -751,6 +810,12 @@ If you deploy with Dokploy, the recommended shape is:
 
 Prometheus should scrape the internal API and worker service names directly. Expose Grafana publicly only behind authentication. Keep Prometheus and Alertmanager private unless you have a specific reason to expose them.
 
+## Logs
+
+The server images set `NODE_ENV=production`, so the server writes JSON to stdout, one object per line, so `docker logs` and log collectors (Loki, Datadog, CloudWatch, Fluent Bit) can parse it directly. JSON output needs no extra thread and stays idle while the server is idle.
+
+For human-readable lines, set `HAPPIER_SERVER_LOG_FORMAT=pretty` in Home settings, or pass it as an environment variable (`-e HAPPIER_SERVER_LOG_FORMAT=pretty`). An environment value takes precedence over Home settings. Pretty output runs a formatting worker thread that wakes about once a second even when nothing is logged. The format applies on restart. Use `HAPPIER_SERVER_LOG_LEVEL` to change verbosity; see [Environment variables](/self-hosting/env#logging).
+
 ## Migrations
 
 The source-built `server` target and prebuilt `relay-server` image run migrations by default. `HAPPIER_DB_PROVIDER` selects the database independently of flavor. Packaged SQLite uses its in-process startup migration owner; keep that database on persistent single-node storage.
@@ -786,7 +851,7 @@ Run the published `relay-server` image with the plain manifests in [the server d
 
 You need a namespace, `kubectl`, a reachable Postgres database, a provisioned S3 bucket, and a TLS ingress or Gateway that supports WebSocket upgrades. Managed Postgres, CloudNativePG, or your existing database deployment can supply the database. Keep its backups and lifecycle independent of the API pods.
 
-Choose a published image for your release channel and pin **the same digest** in `server.yaml` and `migrate.yaml`. `:preview` in the examples is a discovery default, not an immutable deployment. Check the [published tags](https://hub.docker.com/r/happierdev/relay-server/tags) rather than assuming a floating channel tracks another one. Use manifests from the matching source revision; newer migration commands must not be assumed to exist in historical source/Yarn images.
+Choose a published image for your release channel and pin **the same digest** in `server.yaml` and `migrate.yaml`. `:latest` in the examples is a discovery default, not an immutable deployment. Check the [published tags](https://hub.docker.com/r/happierdev/relay-server/tags) rather than assuming a floating channel tracks another one. Use manifests from the matching source revision; newer migration commands must not be assumed to exist in historical source/Yarn images.
 
 The image declares a named non-root user. Set numeric `runAsUser: 1000` and `runAsGroup: 1000`, as the examples do, so `runAsNonRoot` can be checked by Kubernetes. Verify the UID for your chosen image before deploying it:
 

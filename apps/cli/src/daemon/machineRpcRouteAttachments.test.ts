@@ -14,11 +14,34 @@ import { createProcessOwnershipRuntime } from './processes/ownership/processOwne
 import { createLeftBehindPass } from './processes/leftBehind/leftBehindPass';
 import { DaemonComputerActionExecuteResponseV1Schema } from '@happier-dev/protocol/computer/v1';
 import { ApiMachineClient } from '@/api/apiMachine';
+import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observeMachineAdminAccess';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createComputerRoutes } from './computer/routes';
 import { createMachineLiveStreamCaptureRegistry } from './peer/mediation/stream/captureRegistry';
 
 describe('daemon machine RPC route attachments', () => {
+  it('keeps installed Setup receivers through prepare, attachment and transport replacement', async () => {
+    const { createDaemonMachineRpcRouteAttachmentCache } = await import('./machineRpcRouteAttachments');
+    const cache = createDaemonMachineRpcRouteAttachmentCache({ getApiMachineForSessions: () => null });
+    cache.attachMachineReachabilityRoutes({ target: () => null,
+      agentIsolation: { read: () => undefined },
+      adminAccess: { observer: createMachineAdminAccessObserver({ onChanged: async () => {} }) },
+      getMachineClient: () => null });
+    const clients: ApiMachineClient[] = [];
+    try {
+      for (const id of ['initial', 'replacement']) {
+        const client = new ApiMachineClient('test-token', { id, encryptionMode: 'plain',
+          metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+        clients.push(client);
+        cache.prepareApiMachineForSessions(client);
+        cache.attachApiMachineForSessions(client);
+        cache.attachApiMachineForSessions(client);
+        const manager: unknown = Reflect.get(client, 'rpcHandlerManager');
+        if (!(manager instanceof RpcHandlerManager)) throw new Error('Missing machine RPC owner');
+        expect(manager.hasHandler('machines.reachability.inspect')).toBe(true);
+      }
+    } finally { for (const client of clients) client.shutdown(); }
+  });
   it('dispatches Computer RPC after delayed machine attachment and transport replacement, including unavailable owners', async () => {
     const { createDaemonMachineRpcRouteAttachmentCache } = await import('./machineRpcRouteAttachments');
     let active: ApiMachineClient | null = null;
@@ -43,7 +66,7 @@ describe('daemon machine RPC route attachments', () => {
         { sessionId: 'session-computer', actionId: 'computer.targets.list', input: { machineId: 'machine-computer' } },
         { verifiedPeerAuthority: authority })).result;
     try {
-      cache.attachComputerRoutes(() => current);
+      cache.attachDevicesRoleRoutes({ resolveComputer: () => current });
       const first = attach();
       // No native process is launched for an unsupported display; real routes return a typed refusal.
       expect(await list(first, 'present_user')).toMatchObject({ ok: false, errorCode: 'target_unsupported' });
@@ -53,8 +76,15 @@ describe('daemon machine RPC route attachments', () => {
       current = null;
       expect(await list(replacement, 'present_user')).toEqual({ ok: false, errorCode: 'computer_unavailable', error: 'computer_unavailable' });
       // Owner publication after the transport already exists follows the same attachment path.
-      cache.attachComputerRoutes(() => routes);
+      cache.attachDevicesRoleRoutes({ resolveComputer: () => routes });
       expect(await list(replacement, 'present_user')).toMatchObject({ ok: false, errorCode: 'target_unsupported' });
+      // The devices role's families are one owned set: the native-view browser imports ride with it.
+      expect(replacement.hasHandler(RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES)).toBe(true);
+      // Stopping the role withdraws the whole set from the live transport and from later replays.
+      cache.attachDevicesRoleRoutes(null);
+      expect(replacement.hasHandler(RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE)).toBe(false);
+      expect(replacement.hasHandler(RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES)).toBe(false);
+      expect(attach().hasHandler(RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE)).toBe(false);
     } finally {
       for (const client of clients) client.shutdown();
       await routes.dispose();
@@ -177,7 +207,7 @@ describe('daemon machine RPC route attachments', () => {
     cache.attachApiMachineForSessions(replacement as never);
     expect(await installed(request)).toEqual(projection);
   });
-  it('caches route families and reattaches browser recording routes when machine RPC becomes available later', async () => {
+  it('caches local-service and simulator routes when machine RPC becomes available later', async () => {
     const { createDaemonMachineRpcRouteAttachmentCache } = await import('./machineRpcRouteAttachments');
     const localServicesPreview = { getSnapshot: vi.fn() };
     const localServices = {
@@ -186,17 +216,11 @@ describe('daemon machine RPC route attachments', () => {
       localServicesPreview,
       localServicesActions: { execute: vi.fn() },
     };
-    const browserDiagnostics = { getSnapshot: vi.fn() };
-    const browserContext = { dispatch: vi.fn() };
-    const browserRecording = { startRecording: vi.fn() };
     const simulatorPreview = { getSnapshot: vi.fn(), dispatchAction: vi.fn() };
     let apiMachineForSessions: null | {
       registerLocalServicesPreviewRoutes: ReturnType<typeof vi.fn>;
       registerLocalServicesRoutes: ReturnType<typeof vi.fn>;
-      registerBrowserContextRoutes: ReturnType<typeof vi.fn>;
-      registerBrowserDiagnosticsRoutes: ReturnType<typeof vi.fn>;
-      registerBrowserRecordingRoutes: ReturnType<typeof vi.fn>;
-      registerSimulatorPreviewRoutes: ReturnType<typeof vi.fn>;
+      replaceDevicesRoleRoutes: ReturnType<typeof vi.fn>;
     } = null;
     const cache = createDaemonMachineRpcRouteAttachmentCache({
       getApiMachineForSessions: () => apiMachineForSessions as never,
@@ -204,18 +228,12 @@ describe('daemon machine RPC route attachments', () => {
 
     cache.attachLocalServicesPreviewRoutes(localServicesPreview as never);
     cache.attachLocalServicesRoutes(localServices as never);
-    cache.attachBrowserContextRoutes(browserContext as never);
-    cache.attachBrowserDiagnosticsRoutes(browserDiagnostics as never);
-    cache.attachBrowserRecordingRoutes(browserRecording as never);
-    cache.attachSimulatorPreviewRoutes(simulatorPreview as never);
+    cache.attachDevicesRoleRoutes({ simulatorPreview: simulatorPreview as never });
 
     apiMachineForSessions = {
       registerLocalServicesPreviewRoutes: vi.fn(),
       registerLocalServicesRoutes: vi.fn(),
-      registerBrowserContextRoutes: vi.fn(),
-      registerBrowserDiagnosticsRoutes: vi.fn(),
-      registerBrowserRecordingRoutes: vi.fn(),
-      registerSimulatorPreviewRoutes: vi.fn(),
+      replaceDevicesRoleRoutes: vi.fn(),
     };
     cache.attachApiMachineForSessions(apiMachineForSessions as never);
 
@@ -225,30 +243,7 @@ describe('daemon machine RPC route attachments', () => {
       localServicesLauncher: localServices.localServicesLauncher,
       localServicesActions: localServices.localServicesActions,
     });
-    expect(apiMachineForSessions.registerBrowserContextRoutes).toHaveBeenCalledWith(browserContext);
-    expect(apiMachineForSessions.registerBrowserDiagnosticsRoutes).toHaveBeenCalledWith(browserDiagnostics);
-    expect(apiMachineForSessions.registerBrowserRecordingRoutes).toHaveBeenCalledWith(browserRecording);
-    expect(apiMachineForSessions.registerSimulatorPreviewRoutes).toHaveBeenCalledWith(simulatorPreview);
-  });
-
-  it('registers browser recording routes immediately when machine RPC is already available', async () => {
-    const { createDaemonMachineRpcRouteAttachmentCache } = await import('./machineRpcRouteAttachments');
-    const apiMachineForSessions = {
-      registerLocalServicesPreviewRoutes: vi.fn(),
-      registerLocalServicesRoutes: vi.fn(),
-      registerBrowserContextRoutes: vi.fn(),
-      registerBrowserDiagnosticsRoutes: vi.fn(),
-      registerBrowserRecordingRoutes: vi.fn(),
-      registerSimulatorPreviewRoutes: vi.fn(),
-    };
-    const cache = createDaemonMachineRpcRouteAttachmentCache({
-      getApiMachineForSessions: () => apiMachineForSessions as never,
-    });
-    const browserRecording = { startRecording: vi.fn() };
-
-    cache.attachBrowserRecordingRoutes(browserRecording as never);
-
-    expect(apiMachineForSessions.registerBrowserRecordingRoutes).toHaveBeenCalledWith(browserRecording);
+    expect(apiMachineForSessions.replaceDevicesRoleRoutes).toHaveBeenCalledWith({ simulatorPreview });
   });
 
   it('caches the connected-account daemon runtime and reattaches it to a replacement machine client', async () => {
@@ -314,10 +309,7 @@ describe('daemon machine RPC route attachments', () => {
     const apiMachineForSessions = {
       registerLocalServicesPreviewRoutes: vi.fn(),
       registerLocalServicesRoutes: vi.fn(),
-      registerBrowserContextRoutes: vi.fn(),
-      registerBrowserDiagnosticsRoutes: vi.fn(),
-      registerBrowserRecordingRoutes: vi.fn(),
-      registerSimulatorPreviewRoutes: vi.fn(),
+      replaceDevicesRoleRoutes: vi.fn(),
     };
     const cache = createDaemonMachineRpcRouteAttachmentCache({
       getApiMachineForSessions: () => apiMachineForSessions as never,

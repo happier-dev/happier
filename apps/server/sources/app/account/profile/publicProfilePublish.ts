@@ -1,17 +1,17 @@
-import { PublicProfilePublishBodyV1Schema, PublicProfileRefreshBodyV1Schema, PublicProfileAppearanceV1Schema,
+import { PublicProfileAppearanceV1Schema,
     type PublicProfileMutationResultV1, type PublicProfilePublishBodyV1, type PublicProfileRefreshBodyV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { projectPublicProfileSnapshot, projectPublicProfileMetadata, validatePublicProfileLayout } from '@happier-dev/protocol/account/projectPublicProfile';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { inTx } from '@/storage/inTx';
-import { publicProfileUnavailable, publicProfileUpdated, readStoredPublicProfileAppearance, readPublicProfileForMutationInTx, type PublicProfileServerDependencies } from './publicProfileStorage';
+import { publicProfileUnavailable, publicProfileUpdated, readStoredPublicProfileAppearance, readPublicProfileForMutationInTx, updatePublicProfileInTx, createPublicProfileInTx, type PublicProfileServerDependencies } from './publicProfileStorage';
 import { replacePublicProfileSnapshotInTx } from './publicProfileRefresh';
 import { preparePublicProfilePicture, completePublicProfilePictureInTx, retirePublicProfilePictureInTx,
     discardPublicProfilePicture, cleanupPublicProfilePicturesAfterCommit } from './publicProfilePicture';
 import { log } from '@/utils/logging/log';
+import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 
 /** Stores only the exact reviewed public disclosure, without changing Account mode or keys. */
-export async function publishPublicProfile(accountId: string, input: PublicProfilePublishBodyV1, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileMutationResultV1> {
-    const body = PublicProfilePublishBodyV1Schema.parse(input);
+export async function publishPublicProfile(accountId: string, body: PublicProfilePublishBodyV1, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileMutationResultV1> {
     const layout = validatePublicProfileLayout(body.layout);
     const candidate = await preparePublicProfilePicture({ accountId, atmosphere: body.appearance.atmosphere });
     if (!candidate.ok) return publicProfileUnavailable('asset_unavailable');
@@ -19,6 +19,9 @@ export async function publishPublicProfile(accountId: string, input: PublicProfi
     try {
         const appearance = PublicProfileAppearanceV1Schema.parse({ ...body.appearance, atmosphere: prepared.atmosphere });
         return await inTx(async tx => {
+            // Publishing admits the current identity and may create the row;
+            // release must not clear the handle between that admission and creation.
+            await acquireAccountChangePublicationLocksInTx(tx, [accountId], { includeSingleAccount: true, intent: 'exclusive' });
             const row = await readPublicProfileForMutationInTx(tx, accountId);
             const context = await deps.readPublicationContext(tx, accountId, env);
             if (!context.handle) return publicProfileUnavailable('username_required');
@@ -36,7 +39,8 @@ export async function publishPublicProfile(accountId: string, input: PublicProfi
                 projectSelections: body.policy.fields.projects ? body.projectSelections : [] }), queryJson: JSON.stringify(normalizeUsageQuery(body.query)),
                 snapshotJson: JSON.stringify(projectPublicProfileSnapshot(body.snapshot, body.policy)), layoutJson: JSON.stringify(layout),
                 appearanceJson: JSON.stringify(appearance), publishedAt: row?.publishedAt ?? new Date() };
-            return publicProfileUpdated(await tx.accountPublicProfile.upsert({ where: { accountId }, create: { accountId, ...data }, update: data }));
+            return publicProfileUpdated(row ? await updatePublicProfileInTx(tx, row, data)
+                : await createPublicProfileInTx(tx, { accountId, ...data }));
         }, { isolationLevel: 'ReadCommitted' });
     } finally {
         await discardPublicProfilePicture(prepared).catch(() => {
@@ -47,8 +51,7 @@ export async function publishPublicProfile(accountId: string, input: PublicProfi
 }
 
 /** Resume preserves the stored edition and consent, admitting fresh facts before publication. */
-export async function resumePublicProfile(accountId: string, input: PublicProfileRefreshBodyV1,
+export async function resumePublicProfile(accountId: string, body: PublicProfileRefreshBodyV1,
     env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileMutationResultV1> {
-    const body = PublicProfileRefreshBodyV1Schema.parse(input);
     return inTx(tx => replacePublicProfileSnapshotInTx(tx, accountId, body, env, deps, 'resume'), { isolationLevel: 'ReadCommitted' });
 }

@@ -4,14 +4,19 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { renderHook } from '@/dev/testkit';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { openSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1, sealSessionOwnerDisplayEnvelopeV1,
-    projectSessionDisplayV1, projectLegacySessionAccessCapabilitiesV1, SessionSharedMetadataV1Schema } from '@happier-dev/protocol';
+    projectSessionDisplayV1} from '@happier-dev/protocol/sessions';
+import { projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
@@ -22,6 +27,174 @@ const { loadSyncTuning } = await import('@/sync/runtime/syncTuning');
 const initialState = storage.getState();
 let homes: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 afterEach(async () => { await homes?.dispose(); homes = undefined; storage.setState(initialState, true); });
+
+it('acquires the 204 cold restored tab titles as one display demand without publishing full Sessions', async () => {
+    const { sync } = await import('@/sync/syncEngine');
+    const { resolveCompactAppDestinations, resolveDestinationRefFromHref, useDestinationInstanceTitles } =
+        await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+    const { isSessionListRowVisible, retainVisibleSessionListSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+    const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+    const records = Array.from({ length: 204 }, (_, index) => createPlainSessionCurrentProjectionRecordFixture({
+        id: `restored-title-${index}`, metadataVersion: 7,
+        metadata: { name: `Restored ${index}`, path: `/restored/${index}`, host: 'owner-host' },
+    }));
+    const persisted = createSessionMetadataHttpBoundary(() => ({}));
+    for (const record of records) persisted.replaceSession(record.id, record);
+    let listRestored = false;
+    const transport = createSessionReadBatchHttpBoundary(request => {
+        if (request.path === '/v2/sessions' && !listRestored) return Response.json({ sessions: [], hasNext: false, nextCursor: null });
+        return persisted.handle(request.url, { method: request.method, headers: request.headers,
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })
+            ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+    });
+    homes = await serveAccountHomes({ homes: [{ key: 'owner', serverUrl: 'https://restored-title-demand.test',
+        accountId: 'restored-title-demand', currentAccount: true }], route: request => transport.handle(request) });
+    await homes.restoreActiveConnection();
+    await sync.refreshSessions({ awaitSessionListHydration: true });
+    const serverId = homes.homes.owner!.id;
+    const warmRows = Array.from({ length: 27 }, (_, index) => createSessionListRenderableSessionFixture({
+        id: `warm-title-${index}`, metadata: { name: `Warm ${index}`, path: `/warm/${index}`, host: 'owner-host' },
+    }));
+    storage.getState().applyServerScopedSessionListRows(serverId, warmRows, { source: 'rowOnly', mode: 'append' });
+    const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+    const entries = [...records, ...warmRows].map(record => {
+        const ref = resolveDestinationRefFromHref(catalog, `/session/${record.id}?serverId=${encodeURIComponent(serverId)}`);
+        if (!ref) throw new Error('Expected the registered Session destination');
+        return { key: record.id, ref };
+    });
+    let fullPublications = 0;
+    let rowPublications = 0;
+    const unsubscribe = storage.subscribe((state, previous) => {
+        if (state.sessions !== previous.sessions) fullPublications++;
+        if (state.sessionListRowsByServerId !== previous.sessionListRowsByServerId) rowPublications++;
+    });
+    const batches = () => homes!.httpRequests.filter(request => request.path === '/v2/sessions/read-batch');
+    const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
+    try {
+        expect(isSessionListRowVisible(records[0]!.id, serverId)).toBe(true);
+        await vi.waitFor(() => expect(hook.getCurrent()[records[203]!.id]).toBe('Restored 203'), { timeout: 20_000 });
+        for (const [index, record] of records.entries()) expect(hook.getCurrent()[record.id]).toBe(`Restored ${index}`);
+        expect(hook.getCurrent()['warm-title-26']).toBe('Warm 26');
+        expect(fullPublications).toBe(0);
+        expect(rowPublications).toBe(1);
+        expect(persisted.writes).toEqual([]);
+        expect(Object.keys(storage.getState().sessions)).toEqual([]);
+        expect(batches()).toHaveLength(1);
+        expect(batches()[0]!.body).toMatchObject({ sessionIds: records.map(record => record.id), includeTurns: false, includeMessages: false });
+        const settledRows = storage.getState().sessionListRowsByServerId[serverId];
+        await hook.rerender();
+        expect(batches()).toHaveLength(1);
+        expect(storage.getState().sessionListRowsByServerId[serverId]).toBe(settledRows);
+        expect(rowPublications).toBe(1);
+        listRestored = true;
+        await sync.refreshSessions({ awaitSessionListHydration: true });
+        expect(fullPublications).toBe(0);
+        expect(Object.keys(storage.getState().sessions)).toEqual([]);
+        expect(batches()).toHaveLength(1);
+        persisted.replaceSession(records[0]!.id, createPlainSessionCurrentProjectionRecordFixture({
+            id: records[0]!.id, metadataVersion: 8,
+            metadata: { name: 'Renamed restored title', path: '/restored/0', host: 'owner-host' },
+        }));
+        await sync.hydrateSessionListRows([{ serverId, sessionId: records[0]!.id }], { contentDemand: 'list-display' });
+        await vi.waitFor(() => expect(hook.getCurrent()[records[0]!.id]).toBe('Renamed restored title'));
+        expect(storage.getState().sessionListRowsByServerId[serverId]?.[records[1]!.id]).toBe(settledRows?.[records[1]!.id]);
+        expect(fullPublications).toBe(0);
+        expect(rowPublications).toBe(2);
+        expect(batches()).toHaveLength(2);
+        expect(batches()[1]!.body).toMatchObject({ sessionIds: [records[0]!.id] });
+        const releaseFull = retainVisibleSessionListSurfaces([{ serverId, sessionId: records[0]!.id }]);
+        try {
+            await sync.refreshSessions({ awaitSessionListHydration: true });
+            expect(Object.keys(storage.getState().sessions)).toEqual([records[0]!.id]);
+            expect(storage.getState().sessions[records[0]!.id]).toMatchObject({ id: records[0]!.id, serverId });
+        } finally { releaseFull(); }
+        expect(isSessionListRowVisible(records[0]!.id, serverId)).toBe(true);
+    } finally { unsubscribe(); await hook.unmount(); }
+    expect(isSessionListRowVisible(records[0]!.id, serverId)).toBe(false);
+});
+
+it('reads no idle Session bodies in a 3,391-Session Home and backfills a newly displayed row on demand', async () => {
+    const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+    const { retainVisibleSessionListSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+    const { sync } = await import('@/sync/syncEngine');
+    // Account A's observed inventory size, with constructed upgraded rows
+    // missing display sidecars and no mounted list or Session surface.
+    const records = Array.from({ length: 3_391 }, (_, index) => createPlainSessionCurrentProjectionRecordFixture({
+        id: `idle-display-${index}`, active: true, metadataVersion: 7,
+        metadata: { name: `Session ${index}`, path: `/project/${index}`, host: 'owner-host' },
+    }));
+    const persisted = createSessionMetadataHttpBoundary(() => ({}));
+    for (const record of records) persisted.replaceSession(record.id, record);
+    const transport = createSessionReadBatchHttpBoundary(async request => {
+        if (request.path === '/v2/sessions/metadata-upgrades') return Response.json({ sessionIds: [] });
+        if (request.path === '/v2/sessions') {
+            const response = persisted.handle(request.url)!;
+            const { sessions } = await response.json();
+            const page = sessions.slice(0, Number(request.url.searchParams.get('limit')) || 50);
+            return Response.json({ sessions: page, hasNext: true, nextCursor: 'next-page' });
+        }
+        return persisted.handle(request.url, { method: request.method, headers: request.headers,
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })
+            ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+    });
+    homes = await serveAccountHomes({ homes: [{ key: 'owner', serverUrl: 'https://idle-display-census.test',
+        accountId: 'idle-display-census', currentAccount: true }], route: request => transport.handle(request) });
+    await homes.restoreActiveConnection();
+    await sync.refreshSessions({ awaitSessionListHydration: true });
+    const batches = () => homes!.httpRequests.filter(request => request.path === '/v2/sessions/read-batch');
+    expect.soft(batches().length).toBe(0);
+    expect.soft(persisted.writes).toEqual([]);
+    await sync.refreshSessions({ awaitSessionListHydration: true });
+    expect(batches().length).toBe(0);
+    expect(persisted.writes).toEqual([]);
+    const address = { serverId: homes.homes.owner!.id, sessionId: records[0]!.id };
+    const release = retainVisibleSessionListSurfaces([address]);
+    try {
+        await sync.hydrateSessionListRows([address]);
+        await vi.waitFor(() => expect(persisted.writes).toEqual([address.sessionId]));
+        for (const request of batches()) expect(request.body).toMatchObject({ sessionIds: [address.sessionId] });
+        expect(storage.getState().sessionListRowsByServerId[address.serverId]?.[address.sessionId]?.metadata?.name).toBe('Session 0');
+        const response = persisted.handle(new URL(`/v2/sessions/${address.sessionId}`, homes.homes.owner!.serverUrl));
+        if (!response) throw new Error('Expected persisted display sidecar');
+        expect((await response.json()).session.displayProjectionV1).toMatchObject({ sourceMetadataVersion: 8 });
+    } finally { release(); }
+    const demandedReads = batches().length;
+    await sync.refreshSessions({ awaitSessionListHydration: true });
+    expect(batches().length).toBe(demandedReads);
+    expect(persisted.writes).toEqual([address.sessionId]);
+});
+
+it.each(['default', 'read-only'] as const)('retains full Session content with %s tuple-maintenance demand', async demand => {
+    const id = `full-${demand}`;
+    const persisted = createSessionMetadataHttpBoundary(() => ({}));
+    persisted.replaceSession(id, SessionCurrentProjectionRecordV1Schema.parse({ ...createPlainSessionCurrentProjectionRecordFixture({
+        id, metadataVersion: 7, agentStateVersion: 4,
+        metadata: { name: 'Private full Session', path: '/full/private', host: 'owner-host' },
+    }), agentState: JSON.stringify({ requests: {}, completedRequests: {} }) }));
+    const transport = createSessionReadBatchHttpBoundary(request => persisted.handle(request.url, {
+        method: request.method, headers: request.headers,
+        ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+    }) ?? undefined);
+    homes = await serveAccountHomes({ homes: [{ key: 'owner', serverUrl: `https://display-${demand}.test`,
+        accountId: `display-${demand}`, currentAccount: true }], route: request => transport.handle(request) });
+    const result = await runWithServerRequestAuthorityForServerAccountScope({ serverId: homes.homes.owner!.id, activeRequest: serverFetch },
+        authority => readSessionSnapshotsForAuthority({ authority, sessionIds: [id], includeTurns: false,
+            awaitDisplayProjectionMaintenance: true,
+            ...(demand === 'read-only' ? { includeMetadataTupleMutationSnapshot: false as const } : {}),
+        }));
+    const opened = result.get(id);
+    expect(opened).toMatchObject({ ok: true, snapshot: { session: {
+        ownerMetadataView: { name: 'Private full Session', path: '/full/private', host: 'owner-host' },
+        agentState: { requests: {}, completedRequests: {} },
+    } } });
+    if (!opened?.ok) throw new Error('Expected admitted full Session');
+    expect(opened.snapshot.displayProjectionMaintenance).toBe(demand === 'read-only' ? undefined : 'satisfied');
+    expect(persisted.writes).toEqual(demand === 'read-only' ? [] : [id]);
+    expect(homes.requests.filter(request => request.path === `/v2/sessions/${id}` && request.method === 'PATCH'))
+        .toHaveLength(demand === 'read-only' ? 0 : 1);
+    expect(homes.requests.filter(request => request.path === '/v2/sessions/read-batch')).toHaveLength(1);
+    expect(homes.requests.filter(request => request.path === `/v2/sessions/${id}` && request.method === 'GET')).toHaveLength(0);
+});
 
 it('returns the readable full Session before a held maintenance PATCH and completes maintenance after the reader releases its authority', async () => {
     const id = 'retained-first-open';
@@ -159,7 +332,7 @@ it.each(['recipient', 'owner-refused'] as const)('keeps actual %s full-read owne
         const credentials = authority.context.credentials;
         if (!credentials) throw new Error('Expected the captured recipient Account credentials');
         expect(await ensureSessionDisplayProjectionsForRead({ serverId: home.id, credentials,
-            request: authority.request, sessionIds: [id], isCurrent: () => true })).toBe(disposition === 'recipient');
+            request: authority.request, sessionIds: [id], isCurrent: () => true })).toBe(disposition === 'recipient' ? 'satisfied' : 'deferred');
     });
     expect(persisted.writes).toEqual([]);
     expect(storage.getState().sessions[id]).toBeUndefined();
@@ -176,9 +349,13 @@ it.each(['complete', 'cancel'] as const)('keeps declared maintenance PATCH work 
     const held = new Promise<void>(resolve => { release = resolve; });
     let active = 0;
     let maximum = 0;
+    const declaredPatches: string[] = [];
     const controller = new AbortController();
     const transport = createSessionReadBatchHttpBoundary(async request => {
-        if (request.method === 'PATCH') {
+        // The loaded Sync singleton runs its own list maintenance over these
+        // served Sessions under its own budget; measure only the declared caller.
+        if (request.method === 'PATCH' && request.signal === controller.signal) {
+            declaredPatches.push(request.path);
             active++;
             maximum = Math.max(maximum, active);
             try { await held; }
@@ -206,5 +383,5 @@ it.each(['complete', 'cancel'] as const)('keeps declared maintenance PATCH work 
             expect([...results.values()].every(result => result.ok)).toBe(true);
         }
     }
-    expect(persisted.writes).toHaveLength(disposition === 'cancel' ? limit : ids.length);
+    expect(declaredPatches).toHaveLength(disposition === 'cancel' ? limit : ids.length);
 });

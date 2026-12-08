@@ -1,3 +1,4 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import type { SpawnSessionCreationOutcome, SpawnSessionErrorDetail, SpawnSessionNonceResolution } from '@happier-dev/protocol';
 
@@ -16,7 +17,7 @@ export type SpawnSessionNonceResolver = (
 
 export type AwaitSpawnedSessionIdResult =
   | { type: 'success'; sessionId: string; sessionCreationOutcome?: SpawnSessionCreationOutcome }
-  | { type: 'error'; errorCode: string; errorMessage: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail };
+  | { type: 'error'; errorCode: string; errorMessage: string; sessionId?: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail };
 
 export type AbandonSpawnedSessionResult =
   | Readonly<{ status: 'completed'; sessionId: string }>
@@ -36,7 +37,7 @@ function readSpawnResult(result: unknown): Readonly<{
   sessionId?: string;
   spawnNonce?: string;
   sessionCreationOutcome?: SpawnSessionCreationOutcome;
-}> | Readonly<{ type: 'error'; errorCode: string; errorMessage: string; agentId?: string }> {
+}> | Extract<AwaitSpawnedSessionIdResult, { type: 'error' }> {
   if (!result || typeof result !== 'object') {
     return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'Unrecognized spawn result envelope' };
   }
@@ -67,11 +68,14 @@ function readSpawnResult(result: unknown): Readonly<{
       ? value.error.trim()
       : 'Failed to spawn session';
   const normalizedFailure = normalizeSpawnSessionNonceResolution({
-    status: 'error', errorCode, errorMessage, agentId: value.agentId,
+    status: 'error', errorCode, errorMessage, sessionId: value.sessionId, agentId: value.agentId, errorDetail: value.errorDetail,
   });
   return { type: 'error', errorCode, errorMessage,
+    ...(normalizedFailure.status === 'error' && normalizedFailure.sessionId ? { sessionId: normalizedFailure.sessionId } : {}),
     ...(normalizedFailure.status === 'error' && normalizedFailure.agentId
       ? { agentId: normalizedFailure.agentId } : {}),
+    ...(normalizedFailure.status === 'error' && normalizedFailure.errorDetail
+      ? { errorDetail: normalizedFailure.errorDetail } : {}),
   };
 }
 
@@ -95,7 +99,7 @@ export async function awaitSpawnedSessionId(params: Readonly<{
   }
 
   const timeoutMs = params.timeoutMs
-    ?? readPositiveInt(process.env.HAPPIER_SPAWN_SESSION_ID_RESOLVE_TIMEOUT_MS, resolveSessionStartupTimeoutMs());
+    ?? readPositiveInt(sessionProcessEnvironment().HAPPIER_SPAWN_SESSION_ID_RESOLVE_TIMEOUT_MS, resolveSessionStartupTimeoutMs());
   const settled = await new Promise<SpawnSessionNonceResolution | { status: 'timeout' }>((resolve) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadlineAtMs = Date.now() + Math.max(0, timeoutMs);
@@ -148,6 +152,7 @@ export async function awaitSpawnedSessionId(params: Readonly<{
         type: 'error',
         errorCode: settled.errorCode,
         errorMessage: settled.errorMessage,
+        ...(normalizedFailure.status === 'error' && normalizedFailure.sessionId ? { sessionId: normalizedFailure.sessionId } : {}),
         ...(normalizedFailure.status === 'error' && normalizedFailure.agentId
           ? { agentId: normalizedFailure.agentId } : {}),
         ...(settled.errorDetail ? { errorDetail: settled.errorDetail } : {}),
@@ -191,7 +196,7 @@ export function abandonSpawnedSessionBestEffort(params: Readonly<{
   archiveSession?: (sessionId: string) => Promise<void>;
 }>): void {
   void (async () => {
-    const timeoutMs = readPositiveInt(process.env.HAPPIER_SPAWN_ABANDON_TIMEOUT_MS, DEFAULT_ABANDON_TIMEOUT_MS);
+    const timeoutMs = readPositiveInt(sessionProcessEnvironment().HAPPIER_SPAWN_ABANDON_TIMEOUT_MS, DEFAULT_ABANDON_TIMEOUT_MS);
     const settled = await awaitSpawnedSessionId({
       result: { type: 'success' },
       spawnNonce: params.spawnNonce,

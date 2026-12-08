@@ -1,9 +1,11 @@
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
-import type { z } from 'zod/mini';
+import type { z } from '../../zodRuntimePolicy.js';
+export { AccessProviderRefV1Schema, type AccessProviderRefV1 } from './accessProviders.js';
 
 import {
   PLUGIN_CORE_CONTRIBUTION_FAMILIES_V2,
   isDynamicPluginResourceContributionV2,
+  PluginDynamicResourceExecutionV1Schema,
   type PluginConnectedAccountDescriptorContributionV2,
 } from './v2.js';
 import { PluginActionDeclaredExecutionV2Schema } from '../actions/v2.js';
@@ -15,6 +17,7 @@ import {
   PluginUiRendererV2Schema,
   PluginUiSettingsGroupV1Schema,
   PluginUiSettingsPageV1Schema,
+  PluginCollectionListExtensionV1Schema,
   PluginUiTranslationBundleV2Schema,
   PluginUiViewV2Schema,
 } from './ui/v2.js';
@@ -26,14 +29,19 @@ import {
   readComposerAttachmentRuntimeRegistrationFieldsV1,
   type ComposerAttachmentRuntimeRegistrationFieldV1,
 } from './composerAttachments.js';
-import type { PluginClientExecutionPlatformV1 } from './clientExecution.js';
+import { PluginClientExecutionReferenceV1Schema, type PluginClientExecutionPlatformV1 } from './clientExecution.js';
 import type { VoiceProviderContribution } from './voiceProviders.js';
 import { isBundledProviderCatalogParserV1 } from '../../providers/catalog/descriptorV1.js';
-import { isBundledProviderCommandCatalogParserV1 } from '../../providers/detection/descriptorV1.js';
-import { normalizePluginWorkflowContributionV1 } from './workflows.js';
 import { parseQualifiedPluginContributionKey } from '../contributionIdentity.js';
-import { readMachineProvisionerActionRolesV1, type MachineProvisionerContributionV1 } from './machineProvisioners.js';
+import { readMachineProvisionerActionRolesV1, readMachineProvisionerActionRolePathV1, type MachineProvisionerContributionV1 } from './machineProvisioners.js';
+import { readAccessProviderActionRolesV1, type AccessProviderContributionV1 } from './accessProviders.js';
+export * from './accessProviders.js';
+import { readDeploymentTargetReferenceRolesV1, type DeploymentTargetContributionV1 } from './deploymentTargets.js';
 import type { ProjectNativeAdapterRoleV1 } from './projectNativeAdapters.js';
+import type { PluginDeclarativeButtonV1 } from './declarativeButtonsV1.js';
+import type { MachineSetupPresetContributionV1 } from './machineSetupPresets.js';
+import { isMachineSetupRecipeItemV1 } from '../../machines/managed/machineSetupV1.js';
+import type { BackupDestinationContributionV1 } from './backupDestinations.js';
 
 export type PluginContributionReferenceRuleV2 = Readonly<{
   field: string;
@@ -41,6 +49,8 @@ export type PluginContributionReferenceRuleV2 = Readonly<{
   many?: boolean;
 }>;
 export type PluginContributionReferenceCandidateV2 = Readonly<{
+  /** Exact immutable declaration revision when the target family versions its data. */
+  revision?: string;
   targetFamily: string;
   /** A closed alternative family set for one polymorphic reference. */
   targetFamilies?: readonly string[];
@@ -54,6 +64,8 @@ export type PluginContributionReferenceCandidateV2 = Readonly<{
    * than the catalog's ordinary same-plugin local-id spelling.
    */
   allowQualifiedSamePlugin?: boolean;
+  /** Explicitly optional account entry withdrawn when its service is unavailable. */
+  optionalEntryPath?: readonly (string | number)[];
   reference: unknown;
   path: readonly (string | number)[];
 }>;
@@ -92,6 +104,15 @@ export type PluginContributionRegistrationRight = Readonly<{
   providerArms?: Readonly<{
     managedRuntime: boolean;
     catalogParserIds: readonly string[];
+    usageParserIds?: readonly string[];
+    requestCostParser?: boolean;
+  }>;
+}>;
+
+export type PluginAccountExecutionArtifactSlot = Readonly<{
+  contributionId: string;
+  registrationRight: PluginContributionRegistrationRight & Readonly<{
+    target: Extract<PluginContributionRegistrationTarget, { realm: 'account' }>;
   }>;
 }>;
 
@@ -131,7 +152,6 @@ export type PluginContributionCatalogEntryV2 = Readonly<{
   disposition: 'retained' | 'reshaped' | 'delegated';
   lifecycleStages: typeof PLUGIN_CONTRIBUTION_LIFECYCLE_STAGES_V2;
   readEntries(contributes: Readonly<Record<string, unknown>>): readonly unknown[];
-  canonicalize(value: unknown, context: Readonly<{ pluginId: string }>): unknown;
   projectJsonSchema(): Readonly<Record<string, unknown>>;
   conflictKey(value: Readonly<Record<string, unknown>>): string | null;
   merge(existing: unknown, incoming: unknown): Readonly<{ ok: true; value: unknown } | { ok: false; code: 'plugin_contribution_conflict' }>;
@@ -150,11 +170,11 @@ export type PluginContributionCatalogEntryV2 = Readonly<{
 }>;
 
 const REFERENCE_RULES: Readonly<Record<string, readonly PluginContributionReferenceRuleV2[]>> = Object.freeze({
+  healthCheckKinds: [{ field: 'action', targetFamily: 'actions' }],
+  storeKinds: [{ field: 'viewId', targetFamily: 'ui.views' }],
   actions: [{ field: 'hostAccess', targetFamily: 'manifest.hostAccess', many: true }],
   hooks: [{ field: 'hostAccess', targetFamily: 'manifest.hostAccess', many: true }],
   resources: [{ field: 'hostAccess', targetFamily: 'manifest.hostAccess', many: true }],
-  commands: [{ field: 'action', targetFamily: 'actions' }],
-  tools: [{ field: 'action', targetFamily: 'actions' }],
   transcriptActivities: [
     { field: 'resourceId', targetFamily: 'resources' },
     { field: 'actions', targetFamily: 'actions', many: true },
@@ -179,6 +199,7 @@ const REFERENCE_RULES: Readonly<Record<string, readonly PluginContributionRefere
     { field: 'eventIds', targetFamily: 'events', many: true },
     { field: 'defaultChannels', targetFamily: 'notificationChannels', many: true },
   ],
+  subjectKinds: [{ field: 'listAction', targetFamily: 'actions' }],
   searchProviders: [{ field: 'action', targetFamily: 'actions' }],
   openableContentViewers: [{ field: 'destination', targetFamily: 'ui.views' }],
   webhooks: [{ field: 'handlerAction', targetFamily: 'actions' }],
@@ -191,18 +212,28 @@ type FamilyPolicy = Pick<PluginContributionCatalogEntryV2,
   'identityField' | 'disposition' | 'activationDemand' | 'projectionFamily' | 'allowedRuntimeRegistration' | 'consumer' | 'platforms'> &
   Readonly<{ registrationHost?: Exclude<PluginContributionCatalogEntryV2['registrationHost'], null> }>;
 const FAMILY_POLICIES = {
+  storeKinds: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'storeKinds', allowedRuntimeRegistration: null, consumer: 'store-kind-catalog', platforms: ALL_PLATFORMS },
+  healthCheckKinds: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'healthCheckKinds', allowedRuntimeRegistration: null, consumer: 'health-check-source-catalog', platforms: ALL_PLATFORMS },
+  deploymentTargets: { identityField: 'id', disposition: 'retained', activationDemand: 'conditional', projectionFamily: 'deploymentTargets', allowedRuntimeRegistration: 'deploymentTargets', registrationHost: 'daemon', consumer: 'deployment-target-catalog', platforms: ALL_PLATFORMS },
+  devicePools: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'devicePools', registrationHost: 'daemon', consumer: 'devices-role', platforms: CLI_PLATFORMS },
+  machineRecipes: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'machineRecipes', allowedRuntimeRegistration: null, consumer: 'machine-recipe-catalog', platforms: ALL_PLATFORMS },
+  machineSetupPresets: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'machineSetupPresets', allowedRuntimeRegistration: null, consumer: 'machine-recipe-catalog', platforms: ALL_PLATFORMS },
+  backupDestinations: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'backupDestinations', allowedRuntimeRegistration: null, consumer: 'backup-destination-catalog', platforms: ALL_PLATFORMS },
   agents: { identityField: 'id', disposition: 'reshaped', activationDemand: 'conditional', projectionFamily: null, allowedRuntimeRegistration: 'agents', consumer: 'agent-runtime', platforms: CLI_PLATFORMS },
   providers: { identityField: 'id', disposition: 'delegated', activationDemand: 'conditional', projectionFamily: 'providers', allowedRuntimeRegistration: 'providers', registrationHost: 'daemon', consumer: 'providers-first-class', platforms: CLI_PLATFORMS },
   machineProvisioners: { identityField: 'id', disposition: 'reshaped', activationDemand: 'declarative', projectionFamily: 'machineProvisioners', allowedRuntimeRegistration: null, consumer: 'managed-machine-admission', platforms: CLI_PLATFORMS },
+  accessProviders: { identityField: 'id', disposition: 'reshaped', activationDemand: 'declarative', projectionFamily: 'accessProviders', allowedRuntimeRegistration: null, consumer: 'machine-reachability', platforms: CLI_PLATFORMS },
   actions: { identityField: 'id', disposition: 'reshaped', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'actions', registrationHost: 'discriminated', consumer: 'action-dispatch', platforms: ALL_PLATFORMS },
-  commands: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'cli-commands', platforms: CLI_PLATFORMS },
-  tools: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'agent-tools', platforms: CLI_PLATFORMS },
-  resources: { identityField: 'id', disposition: 'reshaped', activationDemand: 'conditional', projectionFamily: null, allowedRuntimeRegistration: 'resources', registrationHost: 'daemon', consumer: 'resource-service', platforms: ALL_PLATFORMS },
+  resources: { identityField: 'id', disposition: 'reshaped', activationDemand: 'conditional', projectionFamily: null, allowedRuntimeRegistration: 'resources', registrationHost: 'discriminated', consumer: 'resource-service', platforms: ALL_PLATFORMS },
+  subjectKinds: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'subjectKinds', allowedRuntimeRegistration: null, consumer: 'automation-subject-picker', platforms: ALL_PLATFORMS },
   inputTypes: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'inputTypes', allowedRuntimeRegistration: null, consumer: 'input-fields', platforms: ALL_PLATFORMS },
   atmospherePictures: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'atmospherePictures', allowedRuntimeRegistration: null, consumer: 'atmosphere-picture-catalog', platforms: ALL_PLATFORMS },
+  sounds: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'sounds', allowedRuntimeRegistration: null, consumer: 'sound-library', platforms: ALL_PLATFORMS },
+  themes: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'themes', allowedRuntimeRegistration: null, consumer: 'theme-library', platforms: ALL_PLATFORMS },
   registrySources: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'registrySources', allowedRuntimeRegistration: null, consumer: 'registry-source-list', platforms: ALL_PLATFORMS },
   languageServers: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'languageServers', allowedRuntimeRegistration: null, consumer: 'language-server-host', platforms: CLI_PLATFORMS },
   skills: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'skills', allowedRuntimeRegistration: null, consumer: 'skill-library', platforms: ALL_PLATFORMS },
+  botTemplates: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'botTemplates', allowedRuntimeRegistration: null, consumer: 'bot-template-preview', platforms: ALL_PLATFORMS },
   dragSources: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: 'dragSources', allowedRuntimeRegistration: 'dragSources', registrationHost: 'client', consumer: 'entity-drag-drop', platforms: ALL_PLATFORMS },
   workItems: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: 'workItems', allowedRuntimeRegistration: 'workItems', registrationHost: 'client', consumer: 'work-board', platforms: ALL_PLATFORMS },
   dropTargets: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: 'dropTargets', allowedRuntimeRegistration: 'dropTargets', registrationHost: 'client', consumer: 'entity-drag-drop', platforms: ALL_PLATFORMS },
@@ -216,20 +247,23 @@ const FAMILY_POLICIES = {
   executionRunProfiles: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'execution-run-host', platforms: CLI_PLATFORMS },
   roles: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'roles', allowedRuntimeRegistration: null, consumer: 'role-catalog', platforms: ALL_PLATFORMS },
   workflows: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'workflows', allowedRuntimeRegistration: null, consumer: 'workflow-catalog', platforms: ALL_PLATFORMS },
-  notifications: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'notification-service', platforms: ALL_PLATFORMS },
+  notifications: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'notificationCategories', allowedRuntimeRegistration: null, consumer: 'notification-service', platforms: ALL_PLATFORMS },
   notificationChannels: { identityField: 'id', disposition: 'reshaped', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'notifications', consumer: 'notification-service', platforms: CLI_PLATFORMS },
   scmHostingProviders: { identityField: 'id', disposition: 'reshaped', activationDemand: 'registration', projectionFamily: 'scmHostingProviders', allowedRuntimeRegistration: 'scm', consumer: 'scm-host', platforms: CLI_PLATFORMS },
   scmBackends: { identityField: 'id', disposition: 'reshaped', activationDemand: 'registration', projectionFamily: 'scmBackends', allowedRuntimeRegistration: 'scm', consumer: 'scm-host', platforms: CLI_PLATFORMS },
-  connectedAccountDescriptors: { identityField: 'id', disposition: 'reshaped', activationDemand: 'registration', projectionFamily: 'connectedAccounts', allowedRuntimeRegistration: 'connectedAccounts', consumer: 'connected-account-service', platforms: CLI_PLATFORMS },
+  connectedAccountDescriptors: { identityField: 'id', disposition: 'reshaped', activationDemand: 'registration', projectionFamily: 'connectedAccounts', allowedRuntimeRegistration: 'connectedAccounts', consumer: 'connected-account-service', platforms: ALL_PLATFORMS },
   managedDependencies: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'managedDependencies', allowedRuntimeRegistration: null, consumer: 'managed-dependency-service', platforms: CLI_PLATFORMS },
-  systemTools: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'system-tool-service', platforms: CLI_PLATFORMS },
+  systemTools: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'systemTools', allowedRuntimeRegistration: null, consumer: 'system-tool-service', platforms: CLI_PLATFORMS },
   promptAssets: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'prompt-service', platforms: CLI_PLATFORMS },
   hooks: { identityField: 'id', disposition: 'reshaped', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'hooks', consumer: 'hook-dispatch', platforms: CLI_PLATFORMS },
   requestInterceptors: { identityField: 'id', disposition: 'reshaped', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'interceptors', consumer: 'fetch-service', platforms: CLI_PLATFORMS },
-  voiceModelPacks: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: 'voiceModelPacks', allowedRuntimeRegistration: null, consumer: 'voice-model-catalog', platforms: ALL_PLATFORMS },
+  modelPacks: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'model-pack-catalog', platforms: ALL_PLATFORMS },
   voiceProviders: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: 'voiceProviders', allowedRuntimeRegistration: 'voiceProviders', registrationHost: 'discriminated', consumer: 'voice-host', platforms: Object.freeze(['web', 'ios', 'android'] as const) },
   backgroundServices: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'backgroundServices', registrationHost: 'daemon', consumer: 'background-service-runner', platforms: CLI_PLATFORMS },
   captureSources: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'captureSources', registrationHost: 'daemon', consumer: 'live-stream-capture', platforms: ALL_PLATFORMS },
+  secretSources: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'secretSources', registrationHost: 'daemon', consumer: 'saved-secret-acquisition', platforms: CLI_PLATFORMS },
+  databaseEngines: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'databaseEngines', registrationHost: 'daemon', consumer: 'database-workbench-engine', platforms: CLI_PLATFORMS },
+  serviceLaunchEnvironments: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'serviceLaunchEnvironments', registrationHost: 'daemon', consumer: 'project-service-launch-environment', platforms: CLI_PLATFORMS },
   projectNativeAdapters: { identityField: 'id', disposition: 'retained', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'projectNativeAdapters', registrationHost: 'daemon', consumer: 'project-native-resolution', platforms: CLI_PLATFORMS },
   daemonDatabases: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'daemon-database-service', platforms: CLI_PLATFORMS },
   composerReferences: { identityField: 'id', disposition: 'reshaped', activationDemand: 'registration', projectionFamily: null, allowedRuntimeRegistration: 'composerReferences', registrationHost: 'daemon', consumer: 'composer-reference-host', platforms: ALL_PLATFORMS },
@@ -239,6 +273,7 @@ const FAMILY_POLICIES = {
   composerRegions: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'composerRegions', allowedRuntimeRegistration: null, consumer: 'composer-region-host', platforms: ALL_PLATFORMS },
   openableContentViewers: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'pluginUi', allowedRuntimeRegistration: null, consumer: 'openable-content-host', platforms: ALL_PLATFORMS },
   accountCollections: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'accountCollections', allowedRuntimeRegistration: null, consumer: 'account-collection-service', platforms: ALL_PLATFORMS },
+  machineRoles: { identityField: 'id', disposition: 'retained', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'machine-role-catalog', platforms: ALL_PLATFORMS },
   webhooks: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'webhook-ingress', platforms: ALL_PLATFORMS },
   pluginContributionPoints: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'targeted-contribution-admission', platforms: ALL_PLATFORMS },
   targetedPluginContributions: { identityField: 'id', disposition: 'reshaped', activationDemand: 'none', projectionFamily: null, allowedRuntimeRegistration: null, consumer: 'targeted-contribution-admission', platforms: ALL_PLATFORMS },
@@ -260,22 +295,90 @@ function extractRuleReferences(
 }
 
 function extractNestedReferences(family: string, value: Readonly<Record<string, unknown>>): PluginContributionReferenceCandidateV2[] {
-  if (family === 'actions') {
-    const parsed = PluginActionDeclaredExecutionV2Schema.safeParse(value.execution);
-    if (!parsed.success || parsed.data.target === 'daemon') return [];
-    const execution = parsed.data;
-    const artifact = execution.target === 'account' ? execution.account : execution.client;
-    return [{
+  if (family === 'storeKinds') {
+    const operations = value.operations;
+    if (!operations || typeof operations !== 'object' || Array.isArray(operations)) return [];
+    return Object.entries(operations).map(([role, reference]) => ({
+      targetFamily: 'actions', reference, path: ['operations', role],
+    }));
+  }
+  if (family === 'accessProviders') {
+    const descriptor = value as Readonly<AccessProviderContributionV1>;
+    const references: PluginContributionReferenceCandidateV2[] = readAccessProviderActionRolesV1(descriptor).map(binding => ({
+      targetFamily: 'actions', reference: binding.action, path: ['actions', binding.role], allowQualifiedCrossPlugin: false,
+    }));
+    if (descriptor.install?.kind === 'recipe') references.push({
+      targetFamily: 'machineRecipes', reference: { pluginId: descriptor.install.ref.pluginId, localId: descriptor.install.ref.recipeId },
+      revision: descriptor.install.ref.revision, path: ['install', 'ref'], allowQualifiedSamePlugin: true, allowQualifiedCrossPlugin: true,
+    });
+    else if (descriptor.install) references.push({
+      targetFamily: descriptor.install.kind === 'managedDependency' ? 'managedDependencies' : 'systemTools',
+      reference: descriptor.install.id, path: ['install', 'id'], allowQualifiedSamePlugin: true,
+    });
+    return references;
+  }
+  if (family === 'deploymentTargets') {
+    return readDeploymentTargetReferenceRolesV1(value as DeploymentTargetContributionV1).map(binding => ({
+      targetFamily: binding.targetFamily, reference: binding.reference, path: binding.path, allowQualifiedCrossPlugin: false,
+    }));
+  }
+  if (family === 'machineSetupPresets') {
+    const preset = value as MachineSetupPresetContributionV1;
+    return (preset.setup.items ?? []).flatMap((item, index) => !isMachineSetupRecipeItemV1(item) ? [] : [{
+      targetFamily: 'machineRecipes', allowQualifiedSamePlugin: true, allowQualifiedCrossPlugin: true,
+      reference: { pluginId: item.selection.ref.pluginId, localId: item.selection.ref.recipeId },
+      revision: item.selection.ref.revision,
+      path: ['setup', 'items', index, 'selection', 'ref'],
+    }]);
+  }
+  if (family === 'accountCollections') {
+    if (!Array.isArray(value.migrations) || value.migrations.length === 0) return [];
+    const migrationArtifact = value.migrationArtifact as Readonly<{ artifactId?: unknown }> | undefined;
+    return migrationArtifact?.artifactId === undefined ? [] : [{
       targetFamily: 'generated.uiArtifacts',
-      reference: artifact.artifactId,
-      path: ['execution', execution.target, 'artifactId'],
+      reference: migrationArtifact.artifactId,
+      path: ['migrationArtifact', 'artifactId'],
     }];
+  }
+  if (family === 'connectedAccountDescriptors') {
+    const authentication = value.authentication as Readonly<{ account?: unknown }> | undefined;
+    const parsed = PluginClientExecutionReferenceV1Schema.safeParse(authentication?.account);
+    return parsed.success ? [{
+      targetFamily: 'generated.uiArtifacts', reference: parsed.data.artifactId,
+      path: ['authentication', 'account', 'artifactId'],
+    }] : [];
+  }
+  if (family === 'actions' || (family === 'resources' && isDynamicPluginResourceContributionV2(value))) {
+    const parsed = family === 'resources' ? PluginDynamicResourceExecutionV1Schema.safeParse(value.execution)
+      : PluginActionDeclaredExecutionV2Schema.safeParse(value.execution);
+    const references: PluginContributionReferenceCandidateV2[] = [];
+    if (family === 'actions') {
+      const scope = value.approvalScope as Readonly<{ kind?: unknown; subjectKindId?: unknown }> | undefined;
+      if (scope?.kind === 'plugin') references.push({
+        targetFamily: 'subjectKinds', reference: scope.subjectKindId,
+        path: ['approvalScope', 'subjectKindId'], allowQualifiedCrossPlugin: false,
+      });
+    }
+    if (parsed.success && parsed.data.target !== 'daemon') {
+      const execution = parsed.data;
+      const artifact = execution.target === 'account' ? execution.account : execution.client;
+      references.push({ targetFamily: 'generated.uiArtifacts', reference: artifact.artifactId,
+        path: ['execution', execution.target, 'artifactId'] });
+    }
+    return references;
+  }
+  if (family === 'backupDestinations') {
+    const actions = value.actions as BackupDestinationContributionV1['actions'];
+    return (['test', 'open'] as const).flatMap(role => {
+      const reference = actions[role];
+      return 'kind' in reference ? [] : [{ targetFamily: 'actions', reference,
+        path: ['actions', role], allowQualifiedSamePlugin: true }];
+    });
   }
   if (family === 'machineProvisioners') {
     return readMachineProvisionerActionRolesV1(value as MachineProvisionerContributionV1).map(binding => ({
       targetFamily: 'actions', reference: binding.action,
-      path: binding.role === 'reconcile' ? ['reconciliation', 'action']
-        : [binding.role === 'exec' || binding.role === 'putFile' ? 'bootstrapTransport' : 'actions', binding.role],
+      path: readMachineProvisionerActionRolePathV1(value as MachineProvisionerContributionV1, binding.role),
       allowQualifiedCrossPlugin: false,
     }));
   }
@@ -487,6 +590,9 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
       ...(value.container === 'rightSidebarTab' && value.countResourceId !== undefined ? [{
         targetFamily: 'resources', reference: value.countResourceId, path: ['countResourceId'],
       }] : []),
+      ...(value.counts && typeof value.counts === 'object' && 'resourceId' in value.counts ? [{
+        targetFamily: 'resources', reference: value.counts.resourceId, path: ['counts', 'resourceId'],
+      }] : []),
       ...(value.container === 'widget' && Array.isArray(value.resources) ? value.resources.map((reference, index) => ({
         targetFamily: 'resources', allowQualifiedCrossPlugin: false, allowQualifiedSamePlugin: true, reference, path: ['resources', index],
       })) : []),
@@ -507,9 +613,9 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
     const managedRuntime = value.managedRuntime && typeof value.managedRuntime === 'object'
       ? value.managedRuntime as Readonly<Record<string, unknown>>
       : null;
-    if (managedRuntime?.kind !== 'managed') return [];
-    const dependencies = Array.isArray(managedRuntime.dependencies) ? managedRuntime.dependencies : [];
-    const connectedAccounts = Array.isArray(managedRuntime.connectedAccounts) ? managedRuntime.connectedAccounts : [];
+    const dependencies = managedRuntime?.kind === 'managed' && Array.isArray(managedRuntime.dependencies)
+      ? managedRuntime.dependencies : [];
+    const connectedAccounts = Array.isArray(value.connectedAccounts) ? value.connectedAccounts : [];
     return [
       ...dependencies.map((dependency, index) => ({
         targetFamily: 'managedDependencies',
@@ -520,17 +626,24 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
         ? [{
             targetFamily: 'connectedAccountDescriptors',
             reference: (account as Readonly<Record<string, unknown>>).service,
-            path: ['managedRuntime', 'connectedAccounts', index, 'service'],
+            path: ['connectedAccounts', index, 'service'],
+            ...((account as Readonly<Record<string, unknown>>).required === false
+              ? { optionalEntryPath: ['connectedAccounts', index] } : {}),
           }]
         : []),
     ];
   }
   if (family === 'languageServers') {
-    const executable = value.executable && typeof value.executable === 'object'
-      ? value.executable as Readonly<Record<string, unknown>> : null;
-    if (!executable || executable.id === undefined) return [];
-    return [{ targetFamily: executable.kind === 'managedDependency' ? 'managedDependencies' : 'systemTools',
-      reference: executable.id, path: ['executable', 'id'] }];
+    const projectCheck = value.projectCheck && typeof value.projectCheck === 'object'
+      ? value.projectCheck as Readonly<Record<string, unknown>> : null;
+    return [{ declaration: value, path: [] }, { declaration: projectCheck, path: ['projectCheck'] }].flatMap(({ declaration, path }) => {
+      const executable = declaration?.executable && typeof declaration.executable === 'object'
+        ? declaration.executable as Readonly<Record<string, unknown>> : null;
+      return executable?.id === undefined ? [] : [{
+        targetFamily: executable.kind === 'managedDependency' ? 'managedDependencies' : 'systemTools',
+        reference: executable.id, path: [...path, 'executable', 'id'],
+      }];
+    });
   }
   if (family === 'mcp.servers') {
     const transport = value.transport && typeof value.transport === 'object' ? value.transport as Record<string, unknown> : null;
@@ -538,10 +651,25 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
     if (!executable || executable.id === undefined) return [];
     return [{ targetFamily: executable.kind === 'managedDependency' ? 'managedDependencies' : 'systemTools', reference: executable.id, path: ['transport', 'executable', 'id'] }];
   }
+  if (family === 'systemTools') {
+    const authentication = value.authentication && typeof value.authentication === 'object'
+      ? value.authentication as Readonly<Record<string, unknown>> : null;
+    const connectedServices = Array.isArray(authentication?.connectedServices) ? authentication.connectedServices : [];
+    const launch = value.connectedAccountLaunch && typeof value.connectedAccountLaunch === 'object'
+      ? value.connectedAccountLaunch as Readonly<Record<string, unknown>> : null;
+    return [
+      ...connectedServices.map((reference, index) => ({ targetFamily: 'connectedAccountDescriptors', allowQualifiedSamePlugin: true, reference,
+        path: ['authentication', 'connectedServices', index] })),
+      ...(launch?.service === undefined ? [] : [{ targetFamily: 'connectedAccountDescriptors', allowQualifiedSamePlugin: true, reference: launch.service,
+        path: ['connectedAccountLaunch', 'service'] }]),
+    ];
+  }
   if (family === 'agents') {
     const accounts = Array.isArray(value.connectedAccounts) ? value.connectedAccounts : [];
     const accountReferences = accounts.flatMap((account, index) => account && typeof account === 'object'
-      ? [{ targetFamily: 'connectedAccountDescriptors', reference: (account as Record<string, unknown>).service, path: ['connectedAccounts', index, 'service'] }]
+      ? [{ targetFamily: 'connectedAccountDescriptors', allowQualifiedSamePlugin: true, reference: (account as Record<string, unknown>).service, path: ['connectedAccounts', index, 'service'],
+          ...((account as Readonly<Record<string, unknown>>).required === false
+            ? { optionalEntryPath: ['connectedAccounts', index] } : {}) }]
       : []);
     const runtime = value.runtime && typeof value.runtime === 'object' ? value.runtime as Record<string, unknown> : null;
     const transport = runtime?.transport && typeof runtime.transport === 'object' ? runtime.transport as Record<string, unknown> : null;
@@ -559,6 +687,15 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
       ? [{ targetFamily: 'agents', reference: target.agent, path: ['target', 'agent'] }]
       : [];
   }
+  if (family === 'notifications') {
+    const buttons = (value.buttons ?? []) as readonly PluginDeclarativeButtonV1[];
+    return buttons.flatMap<PluginContributionReferenceCandidateV2>((button, index) => {
+      const effect = button.effect;
+      if (effect.kind === 'action') return [{ targetFamily: 'actions', allowQualifiedCrossPlugin: false,
+        allowQualifiedSamePlugin: true, reference: effect.invocation.action, path: ['buttons', index, 'effect', 'invocation', 'action'] }];
+      return effect.page ? [{ targetFamily: 'ui.views', reference: effect.page.pageId, path: ['buttons', index, 'effect', 'page', 'pageId'] }] : [];
+    });
+  }
   if (family === 'promptAssets') {
     const target = value.target && typeof value.target === 'object' ? value.target as Record<string, unknown> : null;
     return target?.kind === 'agent'
@@ -575,8 +712,15 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
     const source = automation?.source && typeof automation.source === 'object' && !Array.isArray(automation.source)
       ? automation.source as Readonly<Record<string, unknown>>
       : null;
-    if (!source) return [];
+    const subjects = Array.isArray(automation?.subjects) ? automation.subjects : [];
+    const subjectReferences: PluginContributionReferenceCandidateV2[] = subjects.flatMap((subject, index) => {
+      const projection = subject as Readonly<{ kind?: unknown; subjectKindId?: unknown }>;
+      return projection.kind === 'plugin' ? [{ targetFamily: 'subjectKinds', reference: projection.subjectKindId,
+        path: ['automation', 'subjects', index, 'subjectKindId'], allowQualifiedCrossPlugin: false }] : [];
+    });
+    if (!source) return subjectReferences;
     return [
+      ...subjectReferences,
       {
         targetFamily: 'actions',
         allowQualifiedCrossPlugin: false,
@@ -620,7 +764,7 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
     ];
   }
   if (family === 'scmHostingProviders' && value.authService !== undefined) {
-    return [{ targetFamily: 'connectedAccountDescriptors', reference: value.authService, path: ['authService'] }];
+    return [{ targetFamily: 'connectedAccountDescriptors', allowQualifiedSamePlugin: true, reference: value.authService, path: ['authService'] }];
   }
   if (family === 'ui.renderers') {
     if (value.kind === 'reactNative') return [{ targetFamily: 'generated.uiArtifacts', reference: value.artifact, path: ['artifact'] }];
@@ -694,6 +838,15 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
       });
     }
     return references;
+  }
+  if (family === 'ui.listExtensions') {
+    return Array.isArray(value.filterFields) ? value.filterFields.flatMap((field, index) => {
+      if (!field || typeof field !== 'object') return [];
+      const source = (field as Readonly<Record<string, unknown>>).source;
+      if (!source || typeof source !== 'object' || !('resource' in source)) return [];
+      return [{ targetFamily: 'resources', reference: source.resource,
+        path: ['filterFields', index, 'source', 'resource'] }];
+    }) : [];
   }
   return [];
 }
@@ -823,6 +976,10 @@ function requiresFamilyRegistration(family: string, value: Readonly<Record<strin
       || declaresAgentCliAuth(value);
   }
   if (family === 'events') return value.kind === 'subscription';
+  if (family === 'deploymentTargets') {
+    return value.role === 'data'
+      && (value.dataV1 as Readonly<{ database?: unknown }> | undefined)?.database !== undefined;
+  }
   // §3.6.1: only the dynamic arm of the discriminated resource family has a
   // runtime producer. A packaged resource is package bytes and gets no
   // registration right (§8.1).
@@ -832,7 +989,9 @@ function requiresFamilyRegistration(family: string, value: Readonly<Record<strin
   }
   if (family === 'providers') {
     return declaresProviderManagedRuntimeV1(value)
-      || readContributedProviderCatalogParserIds(value).length > 0;
+      || readContributedProviderCatalogParserIds(value).length > 0
+      || readContributedProviderUsageParserIds(value).length > 0
+      || value.requestCost !== undefined;
   }
   return false;
 }
@@ -857,6 +1016,17 @@ export function declaresProviderManagedRuntimeV1(
  * not bundle. Each one must be contributed by the declaring plugin's `providers`
  * activation, so declaring one is what earns the registration right.
  */
+export function readContributedProviderUsageParserIds(
+  value: Readonly<Record<string, unknown>>,
+): readonly string[] {
+  if (!Array.isArray(value.usageSources)) return [];
+  return Object.freeze([...new Set(value.usageSources.flatMap((source: unknown) => {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return [];
+    const parser = (source as Readonly<Record<string, unknown>>).parser;
+    return typeof parser === 'string' ? [parser] : [];
+  }))].sort());
+}
+
 export function readContributedProviderCatalogParserIds(
   value: Readonly<Record<string, unknown>>,
 ): readonly string[] {
@@ -878,10 +1048,15 @@ export function readContributedProviderCatalogParserIds(
   // declaring one on an HTTP probe.
   const discovery = value.discovery;
   if (discovery && typeof discovery === 'object' && !Array.isArray(discovery)) {
+    const availability = (discovery as Readonly<Record<string, unknown>>).availabilityProbe;
+    if (availability && typeof availability === 'object' && !Array.isArray(availability)) {
+      const parser = (availability as Readonly<Record<string, unknown>>).parser;
+      if (typeof parser === 'string' && !isBundledProviderCatalogParserV1(parser)) contributed.add(parser);
+    }
     const fallback = (discovery as Readonly<Record<string, unknown>>).catalogFallback;
     if (fallback && typeof fallback === 'object' && !Array.isArray(fallback)) {
       const parser = (fallback as Readonly<Record<string, unknown>>).parser;
-      if (typeof parser === 'string' && !isBundledProviderCommandCatalogParserV1(parser)) {
+      if (typeof parser === 'string') {
         contributed.add(parser);
       }
     }
@@ -899,7 +1074,7 @@ function createCatalogAdapters(input: Readonly<{
   requiresRegistration(value: Readonly<Record<string, unknown>>): boolean;
   projectPlatforms?(value: Readonly<Record<string, unknown>>): PluginContributionCatalogEntryV2['platforms'];
   readEntries?(contributes: Readonly<Record<string, unknown>>): readonly unknown[];
-}>): Pick<PluginContributionCatalogEntryV2, 'readEntries' | 'canonicalize' | 'projectJsonSchema' | 'conflictKey' | 'merge' | 'projectIntrospection'> {
+}>): Pick<PluginContributionCatalogEntryV2, 'readEntries' | 'projectJsonSchema' | 'conflictKey' | 'merge' | 'projectIntrospection'> {
   const readEntries = input.readEntries ?? ((contributes) => readManifestKeyEntries(contributes, input.manifestKey));
   const conflictKey = (value: Readonly<Record<string, unknown>>): string | null => {
     if (input.identityField === null) return null;
@@ -908,9 +1083,6 @@ function createCatalogAdapters(input: Readonly<{
   };
   return {
     readEntries,
-    canonicalize: (value, context) => input.manifestKey === 'workflows'
-      ? normalizePluginWorkflowContributionV1(value, context.pluginId)
-      : input.schema.parse(value),
     projectJsonSchema: () => Object.freeze(zodSchemaToJsonSchemaObject(input.schema, {
       unrepresentable: 'any',
     })),
@@ -985,10 +1157,12 @@ export const PLUGIN_CONTRIBUTION_CATALOG_V2: readonly PluginContributionCatalogE
         ]);
       },
       requiresRegistration(value) { return requiresFamilyRegistration(descriptor.family, value, policy.activationDemand); },
-      ...(descriptor.family === 'actions'
+      ...(descriptor.family === 'actions' || descriptor.family === 'resources'
         ? {
             runtimeRegistrationTarget: (value: Readonly<Record<string, unknown>>) => {
-              const parsed = PluginActionDeclaredExecutionV2Schema.safeParse(value.execution);
+              const parsed = descriptor.family === 'resources'
+                ? PluginDynamicResourceExecutionV1Schema.safeParse(value.execution ?? { target: 'daemon' })
+                : PluginActionDeclaredExecutionV2Schema.safeParse(value.execution);
               if (!parsed.success) return null;
               if (parsed.data.target === 'daemon') return Object.freeze({ realm: 'daemon' as const });
               if (parsed.data.target === 'account') return Object.freeze({ realm: 'account' as const, ...parsed.data.account });
@@ -1049,7 +1223,8 @@ export const PLUGIN_CONTRIBUTION_CATALOG_V2: readonly PluginContributionCatalogE
   defineCatalogEntry({ manifestKey: 'ui.renderers', schema: PluginUiRendererV2Schema, identityField: 'id', identityKind: 'localId', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'pluginUi', allowedRuntimeRegistration: null, references: Object.freeze([]), extractReferences: (value: Readonly<Record<string, unknown>>) => extractNestedReferences('ui.renderers', value), requiresRegistration: () => false, consumer: 'ui-renderer-host', platforms: ALL_PLATFORMS, fixtureId: 'all-family:ui.renderers' }),
   defineCatalogEntry({ manifestKey: 'ui.settingsGroups', schema: PluginUiSettingsGroupV1Schema, identityField: 'id', identityKind: 'localId', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'pluginUi', allowedRuntimeRegistration: null, references: Object.freeze([]), extractReferences: () => [], requiresRegistration: () => false, consumer: 'settings-catalog', platforms: ALL_PLATFORMS, fixtureId: 'all-family:ui.settingsGroups' }),
   defineCatalogEntry({ manifestKey: 'ui.settingsPages', schema: PluginUiSettingsPageV1Schema, identityField: 'id', identityKind: 'localId', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'pluginUi', allowedRuntimeRegistration: null, references: Object.freeze([{ field: 'renderer', targetFamily: 'ui.renderers' }, { field: 'group', targetFamily: 'ui.settingsGroups' }]), extractReferences: (value: Readonly<Record<string, unknown>>) => extractNestedReferences('ui.settingsPages', value), requiresRegistration: () => false, consumer: 'settings-catalog', platforms: ALL_PLATFORMS, fixtureId: 'all-family:ui.settingsPages' }),
-  defineCatalogEntry({ manifestKey: 'ui.translations', schema: PluginUiTranslationBundleV2Schema, identityField: 'locale', identityKind: 'locale', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'pluginUi', allowedRuntimeRegistration: null, references: Object.freeze([]), extractReferences: () => [], requiresRegistration: () => false, consumer: 'ui-i18n-host', platforms: ALL_PLATFORMS, fixtureId: 'all-family:ui.translations' }),
+  defineCatalogEntry({ manifestKey: 'ui.listExtensions', schema: PluginCollectionListExtensionV1Schema, identityField: 'id', identityKind: 'localId', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'pluginUi', allowedRuntimeRegistration: null, references: Object.freeze([]), extractReferences: (value: Readonly<Record<string, unknown>>) => extractNestedReferences('ui.listExtensions', value), requiresRegistration: () => false, consumer: 'collection-filter-fields', platforms: ALL_PLATFORMS, fixtureId: 'all-family:ui.listExtensions' }),
+  defineCatalogEntry({ manifestKey: 'ui.translations', schema: PluginUiTranslationBundleV2Schema, identityField: 'locale', identityKind: 'locale', disposition: 'reshaped', activationDemand: 'none', projectionFamily: 'pluginUi', allowedRuntimeRegistration: null, references: Object.freeze([{ field: 'resourceId', targetFamily: 'resources' }]), extractReferences: (value: Readonly<Record<string, unknown>>) => extractRuleReferences(value, [{ field: 'resourceId', targetFamily: 'resources' }]), requiresRegistration: () => false, consumer: 'ui-i18n-host', platforms: ALL_PLATFORMS, fixtureId: 'all-family:ui.translations' }),
   defineCatalogEntry({
     manifestKey: 'mcp.servers', schema: PluginMcpServerContributionV1Schema,
     identityField: 'id', identityKind: 'localId', activationDemand: 'declarative', projectionFamily: 'mcp',
@@ -1117,6 +1292,20 @@ export function derivePluginContributionRegistrationRights(
   return derivePluginContributionRegistrationRightsForHost(contributes);
 }
 
+/** Shared release-slot coordinates retain the catalog's exact Account registration right. */
+export function derivePluginAccountExecutionArtifactSlots(
+  contributes: Readonly<Record<string, unknown>>,
+): readonly PluginAccountExecutionArtifactSlot[] {
+  return Object.freeze(derivePluginContributionRegistrationRights(contributes)
+    .filter((right): right is PluginAccountExecutionArtifactSlot['registrationRight'] => right.target.realm === 'account')
+    .map((registrationRight) => ({
+      contributionId: registrationRight.family === 'actions'
+        ? registrationRight.localId
+        : `${registrationRight.family}/${registrationRight.localId}`,
+      registrationRight,
+    })));
+}
+
 function derivePluginContributionRegistrationRightsForHost(
   contributes: Readonly<Record<string, unknown>>,
   host?: Exclude<PluginContributionCatalogEntryV2['registrationHost'], null>,
@@ -1131,65 +1320,74 @@ function derivePluginContributionRegistrationRightsForHost(
     entry.readEntries(contributes).flatMap((value) => {
       if (!value || typeof value !== 'object' || !entry.requiresRegistration(value as Readonly<Record<string, unknown>>)) return [];
       const record = value as Readonly<Record<string, unknown>>;
-      const target = entry.runtimeRegistrationTarget(record);
-      if (target === null || (host !== undefined && target.realm !== host)) return [];
-      if (accountTarget !== undefined && (target.realm !== 'account'
-        || target.artifactId !== accountTarget.artifactId || target.exportName !== accountTarget.exportName)) return [];
-      if (clientTarget !== undefined && (
-        target.realm !== 'client'
-        || target.artifactId !== clientTarget.artifactId
-        || target.exportName !== clientTarget.exportName
-        || !target.platforms.includes(clientTarget.platform)
-      )) return [];
-      const localId = entry.identityField === null ? null : (value as Readonly<Record<string, unknown>>)[entry.identityField];
-      const family = entry.runtimeRegistrationFamily(record);
-      if (typeof localId !== 'string') return [];
-      if (entry.manifestKey === 'projectNativeAdapters') {
-        return [{ family, localId, target, projectNativeAdapterRoles: Object.freeze([...(record.roles as readonly ProjectNativeAdapterRoleV1[])]) }];
-      }
-      if (entry.manifestKey === 'connectedAccountDescriptors') {
-        return [{
-          family,
-          localId,
-          target,
-          connectedAccountDescriptorDeclaration:
-            record as PluginConnectedAccountDescriptorContributionV2,
-        }];
-      }
-      if (entry.manifestKey === 'voiceProviders') {
-        return [{
-          family,
-          localId,
-          target,
-          voiceProviderDeclaration: record as VoiceProviderContribution,
-        }];
-      }
-      if (entry.manifestKey === 'composerAttachments') {
-        const fields = readComposerAttachmentRuntimeRegistrationFieldsV1(record.runtime);
-        return fields.length === 0 ? [] : [{ family, localId, target, requiredFields: fields }];
-      }
-      if (entry.manifestKey === 'providers') {
-        return [{
-          family,
-          localId,
-          target,
-          providerArms: Object.freeze({
-            managedRuntime: declaresProviderManagedRuntimeV1(record),
-            catalogParserIds: readContributedProviderCatalogParserIds(record),
-          }),
-        }];
-      }
-      if (entry.manifestKey !== 'agents') return [{ family, localId, target }];
-      assertExclusiveAgentPrimaryLifecycle(record);
-      const fields: ('factory' | 'sessionRunnerFactory' | 'cliAuth' | 'terminal' | 'externalSessions')[] = [];
-      if ((record.runtime as Readonly<{ kind?: unknown }> | undefined)?.kind === 'custom') {
-        fields.push('factory');
-        if (declaresAgentSessions(record)) fields.push('sessionRunnerFactory');
-      }
-      if (declaresAgentCliAuth(record)) fields.push('cliAuth');
-      if (declaresContributedAgentTerminal(record)) fields.push('terminal');
-      if (requiresContributedAgentExternalSessions(record)) fields.push('externalSessions');
-      return [{ family, localId, target, requiredFields: Object.freeze(fields) }];
+      const primaryTarget = entry.runtimeRegistrationTarget(record);
+      const authentication = entry.manifestKey === 'connectedAccountDescriptors'
+        ? record.authentication as Readonly<{ account?: unknown }> | undefined : undefined;
+      const account = authentication?.account === undefined ? null : PluginClientExecutionReferenceV1Schema.safeParse(authentication.account);
+      const targets: readonly (PluginContributionRegistrationTarget | null)[] = account?.success
+        ? [primaryTarget, { realm: 'account', ...account.data }] : [primaryTarget];
+      return targets.flatMap((target): PluginContributionRegistrationRight[] => {
+        if (target === null || (host !== undefined && target.realm !== host)) return [];
+        if (accountTarget !== undefined && (target.realm !== 'account'
+          || target.artifactId !== accountTarget.artifactId || target.exportName !== accountTarget.exportName)) return [];
+        if (clientTarget !== undefined && (
+          target.realm !== 'client'
+          || target.artifactId !== clientTarget.artifactId
+          || target.exportName !== clientTarget.exportName
+          || !target.platforms.includes(clientTarget.platform)
+        )) return [];
+        const localId = entry.identityField === null ? null : (value as Readonly<Record<string, unknown>>)[entry.identityField];
+        const family = entry.runtimeRegistrationFamily(record);
+        if (typeof localId !== 'string') return [];
+        if (entry.manifestKey === 'projectNativeAdapters') {
+          return [{ family, localId, target, projectNativeAdapterRoles: Object.freeze([...(record.roles as readonly ProjectNativeAdapterRoleV1[])]) }];
+        }
+        if (entry.manifestKey === 'connectedAccountDescriptors') {
+          return [{
+            family,
+            localId,
+            target,
+            connectedAccountDescriptorDeclaration:
+              record as PluginConnectedAccountDescriptorContributionV2,
+          }];
+        }
+        if (entry.manifestKey === 'voiceProviders') {
+          return [{
+            family,
+            localId,
+            target,
+            voiceProviderDeclaration: record as VoiceProviderContribution,
+          }];
+        }
+        if (entry.manifestKey === 'composerAttachments') {
+          const fields = readComposerAttachmentRuntimeRegistrationFieldsV1(record.runtime);
+          return fields.length === 0 ? [] : [{ family, localId, target, requiredFields: fields }];
+        }
+        if (entry.manifestKey === 'providers') {
+          return [{
+            family,
+            localId,
+            target,
+            providerArms: Object.freeze({
+              managedRuntime: declaresProviderManagedRuntimeV1(record),
+              catalogParserIds: readContributedProviderCatalogParserIds(record),
+              usageParserIds: readContributedProviderUsageParserIds(record),
+              requestCostParser: record.requestCost !== undefined,
+            }),
+          }];
+        }
+        if (entry.manifestKey !== 'agents') return [{ family, localId, target }];
+        assertExclusiveAgentPrimaryLifecycle(record);
+        const fields: ('factory' | 'sessionRunnerFactory' | 'cliAuth' | 'terminal' | 'externalSessions')[] = [];
+        if ((record.runtime as Readonly<{ kind?: unknown }> | undefined)?.kind === 'custom') {
+          fields.push('factory');
+          if (declaresAgentSessions(record)) fields.push('sessionRunnerFactory');
+        }
+        if (declaresAgentCliAuth(record)) fields.push('cliAuth');
+        if (declaresContributedAgentTerminal(record)) fields.push('terminal');
+        if (requiresContributedAgentExternalSessions(record)) fields.push('externalSessions');
+        return [{ family, localId, target, requiredFields: Object.freeze(fields) }];
+      });
     })
   )));
 }

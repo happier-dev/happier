@@ -1,9 +1,11 @@
+import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
 import { killProcessTree, spawnProc, run, runCapture } from './utils/proc/proc.mjs';
 import { resolveAuthSeedFromEnv, resolveAutoCopyFromMainEnabled } from './utils/stack/startup.mjs';
 import { coerceHappyMonorepoRootFromPath, getStacksStorageRoot } from './utils/paths/paths.mjs';
 import { readLastLines } from './utils/fs/tail.mjs';
 import { ensureCliBuilt, isCliDistBuildLockActive } from './utils/proc/pm.mjs';
 import { resolveJavaScriptRuntimeCommand } from '@happier-dev/cli-common/agents/managedJavaScriptRuntime';
+import { IROH_RELAY_POLICY_ENV_KEY, IROH_RELAY_URLS_ENV_KEY, readIrohRelayConfigFromEnv } from '@happier-dev/iroh-native/node';
 import { parseDaemonLockSnapshot } from '@happier-dev/cli-common/process';
 import { readCliNodeWorkspaceRuntimeIdentityAsync } from '@happier-dev/cli-common/componentArtifacts/copyCliNodeRuntimePayload';
 import {
@@ -14,18 +16,20 @@ import {
   resolveStackCredentialPaths,
 } from './utils/auth/credentials_paths.mjs';
 import { ensureActiveAccessKeyValid } from './utils/auth/ensure_active_access_key_valid.mjs';
+import { fetchHappierHealth } from './utils/server/server.mjs';
 import { decodeJwtPayloadUnsafe } from './utils/auth/decode_jwt_payload_unsafe.mjs';
 import { formatDaemonAuthScopeDiagnostic, formatDaemonCredentialsTokenSubChangedWarning } from './utils/auth/format_daemon_auth_scope_diagnostic.mjs';
 import { applyStackActiveServerScopeEnv, applyStackDaemonLifecycleScopeEnv } from './utils/auth/stable_scope_id.mjs';
 import { resolveReusableAuthSeedCandidates, resolveReusableAuthSeedSource } from './utils/auth/sources.mjs';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { chmod, copyFile, mkdir } from 'node:fs/promises';
+import { appendFile, chmod, copyFile, mkdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { getComponentDir, getRootDir, resolveStackEnvPath } from './utils/paths/paths.mjs';
+import { getComponentDir, getRootDir, resolveStackBaseDir, resolveStackEnvPath } from './utils/paths/paths.mjs';
 import { parseEnvToObject } from './utils/env/dotenv.mjs';
 import { ensureEnvFileUpdated } from './utils/env/env_file.mjs';
 import { getCliHomeDirFromEnvOrDefault } from './utils/stack/dirs.mjs';
+import { configureStackQaCliCompileCache } from './utils/stack/cli_identities.mjs';
 import {
   isCliDirectExecutableCommand,
   probeCliDistRuntimeImport,
@@ -37,12 +41,14 @@ import { withStackDaemonLifecycleLock } from './utils/stack/daemon_lifecycle_loc
 import {
   assertStackServerProfileReconciled,
   buildStackServerProfileSetArgs,
+  classifyStackServerProfileFailure,
+  proveStackHomeIdentityTransition,
 } from './utils/stack/server_profile_reconciliation.mjs';
 import {
   resolveCliDistBuildLockPath,
   withCliDistBuildLock,
 } from './utils/proc/cliDistBuildLock.mjs';
-import { recordStackRuntimeDaemonPid, syncStackRuntimeDaemonPidFromDaemonState } from './utils/stack/runtime_daemon_state.mjs';
+import { readStackRuntimeDaemonDesiredState, readStackRuntimeDaemonPidsForCliHome, recordStackRuntimeDaemonPid, syncStackRuntimeDaemonPidFromDaemonState } from './utils/stack/runtime_daemon_state.mjs';
 import {
   getStackRuntimeProcessEntries,
   getStackRuntimeProcessInstanceFingerprint,
@@ -51,12 +57,16 @@ import {
   recordStackRuntimeUpdate,
 } from './utils/stack/runtime_state.mjs';
 import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from './runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
-import { killPidOwnedByStack, listPidsWithEnvNeedles } from './utils/proc/ownership.mjs';
-import { isPidAlive } from './utils/proc/pids.mjs';
+import { sourceDaemonCommandEnv } from './runtime/launch/sourceDaemonCommandEnv.mjs';
+import { recordSourceReloadRecovery } from './runtime/shared/source_reload_refusal.mjs';
+import { isRecordedStackProcessRetired, killPidOwnedByStack, listPidsWithEnvNeedles } from './utils/proc/ownership.mjs';
+import { isPidAlive, observePidLiveness } from './utils/proc/pids.mjs';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import {
   pingDaemon,
+  readDaemonControlState,
+  daemonControlPost,
   restartDaemonViaControlServer,
   DEFAULT_RESTART_CONFIRM_TIMEOUT_MS as DEFAULT_STACK_DAEMON_START_VERIFY_TIMEOUT_MS,
 } from './utils/stack/daemonControlClient.mjs';
@@ -489,6 +499,8 @@ export async function checkDaemonStatePingAware(cliHomeDir, options = {}) {
       pid: Number(ping.pid) || state.pid,
       processInstanceFingerprint: ping.processInstanceFingerprint ?? null,
       distClosureFingerprint: ping.distClosureFingerprint ?? null,
+      runtimeEntrypoint: ping.state?.startedWithRuntimeEntrypoint ?? null,
+      sourceRuntimeReloadRequired: ping.state?.sourceRuntimeReloadRequired ?? null,
     };
   }
   return {
@@ -707,6 +719,12 @@ async function daemonEnvMatches({ pid, cliHomeDir, internalServerUrl, publicServ
   return match ? match.matches === true : null;
 }
 
+async function prepareDaemonStartAttemptLog(cliHomeDir) {
+  const path = join(cliHomeDir, 'logs', `${Date.now()}-pid-${process.pid}-daemon-start-attempt.log`);
+  await mkdir(dirname(path), { recursive: true }).catch(() => {});
+  return path;
+}
+
 function listDaemonLogPaths(homeDir) {
   try {
     const logsDir = join(homeDir, 'logs');
@@ -811,7 +829,7 @@ function resolveDaemonCommandSpec({
     return {
       command: explicitCommand,
       argsPrefix: Array.isArray(cliCommandArgs) ? cliCommandArgs.map((value) => String(value)) : [],
-      mode: 'binary',
+      mode: explicitCommand === process.execPath ? 'node' : 'binary',
     };
   }
   const explicitNodeEntrypoint = String(cliNodeEntrypoint ?? '').trim();
@@ -1693,7 +1711,8 @@ async function killDaemonPidSafely({
   cliHomeDir,
   serverUrl = '',
   env = process.env,
-  sourcePath = '',
+  sources,
+  cliIdentity,
   sourceLabel = 'state file',
   processInstanceFingerprint = null,
 }) {
@@ -1702,7 +1721,7 @@ async function killDaemonPidSafely({
   }
   const terminated = await killPidOwnedByStack(pid, {
     stackName: String(env?.HAPPIER_STACK_STACK ?? '').trim(),
-    envPath: String(env?.HAPPIER_STACK_ENV_FILE ?? '').trim(),
+    // The shared env file proves stack ownership, never this identity's home.
     cliHomeDir,
     label: `daemon from ${sourceLabel}`,
     json: true,
@@ -1710,14 +1729,17 @@ async function killDaemonPidSafely({
     graceMs: 500,
     processInstanceFingerprint,
   });
-  if (!terminated.killed) {
-    console.warn(
-      `[local] refusing to kill pid ${pid} from ${sourceLabel} (${terminated.reason ?? 'ownership or termination was not proven'})`
-    );
+  if (terminated.owned === false) {
+    console.log(`[local] skipped pid ${pid} (sources=${sources.join(',')}; identity=${cliIdentity}; home=${cliHomeDir}; reason=${terminated.reason})`);
     return false;
   }
+  if (!terminated.killed) {
+    throw Object.assign(new Error(
+      `[local] refusing to kill pid ${pid} from ${sourceLabel} (sources=${sources.join(',')}; identity=${cliIdentity}; ${terminated.reason ?? 'ownership or termination was not proven'})`,
+    ), { code: 'daemon_stop_incomplete', reason: terminated.reason ?? 'process_identity_unverified' });
+  }
   if (terminated.reason === 'already_exited') return false;
-  console.log(`[local] killed stuck daemon pid ${pid} (from ${sourcePath || sourceLabel})`);
+  console.log(`[local] killed stuck daemon pid ${pid} (sources=${sources.join(',')}; identity=${cliIdentity}; home=${cliHomeDir})`);
   return true;
 }
 
@@ -1742,13 +1764,14 @@ async function waitForCredentialsFiles({ paths, timeoutMs, isShuttingDown }) {
   return false;
 }
 
-export function getDaemonEnv({
+export async function getDaemonEnv({
   baseEnv,
   cliHomeDir,
   internalServerUrl,
   publicServerUrl,
   stackName = null,
   cliIdentity = null,
+  cliLaunchSpec = null,
 }) {
   const scopedEnv = applyStackDaemonLifecycleScopeEnv({
     env: applyStackActiveServerScopeEnv({
@@ -1782,14 +1805,15 @@ export function getDaemonEnv({
       resolveStackDaemonStartVerifyTimeoutMs(scopedEnv),
     );
   }
-  return {
+  configureStackQaCliCompileCache({ env: scopedEnv, cliHomeDir, cliIdentity: cliIdentity ?? scopedEnv.HAPPIER_STACK_CLI_IDENTITY });
+  return await sourceDaemonCommandEnv({ cliHomeDir, cliLaunchSpec, env: {
     ...scopedEnv,
     HAPPIER_SERVER_URL: internalServerUrl,
     HAPPIER_WEBAPP_URL: String(scopedEnv.HAPPIER_WEBAPP_URL ?? '').trim() || publicServerUrl,
     HAPPIER_HOME_DIR: cliHomeDir,
     HAPPIER_DAEMON_STARTUP_SOURCE: startupSource,
     HAPPIER_DAEMON_SERVICE_LABEL: explicitServiceLabel,
-  };
+  } });
 }
 
 export async function stopLocalDaemon({
@@ -1806,19 +1830,33 @@ export async function stopLocalDaemon({
   stackName = null,
   cliIdentity = null,
   expectedPid = null,
+  runtimeArgv = [],
 }) {
+  assertStackTestLifecycleScope(env, { cliHomeDir, runtimeStatePath });
   const runtimeState = runtimeStatePath ? await readStackRuntimeStateFile(runtimeStatePath) : null;
-  // Retirement consumes the retained execution, not the replacement bundle or
-  // the moving checkout. Keep the existing CLI launch owner authoritative.
-  if (runtimeState?.sourceRuntimeLaunch) {
-    const launch = resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: runtimeState.sourceRuntimeLaunch });
-    cliEntrypoint = launch.entrypoint;
-    cliNodeEntrypoint = launch.nodeEntrypoint;
-    cliCommand = launch.command;
-    cliCommandArgs = launch.args;
-    env = applyCliRuntimeLaunchProvenanceEnv({ env, cliLaunchSpec: launch });
+  // Retirement uses its retained launch under the lifecycle lock, including
+  // when the Stack's source CLI can no longer be loaded.
+  const { resolveStackRuntimeLaunchContext } = await import('./runtime/launch/resolveStackRuntimeLaunchContext.mjs');
+  const { cliLaunchSpec, sourceRuntime, sourceRuntimeError } = await resolveStackRuntimeLaunchContext({
+    argv: runtimeArgv,
+    env: stackName ? { ...env, HAPPIER_STACK_STACK: stackName } : env,
+    activeRuntimeState: runtimeState,
+    purpose: 'stop',
+  });
+  let stopError = sourceRuntimeError;
+  if (cliLaunchSpec) {
+    cliEntrypoint = cliLaunchSpec.entrypoint;
+    cliNodeEntrypoint = cliLaunchSpec.nodeEntrypoint;
+    cliCommand = cliLaunchSpec.command;
+    cliCommandArgs = cliLaunchSpec.args;
+    env = applyCliRuntimeLaunchProvenanceEnv({ env, cliLaunchSpec });
+  } else if (sourceRuntime) {
+    cliEntrypoint = '';
+    cliNodeEntrypoint = '';
+    cliCommand = '';
+    cliCommandArgs = [];
   }
-  const daemonEnv = getDaemonEnv({
+  const daemonEnv = await getDaemonEnv({
     baseEnv: env,
     cliHomeDir,
     internalServerUrl,
@@ -1847,9 +1885,11 @@ export async function stopLocalDaemon({
 
   // A CLI stop can remove/replace its state publication. Capture every retained
   // daemon before invoking it so disappearance never becomes proof of death.
-  const { lockPath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir, serverUrl: internalServerUrl, env: daemonEnv });
+  const { lockPath, statePath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir, serverUrl: internalServerUrl, env: daemonEnv });
   let retainedLock = null;
+  let retainedState = null;
   try { retainedLock = parseDaemonLockSnapshot(readFileSync(lockPath, 'utf-8')); } catch {}
+  try { retainedState = JSON.parse(readFileSync(statePath, 'utf-8')); } catch {}
   // Starting daemons and their launch wrappers can be live before publishing
   // state or a lock. Discover by exact stack/home/kind, never by bundle path,
   // server port or an inferred PID. Guarded shutdown must not sweep a successor.
@@ -1858,21 +1898,26 @@ export async function stopLocalDaemon({
     ? await listPidsWithEnvNeedles([`HAPPIER_STACK_STACK=${scopedStackName}`,
       `HAPPIER_HOME_DIR=${cliHomeDir}`, 'HAPPIER_STACK_PROCESS_KIND=daemon']) : [];
   const unpublishedFingerprints = new Map(unpublishedPids.map(pid => [pid, readProcessInstanceFingerprintSync(pid)]));
-  const retainedPids = [...new Set([
-    scopedDaemonState.pid,
-    retainedLock?.pid,
-    ...unpublishedPids,
-    ...getStackRuntimeProcessEntries(runtimeState)
-      .filter(({ key }) => key === 'daemonPid' || key === 'daemonPids')
-      .map(({ pid }) => pid),
-  ].filter((pid) => Number.isSafeInteger(pid) && pid > 1))];
+  const retainedPidSources = new Map();
+  for (const [source, pids] of [
+    ['state', [scopedDaemonState.pid]],
+    ['lock', [retainedLock?.pid]],
+    ['env-discovery', unpublishedPids],
+    ['runtime-membership', await readStackRuntimeDaemonPidsForCliHome(runtimeState, { cliHomeDir, stackName: scopedStackName })],
+  ]) {
+    for (const pid of pids.filter((pid) => Number.isSafeInteger(pid) && pid > 1)) {
+      if (!retainedPidSources.has(pid)) retainedPidSources.set(pid, []);
+      retainedPidSources.get(pid).push(source);
+    }
+  }
+  const retainedPids = [...retainedPidSources.keys()];
 
   const explicitCommand = String(cliCommand ?? '').trim();
   const explicitEntrypoint = String(cliEntrypoint ?? '').trim();
   const activeCliDir = resolveActiveCliDirForDaemonLaunch(daemonEnv);
   const { resolvedDist } = resolveGuardedLocalCliDistSelection({ cliBin, activeCliDir });
   const distEntrypoint =
-    explicitCommand
+    explicitCommand || sourceRuntime
       ? ''
       : explicitEntrypoint || resolvedDist?.distEntrypoint || resolveCliDistEntrypointFromBin(cliBin);
   const explicitRuntimeLaunch = resolveExplicitRuntimeLaunchValidation({ cliEntrypoint, cliNodeEntrypoint, cliCommand });
@@ -1887,8 +1932,7 @@ export async function stopLocalDaemon({
       : distEntrypoint
         ? readCliDistIntegrity(distEntrypoint)
         : { ok: false, reason: 'unknown_cli_bin' };
-  let stopError = null;
-  if (distIntegrity.ok && (scopedDaemonState.status !== 'stopped'
+  if (!stopError && distIntegrity.ok && (scopedDaemonState.status !== 'stopped'
     || retainedPids.some(isPidAlive)
     || (!runtimeState?.sourceRuntimeLaunch && (explicitCommand || explicitEntrypoint)))) {
     try {
@@ -1908,20 +1952,37 @@ export async function stopLocalDaemon({
   }
 
   for (const pid of retainedPids) {
-    if (!isPidAlive(pid)) continue;
-    await killDaemonPidSafely({ pid, cliHomeDir, serverUrl: internalServerUrl, env: daemonEnv,
-      sourcePath: runtimeStatePath, sourceLabel: 'retained daemon owner',
+    const recordedIdentity = {
       processInstanceFingerprint: getStackRuntimeProcessInstanceFingerprint(runtimeState, 'daemonPid', pid)
         ?? getStackRuntimeProcessInstanceFingerprint(runtimeState, 'daemonPids', pid)
         ?? (retainedLock?.pid === pid ? retainedLock.record?.processInstanceFingerprint : null)
-        ?? unpublishedFingerprints.get(pid) });
-    if (isPidAlive(pid)) {
+        ?? unpublishedFingerprints.get(pid),
+      recordedStartedAt: Number(retainedState?.pid) === pid ? retainedState.startedAt
+        : getStackRuntimeProcessEntries(runtimeState).some(entry => entry.pid === pid
+          && (entry.key === 'daemonPid' || entry.key === 'daemonPids')) ? runtimeState?.startedAt : null,
+    };
+    if (isRecordedStackProcessRetired(pid, recordedIdentity)) continue;
+    const liveness = observePidLiveness(pid);
+    if (liveness.status === 'dead') continue;
+    if (liveness.status === 'alive') {
+      const killed = await killDaemonPidSafely({ pid, cliHomeDir, serverUrl: internalServerUrl, env: daemonEnv,
+        sources: retainedPidSources.get(pid),
+        cliIdentity: String(cliIdentity ?? '').trim() || String(daemonEnv.HAPPIER_STACK_CLI_IDENTITY ?? '').trim() || 'default',
+        sourceLabel: 'retained daemon owner',
+        processInstanceFingerprint: recordedIdentity.processInstanceFingerprint });
+      if (!killed) continue;
+    }
+    if (!isRecordedStackProcessRetired(pid, recordedIdentity)) {
       const error = new Error(`[local] daemon retirement is incomplete (pid=${pid}); refusing to replace the retained daemon.`);
       error.code = 'daemon_stop_incomplete';
+      error.reason = liveness.status === 'alive' ? 'daemon_retirement_unconfirmed' : 'daemon_liveness_inconclusive';
       throw error;
     }
   }
-  if (stopError && runtimeState?.sourceRuntimeLaunch) throw stopError;
+  // An unloadable retained bundle cannot veto proven process retirement.
+  // A malformed publication still leaves its daemon identity unknown.
+  if (stopError && runtimeState?.sourceRuntimeLaunch
+    && ['bad_state', 'bad_lock'].includes(scopedDaemonState.status)) throw stopError;
   await syncStackRuntimeDaemonPidFromDaemonState(
     {
       runtimeStatePath,
@@ -1945,7 +2006,9 @@ export async function startLocalDaemonWithAuth({
   runtimeStatePath = null,
   isShuttingDown,
   forceRestart = false,
+  ensureRunningOnly = false,
   preserveExistingRunning = false,
+  includeStatus = false,
   env = process.env,
   stackName = null,
   cliIdentity = 'default',
@@ -1953,13 +2016,48 @@ export async function startLocalDaemonWithAuth({
   admittedDistClosureFingerprint = null,
   sourceRuntimeLaunchUpdate = null,
   preserveSessionsOnRestart = false,
+  refreshSelectedSource = false,
+  allowSignInRequired = false,
+  progressToStderr = false,
+  // Set when this runner's server readiness already proved the live server publishes this stack's
+  // own recorded Home identity; otherwise profile reconciliation proves it for this CLI identity.
+  homeIdentityRecordPath = null,
 }) {
+  assertStackTestLifecycleScope(env, { cliHomeDir, runtimeStatePath });
+  const logProgress = progressToStderr ? console.error : console.log;
+  const runtimeState = runtimeStatePath ? await readStackRuntimeStateFile(runtimeStatePath) : null;
+  if (readStackRuntimeDaemonDesiredState(runtimeState, { cliIdentity }) === 'stopped') {
+    return { ok: true, started: false, reason: 'daemon-stopped-by-owner' };
+  }
   // Recovery consumes the same selected source launch as explicit reloads.
   // A long-lived runner may still hold its original launch arguments.
-  const selectedSource = sourceRuntimeLaunchUpdate?.launch
-    ?? (runtimeStatePath ? (await readStackRuntimeStateFile(runtimeStatePath))?.sourceRuntimeLaunch : null);
+  let selectedSource = sourceRuntimeLaunchUpdate?.launch
+    ?? runtimeState?.sourceRuntimeLaunch;
+  const sourceActiveCliDir = resolveActiveCliDirForDaemonLaunch(env);
+  const sourceDistSelection = resolveGuardedLocalCliDistSelection({ cliBin, activeCliDir: sourceActiveCliDir }).resolvedDist;
+  if (!selectedSource && !runtimeBacked && isGuardedSourceCliDistEntrypoint({
+    cliBin, cliEntrypoint, cliNodeEntrypoint, cliCommand,
+    distEntrypoint: sourceDistSelection?.distEntrypoint,
+    activeCliDir: sourceActiveCliDir,
+  })) {
+    const sourceCliDir = resolveCliDistOwnerDirForDaemonLaunch({ cliBin, distEntrypoint: sourceDistSelection?.distEntrypoint });
+    const sourceRepoDir = coerceHappyMonorepoRootFromPath(sourceCliDir);
+    if (sourceRepoDir) {
+      // Source startup uses the same immutable producer and selection as dev
+      // reload/recovery. No shared package-dist reader spans daemon readiness.
+      sourceRuntimeLaunchUpdate = await (await import('./utils/dev/daemon.mjs')).prepareDevDaemonSourceRuntime({
+        sourceRuntimeOptions: { repoDir: sourceRepoDir,
+          stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath)
+            : resolveStackBaseDir(stackName, env).baseDir },
+        env, reuseSelected: 'if-available',
+      });
+      selectedSource = sourceRuntimeLaunchUpdate.launch;
+    }
+  }
+  let cliLaunchSpec = null;
   if (selectedSource) {
-    const launch = resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: selectedSource });
+    const launch = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: selectedSource });
+    cliLaunchSpec = launch;
     cliBin = join(launch.cliDir, 'bin', 'happier.mjs');
     cliEntrypoint = launch.entrypoint;
     cliNodeEntrypoint = launch.nodeEntrypoint;
@@ -1975,19 +2073,38 @@ export async function startLocalDaemonWithAuth({
     (cliIdentity ?? '').toString().trim() ||
     (env.HAPPIER_STACK_CLI_IDENTITY ?? '').toString().trim() ||
     'default';
+  // The stack's daemon identity slot describes its default daemon. Named
+  // participants expose their loaded code through their own daemon observations.
+  const recordsDefaultSourceIdentity = resolvedCliIdentity === 'default';
   const baseEnv = { ...env };
   await persistStackDaemonMachineTransferEnv({
     stackName: resolvedStackName,
     env: baseEnv,
   }).catch(() => {});
-  const daemonEnv = getDaemonEnv({
+  const daemonEnv = await getDaemonEnv({
     baseEnv,
     cliHomeDir,
     internalServerUrl,
     publicServerUrl,
     stackName: resolvedStackName,
     cliIdentity: resolvedCliIdentity,
+    cliLaunchSpec,
   });
+  if (sourceRuntimeLaunchUpdate) {
+    // The self-restart adapter consumes this same producer-owned projection;
+    // an incumbent started before source command exposure has no shim on PATH.
+    const commandEnv = Object.fromEntries(Object.entries(daemonEnv)
+      .filter(([name]) => /^(PATH|PATHEXT)$/i.test(name)));
+    const relay = readIrohRelayConfigFromEnv(daemonEnv);
+    sourceRuntimeLaunchUpdate = { ...sourceRuntimeLaunchUpdate, launch: {
+      ...sourceRuntimeLaunchUpdate.launch,
+      env: { ...sourceRuntimeLaunchUpdate.launch.env, ...commandEnv,
+        // Empty values withdraw the incumbent's previous relay configuration.
+        [IROH_RELAY_POLICY_ENV_KEY]: relay.explicitlyConfigured ? relay.relayPolicy : '',
+        [IROH_RELAY_URLS_ENV_KEY]: relay.relayUrls.join(','),
+      },
+    } };
+  }
   const isTui = (baseEnv.HAPPIER_STACK_TUI ?? '').toString().trim() === '1';
   const syncRuntimeDaemonState = async ({ runtimeDaemonPid = null, daemonDistFingerprint = undefined } = {}) => {
     await syncStackRuntimeDaemonPidFromDaemonState(
@@ -2148,17 +2265,47 @@ export async function startLocalDaemonWithAuth({
   });
   const daemonLifecycleLockPollMs = parseNonNegativeInt(baseEnv.HAPPIER_STACK_DAEMON_LIFECYCLE_LOCK_POLL_MS, 125);
 
-  return await withStackDaemonLifecycleLock(
+  const startResult = await withStackDaemonLifecycleLock(
     { cliHomeDir, internalServerUrl, stackName: resolvedStackName },
     async () => {
-  if (preserveSessionsOnRestart) {
+  // An explicit stop can arrive while preparation or lock admission is pending.
+  if (runtimeStatePath && readStackRuntimeDaemonDesiredState(
+    await readStackRuntimeStateFile(runtimeStatePath), { cliIdentity },
+  ) === 'stopped') return { ok: true, started: false, reason: 'daemon-stopped-by-owner' };
+  // Passthrough is only an availability request. A live PID or startup lock is
+  // enough to keep the incumbent, even if its control endpoint cannot answer.
+  const preflightState = ensureRunningOnly
+    ? checkDaemonState(cliHomeDir, { serverUrl: internalServerUrl, env: daemonEnv })
+    : null;
+  const preflightAttemptLog = preflightState ? await prepareDaemonStartAttemptLog(cliHomeDir) : null;
+  if (preflightState) {
+    const { status } = preflightState;
+    const keep = status === 'running' || status === 'starting';
+    const decision = keep ? 'keep reason=live-daemon' : 'start reason=no-live-daemon';
+    await appendFile(preflightAttemptLog, `[daemon] caller=stack-happier-preflight status=${status} decision=${decision}\n`)
+      .catch(error => console.warn(`[local] failed to retain daemon preflight decision (${error.code ?? 'write-failed'})`));
+    if (keep) return { started: false };
+  }
+  if (!ensureRunningOnly && preserveSessionsOnRestart) {
     if (!forceRestart || !sourceRuntimeLaunchUpdate || !runtimeStatePath) {
       throw new Error('[stack] session-preserving source restart requires a prepared source daemon launch and runtime state.');
     }
     const { launch, identity } = sourceRuntimeLaunchUpdate;
+    // A participant may have loaded this source while waiting for the lifecycle lock.
+    if (refreshSelectedSource) {
+      const daemon = await checkDaemonStatePingAware(cliHomeDir, {
+        serverUrl: internalServerUrl, env: daemonEnv, stackName: resolvedStackName,
+      });
+      if (daemon.status === 'running'
+        && daemon.runtimeEntrypoint === launch.entrypoint
+        && !daemon.sourceRuntimeReloadRequired
+        && await daemonEnvMatches({ pid: daemon.pid, cliHomeDir, internalServerUrl, publicServerUrl }) !== false) {
+        return { ok: true, started: false, reason: 'already_selected' };
+      }
+    }
     await recordStackRuntimeUpdate(runtimeStatePath, {
       sourceRuntimeLaunch: launch,
-      sourceRuntimeIdentities: { daemon: { selected: identity, loaded: null } },
+      ...(recordsDefaultSourceIdentity ? { sourceRuntimeIdentities: { daemon: { selected: identity, loaded: null } } } : {}),
     });
     const replacement = await restartDaemonViaControlServer({
       cliHomeDir, internalServerUrl, serverUrl: internalServerUrl,
@@ -2189,15 +2336,18 @@ export async function startLocalDaemonWithAuth({
         || readProcessInstanceFingerprintSync(replacement.pid, { expectedFingerprint: fingerprint }) !== fingerprint) {
         throw new Error('[stack] selected source daemon is not loaded after /restart; the incumbent may need one initial load of the source-selection launch owner. Sessions were not stopped.');
       }
-      const attestation = await mutateStackRuntimeDaemonMembership(runtimeStatePath, current => {
-        if (current.sourceRuntimeLaunch?.entrypoint !== launch.entrypoint
-          || current.sourceRuntimeIdentities?.daemon?.selected !== identity) return null;
-        return { patch: { sourceRuntimeIdentities: { daemon: { loaded: identity } } }, result: { loaded: true } };
-      });
-      if (!attestation.loaded) throw new Error('[stack] selected source daemon changed before its loaded identity could be confirmed.');
+      if (recordsDefaultSourceIdentity) {
+        const attestation = await mutateStackRuntimeDaemonMembership(runtimeStatePath, current => {
+          if (current.sourceRuntimeLaunch?.entrypoint !== launch.entrypoint
+            || current.sourceRuntimeIdentities?.daemon?.selected !== identity) return null;
+          return { patch: { sourceRuntimeIdentities: { daemon: { loaded: identity } } }, result: { loaded: true } };
+        });
+        if (!attestation.loaded) throw new Error('[stack] selected source daemon changed before its loaded identity could be confirmed.');
+      }
       await recordStackRuntimeDaemonPid(runtimeStatePath, replacement.pid, {
         daemonDistFingerprint: null, daemonProcessInstanceFingerprint: fingerprint,
       });
+      await recordSourceReloadRecovery({ stackBaseDir: dirname(runtimeStatePath), component: 'daemon', env: baseEnv });
       return { ok: true, started: true, ...replacement };
     }
   }
@@ -2205,11 +2355,13 @@ export async function startLocalDaemonWithAuth({
     if (existsSync(join(cliHomeDir, 'settings.json'))) {
       const serverId = String(daemonEnv.HAPPIER_ACTIVE_SERVER_ID ?? '').trim();
       if (serverId) {
+        const profileSetTimeoutMs = Math.max(1, startVerifyTimeoutMs);
         const profileSetArgs = [
           ...daemonCommand.argsPrefix,
-          ...buildStackServerProfileSetArgs({ serverId, internalServerUrl, publicServerUrl }),
+          ...buildStackServerProfileSetArgs({ serverId, internalServerUrl, publicServerUrl,
+            homeIdentityRecordPath: homeIdentityRecordPath ?? await proveStackHomeIdentityTransition({
+              env: daemonEnv, cliHomeDir, serverId, serverUrl: internalServerUrl, timeoutMs: profileSetTimeoutMs }) }),
         ];
-        const profileSetTimeoutMs = Math.max(1, startVerifyTimeoutMs);
         try {
           // Profile reconciliation is part of daemon startup preflight. Its child-process budget
           // must share the lifecycle-owned readiness deadline so a guessed shorter timeout cannot
@@ -2221,6 +2373,8 @@ export async function startLocalDaemonWithAuth({
             captureFailureDiagnostic: { env: daemonEnv },
           });
         } catch (error) {
+          const refusal = classifyStackServerProfileFailure(error);
+          if (refusal) throw refusal;
           if (error?.code === 'ETIMEDOUT') {
             const timeoutError = new Error(
               `[local] daemon startup preflight timed out during server profile reconciliation ` +
@@ -2317,29 +2471,54 @@ export async function startLocalDaemonWithAuth({
     }
   }
 
+  // Source replacement readiness belongs to the existing startup wait. Catalog
+  // introspection reports bound runtime contributions, not installed manifests.
+  const sourceReloadReadiness = sourceRuntimeLaunchUpdate !== null;
+  let authenticatedReloadReadiness;
+  const readLoadedAgentCount = async () => {
+    const control = await readDaemonControlState({ cliHomeDir, serverUrl: internalServerUrl, env: daemonEnv });
+    if (!control.ok) throw new Error('loaded Agent catalog unavailable');
+    const catalog = await daemonControlPost({ ...control, path: '/plugins/catalog/read', timeoutMs: startVerifyTimeoutMs });
+    if (catalog?.kind !== 'available' || !Array.isArray(catalog.plugins)) {
+      throw new Error('loaded Agent catalog unavailable');
+    }
+    // Agents stay dormant through cold start and bind on first demand, so a
+    // fresh daemon is compared by the Agents it declares, not the ones bound.
+    return catalog.plugins.reduce((count, plugin) => count + (plugin.contributionIntrospection?.contributions ?? [])
+      .filter(row => row.contribution.family === 'agents').length, 0);
+  };
+  let incumbentAgentCount = 0;
   const waitForRunningStable = async ({
     shouldStop = () => isShuttingDown?.() === true,
     shouldFail = null,
     isStartWrapperAlive = null,
     onFailure = null,
+    readReloadReadiness = null,
   } = {}) => {
     const stopIfCancelled = () => {
       if (typeof shouldStop !== 'function' || !shouldStop()) return false;
       onFailure?.('Failed to start daemon: startup was cancelled before readiness.');
       return true;
     };
+    let readinessReason = null;
     let checkpointDeadline = Date.now() + startVerifyTimeoutMs;
     while (true) {
       if (stopIfCancelled()) return false;
       const stateNow = await checkDaemonStatePingAware(cliHomeDir, { serverUrl: internalServerUrl, env: daemonEnv });
-      if (stateNow.status === 'running') {
+      readinessReason = stateNow.status === 'running' && readReloadReadiness ? await readReloadReadiness() : null;
+      if (stateNow.status === 'running' && !readinessReason) {
         if (startVerifyStableMs <= 0) return true;
         await delay(startVerifyStableMs);
         const stableState = await checkDaemonStatePingAware(cliHomeDir, { serverUrl: internalServerUrl, env: daemonEnv });
-        if (stableState.status === 'running') return true;
+        readinessReason = stableState.status === 'running' && readReloadReadiness ? await readReloadReadiness() : null;
+        if (stableState.status === 'running' && !readinessReason) return true;
       }
       if (typeof shouldFail === 'function' && shouldFail(stateNow)) return false;
       if (Date.now() >= checkpointDeadline) {
+        if (readinessReason) {
+          onFailure?.(`NOT_READY after cutover: ${readinessReason}. Re-adopt the previous green capture.`);
+          return false;
+        }
         if (!shouldContinueDaemonStartVerification({
           state: stateNow,
           startWrapperAlive: isStartWrapperAlive?.() === true,
@@ -2366,7 +2545,7 @@ export async function startLocalDaemonWithAuth({
   const credentialPaths = resolveStackCredentialPaths({ cliHomeDir, serverUrl: internalServerUrl, env: daemonEnv });
   const mirrored = await ensureServerScopedCredentialsFromLegacy({ cliHomeDir, internalServerUrl, env: daemonEnv });
   if (mirrored.copied) {
-    console.log(`[local] migrated daemon credentials to server profile: ${mirrored.source} -> ${mirrored.target}`);
+    logProgress(`[local] migrated daemon credentials to server profile: ${mirrored.source} -> ${mirrored.target}`);
   }
   // Repair: if the active server-scoped access key is stale/unauthorized (common when switching server scope ids),
   // copy a valid fallback credential (url-hash scoped or legacy) into the active server scope before daemon start.
@@ -2387,7 +2566,7 @@ export async function startLocalDaemonWithAuth({
       timeoutMs: credentialValidateTimeoutMs,
     });
     if (credentialRepair.kind === 'repaired') {
-      console.log(`[local] repaired daemon credentials: ${credentialRepair.sourcePath} -> ${credentialRepair.activePath}`);
+      logProgress(`[local] repaired daemon credentials: ${credentialRepair.sourcePath} -> ${credentialRepair.activePath}`);
     }
   } catch {
     // best-effort only; daemon start can still proceed and surface auth errors if any remain.
@@ -2422,10 +2601,11 @@ export async function startLocalDaemonWithAuth({
         env: daemonEnv,
         skippedReason: reseedResult?.reason ?? 'unknown',
       });
+      if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required' };
       throw new Error(`Failed to auto re-seed daemon credentials (${reseedResult?.reason ?? 'unknown'})`);
     }
 
-    console.log(`[local] auth re-seeded from ${reseedResult.seed} before daemon start...`);
+    logProgress(`[local] auth re-seeded from ${reseedResult.seed} before daemon start...`);
     credentialRepair = await ensureActiveAccessKeyValid({
       cliHomeDir,
       serverUrl: internalServerUrl,
@@ -2433,7 +2613,7 @@ export async function startLocalDaemonWithAuth({
       timeoutMs: credentialValidateTimeoutMs,
     });
     if (credentialRepair.kind === 'repaired') {
-      console.log(`[local] repaired daemon credentials: ${credentialRepair.sourcePath} -> ${credentialRepair.activePath}`);
+      logProgress(`[local] repaired daemon credentials: ${credentialRepair.sourcePath} -> ${credentialRepair.activePath}`);
     }
     if (credentialRepair.kind === 'unresolved' && credentialRepair.status === 401) {
       logInvalidDaemonCredentialsGuidance({
@@ -2444,6 +2624,7 @@ export async function startLocalDaemonWithAuth({
         env: daemonEnv,
         staleSeed: reseedResult.seed,
       });
+      if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required' };
       throw new Error('Failed to start daemon (after auth re-seed)');
     }
   }
@@ -2454,7 +2635,7 @@ export async function startLocalDaemonWithAuth({
       credentialRepair?.kind === 'repaired'
         ? (decodeJwtPayloadUnsafe(readAuthTokenFromCredentialFile(credentialRepair.sourcePath) ?? '')?.sub ?? null)
         : null;
-    console.log(
+    logProgress(
       formatDaemonAuthScopeDiagnostic({
         activeServerId: daemonEnv.HAPPIER_ACTIVE_SERVER_ID,
         activeCredentialPath: credentialPaths.serverScopedPath,
@@ -2476,7 +2657,7 @@ export async function startLocalDaemonWithAuth({
     // best-effort only
   }
 
-  const existing = await checkDaemonStatePingAware(cliHomeDir, { serverUrl: internalServerUrl, env: daemonEnv });
+  const existing = preflightState ?? await checkDaemonStatePingAware(cliHomeDir, { serverUrl: internalServerUrl, env: daemonEnv });
   if (
     preserveExistingRunning &&
     !forceRestart &&
@@ -2549,12 +2730,12 @@ export async function startLocalDaemonWithAuth({
         console.warn(`[local] daemon is running with stale runtime; restarting (pid=${pid}).\n[local] ${distRestartReason}`);
       } else {
         // eslint-disable-next-line no-console
-        console.log(`[local] daemon already running for stack home (pid=${pid})`);
+        logProgress(`[local] daemon already running for stack home (pid=${pid})`);
         if (isTui) {
         // Emit a daemon-labeled line so `hstack tui` can route it to the daemon pane.
         // (The daemon itself logs to cliHomeDir/logs/*-daemon.log.)
         // eslint-disable-next-line no-console
-          console.log(`[daemon] already running (pid=${pid})`);
+          logProgress(`[daemon] already running (pid=${pid})`);
         }
         await syncRuntimeDaemonState({ runtimeDaemonPid: pid, daemonDistFingerprint: currentDistFingerprint });
         return { started: false };
@@ -2588,10 +2769,17 @@ export async function startLocalDaemonWithAuth({
     console.warn(`[local] daemon appears stuck starting for stack home (pid=${existing.pid}); restarting...`);
   }
 
+  if (sourceReloadReadiness && existing.status === 'running') {
+    try { incumbentAgentCount = await readLoadedAgentCount(); }
+    catch { throw new Error('NOT_READY before cutover: incumbent loaded Agent catalog unavailable'); }
+  }
+
   // The same retirement owner serves explicit stop and replacement admission.
   // Never clear retained PID custody or spawn new code before it confirms stop.
-  await stopLocalDaemon({ cliBin, cliCommand: daemonCommand.command, cliCommandArgs: daemonCommand.argsPrefix,
-    cliHomeDir, internalServerUrl, publicServerUrl, runtimeStatePath, env: daemonEnv, stackName, cliIdentity });
+  if (!ensureRunningOnly) {
+    await stopLocalDaemon({ cliBin, cliCommand: daemonCommand.command, cliCommandArgs: daemonCommand.argsPrefix,
+      cliHomeDir, internalServerUrl, publicServerUrl, runtimeStatePath, env: daemonEnv, stackName, cliIdentity });
+  }
 
   if (sourceRuntimeLaunchUpdate && runtimeStatePath) {
     // Retirement above still consumes the incumbent's retained launch. Only
@@ -2599,18 +2787,17 @@ export async function startLocalDaemonWithAuth({
     // below publishes its loaded identity after actual daemon readiness.
     await recordStackRuntimeUpdate(runtimeStatePath, {
       sourceRuntimeLaunch: sourceRuntimeLaunchUpdate.launch,
-      sourceRuntimeIdentities: { daemon: { selected: sourceRuntimeLaunchUpdate.identity, loaded: null } },
+      ...(recordsDefaultSourceIdentity ? { sourceRuntimeIdentities: { daemon: { selected: sourceRuntimeLaunchUpdate.identity, loaded: null } } } : {}),
     });
   }
 
   await recordStackRuntimeDaemonPid(runtimeStatePath, null, { daemonDistFingerprint: null }).catch(() => {});
 
-  const runStartOnce = async () => {
+  const runStartOnce = async (attemptLog) => {
     let resolvedExitCode = null;
     let failureReason = null;
     let startOutput = '';
-    const startOutputTeePath = join(cliHomeDir, 'logs', `${Date.now()}-pid-${process.pid}-daemon-start-attempt.log`);
-    await mkdir(dirname(startOutputTeePath), { recursive: true }).catch(() => {});
+    const startOutputTeePath = attemptLog ?? await prepareDaemonStartAttemptLog(cliHomeDir);
     const daemonLogsBeforeStart = new Set(listDaemonLogPaths(cliHomeDir));
     const appendStartOutput = (chunk) => {
       if (!chunk) return;
@@ -2640,7 +2827,7 @@ export async function startLocalDaemonWithAuth({
       ? daemonCommand.argsPrefix.find((arg) => !arg.startsWith('-'))
       : daemonCommand.command;
     const sourceRuntime = runtimeStatePath ? await readStackRuntimeStateFile(runtimeStatePath) : null;
-    const launchedSourceIdentity = sourceRuntime?.sourceRuntimeLaunch?.entrypoint === launchedEntrypoint
+    const launchedSourceIdentity = recordsDefaultSourceIdentity && sourceRuntime?.sourceRuntimeLaunch?.entrypoint === launchedEntrypoint
       ? sourceRuntime.sourceRuntimeIdentities?.daemon?.selected : null;
     const proc = spawnProc('daemon', daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'start'], daemonEnv, {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -2666,6 +2853,30 @@ export async function startLocalDaemonWithAuth({
     // healthy (for example synchronous start-sync mode). Success must be keyed off stable
     // daemon state, not only the wrapper process exiting.
     const runningStable = await waitForRunningStable({
+      readReloadReadiness: sourceReloadReadiness ? async () => {
+        const logPath = getLatestDaemonLogPath(cliHomeDir, daemonLogsBeforeStart);
+        let log = '';
+        try { if (logPath) log = readFileSync(logPath, 'utf8'); } catch {}
+        if (/registration unavailable/i.test(log)) return 'Machine registration unavailable';
+        if (!log.includes('Machine registered')) return 'Machine registered has not appeared in the replacement daemon log';
+        try {
+          const count = await readLoadedAgentCount();
+          if (count < incumbentAgentCount) return `declared Agent count dropped from ${incumbentAgentCount} to ${count}`;
+        } catch { return 'loaded Agent catalog unavailable'; }
+        // One read per replacement, using the same server-scoped identity as
+        // this daemon. Preserve its failure through the existing readiness wait.
+        authenticatedReloadReadiness ??= (async () => {
+          const token = readAuthTokenFromCredentialFile(credentialPaths.serverScopedPath);
+          const route = '/v2/sessions';
+          if (!token) return `authenticated read ${route} failed: missing stack credentials`;
+          const observation = await fetchHappierHealth(internalServerUrl, {
+            path: route, headers: { Authorization: `Bearer ${token}` },
+          });
+          return observation.status >= 200 && observation.status < 300 ? null
+            : `authenticated read ${route} failed: status=${observation.status ?? 'unavailable'}`;
+        })();
+        return await authenticatedReloadReadiness;
+      } : null,
       shouldStop: () => isShuttingDown?.() === true || excerptIndicatesInstalledServiceConflict(startOutput),
       shouldFail: (state) => startWrapperFailed() && state.status === 'stopped',
       isStartWrapperAlive: () => resolvedExitCode === null && proc.exitCode === null && proc.signalCode === null,
@@ -2680,11 +2891,14 @@ export async function startLocalDaemonWithAuth({
       // Adopted healthy daemons never reach here, and a changed selection must
       // not be credited with the child launched from the previous entrypoint.
       if (launchedSourceIdentity) {
-        await mutateStackRuntimeDaemonMembership(runtimeStatePath, (current) => {
+        const attestation = await mutateStackRuntimeDaemonMembership(runtimeStatePath, (current) => {
           if (current.sourceRuntimeLaunch?.entrypoint !== launchedEntrypoint
             || current.sourceRuntimeIdentities?.daemon?.selected !== launchedSourceIdentity) return null;
-          return { patch: { sourceRuntimeIdentities: { daemon: { loaded: launchedSourceIdentity } } } };
+          return { patch: { sourceRuntimeIdentities: { daemon: { loaded: launchedSourceIdentity } } }, result: { loaded: true } };
         });
+        if (attestation.loaded) {
+          await recordSourceReloadRecovery({ stackBaseDir: dirname(runtimeStatePath), component: 'daemon', env: baseEnv });
+        }
       }
       return { ok: true, exitCode: resolvedExitCode, excerpt: null, logPath: null };
     }
@@ -2711,10 +2925,14 @@ export async function startLocalDaemonWithAuth({
     };
   };
 
-  const startOnce = async () => await withSourcePublicationLease(runStartOnce);
+  const startOnce = async (attemptLog) => await withSourcePublicationLease(() => runStartOnce(attemptLog));
 
-  const first = await startOnce();
+  const first = await startOnce(preflightAttemptLog);
   if (!first.ok) {
+    if (first.reason?.startsWith('NOT_READY')) {
+      console.error(`[local] ${first.reason}`);
+      throw Object.assign(new Error(first.reason), { code: 'ESOURCERELOADNOTREADY' });
+    }
     if (first.reason) console.error(`[local] ${first.reason}`);
     if (first.excerpt) {
       console.error(`[local] daemon failed to start; last daemon log (${first.logPath}):\n${first.excerpt}`);
@@ -2722,17 +2940,22 @@ export async function startLocalDaemonWithAuth({
       console.error('[local] daemon failed to start; no daemon log found');
     }
 
+    if (baseEnv.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1') {
+      throw Object.assign(new Error(`NOT_READY: Failed to start daemon after source reload (${first.reason ?? 'daemon_not_running'})`),
+        { code: 'ESOURCERELOADNOTREADY' });
+    }
+
     if (isTui) {
       if (excerptIndicatesInstalledServiceConflict(first.startOutput) || excerptIndicatesInstalledServiceConflict(first.excerpt)) {
         // Keep the TUI alive so the daemon pane can continue showing the ownership guidance
         // that the start command already streamed.
-        console.log('[daemon] installed background service conflict detected; keeping TUI running.');
+        logProgress('[daemon] installed background service conflict detected; keeping TUI running.');
       } else {
         const noticeLine = extractFirstDaemonStartNoticeLine(first.startOutput);
         if (noticeLine) {
-          console.log(`[daemon] ${noticeLine}`);
+          logProgress(`[daemon] ${noticeLine}`);
         }
-        console.log('[daemon] daemon start failed before the relay came up; keeping TUI running.');
+        logProgress('[daemon] daemon start failed before the relay came up; keeping TUI running.');
       }
       return first;
     }
@@ -2774,7 +2997,7 @@ export async function startLocalDaemonWithAuth({
         return { started: false };
       }
 
-      console.log('[local] credentials detected, retrying daemon start...');
+      logProgress('[local] credentials detected, retrying daemon start...');
       const second = await startOnce();
       if (!second.ok) {
         if (second.excerpt) {
@@ -2813,10 +3036,11 @@ export async function startLocalDaemonWithAuth({
           env: baseEnv,
           skippedReason,
         });
+        if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required' };
         throw new Error(`Failed to auto re-seed daemon credentials (${skippedReason})`);
       }
 
-      console.log(`[local] auth re-seeded from ${reseedResult.seed}, retrying daemon start...`);
+      logProgress(`[local] auth re-seeded from ${reseedResult.seed}, retrying daemon start...`);
       const second = await startOnce();
       if (!second.ok) {
         if (excerptIndicatesInvalidAuth(second.excerpt)) {
@@ -2828,6 +3052,7 @@ export async function startLocalDaemonWithAuth({
             env: baseEnv,
             staleSeed: reseedResult.seed,
           });
+          if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required' };
         }
 
         if (second.excerpt) {
@@ -2871,10 +3096,12 @@ export async function startLocalDaemonWithAuth({
     }
   }
 
-  // Confirm daemon status (best-effort)
+  // Callers requesting a summary capture it once after releasing the lifecycle lock.
   try {
     await syncRuntimeDaemonState({ daemonDistFingerprint: currentDistFingerprint });
-    await run(daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'status'], { env: daemonEnv, stdio: 'ignore' });
+    if (!includeStatus) {
+      await run(daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'status'], { env: daemonEnv, stdio: 'ignore' });
+    }
   } catch {
     // ignore
   }
@@ -2885,6 +3112,11 @@ export async function startLocalDaemonWithAuth({
       pollIntervalMs: daemonLifecycleLockPollMs,
     },
   );
+  if (includeStatus && startResult.ok !== false) {
+    const status = await runCapture(daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'status'], { env: daemonEnv });
+    return { ...startResult, status };
+  }
+  return startResult;
   };
 
   return await runDaemonLifecycleWithResolvedCommand();
@@ -2902,8 +3134,9 @@ export async function daemonStatusSummary({
   env = process.env,
   stackName = null,
   cliIdentity = null,
+  sourceRuntimeUnavailable = false,
 }) {
-  const daemonEnv = getDaemonEnv({
+  const daemonEnv = await getDaemonEnv({
     baseEnv: env,
     cliHomeDir,
     internalServerUrl,
@@ -2911,6 +3144,10 @@ export async function daemonStatusSummary({
     stackName,
     cliIdentity,
   });
+  if (sourceRuntimeUnavailable) {
+    return buildDistMissingStatusFallback({ cliHomeDir, internalServerUrl, env: daemonEnv,
+      sourceRuntimeUnavailable });
+  }
   const distEntrypoint = resolveDaemonStatusLoadTarget({ cliBin, cliEntrypoint, cliNodeEntrypoint, cliCommand });
   const explicitRuntimeLaunch = resolveExplicitRuntimeLaunchValidation({ cliEntrypoint, cliNodeEntrypoint, cliCommand });
   if (!explicitRuntimeLaunch.ok) {
@@ -2984,7 +3221,7 @@ function isMissingDistStatusError({ error, distEntrypoint }) {
   return text.includes('/dist/index.mjs') || text.includes('/package-dist/index.mjs');
 }
 
-function buildDistMissingStatusFallback({ cliHomeDir, internalServerUrl, env, distEntrypoint }) {
+function buildDistMissingStatusFallback({ cliHomeDir, internalServerUrl, env, distEntrypoint, sourceRuntimeUnavailable }) {
   const state = checkDaemonState(cliHomeDir, { serverUrl: internalServerUrl, env });
   const { statePath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir, serverUrl: internalServerUrl, env });
 
@@ -3050,7 +3287,9 @@ function buildDistMissingStatusFallback({ cliHomeDir, internalServerUrl, env, di
   lines.push(`Location: ${statePath}`);
   lines.push(redactedState ? JSON.stringify(redactedState, null, 2) : '(missing or unreadable)');
   lines.push('');
-  lines.push(`ℹ️ Fallback status used because CLI dist entrypoint is missing: ${distEntrypoint ?? 'unknown'}`);
+  lines.push(sourceRuntimeUnavailable
+    ? 'ℹ️ Status read from daemon state because the retained source CLI is unavailable. Restart the daemon to prepare current source.'
+    : `ℹ️ Fallback status used because CLI dist entrypoint is missing: ${distEntrypoint ?? 'unknown'}`);
   lines.push('');
   lines.push('✅ Doctor diagnosis complete!');
   return lines.join('\n');

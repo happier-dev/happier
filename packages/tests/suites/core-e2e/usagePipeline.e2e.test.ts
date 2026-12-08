@@ -74,7 +74,7 @@ type AdaptNativeAgentSessionRuntimeToV1 = (
 type CreateUsageObservationPublisher = (params: Readonly<{
   token: string;
   apiServerUrl: string;
-  emitLegacyUsageReport(report: unknown): void;
+  emitUsageEvent(request: UsageEventIngestRequest): Promise<unknown> | null;
   postJson(input: Readonly<{
     serverUrl: string;
     token: string;
@@ -197,7 +197,7 @@ describe('usage pipeline e2e', () => {
     if (testDir) await rm(testDir, { recursive: true, force: true });
   });
 
-  it('resolves mixed scopes, timezone buckets, context, provider breakdowns, and legacy dedupe', async () => {
+  it('resolves mixed scopes, timezone buckets, context, provider breakdowns, and Session-socket ingest', async () => {
     const startedServer = server;
     if (!startedServer) throw new Error('missing server');
     const auth = await createTestAuth(startedServer.baseUrl);
@@ -226,26 +226,30 @@ describe('usage pipeline e2e', () => {
       event({ sessionId, observedAt: utcBoundary, agentId: 'provider-b', source: 'provider-b-native', scope: 'turn_delta', externalKey: 'b-delta-1', total: 7 }),
       event({ sessionId, observedAt: utcBoundary + 60 * 60 * 1_000, agentId: 'provider-b', source: 'provider-b-native', scope: 'turn_delta', externalKey: 'b-delta-2', total: 8 }),
     ];
-    for (const request of [...providerAEvents, ...providerBEvents]) {
+    const [socketEvent, ...httpEvents] = [...providerBEvents].reverse();
+    for (const request of [...providerAEvents, ...httpEvents.reverse()]) {
       await writeUsageEvent({ baseUrl: startedServer.baseUrl, token: auth.token, request });
     }
 
+    // The same v2 event also travels as one acknowledged socket emit, through the same ingest owner.
     const socket = createUserScopedSocketCollector(startedServer.baseUrl, auth.token);
     try {
       socket.connect();
       await waitFor(() => socket.isConnected(), { timeoutMs: 20_000 });
-      const ack = await socket.emitWithAck<{ success?: boolean }>('usage-report', {
-        key: 'provider-c-legacy',
-        sessionId,
-        tokens: { total: 999 },
-        cost: { total: 9.99 },
-      });
+      const ack = await socket.emitWithAck<{ success?: boolean }>('usage-event', socketEvent);
       expect(ack.success).toBe(true);
     } finally {
       socket.close();
     }
 
     const utc = await queryUsage({ server: startedServer, token: auth.token, sessionId, timeZoneOffsetMinutes: 0 });
+    const providerAUtc = await queryUsage({
+      server: startedServer,
+      token: auth.token,
+      sessionId,
+      timeZoneOffsetMinutes: 0,
+      agentIds: ['provider-a'],
+    });
     const providerBUtc = await queryUsage({
       server: startedServer,
       token: auth.token,
@@ -261,12 +265,20 @@ describe('usage pipeline e2e', () => {
       agentIds: ['provider-b'],
     });
 
-    expect(utc.totals.tokens.total).toBe(105);
+    // The first checkpoint is smaller than the observed turns. The owner retains those
+    // turns with ambiguous coverage, then reconciles later increases from that checkpoint.
+    expect(providerAUtc.coverage?.reasons).toContain('ambiguous_overlap');
+    const providerATotal = providerAUtc.totals.tokens.total;
+    const providerBTotal = providerBUtc.totals.tokens.total;
+    expect(providerATotal).not.toBeNull();
+    expect(providerBTotal).not.toBeNull();
+    const mixedTotal = providerATotal! + providerBTotal!;
+    expect(utc.totals.tokens.total).toBe(mixedTotal);
     expect(utc.totals.eventCount).toBe(8);
     expect(utc.totals.context).toEqual({ usedTokens: 45, windowTokens: 100 });
     expect(utc.breakdowns?.agent?.map((row) => [row.key, row.tokens.total])).toEqual([
-      ['provider-a', 90],
-      ['provider-b', 15],
+      ['provider-a', providerATotal],
+      ['provider-b', providerBTotal],
     ]);
     expect(utc.breakdowns?.agent?.[0]?.context).toEqual({ usedTokens: 45, windowTokens: 100 });
     expect(utc.breakdowns?.session?.[0]).toMatchObject({
@@ -277,7 +289,7 @@ describe('usage pipeline e2e', () => {
 
     expect(providerBUtc.series?.map((bucket) => bucket.tokens.total)).toEqual([7, 8]);
     expect(providerBPlusTwo.series?.map((bucket) => bucket.tokens.total)).toEqual([15]);
-    expect(utc.series?.reduce((sum, bucket) => sum + bucket.tokens.total, 0)).toBe(105);
+    expect(utc.series?.reduce((sum, bucket) => sum + bucket.tokens.total, 0)).toBe(mixedTotal);
     expect(providerBUtc.series?.reduce((sum, bucket) => sum + bucket.tokens.total, 0)).toBe(15);
     expect(providerBPlusTwo.series?.reduce((sum, bucket) => sum + bucket.tokens.total, 0)).toBe(15);
     expect(providerBUtc.series?.map((bucket) => bucket.bucketStartMs)).not.toEqual(
@@ -307,7 +319,8 @@ describe('usage pipeline e2e', () => {
     const createPublisher = () => createUsageObservationPublisher({
       token: auth.token,
       apiServerUrl: startedServer.baseUrl,
-      emitLegacyUsageReport: () => undefined,
+      // No Session socket in this harness: the publisher uses the v2 HTTP ingest route.
+      emitUsageEvent: () => null,
       postJson: async ({ serverUrl, token, path, body }) => {
         const request = body as UsageEventIngestRequest;
         capturedRequests.push(request);

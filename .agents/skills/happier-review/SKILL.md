@@ -76,7 +76,7 @@ Always review:
 - regression and blast radius;
 - canonical ownership, split-brains, and bypasses, including a fact re-decided or re-checked beside the owner that already decides it;
 - user-facing mutations through the Action executor at construction time; treat direct transport or settings writes from UI components as findings under [happier-implement §4](../happier-implement/SKILL.md#4-select-the-smallest-coherent-systemic-change), using the canonical `scripts/testing/lib/uiActionParity.ts` walker;
-- error/failure behavior;
+- error/failure behavior, including **typed failure pass-through**: verify the owner's typed failure with its `requestId`/`failureCause` reaches the presenter unchanged, and flag fix briefs that omit the `AGENTS.md` single-owner split-brain check;
 - test value and validation sufficiency;
 - intent/plan alignment and unjustified scope drift;
 - maintainability of the changed corridor.
@@ -143,6 +143,8 @@ For ongoing multi-lane programs, run a boundary review roughly every 40 lanes or
 
 Scale review depth with reachability, user impact, reversibility, and silence of failure—not with the number of mechanisms or files. Dormant code receives one architecture/activation assessment; do not exhaustively harden it as if it were shipping. Live behavior, schema/data, security, compatibility, release, and user-visible gates retain independent risk-appropriate review.
 
+For any flow-affecting change, require a before/after request census delta on the same workload. Inspect changes by endpoint, origin and purpose, including added or removed requests and a measured zero delta where applicable. Hunt the [eight flow census patterns](../happier-performance/SKILL.md#december-5-flow-census-patterns) in the new code and its callees. Check for re-reads before actions, per-process re-establishment, migrations or cleanup inside reads, rescans on broad signals, per-item fan-out, polling with push available, background work on the critical path, and unused or over-broad reads. Flag handlers that decrypt or iterate all rows on change, startup or reconnect. Trace the producer's changed keys or scoped recovery work set before adjudicating the hit.
+
 For every candidate finding:
 
 1. reproduce or re-derive it from primary evidence;
@@ -188,7 +190,7 @@ Never edit implementation files in `report`, `intent`, `qa` or `comment` mode.
 
 Before a non-trivial boundary or ship verdict:
 
-1. run `.agents/skills/attack-conclusion`, starting with its machinery questions (which owner already decides this, what can be deleted, net mechanism delta), then against alternative causes, neighboring cases, blast radius, environment gap, hypothesis lock, split-brains, and compatibility provenance;
+1. run `.agents/skills/attack-conclusion`'s self-simplification pass on the reviewed change (callers and machinery first, hunks traced, would-I-still-build-this, split-brain and provenance, falsifiers, test value, net delta from the diff);
 2. use `.agents/skills/verify-claims` for decision-material delegated claims consolidated at this boundary;
 3. use autoreview only when the approved boundary, explicit user request, or risk-selected closeout calls for an advisory independent diff reviewer—not automatically after each vertical or microchange;
 4. require a reviewer different from the author of the reviewed vertical for release, schema/data, security-critical, and user-visible ship gates; require a wholly separate validation session only when release or security policy says so;

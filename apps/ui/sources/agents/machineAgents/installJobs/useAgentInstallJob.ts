@@ -11,9 +11,9 @@ import { withAgentInstallJobFailureFeedback } from './installJobActionFeedback';
 
 export function useAgentInstallJob({ serverId, machineId, agentId, definitionId }: Omit<AgentInstallJobTarget, 'accountId'>) {
     const presented = useLayoutPresentationActive();
-    const { binding, execute, isCurrent } = useMountedActionExecution(serverId, { openOnRequest: true });
+    const { binding, execute, isCurrent } = useMountedActionExecution(serverId);
     const target = React.useMemo(() => binding?.isCurrent() ? { ...binding.scope, machineId, agentId, definitionId } : null, [binding, machineId, agentId, definitionId]);
-    const subscribe = React.useCallback((listener: () => void) => target ? subscribeAgentInstallJob(target, listener) : () => {}, [target]);
+    const subscribe = React.useCallback((listener: () => void) => presented && target ? subscribeAgentInstallJob(target, listener) : () => {}, [presented, target]);
     const read = React.useCallback(() => target && binding?.isCurrent() ? readAgentInstallJob(target) : null, [binding, target]);
     const job = React.useSyncExternalStore(subscribe, read, read);
     React.useEffect(() => {
@@ -22,12 +22,17 @@ export function useAgentInstallJob({ serverId, machineId, agentId, definitionId 
         void ensureMachineAgentInstallJobs(target, { signal: controller.signal }).catch(() => {});
         return () => controller.abort();
     }, [target, machineId, presented]);
-    const start = React.useCallback((intent: AgentInstallJobIntent, options: Pick<AgentInstallJobStartOptions, 'consent' | 'force'>) => {
+    /**
+     * Start from the setup form. The form is the designed review of what installs where (owner
+     * 2026-11-08: the pane's Install is the confirmation), so it dispatches as confirmed; a bare
+     * control such as the engine rail's install glyph keeps the Action's own confirmation.
+     */
+    const start = React.useCallback((intent: AgentInstallJobIntent, options?: Pick<AgentInstallJobStartOptions, 'force'>) => {
         if (!target || !binding?.isCurrent()) return Promise.reject(new AgentInstallJobRpcError('scope_retired'));
         return withAgentInstallJobFailureFeedback(execute(intent === 'uninstall' ? 'machines.agents.uninstall' : 'machines.agents.install', {
             machineId, agentId, ...(definitionId === undefined ? {} : { definitionId }),
             ...(intent === 'uninstall' ? {} : { intent, ...options }),
-        }), isCurrent);
+        }, { confirmed: true }), isCurrent);
     }, [agentId, binding, definitionId, execute, isCurrent, machineId, target]);
     const cancel = React.useCallback(() => {
         if (!target || !binding?.isCurrent()) return Promise.reject(new AgentInstallJobRpcError('scope_retired'));
@@ -36,5 +41,8 @@ export function useAgentInstallJob({ serverId, machineId, agentId, definitionId 
             ? withAgentInstallJobFailureFeedback(execute('machines.agents.install.cancel', { machineId, jobId: current.jobId }), isCurrent)
             : Promise.resolve();
     }, [binding, execute, isCurrent, machineId, target]);
-    return { job, start, cancel };
+    const refresh = React.useCallback(() => target && binding?.isCurrent()
+        ? ensureMachineAgentInstallJobs(target)
+        : Promise.reject(new AgentInstallJobRpcError('scope_retired')), [binding, target]);
+    return { job, start, cancel, refresh };
 }

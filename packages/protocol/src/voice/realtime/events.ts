@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { z } from '../../zodRuntimePolicy.js';
 
 const REALTIME_ID_MAX_LENGTH = 256;
 const TRANSCRIPT_TEXT_MAX_LENGTH = 256 * 1024;
@@ -104,8 +105,11 @@ export const VoiceRealtimeToolResultV1Schema = lazyZodSchema(() => z.strictObjec
   toolName: z.string().check(z.trim(), z.minLength(1), z.maxLength(TOOL_NAME_MAX_LENGTH)),
   order: z.number().check(z.int(), z.nonnegative()),
   status: VoiceRealtimeToolResultStatusSchema,
-  output: z.optional(VoiceRealtimeJsonValueSchema),
+  output: z.optional(StrictJsonValueSchema),
+  /** Human outcome produced by the host after its privacy projection. */
+  summary: z.optional(z.string()),
   errorCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
+  errorDetails: z.optional(StrictJsonValueSchema),
 }).check(z.superRefine((value, ctx) => {
   if (value.status === 'success') {
     if (value.output === undefined) {
@@ -113,6 +117,9 @@ export const VoiceRealtimeToolResultV1Schema = lazyZodSchema(() => z.strictObjec
     }
     if (value.errorCode !== undefined) {
       ctx.addIssue({ code: 'custom', path: ['errorCode'], message: 'success forbids errorCode' });
+    }
+    if (value.errorDetails !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['errorDetails'], message: 'success forbids errorDetails' });
     }
     return;
   }
@@ -124,3 +131,20 @@ export const VoiceRealtimeToolResultV1Schema = lazyZodSchema(() => z.strictObjec
   }
 })));
 export type VoiceRealtimeToolResultV1 = z.infer<typeof VoiceRealtimeToolResultV1Schema>;
+
+/** Provider wire adapters serialize the host's already-redacted terminal result. */
+export function projectVoiceRealtimeToolResultOutput(result: VoiceRealtimeToolResultV1): VoiceRealtimeJsonValue {
+  if (result.status === 'success') {
+    if (result.summary === undefined) return result.output!;
+    const output = result.output;
+    return output !== null && typeof output === 'object' && !Array.isArray(output)
+      ? { ...output, summary: result.summary }
+      : { value: output!, summary: result.summary };
+  }
+  return {
+    ok: false,
+    errorCode: result.errorCode!,
+    ...(result.errorDetails === undefined ? {} : { details: result.errorDetails }),
+    ...(result.summary === undefined ? {} : { summary: result.summary }),
+  };
+}

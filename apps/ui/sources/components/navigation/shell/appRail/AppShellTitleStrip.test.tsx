@@ -1,3 +1,4 @@
+import { createStore } from 'zustand/vanilla';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,7 +27,44 @@ afterEach(() => {
     router.push.mockReset();
 });
 
+// Load the composed shell before per-test deadlines; its first import compiles the route graph.
+const { AppShellTitleStrip } = await import('./AppShellTitleStrip');
+const { buildKeyboardShortcutLabels } = await import('@/keyboard/runtime');
+const { KeyboardShortcutLabelsContext } = await import('@/keyboard/shortcutLabels');
+
 describe('AppShellTitleStrip', () => {
+    it('shows the effective history shortcuts in the real button tooltips', async () => {
+        const { act } = await import('react-test-renderer');
+        const labels = buildKeyboardShortcutLabels('windows', 'web', { webHost: 'browser' });
+        const navigation = { canGoBack: true, canGoForward: true, back: vi.fn(), forward: vi.fn(), openHref: vi.fn() };
+        const screen = await renderScreen(
+            <KeyboardShortcutLabelsContext.Provider value={createStore(() => (labels))}>
+                <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} navigation={navigation} />
+            </KeyboardShortcutLabelsContext.Provider>,
+        );
+        for (const direction of ['back', 'forward'] as const) {
+            const id = `app-shell-${direction}`;
+            await act(async () => { screen.findByTestId(id)?.props.onHoverIn?.(); });
+            // The real IconButton resolves the text before the portaled tooltip is placed.
+            expect(screen.findByTestId(`${id}-tooltip`)?.props.label).toContain(labels[`workspace.history.${direction}`]);
+            await act(async () => { screen.findByTestId(id)?.props.onHoverOut?.(); });
+        }
+    });
+    it('keeps unavailable history buttons disabled and hides their held hints', async () => {
+        const { KeyboardShortcutHintsShownContext } = await import('@/keyboard/shortcutLabels');
+        const source = { subscribe: () => () => {}, getState: () => true };
+        const navigation = { canGoBack: true, canGoForward: false, back: vi.fn(), forward: vi.fn(), openHref: vi.fn() };
+        const labels = { ...buildKeyboardShortcutLabels('windows', 'web', { webHost: 'browser' }), 'workspace.history.forward': undefined };
+        const screen = await renderScreen(<KeyboardShortcutLabelsContext.Provider value={createStore(() => (labels))}>
+            <KeyboardShortcutHintsShownContext.Provider value={source}>
+                <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} navigation={navigation} />
+            </KeyboardShortcutHintsShownContext.Provider>
+        </KeyboardShortcutLabelsContext.Provider>);
+        expect(screen.findByTestId('app-shell-back')?.props.disabled).toBe(false);
+        expect(screen.findByTestId('app-shell-forward')?.props.disabled).toBe(true);
+        expect(screen.tree.findAllHostsByTestId('app-shell-back-key-hint').length).toBeGreaterThan(0);
+        expect(screen.tree.findAllHostsByTestId('app-shell-forward-key-hint')).toHaveLength(0);
+    });
     // The 24 px controls sit 8 px apart: a finger's hit area takes half of that on each side, so Back, Next and
     // the column toggle meet without overlapping.
     it('splits the gap between its controls instead of reaching 10 px into the next one', async () => {
@@ -89,9 +127,10 @@ describe('AppShellTitleStrip', () => {
             layout('app-shell-title-strip', 0, 1400);
             layout('app-shell-title-strip-trailing', 1328, 60);
         });
-        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1400 - 12 - 60 - 12);
+        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1400 - 10 - 60 - 12);
+        // The strip ends 10 px after its last control, so a 28 px control centres on the right rail's axis (24 from the edge).
         // Widening moves the accessories without resizing them: only the strip reports a new size.
         await act(async () => { layout('app-shell-title-strip', 0, 1920); });
-        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1920 - 12 - 60 - 12);
+        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1920 - 10 - 60 - 12);
     });
 });

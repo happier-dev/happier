@@ -1,8 +1,8 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
-import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { asProtocolZod, projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import {
   ComposerAttachmentAuthorValueV1Schema,
   MAX_COMPOSER_ATTACHMENT_INSTANCES_V1,
@@ -14,9 +14,12 @@ export const PluginSessionInputAttachmentV1Schema = lazyZodSchema(() => z.strict
   value: ComposerAttachmentAuthorValueV1Schema,
 }));
 export type PluginSessionInputAttachmentV1 = z.infer<typeof PluginSessionInputAttachmentV1Schema>;
+export type PluginSessionInputAttachmentAuthoringV1 = z.input<typeof PluginSessionInputAttachmentV1Schema>;
 
 /** The one attachment-list boundary shared by every Session-input surface. */
 export const PluginSessionInputAttachmentsV1Schema = lazyZodSchema(() => z.array(PluginSessionInputAttachmentV1Schema).check(z.minLength(1), z.maxLength(MAX_COMPOSER_ATTACHMENT_INSTANCES_V1)));
+/** Delegating Actions compose the same author admission, not a second attachment grammar. */
+export const PluginSessionInputAttachmentsV1ProtocolSchema = projectZodProtocolSchema(PluginSessionInputAttachmentsV1Schema);
 
 /** Text or at least one attachment is content; whitespace alone is not. */
 export function hasSessionInputContentV1(input: Readonly<{

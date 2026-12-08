@@ -17,11 +17,15 @@ export type VoiceCaptureAdmissionBinding = CaptureOwner & Readonly<{
     releaseAdmission: (sessionId?: string | null) => void;
 }>;
 
-export function createVoiceCaptureAdmissionBinding(input: Readonly<{
+export function createVoiceCaptureAdmissionBinding<Start extends { sessionId: string }, Stop, Result>(input: Readonly<{
     admission: VoiceCaptureAdmissionController;
-    captureOwner: CaptureOwner;
+    captureOwner: Readonly<{
+        startCapture(args: Start): Promise<void>;
+        stopCapture(args: Stop): Promise<Result>;
+        stopSession: CaptureOwner['stopSession'];
+    }>;
     productOwner: VoiceCaptureProductOwner;
-}>): VoiceCaptureAdmissionBinding {
+}>) {
     let active: Readonly<{
         sessionId: string;
         lease: VoiceCaptureAdmissionLease;
@@ -37,7 +41,7 @@ export function createVoiceCaptureAdmissionBinding(input: Readonly<{
 
     return {
         releaseAdmission,
-        startCapture: async (args) => {
+        startCapture: async (args: Start) => {
             if (active) {
                 throw new VoiceCaptureBusyError(active.lease.owner);
             }
@@ -56,8 +60,8 @@ export function createVoiceCaptureAdmissionBinding(input: Readonly<{
                 throw error;
             }
         },
-        stopCapture: (args) => input.captureOwner.stopCapture(args),
-        stopSession: async (sessionId) => {
+        stopCapture: (args: Stop) => input.captureOwner.stopCapture(args),
+        stopSession: async (sessionId?: string | null) => {
             try {
                 await input.captureOwner.stopSession(sessionId);
             } finally {

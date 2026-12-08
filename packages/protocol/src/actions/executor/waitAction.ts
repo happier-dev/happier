@@ -4,6 +4,7 @@ import { WorkflowRunWaitResultV1Schema } from '../../workflows/actionsV1.js';
 import { normalizeStrictJsonValue } from '../../json/strictJsonValue.js';
 import { ActionOperationSnapshotV1Schema } from '../operations/v1.js';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
+import { mergeAbortSignals } from '../../abortSignal.js';
 
 export type WaitOwnerOptionsV1 = Readonly<{
   condition: WaitActionInputV1['condition'];
@@ -45,9 +46,9 @@ export async function executeWaitActionV1(
       deadlineAbort?.abort();
     }, Math.min(Math.max(0, deadlineMs - Date.now()), 2_147_483_647));
   };
+  const cancellation = deadlineAbort ? mergeAbortSignals([options.signal, deadlineAbort.signal]) : undefined;
   const ownerOptions = { ...options, condition: input.condition, timeoutMs, deadlineMs,
-    ...(deadlineAbort ? { signal: options.signal
-      ? AbortSignal.any([options.signal, deadlineAbort.signal]) : deadlineAbort.signal } : {}),
+    ...(cancellation ? { signal: cancellation.signal } : {}),
   };
   try {
     armDeadline();
@@ -122,7 +123,10 @@ export async function executeWaitActionV1(
     if (disposition) return complete({ disposition });
     if (input.target.kind === 'action_operation') return complete({ disposition: 'outcome_uncertain' });
     throw error;
-  } finally { if (timer !== undefined) clearTimeout(timer); }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    cancellation?.dispose();
+  }
 }
 
 /** Translation of existing owner/transport failures, never target lifecycle. */

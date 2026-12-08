@@ -1,10 +1,15 @@
+import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import Constants from 'expo-constants';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 import type { BackgroundNotificationTaskResult, NotificationTaskPayload } from 'expo-notifications';
 import type * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 
+import { parseActivitySurfaceSessionTarget } from '@/activity/actions/activitySurfaceTargets';
+
 import type { LiveActivitySnapshot } from '../liveActivities/buildLiveActivitySnapshots';
 import { buildStableLiveActivitySnapshotFingerprint } from '../liveActivities/buildLiveActivitySnapshots';
+import { buildHappierFocusLiveActivityIdentity, buildLiveActivityInstanceKey } from '../liveActivities/liveActivityIdentity';
 import {
     resolveLiveActivityBackgroundWakePayloadActivityInstanceKey,
     resolveLiveActivityBackgroundWakePayloadApplication,
@@ -274,10 +279,18 @@ function readTaskPayload(raw: unknown): unknown {
     return raw;
 }
 
+function readNativeLiveActivitySessionTarget(): string | null {
+    const bridge = requireOptionalNativeModule<{
+        readLiveActivitySessionTarget?: (activityName: string) => string | null;
+    }>('HappierLiveActivityAuthorization');
+    return bridge?.readLiveActivitySessionTarget?.(HAPPIER_FOCUS_LIVE_ACTIVITY_NAME) ?? null;
+}
+
 export async function applyLiveActivityBackgroundWakeTaskPayload(params: Readonly<{
     payload: unknown;
     stateStore?: LiveActivityBackgroundWakeStateStore;
     liveActivityFactory?: LiveActivityFactory;
+    readNativeSessionTarget?: () => string | null;
 }>): Promise<LiveActivityBackgroundWakeTaskApplicationResult> {
     const payload = readTaskPayload(params.payload);
     const stateStore = params.stateStore ?? getDefaultStateStore();
@@ -299,6 +312,10 @@ export async function applyLiveActivityBackgroundWakeTaskPayload(params: Readonl
         return { action: 'ignore', reason: 'ambiguous_activity_instances' };
     }
     const instance = instances[0];
+    const nativeTarget = (params.readNativeSessionTarget ?? readNativeLiveActivitySessionTarget)();
+    const nativeSession = nativeTarget ? parseActivitySurfaceSessionTarget(nativeTarget) : null;
+    const nativeKey = nativeSession && buildLiveActivityInstanceKey(buildHappierFocusLiveActivityIdentity(nativeSession));
+    if (nativeKey !== activityInstanceKey) return { action: 'ignore', reason: 'activity_mismatch' };
 
     if (result.action === 'apply_end') {
         await instance.end('immediate', undefined, new Date());

@@ -3,7 +3,7 @@ import { ExecutionRunStartResponseSchema, ExecutionRunStartFailureDetailsV1Schem
 import { randomUUID } from 'node:crypto';
 import { ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryFailureReasonCodeSchema, buildScmDiffSummaryCacheKey, SCM_DIFF_SUMMARY_CACHE_SCHEMA_VERSION } from '@happier-dev/protocol/scm/diffSummary';
 import { ActionApprovalRequestCreatedResultSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BackendTargetRefV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ActionExecuteResult, BackendTargetRefV2, ScmDiffSummaryGenerateInput, ScmDiffSummaryGenerateOutput, ScmDiffSummaryOutputKind, ScmDiffSummaryOutputs } from '@happier-dev/protocol';
 
 import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
@@ -13,11 +13,18 @@ import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSu
 import { createCliSettingsCatalogServices } from '@/session/actions/settingsCatalogServices';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { resolveScmDiffSummaryModelSelection, resolveScmDiffSummarySettings, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
-import { ProviderDefaultModelSelectionsByAgentTargetKeyV1StoredSchema } from '@happier-dev/protocol/providers/selection/v1';
+import { projectLlmTaskRunnerCandidatesFromCatalog, readScmDiffSummaryRunnerCatalogId, readScmDiffSummaryRunnerChoice, resolveScmDiffSummaryModelSelection, resolveScmDiffSummarySettings, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { LlmTaskRunnerChoiceV1Schema } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { readLlmTaskPermissionModeV1, resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import type { StoredCredentials } from '@/persistence';
 import { loadScmPullRequestDraftEvidence } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/loadScmDiffSummaryContext';
 import { logger } from '@/ui/logger';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
+import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
+import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 
 type ExecuteCanonicalAction = (
     actionId: 'execution.run.start' | 'scm.pullRequest.openCompose',
@@ -26,6 +33,7 @@ type ExecuteCanonicalAction = (
 
 /** Capture once at the host, then admit the canonical retained analysis run. */
 export async function executeScmDiffSummaryAction(params: Readonly<{
+    actionContext?: ActionExecutorContext;
     request: ScmDiffSummaryGenerateInput;
     sessionId?: string;
     machineId?: string;
@@ -37,6 +45,15 @@ export async function executeScmDiffSummaryAction(params: Readonly<{
     signal?: AbortSignal;
     credentials?: StoredCredentials;
 }>): Promise<ScmDiffSummaryGenerateOutput> {
+    const accountId = readActionPrincipalAccountId(params.actionContext) ?? readScmAccountScope();
+    if (!accountId) return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'SCM requester Account is unavailable' };
+    return runWithScmAccountScope(accountId, () => executeScmDiffSummaryActionInAccountScope(params),
+        params.actionContext?.externalActionExecutionAuthorization);
+}
+
+async function executeScmDiffSummaryActionInAccountScope(
+    params: Parameters<typeof executeScmDiffSummaryAction>[0],
+): Promise<ScmDiffSummaryGenerateOutput> {
     const settings = getActiveAccountSettingsSnapshot()?.settings ?? accountSettingsParse({});
     const resolvedSettings = resolveScmDiffSummarySettings({ storedSettings: settings, catalogProfiles: [] });
     if (!resolvedSettings.enabled) {
@@ -50,6 +67,7 @@ export async function executeScmDiffSummaryAction(params: Readonly<{
         turnId: params.request.turnId, checkpointReceiptId: params.request.checkpointReceiptId,
         turnEvidenceMode: params.request.turnEvidenceMode,
     }) : await captureScmComparison({
+        signal: params.signal,
         ...params.request,
         ...(sessionId ? { sessionId } : {}),
         ...(params.readTranscriptPage ? { readTranscriptPage: params.readTranscriptPage } : {}),
@@ -74,30 +92,65 @@ export async function executeScmDiffSummaryAction(params: Readonly<{
     const outputLanguage = params.request.outputLanguage ?? resolvedSettings.outputLanguage;
     const investigateSurroundingFiles = params.request.investigateSurroundingFiles ?? resolvedSettings.investigateSurroundingFiles;
     let selector = params.request.modelSelector;
+    if (selector?.modelSelection) selector = { ...selector,
+        backendTargetKey: selector.modelSelection.agentTargetKey, modelId: selector.modelSelection.modelId };
     let backendTarget = params.backendTarget;
-    if (!selector?.modelId && !selector?.profileId) {
-        const storedValue = selector?.backendTargetKey ? '' : settings[SCM_DIFF_SUMMARY_SETTING_KEYS.modelProfileOverride];
-        const catalog = await createCliSettingsCatalogServices({ signal: params.signal, credentials: params.credentials }).readScmDiffSummaryCatalog?.(settings, storedValue);
-        const profiles = selector?.backendTargetKey
-            ? catalog?.profiles.filter(profile => profile.modelSelector?.backendTargetKey === selector?.backendTargetKey)
-            : catalog?.profiles;
-        const selection = resolveScmDiffSummaryModelSelection({ storedValue, defaultBackendTarget: backendTarget,
-            catalogProfiles: profiles ?? [] });
-        const defaultAvailable = selection.success && catalog?.isCurrent(getActiveAccountSettingsSnapshot()?.settings ?? settings);
-        if (!defaultAvailable && (!sessionId || !backendTarget)) {
-            return failure('Diff-summary model is unavailable', 'MODEL_UNAVAILABLE');
+    if (selector?.backendTargetKey && (selector.modelId || selector.profileId)) {
+        try {
+            const target = parseBackendTargetKeyV2(selector.backendTargetKey);
+            if (target.kind === 'backend' || target.definitionId) {
+                backendTarget = readBackendTargetRefV2(target);
+            } else {
+                const agentId = readAgentRoutingIdForContributionIdentity(
+                    indexAgentRoutingIdsByContributionIdentity([...readAgentCatalogSnapshot().agentDefinitionsById.values()]), target.identity);
+                // Protocol can resolve bundled identities without a host; installed Agents require its active catalog.
+                backendTarget = agentId
+                    ? BackendTargetRefV2Schema.parse({ kind: 'backend', backendId: agentId, sourceKind: 'built_in' })
+                    : readBackendTargetRefV2(target);
+            }
         }
-        if (defaultAvailable && selection.success) {
+        catch { return failure('Diff-summary model target is unavailable', 'MODEL_UNAVAILABLE'); }
+    }
+    // No per-run model: the stored runner, or Auto through the task-runner owner. Auto stays on the
+    // cheapest ready model; the Session's own Agent wins a tie; nothing ready is a typed failure.
+    let ownerResolved = false;
+    if (!selector?.modelId && !selector?.profileId) {
+        const stored = selector?.backendTargetKey ? null : readScmDiffSummaryRunnerChoice(settings);
+        const catalog = await createCliSettingsCatalogServices({ signal: params.signal, credentials: params.credentials })
+            .readScmDiffSummaryCatalog?.(settings, readScmDiffSummaryRunnerCatalogId(stored));
+        const current = () => catalog?.isCurrent(getActiveAccountSettingsSnapshot()?.settings ?? settings) === true;
+        if (stored) {
+            const selection = resolveScmDiffSummaryModelSelection({ runner: stored, catalogProfiles: catalog?.profiles ?? [] });
+            if (!selection.success || !current()) return failure('Diff-summary model is unavailable', 'MODEL_UNAVAILABLE');
+            backendTarget = selection.backendTarget;
+            selector = selection.modelSelector;
+        } else {
+            // A per-run Agent without a model is the person's Agent: Auto picks only its models.
+            // Otherwise only a hosting Session names an Agent, for the tie-break.
+            const chosenAgent = selector?.backendTargetKey ?? null;
+            const machine = projectLlmTaskRunnerCandidatesFromCatalog({ profiles: catalog?.profiles ?? [], unavailableTargets: catalog?.unavailableTargets });
+            const storedChoice = LlmTaskRunnerChoiceV1Schema.safeParse(settings[SCM_DIFF_SUMMARY_SETTING_KEYS.runner] ?? null);
+            const resolved = resolveLlmTaskRunnerV1({ task: 'scm_diff_summary',
+                choice: !chosenAgent && storedChoice.success ? storedChoice.data : null,
+                unavailableAgents: machine.unavailableAgents,
+                candidates: chosenAgent ? machine.candidates.filter(candidate => candidate.modelSelection.agentTargetKey === chosenAgent) : machine.candidates,
+                sessionAgentTargetKey: chosenAgent ?? (sessionId && backendTarget ? buildBackendTargetKeyV2(backendTarget) : null) });
+            if (!resolved.ok || resolved.source !== 'auto' || !current()) {
+                return failure('No ready model for the diff summary on this machine', 'MODEL_UNAVAILABLE', 'LLM_TASK_RUNNER_UNAVAILABLE');
+            }
+            const selection = resolveScmDiffSummaryModelSelection({ runner: resolved.runner, catalogProfiles: catalog?.profiles ?? [] });
+            if (!selection.success) return failure('No ready model for the diff summary on this machine', 'MODEL_UNAVAILABLE', 'LLM_TASK_RUNNER_UNAVAILABLE');
             backendTarget = selection.backendTarget;
             selector = selection.modelSelector;
         }
+        ownerResolved = true;
     }
     const key = buildScmDiffSummaryCacheKey({ source: { kind: 'comparison', comparisonId: captured.comparison.id },
         summarySchemaVersion: SCM_DIFF_SUMMARY_CACHE_SCHEMA_VERSION, outputs: requestedOutputs, scopeKey: sessionId,
         investigateSurroundingFiles,
         ...(outputLanguage ? { outputLanguage } : {}),
-        resolvedSelector: { catalogId: JSON.stringify({ backendTargetKey: backendTarget ? buildBackendTargetKeyV2(backendTarget) : null,
-            modelId: selector?.modelId ?? 'default', ...(selector?.profileId ? { profileId: selector.profileId } : {}) }) },
+        resolvedSelector: { catalogId: JSON.stringify({ ...selector,
+            backendTargetKey: backendTarget ? buildBackendTargetKeyV2(backendTarget) : null, modelId: selector?.modelId ?? 'default' }) },
     });
     return scmDiffSummaryResultStore.admitGeneration({ cwd: params.request.cwd, ...(sessionId ? { sessionId } : {}), key, outputs: requestedOutputs,
         bypass: Boolean(params.request.pullRequestDraft) || params.request.cachePolicy?.mode === 'bypass', ...(params.signal ? { signal: params.signal } : {}) }, async () => {
@@ -119,6 +172,9 @@ export async function executeScmDiffSummaryAction(params: Readonly<{
             ...(backendTarget ? { generator: { backendTarget,
                 ...(investigateSurroundingFiles ? { investigateSurroundingFiles: true } : {}),
                 ...(selector?.profileId ? { profileId: selector.profileId } : {}),
+                ...(selector?.modelSelection ? { modelSelection: selector.modelSelection } : {}),
+                ...(selector?.connectedServices !== undefined ? { connectedServices: selector.connectedServices } : {}),
+                ...(selector?.sessionConfigOptionOverrides !== undefined ? { sessionConfigOptionOverrides: selector.sessionConfigOptionOverrides } : {}),
                 ...(selector?.modelId ? { modelId: selector.modelId } : {}) } } : {}),
         });
         const scope = { cwd: params.request.cwd, resultId: saved.resultId, ...(sessionId ? { sessionId } : {}) };
@@ -139,25 +195,30 @@ export async function executeScmDiffSummaryAction(params: Readonly<{
         if (!backendTarget) return failed('Diff-summary model target is unavailable', 'MODEL_UNAVAILABLE');
         if (!sessionId && !params.machineId) return failed('Diff-summary generation requires an admitted execution target');
         const inputId = randomUUID();
+        // The owner's pick is as binding as a person's: it names the Agent and model this run uses.
+        const explicitModelChoice = ownerResolved || Boolean(params.request.modelSelector?.modelId || params.request.modelSelector?.profileId || selector?.modelSelection);
+        const { cachePolicy: _cachePolicy, ...intentInput } = params.request;
         const startInput = {
             sessionId: sessionId ?? null,
             ...(!sessionId ? { machineId: params.machineId, cwd: params.request.cwd } : {}),
             kind: EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary,
             intent: 'scm_diff_summary',
             localInputId: inputId,
-            backendTarget: sessionId && !params.request.modelSelector?.modelId && !params.request.modelSelector?.profileId
+            backendTarget: sessionId && !explicitModelChoice
                 ? params.backendTarget ?? backendTarget : backendTarget,
-            permissionMode: 'read_only',
+            permissionMode: readLlmTaskPermissionModeV1('scm_diff_summary'),
             retentionPolicy: 'resumable',
             runClass: 'long_lived',
             ioMode: 'streaming',
             ...(selector?.profileId ? { profileId: selector.profileId } : {}),
-            // Automatic summary defaults are fallback input. A known attached
-            // parent supplies its applied model at the runner admission owner.
-            ...(selector?.modelId && (!sessionId || params.request.modelSelector?.modelId) ? { modelId: selector.modelId } : {}),
+            ...(selector?.modelSelection ? projectSessionModelRefToExecutionModelSelection(selector.modelSelection) : {}),
+            ...(selector?.connectedServices !== undefined ? { connectedServices: selector.connectedServices } : {}),
+            ...(selector?.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: selector.sessionConfigOptionOverrides } : {}),
+            // A known attached parent supplies its applied model at the runner
+            // admission owner; an unusable parent requires an explicit choice.
+            ...(selector?.modelId && (!sessionId || explicitModelChoice) ? { modelId: selector.modelId } : {}),
             // Only a host-owned saved evidence id crosses admission, never client diff bytes.
-            intentInput: { ...params.request, outputs: requestedOutputs, investigateSurroundingFiles,
-                ...(params.request.pullRequestDraft ? { cachePolicy: { mode: 'bypass' } } : {}),
+            intentInput: { ...intentInput, outputs: requestedOutputs, investigateSurroundingFiles,
                 ...(outputLanguage ? { outputLanguage } : {}), ...(selector ? { modelSelector: selector } : {}), ...(sessionId ? { sessionId } : {}), comparisonId: captured.comparison.id,
                 resultId: saved.resultId, expectedRevision: saved.revision },
             waitForCompletion: false,
@@ -198,30 +259,9 @@ export async function executeScmDiffSummaryAction(params: Readonly<{
                     : result.ok ? 'outcomeUnknown' : readExecutionRunStartRunCreation(result.details) });
             return result;
         };
-        let startResult = await start(startInput);
+        const startResult = await start(startInput);
         // Losing Start's observation does not revoke its saved revision: that
         // same request may still be preparing or publishing on the receiver.
-        if (!startResult.ok && startResult.errorCode === 'execution_run_parent_selection_unavailable'
-            && readExecutionRunStartRunCreation(startResult.details) === 'noRunCreated'
-            && !params.request.modelSelector?.modelId && !params.request.modelSelector?.profileId && selector?.modelId) {
-            // A different default Agent must pass the canonical Action gate itself.
-            // Only a proven empty admission permits this fallback; an unknown
-            // outcome must never create another Run for the captured comparison.
-            const defaults = ProviderDefaultModelSelectionsByAgentTargetKeyV1StoredSchema.safeParse(
-                settings.providerDefaultModelSelectionsByAgentTargetKeyV1 ?? {},
-            );
-            if (!defaults.success) return failed('Diff-summary model is unavailable');
-            const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
-            startResult = await start({
-                ...startInput,
-                backendTarget,
-                modelId: selector.modelId,
-                modelSelection: {
-                    ...(defaults.data[agentTargetKey]?.ref ?? { agentTargetKey, providerConnectionId: null }),
-                    modelId: selector.modelId,
-                },
-            });
-        }
         if (!startResult.ok) {
             const noRunCreated = readExecutionRunStartRunCreation(startResult.details) === 'noRunCreated';
             if (!noRunCreated) return latestOutput(undefined, undefined, 'outcomeUnknown');

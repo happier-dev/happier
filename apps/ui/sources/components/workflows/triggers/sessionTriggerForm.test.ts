@@ -1,21 +1,198 @@
 import { describe, expect, it } from 'vitest';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { AutomationTriggerDefinitionBindingV1Schema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { AutomationActionTriggerSchema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readPluginEventAutomationFilterDraft } from '@/components/automations/editor/pluginEventAutomationFilterBuilder';
 
 import {
     buildTriggerDefinition,
+    buildInitialTriggerDefinition,
     buildTriggerExecutionTarget,
     buildTriggerTarget,
     projectSessionTriggerWorkflowInputFields,
     buildSessionTriggerWorkflowInputs,
     createDefaultWhen,
+    readSessionAttentionFilterOptions,
+    readSessionAttentionKindFilter,
     readTriggerThen,
     readTriggerWhen,
+    readWorkflowTriggerSetForm,
+    setSessionAttentionKindFilter,
 } from './sessionTriggerForm';
 
 const selection = { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
 
 describe('session trigger form', () => {
+    it('preserves a saved PR watch deadline while changing unrelated fields', () => {
+        const deadline = { kind: 'once' as const, scheduledAt: 1_800_000_000_000 };
+        const pullRequest = { repository: 'happier-dev/happier', number: 42 };
+        const when = readTriggerWhen({ kind: 'ciFailed', pullRequest, id: AutomationTriggerIdSchema.parse('saved-watch'),
+            sourceSessionId: 'watch-session', revision: 0, enabled: true, createdAt: 1, updatedAt: 1,
+            watch: { deadline, nextRunAt: deadline.scheduledAt, remainingOccurrences: 1 } });
+        if (!when) throw new Error('Expected the saved PR watch');
+        expect(buildTriggerDefinition({ when, enabled: false, sessionId: 'watch-session' }))
+            .toEqual({ kind: 'ciFailed', enabled: false, pullRequest, deadline });
+    });
+    it('keeps saved Action reach out of the editable definition', () => {
+        const definition = AutomationActionTriggerSchema.parse({
+            kind: 'action', phase: 'before', actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], mode: 'wait',
+            subject: { kind: 'environment', serverId: 'home', environmentId: 'deployment' },
+        });
+        const when = readTriggerWhen({ ...definition, id: AutomationTriggerIdSchema.parse('saved-deploy'),
+            revision: 0, enabled: true, createdAt: 1, updatedAt: 1, reachesOthers: true });
+        if (!when) throw new Error('Expected the saved Action When');
+        expect(buildTriggerDefinition({ when, enabled: true, sessionId: null })).toEqual({ ...definition, enabled: true });
+    });
+    it('keeps an unfinished lifecycle filter unsaveable in both existing and new Sessions', () => {
+        const when = { kind: 'turnEnds' as const, filterInvalid: true as const };
+        expect(buildTriggerDefinition({ when, enabled: true, sessionId: null })).toBeNull();
+        expect(buildInitialTriggerDefinition({ when, enabled: true })).toBeNull();
+    });
+    // P01 U2: watched scope is independent of the Session retaining the habit.
+    it.each([
+        undefined,
+        { kind: 'session' as const, serverId: 'portable-home', sessionId: 'watched-session' },
+        { kind: 'project' as const, serverId: 'portable-home', projectKey: 'project-one' },
+        { kind: 'machine' as const, serverId: 'portable-home', machineId: 'machine-one' },
+    ])('writes the chosen Session event scope without substituting the lifetime Session: %j', subject => {
+        expect(buildTriggerDefinition({ when: { kind: 'needsYou', ...(subject ? { subject } : {}), nextTimeOnly: true },
+            enabled: true, sessionId: 'habit-session' })).toEqual({ kind: 'sessionLifecycle', enabled: true,
+            ...(subject ? { subject } : {}), events: ['userActionRequired'], policy: { kind: 'firstMatch' } });
+    });
+
+    it('authors a turn-start event from the canonical lifecycle group', () => {
+        expect(buildTriggerDefinition({ when: { kind: 'turnStarts' }, enabled: true, sessionId: null }))
+            .toEqual({ kind: 'sessionLifecycle', enabled: true, events: ['parentTurnStarted'], policy: { kind: 'everyMatch' } });
+    });
+    it('preserves the authored occurrence budget when preparing a Session birth trigger', () => {
+        expect(buildInitialTriggerDefinition({ when: { kind: 'needsYou', policy: { kind: 'nextMatches', count: 3 } }, enabled: true }))
+            .toEqual({ kind: 'sessionLifecycle', enabled: true, events: ['userActionRequired'], policy: { kind: 'nextMatches', count: 3 } });
+    });
+
+    it('preserves a retained next-matches policy while changing an unrelated field', () => {
+        const when = readTriggerWhen({ kind: 'sessionLifecycle', enabled: true,
+            events: ['userActionRequired'], policy: { kind: 'nextMatches', count: 3 } });
+        expect(when).toEqual({ kind: 'needsYou', policy: { kind: 'nextMatches', count: 3 } });
+        if (!when) throw new Error('Expected the saved Session event');
+        expect(buildTriggerDefinition({ when,
+            enabled: false, sessionId: null })).toEqual({ kind: 'sessionLifecycle', enabled: false,
+            events: ['userActionRequired'], policy: { kind: 'nextMatches', count: 3 } });
+    });
+
+    it('keeps the shared lifecycle filter when an existing habit is edited', () => {
+        const authored = readPluginEventAutomationFilterDraft([
+            { id: 'profile', field: '/launchProfileId', op: 'in', valueText: '["review-profile","work-profile"]' },
+            { id: 'changes', field: '/changedFiles', op: 'eq', valueText: 'true' },
+        ]);
+        if (!authored.valid || !authored.filter) throw new Error('Expected the shared Event filter');
+        const trigger = { kind: 'sessionLifecycle' as const, enabled: true,
+            events: ['parentTurnCompleted' as const], policy: { kind: 'everyMatch' as const }, filter: authored.filter };
+        const when = readTriggerWhen(trigger);
+        expect(when).toMatchObject({ kind: 'turnEnds', filter: authored.filter });
+        if (!when) throw new Error('Expected the saved lifecycle habit');
+        expect(buildTriggerDefinition({ when, enabled: false, sessionId: null }))
+            .toEqual({ ...trigger, enabled: false });
+        expect(buildInitialTriggerDefinition({ when, enabled: true }))
+            .toEqual(trigger);
+    });
+
+    it('preserves saved event membership when an unrelated field changes', () => {
+        const when = readTriggerWhen({ kind: 'sessionLifecycle', enabled: true,
+            events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } });
+        if (!when) throw new Error('Expected the saved Session event');
+        expect(buildTriggerDefinition({ when, enabled: false, sessionId: null })).toEqual({
+            kind: 'sessionLifecycle', enabled: false, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' },
+        });
+    });
+
+    it('keeps an exact turn incomplete until its watched subject is an exact Session', () => {
+        const bound = { kind: 'turnEnds' as const, sourceTurnId: 'turn-one' };
+        for (const subject of [undefined,
+            { kind: 'project' as const, serverId: 'portable-home', projectKey: 'project-one' },
+            { kind: 'machine' as const, serverId: 'portable-home', machineId: 'machine-one' }]) {
+            expect(buildTriggerDefinition({ when: { ...bound, ...(subject ? { subject } : {}) },
+                enabled: true, sessionId: 'habit-session' })).toBeNull();
+        }
+        const subject = { kind: 'session' as const, serverId: 'portable-home', sessionId: 'watched-session' };
+        expect(buildTriggerDefinition({ when: { ...bound, subject }, enabled: true, sessionId: 'habit-session' }))
+            .toMatchObject({ subject, policy: { kind: 'currentTurn', sourceTurnId: 'turn-one' } });
+    });
+
+    it.each([
+        { phase: 'before', mode: 'wait', onFailure: 'ask',
+            subject: { kind: 'machine', serverId: 'home-one', machineId: 'machine-one' } },
+        { phase: 'before', mode: 'notify' },
+        { phase: 'after' },
+    ])('round-trips an opened $phase Action attachment without changing its subject or failure policy', config => {
+        const when = AutomationActionTriggerSchema.parse({ kind: 'action',
+            actionIds: ['machines.command.run'], ...config });
+        // The Account trigger owner has already opened the private Action definition.
+        // Its form projection contains authored facts, not the server's sealed envelope.
+        const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'action-attachment', revision: 1,
+            enabled: true, health: 'available', scopeSessionId: null,
+            target: { kind: 'workflow', ref: '00000000-0000-4000-8000-000000000001' },
+            triggers: [{ id: '00000000-0000-4000-8000-000000000002', revision: 1,
+                enabled: true, createdAt: 1, updatedAt: 1, ...when }] });
+        const form = readWorkflowTriggerSetForm(set, set.triggers[0]!.id);
+        expect(form?.when).toEqual(when);
+        if (!form) throw new Error('Expected an editable Action attachment');
+        expect(buildTriggerDefinition({ when: form.when, enabled: false, sessionId: null }))
+            .toEqual({ ...when, enabled: false });
+    });
+    it('resolves relative schedules at save time and refuses invalid dates or delays', async () => {
+        const { resolveOnceSchedule } = await import('./triggerSchedule');
+        const draft = { date: '', time: '', relative: 'in 20 min' };
+        expect(resolveOnceSchedule(draft, 1_000)).toBe(1_201_000);
+        expect(resolveOnceSchedule(draft, 61_000)).toBe(1_261_000);
+        for (const relative of ['in 0 min', 'in -2 min', 'tomorrow-ish', 'in Infinity hours']) {
+            expect(resolveOnceSchedule({ ...draft, relative }, 1_000)).toBeNull();
+        }
+        expect(resolveOnceSchedule({ date: '2030-02-31', time: '09:00', relative: '' }, 1_000)).toBeNull();
+    });
+    it('reopens and preserves the exact Run lifecycle source when editing a managed rule', async () => {
+        const { AutomationTriggerDetailSchema} = await import('@happier-dev/protocol/automations/automationTriggerProjectionV1');
+        const source = { kind: 'execution_run', machineId: 'source-machine', runId: 'run-exact', sessionId: 'source-session' } as const;
+        const trigger = AutomationTriggerDetailSchema.parse({ kind: 'runLifecycle', id: 'run-trigger', revision: 1,
+            enabled: true, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null, source, condition: 'terminal',
+            remainingOccurrences: 1, status: { state: 'waiting', runId: null } });
+        const when = readTriggerWhen(trigger);
+        expect(when).toEqual({ kind: 'runLifecycle', source, condition: 'terminal' });
+        if (when === null) throw new Error('Expected the saved Run condition');
+        expect(buildTriggerDefinition({ when, enabled: false, sessionId: null })).toEqual({
+            kind: 'runLifecycle', source, condition: 'terminal', enabled: false,
+        });
+        expect(buildTriggerExecutionTarget({ kind: 'doAction', actionId: 'machines.managed.delete', input: {} },
+            { kind: 'detached_run' })).toEqual({ kind: 'detached_run' });
+    });
+    it('retains observation-only Event intent when reopening its saved trigger', () => {
+        const binding = AutomationTriggerDefinitionBindingV1Schema.parse({ v: 1, automationId: 'automation',
+            triggerId: '00000000-0000-4000-8000-000000000001', triggerRevision: 1, triggerKind: 'pluginEvent',
+            eventRef: { pluginId: 'example.events', localId: 'deployment-review' }, sourceSelectorId: '00000000-0000-4000-8000-000000000002' });
+        const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding,
+            definition: { v: 1, sourceInstanceId: 'repository:42', sourceConfig: {}, displayLabel: 'Repository',
+                filter: null, maximumObservationAgeMs: null } });
+        const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'automation', revision: 1, enabled: true,
+            health: 'available', scopeSessionId: null, observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+            triggers: [{ kind: 'pluginEvent', id: '00000000-0000-4000-8000-000000000001', revision: 1,
+            enabled: true, createdAt: 1, updatedAt: 1, eventRef: { pluginId: 'example.events', localId: 'deployment-review' },
+            sourceSelectorId: '00000000-0000-4000-8000-000000000002', sourceContractVersion: 1,
+            observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+            triggerDefinitionEnvelope: JSON.stringify(envelope) }] });
+        const trigger = set.triggers[0]!;
+        if (trigger.kind !== 'pluginEvent') throw new Error('Expected saved Event');
+        expect(readTriggerWhen(trigger, { kind: 'observationOnly' })).toEqual({ kind: 'pluginEvent', value: null,
+            eventRef: trigger.eventRef, observationOnly: { kind: 'observationOnly' } });
+        const form = readWorkflowTriggerSetForm(set, trigger.id);
+        expect(form).toEqual({ kind: 'observationOnly', enabled: true, when: { kind: 'pluginEvent', value: null,
+            eventRef: trigger.eventRef, observationOnly: { kind: 'observationOnly' } } });
+        expect(form).not.toHaveProperty('then');
+        expect(readWorkflowTriggerSetForm({ ...set, enabled: false }, trigger.id)).toMatchObject({ enabled: false });
+        expect(readWorkflowTriggerSetForm({ ...set, health: 'source_unavailable' }, trigger.id)).toBeNull();
+    });
     it.each(['prComment', 'ciFailed'] as const)('binds declared JSON prUpdate from %s occurrence rather than requiring a constant', kind => {
         const inputs = [{ name: 'prUpdate', valueType: 'json' as const, required: true },
             { name: 'request', valueType: 'string' as const, required: true }];
@@ -40,23 +217,39 @@ describe('session trigger form', () => {
         expect(incompatible).toMatchObject([{ blocking: true, errorCode: 'missing_required_input' }]);
     });
 
+    it('leaves the lifecycle source to the occurrence while preserving an explicit or manual source', () => {
+        const when = { kind: 'turnEnds' } as const;
+        const originSession = { serverId: 'srv_trigger_test_home', sessionId: 'form-session' };
+        const explicitSession = { serverId: 'srv_trigger_test_home', sessionId: 'chosen-session' };
+        const declarations = [{ name: 'sourceSession', valueType: 'json', required: true,
+            inputType: { hostType: 'session' }, defaultFrom: 'origin_session' }] as const;
+        const project = (values: Readonly<Record<string, typeof originSession>>, manual = false) => {
+            const fields = projectSessionTriggerWorkflowInputFields({ when, inputs: declarations, values, originSession, manual });
+            expect(fields.some(field => field.blocking)).toBe(false);
+            return buildSessionTriggerWorkflowInputs({ when, fields, declarations, retainedInputs: values });
+        };
+        expect(project({})).toEqual({});
+        expect(project({ sourceSession: explicitSession })).toEqual({ sourceSession: explicitSession });
+        expect(project({}, true)).toEqual({ sourceSession: originSession });
+    });
+
     it.each(['session', 'account'] as const)('authors the selected Agent on a new %s prompt trigger', (scope) => {
         const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.agents', localId: 'reviewer' } };
         const then = { kind: 'sendPrompt' as const, prompt: 'Review the changes', selection: { agentTarget } };
         const target = buildTriggerTarget(then, scope);
         if (target?.kind !== 'inline') throw new Error('expected an inline target');
         expect(validateWorkflowDefinition(target.definition).valid).toBe(true);
-        expect(target.definition.defaults.engine).toMatchObject({ agentTarget });
-        expect(readTriggerThen(target)).toMatchObject({ sourceDefinition: { defaults: { engine: { agentTarget } } } });
+        expect(target.definition.defaults).toMatchObject({ agentTarget });
+        expect(readTriggerThen(target)).toMatchObject({ sourceDefinition: { defaults: { agentTarget } } });
     });
     it('keeps a new Account prompt incomplete until its contextual Agent is selected', () => {
         expect(buildTriggerTarget({ kind: 'sendPrompt', prompt: 'Review the changes' }, 'account')).toBeNull();
     });
-    it('changes a retained step Agent through the canonical engine arm without losing other settings', () => {
+    it('changes a retained step Agent without replacing the default Agent or other settings', () => {
         const created = buildTriggerTarget({ kind: 'sendPrompt', prompt: 'Review', selection }, 'account');
         if (created?.kind !== 'inline') throw new Error('expected an inline target');
         const target = { ...created, definition: { ...created.definition, blocks: created.definition.blocks.map(block =>
-            block.kind === 'step' ? { ...block, execution: { engine: created.definition.defaults.engine,
+            block.kind === 'step' ? { ...block, execution: { agentTarget: selection.agentTarget,
                 permissionMode: 'read-only' as const } } : block) } };
         const original = readTriggerThen(target);
         expect(buildTriggerTarget(original, 'account')).toEqual(target);
@@ -68,7 +261,8 @@ describe('session trigger form', () => {
         if (step?.kind !== 'step') throw new Error('expected an Agent step');
         expect(resolveWorkflowStepSelectionV1({ defaults: changed.definition.defaults, step: step.execution,
             purpose: 'authoring' }).selection).toMatchObject({ agentTarget, permissionMode: 'read-only' });
-        expect(step.execution).not.toHaveProperty('agentTarget');
+        expect(step.execution?.agentTarget).toEqual(agentTarget);
+        expect(changed.definition.defaults.agentTarget).toEqual(selection.agentTarget);
         expect(validateWorkflowDefinition(changed.definition).valid).toBe(true);
     });
     it('keeps an inputless predecessor Session start intact when reviewing its trigger', () => {
@@ -222,9 +416,10 @@ describe('session trigger form', () => {
         });
     });
 
-    it('writes each session kind as its lifecycle events on this session, and a weekly schedule as its cron', () => {
-        expect(buildTriggerDefinition({ when: { kind: 'turnEnds' }, enabled: true, sessionId: 'session-1' })).toEqual({
-            kind: 'sessionLifecycle', enabled: true, sourceSessionId: 'session-1',
+    it('writes each session kind as its chosen lifecycle scope, and a weekly schedule as its cron', () => {
+        const subject = { kind: 'session' as const, serverId: 'portable-home', sessionId: 'session-1' };
+        expect(buildTriggerDefinition({ when: { kind: 'turnEnds', subject }, enabled: true, sessionId: 'session-1' })).toEqual({
+            kind: 'sessionLifecycle', enabled: true, subject,
             events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'], policy: { kind: 'everyMatch' },
         });
         expect(buildTriggerDefinition({ when: { kind: 'sessionArchived' }, enabled: false, sessionId: 'session-1' }))
@@ -235,16 +430,27 @@ describe('session trigger form', () => {
             sessionId: null,
         });
         expect(weekly).toEqual({ kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '30 2 * * 3', everyMs: null, timezone: 'Europe/Zurich' } });
-        // A session kind needs its session.
-        expect(buildTriggerDefinition({ when: { kind: 'needsYou' }, enabled: true, sessionId: null })).toBeNull();
+        // P01 U2: omitted subject means any Session, independently of lifetime.
+        expect(buildTriggerDefinition({ when: { kind: 'needsYou' }, enabled: true, sessionId: null }))
+            .toMatchObject({ kind: 'sessionLifecycle', events: ['userActionRequired'] });
     });
 
-    it('reads a saved trigger back as the When it was written with', () => {
-        const archived = { kind: 'sessionLifecycle', events: ['sessionArchived'] } as unknown as Parameters<typeof readTriggerWhen>[0];
-        expect(readTriggerWhen(archived)).toEqual({ kind: 'sessionArchived' });
-        const custom = { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '*/15 * * * *', everyMs: null, timezone: null } } as unknown as Parameters<typeof readTriggerWhen>[0];
+    it('reads a saved everyMatch lifecycle and custom schedule back as the When they were written with', () => {
+        const triggers = WorkflowTriggerSetV1Schema.parse({ automationId: 'habit', revision: 1, enabled: true,
+            health: 'available', target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+            triggers: [
+                { id: 'archived', revision: 1, kind: 'sessionLifecycle', enabled: true,
+                    subject: { kind: 'session', serverId: 'portable-home', sessionId: 'source' }, events: ['sessionArchived'], policy: { kind: 'everyMatch' },
+                    createdAt: 1, updatedAt: 1, remainingOccurrences: null,
+                    status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: 'opened-definition' },
+                { id: 'custom', revision: 1, kind: 'schedule', enabled: true,
+                    schedule: { kind: 'cron', scheduleExpr: '*/15 * * * *', everyMs: null, timezone: null },
+                    createdAt: 1, updatedAt: 1, nextRunAt: null, triggerDefinitionEnvelope: null },
+            ] }).triggers;
+        expect(readTriggerWhen(triggers[0]!)).toEqual({ kind: 'sessionArchived',
+            subject: { kind: 'session', serverId: 'portable-home', sessionId: 'source' } });
         // A cron that is not a simple schedule keeps its expression.
-        expect(readTriggerWhen(custom)).toEqual({ kind: 'schedule', schedule: null, expression: '*/15 * * * *', timezone: null });
+        expect(readTriggerWhen(triggers[1]!)).toEqual({ kind: 'schedule', schedule: null, expression: '*/15 * * * *', timezone: null });
     });
 
     it.each([null, 'viewed-session'])('keeps a retained lifecycle source independent of the editor context %s', async sessionId => {
@@ -252,15 +458,24 @@ describe('session trigger form', () => {
         const trigger = WorkflowTriggerSetV1Schema.parse({ automationId: 'habit', revision: 1, enabled: true,
             health: 'available', target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
             triggers: [{ id: 'event', revision: 1, kind: 'sessionLifecycle', enabled: true,
-                sourceSessionId: 'original-source', events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'],
+                subject: { kind: 'session', serverId: 'portable-home', sessionId: 'original-source' }, events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'],
                 policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' }, createdAt: 1, updatedAt: 1,
-                remainingOccurrences: 1, status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: null }] }).triggers[0]!;
+                remainingOccurrences: 1, status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: 'opened-definition' }] }).triggers[0]!;
         const when = readTriggerWhen(trigger);
         if (!when) throw new Error('Expected editable lifecycle');
         expect(buildTriggerDefinition({ when, enabled: false, sessionId })).toEqual({
-            kind: 'sessionLifecycle', enabled: false, sourceSessionId: 'original-source',
+            kind: 'sessionLifecycle', enabled: false, subject: { kind: 'session', serverId: 'portable-home', sessionId: 'original-source' },
             events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'],
             policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' },
+        });
+    });
+
+    it('reads an hourly cron as the simple Every hour schedule, and writes it back as the same cron', () => {
+        const hourly = { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '54 * * * *', everyMs: null, timezone: null } } as unknown as Parameters<typeof readTriggerWhen>[0];
+        const when = readTriggerWhen(hourly);
+        expect(when).toMatchObject({ kind: 'schedule', schedule: { repeat: 'hourly', minute: 54 }, expression: '54 * * * *' });
+        expect(buildTriggerDefinition({ when: when!, enabled: true, sessionId: null })).toMatchObject({
+            kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '54 * * * *' },
         });
     });
 
@@ -302,9 +517,59 @@ describe('session trigger form', () => {
     });
 
     it('binds "When this turn finishes…" to that exact turn, and keeps the binding when read back', () => {
-        const bound = buildTriggerDefinition({ when: { kind: 'turnEnds', sourceTurnId: 'turn-7' }, enabled: true, sessionId: 'session-1' });
+        const subject = { kind: 'session' as const, serverId: 'portable-home', sessionId: 'session-1' };
+        const bound = buildTriggerDefinition({ when: { kind: 'turnEnds', subject, sourceTurnId: 'turn-7' }, enabled: true, sessionId: 'session-1' });
         expect(bound).toMatchObject({ kind: 'sessionLifecycle', policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } });
-        const saved = { kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } } as unknown as Parameters<typeof readTriggerWhen>[0];
-        expect(readTriggerWhen(saved)).toEqual({ kind: 'turnEnds', sourceTurnId: 'turn-7' });
+        const saved = { kind: 'sessionLifecycle', subject, events: ['parentTurnCompleted'], policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } } as unknown as Parameters<typeof readTriggerWhen>[0];
+        expect(readTriggerWhen(saved)).toEqual({ kind: 'turnEnds', subject, events: ['parentTurnCompleted'], sourceTurnId: 'turn-7' });
+    });
+
+    it('projects attentionKind filter options from the protocol schema and compiles/clears /attentionKind clauses', () => {
+        expect(readSessionAttentionFilterOptions()).toEqual(['any', 'decision', 'approval', 'blocked']);
+        expect(readSessionAttentionKindFilter(undefined)).toBe('any');
+
+        const blocked = setSessionAttentionKindFilter(undefined, 'blocked');
+        expect(blocked).toEqual({
+            v: 1,
+            all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }],
+        });
+        expect(readSessionAttentionKindFilter(blocked)).toBe('blocked');
+
+        // Selecting a different kind replaces the /attentionKind clause while keeping unrelated clauses.
+        const withOther = {
+            v: 1 as const,
+            all: [
+                { field: '/attentionKind', op: 'eq' as const, value: 'blocked' },
+                { field: '/changedFiles', op: 'eq' as const, value: true },
+            ],
+        };
+        expect(setSessionAttentionKindFilter(withOther, 'decision')).toEqual({
+            v: 1,
+            all: [
+                { field: '/attentionKind', op: 'eq', value: 'decision' },
+                { field: '/changedFiles', op: 'eq', value: true },
+            ],
+        });
+
+        // Selecting 'any' clears /attentionKind and omits empty filters for 100% compatibility.
+        expect(setSessionAttentionKindFilter(blocked, 'any')).toBeUndefined();
+        expect(setSessionAttentionKindFilter(withOther, 'any')).toEqual({
+            v: 1,
+            all: [{ field: '/changedFiles', op: 'eq', value: true }],
+        });
+
+        // Round-trips through buildTriggerDefinition / readTriggerWhen.
+        const built = buildTriggerDefinition({
+            when: { kind: 'needsYou', filter: blocked },
+            enabled: true,
+            sessionId: null,
+        });
+        expect(built).toEqual({
+            kind: 'sessionLifecycle',
+            enabled: true,
+            events: ['userActionRequired'],
+            policy: { kind: 'everyMatch' },
+            filter: blocked,
+        });
     });
 });

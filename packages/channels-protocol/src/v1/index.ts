@@ -1,5 +1,6 @@
 // V1 is the only public Channels business-protocol epoch.
 export * from './bounds.js';
+export * from './ci/index.js';
 export type {
     ConversationJsonObjectV1,
     ConversationJsonValueV1,
@@ -53,6 +54,7 @@ export type {
     ConversationIngressObservedEntryV1,
     ConversationNormalizedIngressV1,
     ConversationObservationV1,
+    ConversationProviderObservationIngestInputSchemaV1,
     ConversationProviderObservationIngestInputV1,
 } from './core/ingress.js';
 export {
@@ -70,3 +72,4 @@ export {
 } from './core/declarations.js';
 export * from './management/index.js';
 export * from './provider/index.js';
+export * from './sessionPullRequestLinkCompletions.js';

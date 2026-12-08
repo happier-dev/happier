@@ -1,22 +1,29 @@
 import type {
-    ProviderAccountUsageRecordId,
-    QualifiedConnectedAccountRef,
+    ProviderAccountUsageRecordId} from '@happier-dev/protocol/connect/account-usage-primitives';
+import type {
+    QualifiedConnectedAccountRef} from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type {
     QualifiedConnectedAccountQuotaSnapshotV4,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { t } from '@/text';
 import { isProviderAccountUsageIdentityMatch, type ProviderAccountUsageOrganizationContext } from '@happier-dev/protocol/connect/accountUsage';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { getConnectedServiceUsageIdentity } from './connectedServiceRegistry';
 import { parseToken } from '@/utils/auth/parseToken';
-import { ConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
+import { HappyError } from '@/utils/errors/errors';
 
 import {
     readConnectedServiceSettingsErrorCode,
     resolveConnectedServiceSettingsErrorMessage,
 } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
-import { getUsageProjectionNextReadAtMs, observeUsageProjection } from '@/sync/api/account/usageQueryInvalidation';
+import { observeUsageProjection } from '@/sync/api/account/usageQueryInvalidation';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { canRetainUsageReadFailure } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { readQuotaProfileChanges } from './quotaProfileChanges';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { presentConnectedServiceQuotaFreshness, quotaPresentationDeadlineMs } from './presentConnectedServiceQuotaFreshness';
+import { quotaResetOfferIsDefinitivelyAbsent } from './connectedServiceQuotaResetOffers';
 
 import {
     readQualifiedConnectedAccountQuota,
@@ -37,6 +44,8 @@ export type QualifiedQuotaSnapshotStoreEntry = Readonly<{
     loading: boolean;
     refreshing: boolean;
     error: string | null;
+    /** Active provider retry deadline from the retained observation. */
+    backoffRetryAtMs: number | null;
     /** A read has completed (with or without a snapshot): "no snapshot" is then an answer, not a wait. */
     read: boolean;
 }>;
@@ -57,7 +66,6 @@ type InternalEntry = {
     refreshPromise: Promise<void> | null;
     refreshSinceFetchedAt: number | null;
     nextFetchAtMs: number;
-    consecutiveErrors: number;
     retainCount: number;
     observation: ReturnType<typeof observeUsageProjection> | null;
     pollContext: QualifiedQuotaSnapshotStoreContext | null;
@@ -72,9 +80,12 @@ const EMPTY_VIEW: QualifiedQuotaSnapshotStoreEntry = Object.freeze({
     loading: false,
     refreshing: false,
     error: null,
+    backoffRetryAtMs: null,
     read: false,
 });
 
+/** Reading usage changes nothing: an unexplained failure says usage couldn't refresh, never that a change failed. */
+const USAGE_READ = { phase: 'usage' } as const;
 const entries = new Map<string, InternalEntry>();
 const listenersByKey = new Map<string, Set<() => void>>();
 let detachProfileChanges: (() => void) | null = null;
@@ -103,12 +114,14 @@ function ensureProfileChanges(): void {
         const old = previous;
         previous = next;
         if (old?.connectedAccountsV4 === next.connectedAccountsV4) return;
+        const readChange = readQuotaProfileChanges(old?.connectedAccountsV4 ?? [], next.connectedAccountsV4);
         for (const [key, entry] of entries) {
             const context = entry.pollContext;
             if (!context || state.profileScope?.serverId !== context.serverBasis.serverId
                 || state.profileScope.accountId !== parseToken(context.credentials.token)) continue;
-            const before = old?.connectedAccountsV4.find(account => sameQualifiedConnectedAccountRef(account.ref, context.ref));
-            const after = next.connectedAccountsV4.find(account => sameQualifiedConnectedAccountRef(account.ref, context.ref));
+            const change = readChange(context.ref);
+            if (!change) continue;
+            const { before, after } = change;
             const requiresOrganization = getConnectedServiceUsageIdentity(context.ref.service)?.requiredContext === 'organization'
                 || Boolean(entry.snapshot?.providerOrganizationId || before?.providerIdentity?.organizationId || after?.providerIdentity?.organizationId);
             const replacementIdentityUnknown = before?.credentialRevision !== after?.credentialRevision
@@ -123,7 +136,14 @@ function ensureProfileChanges(): void {
             publish(key, entry);
             entry.observation?.invalidate();
         }
-    });
+    }, { profile: true });
+}
+
+export function buildQualifiedQuotaCredentialScope(
+    credentials: QualifiedQuotaSnapshotStoreContext['credentials'],
+    serverBasis: QualifiedQuotaSnapshotStoreContext['serverBasis'],
+): string {
+    return [serverBasis.serverId, String(serverBasis.generation), resolveAuthCredentialsScopeKey(credentials)].join('\u0000');
 }
 
 export function buildQualifiedQuotaSnapshotScopeKey(
@@ -159,7 +179,6 @@ function getOrCreateEntry(key: string): InternalEntry {
         refreshPromise: null,
         refreshSinceFetchedAt: null,
         nextFetchAtMs: 0,
-        consecutiveErrors: 0,
         retainCount: 0,
         observation: null,
         pollContext: null,
@@ -171,22 +190,32 @@ function getOrCreateEntry(key: string): InternalEntry {
     return created;
 }
 
+function readProviderBackoffRetryAtMs(snapshot: QualifiedConnectedAccountQuotaSnapshotV4 | null): number | undefined {
+    return snapshot?.diagnostics?.find(diagnostic => diagnostic.kind === 'provider_http'
+        && diagnostic.code === 'provider_backoff' && diagnostic.retryAtMs !== undefined)?.retryAtMs;
+}
+
 function publish(key: string, entry: InternalEntry): void {
     const nowMs = Date.now();
     if (sameStrictJsonValue(entry.snapshot, entry.view.snapshot)) entry.snapshot = entry.view.snapshot;
+    const retryAtMs = readProviderBackoffRetryAtMs(entry.snapshot);
+    const backoffRetryAtMs = retryAtMs !== undefined && retryAtMs > nowMs ? retryAtMs : null;
     const next = {
         snapshot: entry.snapshot,
         usageRecordId: entry.usageRecordId,
         supported: entry.supported,
         loading: entry.loading,
         refreshing: entry.refreshing || entry.producerRefreshPending,
-        error: entry.error,
+        error: backoffRetryAtMs === null ? entry.error : t('connectedServices.errors.quotaRefreshRetryAt', {
+            error: t('connectedServices.errors.quotaRefreshRateLimited'),
+            time: new Date(backoffRetryAtMs).toLocaleString(),
+        }),
+        backoffRetryAtMs,
         read: entry.loadAttempted && !entry.loading,
     };
     // The observer also publishes the time-derived stale transition without a GET.
-    const wasStale = Boolean(entry.view.snapshot
-        && entry.publishedAtMs > entry.view.snapshot.fetchedAt + entry.view.snapshot.staleAfterMs);
-    const isStale = Boolean(entry.snapshot && nowMs > entry.snapshot.fetchedAt + entry.snapshot.staleAfterMs);
+    const wasStale = presentConnectedServiceQuotaFreshness(entry.view.snapshot, entry.publishedAtMs).staleSince !== null;
+    const isStale = presentConnectedServiceQuotaFreshness(entry.snapshot, nowMs).staleSince !== null;
     if (entry.view.snapshot === next.snapshot && sameStrictJsonValue(entry.view, next) && wasStale === isStale) return;
     entry.view = Object.freeze(next);
     entry.publishedAtMs = nowMs;
@@ -200,7 +229,7 @@ function hasPollingDemand(key: string, entry: InternalEntry): boolean {
     return entry.retainCount > 0 || (entry.refreshing && (listenersByKey.get(key)?.size ?? 0) > 0);
 }
 
-function reconcilePolling(key: string, initialReadCompleted = false): void {
+function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
     const entry = entries.get(key);
     if (!entry) return;
     const context = entry.pollContext;
@@ -211,11 +240,22 @@ function reconcilePolling(key: string, initialReadCompleted = false): void {
     }
     if (!entry.observation) entry.observation = observeUsageProjection({
         serverId: context.serverBasis.serverId,
-        initialReadCompleted,
-        read: () => { entry.loadAttempted = true; return runLoad(key, context); },
+        initialReadCompleted: initialReadCompleted ?? Boolean(entry.view.read && entry.snapshot
+            && entry.error === null && !entry.producerRefreshPending
+            && presentConnectedServiceQuotaFreshness(entry.snapshot, Date.now()).staleSince === null),
+        readRecordId: () => entry.usageRecordId,
+        read: recordId => {
+            entry.loadAttempted = true;
+            return runLoad(key, context, false, recordId);
+        },
         busy: () => Boolean(entry.loadPromise || entry.refreshPromise),
         nextReadAtMs: () => entry.nextFetchAtMs,
-        presentationDeadlineMs: () => entry.snapshot ? entry.snapshot.fetchedAt + entry.snapshot.staleAfterMs + 1 : undefined,
+        presentationDeadlineMs: () => {
+            const staleAtMs = quotaPresentationDeadlineMs(entry.snapshot);
+            const backoffRetryAtMs = entry.view.backoffRetryAtMs ?? undefined;
+            if (staleAtMs === undefined || staleAtMs <= Date.now()) return backoffRetryAtMs;
+            return Math.min(staleAtMs, backoffRetryAtMs ?? staleAtMs);
+        },
         publish: () => publish(key, entry),
     });
     entry.observation.reconcile();
@@ -244,11 +284,13 @@ async function runLoad(
     key: string,
     context: QualifiedQuotaSnapshotStoreContext,
     credentialMutation = false,
+    recordId?: ProviderAccountUsageRecordId,
 ): Promise<QualifiedConnectedAccountQuotaSnapshotV4 | null> {
     const entry = getOrCreateEntry(key);
     if (entry.loadPromise) return entry.loadPromise;
-    entry.loading = true;
-    entry.error = null;
+    entry.loading = !entry.view.read || entry.refreshing;
+    // A background read has no new settled answer until its response arrives.
+    if (entry.loading) entry.error = null;
     publish(key, entry);
 
     const promise = Promise.resolve().then(async () => {
@@ -257,8 +299,8 @@ async function runLoad(
         try {
             let currentIdentity: ProviderAccountUsageOrganizationContext | null = null;
             const usageIdentity = getConnectedServiceUsageIdentity(context.ref.service) ?? undefined;
-            const requiresOrganization = usageIdentity?.requiredContext === 'organization'
-                || Boolean(entry.snapshot?.providerOrganizationId);
+            const requiresAccountAndOrganization = usageIdentity?.requiredContext === 'organization';
+            const requiresOrganization = requiresAccountAndOrganization || Boolean(entry.snapshot?.providerOrganizationId);
             if (requiresOrganization || credentialMutation) {
                 currentIdentity = await readQualifiedConnectedAccountQuotaCredentialContext(context);
                 if (!isCurrent()) return null;
@@ -274,16 +316,16 @@ async function runLoad(
             if (credentialMutation) {
                 // Authentication already succeeded. Only establish its identity here;
                 // quota acquisition remains with the existing observed load lifecycle.
-                entry.consecutiveErrors = 0;
-                entry.nextFetchAtMs = getUsageProjectionNextReadAtMs({ consecutiveErrors: 0 });
+                entry.nextFetchAtMs = Number.POSITIVE_INFINITY;
                 if (!entry.snapshot) {
                     entry.loadAttempted = false;
                     entry.observation?.invalidate();
                 }
                 return entry.snapshot;
             }
-            const read = requiresOrganization && (!currentIdentity?.providerAccountId || !currentIdentity.providerOrganizationId)
-                ? null : await readQualifiedConnectedAccountQuota(context);
+            const missingRequiredIdentity = requiresOrganization && (!currentIdentity?.providerOrganizationId
+                || (requiresAccountAndOrganization && !currentIdentity.providerAccountId));
+            const read = missingRequiredIdentity ? null : await readQualifiedConnectedAccountQuota(context, recordId);
             if (!isCurrent()) return null;
             let snapshot = read?.snapshot ?? null;
             if (snapshot?.providerOrganizationId && !requiresOrganization) {
@@ -301,54 +343,62 @@ async function runLoad(
             entry.snapshot = snapshot ?? (entry.refreshing ? entry.snapshot : null);
             entry.usageRecordId = admitted ? read?.recordId ?? (entry.refreshing ? entry.usageRecordId : null) : null;
             const diagnostic = read?.diagnostics?.find((value) => value.kind === 'provider_http');
-            // POST only queues acquisition. A fresh observation or a later producer
-            // failure settles it; the last-known snapshot's timestamp cannot do so.
-            const observedAt = Math.max(snapshot?.fetchedAt ?? 0, diagnostic?.observedAtMs ?? 0);
-            entry.producerRefreshPending = read?.refreshRequestedAt !== undefined && read.refreshRequestedAt > observedAt;
+            // The producer removes this fact when acquisition settles, including
+            // writes that preserve the snapshot's material and timestamp.
+            entry.producerRefreshPending = read?.refreshRequestedAt !== undefined;
             // An absent producer observation says nothing about quota capability.
             // Manual refresh still goes through the canonical runtime admission.
             if (snapshot) entry.supported = true;
             entry.error = null;
-            if (read?.status === 'error') {
-                // Provider messages/headers stay diagnostic-only, never user-facing copy.
-                const error = `${t('connectedServices.errors.quotaRefreshFailed')}${diagnostic?.status ? ` (HTTP ${diagnostic.status})` : ''}`;
-                entry.error = typeof diagnostic?.retryAtMs === 'number'
-                    ? t('connectedServices.errors.quotaRefreshRetryAt', {
-                        error,
-                        time: new Date(diagnostic.retryAtMs).toLocaleString(),
-                    })
-                    : error;
+            // Timed provider backoff is presented from the retained observation. Other failures answer
+            // an explicit refresh or explain missing usage. Background failures otherwise keep the meters.
+            // Pending reads still describe the preceding acquisition. Keep the
+            // current intent until its producer settles and supplies its cause.
+            if (read?.status === 'error' && !entry.producerRefreshPending && snapshot?.state !== 'not_loaded'
+                && (entry.refreshSinceFetchedAt !== null || !snapshot?.meters.length)) {
+                // Provider messages, headers and status codes stay diagnostic-only, never user-facing copy.
+                const error = diagnostic?.code
+                    ? resolveConnectedServiceSettingsErrorMessage({ code: diagnostic.code }, USAGE_READ)
+                    : t('connectedServices.errors.quotaRefreshFailed');
+                // A retry time already past is no guidance; the next read says what is true then.
+                if (readProviderBackoffRetryAtMs(snapshot) !== undefined) {
+                    // Without meters, the read remains unavailable even after the retry window ends.
+                    entry.error = snapshot?.meters.length ? null : error;
+                } else {
+                    entry.error = typeof diagnostic?.retryAtMs === 'number' && diagnostic.retryAtMs > Date.now()
+                        ? t('connectedServices.errors.quotaRefreshRetryAt', {
+                            error,
+                            time: new Date(diagnostic.retryAtMs).toLocaleString(),
+                        })
+                        : error;
+                }
             }
-            entry.consecutiveErrors = 0;
-            entry.nextFetchAtMs = getUsageProjectionNextReadAtMs({ consecutiveErrors: 0 });
+            entry.nextFetchAtMs = Number.POSITIVE_INFINITY;
+            if (entry.refreshSinceFetchedAt !== null && read && !entry.producerRefreshPending) {
+                entry.refreshing = false;
+                entry.refreshSinceFetchedAt = null;
+            }
             return snapshot;
         } catch (error) {
             if (!isCurrent()) return null;
             // A connected receipt proves a new credential, but an unreadable replacement
             // context is unknown. Ordinary background read failures retain verified data.
             if (credentialMutation && !credentialReadCompleted) clearSnapshot(entry);
-            // Offline/provider errors retain presentation; an authoritative
-            // Account refusal retires the admission and its protected bytes.
-            if (error instanceof ConnectedServiceApiError && (error.status === 401 || error.status === 403)) {
-                entry.supported = false;
-                entry.snapshot = null;
-                entry.usageRecordId = null;
+            if (error instanceof HappyError) {
+                const accessRefused = error.status === 401 || error.status === 403;
+                if (accessRefused) entry.supported = false;
+                if (accessRefused || !canRetainUsageReadFailure(error.code)) clearSnapshot(entry);
             }
             entry.producerRefreshPending = false;
-            entry.error = resolveConnectedServiceSettingsErrorMessage(error);
-            entry.consecutiveErrors += 1;
-            entry.nextFetchAtMs = getUsageProjectionNextReadAtMs({ consecutiveErrors: entry.consecutiveErrors });
+            entry.error = resolveConnectedServiceSettingsErrorMessage(error, USAGE_READ);
+            entry.nextFetchAtMs = Number.POSITIVE_INFINITY;
             return null;
         } finally {
             if (isCurrent()) {
                 entry.loading = false;
-                if (entry.refreshSinceFetchedAt !== null) {
-                    if (entry.error || (entry.snapshot && entry.snapshot.fetchedAt > entry.refreshSinceFetchedAt)) {
-                        entry.refreshing = false;
-                        entry.refreshSinceFetchedAt = null;
-                    } else {
-                        entry.nextFetchAtMs = getUsageProjectionNextReadAtMs({ consecutiveErrors: 0, legacyStaleAfterMs: 0 });
-                    }
+                if (entry.refreshSinceFetchedAt !== null && entry.error) {
+                    entry.refreshing = false;
+                    entry.refreshSinceFetchedAt = null;
                 }
                 entry.loadPromise = null;
                 publish(key, entry);
@@ -365,6 +415,19 @@ export function getQualifiedQuotaSnapshotEntry(
 ): QualifiedQuotaSnapshotStoreEntry {
     if (!key) return EMPTY_VIEW;
     return entries.get(key)?.view ?? EMPTY_VIEW;
+}
+
+/** Consume the exact current qualified observation without acquiring quota or retaining a view. */
+export function readUnavailableQualifiedQuotaResetObservation(
+    key: string,
+    now: number,
+    providerCreditId?: string,
+): number | null {
+    const { snapshot, refreshing, error } = getQualifiedQuotaSnapshotEntry(key);
+    if (!snapshot?.recoveryCredits || refreshing || error) return null;
+    const { fetchedAt, staleSince } = presentConnectedServiceQuotaFreshness(snapshot, now);
+    return fetchedAt !== null && staleSince === null
+        && quotaResetOfferIsDefinitivelyAbsent(snapshot.recoveryCredits, now, providerCreditId) ? fetchedAt : null;
 }
 
 export function subscribeQualifiedQuotaSnapshotEntry(
@@ -453,6 +516,8 @@ export function retainQualifiedQuotaSnapshotPolling(
     entry.pollContext = context;
     entry.credentialScope = context.credentialScope;
     evictEntriesOutsideCredentialScope(context.credentialScope);
+    // The presentation timer was disposed while nobody was looking.
+    if (entry.view.backoffRetryAtMs !== null) publish(key, entry);
     reconcilePolling(key);
 
     let released = false;
@@ -492,11 +557,12 @@ export async function refreshQualifiedQuotaSnapshot(
         try {
             // Cancelled admission cannot complete a later explicit intent.
             if (entry.refreshPromise !== promise || !entry.refreshing) return;
-            await entry.loadPromise;
-            if (entry.refreshPromise !== promise || !entry.refreshing) return;
-            entry.refreshSinceFetchedAt = entry.snapshot?.fetchedAt ?? 0;
             await refreshQualifiedConnectedAccountQuota(context);
             if (entry.refreshPromise !== promise || !entry.refreshing) return;
+            // Only reads issued after the accepted request may settle it. An older GET
+            // may still land its data first, but is no longer current once this read starts.
+            entry.refreshSinceFetchedAt = entry.snapshot?.fetchedAt ?? 0;
+            entry.loadPromise = null;
             await runLoad(key, context);
         } catch (error) {
             if (entry.refreshPromise !== promise || !entry.refreshing) return;
@@ -504,7 +570,7 @@ export async function refreshQualifiedQuotaSnapshot(
                 entry.supported = false;
             }
             entry.producerRefreshPending = false;
-            entry.error = resolveConnectedServiceSettingsErrorMessage(error);
+            entry.error = resolveConnectedServiceSettingsErrorMessage(error, USAGE_READ);
             entry.refreshSinceFetchedAt = null;
             entry.refreshing = false;
         } finally {

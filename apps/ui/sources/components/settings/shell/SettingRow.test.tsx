@@ -59,7 +59,23 @@ async function renderPage(requested: string, rowMounted: boolean) {
     return screen;
 }
 
+/** Production hosts always receive their tab's workspace navigation; these reveal tests never navigate. */
+const hostedNavigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn() };
+
 describe('SettingSection', () => {
+    it('refreshes a mounted declaration label on a locale change', async () => {
+        const { t, getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+        const { VOICE_PRIVACY_SETTINGS } = await import('@/voice/settings/voiceSettingsDeclarations');
+        const original = getPreferredLanguage();
+        await preloadTranslations('fr');
+        setPreferredLanguageFromSettings('en');
+        try {
+            const screen = await renderScreen(<SettingRow setting={VOICE_PRIVACY_SETTINGS.settings.diagnosticsLocation} />);
+            await act(async () => { setPreferredLanguageFromSettings('fr'); });
+            expect(screen.findAll(node => node.props.title === t('settingsVoice.diagnostics.location')).length).toBeGreaterThan(0);
+        } finally { await act(async () => { setPreferredLanguageFromSettings(original); }); }
+    });
+
     afterEach(() => {
         vi.useRealTimers();
         paramsState.value = {};
@@ -73,7 +89,7 @@ describe('SettingSection', () => {
         const anchor = PAGE.settings.indexMode.anchor;
         const render = (presented: boolean) => <DestinationInstanceHost
             tabId="retained-settings" ref={{ kind: 'settings', params: { setting: anchor } }}
-            pathname="/settings/memory" focused={presented} visible={presented}>
+            pathname="/settings/memory" focused={presented} visible={presented} navigation={hostedNavigation}>
             <SettingRow setting={PAGE.settings.indexMode} />
         </DestinationInstanceHost>;
         const screen = await renderScreen(render(false), {
@@ -192,7 +208,7 @@ describe('SettingSection', () => {
         const screen = await renderScreen(<>
             {[true, false].map((rowMounted, index) => <DestinationInstanceHost key={index}
                 tabId={`settings-${index}`} ref={{ kind: 'settings', params: { setting: PAGE.settings.indexMode.anchor } }}
-                pathname="/settings/memory" focused={index === 0} visible>
+                pathname="/settings/memory" focused={index === 0} visible navigation={hostedNavigation}>
                 <SettingSection section={PAGE.sectionRefs.indexing}>
                     {rowMounted ? <SettingRow setting={PAGE.settings.indexMode} /> : null}
                 </SettingSection>
@@ -205,6 +221,28 @@ describe('SettingSection', () => {
 });
 
 describe('SettingAnchor divider', () => {
+    it('gives each row of an anchored fragment its own place in the section', async () => {
+        const { ItemGroupRowPositionProvider, useItemGroupRowPosition } = await import('@/components/ui/lists/ItemGroupRowPosition');
+        function Row(props: { testID: string }) {
+            const position = useItemGroupRowPosition();
+            return <View testID={props.testID} accessibilityHint={JSON.stringify(position)} />;
+        }
+        // The anchor is the section's last child, so it alone sits last; its rows above it do not.
+        const screen = await renderScreen(<ItemGroupRowPositionProvider value={{ isFirst: false, isLast: true }}>
+            <SettingAnchor setting={PAGE.settings.backfill}>
+                <>
+                    {['first', 'middle'].map((id) => <Row key={id} testID={id} />)}
+                    <Row testID="last" />
+                </>
+            </SettingAnchor>
+        </ItemGroupRowPositionProvider>);
+        const position = (id: string) => JSON.parse(screen.findByTestId(id)!.props.accessibilityHint);
+        expect(position('first')).toEqual({ isFirst: false, isLast: false });
+        expect(position('middle')).toEqual({ isFirst: false, isLast: false });
+        expect(position('last')).toEqual({ isFirst: false, isLast: true });
+        await screen.unmount();
+    });
+
     it('passes the section divider to a single row but never to a fragment of rows', async () => {
         const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         function Row(props: { testID: string; showDivider?: boolean }) {

@@ -8,10 +8,12 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { t } from '@/text';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
+type EnteredAccountRecoveryKey = Readonly<{ secret: Uint8Array; locator?: Uint8Array }>;
+
 type AccountRecoveryKeyEntryHost = Pick<IModal, 'show' | 'hide'>;
 
 type AccountRecoveryKeyEntryModalProps = CustomModalInjectedProps & Readonly<{
-    onEntered: (secret: Uint8Array) => void;
+    onEntered: (key: EnteredAccountRecoveryKey) => void;
 }>;
 
 function AccountRecoveryKeyEntryModal(props: AccountRecoveryKeyEntryModalProps) {
@@ -28,10 +30,10 @@ function AccountRecoveryKeyEntryModal(props: AccountRecoveryKeyEntryModalProps) 
             <SecretKeyEntryForm
                 description={t('settingsAccount.nativePassword.recoveryKeyRequired')}
                 submitTitle={t('settingsAccount.nativePassword.continue')}
-                onSubmit={async ({ secret }) => {
+                onSubmit={async ({ secret, locator }) => {
                     // The entry owner zeroes its buffer once this resolves, so the
                     // caller receives its own copy and owns the wipe from here on.
-                    props.onEntered(secret);
+                    props.onEntered({ secret, ...(locator ? { locator } : {}) });
                     return { kind: 'completed' };
                 }}
             />
@@ -48,20 +50,20 @@ function AccountRecoveryKeyEntryModal(props: AccountRecoveryKeyEntryModalProps) 
  */
 export function presentAccountRecoveryKeyEntry(
     host: AccountRecoveryKeyEntryHost = Modal,
-): Promise<Uint8Array | null> {
+): Promise<EnteredAccountRecoveryKey | null> {
     return new Promise((resolve) => {
         let settled = false;
         let modalId: string | null = null;
-        const settle = (secret: Uint8Array | null) => {
+        const settle = (key: EnteredAccountRecoveryKey | null) => {
             if (settled) return;
             settled = true;
-            resolve(secret);
+            resolve(key);
         };
         modalId = host.show({
             component: AccountRecoveryKeyEntryModal,
             props: {
-                onEntered: (secret: Uint8Array) => {
-                    settle(secret.slice());
+                onEntered: ({ secret, locator }: EnteredAccountRecoveryKey) => {
+                    settle({ secret: secret.slice(), ...(locator ? { locator: locator.slice() } : {}) });
                     if (modalId !== null) host.hide(modalId);
                 },
             },

@@ -1,0 +1,275 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { compareWorkflowAuthoredOccurrenceOrderV1, createWorkflowAuthoredOccurrenceLocatorV1,
+  type WorkflowAuthoredOccurrencePositionV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
+import type { WorkflowJsonValue } from './input';
+import { materializeWorkflowContainerResult } from './workflowContainerResult';
+
+type Address = WorkflowInvocationPathV1;
+type Inputs = Readonly<Record<string, WorkflowJsonValue>>;
+const rootPath: Address = { blockId: '$root', scope: [] };
+
+export class WorkflowExecutionSeedError extends Error {
+  constructor(readonly code: 'workflow_seed_cut_invalid' | 'workflow_seed_input_changed' | 'workflow_seed_custody_unavailable') {
+    super(code);
+  }
+}
+
+/** A cut may revise a descendant without changing the enclosing block's decisions. */
+function enclosingSpec(block: WorkflowBlock): unknown {
+  switch (block.kind) {
+    case 'loop': {
+      const repetition = block.repetition;
+      return { ...block, body: [], repetition: repetition.kind === 'evaluate' ? { ...repetition, evaluator: undefined } : repetition };
+    }
+    case 'parallel': return { ...block, branches: block.branches.map(branch => ({ ...branch, blocks: [] })) };
+    case 'if': return { ...block, then: [], otherwise: [] };
+    case 'group': return { ...block, body: [], always: [] };
+    default: return block;
+  }
+}
+
+function sameAuthoredValue(left: unknown, right: unknown): boolean {
+  return sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
+}
+
+function compareCapturedInputs(params: Readonly<{
+  block: WorkflowBlock;
+  previous: Inputs;
+  current: Inputs;
+  previousEvents?: readonly WorkflowTriggerEventValueV1[];
+  currentEvents?: readonly WorkflowTriggerEventValueV1[];
+}>) {
+  const requireSame = (previous: unknown, current: unknown) => {
+    if (!sameAuthoredValue(previous, current)) throw new WorkflowExecutionSeedError('workflow_seed_input_changed');
+  };
+  const requireInput = (name: string, path: readonly (string | number)[] = []) => {
+    const read = (inputs: Inputs) => {
+      const value = inputs[name];
+      return value === undefined ? undefined : readWorkflowValuePathV1(value, path);
+    };
+    requireSame(read(params.previous), read(params.current));
+  };
+  const reference = (reference: WorkflowValueReference) => {
+    if (reference.kind === 'input') requireInput(reference.name, reference.path);
+    if (reference.kind === 'trigger_event') {
+      const read = (events: readonly WorkflowTriggerEventValueV1[] | undefined) => events?.find(entry =>
+        sameAuthoredValue(entry.event, reference.event) && sameAuthoredValue(entry.path, reference.path))?.value;
+      requireSame(read(params.previousEvents), read(params.currentEvents));
+    }
+    return reference;
+  };
+  const keep = <T>(value: T) => value;
+  rewriteWorkflowBlockReferences(params.block, {
+    producer: keep, child: keep,
+    inputName: name => { requireInput(name); return name; },
+    reference,
+  });
+}
+
+type SeedFact = NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'][number];
+
+export function prepareWorkflowExecutionSeed(params: Readonly<{
+  executionSeed: WorkflowRunExecutionSeedV1;
+  runId: string;
+  definition: WorkflowDefinitionV1;
+  frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>>;
+  inputs: Inputs;
+  triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
+  store: WorkflowCoordinatorStore;
+  invocationKey: (params: Address & { runId: string; attempt: number }) => string;
+}>) {
+  const { executionSeed: seed, runId, store } = params;
+  const keyOf = (path: Address, attempt = 0) => params.invocationKey({ ...path, runId, attempt });
+  const targetOccurrences = createWorkflowAuthoredOccurrenceLocatorV1(params.definition, params.frozenChildren);
+  const target = targetOccurrences(seed.fromOccurrencePath);
+  const invalidCut = (): never => { throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid'); };
+  if (!target || seed.kind === 'test_step' && ['parallel', 'loop', 'if', 'group'].includes(target.block.kind)) return invalidCut();
+  // Failure handlers require a destination failure. A source result cannot
+  // create a failed destination parent or authorize re-running its effects.
+  for (let occurrence = target, path = seed.fromOccurrencePath; ;) {
+    if (occurrence.definition.onRunFailure?.some(block => block.id === occurrence.block.id)) return invalidCut();
+    const parent = targetOccurrences(occurrence.parent);
+    if (!parent) break;
+    if (path.scope.length === occurrence.parent.scope.length && 'onFailure' in parent.block
+      && parent.block.onFailure?.steps?.some(block => block.id === occurrence.block.id)) return invalidCut();
+    path = occurrence.parent;
+    occurrence = parent;
+  }
+  const classify = (path: Address): WorkflowAuthoredOccurrencePositionV1 => {
+    const occurrence = targetOccurrences(path);
+    return occurrence ? compareWorkflowAuthoredOccurrenceOrderV1(occurrence.order, target.order) : invalidCut();
+  };
+  const shouldExecute = (path: Address) => {
+    const position = classify(path);
+    return position !== 'before' && (seed.kind === 'replay' || position !== 'after');
+  };
+  const mocks = new Map<string, NonNullable<Extract<WorkflowRunExecutionSeedV1, { kind: 'test_step' }>['mockOutputs']>[number]>();
+  for (const mock of seed.kind === 'test_step' ? seed.mockOutputs ?? [] : []) {
+    const key = keyOf(mock.occurrencePath);
+    if (mocks.has(key) || classify(mock.occurrencePath) !== 'before') return invalidCut();
+    mocks.set(key, mock);
+  }
+
+  const seededRows = new Map<string, { index: WorkflowRunInvocationIndexV1; row: WorkflowCoordinatorInvocation }>();
+  const membersByParent = new Map<string, Map<string, string>>();
+  const structure = new Map<string, SeedFact>();
+  const sourceFacts = new Map(seed.source?.facts.map(fact => [fact.index.id, fact]));
+  const rowsByKey = new Map<string, WorkflowCoordinatorInvocation>();
+  const rowsByPath = new Map<string, WorkflowCoordinatorInvocation>();
+  const rootKey = keyOf(rootPath);
+  const add = (index: WorkflowRunInvocationIndexV1, row: WorkflowCoordinatorInvocation, parentKey: string) => {
+    seededRows.set(index.id, { index, row });
+    rowsByKey.set(row.key, row);
+    rowsByPath.set(keyOf(row.path), row);
+    let members = membersByParent.get(parentKey);
+    if (!members) membersByParent.set(parentKey, members = new Map());
+    members.set(index.memberOrdinal, index.id);
+  };
+
+  if (seed.source) {
+    const source = seed.source;
+    const sourceOccurrences = createWorkflowAuthoredOccurrenceLocatorV1(source.definition, source.frozenChildren);
+    const sourceCut = sourceOccurrences(seed.fromOccurrencePath);
+    const at = sourceFacts.get(source.sourceAttemptId);
+    if (source.seededFromRunId === runId || !at || at.index.runId !== source.seededFromRunId
+      || at.index.attempt !== at.progress.attempt || !sameAuthoredValue(at.progress.invocationPath, seed.fromOccurrencePath)
+      || !sourceCut || compareWorkflowAuthoredOccurrenceOrderV1(sourceCut.order, target.order) !== 'selected') return invalidCut();
+    let ancestor = at;
+    const seen = new Set([at.index.id]);
+    while (ancestor.index.parentRecordId !== null) {
+      const parent = sourceFacts.get(ancestor.index.parentRecordId);
+      if (!parent || seen.has(parent.index.id) || parent.index.runId !== source.seededFromRunId) return invalidCut();
+      seen.add(parent.index.id);
+      ancestor = parent;
+    }
+    if (!sameAuthoredValue(ancestor.progress.invocationPath, rootPath)) return invalidCut();
+
+    for (const fact of source.facts) {
+      const { index, progress } = fact;
+      if (index.lifecycle === 'superseded' || progress.invocationPath.blockId === rootPath.blockId) continue;
+      const old = sourceOccurrences(progress.invocationPath);
+      if (!old || index.runId !== source.seededFromRunId || index.attempt !== progress.attempt) return invalidCut();
+      const position = compareWorkflowAuthoredOccurrenceOrderV1(old.order, sourceCut.order);
+      if (position !== 'before' && position !== 'enclosing') continue;
+      const next = targetOccurrences(progress.invocationPath);
+      const overridden = mocks.has(keyOf(progress.invocationPath));
+      if (!next || compareWorkflowAuthoredOccurrenceOrderV1(next.order, old.order) !== 'selected'
+        || !overridden && (!sameAuthoredValue(old.definition.defaults, next.definition.defaults)
+        || !sameAuthoredValue(position === 'enclosing' ? enclosingSpec(old.block) : old.block,
+          position === 'enclosing' ? enclosingSpec(next.block) : next.block))) return invalidCut();
+      if (!overridden && old.definition === source.definition) {
+        compareCapturedInputs({ block: old.block, previous: source.inputs, current: params.inputs,
+          previousEvents: source.triggerEventValues, currentEvents: params.triggerEventValues });
+      } else if (!overridden && !sameAuthoredValue(old.definition.inputs, next.definition.inputs)) {
+        throw new WorkflowExecutionSeedError('workflow_seed_input_changed');
+      }
+      const parent = index.parentRecordId === null ? undefined : sourceFacts.get(index.parentRecordId);
+      if (!parent || !sameAuthoredValue(parent.progress.invocationPath, old.parent)
+        || index.memberOrdinal !== old.ordinal) return invalidCut();
+      const parentPathKey = keyOf(old.parent);
+      structure.set(keyOf(progress.invocationPath), fact);
+      if (position === 'enclosing') continue;
+      const { invocationPath: path, blockKind, result, frame, container } = progress;
+      const row = {
+        key: keyOf(path, Number(index.attempt)), recordId: index.id, runId: index.runId, blockId: path.blockId,
+        path, attempt: Number(index.attempt), memberOrdinal: index.memberOrdinal, lifecycle: index.lifecycle,
+        acceptedAtMs: Date.parse(index.createdAt), blockKind, result, frame, container,
+        ...(container && index.lifecycle === 'completed'
+          ? { containerResult: { kind: 'container' as const, containerRecordId: index.id } } : {}),
+      } satisfies WorkflowCoordinatorInvocation;
+      add(index, row, parentPathKey);
+    }
+  }
+
+  const mockRows = new Set<string>();
+  for (const mock of mocks.values()) {
+    const occurrence = targetOccurrences(mock.occurrencePath);
+    if (!occurrence) return invalidCut();
+    const previous = rowsByPath.get(keyOf(mock.occurrencePath));
+    if (previous) {
+      const record = seededRows.get(previous.recordId)!;
+      mockRows.add(previous.recordId);
+      add({ ...record.index, lifecycle: 'completed' }, { ...previous, lifecycle: 'completed', result: mock.output },
+        keyOf(occurrence.parent));
+    } else {
+      const key = keyOf(mock.occurrencePath);
+      const memberOrdinal = occurrence.ordinal;
+      // This id remains local to result selection. No mock row is ever written.
+      const id = key;
+      mockRows.add(id);
+      add({ id, runId, parentRecordId: null, memberOrdinal, attempt: '0', contentRevision: '0', sequence: '0',
+        createdAt: '', updatedAt: '', lifecycle: 'completed' },
+        { key, recordId: id, runId, blockId: mock.occurrencePath.blockId, path: mock.occurrencePath, memberOrdinal,
+          acceptedAtMs: 0, attempt: 0, lifecycle: 'completed', result: mock.output }, keyOf(occurrence.parent));
+    }
+  }
+
+  const resolveParent = async (parentKey: string | undefined) => {
+    if (!parentKey || parentKey === rootKey) return rootKey;
+    const row = rowsByKey.get(parentKey) ?? await store.read(parentKey);
+    return row ? keyOf(row.path) : parentKey;
+  };
+  const results: WorkflowCoordinatorStore = new Proxy(store, {
+    get(base, property, receiver) {
+      switch (property) {
+        case 'readCurrent':
+          return async (input: Parameters<WorkflowCoordinatorStore['readCurrent']>[0]) => {
+            const current = await base.readCurrent(input);
+            if (current) return current;
+            const parent = await resolveParent(input.parentKey);
+            const id = membersByParent.get(parent)?.get(input.memberOrdinal);
+            const row = id ? seededRows.get(id)?.row : undefined;
+            // Previous-iteration and branch references already address an exact
+            // structural slot and pass the current frame's scope to the store.
+            return row?.blockId === input.blockId ? row : undefined;
+          };
+        case 'readByLogicalInvocation':
+          return async (id: string) => seededRows.get(id)?.row ?? await base.readByLogicalInvocation(id);
+        case 'listCurrentMembers':
+          return async (parentKey: string) => {
+            const parent = await resolveParent(parentKey);
+            const seeded = membersByParent.get(parent);
+            const actual = rowsByKey.has(parentKey) ? [] : await base.listCurrentMembers(parentKey);
+            if (!seeded) return actual;
+            const combined = new Map([...seeded].map(([ordinal, id]) => [ordinal, seededRows.get(id)!.index]));
+            for (const member of actual) combined.set(member.memberOrdinal, member);
+            return [...combined.values()].sort((a, b) => Number(a.memberOrdinal) - Number(b.memberOrdinal));
+          };
+        case 'readInvocationBindingRow':
+          return async (id: string) => {
+            const fact = sourceFacts.get(id);
+            return fact ? { index: fact.index, progress: { ...fact.progress, kind: 'happier.workflow-progress.v1',
+              logicalInvocationRecordId: id } } : await base.readInvocationBindingRow(id);
+          };
+        case 'readContainerResult':
+          return async (...[record, resolve]: Parameters<WorkflowCoordinatorStore['readContainerResult']>) =>
+            await materializeWorkflowContainerResult(record, results, resolve);
+        default: {
+          const value: unknown = Reflect.get(base, property, receiver);
+          return typeof value === 'function' ? value.bind(base) : value;
+        }
+      }
+    },
+  });
+  const readDestination = async (path: Address): Promise<WorkflowCoordinatorInvocation | undefined> => {
+    const occurrence = targetOccurrences(path);
+    if (!occurrence) return undefined;
+    const parent = occurrence.parent.blockId === rootPath.blockId ? undefined : await readDestination(occurrence.parent);
+    if (!parent && occurrence.parent.blockId !== rootPath.blockId) return undefined;
+    return await store.readCurrent({ runId, blockId: path.blockId, scope: path.scope, parentKey: parent?.key,
+      memberOrdinal: occurrence.ordinal });
+  };
+  return { kind: seed.kind, path: seed.fromOccurrencePath, classify, shouldExecute, results,
+    isSeeded: (recordId: string) => seededRows.has(recordId),
+    isMock: (recordId: string) => mockRows.has(recordId),
+    readEnclosing: (path: Address) => structure.get(keyOf(path))?.progress.container,
+    readSelected: () => readDestination(seed.fromOccurrencePath),
+  };
+}

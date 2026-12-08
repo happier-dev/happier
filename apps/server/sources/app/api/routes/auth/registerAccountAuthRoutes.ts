@@ -1,4 +1,7 @@
+import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod/mini";
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { FastifyReply } from "fastify";
 import * as privacyKit from "privacy-kit";
 import { db } from "@/storage/db";
@@ -9,17 +12,18 @@ import {
     PresentUserRequiredResponseSchema,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readCachedServerIdentityIdForHotPath } from "@/app/serverIdentity/serverIdentity";
 import { evaluateProvisioningResponsePolicy } from "./provisioningResponsePolicy";
-import { BOX_BUNDLE_MIN_BYTES } from '@happier-dev/protocol/crypto/boxBundleFormat';
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES } from '@happier-dev/protocol/auth/accountDirectory';
+import { decodeHomeEnrollmentTokenOtherEnvelope, sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
+import { BOX_BUNDLE_MIN_BYTES, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { getHomeEnrollmentTokenRecipientProfile, readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { inspectTerminalProvisioningV3Payload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
-import { isValidBoxBundlePublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { recordAuthEnrollmentOutcome } from "@/app/monitoring/metrics/authMetrics";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
-const MAX_PERSISTED_ENCRYPTED_TOKEN_CHARS = 16_384;
+const MAX_PERSISTED_BOX_BUNDLE_TOKEN_CHARS = 16_384;
 const EXPIRED_ACCOUNT_AUTH_CLEANUP_LIMIT = 32;
 
 class DirectQrCompletionConflictError extends Error {}
@@ -58,8 +62,12 @@ function isCanonicalPersistedProvisioningResponse(value: string): boolean {
     }
 }
 
-function isCanonicalPersistedEncryptedToken(value: string): boolean {
-    if (value.length === 0 || value.length > MAX_PERSISTED_ENCRYPTED_TOKEN_CHARS) return false;
+function computeHomeQrRequesterIndex(publicKey: Uint8Array): string {
+    return createHash('sha256').update(publicKey).digest('hex');
+}
+
+function isCanonicalPersistedBoxBundleToken(value: string): boolean {
+    if (value.length === 0 || value.length > MAX_PERSISTED_BOX_BUNDLE_TOKEN_CHARS) return false;
     try {
         const decoded = privacyKit.decodeBase64(value);
         return decoded.length >= BOX_BUNDLE_MIN_BYTES && privacyKit.encodeBase64(decoded) === value;
@@ -68,21 +76,10 @@ function isCanonicalPersistedEncryptedToken(value: string): boolean {
     }
 }
 
-function decodeCanonicalRequesterPublicKey(value: string): Uint8Array<ArrayBuffer> | null {
-    if (value.length > 512) return null;
-    try {
-        const decoded = privacyKit.decodeBase64(value);
-        return privacyKit.encodeBase64(decoded) === value && isValidBoxBundlePublicKey(decoded)
-            ? decoded
-            : null;
-    } catch {
-        return null;
-    }
-}
-
 export function registerAccountAuthRoutes(app: Fastify): void {
     const requestedSchema = z.strictObject({ state: z.literal('requested') });
     const rejectedSchema = z.strictObject({ state: z.literal('rejected') });
+    const relinkRequiredSchema = z.strictObject({ state: z.literal(PAIRING_CONTENT_RELINK_REQUIRED) });
     const invalidKeySchema = z.strictObject({ error: z.literal('Invalid public key') });
     const requestNotFoundSchema = z.strictObject({ error: z.literal('Request not found') });
     const responseSuccessSchema = z.strictObject({ success: z.literal(true) });
@@ -106,50 +103,76 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             message: z.string().check(z.minLength(1)),
         }),
     ]);
-    const authorizedV2Schema = z.strictObject({
+    const authorizedV2Shape = {
         state: z.literal('authorized'),
         tokenEncrypted: z.string(),
         response: z.string(),
-    });
+    } as const;
+    const authorizedV2Schema = z.union([
+        z.strictObject(authorizedV2Shape),
+        z.strictObject({ ...authorizedV2Shape, homeAccountId: z.string().check(z.minLength(1)) }),
+    ]);
 
     const handleCommonRequest = async (
         version: 'v1' | 'v2',
         request: AccountAuthRequestInput,
         reply: FastifyReply,
     ) => {
-        const publicKey = decodeCanonicalRequesterPublicKey(request.body.publicKey);
-        if (!publicKey) {
-            recordAuthEnrollmentOutcome({ flow: "account_qr", outcome: "malformed_payload" });
+        const recipient = readHomeEnrollmentTokenRecipient(request.body.publicKey);
+        if (!recipient || (version === 'v1' && recipient.profile !== 'box-bundle')) {
             return reply.code(401).send({ error: 'Invalid public key' });
         }
 
+        const { profile, publicKey } = recipient;
+        const protectedToken = profile === 'xwing-other';
+        const continuingPreviousProfile = version === 'v2' && profile !== getHomeEnrollmentTokenRecipientProfile();
+        if (continuingPreviousProfile) {
+            const { pairId, homeServerIdentityId } = request.body;
+            if (!pairId || !homeServerIdentityId || homeServerIdentityId !== readCachedServerIdentityIdForHotPath(process.env)) {
+                return reply.code(426).send({ error: "account_provisioning_update_required" });
+            }
+            const admittedPairing = await db.authPairingSession.findFirst({
+                where: {
+                    id: pairId,
+                    flow: "direct_qr",
+                    requestedPublicKey: request.body.publicKey,
+                    requestedBindingProof: { not: null },
+                    expiresAt: { gt: new Date() },
+                },
+                select: { id: true },
+            });
+            if (!admittedPairing) return reply.code(426).send({ error: "account_provisioning_update_required" });
+        }
         const policy = resolveAccountAuthRequestPolicyFromEnv(process.env);
         const isExpired = (createdAt: Date): boolean => {
             const ageMs = Date.now() - createdAt.getTime();
             return ageMs > policy.ttlMs;
         };
 
-        await cleanupExpiredAccountAuthRequests({ now: new Date(), ttlMs: policy.ttlMs }).catch(() => {});
-
-        const publicKeyHex = privacyKit.encodeHex(publicKey);
+        const publicKeyHex = protectedToken ? computeHomeQrRequesterIndex(publicKey) : privacyKit.encodeHex(publicKey);
         const existing = await db.accountAuthRequest.findUnique({
             where: { publicKey: publicKeyHex },
         });
-        if (existing && isExpired(existing.createdAt)) {
-            recordAuthEnrollmentOutcome({ flow: "account_qr", outcome: "expired" });
-            // Best-effort cleanup: expired requests should not linger indefinitely.
-            await db.accountAuthRequest.delete({ where: { id: existing.id } }).catch(() => {});
-        }
 
-        const answer = await db.accountAuthRequest.upsert({
-            where: { publicKey: publicKeyHex },
-            update: {},
-            create: { publicKey: publicKeyHex },
-        });
+        let answer;
+        if (existing && !isExpired(existing.createdAt)) {
+            answer = existing;
+        } else {
+            if (continuingPreviousProfile) return reply.code(426).send({ error: "account_provisioning_update_required" });
+            await cleanupExpiredAccountAuthRequests({ now: new Date(), ttlMs: policy.ttlMs }).catch(() => {});
+            if (existing) {
+                // The bounded sweep may not have reached this expired request.
+                await db.accountAuthRequest.delete({ where: { id: existing.id } }).catch(() => {});
+            }
+            answer = await db.accountAuthRequest.upsert({
+                where: { publicKey: publicKeyHex },
+                update: {},
+                create: { publicKey: publicKeyHex },
+            });
+        }
 
         // Expiry also applies after response to avoid indefinite "wait arbitrarily long then fetch token" behavior.
         if (isExpired(answer.createdAt)) {
-            recordAuthEnrollmentOutcome({ flow: "account_qr", outcome: "expired" });
             await db.accountAuthRequest.delete({ where: { id: answer.id } }).catch(() => {});
             return reply.send({ state: 'requested' });
         }
@@ -165,12 +188,15 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                             id: pairId,
                             flow: "direct_qr",
                             requestedPublicKey: request.body.publicKey,
-                            approvalStatus: "rejected",
+                            approvalStatus: { in: ["rejected", PAIRING_CONTENT_RELINK_REQUIRED] },
                             decidedAt: { not: null },
                             expiresAt: { gt: new Date() },
                         },
-                        select: { id: true },
+                        select: { approvalStatus: true },
                     });
+                    if (rejectedPairing?.approvalStatus === PAIRING_CONTENT_RELINK_REQUIRED) {
+                        return reply.send({ state: PAIRING_CONTENT_RELINK_REQUIRED });
+                    }
                     if (rejectedPairing) return reply.send({ state: 'rejected' });
                 }
             }
@@ -184,21 +210,20 @@ export function registerAccountAuthRoutes(app: Fastify): void {
         }
         if (
             !isCanonicalPersistedProvisioningResponse(answer.response)
-            || !isCanonicalPersistedEncryptedToken(answer.tokenEncrypted)
+            || !(protectedToken
+                ? decodeHomeEnrollmentTokenOtherEnvelope(answer.tokenEncrypted, 'base64', ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES)
+                : isCanonicalPersistedBoxBundleToken(answer.tokenEncrypted))
         ) {
-            recordAuthEnrollmentOutcome({ flow: "account_qr", outcome: "malformed_payload" });
             return reply.code(409).send({ error: "account_provisioning_inconsistent" });
         }
         if (version === 'v1') {
             return reply.code(426).send({ error: "account_provisioning_update_required" });
         }
-        const pairId = request.body.pairId;
-        const homeServerIdentityId = request.body.homeServerIdentityId;
+        const { pairId, homeServerIdentityId } = request.body;
+        if (protectedToken && (!pairId || !homeServerIdentityId)) return reply.send({ state: 'requested' });
         if (pairId && homeServerIdentityId) {
             const localHomeServerIdentityId = readCachedServerIdentityIdForHotPath(process.env);
-            if (homeServerIdentityId !== localHomeServerIdentityId) {
-                return reply.send({ state: 'requested' });
-            }
+            if (homeServerIdentityId !== localHomeServerIdentityId) return reply.send({ state: 'requested' });
             const completedPairing = await db.authPairingSession.findFirst({
                 where: {
                     id: pairId,
@@ -215,6 +240,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
         }
         return reply.send({
             state: 'authorized',
+            ...(protectedToken ? { homeAccountId: answer.responseAccountId } : {}),
             tokenEncrypted: answer.tokenEncrypted,
             response: answer.response,
         });
@@ -249,7 +275,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                 }),
             ]),
             response: {
-                200: z.union([requestedSchema, rejectedSchema, authorizedV2Schema]),
+                200: z.union([requestedSchema, rejectedSchema, relinkRequiredSchema, authorizedV2Schema]),
                 401: invalidKeySchema,
                 409: provisioningErrorSchema,
                 426: provisioningErrorSchema,
@@ -272,7 +298,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             response: {
                 200: responseSuccessSchema,
                 400: badRequestSchema,
-                401: invalidKeySchema,
+                401: z.union([invalidKeySchema, z.strictObject({ error: z.literal('invalid_token') })]),
                 403: z.union([PresentUserRequiredResponseSchema, provisioningErrorSchema]),
                 404: requestNotFoundSchema,
                 409: provisioningErrorSchema,
@@ -282,10 +308,8 @@ export function registerAccountAuthRoutes(app: Fastify): void {
         }
     }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
-        const tweetnacl = (await import("tweetnacl")).default;
-        const publicKey = decodeCanonicalRequesterPublicKey(String(request.body.publicKey));
-        if (!publicKey || tweetnacl.box.publicKeyLength !== publicKey.length) {
-            recordAuthEnrollmentOutcome({ flow: "account_qr", outcome: "malformed_payload" });
+        const recipient = readHomeEnrollmentTokenRecipient(request.body.publicKey);
+        if (!recipient) {
             return reply.code(401).send({ error: 'Invalid public key' });
         }
 
@@ -300,13 +324,15 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return reply.code(503).send({ error: "home_identity_unavailable" });
         }
         if (homeServerIdentityId !== localHomeServerIdentityId) {
-            recordAuthEnrollmentOutcome({ flow: "account_qr", outcome: "wrong_target" });
             return reply.code(403).send({ error: "wrong_home" });
         }
 
-        const publicKeyHex = privacyKit.encodeHex(publicKey);
+        const { profile, publicKey } = recipient;
+        const protectedToken = profile === 'xwing-other';
+        const publicKeyHex = protectedToken ? computeHomeQrRequesterIndex(publicKey) : privacyKit.encodeHex(publicKey);
+        const requiresBoundContinuation = profile !== getHomeEnrollmentTokenRecipientProfile();
         const accountAuthPolicy = resolveAccountAuthRequestPolicyFromEnv(requestHomeEnv);
-        const classifyCurrentCompletion = async () => await inTx(async (tx) => {
+        const classifyCurrentCompletion = async () => await inReadSnapshot(async (tx) => {
             const now = new Date();
             const pairing = await tx.authPairingSession.findFirst({
                 where: {
@@ -314,6 +340,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                     flow: "direct_qr",
                     accountId: request.userId,
                     requestedPublicKey: request.body.publicKey,
+                    ...(requiresBoundContinuation ? { requestedBindingProof: { not: null } } : {}),
                 },
                 select: { approvalStatus: true, expiresAt: true },
             });
@@ -356,6 +383,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return { status: "inconsistent" } as const;
         });
         const outcome = await inTx(async (tx) => {
+            if (!await admitPairingApproverInTx(tx, request)) return { status: "invalid_token" } as const;
             const now = new Date();
             const pairing = await tx.authPairingSession.findFirst({
                 where: {
@@ -363,6 +391,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                     flow: "direct_qr",
                     accountId: request.userId,
                     requestedPublicKey: request.body.publicKey,
+                    ...(requiresBoundContinuation ? { requestedBindingProof: { not: null } } : {}),
                 },
                 select: { id: true, approvalStatus: true, expiresAt: true },
             });
@@ -384,11 +413,12 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                     encryptionMode: true,
                     contentPublicKey: true,
                     contentPublicKeySig: true,
+                    pqRecoveryRotationProofV1: true,
                 },
             });
             if (!account) return { status: "material_unavailable" } as const;
-            const policy = evaluateProvisioningResponsePolicy({
-                account,
+            const policy = await evaluateProvisioningResponsePolicy({
+                tx, accountId: request.userId, account,
                 responseBase64: request.body.response,
                 responseKind,
             });
@@ -428,17 +458,23 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                 tx,
                 request.userId,
                 undefined,
-                {
+                { signIn: "new", signInMethod: "qr",
                     kind: "account",
                     authority: "present_user",
                 },
             );
-            const tokenEncrypted = privacyKit.encodeBase64(new Uint8Array(sealBoxBundle({
-                plaintext: new TextEncoder().encode(token),
-                recipientPublicKey: publicKey,
-                randomBytes: tweetnacl.randomBytes,
-            })));
-            if (tokenEncrypted.length > MAX_PERSISTED_ENCRYPTED_TOKEN_CHARS) {
+            const plaintext = new TextEncoder().encode(token);
+            const tokenEncrypted = privacyKit.encodeBase64(protectedToken
+                ? await sealHomeEnrollmentTokenOther({
+                    purpose: 'qr-token',
+                    admission: { homeId: localHomeServerIdentityId, accountId: request.userId, admissionId: pairing.id },
+                    plaintext,
+                    maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES,
+                    recipientPublicKey: publicKey,
+                    randomBytes,
+                })
+                : sealBoxBundle({ plaintext, recipientPublicKey: publicKey, randomBytes }));
+            if (!protectedToken && tokenEncrypted.length > MAX_PERSISTED_BOX_BUNDLE_TOKEN_CHARS) {
                 return { status: "inconsistent" } as const;
             }
             const completed = await tx.accountAuthRequest.updateMany({
@@ -476,16 +512,14 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return classifyCurrentCompletion();
         });
 
+        if (outcome.status === "invalid_token") return reply.code(401).send({ error: "invalid_token" });
         if (outcome.status === "success") {
-            recordAuthEnrollmentOutcome({ flow: "account_qr", outcome: "success" });
             return reply.send({ success: true });
         }
         if (outcome.status === "expired") {
-            recordAuthEnrollmentOutcome({ flow: "account_qr", outcome: "expired" });
             return reply.code(404).send({ error: "Request not found" });
         }
         if (outcome.status === "wrong_binding") {
-            recordAuthEnrollmentOutcome({ flow: "account_qr", outcome: "wrong_binding" });
             return reply.code(404).send({ error: "Request not found" });
         }
         if (outcome.status === "not_found") return reply.code(404).send({ error: "Request not found" });
@@ -496,13 +530,8 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return reply.code(409).send({ error: "already_completed" });
         }
         if (outcome.status === "inconsistent") {
-            recordAuthEnrollmentOutcome({ flow: "account_qr", outcome: "malformed_payload" });
             return reply.code(409).send({ error: "account_provisioning_inconsistent" });
         }
-        recordAuthEnrollmentOutcome({
-            flow: "account_qr",
-            outcome: outcome.reason === "invalid_provisioning_response" ? "malformed_payload" : "rejected",
-        });
         const statusCode = outcome.reason === "invalid_provisioning_response" ? 400 : 409;
         return reply.code(statusCode).send({ error: outcome.reason });
     });

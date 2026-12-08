@@ -1,19 +1,51 @@
-import { resolveUsageCostBasisForSelection, resolveUsageCostForSelection } from '@happier-dev/protocol/usage/usageCostFacts';
-import { type UsagePageCostProjection, type UsagePageCostSelection, type UsageObservationCost } from '@happier-dev/protocol';
+import { projectUsageCostBucket, resolveUsageCostForSelection, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { usageCostKindPhrase } from '@/sync/domains/usage/resolveUsageCostModeLabel';
+import { t } from '@/text';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
+import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageAnalytics';
 
-/** A row names its actual reported/priced/estimated basis, including a labelled mixed aggregate. */
-export function usagePageCostRow(cost: UsageObservationCost, selection: UsagePageCostSelection | null) {
-  const basis = resolveUsageCostBasisForSelection(cost, selection);
-  return basis ? { ...basis, label: usageCostKindPhrase(basis.kind) } : null;
+/** Name the actual money or the cost owner's reason the selected basis is incomplete. */
+export function usageCostBucketLabel(reading: ReturnType<typeof projectUsageCostBucket>, appCalls: boolean): string | undefined {
+  switch (reading.unavailableReason) {
+    case 'unpriced': return t('usage.board.page.factUnpriced');
+    case 'part_unpriced': return t('usage.board.page.costRowPartUnpriced');
+    case 'basis_unavailable': return t('usage.board.page.costBasisUnavailable');
+    case null: return reading.basis ? usageCostKindPhrase(reading.basis.kind, appCalls) : undefined;
+  }
 }
 
 /** Chart coordinates of the same selected page facts; unavailable money stays unavailable. */
-export function usagePageCostTrend(projection: UsagePageCostProjection) {
-  return (projection.accounting.series ?? []).map(bucket => ({ timestamp: bucket.bucketStartMs / 1000,
-    tokens: bucket.tokens.total, reportCount: bucket.eventCount,
-    cost: resolveUsageCostForSelection(bucket.cost, projection.selection),
-  }));
+export function usagePageCostTrend(projection: UsagePageCostProjection, collectBucketFacts = false) {
+  return (projection.accounting.series ?? []).map(bucket => {
+    const reading = collectBucketFacts ? projectUsageCostBucket(bucket.cost, projection.selection) : null;
+    return { timestamp: bucket.bucketStartMs / 1000,
+      tokens: resolveUsageMeasuredTokens(bucket.tokens).total, reportCount: bucket.eventCount,
+      cost: reading ? reading.amountUsd : resolveUsageCostForSelection(bucket.cost, projection.selection),
+      partialCost: reading?.partial, costUnavailableReason: reading?.unavailableReason };
+  });
+}
+
+export function usageHasRecordedUnpricedCost(eventCount: number, reason: UsagePageCostProjection['unavailableReason'] | undefined): boolean {
+  return eventCount > 0 && (reason === 'unpriced' || reason === 'part_unpriced');
+}
+
+/**
+ * The selected money basis or the cost owner's reason it could not supply a total. `basisSaid`: the view's basis chip
+ * already names the basis (`useUsageCardCaptionFacts`), so only a reason is left to say.
+ */
+export function usagePageCostCaption(
+  projection: UsagePageCostProjection,
+  sources: readonly string[],
+  basisSaid = false,
+): string | undefined {
+  switch (projection.unavailableReason) {
+    case 'unpriced': return t('usage.board.page.factUnpriced');
+    case 'part_unpriced': return t('usage.board.page.costUnpricedCaption');
+    case 'basis_unavailable': return t('usage.board.page.costBasisUnavailable');
+    case null: return projection.selection && !basisSaid
+      ? usageCostKindPhrase(projection.selection.kind, readUsageAppCallsEnvironmentIds(sources) !== null)
+      : undefined;
+  }
 }
 
 export { usageCostKindPhrase } from '@/sync/domains/usage/resolveUsageCostModeLabel';

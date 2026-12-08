@@ -1,7 +1,14 @@
+import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { parseMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { createMcpCatalogPermissionChoiceV1, type InteractionTransientApprovalAuthorRequestV1 } from '@happier-dev/plugin-sdk/interactions';
+import { PI_PROVIDER_ID } from '../../providerBinding.js';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import { PI_PROVIDER_SECRET_ENV_KEY } from '../../launchEnvironment.js';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
 import { buildPiModelDiscoveryExtensionSource, parsePiModelDiscoveryRecord } from '../../models/discoveryExtension.js';
+import { parsePiModelId } from '../../models/catalog.js';
 
 import type {
   AgentSessionCompactRequest,
@@ -12,7 +19,7 @@ import type {
   AgentSessionModelsService,
   AgentSessionOpenRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentSessionRuntimeEventSchema } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentSessionRuntimeEventSchema, canPublishSessionResumeIdentity, resolvePromptCacheLastUseAtMs } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type {
   ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
@@ -37,10 +44,11 @@ import {
   PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
 } from '../../auth/services/requestAuth/index.js';
 import { PI_THINKING_LEVEL_ENV, resolvePiThinkingLevelFromEnv } from '../../../protocol/thinking.js';
-import { buildPiRpcArgs, readPiConnectedServiceIdFromEnv } from './args.js';
+import { buildPiRpcLaunch, readPiConnectedServiceIdFromEnv, resolvePiRpcSessionDirectory } from './args.js';
 import {
   createPiJsonStreamRpcClient,
   PiRpcNegativeAcknowledgementError,
+  PiRpcProcessExitError,
   type PiJsonStreamRpcClient,
 } from './client.js';
 import {
@@ -62,9 +70,10 @@ import {
   resolvePiRequestAuthCompatibility,
 } from './requestAuthCompatibility.js';
 import type { PiPermissionMode, PiRpcStateData } from './types.js';
-import { resolvePiEffectiveLaunchPermissionPolicy } from './permissions.js';
+import { readPiNoToolsRefusal, resolvePiConfiguredPermissionMode, resolvePiEffectiveLaunchPermissionPolicy } from './permissions.js';
 import { createPiSessionModelsSource } from '../modelsSource.js';
-import { projectPiSessionStatsUsage } from './usage.js';
+import { createPiSessionStatsUsageProjector, projectPiAssistantUsage } from './usage.js';
+import { AGENT_DEFINITION } from '../../definition.js';
 import {
   buildPiExtensionUiQuestionRequest,
   buildPiExtensionUiResponse,
@@ -73,7 +82,7 @@ import {
   type PiBlockingExtensionUiRequest,
   type PiExtensionUiResponse,
 } from './extensionUi.js';
-import { PI_MCP_APPROVAL_CALL_PREFIX, PI_MCP_CAPABILITY_NOTICE_RECORD_TYPE } from '../../tools/extensionSource.js';
+import { PI_ASSISTANT_USAGE_RECORD_TYPE, PI_MCP_APPROVAL_CALL_PREFIX, PI_MCP_CAPABILITY_NOTICE_RECORD_TYPE, PI_MCP_DELIVERY_RECORD_TYPE } from '../../tools/extensionSource.js';
 import { preparePiHappierToolsExtension, type PreparedPiHappierToolsExtension } from '../../tools/assets.js';
 
 const PI_VERSION_PROBE_TIMEOUT_MS = 30_000;
@@ -83,7 +92,9 @@ const PI_VERSION_PROBE_TIMEOUT_MS = 30_000;
 const PI_SESSION_OPEN_TIMEOUT_MS = 5 * 60_000;
 
 class PiSessionOpenTimeoutError extends Error {
-  constructor(phase: string) {
+  readonly code = 'pi_session_open_timeout';
+
+  constructor(readonly phase: string) {
     super(`Pi session open timed out during ${phase} after ${PI_SESSION_OPEN_TIMEOUT_MS}ms`);
     this.name = 'PiSessionOpenTimeoutError';
   }
@@ -91,10 +102,11 @@ class PiSessionOpenTimeoutError extends Error {
 
 export type PiSessionOpenLifecycle = Readonly<{
   signal: AbortSignal;
+  isOpening(): boolean;
   remainingMs(phase: string, maximumMs?: number): number;
   waitFor<T>(
     operation: Promise<T>,
-    phase: string,
+    phase?: string,
     disposeLateResult?: (value: T) => void | Promise<void>,
   ): Promise<T>;
   dispose(): void;
@@ -107,34 +119,32 @@ export function createPiSessionOpenLifecycle(params: Readonly<{
   const startedAtMs = Date.now();
   const controller = new AbortController();
   let currentPhase = 'session open';
-  let timedOut = false;
   let disposed = false;
   const abortFromParent = () => controller.abort(params.signal?.reason);
   if (params.signal?.aborted) abortFromParent();
   else params.signal?.addEventListener('abort', abortFromParent, { once: true });
   const timeout = setTimeout(() => {
-    timedOut = true;
     controller.abort(new PiSessionOpenTimeoutError(currentPhase));
   }, PI_SESSION_OPEN_TIMEOUT_MS);
   timeout.unref?.();
 
-  const readAbortError = (phase: string): Error => {
-    if (timedOut) return new PiSessionOpenTimeoutError(phase);
+  const readAbortError = (): Error => {
     return controller.signal.reason instanceof Error
       ? controller.signal.reason
-      : new Error(`Pi session open was cancelled during ${phase}`);
+      : new Error(`Pi session open was cancelled during ${currentPhase}`);
   };
   const remainingMs = (phase: string, maximumMs?: number): number => {
     currentPhase = phase;
-    if (controller.signal.aborted) throw readAbortError(phase);
+    if (controller.signal.aborted) throw readAbortError();
     const remaining = PI_SESSION_OPEN_TIMEOUT_MS - (Date.now() - startedAtMs);
     if (remaining <= 0) throw new PiSessionOpenTimeoutError(phase);
     return maximumMs === undefined ? remaining : Math.min(remaining, maximumMs);
   };
   return Object.freeze({
     signal: controller.signal,
+    isOpening: () => !disposed && !controller.signal.aborted,
     remainingMs,
-    async waitFor<T>(operation: Promise<T>, phase: string, disposeLateResult?: (value: T) => void | Promise<void>) {
+    async waitFor<T>(operation: Promise<T>, phase = currentPhase, disposeLateResult?: (value: T) => void | Promise<void>) {
       remainingMs(phase);
       return await new Promise<T>((resolve, reject) => {
         let settled = false;
@@ -145,7 +155,7 @@ export function createPiSessionOpenLifecycle(params: Readonly<{
           callback();
           return true;
         };
-        const onAbort = () => settle(() => reject(readAbortError(phase)));
+        const onAbort = () => settle(() => reject(readAbortError()));
         controller.signal.addEventListener('abort', onAbort, { once: true });
         if (controller.signal.aborted) onAbort();
         void operation.then(
@@ -180,16 +190,25 @@ type PiRuntimeOperationsParams = Readonly<{
   logger: PluginLoggerService;
   cwd: string;
   env: Readonly<Record<string, string>>;
+  providerModelId?: string;
   unsetEnvKeys?: readonly string[];
   permissionMode?: PiPermissionMode;
   initialSessionId?: string | null;
+  /** The host's `adoptsHeldAgent`: this runner adopts a held Pi that may be mid-turn. */
+  adoptsHeldAgent?: boolean;
+  /**
+   * The host's native Agent launch qualifier: Pi runs in the Session holder and roots the Session's
+   * Agent tree, so the Session MCP endpoint admits its Happier tools bridge by kernel peer proof.
+   */
+  nativeLaunch?: NonNullable<Parameters<PluginServices['exec']['clients']['spawn']>[1]>['nativeLaunch'];
   resumeSessionSelector?: string | null;
   resumeProviderSessionId?: string | null;
   sessionId: string;
   eagerStart?: boolean;
   sessionOpenLifecycle?: PiSessionOpenLifecycle;
-  happierToolsExtension?: Readonly<{ extensionPath: string; configPath: string }>;
+  happierToolsExtension?: Readonly<{ extensionPath: string; configPath: string; nativeToolSelection?: readonly string[] | null }>;
   mcpServersStrictMode?: boolean;
+  mcpServerNames?: readonly string[];
   publishCapabilityNotice?: (notice: SessionCapabilityNoticeV1) => Promise<void>;
 }>;
 
@@ -214,8 +233,12 @@ type PendingCompletion = Readonly<{
 
 type PendingPromptAdmission = {
   turnId: string;
+  turnStartedAtMs: number;
   onAccepted: () => void;
-  bufferedRecords: AgentSessionPreAdmissionBuffer<Readonly<Record<string, unknown>>>;
+  bufferedRecords: AgentSessionPreAdmissionBuffer<Readonly<{
+    record: Readonly<Record<string, unknown>>;
+    observedAtMs: number;
+  }>>;
   bufferFailure: Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null;
   /**
    * Cancellation reason once an abort for this exact admission has been
@@ -268,9 +291,14 @@ type PiRuntimeTurnOperations = Readonly<{
   resetOrDisposeRuntime(): Promise<void>;
 }>;
 
+type PiRuntimeFailureEvent = Extract<PiRuntimeEvent, { kind: 'runtime-ended' }> & Readonly<{
+  diagnostic: PluginDiagnosticData;
+}>;
+
 type RuntimeOperationsWithRecordHandler = PiRuntimeTurnOperations & Readonly<{
   handleRuntimeRecord(record: Readonly<Record<string, unknown>>): void;
   handleProcessExit(result: Parameters<Parameters<PiJsonStreamRpcClient['onExit']>[0]>[0]): void;
+  handleRuntimeFailure(event: PiRuntimeFailureEvent, failure?: Error): void;
 }>;
 
 function readString(value: unknown): string | null {
@@ -283,9 +311,11 @@ function isPiRpcClientDisposedError(error: unknown): boolean {
 
 class PiRpcSubmissionOutcomeUnknownError extends Error {
   readonly kind = 'possible_write';
+  readonly failureCause: ReturnType<typeof projectSessionRuntimeFailureCause>;
 
   constructor(error: Error) {
-    super(error.message);
+    super(error.message, { cause: error });
+    this.failureCause = projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn');
     this.name = 'PiRpcSubmissionOutcomeUnknownError';
   }
 }
@@ -296,8 +326,10 @@ function classifyPiRpcSubmissionFailure(error: Error): Error {
     : new PiRpcSubmissionOutcomeUnknownError(error);
 }
 
-function diagnostic(code: string, message: string): PluginDiagnosticData {
-  return { code, severity: 'error', message };
+function diagnostic(code: string, message: string, error?: unknown): PluginDiagnosticData {
+  const failureCause = projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn');
+  const { providerErrorMessage: _privateMessage, ...safeCause } = failureCause ?? {};
+  return { code, severity: 'error', message, ...(failureCause ? { details: { failureCause: safeCause } } : {}) };
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -365,34 +397,38 @@ function assertPiRequestAuthRuntimeConfigured(env: Readonly<Record<string, strin
   }
 }
 
+async function readPiVersionOutput(
+  exec: PluginServices['exec'],
+  executable: ManagedExecutableRef,
+  phase: string,
+  lifecycle?: PiSessionOpenLifecycle,
+): Promise<string> {
+  const request = {
+    executable,
+    args: ['--version'],
+    cwd: { root: 'workspace', relativePath: '' },
+    timeoutMs: lifecycle?.remainingMs(phase, PI_VERSION_PROBE_TIMEOUT_MS)
+      ?? PI_VERSION_PROBE_TIMEOUT_MS,
+    maxStdoutBytes: 8 * 1024,
+    maxStderrBytes: 8 * 1024,
+  } as const;
+  const operation = exec.run(request, lifecycle ? { signal: lifecycle.signal } : undefined);
+  const result = lifecycle ? await lifecycle.waitFor(operation, phase) : await operation;
+  if (result.termination.observed.kind !== 'exit' || result.termination.observed.exitCode !== 0) return '';
+  const decode = new TextDecoder();
+  return `${decode.decode(result.stdout)}\n${decode.decode(result.stderr)}`;
+}
+
 async function requireSupportedPiRequestAuthVersion(
   params: PiExecutionRunConversationParams,
   executable: ManagedExecutableRef,
   lifecycle?: PiSessionOpenLifecycle,
 ): Promise<string> {
-  let output = '';
-  try {
-    const request = {
-      executable,
-      args: ['--version'],
-      cwd: { root: 'workspace', relativePath: '' },
-      timeoutMs: lifecycle?.remainingMs('request-auth version probe', PI_VERSION_PROBE_TIMEOUT_MS)
-        ?? PI_VERSION_PROBE_TIMEOUT_MS,
-      maxStdoutBytes: 8 * 1024,
-      maxStderrBytes: 8 * 1024,
-    } as const;
-    const operation = params.services.exec.run(request, lifecycle ? { signal: lifecycle.signal } : undefined);
-    const result = lifecycle
-      ? await lifecycle.waitFor(operation, 'request-auth version probe')
-      : await operation;
-    if (result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0) {
-      const decode = new TextDecoder();
-      output = `${decode.decode(result.stdout)}\n${decode.decode(result.stderr)}`;
-    }
-  } catch {
-    lifecycle?.remainingMs('request-auth version probe');
-    // The compatibility resolver below turns an unavailable/unreadable probe into a typed refusal.
-  }
+  const phase = 'request-auth version probe';
+  const output = await readPiVersionOutput(params.services.exec, executable, phase, lifecycle).catch(() => {
+    lifecycle?.remainingMs(phase);
+    return '';
+  });
   const compatibility = resolvePiRequestAuthCompatibility(output);
   if (!compatibility.supported) {
     throw new PiRequestAuthCompatibilityError(compatibility);
@@ -449,19 +485,22 @@ function createPiExecSpec(
   params: PiExecutionRunConversationParams,
   executable: ManagedExecutableRef,
   modelDiscoveryExtensionPath?: string,
+  sessionDirectory?: string,
 ) {
   const thinkingLevel = resolvePiThinkingLevelFromEnv(params.env);
   return {
     kind: 'jsonStream' as const,
     launch: {
       executable,
-      args: buildPiRpcArgs({
+      ...buildPiRpcLaunch({
         skillsRoot: params.skills?.skillsRoot,
         modelDiscoveryExtensionPath,
         permissionMode: params.permissionMode,
         thinkingLevel,
+        sessionDirectory,
         resumeSessionId: params.resumeSessionSelector,
         connectedServiceId: readPiConnectedServiceIdFromEnv(params.env),
+        providerModelId: params.providerModelId,
         env: params.env,
         happierToolsExtension: params.happierToolsExtension,
       }),
@@ -478,29 +517,50 @@ function createPiExecSpec(
         : {}),
     },
     maxFrameBytes: 16 * 1024 * 1024,
+    // A held Agent mid-turn surfaces as a provider-started turn (see `joinHeldTurn`).
+    adoptsHeldAgentTurns: 'commandResponse' as const,
   };
 }
+
+/** Records that only occur inside a Pi agent turn. */
+const PI_TURN_OUTPUT_RECORD_TYPES: ReadonlySet<string | null> = new Set([
+  'message_start', 'message_update', 'message_end',
+  'tool_execution_start', 'tool_execution_update', 'tool_execution_end',
+  PI_ASSISTANT_USAGE_RECORD_TYPE, 'turn_end', 'agent_end',
+]);
 
 function createRuntimeOperations(params: Readonly<{
   rpc: PiJsonStreamRpcClient;
   logger: PluginLoggerService;
   initialSessionId: string | null;
+  providerModelId?: string;
   subscribeRuntimeEvents: (handler: PiConversationEventHandler, replayStartupEvents?: boolean) => () => void;
   publishRuntimeEvent: RuntimeEventPublisher;
   resolveProviderNativeCommand: (prompt: string) => Promise<boolean>;
   refreshCommands?: () => void;
   refreshModels?: () => void;
-  observeUsage?: (turnId: string | null) => void;
+  observeUsage?: (promptCacheLastUseAtMs?: number) => void;
+  observeAssistantUsage?: (record: Readonly<Record<string, unknown>>, turnId: string, observedAtMs: number) => void;
+  mcpServerNames?: readonly string[];
   cancelBlockingExtensionUiRequests: () => Promise<void>;
+  adoptsHeldAgent?: boolean;
 }>): RuntimeOperationsWithRecordHandler {
   const runtimeEventProjector = createPiRuntimeEventProjector();
+  const mcpServerNames = new Set(params.mcpServerNames);
+  const nativeMcpCalls = new Map<string, string>();
+  const nativeMcpToolAliases = new Map<string, string>();
+  let nativeMcpInventory: Set<string> | null = null;
+  let nativeMcpInventoryIncomplete = false;
   let sessionId = params.initialSessionId;
   let activeTurn: ActiveTurnState | null = null;
   let activeTurnStartObserved = false;
   let activeTurnAssistantMessageObserved = false;
+  let turnStartedAtMs: number | undefined;
+  let lastNonModelItemCompletedAtMs: number | undefined;
   type ProviderFailureObservation = Readonly<{
     diagnostic: PiProviderFailureDiagnostic;
     evidence: PiProviderFailureLogEvidence;
+    failureCause: ReturnType<typeof projectSessionRuntimeFailureCause>;
   }>;
   let activeTurnProviderFailure: ProviderFailureObservation | null = null;
   let retryingTurnProviderFailure: ProviderFailureObservation | null = null;
@@ -508,25 +568,48 @@ function createRuntimeOperations(params: Readonly<{
   let settledTurnFailure: Error | null = null;
   let pendingCompletion: PendingCompletion | null = null;
   let disposalStarted = false;
-  let unexpectedExitPublished = false;
+  let runtimeFailurePublished = false;
   let publishedProviderSessionId: string | null = null;
   let pendingPromptAdmission: PendingPromptAdmission | null = null;
   let pendingCancellation: PendingCancellation | null = null;
   let piCompactionInProgress = false;
+  // Adopting a held Agent (`adoptsHeldAgent`): turn output before this runtime began
+  // any turn is the rest of the turn the crashed runner started (its `agent_start`
+  // already went to that runner). It joins as one provider-started turn.
+  let joinHeldTurn = params.adoptsHeldAgent === true;
+  let activeTurnJoinedInProgress = false;
+
+  function publishResumeIdentity(evidence: Parameters<typeof canPublishSessionResumeIdentity>[0]): void {
+    if (!sessionId || publishedProviderSessionId === sessionId || !canPublishSessionResumeIdentity(evidence)) return;
+    publishedProviderSessionId = sessionId;
+    params.publishRuntimeEvent({
+      kind: 'provider-session-id',
+      emittedAtMs: Date.now(),
+      providerSessionId: sessionId,
+    });
+  }
 
   function beginTurn(
     agentTurnId: string | null = null,
     turnId: string = randomUUID(),
     startedBy: 'host' | 'provider' = 'provider',
+    startedAtMs: number = Date.now(),
   ): ActiveTurnState {
     runtimeEventProjector.resetTurn();
+    nativeMcpCalls.clear();
+    nativeMcpInventory = null;
+    nativeMcpInventoryIncomplete = false;
     const turn = Object.freeze({
       turnId,
       agentTurnId,
     });
     activeTurn = turn;
+    joinHeldTurn = false;
+    activeTurnJoinedInProgress = false;
     activeTurnStartObserved = false;
     activeTurnAssistantMessageObserved = false;
+    turnStartedAtMs = startedAtMs;
+    lastNonModelItemCompletedAtMs = undefined;
     activeTurnProviderFailure = null;
     retryingTurnProviderFailure = null;
     settledTurnFailure = null;
@@ -542,9 +625,15 @@ function createRuntimeOperations(params: Readonly<{
   }
 
   function clearActiveTurn(): void {
+    nativeMcpCalls.clear();
+    nativeMcpInventory = null;
+    nativeMcpInventoryIncomplete = false;
     activeTurn = null;
+    activeTurnJoinedInProgress = false;
     activeTurnStartObserved = false;
     activeTurnAssistantMessageObserved = false;
+    turnStartedAtMs = undefined;
+    lastNonModelItemCompletedAtMs = undefined;
     activeTurnProviderFailure = null;
     retryingTurnProviderFailure = null;
     pendingCompletion = null;
@@ -560,8 +649,9 @@ function createRuntimeOperations(params: Readonly<{
     agentTurnId: string | null = null,
     turnId?: string,
     startedBy: 'host' | 'provider' = 'provider',
+    startedAtMs?: number,
   ): ActiveTurnState {
-    if (!activeTurn) return beginTurn(agentTurnId, turnId, startedBy);
+    if (!activeTurn) return beginTurn(agentTurnId, turnId, startedBy, startedAtMs);
     if (agentTurnId && activeTurn.agentTurnId !== agentTurnId) {
       activeTurn = Object.freeze({
         turnId: activeTurn.turnId,
@@ -583,10 +673,12 @@ function createRuntimeOperations(params: Readonly<{
     completion: PendingCompletion | null,
   ): boolean {
     const providerFailure = activeTurnProviderFailure;
-    if (activeTurnAssistantMessageObserved && !providerFailure) return false;
+    // A joined turn's earlier answer went to the runner that started it.
+    if ((activeTurnAssistantMessageObserved || activeTurnJoinedInProgress) && !providerFailure) return false;
     const emittedAtMs = Date.now();
     settledTurnFailure = new Error(providerFailure?.diagnostic.sanitizedPreview
       ?? 'Pi completed the turn without returning an assistant message. Check provider credentials, model availability, and Pi logs.');
+    if (providerFailure?.failureCause) Object.assign(settledTurnFailure, { failureCause: providerFailure.failureCause });
     params.publishRuntimeEvent({
       kind: 'turn-failed',
       emittedAtMs,
@@ -596,6 +688,7 @@ function createRuntimeOperations(params: Readonly<{
         providerFailure?.diagnostic.code ?? 'pi_empty_provider_response',
         providerFailure?.diagnostic.sanitizedPreview
           ?? 'Pi completed the turn without returning an assistant message. Check provider credentials, model availability, and Pi logs.',
+        providerFailure ?? undefined,
       ),
     });
     if (providerFailure) {
@@ -618,6 +711,26 @@ function createRuntimeOperations(params: Readonly<{
     const completion = pendingCompletion;
     if (settleTurnFailedForEmptyResponse(turn, terminalProviderTurnId, completion)) {
       return;
+    }
+    if (nativeMcpInventory !== null || nativeMcpCalls.size > 0) {
+      const counts = new Map<string, number>();
+      for (const name of nativeMcpInventory ?? []) {
+        const tool = parseMcpToolWireNameV1(name, mcpServerNames);
+        if (tool) counts.set(tool.server, 0);
+      }
+      for (const server of nativeMcpCalls.values()) counts.set(server, (counts.get(server) ?? 0) + 1);
+      const endMs = Date.now();
+      params.publishRuntimeEvent({
+        kind: 'mcp-tool-usage',
+        emittedAtMs: endMs,
+        turnId: turn.turnId,
+        ...(terminalProviderTurnId ? { agentTurnId: terminalProviderTurnId } : {}),
+        window: { startMs: turnStartedAtMs!, endMs },
+        // Only native request evidence can establish delivered, unused bindings.
+        coverage: nativeMcpInventory !== null && !nativeMcpInventoryIncomplete && !activeTurnJoinedInProgress
+          && [...mcpServerNames].every(name => counts.has(name)) ? 'complete' : 'partial',
+        servers: [...counts].map(([serverName, toolCallCount]) => ({ serverName, toolCallCount, schemaBytes: null })),
+      });
     }
     params.publishRuntimeEvent({
         kind: 'turn-complete',
@@ -664,6 +777,7 @@ function createRuntimeOperations(params: Readonly<{
           diagnostic: diagnostic(
             providerFailure.diagnostic.code,
             providerFailure.diagnostic.sanitizedPreview,
+            providerFailure,
           ),
         }
         : {}),
@@ -673,20 +787,71 @@ function createRuntimeOperations(params: Readonly<{
     completion?.resolve();
   }
 
-  function handleRuntimeRecordNow(record: Readonly<Record<string, unknown>>): void {
+  function handleRuntimeRecordNow(record: Readonly<Record<string, unknown>>, observedAtMs: number): void {
     const type = readPiRuntimeRecordType(record);
+    // The generated extension and this reader belong to one native launch.
+    // Restore canonical identity before usage, transcript and approval consumers.
+    if (type === PI_MCP_DELIVERY_RECORD_TYPE) {
+      if (isRecord(record.aliases)) {
+        for (const [alias, original] of Object.entries(record.aliases)) {
+          if (typeof original === 'string') nativeMcpToolAliases.set(alias, original);
+        }
+      }
+      if (Array.isArray(record.tools)) record = { ...record,
+        tools: record.tools.map(name => typeof name === 'string' ? nativeMcpToolAliases.get(name) ?? name : name) };
+    }
+    if (typeof record.toolName === 'string' && nativeMcpToolAliases.has(record.toolName)) {
+      record = { ...record, toolName: nativeMcpToolAliases.get(record.toolName)! };
+    }
     const agentTurnId = readPiProviderTurnId(record);
     if (type === 'turn_start' || type === 'agent_start') {
-      readOrBeginTurn(agentTurnId);
+      readOrBeginTurn(agentTurnId, undefined, 'provider', observedAtMs);
       activeTurnStartObserved = true;
       return;
     }
+    if (joinHeldTurn && PI_TURN_OUTPUT_RECORD_TYPES.has(type)) {
+      readOrBeginTurn(agentTurnId, undefined, 'provider', observedAtMs);
+      activeTurnStartObserved = true;
+      activeTurnJoinedInProgress = true;
+    }
     const turn = activeTurn;
+    if (type === PI_ASSISTANT_USAGE_RECORD_TYPE) {
+      if (turn) params.observeAssistantUsage?.(record, turn.turnId, observedAtMs);
+      return;
+    }
+    if (turn && type === PI_MCP_DELIVERY_RECORD_TYPE) {
+      if (!Array.isArray(record.tools) || !record.tools.every((name): name is string => typeof name === 'string')) {
+        nativeMcpInventoryIncomplete = true;
+        return;
+      }
+      const next = new Set(record.tools);
+      if (nativeMcpInventory !== null && (next.size !== nativeMcpInventory.size
+        || [...next].some(name => !nativeMcpInventory!.has(name)))) nativeMcpInventoryIncomplete = true;
+      nativeMcpInventory = next;
+      return;
+    }
     const providerFailureDiagnostic = readPiProviderFailureDiagnostic(record);
+    if (turn && type === 'message_start' && record.message && typeof record.message === 'object'
+      && 'role' in record.message && record.message.role === 'assistant') {
+      turnStartedAtMs ??= observedAtMs;
+    }
+    if (turn && type === 'tool_execution_start' && typeof record.toolCallId === 'string'
+      && record.toolCallId && typeof record.toolName === 'string' && !nativeMcpCalls.has(record.toolCallId)) {
+      const tool = parseMcpToolWireNameV1(record.toolName, mcpServerNames);
+      if (tool) {
+        nativeMcpCalls.set(record.toolCallId, tool.server);
+        if (!nativeMcpInventory?.has(record.toolName)) nativeMcpInventoryIncomplete = true;
+      }
+    }
+    if (turn && type === 'tool_execution_end') {
+      lastNonModelItemCompletedAtMs = observedAtMs;
+    }
     const providerFailure = providerFailureDiagnostic
       ? {
         diagnostic: providerFailureDiagnostic,
         evidence: buildPiProviderFailureLogEvidence(record),
+        failureCause: providerFailureDiagnostic.failureCause
+          ?? projectSessionRuntimeFailureCause(record, 'turn', 'agent.turn'),
       }
       : null;
     if (
@@ -711,7 +876,7 @@ function createRuntimeOperations(params: Readonly<{
     if (projectedEvents.some((event) => (
       event.kind === 'context-compaction' && event.phase === 'completed'
     ))) {
-      params.observeUsage?.(turn?.turnId ?? null);
+      params.observeUsage?.();
     }
     if (
       replayingPromptAckFailureRecords
@@ -722,6 +887,11 @@ function createRuntimeOperations(params: Readonly<{
       return;
     }
     if (type === 'turn_end') {
+      // Pi appends the assistant message before emitting turn_end. The ID in
+      // get_state alone is allocated before the native conversation is saved.
+      if (isRecord(record.message) && record.message.role === 'assistant') {
+        publishResumeIdentity({ isExistingResume: false, hasResumeEvidence: true });
+      }
       if (agentTurnId) readOrBeginTurn(agentTurnId);
       return;
     }
@@ -745,7 +915,10 @@ function createRuntimeOperations(params: Readonly<{
       return;
     }
     if (agentEndBoundary === 'final') {
-      params.observeUsage?.(turn?.turnId ?? null);
+      params.observeUsage?.(resolvePromptCacheLastUseAtMs({
+        turnStartedAtMs,
+        lastNonModelItemCompletedAtMs,
+      }));
       if (turn && pendingCancellation?.turnId === turn.turnId) {
         pendingCancellation.finalBoundaryObserved = true;
         pendingCancellation.finalBoundaryAgentTurnId = agentTurnId ?? turn.agentTurnId;
@@ -755,34 +928,39 @@ function createRuntimeOperations(params: Readonly<{
     }
   }
 
-  function handleProcessExit(
-    result: Parameters<Parameters<PiJsonStreamRpcClient['onExit']>[0]>[0],
+  function handleRuntimeFailure(
+    event: PiRuntimeFailureEvent,
+    failure = new Error(event.diagnostic?.message ?? 'Pi runtime failed'),
   ): void {
-    if (disposalStarted || unexpectedExitPublished) return;
-    unexpectedExitPublished = true;
-    const failure = result.error;
+    if (disposalStarted || runtimeFailurePublished) return;
+    runtimeFailurePublished = true;
     const turn = activeTurn;
     const completion = pendingCompletion;
     if (turn) {
-      const emittedAtMs = Date.now();
       params.publishRuntimeEvent({
         kind: 'turn-failed',
-        emittedAtMs,
+        emittedAtMs: event.emittedAtMs,
         turnId: turn.turnId,
-        ...(turn.agentTurnId ? { agentTurnId: turn.agentTurnId } : {}),
-        diagnostic: diagnostic('pi_rpc_unexpected_exit', failure.message),
+        ...(event.cause !== 'protocolError' && turn.agentTurnId ? { agentTurnId: turn.agentTurnId } : {}),
+        diagnostic: event.diagnostic,
       });
     }
     settledTurnFailure = failure;
     clearActiveTurn();
     completion?.reject(failure);
-    params.publishRuntimeEvent({
-        kind: 'runtime-ended',
-        emittedAtMs: Date.now(),
-        cause: 'processExited',
-        retryable: true,
-        diagnostic: diagnostic('pi_rpc_unexpected_exit', failure.message),
-      });
+    params.publishRuntimeEvent(event);
+  }
+
+  function handleProcessExit(
+    result: Parameters<Parameters<PiJsonStreamRpcClient['onExit']>[0]>[0],
+  ): void {
+    handleRuntimeFailure({
+      kind: 'runtime-ended',
+      emittedAtMs: Date.now(),
+      cause: 'processExited',
+      retryable: true,
+      diagnostic: diagnostic(result.error.code, result.error.message, result.error),
+    }, result.error);
   }
 
   return {
@@ -796,13 +974,8 @@ function createRuntimeOperations(params: Readonly<{
         if (requestedProviderSessionId && requestedProviderSessionId !== sessionId) {
           throw new Error(`Pi session mismatch (expected ${requestedProviderSessionId}, got ${sessionId})`);
         }
-        if (publishedProviderSessionId !== sessionId) {
-          publishedProviderSessionId = sessionId;
-          params.publishRuntimeEvent({
-            kind: 'provider-session-id',
-            emittedAtMs: Date.now(),
-            providerSessionId: sessionId,
-          });
+        if (params.initialSessionId) {
+          publishResumeIdentity({ isExistingResume: true, hasResumeEvidence: false });
         }
         params.refreshCommands?.();
         params.refreshModels?.();
@@ -814,7 +987,8 @@ function createRuntimeOperations(params: Readonly<{
           { type: 'get_state' },
           ownedLifecycle.remainingMs('provider session state'),
         ), 'provider session state');
-        sessionId = readSessionIdFromState(stateBefore.data);
+        let openedState = stateBefore.data;
+        sessionId = readSessionIdFromState(openedState);
         if (!sessionId && !requestedResumeSelector) {
           await ownedLifecycle.waitFor(params.rpc.send(
             { type: 'new_session' },
@@ -824,7 +998,8 @@ function createRuntimeOperations(params: Readonly<{
             { type: 'get_state' },
             ownedLifecycle.remainingMs('provider session state'),
           ), 'provider session state');
-          sessionId = readSessionIdFromState(stateAfter.data);
+          openedState = stateAfter.data;
+          sessionId = readSessionIdFromState(openedState);
         }
         if (!sessionId && requestedResumeSelector && requestedProviderSessionId) {
           sessionId = requestedProviderSessionId;
@@ -832,14 +1007,10 @@ function createRuntimeOperations(params: Readonly<{
         if (!sessionId) {
           throw new Error('Pi did not return a session id');
         }
-        if (publishedProviderSessionId !== sessionId) {
-          publishedProviderSessionId = sessionId;
-          params.publishRuntimeEvent({
-            kind: 'provider-session-id',
-            emittedAtMs: Date.now(),
-            providerSessionId: sessionId,
-          });
-        }
+        publishResumeIdentity({
+          isExistingResume: requestedResumeSelector !== null,
+          hasResumeEvidence: isRecord(openedState) && typeof openedState.messageCount === 'number' && openedState.messageCount > 0,
+        });
         params.refreshCommands?.();
         params.refreshModels?.();
         return sessionId;
@@ -858,6 +1029,7 @@ function createRuntimeOperations(params: Readonly<{
       }
       const admission: PendingPromptAdmission = {
         turnId,
+        turnStartedAtMs: Date.now(),
         onAccepted,
         bufferedRecords: createAgentSessionPreAdmissionBuffer(),
         bufferFailure: null,
@@ -867,7 +1039,7 @@ function createRuntimeOperations(params: Readonly<{
       const providerNativeCommand = params.resolveProviderNativeCommand(prompt);
       const accept = () => {
         admission.onAccepted();
-        readOrBeginTurn(null, admission.turnId, 'host');
+        readOrBeginTurn(null, admission.turnId, 'host', admission.turnStartedAtMs);
         // The provider did accept the prompt, so the input stays admitted; the
         // turn it begins terminalizes cancelled instead of resurrecting an
         // already aborted admission.
@@ -877,7 +1049,7 @@ function createRuntimeOperations(params: Readonly<{
       };
       const replayBufferedRecords = () => {
         const records = admission.bufferedRecords.drain();
-        for (const record of records) handleRuntimeRecordNow(record);
+        for (const { record, observedAtMs } of records) handleRuntimeRecordNow(record, observedAtMs);
       };
       try {
         // Pi queues this response behind an in-progress context compaction. In that state
@@ -939,7 +1111,7 @@ function createRuntimeOperations(params: Readonly<{
           // Pi stream events do not echo the prompt request ID, so replay them for output/lifecycle
           // visibility without treating unrelated activity as acceptance evidence for this prompt.
           const records = admission.bufferedRecords.drain();
-          for (const record of records) handleRuntimeRecordNow(record);
+          for (const { record, observedAtMs } of records) handleRuntimeRecordNow(record, observedAtMs);
         } finally {
           replayingPromptAckFailureRecords = false;
           admission.bufferedRecords.dispose();
@@ -1020,11 +1192,15 @@ function createRuntimeOperations(params: Readonly<{
       const changed: string[] = [];
       const modelId = readString(update.model.value);
       if (modelId) {
-        const [provider, ...modelParts] = modelId.split('/');
+        if (params.providerModelId && modelId !== params.providerModelId) {
+          throw new Error('Pi model selection does not match the Session Provider binding');
+        }
+        const selection = modelId === params.providerModelId
+          ? { provider: PI_PROVIDER_ID, modelId }
+          : parsePiModelId(modelId);
         await params.rpc.send({
           type: 'set_model',
-          provider: modelParts.length > 0 ? provider : 'default',
-          modelId: modelParts.length > 0 ? modelParts.join('/') : modelId,
+          ...selection,
         }, 30_000);
         changed.push('model');
       }
@@ -1064,21 +1240,25 @@ function createRuntimeOperations(params: Readonly<{
       await params.rpc.dispose();
     },
     handleRuntimeRecord(record) {
+      // Capture arrival before prompt admission can defer lifecycle/tool
+      // processing behind its acknowledgement; replay is not a request clock.
+      const observedAtMs = Date.now();
       const recordType = readPiRuntimeRecordType(record);
       if (recordType === 'compaction_start') piCompactionInProgress = true;
       if (recordType === 'compaction_end') piCompactionInProgress = false;
       const admission = pendingPromptAdmission;
       if (!admission) {
-        handleRuntimeRecordNow(record);
+        handleRuntimeRecordNow(record, observedAtMs);
         return;
       }
-      const result = admission.bufferedRecords.admit(record);
+      const result = admission.bufferedRecords.admit({ record, observedAtMs });
       if (result.status !== 'accepted' && admission.bufferFailure === null) {
         admission.bufferFailure = result;
         admission.bufferedRecords.dispose();
       }
     },
     handleProcessExit,
+    handleRuntimeFailure,
   };
 }
 
@@ -1086,11 +1266,11 @@ export type PiSessionRuntime = AgentSessionRuntime;
 
 export type PiExecutionRunConversationParams = Omit<PiRuntimeOperationsParams, 'sessionId' | 'models'>;
 
-export type PiConversationRuntime = Pick<
+export type PiConversationRuntime<TEvent extends PiRuntimeEvent = PiRuntimeEvent> = Pick<
   AgentSessionRuntime,
   'send' | 'cancel' | 'updateConfiguration' | 'compact' | 'dispose'
 > & Readonly<{
-  watch(listener: PiConversationEventHandler): Readonly<{ dispose(): void }>;
+  watch(listener: (event: TEvent) => void): Readonly<{ dispose(): void }>;
 }>;
 
 function createPiConversationRuntime(params: Readonly<{
@@ -1100,17 +1280,28 @@ function createPiConversationRuntime(params: Readonly<{
   resumeSessionSelector: string | null;
   resumeProviderSessionId: string | null;
   clearSubscribers: () => void;
+  reportStartupExit(error: unknown): Promise<void>;
 }>): PiConversationRuntime {
   const launchPermissionPolicy = resolvePiEffectiveLaunchPermissionPolicy(params.permissionMode);
   let disposed = false;
-  let activeCompactionId: string | null = null;
+  let activeCompaction: Pick<AgentSessionCompactRequest, 'compactionId' | 'trigger'> | null = null;
+  function settleActiveCompaction(phase: 'cancelled' | 'failed'): void {
+    if (!activeCompaction) return;
+    const { compactionId, trigger } = activeCompaction;
+    activeCompaction = null;
+    const common = { kind: 'context-compaction' as const, emittedAtMs: Date.now(), compactionId, trigger };
+    params.operations.publishRuntimeEvent(phase === 'failed'
+      ? { ...common, phase, diagnostic: diagnostic('pi_compaction_failed', 'Pi compaction was interrupted') }
+      : { ...common, phase });
+  }
   const compactionSubscription = params.operations.subscribeRuntimeEvents((event) => {
+    if (event.kind === 'runtime-ended') settleActiveCompaction('failed');
     if (
       event.kind === 'context-compaction'
-      && event.compactionId === activeCompactionId
+      && event.compactionId === activeCompaction?.compactionId
       && ['completed', 'failed', 'cancelled', 'outcomeUnknown'].includes(event.phase)
     ) {
-      activeCompactionId = null;
+      activeCompaction = null;
     }
   }, false);
 
@@ -1214,10 +1405,12 @@ function createPiConversationRuntime(params: Readonly<{
           });
         }
         const reason = providerFailure
-          ? diagnostic(providerFailure.code, providerFailure.sanitizedPreview)
+          ? diagnostic(providerFailure.code, providerFailure.sanitizedPreview,
+            providerFailure.failureCause ? { failureCause: providerFailure.failureCause } : error)
           : diagnostic(
             outcomeUnknown ? 'pi_input_outcome_unknown' : 'pi_input_rejected',
             error instanceof Error ? error.message : String(error),
+            error,
           );
         if (accepted) publishInputDeliveryFailed(request, reason);
         else if (outcomeUnknown) publishInputCustodyUnknown(request, reason);
@@ -1249,9 +1442,16 @@ function createPiConversationRuntime(params: Readonly<{
       if (options?.signal?.aborted) {
         return { status: 'unavailable', diagnostic: diagnostic('pi_configuration_aborted', 'Pi configuration update was aborted') };
       }
+      const toolFilterRefusal = readPiNoToolsRefusal(update);
+      if (toolFilterRefusal) {
+        return {
+          status: 'unsupported',
+          diagnostic: diagnostic(toolFilterRefusal.code, toolFilterRefusal.message),
+        };
+      }
       // Native tool restrictions are launch-only. Refuse the whole snapshot
       // before model/thinking effects so the host cannot retain unapplied intent.
-      if (resolvePiEffectiveLaunchPermissionPolicy(update.permissionIntent.value ?? undefined) !== launchPermissionPolicy) {
+      if (resolvePiEffectiveLaunchPermissionPolicy(resolvePiConfiguredPermissionMode(update)) !== launchPermissionPolicy) {
         return {
           status: 'unsupported',
           diagnostic: diagnostic('pi_permission_change_requires_restart', 'Pi permission changes require restarting the native runtime'),
@@ -1260,9 +1460,16 @@ function createPiConversationRuntime(params: Readonly<{
       try {
         return { status: 'applied', changed: await params.operations.updateSessionRuntimeConfig(update) };
       } catch (error) {
+        await params.reportStartupExit(error);
         return {
           status: 'rejected',
-          diagnostic: diagnostic('pi_configuration_failed', error instanceof Error ? error.message : String(error)),
+          // Native negative acknowledgements carry only refusal text. Keep that
+          // diagnostic available to the initial configuration's startup classifier;
+          // transport exceptions retain their independent canonical cause evidence.
+          diagnostic: error instanceof PiRpcProcessExitError
+            ? diagnostic(error.code, error.message)
+            : diagnostic('pi_configuration_failed', error instanceof Error ? error.message : String(error),
+              error instanceof PiRpcNegativeAcknowledgementError ? undefined : error),
         };
       }
     },
@@ -1270,15 +1477,15 @@ function createPiConversationRuntime(params: Readonly<{
       if (options?.signal?.aborted) {
         return { status: 'rejected', diagnostic: diagnostic('pi_compaction_aborted', 'Pi compaction was aborted'), retryable: false };
       }
-      if (activeCompactionId) {
+      if (activeCompaction) {
         return { status: 'rejected', diagnostic: diagnostic('pi_compaction_in_progress', 'Pi compaction is already running'), retryable: true };
       }
-      activeCompactionId = request.compactionId;
+      activeCompaction = request;
       try {
         await params.operations.compactContext(request);
         return { status: 'admitted' };
       } catch (error) {
-        activeCompactionId = null;
+        settleActiveCompaction('failed');
         return {
           status: 'rejected',
           diagnostic: diagnostic('pi_compaction_failed', error instanceof Error ? error.message : String(error)),
@@ -1293,6 +1500,7 @@ function createPiConversationRuntime(params: Readonly<{
     dispose: async () => {
       if (disposed) return;
       disposed = true;
+      settleActiveCompaction('cancelled');
       compactionSubscription();
       params.clearSubscribers();
       await params.operations.resetOrDisposeRuntime();
@@ -1300,10 +1508,17 @@ function createPiConversationRuntime(params: Readonly<{
   };
 }
 
+function createPiConversationRuntimeOperations(
+  params: Omit<PiRuntimeOperationsParams, 'sessionId'>,
+  happierSessionId: string,
+): Promise<PiConversationRuntime<AgentSessionRuntimeEvent>>;
+function createPiConversationRuntimeOperations(
+  params: Omit<PiRuntimeOperationsParams, 'sessionId'>,
+): Promise<PiConversationRuntime>;
 async function createPiConversationRuntimeOperations(
   params: Omit<PiRuntimeOperationsParams, 'sessionId'>,
   happierSessionId?: string,
-): Promise<PiConversationRuntime> {
+): Promise<PiConversationRuntime | PiConversationRuntime<AgentSessionRuntimeEvent>> {
   const ownedSessionOpenLifecycle = params.eagerStart === true && !params.sessionOpenLifecycle
     ? createPiSessionOpenLifecycle({
       onLateCleanupError: (error) => {
@@ -1346,6 +1561,7 @@ async function createPiConversationRuntimeOperations(
     // The bridge observes extension input even when no host tools or MCP servers are configured.
     const preparation = preparePiHappierToolsExtension({
       directory: params.cwd,
+      permissionMode: params.permissionMode,
     });
     ownedToolsExtension = sessionOpenLifecycle
       ? await sessionOpenLifecycle.waitFor(preparation, 'Happier input bridge preparation', async lateTools => await lateTools.dispose())
@@ -1362,7 +1578,13 @@ async function createPiConversationRuntimeOperations(
       mode: 0o600,
     });
   }
-  const processSpawn = params.services.exec.clients.spawn(createPiExecSpec({
+  const sessionDirectory = await resolvePiRpcSessionDirectory({
+    cwd: params.cwd,
+    env: normalizedEnv,
+    unsetEnvKeys: params.unsetEnvKeys,
+    readEnvironment: params.services.exec.readEnvironment,
+  });
+  const spec = createPiExecSpec({
     ...params,
     happierToolsExtension,
     env: {
@@ -1371,7 +1593,44 @@ async function createPiConversationRuntimeOperations(
         ? { [PI_REQUEST_AUTH_PRODUCER_VERSION_ENV]: requestAuthProducerVersion }
         : {}),
     },
-  }, executable, modelDiscoveryExtensionPath), sessionOpenLifecycle ? { signal: sessionOpenLifecycle.signal } : undefined);
+  }, executable, modelDiscoveryExtensionPath, sessionDirectory);
+  // The Session opener supplies Pi's admitted launch overlay. The broker
+  // substitutes the credential in that same environment slot.
+  const environmentVariablePresent = Object.hasOwn(spec.launch.env, PI_PROVIDER_SECRET_ENV_KEY);
+  const reportStartupExit = async (error: unknown): Promise<void> => {
+    if (!(error instanceof PiRpcProcessExitError)) return;
+    const stderr = error.readStartupStderr();
+    if (!stderr) return;
+    const version = requestAuthProducerVersion ?? await readPiVersionOutput(
+      params.services.exec, executable, 'startup exit version probe', sessionOpenLifecycle ?? undefined,
+    ).then(output => {
+      const compatibility = resolvePiRequestAuthCompatibility(output);
+      return 'version' in compatibility ? compatibility.version : null;
+    }, () => null);
+    const resolutionClass = resolved.diagnostics
+      ?.find(diagnostic => diagnostic.code === 'agent_cli_resolved')?.detail?.source;
+    try {
+      params.logger.diagnostic({
+        code: error.code,
+        severity: 'error',
+        message: 'Pi RPC exited during Session startup',
+        details: {
+          executableBasename: redactBugReportSensitiveText(basename(resolved.executablePath)),
+          resolutionClass: typeof resolutionClass === 'string' ? resolutionClass : null,
+          executableVersion: version === null ? null : redactBugReportSensitiveText(version),
+          environmentVariable: PI_PROVIDER_SECRET_ENV_KEY,
+          environmentVariablePresent,
+          ...stderr,
+        },
+      });
+    } catch {
+      // A retired diagnostic service cannot replace the startup failure.
+    }
+  };
+  const processSpawn = params.services.exec.clients.spawn(spec, sessionOpenLifecycle || params.nativeLaunch ? {
+    ...(sessionOpenLifecycle ? { signal: sessionOpenLifecycle.signal } : {}),
+    ...(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : {}),
+  } : undefined);
   const handle = sessionOpenLifecycle
     ? await sessionOpenLifecycle.waitFor(
       processSpawn,
@@ -1384,16 +1643,17 @@ async function createPiConversationRuntimeOperations(
   // Internal observers still receive events immediately; only the first consumer drains this history.
   let pendingStartupEvents: PiRuntimeEvent[] | null = [];
   let replayingStartupSubscriber: PiConversationEventHandler | null = null;
-  let retainedAvailableCommandsEvent: PiRuntimeEvent | null = null;
-  let retainedProviderSessionIdEvent: PiRuntimeEvent | null = null;
+  let retainedRuntimeEvents: PiRuntimeEvent[] = [];
   let malformedRuntimeEventPublished = false;
   let terminalRuntimeEventPublished = false;
   let sequence = 0;
   const activeMcpCalls = new Map<string, Extract<PiRuntimeEvent, { kind: 'tool-call' }> | null>();
   const publishParsedRuntimeEvent = (event: PiRuntimeEvent): void => {
     if (terminalRuntimeEventPublished) return;
-    if (event.kind === 'available-commands') retainedAvailableCommandsEvent = event;
-    if (event.kind === 'provider-session-id') retainedProviderSessionIdEvent = event;
+    if (event.kind === 'available-commands' || event.kind === 'provider-session-id') {
+      retainedRuntimeEvents = retainedRuntimeEvents.filter((retained) => retained.kind !== event.kind);
+      retainedRuntimeEvents.push(event);
+    }
     if (event.kind === 'tool-call') {
       activeMcpCalls.set(event.toolCallId,
         activeMcpCalls.has(event.toolCallId) || !event.toolName.startsWith('mcp__') ? null : event);
@@ -1406,15 +1666,11 @@ async function createPiConversationRuntimeOperations(
     }
     if (event.kind === 'runtime-ended') terminalRuntimeEventPublished = true;
   };
-  const publishMalformedRuntimeEventDiagnostic = (
-    event: unknown,
-    issues: ReadonlyArray<Readonly<{ message: string }>>,
-  ): void => {
+  const publishMalformedRuntimeEventDiagnostic = (): void => {
     params.logger.warn('[PiRuntime] rejected malformed AgentSessionRuntimeEvent payload');
     if (malformedRuntimeEventPublished) return;
     malformedRuntimeEventPublished = true;
-    const eventKind = isRecord(event) && typeof event.kind === 'string' ? event.kind : null;
-    const diagnosticEvent: PiRuntimeEvent = {
+    const diagnosticEvent: PiRuntimeFailureEvent = {
       kind: 'runtime-ended',
       emittedAtMs: Math.max(0, Math.trunc(Date.now())),
       cause: 'protocolError',
@@ -1423,19 +1679,16 @@ async function createPiConversationRuntimeOperations(
         code: 'malformed_runtime_event',
         severity: 'error',
         message: 'Pi emitted a malformed native runtime event',
-        details: {
-          eventKind,
-          issues: issues.slice(0, 5).map((issue) => ({
-            message: issue.message,
-          })),
-        },
       },
     };
-    sequence += 1;
-    publishParsedRuntimeEvent(diagnosticEvent);
+    if (operations) {
+      operations.handleRuntimeFailure(diagnosticEvent);
+    } else {
+      publishRuntimeEvent(diagnosticEvent);
+    }
   };
   const publishRuntimeEvent = (event: PiRuntimeEvent): void => {
-    const observedEvent = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
+    let observedEvent: PiRuntimeEvent = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
     if (happierSessionId) {
       const parsed = AgentSessionRuntimeEventSchema.safeParse({
         ...observedEvent,
@@ -1443,15 +1696,17 @@ async function createPiConversationRuntimeOperations(
         sessionId: happierSessionId,
       });
       if (!parsed.success) {
-        publishMalformedRuntimeEventDiagnostic(event, parsed.error.issues);
+        publishMalformedRuntimeEventDiagnostic();
         return;
       }
+      observedEvent = parsed.data;
     }
     sequence += 1;
     publishParsedRuntimeEvent(observedEvent);
   };
   let operations: RuntimeOperationsWithRecordHandler | null = null;
   let usageObservationChain = Promise.resolve();
+  const usageProjector = createPiSessionStatsUsageProjector();
   const blockingExtensionUiRequests = new Map<string, Readonly<{
     controller: AbortController;
     task: Promise<void>;
@@ -1473,11 +1728,27 @@ async function createPiConversationRuntimeOperations(
           // input come from the preceding structured Pi execution event.
           const call = activeMcpCalls.get(request.title.slice(PI_MCP_APPROVAL_CALL_PREFIX.length));
           if (call) {
+            const nativeChoices: NonNullable<InteractionTransientApprovalAuthorRequestV1['nativeChoices']> = {
+              requirementId: request.id,
+              source: 'pi',
+              choices: [
+                { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+                { id: 'allow_session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
+                  response: { approved: true, decision: 'approved_for_session', allowedTools: [call.toolName] } },
+                { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+                { id: 'stop', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
+              ],
+            };
             const approval = await params.services.interactions.requestApproval({
               kind: 'approval', title: 'Allow Pi to use an MCP tool?',
               subject: { kind: 'tool', name: call.toolName, input: call.input },
               allowSessionPersistence: true,
-            }, { signal: controller.signal });
+              nativeChoices,
+            }, { signal: controller.signal, buildNativeChoices: ({ mcpTool }) => {
+              const grant = nativeChoices.choices.find(choice => choice.id === 'allow_session')!;
+              const catalogChoice = createMcpCatalogPermissionChoiceV1({ mcpTool, grant, existingChoices: nativeChoices.choices });
+              return catalogChoice ? { ...nativeChoices, choices: [...nativeChoices.choices, catalogChoice] } : nativeChoices;
+            } });
             response = { type: 'extension_ui_response', id: request.id,
               confirmed: approval.status === 'approved' && activeMcpCalls.get(call.toolCallId) === call };
           } else {
@@ -1510,6 +1781,7 @@ async function createPiConversationRuntimeOperations(
   };
   const modelsSource = params.models
     ? createPiSessionModelsSource({
+        providerModelId: params.providerModelId,
         readState: async () => (await rpc.send({ type: 'get_state' }, 30_000)).data,
         onError: (error) => {
           params.logger.warn('[PiRuntime] Model catalog refresh failed', {
@@ -1522,9 +1794,12 @@ async function createPiConversationRuntimeOperations(
   let capabilityNoticePublication = Promise.resolve();
   rpc = createPiJsonStreamRpcClient({
     handle,
+    ...(happierSessionId && sessionOpenLifecycle ? { isOpeningSession: sessionOpenLifecycle.isOpening } : {}),
     onEvent(record) {
+      usageProjector.observeRecord(record);
       const extensionUserInput = parsePiExtensionUserInput(record);
       if (extensionUserInput !== null) {
+        operations?.handleRuntimeRecord(record);
         // Submission provenance is supplied by Pi's input hook, never inferred from user echoes.
         publishRuntimeEvent({
           kind: 'transcript-message-committed',
@@ -1561,9 +1836,7 @@ async function createPiConversationRuntimeOperations(
       }
       if (record.type === 'runtime_event') {
         if (!happierSessionId || !isRecord(record.event)) {
-          publishMalformedRuntimeEventDiagnostic(record.event, [{
-            message: 'Detached Pi runtimes do not accept Session-enveloped runtime events.',
-          }]);
+          publishMalformedRuntimeEventDiagnostic();
           return;
         }
         const { sequence: _sequence, sessionId: _sessionId, ...event } = record.event;
@@ -1572,6 +1845,7 @@ async function createPiConversationRuntimeOperations(
       }
       const blockingExtensionUiRequest = parsePiBlockingExtensionUiRequest(record);
       if (blockingExtensionUiRequest) {
+        operations?.handleRuntimeRecord(record);
         handleBlockingExtensionUiRequest(blockingExtensionUiRequest);
         return;
       }
@@ -1609,6 +1883,9 @@ async function createPiConversationRuntimeOperations(
     rpc,
     logger: params.logger,
     initialSessionId: params.initialSessionId ?? null,
+    adoptsHeldAgent: params.adoptsHeldAgent === true,
+    providerModelId: params.providerModelId,
+    mcpServerNames: params.mcpServerNames,
     subscribeRuntimeEvents(handler, replayStartupEvents = true) {
       subscribers.add(handler);
       if (replayStartupEvents && pendingStartupEvents !== null && replayingStartupSubscriber === null) {
@@ -1626,8 +1903,7 @@ async function createPiConversationRuntimeOperations(
           replayingStartupSubscriber = null;
         }
       } else {
-        if (retainedProviderSessionIdEvent) handler(retainedProviderSessionIdEvent);
-        if (retainedAvailableCommandsEvent) handler(retainedAvailableCommandsEvent);
+        for (const event of retainedRuntimeEvents) handler(event);
       }
       return () => {
         subscribers.delete(handler);
@@ -1641,16 +1917,19 @@ async function createPiConversationRuntimeOperations(
       return availableCommandsKnown && availableExtensionCommandNames.has(name);
     },
     refreshCommands: () => { void refreshAvailableCommands(); },
-    ...(happierSessionId ? { observeUsage(turnId: string | null) {
+    ...(happierSessionId ? { observeAssistantUsage(record, turnId, observedAtMs) {
+      const event = projectPiAssistantUsage({ record, turnId, observedAtMs });
+      if (event) publishRuntimeEvent(event);
+    }, observeUsage(promptCacheLastUseAtMs?: number) {
       usageObservationChain = usageObservationChain.then(async () => {
         const response = await rpc.send({ type: 'get_session_stats' }, 30_000);
         const observedAtMs = Date.now();
-        const event = projectPiSessionStatsUsage({
+        const event = usageProjector.project({
           stats: response.data,
           sessionId: happierSessionId,
-          turnId,
           observationId: `pi-usage-${randomUUID()}`,
           observedAtMs,
+          ...(promptCacheLastUseAtMs !== undefined ? { promptCache: { lastUseAtMs: promptCacheLastUseAtMs } } : {}),
         });
         if (event) {
           const { sessionId: _sessionId, ...conversationEvent } = event;
@@ -1680,6 +1959,7 @@ async function createPiConversationRuntimeOperations(
     operations,
     permissionMode: params.permissionMode,
     logger: params.logger,
+    reportStartupExit,
     resumeSessionSelector: readString(params.resumeSessionSelector),
     resumeProviderSessionId: readString(params.resumeProviderSessionId),
     clearSubscribers: () => {
@@ -1706,6 +1986,7 @@ async function createPiConversationRuntimeOperations(
       await capabilityNoticePublication;
       if (mcpStartupFailure) throw mcpStartupFailure;
     } catch (error) {
+      await reportStartupExit(error);
       await runtime.dispose();
       throw error;
     }
@@ -1740,19 +2021,9 @@ export async function createPiExecutionRunConversation(
 export async function createPiRuntimeOperations(params: PiRuntimeOperationsParams): Promise<PiSessionRuntime> {
   const { sessionId, ...conversationParams } = params;
   const conversation = await createPiConversationRuntimeOperations(conversationParams, sessionId);
-  let sequence = 0;
   return {
     ...conversation,
-    watch(listener) {
-      return conversation.watch((event) => {
-        listener(AgentSessionRuntimeEventSchema.parse({
-          ...event,
-          sequence: ++sequence,
-          sessionId,
-          emittedAtMs: event.emittedAtMs ?? Date.now(),
-        }));
-      });
-    },
+    runtimeCapabilities: { sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities },
     dispose: async () => await conversation.dispose(),
   };
 }

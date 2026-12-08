@@ -1,18 +1,20 @@
 import { BackendTargetKeyV2InputSchema, buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveActionBackendTargetSelection } from '@happier-dev/protocol/actions/resolveActionBackendTargetSelection';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
-import type { AgentExecutionTargetV1, BackendTargetRefV2, PluginProjectionV2 } from '@happier-dev/protocol';
+import type { AgentExecutionTargetV1} from '@happier-dev/protocol/agents/executionTargetV1';
+import type { BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { AgentInventoryProbeInput } from '@happier-dev/protocol/actions/actionSpecs';
-import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema, AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
+import { AgentModelsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
 import type { ConnectedServicesProfileOption } from '@happier-dev/agents';
 
-import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
-import type { MachineCapabilitiesInvokeResult } from '@/sync/ops/capabilities';
+import { getBundledAgentDeclaration } from '@/agents/catalog/catalog';
+import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { probeAgentInventory, type AgentInventoryProbeTarget } from './agentInventoryProbe';
-import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import {
@@ -21,7 +23,6 @@ import {
     buildQualifiedConnectedAccountProfileOptionsByServiceId,
     resolveProjectedConnectedAccountServiceKeys,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
-import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 
 /**
  * The app client's `sessions.spawn.*` / `agents.*` inventory Action
@@ -59,6 +60,7 @@ export async function resolveSessionSpawnAgentInventorySelectionForActions(args:
         ...(serverId ? { serverId } : {}),
         signal: args.signal,
         accountLifetime: args.accountLifetime,
+        sections: DAEMON_AGENT_CATALOG_SECTIONS,
     }))?.pluginProjectionV2;
     if (!projection) return null;
     const entry = findProjectedAgentByIdentity(projection, args.agentTarget.identity);
@@ -113,49 +115,7 @@ export function resolveAgentInventoryProbeTarget(args: Readonly<{
     };
 }
 
-/** Existing inventory Actions are the only public preflight transport front door. */
-export async function invokeAgentInventoryProbeAction(params: Readonly<{
-    agentId: string;
-    machineId: string;
-    serverId?: string | null;
-    backendTarget?: BackendTargetRefV1 | BackendTargetRefV2 | null;
-    capabilityParams: Readonly<Record<string, unknown>>;
-    bypassCache?: boolean;
-    transportTimeoutMs?: number;
-    signal?: AbortSignal;
-}>, method: 'probeModels' | 'probeModes' | 'probeConfigOptions'): Promise<MachineCapabilitiesInvokeResult> {
-    try {
-        const target = params.backendTarget ? readBackendTargetRefV2(params.backendTarget) : null;
-        const configured = target?.configuredBackendId || target?.sourceKind === 'configured';
-        const result = await createFrontDoorActionExecute()(method === 'probeModels' ? 'agents.models.list'
-            : method === 'probeModes' ? 'agents.session_modes.list' : 'agents.config_options.list', {
-            ...(!configured ? { agentId: params.agentId } : {}),
-            ...(target ? { backendTargetKey: resolveBackendTargetKeyV2(target) } : {}),
-            machineId: params.machineId,
-            probe: { ...params.capabilityParams, ...(params.bypassCache ? { bypassCache: true } : {}),
-                ...(params.transportTimeoutMs ? { transportTimeoutMs: params.transportTimeoutMs } : {}) },
-        }, { surface: 'ui', ...(params.serverId ? { serverId: params.serverId } : {}), signal: params.signal });
-        params.signal?.throwIfAborted();
-        if (!result.ok) {
-            const details = result.details && typeof result.details === 'object' && !Array.isArray(result.details)
-                ? result.details as Record<string, unknown> : null;
-            return { supported: false,
-                errorCode: result.errorCode,
-                reason: result.errorCode === 'action_outcome_unknown' ? 'outcomeUnknown'
-                    : details?.reason === 'not-supported' ? 'not-supported' : 'error',
-                ...(details?.requestDisposition === 'outcomeUnknown' || details?.requestDisposition === 'notSent'
-                    ? { requestDisposition: details.requestDisposition } : {}) };
-        }
-        if (!result.result || typeof result.result !== 'object' || Array.isArray(result.result)) return { supported: false, reason: 'error' };
-        const observation = (method === 'probeModels' ? AgentModelsProbeObservationSchema
-            : method === 'probeModes' ? AgentSessionModesProbeObservationSchema : AgentConfigOptionsProbeObservationSchema)
-            .safeParse((result.result as Record<string, unknown>).probeObservation);
-        return observation.success ? { supported: true, response: { ok: true, result: observation.data } } : { supported: false, reason: 'error' };
-    } catch (error) {
-        if (params.signal?.aborted) throw error;
-        return { supported: false, reason: 'error' };
-    }
-}
+export { invokeAgentInventoryProbeAction } from './invokeAgentInventoryProbeAction';
 
 function readProbeSource(result: Record<string, unknown>): 'static' | 'dynamic' | 'unavailable' | null {
     const source = result.source;
@@ -321,6 +281,39 @@ export type SpawnConnectedServicesListArgs = Readonly<{
     signal?: AbortSignal;
 }>;
 
+/** Project one selected Machine declaration without reading Connected Account inventory. */
+export async function resolveSpawnConnectedServicesSelectionInContext(account: import('./actionAccountContext').LazyActionAccountContext,
+    args: SpawnConnectedServicesListArgs) {
+    let agentId = normalizeId(args.agentId);
+    const parsedKey = BackendTargetKeyV2InputSchema.safeParse(args.backendTargetKey);
+    const target = parsedKey.success ? parseBackendTargetKeyV2(parsedKey.data) : null;
+    let projectedAgent: PluginProjectionV2['agentsById'][string] | undefined;
+    const machineId = normalizeId(args.machineId);
+    if (machineId) {
+        const projection = (await loadDaemonMergedProjectionInputs({
+            machineId,
+            serverId: account.serverId,
+            accountLifetime: account.accountLifetime,
+            signal: args.signal,
+            sections: DAEMON_AGENT_CATALOG_SECTIONS,
+        }))?.pluginProjectionV2;
+        if (projection) {
+            projectedAgent = agentId ? projection.agentsById[agentId]
+                : target?.kind === 'agent' ? findProjectedAgentByIdentity(projection, target.identity) : undefined;
+            agentId = projectedAgent?.id ?? agentId;
+        }
+    }
+    if (!agentId) return null;
+    const bundled = getBundledAgentDeclaration(agentId);
+    const projectedConnectedAccounts = projectedAgent?.connectedAccounts
+        ?? (bundled?.connectedAccounts ?? []).map(purpose => ({ ...purpose,
+            service: qualifyPluginContributionReferenceV1(purpose.service, bundled!.identity.pluginId),
+        }));
+    const supportedServiceIds = resolveProjectedConnectedAccountServiceKeys(projectedConnectedAccounts);
+
+    return { agentId, projectedConnectedAccounts, supportedServiceIds };
+}
+
 /**
  * `sessions.spawn.connected_services.list`: the Account's Connected Accounts,
  * qualified through the one V4 → session-options projection every Session
@@ -343,81 +336,63 @@ export async function listSpawnConnectedServicesForActions(args: SpawnConnectedS
     const { captureLazyActionAccountContext } = await import('./actionAccountContext');
     const account = await captureLazyActionAccountContext(serverId, args.signal);
     try {
-        let projectedAgent: PluginProjectionV2['agentsById'][string] | undefined;
-        const machineId = normalizeId(args.machineId);
-        if (machineId) {
-            const projection = (await loadDaemonMergedProjectionInputs({
-                machineId,
-                serverId: account.serverId,
-                accountLifetime: account.accountLifetime,
-                signal: args.signal,
-            }))?.pluginProjectionV2;
-            if (projection) {
-                projectedAgent = agentId ? projection.agentsById[agentId]
-                    : target?.kind === 'agent' ? findProjectedAgentByIdentity(projection, target.identity) : undefined;
-                agentId = projectedAgent?.id ?? agentId;
-            }
-        }
-        if (!agentId) return { ok: false, errorCode: 'unknown_agent', errorMessage: 'unknown_agent' };
-        const agentCore = isBundledAgentId(agentId) ? getAgentCore(agentId) : null;
-        const projectedConnectedAccounts = projectedAgent?.connectedAccounts ?? [];
-        const supportedServiceIds = projectedAgent
-            ? resolveProjectedConnectedAccountServiceKeys(projectedConnectedAccounts)
-            : agentCore
-            ? (agentCore.connectedServices?.supportedServiceIds ?? [])
-                .map((serviceId) => resolveQualifiedConnectedAccountServiceKey(serviceId))
-                .filter((serviceKey): serviceKey is string => Boolean(serviceKey))
-                .filter((serviceKey, index, all) => all.indexOf(serviceKey) === index)
-            : [];
-
-        if (supportedServiceIds.length === 0) {
-            return { agentId, supportedServiceIds: [], items: [] };
-        }
-
-        const { readConnectedMetadataCatalogInContext, readConnectedMetadataProfileInContext } = await import('@/sync/api/account/apiConnectedMetadataCatalog');
-        const profile = await readConnectedMetadataProfileInContext(account);
-        let catalog = await readConnectedMetadataCatalogInContext(account, undefined, undefined, false);
-        if ((catalog.presentation.status === 'unavailable' && catalog.presentation.reason === 'authority-not-confirmed')
-            || (catalog.acknowledgements.status === 'unavailable' && catalog.acknowledgements.reason === 'authority-not-confirmed')) {
-            catalog = await readConnectedMetadataCatalogInContext(account);
-        }
-        account.assertCurrent();
-        const connectedAccounts = profile.connectedAccountsV4;
-        const connectedGroups = profile.connectedAccountGroupsV4;
-        const labelsByKey = catalog.presentation.status === 'ready' || catalog.presentation.status === 'partial'
-            ? projectConnectedPresentationLabelsV1(catalog.presentation) : {};
-        const profileOptionsByServiceId = applyProjectedCredentialKindRestrictions({
-            optionsByServiceId: buildQualifiedConnectedAccountProfileOptionsByServiceId({
-                accounts: connectedAccounts,
-                supportedServiceIds,
-                labelsByKey,
-            }),
-            connectedAccounts: projectedConnectedAccounts,
-        });
-        const groupOptionsByServiceId = buildQualifiedConnectedAccountGroupOptionsByServiceId({
-            groups: connectedGroups,
-            supportedServiceIds,
-            labelsByKey,
-        });
-
-        const includeUnavailable = args.includeUnavailable === true;
-        const items = Object.entries(profileOptionsByServiceId).flatMap(([serviceId, options]) => (
-            options
-                .filter((option) => includeUnavailable || option.status === 'connected')
-                .map((option) => ({
-                    value: `${serviceId}:profile:${option.profileId}`,
-                    label: option.label ?? option.providerEmail ?? `${serviceId}:${option.profileId}`,
-                }))
-        ));
-
-        return {
-            agentId,
-            supportedServiceIds,
-            profileOptionsByServiceId,
-            groupOptionsByServiceId,
-            items,
-        };
+        return await listSpawnConnectedServicesInContext(account, args);
     } finally {
         account.dispose();
     }
+}
+
+export async function listSpawnConnectedServicesInContext(account: import('./actionAccountContext').LazyActionAccountContext,
+    args: SpawnConnectedServicesListArgs,
+    selected?: Awaited<ReturnType<typeof resolveSpawnConnectedServicesSelectionInContext>>): Promise<unknown> {
+    const selection = selected ?? await resolveSpawnConnectedServicesSelectionInContext(account, args);
+    if (!selection) return { ok: false, errorCode: 'unknown_agent', errorMessage: 'unknown_agent' };
+    const { agentId, projectedConnectedAccounts, supportedServiceIds } = selection;
+    if (supportedServiceIds.length === 0) {
+        return { agentId, supportedServiceIds: [], items: [] };
+    }
+
+    const { readConnectedMetadataCatalogInContext, readConnectedMetadataProfileInContext } = await import('@/sync/api/account/apiConnectedMetadataCatalog');
+    const profile = await readConnectedMetadataProfileInContext(account);
+    let catalog = await readConnectedMetadataCatalogInContext(account, undefined, undefined, false);
+    if ((catalog.presentation.status === 'unavailable' && catalog.presentation.reason === 'authority-not-confirmed')
+        || (catalog.acknowledgements.status === 'unavailable' && catalog.acknowledgements.reason === 'authority-not-confirmed')) {
+        catalog = await readConnectedMetadataCatalogInContext(account);
+    }
+    account.assertCurrent();
+    const connectedAccounts = profile.connectedAccountsV4;
+    const connectedGroups = profile.connectedAccountGroupsV4;
+    const labelsByKey = catalog.presentation.status === 'ready' || catalog.presentation.status === 'partial'
+        ? projectConnectedPresentationLabelsV1(catalog.presentation) : {};
+    const profileOptionsByServiceId = applyProjectedCredentialKindRestrictions({
+        optionsByServiceId: buildQualifiedConnectedAccountProfileOptionsByServiceId({
+            accounts: connectedAccounts,
+            supportedServiceIds,
+            labelsByKey,
+        }),
+        connectedAccounts: projectedConnectedAccounts,
+    });
+    const groupOptionsByServiceId = buildQualifiedConnectedAccountGroupOptionsByServiceId({
+        groups: connectedGroups,
+        supportedServiceIds,
+        labelsByKey,
+    });
+
+    const includeUnavailable = args.includeUnavailable === true;
+    const items = Object.entries(profileOptionsByServiceId).flatMap(([serviceId, options]) => (
+        options
+            .filter((option) => includeUnavailable || option.status === 'connected')
+            .map((option) => ({
+                value: `${serviceId}:profile:${option.profileId}`,
+                label: option.label ?? option.providerEmail ?? `${serviceId}:${option.profileId}`,
+            }))
+    ));
+
+    return {
+        agentId,
+        supportedServiceIds,
+        profileOptionsByServiceId,
+        groupOptionsByServiceId,
+        items,
+    };
 }

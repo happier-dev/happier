@@ -29,7 +29,7 @@ import {
   BITBUCKET_WALK_HEALTH_REASONS,
   type BitbucketWalkHealthReason,
 } from './scanContinuation.js';
-import { walkBitbucketCollection } from './collection.js';
+import { walkBitbucketCollection, type BitbucketCollectionClient } from './collection.js';
 
 export const BITBUCKET_TRIAGE_LANE_IDS = [
   'authored',
@@ -521,10 +521,9 @@ export async function getBitbucketPullRequest(
     client: BitbucketTriageApiClient;
     workspaceUuid: string;
     repositorySlug: string;
-    expectedRepositoryUuid: string;
     entryId: string;
     signal?: AbortSignal;
-  }>,
+  }> & (Readonly<{ expectedRepositoryUuid: string }> | Readonly<{ expectedRepositoryKey: string }>),
 ): Promise<BitbucketGetOutcome> {
   const response = await input.client.requestJson({
     url: buildBitbucketPullRequestUrl({
@@ -547,7 +546,9 @@ export async function getBitbucketPullRequest(
 
   // A workspace/repository display path is mutable. Only the provider UUID and PR id prove
   // entity equality; a successful matching read supplies the replacement locator.
-  const sameRepository = decoded.entry.repository.uuid === input.expectedRepositoryUuid;
+  const sameRepository = 'expectedRepositoryUuid' in input
+    ? decoded.entry.repository.uuid === input.expectedRepositoryUuid
+    : decoded.entry.repository.repositoryKey === input.expectedRepositoryKey;
   if (!sameRepository || decoded.entry.entryId !== input.entryId) {
     return {
       kind: 'unresolved',
@@ -574,7 +575,7 @@ export type BitbucketWorkspaceListOutcome =
  */
 export async function listBitbucketWorkspaces(
   input: Readonly<{
-    client: BitbucketTriageApiClient;
+    client: BitbucketCollectionClient;
     pageLength?: number;
     maxPages?: number;
     signal?: AbortSignal;

@@ -8,10 +8,9 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
-import { createRecipientContractDigestV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
 import { XAI_REALTIME_DEFAULT_SETTINGS } from '../../../../../packages/plugins/xai/src/protocol/voice/settings';
 import {
   createVoiceAudioSessionCoordinator,
@@ -52,7 +51,7 @@ const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settin
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { normalizeAccountSettingsForLocalStorage } = await import('@/sync/domains/settings/accountSettingsNormalization');
 const { resolveSettingsSecretsKeySet } = await import('@/sync/encryption/resolveSettingsSecretsKeySet');
-const { createBuiltinVoiceAdapterAssembly } = await import('@/voice/adapters/registerBuiltinVoiceAdapters');
+const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
 const { getVoiceAdapterRegistry, registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
 const { resetVoiceSessionRuntimeStateForTests } = await import('@/voice/session/voiceSessionStore');
 const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
@@ -141,6 +140,7 @@ async function withNativeBridge(
       return new Response('{}', { status: 404 });
     }),
   });
+  await sync.awaitBootstrapForegroundAcquisition();
   const voice = writeVoiceProviderSettingsConfig(previousState.settings.voice, entry.providerId, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
   storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
     voice: { ...voice, providerId: entry.providerId },
@@ -150,7 +150,7 @@ async function withNativeBridge(
   } });
   const history = await sync.ensureSessionVisibleForMessageRoute('bridge-history', { forceRefresh: true, serverId: account.home.id });
   if (history.kind !== 'available') throw new Error('Native fixture history must hydrate through its Home');
-  const assembly = createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry] });
+  const assembly = (await createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry] }));
   registerVoiceAdapters(assembly.adapters);
   voiceSessionBindingStore.getState().bind({ adapterId: entry.providerId, controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: 'bridge-history', conversationSessionAddress: { serverId: account.home.id, sessionId: 'bridge-history' }, targetSessionAddress: null, lifetime: 'runtime_attempt', transcriptMode: 'synthetic', updatedAt: 1 });
   const lifecycle = createVoiceSessionLifecycleController();
@@ -239,6 +239,7 @@ async function withNativePcmBridge(run: (fixture: Readonly<{
       ?? answerVoiceRealtimePreparationHttpRequest(url, storage.getState().settings)
       ?? (new URL(String(url)).pathname === '/health' ? Response.json({ status: 'ok' }) : new Response('{}', { status: 404 })),
   });
+  await sync.awaitBootstrapForegroundAcquisition();
   const voice = writeVoiceProviderSettingsConfig(previousState.settings.voice, entry.providerId, { ...XAI_REALTIME_DEFAULT_SETTINGS, resumptionEnabled: false });
   const contribution = { pluginId: entry.pluginId, localId: entry.declaration.id };
   const saved = saveAndUseAccountVoiceCredential({ settings: settingsParse({
@@ -247,7 +248,6 @@ async function withNativePcmBridge(run: (fixture: Readonly<{
   }),
     contribution, credentialSlotId: recipientContract.credentialSlot.id, expectedSettingsVersion: 1, currentDeclaration: entry.declaration,
     value: 'xai_native_bridge', generateId: () => 'native-bridge-secret', now: 1, expectedSecretId: null, expectedSecretUpdatedAt: null,
-    approvedRecipientContractDigest: createRecipientContractDigestV1(recipientContract),
   });
   const selected = applyAccountVoiceCredentialSourceSelection({ settings: saved.settings, connectedPurposes: purposes.value, currentDeclaration: entry.declaration,
     mutation: { contribution, credentialSlotId: recipientContract.credentialSlot.id, expectedSettingsVersion: 1, selection: { kind: 'savedSecret' } },
@@ -287,7 +287,8 @@ async function withNativePcmBridge(run: (fixture: Readonly<{
       }),
     } },
   });
-  entry.activate(scope.api);
+  const { loadBundledVoiceRuntimeActivate } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+  (await loadBundledVoiceRuntimeActivate(entry))(scope.api);
   await scope.commit();
   const adapter = getExternalVoiceProviderRegistration(entry.providerId)?.adapter;
   if (!adapter) throw new Error('Generated native xAI entry was not activated');
@@ -665,7 +666,7 @@ describe('createNativeAudioSessionLifecycleBridge', () => {
       if (!entry) throw new Error('Missing generated ElevenLabs contribution');
       const replacement = createVendorConversation();
       vendor.startSession.mockResolvedValueOnce(replacement);
-      const replacementAssembly = createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry] });
+      const replacementAssembly = (await createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry] }));
       const replacementAdapter = replacementAssembly.adapters.find(adapter => adapter.id === entry.providerId);
       if (!replacementAdapter) throw new Error('Missing generated replacement adapter');
       try {

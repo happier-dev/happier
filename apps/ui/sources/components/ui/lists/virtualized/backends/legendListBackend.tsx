@@ -6,17 +6,22 @@ import {
 } from '@legendapp/list/react-native';
 import { Platform, StyleSheet, type ViewStyle } from 'react-native';
 
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-
+import { usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { flattenWebStyle } from '@/utils/web/flattenWebStyle';
 import { normalizeVirtualizedListProps } from '../normalizeVirtualizedListProps';
 import type {
     VirtualizedListProps,
     VirtualizedListRef,
+    VirtualizedListRenderItemInfo,
 } from '../virtualizedListTypes';
+
+/** The class Legend's web runtime gives its scroll content (header, cell container, footer). */
+const LEGEND_LIST_CONTENT_CONTAINER_CLASS = 'legend-list-content-container';
 
 const LEGEND_LIST_WEB_FILL_STYLE = {
     flex: 1,
     minHeight: 0,
+    width: '100%',
 } as const;
 
 // RN-web's public StyleSheet is also its DOM resolver; React Native's type
@@ -65,6 +70,7 @@ function LegendListBackendInner<T>(
         initialNumToRender: _flatListInitialNumToRender,
         keyboardShouldPersistTaps,
         keyboardDismissMode,
+        nestedScrollEnabled,
         maxToRenderPerBatch: _flatListMaxToRenderPerBatch,
         disableVirtualization: _flatListDisableVirtualization,
         nativeID,
@@ -78,11 +84,13 @@ function LegendListBackendInner<T>(
         contentContainerStyle,
         style,
         webScrollHandlers,
+        retainedItemKeys,
+        itemsRole,
         ...legendShared
     } = shared;
     const legendContentContainerStyle = React.useMemo(() => (
         Platform.OS === 'web' && contentContainerStyle
-            ? resolveLegendWebContentStyle(StyleSheet.flatten(contentContainerStyle))
+            ? resolveLegendWebContentStyle(flattenWebStyle(contentContainerStyle) ?? {})
             : contentContainerStyle
     ), [contentContainerStyle]);
     const platformIdentityAndKeyboardProps = Platform.OS === 'web'
@@ -99,11 +107,13 @@ function LegendListBackendInner<T>(
         ? {}
         : {
             keyboardDismissMode,
+            nestedScrollEnabled,
             onContentSizeChange,
             onMomentumScrollBegin,
             onScrollEndDrag,
         };
     const innerRef = React.useRef<LegendListRef | null>(null);
+    const [focusedItemKey, setFocusedItemKey] = React.useState<string | null>(null);
 
     React.useImperativeHandle(ref, (): VirtualizedListRef => ({
         scrollToIndex: (params) => innerRef.current?.scrollToIndex(params),
@@ -115,38 +125,96 @@ function LegendListBackendInner<T>(
         getState: () => innerRef.current?.getState(),
     }), []);
 
+    // The web runtime publishes virtual extents through its state listeners rather than the native
+    // ScrollView callback. Adapt that push here so panels and page scrollers consume one size contract.
+    // Follow the imperative ref's layout lifecycle: Suspense disconnects it while retaining passive effects.
+    React.useLayoutEffect(() => {
+        if (Platform.OS !== 'web' || !onContentSizeChange) return;
+        const list = innerRef.current;
+        if (!list) return;
+        const publishSize = () => {
+            const node = list.getScrollableNode();
+            if (!node) return;
+            const length = list.getState().contentLength;
+            onContentSizeChange(shared.horizontal ? length : node.clientWidth,
+                shared.horizontal ? node.clientHeight : length);
+        };
+        const state = list.getState();
+        const remove = [
+            state.listen('totalSize', publishSize),
+            state.listen('headerSize', publishSize),
+            state.listen('footerSize', publishSize),
+            state.listen('otherAxisSize', publishSize),
+        ];
+        publishSize();
+        return () => { for (const unsubscribe of remove) unsubscribe(); };
+    }, [onContentSizeChange, shared.horizontal]);
+
+    // A browser retains keyboard focus while a person scrolls. Keep that cell in Legend's
+    // existing pinned inventory so recycling cannot silently move focus to the document body.
+    const { keyExtractor, renderItem: renderRow } = legendShared;
+    // Legend draws its cells in one container beside the header, empty state and footer: the items' role goes there,
+    // so a tree owns only its items. The container exists only while there are cells, and each cell names it.
+    const markItemsContainer = React.useCallback((cell: HTMLDivElement | null) => {
+        if (!itemsRole) return;
+        const items = cell?.closest(`.${LEGEND_LIST_CONTENT_CONTAINER_CLASS} > *`);
+        if (items && items.getAttribute('role') !== itemsRole) items.setAttribute('role', itemsRole);
+    }, [itemsRole]);
+    const renderWebItem = React.useCallback((info: VirtualizedListRenderItemInfo<T>) => {
+        const key = keyExtractor(info.item, info.index);
+        return <div ref={markItemsContainer} style={{ display: 'contents' }} onFocus={() => setFocusedItemKey(key)} onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setFocusedItemKey(null);
+        }}>{renderRow(info)}</div>;
+    }, [keyExtractor, markItemsContainer, renderRow]);
+    const renderItem = Platform.OS === 'web' ? renderWebItem : renderRow;
+    const retainedKeys = focusedItemKey ? [...(retainedItemKeys ?? []), focusedItemKey] : retainedItemKeys;
+
+    // Legend's web offset prop is replayed when Activity reconnects its effects, even though
+    // Chromium still has the same scroll element and position. Its load callback runs once per
+    // list mount, after the viewport is measurable and can accept the initial placement.
+    const webInitialOffset = Platform.OS === 'web' && legendShared.initialScrollIndex === undefined
+        ? legendShared.initialScrollOffset
+        : undefined;
     // Boundary adapter: Legend's prop and renderItem-info shapes are structural
     // supersets of our neutral contract, mapped in one place here.
     const legendProps = {
         ...legendShared,
+        ...(webInitialOffset === undefined ? {} : {
+            initialScrollOffset: undefined,
+            onLoad: () => {
+                // Fixed-size rows can finish layout before Legend publishes its imperative ref.
+                queueMicrotask(() => {
+                    void innerRef.current?.scrollToOffset({ offset: webInitialOffset, animated: false });
+                    legendShared.onLoad?.();
+                });
+            },
+        }),
+        alwaysRender: retainedKeys ? { keys: [...retainedKeys] } : undefined,
         ...platformIdentityAndKeyboardProps,
         ...nativeScrollLifecycleHandlers,
         ...webScrollHandlers,
         contentContainerStyle: legendContentContainerStyle,
+        // Legend's web scroll view takes one level of style; a caller's own array must not reach the DOM nested.
         style: Platform.OS === 'web'
-            ? [LEGEND_LIST_WEB_FILL_STYLE, style]
+            ? flattenWebStyle([LEGEND_LIST_WEB_FILL_STYLE, style])
             : style,
         estimatedItemSize: virtualization.estimatedItemSize,
         drawDistance: virtualization.drawDistance,
         getItemType: virtualization.getItemType,
         getFixedItemSize: virtualization.getFixedItemSize,
+        getEstimatedItemSize: virtualization.getEstimatedItemSize,
         recycleItems: virtualization.recycleItems,
         onStartReached: virtualization.onStartReached,
         onStartReachedThreshold: virtualization.onStartReachedThreshold,
-        renderItem: legendShared.renderItem,
+        renderItem,
         data: legendShared.data,
     } as unknown as LegendListProps<T>;
 
-    // A retained surface that is not being presented is `display: none`: every row measures 0 x 0.
-    // Legend ignores a 0 x 0 viewport but accepts 0 x 0 rows, so a data or renderItem change while
-    // hidden makes every row "fit", the container pool grows a batch per synchronous layout pass, and
-    // React's nested-update limit ends it ("Maximum update depth exceeded" in ContainerLayoutCoordinator).
-    // Hold the last presented props instead; the current ones flow in the render that presents it again.
-    const presented = useLayoutPresentationActive();
-    const presentedPropsRef = React.useRef(legendProps);
-    if (presented) presentedPropsRef.current = legendProps;
+    // While its retained surface is hidden Legend keeps the last presented props, so a data change there
+    // never re-lays out the list against a hidden viewport; current props flow in when it is shown again.
+    const presentedLegendProps = usePresentedValue(legendProps);
 
-    return <LegendList {...presentedPropsRef.current} ref={innerRef} />;
+    return <LegendList {...presentedLegendProps} ref={innerRef} />;
 }
 
 export const LegendListBackend = React.forwardRef(LegendListBackendInner) as <T>(

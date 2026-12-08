@@ -1,5 +1,6 @@
 /** Canonical settlement policy for accept-then-async session spawning. */
 
+import { SessionIdSchema } from './idsV1.js';
 import {
   SessionOrganizationPlacementV1Schema,
   type SessionOrganizationPlacementV1,
@@ -19,14 +20,14 @@ export type SpawnSessionCreationOutcome = Readonly<{
 
 export type SpawnSessionNonceResolution =
   | { status: 'success'; sessionId: string; sessionCreationOutcome?: SpawnSessionCreationOutcome }
-  | { status: 'error'; errorCode: SpawnSessionErrorCode; errorMessage: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail }
+  | { status: 'error'; errorCode: SpawnSessionErrorCode; errorMessage: string; sessionId?: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail }
   | { status: 'pending' }
   | { status: 'not_found' }
   | { status: 'unsupported' };
 
 export type SettleSpawnSessionNonceResult =
   | { status: 'success'; sessionId: string; sessionCreationOutcome?: SpawnSessionCreationOutcome }
-  | { status: 'error'; errorCode: SpawnSessionErrorCode; errorMessage: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail }
+  | { status: 'error'; errorCode: SpawnSessionErrorCode; errorMessage: string; sessionId?: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail }
   | { status: 'timeout' }
   | { status: 'not_found' }
   | { status: 'unsupported' };
@@ -57,17 +58,24 @@ export function normalizeSpawnSessionNonceResolution(value: unknown): SpawnSessi
     const errorMessage = typeof record.errorMessage === 'string' ? record.errorMessage.trim() : '';
     if (!errorCode.success || !errorMessage) return { status: 'not_found' };
     const agentPrecondition = errorCode.data === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+      || errorCode.data === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY
       || errorCode.data === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
+    const errorDetail = isSpawnSessionErrorDetail(record.errorDetail) ? record.errorDetail : undefined;
+    const agentRuntimeRefusal = errorCode.data === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED
+      && errorMessage === 'agent_cli_not_runnable'
+      || errorDetail?.kind === 'launch_error' && errorDetail.code === 'agent_cli_not_runnable';
     const agentId = typeof record.agentId === 'string' && record.agentId.trim().length > 0
       ? record.agentId
       : undefined;
     if (agentPrecondition && !agentId) return { status: 'not_found' };
+    const sessionId = SessionIdSchema.safeParse(record.sessionId);
     return {
       status: 'error',
       errorCode: errorCode.data,
       errorMessage,
-      ...(agentPrecondition ? { agentId } : {}),
-      ...(isSpawnSessionErrorDetail(record.errorDetail) ? { errorDetail: record.errorDetail } : {}),
+      ...(sessionId.success ? { sessionId: sessionId.data } : {}),
+      ...(agentPrecondition || agentRuntimeRefusal && agentId ? { agentId } : {}),
+      ...(errorDetail ? { errorDetail } : {}),
     };
   }
   if (status === 'success') {

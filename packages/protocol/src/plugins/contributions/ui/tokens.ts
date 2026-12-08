@@ -1,11 +1,12 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 
 export const PLUGIN_UI_ICON_TOKENS_V1 = [
   'action',
   'browser',
   'copy',
   'file',
+  'folder',
   'globe',
   'info',
   'preview',
@@ -75,6 +76,37 @@ export const PLUGIN_UI_ICON_TOKENS_V1 = [
   'workflow',
   // Skipped or neutral CI work: the status owner's circle-and-dash mark.
   'neutral',
+  'task',
+  // Marks a person gives a Session Section, drawn exactly by a Space saved from that Section.
+  'rocket',
+  'star',
+  'flag',
+  'target',
+  'flask',
+  'book',
+  'heart',
+  // A security finding (a Dependabot or code scanning alert), and editing something the reader wrote.
+  'shield',
+  'edit',
+  // Removing something for good (a bulk Remove or Uninstall): a trash can, never the dismiss ✕ of `close`.
+  'delete',
+  // An app's live health and one measure over time (Telemetry widgets: vitals, key flows, a metric).
+  'pulse',
+  'chart',
+  // A database, a table and a view: the Database workbench's identity marks.
+  'database',
+  'table',
+  'view',
+  // Where a deploy runs and who looks after it (a server, a laptop, a cloud), a quick action, a conversation, taking
+  // something back, a microphone and a grid of tiles: the deploy and Always-On flows' identity marks.
+  'server',
+  'laptop',
+  'cloud',
+  'bolt',
+  'chat',
+  'undo',
+  'mic',
+  'grid',
 ] as const;
 
 export const PluginUiIconTokenV1Schema = lazyZodSchema(() => z.enum(PLUGIN_UI_ICON_TOKENS_V1));

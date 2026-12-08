@@ -1,4 +1,4 @@
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 import type { ConnectedServicesIndexPool } from '../model/buildConnectedServicesIndexModel';
 import type { suggestAgentDefaultForNewAccount } from './suggestAgentDefaultForNewAccount';
@@ -26,7 +26,7 @@ export function selectConnectedAccountSettleOffer(input: Readonly<{
     labelFor: (accountId: string) => string | null;
 }>): ConnectedAccountSettleOffer | null {
     const joinable = input.pools.filter((pool) => (
-        !pool.members.some((member) => member.connectedAccountId === input.account.accountId)
+        !pool.members.some((member) => 'connectedAccountId' in member && member.connectedAccountId === input.account.accountId)
     ));
     const pool = joinable.find((candidate) => candidate.defaultFor.length > 0) ?? joinable[0] ?? null;
     if (pool) {

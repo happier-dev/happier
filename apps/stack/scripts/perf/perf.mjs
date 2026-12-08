@@ -3,10 +3,12 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { compareRuns, safeUrl, summarizeLogs, transferCounts } from './analysis.mjs';
+import { shouldIncludeLogRecord, compareRuns, formatJourneyGap, safeUrl, summarizeJourneyPhases, summarizeLogs, transferCounts } from './analysis.mjs';
+import { readJourneyDefinition } from './journeys/registry.mjs';
+import { runBrowserJourneyStep } from './journeys/browser-steps.mjs';
 import { startCapture } from './capture.mjs';
 import { evaluateSettledHome } from './profiling.mjs';
-import { startHostObserver } from './host-snapshot.mjs';
+import { readLocalJourneyRecords, startHostObserver } from './host-snapshot.mjs';
 import { parseBackendProfileRoles, writeBackendProfileArtifacts } from './backend-capture.mjs';
 import { summarizeSyncPerformanceSummaries } from '../../../ui/scripts/syncPerformanceTelemetryReport.mjs';
 
@@ -36,6 +38,10 @@ async function command(executable, args, { stdin = 'ignore', env = process.env, 
 }
 
 const writeJson = (path, data) => writeFile(path, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+
+// Give the daemon and host's one-second freeze report, and tail's one-second
+// fallback poll, a chance to deliver evidence after the measured window.
+const FREEZE_LOG_DRAIN_MS = 2_000;
 
 export async function navigateToRestoreInput(browser, evaluate) {
   while (!await evaluate(`Boolean(document.querySelector('[data-testid="restore-manual-secret-input"]'))`)) {
@@ -72,8 +78,7 @@ async function compare(before, after) {
 }
 
 async function journey(id, options, runtime = {}) {
-  if (!/^[a-zA-Z0-9._-]+$/.test(id)) throw new Error('Invalid journey id');
-  const definition = runtime.definition ?? JSON.parse(await readFile(options.journey ?? join(here, 'journeys', `${id}.json`), 'utf8'));
+  const definition = runtime.definition ?? await readJourneyDefinition(id, options.journey);
   if (definition.id !== id) throw new Error('Journey id does not match definition');
   const session = options.session;
   if (typeof session !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(session)) throw new Error('--session=<lane> is required');
@@ -81,7 +86,7 @@ async function journey(id, options, runtime = {}) {
   if (!['export', 'dev'].includes(options['ui-mode'])) throw new Error('--ui-mode=export|dev is required');
   if (!['timing', 'counts'].includes(options['capture-mode'])) throw new Error('--capture-mode=timing|counts is required');
   if (!options.cdp || !options.url || !options['home-selector']) throw new Error('--cdp, --url, --home-selector are required');
-  if (!runtime.startHostObserver && options.stack && options.stack !== 'agent-qa-perf') throw new Error('PERF-E2E only uses agent-qa-perf');
+  if (options.stack !== undefined && typeof options.stack !== 'string') throw new Error('--stack requires a name');
   const backendProfileRoles = parseBackendProfileRoles(options['backend-profile'] ?? definition.backendProfiles);
   const profiling = options.profiling === true || options.profiling === 'true' || definition.profiling === true || Boolean(definition.assertions?.settledHome);
   const output = resolve(options.out ?? join(repo, '.happier/qa/perf', session, `${id}-${options.cache}-${Date.now()}`));
@@ -123,15 +128,18 @@ async function journey(id, options, runtime = {}) {
   const marks = [];
   const browser = args => command('agent-browser', ['--session', session, '--cdp', options.cdp, ...args],
     { env: { ...process.env, AGENT_BROWSER_RESTORE_SAVE: 'never' } });
-  const host = () => logObserver.sample();
+  const host = bracket => logObserver.sample(bracket);
   const finalizeHost = async bracket => {
     if (!logObserver || observerCleanup) return;
     if (backendStarted && !backendProfiles) backendProfiles = await writeBackendProfileArtifacts(output, await logObserver.finishBackendProfiles());
-    [hostAfter, lanesAfter] = await Promise.all([host(), laneLoad()]);
+    const drainMs = bracket.endMs + FREEZE_LOG_DRAIN_MS - Date.now();
+    if (drainMs > 0) await delay(drainMs, undefined, { signal: abort.signal });
+    [hostAfter, lanesAfter] = await Promise.all([host(bracket), laneLoad()]);
     observerCleanup = await logObserver.stop();
-    hostAfter.logs = { ...hostAfter.logs, records: logObserver.records.filter(record => record.atMs >= bracket.startMs && record.atMs <= bracket.endMs),
+    const continuous = logObserver.records.filter(record => shouldIncludeLogRecord(record, bracket.startMs, bracket.endMs));
+    hostAfter.logs = { ...hostAfter.logs, records: [...continuous, ...hostAfter.logs.records].sort((a, b) => a.atMs - b.atMs),
       observation: { status: observerCleanup.status, startMs: logObserver.readiness.initial.atMs, endMs: observerCleanup.terminal?.atMs,
-        source: 'Continuous source-side tail -F + existing safe parser; not a late rotating-file snapshot' } };
+        source: 'Continuous server and daemon tail plus windowed CLI phase records from surviving log files' } };
     await writeJson(join(output, 'host-observer.json'), observerCleanup);
   };
   const requireIdentity = snapshot => {
@@ -147,10 +155,11 @@ async function journey(id, options, runtime = {}) {
     phase = step.op;
     marks.push({ phase, atMs: Date.now() });
     if (runtime.runStep && await runtime.runStep(step, { capture, browser, signal: abort.signal })) { /* Fixture action consumed by the existing journey window. */ }
-    else if (step.op === 'open') await browser(['open', step.path ? new URL(step.path, options.url).href : options.url]);
+    else if (await runBrowserJourneyStep(step, {
+      url: options.url, browser, cdp: options.cdp, pageId: capture.cdp.pageId, signal: abort.signal,
+    })) { /* Shared browser action. */ }
     else if (step.op === 'home') await browser(['wait', options['home-selector']]);
     else if (step.op === 'idle') await delay(step.ms, undefined, { signal: abort.signal });
-    else if (step.op === 'browser') await browser(step.args);
     else if (step.op === 'restore') {
       if (!options['restore-stdin']) throw new Error('J1 cold requires a fresh QA browser and --restore-stdin');
       await navigateToRestoreInput(browser, capture.evaluate);
@@ -163,7 +172,7 @@ async function journey(id, options, runtime = {}) {
   try {
     capture = await startCapture({ cdp: options.cdp, pageId: options['page-id'], cache: options.cache, captureMode: options['capture-mode'], signal: abort.signal,
       profiling, outputDir: output, measurementDurationMs: definition.measurementDurationMs });
-    phase = 'host-observer-setup'; logObserver = await (runtime.startHostObserver ?? startHostObserver)();
+    phase = 'host-observer-setup'; logObserver = await (runtime.startHostObserver ?? startHostObserver)(options.stack);
     // Keep our CDP observer alive after SIGINT: finish and cleanup need it.
     // Child browser commands are interrupted separately by the command owner.
     if (viewportDeclaration) await browser(['set', 'viewport', ...viewportDeclaration.split('x')]);
@@ -194,7 +203,9 @@ async function journey(id, options, runtime = {}) {
     phase = 'host-after'; requireIdentity(hostAfter);
     if (JSON.stringify(hostBefore.identity) !== JSON.stringify(hostAfter.identity)) throw new Error('Runtime identity changed during capture');
     for (const role of ['server', 'daemon']) if (hostBefore[role]?.pid !== hostAfter[role]?.pid) throw new Error(`${role} process changed during capture`);
-    const server = summarizeLogs(hostAfter.logs.records, browserResult);
+    const server = summarizeLogs([
+      ...hostAfter.logs.records, ...(browserResult.react.journeyPhases ?? []),
+    ], browserResult);
     const storeTelemetry = summarizeSyncPerformanceSummaries(browserResult.telemetry);
     const telemetryMeasured = storeTelemetry.events.some(event => event.name === 'sync.performance.scenario.perf-capture-end');
     const receivedSockets = browserResult.sockets.filter(event => event.direction === 'received');
@@ -214,6 +225,8 @@ async function journey(id, options, runtime = {}) {
       storeNotifications: telemetryMeasured ? storeTelemetry.events.find(event => event.name === 'sync.store.storage.notify')?.count ?? 0 : null,
       selectorEvaluations: telemetryMeasured ? storeTelemetry.events.filter(event => event.name.startsWith('sync.store.storage.selector.')).reduce((sum, event) => sum + event.count, 0) : null,
       databaseAttempts: server.http.length || server.db.attempts ? server.db.attempts : null,
+      sqliteStatementAttempts: server.db.sqliteStatementAttempts,
+      sqliteRequestsWithObservedAttempts: server.db.sqliteStatementAttempts === null ? null : server.db.sqliteRequestsWithObservedAttempts,
       databaseTransactionPhases: server.http.length || server.db.phaseRecords ? server.db.transactionPhaseRecords : null,
       databasePhaseRecords: server.http.length || server.db.phaseRecords ? server.db.phaseRecords : null,
       serverRequests: server.http.length || server.db.attempts ? server.http.length : null,
@@ -221,11 +234,14 @@ async function journey(id, options, runtime = {}) {
       browserRpcCalls: browserResult.sockets.filter(event => event.direction === 'sent' && event.event === 'rpc-call').length };
     if (profiling) {
       const trace = browserResult.profiling?.trace?.summary;
+      const browserObservations = browserResult.profiling?.trace?.browserObservations;
       Object.assign(counts, { mainThreadBusyMs: trace?.mainThreadBusyMs ?? null, mainThreadBusyFraction: trace?.busyFraction ?? null,
         longAnimationFrames: browserResult.react.diagnostics?.loafs?.length ?? null,
         reactTrackMeasures: browserResult.react.diagnostics?.reactMeasures?.length ?? null,
         changedKeyNotifications: browserResult.react.diagnostics?.storeNotificationsAvailable ? browserResult.react.diagnostics.storeNotifications.length : null,
-        sampledAllocationBytes: browserResult.profiling?.heap?.summary.sampledBytes ?? null });
+        sampledAllocationBytes: browserResult.profiling?.heap?.summary.sampledBytes ?? null,
+        peakSampledRendererJsHeapBytes: browserObservations?.peakSampledRendererJsHeapBytes ?? null,
+        maxCompositorDrawAndSwapMs: browserObservations?.maxCompositorDrawAndSwapMs ?? null });
     }
     const assertions = definition.assertions?.settledHome ? evaluateSettledHome({
       trace: { ...browserResult.profiling?.trace?.summary, dataLossOccurred: browserResult.profiling?.trace?.dataLossOccurred },
@@ -237,7 +253,18 @@ async function journey(id, options, runtime = {}) {
     counts.sqlStatements = Number.isSafeInteger(windowHostStart.sqlStatements) && Number.isSafeInteger(windowHostEnd.sqlStatements)
       && windowHostEnd.sqlStatements >= windowHostStart.sqlStatements && sqlStatisticsUnchanged
       ? windowHostEnd.sqlStatements - windowHostStart.sqlStatements : null;
-    const gaps = [];
+    const gaps = [...server.journeyGaps];
+    const expectedJourney = definition.assertions?.completeJourney;
+    if (expectedJourney) {
+      const observed = server.journeyPhases.filter(journey => journey.kind === expectedJourney &&
+        journey.spans.some(span => span.role === 'ui'));
+      if (!observed.length) gaps.push(`${expectedJourney}: no correlated UI action and completion`);
+      for (const journey of observed) {
+        if (journey.missingBoundaries.length) {
+          gaps.push(`${expectedJourney}: missing ${journey.missingBoundaries.join(', ')}`);
+        }
+      }
+    }
     if (backendProfileRoles.length && backendProfiles?.status !== 'CAPTURED') gaps.push('Requested backend CPU/event-loop capture incomplete; see backend-profiles.json');
     if (observerCleanup?.status !== 'CLOSED') gaps.push('Continuous host log observer failed; full-window server/daemon counts not established');
     if (expectedInstrumentation && !telemetryMeasured) gaps.push('UI telemetry absent or disabled; no store counters established');
@@ -343,14 +370,68 @@ async function journey(id, options, runtime = {}) {
   }
 }
 
+async function printRecentJourneys([countOption, ...paths]) {
+  const count = Number(/^--last=([1-9]\d*)$/.exec(countOption)?.[1]);
+  if (!Number.isSafeInteger(count) || paths.length === 0) {
+    console.error('Usage: perf.mjs recent --last=N LOCAL_LOG [LOCAL_LOG ...]');
+    process.exitCode = 1;
+    return;
+  }
+  let records;
+  try {
+    records = await readLocalJourneyRecords([...new Set(paths)]);
+  } catch {
+    console.error('Unable to read one of the local log files');
+    process.exitCode = 1;
+    return;
+  }
+  const recent = summarizeJourneyPhases(records).sort((left, right) => left.endMs - right.endMs).slice(-count);
+  process.exitCode = recent.length && recent.every(journey => journey.status !== 'INCOMPLETE') ? 0 : 2;
+  if (!recent.length) console.log('No correlated journeys in the supplied logs');
+  for (const journey of recent) {
+    console.log(`\n${new Date(journey.startMs).toISOString()} ${journey.kind} ${journey.status}`);
+    console.log('| Phase | End offset (ms) | Duration (ms) |\n| --- | ---: | ---: |');
+    for (const span of journey.spans) {
+      console.log(`| ${span.phase} | ${span.atMs - journey.startMs} | ${span.durationMs ?? '—'} |`);
+    }
+    for (const gap of journey.gaps) console.log(formatJourneyGap(journey.kind, gap));
+    for (const boundary of journey.missingBoundaries) console.log(`Missing journey boundary: ${boundary}`);
+    for (const freeze of journey.freezes) {
+      console.log(`Freeze observed in window: ${freeze.processRole} ${freeze.operations?.join(', ') || freeze.operation} ${freeze.maxDelayMs} ms`);
+    }
+  }
+}
+
 export async function runPerformanceCli(argv = process.argv.slice(2), runtime = {}) {
   const [mode, id, after] = argv;
+  if (mode === 'run') {
+    try {
+      process.exitCode = await (await import('./suite.mjs')).runSuite(argv.slice(1), process.env.HAPPIER_STACK_INVOKED_CWD);
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (mode === 'recent') return await printRecentJourneys(argv.slice(1));
+  if (mode === 'ademark' || mode === 'paired') {
+    try {
+      const result = mode === 'ademark'
+        ? await (await import('./ademark.mjs')).replayAdemarkSamples(argv.slice(1))
+        : await (await import('./paired-command.mjs')).runPairedCommands(id);
+      process.stdout.write(JSON.stringify(result) + '\n');
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+    return;
+  }
   const options = Object.fromEntries(argv.slice(2).filter(arg => arg.startsWith('--')).map(arg => {
     const index = arg.indexOf('='); return index < 0 ? [arg.slice(2), true] : [arg.slice(2, index), arg.slice(index + 1)];
   }));
   if (mode === 'compare' && id && after) await compare(id, after);
   else if (mode === 'journey' && id) await journey(id, options, runtime).catch(error => { console.error(error.message); process.exitCode = 1; });
-  else console.log('node apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs journey J1|J13|J13-settled --session=P0-H --cdp=http://127.0.0.1:PORT --url=QA_URL --home-selector=CSS --cache=cold|warm --ui-mode=export|dev --capture-mode=timing|counts [--profiling] [--backend-profile=server,daemon] [--restore-stdin] [--out=NEW_DIRECTORY] [--journey=JSON_PATH] [--page-id=ID]\nnode apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs compare BEFORE_DIRECTORY AFTER_DIRECTORY');
+  else console.log('hstack perf run --suite requests|bytes|ademark|timing|all|core [--flow NAME] [--compare REF]\nnode apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs journey J1|J13|J13-settled --session=P0-H --cdp=http://127.0.0.1:PORT --url=QA_URL --home-selector=CSS --cache=cold|warm --ui-mode=export|dev --capture-mode=timing|counts [--profiling] [--backend-profile=server,daemon] [--restore-stdin] [--out=NEW_DIRECTORY] [--journey=JSON_PATH] [--page-id=ID]\nnode apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs compare BEFORE_DIRECTORY AFTER_DIRECTORY\nnode apps/stack/scripts/perf/perf.mjs ademark --bed NAME --host HOST --n COUNT --samples PATH\nnode apps/stack/scripts/perf/perf.mjs recent --last=N LOCAL_LOG [LOCAL_LOG ...]\nnode apps/stack/scripts/perf/perf.mjs paired CONFIG.json\nnode apps/stack/scripts/perf/perf.mjs ademark --paired CONFIG.json');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await runPerformanceCli();

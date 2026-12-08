@@ -1,0 +1,139 @@
+import { z } from 'zod/mini';
+import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
+import { DeploymentTelemetryFunnelStepsV1Schema, DeploymentTelemetryFunnelV1Schema, DeploymentTelemetryNamedFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+
+export { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+
+const text = z.string().check(z.minLength(1));
+const integer = z.number().check(z.int(), z.nonnegative());
+const positive = z.number().check(z.int(), z.positive());
+const nullableCount = z.nullable(integer);
+const scalar = z.union([z.string(), z.number(), z.boolean()]);
+const properties = z.record(z.string(), scalar);
+const dimensions = ['event', 'path', 'referrer', 'utm_source', 'utm_medium', 'utm_campaign', 'device', 'browser', 'os', 'release', 'service'] as const;
+const operator = z.enum(['is', 'is_not']);
+
+const AnalyticsFilterV1Schema = z.union([
+    z.strictObject({ kind: z.enum(dimensions), operator, value: z.string() }),
+    z.strictObject({ kind: z.literal('property'), key: text, operator, value: scalar }),
+]);
+const AnalyticsBreakdownDimensionV1Schema = z.union([
+    z.strictObject({ kind: z.enum(dimensions) }),
+    z.strictObject({ kind: z.enum(['entry', 'exit']) }),
+    z.strictObject({ kind: z.literal('property'), key: text }),
+]);
+
+export const ANALYTICS_INGEST_LIMITS_V1 = Object.freeze({
+    batchEvents: 100, eventBytes: 15 * 1024, bodyBytes: 256 * 1024, propertyBytes: 4 * 1024,
+});
+
+const boundedText = (max: number) => z.string().check(z.minLength(1), z.maxLength(max));
+const boundedPath = z.string().check(z.maxLength(1024));
+const ingestProperties = z.record(z.string().check(z.maxLength(64)), z.union([
+    z.string().check(z.maxLength(512)), z.number(), z.boolean(),
+])).check(z.refine(value => Object.keys(value).length <= 32));
+
+const AnalyticsIngestEventV1Schema = z.strictObject({
+    id: z.optional(text), at: z.optional(integer), name: boundedText(128),
+    path: z.nullish(boundedPath), referrer: z.nullish(boundedPath), actorId: z.nullish(boundedText(128)),
+    utm_source: z.nullish(z.string()), utm_medium: z.nullish(z.string()), utm_campaign: z.nullish(z.string()),
+    serviceName: z.nullish(boundedText(128)), serviceVersion: z.nullish(boundedText(128)), properties: z.optional(ingestProperties),
+});
+export const AnalyticsIngestBatchV1Schema = projectZodProtocolSchema(z.strictObject({ events: z.array(AnalyticsIngestEventV1Schema).check(z.maxLength(ANALYTICS_INGEST_LIMITS_V1.batchEvents)) }));
+export type AnalyticsEventV1 = ReturnType<typeof AnalyticsIngestBatchV1Schema.parse>['events'][number] & {
+    id: string; at: number; device?: string; browser?: string; os?: string;
+};
+
+const address = { serverId: text, environmentId: text };
+const time = { since: integer, until: integer };
+const selection = { ...time, filters: z.optional(z.array(AnalyticsFilterV1Schema)) };
+const page = { limit: positive.check(z.maximum(PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1)), offset: z.optional(integer) };
+const range = <T extends { since: number; until: number }>() => z.refine<T>(value => value.since < value.until);
+const namesInput = z.strictObject({ limit: page.limit, offset: page.offset, ...address, ...time }).check(range());
+const propertiesInput = z.strictObject({ ...address, ...time, ...page, event: z.optional(text) }).check(range());
+const trendInput = z.strictObject({ ...address, ...selection, bucketMs: positive, event: z.optional(text) }).check(range());
+const breakdownInput = z.strictObject({ ...address, ...selection, ...page, dimension: AnalyticsBreakdownDimensionV1Schema }).check(range());
+const retentionInput = z.strictObject({ ...address, ...selection, dayOffsets: z.optional(z.array(integer)) }).check(range());
+const liveInput = z.strictObject(address);
+const funnelReadInput = z.strictObject({ ...address, ...selection, funnelId: z.optional(text) }).check(range());
+const funnelSetInput = z.strictObject({
+    ...address,
+    expectedRevision: integer,
+    funnelId: z.optional(text),
+    name: z.optional(text),
+    steps: z.optional(DeploymentTelemetryFunnelStepsV1Schema),
+    delete: z.optional(z.literal(true)),
+    funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema).check(z.minLength(1))),
+}).check(z.refine(({ funnelId, name, steps, delete: remove, funnels }) => {
+    if (funnels) return !funnelId && !name && !steps && !remove;
+    if (remove) return !!funnelId && !name && !steps;
+    return funnelId ? !!(steps || name) : !!steps && !name;
+}, { message: 'Provide steps, a named edit, a funnel to delete, or a full list' }));
+
+const breakdownRow = z.strictObject({ key: z.string(), events: integer, uniqueActors: nullableCount });
+const bucket = z.strictObject({ at: integer, events: integer, uniqueActors: nullableCount });
+const trendResult = z.strictObject({ totalEvents: integer, uniqueActors: nullableCount, buckets: z.array(bucket) });
+const breakdownResult = z.strictObject({ rows: z.array(breakdownRow), hasMore: z.boolean() });
+const retentionPoint = z.strictObject({ dayOffset: integer, actors: nullableCount, rate: z.nullable(z.number()) });
+const retentionResult = z.strictObject({
+    cohorts: z.array(z.strictObject({ at: integer, actors: integer, retention: z.array(retentionPoint) })),
+    stickiness: z.strictObject({
+        dau: integer, wau: integer, mau: integer,
+        dauOverWau: z.nullable(z.number()), dauOverMau: z.nullable(z.number()), wauOverMau: z.nullable(z.number()),
+    }),
+});
+const liveResult = z.strictObject({
+    since: integer, until: integer, buckets: z.array(bucket), activePages: z.array(breakdownRow),
+    recentEvents: z.array(z.strictObject({ id: text, at: integer, name: text, path: z.nullable(z.string()) })),
+});
+const funnelStep = z.strictObject({ index: integer, event: text, actors: integer,
+    conversionFromStart: z.number(), dropoffFromPrevious: z.number(), medianSecondsFromPrevious: z.nullable(z.number()) });
+const funnelReadResult = z.strictObject({
+    definition: z.nullable(DeploymentTelemetryFunnelV1Schema),
+    steps: z.array(funnelStep),
+    activeFunnelId: z.optional(text),
+    funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
+});
+
+const exportEvent = z.strictObject({
+    id: text, at: integer, name: text,
+    path: z.nullish(z.string()), referrer: z.nullish(z.string()), actorId: z.nullish(z.string()),
+    utm_source: z.nullish(z.string()), utm_medium: z.nullish(z.string()), utm_campaign: z.nullish(z.string()),
+    serviceName: z.nullish(z.string()), serviceVersion: z.nullish(z.string()), properties: z.optional(properties),
+    device: z.nullish(z.string()), browser: z.nullish(z.string()), os: z.nullish(z.string()),
+});
+const exportFormat = z.enum(['json', 'ndjson']);
+const exportPagination = { hasMore: z.boolean(), nextOffset: z.nullable(integer) };
+
+/** The same closed operands and results are used by every transport of the analytics Actions. */
+export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
+    names: { input: projectZodProtocolSchema(namesInput), result: projectZodProtocolSchema(z.strictObject({
+        events: z.array(z.strictObject({ name: text, count: integer })), hasMore: z.boolean(),
+    })) },
+    properties: { input: projectZodProtocolSchema(propertiesInput), result: projectZodProtocolSchema(z.strictObject({
+        propertyKeys: z.array(text), hasMore: z.boolean(),
+    })) },
+    trend: { input: projectZodProtocolSchema(trendInput), result: projectZodProtocolSchema(trendResult) },
+    breakdown: { input: projectZodProtocolSchema(breakdownInput), result: projectZodProtocolSchema(breakdownResult) },
+    retention: { input: projectZodProtocolSchema(retentionInput), result: projectZodProtocolSchema(retentionResult) },
+    live: { input: projectZodProtocolSchema(liveInput), result: projectZodProtocolSchema(liveResult) },
+    export: {
+        input: projectZodProtocolSchema(z.strictObject({ ...address, ...time, ...page, format: z.optional(exportFormat) }).check(range())),
+        result: projectZodProtocolSchema(z.union([
+            z.strictObject({ ...exportPagination, format: z.literal('json'), events: z.array(exportEvent) }),
+            z.strictObject({ ...exportPagination, format: z.literal('ndjson'), ndjson: z.string() }),
+        ])),
+    },
+    deleteActor: {
+        input: projectZodProtocolSchema(z.strictObject({ ...address, actorId: text })),
+        result: projectZodProtocolSchema(z.strictObject({ deleted: integer })),
+    },
+    funnelRead: { input: projectZodProtocolSchema(funnelReadInput), result: projectZodProtocolSchema(funnelReadResult) },
+    funnelSet: { input: projectZodProtocolSchema(funnelSetInput), result: projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) })) },
+};
+
+export type AnalyticsFilterV1 = NonNullable<ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.input.parse>['filters']>[number];
+export type AnalyticsBreakdownDimensionV1 = ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse>['dimension'];
+export type AnalyticsFunnelDefinitionV1 = NonNullable<ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.result.parse>['definition']>;
+export type AnalyticsFunnelStepV1 = AnalyticsFunnelDefinitionV1['steps'][number];

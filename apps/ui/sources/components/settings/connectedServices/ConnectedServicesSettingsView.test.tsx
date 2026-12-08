@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConnectedServiceIdSchema } from '@happier-dev/protocol';
+import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { AccountProfileSchema, type AccountProfile } from '@happier-dev/protocol/account/profile';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { createMachineFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderScreen as renderUiScreen, standardCleanup } from '@/dev/testkit';
@@ -28,6 +28,9 @@ import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@h
 import { ServerIdentityCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { PluginSourceCustodyV1Schema, type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -71,7 +74,7 @@ const profileState = vi.hoisted(() => ({
         resources: [] as Array<Record<string, unknown>>,
         teamNameById: {} as Record<string, string>,
         homeNameByTeamId: {} as Record<string, string>,
-        currentResourceKeys: new Set<string>(),
+        resourceStatusByKey: new Map(),
         current: true,
         condition: null,
     },
@@ -104,7 +107,7 @@ const daemonAgentProjectionState = vi.hoisted(() => ({
 const projectionReloadSpy = vi.hoisted(() => vi.fn());
 
 const machineState = vi.hoisted(() => ({
-    machines: [] as Array<{ id: string; active: boolean; activeAt?: number; metadata?: { displayName?: string } }>,
+    machines: [] as Array<{ id: string; active: boolean; activeAt?: number; presenceProtocolVersion?: 1; metadata?: { displayName?: string } }>,
 }));
 
 // One settings fixture behind both settings readers, so a narrowed `useSettingsSelector` read and a
@@ -147,9 +150,10 @@ let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>>;
 let prepared = false;
 let daemonReadFails = false;
 let daemonReadUnsupported = false;
+let accountRegistryReadFailure: 'materializations' | 'intents' | null = null;
 let preparedScope = '';
 let purposeBoundary: ReturnType<typeof createConnectedPurposeCatalogHttpBoundary> | undefined;
-installSessionActionRpcBoundary(request => {
+const machineRpcRequests = installSessionActionRpcBoundary(request => {
     if (request.method.endsWith(`:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`)) {
         projectionReloadSpy();
         if (daemonReadUnsupported) return { error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
@@ -216,7 +220,16 @@ async function prepareAccountFixture() {
         const machines = machineState.machines.map(row => createMachineFixture({ ...row,
             metadata: { ...createMachineFixture().metadata!, ...row.metadata }, activeAt: row.activeAt ?? (row.active ? Date.now() : 0) }));
         await account.restore({ accountId: scope.accountId ?? undefined, serverIdentityId: homeIdentity ?? undefined, features,
-            settings: SETTINGS_FIXTURE, machines });
+            settings: SETTINGS_FIXTURE, machines,
+            // A failed Machine read is partial coverage once Account discovery answered.
+            // These notice cases need the real failed Account discovery boundary.
+            httpAnswers: accountRegistryReadFailure ? {
+                [accountRegistryReadFailure === 'materializations'
+                    ? PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']
+                    : PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']]: {
+                    status: 503, body: { error: connectedServiceRegistryState.errorReason },
+                },
+            } : undefined });
         const purposes = createConnectedPurposeCatalogHttpBoundary();
         purposeBoundary = purposes;
         homes.answer(account.serverId, purposes.path, { select: async (_input, request) => {
@@ -262,12 +275,12 @@ async function renderScreen(element: React.ReactElement) {
     const screen = await renderUiScreen(element, { wrapper: ConnectedServicesTestProviders });
     const hasOnlineMachine = machineState.machines.some(machine => machine.active);
     await waitForHomeGovernance(() => expect(getConnectedServiceRegistrySnapshot().status).toBe(
-        wantsStale ? 'ready' : connectedServiceRegistryState.status));
-    if (wantsStale && hasOnlineMachine) {
+        wantsStale && !accountRegistryReadFailure ? 'ready' : connectedServiceRegistryState.status));
+    if (wantsStale && hasOnlineMachine && !accountRegistryReadFailure) {
         // Transient transport failure intentionally retains admitted current
         // declarations. An explicit unsupported reply withdraws that authority.
         daemonReadUnsupported = true;
-        await act(async () => publishMachineContributionRegistryProjectionInvalidation({ serverId: account.serverId, machineId: 'machine-a' }));
+        await act(async () => publishMachineContributionRegistryProjectionInvalidation({ serverId: account.serverId, machineId: 'machine-a' }, 'authority'));
         await waitForHomeGovernance(() => expect(getConnectedServiceRegistrySnapshot().status).toBe('stale'));
     }
     if (profileState.teamCredentialCatalog.resources.length > 0) {
@@ -285,6 +298,7 @@ async function renderScreen(element: React.ReactElement) {
 describe('ConnectedServicesSettingsView', () => {
     beforeEach(async () => {
         daemonReadUnsupported = false;
+        accountRegistryReadFailure = null;
         browser = await installBrowserRuntimeForTests({ url: 'https://connected-services.test/' });
         await account.reset();
         prepared = false;
@@ -305,7 +319,7 @@ describe('ConnectedServicesSettingsView', () => {
         profileState.connectedAccountsV4 = [];
         profileState.activeAccountScope = null;
         profileState.teamCredentialCatalog = {
-            resources: [], teamNameById: {}, homeNameByTeamId: {}, currentResourceKeys: new Set(), current: true, condition: null,
+            resources: [], teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(), current: true, condition: null,
         };
         daemonAgentProjectionState.mergedProviderProjectionById = {
             codex: {
@@ -335,7 +349,8 @@ describe('ConnectedServicesSettingsView', () => {
         }];
         modalAlertSpy.mockClear();
         machineState.machines = [{ id: 'machine-a', active: true, activeAt: Date.now() }];
-        connectedServicesModuleState.searchParams = {};
+        // P8 / O-COLUMNS-R3: the phone index is the collection; these cases exercise its All services overview.
+        connectedServicesModuleState.searchParams = { view: 'all' };
         connectedServicesModuleState.routerPushSpy.mockClear();
         profileState.connectedServicesV2 = [
             {
@@ -348,6 +363,30 @@ describe('ConnectedServicesSettingsView', () => {
     afterEach(async () => {
         await standardCleanup();
         try { await account.reset(); } finally { browser?.restore(); }
+    });
+
+    it('muse.experience.pc14 keeps settled Credentials idle for 60 seconds without timers or requests', async () => {
+        const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
+        // Current Homes push presence transitions; an unmarked row deliberately uses the legacy expiry clock.
+        machineState.machines = [{ id: 'machine-a', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 }];
+        await prepareAccountFixture();
+        vi.useFakeTimers();
+        const census = installTimerCensus();
+        let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+        try {
+            screen = await renderScreen(<ConnectedServicesSettingsView />);
+            await flushHookEffects({ cycles: 3, turns: 3, advanceTimersMs: 20 });
+            expect(screen.findByTestId('connected-services-account:happier.agent.codex/openai-codex:work')).not.toBeNull();
+            const fires = census.readFires();
+            const requests = { http: homes.requests.length, machine: machineRpcRequests.length };
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(census.readFires()).toEqual(fires);
+            expect({ http: homes.requests.length, machine: machineRpcRequests.length }).toEqual(requests);
+        } finally {
+            await screen?.unmount();
+            census.stop();
+            vi.useRealTimers();
+        }
     });
 
     it('opens a Team-shared Connected Service resource on its exact Home route', async () => {
@@ -363,7 +402,7 @@ describe('ConnectedServicesSettingsView', () => {
                 },
             }],
             teamNameById: { 'team-1': 'Acme' }, homeNameByTeamId: { 'team-1': 'Home A' },
-            currentResourceKeys: new Set(['team-1:resource-1']), current: true, condition: null,
+            resourceStatusByKey: new Map([['team-1:resource-1', { kind: 'current' as const }]]), current: true, condition: null,
         };
         const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
         const screen = await renderScreen(<ConnectedServicesSettingsView />);
@@ -376,6 +415,8 @@ describe('ConnectedServicesSettingsView', () => {
     });
 
     it('keeps boundary diagnostics out of the primary row and exposes only bounded product-safe support detail', async () => {
+        // This case exercises the List row; Cards became the device default under owner R7 (2026-11-09).
+        storage.getState().applyLocalSettings({ connectedServicesIndexViewV1: 'list' });
         const longDiagnostic = `unexpected-${'x'.repeat(512)}`;
         connectedServiceRegistryState.entries = [{
             serviceId: 'bitbucket', connectCommand: 'happier connect bitbucket', supportsOauth: false, supportsToken: false,
@@ -389,16 +430,20 @@ describe('ConnectedServicesSettingsView', () => {
 
         const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
         const screen = await renderScreen(<ConnectedServicesSettingsView />);
-        const row = screen.tree.findAllByType(Item).find((item) => item.props.title === 'Bitbucket Cloud');
+        // The service's own state row in its section (Credentials list): its fact line says the one cause.
+        const row = screen.tree.root.findByProps({
+            testID: 'connected-services-index:happier.scm.forge.bitbucket/bitbucket-account:support-details',
+        } as never);
 
-        expect(row).toBeTruthy();
+        expect(row.props.title).toBe('Bitbucket Cloud');
         // One message per service: the highest-priority fact; the rest live on the plugin's own page.
-        expect(row?.props.subtitle).toContain('common.blocked');
-        expect(row?.props.subtitle).not.toContain('missing_runtime');
-        expect(row?.props.subtitle).not.toContain('/private/plugin/error');
-        expect(row?.props.subtitle).not.toContain('/unexpected/path-shaped-diagnostic');
-        expect(row?.props.subtitle).not.toContain('token=never-render-this-primary');
-        expect(row?.props.subtitle).not.toContain(longDiagnostic);
+        // The service-specific reason leads (no bare "Blocked"), as product copy only.
+        expect(row.props.subtitle).toContain('connectedServicesSettings.runtimeNotLoaded');
+        expect(row.props.subtitle).not.toContain('missing_runtime');
+        expect(row.props.subtitle).not.toContain('/private/plugin/error');
+        expect(row.props.subtitle).not.toContain('/unexpected/path-shaped-diagnostic');
+        expect(row.props.subtitle).not.toContain('token=never-render-this-primary');
+        expect(row.props.subtitle).not.toContain(longDiagnostic);
 
         const details = screen.tree.root.findByProps({
             testID: 'connected-services-index:happier.scm.forge.bitbucket/bitbucket-account:support-details',
@@ -414,6 +459,7 @@ describe('ConnectedServicesSettingsView', () => {
     });
 
     it('keeps projection failure detail product-safe in the failure banner, and retries the read', async () => {
+        accountRegistryReadFailure = 'materializations';
         connectedServiceRegistryState.status = 'error';
         connectedServiceRegistryState.errorReason = '/private/plugin/registry?token=never-render-this';
         connectedServiceRegistryState.entries = [];
@@ -426,8 +472,8 @@ describe('ConnectedServicesSettingsView', () => {
             testID: 'connected-services-projection-error',
         } as never);
 
-        // The banner shows the presented diagnostic, never the raw reason, anywhere on the page.
-        expect(String(banner.props.description)).toBe('connectedServicesSettings.projectionErrorDescription');
+        // The quiet line shows the presented diagnostic, never the raw reason, anywhere on the page.
+        expect(String(banner.props.reason)).toBe('connectedServicesSettings.projectionErrorDescription');
         const leaked = screen.tree.root.findAll((node) => Object.values(node.props ?? {}).some((value) => (
             typeof value === 'string' && (value.includes('/private/plugin/registry') || value.includes('token=never-render-this'))
         )));
@@ -440,7 +486,35 @@ describe('ConnectedServicesSettingsView', () => {
         await waitForHomeGovernance(() => expect(projectionReloadSpy).toHaveBeenCalledTimes(1));
     });
 
+    it('says in the rail\'s "+" menu when Account discovery failed, keeps saved accounts choosable, and retries that read once', async () => {
+        accountRegistryReadFailure = 'materializations';
+        connectedServiceRegistryState.status = 'error';
+        connectedServiceRegistryState.errorReason = 'transport';
+        connectedServiceRegistryState.entries = [];
+        profileState.connectedServicesV2 = [{ serviceId: 'openai-codex', profiles: [{ profileId: 'work', status: 'connected' }] }];
+        const { ConnectedServicesRail } = await import('./collection/ConnectedServicesRail');
+        const { HappierCollectionAddMenu } = await import('@happier-dev/plugin-ui/presentation');
+        const screen = await renderScreen(<ConnectedServicesRail />);
+
+        // The rail's own "+" (the closed menu: its notice and choices are already composed).
+        const menu = screen.findAllByType(HappierCollectionAddMenu).find((node) => node.props.testID === 'connected-services-add-menu');
+        expect(menu).toBeTruthy();
+        const notice = menu!.props.notice;
+        // The menu says plainly that its list is incomplete, with the page's same Retry; the page line keeps the reason.
+        expect(notice).toMatchObject({ text: 'connectedServicesSettings.addMenuIncomplete', action: { label: 'common.retry' } });
+        expect(menu!.props.items.map((item: { id: string }) => item.id)).toContain('account:happier.agent.codex/openai-codex');
+
+        projectionReloadSpy.mockClear();
+        await act(async () => { notice.action.onPress(); });
+        await waitForHomeGovernance(() => expect(projectionReloadSpy).toHaveBeenCalledTimes(1));
+        await act(async () => { await Promise.resolve(); });
+        expect(projectionReloadSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('shows a stale registry read failure once while retaining accounts and service-specific causes', async () => {
+        // The Machine inventory answers before Account declaration discovery fails.
+        accountRegistryReadFailure = 'intents';
+        storage.getState().applyLocalSettings({ connectedServicesIndexViewV1: 'list' });
         connectedServiceRegistryState.status = 'stale';
         connectedServiceRegistryState.errorReason = 'transport';
         connectedServiceRegistryState.entries = [{
@@ -457,55 +531,44 @@ describe('ConnectedServicesSettingsView', () => {
         profileState.connectedServicesV2 = [{ serviceId: 'openai-codex', profiles: [{ profileId: 'work', status: 'connected' }] }];
         projectionReloadSpy.mockClear();
         const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
-        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
         const screen = await renderScreen(<ConnectedServicesSettingsView />);
 
-        const notices = screen.findAllByType(AttentionBanner).filter((node) => node.props.testID === 'connected-services-projection-error');
+        const notices = screen.findAllByType(SurfaceStateCard).filter((node) => node.props.testID === 'connected-services-projection-error');
         expect(notices).toHaveLength(1);
-        expect(notices[0]?.props.description).toBe('connectedServicesSettings.projectionErrorDescription');
+        expect(notices[0]?.props.reason).toBe('connectedServicesSettings.projectionErrorDescription');
         expect(screen.findByTestId('connected-services-account:happier.agent.codex/openai-codex:work')).not.toBeNull();
-        const serviceRows = screen.findAllByType(Item);
-        expect(serviceRows.find((node) => node.props.title === 'ChatGPT')?.props.subtitle ?? '').not.toContain('common.unavailable');
+        // A stale read never says the readable service is unavailable; the blocked one says its own cause once.
         expect(screen.findByTestId('connected-services-index:happier.agent.codex/openai-codex:support-details')).toBeNull();
+        expect(screen.findByTestId('connected-services-index:happier.agent.codex/openai-codex:state')).toBeNull();
         expect(screen.findByTestId('connected-services-service:happier.agent.codex/openai-codex:add-account')).toBeNull();
-        expect(serviceRows.find((node) => node.props.title === 'Bitbucket Cloud')?.props.subtitle).toContain('common.blocked');
-        expect(screen.findByTestId('connected-services-index:happier.scm.forge.bitbucket/bitbucket-account:support-details')).not.toBeNull();
+        expect(screen.tree.root.findByProps({ testID: 'connected-services-index:happier.scm.forge.bitbucket/bitbucket-account:support-details' } as never)
+            .props.subtitle).toContain('connectedServicesSettings.runtimeNotLoaded');
         projectionReloadSpy.mockClear();
         await pressTestInstanceAsync(screen.tree.root.findByProps({ testID: 'connected-services-projection-retry' } as never));
         await waitForHomeGovernance(() => expect(projectionReloadSpy).toHaveBeenCalledOnce());
     });
 
-    it('says which machine offers no service and leads to Agents', async () => {
+    it.each([true, false])('offers bundled Account-direct setup with no daemon services and machine online=%s', async online => {
         profileState.activeAccountScope = { serverId: 'server-1', accountId: 'account-1' };
         connectedServiceRegistryState.status = 'ready';
         connectedServiceRegistryState.entries = [];
         profileState.connectedServicesV2 = [];
-        const machine = createMachineFixture({ id: 'machine-a', activeAt: Date.now() });
+        const machine = createMachineFixture({ id: 'machine-a', active: online, activeAt: online ? Date.now() : 0 });
         machineState.machines = [{ id: machine.id, active: machine.active, activeAt: machine.activeAt,
             metadata: { displayName: 'lima-happier-fresh' } }];
         const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
         const screen = await renderScreen(<ConnectedServicesSettingsView />);
 
-        const empty = screen.tree.root.findAll((node) => node.props.testID === 'connected-services-empty')[0];
-        expect(empty?.props.reason).toBe('connectedServicesSettings.emptyNoServiceOnMachine lima-\u2060happier-\u2060fresh');
-        empty?.props.action?.onPress();
-        expect(connectedServicesModuleState.routerPushSpy).toHaveBeenCalledWith('/(app)/settings/agents');
-        machineState.machines = [];
-    });
-
-    it('asks for an online machine when none is, and leads to Machines', async () => {
-        connectedServiceRegistryState.status = 'ready';
-        connectedServiceRegistryState.entries = [];
-        profileState.connectedServicesV2 = [];
-        machineState.machines = [{ id: 'machine-a', active: false, metadata: { displayName: 'lima-happier-fresh' } }];
-        const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
-        const screen = await renderScreen(<ConnectedServicesSettingsView />);
-
-        const empty = screen.tree.root.findAll((node) => node.props.testID === 'connected-services-empty')[0];
-        expect(empty?.props.reason).toBe('connectedServicesSettings.emptyNoMachineOnline');
-        empty?.props.action?.onPress();
-        expect(connectedServicesModuleState.routerPushSpy).toHaveBeenCalledWith('/(app)/settings/machines');
-        machineState.machines = [];
+        // The bundled Gemini declaration's accountDirectSave mode is Account
+        // authoring authority even when no Machine publishes a service. A
+        // Machine prerequisite here would hide a usable sign-in path.
+        const connect = 'connected-service-setup:connect:happier.agent.gemini/gemini-account';
+        await vi.waitFor(() => expect(screen.findHostByTestId(connect), screen.getTextContent()).not.toBeNull());
+        expect(screen.findHostByTestId('connected-services-empty')).toBeNull();
+        await screen.pressByTestIdAsync(connect);
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        expect(connectedServicesModuleState.routerPushSpy).not.toHaveBeenCalled();
     });
 
     it('renders first-run setup blocks when agents have services to connect', async () => {
@@ -525,20 +588,20 @@ describe('ConnectedServicesSettingsView', () => {
     });
 
     it.each([
-        [{ connect: '1' }, { kind: 'catalog' }],
+        [{ connect: '1' }, {}],
         [{ connect: '1', service: 'happier.agent.codex/openai-codex' }, {
-            kind: 'service', serviceKey: 'happier.agent.codex/openai-codex',
+            service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
         }],
-    ])('opens a setup request from the collection deep link without navigating', async (params, request) => {
+    ])('opens the shared sheet from the collection deep link without navigating', async (params, request) => {
         connectedServicesModuleState.searchParams = params;
         const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
         const { tree } = await renderScreen(<ConnectedServicesSettingsView />);
-        const setup = tree.root.findByType(ConnectedServicesConnectMore);
-
-        expect(tree.findByType(ConnectedServiceSetupPanel).props.target).toEqual(request);
+        expect(modalShowSpy).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+            request: expect.objectContaining(request),
+        }) }));
         expect(connectedServicesModuleState.routerPushSpy).not.toHaveBeenCalled();
-        await act(async () => setup.props.onRequestHandled());
-        expect(tree.root.findByType(ConnectedServicesConnectMore).props.request).toBeNull();
+        await act(async () => modalShowSpy.mock.calls.at(-1)?.[0].onRequestClose?.());
+        expect(tree.root.findByType(ConnectedServicesConnectMore).props.request).toBeUndefined();
     });
 
     it('shows the destination purpose default on Agent sign-in with the retired Settings root absent', async () => {
@@ -650,8 +713,10 @@ describe('ConnectedServicesSettingsView', () => {
         const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
         const { t } = await import('@/text');
         const screen = await renderScreen(<ConnectedServicesSettingsView />);
-        expect.soft(screen.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:work:star')?.props.accessibilityLabel)
-            .toBe(t('connectedServicesPool.defaultFor', { agent: 'Codex' }));
+        // The default menu is on cards (and the account); a list row keeps one trailing thing (crHome A).
+        await screen.pressByTestIdAsync('connected-services-index.view:grid');
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:work:star')?.props.accessibilityLabel)
+            .toBe(t('connectedServicesPool.defaultFor', { agent: 'Codex' })));
         await act(async () => applyConnectedAccountCatalogSnapshot(scope, 'purposes', {
             status: 'unavailable', reason: 'account-mode-mismatch',
         }, true));
@@ -659,6 +724,8 @@ describe('ConnectedServicesSettingsView', () => {
         expect(unavailableControl?.props.accessibilityState).toMatchObject({ disabled: true });
         expect(unavailableControl?.props.accessibilityLabel).toBe('connectedServicesPool.makeDefaultA11y');
         expect(unavailableControl?.props.accessibilityHint).toBe('common.unavailable');
+        // The view is a device preference: put List back for the cases after this one.
+        storage.getState().applyLocalSettings({ connectedServicesIndexViewV1: 'list' });
     });
 
     it('renders default-auth rows from the live qualified external Agent projection', async () => {
@@ -707,7 +774,7 @@ describe('ConnectedServicesSettingsView', () => {
             resources: [resource],
             teamNameById: { 'team-1': 'Acme' },
             homeNameByTeamId: { 'team-1': 'Home A' },
-            currentResourceKeys: new Set(['team-1:resource-1']),
+            resourceStatusByKey: new Map([['team-1:resource-1', { kind: 'current' as const }]]),
             current: true,
             condition: null,
         };
@@ -720,7 +787,7 @@ describe('ConnectedServicesSettingsView', () => {
             teamCredentialResources: [resource],
             teamNameById: { 'team-1': 'Acme' },
         });
-        expect(row?.props.currentTeamCredentialResourceKeys).toEqual(new Set(['team-1:resource-1']));
+        expect(row?.props.teamCredentialResourceStatusByKey).toEqual(new Map([['team-1:resource-1', { kind: 'current' as const }]]));
     });
 
     it('lets search reach the per-agent default sign-in rows through the first of them', async () => {
@@ -762,7 +829,7 @@ describe('ConnectedServicesSettingsView', () => {
         );
     });
 
-    it('routes a default-auth connect action through its exact projected qualified owner', async () => {
+    it('opens default-auth Connect through its exact projected qualified owner', async () => {
         connectedServiceRegistryState.entries = [{
             serviceId: 'openai-codex',
             service: {
@@ -778,36 +845,76 @@ describe('ConnectedServicesSettingsView', () => {
         const { ConnectedServicesAgentSignInView } = await import('./collection/ConnectedServicesAgentSignInView');
         const tree = (await renderScreen(<ConnectedServicesAgentSignInView />)).tree;
 
-        await tree
-            .findAllByType(ConnectedServicesDefaultAuthRow)[0]
+        const opening = tree.findAllByType(ConnectedServicesDefaultAuthRow)[0]
             .props.onOpenConnectedServicesSettings('openai-codex');
-
         expect(modalAlertSpy).not.toHaveBeenCalled();
-        expect(connectedServicesModuleState.routerPushSpy).toHaveBeenCalledWith({
-            pathname: '/(app)/settings/connected-services/connect',
-            params: {
-                service: 'happier.agent.codex/openai-codex',
-            },
-        });
+        expect(modalShowSpy).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+            request: expect.objectContaining({ service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }),
+        }) }));
+        expect(connectedServicesModuleState.routerPushSpy).not.toHaveBeenCalled();
+        await act(async () => modalShowSpy.mock.calls.at(-1)?.[0].onRequestClose?.());
+        await opening;
     });
 
-    it('routes a released legacy fallback through its generated exact identity', async () => {
+    it.each(['rail', 'agent', 'pool'] as const)('settles a successful %s Connect in Credentials and dismisses without changing defaults or membership', async surface => {
+        const { ConnectedServicesRail, ConnectedServicesRailView } = await import('./collection/ConnectedServicesRail');
+        const { QualifiedPoolDetail } = await import('./pools/QualifiedPoolDetail');
+        const { QualifiedPoolDetailView } = await import('./pools/QualifiedPoolDetailView');
+        const { ConnectedAccountSettled } = await import('./setup/ConnectedAccountSettled');
+        const { ConnectedServiceAuthGroupPolicyV2Schema } = await import('@happier-dev/protocol/connect/connected-service-schemas');
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const connected = { service, accountId: 'new-account-before-inventory' };
+        const mutations = { mutating: false, patch: vi.fn(), patchMember: vi.fn(), addMember: vi.fn(),
+            removeMember: vi.fn(), setActiveAccount: vi.fn(), delete: vi.fn() };
+        const screen = await renderScreen(surface === 'rail' ? <ConnectedServicesRail />
+            : surface === 'agent' ? <ConnectedServicesAgentSignInView />
+            : <><ConnectedServicesAgentSignInView /><QualifiedPoolDetail serviceLabel="Codex" accounts={[]} mutations={mutations} group={{
+                ref: { service, groupId: 'primary' }, displayName: 'Work pool',
+                policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeAccountId: null,
+                revision: { protocol: 'v4', incarnation: 'pool-fixture', generation: 1, runtimeStateRevision: 1 },
+                state: { status: 'ready' }, members: [],
+            }} /></>);
+        expect(screen.tree.findAllByType(ConnectedAccountSettled)).toHaveLength(0);
+        const open = () => surface === 'rail'
+            ? screen.tree.findByType(ConnectedServicesRailView).props.onAddAccount(screen.tree.findByType(ConnectedServicesRailView).props.model.sheets[0])
+            : surface === 'agent'
+                ? screen.tree.findAllByType(ConnectedServicesDefaultAuthRow)[0].props.onOpenConnectedServicesSettings('openai-codex')
+                : screen.tree.findByType(QualifiedPoolDetailView).props.onConnectAccount();
+        let pending: unknown;
+        await act(async () => { pending = open(); });
+        await act(async () => { modalShowSpy.mock.calls.at(-1)![0].onRequestClose?.(); });
+        await pending;
+        expect(screen.tree.findAllByType(ConnectedAccountSettled)).toHaveLength(0);
+        await act(async () => { pending = open(); });
+        const before = purposeBoundary?.writes.length ?? 0;
+        await act(async () => { modalShowSpy.mock.calls.at(-1)![0].props?.onResult({ kind: 'connected', account: connected, includesApiKey: true }); });
+        await pending;
+        const settlement = screen.tree.findAllByType(ConnectedAccountSettled);
+        expect(settlement).toHaveLength(1);
+        expect(settlement[0].props.account).toEqual(connected);
+        expect(screen.findHostByTestId('connected-services-settle:included-api-key')).not.toBeNull();
+        await act(async () => { settlement[0].props.onDismiss(); });
+        expect(screen.tree.findAllByType(ConnectedAccountSettled)).toHaveLength(0);
+        expect(mutations.addMember).not.toHaveBeenCalled();
+        expect(purposeBoundary?.writes.length ?? 0).toBe(before);
+        expect(connectedServicesModuleState.routerPushSpy).not.toHaveBeenCalled();
+    });
+
+    it('opens released legacy Connect through its generated exact identity', async () => {
         connectedServiceRegistryState.entries = [];
         profileState.connectedServicesV2 = [];
         const { ConnectedServicesAgentSignInView } = await import('./collection/ConnectedServicesAgentSignInView');
         const tree = (await renderScreen(<ConnectedServicesAgentSignInView />)).tree;
 
-        await tree
-            .findAllByType(ConnectedServicesDefaultAuthRow)[0]
+        const opening = tree.findAllByType(ConnectedServicesDefaultAuthRow)[0]
             .props.onOpenConnectedServicesSettings('openai-codex');
-
         expect(modalAlertSpy).not.toHaveBeenCalled();
-        expect(connectedServicesModuleState.routerPushSpy).toHaveBeenCalledWith({
-            pathname: '/(app)/settings/connected-services/connect',
-            params: {
-                service: 'happier.agent.codex/openai-codex',
-            },
-        });
+        expect(modalShowSpy).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+            request: expect.objectContaining({ service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }),
+        }) }));
+        expect(connectedServicesModuleState.routerPushSpy).not.toHaveBeenCalled();
+        await act(async () => modalShowSpy.mock.calls.at(-1)?.[0].onRequestClose?.());
+        await opening;
     });
 
     it('renders a released V2 profile through the generated adapter without making a scalar row owner', async () => {
@@ -888,7 +995,8 @@ describe('ConnectedServicesSettingsView', () => {
         const tree = (await renderScreen(React.createElement(ConnectedServicesSettingsView))).tree;
 
         const rows = tree.root.findAll((node) => node.props.facts && node.props.accountId);
-        expect(rows.map((row) => row.props.accountId)).toEqual(['reauth', 'retryable', 'connected']);
+        // Needs you leads; the remaining accounts use the model's stable identity order.
+        expect(rows.map((row) => row.props.accountId)).toEqual(['reauth', 'connected', 'retryable']);
         // The fix sits on the account that needs it, not in the service's header.
         expect(rows.map((row) => row.props.signedOut !== null)).toEqual([true, false, false]);
     });

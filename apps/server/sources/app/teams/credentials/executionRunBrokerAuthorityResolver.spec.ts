@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createExecutionRunBrokerCurrentnessResolver } from './executionRunBrokerAuthorityResolver';
+
+const machineRead = vi.hoisted(() => vi.fn(async () => ({ accountId: 'account-one' })));
+// Persistent Machine ownership is a database boundary; routing and response
+// admission remain the real resolver.
+vi.mock('@/storage/db', () => ({ db: { machine: { findUnique: machineRead } } }));
 
 const request = {
     executionRunId: 'run-one',
@@ -11,6 +16,32 @@ const request = {
 };
 
 describe('createExecutionRunBrokerCurrentnessResolver', () => {
+    beforeEach(() => machineRead.mockClear());
+    it('routes a recipient Run read to the worker custodian while preserving the recipient principal', async () => {
+        machineRead.mockResolvedValueOnce({ accountId: 'worker-custodian' });
+        const forwardRpcForUser = vi.fn(async ({ userId, params }: { userId: string; params: unknown }) => {
+            if (userId !== 'worker-custodian') return { ok: false as const, error: 'target_unavailable' };
+            const body = params as Record<string, unknown>;
+            return { ok: true as const, result: {
+                status: 'current', requestNonce: body.requestNonce,
+                serverIdentityId: body.serverIdentityId, requestingAccountId: body.requestingAccountId,
+                workerMachineId: body.workerMachineId, executionRunId: body.executionRunId,
+                occurrenceId: request.expectedOccurrenceId, parentSessionId: 'recipient-session',
+                intent: 'voice_agent', runtimeState: 'active_turn', teamCredentialProviderModel: null,
+            } };
+        });
+        const resolve = createExecutionRunBrokerCurrentnessResolver({
+            app: { forwardRpcForUser }, resolveServerIdentityId: async () => 'srv_home_one',
+            createNonce: () => '11111111-1111-4111-8111-111111111111',
+        });
+        await expect(resolve(request)).resolves.toMatchObject({ ok: true, parentSessionId: 'recipient-session' });
+        expect(forwardRpcForUser).toHaveBeenCalledWith(expect.objectContaining({
+            userId: 'worker-custodian', params: expect.objectContaining({ requestingAccountId: 'account-one' }),
+        }));
+        expect(machineRead).toHaveBeenCalledWith({ where: { id: request.workerMachineId }, select: { accountId: true } });
+        expect(machineRead).toHaveBeenCalledTimes(1);
+    });
+
     it('accepts only an exact nonce/Home/Account/Machine/Run/occurrence response', async () => {
         const forwardRpcForUser = vi.fn(async () => ({ ok: true as const, result: {
             status: 'current',
@@ -140,19 +171,28 @@ describe('createExecutionRunBrokerCurrentnessResolver', () => {
         await expect(resolve(request)).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
     });
 
-    it('distinguishes terminal, nonexistent, and unavailable daemon authority', async () => {
+    it('distinguishes terminal, nonexistent, detached, and temporarily unreadable daemon authority', async () => {
         const outcomes = [
-            [{ ok: true, result: { status: 'not_current', requestNonce: '11111111-1111-4111-8111-111111111111', reason: 'terminal' } }, 'execution_run_terminal'],
-            [{ ok: true, result: { status: 'not_current', requestNonce: '11111111-1111-4111-8111-111111111111', reason: 'not_found' } }, 'execution_run_not_found'],
-            [{ ok: false }, 'execution_run_authority_unavailable'],
+            [{ ok: true, result: { status: 'not_current', requestNonce: '11111111-1111-4111-8111-111111111111', reason: 'terminal' } }, 'execution_run_terminal', undefined],
+            [{ ok: true, result: { status: 'not_current', requestNonce: '11111111-1111-4111-8111-111111111111', reason: 'not_found' } }, 'execution_run_not_found', undefined],
+            [{ ok: true, result: { status: 'not_current', requestNonce: '11111111-1111-4111-8111-111111111111', reason: 'identity_mismatch' } }, 'operation_not_current', undefined],
+            [{ ok: true, result: { status: 'not_current', requestNonce: '11111111-1111-4111-8111-111111111111', reason: 'occurrence_mismatch' } }, 'operation_not_current', undefined],
+            [{ ok: true, result: { status: 'not_current', requestNonce: '11111111-1111-4111-8111-111111111111', reason: 'detached' } }, 'operation_not_current', 'provider_broker.execution_run.detached'],
+            [{ ok: true, result: { status: 'not_current', requestNonce: '11111111-1111-4111-8111-111111111111', reason: 'runtime_unavailable' } }, 'execution_run_authority_unavailable', 'provider_broker.execution_run.runtime_unavailable'],
+            [{ ok: true, result: { status: 'starting' } }, 'execution_run_authority_unavailable', 'provider_broker.execution_run.invalid_response'],
+            [{ ok: false }, 'execution_run_authority_unavailable', undefined],
         ] as const;
-        for (const [rpc, reasonCode] of outcomes) {
+        for (const [rpc, reasonCode, phase] of outcomes) {
             const resolve = createExecutionRunBrokerCurrentnessResolver({
                 app: { forwardRpcForUser: async () => rpc } as never,
                 resolveServerIdentityId: async () => 'srv_home_one',
                 createNonce: () => '11111111-1111-4111-8111-111111111111',
             });
-            await expect(resolve(request)).resolves.toEqual({ ok: false, reasonCode });
+            const result = await resolve(request);
+            expect(result).toMatchObject({
+                ok: false, reasonCode, ...(phase === undefined ? {} : { failureCause: { phase } }),
+            });
+            if (phase === undefined) expect(result).not.toHaveProperty('failureCause');
         }
     });
 });

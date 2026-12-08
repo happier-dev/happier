@@ -8,6 +8,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { projectProviderRuntimeBindingBasis } from '@/providers/spawn/runtimeBindingBasis';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
+import { bindManagedBackgroundTaskBrokerRequest } from '@/providers/broker/backgroundTaskRequest';
 
 /** Host-private Run source acquisition. The admitted target and owning Account
  * context are captured by the caller; source admission and custody stay with
@@ -49,16 +50,16 @@ export function createExecutionRunManagedProviderEndpointPreparer(input: Readonl
     resolveManagedPurposeBindingIntent: ResolveManagedProviderPurposeBindingIntent;
     openSource: ExecutionRunManagedProviderSourceOpener;
 }>): ExecutionRunManagedProviderEndpointPreparer {
-    return async ({ scope, authorization, registerCleanup, signal, isCurrent, executionRunOccurrenceId, agentId }) => {
+    return async ({ scope, authorization, registerCleanup, signal, isCurrent, executionRunOccurrenceId, agentId, backgroundTaskDirect }) => {
         const basis = projectProviderRuntimeBindingBasis(authorization);
         const unavailable = () => createProviderErrorV1('provider_endpoint_unavailable', {
             connectionId: basis.connectionId, machineId: input.machineId,
         });
         if (!input.accountId || scope.kind !== 'execution_run' || basis.deployment.kind !== 'managedLocal'
-            || signal.aborted || !await isCurrent()) throw unavailable();
+            || signal.aborted || !backgroundTaskDirect && !await isCurrent()) throw unavailable();
         const snapshot = await input.readAccountSettingsSnapshot();
         const modelId = authorization.binding.selection.model.id;
-        if (!snapshot?.scopeKey || !modelId || signal.aborted || !await isCurrent()) throw unavailable();
+        if (!snapshot?.scopeKey || !modelId || signal.aborted || !backgroundTaskDirect && !await isCurrent()) throw unavailable();
         const application = { agentTargetKey: basis.agentTargetKey,
             implementationIdentity: basis.deployment.implementationIdentity,
             endpointTemplateId: basis.endpoint.endpointTemplateId, protocol: basis.endpoint.protocol };
@@ -96,10 +97,21 @@ export function createExecutionRunManagedProviderEndpointPreparer(input: Readonl
             return { ok: false as const, error: unavailable() };
         };
         try {
-            const admitted = await revalidateBeforeCommit();
-            if (!admitted.ok) throw admitted.error;
             const endpointUrl = opened.access.endpointUrl(application.endpointTemplateId);
             if (!endpointUrl) throw unavailable();
+            if (backgroundTaskDirect) {
+                signal.addEventListener('abort', onAbort, { once: true });
+                signal.throwIfAborted();
+                return { normalizedUrl: endpointUrl, downstreamBearer: null, cleanup, revalidateBeforeCommit,
+                    backgroundTaskRequest: bindManagedBackgroundTaskBrokerRequest({ endpointUrl, signal,
+                        request: async request => {
+                            if (!await opened.revalidate(request.signal)) throw unavailable();
+                            return await opened.access.request(request);
+                        } }),
+                };
+            }
+            const admitted = await revalidateBeforeCommit();
+            if (!admitted.ok) throw admitted.error;
             const consumer = await startManagedProviderConsumerApplication({ signal, endpointUrl,
                 credentialTransport: basis.runtimeCredentialTransport,
                 request: async request => {
@@ -115,8 +127,7 @@ export function createExecutionRunManagedProviderEndpointPreparer(input: Readonl
             signal.addEventListener('abort', onAbort, { once: true });
             const current = await revalidateBeforeCommit();
             if (!current.ok) throw current.error;
-            return { normalizedUrl: consumer.endpointUrl, downstreamBearer: consumer.credential,
-                cleanup, revalidateBeforeCommit };
+            return { normalizedUrl: consumer.endpointUrl, downstreamBearer: consumer.credential, cleanup, revalidateBeforeCommit };
         } catch (error) {
             await cleanup();
             throw error;

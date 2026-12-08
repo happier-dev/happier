@@ -1,3 +1,5 @@
+import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { readIndexedBundledDeclarationManifest } from '../../plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 // This composed CLI/UI seam needs the UI harness's canonical native boundaries.
@@ -7,7 +9,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'socket.io';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
-import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol';
+import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { InvokeConnectedAccountNativeModels } from '@/providers/modelManagement/connectedAccountModelObservation';
+import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -16,8 +22,8 @@ import { createCliProviderActionExecuteV1 } from '@/session/actions/cliActionDep
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import codexManifest from '../../../assets/bundled-plugin-manifests/codex.json';
-import gatewayManifest from '../../../assets/bundled-plugin-manifests/cliproxyapi.json';
+
+
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -25,7 +31,7 @@ import { createRuntimeProviderModelManagementServices } from '@/providers/modelM
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { registerMachineProviderRpcHandlers } from '@/api/machine/rpcHandlers.providers';
-import { resolveTeamCredentialSourceModelCatalog } from '@/providers/broker/resourceTestCandidate';
+import { resolveTeamCredentialBrokerSourceCatalog } from '@/providers/broker/resourceTestCandidate';
 import { projectManagedProviderBrokerApplication, resolveManagedProviderBrokerPurpose } from '@/providers/broker/applicationProjection';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
@@ -43,6 +49,9 @@ import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/provide
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary,
     installProviderConnectionsCatalogHttpBoundary } from '../../../../ui/sources/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '../../../../ui/sources/dev/testkit/harness/syncSingletonLoader';
+
+const codexManifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(new URL('../../../assets/bundled-plugin-manifests/codex.json', import.meta.url)));
+const gatewayManifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(new URL('../../../assets/bundled-plugin-manifests/cliproxyapi.json', import.meta.url)));
 
 vi.mock('socket.io-client', async importOriginal => {
     const { createSocketIoClientBoundary } = await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness');
@@ -76,6 +85,29 @@ const input = { machineId, teamId: 'team-1', resourceId: 'resource-1', expectedR
 const eligible = { status: 'eligible' as const };
 
 afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); });
+
+// Model the installed Machine capability transport, as daemon bootstrap does.
+// runtimeServices still constructs the real native source observation owner;
+// no static catalog or projector is substituted here.
+function nativeSourceModels(account: QualifiedConnectedAccountRef): InvokeConnectedAccountNativeModels {
+    return async (request, signal) => {
+        signal.throwIfAborted();
+        expect(request).toMatchObject({ id: 'cli.codex', method: 'probeModels', params: {
+            currentOnly: true, bypassCache: false,
+            connectedServices: { v: 2, bindingsByServiceId: {
+                [`${account.service.pluginId}/${account.service.localId}`]: { source: 'connected', profileId: account.accountId },
+            } },
+        } });
+        return { ok: true, result: AgentModelsProbeObservationSchema.parse({
+            agentId: 'codex', source: 'dynamic', supportsFreeform: false, observedAt: 1,
+            availableModels: [
+                { id: 'gpt-5.5', name: 'GPT-5.5' },
+                { id: 'gpt-image-1.5', name: 'GPT Image 1.5', capabilities: { toolRoundTrips: 'unsupported' } },
+                { id: 'gpt-image-2', name: 'GPT Image 2', capabilities: { toolRoundTrips: 'unsupported' } },
+            ],
+        }) };
+    };
+}
 
 function createDaemon() {
     let executions = 0;
@@ -122,7 +154,10 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
             const registry = {
                 generation: 7,
                 contributes: {
-                    agentDefinitionsById: worker.lease.registry.contributes.agentDefinitionsById,
+                    agentDefinitionsById: new Map([...worker.lease.registry.contributes.agentDefinitionsById,
+                        ['codex', { id: 'codex', pluginId: codexManifest.id,
+                            identity: { pluginId: codexManifest.id, localId: 'codex' },
+                            definition: codexManifest.contributes.agents.find(agent => agent.id === 'codex')! }]]),
                     providersByContributionKey: new Map([[`${gatewayManifest.id}/${CLIPROXYAPI_PROVIDER_CONTRIBUTION.id}`, {
                         identity: { pluginId: gatewayManifest.id, localId: CLIPROXYAPI_PROVIDER_CONTRIBUTION.id },
                         pluginId: gatewayManifest.id, definition: CLIPROXYAPI_PROVIDER_CONTRIBUTION,
@@ -133,7 +168,8 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 agentRuntimesByAgentId: worker.lease.registry.agentRuntimesByAgentId,
             } as unknown as ResolvedExecutablePluginRuntimeRegistry;
             const sourceOnlyRegistry = { ...registry, contributes: { ...registry.contributes,
-                agentDefinitionsById: new Map(),
+                // Keep the source observer installed while removing the worker Agent.
+                agentDefinitionsById: new Map([['codex', registry.contributes.agentDefinitionsById.get('codex')!]]),
             }, agentRuntimesByAgentId: new Map() } as ResolvedExecutablePluginRuntimeRegistry;
             const target = { kind: 'group' as const, service: { pluginId: codexManifest.id, localId: 'openai-codex' }, groupId: 'source-pool' };
             const selectedAccount = { service: target.service, accountId: 'source-account' };
@@ -154,6 +190,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 acquireRuntimeLease: async () => ({ registry: installedAtBroker ? registry : sourceOnlyRegistry,
                     source: 'active', durableRevision: -1, release: async () => {} }),
                 resolveManagedPurposeBindingIntentSelection: purposeOwner.resolveBindingIntentSelection,
+                invokeConnectedAccountNativeModels: nativeSourceModels(selectedAccount),
                 modelSettingsMutation: unused,
             });
             const request = { machineId, agentTargetKey: worker.agentTargetKey,
@@ -192,7 +229,18 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 modelSettingsMutation: unused,
             });
             const workerRequest = { machineId: worker.machineId, agentTargetKey: worker.agentTargetKey,
-                teamCredentialModel: teamModel, refreshPolicy: 'current_only' as const };
+                teamCredentialResources: [TeamCredentialResourceCatalogEntryV1Schema.parse({
+                    id: 'resource-1', teamId: 'team-1', displayName: projectPrivateLabelForRecipientV1({
+                    stored: sealPrivateLabelV1({ mode: 'plain',
+                        binding: { entity: 'team_credential_resource', field: 'displayName', id: 'resource-1' }, value: 'Team source' }),
+                    recipientAccountId: 'requester-B',
+                }), resourceRevision: 1,
+                    readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+                    directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+                    connectedServiceSelections: [], sourcePresentation: null,
+                    deliveryPolicy: { preferredAllowedModes: ['brokered'] }, allowedRoutes: ['brokered'],
+                    providerModels: [teamModel],
+                })], refreshPolicy: 'current_only' as const };
             const manager = new RpcHandlerManager({ scopePrefix: worker.machineId, localMachineId: worker.machineId,
                 encryptionKey: new Uint8Array(32).fill(43), encryptionVariant: 'dataKey', logger: () => {} });
             registerMachineProviderRpcHandlers({ rpcHandlerManager: manager, machineId: worker.machineId,
@@ -202,8 +250,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
             // Only Home HTTP and Socket delivery are substituted. B's captured
             // Account Action and C's registered worker projector are both real.
             const emptyCatalog = splitProviderSettingsV1(ProviderSettingsV1Schema.parse(DEFAULT_PROVIDER_SETTINGS_V1)).catalog;
-            const { serverId } = await recipientAccount.restore({ accountId: 'requester-B', catalog: emptyCatalog,
-                waivedActions: ['providers.models.experimental.confirm'] });
+            const { serverId } = await recipientAccount.restore({ accountId: 'requester-B', catalog: emptyCatalog });
             const recipientRow = installProviderConnectionsCatalogHttpBoundary({ home: recipientAccount.home, serverId, catalog: emptyCatalog });
             // CLI/MCP use their real Account catalog transport, independently
             // of the UI adapter, against the same B-owned persisted row.
@@ -211,8 +258,8 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
             const serverHttpBaseUrl = 'https://requester-b.invalid';
             const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
                 snapshot: { ...worker.snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials) }, isCurrent: async () => true });
-            let cliCatalog = () => recipientRow.catalog;
-            vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+            const cliCatalog = () => recipientRow.catalog;
+            const accountReads = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
                 expect(new URL(String(url)).origin).toBe(serverHttpBaseUrl);
                 expect(options?.headers).toMatchObject({ Authorization: 'Bearer requester-B' });
                 const path = new URL(String(url)).pathname;
@@ -236,45 +283,26 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 expect(request.accountId).toBe('requester-B');
                 return manager.invokeLocal(request.method, request.payload);
             });
-            const { describeProviderModels, mutateProviderModelSettings } = await import('../../../../ui/sources/providers/actions/client');
+            const { describeProviderModels } = await import('../../../../ui/sources/providers/actions/client');
             const read = () => describeProviderModels({ ...workerRequest, serverId });
             const before = await read();
-            expect(before, JSON.stringify(before)).toMatchObject({ status: 'success', groups: [{ rows: [{
-                ref: { modelId: teamModel.descriptor.id }, compatibility: { result: { status: 'experimental' }, confirmed: false },
+            expect(before, JSON.stringify(before)).toMatchObject({ status: 'success', groups: [], teamCredentialResources: [{ providerModels: [{
+                selection: { modelId: teamModel.descriptor.id }, compatibility: { result: { status: 'experimental' }, confirmed: true },
             }] }] });
             if (before.status !== 'success') throw new Error('Expected worker admission projection');
-            const compatibility = before.groups[0]!.rows[0]!.compatibility;
-            if (compatibility.result.status !== 'experimental') throw new Error('Expected actual worker compatibility');
-            expect(await mutateProviderModelSettings({ serverId, request: {
-                action: 'confirmExperimental', ...teamModel.confirmationSource, expectedConnectionRevision: 0,
-                agentTargetKey: worker.agentTargetKey, modelId: compatibility.result.confirmationScope.kind === 'model' ? teamModel.descriptor.id : null,
-                compatibilityFingerprint: compatibility.compatibilityFingerprint,
-            } })).toMatchObject({ status: 'success' });
-            expect(recipientRow.catalog.experimentalBindingConfirmations).toHaveLength(1);
+            // D23: the worker qualifies Team models without reading or writing either Account's consent.
+            expect(recipientRow.catalog.experimentalBindingConfirmations).toEqual([]);
             expect(custodianSnapshot.providerConnectionsCatalog?.catalog.experimentalBindingConfirmations ?? []).toEqual([]);
-            expect(await read()).toMatchObject({ status: 'success', groups: [{ rows: [{
-                ref: { modelId: teamModel.descriptor.id }, compatibility: { confirmed: true },
-            }] }] });
             for (const surface of ['cli', 'mcp'] as const) {
                 for (const actionId of ['providers.models.projection', 'providers.models.refresh'] as const) {
                     const projected = await readCli(surface, actionId);
                     expect(projected, JSON.stringify(projected)).toMatchObject({ ok: true, result: {
-                        status: 'success', groups: [{ rows: [{ compatibility: { confirmed: true } }] }],
+                        status: 'success', groups: [], teamCredentialResources: [{ providerModels: [{ compatibility: { confirmed: true } }] }],
                     } });
                 }
             }
-            // C's confirmation alone must not authorize B, even when the worker
-            // itself returns confirmed. This also detects dropped Account composition.
-            custodianSnapshot.providerConnectionsCatalog = { status: 'ready', revision: 1, catalog: recipientRow.catalog };
-            installProviderConnectionsCatalogHttpBoundary({ home: recipientAccount.home, serverId, catalog: emptyCatalog });
-            cliCatalog = () => emptyCatalog;
-            expect(await recipientRuntime.projectModels(workerRequest)).toMatchObject({ status: 'success', groups: [{ rows: [{ compatibility: { confirmed: true } }] }] });
-            expect(await read()).toMatchObject({ status: 'success', groups: [{ rows: [{ compatibility: { confirmed: false } }] }] });
-            for (const surface of ['cli', 'mcp'] as const) {
-                expect(await readCli(surface, 'providers.models.projection')).toMatchObject({ ok: true, result: {
-                    status: 'success', groups: [{ rows: [{ compatibility: { confirmed: false } }] }],
-                } });
-            }
+            expect(recipientRow.catalog.experimentalBindingConfirmations).toEqual([]);
+            expect(accountReads).not.toHaveBeenCalled();
             return;
             }
             // A saved Provider source must also describe its catalog without
@@ -326,7 +354,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
     it('preserves source catalog and compatibility facts for an external Agent installed only on the worker', () => verifyWorkerOnlySource('connected_source'));
     it('preserves saved Provider source facts for an external Agent installed only on the worker', () => verifyWorkerOnlySource('saved_provider'));
 
-    const verifyConnectedSource = async (scenario: 'admit' | 'admit_pool' | 'recipient_confirmation' | 'account' | 'pool' | 'installed' | 'saved_gateway' | 'revoked' | 'removed' | 'different_service' | 'no_selection') => {
+    const verifyConnectedSource = async (scenario: 'admit' | 'admit_pool' | 'account' | 'pool' | 'installed' | 'saved_gateway' | 'revoked' | 'removed' | 'different_service' | 'no_selection') => {
         const home = await mkdtemp(join(tmpdir(), 'connected-codex-eligibility-'));
         try {
             // OPS8/OPS9's source picker selects this qualified Connected Account.
@@ -397,10 +425,11 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 acquireRuntimeLease: async () => ({ registry: executable, source: 'active', durableRevision: -1, release: async () => {} }),
                 resolveManagedPurposeBindingIntent: connectedAccounts.resolveBindingIntent,
                 resolveManagedPurposeBindingIntentSelection: connectedAccounts.resolveBindingIntentSelection,
+                invokeConnectedAccountNativeModels: nativeSourceModels(selectedAccount),
                 modelSettingsMutation: unused,
             });
             const agentTargetKey = `agent:${codexManifest.id}/${agent.id}`;
-            if (scenario === 'admit' || scenario === 'admit_pool' || scenario === 'recipient_confirmation') {
+            if (scenario === 'admit' || scenario === 'admit_pool') {
                 const before = await runtime.projectModels({ machineId, agentTargetKey,
                     connectedAccountTarget: source.target, refreshPolicy: 'current_only', mode: 'management' });
                 if (before.status !== 'success') throw new Error('Expected source catalog before confirmation');
@@ -413,10 +442,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 })).resolves.toMatchObject({ status: 'success' });
                 // The Account-row transport is in-memory; the actual Action parser,
                 // confirmation semantics, strict catalog and CAS writer stay real.
-                const confirmationSnapshot = scenario === 'recipient_confirmation'
-                    ? { ...snapshot, scopeKey: 'recipient-account',
-                        providerConnectionsCatalog: structuredClone(snapshot.providerConnectionsCatalog) }
-                    : snapshot;
+                const confirmationSnapshot = snapshot;
                 const confirm = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 2,
                     readCatalog: async () => confirmationSnapshot.providerConnectionsCatalog,
                     readDefinitions: async () => [],
@@ -434,10 +460,6 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                     compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
                 }), {})).toMatchObject({ ok: true, result: { status: 'success' } });
                 expect(snapshot.providerConnectionsCatalog.catalog.connections).toEqual([]);
-                if (scenario === 'recipient_confirmation') {
-                    expect(snapshot.providerConnectionsCatalog.catalog.experimentalBindingConfirmations).toEqual([]);
-                    expect(confirmationSnapshot.providerConnectionsCatalog.catalog.experimentalBindingConfirmations).toHaveLength(1);
-                }
             }
             const daemon = createDaemon();
             registerMachineProviderRpcHandlers({ rpcHandlerManager: daemon.manager, machineId,
@@ -463,18 +485,18 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 return;
             }
             expect(projection).toMatchObject({ status: 'success', agentTargetKey });
-            if (scenario !== 'admit' && scenario !== 'admit_pool' && scenario !== 'recipient_confirmation') {
+            if (scenario !== 'admit' && scenario !== 'admit_pool') {
                 if (projection.status !== 'success') throw new Error('Expected source model projection');
                 if (scenario === 'account' || scenario === 'pool' || scenario === 'installed' || scenario === 'saved_gateway') {
                     expect(projection.groups.length).toBeGreaterThan(0);
                     expect(projection.groups.every(group => group.authorization.authorized && group.rows.length > 0)).toBe(true);
                     const rows = projection.groups.flatMap(group => group.rows);
-                    // CLIProxyAPI publishes the pinned SDK's explicit image-only capability.
+                    // Native observation preserves explicit image-only capability.
                     // Unknown chat support still uses experimental confirmation.
                     const unsupported = rows.filter(row => row.descriptor.capabilities?.toolRoundTrips === 'unsupported');
                     expect(new Set(unsupported.map(row => row.ref.modelId))).toEqual(new Set(['gpt-image-1.5', 'gpt-image-2']));
                     for (const row of rows) {
-                        expect(row.confidence).toBe('account_unverified');
+                        expect(row.confidence).toBe('probe');
                         expect(row.compatibility.confirmed).toBe(false);
                         expect(row.compatibility.result.status).toBe(
                             row.descriptor.capabilities?.toolRoundTrips === 'unsupported' ? 'incompatible' : 'experimental');
@@ -523,9 +545,9 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 method: `${machineId}:${RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_REQUEST_POLICY_SUPPORT}`,
                 params: { machineId, source, refreshPolicy: 'current_only' },
             })).resolves.toMatchObject({ ok: true, result: { status: 'success' } });
-            await expect(resolveTeamCredentialSourceModelCatalog({ machineId,
-                teamId: input.teamId, resourceId: input.resourceId, resourceRevision: 1,
-                source, application, projectModels: request => runtime.projectModels({ ...request, refreshPolicy: 'current_only' }),
+            await expect(resolveTeamCredentialBrokerSourceCatalog({ machineId,
+                teamId: input.teamId, resourceId: input.resourceId, expectedResourceRevision: 1,
+                source, application, refreshPolicy: 'current_only', readSourceModelCatalogs: runtime.readSourceModelCatalogs,
             })).resolves.not.toBeNull();
         } finally {
             await rm(home, { recursive: true, force: true });
@@ -534,7 +556,6 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
 
     it('admits a connected Codex source through the real model projector without a saved Provider connection', () => verifyConnectedSource('admit'));
     it('admits a confirmed connected Codex Pool through the same real projector', () => verifyConnectedSource('admit_pool'));
-    it('admits a Team source after the recipient confirms in their own private Account', () => verifyConnectedSource('recipient_confirmation'));
     it.each(['account', 'pool', 'installed', 'saved_gateway', 'revoked', 'removed', 'different_service', 'no_selection'] as const)(
         'projects only the current source-qualified SDK catalog, preserving experimental confirmation: %s', verifyConnectedSource,
     );

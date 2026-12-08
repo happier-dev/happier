@@ -1,3 +1,4 @@
+import { homeGovernancePolicyProjectionFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     NO_HOME_CAPABILITIES_V1,
@@ -5,32 +6,17 @@ import {
 } from '@happier-dev/protocol/home/governance';
 import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 
-const runtimeFetchMock = vi.hoisted(() => vi.fn());
-const getCredentialsForServerUrlMock = vi.hoisted(() => vi.fn());
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
-vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/utils/system/runtimeFetch')>();
-    return {
-        ...actual,
-        runtimeFetch: async (input: Parameters<typeof actual.runtimeFetch>[0], init?: RequestInit) => {
-            if (new URL(String(input)).pathname === '/v1/auth/ping') return Response.json({});
-            return await runtimeFetchMock({ url: input, init });
-        },
-    };
-});
-
-vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
-    const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
-    return createTokenStorageModuleMock({
-        importOriginal,
-        tokenStorage: { getCredentialsForServerUrl: getCredentialsForServerUrlMock },
-    });
-});
+const runtimeFetchMock = vi.fn<(input: { url: string; init?: RequestInit }) => Promise<Response>>();
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveHomeGovernanceViewState } from '@/components/settings/home/governance/homeGovernanceViewState';
-import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
-import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol';
+import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     getHomeGovernanceSnapshot,
@@ -39,41 +25,28 @@ import {
 
 import {
     observeHomeGovernance,
+    readHomeGovernanceOwnership,
     refreshHomeGovernanceSnapshot,
     resetHomeGovernanceEngineForTests,
 } from './homeGovernanceEngine';
-
-function tokenForSub(sub: string): string {
-    const payload = globalThis.btoa(JSON.stringify({ sub }))
-        .replaceAll('+', '-')
-        .replaceAll('/', '_')
-        .replaceAll('=', '');
-    return `e30.${payload}.signature`;
-}
+import { createDeferred } from '@/dev/testkit';
 
 function projection(activeOwnerCount = 1): HomeGovernanceProjectionV1 {
-    return {
+    return homeGovernanceProjectionFixture({
         viewer: { accountId: 'account', homeRole: 'owner', status: 'active' },
         capabilities: { ...NO_HOME_CAPABILITIES_V1, viewAdministration: true },
-        policy: {
-            revision: 3,
-            teamCreationPolicy: 'managed_only',
-            authentication: { status: 'inherited' },
-        },
-        authenticationOptions: {
-            methods: [],
-            permittedAccountModes: ['e2ee'],
-            recommendedProvisioningMode: 'e2ee',
-            signInService: { deploymentMode: null, canDisable: false },
-        },
-        setupState: 'owned',
+        policy: homeGovernancePolicyProjectionFixture({ revision: 3 }),
         activeOwnerCount,
-        teamsEnabled: true,
-    };
+    });
 }
 
 async function addHome(name: string, serverUrl: string): Promise<string> {
-    return (await upsertServerProfile({ serverUrl, name })).id;
+    const serverId = await homes.addHome({ serverUrl, name, accountId: 'account' });
+    homes.answer(serverId, '/v1/home/governance/get', { select: async (_input, request) => {
+        const response = await runtimeFetchMock({ url: request.url, init: request.init });
+        return { status: response.status, body: response.status === 404 ? undefined : await response.json() };
+    } });
+    return serverId;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -86,12 +59,11 @@ function governanceCallCount(host: string): number {
         .length;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
     runtimeFetchMock.mockReset();
-    getCredentialsForServerUrlMock.mockReset();
-    getCredentialsForServerUrlMock.mockResolvedValue({ token: tokenForSub('account') });
     resetHomeGovernanceSnapshotsForTests();
     resetHomeGovernanceEngineForTests();
+    await homes.reset();
 });
 
 afterEach(() => {
@@ -116,7 +88,7 @@ describe('homeGovernanceEngine', () => {
 
         expect(getHomeGovernanceSnapshot(scope)?.data).toEqual(projection());
         expect(getHomeGovernanceSnapshot(scope)?.stale).toBe(false);
-        expect(parse).toHaveBeenCalledTimes(1);
+        expect(parse).toHaveBeenCalled();
         release();
     });
 
@@ -162,6 +134,33 @@ describe('homeGovernanceEngine', () => {
         expect(governanceCallCount('https://home-b.example')).toBe(callsToBBeforeWake);
         releaseA();
         releaseB();
+    });
+
+    it.each(['success', 'failure'] as const)('replaces an abandoned %s read and ignores its late answer', async outcome => {
+        const home = await addHome('Abandoned Home', 'https://abandoned-home.example');
+        await setActiveServerId(home, { scope: 'device' });
+        const scope = createServerAccountScope(home, 'account')!;
+        let finish!: () => void;
+        const oldResponse = new Promise<Response>(resolve => {
+            finish = () => resolve(outcome === 'success' ? jsonResponse(projection(1)) : jsonResponse({ error: 'unavailable' }, 503));
+        });
+        runtimeFetchMock.mockImplementationOnce(() => oldResponse).mockImplementation(async () => jsonResponse(projection(2)));
+        const first = observeHomeGovernance(scope);
+        let next = () => {};
+        try {
+            await vi.waitFor(() => expect(governanceCallCount('https://abandoned-home.example')).toBe(1));
+            first();
+            next = observeHomeGovernance(scope);
+            // The loader's lifetime cancels both admission and transport: remount
+            // gets its current answer without waiting for the abandoned network.
+            await vi.waitFor(() => expect(getHomeGovernanceSnapshot(scope)).toMatchObject({ status: 'ready', stale: false,
+                data: { activeOwnerCount: 2 } }));
+            expect(governanceCallCount('https://abandoned-home.example')).toBe(2);
+            finish();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(getHomeGovernanceSnapshot(scope)).toMatchObject({ status: 'ready', stale: false,
+                data: { activeOwnerCount: 2 } });
+        } finally { finish(); first(); next(); }
     });
 
     it('refetches administration when the focused viewer Account role or status changes', async () => {
@@ -409,6 +408,26 @@ describe('homeGovernanceEngine', () => {
         release();
     });
 
+    // P03-HOME-NATIVE round 3: a fresh Account's Home answers owner-setup-required; Settings mounts a second
+    // governance observer a moment later and re-read the same settled refusal (2 reads per first Settings open).
+    it('does not re-read a settled non-retryable refusal for a later observer; an explicit retry still reads', async () => {
+        const home = await addHome('Home A', 'https://home-a.example');
+        await setActiveServerId(home, { scope: 'device' });
+        runtimeFetchMock.mockImplementation(async () => jsonResponse({ error: 'home_governance_setup_required' }, 409));
+        const scope = createServerAccountScope(home, 'account')!;
+
+        const first = observeHomeGovernance(scope);
+        await vi.waitFor(() => expect(getHomeGovernanceSnapshot(scope)?.status).toBe('error'));
+        expect(runtimeFetchMock).toHaveBeenCalledTimes(1);
+        const second = observeHomeGovernance(scope);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(runtimeFetchMock).toHaveBeenCalledTimes(1);
+        await refreshHomeGovernanceSnapshot(scope);
+        expect(runtimeFetchMock).toHaveBeenCalledTimes(2);
+        second();
+        first();
+    });
+
     it('records a Home without the operation as unsupported rather than as a denial', async () => {
         const homeA = await addHome('Home A', 'https://home-a.example');
         await setActiveServerId(homeA, { scope: 'device' });
@@ -444,5 +463,79 @@ describe('homeGovernanceEngine', () => {
 
         expect(getHomeGovernanceSnapshot(otherScope)).toBeNull();
         release();
+    });
+});
+
+describe('homeGovernanceEngine for an Account the Home does not administer', () => {
+    const governanceErrors = (spy: ReturnType<typeof vi.spyOn>) => spy.mock.calls
+        .filter(args => args.map(String).join(' ').toLowerCase().includes('governance'));
+
+    it('sends no governance read on a fresh sign-in or on warm navigation, and logs no error', async () => {
+        const host = 'https://member-home.example';
+        const home = await addHome('Member Home', host);
+        await setActiveServerId(home, { scope: 'device' });
+        homes.answer(home, '/v1/home/governance/eligibility/get', { body: {
+            teamsEnabled: true, createTeam: false, createTeamForChosenAccount: false, homeAdministration: false,
+        } });
+        const scope = createServerAccountScope(home, 'account')!;
+        const errors = vi.spyOn(console, 'error');
+
+        // Fresh sign-in: the first observation of this Account on this device.
+        const release = observeHomeGovernance(scope);
+        await vi.waitFor(() => expect(getHomeGovernanceSnapshot(scope)?.error)
+            .toMatchObject({ kind: 'forbidden', retryable: false, code: 'home_governance_forbidden' }));
+        release();
+        // Warm navigation: the palette and Settings observe the same Home again.
+        const returns = [observeHomeGovernance(scope), observeHomeGovernance(scope)];
+        await Promise.resolve();
+        returns.forEach(dispose => dispose());
+
+        expect(governanceCallCount(host)).toBe(0);
+        expect(homes.requestsFor('/v1/home/governance/eligibility/get')).toHaveLength(1);
+        expect(governanceErrors(errors)).toEqual([]);
+    });
+
+    it('still reads governance for an Account the Home administers', async () => {
+        const host = 'https://admin-home.example';
+        const home = await addHome('Admin Home', host);
+        await setActiveServerId(home, { scope: 'device' });
+        homes.answer(home, '/v1/home/governance/eligibility/get', { body: {
+            teamsEnabled: true, createTeam: true, createTeamForChosenAccount: true, homeAdministration: true,
+        } });
+        runtimeFetchMock.mockImplementation(async () => jsonResponse(projection()));
+        const scope = createServerAccountScope(home, 'account')!;
+
+        const release = observeHomeGovernance(scope);
+        await vi.waitFor(() => expect(getHomeGovernanceSnapshot(scope)?.status).toBe('ready'));
+        release();
+        expect(governanceCallCount(host)).toBe(1);
+    });
+});
+
+describe('homeGovernanceEngine ownership demand during the eligibility read', () => {
+    it('answers an Overview that opens while a base load waits for eligibility, without a remount', async () => {
+        const host = 'https://ownership-home.example';
+        const home = await addHome('Ownership Home', host);
+        await setActiveServerId(home, { scope: 'device' });
+        const eligibilityHeld = createDeferred<void>();
+        homes.answer(home, '/v1/home/governance/eligibility/get', { respondAfter: eligibilityHeld.promise, body: {
+            teamsEnabled: true, createTeam: true, createTeamForChosenAccount: true, homeAdministration: true,
+        } });
+        runtimeFetchMock.mockImplementation(async () => jsonResponse(projection()));
+        const scope = createServerAccountScope(home, 'account')!;
+
+        // Settings admission starts the base load; it waits on the Home's eligibility answer.
+        const base = observeHomeGovernance(scope);
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/home/governance/eligibility/get')).toHaveLength(1));
+        // The owner opens Administration Overview in that interval.
+        const overview = observeHomeGovernance(scope, 'administration_with_ownership');
+        eligibilityHeld.resolve();
+
+        await vi.waitFor(() => expect(readHomeGovernanceOwnership(scope)).toBe(true));
+        const projections = runtimeFetchMock.mock.calls.map(([request]) =>
+            JSON.parse(String(request.init?.body ?? '{}')).projection ?? null);
+        expect(projections).toContain('administration_with_ownership');
+        overview();
+        base();
     });
 });

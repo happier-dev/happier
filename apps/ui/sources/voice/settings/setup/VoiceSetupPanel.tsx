@@ -11,17 +11,21 @@ import { useSetupBlockPanelWidth } from '@/components/ui/setupBlocks/SetupBlockG
 import { SetupSteps, type SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
 import { Text } from '@/components/ui/text/Text';
 import { VoiceMarkArt, type VoiceMarkEvent } from '@/components/voice/presence/VoiceMark';
+import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { VoiceServiceGallery, type VoiceServiceTile } from '@/voice/settings/panels/VoiceServiceGallery';
 
 import type { VoiceSetupFacts } from './voiceSetupFacts';
 import { isVoiceSetupFailed, readVoiceSetupLight } from './voiceSetupPresentation';
+import { resolveVoiceSetupHeardPhrase } from './voiceSetupHeardPhrase';
+import { VoiceSetupTryPhrase } from './VoiceSetupTryPhrase';
 
 /** Below this width the planet sits above the steps (lab SBp) instead of beside them (SB). */
 const SIDE_BY_SIDE_MIN_WIDTH_PX = 600;
 const PLANET_SIDE_PX = 168;
-const PLANET_STACKED_PX = 96;
+/** Narrow (popover, phone sheet): the planet stands beside the title as the block's mark (lab T1/TB). */
+const PLANET_STACKED_PX = 44;
 const PLANET_COLUMN_PX = 200;
 
 /** What the open block shows. Every fact is derived by its owner; the panel only lays it out. */
@@ -35,10 +39,14 @@ export type VoiceSetupPanelModel = Readonly<{
     readiness: Readonly<{ reason: string | null; action: string | null }> | null;
     /** True while the person's first try is running: the try step shows the live status and heard words. */
     tryLive: boolean;
+    canStart: boolean;
+    startRefusal?: VoiceAttemptControlProjection['startRefusal'];
     /** The first genuine turn completed setup here: the planet's dots gather once (lab SD). */
     firstSuccess?: VoiceMarkEvent | null;
     /** The resolved `voice.toggle` binding (rebindable), or null where there is no keyboard. */
     shortcutLabel: string | null;
+    /** The machine that holds the service's speech models, when it runs on one: step 2 names it once ready. */
+    speechModelsMachine?: string | null;
 }>;
 
 export type VoiceSetupPanelActions = Readonly<{
@@ -77,14 +85,14 @@ export const VoiceSetupPanel = React.memo(function VoiceSetupPanel(props: Readon
     const sideBySide = laidOut >= SIDE_BY_SIDE_MIN_WIDTH_PX;
     const { model, actions } = props;
     const { facts } = model;
-    const complete = facts.complete;
+    // The first reply completes setup while the call is still live: the card stays on the Try step until the
+    // call ends (lab T1), so "Voice is ready" never titles a sheet whose conversation is still running.
+    const complete = facts.complete && !model.tryLive;
     const [changingService, setChangingService] = React.useState(false);
 
     const failed = isVoiceSetupFailed(facts);
     const lightProgress = readVoiceSetupLight(facts);
     const light = React.useMemo(() => planetLightForProgress(lightProgress), [lightProgress]);
-    // One message per state: once ready, the title says so; the count only speaks during the steps.
-    const caption = complete ? null : t('voiceMoments.setupLightCaption', { done: facts.doneCount, total: facts.total });
     const daybreak = useDaybreakWash();
 
     const steps = React.useMemo(
@@ -101,10 +109,24 @@ export const VoiceSetupPanel = React.memo(function VoiceSetupPanel(props: Readon
         [actions, changingService, facts.steps, model, props.renderTry, sideBySide],
     );
 
+    // A narrow card sets the title beside the planet (its mark) and the outcome beneath at full width; a wide one
+    // gives the planet its own column and stacks both beside it.
+    const title = (
+        <Text accessibilityRole="header" style={[styles.title, sideBySide ? null : styles.titleStacked]}>
+            {complete ? t('voiceMoments.setupDoneTitle') : t('voiceMoments.setupPanelTitle')}
+        </Text>
+    );
+    const description = (
+        <Text style={styles.description}>
+            {complete ? t('voiceMoments.setupDoneBody') : t('voiceMoments.setupDescription')}
+        </Text>
+    );
+
     return (
-        <View testID={props.testID} onLayout={onLayout} style={[styles.root, sideBySide ? null : styles.rootStacked]} accessibilityLabel={t('voiceMoments.setupTitle')}>
+        <View testID={props.testID} onLayout={onLayout} style={[styles.root, sideBySide ? null : styles.rootStacked]} accessibilityLabel={complete ? t('voiceMoments.setupDoneTitle') : t('voiceMoments.setupPanelTitle')}>
+            {daybreak ? <View pointerEvents="none" style={[styles.wash, daybreak]} /> : null}
             <View style={sideBySide ? styles.sideBySide : styles.stacked}>
-                <View style={sideBySide ? [styles.visualSide, daybreak] : styles.visualStacked}>
+                <View style={sideBySide ? styles.visualSide : styles.visualStacked}>
                     <VoiceMarkArt
                         pose={failed ? 'shade' : 'ready'}
                         light={light}
@@ -115,23 +137,19 @@ export const VoiceSetupPanel = React.memo(function VoiceSetupPanel(props: Readon
                         size={sideBySide ? PLANET_SIDE_PX : PLANET_STACKED_PX}
                         testID={`${props.testID}.planet`}
                     />
-                    {caption ? <Text testID={`${props.testID}.caption`} style={styles.caption}>{caption}</Text> : null}
+                    {sideBySide ? null : title}
                 </View>
                 <View style={styles.body}>
-                    <Text accessibilityRole="header" style={styles.title}>
-                        {complete ? t('voiceMoments.setupDoneTitle') : t('voiceMoments.setupTitle')}
-                    </Text>
-                    <Text style={styles.description}>
-                        {complete ? t('voiceMoments.setupDoneBody') : t('voiceMoments.setupDescription')}
-                    </Text>
+                    {sideBySide ? title : null}
+                    {description}
                     {complete ? (
                         <>
-                            <View style={styles.gestures}>
-                                <GestureHint keyLabel={t('voiceMoments.setupGestureTap')} meaning={t('voiceMoments.setupGestureStartEnd')} />
-                                {model.shortcutLabel ? (
+                            {/* The description already says tap starts and ends; only the keyboard shortcut adds a fact. */}
+                            {model.shortcutLabel ? (
+                                <View style={styles.gestures}>
                                     <GestureHint keyLabel={model.shortcutLabel} meaning={t('voiceMoments.setupGestureAnywhere')} />
-                                ) : null}
-                            </View>
+                                </View>
+                            ) : null}
                             <View style={styles.footer}>
                                 <RoundButton
                                     testID={`${props.testID}.done`}
@@ -149,9 +167,37 @@ export const VoiceSetupPanel = React.memo(function VoiceSetupPanel(props: Readon
                             </View>
                         </>
                     ) : (
-                        <View style={styles.steps}>
-                            <SetupSteps testID={`${props.testID}.steps`} steps={steps} />
-                        </View>
+                        <>
+                            <View style={styles.steps}>
+                                <SetupSteps testID={`${props.testID}.steps`} steps={steps} />
+                            </View>
+                            {model.tryLive ? (
+                                // In the call the try is already the conversation; Done leaves the card and the call
+                                // goes on (End stays with the call). Its first reply finishes setup (lab T1).
+                                <View style={styles.stepsFooter}>
+                                    <Text style={styles.footerNote}>{t('voiceMoments.setupInCallNote')}</Text>
+                                    <RoundButton
+                                        testID={`${props.testID}.done`}
+                                        size="small"
+                                        display="secondary"
+                                        title={t('voiceMoments.setupDoneAction')}
+                                        onPress={facts.complete ? actions.onDone : actions.onClose}
+                                    />
+                                </View>
+                            ) : (
+                                // The block can be left at any step; nothing is sent before the person speaks (lab TB/T1).
+                                <View style={styles.stepsFooter}>
+                                    <Text style={styles.footerNote}>{t('voiceMoments.setupFooterNote')}</Text>
+                                    <RoundButton
+                                        testID={`${props.testID}.notNow`}
+                                        size="small"
+                                        display="inverted"
+                                        title={t('voiceMoments.setupNotNow')}
+                                        onPress={actions.onClose}
+                                    />
+                                </View>
+                            )}
+                        </>
                     )}
                 </View>
             </View>
@@ -179,9 +225,19 @@ type StepContext = Readonly<{
     sideBySide: boolean;
 }>;
 
-/** SetupSteps draws done · current · upcoming; blocked and working are the current step's two moods. */
-function stepMarker(state: VoiceSetupFacts['steps'][number]['state']): 'done' | 'current' | 'upcoming' {
+/**
+ * SetupSteps draws done · current · upcoming, and `waiting` for a step that needs the reader: a
+ * blocked step (the microphone turned off, a service that needs fixing) takes the rail's attention
+ * mood instead of a neutral numeral (lab TS). Working is the current step's quiet mood.
+ */
+function stepMarker(state: VoiceSetupFacts['steps'][number]['state']): 'done' | 'current' | 'upcoming' | 'waiting' {
+    if (state === 'blocked') return 'waiting';
     return state === 'done' || state === 'upcoming' ? state : 'current';
+}
+
+/** The step being worked on, in any of its moods: the only one that asks for anything. */
+function isCurrentStep(state: VoiceSetupFacts['steps'][number]['state']): boolean {
+    return state !== 'done' && state !== 'upcoming';
 }
 
 function buildStep(
@@ -191,10 +247,9 @@ function buildStep(
     context: StepContext,
 ): SetupStep {
     const testID = `voice-setup.step.${step.id}`;
-    const service = model.serviceTitle ?? t('voiceMoments.setupReadinessGeneric');
     switch (step.id) {
         case 'service': {
-            const choosing = stepMarker(step.state) === 'current' || context.changingService;
+            const choosing = isCurrentStep(step.state) || context.changingService;
             if (choosing) {
                 return {
                     key: step.id,
@@ -245,8 +300,17 @@ function buildStep(
             };
         }
         case 'readiness': {
-            if (step.state === 'done') return { key: step.id, testID, state: 'done', title: t('voiceMoments.setupReadinessDone', { service }) };
-            const current = stepMarker(step.state) === 'current';
+            if (step.state === 'done') {
+                return {
+                    key: step.id,
+                    testID,
+                    state: 'done',
+                    title: model.speechModelsMachine
+                        ? t('voiceMoments.setupReadinessDoneOnMachine', { machine: model.speechModelsMachine })
+                        : t('voiceMoments.setupReadinessDone'),
+                };
+            }
+            const current = isCurrentStep(step.state);
             const reason = model.readiness?.reason ?? (current ? t('voiceMoments.setupReadinessUnknown') : undefined);
             const action = model.readiness?.action ?? t('voiceMoments.setupReadinessCheck');
             return {
@@ -265,7 +329,7 @@ function buildStep(
         }
         case 'microphone': {
             if (step.state === 'done') return { key: step.id, testID, state: 'done', title: t('voiceMoments.setupMicrophoneDone') };
-            const current = stepMarker(step.state) === 'current';
+            const current = isCurrentStep(step.state);
             // No microphone connected: nothing was denied, so say so and check again on press.
             if (step.state === 'blocked' && model.facts.microphonePermission === 'unavailable') {
                 return {
@@ -286,12 +350,17 @@ function buildStep(
                 };
             }
             const denied = step.state === 'blocked';
+            // A browser has no system settings to open (the producer passes none): the way back is the
+            // site's own microphone permission, and Check again asks for it through the same request.
+            const siteBlocked = denied && !actions.onOpenSystemSettings;
             return {
                 key: step.id,
                 testID,
                 state: stepMarker(step.state),
                 title: denied ? t('voiceMoments.setupMicrophoneDeniedTitle') : t('voiceMoments.setupMicrophoneTitle'),
-                detail: current ? (denied ? t('voiceMoments.setupMicrophoneDeniedDetail') : t('voiceMoments.setupMicrophoneDetail')) : undefined,
+                detail: !current ? undefined
+                    : siteBlocked ? t('voiceMoments.setupMicrophoneDeniedDetailSite')
+                        : denied ? t('voiceMoments.setupMicrophoneDeniedDetail') : t('voiceMoments.setupMicrophoneDetail'),
                 body: !current ? undefined : denied ? (
                     actions.onOpenSystemSettings ? (
                         <RoundButton
@@ -300,7 +369,15 @@ function buildStep(
                             title={t('voiceMoments.setupOpenSystemSettings')}
                             onPress={actions.onOpenSystemSettings}
                         />
-                    ) : undefined
+                    ) : (
+                        <RoundButton
+                            testID={`${testID}.checkAgain`}
+                            size="small"
+                            leading={<MicGlyph />}
+                            title={t('voiceMoments.setupMicrophoneCheckAgain')}
+                            onPress={actions.onAllowMicrophone}
+                        />
+                    )
                 ) : (
                     <RoundButton
                         testID={`${testID}.allow`}
@@ -313,24 +390,34 @@ function buildStep(
             };
         }
         case 'first_turn': {
+            // While the call runs the try stays in its doing state, even once its first reply completes it.
+            if (model.tryLive && context.renderTry) {
+                return { key: step.id, testID, state: 'current', title: t('voiceMoments.setupTryTitle'), body: context.renderTry };
+            }
             if (step.state === 'done') return { key: step.id, testID, state: 'done', title: t('voiceMoments.setupTryDone') };
-            const current = stepMarker(step.state) === 'current';
+            const current = isCurrentStep(step.state);
             return {
                 key: step.id,
                 testID,
                 state: stepMarker(step.state),
                 title: t('voiceMoments.setupTryTitle'),
-                detail: current ? (model.facts.canTry ? t('voiceMoments.setupTryDetail') : t('voiceMoments.setupTryNeedsService')) : undefined,
+                // The phrase card says what to do; the detail line speaks only when Start is refused.
+                detail: current ? model.startRefusal?.reason : undefined,
                 body: current ? (
-                    model.tryLive && context.renderTry ? context.renderTry : (
-                        <RoundButton
-                            testID={`${testID}.try`}
-                            size="small"
-                            title={t('voiceMoments.setupTryAction')}
-                            disabled={!model.facts.canTry}
-                            onPress={actions.onTry}
-                        />
-                    )
+                        <>
+                            {/* The card is the action: pressing the phrase starts the try (lab T1). */}
+                            <VoiceSetupTryPhrase
+                                testID={`${testID}.phrase`}
+                                heard={resolveVoiceSetupHeardPhrase(t('voiceMoments.setupTryPhrase'), null)}
+                                start={{ label: t('voiceMoments.setupTryAction'), disabled: !model.canStart, onPress: actions.onTry }}
+                            />
+                            {model.startRefusal ? <RoundButton
+                                testID={`${testID}.recover`}
+                                size="small"
+                                title={model.startRefusal.actionLabel}
+                                onPress={model.startRefusal.onRecover}
+                            /> : null}
+                        </>
                 ) : undefined,
             };
         }
@@ -338,19 +425,16 @@ function buildStep(
 }
 
 /**
- * The planet's daybreak (lab SB–SD): Brand's Horizon material — its sky with the atmosphere rising
- * behind the disc — as the planet column's field, the same material the onboarding stage uses.
- * Native draws the sky's base colour; the layered gradients are web CSS.
+ * The panel's daybreak (lab SB–SD, home-index `.hi-qrp::before`): Brand's Horizon atmosphere as a wash
+ * that bleeds from the panel's corner and fades out, with no edge of its own. Web CSS only; native
+ * leaves the planet on the panel's surface rather than drawing a box behind it.
  */
-function useDaybreakWash(): ViewStyle {
+function useDaybreakWash(): ViewStyle | null {
     const { theme } = useUnistyles();
     const horizon = PLANET_PALETTES[(theme as { dark?: boolean }).dark ? 'dark' : 'light'].horizon;
-    return React.useMemo(() => ({
-        backgroundColor: horizon.backgroundColor,
-        ...(Platform.OS === 'web'
-            ? { backgroundImage: `radial-gradient(circle at 50% 42%, ${horizon.atmosphereColor} 0%, ${horizon.backgroundColorTransparent} 62%), ${horizon.skyGradient}` }
-            : null),
-    }) as ViewStyle, [horizon]);
+    return React.useMemo(() => (Platform.OS === 'web'
+        ? { backgroundImage: `radial-gradient(520px 260px at 0% 0%, ${horizon.atmosphereColor}, ${horizon.backgroundColorTransparent} 70%)` } as ViewStyle
+        : null), [horizon]);
 }
 
 function MicGlyph() {
@@ -392,28 +476,30 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: 28,
     },
     stacked: {
-        gap: 14,
+        gap: theme.space.s8,
+    },
+    wash: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
     },
     visualSide: {
         width: PLANET_COLUMN_PX,
-        alignSelf: 'stretch',
+        alignSelf: 'flex-start',
         alignItems: 'center',
         gap: theme.space.s10,
-        paddingTop: 18,
-        paddingBottom: 18,
-        borderRadius: 16,
-        overflow: 'hidden',
+        paddingTop: theme.space.s10,
     },
     visualStacked: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 14,
+        gap: theme.space.s12,
     },
-    caption: {
-        ...Typography.default(),
-        ...happierPageTextMetrics('rowDescription'),
-        color: theme.colors.text.secondary,
-        fontVariant: ['tabular-nums'],
+    titleStacked: {
+        flex: 1,
+        minWidth: 0,
     },
     body: {
         flex: 1,
@@ -436,6 +522,19 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     steps: {
         marginTop: theme.space.s16,
+    },
+    stepsFooter: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s12,
+        marginTop: 18,
+    },
+    footerNote: {
+        ...Typography.default(),
+        ...happierPageTextMetrics('rowDescription'),
+        flex: 1,
+        minWidth: 0,
+        color: theme.colors.text.tertiary,
     },
     gallery: {
         alignSelf: 'stretch',

@@ -1,24 +1,46 @@
+import { openConnectedServiceCredentialCiphertext, prepareConnectedServiceCredentialReseal } from '@happier-dev/protocol/connect/connectedServiceCipher';
+import type { SealedConnectedServiceCredentialV1 } from '@happier-dev/protocol/connect/connectedServiceSchemas';
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { eventRouter, type ClientConnection } from "@/app/events/eventRouter";
 import { createFakeSocket } from "../../testkit/socketHarness";
+import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from "@/app/clientCompatibility/accountStoredContentCompatibility";
+import {
+    buildAccountStoredContentCompatibilitySocketAuthV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 
-const updateObservers = new Map<string, { user: ReturnType<typeof createFakeSocket>; machine: ReturnType<typeof createFakeSocket>; connections: ClientConnection[] }>();
+const updateObservers = new Map<string, {
+    user: ReturnType<typeof createFakeSocket>;
+    machine: ReturnType<typeof createFakeSocket>;
+    modernUser: ReturnType<typeof createFakeSocket>;
+    modernMachine: ReturnType<typeof createFakeSocket>;
+    connections: ClientConnection[];
+}>();
 
 function observeAccountUpdates(userId: string) {
     const existing = updateObservers.get(userId);
     if (existing) return existing;
     const user = createFakeSocket({ id: `user-${userId}`, data: { userId } });
     const machine = createFakeSocket({ id: `machine-${userId}`, data: { userId } });
+    const modernUser = createFakeSocket({ id: `modern-user-${userId}`, data: { userId } });
+    const modernMachine = createFakeSocket({ id: `modern-machine-${userId}`, data: { userId } });
+    for (const socket of [modernUser, modernMachine]) {
+        writeAccountStoredContentCompatibilityForSocket(socket, evaluateAccountStoredContentSocketCompatibility(
+            buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+        ));
+    }
     // Socket.IO is the transport boundary; all routing, projection and publication stay real.
     const connections: ClientConnection[] = [
         { connectionType: "user-scoped", userId, socket: user as unknown as ClientConnection["socket"] },
         { connectionType: "machine-scoped", userId, machineId: "test-machine", socket: machine as unknown as ClientConnection["socket"] },
+        { connectionType: "user-scoped", userId, socket: modernUser as unknown as ClientConnection["socket"] },
+        { connectionType: "machine-scoped", userId, machineId: "test-machine", socket: modernMachine as unknown as ClientConnection["socket"] },
     ];
     for (const connection of connections) eventRouter.addConnection(userId, connection);
-    const observer = { user, machine, connections };
+    const observer = { user, machine, modernUser, modernMachine, connections };
     updateObservers.set(userId, observer);
     return observer;
 }
@@ -37,6 +59,7 @@ import { connectRoutes } from "./connectRoutes";
 import { auth } from "@/app/auth/auth";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import tweetnacl from "tweetnacl";
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openBoxBundle } from "@happier-dev/protocol";
 import { resolveLegacyServiceAccountTokenIdentityFields } from "./qualifiedConnectedAccounts/identity";
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
@@ -121,6 +144,89 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
         expect(body?.error).toBe("connect_credential_not_found");
     });
 
+    it('requires the current cipher for sealed credential CAS after the switch', async () => {
+        const user = await createReadyE2eeAccount();
+        const app = createTestApp();
+        await connectRoutes(app);
+        const url = '/v2/connect/openai-codex/profiles/work/credential';
+        const headers = { 'x-test-user-id': user.id };
+        const legacy = { format: 'account_scoped_v1', ciphertext: 'c2VhbGVk' };
+        const metadata = { kind: 'oauth', providerAccountId: 'provider-account', providerEmail: 'fixture@example.com' };
+        const write = (sealed: { format: string; ciphertext: string }, expectedCredentialRevision: string | null) =>
+            app.inject({ method: 'POST', url, headers, payload: { sealed, metadata, expectedCredentialRevision } });
+        const seed = await write(legacy, null);
+        expect(seed.statusCode).toBe(200);
+        const credentialRevision = seed.json().credentialRevision;
+        const switchedAt = new Date('2026-12-05T21:40:00Z');
+        await db.$executeRaw`UPDATE "Account" SET "accountScopedWriteV2At" = ${switchedAt} WHERE "id" = ${user.id}`;
+        const refused = await write(legacy, credentialRevision);
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json()).toMatchObject({
+            error: 'account_scoped_write_policy_changed', currentness: { accountScopedWriteV2At: switchedAt.getTime() },
+        });
+        expect((await app.inject({ method: 'GET', url, headers })).json()).toMatchObject({ sealed: legacy, credentialRevision });
+        const current = { format: 'account_scoped_v2', ciphertext: sealAccountScopedBlobCiphertext({
+            kind: 'connected_service_credential', payload: { fixture: 'credential' },
+            material: { type: 'legacy', secret: new Uint8Array(32).fill(1), contentRoot: new Uint8Array(32).fill(2) },
+            randomBytes: length => new Uint8Array(length).fill(3), writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: switchedAt.getTime() }),
+        }) };
+        const stored = await write(current, credentialRevision);
+        expect(stored.statusCode).toBe(200);
+        const winner = stored.json().credentialRevision;
+        expect(winner).not.toBe(credentialRevision);
+        expect((await write(current, credentialRevision)).statusCode).toBe(409);
+        expect((await app.inject({ method: 'GET', url, headers })).json()).toMatchObject({
+            sealed: current, credentialRevision: winner, metadata,
+        });
+    });
+
+    it('re-evaluates the latest sealed credential after losing a selected re-seal CAS', async () => {
+        const user = await createReadyE2eeAccount();
+        const app = createTestApp();
+        await connectRoutes(app);
+        const url = '/v2/connect/openai-codex/profiles/work/credential';
+        const headers = { 'x-test-user-id': user.id };
+        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(1), contentRoot: new Uint8Array(32).fill(2) };
+        const randomBytes = (length: number) => new Uint8Array(length).fill(3);
+        const metadata = { kind: 'oauth', providerAccountId: 'provider-account', providerEmail: 'fixture@example.com',
+            expiresAt: Date.now() + 3600_000 };
+        const legacy = { format: 'account_scoped_v1' as const, ciphertext: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
+            kind: 'connected_service_credential', payload: { fixture: 'old' }, material, randomBytes,
+        }) };
+        const write = (sealed: SealedConnectedServiceCredentialV1, expectedCredentialRevision: string | null) =>
+            app.inject({ method: 'POST', url, headers, payload: { sealed, metadata, expectedCredentialRevision } });
+        const read = async (): Promise<{ sealed: SealedConnectedServiceCredentialV1; credentialRevision: string }> => {
+            const result = await app.inject({ method: 'GET', url, headers });
+            expect(result.statusCode).toBe(200);
+            return result.json();
+        };
+
+        expect((await write(legacy, null)).statusCode).toBe(200);
+        const selected = await read();
+        const switchedAt = new Date('2026-12-05T21:40:00Z');
+        await db.$executeRaw`UPDATE "Account" SET "accountScopedWriteV2At" = ${switchedAt} WHERE "id" = ${user.id}`;
+        const policy = { material, randomBytes, accountScopedWriteV2At: switchedAt.getTime() };
+        const prepared = prepareConnectedServiceCredentialReseal({ ...policy, snapshot: selected });
+        expect(prepared).toMatchObject({ status: 'replace', expectedCredentialRevision: selected.credentialRevision });
+        if (prepared.status !== 'replace') throw new Error('Expected re-seal replacement');
+        expect(openConnectedServiceCredentialCiphertext({ material, ciphertext: prepared.sealed.ciphertext })).toMatchObject({
+            format: 'account_scoped_v2', value: { fixture: 'old' },
+        });
+
+        const refreshed = { format: 'account_scoped_v2' as const, ciphertext: sealAccountScopedBlobCiphertext({
+            ...policy, writeRule: resolveAccountScopedWriteRule(policy), kind: 'connected_service_credential', payload: { fixture: 'refreshed' },
+        }) };
+        expect((await write(refreshed, selected.credentialRevision)).statusCode).toBe(200);
+        expect((await write(prepared.sealed, prepared.expectedCredentialRevision)).statusCode).toBe(409);
+        const winner = await read();
+        expect(winner).toMatchObject({ sealed: refreshed, metadata });
+        expect(prepareConnectedServiceCredentialReseal({ ...policy, snapshot: winner })).toEqual({ status: 'current' });
+        expect(prepareConnectedServiceCredentialReseal({
+            ...policy, snapshot: winner, material: { ...material, contentRoot: new Uint8Array(32).fill(42) },
+        })).toEqual({ status: 'unreadable' });
+    });
+
     it("stores and returns sealed ciphertext for a connected service profile", async () => {
         const user = await createReadyE2eeAccount();
 
@@ -159,6 +265,15 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
         });
         expect(change).toEqual(expect.objectContaining({ cursor: expect.any(Number) }));
         expect(change!.hint).toEqual(openAiCodexChange.hint);
+        const { modernUser, modernMachine } = observeAccountUpdates(user.id);
+        for (const socket of [modernUser, modernMachine]) {
+            const updates = socket.emit.mock.calls.filter(([event]) => event === "update").map(([, payload]) => payload);
+            expect(updates).toEqual([expect.objectContaining({
+                seq: change!.cursor,
+                body: expect.objectContaining({ t: "account-change", entityIds: [openAiCodexChange.entityId] }),
+            })]);
+            expect(Buffer.byteLength(JSON.stringify(updates[0]))).toBeLessThan(512);
+        }
         expect(observeAccountUpdates(user.id).user.emit).toHaveBeenCalledWith(
             "update", expect.objectContaining({
                 seq: change!.cursor,

@@ -1,11 +1,8 @@
-import { isDeepStrictEqual } from 'node:util';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { TeamCredentialResourcePageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import type { TeamCredentialResourceSummaryV1, TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1, TeamCredentialDirectMaterialReconcileOutputV1 } from '@happier-dev/protocol/teams';
-import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import type { TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1, TeamCredentialDirectMaterialReconcileOutputV1 } from '@happier-dev/protocol/teams';
+import { readCustodianTeamCredentialDirectResources } from '@/session/services/sessionTeamCredentialCatalog';
 import type {
   QualifiedConnectedAccountGroupV4,
   QualifiedConnectedAccountProfileV4,
@@ -31,7 +28,7 @@ import {
 import { reconcileTeamCredentialDirectMaterial } from './reconcileTeamCredentialDirectMaterial';
 import {
   getActiveAccountSettingsSnapshotLifetimeToken,
-  subscribeActiveAccountSettingsSnapshotChanges,
+  subscribeActiveAccountSettingsKeys,
   type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -72,14 +69,16 @@ export function subscribeTeamCredentialDirectMaterialSourceChanges(
     wake: DirectMaterialSnapshotWake) => void,
 ): () => void {
   let previousLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-  return subscribeActiveAccountSettingsSnapshotChanges((previous, next) => {
+  return subscribeActiveAccountSettingsKeys({ settings: ['secrets'],
+    facets: ['providerConnectionsCatalog', 'connectedConfigurationCatalog', 'savedSecretResources', 'savedSecretCatalogState'],
+  }, (previous, next) => {
     // Catalog producers also publish real source/history cleanup diagnostics.
     // Direct delivery consumes the admitted row, not its maintenance outcome.
     const previousConfiguration = previous?.connectedConfigurationCatalog;
     const nextConfiguration = next?.connectedConfigurationCatalog;
     const sameConfigurationContent = previousConfiguration === nextConfiguration
       || previousConfiguration?.status === 'ready' && nextConfiguration?.status === 'ready'
-        && isDeepStrictEqual(previousConfiguration.record, nextConfiguration.record);
+        && previousConfiguration.record === nextConfiguration.record;
     const nextLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
     const previousRevisions = sourceRevisions(previous, previousLifetime);
     const nextRevisions = sourceRevisions(next, nextLifetime);
@@ -90,8 +89,8 @@ export function subscribeTeamCredentialDirectMaterialSourceChanges(
     if (!sameConfigurationContent) predicates.push('connected-configuration-content');
     if (previous?.savedSecretResources !== next?.savedSecretResources) predicates.push('saved-secret-resources');
     if (previous?.savedSecretCatalogState !== next?.savedSecretCatalogState) predicates.push('saved-secret-state');
-    if (!isDeepStrictEqual(previous?.settings.secrets, next?.settings.secrets)) predicates.push('secrets');
-    if (!isDeepStrictEqual(previous?.settingsSecretsReadKeys, next?.settingsSecretsReadKeys)) predicates.push('read-keys');
+    if (previous?.settings.secrets !== next?.settings.secrets) predicates.push('secrets');
+    if (previous?.settingsSecretsReadKeys !== next?.settingsSecretsReadKeys) predicates.push('read-keys');
     if (previous?.source !== next?.source) predicates.push('source');
     if (previous?.scopeKey !== next?.scopeKey) predicates.push('scope');
     if (previousRevisions.accountLifetime !== nextRevisions.accountLifetime) predicates.push('account-lifetime');
@@ -124,55 +123,6 @@ export type TeamCredentialDirectMaterialWakeReason =
   | 'registry-applied' | 'registry-invalidated'
   | 'account-connect' | 'account-reconnect' | 'account-changes'
   | 'account-page-limit' | 'account-cursor-gone';
-
-function isActionFailure(value: unknown): value is Readonly<{ ok: false }> {
-  return typeof value === 'object' && value !== null && 'ok' in value && value.ok === false;
-}
-
-async function listOwnedResources(input: Readonly<{
-  accountId: string;
-  homeDomainAction: HomeDomainAction;
-  signal?: AbortSignal;
-}>): Promise<readonly TeamCredentialResourceSummaryV1[]> {
-  const resources: TeamCredentialResourceSummaryV1[] = [];
-  let cursor: string | null = null;
-  do {
-    const page = await input.homeDomainAction({
-      actionId: 'teams.list',
-      input: { v: 1, scope: 'member', archived: 'active', limit: 100, cursor },
-      context: { surface: 'cli' },
-      ...(input.signal ? { signal: input.signal } : {}),
-    });
-    if (isActionFailure(page)) return resources;
-    const parsedPage = createStoredReadSchema(TeamsPageV1Schema).safeParse(page);
-    if (!parsedPage.success) return resources;
-    for (const team of parsedPage.data.items) {
-      // The administration list is paginated and carries no custodian filter,
-      // so every page is drained before the owned direct rows are selected.
-      let resourceCursor: string | undefined;
-      do {
-        const listed = await input.homeDomainAction({
-          actionId: 'teams.credentials.list',
-          input: { teamId: team.id, filter: 'direct', ...(resourceCursor ? { cursor: resourceCursor } : {}) },
-          context: { surface: 'cli' },
-          ...(input.signal ? { signal: input.signal } : {}),
-        });
-        if (isActionFailure(listed)) break;
-        const parsedListed = createStoredReadSchema(TeamCredentialResourcePageV1Schema).safeParse(listed);
-        if (!parsedListed.success) break;
-        resources.push(...parsedListed.data.resources.filter((resource) => (
-          resource.custodianAccountId === input.accountId
-          && resource.enabled
-          && resource.disclosureCeiling === 'direct_allowed'
-          && resource.source !== null
-        )));
-        resourceCursor = parsedListed.data.nextCursor ?? undefined;
-      } while (resourceCursor);
-    }
-    cursor = parsedPage.data.nextCursor;
-  } while (cursor);
-  return resources;
-}
 
 function connectedMember(account: QualifiedConnectedAccountRef): TeamCredentialSourceMemberV1 {
   return {
@@ -229,25 +179,30 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
       const observerCurrent = params.isAccountChangesObserverCurrent?.() === true;
       const readsIssued = { teamPages: 0, resourcePages: 0, qualifiedAccountLists: 0,
         qualifiedGroupReads: 0, preparationPages: 0, censusPages: 0 };
+      const failures: TeamCredentialDirectMaterialReconcileOutputV1['failures'][number][] = [];
       const accountsByService = new Map<string, Promise<Readonly<{
         accounts: readonly QualifiedConnectedAccountProfileV4[];
       }>>>();
+      const groupsByTarget = new Map<string, ReturnType<typeof params.readGroup>>();
       const readGroup: typeof params.readGroup = (source, currentSignal) => {
-        readsIssued.qualifiedGroupReads++;
-        return params.readGroup(source, currentSignal);
+        const key = JSON.stringify([buildQualifiedPluginContributionKey(source.target.service), source.target.groupId]);
+        let group = groupsByTarget.get(key);
+        if (!group) {
+          readsIssued.qualifiedGroupReads++;
+          group = params.readGroup(source, currentSignal);
+          groupsByTarget.set(key, group);
+        }
+        return group;
       };
       try {
-        const resources = await listOwnedResources({
-          accountId: params.accountId,
+        const resources = await readCustodianTeamCredentialDirectResources({
           homeDomainAction: request => {
-            if (request.actionId === 'teams.list') readsIssued.teamPages++;
-            else readsIssued.resourcePages++;
+            readsIssued.resourcePages++;
             return params.homeDomainAction(request);
           },
           ...(signal ? { signal } : {}),
         });
         let prepared = 0;
-        const failures: TeamCredentialDirectMaterialReconcileOutputV1['failures'][number][] = [];
         // The service inventory is one read for this pass, even when resources,
         // pool members or preparation pages share it. Material and its currentness
         // remain fresh per preparation; no inventory survives into the next pass.
@@ -263,7 +218,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
         };
         for (const resource of resources) {
           signal?.throwIfAborted();
-          const source = resource.source!;
+          const source = resource.source;
           let members: readonly TeamCredentialSourceMemberV1[];
           if (source.kind === 'connected_account') {
             members = [connectedMember(source.target.account)];
@@ -333,29 +288,20 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
                   memberEnabled: true,
                   material,
                   authenticationKind: 'manual',
-                  isPersistedSourceCurrent: async () => {
-                    const currentGroup = await readGroup(currentSource, effectiveSignal);
-                    return currentGroup?.incarnation === currentSource.poolIncarnation
-                      && currentGroup.members.some((candidate) => (
-                        candidate.connectedAccountId === sourceMember.connectedAccountId && candidate.enabled
-                      ));
-                  },
+                  // The Home checks Pool membership and credential incarnation
+                  // on preparation and in the write transaction.
+                  isPersistedSourceCurrent: () => true,
                 });
               },
-              upsert: async (item) => {
-                const response = await upsertTeamCredentialDirectMaterial({
+              upsert: async (body) =>
+                await upsertTeamCredentialDirectMaterial({
                   token: params.token,
                   teamId: resource.teamId,
                   resourceId: resource.id,
-                  body: { items: [item] },
+                  body,
                   ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
                   ...(signal ? { signal } : {}),
-                });
-                const result = response.results[0];
-                return result?.status === 'stored'
-                  ? { ok: true as const }
-                  : { ok: false as const, reason: result?.reason ?? 'source_changed' };
-              },
+                }),
               withdrawPublication: async (body) => {
                 await withdrawTeamCredentialDirectMaterial({
                   token: params.token,
@@ -374,7 +320,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
           }
         }
         let remaining = 0;
-        for (const resource of resources) {
+        for (const resource of wakeReason === 'request' ? resources : []) {
           let cursor: string | undefined;
           do {
             readsIssued.censusPages++;
@@ -396,6 +342,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
         // Counts cover this owner's read boundaries, not nested material reads.
         logger.debug('[DAEMON RUN] Team credential direct-material pass', {
           wakeReason, observerCurrent, selectedServiceCount: accountsByService.size, readsIssued,
+          ...(failures.length ? { failureReasons: [...new Set(failures.map(failure => failure.reason))] } : {}),
           ...(sourceWake ?? {}),
           ...(wakeReason.startsWith('account-') ? { accountInvalidationReason: wakeReason.slice('account-'.length) } : {}),
         });

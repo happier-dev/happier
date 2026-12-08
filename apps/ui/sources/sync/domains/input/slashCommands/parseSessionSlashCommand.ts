@@ -4,21 +4,25 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 export type ParsedSessionSlashCommand =
     | { kind: 'action'; actionId: ActionId; rest: string };
 
-const SLASH_TOKEN_TO_ACTION_ID: Readonly<Record<string, ActionId>> = (() => {
-    const entries: Array<readonly [string, ActionId]> = [];
-    for (const spec of listActionSpecs() as any[]) {
-        if (spec?.surfaces?.ui !== true) continue;
-        const actionId = String(spec?.id ?? '').trim();
+// Built on the first slash-prefixed input: enumerating every Action spec materializes the whole
+// catalog, which an ordinary prompt (every New Session Start) must not pay for.
+let slashTokenToActionId: ReadonlyMap<string, ActionId> | null = null;
+
+function readSlashTokenToActionId(): ReadonlyMap<string, ActionId> {
+    if (slashTokenToActionId) return slashTokenToActionId;
+    const entries = new Map<string, ActionId>();
+    for (const spec of listActionSpecs()) {
+        if (spec.surfaces.ui !== true) continue;
+        const actionId = spec.id.trim();
         if (!actionId) continue;
-        const tokens = Array.isArray(spec?.slash?.tokens) ? spec.slash.tokens : [];
-        for (const token of tokens) {
-            const t = String(token ?? '').trim();
-            if (!t) continue;
-            entries.push([t, actionId as ActionId] as const);
+        for (const token of spec.slash?.tokens ?? []) {
+            const t = token.trim();
+            if (t) entries.set(t, actionId as ActionId);
         }
     }
-    return Object.freeze(Object.fromEntries(entries));
-})();
+    slashTokenToActionId = entries;
+    return entries;
+}
 
 function tokenize(input: string): { command: string; rest: string } | null {
     const trimmed = input.trim();
@@ -32,7 +36,7 @@ export function parseSessionSlashCommand(input: string): ParsedSessionSlashComma
     const tokens = tokenize(input);
     if (!tokens) return null;
 
-    const actionId = SLASH_TOKEN_TO_ACTION_ID[tokens.command];
+    const actionId = readSlashTokenToActionId().get(tokens.command);
     if (actionId) return { kind: 'action', actionId, rest: tokens.rest };
 
     return null;

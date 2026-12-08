@@ -1,6 +1,6 @@
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
-import { createVoiceDictationRuntimeSettingsSnapshot } from '@/voice/dictation/voiceDictationRuntimeSettings';
+import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
 import {
   isLocalVoiceProviderSelected,
   parseLocalVoiceSttSettings,
@@ -12,7 +12,7 @@ import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { readBundledSpeechSettingsDescriptorFromEntry } from '@/voice/settings/panels/bundledSpeech/descriptor';
 import { resolveVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import { resolveSelectedVoiceProviderTitleKey } from '@/voice/registry/providerSelection';
-import type { VoiceProviderSettings } from '@happier-dev/protocol';
+import type { VoiceProviderSettings } from '@happier-dev/protocol/plugins/contributions/voice';
 
 type LocalizedDisclosure = string | Readonly<{ key: string; fallback: string }>;
 
@@ -23,6 +23,8 @@ export type VoiceProcessingDisclosureProjection = Readonly<{
   titleKey: string;
   disclosure: LocalizedDisclosure | null;
   facts: VoiceProviderSettings['privacyFacts'] | null;
+  /** Host truth for a built-in engine: it runs on the person's own hardware. */
+  localProcessing: boolean;
 }>;
 
 const defaultRegistry = createDefaultVoiceProviderRegistry();
@@ -52,6 +54,7 @@ export function projectVoiceProcessingDisclosures(
     disclosure: LocalizedDisclosure | null,
     titleKey: string,
     facts: VoiceProviderSettings['privacyFacts'] | null = null,
+    localProcessing = false,
   ): void => {
     const identity = `${disclosureIdentity(disclosure)}:${JSON.stringify(facts)}`;
     const existing = byDisclosure.get(identity);
@@ -74,6 +77,7 @@ export function projectVoiceProcessingDisclosures(
       titleKey,
       disclosure,
       facts,
+      localProcessing,
     }));
   };
 
@@ -99,7 +103,7 @@ export function projectVoiceProcessingDisclosures(
       add(providerId, role, {
         key: hostDisclosure.disclosureKey,
         fallback: hostDisclosure.disclosureKey,
-      }, hostDisclosure.titleKey, hostDisclosure.facts ?? null);
+      }, hostDisclosure.titleKey, hostDisclosure.facts ?? null, hostDisclosure.localProcessing === true);
       return;
     }
     const descriptor = readBundledSpeechSettingsDescriptorFromEntry(providerId, entry);
@@ -109,11 +113,19 @@ export function projectVoiceProcessingDisclosures(
     add(providerId, role, descriptor.privacyDisclosure ?? null, descriptor.titleKey, facts);
   };
 
-  const dictationRuntime = createVoiceDictationRuntimeSettingsSnapshot({ voice });
-  const dictationStt = parseLocalVoiceSttSettings(
-    resolveLocalVoiceAdapterSettings(dictationRuntime).config.stt,
-  );
-  addSpeechProvider(dictationStt.provider, 'stt');
+  const dictation = projectVoiceDictationRuntimeSettings({ voice }, registry);
+  if (dictation.source === 'hosted') {
+    add('hosted', 'stt', {
+      key: 'settingsVoice.pages.dictation.hostedDisclosure',
+      fallback: 'Happier Voice sends microphone audio to the hosted speech provider to transcribe your dictation.',
+    }, 'settingsVoice.pages.dictation.hostedTitle', {
+      audioDestination: { key: 'settingsVoice.pages.dictation.hostedTitle', fallback: 'Happier Voice' },
+      processor: { key: 'settingsVoice.pages.dictation.hostedTitle', fallback: 'Happier Voice' },
+      retention: { key: 'settingsVoice.pages.privacy.servicePolicy', fallback: 'Follows your service account settings and terms.' },
+    });
+  } else {
+    addSpeechProvider(resolveLocalVoiceAdapterSettings(dictation.settings).config.stt.provider, 'stt');
+  }
 
   if (isLocalVoiceProviderSelected({ voice })) {
     const local = resolveLocalVoiceAdapterSettings({ voice }).config;

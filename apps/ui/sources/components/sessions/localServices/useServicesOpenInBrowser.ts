@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { LocalServiceLaunchTargetV1 } from '@happier-dev/protocol';
+import type { LocalServiceBrowserOpenTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 import { BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -14,7 +14,6 @@ import { resolveBrowserSurfacePlatform } from '@/components/browser/surfaces/use
 import { useOpenBrowserTargetInWorkspace } from '@/components/browser/surfaces/useOpenBrowserTargetInWorkspace';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useLocalServicePreviewState } from '@/sync/domains/local/services/preview/useLocalServicePreviewState';
 
 export type UseServicesOpenInBrowserInput = Readonly<{
     /**
@@ -50,17 +49,15 @@ export type UseServicesOpenInBrowserInput = Readonly<{
  *
  * Centralizing this here keeps the Session/Project panels, mobile cockpits, and Companion glance
  * from each re-deriving the same opener wiring.
+ * Stable declaration routes pass their protocol locator with its bound Account lifetime;
+ * the preview Action resolves the current serving occurrence without launching it.
  */
 export function useServicesOpenInBrowser(
     input: UseServicesOpenInBrowserInput,
-): (target: LocalServiceLaunchTargetV1) => Promise<ServicesOpenInBrowserResult> {
+): (target: LocalServiceBrowserOpenTarget) => Promise<ServicesOpenInBrowserResult> {
     const pane = useAppPaneScope(input.scopeId);
     const openDetailsTab = pane.openDetailsTab;
     const platform = resolveBrowserSurfacePlatform();
-    const localServicePreviewState = useLocalServicePreviewState({
-        machineId: input.machineId,
-        serverId: input.serverId,
-    });
     const onAfterOpen = input.onAfterOpen;
     const onAfterDetailsOpen = input.onAfterDetailsOpen;
     const postOpen = React.useRef({ onAfterOpen, onAfterDetailsOpen });
@@ -80,8 +77,9 @@ export function useServicesOpenInBrowser(
         openDetailsTab,
         scope: input.scope,
         platform,
-        localServicePreviewState,
-    });
+        localServiceAddressScope: input.machineId ? { machineId: input.machineId,
+            ...(input.sessionId ? { sessionId: input.sessionId } : {}) } : undefined,
+    }, { register: input.scope !== 'sessionDetails' });
     const currentOpener = React.useRef(onOpenTarget);
     currentOpener.current = onOpenTarget;
 
@@ -103,5 +101,7 @@ export function useServicesOpenInBrowser(
         platform,
         serverId: input.serverId,
         sessionId: input.sessionId,
-    }), [input.serverId, input.sessionId, openAndFollowCommit, platform]);
+        accountLifetime,
+        credentialKey: mountedAction.binding?.credentialKey,
+    }), [accountLifetime, input.serverId, input.sessionId, mountedAction.binding?.credentialKey, openAndFollowCommit, platform]);
 }

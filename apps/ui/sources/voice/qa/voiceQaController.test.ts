@@ -4,23 +4,27 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 const qaAddress = (sessionId: string): SessionAddress => ({ serverId: getActiveServerSnapshot().serverId, sessionId });
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { RPC_ERROR_CODES, VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { readStoredSessionMessages } from '@happier-dev/session-core/messages';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunTurnStreamStartV2RequestSchema, ExecutionRunTurnStreamStartResponseSchema,
   ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { ExecutionRunTurnStreamCancelRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { attachVoiceAgentActionEffectId } from '@/voice/agent/types';
+import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { createDeferred, createSessionFixture, waitForTestEvent } from '@/dev/testkit';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { writeVoiceConversationScopeMetadata } from '@/voice/persistence/voiceConversationScopeMetadata';
 import {
   registerLocalVoiceEngineHarnessHooks,
   warmLocalVoiceEngineHarnessGraph,
   localVoiceAgentRpc,
+  localVoicePendingEnqueue,
   sessionRpcWithServerScope,
   localVoiceHomeId,
   loadLocalVoiceEngineWithCompatState,
@@ -46,7 +50,6 @@ const { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController }
 const { voiceSessionManager } = await import('@/voice/session/voiceSession');
 const { getVoiceConversationRuntimeSnapshot } = await import('@/voice/runtime/machine/voiceConversationRuntimeStore');
 const { readDaemonSpeechStreamQaRouteRequirement } = await import('@/voice/runtime/daemonInference/daemonSpeechStreamQaRouteRequirement');
-const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
 const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
 const { voiceAgentSessions } = await import('@/voice/agent/voiceAgentSessions');
 
@@ -109,16 +112,30 @@ describe('voiceQaController', () => {
   registerLocalVoiceEngineHarnessHooks();
   beforeEach(async () => { await loadLocalVoiceEngineWithCompatState(); });
 
-  it('rejects ambiguous explicit targets before changing QA state', async () => {
-    fixtureStorage.__setState({ sessionListIndexByServerId: {
-      a: [{ type: 'session', sessionId: 'collision', serverId: 'a', serverName: 'A' }],
-      b: [{ type: 'session', sessionId: 'collision', serverId: 'b', serverName: 'B' }],
-    } });
-    const before = useVoiceQaStore.getState();
-    await expect(createVoiceQaController().start({ sessionId: 'collision' }))
-      .rejects.toThrow('voice_qa_target_session_unresolved');
-    expect(useVoiceQaStore.getState()).toBe(before);
-  });
+  it.each(['start', 'send prompt', 'send context', 'stop'] as const)(
+    'reports an ambiguous target on %s without admitting a QA session',
+    async (operation) => {
+      fixtureStorage.__setState({ sessionListIndexByServerId: {
+        a: [{ type: 'session', sessionId: 'collision', serverId: 'a', serverName: 'A' }],
+        b: [{ type: 'session', sessionId: 'collision', serverId: 'b', serverName: 'B' }],
+      } });
+      const controller = createVoiceQaController();
+      const sessionId = 'collision';
+      const actions = {
+        start: () => controller.start({ sessionId }),
+        'send prompt': () => controller.sendPrompt({ sessionId, prompt: 'Test prompt' }),
+        'send context': () => controller.sendContextUpdate({ sessionId, update: 'Test context' }),
+        stop: () => controller.stop({ sessionId }),
+      };
+
+      await expect(actions[operation]()).rejects.toThrow('voice_qa_target_session_unresolved');
+      expect(useVoiceQaStore.getState()).toMatchObject({
+        status: 'idle',
+        targetSessionAddress: null,
+        entries: [{ kind: 'error', text: 'voice_qa_target_session_unresolved' }],
+      });
+    },
+  );
 
   it('starts a real local voice-agent QA run through the bound hidden voice conversation when the binding is native-session backed', async () => {
     const controller = prepareLocalQaSession({ welcome: true });
@@ -165,6 +182,7 @@ describe('voiceQaController', () => {
     sessionRpcWithServerScope.mockImplementation(async request => {
       if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
         const input = ExecutionRunTurnStreamStartV2RequestSchema.parse(request.payload);
+        if (streams.size >= 4) throw new Error('Unexpected extra Voice tool round-trip');
         const streamId = `qa-tool-stream-${streams.size + 1}`;
         streams.set(streamId, input);
         return ExecutionRunTurnStreamStartResponseSchema.parse({ streamId });
@@ -173,7 +191,7 @@ describe('voiceQaController', () => {
         const input = ExecutionRunTurnStreamReadRequestSchema.parse(request.payload);
         const start = streams.get(input.streamId);
         if (!start) return await dispatch(request);
-        const followUp = start.message.startsWith(VOICE_TOOL_RESULTS_JSON_PREFIX);
+        const followUp = parseVoiceToolResultsFollowUp(start.displayMessage) !== null;
         const failedAction = start.message.includes('Answer the absent request') || start.message.includes('"answerUserActionRequest"');
         return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId: input.streamId, nextCursor: 1, done: true,
           events: [{ t: 'done', assistantText: followUp
@@ -202,9 +220,10 @@ describe('voiceQaController', () => {
     }
     expect(starts[0]?.userTranscript).toEqual({ mode: 'suppress', localId: body.localId });
     expect(starts[1]?.userTranscript).toEqual({ mode: 'suppress' });
-    const followUp = starts[1]?.message;
-    if (!followUp?.startsWith(VOICE_TOOL_RESULTS_JSON_PREFIX)) throw new Error('Expected actual tool-result custody');
-    expect(JSON.parse(followUp.slice(VOICE_TOOL_RESULTS_JSON_PREFIX.length).trim().split('\n')[0]!)).toMatchObject({
+    const followUp = starts[1]?.displayMessage;
+    if (!followUp) throw new Error('Expected actual tool-result custody');
+    expect(starts[1]?.message.endsWith(followUp)).toBe(true);
+    expect(parseVoiceToolResultsFollowUp(followUp)).toMatchObject({
       toolResults: [{ t: 'listAgentBackends', result: { ok: true, items: expect.arrayContaining([
         expect.objectContaining({ agentId: 'claude' }), expect.objectContaining({ agentId: 'codex' }),
         expect.objectContaining({ agentId: 'opencode' }),
@@ -312,30 +331,33 @@ describe('voiceQaController', () => {
   it('refreshes actual target context from held Home HTTP without holding online QA startup', async () => {
     await expect(sync.ensureSessionVisibleForMessageRoute('s1', { serverId: localVoiceHomeId, forceRefresh: true }))
       .resolves.toMatchObject({ kind: 'available', sessionId: 's1' });
-    const target = storage.getState().sessions.s1;
-    const remoteTarget = createSessionFixture({ ...target, updatedAt: Date.now(),
-      agentStateVersion: (target.agentStateVersion ?? 0) + 1, agentState: {
-      requests: { actual_question: { kind: 'user_action', tool: 'AskUserQuestion',
-        arguments: { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }, { label: 'No' }] }] }, createdAt: 1,
-      } }, completedRequests: {},
-    } });
-    const remote = createSessionMetadataHttpBoundary(() => ({ s1: remoteTarget }));
-    const response = remote.handle('https://local-voice-actions.example.test/v2/sessions/s1');
-    if (!response) throw new Error('Missing canonical target response');
-    const held = createDeferred<Response>();
+    const held = createDeferred<void>();
     const refreshEntered = createDeferred<void>();
-    setLocalVoiceHttpResponder(request => {
+    setLocalVoiceHttpResponder(async request => {
       if (request.method !== 'GET' || request.path !== '/v2/sessions/s1'
         || useVoiceQaStore.getState().status !== 'running') return undefined;
+      // Startup may migrate the legacy owner tuple. Publish the new request
+      // from that settled tuple instead of returning a stale pre-start version.
+      const target = storage.getState().sessions.s1;
+      const remoteTarget = createSessionFixture({ ...target, updatedAt: Date.now(),
+        seq: target.seq + 1, pendingCount: 1, pendingVersion: (target.pendingVersion ?? 0) + 1,
+        agentStateVersion: (target.agentStateVersion ?? 0) + 1, agentState: {
+          requests: { actual_question: { kind: 'user_action', tool: 'AskUserQuestion',
+            arguments: { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }, { label: 'No' }] }] }, createdAt: 1,
+          } }, completedRequests: {},
+        },
+      });
+      const response = Response.json(createPlainSessionByIdResponseFixture(remoteTarget));
       refreshEntered.resolve();
-      return held.promise;
+      await held.promise;
+      return response;
     });
     const controller = prepareLocalQaSession();
     let starting: ReturnType<typeof controller.start> | null = null;
     // Runner timeouts do not reject the suspended test body. Release its HTTP
     // request even then, so Sync's real hydration cannot poison later cases.
     onTestFinished(async () => {
-      held.resolve(response);
+      held.resolve();
       setLocalVoiceHttpResponder(null);
       await starting?.catch(() => {});
       await voiceAgentSessions.stop('voice-hidden-s1');
@@ -350,7 +372,7 @@ describe('voiceQaController', () => {
         return request.path === '/v2/sessions/read-batch' && input.success && input.data.sessionIds.includes('s1');
       })).toBe(true);
       expect(useVoiceQaStore.getState().entries.some(entry => entry.text.includes('user_action=1(actual_question)'))).toBe(false);
-      held.resolve(response);
+      held.resolve();
       await waitForTestEvent(useVoiceQaStore.subscribe, useVoiceQaStore.getState, state => state.entries.some(entry => entry.kind === 'system'
         && entry.text.includes('Pending requests detected in target-session context after refresh: yes')));
       expect(useVoiceQaStore.getState().entries.some(entry => entry.kind === 'system'
@@ -358,7 +380,7 @@ describe('voiceQaController', () => {
       expect(useVoiceQaStore.getState().entries.some(entry => entry.text.includes('user_action=1(actual_question)'))).toBe(true);
       await controller.stop();
     } finally {
-      held.resolve(response);
+      held.resolve();
       setLocalVoiceHttpResponder(null);
     }
   });
@@ -380,12 +402,12 @@ describe('voiceQaController', () => {
   it('actual target guard reports an unavailable explicit local target through the real binding owner', async () => {
     const controller = prepareLocalQaSession();
     await expect(controller.start({ sessionAddress: qaAddress('s-explicit') }))
-      .rejects.toThrow('voice_conversation_session_target_missing');
+      .rejects.toMatchObject({ code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
     expect(useVoiceQaStore.getState().status).toBe('error');
     expect(useVoiceQaStore.getState().entries.some(entry => entry.kind === 'system'
       && entry.text === 'Starting local_voice_agent QA session for the selected session')).toBe(true);
     expect(useVoiceQaStore.getState().entries.some(entry => entry.kind === 'error'
-      && entry.text === 'The selected local session or machine is unavailable for local voice. Open or create another local session, or reconnect the target machine daemon.')).toBe(true);
+      && entry.text === 'voice_agent_selection_unavailable')).toBe(true);
   });
 
   it('actual target guard does not expose a raw metadata id as the selected-session human label', async () => {
@@ -395,7 +417,7 @@ describe('voiceQaController', () => {
     })]);
     replaceLocalVoiceSessionHttpSeed('s-explicit');
     await expect(controller.start({ sessionAddress: qaAddress('s-explicit') }))
-      .rejects.toThrow('voice_conversation_session_target_missing');
+      .rejects.toMatchObject({ code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE' });
     expect(useVoiceQaStore.getState().entries.some(entry => entry.kind === 'system'
       && entry.text === 'Starting local_voice_agent QA session for the selected session')).toBe(true);
   });
@@ -504,18 +526,22 @@ describe('voiceQaController', () => {
 
 
   it('forces a target-session refresh when the known session state is stale before building local QA context', async () => {
-    const target = storage.getState().sessions.s1;
-    const remoteTarget = createSessionFixture({ ...target, updatedAt: Date.now(),
-      agentStateVersion: (target.agentStateVersion ?? 0) + 1,
-      agentState: { requests: { req_question: {
-        tool: 'AskUserQuestion', kind: 'user_action', createdAt: 1,
-        arguments: { questions: [{ question: 'Continue with local voice QA?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
-      } }, completedRequests: {} },
+    const targetRefresh = vi.fn<NonNullable<Parameters<typeof setLocalVoiceHttpResponder>[0]>>(request => {
+      if (request.method !== 'GET' || request.path !== '/v2/sessions/s1'
+        || useVoiceQaStore.getState().status !== 'running') return undefined;
+      // Start can update the owner tuple. Publish the later request from that
+      // settled version so the real hydration owner admits it as a new arrival.
+      const target = storage.getState().sessions.s1;
+      const remoteTarget = createSessionFixture({ ...target, updatedAt: Date.now(),
+        seq: target.seq + 1, pendingCount: 1, pendingVersion: (target.pendingVersion ?? 0) + 1,
+        agentStateVersion: (target.agentStateVersion ?? 0) + 1,
+        agentState: { requests: { req_question: {
+          tool: 'AskUserQuestion', kind: 'user_action', createdAt: 1,
+          arguments: { questions: [{ question: 'Continue with local voice QA?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+        } }, completedRequests: {} },
+      });
+      return Response.json(createPlainSessionByIdResponseFixture(remoteTarget));
     });
-    const remote = createSessionMetadataHttpBoundary(() => ({ s1: remoteTarget }));
-    const targetRefresh = vi.fn<NonNullable<Parameters<typeof setLocalVoiceHttpResponder>[0]>>(request => request.method === 'GET' && request.path === '/v2/sessions/s1'
-      && useVoiceQaStore.getState().status === 'running'
-      ? remote.handle('https://local-voice-actions.example.test/v2/sessions/s1') ?? undefined : undefined);
     setLocalVoiceHttpResponder(targetRefresh);
     const controller = prepareLocalQaSession();
     onTestFinished(async () => {
@@ -668,7 +694,7 @@ describe('voiceQaController', () => {
     ).toBe(true);
   });
 
-  it('updates the QA target session after a global local-voice retarget even if the binding store lags behind', async () => {
+  it('preserves the bound global QA target when ambient session focus changes', async () => {
     const getVoiceTargetState = vi
       .fn()
       .mockReturnValueOnce({ primaryActionSessionAddress: qaAddress('s1'), lastFocusedSessionAddress: null })
@@ -715,7 +741,9 @@ describe('voiceQaController', () => {
       autoStart: false,
     });
 
-    expect(useVoiceQaStore.getState().targetSessionAddress).toEqual(qaAddress('session_matrix'));
+    // The live binding owns working scope, including its explicit Global null
+    // target (7b2821dab23); ambient focus does not retarget an admitted turn.
+    expect(useVoiceQaStore.getState().targetSessionAddress).toBeNull();
     expect(useVoiceQaStore.getState().runtimeSessionId).toBe('voice-hidden-s1');
   });
 
@@ -955,7 +983,6 @@ describe('voiceQaController', () => {
       const result = await sending;
       expect(streams.size).toBeGreaterThan(0);
       expect(readStreamIds).toContain('qa-later-outer-stream');
-      expect(readLocalVoiceHttpRequests().some(request => request.path === '/v1/sessions/voice-hidden-s1/messages')).toBe(true);
       expect(useVoiceQaStore.getState().entries.some(entry => entry.kind === 'assistant' && entry.text === reply)).toBe(true);
       expect(result).toMatchObject({ assistantText: reply });
     } finally {
@@ -1035,39 +1062,25 @@ describe('voiceQaController', () => {
         },
       },
     } as any);
-    vi.spyOn(sync, 'sendMessage').mockResolvedValue(undefined as any);
-    // The singleton's encryption owner is replaced only for this case and restored after it.
-    const previousEncryption = Reflect.get(sync, 'encryption');
-    onTestFinished(() => { Reflect.set(sync, 'encryption', previousEncryption); });
-    Reflect.set(sync, 'encryption', { getSessionEncryption: vi.fn(() => ({ encryptRawRecord: vi.fn() })) });
 
     // Action-bearing text is not a spoken answer; only the follow-up after the tool result is.
-    const sendLocalTurn = vi.fn(async () => ({
-      assistantText: '',
-      actions: [
-        {
-          t: 'sendSessionMessage',
-          args: {
-            sessionId: 's1',
-            message: 'Ask me which color I prefer using a structured question with Red and Blue options.',
-          },
-        },
-      ],
-    })).mockResolvedValueOnce({
-      assistantText: '',
-      actions: [
-        {
-          t: 'sendSessionMessage',
-          args: {
-            sessionId: 's1',
-            message: 'Ask me which color I prefer using a structured question with Red and Blue options.',
-          },
-        },
-      ],
-    }).mockResolvedValueOnce({
-      assistantText: 'The message was sent to the coding assistant. Waiting for it to respond with the structured question.',
-      actions: [],
-    });
+    const sendLocalTurn = vi.fn(async () => ({ assistantText: '', actions: [] as VoiceAssistantAction[] }))
+      .mockResolvedValueOnce({
+        assistantText: '',
+        actions: [
+          attachVoiceAgentActionEffectId({
+            t: 'sendSessionMessage',
+            args: {
+              sessionId: 's1',
+              message: 'Ask me which color I prefer using a structured question with Red and Blue options.',
+            },
+          }, 'qa-send-message-effect'),
+        ],
+      })
+      .mockResolvedValueOnce({
+        assistantText: 'The message was sent to the coding assistant. Waiting for it to respond with the structured question.',
+        actions: [],
+      });
     const ensureLocalBinding = vi.fn(async () => ({
       adapterId: 'local_conversation',
       controlSessionId: '__voice_agent__',
@@ -1107,6 +1120,15 @@ describe('voiceQaController', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0));
 
+    expect(localVoicePendingEnqueue).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 's1',
+      body: expect.objectContaining({
+        content: { t: 'plain', v: expect.objectContaining({
+          role: 'user',
+          content: { type: 'text', text: 'Ask me which color I prefer using a structured question with Red and Blue options.' },
+        }) },
+      }),
+    });
     expect(waitForInterruptedLocalAssistantTurn).toHaveBeenCalledWith({
       conversationSessionId: 'voice-hidden-s1',
       timeoutMs: 15_000,
@@ -1115,13 +1137,9 @@ describe('voiceQaController', () => {
         baselineIds: expect.any(Set),
       },
     });
-    expect(
-      useVoiceQaStore.getState().entries.some(
-        (entry) =>
-          entry.kind === 'assistant'
-          && entry.text === 'The message was sent to the coding assistant. Waiting for it to respond with the structured question.',
-      ),
-    ).toBe(true);
+    // The mutation owner supplies the acknowledgement; provider prose must not
+    // override its real settlement (298b4336222).
+    expect(useVoiceQaStore.getState().entries.filter(entry => entry.kind === 'assistant')).toHaveLength(2);
     expect(
       useVoiceQaStore.getState().entries.some(
         (entry) =>
@@ -1154,6 +1172,7 @@ describe('voiceQaController', () => {
   it('retains native QA Stop custody after the selected provider changes', async () => {
     const controller = prepareLocalQaSession({ welcome: true });
     await controller.start({ sessionAddress: qaAddress('s1') });
+    expect(localVoiceAgentRpc.readRetainedRun()).toMatchObject({ intent: 'voice_agent', status: 'running' });
     expect(localVoiceAgentRpc.readRetainedRun()).toMatchObject({ intent: 'voice_agent', status: 'running' });
     storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
       voice: { ...storage.getState().settings.voice, providerId: 'happier.voice.elevenlabs/realtime-elevenlabs' },

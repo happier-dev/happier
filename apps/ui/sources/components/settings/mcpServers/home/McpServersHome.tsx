@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { formatHappierCapabilityCount as formatCapabilityCount } from '@happier-dev/plugin-ui/presentation';
-import { Image, View, type LayoutChangeEvent } from 'react-native';
+import { formatHappierCapabilityCount as formatCapabilityCount, HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -10,23 +10,26 @@ import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
 import { CapabilityStatusChip } from '@/components/capabilities/status/CapabilityStatusChip';
 import { presentCapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
-import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
   mcpServerRoute,
 } from '../collection/mcpServerCollectionModel';
-import { McpServerMark } from '../identity/McpServerMark';
+import { HappierBrandMark, type HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import {
   MCP_RING_MORE_KEY,
   type McpHome,
@@ -47,7 +50,7 @@ const MAP_BOX = {
   planetRadius: 36,
   ring: 104,
 } as const;
-/** Phone hero: the map alone across the column, a little smaller (lab hm-A2p). */
+/** The phone's map spans its column: the same ring, a touch tighter (lab hm-A2p). */
 const PHONE_MAP = { height: 244, planetRadius: 32, ring: 92 } as const;
 const RING_MARK_PX = 22;
 /** The legend's narrowest useful column (lab hm-A2 holds map and legend side by side at 1440); under it the legend moves beneath the map. */
@@ -84,24 +87,19 @@ export const McpServersHomeView = React.memo(function McpServersHomeView(
   return (
     <ItemList pageColumn="wide">
       <PageContentColumn>
-        <McpServersHomeBody home={props.home} phone={false} />
+        <McpServersHomeBody home={props.home} />
       </PageContentColumn>
     </ItemList>
   );
 });
 
-/** The phone's list page leads with the same map as its hero (lab hm-A2p), then the list follows. */
-export const McpServersHomeHero = React.memo(function McpServersHomeHero() {
-  const home = useMcpHome();
-  return <McpServersHomeBody home={home} phone />;
-});
-
 export type McpHomeData = ReturnType<typeof useMcpHome>;
 
 const McpServersHomeBody = React.memo(function McpServersHomeBody(
-  props: Readonly<{ home: McpHomeData; phone: boolean }>,
+  props: Readonly<{ home: McpHomeData }>,
 ) {
   const { home } = props;
+  const { theme } = useUnistyles();
   const go = useGo();
   const openAdd = useOpenMcpAddModal();
   const { model } = home;
@@ -118,28 +116,11 @@ const McpServersHomeBody = React.memo(function McpServersHomeBody(
     : firstVisit
       ? t('capabilities.mcpHome.firstPurpose')
       : t('capabilities.mcpHome.purpose');
-  if (props.phone) {
-    // The phone list page draws its own header; the hero is the map and the present line.
-    if (home.unavailable || brandNew) return null;
-    return (
-      <View style={styles.inset}>
-        <ReachBlock
-          home={model}
-          phone
-          loading={home.loading}
-          brandNew={false}
-          suggestions={home.suggestions}
-        />
-        {home.loading ? null : <PresentLine home={model} />}
-      </View>
-    );
-  }
   return (
     <>
       <PageHeader
         testID="mcp.home.header"
         title={headline}
-        titleProminence="hero"
         alwaysShowTitle
         description={purpose}
         {...(firstVisit
@@ -156,8 +137,26 @@ const McpServersHomeBody = React.memo(function McpServersHomeBody(
                 />
               ),
             }
-          : {})}
+          : brandNew || home.loading || home.unavailable
+            ? {}
+            : {
+                // The page's one primary action (lab n:home); brand new, Browse and Paste below are the first add.
+                actionsPlacement: 'page' as const,
+                actions: (
+                  <RoundButton
+                    testID="mcp.home.add"
+                    size="normal"
+                    title={t('mcpSettings.add')}
+                    leading={<Icon name="plus" size={16} color={theme.colors.button.primary.tint} />}
+                    onPress={() => openAdd()}
+                  />
+                ),
+              })}
       />
+      {/* What needs the person leads; the map says how the rest reaches the agents. */}
+      {home.loading || home.unavailable ? null : (
+        <NeedsYou attention={model.attention} onOpen={(serverId) => go(mcpServerRoute(serverId))} />
+      )}
       <View style={styles.inset}>
         {home.unavailable ? (
           <SurfaceStateCard
@@ -175,7 +174,6 @@ const McpServersHomeBody = React.memo(function McpServersHomeBody(
         ) : (
           <ReachBlock
             home={model}
-            phone={false}
             loading={home.loading}
             brandNew={brandNew}
             suggestions={home.suggestions}
@@ -185,21 +183,12 @@ const McpServersHomeBody = React.memo(function McpServersHomeBody(
           <PresentLine home={model} />
         )}
         {brandNew ? (
-          <RoundButtonSizeScope size="normal" presentation="uniform">
-            <View style={styles.acts}>
-            <RoundButton
-              testID="mcp.home.browse"
-              title={t('capabilities.mcpHome.browse')}
-              onPress={() => openAdd({ modeKey: 'catalog' })}
-            />
-            <RoundButton
-              testID="mcp.home.paste"
-              display="secondary"
-              title={t('capabilities.mcpHome.paste')}
-              onPress={() => openAdd({ modeKey: 'paste' })}
-            />
-          </View>
-          </RoundButtonSizeScope>
+          <BrandNewActs
+            browseTestID="mcp.home.browse"
+            pasteTestID="mcp.home.paste"
+            onBrowse={() => openAdd({ modeKey: 'catalog' })}
+            onPaste={() => openAdd({ modeKey: 'paste' })}
+          />
         ) : null}
       </View>
       {home.loading || home.unavailable ? null : (
@@ -210,6 +199,7 @@ const McpServersHomeBody = React.memo(function McpServersHomeBody(
             openAdd({ modeKey: 'catalog', sourceId: card.sourceId, query: card.title })
           }
           onOpen={(serverId) => go(mcpServerRoute(serverId))}
+          onBrowseAll={() => openAdd({ modeKey: 'catalog', ...(home.shelf.sourceId ? { sourceId: home.shelf.sourceId } : {}) })}
         />
       )}
       {home.loading || home.unavailable ? null : (
@@ -220,8 +210,39 @@ const McpServersHomeBody = React.memo(function McpServersHomeBody(
 });
 
 /**
- * No servers where no homepage stands beside a rail (a phone's list page, a narrow pane): the page-level
- * empty state with its built-in scene (lab mp-E), then what is already on the machines and the registry's
+ * A phone's root (lab np:home): the homepage's map with its legend beneath, its one line of the present and
+ * Needs you with each fix, above the server list.
+ */
+export const McpServersHomeSummary = React.memo(function McpServersHomeSummary() {
+  const home = useMcpHome({ includeSuggestions: false });
+  const go = useGo();
+  if (home.unavailable) return null;
+  return (
+    <>
+      <View testID="mcp.home.summary" style={styles.inset}>
+        <ReachBlock
+          home={home.model}
+          loading={home.loading}
+          brandNew={false}
+          phone
+          suggestions={home.suggestions}
+        />
+        {home.loading ? null : <PresentLine home={home.model} />}
+      </View>
+      {home.loading || home.model.attention.length === 0 ? null : (
+        // The section ends at the page rhythm before the list's view switch (lab np:home).
+        <View style={styles.summaryEnd}>
+          <NeedsYou attention={home.model.attention} onOpen={(serverId) => go(mcpServerRoute(serverId))} />
+        </View>
+      )}
+    </>
+  );
+});
+
+/**
+ * No servers where no homepage stands beside a rail (a phone's list page, a narrow pane): the wide homepage's
+ * brand-new composition (lab n:new, RETAIN M8) — the invitation, the ring of ghost suggestions with the two ways a
+ * server reaches the agents, Browse and Paste — then what is already on the machines and the registry's
  * suggestions, so the first add is one press away.
  */
 export const McpServersEmpty = React.memo(function McpServersEmpty() {
@@ -242,23 +263,29 @@ export const McpServersEmpty = React.memo(function McpServersEmpty() {
   }
   return (
     <>
-      <EmptyState
+      <ItemGroup
         testID="settings.mcpServers.invitation"
-        layout="page"
-        scene="nothingListening"
         title={t('capabilities.mcpHome.newTitle')}
-        subtitle={t('capabilities.mcpHome.newBody')}
-        primaryAction={{
-          testID: 'settings.mcpServers.invitation.add',
-          label: t('capabilities.mcpHome.browse'),
-          onPress: () => openAdd({ modeKey: 'catalog' }),
-        }}
-        secondaryAction={{
-          testID: 'settings.mcpServers.invitation.paste',
-          label: t('capabilities.mcpHome.paste'),
-          onPress: () => openAdd({ modeKey: 'paste' }),
-        }}
-      />
+        description={t('capabilities.mcpHome.newBody')}
+        surface="none"
+      >
+        {null}
+      </ItemGroup>
+      <View style={styles.inset}>
+        <ReachBlock
+          home={home.model}
+          loading={false}
+          brandNew
+          phone
+          suggestions={home.suggestions}
+        />
+        <BrandNewActs
+          browseTestID="settings.mcpServers.invitation.add"
+          pasteTestID="settings.mcpServers.invitation.paste"
+          onBrowse={() => openAdd({ modeKey: 'catalog' })}
+          onPaste={() => openAdd({ modeKey: 'paste' })}
+        />
+      </View>
       <McpFoundBlock presentation="line" />
       <McpRegistryShelf
         shelf={home.shelf}
@@ -272,21 +299,152 @@ export const McpServersEmpty = React.memo(function McpServersEmpty() {
   );
 });
 
+/** Brand new: the first add, from the registry or from a config the person already has (lab hm-A4). */
+function BrandNewActs(
+  props: Readonly<{
+    browseTestID: string;
+    pasteTestID: string;
+    onBrowse: () => void;
+    onPaste: () => void;
+  }>,
+) {
+  return (
+    <RoundButtonSizeScope size="normal" presentation="uniform">
+      <View style={styles.acts}>
+        <RoundButton testID={props.browseTestID} title={t('capabilities.mcpHome.browse')} onPress={props.onBrowse} />
+        <RoundButton
+          testID={props.pasteTestID}
+          display="secondary"
+          title={t('capabilities.mcpHome.paste')}
+          onPress={props.onPaste}
+        />
+      </View>
+    </RoundButtonSizeScope>
+  );
+}
+
+/**
+ * Needs you (lab n:home, S30-R05): below the map and its line, above the suggestions. Each server that needs the
+ * person says its status, what fixing it gives back, and carries its one fix; the fix and the row both lead to
+ * the server's page, where the fix lives (its Sign-in section, its key row, its Test).
+ */
+const NeedsYou = React.memo(function NeedsYou(
+  props: Readonly<{
+    attention: readonly McpHomeServer[];
+    onOpen: (serverId: string) => void;
+  }>,
+) {
+  if (props.attention.length === 0) return null;
+  return (
+    <ItemGroup
+      testID="mcp.home.needs"
+      title={t('capabilities.mcpHome.needsTitle')}
+      titleAccessory={
+        <Text variant="meta" style={styles.groupCount}>
+          {String(props.attention.length)}
+        </Text>
+      }
+    >
+      {props.attention.map((server) => (
+        <NeedsYouRow key={server.id} server={server} onOpen={props.onOpen} />
+      ))}
+    </ItemGroup>
+  );
+});
+
+const NeedsYouRow = React.memo(function NeedsYouRow(
+  props: Readonly<{ server: McpHomeServer; onOpen: (serverId: string) => void }>,
+) {
+  const { server, onOpen } = props;
+  const open = React.useCallback(() => onOpen(server.id), [onOpen, server.id]);
+  const fixLabel = server.status ? presentCapabilityStatus(server.status, 'row').fixLabel : undefined;
+  return (
+    <CapabilityRow
+      testID={`mcp.home.needs.${server.id}`}
+      title={server.title}
+      description={needsConsequence(server)}
+      mark={<HappierBrandMark brand={server.brandMark ?? { displayName: server.title }} pixelSize={20} externallyLabelled />}
+      status={server.status}
+      {...(fixLabel
+        ? {
+            action: (
+              <RoundButton
+                testID={`mcp.home.needs.${server.id}.fix`}
+                size="small"
+                display="secondary"
+                title={fixLabel}
+                onPress={open}
+              />
+            ),
+          }
+        : {})}
+      onPress={open}
+      onPreviewChange={(active) => setPreviewedMcpServer(active ? server.id : null)}
+    />
+  );
+});
+
+/**
+ * Each row's own reason after the status word, from that server's facts: why its sign-in stopped (the sign-in
+ * section's own words), the key it is missing, or what fixing it gives back (its tools, else what it is for).
+ * Never one sentence repeated down the section. A run that failed keeps its reason under the status instead.
+ */
+function needsConsequence(server: McpHomeServer): string | null {
+  const name = server.title;
+  switch (server.status?.kind) {
+    case 'signin':
+      switch (server.signIn?.state) {
+        case 'did_not_finish':
+          return t('capabilities.mcpSignIn.didNotFinishBody');
+        case 'no_machine_online':
+          return t('capabilities.mcpSignIn.noMachineBody');
+        case 'client_refused':
+          return t('capabilities.mcpSignIn.clientRefusedBody');
+        case 'invalid_client':
+          return t('capabilities.mcpSignIn.invalidClientBody');
+      }
+      return givesBack(server);
+    case 'expired':
+      return server.signIn?.state === 'expired' && server.signIn.reason === 'address_changed'
+        ? t('capabilities.mcpSignIn.addressChangedBody')
+        : givesBack(server) ?? t('capabilities.mcpSignIn.expiredBody', { name });
+    case 'revoked':
+      return t('capabilities.mcpSignIn.revokedBody', { name });
+    case 'more_access':
+      return t('capabilities.mcpSignIn.moreAccessBody', { name });
+    case 'key':
+      return server.missingKeys.length > 0
+        ? t('capabilities.mcpHome.needsKeyNamed', { names: joinList(server.missingKeys) })
+        : t('capabilities.mcpHome.needsKey');
+    default:
+      return server.server.description ?? null;
+  }
+}
+
+/** What signing in gives back: its tools when a Test counted them, else what the server is for. */
+function givesBack(server: McpHomeServer): string | null {
+  if (server.toolCount) return t('capabilities.mcpHome.needsAccountTools', { count: server.toolCount });
+  return server.server.description?.trim() || t('capabilities.mcpHome.needsAccount');
+}
+
 /** The tether map and its legend. */
 const ReachBlock = React.memo(function ReachBlock(
   props: Readonly<{
     home: McpHome;
-    phone: boolean;
     loading: boolean;
     brandNew: boolean;
+    /** A phone's root: the map spans the column, its legend beneath, above the server list. */
+    phone?: boolean;
     suggestions: readonly Readonly<{
       key: string;
       iconUrl: string | null;
+      brandMark?: HostCatalogMark;
       title: string;
     }>[];
   }>,
 ) {
   const { home } = props;
+  const phone = props.phone === true;
   const go = useGo();
   const [width, setWidth] = React.useState(0);
   const onLayout = React.useCallback(
@@ -298,15 +456,9 @@ const ReachBlock = React.memo(function ReachBlock(
   const previewed = usePreviewedMcpServer();
   // Leaving the homepage mid-hover never leaves a stale preview behind.
   React.useEffect(() => () => setPreviewedMcpServer(null), []);
-  const sideBySide = !props.phone && width >= SIDE_BY_SIDE_MIN_PX;
-  const mapWidth = props.phone ? width : MAP_BOX.width;
-  const box = props.phone
-    ? PHONE_MAP
-    : {
-        height: MAP_BOX.height,
-        planetRadius: MAP_BOX.planetRadius,
-        ring: MAP_BOX.ring,
-      };
+  const sideBySide = !phone && width >= SIDE_BY_SIDE_MIN_PX;
+  const mapWidth = phone ? width : MAP_BOX.width;
+  const box = phone ? PHONE_MAP : MAP_BOX;
   const scene = React.useMemo(
     () =>
       layoutHomeOrbitRing(mapWidth, box.height, home.ring.marks, {
@@ -340,21 +492,20 @@ const ReachBlock = React.memo(function ReachBlock(
       const server = byId.get(key);
       if (server)
         return (
-          <McpServerMark
-            transport={server.server.transport}
-            size={RING_MARK_PX - 2}
+          <HappierBrandMark
+            brand={server.brandMark ?? { displayName: server.title }} externallyLabelled
+            pixelSize={RING_MARK_PX - 2}
           />
         );
       const suggestion = suggestionsByKey.get(key);
-      if (suggestion?.iconUrl)
+      if (suggestion)
         return (
-          <Image
-            source={{ uri: suggestion.iconUrl }}
-            style={styles.ringImage}
-            accessibilityIgnoresInvertColors
+          <HappierBrandMark
+            brand={suggestion.brandMark ?? { displayName: suggestion.title }} externallyLabelled
+            pixelSize={RING_MARK_PX - 2}
           />
         );
-      return <McpServerMark transport="http" size={RING_MARK_PX - 2} />;
+      return null;
     },
     [byId, home.ring.more, suggestionsByKey],
   );
@@ -381,20 +532,18 @@ const ReachBlock = React.memo(function ReachBlock(
       ) : (
         <View style={{ height: box.height }} />
       )}
-      {props.phone ? null : (
-        <View style={sideBySide ? styles.legendSide : styles.legendBelow}>
-          {props.brandNew ? (
-            <NewLegend />
-          ) : (
-            <Legend
-              home={home}
-              loading={props.loading}
-              onPreview={setPreviewedMcpServer}
-              onOpen={open}
-            />
-          )}
-        </View>
-      )}
+      <View style={sideBySide ? styles.legendSide : styles.legendBelow}>
+        {props.brandNew ? (
+          <NewLegend />
+        ) : (
+          <Legend
+            home={home}
+            loading={props.loading}
+            onPreview={setPreviewedMcpServer}
+            onOpen={open}
+          />
+        )}
+      </View>
     </View>
   );
 });
@@ -454,6 +603,8 @@ function Legend(
     (kind) => props.home.legend[kind].length > 0,
   );
   return (
+    // A key, not a page section: its rows stay compact (lab hm-A2 32 px keys) rather than taking the page row floor.
+    <ListPresentationProvider value="grouped">
     <View style={styles.legend} testID="mcp.home.legend">
       {groups.map((kind) => (
         <View key={kind} style={styles.legendGroup}>
@@ -471,6 +622,7 @@ function Legend(
         </View>
       ))}
     </View>
+    </ListPresentationProvider>
   );
 }
 
@@ -503,28 +655,16 @@ const LegendRow = React.memo(function LegendRow(
   }>,
 ) {
   const { server, names, onPreview, onOpen } = props;
-  // Each fix lives on the server's page (its Sign-in section, its key row): the homepage leads there.
-  const fix = React.useCallback(() => onOpen(server.id), [onOpen, server.id]);
+  const open = React.useCallback(() => onOpen(server.id), [onOpen, server.id]);
   const { status } = server;
-  const fixLabel = status ? presentCapabilityStatus(status, 'row').fixLabel : undefined;
-  // Healthy and untested is quiet: only a known tool count speaks. A problem keeps its chip and its one fix together
-  // in the action column, on the name's line (lab hm-A2): the legend column is sized so the pair fits beside the name.
+  // Healthy and untested is quiet: only a known tool count speaks. A problem says only its amber word on the name's
+  // line (lab n:home): its fix is the Needs you row, on wide and phone alike (RETAIN M4).
   const action = status ? (
-    <View style={styles.fix}>
-      <CapabilityStatusChip
-        status={status}
-        testID={`mcp.home.legend.${server.id}:status`}
-      />
-      {fixLabel ? (
-        <RoundButton
-          testID={`mcp.home.legend.${server.id}.fix`}
-          size="small"
-          display="secondary"
-          title={fixLabel}
-          onPress={fix}
-        />
-      ) : null}
-    </View>
+    <CapabilityStatusChip
+      status={status}
+      placement="catalog"
+      testID={`mcp.home.legend.${server.id}:status`}
+    />
   ) : server.toolCount === null ? undefined : (
     <Text variant="meta" style={styles.tools}>
       {toolCountText(server.toolCount)}
@@ -536,12 +676,12 @@ const LegendRow = React.memo(function LegendRow(
       testID={`mcp.home.legend.${server.id}`}
       title={server.title}
       {...(fact ? { qualifier: fact } : {})}
-      mark={<McpServerMark transport={server.server.transport} size={16} />}
+      mark={<HappierBrandMark brand={server.brandMark ?? { displayName: server.title }} pixelSize={16} externallyLabelled />}
       {...(action ? { action } : {})}
       density="rail"
+      rowRole="item"
       divider={false}
-      // A problem's fix is the row's one button (a pressable row cannot hold a button); a healthy row opens its page.
-      {...(status ? {} : { onPress: fix })}
+      onPress={open}
       onPreviewChange={(active) => onPreview(active ? server.id : null)}
     />
   );
@@ -603,12 +743,10 @@ function toolCountText(count: number): string {
 
 function previewLine(server: McpHomeServer): string {
   if (server.off) return t('capabilities.mcpHome.previewOff');
-  if (server.status?.kind === 'key')
-    return t('capabilities.mcpHome.previewNeedsKey');
-  if (server.status?.kind === 'signin')
-    return t('capabilities.mcpHome.previewSignIn');
-  if (server.status)
-    return t('capabilities.mcpHome.previewExpired');
+  if (server.status) {
+    const status = presentCapabilityStatus(server.status);
+    if (status.pill) return [status.pill.label, status.pill.detail, status.reason].filter(Boolean).join(' · ');
+  }
   const tools =
     server.toolCount === null
       ? ''
@@ -667,18 +805,19 @@ const styles = StyleSheet.create((theme) => ({
     opacity: 0.7,
   },
   keyDotted: { borderStyle: 'dotted' },
-  newBody: { color: theme.colors.text.secondary, paddingLeft: theme.space.s24 },
-  fix: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  // The explainer starts under its key, where the key's header row starts (lab n:new): no rows sit between them.
+  newBody: { color: theme.colors.text.secondary, marginHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset },
+  groupCount: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
+  summaryEnd: { marginBottom: theme.space.s16 },
   tools: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
   more: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
-  ringImage: { width: RING_MARK_PX - 2, height: RING_MARK_PX - 2 },
   sentence: {
     color: theme.colors.text.secondary,
     marginTop: theme.space.s16,
     marginBottom: theme.space.s8,
   },
   count: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
-  attention: { color: theme.colors.state.warning.foreground },
+  attention: { color: theme.colors.state.warning.textForeground },
   acts: {
     flexDirection: 'row',
     alignItems: 'center',

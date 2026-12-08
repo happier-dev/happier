@@ -175,6 +175,22 @@ describe('createHeader', () => {
         await expect(renderScreen(header as React.ReactElement)).resolves.toBeTruthy();
     });
 
+    it("ends the header's trailing actions before the Side Chat launcher over its corner", async () => {
+        const { Header } = await import('./Header');
+        const { SideChatLauncherReserveContext } = await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+        const { View } = await import('react-native');
+        const trailingEnd = async (reservePx: number) => {
+            const screen = await renderScreen(
+                <SideChatLauncherReserveContext.Provider value={reservePx}>
+                    <Header title="invoices" headerRight={() => <View testID="more" />} />
+                </SideChatLauncherReserveContext.Provider>,
+            );
+            return mergeStyle(screen.findByTestId('more')?.parent?.props.style).marginRight ?? 0;
+        };
+        // DBW 390: the launcher (354–382) sat on the header's "More actions" (342–374).
+        expect(Number(await trailingEnd(36)) - Number(await trailingEnd(0))).toBe(36);
+    });
+
     it('starts window dragging from non-interactive route header space', async () => {
         const { createHeader } = await import('./Header');
         const header = createHeader({
@@ -213,6 +229,33 @@ describe('createHeader', () => {
         });
         expect(preventDefault).toHaveBeenCalledTimes(1);
         expect(nativeWindowState.invoke.mock.calls.filter(([command]) => command === 'desktop_start_window_dragging')).toHaveLength(1);
+    });
+
+    // A transparent header stands over the page (phone Home's hero and its Look chip): where no desktop
+    // window drags from it, only its own controls take touches; an opaque header keeps its band.
+    it('lets touches through a transparent header to the page under it where no desktop window drags', async () => {
+        vi.unstubAllGlobals();
+        const { createHeader } = await import('./Header');
+        const render = async (headerTransparent: boolean) => renderScreen(createHeader({
+            options: {
+                headerShown: true,
+                headerTitle: '',
+                headerTintColor: '#111111',
+                headerTitleStyle: {},
+                headerShadowVisible: false,
+                headerTransparent,
+                headerStyle: {},
+            },
+            route: { key: 'home', name: 'home' },
+            navigation: { goBack: vi.fn(), getState: () => ({ index: 1 }) } as any,
+            back: { title: 'Back' },
+        } as any) as React.ReactElement);
+        const transparent = await render(true);
+        expect(transparent.findByTestId('desktop-route-header-drag-region')?.props.pointerEvents).toBe('box-none');
+        await transparent.unmount();
+        const opaque = await render(false);
+        expect(opaque.findByTestId('desktop-route-header-drag-region')?.props.pointerEvents).not.toBe('box-none');
+        await opaque.unmount();
     });
 
     it('shows the default back button at tablet stack index one', async () => {

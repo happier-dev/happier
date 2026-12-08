@@ -1,11 +1,13 @@
 import {
   findNewestSessionFileInDir,
   listSessionFileStoreRoots,
+  parseDefaultSessionHeader,
+  readJsonlFileForwardLines,
   resolveSessionFileStoreDirs,
-  scanJsonlSessionFile,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { lstat, realpath } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
 
 import { OH_MY_PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from '../../../sessionFileStoreDescriptor.js';
 import { resolveOhMyPiAgentDir, type OhMyPiExternalSessionSource } from './source.js';
@@ -58,33 +60,80 @@ export type OhMyPiSessionFileResolutionV1 =
   | Readonly<{ ok: true; filePath: string }>
   | Readonly<{ ok: false; reason: 'source_unavailable' | 'source_replaced' }>;
 
+const FOUND_OH_MY_PI_HEADER = Symbol('FOUND_OH_MY_PI_HEADER');
+
+async function readOhMyPiSessionHeaderId(filePath: string): Promise<string | null> {
+  let sessionId: string | null = null;
+  try {
+    await readJsonlFileForwardLines({
+      filePath,
+      offsetBytes: 0,
+      maxBytes: 64 * 1024,
+      maxItems: 100,
+      chunkBytes: 4096,
+      maxOversizeLineBytes: 64 * 1024,
+      onLine(line) {
+        const header = parseDefaultSessionHeader(line.value);
+        if (header) {
+          sessionId = header.sessionId;
+          throw FOUND_OH_MY_PI_HEADER;
+        }
+      },
+    });
+  } catch (error) {
+    if (error === FOUND_OH_MY_PI_HEADER) return sessionId;
+    return null;
+  }
+  return sessionId;
+}
+
 export async function resolveOhMyPiSessionFile(params: Readonly<{
   source: OhMyPiExternalSessionSource;
   remoteSessionId: string;
   sessionFilePath?: string | null;
   env?: NodeJS.ProcessEnv;
 }>): Promise<OhMyPiSessionFileResolutionV1> {
-  const sessionRoots = await listOhMyPiSessionRoots({
-    source: params.source,
-    env: params.env,
-  });
   if (params.sessionFilePath) {
+    const sessionsRoot = await resolveOhMyPiSessionsRoot({
+      source: params.source,
+      env: params.env,
+    });
+    const canonicalSessionsRoot = await realpath(sessionsRoot).catch(() => null);
+    if (!canonicalSessionsRoot) return { ok: false, reason: 'source_unavailable' };
     const requestedMetadata = await lstat(params.sessionFilePath).catch(() => null);
     if (!requestedMetadata?.isFile() || requestedMetadata.isSymbolicLink()) {
       return { ok: false, reason: 'source_unavailable' };
     }
     const requestedPath = await realpath(params.sessionFilePath).catch(() => null);
     if (!requestedPath) return { ok: false, reason: 'source_unavailable' };
-    const isWithinRoot = sessionRoots.some((sessionRoot) => (
-      isCanonicalAbsolutePathInsideRoot(sessionRoot, requestedPath)
-    ));
-    if (!isWithinRoot) return { ok: false, reason: 'source_unavailable' };
-    const descriptor = await scanJsonlSessionFile(requestedPath);
-    if (!descriptor) return { ok: false, reason: 'source_unavailable' };
-    return descriptor.sessionId === params.remoteSessionId
+    if (!isCanonicalAbsolutePathInsideRoot(canonicalSessionsRoot, requestedPath)) {
+      return { ok: false, reason: 'source_unavailable' };
+    }
+    // Verify the file sits inside a direct non-symlink workspace directory under sessionsRoot.
+    const rel = relative(canonicalSessionsRoot, requestedPath);
+    const segments = rel.split(sep);
+    if (segments.length < 2 || !segments[0] || segments[0] === '.' || segments[0] === '..') {
+      return { ok: false, reason: 'source_unavailable' };
+    }
+    const workspaceDir = join(canonicalSessionsRoot, segments[0]);
+    const workspaceMeta = await lstat(workspaceDir).catch(() => null);
+    if (
+      !workspaceMeta?.isDirectory()
+      || workspaceMeta.isSymbolicLink()
+      || !isCanonicalAbsolutePathInsideRoot(workspaceDir, requestedPath)
+    ) {
+      return { ok: false, reason: 'source_unavailable' };
+    }
+    const headerSessionId = await readOhMyPiSessionHeaderId(requestedPath);
+    if (!headerSessionId) return { ok: false, reason: 'source_unavailable' };
+    return headerSessionId === params.remoteSessionId
       ? { ok: true, filePath: requestedPath }
       : { ok: false, reason: 'source_replaced' };
   }
+  const sessionRoots = await listOhMyPiSessionRoots({
+    source: params.source,
+    env: params.env,
+  });
   for (const sessionRoot of sessionRoots) {
     const found = await findNewestSessionFileInDir({ sessionId: params.remoteSessionId, dir: sessionRoot });
     if (found) return { ok: true, filePath: found };

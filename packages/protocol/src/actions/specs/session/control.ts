@@ -1,20 +1,26 @@
+import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '../../actionIds.js';
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
+import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
 import { RestartSessionRunnerResultV1Schema } from '../../../sessions/control/sessionRunnerRestartV1.js';
+import { SessionRunnerRuntimeRefreshActionInputV1Schema } from '../../../sessions/control/sessionRunnerRestartV2.js';
 import { SessionPendingWithdrawInputV1Schema, SessionPendingWithdrawResultV1Schema } from '../../../sessions/control/pendingWithdrawV1.js';
 import { SessionPendingMarkHandledInputV1Schema, SessionPendingDeliveryRecoveryInputV1Schema, SessionPendingDeliveryRecoveryResultV1Schema, SessionPendingSendAsNewResultV1Schema } from '../../../sessions/control/pendingDeliveryRecoveryV1.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { SessionPendingActionSetInputV1Schema, SessionPendingActionSetResultV1Schema, PendingResetStartSetInputV1Schema, PendingResetStartCancelInputV1Schema, PendingResetStartSetResultV1Schema, PendingResetStartCancelResultV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { SessionUsageLimitCheckNowRequestV1Schema, SessionUsageLimitConsumeResetCreditRequestV1Schema, SessionUsageLimitWaitResumeCancelRequestV1Schema, SessionUsageLimitWaitResumeEnableRequestV1Schema } from '../../../sessions/work/state/sessionWorkStateRpc.js';
 import { SessionTerminalComposerClearRequestV1Schema, SessionTerminalComposerClearResultV1Schema } from '../../../sessions/control/terminalComposerClearV1.js';
 import { SessionPendingInputInterruptAndRunRequestV1Schema, SessionPendingInputInterruptAndRunResultV1Schema } from '../../../sessions/control/pendingInputInterruptAndRunV1.js';
 import { SESSION_RPC_METHODS } from '../../../rpc/methods.js';
+import { SessionCompactResultV1Schema } from '../../../sessions/control/index.js';
 import { SESSION_STOP_CLI_PROJECTION } from '../sessionCommandCli.js';
 import { SESSION_READ_STATE_SET_CLI_PROJECTION } from './readStateCli.js';
 import { SESSION_READ_STATE_ACTION_INPUT_SCHEMAS_V1, SESSION_READ_STATE_ACTION_OUTPUT_SCHEMAS_V1 } from '../../../sessions/readState/actions.js';
 import { SESSION_READ_STATE_HTTP_PATHS_V1 } from '../../../sessions/readState/api.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
+import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../../../inputs/inputTypes.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
+import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 
 
 export const SessionStopInputSchema = lazyZodSchema(() => z.strictObject({
@@ -27,7 +33,28 @@ export const SessionTurnCancelInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionTargetV1Schema,
 }));
 
-export const SESSION_LIFETIME_CONTROL_ACTION_SPECS = Object.freeze([
+function createSessionLifetimeControlActionSpecs() {
+  return Object.freeze([
+  {
+    id: 'session.compact', executionPlacement: 'session', approval: { result: 'none' },
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    title: 'Compact conversation',
+    description: "Compact a Session's conversation into a summary to free context; runs after the current turn. Use after a large, self-contained piece of work in a long conversation — not after small tasks or mid-task. `instructions` (optional; only some Agents support it): what the summary must keep.",
+    safety: 'safe', sideEffectClass: 'write', placements: ['session_action_menu', 'command_palette'],
+    bindings: { voiceClientToolName: 'session_compact', mcpToolName: 'session_compact', rpcMethod: SESSION_RPC_METHODS.SESSION_COMPACT },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
+    inputHints: { title: 'Compact conversation', fields: [
+      { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
+      { path: 'instructions', title: 'What the summary must keep', widget: 'textarea' },
+    ] },
+    inputSchema: lazyZodSchema(() => z.strictObject({
+      sessionId: z.optional(SessionTargetV1Schema),
+      instructions: z.optional(z.string().check(z.trim())),
+    })),
+    outputSchema: SessionCompactResultV1Schema,
+    cli: { commands: [{ path: ['session', 'compact'], positionals: ['sessionId'], visibility: 'canonical' }] },
+  } satisfies PreNormalizedActionSpec,
   {
     id: 'session.turn.cancel', executionPlacement: 'session', approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
@@ -43,28 +70,29 @@ export const SESSION_LIFETIME_CONTROL_ACTION_SPECS = Object.freeze([
       fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }],
     },
     inputSchema: SessionTurnCancelInputSchema,
-    outputSchema: StrictJsonValueSchema,
+    outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(z.strictObject({ requested: z.literal(true) }))),
     cli: { commands: [{ path: ['session', 'turn', 'cancel'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.runtime.refresh', executionPlacement: 'session', approval: { result: 'none' },
+    // Restarting a runner drives the Session's Machine.
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     title: 'Refresh Session runtime',
-    description: 'Refresh a stale Session runner on its hosting machine through the same planned restart used by the Session banner. Active child work defers replacement.',
+    description: 'Refresh a stale Session runner, or explicitly restart on the current CLI for a model or reviewed Provider binding change. Binding changes require the exact previous and next security fingerprints; native background work requires human confirmation in the app. Active child work defers replacement.',
     safety: 'safe',
     sideEffectClass: 'write',
     placements: [],
     bindings: { mcpToolName: 'session_runtime_refresh' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
-    inputSchema: lazyZodSchema(() => z.strictObject({
-      sessionId: z.string().check(z.trim(), z.minLength(1)),
-      machineId: z.string().check(z.trim(), z.minLength(1)),
-      serverId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    })),
+    inputSchema: SessionRunnerRuntimeRefreshActionInputV1Schema,
     outputSchema: RestartSessionRunnerResultV1Schema,
     inputHints: { fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'machineId', title: 'Hosting machine id', widget: 'text', required: true },
       { path: 'serverId', title: 'Home id', widget: 'text' },
+      { path: 'mode', title: 'Restart mode', widget: 'select', options: [
+        { value: 'if_stale', label: 'Only when stale' }, { value: 'force_current_cli', label: 'Restart on current CLI' },
+      ] },
     ] },
     examples: { mcp: { argsExample: '{"sessionId":"{{sessionId}}","machineId":"{{machineId}}"}' } },
   } satisfies PreNormalizedActionSpec,
@@ -72,7 +100,7 @@ export const SESSION_LIFETIME_CONTROL_ACTION_SPECS = Object.freeze([
     id: 'session.stop', executionPlacement: 'session', approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Stop session',
-    description: 'Stop the specified session. Explicit Stop holds automatic wake until Resume; lifecycle control only frees the runner.',
+    description: 'Stop the specified session. Explicit Stop holds automatic wake until Resume or a new message send; lifecycle control only frees the runner.',
     safety: 'safe',
     sideEffectClass: 'write',
     placements: [],
@@ -146,6 +174,7 @@ export const SESSION_LIFETIME_CONTROL_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.pendingInput.interruptAndRun', executionPlacement: 'session', approval: {result: 'required'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     title: 'Interrupt and run now',
     description: 'Interrupt the live provider turn so its exact native queued prompt can run now.',
     safety: 'danger',
@@ -182,9 +211,13 @@ export const SESSION_LIFETIME_CONTROL_ACTION_SPECS = Object.freeze([
     },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const SESSION_LIFETIME_CONTROL_ACTION_SPECS: ReturnType<typeof createSessionLifetimeControlActionSpecs> = lazyActionSpecArray(createSessionLifetimeControlActionSpecs);
 
 
-export const SESSION_RECOVERY_ACTION_SPECS = Object.freeze([
+function createSessionRecoveryActionSpecs() {
+  return Object.freeze([
   {
     id: 'session.read_state.set', approval: {result: 'none'},
     title: 'Mark a session read',
@@ -198,7 +231,8 @@ export const SESSION_RECOVERY_ACTION_SPECS = Object.freeze([
     inputHints: {
       title: 'Mark a session read',
       fields: [
-        { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
+        { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'select', required: true,
+          optionsSourceId: SESSION_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true },
         { path: 'state', title: 'Read state', widget: 'text', required: true },
       ],
     },
@@ -209,6 +243,9 @@ export const SESSION_RECOVERY_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.usageLimit.waitResume.enable', executionPlacement: 'session', approval: {result: 'none',flow: 'deferred'},
+    // Usage-limit recovery resumes the Session's work on its Machine.
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    sideEffectClass: 'write',
     title: 'Enable usage-limit wait resume',
     description: 'Arm a durable intent to continue a session when a provider usage limit is lifted.',
     safety: 'safe',
@@ -249,6 +286,7 @@ export const SESSION_RECOVERY_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.usageLimit.waitResume.cancel', executionPlacement: 'session', approval: {result: 'none',flow: 'deferred'},
+    sideEffectClass: 'write',
     title: 'Cancel usage-limit wait resume',
     description: 'Cancel the active usage-limit wait/resume intent for a session.',
     safety: 'safe',
@@ -282,6 +320,8 @@ export const SESSION_RECOVERY_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.usageLimit.checkNow', executionPlacement: 'session', approval: {result: 'required'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    sideEffectClass: 'write',
     title: 'Check usage-limit recovery now',
     description: 'Ask the session runtime to perform a safe provider-owned usage-limit recovery check.',
     safety: 'safe',
@@ -335,6 +375,9 @@ export const SESSION_RECOVERY_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.usageLimit.consumeResetCredit', executionPlacement: 'session', approval: {result: 'required'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    irreversible: true,
+    sideEffectClass: 'external',
     title: 'Apply usage-limit reset credit',
     description: 'Ask the session runtime to spend a connected-service reset credit for usage-limit recovery.',
     safety: 'danger',
@@ -378,9 +421,50 @@ export const SESSION_RECOVERY_ACTION_SPECS = Object.freeze([
     inputSchema: SessionUsageLimitConsumeResetCreditRequestV1Schema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const SESSION_RECOVERY_ACTION_SPECS: ReturnType<typeof createSessionRecoveryActionSpecs> = lazyActionSpecArray(createSessionRecoveryActionSpecs);
 
 
-export const SESSION_PENDING_ACTION_SPECS = Object.freeze([
+export const SessionPendingSendNowInputSchema = lazyZodSchema(() => z.extend(SessionPendingDeliveryRecoveryInputV1Schema, {
+  deliveryIntent: z.enum(['steer_now', 'interrupt_and_send', 'deliver_and_resume']),
+}));
+export const SessionPendingSendNowResultSchema = lazyZodSchema(() => z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('retry_scheduled') }),
+  z.strictObject({ type: z.literal('committed'), persistence: z.enum(['provider_direct', 'transcript_committed']),
+    providerAcceptancePending: z.optional(z.boolean()) }),
+]));
+
+function createSessionPendingActionSpecs() {
+  return Object.freeze([
+  {
+    id: SESSION_PENDING_SEND_NOW_ACTION_ID_V1, approval: { result: 'required' }, title: 'Send queued message now',
+    description: 'Send or steer the exact retained Pending input without replacing its identity or content. Deliver and resume wakes a stopped Session for that held message. Direct provider acceptance retains the existing legacy cleanup behavior.',
+    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'client',
+    approvalPolicy: { uiConfirmation: 'direct' }, placements: ['pending_messages'],
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    bindings: { mcpToolName: 'session_pending_send_now' },
+    cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'send-now'], visibility: 'canonical' }] },
+    inputSchema: SessionPendingSendNowInputSchema, outputSchema: SessionPendingSendNowResultSchema,
+    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
+      { path: 'localId', title: 'Pending message id', widget: 'text', required: true },
+      { path: 'deliveryIntent', title: 'Delivery intent', widget: 'select', required: true, options: [
+        { value: 'steer_now', label: 'Steer' }, { value: 'interrupt_and_send', label: 'Send now' },
+        { value: 'deliver_and_resume', label: 'Deliver and resume' }] }] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: 'session.pending.requeue', approval: { result: 'required' }, title: 'Requeue discarded message',
+    description: 'Restore the exact discarded Pending identity through the Pending custody owner, without creating another input.',
+    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account',
+    approvalPolicy: { uiConfirmation: 'direct', rpcConfirmation: true }, placements: ['pending_messages'],
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
+    bindings: { mcpToolName: 'session_pending_requeue', rpcMethod: 'session.pending.requeue' },
+    serverTransport: { method: 'POST', path: '/v2/sessions/:sessionId/pending/:localId/restore' },
+    cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'requeue'], visibility: 'canonical' }] },
+    inputSchema: SessionPendingDeliveryRecoveryInputV1Schema, outputSchema: SessionPendingDeliveryRecoveryResultV1Schema,
+    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
+      { path: 'localId', title: 'Pending message id', widget: 'text', required: true }] },
+  } satisfies PreNormalizedActionSpec,
   {
     id: 'session.pending.action.set', approval: { result: 'required' }, title: 'Update queued message action',
     description: 'Change the requested action or explicitly resume the exact queued input through its existing pending owner.',
@@ -401,7 +485,7 @@ export const SESSION_PENDING_ACTION_SPECS = Object.freeze([
     id: 'session.pending.markHandled', approval: { result: 'required' }, title: 'Mark pending delivery handled',
     description: 'Resolve historical uncertain input you have confirmed was handled, without sending it again.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account',
-    approvalPolicy: { rpcConfirmation: true }, placements: ['pending_messages'],
+    approvalPolicy: { uiConfirmation: 'policy', rpcConfirmation: true }, placements: ['pending_messages'],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     bindings: { mcpToolName: 'session_pending_mark_handled', rpcMethod: 'session.pending.markHandled' },
     serverTransport: { method: 'POST', path: '/v2/sessions/:sessionId/pending/:localId/delivery/handled' },
@@ -415,7 +499,7 @@ export const SESSION_PENDING_ACTION_SPECS = Object.freeze([
     id: 'session.pending.dismiss', approval: { result: 'required' }, title: 'Dismiss uncertain pending delivery',
     description: 'Set aside a pending message that may not have been delivered, without sending it again.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account',
-    approvalPolicy: { rpcConfirmation: true }, placements: ['pending_messages'],
+    approvalPolicy: { uiConfirmation: 'policy', rpcConfirmation: true }, placements: ['pending_messages'],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     bindings: { mcpToolName: 'session_pending_dismiss', rpcMethod: 'session.pending.dismiss' },
     serverTransport: { method: 'POST', path: '/v2/sessions/:sessionId/pending/:localId/delivery/dismiss' },
@@ -442,7 +526,7 @@ export const SESSION_PENDING_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.pending.withdraw', approval: {result: 'required'}, title: 'Withdraw queued message',
-    description: 'Remove an exact pending message before delivery; delivered or uncertain input cannot be moved back.',
+    description: 'Withdraw a pending message or cancel a queued Ask using its target Session and original input id. Pending delivery decides whether the input was removed, already delivered, or uncertain.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account',
     placements: ['pending_messages'],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
@@ -480,4 +564,7 @@ export const SESSION_PENDING_ACTION_SPECS = Object.freeze([
     inputSchema: PendingResetStartCancelInputV1Schema, outputSchema: PendingResetStartCancelResultV1Schema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const SESSION_PENDING_ACTION_SPECS: ReturnType<typeof createSessionPendingActionSpecs> = lazyActionSpecArray(createSessionPendingActionSpecs);
 

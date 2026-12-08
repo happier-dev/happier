@@ -39,7 +39,7 @@ const DEV_SERVER_PATTERNS: readonly Readonly<{
     { kind: 'dotnet', displayName: '.NET server', confidence: 'medium', pattern: /\bdotnet\s+(?:run|watch)\b/i, signal: 'command:dotnet' },
     { kind: 'deno', displayName: 'Deno server', confidence: 'medium', pattern: /\bdeno\s+(?:run|task)\b/i, signal: 'command:deno' },
     { kind: 'php', displayName: 'PHP server', confidence: 'high', pattern: /\bphp\s+-S\b/i, signal: 'command:php' },
-    { kind: 'python-http-server', displayName: 'Python HTTP server', confidence: 'high', pattern: /\bpython3?\s+-m\s+http\.server\b/i, signal: 'command:python-http-server' },
+    { kind: 'python-http-server', displayName: 'Python HTTP server', confidence: 'high', pattern: /\bpython3?(?:\.exe)?\s+(?:-u\s+)*(?:-m\s+http\.server\b|-c\s+[\s\S]*\bhttp\.server\.(?:Threading)?HTTPServer\s*\()/i, signal: 'command:python-http-server' },
     { kind: 'react-scripts', displayName: 'React scripts', confidence: 'medium', pattern: /\breact-scripts\s+start\b/i, signal: 'command:react-scripts' },
     { kind: 'npm-dev', displayName: 'NPM dev server', confidence: 'medium', pattern: /\bnpm\s+(?:run\s+)?dev\b/i, signal: 'command:npm-dev' },
     { kind: 'package-start', displayName: 'Package start script', confidence: 'medium', pattern: /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?start\b/i, signal: 'command:package-start' },
@@ -96,7 +96,7 @@ export function classifyProcessRole(input: Readonly<{
         : SYSTEM_LISTENER_PATTERN.test(command) ? 'database'
         : /\b(?:tsc|tsgo|mypy|pyright)\b/iu.test(command) ? 'type_checker'
         : /\b(?:typescript-language-server|rust-analyzer|gopls|clangd)\b/iu.test(command) ? 'language_server'
-        : /(?:^|[\s/\\])(?:bash|zsh|sh|fish|powershell|pwsh|cmd)(?:\.exe)?(?:\s|$)/iu.test(command) ? 'tool_shell' : undefined;
+        : /(?:^|[\s/\\])(?:bash|zsh|sh|fish|powershell|pwsh|cmd|ssh|tmux)(?:\.exe)?(?:\s|$)/iu.test(command) ? 'tool_shell' : undefined;
     const driver = input.ancestors?.find(item => /\b(?:playwright|vitest|jest|pytest)\b/iu.test(item.command));
     return {
         confidence: lowSignal ? 'low' : 'medium',

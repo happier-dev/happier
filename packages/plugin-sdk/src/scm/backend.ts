@@ -23,6 +23,7 @@ import type {
     ScmCommitResolveOutcomeResponse,
     ScmConflictAcceptSideRequest,
     ScmConflictMarkResolvedRequest,
+    ScmCredentialFreeRepositorySelectorV1,
     ScmDiffCommitRequest,
     ScmDiffCommitResponse,
     ScmDiffFileRequest,
@@ -39,6 +40,7 @@ import type {
     ScmLogListResponse,
     ScmHistoryEntriesRequest,
     ScmHistoryEntriesResponse,
+    ScmPullRequestErrorResponse,
     ScmPullRequestGetRequest,
     ScmPullRequestGetResponse,
     ScmPullRequestListRequest,
@@ -89,6 +91,8 @@ import type {
     ScmWorktreePruneRequest,
     ScmWorktreePruneResponse,
     ScmWorktreeRemoveRequest,
+    ScmArchivedCleanWorktreeRequest,
+    ScmArchivedCleanWorktreeResult,
     ScmWorktreeRemoveResponse,
     ScmWorktreeRetireRequest,
     ScmWorktreeReinstateRequest,
@@ -99,6 +103,26 @@ import type {
     ScmStatusSnapshotResponse,
 } from './projections.js';
 import type { PluginJsonValueV2 } from '../identity.js';
+import type { PluginLocalizedStringV2 } from '../manifest.js';
+import { SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema } from './operationError.js';
+
+/** Preserve a thrown backend's typed failure, including an execution refusal. */
+export function projectScmBackendFailure(error: unknown): Readonly<{
+    success: false;
+    error: string;
+    errorCode: ScmOperationErrorCode;
+    actionErrorCode?: string;
+}> {
+    const carried = error as { errorCode?: unknown; actionErrorCode?: unknown } | null | undefined;
+    const code = ScmOperationErrorCodeSchema.safeParse(carried?.errorCode);
+    const actionErrorCode = carried?.actionErrorCode;
+    return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+        errorCode: code.success ? code.data : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+        ...(typeof actionErrorCode === 'string' ? { actionErrorCode } : {}),
+    };
+}
 
 export type ScmReviewWorkspaceMaterializePreparedRequest = Readonly<{
     cwd: string;
@@ -300,8 +324,8 @@ export type ScmBackendCapabilities = {
 
 export type ScmBackendContribution = {
     id: string;
-    title: string | { key: string; fallback: string };
-    description?: string | { key: string; fallback: string };
+    title: PluginLocalizedStringV2;
+    description?: PluginLocalizedStringV2;
     kind: string;
     capabilities: ('detect' | 'clone' | 'fetch' | 'status' | 'diff' | 'commit' | 'push' | 'pullRequest')[];
     metadata?: Record<string, PluginJsonValueV2>;
@@ -313,7 +337,11 @@ export type BackendRuntimeContext = Readonly<{
     /** Host policy check for backend-derived filesystem targets; throws on refusal. */
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
     /** Trusted host revalidation immediately before a queued filesystem effect; never request input. */
-    beforeFilesystemMutation?: () => Promise<void>;
+    beforeFilesystemMutation?: (missingWorktree?: Readonly<{
+        /** Physical path retained by the backend's worktree registration after external deletion. */
+        physicalRootPath: string;
+        alreadyAbsent: true;
+    }>) => Promise<void>;
     /** Original path retained by host Trash; relative orphan back-references are resolved here under the trusted guard. */
     retainedSourcePath?: string;
     detection: Readonly<{
@@ -406,10 +434,14 @@ export type WorkspaceTransferRequest = Readonly<{
     includeAllIgnored?: boolean;
     /** Ordered, bounded Git-ignore patterns supplied by the workspace policy owner. */
     extraIgnorePatterns?: readonly string[];
+    /** Known file paths to classify for Git-worktree omissions, including absent baseline files. */
+    exclusionCandidates?: readonly string[];
 }>;
 
 export type WorkspaceTransferResult = Readonly<{
     entries: readonly WorkspaceTransferEntry[];
+    /** Exact omitted file paths, including supplied baseline candidates that remain Git-ignored. */
+    excludedPaths?: readonly string[];
     metadata?: WorkspaceTransferMetadata | null;
 }>;
 
@@ -433,16 +465,56 @@ export type WorkspaceLocationInspection = Readonly<{
         path?: string;
         /** Opaque canonical repository identity used to compare related checkouts. */
         repositoryIdentityPath?: string;
+        /** Host-proven main checkout or bare repository root for this checkout family. */
+        parentRootPath?: string;
     }>[];
     checkoutProviderKinds?: readonly CreatableWorkspaceCheckoutKind[];
 }>;
 
 export type WorkspaceIntegrationHandlers = Readonly<{
+    /** Materialize a selected ref in this checkout through the SCM owner, including refs absent from the clone's default fetch. */
+    checkoutRef?: (input: Readonly<{
+        context: BackendRuntimeContext;
+        ref: string;
+        signal?: AbortSignal;
+    }>) => Promise<ScmBranchCheckoutResponse>;
+    /** Fetch one ref through an existing configured repository remote and verify its approved immutable commit, without changing the checkout. */
+    fetchCommitRef?: (input: Readonly<{
+        context: BackendRuntimeContext;
+        cloneUrl: string;
+        ref: string;
+        expectedCommitSha: string;
+        signal?: AbortSignal;
+    }>) => Promise<void>;
+    /** Resolve the selected ref to one committed object without moving or repairing the checkout. */
+    resolveCommitRef?: (input: Readonly<{
+        context: BackendRuntimeContext;
+        ref: string;
+        signal?: AbortSignal;
+    }>) => Promise<string>;
+    /** Immutable commit objects only; never reads index/worktree bytes or changes the checkout. */
+    exportCommit?: (input: Readonly<{
+        context: BackendRuntimeContext;
+        commitSha: string;
+        artifactDirectory: string;
+        signal?: AbortSignal;
+    }>) => Promise<Readonly<{
+        commitSha: string;
+        /** Display-only subject of this exact exported commit, never the checkout HEAD. */
+        commitSubject?: string;
+        entries: readonly (WorkspaceTransferEntry & Readonly<{ disposeSource?: () => Promise<void> | void }>)[];
+        dispose(): Promise<void>;
+    }>>;
     /** Optional read classification; raw directory listings remain available when absent. */
     classifyDirectoryIgnores?: (input: Readonly<{
         cwd: string;
         entries: readonly Readonly<{ name: string; type: 'file' | 'directory' | 'other' }>[];
     }>) => Promise<ReadonlySet<string>>;
+    /** Inputs whose native changes invalidate a presented workspace's SCM projection. */
+    watchInputs?: (input: Readonly<{ context: BackendRuntimeContext }>) => Promise<Readonly<{
+        paths: readonly string[];
+        workspaceFileNames: readonly string[];
+    }>>;
     inspectWorkspaceLocation?: (
         input: Readonly<{ context: BackendRuntimeContext }>
     ) => Promise<WorkspaceLocationInspection | null> | WorkspaceLocationInspection | null;
@@ -630,6 +702,7 @@ export type BackendRuntimeHandlers = Readonly<{
     worktree?: Readonly<{
         create?: (input: BackendRuntimeHandlerInput<ScmWorktreeCreateRequest>) => Promise<ScmWorktreeCreateResponse> | ScmWorktreeCreateResponse;
         remove?: (input: BackendRuntimeHandlerInput<ScmWorktreeRemoveRequest>) => Promise<ScmWorktreeRemoveResponse> | ScmWorktreeRemoveResponse;
+        removeArchivedClean?: (input: BackendRuntimeHandlerInput<ScmArchivedCleanWorktreeRequest>) => Promise<ScmArchivedCleanWorktreeResult> | ScmArchivedCleanWorktreeResult;
         prune?: (input: BackendRuntimeHandlerInput<ScmWorktreePruneRequest>) => Promise<ScmWorktreePruneResponse> | ScmWorktreePruneResponse;
         retire?: (input: BackendRuntimeHandlerInput<ScmWorktreeRetireRequest>) => Promise<ScmWorktreeRemoveResponse> | ScmWorktreeRemoveResponse;
         reinstate?: (input: BackendRuntimeHandlerInput<ScmWorktreeReinstateRequest>) => Promise<ScmWorktreeRemoveResponse> | ScmWorktreeRemoveResponse;
@@ -647,6 +720,18 @@ export type BackendRuntimeHandlers = Readonly<{
             input: BackendRuntimeHandlerInput<ScmHostingRepositoryPublishRequest>
         ) => Promise<ScmHostingRepositoryPublishResponse> | ScmHostingRepositoryPublishResponse;
         pullRequestList?: (input: BackendRuntimeHandlerInput<ScmPullRequestListRequest>) => Promise<ScmPullRequestListResponse> | ScmPullRequestListResponse;
+        /**
+         * Read states in input order using one observation of the admitted checkout.
+         * Each entry retains the outcome of its ordinary state listing.
+         */
+        pullRequestListStates?: (input: BackendRuntimeHandlerInput<Readonly<{
+            states: readonly NonNullable<ScmPullRequestListRequest['state']>[];
+        }>>) => Promise<Readonly<{
+            results: readonly (
+                | Readonly<{ ok: true; response: Extract<ScmPullRequestListResponse, { success: true }> }>
+                | Readonly<{ ok: false; error: ScmPullRequestErrorResponse & { actionErrorCode?: string } }>
+            )[];
+        }>>;
         pullRequestGet?: (input: BackendRuntimeHandlerInput<ScmPullRequestGetRequest>) => Promise<ScmPullRequestGetResponse> | ScmPullRequestGetResponse;
         pullRequestOpenCompose?: (
             input: BackendRuntimeHandlerInput<ScmPullRequestOpenComposeRequest>
@@ -725,6 +810,53 @@ export type BackendCommandRunResult = Readonly<{
 }>;
 
 export type BackendRuntimeServices = Readonly<{
+    /** Host-recorded Project files clone source; guest Git configuration cannot replace it. */
+    projectFilesSource?: ScmCredentialFreeRepositorySelectorV1;
+    /** Host-private authentication; only credential-free HTTP reaches workspace Git. */
+    repositoryTransport?: Readonly<{
+        readonly requiresConnectedAccount: boolean;
+        /** Another person's request on this Machine: every Git network command uses only their connected account,
+         * through `run`, against the repository's own configured remote. Nothing else may authenticate. */
+        readonly requesterAccountOnly?: true;
+        run(input: Readonly<{ repositories: readonly Readonly<{ url: string; authorizationHeader: string }>[];
+            command: BackendCommandRunInput }>): Promise<BackendCommandRunResult>;
+    }>;
+    /** Optional host operation: every path addresses the admitted workspace's filesystem. */
+    repositoryFileSystem?: Readonly<{
+        lstat(path: string): Promise<Readonly<{ dev: number; ino: number; birthtimeMs?: number;
+            mtimeMs?: number; size?: number;
+            isFile?(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }>>;
+        realpath(path: string): Promise<string>;
+        readlink?(path: string): Promise<string>;
+        readFile(path: string): Promise<Uint8Array>;
+        writeFile(path: string, contents: Uint8Array): Promise<void>;
+        stat(path: string): Promise<Readonly<{ isDirectory(): boolean; isFile?(): boolean;
+            size?: number; mtimeMs?: number }>>;
+        commandPaths?: Readonly<{ toCommandPath(path: string): string; fromCommandPath(path: string): string }>;
+        /** Exclusive files, durable writes, and metadata stay in the same workspace as commands. */
+        filePublication?: Readonly<{
+            copyFileExclusive(from: string, to: string): Promise<Readonly<{ atime: Date; mtime: Date }>>;
+            setFileTimes(path: string, atime: Date, mtime: Date): Promise<void>;
+            accessExecutable(path: string): Promise<void>;
+            openExclusiveFile(path: string): Promise<Readonly<{
+                mode: number;
+                writeFrom(sourcePath: string, mode?: number): Promise<void>;
+                close(): Promise<void>;
+            }>>;
+        }>;
+        mkdir(path: string, options?: Readonly<{ recursive?: boolean; mode?: number }>): Promise<unknown>;
+        mkdtemp(prefix: string): Promise<string>;
+        rm(path: string, options?: Readonly<{ recursive?: boolean; force?: boolean }>): Promise<void>;
+        /** Local hosts may retain a directory inode across publication; targets use their metadata identity. */
+        openDirectory?(path: string): Promise<Readonly<{ close(): Promise<void> }>>;
+        readdir(path: string): Promise<string[]>;
+        rename(from: string, to: string): Promise<void>;
+        rmdir(path: string): Promise<void>;
+        unlink(path: string): Promise<void>;
+        writeExclusiveFile(path: string, contents: string): Promise<void>;
+    }>;
+    /** Environment inherited by this admitted SCM operation; absence makes environment-dependent operations unavailable. */
+    readEnvironment?(): Readonly<Record<string, string | undefined>>;
     runCommand(input: BackendCommandRunInput): Promise<BackendCommandRunResult>;
     /** Optional operation: a buffered-only host cannot silently satisfy a streamed read. */
     runCommandStreaming?(input: BackendCommandStreamInput): Promise<BackendCommandRunResult>;

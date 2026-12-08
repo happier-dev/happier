@@ -23,7 +23,7 @@ import { AccountSettingsPublicationConflict, writeAccountSettingsInTx } from '@/
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { PROFILE_ACCOUNT_KV_PREFIX, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, buildProfilePhysicalKey, parseProfilePhysicalKey } from '@/app/kv/accountScopedKv';
 import {
-    readReservedAccountScopedKvRowInTx, listReservedAccountScopedKvRowsInTx,
+    readReservedAccountScopedKvRowInSnapshot, readReservedAccountScopedKvRowInTx, listReservedAccountScopedKvRowsInTx,
     mutateReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowsInTx,
     readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure,
@@ -50,7 +50,7 @@ const profileReferenceGuardDomain: ReservedAccountScopedKvRowDomain<ProfileRecor
 export async function readProfileReferenceGuardInTx(tx: Tx, input: Readonly<{ accountId: string }>): Promise<
     Readonly<{ status: 'ready'; revision: number | 'absent' }> | ReservedAccountScopedKvRowFailure
 > {
-    const result = await readReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
+    const result = await readReservedAccountScopedKvRowInSnapshot(tx, { accountId: input.accountId,
         physicalKey: PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, domain: profileReferenceGuardDomain });
     if (result.status === 'absent') return { status: 'ready', revision: 'absent' };
     if (result.status === 'deleted') return { status: 'ready', revision: result.revision };
@@ -74,7 +74,7 @@ export async function markProfileRowChangedInTx(tx: Tx, input: Readonly<{ accoun
 }
 
 export async function readProfileRowInTx(tx: Tx, input: Readonly<{ accountId: string; id: string }>) {
-    const result = await readReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
+    const result = await readReservedAccountScopedKvRowInSnapshot(tx, { accountId: input.accountId,
         physicalKey: buildProfilePhysicalKey(input.id), domain: profileRecordDomain });
     if (result.status === 'present') {
         if (result.envelope.t === 'plain' && result.envelope.v.id !== input.id) return { status: 'invalid-stored-content' as const };
@@ -167,7 +167,7 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
 ): Promise<ProfileRowsMutationInTxResult> {
     const mutations = input.mutations.map(mutation => ProfileRowMutationV1Schema.parse(mutation));
     if (mutations.length === 0 || new Set(mutations.map(mutation => mutation.id)).size !== mutations.length) return { status: 'invalid-stored-content' };
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
     if (mutations.some(mutation => mutation.operation !== 'import') && fence.account.currentness.encryptionMode === 'plain') {
@@ -295,13 +295,14 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
     let settingsChanged = false;
     if (settingsCleanup) {
         const settings = await writeAccountSettingsInTx({ tx, accountId: input.accountId,
+            authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
             expectedVersion: settingsCleanup.expectedSettingsVersion, next: { kind: 'v2', content: settingsCleanup.nextSettings } });
         if (settings.status === 'version_mismatch') return { status: 'settings-conflict', revision: settings.currentVersion };
         if (settings.status !== 'success') return { status: 'invalid-stored-content' };
         settingsChanged = true;
     }
     const guardKey = PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY;
-    const result = await mutateReservedAccountScopedKvRowsInTx(tx, { accountId: input.accountId,
+    const result = await mutateReservedAccountScopedKvRowsInTx(tx, { accountId: input.accountId, fence,
         mutations: [...mutations.map(mutation => ({ physicalKey: buildProfilePhysicalKey(mutation.id), expectedRevision: mutation.expectedRevision,
             envelope: mutation.content, domain: profileRecordDomain })),
             { physicalKey: guardKey, expectedRevision: guard.revision, envelope: null, domain: profileReferenceGuardDomain }],
@@ -355,7 +356,7 @@ export async function convertProfileProvidersInTx(tx: Tx, input: Readonly<{
     accountId: string; mutation: ProfileProviderConversionMutationV1; authentication?: TeamOperationAuthenticationContext;
 }>): Promise<ProfileProviderConversionResponseV1> {
     const mutation = ProfileProviderConversionMutationV1Schema.parse(input.mutation);
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
     if (fence.account.currentness.encryptionMode !== mutation.expectedAccountMode) return { status: 'account-mode-mismatch' };
@@ -381,6 +382,7 @@ export async function convertProfileProvidersInTx(tx: Tx, input: Readonly<{
     if (provider.status === 'conflict') return { status: 'provider-conflict', revision: provider.revision };
     if (provider.status !== 'updated') return provider;
     const settings = await writeAccountSettingsInTx({ tx, accountId: input.accountId,
+        authenticatedTokenEpoch: input.authentication?.authenticatedTokenEpoch,
         expectedVersion: mutation.expectedSettingsVersion, expectedProfileTransferRevision: mutation.expectedProfileTransferRevision,
         next: { kind: 'v2', content: mutation.nextSettings } });
     if (settings.status === 'version_mismatch') throw new ProfileProviderConversionTransactionAbort({ status: 'settings-conflict', revision: settings.currentVersion });

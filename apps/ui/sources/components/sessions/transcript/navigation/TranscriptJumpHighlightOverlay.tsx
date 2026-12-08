@@ -5,6 +5,9 @@ import { StyleSheet } from 'react-native-unistyles';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useVoiceReadAloudMessagePhase } from '@/components/voice/presence/useVoiceReadAloudMessagePhase';
+import { t } from '@/text';
+import { clearTranscriptMessageCursor } from '../messageCursor/transcriptMessageCursorStore';
 
 import {
     TRANSCRIPT_JUMP_HIGHLIGHT_DURATION_MS,
@@ -30,8 +33,8 @@ const TRANSCRIPT_JUMP_HIGHLIGHT_POP_SCALE = 1.012;
  * subscriptions. The ring inherits the element's own radius and paints behind its
  * content. Reduced motion keeps a static ring for the full duration: no pop, no fade.
  *
- * Timing and identity stay owned by `transcriptJumpHighlightStore`; this
- * component only renders what the store says is the landed row.
+ * Jump timing stays owned by `transcriptJumpHighlightStore`. Read-aloud uses
+ * the same treatment without animation, for the speech owner's active row.
  */
 export function TranscriptJumpAttention(props: Readonly<{
     sessionAddress: SessionAddress | null;
@@ -42,6 +45,10 @@ export function TranscriptJumpAttention(props: Readonly<{
     style?: StyleProp<ViewStyle>;
     viewProps?: ViewProps;
     viewRef?: React.Ref<View>;
+    /** This element's message holds the keyboard message cursor (#1031): it takes focus and keeps a static ring. */
+    cursorFocused?: boolean;
+    /** Content with no surface of its own (agent prose): the ring stands off it, so it never touches the text. */
+    frameless?: boolean;
     children: React.ReactNode;
 }>): React.ReactElement {
     const token = useTranscriptJumpHighlight({
@@ -50,15 +57,73 @@ export function TranscriptJumpAttention(props: Readonly<{
         seq: props.seq ?? null,
         filePath: props.filePath ?? null,
     });
+    const readAloud = useVoiceReadAloudMessagePhase(props.filePath ? null : props.sessionAddress, props.routeMessageId ?? null);
+    const cursorFocused = props.cursorFocused === true;
+    const ref = useMessageCursorFocus(cursorFocused, props.viewRef);
+    const ringStyle = React.useMemo(
+        () => [styles.ring, props.frameless ? styles.ringFrameless : null, { borderRadius: props.radius }],
+        [props.frameless, props.radius]);
     return (
-        <View {...(props.viewProps ?? null)} ref={props.viewRef} style={props.style}>
-            {token != null ? <TranscriptJumpAttentionRing key={token} token={token} radius={props.radius} /> : null}
+        <View {...(props.viewProps ?? null)} ref={ref} style={props.style}>
+            {readAloud !== 'idle' ? (
+                <View pointerEvents="none" accessible
+                    accessibilityLabel={readAloud === 'preparing' ? t('voicePresence.readAloud.preparing') : t('voicePresence.readAloud.speaking')}
+                    style={ringStyle}
+                    testID="transcript-read-aloud-highlight" />
+            ) : token != null ? <TranscriptJumpAttentionRing key={token} token={token} style={ringStyle} />
+                : cursorFocused ? <View pointerEvents="none" style={ringStyle}
+                    testID={TRANSCRIPT_MESSAGE_CURSOR_TEST_ID} /> : null}
             {props.children}
         </View>
     );
 }
 
-const TranscriptJumpAttentionRing = React.memo(function TranscriptJumpAttentionRing(props: Readonly<{ token: number; radius: number }>) {
+export const TRANSCRIPT_MESSAGE_CURSOR_TEST_ID = 'transcript-message-cursor';
+
+function isEditableElement(element: Element | null): boolean {
+    if (!element) return false;
+    const tag = element.tagName.toLowerCase();
+    return tag === 'input' || tag === 'textarea' || (element as HTMLElement).isContentEditable === true
+        || element.closest('[contenteditable="true"], [role="textbox"]') != null;
+}
+
+/**
+ * The cursor's message holds real keyboard focus on web, so screen readers announce it and the keyboard owner
+ * reads a non-editable target. Moving into a text field outside a dialog (clicking the composer) ends the cursor;
+ * a dialog (the palette) returns focus here when it closes.
+ */
+function useMessageCursorFocus(focused: boolean, forwardedRef: React.Ref<View> | undefined): React.RefCallback<View> {
+    const nodeRef = React.useRef<View | null>(null);
+    const forwardedRefRef = React.useRef(forwardedRef);
+    forwardedRefRef.current = forwardedRef;
+    const ref = React.useCallback((node: View | null) => {
+        nodeRef.current = node;
+        const forwarded = forwardedRefRef.current;
+        if (typeof forwarded === 'function') forwarded(node);
+        else if (forwarded) (forwarded as React.MutableRefObject<View | null>).current = node;
+    }, []);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || !focused) return;
+        const element = nodeRef.current as unknown as HTMLElement | null;
+        if (!element || typeof element.focus !== 'function') return;
+        element.setAttribute('tabindex', '-1');
+        element.style.outline = 'none';
+        element.focus({ preventScroll: true });
+        const onBlur = (event: FocusEvent) => {
+            const next = event.relatedTarget as Element | null;
+            if (isEditableElement(next) && !next?.closest('[role="dialog"], [aria-modal="true"]')) clearTranscriptMessageCursor();
+        };
+        element.addEventListener('blur', onBlur);
+        return () => {
+            element.removeEventListener('blur', onBlur);
+            element.removeAttribute('tabindex');
+            element.style.outline = '';
+        };
+    }, [focused]);
+    return ref;
+}
+
+const TranscriptJumpAttentionRing = React.memo(function TranscriptJumpAttentionRing(props: Readonly<{ token: number; style: StyleProp<ViewStyle> }>) {
     const reducedMotion = useReducedMotionPreference();
     // The cue's duration starts once this row has painted it, never at the jump's report.
     React.useEffect(() => {
@@ -116,7 +181,7 @@ const TranscriptJumpAttentionRing = React.memo(function TranscriptJumpAttentionR
     return (
         <Animated.View
             pointerEvents="none"
-            style={[styles.ring, { borderRadius: props.radius, opacity, transform: [{ scale }] }]}
+            style={[props.style, { opacity, transform: [{ scale }] }]}
             testID={TRANSCRIPT_JUMP_HIGHLIGHT_TEST_ID}
         />
     );
@@ -132,5 +197,10 @@ const styles = StyleSheet.create((theme) => ({
         borderWidth: 1.5,
         borderColor: theme.colors.state.active.foreground,
         backgroundColor: theme.colors.state.active.background,
+    },
+    // Sideways only: the list row clips anything drawn above it.
+    ringFrameless: {
+        left: -theme.space.s8,
+        right: -theme.space.s8,
     },
 }));

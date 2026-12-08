@@ -1,4 +1,5 @@
-import type { ApprovalRequest } from '@happier-dev/protocol';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { digestApprovalTranscriptToolInputV1 } from '@happier-dev/protocol/approvals/approvalReceiptFactsV1';
 
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
@@ -135,6 +136,7 @@ export function resolveApprovalToolCallLocations(params: Readonly<{
         const originToolInput = stableSerialize(origin.toolInput);
         const matches = toolMessages.filter((message) => {
             if (!origin.toolName || message.tool?.name !== origin.toolName) return false;
+            if (origin.toolInputDigest) return digestApprovalTranscriptToolInputV1(message.tool?.input) === origin.toolInputDigest;
             if (originToolInput == null) return true;
             return stableSerialize(message.tool?.input) === originToolInput;
         });

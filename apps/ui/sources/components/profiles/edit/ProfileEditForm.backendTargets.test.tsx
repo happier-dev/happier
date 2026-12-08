@@ -1,11 +1,14 @@
 import React from 'react';
+import { t } from '@/text';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { AIBackendProfileSchema, type AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
-import { buildBackendTargetKey, buildBackendTargetKeyV2 } from '@happier-dev/protocol';
+import { buildBackendTargetKey} from '@happier-dev/protocol/backends/targets/backendTargetRef';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ProfileEditForm } from './ProfileEditForm';
+import { ProfileNameSection } from './ProfileNameSection';
 import {
     installProfileEditFormModuleMocks,
     resetProfileEditFormTestState,
@@ -60,7 +63,7 @@ installProfileEditFormModuleMocks({
                 if (key === 'sessionDefaultPermissionModeByTargetKey') return {};
                 return (settingsState as any)[key] ?? {};
             },
-            useAllMachines: () => [],
+            useActiveMachineFacts: () => [],
             useMachine: () => null,
             useSettings: () => settingsState,
             useCurrentSecretBindingsByProfileIdMutable: () => [{}, vi.fn()] as const,
@@ -120,6 +123,51 @@ function buildProfile(): AIBackendProfile & { profileRecordRevision: number } {
 }
 
 describe('ProfileEditForm backend targets', () => {
+    it('offers a clearable preferred Agent for an imported single-target legacy profile', async () => {
+        const saveRef = { current: null as null | (() => boolean) };
+        const onSave = vi.fn((_: AIBackendProfile) => true);
+        const profile = { ...buildProfile(), defaultBackendTargetKey: 'agent:happier.agent.codex/codex' };
+        const screen = await renderScreen(React.createElement(ProfileEditForm, {
+            profile, machineId: null, onSave, onCancel: vi.fn(), saveRef,
+        }));
+        const picker = screen.findAll(node => node.props.selectedId === profile.defaultBackendTargetKey
+            && Array.isArray(node.props.items) && node.props.items.some((item: { id: string }) => item.id === '__none__'))
+            .find(node => typeof node.props.onSelect === 'function');
+        expect(picker).toBeTruthy();
+        await act(async () => { picker?.props.onSelect('__none__'); });
+        expect(saveRef.current?.()).toBe(true);
+        expect(onSave.mock.calls[0]?.[0].defaultBackendTargetKey).toBeUndefined();
+    });
+
+    it('shows an unavailable saved default without clearing it on an unrelated save', async () => {
+        const saveRef = { current: null as null | (() => boolean) };
+        const onSave = vi.fn((_: AIBackendProfile) => true);
+        const profile = { ...buildProfile(), defaultBackendTargetKey: 'agent:acme.review/reviewer' };
+        const screen = await renderScreen(React.createElement(ProfileEditForm, {
+            profile, machineId: null, onSave, onCancel: vi.fn(), saveRef,
+        }));
+        const picker = screen.findAll(node => node.props.selectedId === profile.defaultBackendTargetKey
+            && Array.isArray(node.props.items) && node.props.items.some((item: { id: string }) => item.id === '__none__'))
+            .find(node => typeof node.props.onSelect === 'function');
+        expect(picker?.props.itemTrigger.subtitle).toBe(t('common.unavailable'));
+        expect(saveRef.current?.()).toBe(true);
+        expect(onSave.mock.calls[0]?.[0].defaultBackendTargetKey).toBe(profile.defaultBackendTargetKey);
+    });
+
+    it('preserves the unsaved editor through catalog refresh', async () => {
+        const [{ getStorage }, , catalog] = await loadProfileEditFormCatalogFixtureOwners();
+        const scope = getStorage().getState().settingsScope;
+        if (!scope) throw new Error('Expected the profile editor fixture scope');
+        const screen = await renderScreen(React.createElement(ProfileEditForm, {
+            profile: buildProfile(), machineId: null, onSave: vi.fn(() => true), onCancel: vi.fn(),
+        }));
+        await act(async () => screen.findByType(ProfileNameSection).props.onChangeName('Unsaved edit'));
+        await act(async () => catalog.beginAcpCatalogLoad(scope));
+        expect(screen.root.findAll(node => node.props.testID === 'profile-legacy-catalog-availability').length).toBeGreaterThan(0);
+        await act(async () => catalog.applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: catalogRecord }, true));
+        expect(screen.findByType(ProfileNameSection).props.name).toBe('Unsaved edit');
+    });
+
     it('renders configured ACP backends as editable backend rows and persists target compatibility changes', async () => {
         capture.reset();
         const saveRef = { current: null as null | (() => boolean) };
@@ -152,6 +200,22 @@ describe('ProfileEditForm backend targets', () => {
                 })]: true,
             }),
         }));
+    });
+
+    it('clears the saved default when that target is explicitly disabled', async () => {
+        capture.reset();
+        const saveRef = { current: null as null | (() => boolean) };
+        const onSave = vi.fn((_: AIBackendProfile) => true);
+        const targetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'custom-backend', configuredBackendId: 'custom-backend', sourceKind: 'configured' });
+        const base = buildProfile();
+        const profile = { ...base, defaultBackendTargetKey: targetKey,
+            compatibilityByTargetKey: { ...base.compatibilityByTargetKey, [targetKey]: true } };
+        await renderScreen(React.createElement(ProfileEditForm, { profile, machineId: null, onSave, onCancel: vi.fn(), saveRef }));
+        expect(capture.customBackendPress).toBeTruthy();
+        await act(async () => { capture.customBackendPress?.(); });
+        expect(saveRef.current?.()).toBe(true);
+        expect(onSave.mock.calls[0]?.[0].defaultBackendTargetKey).toBeUndefined();
+        expect(onSave.mock.calls[0]?.[0].compatibilityByTargetKey[targetKey]).toBe(false);
     });
 
     it('persists the canonical machine-login target when exactly one login-capable Agent is compatible', async () => {

@@ -1,14 +1,13 @@
-import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
-import type { ProjectKeyV1, QualifiedProjectKeyV1, WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ProjectsListOutputV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { readCurrentProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/store/domains/projectAccountRows';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import type { Machine, ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
+import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { isWorkspaceScopeReachableFromState } from '@/sync/domains/workspaces/workspaceReachability';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 /**
  * The Account's persisted projects, each with the two facts its SCM working
@@ -21,9 +20,10 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
  * `hostingProvider` and its worktrees. Reading both and pairing them is the
  * whole implementation.
  *
- * Nothing here probes. A project whose snapshot this client has never fetched
- * simply reports no `forge`, and a caller joining on forge identity does not
- * match it. Opening a directory, running `git remote`, or asking a machine for
+ * Nothing here probes. An unloaded snapshot can use already retained accepted
+ * repository identity; an observed absence cannot revive that metadata.
+ * Without either fact the project reports no `forge`. Opening a directory,
+ * running `git remote`, or asking a machine for
  * a repository it has not already reported would turn a registry read into a
  * discovery crawl across every machine the reader owns.
  *
@@ -40,67 +40,9 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
  * exact when it is set.
  */
 
-export type ProjectsListResult = Readonly<{
-    items: readonly ProjectsListItem[];
-    /**
-     * Whether a caller-supplied `limit` cut the answer short.
-     *
-     * There is no cap of this projection's own. The registry is
-     * the opened Account row census — state this client already holds
-     * resident and already renders elsewhere
-     * (`components/projects/ProjectsListView.tsx`) — so walking it fetches
-     * nothing and a row ceiling here would protect no measured resource while
-     * silently making a partial answer look complete. Only an explicit `limit`
-     * truncates a complete census, and incomplete/unavailable coverage also
-     * reports truncation so callers cannot infer exactness from retained rows.
-     */
-    truncated: boolean;
-    coverage: 'complete' | 'partial' | 'unknown';
-}>;
+export type ProjectsListResult = ProjectsListOutputV1;
+type ProjectsListItem = ProjectsListOutputV1['items'][number];
 
-export type ProjectsListItem = Readonly<{
-    projectKey: ProjectKeyV1;
-    project: QualifiedProjectKeyV1;
-    workspaceAddress: WorkspaceAddressV1;
-    hidden: boolean;
-    pinned: boolean;
-    serverId: string;
-    machineId: string;
-    rootPath: string;
-    label?: string;
-    reachable: boolean;
-    forge?: Readonly<{ kind: string; deployment: string; repository: string }>;
-    worktrees: readonly Readonly<{
-        path: string;
-        branch: string | null;
-        isMain: boolean;
-        isCurrent: boolean;
-    }>[];
-}>;
-
-
-/**
- * The resolved forge identity, or nothing.
- *
- * All three components must be present. `nameWithOwner` is optional on
- * `ScmHostingProviderRef` — a recognized provider whose repository name could
- * not be resolved — and a partial identity joins to the wrong repository, so it
- * is reported as no identity at all.
- *
- * `deployment` comes from the incumbent identity owner
- * (`packages/protocol/src/scm/hostingRepositoryIdentity.ts`) rather than from a
- * base URL spelled here, so this projection adds no second canonicalization
- * rule. It is required because `id` is one constant per forge PLUGIN: without
- * it, two deployments of one forge that hold a repository at the same path are
- * one identity, and on Azure DevOps the organization or collection lives in the
- * base path, so that collision is ordinary rather than exotic.
- */
-function forgeOf(snapshot: ScmWorkingSnapshot | null): ProjectsListItem['forge'] {
-    const provider = snapshot?.hostingProvider;
-    if (!provider) return undefined;
-    const identity = readScmHostingRepositoryIdentity(provider);
-    return identity ?? undefined;
-}
 
 function worktreesOf(snapshot: ScmWorkingSnapshot | null): ProjectsListItem['worktrees'] {
     const worktrees = snapshot?.repo?.worktrees;
@@ -113,42 +55,12 @@ function worktreesOf(snapshot: ScmWorkingSnapshot | null): ProjectsListItem['wor
     }));
 }
 
-type ProjectsListMachineInventory = Readonly<{
-    machines?: Record<string, Machine | undefined>;
-    machineListByServerId?: Record<string, Machine[] | null | undefined>;
-}>;
-
-/**
- * Whether a Session could start on this project's machine right now.
- *
- * Both halves go through their canonical owners rather than a local re-read.
- * `resolveExactServerScopedMachine` resolves the machine WITHIN the project's
- * own server scope: the predecessor here indexed the active server's map by
- * `machineId` alone, so a project on a second server matched whichever machine
- * happened to carry that id on the active one — and machine ids are not unique
- * across servers, so that is a wrong machine, not a missing one. It also never
- * saw a machine outside the active server at all, reporting every project on
- * another server as unreachable.
- *
- * The scoped reachability owner includes request failures and the facts a bare
- * `active === true` misses: a REVOKED machine is never reachable however active
- * its last heartbeat claimed, and a machine within the online grace window
- * still is.
- */
-function reachabilityOf(
-    state: ProjectsListMachineInventory,
-    ref: Readonly<{ serverId: string; machineId: string; rootPath: string }>,
-    activeServerId: string,
-    accountScope: ServerAccountScope | null,
-): boolean {
-    return isWorkspaceScopeReachableFromState(state, ref, activeServerId, accountScope);
-}
-
 export async function listProjectsForActions(params: Readonly<{
     serverId?: string;
     machineId?: string;
     limit?: number;
     includeHidden?: boolean;
+    includeUnlisted?: boolean;
 }>, openedRows?: ProjectAccountRowsSnapshot): Promise<ProjectsListResult> {
     const state = storage.getState();
     const readSnapshot = typeof state.getWorkspaceScmSnapshot === 'function'
@@ -169,17 +81,18 @@ export async function listProjectsForActions(params: Readonly<{
         throw Object.assign(new Error('Project Account Home mismatch'), { code: 'server_scope_mismatch' });
     }
     const projected = projectProjectListV1({ ...params, ...(limit === null ? {} : { limit }), serverId: home,
+        listing: params.includeUnlisted === true ? 'all' : 'listed',
         workspaceRefs: rows?.workspaceRefs ?? [], organizations: rows?.organizations,
         coverage: rows?.status === 'ready' ? rows.coverage : 'unknown', normalizeServerId: resolveServerProfileScopeIdForIdentifier });
     for (const { ref, ...item } of projected.items) {
-        const scope = { serverId: ref.serverId, machineId: ref.machineId, rootPath: ref.rootPath };
-        const snapshot = readSnapshot ? readSnapshot(scope) : null;
-        const forge = forgeOf(snapshot) ?? ref.repositoryIdentity;
+        const scope = item.machineId === undefined
+            ? null
+            : { serverId: item.serverId, machineId: item.machineId, rootPath: item.rootPath };
+        const snapshot = scope && readSnapshot ? readSnapshot(scope) : null;
+        const forge = readProjectRepositoryIdentityV1({ checkout: ref, snapshot });
         items.push({
             ...item,
-            ...scope,
-            ...(ref.label ? { label: ref.label } : {}),
-            reachable: reachabilityOf(state, scope, activeServerId, rows?.scope ?? null),
+            reachable: scope ? isWorkspaceScopeReachableFromState(state, scope, activeServerId, rows?.scope ?? null) : null,
             ...(forge ? { forge } : {}),
             worktrees: worktreesOf(snapshot),
         });

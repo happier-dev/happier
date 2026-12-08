@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { fetchAccountEncryptionMigrationArtifactInventory } from './fetchAccountEncryptionMigrationArtifactInventory';
 
 describe('Account transition Artifact inventory', () => {
     const scope = { scope: { serverId: 'home', accountId: 'account' }, isCurrent: () => true };
     const credentials = { token: 'captured' };
-    const row = (index: number) => ({ id: `artifact-${String(index).padStart(4, '0')}`, ownership: { kind: 'ordinary' as const },
+    const row = (index: number) => ({ id: `artifact-${String(index).padStart(4, '0')}`, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const,
         header: encodePlainArtifactStoredContent({ title: 'Document' }), headerVersion: 2,
         body: encodePlainArtifactStoredContent({ body: 'Body' }), bodyVersion: 3, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         revisions: [{ bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: 'Retained' }) }] });
@@ -22,8 +22,24 @@ describe('Account transition Artifact inventory', () => {
         expect(await fetchAccountEncryptionMigrationArtifactInventory({ credentials, request, scope, encryptionMode: 'plain' })).toEqual(rows);
     });
 
-    it('refuses duplicate rows and cursor non-advancement instead of claiming complete inventory', async () => {
-        const request = vi.fn(async () => Response.json(page([row(0)], row(0).id)));
+    it('refuses an older inventory that cannot establish the retained link audience', async () => {
+        const { publicAudience: _publicAudience, ...legacyRow } = row(0);
+        const request = async () => Response.json({ ...page([], null), items: [legacyRow] });
+        await expect(fetchAccountEncryptionMigrationArtifactInventory({ credentials, request, scope, encryptionMode: 'plain' }))
+            .rejects.toThrow();
+    });
+
+    it.each(['duplicate rows', 'non-advancing cursor'] as const)('refuses %s without a competing refusal hiding it', async failure => {
+        const replies = [
+            page([row(0)], row(0).id),
+            failure === 'duplicate rows'
+                ? page([row(0), row(1)], row(1).id)
+                : page([row(1)], row(0).id),
+            page([], null),
+        ];
+        // The duplicate-row response advances its cursor; the cursor response
+        // contains only new rows. A broken reader can otherwise finish normally.
+        const request = async () => Response.json(replies.shift() ?? page([], null));
         await expect(fetchAccountEncryptionMigrationArtifactInventory({ credentials, request, scope, encryptionMode: 'plain' })).rejects.toThrow();
     });
 

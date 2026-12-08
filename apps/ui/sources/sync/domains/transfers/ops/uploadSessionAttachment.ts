@@ -1,4 +1,4 @@
-import type { AttachmentsUploadFileSource, AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
+import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import { describeAttachmentUploadFileSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import { resolveUploadRelativePath } from '@/sync/domains/transfers/uploadRelativePath';
 import { randomUUID } from '@/platform/randomUUID';
@@ -14,7 +14,7 @@ import {
     uploadDaemonSessionAttachmentFromReader,
 } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { SessionAttachmentsUploadFinalizeResponse, SessionAttachmentTransferContext } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
-import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol';
+import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 
 export type AttachmentsUploadLocation = 'workspace' | 'os_temp';
 export type VcsIgnoreStrategy = 'git_info_exclude' | 'gitignore' | 'none';
@@ -36,49 +36,6 @@ export type SessionAttachmentsUploadFileResult =
     | Readonly<{ success: true; path: string; sizeBytes: number; sha256: string; attachmentHandle?: SessionAttachmentHandleV1 }>
     | Readonly<{ success: false; error: string; errorCode?: string }>
     | TransferFinalizeRecoveryFailure<SessionAttachmentsUploadFinalizeResponse>;
-
-function parseOptionalPositiveInt(value: unknown): number | undefined {
-    const raw = String(value ?? '').trim();
-    if (!raw) return undefined;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) return undefined;
-    const normalized = Math.floor(parsed);
-    return normalized > 0 ? normalized : undefined;
-}
-
-function resolveUploadPreflightSizeTimeoutMs(): number {
-    const raw = parseOptionalPositiveInt(process.env.EXPO_PUBLIC_HAPPIER_FILES_UPLOAD_PREFLIGHT_SIZE_TIMEOUT_MS);
-    const fallback = 2_000;
-    const resolved = raw ?? fallback;
-    return Math.min(20_000, Math.max(100, resolved));
-}
-
-async function resolveSizeBytesWithTimeout(source: AttachmentsUploadFileSource): Promise<
-    | Readonly<{ ok: true; value: number | null }>
-    | Readonly<{ ok: false; error: string }>
-> {
-    const timeoutMs = resolveUploadPreflightSizeTimeoutMs();
-    return await new Promise((resolve) => {
-        const timeoutId = setTimeout(
-            () => resolve({ ok: false, error: 'Upload preflight size resolution timed out' } as const),
-            timeoutMs,
-        );
-
-        resolveLocalUploadSourceSizeBytes(source).then(
-            (value) => {
-                clearTimeout(timeoutId);
-                resolve({ ok: true, value } as const);
-            },
-            (error) => {
-                clearTimeout(timeoutId);
-                resolve({
-                    ok: false,
-                    error: error instanceof Error ? error.message : 'Upload preflight failed to resolve file size',
-                } as const);
-            },
-        );
-    });
-}
 
 type SessionAttachmentUploadArgs = Readonly<{
     sessionId: string;
@@ -106,19 +63,19 @@ export async function sessionAttachmentsUploadFile(args: SessionAttachmentUpload
         if (args.file.kind === 'folder') {
             const folder = args.file;
             const root = resolveUploadRelativePath(args.attachmentId ?? randomUUID(), folder.name);
-            if (!root) return { success: false, error: 'Invalid attachment relativePath' };
+            if (!root) return { success: false, error: 'Invalid attachment relativePath', errorCode: 'attachment_source_unavailable' };
             const entries = folder.entries.map(entry => ({ ...entry, path: resolveUploadRelativePath(root, entry.relativePath) }));
-            if (entries.some(entry => !entry.path)) return { success: false, error: 'Invalid attachment relativePath' };
+            if (entries.some(entry => !entry.path)) return { success: false, error: 'Invalid attachment relativePath', errorCode: 'attachment_source_unavailable' };
             let totalBytes = 0;
             for (const entry of entries) {
                 const size = await resolveLocalUploadSourceSizeBytes(entry.source);
                 assertCurrent();
-                if (size == null || size < 0) return { success: false, error: 'Unknown attachment size' };
-                if (size > args.config.maxFileBytes) return { success: false, error: 'File exceeds maximum allowed size' };
+                if (size == null || size < 0) return { success: false, error: 'Unknown attachment size', errorCode: 'attachment_source_unavailable' };
+                if (size > args.config.maxFileBytes) return { success: false, error: 'File exceeds maximum allowed size', errorCode: 'attachment_too_large' };
                 totalBytes += size;
             }
             const directories = folder.directories ?? [];
-            if (directories.some(directory => !resolveUploadRelativePath(root, directory))) return { success: false, error: 'Invalid attachment directory path' };
+            if (directories.some(directory => !resolveUploadRelativePath(root, directory))) return { success: false, error: 'Invalid attachment directory path', errorCode: 'attachment_source_unavailable' };
             let completedBytes = 0;
             const uploadNext = async (start: number, recovered?: SessionAttachmentsUploadFinalizeResponse): Promise<SessionAttachmentsUploadFileResult> => {
                 for (let index = start; index <= entries.length; index += 1) {
@@ -166,21 +123,26 @@ export async function sessionAttachmentsUploadFile(args: SessionAttachmentUpload
         const sourceDescription = describeAttachmentUploadFileSource(args.file);
         let described = { ...sourceDescription, sizeBytes: sourceDescription.sizeBytes ?? -1 };
         if (described.sizeBytes < 0) {
-            const resolved = await resolveSizeBytesWithTimeout(args.file);
-            assertCurrent();
-            if (!resolved.ok) {
-                return { success: false, error: resolved.error };
+            let sizeBytes: number | null;
+            try {
+                sizeBytes = await resolveLocalUploadSourceSizeBytes(args.file);
+            } catch (error) {
+                assertCurrent();
+                return { success: false,
+                    error: error instanceof Error ? error.message : 'Upload preflight failed to resolve file size',
+                    errorCode: 'attachment_source_unavailable' };
             }
-            if (resolved.value != null) {
-                described = { ...described, sizeBytes: resolved.value };
+            assertCurrent();
+            if (sizeBytes != null) {
+                described = { ...described, sizeBytes };
             }
         }
 
         if (described.sizeBytes < 0) {
-            return { success: false, error: 'Unknown attachment size' };
+            return { success: false, error: 'Unknown attachment size', errorCode: 'attachment_source_unavailable' };
         }
         if (described.sizeBytes > args.config.maxFileBytes) {
-            return { success: false, error: 'File exceeds maximum allowed size' };
+            return { success: false, error: 'File exceeds maximum allowed size', errorCode: 'attachment_too_large' };
         }
 
         const reader = await openLocalUploadSourceReader(args.file);
@@ -199,7 +161,7 @@ export async function sessionAttachmentsUploadFile(args: SessionAttachmentUpload
                     args.sessionTarget ? { purpose: 'attachmentUpload', target: args.sessionTarget } : undefined);
             assertCurrent();
             if (args.sessionTarget && !transferContext) {
-                return { success: false, error: 'Session attachment scope is unavailable' };
+                return { success: false, error: 'Session attachment scope is unavailable', errorCode: 'attachment_session_unavailable' };
             }
             const bulkUpload = await uploadDaemonSessionAttachmentFromReader({
                 session: args.sessionTarget ?? args.sessionId,

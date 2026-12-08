@@ -3,9 +3,10 @@ import { Platform } from 'react-native';
 import { resolveHappierPointerPlatform } from '@happier-dev/plugin-ui/presentation';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
-import { defaultKeyboardCommands } from './commands';
-import { formatKeybindingLabel, matchKeybindingRule, parseKeybindingRule } from './bindings';
+import { getKeyboardCommand, resolveKeyboardCommands } from './commands';
+import { formatKeybindingLabel, getKeybindingMatchFailure, parseKeybindingRule } from './bindings';
 import type {
+    KeyboardCommand,
     KeyboardCommandId,
     KeyboardContext,
     KeyboardPlatform,
@@ -17,21 +18,29 @@ import type {
 
 export type KeyboardShortcutDisposition = 'handled' | 'pass';
 type FindKeyboardCommandId = Extract<KeyboardCommandId, `find.${string}`>;
+type ActionKeyboardCommandId = Extract<KeyboardCommandId, `action:${string}` | `session.action:${string}`>;
+export type KeyboardActionInvocation = Readonly<{ targetMode?: KeybindingRule['targetMode'] }>;
 // Ordinary callbacks keep their released zero-argument contract and ignored return values.
 // Find also consumes keyboard events; any handler may explicitly release a chord.
 export type KeyboardShortcutHandlers = Partial<{
     [Id in KeyboardCommandId]: Id extends FindKeyboardCommandId
         ? ((event?: NormalizedKeyboardEvent) => void) | ((event?: NormalizedKeyboardEvent) => KeyboardShortcutDisposition)
-        : (() => void) | (() => KeyboardShortcutDisposition);
+        : Id extends ActionKeyboardCommandId
+            ? ((invocation?: KeyboardActionInvocation) => void) | ((invocation?: KeyboardActionInvocation) => KeyboardShortcutDisposition)
+            : (() => void) | (() => KeyboardShortcutDisposition);
 }>;
+
+export function isActionKeyboardCommand(commandId: KeyboardCommandId): commandId is ActionKeyboardCommandId {
+    return commandId.startsWith('action:') || commandId.startsWith('session.action:');
+}
 
 export function isFindKeyboardCommand(commandId: KeyboardCommandId): commandId is FindKeyboardCommandId {
     return commandId === 'find.open' || commandId === 'find.next' || commandId === 'find.previous';
 }
 
 export type KeyboardShortcutDispatcherOptions = Readonly<{
-    enabled: boolean;
-    enabledWhenDisabledCommandIds?: readonly KeyboardCommandId[];
+    /** Held by a registration that owns its keys while registered (the open media stage): the single-key preference does not gate them. */
+    ownedCommandIds?: readonly KeyboardCommandId[];
     platform: KeyboardPlatform;
     surface?: KeyboardSurface;
     webHost?: KeyboardWebHost;
@@ -43,6 +52,8 @@ export type KeyboardShortcutDispatcherOptions = Readonly<{
 }>;
 
 export type KeyboardShortcutLabelOptions = Readonly<{
+    /** Held by a registration that owns its keys while registered (the open media stage): the single-key preference does not gate them. */
+    ownedCommandIds?: readonly KeyboardCommandId[];
     webHost?: KeyboardWebHost;
     disabledCommandIds?: readonly string[];
     overrides?: Readonly<Record<string, readonly KeybindingRule[]>>;
@@ -76,61 +87,75 @@ function isSingleKeyRule(rule: KeybindingRule): boolean {
         && parsed.shift !== true;
 }
 
-function getCommandBindings(
+export function getEffectiveKeyboardBindings(
     commandId: KeyboardCommandId,
     overrides: Readonly<Record<string, readonly KeybindingRule[]>>,
 ): readonly KeybindingRule[] {
     const override = overrides[commandId];
-    const command = defaultKeyboardCommands.find((entry) => entry.id === commandId);
+    const command = getKeyboardCommand(commandId);
     if (override && override.length > 0) {
-        const defaultAllowInEditable = command?.allowInEditable ?? command?.defaultBindings?.find((rule) => rule.allowInEditable != null)?.allowInEditable
+        const defaultAllowInEditable = command?.defaultBindings?.find((rule) => rule.allowInEditable != null)?.allowInEditable
             ?? command?.defaultBinding?.allowInEditable;
-        const defaultNativeConsumable = command?.defaultBindings?.find((rule) => rule.nativeConsumable != null)?.nativeConsumable
+        const defaultNativeConsumable = command?.nativeConsumable ?? command?.defaultBindings?.find((rule) => rule.nativeConsumable != null)?.nativeConsumable
             ?? command?.defaultBinding?.nativeConsumable;
-        return override.map((rule) => ({
-            ...rule,
-            ...(rule.allowInEditable == null && defaultAllowInEditable != null
-                ? { allowInEditable: defaultAllowInEditable }
-                : {}),
-            ...(rule.nativeConsumable == null && defaultNativeConsumable != null
-                ? { nativeConsumable: defaultNativeConsumable }
-                : {}),
-        }));
+        return override.map((rule) => {
+            // Commands without defaults (including derived Actions) may opt into typing-safe
+            // Mod chords. An Alt-only override still belongs to text input unless explicitly allowed.
+            const allowInEditable = defaultAllowInEditable
+                ?? (parseKeybindingRule(rule).mod === true ? command?.allowInEditable : undefined);
+            return {
+                ...rule,
+                ...(rule.allowInEditable == null && allowInEditable != null ? { allowInEditable } : {}),
+                ...(rule.nativeConsumable == null && defaultNativeConsumable != null
+                    ? { nativeConsumable: defaultNativeConsumable }
+                    : {}),
+            };
+        });
     }
-    if (command?.defaultBindings && command.defaultBindings.length > 0) return command.defaultBindings;
-    return command?.defaultBinding ? [command.defaultBinding] : [];
+    const defaults = command?.defaultBindings?.length ? command.defaultBindings
+        : command?.defaultBinding ? [command.defaultBinding] : [];
+    return defaults.map(rule => rule.allowInEditable == null && command?.allowInEditable != null
+        ? { ...rule, allowInEditable: command.allowInEditable }
+        : rule);
 }
 
-export function isKeybindingRuleAvailable(
+export function resolveKeyboardWebHost(): KeyboardWebHost {
+    return isDesktopHost() ? 'desktop' : 'browser';
+}
+
+type KeybindingAvailabilityOptions = Readonly<{
+    platform: KeyboardPlatform;
+    surface: KeyboardSurface;
+    webHost?: KeyboardWebHost;
+    singleKeyShortcutsEnabled: boolean;
+    commandId?: KeyboardCommandId;
+    ownedCommandIds?: readonly KeyboardCommandId[];
+}>;
+
+function getKeybindingAvailabilityFailure(
     rule: KeybindingRule,
-    options: Readonly<{
-        platform: KeyboardPlatform;
-        surface: KeyboardSurface;
-        webHost?: KeyboardWebHost;
-        singleKeyShortcutsEnabled: boolean;
-    }>,
-): boolean {
+    options: KeybindingAvailabilityOptions,
+): 'platform' | 'host' | 'single-key' | null {
     const parsed = parseKeybindingRule(rule);
     if (
         parsed.platforms
         && !parsed.platforms.includes(options.platform)
         && !(options.surface === 'web' && parsed.platforms.includes('web'))
     ) {
-        return false;
+        return 'platform';
     }
-    if (parsed.blockedSurfaces?.includes(options.surface)) return false;
+    if (parsed.blockedSurfaces?.includes(options.surface)) return 'platform';
     if (options.surface === 'web' && parsed.webHost
-        && parsed.webHost !== (options.webHost ?? (isDesktopHost() ? 'desktop' : 'browser'))) return false;
-    if (!options.singleKeyShortcutsEnabled && isSingleKeyRule(parsed) && rule.conflictScope !== 'findInput') return false;
-    return true;
+        && parsed.webHost !== (options.webHost ?? resolveKeyboardWebHost())) return 'host';
+    const focusedCommand = options.commandId !== undefined
+        && (getKeyboardCommand(options.commandId)?.singleKeyScope === 'focused'
+            || options.ownedCommandIds?.includes(options.commandId) === true);
+    if (!options.singleKeyShortcutsEnabled && !focusedCommand && isSingleKeyRule(parsed) && rule.conflictScope !== 'findInput') return 'single-key';
+    return null;
 }
 
-function commandCanRunWhenDisabled(
-    commandId: KeyboardCommandId,
-    enabled: boolean,
-    enabledWhenDisabledCommandIds: readonly KeyboardCommandId[],
-): boolean {
-    return enabled || enabledWhenDisabledCommandIds.includes(commandId);
+export function isKeybindingRuleAvailable(rule: KeybindingRule, options: KeybindingAvailabilityOptions): boolean {
+    return getKeybindingAvailabilityFailure(rule, options) === null;
 }
 
 function resolveNativeConsumableKey(
@@ -178,8 +203,8 @@ function resolveNativeConsumableMod(platform: KeyboardPlatform): 'meta' | 'ctrl'
 
 export function commandHasAvailableKeyboardHandler(params: Readonly<{
     commandId: KeyboardCommandId;
-    enabled: boolean;
-    enabledWhenDisabledCommandIds?: readonly KeyboardCommandId[];
+    /** Held by a registration that owns its keys while registered (the open media stage): the single-key preference does not gate them. */
+    ownedCommandIds?: readonly KeyboardCommandId[];
     platform: KeyboardPlatform;
     surface: KeyboardSurface;
     webHost?: KeyboardWebHost;
@@ -189,13 +214,11 @@ export function commandHasAvailableKeyboardHandler(params: Readonly<{
     handlers: KeyboardShortcutHandlers;
     context: KeyboardContext;
 }>): boolean {
-    if (!commandCanRunWhenDisabled(params.commandId, params.enabled, params.enabledWhenDisabledCommandIds ?? [])) return false;
-    if (params.disabledCommandIds.includes(params.commandId)) return false;
-    if (!params.handlers[params.commandId]) return false;
-    const command = defaultKeyboardCommands.find((entry) => entry.id === params.commandId);
-    if (!command) return false;
-    if (command.when && !command.when(params.context)) return false;
-    return getCommandBindings(params.commandId, params.overrides).some((rule) => isKeybindingRuleAvailable(rule, {
+    const command = getKeyboardCommand(params.commandId);
+    if (!command || getCommandHandlerFailure(command, params, params.context) !== null) return false;
+    return getEffectiveKeyboardBindings(params.commandId, params.overrides).some((rule) => isKeybindingRuleAvailable(rule, {
+        commandId: command.id,
+        ownedCommandIds: params.ownedCommandIds,
         platform: params.platform,
         surface: params.surface,
         webHost: params.webHost,
@@ -206,10 +229,9 @@ export function commandHasAvailableKeyboardHandler(params: Readonly<{
 export function hasAnyAvailableKeyboardHandler(options: KeyboardShortcutDispatcherOptions): boolean {
     const surface = options.surface ?? 'native';
     const context = options.getContext();
-    return defaultKeyboardCommands.some((command) => commandHasAvailableKeyboardHandler({
+    return resolveKeyboardCommands(options.overrides).some((command) => commandHasAvailableKeyboardHandler({
         commandId: command.id,
-        enabled: options.enabled,
-        enabledWhenDisabledCommandIds: options.enabledWhenDisabledCommandIds,
+        ownedCommandIds: options.ownedCommandIds,
         platform: options.platform,
         surface,
         webHost: options.webHost,
@@ -228,11 +250,10 @@ export function resolveNativeHardwareKeyboardConsumableEventSignatures(
     const context = options.getContext();
     const signatures = new Set<string>();
 
-    for (const command of defaultKeyboardCommands) {
+    for (const command of resolveKeyboardCommands(options.overrides)) {
         if (!commandHasAvailableKeyboardHandler({
             commandId: command.id,
-            enabled: options.enabled,
-            enabledWhenDisabledCommandIds: options.enabledWhenDisabledCommandIds,
+            ownedCommandIds: options.ownedCommandIds,
             platform: options.platform,
             surface,
             webHost: options.webHost,
@@ -245,13 +266,15 @@ export function resolveNativeHardwareKeyboardConsumableEventSignatures(
             continue;
         }
 
-        for (const rule of getCommandBindings(command.id, options.overrides)) {
+        for (const rule of getEffectiveKeyboardBindings(command.id, options.overrides)) {
             // Unmodified Enter belongs to the native responder except in the Find input.
             const parsed = parseKeybindingRule(rule);
             if ((command.id === 'find.next' || command.id === 'find.previous')
                 && parsed.code === 'Enter' && !parsed.mod && !parsed.ctrl && !parsed.meta && !parsed.alt
                 && context.findInputFocused !== true) continue;
             if (!isKeybindingRuleAvailable(rule, {
+                commandId: command.id,
+                ownedCommandIds: options.ownedCommandIds,
                 platform: options.platform,
                 surface,
                 webHost: options.webHost,
@@ -273,41 +296,100 @@ export function resolveNativeHardwareKeyboardConsumableEventSignatures(
     return Array.from(signatures);
 }
 
-export function createKeyboardShortcutDispatcher(options: KeyboardShortcutDispatcherOptions) {
-    return (event: NormalizedKeyboardEvent): boolean => {
-        const surface = options.surface ?? 'native';
-        if (!options.enabled && (options.enabledWhenDisabledCommandIds ?? []).length === 0) return false;
-        const context = options.getContext();
-        for (const command of defaultKeyboardCommands) {
-            if (!commandHasAvailableKeyboardHandler({
-                commandId: command.id,
-                enabled: options.enabled,
-                enabledWhenDisabledCommandIds: options.enabledWhenDisabledCommandIds,
-                platform: options.platform,
-                surface,
-                webHost: options.webHost,
-                singleKeyShortcutsEnabled: options.singleKeyShortcutsEnabled,
-                disabledCommandIds: options.disabledCommandIds,
-                overrides: options.overrides,
-                handlers: options.handlers,
-                context,
-            })) continue;
+export type KeyboardEventInspectionLossReason =
+    | 'editable' | 'focus' | 'host' | 'disabled' | 'no-handler' | 'single-key'
+    | 'platform' | 'composing' | 'repeat' | 'precedence';
 
-            for (const rule of getCommandBindings(command.id, options.overrides)) {
-                if (!isKeybindingRuleAvailable(rule, {
-                    platform: options.platform,
-                    surface,
-                    webHost: options.webHost,
-                    singleKeyShortcutsEnabled: options.singleKeyShortcutsEnabled,
-                })) continue;
-                if (!matchKeybindingRule(parseKeybindingRule(rule), event, {
-                    platform: options.platform,
-                    surface,
-                    context,
-                })) continue;
-                if (isFindKeyboardCommand(command.id)) return options.handlers[command.id]?.(event) !== 'pass';
-                return options.handlers[command.id]?.() !== 'pass';
-            }
+export type KeyboardEventInspectionCandidate = Readonly<{
+    commandId: KeyboardCommandId;
+    rule: KeybindingRule;
+    ruleIndex: number;
+    label: string;
+    reason: KeyboardEventInspectionLossReason | null;
+}>;
+
+export type KeyboardEventInspection = Readonly<{
+    candidates: readonly KeyboardEventInspectionCandidate[];
+    /** The first eligible handler; inspection never invokes it or predicts a handler's explicit pass. */
+    winner: KeyboardEventInspectionCandidate | null;
+}>;
+
+function getCommandHandlerFailure(
+    command: KeyboardCommand,
+    options: Pick<KeyboardShortcutDispatcherOptions, 'disabledCommandIds' | 'handlers'>,
+    context: KeyboardContext,
+): 'disabled' | 'no-handler' | 'focus' | null {
+    if (options.disabledCommandIds.includes(command.id)) return 'disabled';
+    if (!options.handlers[command.id]) return 'no-handler';
+    if (command.when && !command.when(context)) return 'focus';
+    return null;
+}
+
+/** Shared lazy resolution keeps dispatch short-circuiting at the first matching handler. */
+function* getKeyboardEventCandidates(
+    event: NormalizedKeyboardEvent,
+    options: KeyboardShortcutDispatcherOptions,
+    commands: readonly KeyboardCommand[],
+    includeRejected = false,
+): Generator<Omit<KeyboardEventInspectionCandidate, 'label'>> {
+    const surface = options.surface ?? 'native';
+    const context = options.getContext();
+    for (const command of commands) {
+        const commandFailure = getCommandHandlerFailure(command, options, context);
+        if (commandFailure && !includeRejected) continue;
+        const bindings = getEffectiveKeyboardBindings(command.id, options.overrides);
+        for (const [ruleIndex, rule] of bindings.entries()) {
+            const matchFailure = getKeybindingMatchFailure(parseKeybindingRule(rule), event, {
+                platform: options.platform, surface, context, allowRepeat: command.allowRepeat,
+            });
+            if (matchFailure === 'key' || matchFailure === 'modifiers') continue;
+            const reason = commandFailure ?? getKeybindingAvailabilityFailure(rule, {
+                ...options, commandId: command.id, surface,
+            }) ?? matchFailure;
+            yield { commandId: command.id, rule, ruleIndex, reason };
+        }
+    }
+}
+
+export function inspectKeyboardEvent(
+    event: NormalizedKeyboardEvent,
+    options: KeyboardShortcutDispatcherOptions | readonly KeyboardShortcutDispatcherOptions[],
+): KeyboardEventInspection {
+    const phases: readonly KeyboardShortcutDispatcherOptions[] = Array.isArray(options)
+        ? options : [options as KeyboardShortcutDispatcherOptions];
+    const registeredCommandIds = new Set(phases.flatMap(phase => Object.entries(phase.handlers)
+        .flatMap(([commandId, handler]) => handler ? [commandId] : [])));
+    const seenUnregisteredCommandIds = new Set<KeyboardCommandId>();
+    const candidates: KeyboardEventInspectionCandidate[] = [];
+    let winner: KeyboardEventInspectionCandidate | null = null;
+    for (const phase of phases) {
+        const commands = resolveKeyboardCommands(phase.overrides).filter(command => {
+            if (phase.handlers[command.id]) return true;
+            if (registeredCommandIds.has(command.id) || seenUnregisteredCommandIds.has(command.id)) return false;
+            seenUnregisteredCommandIds.add(command.id);
+            return true;
+        });
+        for (const candidate of getKeyboardEventCandidates(event, phase, commands, true)) {
+            const result: KeyboardEventInspectionCandidate = {
+                ...candidate,
+                label: formatKeybindingLabel(candidate.rule, phase.platform),
+                reason: candidate.reason ?? (winner ? 'precedence' : null),
+            };
+            candidates.push(result);
+            if (result.reason === null) winner = result;
+        }
+    }
+    return { candidates, winner };
+}
+
+export function createKeyboardShortcutDispatcher(options: KeyboardShortcutDispatcherOptions) {
+    const commands = resolveKeyboardCommands(options.overrides);
+    return (event: NormalizedKeyboardEvent): boolean => {
+        for (const candidate of getKeyboardEventCandidates(event, options, commands)) {
+            if (candidate.reason !== null) continue;
+            if (isFindKeyboardCommand(candidate.commandId)) return options.handlers[candidate.commandId]?.(event) !== 'pass';
+            if (isActionKeyboardCommand(candidate.commandId)) return options.handlers[candidate.commandId]?.({ targetMode: candidate.rule.targetMode }) !== 'pass';
+            return options.handlers[candidate.commandId]?.() !== 'pass';
         }
         return false;
     };
@@ -330,6 +412,7 @@ export function normalizeKeyboardEvent(event: KeyboardEvent): NormalizedKeyboard
     return {
         key: event.key,
         code: event.code,
+        ...(event.getModifierState?.('AltGraph') === true ? { altGraphKey: true } : {}),
         altKey: event.altKey,
         ctrlKey: event.ctrlKey,
         metaKey: event.metaKey,
@@ -353,7 +436,14 @@ export function resolveKeyboardPlatform(): KeyboardPlatform {
 /** A retained hidden column may still own document.activeElement after its panel is maximized. */
 export function isKeyboardTargetHidden(target: EventTarget | null): boolean {
     let element = target as HTMLElement | null;
-    const view = element?.ownerDocument?.defaultView;
+    if (element?.nodeType !== 1) return false;
+    // This runs on every keydown, and the composer's editor sits ~70 elements deep. The browser
+    // answers for all ancestors at once: one selector for the attributes, and `checkVisibility` for
+    // display: none on the node or an ancestor and for the node's own computed visibility (which an
+    // ancestor's hidden or collapse is inherited into). Engines without it walk the ancestors.
+    if (element.closest('[hidden],[aria-hidden="true"],[inert]')) return true;
+    if (typeof element.checkVisibility === 'function') return !element.checkVisibility({ visibilityProperty: true });
+    const view = element.ownerDocument?.defaultView;
     while (element?.nodeType === 1) {
         if (element.hidden || element.getAttribute('aria-hidden') === 'true' || element.hasAttribute('inert')) return true;
         const style = view?.getComputedStyle(element);
@@ -373,6 +463,7 @@ export function readKeyboardContextFromEventTarget(target: EventTarget | null): 
         || element?.closest?.('[contenteditable="true"], [role="textbox"], [data-keyboard-shortcuts-owned="true"]') != null;
     return {
         isEditableTarget,
+        isComposerTarget: isEditableTarget && element?.closest?.('[data-testid="session-composer-input"], [data-testid="new-session-composer-input"]') != null,
         isInteractiveTarget: tagName === 'button' || tagName === 'a'
             || element?.closest?.('[role="button"],[role="slider"],[role="menuitem"]') != null,
         isComposing: false,
@@ -386,13 +477,15 @@ export function buildKeyboardShortcutLabels(
 ): Partial<Record<KeyboardCommandId, string>> {
     const singleKeyShortcutsEnabled = options.singleKeyShortcutsEnabled === true;
     return Object.fromEntries(
-        defaultKeyboardCommands
+        resolveKeyboardCommands(options.overrides)
             .filter((command) => !options.disabledCommandIds?.includes(command.id))
             .filter((command) => !options.handlers || Boolean(options.handlers[command.id]))
             .filter((command) => !options.context || !command.when || command.when(options.context))
             .map((command) => {
-                const binding = getCommandBindings(command.id, options.overrides ?? {})
+                const binding = getEffectiveKeyboardBindings(command.id, options.overrides ?? {})
                     .find((rule) => isKeybindingRuleAvailable(rule, {
+                        commandId: command.id,
+                        ownedCommandIds: options.ownedCommandIds,
                         platform,
                         surface,
                         webHost: options.webHost,

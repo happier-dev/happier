@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1';
 
 import {
   createSensitiveDiagnosticTextRedactor,
@@ -286,7 +287,7 @@ describe('compile failures keep the names they have to state', () => {
     expect(redactBugReportSensitiveText(`credential ${key} rejected`)).toBe(`credential ${key} rejected`);
     expect(redactBugReportSensitiveText(`aws_secret_access_key=${key}`)).toBe('aws_secret_access_key: [REDACTED]');
     expect(redactBugReportSensitiveText(`AWS_SECRET_ACCESS_KEY: ${key}`)).toBe('AWS_SECRET_ACCESS_KEY: [REDACTED]');
-    expect(redactBugReportSensitiveText(`{"secret":"${key}"}`)).toBe('{"secret": "[REDACTED]"}');
+    expect(redactBugReportSensitiveText(`{"secret":"${key}"}`)).toBe('{"secret":"[REDACTED]"}');
   });
 });
 
@@ -305,7 +306,7 @@ describe('JSON Web Tokens in diagnostic text', () => {
     expect(redactBugReportSensitiveText(`x-happier-auth-${jwt}`)).toBe('x-happier-auth-[REDACTED]');
     expect(redactBugReportSensitiveText(`payload.${jwt}`)).toBe('payload.[REDACTED]');
     expect(redactBugReportSensitiveText(`${jwt}-`)).toBe('[REDACTED]');
-    expect(redactBugReportSensitiveText(`{"idToken":"${jwt}"}`)).toBe('{"idToken": "[REDACTED]"}');
+    expect(redactBugReportSensitiveText(`{"idToken":"${jwt}"}`)).toBe('{"idToken":"[REDACTED]"}');
   });
 
   it('leaves base64url text that is not a three-segment token intact', () => {
@@ -341,6 +342,42 @@ describe('JSON Web Tokens in diagnostic text', () => {
 
     expect(Date.now() - startedAt).toBeLessThan(500);
   });
+
+  it.each(['\n', '\t', '\r'])('redacts a token that starts a JSON-escaped line after %j', (whitespace) => {
+    // Escaped, the line break is the two characters `\` `n`, so the token's run starts with the escape letter.
+    const line = JSON.stringify(`Exit code: 1${whitespace}${jwt}${whitespace}done`);
+    expect(redactBugReportSensitiveText(line))
+      .toBe(JSON.stringify(`Exit code: 1${whitespace}[REDACTED]${whitespace}done`));
+  });
+
+  it.each(['\n', '\t', '\r'])('keeps base64url prose and glued tokens that start a JSON-escaped line after %j', (whitespace) => {
+    const prose = JSON.stringify([
+      'eyJhbGciOiJIUzI1NiJ9.short.tooshort',
+      'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk',
+      `prefix_${jwt}`,
+    ].join(whitespace));
+    expect(redactBugReportSensitiveText(prose)).toBe(prose);
+    // Only the JSON line escapes admit a token; any other escaped letter is interior to a segment.
+    expect(redactBugReportSensitiveText(String.raw`\q${jwt}`)).toBe(String.raw`\q${jwt}`);
+  });
+
+  it.each([
+    ['ordinary text', '', null],
+    ['GitHub token', 'ghp_', '[REDACTED]'],
+    ['GitHub fine-grained token', 'github_pat_', '[REDACTED]'],
+    ['GitLab token', 'glpat-', '[REDACTED]'],
+    ['npm token', 'npm_', '[REDACTED]'],
+    ['Docker token', 'dckr_pat_', '[REDACTED]'],
+    ['model-hub token', 'hf_', '[REDACTED]'],
+    ['model-provider token', 'sk-', '[REDACTED]'],
+    ['Slack token', 'xoxb-', '[REDACTED]'],
+    ['Stripe token', 'sk_live_', '[REDACTED]'],
+    ['Google OAuth token', 'ya29.', '[REDACTED]'],
+  ] as const)('handles %s at the Home artifact byte budget', (_kind, prefix, redacted) => {
+    // The live Home accepts 10 MiB artifacts; these valid inputs overflowed String.replace before upload.
+    const input = `${prefix}${'a'.repeat(10 * 1024 * 1024 - prefix.length)}`;
+    expect(redactBugReportSensitiveText(input)).toBe(redacted ?? input);
+  });
 });
 
 describe('redaction stays linear on adversarial diagnostic text', () => {
@@ -368,9 +405,9 @@ describe('redaction stays linear on adversarial diagnostic text', () => {
 
   it('still redacts a terminated quoted secret field and leaves its key visible', () => {
     expect(redactBugReportSensitiveText('{"password":"hunter2","port":5432}'))
-      .toBe('{"password": "[REDACTED]","port":5432}');
+      .toBe('{"password":"[REDACTED]","port":5432}');
     expect(redactBugReportSensitiveText('{"client_secret":"a\\"b\\\\c"}'))
-      .toBe('{"client_secret": "[REDACTED]"}');
+      .toBe('{"client_secret":"[REDACTED]"}');
   });
 
   it('redacts a quoted secret value of any length, not only a bounded prefix of one', () => {
@@ -381,7 +418,7 @@ describe('redaction stays linear on adversarial diagnostic text', () => {
       const redacted = redactBugReportSensitiveText(`{"client_secret":"${secret}"}`);
 
       expect(redacted).not.toContain(secret);
-      expect(redacted).toBe('{"client_secret": "[REDACTED]"}');
+      expect(redacted).toBe('{"client_secret":"[REDACTED]"}');
     }
   });
 
@@ -490,6 +527,79 @@ describe('additional constructible credential shapes', () => {
       .toBe('hf_cache and dckr_pat_ are names, not values');
   });
 
+  it('redacts a first-party Account API token that a provider transcript carries without a label', () => {
+    // A tool result inside a transcript line is JSON-escaped, so `\"token\": \"…\"`
+    // reaches neither the quoted-field nor the `token:` label rule.
+    const bearer = `hap_v1_00000000-0000-4000-8000-000000000000_${'A'.repeat(43)}`;
+    const credential = `hapc_v1_${'eyJ2IjoxfQ'.repeat(4)}`;
+    const line = JSON.stringify({ type: 'function_call_output', output: JSON.stringify({ token: bearer }) });
+    expect(redactBugReportSensitiveText(line)).not.toContain(bearer.slice(-43));
+    expect(redactBugReportSensitiveText(`exported ${credential} for the job`)).toBe('exported [REDACTED] for the job');
+    expect(redactBugReportSensitiveText(`request with ${bearer} was refused`)).toBe('request with [REDACTED] was refused');
+    // The listed display prefix names a token; it is not the credential.
+    expect(redactBugReportSensitiveText('revoked hap_v1_0000abcd')).toBe('revoked hap_v1_0000abcd');
+  });
+
+  it.each(['\n', '\t', '\r'])('redacts a first-party Account API token that starts a JSON-escaped line after %j', (whitespace) => {
+    // Escaped, the line break is the two characters `\` `n`, so the token follows a word character.
+    const bearer = `hap_v1_0f1e2d3c-4b5a-4987-a654-3210fedcba98_${'Zz09_-'.repeat(7)}Q`;
+    const credential = `hapc_v1_${'eyJ2IjoxfQ'.repeat(4)}`;
+    for (const token of [bearer, credential]) {
+      const line = JSON.stringify({ output: `Exit code: 0${whitespace}Output:${whitespace}${token}${whitespace}` });
+      expect(redactBugReportSensitiveText(line)).toBe(line.replace(token, '[REDACTED]'));
+    }
+    // The display prefix stays readable after an escape, and a word ending in `n` is not a boundary.
+    const listed = JSON.stringify(`listed:${whitespace}hap_v1_0f1e2d3c${whitespace}run done`);
+    expect(redactBugReportSensitiveText(listed)).toBe(listed);
+  });
+
+  // Every value below is a fake built from its rule's own shape.
+  const lineStartSecrets = [
+    ['AWS access key id', 'AKIAFAKEFAKEFAKEFAKE', 'AKIAFAKEFAKEFAKEFAKE'],
+    ['GitHub token', 'ghp_FakeFakeFakeFakeFake0123', 'FakeFakeFakeFakeFake0123'],
+    ['GitHub fine-grained token', 'github_pat_Fake_Fake_Fake_Fake_Fake', 'Fake_Fake_Fake_Fake_Fake'],
+    ['GitLab token', 'glpat-Fake-Fake-Fake-Fake-Fake', 'Fake-Fake-Fake-Fake-Fake'],
+    ['npm token', 'npm_FakeFakeFakeFakeFake01', 'FakeFakeFakeFakeFake01'],
+    ['Docker token', 'dckr_pat_FakeFakeFakeFakeFake', 'FakeFakeFakeFakeFake'],
+    ['model-hub token', 'hf_FakeFakeFakeFakeFake01', 'FakeFakeFakeFakeFake01'],
+    ['model-provider key', 'sk-fake-fake-fake-fake-fake', 'fake-fake-fake-fake-fake'],
+    ['Slack token', 'xoxb-0000-fake-fake-fake', '0000-fake-fake-fake'],
+    ['Slack webhook', 'https://hooks.slack.com/services/T0FAKE/B0FAKE/fakefakefake', 'T0FAKE/B0FAKE/fakefakefake'],
+    ['Stripe secret key', 'sk_live_FakeFakeFakeFake01', 'FakeFakeFakeFake01'],
+    ['Google API key', `AIza${'Fake'.repeat(8)}Fak`, `${'Fake'.repeat(8)}Fak`],
+    ['Google OAuth token', 'ya29.Fake.Fake.Fake.Fake.Fake', 'Fake.Fake.Fake.Fake.Fake'],
+    ['bearer label', 'Bearer fakeBearerValue01', 'fakeBearerValue01'],
+    ['authorization label', 'authorization: bearer fakeAuthValue01', 'fakeAuthValue01'],
+    ['cookie label', 'cookie: sid=fakeCookieValue01', 'fakeCookieValue01'],
+    ['x-api-key label', 'x-api-key: fakeApiKeyValue01', 'fakeApiKeyValue01'],
+    ['api key label', 'api_key=fakeApiKeyValue02', 'fakeApiKeyValue02'],
+    ['npmrc label', '_authToken=fakeNpmrcValue01', 'fakeNpmrcValue01'],
+    ['AWS secret label', 'aws_session_token=fakeAwsValue01', 'fakeAwsValue01'],
+    ['token label', 'token=fakeTokenValue01', 'fakeTokenValue01'],
+    ['password label', 'password: fakePasswordValue01', 'fakePasswordValue01'],
+  ] as const;
+
+  it.each(['\n', '\t', '\r'].flatMap((whitespace) => lineStartSecrets.map((row) => [whitespace, ...row] as const)))(
+    'redacts a vendor or labelled secret that starts a JSON-escaped line after %j: %s',
+    (whitespace, _kind, text, secret) => {
+      // Escaped, the line break is the two characters `\` `n`, so the secret follows a word character.
+      const line = JSON.stringify(`Exit code: 1${whitespace}${text}${whitespace}done`);
+      const redacted = redactBugReportSensitiveText(line);
+      expect(redacted).not.toContain(secret);
+      expect(redacted.startsWith(JSON.stringify(`Exit code: 1${whitespace}`).slice(0, -1))).toBe(true);
+    },
+  );
+
+  it.each(['\n', '\t', '\r'])('keeps prose and prefix-only names that start a JSON-escaped line after %j', (whitespace) => {
+    const prose = JSON.stringify([
+      'hf_cache and dckr_pat_ are names',
+      'glpat-short and sk-learn and AIzaSy are not keys',
+      'tokenCount: 3, passwordless login, secretary=bob',
+      'rerunghp_FakeFakeFakeFakeFake0123 is not at a boundary',
+    ].join(whitespace));
+    expect(redactBugReportSensitiveText(prose)).toBe(prose);
+  });
+
   it('leaves real repository identifiers and prose near the new prefixes untouched', () => {
     // Each new rule keys on a distinctive literal prefix followed by a credential
     // -length body. Nothing this repository writes satisfies both.
@@ -557,5 +667,128 @@ describe('identifiers that must never be mistaken for secrets', () => {
     ].join('\n');
 
     expect(redactBugReportSensitiveText(text)).toBe(text);
+  });
+});
+
+describe('every rule redacts its secret in every context a transcript produces', () => {
+  const jwt = 'eyJFakeHeader01.FakePayload01.FakeSignature01';
+  // [rule, label, value, part that must be absent, readable part that must stay].
+  // Every value is a fake built from its rule's own shape. A label row is
+  // written `label=value` (`label: value` for header labels), a bare row alone.
+  const rules: readonly (readonly [string, string | null, string, string, string | null])[] = [
+    ['URL credential query', null, 'https://api.example.test/v1?access_token=fakeQueryValue01', 'fakeQueryValue01', 'api.example.test'],
+    ['URL userinfo', null, 'https://fakeuser:fakeUserinfoPw01@git.example.test/r.git', 'fakeUserinfoPw01', 'git.example.test'],
+    ['quoted credential assignment', 'secretKey', '"fakeSecretKeyValue01"', 'fakeSecretKeyValue01', 'secretKey'],
+    ['unquoted credential assignment', 'secretKey', 'fakeSecretKeyValue02', 'fakeSecretKeyValue02', 'secretKey'],
+    ['authorization bearer', 'authorization', 'bearer fakeAuthBearer01', 'fakeAuthBearer01', 'authorization'],
+    ['authorization basic', 'authorization', 'basic ZmFrZUJhc2ljMDE=', 'ZmFrZUJhc2ljMDE', 'authorization'],
+    ['bearer', 'header', 'Bearer fakeBearerValue01', 'fakeBearerValue01', 'Bearer'],
+    ['quoted secret field', '"token"', '"fakeQuotedToken01"', 'fakeQuotedToken01', 'token'],
+    ['cookie', 'cookie', 'sid=fakeCookieValue01', 'fakeCookieValue01', 'cookie'],
+    ['x-api-key', 'x-api-key', 'fakeXApiKey01', 'fakeXApiKey01', 'x-api-key'],
+    ['api key label family', 'client_secret', 'fakeClientSecret01', 'fakeClientSecret01', 'client_secret'],
+    ['npmrc', '_authToken', 'fakeNpmrcValue01', 'fakeNpmrcValue01', '_authToken'],
+    ['AWS label', 'aws_secret_access_key', 'fakeAwsSecret01', 'fakeAwsSecret01', 'aws_secret_access_key'],
+    ['password, token and secret label', 'password', 'fakePasswordValue01', 'fakePasswordValue01', 'password'],
+    ['JSON Web Token', null, jwt, 'FakeSignature01', null],
+    ['Account API bearer', null, `hap_v1_0f1e2d3c-4b5a-4987-a654-3210fedcba98_${'Zz09_-'.repeat(7)}Q`, 'Zz09_-Zz09_-Zz09_-Zz09', null],
+    ['Account API credential', null, `hapc_v1_${'eyJ2IjoxfQ'.repeat(4)}`, 'eyJ2IjoxfQeyJ2IjoxfQ', null],
+    ['AWS access key id', null, 'AKIAFAKEFAKEFAKEFAKE', 'FAKEFAKEFAKEFAKE', null],
+    ['GitHub token', null, 'ghp_FakeFakeFakeFakeFake0123', 'FakeFakeFakeFakeFake0123', null],
+    ['GitHub fine-grained token', null, 'github_pat_Fake_Fake_Fake_Fake_Fake', 'Fake_Fake_Fake_Fake_Fake', null],
+    ['GitLab token', null, 'glpat-Fake-Fake-Fake-Fake-Fake', 'Fake-Fake-Fake-Fake-Fake', null],
+    ['npm token', null, 'npm_FakeFakeFakeFakeFake01', 'FakeFakeFakeFakeFake01', null],
+    ['Docker token', null, 'dckr_pat_FakeFakeFakeFakeFake', 'FakeFakeFakeFakeFake', null],
+    ['model-hub token', null, 'hf_FakeFakeFakeFakeFake01', 'FakeFakeFakeFakeFake01', null],
+    ['model-provider key', null, 'sk-fake-fake-fake-fake-fake', 'fake-fake-fake-fake-fake', null],
+    ['Slack token', null, 'xoxb-0000-fake-fake-fake', '0000-fake-fake-fake', null],
+    ['Slack webhook', null, 'https://hooks.slack.com/services/T0FAKE/B0FAKE/fakefakefake', 'T0FAKE/B0FAKE/fakefakefake', 'hooks.slack.com/services/'],
+    ['Stripe secret key', null, 'sk_live_FakeFakeFakeFake01', 'FakeFakeFakeFake01', null],
+    ['Google API key', null, `AIza${'Fake'.repeat(8)}Fak`, `${'Fake'.repeat(8)}Fak`, null],
+    ['Google OAuth token', null, 'ya29.Fake.Fake.Fake.Fake.Fake', 'Fake.Fake.Fake.Fake.Fake', null],
+    ['PEM private key', null, '-----BEGIN RSA PRIVATE KEY-----\nFakeKeyBodyLine01\n-----END RSA PRIVATE KEY-----', 'FakeKeyBodyLine01', 'BEGIN RSA PRIVATE KEY'],
+  ];
+  type Row = readonly [string, string | null, string, ...unknown[]];
+  const headerLabels = new Set(['authorization', 'cookie', 'x-api-key']);
+  const written = ([, label, value]: Row): string => (
+    label === null ? value : `${label}${headerLabels.has(label) ? ': ' : '='}${value}`
+  );
+  const unquoted = (text: string): string => text.replace(/^"(.*)"$/su, '$1');
+  const field = ([, label, value]: Row): Record<string, string> => (
+    label === null ? { output: value } : { [unquoted(label)]: unquoted(value) }
+  );
+  const assigned = (separator: string) => ([, label, value]: Row): string => `run ${label ?? 'SECRET_ENV'}${separator}${value} done`;
+  const contexts: readonly (readonly [string, (row: Row) => string])[] = [
+    ['raw', (row) => `run failed: ${written(row)} next`],
+    ['start of text', (row) => `${written(row)} next`],
+    ['end of text', (row) => `run failed: ${written(row)}`],
+    ['after a newline', (row) => `a\n${written(row)}\nb`],
+    ['after an escaped newline', (row) => JSON.stringify(`a\n${written(row)}\nb`)],
+    ['after an escaped tab', (row) => JSON.stringify(`a\t${written(row)}\tb`)],
+    ['after an escaped carriage return', (row) => JSON.stringify(`a\r${written(row)}\rb`)],
+    ['JSON field', (row) => JSON.stringify(field(row))],
+    ['JSON encoded once', (row) => JSON.stringify(JSON.stringify(field(row)))],
+    ['JSON encoded twice', (row) => JSON.stringify(JSON.stringify(JSON.stringify(field(row))))],
+    ['after a colon', assigned(':')],
+    ['after a colon and space', assigned(': ')],
+    ['after an equals sign', assigned('=')],
+    ['after a spaced equals sign', assigned(' = ')],
+  ];
+  // An npmrc credential is only ever written with `=`.
+  const appliesTo = (rule: string, context: string): boolean => !(rule === 'npmrc' && context.includes('colon'));
+
+  it.each(rules.flatMap((rule) => contexts
+    .filter(([context]) => appliesTo(rule[0], context))
+    .map(([context, render]) => [rule[0], context, render(rule), rule[3], rule[4]] as const)))(
+    '%s: %s',
+    (_rule, _context, input, secret, readable) => {
+      const redacted = redactBugReportSensitiveText(input);
+      expect(redacted).not.toContain(secret);
+      if (readable !== null) expect(redacted).toContain(readable);
+    },
+  );
+
+  const ordinary: readonly Row[] = [
+    ['prose', null, 'the build finished in 40 seconds'],
+    ['count field', 'tokenCount', '3'],
+    ['contact field', 'secretary', 'bob'],
+    ['public key field', 'publicKey', 'public-terminal-key'],
+    ['session count', 'sessionCount', '7'],
+    ['subresource integrity', null, 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='],
+    ['Stripe publishable key', null, 'pk_live_FakeFakeFakeFake01'],
+    ['Account API token display prefix', null, 'hap_v1_0000abcd'],
+    ['base64url prose', null, 'eyJhbGciOiJIUzI1NiJ9.short.tooshort'],
+    ['uuid', null, '3f2504e0-4f89-11d3-9a0c-0305e82c3301'],
+    ['Windows path', null, 'C:\\Users\\alice\\notes.txt'],
+  ];
+  it.each(ordinary.flatMap((row) => contexts.map(([context, render]) => [row[0], context, render(row)] as const)))(
+    'keeps %s in %s',
+    (_kind, _context, input) => {
+      expect(redactBugReportSensitiveText(input)).toBe(input);
+    },
+  );
+
+  it('reads a JSON line escape before a key both ways, and lets an ordinary key give up its value', () => {
+    expect(redactBugReportSensitiveText('C:\\temp\\recoveryKey=fakeRecovery01')).toBe('C:\\temp\\recoveryKey=[REDACTED]');
+    expect(redactBugReportSensitiveText('error: machineKey=fakeMachine01')).toBe('error: machineKey=[REDACTED]');
+  });
+
+  it('stays linear when every ordinary key is followed by another assignment', () => {
+    const startedAt = Date.now();
+    redactBugReportSensitiveText('a:'.repeat(500_000));
+    redactBugReportSensitiveText('a:"'.repeat(500_000));
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
+});
+
+describe('Saved Secret references are not secret material', () => {
+  it('keeps a shared Saved Secret reference verbatim while a labelled secret value stays redacted', () => {
+    // W2-PLATFORM-QA-164: a partial connection save returned "happier:shared-secret: [REDACTED]", so the
+    // CLI continuation could not reuse the persisted reference.
+    const ref = formatSharedSavedSecretRefV1('cmwiz3k1x0abcmc06resource');
+    const text = JSON.stringify({ connections: { DIRECT_URL: { ref, resourceRevision: 1 } } });
+    expect(redactBugReportSensitiveText(text)).toBe(text);
+    expect(redactBugReportSensitiveText('secret=hunter2-value')).toBe('secret: [REDACTED]');
+    expect(redactBugReportSensitiveText('x-auth-token: abc123def')).not.toContain('abc123def');
   });
 });

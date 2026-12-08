@@ -1,8 +1,9 @@
 import { t } from '@/text';
+import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
+import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCalendarDateStart, resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type {
-    UsageAnalyticsSummaryViewModel,
     UsageAnalyticsViewModel,
     UsageFilterState,
     UsageSummaryActivityPoint,
@@ -12,7 +13,8 @@ import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 
 import { buildUsageCurrentStreakSubtitle } from './buildUsageCurrentStreakSubtitle';
-import { usageCostKindPhrase } from '../resolveUsageCostModeLabel';
+import { usageCostBasisChipLabel } from '../resolveUsageCostModeLabel';
+import { readUsageAppCallsEnvironmentIds } from '../usageAppCallsSource';
 import { formatUsageCalendarPeriod } from '../usageCalendarPresentation';
 import { usageAgentTitle, usageDimensionLabel } from '../usageLabels';
 
@@ -35,7 +37,7 @@ export type UsageRecapCardVisualModel =
         kind: 'rankBars';
         rows: readonly Readonly<{
             label: string;
-            value: number;
+            value: number | null;
         }>[];
     }>;
 
@@ -45,7 +47,10 @@ export type UsageRecapCardModel = Readonly<{
     shareTestID: string;
     label: string;
     value: string;
+    /** A lower bound's word ("at least"), set small before `value`, so a display-size value is the figure alone. */
+    qualifier?: string;
     subtitle: string;
+    numericValue?: number | null;
     valueTone: UsageRecapCardValueTone;
     accentTone: UsageRecapCardAccentTone;
     visual: UsageRecapCardVisualModel | null;
@@ -64,33 +69,35 @@ function isKnownUsageLabel(label: string | null | undefined): label is string {
     return normalized != null && normalized.length > 0 && normalized !== 'unknown';
 }
 
-function formatPeriodUsageValue(viewModel: UsageAnalyticsViewModel, filters: UsageFilterState): string {
-    if (filters.metric === 'cost') {
-        return formatUsageRecapCost(viewModel);
-    }
-
-    return formatTokenCount(viewModel.overview.totalTokens);
+export function readUsageRecapTotalQualifier(
+    coverage: Parameters<typeof readUsageCoverageTotalBound>[0],
+    measure: 'tokens' | 'cost',
+    amount: number | null,
+): string | undefined {
+    return amount !== null && readUsageCoverageTotalBound(coverage, measure) === 'at_least'
+        ? t('usage.board.page.atLeast') : undefined;
 }
 
-function formatUsageRecapCost(viewModel: UsageAnalyticsViewModel): string {
-    if (viewModel.pageCost) {
-        return viewModel.pageCost.amountUsd === null || !viewModel.pageCost.selection
-            ? t('common.unavailable')
-            : formatUsageCost(viewModel.pageCost.amountUsd, viewModel.pageCost.selection.currency);
-    }
-    // Legacy report views retain their witnessed presentation; 'none' is never a priced zero.
-    return viewModel.costPresentation.source === 'none' ? t('common.unavailable')
-        : formatUsageCost(viewModel.costPresentation.effectiveUsd, viewModel.costPresentation.currency);
+export function readUsageRecapViewStreak(view: UsageAnalyticsViewModel) {
+    const accounting = view.pageCost?.accounting;
+    return readUsageStreak(view.hero.longestStreakDays, accounting?.coverage);
 }
 
-function buildPeriodUsageSubtitle(viewModel: UsageAnalyticsViewModel, filters: UsageFilterState): string {
-    if (filters.metric === 'cost') {
-        return `${formatTokenCount(viewModel.overview.totalTokens)} ${t('usage.tokens')}`;
-    }
+export function readUsageRecapTotals(view: UsageAnalyticsViewModel) {
+    const coverage = view.pageCost?.accounting.coverage;
+    const tokens = view.hero.totalTokens;
+    const cost = view.pageCost ? view.pageCost.amountUsd
+        : view.costPresentation.source === 'none' ? null : view.costPresentation.effectiveUsd;
+    const currency = view.pageCost?.selection?.currency ?? view.costPresentation.currency;
+    return {
+        tokens, cost, currency,
+        tokensQualifier: readUsageRecapTotalQualifier(coverage, 'tokens', tokens),
+        costQualifier: readUsageRecapTotalQualifier(coverage, 'cost', cost),
+    };
+}
 
-    const amount = formatUsageRecapCost(viewModel);
-    if (viewModel.pageCost ? viewModel.pageCost.amountUsd === null : viewModel.costPresentation.source === 'none') return amount;
-    return `${amount} · ${usageCostKindPhrase(viewModel.pageCost?.selection?.kind ?? viewModel.costPresentation.source)}`;
+export function qualifyUsageRecapTotal(value: string, qualifier: string | undefined): string {
+    return qualifier ? `${qualifier} ${value}` : value;
 }
 
 function buildRecentActivity(viewModel: UsageAnalyticsViewModel, timeZoneOffsetMinutes: number): UsageSummaryActivityPoint[] {
@@ -114,7 +121,7 @@ function buildRhythmRows(viewModel: UsageAnalyticsViewModel): Array<{ label: str
         }));
 }
 
-function buildSummaryViewModel(viewModel: UsageAnalyticsViewModel, timeZoneOffsetMinutes: number): UsageAnalyticsSummaryViewModel {
+function buildSummaryViewModel(viewModel: UsageAnalyticsViewModel, timeZoneOffsetMinutes: number) {
     const recentActivity = buildRecentActivity(viewModel, timeZoneOffsetMinutes);
     const topModel = viewModel.breakdowns.models[0] ?? null;
     const topEngine = viewModel.breakdowns.backendModes[0] ?? null;
@@ -123,21 +130,15 @@ function buildSummaryViewModel(viewModel: UsageAnalyticsViewModel, timeZoneOffse
 
     return {
         activeDays: viewModel.insights.activeDays,
-        currentStreakDays: viewModel.insights.currentStreakDays,
-        totalTokens: viewModel.overview.totalTokens,
-        totalCost: viewModel.overview.totalCost,
-        currency: viewModel.costPresentation.currency || 'USD',
-        weekTokens: viewModel.overview.totalTokens,
-        weekCost: viewModel.overview.totalCost,
         topModel,
         topEngine,
         busiestWindowLabel: busiestBucket ? formatUsageWeekdayHourLabel(busiestBucket.weekday, busiestBucket.hour) : null,
         recentActivity,
-        hasData: viewModel.overview.totalTokens > 0 || viewModel.overview.totalCost > 0,
+        hasData: viewModel.overview.reportCount > 0,
     };
 }
 
-function resolveTopEngineLabel(viewModel: UsageAnalyticsViewModel, summary: UsageAnalyticsSummaryViewModel): string {
+function resolveTopEngineLabel(viewModel: UsageAnalyticsViewModel, summary: ReturnType<typeof buildSummaryViewModel>): string {
     if (isKnownUsageLabel(viewModel.leaders.engines[0]?.label)) {
         const engine = viewModel.leaders.engines[0];
         return usageDimensionLabel('backendMode', engine.key, engine.label);
@@ -174,9 +175,9 @@ export function buildUsageRecapCardModels(input: Readonly<{
         .find(model => model && isKnownUsageLabel(model.key)) ?? null;
     const modelBreakdown = viewModel.breakdowns.models.find(row => row.key === topModel?.key);
     const topEngineLabel = resolveTopEngineLabel(viewModel, summary);
-    const modelShare = modelBreakdown && viewModel.overview.totalTokens > 0
+    const modelShare = modelBreakdown && modelBreakdown.totalTokens !== null && viewModel.overview.totalTokens !== null && viewModel.overview.totalTokens > 0
         ? modelBreakdown.totalTokens / viewModel.overview.totalTokens
-        : 0;
+        : null;
     const selectedPeriod = input.query ? formatUsageCalendarPeriod({ ...input.query.period, timeZoneOffsetMinutes: offset }) : resolvePeriodLabel(filters.period);
     const rangeDayCount = input.query
         ? input.query.period.startMs !== undefined && input.query.period.endMs !== undefined
@@ -191,17 +192,32 @@ export function buildUsageRecapCardModels(input: Readonly<{
             : Math.max(viewModel.activity.calendarDays.length, summary.activeDays))
         : 0;
     const rhythmRows = buildRhythmRows(viewModel);
+    const streak = readUsageRecapViewStreak(viewModel);
+    const streakDays = streak?.days ?? null;
+    const totals = readUsageRecapTotals(viewModel);
+    const tokensValue = qualifyUsageRecapTotal(formatTokenCount(totals.tokens), totals.tokensQualifier);
+    const costValue = totals.cost === null ? t('common.unavailable')
+        : qualifyUsageRecapTotal(formatUsageCost(totals.cost, totals.currency), totals.costQualifier);
+    const costKind = viewModel.pageCost ? viewModel.pageCost.selection?.kind : viewModel.costPresentation.source;
+    const usageSubtitle = input.shareFields?.dollars === false ? t('usage.tokens')
+        : filters.metric === 'cost' ? `${tokensValue} ${t('usage.tokens')}`
+        : totals.cost === null ? t('usage.board.recap.costNotPriced')
+        : costKind ? `${costValue} · ${usageCostBasisChipLabel(costKind, readUsageAppCallsEnvironmentIds(input.query?.sources) !== null)}` : costValue;
 
     return [
         {
             id: 'streak',
             testID: 'usage-recap-streak-card',
             shareTestID: 'usage-recap-share-streak',
-            label: t('usage.summary.currentStreak'),
-            value: summary.currentStreakDays === null ? '—' : `${summary.currentStreakDays}d`,
-            subtitle: summary.activeDays === null ? t('common.unavailable') : input.query
-                ? t('usage.summary.currentStreakSubtitleForPeriod', { count: summary.activeDays, period: selectedPeriod })
-                : buildUsageCurrentStreakSubtitle(filters.period, summary.activeDays),
+            label: t('usage.board.charts.recordStreak'),
+            value: streakDays === null ? '—' : `${streakDays}d`,
+            numericValue: streakDays,
+            ...(streak?.bound === 'at_least' ? { qualifier: t('usage.board.page.atLeast') } : {}),
+            subtitle: !streak
+                ? t('usage.board.recap.fieldUnavailable')
+                : summary.activeDays === null ? t('common.unavailable') : input.query
+                    ? t('usage.summary.currentStreakSubtitleForPeriod', { count: summary.activeDays, period: selectedPeriod })
+                    : buildUsageCurrentStreakSubtitle(filters.period, summary.activeDays),
             valueTone: 'numeric',
             accentTone: 'orange',
             visual: {
@@ -216,8 +232,13 @@ export function buildUsageRecapCardModels(input: Readonly<{
             testID: 'usage-recap-usage-card',
             shareTestID: 'usage-recap-share-usage',
             label: selectedPeriod,
-            value: formatPeriodUsageValue(viewModel, filters),
-            subtitle: input.shareFields?.dollars === false ? t('usage.tokens') : buildPeriodUsageSubtitle(viewModel, filters),
+            ...(filters.metric === 'cost'
+                ? { value: totals.cost === null ? costValue : formatUsageCost(totals.cost, totals.currency),
+                    ...(totals.cost !== null && totals.costQualifier ? { qualifier: totals.costQualifier } : {}) }
+                : { value: formatTokenCount(totals.tokens),
+                    ...(totals.tokensQualifier ? { qualifier: totals.tokensQualifier } : {}) }),
+            numericValue: filters.metric === 'cost' ? totals.cost : totals.tokens,
+            subtitle: usageSubtitle,
             valueTone: 'numeric',
             accentTone: 'blue',
             visual: summary.activeDays === null ? null : {
@@ -236,7 +257,7 @@ export function buildUsageRecapCardModels(input: Readonly<{
                 : t('common.unavailable'),
             valueTone: 'compact',
             accentTone: 'purple',
-            visual: {
+            visual: modelShare === null ? null : {
                 kind: 'progress',
                 ratio: modelShare,
             },

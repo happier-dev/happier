@@ -18,6 +18,7 @@ export async function prepareCurrentMachineDataKeyEnvelopes(params: Readonly<{
     ownerPreparation?: MachineDataKeyOwnerPreparationV1;
     resolveTransferableMachineDataKey: (page: MachineAccessRecipientCensusResponseV1) => Promise<Uint8Array | null>;
     isHostScopeCurrent: () => boolean;
+    settleOnEmptyFirstPage?: boolean;
 }>): Promise<MachineKeyPreparationResultV1> {
     return prepareMachineDataKeyEnvelopesV1({
         machineId: params.machineId,
@@ -25,6 +26,7 @@ export async function prepareCurrentMachineDataKeyEnvelopes(params: Readonly<{
         ownerPreparation: params.ownerPreparation,
         resolveTransferableDataKey: params.resolveTransferableMachineDataKey,
         isScopeCurrent: params.isHostScopeCurrent,
+        ...(params.settleOnEmptyFirstPage !== undefined ? { settleOnEmptyFirstPage: params.settleOnEmptyFirstPage } : {}),
         randomBytes: getRandomBytes,
         decodeStoredContent: async (key, content) => (await new AES256Encryption(key).decrypt([decodeBase64(content)]))[0],
         mapRecipients: (items, prepare) => mapCryptoBatchWithYield(items, prepare, { chunkSize: SESSION_DATA_KEY_SEAL_CHUNK_SIZE }),

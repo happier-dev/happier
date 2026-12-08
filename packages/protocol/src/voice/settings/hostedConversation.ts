@@ -1,0 +1,100 @@
+import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '../../plugins/contributionIdentity.js';
+import { normalizeVoiceProviderContribution, type VoiceProviderSettingField } from '../../plugins/contributions/voiceProviders.js';
+
+export const HAPPIER_HOSTED_VOICE_IDENTITY = createPluginContributionIdentity({
+  pluginId: 'happier.voice.builtin',
+  localId: 'hosted-realtime-bridge',
+});
+export const HAPPIER_HOSTED_VOICE_PROVIDER_ID = buildQualifiedPluginContributionKey(HAPPIER_HOSTED_VOICE_IDENTITY);
+
+/** Shared configuration for the OpenAI-compatible realtime engine. */
+export const OPENAI_REALTIME_VOICE_ENGINE_FIELDS: readonly VoiceProviderSettingField[] = [
+  {
+    id: 'model',
+    title: 'Model',
+    schema: {
+      type: 'object',
+      oneOf: [{
+        type: 'object',
+        properties: {
+          kind: { const: 'pinned' },
+          id: { type: 'string', minLength: 1, maxLength: 128 },
+        },
+        required: ['kind', 'id'],
+        additionalProperties: false,
+      }, {
+        type: 'object',
+        properties: {
+          kind: { const: 'moving_alias' },
+          id: { const: 'gpt-realtime' },
+        },
+        required: ['kind', 'id'],
+        additionalProperties: false,
+      }],
+    },
+    default: { kind: 'pinned', id: 'gpt-realtime-2.1' },
+    presentation: { control: 'json' },
+  }, {
+    id: 'voice',
+    title: 'Voice',
+    schema: { type: 'string', minLength: 1, maxLength: 128 },
+    default: 'marin',
+    presentation: { control: 'text' },
+  }, {
+    id: 'instructions',
+    title: 'Instructions',
+    schema: { type: 'string', maxLength: 10_000 },
+    default: '',
+    presentation: { control: 'textarea' },
+  }, {
+    id: 'turnDetection',
+    title: 'Turn detection',
+    schema: { type: 'string', enum: ['server_vad', 'semantic_vad', 'manual'] },
+    default: 'server_vad',
+    presentation: {
+      control: 'select',
+      options: [
+        { value: 'server_vad', title: 'Server voice activity detection' },
+        { value: 'semantic_vad', title: 'Semantic voice activity detection' },
+        { value: 'manual', title: 'Manual' },
+      ],
+    },
+  }, {
+    id: 'inputTranscriptionModel',
+    title: 'Input transcription model',
+    schema: { type: 'string', maxLength: 128 },
+    default: '',
+    presentation: { control: 'text' },
+  },
+];
+
+export const HAPPIER_HOSTED_VOICE_SELECTION = Object.freeze({
+  id: 'happier',
+  modeId: 'happier',
+  order: 10,
+  titleKey: 'settingsVoice.mode.happier',
+  subtitleKey: 'settingsVoice.mode.happierSubtitle',
+});
+
+const declaration = normalizeVoiceProviderContribution({
+  id: HAPPIER_HOSTED_VOICE_IDENTITY.localId,
+  kind: 'conversation',
+  title: { key: HAPPIER_HOSTED_VOICE_SELECTION.titleKey, fallback: 'Happier Voice' },
+  mark: { kind: 'icon', name: 'mic' },
+  roles: ['conversation_stt', 'conversation_tts', 'realtime_conversation', 'turn_control'],
+  platforms: ['web', 'ios', 'android'],
+  capabilities: { turn: { cancelResponse: true, bargeIn: true, clearInput: true } },
+  client: { artifactId: 'voice-runtime-web', exportName: 'activate' },
+  settings: {
+    schemaVersion: 1,
+    fields: OPENAI_REALTIME_VOICE_ENGINE_FIELDS,
+    privacyDisclosure: 'Happier Voice sends audio and conversation content to the Happier voice bridge and its speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. Enabled Voice context, tool definitions, and tool results may also be shared with these processors.',
+  },
+});
+if (declaration.kind !== 'conversation') throw new Error('invalid_hosted_voice_declaration');
+
+export const HAPPIER_HOSTED_VOICE_CONTRIBUTION = Object.freeze({
+  ...HAPPIER_HOSTED_VOICE_IDENTITY,
+  providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+  declaration,
+});

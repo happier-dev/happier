@@ -1,6 +1,7 @@
 export { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, prefilterExternalSessionContentPaths, searchExternalSessionContent } from '../fileStores/contentSearch.js';
 export type { ContentPrefilterParams, ExternalSessionContentSearchControl, ExternalSessionContentSearchPageProgress } from '../fileStores/contentSearch.js';
 export type { JsonlByteCursorV1 } from '../fileStores/boundedJsonlScanner.js';
+export { MAX_SOURCE_DIAGNOSTIC_POSITIONS } from '../fileStores/boundedJsonlScanner.js';
 export type { AgentAccountingJsonlState, AgentAccountingJsonlProjection } from '../fileStores/accountingJsonl.js';
 export { readAgentAccountingJsonlSource, discoverAgentAccountingJsonlSource } from '../fileStores/accountingJsonl.js';
 export type { JsonlForwardLine } from '../fileStores/index.js';
@@ -20,7 +21,7 @@ export { decodeJsonlByteCursor } from '../fileStores/boundedJsonlScanner.js';
 export { encodeIndexCursor } from '../fileStores/indexCursor.js';
 export { encodeJsonlByteCursor } from '../fileStores/boundedJsonlScanner.js';
 export { extractUserMessageText } from '../fileStores/records.js';
-export { createExternalSessionUnsupportedTranscriptItem } from '../fileStores/records.js';
+export { AGENT_UNSUPPORTED_CONTENT_TEXT, createExternalSessionUnsupportedTranscriptItem } from '../fileStores/records.js';
 export { findNewestSessionFileInDir } from '../fileStores/files.js';
 export { isBareSessionFileId } from '../fileStores/sessionFileNameCodec.js';
 export { listSessionFileStoreRoots } from '../fileStores/sessionDirResolver.js';
@@ -34,5 +35,6 @@ export { readSessionIdFromFileHead } from '../fileStores/sessionFileNameCodec.js
 export { resolveSessionFileStoreDirs } from '../fileStores/sessionDirResolver.js';
 export { resolveSessionFileStoreDirsSync } from '../fileStores/sessionDirResolver.js';
 export { resolveSessionFileStoreLaunchEnvironment } from '../fileStores/sessionDirResolver.js';
+export { readJsonlSessionLastActivityMs } from '../fileStores/boundedJsonlScanner.js';
 export { scanJsonlSessionFile } from '../fileStores/boundedJsonlScanner.js';
 export { sessionFileNameMatchesSessionId } from '../fileStores/sessionFileNameCodec.js';

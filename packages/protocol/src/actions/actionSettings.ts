@@ -1,5 +1,7 @@
+import { memoizeActionSpecValue } from './lazyActionSpecValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { ApprovalProfileIdV1Schema } from './approvalProfileIdV1.js';
+import { z } from '../zodRuntimePolicy.js';
 
 import { ActionIdSchema, normalizeLegacyActionId, type ActionId } from './actionIds.js';
 import {
@@ -15,19 +17,82 @@ import {
   type ActionToolExposureSurface,
 } from './metadata.js';
 import { ActionUiPlacementSchema, type ActionUiPlacement } from './actionUiPlacements.js';
+import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
+import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 
 const ActionSurfaceKeySchema = lazyZodSchema(() => z.keyof(ActionSurfaceSchema));
+const MachineApprovalProfilesV1Schema = lazyZodSchema(() => z.record(z.string().check(z.minLength(1)), ApprovalProfileIdV1Schema));
 export type ActionSurfaceKey = z.infer<typeof ActionSurfaceKeySchema>;
+/** Host-stamped caller class; it is not a new transport or plugin invocation surface. */
+export const ActionCallerSurfaceV1Schema = lazyZodSchema(() => z.literal('foreign_session_html'));
+export type ActionCallerSurfaceV1 = z.infer<typeof ActionCallerSurfaceV1Schema>;
+export const ActionPolicyAudienceV1Schema = lazyZodSchema(() => z.union([ActionSurfaceKeySchema, ActionCallerSurfaceV1Schema]));
+export type ActionPolicyAudienceV1 = z.infer<typeof ActionPolicyAudienceV1Schema>;
+const CallerSurfacePoliciesV1Schema = lazyZodSchema(() => z.looseObject({
+  foreign_session_html: z.optional(z.record(z.string(), z.catch(z.enum(['allowed', 'ask_first', 'off']), 'off'))),
+}));
+
+/** A Resource permission target in Settings, never a runnable Action identity. */
+export type QualifiedPluginResourcePolicyId = `${string}/resources/${string}`;
+export function formatQualifiedPluginResourcePolicyId(identity: PluginContributionIdentityV1): QualifiedPluginResourcePolicyId {
+  const parsed = PluginContributionIdentityV1Schema.parse(identity);
+  return `${parsed.pluginId}/resources/${parsed.localId}`;
+}
+export function parseQualifiedPluginResourcePolicyId(value: unknown): PluginContributionIdentityV1 | null {
+  if (typeof value !== 'string') return null;
+  const index = value.indexOf('/resources/');
+  if (index <= 0) return null;
+  const parsed = PluginContributionIdentityV1Schema.safeParse({ pluginId: value.slice(0, index), localId: value.slice(index + 11) });
+  return parsed.success && formatQualifiedPluginResourcePolicyId(parsed.data) === value ? parsed.data : null;
+}
+
+/** The policy audience's context, while transport routing remains unchanged. */
+export function actionPolicyAudienceContextV1(audience: ActionPolicyAudienceV1): Readonly<{
+  surface: ActionSurfaceKey; callerSurface?: ActionCallerSurfaceV1;
+}> {
+  return audience === 'foreign_session_html' ? { surface: 'ui', callerSurface: audience } : { surface: audience };
+}
+export const ActionEnvironmentApprovalScopeV1Schema = lazyZodSchema(() =>
+  z.strictObject({ kind: z.literal('environment'), environmentId: z.string().check(z.minLength(1)) }));
+/** Full private scope retains the Environment and the template it inherited at admission. */
+export const AdmittedActionEnvironmentApprovalScopeV1Schema = lazyZodSchema(() =>
+  z.extend(ActionEnvironmentApprovalScopeV1Schema, { inheritedEnvironmentId: z.optional(z.string().check(z.minLength(1))) }));
 export const ActionApprovalScopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('machine'), machineId: z.string().check(z.minLength(1)) }),
-  z.strictObject({ kind: z.literal('environment'), environmentId: z.string().check(z.minLength(1)) }),
+  ActionEnvironmentApprovalScopeV1Schema,
 ]));
 export type ActionApprovalScopeV1 = z.infer<typeof ActionApprovalScopeV1Schema>;
+export const ActionScopedApprovalPreferenceV1Schema = lazyZodSchema(() => z.strictObject({
+  actionId: z.string().check(z.minLength(1)),
+  scope: ActionApprovalScopeV1Schema,
+  approvalRequiredSurfaces: z.array(ActionSurfaceKeySchema),
+  approvalWaivedSurfaces: z.array(ActionSurfaceKeySchema),
+}));
+export type ActionScopedApprovalPreferenceV1 = z.infer<typeof ActionScopedApprovalPreferenceV1Schema>;
+
+/** Identity is independent of delimiter characters in either id. */
+export function actionScopedApprovalPreferenceKey(actionId: string, scope: ActionApprovalScopeV1): string {
+  return JSON.stringify([actionId, scope.kind, scope.kind === 'machine' ? scope.machineId : scope.environmentId]);
+}
+
+function normalizeScopedApprovalRows(rows: readonly ActionScopedApprovalPreferenceV1[]): ActionScopedApprovalPreferenceV1[] {
+  const keyed = new Map<string, ActionScopedApprovalPreferenceV1>();
+  for (const row of rows) {
+    const actionId = normalizeActionSettingsActionId(row.actionId) ?? row.actionId;
+    const key = actionScopedApprovalPreferenceKey(actionId, row.scope);
+    const prior = keyed.get(key);
+    const required = [...new Set([...(prior?.approvalRequiredSurfaces ?? []), ...row.approvalRequiredSurfaces])].sort();
+    const waived = [...new Set([...(prior?.approvalWaivedSurfaces ?? []), ...row.approvalWaivedSurfaces])]
+      .filter(surface => !required.includes(surface)).sort();
+    keyed.set(key, { actionId, scope: row.scope, approvalRequiredSurfaces: required, approvalWaivedSurfaces: waived });
+  }
+  return [...keyed.values()];
+}
 export const ACTION_SETTINGS_OPT_IN_PLACEMENTS = ['agent_input_chips'] as const satisfies readonly ActionUiPlacement[];
 const ACTION_SETTINGS_OPT_IN_PLACEMENT_SET = new Set<ActionUiPlacement>(ACTION_SETTINGS_OPT_IN_PLACEMENTS);
 const ACTION_TOOL_EXPOSURE_MODE_KEYS = ['agent', 'mcp', 'cli'] as const satisfies readonly ActionToolExposureSurface[];
 const ACTION_TOOL_EXPOSURE_MODE_KEY_SET = new Set<string>(ACTION_TOOL_EXPOSURE_MODE_KEYS);
-const BROAD_ACTION_SURFACE_KEYS = new Set<ActionSurfaceKey>(ActionSurfaceKeySchema.options);
+const BROAD_ACTION_SURFACE_KEYS = memoizeActionSpecValue(() => new Set<ActionSurfaceKey>(ActionSurfaceKeySchema.options));
 // A.6 tolerant read-on-load shim for pre-broad-surface persisted settings.
 // Keep the legacy spellings constructed below so the final source fence still
 // proves new code does not author those surface keys directly.
@@ -51,7 +116,7 @@ function normalizeActionSurfaceList(raw: unknown): readonly ActionSurfaceKey[] {
   for (const surface of raw) {
     if (typeof surface !== 'string') continue;
     const normalized = LEGACY_ACTION_SURFACE_ALIASES.get(surface) ?? surface;
-    if (!BROAD_ACTION_SURFACE_KEYS.has(normalized as ActionSurfaceKey)) continue;
+    if (!BROAD_ACTION_SURFACE_KEYS().has(normalized as ActionSurfaceKey)) continue;
     const surfaceKey = normalized as ActionSurfaceKey;
     if (seen.has(surfaceKey)) continue;
     seen.add(surfaceKey);
@@ -112,13 +177,15 @@ const ActionSettingsOverrideSchema = lazyZodSchema(() => (<I extends z.core.$Zod
 export type ActionSettingsOverride = z.infer<typeof ActionSettingsOverrideSchema>;
 
 /** A host Action id or the canonical qualified contributed-Action identity. */
-export type ActionSettingsActionId = ActionId | QualifiedPluginActionId;
+export type ActionSettingsActionId = ActionId | QualifiedPluginActionId | QualifiedPluginResourcePolicyId;
 
 export function normalizeActionSettingsActionId(rawId: string): ActionSettingsActionId | null {
   const hostAction = ActionIdSchema.safeParse(normalizeLegacyActionId(rawId));
   if (hostAction.success) return hostAction.data;
   const contributedAction = parseQualifiedPluginActionId(rawId);
-  return contributedAction ? formatQualifiedPluginActionId(contributedAction) : null;
+  if (contributedAction) return formatQualifiedPluginActionId(contributedAction);
+  const resource = parseQualifiedPluginResourcePolicyId(rawId);
+  return resource ? formatQualifiedPluginResourcePolicyId(resource) : null;
 }
 
 function projectKnownActionSettings(
@@ -144,11 +211,19 @@ export const ActionsSettingsV1Schema = lazyZodSchema(() => z.pipe(z.looseObject(
     approvalWaivedSurfaces: z.catch(z.optional(z.record(z.string(), z.array(ActionSurfaceKeySchema))), undefined),
     /** One viewing Action waiver per plugin, never a retained source grant. */
     pluginHostCaptureApprovalWaived: z.catch(z.optional(z.array(z.string().check(z.minLength(1)))), undefined),
+    scopedApprovalPreferences: z.optional(z.array(ActionScopedApprovalPreferenceV1Schema)),
+    /** The person's approval profile for their Sessions on each Machine (Account preference). */
+    machineApprovalProfiles: z.catch(z.optional(MachineApprovalProfilesV1Schema), undefined),
+    // Root-only: predecessor Action rows are strict and must retain their Off/Require policy.
+    callerSurfacePolicies: z.catch(z.optional(CallerSurfacePoliciesV1Schema), undefined),
   }), z.transform((value) => ({
     v: 1 as const,
     actions: projectKnownActionSettings(value.actions ?? {}),
     ...(value.approvalWaivedSurfaces ? { approvalWaivedSurfaces: value.approvalWaivedSurfaces } : {}),
     ...(value.pluginHostCaptureApprovalWaived ? { pluginHostCaptureApprovalWaived: value.pluginHostCaptureApprovalWaived } : {}),
+    ...(value.scopedApprovalPreferences ? { scopedApprovalPreferences: normalizeScopedApprovalRows(value.scopedApprovalPreferences) } : {}),
+    ...(value.machineApprovalProfiles ? { machineApprovalProfiles: value.machineApprovalProfiles } : {}),
+    ...(value.callerSurfacePolicies ? { callerSurfacePolicies: value.callerSurfacePolicies } : {}),
   }))));
 
 export type ActionsSettingsV1 = Readonly<{
@@ -156,6 +231,9 @@ export type ActionsSettingsV1 = Readonly<{
   actions: Record<string, ActionSettingsOverride>;
   approvalWaivedSurfaces?: Record<string, ActionSurfaceKey[]>;
   pluginHostCaptureApprovalWaived?: string[];
+  scopedApprovalPreferences?: ActionScopedApprovalPreferenceV1[];
+  machineApprovalProfiles?: Record<string, string>;
+  callerSurfacePolicies?: z.infer<typeof CallerSurfacePoliciesV1Schema>;
 }>;
 
 const EMPTY_ACTIONS_SETTINGS_V1 = Object.freeze({
@@ -176,6 +254,9 @@ function isActionsSettingsV1Document(value: unknown): value is Readonly<{
   actions?: Record<string, unknown>;
   approvalWaivedSurfaces?: unknown;
   pluginHostCaptureApprovalWaived?: unknown;
+  scopedApprovalPreferences?: unknown;
+  machineApprovalProfiles?: unknown;
+  callerSurfacePolicies?: unknown;
 }> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
@@ -208,12 +289,139 @@ export function tryNormalizeActionsSettingsV1(value: unknown): ActionsSettingsV1
   const pluginWaivers = ActionsSettingsV1Schema.parse({ v: 1,
     pluginHostCaptureApprovalWaived: value.pluginHostCaptureApprovalWaived,
   }).pluginHostCaptureApprovalWaived;
+  const callerSurfacePolicies = ActionsSettingsV1Schema.parse({ v: 1, callerSurfacePolicies: value.callerSurfacePolicies }).callerSurfacePolicies;
+  const machineApprovalProfiles = ActionsSettingsV1Schema.parse({ v: 1, machineApprovalProfiles: value.machineApprovalProfiles }).machineApprovalProfiles;
+  const scopedRows: ActionScopedApprovalPreferenceV1[] = [];
+  if (Array.isArray(value.scopedApprovalPreferences)) {
+    for (const raw of value.scopedApprovalPreferences) {
+      const row = ActionScopedApprovalPreferenceV1Schema.safeParse(raw);
+      if (row.success) scopedRows.push(row.data);
+      else if (raw && typeof raw === 'object' && typeof raw.actionId === 'string') {
+        const scope = ActionApprovalScopeV1Schema.safeParse(raw.scope);
+        if (scope.success) scopedRows.push({ actionId: raw.actionId, scope: scope.data,
+          approvalRequiredSurfaces: ActionSurfaceKeySchema.options, approvalWaivedSurfaces: [] });
+        else actions[normalizeActionSettingsActionId(raw.actionId) ?? raw.actionId] = MALFORMED_ACTION_SETTINGS_OVERRIDE;
+      }
+    }
+  }
   return { v: 1, actions, ...(waivers ? { approvalWaivedSurfaces: waivers } : {}),
-    ...(pluginWaivers ? { pluginHostCaptureApprovalWaived: pluginWaivers } : {}) };
+    ...(pluginWaivers ? { pluginHostCaptureApprovalWaived: pluginWaivers } : {}),
+    ...(callerSurfacePolicies ? { callerSurfacePolicies } : {}),
+    ...(machineApprovalProfiles ? { machineApprovalProfiles } : {}),
+    ...(Array.isArray(value.scopedApprovalPreferences) ? { scopedApprovalPreferences: normalizeScopedApprovalRows(scopedRows) } : {}) };
 }
 
-export function normalizeActionsSettingsV1(value: unknown): ActionsSettingsV1 {
-  return tryNormalizeActionsSettingsV1(value) ?? EMPTY_ACTIONS_SETTINGS_V1;
+export function normalizeActionsSettingsV1(value: unknown, previous?: ActionsSettingsV1): ActionsSettingsV1 {
+  const next = tryNormalizeActionsSettingsV1(value) ?? EMPTY_ACTIONS_SETTINGS_V1;
+  return previous ? reconcileActionsSettingsV1References(previous, next) : next;
+}
+
+/** Reuse unchanged admitted policy and scoped rows without repeating ingress validation. */
+export function reconcileActionsSettingsV1References(previous: ActionsSettingsV1, next: ActionsSettingsV1): ActionsSettingsV1 {
+  if (previous === next) return previous;
+  const priorRows = new Map(previous.scopedApprovalPreferences?.map(row => [actionScopedApprovalPreferenceKey(row.actionId, row.scope), row]));
+  const scopedApprovalPreferences = next.scopedApprovalPreferences?.map(row => {
+    const prior = priorRows.get(actionScopedApprovalPreferenceKey(row.actionId, row.scope));
+    return prior && pluginJsonValuesEqual(prior, row) ? prior : row;
+  });
+  if (pluginJsonValuesEqual(previous, next)) return previous;
+  return { ...next, ...(scopedApprovalPreferences ? { scopedApprovalPreferences } : {}) };
+}
+
+export function readScopedActionApprovalPreference(settings: ActionsSettingsV1, actionId: string,
+  scope: ActionApprovalScopeV1): ActionScopedApprovalPreferenceV1 | undefined {
+  const key = actionScopedApprovalPreferenceKey(actionId, scope);
+  return settings.scopedApprovalPreferences?.find(row => actionScopedApprovalPreferenceKey(row.actionId, row.scope) === key);
+}
+
+/**
+ * An admission that retained its own Action restrictions (a Workflow invitation) stays bound by them,
+ * and every current restriction still applies: Off or Require in either side holds, Allowed holds only
+ * where both allow. Current settings supply everything else (profiles, tool exposure, placements).
+ */
+export function tightenActionsSettingsV1(retained: ActionsSettingsV1, current: ActionsSettingsV1): ActionsSettingsV1 {
+  const union = <T>(left: readonly T[] | undefined, right: readonly T[] | undefined): T[] =>
+    [...new Set([...(left ?? []), ...(right ?? [])])];
+  const both = <T>(left: readonly T[] | undefined, right: readonly T[] | undefined): T[] =>
+    (left ?? []).filter(value => right?.includes(value) === true);
+  const actions: Record<string, ActionSettingsOverride> = { ...current.actions };
+  for (const [id, row] of Object.entries(retained.actions)) {
+    const now = current.actions[id];
+    actions[id] = { ...(now ?? row),
+      ...(row.enabled === false || now?.enabled === false ? { enabled: false } : {}),
+      disabledSurfaces: union(row.disabledSurfaces, now?.disabledSurfaces),
+      approvalRequiredSurfaces: union(row.approvalRequiredSurfaces, now?.approvalRequiredSurfaces) };
+  }
+  const approvalWaivedSurfaces = Object.fromEntries(Object.keys(retained.approvalWaivedSurfaces ?? {})
+    .map(id => [id, both(retained.approvalWaivedSurfaces?.[id], current.approvalWaivedSurfaces?.[id])] as const)
+    .filter(([, surfaces]) => surfaces.length > 0));
+  const scopedRow = (settings: ActionsSettingsV1, key: string) => settings.scopedApprovalPreferences
+    ?.find(row => actionScopedApprovalPreferenceKey(row.actionId, row.scope) === key);
+  const scoped = new Map<string, ActionScopedApprovalPreferenceV1>();
+  for (const row of [...(retained.scopedApprovalPreferences ?? []), ...(current.scopedApprovalPreferences ?? [])]) {
+    const key = actionScopedApprovalPreferenceKey(row.actionId, row.scope);
+    if (scoped.has(key)) continue;
+    const kept = scopedRow(retained, key);
+    const now = scopedRow(current, key);
+    const required = union(kept?.approvalRequiredSurfaces, now?.approvalRequiredSurfaces);
+    scoped.set(key, { actionId: row.actionId, scope: row.scope, approvalRequiredSurfaces: required,
+      approvalWaivedSurfaces: both(kept?.approvalWaivedSurfaces, now?.approvalWaivedSurfaces)
+        .filter(surface => !required.includes(surface)) });
+  }
+  type ForeignChoice = NonNullable<NonNullable<ActionsSettingsV1['callerSurfacePolicies']>['foreign_session_html']>[string];
+  const keptForeign = retained.callerSurfacePolicies?.foreign_session_html ?? {};
+  const nowForeign = current.callerSurfacePolicies?.foreign_session_html ?? {};
+  // Allowed only when both sides allow; a choice only one side made otherwise falls back to the default.
+  const strictest = (left: ForeignChoice | undefined, right: ForeignChoice | undefined): ForeignChoice | undefined =>
+    left === 'off' || right === 'off' ? 'off' : left === 'ask_first' || right === 'ask_first' ? 'ask_first'
+      : left === 'allowed' && right === 'allowed' ? 'allowed' : undefined;
+  const foreignEntries = union(Object.keys(keptForeign), Object.keys(nowForeign))
+    .flatMap(id => { const choice = strictest(keptForeign[id], nowForeign[id]); return choice ? [[id, choice] as const] : []; });
+  const pluginWaivers = both(retained.pluginHostCaptureApprovalWaived, current.pluginHostCaptureApprovalWaived);
+  const { approvalWaivedSurfaces: _waived, pluginHostCaptureApprovalWaived: _pluginWaived,
+    scopedApprovalPreferences: _scoped, callerSurfacePolicies, ...rest } = current;
+  return {
+    ...rest,
+    actions,
+    ...(Object.keys(approvalWaivedSurfaces).length > 0 ? { approvalWaivedSurfaces } : {}),
+    ...(pluginWaivers.length > 0 ? { pluginHostCaptureApprovalWaived: pluginWaivers } : {}),
+    ...(scoped.size > 0 ? { scopedApprovalPreferences: [...scoped.values()] } : {}),
+    ...(callerSurfacePolicies || foreignEntries.length > 0 ? { callerSurfacePolicies: { ...callerSurfacePolicies,
+      foreign_session_html: Object.fromEntries(foreignEntries) } } : {}),
+  };
+}
+
+/** Only a deliberate scoped edit writes or clears this preference. */
+export function setScopedActionApprovalPreference(params: Readonly<{
+  settings: ActionsSettingsV1; actionId: string; scope: ActionApprovalScopeV1;
+  surface: ActionSurfaceKey; mode: 'inherit' | 'required' | 'waived';
+}>): ActionsSettingsV1 {
+  const settings = normalizeActionsSettingsV1(params.settings, params.settings);
+  const scope = ActionApprovalScopeV1Schema.parse(params.scope);
+  const actionId = normalizeActionSettingsActionId(params.actionId) ?? params.actionId;
+  const prior = readScopedActionApprovalPreference(settings, actionId, scope);
+  const required = prior?.approvalRequiredSurfaces.filter(surface => surface !== params.surface) ?? [];
+  const waived = prior?.approvalWaivedSurfaces.filter(surface => surface !== params.surface) ?? [];
+  if (params.mode === 'required') required.push(params.surface);
+  if (params.mode === 'waived') waived.push(params.surface);
+  const key = actionScopedApprovalPreferenceKey(actionId, scope);
+  const rows = [...settings.scopedApprovalPreferences ?? []];
+  const index = rows.findIndex(row => actionScopedApprovalPreferenceKey(row.actionId, row.scope) === key);
+  if (required.length || waived.length) {
+    const row = { actionId, scope, approvalRequiredSurfaces: required, approvalWaivedSurfaces: waived };
+    if (index < 0) rows.push(row);
+    else rows[index] = row;
+  } else if (index >= 0) rows.splice(index, 1);
+  // An explicit empty collection clears the last row; omission is reserved for old writers.
+  return normalizeActionsSettingsV1({ ...settings, scopedApprovalPreferences: rows }, settings);
+}
+
+/** Explicitly remove a retained orphan without authorizing that Action. */
+export function removeScopedActionApprovalPreference(settings: ActionsSettingsV1, actionId: string,
+  scope: ActionApprovalScopeV1): ActionsSettingsV1 {
+  const key = actionScopedApprovalPreferenceKey(actionId, scope);
+  return normalizeActionsSettingsV1({ ...settings, scopedApprovalPreferences: settings.scopedApprovalPreferences
+    ?.filter(row => actionScopedApprovalPreferenceKey(row.actionId, row.scope) !== key) ?? [] }, settings);
 }
 
 /** Edits one approval preference without changing Action enablement or other surfaces. */
@@ -223,7 +431,8 @@ export function setActionApprovalOverride(params: Readonly<{
   surface: ActionSurfaceKey;
   approvalRequired: boolean | null;
 }>): ActionsSettingsV1 {
-  const settings = normalizeActionsSettingsV1(params.settings);
+  // The caller supplies admitted settings; only the edited override needs parsing.
+  const settings = params.settings;
   const prior = settings.actions[params.actionId];
   const required = prior?.approvalRequiredSurfaces.filter((surface) => surface !== params.surface) ?? [];
   if (params.approvalRequired === true) required.push(params.surface);
@@ -236,7 +445,9 @@ export function setActionApprovalOverride(params: Readonly<{
   if (params.approvalRequired === false) waived.push(params.surface);
   if (waived.length > 0) waivers[params.actionId] = waived;
   else delete waivers[params.actionId];
+  const { approvalWaivedSurfaces: _previousWaivers, ...retained } = settings;
   return {
+    ...retained,
     v: 1,
     actions,
     ...(Object.keys(waivers).length > 0 ? { approvalWaivedSurfaces: waivers } : {}),
@@ -246,6 +457,7 @@ export function setActionApprovalOverride(params: Readonly<{
 
 export type ActionEnablementContext = Readonly<{
   surface?: keyof ActionSurfaces | null;
+  callerSurface?: ActionCallerSurfaceV1;
   placement?: ActionUiPlacement | null;
 }>;
 
@@ -260,6 +472,10 @@ export function isActionEnabledByActionsSettings(
 ): boolean {
   const override = settings.actions[actionId];
   if (override?.enabled === false) return false;
+  if (ctx?.callerSurface === 'foreign_session_html') {
+    const mode = settings.callerSurfacePolicies?.foreign_session_html?.[actionId];
+    if (mode !== 'allowed' && mode !== 'ask_first') return false;
+  }
   const surface = ctx?.surface ?? null;
   if (surface && override?.disabledSurfaces?.includes(surface)) return false;
   const placement = ctx?.placement ?? null;

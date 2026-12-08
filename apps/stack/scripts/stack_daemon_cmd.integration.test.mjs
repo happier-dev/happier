@@ -1,9 +1,10 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveStackCredentialPaths } from './utils/auth/credentials_paths.mjs';
@@ -14,6 +15,7 @@ import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { createStackHappierCliCommandFixture } from './testkit/stack_happier_cli_command_testkit.mjs';
 import { buildStubHappierServerSetSource } from './testkit/core/stub_happier_cli_server_set.mjs';
 import { recordStackRuntimeStart } from './utils/stack/runtime_state.mjs';
+import { recordStackRuntimeDaemonDesiredState } from './utils/stack/runtime_daemon_state.mjs';
 import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runtime.mjs';
 import { resolveMutagenSessionName } from './utils/dev_targets/mutagen_project.mjs';
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
@@ -74,6 +76,21 @@ test(`stack daemon ${action} reaches the observed remote daemon without local la
     assert.equal(state.remoteTargets[target.name].serviceStatus?.daemon, 'running');
     assert.deepEqual(state.remoteTargets[target.name].sourceRuntimeIdentities.daemon, { selected: 'current', loaded: 'current' });
   }
+  await writeFile(join(bin, 'ssh'), '#!/bin/sh\nexit 7\n');
+  const failed = await runHstack(['stack', 'daemon', stackName, action,
+    '--runtime=source', '--identity=account-b', '--json'], { env });
+  assert.notEqual(failed.code, 0, 'a remote daemon failure must fail the public command');
+  assert.match(failed.stderr, /remote daemon failed \(code=7\)/);
+  if (action === 'status') {
+    const refusal = { ok: false, retired: false, error: 'session_cleanup_incomplete', sessionResults: [
+      { sessionId: 'session-b', result: { status: 'incomplete', reason: 'runner_exit_timeout' } },
+    ] };
+    await writeFile(join(bin, 'ssh'), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(refusal)}'\nexit 1\n`);
+    const retire = await runHstack(['stack', 'daemon', stackName, 'stop',
+      '--identity=account-b', '--retire', '--json'], { env });
+    assert.equal(retire.code, 1);
+    assert.deepEqual(JSON.parse(retire.stdout), refusal);
+  }
 });
 }
 
@@ -81,13 +98,62 @@ function runHstack(args, { env }) {
   return runNode([join(rootDir, 'bin', 'hstack.mjs'), ...args], { cwd: rootDir, env });
 }
 
+test('source-dev daemon status and resume use the selected CLI when checkout dist cannot load', async t => {
+  const fixture = await createStackHappierCliCommandFixture(t, {
+    prefix: 'hstack-selected-daemon-status-',
+    distIndexScript: 'throw Object.assign(new Error("stale checkout dist"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });',
+  });
+  const stackDir = join(fixture.storageDir, fixture.stackName);
+  await writeFile(fixture.envPath, 'HAPPIER_STACK_RUNTIME_MODE=live\n', { flag: 'a' });
+  await recordStackRuntimeStart(join(stackDir, 'stack.runtime.json'), {
+    stackName: fixture.stackName, script: 'dev.mjs', ownerPid: process.pid,
+  });
+  const bundleDir = join(fixture.storageDir, 'source-bundles', 'runtime-selected');
+  const cliDir = join(bundleDir, 'apps', 'cli');
+  const entrypoint = join(cliDir, 'src', 'index.mjs');
+  await mkdir(dirname(entrypoint), { recursive: true });
+  const resumeInvocation = fixture.path('resume-invocation');
+  await writeFile(entrypoint, `
+    import { writeFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    ${buildStubHappierServerSetSource()}
+    const command = args.join(' ');
+    if (command === 'daemon --help') console.log('happier daemon resume');
+    else if (command.startsWith('daemon resume ')) writeFileSync(${JSON.stringify(resumeInvocation)}, command);
+    else console.log('selected: ' + command);
+  `);
+  await writeFile(join(bundleDir, 'source-bundle.json'), JSON.stringify({
+    identity: 'selected', entrypoint, cliDir, env: {}, runtimeDependencyClosure: { captured: true },
+  }));
+  await mkdir(join(stackDir, 'source-runtime'));
+  await writeFile(join(stackDir, 'source-runtime', 'selected-daemon.json'), JSON.stringify({ entrypoint }));
+
+  const status = await runHstack(['stack', 'daemon', fixture.stackName, 'status', '--json'], { env: fixture.baseEnv });
+  assertExitOk(status, 'selected source status');
+  assert.equal(JSON.parse(status.stdout).status, 'selected: daemon status');
+
+  const resume = await runHstack(['stack', 'resume', fixture.stackName, 'session-a', '--json'], { env: fixture.baseEnv });
+  assertExitOk(resume, 'selected source resume');
+  assert.equal(await readFile(resumeInvocation, 'utf8'), 'daemon resume session-a');
+
+  const passthrough = await runHstack(['stack', 'happier', fixture.stackName, '--', '--help'], { env: fixture.baseEnv });
+  assertExitOk(passthrough, 'selected source passthrough');
+  assert.match(passthrough.stdout, /selected: --help/);
+
+  await unlink(join(bundleDir, 'source-bundle.json'));
+  await unlink(entrypoint);
+  const missing = await runHstack(['stack', 'daemon', fixture.stackName, '--json'], { env: fixture.baseEnv });
+  assertExitOk(missing, 'source status after retention reclaimed the selection');
+  assert.match(JSON.parse(missing.stdout).status, /Status read from daemon state/);
+});
+
 function assertExitOk(res, context) {
   assert.equal(res.code, 0, `expected exit 0 for ${context}, got ${res.code}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
 }
 
 function buildBaseEnv({ homeDir, storageDir, workspaceDir }) {
   return {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env),
     HAPPIER_STACK_HOME_DIR: homeDir,
     HAPPIER_STACK_STORAGE_DIR: storageDir,
     HAPPIER_STACK_WORKSPACE_DIR: workspaceDir,
@@ -153,6 +219,14 @@ if (args[0] !== 'daemon') {
 const sub = args[1] || '';
 if (sub === 'stop') {
   append('stop');
+  if (process.env.HAPPIER_TEST_SESSION_DRAIN_FIXTURE && existsSync(state)) {
+    const { httpPort, controlToken } = JSON.parse(readFileSync(state, 'utf8'));
+    await fetch('http://127.0.0.1:' + httpPort + '/stop', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-happier-daemon-token': controlToken },
+      body: JSON.stringify(args.includes('--kill-sessions') ? { stopSessions: true } : {}),
+    });
+  }
   if (existsSync(state)) {
     try {
       const pid = Number(JSON.parse(readFileSync(state, 'utf-8')).pid);
@@ -445,6 +519,73 @@ test('hstack stack daemon start rejects credentials scoped to a different server
   );
 });
 
+test('hstack stack daemon start, restart and stop retire only the selected identity', async (t) => {
+  const fixture = await createDaemonFixture(t, { prefix: 'hstack-daemon-retirement-identity-' });
+  const identity = 'account-b';
+  const identityHome = join(fixture.storageDir, fixture.stackName, 'cli-identities', identity);
+  await writeDummyAuth({ cliHomeDir: fixture.stackCliHome });
+  await writeDummyAuth({ cliHomeDir: identityHome });
+  await fixture.writeStackEnv();
+  registerDaemonCleanup(t, { env: fixture.baseEnv, stackName: fixture.stackName });
+  registerDaemonCleanup(t, { env: fixture.baseEnv, stackName: fixture.stackName, identity });
+  const runtimePath = join(fixture.storageDir, fixture.stackName, 'stack.runtime.json');
+  await recordStackRuntimeStart(runtimePath, { stackName: fixture.stackName, ownerPid: process.pid });
+  const command = async (action, selectedIdentity = 'default') => {
+    const result = await runHstack(['stack', 'daemon', fixture.stackName, action, '--source',
+      `--identity=${selectedIdentity}`, '--json'], { env: fixture.baseEnv });
+    assertExitOk(result, `daemon ${action} identity=${selectedIdentity}`);
+  };
+  const readPid = async home => Number(JSON.parse(await readFile(join(home, 'daemon.state.json'), 'utf8')).pid);
+  await command('start');
+  const defaultPid = await readPid(fixture.stackCliHome);
+  await command('start', identity);
+  assert.doesNotThrow(() => process.kill(defaultPid, 0), 'starting a named identity must preserve the default daemon');
+  const firstNamedPid = await readPid(identityHome);
+  await command('restart', identity);
+  assert.doesNotThrow(() => process.kill(defaultPid, 0), 'restarting a named identity must preserve the default daemon');
+  assert.throws(() => process.kill(firstNamedPid, 0), 'restart must retire its own previous daemon');
+  const namedPid = await readPid(identityHome);
+
+  // A stale bundle can lose all state publications while its process remains live.
+  await rm(join(fixture.stackCliHome, 'daemon.state.json'));
+  await rm(join(fixture.stackCliHome, 'servers'), { recursive: true, force: true });
+  await recordStackRuntimeStart(runtimePath, { stackName: fixture.stackName, ownerPid: process.pid,
+    processes: { daemonPid: namedPid, daemonPids: [defaultPid, namedPid] } });
+  await command('restart');
+  assert.throws(() => process.kill(defaultPid, 0), 'default restart must retire its stale recorded daemon');
+  assert.doesNotThrow(() => process.kill(namedPid, 0), 'default restart must preserve the named daemon');
+  const replacementDefaultPid = await readPid(fixture.stackCliHome);
+  await command('stop', identity);
+  assert.throws(() => process.kill(namedPid, 0), 'named stop must retire its own daemon');
+  assert.doesNotThrow(() => process.kill(replacementDefaultPid, 0), 'named stop must preserve the default daemon');
+});
+
+test('named daemon start reports status through the retained source entry instead of checkout dist', async (t) => {
+  const fixture = await createStackHappierCliCommandFixture(t, {
+    prefix: 'hstack-named-source-status-',
+    distIndexScript: 'throw Object.assign(new Error("stale checkout dist was used"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });\n',
+  });
+  const identity = 'account-b';
+  const identityHome = join(fixture.storageDir, fixture.stackName, 'cli-identities', identity);
+  await writeDummyAuth({ cliHomeDir: identityHome });
+  registerDaemonCleanup(t, { env: fixture.baseEnv, stackName: fixture.stackName, identity });
+  const cliDir = fixture.path('retained source');
+  const entrypoint = join(cliDir, 'happier.mjs');
+  await mkdir(cliDir);
+  await writeFile(entrypoint, buildStubHappyCliScript());
+  await recordStackRuntimeStart(join(fixture.storageDir, fixture.stackName, 'stack.runtime.json'), {
+    stackName: fixture.stackName, ownerPid: process.pid,
+    sourceRuntimeLaunch: { entrypoint, cliDir, env: {} },
+  });
+
+  const result = await runHstack(['stack', 'daemon', fixture.stackName, 'start', '--source',
+    `--identity=${identity}`, '--json'], { env: fixture.baseEnv });
+
+  assert.match(await readLogText(join(identityHome, 'stub-daemon.log')), /^start$/m);
+  assertExitOk(result, 'named daemon start using the retained CLI');
+  assert.match(result.stdout, /"status":\s*"daemon: running"/);
+});
+
 test('hstack stack daemon <name> start/stop with --identity uses an isolated cli home dir', async (t) => {
   const fixture = await createDaemonFixture(t, {
     prefix: 'happy-stacks-stack-daemon-identity-',
@@ -477,6 +618,75 @@ test('hstack stack daemon <name> start/stop with --identity uses an isolated cli
   const logTextAfter = await readLogText(logPath);
   assert.ok(logTextAfter.includes('stop'), `expected stub daemon stop to be called for identity\n${logTextAfter}`);
 });
+
+const stoppedSession = { sessionId: 'session-a', result: { status: 'stopped' } };
+for (const { name, running, retire, reply, expectedCode, expectedError } of [
+  { name: 'plain stop preserves Sessions', running: true, retire: false, expectedCode: 0 },
+  { name: 'retires a running identity', running: true, retire: true, expectedCode: 0,
+    reply: { status: 'stopping', sessionResults: [stoppedSession] } },
+  { name: 'recovers an offline identity before retiring', running: false, retire: true, expectedCode: 0,
+    reply: { status: 'stopping', sessionResults: [stoppedSession] } },
+  { name: 'preserves the daemon on incomplete retirement', running: true, retire: true, expectedCode: 1,
+    expectedError: 'session_cleanup_incomplete',
+    reply: { status: 'session_cleanup_incomplete', sessionResults: [
+      stoppedSession,
+      { sessionId: 'session-b', result: { status: 'incomplete', reason: 'runner_exit_timeout' } },
+    ] } },
+  { name: 'requires an explicit drain result', running: true, retire: true, expectedCode: 1,
+    expectedError: 'product_result_missing', reply: { status: 'stopping' } },
+  { name: 'rejects an empty successful product response', running: true, retire: true, expectedCode: 1,
+    expectedError: 'product_result_missing', reply: null },
+]) {
+  test(`stack daemon retirement: ${name}`, async (t) => {
+    const stubCli = buildStubHappyCliScript();
+    const fixture = await createStackHappierCliCommandFixture(t, {
+      prefix: 'hstack-daemon-session-drain-',
+      distIndexScript: stubCli.trimStart(),
+    });
+    const identity = 'account-b';
+    const identityHome = join(fixture.storageDir, fixture.stackName, 'cli-identities', identity);
+    const log = join(identityHome, 'daemon-stop-requests.jsonl');
+    const runtimePath = join(fixture.storageDir, fixture.stackName, 'stack.runtime.json');
+    const cliDir = fixture.path('retained-source');
+    const entrypoint = join(cliDir, 'happier.mjs');
+    await mkdir(cliDir);
+    await writeFile(entrypoint, stubCli);
+    await recordStackRuntimeStart(runtimePath, {
+      stackName: fixture.stackName, ownerPid: process.pid, sourceRuntimeLaunch: { entrypoint, cliDir, env: {} },
+    });
+    await writeDummyAuth({ cliHomeDir: identityHome });
+    const env = {
+      ...fixture.baseEnv,
+      HAPPIER_TEST_SESSION_DRAIN_FIXTURE: JSON.stringify({ log, result: reply }),
+    };
+    registerDaemonCleanup(t, { env, stackName: fixture.stackName, identity });
+    const command = (action, ...options) => runHstack(
+      ['stack', 'daemon', fixture.stackName, action, '--source', `--identity=${identity}`, '--json', ...options], { env },
+    );
+    const statePath = join(identityHome, 'daemon.state.json');
+    if (running) {
+      assertExitOk(await command('start'), 'start fixture identity');
+    } else {
+      await recordStackRuntimeDaemonDesiredState(runtimePath, 'stopped', { cliIdentity: identity });
+      assert.equal(existsSync(statePath), false);
+    }
+
+    const result = await command('stop', ...(retire ? ['--retire'] : []));
+
+    assert.equal(result.code, expectedCode, result.stdout + result.stderr);
+    const requests = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(requests, [retire ? { stopSessions: true } : {}]);
+    const outcome = JSON.parse(result.stdout);
+    assert.equal(outcome.ok, expectedCode === 0);
+    assert.equal(outcome.retired, retire ? expectedCode === 0 : undefined);
+    assert.equal(outcome.error, expectedError);
+    assert.deepEqual(outcome.sessionResults, reply?.sessionResults);
+    if (expectedError === 'session_cleanup_incomplete') {
+      const { pid } = JSON.parse(await readFile(statePath, 'utf8'));
+      assert.doesNotThrow(() => process.kill(pid, 0), 'incomplete cleanup must leave the daemon running');
+    }
+  });
+}
 
 test('hstack stack daemon <name> start with --identity accepts stack-stable server-scoped credentials', async (t) => {
   const fixture = await createDaemonFixture(t, {

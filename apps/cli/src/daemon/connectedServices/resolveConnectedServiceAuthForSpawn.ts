@@ -1,15 +1,24 @@
+import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceId, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef, QualifiedConnectedAccountPurposeBindingV1, RuntimeDescriptorV1 } from '@happier-dev/protocol';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
+import type { ConnectedServiceCredentialReconnectCauseV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { ApiClient } from '@/api/api';
-import {
-  listQualifiedConnectedAccountsV4,
-  readQualifiedConnectedAccountGroupV4,
-} from '@/api/client/qualifiedConnectedAccountApi';
+import { logger } from '@/ui/logger';
+import { reconcileMemberRuntimeStateWithFreshQuotaEvidence } from './accountGroups/state/memberRuntimeState';
 import type { StoredCredentials } from '@/persistence';
+import { ConnectedServiceCredentialResolutionError } from '@/cloud/connectedServices/connectedServiceCredentialResolutionErrors';
+import { createSpawnBindingAccountApi, type ConnectedServiceQualifiedAuthGroupApi } from './spawnBindingAccountApi';
+import type { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from './runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
+
+type PrepareSpawnGroupCandidate = Parameters<typeof createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator>[0]['prepareCandidateForSwitch'];
+type PreparedSpawnProfile = Extract<QualifiedConnectedAccountSpawnPreflightResult, { status: 'ready' }>['profile'];
 
 import {
   parseConnectedServiceBindingSelections,
@@ -22,8 +31,10 @@ import {
   materializeConnectedServicesForSpawn,
 } from './materialize/materializeConnectedServicesForSpawn';
 import { resolveConnectedServiceTargetMaterializedRoot } from './materialize/resolveConnectedServiceTargetMaterializedRoot';
-import { observeConnectedServiceMaterializationPhase } from './materialize/materializationPhase';
+import { observeConnectedServiceMaterializationPhase, observeCurrentConnectedServiceMaterializationPhase } from './materialize/materializationPhase';
 import { verifySpawnResumeReachability } from './verifySpawnResumeReachability';
+import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
+import { getConnectedServiceStateSharingDescriptor } from './catalogHooks';
 import type {
   ConnectedServiceResolvedSelection,
   ConnectedServicesMaterializationAuthority,
@@ -32,24 +43,40 @@ import type {
   ConnectedServiceMaterializedStateObservationBinding,
 } from './materialization/materializer';
 import { resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds } from './accountGroups/selection/resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds';
-import { selectConnectedServiceAuthGroupCandidate, resolveConnectedServiceAuthGroupModelEligibilityBlocker } from './accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { selectConnectedServiceAuthGroupCandidate, resolveConnectedServiceAuthGroupModelEligibilityBlocker, projectConnectedServiceAuthGroupQuotaSnapshot } from './accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from './runs/materializeContract';
 import {
   buildQualifiedConnectedAccountAuthGroupSwitchState,
+  readActiveTeamCredentialGroupMember,
 } from './accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
 import {
   buildConnectedServiceAuthGroupSwitchStateFromAccountUsage,
   type AccountUsageStoreForAuthGroupSwitchState,
 } from './accountGroups/switching/buildConnectedServiceAuthGroupSwitchStateFromAccountUsage';
-import type {
-  ConnectedServiceAuthGroupMemberRuntimeStateOverride,
-  ConnectedServiceAuthGroupSwitchState,
+import {
+  resolveEarliestRetryAtMs,
+  type ConnectedServiceAuthGroupMemberRuntimeStateOverride,
+  type ConnectedServiceAuthGroupSwitchResult,
+  type ConnectedServiceAuthGroupSwitchState,
 } from './accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+type ConnectedServiceAuthGroupMemberExclusions = Extract<
+  ConnectedServiceAuthGroupSwitchResult, { status: 'no_eligible_member' }
+>['excluded'];
+type ConnectedServiceSpawnSwitchResult = Partial<Pick<
+  Extract<ConnectedServiceAuthGroupSwitchResult, { status: 'observed_generation' }>,
+  'activeProfileId' | 'generation' | 'credentialRevision'
+>> & (
+  | Pick<Extract<ConnectedServiceAuthGroupSwitchResult, { status: 'quota_proof_unavailable' }>, 'status' | 'retryAtMs'>
+  | Pick<Extract<ConnectedServiceAuthGroupSwitchResult, { status: 'no_eligible_member' }>, 'status' | 'excluded' | 'retryAtMs'>
+  | Pick<Exclude<ConnectedServiceAuthGroupSwitchResult, { status: 'quota_proof_unavailable' | 'no_eligible_member' }>, 'status'>
+  | Readonly<{ status: 'session_not_found' | 'qualified_connected_account_v4_unavailable' }>
+);
 type ConnectedServiceAuthGroupMemberRuntimeState =
   ConnectedServiceAuthGroupSwitchState['memberStatesByProfileId'] extends ReadonlyMap<string, infer T>
     ? T
     : never;
 import { ConnectedServiceAuthGroupQuotaProbeIncompleteError } from './accountGroups/quotas/preTurnQuotaProbe';
+import { isConnectedServiceAuthGroupQuotaSnapshotExhausted } from './accountGroups/quotas/quotaUsability';
 import {
   persistConnectedServiceCredentialHealthForMaterializationFailure,
   type ConnectedServiceCredentialRefreshResult,
@@ -69,24 +96,12 @@ import {
 } from './requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import {
   assertQualifiedPurposeAuthorityForSelections,
+  assertQualifiedPurposeCredentialCompatibility,
   ConnectedServiceQualifiedPurposeAuthorityError,
 } from './requestAuth/qualifiedPurposeAuthority';
 
 export { ConnectedServiceQualifiedPurposeAuthorityError } from './requestAuth/qualifiedPurposeAuthority';
-export type ConnectedServiceQualifiedAuthGroupApi = Readonly<{
-  readGroup: (params: Readonly<{
-    service: QualifiedConnectedAccountServiceRef;
-    groupId: string;
-    signal?: AbortSignal;
-  }>) => Promise<QualifiedConnectedAccountGroupV4 | null>;
-  listAccounts: (params: Readonly<{
-    service: QualifiedConnectedAccountServiceRef;
-    signal?: AbortSignal;
-  }>) => Promise<Readonly<{
-    service: QualifiedConnectedAccountServiceRef;
-    accounts: readonly QualifiedConnectedAccountProfileV4[];
-  }>>;
-}>;
+export type { ConnectedServiceQualifiedAuthGroupApi } from './spawnBindingAccountApi';
 
 type ConnectedServiceProfileStatus =
   | 'connected'
@@ -102,19 +117,18 @@ type ConnectedServiceProfileProjection = Readonly<{
 
 type ConnectedServiceAuthGroupPreTurnSwitchCoordinator = Readonly<{
   switchBeforeTurn(params: Readonly<{
+    modelId?: string;
+    signal?: AbortSignal;
     sessionId?: string;
     serviceId: ConnectedAccountServiceKey;
     groupId: string;
     reason: 'usage_limit' | 'soft_threshold' | 'same_provider_account_exhausted' | 'auth_expired' | 'account_changed' | 'refresh_failed' | 'plan';
+    allowCurrentProfileRetry?: boolean;
     observedProfileId?: string | null;
     providerLimitId?: string | null;
     memberStateOverridesByProfileId?: ReadonlyArray<ConnectedServiceAuthGroupMemberRuntimeStateOverride>;
-  }>): Promise<Readonly<{
-    status: string;
-    activeProfileId?: string | null;
-    generation?: number;
-    credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
-  }>>;
+    prepareCandidateForSwitch?: PrepareSpawnGroupCandidate;
+  }>): Promise<ConnectedServiceSpawnSwitchResult>;
   switchAfterClassifiedFailure?(params: Readonly<{
     sessionId?: string;
     serviceId: ConnectedAccountServiceKey;
@@ -133,15 +147,10 @@ type ConnectedServiceSpawnCredentialRefreshErrorKind =
   | 'reconnect_required'
   | 'transient_refresh_failed';
 
-type ConnectedServiceSpawnCredentialRefreshService = Readonly<{
-  refreshConnectedServiceCredentialForSpawnPreflight(params: Readonly<{
-    serviceId: ConnectedServiceId;
-    profileId: string;
-  }>): Promise<ConnectedServiceCredentialRefreshResult>;
-  refreshQualifiedConnectedAccountCredentialForSpawnPreflight?(params: Readonly<{
-    profile: QualifiedConnectedAccountProfileV4;
-  }>): Promise<QualifiedConnectedAccountSpawnPreflightResult>;
-}>;
+type ConnectedServiceSpawnCredentialRefreshService = Pick<
+  import('./refresh/ConnectedServiceRefreshCoordinator').ConnectedServiceRefreshCoordinator,
+  'refreshQualifiedConnectedAccountCredentialForSpawnPreflight'
+> & Partial<Pick<import('./refresh/ConnectedServiceRefreshCoordinator').ConnectedServiceRefreshCoordinator, 'publishCredentialHealthTransition'>>;
 
 type ConnectedServicePredictiveSwitchGuard = (
   input: ConnectedServicePredictiveSwitchGuardInput,
@@ -155,6 +164,7 @@ export class ConnectedServiceSpawnCredentialRefreshError extends Error {
   readonly profileId: string;
   readonly diagnostic: ConnectedServiceCredentialRefreshResult['diagnostic'] | undefined;
   readonly reason: QualifiedConnectedAccountSpawnPreflightResult['reason'];
+  readonly reconnectCause: ConnectedServiceCredentialReconnectCauseV1 | undefined;
 
   constructor(params: Readonly<{
     kind: ConnectedServiceSpawnCredentialRefreshErrorKind;
@@ -164,6 +174,7 @@ export class ConnectedServiceSpawnCredentialRefreshError extends Error {
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
     reason?: QualifiedConnectedAccountSpawnPreflightResult['reason'];
+    reconnectCause?: ConnectedServiceCredentialReconnectCauseV1;
   }>) {
     const serviceId = 'diagnostic' in params ? params.diagnostic.serviceId : params.serviceId;
     const profileId = 'diagnostic' in params ? params.diagnostic.profileId : params.profileId;
@@ -178,6 +189,7 @@ export class ConnectedServiceSpawnCredentialRefreshError extends Error {
     this.profileId = profileId;
     this.diagnostic = 'diagnostic' in params ? params.diagnostic : undefined;
     this.reason = 'reason' in params ? params.reason : undefined;
+    this.reconnectCause = 'reconnectCause' in params ? params.reconnectCause : undefined;
   }
 }
 
@@ -213,6 +225,7 @@ export class ConnectedServiceRequestAuthCredentialRevisionRequiredError extends 
 }
 
 export class ConnectedServiceAuthGroupSwitchCoordinatorUnavailableError extends Error {
+  readonly code: `connected_service_auth_group_switch_unavailable_${ConnectedServiceAuthGroupSwitchCoordinatorUnavailableError['reason']}`;
   readonly kind = 'switch_coordinator_unavailable' as const;
   readonly serviceId: ConnectedAccountServiceKey;
   readonly groupId: string;
@@ -229,6 +242,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinatorUnavailableError extends 
   }>) {
     super(`Connected service auth group switch coordinator unavailable (${params.serviceId}/${params.groupId})`);
     this.name = 'ConnectedServiceAuthGroupSwitchCoordinatorUnavailableError';
+    this.code = `connected_service_auth_group_switch_unavailable_${params.reason}`;
     this.serviceId = params.serviceId;
     this.groupId = params.groupId;
     this.activeProfileId = params.activeProfileId;
@@ -317,6 +331,7 @@ function readConnectedServiceSpawnSwitchAuthority(
 }
 
 export class ConnectedServiceSpawnAuthGroupAuthorityError extends Error {
+  readonly code: `connected_service_auth_group_authority_${ConnectedServiceSpawnAuthGroupAuthorityError['kind']}`;
   readonly kind: 'resolution_unavailable' | 'resolution_failed' | 'group_missing' | 'active_profile_missing';
   readonly serviceId: ConnectedAccountServiceKey;
   readonly groupId: string;
@@ -329,6 +344,7 @@ export class ConnectedServiceSpawnAuthGroupAuthorityError extends Error {
   }>) {
     super(`Connected service auth group authority ${params.kind} (${params.serviceId}/${params.groupId})`);
     this.name = 'ConnectedServiceSpawnAuthGroupAuthorityError';
+    this.code = `connected_service_auth_group_authority_${params.kind}`;
     this.kind = params.kind;
     this.serviceId = params.serviceId;
     this.groupId = params.groupId;
@@ -345,6 +361,25 @@ export class ConnectedServiceSpawnModelUnavailableError extends Error {
   constructor(readonly modelId: string) {
     super(`No enabled pool member can serve model '${modelId}'`);
     this.name = 'ConnectedServiceSpawnModelUnavailableError';
+  }
+}
+
+export class ConnectedServiceSpawnNoEligibleMemberError extends Error {
+  readonly code = CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember;
+  readonly failureCause: Readonly<{ code: 'usage_limit'; phase: 'client_start'; failureReason: 'usage_limit' }> | undefined;
+  constructor(
+    readonly excluded: ConnectedServiceAuthGroupMemberExclusions,
+    readonly serviceId: ConnectedAccountServiceKey,
+    readonly retryAtMs: number | null = null,
+  ) {
+    super(`Connected-service account group has no eligible member${excluded.length > 0
+      ? ` (${excluded.map(member => `${member.profileId}:${member.reason}`).join(', ')})`
+      : ''}`);
+    this.name = 'ConnectedServiceSpawnNoEligibleMemberError';
+    this.failureCause = excluded.some(member => member.reason === 'quota_exhausted')
+      && excluded.every(member => member.reason === 'quota_exhausted' || member.reason === 'disabled')
+      ? { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' }
+      : undefined;
   }
 }
 
@@ -380,17 +415,18 @@ async function readQualifiedSpawnProfile(params: Readonly<{
 }>): Promise<QualifiedConnectedAccountProfileV4 & { revisionSemantics: 'revisioned'; credentialRevision: ConnectedServiceCredentialRevisionV1 }> {
   const service = parseQualifiedPluginContributionKey(params.serviceId);
   if (!service) {
-    throw new ConnectedServiceSpawnAuthGroupAuthorityError({
-      kind: 'resolution_unavailable', serviceId: params.serviceId, groupId: '',
-    });
+    throw new ConnectedServiceCredentialResolutionError(params, 'unknown');
   }
   const listed = await params.api.listAccounts({ service });
   const profile = listed.accounts.find((candidate) => candidate.ref.accountId === params.profileId
     && candidate.ref.service.pluginId === service.pluginId
     && candidate.ref.service.localId === service.localId);
-  if (listed.service.pluginId !== service.pluginId || listed.service.localId !== service.localId
-    || !profile || profile.revisionSemantics !== 'revisioned') {
-    throw new ConnectedServiceSpawnAuthGroupAuthorityError({ kind: 'active_profile_missing', serviceId: params.serviceId, groupId: '' });
+  if (listed.service.pluginId !== service.pluginId || listed.service.localId !== service.localId) {
+    throw new ConnectedServiceCredentialResolutionError(params, 'unknown');
+  }
+  if (!profile) throw new ConnectedServiceCredentialResolutionError(params, 'confirmed_missing');
+  if (profile.revisionSemantics !== 'revisioned') {
+    throw new ConnectedServiceCredentialResolutionError(params, 'present_but_unusable');
   }
   if (profile.status === 'needs_reauth') {
     throw new ConnectedServiceSpawnProfileActionRequiredError({
@@ -403,41 +439,57 @@ async function readQualifiedSpawnProfile(params: Readonly<{
 function resolveActiveGroupProfileIssueReason(
   state: Pick<
     ConnectedServiceAuthGroupSwitchState<unknown>,
-    'activeProfileId' | 'memberStatesByProfileId'
+    'activeProfileId' | 'memberStatesByProfileId' | 'policy'
   >,
   memberStatesByProfileId: ReadonlyMap<string, ConnectedServiceAuthGroupMemberRuntimeState>,
   nowMs: number,
 ): 'usage_limit' | 'soft_threshold' | 'auth_expired' {
-  const activeState = state.activeProfileId
+  const rememberedState = state.activeProfileId
     ? memberStatesByProfileId.get(state.activeProfileId) ?? null
     : null;
-  const activeRemaining = activeState?.quotaSnapshot?.effectiveRemainingPercent;
+  // A fresh snapshot newer than a remembered limiter failure that shows headroom (for example after
+  // a plan upgrade) clears that cooldown through the same evidence owner candidate selection uses.
+  const activeState = reconcileMemberRuntimeStateWithFreshQuotaEvidence({
+    state: rememberedState,
+    quotaSnapshot: rememberedState?.quotaSnapshot ?? null,
+    policy: state.policy,
+    nowMs,
+  });
+  const activeSnapshot = activeState?.quotaSnapshot;
+  const freshSnapshot = activeSnapshot && isConnectedServiceQuotaObservationFresh({
+    observedAtMs: activeSnapshot.capturedAtMs,
+    nowMs,
+    maxAgeMs: activeSnapshot.staleAfterMs,
+  }) ? activeSnapshot : null;
   const activeAuthInvalid =
     typeof activeState?.authInvalidUntilMs === 'number'
     && activeState.authInvalidUntilMs > nowMs;
+  // Quota evidence goes through the canonical usability owner, so an account still served by
+  // provider credits is not treated as a hard limit; recorded provider limit failures stay authoritative.
   const activeExhausted =
-    activeState?.quotaSnapshot?.exhausted === true
-    || (typeof activeRemaining === 'number' && Number.isFinite(activeRemaining) && activeRemaining <= 0)
+    (freshSnapshot ? isConnectedServiceAuthGroupQuotaSnapshotExhausted(freshSnapshot) : false)
     || (typeof activeState?.quotaExhaustedUntilMs === 'number' && activeState.quotaExhaustedUntilMs > nowMs)
     || (typeof activeState?.rateLimitedUntilMs === 'number' && activeState.rateLimitedUntilMs > nowMs);
   return activeAuthInvalid ? 'auth_expired' : activeExhausted ? 'usage_limit' : 'soft_threshold';
 }
 
 function buildSpawnSwitchState(params: Readonly<{
+  modelId?: string;
   group: QualifiedConnectedAccountGroupV4;
   state: ConnectedServiceSpawnQualifiedGroupState;
   serviceId: ConnectedAccountServiceKey;
   accountUsageStore: AccountUsageStoreForAuthGroupSwitchState | null;
 }>): ConnectedServiceSpawnQualifiedGroupState {
-  if (!params.accountUsageStore) return params.state;
-  const usageState = buildConnectedServiceAuthGroupSwitchStateFromAccountUsage({
+  const usageState = params.accountUsageStore ? buildConnectedServiceAuthGroupSwitchStateFromAccountUsage({
     group: {
       serviceId: params.serviceId,
       groupId: params.group.ref.groupId,
       activeProfileId: params.state.activeProfileId,
+      lastSwitchReason: params.state.lastSwitchReason,
+      lastSwitchAt: params.state.lastSwitchAt,
       generation: params.state.generation,
       policy: params.state.policy,
-      members: params.group.members.map((member) => ({
+      members: params.group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map((member) => ({
         profileId: member.connectedAccountId,
         priority: member.priority,
         enabled: member.enabled,
@@ -446,10 +498,20 @@ function buildSpawnSwitchState(params: Readonly<{
       })),
     },
     accountUsageStore: params.accountUsageStore,
-  })?.state;
-  return usageState
+  })?.state : null;
+  const resolved = usageState
     ? { ...params.state, memberStatesByProfileId: usageState.memberStatesByProfileId }
     : params.state;
+  if (!params.modelId) return resolved;
+  return {
+    ...resolved,
+    memberStatesByProfileId: new Map([...resolved.memberStatesByProfileId].map(([profileId, state]) => [profileId, {
+      ...state,
+      quotaSnapshot: projectConnectedServiceAuthGroupQuotaSnapshot(
+        state.quotaSnapshot ?? null, resolved.policy, params.modelId,
+      ),
+    }])),
+  };
 }
 
 async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
@@ -461,13 +523,16 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
   groupId: string;
   accountUsageStore: AccountUsageStoreForAuthGroupSwitchState | null;
   profileStatusByProfileId: ReadonlyMap<string, ConnectedServiceProfileProjection> | null;
-  quotaFreshnessMs: number;
   nowMs: number;
   sessionId?: string;
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
+  prepareCandidateForSwitch?: PrepareSpawnGroupCandidate;
+  userInitiated?: boolean;
+  observeOnly?: true;
 }>): Promise<ConnectedServiceSpawnQualifiedGroupState> {
   const state = buildSpawnSwitchState({
+    ...(params.modelId ? { modelId: params.modelId } : {}),
     group: params.group,
     state: params.state,
     serviceId: params.serviceId,
@@ -476,19 +541,36 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
   const modelBlocked = resolveConnectedServiceAuthGroupModelEligibilityBlocker({
     state: state.memberStatesByProfileId.get(state.activeProfileId ?? ''), modelId: params.modelId, nowMs: params.nowMs,
   });
-  if (modelBlocked && params.modelId) {
-    const candidates = selectConnectedServiceAuthGroupCandidate({
+  const selectCandidates = (memberStatesByProfileId = state.memberStatesByProfileId) =>
+    selectConnectedServiceAuthGroupCandidate({
       activeProfileId: state.activeProfileId, policy: state.policy, members: state.members,
       lastSwitchReason: state.lastSwitchReason, lastSwitchAt: state.lastSwitchAt,
-      memberStatesByProfileId: state.memberStatesByProfileId, nowMs: params.nowMs,
-      quotaFreshnessMs: params.quotaFreshnessMs, allowCurrentProfileRetry: true, providerLimitId: params.modelId,
+      memberStatesByProfileId, nowMs: params.nowMs,
+      allowCurrentProfileRetry: true, providerLimitId: params.modelId,
+      modelId: params.modelId,
     });
+  if (modelBlocked && params.modelId) {
+    const candidates = selectCandidates();
     if (candidates.reason === 'no_eligible_members') throw new ConnectedServiceSpawnModelUnavailableError(params.modelId);
     if (!state.policy.autoSwitch || candidates.reason === 'manual_strategy') {
       throw new ConnectedServiceSpawnAuthGroupAuthorityError({ kind: 'resolution_unavailable', serviceId: params.serviceId, groupId: params.groupId });
     }
   }
   if (!state.policy.autoSwitch) return state;
+  const userSelectedActiveProfile = state.userSelectedActiveProfile?.profileId === readProfileId(state.activeProfileId)
+    ? state.userSelectedActiveProfile
+    : null;
+  if (userSelectedActiveProfile?.overriddenRetryAtMs != null && userSelectedActiveProfile.overriddenRetryAtMs > params.nowMs) {
+    logger.info('[ConnectedServices] User-selected pool member overrides its remembered cooldown', {
+      serviceId: params.serviceId,
+      groupId: params.groupId,
+      profileId: userSelectedActiveProfile.profileId,
+      overriddenRetryAtMs: userSelectedActiveProfile.overriddenRetryAtMs,
+    });
+  }
+  const userChoice: 'user_request' | 'manual_selection' | null = params.userInitiated === true
+    ? 'user_request'
+    : userSelectedActiveProfile ? 'manual_selection' : null;
   const memberStatesByProfileId = new Map(state.memberStatesByProfileId);
   const memberStateOverridesByProfileId: ConnectedServiceAuthGroupMemberRuntimeStateOverride[] = [];
   for (const member of state.members) {
@@ -509,6 +591,15 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
 
   const activeIssueReason = modelBlocked ? 'plan' : resolveActiveGroupProfileIssueReason(state, memberStatesByProfileId, params.nowMs);
   if (activeIssueReason === 'soft_threshold' && !params.accountUsageStore) return state;
+  if (params.observeOnly) {
+    // The option read can prove a route from current evidence. Only the spawn
+    // admission below may probe, refresh material or change the active member.
+    const projected = selectCandidates(memberStatesByProfileId);
+    if (projected.reason === 'no_eligible_members') {
+      throw new ConnectedServiceSpawnNoEligibleMemberError(projected.excluded, params.serviceId, resolveEarliestRetryAtMs(projected.excluded));
+    }
+    return projected.selected ? { ...state, activeProfileId: projected.selected.profileId } : state;
+  }
   const currentActiveProfileId = readProfileId(state.activeProfileId);
   if (activeIssueReason !== 'plan' && params.sessionId && params.predictiveSwitchGuard && currentActiveProfileId) {
     const guardResult = await params.predictiveSwitchGuard({
@@ -527,7 +618,6 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
     memberStatesByProfileId,
     policy: state.policy,
     nowMs: params.nowMs,
-    quotaFreshnessMs: params.quotaFreshnessMs,
     allowCurrentProfileRetry: true,
   }).length > 0;
   const activeRemaining = memberStatesByProfileId.get(currentActiveProfileId)?.quotaSnapshot?.effectiveRemainingPercent;
@@ -538,38 +628,51 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
   if (!needsPreTurnProbe && !activeBelowSoftThreshold && activeIssueReason === 'soft_threshold') return state;
 
   if (params.authGroupSwitchCoordinator) {
-    try {
-      const switched = await params.authGroupSwitchCoordinator.switchBeforeTurn({
-        ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+    const switched = await params.authGroupSwitchCoordinator.switchBeforeTurn({
+      ...(params.modelId ? { modelId: params.modelId } : {}),
+      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+      serviceId: params.serviceId,
+      groupId: params.groupId,
+      reason: activeIssueReason,
+      prepareCandidateForSwitch: params.prepareCandidateForSwitch,
+      // A new process can share the active member; this is not a switch-away.
+      allowCurrentProfileRetry: true,
+      observedProfileId: state.activeProfileId,
+      ...(params.modelId ? { providerLimitId: params.modelId } : {}),
+      ...(memberStateOverridesByProfileId.length > 0 ? { memberStateOverridesByProfileId } : {}),
+    });
+    if (switched.status === 'quota_proof_unavailable' && userChoice) {
+      // A user-initiated launch or the user's own pool selection proceeds on the current member;
+      // automatic launches keep requiring proof below.
+      logger.info('[ConnectedServices] Launching on the current pool member without quota proof by user choice', {
         serviceId: params.serviceId,
         groupId: params.groupId,
-        reason: activeIssueReason,
-        observedProfileId: state.activeProfileId,
-        ...(params.modelId ? { providerLimitId: params.modelId } : {}),
-        ...(memberStateOverridesByProfileId.length > 0 ? { memberStateOverridesByProfileId } : {}),
+        profileId: currentActiveProfileId || null,
+        userChoice,
       });
-      const selectedState = await resolveGroupAfterSpawnSwitchResult({
-        group: state,
-        serviceId: params.serviceId,
-        groupId: params.groupId,
-        result: switched,
-      }) ?? state;
-      if (modelBlocked && resolveConnectedServiceAuthGroupModelEligibilityBlocker({
-        state: state.memberStatesByProfileId.get(selectedState.activeProfileId ?? ''), modelId: params.modelId, nowMs: params.nowMs,
-      })) {
-        if (switched.status === 'no_eligible_member' && params.modelId) throw new ConnectedServiceSpawnModelUnavailableError(params.modelId);
-        throw new ConnectedServiceSpawnAuthGroupAuthorityError({ kind: 'resolution_unavailable', serviceId: params.serviceId, groupId: params.groupId });
-      }
-      return selectedState;
-    } catch (error) {
-      if (
-        activeIssueReason === 'soft_threshold'
-        && error instanceof ConnectedServiceAuthGroupQuotaProbeIncompleteError
-      ) {
-        return state;
-      }
-      throw error;
+      return state;
     }
+    if (switched.status === 'quota_proof_unavailable') {
+      throw new ConnectedServiceAuthGroupQuotaProbeIncompleteError({ status: 'incomplete',
+        requestedProfileCount: state.members.length, completedProfileCount: 0, reason: 'probe_unavailable',
+        ...(switched.retryAtMs === undefined ? {} : { retryAtMs: switched.retryAtMs }) });
+    }
+    const selectedState = await resolveGroupAfterSpawnSwitchResult({
+      group: state,
+      serviceId: params.serviceId,
+      groupId: params.groupId,
+      result: switched,
+    }) ?? state;
+    if (modelBlocked && resolveConnectedServiceAuthGroupModelEligibilityBlocker({
+      state: state.memberStatesByProfileId.get(selectedState.activeProfileId ?? ''), modelId: params.modelId, nowMs: params.nowMs,
+    })) {
+      if (switched.status === 'no_eligible_member' && params.modelId) throw new ConnectedServiceSpawnModelUnavailableError(params.modelId);
+      throw new ConnectedServiceSpawnAuthGroupAuthorityError({ kind: 'resolution_unavailable', serviceId: params.serviceId, groupId: params.groupId });
+    }
+    if (switched.status === 'no_eligible_member') {
+      throw new ConnectedServiceSpawnNoEligibleMemberError(switched.excluded ?? [], params.serviceId, switched.retryAtMs);
+    }
+    return selectedState;
   }
 
   const selectedProfileId = state.members.find((member) => member.profileId !== state.activeProfileId)?.profileId ?? null;
@@ -583,19 +686,31 @@ async function maybeSelectGroupActiveProfileForSpawn(params: Readonly<{
   });
 }
 
+type TeamGroupMemberAdmission = (input: Readonly<{
+  resource: TeamCredentialResourceRefV1;
+  service: QualifiedConnectedAccountServiceRef;
+}>) => Promise<Readonly<{
+  selection: Extract<ConnectedServiceBindingSelection, { kind: 'team_resource' }>;
+  purposes: AgentSpawnQualifiedPurposeBindingSnapshot | null;
+}>>;
+
 async function resolveCredentialBindings(params: Readonly<{
+  signal?: AbortSignal;
+  admitTeamGroupMember?: TeamGroupMemberAdmission;
   agentId: CatalogAgentId;
   modelId?: string;
-  api: ApiClient;
   credentials: StoredCredentials;
   selections: ReadonlyArray<ConnectedServiceBindingSelection>;
   accountUsageStore: AccountUsageStoreForAuthGroupSwitchState | null;
   qualifiedConnectedAccountApi?: ConnectedServiceQualifiedAuthGroupApi;
-  quotaFreshnessMs: number;
   nowMs: number;
+  qualifiedPurposeBindingSnapshot: AgentSpawnQualifiedPurposeBindingSnapshot | null;
   sessionId?: string;
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
+  credentialRefreshService?: ConnectedServiceSpawnCredentialRefreshService | null;
+  userInitiated?: boolean;
+  observeOnly?: true;
 }>): Promise<Readonly<{
   credentialBindings: ReadonlyArray<{
     serviceId: ConnectedAccountServiceKey;
@@ -603,35 +718,24 @@ async function resolveCredentialBindings(params: Readonly<{
     credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
   }>;
   groupSelections: ReadonlyMap<ConnectedAccountServiceKey, ConnectedServiceResolvedGroupSelection>;
-  directProfiles: ReadonlyMap<ConnectedAccountServiceKey, Awaited<ReturnType<typeof readQualifiedSpawnProfile>>>;
+  admittedProfiles: ReadonlyMap<ConnectedAccountServiceKey, Awaited<ReturnType<typeof readQualifiedSpawnProfile>>>;
+  preparedProfiles: ReadonlyMap<ConnectedAccountServiceKey, PreparedSpawnProfile>;
   qualifiedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
+  teamGroupMember: Awaited<ReturnType<TeamGroupMemberAdmission>> | undefined;
 }>> {
+  let teamGroupMember: Awaited<ReturnType<TeamGroupMemberAdmission>> | undefined;
   const credentialBindings: Array<{
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
     credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
   }> = [];
   const groupSelections = new Map<ConnectedAccountServiceKey, ConnectedServiceResolvedGroupSelection>();
-  const directProfiles = new Map<ConnectedAccountServiceKey, Awaited<ReturnType<typeof readQualifiedSpawnProfile>>>();
-  const qualifiedAccountApi = params.qualifiedConnectedAccountApi ?? {
-    readGroup: ({ service, groupId, signal }: Readonly<{
-      service: QualifiedConnectedAccountServiceRef;
-      groupId: string;
-      signal?: AbortSignal;
-    }>) => readQualifiedConnectedAccountGroupV4({
-      token: params.credentials.token,
-      group: { service, groupId },
-      ...(signal ? { signal } : {}),
-    }),
-    listAccounts: ({ service, signal }: Readonly<{
-      service: QualifiedConnectedAccountServiceRef;
-      signal?: AbortSignal;
-    }>) => listQualifiedConnectedAccountsV4({
-      token: params.credentials.token,
-      service,
-      ...(signal ? { signal } : {}),
-    }),
-  } satisfies ConnectedServiceQualifiedAuthGroupApi;
+  const admittedProfiles = new Map<ConnectedAccountServiceKey, Awaited<ReturnType<typeof readQualifiedSpawnProfile>>>();
+  const preparedProfiles = new Map<ConnectedAccountServiceKey, PreparedSpawnProfile>();
+  const qualifiedAccountApi = createSpawnBindingAccountApi({
+    token: params.credentials.token,
+    api: params.qualifiedConnectedAccountApi,
+  });
 
   for (const selection of params.selections) {
     const qualifiedService = parseQualifiedPluginContributionKey(selection.serviceId);
@@ -647,19 +751,16 @@ async function resolveCredentialBindings(params: Readonly<{
       const profile = await readQualifiedSpawnProfile({
         serviceId: selection.serviceId, profileId: selection.profileId, api: qualifiedAccountApi,
       });
+      assertQualifiedPurposeCredentialCompatibility({ snapshot: params.qualifiedPurposeBindingSnapshot, profile });
       if (!isQualifiedConnectedAccountProfileActiveV4(profile, params.nowMs)) {
-        throw new ConnectedServiceSpawnAuthGroupAuthorityError({
-          kind: 'resolution_failed',
-          serviceId: selection.serviceId,
-          groupId: '',
-        });
+        throw new ConnectedServiceCredentialResolutionError(selection, 'present_but_unusable');
       }
       credentialBindings.push({
         serviceId: selection.serviceId,
         profileId: selection.profileId,
         credentialRevision: profile.credentialRevision,
       });
-      directProfiles.set(selection.serviceId, profile);
+      admittedProfiles.set(selection.serviceId, profile);
       continue;
     }
 
@@ -673,7 +774,9 @@ async function resolveCredentialBindings(params: Readonly<{
     const group = await qualifiedAccountApi.readGroup({
       service: qualifiedService,
       groupId: selection.groupId,
+      ...(params.signal ? { signal: params.signal } : {}),
     });
+    params.signal?.throwIfAborted();
     if (
       !group
       || group.ref.service.pluginId !== qualifiedService.pluginId
@@ -686,9 +789,49 @@ async function resolveCredentialBindings(params: Readonly<{
         groupId: selection.groupId,
       });
     }
+    const teamMember = params.admitTeamGroupMember && readActiveTeamCredentialGroupMember(group);
+    if (teamMember && 'teamCredential' in teamMember) {
+      const state = buildQualifiedConnectedAccountAuthGroupSwitchState({
+        group, profiles: [], includeBorrowedForSelectionRead: true,
+      });
+      // The Home selected this Team source. Evaluate eligibility before asking
+      // the Team to deliver it, even when the pool uses manual ordering.
+      const selected = selectConnectedServiceAuthGroupCandidate({
+        ...state,
+        policy: state.policy.strategy === 'manual' ? { ...state.policy, strategy: 'priority' } : state.policy,
+        modelId: params.modelId,
+        providerLimitId: params.modelId,
+        nowMs: params.nowMs,
+        allowCurrentProfileRetry: true,
+      });
+      if (!selected.decisionTrace.orderedEligibleCandidates.some(candidate => candidate.profileId === state.activeProfileId)) {
+        const activeExclusion = selected.excluded.find(member => member.profileId === state.activeProfileId);
+        if (selected.reason === 'no_eligible_members') {
+          if (activeExclusion?.reason === 'plan_unavailable' && params.modelId
+            && resolveConnectedServiceAuthGroupModelEligibilityBlocker({
+              state: state.activeProfileId ? state.memberStatesByProfileId.get(state.activeProfileId) : null,
+              modelId: params.modelId,
+              nowMs: params.nowMs,
+            })) {
+            throw new ConnectedServiceSpawnModelUnavailableError(params.modelId);
+          }
+          throw new ConnectedServiceSpawnNoEligibleMemberError(
+            selected.excluded, selection.serviceId, resolveEarliestRetryAtMs(selected.excluded),
+          );
+        }
+        throw new ConnectedServiceSpawnAuthGroupAuthorityError({
+          kind: 'resolution_unavailable', serviceId: selection.serviceId, groupId: selection.groupId,
+        });
+      }
+      teamGroupMember = await params.admitTeamGroupMember!({ resource: teamMember.teamCredential, service: qualifiedService });
+      params.signal?.throwIfAborted();
+      continue;
+    }
     const listedAccounts = await qualifiedAccountApi.listAccounts({
       service: qualifiedService,
+      ...(params.signal ? { signal: params.signal } : {}),
     });
+    params.signal?.throwIfAborted();
     if (
       listedAccounts.service.pluginId !== qualifiedService.pluginId
       || listedAccounts.service.localId !== qualifiedService.localId
@@ -711,7 +854,9 @@ async function resolveCredentialBindings(params: Readonly<{
       }]),
     );
 
-    const selectedGroup = await maybeSelectGroupActiveProfileForSpawn({
+    const preparedCandidates = new Map<string, PreparedSpawnProfile>();
+    const credentialRefreshService = params.credentialRefreshService;
+    const selectedGroup = await observeCurrentConnectedServiceMaterializationPhase('group_selection', () => maybeSelectGroupActiveProfileForSpawn({
       agentId: params.agentId,
       ...(params.modelId ? { modelId: params.modelId } : {}),
       group,
@@ -719,13 +864,26 @@ async function resolveCredentialBindings(params: Readonly<{
       serviceId: selection.serviceId,
       groupId: selection.groupId,
       accountUsageStore: params.accountUsageStore,
+      observeOnly: params.observeOnly,
       profileStatusByProfileId,
-      quotaFreshnessMs: params.quotaFreshnessMs,
       nowMs: params.nowMs,
       ...(params.sessionId ? { sessionId: params.sessionId } : {}),
       authGroupSwitchCoordinator: params.authGroupSwitchCoordinator ?? null,
       predictiveSwitchGuard: params.predictiveSwitchGuard ?? null,
-    });
+      ...(params.userInitiated === true ? { userInitiated: true } : {}),
+      ...(credentialRefreshService ? { prepareCandidateForSwitch: (async (candidate) => {
+        candidate.signal?.throwIfAborted();
+        const profile = listedAccounts.accounts.find(profile => profile.ref.accountId === candidate.profileId)
+          ?? await readQualifiedSpawnProfile({ serviceId: selection.serviceId, profileId: candidate.profileId, api: qualifiedAccountApi });
+        assertQualifiedPurposeCredentialCompatibility({ snapshot: params.qualifiedPurposeBindingSnapshot, profile });
+        const result = await credentialRefreshService.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({ profile });
+        if (result.status !== 'ready') return { status: 'ineligible' as const, memberState: {
+          credentialHealthStatus: result.status === 'reconnect_required' ? 'needs_reauth' as const : 'refresh_failed_retryable' as const,
+        } };
+        preparedCandidates.set(candidate.profileId, result.profile);
+        return { status: 'ready' as const };
+      }) satisfies NonNullable<PrepareSpawnGroupCandidate> } : {}),
+    }));
     const activeProfileId = readProfileId(selectedGroup.activeProfileId);
     if (!activeProfileId) {
       throw new ConnectedServiceSpawnAuthGroupAuthorityError({
@@ -734,7 +892,7 @@ async function resolveCredentialBindings(params: Readonly<{
         groupId: selection.groupId,
       });
     }
-    const activeProfile = listedAccounts.accounts.find((profile) => (
+    const activeProfile = preparedCandidates.get(activeProfileId) ?? listedAccounts.accounts.find((profile) => (
       profile.ref.accountId === activeProfileId
       && profile.ref.service.pluginId === qualifiedService.pluginId
       && profile.ref.service.localId === qualifiedService.localId
@@ -753,6 +911,17 @@ async function resolveCredentialBindings(params: Readonly<{
         groupId: selection.groupId,
       });
     }
+    if (params.observeOnly || selectedGroup.credentialRevision === activeProfile.credentialRevision) {
+      // The canonical active-profile predicate above proves revisioned semantics.
+      if (!preparedCandidates.has(activeProfileId)) {
+        assertQualifiedPurposeCredentialCompatibility({ snapshot: params.qualifiedPurposeBindingSnapshot, profile: activeProfile });
+      }
+      admittedProfiles.set(selection.serviceId, activeProfile as Awaited<ReturnType<typeof readQualifiedSpawnProfile>>);
+    }
+    const preparedProfile = preparedCandidates.get(activeProfileId);
+    if (preparedProfile && preparedProfile.credentialRevision === (selectedGroup.credentialRevision ?? activeProfile.credentialRevision)) {
+      preparedProfiles.set(selection.serviceId, preparedProfile);
+    }
     credentialBindings.push({
       serviceId: selection.serviceId,
       profileId: activeProfileId,
@@ -767,11 +936,11 @@ async function resolveCredentialBindings(params: Readonly<{
       credentialRevision:
         selectedGroup.credentialRevision ?? activeProfile.credentialRevision,
       policy: selectedGroup.policy,
-      memberProfileIds: group.members.map((member) => member.connectedAccountId),
+      memberProfileIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
     });
   }
 
-  return { credentialBindings, groupSelections, directProfiles, qualifiedAccountApi };
+  return { credentialBindings, groupSelections, admittedProfiles, preparedProfiles, qualifiedAccountApi, teamGroupMember };
 }
 
 type ConnectedServiceResolvedGroupSelection = Readonly<{
@@ -883,8 +1052,10 @@ export async function persistMaterializationFailureCredentialHealthForSpawn(para
   diagnostic: ConnectedServicesMaterializationDiagnostic;
   nowMs: number;
   qualifiedCredential?: Parameters<typeof persistConnectedServiceCredentialHealthForMaterializationFailure>[0]['qualifiedCredential'];
+  onCredentialHealthChanged?: Parameters<typeof persistConnectedServiceCredentialHealthForMaterializationFailure>[0]['onCredentialHealthChanged'];
 }>): Promise<void> {
   await persistConnectedServiceCredentialHealthForMaterializationFailure({
+    onCredentialHealthChanged: params.onCredentialHealthChanged,
     binding: { serviceId: params.serviceId, profileId: params.profileId },
     diagnostic: params.diagnostic,
     now: params.nowMs,
@@ -893,6 +1064,7 @@ export async function persistMaterializationFailureCredentialHealthForSpawn(para
 }
 
 async function maybeRecoverGroupAfterSpawnMaterializationFailure(params: Readonly<{
+  onCredentialHealthChanged?: Parameters<typeof persistConnectedServiceCredentialHealthForMaterializationFailure>[0]['onCredentialHealthChanged'];
   error: ConnectedServiceMaterializationBlockedError;
   groupSelections: Map<ConnectedAccountServiceKey, ConnectedServiceResolvedGroupSelection>;
   credentialRevisionsByServiceId: Map<ConnectedAccountServiceKey, ConnectedServiceCredentialRevisionV1>;
@@ -924,6 +1096,7 @@ async function maybeRecoverGroupAfterSpawnMaterializationFailure(params: Readonl
     // Do not attach an older launch failure to a replacement credential.
     if (profile.credentialRevision === group.credentialRevision) {
       await persistMaterializationFailureCredentialHealthForSpawn({
+        onCredentialHealthChanged: params.onCredentialHealthChanged,
         api: params.api,
         serviceId: legacyServiceId,
         profileId: group.activeProfileId,
@@ -935,6 +1108,7 @@ async function maybeRecoverGroupAfterSpawnMaterializationFailure(params: Readonl
           expectedCredentialRevision: profile.credentialRevision,
           expectedConfigurationRevision: profile.configurationRevision,
           previousStatus: profile.status,
+          previousReason: profile.statusReason,
         },
       });
     }
@@ -1100,6 +1274,7 @@ function resolveSpawnMaterializationAttemptLimit(
 }
 
 async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly<{
+  agentLaunchTarget?: Parameters<typeof materializeConnectedServicesForSpawn>[0]['agentLaunchTarget'];
   signal?: AbortSignal;
   retainCleanup?: (cleanup: () => Promise<void>) => Promise<() => void>;
   agentId: CatalogAgentId;
@@ -1117,14 +1292,17 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
   accountSettings: AccountSettings | Readonly<Record<string, unknown>> | null;
   processEnv: NodeJS.ProcessEnv;
   allowNativeAccountState?: boolean;
+  accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   connectedAccountsOwner?: Parameters<typeof materializeConnectedServicesForSpawn>[0]['connectedAccountsOwner'];
   isAccountRuntimeCurrent?: () => Promise<boolean>;
   vendorResumeId: string | null;
   resumeReachabilityRequired: boolean;
+  candidatePersistedSessionFile?: string | null;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
 }>): Promise<ConnectedServicesMaterialization | null> {
   params.signal?.throwIfAborted();
   const materialized = await materializeConnectedServicesForSpawn({
+    agentLaunchTarget: params.agentLaunchTarget,
     signal: params.signal,
     retainCleanup: params.retainCleanup,
     agentId: params.agentId,
@@ -1146,10 +1324,12 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
     accountSettings: params.accountSettings,
     processEnv: params.processEnv,
     allowNativeAccountState: params.allowNativeAccountState,
+    accountPluginSettingsSource: params.accountPluginSettingsSource,
     connectedAccountsOwner: params.connectedAccountsOwner,
     isAccountRuntimeCurrent: params.isAccountRuntimeCurrent,
     runtimeDescriptorV1: params.runtimeDescriptorV1,
     vendorResumeId: params.vendorResumeId,
+    candidatePersistedSessionFile: params.candidatePersistedSessionFile,
   });
 
   if (!materialized) return null;
@@ -1157,10 +1337,13 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
   try {
     await assertSpawnResumeReachable({
       agentId: params.agentId,
-      materializedEnv: materialized.env,
+      materializedEnv: buildScopedProcessEnv({ baseEnv: params.processEnv, explicitEnv: materialized.env, unsetEnvKeys: materialized.unsetEnvKeys }),
       vendorResumeId: params.vendorResumeId,
       cwd: params.sessionDirectory,
-      resumeReachabilityRequired: params.resumeReachabilityRequired,
+      signal: params.signal,
+      candidatePersistedSessionFile: params.candidatePersistedSessionFile,
+      // The materializer owns whether authentication relocated native Session storage.
+      resumeReachabilityRequired: params.resumeReachabilityRequired && materialized.targetMaterializedRoot !== null,
       ...(params.runtimeDescriptorV1 ? { runtimeDescriptorV1: params.runtimeDescriptorV1 } : {}),
     });
   } catch (error) {
@@ -1179,7 +1362,8 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
   return materialized;
 }
 
-export async function resolveConnectedServiceAuthForSpawn(params: Readonly<{
+type SpawnAuthInput = Readonly<{
+  agentLaunchTarget?: Parameters<typeof materializeConnectedServicesForSpawn>[0]['agentLaunchTarget'];
   signal?: AbortSignal;
   retainCleanup?: (cleanup: () => Promise<void>) => Promise<() => void>;
   agentId: CatalogAgentId;
@@ -1196,14 +1380,19 @@ export async function resolveConnectedServiceAuthForSpawn(params: Readonly<{
   allowGroupBindingProfileFallback?: boolean;
   accountUsageStore?: AccountUsageStoreForAuthGroupSwitchState | null;
   qualifiedConnectedAccountApi?: ConnectedServiceQualifiedAuthGroupApi;
-  quotaFreshnessMs?: number;
   nowMs?: () => number;
   sessionId?: string;
   authGroupSwitchCoordinator?: ConnectedServiceAuthGroupPreTurnSwitchCoordinator | null;
   predictiveSwitchGuard?: ConnectedServicePredictiveSwitchGuard | null;
+  /**
+   * The launch was requested by the user (a `user_request` execution authorization). When no
+   * quota proof is available it proceeds on the current pool member instead of failing.
+   */
+  userInitiated?: boolean;
   accountSettings?: AccountSettings | Readonly<Record<string, unknown>> | null;
   processEnv?: NodeJS.ProcessEnv;
   allowNativeAccountState?: boolean;
+  accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   connectedAccountsOwner?: Parameters<typeof materializeConnectedServicesForSpawn>[0]['connectedAccountsOwner'];
   isAccountRuntimeCurrent?: () => Promise<boolean>;
   credentialRefreshService?: ConnectedServiceSpawnCredentialRefreshService | null;
@@ -1234,50 +1423,74 @@ export async function resolveConnectedServiceAuthForSpawn(params: Readonly<{
     subjectId: string;
     dispose(): void | Promise<void>;
   }> | Promise<Readonly<{ subjectId: string; dispose(): void | Promise<void> }>>;
-}>): Promise<Readonly<{
-  env: Record<string, string>;
-  unsetEnvKeys?: readonly string[];
-  sessionConnectedAccounts?: ConnectedServicesMaterialization['sessionConnectedAccounts'];
-  cleanupOnFailure: (() => void | Promise<void>) | null;
-  cleanupOnExit: (() => void | Promise<void>) | null;
-  connectedServicesBindings: ConnectedServicesBindingsV2;
-  targetMaterializedRoot?: string | null;
-  requestAuthMaterializedRoot?: string | null;
-  materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
-  diagnostics?: readonly ConnectedServicesMaterializationDiagnostic[];
-  requestAuthPurposeBindings?: readonly QualifiedConnectedAccountPurposeBindingV1[];
-  qualifiedPurposeBindingSnapshot: AgentSpawnQualifiedPurposeBindingSnapshot | null;
-  materializationPurposeLease?: Readonly<{
-    subjectId: string;
-    dispose(): void | Promise<void>;
-  }>;
-}> | null> {
+}>;
+
+type SpawnAuthAdmissionInput = Pick<SpawnAuthInput,
+  'signal' | 'agentId' | 'modelId' | 'connectedServicesBindingsRaw' | 'materializationKey' |
+  'credentials' | 'api' | 'accountUsageStore' | 'qualifiedConnectedAccountApi' | 'nowMs' |
+  'sessionId' | 'authGroupSwitchCoordinator' | 'predictiveSwitchGuard' | 'credentialRefreshService' |
+  'resolveQualifiedPurposeBindingSnapshot'
+> & Readonly<{ admitTeamGroupMember?: TeamGroupMemberAdmission; userInitiated?: boolean }>;
+
+export type ConnectedServiceSpawnAdmission = NonNullable<Awaited<ReturnType<typeof admitConnectedServiceAuthForSpawn>>>;
+
+type SpawnAuthObservationInput = Omit<SpawnAuthAdmissionInput, 'api' | 'materializationKey' | 'authGroupSwitchCoordinator' |
+  'predictiveSwitchGuard' | 'credentialRefreshService'>;
+
+/** Prove the observable part of the same binding admission without opening credentials or switching the pool. */
+export async function observeConnectedServiceAuthForSpawn(params: SpawnAuthObservationInput): Promise<boolean> {
+  return await resolveConnectedServiceSpawnBindings({ ...params, observeOnly: true }) !== null;
+}
+
+async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmissionInput, 'api' | 'materializationKey'> & Readonly<{
+  observeOnly?: true;
+}>) {
   params.signal?.throwIfAborted();
   const admittedBindings = ConnectedServicesBindingsIngressSchema.parse(params.connectedServicesBindingsRaw);
-  const selections = parseConnectedServiceBindingSelections(admittedBindings);
-  if (selections.length === 0) return null;
+  const authoredSelections = parseConnectedServiceBindingSelections(admittedBindings);
+  if (authoredSelections.length === 0) return null;
   // Declared purposes authorize selection before any Account credential lookup.
+  const authoredPurposeSnapshot = admittedBindings
+    ? params.resolveQualifiedPurposeBindingSnapshot?.(admittedBindings) ?? null : null;
   assertQualifiedPurposeAuthorityForSelections({
-    selections,
-    snapshot: admittedBindings ? params.resolveQualifiedPurposeBindingSnapshot?.(admittedBindings) ?? null : null,
+    selections: authoredSelections,
+    snapshot: authoredPurposeSnapshot,
   });
   const nowMs = (params.nowMs ?? (() => Date.now()))();
-  const resolvedBindings = await observeConnectedServiceMaterializationPhase(params, 'credential_binding_resolution', () => resolveCredentialBindings({
+  const resolvedBindings = await resolveCredentialBindings({
     agentId: params.agentId,
+    qualifiedPurposeBindingSnapshot: authoredPurposeSnapshot,
+    signal: params.signal,
+    admitTeamGroupMember: params.admitTeamGroupMember,
     ...(params.modelId ? { modelId: params.modelId } : {}),
-    api: params.api,
+    observeOnly: params.observeOnly,
     credentials: params.credentials,
-    selections,
+    selections: authoredSelections,
     accountUsageStore: params.accountUsageStore ?? null,
     ...(params.qualifiedConnectedAccountApi
       ? { qualifiedConnectedAccountApi: params.qualifiedConnectedAccountApi }
       : {}),
-    quotaFreshnessMs: params.quotaFreshnessMs ?? 5 * 60_000,
     nowMs,
     ...(params.sessionId ? { sessionId: params.sessionId } : {}),
     authGroupSwitchCoordinator: params.authGroupSwitchCoordinator ?? null,
     predictiveSwitchGuard: params.predictiveSwitchGuard ?? null,
-  }));
+    ...(params.userInitiated === true ? { userInitiated: true } : {}),
+    credentialRefreshService: params.credentialRefreshService,
+  });
+
+  const borrowed = resolvedBindings.teamGroupMember;
+  const selections = borrowed ? authoredSelections.map(selection =>
+    selection.serviceId === borrowed.selection.serviceId ? borrowed.selection : selection) : authoredSelections;
+  const qualifiedPurposeBindingSnapshot = borrowed ? borrowed.purposes : authoredPurposeSnapshot;
+  assertQualifiedPurposeAuthorityForSelections({ selections, snapshot: qualifiedPurposeBindingSnapshot });
+  return { selections, qualifiedPurposeBindingSnapshot, resolvedBindings };
+}
+
+export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissionInput) {
+  const observed = await observeConnectedServiceMaterializationPhase(params, 'credential_binding_resolution',
+    () => resolveConnectedServiceSpawnBindings(params));
+  if (!observed) return null;
+  const { selections, resolvedBindings, qualifiedPurposeBindingSnapshot } = observed;
 
   const credentialRevisionsByServiceId = new Map<
     ConnectedAccountServiceKey,
@@ -1287,7 +1500,6 @@ export async function resolveConnectedServiceAuthForSpawn(params: Readonly<{
       ? [[binding.serviceId, binding.credentialRevision] as const]
       : []
   )));
-  const recordsByServiceId = new Map<ConnectedServiceId, ConnectedServiceCredentialRecordV1>();
   const groupSelections = new Map(resolvedBindings.groupSelections);
   const maxPreflightAttempts = resolveSpawnMaterializationAttemptLimit(groupSelections);
   for (let attempt = 0; attempt < maxPreflightAttempts; attempt += 1) {
@@ -1303,33 +1515,32 @@ export async function resolveConnectedServiceAuthForSpawn(params: Readonly<{
           agentId: params.agentId, materializationKey: params.materializationKey,
           ...(service ? { service } : {}),
         };
-        // Direct binding resolution already read and admitted this profile.
-        // Reuse it only for the first preflight; refresh still re-reads below.
-        // Group switches and recovery attempts require their own observation.
-        const profile = (attempt === 0 ? resolvedBindings.directProfiles.get(binding.serviceId) : undefined)
+        // Binding resolution already read and admitted this exact profile/revision.
+        // Refresh returns the resulting profile from its own settlement.
+        // A changed credential or recovery attempt requires its own observation.
+        const preparedProfile = attempt === 0 ? resolvedBindings.preparedProfiles.get(binding.serviceId) : undefined;
+        const admittedProfile = attempt === 0 ? resolvedBindings.admittedProfiles.get(binding.serviceId) : undefined;
+        const profile = preparedProfile ?? admittedProfile
           ?? await observeConnectedServiceMaterializationPhase(phaseContext, 'credential_read',
             () => readQualifiedSpawnProfile({ ...binding, api: resolvedBindings.qualifiedAccountApi }));
-        if (params.credentialRefreshService) {
-          const refresh = params.credentialRefreshService.refreshQualifiedConnectedAccountCredentialForSpawnPreflight;
-          if (!refresh) {
-            throw new ConnectedServiceSpawnCredentialRefreshError({
-              kind: 'transient_refresh_failed', serviceId: binding.serviceId, profileId: binding.profileId,
-            });
-          }
+        if (!preparedProfile && !admittedProfile) {
+          assertQualifiedPurposeCredentialCompatibility({ snapshot: qualifiedPurposeBindingSnapshot, profile });
+        }
+        let current = profile;
+        const credentialRefreshService = params.credentialRefreshService;
+        if (credentialRefreshService && !preparedProfile) {
           const result = await observeConnectedServiceMaterializationPhase(phaseContext, 'credential_refresh',
-            () => refresh.call(params.credentialRefreshService, { profile }));
+            () => credentialRefreshService.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({ profile }));
           if (result.status !== 'ready') {
             throw new ConnectedServiceSpawnCredentialRefreshError({
               kind: result.status === 'reconnect_required' ? 'reconnect_required' : 'transient_refresh_failed',
               serviceId: binding.serviceId, profileId: binding.profileId,
               ...(result.reason ? { reason: result.reason } : {}),
+              ...(result.reconnectCause ? { reconnectCause: result.reconnectCause } : {}),
             });
           }
+          current = result.profile;
         }
-        const current = params.credentialRefreshService
-          ? await observeConnectedServiceMaterializationPhase(phaseContext, 'credential_read',
-            () => readQualifiedSpawnProfile({ ...binding, api: resolvedBindings.qualifiedAccountApi }))
-          : profile;
         if (!isQualifiedConnectedAccountProfileActiveV4(current, (params.nowMs ?? Date.now)())) {
           throw new ConnectedServiceSpawnCredentialRefreshError({ kind: 'transient_refresh_failed', serviceId: binding.serviceId, profileId: binding.profileId });
         }
@@ -1352,6 +1563,50 @@ export async function resolveConnectedServiceAuthForSpawn(params: Readonly<{
       if (!recovered) throw error;
     }
   }
+  return {
+    selections,
+    groupSelections,
+    credentialRevisionsByServiceId,
+    qualifiedPurposeBindingSnapshot,
+    credentialBindings: buildCurrentSpawnCredentialBindings({ selections, groupSelections, credentialRevisionsByServiceId }),
+  };
+}
+
+export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput & Readonly<{
+  admittedAuth?: ConnectedServiceSpawnAdmission;
+  retainAdmittedAccount?: boolean;
+}>): Promise<Readonly<{
+  env: Record<string, string>;
+  /** Secret values this launch's Connected Account materializations injected or wrote. */
+  secretValues?: ConnectedServicesMaterialization['secretValues'];
+  agentLaunchMaterials?: ConnectedServicesMaterialization['agentLaunchMaterials'];
+  unsetEnvKeys?: readonly string[];
+  sessionConnectedAccounts?: ConnectedServicesMaterialization['sessionConnectedAccounts'];
+  cleanupOnFailure: (() => void | Promise<void>) | null;
+  cleanupOnExit: (() => void | Promise<void>) | null;
+  connectedServicesBindings: ConnectedServicesBindingsV2;
+  targetMaterializedRoot?: string | null;
+  requestAuthMaterializedRoot?: string | null;
+  materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
+  diagnostics?: readonly ConnectedServicesMaterializationDiagnostic[];
+  requestAuthPurposeBindings?: readonly QualifiedConnectedAccountPurposeBindingV1[];
+  qualifiedPurposeBindingSnapshot: AgentSpawnQualifiedPurposeBindingSnapshot | null;
+  materializationPurposeLease?: Readonly<{
+    subjectId: string;
+    dispose(): void | Promise<void>;
+  }>;
+}> | null> {
+  params.signal?.throwIfAborted();
+  const admitted = params.admittedAuth ?? await admitConnectedServiceAuthForSpawn(params);
+  if (!admitted) return null;
+  const { selections, qualifiedPurposeBindingSnapshot } = admitted;
+  const groupSelections = new Map(admitted.groupSelections);
+  const credentialRevisionsByServiceId = new Map(admitted.credentialRevisionsByServiceId);
+  const qualifiedAccountApi = createSpawnBindingAccountApi({
+    token: params.credentials.token,
+    api: params.qualifiedConnectedAccountApi,
+  });
+  const recordsByServiceId = new Map<ConnectedServiceId, ConnectedServiceCredentialRecordV1>();
   const maxMaterializationAttempts = resolveSpawnMaterializationAttemptLimit(groupSelections);
   for (let attempt = 0; attempt < maxMaterializationAttempts; attempt += 1) {
     const selectionsByServiceId = buildSelectionsByServiceIdForSpawn({
@@ -1362,14 +1617,6 @@ export async function resolveConnectedServiceAuthForSpawn(params: Readonly<{
     const connectedServicesBindings = buildCanonicalConnectedServicesBindingsForSpawn({
       selections,
       groupSelections,
-    });
-    const qualifiedPurposeBindingSnapshot =
-      params.resolveQualifiedPurposeBindingSnapshot?.(
-        connectedServicesBindings,
-      ) ?? null;
-    assertQualifiedPurposeAuthorityForSelections({
-      selections,
-      snapshot: qualifiedPurposeBindingSnapshot,
     });
     const requestAuthPurposeBindings = resolveQualifiedRequestAuthPurposeBindingsFromSnapshot(
       qualifiedPurposeBindingSnapshot,
@@ -1391,6 +1638,8 @@ export async function resolveConnectedServiceAuthForSpawn(params: Readonly<{
       }
       params.signal?.throwIfAborted();
       const materialized = await materializeAndVerifyConnectedServiceAuthForSpawn({
+        candidatePersistedSessionFile: params.candidatePersistedSessionFile,
+        agentLaunchTarget: params.agentLaunchTarget,
         signal: params.signal,
         retainCleanup: params.retainCleanup,
         agentId: params.agentId,
@@ -1419,6 +1668,7 @@ export async function resolveConnectedServiceAuthForSpawn(params: Readonly<{
         accountSettings: params.accountSettings ?? null,
         processEnv: params.processEnv ?? process.env,
         allowNativeAccountState: params.allowNativeAccountState,
+        accountPluginSettingsSource: params.accountPluginSettingsSource,
         connectedAccountsOwner: params.connectedAccountsOwner,
         isAccountRuntimeCurrent: params.isAccountRuntimeCurrent,
         vendorResumeId: params.vendorResumeId ?? null,
@@ -1438,17 +1688,18 @@ export async function resolveConnectedServiceAuthForSpawn(params: Readonly<{
       };
     } catch (error) {
       if (!(error instanceof ConnectedServiceMaterializationBlockedError)) throw error;
-      if (attempt >= maxMaterializationAttempts - 1) throw error;
+      if (params.retainAdmittedAccount || attempt >= maxMaterializationAttempts - 1) throw error;
       const recovered = await maybeRecoverGroupAfterSpawnMaterializationFailure({
+        onCredentialHealthChanged: event => params.credentialRefreshService?.publishCredentialHealthTransition?.(event),
         error,
         groupSelections,
         credentialRevisionsByServiceId,
         credentials: params.credentials,
         api: params.api,
-        qualifiedAccountApi: resolvedBindings.qualifiedAccountApi,
+        qualifiedAccountApi,
         ...(params.sessionId ? { sessionId: params.sessionId } : {}),
         authGroupSwitchCoordinator: params.authGroupSwitchCoordinator ?? null,
-        nowMs,
+        nowMs: (params.nowMs ?? Date.now)(),
       });
       if (!recovered) throw error;
     } finally {
@@ -1478,7 +1729,9 @@ async function assertSpawnResumeReachable(params: Readonly<{
   materializedEnv: Readonly<Record<string, string>>;
   vendorResumeId: string | null;
   cwd: string | null;
+  signal?: AbortSignal;
   resumeReachabilityRequired: boolean;
+  candidatePersistedSessionFile?: string | null;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
 }>): Promise<void> {
   if (!params.resumeReachabilityRequired) return;
@@ -1487,10 +1740,18 @@ async function assertSpawnResumeReachable(params: Readonly<{
   // apply (see the `vendorResumeId` param contract). A fresh spawn is never gated.
   if (!vendorResumeId) return;
 
+  const stateSharing = await getConnectedServiceStateSharingDescriptor(params.agentId);
+  // Credential-only launches leave native Session storage with the Agent runtime.
+  // File proof applies to a relocated native home, not the request-auth directory.
+  if (stateSharing?.authIsolation.mode === 'process_env' && !stateSharing.nativeHome) return;
+
   const reachability = await verifySpawnResumeReachability({
     agentId: params.agentId,
     vendorResumeId,
     materializedEnv: params.materializedEnv,
+    cwd: params.cwd,
+    signal: params.signal,
+    candidatePersistedSessionFile: params.candidatePersistedSessionFile,
     ...(params.runtimeDescriptorV1 ? { runtimeDescriptorV1: params.runtimeDescriptorV1 } : {}),
   });
   if (reachability.ok) return;

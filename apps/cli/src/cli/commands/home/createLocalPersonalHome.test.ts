@@ -1,5 +1,7 @@
 import { mkdir, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import tweetnacl from 'tweetnacl';
+import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 
 import type { SystemTaskJsonObject, SystemTaskResult, SystemTaskSpec } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -156,6 +158,12 @@ function readyFeatures(state: RuntimeState) {
   };
 }
 
+// Settle the release boundary's partial mock and the startup graph during
+// collection, before starting the first case's bootstrap clock.
+const { writePersonalHomeServerArtifactCapability: writeInitialArtifactCapability } =
+  await import('@happier-dev/cli-common/firstPartyRuntime');
+await import('./createLocalPersonalHome');
+
 describe('createLocalPersonalHome production adapter', () => {
   const envKeys = ['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL'] as const;
   let envScope = createEnvKeyScope(envKeys);
@@ -170,7 +178,7 @@ describe('createLocalPersonalHome production adapter', () => {
     boundaries.getRunner.mockReset();
   });
 
-  it('admits the artifact, protects seed custody before runtime mutation, and moves credentials to the identity profile before cleanup', async () => {
+  it.each([false, true])('admits the artifact and preserves seed custody throughout bootstrap with issued proof support %s', async (issuedProof) => {
     await withTempDir('happier-local-home-adapter-', async (homeDir) => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
@@ -189,20 +197,16 @@ describe('createLocalPersonalHome production adapter', () => {
         source: 'https://release.example.test/server.tar.gz',
         cleanup,
       });
-      // Settle the release boundary's partial mock before loading consumers;
-      // parallel first imports can enter its real graph during importOriginal.
-      const { writePersonalHomeServerArtifactCapability } = await import('@happier-dev/cli-common/firstPartyRuntime');
       const [
         { adoptServerProfileHomeConnectionDescriptor },
-        { createLocalPersonalHome },
-        { readStoredCredentialsForServerId },
+        { readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId },
       ] = await Promise.all([
         import('@/server/serverProfiles'),
-        import('./createLocalPersonalHome'),
         import('@/persistence'),
       ]);
       (await import('@/configuration')).reloadConfiguration();
-      await writePersonalHomeServerArtifactCapability(payloadRoot);
+      const { createLocalPersonalHome: createInitialPersonalHome } = await import('./createLocalPersonalHome');
+      await writeInitialArtifactCapability(payloadRoot);
 
       const preexisting = await adoptServerProfileHomeConnectionDescriptor({
         descriptor,
@@ -215,21 +219,55 @@ describe('createLocalPersonalHome production adapter', () => {
       const state: RuntimeState = { installed: false, healthy: false, dataPresent: false, anonymousSignupEnabled: null };
       const mutations: string[] = [];
       const start = installRunner({ homeDir, state, mutations });
-      boundaries.fetchFeatures.mockImplementation(async () => readyFeatures(state));
+      boundaries.fetchFeatures.mockImplementation(async () => {
+        const snapshot = readyFeatures(state);
+        return {
+          ...snapshot,
+          features: {
+            ...snapshot.features,
+            capabilities: {
+              ...snapshot.features.capabilities,
+              auth: { ...snapshot.features.capabilities.auth, keyChallenge: { v2: issuedProof } },
+            },
+          },
+        };
+      });
+      const payload = Buffer.from(JSON.stringify({ sub: 'personal-home-account', provenance: {
+        v: 1, kind: 'account', authority: 'present_user',
+      } })).toString('base64url');
+      const legacyAccountToken = `hdr.${payload}.sig`;
       let authRequests = 0;
-      vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const challenge = {
+        challengeId: 'local-home-bootstrap-challenge', nonce: 'random-nonce',
+        issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        audience: { origin: canonicalServerUrl, serverIdentityId },
+      };
+      vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
+        if (url.endsWith('/v1/auth/challenge') && issuedProof) return Response.json(challenge);
         if (url.endsWith('/v1/auth/ping')) return new Response(null, { status: 200 });
         if (url.endsWith('/v1/auth')) {
+          if (issuedProof) {
+            const body = JSON.parse(String(init?.body));
+            if (body.challengeId !== challenge.challengeId || body.proofSuite !== 'ed25519') {
+              return Response.json({ error: 'invalid-proof' }, { status: 400 });
+            }
+            const locator = new Uint8Array(Buffer.from(body.publicKey, 'base64'));
+            const signature = new Uint8Array(Buffer.from(body.signature, 'base64'));
+            const valid = tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
+              proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account', locator, challenge,
+            }), signature, locator);
+            expect(valid).toBe(true);
+          }
           authRequests += 1;
           return authRequests === 1
-            ? new Response(JSON.stringify({ token: 'home-token' }), { status: 200 })
+            ? new Response(JSON.stringify({ token: legacyAccountToken }), { status: 200 })
             : new Response(JSON.stringify({ error: 'signup-disabled' }), { status: 403 });
         }
         throw new Error(`Unexpected network request: ${url}`);
       }));
 
-      const result = await createLocalPersonalHome({ channel: 'dev', mode: 'user' });
+      const result = await createInitialPersonalHome({ channel: 'dev', mode: 'user' });
 
       expect(result).toEqual({
         profileId: preexisting.profile.id,
@@ -240,11 +278,14 @@ describe('createLocalPersonalHome production adapter', () => {
       });
       expect(mutations).toEqual(['install:true', 'install:false']);
       expect(start).toHaveBeenCalled();
-      await expect(readStoredCredentialsForServerId(preexisting.profile.id)).resolves.toMatchObject({ token: 'home-token', encryption: null });
-      await expect(readStoredCredentialsForServerId(serverIdentityId)).resolves.toBeNull();
+      await expect(readStoredCredentialCustodyForServerId(preexisting.profile.id))
+        .resolves.toMatchObject({ token: legacyAccountToken, encryption: null });
+      await expect(readStoredCredentialCustodyForServerId(serverIdentityId)).resolves.toBeNull();
+      await expect(readStoredCredentialsForServerId(preexisting.profile.id))
+        .rejects.toMatchObject({ code: 'cli_relogin_required' });
       await expect(readdir(join(homeDir, 'personal-home-bootstrap'))).resolves.toEqual([]);
 
-      const repeated = await createLocalPersonalHome({ channel: 'dev', mode: 'user' });
+      const repeated = await createInitialPersonalHome({ channel: 'dev', mode: 'user' });
       expect(repeated).toEqual({
         profileId: preexisting.profile.id,
         homeServerIdentityId: serverIdentityId,
@@ -253,8 +294,9 @@ describe('createLocalPersonalHome production adapter', () => {
         descriptor,
       });
       expect(authRequests).toBe(3);
-      await expect(readStoredCredentialsForServerId(preexisting.profile.id)).resolves.toMatchObject({ token: 'home-token', encryption: null });
-      await expect(readStoredCredentialsForServerId(serverIdentityId)).resolves.toBeNull();
+      await expect(readStoredCredentialCustodyForServerId(preexisting.profile.id))
+        .resolves.toMatchObject({ token: legacyAccountToken, encryption: null });
+      await expect(readStoredCredentialCustodyForServerId(serverIdentityId)).resolves.toBeNull();
       expect(cleanup).toHaveBeenCalledTimes(2);
     });
   }, 90_000);
@@ -280,6 +322,7 @@ describe('createLocalPersonalHome production adapter', () => {
       const { listServerProfiles } = await import('@/server/serverProfiles');
       const { readStoredCredentialsForServerId } = await import('@/persistence');
       const { createLocalPersonalHome } = await import('./createLocalPersonalHome');
+      const previousProfiles = await listServerProfiles();
       await expect(createLocalPersonalHome({ channel: 'stable', mode: 'user' })).rejects.toMatchObject({
         code: 'personal_home_artifact_update_required',
       });
@@ -287,7 +330,7 @@ describe('createLocalPersonalHome production adapter', () => {
       expect(start).not.toHaveBeenCalled();
       expect(boundaries.fetchFeatures).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
-      expect((await listServerProfiles()).map((profile) => profile.id)).toEqual(['cloud']);
+      expect(await listServerProfiles()).toEqual(previousProfiles);
       await expect(readStoredCredentialsForServerId(serverIdentityId)).resolves.toBeNull();
       await expect(readdir(join(homeDir, 'personal-home-bootstrap'))).rejects.toMatchObject({ code: 'ENOENT' });
       expect(cleanup).toHaveBeenCalledOnce();
@@ -360,11 +403,12 @@ describe('createLocalPersonalHome production adapter', () => {
         throw new Error(`Unexpected network request: ${url}`);
       }));
 
+      const previousProfiles = await listServerProfiles();
       await expect(createLocalPersonalHome({ channel: 'dev', mode: 'user' })).rejects.toThrow('account-creation-failed');
 
       expect(start).toHaveBeenCalled();
       expect(mutations).toEqual(['install:true']);
-      expect((await listServerProfiles()).map((profile) => profile.id)).toEqual(['cloud']);
+      expect(await listServerProfiles()).toEqual(previousProfiles);
       await expect(readStoredCredentialsForServerId(serverIdentityId)).resolves.toBeNull();
       // Pending seed custody intentionally remains retryable; it is not profile or credential authority.
       expect((await readdir(join(homeDir, 'personal-home-bootstrap'))).length).toBeGreaterThan(0);

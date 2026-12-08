@@ -1,9 +1,13 @@
+import type { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
+import type { ProcessStartIdentity } from '@/processes/census/processCensus';
+import { equalProcessStart, type ResolvedProcessOwnership } from '@/daemon/processes/ownership/types';
 import { createHash, randomUUID } from 'node:crypto';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { link, open, readdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { StringDecoder } from 'node:string_decoder';
 import { pruneLogs } from '@/utils/logs/pruneLogs';
+import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { createProcessOutputRedaction } from '@/plugins/runtime/exec/processOutputRedaction';
 
 import {
     probeProcessGroupLiveness,
@@ -33,11 +37,10 @@ import {
     resolveProcessCustodyRuntimeExecutable,
 } from '@/subprocess/supervision/processCustody';
 import {
-    MANAGED_SERVICE_NUMERIC_CONTRACT,
-} from './managedServiceSpecNormalization';
-import {
     ensureProtectedLocalStateDirectory,
 } from '@/utils/fs/protectedLocalState';
+import { probeProcessLiveness } from '@happier-dev/cli-common/process';
+import { retireProjectionFreeServiceScopes } from './managedServiceScopeRecovery';
 
 export type ManagedServiceDurableLogCapture = Readonly<{
     path: string;
@@ -92,6 +95,18 @@ export interface ManagedServiceDurabilityOwner
     retireSessionRunnerOwnedProjections(input: Readonly<{
         sessionId: string;
     }>): Promise<readonly number[]>;
+    /**
+     * Retry retained custody only when the canonical fresh native owner is positively ended.
+     * The full native census runs only on demand: at startup (a previous daemon lifetime may have
+     * left custody behind), after `requestRecovery` (an owner ended), after a Session runner's
+     * projections were retired or released, and while an authorized target is still standing.
+     * Retirement needs an ended owner, so an idle heartbeat with none of these reads nothing.
+     */
+    retireEndedSessionRunnerOwnedProjections(input: Readonly<{
+        processOwnership: Pick<ReturnType<typeof createProcessOwnershipRuntime>, 'readOwners'>;
+    }>): Promise<readonly number[]>;
+    /** A lifecycle owner ended; the next recovery pass re-reads native ownership. */
+    requestRecovery(): void;
 }
 
 const DEFAULT_MAX_LOG_BYTES = 8 * 1024 * 1024;
@@ -133,16 +148,7 @@ export async function observeManagedServiceProcessStartIdentity(
     if (identity?.processStartTimeMs !== undefined) {
         return `${pid}:${identity.processStartTimeMs}`;
     }
-    try {
-        (dependencies.signalProcessFn ?? process.kill)(pid, 0);
-    } catch (error) {
-        if (
-            error
-            && typeof error === 'object'
-            && 'code' in error
-            && error.code === 'ESRCH'
-        ) return null;
-    }
+    if (probeProcessLiveness(pid, dependencies.signalProcessFn) === 'absent') return null;
     throw new Error('Managed server process identity observation is unavailable');
 }
 
@@ -175,79 +181,6 @@ function resolvePositiveBound(value: number | undefined, fallback: number): numb
     return Number.isSafeInteger(value) && (value ?? 0) > 0 ? value as number : fallback;
 }
 
-function normalizeSecretValues(secretValues: readonly string[]): readonly string[] {
-    return [...new Set(secretValues.filter((secret) => secret.length > 0))]
-        .sort((left, right) => right.length - left.length);
-}
-
-type ManagedServiceLogSource = 'stdout' | 'stderr';
-type ManagedServiceRedactedLogSegment = Readonly<{
-    source: ManagedServiceLogSource;
-    text: string;
-}>;
-
-function appendRedactedLogSegment(
-    segments: ManagedServiceRedactedLogSegment[],
-    source: ManagedServiceLogSource,
-    text: string,
-): void {
-    if (!text) return;
-    const previous = segments.at(-1);
-    if (previous?.source === source) {
-        segments[segments.length - 1] = { source, text: previous.text + text };
-        return;
-    }
-    segments.push({ source, text });
-}
-
-function redactStreamingText(
-    value: string,
-    priorPendingOrigins: readonly ManagedServiceLogSource[],
-    currentSource: ManagedServiceLogSource,
-    secrets: readonly string[],
-    final: boolean,
-): Readonly<{
-    emitted: readonly ManagedServiceRedactedLogSegment[];
-    pending: string;
-    pendingOrigins: readonly ManagedServiceLogSource[];
-}> {
-    const maxSecretLength = secrets[0]?.length ?? 0;
-    const emitted: ManagedServiceRedactedLogSegment[] = [];
-    const sourceAt = (index: number): ManagedServiceLogSource => (
-        index < priorPendingOrigins.length
-            ? priorPendingOrigins[index]!
-            : currentSource
-    );
-    let cursor = 0;
-    while (cursor < value.length) {
-        const matchingSecret = secrets.find((secret) => value.startsWith(secret, cursor));
-        if (matchingSecret) {
-            appendRedactedLogSegment(emitted, sourceAt(cursor), '[REDACTED]');
-            cursor += matchingSecret.length;
-            continue;
-        }
-        const remainingLength = value.length - cursor;
-        if (
-            !final
-            && remainingLength < maxSecretLength
-            && secrets.some((secret) => (
-                remainingLength < secret.length
-                && secret.startsWith(value.slice(cursor))
-            ))
-        ) break;
-        appendRedactedLogSegment(emitted, sourceAt(cursor), value[cursor]!);
-        cursor += 1;
-    }
-    return {
-        emitted,
-        pending: value.slice(cursor),
-        pendingOrigins: Array.from(
-            { length: value.length - cursor },
-            (_, index) => sourceAt(cursor + index),
-        ),
-    };
-}
-
 export function createManagedServiceDurabilityOwner(params: Readonly<{
     rootDir: string;
     maxLogBytes?: number;
@@ -275,6 +208,7 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
     const maxLogBytes = resolvePositiveBound(params.maxLogBytes, DEFAULT_MAX_LOG_BYTES);
     const openLogPaths = new Set<string>();
     let stateQueue = Promise.resolve();
+    let recoveryDemanded = true;
 
     function runExclusive<T>(operation: () => Promise<T>): Promise<T> {
         const result = stateQueue.then(operation, operation);
@@ -363,8 +297,9 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
         return outcome === 'unavailable' ? 'unknown' : outcome;
     }
 
-    async function terminateWindowsJobCustody(jobName: string): Promise<boolean> {
-        const result = await terminateTargets({ targets: [], containment: { kind: 'windows_job', name: jobName }, policy: 'kill' });
+    async function terminateWindowsJobCustody(jobName: string, authorizeSignal?: () => Promise<boolean>): Promise<boolean> {
+        const result = await terminateTargets({ targets: [], containment: { kind: 'windows_job', name: jobName }, policy: 'kill',
+            ...(authorizeSignal ? { authorizeSignal } : {}) });
         return result.status === 'complete';
     }
 
@@ -493,6 +428,8 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
                 || current.sessionId !== input.sessionId
                 || current.pluginId !== input.pluginId
             ) return false;
+            // The released instance's processes may outlive its projection.
+            recoveryDemanded = true;
             return await removeEndpointProjectionIfCurrent(current);
         });
     }
@@ -578,13 +515,10 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
         if (
             !Number.isSafeInteger(keepCount)
             || keepCount < 1
-            || keepCount
-                > MANAGED_SERVICE_NUMERIC_CONTRACT
-                    .durableLogKeepCount.maximum
         ) {
             return fail(
                 'plugin_managed_server_log_keep_count_invalid',
-                'Managed server durable-log keep count must be between 1 and 50',
+                'Managed server durable-log keep count must be a positive safe integer',
             );
         }
         let truncationReported = false;
@@ -611,13 +545,6 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
         let queue = atomicWrite(path, header.toString('utf8'));
         openLogPaths.add(path);
         let closed = false;
-        const secrets = normalizeSecretValues(input.secretValues);
-        const streams = {
-            stdout: new StringDecoder('utf8'),
-            stderr: new StringDecoder('utf8'),
-        };
-        let pendingText = '';
-        let pendingOrigins: readonly ManagedServiceLogSource[] = [];
         const append = async (data: Uint8Array) => {
             const handle = await open(path, 'a', 0o600);
             try {
@@ -626,40 +553,29 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
                 await handle.close();
             }
         };
-        const appendRedacted = (source: ManagedServiceLogSource, text: string, final: boolean) => {
-            const redacted = redactStreamingText(
-                pendingText + text,
-                pendingOrigins,
-                source,
-                secrets,
-                final,
-            );
-            pendingText = redacted.pending;
-            pendingOrigins = redacted.pendingOrigins;
-            for (const segment of redacted.emitted) {
-                const remaining = Math.max(0, maxLogBytes - writtenBytes);
-                const bytes = Buffer.from(`[${segment.source}] ${segment.text}`, 'utf8');
-                if (bytes.byteLength > remaining) reportTruncation();
-                if (remaining === 0) return;
-                const retained = bytes.subarray(0, remaining);
-                writtenBytes += retained.byteLength;
-                queue = queue.then(async () => await append(retained));
-            }
-        };
+        const redactionLease = createProviderRedactionLease({ values: input.secretValues });
+        const redaction = createProcessOutputRedaction(redactionLease, (source, data) => {
+            const remaining = Math.max(0, maxLogBytes - writtenBytes);
+            const bytes = Buffer.concat([Buffer.from(`[${source}] `), data]);
+            if (bytes.byteLength > remaining) reportTruncation();
+            if (remaining === 0) return;
+            const retained = bytes.subarray(0, remaining);
+            writtenBytes += retained.byteLength;
+            queue = queue.then(async () => await append(retained));
+        });
         return Object.freeze({
             path,
             write(source, chunk) {
                 if (closed) return;
                 const bytes = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk);
-                appendRedacted(source, streams[source].write(bytes), false);
+                redaction.push(source, bytes);
             },
             async close() {
                 if (closed) return;
                 closed = true;
-                for (const source of ['stdout', 'stderr'] as const) {
-                    appendRedacted(source, streams[source].end(), false);
-                }
-                appendRedacted('stdout', '', true);
+                redaction.flush('stdout');
+                redaction.flush('stderr');
+                redactionLease.close();
                 try {
                     await queue;
                     await runExclusive(async () => {
@@ -671,65 +587,166 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
         });
     }
 
+    async function retireProjections(
+        owned: readonly ManagedServiceEndpointProjectionV1[],
+        authorizeProjection?: (projection: ManagedServiceEndpointProjectionV1, fresh?: boolean) => Promise<readonly Readonly<{ pid: number; start: ProcessStartIdentity }>[] | null>,
+    ): Promise<readonly number[]> {
+        const retiredPids: number[] = [];
+        for (const projection of owned) {
+            const authorizedTargets = authorizeProjection ? await authorizeProjection(projection) : undefined;
+            if (authorizeProjection && !authorizedTargets?.length) continue;
+            if (projection.mode === 'managedSpawn') {
+                // `live_root` proves this exact pid is still the process the runner started;
+                // `live_group` proves only that its POSIX containment survives root turnover;
+                // `stale` means the pid was recycled and must not be signalled. `unknown`
+                // leaves the record alone rather than guessing at somebody else's process.
+                const state = await observeManagedSpawnProjectionState(projection);
+                if (state === 'unknown') continue;
+                if (state === 'live_root' || state === 'live_group') {
+                    // Windows tagged records terminate through the named
+                    // job itself: taskkill against the root pid would
+                    // neither reach descendants that outlived the root
+                    // nor respect a recycled pid fence.
+                    const taggedCustody = platform === 'win32'
+                        ? parseProcessCustodyStartIdentity(projection.process.startIdentity)
+                        : null;
+                    let terminated: boolean;
+                    if (taggedCustody?.kind === 'win32-job') {
+                        terminated = await terminateWindowsJobCustody(
+                            taggedCustody.jobName,
+                            authorizeProjection ? async () => Boolean((await authorizeProjection(projection, true))?.length) : undefined,
+                        ).catch(() => false);
+                    } else if (authorizeProjection && authorizedTargets) {
+                        terminated = true;
+                        for (const target of authorizedTargets) {
+                            const result = await terminateTargets({
+                                targets: [target], tree: false, policy: 'kill',
+                                authorizeSignal: async () => Boolean((await authorizeProjection(projection, true))?.some(
+                                    current => current.pid === target.pid && equalProcessStart(current.start, target.start),
+                                )),
+                            });
+                            if (result.status !== 'complete') terminated = false;
+                        }
+                    } else {
+                        terminated = await (params.terminateProcessTree
+                            ?? ((target: Readonly<{
+                                pid: number;
+                                exitCode?: number | null;
+                            }>) =>
+                                terminateProcessTree(target, {
+                                    ownedProcessGroup: platform !== 'win32',
+                                })))({
+                            pid: projection.process.pid,
+                            ...(state === 'live_group'
+                                ? { exitCode: 0 }
+                                : {}),
+                        }).then(
+                            () => true,
+                            () => false,
+                        );
+                    }
+                    if (!terminated) continue;
+                    // A successful terminator return is not a process-terminal
+                    // fact on POSIX unless the dedicated process group is
+                    // also absent. Forget this projection only after that
+                    // containment proof settles stale.
+                    const postTerminationState =
+                        await observeManagedSpawnProjectionState(projection);
+                    if (postTerminationState !== 'stale') continue;
+                    retiredPids.push(projection.process.pid);
+                }
+            }
+            await removeEndpointProjectionIfCurrent(projection);
+        }
+        return Object.freeze(retiredPids);
+    }
+
     async function retireSessionRunnerOwnedProjections(input: Readonly<{
         sessionId: string;
     }>): Promise<readonly number[]> {
+        // The runner ended: whatever this immediate pass cannot retire is the heartbeat's to retry.
+        recoveryDemanded = true;
         return await runExclusive(async () => {
             await ensureDirs();
-            const retiredPids: number[] = [];
-            const owned = readManagedServiceEndpointProjectionCandidates(params.rootDir)
-                .filter((projection) => projection.sessionId === input.sessionId)
-                .filter((projection) => projection.custodyOwner === 'sessionRunner');
-            for (const projection of owned) {
-                if (projection.mode === 'managedSpawn') {
-                    // `live_root` proves this exact pid is still the process the runner started;
-                    // `live_group` proves only that its POSIX containment survives root turnover;
-                    // `stale` means the pid was recycled and must not be signalled. `unknown`
-                    // leaves the record alone rather than guessing at somebody else's process.
-                    const state = await observeManagedSpawnProjectionState(projection);
-                    if (state === 'unknown') continue;
-                    if (state === 'live_root' || state === 'live_group') {
-                        // Windows tagged records terminate through the named
-                        // job itself: taskkill against the root pid would
-                        // neither reach descendants that outlived the root
-                        // nor respect a recycled pid fence.
-                        const taggedCustody = platform === 'win32'
-                            ? parseProcessCustodyStartIdentity(projection.process.startIdentity)
-                            : null;
-                        const terminated = taggedCustody?.kind === 'win32-job'
-                            ? await terminateWindowsJobCustody(
-                                taggedCustody.jobName,
-                            ).catch(() => false)
-                            : await (params.terminateProcessTree
-                                ?? ((target: Readonly<{
-                                    pid: number;
-                                    exitCode?: number | null;
-                                }>) =>
-                                    terminateProcessTree(target, {
-                                        ownedProcessGroup: platform !== 'win32',
-                                    })))({
-                                pid: projection.process.pid,
-                                ...(state === 'live_group'
-                                    ? { exitCode: 0 }
-                                    : {}),
-                            }).then(
-                                () => true,
-                                () => false,
-                            );
-                        if (!terminated) continue;
-                        // A successful terminator return is not a process-terminal
-                        // fact on POSIX unless the dedicated process group is
-                        // also absent. Forget this projection only after that
-                        // containment proof settles stale.
-                        const postTerminationState =
-                            await observeManagedSpawnProjectionState(projection);
-                        if (postTerminationState !== 'stale') continue;
-                        retiredPids.push(projection.process.pid);
-                    }
-                }
-                await removeEndpointProjectionIfCurrent(projection);
-            }
-            return Object.freeze(retiredPids);
+            return await retireProjections(readManagedServiceEndpointProjectionCandidates(params.rootDir)
+                .filter(projection => projection.sessionId === input.sessionId && projection.custodyOwner === 'sessionRunner'));
+        });
+    }
+
+    /** Records which projections this pass authorized, so a target still standing is retried. */
+    function trackAuthorized(
+        authorized: Set<string>,
+        authorize: (projection: ManagedServiceEndpointProjectionV1, fresh?: boolean) => Promise<readonly Readonly<{ pid: number; start: ProcessStartIdentity }>[] | null>,
+    ) {
+        return async (projection: ManagedServiceEndpointProjectionV1, fresh = false) => {
+            const targets = await authorize(projection, fresh);
+            if (!fresh && targets?.length) authorized.add(projection.instanceId);
+            return targets;
+        };
+    }
+
+    async function retireEndedSessionRunnerOwnedProjections(input: Readonly<{
+        processOwnership: Pick<ReturnType<typeof createProcessOwnershipRuntime>, 'readOwners'>;
+    }>): Promise<readonly number[]> {
+        return await runExclusive(async () => {
+            await ensureDirs();
+            const projections = readManagedServiceEndpointProjectionCandidates(params.rootDir)
+                .filter(projection => projection.custodyOwner === 'sessionRunner' && projection.mode === 'managedSpawn');
+            if (!recoveryDemanded || !projections.length && platform !== 'linux') return [];
+            recoveryDemanded = false;
+            const initialView = await input.processOwnership.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' });
+            if (initialView.status !== 'ok') { recoveryDemanded = true; return []; }
+            const scopes = platform === 'linux' ? await retireProjectionFreeServiceScopes({
+                view: initialView, processOwnership: input.processOwnership,
+                projectedInstances: new Set(projections.map(projection => projection.instanceId)),
+                terminate: terminateTargets,
+            }) : { retired: [], incomplete: false };
+            const authorized = new Set<string>();
+            const retiredProjections = await retireProjections(projections, trackAuthorized(authorized,
+                async (projection, fresh = false) => {
+                    if (projection.mode !== 'managedSpawn') return null;
+                    // Share only the selection view of this pass; physical signals always re-read current owners.
+                    const view = fresh
+                        ? await input.processOwnership.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' })
+                        : initialView;
+                    if (view.status !== 'ok') return null;
+                    if (view.roots.some(root => root.live && (root.owner.kind === 'session'
+                        && root.owner.sessionId === projection.sessionId
+                        || root.owner.kind === 'service' && root.owner.serviceId === projection.instanceId))) return null;
+                    const matchesProjectionOwner = (row: ResolvedProcessOwnership | undefined): boolean => Boolean(
+                        row?.level === 'left_behind' && row.ownerEnded && row.owner
+                        && (row.owner.kind === 'session' && row.owner.sessionId === projection.sessionId
+                            || row.owner.kind === 'service' && row.owner.serviceId === projection.instanceId
+                                && row.owner.sessionId === projection.sessionId),
+                    );
+                    const nativeRoot = view.snapshot.rows.find(row => row.pid === projection.process.pid);
+                    const tagged = parseProcessCustodyStartIdentity(projection.process.startIdentity);
+                    let members: typeof view.snapshot.rows;
+                    if (tagged?.kind === 'win32-job') {
+                        members = view.snapshot.rows.filter(row => row.jobs?.includes(tagged.jobName));
+                    } else if (nativeRoot) {
+                        if (compareProcessGenerationIdentities(projection.process.startIdentity,
+                            platform === 'darwin' && nativeRoot.start.native ? nativeRoot.start.native
+                                : `${nativeRoot.pid}:${nativeRoot.start.startTimeMs}`, platform) !== 'same') return null;
+                        members = view.snapshot.rows.filter(row => row.pid === nativeRoot.pid
+                            || view.rows.find(candidate => candidate.pid === row.pid)?.chain.some(ancestor => ancestor.pid === nativeRoot.pid));
+                    } else if (platform === 'linux') {
+                        // The persisted dedicated group survives its root. Absence alone grants no authority:
+                        // every current member still needs exact native evidence of this same ended owner.
+                        members = view.snapshot.rows.filter(row => row.pgid === projection.process.pid);
+                    } else return null;
+                    if (!members.length || members.some(row => row.state === 'zombie'
+                        || !matchesProjectionOwner(view.rows.find(candidate => candidate.pid === row.pid)))) return null;
+                    // Keep ancestors alive until every child's fresh ownership check has settled.
+                    return [...members].sort((left, right) =>
+                        (view.rows.find(row => row.pid === right.pid)?.chain.length ?? 0)
+                        - (view.rows.find(row => row.pid === left.pid)?.chain.length ?? 0))
+                        .map(row => ({ pid: row.pid, start: row.start }));
+                }));
+            // An authorized target that is still standing keeps the retry on the next heartbeat.
+            if (scopes.incomplete || readManagedServiceEndpointProjectionCandidates(params.rootDir)
+                .some(projection => authorized.has(projection.instanceId))) recoveryDemanded = true;
+            return [...scopes.retired, ...retiredProjections];
         });
     }
 
@@ -758,6 +775,8 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
         releaseEndpointProjection,
         resolveEndpointProjection,
         retireSessionRunnerOwnedProjections,
+        retireEndedSessionRunnerOwnedProjections,
+        requestRecovery() { recoveryDemanded = true; },
         openLog,
         getCurrentLogPaths,
     });

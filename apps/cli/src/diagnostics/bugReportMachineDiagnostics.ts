@@ -6,7 +6,8 @@ import { readDaemonState } from '@/persistence';
 import { listDaemonLogFiles } from '@/ui/logger';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import type { BugReportMachineDiagnosticsSnapshot } from '@happier-dev/protocol';
-import { buildDoctorSnapshot, type DoctorSnapshot } from '@/ui/doctorSnapshot';
+import type { DoctorSnapshot } from '@/ui/doctorSnapshot';
+import { DIAGNOSTIC_RECENT_DAEMON_LOG_COUNT } from '@/utils/logs/logRetention';
 
 type CollectMachineDiagnosticsOptions = {
   daemonLogLimit?: number;
@@ -39,16 +40,21 @@ function trimTextTailToMaxBytes(input: string, maxBytes: number): string {
   return input.slice(low);
 }
 
-export async function readBugReportLogTail(path: string, maxBytes: number): Promise<string> {
-  const normalizedMax = Math.max(1_024, Math.floor(maxBytes));
+export async function readBugReportLogTail(path: string, maxBytes?: number,
+  options?: Readonly<{ signal?: AbortSignal }>,
+): Promise<string> {
+  options?.signal?.throwIfAborted();
   const file = await open(path, 'r');
   try {
     const metadata = await file.stat();
+    const normalizedMax = maxBytes === undefined ? metadata.size : Math.max(1_024, Math.floor(maxBytes));
     const start = Math.max(0, metadata.size - normalizedMax);
     const size = Math.max(0, metadata.size - start);
+    options?.signal?.throwIfAborted();
     if (size <= 0) return '';
     const buffer = Buffer.alloc(size);
     const { bytesRead } = await file.read(buffer, 0, size, start);
+    options?.signal?.throwIfAborted();
     const tail = buffer.subarray(0, bytesRead).toString('utf8');
     const redacted = redactBugReportSensitiveText(tail);
     return trimTextTailToMaxBytes(redacted, normalizedMax);
@@ -134,10 +140,19 @@ async function collectStackBugReportContext(input: {
   };
 }
 
+export async function collectMachineDoctorSnapshot(): Promise<DoctorSnapshot | null> {
+  try {
+    const { buildDoctorSnapshot } = await import('@/ui/doctorSnapshot');
+    return await buildDoctorSnapshot();
+  } catch {
+    return null;
+  }
+}
+
 export async function collectBugReportMachineDiagnosticsSnapshot(
   options: CollectMachineDiagnosticsOptions = {},
 ): Promise<BugReportMachineDiagnosticsSnapshot> {
-  const daemonLogLimit = Number.isFinite(options.daemonLogLimit) ? Math.max(1, Math.floor(options.daemonLogLimit!)) : 5;
+  const daemonLogLimit = Number.isFinite(options.daemonLogLimit) ? Math.max(1, Math.floor(options.daemonLogLimit!)) : DIAGNOSTIC_RECENT_DAEMON_LOG_COUNT;
   const stackLogLimit = Number.isFinite(options.stackLogLimit) ? Math.max(1, Math.floor(options.stackLogLimit!)) : 3;
   const stackRuntimeMaxChars = Number.isFinite(options.stackRuntimeMaxChars)
     ? Math.max(4_096, Math.floor(options.stackRuntimeMaxChars!))
@@ -147,12 +162,7 @@ export async function collectBugReportMachineDiagnosticsSnapshot(
   const daemonLogs = await listDaemonLogFiles(daemonLogLimit);
   const stackContext = await collectStackBugReportContext({ stackLogLimit, stackRuntimeMaxChars });
 
-  let doctorSnapshot: DoctorSnapshot | null = null;
-  try {
-    doctorSnapshot = await buildDoctorSnapshot();
-  } catch {
-    doctorSnapshot = null;
-  }
+  const doctorSnapshot = await collectMachineDoctorSnapshot();
 
   return {
     daemonState: daemonState

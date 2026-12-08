@@ -1,9 +1,15 @@
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
+import { hmac } from '@noble/hashes/hmac';
 
 import { encodeBase64 } from './base64.js';
 
 const textEncoder = new TextEncoder();
+
+/** Raw bytes for incumbent SHA-256 seams; no domain or length framing. */
+export function computeSha256HexDigest(value: string | Uint8Array): string {
+    return bytesToHex(sha256(typeof value === 'string' ? textEncoder.encode(value) : value));
+}
 
 export function encodeCanonicalLengthDelimited(
     parts: readonly (string | Uint8Array)[],
@@ -22,11 +28,20 @@ export function encodeCanonicalLengthDelimited(
     return output;
 }
 
-export function computeCanonicalDomainSeparatedDigest(
-    domain: string,
-    parts: readonly (string | Uint8Array)[],
+export type NativeSha256 = (bytes: Uint8Array) => Promise<Uint8Array>;
+
+export function computeCanonicalDomainSeparatedDigest(domain: string, parts: readonly (string | Uint8Array)[]): string;
+export function computeCanonicalDomainSeparatedDigest(domain: string, parts: readonly (string | Uint8Array)[], hash: NativeSha256): Promise<string>;
+export function computeCanonicalDomainSeparatedDigest(domain: string, parts: readonly (string | Uint8Array)[], hash?: NativeSha256): string | Promise<string> {
+    const bytes = encodeCanonicalLengthDelimited([domain, ...parts]);
+    return hash ? hash(bytes).then(value => encodeBase64(value, 'base64url')) : encodeBase64(sha256(bytes), 'base64url');
+}
+
+/** Private equality commitment at a keyholding resource owner, without exposing the key. */
+export function computeCanonicalDomainSeparatedKeyedDigest(
+    key: Uint8Array, domain: string, parts: readonly (string | Uint8Array)[],
 ): string {
-    return encodeBase64(sha256(encodeCanonicalLengthDelimited([domain, ...parts])), 'base64url');
+    return encodeBase64(hmac(sha256, key, encodeCanonicalLengthDelimited([domain, ...parts])), 'base64url');
 }
 
 /**
@@ -37,5 +52,5 @@ export function computeCanonicalDomainSeparatedHexDigest(
     domain: string,
     parts: readonly (string | Uint8Array)[],
 ): string {
-    return bytesToHex(sha256(encodeCanonicalLengthDelimited([domain, ...parts])));
+    return computeSha256HexDigest(encodeCanonicalLengthDelimited([domain, ...parts]));
 }

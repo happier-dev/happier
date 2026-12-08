@@ -1,6 +1,8 @@
+import { AutomationSubjectKindV1Schema } from '../automations/automationSubjectV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/subjectKinds.js';
 import { PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { ActionUiPlacementSchema } from './actionUiPlacements.js';
 import { ActionApprovalSchema } from './actionApprovalMetadata.js';
@@ -8,6 +10,7 @@ import {
   ActionInputHintsSchema,
   ActionExecutionPlacementSchema,
   ActionRequiredAuthoritySchema,
+  ActionPermissionChangingSchema,
   ActionSurfaceSchema,
   ActionToolExposureSchema,
   ActionPromptingSchema,
@@ -18,9 +21,10 @@ import { ActionContextualDefaultsSchema } from './contextualDefaults.js';
 import { ActionSessionTargetDeclarationV1Schema } from './sessionTargetV1.js';
 import { PluginLooseJsonObjectSchema, PluginOptionalStringSchema } from '../plugins/_shared.js';
 import { ActionCompletionContractV1Schema } from './actionCompletion.js';
+import { PluginActionApprovalScopeV2Schema } from '../plugins/actions/v2.js';
 
-const LooseJsonObjectSchema = PluginLooseJsonObjectSchema;
-const OptionalStringSchema = PluginOptionalStringSchema;
+const LooseJsonObjectSchema = lazyZodSchema(() => PluginLooseJsonObjectSchema);
+const OptionalStringSchema = lazyZodSchema(() => PluginOptionalStringSchema);
 
 function normalizeSerializedActionSurfaces(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
@@ -90,14 +94,33 @@ export const ActionExecutionDescriptorV1Schema = lazyZodSchema(() => z.looseObje
   }));
 export type ActionExecutionDescriptorV1 = z.infer<typeof ActionExecutionDescriptorV1Schema>;
 
+export const ActionAutomationPrimarySubjectV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: AutomationSubjectKindV1Schema,
+    field: z.string().check(z.trim(), z.minLength(1)),
+  }));
+export type ActionAutomationPrimarySubjectV1 = z.infer<typeof ActionAutomationPrimarySubjectV1Schema>;
+
+const ActionAutomationChoicesV1Schema = lazyZodSchema(() => z.strictObject({
+    before: z.boolean(),
+    after: z.boolean(),
+    workflowStep: z.boolean(),
+    /** Potential admitted kinds, including Session and profile context; never a permission claim. */
+    subjectKinds: z.optional(z.array(AutomationSubjectKindV1Schema)),
+    /** The native declaration's primary operand; ambient matching contexts stay in subjectKinds. */
+    primarySubject: z.optional(ActionAutomationPrimarySubjectV1Schema),
+  }));
+
 export const ActionDefinitionSummaryV1Schema = lazyZodSchema(() => z.looseObject({
     id: ActionDefinitionIdV1Schema,
     title: z.string().check(z.minLength(1)),
     confirmVerb: z.optional(PluginLocalizedStringV2Schema),
     irreversible: z.optional(z.literal(true)),
+    permissionChanging: z.optional(ActionPermissionChangingSchema),
     description: z.nullable(z.string().check(z.minLength(1))),
     safety: ActionSafetySchema,
     approval: z.optional(ActionApprovalSchema),
+    approvalScope: z.optional(z.union([z.literal('machine'), PluginActionApprovalScopeV2Schema])),
+    subjectKindDefinition: z.optional(PluginSubjectKindContributionV1Schema),
     requiredAuthority: z.optional(ActionRequiredAuthoritySchema),
     executionPlacement: z.optional(ActionExecutionPlacementSchema),
     placements: z.array(ActionUiPlacementSchema),
@@ -113,6 +136,7 @@ export const ActionDefinitionSummaryV1Schema = lazyZodSchema(() => z.looseObject
     outputSchema: z.optional(LooseJsonObjectSchema),
     execution: z.optional(ActionExecutionDescriptorV1Schema),
     sideEffectClass: z.optional(z.enum(['none', 'read', 'write', 'external', 'danger'])),
+    automation: z.optional(ActionAutomationChoicesV1Schema),
     operation: z.optional(ActionOperationDeclarationV1Schema),
   }));
 export type ActionDefinitionSummaryV1 = z.infer<typeof ActionDefinitionSummaryV1Schema>;

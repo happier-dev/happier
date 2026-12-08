@@ -1,36 +1,35 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { dirname, join, resolve } from 'node:path';
 import { configuration } from '@/configuration';
 import { safeJsonStringify } from '@/utils/safeJson';
+import { ensureProtectedLocalStateDirectorySync, ensureProtectedLocalStateFileSync } from '@/utils/fs/protectedLocalState';
 
-export type ToolTraceProtocol = 'acp' | 'codex' | 'claude';
-
-export type ToolTraceDirection = 'outbound' | 'inbound';
-
-export type ToolTraceEventV1 = {
-    v: 1;
-    ts: number;
-    direction: ToolTraceDirection;
-    sessionId: string;
-    protocol: ToolTraceProtocol;
-    provider?: string;
-    kind: string;
-    payload: unknown;
-    localId?: string;
-};
+import type { ToolTraceEventV2 } from './toolTraceEvent';
+export { getToolTraceSourceKey, readToolTraceEvent } from './toolTraceEvent';
+export type { ToolTraceDirection, ToolTraceEvent, ToolTraceEventV1, ToolTraceEventV2, ToolTraceProtocol } from './toolTraceEvent';
 
 export class ToolTraceWriter {
     private readonly filePath: string;
 
     constructor(params: { filePath: string }) {
         this.filePath = params.filePath;
-        mkdirSync(dirname(this.filePath), { recursive: true });
+        const directory = dirname(this.filePath);
+        if (directory === join(configuration.happyHomeDir, 'tool-traces')) {
+            ensureProtectedLocalStateDirectorySync(directory, { authority: 'owned' });
+        } else {
+            // An explicit trace file can live in a user-selected directory;
+            // its writer owns the file, not an existing containing directory.
+            mkdirSync(directory, { recursive: true, mode: 0o700 });
+        }
         // Touch the file so that "tool trace enabled" is observable even before the first event.
         // appendFileSync creates the file if it does not exist and is a no-op for empty content.
-        appendFileSync(this.filePath, '', 'utf8');
+        appendFileSync(this.filePath, '', { encoding: 'utf8', mode: 0o600 });
+        ensureProtectedLocalStateFileSync(this.filePath, { authority: 'owned' });
     }
 
-    record(event: ToolTraceEventV1): void {
+    record(event: ToolTraceEventV2): void {
         let line = '';
         try {
             line = `${safeJsonStringifyToolTraceEvent(event)}\n`;
@@ -47,7 +46,7 @@ export class ToolTraceWriter {
     }
 }
 
-function safeJsonStringifyToolTraceEvent(event: ToolTraceEventV1): string {
+function safeJsonStringifyToolTraceEvent(event: ToolTraceEventV2): string {
     try {
         return safeJsonStringify(event);
     } catch (error) {
@@ -60,7 +59,7 @@ function safeJsonStringifyToolTraceEvent(event: ToolTraceEventV1): string {
                 {
                     ...event,
                     payload: `[unserializable payload: ${details}]`,
-                } satisfies ToolTraceEventV1,
+                } satisfies ToolTraceEventV2,
             );
         } catch {
             return safeJsonStringify({
@@ -68,8 +67,7 @@ function safeJsonStringifyToolTraceEvent(event: ToolTraceEventV1): string {
                 ts: event.ts,
                 direction: event.direction,
                 sessionId: event.sessionId,
-                protocol: event.protocol,
-                provider: event.provider,
+                source: event.source,
                 kind: event.kind,
                 localId: event.localId,
                 payload: '[unserializable payload]',
@@ -79,21 +77,18 @@ function safeJsonStringifyToolTraceEvent(event: ToolTraceEventV1): string {
     }
 }
 
-function isTruthyEnv(value: string | undefined): boolean {
-    if (!value) return false;
-    return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
-}
 
 function resolveToolTraceFilePath(): string {
+    const processEnv = sessionProcessEnvironment();
     const fileFromEnv =
-        process.env.HAPPIER_STACK_TOOL_TRACE_FILE;
-    if (typeof fileFromEnv === 'string' && fileFromEnv.length > 0) return fileFromEnv;
+        processEnv.HAPPIER_STACK_TOOL_TRACE_FILE;
+    if (typeof fileFromEnv === 'string' && fileFromEnv.length > 0) return resolve(sessionWorkingDirectory(), fileFromEnv);
 
     const dirFromEnv =
-        process.env.HAPPIER_STACK_TOOL_TRACE_DIR;
+        processEnv.HAPPIER_STACK_TOOL_TRACE_DIR;
     const dir =
         typeof dirFromEnv === 'string' && dirFromEnv.length > 0
-            ? dirFromEnv
+            ? resolve(sessionWorkingDirectory(), dirFromEnv)
             : join(configuration.happyHomeDir, 'tool-traces');
 
     if (cachedDefaultTraceFilePath && cachedDefaultTraceDir === dir) return cachedDefaultTraceFilePath;
@@ -104,8 +99,8 @@ function resolveToolTraceFilePath(): string {
     return cachedDefaultTraceFilePath;
 }
 
-function isToolTraceEnabled(): boolean {
-    return isTruthyEnv(process.env.HAPPIER_STACK_TOOL_TRACE);
+export function isToolTraceEnabled(): boolean {
+    return parseBooleanEnv(sessionProcessEnvironment().HAPPIER_STACK_TOOL_TRACE, false);
 }
 
 let cachedWriter: ToolTraceWriter | null = null;
@@ -129,7 +124,7 @@ export function initToolTraceIfEnabled(): void {
     }
 }
 
-export function recordToolTraceEvent(params: Omit<ToolTraceEventV1, 'v' | 'ts'> & { ts?: number }): void {
+export function recordToolTraceEvent(params: Omit<ToolTraceEventV2, 'v' | 'ts'> & { ts?: number }): void {
     if (!isToolTraceEnabled()) return;
 
     const filePath = resolveToolTraceFilePath();
@@ -139,12 +134,11 @@ export function recordToolTraceEvent(params: Omit<ToolTraceEventV1, 'v' | 'ts'> 
     }
 
     cachedWriter.record({
-        v: 1,
+        v: 2,
         ts: typeof params.ts === 'number' ? params.ts : Date.now(),
         direction: params.direction,
         sessionId: params.sessionId,
-        protocol: params.protocol,
-        provider: params.provider,
+        source: params.source,
         kind: params.kind,
         payload: params.payload,
         localId: params.localId,

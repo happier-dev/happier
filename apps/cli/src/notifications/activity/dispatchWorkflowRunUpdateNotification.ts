@@ -1,9 +1,10 @@
+import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import type { AccountSettings, WorkflowRunUpdateKindV1 } from '@happier-dev/protocol';
 import axios from '@/api/client/credentialAxios';
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { GetOtherAccountFollowResponseV1Schema, SessionFollowErrorResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
 import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
+import type { SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -49,6 +50,8 @@ function updateKindForResult(
  */
 export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
   getSettingsSnapshot?: () => SettingsSnapshot | null;
+  secretSources?: TargetSecretSourcesV1;
+  operationContext?: Parameters<typeof dispatchActivityNotificationAsync>[0]['operationContext'];
   expoPushSender?: ExpoPushActivityNotificationSender | null;
   dispatch?: typeof dispatchActivityNotificationAsync;
   /** The source Account's captured Home; explicit Run Follow owns its personal terminal delivery. */
@@ -56,44 +59,44 @@ export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
 }> = {}): (transition: CommittedWorkflowTransition) => Promise<void> {
   const getSettingsSnapshot: () => SettingsSnapshot | null = params.getSettingsSnapshot ?? getActiveAccountSettingsSnapshot;
   const dispatch = params.dispatch ?? dispatchActivityNotificationAsync;
+  const followSource = params.followSource;
   return async ({ run, result, reviewEntry }) => {
     const updateKind = reviewEntry === true ? 'review_required' : updateKindForResult(result);
     if (!updateKind) return;
-    try {
-      if (params.followSource && (result.state === 'succeeded' || result.state === 'failed' || result.state === 'interrupted')) {
+    const event = { topic: 'workflow_run_update', runId: run.id, updateKind } as const;
+    const prepareEventContent = followSource
+      && (result.state === 'succeeded' || result.state === 'failed' || result.state === 'interrupted')
+      ? async () => {
         const route = resolveSessionFollowActionRequest('follow.get', { receiver: { kind: 'account' },
           source: { kind: 'workflow_run', runId: run.id } });
-        const response = await axios.get(`${params.followSource.serverHttpBaseUrl}${route.path}`, {
-          headers: { Authorization: `Bearer ${params.followSource.token}` }, validateStatus: () => true,
+        const response = await axios.get(`${followSource.serverHttpBaseUrl}${route.path}`, {
+          headers: { Authorization: `Bearer ${followSource.token}` }, validateStatus: () => true,
         });
         const follow = response.status === 200 ? GetOtherAccountFollowResponseV1Schema.safeParse(response.data) : null;
         const failure = SessionFollowErrorResponseSchema.safeParse(response.data);
         const featureUnavailable = response.status === 404 && failure.success && failure.data.error === 'feature_unavailable';
-        // Unavailable configuration is pending; it cannot revive the implicit
-        // report path over a person's explicit policy or Unfollow.
-        // A definitively disabled Follow feature leaves the incumbent
-        // Workflow report available. Unknown/denied source reads stay closed.
-        if (!featureUnavailable && (!follow?.success || follow.data.follow !== null)) return;
+        // A disabled Follow feature or an absent explicit policy permits the default report.
+        return featureUnavailable || (follow?.success && follow.data.follow === null) ? event : null;
       }
+      : undefined;
+    try {
       const snapshot = getSettingsSnapshot();
       const active = getActiveAccountSettingsSnapshot();
       const incumbent = snapshot === active && active?.scopeKey
         ? { scopeKey: active.scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() } : null;
       await dispatch({
         settings: snapshot?.settings,
+        secretSources: params.secretSources,
+        operationContext: params.operationContext,
         notificationChannelCatalog: snapshot?.notificationChannelCatalog,
-        savedSecretMaterializer: snapshot?.savedSecretMaterializer ?? (snapshot === active && active
-          ? createSavedSecretMaterializerFromSnapshotV1(active) : undefined),
+        savedSecretMaterializer: snapshot?.savedSecretMaterializer,
         isCurrent: snapshot?.isCurrent ?? (incumbent ? () => isActiveAccountSettingsSnapshotLifetimeCurrent(incumbent) : undefined),
         ...(snapshot?.settingsSecretsReadKeys
           ? { settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys }
           : {}),
         ...(params.expoPushSender ? { expoPushSender: params.expoPushSender } : {}),
-        event: {
-          topic: 'workflow_run_update',
-          runId: run.id,
-          updateKind,
-        },
+        event,
+        prepareEventContent,
       });
     } catch (error) {
       logger.debug(

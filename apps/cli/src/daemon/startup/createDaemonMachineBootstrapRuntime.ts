@@ -1,10 +1,11 @@
+import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
 import type { ApiClient } from '@/api/api';
+import { randomUUID } from 'node:crypto';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import type {
   ApiMachineClient,
   ApiMachineClientLifecycleDependencies,
 } from '@/api/apiMachine';
-import type { DaemonState } from '@/api/types';
 import type { ConnectedServiceQuotasLoopHandle } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
 import type { MachineLiveStreamControlLeaseV1, WorkspaceSyncRuntimeReadinessV1, WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { doesRunnerBrokerReadinessResponseMatchRequestV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
@@ -12,10 +13,11 @@ import { logger } from '@/ui/logger';
 import type { AutomationWorkerHandle, startAutomationWorker } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
 import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
+import { createDeferredVoiceInferenceWorker } from '../voiceInference/createDeferredVoiceInferenceWorker';
 import type { DaemonPublicVoiceModelPackRuntime } from '../voiceInference/publicModelPacks/runtime';
-import { resolveVoiceInferencePaths } from '../voiceInference/voiceInferencePaths';
 import { configuration } from '@/configuration';
 import { watchLastCliUpdateResult } from '@happier-dev/cli-common/firstPartyRuntime';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { readCliUpdateFactsForThisCli } from '@/cli/runtime/update/cliUpdateFacts';
 import type { startDaemonMachineRegistration } from '../machine/startDaemonMachineRegistration';
 import {
@@ -27,7 +29,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { NormalizedLocalServiceInventorySnapshot } from '../local/services/inventory/scanner';
 import type { LocalServicesDaemonRuntime } from '../local/services/runtime';
 import type { MachineResourceSummary } from '../resources/machineResourceSummary';
-import packageJson from '../../../package.json';
+import packageJson from '../../../package.json' with { type: 'json' };
 import type { PersistedTakeoverAdmissionWaiter } from '../spawn/persistedTakeoverAdmission';
 import type {
   ExternalSessionPersistedTakeoverAdmissionOwner,
@@ -46,32 +48,30 @@ import type { WorkflowRecoveryTrigger } from '@/daemon/workflows/recovery';
 import { createRunnerBrokerReadinessApplicationLifecycle } from '../peer/mediation/loopback/runnerBrokerReadinessApplication';
 import type { StartPeerMediationLoopbackInput } from '../peer/mediation/rpc/startLoopback';
 import type { DaemonProviderBrokerRuntime } from '@/providers/broker/daemonProviderBrokerRuntime';
+import { createMachineRoleActivationRuntime, type MachineRoleActivationRuntime } from '../roles/machineRoleActivation';
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import type { ExecutionRunManagedProviderSourceOpener } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
 import type { DirectRouteGrantTrustRoot } from '../peer/mediation/verifyDirectRouteGrant';
 import type { ManagedActivityRpcOwner } from '@/api/machine/rpcHandlers.managedActivity';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readInstallationIdentityIfExistsSync } from '../identity/store';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
-import type { prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
-import { readRequesterHomeWithinActionLifetime } from '../sessionEncryption/requesterCurrentness';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { projectDaemonRequesterWorkAttribution, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
+import { createWorkflowRunMachineTransport } from '../workflows/workflowMachineTransport';
+import { retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '../workflows/requesterCustody';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 
 /** The installed host's passive source Action composition; it never reads a remote OS path. */
 export function createProjectFiniteSourceManifestInspector(params: Readonly<{
-  api: Pick<ApiClient, 'getMachine'>;
   credentials: StoredCredentials;
   serverId: string;
   serverHttpBaseUrl: string;
   accountId: string;
   ingress: RpcHandlerContext;
-  isCurrent(): Promise<boolean>;
 }>): NonNullable<ProjectFiniteActionRuntime['inspectSourceProjectManifest']> {
-  return async ({ source, signal }) => {
+  return async ({ source, signal, command }) => {
     const phase = async <T>(name: string, read: () => T | Promise<T>): Promise<T> => {
       const startedAt = performance.now();
       let status: 'completed' | 'failed' = 'failed';
@@ -85,72 +85,52 @@ export function createProjectFiniteSourceManifestInspector(params: Readonly<{
       { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId },
       { ProjectDefinitionInspectOutputSchema },
       { buildActionExecutorContextForRpc },
+      { dispatchOriginalAccountAction, readExternalActionRequesterInvocation },
     ] = await Promise.all([
       import('@/server/serverProfiles'),
       import('@happier-dev/protocol/actions/projectDefinitionActionFamily'),
       import('@/rpc/handlers/_actionDispatchAdapter'),
+      import('@/api/externalActionExecutionAuthorization'),
     ]);
     const sourceSignal = AbortSignal.any([params.ingress.signal, signal]);
-    const assertSourceCurrent = async () => {
-      if (sourceSignal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
-      if (!await params.isCurrent()) throw Object.assign(new Error('project_requester_credentials_unavailable'), { code: 'project_requester_credentials_unavailable' });
+    const assertNotCancelled = () => {
       if (sourceSignal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
     };
     if (!await isServerProfileHomeIdentity(params.serverId, source.serverId)) throw Object.assign(new Error('target_mismatch'), { code: 'target_mismatch' });
-    const assertSourceCustody = async () => {
-      await assertSourceCurrent();
-      let machine: Awaited<ReturnType<ApiClient['getMachine']>>;
-      try {
-        machine = await runWithServerHttpBaseUrl(params.serverHttpBaseUrl,
-          () => params.api.getMachine(source.machineId, { signal: sourceSignal }));
-      } catch {
-        await assertSourceCurrent();
-        throw Object.assign(new Error('project_source_declaration_unavailable'), { code: 'project_source_declaration_unavailable' });
-      }
-      await assertSourceCurrent();
-      if (machine?.id !== source.machineId || machine.access?.custodian.accountId !== params.accountId) {
-        throw Object.assign(new Error('project_requester_credentials_unavailable'), { code: 'project_requester_credentials_unavailable' });
-      }
-    };
-    await phase('custody_before', assertSourceCustody);
     const serverIdentityId = await resolveServerProfileHomeIdentityId(params.serverId);
-    const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
-    const executor = createCliActionExecutorFromCredentials({
-      credentials: params.credentials, serverId: params.serverId,
-      serverApiUrl: params.serverHttpBaseUrl, machineId: source.machineId,
-      ...(serverIdentityId ? { serverIdentityId } : {}),
-      pluginActionExecutionOwner: 'current_process',
-      readCredentials: async () => { await assertSourceCurrent(); return params.credentials; },
-    });
     const context = buildActionExecutorContextForRpc({
       serverId: params.serverId, signal: sourceSignal,
       callerAuthority: params.ingress.callerAuthority, sessionActionOrigin: params.ingress.sessionActionOrigin,
       localActionContext: params.ingress.localActionContext, runtimeAccountId: params.accountId,
+      callerInputAuthorization: params.ingress.callerInputAuthorization,
     });
-    let result: Awaited<ReturnType<typeof executor.execute>>;
+    let result: Awaited<ReturnType<typeof dispatchOriginalAccountAction>>;
     try {
       result = await phase('source_action', () => runTracedExternalActionStage('projects.inspect',
         params.ingress.callerInputAuthorization?.binding.requestId ?? params.ingress.transportRequestId,
-        'source_inspection', () => executor.execute('projects.inspect', { workspace: {
+        'source_inspection', () => dispatchOriginalAccountAction({ actionId: 'projects.inspect', input: { workspace: {
         serverId: source.serverId, workspaceId: source.id,
         machineId: source.machineId, rootPath: source.rootPath,
-      } }, { ...context,
-        ...(!params.ingress.localActionContext?.surface && !params.ingress.sessionActionOrigin ? { surface: 'api' as const } : {}),
-        externalActionTarget: { kind: 'machine', machineId: source.machineId },
+      }, read: { kind: 'execution', ...(command ? { command } : {}) } }, requestId: randomUUID(),
+        target: { kind: 'machine', machineId: source.machineId }, credentials: params.credentials,
+        serverHttpBaseUrl: params.serverHttpBaseUrl, ...(serverIdentityId ? { serverIdentityId } : {}),
+        authority: context.authority ?? 'account_automation', invocation: readExternalActionRequesterInvocation(context),
+        signal: sourceSignal,
       })));
     } catch (error) {
-      await assertSourceCurrent();
+      assertNotCancelled();
       const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
         ? error.code : 'project_source_declaration_unavailable';
       throw Object.assign(new Error(code), { code });
     }
-    await assertSourceCurrent();
+    assertNotCancelled();
+    if (!result) throw Object.assign(new Error('project_source_declaration_unavailable'), { code: 'project_source_declaration_unavailable' });
     if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
     const output = ProjectDefinitionInspectOutputSchema.safeParse(result.result);
-    if (!output.success) throw Object.assign(new Error('project_source_declaration_unavailable'), { code: 'project_source_declaration_unavailable' });
-    await phase('custody_after', assertSourceCustody);
+    if (!output.success) throw Object.assign(new Error('invalid_action_output'), { code: 'invalid_action_output' });
     return { ...output.data.definition, commands: output.data.commands,
-      environmentExecutionInputs: output.data.environmentExecutionInputs };
+      toolchainExecutionInputs: output.data.toolchainExecutionInputs,
+      ...(output.data.commandExecutedFiles ? { commandExecutedFiles: output.data.commandExecutedFiles } : {}) };
   };
 }
 
@@ -165,6 +145,8 @@ type BootstrapRuntime = Omit<
   | 'connectedServiceQuotasLoopHandle'
 >;
 
+type WorkflowRecovery = (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void>;
+
 type MachineSyncRuntime = Parameters<typeof startDaemonMachineRegistration>[0]['onMachineSyncRuntime'] extends (
   runtime: infer Runtime,
 ) => void
@@ -175,10 +157,20 @@ export function createDaemonMachineBootstrapRuntime(
   params: Readonly<{
     api: ApiClient;
     controlPort: number;
+    organizationPolicySummaryV1?: BootstrapRuntime['organizationPolicySummaryV1'];
+    onMachineControlReadinessChange?: ApiMachineClientLifecycleDependencies['onMachineControlReadinessChange'];
     credentials: StoredCredentials;
+    providerAccountSettings?: BootstrapRuntime['providerAccountSettings'];
+    providerAccountUsageStore?: BootstrapRuntime['providerAccountUsageStore'];
+    secretSources?: BootstrapRuntime['secretSources'];
+    savedSecretOperationContext?: BootstrapRuntime['savedSecretOperationContext'];
     requesterServerId?: BootstrapRuntime['requesterServerId'];
     resolveCurrentMachineExecutionOriginContext?: BootstrapRuntime['resolveCurrentMachineExecutionOriginContext'];
+    resolveCurrentServerIdentityId?: ApiMachineClientLifecycleDependencies['resolveCurrentServerIdentityId'];
+    homeApplicationUrl?: ApiMachineClientLifecycleDependencies['homeApplicationUrl'];
     resolveRequesterSessionRuntimeContext?: BootstrapRuntime['resolveRequesterSessionRuntimeContext'];
+    readRequesterNativeOfferedModel?: ApiMachineClientLifecycleDependencies['readRequesterNativeOfferedModel'];
+    multiProviderPoolLaunch?: ApiMachineClientLifecycleDependencies['multiProviderPoolLaunch'];
     readRequesterSessionCredentialBindings?: BootstrapRuntime['readRequesterSessionCredentialBindings'];
     releaseRequesterSessionRuntimeContext?: BootstrapRuntime['releaseRequesterSessionRuntimeContext'];
     dispatchSessionFollowOccurrence?: BootstrapRuntime['dispatchSessionFollowOccurrence'];
@@ -187,6 +179,8 @@ export function createDaemonMachineBootstrapRuntime(
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;
     workspaceSyncHandoffAdapter?: WorkspaceSyncHandoffAdapter;
     workspaceSync?: ApiMachineClientLifecycleDependencies['workspaceSync'];
+    openManagedProjectWorkspace?: ApiMachineClientLifecycleDependencies['openManagedProjectWorkspace'];
+    withSessionAccountContext?: ApiMachineClientLifecycleDependencies['withSessionAccountContext'];
     onMachineMetadataChanged?: ApiMachineClientLifecycleDependencies['onMachineMetadataChanged'];
     onProjectOperationInspection?: ApiMachineClientLifecycleDependencies['onProjectOperationInspection'];
     createWorkspaceSyncRuntime?: (input: Readonly<{
@@ -205,7 +199,7 @@ export function createDaemonMachineBootstrapRuntime(
       readProjectFiniteLoad?: ApiMachineClientLifecycleDependencies['readProjectFiniteLoad'];
     }>;
     runtimeId: string;
-    publicReleaseChannel: NonNullable<DaemonState['publicReleaseChannel']>;
+    publicReleaseChannel: PublicReleaseRingLabel;
     startupSource: string;
     serviceLabel: string | undefined;
     transferRuntimeStatePublisher: Readonly<{
@@ -215,9 +209,12 @@ export function createDaemonMachineBootstrapRuntime(
     spawnSessionForInternalResume: BootstrapRuntime['spawnSessionForInternalResume'];
     onActivationRejected?: BootstrapRuntime['onActivationRejected'];
     stopSession: BootstrapRuntime['stopSession'];
+    purgeBrowserStorageForSessionDeleted?: BootstrapRuntime['purgeBrowserStorageForSessionDeleted'];
     sessionRunnerStatus?: BootstrapRuntime['sessionRunnerStatus'];
     awaitAgentSessionOpen: BootstrapRuntime['awaitAgentSessionOpen'];
+    prestartSessionHost?: BootstrapRuntime['prestartSessionHost'];
     isSessionAlreadyRunning: BootstrapRuntime['isSessionAlreadyRunning'];
+    isSessionRespawnPending?: BootstrapRuntime['isSessionRespawnPending'];
     loadLocalSessionMetadataForHandoff: BootstrapRuntime['loadLocalSessionMetadataForHandoff'];
     resolveHostedSessionWorkingDirectory?: (sessionId: string) => Promise<string | null>;
     beforeShutdown: BootstrapRuntime['beforeShutdown'];
@@ -227,28 +224,43 @@ export function createDaemonMachineBootstrapRuntime(
     prepareServerTransportForReconnect?: BootstrapRuntime['prepareServerTransportForReconnect'];
     acquireWorkspaceSyncMachineIngress?: BootstrapRuntime['acquireWorkspaceSyncMachineIngress'];
     acquireLocalServicePreviewApplication?: BootstrapRuntime['acquireLocalServicePreviewApplication'];
+    resolveServiceExport?: BootstrapRuntime['resolveServiceExport'];
+    onServiceExportTunnelsReady?: BootstrapRuntime['onServiceExportTunnelsReady'];
+    acquireServiceExportForward?: ApiMachineClientLifecycleDependencies['acquireServiceExportForward'];
+    resolveLocalServicePreviewApplication?: BootstrapRuntime['resolveLocalServicePreviewApplication'];
     directTransferRegistryHost: BootstrapRuntime['directTransferRegistryHost'];
     daemonServerWorkScheduler: BootstrapRuntime['daemonServerWorkScheduler'];
+    sessionLaunchActivity?: SessionLaunchActivity;
+    waitForExternalSessionIdentityBackfill?: BootstrapRuntime['waitForExternalSessionIdentityBackfill'];
+    migrateLegacySessionState?: BootstrapRuntime['migrateLegacySessionState'];
     publicProfileRefreshHandle?: BootstrapRuntime['publicProfileRefreshHandle'];
     cancelConnectedServiceRuntimeAuthRecovery?: BootstrapRuntime['cancelConnectedServiceRuntimeAuthRecovery'];
     checkRuntimeAuthUsageLimitRecovery?: BootstrapRuntime['checkRuntimeAuthUsageLimitRecovery'];
+    wakeRuntimeAuthRecoveryPresentation?: BootstrapRuntime['wakeRuntimeAuthRecoveryPresentation'];
     retryTemporaryThrottleNow?: BootstrapRuntime['retryTemporaryThrottleNow'];
     readTemporaryThrottleRecovery?: BootstrapRuntime['readTemporaryThrottleRecovery'];
     cancelTemporaryThrottleRecovery?: BootstrapRuntime['cancelTemporaryThrottleRecovery'];
     setDaemonServerWorkOnline: BootstrapRuntime['setDaemonServerWorkOnline'];
     onMachineConnectionOnline: NonNullable<BootstrapRuntime['onMachineConnectionOnline']>;
+    cleanupArchivedManagedCheckout?: BootstrapRuntime['cleanupArchivedManagedCheckout'];
     orphanedDeadDaemonSessions?: BootstrapRuntime['orphanedDeadDaemonSessions'];
     reconcileConnectedServicesProjection: Parameters<ApiMachineClient['onConnectedServicesProjection']>[0];
     subscribeConnectedAccountInvalidations?: BootstrapRuntime['subscribeConnectedAccountInvalidations'];
     isShuttingDown: BootstrapRuntime['isShuttingDown'];
     admissionDrain?: DaemonAdmissionDrain;
     managedActivity?: Pick<ManagedActivityRpcOwner, 'activity' | 'admissionDrain'>;
+    machineReboot?: ApiMachineClientLifecycleDependencies['machineReboot'];
     isPublicationQuiescing?: () => boolean;
     readSpawnFailureLimits?: ApiMachineClientLifecycleDependencies['readSpawnFailureLimits'];
+    readMachineEffectiveCores?: ApiMachineClientLifecycleDependencies['readMachineEffectiveCores'];
+    readMachineSecurityAgentUse?: ApiMachineClientLifecycleDependencies['readMachineSecurityAgentUse'];
+    readMachineSecurityPrivateRoutes?: ApiMachineClientLifecycleDependencies['readMachineSecurityPrivateRoutes'];
     ownerRemainder?: ApiMachineClientLifecycleDependencies['ownerRemainder'];
+    agentIsolation?: ApiMachineClientLifecycleDependencies['agentIsolation'];
     getServerFeaturesSnapshot?: BootstrapRuntime['getServerFeaturesSnapshot'];
     resolvePeerMediationTrustRoots?: () => readonly DirectRouteGrantTrustRoot[];
     refreshServerFeaturesSnapshot?: ApiMachineClientLifecycleDependencies['resolveServerFeaturesSnapshot'];
+    onHomeGovernanceChanged?: ApiMachineClientLifecycleDependencies['onHomeGovernanceChanged'];
     liveStreamCaptureRegistry?: MachineLiveStreamCaptureRegistry;
     readActiveLiveStreamControlLease?: (leaseInput: Readonly<{
       streamId: string;
@@ -262,13 +274,21 @@ export function createDaemonMachineBootstrapRuntime(
     machineResourceSummary?: MachineResourceSummary;
     resolveManagedPurposeBindingIntent?: BootstrapRuntime['resolveManagedPurposeBindingIntent'];
     resolveManagedPurposeBindingIntentSelection?: BootstrapRuntime['resolveManagedPurposeBindingIntentSelection'];
+    observeConnectedAccountTargetAvailability?: BootstrapRuntime['observeConnectedAccountTargetAvailability'];
+    readConnectedPoolBrokerSelection?: BootstrapRuntime['readConnectedPoolBrokerSelection'];
+    teamCredentialNativeSource?: BootstrapRuntime['teamCredentialNativeSource'];
     mcpServers?: BootstrapRuntime['mcpServers'];
     openTeamDirect?: BootstrapRuntime['openTeamDirect'];
     prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
     openAccountConnectionManagedConsumerSource?: ExecutionRunManagedProviderSourceOpener;
     createAgentCatalogObservation?: BootstrapRuntime['createAgentCatalogObservation'];
+    connectedAccountUsage?: BootstrapRuntime['connectedAccountUsage'];
+    connectedAccountProviderRequestAuth?: BootstrapRuntime['connectedAccountProviderRequestAuth'];
+    listProviderConnectedAccountProfiles?: BootstrapRuntime['listProviderConnectedAccountProfiles'];
     onAutomationWorkerStarted?: (worker: AutomationWorkerHandle) => void;
-    onPublicVoiceModelPackRuntimeReady?: (runtime: DaemonPublicVoiceModelPackRuntime | null) => void;
+    onPublicVoiceModelPackRuntimeReady?: (runtime: DaemonPublicVoiceModelPackRuntime | null, worker: VoiceInferenceWorkerHandle | null) => void;
+    /** The Machine's role set (P03-ROLES-POLICY). Missing = every core role (today). */
+    machineRoles?: BootstrapRuntime['machineRoles'];
     /** Live canonical Workflow feature decision. Missing/unknown remains disabled. */
     isWorkflowFeatureEnabled?: () => boolean;
     prepareApiMachineForSessions?: (apiMachine: ApiMachineClient) => void;
@@ -280,18 +300,28 @@ export function createDaemonMachineBootstrapRuntime(
       operations: ExternalSessionHostOperationSet,
     ) => Promise<ExternalSessionHostOperationInstallation>;
     readMaterializedStateObservationBinding?: BootstrapRuntime['readMaterializedStateObservationBinding'];
+    resolveExecutionRunLiveBrokerAuthority?: BootstrapRuntime['resolveExecutionRunLiveBrokerAuthority'];
+    withSessionConfigOptionEnvironment?: BootstrapRuntime['withSessionConfigOptionEnvironment'];
+    readSessionConnectedServiceAuthOptions?: BootstrapRuntime['readSessionConnectedServiceAuthOptions'];
     externalActionIngressOwner?: ExternalActionIngressOwner;
     createWorkflowRunCoordinatorForMachine?: (input: Readonly<{
       machineId: string;
+      onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
+      requesterCredentials?: StoredCredentials;
+      requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+      savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+      machineAdmissionTransport: NonNullable<Parameters<typeof startAutomationWorker>[0]['machineAdmissionTransport']>;
+      machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
+      runActionOperation?: import('@happier-dev/protocol').ActionExecutorDeps['runActionOperation'];
+      resolveActionRequesterContext?: ReturnType<typeof createWorkflowRunMachineTransport>['resolveActionRequesterContext'];
+    }>) => ReturnType<typeof createProductionWorkflowRunCoordinator> | Promise<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
+    createWorkflowRecoveryForMachine?: (input: Readonly<{
+      machineId: string;
+      requesterCredentials?: StoredCredentials;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       machineAdmissionTransport: NonNullable<Parameters<typeof startAutomationWorker>[0]['machineAdmissionTransport']>;
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
-    }>) => ReturnType<typeof createProductionWorkflowRunCoordinator>;
-    createWorkflowRecoveryForMachine?: (input: Readonly<{
-      machineId: string;
-      machineAdmissionTransport: NonNullable<Parameters<typeof startAutomationWorker>[0]['machineAdmissionTransport']>;
-      machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
-    }>) => (trigger: WorkflowRecoveryTrigger) => Promise<void>;
+    }>) => WorkflowRecovery | Promise<WorkflowRecovery>;
     /** Starts the provider-broker application against the authoritative
      * registered Machine identity. A successful installation — never a
      * manifest or schema — is what makes the daemon advertise
@@ -301,6 +331,9 @@ export function createDaemonMachineBootstrapRuntime(
       apiMachine: ApiMachineClient;
     }>) => Promise<Readonly<{
       accountConnectionIngress?: boolean;
+      /** The application also serves brokered Action operations (advertised with the ingress). */
+      actionOperationIngress?: boolean;
+      quotaReadIngress?: boolean;
       resolveProviderBrokerApplicationTarget: NonNullable<NonNullable<
         StartPeerMediationLoopbackInput['irohMachineAdmission']
       >['resolveProviderBrokerApplicationTarget']>;
@@ -315,24 +348,33 @@ export function createDaemonMachineBootstrapRuntime(
   // The same authenticated constructor facts used by Machine work-summary
   // composition. A later claim cannot choose its Account, Home or installation.
   const automationHomeId = params.requesterServerId ?? configuration.activeServerId;
-  const machineSkillHomeUrl = resolveServerHttpBaseUrl();
+  const readMachineSkillHomeUrl = captureServerHttpBaseUrl();
   const automationAccountId = readAccountIdFromToken(params.credentials.token);
   const automationInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
   const runnerBrokerReadinessApplication = createRunnerBrokerReadinessApplicationLifecycle({
     authorize: async (request, signal) => await params.api.authorizeRunnerBrokerReadiness(request, signal),
-    checkLocalCurrentness: async (currentness, signal) => await providerBrokerApplication
-      ?.checkRunnerCredentialSelectionCurrentness(currentness, signal) ?? 'update_required',
+    checkLocalCurrentness: async (currentness, signal) => await providerBrokerApplication()
+      ?.checkRunnerCredentialSelectionCurrentness(currentness, signal) ?? { kind: 'update_required' },
   });
   let connectedApiMachine: ApiMachineClient | null = null;
   let unsubscribeLocalServiceSummary: (() => void) | null = null;
   let unsubscribeLocalServiceConnection: (() => void) | null = null;
   let unsubscribeResourcePublication: (() => void) | null = null;
-  let providerBrokerApplication: Awaited<ReturnType<NonNullable<
-    typeof params.startProviderBrokerApplication
-  >>> | null = null;
-  let providerBrokerApplicationMachineId: string | null = null;
-  let providerBrokerApplicationApiMachine: ApiMachineClient | null = null;
-  let workflowRecovery: ((trigger: WorkflowRecoveryTrigger) => Promise<void>) | null = null;
+  type ProviderBrokerApplication = Awaited<ReturnType<NonNullable<typeof params.startProviderBrokerApplication>>>;
+  // The `broker` Machine role owns the provider-broker application for the registered Machine: it
+  // starts only while the role is active, and follows the role set. Re-created when the
+  // registered Machine changes; kept across Machine transport replacement.
+  let brokerRole: Readonly<{ machineId: string; runtime: MachineRoleActivationRuntime }> | null = null;
+  let brokerIngressApiMachine: ApiMachineClient | null = null;
+  const providerBrokerApplication = (): ProviderBrokerApplication | null =>
+    (brokerRole?.runtime.get('broker')?.application as ProviderBrokerApplication | undefined) ?? null;
+  const stopBrokerRole = async () => {
+    const retiring = brokerRole;
+    brokerRole = null;
+    await retiring?.runtime.stop();
+  };
+  let workflowRecovery: WorkflowRecovery | null = null;
+  const workflowRecoveryCancellation = new AbortController();
   let workspaceSyncReadiness: WorkspaceSyncRuntimeReadinessV1 | null = null;
   let workspaceSyncPublicationTail = Promise.resolve();
   const publishWorkspaceSyncEvent = (): void => {
@@ -359,13 +401,38 @@ export function createDaemonMachineBootstrapRuntime(
     workspaceSyncReadiness = readiness;
     publishWorkspaceSyncEvent();
   };
+  let worker: VoiceInferenceWorkerHandle | null = null;
+  let workerMachineId: string | null = null;
+  function readOrStartInferenceWorker(runtimeMachineId: string, accountId: string | null): VoiceInferenceWorkerHandle {
+    if (worker && workerMachineId === runtimeMachineId) return worker;
+    if (worker) throw new Error('inference_worker_machine_identity_changed');
+    workerMachineId = runtimeMachineId;
+    worker = createDeferredVoiceInferenceWorker(async () => {
+        const [{ startVoiceInferenceWorker }, { createDaemonPublicVoiceModelPackRuntime }, { readVoiceInferencePaths }] = await Promise.all([
+          import('../voiceInference/voiceInferenceWorker'),
+          import('../voiceInference/publicModelPacks/runtime'),
+          import('../voiceInference/voiceInferencePaths'),
+        ]);
+        const publicModelPacks = accountId ? createDaemonPublicVoiceModelPackRuntime({
+          accountId, machineId: runtimeMachineId, happyHomeDir: configuration.happyHomeDir,
+          paths: readVoiceInferencePaths(),
+        }) : undefined;
+        const worker = await startVoiceInferenceWorker({ publicModelPacks });
+        return { worker, publicModelPacks: publicModelPacks ?? null };
+      }, params.onPublicVoiceModelPackRuntimeReady);
+    return worker;
+  }
   let workspaceSyncService: ApiMachineClientLifecycleDependencies['workspaceSync'];
   return {
+    readInferenceWorker: () => worker,
+    startSharedInferenceWorkerForMachine: readOrStartInferenceWorker,
+    stopInferenceWorker: async () => { await worker?.stop(); },
     // Routing attachment may fail after this client has accepted finite work.
     // Retire its existing custody even while attempt cleanup is still awaiting
     // another resource and the session-facing routing projection is null.
     retireProjectFiniteExecution: async () => await connectedApiMachine?.retireProjectFiniteExecution(),
     cliVersion: packageJson.version,
+    ...(params.organizationPolicySummaryV1 ? { organizationPolicySummaryV1: params.organizationPolicySummaryV1 } : {}),
     // K5 (plan R13): published with the daemon-owned metadata and republished on each update outcome.
     readCliUpdateFacts: readCliUpdateFactsForThisCli,
     watchCliUpdateRecord: (onChange) => watchLastCliUpdateResult({
@@ -375,6 +442,12 @@ export function createDaemonMachineBootstrapRuntime(
       onError: (error) => logger.warn('[DAEMON RUN] Stopped watching the CLI update record; the next daemon start republishes it', error),
     }),
     credentials: params.credentials,
+    peerMediationApi: params.api,
+    ...(params.machineRoles ? { machineRoles: params.machineRoles } : {}),
+    providerAccountSettings: params.providerAccountSettings,
+    ...(params.providerAccountUsageStore ? { providerAccountUsageStore: params.providerAccountUsageStore } : {}),
+    secretSources: params.secretSources,
+    savedSecretOperationContext: params.savedSecretOperationContext,
     publicProfileRefreshHandle: params.publicProfileRefreshHandle,
     ...(params.requesterServerId ? { requesterServerId: params.requesterServerId } : {}),
     ...(params.resolveCurrentMachineExecutionOriginContext
@@ -394,8 +467,12 @@ export function createDaemonMachineBootstrapRuntime(
       ? { deviceLocalSecretStorage: params.deviceLocalSecretStorage }
       : {}),
     daemonServerWorkScheduler: params.daemonServerWorkScheduler,
+    ...(params.sessionLaunchActivity ? { sessionLaunchActivity: params.sessionLaunchActivity } : {}),
+    ...(params.waitForExternalSessionIdentityBackfill ? { waitForExternalSessionIdentityBackfill: params.waitForExternalSessionIdentityBackfill } : {}),
+    ...(params.migrateLegacySessionState ? { migrateLegacySessionState: params.migrateLegacySessionState } : {}),
     setDaemonServerWorkOnline: params.setDaemonServerWorkOnline,
     onMachineConnectionOnline: params.onMachineConnectionOnline,
+    ...(params.cleanupArchivedManagedCheckout ? { cleanupArchivedManagedCheckout: params.cleanupArchivedManagedCheckout } : {}),
     orphanedDeadDaemonSessions: params.orphanedDeadDaemonSessions,
     isPublicationQuiescing: params.isPublicationQuiescing,
     reconcileConnectedServicesProjection: params.reconcileConnectedServicesProjection,
@@ -415,6 +492,8 @@ export function createDaemonMachineBootstrapRuntime(
     isShuttingDown: params.isShuttingDown,
     ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),
     ...(params.machineIrohRuntime ? { machineIrohRuntime: params.machineIrohRuntime } : {}),
+    ...(params.resolveServiceExport ? { resolveServiceExport: params.resolveServiceExport } : {}),
+    ...(params.onServiceExportTunnelsReady ? { onServiceExportTunnelsReady: params.onServiceExportTunnelsReady } : {}),
     ...(params.prepareServerTransportForReconnect
       ? { prepareServerTransportForReconnect: params.prepareServerTransportForReconnect }
       : {}),
@@ -423,6 +502,9 @@ export function createDaemonMachineBootstrapRuntime(
       : {}),
     ...(params.acquireLocalServicePreviewApplication
       ? { acquireLocalServicePreviewApplication: params.acquireLocalServicePreviewApplication }
+      : {}),
+    ...(params.resolveLocalServicePreviewApplication
+      ? { resolveLocalServicePreviewApplication: params.resolveLocalServicePreviewApplication }
       : {}),
     ...(params.getServerFeaturesSnapshot
       ? { getServerFeaturesSnapshot: params.getServerFeaturesSnapshot }
@@ -446,22 +528,36 @@ export function createDaemonMachineBootstrapRuntime(
       // Optional Skills demand is bound before connection; unavailable Home identity
       // does not prevent unrelated daemon startup. The next existing bootstrap may recover it.
       const machineSkillTarget = await resolveMachineSkillInstallTarget({ serverId: automationHomeId,
-        serverHttpBaseUrl: machineSkillHomeUrl, machineId: registeredMachine.id }).catch(error => {
+        serverHttpBaseUrl: readMachineSkillHomeUrl(), machineId: registeredMachine.id }).catch(error => {
           logger.debug('[DAEMON RUN] Machine Skill install Home unavailable', { message: String(error) });
           return null;
         });
       if (!machineSkillTarget) logger.debug('[DAEMON RUN] Machine Skill installs require the current Home identity');
-      const apiMachine = params.api.machineSyncClient(registeredMachine, {
+      const apiMachine = await params.api.machineSyncClient(registeredMachine, {
             runtimeId: params.runtimeId,
             cliVersion: packageJson.version,
-            publicReleaseChannel: params.publicReleaseChannel,
+            ...(params.publicReleaseChannel === 'alpha' ? {} : { publicReleaseChannel: params.publicReleaseChannel }),
             startupSource: params.startupSource,
             serviceManaged: params.startupSource === 'background-service',
             ...(params.serviceLabel ? { serviceLabel: params.serviceLabel } : null),
           }, {
             controlPort: params.controlPort,
+            acquireServiceExportForward: params.acquireServiceExportForward,
+            onMachineControlReadinessChange: params.onMachineControlReadinessChange,
+            ...(params.resolveCurrentServerIdentityId ? { resolveCurrentServerIdentityId: params.resolveCurrentServerIdentityId } : {}),
+            homeApplicationUrl: params.homeApplicationUrl,
             isDaemonQuiescing: params.isPublicationQuiescing ?? params.isShuttingDown,
             readSpawnFailureLimits: params.readSpawnFailureLimits,
+            readMachineEffectiveCores: params.readMachineEffectiveCores,
+            readMachineSecurityAgentUse: params.readMachineSecurityAgentUse,
+            readMachineSecurityPrivateRoutes: params.readMachineSecurityPrivateRoutes,
+            ...(params.readRequesterNativeOfferedModel
+              ? { readRequesterNativeOfferedModel: params.readRequesterNativeOfferedModel }
+              : {}),
+            ...(params.multiProviderPoolLaunch
+              ? { multiProviderPoolLaunch: params.multiProviderPoolLaunch }
+              : {}),
+            agentIsolation: params.agentIsolation,
             ownerRemainder: params.ownerRemainder,
             ...(machineSkillTarget ? { machineSkillInstalls: {
               target: machineSkillTarget, libraryServerIdentityId: machineSkillTarget.serverIdentityId,
@@ -472,10 +568,10 @@ export function createDaemonMachineBootstrapRuntime(
                   await readStoredCredentialsForServerId(automationHomeId))) return;
                 signal.throwIfAborted();
                 const currentTarget = await resolveMachineSkillInstallTarget({ serverId: automationHomeId,
-                  serverHttpBaseUrl: machineSkillHomeUrl, machineId: registeredMachine.id, signal });
+                  serverHttpBaseUrl: readMachineSkillHomeUrl(), machineId: registeredMachine.id, signal });
                 if (!currentTarget || currentTarget.serverIdentityId !== machineSkillTarget.serverIdentityId) return;
                 const service = createMachineSkillHostService({ credentials: params.credentials, serverId: automationHomeId,
-                  serverHttpBaseUrl: machineSkillHomeUrl, target: currentTarget });
+                  serverHttpBaseUrl: readMachineSkillHomeUrl(), target: currentTarget });
                 const outcome = await service.refresh({ signal, ...(artifactIds ? { artifactIds } : {}) });
                 if (outcome.row.status === 'conflict' || outcome.row.status === 'unavailable') {
                   logger.warn('[DAEMON RUN] Machine Skill refresh receipt unavailable', { status: outcome.row.status });
@@ -488,7 +584,12 @@ export function createDaemonMachineBootstrapRuntime(
                 ...(params.stopRequesterSessionForHandoff ? { stopForHandoff: params.stopRequesterSessionForHandoff } : {}) },
             } : {}),
             ...(params.managedActivity ? { managedActivity: params.managedActivity } : {}),
+            ...(params.machineReboot ? { machineReboot: params.machineReboot } : {}),
             ...(params.onMachineMetadataChanged ? { onMachineMetadataChanged: params.onMachineMetadataChanged } : {}),
+            onWorkflowReplyReturned: async workflowRunId => {
+              if (connectedApiMachine !== apiMachine || (params.isPublicationQuiescing ?? params.isShuttingDown)()) return;
+              await workflowRecovery?.('control', undefined, workflowRunId);
+            },
             ...(params.onProjectOperationInspection ? { onProjectOperationInspection: params.onProjectOperationInspection } : {}),
             ...(params.directPeerServerLifecycle ? { directPeerServerLifecycle: params.directPeerServerLifecycle } : {}),
             ...(params.liveStreamCaptureRegistry ? { liveStreamCaptureRegistry: params.liveStreamCaptureRegistry } : {}),
@@ -497,18 +598,23 @@ export function createDaemonMachineBootstrapRuntime(
               ? { workspaceSyncHandoffAdapter }
               : {}),
             ...(workspaceSync ? { workspaceSync } : {}),
+            ...(params.openManagedProjectWorkspace ? { openManagedProjectWorkspace: params.openManagedProjectWorkspace } : {}),
+            ...(params.withSessionAccountContext ? { withSessionAccountContext: params.withSessionAccountContext } : {}),
             ...(workspaceRuntime?.createProjectFiniteRuntime
               ? { createProjectFiniteRuntime: workspaceRuntime.createProjectFiniteRuntime }
               : {}),
             ...(workspaceRuntime?.readProjectFiniteLoad
               ? { readProjectFiniteLoad: workspaceRuntime.readProjectFiniteLoad }
               : {}),
+            getServerFeaturesSnapshot: params.getServerFeaturesSnapshot,
+            onHomeGovernanceChanged: params.onHomeGovernanceChanged,
             ...(params.refreshServerFeaturesSnapshot || params.getServerFeaturesSnapshot
               ? {
-                  resolveServerFeaturesSnapshot: async () =>
-                    params.refreshServerFeaturesSnapshot
-                      ? await params.refreshServerFeaturesSnapshot()
-                      : params.getServerFeaturesSnapshot?.(),
+                  resolveServerFeaturesSnapshot: async () => {
+                    const snapshot = params.getServerFeaturesSnapshot?.();
+                    if (snapshot?.status === 'ready') return snapshot;
+                    return await params.refreshServerFeaturesSnapshot?.() ?? snapshot;
+                  },
                 }
               : {}),
       });
@@ -541,46 +647,66 @@ export function createDaemonMachineBootstrapRuntime(
           });
         });
       }
-      const recoverWorkflowRuns = params.createWorkflowRecoveryForMachine?.({
-        machineId: registeredMachine.id,
-        machineAdmissionTransport: async (request, options) =>
-          await apiMachine.enqueueSessionPendingByMachine(request, options),
-        machineActionDirectTargetTransport: {
-          machineId: registeredMachine.id,
-          invoke: async (method, request, options) => await apiMachine.invokeLocalMachineAction(method, request, options),
-        },
-      });
-      workflowRecovery = recoverWorkflowRuns
-        ? async (trigger) => {
+      const createWorkflowRecovery = params.createWorkflowRecoveryForMachine;
+      let recoverWorkflowRuns: Promise<WorkflowRecovery> | undefined;
+      workflowRecovery = createWorkflowRecovery
+        ? async (trigger, signal, workflowRunId) => {
             if (params.isWorkflowFeatureEnabled?.() !== true) return;
-            await recoverWorkflowRuns(trigger);
+            const recover = await (recoverWorkflowRuns ??= (async () => {
+              // Startup recovery reads this installed Account's storage. Carry
+              // that same held identity into the host-private native reader.
+              const requesterWorkAttributionV1 = projectDaemonRequesterWorkAttribution(
+                automationAccountId && automationInstallationId ? { serverId: automationHomeId,
+                  custodianAccountId: automationAccountId, machineId: registeredMachine.id,
+                  installationId: automationInstallationId } : null,
+                await params.resolveCurrentServerIdentityId?.() ?? null,
+              );
+              return createWorkflowRecovery({
+                machineId: registeredMachine.id,
+                machineAdmissionTransport: async (request, options) =>
+                  await apiMachine.enqueueSessionPendingByMachine(request, options),
+                machineActionDirectTargetTransport: {
+                  machineId: registeredMachine.id,
+                  machineServiceAction: request => apiMachine.executeMachineServiceAction(request),
+                  invoke: async (method, request, options) => await apiMachine.invokeLocalMachineAction(method, request, {
+                    ...options,
+                    ...(requesterWorkAttributionV1 ? { localActionContext: { requesterWorkAttributionV1 } } : {}),
+                  }),
+                },
+              });
+            })());
+            await recover(trigger, signal
+              ? AbortSignal.any([workflowRecoveryCancellation.signal, signal]) : workflowRecoveryCancellation.signal, workflowRunId);
           }
         : null;
       publishWorkspaceSyncEvent();
       params.prepareApiMachineForSessions?.(apiMachine);
-      if (
-        providerBrokerApplication
-        && providerBrokerApplicationMachineId !== registeredMachine.id
-      ) {
-        try {
-          await providerBrokerApplicationApiMachine?.setProviderBrokerIngressLive(false);
-        } finally {
-          await providerBrokerApplication.close();
-          providerBrokerApplication = null;
-          providerBrokerApplicationMachineId = null;
-          providerBrokerApplicationApiMachine = null;
+      if (brokerRole && brokerRole.machineId !== registeredMachine.id) await stopBrokerRole();
+      brokerIngressApiMachine = apiMachine;
+      const startProviderBrokerApplication = params.startProviderBrokerApplication;
+      if (startProviderBrokerApplication && !brokerRole) {
+        const machineId = registeredMachine.id;
+        brokerRole = { machineId, runtime: createMachineRoleActivationRuntime({
+          ...(params.machineRoles ? { roles: params.machineRoles } : {}),
+          contexts: { broker: {
+            startApplication: async () => await startProviderBrokerApplication({ machineId, apiMachine }),
+            setIngressLive: async (live, application) => {
+              const ingressMachine = brokerIngressApiMachine;
+              if (!ingressMachine) return;
+              if (!live) return await ingressMachine.setProviderBrokerIngressLive(false);
+              await ingressMachine.setProviderBrokerIngressLive(true, application?.accountConnectionIngress,
+                application?.actionOperationIngress === true, application?.quotaReadIngress === true);
+            },
+          } },
+        }) };
+        await brokerRole.runtime.start();
+      } else {
+        // A replacement transport advertises the running application again.
+        const application = providerBrokerApplication();
+        if (application) {
+          await apiMachine.setProviderBrokerIngressLive(true, application.accountConnectionIngress,
+            application.actionOperationIngress === true, application.quotaReadIngress === true);
         }
-      }
-      if (params.startProviderBrokerApplication && !providerBrokerApplication) {
-        providerBrokerApplication = await params.startProviderBrokerApplication({
-          machineId: registeredMachine.id,
-          apiMachine,
-        });
-        providerBrokerApplicationMachineId = registeredMachine.id;
-      }
-      if (providerBrokerApplication) {
-        providerBrokerApplicationApiMachine = apiMachine;
-        await apiMachine.setProviderBrokerIngressLive(true, providerBrokerApplication.accountConnectionIngress);
       }
       return apiMachine;
     },
@@ -604,56 +730,83 @@ export function createDaemonMachineBootstrapRuntime(
         ? Object.freeze({ serverId: automationHomeId, accountId: automationAccountId,
           machineId: runtimeMachineId, installationId: automationInstallationId }) : undefined;
       const coordinateWorkflowRun = automationApiMachine && params.createWorkflowRunCoordinatorForMachine
-        ? async (claim: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]) => {
-          const { readStoredCredentialsForServerId, sameStoredCredentials } = await import('@/persistence');
+        ? async (...[claim, requester]: Parameters<NonNullable<Parameters<typeof startAutomationWorker>[0]['coordinateWorkflowRun']>>) => {
           // Each claim owns its requester lifetime, including parallel leaves.
           // Ordinary local controls remain unprivileged; only this captured
-          // Workflow transport can carry freshly verified Account custody.
-          let requester: ReturnType<typeof prepareRequesterSessionBootstrap> | undefined;
-          let authorizationCurrent: ((signal?: AbortSignal) => Promise<boolean>) | undefined;
-          const isCurrent = async () => Boolean(requesterWorkAttributionV1
+          // Workflow transport carries the admitted Run's captured Account custody.
+          const selectedCredentials = requester?.credentials ?? params.credentials;
+          const selectedAttribution = requester?.attribution ?? requesterWorkAttributionV1;
+          const isCurrent = async () => Boolean(selectedAttribution
+            && selectedAttribution.installationId === automationInstallationId
             && connectedApiMachine === automationApiMachine && !params.isShuttingDown()
             && configuration.activeServerId === automationHomeId
-            && readInstallationIdentityIfExistsSync()?.installationId === automationInstallationId
-            && sameStoredCredentials(params.credentials, await readStoredCredentialsForServerId(automationHomeId))
-            && authorizationCurrent && await authorizationCurrent(claim.signal));
-          const coordinate = params.createWorkflowRunCoordinatorForMachine!({
-            machineId: runtimeMachineId,
-            ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
-            machineAdmissionTransport: async (request, options) =>
-              await automationApiMachine.enqueueSessionPendingByMachine(request, options),
-            machineActionDirectTargetTransport: {
-              machineId: runtimeMachineId,
-              invoke: async (method, request, options) => {
-                const local = options?.localActionContext;
-                if (!local?.executionRunWorkflowRunId) return await automationApiMachine.invokeLocalMachineAction(method, request, options);
-                const { withExecutionRunStartFailureDetails } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
-                const unavailable = { ok: false, errorCode: 'project_requester_credentials_unavailable',
-                  error: 'Workflow requester authority unavailable',
-                  ...(method === SESSION_RPC_METHODS.EXECUTION_RUN_START
-                    ? { details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') } : {}) };
-                const stamp = local.requesterWorkAttributionV1;
-                if (!requesterWorkAttributionV1 || local.executionRunWorkflowRunId !== claim.runId
-                  || stamp?.accountId !== requesterWorkAttributionV1.accountId || stamp.serverId !== automationHomeId
-                  || stamp.machineId !== runtimeMachineId || stamp.installationId !== automationInstallationId
-                  || !await isCurrent()) return unavailable;
-                const { prepareRequesterSessionBootstrap } = await import('../sessionEncryption/requesterSessionCredentials');
-                requester ??= readRequesterHomeWithinActionLifetime(() => prepareRequesterSessionBootstrap({ credentials: params.credentials, attribution: requesterWorkAttributionV1,
-                  boundary: { serverId: automationHomeId, serverHttpBaseUrl: machineSkillHomeUrl, happyHomeDir: configuration.happyHomeDir },
-                  verifyMachineAdmissionCurrent: isCurrent, ...(claim.signal ? { signal: claim.signal } : {}) }), claim.signal);
-                const prepared = await requester;
-                if (!prepared || !await prepared.admitted.isCurrent()) return unavailable;
-                return await automationApiMachine.invokeLocalMachineAction(method, request, { ...options,
-                  rpcContext: { requesterSessionBootstrap: prepared.admitted, callerAuthority: 'account_automation',
-                    verifyMachineAdmissionCurrent: isCurrent } });
-              },
-            },
+            && !claim.signal?.aborted);
+          const happyHomeDir = configuration.happyHomeDir;
+          const requesterTransport = createWorkflowRunMachineTransport({ runId: claim.runId,
+            machineAdmission: claim.machineAdmission,
+            credentials: selectedCredentials, requesterWorkAttributionV1: selectedAttribution, isCurrent,
+            boundary: { serverId: automationHomeId, serverHttpBaseUrl: readMachineSkillHomeUrl(),
+              happyHomeDir,
+              getObservedServerIdentityId: async () => await params.resolveCurrentServerIdentityId?.() ?? null },
+            ...(claim.signal ? { signal: claim.signal } : {}),
+            transport: { machineId: runtimeMachineId,
+              machineServiceAction: request => automationApiMachine.executeMachineServiceAction(request),
+              machineReboot: request => automationApiMachine.executeMachineRebootAction(request),
+              invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options) },
+            runActionOperation: request => automationApiMachine.runActionOperation(request),
           });
-          try { return await coordinate({ ...claim, registerAuthorizationCurrentnessCheck: check => {
-            authorizationCurrent = check;
-            claim.registerAuthorizationCurrentnessCheck?.(check);
-          } }); }
-          finally { await (await requester)?.cleanupOnFailure(); }
+          let summaryDelivery: Promise<void> | undefined;
+          const releaseRequester = async () => {
+            try {
+              await requesterTransport.dispose();
+            } catch {
+              logger.warnLocalFile('[Workflow] Requester transport cleanup failed', { runId: claim.runId });
+            } finally {
+              if (selectedAttribution) await retireWorkflowRequesterCredentials({ scopeId: claim.runId,
+                ...selectedAttribution, happyHomeDir,
+                serverHttpBaseUrl: readMachineSkillHomeUrl() }).catch(() => {
+                  // Retirement intent is already private and durable. Home
+                  // unavailability cannot change the admitted Run's result.
+                  logger.warnLocalFile('[Workflow] Requester custody retirement deferred', { runId: claim.runId });
+                });
+            }
+          };
+          try {
+            const savedSecretOperationContext = await requesterTransport.resolveSavedSecretOperationContext();
+            if (!savedSecretOperationContext) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+            // The Run captures its admitted role independently of future trigger
+            // edits, using the existing direct-Run custody and retirement owner.
+            if (selectedAttribution) await retainWorkflowRequesterCredentials({ scopeId: claim.runId,
+              credentials: selectedCredentials, attribution: selectedAttribution,
+              happyHomeDir,
+              homeServerIdentityId: await params.resolveCurrentServerIdentityId?.() ?? undefined,
+              fromRunClaim: true, machineAdmission: claim.machineAdmission });
+            const coordinate = await params.createWorkflowRunCoordinatorForMachine!({
+              machineId: runtimeMachineId,
+              onCommittedTransition: ({ run }) => {
+                try { automationApiMachine.settleCombinedSetupRun(run); }
+                catch { logger.warnLocalFile('[Workflow] Could not save the committed Setup receipt', { runId: run.id }); }
+              },
+              requesterCredentials: selectedCredentials,
+              savedSecretOperationContext,
+              ...(selectedAttribution ? { requesterWorkAttributionV1: selectedAttribution } : {}),
+              machineAdmissionTransport: async (request, options) =>
+                await automationApiMachine.enqueueSessionPendingByMachine(request, options),
+              machineActionDirectTargetTransport: requesterTransport.transport,
+              runActionOperation: requesterTransport.runActionOperation,
+              resolveActionRequesterContext: requesterTransport.resolveActionRequesterContext,
+            });
+            return await coordinate({ ...claim, onSummaryDelivery: delivery => { summaryDelivery = delivery; } });
+          } finally {
+            if (summaryDelivery) {
+              // The summary uses the admitted requester's transport after the worker releases this claim.
+              void summaryDelivery.finally(releaseRequester).catch(() => {
+                logger.warnLocalFile('[Workflow] Summary delivery cleanup failed', { runId: claim.runId });
+              });
+            } else {
+              await releaseRequester();
+            }
+          }
         }
         : null;
       const worker = startAutomationWorker({
@@ -661,18 +814,36 @@ export function createDaemonMachineBootstrapRuntime(
         token: params.credentials.token,
         credentials: params.credentials,
         machineId: runtimeMachineId,
+        requesterHomeServerIdentityId: await params.resolveCurrentServerIdentityId?.() ?? undefined,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
-        ...(coordinateWorkflowRun
-          ? {
-              coordinateWorkflowRun: async (...args: Parameters<typeof coordinateWorkflowRun>) => {
-                if (params.isWorkflowFeatureEnabled?.() !== true) {
-                  throw new Error('Workflow Run coordinator is unavailable');
-                }
-                return await coordinateWorkflowRun(...args);
-              },
-            }
-          : {}),
-        recoverWorkflowRuns: async () => await workflowRecovery?.('control'),
+        ...(coordinateWorkflowRun ? { coordinateWorkflowRun } : {}),
+        recoverWorkflowRuns: async (runId, requester, signal) => {
+          if (!requester) { await workflowRecovery?.('control', signal, runId); return; }
+          if (!automationApiMachine || !params.createWorkflowRecoveryForMachine || !runId) return;
+          const transport = createWorkflowRunMachineTransport({ runId, credentials: requester.credentials,
+            machineAdmission: requester.machineAdmission,
+            requesterWorkAttributionV1: requester.attribution,
+            isCurrent: async () => connectedApiMachine === automationApiMachine && !params.isShuttingDown()
+              && requester.attribution.installationId === automationInstallationId
+              && configuration.activeServerId === automationHomeId,
+            boundary: { serverId: automationHomeId, serverHttpBaseUrl: readMachineSkillHomeUrl(),
+              happyHomeDir: configuration.happyHomeDir,
+              getObservedServerIdentityId: async () => await params.resolveCurrentServerIdentityId?.() ?? null },
+            signal,
+            transport: { machineId: runtimeMachineId,
+              machineServiceAction: request => automationApiMachine.executeMachineServiceAction(request),
+              machineReboot: request => automationApiMachine.executeMachineRebootAction(request),
+              invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options) },
+          });
+          try {
+            const recover = await params.createWorkflowRecoveryForMachine({ machineId: runtimeMachineId,
+              requesterCredentials: requester.credentials, requesterWorkAttributionV1: requester.attribution,
+              machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
+              machineActionDirectTargetTransport: transport.transport });
+            await recover('control', signal
+              ? AbortSignal.any([workflowRecoveryCancellation.signal, signal]) : workflowRecoveryCancellation.signal, runId);
+          } finally { await transport.dispose(); }
+        },
         ...(connectedApiMachine
           ? {
               machineAdmissionTransport: async (request, options) =>
@@ -685,10 +856,14 @@ export function createDaemonMachineBootstrapRuntime(
     },
     startMemoryWorkerForMachine: async (runtimeMachineId) => {
       try {
-        const { startMemoryWorker } = await import('../memory/memoryWorker');
-        return await startMemoryWorker({
+        const { prepareMemoryWorker } = await import('../memory/memoryWorker');
+        return await prepareMemoryWorker({
           credentials: params.credentials,
           machineId: runtimeMachineId,
+          acquireEmbeddingPack: async (presetId, signal) =>
+            (await import('../inference/acquireMemoryEmbeddingPack')).acquireMemoryEmbeddingPack(worker, presetId, signal),
+          sessionLaunchActivity: params.sessionLaunchActivity,
+          getServerFeaturesSnapshot: params.getServerFeaturesSnapshot,
         });
       } catch (error) {
         if (error instanceof MemorySettingsSecretsUnavailableError) {
@@ -705,54 +880,31 @@ export function createDaemonMachineBootstrapRuntime(
         env: process.env,
         serverSnapshot: params.getServerFeaturesSnapshot?.(),
       }).state !== 'enabled') {
-        params.onPublicVoiceModelPackRuntimeReady?.(null);
         return null;
       }
-      try {
-        const [{ startVoiceInferenceWorker }, { createDaemonPublicVoiceModelPackRuntime }] = await Promise.all([
-          import('../voiceInference/voiceInferenceWorker'),
-          import('../voiceInference/publicModelPacks/runtime'),
-        ]);
-        const publicModelPacks = accountId ? createDaemonPublicVoiceModelPackRuntime({
-          accountId, machineId: runtimeMachineId, happyHomeDir: configuration.happyHomeDir,
-          paths: resolveVoiceInferencePaths(),
-        }) : undefined;
-        params.onPublicVoiceModelPackRuntimeReady?.(publicModelPacks ?? null);
-        return await startVoiceInferenceWorker({
-          ...(publicModelPacks ? { publicModelPacks } : {}),
-        });
-      } catch (error) {
-        params.onPublicVoiceModelPackRuntimeReady?.(null);
-        logger.warn('[DAEMON RUN] Failed to start voice inference worker (best-effort)', error);
-        return null;
-      }
+      return readOrStartInferenceWorker(runtimeMachineId, accountId);
     },
     spawnSession: params.spawnSession,
     spawnSessionForInternalResume: params.spawnSessionForInternalResume,
     ...(params.onActivationRejected ? { onActivationRejected: params.onActivationRejected } : {}),
     stopSession: params.stopSession,
+    purgeBrowserStorageForSessionDeleted: params.purgeBrowserStorageForSessionDeleted,
     ...(params.sessionRunnerStatus ? { sessionRunnerStatus: params.sessionRunnerStatus } : {}),
     awaitAgentSessionOpen: params.awaitAgentSessionOpen,
+    prestartSessionHost: params.prestartSessionHost,
     isSessionAlreadyRunning: params.isSessionAlreadyRunning,
+    ...(params.isSessionRespawnPending ? { isSessionRespawnPending: params.isSessionRespawnPending } : {}),
     loadLocalSessionMetadataForHandoff: params.loadLocalSessionMetadataForHandoff,
     beforeShutdown: async () => {
-      params.onPublicVoiceModelPackRuntimeReady?.(null);
+      workflowRecoveryCancellation.abort();
+      params.onPublicVoiceModelPackRuntimeReady?.(null, null);
       unsubscribeResourcePublication?.();
       unsubscribeResourcePublication = null;
       unsubscribeLocalServiceSummary?.();
       unsubscribeLocalServiceSummary = null;
       unsubscribeLocalServiceConnection?.();
       unsubscribeLocalServiceConnection = null;
-      if (providerBrokerApplication) {
-        try {
-          await providerBrokerApplicationApiMachine?.setProviderBrokerIngressLive(false);
-        } finally {
-          await providerBrokerApplication.close();
-          providerBrokerApplication = null;
-          providerBrokerApplicationMachineId = null;
-          providerBrokerApplicationApiMachine = null;
-        }
-      }
+      await stopBrokerRole();
       await runnerBrokerReadinessApplication.stop();
       await params.beforeShutdown();
     },
@@ -764,6 +916,9 @@ export function createDaemonMachineBootstrapRuntime(
       : {}),
     ...(params.checkRuntimeAuthUsageLimitRecovery
       ? { checkRuntimeAuthUsageLimitRecovery: params.checkRuntimeAuthUsageLimitRecovery }
+      : {}),
+    ...(params.wakeRuntimeAuthRecoveryPresentation
+      ? { wakeRuntimeAuthRecoveryPresentation: params.wakeRuntimeAuthRecoveryPresentation }
       : {}),
     ...(params.retryTemporaryThrottleNow
       ? { retryTemporaryThrottleNow: params.retryTemporaryThrottleNow }
@@ -778,9 +933,9 @@ export function createDaemonMachineBootstrapRuntime(
       ...(params.startProviderBrokerApplication
         ? {
             resolveProviderBrokerApplicationTarget: async (input) =>
-              await providerBrokerApplication?.resolveProviderBrokerApplicationTarget(input) ?? null,
+              await providerBrokerApplication()?.resolveProviderBrokerApplicationTarget(input) ?? null,
             resolveExternalProviderBrokerApplicationTarget: async (input) =>
-              await providerBrokerApplication?.resolveExternalProviderBrokerApplicationTarget(input) ?? null,
+              await providerBrokerApplication()?.resolveExternalProviderBrokerApplicationTarget(input) ?? null,
           }
         : {}),
       resolveRunnerBrokerReadinessApplicationTarget: async ({ request, signal }) => {
@@ -818,9 +973,15 @@ export function createDaemonMachineBootstrapRuntime(
     ...(params.resolveManagedPurposeBindingIntentSelection
       ? { resolveManagedPurposeBindingIntentSelection: params.resolveManagedPurposeBindingIntentSelection }
       : {}),
+    observeConnectedAccountTargetAvailability: params.observeConnectedAccountTargetAvailability,
+    readConnectedPoolBrokerSelection: params.readConnectedPoolBrokerSelection,
+    ...(params.teamCredentialNativeSource ? { teamCredentialNativeSource: params.teamCredentialNativeSource } : {}),
+    listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
     ...(params.createAgentCatalogObservation
       ? { createAgentCatalogObservation: params.createAgentCatalogObservation }
       : {}),
+    ...(params.connectedAccountUsage ? { connectedAccountUsage: params.connectedAccountUsage } : {}),
+    connectedAccountProviderRequestAuth: params.connectedAccountProviderRequestAuth,
     ...(params.persistedTakeoverAdmissionWaiter
       ? {
           persistedTakeoverAdmissionWaiter:
@@ -841,6 +1002,11 @@ export function createDaemonMachineBootstrapRuntime(
       : {}),
     ...(params.readMaterializedStateObservationBinding
       ? { readMaterializedStateObservationBinding: params.readMaterializedStateObservationBinding }
+      : {}),
+    withSessionConfigOptionEnvironment: params.withSessionConfigOptionEnvironment,
+    readSessionConnectedServiceAuthOptions: params.readSessionConnectedServiceAuthOptions,
+    ...(params.resolveExecutionRunLiveBrokerAuthority
+      ? { resolveExecutionRunLiveBrokerAuthority: params.resolveExecutionRunLiveBrokerAuthority }
       : {}),
     ...(params.externalActionIngressOwner
       ? { externalActionIngressOwner: params.externalActionIngressOwner }

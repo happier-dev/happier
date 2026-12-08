@@ -1,0 +1,43 @@
+import { HealthCheckResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject,
+    defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { keyFlowMeasureSchema } from './healthSchemas.js';
+
+const text = defineProtocolString({ minLength: 1 });
+const duration = defineProtocolNumber({ integer: true, minimum: 1 });
+const compareAddress = { serverId: text, environmentId: text, windowMs: duration, serviceName: text };
+const keyFlowComparisonFields = { ...compareAddress, measure: keyFlowMeasureSchema };
+export const regressionCompareInputFields = Object.keys(keyFlowComparisonFields);
+export const regressionCompareInputSchema = defineProtocolUnion([
+    defineProtocolObject(keyFlowComparisonFields, { policy: 'closed' }),
+    defineProtocolObject({ ...compareAddress, serviceName: text.optional(), measure: defineProtocolObject({
+        kind: defineProtocolLiteral('events'),
+    }, { policy: 'closed' }) }, { policy: 'closed' }),
+    defineProtocolObject({ ...compareAddress, serviceName: text.optional(), funnelId: text.optional(), measure: defineProtocolObject({
+        kind: defineProtocolUnion([defineProtocolLiteral('funnelConversion'), defineProtocolLiteral('product')]),
+    }, { policy: 'closed' }) }, { policy: 'closed' }),
+]);
+const evidence = { liveDeploymentId: text.optional(), previousDeploymentId: text.optional(),
+    before: HealthCheckResultV1ProtocolSchema.optional(), after: HealthCheckResultV1ProtocolSchema.optional() };
+const comparable = { status: defineProtocolLiteral('comparable'), change: defineProtocolNumber(),
+    changePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]) };
+const inconclusive = { status: defineProtocolLiteral('inconclusive'), reasons: defineProtocolArray(text) };
+const funnelConversion = defineProtocolUnion([
+    defineProtocolObject({ ...evidence, ...comparable }, { policy: 'closed' }),
+    defineProtocolObject({ ...evidence, ...inconclusive }, { policy: 'closed' }),
+]).optional();
+export const regressionCompareResultSchema = defineProtocolUnion([
+    defineProtocolObject({ ...evidence, ...comparable, funnelConversion }, { policy: 'closed' }),
+    defineProtocolObject({ ...evidence, ...inconclusive, funnelConversion }, { policy: 'closed' }),
+]);
+export const regressionScheduleInputSchema = defineProtocolObject({ serverId: text, environmentId: text,
+    deploymentId: text, observationDelayMs: duration,
+}, { policy: 'closed' });
+export const regressionScheduleResultSchema = defineProtocolObject({
+    kind: defineProtocolLiteral('schedule'),
+    enabled: defineProtocolLiteral(true),
+    schedule: defineProtocolObject({
+        kind: defineProtocolLiteral('once'),
+        scheduledAt: defineProtocolNumber({ integer: true, minimum: 0 }),
+    }, { policy: 'closed' }),
+}, { policy: 'closed' });

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createExternalActionHeaderRefusalError, externalActionHeaderRefusalFailure, refuseExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import {
   deriveSessionCreationTagV1,
@@ -9,7 +11,10 @@ import {
 } from '@happier-dev/protocol';
 
 const { callMachineRpc } = vi.hoisted(() => ({ callMachineRpc: vi.fn() }));
-vi.mock('@/session/transport/rpc/machineRpc', () => ({ callMachineRpc }));
+vi.mock('@/session/transport/rpc/machineRpc', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
+  callMachineRpc,
+}));
 
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { requestInactiveSessionResume } from './requestInactiveSessionResume';
@@ -20,6 +25,8 @@ import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWeb
 import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgentStartContextV1';
 import { clearSessionExplicitStopIntentAfterResume } from './sessionExplicitStopIntent';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { buildConnectedServiceCredentialSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
+import { mapExistingSessionAttachFailureToSpawnError } from '@/daemon/spawn/resolveSpawnBackendIdentity';
 
 const machineKey = new Uint8Array(32).fill(1);
 const credentials = {
@@ -39,6 +46,18 @@ const metadata = {
   runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
   claudeSessionId: 'provider-session-1',
 };
+
+it('retains native sign-in recovery and request identity when inactive resume is refused', async () => {
+  const result = await requestInactiveSessionResume({ credentials, sessionId: 'session-1',
+    rawSession: rawSession(), metadata, localId: 'resume-auth-request',
+    machineRpcTransport: async () => ({ type: 'error', errorCode: 'agent_signed_out',
+      agentId: 'claude', errorMessage: 'Sign in before starting a session.' }),
+  });
+  expect(result).toMatchObject({ ok: false, code: 'agent_signed_out', errorDetail: {
+    kind: 'launch_error', code: 'agent_signed_out',
+    failureCause: { phase: 'authentication', failureReason: 'authentication_required', requestId: 'resume-auth-request' },
+  } });
+});
 
 const providerMetadata = {
   ...metadata,
@@ -114,6 +133,40 @@ function metadataWithLaunchCorrespondence() {
 }
 
 describe('requestInactiveSessionResume', () => {
+  it.each(['present_user', 'account_automation'] as const)('respects a person hold for %s Resume intent', async executionAuthority => {
+    const stop = { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 100 } as const;
+    const heldMetadata = { ...metadata, sessionExplicitStopV1: stop };
+    callMachineRpc.mockResolvedValue({ type: 'success', sessionId: 'session-1' });
+    const result = await requestInactiveSessionResume({ credentials, sessionId: 'session-1',
+      requestId: 'explicit-resume', rawSession: rawSession(), metadata: heldMetadata, executionAuthority });
+    if (executionAuthority === 'present_user') {
+      expect(result).toEqual({ ok: true });
+      expect(callMachineRpc.mock.calls[0]?.[0]?.request).toMatchObject({ type: 'resume-session',
+        sessionId: 'session-1', executionAuthorization: { provenance: 'user_request', requestId: 'explicit-resume' } });
+    } else {
+      expect(result).toMatchObject({ ok: false, code: 'held_by_person' });
+      expect(callMachineRpc).not.toHaveBeenCalled();
+    }
+    expect(heldMetadata.sessionExplicitStopV1).toEqual(stop);
+  });
+
+  it.each([undefined, 'account_automation'] as const)('fails closed for a held Session when Resume names %s authority', async executionAuthority => {
+    const stop = { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 100 } as const;
+    const heldMetadata = { ...metadata, sessionExplicitStopV1: stop };
+    const result = await requestInactiveSessionResume({ credentials, sessionId: 'session-1', requestId: 'unknown-author',
+      rawSession: rawSession(), metadata: heldMetadata, ...(executionAuthority ? { executionAuthority } : {}) });
+    expect(result).toMatchObject({ ok: false, code: 'held_by_person' });
+    expect(callMachineRpc).not.toHaveBeenCalled();
+    expect(heldMetadata.sessionExplicitStopV1).toEqual(stop);
+  });
+
+  it('does not mint user-request authority when a Resume names no authority', async () => {
+    callMachineRpc.mockResolvedValue({ type: 'success', sessionId: 'session-1' });
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'unknown-author',
+      rawSession: rawSession(), metadata })).resolves.toEqual({ ok: true });
+    expect(callMachineRpc.mock.calls[0]?.[0]?.request).not.toHaveProperty('executionAuthorization');
+  });
+
   it.each([false, true])('keeps malformed Stop authority distinct from archive (archived=%s)', async archived => {
     const result = await requestInactiveSessionResume({ credentials, sessionId: 'session-1', requestId: 'malformed-stop',
       rawSession: rawSession(archived ? { archivedAt: 123 } : {}),
@@ -138,21 +191,23 @@ describe('requestInactiveSessionResume', () => {
       metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 0 } } });
     callMachineRpc.mockResolvedValue(outcome === 'refused'
       ? { type: 'error', errorMessage: 'rejected' } : { type: 'success', sessionId: 'session-1' });
+    const agentStartContext = resolveCliAgentStartContextV1({
+      sessionId: outcome === 'foreign_manager' ? 'unrelated-session' : 'direct-manager', machineId: 'machine-1',
+      directory: '/repo', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+      metadata: {}, starterDepth: 0, turnDepth: 1, callerPermissionMode: 'default',
+      settings: accountSettingsParse({}), roles: {},
+    });
+    if (!agentStartContext || 'ok' in agentStartContext) throw new Error('Expected admitted caller context');
     try {
       const result = await requestInactiveSessionResume({ credentials: { token: 'plain-owner', encryption: null },
         sessionId: 'session-1', requestId: 'resume-held', rawSession: saved, metadata: heldMetadata,
         ...(outcome === 'automatic' || outcome === 'manager_child' || outcome === 'foreign_manager' || outcome === 'unbound_manager' || outcome === 'person_hold'
-          ? { executionAuthority: 'account_automation' as const } : {}),
+          ? { executionAuthority: 'account_automation' as const } : { executionAuthority: 'present_user' as const }),
         ...(outcome === 'manager_child' || outcome === 'foreign_manager' || outcome === 'unbound_manager' || outcome === 'person_hold' ? { actionContext: {
           surface: 'agent' as const, authority: 'account_automation' as const,
           actionCaller: { kind: 'session' as const, sessionId: outcome === 'foreign_manager' ? 'unrelated-session' : 'direct-manager',
             starterDepth: 0, turnDepth: 1 }, actionRequestId: 'resume-held',
-          ...(outcome !== 'unbound_manager' ? { agentStartContext: resolveCliAgentStartContextV1({
-            sessionId: outcome === 'foreign_manager' ? 'unrelated-session' : 'direct-manager', machineId: 'machine-1',
-            directory: '/repo', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-            metadata: {}, starterDepth: 0, turnDepth: 1, callerPermissionMode: 'default',
-            settings: accountSettingsParse({}), roles: {},
-          }) ?? undefined } : {}),
+          ...(outcome !== 'unbound_manager' ? { agentStartContext } : {}),
         } } : {}),
       });
       if (outcome === 'success' || outcome === 'manager_child') {
@@ -223,6 +278,26 @@ describe('requestInactiveSessionResume', () => {
     expect(accepted[0]).not.toHaveProperty('executionAuthorization');
     expect(callMachineRpc).not.toHaveBeenCalled();
   });
+  it.each(['machine-2', 'machine-1'] as const)('asks the Session Machine %s to resume when the caller holds a transport installed on machine-1', async hostMachineId => {
+    callMachineRpc.mockClear();
+    callMachineRpc.mockResolvedValue({ type: 'success', sessionId: 'session-1' });
+    const installed = vi.fn(async (_method: string, _request: unknown) => ({ type: 'success', sessionId: 'session-1' }));
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', requestId: 'cross-machine-send',
+      rawSession: rawSession({ machineId: hostMachineId }), metadata: { ...metadata, machineId: hostMachineId },
+      executionAuthority: 'account_automation',
+      machineRpcTransport: installed, machineRpcTransportMachineId: 'machine-1',
+    })).resolves.toEqual({ ok: true });
+    if (hostMachineId === 'machine-1') {
+      expect(installed).toHaveBeenCalledOnce();
+      expect(callMachineRpc).not.toHaveBeenCalled();
+    } else {
+      // A launch on the sender's Machine would start another Machine's Session there.
+      expect(installed).not.toHaveBeenCalled();
+      expect(callMachineRpc).toHaveBeenCalledOnce();
+      expect(callMachineRpc.mock.calls[0]?.[0]).toMatchObject({ machineId: 'machine-2',
+        request: { type: 'resume-session', sessionId: 'session-1' } });
+    }
+  });
   it('delivers the invocation initial goal in the existing resume request without changing saved launch controls', async () => {
     callMachineRpc.mockResolvedValue({ type: 'success', sessionId: 'session-1' });
     await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'goal-request',
@@ -261,6 +336,18 @@ describe('requestInactiveSessionResume', () => {
       permissionModeUpdatedAt: Math.max(incomingAt, 200),
       modelSelection: { ref: { modelId: incomingAt < 200 ? 'saved-model' : 'incoming-model' }, updatedAt: Math.max(incomingAt, 200) },
     });
+  });
+
+  it('carries incoming Team model identity through the machine resume transport', async () => {
+    callMachineRpc.mockResolvedValue({ type: 'success', sessionId: 'session-1' });
+    const modelSelection = { v: 2 as const, updatedAt: 300, ref: {
+      source: 'team_resource' as const, agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'team-model',
+      resourceId: 'shared-model', teamId: 'team-1', expectedResourceRevision: 4, deliveryMode: 'brokered' as const,
+    } };
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'workflow-team-input',
+      rawSession: rawSession(), metadata, incomingOptions: { modelSelection },
+    })).resolves.toEqual({ ok: true });
+    expect(callMachineRpc.mock.calls[0]?.[0]?.request).toMatchObject({ type: 'resume-session', modelSelection });
   });
 
   it('resumes with the predecessor explicit offline launch family while retaining canonical Session identity', async () => {
@@ -317,6 +404,89 @@ describe('requestInactiveSessionResume', () => {
     expect(callMachineRpc.mock.calls[0]?.[0]?.request.approvedNewDirectoryCreation).not.toBe(true);
   });
 
+  it.each(['returned', 'thrown'] as const)('retains requester admission refusal facts from a %s spawn', async transport => {
+    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const errorDetail = { kind: 'launch_error', code: 'requester_session_custody_unavailable', message: 'Requester Session custody is unavailable' } as const;
+    const refusal = { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: errorDetail.message,
+      errorDetail, runtimeFailureReason: 'runner_authority_unavailable' } as const;
+    if (transport === 'returned') callMachineRpc.mockResolvedValue(refusal);
+    else callMachineRpc.mockRejectedValue(Object.assign(new RpcError(refusal.errorMessage, refusal.errorCode), {
+      details: { errorDetail, runtimeFailureReason: refusal.runtimeFailureReason },
+    }));
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'refused-requester',
+      rawSession: rawSession(), metadata, waitForReady: true })).resolves.toMatchObject({
+      ok: false, code: 'requester_session_custody_unavailable', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
+      runtimeFailureReason: 'runner_authority_unavailable', errorDetail,
+    });
+    expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
+      cause: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'runner_authority_unavailable',
+    }));
+    expect(callMachineRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits unknown runtime refusal facts without leaking them into resume diagnostics', async () => {
+    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    callMachineRpc.mockResolvedValue({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
+      errorMessage: 'Request refused', runtimeFailureReason: 'private-path-or-credential' });
+    const result = await requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'unknown-refusal',
+      rawSession: rawSession(), metadata });
+    expect(result).not.toHaveProperty('runtimeFailureReason');
+    expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private-path-or-credential');
+  });
+
+  it.each([
+    ['spawn', 'team_credential_provider_selection_not_current'],
+    ['spawn', 'resource_forbidden'],
+    ['readiness', 'resource_unavailable'],
+    ['thrown', 'resource_unavailable'],
+  ] as const)('carries the exact %s Resume refusal', async (transport, code) => {
+    const actionCause = { phase: 'plugin_services.retained_reauthorization', errorClass: 'Error',
+      errorCode: code, httpStatus: null } as const;
+    const message = 'The retained Provider authority could not be reauthorized';
+    const wrapped = transport === 'readiness';
+    const errorDetail = { kind: 'launch_error', code: wrapped ? 'CHILD_EXITED_BEFORE_WEBHOOK' : code, message,
+      failureCause: { phase: 'authentication', failureReason: 'unknown', actionCause } } as const;
+    const refusal = { type: 'error', errorCode: wrapped ? 'CHILD_EXITED_BEFORE_WEBHOOK' : 'SPAWN_VALIDATION_FAILED',
+      errorMessage: message, errorDetail } as const;
+    if (transport === 'spawn') callMachineRpc.mockResolvedValueOnce(refusal);
+    else if (transport === 'thrown') callMachineRpc.mockRejectedValueOnce(Object.assign(
+      new RpcError(message, refusal.errorCode), { details: { errorDetail } }));
+    else callMachineRpc
+      .mockResolvedValueOnce({ type: 'success', sessionId: 'session-1', spawnNonce: 'accepted' })
+      .mockResolvedValueOnce({ ...refusal, status: 'error' });
+
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', requestId: 'retained-resume',
+      rawSession: rawSession(), metadata, waitForReady: true })).resolves.toMatchObject({
+      ok: false, code, message, errorDetail, failureCause: actionCause,
+    });
+  });
+
+  it('preserves plugin_disabled from a launch refusal without polling readiness', async () => {
+    callMachineRpc.mockResolvedValue({ type: 'error', errorCode: 'SPAWN_FAILED',
+      errorMessage: 'Plugin disabled',
+      errorDetail: { kind: 'launch_error', code: 'plugin_disabled', message: 'Plugin disabled' } });
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'disabled-agent',
+      rawSession: rawSession(), metadata, waitForReady: true })).resolves.toMatchObject({ ok: false, code: 'plugin_disabled' });
+    expect(callMachineRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['returned', 'thrown'] as const)('retains the credential refusal and remedy from a %s spawn without waiting for readiness', async transport => {
+    const refusal = buildConnectedServiceCredentialSpawnErrorResult({ agentId: 'codex', error: {
+      name: 'ConnectedServiceCredentialResolutionError', kind: 'present_but_unusable',
+      serviceId: 'happier.agent.codex/openai-codex', profileId: 'codex3',
+    } });
+    expect(refusal?.errorDetail).toBeDefined();
+    if (transport === 'returned') callMachineRpc.mockResolvedValue(refusal);
+    else callMachineRpc.mockRejectedValue(Object.assign(new RpcError('Validation refused', 'SPAWN_VALIDATION_FAILED'), {
+      details: { errorDetail: refusal?.errorDetail },
+    }));
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'reconnect-agent',
+      rawSession: rawSession(), metadata, waitForReady: true })).resolves.toMatchObject({
+      ok: false, code: 'connected_service_credential_reconnect_required', errorDetail: refusal?.errorDetail,
+    });
+    expect(callMachineRpc).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves the missing-directory recovery outcome', async () => {
     callMachineRpc.mockResolvedValue({ type: 'error', errorCode: 'SESSION_DIRECTORY_MISSING', errorMessage: 'Missing folder' });
     await expect(requestInactiveSessionResume({
@@ -337,6 +507,7 @@ describe('requestInactiveSessionResume', () => {
 
     await expect(requestInactiveSessionResume({
       credentials, sessionId: 'session-1', localId: 'local-1', rawSession: rawSession(), metadata,
+      executionAuthority: 'present_user',
     })).resolves.toEqual({ ok: true });
 
     expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
@@ -434,7 +605,7 @@ describe('requestInactiveSessionResume', () => {
       rawSession: rawSession(), metadata, waitForReady: true })).resolves.toEqual({ ok: true });
   });
 
-  it('keeps resume and nonce readiness on the supplied exact Machine transport', async () => {
+  it.each(['account_automation', 'present_user'] as const)('keeps resume and nonce readiness on the supplied exact Machine transport (%s)', async executionAuthority => {
     vi.useFakeTimers();
     callMachineRpc.mockRejectedValue(new Error('The ordinary replacement-aware route must not observe this admitted startup'));
     let spawnNonce = '';
@@ -453,7 +624,7 @@ describe('requestInactiveSessionResume', () => {
       throw new Error(`Unexpected exact Machine operation: ${method}`);
     });
     const resumed = requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
-      rawSession: rawSession(), metadata, waitForReady: true, machineRpcTransport: transport });
+      rawSession: rawSession(), metadata, waitForReady: true, machineRpcTransport: transport, executionAuthority });
     await vi.runAllTimersAsync();
     await expect(resumed).resolves.toEqual({ ok: true });
     expect(transport.mock.calls).toMatchObject([
@@ -462,6 +633,10 @@ describe('requestInactiveSessionResume', () => {
       [RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, expect.objectContaining({ spawnNonce }),
         expect.objectContaining({ timeoutMs: null, reattachOnReconnect: { readRequest: expect.any(Function) } })],
     ]);
+    for (const [, , options] of transport.mock.calls) {
+      if (executionAuthority === 'account_automation') expect(options).toHaveProperty('authorityCeiling', 'account_automation');
+      else expect(options).not.toHaveProperty('authorityCeiling');
+    }
     expect(callMachineRpc).not.toHaveBeenCalled();
   });
 
@@ -576,6 +751,22 @@ describe('requestInactiveSessionResume', () => {
     }));
   });
 
+  it.each(['account', 'team'] as const)('uses the Provider-safe RPC for an incoming V2 %s model source', async (source) => {
+    callMachineRpc.mockRejectedValueOnce(new RpcError('method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE));
+    await expect(requestInactiveSessionResume({
+      credentials, sessionId: 'session-1', localId: 'local-1', rawSession: rawSession(), metadata,
+      incomingOptions: { modelSelection: { v: 2, updatedAt: 300, ref: source === 'account' ? {
+        source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude',
+        modelId: 'model-a', providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'),
+      } : {
+        source: 'team_resource', agentTargetKey: 'agent:happier.agent.claude/claude',
+        modelId: 'model-a', resourceId: 'shared-model', teamId: 'team-1', expectedResourceRevision: 4,
+        deliveryMode: 'brokered',
+      } } },
+    })).resolves.toMatchObject({ ok: false, code: 'unsupported' });
+    expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE }));
+  });
+
   it('wakes a Provider-bound inactive session through the atomic Provider-safe RPC', async () => {
     callMachineRpc.mockResolvedValueOnce({ type: 'success' });
 
@@ -590,6 +781,30 @@ describe('requestInactiveSessionResume', () => {
     expect(callMachineRpc).toHaveBeenCalledTimes(1);
     expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
       method: RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
+    }));
+  });
+
+  it.each(['returned', 'thrown'] as const)('preserves a typed Machine access refusal (%s)', async transport => {
+    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    if (transport === 'returned') callMachineRpc.mockResolvedValueOnce({ errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Forbidden' });
+    else callMachineRpc.mockRejectedValueOnce(new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN));
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
+      rawSession: rawSession(), metadata })).resolves.toMatchObject({ ok: false, code: 'authority_unavailable' });
+    expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
+      phase: 'spawn_rpc', cause: RPC_ERROR_CODES.FORBIDDEN, outcomeCode: 'authority_unavailable',
+    }));
+  });
+
+  it.each(['returned', 'thrown'] as const)('preserves an execution authorization refusal from %s transport', async transport => {
+    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const refusal = refuseExternalActionHeaders('authorization_headers_missing', 'resume-header-refusal');
+    const failure = externalActionHeaderRefusalFailure(refusal);
+    if (transport === 'returned') callMachineRpc.mockResolvedValueOnce(failure);
+    else callMachineRpc.mockRejectedValueOnce(createExternalActionHeaderRefusalError(refusal));
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
+      rawSession: rawSession(), metadata })).resolves.toMatchObject({ ok: false, code: refusal.reason, failureCause: failure.failureCause });
+    expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
+      phase: 'spawn_rpc', cause: refusal.reason, outcomeCode: refusal.reason,
     }));
   });
 
@@ -630,6 +845,87 @@ describe('requestInactiveSessionResume', () => {
       phase: 'spawn_rpc', cause: 'unclassified', outcomeCode: 'resume_failed',
     }));
     expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/private transport detail|private-code|account-token/);
+  });
+
+  it('logs only closed spawn refusal reasons in the existing readiness diagnostic', async () => {
+    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    for (const [errorMessage, spawnRefusalReason] of [
+      ['team_credential_provider_selection_not_current', 'team_credential_provider_selection_not_current'],
+      ['provider_connection_changed', 'provider_connection_changed'],
+      ['broker_unavailable', 'broker_unavailable'],
+      ['private_native_refusal', null],
+      ['team_credential_provider_selection_not_current\nprivate credential detail', null],
+      ['private credential detail at /private/workspace', null],
+    ]) {
+      diagnostic.mockClear();
+      callMachineRpc.mockResolvedValueOnce({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage });
+      await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
+        rawSession: rawSession(), metadata })).resolves.toMatchObject({ ok: false, code: spawnRefusalReason ?? 'SPAWN_VALIDATION_FAILED' });
+      const fields = diagnostic.mock.calls.find(([label]) => label === '[SessionResume] Readiness refused')?.[1];
+      expect(fields).toMatchObject({ phase: 'spawn_rpc', cause: 'SPAWN_VALIDATION_FAILED', outcomeCode: spawnRefusalReason ?? 'SPAWN_VALIDATION_FAILED' });
+      if (spawnRefusalReason) expect(fields).toHaveProperty('spawnRefusalReason', spawnRefusalReason);
+      else expect(fields).not.toHaveProperty('spawnRefusalReason');
+      expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/private_native_refusal|private credential detail|account-token/);
+    }
+  });
+
+  it.each([
+    ['DAEMON_RPC_UNAVAILABLE', 'session_startup_observation_unavailable'],
+    ['SPAWN_FAILED', 'team_credential_provider_selection_not_current'],
+    ['SPAWN_VALIDATION_FAILED', 'requester_machine_admission_unavailable'],
+    ['SPAWN_VALIDATION_FAILED', 'requester_session_custody_unavailable'],
+    ['SPAWN_VALIDATION_FAILED', 'requester_session_bootstrap_mismatch'],
+    ['SPAWN_VALIDATION_FAILED', 'requester_session_bootstrap_not_current'],
+    ['SPAWN_VALIDATION_FAILED', 'held_by_person'],
+  ] as const)('reports the typed post-admission %s refusal without logging private prose', async (errorCode, code) => {
+    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const errorDetail = { kind: 'launch_error', code,
+      message: 'Session startup cannot be observed' };
+    callMachineRpc.mockResolvedValueOnce({ type: 'error', errorCode,
+      errorMessage: 'private native detail', errorDetail });
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
+      rawSession: rawSession(), metadata })).resolves.toMatchObject({
+      ok: false, code, errorDetail, spawnRefusalReason: code,
+    });
+    expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
+      phase: 'spawn_rpc', cause: errorCode, outcomeCode: code,
+      spawnRefusalReason: code,
+    }));
+    expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private native detail');
+  });
+
+  it.each([
+    ['invalidOwnerMetadata', 'resume_owner_metadata_unavailable'],
+    ['linkedResumeIdentityUnavailable', 'resume_linked_agent_identity_unavailable'],
+  ] as const)('identifies the attach validation check when Resume refuses %s', async (reason, code) => {
+    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const result = await requestInactiveSessionResume({ credentials, sessionId: 'session-1',
+      rawSession: rawSession(), metadata, localId: 'resume-validation',
+      machineRpcTransport: async () => mapExistingSessionAttachFailureToSpawnError({ ok: false, reason }),
+    });
+    expect(result).toMatchObject({ ok: false, code,
+      spawnErrorCode: 'SPAWN_VALIDATION_FAILED', spawnRefusalReason: code });
+    expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
+      cause: 'SPAWN_VALIDATION_FAILED', spawnRefusalReason: code,
+    }));
+  });
+
+  it.each([
+    ['DAEMON_RPC_UNAVAILABLE', 'requester_session_custody_home_mismatch'],
+    ['SPAWN_VALIDATION_FAILED', 'requester_session_custody_account_mismatch'],
+    ['DAEMON_RPC_UNAVAILABLE', 'requester_session_custody_binding_mismatch'],
+  ] as const)('keeps %s requester custody detail %s', async (errorCode, cause) => {
+    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const errorDetail = { kind: 'launch_error', code: 'requester_session_custody_unavailable',
+      message: 'Requester Session custody unavailable', failureCause: { phase: 'client_start', failureReason: 'unknown', code: cause } };
+    callMachineRpc.mockResolvedValueOnce({ type: 'error', errorCode, errorMessage: 'private file error', errorDetail });
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
+      rawSession: rawSession(), metadata })).resolves.toMatchObject({ ok: false, code: errorDetail.code,
+        spawnErrorCode: errorCode, spawnRefusalReason: cause, errorDetail });
+    expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
+      cause: errorCode, spawnRefusalReason: cause,
+    }));
+    expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private file error');
   });
 
   it('identifies caller cancellation without logging the abort reason', async () => {

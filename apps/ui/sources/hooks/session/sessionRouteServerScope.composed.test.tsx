@@ -72,6 +72,32 @@ describe('Session route Home alias resolution', () => {
 });
 
 describe('Session route full-document readiness', () => {
+    it.each(['withdrawn-turns', 'content-becomes-readable'] as const)(
+        'satisfies visible turn demand when route metadata stays available (%s)', async mode => {
+            const projection = { v: 1 as const, sessionId: 'own-session', updatedAt: 10,
+                latestTurnId: 'changed-turn', turns: [{ turnId: 'changed-turn', initiator: 'user' as const,
+                    status: 'completed' as const, startedAt: 1, updatedAt: 10,
+                    automationLifecycleFacts: { launchProfileId: null, changedFiles: true },
+                    transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 2 } }] };
+            const ready = installSessionActionFixture({ homes, storage, serverId,
+                session: { ...storage.getState().sessions['own-session']!, sessionTurns: projection } });
+            if (mode === 'content-becomes-readable') storage.getState().applySessions([{ ...ready,
+                metadata: null, encryptedContentAvailability: 'encrypted_content_unavailable', sessionTurns: undefined }]);
+            const turnReads = () => homes.requests.filter(request =>
+                new URL(request.path, request.serverUrl).pathname === '/v1/sessions/own-session/turns').length;
+            hook = await renderHook(() => useHydrateSessionForRoute('own-session', 'visible-turn-demand', {
+                serverId, hydrateMessages: false, includeTurnsProjection: true,
+            }));
+            expect(hook.getCurrent().kind).toBe('available');
+            expect(turnReads()).toBe(0);
+
+            await act(async () => storage.getState().applySessions([{ ...ready, sessionTurns: undefined }]));
+
+            await vi.waitFor(() => expect(storage.getState().sessions['own-session']?.sessionTurns).toEqual(projection));
+            expect(hook.getCurrent().kind).toBe('available');
+            expect(turnReads()).toBe(1);
+        });
+
     it.each(['failed-state', 'stale-full', 'pending-display', 'changed-key', 'persisted-display', 'current-full'] as const)(
         'acquires full route documents without promoting a partial display (%s)', async mode => {
             await connection.dispose();
@@ -115,7 +141,7 @@ describe('Session route full-document readiness', () => {
             const full = { ...legacy, encryptionMode: 'e2ee' as const, metadataLayoutVersion: 0,
                 metadataVersion: 1, agentStateVersion: 1,
                 metadata: await cipher.encryptRaw({ path: '/route-documents', host: 'home', name: 'Original metadata' }),
-                agentState: await cipher.encryptRaw(oldState), dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(key)),
+                agentState: await cipher.encryptRaw(oldState), dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
                 pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0 };
             const getExistingSession = (sessionId: string) => storage.getState().sessions[sessionId];
             const getCurrentSessionListRenderable = (sessionId: string) => storage.getState().sessionListRowsByServerId[serverId]?.[sessionId];
@@ -132,7 +158,7 @@ describe('Session route full-document readiness', () => {
             if (mode === 'changed-key') {
                 const replacementKey = new Uint8Array(32).fill(74);
                 const replacement = await writer.openEncryption(replacementKey);
-                fresh = { ...full, dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(replacementKey)),
+                fresh = { ...full, dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(replacementKey, { suite: 'legacy', purpose: 'session' })),
                     metadata: encodeBase64((await replacement.encrypt([{ path: '/route-documents', host: 'home', name: 'Original metadata' }]))[0]!),
                     agentState: encodeBase64((await replacement.encrypt([oldState]))[0]!) };
             }

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readPrismaDriverErrorCause } from "@/storage/prismaErrors";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as workflowStorage from "./workflowRunService";
 import * as privacyKit from "privacy-kit";
@@ -21,16 +22,16 @@ import { observeLazyPrismaQuery } from "@/app/changes/accountPublicationContenti
 import { cancelAutomationRun } from "@/app/automations/automationRunService";
 import { revokeMachineInTx } from "@/app/machines/machineMutations";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
-import { encodeAutomationSessionLifecycleConfiguration } from "@/app/automations/automationSessionLifecycleConfigurationCodec";
+import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { updateAutomationTrigger } from "@/app/automations/automationCrudService";
+import { workflowRunAttentionSql, workflowRunAttentionWhere, workflowRunSqlIdentifier } from './workflowRunAttention';
+import { createDbMaintenanceClient, onDbClientQuery, prismaRuntime } from '@/storage/prisma';
+import { databaseLatch } from '@/testkit/postgresAccountCursorContention';
 
 const provider = process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? "postgres";
 
 function sqlState(error: unknown): string | null {
-    if (error === null || typeof error !== "object" || !("meta" in error)) return null;
-    const meta = error.meta;
-    return meta !== null && typeof meta === "object" && "code" in meta && typeof meta.code === "string"
-        ? meta.code : null;
+    return readPrismaDriverErrorCause(error)?.code ?? null;
 }
 
 function accountLockRows(query: string, result: unknown): string[] {
@@ -89,16 +90,18 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
         const watcher = await db.automation.create({ data: { accountId: accounts[2].id, name: stem, enabled: true,
             templateCiphertext: recipe.serialized, templateVersion: 1 } });
         await db.automationAssignment.create({ data: { automationId: watcher.id, machineId: watcherMachine.id, enabled: true } });
-        // A retained lifecycle origin makes watcher admission publish a Session
-        // audience that is outside the shared Workflow's Artifact audience.
+        // This independent review Run publishes only when it changes. Admission
+        // of another occurrence must not republish its historical Session origin.
         const reviewSession = await db.session.create({ data: { accountId: accounts[2].id, tag: randomUUID(), encryptionMode: "plain", metadata: "{}" } });
-        await db.sessionShare.create({ data: { sessionId: reviewSession.id, sharedByUserId: accounts[2].id,
-            sharedWithUserId: accounts[3].id, accessLevel: "view" } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewSession.id, createdByAccountId: accounts[2].id,
+            accountId: accounts[3].id, accessLevel: "view" } });
         const reviewTriggerId = randomUUID();
         const reviewOccurrence = { v: 1 as const, kind: "sessionLifecycle" as const, event: "parentTurnCompleted" as const,
             sourceSessionId: reviewSession.id, sourceTurnId: randomUUID(), occurredAt: Date.now() };
-        await db.automationRun.create({ data: { accountId: accounts[2].id, automationId: watcher.id, originKind: "automation",
-            state: "succeeded", scheduledAt: new Date(), dueAt: new Date(), finishedAt: new Date(),
+        const reviewRun = await db.automationRun.create({ data: { accountId: accounts[2].id, automationId: watcher.id, originKind: "automation",
+            state: "queued", scheduledAt: new Date(), dueAt: new Date(),
+            workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}",
+            assignments: { create: { machineId: watcherMachine.id, priority: 0 } },
             ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({ kind: "trigger", triggerKind: "sessionLifecycle",
                 triggerId: reviewTriggerId, triggerRevision: 0, occurredAt: reviewOccurrence.occurredAt,
                 occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: reviewTriggerId, evidence: reviewOccurrence }),
@@ -112,7 +115,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
                 header: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" }))),
                 body: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({}))),
                 dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)) } });
-            await db.artifactTeamGrant.create({ data: { artifactId: artifact.id, teamId: team.id, accessLevel: "view", createdByAccountId: owner.id } });
+            await db.artifactGrant.create({ data: { principalKind: 'team' as const, artifactId: artifact.id, teamId: team.id, accessLevel: "view", createdByAccountId: owner.id } });
             const run = await db.automationRun.create({ data: { id: randomUUID(), accountId: owner.id, originKind: "direct", causeKind: null,
                 originSessionId: session.id, originDeliveryAckRevision: 0, sourceArtifactId: artifact.id, visibleTeamId: team.id,
                 state: "queued", workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}",
@@ -122,8 +125,105 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
                     source: { kind: "workflow_run", runId: run.id }, condition: "terminal" }) } });
             sources.push({ owner, session, artifact, run, trigger });
         }
-        return { accounts, runAudience, watcher, reviewSession, sources };
+        return { accounts, runAudience, watcher, reviewSession, reviewRun, sources };
     }
+
+    it('keeps seen failures out of ORM and SQL attention across custody revisions with owner-only publication', async () => {
+        const f = await fixture();
+        const source = f.sources[0];
+        const failedAt = new Date('2026-10-23T10:00:00.000Z');
+        await db.automationRun.update({ where: { id: source.run.id }, data: { state: 'failed', startedAt: failedAt, finishedAt: failedAt, revision: 2 } });
+        const membership = async (accountId: string) => {
+            const orm = await db.automationRun.findMany({ where: { id: source.run.id, AND: [workflowRunAttentionWhere(accountId)] }, select: { id: true } });
+            const id = workflowRunSqlIdentifier;
+            const sql = await db.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`SELECT r.${id('id')} AS ${id('id')}
+                FROM ${id('AutomationRun')} r WHERE r.${id('id')} = ${source.run.id} AND ${workflowRunAttentionSql(accountId)}`);
+            expect(sql).toEqual(orm);
+            return orm.length === 1;
+        };
+        expect(await membership(source.owner.id)).toBe(true);
+        expect(await membership(f.accounts[2].id)).toBe(false);
+        const before = await db.account.findMany({ where: { id: { in: f.runAudience.map(account => account.id) } }, select: { id: true, seq: true } });
+        const request = { accountId: source.owner.id, runId: source.run.id, revision: 2, failedAt: failedAt.toISOString() };
+        const receipt = { runId: source.run.id, attentionSeenFailureAt: request.failedAt };
+        if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
+            || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
+            throw new Error('Use the disposable PostgreSQL DB-contract harness');
+        }
+        const statements: string[] = [];
+        const counted = await createDbMaintenanceClient('postgres', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        onDbClientQuery(counted, ({ query }) => statements.push(query));
+        const originalTransaction = db.$transaction;
+        db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
+            return Reflect.apply(counted.$transaction, counted, args);
+        } });
+        try {
+            await expect(workflowStorage.setWorkflowRunReadState(request)).resolves.toEqual(receipt);
+        } finally {
+            db.$transaction = originalTransaction;
+            await counted.$disconnect();
+        }
+        const after = await db.account.findMany({ where: { id: { in: before.map(account => account.id) } }, select: { id: true, seq: true }, orderBy: { id: 'asc' } });
+        for (const account of after) expect(account.seq).toBe(before.find(row => row.id === account.id)!.seq + (account.id === source.owner.id ? 1 : 0));
+        const seenChange = await db.accountChange.findFirst({
+            where: { accountId: source.owner.id, kind: 'account', entityId: `workflow-run:${source.run.id}` },
+            orderBy: { cursor: 'desc' },
+            select: { hint: true },
+        });
+        expect(seenChange?.hint).toMatchObject({ workflowRun: { attentionChanged: true } });
+        expect(await db.automationRun.count({ where: { automationId: f.watcher.id } })).toBe(1);
+        await db.automationRun.update({ where: { id: source.run.id }, data: { revision: 3, workflowCustodyState: 'settled' } });
+        expect(await membership(source.owner.id)).toBe(false);
+        await expect(workflowStorage.setWorkflowRunReadState(request)).resolves.toEqual(receipt);
+        expect(await db.account.findMany({ where: { id: { in: after.map(account => account.id) } }, select: { id: true, seq: true }, orderBy: { id: 'asc' } }))
+            .toEqual(after);
+        const summary = await workflowStorage.summarizeWorkflowRuns({ accountId: source.owner.id,
+            sourceArtifactIds: [source.artifact.id], recent: 1, pageByteLimit: 1_000_000 });
+        expect(summary.summaries[0]).toMatchObject({ needsYouCount: 0,
+            lastRun: { failureUnseen: false, invocationAttentionRequired: false, attentionRequired: false } });
+        await db.workflowRunInvocation.create({ data: { id: randomUUID(), runId: source.run.id,
+            sequence: 0n, memberOrdinal: 0n, lifecycle: 'waiting_for_review', contentEnvelope: '{}' } });
+        expect(await membership(source.owner.id)).toBe(true);
+        expect(await membership(f.accounts[2].id)).toBe(true);
+        const newerFailure = new Date('2026-10-23T11:00:00.000Z');
+        const held = databaseLatch();
+        const release = databaseLatch();
+        let writerPid = 0;
+        const writer = db.$transaction(async tx => {
+            await tx.automationRun.update({ where: { id: source.run.id }, data: { revision: 4, finishedAt: newerFailure } });
+            [{ pid: writerPid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+            held.release();
+            await release.promise;
+        });
+        const writerOutcome = Promise.allSettled([writer]);
+        await Promise.race([held.promise, writer]);
+        const staleReceipt = expect(workflowStorage.setWorkflowRunReadState(request)).rejects.toMatchObject({ code: 'currentness_conflict' });
+        const readerOutcome = Promise.allSettled([staleReceipt]);
+        try {
+            await expect.poll(async () => {
+                const [{ blocked }] = await db.$queryRaw<Array<{ blocked: boolean }>>`SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                    AND ${writerPid}::int = ANY(pg_blocking_pids(pid))) AS blocked`;
+                return blocked;
+            }).toBe(true);
+        } finally {
+            release.release();
+            await writerOutcome;
+            await readerOutcome;
+        }
+        await writer;
+        await staleReceipt;
+        expect(await db.automationRun.findUnique({ where: { id: source.run.id }, select: { finishedAt: true, attentionSeenFailureAt: true } }))
+            .toEqual({ finishedAt: newerFailure, attentionSeenFailureAt: failedAt });
+        const cost = {
+            statements: statements.filter(query => !/^\s*(BEGIN|COMMIT|ROLLBACK|SET|SHOW)\b/i.test(query)).length,
+            watchers: statements.filter(query => query.includes('"AutomationTrigger"')).length,
+            followers: statements.filter(query => query.includes('"SessionFollowEdge"')).length,
+        };
+        expect(cost.statements).toBeGreaterThan(0);
+        console.info('WORKFLOW_MARK_SEEN_SQL', cost);
+        expect(cost).toMatchObject({ watchers: 0, followers: 0 });
+    });
 
     it.each(["initialize", "allocate", "publish", "review", "transition", "pause", "resume", "cancel", "recover", "withdraw", "trigger-update", "automation-cancel", "exhaustion"] as const)(
         "%s storage commits while unrelated Account cursors advance", async operation => {
@@ -162,10 +262,13 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
                 parentRecordId: null, memberOrdinal: 0n, attempt: 0n, lifecycle: "running", contentEnvelope: progress(rootId, 0n, null) } });
             if (operation !== "allocate") await db.workflowRunInvocation.create({ data: {
                 id: leafId, runId: source.run.id, sequence: 1n, parentRecordId: rootId, memberOrdinal: 0n, attempt: 0n,
-                lifecycle: operation === "recover" ? "failed" : operation === "review" ? "waiting_for_review" : operation === "withdraw" ? "admitting" : "running",
+                lifecycle: operation === "recover" ? "failed" : operation === "review" || operation === "publish" ? "waiting_for_review"
+                    : operation === "withdraw" ? "admitting" : "running",
                 contentEnvelope: progress(leafId, 1n, rootId),
             } });
         }
+        const runChange = { accountId: source.owner.id, kind: "account" as const, entityId: `workflow-run:${source.run.id}` };
+        if (operation === "publish") await inTx(tx => markAccountChanged(tx, runChange));
         if (operation === "automation-cancel") {
             const automation = await db.automation.create({ data: { accountId: source.owner.id, name: "Cancellation under publication",
                 enabled: true, templateCiphertext: f.watcher.templateCiphertext, templateVersion: 1 } });
@@ -225,11 +328,16 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
                                 blockKind: "step", attempt: "0", logicalInvocationRecordId: id } })) };
                 }) })).toMatchObject({ disposition: "created", invocations: [{ sequence: "1" }, { sequence: "2" }] });
                 break;
-            case "publish":
+            case "publish": {
+                const previous = await db.accountChange.findFirstOrThrow({ where: runChange });
                 expect(await workflowStorage.publishWorkflowInvocationDraft({ ...review,
                     contentEnvelope: progress(leafId, 1n, rootId, 0n, "Updated role result") }))
                     .toMatchObject({ invocation: { index: { contentRevision: "1" } } });
+                expect(await db.accountChange.findFirstOrThrow({ where: runChange })).toMatchObject({
+                    hint: { workflowRun: { summary: null, attentionChanged: true, previousCursor: previous.cursor } },
+                });
                 break;
+            }
             case "review":
                 expect(await workflowStorage.completeWorkflowInvocationReview({ ...review, mode: "use_result" }))
                     .toMatchObject({ disposition: "completed", invocation: { index: { lifecycle: "completed" } } });
@@ -269,7 +377,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
                         headers: { "x-test-user-id": source.owner.id },
                         payload: { operation: "pause", runId: source.run.id, expectedRevision: 0 } });
                     expect(response.statusCode, response.body).toBe(503);
-                    expect(response.json()).toEqual({ error: "storage_unavailable" });
+                    expect(response.json()).toEqual({ error: "database_transaction_conflict_exhausted" });
                     expect(conflicts.length).toBeGreaterThan(0);
                     expect(await db.automationRun.findUniqueOrThrow({ where: { id: source.run.id } })).toMatchObject({ state, revision: 0 });
                 } finally { await app.close(); }
@@ -465,9 +573,9 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
             expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: source.trigger.id } })).remainingOccurrences).toBe(0);
             expect(await db.automationRun.count({ where: { triggerId: source.trigger.id } })).toBe(1);
         }
-        expect(await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
+        expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId: f.accounts[3].id, kind: "session", entityId: f.reviewSession.id,
-        } }, select: { accountId: true } })).toEqual({ accountId: f.accounts[3].id });
+        } }, select: { accountId: true } })).toBeNull();
     });
 
     it.each(["existing", "new", "review", "automation", "machine", "archive", "registration"] as const)("%s publication waits for the lower Account before acquiring the owner's mode fence", async kind => {
@@ -490,8 +598,10 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
             accountId: watcher.id, tag: randomUUID(), encryptionMode: "plain", metadata: "{}", active: false,
         } }) : null;
         if (archiveSession) {
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: archiveSession.id, createdByAccountId: watcher.id,
+                accountId: lower.id, accessLevel: "view" } });
             await db.automationTrigger.create({ data: { automationId: f.watcher.id, kind: "sessionLifecycle", enabled: true,
-                ...encodeAutomationSessionLifecycleConfiguration({ kind: "sessionLifecycle", sourceSessionId: archiveSession.id,
+                ...await createAutomationSessionLifecycleFixtureFields({ automationId: f.watcher.id, kind: "sessionLifecycle", sourceSessionId: archiveSession.id,
                     events: ["sessionArchived"], policy: { kind: "everyMatch" } }) } });
         }
         const app = archiveSession ? createAuthenticatedTestApp() : null;
@@ -549,6 +659,8 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
                 : kind === "registration"
                     ? updateAutomationTrigger({ accountId: watcher.id, automationId: f.watcher.id,
                         triggerId: source.trigger.id, expectedRevision: 0, enabled: true })
+                : kind === "review"
+                    ? cancelWorkflowRun({ accountId: watcher.id, runId: f.reviewRun.id, expectedRevision: 0 })
                 : cancelWorkflowRun({ accountId: owner.id, runId: source.run.id, expectedRevision: 0 });
         const mutationOutcome = Promise.allSettled([mutation]).finally(() => { finished = true; });
         try {
@@ -567,9 +679,10 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
                     'SELECT "id" FROM "Session" WHERE "id" = $1 FOR NO KEY UPDATE NOWAIT', archiveSession.id,
                 ), { isolationLevel: "ReadCommitted" })).resolves.toEqual([{ id: archiveSession.id }]);
             } else if (kind !== "new") {
+                const mutatedRunId = kind === "review" ? f.reviewRun.id : source.run.id;
                 await expect(inTx(tx => tx.$queryRawUnsafe<{ id: string }[]>(
-                    'SELECT "id" FROM "AutomationRun" WHERE "id" = $1 FOR NO KEY UPDATE NOWAIT', source.run.id,
-                ), { isolationLevel: "ReadCommitted" })).resolves.toEqual([{ id: source.run.id }]);
+                    'SELECT "id" FROM "AutomationRun" WHERE "id" = $1 FOR NO KEY UPDATE NOWAIT', mutatedRunId,
+                ), { isolationLevel: "ReadCommitted" })).resolves.toEqual([{ id: mutatedRunId }]);
             }
         } finally {
             release();

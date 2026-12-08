@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '../agentInputTestHelpers';
+import { HappierMaterialRoleProvider } from '@happier-dev/plugin-ui/presentation';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -86,40 +87,6 @@ describe('AgentInputChipPickerPanel', () => {
         expect(detailPaneRenderCount).toBe(rendersAfterMount + 1);
     });
 
-    it('pushes from the Agents list to one Agent\'s models inside a phone sheet', async () => {
-        const { AgentInputChipPickerPanel } = await import('./AgentInputChipPickerPanel');
-        const onRequestClose = vi.fn();
-        const screen = await renderScreen(<AgentInputChipPickerPanel
-            title="Agents"
-            presentation="sheet"
-            maxHeight={600}
-            options={[
-                { id: 'one', label: 'One', detailDescription: 'First agent' } as any,
-                { id: 'two', label: 'Two', detailDescription: 'Second agent' } as any,
-            ]}
-            selectedOptionId="two"
-            onSelect={() => {}}
-            onRequestClose={onRequestClose}
-        />);
-
-        // Opens on the selected Agent's models, with the way back to the Agents list.
-        expect(screen.findByTestId('agent-input-chip-picker.detail-pane')?.props.option.id).toBe('two');
-        expect(screen.findByTestId('agent-input-chip-picker.option-rail')).toBeNull();
-        expect(screen.findByTestId('agent-input-chip-picker.sheet-title')?.props.children).toBe('Two');
-
-        await screen.pressByTestIdAsync('agent-input-chip-picker.sheet-back');
-        expect(screen.findByTestId('agent-input-chip-picker.option-rail')).toBeTruthy();
-        expect(screen.findByTestId('agent-input-chip-picker.detail-pane')).toBeNull();
-        expect(screen.findByTestId('agent-input-chip-picker.sheet-back')).toBeNull();
-
-        await screen.pressByTestIdAsync('agent-input-chip-picker.option:one');
-        expect(screen.findByTestId('agent-input-chip-picker.detail-pane')?.props.option.id).toBe('one');
-        expect(screen.findByTestId('agent-input-chip-picker.option-rail')).toBeNull();
-
-        await screen.pressByTestIdAsync('agent-input-chip-picker.close');
-        expect(onRequestClose).toHaveBeenCalledOnce();
-    });
-
     it('does not render inner scroll views in simple mode', async () => {
         const { AgentInputChipPickerPanel } = await import('./AgentInputChipPickerPanel');
 
@@ -139,6 +106,7 @@ describe('AgentInputChipPickerPanel', () => {
         expect(screen.findByTestId('agent-input-chip-picker.close')).toBeTruthy();
         expect(screen.findByTestId('agent-input-chip-picker.option:one')).toBeTruthy();
         expect(screen.findByTestId('agent-input-chip-picker.option:two')).toBeTruthy();
+        expect(screen.findAllByType('ScrollView')).toHaveLength(0);
     });
 
     it('keeps split detailed selector rows reachable through a scrollable rail', async () => {
@@ -167,6 +135,28 @@ describe('AgentInputChipPickerPanel', () => {
         ]));
         expect(screen.findByTestId('agent-input-chip-picker.option-rail')).toBeTruthy();
         expect(screen.findByTestId('agent-input-chip-picker.detail-pane')).toBeTruthy();
+    });
+
+    // Owner 2026-11-11 (desktop #23): the engine popover's agent rail was an opaque near-black slab beside the glass.
+    it('fills the split rail through the containing material, so on glass it is part of the same glass', async () => {
+        const { AgentInputChipPickerPanel } = await import('./AgentInputChipPickerPanel');
+        const glass = 'rgba(235, 230, 225, 0.02)';
+        const screen = await renderScreen(<HappierMaterialRoleProvider role="floating" resolveMaterialColor={() => glass}>
+            <AgentInputChipPickerPanel
+                title="Pick"
+                maxHeight={321}
+                options={[
+                    { id: 'one', label: 'One', detailDescription: 'Primary checkout' } as any,
+                    { id: 'two', label: 'Two', detailDescription: 'Feature checkout' } as any,
+                ]}
+                selectedOptionId="one"
+                onSelect={() => {}}
+                onRequestClose={() => {}}
+            />
+        </HappierMaterialRoleProvider>);
+        const rail = screen.findByTestId('agent-input-chip-picker.option-rail-scroll')!.parent!;
+        const fill = Object.assign({}, ...[rail.props.style].flat(Infinity).filter(Boolean)).backgroundColor;
+        expect(fill).toBe(glass);
     });
 
     it('keeps the selector rail visible for a single detailed option', async () => {

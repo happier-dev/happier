@@ -16,8 +16,10 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { writeCredentialsTokenOnly, writeCredentialsLegacy } from '@/persistence';
-import { handleAuthSecurityGet, handleAuthCliApprovals } from './auth/accountSecurity';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import tweetnacl from 'tweetnacl';
+import { readStoredCredentials, writeCredentialsDataKey, writeCredentialsTokenOnly, writeCredentialsLegacy } from '@/persistence';
+import { handleAuthSecurityGet } from './auth/accountSecurity';
 import { handleAuthCommand } from './auth';
 import { expandAuthSecretsFromStdin } from './auth/stdinSecrets';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -28,6 +30,11 @@ import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountS
 const externalAuthBoundary = vi.hoisted(() => ({
   capture: vi.fn(),
   openBrowser: vi.fn(),
+}));
+const promptRecoveryKey = vi.hoisted(() => vi.fn<() => Promise<string>>());
+vi.mock('@/terminal/prompts/promptInput', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
+  promptSecretInput: promptRecoveryKey,
 }));
 
 vi.mock('@/cloud/loopbackOauthPkce', () => ({
@@ -72,7 +79,6 @@ function registerPlainEnrollmentExternalAuth(
 ): void {
   app.get('/v1/account/security', async () => ({
     v: 1,
-    terminalPresentUserPolicy: 'allowed',
     encryptionMode: 'plain',
     nativeEmail: null,
     password: { status: 'not_enrolled', revision: null },
@@ -166,9 +172,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
   it.each(['supported', 'unsupported', 'disabled', 'revoked'] as const)(
     'demands only the HTTP reads needed for shared Account security admission (%s)', async scenario => {
     env.patch({ HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' });
-    // Each row counts the reads of a first invocation against its Home. The
-    // terminal-policy initialization is cached per Home and credential for the
-    // process lifetime, so every row publishes its own runtime Home origin.
+    // Each row exercises the first invocation against its own Home.
     const runtimeOrigin = `http://${scenario}.runtime.account.test`;
     const release = publishServerHttpRuntimeOrigin(runtimeOrigin, 'iroh');
     const app = fastify();
@@ -178,15 +182,13 @@ describe('trusted interactive CLI Account Security vertical', () => {
       expect(request.headers.authorization).toBe('Bearer interactive');
       requests.push(new URL(request.url, runtimeOrigin).pathname);
     });
-    let securityReads = 0;
     app.get('/v1/account/security', async (_request, reply) => {
-      securityReads += 1;
-      // The final selected read must still authenticate after policy/bootstrap
-      // awaits; the initial policy observation cannot supply its result.
-      if (scenario === 'revoked' && securityReads === 2) return reply.code(401).send({ error: 'not_authenticated' });
-      return { v: 1, terminalPresentUserPolicy: 'allowed', encryptionMode: 'plain',
-        nativeEmail: securityReads === 1 ? 'previous@example.test' : 'ada@example.test',
-        password: { status: 'enrolled', revision: securityReads === 1 ? 2 : 3 } };
+      // The selected read authenticates after Settings admission; no earlier
+      // Account-security observation can stand in for this request.
+      if (scenario === 'revoked') return reply.code(401).send({ error: 'not_authenticated' });
+      return { v: 1, encryptionMode: 'plain',
+        nativeEmail: 'ada@example.test',
+        password: { status: 'enrolled', revision: 3 } };
     });
     app.get('/v2/account/settings', async (_request, reply) => {
       if (scenario === 'unsupported') return reply.code(404).send({ error: 'not_found' });
@@ -204,10 +206,10 @@ describe('trusted interactive CLI Account Security vertical', () => {
       // No approval/external origin is built for these invocations. Home
       // identity discovery belongs to that consumer rather than every read.
       expect(featureRequests).toHaveLength(0);
-      expect(requests.filter(path => path === '/v2/account/settings')).toHaveLength(1);
-      expect(requests.filter(path => path === '/v1/account/settings')).toHaveLength(scenario === 'unsupported' ? 1 : 0);
-      expect(securityReads).toBe(scenario === 'disabled' ? 1 : 2);
-      expect(requests.length + featureRequests.length).toBe(scenario === 'unsupported' ? 4 : scenario === 'disabled' ? 2 : 3);
+      expect(requests).toEqual(scenario === 'unsupported'
+        ? ['/v2/account/settings', '/v1/account/settings', '/v1/account/security']
+        : scenario === 'disabled' ? ['/v2/account/settings']
+        : ['/v2/account/settings', '/v1/account/security']);
       if (scenario === 'disabled' || scenario === 'revoked') {
         expect(envelope).toMatchObject({ ok: false, error: { code: scenario === 'disabled' ? 'action_disabled' : 'not_authenticated' } });
         expect(envelope.data).toBeUndefined();
@@ -224,62 +226,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
     }
   });
 
-  it('reads and changes CLI approval policy through the security owners', async () => {
-    vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('CLI command exited before policy operation'); });
-    const app = fastify();
-    let policy = 'allowed';
-    app.get('/v1/account/security', async () => ({
-      v: 1, encryptionMode: 'plain', nativeEmail: null,
-      password: { status: 'not_enrolled', revision: null }, terminalPresentUserPolicy: policy,
-    }));
-    app.post('/v1/account/security/terminal-present-user', async (request) => {
-      expect(request.headers.authorization).toBe('Bearer interactive');
-      expect(request.body).toEqual({ policy: 'disallowed' });
-      policy = 'disallowed';
-      return { policy };
-    });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthCommand(['cli-approvals', 'get', '--json']);
-      expect(JSON.parse(output.text()).error).toBeUndefined();
-      expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { policy: 'allowed' } });
-      output.lines.length = 0;
-      await handleAuthCommand(['cli-approvals', 'set', 'disallowed', '--yes', '--json']);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { policy: 'disallowed' } });
-      expect(policy).toBe('disallowed');
-    } finally {
-      output.restore();
-      restore();
-      await app.close();
-    }
-  });
-
-  it('refuses invalid, unconfirmed and API-token CLI approval-policy mutations before HTTP writes', async () => {
-    const app = fastify();
-    let writes = 0;
-    app.post('/v1/account/security/terminal-present-user', async () => {
-      writes += 1;
-      return { policy: 'allowed' };
-    });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const output = captureConsoleText();
-    try {
-      await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthCliApprovals(['set', 'invalid', '--yes', '--json']);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
-      output.lines.length = 0;
-      await handleAuthCliApprovals(['set', 'allowed', '--json']);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'confirmation_declined' } });
-      env.patch({ HAPPIER_TOKEN: `hap_v1_12345678-1234-4234-8234-123456789abc_${'A'.repeat(43)}` });
-      output.lines.length = 0;
-      await handleAuthCliApprovals(['set', 'allowed', '--yes', '--json']);
-      expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'present_user_required' } });
-      expect(writes).toBe(0);
-    } finally { output.restore(); restore(); await app.close(); }
-  });
-
   it('reads the safe Account security projection with an authenticated API token', async () => {
     const app = fastify();
     const tokenId = '12345678-1234-4234-8234-123456789abc';
@@ -288,7 +234,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
       expect(request.headers.authorization).toBe(`Bearer ${apiToken}`);
       return {
         v: 1,
-        terminalPresentUserPolicy: 'allowed',
         encryptionMode: 'plain',
         nativeEmail: 'automation@example.test',
         password: { status: 'enrolled', revision: 2 },
@@ -316,7 +261,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 31_000));
       return {
         v: 1,
-        terminalPresentUserPolicy: 'allowed',
         encryptionMode: 'plain',
         nativeEmail: 'automation@example.test',
         password: { status: 'enrolled', revision: 2 },
@@ -514,7 +458,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
     let preparations = 0;
     app.get('/v1/account/security', async () => ({
       v: 1,
-      terminalPresentUserPolicy: 'allowed',
       encryptionMode: 'e2ee',
       nativeEmail: null,
       password: { status: 'not_enrolled', revision: null },
@@ -541,7 +484,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       ]);
       expect(JSON.parse(output.text())).toMatchObject({
         ok: false,
-        error: { code: 'recovery_secret_required' },
+        error: { code: 'invalid_arguments' },
       });
       expect(preparations).toBe(0);
     } finally {
@@ -559,7 +502,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
       let mutations = 0;
       app.get('/v1/account/security', async () => ({
         v: 1,
-        terminalPresentUserPolicy: 'allowed',
         encryptionMode: 'e2ee',
         nativeEmail: 'person@example.test',
         password: { status: 'enrolled', revision: 3 },
@@ -585,7 +527,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
         ]);
         expect(JSON.parse(output.text())).toMatchObject({
           ok: false,
-          error: { code: 'recovery_secret_required' },
+          error: { code: 'invalid_arguments' },
         });
         expect(preparations).toBe(0);
         expect(mutations).toBe(0);
@@ -650,7 +592,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
     let finalBody: unknown;
     app.get('/v1/account/security', async () => ({
       v: 1,
-      terminalPresentUserPolicy: 'allowed',
       encryptionMode: 'plain',
       nativeEmail: null,
       password: { status: 'not_enrolled', revision: null },
@@ -739,7 +680,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const newPassword = '  replacement password with spaces  ';
     app.get('/v1/account/security', async () => ({
       v: 1,
-      terminalPresentUserPolicy: 'allowed',
       encryptionMode: 'plain',
       nativeEmail: 'person@example.test',
       password: { status: 'enrolled', revision: 4 },
@@ -781,7 +721,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
     let mutations = 0;
     app.get('/v1/account/security', async () => ({
       v: 1,
-      terminalPresentUserPolicy: 'allowed',
       encryptionMode: 'plain',
       nativeEmail: 'person@example.test',
       password: { status: 'enrolled', revision: 1 },
@@ -824,7 +763,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     }
   });
 
-  it('changes an E2EE password through canonical preparation without rotating the recovery secret', async () => {
+  it.each(['stored', 'stdin', 'prompt'] as const)('changes an E2EE password with a %s recovery key without rotating it', async (source) => {
     env.patch({ HAPPIER_PUBLIC_SERVER_URL: 'https://public.account.test', HAPPIER_LOCAL_SERVER_URL: 'http://account.test' });
     reloadConfiguration();
     const app = fastify();
@@ -832,7 +771,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
     let preparedEnvelope: unknown;
     app.get('/v1/account/security', async () => ({
       v: 1,
-      terminalPresentUserPolicy: 'allowed',
       encryptionMode: 'e2ee',
       nativeEmail: 'person@example.test',
       password: { status: 'enrolled', revision: 4 },
@@ -891,13 +829,28 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
     const output = captureConsoleText();
     try {
-      await writeCredentialsLegacy({ token: 'interactive', secret });
-      await handleAuthCommand([
-        'password', 'change', '--new-password', 'replacement password long', '--yes', '--json',
-      ]);
-      const envelope = JSON.parse(output.text());
-      expect(envelope).toMatchObject({ ok: true, data: { status: 'updated' } });
+      if (source === 'stored') await writeCredentialsLegacy({ token: 'interactive', secret });
+      else {
+        const machineKey = resolveAccountContentSecretKey({ type: 'legacy', secret });
+        await writeCredentialsDataKey({ token: 'interactive', publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey });
+      }
+      const args = ['password', 'change', '--new-password', 'replacement password long', '--yes'];
+      const key = Buffer.from(secret).toString('base64url');
+      const original = await readStoredCredentials();
+      if (source === 'prompt') {
+        promptRecoveryKey.mockResolvedValueOnce(key);
+        await handleAuthCommand(args);
+        expect(JSON.parse(output.text())).toMatchObject({ status: 'updated' });
+      } else {
+        const expanded = source === 'stored' ? [...args, '--json'] : await expandAuthSecretsFromStdin(
+          [...args, '--json', '--recovery-key-stdin'], Readable.from([key + '\n']),
+        );
+        await handleAuthCommand(expanded);
+        expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'updated' } });
+      }
       expect(output.text()).not.toContain('replacement password long');
+      expect(output.text()).not.toContain(key);
+      expect(await readStoredCredentials()).toEqual(original);
     } finally {
       secret.fill(0);
       output.restore();
@@ -912,7 +865,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
     let preparedEnvelope: unknown;
     app.get('/v1/account/security', async () => ({
       v: 1,
-      terminalPresentUserPolicy: 'allowed',
       encryptionMode: 'e2ee',
       nativeEmail: null,
       password: { status: 'not_enrolled', revision: null },
@@ -996,7 +948,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const secret = new Uint8Array(32).fill(31);
     app.get('/v1/account/security', async () => ({
       v: 1,
-      terminalPresentUserPolicy: 'allowed',
       encryptionMode: 'e2ee',
       nativeEmail: 'person@example.test',
       password: { status: 'enrolled', revision: 9 },

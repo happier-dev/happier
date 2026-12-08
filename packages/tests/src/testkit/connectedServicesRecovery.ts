@@ -46,14 +46,17 @@ import {
 } from '@happier-dev/protocol';
 
 import { upsertEncryptedAccountSettingsV2 } from './accountSettings';
-import { createTestAuth, type TestAuth } from './auth';
+import { createTestAuth, createTestTerminalAuth, type TestAuth } from './auth';
 import { seedCliAuthForTestAccount } from './cliAuth';
 import { daemonControlPostJson } from './daemon/controlServerClient';
 import { fetchJson } from './http';
 import { writeTestManifestForServer } from './manifestForServer';
-import { ensureCliSharedDepsBuilt } from './process/cliDist';
+import { ensureCliSharedDepsBuilt, ensureCliSourceDevSharedDepsCurrent } from './process/cliDist';
+import { shouldUseCliSourceEntrypoint } from './process/cliLaunchSpec';
 import { startServerLight, type StartedServer } from './process/serverLight';
 import { startTestDaemon, type StartedDaemon } from './daemon/daemon';
+import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy } from './httpRequestRecordingProxy';
+import { reserveAvailablePort } from './network/reserveAvailablePort';
 import type { StartedConnectedServicesCodexDaemonFixture } from './connectedServicesCodexDaemon';
 
 export type RecoveryProxyGroupFailureMode = 'http_503' | 'socket_hangup' | 'connection_refused';
@@ -462,6 +465,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
   });
   const machineKey = params.fixture.machineKey;
   const ciphertext = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'connected_service_credential',
     material: machineKey
       ? { type: 'dataKey', machineKey }
@@ -740,6 +744,7 @@ export type StartedConnectedServicesClaudeDaemonFixture = Readonly<{
   controlToken: string | undefined;
   fakeClaudeLogPath: string;
   fakeClaudeScenario: string | null;
+  homeRequests?: HttpRequestRecordingProxy;
 }>;
 
 export async function startConnectedServicesClaudeDaemon(params: Readonly<{
@@ -752,106 +757,137 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
   accountSettings?: Record<string, unknown>;
   serverExtraEnv?: Record<string, string>;
   extraEnv?: Record<string, string>;
+  /** Observe actual Home admission without substituting its responses. */
+  recordHomeRequests?: true;
+  /** Exercise the current terminal sign-in boundary for daemon disk credentials. */
+  terminalCredential?: true;
+  dbProvider?: Parameters<typeof startServerLight>[0]['dbProvider'];
 }>): Promise<StartedConnectedServicesClaudeDaemonFixture> {
   const startedAt = new Date().toISOString();
+  const serverPort = params.terminalCredential ? await reserveAvailablePort() : undefined;
   const server = await startServerLight({
     testDir: params.testDir,
-    dbProvider: 'sqlite',
+    dbProvider: params.dbProvider ?? 'sqlite',
+    port: serverPort,
     extraEnv: {
+      ...(serverPort ? { HAPPIER_CANONICAL_SERVER_URL: `http://127.0.0.1:${serverPort}` } : {}),
       HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED: '1',
       HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_FALLBACK__ENABLED: '1',
       ...(params.serverExtraEnv ?? {}),
     },
   });
-  const auth = await createTestAuth(server.baseUrl);
-  const daemonHomeDir = resolve(join(params.testDir, 'daemon-home'));
-  const workspaceDir = resolve(join(params.testDir, 'workspace'));
-  await mkdir(daemonHomeDir, { recursive: true });
-  await mkdir(workspaceDir, { recursive: true });
+  let homeRequests: HttpRequestRecordingProxy | undefined;
+  let daemon: StartedDaemon | undefined;
+  // Until the fixture is returned, setup owns every acquired resource.
+  try {
+    homeRequests = params.recordHomeRequests
+      ? await startHttpRequestRecordingProxy({ targetBaseUrl: server.baseUrl, captureRequestBody: true })
+      : undefined;
+    const serverBaseUrl = homeRequests?.baseUrl ?? server.baseUrl;
+    const auth = await createTestAuth(serverBaseUrl);
+    const daemonHomeDir = resolve(join(params.testDir, 'daemon-home'));
+    const workspaceDir = resolve(join(params.testDir, 'workspace'));
+    await mkdir(daemonHomeDir, { recursive: true });
+    await mkdir(workspaceDir, { recursive: true });
 
-  const secret = auth.accountSigningSeed;
-  const { serverId } = await seedCliAuthForTestAccount({
-    cliHome: daemonHomeDir,
-    serverUrl: server.baseUrl,
-    auth,
-    mode: 'legacy',
-  });
+    const secret = auth.accountSigningSeed;
+    const daemonAuth = params.terminalCredential ? await createTestTerminalAuth(serverBaseUrl, auth) : auth;
+    const { serverId } = await seedCliAuthForTestAccount({
+      cliHome: daemonHomeDir,
+      serverUrl: serverBaseUrl,
+      auth: daemonAuth,
+      mode: 'legacy',
+    });
 
-  await upsertEncryptedAccountSettingsV2({
-    baseUrl: server.baseUrl,
-    token: auth.token,
-    secret,
-    settings: {
-      claudeUnifiedTerminalEnabled: true,
-      claudeUnifiedTerminalHost: 'auto',
-      claudeRemoteAgentSdkEnabled: true,
-      claudeRemoteSettingSourcesV2: ['user', 'project', 'local'],
-      ...(params.accountSettings ?? {}),
-    },
-  });
+    await upsertEncryptedAccountSettingsV2({
+      baseUrl: serverBaseUrl,
+      token: auth.token,
+      secret,
+      settings: {
+        claudeUnifiedTerminalEnabled: true,
+        claudeUnifiedTerminalHost: 'auto',
+        claudeRemoteAgentSdkEnabled: true,
+        claudeRemoteSettingSourcesV2: ['user', 'project', 'local'],
+        ...(params.accountSettings ?? {}),
+      },
+    });
 
-  writeTestManifestForServer({
-    testDir: params.testDir,
-    server,
-    startedAt,
-    runId: params.testName,
-    testName: params.testName,
-    sessionIds: [],
-    env: {
-      CI: process.env.CI,
+    writeTestManifestForServer({
+      testDir: params.testDir,
+      server,
+      startedAt,
+      runId: params.testName,
+      testName: params.testName,
+      sessionIds: [],
+      env: {
+        CI: process.env.CI,
+        HAPPIER_HOME_DIR: daemonHomeDir,
+        HAPPIER_SERVER_URL: serverBaseUrl,
+        HAPPIER_WEBAPP_URL: serverBaseUrl,
+      },
+    });
+
+    const daemonEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      CI: '1',
+      HAPPIER_VARIANT: 'dev',
+      HAPPIER_DISABLE_CAFFEINATE: '1',
       HAPPIER_HOME_DIR: daemonHomeDir,
-      HAPPIER_SERVER_URL: server.baseUrl,
-      HAPPIER_WEBAPP_URL: server.baseUrl,
-    },
-  });
+      HAPPIER_SERVER_URL: serverBaseUrl,
+      HAPPIER_WEBAPP_URL: serverBaseUrl,
+      HAPPIER_CLAUDE_PATH: params.fakeClaudePath,
+      HAPPIER_E2E_FAKE_CLAUDE_LOG: params.fakeClaudeLogPath,
+      HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1',
+      ...(params.fakeClaudeScenario ? { HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: params.fakeClaudeScenario } : {}),
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+      HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '1',
+      HAPPIER_CONNECTED_SERVICES_REFRESH_TICK_MS: '300000',
+      HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_RESTART_SIGNAL_DELAY_MS: '0',
+      HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_TOKEN_URL: params.tokenUrl,
+      HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_CLIENT_ID: 'happier-e2e-claude-client',
+      ...(params.extraEnv ?? {}),
+    };
 
-  const daemonEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    CI: '1',
-    HAPPIER_VARIANT: 'dev',
-    HAPPIER_DISABLE_CAFFEINATE: '1',
-    HAPPIER_HOME_DIR: daemonHomeDir,
-    HAPPIER_SERVER_URL: server.baseUrl,
-    HAPPIER_WEBAPP_URL: server.baseUrl,
-    HAPPIER_CLAUDE_PATH: params.fakeClaudePath,
-    HAPPIER_E2E_FAKE_CLAUDE_LOG: params.fakeClaudeLogPath,
-    HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1',
-    ...(params.fakeClaudeScenario ? { HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: params.fakeClaudeScenario } : {}),
-    HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-    HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '1',
-    HAPPIER_CONNECTED_SERVICES_REFRESH_TICK_MS: '300000',
-    HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_RESTART_SIGNAL_DELAY_MS: '0',
-    HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_TOKEN_URL: params.tokenUrl,
-    HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_CLIENT_ID: 'happier-e2e-claude-client',
-    ...(params.extraEnv ?? {}),
-  };
+    if (shouldUseCliSourceEntrypoint(daemonEnv)) {
+      // Prepare before daemon startup and the bounded spawn request, including
+      // when build-skip flags assume the shared publisher already ran.
+      await ensureCliSourceDevSharedDepsCurrent({ testDir: params.testDir, env: daemonEnv }, { prepare: true });
+    }
+    await ensureCliSharedDepsBuilt({ testDir: params.testDir, env: daemonEnv });
+    daemon = await startTestDaemon({
+      testDir: params.testDir,
+      happyHomeDir: daemonHomeDir,
+      env: daemonEnv,
+      startupTimeoutMs: 120_000,
+    });
+    await waitForDaemonControlList({
+      daemonPort: daemon.state.httpPort,
+      controlToken: daemon.state.controlToken,
+    });
 
-  await ensureCliSharedDepsBuilt({ testDir: params.testDir, env: daemonEnv });
-  const daemon = await startTestDaemon({
-    testDir: params.testDir,
-    happyHomeDir: daemonHomeDir,
-    env: daemonEnv,
-    startupTimeoutMs: 120_000,
-  });
-  await waitForDaemonControlList({
-    daemonPort: daemon.state.httpPort,
-    controlToken: daemon.state.controlToken,
-  });
-
-  return {
-    server,
-    serverBaseUrl: server.baseUrl,
-    auth,
-    accountSecret: secret,
-    daemon,
-    daemonHomeDir,
-    workspaceDir,
-    serverId,
-    daemonPort: daemon.state.httpPort,
-    controlToken: daemon.state.controlToken,
-    fakeClaudeLogPath: params.fakeClaudeLogPath,
-    fakeClaudeScenario: params.fakeClaudeScenario ?? null,
-  };
+    return {
+      server,
+      serverBaseUrl,
+      auth,
+      accountSecret: secret,
+      daemon,
+      daemonHomeDir,
+      workspaceDir,
+      serverId,
+      daemonPort: daemon.state.httpPort,
+      controlToken: daemon.state.controlToken,
+      fakeClaudeLogPath: params.fakeClaudeLogPath,
+      fakeClaudeScenario: params.fakeClaudeScenario ?? null,
+      ...(homeRequests ? { homeRequests } : {}),
+    };
+  } catch (error) {
+    const errors: unknown[] = [error];
+    for (const cleanup of [() => daemon?.stop(), () => homeRequests?.stop(), () => server.stop()]) {
+      try { await cleanup(); } catch (cleanupError) { errors.push(cleanupError); }
+    }
+    if (errors.length > 1) throw new AggregateError(errors, 'Connected-services Claude setup and cleanup failed');
+    throw error;
+  }
 }
 
 async function waitForDaemonControlList(params: Readonly<{

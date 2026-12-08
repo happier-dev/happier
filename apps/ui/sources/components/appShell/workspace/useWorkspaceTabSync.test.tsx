@@ -16,9 +16,12 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { dispatchKvBatchUpdate } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS } from '@/sync/engine/pending/pendingSettings';
 import type { SharedWorkspaceTabs } from './workspaceSyncedTabs';
+import * as workspaceSyncedTabs from './workspaceSyncedTabs';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceState } from './workspaceState';
 import { admitWorkspaceSingletonState, workspaceSingletonDestinationIds } from './workspaceDestinationPolicy';
+import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
+import { resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 import { randomUUID } from '@/platform/randomUUID';
 import { workspaceLayoutScopeKey } from './workspacePersistence';
 import type { CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
@@ -37,11 +40,13 @@ vi.mock('@/sync/domains/state/storage', importOriginal => createStorageModuleMoc
     useActiveServerAccountScope: () => boundary.scope,
     useSetting: createUseSettingMock({ values: { get workspaceTabsSyncEnabled() { return boundary.enabled; } } }),
 } }));
+const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
 Object.defineProperty(boundary, 'layouts', {
-    get: () => getStorage().getState().localSettings.workspaceLayoutV1,
-    set: (layouts: Record<string, unknown>) => getStorage().setState({
-        localSettings: { ...getStorage().getState().localSettings, workspaceLayoutV1: layouts },
-    }),
+    get: () => workspaceLayoutsState.readAll(),
+    set: (layouts: Record<string, unknown>) => {
+        for (const key of Object.keys(workspaceLayoutsState.readAll())) workspaceLayoutsState.remove(key);
+        for (const [key, layout] of Object.entries(layouts)) workspaceLayoutsState.set(key, layout);
+    },
 });
 const initialTab = { id: 'placeholder', target: { kind: 'newTab', params: {} }, pinned: false, preview: true };
 const tokenFor = (accountId: string) => `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
@@ -53,12 +58,14 @@ function servePortableKv(initial: SharedWorkspaceTabs | null, exposeReplace?: (r
     let stored = initial;
     let version = initial ? 1 : -1;
     const writes: { key: string; record: SharedWorkspaceTabs }[] = [];
+    portableKvReads = 0;
     setRuntimeFetch(async (url, init) => {
         const path = new URL(String(url)).pathname;
         if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
-        if (path === '/v1/kv/workspace%3Atabs%3Av1') return stored
-            ? Response.json({ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: stored }), version })
-            : Response.json({}, { status: 404 });
+        if (path === '/v1/kv/bulk') portableKvReads++;
+        if (path === '/v1/kv/bulk') return Response.json({ values: stored
+            ? [{ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: stored }), version }]
+            : [] });
         if (path === '/v1/kv') {
             const body = JSON.parse(String(init?.body)) as { mutations: { key: string; value: string }[] };
             const mutation = body.mutations[0];
@@ -74,6 +81,8 @@ function servePortableKv(initial: SharedWorkspaceTabs | null, exposeReplace?: (r
     exposeReplace?.(value => { stored = value; version++; });
     return writes;
 }
+/** Shared-tabs reads that reached the KV boundary installed by the latest `servePortableKv`. */
+let portableKvReads = 0;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let restoreModuleLoader: (() => void) | null = null;
 async function mountHome(serverUrl: string) {
@@ -115,6 +124,99 @@ function Probe() {
 describe('live workspace tab sync hook', () => {
     beforeEach(() => { boundary.layouts = {}; });
     afterEach(async () => { vi.useRealTimers(); standardCleanup(); await connection?.dispose(); connection = null; restoreModuleLoader?.(); restoreModuleLoader = null; resetRuntimeFetch(); boundary.layouts = {}; boundary.enabled = true; boundary.ready = true; boundary.observations = []; boundary.catalog = []; });
+    it.each([true, false])('keeps passive adapter navigation local and publishes deliberate edits: sync=%s', async syncEnabled => {
+        boundary.enabled = syncEnabled;
+        const home = await mountHome('https://workspace-navigation-kv.test');
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        boundary.catalog = resolveCompactAppDestinations({
+            builtins: { externalSessions: false, inbox: true, workflows: true, friends: false },
+            pages: [],
+        });
+        const project = '/projects/project-1';
+        const environment = '/deployments/source-1?deploymentEnvironment=environment-1';
+        const ref = resolveDestinationRefFromHref(boundary.catalog, '/plugins/happier.database/database-workbench');
+        expect(ref).not.toBeNull();
+        const writes = servePortableKv({ ...record('remote'), tabsById: {
+            remote: { id: 'remote', pinned: false, target: ref! },
+        } });
+        if (!syncEnabled) workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' }),
+            createWorkspaceState({ id: 'remote', pinned: false, preview: false, target: ref! }));
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
+        const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
+        if (syncEnabled) await vi.waitFor(() => expect(owner().state.tabs.remote).toBeDefined());
+        else expect(owner().handoffSource).not.toBeNull();
+        expect(writes).toHaveLength(0);
+        const adapter = createWorkspaceNavigationAdapter({
+            getState: () => owner().getState(),
+            getCatalog: () => boundary.catalog,
+            getScope: () => boundary.scope,
+            dispatch: action => owner().dispatch(action),
+            transport: { commit: () => {} },
+            createId: () => 'new-tab',
+            onChange: () => {},
+        });
+        vi.useFakeTimers();
+        const options = { tabId: 'remote' };
+        async function expectQuiet(label: string, navigate: () => void) {
+            const start = writes.length;
+            await act(async () => { expect(navigate()).not.toBe(false); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS + 1); });
+            const observed = writes.slice(start).map(({ key, record }) => ({ key, target: record.tabsById.remote?.target }));
+            console.info(label, JSON.stringify(observed));
+            expect.soft(observed, `navigation to ${label} issues 0 KV mutations`).toHaveLength(0);
+        }
+        await expectQuiet('Project', () => adapter.openHref(project, options));
+        await expectQuiet('Project Data → Database pane route', () => adapter.openHref(project + '/services', options));
+        await expectQuiet('Project Services', () => adapter.openHref('/projects/project-2/services', options));
+        const environmentRef = resolveDestinationRefFromHref(boundary.catalog, environment);
+        expect(environmentRef).not.toBeNull();
+        await act(async () => owner().restoreAction({ type: 'setTarget', tabId: 'remote', target: environmentRef! }));
+        await expectQuiet('Deployment Environment Telemetry', () => adapter.setParams('remote', { deploymentTab: 'telemetry' }));
+        const start = writes.length;
+        await act(async () => owner().dispatch({ type: 'setPinned', tabId: 'remote', pinned: true }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS + 1); });
+        expect(writes.slice(start)).toHaveLength(1);
+        expect(writes.at(-1)?.record.tabsById.remote?.pinned).toBe(true);
+        async function expectEdit(edit: () => void) {
+            const start = writes.length;
+            await act(async () => { edit(); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS + 1); });
+            expect(writes.slice(start)).toHaveLength(1);
+        }
+        await expectEdit(() => { adapter.openHref('/settings/account', { mode: 'newTab' }); });
+        expect(writes.at(-1)?.record.order).toContain('new-tab');
+        await expectEdit(() => adapter.dispatch({ type: 'reorderTab', groupId: 'group:1', tabId: 'new-tab', beforeTabId: 'remote' }));
+        expect(writes.at(-1)?.record.order).toEqual(['new-tab', 'remote']);
+        await expectEdit(() => adapter.closeTab('group:1', 'new-tab'));
+        expect(writes.at(-1)?.record.order).toEqual(['remote']);
+        if (!syncEnabled) expect(writes.every(write => write.key.startsWith('workspace:handoff-tabs:v1:'))).toBe(true);
+        await screen.unmount();
+    });
+    it.each([true, false])('builds a local render projection only while sync is off: sync=%s', async syncEnabled => {
+        boundary.enabled = syncEnabled;
+        // No credentials isolates render work from the controller's necessary projections.
+        const projection = vi.spyOn(workspaceSyncedTabs, 'projectWorkspaceSharedTabs');
+        try {
+            const screen = await renderScreen(<Probe />);
+            const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
+            if (syncEnabled) expect(projection).not.toHaveBeenCalled();
+            else expect(owner().sharedTabs?.order).toEqual([]);
+            projection.mockClear();
+            act(() => owner().dispatch({ type: 'openTab', groupId: 'group:1', tab: { ...portableTab('local'), preview: false } }));
+            expect(owner().state.tabs.local.target).toEqual(portableTab('local').target);
+            expect(projection).toHaveBeenCalledTimes(syncEnabled ? 0 : 1);
+            if (!syncEnabled) expect(owner().sharedTabs?.order).toEqual(['local']);
+            projection.mockClear();
+            const target = { kind: 'settings', params: { pageId: 'usage', window: 'month' } };
+            act(() => owner().dispatch({ type: 'setTarget', tabId: 'local', target }));
+            expect(owner().state.tabs.local.target).toEqual(target);
+            expect(projection).toHaveBeenCalledTimes(syncEnabled ? 0 : 1);
+            if (!syncEnabled) expect(owner().sharedTabs?.tabsById.local.target).toEqual(target);
+            await screen.unmount();
+        } finally {
+            projection.mockRestore();
+        }
+    });
     it.each(['workflows', 'plugin:acme.notes:notes'])('keeps retained %s contents while pin and later close reach the shared singleton', async kind => {
         const home = await mountHome('https://workspace-retained-singleton.test');
         boundary.scope = { serverId: home.id, accountId: 'alice' };
@@ -124,7 +226,7 @@ describe('live workspace tab sync hook', () => {
                 placement: { kind: 'rail', region: 'plugins' }, activation: 'navigate', availability: 'available', routePath: '/plugins/acme.notes/notes' }];
         const editor = { id: 'device-editor', target: { kind, params: { definitionDraftSeedId: 'SECOND' } }, pinned: false, preview: false };
         const peer = { id: 'peer-editor', target: { kind, params: { definitionDraftSeedId: 'FIRST' } }, pinned: false };
-        boundary.layouts[workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' })] = createWorkspaceState(editor);
+        workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' }), createWorkspaceState(editor));
         const writes = servePortableKv({ v: 1, order: [peer.id], tabsById: { [peer.id]: peer }, pairs: [] });
         const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
         const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
@@ -158,7 +260,7 @@ describe('live workspace tab sync hook', () => {
             saved = reduceWorkspaceState(saved, { type: 'activateTab', groupId: 'second', tabId: 'b' });
             saved = reduceWorkspaceState(saved, { type: 'focusGroup', groupId: 'group:1' });
         }
-        boundary.layouts[workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' })] = saved;
+        workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' }), saved);
         let replace!: (value: SharedWorkspaceTabs) => void;
         const writes = servePortableKv(split ? record('a', 'b', 'c') : record('a', 'b'), update => { replace = update; });
         const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
@@ -196,7 +298,7 @@ describe('live workspace tab sync hook', () => {
             expect(target.origin).toBe('https://workspace-hook.test');
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
             if (target.pathname === '/v1/account/encryption/currentness') return Response.json(currentness);
-            if (target.pathname.startsWith('/v1/kv/') && (init?.method ?? 'GET') === 'GET') return Response.json({ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: stored }), version });
+            if (target.pathname === '/v1/kv/bulk') return Response.json({ values: [{ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: stored }), version }] });
             if (target.pathname === '/v1/kv') {
                 const body = JSON.parse(String(init?.body)) as { mutations: { key: string; value: string; version: number }[] };
                 const mutation = body.mutations[0];
@@ -272,7 +374,7 @@ describe('live workspace tab sync hook', () => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
             if (new Headers(init?.headers).get('Authorization') === `Bearer ${tokenFor('bob')}`) await pending;
-            return Response.json({ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: record('alice-private') }), version: 1 });
+            return Response.json({ values: [{ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: record('alice-private') }), version: 1 }] });
         });
         const element = () => <InjectedAuthProvider credentials={activeCredentials}><Probe /></InjectedAuthProvider>;
         const screen = await renderScreen(element());
@@ -329,7 +431,7 @@ describe('live workspace tab sync hook', () => {
         boundary.ready = false;
         boundary.enabled = false;
         const saved = createWorkspaceState({ ...portableTab('restored'), preview: false });
-        boundary.layouts[workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' })] = saved;
+        workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' }), saved);
         const layouts = boundary.layouts;
         const writes = servePortableKv(record('remote'));
         const element = () => <InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>;
@@ -355,7 +457,7 @@ describe('live workspace tab sync hook', () => {
         setRuntimeFetch(async (url, init) => {
             const target = new URL(String(url));
             if (target.pathname === '/v1/account/encryption/currentness') return Response.json(currentness);
-            if (target.pathname.startsWith('/v1/kv/')) return Response.json({ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: stored }), version: 1 });
+            if (target.pathname === '/v1/kv/bulk') return Response.json({ values: [{ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: stored }), version: 1 }] });
             if (target.pathname === '/v1/kv') {
                 const body = JSON.parse(String(init?.body)) as { mutations: { key: string; value: string }[] };
                 const mutation = body.mutations[0];
@@ -380,7 +482,7 @@ describe('live workspace tab sync hook', () => {
         boundary.scope = { serverId: home.id, accountId: 'alice' };
         boundary.enabled = false;
         const saved = createWorkspaceState({ ...portableTab('restored'), preview: false });
-        boundary.layouts[workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' })] = saved;
+        workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' }), saved);
         const writes = servePortableKv(null);
         const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
         const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
@@ -404,7 +506,7 @@ describe('live workspace tab sync hook', () => {
         saved = reduceWorkspaceState(saved, { type: 'splitTab', tabId: 'right', sourceGroupId: 'group:1', targetGroupId: 'group:1',
             newGroupId: 'second', axis: 'row', placement: 'after', availableSizePx: 1200, minimumFirstSizePx: 300, minimumSecondSizePx: 300 });
         expect(saved.tabPairs).toEqual([['left', 'right']]);
-        boundary.layouts[workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' })] = saved;
+        workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' }), saved);
         const writes = servePortableKv(enable ? record('remote') : null);
         const element = () => <InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>;
         const screen = await renderScreen(element());
@@ -433,7 +535,7 @@ describe('live workspace tab sync hook', () => {
         if (!syncEnabled) {
             const saved = reduceWorkspaceState(createWorkspaceState({ ...first, preview: false }),
                 { type: 'openTab', groupId: 'group:1', tab: { ...second, preview: false } });
-            boundary.layouts[workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' })] = saved;
+            workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'test-window' }), saved);
         }
         const writes = servePortableKv({ v: 1, tabsById: { first, second }, order: ['first', 'second'], pairs: [] });
         const element = () => <InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>;
@@ -458,6 +560,31 @@ describe('live workspace tab sync hook', () => {
         expect(Object.values(owner().state.tabs).filter(tab => tab.target.kind === kind)).toHaveLength(1);
         expect(owner().state.tabs.first.target).toEqual(second.target);
         expect(writes).toEqual([]);
+        await screen.unmount();
+    });
+    it('applies a later catalog singleton policy to the observed record without reading the shared tabs again', async () => {
+        const home = await mountHome('https://workspace-policy-no-reread.test');
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        const kind = 'plugin:acme.notes:notes';
+        const first = { ...portableTab('first'), target: { kind, params: { subPath: 'first' } } };
+        const second = { ...portableTab('second'), target: { kind, params: { subPath: 'last' } } };
+        servePortableKv({ v: 1, tabsById: { first, second }, order: ['first', 'second'], pairs: [] });
+        const element = () => <InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>;
+        const screen = await renderScreen(element());
+        const owner = () => screen.root.findByType('WorkspaceOwner').props.owner as ReturnType<typeof useWorkspaceTabSync>;
+        await vi.waitFor(() => expect(owner().sharedTabs?.order).toEqual(['first', 'second']));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        const readsBefore = portableKvReads;
+        expect(readsBefore).toBe(1);
+        await act(async () => {
+            boundary.catalog = [{ id: kind, kind: 'plugin', container: 'appPage', destination: { pluginId: 'acme.notes', localId: 'notes' },
+                title: 'Notes', icon: 'file', order: 40, placement: { kind: 'rail', region: 'plugins' },
+                activation: 'navigate', availability: 'available', routePath: '/plugins/acme.notes/notes' }];
+            screen.update(element());
+        });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(Object.values(owner().state.tabs).filter(tab => tab.target.kind === kind)).toHaveLength(1);
+        expect(portableKvReads - readsBefore).toBe(0);
         await screen.unmount();
     });
 });

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { VoiceRealtimeToolCallV1, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol';
+import type { VoiceRealtimeToolCallV1, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 
 import { createRealtimeToolBarrier, RealtimeToolExecutionError } from './realtimeToolBarrier';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 function call(callId: string, order: number, toolName = 'listMachines') {
   return {
@@ -15,6 +16,84 @@ function call(callId: string, order: number, toolName = 'listMachines') {
 }
 
 describe('realtime tool barrier', () => {
+  it('projects a fresh read once when the privacy context is unchanged', async () => {
+    const redactResult = vi.fn((value: unknown) => value);
+    const summarizeResult = vi.fn(() => 'safe summary');
+    const barrier = createRealtimeToolBarrier({ executeCall: async () => ({ ok: true }),
+      redactResult, summarizeResult, readRedactionContext: () => 'same',
+      submitResults: async () => {}, continueResponse: async () => {} });
+    try {
+      expect(await barrier.run({ responseId: 'response-1', calls: [call('once', 0)] }))
+        .toMatchObject({ status: 'submitted', results: [{ status: 'success', output: { ok: true } }] });
+      expect(redactResult).toHaveBeenCalledTimes(1);
+      expect(summarizeResult).toHaveBeenCalledTimes(1);
+    } finally { barrier.dispose(); }
+  });
+  it('reprojects fresh results after privacy changes and reused effects even with the same context', async () => {
+    let context = 'initial';
+    const redactResult = vi.fn((value: unknown) => value);
+    const barrier = createRealtimeToolBarrier({ classifyCall: () => 'mutation',
+      executeCall: async () => ({ ok: true }), readRedactionContext: () => context,
+      redactResult, submitResults: async () => {}, continueResponse: async () => {} });
+    try {
+      await barrier.run({ responseId: 'response-1', calls: [call('effect', 0)] });
+      expect(redactResult).toHaveBeenCalledTimes(1);
+      await barrier.run({ responseId: 'response-1', calls: [call('effect', 0)] });
+      expect(redactResult).toHaveBeenCalledTimes(2);
+    } finally { barrier.dispose(); }
+    const delayed = createRealtimeToolBarrier({ executeCall: async input => ({ ok: true, id: input.callId }),
+      readRedactionContext: () => context, redactResult: value => {
+        if (context === 'initial') queueMicrotask(() => { context = 'changed'; });
+        return { value, context };
+      }, submitResults: async (_id, results) => {
+        expect(JSON.stringify(results)).toContain('changed');
+      }, continueResponse: async () => {} });
+    try { await delayed.run({ responseId: 'response-1', calls: [call('fresh', 0)] }); }
+    finally { delayed.dispose(); }
+  });
+
+  it('retains the canonical decoder refusal without a custom validator or an effect', async () => {
+    const executeCall = vi.fn(async () => ({ ok: true }));
+    const barrier = createRealtimeToolBarrier({ executeCall, redactResult: value => value,
+      submitResults: async () => {}, continueResponse: async () => {},
+    });
+    try {
+      const result = await barrier.run({ responseId: 'response-1', calls: [{
+        ...call('malformed-memory', 0, 'memorySearch'),
+        arguments: { query: { query: 'PRIVATE_INPUT_CANARY', maxResults: null } },
+      }] });
+      expect(result.results[0]).toMatchObject({ status: 'error', errorCode: 'invalid_tool_call', errorDetails: {
+        issues: expect.arrayContaining([expect.objectContaining({ path: ['query', 'maxResults'], expected: 'number' })]),
+      } });
+      expect(executeCall).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_INPUT_CANARY');
+    } finally { barrier.dispose(); }
+  });
+
+  it('retains a known PluginError after cancellation instead of replacing its identity with unknown', async () => {
+    let refuse!: () => void;
+    const executeCall = vi.fn(async () => await new Promise<never>((_resolve, reject) => {
+      refuse = () => reject(new PluginError({ code: 'HostPlaybackFailure', details: { reason: 'speaker_unavailable' } }));
+    }));
+    const barrier = createRealtimeToolBarrier({ classifyCall: () => 'external',
+      executeCall, redactResult: value => value,
+      submitResults: async () => {}, continueResponse: async () => {},
+    });
+    const controller = new AbortController();
+    const input = { responseId: 'response-1', calls: [call('known-failure', 0)] };
+    try {
+      const pending = barrier.run({ ...input, signal: controller.signal });
+      await vi.waitFor(() => expect(executeCall).toHaveBeenCalledTimes(1));
+      controller.abort();
+      await expect(pending).resolves.toMatchObject({ status: 'cancelled' });
+      refuse();
+      await expect(barrier.run(input)).resolves.toMatchObject({ status: 'submitted', results: [expect.objectContaining({
+        status: 'error', errorCode: 'HostPlaybackFailure', errorDetails: { reason: 'speaker_unavailable' },
+      })] });
+      expect(executeCall).toHaveBeenCalledTimes(1);
+    } finally { barrier.dispose(); }
+  });
+
   it('executes allowed calls concurrently but submits deterministic all-results before one continuation', async () => {
     const releases = new Map<string, (value: unknown) => void>();
     const executeCall = vi.fn(async (input: VoiceRealtimeToolCallV1) => await new Promise((resolve) => releases.set(input.callId, resolve)));
@@ -26,7 +105,7 @@ describe('realtime tool barrier', () => {
       events.push('continue');
     });
     const barrier = createRealtimeToolBarrier({
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall,
       redactResult: (value) => value,
       submitResults,
@@ -45,15 +124,11 @@ describe('realtime tool barrier', () => {
     expect(continueResponse).toHaveBeenCalledTimes(1);
   });
 
-  it('returns safe terminal results for mixed allow, deny, error, and timeout outcomes', async () => {
+  it('returns safe terminal results for mixed allow, deny, and error outcomes', async () => {
     const barrier = createRealtimeToolBarrier({
-      timeoutMs: 10,
-      authorizeCall: async (input) => input.callId === 'denied'
-        ? { status: 'denied' as const, code: 'permission_denied' }
-        : { status: 'allowed' as const },
-      executeCall: async (input, signal) => {
+      executeCall: async (input) => {
+        if (input.callId === 'denied') throw new RealtimeToolExecutionError('denied', 'permission_denied');
         if (input.callId === 'error') throw new Error('/secret/path raw failure');
-        if (input.callId === 'timeout') return await new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('late secret')), { once: true }));
         return { ok: true };
       },
       redactResult: (value) => value,
@@ -63,22 +138,20 @@ describe('realtime tool barrier', () => {
 
     const result = await barrier.run({
       responseId: 'response-1',
-      calls: [call('success', 0), call('denied', 1), call('error', 2), call('timeout', 3)],
+      calls: [call('success', 0), call('denied', 1), call('error', 2)],
     });
     expect(result.results.map(({ status, errorCode }) => ({ status, errorCode }))).toEqual([
       { status: 'success', errorCode: undefined },
       { status: 'denied', errorCode: 'permission_denied' },
       { status: 'error', errorCode: 'tool_failed' },
-      { status: 'timeout', errorCode: 'tool_timeout' },
     ]);
     expect(JSON.stringify(result)).not.toContain('/secret/path');
-    expect(JSON.stringify(result)).not.toContain('late secret');
   });
 
   it('redacts before submission and never retains or submits raw private output', async () => {
     const submitResults = vi.fn(async () => undefined);
     const barrier = createRealtimeToolBarrier({
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall: async () => ({ path: '/Users/alice/private', secret: 'token' }),
       redactResult: () => ({ summary: 'redacted' }),
       submitResults,
@@ -114,7 +187,7 @@ describe('realtime tool barrier', () => {
     });
     const barrier = createRealtimeToolBarrier({
       validateCall: () => ({ status: 'allowed' as const }),
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall: async (input) => {
         if (input.callId === 'inventory') {
           return { ok: true, machineId: 'MACHINE_SECRET' };
@@ -157,7 +230,7 @@ describe('realtime tool barrier', () => {
       result.results,
       expect.anything(),
     );
-    expect(submitResults.mock.calls[0]?.[1]).toBe(result.results);
+    expect(submitResults.mock.calls[0]?.[1]).toStrictEqual(result.results);
     expect(JSON.stringify(result)).not.toContain('MACHINE_SECRET');
     expect(JSON.stringify(submitResults.mock.calls)).not.toContain('MACHINE_SECRET');
   });
@@ -169,7 +242,7 @@ describe('realtime tool barrier', () => {
     const executeCall = vi.fn(async () => await new Promise((resolve) => { release = resolve; }));
     const controller = new AbortController();
     const barrier = createRealtimeToolBarrier({
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall,
       redactResult: (value) => value,
       submitResults,
@@ -184,15 +257,13 @@ describe('realtime tool barrier', () => {
     expect(continueResponse).not.toHaveBeenCalled();
   });
 
-  it('does not authorize or execute tools when the response signal is already aborted', async () => {
-    const authorizeCall = vi.fn(async () => ({ status: 'allowed' as const }));
+  it('does not execute tools when the response signal is already aborted', async () => {
     const executeCall = vi.fn(async () => ({ raw: 'must not run' }));
     const submitResults = vi.fn(async () => undefined);
     const continueResponse = vi.fn(async () => undefined);
     const controller = new AbortController();
     controller.abort();
     const barrier = createRealtimeToolBarrier({
-      authorizeCall,
       executeCall,
       redactResult: (value) => value,
       submitResults,
@@ -204,7 +275,6 @@ describe('realtime tool barrier', () => {
       calls: [call('pre-cancelled', 0)],
       signal: controller.signal,
     })).resolves.toEqual({ status: 'cancelled', results: [] });
-    expect(authorizeCall).not.toHaveBeenCalled();
     expect(executeCall).not.toHaveBeenCalled();
     expect(submitResults).not.toHaveBeenCalled();
     expect(continueResponse).not.toHaveBeenCalled();
@@ -215,7 +285,7 @@ describe('realtime tool barrier', () => {
     const continueResponse = vi.fn(async () => undefined);
     const controller = new AbortController();
     const barrier = createRealtimeToolBarrier({
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall: async () => ({ ok: true }),
       redactResult: (value) => value,
       submitResults: async (_responseId, _results, signal) => {
@@ -234,126 +304,12 @@ describe('realtime tool barrier', () => {
     expect(continueResponse).not.toHaveBeenCalled();
   });
 
-  it('detaches provider delivery without cancelling a settled mutation and redelivers its retained result once', async () => {
-    const deliveryStarted = vi.fn();
-    const executeCall = vi.fn(async () => ({ ok: true, receipt: 'effect-receipt' }));
-    const submitResults = vi.fn()
-      .mockImplementationOnce(async (
-        _responseId: string,
-        _results: readonly VoiceRealtimeToolResultV1[],
-        signal: AbortSignal,
-      ) => {
-        deliveryStarted();
-        await new Promise<void>((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(new Error('transport detached')), { once: true });
-        });
-      })
-      .mockResolvedValueOnce(undefined);
-    const continueResponse = vi.fn(async () => undefined);
-    const barrier = createRealtimeToolBarrier({
-      classifyCall: () => 'mutation',
-      authorizeCall: async () => ({ status: 'allowed' as const }),
-      executeCall,
-      redactResult: (value) => value,
-      submitResults,
-      continueResponse,
-    });
-    const input = { responseId: 'response-1', calls: [call('detached-effect', 0)] };
-
-    const first = barrier.run(input);
-    await vi.waitFor(() => expect(deliveryStarted).toHaveBeenCalledTimes(1));
-    barrier.detach('response-1');
-
-    await expect(first).resolves.toMatchObject({
-      status: 'detached',
-      results: [expect.objectContaining({
-        callId: 'detached-effect',
-        status: 'success',
-        output: { ok: true, receipt: 'effect-receipt' },
-      })],
-    });
-    await expect(barrier.run(input)).resolves.toMatchObject({ status: 'submitted' });
-
-    expect(executeCall).toHaveBeenCalledTimes(1);
-    expect(submitResults).toHaveBeenCalledTimes(2);
-    expect(continueResponse).toHaveBeenCalledTimes(1);
-  });
-
-  it('retains a detached read result and redelivers it without rerunning the read', async () => {
-    const deliveryStarted = vi.fn();
-    let executions = 0;
-    const executeCall = vi.fn(async () => ({ execution: ++executions }));
-    const submitResults = vi.fn()
-      .mockImplementationOnce(async (
-        _responseId: string,
-        _results: readonly VoiceRealtimeToolResultV1[],
-        signal: AbortSignal,
-      ) => {
-        deliveryStarted();
-        await new Promise<void>((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(new Error('transport detached')), { once: true });
-        });
-      })
-      .mockResolvedValueOnce(undefined);
-    const barrier = createRealtimeToolBarrier({
-      classifyCall: () => 'read_only',
-      authorizeCall: async () => ({ status: 'allowed' as const }),
-      executeCall,
-      redactResult: (value) => value,
-      submitResults,
-      continueResponse: async () => undefined,
-    });
-    const input = { responseId: 'response-1', calls: [call('detached-read', 0)] };
-
-    const first = barrier.run(input);
-    await vi.waitFor(() => expect(deliveryStarted).toHaveBeenCalledOnce());
-    barrier.detach('response-1');
-
-    await expect(first).resolves.toMatchObject({
-      status: 'detached',
-      results: [expect.objectContaining({ output: { execution: 1 } })],
-    });
-    await expect(barrier.run(input)).resolves.toMatchObject({
-      status: 'submitted',
-      results: [expect.objectContaining({ output: { execution: 1 } })],
-    });
-    expect(executeCall).toHaveBeenCalledOnce();
-    expect(submitResults).toHaveBeenCalledTimes(2);
-  });
-
-  it('redelivers completed replays with current privacy without repeating the effect and rejects conflicting ids', async () => {
-    const executeCall = vi.fn(async () => ({ ok: true, machineId: 'private-machine' }));
-    let shareInventory = true;
-    const submitResults = vi.fn(async () => undefined);
-    const continueResponse = vi.fn(async () => undefined);
-    const barrier = createRealtimeToolBarrier({
-      authorizeCall: async () => ({ status: 'allowed' as const }),
-      executeCall,
-      redactResult: (value) => shareInventory ? value : { ok: false, errorCode: 'privacy_disabled' },
-      submitResults,
-      continueResponse,
-    });
-    const first = await barrier.run({ responseId: 'response-1', calls: [call('a', 0)] });
-    shareInventory = false;
-    const replay = await barrier.run({ responseId: 'response-1', calls: [call('a', 0)] });
-    expect(first.results[0]?.output).toEqual({ ok: true, machineId: 'private-machine' });
-    expect(replay.results[0]?.output).toEqual({ ok: false, errorCode: 'privacy_disabled' });
-    expect(executeCall).toHaveBeenCalledTimes(1);
-    expect(submitResults).toHaveBeenCalledTimes(2);
-    expect(continueResponse).toHaveBeenCalledTimes(2);
-
-    await expect(barrier.run({ responseId: 'response-2', calls: [
-      { ...call('same', 0), responseId: 'response-2' },
-      { ...call('same', 1), responseId: 'response-2', toolName: 'different' },
-    ] })).rejects.toMatchObject({ code: 'duplicate_call_id' });
-  });
-
   it('submits one result per concurrent duplicate delivery while executing the effect once', async () => {
     let release!: (value: unknown) => void;
     const executeCall = vi.fn(async () => await new Promise((resolve) => { release = resolve; }));
     const submitResults = vi.fn(async () => {});
     const barrier = createRealtimeToolBarrier({
-      classifyCall: () => 'mutation', authorizeCall: async () => ({ status: 'allowed' }),
+      classifyCall: () => 'mutation',
       executeCall, redactResult: (value) => value,
       submitResults, continueResponse: async () => {},
     });
@@ -370,7 +326,7 @@ describe('realtime tool barrier', () => {
 
   it('rejects rather than normalizes whitespace around the response identity', async () => {
     const barrier = createRealtimeToolBarrier({
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall: async () => ({ ok: true }),
       redactResult: (value) => value,
       submitResults: async () => undefined,
@@ -383,13 +339,11 @@ describe('realtime tool barrier', () => {
     })).rejects.toMatchObject({ code: 'response_conflict' });
   });
 
-  it('sanitizes untrusted authorization and execution error codes into bounded terminal results', async () => {
+  it('sanitizes untrusted execution error codes into bounded terminal results', async () => {
     const unsafeCode = `private_path_${'x'.repeat(200)}`;
     const barrier = createRealtimeToolBarrier({
-      authorizeCall: async (input) => input.callId === 'denied'
-        ? { status: 'denied' as const, code: unsafeCode }
-        : { status: 'allowed' as const },
-      executeCall: async () => {
+      executeCall: async (input) => {
+        if (input.callId === 'denied') throw new RealtimeToolExecutionError('denied', unsafeCode);
         throw new RealtimeToolExecutionError('error', unsafeCode);
       },
       redactResult: (value) => value,
@@ -409,12 +363,10 @@ describe('realtime tool barrier', () => {
     });
   });
 
-  it('rejects an invalid voice action before authorization or execution', async () => {
-    const authorizeCall = vi.fn(async () => ({ status: 'allowed' as const }));
+  it('rejects an invalid voice action before execution', async () => {
     const executeCall = vi.fn(async () => ({ ok: true }));
     const barrier = createRealtimeToolBarrier({
       validateCall: () => ({ status: 'rejected' as const, code: 'invalid_tool_call' }),
-      authorizeCall,
       executeCall,
       redactResult: (value) => value,
       submitResults: async () => undefined,
@@ -425,7 +377,6 @@ describe('realtime tool barrier', () => {
     expect(result.results).toEqual([
       expect.objectContaining({ status: 'error', errorCode: 'invalid_tool_call' }),
     ]);
-    expect(authorizeCall).not.toHaveBeenCalled();
     expect(executeCall).not.toHaveBeenCalled();
   });
 
@@ -433,7 +384,7 @@ describe('realtime tool barrier', () => {
     const submitResults = vi.fn(async () => undefined);
     const continueResponse = vi.fn(async () => undefined);
     const barrier = createRealtimeToolBarrier({
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall: async () => ({ ok: true }),
       redactResult: (value) => value,
       submitResults,
@@ -456,7 +407,7 @@ describe('realtime tool barrier', () => {
     const continueResponse = vi.fn(async () => undefined);
     const barrier = createRealtimeToolBarrier({
       classifyCall: () => 'mutation',
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall,
       redactResult: (value) => value,
       submitResults,
@@ -473,60 +424,14 @@ describe('realtime tool barrier', () => {
     expect(continueResponse).toHaveBeenCalledTimes(1);
   });
 
-  it('reapplies current redaction to a retained read result after failed delivery without rerunning it', async () => {
-    let executions = 0;
-    let shareDeviceInventory = true;
-    const executeCall = vi.fn(async () => ({ execution: ++executions, machineId: 'MACHINE_SECRET' }));
-    const submitResults = vi.fn()
-      .mockRejectedValueOnce(new Error('provider unavailable'))
-      .mockResolvedValueOnce(undefined);
-    const continueResponse = vi.fn(async () => undefined);
-    const barrier = createRealtimeToolBarrier({
-      classifyCall: () => 'read_only',
-      authorizeCall: async () => ({ status: 'allowed' as const }),
-      executeCall,
-      redactResult: (value, input) => input.toolName === 'listMachines' && !shareDeviceInventory
-        ? {
-          ok: false,
-          errorCode: 'privacy_disabled',
-          errorMessage: 'privacy_disabled',
-        }
-        : value,
-      submitResults,
-      continueResponse,
-    });
-    const input = { responseId: 'response-1', calls: [call('read-once', 0)] };
-
-    const first = await barrier.run(input);
-    shareDeviceInventory = false;
-    const replay = await barrier.run(input);
-
-    const expectedRedactedOutput = {
-      ok: false,
-      errorCode: 'privacy_disabled',
-      errorMessage: 'privacy_disabled',
-    };
-    expect(first.status).toBe('failed');
-    expect(replay).toMatchObject({
-      status: 'submitted',
-      results: [expect.objectContaining({ output: expectedRedactedOutput })],
-    });
-    expect(executeCall).toHaveBeenCalledTimes(1);
-    expect(submitResults.mock.calls[1]?.[1]).toEqual([
-      expect.objectContaining({ output: expectedRedactedOutput }),
-    ]);
-    expect(JSON.stringify(submitResults.mock.calls[1]?.[1])).not.toContain('MACHINE_SECRET');
-    expect(continueResponse).toHaveBeenCalledTimes(1);
-  });
-
-  it('retains outcome_unknown when cancellation precedes mutation settlement and never retries the effect', async () => {
+  it('cancels delivery promptly while retaining the actual later mutation settlement without re-execution', async () => {
     let release!: (value: unknown) => void;
     const executeCall = vi.fn(async () => await new Promise((resolve) => { release = resolve; }));
     const submitResults = vi.fn(async () => undefined);
     const continueResponse = vi.fn(async () => undefined);
     const barrier = createRealtimeToolBarrier({
       classifyCall: () => 'mutation',
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall,
       redactResult: (value) => value,
       submitResults,
@@ -540,11 +445,7 @@ describe('realtime tool barrier', () => {
     controller.abort();
     await expect(first).resolves.toEqual({
       status: 'cancelled',
-      results: [expect.objectContaining({
-        callId: 'mutation-1',
-        status: 'error',
-        errorCode: 'outcome_unknown',
-      })],
+      results: [],
     });
     release({ ok: true, receipt: 'receipt-1' });
 
@@ -552,8 +453,8 @@ describe('realtime tool barrier', () => {
       status: 'submitted',
       results: [expect.objectContaining({
         callId: 'mutation-1',
-        status: 'error',
-        errorCode: 'outcome_unknown',
+        status: 'success',
+        output: { ok: true, receipt: 'receipt-1' },
       })],
     });
     expect(executeCall).toHaveBeenCalledTimes(1);
@@ -567,7 +468,7 @@ describe('realtime tool barrier', () => {
     const submitResults = vi.fn(async () => undefined);
     const barrier = createRealtimeToolBarrier({
       classifyCall: () => 'mutation',
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall,
       redactResult: (value) => {
         controller.abort();
@@ -601,11 +502,13 @@ describe('realtime tool barrier', () => {
   });
 
   it('reports an unknown mutating outcome after an aborting execution and never retries the effect', async () => {
-    const executeCall = vi.fn(async () => await new Promise<never>(() => {}));
+    const executeCall = vi.fn(async (_call: VoiceRealtimeToolCallV1, signal: AbortSignal) => await new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('Effect transport aborted without a settlement')), { once: true });
+    }));
     const submitResults = vi.fn(async () => undefined);
     const barrier = createRealtimeToolBarrier({
       classifyCall: () => 'external',
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall,
       redactResult: (value) => value,
       submitResults,
@@ -617,14 +520,7 @@ describe('realtime tool barrier', () => {
     const first = barrier.run({ ...input, signal: controller.signal });
     await vi.waitFor(() => expect(executeCall).toHaveBeenCalledTimes(1));
     controller.abort();
-    await expect(first).resolves.toEqual({
-      status: 'cancelled',
-      results: [expect.objectContaining({
-        callId: 'external-1',
-        status: 'error',
-        errorCode: 'outcome_unknown',
-      })],
-    });
+    await expect(first).resolves.toMatchObject({ status: 'cancelled' });
 
     await expect(barrier.run(input)).resolves.toMatchObject({
       status: 'submitted',
@@ -637,7 +533,7 @@ describe('realtime tool barrier', () => {
     expect(executeCall).toHaveBeenCalledTimes(1);
   });
 
-  it('reports outcome_unknown when a timed-out mutation ignores abort and commits late', async () => {
+  it('keeps a late committed receipt after person cancellation and stops delivery until explicitly retried', async () => {
     let commitLate!: () => void;
     let committed = false;
     const executeCall = vi.fn(async () => await new Promise((resolve) => {
@@ -648,35 +544,35 @@ describe('realtime tool barrier', () => {
     }));
     const submitResults = vi.fn(async () => undefined);
     const barrier = createRealtimeToolBarrier({
-      timeoutMs: 10,
       classifyCall: () => 'mutation',
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall,
       redactResult: (value) => value,
       submitResults,
       continueResponse: async () => undefined,
     });
     const input = { responseId: 'response-1', calls: [call('late-mutation', 0)] };
+    const controller = new AbortController();
+    const pending = barrier.run({ ...input, signal: controller.signal });
+    await vi.waitFor(() => expect(executeCall).toHaveBeenCalledTimes(1));
+    controller.abort();
 
-    await expect(barrier.run(input)).resolves.toMatchObject({
-      status: 'submitted',
-      results: [expect.objectContaining({
-        callId: 'late-mutation',
-        status: 'error',
-        errorCode: 'outcome_unknown',
-      })],
+    await expect(pending).resolves.toMatchObject({
+      status: 'cancelled',
+      results: [],
     });
     expect(committed).toBe(false);
 
     commitLate();
     await Promise.resolve();
     expect(committed).toBe(true);
+    expect(submitResults).not.toHaveBeenCalled();
     await expect(barrier.run(input)).resolves.toMatchObject({
       status: 'submitted',
       results: [expect.objectContaining({
         callId: 'late-mutation',
-        status: 'error',
-        errorCode: 'outcome_unknown',
+        status: 'success',
+        output: { ok: true, receipt: 'late-mutation-receipt' },
       })],
     });
     expect(executeCall).toHaveBeenCalledTimes(1);
@@ -688,7 +584,7 @@ describe('realtime tool barrier', () => {
     }));
     const submitResults = vi.fn(async () => undefined);
     const barrier = createRealtimeToolBarrier({
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall,
       redactResult: (value) => value,
       submitResults,
@@ -705,7 +601,7 @@ describe('realtime tool barrier', () => {
 
   it('fails closed when redaction throws', async () => {
     const barrier = createRealtimeToolBarrier({
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall: async () => ({ private: 'raw' }),
       redactResult: () => { throw new Error('redactor failed'); },
       submitResults: async () => undefined,
@@ -718,31 +614,30 @@ describe('realtime tool barrier', () => {
     expect(JSON.stringify(result)).not.toContain('raw');
   });
 
-  it('bounds calls per response before authorization or execution', async () => {
-    const authorizeCall = vi.fn(async () => ({ status: 'allowed' as const }));
+  it('executes all 65 valid calls in a response', async () => {
     const executeCall = vi.fn(async () => ({ ok: true }));
     const barrier = createRealtimeToolBarrier({
-      authorizeCall,
       executeCall,
       redactResult: (value) => value,
       submitResults: async () => undefined,
       continueResponse: async () => undefined,
-      maxCallsPerResponse: 2,
     });
 
-    await expect(barrier.run({
+    const result = await barrier.run({
       responseId: 'response-1',
-      calls: [call('one', 0), call('two', 1), call('three', 2)],
-    })).rejects.toMatchObject({ code: 'too_many_calls' });
-    expect(authorizeCall).not.toHaveBeenCalled();
-    expect(executeCall).not.toHaveBeenCalled();
+      calls: Array.from({ length: 65 }, (_, index) => call(`call-${index}`, index)),
+    });
+    expect(result.status).toBe('submitted');
+    expect(result.results).toHaveLength(65);
+    expect(result.results.every((entry) => entry.status === 'success')).toBe(true);
+    expect(executeCall).toHaveBeenCalledTimes(65);
   });
 
   it('retains more than 8,192 distinct mutating effect outcomes for their attempt', async () => {
     const executeCall = vi.fn(async (input: VoiceRealtimeToolCallV1) => ({ receipt: input.callId }));
     const barrier = createRealtimeToolBarrier({
       classifyCall: () => 'mutation',
-      authorizeCall: async () => ({ status: 'allowed' as const }),
+
       executeCall,
       redactResult: (value) => value,
       submitResults: async () => undefined,
@@ -769,22 +664,30 @@ describe('realtime tool barrier', () => {
     expect(executeCall).toHaveBeenCalledTimes(8_193);
   });
 
-  it('bounds concurrently active responses instead of growing past the replay cache limit', async () => {
-    let release!: (value: unknown) => void;
+  it('retains 129 failed deliveries and redelivers without repeating effects', async () => {
+    const executeCall = vi.fn(async () => ({ ok: true }));
+    const submitResults = vi.fn(async (): Promise<void> => { throw new Error('delivery failed'); });
     const barrier = createRealtimeToolBarrier({
-      authorizeCall: async () => ({ status: 'allowed' as const }),
-      executeCall: async () => await new Promise((resolve) => { release = resolve; }),
+      classifyCall: () => 'mutation',
+
+      executeCall,
       redactResult: (value) => value,
-      submitResults: async () => undefined,
+      submitResults,
       continueResponse: async () => undefined,
-      maxResponses: 1,
     });
-    const first = barrier.run({ responseId: 'response-1', calls: [call('one', 0)] });
+    for (let index = 0; index < 129; index += 1) {
+      const responseId = `response-${index}`;
+      await expect(barrier.run({
+        responseId,
+        calls: [{ ...call(`effect-${index}`, 0), responseId }],
+      })).resolves.toMatchObject({ status: 'failed' });
+    }
+    submitResults.mockImplementation(async () => undefined);
     await expect(barrier.run({
-      responseId: 'response-2',
-      calls: [{ ...call('two', 0), responseId: 'response-2' }],
-    })).rejects.toMatchObject({ code: 'capacity_exceeded' });
-    release({ ok: true });
-    await expect(first).resolves.toMatchObject({ status: 'submitted' });
+      responseId: 'response-0',
+      calls: [{ ...call('effect-0', 0), responseId: 'response-0' }],
+    })).resolves.toMatchObject({ status: 'submitted' });
+    expect(executeCall).toHaveBeenCalledTimes(129);
+    barrier.dispose();
   });
 });

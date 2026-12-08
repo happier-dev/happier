@@ -3,6 +3,7 @@ import {
   QualifiedConnectedAccountGroupPatchV4Schema,
   QualifiedConnectedAccountGroupDeleteV4Schema,
   QualifiedConnectedAccountGroupRefSchema,
+  QualifiedConnectedAccountGroupMemberAddV4Schema,
   QualifiedConnectedAccountGroupMemberMutationV4Schema,
   QualifiedConnectedAccountGroupMemberDeleteV4Schema,
 } from './qualifiedConnectedAccountsV4.js';
@@ -19,7 +20,7 @@ export function buildQualifiedConnectedAccountGroupMutationRequestV4(
     case 'patch':
       return { method: 'PATCH', path: '/v4/connect/qualified/group', body: QualifiedConnectedAccountGroupPatchV4Schema.parse(input) };
     case 'addMember':
-      return { method: 'POST', path: '/v4/connect/qualified/group/members', body: QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(input) };
+      return { method: 'POST', path: '/v4/connect/qualified/group/members', body: QualifiedConnectedAccountGroupMemberAddV4Schema.parse(input) };
     case 'patchMember':
       return { method: 'PATCH', path: '/v4/connect/qualified/group/member', body: QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(input) };
     case 'removeMember': {

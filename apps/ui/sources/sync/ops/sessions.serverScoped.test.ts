@@ -1,10 +1,15 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SessionModelSelectionV1Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { SessionModelSelectionV1Schema} from '@happier-dev/protocol/providers/selection/v1';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import nacl from 'tweetnacl';
 
 // Admit the network boundary before loading runtime consumers. Module transformation
 // belongs to collection, outside the fixture hooks' runtime-operation budget.
@@ -185,6 +190,13 @@ describe('session resume and fork routing through the Home and Account boundary'
         } finally { publishAppliedActiveServerRuntimeAvailability(previousAvailability); }
     });
 
+    it('reports an unavailable abort instead of acknowledging delivery to a detached Session', async () => {
+        rejectRpc(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+        await expect(ops.sessionAbort('session-1', { serverId: home.id })).resolves.toMatchObject({
+            ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        });
+    });
+
     it('restores an archived session before issuing its resume spawn', async () => {
         setSession('session-1', { archivedAt: 123 });
         boundary.setRpcResponder(async () => {
@@ -226,12 +238,97 @@ describe('session resume and fork routing through the Home and Account boundary'
         });
     });
 
+    it('preserves a disabled Agent launch refusal and resumes after it is re-enabled', async () => {
+        boundary.respond(RPC_METHODS.SPAWN_HAPPY_SESSION, { type: 'error', errorCode: 'SPAWN_FAILED',
+            errorMessage: 'Plugin disabled', errorDetail: { kind: 'launch_error', code: 'plugin_disabled', message: 'Plugin disabled' } });
+        await expect(ops.resumeSession(resumeOptions())).resolves.toMatchObject({
+            type: 'error', errorCode: 'plugin_disabled',
+        });
+        boundary.respond(RPC_METHODS.SPAWN_HAPPY_SESSION, { type: 'success', sessionId: 'session-1' });
+        await expect(ops.resumeSession(resumeOptions())).resolves.toMatchObject({ type: 'success', sessionId: 'session-1' });
+        expect(resumeRequests()).toHaveLength(2);
+    });
+
     it('keeps automatic Pending wake distinct from explicit Resume intent', async () => {
         await expect(ops.ensureSessionRuntimeForPendingInput(resumeOptions()))
             .resolves.toMatchObject({ type: 'success', sessionId: 'session-1' });
         expect(resumeRequests()).toHaveLength(1);
         expect(resumeRequests()[0]?.payload).not.toHaveProperty('executionAuthorization');
     });
+
+    it.each(['pending', 'explicit'] as const)('normalizes foreign Machine broker failures and opened outcomes during %s resume', async surface => {
+        const serverIdentityId = `srv_foreign_${surface}_resume`;
+        home = await boundary.addHome(`https://foreign-${surface}-resume.test`, 'requester', { serverIdentityId });
+        const machineId = `foreign-${surface}-machine`;
+        setSession('session-1', { active: false,
+            metadata: metadata.MetadataSchema.parse({ path: '/tmp', host: 'guest.local', machineId }) });
+        const machine = { ...machineFixtures.createPlainMachineRowFixture({ id: machineId, accountId: 'machine-owner' }),
+            installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64') };
+        const originalHttp = respondHttp;
+        let opened = false;
+        let brokerAvailable = false;
+        const brokerDetail = { kind: 'launch_error', code: 'broker_unavailable', message: 'Broker transport is unavailable' };
+        const paths: string[] = [];
+        respondHttp = async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            paths.push(path);
+            if (path === '/v1/machines/read-batch') return machineFixtures.createMachineReadBatchResponseFixture(init?.body,
+                id => id === machineId ? machine : null);
+            if (path === `/v1/machines/${machineId}`) return Response.json({ machine });
+            if (path === '/v1/actions/session.open/execution-authorization') {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                return Response.json({ v: 1, token: 'home-resume-proof', binding: {
+                    serverIdentityId, accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
+                    actionId: 'session.open', requestId: request.envelope.requestId, target: { kind: 'machine', machineId },
+                    machineId, installationId: machine.installationId, custodianAccountId: 'machine-owner',
+                    accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+                } });
+            }
+            if (path === '/v1/actions/session.open') {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (!brokerAvailable) return Response.json({ v: 1, actionId: 'session.open', requestId: request.envelope.requestId,
+                    execution: { ok: false, errorCode: 'resume_failed', error: brokerDetail.message,
+                        details: { errorDetail: brokerDetail } } });
+                opened = true;
+                // The daemon Action publishes opened, rather than a spawn RPC's success discriminator.
+                return Response.json({ v: 1, actionId: 'session.open', requestId: request.envelope.requestId,
+                    execution: { ok: true, result: { ok: true, status: 'opened', sessionId: 'session-1', serverId: serverIdentityId,
+                        address: { serverId: serverIdentityId, sessionId: 'session-1' } } } });
+            }
+            return await originalHttp(input, init);
+        };
+        boundary.setHttpResponder(createSessionReadBatchFetchBoundary(respondHttp));
+        const resume = () => surface === 'pending'
+            ? ops.ensureSessionRuntimeForPendingInput(resumeOptions({ machineId }))
+            : ops.resumeSession(resumeOptions({ machineId }));
+        const unavailable = await resume();
+        expect(unavailable).toEqual(surface === 'pending' ? { type: 'pending' } : {
+            type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, rpcErrorCode: brokerDetail.code,
+            errorMessage: brokerDetail.message, errorDetail: brokerDetail,
+        });
+        expect(opened).toBe(false);
+        brokerAvailable = true;
+        const result = await resume();
+        expect(opened, JSON.stringify({ result, paths })).toBe(true);
+        expect(result).toMatchObject({ type: 'success', sessionId: 'session-1' });
+        expect(resumeRequests()).toHaveLength(0);
+    });
+
+    it.each([SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED])(
+        'keeps broker unavailability pending across %s and resumes after recovery', async errorCode => {
+            boundary.respond(RPC_METHODS.SPAWN_HAPPY_SESSION, { type: 'error', errorCode,
+                errorMessage: 'Broker transport is unavailable',
+                errorDetail: { kind: 'launch_error', code: 'broker_unavailable', message: 'Broker transport is unavailable' } });
+            await expect(ops.ensureSessionRuntimeForPendingInput(resumeOptions())).resolves.toEqual({ type: 'pending' });
+            await expect(ops.resumeSession(resumeOptions())).resolves.toMatchObject({
+                type: 'error', errorDetail: { kind: 'launch_error', code: 'broker_unavailable' },
+            });
+            boundary.respond(RPC_METHODS.SPAWN_HAPPY_SESSION, { type: 'success', sessionId: 'session-1' });
+            await expect(ops.ensureSessionRuntimeForPendingInput(resumeOptions())).resolves.toMatchObject({
+                type: 'success', sessionId: 'session-1',
+            });
+        },
+    );
 
     it.each([undefined, 'account_automation'] as const)('does not promote %s authority from an authored Resume marker', async executionAuthority => {
         await expect(ops.resumeSession(resumeOptions({ executionAuthority,
@@ -541,7 +638,7 @@ describe('session resume and fork routing through the Home and Account boundary'
     });
 
     it('keeps the shared spawn operation budget through the resume RPC transport', async () => {
-        const { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } = await import('@happier-dev/protocol');
+        const { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS} = await import('@happier-dev/protocol/sessions/creation/sessionSpawnBudget');
         const { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes');
         await expect(ops.resumeSession(resumeOptions())).resolves.toMatchObject({ type: 'success' });
         expect(resumeRequests()).toEqual([expect.objectContaining({ timeoutMs: DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS + DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS })]);
@@ -549,7 +646,7 @@ describe('session resume and fork routing through the Home and Account boundary'
 
     it('routes fork options and the shared operation budget through the requested Home', async () => {
         const replaySummaryRunner = { v: 1, modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'default' }, permissionMode: 'no_tools' } as const;
-        const { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } = await import('@happier-dev/protocol');
+        const { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS} = await import('@happier-dev/protocol/sessions/creation/sessionSpawnBudget');
         const { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes');
         await expect(ops.forkSession({ machineId: 'machine-1', parentSessionId: 'sess-parent', forkPoint: { type: 'seq', upToSeqInclusive: 12 },
             replaySummaryRunner, replayMaxSeedChars: 55_000, serverId: home.id })).resolves.toEqual({ ok: true, childSessionId: 'sess-child' });
@@ -575,7 +672,7 @@ describe('session resume and fork routing through the Home and Account boundary'
         setSession('sess-parent-provider', { metadata: metadata.MetadataSchema.parse({ path: '/tmp', host: 'host.local', machineId: 'machine-1', ...ownerMetadata }) });
         rejectRpc(errorCode);
         await expect(ops.forkSession({ machineId: 'machine-1', parentSessionId: 'sess-parent-provider', forkPoint: { type: 'latest' }, serverId: home.id }))
-            .resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE });
+            .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
         expect(forkRequests()).toEqual([expect.objectContaining({ method: RPC_METHODS.SESSION_FORK_PROVIDER_SAFE, serverUrl: home.serverUrl, token: home.token })]);
     });
 
@@ -587,10 +684,10 @@ describe('session resume and fork routing through the Home and Account boundary'
         expect(forkRequests()).toEqual([expect.objectContaining({ targetId: 'reachable-machine', method: RPC_METHODS.SESSION_FORK, serverUrl: home.serverUrl })]);
     });
 
-    it('maps an unavailable native fork RPC to DAEMON_RPC_UNAVAILABLE', async () => {
+    it('identifies the missing native fork method', async () => {
         rejectRpc(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
         await expect(ops.forkSession({ machineId: 'machine-1', parentSessionId: 'sess-parent', forkPoint: { type: 'latest' }, serverId: home.id }))
-            .resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE });
+            .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
         expect(forkRequests()).toEqual([expect.objectContaining({ method: RPC_METHODS.SESSION_FORK })]);
     });
 
@@ -602,10 +699,14 @@ describe('session resume and fork routing through the Home and Account boundary'
         boundary.setSocketConfigurator(({ socket }) => { physicalSocket = socket; });
         let releaseRow!: () => void;
         const row = new Promise<void>(resolve => { releaseRow = resolve; });
+        let custodyRead = false;
         boundary.setHttpResponder(createSessionReadBatchFetchBoundary(async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path !== '/v1/machines/machine-1' && path !== '/v1/machines/read-batch') return respondHttp(input, init);
-            await row;
+            // Fork first reads the Machine's custody (own or another person's) through the signed-transport
+            // owner, before any socket; only the RPC transport's own row reads are held behind the socket.
+            if (kind === 'fork' && path === '/v1/machines/read-batch' && !custodyRead) custodyRead = true;
+            else await row;
             if (path === '/v1/machines/read-batch') return machineFixtures.createMachineReadBatchResponseFixture(init?.body,
                 id => id === 'machine-1' ? machineFixtures.createPlainMachineRowFixture({ id, accountId: home.accountId }) : null);
             return Response.json({ machine: machineFixtures.createPlainMachineRowFixture({ id: 'machine-1', accountId: home.accountId }) });

@@ -35,7 +35,7 @@ export const ConversationRecommendedRecoveryV1Schema = defineProtocolObject({
     unavailableReason: text.optional(),
 }, closed);
 export type ConversationRecommendedRecoveryV1 = ReturnType<typeof ConversationRecommendedRecoveryV1Schema.parse>;
-export const ConversationRecommendedRecoveryV1JsonSchema: PluginJsonSchema = ConversationRecommendedRecoveryV1Schema.jsonSchema;
+export const ConversationRecommendedRecoveryV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationRecommendedRecoveryV1Schema.jsonSchema)();
 const recommendedRecovery = ConversationRecommendedRecoveryV1Schema.nullable().optional();
 export const ConversationConnectionListInputV1Schema = defineProtocolObject(pageFields, closed);
 export const ConversationBindingListInputV1Schema = defineProtocolObject({ ...pageFields,
@@ -64,7 +64,6 @@ export const ConversationConnectionManagementRowV1Schema = defineProtocolObject(
     selectedTransport: values(['checkpointedPull', 'socket', 'durablePush']), integrationPrincipalLabel: defineProtocolString().optional(),
     sharedEndpointInputModes: defineProtocolArray(values(['directMentionsOnly', 'addressedMessages', 'allAllowedMessages'])).optional(),
     authorityEpoch: integer, enabled: boolean, deletionState: values(['none', 'pendingStopReconciliation', 'finalizingDelete']),
-    maximumObservationAgeMs: integer,
     recommendedRecovery,
     attention: defineProtocolObject({
         historyGap: defineProtocolObject({ reportedAt: integer, reason: values(['providerHistoryUnavailable', 'applicationAdmissionLost']) }, closed).nullable(),
@@ -82,7 +81,8 @@ export const ConversationBindingManagementRowV1Schema = defineProtocolObject({
     bindingId: ConversationBindingIdV1Schema, parentBindingId: ConversationBindingIdV1Schema.optional(), revision,
     connectionId: ConversationConnectionIdV1Schema,
     endpoint: defineProtocolObject({ audience: values(['direct', 'shared']), label: defineProtocolString().optional() }, closed),
-    target: defineProtocolObject({ kind: values(['session', 'automation', 'threadRouter']), summary: text, sessionId: text.optional() }, closed),
+    target: defineProtocolObject({ kind: values(['session', 'automation', 'threadRouter', 'discussion']), summary: text,
+        sessionId: text.optional(), discussionId: text.optional() }, closed),
     inputMode: values(['directMentionsOnly', 'addressedMessages', 'allAllowedMessages']),
     deliveryMode: values(['repliesOnly', 'mirrorSession', 'finalResult', 'none']),
     approval: defineProtocolUnion([
@@ -98,7 +98,6 @@ export const ConversationIngressAttentionResultV1Schema = defineProtocolObject({
     defineProtocolObject({ ...ingressIdentity, kind: defineProtocolLiteral('blocked'), attemptCount: integer }, closed),
     defineProtocolObject({ ...ingressIdentity, kind: defineProtocolLiteral('terminal'), category: values(['informational', 'recoverable']),
         reason: values(CONVERSATION_NON_ADMISSION_REASONS_V1).optional() }, closed),
-    defineProtocolObject({ kind: defineProtocolLiteral('occurrenceConflict'), censusId: custodyId, revision, connectionId: ConversationConnectionIdV1Schema, recommendedRecovery }, closed),
 ])), nextCursor }, closed);
 const createdThreadEndpointRequired = defineProtocolObject({ parentId: text }, closed).optional();
 export const ConversationDeliveryAttentionResultV1Schema = defineProtocolObject({ rows: defineProtocolArray(defineProtocolObject({
@@ -108,26 +107,33 @@ export const ConversationDeliveryAttentionResultV1Schema = defineProtocolObject(
 export const CONVERSATION_DELIVERY_CUSTODY_STATES_V1 = [
     'ready', 'retryDue', 'attempting', 'delivered', 'notDelivered', 'suppressed', 'partial', 'outcomeUnknown',
     'resolvedAccepted', 'resolvedDiscarded', 'connectionDeleted',
+    'notSent', 'resolved',
 ] as const;
+export const CONVERSATION_DELIVERY_NOT_SENT_REASONS_V1 = [
+    'providerRefused', 'policySuppressed', 'connectionDeleted', 'ownerMustUnarchiveOrRebind',
+] as const;
+export const CONVERSATION_DELIVERY_RESOLVED_OUTCOMES_V1 = ['accepted', 'discarded'] as const;
 export const ConversationDeliveryReadResultV1Schema = defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('notFound') }, closed),
     defineProtocolObject({ kind: defineProtocolLiteral('ready'), delivery: defineProtocolObject({
         custodyId, revision, connectionId: ConversationConnectionIdV1Schema, bindingId: ConversationBindingIdV1Schema.optional(),
         state: values(CONVERSATION_DELIVERY_CUSTODY_STATES_V1),
+        reason: values(CONVERSATION_DELIVERY_NOT_SENT_REASONS_V1).optional(),
+        outcome: values(CONVERSATION_DELIVERY_RESOLVED_OUTCOMES_V1).optional(),
         projection: defineProtocolObject({ terminal: boolean, attention: boolean, retryNotBefore: integer.optional() }, closed),
         lastOutcome: ConversationSessionLastDeliveryOutcomeV1Schema, createdThreadEndpointRequired, recommendedRecovery,
     }, closed) }, closed),
 ]);
 
-export const ConversationConnectionListInputV1JsonSchema: PluginJsonSchema = ConversationConnectionListInputV1Schema.jsonSchema;
-export const ConversationConnectionListResultV1JsonSchema: PluginJsonSchema = ConversationConnectionListResultV1Schema.jsonSchema;
-export const ConversationConnectionManagementRowV1JsonSchema: PluginJsonSchema = ConversationConnectionManagementRowV1Schema.jsonSchema;
-export const ConversationBindingListInputV1JsonSchema: PluginJsonSchema = ConversationBindingListInputV1Schema.jsonSchema;
-export const ConversationBindingListResultV1JsonSchema: PluginJsonSchema = ConversationBindingListResultV1Schema.jsonSchema;
-export const ConversationBindingManagementRowV1JsonSchema: PluginJsonSchema = ConversationBindingManagementRowV1Schema.jsonSchema;
-export const ConversationIngressAttentionInputV1JsonSchema: PluginJsonSchema = ConversationIngressAttentionInputV1Schema.jsonSchema;
-export const ConversationIngressAttentionResultV1JsonSchema: PluginJsonSchema = ConversationIngressAttentionResultV1Schema.jsonSchema;
-export const ConversationDeliveryAttentionInputV1JsonSchema: PluginJsonSchema = ConversationDeliveryAttentionInputV1Schema.jsonSchema;
-export const ConversationDeliveryAttentionResultV1JsonSchema: PluginJsonSchema = ConversationDeliveryAttentionResultV1Schema.jsonSchema;
-export const ConversationDeliveryReadInputV1JsonSchema: PluginJsonSchema = ConversationDeliveryReadInputV1Schema.jsonSchema;
-export const ConversationDeliveryReadResultV1JsonSchema: PluginJsonSchema = ConversationDeliveryReadResultV1Schema.jsonSchema;
+export const ConversationConnectionListInputV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationConnectionListInputV1Schema.jsonSchema)();
+export const ConversationConnectionListResultV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationConnectionListResultV1Schema.jsonSchema)();
+export const ConversationConnectionManagementRowV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationConnectionManagementRowV1Schema.jsonSchema)();
+export const ConversationBindingListInputV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationBindingListInputV1Schema.jsonSchema)();
+export const ConversationBindingListResultV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationBindingListResultV1Schema.jsonSchema)();
+export const ConversationBindingManagementRowV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationBindingManagementRowV1Schema.jsonSchema)();
+export const ConversationIngressAttentionInputV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationIngressAttentionInputV1Schema.jsonSchema)();
+export const ConversationIngressAttentionResultV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationIngressAttentionResultV1Schema.jsonSchema)();
+export const ConversationDeliveryAttentionInputV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationDeliveryAttentionInputV1Schema.jsonSchema)();
+export const ConversationDeliveryAttentionResultV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationDeliveryAttentionResultV1Schema.jsonSchema)();
+export const ConversationDeliveryReadInputV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationDeliveryReadInputV1Schema.jsonSchema)();
+export const ConversationDeliveryReadResultV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationDeliveryReadResultV1Schema.jsonSchema)();

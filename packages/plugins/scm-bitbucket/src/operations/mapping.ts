@@ -11,7 +11,6 @@ import { isRecord, parseTimestampMs, readTrimmedString as readString } from '@ha
 import { readBitbucketCloneUrl } from '../bitbucketCloneUrl.js';
 import {
   buildBitbucketRepositoryWebUrl,
-  readBitbucketRepositoryCoordinates,
 } from '../parsing/bitbucketCoordinates.js';
 
 export type BitbucketPullRequestListDecodeResult = Readonly<{
@@ -92,6 +91,8 @@ export function mapBitbucketPullRequest(
   const providerNameWithOwner = provider.nameWithOwner?.trim();
   const baseSha = readNestedString(raw, 'destination', 'commit', 'hash');
   const headSha = readNestedString(raw, 'source', 'commit', 'hash');
+  const state = mapBitbucketState(raw);
+  const mergeCommitSha = state === 'merged' ? readNestedString(raw, 'merge_commit', 'hash') : null;
   const isDraft = typeof raw.draft === 'boolean' ? raw.draft : undefined;
   const author = readBitbucketAuthor(raw);
   const createdAtMs = parseTimestampMs(raw.created_on);
@@ -110,7 +111,8 @@ export function mapBitbucketPullRequest(
       : {}),
     ...(headSha !== null ? { headSha } : {}),
     ...(baseSha !== null ? { baseSha } : {}),
-    state: mapBitbucketState(raw),
+    ...(mergeCommitSha !== null ? { mergeCommitSha } : {}),
+    state,
     ...(createdAtMs !== null ? { createdAtMs } : {}),
     ...(typeof isDraft === 'boolean' ? { isDraft } : {}),
     ...(author ? { author } : {}),
@@ -153,7 +155,6 @@ export function mapBitbucketRepositorySummary(input: Readonly<{
   visibility?: ScmHostingRepositoryVisibility;
 }>): ScmHostingRepositorySummary | null {
   if (!isRecord(input.raw)) return null;
-  const coordinates = readBitbucketRepositoryCoordinates(input.provider);
   const nameWithOwner = readString(input.raw.full_name)
     ?? `${input.owner}/${input.repositoryName}`;
   const repositoryName = nameWithOwner.split('/')[1] ?? input.repositoryName;
@@ -178,7 +179,7 @@ export function mapBitbucketRepositorySummary(input: Readonly<{
     visibility: visibilityFromRaw(input.raw, input.visibility ?? 'private'),
     defaultBranch: defaultBranch ?? null,
     repositoryName,
-    workspace: coordinates.workspace,
+    workspace: nameWithOwner.split('/')[0] ?? input.owner,
   };
 }
 

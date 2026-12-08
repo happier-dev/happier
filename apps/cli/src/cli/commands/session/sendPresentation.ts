@@ -1,4 +1,5 @@
 import { ok } from '@happier-dev/cli-common/output';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { readActionCliPresentationEnvelopeKind } from '@/cli/actions/commandPresentationMetadata';
 
 import type {
@@ -65,10 +66,8 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> {
  * over the same canonical result — the three friendly spellings share one
  * parser, one binder and one Action invocation.
  *
- * The Action's output is the whole admission/settlement union: only
- * `accepted` and `alreadyAccepted` mean the message reached the Session. Every
- * other status is classified as a failure here, so a refused, failed,
- * cancelled or unknown-outcome send never prints "Message sent" or exits zero.
+ * Admission failures are classified before rendering success. A settled
+ * inline reply carries the Action's result alongside the legacy envelope fields.
  */
 export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
   envelopeKind: (command) => (
@@ -84,10 +83,18 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     const code = readString(result.code)
       ?? (status === 'outcomeUnknown' ? 'session_input_outcome_unknown' : `session_input_${status}`);
     const localId = readString(result.localId);
+    const detail = readRecord(result.errorDetail);
+    const missingDirectory = status === 'failed' && code === 'resume_failed'
+      && detail.kind === 'launch_error' && detail.code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING;
     return {
       errorCode: code,
-      errorMessage: `${UNDELIVERED_SEND_MESSAGES[status]} (${code}).`,
-      details: { status, ...(localId ? { localId } : {}) },
+      errorMessage: missingDirectory
+        ? `Message accepted. The Session folder is missing (${detail.code}). Use Re-queue to restore the retained message from Not sent.`
+        : `${UNDELIVERED_SEND_MESSAGES[status]} (${code}).`,
+      details: { status, ...(localId ? { localId } : {}),
+        ...(result.admissionResult !== undefined ? { admissionResult: result.admissionResult } : {}),
+        ...(result.errorDetail !== undefined ? { errorDetail: result.errorDetail } : {}),
+        ...(result.runtimeIssueV1 !== undefined ? { runtimeIssueV1: result.runtimeIssueV1 } : {}) },
     };
   },
   presentSuccess: async (payload, context) => {
@@ -96,16 +103,16 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     const sessionId = typeof context.input.sessionId === 'string'
       ? context.input.sessionId
       : null;
-    const waited = context.input.wait === true;
+    const replied = result.status === 'replied';
+    const waited = replied && context.input.reply === 'wait';
     if (context.json) {
-      // Only an accepted/alreadyAccepted payload reaches this presenter, so the
-      // released `sent` field is derived from that status, never assumed.
+      const legacyFields = isRunSendSpelling(context)
+        ? { sessionId, runId, sent: true }
+        : { sessionId, localId: result.localId, waited };
       await printJsonEnvelope({
         ok: true,
         kind: isRunSendSpelling(context) ? 'session_run_send' : 'session_send',
-        data: isRunSendSpelling(context)
-          ? { sessionId, runId, sent: true }
-          : { sessionId, localId: result.localId, waited },
+        data: replied ? { ...result, ...legacyFields } : legacyFields,
       });
       return true;
     }
@@ -116,6 +123,12 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
       ? result.localId
       : null;
     console.log(ok(localId ? `Message sent (local id ${localId})` : 'Message sent'));
+    if (replied) {
+      const outcome = readRecord(result.outcome);
+      const text = readString(outcome.text) ?? readString(outcome.partialText);
+      if (outcome.kind !== 'answer' || text === null) console.log(`Reply outcome: ${outcome.kind}`);
+      if (text !== null) console.log(text);
+    }
     return true;
   },
   failureFields: (failure, context) => {

@@ -24,6 +24,14 @@ const repoRoot = resolve(packageRoot, '../..');
  */
 const workspacePackages: readonly WorkspacePackageSpec[] = [
   {
+    packageName: '@happier-dev/triage-sources',
+    packageSourceRoot: resolve(repoRoot, 'packages/triage-sources/src'),
+  },
+  {
+    packageName: '@happier-dev/cli-common',
+    packageSourceRoot: resolve(repoRoot, 'packages/cli-common/src'),
+  },
+  {
     packageName: '@happier-dev/plugin-sdk',
     packageSourceRoot: resolve(repoRoot, 'packages/plugin-sdk/src'),
   },
@@ -38,6 +46,10 @@ const workspacePackages: readonly WorkspacePackageSpec[] = [
   {
     packageName: '@happier-dev/triage-protocol',
     packageSourceRoot: resolve(repoRoot, 'packages/triage-protocol/src'),
+  },
+  {
+    packageName: '@happier-dev/channels-protocol',
+    packageSourceRoot: resolve(repoRoot, 'packages/channels-protocol/src'),
   },
 ];
 

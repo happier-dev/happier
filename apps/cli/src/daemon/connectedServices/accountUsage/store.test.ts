@@ -95,6 +95,29 @@ function createSnapshot(overrides: Partial<ProviderAccountUsageSnapshotV1> = {})
 }
 
 describe('provider account usage store', () => {
+    it('publishes only live local snapshot advances to recovery observers', async () => {
+        const { createProviderAccountUsageStore } = await import('./store');
+        const { readQuotaRecoveryProviderBindings, readQuotaRecoveryTrigger } = await import('../usageLimitRecovery/readQuotaRecoveryTrigger');
+        const store = createProviderAccountUsageStore();
+        const basis = createSnapshot({ recordKey: { ...createKey('account-a'), providerId: 'openai-codex' } });
+        const quota = (at: number, used: number) => ({ ...basis, observedAtMs: at, fetchedAtMs: at,
+            meters: [{ meterId: 'weekly', label: 'Weekly', kind: 'window' as const, limitCategory: 'usage_limit' as const,
+                used, limit: 100, unit: 'count' as const, status: 'ok' as const, utilizationPct: used, resetsAt: 12_000 }] });
+        const checks: number[] = [];
+        const unsubscribe = store.subscribeToAdvancedSnapshots((previous, snapshot) => {
+            if (readQuotaRecoveryProviderBindings(snapshot.providerId).includesAgent('codex')
+                && readQuotaRecoveryTrigger(previous, snapshot, 5_000)?.('weekly')) checks.push(snapshot.fetchedAtMs);
+        });
+        store.recordSnapshot(quota(1_000, 100));
+        store.recordSnapshot(quota(2_000, 40)); // Hydration can carry a provider timestamp and original source.
+        expect(checks).toEqual([]);
+        store.recordSnapshot(quota(3_000, 100), { live: true });
+        store.recordSnapshot(quota(4_000, 40), { live: true });
+        store.recordSnapshot(quota(4_000, 40), { live: true });
+        expect(checks).toEqual([4_000]);
+        unsubscribe();
+    });
+
     it.each([
         { serviceId: 'claude-subscription', providerId: 'claude', requiredContext: 'organization', quotaScope: 'organization', organizationId: 'org-one' },
         { serviceId: 'openai-codex', providerId: 'openai-codex', requiredContext: undefined, quotaScope: 'account', organizationId: null },

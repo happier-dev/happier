@@ -4,10 +4,11 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { FloatingOverlay, type FloatingOverlayScrollProps } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { useHoverPreviewPopover } from '@/components/ui/popover/useHoverPreviewPopover';
 import { readPressFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
+import type { KeyboardCommandId } from '@/keyboard/types';
 
 import {
     SIDEBAR_FOOTER_GAP_PX,
@@ -21,21 +22,31 @@ const POPOVER_MAX_HEIGHT_PX = 520;
 export type SidebarFooterPopoverContentProps = Readonly<{
     close: () => void;
     maxHeight: number;
+    scrollProps?: FloatingOverlayScrollProps;
 }>;
 
-export type SidebarFooterPopoverTrigger = (state: Readonly<{ onPress: (event?: unknown) => void; open: boolean; right?: React.ReactNode }>) => React.ReactNode;
+export type SidebarFooterDestination = Readonly<{ href: string; onOpen: () => void }>;
+
+export type SidebarFooterPopoverTrigger = (state: Readonly<{
+    onPress: (event?: unknown) => void;
+    open: boolean;
+    destinationHref?: string;
+    right?: React.ReactNode;
+}>) => React.ReactNode;
 
 /**
- * One icon button in the sidebar footer that opens its popover upwards. Click, Enter or Space opens
- * it and moves focus into it; Escape closes it and returns focus to the button (the Popover owner).
- * `hoverPreview` also opens it, without taking focus, after the pointer rests on the button — never
- * the only way in. The content mounts only while open, so a closed button costs nothing.
+ * A sidebar button with a popover. A destination opens its page on press and can preview on web hover.
+ * For popover actions, pressing moves focus into the popover and Escape returns focus to the trigger.
+ * Content mounts only while the popover is open.
  */
 export function SidebarFooterPopoverButton(props: Readonly<{
     testID: string;
     iconName: IconName;
     label: string;
     hoverPreview?: boolean;
+    destination?: SidebarFooterDestination;
+    shortcutCommandId?: KeyboardCommandId;
+    onLongPress?: () => void;
     /** Where the popover opens: above a footer icon, or beside a rail icon. */
     placement?: 'top' | 'right';
     /** The visible button square; the rail's icons are larger than the footer's. */
@@ -49,6 +60,8 @@ export function SidebarFooterPopoverButton(props: Readonly<{
     /** The popover's tallest height when its content is a long roster (the Machines popover); the window still bounds it. */
     popoverMaxHeightPx?: number;
     renderContent: (content: SidebarFooterPopoverContentProps) => React.ReactNode;
+    /** The content uses a recycler as the floating surface's single scroll viewport. */
+    contentOwnsScroll?: boolean;
     /** The same control may be a full menu row when its rail slot moves into More. */
     renderTrigger?: SidebarFooterPopoverTrigger;
     /**
@@ -66,13 +79,15 @@ export function SidebarFooterPopoverButton(props: Readonly<{
     onOpenIntent?: () => void;
 }>) {
     const { theme } = useUnistyles();
+    const destinationHref = props.destination?.href;
+    const openDestination = props.destination?.onOpen;
     const popoverWidthPx = props.popoverWidthPx ?? POPOVER_WIDTH_PX;
     const popoverMaxHeightPx = props.popoverMaxHeightPx ?? POPOVER_MAX_HEIGHT_PX;
     const anchorRef = React.useRef<View>(null);
-    const hoverPreview = props.hoverPreview === true && Platform.OS === 'web';
+    const hoverPreview = props.hoverPreview === true && Platform.OS === 'web' && (!destinationHref || !props.renderTrigger);
     // The control a press came from: Escape returns focus there (the anchor view is not focusable).
     const focusReturnRef = React.useRef<FocusReturnTarget>(null);
-    const { mode, toggle, close, open, hoverProps } = useHoverPreviewPopover({ enabled: hoverPreview });
+    const { mode, toggle, close, open, hoverProps, popoverLayer } = useHoverPreviewPopover({ enabled: hoverPreview });
     const { registerOpener } = props;
     const intents = React.useRef({ open: props.onOpenIntent });
     intents.current = { open: props.onOpenIntent };
@@ -90,19 +105,27 @@ export function SidebarFooterPopoverButton(props: Readonly<{
         if (previous === 'closed' && mode === 'preview') intents.current.open?.();
     }, [mode]);
     const onPress = React.useCallback((event?: unknown) => {
+        if (openDestination) {
+            close();
+            openDestination();
+            return;
+        }
         focusReturnRef.current = readPressFocusReturnTarget(event);
         if (mode === 'closed') intents.current.open?.();
         toggle();
-    }, [mode, toggle]);
+    }, [close, mode, openDestination, toggle]);
     return (
         <View ref={anchorRef} collapsable={false} style={styles.anchor} {...hoverProps}>
-            {props.renderTrigger ? props.renderTrigger({ onPress, open: mode !== 'closed' }) : <IconButton
+            {props.renderTrigger ? props.renderTrigger({ onPress, open: mode !== 'closed', destinationHref }) : <IconButton
+                shortcutCommandId={props.shortcutCommandId}
                 testID={props.testID}
                 variant="plain"
                 size={props.buttonSizePx ?? SIDEBAR_FOOTER_ICON_BUTTON_SIZE_PX}
                 interactiveTargetGapPx={SIDEBAR_FOOTER_GAP_PX}
                 interactiveTargetEdgesPx={props.interactiveTargetEdgesPx}
                 accessibilityLabel={props.label}
+                accessibilityRole={destinationHref ? 'link' : undefined}
+                current={destinationHref && props.selected === true ? 'page' : undefined}
                 // A previewing button needs no tooltip: resting on it shows the popover itself.
                 tooltip={hoverPreview ? undefined : props.label}
                 tooltipHidden={mode !== 'closed'}
@@ -110,6 +133,7 @@ export function SidebarFooterPopoverButton(props: Readonly<{
                 selected={props.selected === true || mode !== 'closed'}
                 icon={props.renderIcon?.(mode !== 'closed') ?? <Icon name={props.iconName} size={props.iconSizePx ?? SIDEBAR_FOOTER_ICON_GLYPH_SIZE_PX} color={theme.colors.text.secondary} />}
                 onPress={onPress}
+                onLongPress={props.onLongPress}
             />}
             {mode !== 'closed' ? (
                 <Popover
@@ -117,6 +141,7 @@ export function SidebarFooterPopoverButton(props: Readonly<{
                     anchorRef={anchorRef}
                     focusReturnRef={focusReturnRef}
                     autoFocusOnOpen={mode === 'open'}
+                    layer={popoverLayer}
                     placement={props.placement ?? 'top'}
                     gap={8}
                     edgePadding={{ horizontal: 8, vertical: 8 }}
@@ -135,8 +160,11 @@ export function SidebarFooterPopoverButton(props: Readonly<{
                                 surfaceChrome="theme"
                                 keyboardShouldPersistTaps="always"
                                 containerStyle={{ width: Math.min(maxWidth, popoverWidthPx) }}
+                                renderScrollContent={props.contentOwnsScroll ? (scrollProps) => props.renderContent({
+                                    close, maxHeight: Math.min(maxHeight, popoverMaxHeightPx), scrollProps,
+                                }) : undefined}
                             >
-                                {props.renderContent({
+                                {props.contentOwnsScroll ? null : props.renderContent({
                                     close,
                                     maxHeight: Math.min(maxHeight, popoverMaxHeightPx),
                                 })}

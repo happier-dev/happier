@@ -7,9 +7,11 @@ import {
   formatSessionOffline,
   formatSessionOnline,
   summarizeMessagesForVoiceHuman,
+  summarizeAssistantMessagesForVoiceHuman,
   summarizeAgentRequestForVoiceHuman,
 } from './contextFormatters';
 import type { Message } from "@happier-dev/session-core/messages";
+import { isAgentThreadTextConversationTurnMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { storage } from '@/sync/domains/state/storage';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
@@ -20,7 +22,7 @@ import { resolveEffectiveVoiceTargetState } from '@/voice/context/resolveEffecti
 import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { readSessionIncludedInVoiceFromState, resolveVoiceSessionUpdatePolicy, type VoiceSessionUpdatePolicy } from '@/voice/runtime/voiceUpdatePolicy';
-import type { AgentRequestKind } from '@happier-dev/protocol';
+import type { AgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import type { CurrentUiContextSnapshotV1 } from '@happier-dev/protocol/plugins/ui';
 import type { HostAuthoredContextClass, VoiceHostAuthoredContextScope } from '@/voice/session/types';
@@ -29,6 +31,8 @@ import { areSessionAddressesEqual, normalizeSessionAddress, sessionAddressKey, t
 import { buildVoiceBrief, type VoiceBriefSource } from './buildVoiceBrief';
 import { getVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
 import { getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
+import { t } from '@/text';
 
 /**
  * Centralized voice assistant hooks for multi-session context updates.
@@ -45,10 +49,10 @@ interface SessionMetadata {
 
 /** Full session context already disclosed during the current Voice attempt. */
 const voiceAttemptShownSessionAddresses = new Set<string>();
+const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
 
 type VoiceDebugEvent =
   | 'voice_contextual_update'
-  | 'voice_text_update'
   | 'voice_session_started'
   | 'voice_session_stopped';
 
@@ -129,17 +133,15 @@ function sinkAcceptsHostAuthoredContext(
   return !(contextClass === 'session_context' && sink.hostAuthoredContext === 'current_ui_only');
 }
 
-/** Returns whether an active context sink actually received the update. */
+/** Delivery consumes the sink admitted by the event's context disclosure decision. */
 function reportContextualUpdate(
+  sink: VoiceContextSink,
   sessionId: string,
   update: string | null | undefined,
   contextClass: HostAuthoredContextClass,
 ): boolean {
   emitVoiceDebugDiagnostic('voice_contextual_update', { sessionId, payload: update });
   if (!update) return false;
-  const sink = getVoiceContextSinkForSession(sessionId);
-  if (!sink) return false;
-  if (!sinkAcceptsHostAuthoredContext(sink, contextClass)) return false;
   sink.sendContextualUpdate(sessionId, update, contextClass);
   return true;
 }
@@ -198,38 +200,23 @@ export function createCurrentUiContextAutomaticUpdateProjector(): CurrentUiConte
   });
 }
 
-function reportTextUpdate(sessionId: string, update: string | null | undefined) {
-  emitVoiceDebugDiagnostic('voice_text_update', { sessionId, payload: update });
+function reportAnnouncedSessionUpdate(sink: VoiceContextSink, sessionId: string, update: string | null | undefined) {
   if (!update) return;
-  const sink = getVoiceContextSinkForSession(sessionId);
-  if (!sink) return;
-  sink.sendTextMessage(sessionId, update);
-}
-
-function reportAnnouncedSessionUpdate(sessionId: string, update: string | null | undefined) {
-  if (!update) return;
-  const sink = getVoiceContextSinkForSession(sessionId);
-  if (!sink) return;
-  // An announcement carries stored-session text, so the text-turn transport
-  // below is bound by the same disclosure decision as the context channel.
-  if (!sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
 
   if (sink.announceAssistantText) {
-    reportContextualUpdate(sessionId, update, 'session_context');
+    reportContextualUpdate(sink, sessionId, update, 'session_context');
     return;
   }
 
   sink.sendTextMessage(sessionId, update);
 }
 
-function announceAssistantText(sessionId: string, update: string | null | undefined) {
+function announceAssistantText(sink: VoiceContextSink, sessionId: string, update: string | null | undefined) {
   if (!update) return;
-  const sink = getVoiceContextSinkForSession(sessionId);
-  if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
   sink.announceAssistantText?.(sessionId, update);
 }
 
-function reportSession(address: SessionAddress) {
+function reportSession(sink: VoiceContextSink, address: SessionAddress) {
   const key = sessionAddressKey(address);
   if (voiceAttemptShownSessionAddresses.has(key)) return;
   const level = resolvePolicy(address).level;
@@ -240,7 +227,7 @@ function reportSession(address: SessionAddress) {
     activeServerId: address.serverId,
   });
   const contextUpdate = formatSessionFull(session, messages, getVoiceContextPrefs(address), address);
-  if (reportContextualUpdate(address.sessionId, contextUpdate, 'session_context')) {
+  if (reportContextualUpdate(sink, address.sessionId, contextUpdate, 'session_context')) {
     voiceAttemptShownSessionAddresses.add(key);
   }
 }
@@ -266,16 +253,15 @@ function filterMessagesForVoiceUpdate(messages: Message[], policy: VoiceSessionU
     .slice(-policy.snippetsMaxMessages);
 }
 
-function shouldInterruptForAssistantReply(
+function canInterruptForAssistantReply(
   address: SessionAddress,
-  messages: Message[],
   policy: VoiceSessionUpdatePolicy,
   shareRecentMessages: boolean,
 ): boolean {
   if (!shareRecentMessages) return false;
   if (!isPrimaryActionSession(address)) return false;
   if (policy.level !== 'summaries' && policy.level !== 'snippets') return false;
-  return summarizeMessagesForVoiceHuman(Array.isArray(messages) ? messages : [], getVoiceContextPrefs(address)) !== null;
+  return true;
 }
 
 export const voiceHooks = {
@@ -285,11 +271,13 @@ export const voiceHooks = {
     automaticUpdateProjector: CurrentUiContextAutomaticUpdateProjector,
   ) {
     if (!isAmbientCurrentUiDisclosureEnabled()) return;
+    const sink = getVoiceContextSinkForSession(sessionId);
+    if (!sink) return;
     const update = automaticUpdateProjector.project(snapshot);
     if (!update) return;
     // Remember it only once a sink took it, so an update composed while no
     // context channel is attached does not suppress the next real transition.
-    if (!reportContextualUpdate(sessionId, update, 'current_ui')) return;
+    if (!reportContextualUpdate(sink, sessionId, update, 'current_ui')) return;
     automaticUpdateProjector.markDelivered(update);
   },
 
@@ -297,22 +285,26 @@ export const voiceHooks = {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_SESSION_STATUS) return;
+    const sink = getVoiceContextSinkForSession(address.sessionId);
+    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
     if (resolvePolicy(address).level === 'none') return;
 
-    reportSession(address);
+    reportSession(sink, address);
     const contextUpdate = formatSessionOnline(address, metadata, getVoiceContextPrefs(address));
-    reportContextualUpdate(address.sessionId, contextUpdate, 'session_context');
+    reportContextualUpdate(sink, address.sessionId, contextUpdate, 'session_context');
   },
 
   onSessionOffline(addressInput: SessionAddress, metadata?: SessionMetadata) {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_SESSION_STATUS) return;
+    const sink = getVoiceContextSinkForSession(address.sessionId);
+    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
     if (resolvePolicy(address).level === 'none') return;
 
-    reportSession(address);
+    reportSession(sink, address);
     const contextUpdate = formatSessionOffline(address, metadata, getVoiceContextPrefs(address));
-    reportContextualUpdate(address.sessionId, contextUpdate, 'session_context');
+    reportContextualUpdate(sink, address.sessionId, contextUpdate, 'session_context');
   },
 
   onSessionFocus(addressInput: SessionAddress, _metadata?: SessionMetadata) {
@@ -333,20 +325,31 @@ export const voiceHooks = {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS) return;
+    const sessionId = address.sessionId;
+    const sink = getVoiceContextSinkForSession(sessionId);
+    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
     if (!readVoicePrivacySettings(storage.getState().settings).sharePermissionRequests) return;
 
     if (resolvePolicy(address).level === 'none') return;
-    const sessionId = address.sessionId;
-    reportSession(address);
+    if (requestKind === 'permission') {
+      const announcementKey = JSON.stringify([sessionAddressKey(address), requestId]);
+      if (voiceAttemptAnnouncedPermissionRequests.has(announcementKey)) return;
+      voiceAttemptAnnouncedPermissionRequests.add(announcementKey);
+    }
+    reportSession(sink, address);
+    const prefs = getVoiceContextPrefs(address);
     announceAssistantText(
+      sink,
       sessionId,
-      summarizeAgentRequestForVoiceHuman(requestKind, requestId, toolName, toolArgs, getVoiceContextPrefs(address)),
+      summarizeAgentRequestForVoiceHuman(requestKind, requestId, toolName, toolArgs, prefs,
+        resolveVoiceSessionLabel(address, prefs, { fallbackLabel: '' })),
     );
     reportAnnouncedSessionUpdate(
+      sink,
       sessionId,
       requestKind === 'user_action'
-        ? formatUserActionRequest(address, requestId, toolName, toolArgs, getVoiceContextPrefs(address))
-        : formatPermissionRequest(address, requestId, toolName, toolArgs, getVoiceContextPrefs(address)),
+        ? formatUserActionRequest(address, requestId, toolName, toolArgs, prefs)
+        : formatPermissionRequest(address, requestId, toolName, toolArgs, prefs),
     );
   },
 
@@ -358,12 +361,11 @@ export const voiceHooks = {
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return false;
     // Re-project at the explicit gesture, so a privacy change since rendering
     // cannot disclose a stale, previously authorized Brief context.
-    const brief = buildVoiceBrief({ inbox, settings: storage.getState().settings,
-      currentTarget: useVoiceTargetStore.getState().primaryActionSessionAddress });
-    // This is one explicit user request, not an ambient Session/Follow update.
-    // Local Agent channels deliberately discard ambient session_context, so
-    // keep the privacy-projected facts with the request that consumes them.
-    sink.sendTextMessage(controlSessionId, `INBOX BRIEF\n\n${brief.context}\n\nBrief me on this known Inbox work: needs-you, failures, then ready work. Say when information is incomplete. Follow the approval guidance in this Brief.`);
+    const brief = buildVoiceBrief({ inbox, settings: storage.getState().settings });
+    // The explicit request owns the visible user turn; its privacy-projected
+    // snapshot is provider context, never the person's words or a Follow update.
+    const needsYouScope = inbox.needsYouShelf === undefined ? 'the Account Inbox' : 'the displayed sidebar';
+    sink.sendTextMessage(controlSessionId, t('voiceMoments.briefMe'), `INBOX BRIEF\n\n${brief.context}\n\nBrief me on needs-you work from ${needsYouScope}, then known Inbox failures and ready work, regardless of the bound Session. Answer directly from this snapshot without discovery or more reads. counts.needs_you is the total for ${needsYouScope}. A null count means that scope is unavailable. When naming an item, explain its supplied reason or request when present. Grouped entries use the Session labels shown in the app, within the sharing policy. For each category, remaining is the exact number not represented in those groups: use the plain remainder phrase "and N more". Do not describe those items as unnamed or invent titles, requests or reasons. Failure and ready counts cover the known projected Inbox entries. Use the supplied totals even when individual details are unavailable. Lead with the known outcome and briefly mention incomplete coverage. Do not claim caught up unless caughtUp is true. Follow the approval guidance in this Brief.`);
     return true;
   },
 
@@ -373,48 +375,62 @@ export const voiceHooks = {
     // This is the incumbent newly-applied sync channel, not a transcript scan.
     // Local microphone retirement is lifecycle, independent of provider disclosure toggles.
     getVoiceSessionLifecycleController()?.observeSyncedConversationMessages(address, messages);
+    // Voice writes into the attached Session too. Its own transcript is not a
+    // coding update: republishing it here asks the provider to answer itself.
+    messages = messages.filter(message => isAgentThreadTextConversationTurnMeta('meta' in message ? message.meta : undefined));
+    if (messages.length === 0) return;
     const sessionId = address.sessionId;
     if (VOICE_CONFIG.DISABLE_MESSAGES) return;
+    const sink = getVoiceContextSinkForSession(sessionId);
+    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
     const policy = resolvePolicy(address);
     const level = policy.level;
     if (level === 'none') return;
+
+    // Local speech has one assistant-text delivery point: the native Ready
+    // observation. Tool-result announcements keep their immediate path.
+    if (sink.announceAssistantText) {
+      messages = messages.filter(message => message.kind !== 'agent-text');
+      if (messages.length === 0) return;
+    }
 
     // "shareRecentMessages" gates transcript/snippet sharing; activity updates remain allowed.
     const shareRecentMessages = readVoicePrivacySettings(storage.getState().settings).shareRecentMessages;
 
     if (level === 'activity') {
-      reportContextualUpdate(sessionId, formatNewMessagesActivity(address, messages), 'session_context');
+      reportContextualUpdate(sink, sessionId, formatNewMessagesActivity(address, messages), 'session_context');
       return;
     }
 
-    reportSession(address);
-    if (shouldInterruptForAssistantReply(address, messages, policy, shareRecentMessages)) {
+    reportSession(sink, address);
+    if (canInterruptForAssistantReply(address, policy, shareRecentMessages)) {
       const filtered = filterMessagesForVoiceUpdate(messages, policy);
-      if (filtered.length > 0) {
-        announceAssistantText(sessionId, summarizeMessagesForVoiceHuman(filtered, getVoiceContextPrefs(address)));
-        reportAnnouncedSessionUpdate(sessionId, formatNewMessages(address, filtered, getVoiceContextPrefs(address)));
+      const summary = summarizeMessagesForVoiceHuman(filtered, getVoiceContextPrefs(address));
+      if (summary) {
+        announceAssistantText(sink, sessionId, summary);
+        reportAnnouncedSessionUpdate(sink, sessionId, formatNewMessages(address, filtered, getVoiceContextPrefs(address)));
         return;
       }
     }
 
     if (level === 'summaries') {
-      reportContextualUpdate(sessionId, formatNewMessagesActivity(address, messages), 'session_context');
+      reportContextualUpdate(sink, sessionId, formatNewMessagesActivity(address, messages), 'session_context');
       return;
     }
 
     if (!shareRecentMessages) {
-      reportContextualUpdate(sessionId, formatNewMessagesActivity(address, messages), 'session_context');
+      reportContextualUpdate(sink, sessionId, formatNewMessagesActivity(address, messages), 'session_context');
       return;
     }
 
     const filtered = filterMessagesForVoiceUpdate(messages, policy);
 
     if (filtered.length === 0) {
-      reportContextualUpdate(sessionId, formatNewMessagesActivity(address, messages), 'session_context');
+      reportContextualUpdate(sink, sessionId, formatNewMessagesActivity(address, messages), 'session_context');
       return;
     }
 
-    reportContextualUpdate(sessionId, formatNewMessages(address, filtered, getVoiceContextPrefs(address)), 'session_context');
+    reportContextualUpdate(sink, sessionId, formatNewMessages(address, filtered, getVoiceContextPrefs(address)), 'session_context');
   },
 
   /**
@@ -427,6 +443,7 @@ export const voiceHooks = {
   onVoiceStarted(sessionId: string, scope: VoiceHostAuthoredContextScope): string {
     emitVoiceDebugDiagnostic('voice_session_started', { sessionId });
     voiceAttemptShownSessionAddresses.clear();
+    voiceAttemptAnnouncedPermissionRequests.clear();
     const resolution = resolveVoiceInitialContext(sessionId, { scope });
     if (resolution.kind === 'session') {
       voiceAttemptShownSessionAddresses.add(sessionAddressKey(resolution.sessionAddress));
@@ -439,16 +456,27 @@ export const voiceHooks = {
     if (!address) return;
     const sessionId = address.sessionId;
     if (VOICE_CONFIG.DISABLE_READY_EVENTS) return;
+    const sink = getVoiceContextSinkForSession(sessionId);
+    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
 
-    reportSession(address);
-    const recentMessages = Array.isArray(messages) && messages.length > 0
-      ? messages
-      : readStoredSessionMessagesForAddress(storage.getState(), address, {
-        activeServerId: address.serverId,
-      });
+    reportSession(sink, address);
+    const storedMessages = readStoredSessionMessagesForAddress(storage.getState(), address, {
+      activeServerId: address.serverId,
+    });
+    const recentMessages = Array.isArray(messages) && messages.length > 0 ? messages : storedMessages;
     const formatterPrefs = getVoiceContextPrefs(address);
     const privacy = readVoicePrivacySettings(storage.getState().settings);
-    reportAnnouncedSessionUpdate(sessionId, formatReadyEvent(address, recentMessages, {
+    if (sink.announceAssistantText) {
+      if (!canInterruptForAssistantReply(address, resolvePolicy(address), privacy.shareRecentMessages)) return;
+      // Ready may carry only its event, with the completed response already
+      // materialized by an earlier Messages batch. Speak that known response;
+      // never ask the target to execute a confirmation check.
+      const completion = summarizeAssistantMessagesForVoiceHuman(
+        [...storedMessages, ...(messages ?? [])], formatterPrefs);
+      announceAssistantText(sink, sessionId, completion);
+      return;
+    }
+    reportAnnouncedSessionUpdate(sink, sessionId, formatReadyEvent(address, recentMessages, {
       ...formatterPrefs,
       // Ready announcements are not snippet serialization. Preserve the raw
       // provider-bound privacy decision instead of the update-level projection.
@@ -459,6 +487,7 @@ export const voiceHooks = {
   onVoiceStopped() {
     emitVoiceDebugDiagnostic('voice_session_stopped', {});
     voiceAttemptShownSessionAddresses.clear();
+    voiceAttemptAnnouncedPermissionRequests.clear();
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
   },
 };

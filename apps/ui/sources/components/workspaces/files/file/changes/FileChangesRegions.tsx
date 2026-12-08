@@ -1,12 +1,16 @@
 import * as React from 'react';
+import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { presentDiffHunkKeep } from '@/components/ui/code/diff/hunks/diffHunkKeepLabels';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { DiffViewerHunks } from '@/components/ui/code/diff/diffViewerTypes';
 import { DiffHunkRowRegistryContext, useDiffHunkReadingLine } from '@/components/ui/code/diff/hunks/diffHunkReadingLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { ReviewBar } from '@/components/workspaces/scm/review/hunkReview/ReviewBar';
 import { ReviewStrip } from '@/components/workspaces/scm/review/hunkReview/ReviewStrip';
+import { ScmFileViewedMark } from '@/components/sessions/files/comparison/ScmFileViewedMark';
 import { useReviewKeyboard } from '@/components/workspaces/scm/review/hunkReview/useReviewKeyboard';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
@@ -41,10 +45,13 @@ export function FileChangesStrip(
     active: review.scopeKind,
     onSelect: review.selectScope,
   };
+  // A pull request's own Viewed (GitHub) is this file's mark; its files-left count waits for the source's answer.
+  const fileViewed = review.controller.fileViewed;
+  const sourceViewed = strip.fileReviewKind === 'sourceViewed' && fileViewed;
   const complete =
     strip.fileComplete && review.status === 'ready'
       ? {
-          filesLeft: strip.filesLeft,
+          filesLeft: strip.fileCountsKnown ? strip.filesLeft : 0,
           nextFileName: strip.nextFile ? baseName(strip.nextFile) : null,
           onNextFile: strip.nextFile ? review.controller.nextFile : undefined,
         }
@@ -60,11 +67,18 @@ export function FileChangesStrip(
       onNext={strip.total > 0 ? review.controller.next : undefined}
       onKeepAll={strip.canKeepAll ? review.controller.keepAll : undefined}
       complete={complete}
+      fileMark={sourceViewed && review.controller.cursor ? (
+        <ScmFileViewedMark source={sourceViewed} path={review.controller.cursor.path}
+          setFileViewed={review.controller.setFileViewed} />
+      ) : null}
     />
   );
 }
 
 export type FileChangesAsk = Readonly<{ scopeId: string; scope: WorkspaceScopeBase; filePath: string; sessionId: string | null; active: boolean;
+  rootRef?: React.RefObject<View | null>;
+  /** Touch hosts: the diff rows' own selection (web reads the DOM selection). */
+  lineRange?: React.ComponentProps<typeof FileReadAskControls>['lineRange'];
   onCommentRange?: React.ComponentProps<typeof FileReadAskControls>['onCommentRange'];
   onPhoneBarShownChange?: React.ComponentProps<typeof FileReadAskControls>['onPhoneBarShownChange'];
 }>;
@@ -99,7 +113,8 @@ export function FileChangesBody(
   }>,
 ) {
   const { review } = props;
-  const diffRootRef = React.useRef<View | null>(null);
+  const ownDiffRootRef = React.useRef<View | null>(null);
+  const diffRootRef = props.ask?.rootRef ?? ownDiffRootRef;
   const phone = useDeviceType() === 'phone';
   useReviewKeyboard(review.keyboard, {
     active: props.keyboardActive && review.status === 'ready',
@@ -137,10 +152,11 @@ export function FileChangesBody(
           ...(leadingContent ? { leadingContent } : {}),
         })}
       </DiffHunkRowRegistryContext.Provider>
-      {Platform.OS === 'web' && props.ask ? (
+      {props.ask && (Platform.OS === 'web' || props.ask.lineRange) ? (
         <FileReadAskControls rootRef={diffRootRef} mode="diff" scopeId={props.ask.scopeId} scope={props.ask.scope}
           filePath={props.ask.filePath} text={unifiedDiff} sessionId={props.ask.sessionId} active={props.ask.active}
-          onCommentRange={props.ask.onCommentRange} onPhoneBarShownChange={props.ask.onPhoneBarShownChange} />
+          onCommentRange={props.ask.onCommentRange} onPhoneBarShownChange={props.ask.onPhoneBarShownChange}
+          lineRange={props.ask.lineRange} />
       ) : null}
       {phone && strip.total > 0 ? (
         <ReviewBar
@@ -150,14 +166,15 @@ export function FileChangesBody(
           onPrevious={review.controller.previous}
           onNext={review.controller.next}
           onKeep={review.controller.keepCurrentAndAdvance}
-          // A kept current change reads "Kept" (pressing it lets go, as on the row).
-          keepLabel={review.controller.currentHunk && review.hunks.stateOf?.(review.controller.currentHunk) === 'kept'
-            ? t('hunkReview.kept') : undefined}
+          // A kept current change reads "Kept" (pressing it lets go, as on the row); a Review's change, "Mark reviewed".
+          keepLabel={presentDiffHunkKeep(review.hunks, Boolean(review.controller.currentHunk
+            && review.hunks.stateOf?.(review.controller.currentHunk) === 'kept')).title}
           onDiscard={review.controller.discardCurrent}
           discardDisabledReason={review.discardDisabledReason}
           complete={
             strip.fileComplete
               ? {
+                  ...(strip.fileReviewKind === 'sourceViewed' ? { title: t('hunkReview.viewed') } : {}),
                   nextFileName: strip.nextFile
                     ? baseName(strip.nextFile)
                     : null,
@@ -171,8 +188,12 @@ export function FileChangesBody(
       ) : null}
     </View>
   );
+  const retainedFailure = review.error && review.status !== 'error' ? (
+    <SurfaceFreshnessLine testID="file-changes-stale" reason={review.error} tone="warning"
+      action={{ label: t('common.retry'), onPress: review.refresh }} />
+  ) : null;
   const viewer = props.image ? resolveFileViewerKind({ path: props.image.filePath }) : null;
-  if (props.image && viewer && (viewer.kind === 'image' || viewer.kind === 'svg') && review.status !== 'loading') {
+  if (props.image && viewer && (viewer.kind === 'image' || viewer.kind === 'svg') && review.status !== 'loading' && review.status !== 'error') {
     const imageCompare = (
       <FileChangesImageCompare review={review} scope={props.image.scope} filePath={props.image.filePath}
         liveChangeKind={props.image.liveChangeKind} />
@@ -180,10 +201,11 @@ export function FileChangesBody(
     // Phones (lab RV1vp): Before over After, then the source changes, in one scroll. The wells lead the
     // diff inside its own scroller, so they scroll away and the changes get the screen.
     if (phone && viewer.kind === 'svg' && review.status === 'ready' && review.unifiedDiff) {
-      return textRegion(review.unifiedDiff, imageCompare);
+      return <>{retainedFailure}{textRegion(review.unifiedDiff, imageCompare)}</>;
     }
     return (
       <View style={styles.body}>
+        {retainedFailure}
         {imageCompare}
         {viewer.kind === 'svg' && review.status === 'ready' && review.unifiedDiff ? textRegion(review.unifiedDiff) : null}
       </View>
@@ -204,6 +226,10 @@ export function FileChangesBody(
     return (
       <SurfaceStateCard
         testID="file-changes-error"
+        diagnosticCode={review.failure?.errorCode}
+        diagnosticDetail={review.failure ? formatActionFailureDetails({ code: review.failure.errorCode,
+          failureCause: review.failure.failureCause,
+          context: review.failure.requestId ? { requestId: review.failure.requestId } : undefined }) : undefined}
         kind="error"
         size="line"
         title={review.error ?? t('hunkReview.noticeUnavailable')}
@@ -216,6 +242,8 @@ export function FileChangesBody(
       review.scopeKind === 'turn' &&
       review.scopeTabs.some((tab) => tab.id === 'session');
     return (
+      <>
+      {retainedFailure}
       <SurfaceStateCard
         testID="file-changes-empty"
         kind="empty"
@@ -232,9 +260,10 @@ export function FileChangesBody(
             }
           : {})}
       />
+      </>
     );
   }
-  return textRegion(review.unifiedDiff);
+  return <>{retainedFailure}{textRegion(review.unifiedDiff)}</>;
 }
 
 const styles = StyleSheet.create({
@@ -257,7 +286,7 @@ export function FileChangesSection(props: Readonly<{
     containsFocus?: () => boolean;
     liveChangeKind?: string | null;
     /** Mounts the shared selection toolbar (Ask · Comment · Copy) over the diff; the page's pane scope and Session. */
-    ask?: Pick<FileChangesAsk, 'scopeId' | 'sessionId' | 'active' | 'onCommentRange' | 'onPhoneBarShownChange'>;
+    ask?: Pick<FileChangesAsk, 'scopeId' | 'sessionId' | 'active' | 'lineRange' | 'onCommentRange' | 'onPhoneBarShownChange' | 'rootRef'>;
     children: (surface: FileChangesDiffSurface) => React.ReactNode;
 }>) {
     const { review, keyboardActive, containsFocus, children, liveChangeKind } = props;

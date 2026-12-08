@@ -2,7 +2,7 @@ import { createLinuxMachineVitalsReader, type LinuxMachineVitalsReaderOptions } 
 import { createDarwinMachineVitalsReader } from './readers/darwin';
 import { createWindowsMachineVitalsReader } from './readers/windows';
 import type { NativeMachineVitalsReaderOptions } from './readers/native';
-import type { MachineVitalsReader } from './readers/types';
+import type { MachinePlatformFactsReader, MachineVitalsReader } from './readers/types';
 
 export interface MachineVitalsReaderOptions {
     platform?: NodeJS.Platform;
@@ -12,7 +12,7 @@ export interface MachineVitalsReaderOptions {
 }
 
 /** Selects the platform OS boundary without changing the sampler's contract. */
-export function createMachineVitalsReader(options: MachineVitalsReaderOptions = {}): MachineVitalsReader {
+export function createMachineVitalsReader(options: MachineVitalsReaderOptions = {}): MachineVitalsReader & MachinePlatformFactsReader {
     switch (options.platform ?? process.platform) {
         case 'linux': return createLinuxMachineVitalsReader({ ...options.linux, signal: options.signal });
         case 'darwin': return createDarwinMachineVitalsReader({ ...options.native, signal: options.signal });

@@ -7,7 +7,7 @@ import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapte
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
-import { mutateMcpServerCatalogRowInTx, readMcpServerCatalogRowInTx } from './serverRows';
+import { mutateMcpServerCatalogRowInTx, readMcpServerCatalogRowInSnapshot } from './serverRows';
 import { readReservedAccountScopedKvRowMutationConflict } from '@/app/kv/reservedAccountScopedKvRow';
 import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeAccountSettingsInTx';
 
@@ -17,9 +17,10 @@ export function registerMcpServerCatalogRoutes(app: Fastify): void {
     app.get(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { preHandler: app.authenticate, config,
         schema: { response: { 200: asServerProtocolZod(McpServerCatalogRowReadResponseV1Schema) } },
     }, async (request, reply) => {
-        return reply.send(await inReadSnapshot(tx => readMcpServerCatalogRowInTx(tx, { accountId: request.userId }), {
-            /* Account mode and catalog content must share one capture. */
+        return reply.send(await inReadSnapshot(tx => readMcpServerCatalogRowInSnapshot(tx, { accountId: request.userId }), {
+            /* Account mode and catalog content share one LEFT JOIN read statement. */
             transactionClass: 'mcp-catalog-read',
+            singleStatementRead: true,
         }));
     });
     app.post(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { preHandler: app.authenticate, config,
@@ -27,7 +28,7 @@ export function registerMcpServerCatalogRoutes(app: Fastify): void {
             response: { 200: asServerProtocolZod(McpServerCatalogRowMutationResponseV1Schema) } },
     }, async (request, reply) => {
         try { return reply.send(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, {
-            accountId: request.userId, ...request.body, authentication: readTeamOperationAuthenticationFromRequest(request),
+            accountId: request.userId, mutation: request.body, authentication: readTeamOperationAuthenticationFromRequest(request),
         }), {
             /* The domain takes the Account transition fence before its reads.
              * ReadCommitted sees the winning Account after a publication-lock wait;

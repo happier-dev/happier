@@ -1,18 +1,21 @@
-import { PROVIDER_SETTINGS_LIMITS_V1 } from '@happier-dev/protocol/providers/settings/limits';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { resolveProviderGrantV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
-import { resolveProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol/providers/contributions';
-import { projectAvailableProviderContributionsV1 } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
+import { resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
+import { providerEndpointPolicySecurityFactsV1 } from '@happier-dev/protocol/providers/contributions';
+import { resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
+import { projectAvailableProviderContributionsV1, projectProviderCredentialBindingViewV1, projectProviderManagedConnectedAccountPurposeV1 as projectManagedConnectedAccountPurpose } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
 import { describeAccountProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
-import type { ResolvedProviderManagedConnectedAccountPurposeDeclarationV1 } from '@happier-dev/protocol';
+import type { ProviderErrorV1, ProviderRuntimeStateFileV1 } from '@happier-dev/protocol';
 
 import {
   getProviderContribution,
+  resolveProviderContributionRegistryEntry,
 } from '@/providers/registry/lookup';
-import { redactProviderSettingsDiagnostic } from './settings';
+import { parseProviderError, redactProviderSettingsDiagnostic } from './settings';
 import type {
   ProviderConnectionDescription,
+  ProviderConnectionRuntimeProjection,
   ProviderConnectionRuntimeSummary,
   ProviderConnectionServiceDeps,
   ProviderConnectionServiceResult,
@@ -25,6 +28,8 @@ import {
 import type { ProviderConnectionRegistryProjection } from './types';
 import type { ProviderLocalInstallationReadResult } from '@/providers/discovery/installations';
 import { isRemoteProviderGatewayPlacement } from '@/providers/managed/gatewayPlacement';
+import { errorForProviderResolution } from '@/providers/registry/resolutionError';
+import { supportsTeamProviderConnectionDeployment } from '@/providers/broker/providerConnectionSource';
 
 const EMPTY_RUNTIME_SUMMARY: ProviderConnectionRuntimeSummary = Object.freeze({
   health: 'not_checked', modelCount: null, checkedAt: null, endpoints: [],
@@ -33,20 +38,6 @@ const EMPTY_RUNTIME_PROJECTION = Object.freeze({
   summary: EMPTY_RUNTIME_SUMMARY,
   probeObservationIdentity: null,
 });
-
-function projectManagedConnectedAccountPurpose(
-  declaration: ResolvedProviderManagedConnectedAccountPurposeDeclarationV1,
-) {
-  return {
-    purpose: declaration.purpose,
-    service: declaration.service,
-    ...(declaration.title === undefined ? {} : { title: declaration.title }),
-    required: declaration.required === true,
-    ...(declaration.materializationKinds !== undefined
-      ? { materializationKinds: [...declaration.materializationKinds] }
-      : {}),
-  };
-}
 
 async function readAdvisoryProjection<T>(read: () => Promise<readonly T[]>): Promise<readonly T[]> {
   try {
@@ -63,6 +54,7 @@ export async function describeProviderConnections(
     connectionId?: string;
     registryProjection?: ProviderConnectionRegistryProjection;
     lifetime?: ProviderOperationLifetime;
+    admitSavedSecrets?: boolean;
   }>,
 ): Promise<ProviderConnectionServiceResult<ProviderConnectionDescription>> {
   if (!deps.featureGate.isEnabled('providers')) {
@@ -86,7 +78,9 @@ export async function describeProviderConnections(
   // already-started lifetime and registry projection so their final read never
   // restarts DNS or switches contribution generations.
   const lifetime = input.lifetime ?? createProviderOperationLifetime({});
-  const snapshot = await deps.loadSnapshot(input.registryProjection);
+  const snapshot = await deps.loadSnapshot(input.registryProjection,
+    input.admitSavedSecrets ? { ...(input.connectionId ? { connectionId: input.connectionId } : {}) } : undefined,
+    lifetime.signal, 'settled');
   const read = { settings: snapshot.providerSettings, diagnostics: snapshot.providerSettingsDiagnostics ?? [] };
   if (read.diagnostics.some((diagnostic) => diagnostic.path === 'providerSettingsV1')) {
     return { status: 'error', error: createProviderErrorV1('provider_settings_invalid', { machineId: input.machineId }) };
@@ -98,6 +92,8 @@ export async function describeProviderConnections(
   const selected = input.connectionId
     ? settings.connections.filter((connection) => connection.id === input.connectionId)
     : settings.connections;
+  let runtimeState: Promise<ProviderRuntimeStateFileV1> | undefined;
+  const readRuntimeState = (read: () => Promise<ProviderRuntimeStateFileV1>) => runtimeState ??= read();
   // Compatibility is advisory presentation data. A broken plugin runtime must
   // not block Provider connection reads or mutations; resolution and
   // authorization below remain independently fail-closed.
@@ -123,9 +119,10 @@ export async function describeProviderConnections(
         ? connection.source.template.catalog
         : contribution?.definition.catalog;
       const managedRuntimeDeclaration = contribution?.definition.managedRuntime
-        ? resolveProviderManagedRuntimeDeclarationV1({
+        ? resolveProviderManagedRuntimeFromContributionV1({
             implementationIdentity: contribution.identity,
-            managedRuntime: contribution.definition.managedRuntime,
+            definition: { ...contribution.definition, managedRuntime: contribution.definition.managedRuntime },
+            connectedAccountDeclarations: contribution.connectedAccountDeclarations,
           })
         : null;
       const managedLocalOption =
@@ -154,21 +151,10 @@ export async function describeProviderConnections(
       const endpointTemplates = connection.source.kind === 'custom'
         ? connection.source.template.endpointTemplates
         : contribution?.definition.endpointTemplates ?? [];
-      const accountOverrides = new Map((connection.endpointOverrides ?? [])
-        .map((override) => [override.endpointTemplateId, override.baseUrl]));
-      const machineOverrides = new Map((readOwnRecordValue(
-        connection.endpointOverridesByMachineId,
-        input.machineId,
-      ) ?? []).map((override) => [override.endpointTemplateId, override.baseUrl]));
       const endpointHierarchy = (template: (typeof endpointTemplates)[number]) => {
-        const defaultBaseUrl = template.baseUrl
-          ?? ('localUrlCandidates' in template && template.localUrlCandidates?.length === 1
-            ? template.localUrlCandidates[0]
-            : null)
-          ?? null;
-        const accountOverrideBaseUrl = accountOverrides.get(template.id) ?? null;
-        const machineOverrideBaseUrl = machineOverrides.get(template.id) ?? null;
-        return { defaultBaseUrl, accountOverrideBaseUrl, machineOverrideBaseUrl };
+        const { ready: _ready, reason: _reason, ...effective } = resolveEffectiveProviderEndpointV1({ connection, template, machineId: input.machineId });
+        return { ...effective, ...providerEndpointPolicySecurityFactsV1(template),
+          ...(template.publicHeaderHints ? { publicHeaderHints: template.publicHeaderHints } : {}) };
       };
       const dnsEvidence = await deps.collectDnsEvidence({
         providerSettings: snapshot.providerSettings,
@@ -195,6 +181,7 @@ export async function describeProviderConnections(
             machineId: input.machineId,
             connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
             endpointSetFingerprint: resolved.record.endpointSetFingerprint,
+            ...(resolved.record.legacyGrantFingerprints ? { legacyGrantFingerprints: resolved.record.legacyGrantFingerprints } : {}),
           })
         : null;
       const effectiveGrantResolution = resolved
@@ -204,6 +191,7 @@ export async function describeProviderConnections(
             machineId: input.machineId,
             connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
             endpointSetFingerprint: resolved.record.endpointSetFingerprint,
+            ...(resolved.record.legacyGrantFingerprints ? { legacyGrantFingerprints: resolved.record.legacyGrantFingerprints } : {}),
           })
         : null;
       // Saved Account enablement is syntax-derived at the Account owner. DNS
@@ -211,21 +199,36 @@ export async function describeProviderConnections(
       const accountState = accountView.grants.accountState;
       const machineState = machineGrantResolution?.state ?? (machineGrant ? 'stale' as const : 'absent' as const);
       const effectiveState = effectiveGrantResolution?.state
-        ?? (resolution.status === 'endpoint_unresolved' && machineOverrides.size === 0
+        ?? (resolution.status === 'endpoint_unresolved'
+          && (readOwnRecordValue(connection.endpointOverridesByMachineId, input.machineId)?.length ?? 0) === 0
           ? accountState : 'absent' as const);
-      const runtimeProjection = resolved && resolved.record.authorization.authorized
-        ? await deps.runtimeSummary({
+      let runtimeProjection: ProviderConnectionRuntimeProjection = EMPTY_RUNTIME_PROJECTION;
+      let runtimeError: ProviderErrorV1 | null = null;
+      if (resolved && resolved.record.authorization.authorized) {
+        try {
+          runtimeProjection = await deps.runtimeSummary({
             connectionId: connection.id,
             machineId: input.machineId,
             accountSettings: snapshot.accountSettings,
             providerSettings: settings,
             savedSecretResources: snapshot.savedSecretResources,
+            savedSecretMaterializer: snapshot.savedSecretMaterializer,
             registry: snapshot.registry,
             dnsEvidence,
             resolution: resolved,
+            readRuntimeState,
+            refreshOnDetailOpen: Boolean(input.connectionId && input.admitSavedSecrets),
             lifetime,
-          })
-        : EMPTY_RUNTIME_PROJECTION;
+          });
+        } catch (error) {
+          runtimeError = parseProviderError(error);
+          if (!runtimeError) throw error;
+          runtimeProjection = {
+            ...EMPTY_RUNTIME_PROJECTION,
+            summary: { ...EMPTY_RUNTIME_SUMMARY, health: 'needs_attention' },
+          };
+        }
+      }
       const gatewayRuntime = connection.deployment.kind === 'managedLocal'
         && managedRuntimeDeclaration && managedRuntimeDeclaration.connectedAccounts.length > 0
         ? isRemoteProviderGatewayPlacement(connection.gatewayPlacement, input.machineId)
@@ -285,45 +288,12 @@ export async function describeProviderConnections(
           }
         : { kind: 'external' };
       const endpoints: ProviderConnectionView['endpoints'] =
-        resolved?.record.deployment.kind === 'external'
-          ? resolved.record.endpoints.map((endpoint) => {
-              const template = endpointTemplates.find((candidate) =>
-                candidate.id === endpoint.endpointTemplateId);
-              const hierarchy = template
-                ? endpointHierarchy(template)
-                : { defaultBaseUrl: null, accountOverrideBaseUrl: null, machineOverrideBaseUrl: null };
-              return {
-                endpointTemplateId: endpoint.endpointTemplateId,
-                protocol: endpoint.protocol,
-                baseUrl: endpoint.normalizedUrl,
-                effectiveSource: endpoint.source === 'machine_override'
-                  ? 'machineOverride' as const
-                  : endpoint.source === 'account_override'
-                    ? 'accountOverride' as const
-                    : 'template' as const,
-                ...hierarchy,
-              };
-            })
-          : connection.deployment.kind === 'external'
-            ? endpointTemplates.flatMap((template) => {
-                const hierarchy = endpointHierarchy(template);
-                const baseUrl = hierarchy.machineOverrideBaseUrl
-                  ?? hierarchy.accountOverrideBaseUrl
-                  ?? hierarchy.defaultBaseUrl;
-                if (!baseUrl) return [];
-                return [{
-                  endpointTemplateId: template.id,
-                  protocol: template.protocol,
-                  baseUrl,
-                  effectiveSource: hierarchy.machineOverrideBaseUrl
-                    ? 'machineOverride' as const
-                    : hierarchy.accountOverrideBaseUrl
-                      ? 'accountOverride' as const
-                      : 'template' as const,
-                  ...hierarchy,
-                }];
-              })
-            : [];
+        connection.deployment.kind === 'external' ? endpointTemplates.map(template => {
+          const hierarchy = endpointHierarchy(template);
+          const endpoint = resolved?.record.endpoints.find(value => value.endpointTemplateId === template.id);
+          return { endpointTemplateId: template.id, protocol: template.protocol, ...hierarchy,
+            baseUrl: endpoint?.normalizedUrl ?? hierarchy.baseUrl };
+        }) : [];
       return {
         connectionId: connection.id,
         contributionKey: connection.source.kind === 'contribution' ? connection.source.contributionKey : null,
@@ -349,21 +319,10 @@ export async function describeProviderConnections(
           machineState,
           effectiveState,
         },
-        credential: connection.deployment.kind === 'external'
-          && credentialDefinition
-          ? {
-              required: credentialDefinition.required,
-              accountBound: Boolean(credentialBindings?.account?.[credentialDefinition.slotId]),
-              boundMachineIds: Object.entries(credentialBindings?.byMachineId ?? {})
-                .filter(([, slots]) => Boolean(slots[credentialDefinition.slotId]))
-                .map(([machineId]) => machineId)
-                .sort(),
-              ...('keyUrl' in credentialDefinition && credentialDefinition.keyUrl
-                ? { keyUrl: credentialDefinition.keyUrl }
-                : {}),
-            }
+        credential: connection.deployment.kind === 'external' && credentialDefinition
+          ? projectProviderCredentialBindingViewV1(credentialDefinition, credentialBindings)
           : null,
-        teamCredentialSourceOffer: resolved && credentialDefinition
+        teamCredentialSourceOffer: resolved && supportsTeamProviderConnectionDeployment(resolved.record.deployment) && credentialDefinition
           ? {
               connectionId: connection.id,
               connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
@@ -375,27 +334,16 @@ export async function describeProviderConnections(
         ...(connection.gatewayPlacement !== undefined
           ? { gatewayPlacement: connection.gatewayPlacement }
           : {}),
-        ...(connection.claudeHelperModels !== undefined
-          ? { claudeHelperModels: connection.claudeHelperModels }
+        ...(connection.roleModels !== undefined
+          ? { roleModels: connection.roleModels }
           : {}),
         managedLocalOption,
         endpoints,
         scope: resolved?.record.scope ?? null,
-        authorized: resolved?.record.authorization.authorized === true,
-        authorizationError: resolved?.record.authorization.authorized === false
-          ? createProviderErrorV1(resolved.record.authorization.errorCode, { connectionId: connection.id, machineId: input.machineId })
-          : resolution.status === 'source_unavailable'
-            ? createProviderErrorV1('provider_contribution_unavailable', { connectionId: connection.id, machineId: input.machineId })
-            : resolution.status === 'endpoint_unresolved'
-              ? createProviderErrorV1(
-                  resolution.reason === 'endpoint_resolution_required'
-                    ? 'provider_endpoint_unreachable'
-                    : 'provider_connection_invalid',
-                  { connectionId: connection.id, machineId: input.machineId },
-                )
-              : resolution.status === 'invalid' || resolution.status === 'missing' || resolution.status === 'deleted'
-                ? createProviderErrorV1('provider_connection_not_found', { connectionId: connection.id, machineId: input.machineId })
-                : null,
+        authorized: resolved?.record.authorization.authorized === true && runtimeError === null,
+        authorizationError: runtimeError ?? (resolved?.record.authorization.authorized === true
+          ? null
+          : errorForProviderResolution(resolution, input.machineId)),
         revision: connection.revision,
         probeObservationIdentity: runtimeProjection.probeObservationIdentity,
         runtime: gatewayRuntime ? { ...runtimeProjection.summary, gateway: gatewayRuntime } : runtimeProjection.summary,
@@ -410,25 +358,33 @@ export async function describeProviderConnections(
       contributionKey, definition: entry.definition, provenance: entry.provenance,
     })),
   });
+  const selectedSource = input.connectionId ? selected[0]?.source : undefined;
+  const selectedDiscovery = selectedSource?.kind === 'contribution'
+    ? resolveProviderContributionRegistryEntry(snapshot.registry, selectedSource.contributionKey)
+    : null;
+  const discoveryRegistry = !input.connectionId ? snapshot.registry
+    : selectedDiscovery?.contribution.definition.discovery
+      ? { ...snapshot.registry, providersByContributionKey: new Map([[selectedDiscovery.contributionKey, selectedDiscovery.contribution]]) }
+      : null;
+  const discoveryEnabled = discoveryRegistry !== null && deps.featureGate.isEnabled('providers.localDiscovery');
   const discoveryCandidatesReader = deps.discoveryCandidates;
-  const allDiscoveryCandidates = deps.featureGate.isEnabled('providers.localDiscovery') && discoveryCandidatesReader
+  const discoveryCandidates = discoveryEnabled && discoveryCandidatesReader
     ? await readAdvisoryProjection(() => discoveryCandidatesReader({
         machineId: input.machineId,
-        registry: snapshot.registry,
+        registry: discoveryRegistry,
         connections: views,
       }))
     : [];
-  const discoveryCandidates = allDiscoveryCandidates;
   const localInstallationsReader = deps.localInstallations;
   let installationRead: ProviderLocalInstallationReadResult = {
-    status: deps.featureGate.isEnabled('providers.localDiscovery') ? 'incomplete' : 'complete', installations: [],
+    status: discoveryEnabled ? 'incomplete' : 'complete', installations: [],
   };
-  if (deps.featureGate.isEnabled('providers.localDiscovery') && localInstallationsReader) {
+  if (discoveryEnabled && localInstallationsReader) {
     try {
       installationRead = await localInstallationsReader({
         machineId: input.machineId,
-        registry: snapshot.registry,
-        candidates: allDiscoveryCandidates,
+        registry: discoveryRegistry,
+        candidates: discoveryCandidates,
         signal: lifetime.signal,
       });
     } catch {
@@ -449,10 +405,8 @@ export async function describeProviderConnections(
     discoveryCandidatesTruncated: false,
     localInstallations: [...localInstallations],
     localInstallationsStatus: installationRead.status,
-    diagnostics: read.diagnostics
-      .slice(0, PROVIDER_SETTINGS_LIMITS_V1.readDiagnostics)
-      .map(redactProviderSettingsDiagnostic),
-    diagnosticsTruncated: read.diagnostics.length > PROVIDER_SETTINGS_LIMITS_V1.readDiagnostics,
+    diagnostics: read.diagnostics.map(redactProviderSettingsDiagnostic),
+    diagnosticsTruncated: false,
     availableTruncated: false,
     ...(input.connectionId !== undefined ? {
       deletedConnection: deletedConnection

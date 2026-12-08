@@ -1,32 +1,40 @@
 import { randomUUID } from 'node:crypto';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonMcpServersDetectRequestSchema, DaemonMcpServersTestRequestSchema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { DaemonMcpServersPreviewRequestSchema } from '@happier-dev/protocol/mcp/servers/previewV1';
 import { listMcpServerCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { estimateTokensV1 } from '@happier-dev/protocol/capabilities/estimateTokensV1';
+import { resolveSessionPluginProjectAdmissionV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { isMcpPluginItemIdV1, type McpPluginItemV1, type McpServerToolsSnapshotV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { DaemonMcpServersPreviewResponse, DaemonMcpServersTestErrorCode, DaemonMcpServersDetectResponse, DaemonMcpServersDetectWarningV1, DaemonMcpServersTestRequest, DaemonMcpServersTestResponse, McpServersSettingsV1, McpServerMaterializationV1 } from '@happier-dev/protocol';
 
 import type { McpServerConfig } from '@/agent';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { loadFreshMcpAccountSettingsContext } from '@/cli/commands/mcp/loadFreshMcpAccountSettingsContext';
 import { McpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { resolveSessionCapabilitiesForDirectory } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
 import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpServerConfigRecord';
-import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
+import { acquireSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { McpServerProbeError, probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { McpServerProbeError, probeMcpStdioServerTools, type McpServerProbeResult, type McpServerProbeTool } from '@/mcp/servers/probeMcpStdioServerTools';
+import { readMcpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
+import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
+import { connectRemoteMcpClient, createRemoteMcpOutputRedaction, type RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
+import { RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
 import { redactMcpServerProbeError } from '@/mcp/servers/redactMcpServerProbeError';
 import { detectProviderMcpServers } from '@/mcp/providerDetection/detectProviderMcpServers';
 import { resolveSessionMcpPreview } from '@/mcp/preview/resolveSessionMcpPreview';
+import { resolveSessionProjectKey, type SessionProjectKeyResolution } from '@/workspaces/resolveSessionProjectKey';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readSkillLibraryInventory } from '@/prompts/skills/library/readSkillLibraryContent';
+import { resolveFirstPartySkillFeatures } from '@/prompts/skills/runtime/resolveFirstPartySkillFeatures';
 import { readAccountPluginSkills } from '@/prompts/skills/library/readAccountPluginSkills';
 import { readAvailablePluginSkillItemsV1 } from '@happier-dev/protocol/prompts/library/skills/readSkillLibraryCatalog';
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
@@ -38,12 +46,98 @@ import { tryDecryptSessionOwnerMetadataView, readSessionOwnerLocality } from '@/
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
-import type { RpcHandlerContext } from '../rpc/types';
+import type { RpcHandler, RpcHandlerContext } from '../rpc/types';
 import type { IssueMcpTestRequestAuth, McpTestRequestAuthAttachment } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
+import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity,
+  type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { assertMcpStdioExecutionSupported, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
+import { prepareRequesterMcpTestOperation, type RequesterMcpTestOperation } from '@/mcp/servers/prepareRequesterMcpTestOperation';
+import { logger } from '@/ui/logger';
+import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 
 function redactErrorText(raw: unknown): string {
   return redactMcpServerProbeError(raw);
+}
+
+async function probeMcpRemoteServerTools(params: Readonly<{
+  config: RemoteBridgeConfig;
+  signal?: AbortSignal;
+  assertCurrent?: () => Promise<void>;
+}>): Promise<McpServerProbeResult> {
+  params.signal?.throwIfAborted();
+  await params.assertCurrent?.();
+  params.signal?.throwIfAborted();
+  const { getDisplayName } = await import('@modelcontextprotocol/sdk/shared/metadataUtils.js');
+  const outputRedaction = createRemoteMcpOutputRedaction(params.config);
+  let client: Awaited<ReturnType<typeof connectRemoteMcpClient>> | undefined;
+  let phase: 'connect' | 'list_tools' = 'connect';
+  try {
+    client = await connectRemoteMcpClient(params.config, outputRedaction, params.signal, MCP_APP_CLIENT_CAPABILITIES);
+    phase = 'list_tools';
+    const tools: McpServerProbeTool[] = [];
+    let cursor: string | undefined;
+    do {
+      params.signal?.throwIfAborted();
+      await params.assertCurrent?.();
+      params.signal?.throwIfAborted();
+      const page = await client.listTools(
+        cursor === undefined ? undefined : { cursor },
+        params.signal ? { signal: params.signal } : undefined,
+      );
+      params.signal?.throwIfAborted();
+      for (const rawTool of page.tools) {
+        const tool = outputRedaction.project(rawTool) as typeof rawTool;
+        tools.push({
+          name: tool.name,
+          inputSchema: tool.inputSchema,
+          visibility: readMcpToolVisibilityV1(tool._meta),
+          ...(tool.title === undefined && tool.annotations?.title === undefined ? {} : { title: getDisplayName(tool) }),
+          ...(tool.description === undefined ? {} : { description: tool.description }),
+          ...(tool.annotations === undefined ? {} : {
+            annotations: {
+              ...(tool.annotations.readOnlyHint === undefined ? {} : { readOnlyHint: tool.annotations.readOnlyHint }),
+              ...(tool.annotations.destructiveHint === undefined ? {} : { destructiveHint: tool.annotations.destructiveHint }),
+              ...(tool.annotations.idempotentHint === undefined ? {} : { idempotentHint: tool.annotations.idempotentHint }),
+              ...(tool.annotations.openWorldHint === undefined ? {} : { openWorldHint: tool.annotations.openWorldHint }),
+            },
+          }),
+        });
+      }
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    const server = client.getServerVersion();
+    const instructions = client.getInstructions();
+    const transportProtocolVersion = (client.transport as { protocolVersion?: string } | undefined)?.protocolVersion;
+    await client.close().catch(() => undefined);
+    client = undefined;
+    params.signal?.throwIfAborted();
+    await params.assertCurrent?.();
+    return {
+      tools,
+      ...(typeof transportProtocolVersion === 'string' && transportProtocolVersion.length > 0
+        ? { protocolVersion: transportProtocolVersion }
+        : {}),
+      ...(server === undefined
+        ? {}
+        : {
+            serverInfo: {
+              name: outputRedaction.redact(server.name),
+              ...(server.version === undefined ? {} : { version: outputRedaction.redact(server.version) }),
+            },
+          }),
+      ...(instructions === undefined ? {} : { instructions: outputRedaction.redact(instructions) }),
+    };
+  } catch (error) {
+    await client?.close().catch(() => undefined);
+    const authRequired = error instanceof RemoteMcpAuthenticationRequiredError;
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const redactedError = new Error(outputRedaction.redact(rawMessage), { cause: error });
+    throw new McpServerProbeError(redactedError, phase, undefined, undefined, authRequired);
+  } finally {
+    await client?.close().catch(() => undefined);
+    outputRedaction.close();
+  }
 }
 
 function nowMs(depsNowMs: (() => number) | undefined): number {
@@ -94,30 +188,137 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
     detectProviderMcpServers?: typeof detectProviderMcpServers;
     probeMcpStdioServerTools?: typeof probeMcpStdioServerTools;
     issueRequestAuth?: IssueMcpTestRequestAuth;
+    nativeOperationRuntime?: Pick<import('@/api/apiMachine').ApiMachineClient, 'prepareNativeOperation'>;
+    agentIsolation?: Pick<HostAgentIsolationLaunchContext, 'read'>;
+    requestAuth?: Parameters<typeof prepareRequesterMcpTestOperation>[0]['requestAuth'];
+    /** Installed host composition only; never an RPC-supplied material override. */
+    prepareRequesterTest?: (input: Readonly<{
+      requesterIdentity: Exclude<HostRequesterExecutionIdentity, { kind: 'unknown' }> & { homeServerIdentityId: string };
+      ingress: RpcHandlerContext;
+      isolationSnapshot: HostAgentIsolationLaunchSnapshot | undefined;
+      prepareNativeOperation?: import('@/api/apiMachine').ApiMachineClient['prepareNativeOperation'];
+    }>) => Promise<RequesterMcpTestOperation>;
+    hostHomeServerIdentityId?: string;
+    resolveHostHomeServerIdentityId?: (signal?: AbortSignal) => Promise<string | null>;
+    serverHttpBaseUrl?: string;
   }>;
 }>): void {
   const { rpcHandlerManager } = params;
+  const registerHandler = <Request, Response>(method: string, handler: RpcHandler<Request, Response>) => {
+    rpcHandlerManager.registerHandler<Request, Response>(method, (raw, context) => params.deps?.serverHttpBaseUrl
+      ? runWithServerHttpBaseUrl(params.deps.serverHttpBaseUrl, () => handler(raw, context))
+      : handler(raw, context));
+  };
   const depsEnv = params.deps?.env ?? process.env;
   const readCredentialsImpl = params.deps?.readCredentials ?? readStoredCredentials;
   const bootstrapAccountSettingsContextImpl = params.deps?.bootstrapAccountSettingsContext ?? bootstrapAccountSettingsContext;
   const detectProviderMcpServersImpl = params.deps?.detectProviderMcpServers ?? detectProviderMcpServers;
   const probeMcpStdioServerToolsImpl = params.deps?.probeMcpStdioServerTools ?? probeMcpStdioServerTools;
-
-  rpcHandlerManager.registerHandler(
-    RPC_METHODS.DAEMON_MCP_SERVERS_TEST,
-    async (raw: unknown, context?: RpcHandlerContext): Promise<DaemonMcpServersTestResponse> => {
-      context?.signal.throwIfAborted();
-      const parsed = DaemonMcpServersTestRequestSchema.safeParse(raw);
-      if (!parsed.success) {
-        return { ok: false, errorCode: 'invalid_request', error: 'invalid_request', durationMs: 0 };
+  const nativeOperationRuntime = params.deps?.nativeOperationRuntime;
+  const prepareRequesterTest = params.deps?.prepareRequesterTest ?? (nativeOperationRuntime
+    ? (input: Parameters<NonNullable<NonNullable<typeof params.deps>['prepareRequesterTest']>>[0]) =>
+      prepareRequesterMcpTestOperation({ ...input,
+        prepareNativeOperation: request => nativeOperationRuntime.prepareNativeOperation(request),
+        ...(params.deps?.requestAuth ? { requestAuth: params.deps.requestAuth } : {}),
+      }) : undefined);
+  // Original Machine admission owns authority. Once admitted, finite Test
+  // checks only its local cancellation and retained material lifetime.
+  const assertMachineMcpCurrent = async (context?: RpcHandlerContext): Promise<void> => {
+    context?.signal.throwIfAborted();
+  };
+  const captureMcpSource = async (context?: RpcHandlerContext) => {
+    const hostHomeServerIdentityId = await (async () => {
+      try {
+        return params.deps?.resolveHostHomeServerIdentityId
+          ? await params.deps.resolveHostHomeServerIdentityId(context?.signal)
+          : params.deps?.hostHomeServerIdentityId;
+      } catch {
+        context?.signal.throwIfAborted();
+        return refuseMcpExecutionSource('requester_authority_unavailable');
       }
+    })();
+    if (!hostHomeServerIdentityId) return refuseMcpExecutionSource('requester_authority_unavailable');
+    const bootstrap = context?.requesterSessionBootstrap;
+    const origin = context?.sessionActionOrigin ?? context?.callerInputAuthorization?.binding.sessionActionOrigin;
+    if (bootstrap && origin && bootstrap.getBoundSessionId() !== origin.caller.sessionId)
+      return refuseMcpExecutionSource('session_requester_unavailable');
+    const identity = selectHostRequesterExecutionIdentity({ rpcContext: context, hostHomeServerIdentityId,
+      ...(bootstrap ? { sessionRequester: bootstrap.attribution,
+        sessionRequesterHomeServerIdentityId: bootstrap.homeServerIdentityId,
+        sessionCustodianAccountId: context?.machineAdmission?.custodianAccountId } : {}) });
+    await assertMachineMcpCurrent(context);
+    // Effects reuse the exact original receiving admission, not a new identity
+    // selection or a snapshot retained across preparation awaits.
+    return { identity, hostHomeServerIdentityId, assertCurrent: () => assertMachineMcpCurrent(context) };
+  };
+  const requireCustodianMcpSource = async (context?: RpcHandlerContext) => {
+    const source = await captureMcpSource(context);
+    await assertMcpStdioExecutionSupported({ kind: 'requester', identity: source.identity });
+    return source.assertCurrent;
+  };
+
+  const createCustodianSettingsReader = (credentials: StoredCredentials, signal: AbortSignal | undefined,
+    assertCurrent: () => Promise<void>) => {
+    const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+    const lifetime = new AbortController();
+    const readSignal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+    let operation: SavedSecretOperationContextV1 | undefined;
+    const capture = (snapshot: AccountSettingsContext) => {
+      readSignal.throwIfAborted();
+      return operation ??= createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
+        isCurrent: async () => {
+          if (readSignal.aborted) return false;
+          await assertCurrent();
+          return !readSignal.aborted;
+        } });
+    };
+    return {
+      capture,
+      async read(demandCatalog: boolean): Promise<AccountSettingsContext> {
+        const settings = await bootstrapAccountSettingsContextImpl({ credentials, mode: 'blocking',
+          refresh: 'force', publication: 'invocation', signal: readSignal });
+        await assertCurrent();
+        if (!demandCatalog) return settings;
+        const captured = capture(settings);
+        await createCliMcpServerStoreForOperation({ operationContext: captured, signal: readSignal }).readCatalogForOperation();
+        const snapshot = captured.readSnapshot();
+        if (!snapshot) throw new McpServerCatalogUnavailableError('scope-retired');
+        readMcpServersSettingsFromAccountSettings(snapshot);
+        return { ...snapshot, whenRefreshed: null };
+      },
+      async dispose() {
+        lifetime.abort();
+        await operation?.isCurrent();
+      },
+    };
+  };
+
+  const testServer = async (request: DaemonMcpServersTestRequest, context?: RpcHandlerContext): Promise<DaemonMcpServersTestResponse> => {
+      context?.signal.throwIfAborted();
 
       const startedAt = nowMs(params.deps?.nowMs);
+      const source = await captureMcpSource(context);
+      let requesterOperation: RequesterMcpTestOperation | undefined;
+      let isolationSnapshot: HostAgentIsolationLaunchSnapshot | undefined;
+      if (isHostRequesterUnrestrictedOwner(source.identity)) {
+        await assertMcpStdioExecutionSupported({ kind: 'requester', identity: source.identity });
+      } else {
+        isolationSnapshot = params.deps?.agentIsolation?.read();
+        if (!context || source.identity.kind === 'unknown' || !prepareRequesterTest)
+          return refuseMcpExecutionSource('requester_authority_unavailable');
+        requesterOperation = await prepareRequesterTest({ ingress: context,
+          isolationSnapshot,
+          requesterIdentity: { ...source.identity, homeServerIdentityId: source.hostHomeServerIdentityId } });
+      }
+      const assertCurrent = async () => { await source.assertCurrent(); await requesterOperation?.assertCurrent(); };
+      let custodianSettings: ReturnType<typeof createCustodianSettingsReader> | undefined;
+      let primaryFailure = false;
       let pluginLease: PluginRuntimeRegistryLease | undefined;
       const pluginAttachments: Readonly<{ dispose(): void | Promise<void> }>[] = [];
       try {
 
-        const credentials = await readCredentialsImpl().catch(() => null);
+        const credentials = requesterOperation?.credentials ?? await readCredentialsImpl().catch(() => null);
+        await assertCurrent();
         if (!credentials) {
           const durationMs = Math.max(0, nowMs(params.deps?.nowMs) - startedAt);
           return { ok: false, errorCode: 'missing_credentials', error: 'missing_credentials', durationMs };
@@ -125,26 +326,35 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
 
         let accountSettingsContext: AccountSettingsContext;
         let resolution: ReturnType<typeof resolveServerForTestRequest>;
-        let operationContext: SavedSecretOperationContextV1 | null = null;
+        let mcpPluginItems: readonly McpPluginItemV1[] | undefined;
+        let operationContext: SavedSecretOperationContextV1 | null = requesterOperation?.operationContext ?? null;
         try {
-          // A complete caller-owned draft does not depend on stored MCP facts.
-          // Stored ids must capture the current admitted Account catalog.
-          if (parsed.data.t === 'draft') {
-            accountSettingsContext = await bootstrapAccountSettingsContextImpl({ credentials, mode: 'blocking', refresh: 'force' });
+          // Draft OAuth still demands the admitted Account catalog before
+          // capturing secret material, so issuance cannot retire its snapshot.
+          if (requesterOperation) {
+            const requiresCatalog = request.t === 'byId'
+              || (request.server.transport !== 'stdio' && request.server.remote?.auth?.kind === 'oauth');
+            accountSettingsContext = await requesterOperation.readSettings(requiresCatalog);
           } else {
-            const captured = await loadFreshMcpAccountSettingsContext(credentials, { bootstrapAccountSettingsContext: bootstrapAccountSettingsContextImpl });
-            accountSettingsContext = captured;
-            operationContext = captured.operationContext;
-            if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
+            custodianSettings = createCustodianSettingsReader(credentials, context?.signal, source.assertCurrent);
+            accountSettingsContext = await custodianSettings.read(request.t === 'byId');
+            if (request.t === 'byId') operationContext = custodianSettings.capture(accountSettingsContext);
           }
-          const accountMcpSettings = parsed.data.t === 'byId' ? readMcpServersSettingsFromAccountSettings(accountSettingsContext) : undefined;
-          let mcpPluginItems: readonly McpPluginItemV1[] | undefined;
-          if (parsed.data.t === 'byId' && isMcpPluginItemIdV1(parsed.data.serverId)) {
-            pluginLease = await acquireAuthoritativePluginRuntimeRegistryLease();
+          await assertCurrent();
+          const accountMcpSettings = request.t === 'byId' ? readMcpServersSettingsFromAccountSettings(accountSettingsContext) : undefined;
+          if (request.t === 'byId' && isMcpPluginItemIdV1(request.serverId)) {
+            if (requesterOperation && !requesterOperation.acquirePluginRegistry) return refuseMcpExecutionSource('requester_authority_unavailable');
+            pluginLease = requesterOperation
+              ? await requesterOperation.acquirePluginRegistry!()
+              : await acquireAuthoritativePluginRuntimeRegistryLease();
+            await assertCurrent();
             mcpPluginItems = await pluginLease.registry.projectMcpServerItems?.(accountMcpSettings!) ?? [];
           }
-          resolution = resolveServerForTestRequest({ request: parsed.data, accountMcpSettings, mcpPluginItems });
+          await assertCurrent();
+          resolution = resolveServerForTestRequest({ request, accountMcpSettings, mcpPluginItems });
         } catch (error) {
+          if (error instanceof PluginError && error.code === 'agent_isolation_unavailable') throw error;
+          await assertCurrent();
           return { ok: false, errorCode: 'materialization_failed', error: redactErrorText(error),
             durationMs: Math.max(0, nowMs(params.deps?.nowMs) - startedAt) };
         }
@@ -157,50 +367,50 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         const references = [...new Set(listMcpServerCatalogSavedSecretRefsV1({ v: 1, bindings: [],
           servers: Object.values(resolution.resolved.serversByName).filter(server => server.enabled === true).map(server => server.config),
         }).map(ref => ref.secretId))].map(ref => ({ ref }));
-        if (references.length > 0 || parsed.data.t === 'byId') {
+        if (references.length > 0 || request.t === 'byId') {
           try {
             const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
-            if (!operationContext) {
-              const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-              operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: accountSettingsContext,
-                serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-                isCurrent: async () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey
-                  && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken });
-            }
-            const capturedSnapshot = operationContext.readSnapshot();
-            if (!capturedSnapshot) throw new McpServerCatalogUnavailableError('scope-retired');
+            operationContext ??= custodianSettings?.capture(accountSettingsContext) ?? null;
+            const capturedSnapshot = operationContext?.readSnapshot();
+            if (!operationContext || !capturedSnapshot) throw new McpServerCatalogUnavailableError('scope-retired');
             materialSnapshot = capturedSnapshot;
             if (references.length > 0) {
-              const admitted = await refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, references, operationContext });
+              const admitted = await refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, references, operationContext, signal: context?.signal });
               materialSnapshot = admitted;
             }
           } catch (error) {
+            if (error instanceof PluginError && error.code === 'agent_isolation_unavailable') throw error;
+            await assertCurrent();
             const durationMs = Math.max(0, nowMs(params.deps?.nowMs) - startedAt);
             return { ok: false, errorCode: 'materialization_failed', error: redactErrorText(error), durationMs };
           }
         }
-        const savedSecretMaterializer = createSavedSecretMaterializerFromSnapshotV1(materialSnapshot, {
-          isCurrent: () => operationContext !== null && operationContext.readSnapshot() === materialSnapshot,
+        await assertCurrent();
+        const savedSecretMaterializer = await acquireSavedSecretMaterializerForOperation({
+          snapshot: materialSnapshot, references, secretSources: pluginLease?.registry.secretSources, ...(operationContext ? { operationContext } : {}),
         });
 
         let requestAuth: McpTestRequestAuthAttachment | undefined;
-        let mcpConfig: { serverName: string; config: McpServerConfig; cleanup: () => Promise<void>;
+        let mcpConfig: { serverName: string; config?: McpServerConfig; remoteConfig?: RemoteBridgeConfig; cleanup: () => Promise<void>;
+          selectedMaterials?: readonly AgentLaunchSelectedMaterial[];
           sanitizeDiagnosticText: (value: string) => string;
           createDiagnosticStreamingSanitizer: Awaited<ReturnType<typeof materializeMcpServerConfigRecord>>['createDiagnosticStreamingSanitizer'];
         };
         try {
+          await assertCurrent();
           if (pluginLease?.registry.materializePluginMcpServers) {
             const testSessionId = `mcp-test:${context?.transportRequestId ?? randomUUID()}`;
             const attached = await pluginLease.registry.materializePluginMcpServers({
-              scope: { kind: 'session', sessionId: testSessionId }, directory: parsed.data.directory,
+              scope: { kind: 'session', sessionId: testSessionId }, directory: request.directory,
               signal: context?.signal, addDisposable: attachment => pluginAttachments.push(attachment),
               servers: Object.values(resolution.resolved.serversByName).map(server => ({
                 id: server.serverId, name: server.name, title: server.config.title,
                 transport: server.config.remote ? { kind: server.config.transport === 'sse' ? 'sse' as const : 'http' as const, url: server.config.remote.url }
-                  : { kind: 'stdio' as const }, scope: { sessionId: testSessionId, directory: parsed.data.directory },
+                  : { kind: 'stdio' as const }, scope: { sessionId: testSessionId, directory: request.directory },
               })),
             });
             const item = resolution.resolved.serversByName[resolution.serverName];
+            await assertCurrent();
             const server = attached.find(server => server.id === item?.serverId);
             if (!server || !item) throw new Error('materialize_missing_config');
             if (server.transport.kind === 'http' || server.transport.kind === 'sse') {
@@ -209,69 +419,113 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
               } } };
             }
           }
+          await assertCurrent();
           const selected = resolution.resolved.serversByName[resolution.serverName]?.config;
           const remote = selected?.remote;
+          const issueRequestAuth = requesterOperation?.issueRequestAuth ?? params.deps?.issueRequestAuth;
           if (selected && selected.transport !== 'stdio' && remote?.auth?.kind === 'oauth'
-            && params.deps?.issueRequestAuth) {
-            requestAuth = await params.deps.issueRequestAuth({ serverId: selected.id,
-              resource: canonicalMcpOAuthResourceUrlV1(remote.url), materializationId: randomUUID() }, operationContext, context);
+            && issueRequestAuth) {
+            const declaredRemote = mcpPluginItems?.find(item => item.itemId === selected.id)?.config.remote;
+            const admittedPluginRemote = declaredRemote?.auth?.kind === 'oauth'
+              ? { url: declaredRemote.url, auth: declaredRemote.auth } : undefined;
+            requestAuth = await issueRequestAuth({ serverId: selected.id,
+              resource: canonicalMcpOAuthResourceUrlV1(remote.url), materializationId: randomUUID() }, operationContext, context, admittedPluginRemote);
           }
+          await assertCurrent();
+          const useInProcessRemoteProbe = !requesterOperation?.nativeProbe
+            && Boolean(selected && selected.transport !== 'stdio')
+            && !params.deps?.probeMcpStdioServerTools;
           const materialized = await materializeMcpServerConfigRecord({
             resolved: resolution.resolved,
             savedSecretMaterializer,
-            processEnv: depsEnv,
+            processEnv: requesterOperation?.nativeProbe?.environment ?? depsEnv,
             tmpDir: null,
             strictMode: true,
+            signal: context?.signal,
+            assertCurrent,
+            ...(requesterOperation?.nativeProbe ? { agentLaunchTarget: requesterOperation.nativeProbe.target } : {}),
             ...(requestAuth && selected ? { requestAuthByServerId: { [selected.id]: requestAuth } } : {}),
+            ...(useInProcessRemoteProbe ? { sessionConnections: { hostOnlyNames: new Set([resolution.serverName]) } } : {}),
           });
-          const config = materialized.mcpServers[resolution.serverName];
-          if (!config) {
+          const remoteConnection = useInProcessRemoteProbe ? materialized.sessionConnections?.[resolution.serverName] : undefined;
+          const config = useInProcessRemoteProbe ? undefined : materialized.mcpServers[resolution.serverName];
+          if (useInProcessRemoteProbe ? remoteConnection?.kind !== 'remote' : !config) {
             materialized.cleanup();
             throw new Error('materialize_missing_config');
           }
-          if (operationContext && !await operationContext.isCurrent()) {
-            materialized.cleanup();
-            throw new McpServerCatalogUnavailableError('scope-retired');
-          }
-          mcpConfig = { serverName: resolution.serverName, config, cleanup: async () => {
-            try { materialized.cleanup(); } finally { await requestAuth?.cleanup(); }
-          },
+          try {
+            if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
+            await assertCurrent();
+          } catch (error) { materialized.cleanup(); throw error; }
+          mcpConfig = {
+            serverName: resolution.serverName,
+            ...(config ? { config } : {}),
+            ...(remoteConnection?.kind === 'remote' ? { remoteConfig: remoteConnection.config } : {}),
+            cleanup: async () => {
+              try { materialized.cleanup(); } finally { await requestAuth?.cleanup(); }
+            },
+            selectedMaterials: materialized.selectedMaterials,
             sanitizeDiagnosticText: materialized.sanitizeDiagnosticText,
-            createDiagnosticStreamingSanitizer: materialized.createDiagnosticStreamingSanitizer };
+            createDiagnosticStreamingSanitizer: materialized.createDiagnosticStreamingSanitizer,
+          };
         } catch (error) {
           await requestAuth?.cleanup();
+          if (error instanceof PluginError && (requesterOperation?.nativeProbe || error.code === 'agent_isolation_unavailable')) throw error;
+          await assertCurrent();
           const durationMs = Math.max(0, nowMs(params.deps?.nowMs) - startedAt);
           return { ok: false, errorCode: 'materialization_failed', error: redactErrorText(error), durationMs };
         }
 
         let probeCompleted = false;
+        let probeFailed = false;
         try {
-          const probe = await probeMcpStdioServerToolsImpl({ config: mcpConfig.config, baseEnv: depsEnv,
-            signal: context?.signal,
+          await assertCurrent();
+          const nativeProbe = requesterOperation?.nativeProbe;
+          // The held policy, not the daemon placement default: an unread policy stays unread.
+          if (!nativeProbe) await assertMcpStdioExecutionSupported({ kind: 'requester', identity: source.identity },
+            requesterOperation?.placement === 'daemon' ? isolationSnapshot?.enabled : undefined);
+          const probe = nativeProbe ? await nativeProbe.probe({ config: mcpConfig.config!,
+            selectedMaterials: mcpConfig.selectedMaterials ?? [], directory: request.directory,
             sanitizeDiagnosticText: mcpConfig.sanitizeDiagnosticText,
-            createDiagnosticStreamingSanitizer: mcpConfig.createDiagnosticStreamingSanitizer });
+            createDiagnosticStreamingSanitizer: mcpConfig.createDiagnosticStreamingSanitizer })
+            : mcpConfig.remoteConfig
+              ? await probeMcpRemoteServerTools({
+                  config: mcpConfig.remoteConfig,
+                  signal: context?.signal,
+                  assertCurrent,
+                })
+              : await probeMcpStdioServerToolsImpl({ config: mcpConfig.config!, baseEnv: depsEnv,
+                signal: context?.signal,
+                assertCurrent,
+                sanitizeDiagnosticText: mcpConfig.sanitizeDiagnosticText,
+                createDiagnosticStreamingSanitizer: mcpConfig.createDiagnosticStreamingSanitizer });
           probeCompleted = true;
           if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
+          await assertCurrent();
           const { stderrTail, tools: definitions, ...metadata } = probe;
-          const tools = definitions.map(({ inputSchema, ...tool }) => ({ ...tool,
+          const tools = definitions.map(({ inputSchema, visibility, ...tool }) => ({ ...tool,
+            ...(visibility === undefined ? {} : { visibility: [...visibility] }),
             tokens: estimateTokensV1(tool.name + (tool.description ?? '') + JSON.stringify(inputSchema)) }));
           const toolsSnapshot: McpServerToolsSnapshotV1 = { ...metadata, tools,
-            checkedAt: nowMs(params.deps?.nowMs), machineId: parsed.data.machineId };
-          if (parsed.data.t === 'byId') {
+            checkedAt: nowMs(params.deps?.nowMs), machineId: request.machineId };
+          if (request.t === 'byId') {
             const capturedCatalog = accountSettingsContext.mcpServerCatalog;
-            const serverId = parsed.data.serverId;
+            const serverId = request.serverId;
             if (!operationContext || capturedCatalog?.status !== 'ready' || capturedCatalog.revision === 'absent') {
               return { ok: false, errorCode: 'materialization_failed', error: 'mcp_catalog_unavailable',
                 durationMs: Math.max(0, nowMs(params.deps?.nowMs) - startedAt) };
             }
-            const updated = await createCliMcpServerStoreForOperation({ operationContext }).mutate({
+            const updated = await createCliMcpServerStoreForOperation({ operationContext, signal: context?.signal,
+              assertEffectCurrent: assertCurrent }).mutate({
               kind: 'tools-snapshot', serverId, snapshot: toolsSnapshot,
             }, capturedCatalog.revision, capturedCatalog);
+            await assertCurrent();
             if (updated.status !== 'updated') return { ok: false, errorCode: 'materialization_failed',
               error: updated.status === 'conflict' ? 'mcp_tools_snapshot_conflict' : 'mcp_tools_snapshot_unavailable',
               ...(stderrTail ? { stderrTail } : {}), durationMs: Math.max(0, nowMs(params.deps?.nowMs) - startedAt) };
             if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
           }
+          await assertCurrent();
           const toolNames = tools.map((tool) => tool.name);
           const durationMs = Math.max(0, nowMs(params.deps?.nowMs) - startedAt);
           return {
@@ -282,6 +536,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             durationMs,
           };
         } catch (error) {
+          probeFailed = true;
+          if (error instanceof PluginError && (requesterOperation?.nativeProbe || error.code === 'agent_isolation_unavailable')) throw error;
+          await assertCurrent();
           const durationMs = Math.max(0, nowMs(params.deps?.nowMs) - startedAt);
           const message = redactErrorText(mcpConfig.sanitizeDiagnosticText(error instanceof Error ? error.message : String(error)));
           const cause = error instanceof McpServerProbeError ? error.spawnFailure ?? error.cause : error;
@@ -290,35 +547,74 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             && 'code' in cause && cause.code === 'ENOENT' && 'path' in cause && cause.path === configuredCommand
             ? configuredCommand : undefined;
           const stderrTail = error instanceof McpServerProbeError ? error.stderrTail : undefined;
-          const code = probeCompleted ? 'materialization_failed'
+          const code = error instanceof McpServerProbeError && error.code === 'mcp_sign_in_required' ? error.code
+            : probeCompleted ? 'materialization_failed'
             : error instanceof McpServerProbeError ? error.phase === 'connect' ? 'mcp_connect_failed' : 'mcp_list_tools_failed'
               : message.includes('mcp_connect_timeout') ? 'mcp_connect_failed' : 'mcp_list_tools_failed';
           return { ok: false, errorCode: code, error: message, durationMs,
             ...(runtimeMissing ? { runtimeMissing } : {}), ...(stderrTail ? { stderrTail } : {}) };
         } finally {
-          await mcpConfig.cleanup();
+          if (!requesterOperation) await mcpConfig.cleanup();
+          else {
+            try { await mcpConfig.cleanup(); }
+            catch {
+              try { logger.warnLocalFile('[MCP] Requester Test cleanup failed', { code: 'requester_material_cleanup_failed', phase: 'requester_mcp_cleanup' }); }
+              catch { /* Keep diagnostics content-free and preserve the primary failure. */ }
+              if (!probeFailed) throw new PluginError({ code: 'requester_material_cleanup_failed', message: 'Requester MCP Test cleanup failed',
+                retryable: false, details: { phase: 'requester_mcp_cleanup' } });
+            }
+          }
         }
+      } catch (error) {
+        primaryFailure = true;
+        throw error;
       } finally {
-        try { await Promise.all(pluginAttachments.map(attachment => attachment.dispose())); }
-        finally { await pluginLease?.release(); }
+        if (!requesterOperation) {
+          try { await Promise.all(pluginAttachments.map(attachment => attachment.dispose())); }
+          finally {
+            try { await pluginLease?.release(); }
+            finally { await custodianSettings?.dispose(); }
+          }
+        } else {
+          let cleanupFailed = false;
+          for (const cleanup of [async () => { await Promise.all(pluginAttachments.map(attachment => attachment.dispose())); },
+            async () => { await pluginLease?.release(); }, requesterOperation.dispose]) {
+            try { await cleanup(); } catch { cleanupFailed = true; }
+          }
+          if (cleanupFailed) {
+            try { logger.warnLocalFile('[MCP] Requester Test cleanup failed', { code: 'requester_material_cleanup_failed', phase: 'requester_mcp_cleanup' }); }
+            catch { /* Preserve the primary typed refusal. */ }
+            if (!primaryFailure) throw new PluginError({ code: 'requester_material_cleanup_failed', message: 'Requester MCP Test cleanup failed',
+              retryable: false, details: { phase: 'requester_mcp_cleanup' } });
+          }
+        }
       }
-    },
-  );
+  };
+  registerHandler(RPC_METHODS.DAEMON_MCP_SERVERS_TEST, async (raw: unknown, context?: RpcHandlerContext) => {
+    context?.signal.throwIfAborted();
+    const parsed = DaemonMcpServersTestRequestSchema.safeParse(raw);
+    if (!parsed.success) return { ok: false as const, errorCode: 'invalid_request' as const, error: 'invalid_request', durationMs: 0 };
+    return testServer(parsed.data, context);
+  });
 
-  rpcHandlerManager.registerHandler(
+  registerHandler(
     RPC_METHODS.DAEMON_MCP_SERVERS_DETECT,
-    async (raw: unknown): Promise<DaemonMcpServersDetectResponse> => {
+    async (raw: unknown, context?: RpcHandlerContext): Promise<DaemonMcpServersDetectResponse> => {
       const parsed = DaemonMcpServersDetectRequestSchema.safeParse(raw);
       if (!parsed.success) {
         return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
       }
 
+      const assertCurrent = await requireCustodianMcpSource(context);
       try {
         const detected = await detectProviderMcpServersImpl({
           directory: parsed.data.directory ?? null,
           providers: parsed.data.providers,
           env: depsEnv,
+          signal: context?.signal,
+          assertCurrent,
         });
+        await assertCurrent();
 
         const warnings: DaemonMcpServersDetectWarningV1[] = [...detected.warnings];
         return {
@@ -327,12 +623,13 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           ...(warnings.length > 0 ? { warnings } : {}),
         };
       } catch (error) {
+        await assertCurrent();
         return { ok: false, errorCode: 'internal_error', error: redactErrorText(error) };
       }
     },
   );
 
-  rpcHandlerManager.registerHandler(
+  registerHandler(
     RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW,
     async (raw: unknown, context?: RpcHandlerContext): Promise<DaemonMcpServersPreviewResponse> => {
       context?.signal?.throwIfAborted();
@@ -341,11 +638,14 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
       }
 
+      const assertCurrent = await requireCustodianMcpSource(context);
       const credentials = await readCredentialsImpl().catch(() => null);
+      await assertCurrent();
       if (!credentials) {
         return { ok: false, errorCode: 'internal_error', error: 'missing_credentials' };
       }
 
+      const custodianSettings = createCustodianSettingsReader(credentials, context?.signal, assertCurrent);
       try {
         const artifacts = createCredentialedAccountArtifactStore(credentials);
         const inventoryRead = readSkillLibraryInventory(artifacts, context?.signal);
@@ -353,11 +653,12 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         // inventory are independent. Observe both promises even if either fails.
         const previewRead = (async () => {
           const [accountSettingsContext, session] = await Promise.all([
-            loadFreshMcpAccountSettingsContext(credentials, { bootstrapAccountSettingsContext: bootstrapAccountSettingsContextImpl }),
-            parsed.data.sessionId ? resolveSessionTransportContext({ credentials, idOrPrefix: parsed.data.sessionId, signal: context?.signal }) : null,
+            custodianSettings.read(true),
+            parsed.data.sessionId ? resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: parsed.data.sessionId, signal: context?.signal }) : null,
           ]);
+          await assertCurrent();
           const accountMcpSettings = readMcpServersSettingsFromAccountSettings(accountSettingsContext);
-          const operationContext = accountSettingsContext.operationContext;
+          const operationContext = custodianSettings.capture(accountSettingsContext);
           let metadata: Record<string, unknown> = {};
           let sessionRunning = false;
           let directory = parsed.data.directory ?? null;
@@ -377,22 +678,51 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             sessionRunning = session.rawSession.active === true;
             capabilitySelection = readSessionCapabilitySelectionFromMetadataV1(opened);
           }
+          const sessionProjectInput = { credentials, metadata, signal: context?.signal };
+          let association: Promise<SessionProjectKeyResolution> | undefined;
+          const readAssociation = () => association ??= resolveSessionProjectKey({
+            ...sessionProjectInput, machineId: parsed.data.machineId, ...(directory === null ? {} : { directory }),
+          });
           // Finite previews observe current destinations without starting retained-source
           // maintenance. Their independent inventories share only this request's lifetime.
-          const [ruleCatalog, inventory, mcpPluginItems, pluginSkills, detected] = await Promise.all([
+          const [ruleCatalog, inventory, mcpPluginItems, pluginSkills, detected, featureEnabled] = await Promise.all([
             createCliPromptLibraryStore({ credentials, operationContext, signal: context?.signal })
               .readCatalog(context?.signal, 'skill-rules'),
             inventoryRead,
             (async () => {
               const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
-              try { return await lease.registry.projectMcpServerItems?.(accountMcpSettings) ?? []; }
+              try {
+                await assertCurrent();
+                const { mcpServers, pluginEnablementById } = lease.registry.contributes;
+                const pluginIds = new Set(mcpServers?.map(entry => entry.pluginId));
+                const scopesByPluginId = [...pluginIds].flatMap(pluginId => {
+                  const fact = pluginId ? pluginEnablementById?.[pluginId] : undefined;
+                  return pluginId && fact?.enabled && fact.projectScope ? [[pluginId, fact.projectScope] as const] : [];
+                });
+                const refusals = await resolveSessionPluginProjectAdmissionV1({
+                  scopesByPluginId,
+                  async readAcceptedProjectKey() {
+                    try {
+                      const project = await readAssociation();
+                      return project.kind === 'resolved' ? project.projectKey : null;
+                    } catch (error) {
+                      if (error instanceof PromptStackPreparationError) return null;
+                      throw error;
+                    }
+                  },
+                });
+                return await lease.registry.projectMcpServerItems?.(accountMcpSettings, refusals) ?? [];
+              }
               finally { await lease.release(); }
             })(),
             readAvailablePluginSkillItemsV1(() => readAccountPluginSkills({ credentials, settings: operationContext.readSnapshot()?.settings,
               serverHttpBaseUrl: operationContext.serverHttpBaseUrl, signal: context?.signal, availableOnly: true,
               isCurrent: () => operationContext.isCurrent() }), context?.signal),
-            detectProviderMcpServersImpl({ directory, providers: [agentId], env: depsEnv }),
+            detectProviderMcpServersImpl({ directory, providers: [agentId], env: depsEnv, signal: context?.signal, assertCurrent }),
+            resolveFirstPartySkillFeatures({ serverUrl: operationContext.serverHttpBaseUrl, env: depsEnv,
+              settings: operationContext.readSnapshot()?.settings, signal: context?.signal }),
           ]);
+          await assertCurrent();
           const rules = readPromptLibraryCatalogRecordV1({ ...ruleCatalog, key: 'skill-rules' });
           if (rules.status !== 'ready' || rules.record.key !== 'skill-rules') throw new Error('skill_rules_unavailable');
           if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
@@ -403,26 +733,31 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             directory,
             agentId,
             ...(parsed.data.projectKey !== undefined ? { projectKey: parsed.data.projectKey } : {}),
-            sessionProject: { credentials, metadata, signal: context?.signal },
+            sessionProject: { ...sessionProjectInput, readAssociation },
             capabilitySelection,
+            isFeatureEnabled: featureId => featureEnabled[featureId] === true,
             sessionMetadata: metadata, sessionRunning,
             signal: context?.signal,
             skillLibrary: { inventory, artifacts, rules: rules.record.value.rules, pluginSkills }, mcpPluginItems,
-            assertCurrent: async () => { context?.signal?.throwIfAborted();
+            assertCurrent: async () => { await assertCurrent();
               if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
               context?.signal?.throwIfAborted(); },
             detectedServers: detected.servers,
             detectedWarnings: detected.warnings,
           });
           if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
-          context?.signal?.throwIfAborted();
+          await assertCurrent();
           return preview;
         })();
         const [preview] = await Promise.all([previewRead, inventoryRead]);
+        await assertCurrent();
         return preview;
       } catch (error) {
         context?.signal?.throwIfAborted();
+        await assertCurrent();
         return { ok: false, errorCode: 'internal_error', error: redactErrorText(error) };
+      } finally {
+        await custodianSettings.dispose();
       }
     },
   );

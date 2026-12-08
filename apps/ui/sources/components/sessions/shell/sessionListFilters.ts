@@ -1,5 +1,7 @@
-import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexEntityId, buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { QualifiedTagAddress } from './search/sessionListViewFilters';
+import type { SetSelectionV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
+import { normalizeSessionListFilterV1, sessionWorkFilterFields } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
 import { sessionTagKey } from './sessionTagUtils';
 import { isSessionListPrimaryHeaderKind } from './sessionListPrimaryHeader';
@@ -15,7 +17,7 @@ export type SessionListHeaderFilterInput = Readonly<{
      * be hydrated. Tags match by Home-local id, never by display label, so a tag
      * rename keeps the selection and two Homes' same-label tags stay distinct.
      */
-    selectedTagIds: ReadonlyArray<QualifiedTagAddress>;
+    selectedTagIds: SetSelectionV1<QualifiedTagAddress>;
     /** Home-local tag ids assigned to each loaded Session, keyed by `sessionTagKey`. */
     sessionTagIdsBySessionKey?: Readonly<Record<string, readonly string[]>>;
     searchableTextBySessionKey: Readonly<Record<string, string>>;
@@ -39,38 +41,6 @@ function buildSessionKey(item: Exclude<SessionListIndexItem, { type: 'header' }>
     const sessionId = String(item.sessionId ?? '').trim();
     if (!serverId || !sessionId) return null;
     return sessionTagKey(serverId, sessionId);
-}
-
-function buildSelectedTagIdsByServerId(
-    selectedTagIds: ReadonlyArray<QualifiedTagAddress>,
-): Map<string, Set<string>> {
-    const byServerId = new Map<string, Set<string>>();
-    for (const tag of selectedTagIds) {
-        const serverId = tag.serverId.trim();
-        const tagId = tag.tagId.trim();
-        if (!serverId || !tagId) continue;
-        const existing = byServerId.get(serverId);
-        if (existing) existing.add(tagId);
-        else byServerId.set(serverId, new Set([tagId]));
-    }
-    return byServerId;
-}
-
-function sessionMatchesSelectedTags(
-    item: Extract<SessionListIndexItem, { type: 'session' }>,
-    sessionKey: string | null,
-    selectedTagIdsByServerId: ReadonlyMap<string, ReadonlySet<string>>,
-    sessionTagIdsBySessionKey: Readonly<Record<string, readonly string[]>>,
-): boolean {
-    if (selectedTagIdsByServerId.size === 0) return true;
-    if (!sessionKey) return false;
-    // The tag facet is active but this Home owns none of the selected tags, so it
-    // cannot match — exactly how the structural query treats a Home with no value
-    // in an active facet. Treating it as unrestricted would widen the corpus.
-    const selectedForHome = selectedTagIdsByServerId.get(String(item.serverId ?? '').trim());
-    if (!selectedForHome || selectedForHome.size === 0) return false;
-    const assigned = sessionTagIdsBySessionKey[sessionKey] ?? [];
-    return assigned.some((tagId) => selectedForHome.has(tagId));
 }
 
 export type SessionListSearchMatchClass = 'exact' | 'metadata' | 'transcript';
@@ -185,37 +155,50 @@ function resolveSessionListHeaderNestingDepth(
 
 export function hasActiveSessionListHeaderFilters(input: Pick<SessionListHeaderFilterInput, 'searchQuery' | 'selectedTagIds'> | null | undefined): boolean {
     if (!input) return false;
-    return input.searchQuery.trim().length > 0 || input.selectedTagIds.length > 0;
+    return input.searchQuery.trim().length > 0 || input.selectedTagIds.include.length + input.selectedTagIds.exclude.length > 0;
 }
 
-export function filterSessionListItemsForHeaderControls(
+export type SessionListHeaderFilterProjection = Readonly<{
+    items: SessionListIndexItem[];
+    matchedEntityIds: ReadonlySet<string>;
+}>;
+
+function buildSessionListHeaderFilterProjection(items: SessionListIndexItem[], matchedEntityIds?: ReadonlySet<string>): SessionListHeaderFilterProjection {
+    return { items, matchedEntityIds: matchedEntityIds ?? new Set(items.flatMap(item => item.type === 'header' ? [] : [buildSessionListIndexEntityId(item)])) };
+}
+
+export function projectSessionListItemsForHeaderControls(
     items: ReadonlyArray<SessionListIndexItem>,
     input: SessionListHeaderFilterInput,
-): SessionListIndexItem[] {
-    if (!hasActiveSessionListHeaderFilters(input)) return items as SessionListIndexItem[];
+): SessionListHeaderFilterProjection {
+    if (!hasActiveSessionListHeaderFilters(input)) return buildSessionListHeaderFilterProjection(items as SessionListIndexItem[]);
 
     const searchTokens = normalizeSearchTokens(input.searchQuery);
     const normalizedQuery = input.searchQuery.trim().toLocaleLowerCase();
-    const selectedTagIdsByServerId = buildSelectedTagIdsByServerId(input.selectedTagIds);
+    const matchTags = sessionWorkFilterFields.find(field => field.id === 'tagIds')!
+        .compile(normalizeSessionListFilterV1({ tagIds: input.selectedTagIds }), 'list');
     const sessionTagIdsBySessionKey = input.sessionTagIdsBySessionKey ?? {};
     const result: SessionListIndexItem[] = [];
     let pendingHeaders: Extract<SessionListIndexItem, { type: 'header' }>[] = [];
 
     // Keep the exact ancestor chain of a search hit, so a matching step never becomes a root.
     const selected = new Set<SessionListIndexItem>();
+    const matchedEntityIds = new Set<string>();
     const ancestors: Exclude<SessionListIndexItem, { type: 'header' }>[] = [];
     for (const item of items) {
         if (item.type === 'header') { ancestors.length = 0; continue; }
         const depth = item.reportsDepth ?? 0;
         while (ancestors.length > 0 && (ancestors[ancestors.length - 1]!.reportsDepth ?? 0) >= depth) ancestors.pop();
         const key = buildSessionKey(item);
-        const tagsMatch = item.type === 'session'
-            ? sessionMatchesSelectedTags(item, key, selectedTagIdsByServerId, sessionTagIdsBySessionKey)
-            : selectedTagIdsByServerId.size === 0;
+        const tagsMatch = !matchTags || matchTags({
+            serverId: String(item.serverId ?? '').trim(), kind: item.type === 'session' ? 'session' : 'run',
+            tagIds: item.type === 'session' ? key ? sessionTagIdsBySessionKey[key] ?? [] : [] : undefined,
+        }) === 'match';
         if (tagsMatch && resolveSessionSearchMatchClass(key, normalizedQuery, searchTokens,
             item.type === 'workflow_run' ? input.searchableTextByWorkflowRunKey ?? {} : input.searchableTextBySessionKey,
             item.type === 'workflow_run' ? undefined : input.primarySearchableTextBySessionKey,
             item.type === 'workflow_run' ? undefined : input.memoryMatchedSessionKeys) !== null) {
+            matchedEntityIds.add(buildSessionListIndexEntityId(item));
             selected.add(item);
             ancestors.forEach((ancestor) => selected.add(ancestor));
         }
@@ -244,6 +227,13 @@ export function filterSessionListItemsForHeaderControls(
             continue;
         }
 
+        // Folder projection emits child folders before rows filed directly in their parent.
+        // Close those folders on every row, including rows the filter will skip.
+        while (pendingHeaders.length > 0) {
+            const header = pendingHeaders[pendingHeaders.length - 1]!;
+            if (header.headerKind !== 'folder' || header.groupKey === item.groupKey) break;
+            pendingHeaders.pop();
+        }
         if (!selected.has(item)) continue;
 
         if (pendingHeaders.length > 0) {
@@ -255,5 +245,12 @@ export function filterSessionListItemsForHeaderControls(
 
     // No header is preserved for an empty result: the stable search chrome owns the
     // field's lifetime, and the list-level no-results message reports the outcome.
-    return rankContiguousSessionRuns(result, input, normalizedQuery, searchTokens);
+    return buildSessionListHeaderFilterProjection(rankContiguousSessionRuns(result, input, normalizedQuery, searchTokens), matchedEntityIds);
+}
+
+export function filterSessionListItemsForHeaderControls(
+    items: ReadonlyArray<SessionListIndexItem>,
+    input: SessionListHeaderFilterInput,
+): SessionListIndexItem[] {
+    return projectSessionListItemsForHeaderControls(items, input).items;
 }

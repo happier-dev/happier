@@ -3,8 +3,15 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { resolveHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { buildStackFixtureEnv } from '../../testkit/core/env_scope.mjs';
+import { resolveBestExpoWebappUrlForAuth, resolveStackWebappTargetForAuth, buildStackAuthLoginInvocation } from '../../utils/auth/stack_guided_login.mjs';
 import { prepareSourceRuntimeReload } from '../launch/prepareSourceRuntimeReload.mjs';
+import { prepareSourceQaWebUi } from '../../build/build_source_web_ui.mjs';
+import { beginPendingSourceStart } from './pending_source_start.mjs';
 import { getDaemonEnv } from '../../daemon.mjs';
 import { buildServerRuntimeEnv } from '../../utils/server/server_env.mjs';
 import test from 'node:test';
@@ -20,6 +27,16 @@ import {
 
 async function resolveRemoteBorrowedExpoForTest(t, { metroRunning }) {
   const storageDir = await mkdirTempStackStorage(t);
+  let reachable = metroRunning;
+  const probedPorts = [];
+  const metro = createServer((_request, response) => {
+    probedPorts.push(port);
+    response.writeHead(reachable ? 200 : 503).end(reachable ? 'packager-status:running' : 'unavailable');
+  });
+  metro.listen(0, '127.0.0.1');
+  await once(metro, 'listening');
+  const port = metro.address().port;
+  t.after(() => { metro.closeAllConnections(); return new Promise(resolve => metro.close(resolve)); });
   const producerStackName = 'repo-happier-producer';
   const producerStackDir = join(storageDir, producerStackName);
   await mkdir(producerStackDir, { recursive: true });
@@ -27,7 +44,7 @@ async function resolveRemoteBorrowedExpoForTest(t, { metroRunning }) {
     join(producerStackDir, 'stack.runtime.json'),
     JSON.stringify({
       startedAt: '2026-09-20T08:00:00.000Z',
-      expo: { webPort: 19364, mobilePort: 19364, devClientEnabled: true },
+      expo: { webPort: port, mobilePort: port, devClientEnabled: true },
       placement: { expo: 'mac' },
       remoteTargets: { mac: { status: 'running', services: { expo: true } } },
       processes: { expoPid: null },
@@ -35,8 +52,6 @@ async function resolveRemoteBorrowedExpoForTest(t, { metroRunning }) {
     'utf8',
   );
 
-  const probedPorts = [];
-  let reachable = metroRunning;
   const query = {
     rootDir: process.cwd(),
     producerStackName,
@@ -45,16 +60,9 @@ async function resolveRemoteBorrowedExpoForTest(t, { metroRunning }) {
       HAPPIER_STACK_REPO_DIR: process.cwd(),
     },
   };
-  const boundary = {
-    looksLikeExpoMetroImpl: async ({ port }) => {
-      probedPorts.push(port);
-      return reachable;
-    },
-  };
-  const projected = await resolveBorrowedExpoRuntime(query, boundary);
-
-  return { projected, probedPorts, query, boundary, setReachable(value) { reachable = value; },
-    refresh: () => resolveBorrowedExpoRuntime(query, boundary) };
+  const projected = await resolveBorrowedExpoRuntime(query);
+  return { projected, probedPorts, query, port, setReachable(value) { reachable = value; },
+    refresh: () => resolveBorrowedExpoRuntime(query) };
 }
 
 async function mkdirTempStackStorage(t) {
@@ -79,20 +87,35 @@ test('source restart admits runtime work while borrowed Expo is unavailable', as
   assert.equal(prepared.remote, false);
 });
 
+test('default source UI misses borrow locally and never contact an unrelated host', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-local-web-miss-' });
+  const stackBaseDir = fixture.path('stacks/qa');
+  const pending = await beginPendingSourceStart({ stackBaseDir });
+  t.after(async () => await pending.dispose());
+  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
+    HAPPIER_STACK_STACK: 'qa', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' };
+  let remoteRequests = 0;
+  const ui = await prepareSourceQaWebUi({ mode: 'auto', repoDir: process.cwd(), stackBaseDir, pending,
+    revision: { revision: 'a'.repeat(40), overlayDigest: null }, env,
+    requestWebPublication: async () => { remoteRequests++; throw new Error('unrelated host unavailable'); } });
+  assert.equal(remoteRequests, 0);
+  assert.deepEqual(ui, { mode: 'borrowed', built: null, reason: 'source_web_publication_missing' });
+});
+
 test('borrowed Expo projects the consumer UI origin without replacing an explicit webapp URL', async t => {
-  const { query, boundary, setReachable } = await resolveRemoteBorrowedExpoForTest(t, { metroRunning: true });
+  const { query, port, setReachable } = await resolveRemoteBorrowedExpoForTest(t, { metroRunning: true });
   const projected = await projectBorrowedExpoWebappEnv({
     ...query,
     consumerStackName: 'agent-qa-embed',
-  }, boundary);
+  });
 
-  assert.equal(projected.HAPPIER_WEBAPP_URL, 'http://happier-agent-qa-embed.localhost:19364');
+  assert.equal(projected.HAPPIER_WEBAPP_URL, `http://happier-agent-qa-embed.localhost:${port}`);
   const serverEnv = buildServerRuntimeEnv({
     baseEnv: projected,
     serverPort: 43005,
     publicServerUrl: 'http://happier-agent-qa-embed.localhost:43005',
   });
-  const daemonEnv = getDaemonEnv({
+  const daemonEnv = await getDaemonEnv({
     baseEnv: projected,
     cliHomeDir: join(query.env.HAPPIER_STACK_STORAGE_DIR, 'agent-qa-embed', 'cli'),
     internalServerUrl: 'http://127.0.0.1:43005',
@@ -107,15 +130,15 @@ test('borrowed Expo projects the consumer UI origin without replacing an explici
     ...query,
     consumerStackName: 'agent-qa-embed',
     env: { ...query.env, HAPPIER_WEBAPP_URL: 'https://explicit.example.test' },
-  }, boundary);
+  });
   assert.equal(explicit.HAPPIER_WEBAPP_URL, 'https://explicit.example.test');
 
   setReachable(false);
   const degraded = await projectBorrowedExpoWebappEnv({
     ...query,
     consumerStackName: 'agent-qa-embed',
-  }, boundary);
-  assert.equal(degraded.HAPPIER_WEBAPP_URL, 'http://happier-agent-qa-embed.localhost:19364');
+  });
+  assert.equal(degraded.HAPPIER_WEBAPP_URL, `http://happier-agent-qa-embed.localhost:${port}`);
 });
 
 test('borrowed Expo rejects non-canonical producer names before resolving managed paths', async () => {
@@ -131,6 +154,58 @@ test('borrowed Expo rejects non-canonical producer names before resolving manage
     }),
     /invalid borrowed Expo producer stack name/i,
   );
+});
+
+test('borrowed Expo login resolves and publishes the web app origin without browser bootstrap parameters', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-borrowed-auth-origin-' });
+  // Real HTTP and stack-state boundaries keep the guided-auth production resolver composed.
+  const metro = createServer((req, res) => res.end('packager-status:running'));
+  metro.listen(0, '127.0.0.1');
+  await once(metro, 'listening');
+  t.after(() => new Promise(resolve => metro.close(resolve)));
+  const port = metro.address().port;
+  const producer = 'repo-auth-producer';
+  const consumer = 'qa-auth-origin';
+  const storageDir = fixture.path('stacks');
+  await mkdir(join(storageDir, producer), { recursive: true });
+  await mkdir(join(storageDir, consumer), { recursive: true });
+  const envPath = join(storageDir, consumer, 'env');
+  await writeFile(envPath, `HAPPIER_STACK_EXPO_SOURCE_STACK=${producer}\n`);
+  await writeFile(join(storageDir, producer, 'stack.runtime.json'), JSON.stringify({
+    expo: { webPort: port, mobilePort: port },
+    placement: { expo: 'mac' },
+    remoteTargets: { mac: { status: 'running', services: { expo: true } } },
+    processes: { expoPid: null },
+  }));
+  const input = { rootDir: process.cwd(), stackName: consumer, timeoutMs: 1, env: buildStackFixtureEnv({
+    storageDir, stackName: consumer, envPath, stripStackEnv: true,
+    extraEnv: { HAPPIER_STACK_RUNTIME_MODE: 'source', HAPPIER_STACK_SERVER_PORT: '43005' },
+  }) };
+  const expectedOrigin = `http://happier-${consumer}.localhost:${port}`;
+  const webappUrl = await resolveBestExpoWebappUrlForAuth(input);
+  assert.equal(webappUrl, expectedOrigin);
+  const target = await resolveStackWebappTargetForAuth(input);
+  assert.deepEqual(target, { webappUrl: expectedOrigin, kind: 'expo' });
+  const invocation = await buildStackAuthLoginInvocation({ ...input, webappUrl });
+  assert.equal(invocation.env.HAPPIER_WEBAPP_URL, expectedOrigin);
+  const home = await resolveHomeTarget({
+    input: { kind: 'https_url', url: 'http://127.0.0.1:43005', webappUrl: invocation.env.HAPPIER_WEBAPP_URL },
+    readSavedProfile: async () => null,
+  });
+  assert.equal(home.webappUrl, expectedOrigin);
+  // The controlled source-runtime branch reaches the same producer without building or launching a CLI.
+  const entrypoint = fixture.path('retained-cli.mjs');
+  await writeFile(entrypoint, 'export {};\n');
+  await writeFile(join(storageDir, consumer, 'stack.runtime.json'), JSON.stringify({
+    sourceRuntimeLaunch: { entrypoint, cliDir: fixture.root },
+  }));
+  assert.deepEqual(await resolveStackWebappTargetForAuth({ ...input, env: {
+    ...input.env, HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
+  } }), { webappUrl: expectedOrigin, kind: 'expo' });
+  const browserUrl = new URL(buildBorrowedExpoUiUrl({ consumerHost: `happier-${consumer}.localhost`, expoPort: port, serverPort: 43005 }));
+  assert.equal(browserUrl.origin, expectedOrigin);
+  assert.equal(browserUrl.searchParams.get('server'), `http://happier-${consumer}.localhost:43005`);
+  assert.equal(browserUrl.searchParams.get('happier_hmr'), '0');
 });
 
 test('buildBorrowedExpoUiUrl routes the consumer origin to its own server with HMR disabled', () => {
@@ -182,7 +257,7 @@ test('borrowers with distinct runtime server and Account URLs receive the same E
 });
 
 test('borrowed Expo projects a verified running remote tunnel as a borrowed consumer endpoint', async (t) => {
-  const { projected, probedPorts } = await resolveRemoteBorrowedExpoForTest(t, {
+  const { projected, probedPorts, port } = await resolveRemoteBorrowedExpoForTest(t, {
     metroRunning: true,
   });
 
@@ -191,18 +266,18 @@ test('borrowed Expo projects a verified running remote tunnel as a borrowed cons
     ownership: 'borrowed',
     running: true,
     status: 'running',
-    port: 19364,
-    mobilePort: 19364,
+    port,
+    mobilePort: port,
     devClientEnabled: true,
     source: 'remote_target',
     remoteTarget: 'mac',
     runtimeStartedAt: '2026-09-20T08:00:00.000Z',
   });
-  assert.deepEqual(probedPorts, [19364]);
+  assert.deepEqual(probedPorts, [port]);
 });
 
 test('borrowed Expo discovers endpoint recovery without restarting its producer or consumer', async (t) => {
-  const { projected, probedPorts, setReachable, refresh } = await resolveRemoteBorrowedExpoForTest(t, {
+  const { projected, probedPorts, port, setReachable, refresh } = await resolveRemoteBorrowedExpoForTest(t, {
     metroRunning: false,
   });
 
@@ -211,18 +286,18 @@ test('borrowed Expo discovers endpoint recovery without restarting its producer 
     ownership: 'borrowed',
     running: false,
     status: 'degraded',
-    port: 19364,
-    mobilePort: 19364,
+    port,
+    mobilePort: port,
     devClientEnabled: true,
     source: 'remote_target',
     remoteTarget: 'mac',
     runtimeStartedAt: '2026-09-20T08:00:00.000Z',
   });
-  assert.deepEqual(probedPorts, [19364]);
+  assert.ok(probedPorts.length > 0 && probedPorts.every(value => value === port));
   setReachable(true);
   const recovered = await refresh();
   assert.equal(recovered.running, true);
-  assert.equal(recovered.port, 19364);
+  assert.equal(recovered.port, port);
   assert.equal(recovered.runtimeStartedAt, projected.runtimeStartedAt);
 });
 

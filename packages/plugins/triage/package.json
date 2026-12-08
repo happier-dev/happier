@@ -6,6 +6,11 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./testkit": {
+      "happier-source": "./src/corpus/testkit/taskWrites.test-support.ts",
+      "types": "./dist/corpus/testkit/taskWrites.test-support.d.ts",
+      "default": "./dist/corpus/testkit/taskWrites.test-support.js"
+    },
     ".": {
       "happier-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
@@ -25,7 +30,6 @@
     "./happier-plugin-ui/triage-list-page-native": "./src/ui/surface.tsx",
     "./happier-plugin-ui/triage-internal-task-detail-native": "./src/internalTasks/detail.tsx",
     "./happier-plugin-ui/triage-internal-task-settings-native": "./src/internalTasks/settings.tsx",
-    "./happier-plugin-ui/triage-tasks-page-native": "./src/ui/tasksSurface.tsx",
     "./happier-plugin-ui/triage-entity-drag-drop-native": "./src/ui/list/entryDragDrop.ts",
     "./happier-plugin-ui/triage-latest-widget-native": "./src/ui/widget/latestWidget.tsx",
     "./happier-plugin-ui/triage-tasks-widget-native": "./src/ui/widget/tasksWidget.tsx",
@@ -33,15 +37,20 @@
     "./happier-plugin-ui/triage-comparison-picker-native": "./src/ui/comparisonPicker.tsx",
     "./happier-plugin-ui/triage-entries-compact-native": "./src/composer/controlCompact.tsx",
     "./happier-plugin-ui/triage-session-entries-native": "./src/sessions/cockpit/sessionLinkedEntriesSurface.tsx",
-    "./happier-plugin-ui/triage-search-action-native": "./src/actions/searchEntries.ts",
+    "./happier-plugin-ui/triage-session-work-tasks-native": "./src/sessions/work/sessionWorkTasksSection.tsx",
+    "./happier-plugin-ui/triage-entry-session-native": "./src/ui/detail/sessionCompanion.tsx",
+    "./happier-plugin-ui/triage-session-pull-request-native": "./src/ui/sessionPullRequestWidget.tsx",
+    "./happier-plugin-ui/triage-scm-pull-request-native": "./src/ui/scmPullRequestCard.tsx",
     "./happier-plugin-ui/triage-mounted-ui-action-native": "./src/actions/mountedUi.ts",
     "./happier-plugin-ui/triage-configured-action-native": "./src/actions/configuredActionRun.ts",
     "./happier-plugin-ui/triage-collection-migrations": "./src/collectionMigrationArtifact.ts"
   },
   "files": [
+    "src",
     "assets",
     "dist",
     ".happier-plugin",
+    ".happier-plugin-build",
     "package.json"
   ],
   "scripts": {
@@ -50,19 +59,21 @@
     "build:finite": "pnpm --silent run build",
     "project:finite": "node --experimental-strip-types ../../../apps/cli/scripts/build-owned/checkBundledPluginWorkspace.mjs",
     "test": "../../../apps/stack/bin/hstack-exec --script=test:local",
-    "test:local": "pnpm --silent run test:unit:prepare && vitest run --config vitest.config.ts",
-    "test:unit:prepare": "node --test ./scripts/ensureTypecheckDeclarationPrerequisites.test.mjs",
+    "test:local": "vitest run --config vitest.config.ts",
     "typecheck": "../../../apps/stack/bin/hstack-exec --script=typecheck:local",
-    "typecheck:local": "node ./scripts/ensureTypecheckDeclarationPrerequisites.mjs && node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
+    "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
     "build:ui": "happier-plugin-build-ui"
   },
   "dependencies": {
+    "@happier-dev/deployment-protocol": "0.0.0",
+    "@happier-dev/channels-protocol": "0.0.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0",
     "@happier-dev/triage-protocol": "0.0.0",
     "@happier-dev/triage-sources": "0.0.0"
   },
   "devDependencies": {
+    "@happier-dev/deployments": "0.0.0",
     "@happier-dev/protocol": "0.0.0",
     "@types/node": "^22.15.3",
     "@types/react": "19.2.0",

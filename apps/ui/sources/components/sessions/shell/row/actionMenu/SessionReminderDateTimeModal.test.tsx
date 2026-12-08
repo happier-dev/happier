@@ -59,8 +59,8 @@ describe('SessionReminderDateTimeModal', () => {
         const onResolve = vi.fn();
         const onClose = vi.fn();
         const onSubmit = vi.fn()
-            .mockResolvedValueOnce({ success: false, message: 'offline' })
-            .mockResolvedValueOnce({ success: true });
+            .mockResolvedValueOnce({ ok: false, errorCode: 'action_execution_failed', error: 'offline', requestId: 'snooze-request', details: { reason: 'transport' } })
+            .mockResolvedValueOnce({ ok: true, result: null });
         const screen = await renderScreen(<SessionReminderDateTimeModal
             nowMs={Date.now()}
             onSubmit={onSubmit} onSavePreset={vi.fn().mockResolvedValue(undefined)}
@@ -76,7 +76,8 @@ describe('SessionReminderDateTimeModal', () => {
         // The draft, the Add-to-presets choice and the failure all survive for the retry.
         expect(onResolve).not.toHaveBeenCalled();
         expect(onClose).not.toHaveBeenCalled();
-        expect(screen.findByProps({ title: 'offline' })).toBeTruthy();
+        expect(screen.getTextContent()).toContain('snooze-request');
+        expect(screen.getTextContent()).toContain('transport');
         expect(screen.findByProps({ title: 'sessionsList.reminders.addToPresets' }).props.rightElement.props.accessibilityState).toEqual({ checked: true });
 
         await pressSetReminder();
@@ -92,7 +93,7 @@ describe('SessionReminderDateTimeModal', () => {
             vi.setSystemTime(Date.UTC(2026, 8, 9, 12));
             const onResolve = vi.fn();
             const onClose = vi.fn();
-            const onSubmit = vi.fn().mockResolvedValue({ success: true });
+            const onSubmit = vi.fn().mockResolvedValue({ ok: true, result: null });
             const onSavePreset = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined);
             const screen = await renderScreen(<SessionReminderDateTimeModal
                 nowMs={Date.now()} onSubmit={onSubmit} onSavePreset={onSavePreset}
@@ -121,7 +122,7 @@ describe('SessionReminderDateTimeModal', () => {
         try {
             const openedAtMs = Date.UTC(2026, 8, 9, 12);
             vi.setSystemTime(openedAtMs);
-            const onSubmit = vi.fn().mockResolvedValue({ success: true });
+            const onSubmit = vi.fn().mockResolvedValue({ ok: true, result: null });
             const onResolve = vi.fn();
             await renderScreen(<SessionReminderDateTimeModal
                 nowMs={openedAtMs}

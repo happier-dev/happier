@@ -1,9 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
+import recordedNativeHistory from './opencode119.httpHistory.fixture.json';
 
-import type { OpenCodeServerClient } from './openCodeServerClient.js';
+import { createOpenCodeServerClient, type OpenCodeServerClient } from './openCodeServerClient.js';
+import { buildOpenCodeV2ConnectedAuthConfigPart } from '../../auth/services/requestAuth/assets.js';
+import { asRecord } from './openCodeParsing.js';
 import type { OpenCodeRuntimeContext } from './runtimeContext.js';
 import { createOpenCodeServerRuntime } from './runtime.js';
+import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
 import { normalizeOpenCodeV2Messages } from './openCodeV2Wire.js';
+import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
+import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
+import { AGENT_DEFINITION } from '../../definition.js';
+import { createRuntimeTranscriptProjector } from '../../../../../../../apps/cli/src/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 
 const readyMcpRegistration = Promise.resolve({
   requiredHappier: { status: 'ready' as const },
@@ -121,18 +129,386 @@ async function createRuntime(params: Readonly<{
 }
 
 describe('OpenCode native interactions', () => {
+  it('binds recorded V2 OpenRouter terminal accounting read from the native inventory to its admitted turn', async () => {
+    const client = createClient();
+    const sessionId = 'provider-session-1';
+    // reload161: native session_message seq5 user, seq6 assistant, seq13 idle.
+    // Identifiers and text are sanitized; accounting/time/model retain the recorded values.
+    const history = normalizeOpenCodeV2Messages([
+      { id: 'router-user', type: 'user', time: { created: 1794542190466 }, text: 'hello' },
+      { id: 'router-answer', type: 'assistant', finish: 'stop',
+        time: { created: 1794542190495, streamed: 1794542191680, completed: 1794542191683 },
+        model: { id: 'openai/gpt-4.1-mini', providerID: 'happier-openrouter', variant: 'default' },
+        cost: 0.0006932, tokens: { input: 1713, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+        content: [{ type: 'text', text: 'OK' }] },
+    ], sessionId);
+    vi.mocked(client.sessionPromptAsync).mockResolvedValue({ id: 'router-user' });
+    vi.mocked(client.providersList).mockResolvedValue([
+      { id: 'default-provider', models: { 'openai/gpt-4.1-mini': { name: 'Default', limit: { context: 400_000 } } } },
+      { id: 'happier-openrouter', models: { 'openai/gpt-4.1-mini': { name: 'Router', limit: { context: 128_000 } } } },
+    ]);
+    const runtime = await createRuntime({ client, dialect: 'v2', askQuestions: vi.fn() });
+    const native = createOpenCodeSessionRuntime({ operations: runtime,
+      request: { kind: 'create', sessionId: 'happier-session-1', cwd: '/repo' },
+      disposeOperations: () => runtime.resetOrDisposeRuntime(),
+      runtimeCapabilities: { sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+        tools: { delivery: 'native_mcp', support: 'supported' } },
+    });
+    const events: Array<{ kind: string; turnId?: string }> = [];
+    const watcher = native.watch(event => events.push(event));
+    try {
+      runtime.beginTurnLifecycle('router-turn');
+      await runtime.sendTurnPrompt('hello');
+      vi.mocked(client.sessionMessages).mockResolvedValue(history);
+      // A late attachment can see the terminal event without having seen the step start.
+      await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.step.ended', {
+        sessionID: sessionId, assistantMessageID: 'router-answer',
+      }));
+      await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: sessionId }));
+      expect(events.filter(event => event.kind === 'usage-observed')).toMatchObject([{
+        turnId: 'router-turn',
+        emittedAtMs: 1794542191683,
+        modelId: 'openai/gpt-4.1-mini',
+        context: { modelId: 'happier-openrouter/openai/gpt-4.1-mini', usedTokens: 1718, windowTokens: 128_000 },
+      }]);
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'router-turn' }));
+    } finally { watcher.dispose(); await native.dispose(); }
+  });
+
+  it.each(['recovered', 'unrecovered'] as const)('settles V2 history after a %s provider stream interruption', async (outcome) => {
+    const client = createClient();
+    const sessionId = 'provider-session-1';
+    const userId = 'retry-user';
+    vi.mocked(client.sessionPromptAsync).mockResolvedValue({ id: userId });
+    const runtime = await createRuntime({ client, dialect: 'v2', askQuestions: vi.fn() });
+    const events: OpenCodeRuntimeEvent[] = [];
+    const unsubscribe = runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+      runtime.beginTurnLifecycle('retry-turn');
+      await runtime.sendTurnPrompt('hello');
+      const earlyTime = { created: 1_100, completed: 1_200 };
+      const lateTime = { created: 1_300, completed: 1_400 };
+      const failed = {
+        id: 'retry-failed', type: 'assistant', finish: 'error',
+        error: { type: 'provider.transport', message: 'Provider stream disconnected' },
+        content: [{ type: 'text', text: 'Partial response' }],
+      };
+      const completed = {
+        id: 'retry-completed', type: 'assistant', finish: 'stop',
+        content: [{ type: 'text', text: 'Final response' }],
+      };
+      const attempts = outcome === 'recovered'
+        ? [{ ...failed, time: earlyTime }, { ...completed, time: lateTime }]
+        : [{ ...completed, time: earlyTime }, { ...failed, time: lateTime }];
+      vi.mocked(client.sessionMessages).mockResolvedValue(normalizeOpenCodeV2Messages([
+        { id: userId, type: 'user', text: 'hello', time: { created: 1_000 } },
+        ...attempts,
+        { id: 'retry-idle', type: 'idle', outcome: outcome === 'recovered' ? 'succeeded' : 'failed' },
+      ], sessionId));
+      if (outcome === 'recovered') {
+        await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: sessionId }));
+      } else {
+        await runtime.waitForTurnCompletion();
+      }
+      expect(events.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed')).toEqual([
+        expect.objectContaining({ kind: outcome === 'recovered' ? 'turn-complete' : 'turn-failed', turnId: 'retry-turn' }),
+      ]);
+      if (outcome === 'recovered') {
+        expect(events.filter(event => event.kind === 'transcript-agent-message-committed'
+          && event.localId === `opencode:${sessionId}:retry-completed`)).toEqual([
+          expect.objectContaining({ body: { type: 'message', message: 'Final response' } }),
+        ]);
+      }
+    } finally {
+      unsubscribe();
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  it('ignores settled accounting events from unrelated sessions on the same V2 server', async () => {
+    const client = createClient();
+    const runtime = await createRuntime({ client, dialect: 'v2', askQuestions: vi.fn() });
+    const foreignSessionId = 'unrelated-native-session';
+    vi.mocked(client.sessionMessages).mockResolvedValue(normalizeOpenCodeV2Messages([{
+      id: 'unrelated-assistant', type: 'assistant', finish: 'stop', time: { created: 1, completed: 2 },
+      model: { id: 'sonnet', providerID: 'anthropic' }, tokens: { input: 20, output: 5 }, content: [],
+    }], foreignSessionId));
+    const events: Array<{ kind: string }> = [];
+    const unsubscribe = runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+      await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.step.ended', {
+        sessionID: foreignSessionId, assistantMessageID: 'unrelated-assistant',
+      }));
+      expect(events.filter(event => event.kind === 'usage-observed')).toEqual([]);
+      expect(client.sessionMessages).not.toHaveBeenCalledWith({ sessionId: foreignSessionId });
+    } finally {
+      unsubscribe();
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  it('binds recorded live paid inferences to their admitted turn without assigning late accounting to a newer turn', async () => {
+    const client = createClient();
+    const history = recordedNativeHistory.history.body;
+    const user = history[0]!.info;
+    const assistant = history[1]!.info;
+    vi.mocked(client.sessionCreate).mockResolvedValue({ id: user.sessionID });
+    vi.mocked(client.sessionPromptAsync).mockResolvedValue({ id: user.id });
+    const runtime = await createRuntime({ client, askQuestions: vi.fn() });
+    const native = createOpenCodeSessionRuntime({
+      operations: runtime,
+      request: { kind: 'create', sessionId: 'happier-session-1', cwd: '/repo' },
+      disposeOperations: () => runtime.resetOrDisposeRuntime(),
+      runtimeCapabilities: {
+        sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+        tools: { delivery: 'native_mcp', support: 'supported' },
+      },
+    });
+    const events: Array<{ kind: string; turnId?: string }> = [];
+    const watcher = native.watch(event => events.push(event));
+    const publish = async (info: unknown) => runtime.handleProviderEvent({
+      type: 'message.updated', properties: { info },
+    });
+    const usage = () => events.filter(event => event.kind === 'usage-observed');
+    try {
+      runtime.beginTurnLifecycle('paid-turn');
+      await runtime.sendTurnPrompt('hello');
+      await publish(assistant);
+      expect(usage()).toMatchObject([{ turnId: 'paid-turn' }]);
+      // Unchanged native deliveries do not multiply accounting observations.
+      await publish(assistant);
+      expect(usage()).toHaveLength(1);
+      vi.mocked(client.sessionMessages).mockResolvedValue(history);
+      await runtime.handleProviderEvent({ type: 'session.idle', properties: { sessionID: user.sessionID } });
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'paid-turn' }));
+      // A revision of an already-correlated inference retains that proven owner.
+      await publish({ ...assistant, cost: (assistant.cost ?? 0) + 1 });
+      expect(usage().at(-1)).toMatchObject({ turnId: 'paid-turn' });
+      vi.mocked(client.sessionMessages).mockResolvedValue([]);
+      vi.mocked(client.sessionPromptAsync).mockResolvedValue({ id: 'next-native-user' });
+      runtime.beginTurnLifecycle('next-turn');
+      await runtime.sendTurnPrompt('next');
+      await publish({ ...assistant, cost: (assistant.cost ?? 0) + 2 });
+      expect(usage().at(-1)).toMatchObject({ turnId: 'paid-turn' });
+      await publish({ ...assistant, id: 'uncorrelated-old-answer', cost: (assistant.cost ?? 0) + 3 });
+      expect(usage().at(-1)).not.toHaveProperty('turnId');
+      await publish({ ...assistant, id: 'summary-answer', summary: true, parentID: 'next-native-user', cost: (assistant.cost ?? 0) + 4 });
+      expect(usage().at(-1)).not.toHaveProperty('turnId');
+    } finally {
+      watcher.dispose();
+      await native.dispose();
+    }
+  });
+
+  it.each(['success', 'failed'] as const)('publishes foreground V2 MCP calls and their %s result once across live and history delivery', async (outcome) => {
+    const runtime = await createRuntime({ client: createClient(), dialect: 'v2', askQuestions: vi.fn() });
+    const events: unknown[] = [];
+    const dispose = runtime.subscribeRuntimeEvents(event => events.push(event));
+    const native = createOpenCodeSessionRuntime({
+      operations: runtime,
+      request: { kind: 'create', sessionId: 'happier-session-1', cwd: '/repo' },
+      disposeOperations: () => runtime.resetOrDisposeRuntime(),
+      runtimeCapabilities: {
+        sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+        tools: { delivery: 'native_mcp', support: 'supported' },
+      },
+    });
+    const commits: unknown[] = [];
+    const projections: Promise<unknown>[] = [];
+    const project = createRuntimeTranscriptProjector();
+    const watcher = native.watch(event => {
+      if (event.kind !== 'tool-call' && event.kind !== 'tool-result') return;
+      projections.push(project({ event, provider: 'opencode', session: {
+        sessionId: 'happier-session-1',
+        // The durable transcript port is the persistence boundary; mapping/projection stay real.
+        enqueueAgentMessageCommitted: async (_provider, body) => {
+          commits.push(body);
+          return { persisted: true, delivered: true };
+        },
+      } }));
+    });
+    try {
+      runtime.beginTurnLifecycle('usage-turn');
+      // r159 OpenCode 2.2.7 persisted this code-mode tool shape (sanitized inputs/results).
+      // V2 session.tool.* frames carry the name on input.started.
+      const identity = { sessionID: 'provider-session-1', assistantMessageID: 'usage-message', id: 'usage-call' };
+      const input = { code: 'await tools.happier_action_execute({ actionId: "usage.query" })' };
+      const result = JSON.stringify({ accounting: { totals: { eventCount: 2235 } } });
+      const expectedOutput = outcome === 'success' ? { output: result } : { error: 'fixture refusal' };
+      for (const [type, data] of [
+        ['session.tool.input.started', { ...identity, name: 'execute' }],
+        ['session.tool.called', { ...identity, input, executed: true }],
+        [`session.tool.${outcome}`, { ...identity, content: [{ type: 'text', text: result }], error: 'fixture refusal', executed: true }],
+      ] as const) {
+        const normalized = normalizeOpenCodeV2Event(type, data);
+        await runtime.handleProviderEvent({ payload: normalized });
+      }
+      expect(events).toHaveLength(3);
+      // A durable snapshot of the same native call must not duplicate publication.
+      await runtime.handleProviderEvent({ type: 'message.part.updated', properties: { part: {
+        type: 'tool', sessionID: identity.sessionID, messageID: identity.assistantMessageID,
+        callID: identity.id, tool: 'execute',
+        state: { status: outcome === 'success' ? 'completed' : 'error', input, output: result },
+      } } });
+      expect(events).toMatchObject([
+        { kind: 'turn-start', turnId: 'usage-turn' },
+        { kind: 'tool-call', turnId: 'usage-turn', toolCallId: 'usage-call', toolName: 'execute', toolInput: input },
+        { kind: 'tool-result', turnId: 'usage-turn', toolCallId: 'usage-call',
+          output: expectedOutput,
+          ...(outcome === 'failed' ? { isError: true } : {}) },
+      ]);
+      await Promise.all(projections);
+      expect(commits).toMatchObject([
+        { type: 'tool-call', name: 'execute', input },
+        { type: 'tool-result', output: expectedOutput,
+          ...(outcome === 'failed' ? { isError: true } : {}) },
+      ]);
+    } finally {
+      watcher.dispose();
+      dispose();
+      await native.dispose();
+    }
+  });
+
+  it('omits current context when paid counters have no native total while retaining a measured zero total', async () => {
+    const client = createClient();
+    vi.mocked(client.sessionPromptAsync).mockResolvedValue({ id: 'native-paid-user' });
+    const runtime = await createRuntime({ client, askQuestions: vi.fn() });
+    const events: unknown[] = [];
+    const dispose = runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+      runtime.beginTurnLifecycle('partial-paid-turn');
+      await runtime.sendTurnPrompt('hello');
+      for (const total of [null, 0]) await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
+        id: `paid-${total}`, sessionID: 'provider-session-1', parentID: 'native-paid-user',
+        role: 'assistant', modelID: 'sonnet', time: { created: 100, completed: 200 }, tokens: { input: 12, output: 0, total },
+      } } });
+      const observations = events.filter(value => value && typeof value === 'object' && Reflect.get(value, 'kind') === 'usage-observed');
+      expect(observations).toMatchObject([{ tokens: { input: 12, total: null } }, { tokens: { total: 0 }, context: { usedTokens: 0 } }]);
+      expect(observations[0]).not.toHaveProperty('context');
+    } finally { dispose(); await runtime.resetOrDisposeRuntime(); }
+  });
+  it.each(['v1', 'v2'] as const)('withdraws unproven ChatGPT catalog rows without preventing an explicit native selection (%s)', async dialect => {
+    const config = buildOpenCodeV2ConnectedAuthConfigPart({ configHome: '/opencode', requestAuthProviders: ['openai'], directApiKeys: {} });
+    const nativeProviders = dialect === 'v1' ? asRecord(config.provider) : asRecord(config.providers);
+    const settings = asRecord(asRecord(nativeProviders?.openai)?.[dialect === 'v1' ? 'options' : 'settings']);
+    const openai = { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini' };
+    const sonnet = { id: 'sonnet', name: 'Sonnet' };
+    let otherProviderAvailable = true;
+    let chatGptRoute = true;
+    // The HTTP transport is the process boundary; decoding and catalog ownership stay real.
+    const nativeClient = createOpenCodeServerClient({ dialect, transport: {
+      fetch: vi.fn(async () => new Response()),
+      request: async request => {
+        const path = new URL(request.url, 'http://opencode.invalid').pathname;
+        const routeSettings = chatGptRoute ? settings : { baseURL: 'https://api.openai.com/v1' };
+        const value = dialect === 'v1'
+          ? { all: [{ id: 'openai', options: routeSettings, models: { [openai.id]: openai } }, ...(otherProviderAvailable ? [{ id: 'anthropic', models: { sonnet } }] : [])], connected: ['openai', 'anthropic'] }
+          : { data: path === '/api/model'
+            ? [{ ...openai, providerID: 'openai' }, ...(otherProviderAvailable ? [{ ...sonnet, providerID: 'anthropic' }] : [])]
+            : [{ id: 'openai', settings: routeSettings }, ...(otherProviderAvailable ? [{ id: 'anthropic' }] : [])] };
+        const response = new Response(JSON.stringify(value));
+        return { ok: true, status: 200, headers: {}, text: () => response.text(), json: () => response.json(), arrayBuffer: () => response.arrayBuffer() };
+      },
+    } });
+    const client = { ...createClient(), providersList: () => nativeClient.providersList() };
+    const runtime = await createRuntime({ client, dialect, askQuestions: vi.fn() });
+    expect(runtime.readModelCatalog().models).toMatchObject([{ id: 'anthropic/sonnet', name: 'Sonnet' }]);
+    await expect(runtime.updateSessionRuntimeConfig({ modelId: 'openai/gpt-5.4-mini' })).resolves.toBeDefined();
+    otherProviderAvailable = false;
+    await runtime.handleProviderEvent({ type: 'provider.updated', properties: {} });
+    expect(runtime.readModelCatalog().models).toBeNull();
+    chatGptRoute = false;
+    await runtime.handleProviderEvent({ type: 'provider.updated', properties: {} });
+    expect(runtime.readModelCatalog().models).toMatchObject([{ id: 'openai/gpt-5.4-mini' }]);
+    await runtime.resetOrDisposeRuntime();
+  });
+
+  it.each(['v1', 'v2'] as const)('preserves idle origin without foreground work for %s summarize', async (dialect) => {
+    const client = createClient();
+    const runtime = await createRuntime({ client, dialect, askQuestions: vi.fn() });
+    await runtime.updateSessionRuntimeConfig({ modelId: 'anthropic/sonnet' });
+    const historyRead = vi.spyOn(client, 'sessionMessages').mockClear();
+    const events: Array<{ kind: string; phase?: string; trigger?: string; turnId?: string }> = [];
+    runtime.subscribeRuntimeEvents((event) => events.push(event));
+    vi.mocked(client.sessionSummarize).mockImplementationOnce(async () => {
+      await runtime.handleProviderEvent({ type: 'session.status', properties: { sessionID: 'provider-session-1', status: { type: 'busy' } } });
+      if (dialect === 'v1') {
+        await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
+          id: 'summary-idle', sessionID: 'provider-session-1', role: 'assistant', summary: true,
+        } } });
+      }
+    });
+    await runtime.compactContext({ compactionId: 'idle-compact', trigger: 'idle' });
+    if (dialect === 'v2') {
+      expect(events.filter((event) => event.kind === 'context-compaction')).toMatchObject([
+        { phase: 'started', trigger: 'idle' },
+      ]);
+      await runtime.handleProviderEvent({ type: 'session.next.compaction.ended', properties: { sessionID: 'provider-session-1' } });
+    }
+    expect(events.filter((event) => event.kind === 'context-compaction')).toMatchObject([
+      { phase: 'started', trigger: 'idle' }, { phase: 'completed', trigger: 'idle' },
+    ]);
+    expect(events.some((event) => event.kind === 'turn-start' || event.kind === 'turn-complete')).toBe(false);
+    expect(events.every((event) => event.turnId === undefined)).toBe(true);
+    expect(client.sessionSummarize).toHaveBeenCalledTimes(1);
+    // V2 already reads terminal accounting; V1's summarize response settles directly.
+    expect(historyRead).toHaveBeenCalledTimes(dialect === 'v2' ? 1 : 0);
+    await runtime.resetOrDisposeRuntime();
+  });
+  it('settles admitted V2 idle compaction once when disposed', async () => {
+    const runtime = await createRuntime({ client: createClient(), dialect: 'v2', askQuestions: vi.fn() });
+    await runtime.updateSessionRuntimeConfig({ modelId: 'anthropic/sonnet' });
+    const events: Array<{ kind: string; phase?: string; trigger?: string }> = [];
+    runtime.subscribeRuntimeEvents((event) => events.push(event));
+    await runtime.compactContext({ compactionId: 'idle-dispose', trigger: 'idle' });
+    await runtime.resetOrDisposeRuntime();
+    expect(events.filter((event) => event.kind === 'context-compaction')).toMatchObject([
+      { phase: 'started', trigger: 'idle' }, { phase: 'cancelled', trigger: 'idle' },
+    ]);
+  });
+  it('keeps V1 idle origin when native busy and summary arrive after the HTTP response', async () => {
+    const client = createClient();
+    const runtime = await createRuntime({ client, dialect: 'v1', askQuestions: vi.fn() });
+    await runtime.updateSessionRuntimeConfig({ modelId: 'anthropic/sonnet' });
+    const historyRead = vi.spyOn(client, 'sessionMessages').mockClear();
+    const events: Array<{ kind: string; phase?: string; trigger?: string }> = [];
+    runtime.subscribeRuntimeEvents(event => events.push(event));
+    await runtime.compactContext({ compactionId: 'late-idle', trigger: 'idle' });
+    await runtime.handleProviderEvent({ type: 'session.status', properties: {
+      sessionID: 'provider-session-1', status: { type: 'busy' },
+    } });
+    await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
+      id: 'late-idle-summary', sessionID: 'provider-session-1', role: 'assistant', summary: true,
+    } } });
+    await runtime.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'provider-session-1' } });
+    expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
+      { phase: 'started', trigger: 'idle' }, { phase: 'completed', trigger: 'idle' },
+    ]);
+    expect(events.some(event => event.kind === 'turn-start' || event.kind === 'turn-complete')).toBe(false);
+    expect(historyRead).not.toHaveBeenCalled();
+    await runtime.compactContext({ compactionId: 'manual-after-idle', trigger: 'manual' });
+    expect(client.sessionSummarize).toHaveBeenCalledTimes(2);
+    expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
+      { phase: 'started', trigger: 'idle' }, { phase: 'completed', trigger: 'idle' },
+      { phase: 'started', trigger: 'manual' }, { phase: 'completed', trigger: 'manual' },
+    ]);
+    runtime.beginTurnLifecycle('foreground-after-idle');
+    expect(events.filter(event => event.kind === 'turn-start')).toMatchObject([{ turnId: 'foreground-after-idle' }]);
+    await runtime.resetOrDisposeRuntime();
+  });
   it('captures settled V2 compaction accounting from native history before the lifecycle early return', async () => {
     const client = createClient();
     const runtime = await createRuntime({ client, dialect: 'v2', askQuestions: vi.fn(async () => ({ status: 'cancelled' as const })) });
     const events: unknown[] = [];
     const dispose = runtime.subscribeRuntimeEvents((event) => events.push(event));
     vi.mocked(client.sessionMessages).mockResolvedValue(normalizeOpenCodeV2Messages([{ id: 'v2-paid', type: 'compaction',
-      status: 'completed', model: { providerID: 'anthropic', modelID: 'sonnet' }, time: { created: 100, completed: 200 },
+      status: 'completed', model: { providerID: 'anthropic', id: 'sonnet' }, time: { created: 100, completed: 200 },
       cost: 0.2, tokens: { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 4 } } }], 'provider-session-1'));
     await runtime.handleProviderEvent({ type: 'session.next.compaction.ended', properties: { sessionID: 'provider-session-1', messageID: 'v2-paid' } });
     expect(events.filter((value) => value && typeof value === 'object' && Reflect.get(value, 'kind') === 'usage-observed'))
       .toMatchObject([{ accounting: { nativeSessionId: 'provider-session-1', inferenceId: 'v2-paid', outputIncludesReasoning: false, historyComplete: false },
-        tokens: { total: 24, output: 5, reasoning: 2 }, cost: { estimatedUsd: 0.2 } }]);
+        tokens: { total: null, output: 5, reasoning: 2 }, cost: { estimatedUsd: 0.2 } }]);
     dispose(); await runtime.resetOrDisposeRuntime();
   });
   it('publishes paid compaction accounting before transcript suppression without step duplication', async () => {
@@ -145,7 +521,7 @@ describe('OpenCode native interactions', () => {
     await runtime.handleProviderEvent(event);
     await runtime.handleProviderEvent(event);
     expect(events.filter((value) => value && typeof value === 'object' && Reflect.get(value, 'kind') === 'usage-observed'))
-      .toMatchObject([{ accounting: { nativeSessionId: 'provider-session-1', inferenceId: 'paid-compaction', historyComplete: false }, tokens: { total: 22 }, cost: { estimatedUsd: 0.2 } }]);
+      .toMatchObject([{ accounting: { nativeSessionId: 'provider-session-1', inferenceId: 'paid-compaction', historyComplete: false }, tokens: { total: null }, cost: { estimatedUsd: 0.2 } }]);
     dispose(); await runtime.resetOrDisposeRuntime();
   });
   it('translates a provider question through the host owner and replies exactly once', async () => {
@@ -253,7 +629,7 @@ describe('OpenCode native interactions', () => {
     const events: Array<{ kind: string; phase?: string }> = [];
     const unsubscribe = runtime.subscribeRuntimeEvents((event) => events.push(event));
 
-    await runtime.compactContext({ compactionId: 'compact-1' });
+    await runtime.compactContext({ compactionId: 'compact-1', trigger: 'manual' });
 
     expect(client.sessionSummarize).toHaveBeenCalledWith({
       sessionId: 'provider-session-1',
@@ -274,7 +650,7 @@ describe('OpenCode native interactions', () => {
     const events: Array<{ kind: string; phase?: string; compactionId?: string }> = [];
     runtime.subscribeRuntimeEvents((event) => events.push(event));
 
-    await runtime.compactContext({ compactionId: 'compact-v2' });
+    await runtime.compactContext({ compactionId: 'compact-v2', trigger: 'manual' });
     expect(events.filter((event) => event.kind === 'context-compaction')).toEqual([
       expect.objectContaining({ phase: 'started', compactionId: 'compact-v2' }),
     ]);
@@ -300,7 +676,7 @@ describe('OpenCode native interactions', () => {
     });
 
     await expect(runtime.compactContext({
-      compactionId: 'compact-default-model',
+      compactionId: 'compact-default-model', trigger: 'manual',
     })).resolves.toBeUndefined();
 
     expect(client.sessionSummarize).toHaveBeenCalledWith({

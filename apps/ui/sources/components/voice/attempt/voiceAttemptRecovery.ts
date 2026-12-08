@@ -3,6 +3,7 @@ import { Linking, Platform } from 'react-native';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
+import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
 import type { VoiceConnectRecoveryTarget } from '@/components/voice/surface/resolveVoiceConnectRecoveryTarget';
 import type { VoiceSurfaceRecovery } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
@@ -13,30 +14,11 @@ import {
     VOICE_SETTINGS_PROVIDER_FOCUS_TARGET,
 } from '@/voice/settings/voiceSettingsRouteFocus';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import type { VoiceAttemptRecoveryRuntimeTarget } from '@/voice/agent/voiceAgentRecoveryTarget';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { canDispatchProviderRecoveryAction, dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
 
-/**
- * The Agent runtime a recovery would install, update or connect: the exact
- * contribution identity plus the exact machine it must be installed on.
- */
-export type VoiceAttemptRecoveryRuntimeTarget = Readonly<{
-    agentId: string;
-    pluginId: string;
-    machineId: string;
-    serverIdentityId: string;
-}>;
-
-export function resolveVoiceAttemptRecoveryRuntimeTarget(input: Readonly<{
-    agentRuntime: Readonly<{ localId: string; pluginId: string }> | null;
-    serverId: unknown;
-    machineId: unknown;
-}>): VoiceAttemptRecoveryRuntimeTarget | null {
-    const agentId = normalizeNonEmptyString(input.agentRuntime?.localId);
-    const pluginId = normalizeNonEmptyString(input.agentRuntime?.pluginId);
-    const machineId = normalizeNonEmptyString(input.machineId);
-    const serverIdentityId = resolvePortableServerIdentityForRoutingId(normalizeNonEmptyString(input.serverId));
-    return agentId && pluginId && machineId && serverIdentityId ? { agentId, pluginId, machineId, serverIdentityId } : null;
-}
+export { resolveVoiceAttemptRecoveryRuntimeTarget, type VoiceAttemptRecoveryRuntimeTarget } from '@/voice/agent/voiceAgentRecoveryTarget';
 
 export type VoiceAttemptRecoveryContext = Readonly<{
     connectRecoveryTarget: VoiceConnectRecoveryTarget;
@@ -46,6 +28,7 @@ export type VoiceAttemptRecoveryContext = Readonly<{
     /** The conversation the caller would start when nothing is running. */
     startSessionId: string | null;
     globalStartAuthorized: boolean;
+    providerError?: ProviderErrorV1;
 }>;
 
 /**
@@ -62,6 +45,10 @@ export function resolveVoiceAttemptRecoveryAvailable(
     context: VoiceAttemptRecoveryContext,
 ): boolean {
     if (recovery === null) return false;
+    // Connected Services already chose Connect; provider metadata does not replace that remedy.
+    if (context.providerError && recovery.kind !== 'connect_agent') return canDispatchProviderRecoveryAction(context.providerError, {
+        retry: resolveVoiceAttemptRetrySessionId(context) !== null,
+    });
     switch (recovery.kind) {
         case 'connect_agent':
             return context.connectRecoveryTarget.kind !== 'unavailable';
@@ -70,6 +57,7 @@ export function resolveVoiceAttemptRecoveryAvailable(
             return context.runtimeRecoveryTarget !== null;
         case 'retry':
         case 'reconnect':
+        case 'select_execution_machine':
             return normalizeNonEmptyString(context.attemptSessionId) !== null
                 || normalizeNonEmptyString(context.startSessionId) !== null
                 || context.globalStartAuthorized;
@@ -104,6 +92,9 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
     expectedAttempt?: string | null;
     isCurrent?: () => boolean;
     recoveryAction: VoiceMachineRecoveryAction | null;
+    errorReason?: string | null;
+    /** The cause's second remedy (its `alternate`), not its leading one. */
+    choice?: 'primary' | 'alternate';
     /**
      * A provider the user selected but has not finished connecting: the same
      * problem as a failed attempt, before it has had a chance to fail. Voice
@@ -116,6 +107,19 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
     const { context, navigate, recoveryAction, setupIncomplete } = params;
     if (params.isCurrent?.() === false) return false;
     if ('expectedAttempt' in params && !voiceSessionManager.matchesAttempt(params.expectedAttempt ?? null)) return false;
+    const retrySessionId = resolveVoiceAttemptRetrySessionId(context);
+    const retry = retrySessionId === null ? undefined : async () => { await voiceSessionManager.retry(retrySessionId); };
+    if (params.choice === 'alternate') {
+        if (recoveryAction !== 'select_execution_machine') return false;
+        await navigate(VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET);
+        return true;
+    }
+    const providerError = context.providerError;
+    if (providerError && recoveryAction !== 'connect_agent') return await dispatchProviderRecoveryAction({
+        error: providerError,
+        router: { push: href => { fireAndForget(Promise.resolve(navigate(href))); } },
+        ...(retry ? { retry } : {}),
+    });
         const connectAgentRuntime = opensAgentRuntimeSettings(recoveryAction, context);
         if (recoveryAction === 'connect_agent' && !connectAgentRuntime) {
             if (context.connectRecoveryTarget.kind === 'unavailable') return false;
@@ -149,36 +153,33 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
             await navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
             return true;
         }
-        if (recoveryAction === 'select_execution_machine') {
-            await navigate(VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET);
-            return true;
-        }
         if (recoveryAction === 'select_speech_engine') {
             await navigate(buildSettingHref(SETTINGS_ROUTES.voiceConversations, VOICE_CONVERSATIONS_SETTINGS.settings.sttProvider));
             return true;
         }
         if (recoveryAction === 'open_settings' || recoveryAction === 'open_settings_then_reconnect') {
+            if (params.errorReason?.toLowerCase() === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {
+                await navigate(buildSettingHref(SETTINGS_ROUTES.voiceConversations, VOICE_CONVERSATIONS_SETTINGS.settings.agent));
+                return true;
+            }
             if (Platform.OS === 'web') {
-                await navigate(SETTINGS_ROUTES.voice);
+                await navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
                 return true;
             }
             await Linking.openSettings().catch(async () => {
-                if (params.isCurrent?.() !== false) await navigate(SETTINGS_ROUTES.voice);
+                if (params.isCurrent?.() !== false) await navigate(VOICE_SETTINGS_PROVIDER_FOCUS_TARGET);
             });
             return params.isCurrent?.() !== false;
         }
-        if (recoveryAction === 'retry' || recoveryAction === 'reconnect') {
+        if (recoveryAction === 'retry' || recoveryAction === 'reconnect' || recoveryAction === 'select_execution_machine') {
             /*
              * The running attempt first, then the caller's stated target. A retry
              * that fell back to the global start whenever no attempt was running
              * would start a *different* conversation from the one the surface
              * named — the retarget the attempt contract forbids.
              */
-            const retrySessionId = normalizeNonEmptyString(context.attemptSessionId)
-                ?? normalizeNonEmptyString(context.startSessionId)
-                ?? (context.globalStartAuthorized ? '' : null);
-            if (retrySessionId === null) return false;
-            await voiceSessionManager.retry(retrySessionId);
+            if (!retry) return false;
+            await retry();
             return true;
         }
         if (setupIncomplete) {
@@ -186,6 +187,12 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
             return true;
         }
         return false;
+}
+
+function resolveVoiceAttemptRetrySessionId(context: VoiceAttemptRecoveryContext): string | null {
+    return normalizeNonEmptyString(context.attemptSessionId)
+        ?? normalizeNonEmptyString(context.startSessionId)
+        ?? (context.globalStartAuthorized ? '' : null);
 }
 
 export function createVoiceAttemptRecoveryDispatch(params: Parameters<typeof executeVoiceAttemptRecovery>[0]): () => Promise<boolean> {

@@ -282,19 +282,31 @@ export async function readAzurePoliciesSurface(
   }>,
   dependencies: AzureDetailReadDependenciesV1,
 ): Promise<AzureDetailReadResultV1<AzurePoliciesReadV1>> {
-  const statuses = await requestJson(dependencies, {
-    resource: 'statuses',
-    project: input.project,
-    repositoryId: input.repositoryId,
-    pullRequestId: input.pullRequestId,
-  });
+  const artifactId =
+    `vstfs:///CodeReview/CodeReviewId/${input.projectId}/${String(input.pullRequestId)}`;
+  const [statuses, firstEvaluations] = await Promise.all([
+    requestJson(dependencies, {
+      resource: 'statuses',
+      project: input.project,
+      repositoryId: input.repositoryId,
+      pullRequestId: input.pullRequestId,
+    }),
+    requestJson(
+      dependencies,
+      { resource: 'policyEvaluations', project: input.project },
+      {
+        // The documented artifact identifier for a pull request's code review.
+        artifactId,
+        $top: AZURE_POLICY_EVALUATIONS_PAGE_SIZE_V1,
+        $skip: 0,
+      },
+    ),
+  ]);
   if (!statuses.ok) return statuses;
   const statusCollection = readCollection(statuses.value.body, 'status');
   if (!statusCollection.ok) return statusCollection;
   const projectedStatuses = projectAzureStatusRows(statusCollection.value, AZURE_DETAIL_BOUNDS_V1);
 
-  const artifactId =
-    `vstfs:///CodeReview/CodeReviewId/${input.projectId}/${String(input.pullRequestId)}`;
   const projectedEvaluationRows: AzureProjectedPolicyEvaluationRowV1[] = [];
   const seenEvaluationIds = new Set<string>();
   let evaluationOmissions = 0;
@@ -314,16 +326,18 @@ export async function readAzurePoliciesSurface(
   });
 
   for (;;) {
-    const evaluations = await requestJson(
-      dependencies,
-      { resource: 'policyEvaluations', project: input.project },
-      {
-        // The documented artifact identifier for a pull request's code review.
-        artifactId,
-        $top: AZURE_POLICY_EVALUATIONS_PAGE_SIZE_V1,
-        $skip: skip,
-      },
-    );
+    const evaluations = skip === 0
+      ? firstEvaluations
+      : await requestJson(
+        dependencies,
+        { resource: 'policyEvaluations', project: input.project },
+        {
+          // The documented artifact identifier for a pull request's code review.
+          artifactId,
+          $top: AZURE_POLICY_EVALUATIONS_PAGE_SIZE_V1,
+          $skip: skip,
+        },
+      );
     if (!evaluations.ok) {
       // A cancellation/deadline invalidates the entire mounted invocation. Retaining the status
       // section is useful only for an ordinary evaluation failure while the panel remains current;

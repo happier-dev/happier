@@ -7,7 +7,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { RepositoryTreeToolbar } from '@/components/workspaces/files/repositoryTree/RepositoryTreeToolbar';
 import { RepositoryTreeCreateMenu, type RepositoryTreeCreateMenuItemId } from '@/components/workspaces/files/repositoryTree/RepositoryTreeCreateMenu';
-import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { selectScmChangedFiles } from '@/scm/scmStatusFiles';
 import { SearchResultsList } from '@/components/workspaces/files/repositoryTree/SearchResultsList';
 import { Modal } from '@/modal';
@@ -19,8 +19,10 @@ import { workspaceFileSearchCache } from '@/sync/domains/workspaces/files/worksp
 import { useWorkspaceFileQuery } from '@/sync/domains/workspaces/files/useWorkspaceFileQuery';
 import { UNIVERSAL_SEARCH_PAGE_SIZE } from '@/components/appShell/search/universalSearchResult';
 import { workspaceCreateDirectory, workspaceWriteFile } from '@/sync/ops/workspaceFileSystem';
+import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { isSafeWorkspaceRelativePath } from '@/utils/path/isSafeWorkspaceRelativePath';
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { useManagedMachineName } from '@/components/approvals/approvalReferenceReading';
 import { storage, useActiveServerAccountScope, useLocalSetting, useServerScopedMachine, useWorkspaceRepositoryTreeExpandedPaths } from '@/sync/domains/state/storage';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -29,7 +31,7 @@ import { createActionApprovalContinuation } from '@/components/approvals/actionA
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { usePaneHeaderSlotContent, type PaneHeaderLine } from '@/components/appShell/panes/paneHeaderSlot';
-import { CheckoutReachabilityLine, CheckoutReachabilityScope, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
+import { CheckoutReachabilityLine, CheckoutReachabilityScope, describeCheckoutUnreachable, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
 import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
@@ -62,6 +64,10 @@ import {
     subscribeIrohMachineTransferLifecycleAvailability,
 } from '@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle';
 import { WorkspaceRepositoryTreeList, type WorkspaceRepositoryTreeWebDropTarget } from './WorkspaceRepositoryTreeList';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { GallerySkeleton } from '@/components/workspaces/files/gallery/GallerySkeleton';
+import { usePaneContentInsetPx } from '@/components/ui/lists/listPresentation';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 export type WorkspaceRepositoryTreeBrowserViewProps = Readonly<{
     /**
@@ -115,6 +121,18 @@ export type WorkspaceRepositoryTreeBrowserViewProps = Readonly<{
      * page's table — compact controls without another search, the name goes into the folder, the chevron opens it inline —
      * keeping this browser's row actions, uploads, drops and transfers.
      */
+    /**
+     * A host's gallery wiring (lab pr974): where a folder's "Open as gallery" lands when there is room beside (a Session
+     * opens a Details tab), and this Session's Media for the toolbar's Media option. Without `openFolder` the pane itself
+     * switches to the folder's gallery (a phone, a Project's Files).
+     */
+    gallery?: Readonly<{
+        openFolder?: ((path: string, event?: unknown) => void) | null;
+        openFolderBeside?: ((path: string, event?: unknown) => void) | null;
+        media?: React.ReactNode;
+        openMediaBeside?: ((event?: unknown) => void) | null;
+        targetSession?: SessionAddress | null;
+    }> | null;
     folderPage?: Readonly<{
         path: string;
         onOpenFolder: (path: string) => void;
@@ -137,6 +155,10 @@ export type WorkspaceRepositoryTreeBrowserViewProps = Readonly<{
 }>;
 
 const FILL_BODY_STYLE = { flex: 1, minHeight: 0 } as const;
+// The gallery loads when a pane first shows one: the tree's own Files pane stays as light as before.
+const FolderGalleryView = retryableLazy(async () => ({
+    default: (await import('@/components/workspaces/files/gallery/FolderGalleryView')).FolderGalleryView,
+}));
 const COMPOSED_BODY_STYLE = { flexGrow: 0, flexShrink: 1, minHeight: 0 } as const;
 
 function BrowserPaneHeader(props: Readonly<{ action: React.ReactNode; line?: PaneHeaderLine | null }>) {
@@ -146,6 +168,7 @@ function BrowserPaneHeader(props: Readonly<{ action: React.ReactNode; line?: Pan
 
 export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRepositoryTreeBrowserViewProps) => {
     const { theme } = useUnistyles();
+    const paneInsetPx = usePaneContentInsetPx();
     const homeApplicationCarrierEligibility = useLocalSetting('homeApplicationCarrierEligibility');
     const [treeReloadNonce, setTreeReloadNonce] = React.useState(0);
     const [treeRootLoading, setTreeRootLoading] = React.useState(false);
@@ -156,10 +179,11 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
     // re-run them every render — the primitive props they used to depend on could not.
     const workspaceScope = React.useMemo(
         () => props.scope,
-        [props.scope.serverId, props.scope.machineId, props.scope.rootPath],
+        [props.scope.serverId, props.scope.machineId, props.scope.rootPath, props.scope.workspace],
     );
     const { visibilityMode, setVisibilityMode, gitIgnoreAvailable, setGitIgnoreAvailable, revealedPaths, revealPath, latestRequest,
         changedOnly: storedChangedOnly, setChangedOnly: setShowChangedOnly, detailsMode, setDetailsMode,
+        view: storedView, setView, showGallery, galleryPath,
         searchQuery: uncontrolledSearchQuery, setSearchQuery: setUncontrolledSearchQuery } = useRepositoryTreeBrowserState(tryBuildWorkspaceCacheKey(workspaceScope) ?? '');
     // Changed-only and file-query modes belong to the tree; a Code page always lists its folder.
     const machine = useServerScopedMachine(workspaceScope.serverId, workspaceScope.machineId);
@@ -169,7 +193,8 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
     const reachability = useCheckoutReachability(workspaceScope);
     // A widget body is the folder itself (lab p-overview HOME): its tools live on the Code page.
     const widget = useIsWidgetFrameBody();
-    const workspaceScmController = useWorkspaceScmSnapshotController(props.scmSnapshot === undefined && machineRpcTargetAvailable ? workspaceScope : null);
+    const workspaceScmController = useWorkspaceScmSnapshotController(props.scmSnapshot === undefined && props.effectsEnabled !== false
+        && (workspaceScope.workspace || machineRpcTargetAvailable) ? workspaceScope : null);
     const effectiveScmSnapshot = props.scmSnapshot !== undefined ? props.scmSnapshot : workspaceScmController.snapshot ?? null;
     // The one changed-file count (the header's, Git's): unknown keeps the All | Changed control, a known
     // zero (or no repository) hides it and shows every file (lab FB1z).
@@ -178,6 +203,9 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
             : selectScmChangedFiles(effectiveScmSnapshot).length || 'none' as const;
     // Changed only belongs to the tree; a Code page always lists its folder.
     const showChangedOnly = props.folderPage ? false : storedChangedOnly && changedCount !== 'none';
+    // A gallery belongs to a pane's Files, never to a Code page or a widget; Media only where the host has one.
+    const galleryHost = props.folderPage ? null : props.gallery ?? null;
+    const view = props.folderPage ? 'list' : storedView === 'media' && !galleryHost?.media ? 'list' : storedView;
     const launchQuickOpen = useQuickOpenFilesLauncher({ scope: workspaceScope, sessionId: props.sessionId });
     const serverSnapshot = useServerFeaturesSnapshotForServerId(workspaceScope.serverId, {
         enabled: Boolean(workspaceScope.serverId) && machineRpcTargetAvailable,
@@ -214,7 +242,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         irohApplicationSupported: machine?.kind === 'ephemeral_session_runner'
             ? runnerFiniteTransferRpcDeclared : isMachineDaemonIrohTransferApplicationSupported(machine?.daemonState),
     });
-    const transferActionsAvailable = props.transferEffectsEnabled !== false && machineRpcTargetAvailable && transferPreselection.kind !== 'unavailable';
+    const transferActionsAvailable = !workspaceScope.workspace && props.transferEffectsEnabled !== false && machineRpcTargetAvailable && transferPreselection.kind !== 'unavailable';
 
     const workspaceExpandedPaths = useWorkspaceRepositoryTreeExpandedPaths(workspaceScope);
 
@@ -390,7 +418,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
             };
             let res: Awaited<ReturnType<typeof workspaceWriteFile>>;
             try {
-                res = await whileCreating(lifetime.signal, workspaceWriteFile(workspaceScope, path, '', null, { signal: lifetime.signal }));
+                res = await whileCreating(lifetime.signal, workspaceWriteFile(workspaceFileSystemTargetFromScope(workspaceScope), path, '', null, { signal: lifetime.signal }));
             } catch (error) {
                 if (lifetime.isCurrent()) Modal.alert(t('common.error'), error instanceof Error ? error.message : t('files.createFileFailed'));
                 return;
@@ -402,6 +430,9 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                         ? createActionApprovalContinuation<Awaited<ReturnType<typeof workspaceWriteFile>>, 'daemon.filesystem.writeFile'>({
                             artifactId: res.approvalArtifactId, actionId: 'daemon.filesystem.writeFile', scope: lifetime.scope,
                             refreshAfterExecution: false,
+                            onFailed: (code, failure) => {
+                                if (lifetime.isCurrent()) Modal.alert(t('common.error'), failure?.error || code);
+                            },
                             onSucceeded: value => {
                                 if (!lifetime.isCurrent()) return;
                                 if (value.success) complete();
@@ -443,7 +474,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                 setExpandedPaths(nextExpanded.includes(directoryPath) ? nextExpanded : [...nextExpanded, directoryPath]);
                 refresh();
             };
-            const res = await whileCreating(lifetime.signal, workspaceCreateDirectory(workspaceScope, directoryPath));
+            const res = await whileCreating(lifetime.signal, workspaceCreateDirectory(workspaceFileSystemTargetFromScope(workspaceScope), directoryPath));
             if (!lifetime.isCurrent()) return;
             if (!res.success) {
                 if (res.errorCode === 'approval_required' && res.approvalArtifactId) {
@@ -451,6 +482,9 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                         ? createActionApprovalContinuation<Awaited<ReturnType<typeof workspaceCreateDirectory>>, 'daemon.filesystem.createDirectory'>({
                             artifactId: res.approvalArtifactId, actionId: 'daemon.filesystem.createDirectory', scope: lifetime.scope,
                             refreshAfterExecution: false,
+                            onFailed: (code, failure) => {
+                                if (lifetime.isCurrent()) Modal.alert(t('common.error'), failure?.error || code);
+                            },
                             onSucceeded: value => {
                                 if (!lifetime.isCurrent()) return;
                                 if (value.success) complete();
@@ -468,7 +502,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
     }, [captureCreateLifetime, requestCreatePath, whileCreating, actionApproval.requestApproval, allowCreateActions, refresh, setExpandedPaths, workspaceScope, revealPath]);
 
     const transfers = useWorkspaceFileTransfers({
-        workspaceScope,
+        workspaceScope: workspaceScope.workspace ? null : workspaceScope,
         onResolveUploadConflicts: showUploadConflictResolutionDialog,
         onAfterUploadSuccess: refresh,
     });
@@ -480,7 +514,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         onExpandedPathsChange: setExpandedPaths,
         onRequestRefresh: refresh,
         onActionApproval: actionApproval.requestApproval,
-        onRequestDownload: handleRequestDownload,
+        onRequestDownload: workspaceScope.workspace ? undefined : handleRequestDownload,
     });
 
     const startWebUploads = React.useCallback(async (files: readonly File[], destinationDir: string) => {
@@ -634,6 +668,37 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         } : null,
     }), [fileMenuAccountScope, props.fileLinkTarget, sessionIdForFiles, workspaceScope]);
 
+    const openGalleryFolder = galleryHost?.openFolder ?? null;
+    const openFolderAsGallery = React.useMemo(() => props.folderPage ? null
+        : (path: string, event?: unknown) => (openGalleryFolder ? openGalleryFolder(path, event) : showGallery(path)),
+    [openGalleryFolder, props.folderPage, showGallery]);
+    const openGalleryFolderBeside = galleryHost?.openFolderBeside ?? null;
+    const openFolderBeside = React.useMemo(() => openGalleryFolderBeside ? (path: string, event?: unknown) => {
+        openGalleryFolderBeside(path, event);
+        // The folder now has the big view; the pane goes back to its list with that folder in view (lab SG2e).
+        setView('list');
+        if (path) handleRevealPath(path, true);
+    } : null, [handleRevealPath, openGalleryFolderBeside, setView]);
+    const openGalleryMediaBeside = galleryHost?.openMediaBeside ?? null;
+    const openMediaBeside = React.useMemo(() => openGalleryMediaBeside ? (event?: unknown) => {
+        openGalleryMediaBeside(event);
+        // Media moves into Details; the pane returns to the files instead of drawing the same grid twice (lab SG2f).
+        setView('list');
+    } : null, [openGalleryMediaBeside, setView]);
+    const showFolderAsList = React.useCallback((path: string) => {
+        setView('list');
+        if (path) handleRevealPath(path, true);
+    }, [handleRevealPath, setView]);
+    const changeChangedOnly = React.useCallback((next: boolean) => {
+        if (view === 'media') setView('list');
+        setShowChangedOnly(next);
+    }, [setShowChangedOnly, setView, view]);
+    const galleryToolbar = React.useMemo(() => galleryHost ? {
+        galleryView: { mode: view === 'gallery' ? 'gallery' as const : 'list' as const,
+            onChange: (mode: 'list' | 'gallery') => (mode === 'gallery' ? showGallery(galleryPath) : setView('list')) },
+        media: galleryHost.media ? { selected: view === 'media', onSelect: () => setView('media') } : null,
+        onOpenMediaBeside: openMediaBeside,
+    } : null, [galleryHost, galleryPath, openMediaBeside, setView, showGallery, view]);
     const defaultRenderRowActions = React.useCallback<NonNullable<WorkspaceRepositoryTreeBrowserViewProps['renderRowActions']>>((node, control) => {
         if (node.type !== 'file' && node.type !== 'directory') return null;
         const nodeKind: 'file' | 'directory' = node.type === 'file' ? 'file' : 'directory';
@@ -652,7 +717,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                 fileMenuContext={nodeKind === 'file' ? { ...fileMenuContext,
                     machineReachable: machineRpcTargetAvailable,
                     open: fileMenuContext?.open ?? (() => handleTreeOpenFile(node.path)),
-                } : undefined}
+                } : openFolderAsGallery ? { openAsGallery: () => openFolderAsGallery(node.path) } : undefined}
                 folderCreation={nodeKind === 'directory' ? { newFolder: allowCreateActions, upload: transferActionsAvailable } : null}
                 onSelect={(itemId) => {
                     if (itemId === 'repository-tree-menuitem-new-folder') createFolder(node.path);
@@ -662,14 +727,20 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                 control={control}
             />
         );
-    }, [allowCreateActions, createFolder, handleTreeOpenFile, machineRpcTargetAvailable, props.buildFileMenuContext, props.fileHref, rowActions, rowShareTarget, transferActionsAvailable, uploadInto]);
+    }, [allowCreateActions, createFolder, handleTreeOpenFile, machineRpcTargetAvailable, openFolderAsGallery, props.buildFileMenuContext, props.fileHref, rowActions, rowShareTarget, transferActionsAvailable, uploadInto]);
 
     // This pane has no header of its own, so its + menu ends the toolbar (the session pane's header carries it).
-    const machineName = props.machineName ?? (machine ? getMachineDisplayName(machine).trim() || null : null);
+    // Only a real name goes into "Couldn't list files on {machine}": a Machine still loading has a placeholder title,
+    // never a name (owner 11-15, MOBILE-FIX-1115 H4: "Couldn't list files on Loading…").
+    // An attached workspace's files live in the workspace, so states name it rather than its controller (remote workspaces F7).
+    const managedWorkspaceName = useManagedMachineName(workspaceScope.workspace ? workspaceScope.serverId : null,
+        workspaceScope.workspace?.managedId ?? null);
+    const machineName = props.machineName ?? (workspaceScope.workspace ? managedWorkspaceName : readDisplayedMachineName(machine));
     const createMenuSelectRef = React.useRef(onSelectCreateMenuItem);
     createMenuSelectRef.current = onSelectCreateMenuItem;
     const selectCreateMenuItem = React.useCallback((itemId: RepositoryTreeCreateMenuItemId) => createMenuSelectRef.current(itemId), []);
     const rootLabel = props.rootLabel ?? t('files.projectRoot');
+    const unreachableReason = reachability.unreachable ? describeCheckoutUnreachable(reachability) : null;
     const createMenu = React.useMemo(() => (
         <RepositoryTreeCreateMenu
             createEnabled={allowCreateActions}
@@ -677,9 +748,10 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
             uploadEnabled={transferActionsAvailable}
             isWeb={Platform.OS === 'web'}
             uploadDestinationLabel={uploadDestinationDir || rootLabel}
+            unavailableReason={unreachableReason}
             onSelect={selectCreateMenuItem}
         />
-    ), [allowCreateActions, pendingCreateSignal, transferActionsAvailable, uploadDestinationDir, rootLabel, selectCreateMenuItem]);
+    ), [allowCreateActions, pendingCreateSignal, transferActionsAvailable, uploadDestinationDir, rootLabel, unreachableReason, selectCreateMenuItem]);
     const showAllFiles = React.useCallback(() => setShowChangedOnly(false), [setShowChangedOnly]);
     const composed = folderPage && !widget ? folderPage.compose ?? null : null;
     // What is waiting on an approval, named. A composed page carries it in its own bar (no row pushes
@@ -711,9 +783,8 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
             visibility={{ mode: visibilityMode, available: gitIgnoreAvailable, onChange: setVisibilityMode }}
         />
     ) : null;
-    // A composed page sizes its sheet to the listing (a short folder ends after its last row) and lets a
-    // long one fill the page and scroll inside it; a pane host keeps filling its pane.
-    const bodyFill = composed ? COMPOSED_BODY_STYLE : FILL_BODY_STYLE;
+    // Web composition fits short listings; native recyclers and pane hosts fill their viewport.
+    const bodyFill = composed && Platform.OS === 'web' ? COMPOSED_BODY_STYLE : FILL_BODY_STYLE;
     const dropZone = (
         <WebDropTargetView testID="repository-tree-drop-zone" style={bodyFill} {...dropZoneHandlersWithRoot}>
             <View style={[bodyFill, { position: 'relative' }]}>
@@ -813,10 +884,11 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                     showSearch={showSearchBar}
                     changedOnly={showChangedOnly}
                     changedCount={changedCount}
-                    onChangedOnlyChange={setShowChangedOnly}
+                    onChangedOnlyChange={changeChangedOnly}
                     detailsMode={detailsMode}
                     onDetailsModeChange={setDetailsMode}
-                    onCollapseAll={!showChangedOnly && expandedPaths.length > 0 ? collapseAll : null}
+                    onCollapseAll={!showChangedOnly && view === 'list' && expandedPaths.length > 0 ? collapseAll : null}
+                    {...galleryToolbar}
                     onRefresh={refresh}
                     refreshing={treeRootLoading}
                     trailing={props.createMenuPlacement === 'paneHeader' ? undefined : createMenu}
@@ -861,7 +933,25 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                     })}
                 </>
             ) : null}
-            {composed ? composed({ controls: composedControls, body: dropZone, status: actionApproval.approvalId ? approvalNotice('inline') : null }) : dropZone}
+            {composed ? composed({ controls: composedControls, body: dropZone, status: actionApproval.approvalId ? approvalNotice('inline') : null })
+                : view === 'media' && galleryHost?.media && !shouldShowSearchResults ? galleryHost.media
+                : view === 'gallery' && !shouldShowSearchResults ? (
+                    <React.Suspense fallback={<GallerySkeleton insetPx={paneInsetPx} />}>
+                    <FolderGalleryView
+                        scope={workspaceScope}
+                        folderPath={galleryPath}
+                        rootLabel={rootLabel}
+                        online={machineRpcTargetAvailable}
+                        presentation="pane"
+                        machineName={machineName}
+                        onNavigate={showGallery}
+                        onShowAsList={showFolderAsList}
+                        onOpenBeside={openFolderBeside}
+                        onOpenFile={props.onOpenFile}
+                        targetSession={galleryHost?.targetSession ?? null}
+                    />
+                    </React.Suspense>
+                ) : dropZone}
         </View>
         </CheckoutReachabilityScope>
     );

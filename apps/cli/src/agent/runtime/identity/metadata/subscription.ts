@@ -48,15 +48,25 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   let lastPublishedFacets: unknown = undefined;
   let capabilitySelection = params.capabilitySelection;
   let disposed = false;
+  type PublicationUpdate = (metadata: Metadata) => Metadata;
+  const startupUpdates: PublicationUpdate[] = [];
+  let replayingStartup = true;
+  const commitPublication = (updater: PublicationUpdate, fact: string): void => {
+    void params.session.updateMetadata(updater).catch(() => {
+      logger.infoFile('[RuntimePublication] Owner metadata publication unavailable', { fact });
+    });
+  };
+  const publishMetadata = (updater: PublicationUpdate, fact: string): void => {
+    if (replayingStartup) startupUpdates.push(updater);
+    else commitPublication(updater, fact);
+  };
   const publishCapabilitySelection = (): void => {
     if (!capabilitySelection || params.publishOwnerMetadata === false || disposed) return;
     const facts = SessionCapabilityAgentFactsV1Schema.parse(capabilitySelection);
-    void params.session.updateMetadata(metadata => {
+    publishMetadata(metadata => {
       const capabilities = metadata.agentRuntimeCapabilitiesV1;
       return { ...metadata, agentRuntimeCapabilitiesV1: { ...(capabilities ?? {}), capabilitySelection: facts } };
-    }).catch(() => {
-      logger.debug('[RuntimePublication] Capability selection facts publication unavailable');
-    });
+    }, 'capabilitySelection');
   };
   publishCapabilitySelection();
 
@@ -179,13 +189,9 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
           return;
         }
         lastPublishedCapabilities = nextCapabilities;
-        void params.session.updateMetadata((metadata) => updateRuntimePublicationMetadata(
-          metadata,
-          'agentRuntimeCapabilitiesV1',
-          nextCapabilities,
-        )).catch(() => {
-          logger.debug('[RuntimePublication] Native capabilities publication unavailable');
-        });
+        publishMetadata(metadata => updateRuntimePublicationMetadata(
+          metadata, 'agentRuntimeCapabilitiesV1', nextCapabilities,
+        ), 'runtimeCapabilities');
         return;
       }
 
@@ -195,13 +201,18 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
         return;
       }
       lastPublishedFacets = nextFacets;
-      void params.session.updateMetadata((metadata) => updateRuntimePublicationMetadata(
-        metadata,
-        'agentRuntimeFacetsV1',
-        nextFacets,
-      ));
+      publishMetadata(metadata => updateRuntimePublicationMetadata(
+        metadata, 'agentRuntimeFacetsV1', nextFacets,
+      ), 'runtimeFacets');
     },
   );
+
+  // The host hub replays its current capability and facet snapshots synchronously
+  // on subscription. Commit those facts together before allowing live updates.
+  replayingStartup = false;
+  if (startupUpdates.length > 0) {
+    commitPublication(metadata => startupUpdates.reduce((next, update) => update(next), metadata), 'startup');
+  }
 
   const unsubscribe = () => {
     disposed = true;
@@ -211,11 +222,9 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     observeRuntimeEvent,
     async waitForProviderSessionIdPublication(providerSessionId: string, signal: AbortSignal): Promise<void> {
       signal.throwIfAborted();
-      const publication = nativeIdentityPublication;
       const unavailable = () => Object.assign(new Error('Native Session identity publication is unavailable'), {
         code: 'native_agent_identity_publication_unavailable',
       });
-      if (disposed || publication?.providerSessionId !== providerSessionId) throw unavailable();
       let onAbort: (() => void) | undefined;
       const aborted = new Promise<never>((_resolve, reject) => {
         onAbort = () => reject(signal.reason);
@@ -223,10 +232,18 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
         if (signal.aborted) onAbort();
       });
       try {
-        const result = await Promise.race([publication.result, aborted]);
-        signal.throwIfAborted();
-        if (disposed || nativeIdentityPublication !== publication) throw unavailable();
-        if (!result.ok) throw Object.assign(unavailable(), { cause: result });
+        while (true) {
+          const publication = nativeIdentityPublication;
+          if (disposed || publication?.providerSessionId !== providerSessionId) throw unavailable();
+          const result = await Promise.race([publication.result, aborted]);
+          signal.throwIfAborted();
+          if (disposed || nativeIdentityPublication?.providerSessionId !== providerSessionId) throw unavailable();
+          // Learning the transcript path upgrades this same native identity.
+          // Its current write, rather than the earlier path-less write, owns admission.
+          if (nativeIdentityPublication !== publication) continue;
+          if (!result.ok) throw Object.assign(unavailable(), { cause: result });
+          return;
+        }
       } finally {
         if (onAbort) signal.removeEventListener('abort', onAbort);
       }

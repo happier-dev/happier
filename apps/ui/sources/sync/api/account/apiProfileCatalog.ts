@@ -1,3 +1,4 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import {
     PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileReferenceGuardReadResponseV1Schema, ProfileRowsListResponseV1Schema,
     ProfileRowMutationResponseV1Schema, ProfileRowMutationV1Schema, sealProfileRecordContentV1, ProfileSecretPromotionRequiredError,
@@ -5,11 +6,10 @@ import {
     type ProfileRecordV1, type ProfileRowMutationV1, type ProfileRowsListResponseV1,
 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { loadProfileCatalogV1, type ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
-import { core } from 'zod/mini';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { isLegacyProfileSourcePreservingCloneV1, loadAiLaunchProfileArtifacts, removeProfilePreferenceReferencesV1, readLegacyProfileRecordsV1,
@@ -19,12 +19,13 @@ import { prepareBuiltinProfileAttachmentV1 } from '@happier-dev/protocol/profile
 import { transferLegacyProfilesV1, cleanupTransferredProfileSourcesV1,
     type LegacyProfileTransferResultV1, type ProfileTransferSourceCleanupResultV1 } from '@happier-dev/protocol/profiles/transferLegacyProfilesV1';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
+import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { sealAccountSettingsCleanup } from '@/sync/engine/settings/sealAccountSettingsCleanup';
 import { parseSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { readSavedSecretCatalogInContext } from './apiSavedSecretCatalog';
+import { readSavedSecretCatalogMetadataInContext } from './apiSavedSecretCatalog';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { applyAcknowledgedProfileRecord } from '@/sync/store/settings/profileCatalogSnapshot';
@@ -35,6 +36,9 @@ import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, ProfileTransferMutationV1Schema,
     ProfileTransferMutationResponseV1Schema, assertProfileTransferContentForModeV1,
     type ProfileTransferMutationV1, type ProfileTransferMutationResponseV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { readUiVisibleProfileCatalogSnapshot, readUiSelectedProfileCatalogProfile } from '@/sync/domains/profiles/aiLaunchProfileCollection';
+import { readAuthoringMemoryLastUsedProfileInContext } from './apiAuthoringMemory';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export type ProfileRowMutationResponseV1 = ReturnType<typeof ProfileRowMutationResponseV1Schema.parse>;
 
@@ -88,10 +92,12 @@ async function readResponse(context: ProfileAccountContext, path: string, signal
 /** Full opened inventory; partial data can be displayed but cannot authorize a write or conversion. */
 async function readCapturedProfileCatalog(context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null,
     signal?: AbortSignal, readSource?: () => Promise<unknown>, onPage?: (page: ProfileRowsListResponseV1) => void,
-    migrateSkills = false): Promise<ProfileCatalogSnapshotV1> {
+    migrateSkills = false, disclosure: 'final' | 'projection' = 'final',
+    beforeSkillMigration?: (catalog: Extract<ProfileCatalogSnapshotV1, { status: 'partial' }>) => Promise<boolean>): Promise<ProfileCatalogSnapshotV1> {
     const catalog = await loadProfileCatalogV1({ mode, material, signal,
         ...(readSource ? { readSource } : {}),
         ...(migrateSkills ? { skillMigration: {
+            beforeWrite: beforeSkillMigration,
             readArtifact: async (ref: PromptArtifactRefV1) => {
                 if (ref.serverId !== undefined && !areServerProfileIdentifiersEquivalent(ref.serverId, context.serverId)) return null;
                 context.assertCurrent();
@@ -100,9 +106,14 @@ async function readCapturedProfileCatalog(context: ProfileAccountContext, mode: 
                 return artifact;
             },
             writeRecord: async (record: ProfileRecordV1, expectedRevision: number) => {
-                const written = await writeCapturedProfileRecord(context, mode, material, { record, expectedRevision, operation: 'update' }, signal);
-                return written.status === 'updated' ? { status: 'updated' as const, revision: written.revision }
-                    : { status: written.status === 'conflict' ? 'conflict' as const : 'unavailable' as const };
+                // A descriptive read becomes a migration write only here.
+                return await admitProfileAccount(context, async (captured, currentMode, currentMaterial) => {
+                    if (currentMode !== mode) return { status: 'unavailable' as const };
+                    const written = await writeCapturedProfileRecord(captured, currentMode, currentMaterial,
+                        { record, expectedRevision, operation: 'update' }, signal);
+                    return written.status === 'updated' ? { status: 'updated' as const, revision: written.revision }
+                        : { status: written.status === 'conflict' ? 'conflict' as const : 'unavailable' as const };
+                });
             },
         } } : {}),
         readPage: async cursor => {
@@ -118,24 +129,15 @@ async function readCapturedProfileCatalog(context: ProfileAccountContext, mode: 
         readTransfer: async () => ProfileTransferRowReadResponseV1Schema.parse(await readResponse(context,
             PROFILE_TRANSFER_ROUTE_V1, signal)),
     });
+    // Projection keeps these rows private until its own final check after Artifact opening.
+    if (disclosure === 'projection') return catalog;
     const { encryption } = await context.resolveAccountEncryption();
-    const current = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage: 'fresh-authority' });
+    const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
     context.assertCurrent();
     return current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' };
 }
 function catalogFailure(error: unknown, signal?: AbortSignal): ProfileCatalogSnapshotV1 {
-    if (signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    if (error instanceof ProfileRowOperationError && (error.code === 'unauthorized' || error.code === 'forbidden'
-        || error.code === 'unsupported' || error.code === 'scope-retired')) return { status: 'unavailable', reason: error.code };
-    if (error instanceof Error) {
-        // The incumbent capture uses these code strings as messages for setup refusals.
-        const code = 'code' in error ? error.code : error.message;
-        if (code === 'action_account_scope_changed' || code === 'action_home_not_found') return { status: 'unavailable', reason: 'scope-retired' };
-        if (code === 'action_home_signed_out') return { status: 'unavailable', reason: 'unauthorized' };
-        if (code === 'account_storage_currentness_unavailable') return { status: 'unavailable', reason: 'encryption-material-unavailable' };
-    }
-    if (error instanceof core.$ZodError) return { status: 'unavailable', reason: 'invalid-stored-content' };
-    return { status: 'unavailable', reason: 'unreachable' };
+    return { status: 'unavailable', reason: classifyAccountStorageReadFailure(error, signal) };
 }
 export async function readProfileCatalog(scope: ServerAccountScope, signal?: AbortSignal): Promise<ProfileCatalogSnapshotV1> {
     try {
@@ -169,17 +171,34 @@ type ProfileReadPublication = Readonly<{
 export async function readProfileCatalogProjection(scope: ServerAccountScope, signal?: AbortSignal,
     publication?: ProfileReadPublication): Promise<ProfileCatalogProjection> {
     try {
-        return await withProfileAccount(scope, signal, (context, mode, material) => readCapturedProfileCatalogProjection(context, mode, material, signal, publication));
+        return await withProfileAccount(scope, signal, (context, mode, material) => readCapturedProfileCatalogProjection(context, mode, material, signal, publication), 'identity');
     } catch (error) { return { catalog: catalogFailure(error, signal), artifactsById: new Map(), source: null }; }
 }
 async function readCapturedProfileCatalogProjection(context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null,
     signal?: AbortSignal, publication?: ProfileReadPublication): Promise<ProfileCatalogProjection> {
     const migrateSkills = publication?.migrateSkills !== false;
+    const beforeSkillMigration = publication?.onReady && !isLaunchUsable()
+        ? async (catalog: Extract<ProfileCatalogSnapshotV1, { status: 'partial' }>) => {
+            if (isLaunchUsable()) return true;
+            const { read, readMany } = context.workflowArtifacts;
+            const artifactsById = await loadAiLaunchProfileArtifacts(catalog.records.map(row => row.record), { read, readMany }, signal);
+            const { encryption } = await context.resolveAccountEncryption();
+            const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+            context.assertCurrent();
+            if (current.mode !== mode) return false;
+            const pending = publication.hasPendingCleanup?.();
+            publication.onReady?.({ catalog, artifactsById, source: catalog.source ?? null }, context.accountLifetime.isCurrent);
+            if (pending) return false;
+            await whenLaunchUsable();
+            throwIfAborted(signal);
+            context.assertCurrent();
+            return true;
+        } : undefined;
     const capturedSource: { baseline: Awaited<ReturnType<typeof readProfileTransferSourceInContext>> | null } = { baseline: null };
     let catalog = await readCapturedProfileCatalog(context, mode, material, signal, async () => {
         capturedSource.baseline = await readProfileTransferSourceInContext(context, 'identity');
         return capturedSource.baseline.source.raw;
-    }, undefined, migrateSkills);
+    }, undefined, migrateSkills, 'projection', beforeSkillMigration);
     if (catalog.status !== 'ready' && catalog.status !== 'partial') return { catalog, artifactsById: new Map(), source: null };
     // An opened active control is destination authority even when stale source roots remain.
     // Every other case needs the genuine baseline; row presence never decides the source.
@@ -192,22 +211,46 @@ async function readCapturedProfileCatalogProjection(context: ProfileAccountConte
     context.assertCurrent();
     let transfer: LegacyProfileTransferResultV1 | undefined;
     let cleanup: ProfileTransferSourceCleanupResultV1 | undefined;
+    const project = async (): Promise<ProfileCatalogProjection> => {
+        const { encryption } = await context.resolveAccountEncryption();
+        const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+        context.assertCurrent();
+        if (current.mode !== mode) return { catalog: { status: 'unavailable', reason: 'account-mode-mismatch' }, artifactsById: new Map(), source: null };
+        if (catalog.status !== 'ready' && catalog.status !== 'partial') return { catalog, artifactsById: new Map(), source: null };
+        const openedLegacy = source === 'legacy' && baseline ? readLegacyProfileRecordsV1(baseline.source.raw, { artifactsById }) : null;
+        const legacy = openedLegacy ? readAiLaunchProfileRecords(openedLegacy.records, { artifactsById, includeShared: true }) : null;
+        return { catalog: { ...catalog, source }, artifactsById, source,
+            ...(legacy && openedLegacy ? { legacyProfiles: legacy.entries.flatMap(entry => entry.kind === 'opaque' ? [] : [entry.profile]),
+                legacyDiagnostics: [...openedLegacy.diagnostics, ...legacy.diagnostics] } : {}),
+            ...(transfer ? { transfer } : {}), ...(cleanup ? { cleanup } : {}) };
+    };
+    let publishedLegacyBeforeActivation = false;
     if (source === 'legacy' && baseline && catalog.status === 'ready') {
+        if (publication?.onReady && !isLaunchUsable()) {
+            const hasPendingActivation = publication.hasPendingCleanup?.();
+            const projection = await project();
+            publication.onReady(projection, context.accountLifetime.isCurrent);
+            if (hasPendingActivation || projection.source !== 'legacy') return projection;
+            publishedLegacyBeforeActivation = true;
+            await whenLaunchUsable();
+            context.assertCurrent();
+        }
         transfer = await transferLegacyProfilesV1({ source: baseline.source, catalog, artifactsById,
             // UI has no admitted Machine Provider descriptor lease. The canonical transfer
             // owner refuses historical environment classification, not display/repair.
             providerContributions: null, homeServerId: context.serverId, mode, material, assertCurrent: context.assertCurrent, signal, randomBytes: getRandomBytes,
             readSavedSecretRevisions: async refs => {
-                const metadata = await readSavedSecretCatalogInContext(context, signal);
+                const metadata = await readSavedSecretCatalogMetadataInContext(context, signal);
                 context.assertCurrent();
                 if (!metadata.ok) return { status: 'unavailable' };
                 const resourcesByRef = new Map<string, Readonly<{ resourceId: string; revision: number }>>();
                 for (const ref of refs) {
                     const parsed = parseSavedSecretCatalogReferenceV1(ref);
-                    const resource = parsed?.kind === 'shared_resource' ? metadata.resources.find(row => 'resourceId' in row && row.resourceId === parsed.id) : undefined;
-                    if (!resource || !('resourceId' in resource) || resource.entry.materialStatus !== 'ready'
-                        || !resource.entry.capabilities.use || resource.entry.revision === null) return { status: 'partial' };
-                    resourcesByRef.set(ref, { resourceId: resource.resourceId, revision: resource.entry.revision });
+                    const resource = parsed?.kind === 'shared_resource'
+                        ? metadata.resources.find(row => row.materialStatus === 'ready' && row.ref === ref) : undefined;
+                    if (!parsed || parsed.kind !== 'shared_resource' || !resource || resource.materialStatus !== 'ready'
+                        || !resource.capabilities.use || resource.revision === null) return { status: 'partial' };
+                    resourcesByRef.set(ref, { resourceId: parsed.id, revision: resource.revision });
                 }
                 return { status: 'ready', resourcesByRef };
             },
@@ -227,29 +270,16 @@ async function readCapturedProfileCatalogProjection(context: ProfileAccountConte
         });
         context.assertCurrent();
         if (transfer.status === 'active') {
-            catalog = await readCapturedProfileCatalog(context, mode, material, signal, undefined, undefined, migrateSkills);
+            catalog = await readCapturedProfileCatalog(context, mode, material, signal, undefined, undefined, migrateSkills, 'projection');
             if (catalog.status !== 'ready' || catalog.control?.record.phase !== 'active'
                 || catalog.control.revision !== transfer.revision) return { catalog: { status: 'unavailable', reason: 'reference-conflict' }, artifactsById: new Map(), source: null };
             source = resolveProfileCatalogAuthorityV1({ rawSettings: undefined, control: catalog.control.record });
         }
     }
-    const project = async (): Promise<ProfileCatalogProjection> => {
-        const { encryption } = await context.resolveAccountEncryption();
-        const current = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage: 'fresh-authority' });
-        context.assertCurrent();
-        if (current.mode !== mode) return { catalog: { status: 'unavailable', reason: 'account-mode-mismatch' }, artifactsById: new Map(), source: null };
-        if (catalog.status !== 'ready' && catalog.status !== 'partial') return { catalog, artifactsById: new Map(), source: null };
-        const openedLegacy = source === 'legacy' && baseline ? readLegacyProfileRecordsV1(baseline.source.raw, { artifactsById }) : null;
-        const legacy = openedLegacy ? readAiLaunchProfileRecords(openedLegacy.records, { artifactsById, includeShared: true }) : null;
-        return { catalog: { ...catalog, source }, artifactsById, source,
-            ...(legacy && openedLegacy ? { legacyProfiles: legacy.entries.flatMap(entry => entry.kind === 'opaque' ? [] : [entry.profile]),
-                legacyDiagnostics: [...openedLegacy.diagnostics, ...legacy.diagnostics] } : {}),
-            ...(transfer ? { transfer } : {}), ...(cleanup ? { cleanup } : {}) };
-    };
     // Resume pending source/history cleanup on later demand too. Destination edits
     // do not undo historical activation; the shared owner never rewrites those rows.
     if ((catalog.status === 'ready' || catalog.status === 'partial') && catalog.control?.record.phase === 'active') {
-        if (publication?.onReady) publication.onReady(await project(), context.accountLifetime.isCurrent);
+        if (publication?.onReady && !publishedLegacyBeforeActivation) publication.onReady(await project(), context.accountLifetime.isCurrent);
         if (!publication?.deferCleanup && !publication?.hasPendingCleanup?.()) cleanup = await cleanupTransferredProfileSourcesV1({ control: catalog.control, assertCurrent: context.assertCurrent, signal,
             reloadCatalog: () => readCapturedProfileCatalog(context, mode, material, signal),
             readSource: async () => (await readProfileTransferSourceInContext(context)).source,
@@ -324,18 +354,26 @@ export function mutateProfileTransferInContext(context: ProfileAccountContext, m
     });
 }
 
-/** Settings/version remain a genuine HTTP read; initial discovery may borrow identity before its later authority admission. */
+/** Authority reads stay genuine HTTP; initial discovery may borrow both identity and Sync's current document before later admission. */
 export function readProfileTransferSourceInContext(context: ProfileAccountContext,
     usage: 'identity' | 'fresh-authority' = 'fresh-authority'): Promise<Readonly<{
     source: Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>;
     mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null;
 }>> {
     return admitProfileAccount(context, async (captured, mode, material) => {
-        const { encryption } = await captured.resolveAccountEncryption();
-        const baseline = await readAccountSettingsBaseline({ credentials: captured.credentials, encryption, accountMode: mode,
-            request: (path, init) => captured.request(path, init, { retry: 'none' }) });
+        const readBaseline = async () => {
+            const { encryption } = await captured.resolveAccountEncryption();
+            const baseline = await readAccountSettingsBaseline({ credentials: captured.credentials, encryption, accountMode: mode,
+                request: (path, init) => captured.request(path, init, { retry: 'none' }) });
+            return { raw: baseline.raw ?? {}, version: baseline.version };
+        };
+        // Only a passive discovery read may borrow Sync's document; transactions keep a genuine read.
+        const source = usage === 'identity'
+            ? await readCurrentAccountSettingsRawSnapshot({ serverId: captured.serverId, accountId: captured.accountId },
+                { credentials: captured.credentials, request: captured.request, readBaseline })
+            : await readBaseline();
         captured.assertCurrent();
-        return { source: { raw: baseline.raw ?? {}, version: baseline.version }, mode, material };
+        return { source: { raw: source.raw, version: source.version }, mode, material };
     }, usage);
 }
 
@@ -353,8 +391,29 @@ export async function readProfileCatalogInContext(context: ProfileAccountContext
 }
 export async function readProfileCatalogProjectionInContext(context: ProfileAccountContext, signal?: AbortSignal,
     options?: Readonly<{ deferCleanup?: boolean; migrateSkills?: boolean }>): Promise<ProfileCatalogProjection> {
-    try { return await admitProfileAccount(context, (captured, mode, material) => readCapturedProfileCatalogProjection(captured, mode, material, signal, options)); }
+    try { return await admitProfileAccount(context, (captured, mode, material) => readCapturedProfileCatalogProjection(captured, mode, material, signal, options), 'identity'); }
     catch (error) { return { catalog: catalogFailure(error, signal), artifactsById: new Map(), source: null }; }
+}
+
+/** Captured-Account selection shares visibility and enablement; memory is consumed only for a hidden selection. */
+export async function readSelectedProfileCatalogProfileInContext(context: ProfileAccountContext, profileId: string,
+    options: Readonly<{ signal?: AbortSignal; assertCurrent?: () => void }> = {}): Promise<AiLaunchProfile | null> {
+    const assertCurrent = options.assertCurrent ?? (() => { throwIfAborted(options.signal); context.assertCurrent(); });
+    const profile = await readProfileCatalogProjectionInContext(context, options.signal);
+    assertCurrent();
+    let rawSettings = await context.readRawSettings();
+    assertCurrent();
+    let admitted = readUiVisibleProfileCatalogSnapshot(profile, rawSettings, { lastUsedProfile: null });
+    if (!admitted.available || admitted.unreadableCount > 0) return null;
+    let selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
+    if (!selected && !admitted.profiles.some(candidate => candidate.id === profileId)) {
+        const lastUsedProfile = await readAuthoringMemoryLastUsedProfileInContext(context, options.signal);
+        rawSettings = await context.readRawSettings();
+        assertCurrent();
+        admitted = readUiVisibleProfileCatalogSnapshot(profile, rawSettings, { lastUsedProfile });
+        selected = readUiSelectedProfileCatalogProfile(admitted, rawSettings, profileId);
+    }
+    return selected;
 }
 export function mutateProfileRowInContext(context: ProfileAccountContext, mutation: ProfileRowMutationV1, signal?: AbortSignal): Promise<ProfileRowMutationResponseV1> {
     return admitProfileAccount(context, captured => mutateWithContext(captured, mutation, signal));
@@ -436,19 +495,23 @@ async function resolveProfileSecretRevisions(context: ProfileAccountContext, ref
         if (parsed.kind === 'shared_resource') ids.add(parsed.id);
     }
     if (ids.size === 0) return [];
-    const catalog = await readSavedSecretCatalogInContext(context, signal);
+    const catalog = await readSavedSecretCatalogMetadataInContext(context, signal);
     context.assertCurrent();
     if (!catalog.ok) throw new ProfileRowOperationError('invalid-reference', catalog.failure);
-    const resources = new Map(catalog.resources.flatMap(resource => 'resourceId' in resource ? [[resource.resourceId, resource] as const] : []));
+    const resources = new Map(catalog.resources.flatMap(resource => {
+        if (resource.materialStatus !== 'ready') return [];
+        const parsed = parseSavedSecretCatalogReferenceV1(resource.ref);
+        return parsed?.kind === 'shared_resource' ? [[parsed.id, resource] as const] : [];
+    }));
     const overrides = new Map(capturedRevisions?.map(proof => [proof.resourceId, proof.expectedRevision]));
     return [...ids].map(resourceId => {
         const resource = resources.get(resourceId);
         const selected = overrides.get(resourceId);
         if (!resource && allowCreatedResource && selected === 1) return { resourceId, expectedRevision: selected };
-        if (!resource || resource.entry.materialStatus !== 'ready' || !resource.entry.capabilities.use
-            || resource.entry.revision === null) throw new ProfileRowOperationError('invalid-reference');
-        if (selected !== undefined && selected !== resource.entry.revision) throw new ProfileRowOperationError('reference-conflict');
-        return { resourceId, expectedRevision: resource.entry.revision };
+        if (!resource || resource.materialStatus !== 'ready' || !resource.capabilities.use
+            || resource.revision === null) throw new ProfileRowOperationError('invalid-reference');
+        if (selected !== undefined && selected !== resource.revision) throw new ProfileRowOperationError('reference-conflict');
+        return { resourceId, expectedRevision: resource.revision };
     });
 }
 function sealProfileMutation(mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null, input: ProfileSealInput,

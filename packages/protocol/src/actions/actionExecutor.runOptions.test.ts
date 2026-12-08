@@ -1,14 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
+import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { buildAcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOverridesV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
+import type { AgentSessionConfigurationSnapshotV1 } from '../runtime/agentSessionConfigurationV1.js';
 import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { projectActionWorkflowSelectionInputV1 } from './executor/agentStartAdmission.js';
+import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
+import { ReviewEngineInventorySchema } from '../reviews/reviewEngines.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 
 function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
+  const reviews = createInMemoryReviewRecordPortV1();
   return {
+    reviewRecords: () => reviews,
     executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'm1' }),
     executionRunStart: vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' })),
     executionRunList: vi.fn(async () => ({})),
@@ -53,6 +60,39 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
  * agent-only `execution.run.ensure`.
  */
 const UI_CALLER = { surface: 'ui' } as const;
+
+it.each([false, true])('starts one side question with Machine inventory only for an explicit runner (%s)', async explicit => {
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const machinesAgentsList = vi.fn(async () => ({ items: [] }));
+  const deps = createDeps({
+    machinesAgentsList,
+    readSideQuestionLaunchPreferences: async () => ({ machineId: 'host-machine', runner: explicit
+      ? { v: 1, modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'model-1' }, permissionMode: 'read_only' }
+      : { v: 1, mode: 'session' },
+      replay: { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 12000, transcriptAccess: true } }),
+  });
+  const result = await createActionExecutor(deps).execute('subagents.side_question.start', {
+    sessionId: 's1', question: 'Why did the main task choose this approach?',
+  }, UI_CALLER);
+  expect(result).toMatchObject({ ok: true, result: { runId: 'run_1' } });
+  expect(machinesAgentsList).toHaveBeenCalledTimes(explicit ? 1 : 0);
+  expect(deps.executionRunStart).toHaveBeenCalledExactlyOnceWith('s1', expect.objectContaining({
+    intent: 'side_question', instructions: 'Why did the main task choose this approach?',
+    launchOrigin: { kind: 'session' }, runClass: 'bounded', retentionPolicy: 'resumable', ioMode: 'streaming',
+    permissionMode: 'read_only', replay: { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 12000, transcriptAccess: true },
+  }), expect.objectContaining({ targetMachineId: 'host-machine' }));
+  const request = vi.mocked(deps.executionRunStart!).mock.calls[0]?.[1];
+  if (explicit) expect(request).toMatchObject({ backendTarget: parseBackendTargetKeyV2(agentTargetKey) });
+  else expect(request).not.toHaveProperty('backendTarget');
+});
+const UI_RUNTIME_ACCOUNT_CONTEXT = {
+  ...UI_CALLER,
+  serverId: 'server_1',
+  hostReviewedChild: undefined,
+  sessionApprovalConsents: null,
+  // The executor creates this invocation-local callback; its identity is not caller input.
+  executeHostReviewedChildAction: expect.any(Function),
+};
 const ACTIVE_TURN_AUTHORITY = {
   kind: 'admittedSessionInputV1',
   admittedPermissionCeiling: 'read-only',
@@ -87,6 +127,94 @@ const START_CONTEXT = {
 const START_TARGET_KEY = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
 
 it.each([
+  { actionId: 'voice_agent.start', permissionMode: undefined, expected: 'default' },
+  { actionId: 'voice_agent.start', permissionMode: 'read_only', expected: 'read_only' },
+  { actionId: 'subagents.plan.start', permissionMode: undefined, expected: 'read_only' },
+  { actionId: 'subagents.delegate.start', permissionMode: undefined, expected: 'workspace_write' },
+] as const)('dispatches $actionId with $permissionMode as $expected', async ({ actionId, permissionMode, expected }) => {
+  const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+  const executor = createActionExecutor(createDeps({
+    // Replace the machine transport; keep Action parsing, admission and Run validation real.
+    executionRunStart: async (_sessionId, request) => {
+      requests.push(ExecutionRunStartRequestSchema.parse(request));
+      return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+    },
+  }));
+  expect(await executor.execute(actionId, {
+    sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Do the work',
+    ...(permissionMode === undefined ? {} : { permissionMode }),
+  }, UI_CALLER)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+  expect(requests).toMatchObject([{ permissionMode: expected }]);
+});
+
+it.each([undefined, 'read_only', 'yolo'] as const)('retains the admitted caller ceiling for Voice with %s', async permissionMode => {
+  const deps = createDeps();
+  const result = await createActionExecutor(deps).execute('voice_agent.start', {
+    sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Do the work',
+    ...(permissionMode === undefined ? {} : { permissionMode }),
+  }, RUN_DISPATCHER_CALLER);
+  if (permissionMode === 'yolo') {
+    expect(result).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+    expect(deps.executionRunStart).not.toHaveBeenCalled();
+  } else {
+    expect(result).toMatchObject({ ok: true });
+    expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).toMatchObject({ permissionMode: 'read_only' });
+  }
+});
+
+it.each(['review.start', 'subagents.plan.start', 'subagents.delegate.start'] as const)(
+  'preserves an explicit approval profile selection through %s fan-out', async actionId => {
+    const requests: unknown[] = [];
+    const executor = createActionExecutor(createDeps({
+      agentsBackendsList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
+      reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
+      executionRunStart: async (_sessionId, request) => {
+      requests.push(ExecutionRunStartRequestSchema.parse(request));
+      return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+    } }));
+    expect(await executor.execute(actionId, { sessionId: 's1', instructions: 'Inspect the change',
+      ...(actionId === 'review.start' ? { scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }] } : { backendTargetKeys: [START_TARGET_KEY] }),
+      approvalProfileId: 'custom:proposal',
+    }, { ...UI_CALLER, approvalProfileId: 'builtin:apply-safe' })).toMatchObject({ ok: true });
+    expect(requests).toEqual([expect.objectContaining({ approvalProfileId: 'custom:proposal' })]);
+  },
+);
+
+it.each([
+  { selection: undefined, expected: 'builtin:apply-safe' },
+  { selection: 'custom:proposal', expected: 'custom:proposal' },
+  { selection: null, expected: null },
+])('binds the Run approval profile reference at admission ($selection)', async ({ selection, expected }) => {
+  const requests: unknown[] = [];
+  const executor = createActionExecutor(createDeps({ executionRunStart: async (_sessionId, request) => {
+    requests.push(ExecutionRunStartRequestSchema.parse(request));
+    return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+  } }));
+  expect(await executor.execute('execution.run.start', {
+    ...RUN_START_BASE, ...(selection !== undefined ? { approvalProfileId: selection } : {}),
+  }, { ...UI_CALLER, approvalProfileId: 'builtin:apply-safe' })).toMatchObject({ ok: true });
+  expect(requests).toMatchObject([{ approvalProfileId: expected }]);
+});
+
+it.each([
+  { inherited: undefined, selection: undefined, expected: undefined },
+  { inherited: undefined, selection: null, expected: null },
+  { inherited: null, selection: undefined, expected: null },
+])('preserves the attached Run profile choice for the Session owner ($inherited, $selection)', async ({ inherited, selection, expected }) => {
+  const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+  const executor = createActionExecutor(createDeps({ executionRunStart: async (_sessionId, request) => {
+    const signedInput = createCanonicalJsonSigningInput(request);
+    requests.push(ExecutionRunStartRequestSchema.parse(JSON.parse(signedInput)));
+    return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+  } }));
+  expect(await executor.execute('execution.run.start', {
+    ...RUN_START_BASE, ...(selection === undefined ? {} : { approvalProfileId: selection }),
+  }, { ...UI_CALLER, approvalProfileId: inherited })).toMatchObject({ ok: true });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.approvalProfileId).toBe(expected);
+});
+
+it.each([
   { actionId: 'execution.run.start', surface: 'ui' },
   { actionId: 'review.start', surface: 'cli' },
   { actionId: 'subagents.plan.start', surface: 'agent' },
@@ -111,7 +239,7 @@ it.each([
     const input = actionId === 'execution.run.start' ? { ...RUN_START_BASE, modelSelection: {
       agentTargetKey: START_TARGET_KEY, providerConnectionId: null, modelId: 'chosen-model',
     } } : { sessionId: 's1', instructions: 'Do the work', modelId: 'chosen-model',
-      [actionId === 'review.start' ? 'engineIds' : 'backendTargetKeys']: [START_TARGET_KEY] };
+      ...(actionId === 'review.start' ? { scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }] } : { backendTargetKeys: [START_TARGET_KEY] }) };
     const result = await createActionExecutor(deps).execute(actionId, input, { ...RUN_DISPATCHER_CALLER, surface,
       actionCaller: context.caller, agentStartContext: context });
     expect(result).toMatchObject({ ok: true });
@@ -119,24 +247,6 @@ it.each([
     expect(received[0]?.modelSelection?.modelId ?? received[0]?.modelId).toBe('chosen-model');
   },
 );
-
-it('returns a typed no-Run refusal for inherited direct Team custody at the public start boundary', async () => {
-  const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
-    agentTarget: parseBackendTargetKeyV2(START_TARGET_KEY), connectedServices: { v: 2 as const, bindingsByServiceId: {
-      'happier.agent.codex/openai-codex': { source: 'team_resource' as const, resourceId: 'resource', deliveryMode: 'direct' as const,
-        disclosedMember: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'member' } },
-    } },
-  } } };
-  const deps = createDeps({ resolveAgentStartContext: async () => context });
-  expect(await createActionExecutor(deps).execute('execution.run.start', { ...RUN_START_BASE,
-    modelSelection: { agentTargetKey: START_TARGET_KEY, providerConnectionId: null, modelId: 'model' },
-  }, { ...RUN_DISPATCHER_CALLER, actionCaller: context.caller, agentStartContext: context })).toMatchObject({
-    ok: false, errorCode: 'execution_run_child_choice_required', details: {
-      executionRunStart: { runCreation: 'noRunCreated' }, childChoice: { parentRouteCompatibility: 'incompatible' },
-    },
-  });
-  expect(deps.executionRunStart).not.toHaveBeenCalled();
-});
 
 it('does not turn an omitted attached Review selection into an explicit Account-default choice', async () => {
   const connectedServices = { v: 2 as const, bindingsByServiceId: {
@@ -153,10 +263,28 @@ it('does not turn an omitted attached Review selection into an explicit Account-
       return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
     } });
   expect(await createActionExecutor(deps).execute('review.start', {
-    sessionId: 's1', engineIds: [START_TARGET_KEY], instructions: 'Review',
+    sessionId: 's1', scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }], instructions: 'Review',
   }, { ...RUN_DISPATCHER_CALLER, actionCaller: context.caller, agentStartContext: context })).toMatchObject({ ok: true });
   expect(received).toMatchObject([{ connectedServices }]);
   expect(received[0]).not.toHaveProperty('childSelection');
+});
+
+it.each([undefined, 'agentDefault'] as const)('preserves authored choice for a detached engine-only Review (%s)', async childSelection => {
+  const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+  const deps = createDeps({
+    reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex' }] }),
+    executionRunStart: async (_id, input) => {
+      received.push(ExecutionRunStartRequestSchema.parse(input));
+      return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+    },
+  });
+  expect(await createActionExecutor(deps).execute('review.start', {
+    target: { kind: 'detached' }, scope: 'repository', instructions: 'Review',
+    reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY, ...(childSelection ? { childSelection } : {}) }],
+  }, UI_CALLER)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+  expect(received).toHaveLength(1);
+  expect(received[0]?.childSelection).toBe(childSelection);
+  expect(received[0]?.backendTarget).toEqual(parseBackendTargetKeyV2(START_TARGET_KEY));
 });
 
 it.each([false, true])('keeps mixed-Agent fan-out inheritance local to each child: native=%s', async native => {
@@ -199,7 +327,7 @@ it('admits a scalar review engine and qualified Team selection through canonical
     expectedResourceRevision: 3, deliveryMode: 'brokered',
     agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' }), modelId: 'team-model' } as const;
   const result = await createActionExecutor(deps).execute('review.start', {
-    sessionId: 's1', engineIds: ['claude'], instructions: 'Review', modelId: 'team-model', teamCredentialModel: selection,
+    sessionId: 's1', scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Review', modelId: 'team-model', teamCredentialModel: selection,
   }, UI_CALLER);
   expect(result).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
   expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).toMatchObject({ teamCredentialModel: selection });
@@ -212,7 +340,8 @@ it.each([{}, { modelId: 'custom-native' }, { modelSelection: null },
     expect(await createActionExecutor(deps).execute('execution.run.start', {
       ...RUN_START_BASE, ...selection,
     }, UI_CALLER)).toMatchObject({ ok: true });
-    expect(deps.executionRunStart).toHaveBeenCalledWith('s1', expect.objectContaining(selection), undefined);
+    expect(deps.executionRunStart).toHaveBeenCalledWith('s1', expect.objectContaining(selection),
+      expect.objectContaining({ approvalProfileTeamOrGroupDerived: false }));
   },
 );
 
@@ -229,7 +358,7 @@ it.each(['review.start', 'subagents.plan.start', 'subagents.delegate.start', 'vo
     const deps = createDeps();
     const result = await createActionExecutor(deps).execute(actionId, {
       sessionId: 's1', instructions: 'Use this model',
-      [actionId === 'review.start' ? 'engineIds' : 'backendTargetKeys']: [actionId === 'review.start' ? 'codex' : START_TARGET_KEY],
+      ...(actionId === 'review.start' ? { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }] } : { backendTargetKeys: [START_TARGET_KEY] }),
       modelSelection: { agentTargetKey: START_TARGET_KEY, providerConnectionId: null, modelId: 'native-model', accessToken: 'must-not-cross' },
     }, UI_CALLER);
     expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
@@ -248,7 +377,7 @@ it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagen
     const input = projectActionWorkflowSelectionInputV1(actionId, actionId === 'execution.run.start'
       ? RUN_START_BASE
       : { sessionId: 's1', instructions: 'Use native settings',
-          [actionId === 'review.start' ? 'engineIds' : 'backendTargetKeys']: [actionId === 'review.start' ? 'codex' : START_TARGET_KEY] },
+          ...(actionId === 'review.start' ? { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }] } : { backendTargetKeys: [START_TARGET_KEY] }) },
       { modelSelection: null });
     expect(await createActionExecutor(deps).execute(actionId, input, UI_CALLER)).toMatchObject(
       actionId === 'execution.run.start' ? { ok: true } : { ok: true, result: { results: [{ ok: true }] } },
@@ -279,15 +408,68 @@ it.each((['subagents.plan.start', 'subagents.delegate.start', 'voice_agent.start
         identity: agentTarget.identity }] }),
     });
     const executor = createActionExecutor(deps);
-    const fieldPath = actionId === 'review.start' ? 'engineIds' : 'backendTargetKeys';
+    const fieldPath = actionId === 'review.start' ? 'reviewers' : 'backendTargetKeys';
     const options = await executor.execute('action.options.resolve', { actionId, fieldPath, sessionId: 's1' }, UI_CALLER);
     expect(options).toMatchObject({ ok: true, result: { options: [{ value: key }] } });
     const result = await executor.execute(actionId, { sessionId: 's1', instructions: 'Review the plan',
-      [fieldPath]: [key] }, { ...UI_CALLER, agentStartContext: START_CONTEXT });
+      ...(actionId === 'review.start' ? { scope: 'repository' } : {}),
+      [fieldPath]: actionId === 'review.start' ? [{ kind: 'engine', engineId: key }] : [key] }, { ...UI_CALLER, agentStartContext: START_CONTEXT });
     expect(result).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
     expect(received.map(request => request.backendTarget)).toEqual([agentTarget]);
   },
 );
+
+it('resolves or refuses Voice model authoring with a configuration snapshot before spawning', async () => {
+  const executorDeps = createDeps({
+    resolveSessionSpawnAgentInventorySelection: () => ({ agentId: 'codex', backendTargetKey: START_TARGET_KEY }),
+    agentsModelsList: async () => ({ items: [
+      { label: 'Muse Spark Contributor', value: 'muse-spark-contributor' },
+      { label: 'Muse Spark Standard', value: 'muse-spark-standard' },
+    ] }),
+    sessionSpawnNew: vi.fn(async () => ({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' })),
+  });
+  const executor = createActionExecutor(executorDeps);
+  const context = { surface: 'voice', authority: 'present_user' } as const;
+  const input = {
+    creationKey: 'voice-named-model',
+    executionTarget: { serverId: 'server-1', machineId: 'm1' },
+    directory: { kind: 'path', path: '/workspace' },
+    agentTarget: parseBackendTargetKeyV2(START_TARGET_KEY),
+    configuration: {
+      mode: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: null, updatedAtMs: 0 },
+      model: { value: null, updatedAtMs: 1 },
+      options: {},
+    },
+  };
+  const candidates = [{ label: 'Muse Spark Contributor', value: 'muse-spark-contributor' },
+    { label: 'Muse Spark Standard', value: 'muse-spark-standard' }];
+  const spawn = (spokenModelName: string, configuration: AgentSessionConfigurationSnapshotV1 = input.configuration) =>
+    executor.execute('session.spawn_new', { ...input, spokenModelName, configuration }, context);
+
+  const named = await spawn('Muse Spark Contributor');
+  expect(named, JSON.stringify(named)).toMatchObject({ ok: true });
+  expect(vi.mocked(executorDeps.sessionSpawnNew).mock.calls[0]?.[0]).toMatchObject({
+    modelSelection: { ref: { modelId: 'muse-spark-contributor' } },
+  });
+  expect(await spawn('Muse Spark')).toMatchObject({ ok: false, errorCode: 'provider_model_ambiguous', details: { candidates } });
+  const unknown = await spawn('Banana Thunder');
+  expect(unknown).toMatchObject({ ok: false, errorCode: 'provider_model_not_found', details: { candidates } });
+  expect(await spawn('Muse Spark Contributor', { ...input.configuration, model: { value: 'muse-spark-standard', updatedAtMs: 1 } }))
+    .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+  expect(executorDeps.sessionSpawnNew).toHaveBeenCalledTimes(1);
+
+  const pick = candidates[1];
+  const retry = await executor.execute('session.spawn_new', {
+    ...input,
+    creationKey: 'voice-chosen-model',
+    modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: START_TARGET_KEY, providerConnectionId: null, modelId: pick.value } },
+  }, context);
+  expect(retry, JSON.stringify(retry)).toMatchObject({ ok: true });
+  expect(vi.mocked(executorDeps.sessionSpawnNew).mock.calls[1]?.[0]).toMatchObject({
+    modelSelection: { ref: { modelId: pick.value } },
+  });
+});
 
 it('round-trips the contributed Agent option into session creation and a direct execution run', async () => {
   const identity = { pluginId: 'acme.review', localId: 'reviewer' };
@@ -372,12 +554,13 @@ it('compares actual selections and carries admitted depth only as host context',
   expect(deps.executionRunStart).toHaveBeenCalledWith('s1', expect.not.objectContaining({ workDepth: expect.anything() }), expect.objectContaining({ workDepth: 3 }));
 });
 
-it('fails closed when the host cannot resolve an agent start baseline', async () => {
-  const deps = createDeps({ resolveAgentStartContext: async () => null });
+it.each(['agent_start_context_unavailable', 'role_source_incomplete'] as const)('fails closed when the host cannot resolve an agent start baseline: %s', async reason => {
+  const deps = createDeps({ resolveAgentStartContext: async () => reason === 'agent_start_context_unavailable'
+    ? null : actionStartTargetUnavailableV1(undefined, 'agent_start_context', reason) });
   const result = await createActionExecutor(deps).execute('execution.run.start', RUN_START_BASE, RUN_DISPATCHER_CALLER);
   expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: {
-    issues: [{ code: 'unavailable', path: ['host'] }],
-    executionRunStart: { v: 1, runCreation: 'noRunCreated' },
+    executionRunStart: { v: 1, runCreation: 'noRunCreated',
+      refusal: { code: reason, phase: 'agent_start_context' } },
   } });
   expect(deps.executionRunStart).not.toHaveBeenCalled();
 });
@@ -396,7 +579,7 @@ it('admits the actual per-engine connected-service selections before fan-out dis
 
 it.each([
   ['execution.run.start', RUN_START_BASE],
-  ['review.start', { sessionId: 's1', engineIds: ['codex'], instructions: 'review' }],
+  ['review.start', { sessionId: 's1', scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'review' }],
   ['subagents.plan.start', { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'plan' }],
   ['subagents.delegate.start', { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'delegate' }],
   ['voice_agent.start', { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'assist' }],
@@ -448,7 +631,7 @@ it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagen
       reviewEnginesList: async () => ({ items: [{ id: START_TARGET_KEY, enabled: true }] }),
     });
     const input = actionId === 'execution.run.start' ? RUN_START_BASE
-      : actionId === 'review.start' ? { sessionId: 's1', engineIds: [START_TARGET_KEY], instructions: 'Review' }
+      : actionId === 'review.start' ? { sessionId: 's1', scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }], instructions: 'Review' }
       : { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Task' };
     for (const binding of [{ roleId: 'scout' }, { launchProfileId: 'launch-profile' }]) {
       expect(await createActionExecutor(deps).execute(actionId, { ...input, ...binding }, {
@@ -465,12 +648,15 @@ it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagen
       engine: { agentTargetKey: START_TARGET_KEY, modelId: 'role-model', effort: 'high' },
       runsAs: { kind: 'background_run', intent: 'task' }, profileId: 'launch-profile',
       workspaceWrites: 'deny', secondOpinion: 'off' } as const;
-    const deps = createDeps({ executionRunCheckProtocolV2: async () => ({ ok: true }),
-      reviewEnginesList: vi.fn(async () => ({ items: [{ id: START_TARGET_KEY, enabled: true }] })) });
-    const input = actionId === 'execution.run.start' ? RUN_START_BASE
-      : actionId === 'review.start' ? { sessionId: 's1', engineIds: ['codex'], instructions: 'Review' }
-      : { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Task' };
     const profileSourceCustody = { kind: 'development', registeredRootId: 'execution-profile-root' } as const;
+    const engine = { engineId: 'codex', value: START_TARGET_KEY, label: 'Codex', enabled: true,
+      capabilities: { structuredNarration: false } };
+    const deps = createDeps({ executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: vi.fn(async () => ReviewEngineInventorySchema.parse({ items: [engine],
+        selectionItems: [{ ...engine, profileId: 'example.execution-profile', profileSourceCustody }] })) });
+    const input = actionId === 'execution.run.start' ? RUN_START_BASE
+      : actionId === 'review.start' ? { sessionId: 's1', scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review' }
+      : { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Task' };
     const result = await createActionExecutor(deps).execute(actionId, { ...input, roleId: role.roleId,
       profileId: 'example.execution-profile', profileSourceCustody }, {
       ...RUN_DISPATCHER_CALLER, agentStartContext: { ...START_CONTEXT, roles: { [role.roleId]: role } },
@@ -508,6 +694,41 @@ it('binds a present-user role start without imposing the agent depth or override
   })).toMatchObject({ ok: true });
   expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).toMatchObject({ roleId: 'scout', intent: 'task', modelId: 'scout-model' });
   expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[2]).toMatchObject({ workDepth: 0, workspaceWrites: 'deny' });
+});
+
+it.each(['allowed', 'model_denied', 'depth_denied', 'permission_denied'] as const)(
+  'binds an Account automation role under its actual authority: %s', async scenario => {
+    const role = { roleId: 'approval_reviewer', name: 'Approval reviewer', instructions: 'Assess one request', enabled: true,
+      engine: { agentTargetKey: START_TARGET_KEY, modelId: 'review-model' },
+      runsAs: { kind: 'background_run', intent: 'task' }, workspaceWrites: 'deny', secondOpinion: 'off' } as const;
+    const deps = createDeps();
+    const result = await createActionExecutor(deps).execute('execution.run.start', {
+      ...RUN_START_BASE, roleId: role.roleId, permissionMode: scenario === 'permission_denied' ? 'yolo' : 'no_tools',
+    }, { surface: 'rpc', authority: 'account_automation', defaultSessionId: 's1',
+      ...(scenario === 'model_denied' ? { sessionAgentSpawnPolicyV1: { allowModelOverride: false } } : {}),
+      agentStartContext: { ...START_CONTEXT, roles: { [role.roleId]: role },
+        caller: { ...START_CONTEXT.caller, turnDepth: scenario === 'depth_denied' ? 4 : 0 } },
+    });
+    if (scenario !== 'allowed') {
+      const errorCode = { model_denied: 'policy_denied_field', depth_denied: 'work_depth_exceeded',
+        permission_denied: 'permission_exceeds_ceiling' }[scenario];
+      expect(result).toMatchObject({ ok: false, errorCode });
+      expect(deps.executionRunStart).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result).toMatchObject({ ok: true });
+    expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).toMatchObject({ roleId: role.roleId,
+      intent: 'task', modelId: 'review-model', permissionMode: 'no_tools' });
+    expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[2]).toMatchObject({ workDepth: 1, workspaceWrites: 'deny' });
+  },
+);
+
+it.each(['no_tools', 'read_only'] as const)('preserves the exact Run tool restriction for an Agent caller: %s', async permissionMode => {
+  const deps = createDeps();
+  const result = await createActionExecutor(deps).execute('execution.run.start',
+    { ...RUN_START_BASE, permissionMode }, RUN_DISPATCHER_CALLER);
+  expect(result).toMatchObject({ ok: true });
+  expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).toMatchObject({ permissionMode });
 });
 
 it('applies the Account agent-start policy to execution.run.start before dispatch', async () => {
@@ -637,9 +858,8 @@ describe('createActionExecutor run options parity (model + effort)', () => {
 
     expect(res.ok).toBe(true);
     expect(executionRunStart).toHaveBeenCalledWith(
-      's1',
-      expect.objectContaining({ modelId: 'gpt-5.5', sessionConfigOptionOverrides: overrides }),
-      undefined,
+      's1', expect.objectContaining({ modelId: 'gpt-5.5', sessionConfigOptionOverrides: overrides }),
+      expect.objectContaining({ approvalProfileTeamOrGroupDerived: false }),
     );
   });
 
@@ -665,9 +885,8 @@ describe('createActionExecutor run options parity (model + effort)', () => {
     )).resolves.toMatchObject({ ok: true });
 
     expect(executionRunStart).toHaveBeenCalledWith(
-      's1',
-      expect.objectContaining({ launchOrigin }),
-      undefined,
+      's1', expect.objectContaining({ launchOrigin }),
+      expect.objectContaining({ approvalProfileTeamOrGroupDerived: false }),
     );
   });
 
@@ -716,6 +935,7 @@ describe('createActionExecutor run options parity (model + effort)', () => {
       ok: false,
       errorCode: 'action_failed',
       error: 'server lookup failed',
+      failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null },
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated', errorClass: 'Error' } },
     });
     expect(executionRunStart).not.toHaveBeenCalled();
@@ -741,6 +961,19 @@ describe('createActionExecutor run options parity (model + effort)', () => {
     });
     expect(executionRunCheckProtocolV2).not.toHaveBeenCalled();
     expect(executionRunStart).not.toHaveBeenCalled();
+  });
+
+  it('refuses start-and-wait before starting a run when its host has no waiter', async () => {
+    const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+    const deps = createDeps({ executionRunStart });
+    delete deps.executionRunWait;
+    const result = await createActionExecutor(deps).execute(
+      'execution.run.start',
+      { ...RUN_START_BASE, waitForCompletion: true },
+      { ...UI_CALLER, defaultSessionId: 's1' },
+    );
+    expect(executionRunStart).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
 
   it('preserves explicit detached scope and composes start-and-wait through the incumbent waiter', async () => {
@@ -780,12 +1013,13 @@ describe('createActionExecutor run options parity (model + effort)', () => {
         waitForCompletion: expect.anything(),
         waitTimeoutSeconds: expect.anything(),
       }),
-      { serverId: 'server_1', originSessionId: 's1', surface: 'ui' },
+      expect.objectContaining({ approvalProfileTeamOrGroupDerived: false, serverId: 'server_1', originSessionId: 's1', surface: 'ui' }),
     );
     expect(executionRunWait).toHaveBeenCalledWith(
       null,
       { runId: 'run_1', timeoutSeconds: 12 },
-      { serverId: 'server_1', originSessionId: 's1', surface: 'ui' },
+      { serverId: 'server_1', originSessionId: 's1', surface: 'ui',
+        runtimeAccountContext: { ...UI_RUNTIME_ACCOUNT_CONTEXT, defaultSessionId: 's1' } },
     );
     expect(executionRunCheckProtocolV2).toHaveBeenCalledWith(
       null,
@@ -796,8 +1030,28 @@ describe('createActionExecutor run options parity (model + effort)', () => {
         runScopedAgentBindings: false,
         secretReferenceOverlay: false,
       },
-      { serverId: 'server_1', originSessionId: 's1', surface: 'ui' },
+      { serverId: 'server_1', originSessionId: 's1', surface: 'ui',
+        runtimeAccountContext: { ...UI_RUNTIME_ACCOUNT_CONTEXT, defaultSessionId: 's1' } },
     );
+  });
+
+  it('preserves a client observation timeout and lets a later wait read the same admitted Run', async () => {
+    const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+    const executionRunWait = vi.fn()
+      .mockResolvedValueOnce({ ok: false, code: 'observation_timeout', message: 'Execution-run observation deadline reached' })
+      .mockResolvedValueOnce(EXECUTION_RUN_WAIT_SUCCEEDED);
+    const executor = createActionExecutor(createDeps({ executionRunStart, executionRunWait }));
+    const caller = { ...UI_CALLER, defaultSessionId: 's1' };
+
+    await expect(executor.execute('execution.run.start', {
+      ...RUN_START_BASE, waitForCompletion: true, waitTimeoutSeconds: 1,
+    }, caller)).resolves.toMatchObject({
+      ok: true,
+      result: { runId: 'run_1', wait: { ok: false, code: 'observation_timeout' } },
+    });
+    await expect(executor.execute('execution.run.wait', { sessionId: 's1', runId: 'run_1' }, caller))
+      .resolves.toEqual({ ok: true, result: EXECUTION_RUN_WAIT_SUCCEEDED });
+    expect(executionRunStart).toHaveBeenCalledOnce();
   });
 
   it('keeps a successful start identity when caller cancellation ends only its composed wait', async () => {
@@ -905,6 +1159,55 @@ describe('createActionExecutor run options parity (model + effort)', () => {
       { runId: 'run_1' },
       { exactMachineId: 'machine_1' },
     );
+  });
+
+  it.each(['absent', 'notEvaluated'] as const)('identifies the %s Action Automation owner before an external detached start dispatches', async capability => {
+    const { notEvaluatedActionAutomationPortV1 } = await import('./executor/actionAutomationAdmission.js');
+    const starts: unknown[] = [];
+    const executor = createActionExecutor(createDeps({
+      ...(capability === 'notEvaluated' ? { actionAutomations: notEvaluatedActionAutomationPortV1 } : {}),
+      executionRunStart: async (_sessionId, input) => {
+        starts.push(input);
+        return { runId: 'unexpected', callId: 'unexpected', sidechainId: 'unexpected' };
+      },
+    }));
+    const result = await executor.execute('execution.run.start', { ...RUN_START_BASE, sessionId: null }, {
+      surface: 'api', authority: 'account_automation', executionRunTargetMachineId: 'm1',
+      externalActionTarget: { kind: 'machine', machineId: 'm1' },
+      externalActionCredential: { accountId: 'account', principalId: 'principal', credentialId: 'credential',
+        grant: { v: 1, actions: { families: [], ids: ['execution.run.start'] },
+          targets: { sessions: [], machines: ['m1'] }, approve: false, origins: [], models: null,
+          permissionModes: null, create: null } },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+      failureCause: { phase: 'action.automations.admission', errorClass: 'Error', errorCode: 'target_unavailable',
+        httpStatus: null, nativeErrorReason: 'action_automation_owner_unavailable' },
+      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
+    expect(starts).toEqual([]);
+  });
+
+  it.each(['returned', 'serialized', 'wrapped'] as const)('retains the detached Run refusal cause and no-effect evidence from a %s RPC failure', async transport => {
+    const failureCause = {
+      phase: 'providers.team_credential.model_catalog', errorClass: 'Error',
+      errorCode: 'provider_model_not_found', httpStatus: null,
+    } as const;
+    const details = { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } as const;
+    const executor = createActionExecutor(createDeps({
+      // The Machine RPC reply is the boundary; admission and failure projection stay real.
+      executionRunStart: async () => {
+        const failure = { ok: false, code: 'target_unavailable', message: 'target_unavailable',
+          failureCause, effectAttempted: false, details, privateProviderBody: 'PRIVATE_PROVIDER_BODY' };
+        return transport === 'serialized'
+          ? { errorCode: 'target_unavailable', error: 'target_unavailable', failureCause, effectAttempted: false, details }
+          : transport === 'wrapped' ? { ok: true, data: failure } : failure;
+      },
+    }));
+    const result = await executor.execute('execution.run.start', { ...RUN_START_BASE, sessionId: null },
+      { ...UI_CALLER, executionRunTargetMachineId: 'm1' });
+    expect(result).toEqual({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+      failureCause, effectAttempted: false, details: { executionRunStart: { ...details.executionRunStart,
+        ...(transport === 'serialized' ? { errorClass: 'RpcError' } : {}) } } });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_PROVIDER_BODY');
   });
 
   it('projects the incumbent Session start service failure as a failed Action result', async () => {
@@ -1149,6 +1452,41 @@ describe('createActionExecutor run options parity (model + effort)', () => {
     });
   });
 
+  it.each(['execution.run.get', 'execution.run.list', 'execution.run.stop'] as const)(
+    'preserves serialized execution-run RPC failures before validating %s success output', async (actionId) => {
+      // These dependencies are the Machine RPC transport boundary. Both reply
+      // shapes are emitted by RpcHandlerManager, including untyped exceptions.
+      for (const reply of [
+        { error: 'Machine unavailable', errorCode: 'RPC_CLIENT_NOT_AVAILABLE', effectAttempted: false,
+          details: { field: 'machineId' } },
+        { error: 'Unknown error' },
+      ]) {
+        const executor = createActionExecutor(createDeps({
+          executionRunGet: async () => reply,
+          executionRunList: async () => reply,
+          executionRunStop: async () => reply,
+        }));
+        await expect(executor.execute(actionId, {
+          sessionId: null, ...(actionId === 'execution.run.list' ? {} : { runId: 'run_1' }),
+        }, UI_CALLER)).resolves.toMatchObject({
+          ok: false,
+          errorCode: 'errorCode' in reply ? reply.errorCode : 'action_failed',
+          error: reply.error,
+          ...('details' in reply ? { details: reply.details, effectAttempted: false } : {}),
+        });
+      }
+    },
+  );
+
+  it.each(['execution.run.get', 'execution.run.stop'] as const)('still rejects malformed %s RPC replies through the declared success schema', async actionId => {
+    const executor = createActionExecutor(createDeps({
+      executionRunGet: async () => ({ error: 'Malformed reply', errorCode: 7 }),
+      executionRunStop: async () => ({ error: 'Malformed reply', errorCode: 7 }),
+    }));
+    await expect(executor.execute(actionId, { sessionId: null, runId: 'run_1' }, UI_CALLER))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+  });
+
   it('requires and threads active-turn authority for every Agent existing-run effect', async () => {
     const detachedExecutionRunSend = vi.fn(async () => ({ ok: true, data: {} }));
     const executionRunEnsure = vi.fn(async () => ({ ok: true, data: {} }));
@@ -1328,7 +1666,8 @@ describe('createActionExecutor run options parity (model + effort)', () => {
         runScopedAgentBindings: false,
         secretReferenceOverlay: false,
       },
-      { serverId: 'server_1', originSessionId: 's1', surface: 'ui' },
+      { serverId: 'server_1', originSessionId: 's1', surface: 'ui',
+        runtimeAccountContext: { ...UI_RUNTIME_ACCOUNT_CONTEXT, defaultSessionId: 's1' } },
     );
     expect(executionRunStart).not.toHaveBeenCalled();
   });
@@ -1400,7 +1739,8 @@ describe('createActionExecutor run options parity (model + effort)', () => {
         runScopedAgentBindings: false,
         secretReferenceOverlay: true,
       },
-      { serverId: 'server_1', surface: 'ui' },
+      { serverId: 'server_1', surface: 'ui',
+        runtimeAccountContext: { ...UI_RUNTIME_ACCOUNT_CONTEXT, defaultSessionId: 's1' } },
     );
     expect(executionRunStart).not.toHaveBeenCalled();
   });
@@ -1424,12 +1764,13 @@ describe('createActionExecutor run options parity (model + effort)', () => {
     expect(executionRunStart).toHaveBeenCalledWith(
       null,
       expect.any(Object),
-      { serverId: 'server_1', originSessionId: 's1', exactMachineId: 'machine_2', surface: 'ui' },
+      expect.objectContaining({ approvalProfileTeamOrGroupDerived: false, serverId: 'server_1', originSessionId: 's1', exactMachineId: 'machine_2', surface: 'ui' }),
     );
     expect(executionRunWait).toHaveBeenCalledWith(
       null,
       { runId: 'run_1' },
-      { serverId: 'server_1', originSessionId: 's1', exactMachineId: 'machine_2', surface: 'ui' },
+      { serverId: 'server_1', originSessionId: 's1', exactMachineId: 'machine_2', surface: 'ui',
+        runtimeAccountContext: { ...UI_RUNTIME_ACCOUNT_CONTEXT, defaultSessionId: 's1' } },
     );
   });
 
@@ -1458,12 +1799,13 @@ describe('createActionExecutor run options parity (model + effort)', () => {
         runScopedAgentBindings: false,
         secretReferenceOverlay: false,
       },
-      { serverId: 'server_1', targetMachineId: 'machine_mounted', surface: 'ui' },
+      { serverId: 'server_1', targetMachineId: 'machine_mounted', surface: 'ui',
+        runtimeAccountContext: { ...UI_RUNTIME_ACCOUNT_CONTEXT, executionRunTargetMachineId: 'machine_mounted' } },
     );
     expect(executionRunStart).toHaveBeenCalledWith(
       null,
       expect.any(Object),
-      { serverId: 'server_1', targetMachineId: 'machine_mounted', exactMachineId: 'machine_exact', surface: 'ui' },
+      expect.objectContaining({ approvalProfileTeamOrGroupDerived: false, serverId: 'server_1', targetMachineId: 'machine_mounted', exactMachineId: 'machine_exact', surface: 'ui' }),
     );
   });
 
@@ -1639,7 +1981,7 @@ describe('createActionExecutor run options parity (model + effort)', () => {
         teamCredentialModel,
         teamCredentialSessionBindingConsent,
       }),
-      { exactMachineId: 'machine-team-capable' },
+      expect.objectContaining({ approvalProfileTeamOrGroupDerived: false, exactMachineId: 'machine-team-capable' }),
     );
     expect(executionRunCheckProtocolV2).toHaveBeenCalledWith(
       's1',
@@ -1659,7 +2001,8 @@ describe('createActionExecutor run options parity (model + effort)', () => {
   it.each([
     ['review.start', {
       sessionId: 's1',
-      engineIds: ['agent:happier.agent.codex/codex'],
+      scope: 'repository',
+      reviewers: [{ kind: 'engine', engineId: 'agent:happier.agent.codex/codex' }],
       instructions: 'review it',
       teamCredentialModel: {
         kind: 'team_credential_provider_model',
@@ -1837,5 +2180,48 @@ describe('createActionExecutor run options parity (model + effort)', () => {
       v: 2,
       bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' } },
     });
+  });
+});
+
+describe('run start readiness admission', () => {
+  const fact = (overrides: Record<string, unknown>) => ({
+    agentId: 'codex', title: 'Codex', installed: true, version: '1', latestVersion: null,
+    update: { supported: false, command: null },
+    signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+    platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+    dependencies: [], ...overrides,
+  });
+  const start = async (machineFact: Record<string, unknown>, route: 'native' | 'connected' = 'native') => {
+    const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+    const machinesAgentsList = vi.fn(async () => ({ items: [fact(machineFact)] }));
+    const deps = createDeps({ executionRunStart, machinesAgentsList,
+      agentsConnectedDefaultRoutesRead: vi.fn(async () => ({ codex: route })) });
+    const result = await createActionExecutor(deps).execute('subagents.delegate.start', {
+      sessionId: 's1', instructions: 'Do the work', backendTargetKeys: [START_TARGET_KEY],
+    }, { ...RUN_DISPATCHER_CALLER, actionCaller: START_CONTEXT.caller, agentStartContext: START_CONTEXT });
+    return { result, starts: executionRunStart.mock.calls.length, machineIds: machinesAgentsList.mock.calls.map(call => (call as any)[0]?.machineId) };
+  };
+
+  it('starts no run on an Agent the Session Machine has not installed, with the typed launch code', async () => {
+    const missing = await start({ installed: false });
+    expect(missing.starts).toBe(0);
+    expect(missing.machineIds).toEqual(['m1']);
+    expect(missing.result).toMatchObject({ result: { results: [{ ok: false, errorCode: 'agent_cli_missing' }] } });
+  });
+
+  it('keeps the run-start failure contract on execution.run.start: no Run created, typed code', async () => {
+    const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+    const deps = createDeps({ executionRunStart, machinesAgentsList: vi.fn(async () => ({ items: [fact({ installed: false })] })) });
+    const result = await createActionExecutor(deps).execute('execution.run.start', RUN_START_BASE,
+      { ...RUN_DISPATCHER_CALLER, actionCaller: START_CONTEXT.caller, agentStartContext: START_CONTEXT });
+    expect(result).toMatchObject({ ok: false, errorCode: 'agent_cli_missing',
+      details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    expect(executionRunStart).not.toHaveBeenCalled();
+  });
+
+  it('leaves authentication to launch, including signed-out native inventory without a connected default', async () => {
+    expect((await start({})).starts).toBe(1);
+    expect((await start({ signIn: { status: 'signedOut', loginSupport: 'login_terminal' } })).starts).toBe(1);
+    expect((await start({ signIn: { status: 'signedOut', loginSupport: 'login_terminal' } }, 'connected')).starts).toBe(1);
   });
 });

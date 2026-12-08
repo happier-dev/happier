@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createBuiltinRelayAccessSelection } from '@happier-dev/cli-common/relayAccess/catalog';
 
 import {
     buildRelayAccessConfigureSystemTaskSpec,
@@ -9,6 +10,29 @@ import {
 import { buildRelayAccessTailscaleSecureAccessSystemTaskSpec } from './buildRelayAccessTailscaleSecureAccessSystemTaskSpec';
 
 describe('buildRelayAccessSystemTaskSpec', () => {
+    it('keeps the exact reviewed selection without a competing outer provider id', () => {
+        const config = {
+            provider: { kind: 'builtin' as const, id: 'cloudflareNamed' },
+            config: { hostname: 'relay.example.test' },
+            credentialRefs: [{ purpose: 'tunnel.manage', credentialRef: {
+                kind: 'connectedAccount' as const,
+                account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'work' },
+            } }],
+        };
+        const input = { config };
+        const spec = buildRelayAccessConfigureSystemTaskSpec(input);
+        expect(spec.params).toHaveProperty('config', config);
+        expect(spec.params).not.toHaveProperty('providerId');
+    });
+
+    it('rejects raw credential material before it can become a native task', () => {
+        const input = { config: {
+            provider: { kind: 'builtin' as const, id: 'cloudflareNamed' },
+            config: { hostname: 'relay.example.test', token: 'must-not-enter-task' }, credentialRefs: [],
+        } };
+        expect(() => buildRelayAccessConfigureSystemTaskSpec(input)).toThrow();
+    });
+
     it('builds relay access tasks for an explicit SSH target', () => {
         const target = {
             kind: 'ssh' as const,
@@ -32,16 +56,14 @@ describe('buildRelayAccessSystemTaskSpec', () => {
 
         expect(buildRelayAccessConfigureSystemTaskSpec({
             target,
-            providerId: 'tailscaleServe',
-            config: { providerId: 'tailscaleServe' },
+            config: createBuiltinRelayAccessSelection('tailscaleServe'),
             upstreamUrl: 'http://127.0.0.1:3005/',
         })).toEqual({
             protocolVersion: 1,
             kind: 'relay.access.configure.v1',
             params: {
                 target,
-                providerId: 'tailscaleServe',
-                config: { providerId: 'tailscaleServe' },
+                config: createBuiltinRelayAccessSelection('tailscaleServe'),
                 upstreamUrl: 'http://127.0.0.1:3005/',
             },
         });
@@ -66,8 +88,7 @@ describe('buildRelayAccessSystemTaskSpec', () => {
 
         expect(buildRelayAccessExecutionSystemTaskSpec({
             target: { kind: 'local' },
-            providerId: 'tailscaleServe',
-            config: { providerId: 'tailscaleServe' },
+            config: createBuiltinRelayAccessSelection('tailscaleServe'),
             upstreamUrl: 'http://127.0.0.1:3005/',
         })).toEqual({
             protocolVersion: 1,
@@ -85,8 +106,7 @@ describe('buildRelayAccessSystemTaskSpec', () => {
 
         expect(buildRelayAccessExecutionSystemTaskSpec({
             target,
-            providerId: 'tailscaleServe',
-            config: { providerId: 'tailscaleServe' },
+            config: createBuiltinRelayAccessSelection('tailscaleServe'),
             upstreamUrl: 'http://127.0.0.1:3005/',
         })).toEqual({
             protocolVersion: 1,

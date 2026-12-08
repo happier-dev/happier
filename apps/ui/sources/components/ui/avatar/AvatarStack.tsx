@@ -1,55 +1,12 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
+import { HappierAvatarStack, type HappierAvatarStackProps } from '@happier-dev/plugin-ui/presentation';
 
-/** The overlapping identity marks used in collaboration rows and headers. */
-export type AvatarStackEntry = Readonly<{
-    key: string;
-    content: React.ReactNode;
-    /** Only a real avatar has the separating ring; team and link glyphs stay bare. */
-    avatar?: boolean;
-    ringColor?: string;
-    testID?: string;
-}>;
+export type { HappierAvatarStackEntry as AvatarStackEntry } from '@happier-dev/plugin-ui/presentation';
+export type AvatarStackProps = Omit<HappierAvatarStackProps, 'ringColor'> & Readonly<{ ringColor?: string }>;
 
-export function AvatarStack(props: Readonly<{
-    entries: readonly AvatarStackEntry[];
-    size: number;
-    testID?: string;
-    ringColor?: string;
-    accessibilityLabel?: string;
-    /** A known row projection can reserve its maximum stack width while loading or changing authors. */
-    reservedCount?: number;
-}>) {
+/** Core theme binding of the shared overlapping identity marks, including their single-slot composition. */
+export function AvatarStack(props: AvatarStackProps) {
     const { theme } = useUnistyles();
-    return <View
-        testID={props.testID}
-        accessible={Boolean(props.accessibilityLabel)}
-        accessibilityRole={props.accessibilityLabel ? 'image' : undefined}
-        accessibilityLabel={props.accessibilityLabel}
-        importantForAccessibility={props.accessibilityLabel ? undefined : 'no-hide-descendants'}
-        style={[styles.stack, props.reservedCount === undefined ? undefined : {
-            width: (props.size + 4) + Math.max(0, props.reservedCount - 1) * (props.size - 2),
-        }]}
-    >
-        {props.entries.map((entry, index) => <View
-            key={entry.key}
-            testID={entry.testID}
-            accessible={false}
-            style={[
-                styles.mark,
-                { width: props.size + 4, height: props.size + 4, marginLeft: index === 0 ? 0 : -6 },
-                entry.avatar === false ? null : {
-                    borderRadius: props.size / 2 + 2,
-                    borderWidth: 2,
-                    borderColor: entry.ringColor ?? props.ringColor ?? theme.colors.surface.base,
-                },
-            ]}
-        >{entry.content}</View>)}
-    </View>;
+    return <HappierAvatarStack {...props} ringColor={props.ringColor ?? theme.colors.surface.base} />;
 }
-
-const styles = StyleSheet.create(() => ({
-    stack: { flexDirection: 'row', alignItems: 'center' },
-    mark: { alignItems: 'center', justifyContent: 'center' },
-}));

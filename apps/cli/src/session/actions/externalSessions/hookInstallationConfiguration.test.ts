@@ -39,6 +39,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
                 inventoryFilesystemBoundary.syntheticDirectoryPath
                 === normalizedPath
             ) {
+                const directory = await actual.opendir(...args);
                 let index = 0;
                 return {
                     async read() {
@@ -47,19 +48,20 @@ vi.mock('node:fs/promises', async (importOriginal) => {
                             >= inventoryFilesystemBoundary
                                 .syntheticDirectoryEntries
                         ) {
-                            return null;
+                            return await directory.read();
                         }
                         const entryIndex = index;
                         index += 1;
                         inventoryFilesystemBoundary.directoryPulls += 1;
                         return {
-                            name: `synthetic-${entryIndex}.json`,
+                            name: `.tmp-synthetic-${entryIndex}.json`,
                             isDirectory: () => false,
                             isFile: () => true,
                         };
                     },
                     async close() {
                         inventoryFilesystemBoundary.directoryCloses += 1;
+                        await directory.close();
                     },
                 } as unknown as Awaited<ReturnType<typeof actual.opendir>>;
             }
@@ -72,7 +74,7 @@ import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
 import {
     applyExternalSessionHookInstallationAction,
-    readExternalSessionHookInstallationInventoryPage,
+    readExternalSessionHookInstallationInventory,
     readExternalSessionHookInstallationConfigSnapshot,
     readExternalSessionHookInstallationRecord,
     resolveExternalSessionHookPhysicalTargetPath,
@@ -1321,7 +1323,7 @@ describe('External Sessions hook installation configuration', () => {
         invalidRecord[targetPathOffset + encodedTargetPathBytes.byteLength - 1] = 0xff;
         await writeFile(path, invalidRecord);
 
-        await expect(readExternalSessionHookInstallationInventoryPage({
+        await expect(readExternalSessionHookInstallationInventory({
             activeServerDir: f.activeServerDir,
             qualifiedAgent: input.qualifiedAgent,
         })).resolves.toMatchObject({
@@ -1558,7 +1560,7 @@ describe('External Sessions hook installation configuration', () => {
             .toBe(Number.MAX_SAFE_INTEGER);
     });
 
-    it('reads a deterministic sanitized page while preserving multiple installations per Agent', async () => {
+    it('reads sanitized custody while preserving multiple installations per Agent', async () => {
         const f = await fixture();
         const qualifiedAgent = {
             pluginId: 'happier.agent.inventory',
@@ -1589,54 +1591,29 @@ describe('External Sessions hook installation configuration', () => {
             record: await readFile(recordPath(input)),
         })));
 
-        const first = await readExternalSessionHookInstallationInventoryPage({
+        const result = await readExternalSessionHookInstallationInventory({
             activeServerDir: f.activeServerDir,
             qualifiedAgent,
-            limit: 2,
         });
-        expect(first).toMatchObject({
-            ok: true,
-            records: [expect.any(Object), expect.any(Object)],
-            diagnostics: [],
-            nextCursor: expect.any(String),
-        });
-        if (!first.ok || !first.nextCursor) throw new Error('expected first inventory page');
-        const repeated = await readExternalSessionHookInstallationInventoryPage({
-            activeServerDir: f.activeServerDir,
-            qualifiedAgent,
-            limit: 2,
-        });
-        expect(repeated).toEqual(first);
-        const second = await readExternalSessionHookInstallationInventoryPage({
-            activeServerDir: f.activeServerDir,
-            qualifiedAgent,
-            limit: 2,
-            cursor: first.nextCursor,
-        });
-        expect(second).toMatchObject({ ok: true, diagnostics: [] });
-        if (!second.ok) throw new Error('expected second inventory page');
-        expect(second.nextCursor).toBeUndefined();
-        expect([...first.records, ...second.records].map((record) => record.installationId).sort())
+        expect(result).toMatchObject({ ok: true, diagnostics: [] });
+        if (!result.ok) throw new Error('expected inventory');
+        expect(result.records.map((record) => record.installationId).sort())
             .toEqual(['install-a', 'install-m', 'install-z']);
-        expect(Object.keys(first.records[0]!).sort()).toEqual([
+        expect(Object.keys(result.records[0]!).sort()).toEqual([
             'installationId',
             'machineId',
             'qualifiedAgent',
+            'recordRef',
             'revision',
             'state',
             'updatedAtMs',
             'variantId',
         ]);
-        const serialized = JSON.stringify([first, second]);
+        const serialized = JSON.stringify(result);
         expect(serialized).not.toContain(f.configDir);
         expect(serialized).not.toContain('/private/forwarder');
         expect(serialized).not.toContain('principal-ref');
         expect(serialized).not.toContain('opaque-executable');
-        const decodedCursor = Buffer.from(first.nextCursor, 'base64url').toString('utf8');
-        expect(decodedCursor).not.toContain(f.activeServerDir);
-        expect(decodedCursor).not.toContain(qualifiedAgent.pluginId);
-        expect(decodedCursor).not.toContain('install-');
-
         const after = await Promise.all(installations.map(async (input) => ({
             configuration: await readFile(input.targets[0]!.absolutePath),
             record: await readFile(recordPath(input)),
@@ -1665,7 +1642,7 @@ describe('External Sessions hook installation configuration', () => {
             )}`,
         );
 
-        const result = await readExternalSessionHookInstallationInventoryPage({
+        const result = await readExternalSessionHookInstallationInventory({
             activeServerDir: f.activeServerDir,
             qualifiedAgent,
         });
@@ -1736,7 +1713,7 @@ describe('External Sessions hook installation configuration', () => {
 
         for (const value of cases) {
             await writeFile(path, JSON.stringify(value));
-            const result = await readExternalSessionHookInstallationInventoryPage({
+            const result = await readExternalSessionHookInstallationInventory({
                 activeServerDir: f.activeServerDir,
                 qualifiedAgent,
             });
@@ -1748,7 +1725,7 @@ describe('External Sessions hook installation configuration', () => {
         }
     });
 
-    it('walks a large inventory deterministically across bounded pages', async () => {
+    it('reads each large-inventory record once for filtered and global custody', async () => {
         const f = await fixture();
         const qualifiedAgent = {
             pluginId: 'happier.agent.large-inventory',
@@ -1781,96 +1758,26 @@ describe('External Sessions hook installation configuration', () => {
             }));
         }
 
-        const walk = async () => {
-            const observedIds: string[] = [];
-            let cursor: string | undefined;
-            do {
-                const page = await readExternalSessionHookInstallationInventoryPage({
-                    activeServerDir: f.activeServerDir,
-                    qualifiedAgent,
-                    limit: 17,
-                    ...(cursor ? { cursor } : {}),
-                });
-                if (!page.ok) throw new Error(`inventory failed: ${page.code}`);
-                expect(page.records.length + page.diagnostics.length).toBeLessThanOrEqual(17);
-                expect(page.diagnostics).toEqual([]);
-                observedIds.push(...page.records.map((record) => record.installationId));
-                cursor = page.nextCursor;
-            } while (cursor);
-            return observedIds;
-        };
-
-        const observedIds = await walk();
-        expect(await walk()).toEqual(observedIds);
-        expect([...observedIds].sort()).toEqual(expectedIds);
-    });
-
-    it('decodes only the requested filtered or global custody page', async () => {
-        const f = await fixture();
-        const qualifiedAgent = {
-            pluginId: 'happier.agent.bounded-inventory',
-            localId: 'bounded-inventory',
-        };
-        const firstInstallation = await installInventoryRecord({
-            activeServerDir: f.activeServerDir,
-            configDir: f.configDir,
-            qualifiedAgent,
-            hostInstallationId: 'bounded-000',
-        });
-        const baseline = JSON.parse(
-            await readFile(recordPath(firstInstallation), 'utf8'),
-        ) as Record<string, unknown>;
-        for (let index = 1; index < 120; index += 1) {
-            const installationId = `bounded-${String(index).padStart(3, '0')}`;
-            const path = resolveExternalSessionHookInstallationRecordPath({
-                activeServerDir: f.activeServerDir,
-                qualifiedAgent,
-                hostInstallationId: installationId,
-            });
-            await writeFile(path, JSON.stringify({
-                ...baseline,
-                hostInstallationId: installationId,
-                installationIdentity: `installation-${installationId}`,
-                executableIdentity: `executable-${installationId}`,
-            }));
-        }
-
-        inventoryFilesystemBoundary.recordReads = 0;
         inventoryFilesystemBoundary.observe = true;
         try {
-            const page =
-                await readExternalSessionHookInstallationInventoryPage({
+            for (const filter of [{ qualifiedAgent }, {}]) {
+                inventoryFilesystemBoundary.recordReads = 0;
+                const result = await readExternalSessionHookInstallationInventory({
                     activeServerDir: f.activeServerDir,
-                    qualifiedAgent,
-                    limit: 1,
+                    ...filter,
                 });
-            expect(page).toMatchObject({
-                ok: true,
-                records: [expect.any(Object)],
-                diagnostics: [],
-                nextCursor: expect.any(String),
-            });
-            expect(inventoryFilesystemBoundary.recordReads).toBe(1);
-
-            inventoryFilesystemBoundary.recordReads = 0;
-            const globalPage =
-                await readExternalSessionHookInstallationInventoryPage({
-                    activeServerDir: f.activeServerDir,
-                    limit: 1,
-                });
-            expect(globalPage).toMatchObject({
-                ok: true,
-                records: [expect.any(Object)],
-                diagnostics: [],
-                nextCursor: expect.any(String),
-            });
-            expect(inventoryFilesystemBoundary.recordReads).toBe(1);
+                if (!result.ok) throw new Error(`inventory failed: ${result.code}`);
+                expect(result.diagnostics).toEqual([]);
+                expect(result.records.map((record) => record.installationId).sort())
+                    .toEqual(expectedIds);
+                expect(inventoryFilesystemBoundary.recordReads).toBe(expectedIds.length);
+            }
         } finally {
             inventoryFilesystemBoundary.observe = false;
         }
     });
 
-    it('fails closed at the custody descriptor ceiling before record reads', async () => {
+    it('keeps valid custody visible beyond ten thousand unrelated directory entries', async () => {
         const f = await fixture();
         const qualifiedAgent = {
             pluginId: 'happier.agent.descriptor-ceiling',
@@ -1893,16 +1800,16 @@ describe('External Sessions hook installation configuration', () => {
         ).replaceAll('\\', '/');
         try {
             await expect(
-                readExternalSessionHookInstallationInventoryPage({
+                readExternalSessionHookInstallationInventory({
                     activeServerDir: f.activeServerDir,
                     qualifiedAgent,
-                    limit: 1,
                 }),
-            ).resolves.toEqual({
-                ok: false,
-                code: 'inventory_read_failed',
+            ).resolves.toMatchObject({
+                ok: true,
+                records: [{ installationId: 'descriptor-ceiling-1' }],
+                diagnostics: [],
             });
-            expect(inventoryFilesystemBoundary.recordReads).toBe(0);
+            expect(inventoryFilesystemBoundary.recordReads).toBe(1);
             expect(inventoryFilesystemBoundary.directoryPulls).toBe(10_001);
             expect(inventoryFilesystemBoundary.directoryCloses).toBe(1);
         } finally {
@@ -1910,97 +1817,6 @@ describe('External Sessions hook installation configuration', () => {
             inventoryFilesystemBoundary.syntheticDirectoryPath = null;
             inventoryFilesystemBoundary.syntheticDirectoryEntries = 0;
         }
-    });
-
-    it('binds cursors to the exact Agent filter and rejects limits above fifty', async () => {
-        const f = await fixture();
-        const firstAgent = { pluginId: 'happier.agent.first', localId: 'first' };
-        const secondAgent = { pluginId: 'happier.agent.second', localId: 'second' };
-        await Promise.all([
-            installInventoryRecord({
-                activeServerDir: f.activeServerDir,
-                configDir: f.configDir,
-                qualifiedAgent: firstAgent,
-                hostInstallationId: 'first-1',
-            }),
-            installInventoryRecord({
-                activeServerDir: f.activeServerDir,
-                configDir: f.configDir,
-                qualifiedAgent: firstAgent,
-                hostInstallationId: 'first-2',
-            }),
-        ]);
-        const first = await readExternalSessionHookInstallationInventoryPage({
-            activeServerDir: f.activeServerDir,
-            qualifiedAgent: firstAgent,
-            limit: 1,
-        });
-        if (!first.ok || !first.nextCursor) throw new Error('expected paged inventory');
-
-        await expect(readExternalSessionHookInstallationInventoryPage({
-            activeServerDir: f.activeServerDir,
-            qualifiedAgent: secondAgent,
-            limit: 1,
-            cursor: first.nextCursor,
-        })).resolves.toEqual({ ok: false, code: 'invalid_cursor' });
-        await expect(readExternalSessionHookInstallationInventoryPage({
-            activeServerDir: f.activeServerDir,
-            limit: 51,
-        })).resolves.toEqual({ ok: false, code: 'invalid_limit' });
-    });
-
-    it('resumes after a deleted cursor record without requiring the descriptor to remain', async () => {
-        const f = await fixture();
-        const qualifiedAgent = {
-            pluginId: 'happier.agent.cursor-deletion',
-            localId: 'cursor-deletion',
-        };
-        const installations = await Promise.all([
-            installInventoryRecord({
-                activeServerDir: f.activeServerDir,
-                configDir: f.configDir,
-                qualifiedAgent,
-                hostInstallationId: 'cursor-delete-a',
-            }),
-            installInventoryRecord({
-                activeServerDir: f.activeServerDir,
-                configDir: f.configDir,
-                qualifiedAgent,
-                hostInstallationId: 'cursor-delete-b',
-            }),
-            installInventoryRecord({
-                activeServerDir: f.activeServerDir,
-                configDir: f.configDir,
-                qualifiedAgent,
-                hostInstallationId: 'cursor-delete-c',
-            }),
-        ]);
-        const first = await readExternalSessionHookInstallationInventoryPage({
-            activeServerDir: f.activeServerDir,
-            qualifiedAgent,
-            limit: 1,
-        });
-        if (!first.ok || !first.nextCursor || first.records.length !== 1) {
-            throw new Error('expected first cursor-deletion inventory page');
-        }
-        const cursorInstallation = installations.find(
-            (input) => input.hostInstallationId === first.records[0]!.installationId,
-        );
-        if (!cursorInstallation) throw new Error('expected cursor installation');
-        await rm(recordPath(cursorInstallation));
-
-        const resumed = await readExternalSessionHookInstallationInventoryPage({
-            activeServerDir: f.activeServerDir,
-            qualifiedAgent,
-            cursor: first.nextCursor,
-        });
-
-        expect(resumed).toMatchObject({ ok: true, diagnostics: [] });
-        if (!resumed.ok) throw new Error('expected inventory to resume after deletion');
-        expect(resumed.records.length).toBeGreaterThan(0);
-        expect(resumed.records).not.toContainEqual(
-            expect.objectContaining({ installationId: first.records[0]!.installationId }),
-        );
     });
 
     it('filters before reading other Agent records and reports malformed records without guessing identity', async () => {
@@ -2021,7 +1837,7 @@ describe('External Sessions hook installation configuration', () => {
         await mkdir(dirname(otherPath), { recursive: true });
         await writeFile(otherPath, '{"foreignSecret":"must-not-leak"}');
 
-        const filtered = await readExternalSessionHookInstallationInventoryPage({
+        const filtered = await readExternalSessionHookInstallationInventory({
             activeServerDir: f.activeServerDir,
             qualifiedAgent: selectedAgent,
         });
@@ -2031,7 +1847,7 @@ describe('External Sessions hook installation configuration', () => {
             diagnostics: [],
         });
 
-        const unfiltered = await readExternalSessionHookInstallationInventoryPage({
+        const unfiltered = await readExternalSessionHookInstallationInventory({
             activeServerDir: f.activeServerDir,
         });
         expect(unfiltered).toMatchObject({
@@ -2064,7 +1880,7 @@ describe('External Sessions hook installation configuration', () => {
         await mkdir(lockDirectory);
         await writeFile(join(lockDirectory, 'owner.json'), '{"pid":123}');
 
-        await expect(readExternalSessionHookInstallationInventoryPage({
+        await expect(readExternalSessionHookInstallationInventory({
             activeServerDir: f.activeServerDir,
         })).resolves.toMatchObject({
             ok: true,
@@ -2089,7 +1905,7 @@ describe('External Sessions hook installation configuration', () => {
             });
             await chmod(recordPath(installed), 0o000);
 
-            const result = await readExternalSessionHookInstallationInventoryPage({
+            const result = await readExternalSessionHookInstallationInventory({
                 activeServerDir: f.activeServerDir,
                 qualifiedAgent,
             });

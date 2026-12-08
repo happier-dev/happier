@@ -11,6 +11,7 @@ import {
   type ScmRepositoryCloneTargetDescription,
 } from '@happier-dev/plugin-sdk/scm';
 import { expect } from 'vitest';
+import { ScmHostingProviderContributionSchema } from '@happier-dev/protocol';
 import { createScmHostingProviderRegistry } from '../../../../../apps/cli/src/scm/hostingProviders/registry';
 import { githubHostingProviderAdapter, GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../scm-github/src/adapter.js';
 import { PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST } from '../../../scm-github/src/manifest.js';
@@ -43,40 +44,6 @@ export function cloneWithRealGitRuntime(
 
 export function createWorkspace(): string {
     return mkdtempSync(join(tmpdir(), 'happier-git-clone-operation-'));
-}
-
-export function readSnapshotFromGit(context: ScmBackendContext): ScmWorkingSnapshot {
-    return {
-        projectKey: context.projectKey,
-        fetchedAt: Date.now(),
-        repo: {
-            isRepo: true,
-            backendId: 'git',
-            mode: '.git',
-            rootPath: runGit(context.cwd, ['rev-parse', '--show-toplevel']),
-            remotes: [],
-            worktrees: [],
-        },
-        capabilities: createScmCapabilities(),
-        branch: {
-            head: runGit(context.cwd, ['branch', '--show-current']) || null,
-            upstream: null,
-            ahead: 0,
-            behind: 0,
-            detached: false,
-        },
-        hasConflicts: false,
-        entries: [],
-        totals: {
-            includedFiles: 0,
-            pendingFiles: 0,
-            untrackedFiles: 0,
-            includedAdded: 0,
-            includedRemoved: 0,
-            pendingAdded: 0,
-            pendingRemoved: 0,
-        },
-    };
 }
 
 export function createInMemorySnapshot(context: ScmBackendContext): ScmWorkingSnapshot {
@@ -116,10 +83,7 @@ export function createInMemorySnapshot(context: ScmBackendContext): ScmWorkingSn
 export function getRepositoryCloneOperation(
     deps?: Parameters<typeof createGitRepositoryCloneOperation>[0],
 ): RepositoryCloneOperation {
-    const operation = createGitRepositoryCloneOperation({
-        ...deps,
-        readSnapshot: deps?.readSnapshot ?? (async ({ context }) => readSnapshotFromGit(context)),
-    });
+    const operation = createGitRepositoryCloneOperation(deps);
     expect(operation.clone).toBeTypeOf('function');
     return operation.clone;
 }
@@ -174,16 +138,22 @@ export function makeRequest(parent: string, remotePath: string, destinationDirec
 export function makeProviderRegistry(
     description: ScmRepositoryCloneTargetDescription,
     repositoryClone: HostingProviderRepositoryCloneCapability | null = { describeCloneTargets: async () => description },
+    fixtureCloneUrl?: string,
 ) {
     const declaration = GITHUB_PLUGIN_MANIFEST.contributes.scmHostingProviders?.[0];
     if (!declaration) throw new Error('GitHub did not declare its hosting provider');
-    const { title: _title, ...definition } = declaration;
+    const { title: _title, ...definition } = ScmHostingProviderContributionSchema.parse(declaration);
     return createScmHostingProviderRegistry({
         providers: [{ ...definition, pluginId: GITHUB_PLUGIN_MANIFEST.id, displayName: 'GitHub',
             urlSafety: { allowedSchemes: description.repository.provider.urlSafety?.allowedSchemes ?? ['https:'],
                 allowedBaseUrls: ['https://github.com'], allowedOrigins: ['https://github.com'] } }],
         runtimeRegistrations: [{ pluginId: 'happier.scm.forge.github', occurrenceId: 'clone-test',
-            registration: { id: 'github', adapter: { routing: githubHostingProviderAdapter,
+            registration: { id: 'github', adapter: { routing: fixtureCloneUrl ? {
+                ...githubHostingProviderAdapter,
+                // The fixture forge is the external HTTP boundary for this canonical repository.
+                detectRemote: input => githubHostingProviderAdapter.detectRemote({ ...input,
+                    remoteUrl: input.remoteUrl === fixtureCloneUrl ? 'https://github.com/happier-dev/happier.git' : input.remoteUrl }),
+            } : githubHostingProviderAdapter,
                 ...(repositoryClone ? { repositoryClone } : {}) } } }],
     });
 }

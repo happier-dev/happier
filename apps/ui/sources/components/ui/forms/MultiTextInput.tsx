@@ -6,11 +6,12 @@ import { Typography } from '@/constants/Typography';
 import { referenceChipFill } from '@/components/ui/referenceChip/referenceChipFill';
 import { nativeReferenceChipGlyph } from '@/components/ui/referenceChip/nativeReferenceChip';
 import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
+import { useNativeBackLayerInputBackEnabled } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { scaleTextStyle } from '@/components/ui/text/uiFontScale';
 import { normalizeKeyboardKeyPressEvent, type KeyPressEvent as KeyboardKeyPressEvent } from '@/keyboard/events';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
-import { t } from '@/text';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { t, usePreferredLanguage } from '@/text';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { recordLargeTextInputDiagnostic } from '@/utils/system/userInteractionDiagnostics';
 import type { CaretRect } from '@/hooks/ui/textInputCaretRect/useTextInputCaretRect.types';
 import { normalizeNativeMultiTextInputMaxHeight, resolveNativeMultiTextInputMinHeight } from './nativeMultiTextInputHeight';
@@ -26,9 +27,11 @@ import type {
     NativeComposerInputProps, NativeComposerInputHandle,
     NativeComposerAttachmentDrop,
 } from './nativeComposerInput';
-import type { ComposerEditorReference } from './composerEditor/composerEditorTypes';
+import { classifyNativeComposerInputCommandError } from './nativeComposerInput';
+import type { ComposerEditorHistoryEffect, ComposerEditorReference } from './composerEditor/composerEditorTypes';
 import { boundComposerEditorReferences } from './composerEditor/composerTextDocMapping';
 import { reconcileStructuredInputMentionsWithTextChange } from '@/components/sessions/agentInput/structuredInputMentions';
+import { normalizeImportedComposerText } from '@/components/sessions/composer/normalizeImportedComposerText';
 
 export type { SupportedKey } from '@/keyboard/events';
 export type { ComposerInputReference, ComposerInputDecoration } from './nativeComposerInput';
@@ -42,7 +45,7 @@ export type OnKeyPressCallback = (event: KeyPressEvent) => boolean;
 export type MultiTextInputSubmitBehavior = 'newline' | 'submit' | 'blurAndSubmit';
 
 export interface MultiTextInputHandle {
-    setTextAndSelection: (text: string, selection: { start: number; end: number }) => void;
+    setTextAndSelection: (text: string, selection: TextInputState['selection'], references?: readonly ComposerEditorReference[], history?: ComposerEditorHistoryEffect) => void;
     setSelection: (selection: { start: number; end: number }) => void;
     getText: () => string;
     flushPendingTextChange: () => string;
@@ -98,6 +101,7 @@ export interface MultiTextInputProps {
     'aria-controls'?: string;
     'aria-activedescendant'?: string;
     onFilesPasted?: (files: readonly File[]) => void;
+    onPasteText?: (text: string, range: TextInputState['selection']) => boolean;
     onFilesDropped?: (files: readonly File[]) => void;
     onFileDragActiveChange?: (active: boolean) => void;
 }
@@ -108,6 +112,11 @@ const NativeComposerInput = requireNativeViewManager<NativeComposerInputProps>('
 
 const NO_REFERENCES: readonly ComposerEditorReference[] = [];
 const NO_DECORATIONS: readonly ComposerInputDecoration[] = [];
+const INPUT_CONTAINER_STYLE = { width: '100%' } as const;
+
+const onDecorationPress: NonNullable<NativeComposerInputProps['onComposerDecorationPress']> = event => {
+    void openExternalUrl(event.nativeEvent.url);
+};
 
 function clampSelection(selection: TextInputState['selection'], length: number, references: readonly Pick<ComposerEditorReference, 'start' | 'end'>[] = []): TextInputState['selection'] {
     const clamp = (offset: number) => Number.isFinite(offset) ? Math.min(length, Math.max(0, Math.trunc(offset))) : length;
@@ -136,6 +145,7 @@ function serializeReferences(references: readonly ComposerEditorReference[]): re
 export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextInputProps>((props, ref) => {
     const { theme } = useUnistyles();
     const resolveInk = useGlassBackedInk();
+    const forwardHardwareBack = useNativeBackLayerInputBackEnabled();
     const scaleSetting = useLocalSetting('uiFontScale');
     const uiFontScale = typeof scaleSetting === 'number' && Number.isFinite(scaleSetting) && scaleSetting > 0 ? scaleSetting : 1;
     const textStyle = React.useMemo(() => scaleTextStyle({
@@ -150,6 +160,31 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
     });
     const [contentHeight, setContentHeight] = React.useState<number | null>(null);
     const inputRef = React.useRef<NativeComposerInputHandle | null>(null);
+    // A command queued as the editor leaves (the docked composer closing) runs against a view that is gone and
+    // rejects ("Unable to find the 'HappierComposerInputView' view"). Once unmounted there is nothing to update, so
+    // that rejection is settled here, the one place the editor's commands are sent; a live editor's failure stays loud.
+    const mountedRef = React.useRef(false);
+    React.useEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; };
+    }, []);
+    const sendCommand = React.useCallback((command: (input: NativeComposerInputHandle) => Promise<unknown> | void) => {
+        const input = inputRef.current;
+        if (!input) return;
+        const pending = command(input);
+        if (pending && typeof pending.then === 'function') {
+            pending.then(undefined, (error: unknown) => {
+                if (classifyNativeComposerInputCommandError(error)) {
+                    // The JS editor can survive a docked-host replacement while Expo has already retired its view.
+                    // Retire only this stale handle; the next render may attach a fresh native view.
+                    if (inputRef.current === input) inputRef.current = null;
+                    return;
+                }
+                if (mountedRef.current) throw error;
+            });
+        }
+    }, []);
+    const dropCaretRef = React.useRef<number | null>(null);
     const textRef = React.useRef(props.value);
     const controlledValueRef = React.useRef(props.value);
     const selectionRef = React.useRef({ start: props.value.length, end: props.value.length });
@@ -160,6 +195,11 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
     const caretListenersRef = React.useRef(new Set<() => void>());
     // Native undo retains attachment/span identity; opaque JS owner bindings stay on this side of the bridge.
     const bindingsRef = React.useRef(new Map<string, ComposerEditorReference>());
+    const historyRef = React.useRef({ id: 0, scope: props.attachmentDropScope, effects: new Map<number, ComposerEditorHistoryEffect>() });
+    if (historyRef.current.scope !== props.attachmentDropScope) {
+        historyRef.current.scope = props.attachmentDropScope;
+        historyRef.current.effects.clear();
+    }
     const boundReferences = React.useMemo(() => boundComposerEditorReferences(props.value, props.references ?? NO_REFERENCES), [props.value, props.references]);
     const liveReferencesRef = React.useRef(boundReferences);
     const controlledReferencesRef = React.useRef(boundReferences);
@@ -170,6 +210,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
     for (const reference of boundReferences) bindingsRef.current.set(bindingKey(reference.ref, reference.token), reference);
     const nativeReferences = React.useMemo(() => serializeReferences(boundReferences), [boundReferences]);
     if (controlledValueRef.current !== props.value) {
+        if (textRef.current !== props.value) historyRef.current.effects.clear();
         const atEnd = selectionRef.current.start === controlledValueRef.current.length
             && selectionRef.current.end === controlledValueRef.current.length;
         controlledValueRef.current = props.value;
@@ -192,16 +233,28 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         props.onStateChange?.({ text: textRef.current, selection });
     }, [props.onSelectionChange, props.onStateChange]);
 
-    const onChange = React.useCallback<NativeComposerInputProps['onChange']>((event) => {
-        const { text, selection, eventCount, references } = event.nativeEvent;
-        recordGeometry(event.nativeEvent);
+    const onHistoryDiscard = React.useCallback<NonNullable<NativeComposerInputProps['onComposerHistoryDiscard']>>((event) => {
+        for (const id of event.nativeEvent.ids) historyRef.current.effects.delete(id);
+    }, []);
+
+    const onChange = React.useCallback<NativeComposerInputProps['onComposerChange']>((event) => {
+        const { text, selection, eventCount, references, history } = event.nativeEvent;
+        const historyEffect = history ? historyRef.current.effects.get(history.id) : undefined;
+        const inputTag = event.nativeEvent.nativeInputTag;
+        if (history && (!historyEffect || eventCount <= eventCountRef.current
+            || (inputTag !== undefined && inputTagRef.current !== null && inputTag !== inputTagRef.current))) return;
         eventCountRef.current = eventCount;
+        if (history) historyEffect?.(history.direction);
+        recordGeometry(event.nativeEvent);
         textRef.current = text;
         selectionRef.current = selection;
         recordLargeTextInputDiagnostic({
             phase: 'native-change', platform: Platform.OS, surface: 'agentInput',
             textLength: text.length, selection, valueLength: controlledValueRef.current.length,
         });
+        // Selection and chip bindings address this text. Publish it first so
+        // the document owner never rebases next-text ranges a second time.
+        props.onChangeText(text);
         publishSelection(selection);
         const restored = references.flatMap((reference, index) => {
             const occurrence = liveReferencesRef.current[index];
@@ -217,14 +270,13 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             liveReferencesRef.current = nextReferences;
             props.onReferencesChange?.(nextReferences);
         }
-        props.onChangeText(text);
     }, [recordGeometry, props.onChangeText, props.onReferencesChange, publishSelection]);
-    const onSelection = React.useCallback<NativeComposerInputProps['onSelection']>((event) => {
+    const onSelection = React.useCallback<NativeComposerInputProps['onComposerSelection']>((event) => {
         recordGeometry(event.nativeEvent);
         const selection = event.nativeEvent.selection;
         if (selection.start !== selectionRef.current.start || selection.end !== selectionRef.current.end) publishSelection(selection);
     }, [recordGeometry, publishSelection]);
-    const onContentHeightChange = React.useCallback<NativeComposerInputProps['onContentHeightChange']>((event) => {
+    const onContentHeightChange = React.useCallback<NativeComposerInputProps['onComposerContentHeightChange']>((event) => {
         const measured = event.nativeEvent.height;
         if (!Number.isFinite(measured)) return;
         const height = Math.max(0, Math.ceil(measured));
@@ -244,10 +296,13 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         placeholder: resolveInk(props.placeholderTextColor ?? theme.colors.input.placeholder) ?? theme.colors.input.placeholder,
         chipForeground: theme.colors.text.primary,
         chipGlyphForeground: theme.colors.text.secondary,
+        chipWarningGlyphForeground: theme.colors.state.warning.foreground,
         chipBackground: referenceChipFill(theme.colors.text.primary),
         selection: theme.colors.border.focus,
         warning: theme.colors.state.warning.foreground,
         success: theme.colors.state.success.foreground,
+        warningText: theme.colors.state.warning.textForeground,
+        successText: theme.colors.state.success.textForeground,
         muted: theme.colors.text.secondary,
         link: theme.colors.text.link,
     }), [textStyle.color, resolveInk, theme, props.placeholderTextColor]);
@@ -270,32 +325,41 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         top: props.paddingTop ?? 0, bottom: props.paddingBottom ?? 0, left: props.paddingLeft ?? 0, right: props.paddingRight ?? 0,
     }), [props.paddingTop, props.paddingBottom, props.paddingLeft, props.paddingRight]);
 
+    const setTextAndSelection = React.useCallback<MultiTextInputHandle['setTextAndSelection']>((text, selection, bindings, history) => {
+        const references = bindings ?? reconcileStructuredInputMentionsWithTextChange({
+            previousText: textRef.current, nextText: text, previousSelection: selectionRef.current,
+            mentions: liveReferencesRef.current.map(reference => ({ ...reference, tokenText: reference.token })),
+        }).map(({ tokenText: _tokenText, ...reference }) => reference);
+        const nextSelection = clampSelection(selection, text.length, references);
+        textRef.current = text;
+        selectionRef.current = nextSelection;
+        liveReferencesRef.current = references;
+        let historyId: number | undefined;
+        if (history) {
+            historyId = ++historyRef.current.id;
+            historyRef.current.effects.set(historyId, history);
+            history('redo');
+        }
+        sendCommand(input => input.setTextAndSelection(text, historyId === undefined ? nextSelection : { ...nextSelection, historyId },
+            serializeReferences(references)));
+        // Match native edits: the host processes text before receiving its rebased bindings.
+        props.onChangeText(text);
+        publishSelection(nextSelection);
+        props.onReferencesChange?.(references);
+    }, [props.onChangeText, props.onReferencesChange, publishSelection, sendCommand]);
+
     React.useImperativeHandle(ref, () => ({
-        setTextAndSelection(text, selection) {
-            const references = reconcileStructuredInputMentionsWithTextChange({
-                previousText: textRef.current, nextText: text, previousSelection: selectionRef.current,
-                mentions: liveReferencesRef.current.map(reference => ({ ...reference, tokenText: reference.token })),
-            }).map(({ tokenText: _tokenText, ...reference }) => reference);
-            const nextSelection = clampSelection(selection, text.length, references);
-            textRef.current = text;
-            selectionRef.current = nextSelection;
-            liveReferencesRef.current = references;
-            inputRef.current?.setTextAndSelection(text, nextSelection, serializeReferences(references));
-            // Match native edits: the host must process new text before receiving its rebased bindings.
-            publishSelection(nextSelection);
-            props.onReferencesChange?.(references);
-            props.onChangeText(text);
-        },
+        setTextAndSelection,
         setSelection(selection) {
             if (textRef.current !== props.value) return;
             const nextSelection = clampSelection(selection, textRef.current.length, boundReferences);
-            inputRef.current?.setSelection(nextSelection);
+            sendCommand(input => input.setSelection(nextSelection));
             publishSelection(nextSelection);
         },
         getText: () => textRef.current,
         flushPendingTextChange: () => textRef.current,
-        focus: () => { inputRef.current?.focus(); },
-        blur: () => { inputRef.current?.blur(); },
+        focus: () => { sendCommand(input => input.focus()); },
+        blur: () => { sendCommand(input => input.blur()); },
         measureInWindow: callback => { inputRef.current?.measureInWindow(callback); },
         getReactNodeTag: () => inputTagRef.current ?? findNodeHandle(inputRef.current as unknown as React.Component | null),
         getCaretRect: () => caretRectRef.current,
@@ -304,14 +368,64 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             return () => { caretListenersRef.current.delete(listener); };
         },
         offsetAtPoint: async point => await inputRef.current?.offsetAtPoint(point.x, point.y) ?? null,
-        setDropCaret: offset => { inputRef.current?.setDropCaret(offset); },
-    }), [props.value, props.onChangeText, props.onReferencesChange, publishSelection, boundReferences]);
+        setDropCaret: offset => {
+            // Idle drop targets clear on mount and cleanup; there is no native feedback to retire yet.
+            if (offset === null && dropCaretRef.current === null) return;
+            dropCaretRef.current = offset;
+            sendCommand(input => input.setDropCaret(offset));
+        },
+    }), [props.value, setTextAndSelection, publishSelection, boundReferences, sendCommand]);
 
-    return <View style={{ width: '100%' }} onLayout={props.onLayout}>
+    const inputHeight = Math.min(maxHeight, Math.max(minHeight, contentHeight ?? minHeight));
+    const inputStyle = React.useMemo(() => ({ width: '100%' as const, height: inputHeight }), [inputHeight]);
+    const language = usePreferredLanguage();
+    const referenceMenuLabels = React.useMemo(() => ({
+        open: t('common.open'), remove: t('common.remove'),
+    }), [language]);
+
+    const onAttachmentDrop = React.useCallback<NativeComposerInputProps['onComposerAttachmentDrop']>(event => {
+        const { scope, ...drop } = event.nativeEvent;
+        if (props.editable !== false && (scope ?? '') === (props.attachmentDropScope ?? '')) props.onAttachmentsDropped?.(drop);
+    }, [props.attachmentDropScope, props.editable, props.onAttachmentsDropped]);
+    const onPaste = React.useCallback<NativeComposerInputProps['onComposerPaste']>(event => {
+        if (props.editable === false) return;
+        const { text } = normalizeImportedComposerText(event.nativeEvent.text);
+        const previousText = textRef.current;
+        const range = clampSelection(event.nativeEvent.range, previousText.length, liveReferencesRef.current);
+        if (props.onPasteText?.(text, range) || !text) return;
+        selectionRef.current = range;
+        const cursor = range.start + text.length;
+        setTextAndSelection(previousText.slice(0, range.start) + text + previousText.slice(range.end), { start: cursor, end: cursor });
+    }, [props.editable, props.onPasteText, setTextAndSelection]);
+    const onKeyPress = React.useCallback<NativeComposerInputProps['onComposerKeyPress']>(event => {
+        // Submit-producing Enter is handled once, from the corresponding native submit event.
+        if (event.nativeEvent.submitting) return;
+        const key = normalizeKeyboardKeyPressEvent(event.nativeEvent);
+        if (key) props.onKeyPress?.({ ...key, inputState: { text: textRef.current, selection: selectionRef.current } });
+    }, [props.onKeyPress]);
+    const onScroll = React.useCallback<NativeComposerInputProps['onComposerScroll']>(event => {
+        recordGeometry(event.nativeEvent);
+        props.onScrollYChange?.(event.nativeEvent.y);
+    }, [props.onScrollYChange, recordGeometry]);
+    const onFocus = React.useCallback<NativeComposerInputProps['onComposerFocus']>(event => {
+        if (event) recordGeometry(event.nativeEvent);
+        props.onFocus?.();
+    }, [props.onFocus, recordGeometry]);
+    const onSubmitEditing = React.useCallback<NonNullable<NativeComposerInputProps['onComposerSubmitEditing']>>(event => {
+        const key = normalizeKeyboardKeyPressEvent(event?.nativeEvent ?? { key: 'Enter' });
+        if (key && props.onKeyPress?.({ ...key, inputState: { text: textRef.current, selection: selectionRef.current } })) return;
+        props.onSubmitEditing?.();
+    }, [props.onKeyPress, props.onSubmitEditing]);
+    const onReferencePress = React.useCallback<NonNullable<NativeComposerInputProps['onComposerReferencePress']>>(event => {
+        if (props.onReferencePress) props.onReferencePress(event.nativeEvent.ref);
+        else boundReferences.find(reference => reference.ref === event.nativeEvent.ref)?.onOpen?.();
+    }, [boundReferences, props.onReferencePress]);
+
+    return <View style={INPUT_CONTAINER_STYLE} onLayout={props.onLayout}>
         <NativeComposerInput
             ref={inputRef}
             testID={props.testID}
-            style={{ width: '100%', height: Math.min(maxHeight, Math.max(minHeight, contentHeight ?? minHeight)) }}
+            style={inputStyle}
             value={props.value}
             mostRecentEventCount={eventCountRef.current}
             references={nativeReferences}
@@ -322,6 +436,8 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             maxHeight={maxHeight}
             minHeight={minHeight}
             editable={props.editable !== false}
+            {...(Platform.OS === 'android' ? { forwardHardwareBack } : {})}
+            onComposerHistoryDiscard={onHistoryDiscard}
             placeholder={props.placeholder ?? ''}
             returnKeyType={props.submitBehavior === 'submit' || props.submitBehavior === 'blurAndSubmit' ? 'send' : 'default'}
             submitBehavior={props.accessibilityState?.expanded === true ? 'submit' : props.submitBehavior ?? 'newline'}
@@ -330,39 +446,25 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             autoCapitalize="sentences"
             initialScrollY={props.initialScrollY}
             scrollRestoreToken={props.scrollRestoreToken}
-            referenceMenuLabels={{ open: t('common.open'), remove: t('common.remove') }}
+            referenceMenuLabels={referenceMenuLabels}
             acceptsAttachmentDrops={props.editable !== false && Boolean(props.onAttachmentsDropped)}
             attachmentDropScope={props.attachmentDropScope ?? ''}
-            onAttachmentDrop={event => {
-                const { scope, ...drop } = event.nativeEvent;
-                if (props.editable !== false && (scope ?? '') === (props.attachmentDropScope ?? '')) props.onAttachmentsDropped?.(drop);
-            }}
+            onComposerAttachmentDrop={onAttachmentDrop}
+            onComposerPaste={onPaste}
             accessibilityLabel={props.accessibilityLabel}
             accessibilityHint={props.accessibilityHint}
             accessibilityRole={props.accessibilityRole}
             accessibilityState={props.accessibilityState}
-            onChange={onChange}
-            onSelection={onSelection}
-            onContentHeightChange={onContentHeightChange}
-            onKeyPress={event => {
-                // Submit-producing Enter is handled once, from the corresponding native submit event.
-                if (event.nativeEvent.submitting) return;
-                const key = normalizeKeyboardKeyPressEvent(event.nativeEvent);
-                if (key) props.onKeyPress?.({ ...key, inputState: { text: textRef.current, selection: selectionRef.current } });
-            }}
-            onScroll={event => { recordGeometry(event.nativeEvent); props.onScrollYChange?.(event.nativeEvent.y); }}
-            onFocus={event => { if (event) recordGeometry(event.nativeEvent); props.onFocus?.(); }}
-            onBlur={props.onBlur}
-            onSubmitEditing={event => {
-                const key = normalizeKeyboardKeyPressEvent(event?.nativeEvent ?? { key: 'Enter' });
-                if (key && props.onKeyPress?.({ ...key, inputState: { text: textRef.current, selection: selectionRef.current } })) return;
-                props.onSubmitEditing?.();
-            }}
-            onReferencePress={event => {
-                if (props.onReferencePress) props.onReferencePress(event.nativeEvent.ref);
-                else boundReferences.find(reference => reference.ref === event.nativeEvent.ref)?.onOpen?.();
-            }}
-            onDecorationPress={event => { void openExternalUrl(event.nativeEvent.url, { platformOS: Platform.OS }); }}
+            onComposerChange={onChange}
+            onComposerSelection={onSelection}
+            onComposerContentHeightChange={onContentHeightChange}
+            onComposerKeyPress={onKeyPress}
+            onComposerScroll={onScroll}
+            onComposerFocus={onFocus}
+            onComposerBlur={props.onBlur}
+            onComposerSubmitEditing={onSubmitEditing}
+            onComposerReferencePress={onReferencePress}
+            onComposerDecorationPress={onDecorationPress}
         />
     </View>;
 });

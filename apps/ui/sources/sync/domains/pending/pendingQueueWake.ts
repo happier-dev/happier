@@ -1,3 +1,4 @@
+import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import type { ResumeSessionOptions } from '@/sync/ops';
 import type { Session } from '../state/storageTypes';
 import { buildWakeResumeExtras } from '@/agents/catalog/catalog';
@@ -38,17 +39,13 @@ export function getPendingQueueWakeResumeOptions(opts: {
     resumeCapabilityOptions: ResumeCapabilityOptions;
     resumeTargetOverride?: PendingQueueWakeTargetOverride | null;
     permissionOverride?: PermissionModeOverrideForSpawn | null;
-    // Optional: gate waking behind an external capability check (e.g. local machine encryption).
-    // This is used to avoid attempting machine RPCs in contexts where the client cannot encrypt them.
-    canWakeMachineId?: (machineId: string) => boolean;
 }): PendingQueueWakeResumeOptions | null {
-    const { sessionId, session, resumeCapabilityOptions, resumeTargetOverride, permissionOverride, canWakeMachineId } = opts;
+    const { sessionId, session, resumeCapabilityOptions, resumeTargetOverride, permissionOverride } = opts;
 
     // Only gate waking on "idle" when the session is actively running.
     // For inactive/archived sessions, `thinking` / `agentState.requests` can be stale; blocking wake would
     // strand pending-queue messages until the user sends another message (or the state refreshes).
-    const isSessionActive = session.active === true && session.presence === 'online';
-    if (isSessionActive) {
+    if (isSessionRuntimeRunning(session)) {
         const pendingRequestFlags = derivePendingRequestFlagsFromSession(session);
         const inputReadiness = deriveSessionInputReadinessState({
             id: session.id,
@@ -79,7 +76,6 @@ export function getPendingQueueWakeResumeOptions(opts: {
     const directory = overrideDirectory
         ?? normalizeNonEmptyString(reachableTarget?.basePath);
     if (!machineId || !directory) return null;
-    if (canWakeMachineId && canWakeMachineId(machineId) === false) return null;
 
     const base = buildResumeSessionBaseOptionsFromSession({
         sessionId,

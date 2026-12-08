@@ -1,4 +1,4 @@
-import type { output as ZodOutput, ZodMiniType as ZodTypeAny } from 'zod/mini';
+import type { output as ZodOutput, ZodMiniType as ZodTypeAny } from '../../zodRuntimePolicy.js';
 
 import type { SettingDefinition, SettingDefinitionMap } from './settingDefinition.js';
 
@@ -32,6 +32,7 @@ function parseSettingDefault<TDefinition extends SettingDefinition<ZodTypeAny>>(
   if (!definition?.schema || typeof (definition.schema as any).safeParse !== 'function') {
     throw new Error(`Invalid schema for setting "${key}"`);
   }
+  if (definition.resolveParsedDefault) return definition.resolveParsedDefault() as ZodOutput<TDefinition['schema']>;
   const parsedDefault = definition.schema.safeParse(definition.default);
   if (!parsedDefault.success) {
     throw new Error(`Invalid default for setting "${key}"`);
@@ -108,8 +109,27 @@ export function buildSettingArtifacts<TDefinitions extends SettingDefinitionMap>
     const definition = definitions[key];
 
     assertAnalyticsDefinitionIsSafe(String(key), definition);
+    if (!definition?.schema) {
+      throw new Error(`Invalid schema for setting "${String(key)}"`);
+    }
     shape[key] = definition.schema;
-    defaults[key] = parseSettingDefault(String(key), definition);
+    if (typeof definition.resolveParsedDefault === 'function') {
+      let hasResolved = false;
+      let resolvedDefault: ZodOutput<TDefinitions[TKey]['schema']> | undefined;
+      Object.defineProperty(defaults, key, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          if (!hasResolved) {
+            resolvedDefault = definition.resolveParsedDefault!() as ZodOutput<TDefinitions[TKey]['schema']>;
+            hasResolved = true;
+          }
+          return resolvedDefault;
+        },
+      });
+    } else {
+      defaults[key] = parseSettingDefault(String(key), definition);
+    }
 
     if (definition.analytics?.trackCurrentState) {
       trackedCurrentStateDefinitions[key] = definition;

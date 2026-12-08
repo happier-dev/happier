@@ -1,0 +1,517 @@
+import { describe, expect, it } from 'vitest';
+import { DeploymentFailureRecoveryV1Schema, projectDeploymentCheckoutDestinationOccupiedV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
+import { DeploymentReceiptFailureV1Schema } from './deploymentReceiptEventsV1.js';
+import { readDeploymentInstallationReplacementRefusalV1 } from './deploymentFailureRecoveryV1.js';
+import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
+import { DeploymentDomainFailureDetailsV1Schema } from './deploymentDomainFailureV1.js';
+import { DeploymentTemplateInstantiationPartialV1Schema } from './deploymentTemplateInstantiationV1.js';
+import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
+
+it('routes bare credential_unavailable refusals to connectedAccounts recovery (QA-CUT74-1202 F1)', () => {
+    const recovery = readDeploymentRefusalRecoveryV1('credential_unavailable');
+    expect(recovery).toMatchObject({
+        nextAction: { destination: 'connectedAccounts', label: 'Reconnect service account' },
+    });
+    expect(recovery?.remedy).toMatch(/connected account/i);
+});
+
+it('recovers the missing Compose file from the typed cause retained on a failed deploy', () => {
+    const outcome = 'deployment_source_unavailable';
+    const broad = readDeploymentFailureRecoveryV1(outcome);
+    const failureCause = { phase: 'deployment.source.compose_file.absent', errorCode: 'ENOENT', errorClass: 'Error', httpStatus: null };
+    const receipt = { code: outcome, requiredFact: broad.requiredFact, remedy: broad.remedy, failureCause };
+    const recovery = readDeploymentRefusalRecoveryV1('deployment_failed', receipt);
+    expect(recovery?.nextAction).toMatchObject({ destination: 'source', label: 'Choose a revision' });
+    expect(recovery?.remedy).toContain('Compose file');
+    expect(recovery?.remedy).not.toBe(broad.remedy);
+});
+
+it('names and opens the Machine whose native Domain setup was refused', () => {
+    const details = { step: 'native_execution', machineId: 'origin-machine' };
+    const code = 'machine_admin_access_required';
+    const stored = projectDeploymentFailureRecoveryV1(details, code);
+    expect(stored.remedy).toContain(details.machineId);
+    expect(readDeploymentRefusalRecoveryV1(code, stored)).toMatchObject({
+        remedy: stored.remedy,
+        nextAction: { destination: 'machineAdminAccess', machineId: details.machineId },
+    });
+    expect(readDeploymentRefusalRecoveryV1(code, { step: details.step })?.nextAction).not.toHaveProperty('machineId');
+});
+
+it('routes a repository clone refusal with INVALID_REQUEST to repair the deployment Source', () => {
+    const cause = { phase: 'projects.open', errorClass: 'Error', errorCode: 'INVALID_REQUEST', httpStatus: null };
+    const refused = { kind: 'refused', code: 'INVALID_REQUEST', effectAttempted: false,
+        remediation: { kind: 'unsupported_provider', providerDisplayName: 'QA fixture forge' }, failureCause: cause };
+    expect(readDeploymentRefusalRecoveryV1(refused.code, refused)).toMatchObject({
+        remedy: expect.stringMatching(/could not clone.*QA fixture forge/i),
+        nextAction: { destination: 'source' },
+    });
+    expect(readDeploymentRefusalRecoveryV1(refused.code, { ...refused,
+        remediation: { kind: 'unsupported_provider' } })).toMatchObject({
+        remedy: expect.stringMatching(/could not clone.*selected hosting provider/i),
+        nextAction: { destination: 'source' },
+    });
+    expect(readDeploymentRefusalRecoveryV1(refused.code, { ...refused, remediation: undefined })).toBeNull();
+});
+
+it.each([
+    { step: 'native_execution' },
+    { failureCause: { phase: 'deployment.domain.native_execution', errorCode: 'deployment_conflict' } },
+    { step: 'native_execution', remedy: readDeploymentFailureRecoveryV1('deployment_conflict').remedy },
+    { failure: { step: 'native_execution', remedy: readDeploymentFailureRecoveryV1('deployment_conflict').remedy } },
+])('routes a native conflict to the running services rather than a nonexistent review: %j', details => {
+    const result = readDeploymentFailureRecoveryV1('deployment_conflict', details);
+    expect(result.nextAction.destination).toBe('machines');
+    expect(result.remedy).toBe(readDeploymentFailureRecoveryV1('deployment_conflict', { step: 'native_execution' }).remedy);
+    expect(readDeploymentFailureRecoveryV1('deployment_conflict').nextAction.destination).toBe('review');
+});
+
+// These codes reach people through Deploy, Domain review, and Store preparation.
+const reachableFailures = [
+    ['build_platform_unsupported', 'buildMachineSetup'],
+    ['stateful_service_multi_machine', 'databaseRecovery'],
+    ['native_build_failed', 'logs'],
+    ['deployment_out_of_memory', 'machines'],
+    ['deployment_disk_full', 'machines'],
+    ['deployment_lockfile_mismatch', 'source'],
+    ['deployment_env_var_missing', 'variables'],
+    ['deployment_health_check_failed', 'logs'],
+    ['deployment_port_in_use', 'source'],
+    ['deployment_image_pull_denied', 'connectedAccounts'],
+    ['deployment_image_not_found', 'source'],
+    ['deployment_image_rate_limited', 'registryCredentials'],
+    ['deployment_network_unavailable', 'machines'],
+    ['deployment_build_script_missing', 'source'],
+    ['deployment_build_input_missing', 'source'],
+    ['deployment_execution_format_error', 'source'],
+    ['deployment_source_unavailable', 'source'],
+    ['deployment_source_checkout_required', 'source'],
+    ['needsGitAccess', 'settings'],
+    ['required_fact_unavailable', 'history'],
+    ['template_domain_route_required', 'domains'],
+    ['template_domain_required', 'domains'],
+    ['template_domain_unknown', 'domains'],
+    ['unsupported_domain', 'domains'],
+    ['native_route_unavailable', 'domains'],
+    ['port_in_use', 'domains'],
+    ['deployment_conflict', 'review'],
+    ['deployment_access_denied', 'permissions'],
+    ['machine_unavailable', 'machines'],
+    ['source_machine_access_missing', 'machines'],
+    ['secret_missing', 'variables'],
+    ['template_source_unavailable', 'store'],
+    ['template_changed', 'store'],
+    ['deployment_failed', 'logs'],
+    ['outcome_unknown', 'history'],
+    ['unsupported_action', 'settings'],
+    ['native_effect_failed', 'domains'],
+    ['private_scope_unenforceable', 'domains'],
+    ['unsupported', 'settings'],
+    ['deployment_unavailable', 'history'],
+    ['deployment_content_unavailable', 'source'],
+    ['deployment_invalid', 'review'],
+    ['deployment_teardown_required', 'settings'],
+    ['deployment_in_progress', 'history'],
+    ['deployment_executor_unavailable', 'machines'],
+    ['deployment_target_role_unavailable', 'settings'],
+    ['deployment_generation_required', 'source'],
+    ['deployment_image_unavailable', 'logs'],
+    ['deployment_activation_not_observed', 'logs'],
+    ['deployment_log_unavailable', 'machines'],
+    ['deployment_read_failed', 'machines'],
+    ['deployment_source_data_kept', 'settings'],
+    ['repository_required', 'source'],
+    ['needs_repository', 'source'],
+    ['source_access_denied', 'source'],
+    ['source_changed', 'source'],
+    ['source_identity_mismatch', 'source'],
+    ['target_mismatch', 'settings'],
+    ['target_unavailable', 'settings'],
+    ['client_required', 'machines'],
+    ['home_unreachable', 'machines'],
+    ['host_retired', 'machines'],
+    ['action_account_scope_changed', 'review'],
+    ['server_scope_mismatch', 'review'],
+    ['notice_account_scope_mismatch', 'review'],
+    ['action_forbidden', 'permissions'],
+    ['action_not_allowed', 'permissions'],
+    ['credential_scope_denied', 'connectedAccounts'],
+    ['connected_account_required', 'connectedAccounts'],
+    ['unsupported_credential_role', 'connectedAccounts'],
+    ['admin_access_unavailable', 'machines'],
+    ['machine_admin_access_required', 'machines'],
+    ['machine_network_review_required', 'machines'],
+    ['agent_isolation_unavailable', 'machines'],
+    ['approval_stale', 'review'],
+    ['changed_since_review', 'review'],
+    ['stale_input', 'review'],
+    ['action_interactive_review_required', 'review'],
+    ['approvals_not_supported', 'review'],
+    ['admission_unavailable', 'machines'],
+    ['service_admission_unavailable', 'machines'],
+    ['authority_changed', 'permissions'],
+    ['deployment_child_binding_mismatch', 'review'],
+    ['deployment_child_custody_missing', 'source'],
+    ['filesystem_transfer_custody_required', 'source'],
+    ['cancelled', 'history'],
+    ['rollback_image_unavailable', 'history'],
+    ['backup_required', 'settings'],
+    ['backup_failed', 'settings'],
+    ['backup_integrity_failed', 'settings'],
+    ['restore_prepare_required', 'settings'],
+    ['restore_failed', 'history'],
+    ['active_backup_automation', 'settings'],
+    ['active_backup_configuration', 'settings'],
+    ['invalid_backup_configuration', 'settings'],
+    ['repository_locked', 'settings'],
+    ['repository_password_incorrect', 'settings'],
+    ['secret_binding_required', 'variables'],
+    ['personal_secret_requires_promotion', 'variables'],
+    ['reference_unavailable', 'variables'],
+    ['template_variable_required', 'variables'],
+    ['template_secret_reference_required', 'variables'],
+    ['template_binding_unknown', 'variables'],
+    ['template_binding_conflict', 'variables'],
+    ['template_generator_undeclared', 'store'],
+    ['template_needs_review', 'store'],
+    ['template_resource_conflict', 'source'],
+    ['template_service_conflict', 'source'],
+    ['provider_scope_already_linked', 'settings'],
+    ['provider_response_invalid', 'connectedAccounts'],
+    ['provider_unavailable', 'connectedAccounts'],
+    ['plugin_exec_system_tool_unavailable', 'machines'],
+    ['plugin_exec_executable_denied', 'machines'],
+    ['native_service_control_unconfirmed', 'machines'],
+    ['native_failed', 'logs'],
+    ['service_unavailable', 'machines'],
+    ['service_operation_unavailable', 'machines'],
+    ['operation_unavailable', 'history'],
+    ['action_operation_unavailable', 'history'],
+    ['volume_observation_unavailable', 'machines'],
+    ['volume_removal_failed', 'settings'],
+    ['invalid_parameters', 'settings'],
+    ['invalid_action_output', 'history'],
+    ['invalid_action_transport_output', 'history'],
+    ['invalid_destination_config', 'settings'],
+    ['destination_changed', 'settings'],
+    ['environment_mismatch', 'review'],
+    ['health_check_subject_unavailable', 'settings'],
+    ['project_defaults_unavailable', 'source'],
+    ['project_defaults_content_unavailable', 'source'],
+    ['project_defaults_conflict', 'review'],
+    ['project_defaults_scope_mismatch', 'source'],
+    ['account_settings_unavailable', 'machines'],
+    ['registry_config_cleanup_failed', 'machines'],
+    ['requester_authority_unavailable', 'review'],
+    ['session_requester_unavailable', 'review'],
+    ['requester_workspace_requires_owner', 'source'],
+    ['endpoint_unavailable', 'machines'],
+    ['invalid_request', 'review'],
+    ['invalid_response', 'history'],
+    ['invalid_value', 'review'],
+    ['not_found', 'review'],
+    ['outside_root', 'source'],
+    ['unavailable', 'history'],
+    // A completed Link whose follow-up failure observation could not be set up.
+    ['failure_observer_unavailable', 'history'],
+    ['request_headers_too_large', 'history'],
+    ['auth_failed', 'connectedAccounts'],
+    // A Happier network forward behind a referenced private service (NET-FWD-1110's typed forward failures).
+    ['private_service_forward_refused', 'variables'],
+    ['private_service_destination_unreachable', 'machines'],
+    ['machine_carrier_unavailable', 'machines'],
+    ['private_service_container_bridge_unavailable', 'machines'],
+] as const;
+
+describe('deployment failure recovery', () => {
+    it.each(reachableFailures)('gives %s its own remedy and an existing recovery destination', (code, destination) => {
+        const recovery = readDeploymentFailureRecoveryV1(code);
+        expect(recovery.remedy).not.toBe(readDeploymentFailureRecoveryV1('future_failure').remedy);
+        expect(recovery).toHaveProperty('nextAction', { kind: 'navigate', destination, label: expect.any(String) });
+    });
+
+    it('reads the originating receipt code through a generic deployment failure without exposing opaque details', () => {
+        const receipt = DeploymentReceiptFailureV1Schema.parse({ code: 'deployment_source_unavailable', phase: 'source' });
+        expect(readDeploymentFailureRecoveryV1('deployment_failed', { failure: receipt, providerPayload: 'private-sentinel' }))
+            .toEqual(readDeploymentFailureRecoveryV1(receipt.code));
+    });
+
+    it('replaces previously saved generic recovery with the code-specific remedy', () => {
+        const legacy = { requiredFact: 'deploymentActionResult', remedy: 'Inspect the reported deployment phase and current target state. Restore the missing prerequisite or choose a supported target action, then retry the original request after confirming whether the previous change took effect.' };
+        expect(readDeploymentFailureRecoveryV1('deployment_source_unavailable', legacy))
+            .toEqual(readDeploymentFailureRecoveryV1('deployment_source_unavailable'));
+        expect(readDeploymentFailureRecoveryV1('deployment_failed', { failure: { code: 'deployment_source_unavailable', ...legacy } }))
+            .toEqual(readDeploymentFailureRecoveryV1('deployment_source_unavailable'));
+    });
+
+    it('opens the Domain route for a missing route rather than retrying the mutation', () => {
+        const details = { requiredFact: 'domain_ingress_required' };
+        expect(readDeploymentFailureRecoveryV1('required_fact_unavailable', details)).toMatchObject({
+            requiredFact: details.requiredFact, nextAction: { kind: 'navigate', destination: 'domains' },
+        });
+        expect(readDeploymentFailureRecoveryV1('required_fact_unavailable', details).remedy)
+            .not.toBe(readDeploymentFailureRecoveryV1('required_fact_unavailable').remedy);
+    });
+
+    it('keeps one remedy for missing serving members even when an older daemon authored its own sentence', () => {
+        const current = readDeploymentFailureRecoveryV1('required_fact_unavailable', { requiredFact: 'activeDomainMembers' });
+        expect(readDeploymentFailureRecoveryV1('required_fact_unavailable', { requiredFact: 'activeDomainMembers',
+            remedy: 'Deploy the app so it is running on this Machine, then add the domain' })).toEqual(current);
+    });
+
+    it.each([
+        ['cloudflare_selection_required', 'domains'], ['domain_ingress_required', 'domains'],
+        ['activeDomainMembers', 'deploy'], ['memberCaddyObservation', 'machines'],
+        ['publicCaddyObservation', 'machines'], ['edgeCaddyMachine', 'domains'],
+        ['privateCaddyListener', 'domains'], ['publicCaddyListener', 'domains'],
+        ['sharedTunnelOrigin', 'domains'], ['cloudflarePreparation', 'domains'],
+        ['networkExposure', 'domains'], ['reachabilityPosture', 'domains'], ['domainIngress', 'domains'],
+        ['managedServiceDocker', 'machines'], ['nativeContainerIdentity', 'history'],
+        ['nativeServiceReplicas', 'logs'], ['routeUpstreams', 'domains'],
+        ['caddyContainer', 'machines'], ['caddyMountedSeed', 'machines'], ['caddyAdminSocket', 'machines'],
+        ['caddyAdminConfig', 'domains'], ['caddyPublishedBindings', 'domains'],
+        ['caddyListeners', 'machines'], ['caddyRoutedNetworks', 'machines'],
+    ])('uses the missing %s fact to open its existing repair surface', (requiredFact, destination) => {
+        const result = readDeploymentFailureRecoveryV1('required_fact_unavailable', { requiredFact });
+        expect(result.requiredFact).toBe(requiredFact);
+        expect(result.remedy).not.toBe(readDeploymentFailureRecoveryV1('required_fact_unavailable').remedy);
+        expect(result.nextAction).toMatchObject({ kind: 'navigate', destination });
+    });
+
+    it('reads a direct receipt code beneath a generic settlement failure', () => {
+        const receipt = DeploymentReceiptFailureV1Schema.parse({ code: 'deployment_source_unavailable', phase: 'source' });
+        expect(readDeploymentFailureRecoveryV1('deployment_failed', receipt)).toEqual(readDeploymentFailureRecoveryV1(receipt.code));
+    });
+
+    it('turns saved source-admission instructions into a remedy with source navigation', () => {
+        const result = readDeploymentFailureRecoveryV1('deployment_failed', { failure: {
+            code: 'admission_unavailable', sourceAdmission: { reason: 'requester_workspace_requires_owner',
+                requiredFact: 'unrestricted_workspace_requester', remedy: 'run_from_authorized_host' },
+        } });
+        expect(result).toMatchObject({ requiredFact: 'unrestricted_workspace_requester',
+            nextAction: { kind: 'navigate', destination: 'source' } });
+        expect(result.remedy).not.toBe('run_from_authorized_host');
+    });
+
+    it('uses the native port conflict beneath a generic Domain failure', () => {
+        const details = DeploymentDomainFailureDetailsV1Schema.parse({ environmentId: 'environment', domainId: 'domain',
+            step: 'native_execution', failure: { kind: 'native_observation_unavailable', reason: 'port_in_use',
+                requiredFact: 'caddyPublishedBindings', port: 80 } });
+        expect(readDeploymentFailureRecoveryV1('required_fact_unavailable', details)).toMatchObject({
+            requiredFact: 'caddyPublishedBindings', nextAction: { kind: 'navigate', destination: 'domains' },
+            remedy: readDeploymentFailureRecoveryV1('port_in_use').remedy,
+        });
+    });
+
+    it('presents a retained Store Domain failure through the same owner as Add Domain', () => {
+        const native = DeploymentDomainFailureDetailsV1Schema.parse({ environmentId: 'environment', domainId: 'domain',
+            step: 'native_execution', requiredFact: 'caddyAdminConfig',
+            remedy: 'Caddy cannot bind a public port. Use Tunnel ingress or stop the other proxy, then retry.',
+            failure: { kind: 'native_effect_failed', reason: 'native_effect_failed', requiredFact: 'caddyAdminConfig',
+                stepId: 'caddy-container-start', nativeCommand: { command: 'docker', phase: 'start', exitCode: 1 },
+                containerExitCode: 128, containerError: 'port_in_use' } });
+        const partial = DeploymentTemplateInstantiationPartialV1Schema.parse({ kind: 'partial', phase: 'domains',
+            errorCode: 'native_effect_failed', savedSecrets: [], environmentId: 'environment', failure: native,
+            ...projectDeploymentFailureRecoveryV1({}, 'native_effect_failed') });
+        const expected = readDeploymentFailureRecoveryV1('native_effect_failed', native);
+        expect(readDeploymentFailureRecoveryV1(partial.errorCode, partial)).toEqual(expected);
+        expect(projectDeploymentFailureRecoveryV1(partial, partial.errorCode)).toMatchObject({
+            requiredFact: expected.requiredFact, remedy: expected.remedy, failure: native,
+        });
+    });
+
+    it('preserves specific authored recovery and keeps navigation out of stored schemas', () => {
+        const authored = { requiredFact: 'routeUpstreams', remedy: 'Choose the web service on port 3000.' };
+        expect(readDeploymentFailureRecoveryV1('required_fact_unavailable', authored)).toMatchObject(authored);
+        const stored = DeploymentFailureRecoveryV1Schema.parse(projectDeploymentFailureRecoveryV1({}));
+        expect(stored).not.toHaveProperty('nextAction');
+        expect(DeploymentReceiptFailureV1Schema.parse(projectDeploymentFailureRecoveryV1({
+            code: 'deployment_source_unavailable', phase: 'source',
+        }))).not.toHaveProperty('nextAction');
+    });
+
+    it('keeps a specific placement remedy beneath a generic native wrapper', () => {
+        const placement = 'Run this action on Machine controller, or make that controller reachable, then retry';
+        const projected = projectDeploymentFailureRecoveryV1({
+            step: 'native_execution',
+            requiredFact: 'nativeExecutionResult',
+            remedy: readDeploymentFailureRecoveryV1('future_failure').remedy,
+            failure: {
+                reason: 'controller_placement_mismatch', requiredFact: 'controllerMachineId=controller', remedy: placement,
+                failureCause: { phase: 'deployment.controller.placement', errorCode: 'credential_scope_denied' },
+            },
+        }, 'credential_scope_denied');
+        expect(projected.remedy).toBe(placement);
+    });
+
+    it('explains which Home owns a server-scope mismatch', () => {
+        const recovery = readDeploymentFailureRecoveryV1('server_scope_mismatch');
+        expect(recovery.remedy).toBe('This Machine is connected to a different Home than the one this request names. Open the Environment in that Home and review the change there.');
+        expect(recovery.nextAction).toEqual({ kind: 'navigate', destination: 'review', label: 'Open matching Home' });
+    });
+
+    it.each([undefined, null, [], 'opaque', { providerPayload: 'private-sentinel' }])('keeps a safe unknown-code fallback for %j', details => {
+        const projected = readDeploymentFailureRecoveryV1('future_failure', details);
+        expect(projected).toEqual(readDeploymentFailureRecoveryV1('future_failure'));
+        expect(projected.nextAction).toMatchObject({ kind: 'navigate', destination: 'history' });
+    });
+});
+
+describe('deployment refusal recovery (a refused press: banner and platform sheet)', () => {
+    it('keeps the Workers Builds token creation remedy on a refused platform Create', () => {
+        const details = { remedy: 'Create a Workers Builds token in Cloudflare, then try again.' };
+        expect(readDeploymentRefusalRecoveryV1('cloudflare_build_token_missing', details)?.remedy).toBe(details.remedy);
+    });
+
+    it('names the Source remedy and its route for a missing repository or source, even when the stored remedy is the generic fallback', () => {
+        const stored = projectDeploymentFailureRecoveryV1({});
+        for (const code of ['deployment_source_unavailable', 'repository_required'] as const) {
+            const recovery = readDeploymentRefusalRecoveryV1(code, stored);
+            expect(recovery?.nextAction).toMatchObject({ kind: 'navigate', destination: 'source' });
+            expect(recovery?.remedy).not.toBe(stored.remedy);
+            expect(recovery).toEqual(readDeploymentFailureRecoveryV1(code, stored));
+        }
+    });
+
+    it('names Open checkout, not Source setup, when the Source has no checkout on the Machine', () => {
+        const recovery = readDeploymentRefusalRecoveryV1('deployment_source_checkout_required', projectDeploymentFailureRecoveryV1({}));
+        expect(recovery?.nextAction).toMatchObject({ kind: 'navigate', destination: 'source' });
+        expect(recovery?.nextAction.label).not.toBe(readDeploymentRefusalRecoveryV1('deployment_source_unavailable')?.nextAction.label);
+        expect(recovery?.remedy).not.toBe(readDeploymentRefusalRecoveryV1('deployment_source_unavailable')?.remedy);
+    });
+
+    it('gives agents the projects.open reference for a missing checkout while the app keeps its navigate route', () => {
+        const selector = { protocol: 'https' as const, provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub',
+            baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } };
+        const input = { serverId: 'home', machineId: 'controller',
+            source: { kind: 'source', id: 'source-1', revision: 2, selector },
+            materialization: { kind: 'clone', destinationParentPath: '/home/developer/src', destinationDirectoryName: 'app' } } as const;
+        const details = projectDeploymentSourceCheckoutRequiredV1(input);
+        expect(details).toMatchObject({ remedy: readDeploymentRefusalRecoveryV1('deployment_source_checkout_required')?.remedy,
+            nextAction: { kind: 'action', actionId: 'projects.open', input: OpenProjectInputV1Schema.parse(input) } });
+        expect(readDeploymentRefusalRecoveryV1('deployment_source_checkout_required', details)?.nextAction)
+            .toEqual({ kind: 'navigate', destination: 'source', label: 'Open checkout' });
+    });
+
+    it('opens a draft for a new location only when automatic checkout found an occupied path before effects', () => {
+        const target = { serverId: 'home', machineId: 'controller', ref: 'release', source: {
+            kind: 'source', id: 'source-1', revision: 2, selector: {
+                protocol: 'https', provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' },
+            },
+        }, materialization: { kind: 'clone', destinationParentPath: '/home/developer/src', destinationDirectoryName: 'app' } } as const;
+        const refusal = { kind: 'refused', code: 'destination_exists', effectAttempted: false } as const;
+        expect(readDeploymentRefusalRecoveryV1(refusal.code, refusal)).toBeNull();
+        const details = projectDeploymentCheckoutDestinationOccupiedV1(target, refusal);
+        expect(readDeploymentRefusalRecoveryV1(refusal.code, details)?.nextAction)
+            .toMatchObject({ kind: 'navigate', destination: 'source', openProject: target });
+        expect(readDeploymentRefusalRecoveryV1(refusal.code, { ...details, effectAttempted: true })).toBeNull();
+    });
+
+    it('uses repository recovery for an unavailable source without a Compose file failure', () => {
+        const previousRemedy = 'Open Source details and set the Repository address and default branch or revision. Then open or accept its checkout on the selected Machine. Choose a revision containing your Compose file, then review the deployment again.';
+        const generic = readDeploymentRefusalRecoveryV1('deployment_source_unavailable', { remedy: previousRemedy });
+        expect(generic?.remedy).toMatch(/repository/i);
+        expect(generic?.remedy).not.toMatch(/compose/i);
+    });
+
+    it('names the missing Compose file of the selected revision instead of the generic Source setup', () => {
+        // The daemon's file boundary refuses with these typed details (nativeComposeSource.ts).
+        const details = { kind: 'deploymentSourceFileUnavailable', path: 'deploy/compose.yaml', reason: 'absent' };
+        const generic = readDeploymentRefusalRecoveryV1('deployment_source_unavailable');
+        const recovery = readDeploymentRefusalRecoveryV1('deployment_source_unavailable', details);
+        expect(recovery?.remedy).toContain('deploy/compose.yaml');
+        expect(recovery?.remedy).not.toBe(generic?.remedy);
+        expect(recovery?.nextAction.destination).toBe('source');
+        expect(recovery?.nextAction.label).not.toBe(generic?.nextAction.label);
+        const unreadable = readDeploymentRefusalRecoveryV1('deployment_source_unavailable', { ...details, reason: 'EACCES' });
+        expect(unreadable?.remedy).toContain('deploy/compose.yaml');
+        expect(unreadable?.remedy).not.toBe(recovery?.remedy);
+    });
+
+    it('says what an exact pull-request-head deploy needs when the press asked for one, not the generic Source setup', () => {
+        // The UI made the request, so the press names its mode; the refusal's own details stay what the Action sent.
+        const generic = readDeploymentRefusalRecoveryV1('deployment_source_unavailable');
+        const head = readDeploymentRefusalRecoveryV1('deployment_source_unavailable', undefined, { pullRequestHead: true });
+        expect(head?.remedy).not.toBe(generic?.remedy);
+        expect(head?.remedy).toMatch(/pull request/i);
+        const previewReceipt = readDeploymentRefusalRecoveryV1('deployment_source_unavailable', {
+            failureCause: { phase: 'deployment.source.acquire.pull_request_head', errorCode: 'not_found' },
+        });
+        expect(previewReceipt).toEqual(head);
+        // A typed file cause still names its file, whatever the press asked for.
+        const file = readDeploymentRefusalRecoveryV1('deployment_source_unavailable',
+            { kind: 'deploymentSourceFileUnavailable', path: 'deploy/compose.yaml', reason: 'absent' }, { pullRequestHead: true });
+        expect(file?.remedy).toContain('deploy/compose.yaml');
+        // Other codes keep their own recovery.
+        expect(readDeploymentRefusalRecoveryV1('native_failed', undefined, { pullRequestHead: true })?.remedy)
+            .toBe(readDeploymentRefusalRecoveryV1('native_failed')?.remedy);
+    });
+
+    it('never promises a failed step the receipt may not record', () => {
+        const recovery = readDeploymentFailureRecoveryV1('native_failed');
+        expect(recovery.nextAction.destination).toBe('logs');
+        expect(`${recovery.remedy} ${recovery.nextAction.label}`).not.toMatch(/failed step/i);
+        // Receipts saved this owner's earlier wording; it reads as the current remedy, not the stale promise.
+        const saved = { code: 'native_failed', remedy: 'A machine operation failed. Open the deployment logs to find the failed step before trying again.' };
+        expect(readDeploymentFailureRecoveryV1('native_failed', saved).remedy).toBe(recovery.remedy);
+    });
+
+    it('has nothing to say for a code it does not know, so the caller keeps its own sentence', () => {
+        expect(readDeploymentRefusalRecoveryV1('some_unknown_refusal')).toBeNull();
+    });
+});
+
+describe('an unconfirmed receipt with a typed cause', () => {
+    it('offers review after a confirmed rollback while keeping an unconfirmed timeout in history', () => {
+        expect(readDeploymentFailureRecoveryV1('database_transaction_timeout', {
+            error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back',
+            requiredFact: 'transaction_commit',
+        })).toMatchObject({ nextAction: { destination: 'review' } });
+        expect(readDeploymentFailureRecoveryV1('database_transaction_timeout')).toMatchObject({
+            nextAction: { destination: 'history' },
+        });
+    });
+    it('remedies the recorded cause, not the generic lost confirmation, and stays generic without one', () => {
+        const failure = { code: 'outcome_unknown', phase: 'activate', failureCause: {
+            phase: 'deployment.transition', errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 } };
+        const caused = readDeploymentRefusalRecoveryV1('outcome_unknown', failure);
+        expect(caused).not.toBeNull();
+        expect(caused!.remedy).not.toBe(readDeploymentFailureRecoveryV1('outcome_unknown').remedy);
+        expect(readDeploymentRefusalRecoveryV1('database_transaction_conflict_exhausted')).toEqual(caused);
+        expect(readDeploymentRefusalRecoveryV1('outcome_unknown', { code: 'outcome_unknown', phase: 'activate' }))
+            .toEqual(readDeploymentFailureRecoveryV1('outcome_unknown'));
+    });
+});
+
+it('routes a reinstalled runtime Machine to its reinstall review with the ordered Actions', () => {
+    const details = { reason: 'machine_installation_replaced', requiredFact: 'installationId=retired',
+        remedy: 'Reinstall it.', machineId: 'machine-1', actionIds: [...DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1] };
+    expect(readDeploymentInstallationReplacementRefusalV1('credential_scope_denied', details)).toEqual(details);
+    expect(readDeploymentRefusalRecoveryV1('credential_scope_denied', details)?.nextAction)
+        .toEqual({ kind: 'navigate', destination: 'reinstall', label: 'Reinstall on this Machine', machineId: 'machine-1' });
+    // A bare credential refusal or an incomplete reinstall fact never selects the reinstall path.
+    const { actionIds: _actionIds, ...withoutActions } = details;
+    expect(readDeploymentInstallationReplacementRefusalV1('credential_scope_denied', withoutActions)).toBeNull();
+    expect(readDeploymentInstallationReplacementRefusalV1('machine_unavailable', details)).toBeNull();
+});
+
+it('explains Team machine sharing for source_machine_access_missing diagnostics instead of generic machine unavailability', () => {
+    const genericMachine = readDeploymentFailureRecoveryV1('machine_unavailable');
+    const fromUnavailable = readDeploymentRefusalRecoveryV1('machine_unavailable', {
+        diagnostic: { reason: 'source_machine_access_missing', requiredFact: 'source_machine_use', remedy: 'share_machine_with_source_owner' },
+    });
+    const fromScopeDenied = readDeploymentRefusalRecoveryV1('credential_scope_denied', {
+        reason: 'source_machine_access_missing', remedy: 'share_machine_with_source_owner',
+    });
+    expect(fromUnavailable).toMatchObject({
+        remedy: expect.stringMatching(/share the machine with the team/i),
+        nextAction: { kind: 'navigate', destination: 'machines', label: 'Check machines' },
+    });
+    expect(fromUnavailable?.remedy).not.toBe(genericMachine.remedy);
+    expect(fromUnavailable?.remedy).not.toContain('Reconnect it or choose another machine');
+    expect(fromScopeDenied).toMatchObject({
+        remedy: fromUnavailable?.remedy,
+        nextAction: { kind: 'navigate', destination: 'machines', label: 'Check machines' },
+    });
+});

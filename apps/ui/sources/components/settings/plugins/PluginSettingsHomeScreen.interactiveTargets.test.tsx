@@ -36,7 +36,7 @@ vi.mock('./model/usePluginSettingsScreenState', () => ({
         pendingPluginChanges: [],
         daemonOperationsAvailable: true,
         isPluginActionInFlight: () => false,
-        decidePendingPluginChange: () => {},
+        pluginActionApproval: { approvalId: null, approvalPending: false, serverId: null, approvalSummary: null },
         administrationTargetSelection: { state: { kind: mocks.targetKind }, candidates: [], selectedTarget: null, canExecute: false, resolveExecutionTarget: () => null },
         installedPlugins: mocks.installedPlugins,
         installedPluginById: new Map(),
@@ -82,7 +82,7 @@ vi.mock('./detail/PluginDetailScreen', async () => ({
     PluginDetailView: (await import('@/dev/testkit/mocks/components')).createPassThroughComponent('PluginDetailView'),
 }));
 vi.mock('./listing/PluginListingScreen', async () => ({
-    PluginListingView: (await import('@/dev/testkit/mocks/components')).createPassThroughComponent('PluginListingView'),
+    PluginListingPane: (await import('@/dev/testkit/mocks/components')).createPassThroughComponent('PluginListingPane'),
 }));
 vi.mock('@/components/settings/machines/MachineAdministrationTargetSelector', async () => ({
     MachineAdministrationTargetSelector: (await import('@/dev/testkit/mocks/components')).createPassThroughComponent('MachineAdministrationTargetSelector'),
@@ -95,9 +95,6 @@ vi.mock('./PluginAccountDataEraseRecoverySection', async () => ({
 }));
 vi.mock('./NativeAppPluginPanelsSettingsEntry', async () => ({
     NativeAppPluginPanelsSettingsEntry: (await import('@/dev/testkit/mocks/components')).createPassThroughComponent('NativeAppPluginPanelsSettingsEntry'),
-}));
-vi.mock('./PluginAppPagesSettingsEntry', async () => ({
-    PluginAppPagesSettingsEntry: (await import('@/dev/testkit/mocks/components')).createPassThroughComponent('PluginAppPagesSettingsEntry'),
 }));
 vi.mock('./PluginMarketplaceSections', async () => {
     const { createPassThroughComponent } = await import('@/dev/testkit/mocks/components');
@@ -154,7 +151,10 @@ async function readSegmentMinimumWidths(testID: string, dimension: 'minWidth' | 
         for (const platform of ['ios', 'android'] as const) {
             (Platform as { OS: string }).OS = platform;
             const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
-            const drawn = flattenTestStyle(screen.findByTestId(testID)?.props.style)[dimension];
+            // A missing control is a failure, never a pass: its absent style would read as dense.
+            const control = screen.findByTestId(testID);
+            expect(control).not.toBeNull();
+            const drawn = flattenTestStyle(control?.props.style)[dimension];
             observed.push(`${platform}: ${typeof drawn === 'number' && drawn >= (platform === 'android' ? 48 : 44) ? 'target' : 'dense'}`);
         }
     } finally {
@@ -187,25 +187,28 @@ describe('PluginSettingsHomeScreen segmented controls', () => {
 
     it('draws the Discover source filter at its dense height', async () => {
         mocks.activeView = 'discover';
-        expect(await readSegmentMinimumWidths('settings.plugins.marketplace.sourceFilter.trigger', 'minHeight'))
+        expect(await readSegmentMinimumWidths('settings.plugins.marketplace.sourceFilter', 'minHeight'))
             .toEqual(['ios: dense', 'android: dense']);
     });
 
     it('draws Grid | List and the Installed status filter at their dense size', async () => {
+        // The installed controls exist once a Machine is chosen (nothing to search or lay out before).
+        mocks.targetKind = 'online';
         expect(await readSegmentMinimumWidths('settings.plugins.collectionView:grid'))
             .toEqual(['ios: dense', 'android: dense']);
-        expect(await readSegmentMinimumWidths('settings.plugins.marketplace.installed.statusFilter.trigger', 'minHeight'))
+        expect(await readSegmentMinimumWidths('settings.plugins.marketplace.installed.statusFilter', 'minHeight'))
             .toEqual(['ios: dense', 'android: dense']);
     });
 
     it('offers the Installed status filter only when it can narrow the list', async () => {
+        mocks.targetKind = 'online';
         mocks.installedPlugins = [{ ...DISABLED_PLUGIN, pluginId: 'on', enabled: true }];
         const healthy = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
-        expect(healthy.findByTestId('settings.plugins.marketplace.installed.statusFilter.trigger')).toBeNull();
+        expect(healthy.findByTestId('settings.plugins.marketplace.installed.statusFilter')).toBeNull();
         standardCleanup();
         mocks.installedPlugins = [DISABLED_PLUGIN];
         const mixed = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
-        expect(mixed.findByTestId('settings.plugins.marketplace.installed.statusFilter.trigger')).not.toBeNull();
+        expect(mixed.findByTestId('settings.plugins.marketplace.installed.statusFilter')).not.toBeNull();
     });
 
     it('counts installed plugins only once a machine is chosen, never beside "choose a machine"', async () => {

@@ -175,7 +175,7 @@ async function installDaemonSttModel(params: Readonly<{
         const install = DaemonVoiceInferenceModelsInstallResponseSchema.parse(
             unwrapDataKeyRpcResult(
 	                await machineRpc.call(
-	                    `${params.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL}`,
+	                    `${params.machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL}`,
 	                    {
 	                        packId: params.packId,
 	                    },

@@ -1,11 +1,13 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
-import { createDeferred, createMachineFixture, createSessionFixture } from '@/dev/testkit';
+import { createDeferred, createHydratedPlainMachineFixture, createSessionFixture } from '@/dev/testkit';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { FeaturesResponseSchema, tryWriteServerEnabledBitInPlace, type VoiceProviderContribution } from '@happier-dev/protocol';
+import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
+import { type VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import { DaemonVoiceSpeechCatalogRequestSchema, DaemonVoiceSpeechTranscribeRequestSchema,
   DaemonVoiceSpeechTranscribeUploadInitRequestSchema, DaemonVoiceSpeechTranscribeUploadInitResponseSchema,
   DaemonVoiceSpeechTranscribeUploadChunkRequestSchema, DaemonVoiceSpeechTranscribeUploadChunkResponseSchema,
@@ -100,7 +102,7 @@ beforeEach(async () => {
       if (machine) return machine;
       return null;
     } });
-  storage.getState().applyMachines([createMachineFixture({ id: 'runtime-machine', activeAt: Date.now() })]);
+  storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: 'runtime-machine', accountId: 'runtime-account', machine: { activeAt: Date.now() } })]);
   const currentSettings = storage.getState().settings;
   const voiceDelta = normalizeVoiceSettingsLocalDelta({ voice: { ...currentSettings.voice,
     executionMachine: { mode: 'fixed', machineId: 'runtime-machine' } } }, currentSettings);
@@ -241,7 +243,7 @@ describe('bundledSpeechRuntime', () => {
       write.mockRestore();
     }
   });
-  const prepare = (preference: SessionVoicePreferenceV1 | null) => {
+  const prepare = async (preference: SessionVoicePreferenceV1 | null) => {
     const target = createSessionFixture({ id: 'runtime-target', serverId: account.home.id, encryptionMode: 'plain',
       metadata: { path: '/runtime', host: 'runtime.test', machineId: 'runtime-machine',
         work: { voicePreference: preference } } });
@@ -258,7 +260,7 @@ describe('bundledSpeechRuntime', () => {
     } });
     voiceConversationRuntimeMachine.transitionToConnecting({ controlSessionId: 'runtime-control' });
     voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: 'runtime-control' });
-    const preparation = prepareLocalVoiceTtsRequest({ sessionId: 'runtime-control', text: 'hello',
+    const preparation = await prepareLocalVoiceTtsRequest({ sessionId: 'runtime-control', text: 'hello',
       settings: storage.getState().settings, tts: parseLocalVoiceTtsSettings({ provider: CATALOG_TTS_ID }),
       networkTimeoutMs: 15_000, registerPlaybackStopper: () => () => {}, onSpeaking: () => {} });
     if (!preparation) throw new Error('Real bound Session speech preparation unavailable');
@@ -279,7 +281,7 @@ describe('bundledSpeechRuntime', () => {
     const actualVoice = { ...preference, value: 'bound-voice' };
     speech.speechSynthesizeRpc.mockResolvedValueOnce({ ...wav, appliedVoice: actualVoice });
     speech.encodedAudio.start.mockImplementationOnce(async () => { playbackEntered.resolve(); });
-    const preparation = prepare(preference);
+    const preparation = await prepare(preference);
     const speaking = runtimeFor([CATALOG_TTS_DECLARATION]).speak(CATALOG_TTS_ID, {
       text: 'hello', providerConfig: config,
       preparation, registerPlaybackStopper: () => () => {},
@@ -298,7 +300,7 @@ describe('bundledSpeechRuntime', () => {
   it('drops a synthesis completed after its captured target retires', async () => {
     const pending = createDeferred<typeof wav>();
     const synthesisEntered = createDeferred<void>();
-    const preparation = prepare(null);
+    const preparation = await prepare(null);
     speech.speechSynthesizeRpc.mockImplementationOnce(() => {
       synthesisEntered.resolve();
       voiceSessionBindingStore.getState().unbind('runtime-conversation');
@@ -329,21 +331,112 @@ describe('bundledSpeechRuntime', () => {
     expect(speech.encodedAudio.start).toHaveBeenCalledTimes(received.length);
   });
 
-  it('batches whole replies by the selected character limit and cancels remaining batches during playback', async () => {
+  it.each([
+    [undefined, ['First sentence.', 'Second sentence. Third sentence.', 'Last sentence.']],
+    [24, ['First sentence.', 'Second sentence.', 'Third sentence.', 'Last sentence.']],
+  ] as const)('starts long read-aloud early and groups later sentences within the provider cap %s', async (maxInputUtf8Bytes, expected) => {
+    const declaration = maxInputUtf8Bytes === undefined ? CATALOG_TTS_DECLARATION : {
+      ...CATALOG_TTS_DECLARATION, limits: { synthesize: { maxInputUtf8Bytes } },
+    };
+    const runtime = runtimeFor([declaration]);
+    const registerPlaybackStopper = () => () => {};
+    await runtime.speak(CATALOG_TTS_ID, {
+      text: 'First sentence. Second sentence. Third sentence. Last sentence.',
+      readAloudChunkChars: 34,
+      providerConfig: config,
+      registerPlaybackStopper,
+    });
+    expect(inputs()).toEqual(expected);
+
+    await runtime.speak(CATALOG_TTS_ID, {
+      text: 'Yes. All done.',
+      readAloudChunkChars: 34,
+      providerConfig: config,
+      registerPlaybackStopper,
+    });
+    expect(inputs().slice(expected.length)).toEqual(['Yes. All done.']);
+  });
+
+  it('finishes the current clip before surfacing a prefetched synthesis failure', async () => {
     const declaration = { ...CATALOG_TTS_DECLARATION, limits: { synthesize: { maxInputCharacters: 20 } } };
-    let stop: (() => void) | undefined;
-    speech.encodedAudio.start.mockImplementation(async () => {
-      speech.encodedAudio.emit('started');
-      if (inputs().length === 2) stop?.();
-      else speech.encodedAudio.emit('finished');
-    });
-    await runtimeFor([declaration]).speak(CATALOG_TTS_ID, {
+    speech.speechSynthesizeRpc.mockResolvedValueOnce(wav);
+    speech.failNextSynthesis('provider_unavailable');
+    const first = speech.holdNextPlayback('encoded');
+    const playback = createVoicePlaybackController();
+    const speaking = runtimeFor([declaration]).speak(CATALOG_TTS_ID, {
       text: 'First short reply. Second short reply. Third short reply.', providerConfig: config,
-      registerPlaybackStopper: stopper => { stop = stopper; return () => {}; },
+      registerPlaybackStopper: playback.registerStopper,
     });
-    expect(inputs()).toEqual(['First short reply.', 'Second short reply.']);
-    expect(speech.encodedAudio.stop).toHaveBeenCalledOnce();
-    expect(speech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
+    const outcome = speaking.then(() => null, (error: unknown) => error);
+    try {
+      await first.started;
+      await expect.poll(inputs).toEqual(['First short reply.', 'Second short reply.']);
+      expect(speech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(1);
+      first();
+      expect(await outcome).toMatchObject({ code: 'provider_unavailable' });
+      expect(speech.encodedAudio.start).toHaveBeenCalledOnce();
+      expect(speech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
+    } finally {
+      playback.interrupt();
+      await outcome;
+    }
+  });
+
+  it('prefetches exactly one standalone batch and aborts its daemon request when stopped', async () => {
+    const declaration = { ...CATALOG_TTS_DECLARATION, limits: { synthesize: { maxInputCharacters: 20 } } };
+    const pending = createDeferred<typeof wav>();
+    speech.speechSynthesizeRpc.mockResolvedValueOnce(wav).mockImplementationOnce(() => pending.promise);
+    const playback = createVoicePlaybackController();
+    const first = speech.holdNextPlayback('encoded');
+    const speaking = runtimeFor([declaration]).speak(CATALOG_TTS_ID, {
+      text: 'First short reply. Second short reply. Third short reply.', providerConfig: config,
+      registerPlaybackStopper: playback.registerStopper,
+    });
+    try {
+      await first.started;
+      await expect.poll(inputs).toEqual(['First short reply.', 'Second short reply.']);
+      expect(speech.encodedAudio.start).toHaveBeenCalledOnce();
+      expect(synthesisSignal?.aborted).toBe(false);
+      playback.interrupt();
+      await speaking;
+      expect(synthesisSignal?.aborted).toBe(true);
+      expect(speech.encodedAudio.start).toHaveBeenCalledOnce();
+      expect(speech.encodedAudio.stop).toHaveBeenCalledOnce();
+      expect(speech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
+    } finally {
+      playback.interrupt();
+      pending.resolve(wav);
+      await speaking;
+    }
+  });
+
+  it('abandons lookahead and keeps the original playback failure', async () => {
+    const declaration = { ...CATALOG_TTS_DECLARATION, limits: { synthesize: { maxInputCharacters: 20 } } };
+    const pending = createDeferred<typeof wav>();
+    const playbackFailure = createDeferred<void>();
+    const error = new Error('Audio output failed');
+    speech.speechSynthesizeRpc.mockResolvedValueOnce(wav).mockImplementationOnce(() => pending.promise);
+    speech.encodedAudio.start.mockImplementationOnce(async () => {
+      await playbackFailure.promise;
+      throw error;
+    });
+    const playback = createVoicePlaybackController();
+    const speaking = runtimeFor([declaration]).speak(CATALOG_TTS_ID, {
+      text: 'First short reply. Second short reply. Third short reply.', providerConfig: config,
+      registerPlaybackStopper: playback.registerStopper,
+    });
+    const outcome = speaking.then(() => null, (failure: unknown) => failure);
+    try {
+      await expect.poll(inputs).toEqual(['First short reply.', 'Second short reply.']);
+      playbackFailure.resolve();
+      expect(await outcome).toBe(error);
+      expect(synthesisSignal?.aborted).toBe(true);
+    } finally {
+      playback.interrupt();
+      playbackFailure.resolve();
+      pending.resolve(wav);
+      await outcome;
+    }
   });
 
   it('projects enabled bundled speech engines and removes them fail-closed when their package is disabled', () => {

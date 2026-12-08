@@ -4,12 +4,14 @@ import { randomUUID } from 'node:crypto';
 
 import { fetchMessagesSince, fetchSessionV2 } from '../../sessions';
 import { decryptLegacyBase64, encryptLegacyBase64 } from '../../messageCrypto';
+import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../rpcCrypto';
 import { sleep } from '../../timing';
 import { enqueuePendingQueueV2 } from '../../pendingQueueV2';
 import { createUserScopedSocketCollector } from '../../socketClient';
-import { createLegacyRpcClient } from '../../syntheticAgent/rpcClient';
+import { createEncryptedRpcClient, createLegacyRpcClient } from '../../syntheticAgent/rpcClient';
+import { unwrapSerializedJsonValue } from '../../unwrapSerializedJsonValue';
 import { enrichCapabilityProbeError } from '../harness/capabilityProbeFailure';
-import { invokeRpcAcrossMachineIds, resolveMachineIdsFromSettings } from './runtimeHelpers';
+import { invokeRpcAcrossMachineIds, waitForDaemonMachineIds } from './runtimeHelpers';
 
 type CapabilityRpcMethod = typeof RPC_METHODS.CAPABILITIES_INVOKE | typeof RPC_METHODS.CAPABILITIES_DETECT;
 
@@ -38,7 +40,7 @@ export async function invokeCapabilitiesMethod(params: {
   timeoutMs?: number;
 }): Promise<unknown> {
   const settingsPath = `${params.cliHome}/settings.json`;
-  const machineIds = await resolveMachineIdsFromSettings({ settingsPath, timeoutMs: 15_000 });
+  const machineIds = await waitForDaemonMachineIds({ settingsPath, timeoutMs: 15_000 });
   if (machineIds.length === 0) {
     throw new Error(`machineId not found in settings.json (${settingsPath})`);
   }
@@ -87,6 +89,7 @@ export async function callSessionScopedRpc(params: {
   method: string;
   payload: unknown;
   secret: Uint8Array;
+  encryptionVariant?: 'legacy' | 'dataKey';
   timeoutMs?: number;
 }): Promise<unknown> {
   const ui = createUserScopedSocketCollector(params.baseUrl, params.token);
@@ -102,13 +105,17 @@ export async function callSessionScopedRpc(params: {
 
   try {
     const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : 30_000;
-    const response = await createLegacyRpcClient(ui, params.secret, 'session').call(
-      `${params.sessionId}:${params.method}`, params.payload, timeoutMs,
-    );
-    if (!response || typeof response !== 'object' || response.ok !== true) {
-      throw new Error(`session rpc ${params.method} returned non-ok response`);
+    const client = params.encryptionVariant === 'dataKey'
+      ? createEncryptedRpcClient(ui, {
+        encryptRaw: async value => encryptDataKeyBase64(value, params.secret),
+        decryptRaw: async ciphertext => decryptDataKeyBase64(ciphertext, params.secret),
+      }, 'session')
+      : createLegacyRpcClient(ui, params.secret, 'session');
+    const response = await client.call(`${params.sessionId}:${params.method}`, params.payload, timeoutMs);
+    if (!response.ok) {
+      throw new Error(`session rpc ${params.method} failed (${response.errorCode ?? 'no_error_code'})`);
     }
-    return response.result;
+    return params.encryptionVariant === 'dataKey' ? unwrapSerializedJsonValue(response.result) : response.result;
   } finally {
     ui.close();
   }
@@ -119,6 +126,7 @@ export async function enqueueSessionPromptForScenario(params: {
   token: string;
   sessionId: string;
   secret: Uint8Array;
+  encryptionVariant?: 'legacy' | 'dataKey';
   text: string;
   meta?: Record<string, unknown>;
   requestedAction?: PendingRequestedActionV1;
@@ -134,7 +142,9 @@ export async function enqueueSessionPromptForScenario(params: {
       ...(params.meta ?? {}),
     },
   };
-  const ciphertext = encryptLegacyBase64(payload, params.secret);
+  const ciphertext = params.encryptionVariant === 'dataKey'
+    ? encryptDataKeyBase64(payload, params.secret)
+    : encryptLegacyBase64(payload, params.secret);
 
   const startedAt = Date.now();
   while (Date.now() - startedAt < 30_000) {
@@ -260,6 +270,7 @@ export async function waitForAssistantMessageContaining(params: {
   token: string;
   sessionId: string;
   secret: Uint8Array;
+  encryptionVariant?: 'legacy' | 'dataKey';
   requiredSubstring?: string;
   requiredSubstrings?: string[];
   afterSeqStart?: number;
@@ -293,7 +304,9 @@ export async function waitForAssistantMessageContaining(params: {
 
     for (const row of rows) {
       try {
-        const decrypted = decryptLegacyBase64(row.content.c, params.secret) as Record<string, unknown> | null;
+        const decrypted = (params.encryptionVariant === 'dataKey'
+          ? decryptDataKeyBase64(row.content.c, params.secret)
+          : decryptLegacyBase64(row.content.c, params.secret)) as Record<string, unknown> | null;
         if (!decrypted || typeof decrypted !== 'object') continue;
         if (params.allowAnyAssistantMessage === true) return;
 

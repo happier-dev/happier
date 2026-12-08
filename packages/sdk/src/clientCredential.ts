@@ -1,13 +1,13 @@
-import { AccountApiTokenEncryptionAccessResponseV1Schema, parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { openApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { HappierClientClosedError, HappierTransportError } from './errors.js';
 import type { ProtectedActionMaterial } from './machines.js';
 
 export type ClientMachineMaterial =
   | Readonly<{ kind: 'plain' }>
-  | Readonly<{ kind: 'account' | 'runner' | 'machine'; material: ProtectedActionMaterial }>;
+  | Readonly<{ kind: 'account'; material: ProtectedActionMaterial; cacheable?: boolean }>
+  | Readonly<{ kind: 'runner' | 'machine'; material: ProtectedActionMaterial }>;
 
 /** One root-client secret lifetime, shared by every derived handle. */
 export function createClientCredential(token: string) {
@@ -22,14 +22,17 @@ export function createClientCredential(token: string) {
   const pins = { serverIdentityId: parsed.serverIdentityId, accountId: parsed.accountId,
     contentPublicKey: parsed.contentPublicKey, tokenId: identity.tokenId };
   const wrappingSecret = decodeBase64(parsed.wrappingSecret, 'base64url');
-  let material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | undefined;
+  const accountXWingPublicKey = parsed.accountXWingPublicKey;
+  let material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array; contentRoot?: Uint8Array }> | undefined;
   let initialization: Promise<NonNullable<typeof material>> | undefined;
   /**
-   * Only restricted Runner target selection has this credential lifetime. A
-   * restricted Runner's content key is generated once for that Machine and
-   * never rotated, and Machine ids are never reused, so a later request to the
-   * same Machine reuses the resolved key instead of re-reading the bootstrap
-   * projection.
+   * Per-credential target material cache (scoped strictly to this root client's
+   * endpoint and credential identity, cleared on disposal). Retains:
+   * - Immutable restricted Runner keys (`kind: 'runner'`), and
+   * - Explicit owned active persistent E2EE Machine selections (`kind: 'account'`
+   *   with `cacheable: true`), invalidated immediately on envelope/admission or
+   *   decryption errors so mode or key changes are re-read cleanly.
+   * Unlisted targets and shared Machines (`kind: 'machine'`) are never cached.
    */
   const machineMaterial = new Map<string, Promise<ClientMachineMaterial>>();
   // Shared Machine material lives only while an invocation uses it, so the next
@@ -42,16 +45,35 @@ export function createClientCredential(token: string) {
     if (material) return Promise.resolve(material);
     initialization ??= (async () => {
       try {
-        const response = AccountApiTokenEncryptionAccessResponseV1Schema.safeParse(await retrieve());
+        const [{ AccountApiTokenEncryptionAccessResponseV1Schema }, { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 }, rawResponse] = await Promise.all([
+          import('@happier-dev/protocol/auth/accountApiTokens'),
+          import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess'),
+          retrieve(),
+        ]);
+        const response = AccountApiTokenEncryptionAccessResponseV1Schema.safeParse(rawResponse);
         if (disposed) throw new HappierClientClosedError();
-        const key = response.success && response.data.accountId === pins.accountId
-          && response.data.tokenId === pins.tokenId
-          ? openApiTokenEncryptionAccessV1({ context: pins, wrappingSecret,
-            encryptionAccess: response.data.encryptionAccess }) : null;
-        if (!key) throw new HappierTransportError('The API credential encryption material could not be opened.', {
+        let opened: { contentPrivateKey: Uint8Array; contentRoot?: Uint8Array } | null = null;
+        if (response.success && response.data.accountId === pins.accountId && response.data.tokenId === pins.tokenId) {
+          const encryptionAccess = response.data.encryptionAccess;
+          if (accountXWingPublicKey && encryptionAccess.v === 2) {
+            opened = await openApiTokenEncryptionAccessV2({
+              context: { ...pins, accountXWingPublicKey }, wrappingSecret, encryptionAccess,
+            });
+          } else if (!accountXWingPublicKey && encryptionAccess.v === 1) {
+            const contentPrivateKey = openApiTokenEncryptionAccessV1({ context: pins, wrappingSecret, encryptionAccess });
+            if (contentPrivateKey) opened = { contentPrivateKey };
+          }
+        }
+        if (disposed) {
+          opened?.contentPrivateKey.fill(0);
+          opened?.contentRoot?.fill(0);
+          throw new HappierClientClosedError();
+        }
+        if (!opened) throw new HappierTransportError('The API credential encryption material could not be opened.', {
           code: 'invalid_encrypted_envelope',
         });
-        material = { type: 'dataKey', machineKey: key };
+        material = { type: 'dataKey', machineKey: opened.contentPrivateKey,
+          ...(opened.contentRoot ? { contentRoot: opened.contentRoot } : {}) };
         return material;
       } catch (error) {
         initialization = undefined;
@@ -67,7 +89,8 @@ export function createClientCredential(token: string) {
     if (disposed) return Promise.reject(new HappierClientClosedError());
     const resolved = machineMaterial.get(machineId);
     const pending = resolved ?? resolve().then((result) => {
-      if (result.kind !== 'runner') machineMaterial.delete(machineId);
+      const shouldRetain = result.kind === 'runner' || (result.kind === 'account' && result.cacheable === true);
+      if (!shouldRetain) machineMaterial.delete(machineId);
       if (disposed) {
         if (result.kind !== 'plain') result.material.machineKey.fill(0);
         throw new HappierClientClosedError();
@@ -86,6 +109,9 @@ export function createClientCredential(token: string) {
       return result;
     });
   };
+  const invalidateMachineMaterial = (machineId: string) => {
+    machineMaterial.delete(machineId);
+  };
   const releaseMachineMaterial = (resolved: ClientMachineMaterial) => {
     if (resolved.kind !== 'machine') return;
     const remaining = (activeSharedMaterial.get(resolved.material) ?? 1) - 1;
@@ -97,11 +123,21 @@ export function createClientCredential(token: string) {
   };
   return {
     bearer,
-    encryption: { pins, getMaterial, getMachineMaterial, releaseMachineMaterial },
+    encryption: { pins, getMaterial, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial,
+      /** Same-token content access stays inside the encrypted request, never an Authorization value. */
+      apiTokenContentAccess: () => {
+        if (disposed) throw new HappierClientClosedError();
+        if (accountXWingPublicKey) throw new HappierTransportError('This API credential requires a restricted delegated content projection.', {
+          code: 'invalid_encrypted_envelope',
+        });
+        return { contentPublicKey: pins.contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') };
+      },
+    },
     dispose: () => {
       disposed = true;
       wrappingSecret.fill(0);
       material?.machineKey.fill(0);
+      material?.contentRoot?.fill(0);
       for (const pending of machineMaterial.values()) {
         void pending.then((resolved) => {
           if (resolved.kind !== 'plain') resolved.material.machineKey.fill(0);

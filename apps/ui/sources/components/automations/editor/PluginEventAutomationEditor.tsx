@@ -1,18 +1,27 @@
+import type { PluginEventAutomationSetupSeed } from './pluginEventAutomationSetup';
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol';
+import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { PLUGIN_EVENT_AUTOMATION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { FloatingOverlay, FloatingOverlaySheetContext } from '@/components/ui/overlays/FloatingOverlay';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { PluginPresentedExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { PluginEventAutomationComposerContent } from './PluginEventAutomationComposerContent';
 import { buildPluginEventAutomationTriggerInput } from './pluginEventAutomationDraft';
+import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
+import type { PluginEventAutomationSetupFailure } from './pluginEventAutomationSetup';
 import {
     pluginEventAutomationEditSeedFromCurrentInput,
     pluginEventAutomationEditSeedFromDraftInput,
@@ -20,6 +29,7 @@ import {
 } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import {
     usePluginEventAutomationComposer,
+    type NewNativeSourceSetup,
     type PluginEventAutomationComposerModel,
 } from './usePluginEventAutomationComposer';
 
@@ -28,7 +38,16 @@ type PluginEventDefinitionInput = Extract<
     Readonly<{ kind: 'pluginEvent'; sourceInstanceId: string }>
 >;
 
-type PluginEventEditorCompletion = (definition: PluginEventDefinitionInput) => void;
+export type PluginEventAutomationEditorIntent = Readonly<{ observationOnly?: Readonly<{ kind: 'observationOnly' }>; payloadSchema?: PluginJsonSchemaV2 | null }>;
+type PluginEventEditorCompletion = (definition: PluginEventDefinitionInput, intent?: PluginEventAutomationEditorIntent) => void;
+type NativeSetupPresentation = Readonly<{
+    renderUnavailable: (
+        retry: () => void,
+        machineName: string | null,
+        failure: PluginEventAutomationSetupFailure | null,
+    ) => React.ReactNode;
+    waitingTitle?: (machineName: string | null, phase: 'opening' | 'applying') => string;
+}>;
 
 type PluginEventEditorObservationPlacement = Readonly<{
     kind: 'checkpointedPull';
@@ -51,21 +70,22 @@ export function resolvePluginEventEditorProjectionMachineId(params: Readonly<{
     observation: PluginEventEditorObservationPlacement | null;
     authoringMachineId: string | null;
     resolvedEndpointMachineId?: string | null;
+    selectedWatcherMachineId?: string | null;
 }>): string | null {
     if (
         params.observation?.kind === 'checkpointedPull'
         || params.observation?.kind === 'socket'
     ) {
-        return params.observation.watcherMaterializationRef.machineId;
+        return params.selectedWatcherMachineId ?? params.observation.watcherMaterializationRef.machineId;
     }
     if (params.observation?.kind === 'durablePush') {
         return params.observation.endpointMaterializationRef?.machineId ?? params.resolvedEndpointMachineId ?? null;
     }
-    return params.authoringMachineId;
+    return params.selectedWatcherMachineId ?? params.authoringMachineId;
 }
 
 export function resolvePluginEventAutomationEditorCompletion(
-    model: PluginEventAutomationComposerModel,
+    model: Pick<PluginEventAutomationComposerModel, 'createDraft' | 'eligibleEvents'>,
 ): PluginEventDefinitionInput | null {
     const transient = model.createDraft;
     if (!transient) return null;
@@ -79,12 +99,14 @@ export function resolvePluginEventAutomationEditorCompletion(
 }
 
 export async function completePluginEventAutomationEditor(
-    model: PluginEventAutomationComposerModel,
+    model: Pick<PluginEventAutomationComposerModel, 'createDraft' | 'eligibleEvents' | 'invalidateConfiguredSource'>,
     onComplete: PluginEventEditorCompletion,
 ): Promise<void> {
     const trigger = resolvePluginEventAutomationEditorCompletion(model);
     if (trigger) {
-        onComplete(trigger);
+        const observationOnly = model.createDraft?.draft.source.observationOnly;
+        onComplete(trigger, { ...(observationOnly ? { observationOnly } : {}), payloadSchema: model.eligibleEvents.find(candidate => candidate.event.identity.pluginId === trigger.eventRef.pluginId
+            && candidate.event.identity.localId === trigger.eventRef.localId)?.event.payloadSchema ?? null });
         return;
     }
     model.invalidateConfiguredSource();
@@ -96,40 +118,61 @@ export async function completePluginEventAutomationEditor(
 
 const styles = StyleSheet.create((theme) => ({
     content: { minWidth: 0, paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16 },
+    // Inside the step's section, which already insets its rows: the fields start on its title's edge.
+    sectionContent: { minWidth: 0, paddingBottom: theme.space.s16 },
     footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
         gap: theme.space.s8, padding: theme.space.s16 },
+    // The step's foot under one hairline on the rows' edge, as every trigger popover's (lab T1).
+    overlayFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: theme.space.s8,
+        marginHorizontal: theme.space.s16, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default,
+        paddingTop: theme.space.s12, paddingBottom: theme.space.s16 },
+    inFlowFooter: { marginHorizontal: 0, paddingBottom: 0 },
+    // The card's own top padding already sits above the step's title, as above a trigger's title.
+    inFlowHeader: { paddingTop: 0 },
 }));
+
+/**
+ * `floating`: the step is its popover's or sheet's surface. `inFlow`: the step stands in a card already on the page (the
+ * Steps view's trigger card), which owns the material, so it draws the same body and footer with no floating surface.
+ */
+export type PluginEventEditorPresentation = 'floating' | 'inFlow';
 
 export function InlinePluginEventEditor(props: Readonly<{
     model: PluginEventAutomationComposerModel;
     onComplete: PluginEventEditorCompletion;
     onCancel: () => void;
     maxHeight?: number;
+    presentation?: PluginEventEditorPresentation;
 }>) {
     const insideSheet = React.useContext(FloatingOverlaySheetContext);
+    const { model, onComplete } = props;
     const complete = React.useCallback(async () => {
-        await completePluginEventAutomationEditor(props.model, props.onComplete);
-    }, [props]);
+        await completePluginEventAutomationEditor(model, onComplete);
+    }, [model, onComplete]);
+    const inFlow = props.presentation === 'inFlow';
+    const footer = <View style={[styles.overlayFooter, inFlow ? styles.inFlowFooter : null]}>
+        <RoundButton testID="automation-plugin-event-cancel" size="small" display="inverted"
+            title={t('common.cancel')} onPress={props.onCancel} />
+        <RoundButton
+            testID="automation-plugin-event-done"
+            title={t('common.done')}
+            size="small"
+            onPress={props.model.createDraft ? () => { void complete(); } : undefined}
+            disabled={!props.model.createDraft}
+        />
+    </View>;
+    // The sheet's header already names the step, so its section repeats no title (as a pushed page's).
+    // In flow, the card already insets its content: the step's title, fields and footer stand on the card's edge.
+    const body = <ListPresentationProvider value="page" pageInsets={inFlow ? 'contained' : undefined}><ItemGroup surface="none" title={insideSheet ? undefined : t('workflows.triggers.popover.configureEvent')}
+        {...(inFlow ? { constrainToContentWidth: false, headerStyle: styles.inFlowHeader } : {})}>
+        <ListPresentationProvider value="grouped" floating={insideSheet}>
+            <View style={styles.sectionContent}><PluginEventAutomationComposerContent model={props.model} /></View>
+        </ListPresentationProvider>
+    </ItemGroup></ListPresentationProvider>;
+    if (inFlow) return <View>{body}{footer}</View>;
     return (
-        <FloatingOverlay surfaceChrome="theme" maxHeight={props.maxHeight ?? 640}
-            footer={<View style={styles.footer}>
-                <RoundButton testID="automation-plugin-event-cancel" size="small" display="inverted"
-                    title={t('common.cancel')} onPress={props.onCancel} />
-                <RoundButton
-                    testID="automation-plugin-event-done"
-                    title={t('common.done')}
-                    size="small"
-                    onPress={props.model.createDraft ? () => { void complete(); } : undefined}
-                    disabled={!props.model.createDraft}
-                />
-            </View>}>
-            {insideSheet ? <View style={styles.content}><PluginEventAutomationComposerContent model={props.model} /></View>
-                : <ListPresentationProvider value="page"><ItemGroup surface="none" title={t('workflows.triggers.popover.configureEvent')}>
-                    <ListPresentationProvider value="grouped">
-                        <View style={styles.content}><PluginEventAutomationComposerContent model={props.model} /></View>
-                    </ListPresentationProvider>
-                </ItemGroup></ListPresentationProvider>}
-        </FloatingOverlay>
+        // One tree in the popover and its phone sheet: crossing the breakpoint keeps the open pickers and their search.
+        <FloatingOverlay surfaceChrome="theme" maxHeight={props.maxHeight ?? 640} footer={footer}>{body}</FloatingOverlay>
     );
 }
 
@@ -143,24 +186,33 @@ export function PluginEventAutomationEditor(props: Readonly<{
     clientId: string;
     value: PluginEventDefinitionInput | null;
     seed: PluginEventAutomationEditSeed | null;
+    onEditSeedApplied?: Parameters<typeof usePluginEventAutomationComposer>[0]['onEditSeedApplied'];
     /** Intent from retained activity; source setup still comes from the current catalog's real Action. */
     initialEventRef?: Readonly<{ pluginId: string; localId: string }> | null;
+    initialSetupSeed?: PluginEventAutomationSetupSeed;
+    /** Open the native setup form for a saved source as soon as its exact editor restores it. */
+    savedSourceSetup?: NonNullable<Parameters<typeof usePluginEventAutomationComposer>[0]['savedSourceSetup']> & NativeSetupPresentation;
+    /** Open the seeded native form directly and settle an observation without a workflow target. */
+    newSourceSetup?: NewNativeSourceSetup & NativeSetupPresentation;
+    observationOnly?: PluginEventAutomationEditorIntent['observationOnly'];
     authoringMachineId: string | null;
     serverId: string | null;
     onComplete: PluginEventEditorCompletion;
     onCancel: () => void;
     maxHeight?: number;
+    presentation?: PluginEventEditorPresentation;
 }>) {
     const currentSeed = React.useMemo(() => {
         if (!props.value || !('sourceInstanceId' in props.value)) return props.seed;
-        return props.seed
+        const seed = props.seed
             ? pluginEventAutomationEditSeedFromCurrentInput(props.seed, props.value)
             : pluginEventAutomationEditSeedFromDraftInput({
                 automationId: props.automationId,
                 triggerId: props.clientId,
                 value: props.value,
             });
-    }, [props.automationId, props.clientId, props.seed, props.value]);
+        return props.observationOnly ? { ...seed, source: { ...seed.source, observationOnly: props.observationOnly } } : seed;
+    }, [props.automationId, props.clientId, props.observationOnly, props.seed, props.value]);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const [endpointPlacement, setEndpointPlacement] = React.useState<Readonly<{
         seed: PluginEventAutomationEditSeed | null;
@@ -168,37 +220,119 @@ export function PluginEventAutomationEditor(props: Readonly<{
         machineId: string;
     }> | null>(null);
     const currentObservation = props.value?.observationTransport ?? currentSeed?.observation ?? null;
-    const machineId = resolvePluginEventEditorProjectionMachineId({
+    const [catalogRefresh, setCatalogRefresh] = React.useState(0);
+    const setup = props.savedSourceSetup ?? props.newSourceSetup;
+    const chooseWatcher = props.savedSourceSetup?.chooseWatcher === true;
+    const newSetup = props.newSourceSetup !== undefined && props.savedSourceSetup === undefined;
+    const seededSetupMonitoringMachineId = props.initialSetupSeed?.monitoringMachineId
+        && (!props.initialEventRef || arePluginContributionIdentitiesEqual(props.initialSetupSeed.eventRef, props.initialEventRef))
+        ? props.initialSetupSeed.monitoringMachineId
+        : null;
+    const authoringMachineId = props.newSourceSetup?.seed.monitoringMachineId
+        ?? seededSetupMonitoringMachineId
+        ?? props.authoringMachineId;
+    const placement = endpointPlacement !== null && endpointPlacement.seed === currentSeed && endpointPlacement.lifetime === accountLifetime
+        && accountLifetime?.isCurrent() ? endpointPlacement.machineId : null;
+    const machineId = chooseWatcher && !placement ? null : resolvePluginEventEditorProjectionMachineId({
         observation: currentObservation,
-        authoringMachineId: props.authoringMachineId,
-        resolvedEndpointMachineId: endpointPlacement !== null && endpointPlacement.seed === currentSeed
-            && endpointPlacement.lifetime === accountLifetime && accountLifetime?.isCurrent()
-            ? endpointPlacement.machineId : null,
+        authoringMachineId,
+        resolvedEndpointMachineId: placement,
+        selectedWatcherMachineId: currentObservation === null || chooseWatcher ? placement : null,
     });
+    const setupMachineName = useServerScopedMachineLabel(props.serverId, setup ? machineId : null);
     const projection = useDaemonMergedProjectionInputs({
         machineId,
         serverId: props.serverId,
         enabled: Boolean(machineId),
+        sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
+        refreshKey: catalogRefresh,
     });
     const model = usePluginEventAutomationComposer({
         machineId,
         serverId: props.serverId,
         projectionPhase: projection.phase,
         projectionInputs: projection.inputs,
+        projectionFailureReason: projection.failureReason,
         initialEditSeed: currentSeed,
+        onEditSeedApplied: props.onEditSeedApplied,
         initialEventRef: props.initialEventRef,
+        initialSetupSeed: props.initialSetupSeed,
+        savedSourceSetup: props.savedSourceSetup,
+        newSourceSetup: newSetup ? props.newSourceSetup : undefined,
+        defaultWatcherMachineId: authoringMachineId,
     });
     React.useEffect(() => {
-        // Reuse the composer's existing endpoint read; execution placement is never a fallback.
-        setEndpointPlacement(model.seededObservationMachineId && accountLifetime?.isCurrent()
-            ? { seed: currentSeed, lifetime: accountLifetime, machineId: model.seededObservationMachineId } : null);
-    }, [accountLifetime, currentSeed, model.seededObservationMachineId]);
+        // A new Event reads the authoring Machine's catalog and follows the selected watcher's Machine
+        // (the composer pre-selects one there). Saved endpoint placement still belongs to the existing endpoint reader.
+        const selectedMachineId = currentObservation === null || (chooseWatcher && currentObservation.kind !== 'durablePush')
+            ? model.selectedWatcherOrigin ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null
+            : model.seededObservationMachineId;
+        setEndpointPlacement((current) => {
+            if (!selectedMachineId || !accountLifetime?.isCurrent()) return current === null ? current : null;
+            if (current && current.seed === currentSeed && current.lifetime === accountLifetime && current.machineId === selectedMachineId) {
+                return current;
+            }
+            return { seed: currentSeed, lifetime: accountLifetime, machineId: selectedMachineId };
+        });
+    }, [accountLifetime, currentSeed, currentObservation, model.seededObservationMachineId, model.selectedWatcherOrigin, chooseWatcher]);
+    const nativeSetupStarted = React.useRef<string | null>(null);
+    const nativeWatcherId = model.selectedWatcherOrigin
+        ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null;
+    const setupKey = newSetup ? nativeWatcherId : 'saved';
+    const readyToOpen = newSetup
+        ? model.sourceStatus === 'idle' && nativeWatcherId === machineId && model.hasCurrentSetupEvent === true
+        : model.sourceStatus === 'configured';
+    React.useEffect(() => {
+        if (!setup || chooseWatcher || !setupKey || nativeSetupStarted.current === setupKey || !readyToOpen) return;
+        nativeSetupStarted.current = setupKey;
+        model.configureSource();
+    }, [chooseWatcher, model.configureSource, readyToOpen, setup, setupKey]);
+    if (setup) {
+        const retrySetup = () => {
+            if (model.hasCurrentSetupEvent && (!newSetup || model.selectedWatcherOrigin)) model.configureSource();
+            else {
+                nativeSetupStarted.current = null;
+                setCatalogRefresh(current => current + 1);
+            }
+        };
+        const applying = model.sourceStatus === 'applying';
+        if (chooseWatcher && model.sourceStatus !== 'settingUp' && !applying) {
+            return <View style={styles.content}>
+                <PluginEventAutomationComposerContent model={model} watcherOnly />
+                {model.selectedWatcherOrigin && (model.sourceStatus === 'unavailable' || model.eventCatalogStatus === 'unavailable')
+                    ? setup.renderUnavailable(retrySetup, setupMachineName, model.sourceFailure)
+                    : model.selectedWatcherOrigin && model.eventCatalogStatus === 'loading'
+                        ? <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} /> : null}
+                <View style={styles.footer}>
+                    {/* Continue is the step's one primary; Cancel stays quiet (PAGE-ACCEPT-176 R10-D3). */}
+                    <RoundButton title={t('common.cancel')} size="small" display="inverted" onPress={props.onCancel} />
+                    <RoundButton title={t('common.continue')} size="small"
+                        disabled={!model.selectedWatcherOrigin || model.sourceStatus !== 'configured'}
+                        onPress={model.configureSource} />
+                </View>
+            </View>;
+        }
+        const waiting = model.eventCatalogStatus === 'loading' || model.sourceStatus === 'settingUp' || applying
+            || (newSetup ? model.sourceStatus === 'idle' && (model.seededWatcherDiscoveryPending
+                || (nativeWatcherId !== null && nativeSetupStarted.current !== setupKey && (nativeWatcherId !== machineId || readyToOpen)))
+                : !chooseWatcher && model.eventCatalogStatus === 'ready' && model.sourceStatus === 'idle');
+        if (waiting) return <>
+            {newSetup && model.nativeSetupProjectionTargets &&
+                <PluginPresentedExecutionOriginProjectionDemand targets={model.nativeSetupProjectionTargets} />}
+            {/* The open setup sheet says its own opening and saving; a line behind it would only go stale (R19-D5). */}
+            {model.setupSheetOpen ? null : <SurfaceStateCard size="line" kind="loading"
+                title={setup.waitingTitle?.(setupMachineName, applying ? 'applying' : 'opening') ?? t('common.loading')} />}
+        </>;
+        if (model.sourceStatus === 'configured') return null;
+        return setup.renderUnavailable(retrySetup, setupMachineName, model.sourceFailure);
+    }
     return (
         <InlinePluginEventEditor
             model={model}
             onComplete={props.onComplete}
             onCancel={props.onCancel}
             maxHeight={props.maxHeight}
+            presentation={props.presentation}
         />
     );
 }

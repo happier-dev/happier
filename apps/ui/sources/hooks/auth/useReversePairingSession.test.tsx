@@ -1,16 +1,17 @@
+import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
+import { randomFillSync } from 'node:crypto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
     computeHomeQrBindingProofV2,
-    deriveHomeQrBindingKeyV2,
     deriveHomeQrRendezvousSecretV2,
     type HomeQrInviteV2,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
+import { resolveHomeEnrollmentPresentation } from '@/auth/pairing/pairingPresentation';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
@@ -27,7 +28,6 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { buildHomeQrInviteDeepLink, parseHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
-const { encryptBox } = await import('@/encryption/libsodium');
 const { useReversePairingSession } = await import('./useReversePairingSession');
 
 const descriptor = HomeConnectionDescriptorV1Schema.parse({
@@ -121,8 +121,8 @@ async function seedHome(connectionDescriptor: HomeConnectionDescriptorV1 = descr
     }
 }
 
-async function mount() {
-    return renderHook(() => useReversePairingSession({ enabled: true, targetProfileId: profileId }));
+async function mount(beforeAdoption?: (signal: AbortSignal) => Promise<(() => void) | undefined>) {
+    return renderHook(() => useReversePairingSession({ enabled: true, targetProfileId: profileId, beforeAdoption }));
 }
 
 function readyInvite(hook: Awaited<ReturnType<typeof mount>>): HomeQrInviteV2 {
@@ -135,19 +135,20 @@ function readyInvite(hook: Awaited<ReturnType<typeof mount>>): HomeQrInviteV2 {
     return parsed.invite;
 }
 
-function authorized(invite: HomeQrInviteV2, token: string): Response {
-    if (invite.direction !== 'requester_displays') throw new Error('Expected requester-displayed invite');
-    const publicKey = decodeBase64(invite.requesterPublicKeyBase64Url, 'base64url');
-    return json(200, {
-        state: 'authorized',
-        tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), publicKey)),
-        response: encodeBase64(sealTerminalProvisioningV3TokenOnlyPayload({
-            terminalEphemeralPublicKey: publicKey,
-            pairingSecret: deriveHomeQrBindingKeyV2(decodeBase64(invite.qrSecretBase64Url, 'base64url')),
-            createdAtMs: invite.issuedAtMs, expiresAtMs: invite.expiresAtMs,
-            randomBytes: tweetnacl.randomBytes,
-        })),
-    });
+function registeredRequesterKey(invite: HomeQrInviteV2): string {
+    const registration = requestsFor('/v1/auth/pairing/request').find(({ body }) => body.pairId === invite.pairId)
+        ?? requestsFor('/v2/auth/account/request').find(({ body }) => !('pairId' in body));
+    const publicKey = registration?.body.publicKey;
+    if (typeof publicKey !== 'string') throw new Error('Expected the registered requester key');
+    return publicKey;
+}
+
+async function authorized(
+    invite: HomeQrInviteV2,
+    token: string,
+    material: Parameters<typeof makeAuthorizedHomeQrResponseForTests>[3] = { type: 'tokenOnly' },
+): Promise<Response> {
+    return json(200, await makeAuthorizedHomeQrResponseForTests(invite, registeredRequesterKey(invite), token, material));
 }
 
 beforeEach(async () => {
@@ -180,6 +181,41 @@ afterEach(async () => {
 });
 
 describe('useReversePairingSession', () => {
+    it.each([
+        { approval: 'same Account', responseAccountId: 'original-account', phase: 'succeeded' },
+        { approval: 'another Account', responseAccountId: 'another-account', phase: 'invalid' },
+    ])('only updates rootless encrypted access with approval from the same Account ($approval)', async ({ responseAccountId, phase }) => {
+        const accountId = 'original-account';
+        const key = new Uint8Array(32).fill(17);
+        const contentRoot = new Uint8Array(32).fill(81);
+        const tokenForAccount = (sub: string, signature: string) =>
+            `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub })))}.${signature}`;
+        const oldCredentials = {
+            token: tokenForAccount(accountId, 'previous'),
+            encryption: {
+                machineKey: encodeBase64(key),
+                publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(key).publicKey),
+            },
+        };
+        const scope = { serverId: profileId };
+        expect(await TokenStorage.setCredentialsForServerUrl(descriptor.canonicalServerUrl, scope, oldCredentials)).toBe(true);
+        const hook = await renderHook(() => useReversePairingSession({
+            enabled: true,
+            targetProfileId: profileId,
+            repairAccountId: accountId,
+        }));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
+        const newToken = tokenForAccount(responseAccountId, 'current');
+        heldResponses[0]!.resolve(await authorized(readyInvite(hook), newToken, { type: 'dataKey', key, contentRoot }));
+
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe(phase));
+        expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, scope)).toEqual(
+            phase === 'succeeded'
+                ? { token: newToken, encryption: { ...oldCredentials.encryption, contentRoot: encodeBase64(contentRoot) } }
+                : oldCredentials,
+        );
+    });
+
     it('owns and aborts target verification from the beginning of the generation', async () => {
         const pending = holdResponse();
         http.features.mockImplementation(() => pending.promise);
@@ -199,10 +235,71 @@ describe('useReversePairingSession', () => {
         await hook.unmount();
     });
 
-    it('does not create a requester invite when the exact Home lacks bound QR v2', async () => {
+    it('displays a requester invite for an explicit fresh profile before Welcome has cached discovery', async () => {
+        homeDescriptor = HomeConnectionDescriptorV1Schema.parse({
+            ...descriptor,
+            homeServerIdentityId: 'srv_fresh_requester_home',
+            canonicalServerUrl: 'https://fresh-home.example.test',
+            endpoints: [{ kind: 'https', url: 'https://fresh-home.example.test' }],
+        });
+        const profile = await profiles.upsertServerProfile({ serverUrl: homeDescriptor.canonicalServerUrl, source: 'manual' });
+        profileId = profile.id;
+        features.capabilities.serverIdentity.serverIdentityId = homeDescriptor.homeServerIdentityId;
+        features.capabilities.server.canonicalServerUrl = homeDescriptor.canonicalServerUrl;
+
+        const hook = await mount();
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
+        readyInvite(hook);
+        expect(requestsFor('/v1/features')).toEqual([
+            expect.objectContaining({ origin: homeDescriptor.canonicalServerUrl, token: null }),
+        ]);
+        const requestsToStartPairing = requestsFor('/v2/auth/account/request');
+        expect(requestsToStartPairing.length).toBeGreaterThan(0);
+        for (const request of requestsToStartPairing) {
+            expect(request).toMatchObject({ origin: homeDescriptor.canonicalServerUrl, token: null });
+        }
+        expect(profiles.getServerProfileById(profileId)?.serverIdentityId).toBeUndefined();
+        await hook.unmount();
+    });
+
+    it('shows a requester code when only the platform provides secure randomness', async () => {
+        // Metro's TweetNaCl browser module has no ambient PRNG on a native
+        // runtime without Web Crypto. The platform adapter still has one.
+        tweetnacl.setPRNG(() => { throw new Error('no PRNG'); });
+        const hook = await mount();
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
+            const invite = readyInvite(hook);
+            if (invite.direction !== 'requester_displays') throw new Error('Expected a requester-displayed code');
+            const publicKey = registeredRequesterKey(invite);
+            const registrations = requestsFor('/v2/auth/account/request').filter(request => !('pairId' in request.body));
+            expect(registrations).toEqual([
+                expect.objectContaining({ body: { publicKey }, token: null }),
+            ]);
+        } finally {
+            await hook.unmount();
+            tweetnacl.setPRNG((bytes, length) => { randomFillSync(bytes, 0, length); });
+        }
+    });
+
+    it('reports an unavailable code when the platform cannot generate it', async () => {
+        const platformRandom = await import('@/platform/cryptoRandom');
+        vi.spyOn(platformRandom, 'getRandomBytes').mockImplementation(() => { throw new Error('secure randomness unavailable'); });
+        const hook = await mount();
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('code_generation_failed'));
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: hook.getCurrent().presentation.phase }))
+            .toMatchObject({ primaryTranslationKey: 'connect.requesterCodeUnavailableBody', recoveryAction: 'none' });
+        expect(requestsFor('/v2/auth/account/request')).toEqual([]);
+        await hook.unmount();
+    });
+
+    it('reports disabled pairing for the exact Home that does not advertise bound QR v2', async () => {
         tryWriteServerEnabledBitInPlace(features, 'auth.pairing.boundQrV2', false);
         const hook = await mount();
-        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('update_required'));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('pairing_disabled'));
+        const presentation = resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: hook.getCurrent().presentation.phase });
+        expect(presentation.primaryTranslationKey).toBe('connect.scanComputerQrUnavailableBody');
+        expect(presentation.recoveryAction).toBe('none');
         expect(requestsFor('/v2/auth/account/request')).toEqual([]);
         expect(requestsFor('/v1/auth/pairing/start')).toEqual([]);
         expect(requestsFor('/v1/auth/pairing/request')).toEqual([]);
@@ -234,6 +331,52 @@ describe('useReversePairingSession', () => {
         await hook.unmount();
     });
 
+    it('retains the Home’s refusal of the exact pairing request', async () => {
+        const hook = await mount();
+        await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
+        await act(async () => heldResponses[0]!.resolve(json(200, { state: 'rejected' })));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation).toEqual({ phase: 'rejected', descriptor }));
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: hook.getCurrent().presentation.phase }))
+            .toMatchObject({ primaryTranslationKey: 'connect.pairingRejectedBody', recoveryAction: 'create_new_qr' });
+        await expect(TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
+            .resolves.toBeNull();
+        await hook.unmount();
+    });
+
+    it('shows recovery guidance when the approving CLI lacks the current content root', async () => {
+        const hook = await mount();
+        await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
+        await act(async () => heldResponses[0]!.resolve(json(200, { state: 're_link_required' })));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation).toEqual({
+            phase: 'invalid', descriptor, reason: 're_link_required',
+        }));
+        const outcome = hook.getCurrent().presentation;
+        if (outcome.phase !== 'invalid') throw new Error('Expected the invalid pairing outcome');
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: outcome.phase, failure: outcome.reason }))
+            .toMatchObject({ primaryTranslationKey: 'connect.pairingApproverRelinkRequiredBody', recoveryAction: 'create_new_qr' });
+        await expect(TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
+            .resolves.toBeNull();
+        await hook.unmount();
+    });
+
+    it('presents a wrong-format response as unsupported and leaves credentials untouched', async () => {
+        const hook = await mount();
+        await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
+        const invite = readyInvite(hook);
+        const response = await (await authorized(invite, 'unclaimed-home-token')).json();
+        await act(async () => heldResponses[0]!.resolve(json(200, { ...response, response: 'AA==' })));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation).toEqual({
+            phase: 'invalid', descriptor, reason: 'unknown_pairing_envelope',
+        }));
+        const outcome = hook.getCurrent().presentation;
+        if (outcome.phase !== 'invalid') throw new Error('Expected the invalid pairing outcome');
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: outcome.phase, failure: outcome.reason }))
+            .toMatchObject({ primaryTranslationKey: 'connect.unsupportedEnrollmentResponseBody', recoveryAction: 'create_new_qr' });
+        await expect(TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
+            .resolves.toBeNull();
+        await hook.unmount();
+    });
+
     it('uses one exact known HTTPS target through claim, polling, and non-focusing adoption', async () => {
         const hook = await mount();
         await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
@@ -243,11 +386,11 @@ describe('useReversePairingSession', () => {
         const focused = await profiles.upsertServerProfile({ serverUrl: 'https://another-home.example.test', source: 'manual' });
         await profiles.setActiveServerId(focused.id);
         const focusBefore = profiles.getActiveServerSnapshot();
-        await act(async () => heldResponses[0]!.resolve(authorized(invite, 'known-home-token')));
+        await act(async () => heldResponses[0]!.resolve(await authorized(invite, 'known-home-token')));
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('succeeded'));
         const qrSecret = decodeBase64(invite.qrSecretBase64Url, 'base64url');
         if (invite.direction !== 'requester_displays') throw new Error('Expected reverse invite');
-        const publicKey = decodeBase64(invite.requesterPublicKeyBase64Url, 'base64url');
+        const publicKey = decodeBase64(registeredRequesterKey(invite));
         expect(requestsFor('/v1/auth/pairing/request')[0]).toMatchObject({
             origin: descriptor.canonicalServerUrl, token: null,
             body: {
@@ -270,6 +413,22 @@ describe('useReversePairingSession', () => {
         await hook.unmount();
     });
 
+    it('captures the settled Approved presentation before writing the Home credential', async () => {
+        let captureApproved: () => void = () => {};
+        const painted = new Promise<undefined>(resolve => { captureApproved = () => resolve(undefined); });
+        const hook = await mount(() => painted);
+        await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
+        const invite = readyInvite(hook);
+        await act(async () => heldResponses[0]!.resolve(await authorized(invite, 'known-home-token')));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('adding'));
+        const readCredentials = () => TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId });
+        await expect(readCredentials()).resolves.toBeNull();
+        await act(async () => captureApproved());
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('succeeded'));
+        await expect(readCredentials()).resolves.toEqual({ token: 'known-home-token' });
+        await hook.unmount();
+    });
+
     it('detaches presentation without aborting server-authoritative completion and adoption', async () => {
         const hook = await mount();
         await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
@@ -277,7 +436,7 @@ describe('useReversePairingSession', () => {
         const signal = requestsFor('/v2/auth/account/request')[1]?.signal;
         await hook.unmount();
         expect(signal?.aborted).toBe(false);
-        await act(async () => heldResponses[0]!.resolve(authorized(invite, 'immutable-home-token')));
+        await act(async () => heldResponses[0]!.resolve(await authorized(invite, 'immutable-home-token')));
         await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, {
             serverId: descriptor.homeServerIdentityId,
         })).toEqual({ token: 'immutable-home-token' }));
@@ -386,7 +545,7 @@ describe('useReversePairingSession', () => {
             storage.store.set(key, JSON.stringify(concurrentWinner));
             ownershipChanged = true;
         });
-        await act(async () => heldResponses[0]!.resolve(authorized(invite, credential.token)));
+        await act(async () => heldResponses[0]!.resolve(await authorized(invite, credential.token)));
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('retryable_error'));
         expect(ownershipChanged).toBe(true);
         expect(hook.getCurrent().presentation).toMatchObject({

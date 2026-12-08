@@ -1,21 +1,22 @@
 import type { AccountSettings } from '../../account/settings/accountSettings.js';
-export type KeybindingRule = Readonly<{ binding: string; platforms?: readonly ('macos' | 'ios' | 'windows' | 'linux' | 'android' | 'web')[]; blockedSurfaces?: readonly ('native' | 'web')[]; webHost?: 'browser' | 'desktop'; allowInEditable?: boolean; nativeConsumable?: boolean; conflictScope?: string }>;
+type PersistedKeybindingRule = AccountSettings['keyboardShortcutOverridesV1'][string][number];
+export type KeybindingRule = Readonly<Omit<PersistedKeybindingRule, 'platforms' | 'blockedSurfaces'> & {
+    platforms?: readonly NonNullable<PersistedKeybindingRule['platforms']>[number][];
+    blockedSurfaces?: readonly NonNullable<PersistedKeybindingRule['blockedSurfaces']>[number][];
+}>;
 export type ParsedKeybindingRule = KeybindingRule & Readonly<{ key?: string; code?: string; mod?: boolean; alt?: boolean; ctrl?: boolean; meta?: boolean; shift?: boolean }>;
 type KeyboardPlatform = NonNullable<KeybindingRule['platforms']>[number];
 type KeyboardSurface = NonNullable<KeybindingRule['blockedSurfaces']>[number];
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 type KeyboardShortcutToggleDelta =
-    & Mutable<Pick<AccountSettings, 'keyboardShortcutDisabledCommandIdsV1'>>
-    & Partial<Mutable<Pick<AccountSettings, 'commandPaletteEnabled'>>>;
+    Mutable<Pick<AccountSettings, 'keyboardShortcutDisabledCommandIdsV1'>>;
 
 type KeyboardShortcutResetDelta =
-    & Mutable<Pick<AccountSettings, 'keyboardShortcutDisabledCommandIdsV1' | 'keyboardShortcutOverridesV1'>>
-    & Partial<Mutable<Pick<AccountSettings, 'commandPaletteEnabled'>>>;
+    Mutable<Pick<AccountSettings, 'keyboardShortcutDisabledCommandIdsV1' | 'keyboardShortcutOverridesV1'>>;
 
 type KeyboardShortcutSetDelta =
-    & Mutable<Pick<AccountSettings, 'keyboardShortcutDisabledCommandIdsV1' | 'keyboardShortcutOverridesV1'>>
-    & Partial<Mutable<Pick<AccountSettings, 'commandPaletteEnabled'>>>;
+    Mutable<Pick<AccountSettings, 'keyboardShortcutDisabledCommandIdsV1' | 'keyboardShortcutOverridesV1'>>;
 
 const codeByDisplayKey: Readonly<Record<string, string>> = {
     Enter: 'Enter',
@@ -33,9 +34,11 @@ const codeByDisplayKey: Readonly<Record<string, string>> = {
     Backspace: 'Backspace',
     Delete: 'Delete',
     '.': 'Period',
+    '-': 'Minus',
     '[': 'BracketLeft',
     ']': 'BracketRight',
     Slash: 'Slash',
+    '/': 'Slash',
     '?': 'Slash',
     '`': 'Backquote',
     '\\': 'Backslash',
@@ -71,12 +74,14 @@ export function parseKeybindingRule(bindingOrRule: string | KeybindingRule): Par
 
     for (const part of parts) {
         const lower = part.toLowerCase();
-        if (lower === 'mod') parsed.mod = true;
+        if (lower === 'mod' || lower === 'cmdorctrl') parsed.mod = true;
         else if (lower === 'ctrl' || lower === 'control') parsed.ctrl = true;
         else if (lower === 'cmd' || lower === 'command' || lower === 'meta') parsed.meta = true;
         else if (lower === 'shift') parsed.shift = true;
         else if (lower === 'alt' || lower === 'option') parsed.alt = true;
         else {
+            // Only one stroke is supported. Never reinterpret a sequence as its last key.
+            if (parsed.key || /\s/.test(part) || (part.includes(',') && part !== ',')) return { ...rule };
             const normalizedKey = part.length === 1 ? part.toUpperCase() : part;
             parsed.key = part.length === 1 ? part.toLowerCase() : part;
             parsed.code = codeForToken(normalizedKey);
@@ -91,6 +96,8 @@ function clonePersistedKeybindingRule(binding: KeybindingRule): AccountSettings[
         binding: binding.binding,
         ...(binding.platforms ? { platforms: [...binding.platforms] } : {}),
         ...(binding.blockedSurfaces ? { blockedSurfaces: [...binding.blockedSurfaces] } : {}),
+        ...(binding.webHost != null ? { webHost: binding.webHost } : {}),
+        ...(binding.targetMode != null ? { targetMode: binding.targetMode } : {}),
         ...(binding.allowInEditable != null ? { allowInEditable: binding.allowInEditable } : {}),
         ...(binding.nativeConsumable != null ? { nativeConsumable: binding.nativeConsumable } : {}),
         ...(binding.conflictScope != null ? { conflictScope: binding.conflictScope } : {}),
@@ -111,9 +118,6 @@ export function buildKeyboardShortcutToggleDelta(
     const delta: KeyboardShortcutToggleDelta = {
         keyboardShortcutDisabledCommandIdsV1: Array.from(next),
     };
-    if (commandId === 'commandPalette.open') {
-        delta.commandPaletteEnabled = !disabled;
-    }
     return delta;
 }
 
@@ -140,19 +144,19 @@ export function buildKeyboardShortcutSetDelta(params: Readonly<{
     disabledCommandIds: readonly string[];
     overrides: Readonly<Record<string, readonly KeybindingRule[]>>;
     commandId: string;
-    binding: string;
-}>): KeyboardShortcutSetDelta | null {
-    const binding = params.binding.trim();
-    if (binding.length === 0) return null;
-    const parsed = parseKeybindingRule(binding);
-    if (!parsed.key && !parsed.code) return null;
+} & ({ binding: string; bindings?: never } | { binding?: never; bindings: readonly KeybindingRule[] })>): KeyboardShortcutSetDelta | null {
+    const bindings = (params.bindings !== undefined ? params.bindings : [{ binding: params.binding }]).map((rule) => ({ ...rule, binding: rule.binding.trim() }));
+    if (bindings.length === 0 || bindings.some((rule) => {
+        const parsed = parseKeybindingRule(rule);
+        return !parsed.key && !parsed.code;
+    })) return null;
 
     const keyboardShortcutOverridesV1 = Object.fromEntries([
         ...Object.entries(params.overrides).map(([commandId, bindings]) => [
             commandId,
             bindings.map(clonePersistedKeybindingRule),
         ] as const),
-        [params.commandId, [{ binding }]],
+        [params.commandId, bindings.map(clonePersistedKeybindingRule)],
     ]) satisfies AccountSettings['keyboardShortcutOverridesV1'];
 
 

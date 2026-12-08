@@ -8,7 +8,7 @@ import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture,
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { SessionSystemRecordStoredSchema, type SessionSystemRecordStored } from '@happier-dev/protocol';
+import { SessionSystemRecordStoredSchema, type SessionSystemRecordStored } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import type { MountedSessionBoardController } from '@/components/sessions/board/SessionBoardControllerProvider';
 import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness } from './sessionPaneRuntimeTestHarness';
@@ -53,7 +53,7 @@ describe('SessionDetailsPanel (keep mounted tabs)', () => {
         expect(inactive[0].props.style).toMatchObject({ display: 'flex', visibility: 'hidden' });
         expect(inactive[0].props.accessibilityElementsHidden).toBeUndefined();
         expect(inactive[0].props.importantForAccessibility).toBeUndefined();
-        await act(async () => runtime.pane.setActiveDetailsTab('file:a.txt'));
+        await act(async () => { runtime.pane.setActiveDetailsTab('file:a.txt'); });
         expect(screen.tree.findAllByType(SessionFileDetailsView)).toHaveLength(1);
         expect(screen.tree.findAllByType(SessionScmReviewDetailsView)).toHaveLength(1);
         expect(runtime.pane.scopeState?.details.activeTabKey).toBe('file:a.txt');

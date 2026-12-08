@@ -6,11 +6,9 @@ import type {
   ConnectedAccountMaterialization,
   ConnectedAccountMetadataList,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type {
   ActionsService,
   PluginActionInputById,
-  PluginActionResultById,
 } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -34,7 +32,9 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 
 import {
+  executeTriageReviewWorkspaceActionV1,
   readTriageSourceAccountListingV1,
+  projectTriageSourceInvocationFailureV1,
   type TriageSourceAccountListingOutcomeV1,
 } from '@happier-dev/triage-sources/runtime';
 
@@ -362,6 +362,8 @@ async function walkAzureScan(input: Readonly<{
   const { client, origin, viewerId, frontier, signal } = input;
   const state: ScanWalkState = { observations: [], perCallReasons: [], omitted: 0 };
   let repository: AzureRepositoryRow | null = null;
+  let projectRepositories: readonly AzureRepositoryRow[] | null = null;
+  let nextRepositoryIndex = 0;
   const requestedProjectTokens = new Set<string | null>();
 
   while (true) {
@@ -409,41 +411,44 @@ async function walkAzureScan(input: Readonly<{
         frontier.lastCompletedRepositoryId = null;
       }
 
-      const repositories = await readAzureRepositoriesAfter({
-        client,
-        projectId: frontier.projectId,
-        lastCompletedRepositoryId: frontier.lastCompletedRepositoryId,
-        signal,
-      });
-      if (!repositories.ok) {
-        return settle(state, frontier, 'failed', projectAzureSourceFailure(repositories.failure));
-      }
-      recordScopeOmission(frontier, repositories.undecodable);
+      if (projectRepositories === null) {
+        const repositories = await readAzureRepositoriesAfter({
+          client,
+          projectId: frontier.projectId,
+          lastCompletedRepositoryId: frontier.lastCompletedRepositoryId,
+          signal,
+        });
+        if (!repositories.ok) {
+          return settle(state, frontier, 'failed', projectAzureSourceFailure(repositories.failure));
+        }
+        recordScopeOmission(frontier, repositories.undecodable);
+        projectRepositories = repositories.repositories;
+        nextRepositoryIndex = 0;
 
-      // A continuation's lane offsets belong to `currentRepositoryId`, not to whatever happens
-      // to sort first in a freshly enumerated repository array. A repository inserted before the
-      // active one must wait for the next walk; adopting it here would reset the active offsets
-      // and replay that repository from lane zero.
-      const activeRepositoryId = frontier.currentRepositoryId;
-      const next = activeRepositoryId === null
-        ? repositories.repositories[0]
-        : repositories.repositories.find((candidate) => candidate.id === activeRepositoryId);
-      if (activeRepositoryId !== null && next === undefined) {
-        // The offsets in this continuation address only the missing GUID. Advancing from that
-        // immutable boundary keeps repositories inserted before it for the next fresh walk and
-        // avoids replaying one of them from lane zero under somebody else's continuation.
-        recordAzureWalkHealth(frontier, 'lane-unresolved');
-        frontier.lastCompletedRepositoryId = activeRepositoryId;
-        enterAzureRepository(frontier, null);
-        continue;
+        // A continuation's offsets belong to its active GUID. Repositories inserted before it
+        // wait for the next walk, whether that active repository still exists or disappeared.
+        const activeRepositoryId = frontier.currentRepositoryId;
+        if (activeRepositoryId !== null) {
+          const activeIndex = projectRepositories.findIndex((candidate) => candidate.id >= activeRepositoryId);
+          nextRepositoryIndex = activeIndex < 0 ? projectRepositories.length : activeIndex;
+          if (projectRepositories[nextRepositoryIndex]?.id !== activeRepositoryId) {
+            recordAzureWalkHealth(frontier, 'lane-unresolved');
+            frontier.lastCompletedRepositoryId = activeRepositoryId;
+            enterAzureRepository(frontier, null);
+          }
+        }
       }
+
+      const next = projectRepositories[nextRepositoryIndex];
       if (next === undefined) {
+        projectRepositories = null;
         frontier.projectId = null;
         frontier.currentRepositoryId = null;
         frontier.lastCompletedRepositoryId = null;
         if (frontier.projectNextToken === null) return settle(state, frontier, 'finished', null);
         continue;
       }
+      nextRepositoryIndex += 1;
       if (next.isDisabled) {
         // A disabled repository is skipped with an attributed outcome, never presented as a
         // repository whose lanes were empty.
@@ -472,54 +477,72 @@ async function walkAzureScan(input: Readonly<{
       return settle(state, frontier, 'page', null);
     }
 
-    const lanePage = await readAzurePullRequestLanePage({
-      client,
-      projectId: repository.projectId,
-      repositoryId: repository.id,
-      lane: lane.laneId,
-      viewerId,
-      top: frontier.nativePageSize,
-      skip: lane.skip,
-      signal,
-    });
-    if (!lanePage.ok) return settle(state, frontier, 'failed', projectAzureSourceFailure(lanePage.failure));
-    if (lanePage.rawCardinality > frontier.nativePageSize) {
-      return settle(state, frontier, 'failed', createAzureSourceFailure({
-        class: 'unsupportedContract',
-        code: 'azure-devops/provider-overdelivery',
-        detail: 'Azure DevOps returned more pull requests than the fixed native page requested.',
-      }));
-    }
-    // `$top`/`$skip` over a mutating list skips and duplicates by construction, so any lane that
-    // needed a second page can only claim `moving` — and it stays true for the rest of the walk,
-    // including the call that settles it from an entirely different repository.
-    if (lane.skip > 0) recordAzureWalkHealth(frontier, 'offset-paging');
-    // §6.5: raw `value.length` is what `$skip` and the projection budget both advance by, so an
-    // undecodable row costs budget instead of leaving it unspent for a later page to overfill.
-    frontier.observed += lanePage.rawCardinality;
-    recordEntryOmission(state, frontier, lanePage.undecodable);
+    const otherIndex = frontier.lanes.length === 2 ? (laneIndex + 1) % 2 : -1;
+    const otherLane = otherIndex >= 0 ? frontier.lanes[otherIndex] : undefined;
+    const batchIndices: number[] = otherLane !== undefined
+      && !otherLane.ended
+      && frontier.observed + 2 * frontier.nativePageSize <= frontier.scanLimit
+      ? [laneIndex, otherIndex]
+      : [laneIndex];
 
-    for (const row of lanePage.rows) {
-      const entry = mapAzurePullRequestEntry({
-        origin,
-        project: { id: repository.projectId, name: repository.projectName, state: null },
-        repository,
-        row,
-        lane: lane.laneId,
+    const currentRepository = repository;
+    const lanePages = await Promise.all(batchIndices.map((idx) => {
+      const targetLane = frontier.lanes[idx]!;
+      return readAzurePullRequestLanePage({
+        client,
+        projectId: currentRepository.projectId,
+        repositoryId: currentRepository.id,
+        lane: targetLane.laneId,
         viewerId,
+        top: frontier.nativePageSize,
+        skip: targetLane.skip,
+        signal,
       });
-      if (entry === null) {
-        recordEntryOmission(state, frontier, 1);
-        continue;
-      }
-      state.observations.push(projectAzurePresentObservation({
-        entry,
-        involvement: [entry.involvement],
-      }));
-    }
+    }));
 
-    advanceAzureLane(frontier, lane.laneId, lanePage.rawCardinality, lanePage.ended);
-    advanceAzureLaneRotation(frontier, laneIndex);
+    for (let i = 0; i < batchIndices.length; i += 1) {
+      const idx = batchIndices[i]!;
+      const targetLane = frontier.lanes[idx]!;
+      const lanePage = lanePages[i]!;
+      if (!lanePage.ok) return settle(state, frontier, 'failed', projectAzureSourceFailure(lanePage.failure));
+      if (lanePage.rawCardinality > frontier.nativePageSize) {
+        return settle(state, frontier, 'failed', createAzureSourceFailure({
+          class: 'unsupportedContract',
+          code: 'azure-devops/provider-overdelivery',
+          detail: 'Azure DevOps returned more pull requests than the fixed native page requested.',
+        }));
+      }
+      // `$top`/`$skip` over a mutating list skips and duplicates by construction, so any lane that
+      // needed a second page can only claim `moving` — and it stays true for the rest of the walk,
+      // including the call that settles it from an entirely different repository.
+      if (targetLane.skip > 0) recordAzureWalkHealth(frontier, 'offset-paging');
+      // §6.5: raw `value.length` is what `$skip` and the projection budget both advance by, so an
+      // undecodable row costs budget instead of leaving it unspent for a later page to overfill.
+      frontier.observed += lanePage.rawCardinality;
+      recordEntryOmission(state, frontier, lanePage.undecodable);
+
+      for (const row of lanePage.rows) {
+        const entry = mapAzurePullRequestEntry({
+          origin,
+          project: { id: repository.projectId, name: repository.projectName, state: null },
+          repository,
+          row,
+          lane: targetLane.laneId,
+          viewerId,
+        });
+        if (entry === null) {
+          recordEntryOmission(state, frontier, 1);
+          continue;
+        }
+        state.observations.push(projectAzurePresentObservation({
+          entry,
+          involvement: [entry.involvement],
+        }));
+      }
+
+      advanceAzureLane(frontier, targetLane.laneId, lanePage.rawCardinality, lanePage.ended);
+      advanceAzureLaneRotation(frontier, idx);
+    }
   }
 }
 
@@ -683,24 +706,36 @@ export async function runAzureTriageGet(input: Readonly<{
       }),
     };
   }
-  const route = readAzurePullRequestLocatorRoute({
-    origin,
-    locator: request.lastKnownLocator,
-    pullRequestId: entryIdentity.pullRequestId,
-  });
+  const route: AzurePullRequestRoute | null = request.lastKnownLocator === undefined
+    ? { kind: 'identity', ...entryIdentity }
+    : readAzurePullRequestLocatorRoute({
+      origin,
+      locator: request.lastKnownLocator,
+      pullRequestId: entryIdentity.pullRequestId,
+    });
   if (route === null) return { kind: 'unresolved', localRef, failure: unroutablePullRequest() };
 
-  const client = await openClient({ services, instance: request.instance, origin, signal });
-  if (!client.ok) return { kind: 'unresolved', localRef, failure: client.failure };
+  const authorized = await authorizeClient({ services, instance: request.instance, origin, signal });
+  if (!authorized.ok) return { kind: 'unresolved', localRef, failure: authorized.failure };
 
-  return (await observeAzureEntry({
-    client: client.client,
-    viewerId: client.viewerId,
+  const [viewer, reread] = await Promise.all([
+    readAzureViewerId({ client: authorized.client, signal }),
+    rereadAzurePullRequest({
+      client: authorized.client,
+      origin,
+      localRef,
+      route,
+      signal,
+    }),
+  ]);
+  if (!viewer.ok) return { kind: 'unresolved', localRef, failure: viewer.failure };
+
+  return projectAzureEntryObservation({
+    reread,
+    viewerId: viewer.viewerId,
     origin,
-    route,
     localRef,
-    signal,
-  })).observation;
+  }).observation;
 }
 
 /**
@@ -776,14 +811,13 @@ export function readAzurePullRequestLocatorRoute(input: Readonly<{
 export async function rereadAzurePullRequest(input: Readonly<{
   client: AzureDevOpsApiClient;
   origin: AzureDevOpsOrigin;
-  localRef: TriageSourceEntryLocalRefV1;
+  localRef: TriageSourceEntryLocalRefV1 | null;
   route: AzurePullRequestRoute;
   signal: AbortSignal;
 }>): Promise<AzurePullRequestReread> {
   const response = await input.client.request({
-    // This source's opaque locator is the only route input. Its current project/repository names
-    // reach Azure here; the existing mutation path carries an already validated immutable address.
-    // In both cases the public collision scope is checked only against the returned GUID.
+    // A locator carries project and repository names. Cold reads and mutations carry the
+    // validated repository GUID. When an exact local ref is already known, verify it against the response.
     route: {
       resource: 'pullRequest',
       ...(input.route.kind === 'locator' ? { project: input.route.project } : {}),
@@ -808,12 +842,12 @@ export async function rereadAzurePullRequest(input: Readonly<{
     || row.pullRequestId !== input.route.pullRequestId
     || (input.route.kind === 'identity' && row.repositoryId !== input.route.repositoryId)
     || (input.route.kind === 'locator' && returnedRoutingToken !== input.route.routingToken)
-    || !matchesAzureEntryLocalRef({
+    || (input.localRef !== null && !matchesAzureEntryLocalRef({
       localRef: input.localRef,
       origin: input.origin,
       repositoryId: row.repositoryId,
       pullRequestId: row.pullRequestId,
-    })
+    }))
   ) {
     // A stale locator or body that names another repository/number is never a redirect.
     return { kind: 'malformed' };
@@ -821,27 +855,18 @@ export async function rereadAzurePullRequest(input: Readonly<{
   return { kind: 'resolved', row, scope };
 }
 
-export async function observeAzureEntry(input: Readonly<{
-  client: AzureDevOpsApiClient;
+function projectAzureEntryObservation(input: Readonly<{
+  reread: AzurePullRequestReread;
   viewerId: string;
   origin: AzureDevOpsOrigin;
-  route: AzurePullRequestRoute;
   localRef: TriageGetInputV1['localRef'];
-  signal: AbortSignal;
-}>): Promise<AzureEntryObservation> {
-  const { localRef, origin, viewerId } = input;
+}>): AzureEntryObservation {
+  const { localRef, origin, viewerId, reread } = input;
   const unresolved = (failure: TriageSourceFailureV1): AzureEntryObservation => ({
     observation: { kind: 'unresolved', localRef, failure },
     row: null,
   });
 
-  const reread = await rereadAzurePullRequest({
-    client: input.client,
-    origin,
-    localRef,
-    route: input.route,
-    signal: input.signal,
-  });
   if (reread.kind === 'unavailable') return unresolved(reread.failure);
   if (reread.kind === 'malformed') return unresolved(malformedPullRequest());
   const { row, scope } = reread;
@@ -861,6 +886,29 @@ export async function observeAzureEntry(input: Readonly<{
   if (observation.kind !== 'present') return unresolved(malformedPullRequest());
   // The result's ref must equal the exact input ref; a different one is invalid, not a redirect.
   return { observation: { ...observation, localRef }, row };
+}
+
+export async function observeAzureEntry(input: Readonly<{
+  client: AzureDevOpsApiClient;
+  viewerId: string;
+  origin: AzureDevOpsOrigin;
+  route: AzurePullRequestRoute;
+  localRef: TriageGetInputV1['localRef'];
+  signal: AbortSignal;
+}>): Promise<AzureEntryObservation> {
+  const reread = await rereadAzurePullRequest({
+    client: input.client,
+    origin: input.origin,
+    localRef: input.localRef,
+    route: input.route,
+    signal: input.signal,
+  });
+  return projectAzureEntryObservation({
+    reread,
+    viewerId: input.viewerId,
+    origin: input.origin,
+    localRef: input.localRef,
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -892,7 +940,7 @@ export async function runAzureTriagePrepareReviewWorkspace(input: Readonly<{
   });
   if (proof.kind !== 'current') return proof;
 
-  const materialized = await executeAzureReviewWorkspaceScmAction({
+  const materialized = await executeTriageReviewWorkspaceActionV1({
     actions: input.services.actions,
     request: {
       cwd: request.workspace.rootPath,
@@ -903,6 +951,7 @@ export async function runAzureTriagePrepareReviewWorkspace(input: Readonly<{
   });
   if (materialized === null) return { kind: 'unavailable', reason: 'scmResolver' };
   if (!materialized.success) {
+    const failure = projectTriageSourceInvocationFailureV1(materialized, 'COMMAND_FAILED');
     // These codes mean the selected root was not a usable repository or lacks the matched remote.
     // Other generic SCM failures have no source-specific interpretation and remain an SCM resolver
     // unavailability rather than a provider-level retry or a local fallback.
@@ -911,9 +960,9 @@ export async function runAzureTriagePrepareReviewWorkspace(input: Readonly<{
       || materialized.errorCode === 'INVALID_PATH'
       || materialized.errorCode === 'REMOTE_NOT_FOUND'
     ) {
-      return { kind: 'workspaceMismatch' };
+      return { kind: 'workspaceMismatch', failure };
     }
-    return { kind: 'unavailable', reason: 'scmResolver' };
+    return { kind: 'unavailable', reason: 'scmResolver', failure };
   }
   if ('verification' in materialized) {
     return { kind: 'unavailable', reason: 'scmResolver' };
@@ -981,7 +1030,7 @@ async function readCurrentAzureReviewWorkspaceProviderProof(input: Readonly<{
     origin,
     signal: input.signal,
   });
-  if (!authorized.ok) return { kind: 'unavailable', reason: 'account' };
+  if (!authorized.ok) return { kind: 'unavailable', reason: 'account', failure: authorized.failure };
 
   const reread = await rereadAzurePullRequest({
     client: authorized.client,
@@ -990,7 +1039,7 @@ async function readCurrentAzureReviewWorkspaceProviderProof(input: Readonly<{
     route,
     signal: input.signal,
   });
-  if (reread.kind === 'unavailable') return { kind: 'unavailable', reason: 'account' };
+  if (reread.kind === 'unavailable') return { kind: 'unavailable', reason: 'account', failure: projectAzureSourceFailure(reread.failure) };
   if (reread.kind === 'malformed') return { kind: 'refused', reason: 'pullRequestMoved' };
 
   const { row } = reread;
@@ -1030,11 +1079,11 @@ export async function runAzureTriageVerifyReviewWorkspace(input: Readonly<{
   });
   if (proof.kind !== 'current') return proof;
   const pullRequest = { number: proof.row.pullRequestId };
-  if (!pluginJsonValuesEqual(request.prepared.pullRequest, pullRequest)) {
+  if (!('kind' in request.prepared) && !pluginJsonValuesEqual(request.prepared.pullRequest, pullRequest)) {
     return { kind: 'refused', reason: 'pullRequestMoved' };
   }
 
-  const verified = await executeAzureReviewWorkspaceScmAction({
+  const verified = await executeTriageReviewWorkspaceActionV1({
     actions: input.services.actions,
     request: {
       cwd: request.workspace.rootPath,
@@ -1046,14 +1095,15 @@ export async function runAzureTriageVerifyReviewWorkspace(input: Readonly<{
   });
   if (verified === null) return { kind: 'unavailable', reason: 'scmResolver' };
   if (!verified.success) {
+    const failure = projectTriageSourceInvocationFailureV1(verified, 'COMMAND_FAILED');
     if (
       verified.errorCode === 'NOT_REPOSITORY'
       || verified.errorCode === 'INVALID_PATH'
       || verified.errorCode === 'REMOTE_NOT_FOUND'
     ) {
-      return { kind: 'workspaceMismatch' };
+      return { kind: 'workspaceMismatch', failure };
     }
-    return { kind: 'unavailable', reason: 'scmResolver' };
+    return { kind: 'unavailable', reason: 'scmResolver', failure };
   }
   if (!('verification' in verified)) {
     return { kind: 'unavailable', reason: 'scmResolver' };
@@ -1082,32 +1132,6 @@ function sameAzureRevision(current: string | null, observed: string): boolean {
 type AzurePreparedSourceTip = PluginActionInputById[
   'scm.reviewWorkspace.materializePrepared'
 ]['sourceTip'];
-
-/**
- * The one failure/cancellation boundary for the generic SCM Action used by both preparation and
- * final verification. A transport rejection is typed source unavailability; cancellation keeps
- * the caller's abort reason and is never converted into a retryable provider result.
- */
-async function executeAzureReviewWorkspaceScmAction(input: Readonly<{
-  actions: Pick<ActionsService, 'execute'>;
-  request: PluginActionInputById['scm.reviewWorkspace.materializePrepared'];
-  signal: AbortSignal;
-}>): Promise<PluginActionResultById['scm.reviewWorkspace.materializePrepared'] | null> {
-  try {
-    const result = await input.actions.execute(
-      'scm.reviewWorkspace.materializePrepared',
-      input.request,
-      { signal: input.signal },
-    );
-    input.signal.throwIfAborted();
-    if (isPluginActionApprovalRequestCreated(result)) return null;
-    return result;
-  } catch (error) {
-    input.signal.throwIfAborted();
-    if (error instanceof Error && error.name === 'AbortError') throw error;
-    return null;
-  }
-}
 
 function readAzurePreparedSourceTip(row: AzurePullRequestRow): AzurePreparedSourceTip | null {
   const cloneUrl = row.sourceRepositoryCloneUrl;
@@ -1356,19 +1380,6 @@ export async function authorizeClient(input: Readonly<{
     return { ok: false, failure: projectAzureSourceFailure(authorization.failure) };
   }
 
-  // Credential materialization is an awaited authority boundary. Azure
-  // Services accounts share one bare origin while their configured base owns
-  // the organization path, so the host's origin reauthorization cannot detect
-  // an account retarget from org A to org B during that await. Reconfirm the
-  // exact base before the newly minted credential can reach any provider path.
-  const retargeted = await confirmAzureConfiguredBaseIsCurrent({
-    connectedAccounts: input.services.connectedAccounts,
-    binding: input.instance.binding,
-    origin: input.origin,
-    signal: input.signal,
-  });
-  if (retargeted !== null) return { ok: false, failure: retargeted };
-
   return {
     ok: true,
     client: createAzureDevOpsApiClient({
@@ -1380,17 +1391,14 @@ export async function authorizeClient(input: Readonly<{
   };
 }
 
-export async function openClient(input: Readonly<{
-  services: AzureTriageReadServices;
-  instance: Readonly<{ binding: TriageSourceAccountBindingV1 }>;
-  origin: AzureDevOpsOrigin;
+async function readAzureViewerId(input: Readonly<{
+  client: AzureDevOpsApiClient;
   signal: AbortSignal;
-}>): Promise<OpenedClient> {
-  const authorized = await authorizeClient(input);
-  if (!authorized.ok) return authorized;
-  const { client } = authorized;
-
-  const connection = await client.request({ route: { resource: 'connectionData' }, signal: input.signal });
+}>): Promise<
+  | Readonly<{ ok: true; viewerId: string }>
+  | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>
+> {
+  const connection = await input.client.request({ route: { resource: 'connectionData' }, signal: input.signal });
   if (!connection.ok) return { ok: false, failure: projectAzureSourceFailure(connection.failure) };
   const connectionData = decodeAzureConnectionData(connection.body);
   if (connectionData === null) {
@@ -1403,7 +1411,22 @@ export async function openClient(input: Readonly<{
       }),
     };
   }
-  return { ok: true, client, viewerId: connectionData.authenticatedUserId };
+  return { ok: true, viewerId: connectionData.authenticatedUserId };
+}
+
+export async function openClient(input: Readonly<{
+  services: AzureTriageReadServices;
+  instance: Readonly<{ binding: TriageSourceAccountBindingV1 }>;
+  origin: AzureDevOpsOrigin;
+  signal: AbortSignal;
+}>): Promise<OpenedClient> {
+  const authorized = await authorizeClient(input);
+  if (!authorized.ok) return authorized;
+  const { client } = authorized;
+
+  const viewer = await readAzureViewerId({ client, signal: input.signal });
+  if (!viewer.ok) return viewer;
+  return { ok: true, client, viewerId: viewer.viewerId };
 }
 
 function undecodableConfiguration(): TriageSourceFailureV1 {
@@ -1426,6 +1449,6 @@ function unroutablePullRequest(): TriageSourceFailureV1 {
   return createAzureSourceFailure({
     class: 'unsupportedContract',
     code: 'azure-devops/pull-request-route-unavailable',
-    detail: 'This Azure DevOps pull request has no usable retained source route.',
+    detail: 'The supplied Azure DevOps pull request locator is unusable.',
   });
 }

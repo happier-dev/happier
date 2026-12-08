@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
 import { createEncryptedTransferChunkEnvelope, decryptEncryptedTransferChunkEnvelope } from './transferChunkEncryption.js';
 import { writeFileHandleFully } from './writeFileHandleFully.js';
@@ -42,6 +44,7 @@ export type TransferSessionLifecycle = Readonly<{
     writeUploadTransferChunk(input: Readonly<{
         uploadId: string;
         index: number;
+        contentBytes?: Uint8Array;
         contentBase64?: string;
         payloadBase64?: string;
         encryptedDataKeyEnvelopeBase64?: string;
@@ -122,6 +125,7 @@ export function createTransferSessionLifecycle(params: Readonly<{
     async function writeUploadTransferChunk(input: Readonly<{
         uploadId: string;
         index: number;
+        contentBytes?: Uint8Array;
         contentBase64?: string;
         payloadBase64?: string;
         encryptedDataKeyEnvelopeBase64?: string;
@@ -141,7 +145,7 @@ export function createTransferSessionLifecycle(params: Readonly<{
                 }
                 if (input.index !== session.nextIndex) return { success: false, error: 'Unexpected chunk index' };
 
-                let buffer: Buffer;
+                let buffer: Uint8Array;
                 if (session.recipientSecretKeySeed) {
                     const payloadBase64 = typeof input.payloadBase64 === 'string' ? input.payloadBase64 : '';
                     const encryptedDataKeyEnvelopeBase64 = typeof input.encryptedDataKeyEnvelopeBase64 === 'string'
@@ -178,6 +182,8 @@ export function createTransferSessionLifecycle(params: Readonly<{
                     } catch (error) {
                         return { success: false, error: error instanceof Error ? error.message : `Failed to decrypt transfer chunk for ${input.uploadId}` };
                     }
+                } else if (input.contentBytes?.byteLength) {
+                    buffer = input.contentBytes;
                 } else {
                     const contentBase64 = typeof input.contentBase64 === 'string' ? input.contentBase64 : '';
                     if (!contentBase64) return { success: false, error: 'Missing contentBase64' };
@@ -216,7 +222,10 @@ export function createTransferSessionLifecycle(params: Readonly<{
                     params.store.refreshUploadExpiry(input.uploadId);
                     return { success: true };
                 } catch (error) {
-                    return { success: false, error: error instanceof Error ? error.message : 'Failed to write chunk' };
+                    return withActionFailureCauseDiagnostic({ success: false as const,
+                        error: error instanceof Error ? error.message : 'Failed to write chunk' },
+                        { failureCause: projectActionFailureCauseV1(error, 'transfer.upload.write_chunk', { allowUnknownErrorCode: false }) },
+                        'transfer.upload.write_chunk');
                 }
             } finally {
                 activeOperation.release();
@@ -270,7 +279,9 @@ export function createTransferSessionLifecycle(params: Readonly<{
                     const errorCode = readUploadTransferFinalizeErrorCode('errorCode' in coded ? coded.errorCode : undefined)
                         ?? readUploadTransferFinalizeErrorCode('code' in coded ? coded.code : undefined)
                         ?? 'TRANSFER_FINALIZE_FAILED';
-                    return { success: false, error: 'Failed to finalize upload', errorCode };
+                    return withActionFailureCauseDiagnostic({ success: false as const, error: 'Failed to finalize upload', errorCode },
+                        { failureCause: projectActionFailureCauseV1(error, 'transfer.upload.finalize', { allowUnknownErrorCode: false }) },
+                        'transfer.upload.finalize');
                 }
             } finally {
                 activeOperation.release();
@@ -283,7 +294,11 @@ export function createTransferSessionLifecycle(params: Readonly<{
             params.store.cleanupExpiredBestEffort();
             if (!input.uploadId) return { aborted: false };
             const activeOperation = params.store.beginUploadSessionOperation(input.uploadId);
-            if (!activeOperation) return { aborted: false };
+            if (!activeOperation) {
+                if (!params.store.readCompletedUpload(input.uploadId)) return { aborted: false };
+                await params.store.abortUploadSession(input.uploadId);
+                return { aborted: true };
+            }
             try {
                 await params.store.abortUploadSession(input.uploadId);
                 return { aborted: true };

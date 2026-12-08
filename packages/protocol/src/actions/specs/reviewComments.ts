@@ -86,7 +86,7 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
     ...(actionId === 'reviews.comments.claimPublicationDispatch' ? { irreversible: true as const } : {}),
     executionPlacement: 'account',
     title: REVIEW_COMMENT_ACTION_TITLES[actionId],
-    description: 'Operate on durable review comments through the shared review-comment substrate.',
+    description: REVIEW_COMMENT_ACTION_SUMMARIES[actionId],
     safety: isRead || isReversibleMutation ? 'safe' : 'danger',
     ...(isReversibleMutation ? { approvalPolicy: { agentDefault: 'authority' as const } } : {}),
     placements: [],

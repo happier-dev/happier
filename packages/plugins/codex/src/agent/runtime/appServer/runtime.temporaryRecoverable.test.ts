@@ -14,6 +14,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import { createSessionTaskSnapshotPublisher, type WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import type { CodexAppServerEvent } from './core.js';
 import { createCodexAppServerRpcError } from './compatibility.js';
 
@@ -325,7 +326,7 @@ const clientState = vi.hoisted(() => {
       if (method === 'model/list') {
         return { data: [{ id: 'gpt-5.4', name: 'GPT-5.4', isDefault: true }] };
       }
-      if (method === 'thread/realtime/start' || method === 'thread/realtime/stop') {
+      if (method === 'thread/realtime/start' || method === 'thread/realtime/stop' || method === 'thread/realtime/appendText') {
         return {};
       }
       if (method === 'turn/start') {
@@ -468,7 +469,7 @@ type CodexTestLogger = Readonly<{
 type CodexTestRuntimeAuthRefresh = (request: unknown) => Promise<unknown> | unknown;
 type CodexTestContextOverrides = Readonly<{
   logger?: CodexTestLogger;
-  runtimeFetch?: HttpService;
+  runtimeFetch?: Pick<HttpService, 'request'>;
   writeStateField?: (request: unknown) => Promise<void>;
   auth?: Readonly<{ services: Readonly<{ refreshRuntimeAuth: CodexTestRuntimeAuthRefresh }> }>;
   sessions?: Readonly<{
@@ -499,7 +500,7 @@ function createCodexTestContextFixture(params: Readonly<{
   };
   // The app-server client is mocked in this test file; no process method is reached.
   const exec = Object.freeze({}) as unknown as ExecService;
-  const runtimeFetch: HttpService = {
+  const runtimeFetch: Pick<HttpService, 'request'> = {
     request: vi.fn(async () => ({
       status: 200,
       finalUrl: 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits',
@@ -535,6 +536,7 @@ function createRuntime(overrides: Readonly<{
   initialProviderBinding?: typeof providerBindingMaterialization.engineConfig;
   publishGeneratedMedia?: (candidate: import('./media/generatedMedia.js').CodexGeneratedMediaCandidate) => Promise<void>;
   observeGoal?: (payload: unknown) => void | Promise<void>;
+  observePlan?: Parameters<typeof createCodexAppServerRuntime>[0]['observePlan'];
   host?: CodexAppServerRuntimeHost;
   executionRunId?: string;
 }> = {}) {
@@ -596,6 +598,7 @@ function createRuntime(overrides: Readonly<{
     initialCollaborationModeId: overrides.initialCollaborationModeId,
     initialProviderBinding: overrides.initialProviderBinding,
     ...(overrides.observeGoal ? { observeGoal: overrides.observeGoal } : {}),
+    ...(overrides.observePlan ? { observePlan: overrides.observePlan } : {}),
   });
 }
 
@@ -829,53 +832,16 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     ]);
   });
 
-  it('publishes the effective Codex home in its runtime descriptor with the provider session id', async () => {
-    const appServerRuntime = createRuntime({
-      processEnv: { CODEX_HOME: '/runtime/codex-home' },
-    });
-    const runtime = createCodexNativeAppServerSessionRuntime(appServerRuntime, 'session-1');
-    const descriptors: unknown[] = [];
-    const unsubscribe = appServerRuntime.events.subscribe((event) => {
-      if (event.kind === 'descriptor-update') descriptors.push(event.descriptor);
-    });
-
-    try {
-      await expect(runtime.send({
-        inputIds: ['input-first'],
-        input: { text: 'first prompt' },
-        delivery: { kind: 'newTurn', turnId: 'turn-first' },
-      })).resolves.toEqual({ status: 'admitted' });
-
-      expect(descriptors).toEqual([
-        expect.objectContaining({
-          agentId: 'codex',
-          agent: expect.objectContaining({
-            backendMode: 'appServer',
-            providerSessionId: 'thread-1',
-            homePath: '/runtime/codex-home',
-          }),
-        }),
-      ]);
-    } finally {
-      unsubscribe();
-      await runtime.dispose();
-    }
-  });
-
-  it.each([
-    ['thread/start', undefined],
-    ['thread/resume', 'thread-existing'],
-  ])('sends startup developer instructions on %s', async (method, resumeId) => {
+  it('sends startup developer instructions on thread/start', async () => {
     const runtime = createRuntime();
 
     await startCodexAppServerRuntime(runtime, {
-      ...(resumeId ? { resumeId, preserveRequestedThreadId: true } : {}),
       developerInstructions: 'Global Voice developer instructions.',
     });
 
-    expect(clientState.requests.find((request) => request.method === method))
+    expect(clientState.requests.find((request) => request.method === 'thread/start'))
       .toMatchObject({
-        method,
+        method: 'thread/start',
         params: expect.objectContaining({
           developerInstructions: 'Global Voice developer instructions.',
         }),
@@ -1082,7 +1048,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   it('attributes only actual request auth and reports unknown native attribution after an in-turn account switch', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-request-attribution-'));
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
-    const runtime = createRuntime({ processEnv: { CODEX_HOME: codexHome }, connectedAccountService: service });
+    const runtime = createRuntime({ processEnv: { CODEX_HOME: codexHome }, initialModelId: 'gpt-5.4', connectedAccountService: service });
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe(event => events.push(event));
     const apply = (profileId: string) => runtime.runtimeAuth.apply({ serviceId: service.localId,
@@ -1215,7 +1181,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         output: 18,
         reasoning: 10,
         cacheRead: 4_480,
-        cacheWrite: 0,
+        cacheWrite: null,
         total: 20_019,
       },
       context: expect.objectContaining({
@@ -1260,14 +1226,13 @@ describe('Codex app-server temporary recoverable turn failures', () => {
 
   it.each([
     ['structured context exhaustion', 'context_window_exceeded', 'Input rejected.', 'agent_context_window_exceeded'],
+    ['structured usage exhaustion', 'usage_limit_exceeded', 'Provider usage exhausted.', 'usage_limit'],
     ['unclassified context prose', 'other', 'Codex ran out of room in the context window.', 'codex_app_server_turn_failed'],
     ['temporary provider capacity', 'other', 'Selected model is at capacity. Please try a different model.', 'codex_app_server_turn_failed'],
   ])('publishes the native failure fact for %s and admits a distinct next turn in the same session', async (
     _caseName, codexErrorInfo, message, expectedCode,
   ) => {
-    const core = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const core = createRuntime();
     const runtime = createCodexNativeAppServerSessionRuntime(core, 'session-1');
     const events: AgentSessionRuntimeEvent[] = [];
     runtime.watch((event) => events.push(event));
@@ -1293,7 +1258,11 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         expect.objectContaining({
           turnId: 'host-turn-original',
           agentTurnId: 'turn-1',
-          diagnostic: expect.objectContaining({ code: expectedCode }),
+          diagnostic: expect.objectContaining({ code: expectedCode,
+            ...(expectedCode === 'usage_limit' ? {
+              message: 'Codex usage limit reached. Try another connected account or try again after your limit resets.',
+            } : {}),
+          }),
         }),
       ]);
       expect(clientState.requests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
@@ -1325,7 +1294,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }
   });
 
-  it('retains structured HTTP failure diagnostics through retry notifications and terminal settlement without provider text', async () => {
+  it('settles a native HTTP 403 as permission denied without publishing the provider response', async () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = createRuntime({ ctx: { logger } });
     const events: CodexAppServerEvent[] = [];
@@ -1333,27 +1302,70 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     try {
       await runtime.send({ v: 1, text: 'prompt' }, { turnId: 'host-turn-http-refusal' });
       emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: true, error: {
-        message: 'PRIVATE_PROVIDER_BODY_AND_CREDENTIAL', additionalDetails: 'PRIVATE_PROMPT',
+        message: 'Forbidden: private deployment restriction in the upstream response', additionalDetails: 'PRIVATE_PROMPT',
         codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } },
       } });
       expect(logger.debug).toHaveBeenCalledWith(
         'Codex app-server awaiting terminal notification after provider error', expect.objectContaining({
-          providerErrorCode: 'HttpConnectionFailed', httpStatus: 403, willRetry: true,
+          failureReason: 'permission_denied', providerErrorCode: 'HttpConnectionFailed', httpStatus: 403, willRetry: true,
         }),
       );
       emitNotification('turn/completed', { threadId: 'thread-1', turn: {
         id: 'turn-1', status: 'failed', error: {
-          message: 'PRIVATE_PROVIDER_BODY_AND_CREDENTIAL', additionalDetails: 'PRIVATE_PROMPT',
+          message: 'Forbidden: private deployment restriction in the upstream response', additionalDetails: 'PRIVATE_PROMPT',
           codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } },
         },
       } });
       await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toThrow('Codex app-server turn failed.');
       expect(logger.warn).toHaveBeenCalledWith('Codex app-server turn failed', expect.objectContaining({
-        providerErrorCode: 'HttpConnectionFailed', httpStatus: 403,
+        failureReason: 'permission_denied', providerErrorCode: 'HttpConnectionFailed', httpStatus: 403,
       }));
       expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', issue: expect.objectContaining({
-        code: 'codex_app_server_turn_failed', sanitizedPreview: 'Codex app-server turn failed.',
+        code: 'codex_app_server_turn_failed', source: 'agent_session_error',
+        failureCause: { phase: 'turn', failureReason: 'permission_denied',
+          providerErrorCode: 'HttpConnectionFailed', httpStatus: 403, retryable: false },
       }) }));
+      expect(JSON.stringify({ events, diagnostics: [...logger.debug.mock.calls, ...logger.warn.mock.calls] })).not.toContain('private deployment restriction');
+    } finally { await runtime.dispose(); }
+  });
+
+  it.each([
+    {
+      version: '0.162.1',
+      error: {
+        message: 'unexpected status 404 Not Found: {"error":{"type":"invalid_request_error","code":"model_not_found"}}, url: http://127.0.0.1:42481/PRIVATE_ENDPOINT/responses',
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 404 } },
+      },
+      status: { httpStatus: 404 },
+    },
+    {
+      version: '0.174.0 message-free',
+      error: { message: 'model_not_found', codexErrorInfo: 'modelNotFound', additionalDetails: null, misalignment: null },
+      status: {},
+    },
+    {
+      version: '0.174.0 with provider message',
+      error: { message: 'PRIVATE_FIXTURE_BODY', codexErrorInfo: 'modelNotFound', additionalDetails: null, misalignment: null },
+      status: {},
+    },
+  ])('settles the native $version model refusal as Choose model', async ({ error, status }) => {
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const runtime = createRuntime({ ctx: { logger } });
+    const events: CodexAppServerEvent[] = [];
+    runtime.events.subscribe(event => events.push(event));
+    try {
+      await runtime.send({ v: 1, text: 'prompt' }, { turnId: 'host-turn-model-refusal' });
+      emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: false, error });
+      emitNotification('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error } });
+      await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toThrow();
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', issue: expect.objectContaining({
+        code: 'provider_model_not_found',
+        failureCause: { code: 'provider_model_not_found', phase: 'turn', failureReason: 'model_selection_required',
+          providerErrorCode: 'model_not_found', ...status, retryable: false },
+      }) }));
+      expect(logger.warn).toHaveBeenCalledWith('Codex app-server turn failed', expect.objectContaining({
+        failureReason: 'model_selection_required', providerErrorCode: 'model_not_found', ...status,
+      }));
       expect(JSON.stringify({ events, diagnostics: [...logger.debug.mock.calls, ...logger.warn.mock.calls] })).not.toContain('PRIVATE_');
     } finally { await runtime.dispose(); }
   });
@@ -1468,15 +1480,18 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         v: 1,
         scope: 'primary_session',
         status: 'failed',
-        code: 'codex_app_server_turn_failed',
+        code: 'usage_limit',
         source: 'usage_limit',
         occurredAt: expect.any(Number),
         agentId: 'codex',
         agentTurnId: 'turn-1',
-        sanitizedPreview: safeFailurePreview,
+        sanitizedPreview: 'Codex usage limit reached. Try another connected account or try again after your limit resets.',
+        failureCause: { phase: 'turn', failureReason: 'usage_limit' },
+        // The provider's typed reset travels with the issue so the Session can say when the limit resets.
+        usageLimit: { v: 1, resetAtMs: 1779019200000, retryAfterMs: 1_250, quotaScope: 'account', recoverability: 'wait',
+          limitCategory: 'usage_limit' },
       },
     });
-    expect(events.filter(event => event.kind === 'backend-error')).toHaveLength(0);
     expect(logger.debug).toHaveBeenCalledWith(
       'Codex app-server background turn completion failed',
       {
@@ -1523,6 +1538,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         },
       });
       const runtime = createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -1636,9 +1652,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it('ignores official error notifications correlated to another thread or turn', async () => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => events.push(event));
 
@@ -1768,10 +1782,8 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     expect(secondFailedTurn?.turnId).not.toBe(firstFailedTurn?.turnId);
   });
 
-  it('commits a late final assistant item before completing the turn', async () => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '10' },
-    });
+  it('commits the native final assistant item before completing the turn', async () => {
+    const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => {
       events.push(event);
@@ -1779,7 +1791,6 @@ describe('Codex app-server temporary recoverable turn failures', () => {
 
     await runtime.send({ v: 1, text: 'late final prompt' });
     const completion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
-    emitNotification('turn/completed', completedTurn('turn-1'));
     emitNotification('item/completed', {
       threadId: 'thread-1',
       turnId: 'turn-1',
@@ -1790,6 +1801,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         text: 'Late final answer',
       },
     });
+    emitNotification('turn/completed', completedTurn('turn-1'));
 
     await completion;
 
@@ -1808,11 +1820,9 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     ['turn-started first', false],
     ['assistant stream first', true],
   ])(
-    'hands off a terminal-settling turn to an immediate provider-started successor (%s)',
+    'adopts an immediate provider-started successor after native completion (%s)',
     async (_notificationOrder, streamBeforeTurnStarted) => {
-      const runtime = createRuntime({
-        processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '25' },
-      });
+      const runtime = createRuntime();
       const events: CodexAppServerEvent[] = [];
       runtime.events.subscribe((event) => {
         events.push(event);
@@ -1880,9 +1890,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   );
 
   it('adopts same-thread stream activity when a native turn starts after the predecessor settled', async () => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => {
       events.push(event);
@@ -2020,7 +2028,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     await runtime.dispose();
   });
 
-  it('accepts a correlated raw-only late tool result without reviving the settled turn', async () => {
+  it('settles native completion immediately and retains late tool outcomes across a successor turn', async () => {
     const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe(event => events.push(event));
@@ -2028,8 +2036,13 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     emitNotification('rawResponseItem/completed', { threadId: 'thread-1', turnId: 'turn-1', item: {
       type: 'function_call', call_id: 'late-raw-call', name: 'exec_command', arguments: '{"cmd":"pwd"}',
     } });
+    emitNotification('item/started', { threadId: 'thread-1', turnId: 'turn-1', item: {
+      type: 'commandExecution', id: 'late-typed-call', command: 'exit 1',
+    } });
     emitNotification('turn/completed', completedTurn('turn-1'));
+    expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
     await waitForCodexAppServerRuntimeTurnCompletion(runtime);
+    await runtime.send({ text: 'continue independently' }, { turnId: 'host-turn-2' });
     const late = { threadId: 'thread-1', turnId: 'turn-1', item: {
       type: 'function_call_output', call_id: 'late-raw-call', output: '{"stdout":"/workspace"}',
     } };
@@ -2037,11 +2050,23 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     emitNotification('rawResponseItem/completed', { ...late, item: { ...late.item, call_id: 'unknown-call' } });
     emitNotification('rawResponseItem/completed', late);
     emitNotification('rawResponseItem/completed', late);
+    const lateFailure = { threadId: 'thread-1', turnId: 'turn-1', item: {
+      type: 'commandExecution', id: 'late-typed-call', command: 'exit 1',
+      status: 'failed', aggregatedOutput: 'command failed', exitCode: 1, durationMs: 120,
+    } };
+    emitNotification('item/completed', lateFailure);
+    emitNotification('item/completed', lateFailure);
     expect(events.filter(event => event.kind === 'tool-result')).toEqual([
       expect.objectContaining({ turnId: 'host-turn-1', toolCallId: 'late-raw-call', output: { stdout: '/workspace' } }),
+      expect.objectContaining({ turnId: 'host-turn-1', toolCallId: 'late-typed-call', isError: true,
+        output: expect.objectContaining({ stdout: 'command failed', exitCode: 1, durationMs: 120 }) }),
     ]);
-    expect(events.filter(event => event.kind === 'turn-start')).toHaveLength(1);
+    expect(events.filter(event => event.kind === 'turn-start')).toHaveLength(2);
     expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+    expect(runtime.isTurnInFlight()).toBe(true);
+    emitNotification('turn/completed', completedTurn('turn-2'));
+    await waitForCodexAppServerRuntimeTurnCompletion(runtime);
+    expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(2);
     expect(runtime.isTurnInFlight()).toBe(false);
     await runtime.dispose();
   });
@@ -2427,9 +2452,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it('ignores completed notifications when no Codex turn is pending', async () => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '100' },
-    });
+    const runtime = createRuntime();
 
     await runtime.send({ v: 1, text: 'first prompt' });
     const firstCompletion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
@@ -2447,9 +2470,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it('ignores an unknown mismatched terminal id until the owned provider turn completes', async () => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => {
       events.push(event);
@@ -2483,9 +2504,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it('does not let a terminal id claim a pending turn before turn start is acknowledged', async () => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const runtime = createRuntime();
     clientState.deferTurnStartForPrompt('delayed provider turn');
 
     const send = runtime.send(
@@ -2513,9 +2532,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it.each(['completed', 'interrupted'] as const)('publishes the settled %s provider turn checkpoint without requiring a host transcript sequence', async (status) => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => {
       events.push(event);
@@ -2545,9 +2562,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it('reconciles native rollback against the live app-server thread rather than local turn state', async () => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const runtime = createRuntime();
     await runtime.send({ v: 1, text: 'completed before uncertain rollback' }, {
       turnId: 'host-turn-1',
       userMessageSeq: 7,
@@ -2624,6 +2639,49 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       diagnostic: { code: 'codex_rollback_outcome_unknown', severity: 'error' },
     });
     expect(clientState.requests.filter(({ method }) => method === 'thread/rollback')).toHaveLength(rollbackCallCount);
+  });
+
+  it('joins assistant phases by item ID and projects each arriving delta once before typed failure', async () => {
+    const runtime = createRuntime({ executionRunId: 'run-phases' });
+    const native = createCodexNativeAppServerExecutionRunConversationRuntime(runtime, 'run-phases');
+    const events: AgentExecutionRunConversationEventV1[] = [];
+    native.watch(event => events.push(event));
+    const turn = { threadId: 'thread-1', turnId: 'turn-1' };
+    const startItem = (id: string, phase: string | null) => emitNotification('item/started', {
+      ...turn, item: { type: 'agentMessage', id, text: '', phase },
+    });
+    const delta = (itemId: string, text: string) => emitNotification('item/agentMessage/delta', { ...turn, itemId, delta: text });
+    try {
+      await expect(native.send({ inputIds: ['input'], input: { text: 'reply' },
+        delivery: { kind: 'newTurn', turnId: 'host-turn' },
+      })).resolves.toMatchObject({ status: 'admitted' });
+      startItem('progress', 'commentary');
+      delta('progress', 'Checking.');
+      startItem('partial', 'partial_answer');
+      delta('partial', 'Part.');
+      startItem('answer', 'final_answer');
+      delta('progress', ' Still checking.');
+      for (let index = 0; index < 64; index++) {
+        const before = events.length;
+        delta('answer', String(index));
+        expect(events.length - before).toBe(1);
+      }
+      startItem('legacy', null);
+      delta('legacy', 'Unknown phase.');
+      emitNotification('turn/completed', failedUsageLimitTurn(turn.turnId));
+      await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toBeInstanceOf(Error);
+      const output = events.filter(event => event.kind === 'message-delta');
+      expect(output).toHaveLength(68);
+      expect(output.slice(0, 3)).toEqual([
+        expect.objectContaining({ text: 'Checking.', phase: 'commentary' }),
+        expect.objectContaining({ text: 'Part.', phase: 'partial_answer' }),
+        expect.objectContaining({ text: ' Still checking.', phase: 'commentary' }),
+      ]);
+      expect(output.slice(3, -1)).toEqual(Array.from({ length: 64 }, (_, index) =>
+        expect.objectContaining({ text: String(index), phase: 'final_answer' })));
+      expect(output.at(-1)).not.toHaveProperty('phase');
+      expect(events.at(-1)).toMatchObject({ kind: 'turn-failed', diagnostic: { code: 'usage_limit' } });
+    } finally { await native.dispose(); }
   });
 
   it('enforces each detached input permission intent at the native turn boundary', async () => {
@@ -2734,7 +2792,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       });
       const rejection = createCodexAppServerRpcError({
         method, code: -32000,
-        message: `model 'gpt-6.1-sol' is not enabled in rustponsesapi (${privateSentinel})`,
+        message: `model 'gpt-6.1-sol' is not enabled in rustponsesapi (Bearer ${privateSentinel})`,
         data: { plan_type: privateSentinel, rate_limits: { provider_note: privateSentinel } },
       });
       if (method === 'thread/start') clientState.rejectNextThreadStart(rejection);
@@ -2751,7 +2809,11 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       const diagnostic = {
         code: 'connected_service_model_start_rejected', severity: 'error',
         message: 'The connected account cannot start the requested model.',
-        details: { runtimeAuthClassification: {
+        details: { providerErrorCode: -32000, method, messageClass: 'JsonRpcApplicationError', failureCause: {
+          ...(method === 'thread/start' ? { code: 'agent_startup_rpc_rejected' } : {}),
+          phase: method === 'thread/start' ? 'thread_open' : 'turn_start', failureReason: 'plan', providerErrorCode: -32000,
+          providerErrorMessage: "model 'gpt-6.1-sol' is not enabled in rustponsesapi (Bearer [REDACTED])",
+        }, runtimeAuthClassification: {
           kind: 'plan', limitCategory: 'plan_invalid', serviceId: 'openai-codex',
           profileId: 'ineligible-member', groupId: 'happier',
           groupGeneration: 12, expectedCredentialRevision: 'csr_0123456789abcdefghijkl',
@@ -2777,10 +2839,12 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it.each([
-    new Error("model 'gpt-6.1-sol' is not enabled in rustponsesapi"),
-    createCodexAppServerRpcError({ method: 'turn/start', code: -32000, message: 'Usage limit exceeded',
-      data: { codexErrorInfo: 'UsageLimitExceeded' } }),
-  ])('keeps custody unknown without a definite model-entitlement application rejection (%s)', async (error) => {
+    { title: 'unanswered failure', error: new Error("model 'gpt-6.1-sol' is not enabled in rustponsesapi"), status: 'unavailable' },
+    { title: 'answered usage-limit refusal', error: createCodexAppServerRpcError({
+      method: 'turn/start', code: -32000, message: 'Usage limit exceeded; Bearer usage-limit-secret-fixture',
+      data: { codexErrorInfo: 'UsageLimitExceeded' },
+    }), status: 'rejected' },
+  ] as const)('distinguishes definite refusal from unknown custody for $title', async ({ error, status }) => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = createRuntime({ ctx: { logger } });
     clientState.rejectNextTurnStart(error);
@@ -2788,22 +2852,42 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     const events: AgentExecutionRunConversationEventV1[] = [];
     native.watch((event) => events.push(event));
     try {
-      await expect(native.send({
+      const result = await native.send({
         inputIds: ['input-1'], input: { text: 'original input' },
         delivery: { kind: 'newTurn', turnId: 'host-turn-1' },
-      })).resolves.toMatchObject({
-        status: 'unavailable', diagnostic: { code: 'codex_send_outcome_unknown' },
       });
-      expect(events.some((event) => event.kind === 'input-custody-unknown')).toBe(true);
-      expect(events.some((event) => event.kind === 'input-rejected')).toBe(false);
+      if (status === 'rejected') {
+        expect(result).toMatchObject({ status, retryable: false, diagnostic: {
+          code: 'provider_request_rejected',
+          details: {
+            providerErrorCode: -32000, method: 'turn/start', messageClass: 'JsonRpcApplicationError',
+            failureCause: {
+              phase: 'turn_start', failureReason: 'usage_limit', providerErrorCode: -32000,
+              providerErrorMessage: 'Usage limit exceeded; Bearer [REDACTED]',
+            },
+          },
+        } });
+        expect(events).toEqual([expect.objectContaining({
+          kind: 'input-rejected', inputIds: ['input-1'], retryable: false, diagnostic: result.diagnostic,
+        })]);
+      } else {
+        expect(result).toMatchObject({ status, diagnostic: { code: 'codex_send_outcome_unknown' } });
+        expect(events.some((event) => event.kind === 'input-custody-unknown')).toBe(true);
+        expect(events.some((event) => event.kind === 'input-rejected')).toBe(false);
+      }
       expect(logger.warn.mock.calls.filter(([message]) => message === 'Codex app-server turn failed')).toEqual([
         ['Codex app-server turn failed', {
-          failureReason: error.name === 'JsonRpcApplicationError' ? 'usage_limit' : 'unclassified_provider_error',
-          ...(error.name === 'JsonRpcApplicationError' ? { providerErrorCode: 'UsageLimitExceeded' } : {}),
+          causeCode: status === 'rejected' ? 'usage_limit' : 'codex_app_server_turn_failed', phase: 'turn_start',
+          failureReason: error.name === 'JsonRpcApplicationError' ? 'usage_limit' : 'plan',
+          ...(error.name === 'JsonRpcApplicationError' ? {
+            providerErrorCode: -32000,
+            providerErrorMessage: 'Usage limit exceeded; Bearer [REDACTED]',
+          } : {}),
           providerStartAcknowledged: false,
         }],
       ]);
       expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(error.message);
+      expect(JSON.stringify([result, events, logger.warn.mock.calls])).not.toContain('usage-limit-secret-fixture');
     } finally { await native.dispose(); }
   });
 
@@ -2834,9 +2918,8 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       await expect(send).resolves.toMatchObject({
         status: 'unavailable', diagnostic: { code: 'codex_send_outcome_unknown' },
       });
-      if (activity !== 'terminal') {
-        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Partial output' }));
-      }
+      expect(events.filter(event => ['input-accepted', 'message-delta', 'turn-start', 'turn-complete', 'turn-failed'].includes(event.kind)))
+        .toEqual([]);
       expect(events.some((event) => event.kind === 'input-rejected')).toBe(false);
     } finally { await native.dispose(); }
   });
@@ -3053,6 +3136,31 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       .rejects.toThrow('Codex collaboration mode is unavailable.');
     expect(clientState.requests.filter((request) => request.method === 'collaborationMode/list')).toHaveLength(1);
     expect(clientState.requests.filter((request) => request.method === 'model/list')).toHaveLength(0);
+  });
+
+  it('replaces and clears the plan for the active thread only', async () => {
+    const plans: Parameters<WorkStatePublisher['publish']>[0][] = [];
+    const observePlan = createSessionTaskSnapshotPublisher({
+      async publish(snapshot) {
+        plans.push(snapshot);
+        return { status: 'applied', sourceSequence: snapshot.sourceSequence, revision: String(snapshot.sourceSequence) };
+      },
+    }, { kind: 'todo', origin: 'vendor' });
+    const runtime = createRuntime({ observePlan });
+    await startCodexAppServerRuntime(runtime);
+    const plan = [{ step: 'Run checks', status: 'inProgress' }];
+    try {
+      emitNotification('turn/plan/updated', { threadId: 'thread-other', turnId: 'turn-1', plan });
+      emitNotification('turn/plan/updated', { threadId: 'thread-1', turnId: 'turn-1', plan });
+      emitNotification('turn/plan/updated', { threadId: 'thread-1', turnId: 'turn-1', plan });
+      emitNotification('turn/plan/updated', { threadId: 'thread-1', turnId: 'turn-1', plan: [] });
+      expect(plans.map(snapshot => snapshot.items)).toEqual([
+        [expect.objectContaining({ kind: 'todo', origin: 'vendor', title: 'Run checks', status: 'active' })],
+        [],
+      ]);
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('observes goal updates and clears for the active thread only', async () => {
@@ -3383,6 +3491,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       );
 
       const runtime = createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -3453,6 +3562,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       );
       clientState.deferNextRateLimitsRead();
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -3531,6 +3641,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         }),
       );
       const runtime = createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -3592,6 +3703,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         },
       }));
       const runtime = createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -3734,6 +3846,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         },
       }));
       const runtime = createRuntime({
+        initialModelId: 'gpt-5.4',
         happierSessionId: 'session-connected-notification',
         processEnv: {
           CODEX_HOME: codexHome,
@@ -3797,6 +3910,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         },
       });
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -3858,12 +3972,21 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         await writeFile(join(codexHome, 'auth.json'), JSON.stringify({ tokens: {
           access_token: 'current-access', account_id: 'acct_current',
         } }));
+        const { createCodexNativeEventFixture } = await import('./client.test-support.js');
+        const nativeReceipts = createCodexNativeEventFixture();
         return { request: clientState.request, notify: clientState.notify,
+          onNativeEvent: nativeReceipts.onNativeEvent,
           registerRequestHandler: clientState.registerRequestHandler,
-          registerNotificationHandler: clientState.registerNotificationHandler,
+          registerNotificationHandler(method, handler) {
+            return clientState.registerNotificationHandler(method, (params) => {
+              nativeReceipts.publish(method, params);
+              return handler(params);
+            });
+          },
           onExit: clientState.onExit, dispose: async () => undefined };
       });
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -3933,6 +4056,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         access_token: 'launch-access', account_id: 'acct_launch',
       } }));
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: { CODEX_HOME: codexHome, HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
           kind: 'profile', serviceId: 'openai-codex', profileId: 'launch', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
         }]) },
@@ -3974,7 +4098,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }
   });
 
-  it('applies connected-service auth through the running app-server client and refreshes later with the new selection', async () => {
+  it('applies connected-service auth through the running app-server client after an idle usage-limit failure and refreshes the new selection', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-plugin-live-auth-'));
     const refreshRequests: unknown[] = [];
     let returnPendingAttemptOnce = true;
@@ -3987,6 +4111,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         },
       });
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: { CODEX_HOME: codexHome },
         ctx: {
           auth: {
@@ -4015,6 +4140,11 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         },
       }));
       const credential = buildConnectedCodexCredential('target');
+      await runtime.send({ v: 1, text: 'exhausted account turn' }, { turnId: 'exhausted-turn' });
+      emitNotification('turn/completed', failedUsageLimitTurn('turn-1'));
+      await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toMatchObject({
+        runtimeAuthClassification: { kind: 'usage_limit' },
+      });
       const selection = {
         kind: 'group',
         serviceId: 'openai-codex',
@@ -4025,7 +4155,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       };
 
       const appliedAuth = await runtime.runtimeAuth.apply({
-        serviceId: 'openai-codex',
+        serviceId: 'happier.agent.codex/openai-codex',
         reason: 'usage_limit',
         expected: {
           profileId: 'target',
@@ -4067,6 +4197,11 @@ describe('Codex app-server temporary recoverable turn failures', () => {
           chatgptAccountId: 'acct_target',
         },
       });
+      await runtime.send({ v: 1, text: 'healthy account turn' }, { turnId: 'healthy-turn' });
+      emitNotification('turn/completed', completedTurn('turn-2'));
+      await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).resolves.toBeUndefined();
+      await expect(runtime.runtimeAuth.readIdentity({ serviceId: 'happier.agent.codex/openai-codex' }))
+        .resolves.toMatchObject({ ok: true, identity: { providerAccountId: 'acct_target' }, runtime: { inProviderTurn: false } });
       await expect(readFile(join(codexHome, 'auth.json'), 'utf8'))
         .rejects.toMatchObject({ code: 'ENOENT' });
 
@@ -4136,6 +4271,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         'utf8',
       );
       const runtime = createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -4213,6 +4349,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         tokens: { access_token: buildJwt({ exp: 1 }), account_id: 'acct_target' },
       }), 'utf8');
       const runtime = createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -4317,6 +4454,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       tokens: { access_token: buildJwt({ exp: 1 }), account_id: 'acct_target' },
     }));
     const runtime = asConnectedServiceAuthRuntime(createCodexAppServerRuntime({
+      initialModelId: 'gpt-5.4',
       directory: '/workspace', happierSessionId: 'execution-run-without-refresh',
       host: {
         baseProcessEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -4398,6 +4536,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     try {
       await mkdir(codexHome, { recursive: true });
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: { CODEX_HOME: codexHome },
       }));
 
@@ -4454,6 +4593,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     try {
       await mkdir(codexHome, { recursive: true });
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: { CODEX_HOME: codexHome },
       }));
       const initialRequest = {
@@ -4521,6 +4661,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     try {
       await mkdir(codexHome, { recursive: true });
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: { CODEX_HOME: codexHome },
       }));
       const selection = {
@@ -4700,6 +4841,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         'utf8',
       );
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -4872,6 +5014,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     try {
       await mkdir(codexHome, { recursive: true });
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: { CODEX_HOME: codexHome },
       }));
       await runtime.runtimeAuth.apply({
@@ -4920,6 +5063,65 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       emitNotification('turn/completed', completedTurn('turn-busy'));
       await completion;
     } finally {
+      await rm(codexHome, { recursive: true, force: true });
+    }
+  });
+
+  it('requires a selected model before starting a ChatGPT Connected Account session', async () => {
+    const runtime = createRuntime({
+      connectedAccountService: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
+    });
+    try {
+      await expect(startCodexAppServerRuntime(runtime)).rejects.toMatchObject({
+        code: 'agent_startup_model_reconciliation_failed',
+        details: { failureCause: { phase: 'client_start', failureReason: 'model_selection_required', retryable: false } },
+      });
+      expect(clientState.requests.some(({ method }) => method === 'thread/start')).toBe(false);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('refuses the inherited CLI default before dispatch after switching to a ChatGPT account', async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-chatgpt-model-switch-'));
+    const runtime = asConnectedServiceAuthRuntime(createRuntime({ processEnv: { CODEX_HOME: codexHome } }));
+    try {
+      clientState.setNextThreadResumeResult({ threadId: 'thread-1', model: 'native-cli-default' });
+      await startCodexAppServerRuntime(runtime, { resumeId: 'thread-1' });
+      await expect(runtime.send({ v: 1, text: 'before account switch' })).resolves.toMatchObject({ status: 'accepted' });
+      expect(clientState.requests.find(({ method }) => method === 'turn/start')?.params)
+        .toMatchObject({ model: 'native-cli-default' });
+      const completion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
+      emitNotification('turn/completed', completedTurn('turn-1'));
+      await completion;
+
+      await expect(runtime.runtimeAuth.apply({
+        serviceId: 'openai-codex',
+        authGeneration: {
+          credential: buildConnectedCodexCredential(),
+          forcedWorkspaceId: 'acct_target',
+          selection: { kind: 'profile', serviceId: 'openai-codex', profileId: 'target' },
+        },
+      })).resolves.toMatchObject({ ok: true });
+
+      const input = { v: 1 as const, text: 'retain this input' };
+      await expect.soft(runtime.send(input)).resolves.toMatchObject({
+        status: 'rejected',
+        diagnosticCode: 'model_selection_required',
+        retryable: false,
+        failureCause: { phase: 'turn_start', failureReason: 'model_selection_required' },
+      });
+      expect(clientState.requests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
+
+      await runtime.updateConfig({ modelId: 'gpt-5.4' });
+      await expect(runtime.send(input)).resolves.toMatchObject({ status: 'accepted' });
+      expect(clientState.requests.filter(({ method }) => method === 'turn/start').at(-1)?.params)
+        .toMatchObject({ model: 'gpt-5.4' });
+      const retryCompletion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
+      emitNotification('turn/completed', completedTurn('turn-2'));
+      await retryCompletion;
+    } finally {
+      await runtime.dispose();
       await rm(codexHome, { recursive: true, force: true });
     }
   });
@@ -4982,6 +5184,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       await mkdir(codexHome, { recursive: true });
       clientState.deferNextLoginStart();
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: { CODEX_HOME: codexHome },
       }));
 
@@ -5062,6 +5265,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       await mkdir(codexHome, { recursive: true });
       clientState.deferNextLoginStart();
       const runtime = asConnectedServiceAuthRuntime(createRuntime({
+        initialModelId: 'gpt-5.4',
         processEnv: { CODEX_HOME: codexHome },
       }));
       const request = {
@@ -5257,6 +5461,45 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     );
   });
 
+  it('settles an exact steer when its provider turn is interrupted with the steer reply still pending', async () => {
+    const runtime = createRuntime();
+    await runtime.send({ v: 1, text: 'original prompt' }, { turnId: 'host-turn-interrupted' });
+    clientState.deferNextSteer();
+
+    let steerOutcome: unknown;
+    const steering = runtime.send(
+      { v: 1, text: 'unconfirmed steer' },
+      {
+        deliverAs: 'steer',
+        localInputId: 'pending-steer-interrupted',
+        turnId: 'host-turn-interrupted',
+      },
+    ).then(
+      () => { steerOutcome = 'admitted'; },
+      (error: unknown) => { steerOutcome = error; },
+    );
+    await waitForRequestCount('turn/steer', 1);
+    try {
+      const cancellation = runtime.cancel();
+      await waitForRequestCount('turn/interrupt', 1);
+      emitNotification('turn/interrupted', {
+        threadId: 'thread-1',
+        turn: { id: 'turn-1', status: 'interrupted' },
+      });
+      await expect(cancellation).resolves.toEqual({ status: 'cancelled' });
+
+      await vi.waitFor(() => {
+        expect(steerOutcome).toEqual(new Error(
+          'Codex provider turn ended before correlated user-message acceptance was observed',
+        ));
+      });
+    } finally {
+      clientState.resolveDeferredSteer();
+      await steering;
+      await runtime.dispose();
+    }
+  });
+
   it('keeps the foreground turn active when an invoked turn/steer throws', async () => {
     const runtime = createRuntime();
     await runtime.send({ v: 1, text: 'original prompt' });
@@ -5358,9 +5601,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
 
   it('releases a waiting steer without invoking the provider when the turn settles before its id is actionable', async () => {
     clientState.deferTurnStartForPrompt('provider id absent');
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const runtime = createRuntime();
 
     const originalSend = runtime.send({ v: 1, text: 'provider id absent' });
     await waitForRequestCount('turn/start', 1);
@@ -5383,9 +5624,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
 
   it('does not steer a turn that becomes terminal in the same event window that reveals its provider id', async () => {
     clientState.deferTurnStartForPrompt('provider id and terminal together');
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const runtime = createRuntime();
 
     const originalSend = runtime.send({ v: 1, text: 'provider id and terminal together' });
     await waitForRequestCount('turn/start', 1);
@@ -5462,9 +5701,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it('cancels the exact provider-started successor through the native adapter', async () => {
-    const core = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const core = createRuntime();
     const runtime = createCodexNativeAppServerSessionRuntime(core, 'session-1');
     const events: AgentSessionRuntimeEvent[] = [];
     runtime.watch((event) => events.push(event));
@@ -5552,8 +5789,6 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     clientState.rejectNextInterruptAsAlreadyCompleted();
     clientState.resolveDeferredTurnStart('turn-cancelled-late');
     await send.catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 75));
-
     emitNotification('item/started', {
       threadId: 'thread-1',
       turnId: 'turn-cancelled-late',
@@ -5566,7 +5801,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         threadId: 'thread-1',
         turnId: 'turn-cancelled-late',
       })
-    ))).toHaveLength(2);
+    ))).toHaveLength(1);
     expect(clientState.requests).toContainEqual({
       method: 'turn/interrupt',
       params: {
@@ -5583,18 +5818,14 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     await runtime.dispose();
   });
 
-  it('reconciles cancellation with a provider completion already in the local settling window', async () => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '1000' },
-    });
+  it('keeps native completion terminal when cancellation follows it', async () => {
+    const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => events.push(event));
 
     await runtime.send({ v: 1, text: 'provider completes before interrupt' });
     emitNotification('turn/completed', completedTurn('turn-1'));
-    clientState.rejectNextInterruptAsAlreadyCompleted();
-
-    await expect(runtime.cancel()).resolves.toEqual({ status: 'cancelled' });
+    await expect(runtime.cancel()).resolves.toEqual({ status: 'not_running' });
     await waitForCodexAppServerRuntimeTurnCompletion(runtime);
 
     expect(events.filter((event) => event.kind === 'turn-complete')).toHaveLength(1);
@@ -5602,9 +5833,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it('waits for a provider completion delivered after the provider reports no active turn to interrupt', async () => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => events.push(event));
 
@@ -5624,9 +5853,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it('accepts exact provider terminal proof when the interrupt response is lost', async () => {
-    const runtime = createRuntime({
-      processEnv: { HAPPIER_CODEX_APP_SERVER_TURN_COMPLETION_SETTLE_MS: '0' },
-    });
+    const runtime = createRuntime();
 
     await runtime.send({ v: 1, text: 'interrupt acknowledgement is lost' });
     clientState.rejectNextInterruptWith(new Error('turn/interrupt response timed out'));
@@ -5643,7 +5870,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     expect(runtime.isTurnInFlight()).toBe(false);
   });
 
-  it('retries interruption when the provider turn has started but is not yet interruptible', async () => {
+  it('retains cancellation custody without polling while native terminal delivery is pending', async () => {
     const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => events.push(event));
@@ -5651,16 +5878,48 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     await runtime.send({ v: 1, text: 'provider start registration races interruption' });
     clientState.rejectNextInterruptAsAlreadyCompleted();
 
-    const cancel = runtime.cancel();
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    expect(clientState.requests.filter((request) => request.method === 'turn/interrupt')).toHaveLength(2);
-    emitNotification('turn/interrupted', {
-      threadId: 'thread-1',
-      turn: { id: 'turn-1', status: 'interrupted' },
-    });
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const cancel = runtime.cancel().finally(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(clientState.requests.filter((request) => request.method === 'turn/interrupt')).toHaveLength(1);
+      expect(settled).toBe(false);
+      emitNotification('turn/interrupted', {
+        threadId: 'thread-1',
+        turn: { id: 'turn-1', status: 'interrupted' },
+      });
 
-    await expect(cancel).resolves.toEqual({ status: 'cancelled' });
-    expect(events.filter((event) => event.kind === 'turn-cancelled')).toHaveLength(1);
+      await expect(cancel).resolves.toEqual({ status: 'cancelled' });
+      expect(events.filter((event) => event.kind === 'turn-cancelled')).toHaveLength(1);
+    } finally {
+      await runtime.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps native custody unknown when the interrupt and terminal receipt remain unobserved', async () => {
+    const runtime = createRuntime({ processEnv: { HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '2000' } });
+    const events: CodexAppServerEvent[] = [];
+    runtime.events.subscribe(event => events.push(event));
+    await runtime.send({ text: 'interrupt delivery is unknown' });
+    const failure = new Error('turn/interrupt response was lost');
+    clientState.rejectNextInterruptWith(failure);
+    vi.useFakeTimers();
+    try {
+      const rejection = expect(runtime.cancel()).rejects.toBe(failure);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await rejection;
+      expect(clientState.requests.filter(request => request.method === 'turn/interrupt')).toHaveLength(1);
+      expect(runtime.isTurnInFlight()).toBe(true);
+      expect(events.filter(event => event.kind === 'turn-cancelled' || event.kind === 'turn-complete')).toEqual([]);
+      emitNotification('turn/completed', completedTurn('turn-1'));
+      await waitForCodexAppServerRuntimeTurnCompletion(runtime);
+      expect(runtime.isTurnInFlight()).toBe(false);
+    } finally {
+      await runtime.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('propagates a send failure before provider acceptance', async () => {

@@ -1,10 +1,13 @@
+import type { McpPluginItemMetadataV1, McpPluginItemV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { parseMcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { TrackedSession } from '@/daemon/types';
 import type { ResolvedSessionMcpServer } from '@/mcp/runtimeTypes';
-import { registerPidSpawnResourceCleanup } from '@/daemon/sessions/cleanupPidSessionResources';
+import { registerSessionSpawnResourceCleanup, type SpawnResourceCleanupByKey } from '@/daemon/sessions/cleanupSessionResources';
 import { detectProviderMcpServers } from '@/mcp/providerDetection/detectProviderMcpServers';
 import { RunnerPluginMcpResultSchema, type RunnerPluginMcpOperation, type RunnerPluginMcpResult } from '@/agent/runtime/session/process/runnerPluginMcpProtocol';
+import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 type Disposable = Readonly<{ dispose(): void | Promise<void> }>;
 type Context = Readonly<{
@@ -20,17 +23,21 @@ type Context = Readonly<{
  * preparation handle over the incumbent authenticated service channel. */
 export function createDaemonRunnerPluginMcp(input: Readonly<{
   acquireRegistry(): Promise<PluginRuntimeRegistryLease>;
-  trackedSessions: Map<number, TrackedSession>;
-  spawnResourceCleanupByPid: Map<number, () => void | Promise<void>>;
+  /** Resolve private Session birth once at preparation, including cold recovery. */
+  readAllowNativeAccountState(context: Context): Promise<boolean>;
+  trackedSessions: TrackedSessionMap;
+  spawnResourceCleanupByKey: SpawnResourceCleanupByKey;
   signal: AbortSignal;
 }>) {
   const preparations = new Map<string, Readonly<{
     sessionId: string;
     tracked: TrackedSession;
     directory: string;
+    allowNativeAccountState: boolean;
     lease: PluginRuntimeRegistryLease;
     lifetime: AbortController;
     attachments: Disposable[];
+    items: { value: readonly McpPluginItemV1[] };
     pending: { value: Promise<unknown> | null };
     dispose(): Promise<void>;
   }>>();
@@ -42,10 +49,17 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
     if (!tracked || !await context.isCurrent()) throw unavailable();
     context.signal?.throwIfAborted();
     if (tracked.happySessionId !== context.sessionId || tracked.reportMarkerCustody?.retiring
-      || tracked.stopRequestedAtMs !== undefined || input.trackedSessions.get(tracked.pid) !== tracked) throw unavailable();
+      || tracked.stopRequestedAtMs !== undefined || !isCurrentTrackedSession(input.trackedSessions, tracked)) throw unavailable();
     return tracked;
   };
   return {
+    readPreparedOAuthRemote(preparationId: string, tracked: TrackedSession, serverId: string) {
+      const preparation = preparations.get(preparationId);
+      if (!preparation || preparation.tracked !== tracked || preparation.lifetime.signal.aborted) return undefined;
+      const remote = preparation.items.value.find(item => item.itemId === serverId)?.config.remote;
+      if (remote?.auth?.kind !== 'oauth') return undefined;
+      return { url: remote.url, auth: remote.auth } satisfies McpPluginItemMetadataV1['remote'];
+    },
     async dispatch(operation: RunnerPluginMcpOperation, context: Context): Promise<RunnerPluginMcpResult> {
       if (operation.kind === 'mcp.plugin.close') {
         const preparation = preparations.get(operation.preparationId);
@@ -56,6 +70,7 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
       const tracked = await active(context);
       if (operation.kind === 'mcp.plugin.prepare') {
         if (preparations.has(operation.preparationId)) throw unavailable();
+        const allowNativeAccountState = await input.readAllowNativeAccountState(context);
         const lease = context.runtimeRegistryLease ?? await input.acquireRegistry();
         const lifetime = new AbortController();
         const attachments: Disposable[] = [];
@@ -77,26 +92,28 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
           })().catch(error => { disposePromise = null; throw error; });
           return disposePromise;
         };
-        const preparation = { sessionId: context.sessionId, tracked, directory: operation.directory, lease, lifetime, attachments, pending, dispose };
+        const items: { value: readonly McpPluginItemV1[] } = { value: [] };
+        const preparation = { sessionId: context.sessionId, tracked, directory: operation.directory, allowNativeAccountState, lease, lifetime, attachments, items, pending, dispose };
         preparations.set(operation.preparationId, preparation);
         try {
           await active(context);
-          unregister = registerPidSpawnResourceCleanup({ pid: tracked.pid, spawnResourceCleanupByPid: input.spawnResourceCleanupByPid,
+          unregister = registerSessionSpawnResourceCleanup({ trackingKey: tracked.trackingKey, spawnResourceCleanupByKey: input.spawnResourceCleanupByKey,
             label: operation.kind,
-            isCurrentPidOwner: () => input.trackedSessions.get(tracked.pid) === tracked && !tracked.reportMarkerCustody?.retiring,
+            isCurrentOwner: () => isCurrentTrackedSession(input.trackedSessions, tracked) && !tracked.reportMarkerCustody?.retiring,
             cleanup: dispose });
           if (!unregister || !lease.registry.projectMcpServerItems) throw unavailable();
           const projectItems = lease.registry.projectMcpServerItems;
           const projecting = (async () => {
-            const items = await projectItems({ v: 1, servers: [], ...operation.catalog });
-            const detected = await detectProviderMcpServers({ directory: operation.directory, providers: [context.agentId], runtimeRegistry: lease.registry });
-            return { items, detectedServers: detected.servers };
+            const items = await projectItems({ v: 1, servers: [], ...operation.catalog }, tracked.pluginProjectRefusals);
+            return { items };
           })();
           pending.value = projecting;
           const projected = await projecting.finally(() => { pending.value = null; });
           await active(context);
           lifetime.signal.throwIfAborted();
-          return RunnerPluginMcpResultSchema.parse({ kind: 'mcp.plugin.prepared', ...projected });
+          const result = RunnerPluginMcpResultSchema.parse({ kind: 'mcp.plugin.prepared', ...projected });
+          items.value = projected.items;
+          return result;
         } catch (error) { await dispose(); throw error; }
       }
       const preparation = preparations.get(operation.preparationId);
@@ -108,10 +125,31 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
       const onRequestAbort = () => preparation.lifetime.abort();
       context.signal?.addEventListener('abort', onRequestAbort, { once: true });
       try {
+        if (operation.kind === 'mcp.plugin.discover') {
+          // The plugin registry executes in the daemon process. The native
+          // worker has no plugin discovery operation, so it cannot read a
+          // requester's HOME. Never substitute daemon ambient config.
+          if (!preparation.allowNativeAccountState) return {
+            kind: 'mcp.plugin.discovered', detectedServers: [],
+            unavailableReason: 'requester_native_discovery_unavailable',
+          };
+          const discovering = detectProviderMcpServers({ directory: preparation.directory, providers: [context.agentId],
+            sessionId: context.sessionId, signal, runtimeRegistry: preparation.lease.registry });
+          preparation.pending.value = discovering;
+          const detected = await discovering.finally(() => { preparation.pending.value = null; });
+          await active(context);
+          signal.throwIfAborted();
+          return RunnerPluginMcpResultSchema.parse({ kind: 'mcp.plugin.discovered', detectedServers: detected.servers });
+        }
         if (!preparation.lease.registry.materializePluginMcpServers) throw unavailable();
+        const projectRefusals = tracked.pluginProjectRefusals;
+        const admitted = projectRefusals?.size ? operation.servers.filter(server => {
+          const ref = parseMcpPluginItemIdV1(server.id);
+          return !ref || !projectRefusals.has(ref.pluginId);
+        }) : operation.servers;
         const materializing = preparation.lease.registry.materializePluginMcpServers({
           scope: { kind: 'session', sessionId: context.sessionId }, directory: preparation.directory, signal,
-          servers: operation.servers.map(server => ({ ...server, scope: { sessionId: context.sessionId, directory: preparation.directory } })),
+          servers: admitted.map(server => ({ ...server, scope: { sessionId: context.sessionId, directory: preparation.directory } })),
           addDisposable: attachment => preparation.attachments.push(attachment),
         });
         preparation.pending.value = materializing;

@@ -3,13 +3,18 @@ import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes'
 import {
     inferLatestUserPermissionModeIntent,
     readPermissionModeIntentFromMetadata,
+    type AgentStateRequestCoverageOptions,
 } from '@happier-dev/agents';
 
 import { createReducer, reducer, type ReducerState } from "@happier-dev/session-core/reducer";
+import { readWorkflowTurnProvenance } from '@/sync/domains/session/input/readWorkflowTurnProvenance';
+import { applyTranscriptEventEmphasisChanges, EMPTY_TRANSCRIPT_EVENT_EMPHASIS_INDEX, type TranscriptEventEmphasisIndex } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import type { Message } from "@happier-dev/session-core/messages";
+import { messageAttentionImpact } from "@happier-dev/session-core/messages";
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 import type { Session } from '../../domains/state/storageTypes';
 import { readSessionPresentationCompletedRequests } from '../../domains/session/presentation/readSessionPresentationCompletedRequests';
+import { readSessionRequestCoverage } from '../../domains/session/pending/readSessionRequestCoverage';
 import {
     loadSessionPermissionModeUpdatedAts,
     loadSessionPermissionModes,
@@ -30,6 +35,7 @@ import { shouldIncludeSubagentSourceMessage } from '@/sync/domains/session/subag
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     compareTranscriptMessagesOldestFirst,
+    sortTranscriptMessagesOldestFirst,
     normalizeTranscriptSeq,
 } from "@happier-dev/session-core/messages";
 import { buildMessageRouteId } from "@happier-dev/session-core/messages";
@@ -51,12 +57,32 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { persistSessionPermissionData } from './sessionPermissionPersistence';
 import type { SessionPending } from './pending';
 import type { StoreGet, StoreSet } from './_shared';
-import { finalizeSessionListIndexUpdate } from './sessionListIndexFinalization';
+import { buildNextSessionListRenderableDelta, finalizeSessionListIndexUpdate } from './sessionListIndexFinalization';
 import { resolveSessionListRenderableChangeImpact } from './sessionListRenderableChange';
+import { hasSessionMessageToolChanges, publishSessionMessageChanges, type SessionMessageChange } from '../sessionMessageChanges';
+import { applyLatestWorkerUpdateChanges, EMPTY_LATEST_WORKER_UPDATES, type LatestWorkerUpdates } from '../latestWorkerUpdates';
+import { applySessionReturnedAnswerChanges, EMPTY_SESSION_RETURNED_ANSWERS, type SessionReturnedAnswersByRequest } from '../sessionReturnedAnswers';
+import { hasExecutionRunSignals } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
+import { hasRunningToolCall } from '@/sync/domains/session/changes/derivation/runningToolCalls';
+import { applySessionUserMessageHistory, removeSessionUserMessageHistory, EMPTY_SESSION_USER_MESSAGE_HISTORY, type SessionUserMessageHistory } from '../sessionUserMessageHistory';
 
 export type SessionMessages = {
     messageIdsOldestFirst: string[];
     messagesById: Record<string, Message>;
+    /** Device-local playback fact; published and retired with this transcript, never persisted. */
+    voiceInterruptedEntryIds?: ReadonlySet<string>;
+    /** Internal derived projection; replaced/retired with this transcript, never persisted. */
+    latestWorkerUpdates?: LatestWorkerUpdates;
+    /** Exact-request presentation index, derived once per transcript commit and never persisted. */
+    returnedAnswersByRequest?: SessionReturnedAnswersByRequest;
+    /** Transient kind index; plain text arrivals do not republish execution-run support. */
+    executionRunSignalMessageIds?: ReadonlySet<string>;
+    /** Transient index of root rows with a running tool call (live file writes); text deltas never republish it. */
+    runningToolCallMessageIds?: ReadonlySet<string>;
+    /** Transient membership of user prompts with stored Workflow invocation provenance. */
+    workflowPromptMessageIds?: ReadonlySet<string>;
+    /** Sparse Ready and event rows backing the transcript emphasis projection. */
+    eventEmphasis?: TranscriptEventEmphasisIndex;
     messageRevisionsById?: Record<string, number>;
     // Back-compat alias for older call sites (do not use in new code).
     messagesMap: Record<string, Message>;
@@ -83,6 +109,7 @@ export type SessionMessages = {
     latestThinkingMessageId: string | null;
     latestThinkingMessageActivityAtMs: number | null;
     latestReadyEventSeq?: number | null;
+    latestNonRenderableMessageSeq?: number | null;
     latestReadyEventAt?: number | null;
     messagesVersion: number;
     /** List structure excludes assistant text/tick updates, which live in row subscriptions. */
@@ -94,6 +121,9 @@ export type SessionMessages = {
 
 export type MessagesDomain = {
     sessionMessages: Record<string, SessionMessages>;
+    /** Ephemeral tool/transcript-lifecycle invalidation; assistant text does not move attention. */
+    sessionMessageToolVersion: number;
+    sessionUserMessageHistory: SessionUserMessageHistory;
     /** Transient materialized coverage, including final pages with no renderable messages. */
     sessionMessagesHistoryStartLoaded: Record<string, true>;
     markSessionMessagesHistoryStartLoaded: (sessionId: string) => void;
@@ -128,13 +158,12 @@ type MessagesDomainDependencies = {
     sessionListRowsByServerId: Readonly<Record<string, Readonly<Record<string, SessionListRenderableSession>>>>;
     ordinarySessionListMembershipByServerId?: Readonly<Record<string, readonly string[] | undefined>>;
     sessionListIndexByServerId: Readonly<Record<string, import('../../domains/sessionList/sessionListIndex').SessionListIndexItem[] | null | undefined>>;
+    sessionListRenderableDelta: import('./sessionListIndexFinalization').SessionListRenderableDelta;
     machines: Record<string, import('../../domains/state/storageTypes').Machine>;
     machineDisplayById: Record<string, import('../../domains/machines/machineDisplayRenderable').MachineDisplayRenderable>;
     profile: { id?: string | null } | null;
     settings: {
-        sessionListActiveGroupingV1?: 'project' | 'date';
-        sessionListInactiveGroupingV1?: 'project' | 'date';
-        sessionListSectionModeV1?: 'activity' | 'single';
+        sessionListLayoutV1?: 'projects' | 'recent_activity';
     };
     getProjectForSession?: (sessionId: string) => import('../../runtime/orchestration/projectManager').Project | null;
     sessionPending: Record<string, SessionPending>;
@@ -148,6 +177,58 @@ function mergeLatestNumber(existing: number | null | undefined, incoming: number
     return typeof existing === 'number' && Number.isFinite(existing)
         ? Math.max(Math.trunc(existing), normalizedIncoming)
         : normalizedIncoming;
+}
+
+function contributesExecutionRunSignal(message: Message): boolean {
+    return message.kind === 'tool-call' && hasExecutionRunSignals([message]);
+}
+
+function applyExecutionRunSignalChanges(
+    previous: ReadonlySet<string> | undefined,
+    messages: Readonly<Record<string, Message>>,
+    changed: readonly Message[],
+): ReadonlySet<string> {
+    return applyMessageMembershipChanges(previous, messages, changed, contributesExecutionRunSignal);
+}
+
+function applyRunningToolCallChanges(
+    previous: ReadonlySet<string> | undefined,
+    messages: Readonly<Record<string, Message>>,
+    changed: readonly Message[],
+): ReadonlySet<string> {
+    return applyMessageMembershipChanges(previous, messages, changed, hasRunningToolCall);
+}
+
+function applyWorkflowPromptChanges(
+    previous: ReadonlySet<string> | undefined,
+    messages: Readonly<Record<string, Message>>,
+    changed: readonly Message[],
+): ReadonlySet<string> {
+    return applyMessageMembershipChanges(previous, messages, changed, message => readWorkflowTurnProvenance(message) !== null);
+}
+
+function applyMessageMembershipChanges(
+    previous: ReadonlySet<string> | undefined,
+    messages: Readonly<Record<string, Message>>,
+    changed: readonly Message[],
+    contributesMessage: (message: Message) => boolean,
+): ReadonlySet<string> {
+    if (previous === undefined) {
+        return new Set(Object.values(messages).filter(contributesMessage).map(message => message.id));
+    }
+    // Membership stays O(changed), even with many historical tools.
+    // The reducer may mutate a retained ToolCall, so its previous object is not
+    // the authority for whether this message used to contribute.
+    let updated: Set<string> | undefined;
+    for (const message of changed) {
+        const present = (updated ?? previous).has(message.id);
+        const contributes = contributesMessage(message);
+        if (present === contributes) continue;
+        updated ??= new Set(previous);
+        if (contributes) updated.add(message.id);
+        else updated.delete(message.id);
+    }
+    return updated ?? previous;
 }
 
 function coerceSessionMessages(input: unknown): SessionMessages {
@@ -177,7 +258,7 @@ function coerceSessionMessages(input: unknown): SessionMessages {
         : (() => {
             const fromMessages: Message[] | null = Array.isArray(raw?.messages) ? (raw.messages as Message[]) : null;
             const list = fromMessages ?? Object.values(messagesById);
-            return list.slice().sort(compareTranscriptMessagesOldestFirst).map((m) => m.id);
+            return sortTranscriptMessagesOldestFirst(list).map((m) => m.id);
         })();
 
     const latestThinkingMessageId: string | null =
@@ -217,6 +298,12 @@ function coerceSessionMessages(input: unknown): SessionMessages {
     const normalized: SessionMessages = {
         messageIdsOldestFirst,
         messagesById,
+        latestWorkerUpdates: raw.latestWorkerUpdates as LatestWorkerUpdates | undefined,
+        returnedAnswersByRequest: raw.returnedAnswersByRequest as SessionReturnedAnswersByRequest | undefined,
+        executionRunSignalMessageIds: raw.executionRunSignalMessageIds as ReadonlySet<string> | undefined,
+        runningToolCallMessageIds: raw.runningToolCallMessageIds as ReadonlySet<string> | undefined,
+        workflowPromptMessageIds: raw.workflowPromptMessageIds as ReadonlySet<string> | undefined,
+        eventEmphasis: raw.eventEmphasis as TranscriptEventEmphasisIndex | undefined,
         messageRevisionsById,
         messagesMap: messagesById,
         renderableAggregate,
@@ -224,6 +311,7 @@ function coerceSessionMessages(input: unknown): SessionMessages {
         latestThinkingMessageId,
         latestThinkingMessageActivityAtMs,
         latestReadyEventSeq,
+        latestNonRenderableMessageSeq: normalizeTranscriptSeq(raw?.latestNonRenderableMessageSeq),
         latestReadyEventAt,
         messagesVersion,
         transcriptStructureVersion: typeof raw.transcriptStructureVersion === 'number'
@@ -237,6 +325,14 @@ function coerceSessionMessages(input: unknown): SessionMessages {
     return Object.entries(normalized).every(([key, value]) => raw[key] === value)
         ? input as SessionMessages
         : normalized;
+}
+
+/**
+ * A streamed agent text delta: only the text and its stream tick moved, so readers of the transcript's
+ * structure (`transcriptStructureVersion`) are not notified. The one classifier for text-only changes.
+ */
+export function isTranscriptTextOnlyChange(previous: Message, next: Message): boolean {
+    return previous !== next && !transcriptStructureChanged(previous, next);
 }
 
 function transcriptStructureChanged(previous: Message | undefined, next: Message): boolean {
@@ -299,20 +395,71 @@ function resolvePinRoleForMessage(message: Message): SessionMessagePinRole | nul
     return null;
 }
 
+const debugMessageDecryptStorageCache = new WeakMap<Storage, boolean>();
+
+function isDebugMessageDecryptEnabled(): boolean {
+    if (typeof globalThis === 'undefined') return false;
+    if ((globalThis as any).__HAPPIER_DEBUG_MESSAGE_DECRYPT__ === true) return true;
+    if (typeof localStorage === 'undefined' || typeof localStorage?.getItem !== 'function') return false;
+    const cached = debugMessageDecryptStorageCache.get(localStorage);
+    if (cached !== undefined) return cached;
+    const enabled = localStorage.getItem('happier.debug.messageDecrypt') === '1';
+    debugMessageDecryptStorageCache.set(localStorage, enabled);
+    return enabled;
+}
+
+function incomingMessagesCanAffectAgentStatePermissions(
+    existingSession: SessionMessages,
+    messages: readonly NormalizedMessage[],
+): boolean {
+    if (messages.length === 0) return false;
+    if (existingSession.reducerState.orphanToolResults.size > 0) return true;
+    const oldestId = existingSession.messageIdsOldestFirst[0];
+    const oldestCreatedAt = oldestId ? existingSession.messagesById[oldestId]?.createdAt : undefined;
+    const hasOldestCreatedAt = typeof oldestCreatedAt === 'number' && Number.isFinite(oldestCreatedAt);
+
+    for (const message of messages) {
+        if (!hasOldestCreatedAt) return true;
+        if (
+            !message.isSidechain
+            && !message.sidechainId
+            && typeof message.createdAt === 'number'
+            && Number.isFinite(message.createdAt)
+            && message.createdAt < oldestCreatedAt
+        ) {
+            return true;
+        }
+        if (message.role === 'agent' && Array.isArray(message.content)) {
+            for (const block of message.content) {
+                if (block && (block.type === 'tool-call' || block.type === 'tool-result')) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 function buildPinRouteHydrationFacts(messages: ReadonlyArray<Message>): readonly SessionMessagePinRouteHydrationFact[] {
     const facts: SessionMessagePinRouteHydrationFact[] = [];
     for (const message of messages) {
         const role = resolvePinRoleForMessage(message);
         if (!role) continue;
+        const seq = normalizeTranscriptSeq((message as { seq?: unknown }).seq);
+        // Ephemeral streaming chunks (seq === 0) and uncommitted local rows (seq === null) cannot
+        // upgrade any persisted pin route id to a committed server row; skip them to
+        // avoid per-chunk persistence reads.
+        if (seq === null || seq <= 0) continue;
+        const routeMessageId = buildMessageRouteId(message);
         const candidateLocalId = (message as { localId?: unknown }).localId;
         const localId = typeof candidateLocalId === 'string' && candidateLocalId.trim().length > 0
             ? candidateLocalId
             : '';
         const previousRouteMessageIds = localId ? [`local:${localId}`] : [];
         facts.push({
-            seq: normalizeTranscriptSeq((message as { seq?: unknown }).seq),
+            seq,
             transcriptBlockIndex: (message as { transcriptBlockIndex?: number | null }).transcriptBlockIndex ?? null,
-            routeMessageId: buildMessageRouteId(message),
+            routeMessageId,
             previousRouteMessageIds,
             role,
         });
@@ -323,20 +470,23 @@ function buildPinRouteHydrationFacts(messages: ReadonlyArray<Message>): readonly
 export function applyAgentStateUpdateToSessionMessages(params: Readonly<{
     existing: SessionMessages;
     agentState: Session['agentState'] | null;
+    requestCoverage?: AgentStateRequestCoverageOptions;
     mainHistoryStartLoaded?: boolean;
 }>): {
     sessionMessages: SessionMessages;
+    messageChanges: readonly SessionMessageChange[];
     sessionLatestUsage?: Session['latestUsage'];
-    sessionTodos?: Session['todos'];
 } {
     const existing = coerceSessionMessages(params.existing);
     const reducerResult = reducer(existing.reducerState, [], params.agentState, undefined, {
         mainHistoryStartLoaded: params.mainHistoryStartLoaded,
+        requestCoverage: params.requestCoverage,
     });
     const processedMessages = reducerResult.messages;
 
     const messageRevisionsById = existing.messageRevisionsById ?? {};
     const previousMessages = new Map(processedMessages.map((message) => [message.id, existing.messagesById[message.id]]));
+    const messageChanges = processedMessages.map(message => ({ previous: previousMessages.get(message.id) ?? null, next: message }));
     const didStructureChange = processedMessages.some(message => transcriptStructureChanged(previousMessages.get(message.id), message))
         || reducerResult.reducerStateChanged === true;
     const orderedTranscript = applyReducedMessages(existing, processedMessages);
@@ -397,20 +547,34 @@ export function applyAgentStateUpdateToSessionMessages(params: Readonly<{
     const didThinkingMetadataChange =
         latestThinkingMessageId !== existing.latestThinkingMessageId
         || latestThinkingMessageActivityAtMs !== (existing.latestThinkingMessageActivityAtMs ?? null);
+    const needsLatestWorkerUpdates = existing.latestWorkerUpdates === undefined;
+    const needsReturnedAnswers = existing.returnedAnswersByRequest === undefined;
+    const needsMessageMembershipIndexes = existing.executionRunSignalMessageIds === undefined
+        || existing.runningToolCallMessageIds === undefined
+        || existing.workflowPromptMessageIds === undefined || existing.eventEmphasis === undefined;
 
-    if (!didMessageChange && !didThinkingMetadataChange) {
+    if (!didMessageChange && !didThinkingMetadataChange && !needsLatestWorkerUpdates && !needsReturnedAnswers && !needsMessageMembershipIndexes) {
         return {
             sessionMessages: existing,
+            messageChanges,
             sessionLatestUsage: latestUsage,
-            sessionTodos: reducerResult.todos,
         };
     }
 
     return {
+        messageChanges,
         sessionMessages: {
             ...existing,
             messageIdsOldestFirst: nextIds,
             messagesById,
+            latestWorkerUpdates: applyLatestWorkerUpdateChanges({ previous: existing.latestWorkerUpdates,
+                messages: messagesById, changed: processedMessages, previousById: previousMessages }),
+            returnedAnswersByRequest: applySessionReturnedAnswerChanges({ previous: existing.returnedAnswersByRequest,
+                messages: messagesById, changes: messageChanges }),
+            executionRunSignalMessageIds: applyExecutionRunSignalChanges(existing.executionRunSignalMessageIds, messagesById, processedMessages),
+            runningToolCallMessageIds: applyRunningToolCallChanges(existing.runningToolCallMessageIds, messagesById, processedMessages),
+            workflowPromptMessageIds: applyWorkflowPromptChanges(existing.workflowPromptMessageIds, messagesById, processedMessages),
+            eventEmphasis: applyTranscriptEventEmphasisChanges(existing.eventEmphasis, messagesById, processedMessages),
             messageRevisionsById,
             messagesMap: messagesById,
             // This reconcile path bypasses the incremental aggregate
@@ -420,13 +584,12 @@ export function applyAgentStateUpdateToSessionMessages(params: Readonly<{
             reducerVersion: (existing.reducerVersion ?? 0) + 1,
             latestThinkingMessageId,
             latestThinkingMessageActivityAtMs,
-            messagesVersion: existing.messagesVersion + (processedMessages.length > 0 ? 1 : 0),
+            messagesVersion: existing.messagesVersion + (processedMessages.length > 0 || needsLatestWorkerUpdates ? 1 : 0),
             transcriptStructureVersion: (existing.transcriptStructureVersion ?? existing.messagesVersion) + (didStructureChange ? 1 : 0),
             subagentSourceVersion: (existing.subagentSourceVersion ?? existing.messagesVersion) + (didSubagentSourceChange ? 1 : 0),
             lastAppliedAgentStateVersion: existing.lastAppliedAgentStateVersion,
         },
         sessionLatestUsage: latestUsage,
-        sessionTodos: reducerResult.todos,
     };
 }
 
@@ -435,6 +598,12 @@ function createEmptySessionMessages(): SessionMessages {
     return {
         messageIdsOldestFirst: [],
         messagesById,
+        latestWorkerUpdates: EMPTY_LATEST_WORKER_UPDATES,
+        returnedAnswersByRequest: EMPTY_SESSION_RETURNED_ANSWERS,
+        executionRunSignalMessageIds: new Set(),
+        runningToolCallMessageIds: new Set(),
+        workflowPromptMessageIds: new Set(),
+        eventEmphasis: EMPTY_TRANSCRIPT_EVENT_EMPHASIS_INDEX,
         messageRevisionsById: {},
         messagesMap: messagesById,
         reducerState: createReducer(),
@@ -442,6 +611,7 @@ function createEmptySessionMessages(): SessionMessages {
         latestThinkingMessageId: null,
         latestThinkingMessageActivityAtMs: null,
         latestReadyEventSeq: null,
+        latestNonRenderableMessageSeq: null,
         latestReadyEventAt: null,
         messagesVersion: 0,
         transcriptStructureVersion: 0,
@@ -460,6 +630,8 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
 }): MessagesDomain {
     return {
         sessionMessages: {},
+        sessionMessageToolVersion: 0,
+        sessionUserMessageHistory: EMPTY_SESSION_USER_MESSAGE_HISTORY,
         sessionMessagesHistoryStartLoaded: {},
         markSessionMessagesHistoryStartLoaded: (sessionId) => {
             let didChange = false;
@@ -471,6 +643,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 return {
                     ...state,
                     sessionMessagesHistoryStartLoaded: { ...previous, [sessionId]: true as const },
+                    sessionMessageToolVersion: state.sessionMessageToolVersion + (existing ? 1 : 0),
                     // Coverage changed the permission projection even if AgentState did not.
                     sessionMessages: existing ? {
                         ...state.sessionMessages,
@@ -513,18 +686,24 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
             let hasReadyEvent = false;
             let latestReadyEventSeq: number | null = null;
             let latestReadyEventAt: number | null = null;
+            let messageChanges: readonly SessionMessageChange[] = [];
             set((state) => {
-                const DEBUG_MESSAGE_DECRYPT =
-                    typeof globalThis !== 'undefined'
-                    && (
-                        (globalThis as any).__HAPPIER_DEBUG_MESSAGE_DECRYPT__ === true
-                        || (typeof localStorage !== 'undefined' && localStorage.getItem('happier.debug.messageDecrypt') === '1')
-                    );
+                const DEBUG_MESSAGE_DECRYPT = isDebugMessageDecryptEnabled();
 
                 // Resolve session messages state
                 const existingSession = options?.replaceExisting === true
                     ? createEmptySessionMessages()
                     : coerceSessionMessages(state.sessionMessages[sessionId]);
+                const needsLatestWorkerUpdates = state.sessionMessages[sessionId] !== undefined
+                    && existingSession.latestWorkerUpdates === undefined;
+                const needsReturnedAnswers = state.sessionMessages[sessionId] !== undefined
+                    && existingSession.returnedAnswersByRequest === undefined;
+                const needsMessageMembershipIndexes = state.sessionMessages[sessionId] !== undefined
+                    && (existingSession.executionRunSignalMessageIds === undefined
+                        || existingSession.runningToolCallMessageIds === undefined
+                        || existingSession.workflowPromptMessageIds === undefined || existingSession.eventEmphasis === undefined);
+                const needsUserMessageHistory = state.sessionMessages[sessionId] !== undefined
+                    && state.sessionUserMessageHistory?.[sessionId] === undefined;
 
                 // Get the session's agentState if available
                 const session = state.sessions[sessionId];
@@ -534,12 +713,15 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                         ? Math.trunc(session.agentStateVersion)
                         : null;
                 const shouldApplyAgentState = agentState != null && !(messages.length === 0 && options?.metadataUpdates) && (
-                    messages.length > 0
-                    || agentStateVersion === null
+                    agentStateVersion === null
                     || existingSession.lastAppliedAgentStateVersion !== agentStateVersion
+                    // Incoming tool history or earlier history pages can change how existing permission records resolve.
+                    || ((agentState.requests != null || agentState.completedRequests != null)
+                        && incomingMessagesCanAffectAgentStatePermissions(existingSession, messages))
                 );
                 telemetryFields.agentStateApplied = shouldApplyAgentState ? 1 : 0;
-                if (messages.length === 0 && !options?.metadataUpdates?.length && !shouldApplyAgentState && options?.replaceExisting !== true) {
+                if (messages.length === 0 && !options?.metadataUpdates?.length && !shouldApplyAgentState
+                    && !needsLatestWorkerUpdates && !needsReturnedAnswers && !needsMessageMembershipIndexes && !needsUserMessageHistory && options?.replaceExisting !== true) {
                     telemetryFields.processed = 0;
                     telemetryFields.changed = 0;
                     telemetryFields.noop = 1;
@@ -569,18 +751,24 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                         normalizedMessages,
                         shouldApplyAgentState ? agentState : null,
                         options?.metadataUpdates,
-                        { mainHistoryStartLoaded: state.sessionMessagesHistoryStartLoaded?.[sessionId] === true },
+                        {
+                            mainHistoryStartLoaded: state.sessionMessagesHistoryStartLoaded?.[sessionId] === true,
+                            requestCoverage: shouldApplyAgentState ? readSessionRequestCoverage(session ?? {}) : undefined,
+                        },
                     ),
                 );
                 const processedMessages = reducerResult.messages;
                 telemetryFields.processed = processedMessages.length;
                 telemetryFields.reducerStateChanged = reducerResult.reducerStateChanged === true ? 1 : 0;
                 if (processedMessages.length > 0) {
-                    reconcilePersistedSessionMessagePinRouteIds(
-                        sessionId,
-                        buildPinRouteHydrationFacts(processedMessages),
-                        state.sessionLocalStateScope ?? null,
-                    );
+                    const pinRouteHydrationFacts = buildPinRouteHydrationFacts(processedMessages);
+                    if (pinRouteHydrationFacts.length > 0) {
+                        reconcilePersistedSessionMessagePinRouteIds(
+                            sessionId,
+                            pinRouteHydrationFacts,
+                            state.sessionLocalStateScope ?? null,
+                        );
+                    }
                 }
                 for (let message of processedMessages) {
                     changed.add(message.id);
@@ -614,6 +802,12 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
 
                 const messageRevisionsById = existingSession.messageRevisionsById ?? {};
                 const previousMessages = new Map(processedMessages.map((message) => [message.id, existingSession.messagesById[message.id]]));
+                const reducedMessageChanges = processedMessages.map(message => ({ previous: previousMessages.get(message.id) ?? null, next: message }));
+                // A fresh reducer is published by the replacement subscription. Ordinary
+                // updates carry only their changed rows, after the store commit below.
+                if (state.sessionMessages[sessionId] && options?.replaceExisting !== true) {
+                    messageChanges = reducedMessageChanges;
+                }
                 const didStructureChange = processedMessages.some(message => transcriptStructureChanged(previousMessages.get(message.id), message))
                     || reducerResult.reducerStateChanged === true;
                 const orderedTranscript = syncPerformanceTelemetry.measure(
@@ -751,6 +945,10 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     existingSession.latestReadyEventAt,
                     reducerResult.latestReadyEventAt ?? null,
                 );
+                const nextLatestNonRenderableMessageSeq = mergeLatestNumber(
+                    existingSession.latestNonRenderableMessageSeq,
+                    reducerResult.latestNonRenderableMessageSeq ?? null,
+                );
                 const didReadyMetadataChange =
                     nextLatestReadyEventSeq !== existingSession.latestReadyEventSeq
                     || nextLatestReadyEventAt !== existingSession.latestReadyEventAt;
@@ -764,20 +962,13 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     && latestCommittedMessageSeq !== null
                     && latestCommittedMessageSeq > currentSessionSeq;
                 // Only produce a new Session identity when a session-visible
-                // value actually changed. The reducer surfaces `todos` and
-                // holds `latestUsage` on every apply, so presence alone must
-                // not churn every `useSession` subscriber at streaming rate.
+                // value actually changed. The reducer retains `latestUsage`
+                // across applies, so check its value before publishing the Session.
                 const reducerLatestUsage = existingSession.reducerState.latestUsage ?? null;
                 const didLatestUsageChange =
                     session != null
                     && reducerLatestUsage !== null
                     && !areSessionValuesDeepEqual(session.latestUsage ?? null, reducerLatestUsage);
-                const didTodosChange =
-                    session != null
-                    && reducerResult.todos !== undefined
-                    && session.todos !== reducerResult.todos
-                    && !areSessionValuesDeepEqual(session.todos ?? null, reducerResult.todos);
-                const needsUpdate = didTodosChange || didLatestUsageChange;
                 const didApplyNewAgentStateVersion =
                     shouldApplyAgentState
                     && agentStateVersion !== null
@@ -801,7 +992,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     (session!.permissionMode ?? 'default') !== inferredPermissionMode;
                 let nextSessionForRenderable = session ?? null;
 
-                if (needsUpdate || shouldWritePermissionMode || shouldAdvanceSessionSeq || (session && didReadyMetadataChange && didSessionReadyMetadataChange)) {
+                if (didLatestUsageChange || shouldWritePermissionMode || shouldAdvanceSessionSeq || (session && didReadyMetadataChange && didSessionReadyMetadataChange)) {
                     const baseSession: Session = {
                         ...session,
                         ...(shouldAdvanceSessionSeq && { seq: latestCommittedMessageSeq }),
@@ -809,7 +1000,6 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                             latestReadyEventSeq: nextLatestReadyEventSeq,
                             latestReadyEventAt: nextLatestReadyEventAt,
                         }),
-                        ...(didTodosChange && { todos: reducerResult.todos }),
                         // Copy latestUsage from the mutable reducerState only when
                         // its value actually changed, so the Session identity (and
                         // every useSession subscriber) stays stable per tick.
@@ -841,7 +1031,23 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     }
                 }
 
-                const activeServerId = String(getActiveServerSnapshot().serverId ?? '').trim();
+                const isEphemeralExistingAgentTextOnlyUpdate =
+                    !shouldAdvanceSessionSeq
+                    && !didReadyMetadataChange
+                    && !didApplyNewAgentStateVersion
+                    && !didStructureChange
+                    && nextSessionForRenderable === session
+                    && processedMessages.length > 0
+                    && processedMessages.every((message) => {
+                        const seq = normalizeTranscriptSeq(message.seq);
+                        return message.kind === 'agent-text'
+                            && previousMessages.get(message.id)?.kind === 'agent-text'
+                            && (seq === null || seq <= 0);
+                    });
+                const activeServerId = !isEphemeralExistingAgentTextOnlyUpdate
+                    && Object.keys(state.sessionListRowsByServerId).length > 0
+                    ? String(getActiveServerSnapshot().serverId ?? '').trim()
+                    : '';
                 const activeRows = activeServerId ? state.sessionListRowsByServerId[activeServerId] ?? {} : {};
                 const previousRenderable = activeRows[sessionId];
                 const shouldRefreshSessionListRenderable = Boolean(
@@ -858,9 +1064,10 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 if (previousRenderable && nextSessionForRenderable && shouldRefreshSessionListRenderable) {
                     const renderableCompletedRequests =
                         readSessionPresentationCompletedRequests(nextSessionForRenderable);
+                    const requestCoverage = readSessionRequestCoverage(nextSessionForRenderable);
                     const canReuseAggregate =
                         renderableAggregate != null
-                        && canReuseTranscriptRenderableAggregateRequestStates(renderableAggregate, renderableCompletedRequests);
+                        && canReuseTranscriptRenderableAggregateRequestStates(renderableAggregate, renderableCompletedRequests, requestCoverage);
                     telemetryFields.aggregateReused = canReuseAggregate ? 1 : 0;
                     if (!canReuseAggregate) {
                         // Cold start / fallback: one full transcript walk, then
@@ -871,10 +1078,17 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                         renderableAggregate = buildTranscriptRenderableAggregate({
                             messages: renderableMessages,
                             completedRequests: renderableCompletedRequests,
+                            requestCoverage,
                         });
                     }
+                    // Quiet transcript arrivals advance the Session's transport cursor,
+                    // but that cursor alone must not replace its visible list row.
+                    const quietArrivals = processedMessages.length > 0 && processedMessages.every((message) => {
+                        const impact = messageAttentionImpact(message);
+                        return !impact.affectsUnread && !impact.affectsMeaningfulActivity;
+                    });
                     const nextRenderable = buildSessionListRenderableFromSession(
-                        nextSessionForRenderable,
+                        quietArrivals ? { ...nextSessionForRenderable, seq: previousRenderable.seq } : nextSessionForRenderable,
                         previousRenderable,
                         undefined,
                         renderableAggregate,
@@ -882,9 +1096,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     if (nextRenderable !== previousRenderable) {
                         const renderableChangeImpact = resolveSessionListRenderableChangeImpact(previousRenderable, nextRenderable, {
                             sessionListIndexSettings: {
-                                activeGroupingV1: state.settings.sessionListActiveGroupingV1,
-                                inactiveGroupingV1: state.settings.sessionListInactiveGroupingV1,
-                                sectionModeV1: state.settings.sessionListSectionModeV1,
+                                layoutV1: state.settings.sessionListLayoutV1,
                             },
                         });
                         needsSessionListIndexRebuild = needsSessionListIndexRebuild || renderableChangeImpact.needsSessionListIndexRebuild;
@@ -903,7 +1115,12 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     || processedMessages.length > 0
                     || reducerResult.reducerStateChanged === true
                     || didThinkingMetadataChange
+                    || needsLatestWorkerUpdates
+                    || needsReturnedAnswers
+                    || needsMessageMembershipIndexes
+                    || needsUserMessageHistory
                     || didReadyMetadataChange
+                    || nextLatestNonRenderableMessageSeq !== (existingSession.latestNonRenderableMessageSeq ?? null)
                     || didApplyNewAgentStateVersion;
                 telemetryFields.agentStateVersionChanged = didApplyNewAgentStateVersion ? 1 : 0;
                 telemetryFields.messageStateChanged = didSessionMessagesChange ? 1 : 0;
@@ -930,6 +1147,10 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 }
                 const nextStateBase = {
                     ...state,
+                    sessionMessageToolVersion: state.sessionMessageToolVersion + (options?.replaceExisting === true
+                        || hasSessionMessageToolChanges(reducedMessageChanges) ? 1 : 0),
+                    sessionUserMessageHistory: applySessionUserMessageHistory(state.sessionUserMessageHistory, sessionId,
+                        orderedTranscript, options?.replaceExisting === true ? null : reducedMessageChanges),
                     sessionMessagesHistoryStartLoaded: nextHistoryStartLoaded,
                     sessions: updatedSessions,
                     sessionListRowsByServerId: updatedSessionListRowsByServerId,
@@ -939,6 +1160,14 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                             ...existingSession,
                             messageIdsOldestFirst: nextIds,
                             messagesById,
+                            latestWorkerUpdates: applyLatestWorkerUpdateChanges({ previous: existingSession.latestWorkerUpdates,
+                                messages: messagesById, changed: processedMessages, previousById: previousMessages }),
+                            returnedAnswersByRequest: applySessionReturnedAnswerChanges({ previous: existingSession.returnedAnswersByRequest,
+                                messages: messagesById, changes: reducedMessageChanges }),
+                            executionRunSignalMessageIds: applyExecutionRunSignalChanges(existingSession.executionRunSignalMessageIds, messagesById, processedMessages),
+                            runningToolCallMessageIds: applyRunningToolCallChanges(existingSession.runningToolCallMessageIds, messagesById, processedMessages),
+                            workflowPromptMessageIds: applyWorkflowPromptChanges(existingSession.workflowPromptMessageIds, messagesById, processedMessages),
+                            eventEmphasis: applyTranscriptEventEmphasisChanges(existingSession.eventEmphasis, messagesById, processedMessages),
                             messageRevisionsById,
                             messagesMap: messagesById,
                             renderableAggregate,
@@ -947,12 +1176,13 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                             latestThinkingMessageId,
                             latestThinkingMessageActivityAtMs,
                             latestReadyEventSeq: nextLatestReadyEventSeq,
+                            latestNonRenderableMessageSeq: nextLatestNonRenderableMessageSeq,
                             latestReadyEventAt: nextLatestReadyEventAt,
                             // Replacements start a fresh reducer, but not a fresh subscription
                             // version: equal-width authority swaps must invalidate cached views.
                             messagesVersion: options?.replaceExisting === true
                                 ? (state.sessionMessages[sessionId]?.messagesVersion ?? 0) + 1
-                                : existingSession.messagesVersion + (processedMessages.length > 0 ? 1 : 0),
+                                : existingSession.messagesVersion + (processedMessages.length > 0 || needsLatestWorkerUpdates ? 1 : 0),
                             transcriptStructureVersion: options?.replaceExisting === true
                                 ? (state.sessionMessages[sessionId]?.transcriptStructureVersion ?? state.sessionMessages[sessionId]?.messagesVersion ?? 0) + 1
                                 : (existingSession.transcriptStructureVersion ?? existingSession.messagesVersion) + (didStructureChange ? 1 : 0),
@@ -968,7 +1198,14 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     sessionPending: updatedSessionPending
                 };
                 if (updatedSessionListRowsByServerId === state.sessionListRowsByServerId) {
-                    return nextStateBase;
+                    return updatedSessions === state.sessions ? nextStateBase : {
+                        ...nextStateBase,
+                        sessionListRenderableDelta: buildNextSessionListRenderableDelta({
+                            previous: state.sessionListRenderableDelta,
+                            changedSessionIds: [], removedSessionIds: [], hydratedSessionIds: [sessionId],
+                            rebuiltSessionListIndex: false, ordinaryMembershipChanges: [],
+                        }),
+                    };
                 }
                 return finalizeSessionListIndexUpdate(
                     state,
@@ -985,6 +1222,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 );
             });
 
+                publishSessionMessageChanges(sessionId, messageChanges);
                 telemetryFields.changed = changed.size;
                 return {
                     changed: Array.from(changed),
@@ -1002,7 +1240,11 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
         ),
         applyMessagesLoaded: (sessionId: string) => set((state) => {
             const rawExistingSession = state.sessionMessages[sessionId];
-            if (rawExistingSession?.isLoaded === true) {
+            if (rawExistingSession?.isLoaded === true && rawExistingSession.latestWorkerUpdates !== undefined
+                && rawExistingSession.returnedAnswersByRequest !== undefined && rawExistingSession.executionRunSignalMessageIds !== undefined
+                && rawExistingSession.runningToolCallMessageIds !== undefined && rawExistingSession.workflowPromptMessageIds !== undefined
+                && rawExistingSession.eventEmphasis !== undefined
+                && state.sessionUserMessageHistory?.[sessionId] !== undefined) {
                 return state;
             }
             const existingSession = rawExistingSession ? coerceSessionMessages(rawExistingSession) : null;
@@ -1030,6 +1272,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     // Process AgentState through reducer to get initial permission messages
                     const reducerResult = reducer(reducerState, [], agentState, undefined, {
                         mainHistoryStartLoaded: state.sessionMessagesHistoryStartLoaded?.[sessionId] === true,
+                        requestCoverage: readSessionRequestCoverage(session ?? {}),
                     });
                     const processedMessages = reducerResult.messages;
 
@@ -1037,8 +1280,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                         messagesById[message.id] = message;
                         messageRevisionsById[message.id] = 1;
                     }
-                    messageIdsOldestFirst = Object.values(messagesById)
-                        .sort(compareTranscriptMessagesOldestFirst)
+                    messageIdsOldestFirst = sortTranscriptMessagesOldestFirst(Object.values(messagesById))
                         .map((m) => m.id);
                     latestThinkingMessageId = findLatestThinkingMessageId({ idsOldestFirst: messageIdsOldestFirst, messagesById });
                     latestThinkingMessageActivityAtMs = latestThinkingMessageId ? Date.now() : null;
@@ -1060,7 +1302,16 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
 
                 return {
                     ...state,
+                    sessionUserMessageHistory: applySessionUserMessageHistory(state.sessionUserMessageHistory, sessionId,
+                        { messageIdsOldestFirst, messagesById }, null),
                     sessions: updatedSessions,
+                    sessionListRenderableDelta: updatedSessions === state.sessions ? state.sessionListRenderableDelta
+                        : buildNextSessionListRenderableDelta({
+                            previous: state.sessionListRenderableDelta,
+                            changedSessionIds: [], removedSessionIds: [], hydratedSessionIds: [sessionId],
+                            rebuiltSessionListIndex: false, ordinaryMembershipChanges: [],
+                        }),
+                    sessionMessageToolVersion: state.sessionMessageToolVersion + 1,
                     sessionMessages: {
                         ...state.sessionMessages,
                         [sessionId]: {
@@ -1068,6 +1319,14 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                             reducerVersion: agentState ? 1 : 0,
                             messageIdsOldestFirst,
                             messagesById,
+                            latestWorkerUpdates: applyLatestWorkerUpdateChanges({ previous: EMPTY_LATEST_WORKER_UPDATES,
+                                messages: messagesById, changed: Object.values(messagesById) }),
+                            returnedAnswersByRequest: applySessionReturnedAnswerChanges({ previous: undefined,
+                                messages: messagesById, changes: [] }),
+                            executionRunSignalMessageIds: applyExecutionRunSignalChanges(undefined, messagesById, []),
+                            runningToolCallMessageIds: applyRunningToolCallChanges(undefined, messagesById, []),
+                            workflowPromptMessageIds: applyWorkflowPromptChanges(undefined, messagesById, []),
+                            eventEmphasis: applyTranscriptEventEmphasisChanges(undefined, messagesById, []),
                             messageRevisionsById,
                             messagesMap: messagesById,
                             latestThinkingMessageId,
@@ -1088,10 +1347,21 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
 
             return {
                 ...state,
+                sessionUserMessageHistory: applySessionUserMessageHistory(state.sessionUserMessageHistory, sessionId, existingSession, []),
+                sessionMessageToolVersion: state.sessionMessageToolVersion + 1,
                 sessionMessages: {
                     ...state.sessionMessages,
                     [sessionId]: {
                         ...existingSession,
+                        latestWorkerUpdates: applyLatestWorkerUpdateChanges({ previous: existingSession.latestWorkerUpdates,
+                            messages: existingSession.messagesById, changed: [] }),
+                        returnedAnswersByRequest: applySessionReturnedAnswerChanges({ previous: existingSession.returnedAnswersByRequest,
+                            messages: existingSession.messagesById, changes: [] }),
+                        executionRunSignalMessageIds: applyExecutionRunSignalChanges(existingSession.executionRunSignalMessageIds, existingSession.messagesById, []),
+                        runningToolCallMessageIds: applyRunningToolCallChanges(existingSession.runningToolCallMessageIds, existingSession.messagesById, []),
+                        workflowPromptMessageIds: applyWorkflowPromptChanges(existingSession.workflowPromptMessageIds, existingSession.messagesById, []),
+                        eventEmphasis: applyTranscriptEventEmphasisChanges(existingSession.eventEmphasis, existingSession.messagesById, []),
+                        messagesVersion: existingSession.messagesVersion + (existingSession.latestWorkerUpdates === undefined ? 1 : 0),
                         isLoaded: true
                     } satisfies SessionMessages
                 }
@@ -1116,6 +1386,8 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
             return {
                 ...state,
                 sessionMessages: remainingSessionMessages,
+                sessionMessageToolVersion: state.sessionMessageToolVersion + (existingSession ? 1 : 0),
+                sessionUserMessageHistory: removeSessionUserMessageHistory(state.sessionUserMessageHistory, sessionId),
                 sessionMessagesHistoryStartLoaded: remainingHistoryStartLoaded,
             };
         }),
@@ -1143,6 +1415,9 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     ...state.sessionMessages,
                     [sessionId]: createEmptySessionMessages(),
                 },
+                sessionMessageToolVersion: state.sessionMessageToolVersion + 1,
+                sessionUserMessageHistory: applySessionUserMessageHistory(state.sessionUserMessageHistory, sessionId,
+                    { messageIdsOldestFirst: [], messagesById: {} }, null),
             };
         }),
     };

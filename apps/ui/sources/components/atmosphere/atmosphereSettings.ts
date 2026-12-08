@@ -1,5 +1,5 @@
 import { releaseLook, type AtmosphereLookPicture } from '@happier-dev/brand/atmosphere';
-import { DEFAULT_HOME_ATMOSPHERE, HomeAtmosphereSchema, AtmospherePresentationSchema, atmospherePresentation,
+import { DEFAULT_HOME_ATMOSPHERE, HomeAtmosphereSchema, AtmospherePresentationSchema, atmospherePresentation, applyAtmosphereLayoutDefault,
     type HomeAtmosphere, type ProjectAtmosphere, type AtmospherePresentation } from '@happier-dev/protocol/account/settings/accountSettings';
 import { buildBuiltInAccountSettingMutationV1, parseBuiltInAccountSettingValueV1,
     readBuiltInAccountSettingValueV1, readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
@@ -41,7 +41,8 @@ export function readAtmospherePresentationSetting(value: AtmospherePresentation,
 export function editAtmospherePresentationSetting(current: AtmospherePresentation, anchor: string, value: unknown): AtmospherePresentation | null {
     if (anchor === 'appearance.homeAtmosphere') {
         const parsed = AtmospherePresentationSchema.safeParse(value);
-        return parsed.success ? { ...parsed.data, looks: normalizeAtmosphereLooks(parsed.data.looks) } : null;
+        return parsed.success ? applyAtmosphereLayoutDefault(current,
+            { ...parsed.data, looks: normalizeAtmosphereLooks(parsed.data.looks) }) : null;
     }
     const declaration = readBuiltInSettingDeclarationV1(anchor);
     if (!declaration) return null;
@@ -75,7 +76,7 @@ export function homeAtmosphereStorageBinding(anchor: 'appearance.homeAtmosphere'
         },
         mutate: (settings, value) => {
             const parsed = HomeAtmosphereSchema.safeParse(isLooks ? { ...settings.homeAtmosphere, looks: value } : value);
-            return parsed.success ? { homeAtmosphere: normalizeHomeAtmosphere(parsed.data) } : null;
+            return parsed.success ? { homeAtmosphere: normalizeHomeAtmosphere(applyAtmosphereLayoutDefault(settings.homeAtmosphere, parsed.data)) } : null;
         },
     };
 }
@@ -142,7 +143,8 @@ export async function invokeAtmospherePictureOperation(operation: 'add' | 'remov
         if (context.target?.kind === 'public_profile_draft') {
             const draft = context.services?.publicProfileAtmosphereDraft;
             if (!draft?.isCurrent() || draft.serverId !== context.target.serverId) return { status: 'cancelled' };
-            await draft.update(value => context.isCurrent() && draft.isCurrent() ? select(value) : value);
+            await draft.update(value => context.isCurrent() && draft.isCurrent()
+                ? select(value) : value);
         } else if (context.target?.kind === 'project' && projectRows) {
             const { mutateProjectAtmosphereSetting } = await import('./projectAtmosphereSettings');
             const result = await mutateProjectAtmosphereSetting({ rows: projectRows, scope: context.accountScope, target: context.target,
@@ -150,7 +152,8 @@ export async function invokeAtmospherePictureOperation(operation: 'add' | 'remov
             if (result.status !== 'updated') return { status: 'unavailable', reason: result.status === 'conflict'
                 ? 'project_account_mutation_conflict' : 'project_account_unavailable' };
         } else {
-            await context.mutateSettings(settings => ({ homeAtmosphere: select(settings.homeAtmosphere) }));
+            await context.mutateSettings(settings => ({ homeAtmosphere:
+                select(settings.homeAtmosphere) }));
         }
         if (!context.isCurrent()) return { status: 'cancelled' };
         return { status: 'completed', value: { localId } };

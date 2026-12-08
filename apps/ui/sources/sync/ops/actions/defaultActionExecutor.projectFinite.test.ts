@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { readProjectManifestDocument } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
 import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
@@ -12,9 +16,13 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createProjectSetupReviewFixture } from '@/dev/testkit/fixtures/projectSetupReview';
+import { ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
+import { ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { PROJECT_TRUST_ROUTE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createDeferred } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -31,6 +39,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { encodeTerminalStreamBytes } from '@happier-dev/protocol/terminal/stream';
 import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
+import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 
 // Component probes retain the real controller/Actions; only native rendering is substituted.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -66,7 +75,7 @@ const rpcResponses = new Map<string, unknown>();
 let workerStatusReply: (() => Promise<unknown>) | undefined;
 const configureRelay: NonNullable<Parameters<typeof installDisconnectedServerSocketBoundary>[0]> = (socket, serverUrl) => {
     socket.connected = true;
-    socket.emit = vi.fn<typeof socket.emit>((event, ...args) => {
+    socket.emit = vi.fn<typeof socket.emit>((event, ...args: unknown[]) => {
         if (event === SOCKET_RPC_EVENTS.CANCEL) cancellations.push(args[0]);
         return socket;
     });
@@ -148,7 +157,7 @@ function answerExplicitScriptWorkerPlacement(): void {
         definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument(JSON.stringify({
             version: 1, scripts: { check: { execution: 'portable', source: { kind: 'command', command: 'echo checked' } } },
         })) },
-        detection: { entries: [], environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+        detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
     }));
     homes.answer(requesterHomeId, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 1,
         content: { t: 'plain', v: createDefaultWorkspaceExecutionSettingsV1() },
@@ -171,6 +180,7 @@ beforeEach(async () => {
     rpcResponses.set('selected-worker:projects.worker.status', { eligible: true,
         candidate: { serverId, machineId: 'selected-worker' }, load: { kind: 'unknown' }, explanation: 'eligible' });
     await homes.addHome({ name: 'Focused custodian', serverUrl: 'https://finite-custodian.test', accountId: 'custodian' });
+    homes.answer(requesterHomeId, '/v1/account/encryption', { body: AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }) });
     homes.answer(requesterHomeId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     answerOwnMachineActions(requesterHomeId, 'requester');
     const decodeHttpReply = Response.prototype.json;
@@ -189,8 +199,132 @@ beforeEach(async () => {
 afterEach(async () => { restoreHttpReplyDecoder?.(); restoreHttpReplyDecoder = undefined; await homes.reset(); });
 
 describe('Project finite delivery through the default UI Action host', () => {
+    it('composes Team setup through real Actions and opens an editable first task only on request', async () => {
+        const [{ runTeamSetupPlan, openTeamSetupFirstTask },
+            { createFrontDoorActionExecute }, { OpenProjectResultV1Schema },
+            { readNewSessionDraftFromRepository }, { router }] = await Promise.all([
+            import('@/components/teams/setup/teamSetupPlan'), import('./frontDoorRuntimeActionExecutor'),
+            import('@happier-dev/protocol/projects/openProjectV1'),
+            import('@/components/sessions/composer/newSessionDraftRepositoryAdapter'), import('expo-router'),
+        ]);
+        const { useTeamSetupPlan } = await import('@/components/teams/setup/useTeamSetupPlan');
+        const restoreActions = await installRealActionExecutorModuleLoader();
+        try {
+            const scope = { serverId, accountId: 'requester' };
+            // This Team Machine belongs to another custodian. Preserve the real
+            // private Account delivery path and replace only its Home HTTP replies.
+            const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+            const machine = { ...createPlainMachineRowFixture({ id: 'source', accountId: 'custodian' }),
+                installationPublicKey: encodeBase64(installation.publicKey) };
+            homes.answer(requesterHomeId, 'GET /v1/machines/source', { body: { machine } });
+            homes.answer(requesterHomeId, '/v1/actions/projects.open/execution-authorization', { select: body => {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'team-open-root', binding: {
+                    accountId: scope.accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: serverId,
+                    machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'custodian',
+                    accountEncryptionMode: 'plain', actionId: 'projects.open', requestId: request.envelope.requestId,
+                    target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+                } }) };
+            } });
+            const firstResponse = createDeferred<void>();
+            const issuedRequestIds: string[] = [];
+            const opened = OpenProjectResultV1Schema.parse({ kind: 'opened',
+                workspace: { serverId, workspaceId: 'team-project', machineId: 'source', rootPath: '/team/repo' },
+                directory: '/team/repo', setup: 'notRequired' });
+            const refused = OpenProjectResultV1Schema.parse({ kind: 'refused', code: 'project_setup_review_unavailable' });
+            homes.answer(requesterHomeId, '/v1/actions/projects.open', { select: body => {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                issuedRequestIds.push(request.envelope.requestId);
+                const result = issuedRequestIds.length === 2 ? refused : opened;
+                return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.open',
+                    requestId: request.envelope.requestId, execution: { ok: true, result } }),
+                    ...(issuedRequestIds.length === 1 ? { respondAfter: firstResponse.promise } : {}) };
+            } });
+            const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+            const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+            homes.answer(requesterHomeId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({
+                workspaceRefs: [{ id: 'team-project', serverId, machineId: 'source', rootPath: '/team/repo', createdAtMs: 1 }],
+            }) });
+            vi.mocked(router.push).mockClear();
+            const executeAction = createFrontDoorActionExecute(createDefaultActionExecutor());
+            const context = { serverId, expectedAccountId: scope.accountId,
+                surface: 'ui' as const, authority: 'present_user' as const };
+            const controller = await renderHook(() => useTeamSetupPlan(executeAction, context));
+            const prepared = await controller.getCurrent().prepare({
+                target: { serverId, homeId: 'srv_finite_requester', machineId: 'source' },
+                repositories: ['first', 'second', 'third'].map(id => ({ id, input: {
+                    source: { kind: 'source' as const, id, revision: 2, selector: {
+                        provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
+                        repository: { nameWithOwner: `team/${id}` }, protocol: 'https' as const,
+                    } }, materialization: { kind: 'attach' as const },
+                } })), isCurrent: () => true });
+            expect(prepared).toMatchObject({ ok: true });
+            expect(calls).toEqual([]);
+            expect(homes.requestsFor('/v1/actions/projects.open')).toHaveLength(0);
+            if (!prepared?.ok) throw new Error('Team review did not prepare');
+            let retire = () => {};
+            let current = true;
+            let setupPromise!: ReturnType<typeof runTeamSetupPlan>;
+            await act(async () => { setupPromise = controller.getCurrent().run({ plan: prepared.plan,
+                selection: { team: { serverId, teamId: 'joined-team' }, lifetime: { scope, isCurrent: () => current,
+                    onRetire: cancel => { retire = cancel; return { dispose() {} }; } },
+                    sources: ['first', 'second', 'third'].map(id => ({ id, revision: 2, name: `Team ${id}` })), },
+            }); });
+            await vi.waitFor(() => expect(issuedRequestIds).toHaveLength(1));
+            const selected = controller.getCurrent().batch;
+            expect(selected).toMatchObject({ running: true, selection: { team: { serverId, teamId: 'joined-team' },
+                target: { serverId, machineId: 'source' }, repositories: [
+                    { source: { id: 'first', revision: 2, name: 'Team first' } },
+                    { source: { id: 'second', revision: 2, name: 'Team second' } },
+                    { source: { id: 'third', revision: 2, name: 'Team third' } },
+                ] } });
+            expect(selected?.dispatched).toEqual(new Set(['first']));
+            firstResponse.resolve();
+            let setup!: Awaited<ReturnType<typeof runTeamSetupPlan>>;
+            await act(async () => { setup = await setupPromise; });
+            expect(setup).toMatchObject({ completed: false, machine: null, machineSettlement: null, repositories: [
+                { id: 'first', result: { ok: true, result: opened } },
+                { id: 'second', result: { ok: false, errorCode: 'project_setup_review_unavailable', requestId: issuedRequestIds[1] } },
+                { id: 'third', result: { ok: true, result: opened } },
+            ] });
+            expect(homes.requestsFor('/v1/actions/projects.open')).toHaveLength(3);
+            expect(issuedRequestIds).toEqual(selected?.selection.repositories.map(repository => repository.requestId));
+            expect(controller.getCurrent().batch).toMatchObject({ running: false, settlement: setup });
+            current = false;
+            act(() => retire());
+            expect(controller.getCurrent().batch).toBeNull();
+            await controller.unmount();
+            expect(vi.mocked(router.push)).not.toHaveBeenCalled();
+            if (opened.kind !== 'opened') throw new Error('Transport fixture did not open');
+            // The ordinary composer writes into its loaded Account repository.
+            const [{ storage }, { publishAppliedActiveServerSnapshot }, { setActiveServerId }] = await Promise.all([
+                import('@/sync/domains/state/storage'), import('@/sync/runtime/orchestration/appliedActiveServerRuntime'),
+                import('@/sync/domains/server/serverProfiles'),
+            ]);
+            await setActiveServerId(requesterHomeId, { scope: 'device' });
+            publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 1 });
+            storage.getState().activateProfileScope(scope);
+            const { prepareLocalSessionDraftScope } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            await prepareLocalSessionDraftScope(scope);
+            const draft = await openTeamSetupFirstTask({ executeAction, context, project: opened,
+                lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                machineId: 'source', prompt: 'Explore this Team project' });
+            expect(draft).toMatchObject({ kind: 'opened' });
+            if (draft.kind !== 'opened') throw new Error('Editable composer did not open');
+            expect(readNewSessionDraftFromRepository({ scope, draftId: draft.draftId }))
+                .toMatchObject({ input: 'Explore this Team project', selectedMachineId: 'source', selectedPath: '/team/repo' });
+        } finally {
+            restoreActions();
+            const [{ publishAppliedActiveServerRuntimeAvailability }, { resetSessionDraftRepositoryForTests }] = await Promise.all([
+                import('@/sync/runtime/orchestration/appliedActiveServerRuntime'), import('@/sync/ops/sessionDrafts/sessionDraftRepository'),
+            ]);
+            resetSessionDraftRepositoryForTests();
+            publishAppliedActiveServerRuntimeAvailability(false);
+        }
+    });
+
     it.each([
-        { outcome: 'approve', surface: 'agent' }, { outcome: 'reject', surface: 'mcp' },
+        { outcome: 'approve', surface: 'agent' }, { outcome: 'approve', surface: 'cli' }, { outcome: 'reject', surface: 'mcp' },
         { outcome: 'cancel', surface: 'cli' }, { outcome: 'changed', surface: 'agent' },
         { outcome: 'retired', surface: 'agent' },
     ] as const)('routes an agent remembered-setup request through Inbox: $surface / $outcome', async ({ outcome, surface }) => {
@@ -211,13 +345,13 @@ describe('Project finite delivery through the default UI Action host', () => {
             scope: { accountId: 'requester', machineId: 'source' }, state: 'accepted', revision: 1, createdAt: 1,
             title: 'Prepare', cancellation: 'supported', domainRef: { kind: 'projectCommand', purpose: 'setup',
                 serverId, machineId: 'source', workspaceRefId: workspace.workspaceId, cwd: workspace.rootPath, sourceWorkspace: workspace },
-            setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: digest,
-                reviewedEffect: { commands: ['setup'] } },
+            setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required',
+                ...createProjectSetupReviewFixture(['setup'], digest) },
         } }).operation;
         let current = held;
         rpcResponses.set(`source:${ACTION_OPERATION_RPC_METHODS_V2.get}`, { kind: 'found', operation: current });
         homes.answer(requesterHomeId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
-            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'projects.prepare': ['agent', 'mcp', 'cli', 'ui'] } },
+            actionsSettingsV1: { v: 1 },
         } } } });
         storage.getState().activateProjectAccountRowsScope(scope);
         storage.getState().applyProjectAccountRowsForScope(scope, createProjectAccountRowsFixture(scope, { workspaceRefs: [{
@@ -232,7 +366,14 @@ describe('Project finite delivery through the default UI Action host', () => {
             rpcResponses.set(`source:${ACTION_OPERATION_RPC_METHODS_V2.get}`, { kind: 'found', operation: current });
             return { body: { status: 'updated', revision: 1, cursor: 1 } };
         } });
-        const account = await captureLazyActionAccountContext(serverId);
+        if (surface === 'cli' && outcome === 'approve') {
+            // The terminal proposes; the Account UI later decides. Caller input
+            // cannot promote an Account credential into terminal provenance.
+            const provenance = AuthTokenProvenanceSchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' });
+            const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'requester', provenance, tokenEpoch: 0 })))}.signature`;
+            await homes.switchAccount(requesterHomeId, 'requester', { token });
+        }
+        let account = await captureLazyActionAccountContext(serverId);
         try {
             const input = { workspace, phase: 'setup', heldOperationId: held.operationId, expectedEffectDigest: digest, consentScope: 'untilChanged' };
             const executor = createDefaultActionExecutor();
@@ -240,7 +381,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             const caller = { kind: 'session' as const, sessionId: 'requesting-session', starterDepth: 0, turnDepth: 0 };
             const target = { kind: 'machine' as const, machineId: 'source' };
             const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
-            const signed = outcome === 'approve' ? ExternalActionExecutionAuthorizationV1Schema.parse({
+            const signed = outcome === 'approve' && surface !== 'cli' ? ExternalActionExecutionAuthorizationV1Schema.parse({
                 v: 1, token: 'signed-setup-request', binding: { accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
                     serverIdentityId: account.serverIdentityId, machineId: 'source', installationId: 'source-installation',
                     custodianAccountId: 'requester', accountEncryptionMode: 'plain', actionId: 'projects.prepare', requestId, target,
@@ -254,9 +395,33 @@ describe('Project finite delivery through the default UI Action host', () => {
                     installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null };
                 homes.answer(requesterHomeId, '/v1/machines', { body: [machine] });
                 homes.answer(requesterHomeId, 'GET /v1/machines/source', { body: { machine } });
+                // Deferred agent approval returns its receipt to the originating Session.
+                // Keep that cold Home read and Pending delivery real beneath the HTTP boundary.
+                const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
+                const sessionAnswer = { body: { session: createPlainSessionWithDisplayRecordFixture({ id: caller.sessionId,
+                    active: true, metadata: { machineId: 'source', path: '/repo', host: 'tester.local' } }) } };
+                homes.answer(requesterHomeId, `/v2/sessions/${caller.sessionId}`, sessionAnswer);
+                homes.answer(requesterHomeId, `/v2/sessions/${caller.sessionId}?accessProjectionVersion=1`, sessionAnswer);
+                const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+                const { PENDING_INPUT_PROTOCOL_VERSION_V4 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+                const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+                const baseFeatures = createRootLayoutFeaturesResponse();
+                const features = createRootLayoutFeaturesResponse({ capabilities: {
+                    serverIdentity: { serverIdentityId: 'srv_finite_requester' }, session: {
+                        ...baseFeatures.capabilities.session, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V4 },
+                    },
+                } });
+                homes.answer(requesterHomeId, '/v1/features', { body: features });
+                homes.answer(requesterHomeId, '/v1/features/authenticated', { body: features });
+                expect(await getServerFeaturesSnapshot({ serverId, force: true })).toMatchObject({ status: 'ready' });
             }
-            const requested = await executor.execute('projects.prepare', input, { serverId, surface, authority: 'account_automation',
-                actionRequestId: requestId, defaultSessionId: caller.sessionId, defaultSessionMachineId: 'source',
+            const requested = await executor.execute('projects.prepare', input, { serverId, surface,
+                authority: surface === 'cli' && outcome === 'approve' ? 'present_user' : 'account_automation',
+                approvalProfileId: null,
+                actionRequestId: requestId,
+                ...(surface === 'cli' && outcome === 'approve' ? { actionCaller: { kind: 'host' as const },
+                    externalActionTarget: target, executionRunTargetMachineId: 'source' }
+                    : { defaultSessionId: caller.sessionId, defaultSessionMachineId: 'source' }),
                 ...(signed ? { actionCaller: caller, externalActionTarget: target, externalActionExecutionAuthorization: signed,
                     callerPermissionMode: null, sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'turn-1', via: 'action' as const },
                     signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ authorizationToken: args.authorization.token,
@@ -269,6 +434,9 @@ describe('Project finite delivery through the default UI Action host', () => {
             if (typeof artifact?.body !== 'string') throw new Error('Expected inline approval Artifact body');
             const proposal = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
             expect(proposal).toMatchObject({ status: 'open', actionArgs: input, preview: { setupReview: { reviewedEffectDigest: digest } } });
+            if (surface === 'cli' && outcome === 'approve') {
+                expect(proposal.executionOriginV1).toMatchObject({ authority: 'present_user', surface: 'cli', caller: { kind: 'host' } });
+            }
             const { readProjectCommandApproval } = await import('@/components/approvals/ProjectCommandApprovalFacts');
             expect(readProjectCommandApproval(proposal)).toMatchObject({ kind: 'setup', setupReview: { reviewedEffectDigest: digest } });
             expect(homes.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/mutate`)).toEqual([]);
@@ -284,6 +452,15 @@ describe('Project finite delivery through the default UI Action host', () => {
                 rpcResponses.set(`source:${ACTION_OPERATION_RPC_METHODS_V2.get}`, { kind: 'found', operation: current });
             }
             if (outcome === 'retired') rpcResponses.set(`source:${ACTION_OPERATION_RPC_METHODS_V2.get}`, { kind: 'not_found' });
+            if (surface === 'cli' && outcome === 'approve') {
+                account.dispose();
+                await homes.switchAccount(requesterHomeId, 'requester', { token: requesterToken });
+                account = await captureLazyActionAccountContext(serverId);
+            }
+            if (signed) homes.answer(requesterHomeId, `/v2/sessions/${caller.sessionId}/pending`, { select: input => {
+                expect(input).toMatchObject({ localId: `approval-result:${created.artifactId}`, requestedAction: { v: 1, kind: 'enqueue' } });
+                return { body: { requestedAction: { v: 1, kind: 'enqueue' }, pending: { localId: `approval-result:${created.artifactId}` } } };
+            } });
             const decided = await decideApprovalAsInbox(serverId, created.artifactId,
                 outcome === 'changed' || outcome === 'retired' ? 'approve' : outcome);
             expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: {
@@ -291,6 +468,13 @@ describe('Project finite delivery through the default UI Action host', () => {
                     : outcome === 'reject' ? 'rejected' : 'canceled',
             } });
             expect(homes.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/mutate`)).toHaveLength(outcome === 'approve' ? 1 : 0);
+            if (outcome === 'approve') {
+                expect(current.setupReview).toBeUndefined();
+                const settled = await account.fetchArtifact(created.artifactId);
+                if (typeof settled?.body !== 'string') throw new Error('Expected a persisted approval execution receipt');
+                expect(ApprovalRequestV2Schema.parse(JSON.parse(settled.body))).toMatchObject({ status: 'executed', execution: { ok: true } });
+            }
+            if (signed) expect(homes.requestsFor(`/v2/sessions/${caller.sessionId}/pending`)).toHaveLength(1);
             expect(reviewReads()).toHaveLength(outcome === 'approve' ? 4 : outcome === 'changed' ? 3 : outcome === 'retired' ? 2 : 1);
             expect(ownFiniteRelayRequests('projects.prepare')).toEqual([]);
             expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
@@ -333,7 +517,9 @@ describe('Project finite delivery through the default UI Action host', () => {
     it('keeps Script Run admission alive beyond the scoped worker status response cutoff', async () => {
         answerExplicitScriptWorkerPlacement();
         const workspace = { serverId, workspaceId: 'source-workspace', machineId: 'source', rootPath: '/repo' };
-        const details = { kind: 'pendingApproval', code: 'project_setup_effect_changed', reviewedEffectDigest: 'current-effect', reviewedEffect: { commands: ['setup'] } };
+        const details = ProjectSetupConsentFailureDetailsV1Schema.parse({
+            kind: 'pendingApproval', code: 'project_setup_effect_changed', ...createProjectSetupReviewFixture(['setup'], 'current-effect'),
+        });
         response = { ok: false, errorCode: 'project_setup_effect_changed', error: 'project_setup_effect_changed', details };
         let release!: (reply: unknown) => void;
         let issued = false;
@@ -368,30 +554,165 @@ describe('Project finite delivery through the default UI Action host', () => {
             await pending;
         }
     });
-    it('confirms project setup with the catalog human summary, never the agent specification', async () => {
+    it.each(['accepts', 'refuses'] as const)('carries Script Run consent through placement when the selected Worker %s', async disposition => {
+        homes.answer(requesterHomeId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, actions: {
+                'projects.script.run': { approvalRequiredSurfaces: ['ui'] },
+                'projects.inspect': { approvalRequiredSurfaces: ['ui'] },
+            } },
+        } } } });
+        answerExplicitScriptWorkerPlacement();
+        homes.answer(requesterHomeId, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 1,
+            content: { t: 'plain', v: { ...createDefaultWorkspaceExecutionSettingsV1(), unavailable: 'fail' } },
+        } });
+        const workspace = { serverId, workspaceId: 'source-workspace', machineId: 'source', rootPath: '/repo' };
+        const sourceRead = { workspace, read: { kind: 'placement' } };
+        const sourceConfirmation = vi.fn();
+        const source = { machineId: 'source', installationId: 'source-installation' };
+        const worker = { machineId: 'selected-worker', installationId: 'selected-worker-installation' };
+        const canAccept = disposition === 'accepts';
+        await answerExternalActionAccountForHome(homes, serverId, { actionId: 'projects.worker.status', ...worker,
+            additionalMachines: [source], tokenEpoch: 0, requesterInvocation: 'required', execute: () =>
+                ProjectWorkerActionOutputSchemasV1['projects.worker.status'].parse(canAccept
+                    ? rpcResponses.get('selected-worker:projects.worker.status') : {
+                        eligible: false, candidate: null, load: { kind: 'unknown' }, explanation: 'not_accepting',
+                    }),
+        });
+        await answerExternalActionAccountForHome(homes, serverId, { actionId: 'projects.inspect', ...source,
+            additionalMachines: [worker], tokenEpoch: 0, requesterInvocation: 'required', execute: (input, context) => {
+                sourceConfirmation(context.invocation?.presentUserConfirmation);
+                expect(input).toEqual(sourceRead);
+                return ProjectDefinitionInspectOutputSchema.parse(
+                    rpcResponses.get(`source:${getActionSpec('projects.inspect').bindings!.rpcMethod}`));
+            },
+        });
+        const accepted = ProjectCommandActionOutputV1Schema.parse({ operation: {
+            version: 1, operationId: 'script-op', actionId: 'projects.script.run',
+            scope: { accountId: 'requester', machineId: worker.machineId }, state: 'accepted',
+            revision: 1, createdAt: 1, title: 'Run script', cancellation: 'supported',
+            domainRef: { kind: 'projectCommand', purpose: 'script', serverId, machineId: worker.machineId,
+                workspaceRefId: workspace.workspaceId, cwd: workspace.rootPath, sourceWorkspace: workspace },
+        } });
+        await answerExternalActionAccountForHome(homes, serverId, { actionId: 'projects.script.run', ...worker,
+            additionalMachines: [source], tokenEpoch: 0, requesterInvocation: 'required', execute: (input, context) => {
+                expect(input).toMatchObject({ workspace });
+                expect(context.authorization.binding.workspaceSyncAdmission).toMatchObject({
+                    sourceWorkspaceRefId: workspace.workspaceId, source,
+                });
+                return accepted;
+            },
+        });
+        const confirm = vi.fn<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>(
+            async review => review.actionId === 'projects.script.run');
+        const result = await createDefaultActionExecutor({ presentUserActionConfirmation: confirm }).execute('projects.script.run', {
+            workspace, selection: { kind: 'named', name: 'check' },
+            choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'selected-worker' } },
+        }, { serverId, surface: 'ui', authority: 'present_user', actionRequestId: 'script-worker-consent' });
+
+        expect(result).toMatchObject(canAccept ? { ok: true, result: accepted } : { ok: false, errorCode: 'not_accepting',
+            details: { kind: 'no_worker_can_accept', reason: 'not_accepting', unavailable: 'fail' },
+        });
+        expect(homes.requestsFor('/v1/actions/projects.script.run')).toHaveLength(canAccept ? 1 : 0);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(sourceConfirmation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            actionId: 'projects.inspect', target: { kind: 'machine', machineId: 'source' },
+            inputDigest: computeActionInputApprovalDigestV1('projects.inspect', sourceRead),
+        }));
+    });
+
+    it('cancels project setup when the native confirmation presenter declines without dispatch', async () => {
         homes.answer(requesterHomeId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1 },
         } } } });
-        foreignDisclosure.mockResolvedValueOnce(false);
         const actionId = 'projects.prepare';
-        const spec = getActionSpec(actionId);
-        const result = await createDefaultActionExecutor().execute(actionId, {
+        const input = {
             workspace: { serverId, workspaceId: 'source-workspace', machineId: 'source', rootPath: '/repo' },
             phase: 'setup',
-        }, { serverId, surface: 'ui', authority: 'present_user' });
+        };
+        // Replace only the native person's choice, retaining Action admission and delivery.
+        const confirmation = vi.fn(async () => false);
+        const result = await createDefaultActionExecutor({ presentUserActionConfirmation: confirmation }).execute(actionId, input,
+            { serverId, surface: 'ui', authority: 'present_user' });
 
         expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
-        expect(foreignDisclosure).toHaveBeenCalledOnce();
-        const [title, body] = foreignDisclosure.mock.calls[0] ?? [];
-        expect(title).toBe(`${spec.title} · Finite requester`);
-        expect(body).toBe(spec.inputHints?.description);
-        expect(body).not.toBe(spec.description);
-        expect(body).not.toContain(actionId);
-        expect(body).not.toMatch(/waiver/i);
+        expect(confirmation).toHaveBeenCalledWith(expect.objectContaining({ actionId, input }));
+        expect(foreignDisclosure).not.toHaveBeenCalled();
         expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(0);
     });
 
-    it.each(['invalid_json', 'mismatched', 'mismatched_refusal', 'outcome_unknown', 'pre_open_refusal'] as const)('keeps original Open custody after HTTP settlement: %s', async settlement => {
+    it.each((['projects.prepare', 'projects.script.run', 'projects.compute.exec'] as const).flatMap(actionId =>
+        (['canonical', 'profileAlias'] as const).flatMap(homeInput =>
+            (['confirm', 'decline'] as const).map(decision => ({ actionId, homeInput, decision })))))(
+        'carries the native finite review through original Account HTTP delivery: $actionId / $homeInput / $decision', async ({ actionId, homeInput, decision }) => {
+        homes.answer(requesterHomeId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } },
+        } } } });
+        const workspace = { serverId: homeInput === 'canonical' ? serverId : requesterHomeId,
+            workspaceId: 'source-workspace', machineId: 'source', rootPath: '/repo' };
+        const input = actionId === 'projects.prepare'
+            ? { workspace, phase: 'setup', heldOperationId: 'held-setup', expectedEffectDigest: 'a'.repeat(64), consentScope: 'thisTime' }
+            : actionId === 'projects.script.run' ? { workspace, selection: { kind: 'named', name: 'check' }, choice: { kind: 'primary' } }
+                : { workspace, executable: 'make', argv: ['check'], cwd: '/repo', choice: { kind: 'primary' } };
+        const canonicalInput = { ...input, workspace: { ...workspace, serverId } };
+        answerExplicitScriptWorkerPlacement();
+        rpcResponses.set(`source:${getActionSpec('projects.inspect').bindings!.rpcMethod}`, ProjectDefinitionInspectOutputSchema.parse({
+            definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument(JSON.stringify({
+                version: 1, scripts: { check: { execution: 'portable', source: { kind: 'command', command: 'echo checked' } } },
+            })) },
+            detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+            setupReview: createProjectSetupReviewFixture(['setup']),
+        }));
+        const accepted = ProjectCommandActionOutputV1Schema.parse({ operation: {
+            version: 1, operationId: 'held-setup', actionId,
+            scope: { accountId: 'requester', machineId: 'source' }, state: 'accepted', revision: 2, createdAt: 1,
+            title: 'Prepare', cancellation: 'supported', domainRef: { kind: 'projectCommand',
+                purpose: actionId === 'projects.prepare' ? 'setup' : actionId === 'projects.script.run' ? 'script' : 'exec',
+                serverId, machineId: 'source', workspaceRefId: workspace.workspaceId, cwd: workspace.rootPath, sourceWorkspace: canonicalInput.workspace },
+        } });
+        let reviewDigest: string | undefined;
+        let receivedConfirmation: unknown;
+        let receivedInput: unknown;
+        let receivedTarget: unknown;
+        let reviewedInput: unknown;
+        const confirmation = vi.fn<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>(async review => {
+            reviewedInput = review.input;
+            reviewDigest = computeActionReviewDigestV1(actionId, { actionArgs: review.input, preview: review.preview });
+            return decision === 'confirm';
+        });
+        const refusal = { errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' };
+        await answerExternalActionAccountForHome(homes, serverId, { actionId, machineId: 'source', tokenEpoch: 0,
+            requesterInvocation: 'optional', failure: result => result === refusal ? refusal : null,
+            execute: (value, context) => {
+                receivedInput = value;
+                receivedTarget = context.target;
+                receivedConfirmation = context.invocation?.presentUserConfirmation;
+                if (!receivedConfirmation) return refusal;
+                return accepted;
+            },
+        });
+        const result = await createDefaultActionExecutor({ presentUserActionConfirmation: confirmation }).execute(actionId, input,
+            { serverId, surface: 'ui', authority: 'present_user', actionRequestId: 'native-held-setup' });
+
+        expect(confirmation, JSON.stringify(result)).toHaveBeenCalledTimes(1);
+        expect(reviewDigest).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(reviewedInput).toEqual(canonicalInput);
+        if (decision === 'decline') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(0);
+            expect(homes.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/mutate`)).toHaveLength(0);
+            return;
+        }
+        expect(receivedInput, JSON.stringify({ result,
+            requests: homes.requests.map(row => ({ serverId: row.serverId, path: row.path })) })).toEqual(canonicalInput);
+        expect(receivedTarget).toEqual({ kind: 'machine', machineId: 'source' });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: accepted });
+        expect(receivedConfirmation).toMatchObject({ actionId, inputDigest: computeActionInputApprovalDigestV1(actionId, canonicalInput),
+            requestId: 'native-held-setup', accountId: 'requester', serverId: 'srv_finite_requester',
+            target: { kind: 'machine', machineId: 'source' }, reviewDigest });
+        expect(homes.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/mutate`)).toHaveLength(0);
+    });
+
+    it.each(['confirmed_opened', 'managed_opened', 'different_managed_installation', 'invalid_json', 'mismatched', 'mismatched_refusal', 'outcome_unknown', 'acknowledged_502', 'pre_open_refusal'] as const)('keeps original Open custody after HTTP settlement: %s', async settlement => {
         const [{ createProjectOpenController }, { createSessionDraftRepository }, { createSessionDraftCipher },
             { captureLazyActionAccountContext }] = await Promise.all([
             import('@/components/projects/activation/projectOpenController'),
@@ -400,17 +721,19 @@ describe('Project finite delivery through the default UI Action host', () => {
             import('./actionAccountContext'),
         ]);
         homes.answer(requesterHomeId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
-            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'projects.open': ['ui'] } },
+            actionsSettingsV1: settlement === 'confirmed_opened' ? { v: 1 }
+                : { v: 1, approvalWaivedSurfaces: { 'projects.open': ['ui'] } },
         } } } });
         // Own non-finite Open uses its incumbent RPC. Foreign custody is the
         // reachable Account HTTP path whose lost acknowledgement must not replay.
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+        const installationId = 'source-installation';
         const machine = { ...createPlainMachineRowFixture({ id: 'source', accountId: 'custodian' }), ...omitRunnerClaim(ExternalActionMachineBootstrapV1Schema.parse({
             id: 'source', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-            installationId: 'source-installation',
+            installationId,
             dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
             access: { custodian: { accountId: 'custodian', displayName: 'Custodian' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-        })), installationPublicKey: encodeBase64(installation.publicKey) };
+        })), installationId, installationPublicKey: encodeBase64(installation.publicKey) };
         homes.answer(requesterHomeId, '/v1/machines', { body: [machine] });
         homes.answer(requesterHomeId, 'GET /v1/machines/source', { body: { machine } });
         homes.answer(requesterHomeId, '/v1/actions/projects.open/execution-authorization', { select: body => {
@@ -430,7 +753,7 @@ describe('Project finite delivery through the default UI Action host', () => {
         const repository = createSessionDraftRepository({
             scope, syncEnabled: true,
             randomUUID: () => `00000000-0000-4000-8000-${String(mutationSequence++).padStart(12, '0')}`,
-            storage: { getString: key => storage.get(key), set: (key, value) => storage.set(key, value), delete: key => storage.delete(key) },
+            storage: { getString: key => storage.get(key), getAllKeys: () => [...storage.keys()], set: (key, value) => storage.set(key, value), delete: key => storage.delete(key) },
             cipher: createSessionDraftCipher({ accountMode: 'plain', accountCryptoMaterial: null,
                 getSessionContext: () => { throw new Error('Open cannot create a Session'); }, randomBytes: size => new Uint8Array(size) }),
             // Authenticated retained draft storage/CAS is the persistence boundary;
@@ -443,14 +766,43 @@ describe('Project finite delivery through the default UI Action host', () => {
                     return { status: 'updated', record: draftRow };
                 } },
         });
-        const input = { serverId, machineId: 'source', source: { kind: 'folder' as const, path: '/repo' }, materialization: { kind: 'attach' as const } };
+        const targetManaged = settlement === 'managed_opened' || settlement === 'different_managed_installation'
+            ? { managedId: 'accepted-guest', controller: { machineId: 'source', installationId } } : undefined;
+        const input = { serverId, machineId: 'source', source: { kind: 'folder' as const, path: '/repo' },
+            materialization: { kind: 'attach' as const, ...(targetManaged ? { targetManaged } : {}) } };
         let effects = 0;
+        let carriedConfirmation: unknown;
+        let openingRequestId: string | undefined;
         rejectOpenJson = settlement === 'invalid_json';
         homes.answer(requesterHomeId, '/v1/actions/projects.open', { select: body => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            openingRequestId = request.envelope.requestId;
+            if (targetManaged) {
+                expect(request.envelope).toMatchObject({ input });
+                effects += 1;
+                return { body: { v: 1, actionId: 'projects.open', requestId: request.envelope.requestId,
+                    execution: { ok: true, result: { kind: 'opened', workspace: { v: 2, kind: 'managed',
+                        serverId, workspaceId: 'confirmed-project', rootPath: '/repo', ...targetManaged,
+                        ...(settlement === 'different_managed_installation' ? {
+                            controller: { ...targetManaged.controller, installationId: 'other-installation' },
+                        } : {}),
+                    }, directory: '/repo', setup: 'notRequired' } } } };
+            }
+            if (settlement === 'confirmed_opened') {
+                carriedConfirmation = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
+                    purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId,
+                    serverIdentityId: 'srv_finite_requester', installationPrivateKey: installation.secretKey,
+                    includeInvocation: true })?.invocation?.presentUserConfirmation;
+                effects += 1;
+                return { body: { v: 1, actionId: 'projects.open', requestId: request.envelope.requestId,
+                    execution: { ok: true, result: { kind: 'opened', workspace: {
+                        serverId, machineId: 'source', workspaceId: 'confirmed-project', rootPath: '/repo',
+                    }, directory: '/repo', setup: 'approvalRequired' } } } };
+            }
             if (settlement === 'pre_open_refusal') return { status: 409,
                 body: { error: 'invalid_request', code: 'target_unavailable', requestId: request.envelope.requestId } };
             effects += 1;
+            if (settlement === 'acknowledged_502') return { status: 502 };
             if (settlement === 'mismatched_refusal') return { status: 409,
                 body: { error: 'invalid_request', code: 'target_unavailable', requestId: 'another-open' } };
             return { body: { v: 1, actionId: 'projects.open',
@@ -467,6 +819,24 @@ describe('Project finite delivery through the default UI Action host', () => {
             const settlementCode = snapshot.result && 'errorCode' in snapshot.result ? snapshot.result.errorCode
                 : snapshot.result && 'kind' in snapshot.result ? snapshot.result.kind : 'no_result';
             expect(homes.requestsFor('/v1/actions/projects.open'), settlementCode).toHaveLength(1);
+            if (settlement === 'managed_opened') {
+                expect(snapshot).toMatchObject({ uncertainInput: null, result: { kind: 'opened',
+                    workspace: { kind: 'managed', ...targetManaged } } });
+                expect(navigation).toEqual([snapshot.result]);
+                expect(effects).toBe(1);
+                return;
+            }
+            if (settlement === 'confirmed_opened') {
+                expect(carriedConfirmation).toEqual({ actionId: 'projects.open',
+                    inputDigest: computeActionInputApprovalDigestV1('projects.open', getActionSpec('projects.open').inputSchema.parse(input)),
+                    requestId: openingRequestId, accountId: 'requester', serverId: 'srv_finite_requester',
+                    target: { kind: 'machine', machineId: 'source' } });
+                expect(snapshot).toMatchObject({ uncertainInput: null, result: { kind: 'opened' } });
+                expect(navigation).toEqual([snapshot.result]);
+                expect(effects).toBe(1);
+                expect(foreignDisclosure).not.toHaveBeenCalled();
+                return;
+            }
             if (settlement === 'pre_open_refusal') {
                 expect(snapshot.uncertainInput, settlementCode).toBeNull();
                 expect(snapshot.result, settlementCode).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
@@ -529,7 +899,7 @@ describe('Project finite delivery through the default UI Action host', () => {
                     check: { execution: 'portable', memoryDemand: scriptDemand, source: { kind: 'command', command: 'echo checked' } },
                 },
             })) },
-            detection: { entries: [], environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+            detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
         }));
         homes.answer(requesterHomeId, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: { enabled, destination: { kind: 'machine', machineId: 'selected-worker' }, unavailable: 'ask',
@@ -539,7 +909,7 @@ describe('Project finite delivery through the default UI Action host', () => {
         expect(inspection.definition.document).toMatchObject({ status: 'valid', manifest: {
             workspace: { memoryDemand: workspaceDemand }, scripts: { check: { memoryDemand: scriptDemand } },
         } });
-        const screen = await renderScreen(React.createElement(ProjectScriptsBody, { workspace, presentation: 'widget', testID: 'scripts' }));
+        const screen = await renderScreen(React.createElement(ProjectScriptsBody, { workspace, presentation: 'rail', testID: 'scripts' }));
         try {
             await vi.waitFor(() => expect(screen.findAllByType(ProjectScriptRow)[0]?.props.defaultChoice).toEqual(enabled
                 ? { kind: 'primary' } : { kind: 'workers', destination: { kind: 'machine', machineId: 'selected-worker' } }));
@@ -558,7 +928,22 @@ describe('Project finite delivery through the default UI Action host', () => {
         } finally { await act(async () => screen.unmount()); disposeExecutor(); }
     });
 
-    it.each(['page', 'widget'] as const)('retains the picked worker through an unchanged inspection refresh before %s Run', async presentation => withPopoverWebGlobals(async () => {
+    it('shows Overview Script status without admitting a Run or opening a worker picker', async () => {
+        const disposeExecutor = await installRealActionExecutorModuleLoader();
+        const { ProjectScriptsBody } = await import('@/components/projects/projectSetup/ProjectScriptsBody');
+        const workspace = { serverId, workspaceId: 'source-workspace', machineId: 'source', rootPath: '/repo' };
+        answerExplicitScriptWorkerPlacement();
+        const screen = await renderScreen(React.createElement(ProjectScriptsBody, { workspace, presentation: 'widget', testID: 'scripts' }));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('scripts.script:check')).not.toBeNull());
+            expect(screen.findByTestId('scripts.script:check.run')).toBeNull();
+            expect(screen.findByTestId('scripts.script:check.run.target')).toBeNull();
+            expect(ownFiniteRelayRequests('projects.script.run')).toEqual([]);
+            expect(calls.some(call => call.request.method === 'selected-worker:projects.worker.status')).toBe(false);
+        } finally { await screen.unmount(); disposeExecutor(); }
+    });
+
+    it.each(['page', 'rail'] as const)('retains the picked worker through an unchanged inspection refresh before %s Run', async presentation => withPopoverWebGlobals(async () => {
         const { reportPopoverContentLayout } = await import('@/dev/testkit/harness/popoverHarness');
         const { ProjectScriptsBody, ProjectScriptsContent } = await import('@/components/projects/projectSetup/ProjectScriptsBody');
         const { WorkerDestinationPicker } = await import('@/components/projects/workers/WorkerDestinationPicker');
@@ -620,7 +1005,7 @@ describe('Project finite delivery through the default UI Action host', () => {
         rpcResponses.set(`source:${inspectionMethod}`, ProjectDefinitionInspectOutputSchema.parse({
             definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument(JSON.stringify({
                 version: 1, scripts: { check: { execution: 'portable', source: { kind: 'command', command: 'echo checked' } } },
-            })) }, detection: { entries: [], environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+            })) }, detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
         }));
         homes.answer(requesterHomeId, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: { enabled: true, destination: { kind: 'pool', poolId: '10000000-0000-4000-8000-000000000001', selection: 'ask' },
@@ -649,7 +1034,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             }) })]);
             expect(hook.getCurrent().choiceRequired).toBeNull();
         } finally { await hook.unmount(); }
-        const screen = await renderScreen(React.createElement(ProjectScriptsBody, { workspace, presentation: 'widget', testID: 'scripts' }));
+        const screen = await renderScreen(React.createElement(ProjectScriptsBody, { workspace, presentation: 'rail', testID: 'scripts' }));
         try {
             await vi.waitFor(() => expect(screen.findAllByTestId('scripts.script:check.run').length).toBeGreaterThan(0));
             await screen.pressByTestIdAsync('scripts.script:check.run');
@@ -685,19 +1070,25 @@ describe('Project finite delivery through the default UI Action host', () => {
         const controller = await renderHook(() => useProjectScriptsController(workspace, () => {},
             useServerCredentialAccountScopeBindings(requestedHomes).get(serverId) ?? null));
         let deciding: Promise<unknown> | undefined;
+        let settled = false;
         try {
             await vi.waitFor(() => expect(controller.getCurrent().ready).toBe(true));
-            act(() => { deciding = controller.getCurrent().prepare('reviewed-setup-effect', 'thisTime'); });
+            act(() => { deciding = controller.getCurrent().prepare('reviewed-setup-effect', 'thisTime').then(result => {
+                settled = true;
+                return result;
+            }); });
             await vi.waitFor(() => expect(controller.getCurrent().approvalId).not.toBeNull());
             const artifactId = controller.getCurrent().approvalId!;
-            expect(router.push).toHaveBeenLastCalledWith(buildApprovalHref(artifactId, serverId));
+            await vi.waitFor(() => expect(router.push).toHaveBeenLastCalledWith(buildApprovalHref(artifactId, serverId)));
             expect(ownFiniteRelayRequests('projects.prepare')).toEqual([]);
-            await act(async () => { await decideApprovalAsInbox(serverId, artifactId, 'reject'); });
+            expect(await decideApprovalAsInbox(serverId, artifactId, 'reject'))
+                .toMatchObject({ ok: true, result: { status: 'rejected' } });
+            await vi.waitFor(() => expect(settled).toBe(true));
             await act(async () => { await deciding; });
             expect(controller.getCurrent().pendingKeys).toEqual({});
             expect(controller.getCurrent().failure).toMatchObject({ code: 'approval_rejected' });
             expect(ownFiniteRelayRequests('projects.prepare')).toEqual([]);
-        } finally { await controller.unmount(); disposeExecutor(); await deciding; }
+        } finally { await controller.unmount(); disposeExecutor(); }
     });
 
     it.each((['projects.prepare', 'projects.script.run', 'projects.compute.exec', 'action.operations.cancel'] as const).flatMap(actionId =>
@@ -723,7 +1114,7 @@ describe('Project finite delivery through the default UI Action host', () => {
         homes.answer(requesterHomeId, '/v1/actions/approval.request.decide', { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
             return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide', requestId: envelope.requestId,
-                execution: { ok: false, errorCode: 'fixture_machine_refusal', error: 'fixture_machine_refusal' } }) };
+                execution: { ok: false, effectAttempted: false, errorCode: 'fixture_machine_refusal', error: 'fixture_machine_refusal' } }) };
         } });
         try {
             const workspace = { serverId, workspaceId: 'source-workspace', machineId: 'source', rootPath: '/repo' };
@@ -743,7 +1134,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             const proposal = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
             const prepareAdmissions = ownFiniteRelayRequests('projects.prepare').length;
             expect(await decideApprovalAsInbox(serverId, created.artifactId, 'approve'))
-                .toMatchObject({ ok: false, errorCode: 'fixture_machine_refusal' });
+                .toMatchObject({ ok: false, effectAttempted: false, errorCode: 'fixture_machine_refusal' });
             expect(proposal.actionArgs).toEqual(input);
             expect(proposal.executionOriginV1).toMatchObject({ serverIdentityId: account.serverIdentityId, machineId });
             const requests = homes.requestsFor('/v1/actions/approval.request.decide');
@@ -771,7 +1162,10 @@ describe('Project finite delivery through the default UI Action host', () => {
         // The exact Machine read is the same Home discovery (a532f4a1e0), so it no longer binds the Machine either.
         homes.answer(requesterHomeId, 'GET /v1/machines/source', { body: { machine: null } });
         expect(await decideApprovalAsInbox(serverId, approval.artifactId, 'approve'))
-            .toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+            .toMatchObject({ ok: false, effectAttempted: false, errorCode: 'admission_unavailable' });
+        const retained = JSON.parse(homes.artifacts(requesterHomeId).readPlainBody(approval.artifactId) ?? 'null');
+        expect(retained).toMatchObject({ status: 'approved' });
+        expect(retained.execution).toBeUndefined();
         expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([]);
         expect(calls).toEqual([]);
     });
@@ -886,7 +1280,7 @@ describe('Project finite delivery through the default UI Action host', () => {
                 serverId: capturedServerId, machineId, workspaceRefId: workspace.workspaceId, cwd: workspace.rootPath } } })
             : actionId === 'projects.inspect' ? ProjectDefinitionInspectOutputSchema.parse({
                 definition: { basis: { kind: 'absent' }, document: null },
-                detection: { entries: [], environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+                detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
             }) : actionId === 'projects.manifest.update' ? { status: 'refused', code: 'write_failed' }
             : actionId === 'projects.open' ? { kind: 'opened', workspace, directory: '/repo', setup: 'notRequired' }
             : { ok: true, terminalId: 'unsealed-bypass', reused: false };
@@ -933,10 +1327,11 @@ describe('Project finite delivery through the default UI Action host', () => {
         homes.answer(requesterHomeId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'projects.prepare': ['ui'] } },
         } } } });
-        response = { ok: false, errorCode: 'project_setup_consent_required', error: 'project_setup_consent_required', details: {
-            kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest,
-            reviewedEffect: { commands: ['setup'] }, consentScope,
-        } };
+        const setupReview = ProjectSetupConsentFailureDetailsV1Schema.parse({
+            kind: 'pendingApproval', code: 'project_setup_consent_required',
+            ...createProjectSetupReviewFixture(['setup'], reviewedEffectDigest), consentScope,
+        });
+        response = { ok: false, errorCode: 'project_setup_consent_required', error: 'project_setup_consent_required', details: setupReview };
         const project = { serverId, projectId: 'accepted-project' };
         if (consentScope === 'untilChanged') {
             const scope = { serverId, accountId: 'requester' };
@@ -950,8 +1345,7 @@ describe('Project finite delivery through the default UI Action host', () => {
                 scope: { accountId: 'requester', machineId: 'source' }, state: 'accepted', revision: 1, createdAt: 1,
                 title: 'Prepare', cancellation: 'supported', domainRef: { kind: 'projectCommand', purpose: 'setup',
                     serverId, machineId: 'source', workspaceRefId: workspace.workspaceId, cwd: workspace.rootPath, sourceWorkspace: workspace },
-                setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest,
-                    reviewedEffect: { commands: ['setup'] }, consentScope },
+                setupReview,
             } }).operation;
             let issued = held;
             const operationReadMethod = `source:${ACTION_OPERATION_RPC_METHODS_V2.get}`;
@@ -989,6 +1383,9 @@ describe('Project finite delivery through the default UI Action host', () => {
                     .toMatchObject({ operationId: 'remembered-setup', setupReview: { reviewedEffectDigest } }));
                 onChanged.mockClear();
             }
+            // The mounted operation follows its owner separately from the
+            // foreground consent decision tested here.
+            const callsBeforeDecision = calls.length;
             await act(async () => {
                 await controller.getCurrent().prepare(reviewedEffectDigest, consentScope);
             });
@@ -1013,7 +1410,11 @@ describe('Project finite delivery through the default UI Action host', () => {
                         scope: { accountId: 'requester', machineId: 'source' } }),
                 });
                 expect(controller.getCurrent().setupOperation?.snapshot.setupReview).toBeUndefined();
-                expect(calls).toEqual([expect.objectContaining({ token: requesterToken, request: expect.objectContaining({
+                // Resolve the retained invocation once, then refresh its executable review
+                // before remembering Trust and observe that same invocation after the write.
+                expect(calls.slice(callsBeforeDecision)).toEqual([expect.objectContaining({ token: requesterToken, request: expect.objectContaining({
+                    method: `source:${ACTION_OPERATION_RPC_METHODS_V2.get}`, params: { operationId: 'remembered-setup' },
+                }) }), expect.objectContaining({ token: requesterToken, request: expect.objectContaining({
                     method: `source:${ACTION_OPERATION_RPC_METHODS_V2.get}`, params: { operationId: 'remembered-setup', refreshSetupReview: true },
                 }) }), expect.objectContaining({ token: requesterToken, request: expect.objectContaining({
                     method: `source:${ACTION_OPERATION_RPC_METHODS_V2.get}`, params: { operationId: 'remembered-setup', refreshSetupReview: true },
@@ -1111,7 +1512,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument(JSON.stringify({
                 version: 1, scripts: { build: { source: { kind: 'command', command: 'build' } } },
             })) },
-            detection: { entries: [], environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+            detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
         }));
         homes.answer(alias, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: createDefaultWorkspaceExecutionSettingsV1() },
@@ -1144,7 +1545,9 @@ describe('Project finite delivery through the default UI Action host', () => {
         answerExplicitScriptWorkerPlacement();
         const input = { workspace: { serverId, workspaceId: 'source-workspace', machineId: 'source', rootPath: '/repo' },
             selection: { kind: 'named', name: 'check' }, choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'selected-worker' } } };
-        const details = { kind: 'pendingApproval', code: 'project_setup_effect_changed', reviewedEffectDigest: 'current-effect', reviewedEffect: { commands: ['setup'] } };
+        const details = ProjectSetupConsentFailureDetailsV1Schema.parse({
+            kind: 'pendingApproval', code: 'project_setup_effect_changed', ...createProjectSetupReviewFixture(['setup'], 'current-effect'),
+        });
         response = { ok: false, errorCode: 'project_setup_effect_changed', error: 'project_setup_effect_changed', details };
         const executor = createDefaultActionExecutor();
         const client = createProjectManifestActionClient({ workspace: input.workspace, expectedAccountId: 'requester',
@@ -1203,7 +1606,7 @@ describe('Project finite delivery through the default UI Action host', () => {
         if (!inspectionMethod || !statusMethod) throw new Error('Missing canonical project RPC binding');
         rpcResponses.set(`source:${inspectionMethod}`, ProjectDefinitionInspectOutputSchema.parse({
             definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument(bytes) },
-            detection: { entries: [], environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+            detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
         }));
         homes.answer(requesterHomeId, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: { enabled: true, destination, unavailable: 'fail', allowAdHoc: false, scriptOverrides: {}, services: {} } },

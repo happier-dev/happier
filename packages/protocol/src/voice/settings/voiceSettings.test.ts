@@ -12,9 +12,94 @@ import { VoiceLocalConversationSchema } from './localConversation.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { BoundedLegacyJsonValueSchema } from '../../account/settings/catalog/legacyJson.js';
 import { VoiceProviderSettingsEnvelopeV1Schema } from '../realtime/providerSettings.js';
+import { BUILT_IN_SETTINGS_METADATA_V1 } from '../../actions/settings/builtInSettingsMetadata.js';
 
 describe('shared Voice settings owner', () => {
   const owner = createVoiceSettingsOwner({ bundledContributions: [] });
+
+  it('uses normal approval policy for a new Voice Agent and keeps released Voice Agents read-only', () => {
+    const fresh = owner.readLocalConversationVoiceSettings(owner.voiceSettingsParse({}));
+    expect(fresh.agent.permissionIntent).toBe('default');
+    const retained = owner.voiceSettingsParse({ providers: { local_conversation: { schemaVersion: 1,
+      config: { agent: { permissionIntent: 'read-only' } } } } });
+    expect(owner.readLocalConversationVoiceSettings(retained).agent.permissionIntent).toBe('read-only');
+    // The released 0.2 schema defaulted permissionPolicy to read_only.
+    for (const permissionPolicy of ['read_only', 'no_tools', 'default', undefined]) {
+      const legacy = owner.voiceSettingsParse({
+        providerId: 'local_conversation',
+        adapters: { local_conversation: { agent: { permissionPolicy } } },
+      });
+      expect(owner.readLocalConversationVoiceSettings(legacy).agent.permissionIntent).toBe('read-only');
+    }
+  });
+
+  it('projects a released direct selection without a stored adapter config', () => {
+    const voice = owner.voiceSettingsParse({ providerId: 'local_direct' });
+    expect(voice.providerId).toBe('local_conversation');
+    expect(owner.readLocalConversationVoiceSettings(voice).conversationMode).toBe('direct_session');
+  });
+
+  it('projects active 0.2 direct speech into the conversation pipeline and keeps the configured Agent', () => {
+    const voice = owner.voiceSettingsParse({
+      providerId: 'local_direct',
+      adapters: {
+        local_direct: { stt: { provider: 'device' }, handsFree: { enabled: true }, networkTimeoutMs: 42_000 },
+        local_conversation: { conversationMode: 'agent', agent: { chatModelId: 'configured-model', permissionPolicy: 'no_tools' } },
+      },
+    });
+    expect(voice.providerId).toBe('local_conversation');
+    expect(owner.readLocalConversationVoiceSettings(voice)).toMatchObject({
+      conversationMode: 'direct_session', networkTimeoutMs: 42_000, stt: { provider: 'device' },
+      handsFree: { enabled: true }, agent: { chatModelId: 'configured-model', permissionIntent: 'read-only' },
+    });
+  });
+
+  it('keeps audible waiting cues opt-in and persists the deliberate preference', () => {
+    expect(owner.voiceSettingsParse({}).audibleWaitingCue).toBe(false);
+    for (const audibleWaitingCue of [true, false]) {
+      const voice = owner.voiceSettingsParse({ audibleWaitingCue });
+      expect(owner.voiceSettingsParse(JSON.parse(JSON.stringify(voice))).audibleWaitingCue).toBe(audibleWaitingCue);
+    }
+  });
+
+  it('uses one conversation lifetime preference and migrates both retained warm policies to continuity', () => {
+    // ui-web-v0.2.19 (63829e3cd6a8f1f48b10891af0c8b2313e51ac7e),
+    // apps/ui/sources/sync/domains/settings/voiceSettings.ts:177-178.
+    expect(owner.readLocalConversationVoiceSettings(owner.voiceSettingsParse({})).agent.rootSessionPolicy).toBe('continue');
+    expect(owner.readLocalConversationVoiceSettings(owner.voiceSettingsParse({})).agent).not.toHaveProperty('maxWarmRoots');
+    for (const rootSessionPolicy of ['single', 'keep_warm', 'continue', 'new']) {
+      const voice = owner.voiceSettingsParse({ providers: { local_conversation: { schemaVersion: 1,
+        config: { agent: { rootSessionPolicy, maxWarmRoots: 5, idleTtlSeconds: 99 } } } } });
+      const config = owner.readLocalConversationVoiceSettings(voice);
+      expect(config.agent.rootSessionPolicy).toBe(rootSessionPolicy === 'new' ? 'new' : 'continue');
+      expect(config.agent.idleTtlSeconds).toBe(99);
+      expect(config.agent).not.toHaveProperty('maxWarmRoots');
+      expect(voice.providers.local_conversation?.config).toMatchObject({ agent: { idleTtlSeconds: 99 } });
+      expect(voice.providers.local_conversation?.config).not.toHaveProperty('agent.maxWarmRoots');
+      expect(owner.readLocalConversationVoiceSettings(owner.voiceSettingsParse(JSON.parse(JSON.stringify(voice))))
+        .agent.rootSessionPolicy).toBe(rootSessionPolicy === 'new' ? 'new' : 'continue');
+      if (rootSessionPolicy === 'single' || rootSessionPolicy === 'keep_warm') {
+        const migrated = owner.voiceSettingsParse({ adapters: { local_conversation: {
+          agent: { rootSessionPolicy, maxWarmRoots: 5, idleTtlSeconds: 99 },
+        } } });
+        expect(owner.readLocalConversationVoiceSettings(migrated).agent).toMatchObject({
+          rootSessionPolicy: 'continue', idleTtlSeconds: 99,
+        });
+        expect(migrated.providers.local_conversation?.config).not.toHaveProperty('agent.maxWarmRoots');
+      }
+    }
+  });
+
+  it('omits the retired warm-root limit from analytics and portable preference discovery', () => {
+    const analytics = owner.projectVoiceSettingsAnalytics({ providers: { local_conversation: {
+      schemaVersion: 1, config: { agent: { rootSessionPolicy: 'keep_warm', maxWarmRoots: 5 } },
+    } } });
+    expect(analytics.localConversationAgentRootSessionPolicy).toBe('continue');
+    expect(analytics).not.toHaveProperty('localConversationAgentMaxWarmRootsBucket');
+    const anchors = BUILT_IN_SETTINGS_METADATA_V1.map(setting => setting.anchor);
+    expect(anchors).not.toContain('voiceConversations.maxWarmRoots');
+    expect(anchors).toContain('voiceConversations.rootSessionPolicy');
+  });
 
   it('defaults Voice request decisions on and preserves an explicit opt-out', () => {
     expect(owner.voiceSettingsParse({}).canApproveRequests).toBe(true);
@@ -25,11 +110,11 @@ describe('shared Voice settings owner', () => {
     }
   });
 
-  it('defaults both neural speech roles to June Zipformer while retaining explicit pack choices', () => {
+  it('retains June for Conversations and waits for a Dictation execution choice before selecting a neural model', () => {
     const june = 'sherpa-onnx-streaming-zipformer-en-2023-06-26';
     const fresh = owner.voiceSettingsParse({});
     expect(owner.readLocalConversationVoiceSettings(fresh).stt.localNeural.assetId).toBe(june);
-    expect(fresh.dictation.stt.localNeural.assetId).toBe(june);
+    expect(fresh.dictation.stt.localNeural.assetId).toBeNull();
     for (const assetId of ['sherpa-onnx-streaming-zipformer-en-20M-2023-02-17',
       'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8', null]) {
       const stored = owner.voiceSettingsParse({
@@ -41,7 +126,7 @@ describe('shared Voice settings owner', () => {
         } },
       });
       expect(owner.readLocalConversationVoiceSettings(stored).stt.localNeural.assetId).toBe(assetId);
-      expect(stored.dictation.stt.localNeural.assetId).toBe(assetId);
+      expect(stored.dictation.stt.localNeural.assetId).toBe(assetId ?? june);
       expect(stored.dictation.sttBinding).toBe('same_as_local');
     }
   });
@@ -116,11 +201,14 @@ describe('shared Voice settings owner', () => {
     expect(owner.voiceSettingsParse({ credentialBindings: [{ ...binding, credentialSource: { kind: 'retired' } }] }).credentialBindings).toEqual([]);
   });
 
-  it('reads predecessor credential carriers with retired fields', () => {
-    expect(parsePredecessorVoiceCredentialBindings({ credentialBindings: [{ providerId: 'openai_compat',
-      credentialBindings: { account: { chat_api_key: 'secret-id' }, retired: true }, retired: true }] })).toEqual([{
-      providerId: 'openai_compat', credentialBindings: { account: { chat_api_key: 'secret-id' } },
-    }]);
+  it('reads all 65 predecessor credential carriers with retired fields', () => {
+    const bindings = Array.from({ length: 65 }, (_, index) => ({
+      providerId: `example.voice/provider-${index}`,
+      credentialBindings: { account: { chat_api_key: `secret-${index}` } },
+    }));
+    expect(parsePredecessorVoiceCredentialBindings({ credentialBindings: bindings.map(binding => ({
+      ...binding, credentialBindings: { ...binding.credentialBindings, retired: true }, retired: true,
+    })) })).toEqual(bindings);
   });
 
   it('classifies retained legacy credential material through the same tolerant binding projection', () => {

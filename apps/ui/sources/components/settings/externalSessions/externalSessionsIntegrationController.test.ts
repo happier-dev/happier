@@ -1136,6 +1136,75 @@ describe('externalSessionsIntegrationController', () => {
         await hook.unmount();
     });
 
+    it.each(['before', 'during'] as const)(
+        'continues the current inventory when a row mutation settles %s loading more',
+        async (timing) => {
+            const stalePage = createDeferred<Awaited<ReturnType<ExternalSessionsHookManagementTransport['status']>>>();
+            const nextPage = {
+                ok: true,
+                rows: [{ agent, status: { state: 'installed_enabled', installationId: 'installation-2' } }],
+                nextCursor: null,
+                diagnostics: [],
+            } as const;
+            const status = vi.fn<ExternalSessionsHookManagementTransport['status']>()
+                .mockResolvedValueOnce({
+                    ok: true,
+                    rows: [{ agent, status: { state: 'installed_enabled', installationId: 'installation-1' } }],
+                    nextCursor: 'page-2',
+                    diagnostics: [],
+                });
+            if (timing === 'during') {
+                status.mockImplementationOnce(() => stalePage.promise);
+            }
+            status.mockResolvedValueOnce(nextPage);
+            const transport = {
+                status,
+                install: vi.fn(),
+                disable: vi.fn<ExternalSessionsHookManagementTransport['disable']>().mockResolvedValue({
+                    ok: true,
+                    status: { state: 'installed_disabled', installationId: 'installation-1' },
+                }),
+                enable: vi.fn(),
+                uninstall: vi.fn(),
+            };
+            const hook = await renderHook(() => useExternalSessionsIntegrationController({
+                machineId: 'machine-1',
+                projectionGeneration: 1,
+                transport,
+            }));
+            const integration = hook.getCurrent().integrations?.[0];
+            const operations = hook.getCurrent().operations;
+            if (!integration || !operations) throw new Error('Expected installed integration');
+
+            let pendingPage: Promise<void> | undefined;
+            if (timing === 'during') {
+                act(() => {
+                    pendingPage = hook.getCurrent().loadMoreInventory();
+                });
+            }
+            await act(async () => await operations.disable(integration));
+            if (pendingPage) {
+                stalePage.resolve(nextPage);
+                await act(async () => await pendingPage);
+            }
+            expect(hook.getCurrent().integrations).toMatchObject([
+                { installationId: 'installation-1', state: 'installed_disabled' },
+            ]);
+            expect(hook.getCurrent().hasMoreInventory).toBe(true);
+
+            await act(async () => await hook.getCurrent().loadMoreInventory());
+
+            expect(hook.getCurrent().integrations).toMatchObject([
+                { installationId: 'installation-1', state: 'installed_disabled' },
+                { installationId: 'installation-2', state: 'installed_enabled' },
+            ]);
+            expect(hook.getCurrent().hasMoreInventory).toBe(false);
+            expect(status.mock.calls.map(([input]) => 'cursor' in input ? input.cursor : undefined))
+                .toEqual(timing === 'during' ? [undefined, 'page-2', 'page-2'] : [undefined, 'page-2']);
+            await hook.unmount();
+        },
+    );
+
     it('does not append an older continuation after an explicit root refresh becomes current', async () => {
         const staleContinuation = createDeferred<Awaited<ReturnType<ExternalSessionsHookManagementTransport['status']>>>();
         const status = vi.fn<ExternalSessionsHookManagementTransport['status']>()

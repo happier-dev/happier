@@ -1,34 +1,38 @@
-import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PluginCollectionContractReadRequestV1Schema, PluginCollectionContractReadResultV1Schema, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema, PluginCollectionForgetRequestV1Schema, PluginCollectionForgetResultV1Schema, PluginCollectionMutationErrorV1Schema, PluginCollectionMutationResultV1Schema, PluginCollectionQueryRequestV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionReadErrorV1Schema, resolveEffectivePluginCollectionLimitsV1, resolvePluginCollectionIdentityTagV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionIndexScalarValueV1, type PluginCollectionMutationConflictV1, type PluginCollectionRelationRestrictionContinuationV1, type PluginCollectionEffectiveLimitsV1, type PluginCollectionMutationOperationV1, type PluginCollectionMutationRequestMeasurementV1, type PluginCollectionMutationResultEntryV1, type PluginCollectionProjectionV1, type PluginCollectionQueryRangeV1, type PluginCollectionQuotaDimensionV1, type PluginCollectionRowV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PluginCollectionContractReadRequestV1Schema, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema, PluginCollectionForgetRequestV1Schema, PluginCollectionForgetResultV1Schema, PluginCollectionMutationErrorV1Schema, PluginCollectionMutationResultV1Schema, PluginCollectionQueryRequestV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionReadErrorV1Schema, resolveEffectivePluginCollectionLimitsV1, resolvePluginCollectionIdentityTagV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionIndexScalarValueV1, type PluginCollectionMutationConflictV1, type PluginCollectionRelationRestrictionContinuationV1, type PluginCollectionEffectiveLimitsV1, type PluginCollectionMutationOperationV1, type PluginCollectionMutationRequestMeasurementV1, type PluginCollectionMutationResultEntryV1, type PluginCollectionProjectionV1, type PluginCollectionQueryRangeV1, type PluginCollectionQuotaDimensionV1, type PluginCollectionRowV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { PluginCollectionRowIdV1Schema } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
 import { compilePluginJsonSchema, createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1, type PluginCollectionLogicalMutationV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import { doesPluginCollectionContractMatchRefV1 as contractMatchesRef, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import type {
     PluginAccountCollectionDefinition,
     PluginAccountCollectionValue,
+    PluginCollectionSharing,
 } from '@happier-dev/plugin-sdk/collections';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { isDataKeyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { fetchAccountEncryptionIdentity, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
+import { fetchAccountEncryptionIdentity, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { apiSocket } from '@/sync/api/session/apiSocket';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
+import { readPluginAccountAvailabilityCursor } from '@/sync/domains/plugins/availability/availabilityCursor';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     resolveAccountStoredContentCompatibilityHeaders,
@@ -41,6 +45,7 @@ import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 
 import { watchActivePluginCollectionChanges } from './pluginCollectionChangeWatch';
+import { parseCollectionContractReadResult, prepareCollectionContractSchema, readHeldCollectionContract } from './collectionContractSchema';
 
 export type ActivePluginCollectionUnavailableReasonV1 =
     | AccountStoredContentCompatibilityUnavailableReason
@@ -147,6 +152,7 @@ export type ActivePluginCollectionForgetOutcomeV1 =
 export type ActivePluginCollectionQueryInputV1 = Readonly<{
     indexId: string;
     prefix?: readonly PluginCollectionIndexScalarValueV1[];
+    prefixes?: readonly (readonly PluginCollectionIndexScalarValueV1[])[];
     range?: PluginCollectionQueryRangeV1;
     order: 'asc' | 'desc';
     cursor?: string;
@@ -155,22 +161,7 @@ export type ActivePluginCollectionQueryInputV1 = Readonly<{
 
 export type ActivePluginCollectionMutationInputV1<
     TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition> = PluginAccountCollectionValue<PluginAccountCollectionDefinition>,
-> =
-    | Readonly<{
-        kind: 'put';
-        expectedRevision: number | 'absent';
-        value: TValue;
-    }>
-    | Readonly<{
-        kind: 'delete';
-        rowId: string;
-        expectedRevision: number;
-    }>
-    | Readonly<{
-        kind: 'assert';
-        rowId: string;
-        expectedRevision: number;
-    }>;
+> = PluginCollectionLogicalMutationV1<TValue>;
 
 export type ActivePluginCollectionOperationOptionsV1 = Readonly<{
     signal?: AbortSignal;
@@ -209,6 +200,8 @@ export type ActivePluginCollectionClientForContractRefOutcomeV1<
 export type ActivePluginCollectionClientV1<
     TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition> = PluginAccountCollectionValue<PluginAccountCollectionDefinition>,
 > = Readonly<{
+    sharing: PluginCollectionSharing<TValue>;
+    listSharedIdentities: ReturnType<typeof createPluginCollectionSharingClientV1<TValue>>['sharedIdentities'];
     /**
      * Derive this collection's Account-mode-aware identity value for one field
      * the admitted contract declares as a mode-derived identity. The contract,
@@ -263,9 +256,10 @@ export type ActivePluginCollectionClientV1<
 /** Shared direct-UI Data operation foundation; only sibling Data owners import it. */
 export type PreparedCollectionOperation = Readonly<{
     lifetime: ActiveServerAccountScopeLifetime;
-    serverSnapshot: ReturnType<typeof getActiveServerSnapshot>;
+    serverSnapshot: ReturnType<typeof getActiveServerSnapshot> | null;
     authority: Awaited<ReturnType<typeof captureServerRequestAuthorityForServerAccountScope>>;
     encryptionMode: 'plain' | 'e2ee';
+    encryptionIdentity: Awaited<ReturnType<typeof fetchAccountEncryptionIdentity>>;
     material: AccountScopedCryptoMaterial | null;
     headers: Headers;
     signal: AbortSignal;
@@ -280,6 +274,12 @@ export type PreparedCollectionOperationOutcome =
 
 type CollectionHttpObservation = Readonly<{ ok: boolean; httpStatus: number; body: unknown }>;
 const collectionHttpReads = createScopedResolutionSingleFlight<CollectionHttpObservation>();
+const plainIdentityReads = createScopedResolutionSingleFlight<Awaited<ReturnType<typeof fetchAccountEncryptionIdentity>>>();
+type CollectionReadRefusals = Readonly<{ revision: number; contracts: Set<string> }>;
+const collectionReadRefusals = new WeakMap<ActiveServerAccountScopeLifetime, CollectionReadRefusals>();
+const updateRequired: CollectionHttpObservation = Object.freeze({
+    ok: false, httpStatus: 409, body: Object.freeze({ error: 'collection_update_required' }),
+});
 
 /** Raw Collection reads only; each borrower retains its admission, mode and content opening. */
 export async function readPluginCollectionHttpResponse(input: Readonly<{
@@ -288,10 +288,31 @@ export async function readPluginCollectionHttpResponse(input: Readonly<{
     init: Readonly<{ method: 'GET' | 'POST'; headers: HeadersInit; body?: string; signal?: AbortSignal }>;
     encryptionMode?: 'plain' | 'e2ee';
     fresh?: boolean;
+    /** Exact exposed reader admission, shared by get, query, contract and hosted UI query. */
+    reader?: Readonly<{ lifetime: ActiveServerAccountScopeLifetime; ref: PluginCollectionContractRefV1 }>;
 }>): Promise<CollectionHttpObservation> {
-    const consume = async (response: Response): Promise<CollectionHttpObservation> => ({
-        ok: response.ok, httpStatus: response.status, body: await response.json().catch(() => null),
-    });
+    const reader = input.reader;
+    let refusals: CollectionReadRefusals | undefined;
+    let contractKey: string | undefined;
+    if (reader?.lifetime.isCurrent() && !input.init.signal?.aborted) {
+        const revision = readPluginAccountAvailabilityCursor(reader.lifetime.scope) ?? -1;
+        refusals = collectionReadRefusals.get(reader.lifetime);
+        if (!refusals || revision > refusals.revision) {
+            refusals = { revision, contracts: new Set() };
+            collectionReadRefusals.set(reader.lifetime, refusals);
+        }
+        contractKey = createCanonicalJsonSigningInput([reader.ref.pluginId, reader.ref.collectionId, reader.ref.contractDigest]);
+        if (refusals.contracts.has(contractKey)) return updateRequired;
+    }
+    const consume = async (response: Response): Promise<CollectionHttpObservation> => {
+        const body: unknown = await response.json().catch(() => null);
+        if (response.status === 409 && refusals && contractKey && reader?.lifetime.isCurrent()) {
+            const parsed = PluginCollectionReadErrorV1Schema.safeParse(body);
+            // A late response belongs to the Availability revision that issued it.
+            if (parsed.success && parsed.data.error === 'collection_update_required') refusals.contracts.add(contractKey);
+        }
+        return { ok: response.ok, httpStatus: response.status, body };
+    };
     const transport = input.authority.readTransport;
     const requestInit = (signal = input.init.signal) => withAccountStoredContentCompatibilityRequestDeclaration(
         { ...input.init, signal }, PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION);
@@ -300,9 +321,11 @@ export async function readPluginCollectionHttpResponse(input: Readonly<{
     const headers = [...new Headers(input.init.headers)].sort(([left], [right]) => left.localeCompare(right));
     const body: unknown = input.init.body === undefined ? null : JSON.parse(input.init.body);
     const key = createCanonicalJsonSigningInput([transportKey, input.path, input.init.method,
-        body, headers, input.encryptionMode ?? null]);
+        body, headers, input.encryptionMode ?? null,
+        ...(refusals ? [refusals.revision] : [])]);
+    const scope = transport.scope ?? transportKey;
     return await collectionHttpReads.run(key, signal => transport.read(input.path, requestInit(signal), undefined, consume),
-        { scope: transport.scope ?? transportKey, signal: input.init.signal, fresh: input.fresh });
+        { scope, signal: input.init.signal, fresh: input.fresh });
 }
 
 function unavailable(reason: ActivePluginCollectionUnavailableReasonV1): ActivePluginCollectionUnavailableV1 {
@@ -326,12 +349,14 @@ function rejected(
 
 function isScopeAndServerCurrent(
     lifetime: ActiveServerAccountScopeLifetime,
-    serverSnapshot: ReturnType<typeof getActiveServerSnapshot>,
+    serverSnapshot: ReturnType<typeof getActiveServerSnapshot> | null,
 ): ActivePluginCollectionUnavailableReasonV1 | null {
     if (!lifetime.isCurrent()) return 'account-scope-changed';
-    const current = getActiveServerSnapshot();
-    if (current.serverId !== serverSnapshot.serverId || current.generation !== serverSnapshot.generation) {
-        return 'server-generation-changed';
+    if (serverSnapshot) {
+        const current = getActiveServerSnapshot();
+        if (current.serverId !== serverSnapshot.serverId || current.generation !== serverSnapshot.generation) {
+            return 'server-generation-changed';
+        }
     }
     return null;
 }
@@ -347,53 +372,29 @@ function resolveCurrentAccountMaterial(input: Readonly<{
     mode: 'plain' | 'e2ee';
     contentKeyFingerprint: string | null;
     credentials?: AuthCredentials;
+    serverId: string;
 }>): AccountScopedCryptoMaterial | null {
-    if (input.mode === 'plain') return null;
-    if (!input.credentials || !input.contentKeyFingerprint) return null;
-    try {
-        const material = resolveAccountScopedCryptoMaterialFromCredentials(input.credentials);
-        const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
-            accountEncryptionMode: 'e2ee',
-            material,
-            ...(isDataKeyAuthCredentials(input.credentials)
-                ? {
-                    dataKeyPublicKey: decodeBase64(
-                        input.credentials.encryption.publicKey,
-                        'base64',
-                    ),
-                }
-                : {}),
-        });
-        return convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-            snapshot.contentPublicKeyFingerprint,
-        ) === input.contentKeyFingerprint
-            ? material
-            : null;
-    } catch {
-        return null;
-    }
+    if (input.mode === 'plain' || !input.credentials) return null;
+    return resolveCurrentAccountScopedCryptoMaterialSnapshot({
+        credentials: input.credentials,
+        serverId: input.serverId,
+        accountCurrentness: { mode: input.mode, contentKeyFingerprint: input.contentKeyFingerprint },
+    })?.material ?? null;
 }
 
 export async function prepareCollectionOperation(
     options: ActivePluginCollectionOperationOptionsV1 | undefined,
     accountLifetime?: ActiveServerAccountScopeLifetime,
     invocationSignal?: AbortSignal,
-    usage: AccountEncryptionReadUsage = 'fresh-authority',
+    freshPlainIdentity = false,
 ): Promise<PreparedCollectionOperationOutcome> {
     if (options?.signal?.aborted || invocationSignal?.aborted) return unavailable('operation-cancelled');
     const lifetime = accountLifetime ?? captureActiveServerAccountScopeLifetime();
     if (!lifetime) return unavailable('no-active-account-scope');
     if (!lifetime.isCurrent()) return unavailable('account-scope-changed');
-    const serverSnapshot = getActiveServerSnapshot();
-    if (serverSnapshot.serverId !== lifetime.scope.serverId) return unavailable('server-generation-changed');
-    const compatibility = resolveAccountStoredContentCompatibilityHeaders(
-        { 'Content-Type': 'application/json' },
-        {
-            serverUrl: serverSnapshot.serverUrl,
-            declaration: PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-        },
-    );
-    if (compatibility.status === 'unavailable') return compatibility;
+    // An explicit Account lifetime owns its Home independently of UI focus.
+    const serverSnapshot = accountLifetime ? null : getActiveServerSnapshot();
+    if (serverSnapshot && serverSnapshot.serverId !== lifetime.scope.serverId) return unavailable('server-generation-changed');
 
     const callerCancellation = mergeAbortSignals([options?.signal, invocationSignal]);
     const callerSignal = callerCancellation.signal;
@@ -418,6 +419,14 @@ export async function prepareCollectionOperation(
             activeRequest: (path, init, options) => apiSocket.request(path, init, options),
         });
         const capturedAuthority = authority;
+        const compatibility = resolveAccountStoredContentCompatibilityHeaders({ 'Content-Type': 'application/json' }, {
+            serverUrl: capturedAuthority.context.targetServerUrl,
+            declaration: PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+        });
+        if (compatibility.status === 'unavailable') {
+            await release();
+            return compatibility;
+        }
         const currentnessAfterAuthority = isScopeAndServerCurrent(lifetime, serverSnapshot);
         if (currentnessAfterAuthority) {
             await release();
@@ -429,14 +438,27 @@ export async function prepareCollectionOperation(
         }
 
         const credentials = capturedAuthority.context.credentials ?? { token: capturedAuthority.context.token };
-        const currentness = await fetchAccountEncryptionIdentity(credentials, {
-            // The captured request retains its exact Home/credential observation;
-            // wrapping it would erase that binding. Writers and exact witnesses
-            // retain fresh authority unless a read explicitly selects identity.
-            request: capturedAuthority.request,
-            signal: controller.signal,
-            usage,
-        });
+        // A delayed Plain→E2EE push must not mint an unkeyed persistent identity.
+        // Share only overlapping reads; the pending-only owner forgets on settle.
+        const freshIdentity = freshPlainIdentity
+            && readAccountEncryptionObservationBinding(capturedAuthority.request, credentials)?.peek()?.mode === 'plain';
+        const transport = capturedAuthority.readTransport;
+        const currentness = freshIdentity && transport
+            ? await plainIdentityReads.run(transport.key, signal => fetchAccountEncryptionIdentity(credentials, {
+                usage: 'fresh-authority', signal,
+                // Retain the neutral physical carrier through body consumption;
+                // no initiating borrower's release or signal owns this read.
+                request: (path, init, options) => transport.read(path, init, options, async response =>
+                    new Response(response.body === null ? null : await response.arrayBuffer(), {
+                        status: response.status, statusText: response.statusText, headers: response.headers,
+                    })),
+            }), { scope: [lifetime, transport.scope ?? transport.key], signal: controller.signal })
+            : await fetchAccountEncryptionIdentity(credentials, {
+                request: capturedAuthority.request,
+                ...(transport ? { readTransport: transport } : {}),
+                signal: controller.signal,
+                usage: freshIdentity ? 'fresh-authority' : 'identity',
+            });
         const currentnessAfterRead = isScopeAndServerCurrent(lifetime, serverSnapshot);
         if (currentnessAfterRead) {
             await release();
@@ -450,6 +472,7 @@ export async function prepareCollectionOperation(
             mode: currentness.mode,
             contentKeyFingerprint: currentness.contentKeyFingerprint,
             credentials: capturedAuthority.context.credentials,
+            serverId: lifetime.scope.serverId,
         });
         if (currentness.mode === 'e2ee' && !material) {
             await release();
@@ -462,6 +485,7 @@ export async function prepareCollectionOperation(
                 serverSnapshot,
                 authority: capturedAuthority,
                 encryptionMode: currentness.mode,
+                encryptionIdentity: currentness,
                 material,
                 headers: compatibility.headers,
                 signal: controller.signal,
@@ -486,6 +510,7 @@ export async function requestCollectionOperation(input: Readonly<{
     kind?: 'read' | 'mutation';
     /** Exact mutation/absence witnesses cannot borrow an earlier ordinary observation. */
     fresh?: boolean;
+    readerRef?: PluginCollectionContractRefV1;
     options?: ActivePluginCollectionOperationOptionsV1;
 }>): Promise<
     | Readonly<{ status: 'response'; ok: boolean; httpStatus: number; body: unknown }>
@@ -506,6 +531,9 @@ export async function requestCollectionOperation(input: Readonly<{
     }
     const beforeRequest = getPreparedCollectionOperationCurrentness(input.operation);
     if (beforeRequest) return unavailable(beforeRequest);
+    const credentials = input.operation.authority.context.credentials ?? { token: input.operation.authority.context.token };
+    const observation = readAccountEncryptionObservationBinding(input.operation.authority.request, credentials);
+    const observedIdentity = observation?.peek();
     // The prepared operation signal only carries the cancellation known when the
     // operation was prepared. A per-request signal — a transaction's composed
     // participant cancellation, for example — reaches the transport only if it
@@ -527,7 +555,8 @@ export async function requestCollectionOperation(input: Readonly<{
         const response = input.kind === 'read'
             ? await readPluginCollectionHttpResponse({ authority: input.operation.authority, path: input.path,
                 init: { method, headers: new Headers(init.headers), ...(serializedBody === undefined ? {} : { body: serializedBody }),
-                    signal: cancellation.signal }, encryptionMode: input.operation.encryptionMode, fresh: input.fresh })
+                    signal: cancellation.signal }, encryptionMode: input.operation.encryptionMode, fresh: input.fresh,
+                reader: input.readerRef ? { lifetime: input.operation.lifetime, ref: input.readerRef } : undefined })
             : await (async (): Promise<CollectionHttpObservation> => {
                 const result = await input.operation.authority.request(input.path, init,
                     input.kind === 'mutation' ? { onIssued: () => { mutationIssued = true; } } : undefined);
@@ -544,6 +573,13 @@ export async function requestCollectionOperation(input: Readonly<{
             input.operation.serverSnapshot,
         );
         if (input.kind !== 'mutation' && currentnessAfterBody) return unavailable(currentnessAfterBody);
+        const refusal = !response.ok ? PluginCollectionReadErrorV1Schema.safeParse(body) : null;
+        if (refusal?.success && refusal.data.error === 'collection_content_mode_mismatch'
+            && observedIdentity && observation?.peek() === observedIdentity) {
+            // The server refused this admitted identity. Withdraw it once, without
+            // replacing a newer push or fetching until another reader needs it.
+            invalidateAccountEncryptionModeCache({ serverId: input.operation.authority.scope.serverId });
+        }
         return { status: 'response', ok: response.ok, httpStatus: response.httpStatus, body };
     } catch {
         // An interrupted mutation stays outcome-unknown: cancelling the request
@@ -581,7 +617,11 @@ export function encodePluginCollectionLogicalValue<TValue extends PluginAccountC
     value: TValue;
     encryptionMode: 'plain' | 'e2ee';
     material: AccountScopedCryptoMaterial | null;
+    sourceRow?: PluginCollectionRowV1;
 }>): EncodedPluginCollectionLogicalValueV1 | null {
+    const resourceDataKey = input.sourceRow?.encryptedDataKey
+        ? openCollectionResourceKey(input.sourceRow.encryptedDataKey, input.material) : null;
+    if (input.sourceRow?.content.t === 'encrypted' && input.sourceRow.content.k === 'collection' && !resourceDataKey) return null;
     const encoded = encodePluginCollectionLogicalValueV1({
         contract: input.contract,
         isValidLogicalValue: (value) => isValidPluginJsonSchemaValue(input.validate, value),
@@ -589,6 +629,7 @@ export function encodePluginCollectionLogicalValue<TValue extends PluginAccountC
         encryptionMode: input.encryptionMode,
         material: input.material,
         randomBytes: getRandomBytes,
+        ...(resourceDataKey ? { resourceDataKey } : {}),
     });
     return encoded.status === 'encoded'
         ? {
@@ -618,6 +659,8 @@ export function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plug
         row: input.row,
         encryptionMode: input.encryptionMode,
         material: input.material,
+        resourceDataKey: input.row.encryptedDataKey
+            ? openCollectionResourceKey(input.row.encryptedDataKey, input.material) ?? undefined : undefined,
     });
     return decoded.status === 'decoded'
         ? Object.freeze({
@@ -628,6 +671,15 @@ export function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plug
         : null;
 }
 
+/** Resource wraps use the Account's existing recipient identity and envelope codec. */
+function openCollectionResourceKey(envelope: string, material: AccountScopedCryptoMaterial | null): Uint8Array | null {
+    if (!material) return null;
+    try {
+        return openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope, 'base64'),
+            recipientSecretKeyOrSeed: resolveAccountContentSecretKey(material) });
+    } catch { return null; }
+}
+
 function isLogicalCollectionValue<TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(
     validate: ReturnType<typeof compilePluginJsonSchema>,
     value: unknown,
@@ -635,9 +687,9 @@ function isLogicalCollectionValue<TValue extends PluginAccountCollectionValue<Pl
     return isValidPluginJsonSchemaValue(validate, value);
 }
 
-function mapReadError(value: unknown): ActivePluginCollectionUnavailableV1 | ActivePluginCollectionRejectedV1 {
+function mapReadError(value: unknown, httpStatus: number): ActivePluginCollectionUnavailableV1 | ActivePluginCollectionRejectedV1 {
     const parsed = PluginCollectionReadErrorV1Schema.safeParse(value);
-    if (!parsed.success) return unavailable('response-invalid');
+    if (!parsed.success) return unavailable(httpStatus >= 500 ? 'transport-unavailable' : 'response-invalid');
     switch (parsed.data.error) {
         case 'collection_unavailable':
             return unavailable('collection-unavailable');
@@ -706,15 +758,7 @@ function mapEncodeFailure(
         : rejected('collection_mutation_invalid');
 }
 
-export function contractMatchesRef(
-    contract: NormalizedPluginAccountCollectionContractV1,
-    ref: PluginCollectionContractRefV1,
-): boolean {
-    return contract.pluginId === ref.pluginId
-        && contract.collectionId === ref.collectionId
-        && contract.schemaVersion === ref.schemaVersion
-        && contract.contractDigest === ref.contractDigest;
-}
+export { doesPluginCollectionContractMatchRefV1 as contractMatchesRef } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 
 /**
  * Resolves one immutable release-admitted contract through the canonical Data
@@ -732,13 +776,13 @@ export async function createActivePluginCollectionClientForContractRef<
     /** The bound facade's current release admission, rechecked before effects. */
     assertAdmitted?: () => void;
     signal?: AbortSignal;
-    /** Writer admission is fresh by default; read-only callers may share pending raw acquisition. */
+    /** Exact Data reads bypass pending acquisition sharing; Account identity stays admitted. */
     fresh?: boolean;
 }>): Promise<ActivePluginCollectionClientForContractRefOutcomeV1<TValue>> {
-    const request = PluginCollectionContractReadRequestV1Schema.safeParse({ ref: input.ref });
+    const held = readHeldCollectionContract(input.ref);
+    const request = PluginCollectionContractReadRequestV1Schema.safeParse({ ref: input.ref, ...(held ? { omitContract: true } : {}) });
     if (!request.success) return rejected('collection_query_invalid');
-    const prepared = await prepareCollectionOperation(input.options, input.accountLifetime, input.signal,
-        input.fresh === false ? 'identity' : 'fresh-authority');
+    const prepared = await prepareCollectionOperation(input.options, input.accountLifetime, input.signal);
     if (prepared.status === 'unavailable') return prepared;
     try {
         input.assertAdmitted?.();
@@ -746,23 +790,24 @@ export async function createActivePluginCollectionClientForContractRef<
             operation: prepared.operation,
             path: PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1,
             kind: 'read',
-            fresh: input.fresh ?? true,
+            readerRef: request.data.ref,
+            fresh: input.fresh,
             body: request.data,
             options: input.options,
         });
         if (response.status === 'unavailable') return response;
-        if (!response.ok) return mapReadError(response.body);
-        const result = PluginCollectionContractReadResultV1Schema.safeParse(response.body);
-        if (!result.success || !contractMatchesRef(result.data.contract, request.data.ref)) {
+        if (!response.ok) return mapReadError(response.body, response.httpStatus);
+        const result = parseCollectionContractReadResult(response.body, held);
+        if (!result || !contractMatchesRef(result.contract, request.data.ref)) {
             return unavailable('response-invalid');
         }
         return {
             status: 'ready',
-            access: result.data.access,
-            contract: result.data.contract,
+            access: result.access,
+            contract: result.contract,
             client: createActivePluginCollectionClient<TValue>({
-                contract: result.data.contract,
-                access: result.data.access,
+                contract: result.contract,
+                access: result.access,
                 accountLifetime: input.accountLifetime,
                 assertAdmitted: input.assertAdmitted,
                 signal: input.signal,
@@ -775,7 +820,7 @@ export async function createActivePluginCollectionClientForContractRef<
 
 /**
  * Direct UI adapter for one already-admitted collection contract. It has no
- * store, retry loop, persistence, or independent Account lifecycle: callers
+ * retry loop, persistence, or independent Account lifecycle: callers
  * receive the server's exact CAS result and use the shared AccountChange
  * wakeup to decide when their own desired state needs reconciliation.
  */
@@ -790,11 +835,14 @@ export function createActivePluginCollectionClient<
     assertAdmitted?: () => void;
     signal?: AbortSignal;
 }>): ActivePluginCollectionClientV1<TValue> {
-    const validate = compilePluginJsonSchema(params.contract.schema);
-    const storedReadSchema = createStoredReadSchema(createPluginJsonSchemaZodValueAdapter(params.contract.schema));
-    const prepare = async (options?: ActivePluginCollectionOperationOptionsV1, usage: AccountEncryptionReadUsage = 'fresh-authority') => {
+    // Compiled on first use by a row read or a value validation, never at
+    // creation: an operation that materializes no row and validates no value
+    // (an absent get, an empty page, a watch) does not need the schema.
+    let preparedSchema: ReturnType<typeof prepareCollectionContractSchema> | undefined;
+    const contractSchema = () => preparedSchema ??= prepareCollectionContractSchema(params.contract);
+    const prepare = async (options?: ActivePluginCollectionOperationOptionsV1, freshPlainIdentity = false) => {
         params.assertAdmitted?.();
-        const prepared = await prepareCollectionOperation(options, params.accountLifetime, params.signal, usage);
+        const prepared = await prepareCollectionOperation(options, params.accountLifetime, params.signal, freshPlainIdentity);
         if (prepared.status === 'ready') {
             try {
                 params.assertAdmitted?.();
@@ -806,6 +854,12 @@ export function createActivePluginCollectionClient<
         return prepared;
     };
 
+    const readerContext: PluginCollectionContractRefV1 = {
+        pluginId: params.contract.pluginId,
+        collectionId: params.contract.collectionId,
+        schemaVersion: params.contract.schemaVersion,
+        contractDigest: params.contract.contractDigest,
+    };
     const get = async (
         rowId: string,
         options?: ActivePluginCollectionOperationOptionsV1,
@@ -814,35 +868,31 @@ export function createActivePluginCollectionClient<
         const request = PluginCollectionGetRequestV1Schema.safeParse({
             pluginId: params.contract.pluginId,
             collectionId: params.contract.collectionId,
-            readerContext: {
-                pluginId: params.contract.pluginId,
-                collectionId: params.contract.collectionId,
-                schemaVersion: params.contract.schemaVersion,
-                contractDigest: params.contract.contractDigest,
-            },
+            readerContext,
             rowId,
         });
         if (!request.success) return rejected('collection_query_invalid');
-        const prepared = await prepare(options, fresh ? 'fresh-authority' : 'identity');
+        const prepared = await prepare(options);
         if (prepared.status === 'unavailable') return prepared;
         try {
             const response = await requestCollectionOperation({
                 operation: prepared.operation,
                 path: PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
                 kind: 'read',
+                readerRef: request.data.readerContext,
                 fresh,
                 body: request.data,
                 options,
             });
             if (response.status === 'unavailable') return response;
-            if (!response.ok) return mapReadError(response.body);
+            if (!response.ok) return mapReadError(response.body, response.httpStatus);
             const result = PluginCollectionGetResultV1Schema.safeParse(response.body);
             if (!result.success) return unavailable('response-invalid');
             const row = result.data.row === null
                 ? null
                 : mergeLogicalRow<TValue>({
                     contract: params.contract,
-                    storedReadSchema,
+                    storedReadSchema: contractSchema().storedReadSchema,
                     row: result.data.row,
                     encryptionMode: prepared.operation.encryptionMode,
                     material: prepared.operation.material,
@@ -859,41 +909,37 @@ export function createActivePluginCollectionClient<
         input: ActivePluginCollectionQueryInputV1,
         options?: ActivePluginCollectionOperationOptionsV1,
     ): Promise<ActivePluginCollectionQueryOutcomeV1<TValue>> => {
-        const index = params.contract.indexes.find((candidate) => candidate.id === input.indexId);
-        if (!index || (input.prefix?.length ?? 0) > index.fields.length) {
-            return rejected('collection_query_invalid');
+        if (input.indexId !== PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1) {
+            const index = params.contract.indexes.find((candidate) => candidate.id === input.indexId);
+            if (!index || (input.prefix?.length ?? 0) > index.fields.length) return rejected('collection_query_invalid');
         }
         const request = PluginCollectionQueryRequestV1Schema.safeParse({
             pluginId: params.contract.pluginId,
             collectionId: params.contract.collectionId,
-            readerContext: {
-                pluginId: params.contract.pluginId,
-                collectionId: params.contract.collectionId,
-                schemaVersion: params.contract.schemaVersion,
-                contractDigest: params.contract.contractDigest,
-            },
+            readerContext,
             ...input,
         });
         if (!request.success) return rejected('collection_query_invalid');
-        const prepared = await prepare(options, 'identity');
+        const prepared = await prepare(options);
         if (prepared.status === 'unavailable') return prepared;
         try {
             const response = await requestCollectionOperation({
                 operation: prepared.operation,
                 path: PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
                 kind: 'read',
+                readerRef: request.data.readerContext,
                 body: request.data,
                 options,
             });
             if (response.status === 'unavailable') return response;
-            if (!response.ok) return mapReadError(response.body);
+            if (!response.ok) return mapReadError(response.body, response.httpStatus);
             const result = PluginCollectionQueryResultV1Schema.safeParse(response.body);
             if (!result.success) return unavailable('response-invalid');
             const rows: ActivePluginCollectionLogicalRowV1<TValue>[] = [];
             for (const row of result.data.rows) {
                 const materialized = mergeLogicalRow<TValue>({
                     contract: params.contract,
-                    storedReadSchema,
+                    storedReadSchema: contractSchema().storedReadSchema,
                     row,
                     encryptionMode: prepared.operation.encryptionMode,
                     material: prepared.operation.material,
@@ -922,15 +968,46 @@ export function createActivePluginCollectionClient<
         operations: readonly ActivePluginCollectionMutationInputV1<TValue>[],
         operation: PreparedCollectionOperation,
         absenceEpoch?: number,
+        resourceDataKeys?: ReadonlyMap<string, Uint8Array>,
     ) => preparePluginCollectionLogicalMutationRequestV1<TValue>({
         contract: params.contract,
-        isValidLogicalValue: (value): value is TValue => isLogicalCollectionValue<TValue>(validate, value),
+        isValidLogicalValue: (value): value is TValue => isLogicalCollectionValue<TValue>(contractSchema().validate, value),
         operations,
         encryptionMode: operation.encryptionMode,
         material: operation.material,
         randomBytes: getRandomBytes,
         absenceEpoch,
+        resourceDataKeys,
     });
+
+    const readMutationResourceKeys = async (
+        operations: readonly ActivePluginCollectionMutationInputV1<TValue>[],
+        operation: PreparedCollectionOperation,
+        options?: ActivePluginCollectionOperationOptionsV1,
+    ): Promise<Readonly<{ status: 'ready'; keys: ReadonlyMap<string, Uint8Array> }> | ActivePluginCollectionUnavailableV1 | ActivePluginCollectionRejectedV1> => {
+        const keys = new Map<string, Uint8Array>();
+        if (operation.encryptionMode === 'plain') return { status: 'ready', keys };
+        const rowIds = new Set(operations.flatMap(candidate => candidate.kind === 'put' && candidate.expectedRevision !== 'absent'
+            && typeof candidate.value?.[params.contract.rowIdField] === 'string' ? [String(candidate.value[params.contract.rowIdField])] : []));
+        for (const rowId of rowIds) {
+            const response = await requestCollectionOperation({ operation, path: PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+                kind: 'read', readerRef: readerContext, fresh: true, options, body: {
+                    pluginId: readerContext.pluginId, collectionId: readerContext.collectionId, readerContext, rowId,
+                } });
+            if (response.status === 'unavailable') return response;
+            if (!response.ok) return mapReadError(response.body, response.httpStatus);
+            const result = PluginCollectionGetResultV1Schema.safeParse(response.body);
+            if (!result.success) return unavailable('response-invalid');
+            if (result.data.row?.encryptedDataKey) {
+                const key = openCollectionResourceKey(result.data.row.encryptedDataKey, operation.material);
+                if (!key) return unavailable('account-content-mismatch');
+                keys.set(rowId, key);
+            } else if (result.data.row?.content.t === 'encrypted' && result.data.row.content.k === 'collection') {
+                return unavailable('account-content-mismatch');
+            }
+        }
+        return { status: 'ready', keys };
+    };
 
     /**
      * An absent create is witnessed by the Collection-wide epoch, not by a
@@ -975,7 +1052,9 @@ export function createActivePluginCollectionClient<
         const prepared = await prepare(options);
         if (prepared.status === 'unavailable') return prepared;
         try {
-            const sealed = prepareMutationRequest(operations, prepared.operation, absence.absenceEpoch);
+            const resourceKeys = await readMutationResourceKeys(operations, prepared.operation, options);
+            if (resourceKeys.status !== 'ready') return resourceKeys;
+            const sealed = prepareMutationRequest(operations, prepared.operation, absence.absenceEpoch, resourceKeys.keys);
             if (sealed.status === 'failed') return mapEncodeFailure(sealed);
             const response = await requestCollectionOperation({
                 operation: prepared.operation,
@@ -1056,19 +1135,14 @@ export function createActivePluginCollectionClient<
         const lifetime = params.accountLifetime ?? captureActiveServerAccountScopeLifetime();
         if (!lifetime) return unavailable('no-active-account-scope');
         if (!lifetime.isCurrent()) return unavailable('account-scope-changed');
-        const serverSnapshot = getActiveServerSnapshot();
-        if (serverSnapshot.serverId !== lifetime.scope.serverId) {
-            return unavailable('server-generation-changed');
-        }
-        return { status: 'ready', serverId: serverSnapshot.serverId };
+        return { status: 'ready', serverId: lifetime.scope.serverId };
     };
 
     const identityTag = async (
         request: Readonly<{ field: string; components: readonly string[] }>,
         options?: ActivePluginCollectionOperationOptionsV1,
     ): Promise<ActivePluginCollectionIdentityTagOutcomeV1> => {
-        // This local mode-dependent output has no later Data request to admit it.
-        const prepared = await prepare(options);
+        const prepared = await prepare(options, params.contract.identityFields.length > 0);
         if (prepared.status === 'unavailable') return prepared;
         try {
             const resolved = resolvePluginCollectionIdentityTagV1({
@@ -1125,6 +1199,8 @@ export function createActivePluginCollectionClient<
             // additive and the shell is identical in every window, so the
             // reported decomposition stays exact for any subset.
             const window = PLUGIN_COLLECTION_LIMITS_V1.maximumMutationBatchRows;
+            const resourceKeys = await readMutationResourceKeys(operations, prepared.operation, options);
+            if (resourceKeys.status !== 'ready') return resourceKeys;
             const operationEncodedBytes: number[] = [];
             let overheadEncodedBytes = 0;
             for (let offset = 0; offset < operations.length; offset += window) {
@@ -1132,6 +1208,7 @@ export function createActivePluginCollectionClient<
                     operations.slice(offset, offset + window),
                     prepared.operation,
                     absence.absenceEpoch,
+                    resourceKeys.keys,
                 );
                 if (sealed.status === 'failed') return mapEncodeFailure(sealed);
                 overheadEncodedBytes = sealed.measurement.overheadEncodedBytes;
@@ -1149,7 +1226,52 @@ export function createActivePluginCollectionClient<
         }
     };
 
+    const withSharing = async <T>(options: ActivePluginCollectionOperationOptionsV1 | undefined,
+        run: (client: ReturnType<typeof createPluginCollectionSharingClientV1<TValue>>) => Promise<T>): Promise<T> => {
+        const prepared = await prepare(options);
+        if (prepared.status !== 'ready') throw new PluginError({ code: prepared.reason, message: 'Collection sharing is unavailable', details: { outcome: 'refused' } });
+        const operation = prepared.operation;
+        try {
+            const client = createPluginCollectionSharingClientV1<TValue>({
+                accountId: operation.lifetime.scope.accountId,
+                contract: params.contract,
+                isValidLogicalValue: (value): value is TValue => isLogicalCollectionValue<TValue>(contractSchema().validate, value),
+                parseStoredLogicalValue: value => {
+                    const parsed = contractSchema().storedReadSchema.safeParse(value);
+                    return parsed.success && parsed.data !== null && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
+                        ? parsed.data as TValue : null;
+                },
+                requireCurrent: () => {
+                    const reason = getPreparedCollectionOperationCurrentness(operation);
+                    if (reason) throw new PluginError({ code: reason, message: 'Collection sharing is unavailable', details: { outcome: 'refused' } });
+                },
+                request: async (path, body, requestOptions) => {
+                    const response = await requestCollectionOperation({ operation, path, kind: requestOptions.kind, body, options });
+                    if (response.status === 'unavailable') throw new PluginError({ code: response.reason, message: 'Collection sharing is unavailable',
+                        details: { outcome: requestOptions.kind === 'read' ? 'failed'
+                            : response.reason === 'mutation-outcome-unknown' ? 'uncertain' : 'refused' } });
+                    return { status: response.httpStatus, body: response.body };
+                },
+                crypto: { accountMaterial: operation.material, randomBytes: getRandomBytes,
+                    openKey: async envelope => openCollectionResourceKey(envelope, operation.material) },
+                createError: (code, outcome, details) => new PluginError({ code, message: 'Collection sharing operation failed', details: { ...details, outcome } }),
+                isTypedError: isPluginError,
+            });
+            return await run(client);
+        } finally { await operation.release(); }
+    };
+    const sharing: PluginCollectionSharing<TValue> = Object.freeze({
+        setGrant: (rowId, request, options) => withSharing(options, client => client.setGrant(rowId, request)),
+        listGrants: (rowId, options) => withSharing(options, client => client.listGrants(rowId)),
+        revokeGrant: (rowId, request, options) => withSharing(options, client => client.revokeGrant(rowId, request)),
+        sharedWithMe: (request, options) => withSharing(options, client => client.sharedWithMe(request)),
+        get: (address, options) => withSharing(options, client => client.get(address)),
+        put: (request, options) => withSharing(options, client => client.put(request)),
+    });
+
     return Object.freeze({
+        sharing,
+        listSharedIdentities: request => withSharing(undefined, client => client.sharedIdentities(request)),
         identityTag,
         get,
         query,

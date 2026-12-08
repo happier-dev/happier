@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { BrowserViewTargetV1, FeatureDecision } from '@happier-dev/protocol';
+import type { BrowserViewTargetV1} from '@happier-dev/protocol/browser/target/v1';
+import type { FeatureDecision } from '@happier-dev/protocol/features/decision';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -19,6 +20,9 @@ vi.mock('@/components/browser/surfaces/BrowserSurfaceHost', () => ({
         fallback: Record<string, unknown> | null | undefined,
     ) => primary ?? fallback,
 }));
+
+// Collect the real module once, outside per-test interaction deadlines.
+const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
 
 const externalTarget = {
     kind: 'externalUrl',
@@ -98,7 +102,6 @@ describe('browser-view details surface renderer — launchpad (new-tab) empty st
     }
 
     it('renders the launchpad browser-view resource through the reusable browser host (empty view)', async () => {
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web' });
         const input = launchpadInput();
 
@@ -115,7 +118,6 @@ describe('browser-view details surface renderer — launchpad (new-tab) empty st
     });
 
     it('forwards browser product models through the reusable browser host', async () => {
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const { LOCAL_BROWSER_PROFILE_ID } = await import('@/sync/domains/browser/profiles/localBrowserProfile');
         const browserContext = { state: { activeAnnotationByViewId: {} } } as unknown as NonNullable<BrowserSurfaceProductModels['browserContext']>;
         const productModels = {
@@ -140,7 +142,6 @@ describe('browser-view details surface renderer — launchpad (new-tab) empty st
     });
 
     it('threads browser action projection and machine scope into the live host', async () => {
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const pluginBrowserProjection = {
             generation: 14,
             targetsById: {},
@@ -167,7 +168,6 @@ describe('browser-view details surface renderer — launchpad (new-tab) empty st
     });
 
     it('forwards onOpenTarget to the host ONLY as the external-surface new-tab seam (DV-NAV)', async () => {
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const onOpenTarget = vi.fn();
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web', onOpenTarget });
 
@@ -182,8 +182,31 @@ describe('browser-view details surface renderer — launchpad (new-tab) empty st
         expect(host?.props.onOpenTarget).toBe(onOpenTarget);
     });
 
+    it('retains the page identity when a launchpad reports the page it holds', async () => {
+        const replaceTab = vi.fn();
+        const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web' });
+        const input = { ...launchpadInput(), callbacks: { replaceTab } };
+
+        const screen = await renderScreen(<>{renderer.render(input)}</>);
+        screen.findByTestId('browser-view-details-surface')?.props.onViewStateChange?.({
+            browserSessionId: 'browser_session_launchpad',
+            viewId: 'browser_view:checkout',
+            target: externalTarget,
+            title: 'Checkout - Wikipedia',
+            currentUrl: 'https://en.wikipedia.org/wiki/Checkout',
+        });
+
+        expect(replaceTab).toHaveBeenCalledTimes(1);
+        const [oldTabKey, nextTab] = replaceTab.mock.calls[0] ?? [];
+        expect(oldTabKey).toBe(BROWSER_LAUNCHPAD_DETAILS_TAB_KEY);
+        expect(nextTab).toMatchObject({ title: 'Checkout - Wikipedia', resource: {
+            kind: 'browser-view', browserSessionId: 'browser_session_launchpad',
+            viewId: 'browser_view:checkout', target: externalTarget,
+        } });
+        expect(nextTab.key).not.toBe(BROWSER_LAUNCHPAD_DETAILS_TAB_KEY);
+    });
+
     it('requests a durable tab replacement when the launchpad retargets to a browser view', async () => {
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const replaceTab = vi.fn();
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web' });
         const input = {
@@ -243,7 +266,6 @@ describe('browser-view details surface renderer — single view', () => {
     }
 
     it('canRender matches both single-view and launchpad browser-view resources', async () => {
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web' });
 
         expect(renderer.canRender(browserViewInput())).toBe(true);
@@ -259,7 +281,6 @@ describe('browser-view details surface renderer — single view', () => {
     });
 
     it('renders the single-view browser content for the resource viewId under its browserSessionId', async () => {
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web' });
 
         const screen = await renderScreen(<>{renderer.render(browserViewInput())}</>);
@@ -273,7 +294,6 @@ describe('browser-view details surface renderer — single view', () => {
     });
 
     it('seeds remounted browser content under the resource viewId when the resource target changes', async () => {
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const renderer = createBrowserViewDetailsSurfaceRenderer({
             platform: 'web',
             browserFeatureDecision: enabledBrowserDecision,
@@ -306,7 +326,6 @@ describe('browser-view details surface renderer — single view', () => {
     });
 
     it('requests a durable same-tab resource replacement when the active browser view retargets', async () => {
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const replaceTab = vi.fn();
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web' });
         const input = {
@@ -339,12 +358,22 @@ describe('browser-view details surface renderer — single view', () => {
         expect(options).toEqual({ intent: 'default' });
     });
 
+    it('closes this tab through the Details host closeTab owner, the same as the strip\'s ×', async () => {
+        const closeTab = vi.fn();
+        const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web' });
+        const input = { ...browserViewInput(), callbacks: { closeTab } };
+
+        const screen = await renderScreen(<>{renderer.render(input)}</>);
+        screen.findByTestId('browser-view-details-surface')?.props.onCloseTab?.();
+
+        expect(closeTab).toHaveBeenCalledWith(input.tab.key);
+    });
+
     it('OWNER-OPEN mount-and-render: an opened web external URL materializes a viewsById entry (no "No view")', async () => {
         // Proves the atomic open is observable end-to-end at the rendered-view level: the record is
         // DERIVED on mount from the tab resource's deterministic `target` via the one resolver — the
         // surface does not strand on the launchpad/"No view" empty state for an opened target. On web
         // the external URL selects the renderable iframe engine (B-RC4), not a dead `openExternalTab`.
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const renderer = createBrowserViewDetailsSurfaceRenderer({
             platform: 'web',
             browserFeatureDecision: enabledBrowserDecision,
@@ -374,7 +403,6 @@ describe('browser-view details surface renderer — single view', () => {
     });
 
     it('opens desktop external URL views with policy and native WebView context', async () => {
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const renderer = createBrowserViewDetailsSurfaceRenderer({
             platform: 'desktop',
             browserFeatureDecision: enabledBrowserDecision,
@@ -416,7 +444,6 @@ describe('browser-view details surface renderer — single view', () => {
         // hooks). Without a profile the policy previously denied with `profile_missing`, so the
         // view never materialized and the tab fell back to the launchpad empty-state. The host now
         // resolves a local (user-owned) default browser profile so an opened external URL mounts.
-        const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const renderer = createBrowserViewDetailsSurfaceRenderer({
             platform: 'desktop',
             browserFeatureDecision: enabledBrowserDecision,

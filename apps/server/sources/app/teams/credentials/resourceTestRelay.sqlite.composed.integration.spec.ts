@@ -99,6 +99,7 @@ describe("Resource Test relay composition (SQLite integration)", () => {
             service: { pluginId: "happier.agent.codex", localId: "openai-codex" },
             accountId: "initial-connected-account",
         };
+        const credentialMetadata = { v: 4, storage: 'stored_envelope_v1', credentialRevision: createConnectedServiceCredentialRevision(), values: {} };
         const credential = await db.serviceAccountToken.create({ data: {
             accountId: custodian.id, servicePluginId: connectedAccount.service.pluginId,
             serviceLocalId: connectedAccount.service.localId,
@@ -106,7 +107,7 @@ describe("Resource Test relay composition (SQLite integration)", () => {
             connectedAccountId: connectedAccount.accountId,
             qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(connectedAccount),
             authenticationModeId: "api-key", token: Buffer.from("fixture-only"),
-            metadata: { credentialRevision: createConnectedServiceCredentialRevision() },
+            metadata: credentialMetadata,
         } });
         const source = {
             v: 1, kind: "connected_account",
@@ -202,7 +203,6 @@ describe("Resource Test relay composition (SQLite integration)", () => {
         const proxy = await startFirstBytesLocalCapabilityProxy({ targetPort: address.port });
         const applicationServer = realApplication ? await startProviderBrokerApplicationServer({
             handler: createProviderBrokerRequestHandler({
-                resolveTrustRoots: () => [], nowMs: Date.now,
                 createRequestId: () => "initial-resource-test",
                 resolveRequestPolicy: async () => null,
                 admit: async () => ({ ok: false, reasonCode: "resource_unavailable" }),

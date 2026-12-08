@@ -1,12 +1,15 @@
 import * as React from 'react';
-import { useRouter } from 'expo-router';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { AccountCredentialJourney } from './AccountCredentialJourney';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
-import type { NativeAccountAdmissionV1 } from '@happier-dev/protocol';
+import type { NativeAccountAdmissionV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
 import { useAuth } from '@/auth/context/AuthContext';
-import { executeHomeAuthentication, type ExecuteHomeAuthenticationOptions } from '@/auth/flows/executeHomeAuthentication';
+import { executeHomeAuthentication, type CertificateAuthenticationFailure, type ExecuteHomeAuthenticationOptions } from '@/auth/flows/executeHomeAuthentication';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { getAuthProvider } from '@/auth/providers/registry';
 import { describeHomeAuthenticationAction } from '@/components/account/auth/homeAuthenticationActionPresentation';
@@ -15,10 +18,19 @@ import { SecretKeyLoginForm } from '@/components/account/restore/SecretKeyLoginF
 import { EmailPasswordAuthPanel } from '@/components/account/auth/emailPassword/EmailPasswordAuthPanel';
 import { completeEmailPasswordAuthentication } from '@/components/account/auth/emailPassword/completeEmailPasswordAuthentication';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
-import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
+import { WelcomeActionCard, WelcomeWayButton } from '@/components/onboarding/preAuth/WelcomeActionCard';
+import { CertificateAuthenticationProblem } from './CertificateAuthenticationProblem';
+import { StepOrDivider } from '@/components/onboarding/unauthShell/StepFormParts';
+import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
 import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { useExactHomeArrival } from '@/components/account/auth/useExactHomeDestination';
+import type { HostedStepPrimary } from '@/components/onboarding/unauthShell/StepFormParts';
+import { OAuthBrowserWaitStep, type OAuthBrowserWait } from './OAuthBrowserWaitStep';
+import { StepMotionLayer } from '@/components/ui/motion/stepMotion/StepMotionLayer';
+import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
+import { NativeBackLayerBoundary } from '@/components/ui/overlays/NativeBackLayerBoundary';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { t } from '@/text';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import {
@@ -27,8 +39,13 @@ import {
 } from '@/components/settings/account/openAccountSecurityForHome';
 
 const homeActionTestId = ({ method, action }: HomeAuthenticationAction): string => `home-auth-${method.id}-${action.id}-${action.mode}`;
+const methodPresentationOf = (homeAction: HomeAuthenticationAction) => {
+    const providerName = homeAction.method.presentation?.displayName ?? getAuthProvider(homeAction.method.id)?.displayName ?? homeAction.method.id;
+    return describeHomeAuthenticationAction({ execution: homeAction.execution, providerName });
+};
+const methodLayer = 'home-auth-method';
 
-export function HomeAuthenticationFlow(props: Readonly<{
+type HomeAuthenticationFlowProps = Readonly<{
     target: HomeTargetInput;
     actions: readonly HomeAuthenticationAction[];
     transport?: AccountDirectoryAuthTransport;
@@ -62,7 +79,31 @@ export function HomeAuthenticationFlow(props: Readonly<{
     }>) => void | Promise<void>;
     onExternalAuthStarted?: () => void | Promise<void>;
     onBack: () => void;
-}>): React.ReactElement {
+    /** `false`: the hosting step's own back control leaves the method list, so the list draws no Back card. */
+    showBackAction?: boolean;
+    /**
+     * `doorAndWays`: a signed-out step's chooser (lab direction A "Sign in to … again"): the first method as the step's
+     * door, the others as round ways behind a centred "or". `cards` (default): one card per method.
+     */
+    methodsLayout?: 'cards' | 'doorAndWays';
+    /**
+     * With `openChosenAction`: a host with its own footer (the Add a Home sheet's Sign in) draws the chosen way's
+     * primary there. A form publishes its submit; a one-tap way publishes its run (under `primaryLabel`) instead of
+     * running on arrival, and draws nothing until it waits on a browser or fails.
+     */
+    onPrimaryChange?: (primary: HostedStepPrimary | null) => void;
+    /** The chosen way's primary as the host names it ("Sign in with key", "Continue with GitHub"). */
+    primaryLabel?: string;
+}>;
+
+export function HomeAuthenticationFlow(props: HomeAuthenticationFlowProps): React.ReactElement {
+    const target = resolveHomeAuthenticationTarget(props.target);
+    return <AccountCredentialJourney request={target && !props.accountContinuation && !props.nativeAdmission ? {
+        kind: 'home', profileRef: target.serverId, returnTo: props.returnTo,
+    } : null}><HomeAuthenticationFlowBody {...props} /></AccountCredentialJourney>;
+}
+
+function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.ReactElement {
     const auth = useAuth();
     const router = useRouter();
     const toRequest = ({ method, action, execution }: HomeAuthenticationAction): WelcomeAuthenticationMethod => ({
@@ -73,12 +114,23 @@ export function HomeAuthenticationFlow(props: Readonly<{
         intendedHome: props.target,
     });
     const chosenAction = props.openChosenAction && props.actions.length === 1 ? props.actions[0]! : null;
+    const [enteredSignedOut] = React.useState(!auth.isAuthenticated);
+    const movesMethods = enteredSignedOut && !chosenAction;
+    const moveMethod = (kind: 'step' | 'back', commit: () => void) => {
+        if (movesMethods) runStepMove({ kind, layer: methodLayer, commit });
+        else commit();
+    };
     const [keyRequest, setKeyRequest] = React.useState<WelcomeAuthenticationMethod | null>(() => (
         chosenAction?.execution.kind === 'key_entry' ? toRequest(chosenAction) : null
     ));
     const [passwordRequest, setPasswordRequest] = React.useState<WelcomeAuthenticationMethod | null>(() => (
         chosenAction?.execution.kind === 'email_password' ? toRequest(chosenAction) : null
     ));
+    const [certificateFailure, setCertificateFailure] = React.useState<Readonly<{
+        action: HomeAuthenticationAction;
+        outcome: CertificateAuthenticationFailure;
+    }> | null>(null);
+    const [browserWait, setBrowserWait] = React.useState<OAuthBrowserWait | null>(null);
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
     const inFlightRef = React.useRef(false);
     const abortRef = React.useRef(new AbortController());
@@ -92,6 +144,33 @@ export function HomeAuthenticationFlow(props: Readonly<{
     // on, where the only thing left to press re-submits a credential that already
     // committed. The shared arrival owner holds that state and its retry instead.
     const arrival = useExactHomeArrival();
+    const backToMethods = () => moveMethod('back', () => {
+        setKeyRequest(null);
+        setPasswordRequest(null);
+        setBrowserWait(null);
+        setCertificateFailure(null);
+    });
+    const leave = () => { abortRef.current.abort(); props.onBack(); };
+    const backFromBrowser = async () => {
+        if (!browserWait) return;
+        await browserWait.cancel();
+        if (chosenAction) leave();
+        else backToMethods();
+    };
+    const backFromMethod = browserWait ? () => { void backFromBrowser(); } : backToMethods;
+    const methodHasBack = movesMethods && resolvedTarget !== null && arrival.state.kind === 'idle'
+        && (keyRequest !== null || passwordRequest !== null || browserWait !== null || certificateFailure !== null);
+    useEscapeLayer({
+        enabled: methodHasBack,
+        priority: ESCAPE_LAYER_PRIORITIES.pane,
+        allowEditableTarget: true,
+        onEscape: backFromMethod,
+    });
+    const showMethod = (stepKey: string, content: React.ReactElement, backTestID?: string) => movesMethods ? (
+        <NativeBackLayerBoundary active={methodHasBack} onRequestClose={backFromMethod}>
+            <StepMotionLayer layerKey={methodLayer} stepKey={stepKey} backTestID={backTestID}>{content}</StepMotionLayer>
+        </NativeBackLayerBoundary>
+    ) : content;
     const admission = React.useMemo(() => ({
         pendingActionId,
         run: async (actionId: string, action: () => Promise<void> | void) => {
@@ -111,14 +190,14 @@ export function HomeAuthenticationFlow(props: Readonly<{
         const { execution } = homeAction;
         const request = toRequest(homeAction);
         if (execution.kind === 'key_entry') {
-            setKeyRequest(request);
+            moveMethod('step', () => setKeyRequest(request));
             return;
         }
         if (execution.kind === 'email_password') {
-            setPasswordRequest(request);
+            moveMethod('step', () => setPasswordRequest(request));
             return;
         }
-        await executeHomeAuthentication({
+        const outcome = await executeHomeAuthentication({
             request,
             loginWithCredentials: auth.loginWithCredentials,
             returnTo: props.returnTo,
@@ -129,32 +208,76 @@ export function HomeAuthenticationFlow(props: Readonly<{
             signal: cancellation.signal,
             onAuthenticated: props.onAuthenticated,
             onExternalAuthStarted: props.onExternalAuthStarted,
+            onBrowserHandoff: (handoff) => moveMethod('step', () => {
+                setCertificateFailure(null);
+                setBrowserWait({
+                    ...handoff,
+                    destination: { kind: 'home', label: props.teamAdmission ? undefined : props.homeLabel },
+                });
+            }),
         });
+        if (outcome.kind === 'certificate_failed' && !cancellation.signal.aborted) {
+            moveMethod('step', () => setCertificateFailure({ action: homeAction, outcome }));
+        }
     };
     // A chosen one-tap action is already the person's decision, so it runs on arrival through
     // the same admission as its card. The card stays as the retry if the run does not finish.
     const arrivalRunRef = React.useRef(false);
+    const hostedOneTap = props.onPrimaryChange !== undefined && chosenAction !== null && !keyRequest && !passwordRequest;
     React.useEffect(() => {
-        if (!chosenAction || keyRequest || passwordRequest || arrivalRunRef.current) return;
+        if (!chosenAction || keyRequest || passwordRequest || arrivalRunRef.current || hostedOneTap) return;
         arrivalRunRef.current = true;
         void admission.run(homeActionTestId(chosenAction), () => runHomeAction(chosenAction));
         // eslint-disable-next-line react-hooks/exhaustive-deps -- arrival runs once for the chosen action
     }, []);
 
-    const leave = () => { abortRef.current.abort(); props.onBack(); };
+    // A host's footer draws the one-tap way's run while it is the step's next press (not while a browser or a
+    // certificate problem holds the row).
+    const { onPrimaryChange } = props;
+    const oneTapId = chosenAction ? homeActionTestId(chosenAction) : '';
+    const runChosenRef = React.useRef(() => {});
+    runChosenRef.current = () => {
+        if (chosenAction) void admission.run(oneTapId, () => runHomeAction(chosenAction));
+    };
+    const oneTapLabel = hostedOneTap && arrival.state.kind === 'idle' && !browserWait && !certificateFailure && chosenAction
+        ? props.primaryLabel ?? methodPresentationOf(chosenAction).title
+        : null;
+    const oneTapLoading = pendingActionId !== null;
+    React.useLayoutEffect(() => {
+        if (!hostedOneTap) return;
+        onPrimaryChange?.(oneTapLabel === null ? null
+            : { label: oneTapLabel, loading: oneTapLoading, onPress: () => runChosenRef.current() });
+    }, [hostedOneTap, onPrimaryChange, oneTapLabel, oneTapLoading]);
+    React.useLayoutEffect(() => (hostedOneTap && onPrimaryChange ? () => onPrimaryChange(null) : undefined),
+        [hostedOneTap, onPrimaryChange]);
 
     if (arrival.state.kind !== 'idle') {
         const arrivalState = arrival.state;
-        return <WelcomeActionList admission={admission}>
+        return showMethod('destination', <WelcomeActionList admission={admission}>
             <ExactHomeDestinationNotice testID="home-auth-destination-home" state={arrivalState} />
             <WelcomeActionCard testID="home-auth-destination-back" title={t('common.back')} iconName="arrow-left" escape
                 onPress={() => { abortRef.current.abort(); props.onBack(); }} />
-        </WelcomeActionList>;
+        </WelcomeActionList>, 'home-auth-destination-back');
+    }
+
+    if (certificateFailure) {
+        const { action, outcome } = certificateFailure;
+        return showMethod('certificate-outcome', <CertificateAuthenticationProblem
+            outcome={outcome}
+            onRetry={() => { void admission.run(homeActionTestId(action), () => runHomeAction(action)); }}
+            retryDisabled={pendingActionId !== null}
+            onBack={chosenAction ? undefined : backToMethods}
+        />, UNAUTH_BACK_TEST_ID);
+    }
+
+    if (browserWait) {
+        return showMethod('oauth-browser-wait', <OAuthBrowserWaitStep wait={browserWait} onBack={backFromBrowser} />,
+            'oauth-browser-wait-back');
     }
 
     if (keyRequest && resolvedTarget) {
-        return <WelcomeActionList admission={admission}>
-            <SecretKeyLoginForm embedded target={{
+        return showMethod('key', <WelcomeActionList admission={admission}>
+            <SecretKeyLoginForm embedded returnTo={props.returnTo} target={{
                 ...resolvedTarget,
                 ...(props.transport?.runtimeOrigin ? { runtimeOrigin: props.transport.runtimeOrigin } : {}),
                 ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
@@ -166,18 +289,22 @@ export function HomeAuthenticationFlow(props: Readonly<{
             }} onAuthenticated={async (credentials) => {
                 if (cancellation.signal.aborted) return;
                 await props.onAuthenticated({ homeServerIdentityId: resolvedTarget.serverIdentityId, credentials });
-            }} onSuccess={() => {}} />
+            }} onSuccess={() => {}} {...(props.onPrimaryChange ? {
+                onPrimaryChange: props.onPrimaryChange,
+                ...(props.primaryLabel ? { submitTitle: props.primaryLabel } : {}),
+            } : {})} />
             {chosenAction ? null : (
                 <WelcomeActionCard testID="home-auth-key-back" title={t('common.back')} iconName="arrow-left" escape
-                    onPress={() => setKeyRequest(null)} />
+                    onPress={backToMethods} />
             )}
-        </WelcomeActionList>;
+        </WelcomeActionList>, 'home-auth-key-back');
     }
 
     if (passwordRequest && resolvedTarget && passwordRequest.execution.kind === 'email_password') {
         const execution = passwordRequest.execution;
-        return <WelcomeActionList admission={admission}>
+        return showMethod('password', <WelcomeActionList admission={admission}>
             <EmailPasswordAuthPanel
+                returnTo={props.returnTo}
                 target={{
                     ...resolvedTarget,
                     ...(props.transport?.runtimeOrigin ? { runtimeOrigin: props.transport.runtimeOrigin } : {}),
@@ -196,6 +323,11 @@ export function HomeAuthenticationFlow(props: Readonly<{
                 onAuthenticated={async (outcome) => {
                     await completeEmailPasswordAuthentication({
                         outcome,
+                        pqEnrollmentHome: {
+                            ...resolvedTarget,
+                            ...(props.transport?.runtimeOrigin ? { runtimeOrigin: props.transport.runtimeOrigin } : {}),
+                            ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
+                        },
                         target: {
                             serverUrl: resolvedTarget.canonicalServerUrl,
                             serverId: resolvedTarget.serverId ?? resolvedTarget.serverIdentityId,
@@ -221,14 +353,46 @@ export function HomeAuthenticationFlow(props: Readonly<{
                         },
                     });
                 }}
-                onBack={() => chosenAction ? leave() : setPasswordRequest(null)}
+                onBack={chosenAction ? leave : backToMethods}
                 // The caller's step already carries the way back, so the form adds none of its own.
                 showBackAction={chosenAction === null}
+                {...(props.onPrimaryChange ? {
+                    onPrimaryChange: props.onPrimaryChange,
+                    ...(props.primaryLabel ? { submitTitle: props.primaryLabel } : {}),
+                } : {})}
             />
-        </WelcomeActionList>;
+        </WelcomeActionList>, 'email-password-back');
     }
 
-    return <WelcomeActionList admission={admission}>
+    // A hosted one-tap way's row and footer are the host's; the flow draws nothing until it waits or fails.
+    if (hostedOneTap) return <></>;
+    const methodPresentation = methodPresentationOf;
+    if (props.methodsLayout === 'doorAndWays' && !chosenAction && props.actions.length > 0) {
+        const [door, ...ways] = props.actions;
+        const doorPresentation = methodPresentation(door!);
+        return showMethod('methods', <WelcomeActionList admission={admission}>
+            <View style={styles.doorAndWays}>
+                <WelcomeActionCard testID={homeActionTestId(door!)} title={doorPresentation.title} primary
+                    subtitle={doorPresentation.description} iconName={doorPresentation.iconName}
+                    accentColor={door!.method.presentation?.connectButtonColor} onPress={() => runHomeAction(door!)} />
+                {ways.length > 0 ? (
+                    <>
+                        <StepOrDivider label={t('common.or')} />
+                        <View style={styles.waysRow}>
+                            {ways.map((homeAction) => {
+                                const presentation = methodPresentation(homeAction);
+                                return <WelcomeWayButton key={homeActionTestId(homeAction)} testID={homeActionTestId(homeAction)}
+                                    title={presentation.title} subtitle={presentation.description} iconName={presentation.iconName}
+                                    onPress={() => runHomeAction(homeAction)} />;
+                            })}
+                        </View>
+                    </>
+                ) : null}
+            </View>
+        </WelcomeActionList>);
+    }
+
+    return showMethod('methods', <WelcomeActionList admission={admission}>
         {props.actions.map((homeAction) => {
             const { method, execution } = homeAction;
             const providerName = method.presentation?.displayName ?? getAuthProvider(method.id)?.displayName ?? method.id;
@@ -239,9 +403,25 @@ export function HomeAuthenticationFlow(props: Readonly<{
                 subtitle={presentation.description} iconName={presentation.iconName} accentColor={method.presentation?.connectButtonColor}
                 onPress={() => runHomeAction(homeAction)} />;
         })}
-        {chosenAction ? null : (
+        {chosenAction || props.showBackAction === false ? null : (
             <WelcomeActionCard testID="home-auth-back" title={t('common.back')} iconName="arrow-left" escape
                 onPress={() => { abortRef.current.abort(); props.onBack(); }} />
         )}
-    </WelcomeActionList>;
+    </WelcomeActionList>, props.showBackAction === false ? undefined : 'home-auth-back');
 }
+
+const styles = StyleSheet.create((theme) => ({
+    // The door at the doors' width, then the ways a section below it (lab direction A).
+    doorAndWays: {
+        width: '100%',
+        maxWidth: 380,
+        alignSelf: 'center',
+        gap: theme.space.s24,
+    },
+    waysRow: {
+        flexDirection: 'row',
+        alignSelf: 'center',
+        justifyContent: 'center',
+        gap: theme.space.s20,
+    },
+}));

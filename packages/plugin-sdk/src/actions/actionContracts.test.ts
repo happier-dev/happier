@@ -66,6 +66,29 @@ const producer = definePlugin({
 });
 
 describe('single-declaration Action contracts', () => {
+    it.each([
+        { authored: ['ui'] as const, expected: ['ui'] },
+        { authored: ['ui', 'agent', 'mcp', 'cli'] as const, expected: ['ui', 'agent', 'mcp', 'cli'] },
+        { authored: ['agent'] as const, expected: ['agent'] },
+        { authored: ['plugin'] as const, expected: ['plugin'] },
+    ])('preserves the authored Action surface exposure: $authored', ({ authored, expected }) => {
+        const plugin = definePlugin({
+            id: 'acme.surface-parity', version: '1.0.0',
+            actions: {
+                archive: {
+                    title: 'Archive', surfaces: authored, placementBindings: [],
+                    dangerLevel: 'writesRemote',
+                    confirmation: { title: 'Archive', body: 'Archive this record?' },
+                    inputSchema: archiveInputSchema, resultSchema: archiveResultSchema,
+                    run: async (input) => ({ archived: true, id: input.id }),
+                },
+            },
+        });
+        expect(plugin.manifest.contributes.actions?.[0]).toMatchObject({
+            surfaces: expected, dangerLevel: 'writesRemote',
+            confirmation: { title: 'Archive', body: 'Archive this record?' },
+        });
+    });
     it('projects authored Session target metadata through the canonical manifest declaration', () => {
         const plugin = definePlugin({
             id: 'acme.session-target', version: '1.0.0',
@@ -188,6 +211,10 @@ describe('single-declaration Action contracts', () => {
                 expectTypeOf(erased).toEqualTypeOf<PluginActionResultById['account.plugins.data.erase']>();
                 // @ts-expect-error The input cannot widen this known Action reference to the JSON fallback.
                 await context.ui.executeAction('account.plugins.data.erase', { machineId: 'machine' });
+                const secretRequest = { purpose: 'Read an authorized value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } } as const;
+                await context.ui.executeAction('secrets.request', secretRequest);
+                // @ts-expect-error The confidential continuation alone carries the answer.
+                await context.ui.executeAction('secrets.request', { ...secretRequest, value: 'public-input-canary' });
                 // @ts-expect-error A known Action retains its exact non-nullable result.
                 const nullableErased: typeof erased = null;
                 void nullableErased;

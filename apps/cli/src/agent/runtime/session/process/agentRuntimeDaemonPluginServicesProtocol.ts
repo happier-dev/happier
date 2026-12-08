@@ -1,7 +1,10 @@
+import { managedProviderRequestOutages } from '@/plugins/runtime/invocation/services/managedProviderRequestOutage';
+import { readPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 import { z as zMini } from 'zod/mini';
 
+import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedAccountRequestAuthUsesV1Schema } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -18,16 +21,26 @@ import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connec
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type {
     ConnectedAccountRequestAuthUseV1,
-    PluginSourceCustodyV1,
-    ProviderRuntimeBindingBasisV1,
     SessionProviderBindingMetadataV1,
 } from '@happier-dev/protocol';
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/pluginActionSurface';
+import { FileDownloadDestinationV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import {
     AgentRuntimeDaemonServiceTurnWitnessV1Schema,
 } from './agentRuntimeDaemonServiceTurnWitness';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
-import { AccountNoticeItemTypeV1Schema, AccountNoticePageV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { AccountNoticeItemTypeV1Schema, PluginNoticePageV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { HOST_AGENT_ISOLATION_LAUNCH_KINDS } from '@/daemon/agentIsolation/agentIsolationLaunchKind';
+import { SessionMcpLocalContextSchema } from '@/mcp/runtime/sessionMcpLocalContext';
+import { AgentLaunchMaterializationSchema, AgentLaunchNativeIdentitySchema, AgentLaunchNativeSocketDirectorySchema } from '@/daemon/agentIsolation/agentLaunchFrameSchemas';
+import { AgentIsolationMemberNativeIdentitySchema } from './agentRuntimeRunnerProtocol';
+import { RepositoryCheckpointPhaseRequestSchema } from '@/scm/checkpoints/repositoryCheckpointPhaseWire';
+
+const McpLaunchMaterialSchema = lazyZodSchema(() => asHostProtocolZod(AgentLaunchMaterializationSchema.safeExtend({
+    memberIdentity: z.optional(AgentIsolationMemberNativeIdentitySchema),
+    nativeIdentity: AgentLaunchNativeIdentitySchema.omit({ username: true }),
+    nativeSocketDirectory: AgentLaunchNativeSocketDirectorySchema.optional(),
+})));
 
 const BoundedIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(512)));
 const HostPluginContributionIdentityV1Schema = lazyZodSchema(() => asHostProtocolZod(
@@ -45,7 +58,7 @@ const HostExternalSessionTranscriptFollowEventV1Schema = lazyZodSchema(() => asH
     ExternalSessionTranscriptFollowEventV1Schema,
 ));
 const BoundedTextSchema = lazyZodSchema(() => z.string().check(z.maxLength(65_536)));
-const Base64Schema = lazyZodSchema(() => z.string().check(z.regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u)));
+const Base64Schema = lazyZodSchema(() => z.string().check(z.refine((value) => readPaddedBase64DecodedLength(value) !== null)));
 const SafeNonNegativeIntegerSchema =
     lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.int()));
 const CursorSchema = lazyZodSchema(() => z.string().check(z.maxLength(32_768)));
@@ -63,8 +76,9 @@ const OptionalConnectedAccountsServiceScopeSchema = {
 };
 const HttpMethodSchema =
     lazyZodSchema(() => z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']));
+const StringRecordKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 const StringRecordSchema = lazyZodSchema(() => z.record(
-    z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    StringRecordKeySchema,
     BoundedTextSchema,
 ).check(z.refine((value) => Object.keys(value).length <= 512)));
 const RunnerDaemonHostEventDeliveryScopeV1Schema = lazyZodSchema(() => z.union([
@@ -180,17 +194,7 @@ export const RunnerDaemonExternalSessionsTakeoverResultV1Schema =
 export const RunnerDaemonExternalSessionsFollowEventV1Schema =
     HostExternalSessionTranscriptFollowEventV1Schema;
 
-export type RunnerDaemonManagedProviderCustodyScopeV1 = Readonly<{
-    v: 1;
-    sessionId: string;
-    runtimeBindingBasis: ProviderRuntimeBindingBasisV1;
-    pluginId: string;
-    providerLocalId: string;
-    occurrenceId: string;
-    sourceCustody: PluginSourceCustodyV1;
-    manifestAuthority: 'external' | 'bundled_first_party';
-    operationClaimId: string;
-}>;
+export type RunnerDaemonManagedProviderCustodyScopeV1 = Readonly<z.infer<typeof RunnerDaemonManagedProviderCustodyScopeV1Schema>>;
 
 export type RunnerDaemonManagedProviderBootstrapV1 = Readonly<{
     v: 1;
@@ -205,8 +209,7 @@ export type RunnerDaemonManagedProviderBootstrapV1 = Readonly<{
     sessionBindingMetadata?: SessionProviderBindingMetadataV1;
 }>;
 
-export const RunnerDaemonManagedProviderCustodyScopeV1Schema:
-    z.ZodMiniType<RunnerDaemonManagedProviderCustodyScopeV1> = lazyZodSchema(() => z.strictObject({
+export const RunnerDaemonManagedProviderCustodyScopeV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     sessionId: BoundedIdSchema,
     runtimeBindingBasis: ProviderRuntimeBindingBasisV1Schema,
@@ -289,15 +292,9 @@ export const RunnerDaemonManagedProviderBootstrapV1Schema:
     }
 })));
 
-export type RunnerDaemonManagedProviderRetentionV1 = Readonly<{
-    v: 1;
-    custody?: 'daemonShared';
-    scope: RunnerDaemonManagedProviderCustodyScopeV1;
-    providerPluginHardRevocationRevisionAtAdmission: number;
-}>;
+export type RunnerDaemonManagedProviderRetentionV1 = Readonly<z.infer<typeof RunnerDaemonManagedProviderRetentionV1Schema>>;
 
-export const RunnerDaemonManagedProviderRetentionV1Schema:
-    z.ZodMiniType<RunnerDaemonManagedProviderRetentionV1> = lazyZodSchema(() => z.strictObject({
+export const RunnerDaemonManagedProviderRetentionV1Schema = lazyZodSchema(() => z.strictObject({
         v: z.literal(1),
         custody: z.optional(z.literal('daemonShared')),
         scope: RunnerDaemonManagedProviderCustodyScopeV1Schema,
@@ -322,7 +319,9 @@ const RunnerDaemonPluginServiceWireValueV1Schema: z.ZodMiniType<
     z.strictObject({ t: z.literal('null') }),
     z.strictObject({ t: z.literal('boolean'), value: z.boolean() }),
     z.strictObject({ t: z.literal('number'), value: z.number() }),
-    z.strictObject({ t: z.literal('string'), value: BoundedTextSchema }),
+    // This generic carrier also holds base64 native launch frames and binary stdin.
+    // Their owning grammars define valid data; a text-field cap breaks valid responses.
+    z.strictObject({ t: z.literal('string'), value: z.string() }),
     z.strictObject({ t: z.literal('bytes'), base64: Base64Schema }),
     z.strictObject({
         t: z.literal('array'),
@@ -474,6 +473,7 @@ const OptionalSignalTimeoutSchema = {
 };
 
 export const RUNNER_DAEMON_PROVIDER_OPERATION_IDS_V1 = [
+    'usage.refresh',
     'connections.describe',
     'connections.mutate',
     'connections.bindingStatus',
@@ -495,12 +495,38 @@ const RunnerDaemonProviderOperationIdV1Schema = lazyZodSchema(() => z.enum(
 const ExecSpawnRequestSchema = lazyZodSchema(() => z.strictObject({
     executable: ManagedExecutableRefSchema,
     args: z.optional(z.array(BoundedTextSchema).check(z.maxLength(4_096))),
+    requiredFiles: z.optional(z.array(BoundedTextSchema)),
     cwd: z.optional(z.union([PluginPathSchema, z.string().check(z.maxLength(32_768))])),
     env: z.optional(StringRecordSchema),
     stdin: z.optional(Base64Schema),
     maxStdoutBytes: z.optional(SafeNonNegativeIntegerSchema),
     maxStderrBytes: z.optional(SafeNonNegativeIntegerSchema),
     timeoutMs: z.optional(SafeNonNegativeIntegerSchema),
+}));
+
+/** Host-only checkpoint commands; never a plugin executable grant. */
+export const RunnerDaemonScmCommandV1Schema = lazyZodSchema(() => z.strictObject({
+    bin: z.literal('git'),
+    cwd: z.string().check(z.minLength(1)),
+    args: z.array(z.string()),
+    stdin: z.optional(z.string()),
+    env: z.optional(z.record(z.string(), z.nullable(z.string()))),
+    timeoutMs: z.optional(SafeNonNegativeIntegerSchema),
+    maxOutputBytes: z.optional(SafeNonNegativeIntegerSchema),
+    output: z.optional(z.strictObject({
+        kind: z.enum(['file', 'batch']),
+        path: z.string().check(z.minLength(1)),
+    })),
+}).check(z.refine(command => !command.output || (command.output.kind === 'file'
+    ? command.args[0] === 'ls-tree'
+    : command.args.length === 2 && command.args[0] === 'cat-file' && command.args[1] === '--batch'))));
+
+export const RunnerDaemonScmCommandResultV1Schema = lazyZodSchema(() => z.strictObject({
+    success: z.boolean(), stdout: z.string(), stderr: z.string(), exitCode: z.number().check(z.int()),
+    timedOut: z.optional(z.boolean()), outputLimitExceeded: z.optional(z.boolean()),
+    aborted: z.optional(z.boolean()), signal: z.optional(z.string()),
+    executableMissing: z.optional(z.literal(true)), workingDirectoryMissing: z.optional(z.literal(true)),
+    stoppedEarly: z.optional(z.boolean()),
 }));
 
 export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
@@ -533,6 +559,10 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         kind: z.literal('plugin_services.managed_provider.read_shared_gateway_access_v1'),
         ...OperationBaseSchema,
         retained: RunnerDaemonManagedProviderRetentionV1Schema,
+        outage: z.optional(z.strictObject({
+            bindingProof: z.string().check(z.regex(/^[a-f0-9]{64}$/u)),
+            reason: z.enum(managedProviderRequestOutages),
+        })),
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_services.close_v1'),
@@ -599,6 +629,12 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OptionalWitnessSchema,
         scope: PluginStorageScopeSchema,
         key: BoundedIdSchema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_storage.get_many_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        keys: z.array(BoundedIdSchema),
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_storage.set_v1'),
@@ -699,6 +735,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OptionalWitnessSchema,
         scope: RunnerDaemonPluginSettingsScopeV1Schema,
         subscriptionId: BoundedIdSchema,
+        keys: z.optional(z.array(BoundedIdSchema)),
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_secrets.status_v1'),
@@ -712,6 +749,29 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OptionalWitnessSchema,
         id: BoundedIdSchema,
         reason: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096))),
+        sourceKind: z.optional(z.literal('inline')),
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_secrets.read_saved_secret_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        ref: BoundedIdSchema,
+        resourceRevision: z.optional(SafeNonNegativeIntegerSchema),
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_secrets.save_shared_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        id: BoundedIdSchema,
+        input: z.strictObject({
+            label: SharedSavedSecretCreateInputV1Schema.shape.displayName,
+            bytes: Base64Schema,
+            audience: z.strictObject({
+                accountGrants: SharedSavedSecretCreateInputV1Schema.shape.accountGrants,
+                teamGrants: SharedSavedSecretCreateInputV1Schema.shape.teamGrants,
+                groupGrants: SharedSavedSecretCreateInputV1Schema.shape.groupGrants,
+            }),
+        }),
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_secrets.set_v1'),
@@ -765,6 +825,31 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             credentialBinding:
                 z.optional(RunnerDaemonPluginServiceWireValueV1Schema),
         }),
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_fetch.prepare_read_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        request: z.strictObject({
+            intent: z.enum(['get', 'graphqlQuery']),
+            url: z.string().check(z.url(), z.maxLength(8_192)),
+            method: z.optional(HttpMethodSchema),
+            headers: z.optional(StringRecordSchema),
+            body: z.optional(Base64Schema),
+            redirect: z.enum(['error', 'follow', 'manual']),
+            timeoutMs: z.optional(SafeNonNegativeIntegerSchema),
+        }),
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_fetch.prepared_read.request_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        readId: BoundedIdSchema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_fetch.prepared_read.dispose_v1'),
+        ...OperationBaseSchema,
+        readId: BoundedIdSchema,
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_actions.execute_v1'),
@@ -827,6 +912,20 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OptionalWitnessSchema,
         operation: RunnerDaemonProviderOperationIdV1Schema,
         request: RunnerDaemonPluginServiceWireValueV1Schema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_fs.get_plugin_data_directory_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        relativePath: z.optional(z.string()),
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_fs.prepare_download_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        name: z.string(),
+        bytes: Base64Schema,
+        destination: FileDownloadDestinationV1Schema,
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_fs.read_file_v1'),
@@ -989,7 +1088,14 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             data: z.optional(RunnerDaemonPluginServiceWireValueV1Schema),
             itemId: z.optional(z.string().check(z.minLength(1))),
             type: z.optional(lazyZodSchema(() => asHostProtocolZod(AccountNoticeItemTypeV1Schema))),
-            page: z.optional(lazyZodSchema(() => asHostProtocolZod(AccountNoticePageV1Schema))),
+            html: z.optional(z.string()),
+            attachments: z.optional(z.array(z.strictObject({
+                cid: z.optional(z.string()),
+                filename: z.string(),
+                mime: z.string(),
+                bytesBase64: z.string().check(z.base64()),
+            }))),
+            page: z.optional(lazyZodSchema(() => asHostProtocolZod(PluginNoticePageV1Schema))),
             resolved: z.optional(z.boolean()),
         }),
     })),
@@ -1022,6 +1128,13 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_connected_accounts.get_binding_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        ...OptionalConnectedAccountsServiceScopeSchema,
+        purpose: BoundedIdSchema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_connected_accounts.resolve_selection_v1'),
         ...OperationBaseSchema,
         ...OptionalWitnessSchema,
         ...OptionalConnectedAccountsServiceScopeSchema,
@@ -1127,21 +1240,36 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         }),
     })),
     lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_exec.executable.resolve_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        executable: ManagedExecutableRefSchema,
+    })),
+    lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_exec.launch.authorize_v1'),
         ...OperationBaseSchema,
         ...OptionalWitnessSchema,
         systemToolResolutionId: z.optional(BoundedIdSchema),
         agentNativeLaunch: z.optional(z.literal(true)),
+        sessionMcpContext: z.optional(SessionMcpLocalContextSchema),
+        mcpLaunchMaterial: z.optional(McpLaunchMaterialSchema),
         request: ExecSpawnRequestSchema,
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_exec.resolved_agent_launch.authorize_v1'),
         ...OperationBaseSchema,
         ...OptionalWitnessSchema,
-        launch: z.strictObject({
+        phase: z.optional(z.enum(['admit', 'resolved'])),
+        systemToolResolutionId: z.optional(BoundedIdSchema),
+        agentLaunchKind: z.enum(HOST_AGENT_ISOLATION_LAUNCH_KINDS),
+        sessionMcpContext: z.optional(SessionMcpLocalContextSchema),
+        mcpLaunchMaterial: z.optional(McpLaunchMaterialSchema),
+        launch: z.optional(z.strictObject({
             command: z.string().check(z.minLength(1)),
             args: z.array(z.string()),
+            requiredFiles: z.optional(z.array(BoundedTextSchema)),
             env: StringRecordSchema,
+            launchEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
             cwd: z.optional(z.string()),
             stdin: z.optional(Base64Schema),
             timeoutMs: z.optional(SafeNonNegativeIntegerSchema),
@@ -1149,12 +1277,60 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             maxStderrBytes: z.optional(SafeNonNegativeIntegerSchema),
             processOwnerTag: z.optional(BoundedTextSchema),
             waitForGracefulRootExitBeforeTreeStop: z.optional(z.literal(true)),
-        }),
-    })),
+        })),
+    }).check(z.superRefine((operation, context) => {
+        // Keep the existing object discriminator used by operation declaration
+        // readers. The phase refines this one private operation, not its kind.
+        if (operation.phase === 'admit') {
+            for (const field of ['launch', 'sessionMcpContext', 'mcpLaunchMaterial', 'systemToolResolutionId'] as const) {
+                if (Object.prototype.hasOwnProperty.call(operation, field)) context.addIssue({
+                    code: 'custom', path: [field], message: 'Admission accepts no launch material',
+                });
+            }
+        } else if (operation.launch === undefined) context.addIssue({
+            code: 'custom', path: ['launch'], message: 'Resolved authorization requires its launch tuple',
+        });
+    }))),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_exec.launch.release_v1'),
         ...OperationBaseSchema,
         authorizationId: BoundedIdSchema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('host_scm.run_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        command: RunnerDaemonScmCommandV1Schema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('host_member_transcript.describe_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('host_member_transcript.open_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        path: z.string(),
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('host_member_transcript.request_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        channelId: BoundedIdSchema,
+        request: RunnerDaemonPluginServiceWireValueV1Schema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('host_member_transcript.close_v1'),
+        ...OperationBaseSchema,
+        channelId: BoundedIdSchema,
+    })),
+    // One repository checkpoint phase (capture, then the turn-end diff) as one round trip.
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('host_scm.checkpoint_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        checkpoint: RepositoryCheckpointPhaseRequestSchema,
     })),
 ] as const;
 
@@ -1286,6 +1462,7 @@ export const RunnerDaemonPluginServiceSubscriptionEventV1Schema =
             subscriptionId: BoundedIdSchema,
             event: z.strictObject({
                 kind: z.literal('resync'),
+                authorityChanged: z.boolean(),
             }),
         }),
     ]));

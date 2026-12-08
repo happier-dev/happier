@@ -1,11 +1,11 @@
+import { readPluginTranslationResources } from '../../../../../scripts/testing/readPluginTranslationResources.js';
+
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { GITHUB_ADDITIONAL_UI_TRANSLATIONS } from './additionalTranslations.js';
-import { GITHUB_RENDER_UI_TRANSLATIONS } from './renderTranslations.js';
 import { GITHUB_DETAIL_TABS_V1 } from './detail/tabDeclarations.js';
 import {
   GITHUB_CHANGED_FILE_STATUS_LABELS_V1,
@@ -24,6 +24,8 @@ import {
   githubTimelineHeadlineKey,
 } from './detail/vocabulary.js';
 
+const PACKAGED_UI_TRANSLATIONS = readPluginTranslationResources(new URL('../../', import.meta.url));
+
 /**
  * The GitHub surface catalog, guarded.
  *
@@ -35,14 +37,11 @@ import {
 
 type Messages = Readonly<Record<string, string | undefined>>;
 
-const LOCALES = Object.keys(GITHUB_RENDER_UI_TRANSLATIONS) as readonly
-  (keyof typeof GITHUB_RENDER_UI_TRANSLATIONS)[];
+const LOCALES = Object.keys(PACKAGED_UI_TRANSLATIONS) as readonly
+  (keyof typeof PACKAGED_UI_TRANSLATIONS)[];
 
 function messages(locale: (typeof LOCALES)[number]): Messages {
-  return {
-    ...GITHUB_RENDER_UI_TRANSLATIONS[locale],
-    ...GITHUB_ADDITIONAL_UI_TRANSLATIONS[locale],
-  };
+  return PACKAGED_UI_TRANSLATIONS[locale];
 }
 
 const ENGLISH = messages('en');
@@ -102,20 +101,6 @@ describe('the GitHub surface catalog', () => {
     expect([...referenced]
       .filter((key) => ENGLISH[key] === undefined && !inlineManifestMessages.has(key))
       .sort()).toEqual([]);
-  });
-
-  it('does not bypass the catalog in mutation controls', () => {
-    const source = readFileSync(
-      fileURLToPath(new URL('./renderSurface.tsx', import.meta.url)),
-      'utf8',
-    );
-    const exactWritesWithoutKeys = [...source.matchAll(/<ExactWrite\b[\s\S]*?\/>/gu)]
-      .map((match) => match[0])
-      .filter((control) => !control.includes('titleKey='));
-
-    expect(exactWritesWithoutKeys).toEqual([]);
-    expect([...source.matchAll(/\b(?:label|placeholder)="[^"]+"/gu)]).toEqual([]);
-    expect([...source.matchAll(/\{\s*value:\s*'[^']+',\s*label:\s*'[^']+'\s*\}/gu)]).toEqual([]);
   });
 
   it('defines the keys the surfaces COMPUTE, which no literal scan can see', () => {

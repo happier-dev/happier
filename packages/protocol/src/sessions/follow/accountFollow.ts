@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
 
 import { isSessionPersonallyTrackedForViewerV1 } from '../personal/tracking.js';
@@ -97,6 +97,7 @@ export const PersonalFollowOnceOccurrenceV1Schema = lazyZodSchema(() => z.strict
   turnId: z.optional(TurnIdSchema),
   requestId: z.optional(z.string().check(z.minLength(1))),
   agentStateVersion: z.number().check(z.int(), z.minimum(0)),
+  wakeExit: z.optional(z.literal(true)),
   transcriptSeq: z.optional(z.number().check(z.int(), z.minimum(0))),
 }));
 export type PersonalFollowOnceOccurrenceV1 = z.infer<typeof PersonalFollowOnceOccurrenceV1Schema>;
@@ -183,8 +184,8 @@ export function resolvePersonalFollowOnceAttentionV1(input: Readonly<{
 }>): 'ready_after_read' | 'failed' | 'permission_required' | 'user_action_required' | null {
   const delivery = input.delivery;
   if (!delivery) return null;
-  if (delivery.event === 'ready' || delivery.event === 'cancelled') return delivery.turnId ? 'ready_after_read' : null;
-  if (delivery.event === 'failed') return delivery.turnId ? 'failed' : null;
+  if (delivery.event === 'ready' || delivery.event === 'cancelled' && !delivery.wakeExit) return delivery.turnId ? 'ready_after_read' : null;
+  if (delivery.event === 'failed' || delivery.event === 'cancelled' && delivery.wakeExit) return delivery.turnId ? 'failed' : null;
   if ((delivery.event === 'permission_required' || delivery.event === 'user_action_required')
     && delivery.requestId && input.currentRequestIds?.includes(delivery.requestId)) return delivery.event;
   return null;
@@ -199,6 +200,17 @@ export const SessionFollowNotificationLevelSchema = lazyZodSchema(() => z.enum([
   'all_messages',
 ]));
 export type SessionFollowNotificationLevel = z.infer<typeof SessionFollowNotificationLevelSchema>;
+
+/** Projects source-owned start and management facts onto the personal Finished route. */
+export function projectSessionFinishedPersonFollowV1(input: Readonly<{
+  originKind: string | undefined;
+  isSessionOwner: boolean;
+  manager?: 'assigned' | 'offline';
+}>) {
+  if (input.manager === 'offline' && input.isSessionOwner) return 'offline_manager_pass_up';
+  if (input.manager || input.originKind !== undefined && input.originKind !== 'none') return 'worker';
+  return input.isSessionOwner ? 'top_level_owner' : undefined;
+}
 
 /** The scalar edit boundary immediately translates into the canonical policy. */
 export function normalizeAccountFollowNotificationChoiceV1(input: Readonly<{
@@ -340,6 +352,27 @@ export const SessionFollowDefaultRelationshipsV1Schema = lazyZodSchema(() => z.s
   assigned: z.boolean(), direct: z.boolean(), team: z.boolean(), group: z.boolean(),
 }));
 export type SessionFollowDefaultRelationshipsV1 = z.infer<typeof SessionFollowDefaultRelationshipsV1Schema>;
+
+/** The current Account's own follow facts about one Session it may read; private to that Account's evaluation. */
+export const SessionFollowCurrentAccountFactsV1Schema = lazyZodSchema(() => z.strictObject({
+  defaultRelationships: SessionFollowDefaultRelationshipsV1Schema,
+  personalFollowSuppressed: z.boolean(),
+  hasPersistentFollow: z.optional(z.boolean()),
+}));
+export type SessionFollowCurrentAccountFactsV1 = z.infer<typeof SessionFollowCurrentAccountFactsV1Schema>;
+
+/**
+ * What the source-publisher route read would answer for a terminal original, returned to the
+ * Session's own admitted publisher in its write ack. `edges` says only whether an authorized
+ * follower/manager edge exists (no identities): with `none` the source evaluator needs no route
+ * read; with `present` it reads the routes.
+ */
+export const SessionFollowTerminalAckFactsV1Schema = lazyZodSchema(() => z.strictObject({
+  edges: z.enum(['none', 'present']),
+  originalCreatedAt: z.number().check(z.int(), z.gte(0)),
+  currentAccountFacts: SessionFollowCurrentAccountFactsV1Schema,
+}));
+export type SessionFollowTerminalAckFactsV1 = z.infer<typeof SessionFollowTerminalAckFactsV1Schema>;
 
 /** Reuses the access owner's complete applicable grants, not its bounded display explanations. */
 export function projectSessionFollowDefaultRelationshipsV1(input: Readonly<{

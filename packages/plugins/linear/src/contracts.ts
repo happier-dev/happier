@@ -3,13 +3,18 @@ import {
   defineProtocolString, defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import {
-  TriageSourceFailureV1Schema,
+  TriageSourceFailureV1Schema, TriageListSortV1Schema, type TriageListSortFieldV1,
   TriageConfiguredSourceConnectedAccountInstanceV1Schema, TriageSourceEntryLocalRefV1Schema,
   TriageEntryLocatorV1Schema,
   TriageSourceScopeSelectionV1Schema, TriageSourceScopeUnitV1Schema,
   TriageSourceInstanceConfigurationV1Schema,
   type TriageSourceScopeUnitV1, type TriageSourceScopeSelectionV1, type TriageSourceInstanceDraftV1,
 } from '@happier-dev/triage-protocol/v1';
+
+// Public PaginationOrderBy supports these date fields; issue.sort is internal.
+export const LINEAR_SORT_COLUMNS: ReadonlyMap<TriageListSortFieldV1, string> = new Map<TriageListSortFieldV1, string>([
+  ['updated', 'updatedAt'], ['created', 'createdAt'],
+]);
 
 export const LINEAR_PLUGIN_ID = 'happier.linear';
 export const LINEAR_SOURCE_ID = 'linear-issues';
@@ -18,10 +23,15 @@ export const LINEAR_PURPOSE = 'linear-api';
 export const LINEAR_PERSONAL_KEY = 'personal-api-key';
 export const LINEAR_ORIGIN = 'https://api.linear.app';
 export const LINEAR_ACTIONS = {
+  listIssueSubjects: 'linear/list-issue-subjects',
+  listCreationPlaces: 'linear/list-creation-places',
   listInstances: 'linear/list-instances', scan: 'linear/scan', get: 'linear/get',
   detail: 'linear/detail', create: 'linear/create', edit: 'linear/edit',
   transition: 'linear/transition', comment: 'linear/comment',
   listScopeUnits: 'linear/list-scope-units',
+  automationSetup: 'linear/automation-setup',
+  automationIssueRead: 'linear/automation-issue-read',
+  automationWebhook: 'linear/automation-webhook',
 } as const;
 
 const text = defineProtocolString();
@@ -89,7 +99,7 @@ export const LinearTeamCursorSchema = defineProtocolObject({
   v: defineProtocolLiteral(1), after: id, query: text,
 }, { policy: 'closed' });
 export const LinearContinuationSchema = defineProtocolObject({
-  v: defineProtocolLiteral(1), digest: id, after: id, viewerId: id,
+  v: defineProtocolLiteral(1), digest: id, after: id, viewerId: id, sort: TriageListSortV1Schema,
   limit: defineProtocolNumber({ integer: true, minimum: 1 }),
   completedSinceMs: defineProtocolNumber({ integer: true }).optional(),
 }, { policy: 'closed' });
@@ -110,7 +120,10 @@ export const LinearDetailInputSchema = defineProtocolObject({
   ]), after: id.optional(),
 }, { policy: 'closed' });
 export type LinearDetailInput = ReturnType<typeof LinearDetailInputSchema.parse>;
-export const LinearDetailEntrySchema = defineProtocolObject({ id, title: text, body: text.optional() }, { policy: 'closed' });
+// A comment also names who wrote it and when, so Activity can place it on the shared timeline.
+export const LinearDetailEntrySchema = defineProtocolObject({
+  id, title: text, body: text.optional(), author: text.optional(), atMs: defineProtocolNumber({ integer: true }).optional(),
+}, { policy: 'closed' });
 export const LinearDetailResultSchema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('ready'), entries: defineProtocolArray(LinearDetailEntrySchema),

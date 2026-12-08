@@ -1,3 +1,4 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { NotificationChannelCatalogReadResponseV1Schema, NOTIFICATION_CHANNELS_ROUTE_V1,
     NotificationChannelCatalogRecordV1Schema, NotificationChannelCatalogMutationV1Schema,
     sealNotificationChannelCatalogContentV1, listNotificationChannelSavedSecretRefsV1,
@@ -14,11 +15,10 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import type { SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { classifyAccountStorageReadFailure, resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { classifyAccountStorageReadFailure, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { applyAcknowledgedNotificationChannelCatalog } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import type { NotificationChannelCatalogProjection } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
 
@@ -126,6 +126,7 @@ function catalogFailure(error: unknown, signal?: AbortSignal): NotificationChann
 type NotificationChannelCatalogReadPublication = Readonly<{
     onReady?: (projection: NotificationChannelCatalogProjection, isAccountCurrent: () => boolean) => void;
     hasPendingCleanup?: () => boolean;
+    cleanupActiveSource?: false;
 }>;
 
 /** Existing deterministic bindings are reusable only with owned, usable exact material. */
@@ -177,11 +178,17 @@ async function readNotificationChannelCatalogWithMaintenanceInContext(context: N
             let source: Awaited<ReturnType<typeof context.readRawSettingsSnapshot>> | null = null;
             const project = async (catalog: NotificationChannelCatalogSnapshotV1): Promise<NotificationChannelCatalogProjection> => {
                 const { encryption } = await context.resolveAccountEncryption();
-                const current = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request });
+                const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
                 context.assertCurrent();
                 return { catalog: current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' },
                     rawSettings: source?.raw ?? {}, sourceSettingsVersion: source?.version ?? 0 };
             };
+            const onReady = publication?.onReady;
+            const publish = onReady ? async (snapshot: NotificationChannelCatalogSnapshotV1) => {
+                const projection = await project(snapshot);
+                onReady(projection, context.accountLifetime.isCurrent);
+                return projection.catalog.status !== 'unavailable';
+            } : undefined;
             const sourceKeys = await resolveSettingsSecretsKeySet({ credentials: context.credentials, scope: context.accountLifetime.scope });
             context.assertCurrent();
             const catalog = await loadNotificationChannelCatalogV1({ mode, material, signal,
@@ -189,9 +196,20 @@ async function readNotificationChannelCatalogWithMaintenanceInContext(context: N
                 readRow: () => readNotificationChannelCatalogRowInContext({ request: (path, init) => context.request(path, init, { retry: 'none' }),
                     isCurrent: context.accountLifetime.isCurrent }, signal),
                 hasPendingCleanup: publication?.hasPendingCleanup,
-                ...(publication?.onReady ? { onReadyBeforeCleanup: async catalog => {
-                    publication.onReady?.(await project(catalog), context.accountLifetime.isCurrent);
-                } } : {}),
+                cleanupActiveSource: publication?.cleanupActiveSource,
+                ...(publish ? {
+                    onReadyBeforeCleanup: async catalog => { await publish(catalog); },
+                    ...(!isLaunchUsable() ? { beforeMaintenance: async (projection?: NotificationChannelCatalogSnapshotV1) => {
+                        if (isLaunchUsable()) return true;
+                        const hasPendingCleanup = publication?.hasPendingCleanup?.();
+                        if (projection && !await publish(projection)) return false;
+                        if (hasPendingCleanup) return false;
+                        await whenLaunchUsable();
+                        signal?.throwIfAborted();
+                        context.assertCurrent();
+                        return true;
+                    } } : {}),
+                } : {}),
                 transfer: {
                     accountId: context.accountId,
                     readSourceSnapshot: async () => {
@@ -274,13 +292,13 @@ export async function readNotificationChannelCatalogProjection(scope: ServerAcco
         assertCapturedAccountCurrent?.();
         return await withNotificationChannelAccount(scope, signal, context => {
             assertCapturedAccountCurrent?.();
-            return readNotificationChannelCatalogProjectionInContext(context, signal, publication);
+            return readNotificationChannelCatalogProjectionInContext(context, signal, { ...publication, cleanupActiveSource: false });
         });
     } catch (error) { return { catalog: catalogFailure(error, signal), rawSettings: {}, sourceSettingsVersion: 0 }; }
 }
 export async function publishAcknowledgedNotificationChannelCatalog(context: NotificationChannelCatalogAccountContext): Promise<void> {
-    const { invalidateNotificationChannelCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
-    try { fireAndForget(invalidateNotificationChannelCatalogAfterAcknowledgedMutation(context.accountLifetime.scope, context.assertAccountCurrent),
-        { tag: 'notificationChannelCatalog.afterAcknowledgedMutation' }); }
-    catch { /* Revalidation cannot erase the durable receipt for this Account. */ }
+    try {
+        const { retainAcknowledgedNotificationChannelCatalog } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
+        if (context.accountLifetime.isCurrent()) retainAcknowledgedNotificationChannelCatalog(context.accountLifetime.scope);
+    } catch { /* Display publication cannot erase the durable receipt for this Account. */ }
 }

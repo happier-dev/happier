@@ -1,10 +1,10 @@
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import * as React from 'react';
-import { Pressable, Platform, ScrollView, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { Typography } from '@/constants/Typography';
 import type { CustomModalInjectedProps } from '@/modal';
@@ -32,10 +32,9 @@ import { shadowLevelStyle } from '@/shadowElevation';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { useScrollViewWheelScrollTo } from '@/components/ui/scroll/useScrollViewWheelScrollTo';
 import { Icon } from '@/components/ui/icons/Icon';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 
-
-const secretRequirementSelectionMemory = new Map<string, 'machine' | 'saved' | 'once'>();
 
 export type SecretRequirementModalResult =
     | { action: 'cancel' }
@@ -59,7 +58,6 @@ export type SecretRequirementModalProps = CustomModalInjectedProps & Readonly<{
      */
     secretEnvVarNames?: ReadonlyArray<string>;
     machineId: string | null;
-    secrets: SavedSecret[];
     defaultSecretId: string | null;
     selectedSavedSecretId?: string | null;
     /**
@@ -80,12 +78,16 @@ export type SecretRequirementModalProps = CustomModalInjectedProps & Readonly<{
      */
     variant?: SecretRequirementModalVariant;
     titleOverride?: string;
-    onChangeSecrets?: (next: SavedSecret[]) => void;
+    /**
+     * The surface lets the person add a personal key while choosing (through the Saved Secret catalog).
+     * Renaming, replacing and deleting stay on the Secrets settings page, which the prompt links to.
+     */
+    allowManage?: boolean;
     onResolve: (result: SecretRequirementModalResult) => void;
     allowSessionOnly?: boolean;
     /** Exact Home feature decision; false keeps personal choices but never observes shared rows. */
     sharedSavedSecretsEnabled?: boolean;
-    /** Exact Account/Home paired with `secrets` for mounted cross-Home launchers. */
+    /** Exact Account/Home for mounted cross-Home launchers. */
     accountScope?: AccountSettingsScope | null;
     /**
      * Layout variant:
@@ -101,8 +103,15 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
     const savedSecretCatalog = useSavedSecretCatalog({
         sharedEnabled: props.sharedSavedSecretsEnabled !== false,
         ...(Object.prototype.hasOwnProperty.call(props, 'accountScope') ? { scope: props.accountScope ?? null } : {}),
-        personalSecrets: props.secrets,
     });
+    const canManage = props.allowManage === true && savedSecretCatalog.personalMutationsAvailable;
+    const router = useRouter();
+    // The prompt chooses; managing saved secrets is the Secrets page's job, so it leads there.
+    const openSecretsSettings = React.useCallback(() => {
+        props.onResolve({ action: 'cancel' });
+        props.onClose();
+        router.push('/settings/secrets');
+    }, [props.onClose, props.onResolve, router]);
 
     const layoutVariant: 'modal' | 'screen' = props.layoutVariant ?? 'modal';
     const useCardChrome = layoutVariant === 'modal';
@@ -120,6 +129,9 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
         subtitle: modalSubtitle,
         testID: 'secret-requirement:modal',
         closeButtonTestID: 'secret-requirement:close',
+        // A pick list: the card takes its full bound and keeps it while a search narrows the list;
+        // the prompt's own scroller moves the rows inside it.
+        scrollHost: 'body' as const,
         dimensions: {
             width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide,
             maxHeightRatio: 0.92,
@@ -168,7 +180,7 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
     const machine = useServerScopedMachine(activeServerId, props.machineId ?? '');
     const observedMachines = React.useMemo(() => machine ? [machine] : [], [machine]);
     const presenceNowMs = useMachinePresenceNowMs(observedMachines);
-    const reachabilityRevision = useMachineReachabilityRevision(Boolean(machine));
+    const reachabilityRevision = useMachineReachabilityRevision(Boolean(machine && machineScope), machineScope ?? undefined, props.machineId);
 
     const variant: SecretRequirementModalVariant = props.variant ?? 'requirement';
 
@@ -177,7 +189,6 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
         return typeof initial === 'string' ? initial : '';
     });
     const sessionOnlyInputRef = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
-    const selectionKey = `${props.profile.id}:${activeEnvVarName}:${props.machineId ?? 'no-machine'}`;
     const [selectedSource, setSelectedSource] = React.useState<'machine' | 'saved' | 'once' | null>(() => {
         if (variant === 'defaultForProfile') return 'saved';
         const selectedRaw = props.selectedSecretIdByEnvVarName?.[activeEnvVarName];
@@ -238,11 +249,6 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
         setSelectedSource(null);
     }, [allowedSources, localDefaultSecretId, props.defaultSecretId, props.machineId, selectedSource, variant]);
 
-    React.useEffect(() => {
-        if (!selectedSource) return;
-        secretRequirementSelectionMemory.set(selectionKey, selectedSource);
-    }, [selectionKey, selectedSource]);
-
     // When "Use once" is selected, focus the input. This avoids cases where touch handling
     // inside nested modal/list layouts makes the TextInput hard to focus.
     React.useEffect(() => {
@@ -258,16 +264,18 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
         if (!props.machineId) return t('profiles.requirements.machineEnvStatus.checkFor', { env: envName });
         const target = machineName ?? t('profiles.requirements.machineEnvStatus.theMachine');
         if (envPresence.isLoading) return t('profiles.requirements.machineEnvStatus.checking', { env: envName });
+        if (!envPresence.isPreviewEnvSupported) return t('common.unavailable');
         if (machineHasRequiredSecret) return t('profiles.requirements.machineEnvStatus.found', { env: envName, machine: target });
         return t('profiles.requirements.machineEnvStatus.notFound', { env: envName, machine: target });
-    }, [activeEnvVarName, envPresence.isLoading, machineHasRequiredSecret, machineName, props.machineId]);
+    }, [activeEnvVarName, envPresence.isLoading, envPresence.isPreviewEnvSupported, machineHasRequiredSecret, machineName, props.machineId]);
 
     const machineEnvSubtitle = React.useMemo(() => {
         if (!props.machineId) return undefined;
         if (envPresence.isLoading) return t('profiles.requirements.machineEnvSubtitle.checking');
+        if (!envPresence.isPreviewEnvSupported) return t('common.unavailable');
         if (machineHasRequiredSecret) return t('profiles.requirements.machineEnvSubtitle.found');
         return t('profiles.requirements.machineEnvSubtitle.notFound');
-    }, [envPresence.isLoading, machineHasRequiredSecret, props.machineId]);
+    }, [envPresence.isLoading, envPresence.isPreviewEnvSupported, machineHasRequiredSecret, props.machineId]);
 
     const activeSelectedSavedSecretId = React.useMemo(() => {
         const selectedRaw = props.selectedSecretIdByEnvVarName?.[activeEnvVarName];
@@ -357,28 +365,12 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
         variant,
     ]);
 
+    const helpText = variant !== 'requirement' ? null : activeEnvVarName
+        ? t('profiles.requirements.modalHelpWithEnv', { env: activeEnvVarName })
+        : t('profiles.requirements.modalHelpGeneric');
+
     return (
         <View style={layoutVariant === 'screen' ? styles.containerScreen : styles.containerChrome}>
-            {layoutVariant === 'screen' ? (
-                <View style={styles.header}>
-                    <View style={{ flex: 1 }}>
-                        <Text style={styles.headerTitle}>
-                            {props.titleOverride ?? t('profiles.requirements.modalTitle')}
-                        </Text>
-                        <Text style={styles.headerSubtitle} numberOfLines={1}>
-                            {props.profile.name}
-                        </Text>
-                    </View>
-                    <Pressable
-                        onPress={props.onClose}
-                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                        style={({ pressed }) => ({ opacity: pressed ? motionTokens.press.opacity : 1 })}
-                    >
-                        <Icon name="x" size={20} color={theme.colors.text.secondary} />
-                    </Pressable>
-                </View>
-            ) : null}
-
             <View style={styles.scrollWrap}>
                 <ScrollView
                     ref={scrollRef}
@@ -395,13 +387,17 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                     onScroll={wheelScrollHandlers.onScroll}
                     {...(Platform.OS === 'web' ? ({ onWheel: wheelScrollHandlers.onWheel } as any) : {})}
                 >
-                {variant === 'requirement' ? (
+                {/* A route screen is a page: the header carries its title, what it needs and the profile it is for,
+                    and Back (which cancels through the route). The card keeps its own title band and help line. */}
+                {layoutVariant === 'screen' ? (
+                    <PageHeader
+                        title={modalTitle}
+                        description={helpText ?? undefined}
+                        meta={modalSubtitle ? [{ key: 'profile', text: modalSubtitle }] : undefined}
+                    />
+                ) : helpText ? (
                     <View style={styles.helpContainer}>
-                        <Text style={styles.helpText}>
-                            {activeEnvVarName
-                                ? t('profiles.requirements.modalHelpWithEnv', { env: activeEnvVarName })
-                                : t('profiles.requirements.modalHelpGeneric')}
-                        </Text>
+                        <Text style={styles.helpText}>{helpText}</Text>
                     </View>
                 ) : null}
 
@@ -420,44 +416,31 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                                 rowKind="item"
                                 popoverBoundaryRef={null}
                                 popoverPortalWebTarget="body"
-                                trigger={({ open, toggle }) => (
-                                    <View
-                                        style={[
-                                            open ? shadowLevelStyle(theme.colors.shadowLevels[4]) : null,
-                                            {
-                                                borderRadius: 12,
-                                                borderBottomLeftRadius: open ? 0 : 12,
-                                                borderBottomRightRadius: open ? 0 : 12,
-                                                backgroundColor: open
-                                                    ? (theme.dark ? theme.colors.surface.elevated : theme.colors.surface.inset)
-                                                    : theme.colors.surface.base,
-                                            },
-                                        ]}
-                                    >
-                                        <Item
-                                            selected={false}
-                                            title={activeEnvVarName}
-                                            subtitle={t('profiles.requirements.modalHelpWithEnv', { env: activeEnvVarName })}
-                                            icon={<Icon name="key" size={24} color={theme.colors.text.secondary} />}
-                                            rightElement={(
-                                                <Icon
-                                                    name={open ? 'caret-up' : 'caret-down'}
-                                                    size={20}
-                                                    color={theme.colors.text.secondary}
-                                                />
-                                            )}
-                                            showChevron={false}
-                                            showDivider={false}
-                                            onPress={toggle}
-                                            pressableStyle={{
-                                                borderRadius: 12,
-                                                borderBottomLeftRadius: open ? 0 : 12,
-                                                borderBottomRightRadius: open ? 0 : 12,
-                                                overflow: 'hidden',
-                                            }}
-                                        />
-                                    </View>
-                                )}
+                                triggerWrapperStyle={[
+                                    showEnvVarDropdown ? shadowLevelStyle(theme.colors.shadowLevels[4]) : null,
+                                    {
+                                        borderRadius: 12,
+                                        borderBottomLeftRadius: showEnvVarDropdown ? 0 : 12,
+                                        borderBottomRightRadius: showEnvVarDropdown ? 0 : 12,
+                                        backgroundColor: showEnvVarDropdown
+                                            ? (theme.dark ? theme.colors.surface.elevated : theme.colors.surface.inset)
+                                            : theme.colors.surface.base,
+                                    },
+                                ]}
+                                itemTrigger={{
+                                    title: activeEnvVarName,
+                                    icon: <Icon name="key" size={24} color={theme.colors.text.secondary} />,
+                                    showSelectedDetail: false,
+                                    itemProps: {
+                                        showDivider: false,
+                                        pressableStyle: {
+                                            borderRadius: 12,
+                                            borderBottomLeftRadius: showEnvVarDropdown ? 0 : 12,
+                                            borderBottomRightRadius: showEnvVarDropdown ? 0 : 12,
+                                            overflow: 'hidden',
+                                        },
+                                    },
+                                }}
                                 items={secretEnvVarNames.map((name) => ({
                                     id: name,
                                     title: name,
@@ -611,15 +594,16 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                     {selectedSource === 'saved' && (
                         <SecretsList
                             wrapInItemList={false}
-                            secrets={props.secrets}
+                            referenceCommands={variant === 'requirement'}
+                            secrets={savedSecretCatalog.personalSecrets}
                             sharedEntries={savedSecretCatalog.sharedEntries}
                             resolveSharedReference={savedSecretCatalog.resolveReference}
-                            onCreatePersonal={props.onChangeSecrets && savedSecretCatalog.personalMutationsAvailable ? savedSecretCatalog.personalMutations.create : undefined}
-                            onRenamePersonal={props.onChangeSecrets && savedSecretCatalog.personalMutationsAvailable ? savedSecretCatalog.personalMutations.rename : undefined}
-                            onRotatePersonal={props.onChangeSecrets && savedSecretCatalog.personalMutationsAvailable ? savedSecretCatalog.personalMutations.rotate : undefined}
-                            onDeletePersonal={props.onChangeSecrets && savedSecretCatalog.personalMutationsAvailable ? savedSecretCatalog.personalMutations.delete : undefined}
-                            allowAdd={Boolean(props.onChangeSecrets && savedSecretCatalog.personalMutationsAvailable)}
-                            allowEdit
+                            sharedCatalogError={savedSecretCatalog.errorCause}
+                            sharedCatalogStale={savedSecretCatalog.status === 'error' || (savedSecretCatalog.status === 'ready' && savedSecretCatalog.stale)}
+                            onRetrySharedCatalog={() => { void savedSecretCatalog.reload().catch(() => undefined); }}
+                            onCreatePersonal={canManage ? savedSecretCatalog.personalMutations.create : undefined}
+                            allowAdd={canManage}
+                            allowEdit={false}
                             title={t('secrets.savedTitle')}
                             footer={null}
                             includeNoneRow={variant === 'defaultForProfile'}
@@ -672,6 +656,21 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                         />
                     )}
 
+                    {/* Renaming, replacing and deleting live on the Secrets page; the prompt leads there, last. */}
+                    {selectedSource === 'saved' ? (
+                        <ItemGroup>
+                            <Item
+                                testID="secret-requirement:manage"
+                                title={t('profiles.requirements.manageSavedSecrets')}
+                                // It closes the prompt without a choice, so it says so; adding a key stays in the list above.
+                                subtitle={t('profiles.requirements.manageSavedSecretsSubtitle')}
+                                icon={<Icon name="gear" size={24} color={theme.colors.text.secondary} />}
+                                onPress={openSecretsSettings}
+                                showDivider={false}
+                            />
+                        </ItemGroup>
+                    ) : null}
+
                     {selectedSource === 'once' && props.allowSessionOnly !== false && (
                         <ItemGroup title={t('profiles.requirements.sections.useOnceTitle')} description={t('profiles.requirements.sections.useOnceFooter')}>
                             <View style={{ paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s16 }}>
@@ -690,25 +689,15 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                                     textContentType={Platform.OS === 'ios' ? 'password' : undefined}
                                 />
                                 <View style={{ height: 10 }} />
-                                <Pressable
+                                <RoundButton
+                                    size="normal"
+                                    title={t('profiles.requirements.actions.useOnceButton')}
                                     disabled={sessionOnlyValue.length === 0}
                                     onPress={() => {
-                                        if (sessionOnlyValue.length === 0) return;
                                         props.onResolve({ action: 'enterOnce', envVarName: activeEnvVarName, value: sessionOnlyValue });
                                         props.onClose();
                                     }}
-                                    style={({ pressed }) => [
-                                        styles.primaryButton,
-                                        {
-                                            opacity: sessionOnlyValue.length === 0 ? 0.5 : (pressed ? motionTokens.press.opacitySubtle : 1),
-                                            backgroundColor: theme.colors.button.primary.background,
-                                        },
-                                    ]}
-                                >
-                                    <Text style={[styles.primaryButtonText, { color: theme.colors.button.primary.tint }]}>
-                                        {t('profiles.requirements.actions.useOnceButton')}
-                                    </Text>
-                                </Pressable>
+                                />
                             </View>
                         </ItemGroup>
                     )}
@@ -748,27 +737,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderWidth: 0,
         alignSelf: 'stretch',
     },
-    header: {
-        paddingHorizontal: Platform.select({ ios: 32, default: 24 }),
-        paddingTop: 14,
-        paddingBottom: theme.space.s12,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s12,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border.default,
-    },
-    headerTitle: {
-        fontSize: 16,
-        fontWeight: '700',
-        color: theme.colors.text.primary,
-        ...Typography.default('semiBold'),
-    },
-    headerSubtitle: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-        marginTop: theme.space.s2,
-    },
     scrollWrap: {
         position: 'relative',
         flex: 1,
@@ -797,15 +765,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         fontSize: Platform.select({ ios: 15, default: 14 }),
         lineHeight: 20,
         letterSpacing: Platform.select({ ios: -0.24, default: 0.1 }),
-    },
-    primaryButton: {
-        borderRadius: 10,
-        paddingVertical: theme.space.s10,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    primaryButtonText: {
-        ...Typography.variant('body', 'semiBold'),
     },
     fieldLabel: {
         ...Typography.variant('body', 'semiBold'),

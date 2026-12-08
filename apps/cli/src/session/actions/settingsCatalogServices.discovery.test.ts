@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { readFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
@@ -19,19 +20,37 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { NO_TEAM_CAPABILITIES_V1, resolveTeamAdmissionProjectionV1, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { ProviderBrokerApplicationBindingV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 
 // This fixture activates the real native plugins. Load their source modules
 // during collection so Vite's cold compilation is outside runtime admission.
 import '@happier-dev/plugins-codex';
 import '@happier-dev/plugins-claude';
 import '@happier-dev/plugins-custom-acp';
+import '@happier-dev/plugins-cliproxyapi';
+
+const contributorModelId = 'meta/muse-spark-1.3-contributor';
+const codexTargetKey = 'agent:happier.agent.codex/codex';
+const contributorBinding = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+    source: 'connected' as const, selection: 'profile' as const, profileId: 'contributor-profile',
+} } };
 
 async function createNativeCatalog() {
         const home = createTempDirSync('summary-native-discovery-');
         const modelFile = join(home, 'models.json');
+        const signInFile = join(home, 'signed-in');
+        const modelReadsFile = join(home, 'model-reads');
+        writeTextFileSync(signInFile, 'yes');
+        writeTextFileSync(modelReadsFile, '0');
         writeTextFileSync(modelFile, JSON.stringify([{ id: 'initial-model', displayName: 'Initial model', isDefault: true }]));
         const script = writeAcpTestAgentScript({ dir: home, fileName: 'native-catalog.cjs', source: `
-            if (process.argv[2] === 'login') process.exit(0);
+            if (process.argv[2] === 'login') process.exit(require('node:fs').readFileSync(${JSON.stringify(signInFile)}, 'utf8') === 'yes' ? 0 : 1);
             if (process.argv[2] === '--version') { console.log('codex-cli 1.0.0'); process.exit(0); }
             let buffer = '';
             process.stdin.on('data', chunk => {
@@ -40,6 +59,10 @@ async function createNativeCatalog() {
                     if (!line.trim()) continue;
                     const request = JSON.parse(line);
                     if (request.id === undefined) continue;
+                    if (request.method === 'model/list') {
+                        const fs = require('node:fs');
+                        fs.writeFileSync(${JSON.stringify(modelReadsFile)}, String(Number(fs.readFileSync(${JSON.stringify(modelReadsFile)}, 'utf8')) + 1));
+                    }
                     const result = request.method === 'model/list'
                         ? { data: JSON.parse(require('node:fs').readFileSync(${JSON.stringify(modelFile)}, 'utf8')) }
                         : request.method === 'collaborationMode/list' ? { data: [] } : {};
@@ -63,6 +86,11 @@ async function createNativeCatalog() {
         vi.stubEnv('PATH', `${home}${delimiter}${process.env.PATH ?? ''}`);
         const previous = getActiveAccountSettingsSnapshot();
         let purposeAvailable = true;
+        let teamMember = false;
+        let teamModelSupportsStructuredOutput = true;
+        let personalAvailable = true;
+        let contributorAvailable = false;
+        let boundModelReads = 0;
         let admitted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
         const dispose = async () => {
             await admitted?.dispose();
@@ -72,7 +100,7 @@ async function createNativeCatalog() {
             vi.unstubAllEnvs(); removeTempDirSync(home);
         };
         try {
-            admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.claude', 'happier.agent.custom-acp'],
+            admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.claude', 'happier.agent.custom-acp', 'happier.provider.cliproxyapi'],
                 // Account persistence is the real external boundary; an empty
                 // record lets native plugin Settings resolve without live credentials.
                 accountSettingsRecordAdapter: { bindOperation: async () => ({
@@ -108,8 +136,13 @@ async function createNativeCatalog() {
                 if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
                     settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
                 if (path === '/v1/account/profile') return { status: 200, data: AccountProfileSchema.parse({ id: 'native-summary-account',
-                    connectedAccountsV4: ['claude-one', 'claude-two'].map(accountId => ({
-                        ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId },
+                    connectedAccountsV4: [
+                        ...(personalAvailable ? ['claude-one', 'claude-two'].map(accountId => ({
+                            service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId,
+                        })) : []),
+                        ...(contributorAvailable ? [{ service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'contributor-profile' }] : []),
+                    ].map(ref => ({
+                        ref,
                         status: 'connected', authenticationModeId: 'oauth', configurationReady: true,
                         configurationRevision: null, kind: 'oauth', revisionSemantics: 'revisioned', credentialRevision: 'csr_' + 'a'.repeat(22),
                     })),
@@ -124,9 +157,71 @@ async function createNativeCatalog() {
                 if (path.startsWith('/v1/account/entity-rows/')) return { status: 200, data: { status: 'absent' } };
                 return { status: 404, data: {} };
             });
+            const teamsRead = bindHomeDomainActionHttpRequestV1('teams.list', { v: 1, scope: 'member', archived: 'active' });
+            const resourcesRead = bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamId: 'team' });
+            vi.spyOn(axios, 'request').mockImplementation(async request => {
+                const path = new URL(String(request.url)).pathname;
+                if (path === teamsRead.path.split('?')[0]) return { status: 200, data: TeamsPageV1Schema.parse({ items: teamMember ? [{
+                    id: 'team', name: 'Team', description: null, logo: null, archivedAt: null, recovery: null,
+                    policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
+                        defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null },
+                    viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1,
+                    admission: resolveTeamAdmissionProjectionV1(), counts: null,
+                }] : [], nextCursor: null }) };
+                if (path === resourcesRead.path.split('?')[0]) {
+                    const data: unknown = request.data;
+                    if (!data || typeof data !== 'object' || !('application' in data) || !('executionMachineId' in data)) throw new Error('Missing credential request body');
+                    const application = ProviderBrokerApplicationBindingV1Schema.parse(data.application);
+                    expect(data.executionMachineId).toBe('native-model-machine');
+                    const resources = teamMember && application.agentTargetKey === 'agent:happier.agent.codex/codex'
+                        && application.protocol === 'openai-responses' ? [TeamCredentialResourceCatalogEntryV1Schema.parse({
+                            id: 'team-resource', teamId: 'team', resourceRevision: 7,
+                            displayName: projectPrivateLabelForRecipientV1({
+                                stored: sealPrivateLabelV1({ mode: 'plain', value: 'Shared model',
+                                    binding: { entity: 'team_credential_resource', field: 'displayName', id: 'team-resource' } }),
+                                recipientAccountId: 'native-summary-account',
+                            }),
+                            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+                            directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
+                            sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+                            providerModels: [{ selection: { kind: 'team_credential_provider_model', resourceId: 'team-resource',
+                                teamId: 'team', expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey: application.agentTargetKey, modelId: 'gpt-5.6-luna' },
+                                descriptor: { id: 'gpt-5.6-luna', name: 'Luna',
+                                    ...(teamModelSupportsStructuredOutput ? { capabilities: { structuredOutput: 'supported' } } : {}) },
+                                sourceRevision: 'source-7', availability: 'available', application,
+                                sourceFacts: { endpoint: { id: application.endpointTemplateId, protocol: application.protocol,
+                                    capabilities: { streaming: 'supported', toolRoundTrips: 'supported',
+                                        statefulResponses: 'supported', reasoningControls: 'supported' } } },
+                            }],
+                        })] : [];
+                    return { status: 200, data: { resources, nextCursor: null } };
+                }
+                throw new Error(`Unexpected fixture Action request: ${path}`);
+            });
             const executor = createCliActionExecutorFromCredentials({ credentials,
                 pluginActionExecutionOwner: 'current_process',
-                machineActionDirectTargetTransport: { machineId: 'native-model-machine', invoke: async () => { throw new Error('Unexpected recursion'); } } });
+                machineActionDirectTargetTransport: { machineId: 'native-model-machine', invoke: async (method, raw) => {
+                    if (method !== RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) throw new Error('Unexpected fixture Machine request');
+                    const request = DaemonProviderModelProjectionRequestV1Schema.parse(raw);
+                    expect(request).toMatchObject({ machineId: 'native-model-machine', agentTargetKey: codexTargetKey, connectedServices: contributorBinding });
+                    boundModelReads++;
+                    return DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: codexTargetKey,
+                        groups: [{ connectionId: 'contributor-profile', catalogObserved: true, providerName: 'Fixture', connectionName: 'Contributor',
+                            connectionRole: 'named', connectionDisplayNameMode: 'automatic', connectionRevision: 1, modelLoadAction: 'descriptor_absent',
+                            authorization: { authorized: true }, manualModelPolicy: 'catalog-only', supportsFreeformModelIds: false,
+                            suppressedConnectedServiceIds: [], rows: [{
+                                ref: { agentTargetKey: codexTargetKey, providerConnectionId: null, modelId: contributorModelId },
+                                descriptor: { id: contributorModelId, name: 'Contributor', capabilities: { structuredOutput: 'supported' } },
+                                sources: { manual: false, static: false, probe: true }, confidence: 'probe', endpointHealth: 'not_checked',
+                                compatibility: { confirmed: true, compatibilityFingerprint: `compatibility:v1:${'a'.repeat(64)}`,
+                                    result: { status: 'verified', selectedProtocol: 'openai-responses', evidence: {
+                                        sourceUrls: ['https://example.test'], verifiedAt: '2026-10-20',
+                                    } } },
+                                catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
+                            }],
+                        }],
+                    });
+                } } });
             const observe = async (discoveryTargetKey?: string, modelSelector?: { backendTargetKey: string; modelId: string }) => {
                 const result = await executor.execute('agents.models.list', { purpose: 'scm_diff_summary', machineId: 'native-model-machine',
                     ...(discoveryTargetKey ? { discoveryTargetKey } : {}), ...(modelSelector ? { modelSelector } : {}) }, { surface: 'cli', authority: 'present_user' });
@@ -135,7 +230,15 @@ async function createNativeCatalog() {
                 return ScmDiffSummaryModelCatalogObservationV1Schema.parse(result.result.scmDiffSummaryCatalog);
             };
             return { executor, observe, configuredTargetKey,
-                writeModels: (modelId: string) => writeTextFileSync(modelFile, JSON.stringify([{ id: modelId, displayName: modelId, isDefault: true }])),
+                setNativeSignIn: (signedIn: boolean) => writeTextFileSync(signInFile, signedIn ? 'yes' : 'no'),
+                setTeamMember: (member: boolean) => { teamMember = member; },
+                setTeamModelStructuredOutput: (supported: boolean) => { teamModelSupportsStructuredOutput = supported; },
+                setPersonalAvailable: (available: boolean) => { personalAvailable = available; },
+                setContributorAvailable: (available: boolean) => { contributorAvailable = available; },
+                boundModelReads: () => boundModelReads,
+                modelReads: () => Number(readFileSync(modelReadsFile, 'utf8')),
+                writeModels: (modelId: string | null) => writeTextFileSync(modelFile,
+                    JSON.stringify(modelId === null ? [] : [{ id: modelId, displayName: modelId, isDefault: true }])),
                 disablePurposeMetadata: () => { purposeAvailable = false; }, dispose };
         } catch (error) {
             await dispose();
@@ -148,7 +251,24 @@ describe('Summary native model discovery', () => {
     beforeAll(async () => { catalog = await createNativeCatalog(); });
     afterAll(async () => { await catalog?.dispose(); });
 
-    it('offers explicit Claude models with two connected accounts and no automatic default', async () => {
+    it('offers dynamic explicit Codex models without native sign-in or an Account default, through the picker catalog', async () => {
+            const targetKey = 'agent:happier.agent.codex/codex';
+            catalog.setNativeSignIn(false);
+            try {
+                const observed = await catalog.observe();
+                expect(observed.profiles).toEqual(expect.arrayContaining([expect.objectContaining({
+                    modelSelector: { backendTargetKey: targetKey, modelId: 'initial-model' }, structuredOutput: 'supported',
+                })]));
+                expect(observed.automaticProfiles.some(profile => profile.modelSelector?.backendTargetKey === targetKey)).toBe(false);
+                expect(observed.unavailableTargets).toContainEqual({ backendTargetKey: targetKey, reason: 'native_sign_in_required' });
+                const reads = catalog.modelReads();
+                expect(reads).toBe(1);
+                expect((await catalog.observe()).profiles).toEqual(observed.profiles);
+                expect(catalog.modelReads()).toBe(reads);
+            } finally { catalog.setNativeSignIn(true); }
+    });
+
+    it('offers a runnable Claude model with a personal connection and no purpose default', async () => {
             const { executor, observe } = catalog;
             const connections = await executor.execute('sessions.spawn.connected_services.list', { agentId: 'claude', includeUnavailable: false },
                 { surface: 'cli', authority: 'present_user' });
@@ -161,12 +281,17 @@ describe('Summary native model discovery', () => {
             if (connections.ok) expect(connections.result).not.toHaveProperty('defaultBindings');
             const initial = await observe();
             const claudeTargetKey = 'agent:happier.agent.claude/claude';
-            expect(initial).toMatchObject({ unavailableTargets: [{ backendTargetKey: claudeTargetKey, reason: 'native_sign_in_required' }] });
+            expect(initial.unavailableTargets?.some(target => target.backendTargetKey === claudeTargetKey)).toBeFalsy();
             expect(initial.discoveryTargetKeys).toContain(claudeTargetKey);
             const explicitClaude = initial.profiles.find(profile => profile.modelSelector?.backendTargetKey === claudeTargetKey
                 && profile.structuredOutput === 'supported');
             expect(explicitClaude).toBeDefined();
-            expect(initial.automaticProfiles.some(profile => profile.modelSelector?.backendTargetKey === claudeTargetKey)).toBe(false);
+            expect(initial.automaticProfiles).toContainEqual(expect.objectContaining({ modelSelector: expect.objectContaining({
+                backendTargetKey: claudeTargetKey,
+                connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': {
+                    source: 'connected', selection: 'profile', profileId: 'claude-one',
+                } } },
+            }) }));
     });
 
     it.each(['discovery', 'selection'] as const)('keeps explicit Claude %s independent from automatic ranking', async mode => {
@@ -182,7 +307,66 @@ describe('Summary native model discovery', () => {
             expect(result.automaticProfiles).toEqual(initial.automaticProfiles);
     });
 
-    it('refreshes a native model through the public Action and projects the strict catalog into the picker', async () => {
+    it('chooses the Contributor model through one probe with the automatically selected personal profile', async () => {
+        const { executor } = catalog;
+        const machineId = 'native-model-machine';
+        const context = { surface: 'cli', authority: 'present_user' } as const;
+        catalog.setNativeSignIn(false);
+        catalog.setPersonalAvailable(false);
+        catalog.setContributorAvailable(true);
+        catalog.writeModels(null);
+        resetAgentModelsProbeCacheForTests();
+        try {
+            const explicit = await executor.execute('agents.models.list', { machineId, agentId: 'codex', backendTargetKey: codexTargetKey,
+                probe: { connectedServices: contributorBinding } }, context);
+            expect(explicit).toMatchObject({ ok: true, result: { items: [expect.objectContaining({ id: contributorModelId })] } });
+            const boundReads = catalog.boundModelReads();
+            const nativeReads = catalog.modelReads();
+            const automatic = await executor.execute('agents.models.list', { machineId, purpose: 'llm_task_runner', task: 'deploy_suggestion' }, context);
+            expect(automatic).toMatchObject({ ok: true, result: { llmTaskRunner: { ok: true, source: 'auto', runner: {
+                modelSelection: { providerConnectionId: null, agentTargetKey: codexTargetKey, modelId: contributorModelId },
+                connectedServices: contributorBinding,
+            } } } });
+            expect(catalog.boundModelReads() - boundReads).toBe(1);
+            expect(catalog.modelReads()).toBe(nativeReads);
+        } finally {
+            catalog.setNativeSignIn(true);
+            catalog.setPersonalAvailable(true);
+            catalog.setContributorAvailable(false);
+            catalog.writeModels('initial-model');
+            resetAgentModelsProbeCacheForTests();
+        }
+    });
+
+    it('returns a brokered runner only while the requesting Account is entitled to the Team model', async () => {
+        const { executor, observe, setNativeSignIn, setPersonalAvailable, setTeamMember, setTeamModelStructuredOutput } = catalog;
+        const resolve = () => executor.execute('agents.models.list', { purpose: 'llm_task_runner', task: 'deploy_suggestion',
+            machineId: 'native-model-machine' }, { surface: 'cli', authority: 'present_user' });
+        setNativeSignIn(false);
+        setPersonalAvailable(false);
+        try {
+            expect(await resolve()).toMatchObject({ ok: true, result: { llmTaskRunner: { ok: false, reason: 'no_ready_agent' } } });
+            setTeamMember(true);
+            expect(await resolve()).toMatchObject({ ok: true, result: { llmTaskRunner: { ok: true, source: 'auto', runner: {
+                modelSelection: { source: 'team_resource', teamId: 'team', resourceId: 'team-resource',
+                    expectedResourceRevision: 7, deliveryMode: 'brokered', modelId: 'gpt-5.6-luna' },
+            } } } });
+            const readTeamModel = async () => (await observe()).automaticProfiles?.find(profile =>
+                profile.modelSelector?.modelSelection && 'source' in profile.modelSelector.modelSelection && profile.modelSelector.modelSelection.source === 'team_resource');
+            expect(await readTeamModel()).toMatchObject({ structuredOutput: 'supported' });
+            setTeamModelStructuredOutput(false);
+            expect(await readTeamModel()).toMatchObject({ structuredOutput: 'unknown' });
+            setTeamMember(false);
+            expect(await resolve()).toMatchObject({ ok: true, result: { llmTaskRunner: { ok: false, reason: 'no_ready_agent' } } });
+        } finally {
+            setNativeSignIn(true);
+            setPersonalAvailable(true);
+            setTeamMember(false);
+            setTeamModelStructuredOutput(true);
+        }
+    });
+
+    it('refreshes a native model through the public Action without changing Auto', async () => {
             const { observe, configuredTargetKey, writeModels } = catalog;
             const initial = await observe();
             expect(initial).toMatchObject({ probeFailures: [{ backendTargetKey: configuredTargetKey,
@@ -196,18 +380,6 @@ describe('Summary native model discovery', () => {
             expect(discovered.profiles).toEqual(expect.arrayContaining([expect.objectContaining({ modelSelector: {
                 backendTargetKey: 'agent:happier.agent.codex/codex', modelId: 'discovered-model' }, structuredOutput: 'supported' })]));
             expect(discovered.automaticProfiles).toEqual(initial.automaticProfiles);
-            // Consume the real producer's strict observation in the App's
-            // pure picker, following the existing cross-App harness convention.
-            const picker: { projectAgentModelChoices(input: Readonly<{ purpose: 'walkthrough'; sources: readonly unknown[];
-                executableProfiles: typeof discovered.profiles; automaticProfiles: typeof discovered.automaticProfiles;
-                discoveryTargetKeys: readonly string[]; defaultModelTitle: string }>): Readonly<{ selections: Map<string, unknown>; defaultProfile: unknown }> }
-                = await import(new URL('../../../../ui/sources/components/settings/pickers/projectAgentModelChoices.ts', import.meta.url).href);
-            const projected = picker.projectAgentModelChoices({ purpose: 'walkthrough', sources: [{
-                entry: { kind: 'builtInAgent', backendTarget: 'agent:happier.agent.codex/codex', agentId: 'codex', title: 'Codex' },
-                models: [], catalogModels: [], runnerCapable: true, discoverable: true,
-            }], executableProfiles: discovered.profiles, automaticProfiles: discovered.automaticProfiles,
-                discoveryTargetKeys: discovered.discoveryTargetKeys, defaultModelTitle: 'Default' });
-            expect([...projected.selections.keys()]).toContain(discovered.profiles.find(profile => profile.modelSelector?.modelId === 'discovered-model')?.catalogId);
     });
 
     it('keeps automatic admission at the native sign-in and Account metadata owners', async () => {

@@ -5,13 +5,25 @@ import {
   type AgentSessionRealtimeStopResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { raceWithTimeout } from '@happier-dev/plugin-sdk/async';
-import { AgentSessionRealtimeInspectRequestV1Schema, AgentSessionRealtimeStartRequestV1Schema, AgentSessionRealtimeStartResultV1Schema, AgentSessionRealtimeStopRequestV1Schema, AgentSessionRealtimeWatchRequestV1Schema } from '@happier-dev/protocol/voice/realtime/agentSession';
+import { randomUUID } from 'node:crypto';
+import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+  AgentSessionRealtimeInspectRequestV1Schema,
+  AgentSessionRealtimeStartRequestV1Schema,
+  AgentSessionRealtimeStartResultV1Schema,
+  AgentSessionRealtimeStopRequestV1Schema,
+  AgentSessionRealtimeWatchRequestV1Schema,
+  type AgentSessionRealtimeWatchResultV1,
+} from '@happier-dev/protocol/voice/realtime/agentSession';
 import type { PluginContributionIdentityV1, VoiceProviderContribution } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { HAPPIER_ACTION_DISCOVERY_GUIDANCE_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { VoicePromptPreparation } from '@/agent/voice/agent/voiceAgentTypes';
+import type { NativeRealtimeInputAdmissionV1 } from '../process/agentRuntimeDaemonServiceTurnWitness';
+
+type NativeInputAdmission = Readonly<{ dispose(): Promise<void> }>;
 
 type ConversationDeclaration = Extract<
   VoiceProviderContribution,
@@ -22,13 +34,15 @@ type ResolveDeclaration = (
   ref: PluginContributionIdentityV1,
 ) => ConversationDeclaration | null;
 
+type TerminalEvent = Extract<AgentSessionRealtimeWatchResultV1, { ok: true }>['event'];
+
 type Attempt = {
   authorityKey: string;
   happierSessionId: string;
   handle: AgentSessionRealtimeHandle;
-  terminal: AgentSessionRealtimeLifecycleEvent | null;
+  terminal: TerminalEvent | null;
   terminalConsumed: boolean;
-  terminalWaiters: Set<(event: AgentSessionRealtimeLifecycleEvent) => void>;
+  terminalWaiters: Set<(event: TerminalEvent) => void>;
   watchSubscription: Readonly<{ dispose(): void }> | null;
   retirementSubscription: Readonly<{
     signal: AbortSignal;
@@ -36,6 +50,7 @@ type Attempt = {
   }> | null;
   disposed: boolean;
   cleanupPromise: Promise<AgentSessionRealtimeStopResult | null> | null;
+  inputAdmission: NativeInputAdmission | null;
 };
 
 type PendingAttempt = {
@@ -106,8 +121,22 @@ function stableTerminalReason(
   }
 }
 
+function projectProviderDiagnostic(
+  diagnostic: NonNullable<AgentSessionRealtimeLifecycleEvent['diagnostic']>,
+  fallbackCode: string,
+) {
+  const { details } = diagnostic;
+  const cause = details && typeof details === 'object' && 'failureCause' in details
+    ? details.failureCause
+    : undefined;
+  return {
+    code: stableDiagnosticCode(diagnostic.code, fallbackCode),
+    ...(cause === undefined ? {} : { failureCause: readActionFailureCauseV1(cause) }),
+  };
+}
+
 function unavailable(
-  code: string,
+  diagnostic: string | ReturnType<typeof projectProviderDiagnostic>,
   message: string,
   status: 'unavailable' | 'failed' = 'unavailable',
   reason?:
@@ -120,7 +149,7 @@ function unavailable(
   return {
     ok: false as const,
     status,
-    code,
+    ...(typeof diagnostic === 'string' ? { code: diagnostic } : diagnostic),
     message,
     ...(reason ? { reason } : {}),
   };
@@ -128,7 +157,7 @@ function unavailable(
 
 function sanitizeTerminalEvent(
   event: AgentSessionRealtimeLifecycleEvent,
-): AgentSessionRealtimeLifecycleEvent {
+): TerminalEvent {
   const diagnostic = event.diagnostic;
   return Object.freeze({
     kind: 'terminal' as const,
@@ -136,10 +165,7 @@ function sanitizeTerminalEvent(
     ...(diagnostic
       ? {
           diagnostic: Object.freeze({
-            code: stableDiagnosticCode(
-              diagnostic.code,
-              'agent_realtime_terminal_error',
-            ),
+            ...projectProviderDiagnostic(diagnostic, 'agent_realtime_terminal_error'),
             severity:
               diagnostic.severity === 'info'
               || diagnostic.severity === 'warning'
@@ -224,6 +250,12 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
   resolvePromptPreparation?: (input: Readonly<{ sessionId: string; signal?: AbortSignal }>) => Promise<VoicePromptPreparation>;
   ownerId: string;
   agentGeneration: string;
+  admitNativeInput?: (input: Readonly<{
+    conversation: AgentSessionRealtimeConversation;
+    admission: NativeRealtimeInputAdmissionV1;
+    sessionId: string;
+    signal: AbortSignal;
+  }>) => Promise<NativeInputAdmission>;
   isOccurrenceCurrent: (provider: PluginContributionIdentityV1) => boolean;
   resolveProviderOccurrenceId: (
     provider: PluginContributionIdentityV1,
@@ -283,27 +315,34 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
     }>,
   ): Promise<AgentSessionRealtimeStopResult | null> => {
     if (attempt.cleanupPromise) return attempt.cleanupPromise;
-    attempt.cleanupPromise = (async () => {
-      if (options.stop === 'best_effort') {
-        attempt.disposed = true;
-        return await retireHandleBestEffort(attempt.handle);
-      }
+    // Withdrawal starts synchronously, before waiting for native transport cleanup.
+    const withdrawal = (async () => { await attempt.inputAdmission?.dispose(); })();
+    // A daemon reply cannot postpone microphone/transport Stop. Schedule native
+    // cleanup after publishing cleanupPromise so synchronous terminal events join it.
+    const cleanup = Promise.resolve().then(async () => {
       attempt.disposed = true;
       try {
-        return options.stop === 'required'
+        return options.stop === 'best_effort'
+          ? await retireHandleBestEffort(attempt.handle)
+          : options.stop === 'required'
           ? await Promise.resolve().then(() => attempt.handle.stop())
           : null;
       } finally {
-        await Promise.resolve()
+        if (options.stop !== 'best_effort') await Promise.resolve()
           .then(() => attempt.handle.dispose())
           .catch(() => undefined);
       }
-    })();
+    });
+    attempt.cleanupPromise = Promise.allSettled([cleanup, withdrawal]).then(([stopped, withdrawn]) => {
+      if (stopped.status === 'rejected') throw stopped.reason;
+      if (withdrawn.status === 'rejected') throw withdrawn.reason;
+      return stopped.value;
+    });
     return attempt.cleanupPromise;
   };
   const finishAttempt = (
     attempt: Attempt,
-    event: AgentSessionRealtimeLifecycleEvent,
+    event: TerminalEvent,
     options: Readonly<{
       cleanupStop?: 'none' | 'best_effort';
     }> = {},
@@ -385,10 +424,7 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
       }
       if (inspected.status === 'unavailable') {
         return unavailable(
-          stableDiagnosticCode(
-            inspected.diagnostic.code,
-            'agent_realtime_inspect_failed',
-          ),
+          projectProviderDiagnostic(inspected.diagnostic, 'agent_realtime_inspect_failed'),
           'Agent realtime is unavailable.',
           'unavailable',
           stableUnavailableReason(inspected.reason),
@@ -458,6 +494,7 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
           ])
         : pendingAttempt.abortController.signal;
       const startOptions = optionsFor(context, startSignal);
+      let pendingInputAdmission: NativeInputAdmission | null = null;
       try {
         let preparation: VoicePromptPreparation | undefined;
         try {
@@ -473,6 +510,17 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
         if (pendingAttempt.stopRequested || startOptions.signal?.aborted || input.getHappierSessionId() !== happierSessionId
           || !input.isOccurrenceCurrent(parsed.data.provider)) {
           return { ok: true as const, status: 'aborted' as const };
+        }
+        if (input.admitNativeInput) {
+          try {
+            pendingInputAdmission = await input.admitNativeInput({ conversation: resolved.conversation, sessionId: happierSessionId, signal: startSignal,
+              admission: { admissionId: randomUUID(), occurrenceId: input.ownerId, attemptId: parsed.data.applicationAttemptId } });
+          } catch {
+            if (pendingAttempt.stopRequested || startOptions.signal?.aborted) return { ok: true as const, status: 'aborted' as const };
+            return unavailable('agent_realtime_input_admission_unavailable', 'Native Realtime input admission is unavailable.');
+          }
+          if (pendingAttempt.stopRequested || startOptions.signal?.aborted || input.getHappierSessionId() !== happierSessionId
+            || !input.isOccurrenceCurrent(parsed.data.provider)) return { ok: true as const, status: 'aborted' as const };
         }
         let started;
         try {
@@ -502,10 +550,7 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
         if (started.status !== 'started') {
           if (started.status === 'unavailable' || started.status === 'failed') {
             return unavailable(
-              stableDiagnosticCode(
-                started.diagnostic.code,
-                'agent_realtime_start_failed',
-              ),
+              projectProviderDiagnostic(started.diagnostic, 'agent_realtime_start_failed'),
               'Agent realtime start failed.',
               started.status,
             );
@@ -552,7 +597,9 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
           retirementSubscription: null,
           disposed: false,
           cleanupPromise: null,
+          inputAdmission: pendingInputAdmission,
         };
+        pendingInputAdmission = null;
         attempts.set(authorityKey, attempt);
         let subscription;
         try {
@@ -561,7 +608,7 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
           });
         } catch {
           attempts.delete(authorityKey);
-          await retireHandleBestEffort(started.handle);
+          await ensureAttemptCleanup(attempt, { stop: 'best_effort' });
           return unavailable(
             'agent_realtime_watch_failed',
             'Agent realtime watch failed.',
@@ -604,6 +651,7 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
           ...startResponse.data,
         };
       } finally {
+        await pendingInputAdmission?.dispose();
         if (pendingAttempts.get(authorityKey) === pendingAttempt) {
           pendingAttempts.delete(authorityKey);
         }
@@ -643,10 +691,10 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
           'The Agent realtime attempt is unavailable.',
         );
       }
-      const event = attempt.terminal ?? await new Promise<AgentSessionRealtimeLifecycleEvent>(
+      const event = attempt.terminal ?? await new Promise<TerminalEvent>(
         (resolve, reject) => {
           const signal = context?.signal;
-          const settle = (terminal: AgentSessionRealtimeLifecycleEvent) => {
+          const settle = (terminal: TerminalEvent) => {
             signal?.removeEventListener('abort', onAbort);
             resolve(terminal);
           };
@@ -753,18 +801,14 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
         );
       }
       if (stopped.status === 'unavailable') {
+        const diagnostic = projectProviderDiagnostic(stopped.diagnostic, 'agent_realtime_stop_unavailable');
         finishAttempt(attempt, {
           kind: 'terminal',
           reason: 'error',
+          ...(diagnostic.failureCause === undefined ? {} : { diagnostic: { ...diagnostic, severity: 'error' } }),
         });
         void consumeAttemptAfterCleanup(attempt);
-        return unavailable(
-          stableDiagnosticCode(
-            stopped.diagnostic.code,
-            'agent_realtime_stop_unavailable',
-          ),
-          'Agent realtime stop is unavailable.',
-        );
+        return unavailable(diagnostic, 'Agent realtime stop is unavailable.');
       }
       if (
         stopped.status !== 'stopped'

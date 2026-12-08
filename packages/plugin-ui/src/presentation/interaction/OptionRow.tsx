@@ -1,3 +1,5 @@
+import type { SurfaceAddress } from '../themeSurface.js';
+import { useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
 import * as React from 'react';
 import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { HappierText } from '../text/Text.js';
@@ -45,6 +47,8 @@ export type HappierOptionRowProps = Readonly<{
     subtitle?: React.ReactNode;
     /** Visible subtitle lines (default 2). A menu row keeps its purpose to one line; its accessible name carries the whole text. */
     subtitleLines?: number;
+    /** Visible title lines (default 1). A menu row's title wraps rather than cut the word that names the choice. */
+    titleLines?: number;
     titleLeading?: React.ReactNode;
     titleAccessory?: React.ReactNode;
     subtitleLeading?: React.ReactNode;
@@ -58,12 +62,14 @@ export type HappierOptionRowProps = Readonly<{
     /** The incumbent adapter supplies exact themed styles; this anatomy does not choose another density. */
     styles: HappierOptionRowStyles;
     rowStyle: (pressed: boolean) => HappierStyleProp;
+    themeSurface?: SurfaceAddress;
     splitPressOpacity: number;
     /** A host can retain its text binding; unhosted presentation uses the public text owner. */
     textComponent?: React.ComponentType<Pick<HappierTextHostProps, 'children' | 'style' | 'numberOfLines'>>;
 }>;
 
 export const HappierOptionRow = React.forwardRef<HappierFocusable, HappierOptionRowProps>(function HappierOptionRow(props, ref) {
+    const surfaceBinding = useThemeSurfaceBinding(props.themeSurface);
     const Text = props.textComponent ?? HappierText;
     const { styles } = props;
     const bindRef = React.useCallback((node: React.ElementRef<typeof Pressable> | null) => {
@@ -76,9 +82,9 @@ export const HappierOptionRow = React.forwardRef<HappierFocusable, HappierOption
         <View style={styles.content}>
             {props.titleAccessory || props.titleLeading ? <View style={styles.titleRow}>
                 {props.titleLeading}
-                <Text style={styles.titleWithAccessories} numberOfLines={1}>{props.title}</Text>
+                <Text style={styles.titleWithAccessories} numberOfLines={props.titleLines ?? 1}>{props.title}</Text>
                 {props.titleAccessory}
-            </View> : <Text style={styles.title} numberOfLines={1}>{props.title}</Text>}
+            </View> : <Text style={styles.title} numberOfLines={props.titleLines ?? 1}>{props.title}</Text>}
             {props.subtitle ? <View style={styles.subtitleRow}>{props.subtitleLeading}<Text style={styles.subtitle} numberOfLines={props.subtitleLines ?? 2}>{props.subtitle}</Text></View> : null}
         </View>
         {includeRight && props.right ? <View style={[styles.right, aligned]}>{props.right}</View> : null}
@@ -90,9 +96,9 @@ export const HappierOptionRow = React.forwardRef<HappierFocusable, HappierOption
         ? { role: role as React.ComponentProps<typeof Pressable>['role'] }
         : undefined;
     const control = { ...controlProps, ...platformRoleProps, ref: bindRef, disabled: props.disabled, onPress: props.disabled ? undefined : props.onSelect };
-    if (props.rightElementOutsidePressable && props.right) return <View style={props.rowStyle(false) as StyleProp<ViewStyle>}>
+    if (props.rightElementOutsidePressable && props.right) return <View {...{ dataSet: surfaceBinding.dataSet }} style={[props.rowStyle(false), surfaceBinding.style] as StyleProp<ViewStyle>}>
         <OptionRowPressable {...control} style={({ pressed }) => [styles.splitPressable, pressed && !props.disabled ? { opacity: props.splitPressOpacity } : null]}>{content(false)}</OptionRowPressable>
         <View style={styles.right}>{props.right}</View>
     </View>;
-    return <OptionRowPressable {...control} style={({ pressed }) => props.rowStyle(pressed) as StyleProp<ViewStyle>}>{content(true)}</OptionRowPressable>;
+    return <OptionRowPressable {...control} {...{ dataSet: surfaceBinding.dataSet }} style={({ pressed }) => [props.rowStyle(pressed), surfaceBinding.style] as StyleProp<ViewStyle>}>{content(true)}</OptionRowPressable>;
 });

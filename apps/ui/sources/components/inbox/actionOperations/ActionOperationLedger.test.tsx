@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -33,6 +34,64 @@ afterEach(async () => {
 });
 
 describe('ActionOperationLedgerView', () => {
+    it('surfaces the retained setup review and opens the held operation from Review', async () => {
+        const snapshot = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'team-source-setup', revision: 1,
+            actionId: 'projects.prepare', state: 'accepted', scope: { accountId: 'account', machineId: 'machine' },
+            title: 'Set up a project', createdAt: 1, cancellation: 'supported',
+            progress: { kind: 'phase', phase: 'setup', label: 'Preparing project' },
+            domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: homeA,
+                machineId: 'machine', workspaceRefId: 'checkout', cwd: '/tmp/team-source',
+                sourceWorkspace: { serverId: homeA, machineId: 'machine', workspaceId: 'checkout', rootPath: '/tmp/team-source' } },
+            setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required',
+                reviewedEffectDigest: 'reviewed', reviewedEffect: {} },
+        });
+        const operation = { serverId: homeA, snapshot, observation: 'available' as const, isUnavailableProjection: false };
+        const onOpenOperation = vi.fn();
+        const screen = await renderScreen(<ActionOperationLedgerView operations={[operation]} onOpenOperation={onOpenOperation} />);
+
+        expect(screen.findByTestId('inbox.section.operations.needsAttention')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Needs you');
+        await screen.pressByTestIdAsync('action-operation-review.team-source-setup');
+        expect(onOpenOperation).toHaveBeenCalledWith(operation);
+    });
+
+    it('offers explicit dismissal for terminal failures in Activity as well as Inbox', async () => {
+        const onDismiss = vi.fn();
+        const failed = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'failed', revision: 1,
+            actionId: 'session.spawn_new', state: 'failed', scope: { accountId: 'account', machineId: 'machine' },
+            title: 'Create session', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'unsupported',
+            error: { errorCode: 'internal_error', error: 'Workspace is read-only' } });
+        const screen = await renderScreen(<ActionOperationRows operations={[{
+            serverId: homeA, snapshot: failed, observation: 'available', isUnavailableProjection: false,
+        }]} onOpenOperation={() => {}} onDismissOperation={onDismiss} />);
+        expect(screen.getTextContent()).toContain('Workspace is read-only');
+        expect(screen.findByTestId('action-operation-dismiss.failed')).not.toBeNull();
+        await screen.pressByTestIdAsync('action-operation-dismiss.failed');
+        expect(onDismiss.mock.calls[0]?.[0].snapshot).toEqual(failed);
+    });
+
+
+    it('keeps a long setup failure under the run title with its progress context', async () => {
+        const reason = 'Required native fact initialization is unavailable. Check this Machine’s administrator access and run setup again.';
+        const snapshot = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'failed-setup', revision: 1, actionId: 'session.spawn_new', state: 'failed',
+            scope: { accountId: 'account', machineId: 'machine' }, title: 'Machine setup',
+            createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'unsupported',
+            error: { errorCode: 'internal_error', error: reason },
+        });
+        const screen = await renderScreen(<ActionOperationRows operations={[{
+            serverId: homeA, snapshot, observation: 'available', isUnavailableProjection: false,
+        }]} runCard={() => ({ title: 'Apply machine setup', line: 'Stopped at step 4 of 5' })} onOpenOperation={() => {}} />);
+
+        const [row] = screen.findAllByType(Item);
+        expect(row.props.title).toBe('Apply machine setup');
+        expect(row.props.subtitle).toContain('Stopped at step 4 of 5');
+        expect(row.props.subtitle).toContain(reason);
+        expect(row.props.detail).toBeUndefined();
+        expect(row.props.accessibilityLabel).toContain(reason);
+    });
+
     it('names the execution worker when operation custody stays on the Source Machine', async () => {
         const machines = [
             createMachineFixture({ id: 'source', metadata: { ...createMachineFixture().metadata!, host: 'Source computer' } }),
@@ -134,7 +193,7 @@ describe('ActionOperationLedgerView', () => {
                 createdAt: 100,
                 settledAt: 120,
                 cancellation: 'unsupported' as const,
-                error: { errorCode: 'failed', error: 'Failed' },
+                error: { errorCode: 'failed', error: 'Workspace is read-only' },
             },
             observation: 'available' as const,
             isUnavailableProjection: false,
@@ -149,10 +208,66 @@ describe('ActionOperationLedgerView', () => {
         );
 
         expect(screen.getTextContent()).toContain('Failed');
+        expect(screen.getTextContent()).toContain('Workspace is read-only');
         expect(screen.findHostByTestId('inbox.action-operation.operation-inbox-failed')).not.toBeNull();
-        await screen.pressByTestIdAsync('action-operation-dismiss.operation-inbox-failed');
+        // In the Inbox the row's one trailing control is its … menu; Dismiss is in it.
+        await chooseDropdownMenuItem(screen, 'action-operation-dismiss.operation-inbox-failed', 'inbox.dismiss');
         expect(onDismissOperation).toHaveBeenCalledWith(operation);
         expect(onOpenOperation).not.toHaveBeenCalled();
+    });
+    it('folds a work item\'s repeated failures into one Inbox row that counts them, red only on its mark', async () => {
+        const attempt = (operationId: string, settledAt: number) => ({
+            serverId: 'server-1',
+            snapshot: { version: 1 as const, operationId, revision: 2, actionId: 'session.spawn_new',
+                state: 'failed' as const, scope: { accountId: 'account-1', machineId: 'machine-1' }, title: 'Create session',
+                createdAt: settledAt - 10, settledAt, cancellation: 'unsupported' as const, error: { errorCode: 'failed', error: 'Failed' } },
+            observation: 'available' as const,
+            isUnavailableProjection: false,
+        });
+        const latest = attempt('attempt-3', 300);
+        const screen = await renderScreen(<ActionOperationRows operations={[latest]} presentation="inbox"
+            attempts={new Map([[latest, [latest, attempt('attempt-2', 200), attempt('attempt-1', 100)]]])}
+            onOpenOperation={() => {}} onDismissOperation={() => {}} />);
+        const summary = screen.findAll((node) => node.props.testID === 'inbox.action-operation.attempt-3.summary'
+            && 'trailingState' in node.props)[0];
+        expect(summary!.props.trailingState).toEqual({ word: 'Failed 3×', tone: 'neutral' });
+        expect(screen.findHostByTestId('inbox.action-operation.attempt-2')).toBeNull();
+    });
+    it('drops the state column on a narrow Inbox row, as every other Inbox row does (phone row rule)', async () => {
+        // QA-SHELL-1114 F11: at 320 "Failed" sat beside the title and cut it to "Instantiate deplo…". On a phone the
+        // row's mark says it failed and its title keeps the line; the Inbox owner's narrow mode decides that once.
+        const operation = {
+            serverId: 'server-1',
+            snapshot: { version: 1 as const, operationId: 'operation-inbox-narrow', revision: 2, actionId: 'session.spawn_new',
+                state: 'failed' as const, scope: { accountId: 'account-1', machineId: 'machine-1' }, title: 'Create session',
+                createdAt: 100, settledAt: 120, cancellation: 'unsupported' as const, error: { errorCode: 'failed', error: 'Failed' } },
+            observation: 'available' as const,
+            isUnavailableProjection: false,
+        };
+        const screen = await renderScreen(<ActionOperationRows operations={[operation]} presentation="inbox" narrow
+            onOpenOperation={() => {}} onDismissOperation={() => {}} />);
+        const summary = screen.findAll((node) => node.props.testID === 'inbox.action-operation.operation-inbox-narrow.summary'
+            && 'trailingState' in node.props)[0];
+        expect(summary).toBeDefined();
+        expect(summary!.props.trailingState).toBeNull();
+    });
+    it('says a folded row\'s repeat count in its visible line on a narrow Inbox row (FIN-DESIGN-ACCEPT-5 L)', async () => {
+        // The narrow row has no state column, so "Failed 3×" leads the line beneath the title, before the cause and age.
+        const attempt = (operationId: string, settledAt: number) => ({
+            serverId: 'server-1',
+            snapshot: { version: 1 as const, operationId, revision: 2, actionId: 'session.spawn_new',
+                state: 'failed' as const, scope: { accountId: 'account-1', machineId: 'machine-1' }, title: 'Create session',
+                createdAt: settledAt - 10, settledAt, cancellation: 'unsupported' as const, error: { errorCode: 'failed', error: 'Failed' } },
+            observation: 'available' as const,
+            isUnavailableProjection: false,
+        });
+        const latest = attempt('attempt-3', 300);
+        const screen = await renderScreen(<ActionOperationRows operations={[latest]} presentation="inbox" narrow
+            attempts={new Map([[latest, [latest, attempt('attempt-2', 200), attempt('attempt-1', 100)]]])}
+            onOpenOperation={() => {}} onDismissOperation={() => {}} />);
+        const summary = screen.findAll((node) => node.props.testID === 'inbox.action-operation.attempt-3.summary'
+            && 'facts' in node.props)[0];
+        expect(summary!.props.facts[0]).toBe('Failed 3×');
     });
 
     it('offers a restrained bulk clear only for successful recent rows', async () => {
@@ -396,3 +511,4 @@ describe('ActionOperationLedgerView', () => {
         expect(text.indexOf('Home A operation')).toBeLessThan(text.indexOf('Home B operation'));
     });
 });
+

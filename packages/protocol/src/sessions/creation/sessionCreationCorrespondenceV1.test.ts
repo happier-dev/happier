@@ -9,6 +9,8 @@ import {
 } from './sessionCreationCorrespondenceV1.js';
 import { openSessionOwnerMetadataEnvelopeV1 } from '../metadata/sessionMetadataEnvelopesV1.js';
 import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { ExternalActionExecutionAuthorizationV1Schema } from '../../actions/externalActionApi.js';
+import { computeWorkspaceSyncPolicyDigest } from '../control/handoff/workspaceSyncSchemas.js';
 
 const correspondence = {
   v: 1,
@@ -62,6 +64,76 @@ const retainedCorrespondence = {
 } as const;
 
 describe('SessionCreationCorrespondenceV1', () => {
+  it('compares the authored source while retaining derived copy endpoints without changing retry intent', () => {
+    const projectFilesSource = { target: { serverId: 'home', machineId: 'source-machine' }, directory: '/chosen/project' };
+    const intended = { ...correspondence, recipe: { ...correspondence.recipe, projectFilesSource } };
+    const materialized = { ...intended, recipe: { ...intended.recipe, projectFilesOrigin: {
+      sourceWorkspace: { serverId: 'home', machineId: 'source-machine', workspaceId: 'source', rootPath: '/chosen/project' },
+      targetWorkspace: { serverId: 'home', machineId: 'machine-1', workspaceId: 'target', rootPath: '/remote/project' },
+    } } };
+    expect(SessionCreationCorrespondenceV1Schema.parse(intended)).toEqual(intended);
+    expect(sessionCreationCorrespondenceMatchesV1(intended, materialized)).toBe(true);
+    expect(sessionCreationCorrespondenceMatchesV1(materialized, { ...intended, recipe: { ...intended.recipe,
+      projectFilesSource: { ...projectFilesSource, directory: '/different/project' } } })).toBe(false);
+  });
+  it('retains exact remote copy endpoints in the owning Session metadata for reviewed return', () => {
+    const projectFilesOrigin = {
+      sourceWorkspace: { serverId: 'home', workspaceId: 'original', machineId: 'original-machine', rootPath: '/chosen/project' },
+      targetWorkspace: { serverId: 'home', workspaceId: 'copy', machineId: 'machine-1', rootPath: '/remote/copy' },
+    };
+    const selected = { ...correspondence, recipe: { ...correspondence.recipe, projectFilesOrigin } };
+    expect(SessionCreationCorrespondenceV1Schema.parse(selected)).toEqual(selected);
+    expect(SessionCreationCorrespondenceV1ReadSchema.parse(selected)).toEqual(selected);
+  });
+  it('retains a native target namespace and its copied baseline without inventing a guest Machine', () => {
+    const policy = { v: 1 as const, selection: 'all_files' as const,
+      extraIgnorePatterns: ['private/**'], extraIncludePatterns: ['build/result.txt'] };
+    const projectFilesOrigin = {
+      sourceWorkspace: { serverId: 'home', workspaceId: 'original', machineId: 'original-machine', rootPath: '/chosen/project' },
+      targetWorkspace: { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'copy', managedId: 'guest',
+        controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/workspace/project' },
+      baseline: { entries: [{ kind: 'file' as const, relativePath: 'base.txt', digest: 'a'.repeat(64), sizeBytes: 1, executable: false }] },
+      contentPolicyDigest: computeWorkspaceSyncPolicyDigest(policy),
+    };
+    const selected = { ...correspondence, recipe: { ...correspondence.recipe, projectFilesOrigin } };
+    expect(SessionCreationCorrespondenceV1Schema.parse(selected)).toEqual(selected);
+    expect(SessionCreationCorrespondenceV1ReadSchema.parse(selected)).toEqual(selected);
+    expect(sessionCreationCorrespondenceMatchesV1(correspondence, selected)).toBe(true);
+  });
+  it('retains the resolved Project files choice as immutable Session birth meaning', () => {
+    const selected = { ...correspondence, recipe: { ...correspondence.recipe,
+      projectFiles: { kind: 'sync', mode: 'keep_both_in_sync' } } };
+    expect(SessionCreationCorrespondenceV1Schema.parse(selected)).toEqual(selected);
+    expect(SessionCreationCorrespondenceV1ReadSchema.parse(selected)).toEqual(selected);
+    expect(sessionCreationCorrespondenceMatchesV1(selected, correspondence)).toBe(false);
+  });
+  it('retains authored checkout intent before its selected Machine can realize it', () => {
+    const checkoutCreationDraft = { kind: 'git_worktree' as const, displayName: 'bot', baseRef: 'main', branchMode: 'new' as const };
+    const selected = { ...correspondence, recipe: { ...correspondence.recipe, checkoutCreationDraft } };
+    expect(SessionCreationCorrespondenceV1Schema.parse(selected)).toEqual(selected);
+    expect(SessionCreationCorrespondenceV1ReadSchema.parse(selected)).toEqual(selected);
+    expect(sessionCreationCorrespondenceMatchesV1(selected, correspondence)).toBe(false);
+    expect(SessionCreationCorrespondenceV1Schema.safeParse({ ...selected, recipe: { ...selected.recipe,
+      execution: { ...selected.recipe.execution, directory: { kind: 'managed' } } } }).success).toBe(false);
+  });
+  it('refuses obsolete setup recipe authoring while reading ordinary retained birth meaning', () => {
+    const machineSetupPlanInput = { homeId: 'home-1', machineId: 'machine-1', mode: 'effects' as const };
+    const selected = { ...correspondence, recipe: { ...correspondence.recipe, machineSetupPlanInput } };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-template', binding: {
+      accountId: 'person', custodianAccountId: 'person', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home-1', machineId: 'machine-1', installationId: 'installation', accountEncryptionMode: 'plain',
+      actionId: 'template.instantiate', requestId: 'create', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine-1' },
+    } });
+    const machineSetupExecution = { authorization, originalActionEnvelope: { v: 1 as const, requestId: 'create',
+      target: authorization.binding.target, input: {} } };
+    const admitted = { ...selected, recipe: { ...selected.recipe, machineSetupExecution } };
+    for (const obsolete of [selected, { ...correspondence, recipe: { ...correspondence.recipe, machineSetupExecution } }, admitted]) {
+      expect(SessionCreationCorrespondenceV1Schema.safeParse(obsolete).success).toBe(false);
+      expect(SessionCreationCorrespondenceV1ReadSchema.parse(obsolete)).toEqual(correspondence);
+      expect(sessionCreationCorrespondenceMatchesV1(obsolete, correspondence)).toBe(true);
+    }
+  });
   it('retains actual checkout branch evidence without treating an observation as retry intent', () => {
     const checkout = { kind: 'git_worktree' as const, finalDirectory: '/checkout', baseRef: 'main', branchMode: 'new' as const };
     const observed = { ...correspondence, recipe: { ...correspondence.recipe, checkout: { ...checkout, branchName: 'feature/actual' } } };
@@ -103,7 +175,7 @@ describe('SessionCreationCorrespondenceV1', () => {
     const ownerMetadata = { v: 1, system: { sessionCreationCorrespondenceV1: retained } };
     for (const accountMode of ['plain', 'e2ee'] as const) {
       const envelope = accountMode === 'plain' ? { t: 'plain', v: ownerMetadata } : { t: 'encrypted',
-        c: sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material, payload: ownerMetadata,
+        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'session_owner_metadata', material, payload: ownerMetadata,
           randomBytes: length => new Uint8Array(length).fill(7) }) };
       expect(openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: accountMode === 'plain' ? null : material }))
         .toMatchObject({ ok: true, ownerMetadata: { system: { sessionCreationCorrespondenceV1: expected } } });
@@ -129,15 +201,20 @@ describe('SessionCreationCorrespondenceV1', () => {
     ]) expect(SessionCreationCorrespondenceV1ReadSchema.safeParse({ ...retained, recipe }).success).toBe(false);
   });
 
-  it('retains the exact managed birth resource in immutable retry meaning', () => {
-    const managedCreation = { homeId: 'home', managedId: 'managed',
-      controller: { machineId: 'controller', installationId: 'installation' } };
+  it.each([true, false])('retains exact managed birth resource and optional controller in retry meaning (bound=%s)', bound => {
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    const managedCreation = { homeId: 'home', managedId: 'managed', ...(bound ? { controller } : {}) };
     const selected = { ...correspondence, recipe: { ...correspondence.recipe, managedCreation } };
     expect(SessionCreationCorrespondenceV1Schema.parse(selected)).toEqual(selected);
+    expect(SessionCreationCorrespondenceV1ReadSchema.parse(selected)).toEqual(selected);
+    expect(sessionCreationCorrespondenceMatchesV1(selected, selected)).toBe(true);
     expect(sessionCreationCorrespondenceMatchesV1(selected, correspondence)).toBe(false);
     expect(sessionCreationCorrespondenceMatchesV1(selected, { ...selected, recipe: { ...selected.recipe,
-      managedCreation: { ...managedCreation, controller: { ...managedCreation.controller, installationId: 'replacement' } },
+      managedCreation: { ...managedCreation, controller: { ...controller, installationId: 'replacement' } },
     } })).toBe(false);
+    expect(SessionCreationCorrespondenceV1Schema.safeParse({ ...selected, recipe: { ...selected.recipe,
+      managedCreation: { ...managedCreation, controller: { machineId: controller.machineId } },
+    } }).success).toBe(false);
     expect(SessionCreationCorrespondenceV1Schema.safeParse({ ...selected, recipe: { ...selected.recipe,
       managedCreation: { ...managedCreation, sessionId: 'caller-selected-source' },
     } }).success).toBe(false);
@@ -278,4 +355,19 @@ describe('SessionCreationCorrespondenceV1', () => {
       },
     })).toBe(false);
   });
+});
+
+it('matches a Team creation retry regardless of model selection timestamp while retaining source identity', () => {
+  const modelSelection = { v: 2 as const, updatedAt: 42, ref: { source: 'team_resource' as const,
+    agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model', resourceId: 'resource-1',
+    teamId: 'team-1', expectedResourceRevision: 4, deliveryMode: 'brokered' as const } };
+  const selected = SessionCreationCorrespondenceV1Schema.parse({ ...correspondence,
+    recipe: { ...correspondence.recipe, modelSelection } });
+  expect(selected.recipe.modelSelection).toEqual(modelSelection);
+  const retry = { ...selected, recipe: { ...selected.recipe,
+    modelSelection: { ...modelSelection, updatedAt: 99 } } };
+  expect(sessionCreationCorrespondenceMatchesV1(selected, retry)).toBe(true);
+  expect(sessionCreationCorrespondenceMatchesV1(selected, { ...retry, recipe: { ...retry.recipe,
+    modelSelection: { ...modelSelection, ref: { ...modelSelection.ref, resourceId: 'other-resource' } } } })).toBe(false);
+  expect(SessionCreationCorrespondenceV1Schema.parse(correspondence).recipe.modelSelection).toBeNull();
 });

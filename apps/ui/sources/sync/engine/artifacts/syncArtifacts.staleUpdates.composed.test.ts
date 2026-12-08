@@ -4,7 +4,7 @@ import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption'
 import { Encryption } from '@/sync/encryption/encryption'
 import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope'
 import { decodeBase64 } from '@/encryption/base64'
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol'
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'
 import tweetnacl from 'tweetnacl'
 import { buildNewArtifactUpdate, buildUpdateArtifactUpdate } from '../../../../../server/sources/app/events/artifactEventPayloadBuilders'
 const key = new Uint8Array(32).fill(1)
@@ -39,6 +39,8 @@ describe('applySocketArtifactUpdate stale guards', () => {
         const encryption = await Encryption.createFromContentKeyPair({ publicKey: recipient.publicKey, machineKey: recipient.secretKey })
         const privateKey = tweetnacl.randomBytes(32)
         const wrap = (dataKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey, recipientPublicKey: recipient.publicKey, randomBytes: tweetnacl.randomBytes,
         }))
         const actor = { savedBy: { kind: 'person' as const, accountId: 'owner' } }

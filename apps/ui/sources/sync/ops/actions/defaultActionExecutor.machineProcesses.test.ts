@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { resetMmkvStoresForTests } from '@/dev/reactNativeMmkvStub';
@@ -12,9 +12,32 @@ import { createDeferred, renderScreen, flushHookEffects } from '@/dev/testkit';
 
 const rpc = vi.hoisted(() => ({ machine: vi.fn() }));
 const nativeNotifications = vi.hoisted(() => ({ listener: null as ((response: unknown) => void) | null,
+    pendingResponses: [] as unknown[],
+    desktop: false,
     received: new Set<() => void>(),
     onDismiss: undefined as (() => void) | undefined,
     presented: [] as import('expo-notifications').Notification[], dismissed: [] as string[] }));
+vi.mock('@tauri-apps/plugin-notification', () => ({ isPermissionGranted: async () => true,
+    requestPermission: async () => 'granted', sendNotification: vi.fn() }));
+vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
+    ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
+    isDesktopHost: () => nativeNotifications.desktop,
+    desktopHostKind: () => nativeNotifications.desktop ? 'tauri' : null,
+    listenDesktopHostEvent: async (_event: string, listener: (response: unknown) => void) => {
+        nativeNotifications.listener = listener;
+        return () => { nativeNotifications.listener = null; };
+    },
+    invokeDesktopHost: async (command: string, args?: Record<string, unknown>) => {
+        if (command === 'desktop_notification_take_responses') return nativeNotifications.pendingResponses.splice(0);
+        if (command === 'desktop_notification_list') return nativeNotifications.presented;
+        if (command === 'desktop_notification_remove') {
+            nativeNotifications.dismissed.push(String(args?.identifier));
+            nativeNotifications.presented = nativeNotifications.presented.filter(notice => notice.request.identifier !== args?.identifier);
+            return;
+        }
+        throw new Error(`Unexpected native notification command ${command}`);
+    },
+}));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { OS: 'ios' } }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 // Only the OS notification delivery is replaced; parsing, routing and Action admission stay real.
@@ -55,6 +78,9 @@ const { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } = await import('@/sync/runtime/or
 const { executeGuardStopWarningAction, reconcileGuardStopWarningNotifications } = await import('@/activity/notifications/guardStopWarningLifecycle');
 const { machineGuardStore } = await import('@/sync/domains/machines/guard/machineGuardStore');
 const { storage } = await import('@/sync/domains/state/storage');
+const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+const { resolveAuthCredentialsScopeKey } = await import('@/auth/storage/resolveAuthCredentialsScopeKey');
+const { getLocalServiceLauncherState, resetLocalServiceLauncherStoreForTests, subscribeLocalServiceLauncherStore } = await import('@/sync/domains/local/services/launch/sharedStore');
 const initialStorage = storage.getState();
 let serverId: string;
 let savedHomeId: string;
@@ -66,12 +92,15 @@ beforeEach(async () => {
     storage.setState(initialStorage, true);
     await loadSyncSingletonForTests(); rpc.machine.mockReset();
     machineGuardStore.reset(); nativeNotifications.presented = []; nativeNotifications.dismissed = []; nativeNotifications.onDismiss = undefined;
+    nativeNotifications.desktop = false;
+    nativeNotifications.pendingResponses = [];
     savedHomeId = await homes.addHome({ name: 'Process Home', serverUrl: 'https://process-actions.test', serverIdentityId: 'srv_process_actions', accountId: 'owner', currentAccount: true });
     // Harness mutations use their saved registration handle; Actions retain the advertised Home scope.
     serverId = 'srv_process_actions';
 });
 afterEach(async () => {
     vi.useRealTimers();
+    resetLocalServiceLauncherStoreForTests();
     await homes.reset();
     storage.setState(initialStorage, true);
     resetMmkvStoresForTests();
@@ -79,6 +108,252 @@ afterEach(async () => {
 });
 const kill = { machineId: 'm', tree: true, targets: [{ ref: 'r', expect: { level: 'proven' as const, owner: { kind: 'session' as const, sessionId: 's' } } }] };
 describe('machine process Actions through the captured UI Home', () => {
+    it('binds an explicitly selected one-Session Directly choice to the private reviewed host invocation', async () => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { SessionCreationKeyV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
+        const { executeSessionSpawnNewAction } = await import('./sessionSpawnNewAction');
+        const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+        const { projectSessionSpawnNewActionResultV1 } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1');
+        const machineId = 'override-machine';
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: machineId, isShared: false })]);
+        const input = { creationKey: SessionCreationKeyV1Schema.parse('one-session-directly'),
+            executionTarget: { serverId, machineId }, directory: { kind: 'managed' as const },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            isolationOverride: 'directly' as const };
+        const created = { type: 'success', disposition: 'created', sessionId: 'direct-session',
+            executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+            initialInput: { status: 'notRequested' } } satisfies Parameters<typeof projectSessionSpawnNewActionResultV1>[0];
+        rpc.machine.mockResolvedValue(created);
+        const reviewed: unknown[] = [];
+        await answerExternalActionAccountForHome(homes, savedHomeId, { actionId: 'session.spawn_new',
+            machineId, installationId: 'installation', tokenEpoch: 0, execute: (value, context) => {
+                reviewed.push(context.invocation.presentUserConfirmation);
+                expect(value).toMatchObject({ isolationOverride: 'directly' });
+                return projectSessionSpawnNewActionResultV1(created);
+            } });
+        expect(await executeSessionSpawnNewAction(input, { surface: 'ui', serverId, expectedAccountId: 'owner',
+            actionRequestId: 'direct-confirmation' })).toMatchObject({ ok: true, result: { sessionId: 'direct-session' } });
+        expect(reviewed).toEqual([expect.objectContaining({ actionId: 'session.spawn_new',
+            inputDigest: computeActionInputApprovalDigestV1('session.spawn_new', input), accountId: 'owner' })]);
+        expect(rpc.machine).not.toHaveBeenCalled();
+    });
+    it('reads an offline Machine sandbox policy from opened metadata and refuses malformed policy', async () => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const policy = { configuredSandboxes: { local: { provisioner: { pluginId: 'third.party.compute', localId: 'local' }, presetId: 'preset' } },
+            workKinds: { sessions: { kind: 'sandbox', configuredSandboxId: 'local', lifecycle: 'fresh' },
+                botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } }, agentNativeSandboxEnabled: false } satisfies NonNullable<ReturnType<typeof createMachineFixture>['metadata']>['isolationPolicyV1'];
+        const machine = createMachineFixture({ id: 'isolation-machine', metadataVersion: 3, active: false,
+            metadata: { ...createMachineFixture().metadata!, isolationPolicyV1: policy } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+        const executor = createDefaultActionExecutor();
+        expect(await executor.execute('machines.isolation.get', { serverId, machineId: machine.id }, {
+            surface: 'ui', serverId, expectedAccountId: 'owner',
+        })).toEqual({ ok: true, result: { status: 'ready', source: 'stored', policy, metadataVersion: 3 } });
+        expect(rpc.machine).not.toHaveBeenCalled();
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [{ ...machine,
+            // @ts-expect-error Exercise malformed metadata received from the Machine boundary.
+            metadata: { ...machine.metadata!, isolationPolicyV1: { malformed: true } } }]);
+        expect(await executor.execute('machines.isolation.get', { serverId, machineId: machine.id }, {
+            surface: 'ui', serverId, expectedAccountId: 'owner',
+        })).toMatchObject({ ok: true, result: { status: 'invalid' } });
+        expect(rpc.machine).not.toHaveBeenCalled();
+    });
+    it('offers the Machine marker inventory to agents through the same scoped Action used by the UI', async () => {
+        rpc.machine.mockResolvedValue({ runs: [] });
+        const executor = createDefaultActionExecutor();
+        for (const surface of ['ui', 'agent'] as const) {
+            expect(await executor.execute('machines.runs.list', { serverId, machineId: 'marker-machine' }, {
+                surface, serverId, expectedAccountId: 'owner',
+            })).toEqual({ ok: true, result: { runs: [] } });
+        }
+        const { machineExecutionRunsList } = await import('@/sync/ops/machineExecutionRuns');
+        expect(await machineExecutionRunsList('marker-machine', { serverId, accountId: 'owner' }))
+            .toEqual({ ok: true, runs: [] });
+        expect(rpc.machine.mock.calls.map(([request]) => ({ method: request.method,
+            serverId: request.serverId, accountId: request.accountId, machineId: request.machineId }))).toEqual([
+            { method: RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST, serverId, accountId: 'owner', machineId: 'marker-machine' },
+            { method: RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST, serverId, accountId: 'owner', machineId: 'marker-machine' },
+            { method: RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST, serverId, accountId: 'owner', machineId: 'marker-machine' },
+        ]);
+        expect(homes.artifacts(savedHomeId).list()).toHaveLength(0);
+    });
+
+    it('settles the Machine marker inventory when its UI request owner cancels', async () => {
+        const entered = createDeferred<void>();
+        rpc.machine.mockImplementation(({ signal }: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+            entered.resolve();
+            const aborted = () => reject(Object.assign(new Error('aborted'), { code: 'MACHINE_RPC_ABORTED' }));
+            if (signal?.aborted) aborted();
+            else signal?.addEventListener('abort', aborted, { once: true });
+        }));
+        const { machineExecutionRunsList } = await import('@/sync/ops/machineExecutionRuns');
+        const controller = new AbortController();
+        const result = machineExecutionRunsList('marker-machine', { serverId, accountId: 'owner', signal: controller.signal });
+        await entered.promise;
+        controller.abort();
+        expect(await result).toMatchObject({ ok: false });
+    });
+
+    it('retains the Machine marker inventory Home when another Account is focused', async () => {
+        await homes.addHome({ name: 'Unrelated Home', serverUrl: 'https://unrelated-markers.test',
+            accountId: 'unrelated-owner', currentAccount: true });
+        rpc.machine.mockResolvedValue({ runs: [] });
+        const { machineExecutionRunsList } = await import('@/sync/ops/machineExecutionRuns');
+        expect(await machineExecutionRunsList('marker-machine', { serverId, accountId: 'owner' }))
+            .toEqual({ ok: true, runs: [] });
+        expect(rpc.machine).toHaveBeenCalledWith(expect.objectContaining({ serverId, accountId: 'owner', machineId: 'marker-machine' }));
+    });
+
+    it('routes direct native service control through the real UI front door and captured Account', async () => {
+        await homes.addHome({ name: 'Unrelated Home', serverUrl: 'https://unrelated-control.test',
+            accountId: 'unrelated-owner', currentAccount: true });
+        const input = { serverId, machineId: 'service-machine', serviceId: 'instance/web',
+            expectedGeneration: 'native-generation', operation: 'restart' };
+        const observed = { kind: 'observed', serviceId: input.serviceId, generation: input.expectedGeneration,
+            state: 'running', operation: { operationId: 'native-control' } };
+        const controlled: unknown[] = [];
+        await answerExternalActionAccountForHome(homes, savedHomeId, { actionId: 'machines.services.control',
+            machineId: input.machineId, installationId: 'native-installation', tokenEpoch: 0,
+            execute: value => { controlled.push(value); return observed; } });
+        const confirmation = vi.fn(async () => true);
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation: confirmation });
+        expect(await executor.execute('machines.services.control', input, {
+            surface: 'ui', serverId, expectedAccountId: 'owner',
+        })).toEqual({ ok: true, result: observed });
+        expect(controlled).toEqual([input]);
+        expect(homes.requestsFor('/v1/actions/machines.services.control')).toHaveLength(1);
+        expect(rpc.machine).not.toHaveBeenCalled();
+        expect(confirmation).not.toHaveBeenCalled();
+        expect(homes.artifacts(savedHomeId).list()).toHaveLength(0);
+        expect(await executor.execute('machines.services.control', {
+            ...input, scope: { kind: 'machine', machineId: input.machineId },
+        }, { surface: 'ui', serverId, expectedAccountId: 'owner' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+        expect(controlled).toHaveLength(1);
+    });
+
+    it('refreshes its qualified launcher and restores a retired watch after native service control', async () => {
+        const account = await captureLazyActionAccountContext(serverId);
+        const key = { serverId, accountId: account.accountId, credentialKey: resolveAuthCredentialsScopeKey(account.credentials),
+            machineId: 'service-machine', scope: 'workspace' as const, workspaceRoot: '/repo' };
+        let running = true;
+        let watches = 0;
+        await answerExternalActionAccountForHome(homes, savedHomeId, { actionId: 'machines.services.control',
+            machineId: key.machineId, installationId: 'native-installation', tokenEpoch: 0,
+            execute: () => { running = false; return { kind: 'observed', serviceId: 'instance/web', generation: 'native-generation',
+                state: 'stopped', operation: { operationId: 'native-stop' } }; } });
+        rpc.machine.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
+                if (++watches === 1) return { ok: false };
+                return new Promise(() => {});
+            }
+            return { protocolVersion: 1, snapshot: { v: 1, machineId: key.machineId, updatedAt: running ? 1_000 : 2_000,
+                targets: running ? [{ id: 'instance/web', machineId: key.machineId, source: 'managed_service',
+                    sourceClass: { kind: 'managed_service', managedServiceId: 'instance/web' },
+                    title: 'Web', confidence: 'high', state: 'available', serviceState: 'running', actions: ['manage'] }] : [] } };
+        });
+        const release = subscribeLocalServiceLauncherStore(key, () => {});
+        try {
+            await vi.waitFor(() => expect(getLocalServiceLauncherState(key).targetsById.size).toBe(1));
+            expect(watches).toBe(1);
+            expect(await createDefaultActionExecutor().execute('machines.services.control', {
+                serverId, machineId: key.machineId, serviceId: 'instance/web', expectedGeneration: 'native-generation', operation: 'stop',
+            }, { surface: 'ui', serverId, expectedAccountId: 'owner' })).toEqual({ ok: true, result: {
+                kind: 'observed', serviceId: 'instance/web', generation: 'native-generation', state: 'stopped',
+                operation: { operationId: 'native-stop' },
+            } });
+            await vi.waitFor(() => expect(getLocalServiceLauncherState(key).targetsById.size).toBe(0));
+            expect(watches).toBe(2);
+        } finally { release(); account.dispose(); }
+    });
+
+    it('routes safe service reads and watch intent through the captured Home without an approval artifact', async () => {
+        await homes.addHome({ name: 'Unrelated Home', serverUrl: 'https://unrelated-services.test',
+            accountId: 'unrelated-owner', currentAccount: true });
+        const machine = { serverId, machineId: 'service-machine' };
+        const received: unknown[] = [];
+        const requests = [
+            ['machines.services.list', machine],
+            ['machines.services.discovery', machine],
+            ['machines.services.detail', { ...machine, serviceId: 'service', expectedGeneration: 'generation' }],
+            ['machines.services.watch', { ...machine, candidateId: 'candidate', expectedRevision: 'native', lifecyclePurpose: 'development' }],
+            ['machines.services.unwatch', { ...machine, watchId: 'watch', expectedRevision: 'watches' }],
+        ] as const;
+        for (const [actionId, input] of requests) {
+            await answerExternalActionAccountForHome(homes, savedHomeId, { actionId,
+                machineId: machine.machineId, installationId: 'service-installation', tokenEpoch: 0,
+                requesterInvocation: 'optional', execute: (value, context) => {
+                    received.push({ actionId, input: value, target: context.target });
+                    return { kind: 'unavailable', reason: 'denied' };
+                } });
+            expect(await createDefaultActionExecutor().execute(actionId, input, {
+                expectedAccountId: 'owner', surface: 'ui', serverId,
+            })).toEqual({ ok: true, result: { kind: 'unavailable', reason: 'denied' } });
+        }
+        expect(received).toEqual(requests.map(([actionId, input]) => ({ actionId, input,
+            target: { kind: 'machine', machineId: machine.machineId } })));
+        expect(rpc.machine).not.toHaveBeenCalled();
+        expect(homes.artifacts(savedHomeId).list()).toHaveLength(0);
+    });
+
+    it('recovers a desktop native launch through Guard admission and withdraws its resolved OS occurrence', async () => {
+        nativeNotifications.desktop = true;
+        let stopAt: number | undefined = 300_000;
+        rpc.machine.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === RPC_METHODS.MACHINES_GUARD_GET) return createMachineGuardViewFixture({ idle: stopAt === undefined ? [] : [{
+                sessionRef: 's', title: 'Session', agentId: 'codex', status: 'stops_at', stopAt, idleMs: 0,
+            }] });
+            if (method === RPC_METHODS.MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING) { stopAt = undefined; return { status: 'kept' }; }
+            throw new Error(`Unexpected Guard operation ${method}`);
+        });
+        const data = { ...buildGuardStopWarningPushDataV1({ topic: 'guard_stop_warning', machineId: 'm',
+            sessionId: 's', rule: 'idle_sessions', stopAt: 300_000 }), serverUrl: 'https://process-actions.test' };
+        const notice = { date: 1, request: { identifier: 'desktop-occurrence', trigger: null,
+            content: { title: null, subtitle: null, body: null, data, sound: null, categoryIdentifier: null, accountId: 'owner' } } };
+        nativeNotifications.presented = [notice];
+        nativeNotifications.pendingResponses = [{ actionIdentifier: PUSH_NOTIFICATION_ACTION_IDS.guardKeepRunningV1, notification: notice }];
+        const { useNotificationResponseRouting } = await import('@/activity/notifications/runtime/useNotificationResponseRouting');
+        function Probe() { useNotificationResponseRouting({ enabled: true, refreshAuth: async () => {} }); return null; }
+        const screen = await renderScreen(React.createElement(Probe));
+        await flushHookEffects();
+        expect(nativeNotifications.listener).not.toBeNull();
+        await vi.waitFor(() => expect(nativeNotifications.dismissed).toEqual(['desktop-occurrence']));
+        expect(rpc.machine.mock.calls.map(call => call[0].method)).toEqual([
+            RPC_METHODS.MACHINES_GUARD_GET, RPC_METHODS.MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING, RPC_METHODS.MACHINES_GUARD_GET,
+        ]);
+        rpc.machine.mockClear();
+        stopAt = 400_000;
+        const stale = { ...notice, request: { ...notice.request, identifier: 'desktop-superseded' } };
+        nativeNotifications.presented = [stale];
+        nativeNotifications.pendingResponses.push({ actionIdentifier: PUSH_NOTIFICATION_ACTION_IDS.guardKeepRunningV1, notification: stale });
+        nativeNotifications.listener?.(undefined);
+        await vi.waitFor(() => expect(nativeNotifications.dismissed).toEqual(['desktop-occurrence', 'desktop-superseded']));
+        expect(rpc.machine.mock.calls.map(call => call[0].method)).toEqual([
+            RPC_METHODS.MACHINES_GUARD_GET, RPC_METHODS.MACHINES_GUARD_GET,
+        ]);
+        await screen.unmount();
+        expect(nativeNotifications.listener).toBeNull();
+    });
+
+    it('refuses a recovered desktop warning after the saved Home is rebound to a different Account', async () => {
+        nativeNotifications.desktop = true;
+        const data = { ...buildGuardStopWarningPushDataV1({ topic: 'guard_stop_warning', machineId: 'm',
+            sessionId: 's', rule: 'idle_sessions', stopAt: 300_000 }), serverUrl: 'https://process-actions.test' };
+        const notice = { date: 1, request: { identifier: 'old-account-occurrence', trigger: null,
+            content: { title: null, subtitle: null, body: null, data, sound: null, categoryIdentifier: null, accountId: 'owner' } } };
+        nativeNotifications.presented = [notice];
+        nativeNotifications.pendingResponses = [{ actionIdentifier: PUSH_NOTIFICATION_ACTION_IDS.guardKeepRunningV1, notification: notice }];
+        await homes.switchAccount(savedHomeId, 'replacement');
+        const { useNotificationResponseRouting } = await import('@/activity/notifications/runtime/useNotificationResponseRouting');
+        function Probe() { useNotificationResponseRouting({ enabled: true, refreshAuth: async () => {} }); return null; }
+        const screen = await renderScreen(React.createElement(Probe));
+        await flushHookEffects({ cycles: 20 });
+        await screen.unmount();
+        expect(nativeNotifications.pendingResponses).toEqual([]);
+        expect(rpc.machine).not.toHaveBeenCalled();
+        expect(nativeNotifications.dismissed).toEqual([]);
+    });
     it('retains a newly delivered warning when an already-demanded Guard view still has stale absence', async () => {
         const watching = createDeferred<void>();
         const freshRead = createDeferred<void>();
@@ -269,7 +544,7 @@ describe('machine process Actions through the captured UI Home', () => {
         rpc.machine.mockResolvedValue({ state: 'unavailable', series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, sample: null });
         expect(await fetchMachineVitalsViaMachineRpc(vitals)).toEqual({ ok: false, reason: 'request_failed', errorCode: 'action_disabled' });
         expect(await fetchMachineVitalsHistoryViaMachineRpc({ ...vitals, range: '7d' })).toEqual({ ok: false, reason: 'request_failed', errorCode: 'action_disabled' });
-        expect(await fetchMachineProcessesViaMachineRpc(processes)).toEqual({ ok: false, reason: 'request_failed' });
+        expect(await fetchMachineProcessesViaMachineRpc(processes)).toEqual({ ok: false, reason: 'request_failed', errorCode: 'action_disabled' });
         expect(rpc.machine).not.toHaveBeenCalled();
         rpc.machine.mockResolvedValue({ changed: false });
         expect(await watchMachineVitalsViaMachineRpc(vitals)).toEqual({ ok: true, value: { changed: false } });
@@ -349,16 +624,24 @@ describe('machine process Actions through the captured UI Home', () => {
         expect(await executor.execute('machines.processes.list', { machineId: 'm', serverId: 'different' }, context)).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
         expect(rpc.machine.mock.calls).toHaveLength(priorCalls);
     });
-    it('creates the existing canonical approval Artifact without signaling the machine before review', async () => {
+    it('confirms the person’s Process Action before any effect without creating a self-approval Artifact', async () => {
         await homes.requireUiApproval(savedHomeId, 'machines.processes.kill');
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.confirm).mockImplementationOnce(async () => {
+            expect(rpc.machine).not.toHaveBeenCalled();
+            expect(homes.artifacts(savedHomeId).list()).toEqual([]);
+            return true;
+        });
+        const result = { status: 'ended', outcomes: [{ ref: 'r', outcome: 'ended', freedBytes: 40 }] };
+        rpc.machine.mockResolvedValueOnce(result);
         const outcome = await createDefaultActionExecutor().execute('machines.processes.kill', kill, {
             serverId, expectedAccountId: 'owner', surface: 'ui', actionRequestId: 'review-kill',
         });
-        expect(outcome, outcome.ok ? undefined : outcome.errorCode).toMatchObject({ ok: true });
-        if (!outcome.ok) throw new Error(outcome.error);
-        const approval = ActionApprovalRequestCreatedResultSchema.parse(outcome.result);
-        expect(JSON.parse(homes.artifacts(savedHomeId).readPlainBody(approval.artifactId)!)).toMatchObject({ actionId: 'machines.processes.kill', actionArgs: kill, status: 'open' });
-        expect(rpc.machine).not.toHaveBeenCalled();
+        expect(outcome).toEqual({ ok: true, result });
+        expect(Modal.confirm).toHaveBeenCalledOnce();
+        expect(rpc.machine).toHaveBeenCalledOnce();
+        expect(homes.artifacts(savedHomeId).list()).toEqual([]);
     });
     it('resolves an explicit Process Action Home from its input rather than the focused Home', async () => {
         const targetHome = await homes.addHome({ name: 'Background Home', serverUrl: 'https://background-processes.test', accountId: 'background-owner', currentAccount: true, active: false });
@@ -395,6 +678,7 @@ describe('machine process Actions through the captured UI Home', () => {
         if (decision === 'accept') {
             expect(reviewEffect.mock.calls[0][0]).toMatchObject({ target, reviewedEffectDigest: 'b'.repeat(64) });
             expect(rpc.machine.mock.calls[1][0]).toMatchObject({ machineId: 'm', payload: { ...request, expectedEffectDigest: 'b'.repeat(64) } });
+            expect(outcome.processAction).toEqual({ ok: true, result: { status: 'started' } });
             expect(outcome.serviceStartResponse).toMatchObject({ status: 'succeeded' });
         } else expect(outcome.processAction).toMatchObject({ ok: true, result: { status: 'refused' } });
     });

@@ -1,4 +1,14 @@
 #[cfg(desktop)]
+include!("../desktop_commands.rs");
+
+#[cfg(desktop)]
+macro_rules! desktop_invoke_handler {
+    ($($commands:tt)*) => {
+        tauri::generate_handler![$($commands)*]
+    };
+}
+
+#[cfg(desktop)]
 mod autostart;
 
 #[cfg(desktop)]
@@ -9,6 +19,8 @@ mod dock_icon;
 
 #[cfg(desktop)]
 mod desktop_exit_policy;
+#[cfg(desktop)]
+mod desktop_startup;
 #[cfg(desktop)]
 mod menu;
 #[cfg(desktop)]
@@ -29,7 +41,25 @@ mod window_sizing;
 mod window_chrome;
 
 #[cfg(desktop)]
+mod first_open;
+
+#[cfg(desktop)]
 mod activity_overlay;
+
+#[cfg(desktop)]
+mod desktop_panel;
+
+#[cfg(desktop)]
+mod desktop_window;
+
+#[cfg(desktop)]
+mod capture_window;
+
+#[cfg(desktop)]
+mod app_window;
+
+#[cfg(desktop)]
+mod capture;
 
 #[cfg(desktop)]
 mod web_runtime_config;
@@ -38,13 +68,22 @@ mod web_runtime_config;
 mod desktop_boot_credentials;
 
 #[cfg(desktop)]
+mod desktop_notifications;
+
+#[cfg(desktop)]
 mod iroh;
 
 #[cfg(any(desktop, test))]
 mod secure_storage;
 
 #[cfg(any(desktop, test))]
+mod desktop_http;
+
+#[cfg(any(desktop, test))]
 mod desktop_downloads;
+
+#[cfg(any(desktop, test))]
+mod desktop_workspace_file;
 
 #[cfg(any(desktop, test))]
 mod browser;
@@ -52,7 +91,7 @@ mod browser;
 #[cfg(any(desktop, test))]
 mod hosted_artifact_desktop;
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(target_os = "windows")))]
 mod mcp_bridge;
 
 #[cfg(target_os = "linux")]
@@ -60,27 +99,76 @@ mod linux_webkit_env;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
     #[cfg(target_os = "linux")]
     linux_webkit_env::apply_before_gtk_init();
 
+    #[cfg(desktop)]
+    if std::env::args_os().skip(1).any(|arg| arg == "--uninstall-desktop-components") {
+        #[cfg(target_os = "windows")]
+        if let Err(error) = single_instance::ensure_no_running_desktop(&context.config().identifier) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        // No single-instance forwarding, webviews, tray, or setup acquisition.
+        // Windows installers wait for this process before removing its bundled helper.
+        let result = tauri::Builder::default()
+            // Register the existing login-item adapter so cleanup can remove this app's
+            // registration. Registering the adapter never enables a login item.
+            .setup(|app| {
+                autostart::register(app)?;
+                Ok(())
+            })
+            .build(context)
+            .map_err(|error| format!("Unable to initialize desktop cleanup: {error}"))
+            .and_then(|app| system_tasks::uninstall_desktop_components(app.handle()));
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+
+    #[cfg(desktop)]
+    desktop_notifications::prepare();
+
+    #[cfg(target_os = "macos")]
+    happier_desktop_native::capture::macos::initialize_frontmost_tracking();
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(first_open::on_web_content_process_terminate);
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        #[cfg(target_os = "windows")]
+        for argument in &args {
+            desktop_notifications::handle_activation(app, argument);
+        }
         menu_bar::on_second_launch(app, args);
     }));
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_deep_link::init());
     let mut builder = builder
-        .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());
 
     #[cfg(desktop)]
+    {
+        builder = builder.append_invoke_initialization_script(
+            browser::desktop_browser_availability_init_script(),
+        );
+    }
+
+    #[cfg(desktop)]
     if let Some(init_script) =
         web_runtime_config::build_desktop_web_runtime_config_init_script_from_env()
     {
-        builder = builder.append_invoke_initialization_script(init_script);
+        // Plugin scripts run at document start after Tauri publishes the native window label.
+        builder = builder.plugin(
+            tauri::plugin::Builder::<_, ()>::new("desktop-web-runtime-config")
+                .js_init_script(init_script)
+                .build(),
+        );
     }
 
     #[cfg(desktop)]
@@ -97,6 +185,10 @@ pub fn run() {
                 include_str!("desktop_boot_observer.js").to_string(),
             );
         }
+    }
+
+    #[cfg(all(debug_assertions, not(target_os = "windows")))]
+    {
         builder = builder.plugin(mcp_bridge::build_debug_mcp_bridge_plugin());
     }
 
@@ -114,104 +206,18 @@ pub fn run() {
             .manage(app_updates::PendingUpdate::default())
             .manage(system_tasks::SystemTasksState::default())
             .manage(desktop_downloads::DesktopDownloadsState::default())
+            .manage(capture::CaptureState::default())
             .manage(window_sizing::WindowSizingState::default())
+            .manage(first_open::FirstOpenState::default())
+            .manage(app_window::AppWindowState::default())
             .manage(activity_overlay::ActivityOverlayState::default())
             .manage(pet_overlay::DesktopPetOverlayState::default())
             .manage(browser::DesktopBrowserState::default())
+            .manage(desktop_notifications::DesktopNotificationState::default())
             .manage(hosted_artifact_desktop::DesktopHostedArtifactState::default())
-            .invoke_handler(tauri::generate_handler![
-                app_updates::desktop_fetch_update,
-                app_updates::desktop_download_update,
-                app_updates::desktop_install_update,
-                desktop_downloads::desktop_download_cache_create,
-                desktop_downloads::desktop_download_cache_write,
-                desktop_downloads::desktop_download_cache_close,
-                desktop_downloads::desktop_download_cache_remove,
-                desktop_dialog::desktop_pick_ssh_identity_file,
-                desktop_dialog::desktop_pick_personal_home_backup_archive,
-                desktop_dialog::desktop_save_personal_home_backup_archive,
-                desktop_lifecycle::desktop_finish_shutdown,
-                tray::desktop_set_tray_state,
-                pet_overlay::sync_desktop_pet_overlay_state,
-                pet_overlay::desktop_pet_overlay_read_window_state,
-                pet_overlay::desktop_pet_overlay_set_input_locked,
-                pet_overlay::desktop_pet_overlay_sync_element_metrics,
-                pet_overlay::desktop_pet_overlay_start_drag_session,
-                pet_overlay::desktop_pet_overlay_apply_drag_delta,
-                pet_overlay::desktop_pet_overlay_release_drag_velocity,
-                pet_overlay::desktop_pet_overlay_apply_momentum_delta,
-                pet_overlay::desktop_pet_overlay_end_drag_session,
-                pet_overlay::desktop_pet_overlay_reset_position,
-                pet_overlay::emit_desktop_pet_overlay_interaction_result,
-                pet_overlay::desktop_pet_overlay_show_main_window,
-                system_tasks::start_system_task,
-                system_tasks::cancel_system_task,
-                system_tasks::get_system_task_snapshot,
-                system_tasks::system_tasks_open_log_path,
-                system_tasks::system_tasks_reveal_output_path,
-                system_tasks::respond_system_task_prompt,
-                window_chrome::desktop_get_window_chrome_policy,
-                window_chrome::desktop_get_window_state,
-                window_chrome::desktop_set_window_title,
-                window_chrome::desktop_get_glass_state,
-                window_chrome::desktop_apply_glass_material,
-                window_chrome::desktop_open_reduce_transparency_settings,
-                window_chrome::desktop_minimize_window,
-                window_chrome::desktop_toggle_window_maximize,
-                window_chrome::desktop_close_window,
-                window_chrome::desktop_show_main_window,
-                window_chrome::desktop_start_window_dragging,
-                window_sizing::desktop_set_window_mode,
-                desktop_boot_credentials::desktop_read_stack_boot_credentials,
-                iroh::iroh_ensure_home_tunnel,
-                iroh::iroh_release_home_tunnel,
-                iroh::iroh_get_tunnel_status,
-                iroh::iroh_get_availability,
-                iroh::iroh_get_application_endpoint,
-                iroh::iroh_start_machine_tunnel,
-                iroh::iroh_start_machine_http_tunnel,
-                iroh::iroh_stop_machine_tunnel,
-                iroh::iroh_wait_machine_tunnel_closed,
-                secure_storage::desktop_secure_storage_read,
-                secure_storage::desktop_secure_storage_write,
-                secure_storage::desktop_secure_storage_remove,
-                browser::desktop_browser_get_availability,
-                browser::desktop_browser_open_view,
-                browser::desktop_browser_navigate,
-                browser::desktop_browser_set_bounds,
-                browser::desktop_browser_set_pointer_passthrough,
-                browser::desktop_browser_close_view,
-                browser::desktop_browser_open_devtools,
-                browser::desktop_browser_get_page_info,
-                browser::desktop_browser_capture_snapshot,
-                browser::desktop_browser_capture_recording_frame,
-                browser::desktop_browser_drain_diagnostics,
-                browser::desktop_browser_eval_script,
-                browser::desktop_browser_dispatch_navigation,
-                hosted_artifact_desktop::desktop_hosted_artifact_get_frame_capability,
-                hosted_artifact_desktop::desktop_hosted_artifact_register,
-                hosted_artifact_desktop::desktop_hosted_artifact_unregister,
-                hosted_artifact_desktop::desktop_hosted_artifact_cache_read,
-                hosted_artifact_desktop::desktop_hosted_artifact_cache_write,
-                hosted_artifact_desktop::desktop_hosted_artifact_cache_describe,
-                hosted_artifact_desktop::desktop_hosted_artifact_cache_remove,
-                hosted_artifact_desktop::desktop_hosted_artifact_cache_remove_account,
-                hosted_artifact_desktop::desktop_hosted_artifact_open_view,
-                hosted_artifact_desktop::desktop_hosted_artifact_set_bounds,
-                hosted_artifact_desktop::desktop_hosted_artifact_post_message,
-                hosted_artifact_desktop::desktop_hosted_artifact_go_back,
-                hosted_artifact_desktop::desktop_hosted_artifact_close_view,
-                activity_overlay::desktop_activity_overlay_sync,
-                activity_overlay::desktop_activity_overlay_get_window_state,
-                activity_overlay::desktop_activity_overlay_set_expanded,
-                activity_overlay::desktop_activity_overlay_set_input_locked,
-                activity_overlay::desktop_activity_overlay_apply_drag_delta,
-                activity_overlay::desktop_activity_overlay_release_drag_velocity,
-                activity_overlay::desktop_activity_overlay_apply_momentum_delta,
-                activity_overlay::desktop_activity_overlay_reset_position,
-                activity_overlay::desktop_activity_overlay_emit_interaction,
-                activity_overlay::desktop_activity_overlay_emit_interaction_result,
-            ]);
+            .manage(secure_storage::DesktopSecureStorage::for_build(&context.config().identifier))
+            .manage(desktop_http::DesktopHttp::default())
+            .invoke_handler(with_desktop_commands!(desktop_invoke_handler));
     }
 
     #[cfg(target_os = "macos")]
@@ -220,34 +226,62 @@ pub fn run() {
     }
     builder
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            desktop_lifecycle::install_native_quit(app.handle());
             #[cfg(desktop)]
             {
-                // Windows/Linux already present the window through the single-instance callback.
-                #[cfg(target_os = "macos")]
-                {
-                    use tauri_plugin_deep_link::DeepLinkExt;
-                    let handle = app.handle().clone();
-                    app.deep_link().on_open_url(move |_event| {
-                        window_chrome::request_show_main_window(&handle);
+                system_tasks::set_desktop_context(app.handle())?;
+                menu_bar::prepare_launch(app.handle());
+                let unavailable = desktop_startup::setup(
+                    tray::model::MenuPlatform::current(),
+                    menu_bar::launched_in_menu_bar_mode(app.handle()),
+                    |step| match step {
+                        desktop_startup::Step::Log => app.handle().plugin(
+                            tauri_plugin_log::Builder::default()
+                                .level(if cfg!(debug_assertions) { log::LevelFilter::Info } else { log::LevelFilter::Off })
+                                .level_for("app_lib::first_open::presentation", log::LevelFilter::Info)
+                                .level_for("app_lib::desktop_lifecycle", log::LevelFilter::Info)
+                                .build(),
+                        ),
+                        desktop_startup::Step::Autostart => autostart::register(app),
+                        desktop_startup::Step::Tray => tray::register(app),
+                        desktop_startup::Step::MainWindow => {
+                            menu_bar::register(app.handle());
+                            window_chrome::register(app)?;
+                            capture::shortcuts::install(app.handle());
+                            capture::triggers::install_deep_links(app.handle());
+                            if !menu_bar::is_active(app.handle()) {
+                                dock_icon::apply();
+                            }
+                            Ok(())
+                        }
+                        desktop_startup::Step::ActivityOverlay => activity_overlay::register(app),
+                        desktop_startup::Step::Updater => app.handle()
+                            .plugin(tauri_plugin_updater::Builder::new().build()),
+                    },
+                )?;
+                for failure in &unavailable {
+                    log::warn!("desktop {:?} unavailable: {}", failure.capability, failure.reason);
+                    if failure.capability == desktop_startup::Step::Updater {
+                        use tauri::Manager;
+                        app.state::<app_updates::PendingUpdate>()
+                            .record_setup_failure(failure.reason.clone());
+                    }
+                }
+                if !unavailable.is_empty() {
+                    tray::update_model(app.handle(), |model| {
+                        model.notice = Some(
+                            unavailable.iter()
+                                .map(|failure| failure.reason.clone())
+                                .collect::<Vec<_>>()
+                                .join("; "),
+                        );
                     });
                 }
-                system_tasks::set_desktop_bundle_id(&app.config().identifier);
-                autostart::register(app)?;
-                tray::register(app)?;
-                menu_bar::prepare_launch(app.handle());
-                menu_bar::register(app.handle());
-                window_chrome::register(app)?;
-                if !menu_bar::is_active(app.handle()) {
-                    dock_icon::apply();
-                }
-                activity_overlay::register(app)?;
-                pet_overlay::register(app)?;
+                desktop_notifications::install(app.handle());
             }
 
-            #[cfg(desktop)]
-            app.handle()
-                .plugin(tauri_plugin_updater::Builder::new().build())?;
-
+            #[cfg(not(desktop))]
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -257,16 +291,22 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             #[cfg(desktop)]
+            if let tauri::RunEvent::WindowEvent { label, event, .. } = &event {
+                first_open::on_window_event(app_handle, label, event);
+            }
+            #[cfg(desktop)]
             match event {
                 tauri::RunEvent::Ready => {
-                    window_chrome::present_main_window_for_lifecycle_event(
-                        app_handle,
-                        window_chrome::DesktopMainWindowLifecycleEvent::AppReady,
-                    );
+                    if !capture::triggers::cold_launch_is_capture_only(app_handle) {
+                        window_chrome::present_main_window_for_lifecycle_event(
+                            app_handle,
+                            window_chrome::DesktopMainWindowLifecycleEvent::AppReady,
+                        );
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Reopen {
@@ -283,12 +323,24 @@ pub fn run() {
                 tauri::RunEvent::ExitRequested { api, code, .. } => {
                     if desktop_lifecycle::handle_exit_requested(app_handle, code) {
                         api.prevent_exit();
+                    } else {
+                        window_sizing::preserve_for_quit(app_handle);
                     }
+                }
+                tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Focused(true), .. } => {
+                    capture::refresh_consumed_permissions(app_handle);
+                }
+                tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
+                    capture::remove_permission_window(app_handle, &label);
+                    capture::close_recents_for_window(&tauri::Manager::state::<capture::CaptureState>(app_handle), &label);
                 }
                 // Best-effort teardown of the shared Iroh process endpoint on
                 // final application shutdown; the persistent identity key is
                 // retained so restarts reuse the same endpoint identity.
                 tauri::RunEvent::Exit => {
+                    tauri::Manager::state::<system_tasks::SystemTasksState>(app_handle).terminate_for_exit();
+                    window_sizing::flush_window_frames(app_handle);
+                    capture::shortcuts::shutdown(app_handle);
                     iroh::shutdown_process_endpoint(app_handle);
                 }
                 _ => {}
@@ -297,60 +349,7 @@ pub fn run() {
 }
 
 #[cfg(desktop)]
-mod desktop_dialog {
-    use tauri::AppHandle;
-    use tauri_plugin_dialog::DialogExt;
-    use tokio::sync::oneshot;
-
-    #[tauri::command]
-    pub async fn desktop_pick_ssh_identity_file(app: AppHandle) -> Result<Option<String>, String> {
-        let (tx, rx) = oneshot::channel::<Option<String>>();
-
-        app.dialog().file().pick_file(move |path| {
-            let _ = tx.send(path.map(|p| p.to_string()));
-        });
-
-        rx.await
-            .map_err(|_| "Failed to receive dialog selection".to_string())
-    }
-
-    #[tauri::command]
-    pub async fn desktop_pick_personal_home_backup_archive(
-        app: AppHandle,
-    ) -> Result<Option<String>, String> {
-        let (tx, rx) = oneshot::channel::<Option<String>>();
-
-        app.dialog()
-            .file()
-            .set_title("Choose a Personal Home backup")
-            .add_filter("Happier Personal Home backup", &["tar"])
-            .pick_file(move |path| {
-                let _ = tx.send(path.map(|p| p.to_string()));
-            });
-
-        rx.await
-            .map_err(|_| "Failed to receive backup archive selection".to_string())
-    }
-
-    #[tauri::command]
-    pub async fn desktop_save_personal_home_backup_archive(
-        app: AppHandle,
-    ) -> Result<Option<String>, String> {
-        let (tx, rx) = oneshot::channel::<Option<String>>();
-
-        app.dialog()
-            .file()
-            .set_title("Export Personal Home backup")
-            .set_file_name("personal-home-backup.tar")
-            .add_filter("Happier Personal Home backup", &["tar"])
-            .save_file(move |path| {
-                let _ = tx.send(path.map(|p| p.to_string()));
-            });
-
-        rx.await
-            .map_err(|_| "Failed to receive backup destination selection".to_string())
-    }
-}
+mod desktop_dialog;
 
 #[cfg(desktop)]
 mod app_updates {
@@ -369,6 +368,7 @@ mod app_updates {
 
     #[derive(Default)]
     pub struct PendingUpdateState {
+        setup_error: Option<String>,
         /// The update the last check offered.
         offered: Option<Update>,
         /// The verified package for `offered`, kept until it is installed.
@@ -377,6 +377,14 @@ mod app_updates {
 
     #[derive(Default)]
     pub struct PendingUpdate(pub Mutex<PendingUpdateState>);
+
+    impl PendingUpdate {
+        pub(super) fn record_setup_failure(&self, reason: String) {
+            if let Ok(mut state) = self.0.lock() {
+                state.setup_error = Some(reason);
+            }
+        }
+    }
 
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -414,8 +422,22 @@ mod app_updates {
         app: AppHandle,
         pending_update: State<'_, PendingUpdate>,
     ) -> Result<Option<UpdateMetadata>, String> {
-        let update = app
-            .updater()
+        // UpdaterExt assumes successful plugin registration and panics on missing state.
+        if let Some(reason) = pending_update.0.lock().map_err(|_| poisoned())?.setup_error.clone() {
+            return Err(reason);
+        }
+        let updater = app.updater_builder();
+        #[cfg(target_os = "windows")]
+        let updater = {
+            let app = app.clone();
+            updater.on_before_exit(move || {
+                // Windows installation exits without the ordinary Tauri exit events.
+                crate::window_sizing::preserve_for_quit(&app);
+                app.cleanup_before_exit();
+            })
+        };
+        let update = updater
+            .build()
             .map_err(|e| e.to_string())?
             .check()
             .await
@@ -551,125 +573,7 @@ mod app_updates {
 }
 
 #[cfg(desktop)]
-mod desktop_lifecycle {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Mutex;
+mod desktop_lifecycle;
 
-    use serde::Serialize;
-    use tauri::{AppHandle, Emitter, Manager, State};
-
-    use crate::desktop_exit_policy as policy;
-
-    pub use crate::desktop_exit_policy::QuitIntent;
-    use policy::{
-        parse_shutdown_outcome, resolve_desktop_exit_action, DesktopExitAction, DesktopExitRequest,
-        ShutdownOutcome,
-    };
-
-    /// Emitted to the webview when the app is quitting and the handoff is still available.
-    pub const APP_EXIT_REQUESTED_EVENT: &str = "desktop_app_exit_requested";
-
-    /// The handoff's payload: which Quit the person chose.
-    #[derive(Clone, Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct AppExitRequestedPayload {
-        /// "Stop background services and quit" — stop them whatever the login-start setting says.
-        stop_services: bool,
-        /// Last proven mode survives a fresh webview's pending first status read.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        service_autostart: Option<crate::tray::model::AutostartMode>,
-    }
-
-    #[derive(Default)]
-    pub struct DesktopShutdownState {
-        handoff_used: AtomicBool,
-        intent: Mutex<QuitIntent>,
-    }
-
-    /// Asks the app to quit the way the person chose; the exit handler hands the choice to the
-    /// webview with the one handoff.
-    pub fn request_quit(app: &AppHandle, intent: QuitIntent) {
-        let state: State<'_, DesktopShutdownState> = app.state();
-        if let Ok(mut current) = state.intent.lock() {
-            *current = intent;
-        }
-        app.exit(0);
-    }
-
-    /// Called by the webview once it has done whatever the user's answer asked for. `menuBar` keeps a
-    /// tray-only process with the services running (R16 a); anything else exits, re-entering the
-    /// handler, which now finds the handoff used and lets the app go.
-    #[tauri::command]
-    pub fn desktop_finish_shutdown(app: AppHandle, outcome: Option<String>) -> Result<(), String> {
-        match parse_shutdown_outcome(outcome.as_deref()) {
-            ShutdownOutcome::MenuBar => {
-                let state: State<'_, DesktopShutdownState> = app.state();
-                // The quit is over; the next one (from the tray, or after reopening) starts afresh.
-                state.handoff_used.store(false, Ordering::SeqCst);
-                crate::menu_bar::enter(&app);
-            }
-            ShutdownOutcome::Exit => app.exit(0),
-        }
-        Ok(())
-    }
-
-    /// Handles `RunEvent::ExitRequested`. Returns `true` when the caller must hold the exit.
-    pub fn handle_exit_requested(app: &AppHandle, code: Option<i32>) -> bool {
-        let state: State<'_, DesktopShutdownState> = app.state();
-        let request = DesktopExitRequest {
-            webview_present: app.get_webview_window("main").is_some(),
-            handoff_used: state.handoff_used.load(Ordering::SeqCst),
-            is_restart: code == Some(tauri::RESTART_EXIT_CODE),
-            menu_bar_mode: crate::menu_bar::is_active(app),
-            explicit: code.is_some(),
-        };
-
-        match resolve_desktop_exit_action(request) {
-            DesktopExitAction::Exit => false,
-            DesktopExitAction::StayInMenuBar => true,
-            DesktopExitAction::HandOffToWebview => {
-                state.handoff_used.store(true, Ordering::SeqCst);
-                let intent = state
-                    .intent
-                    .lock()
-                    .map(|mut intent| std::mem::take(&mut *intent))
-                    .unwrap_or_default();
-                let payload = AppExitRequestedPayload {
-                    stop_services: intent == QuitIntent::StopServices,
-                    service_autostart: crate::tray::persisted_service_autostart(app),
-                };
-                // `emit` reports success with zero listeners, so this only fires when the event could
-                // not be published at all — never as "nobody is listening". A quit that beats the
-                // webview's listener is still held, and is finished by pressing Quit again.
-                if app.emit(APP_EXIT_REQUESTED_EVENT, payload).is_err() {
-                    return false;
-                }
-                true
-            }
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn quit_handoff_carries_the_last_proven_login_mode_but_omits_unknown_mode() {
-            let known = serde_json::to_value(AppExitRequestedPayload {
-                stop_services: false,
-                service_autostart: Some(crate::tray::model::AutostartMode::AtLogin),
-            })
-            .unwrap();
-            assert_eq!(
-                known,
-                serde_json::json!({"stopServices": false, "serviceAutostart": "at-login"})
-            );
-            let unknown = serde_json::to_value(AppExitRequestedPayload {
-                stop_services: true,
-                service_autostart: None,
-            })
-            .unwrap();
-            assert_eq!(unknown, serde_json::json!({"stopServices": true}));
-        }
-    }
-}
+#[cfg(any(target_os = "windows", test))]
+mod single_instance;

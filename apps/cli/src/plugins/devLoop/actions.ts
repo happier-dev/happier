@@ -1,30 +1,40 @@
-import { PluginScaffoldUiModeSchema, PluginScaffoldTemplateSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { PluginScaffoldUiModeSchema, PluginScaffoldTemplateSchema, PluginPublishInspectActionInputSchema,
+  PluginPublishPrepareActionInputSchema, PluginPublishActionInputSchema, PluginPublishStatusActionInputSchema,
+  PluginGitPreviewActionInputSchema, PluginLogsReadActionInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext, PluginDevLoopActionIdV1 } from '@happier-dev/protocol';
+import { PluginGitInstallSourceSchema } from '@happier-dev/protocol/plugins/source-spec';
 
 import { installPluginFromLocator } from '@/plugins/projection/catalog/installed';
 import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
 import { readInstalledPluginCatalogEntry } from '@/plugins/projection/catalog/installed';
 import { scaffoldLocalPlugin } from '@/plugins/scaffold/scaffold';
-import { controlDaemonPluginDevelopment, listDaemonPluginChanges, readDaemonPluginCatalog } from '@/daemon/controlClient';
+import {
+  controlDaemonPluginDevelopment, listDaemonPluginChanges, parseDaemonPluginChangeListResult, readDaemonPluginCatalog,
+} from '@/daemon/controlClient';
 import {
   describeUserPluginChangeFailure,
   decideUserPluginChange,
   readUserPluginChangeStatus,
   requestUserPluginChange,
 } from '@/plugins/daemon/changeClient';
-import { projectPluginCatalogEntrySnapshot } from '@/plugins/projection/introspection/catalogSnapshot';
+import { projectPluginCatalogEntrySnapshot, projectPluginListDisplay } from '@/plugins/projection/introspection/catalogSnapshot';
+import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
+import { logger } from '@/ui/logger';
 import { runPluginAuthorToolchain, type PluginAuthorToolchainOperation } from '@/plugins/authoring/toolchain';
 import { runPluginAuthorDoctor } from '@/plugins/authoring/doctor';
 import { packLocalPlugin } from '@/plugins/packaging/pack';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 import { configuration } from '@/configuration';
+import { readPluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
-import { requestExactMarketplaceInstall } from '@/plugins/store/marketplace/exactInstall';
 import type { createMarketplaceIndexService } from '@/plugins/store/marketplace/service';
 import { resolveArchiveExpectedIntegrity } from '@/plugins/distribution/archive/integrity';
 import type { PluginChangeRequest } from '@/plugins/daemon/changeContract';
 import { ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { PluginUpdatePolicyV1Schema } from '@happier-dev/protocol/marketplace/pluginUpdatePolicyV1';
+import { setCurrentAccountPluginEnabled } from '@/plugins/runtime/accountPluginActivationSource';
+import type { StoredCredentials } from '@/persistence';
+import type { readPluginInvocationLogsOnMachine, resolvePluginInvocationLogTarget } from '@/cli/commands/pluginInvocationLogsMachine';
 
 export type PluginDevLoopActionId = PluginDevLoopActionIdV1;
 
@@ -34,6 +44,9 @@ type PluginPendingReview = Extract<
 >;
 
 export type PluginDevLoopActionServices = Readonly<{
+  readPluginList?: DaemonPluginChangeService['readPluginList'];
+  listPendingPluginChanges?: DaemonPluginChangeService['listPendingPluginChanges'];
+  account?: Readonly<{ credentials: StoredCredentials; serverUrl: string }>;
   runPluginAuthorToolchain?: typeof runPluginAuthorToolchain;
   runPluginAuthorDoctor?: typeof runPluginAuthorDoctor;
   packLocalPlugin?: typeof packLocalPlugin;
@@ -47,6 +60,8 @@ export type PluginDevLoopActionServices = Readonly<{
   installEffectAdmitted?: true;
   /** Captured Account reader supplied by the production Action composition. */
   marketplaceIndexService?: Pick<ReturnType<typeof createMarketplaceIndexService>, 'queryExactListing'>;
+  resolvePluginInvocationLogTarget?: typeof resolvePluginInvocationLogTarget;
+  readPluginInvocationLogsOnMachine?: typeof readPluginInvocationLogsOnMachine;
 }>;
 
 type PluginDevLoopActionInput = Readonly<Record<string, unknown>>;
@@ -60,7 +75,7 @@ export type ExecutePluginDevLoopActionParams = Readonly<{
    * Narrow canonical Action context. The executor remains the sole caller
    * policy owner; the development cycle consumes only its cancellation signal.
    */
-  context?: Pick<ActionExecutorContext, 'actionCaller' | 'signal' | 'presentUserApproval' | 'actionRequestId'>;
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'signal' | 'presentUserApproval' | 'actionRequestId' | 'hostReviewedChild'>;
 }>;
 
 function readInput(input: unknown): PluginDevLoopActionInput {
@@ -136,12 +151,20 @@ function projectInstallChangeFailure(
   fallbackMessage: string,
 ) {
   const failure = describeUserPluginChangeFailure(change);
+  const cause = readPluginModuleFailureCause(failure.details);
   return {
     ok: false,
     kind: 'plugins_install' as const,
     outcome: 'failed' as const,
+    errorCode: failure.code,
+    error: failure.message || fallbackMessage,
+    ...(change.kind === 'registryProfileRequired' ? { details: failure.details } : {}),
+    ...(change.kind === 'outcomeUnknown' ? { details: { change } } : {}),
+    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
     change,
-    diagnostics: [{ code: failure.code, message: failure.message || fallbackMessage }],
+    diagnostics: [{ code: failure.code, message: failure.message || fallbackMessage,
+      ...(cause ? { details: { cause } } : {}),
+    }],
   };
 }
 
@@ -162,6 +185,9 @@ async function settleApprovedInstallReview(
   const settled = outcome.kind === 'terminal' ? outcome.result : outcome;
   if (settled.kind === 'committed') {
     return { ok: true, kind: 'plugins_install', outcome: 'applied', change: settled };
+  }
+  if (settled.kind === 'failed' || settled.kind === 'outcomeUnknown') {
+    return projectInstallChangeFailure(settled, 'The daemon did not apply the plugin install.');
   }
   const errorCode = outcome.kind === 'terminal' || outcome.kind === 'reviewRequired'
     ? 'plugin_change_superseded'
@@ -201,7 +227,9 @@ async function runPluginDevelopmentAction(params: Readonly<{
     return {
       ok: false,
       kind: params.actionKind,
-      diagnostics: [{ code: result.code, message: result.message }],
+      diagnostics: [{ code: result.code, message: result.message,
+        ...(result.details === undefined ? {} : { details: result.details }),
+      }],
     };
   }
   return {
@@ -216,6 +244,41 @@ export async function executePluginDevLoopAction(
   services: PluginDevLoopActionServices = {},
 ): Promise<unknown> {
   const input = readInput(params.input);
+
+  if (params.actionId === 'plugins.git.preview') {
+    const { previewGitPluginSource } = await import('@/plugins/discovery/sources/git');
+    return previewGitPluginSource(PluginGitPreviewActionInputSchema.parse(input).source, params.context?.signal);
+  }
+
+  if (params.actionId === 'plugins.dev.publication.inspect' || params.actionId === 'plugins.dev.publication.prepare'
+    || params.actionId === 'plugins.dev.publish' || params.actionId === 'plugins.dev.publication.status') {
+    const publisher = await import('@/plugins/authoring/publish');
+    const options = { ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
+      ...(params.context?.signal ? { signal: params.context.signal } : {}),
+      ...(params.context?.hostReviewedChild ? { hostReviewedChild: params.context.hostReviewedChild } : {}) };
+    const result = params.actionId === 'plugins.dev.publication.inspect'
+      ? await publisher.inspectPluginPublication(PluginPublishInspectActionInputSchema.parse(input), options)
+      : params.actionId === 'plugins.dev.publication.prepare'
+        ? await publisher.preparePluginPublication(PluginPublishPrepareActionInputSchema.parse(input), options)
+        : params.actionId === 'plugins.dev.publication.status'
+          ? await publisher.checkPluginPublicationStatus(PluginPublishStatusActionInputSchema.parse(input), options)
+          : await publisher.publishPluginPublication(PluginPublishActionInputSchema.parse(input), options);
+    return { ok: result.status === 'ready' || result.status === 'prepared' || result.status === 'published'
+      || result.status === 'awaiting_maintainer' || result.status === 'review_required',
+      kind: params.actionId.replaceAll('.', '_'), result };
+  }
+
+  if ((params.actionId === 'plugins.enable' || params.actionId === 'plugins.disable') && input.scope === 'account') {
+    if (!services.account) return { ok: false, errorCode: 'not_supported', error: 'not_supported' };
+    const pluginId = readString(input, 'pluginId');
+    const enabled = params.actionId === 'plugins.enable';
+    const { intent } = await setCurrentAccountPluginEnabled({ ...services.account, pluginId, enabled,
+      ...(Array.isArray(input.managedResourceDispositions)
+        ? { managedResourceDispositions: input.managedResourceDispositions.map(value => ManagedResourceDispositionV1Schema.parse(value)) } : {}),
+      ...(params.context?.signal ? { signal: params.context.signal } : {}),
+    });
+    return { ok: true, kind: params.actionId.replaceAll('.', '_'), pluginId, scope: 'account', enabled: intent.enabled, intent };
+  }
 
   if (params.actionId === 'plugins.enable' || params.actionId === 'plugins.disable'
     || params.actionId === 'plugins.rollback' || params.actionId === 'plugins.trust.forget'
@@ -232,8 +295,10 @@ export async function executePluginDevLoopAction(
         : { kind: params.actionId === 'plugins.enable' ? 'enable' : params.actionId === 'plugins.rollback' ? 'rollback' : 'forgetTrust', pluginId };
     const change = await (services.requestUserPluginChange ?? requestUserPluginChange)({ request, approval: 'none',
       ...(params.context?.signal ? { signal: params.context.signal } : {}) });
+    const failure = change.kind === 'committed' ? null : describeUserPluginChangeFailure(change);
     return { ok: change.kind === 'committed', kind: params.actionId.replaceAll('.', '_'),
-      action: request.kind, pluginId, change };
+      action: request.kind, pluginId, change,
+      ...(failure ? { diagnostics: [{ code: failure.code, message: failure.message }] } : {}) };
   }
 
   if (
@@ -339,6 +404,30 @@ export async function executePluginDevLoopAction(
     };
   }
 
+  if (params.actionId === 'plugins.logs.read') {
+    // The same exact-Machine read the CLI `plugins logs` command and the app's
+    // plugin detail use: the target daemon's logger answers the query, and its
+    // records were already redacted when the plugin logger wrote them.
+    const { machineId, ...query } = PluginLogsReadActionInputSchema.parse(input);
+    const signal = params.context?.signal;
+    const machineLogs = await import('@/cli/commands/pluginInvocationLogsMachine');
+    const resolution = await (services.resolvePluginInvocationLogTarget ?? machineLogs.resolvePluginInvocationLogTarget)({
+      requestedMachineId: machineId, ...(signal ? { signal } : {}) });
+    if (resolution.kind !== 'selected') {
+      return { ok: false, kind: 'plugins_logs_read', diagnostics: [resolution.kind === 'unavailable'
+        ? { code: resolution.code, message: resolution.message }
+        : { code: 'machine_selection_required', message: 'Select one exact Machine.' }] };
+    }
+    const result = await (services.readPluginInvocationLogsOnMachine ?? machineLogs.readPluginInvocationLogsOnMachine)({
+      target: resolution.target, request: query, ...(signal ? { signal } : {}) });
+    if (result.kind !== 'available') {
+      return { ok: false, kind: 'plugins_logs_read', diagnostics: [{ code: result.code,
+        message: 'The Machine could not read this plugin\'s logs.' }] };
+    }
+    const { version: _version, kind: _kind, ...page } = result;
+    return { ok: true, kind: 'plugins_logs_read', machineId: resolution.target.machineId, ...page };
+  }
+
   if (params.actionId === 'plugins.dev.submit' || params.actionId === 'plugins.dev.unregister') {
     const projectRoot = readString(input, 'projectRoot');
     const sdkRegistryOrigin = readString(input, 'sdkRegistryOrigin');
@@ -358,6 +447,7 @@ export async function executePluginDevLoopAction(
       pluginId: readString(input, 'id'),
       displayName: readString(input, 'name'),
       invokerName: resolveInvokerName() ?? 'happier',
+      ...(input.themes !== undefined ? { themes: input.themes } : {}),
       ...(() => {
         // One vocabulary: the scaffold UI mode is resolved through the schema
         // the `plugins.scaffold` action input already validates against.
@@ -394,10 +484,21 @@ export async function executePluginDevLoopAction(
   }
 
   if (params.actionId === 'plugins.install') {
-    if (params.context?.presentUserApproval && services.approvedInstallReview) {
+    if (services.approvedInstallReview) {
       return await settleApprovedInstallReview(services.approvedInstallReview, params, services);
     }
     const source = readInput(input.source);
+    if (source.kind === 'git' || source.kind === 'gitCatalog') {
+      const selected = PluginGitInstallSourceSchema.parse(source);
+      const change = await (services.requestUserPluginChange ?? requestUserPluginChange)({
+        request: { kind: 'installGit', source: selected }, approval: 'none',
+        ...(params.context?.signal ? { signal: params.context.signal } : {}),
+      });
+      if (isPluginPendingReview(change)) return await settleApprovedInstallReview(change, params, services);
+      return change.kind === 'committed'
+        ? { ok: true, kind: 'plugins_install', outcome: 'applied', change }
+        : projectInstallChangeFailure(change, 'The daemon did not apply the Git plugin install.');
+    }
     if (readString(source, 'kind') === 'installed') {
       const change = await (services.requestUserPluginChange ?? requestUserPluginChange)({
         request: { kind: 'update', pluginId: readString(source, 'pluginId') }, approval: 'none',
@@ -412,27 +513,23 @@ export async function executePluginDevLoopAction(
       if (!services.marketplaceIndexService) return {
         ok: false, errorCode: 'account_credentials_unavailable', error: 'account_credentials_unavailable',
       };
-      const result = await requestExactMarketplaceInstall({
-        happyHomeDir: params.happyHomeDir ?? configuration.happyHomeDir,
-        sourceId: readString(source, 'sourceId'),
-        pluginId: readString(source, 'pluginId'),
-        version: readString(source, 'version'),
-        ...(readString(source, 'packageName') ? { packageName: readString(source, 'packageName') } : {}),
+      const change = await (services.requestUserPluginChange ?? requestUserPluginChange)({
+        request: {
+          kind: 'installMarketplace',
+          sourceId: readString(source, 'sourceId'),
+          pluginId: readString(source, 'pluginId'),
+          version: readString(source, 'version'),
+          ...(readString(source, 'packageName') ? { packageName: readString(source, 'packageName') } : {}),
+        },
         // Preparation cannot answer the daemon-issued pending decision. The
         // admitted Action effect applies the user's approval policy below.
         approval: 'none',
-      }, { requestChange: services.requestUserPluginChange, marketplaceIndexService: services.marketplaceIndexService });
-      if (!result.ok) return {
-        ok: false, kind: 'plugins_install', outcome: 'failed',
-        diagnostics: [{ code: result.code, message: result.message }],
-        change: result.code === 'registry_profile_required'
-          ? { kind: 'registryProfileRequired', ...result.requirement }
-          : { kind: 'failed', code: result.code, message: result.message },
-      };
-      if (isPluginPendingReview(result.change)) return await settleApprovedInstallReview(result.change, params, services);
-      return result.change.kind === 'committed'
-        ? { ok: true, kind: 'plugins_install', outcome: 'applied', change: result.change }
-        : projectInstallChangeFailure(result.change, 'The daemon did not apply the plugin install.');
+        ...(params.context?.signal ? { signal: params.context.signal } : {}),
+      });
+      if (isPluginPendingReview(change)) return await settleApprovedInstallReview(change, params, services);
+      return change.kind === 'committed'
+        ? { ok: true, kind: 'plugins_install', outcome: 'applied', change }
+        : projectInstallChangeFailure(change, 'The daemon did not apply the plugin install.');
     }
     const locator = readString(input, 'path');
     const sourceKind = readString(input, 'kind');
@@ -564,11 +661,32 @@ export async function executePluginDevLoopAction(
   }
 
   if (params.actionId === 'plugins.list') {
+    const display = input.projection === 'summary' ? 'summary' : 'full';
+    const readInDaemon = async <T>(operation: string, read: () => Promise<T>) => {
+      try {
+        return await read();
+      } catch {
+        logger.warnLocalFile('[plugins] In-daemon list reader failed', { operation });
+        return { kind: 'unavailable' as const, code: 'daemon_unavailable' };
+      }
+    };
+    const { readPluginList, listPendingPluginChanges } = services;
     const [catalog, pendingChanges] = await Promise.all([
       runTracedExternalActionStage(params.actionId, params.context?.actionRequestId,
-        'plugins.catalog', () => readDaemonPluginCatalog()),
+        'plugins.catalog', async () => {
+          if (readPluginList) return readInDaemon('catalog', async () => ({
+            kind: 'available' as const,
+            plugins: await readPluginList(display),
+          }));
+          const result = await readDaemonPluginCatalog();
+          return result.kind === 'available'
+            ? { kind: 'available' as const, plugins: projectPluginListDisplay(result.plugins, display) }
+            : result;
+        }),
       runTracedExternalActionStage(params.actionId, params.context?.actionRequestId,
-        'plugins.pending_changes', () => listDaemonPluginChanges()),
+        'plugins.pending_changes', () => listPendingPluginChanges
+          ? readInDaemon('pending changes', async () => parseDaemonPluginChangeListResult(await listPendingPluginChanges()))
+          : listDaemonPluginChanges()),
     ]);
     if (catalog.kind !== 'available') {
       return {
@@ -592,11 +710,10 @@ export async function executePluginDevLoopAction(
         }],
       };
     }
-    const entries = catalog.plugins;
     return {
       ok: true,
       kind: 'plugins_list',
-      plugins: entries.map(summarizeCatalogEntry),
+      plugins: catalog.plugins,
       // The daemon is the only pending-decision owner. Project its exact
       // listing beside installed inventory so an Agent can discover the id
       // it must rejoin through plugins.change.status without recreating work.

@@ -15,6 +15,8 @@ import {
     type UiFeatureToggleDefinition,
 } from '@/sync/domains/features/featureRegistry';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
+import { getOrganizationPolicyFeatureDenial } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { useEffectiveServerSelection } from '@/hooks/server/useEffectiveServerSelection';
 import {
     useServerFeaturesMainSelectionSnapshot,
@@ -31,7 +33,6 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
     const writeSetting = useSettingActionWriter();
     const featureToggles = useSetting('featureToggles');
     const [useProfiles, setUseProfiles] = useSettingMutable('useProfiles');
-    const [commandPaletteEnabled, setCommandPaletteEnabled] = useSettingMutable('commandPaletteEnabled');
     const [terminalRendererPreference, setTerminalRendererPreference] = useLocalSettingMutable('terminalRendererPreference');
     const [useMachinePickerSearch, setUseMachinePickerSearch] = useSettingMutable('useMachinePickerSearch');
     const [usePathPickerSearch, setUsePathPickerSearch] = useSettingMutable('usePathPickerSearch');
@@ -161,7 +162,8 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
 
     const visibleToggleDefinitions = React.useMemo(() => {
         return toggleDefinitions.filter((d) => {
-            if (getFeatureBuildPolicyDecision(d.featureId) === 'deny') return false;
+            // An organization's denial stays visible as a managed row; a build that lacks the feature hides it.
+            if (getFeatureBuildPolicyDecision(d.featureId) === 'deny') return getOrganizationPolicyFeatureDenial(d.featureId) !== null;
             if (isFeatureHardDisabledByServer(d)) return false;
             return true;
         });
@@ -198,6 +200,20 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
     }, [writeSetting]);
 
     const renderToggleRow = (d: UiFeatureToggleDefinition) => {
+        const denial = getOrganizationPolicyFeatureDenial(d.featureId);
+        if (denial) {
+            const setting = resolveFeatureToggleSetting(d.featureId);
+            const row = (
+                <Item
+                    testID={`settings-feature-managed-${d.featureId}`}
+                    title={t(d.titleKey)}
+                    subtitle={<OrganizationPolicyManagedLine lock={denial} />}
+                    detail={t('common.off')}
+                    showChevron={false}
+                />
+            );
+            return setting ? <SettingAnchor key={d.featureId} setting={setting}>{row}</SettingAnchor> : <React.Fragment key={d.featureId}>{row}</React.Fragment>;
+        }
         const blockedByDependencies = isLocallyBlockedByDependencies(d.featureId);
         const enabled = blockedByDependencies ? false : resolveUiFeatureToggleEnabled(toggleSettings, d.featureId);
         const setting = resolveFeatureToggleSetting(d.featureId);
@@ -281,21 +297,6 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
                     })}
                 </ItemGroup>
                 </SettingSection>
-            )}
-
-            {/* Web-only features */}
-            {settingRendersOnHost(FEATURES_SETTINGS.settings.commandPalette) && (
-                <ItemGroup
-                    title={t(FEATURES_SETTINGS.sections.webFeatures.titleKey)}
-                    description={t('settingsFeatures.webFeaturesDescription')}
-                >
-                    <SettingRow
-                        setting={FEATURES_SETTINGS.settings.commandPalette}
-                        subtitle={commandPaletteEnabled ? t('settingsFeatures.commandPaletteEnabled') : t('settingsFeatures.commandPaletteDisabled')}
-                        rightElement={<Switch value={commandPaletteEnabled} onValueChange={setCommandPaletteEnabled} />}
-                        showChevron={false}
-                    />
-                </ItemGroup>
             )}
 
             {/* Experiments last: the switch, then the experimental features it unlocks. */}

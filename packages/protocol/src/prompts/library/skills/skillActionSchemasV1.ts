@@ -1,15 +1,23 @@
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { AgentIdV1Schema } from '../../../agents/agentIdV1.js';
 import { ReachRulesChangeV1Schema } from '../../../reach/reachRulesChangeV1.js';
 import { RegistrySkillContentRefV1Schema, RegistryItemPointerV1Schema } from '../../../registries/registryItemsV1.js';
 import { SkillCostV1Schema } from './skillCostV1.js';
 import { SkillTrustV1Schema } from './skillTrustV1.js';
-import { SkillListItemV1Schema, SkillUnavailableItemV1Schema, SkillProvenanceV1Schema, SkillRevisionV1Schema } from './skillLibraryItemV1.js';
+import { SkillListItemV1Schema, SkillUnavailableItemV1Schema, SkillProvenanceV1Schema, SkillRevisionV1Schema, SkillNameV1Schema } from './skillLibraryItemV1.js';
+import { ArtifactSavedByV1Schema } from '../../../artifacts/artifactBinaryV1.js';
+import { SessionCapabilitiesSetOutputV1Schema } from '../../../actions/specs/sessionCapabilities.js';
+import { ThreeWayTextComparisonV1Schema, ThreeWayTextChoiceV1Schema } from '../../../diff/threeWayText.js';
 
 export const SkillFileInputV1Schema = lazyZodSchema(() => z.strictObject({ path: z.string().check(z.minLength(1)), contentBase64: z.string(),
   contentKind: z.enum(['utf8', 'binary']), unixMode: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(0o7777)))) }));
 export type SkillFileInputV1 = z.infer<typeof SkillFileInputV1Schema>;
+/** Inline release bytes are update candidates, never registry or link provenance; empty files review release removal. */
+export const SkillUpdateCandidateV1Schema = lazyZodSchema(() => z.strictObject({ baseFiles: z.array(SkillFileInputV1Schema), files: z.array(SkillFileInputV1Schema) }));
+export type SkillUpdateCandidateV1 = z.infer<typeof SkillUpdateCandidateV1Schema>;
+export const SkillUpdateChoiceV1Schema = ThreeWayTextChoiceV1Schema;
+export type SkillUpdateChoiceV1 = z.infer<typeof SkillUpdateChoiceV1Schema>;
 export const SkillActionFailureResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(false), code: z.string().check(z.minLength(1)), current: z.optional(SkillListItemV1Schema) }));
 export type SkillActionFailureResultV1 = z.infer<typeof SkillActionFailureResultV1Schema>;
 export const SkillFileChangeV1Schema = lazyZodSchema(() => z.union([
@@ -19,13 +27,18 @@ export const SkillFileChangeV1Schema = lazyZodSchema(() => z.union([
 const skillId = lazyZodSchema(() => z.string().check(z.minLength(1)));
 const identity = lazyZodSchema(() => z.strictObject({ skillId }));
 const createResult = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), skillId, revision: SkillRevisionV1Schema,
-  includedInSessionId: z.nullable(z.string()), incomplete: z.optional(z.enum(['rules', 'session_include'])) }));
+  summary: z.optional(z.strictObject({ name: z.string().check(z.minLength(1)), description: z.nullable(z.string()), creator: z.optional(ArtifactSavedByV1Schema) })),
+  inclusion: z.optional(SessionCapabilitiesSetOutputV1Schema),
+  // Older observation projections persisted only identity; absence makes no inclusion claim.
+  includedInSessionId: z.optional(z.nullable(z.string())), incomplete: z.optional(z.enum(['rules', 'session_include'])) }));
 const batchCreateResult = lazyZodSchema(() => z.strictObject({ skillIds: z.array(skillId), includedInSessionId: z.nullable(z.string()),
   incomplete: z.optional(z.array(z.strictObject({ skillId, step: z.enum(['rules', 'session_include']) }))) }));
 export const SkillInstallPreviewV1Schema = lazyZodSchema(() => z.strictObject({ path: z.string(), name: z.string(), description: z.nullable(z.string()),
   files: z.array(SkillFileInputV1Schema), trust: SkillTrustV1Schema, cost: SkillCostV1Schema, provenance: SkillProvenanceV1Schema,
   /** Existing library identity: Add opens/reuses it rather than creating another skill. */
   inLibrary: z.optional(skillId),
+  /** A same-name skill has different content: Add creates a separate library item. */
+  sameNameInLibrary: z.optional(z.literal(true)),
   /** Advisory: relative files `SKILL.md` points at that this bundle will not contain; absent when there are none. */
   outsideReferences: z.optional(z.array(z.string())),
   /** Other previewed skills (by `path`) of the same source tree that `SKILL.md` refers to, with the `outsideReferences` each one covers; absent when there are none. */
@@ -40,12 +53,12 @@ export const SkillInstallSourceV1Schema = lazyZodSchema(() => z.union([
 ]));
 const changeResult = lazyZodSchema(() => z.strictObject({ revision: SkillRevisionV1Schema }));
 export const SkillUpdateFileV1Schema = lazyZodSchema(() => z.strictObject({ path: z.string(), mine: z.nullable(SkillFileInputV1Schema),
-  theirs: z.nullable(SkillFileInputV1Schema), changed: z.boolean() }));
+  theirs: z.nullable(SkillFileInputV1Schema), changed: z.boolean(), base: z.optional(z.nullable(SkillFileInputV1Schema)), comparison: z.optional(ThreeWayTextComparisonV1Schema) }));
 export type SkillUpdateFileV1 = z.infer<typeof SkillUpdateFileV1Schema>;
 export const SKILL_ACTION_INPUT_SCHEMAS_V1 = {
-  'skills.list': lazyZodSchema(() => z.strictObject({ query: z.optional(z.string()), state: z.optional(z.enum(['in_use', 'off', 'updates', 'needs_attention'])) })),
-  'skills.create': lazyZodSchema(() => z.strictObject({ name: z.string().check(z.minLength(1)), description: z.optional(z.string()), files: z.array(SkillFileInputV1Schema), where: z.optional(ReachRulesChangeV1Schema) })),
-  'skills.update': lazyZodSchema(() => z.strictObject({ skillId, expectedRevision: SkillRevisionV1Schema, name: z.optional(z.string()), description: z.optional(z.string()), files: z.optional(z.array(SkillFileChangeV1Schema)), updatePolicy: z.optional(z.enum(['manual', 'auto', 'pinned'])) })),
+  'skills.list': lazyZodSchema(() => z.strictObject({ skillIds: z.optional(z.array(skillId)), query: z.optional(z.string()), state: z.optional(z.enum(['in_use', 'off', 'updates', 'needs_attention'])) })),
+  'skills.create': lazyZodSchema(() => z.strictObject({ name: SkillNameV1Schema, description: z.optional(z.string()), files: z.array(SkillFileInputV1Schema), where: z.optional(ReachRulesChangeV1Schema) })),
+  'skills.update': lazyZodSchema(() => z.strictObject({ skillId, expectedRevision: SkillRevisionV1Schema, name: z.optional(SkillNameV1Schema), description: z.optional(z.string()), files: z.optional(z.array(SkillFileChangeV1Schema)), updatePolicy: z.optional(z.enum(['manual', 'auto', 'pinned'])) })),
   'skills.duplicate': identity,
   'skills.delete': lazyZodSchema(() => z.strictObject({ skillId, expectedRevision: SkillRevisionV1Schema })),
   'skills.install': lazyZodSchema(() => z.strictObject({ source: SkillInstallSourceV1Schema, selectPaths: z.optional(z.array(z.string())), where: z.optional(ReachRulesChangeV1Schema), dryRun: z.optional(z.boolean()) })),
@@ -53,8 +66,9 @@ export const SKILL_ACTION_INPUT_SCHEMAS_V1 = {
     items: z.array(z.strictObject({ name: z.string().check(z.minLength(1)), path: z.string().check(z.minLength(1)) })).check(z.minLength(1)), where: z.optional(ReachRulesChangeV1Schema) })),
   'skills.found.read': lazyZodSchema(() => z.strictObject({ machineId: z.string().check(z.minLength(1)), path: z.string().check(z.minLength(1)) })),
   'skills.export': lazyZodSchema(() => z.strictObject({ skillIds: z.array(skillId).check(z.minLength(1)) })),
-  'skills.updates.diff': identity,
-  'skills.updates.apply': lazyZodSchema(() => z.strictObject({ skillId, expectedRevision: SkillRevisionV1Schema, choices: z.optional(z.record(z.string(), z.enum(['mine', 'theirs']))) })),
+  'skills.updates.diff': lazyZodSchema(() => z.strictObject({ skillId, candidate: z.optional(SkillUpdateCandidateV1Schema) })),
+  'skills.updates.apply': lazyZodSchema(() => z.strictObject({ skillId, expectedRevision: SkillRevisionV1Schema, candidate: z.optional(SkillUpdateCandidateV1Schema),
+    choices: z.optional(z.record(z.string(), SkillUpdateChoiceV1Schema)), hunkChoices: z.optional(z.record(z.string(), z.record(z.string(), SkillUpdateChoiceV1Schema))) })),
 } as const;
 export const SKILL_ACTION_OUTPUT_SCHEMAS_V1 = {
   'skills.list': lazyZodSchema(() => z.strictObject({ items: z.array(SkillListItemV1Schema), revision: z.string(),
@@ -69,7 +83,7 @@ export const SKILL_ACTION_OUTPUT_SCHEMAS_V1 = {
   'skills.found.adopt': batchCreateResult,
   'skills.found.read': lazyZodSchema(() => z.strictObject({ name: z.string().check(z.minLength(1)), files: z.array(SkillFileInputV1Schema) })),
   'skills.export': lazyZodSchema(() => z.strictObject({ fileName: z.string(), bytes: z.string() })),
-  'skills.updates.diff': lazyZodSchema(() => z.strictObject({ files: z.array(SkillUpdateFileV1Schema), costDelta: z.strictObject({ mine: SkillCostV1Schema, theirs: SkillCostV1Schema }) })),
+  'skills.updates.diff': lazyZodSchema(() => z.strictObject({ files: z.array(SkillUpdateFileV1Schema), revision: z.optional(SkillRevisionV1Schema), costDelta: z.strictObject({ mine: SkillCostV1Schema, theirs: SkillCostV1Schema }) })),
   'skills.updates.apply': lazyZodSchema(() => z.strictObject({ revision: SkillRevisionV1Schema, provenance: SkillProvenanceV1Schema })),
 } as const;
 export type SkillLibraryActionIdV1 = keyof typeof SKILL_ACTION_INPUT_SCHEMAS_V1;

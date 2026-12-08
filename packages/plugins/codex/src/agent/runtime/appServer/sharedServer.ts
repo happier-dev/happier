@@ -1,22 +1,33 @@
-import { stat } from 'node:fs/promises';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { constants } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
-import type { LoggerService } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, redactBugReportSensitiveText, type LoggerService } from '@happier-dev/plugin-sdk';
+import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
+import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH } from '@happier-dev/plugin-sdk/sessions';
 
 import type { ExecService, PluginProcessHandle, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
+import type { AgentSessionNativeHomeService } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
+import { CODEX_NATIVE_HOME } from '../../nativeHome.js';
+import { assertCodexToolRestrictionRuntimeSupported } from './client/toolRestriction.js';
 import {
+  bindCodexNativeRuntimeStore,
   buildCodexAppServerArgs,
   buildCodexAppServerEnv,
+  createCodexAppServerLaunchPreparation,
   createCodexNativeAppServerClient,
   probeCodexRealtimeConversationFeature,
+  verifyCodexNativeAppServerClient,
+  type CodexAppServerLaunchPreparation,
   type DisposableCodexAppServerClient,
 } from './client.js';
-import { readCodexAppServerStartupRpcTimeoutMs } from './client/timeout.js';
+import { applyCodexRuntimeStoreEnvironment, type CodexRuntimeStore } from '../../auth/services/state/sharing/files.js';
 import { withCodexNativeStartupLock } from './nativeStartupLock.js';
+import { readCodexAppServerProbeFailureCode } from './startupFailure.js';
 
 type CodexAppServerEnv = Readonly<Record<string, string | undefined>>;
 type AgentNativeLaunchQualifier = NonNullable<NonNullable<Parameters<ExecService['spawn']>[1]>['nativeLaunch']>;
@@ -57,6 +68,24 @@ export type CodexSharedAppServerStartupFailure =
 function readOwnValue(value: object, key: string): unknown {
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
   return descriptor && 'value' in descriptor ? descriptor.value : undefined;
+}
+
+async function prepareDefaultCodexHome(path: string): Promise<void> {
+  try {
+    await mkdir(path, { mode: 0o700, recursive: true });
+  } catch (error) {
+    const errno = error instanceof Error ? readOwnValue(error, 'code') : undefined;
+    const invalidHome = errno === 'EEXIST' || errno === 'ENOTDIR';
+    const denied = errno === 'EACCES' || errno === 'EPERM' || errno === 'EROFS';
+    const code = invalidHome ? 'agent_startup_invalid_state' : 'agent_startup_transport_failed';
+    const message = 'Codex could not prepare its default home directory.';
+    throw new PluginError({ code, message, details: { failureCause: {
+      code: invalidHome || denied ? errno : code,
+      phase: 'client_start',
+      failureReason: invalidHome ? 'session_configuration_invalid' : denied ? 'permission_denied' : 'unknown',
+      providerErrorMessage: message,
+    } } });
+  }
 }
 
 function readUnixSocketStartupContext(
@@ -153,43 +182,60 @@ function isRetryableNativeTransportStartupFailure(
 }
 
 async function createInitialClientWhenReady(params: Readonly<{
-  createClient: () => Promise<DisposableCodexAppServerClient>;
+  createClient: (signal: AbortSignal) => Promise<DisposableCodexAppServerClient>;
   process: PluginProcessHandle;
   signal?: AbortSignal;
 }>): Promise<DisposableCodexAppServerClient> {
-  let result: PluginProcessResult | undefined;
-  let observationFailed = false;
-  void params.process.wait().then(value => { result = value; }, () => { observationFailed = true; });
-  while (true) {
-    params.signal?.throwIfAborted();
-    if (result) throw new CodexSharedAppServerStartupError('process_exited', result);
-    if (observationFailed) throw new CodexSharedAppServerStartupError('process_observation_failed');
-    try {
-      return await params.createClient();
-    } catch (error) {
-      if (params.signal?.aborted) throw error;
-      const failure = readCodexNativeTransportStartupFailure(error);
-      if (!failure || !isRetryableNativeTransportStartupFailure(failure)) throw error;
-      await delay(25, undefined, { signal: params.signal });
+  const controller = new AbortController();
+  const signal = params.signal ? AbortSignal.any([params.signal, controller.signal]) : controller.signal;
+  let active = true;
+  let processFailure: CodexSharedAppServerStartupError | undefined;
+  const fail = (reason: StartupFailureReason, result?: Pick<PluginProcessResult, 'termination'>, cause?: unknown) => {
+    if (!active) return;
+    processFailure = new CodexSharedAppServerStartupError(reason, result, cause);
+    controller.abort(processFailure);
+  };
+  void params.process.waitForExit().then(
+    termination => fail('process_exited', { termination }),
+    error => fail('process_observation_failed', undefined, error),
+  );
+  try {
+    while (true) {
+      if (processFailure) throw processFailure;
+      signal.throwIfAborted();
+      try {
+        return await params.createClient(signal);
+      } catch (error) {
+        if (processFailure) throw processFailure;
+        if (signal.aborted) throw error;
+        const failure = readCodexNativeTransportStartupFailure(error);
+        if (!failure || !isRetryableNativeTransportStartupFailure(failure)) throw error;
+        await delay(25, undefined, { signal }).catch(error => { throw processFailure ?? error; });
+      }
     }
+  } finally {
+    active = false;
   }
 }
 
 export class CodexSharedAppServerStartupError extends Error {
   readonly code = 'agent_startup_transport_failed';
   readonly startupFailure: CodexSharedAppServerStartupFailure;
+  readonly stderrPreview?: string;
 
-  constructor(reason: StartupFailureReason, result?: PluginProcessResult) {
-    super('Codex shared app-server did not become ready.');
+  constructor(reason: StartupFailureReason, result?: Pick<PluginProcessResult, 'termination'> & Partial<PluginProcessResult>, cause?: unknown) {
+    super('Codex shared app-server did not become ready.', { cause });
     this.name = 'CodexSharedAppServerStartupError';
     const observed = result?.termination.observed;
-    // Native output can contain credentials or configuration. Retain only
-    // closed process facts, never stderr, diagnostic payloads or error prose.
+    // Exec sanitizes native output at its boundary; redact again before this
+    // retained error can cross the public Session diagnostic boundary.
+    this.stderrPreview = result?.stderr ? redactBugReportSensitiveText(new TextDecoder().decode(result.stderr))
+      .trim().slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH) || undefined : undefined;
     this.startupFailure = Object.freeze({
       phase: 'socket_wait', reason,
       ...(observed ? { terminationKind: observed.kind } : {}),
-      ...(result ? { terminationRequestedBy: result.termination.requestedBy.kind,
-        stderrPresent: result.stderr.byteLength > 0, stderrTruncated: result.stderrTruncated } : {}),
+      ...(result ? { terminationRequestedBy: result.termination.requestedBy.kind } : {}),
+      ...(result?.stderr ? { stderrPresent: result.stderr.byteLength > 0, stderrTruncated: result.stderrTruncated } : {}),
       ...(observed?.kind === 'exit' && Number.isSafeInteger(observed.exitCode) ? { nativeExitCode: observed.exitCode } : {}),
       ...(observed?.kind === 'signal' && Object.hasOwn(constants.signals, observed.signal) ? { nativeSignal: observed.signal } : {}),
     });
@@ -197,7 +243,6 @@ export class CodexSharedAppServerStartupError extends Error {
 }
 
 type Dependencies = Readonly<{
-  readCodexVersion: (exec: ExecService, env: CodexAppServerEnv, signal?: AbortSignal) => Promise<string>;
   createRuntimeDirectory: () => Promise<string>;
   waitForSocket: (socketPath: string, process: PluginProcessHandle, signal?: AbortSignal) => Promise<void>;
   removeRuntimeDirectory: (directory: string) => Promise<void>;
@@ -205,35 +250,9 @@ type Dependencies = Readonly<{
   probeRealtime: typeof probeCodexRealtimeConversationFeature;
 }>;
 
-async function readCodexVersion(
-  exec: ExecService,
-  env: CodexAppServerEnv,
-  signal?: AbortSignal,
-): Promise<string> {
-  const tool = await exec.systemTools.resolve({
-    toolId: 'codex-cli',
-    purpose: 'Check Codex shared local-control support',
-    ...(signal ? { signal } : {}),
-  });
-  const result = await exec.run({
-    executable: tool.executable,
-    args: ['--version'],
-    cwd: { root: 'workspace', relativePath: '' },
-    env: buildCodexAppServerEnv(env),
-    maxStdoutBytes: 4_096,
-    maxStderrBytes: 4_096,
-    timeoutMs: readCodexAppServerStartupRpcTimeoutMs(env),
-  }, signal ? { signal } : undefined);
-  return result.termination.requestedBy.kind === 'none'
-    && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0
-    && !result.stdoutTruncated && !result.stderrTruncated
-    ? new TextDecoder().decode(result.stdout) : '';
-}
-
 function supportsSharedControl(versionOutput: string, platform: NodeJS.Platform): boolean {
-  // Codex 0.154 added protected Windows AF_UNIX sockets, but Node's IPC path
-  // transport connects Windows named pipes only. Fail closed until the host
-  // provides an AF_UNIX-capable bridge for the plugin transport.
+  // Shared control currently admits Unix hosts only. Consolidating the host
+  // transport does not expand that supported platform set.
   if (platform === 'win32') return false;
   const version = parseCodexCliStableVersion(versionOutput);
   return Boolean(version && (version.major > 0 || version.minor >= SHARED_CONTROL_MIN_MINOR_UNIX));
@@ -244,9 +263,14 @@ async function waitForSocket(
   process: PluginProcessHandle,
   signal?: AbortSignal,
 ): Promise<void> {
-  let result: PluginProcessResult | undefined;
-  let observationFailed = false;
-  void process.wait().then(value => { result = value; }, () => { observationFailed = true; });
+  let result: Pick<PluginProcessResult, 'termination'> & Partial<PluginProcessResult> | undefined;
+  let observationFailure: CodexSharedAppServerStartupError | undefined;
+  // Retain captured stderr when output has settled, without delaying the root
+  // exit on a descendant that still holds an output pipe open.
+  void process.wait().then(completed => { result = completed; }, () => undefined);
+  void process.waitForExit().then(termination => { result ??= { termination }; }, error => {
+    observationFailure = new CodexSharedAppServerStartupError('process_observation_failed', undefined, error);
+  });
   // A cold native home backfills its history before publishing the socket.
   // That work is not an initialize RPC and can outlast its request budget;
   // killing it leaves Codex's native backfill lease running on the next start.
@@ -254,32 +278,88 @@ async function waitForSocket(
   while (true) {
     signal?.throwIfAborted();
     if (result) throw new CodexSharedAppServerStartupError('process_exited', result);
-    if (observationFailed) throw new CodexSharedAppServerStartupError('process_observation_failed');
+    if (observationFailure) throw observationFailure;
     try {
-      await stat(socketPath);
-      return;
-    } catch {
-      await delay(25, undefined, { signal });
-    }
+      const publication = await lstat(socketPath);
+      if (publication.isSymbolicLink() || publication.isSocket()) return;
+    } catch { /* Native publication has not appeared yet. */ }
+    await delay(25, undefined, { signal });
   }
 }
 
-function defaultDependencies(): Dependencies {
-  let temporary: ReturnType<typeof createSecureTempDirectorySync> | undefined;
+function defaultDependencies(prepareDirectory: () => ReturnType<ExecService['prepareNativeSocketDirectory']>): Dependencies {
+  let temporary: Awaited<ReturnType<ExecService['prepareNativeSocketDirectory']>> | undefined;
   return {
-    readCodexVersion,
     createRuntimeDirectory: async () => {
-      // Shared control is Unix-only. A caller's TMPDIR can exceed AF_UNIX's
-      // pathname capacity; retain the SDK's private ownership/cleanup under
-      // the short native Unix temp parent instead of changing child-process env.
-      temporary = createSecureTempDirectorySync({ prefix: 'codex', tmpDir: '/tmp' });
+      temporary = await prepareDirectory();
       return temporary.path;
     },
     waitForSocket,
-    removeRuntimeDirectory: async () => temporary?.cleanup(),
+    removeRuntimeDirectory: async () => temporary?.dispose(),
     createClient: createCodexNativeAppServerClient,
     probeRealtime: probeCodexRealtimeConversationFeature,
   };
+}
+
+/** Builds the spawn request for the shared app-server used by Codex Session open. */
+export function buildCodexSharedAppServerSpawnRequest(input: Readonly<{
+  executable: ManagedExecutableRef;
+  processEnv: CodexAppServerEnv;
+  /** The native startup admission's own overrides (`withCodexNativeStartupLock`), not Session overrides. */
+  startupConfigOverrides: readonly string[];
+  disableUserMcpServers: boolean;
+  enableRealtimeConversation: boolean;
+  socketPath: string;
+}>): Parameters<ExecService['spawn']>[0] {
+  return {
+    executable: input.executable,
+    args: buildCodexAppServerArgs({
+      env: input.processEnv,
+      configOverrides: input.startupConfigOverrides,
+      disableUserMcpServers: input.disableUserMcpServers,
+      enableRealtimeConversation: input.enableRealtimeConversation,
+      listenUrl: `unix://${input.socketPath}`,
+    }),
+    cwd: { root: 'workspace', relativePath: '' },
+    env: buildCodexAppServerEnv(input.processEnv),
+    maxStdoutBytes: 4_096,
+    maxStderrBytes: 16_384,
+  };
+}
+
+/** Qualify the same executable that the shared server will start. */
+async function probeCodexSharedControl(input: Readonly<{
+  exec: ExecService;
+  launchPreparation: CodexAppServerLaunchPreparation;
+  probeRealtime: typeof probeCodexRealtimeConversationFeature;
+  processEnv: CodexAppServerEnv;
+  platform?: NodeJS.Platform;
+  signal?: AbortSignal;
+  logger?: Pick<LoggerService, 'debug'>;
+}>): Promise<Readonly<{ executable: ManagedExecutableRef; versionOutput: string; realtimeConversationAdvertised: boolean }> | null> {
+  const versionStartedAt = Date.now();
+  try {
+    const tool = await input.launchPreparation.resolve('shared');
+    input.logger?.debug('Codex startup phase', { phase: 'tool_resolve', elapsedMs: Date.now() - versionStartedAt });
+    const [versionOutput, realtimeConversationAdvertised] = await Promise.all([
+      input.launchPreparation.readVersion('shared', input.processEnv),
+      input.probeRealtime({
+        exec: input.exec,
+        executable: tool.executable,
+        executablePath: tool.executablePath,
+        env: input.processEnv,
+        ...(input.signal ? { signal: input.signal } : {}),
+      }),
+    ]);
+    return supportsSharedControl(versionOutput, input.platform ?? process.platform)
+      ? { executable: tool.executable, versionOutput, realtimeConversationAdvertised }
+      : null;
+  } catch (error) {
+    if (input.signal?.aborted || readCodexAppServerProbeFailureCode(error)) throw error;
+    return null;
+  } finally {
+    input.logger?.debug('Codex startup phase', { phase: 'version_probe', elapsedMs: Date.now() - versionStartedAt });
+  }
 }
 
 export async function createCodexSharedAppServer(params: Readonly<{
@@ -289,7 +369,9 @@ export async function createCodexSharedAppServer(params: Readonly<{
   processEnv: CodexAppServerEnv;
   platform?: NodeJS.Platform;
   signal?: AbortSignal;
+  launchPreparation?: CodexAppServerLaunchPreparation;
   dependencies?: Partial<Dependencies>;
+  onStartupWaiting?: (waiting: boolean) => void;
 }>): Promise<Readonly<{
   endpoint: string;
   createClient: (request: Readonly<{
@@ -299,26 +381,60 @@ export async function createCodexSharedAppServer(params: Readonly<{
     disableUserMcpServers: boolean;
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
+    nativeHome?: AgentSessionNativeHomeService;
   }>) => Promise<DisposableCodexAppServerClient>;
   dispose: () => Promise<void>;
 }> | null> {
-  const dependencies = { ...defaultDependencies(), ...params.dependencies };
-  const versionOutput = await dependencies.readCodexVersion(
-    params.exec,
-    params.processEnv,
-    params.signal,
-  ).catch(() => '');
-  if (!supportsSharedControl(versionOutput, params.platform ?? process.platform)) return null;
-
-  const runtimeDirectory = await dependencies.createRuntimeDirectory();
+  let nativeDirectory: Awaited<ReturnType<ExecService['prepareNativeSocketDirectory']>> | undefined;
+  const defaults = defaultDependencies(async () => {
+    nativeDirectory = await params.exec.prepareNativeSocketDirectory(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : undefined);
+    return nativeDirectory;
+  });
+  const dependencies = { ...defaults, ...params.dependencies };
+  const platform = params.platform ?? process.platform;
+  if (platform === 'win32') return null;
+  const launchPreparation = params.launchPreparation ?? createCodexAppServerLaunchPreparation(params.exec, params.signal);
+  const canPrepareDirectoryFirst = params.dependencies?.createRuntimeDirectory !== undefined
+    || typeof params.exec.prepareNativeSocketDirectory === 'function';
+  let runtimeDirectory: string | null = null;
+  if (canPrepareDirectoryFirst) {
+    runtimeDirectory = await dependencies.createRuntimeDirectory().catch(error => {
+      if (isPluginError(error) && error.code === 'plugin_exec_native_socket_unavailable') return null;
+      throw error;
+    });
+    if (runtimeDirectory === null) return null;
+  }
+  let admission: Awaited<ReturnType<typeof probeCodexSharedControl>>;
+  try {
+    admission = await probeCodexSharedControl({ exec: params.exec, launchPreparation, probeRealtime: dependencies.probeRealtime,
+      processEnv: params.processEnv, ...(params.platform ? { platform: params.platform } : {}), ...(params.signal ? { signal: params.signal } : {}),
+      ...(params.logger ? { logger: params.logger } : {}) });
+  } catch (error) {
+    if (runtimeDirectory !== null) await dependencies.removeRuntimeDirectory(runtimeDirectory).catch(() => undefined);
+    throw error;
+  }
+  if (admission === null) {
+    if (runtimeDirectory !== null) await dependencies.removeRuntimeDirectory(runtimeDirectory).catch(() => undefined);
+    return null;
+  }
+  const { executable, versionOutput, realtimeConversationAdvertised } = admission;
+  if (runtimeDirectory === null) {
+    runtimeDirectory = await dependencies.createRuntimeDirectory().catch(error => {
+      if (isPluginError(error) && error.code === 'plugin_exec_native_socket_unavailable') return null;
+      throw error;
+    });
+    if (runtimeDirectory === null) return null;
+  }
+  const transport = { kind: 'unixWebSocket' as const, socketPath: join(runtimeDirectory, 'private', 'app-server.sock'),
+    ...(nativeDirectory?.nativeProxy ? { nativeProxy: true as const } : {}) };
   // Leave the socket parent absent so Codex creates it with its cross-platform
   // private-directory policy (0700 on Unix, a user-only DACL on Windows).
   const socketPath = join(runtimeDirectory, 'private', 'app-server.sock');
   const endpoint = `unix://${socketPath}`;
   let serverProcess: PluginProcessHandle | null = null;
-  let realtimeConversationAdvertised = false;
-  let startPromise: Promise<void> | null = null;
+  let startPromise: Promise<ManagedExecutableRef> | null = null;
   let initialClient: DisposableCodexAppServerClient | null = null;
+  let runtimeStore: CodexRuntimeStore | null = null;
   let disposed = false;
 
   const ensureStarted = async (request: Readonly<{
@@ -328,109 +444,148 @@ export async function createCodexSharedAppServer(params: Readonly<{
     disableUserMcpServers: boolean;
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
-  }>): Promise<void> => {
-    startPromise ??= withCodexNativeStartupLock(async configOverrides => {
-      try {
-        const tool = await params.exec.systemTools.resolve({
-          toolId: 'codex-cli',
-          purpose: 'Launch the Codex shared app-server',
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
-        realtimeConversationAdvertised = await dependencies.probeRealtime({
-          exec: params.exec,
-          executable: tool.executable,
-          env: request.processEnv,
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
-        serverProcess = await params.exec.spawn({
-          executable: tool.executable,
-          args: buildCodexAppServerArgs({
-            env: request.processEnv,
-            configOverrides,
-            disableUserMcpServers: request.disableUserMcpServers,
-            enableRealtimeConversation: realtimeConversationAdvertised,
-            listenUrl: endpoint,
-          }),
-          cwd: { root: 'workspace', relativePath: '' },
-          env: buildCodexAppServerEnv(request.processEnv),
-          maxStdoutBytes: 4_096,
-          maxStderrBytes: 16_384,
-        }, params.signal || params.nativeLaunch ? {
-          ...(params.signal ? { signal: params.signal } : {}),
-          ...(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : {}),
-        } : undefined);
-        await dependencies.waitForSocket(
-          socketPath,
-          serverProcess,
-          params.signal,
-        );
-        // A published socket is not native SQLite/skill initialization readiness.
-        // Reuse this initialized connection for the first admitted runtime client.
-        initialClient = await createInitialClientWhenReady({
-          process: serverProcess,
-          signal: params.signal,
-          createClient: async () => await dependencies.createClient({
-            exec: params.exec,
-            cwd: request.cwd,
-            processEnv: request.processEnv,
-            toolRestrictionRequired: request.toolRestrictionRequired,
-            toolRestrictionAllowedMcpServerKeys: request.toolRestrictionAllowedMcpServerKeys,
+    nativeHome?: AgentSessionNativeHomeService;
+  }>): Promise<ManagedExecutableRef> => {
+    if (request.toolRestrictionRequired) {
+      assertCodexToolRestrictionRuntimeSupported(parseCodexCliStableVersion(versionOutput)?.value);
+    }
+    startPromise ??= (async () => {
+      const lockStartedAt = Date.now();
+      await withCodexNativeStartupLock(async (configOverrides, admit, store) => {
+        runtimeStore = store;
+        params.logger?.debug('Codex startup phase', { phase: 'native_startup_admission', elapsedMs: Date.now() - lockStartedAt });
+        try {
+          const spawnStartedAt = Date.now();
+          serverProcess = await params.exec.withSpawnAdmission(async signal => {
+            await admit(signal);
+            // Unix Codex opens its control lock before it creates a fresh home.
+            // A separated native identity's home is prepared by its launch shim.
+            if (!nativeDirectory?.nativeProxy && !request.processEnv.CODEX_HOME) {
+              await prepareDefaultCodexHome(resolveConfiguredNativeHomePath(CODEX_NATIVE_HOME, request.processEnv));
+            }
+          }, async exec => {
+            const materializationStartedAt = performance.now();
+            const spawnRequest = buildCodexSharedAppServerSpawnRequest({
+              executable,
+              processEnv: applyCodexRuntimeStoreEnvironment(request.processEnv, store),
+              startupConfigOverrides: configOverrides,
+              disableUserMcpServers: request.disableUserMcpServers,
+              enableRealtimeConversation: realtimeConversationAdvertised,
+              socketPath,
+            });
+            params.logger?.debug('Codex startup phase', {
+              phase: 'config_env_materialization', elapsedMs: performance.now() - materializationStartedAt,
+            });
+            return await exec.spawn(spawnRequest, params.signal || params.nativeLaunch ? {
+              ...(params.signal ? { signal: params.signal } : {}),
+              ...(nativeDirectory?.nativeLaunch || params.nativeLaunch ? { nativeLaunch: nativeDirectory?.nativeLaunch ?? params.nativeLaunch } : {}),
+            } : undefined);
+          });
+          params.logger?.debug('Codex startup phase', { phase: 'app_server_spawn', elapsedMs: Date.now() - spawnStartedAt });
+          const socketStartedAt = Date.now();
+          await dependencies.waitForSocket(
+            socketPath,
+            serverProcess,
+            params.signal,
+          );
+          params.logger?.debug('Codex startup phase', { phase: 'socket_ready', elapsedMs: Date.now() - socketStartedAt });
+          // A published socket is not native SQLite/skill initialization readiness.
+          // Reuse this initialized connection for the first admitted runtime client.
+          const clientStartedAt = Date.now();
+          initialClient = await createInitialClientWhenReady({
+            process: serverProcess,
             signal: params.signal,
-            transport: { kind: 'unixWebSocket', socketPath, realtimeConversationAdvertised },
-          }),
-        });
-      } catch (error) {
-        // Initialization failure must finish native shutdown before another
-        // process is admitted to shared SQLite/skills startup resources.
-        const failures: unknown[] = [error];
-        await initialClient?.dispose().catch((cleanupError: unknown) => { failures.push(cleanupError); });
-        initialClient = null;
-        await serverProcess?.dispose().catch((cleanupError: unknown) => { failures.push(cleanupError); });
-        serverProcess = null;
-        if (failures.length > 1) {
-          throw new AggregateError(failures, 'Codex shared app-server startup and cleanup failed.');
+            createClient: async signal => await dependencies.createClient({
+              exec: params.exec,
+              logger: params.logger,
+              cwd: request.cwd,
+              processEnv: request.processEnv,
+              configOverrides: request.configOverrides,
+              toolRestrictionAllowedMcpServerKeys: request.toolRestrictionAllowedMcpServerKeys,
+              signal,
+              launchPreparation,
+              ...(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : {}),
+              transport: { ...transport, realtimeConversationAdvertised },
+            }),
+          });
+          params.logger?.debug('Codex startup phase', { phase: 'initial_client_ready', elapsedMs: Date.now() - clientStartedAt });
+        } catch (error) {
+          // Initialization failure must finish native shutdown before another
+          // process is admitted to shared SQLite/skills startup resources.
+          const failures: unknown[] = [error];
+          await initialClient?.dispose().catch((cleanupError: unknown) => { failures.push(cleanupError); });
+          initialClient = null;
+          await serverProcess?.dispose().catch((cleanupError: unknown) => { failures.push(cleanupError); });
+          serverProcess = null;
+          if (failures.length > 1) {
+            throw Object.assign(new AggregateError(failures, 'Codex shared app-server startup and cleanup failed.', { cause: error }), {
+              failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
+            });
+          }
+          throw error;
         }
-        throw error;
-      }
-    }, params.signal, params.logger, { processEnv: request.processEnv, configOverrides: request.configOverrides, cwd: request.cwd, versionOutput });
+      }, params.signal, params.logger, {
+        // Unresolved native roots retain the existing OS-user startup lock.
+        processEnv: request.processEnv,
+        separateNativeIdentity: nativeDirectory?.nativeProxy,
+        configOverrides: request.configOverrides, cwd: request.cwd, versionOutput, deferUntilSpawn: true,
+      }, params.onStartupWaiting);
+      return executable;
+    })();
     try {
-      await startPromise;
+      return await startPromise;
     } catch (error) {
-      await dependencies.removeRuntimeDirectory(runtimeDirectory);
+      await dependencies.removeRuntimeDirectory(runtimeDirectory).catch(() => undefined);
       throw error;
     }
+  };
+
+  const dispose = async () => {
+    if (disposed) return;
+    disposed = true;
+    await initialClient?.dispose().catch(() => undefined);
+    initialClient = null;
+    await serverProcess?.dispose().catch(() => undefined);
+    await dependencies.removeRuntimeDirectory(runtimeDirectory);
   };
 
   return {
     endpoint,
     createClient: async (request) => {
-      await ensureStarted(request);
+      const executable = await ensureStarted(request);
       if (initialClient) {
         const client = initialClient;
         initialClient = null;
-        return client;
+        // Native readiness ends admission; Account/config/model verification
+        // must still succeed before the caller receives its restricted client.
+        try {
+          const verified = await verifyCodexNativeAppServerClient({ ...request, exec: params.exec, signal: params.signal,
+            transport: { ...transport, realtimeConversationAdvertised } }, client, executable);
+          return bindCodexNativeRuntimeStore(verified, runtimeStore);
+        } catch (error) {
+          await dispose().catch(() => undefined);
+          throw error;
+        }
       }
-      return await dependencies.createClient({
+      const client = await dependencies.createClient({
         exec: params.exec,
+        logger: params.logger,
         cwd: request.cwd,
         processEnv: request.processEnv,
         toolRestrictionRequired: request.toolRestrictionRequired,
         toolRestrictionAllowedMcpServerKeys: request.toolRestrictionAllowedMcpServerKeys,
+        nativeHome: request.nativeHome,
+        configOverrides: request.configOverrides,
         signal: params.signal,
+        launchPreparation,
+        ...(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : {}),
         transport: {
-          kind: 'unixWebSocket',
-          socketPath,
+          ...transport,
           realtimeConversationAdvertised,
         },
       });
+      return bindCodexNativeRuntimeStore(client, runtimeStore);
     },
-    dispose: async () => {
-      if (disposed) return;
-      disposed = true;
-      await initialClient?.dispose().catch(() => undefined);
-      initialClient = null;
-      await serverProcess?.dispose().catch(() => undefined);
-      await dependencies.removeRuntimeDirectory(runtimeDirectory);
-    },
+    dispose,
   };
 }

@@ -20,6 +20,7 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 import type { ResolveManagedProviderPurposeBindingIntent } from '../managed/resolvePurposeBindingSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { ManagedProviderInvocationAccountAuthority } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import type { SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { ResolveSharedManagedProviderGatewayBinding } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 
 /** One already-parsed Account settings generation owned by a bulk operation. */
@@ -27,7 +28,7 @@ export type ProviderProbeAccountSettingsBasis = Readonly<{
   scopeKey: string;
   settingsVersion: number;
   providerConnectionsCatalog: ActiveAccountSettingsSnapshot['providerConnectionsCatalog'];
-  accountSettings: unknown;
+  accountSettings: ActiveAccountSettingsSnapshot['settings'];
   settingsRead: ReturnType<typeof readProviderSettingsForCli>;
 }>;
 
@@ -42,6 +43,7 @@ export type ProviderProbeOperationScope = Readonly<{
   resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
   isAccountCurrent?: () => boolean | Promise<boolean>;
   savedSecretOperationContext?: SavedSecretOperationContextV1 | null;
+  resolveSavedSecretMaterializer?: (signal?: AbortSignal) => Promise<SavedSecretMaterializerV1>;
   /** Null refuses explicit Account work without issued managed custody. */
   managedRuntimeAccount?: (ManagedProviderInvocationAccountAuthority & Readonly<{
     resolveSharedGateway: ResolveSharedManagedProviderGatewayBinding;
@@ -59,7 +61,7 @@ export type ProviderProbeCredentialResolution =
   | Readonly<{ ok: true; lease: ProviderProbeCredentialLease }>
   | Readonly<{ ok: false; error: ProviderErrorV1 }>;
 
-export type ProviderExternalProbeAuthorizationRequest = Readonly<{
+type ProviderExternalProbeAuthorizationRequestBase = Readonly<{
   deployment?: 'external';
   connectionId: string;
   machineId: string;
@@ -67,9 +69,13 @@ export type ProviderExternalProbeAuthorizationRequest = Readonly<{
   endpointUrl: string;
   protocol: ProviderWireProtocol;
   path: string;
-  parser: ProviderCatalogParserV1;
   probeRequestFingerprint: ProviderProbeRequestFingerprintV1;
 }>;
+
+export type ProviderExternalProbeAuthorizationRequest = ProviderExternalProbeAuthorizationRequestBase & Readonly<
+  | { purpose?: 'catalog'; parser: ProviderCatalogParserV1 }
+  | { purpose: 'usage'; usageSourceId: string; parser: string }
+>;
 
 export type ProviderManagedProbeAuthorizationRequest = Readonly<{
   deployment: 'managedLocal';
@@ -128,7 +134,8 @@ export type ProviderProbeAuthorizationPort<TTicket, TCredentialRef> = Readonly<{
     request: ProviderProbeAuthorizationRequest,
     scope?: ProviderProbeOperationScope,
   ): Promise<ProviderProbeAuthorizationResult<TTicket, TCredentialRef>>;
-  revalidate(
+  /** Already-admitted finite operations with request-local state omit this hook. */
+  revalidate?(
     ticket: TTicket,
     request: ProviderProbeAuthorizationRequest,
     scope?: ProviderProbeOperationScope,

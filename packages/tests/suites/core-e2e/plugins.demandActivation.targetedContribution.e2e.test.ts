@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { rehydratePluginContributionPointSemanticsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
-import { resolveAdmittedTargetedContributions } from '../../../../apps/cli/src/plugins/projection/registry/targetedContributions';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { projectTargetedContributionActionDefinition, resolveAdmittedTargetedContributions } from '@happier-dev/cli-common/plugins/registration';
+import { evaluatePluginAuthorSource } from '../../../../apps/cli/src/plugins/authoring/sourceModule';
 
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import {
@@ -66,7 +68,7 @@ function baseManifest(input: Readonly<{
     id: input.pluginId,
     version: '1.0.0',
     displayName: input.displayName,
-    engines: { happier: '^0.2.0' },
+    engines: { happier: '^0.3.0' },
     runtime: { apiVersion: 1 },
     entrypoints: { daemon: './daemon.mjs' },
   };
@@ -129,6 +131,7 @@ function contributorManifest(): JsonRecord {
 
 function targetDaemonModule(): string {
   return [
+    `export const manifest = ${JSON.stringify(targetManifest())};`,
     'let retainedOperation = null;',
     'export function activate(api) {',
     `  api.actions.register(${JSON.stringify(TARGET_ACTION_LOCAL_ID)}, async (input, context) => {`,
@@ -157,6 +160,7 @@ function targetDaemonModule(): string {
 
 function contributorDaemonModule(marker: string): string {
   return [
+    `export const manifest = ${JSON.stringify(contributorManifest())};`,
     'export function activate(api) {',
     `  api.actions.register(${JSON.stringify(CONTRIBUTOR_SETUP_ACTION_LOCAL_ID)}, async () => ({ providerId: 'github', marker: ${JSON.stringify(marker)} }));`,
     '}',
@@ -182,6 +186,7 @@ async function writeFixturePlugin(params: Readonly<{
     version: '1.0.0',
     private: true,
     type: 'module',
+    main: './daemon.mjs',
   }, null, 2)}\n`, 'utf8');
 }
 
@@ -228,37 +233,39 @@ describe('core e2e: plugin demand activation through the real daemon boundary', 
     }
   });
 
-  it('uses a canonically rehydratable target protocol in the cold manifests', () => {
-    const targetContributes = asRecord(targetManifest().contributes);
-    const points = targetContributes?.pluginContributionPoints;
-    const point = Array.isArray(points) ? asRecord(points[0]) : null;
-    const protocols = point?.protocols;
-    const candidate = Array.isArray(protocols) ? protocols[0] : null;
-    expect(rehydratePluginContributionPointSemanticsV1(candidate as never)).not.toBeNull();
+  it('uses a canonically rehydratable target protocol in the cold manifests', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'happier-demand-activation-authoring-'));
+    temporaryRoots.push(fixtureRoot);
+    for (const fixture of [
+      { pluginId: TARGET_PLUGIN_ID, manifest: targetManifest(), daemonModule: targetDaemonModule() },
+      { pluginId: CONTRIBUTOR_PLUGIN_ID, manifest: contributorManifest(), daemonModule: contributorDaemonModule('one') },
+    ]) {
+      const pluginRoot = join(fixtureRoot, fixture.pluginId);
+      await writeFixturePlugin({ ...fixture, pluginRoot });
+      const authored = await evaluatePluginAuthorSource({ locator: pluginRoot });
+      expect(authored.manifest.id).toBe(fixture.pluginId);
+    }
+    const targetContributes = PluginManifestV2Schema.parse(targetManifest()).contributes;
+    const contributorContributes = PluginManifestV2Schema.parse(contributorManifest()).contributes;
+    const point = targetContributes.pluginContributionPoints[0];
+    expect(rehydratePluginContributionPointSemanticsV1(point.protocols[0])).not.toBeNull();
 
-    const contributorContributes = asRecord(contributorManifest().contributes);
-    const contributions = contributorContributes?.targetedPluginContributions;
-    const contribution = Array.isArray(contributions) ? contributions[0] : null;
-    const actions = contributorContributes?.actions;
-    const action = Array.isArray(actions) ? actions[0] : null;
-    const normalizedAction = asRecord(action);
     const admission = resolveAdmittedTargetedContributions({
       pluginContributionPoints: [{ pluginId: TARGET_PLUGIN_ID, definition: point }],
-      targetedPluginContributions: [{ pluginId: CONTRIBUTOR_PLUGIN_ID, definition: contribution }],
-      actions: [{
+      targetedPluginContributions: contributorContributes.targetedPluginContributions.map(definition => ({
         pluginId: CONTRIBUTOR_PLUGIN_ID,
-        definition: {
-          ...normalizedAction,
-          outputSchema: normalizedAction?.resultSchema,
-          contributionSurfaces: normalizedAction?.surfaces,
-        },
-      }],
+        definition,
+      })),
+      actions: contributorContributes.actions.map(definition => ({
+        pluginId: CONTRIBUTOR_PLUGIN_ID,
+        definition: projectTargetedContributionActionDefinition(definition),
+      })),
       uiRenderersV2: [],
-      immutableGenerationIdsByPluginId: {
-        [TARGET_PLUGIN_ID]: 'target-generation',
-        [CONTRIBUTOR_PLUGIN_ID]: 'contributor-generation',
+      occurrenceIdsByPluginId: {
+        [TARGET_PLUGIN_ID]: 'target-occurrence',
+        [CONTRIBUTOR_PLUGIN_ID]: 'contributor-occurrence',
       },
-    } as never);
+    });
     expect(admission.diagnosticsByPluginId).toEqual({});
     expect(admission.read({
       targetPluginId: TARGET_PLUGIN_ID,
@@ -348,18 +355,13 @@ describe('core e2e: plugin demand activation through the real daemon boundary', 
       pluginId: CONTRIBUTOR_PLUGIN_ID,
       interactionId: 'demand-activation-contributor-install',
     });
-    const contributorReload = await reloadTrustedLocalPluginFixture({
+    await reloadTrustedLocalPluginFixture({
       daemonPort: daemon.state.httpPort,
       controlToken: daemon.state.controlToken,
       pluginRoot: contributorRoot,
       pluginId: CONTRIBUTOR_PLUGIN_ID,
       changedPaths: ['daemon.mjs'],
     });
-    const exactGeneration = contributorReload.desiredGeneration;
-    if (typeof exactGeneration !== 'string' || exactGeneration.length === 0) {
-      throw new Error(`Contributor reload committed without a generation (${JSON.stringify(contributorReload)})`);
-    }
-
     await expect(executeTargetAction({ daemon })).resolves.toEqual({
       outcome: 'executed',
       result: { providerId: 'github', marker: 'one' },
@@ -368,17 +370,13 @@ describe('core e2e: plugin demand activation through the real daemon boundary', 
     // Currentness: after B advances to generation C', the old C can no longer
     // execute the operation, and the fresh C' carries the new bytes.
     await writeFile(join(contributorRoot, 'daemon.mjs'), contributorDaemonModule('two'), 'utf8');
-    const updatedReload = await reloadTrustedLocalPluginFixture({
+    await reloadTrustedLocalPluginFixture({
       daemonPort: daemon.state.httpPort,
       controlToken: daemon.state.controlToken,
       pluginRoot: contributorRoot,
       pluginId: CONTRIBUTOR_PLUGIN_ID,
       changedPaths: ['daemon.mjs'],
     });
-    const updatedGeneration = updatedReload.desiredGeneration;
-    if (typeof updatedGeneration !== 'string' || updatedGeneration.length === 0) {
-      throw new Error(`Contributor update committed without a generation (${JSON.stringify(updatedReload)})`);
-    }
     await expect(executeTargetAction({
       daemon,
       useRetainedOperation: true,
@@ -393,7 +391,7 @@ describe('core e2e: plugin demand activation through the real daemon boundary', 
       result: { providerId: 'github', marker: 'two' },
     });
 
-    // A daemon replacement must rehydrate the committed generation and keep
+    // A daemon replacement must rehydrate the committed source and keep
     // the same exact currentness fence across the real daemon boundary.
     daemon = await replaceTestDaemonWithoutStoppingSessions({
       testDir,
@@ -427,18 +425,13 @@ describe('core e2e: plugin demand activation through the real daemon boundary', 
       pluginId: CONTRIBUTOR_PLUGIN_ID,
       interactionId: 'demand-activation-contributor-reinstall',
     });
-    const reinstalledReload = await reloadTrustedLocalPluginFixture({
+    await reloadTrustedLocalPluginFixture({
       daemonPort: daemon.state.httpPort,
       controlToken: daemon.state.controlToken,
       pluginRoot: contributorRoot,
       pluginId: CONTRIBUTOR_PLUGIN_ID,
       changedPaths: ['daemon.mjs'],
     });
-    const reinstalledGeneration = reinstalledReload.desiredGeneration;
-    if (typeof reinstalledGeneration !== 'string' || reinstalledGeneration.length === 0) {
-      throw new Error(`Contributor reinstall committed without a generation (${JSON.stringify(reinstalledReload)})`);
-    }
-    expect(reinstalledGeneration).not.toBe(updatedGeneration);
     await expect(executeTargetAction({
       daemon,
       useRetainedOperation: true,

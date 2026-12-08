@@ -1,0 +1,20 @@
+{
+  "id": "inboxApprovalReadback",
+  "intent": "Use a fresh harmless approval in a disposable English-language fixture. Bind the exact approval artifact ID in a per-run copy. Approve only that Inbox item, await the terminal Executed state, then reopen its detail from a fresh document and require Executed again.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail:inbox\"]"] },
+    { "op": "browser", "args": ["eval", "(() => { if ('REPLACE_WITH_APPROVAL_ID'.startsWith('REPLACE_' + 'WITH_')) throw new Error('Bind a fresh disposable approval'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["click", "[data-testid=\"app-rail:inbox\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"inbox.popover.open\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"inbox.content\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"inbox.approval.REPLACE_WITH_APPROVAL_ID\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"approvals.approve\"]:not([aria-disabled=\"true\"]):not(:disabled)"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"approvals.approve\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "document.querySelector('[data-testid=\"approvals.status\"]')?.textContent.trim() === 'Executed' && !document.querySelector('[data-testid=\"approvals.approve\"]')"] },
+    { "op": "open", "path": "/inbox/approvals/REPLACE_WITH_APPROVAL_ID?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "--fn", "document.querySelector('[data-testid=\"approvals.status\"]')?.textContent.trim() === 'Executed' && !document.querySelector('[data-testid=\"approvals.approve\"]')"] }
+  ]
+}

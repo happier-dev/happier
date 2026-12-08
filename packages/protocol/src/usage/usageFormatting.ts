@@ -1,33 +1,39 @@
-function isValidUsageNumber(value: number): boolean {
-    return Number.isFinite(value) && value >= 0;
+function isValidUsageNumber(value: number | null): value is number {
+    return value !== null && Number.isFinite(value) && value >= 0;
 }
 
 function trimTrailingZero(value: string): string {
     return value.endsWith('.0') ? value.slice(0, -2) : value;
 }
 
-export function formatTokenCount(value: number): string {
+export function formatTokenCount(
+    value: number | null,
+    locales?: Intl.LocalesArgument,
+): string {
     if (!isValidUsageNumber(value)) return '—';
 
-    const count = Math.trunc(value);
-    if (count >= 1_000_000_000) return `${trimTrailingZero((count / 1_000_000_000).toFixed(1))}B`;
-    if (count >= 1_000_000) return `${trimTrailingZero((count / 1_000_000).toFixed(1))}M`;
-    if (count >= 1_000) return `${trimTrailingZero((count / 1_000).toFixed(1))}k`;
-    return String(count);
+    return new Intl.NumberFormat(locales, { notation: 'compact', maximumFractionDigits: 1 }).format(Math.trunc(value));
 }
 
-export function formatTokenCountLong(value: number, locales?: Intl.LocalesArgument): string {
+export function formatTokenCountLong(
+    value: number | null,
+    locales?: Intl.LocalesArgument,
+): string {
     if (!isValidUsageNumber(value)) return '—';
     return new Intl.NumberFormat(locales).format(Math.trunc(value));
 }
 
-export function formatUsageCost(usd: number, currency: string): string {
+export function formatUsageCost(
+    usd: number | null,
+    currency: string,
+    locales?: Intl.LocalesArgument,
+): string {
     if (!isValidUsageNumber(usd)) return '—';
 
     // Cents from a dime up; smaller amounts keep the digits that show them.
     const maximumFractionDigits = usd < 0.1 ? 4 : 2;
     try {
-        return new Intl.NumberFormat(undefined, {
+        return new Intl.NumberFormat(locales, {
             style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits,
         }).format(usd);
     } catch {
@@ -40,8 +46,13 @@ export function formatPercent(value: number): string {
     return `${trimTrailingZero(value.toFixed(1))}%`;
 }
 
-/** A share, not a percentage-valued measure. */
-export const formatUsageSharePercent = (share: number): string => `${Math.round(share * 100)}%`;
+/** A share, not a percentage-valued measure. A partial share never rounds to none or all ("<1%", ">99%"). */
+export const formatUsageSharePercent = (share: number): string => {
+    const percent = Math.round(share * 100);
+    if (share > 0 && percent === 0) return '<1%';
+    if (share < 1 && percent === 100) return '>99%';
+    return `${percent}%`;
+};
 
 /** Hours on the Usage chart's calendar, including its closing 24:00 tick. */
 export const formatUsageChartClock = (hour: number): string => `${String(Math.floor(hour) % 24 === 0 && hour >= 24 ? 24 : Math.floor(hour) % 24).padStart(2, '0')}:${String(Math.round((hour % 1) * 60)).padStart(2, '0')}`;
@@ -78,7 +89,10 @@ function usageDurationParts(ms: number) {
 /** A measured duration; labels retain the host's language and a measured zero is not missing. */
 export function formatUsageDuration(ms: number, labels: UsageDurationLabels): string {
     const { seconds, minutes } = usageDurationParts(ms);
-    if (seconds < 60) return seconds === 0 ? labels.minutes(0) : labels.seconds(seconds);
+    // A measured nothing reads "0 s", in the smallest unit, so a column of short turns keeps one unit; a real
+    // duration too short to round to a second is under one, never zero.
+    if (seconds === 0) return ms > 0 ? `<${labels.seconds(1)}` : labels.seconds(0);
+    if (seconds < 60) return labels.seconds(seconds);
     if (minutes < 60) return labels.minutes(minutes);
     return labels.hours(Math.floor(minutes / 60), minutes % 60);
 }
@@ -88,7 +102,8 @@ export function formatUsageDurationCompact(ms: number, locales?: Intl.LocalesArg
     const { seconds, minutes } = usageDurationParts(ms);
     const unit = (value: number, name: 'hour' | 'minute' | 'second') =>
         new Intl.NumberFormat(locales, { style: 'unit', unit: name, unitDisplay: 'narrow' }).format(value);
-    if (seconds > 0 && seconds < 60) return unit(seconds, 'second');
+    if (seconds === 0) return ms > 0 ? `<${unit(1, 'second')}` : unit(0, 'second');
+    if (seconds < 60) return unit(seconds, 'second');
     if (minutes < 60) return unit(minutes, 'minute');
     return minutes % 60 === 0 ? unit(minutes / 60, 'hour')
         : `${unit(Math.floor(minutes / 60), 'hour')} ${unit(minutes % 60, 'minute')}`;

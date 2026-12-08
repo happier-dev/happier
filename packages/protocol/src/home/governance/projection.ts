@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
+import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
 import { HomeCapabilitiesV1Schema } from './capabilities.js';
 import {
   HomeAdmissionModeV1Schema,
@@ -9,6 +10,7 @@ import {
   ManagedIdentityProviderKindV1Schema,
   TeamCreationPolicyV1Schema,
 } from './policy.js';
+import { ManagedSessionDefaultsV1Schema } from '../../teams/managedDefaults.js';
 import { AccountStatusV1Schema, HomeRoleV1Schema } from './roles.js';
 import {
   AccountEncryptionModeSchema,
@@ -71,6 +73,7 @@ export const HomeGovernancePolicyProjectionV1Schema = lazyZodSchema(() => z.stri
   authentication: HomeAuthenticationPolicyProjectionV1Schema,
   teamProviders: z.optional(HomeTeamProviderPolicyProjectionV1Schema),
   identityNetwork: z.optional(HomeIdentityNetworkPolicyProjectionV1Schema),
+  sessionDefaults: z.optional(z.nullable(ManagedSessionDefaultsV1Schema)),
 }));
 
 export type HomeGovernancePolicyProjectionV1 = z.infer<typeof HomeGovernancePolicyProjectionV1Schema>;
@@ -177,6 +180,14 @@ export const HomeGovernanceProjectionV1Schema = lazyZodSchema(() => z.strictObje
   policy: HomeGovernancePolicyProjectionV1Schema,
   setupState: HomeGovernanceSetupStateV1Schema,
   activeOwnerCount: z.number().check(z.int(), z.minimum(0)),
+  // Sent only to readers selecting administration_with_ownership. Older
+  // strict readers continue to receive the original administration shape.
+  activeOwners: z.optional(z.array(z.strictObject({
+    accountId: z.string().check(z.minLength(1)),
+    profile: AccountDisplayProfileV1Schema,
+  }))),
+  totalAccountCount: z.optional(z.number().check(z.int(), z.minimum(0))),
+  totalAdminCount: z.optional(z.number().check(z.int(), z.minimum(0))),
   teamsEnabled: z.boolean(),
   // Optional for the same reason as the policy reads above: a Home that has not
   // been replaced yet simply does not report these facts, and the surface shows
@@ -186,6 +197,15 @@ export const HomeGovernanceProjectionV1Schema = lazyZodSchema(() => z.strictObje
 }));
 
 export type HomeGovernanceProjectionV1 = z.infer<typeof HomeGovernanceProjectionV1Schema>;
+
+/** Member-readable Session defaults; the same field projected in Team policy. */
+export const HomeSessionDefaultsProjectionV1Schema = lazyZodSchema(() => z.strictObject({
+  homeDefaults: z.nullable(ManagedSessionDefaultsV1Schema),
+}));
+export type HomeSessionDefaultsProjectionV1 = z.infer<typeof HomeSessionDefaultsProjectionV1Schema>;
+export const HomeGovernanceReadResultV1Schema = lazyZodSchema(() => z.union([
+  HomeGovernanceProjectionV1Schema, HomeSessionDefaultsProjectionV1Schema,
+]));
 
 /** A fresh owner-only Home read for the optional empty-Personal-Home removal affordance. */
 export const HomeEmptinessV1Schema = lazyZodSchema(() => z.strictObject({ isEmpty: z.boolean() }));
@@ -215,6 +235,12 @@ export const HomeGovernanceEligibilityV1Schema = lazyZodSchema(() => z.strictObj
   administratorNames: z.optional(z.array(z.string().check(z.minLength(1)))),
   /** Whether this viewer is offered the Teams destination on this Home. */
   showTeams: z.optional(z.boolean()),
+  /**
+   * Whether `home.governance.get` answers this viewer: it may view this Home's administration, or the Home has no
+   * owner yet and answers its setup state to anyone. Decided by the same check as that read; clients ask it only when
+   * this is true, and treat a missing value as false.
+   */
+  homeAdministration: z.optional(z.boolean()),
 }));
 
 export type HomeGovernanceEligibilityV1 = z.infer<typeof HomeGovernanceEligibilityV1Schema>;

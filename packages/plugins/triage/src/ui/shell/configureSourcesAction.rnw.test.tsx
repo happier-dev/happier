@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
+import * as React from 'react';
 import { act } from 'react';
+import { invokeSourcePanelFixtureAction } from '../sourcePanelActions.test-support.js';
+import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 } from '../../actions/mountedUiProtocol.js';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
@@ -20,9 +23,17 @@ import {
 import { TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1 } from '../../actions/savedViewsProtocol.js';
 import { TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1 } from '../../actions/userMarksProtocol.js';
 import { renderSurface as renderShellSurface } from '../surface.js';
+import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
+import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
+import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
+import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 } from '../../actions/tasksProtocol.js';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
+import { TriageListShell } from './root.js';
 import { refreshTriageListWindow } from '../window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
-import { pressToolbarMenuItem, toolbarMenuItem } from './toolbarMenus.test-support.js';
+import { filterMenuItem, pressToolbarMenuItem, toolbarMenuItem } from './toolbarMenus.test-support.js';
 
 /**
  * A reader who has nothing configured, and whether this page can do anything
@@ -67,7 +78,8 @@ function contribution(
             id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
             version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
         },
-        descriptor: { ...(descriptor(settingsPageId) as Record<string, JsonValue>), displayName },
+        descriptor: { ...(descriptor(settingsPageId) as Record<string, JsonValue>), displayName,
+            kinds: [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', pluralDisplayName: 'Issues', task: true }] },
         operations: [],
         surfaces: [],
     };
@@ -135,7 +147,7 @@ function configuredListResult(): TriageListEntriesResultV1 {
     return TriageListEntriesResultV1Schema.parse({
         v: 1,
         configuredSources: [{
-            sourceInstanceId: '00000000-0000-4000-8000-000000000002',
+            sourceInstanceId: '00000000-0000-4000-8000-000000000002', configurationRowId: '00000000-0000-4000-8000-000000000002',
             source: { pluginId: SOURCE_PLUGIN_ID, localId: 'example-forge' },
             displayLabel: 'Example account',
             available: true,
@@ -156,6 +168,26 @@ function configuredListResult(): TriageListEntriesResultV1 {
     });
 }
 
+/** Tasks with only the built-in personal list (and, optionally, a connected tracker), and no task at all. */
+function emptyTasksResult(trackerConnected: boolean): TriageListEntriesResultV1 {
+    const personal = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance;
+    const tracker = { sourceInstanceId: '00000000-0000-4000-8000-000000000003',
+        source: { pluginId: SECOND_SOURCE_PLUGIN_ID, localId: 'example-tracker' } };
+    const sources = [{ ...personal, displayLabel: 'Happier tasks' }, ...(trackerConnected ? [{ ...tracker, displayLabel: 'Example Tracker' }] : [])];
+    return TriageListEntriesResultV1Schema.parse({
+        v: 1,
+        configuredSources: sources.map(source => ({ ...source, configurationRowId: source.sourceInstanceId, available: true })),
+        configuredSourcesStatus: 'complete',
+        window: {
+            v: 1,
+            rows: [],
+            lanes: sources.map(({ sourceInstanceId, source }) => ({ sourceInstanceId, source, health: { kind: 'walkFinished' }, exhausted: true })),
+            coverage: 'complete',
+            assembledAtMs: 1_760_000_100_000,
+        },
+    });
+}
+
 const durableReads = { pins: 0, views: 0 };
 
 async function executeAction(
@@ -163,6 +195,7 @@ async function executeAction(
     exposeDurableState: boolean,
     configured: boolean,
     durableUnreachable = false,
+    tasks?: 'personalOnly' | 'trackerConnected',
 ): Promise<JsonValue> {
     if (durableUnreachable && action === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) {
         durableReads.pins += 1;
@@ -172,7 +205,8 @@ async function executeAction(
         durableReads.views += 1;
         throw new Error('account unreachable');
     }
-    if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) {
+    if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1 || action === TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1) {
+        if (tasks !== undefined) return emptyTasksResult(tasks === 'trackerConnected') as unknown as JsonValue;
         return (configured ? configuredListResult() : emptyListResult()) as unknown as JsonValue;
     }
     if (action === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) return {
@@ -192,9 +226,26 @@ async function executeAction(
         }] : [],
     };
     if (action === TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1) {
-        return { v: 1, availability: 'absent', views: [], selectedViewId: null, revision: 'revision-1' };
+        return { v: 1, availability: 'absent', views: [], revision: 'revision-1' };
     }
     throw new Error(`unexpected action ${action}`);
+}
+
+/** Real Account Collections with no stored rows: a completed configured-sources read that finds none. */
+function testAccountDataClient(): PluginUiDataClient {
+    const { collections } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
+    return {
+        collection<TDefinition extends PluginAccountCollectionDefinition>(definition: TDefinition) {
+            const collection = definition.id === 'source-instances' ? collections.sourceInstances
+                : definition.id === 'session-links' ? collections.sessionLinks
+                : definition.id === 'user-marks' ? collections.userMarks : null;
+            if (collection === null) throw new Error(`Undeclared test Collection: ${definition.id}`);
+            return collection as unknown as PluginUiAccountCollectionForDefinition<TDefinition>;
+        },
+        async watchAccountData() { return { dispose() {} }; },
+        accountKv: createTestkitAccountKv().kv,
+        openCollectionQuery: async () => { throw new Error('This mount opens no UI query'); },
+    };
 }
 
 const mounted: PluginUiTestkit[] = [];
@@ -212,15 +263,27 @@ async function mountShell(options: Readonly<{
     secondSource?: boolean;
     /** The reader's pins and saved views cannot be read: the Account is unreachable. */
     durableUnreachable?: boolean;
+    /** Mount the Tasks page over no tasks, with only the personal list or with a tracker connected too. */
+    tasks?: 'personalOnly' | 'trackerConnected';
+    /** The Account's Collections are readable, so configured sources settle (here: none are stored). */
+    accountData?: boolean;
 }> = {}): Promise<PluginUiTestkit> {
     opened = [];
+    const accountDataClient = options.accountData === true ? testAccountDataClient() : null;
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
     let fixture!: PluginUiTestkit;
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-182', mountNonce: 'fixture-mount-182' },
             authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-            surface: renderShellSurface,
+            surface: accountDataClient !== null
+                // The host binds Account data on the public entry's existing provider. A second
+                // defineUiSurface would create a nested mount without this host's shared scope.
+                ? (context) => React.cloneElement(
+                    renderShellSurface(context) as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+                    { dataClient: accountDataClient })
+                : options.tasks === undefined ? renderShellSurface
+                : defineUiSurface(() => <TriageListShell tasksPage subPath="tasks,mine" />),
             surfaceContext: createSurfaceContextFixture({
                 mount: {
                     kind: 'destination',
@@ -235,11 +298,14 @@ async function mountShell(options: Readonly<{
             adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true }),
             handlers: {
                 publishCurrentUiContext: () => undefined,
-                executeAction: async ({ action }) => await executeAction(
+                executeAction: async ({ action, input }) => action === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1
+                    ? await invokeSourcePanelFixtureAction(ephemeralSharedScope, action, input, fixture.context, new AbortController().signal)
+                    : await executeAction(
                     action,
                     options.exposeDurableState === true,
                     options.configured === true,
                     options.durableUnreachable === true,
+                    options.tasks,
                 ),
                 replacePageLocation: ({ subPath }) => subPath,
                 ...(options.canOpenSurface === false ? {} : {
@@ -271,11 +337,11 @@ describe('the unconfigured PRs & Issues screen', () => {
 
         await expect(shell.getByText('Pinned after the final source was removed'))
             .resolves.toBeDefined();
-        await expect(toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Save as new view' }))
+        await expect(filterMenuItem(shell, 'menuitem', { name: 'Save current filters as a view…' }))
             .resolves.toBeDefined();
         await expect(shell.getByRole('button', { name: 'Connect Example Forge' }))
             .resolves.toBeDefined();
-        await expect(toolbarMenuItem(shell, 'More', 'menuitem', { name: 'Manage sources' }))
+        await expect(toolbarMenuItem(shell, 'View', 'menuitem', { name: 'Manage sources' }))
             .resolves.toBeDefined();
     });
 
@@ -334,6 +400,26 @@ describe('the unconfigured PRs & Issues screen', () => {
         expect(durableReads.views).toBeGreaterThan(viewsBefore);
     });
 
+    it('says unavailable, not empty, in Manage sources while the Account cannot be read, with one Retry', async () => {
+        // Live READY156: "No configured sources" and Add a source sat under "Account data is unavailable".
+        const shell = await mountShell({ settingsPageId: 'triage-sources', configured: true, durableUnreachable: true });
+        const manage = await toolbarMenuItem(shell, 'View', 'menuitem', { name: 'Manage sources' });
+        await act(async () => { await shell.press(manage); });
+        await expect(shell.getByText('Account data is unavailable')).resolves.toBeDefined();
+        await expect(shell.queryByText('No configured sources')).resolves.toBeUndefined();
+        await expect(shell.queryByRole('button', { name: 'Add a source' })).resolves.toBeUndefined();
+        await expect(shell.queryAllByRole('button', { name: 'Retry' })).resolves.toHaveLength(1);
+    });
+
+    it('lists what the Account holds and keeps adding a source once the configured sources were read', async () => {
+        const shell = await mountShell({ settingsPageId: 'triage-sources', configured: true, accountData: true });
+        const manage = await toolbarMenuItem(shell, 'View', 'menuitem', { name: 'Manage sources' });
+        await act(async () => { await shell.press(manage); });
+        await act(async () => { await vi.waitFor(() => { expect(document.body.textContent).toContain('Happier tasks'); }); });
+        await expect(shell.queryByText('Account data is unavailable')).resolves.toBeUndefined();
+        await expect(shell.getByRole('button', { name: 'Configure Example Forge' })).resolves.toBeDefined();
+    });
+
     it('shows no search box while there is nothing to search', async () => {
         const shell = await mountShell({ settingsPageId: 'triage-sources' });
         await expect(shell.getByText('Connect a source')).resolves.toBeDefined();
@@ -341,6 +427,19 @@ describe('the unconfigured PRs & Issues screen', () => {
 
         const configured = await mountShell({ settingsPageId: 'triage-sources', configured: true });
         await expect(configured.getByRole('textbox', { name: 'Search PRs & Issues' })).resolves.toBeDefined();
+    });
+
+    it('draws no filter, order or list/board controls over a first run with nothing to act on', async () => {
+        // Lab `merged-connect`: the first run is the page's whole answer. Filters, an order and a List | Board
+        // choice over zero rows are controls that cannot change anything.
+        const shell = await mountShell({ settingsPageId: 'triage-sources' });
+        await expect(shell.getByText('Connect a source')).resolves.toBeDefined();
+        await expect(shell.queryByRole('button', { name: 'Filter' })).resolves.toBeUndefined();
+        await expect(shell.queryByRole('radio', { name: 'Board' })).resolves.toBeUndefined();
+
+        const configured = await mountShell({ settingsPageId: 'triage-sources', configured: true });
+        await expect(configured.getByRole('button', { name: 'Filter' })).resolves.toBeDefined();
+        await expect(toolbarMenuItem(configured, 'View', 'menuitemradio', { name: 'Board' })).resolves.toBeDefined();
     });
 
     it('scrolls the first run with the page, so every source stays reachable on a short screen', async () => {
@@ -409,9 +508,34 @@ describe('the unconfigured PRs & Issues screen', () => {
  * or repair the first, without removing what they already have and returning to
  * the unconfigured screen to get the offer back.
  */
+describe('the first run of Tasks', () => {
+    it('starts the personal list and offers the trackers that bring tasks when nothing is connected yet', async () => {
+        // Lab `tasks-firstrun`: the personal list is already there, so its one action is New task; each tracker
+        // that brings tasks is one press from its own page. A source that only lists pull requests is not offered.
+        const shell = await mountShell({ settingsPageId: 'triage-sources', secondSource: true, tasks: 'personalOnly' });
+        await expect(shell.getByText('Start with your own list')).resolves.toBeDefined();
+        await expect(shell.getByText('Bring tasks from a tracker')).resolves.toBeDefined();
+        expect((await shell.getAllByRole('button')).filter(button => button.name === 'New task')).toHaveLength(1);
+        await expect(shell.queryByRole('button', { name: 'Connect Example Forge' })).resolves.toBeUndefined();
+        const tracker = await shell.getByRole('button', { name: 'Connect Example Tracker' });
+        await expect(shell.queryByText('No tasks yet')).resolves.toBeUndefined();
+        await expect(shell.queryByRole('button', { name: 'Filter' })).resolves.toBeUndefined();
+        await expect(shell.queryByRole('textbox', { name: 'Search tasks' })).resolves.toBeUndefined();
+        await act(async () => { await shell.press(tracker); });
+        await act(async () => { await Promise.resolve(); });
+        expect(opened[0]?.view).toEqual({ pluginId: SECOND_SOURCE_PLUGIN_ID, localId: 'tracker-settings' });
+    });
+
+    it('keeps the ordinary empty answer once a tracker is connected', async () => {
+        const shell = await mountShell({ settingsPageId: 'triage-sources', secondSource: true, tasks: 'trackerConnected' });
+        await expect(shell.getByText('No tasks yet')).resolves.toBeDefined();
+        await expect(shell.queryByText('Bring tasks from a tracker')).resolves.toBeUndefined();
+    });
+});
+
 describe('Manage sources on the ordinary list screen', () => {
     it('reaches the source-owned settings page beside the sources it lists', async () => {
-        const shell = await mountShell({ settingsPageId: 'triage-sources', configured: true });
+        const shell = await mountShell({ settingsPageId: 'triage-sources', configured: true, accountData: true });
 
         // The unconfigured screen — and its own Configure offer — is gone.
         await expect(shell.queryByText('No sources are configured')).resolves.toBeUndefined();
@@ -419,7 +543,7 @@ describe('Manage sources on the ordinary list screen', () => {
             .resolves.toBeUndefined();
 
         await act(async () => {
-            await pressToolbarMenuItem(shell, 'More', 'menuitem', 'Manage sources');
+            await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources');
         });
 
         const configure = await shell.getByRole('button', { name: 'Configure Example Forge' });
@@ -439,10 +563,11 @@ describe('Manage sources on the ordinary list screen', () => {
             settingsPageId: 'triage-sources',
             configured: true,
             openRefuses: true,
+            accountData: true,
         });
 
         await act(async () => {
-            await pressToolbarMenuItem(shell, 'More', 'menuitem', 'Manage sources');
+            await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources');
         });
         await act(async () => {
             await shell.press(await shell.getByRole('button', { name: 'Configure Example Forge' }));
@@ -457,7 +582,7 @@ describe('Manage sources on the ordinary list screen', () => {
         const shell = await mountShell({ configured: true });
 
         await act(async () => {
-            await pressToolbarMenuItem(shell, 'More', 'menuitem', 'Manage sources');
+            await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources');
         });
 
         await expect(shell.queryByRole('button', { name: 'Configure Example Forge' }))

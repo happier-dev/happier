@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
-import axios from 'axios';
+import { timeApprovalPhase } from '@/daemon/externalActions/webLatencyTrace';
+import axios from '@/api/client/credentialAxios';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DiscussionAgentPublisherRequestV1Schema as PublisherRequestV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionDetailsResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherInputV1, type DiscussionAgentPublisherPublicationInputV1 } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
@@ -12,18 +13,18 @@ import { AgentRuntimeDaemonServiceTurnWitnessV1Schema, projectAgentRuntimeDaemon
 import type { RpcAdmissionPredicate, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { RunnerMcpSessionWithContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/participants';
 import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { openCliDiscussionKey } from './taskDiscussionKeys';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { projectSessionMessageReplyOutcome, readSessionMessageReply } from '@/session/services/sessionMessageReply';
 import { readApprovedDiscussionPublication, type ApprovedDiscussionSourceActionExecute } from './approvedDiscussionPublication';
 import { WorkflowInvocationGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { projectWorkflowDiscussionResultContentV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
+import { isWorkflowDiscussionResultPublishableV1, projectWorkflowDiscussionResultContentV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { uploadDiscussionAgentAttachments } from './uploadDiscussionAgentAttachments';
 import { DiscussionAgentPublisherPublicationV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -80,6 +81,8 @@ function prepareDiscussionAgentPublication(params: Readonly<{
   return { ...publication, sourceSession };
 }
 
+const approvedActionReplaySchema = z.strictObject({ artifactId: z.string().check(z.trim(), z.minLength(1)) });
+
 /** Private payload on the incumbent owner-only Session RPC transport. */
 export const DiscussionAgentPublisherRequestV1Schema = z.union([
   z.strictObject({
@@ -88,7 +91,7 @@ export const DiscussionAgentPublisherRequestV1Schema = z.union([
   }),
   z.strictObject({
     request: asHostProtocolZod(PublisherRequestV1Schema),
-    approvedActionReplay: z.strictObject({ artifactId: z.string().check(z.trim(), z.minLength(1)) }),
+    approvedActionReplay: approvedActionReplaySchema,
   }),
   // Without an executing approval, only the server-validated original reply
   // can outlive its turn. Ordinary posts/create require the active witness.
@@ -98,6 +101,15 @@ export const DiscussionAgentPublisherRequestV1Schema = z.union([
   }),
 ]);
 export type DiscussionAgentPublisherPrivateRequestV1 = z.infer<typeof DiscussionAgentPublisherRequestV1Schema>;
+
+/** The private Session RPC carries recorded approvals, not other host replay context. */
+export function prepareApprovedDiscussionAgentPublication(params: Readonly<{
+  request: DiscussionAgentPublisherRequestV1;
+  replay: NonNullable<ActionExecutorContext['approvedActionReplay']>;
+}>): DiscussionAgentPublisherPrivateRequestV1 | null {
+  const replay = approvedActionReplaySchema.safeParse({ artifactId: params.replay.artifactId });
+  return replay.success ? { request: params.request, approvedActionReplay: replay.data } : null;
+}
 
 /** An Account RPC caller may name an original, but cannot author its terminal result. */
 async function verifyTerminalDiscussionReturn(params: Readonly<{
@@ -162,7 +174,8 @@ async function verifyTerminalDiscussionReturn(params: Readonly<{
         id => id === params.serverId || id === params.serverIdentityId ? params.serverIdentityId : null)
         || delivery.discussion.discussionId !== request.discussionId
         || delivery.messageId !== parentMessageId || delivery.throughSeq !== progress.discussion.throughSeq) return false;
-      if (!['completed', 'failed', 'cancelled'].includes(index.lifecycle) || index.runId !== workflow.runId || index.id !== workflow.invocationRecordId
+      if (!isWorkflowDiscussionResultPublishableV1({ blockKind: invocation.blockKind, lifecycle: index.lifecycle,
+        ...(invocation.execution ? { execution: invocation.execution } : {}) }) || index.runId !== workflow.runId || index.id !== workflow.invocationRecordId
         || index.attempt !== workflow.invocationAttempt || invocation.attempt !== workflow.invocationAttempt
         || invocation.execution?.kind !== 'session' || invocation.execution.sessionId !== request.sessionId
         || invocation.execution.localInputId !== marker.requestLocalId || progress.outcome.kind === 'declined') return false;
@@ -172,8 +185,12 @@ async function verifyTerminalDiscussionReturn(params: Readonly<{
           ...(signal ? { signal } : {}) });
         if (!projected) return false;
         expectedContent = { v: 1, parts: [{ t: 'text', text: projected.message }] };
-      } else expectedContent = projectWorkflowDiscussionResultContentV1({ ...workflow,
-        lifecycle: index.lifecycle, ...(invocation.result !== undefined ? { result: invocation.result } : {}) });
+      } else {
+        const content = projectWorkflowDiscussionResultContentV1({ ...workflow,
+          lifecycle: index.lifecycle, ...(invocation.result !== undefined ? { result: invocation.result } : {}) });
+        if (!content) return false;
+        expectedContent = content;
+      }
     } else {
       const projected = await projectSessionMessageReplyOutcome({ credentials, serverId: params.serverId,
         sessionId: request.sessionId, localId: marker.requestLocalId, outcome: progress.outcome, ...(signal ? { signal } : {}) });
@@ -186,7 +203,7 @@ async function verifyTerminalDiscussionReturn(params: Readonly<{
     if (response.status !== 200) return false;
     const summary = DiscussionDetailsResponseV1Schema.parse(response.data).discussion;
     if (summary.id !== request.discussionId || !summary.keyReadiness) return false;
-    const key = await openResourceDataKey({ credentials, mode: summary.encryptionMode, dataEncryptionKey: summary.dataEncryptionKey });
+    const key = await openCliDiscussionKey(credentials, summary);
     const crypto = key.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
       : { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
     const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto, content: request.request.content }));
@@ -259,20 +276,21 @@ export function createDiscussionAgentPublisher(params: Readonly<{
     const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
     if (signal?.aborted) return denied();
     if ('approvedActionReplay' in parsed.data) {
+      const artifactId = parsed.data.approvedActionReplay.artifactId;
       stage = 'discussion_approval';
       let publication: DiscussionAgentPublisherPublicationInputV1 | null;
       try {
-        const credentials = await params.readOwnerAccountCredentials();
+        const credentials = await timeApprovalPhase('approval.publication.credentials', () => params.readOwnerAccountCredentials());
         if (!credentials) return denied();
-        const approved = await readApprovedDiscussionPublication({
-          artifactId: parsed.data.approvedActionReplay.artifactId, request: parsed.data.request,
+        const approved = await timeApprovalPhase('approval.publication.admission', () => readApprovedDiscussionPublication({
+          artifactId, request: parsed.data.request,
           credentials, sessionId: params.session.sessionId, serverId: params.serverId, serverUrl: params.serverUrl,
           callerAuthority: context?.callerAuthority,
           requesterApprovalDecision: context?.requesterApprovalDecision,
           isApprovalExecutionOriginCurrent: params.isApprovalExecutionOriginCurrent, ...(signal ? { signal } : {}),
           ...(params.executeSourceAction ? { executeSourceAction: params.executeSourceAction } : {}),
-        });
-        if (!approved || (await params.readOwnerAccountCredentials())?.token !== credentials.token || signal?.aborted) return denied();
+        }));
+        if (!approved || (await timeApprovalPhase('approval.publication.credentials_settlement', () => params.readOwnerAccountCredentials()))?.token !== credentials.token || signal?.aborted) return denied();
         const { terminalReturn, draftReview, serverIdentityId, ...reviewedOrigin } = approved;
         publicationHomeId = serverIdentityId;
         if (terminalReturn) {
@@ -302,7 +320,7 @@ export function createDiscussionAgentPublisher(params: Readonly<{
       } catch (error) { return readFailed(error); }
       // Once publication begins, loss of its acknowledgement is not proof of
       // denial. Preserve the transport failure for normal outcome reconciliation.
-      return publication ? await publish(publication, signal) : denied();
+      return publication ? await timeApprovalPhase('approval.publication.write', () => publish(publication, signal)) : denied();
     }
     const { v: _version, sessionId: _sessionId, sourceSession: _authoredSource, attachmentSources: _sources, ...request } = parsed.data.request;
     if (!activePublication) {

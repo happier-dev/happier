@@ -2,18 +2,22 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
-import { encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture, createWorkflowRunRecentSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { useWorkflowEditorHistory } from './useWorkflowEditorHistory';
+import { createWorkflowEditorReadable, useControlledWorkflowEditorDraftStore } from './workflowEditorDraftStore';
 
 // Only native RPC, HTTP, credentials and platform rendering leave the process.
 // Action admission, plugin discovery, codecs, scope and editor history stay real.
@@ -24,7 +28,10 @@ vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key: string) => key }));
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    // The How-and-where sentence shows which Agent clause it was given; every other key reads as itself.
+    translate: (key: string, params?: Record<string, unknown>) => key.startsWith('workflows.page.sections.howWhere')
+        ? `${key}|agent=${params?.agent === null ? 'none' : String(params?.agent)}` : key }));
 vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 // Native/web portals are a platform boundary; retain the real menu and selection logic.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -47,6 +54,8 @@ const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orch
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { resetWorkflowLibraryReadsForTests } = await import('../library/workflowLibraryReads');
 const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+const { WorkflowMoreSettings } = await import('./WorkflowMoreSettings');
+const { WorkflowHowAndWhereCard } = await import('./WorkflowHowAndWhereCard');
 let serverId: string;
 
 function childProjection(localId = 'child') {
@@ -73,8 +82,10 @@ beforeEach(async () => {
     await home.reset();
     serverId = await home.addHome({ name: 'Editor bindings', serverUrl: 'https://editor-bindings.test', accountId: 'account-a' });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-    getStorage().setState({ profileScope: { serverId, accountId: 'account-a' },
-        machines: { 'machine-a': createMachineFixture({ id: 'machine-a', activeAt: Date.now() }) }, machineListByServerId: {} });
+    getStorage().setState({ profileScope: { serverId, accountId: 'account-a' } });
+    // Publish through the same Home-scoped inventory owner as the live Machine list.
+    await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [createMachineFixture({ id: 'machine-a', activeAt: Date.now(),
+        access: createPlainMachineRowFixture({ id: 'machine-a', accountId: 'account-a' }).access })]);
     clearDaemonMergedProjectionCacheForTests(); resetWorkflowLibraryReadsForTests();
     machineRpc.mockReset();
     machineRpc.mockResolvedValue(childProjection());
@@ -83,6 +94,180 @@ beforeEach(async () => {
 afterEach(async () => { await standardCleanup(); resetWorkflowLibraryReadsForTests(); await home.reset(); });
 
 describe('workflow editor declared bindings', () => {
+    it('reads the last run from the library summaries alone, once More settings is open', async () => {
+        const definitionId = '00000000-0000-4000-8000-000000000029';
+        const run = createWorkflowRunSummaryFixture({ id: 'recent-first', ownerAccountId: 'account-a', machineId: 'machine-a',
+            sourceArtifactId: definitionId, workflowCustodyState: null });
+        const recent = [createWorkflowRunRecentSummaryFixture({ runId: run.id, state: run.state })];
+        const requests: string[] = [];
+        home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: input => {
+            if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Missing operation');
+            requests.push(String(input.operation));
+            if (input.operation !== 'summaries') throw new Error('The last run must not acquire Run details');
+            return { body: { summaries: [{ sourceArtifactId: definitionId,
+                lastRun: { ...recent[0], createdAt: run.createdAt, startedAt: run.createdAt, finishedAt: null },
+                recent, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } };
+        } });
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'recent-rows', name: 'Review changes', definition });
+        const screen = await renderScreen(<WorkflowMoreSettings draftStore={createWorkflowEditorReadable(draft)} onChange={() => {}}
+            documentEditable authoringFacts={undefined} workflowDefinitionId={definitionId} testIDPrefix="rows" />);
+        // Closed, the last run is not read at all.
+        expect(requests).toEqual([]);
+        await screen.pressByTestIdAsync('rows-more-settings-toggle');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.runState.running'));
+        expect(requests).toEqual(['summaries']);
+    });
+    it('offers the chosen Agent\'s connected service among Who runs it', async () => {
+        const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+        const base = buildWorkflowEditorDraftFromDefinition({ draftId: 'services', name: 'Workflow', definition });
+        const draft = { ...base, defaults: { ...base.defaults, agentTarget: claude } };
+        const screen = await renderScreen(<WorkflowHowAndWhereCard draftStore={createWorkflowEditorReadable(draft)} onChange={() => {}}
+            documentEditable showsWorkflowAgent accountLifetime={null} whereRef={React.createRef()}
+            projectTarget={null} machineName={null} projectMachines={undefined} onChangeProjectTarget={undefined}
+            executionTarget={undefined} runAsTargets={undefined} onChangeExecutionTarget={undefined}
+            authoringFacts={{
+                agentTargets: [{ id: 'agent:happier.agent.claude/claude', label: 'Claude Code', target: claude, agentId: 'claude',
+                    connectedAccounts: [{ service: { pluginId: 'happier.connect.github', localId: 'github' }, purpose: 'auth' }] }],
+                connectedServices: { serverId },
+            }}
+            expanded onExpandedChange={() => {}} testIDPrefix="services" />);
+        // The composer's own four: the engine, Connected Services, permissions and approvals, as field selects.
+        expect(screen.findByTestId('services-header-engine-connectedServices-unavailable')).toBeNull();
+        expect(screen.findByTestId('services-header-engine-agentTarget')).not.toBeNull();
+        expect(screen.findByTestId('services-header-engine-permissionMode')).not.toBeNull();
+    });
+    it('reads no run history for an unsaved workflow', async () => {
+        const requests: string[] = [];
+        home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: input => {
+            requests.push(String((input as { operation?: unknown }).operation));
+            return { body: { summaries: [], remainingSourceArtifactIds: [] } };
+        } });
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'recent', name: 'Review changes', definition });
+        const screen = await renderScreen(<WorkflowMoreSettings draftStore={createWorkflowEditorReadable(draft)} onChange={() => {}}
+            documentEditable authoringFacts={undefined} testIDPrefix="recent" />);
+        await screen.pressByTestIdAsync('recent-more-settings-toggle');
+        expect(screen.findByTestId('recent-more-settings-last-run')).toBeNull();
+        expect(requests).toEqual([]);
+    });
+    it('names a built-in child without reading saved or plugin inventories', async () => {
+        const builtin = (await import('../presentation/workflowReferenceOptions')).listBuiltinWorkflowReferenceOptions()[0]!;
+        const block = { kind: 'workflow' as const, id: 'builtin', workflowRef: builtin.ref, input: {} };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'builtin', name: 'Parent',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const screen = await renderScreen(<harness.WorkflowNestedWorkflowBlockEditor block={block} draft={draft}
+            ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="editor" />);
+        expect(screen.getTextContent()).toContain(builtin.title);
+        expect(home.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/artifacts')).toHaveLength(0);
+        expect(machineRpc).not.toHaveBeenCalled();
+    });
+    it('names a missing Action catalog entry without blaming private content', async () => {
+        const block = { kind: 'action' as const, id: 'missing', actionId: 'example.tools/actions/missing', input: {} };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'missing', name: 'Missing Action',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
+            editable={false} ordinal={1} total={1} actions={[]} onSelect={() => {}}
+            onChangeBlock={() => {}} testIDPrefix="editor" />);
+        expect(JSON.stringify(screen.findByTestId('editor-action-missing-label-source')?.props.children))
+            .toContain('workflows.page.blocks.actionNotInCatalog');
+        expect(screen.getTextContent()).not.toContain('workflows.contentUnavailable');
+    });
+    it('authors command delivery for a secret request without an answer field', async () => {
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'secret', actionId: SECRET_REQUEST_ACTION_ID_V1,
+            input: { purpose: { kind: 'literal', value: 'Deploy with the requested credential' } } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'secret', name: 'Request access',
+            definition: createWorkflowDefinitionFixture({ blocks: [initial] }) });
+        const changed = vi.fn<(block: WorkflowActionLeafV1) => void>();
+        function Editor() {
+            const [block, setBlock] = React.useState(initial);
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { setBlock(next); changed(next); }} testIDPrefix="editor" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        await screen.pressByTestIdAsync('editor-action-secret-field-delivery-set');
+        await act(async () => screen.changeTextByTestId('editor-action-secret-field-delivery-literal:delivery.variable', 'API_TOKEN'));
+        expect(changed.mock.lastCall?.[0].input).toEqual({ ...initial.input,
+            delivery: { kind: 'literal', value: { kind: 'session_commands', variable: 'API_TOKEN' } } });
+        expect(screen.findByTestId('editor-action-secret-field-value')).toBeNull();
+    });
+    it('reads input-bound fields as their own rows, with no summary line repeating them', async () => {
+        const block = { kind: 'action' as const, id: 'verify', actionId: 'machines.command.run', input: {
+            command: { kind: 'literal' as const, value: 'echo hi' },
+            env: { kind: 'input' as const, name: 'backupTarget', path: ['environmentId'] },
+            cwd: { kind: 'input' as const, name: 'backupTarget', path: ['machineId'] },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'verify', name: 'Verify',
+            definition: createWorkflowDefinitionFixture({ blocks: [block], inputs: [
+                { name: 'backupTarget', valueType: 'json', required: true },
+            ] }) });
+        const props = { block, draft, ordinal: 1, total: 1, actions: [], onSelect: () => {}, onChangeBlock: () => {}, testIDPrefix: 'editor' };
+        const atRest = await renderScreen(<harness.WorkflowActionBlockEditor {...props} />);
+        expect(atRest.findByTestId('editor-action-verify-field-env')).not.toBeNull();
+        expect(atRest.findByTestId('editor-action-verify-field-cwd')).not.toBeNull();
+        expect(atRest.findByTestId('editor-action-verify-field-command')).not.toBeNull();
+        expect(atRest.findByTestId('editor-action-verify-asks')).toBeNull();
+        const selected = await renderScreen(<harness.WorkflowActionBlockEditor {...props} selected />);
+        expect(selected.findByTestId('editor-action-verify-asks')).toBeNull();
+        expect(selected.findByTestId('editor-action-verify-field-env')).not.toBeNull();
+    });
+
+    it('keeps unset optional fields behind one more-settings control until asked for', async () => {
+        const block = { kind: 'action' as const, id: 'quiet', actionId: 'machines.command.run', input: {
+            command: { kind: 'literal' as const, value: 'echo hi' },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'quiet', name: 'Quiet',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const props = { block, draft, ordinal: 1, total: 1, actions: [], onSelect: () => {}, onChangeBlock: () => {}, testIDPrefix: 'editor' };
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor {...props} selected />);
+        // What is set (and anything required) stays; an option nobody set waits behind one control.
+        expect(screen.findByTestId('editor-action-quiet-field-command')).not.toBeNull();
+        expect(screen.findByTestId('editor-action-quiet-field-env')).toBeNull();
+        expect(screen.findByTestId('editor-action-quiet-more-settings')).not.toBeNull();
+        await screen.pressByTestIdAsync('editor-action-quiet-more-settings');
+        expect(screen.findByTestId('editor-action-quiet-field-env')).not.toBeNull();
+        // A reader never sees the control: unset fields already say nothing there.
+        const reading = await renderScreen(<harness.WorkflowActionBlockEditor {...props} editable={false} />);
+        expect(reading.findByTestId('editor-action-quiet-more-settings')).toBeNull();
+        // A resting card reads what is set; the disclosure belongs to the selected step (round 1116 S6).
+        const resting = await renderScreen(<harness.WorkflowActionBlockEditor {...props} />);
+        expect(resting.findByTestId('editor-action-quiet-more-settings')).toBeNull();
+        expect(resting.findByTestId('editor-action-quiet-field-command')).not.toBeNull();
+    });
+
+    it('reads a declared default as the field\'s value and edits it with the same field a chosen value gets (FIN-DESIGN-ACCEPT-10 M4)', async () => {
+        const { workflowEditorStyles } = await import('./workflowEditorStyles');
+        const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const block = { kind: 'action' as const, id: 'notify', actionId: 'notifications.notify_me', input: {} };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'notify', name: 'Notify',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const resolveFieldOptions = Object.assign(() => [{ value: 'push', label: 'Push notifications' }], {});
+        const changed = vi.fn();
+        const props = { draft, ordinal: 1, total: 1, actions: [], onSelect: () => {}, onChangeBlock: changed,
+            resolveFieldOptions, testIDPrefix: 'editor' };
+        const defaultText = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAll((node) => typeof node.type !== 'string'
+            && node.props.children === 'Your delivery default' && node.props.style !== undefined)[0];
+        // At rest the default is the value, in the value's role, not a caption.
+        const resting = await renderScreen(<harness.WorkflowActionBlockEditor {...props} block={block} />);
+        expect(defaultText(resting)?.props.style).toBe(workflowEditorStyles.actionFieldText);
+        // A field with no default keeps its "+ Set".
+        expect(resting.findByTestId('editor-action-notify-field-message-set')).not.toBeNull();
+        // Selected, the same field select a chosen destination draws, reading the default.
+        const selected = await renderScreen(<harness.WorkflowActionBlockEditor {...props} block={block} selected />);
+        const row = selected.findByTestId('editor-action-notify-field-channels')!;
+        const field = row.findAllByType(ActionInputFields)[0];
+        expect(field).toBeDefined();
+        expect(selected.getTextContent()).toContain('Your delivery default');
+        expect(selected.findByTestId('editor-action-notify-field-message-set')).not.toBeNull();
+        await act(async () => field!.props.onPatch({ channels: ['push'] }));
+        expect(changed.mock.lastCall?.[0]).toEqual({ ...block, input: { channels: { kind: 'literal', value: ['push'] } } });
+        // Chosen, the field's "…" returns it to the default.
+        const bound = { ...block, input: { channels: { kind: 'literal' as const, value: ['push'] } } };
+        const chosen = await renderScreen(<harness.WorkflowActionBlockEditor {...props} block={bound} selected />);
+        expect(chosen.getTextContent()).toContain('Push notifications');
+        await chooseDropdownMenuItem(chosen, 'editor-action-notify-field-channels-input-0-actions', 'remove');
+        expect(changed.mock.lastCall?.[0]).toEqual({ ...block, input: {} });
+    });
+
     it('edits command text literally while preserving its environment binding', async () => {
         const block = { kind: 'action' as const, id: 'command', actionId: 'machines.command.run', input: {
             command: { kind: 'literal' as const, value: 'printf "%s\\n" "$MESSAGE"' },
@@ -96,8 +281,9 @@ describe('workflow editor declared bindings', () => {
         const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
             ordinal={1} total={1} actions={[]} onSelect={() => {}} selected
             onChangeBlock={changed} testIDPrefix="editor" />);
-        expect(screen.findByTestId('editor-action-command-field-command-input-0-kind')).toBeNull();
-        expect(screen.findByTestId('editor-action-command-field-env-input-0-kind')).not.toBeNull();
+        // A field that only takes a typed value offers nothing to pick; one that can bind offers the picker.
+        expect(screen.findByTestId('editor-action-command-field-command-input-0-value')).toBeNull();
+        expect(screen.findByTestId('editor-action-command-field-env-input-0-value')).not.toBeNull();
         await act(async () => screen.changeTextByTestId('editor-action-command-field-command-literal', 'echo "$MESSAGE"'));
         expect(changed.mock.lastCall?.[0]).toEqual({ ...block, input: { ...block.input,
             command: { kind: 'literal', value: 'echo "$MESSAGE"' },
@@ -121,21 +307,14 @@ describe('workflow editor declared bindings', () => {
         const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
             ordinal={1} total={1} actions={[]} onSelect={() => {}} selected
             onChangeBlock={changed} testIDPrefix="editor" />);
-        const source = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `editor-action-bound-field-${field}-input-0-kind`)!;
-        await act(async () => source.props.onSelect('input'));
+        const source = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `editor-action-bound-field-${field}-input-0-value`)!;
+        const payload = (source.props.items as ReadonlyArray<Readonly<{ id: string; title: string }>>).find((item) => item.title === 'Payload')!;
+        await act(async () => source.props.onSelect(payload.id));
         expect(changed.mock.lastCall?.[0]).toEqual({ ...block, input: { ...block.input,
             [field]: { kind: 'input', name: 'payload' },
         } });
     });
 
-    it('reads an unselected workflow engine honestly in the closed Inspector', async () => {
-        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'empty-engine', name: 'Workflow',
-            definition: createWorkflowDefinitionFixture({ defaults: {} }) });
-        const screen = await renderScreen(<harness.WorkflowInspector subject={{ kind: 'workflow' }} presentation="pane"
-            draft={draft} machineName={null} testIDPrefix="empty" onChange={() => {}} />);
-        const header = screen.findByTestId('empty-group-agent-header')!;
-        expect(header.findAll((node) => String(node.type) === 'Text' && node.children.includes('agentInput.agent.unselected'))).not.toHaveLength(0);
-    });
     it('reads declared input titles rather than wire keys in a read-only settings pane', async () => {
         const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'builtin', name: 'Built-in',
             definition: createWorkflowDefinitionFixture({ inputs: [
@@ -143,8 +322,14 @@ describe('workflow editor declared bindings', () => {
                 { name: 'secondOpinion', valueType: 'boolean', required: false },
                 { name: 'customKey', valueType: 'string', required: false },
             ] }) });
-        const screen = await renderScreen(<harness.WorkflowInspector subject={{ kind: 'workflow' }} presentation="pane"
-            documentEditable={false} draft={draft} machineName={null} testIDPrefix="editor" onChange={() => {}} />);
+        // What a run asks for lives on the "How and where it runs" card (owner 2026-11-15).
+        const { WorkflowHowAndWhereCard } = await import('./WorkflowHowAndWhereCard');
+        const { createWorkflowEditorReadable } = await import('./workflowEditorDraftStore');
+        const screen = await renderScreen(<WorkflowHowAndWhereCard draftStore={createWorkflowEditorReadable(draft)} onChange={() => {}}
+            documentEditable={false} showsWorkflowAgent={false} accountLifetime={null} whereRef={React.createRef()}
+            projectTarget={null} machineName={null} projectMachines={undefined} onChangeProjectTarget={undefined}
+            executionTarget={undefined} runAsTargets={undefined} onChangeExecutionTarget={undefined} authoringFacts={undefined}
+            expanded onExpandedChange={() => {}} testIDPrefix="editor" />);
         const text = screen.getTextContent();
         expect(text).toContain('workflows.page.fields.maxRounds');
         expect(text).toContain('workflows.page.fields.secondOpinion');
@@ -183,15 +368,16 @@ describe('workflow editor declared bindings', () => {
             currentDraft = draft;
             const history = useWorkflowEditorHistory<typeof initial>('draft', setDraft);
             undo = history.controls.undo;
-            return <harness.WorkflowInspector subject={{ kind: 'workflow' }} presentation="pane" draft={draft}
-                machineName={null} testIDPrefix="editor" onChange={(next) => {
-                    history.record(draft, next, 'roles'); setDraft(next); changed(next);
-                }} />;
+            const store = useControlledWorkflowEditorDraftStore(draft);
+            return <WorkflowMoreSettings draftStore={store} documentEditable authoringFacts={undefined} testIDPrefix="editor" onChange={(next) => {
+                history.record(draft, next, 'roles'); setDraft(next); changed(next);
+            }} />;
         }
         const settings = getStorage().getState().settings;
         const screen = await renderScreen(<Host />);
-        expect(screen.findByTestId('editor-group-roles')).not.toBeNull();
-        await screen.pressByTestIdAsync('editor-role-local_builder-target:background_run');
+        await screen.pressByTestIdAsync('editor-more-settings-toggle');
+        await screen.pressByTestIdAsync('editor-more-settings-roles');
+        await screen.pressByTestIdAsync('editor-more-settings-roles-role-local_builder-target:background_run');
         expect(changed.mock.lastCall?.[0].roles).toEqual([{ ...definition.roles?.[0],
             runsAs: { kind: 'background_run', intent: 'task' } }]);
         await act(async () => undo());
@@ -206,48 +392,39 @@ describe('workflow editor declared bindings', () => {
         const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'draft', name: 'Parent',
             definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
         const changed = vi.fn();
+        const requestsBeforeMount = home.requests.length;
         const screen = await renderScreen(<harness.WorkflowNestedWorkflowBlockEditor block={block} draft={draft}
             ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={changed} testIDPrefix="editor" />);
         expect(screen.findByTestId('editor-workflow-child-input-topic')).not.toBeNull();
         expect(screen.findByTestId('editor-workflow-child-input-oldField')).not.toBeNull();
         expect(changed).not.toHaveBeenCalled();
+        expect(home.requests.slice(requestsBeforeMount).filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/artifacts')).toHaveLength(0);
     });
 
-    it.each([false, true])('reads a later-page plugin child, retaining bindings and retrying a failed page (%s)', async (failPage) => {
+    it.each([false, true])('reads an exact plugin child, retaining bindings and retrying a failed lookup (%s)', async (failPage) => {
         let failing = failPage;
         const successor = createDeferred<void>();
-        machineRpc.mockResolvedValue(childProjection('later-child'));
-        // The real Artifact reader derives its next cursor from a full page.
-        // Non-workflow documents keep this about late child-schema disclosure.
-        const cursors: (string | null)[] = [];
+        machineRpc.mockImplementation(async () => {
+            if (failing) throw new Error('Plugin lookup unavailable');
+            return childProjection('later-child');
+        });
+        // A page-sized unrelated library must never be demanded to resolve one plugin reference.
         const firstPage = Array.from({ length: 500 }, (_, index) => ({
             id: `document-${index}`, ownerAccountId: 'account-a', access: 'view', encryptionMode: 'plain',
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent({ kind: 'note.v1' }),
             body: encodePlainArtifactStoredContent({ body: '' }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         } satisfies Artifact));
-        const lastRow = firstPage.at(-1)!;
-        const laterCursor = encodeArtifactListCursor({ artifactId: lastRow.id, updatedAt: lastRow.updatedAt });
-        home.answer(serverId, '/v1/artifacts', { select: () => {
-            const request = home.requests.at(-1)!;
-            const params = new URL(request.path, request.serverUrl).searchParams;
-            const cursor = params.get('cursor');
-            cursors.push(cursor);
-            // A kind-selected list answers the filtered wire shape; an unfiltered list answers rows.
-            const filtered = params.has('kinds') || params.has('kind') || params.has('unclassified');
-            const page = (items: readonly Artifact[]) => filtered ? { items, hasUnclassified: false } : items;
-            if (getStorage().getState().profileScope?.accountId === 'account-b') return { body: page([]), respondAfter: successor.promise };
-            if (!cursor) return { body: page(firstPage) };
-            return failing ? { status: 403, body: { error: 'run_access_denied' } } : { body: page([]) };
-        } });
+        home.answer(serverId, '/v1/artifacts', { body: firstPage });
         const block = { kind: 'workflow' as const, id: 'later', workflowRef: 'plugin:example.tools/later-child',
             input: { oldField: { kind: 'literal' as const, value: 'Keep me' } } };
         const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'draft', name: 'Parent',
             definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
         const changed = vi.fn();
+        const requestsBeforeMount = home.requests.length;
         const screen = await renderScreen(<harness.WorkflowNestedWorkflowBlockEditor block={block} draft={draft}
             ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={changed} testIDPrefix="editor" />);
         if (failPage) {
-            await vi.waitFor(() => expect(cursors).toContain(laterCursor));
+            await vi.waitFor(() => expect(screen.findByTestId('editor-workflow-later-retry')).not.toBeNull());
             expect(screen.findByTestId('editor-workflow-later-input-topic')).toBeNull();
             expect(screen.findByTestId('editor-workflow-later-input-oldField')).not.toBeNull();
             failing = false;
@@ -255,8 +432,7 @@ describe('workflow editor declared bindings', () => {
         }
         await vi.waitFor(() => expect(screen.findByTestId('editor-workflow-later-input-topic')).not.toBeNull());
         expect(screen.findByTestId('editor-workflow-later-input-oldField')).not.toBeNull();
-        // Source discovery is produced only by the plugin-phase continuation.
-        expect(cursors).toContain(laterCursor);
+        expect(home.requests.slice(requestsBeforeMount).filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/artifacts')).toHaveLength(0);
         expect(machineRpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)).toBe(true);
         expect(changed).not.toHaveBeenCalled();
         if (!failPage) {
@@ -280,20 +456,22 @@ describe('workflow editor declared bindings', () => {
         function Host() {
             const [draft, setDraft] = React.useState(initial);
             current = draft;
-            return <harness.WorkflowInspector subject={{ kind: 'workflow' }} presentation="pane" draft={draft}
-                machineName={null} testIDPrefix="editor" onChange={setDraft} />;
+            const store = useControlledWorkflowEditorDraftStore(draft);
+            return <WorkflowMoreSettings draftStore={store} documentEditable authoringFacts={undefined} testIDPrefix="editor" onChange={setDraft} />;
         }
         const settings = getStorage().getState().settings;
         const screen = await renderScreen(<Host />);
-        await screen.pressByTestIdAsync('editor-add-role-trigger');
+        await screen.pressByTestIdAsync('editor-more-settings-toggle');
+        await screen.pressByTestIdAsync('editor-more-settings-roles');
+        await screen.pressByTestIdAsync('editor-more-settings-roles-add-role-trigger');
         await act(async () => { await vi.runOnlyPendingTimersAsync(); });
-        await screen.pressByTestIdAsync('editor-add-role-inline');
+        await screen.pressByTestIdAsync('editor-more-settings-roles-add-role-inline');
         await act(async () => { await vi.runOnlyPendingTimersAsync(); });
         expect(current.roles?.map((role) => role.roleId)).toEqual(['local_builder', 'workflow_role_1']);
-        await act(async () => screen.changeTextByTestId('editor-role-workflow_role_1-name', 'Local reviewer'));
-        await act(async () => screen.changeTextByTestId('editor-role-workflow_role_1-instructions', 'Review this workflow'));
+        await act(async () => screen.changeTextByTestId('editor-more-settings-roles-role-workflow_role_1-name', 'Local reviewer'));
+        await act(async () => screen.changeTextByTestId('editor-more-settings-roles-role-workflow_role_1-instructions', 'Review this workflow'));
         expect(current.roles?.[1]).toMatchObject({ name: 'Local reviewer', instructions: 'Review this workflow' });
-        await screen.pressByTestIdAsync('editor-role-workflow_role_1-reset');
+        await screen.pressByTestIdAsync('editor-more-settings-roles-role-workflow_role_1-reset');
         expect(current.roles).toEqual(initial.roles);
         expect(getStorage().getState().settings).toBe(settings);
     });
@@ -303,6 +481,7 @@ describe('workflow editor declared bindings', () => {
         let deny = false;
         const successor = createDeferred<void>();
         await createWorkflowDefinition({ definitionId: ref, definition: child, metadata: { title: 'Shared child' } });
+        getStorage().setState({ artifacts: {} });
         const row = home.artifacts(serverId).read(ref);
         if (!row) throw new Error('Missing produced child Artifact');
         home.answer(serverId, `/v1/artifacts/${ref}`, { select: () => deny
@@ -314,9 +493,12 @@ describe('workflow editor declared bindings', () => {
         const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'draft', name: 'Parent',
             definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
         const changed = vi.fn();
+        const requestsBeforeMount = home.requests.length;
         const screen = await renderScreen(<harness.WorkflowNestedWorkflowBlockEditor block={block} draft={draft}
             ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={changed} testIDPrefix="editor" />);
         await vi.waitFor(() => expect(screen.findByTestId('editor-workflow-shared-input-topic')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Shared child');
+        expect(home.requests.slice(requestsBeforeMount).filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/artifacts')).toHaveLength(0);
         await act(async () => { await switchAccount('account-b'); });
         expect(screen.findByTestId('editor-workflow-shared-input-topic')).toBeNull();
         expect(screen.findByTestId('editor-workflow-shared-input-oldField')).not.toBeNull();
@@ -360,5 +542,177 @@ describe('workflow editor declared bindings', () => {
         expect(screen.findByTestId('editor-action-plugin-field-topic')).not.toBeNull();
         expect(screen.findByTestId('editor-action-plugin-field-oldField')).not.toBeNull();
         expect(changed).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('How and where it runs sentence (QA-WAVE-1115)', () => {
+    const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const renderCard = async (defaults: Record<string, unknown>, showsWorkflowAgent: boolean) => {
+        const base = buildWorkflowEditorDraftFromDefinition({ draftId: 'sentence', name: 'Workflow', definition });
+        const { WorkflowHowAndWhereCard } = await import('./WorkflowHowAndWhereCard');
+        const { createWorkflowEditorReadable } = await import('./workflowEditorDraftStore');
+        return renderScreen(<WorkflowHowAndWhereCard draftStore={createWorkflowEditorReadable({ ...base, defaults: { ...base.defaults, ...defaults } })}
+            onChange={() => {}} documentEditable showsWorkflowAgent={showsWorkflowAgent} accountLifetime={null} whereRef={React.createRef()}
+            projectTarget={null} machineName={null} projectMachines={undefined} onChangeProjectTarget={undefined}
+            executionTarget={undefined} runAsTargets={undefined} onChangeExecutionTarget={undefined}
+            authoringFacts={{ agentTargets: [{ id: 'agent:happier.agent.claude/claude', label: 'Claude Code', target: claude, agentId: 'claude' }] }}
+            expanded={false} onExpandedChange={() => {}} testIDPrefix="sentence" />);
+    };
+    const summary = (screen: Awaited<ReturnType<typeof renderCard>>) => String(screen.findByTestId('sentence-how-where-summary')?.props.children);
+
+    it('keeps the inherited Session settings when every step chooses its own engine (WF-REDESIGN-1116)', async () => {
+        // An engine override drops only the engine, model and effort: permissions, approvals and the
+        // connected service still come from the workflow, so "Who runs it" stays, without the engine.
+        const base = buildWorkflowEditorDraftFromDefinition({ draftId: 'own-engine', name: 'Workflow', definition });
+        const { WorkflowHowAndWhereCard } = await import('./WorkflowHowAndWhereCard');
+        const { createWorkflowEditorReadable } = await import('./workflowEditorDraftStore');
+        const screen = await renderScreen(<WorkflowHowAndWhereCard draftStore={createWorkflowEditorReadable(base)}
+            onChange={() => {}} documentEditable showsWorkflowAgent={false} hasSteps accountLifetime={null} whereRef={React.createRef()}
+            projectTarget={null} machineName={null} projectMachines={undefined} onChangeProjectTarget={undefined}
+            executionTarget={undefined} runAsTargets={undefined} onChangeExecutionTarget={undefined}
+            authoringFacts={{ agentTargets: [{ id: 'agent:happier.agent.claude/claude', label: 'Claude Code', target: claude, agentId: 'claude' }] }}
+            expanded onExpandedChange={() => {}} testIDPrefix="sentence" />);
+        expect(screen.findByTestId('sentence-how-where-who')).not.toBeNull();
+        expect(screen.findByTestId('sentence-header-engine-agentTarget')).toBeNull();
+    });
+
+    it('leaves the Agent out until the workflow chooses one, and when no step uses it', async () => {
+        expect(summary(await renderCard({}, true))).toBe('workflows.page.sections.howWhereNoMachineSession|agent=none');
+        expect(summary(await renderCard({ agentTarget: claude }, false))).toBe('workflows.page.sections.howWhereNoMachineSession|agent=none');
+        const chosen = summary(await renderCard({ agentTarget: claude }, true));
+        expect(chosen).not.toContain('agent=none');
+        expect(chosen).not.toContain('agentInput.agent.unselected');
+    });
+});
+
+describe('workflow and step settings (round 1116b)', () => {
+    const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const facts = () => ({ agentTargets: [{ id: 'agent:happier.agent.claude/claude', label: 'Claude Code', target: claude, agentId: 'claude' as const }],
+        connectedServices: { serverId } });
+    const draftWith = (stepExecution: Record<string, unknown> = {}) => {
+        const base = buildWorkflowEditorDraftFromDefinition({ draftId: 'scopes', name: 'Workflow', definition });
+        return { ...base, defaults: { ...base.defaults, agentTarget: claude },
+            blocks: base.blocks.map((block) => block.kind === 'step' ? { ...block, execution: stepExecution } : block) };
+    };
+
+    it('shows an Agent step’s Session as chips at its foot: inherited quiet, changed marked (WF-REDESIGN-1116)', async () => {
+        const { WorkflowStepOptionChips } = await import('./WorkflowStepCardChips');
+        const { resolveEffectiveWorkflowStepExecution } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const render = async (stepExecution: Record<string, unknown>) => {
+            const draft = draftWith(stepExecution);
+            const step = draft.blocks.find((block) => block.kind === 'step');
+            if (step?.kind !== 'step') throw new Error('fixture has no step');
+            return renderScreen(<WorkflowStepOptionChips editable step={step} effective={resolveEffectiveWorkflowStepExecution(draft, step)}
+                changes={[]} onOpenOptions={() => {}} authoringFacts={facts()} inheritedWorkspaceLabel="Same as the workflow"
+                blockLabel="Analyze" testIDPrefix="foot" />);
+        };
+        // A step that changes nothing still shows who runs it and where it works.
+        const plain = await render({});
+        expect(plain.findHostByTestId('foot-session-approvalProfileId')).not.toBeNull();
+        expect(plain.findHostByTestId('foot-session-approvalProfileId')?.props.accessibilityHint).not.toBe('workflows.page.changedForStep');
+        expect(plain.findHostByTestId('foot-workspace')).not.toBeNull();
+        // A changed field is the marked chip.
+        const changed = await render({ permissionMode: 'plan' });
+        expect(changed.findHostByTestId('foot-session-permissionMode')?.props.accessibilityHint).toBe('workflows.page.changedForStep');
+    });
+
+    it('keeps an Agent step’s Session chips on its card at rest, read-only (WF-REDESIGN-1116)', async () => {
+        const { WorkflowBlockSummary } = await import('./WorkflowBlockSummary');
+        const draft = draftWith({});
+        const step = draft.blocks.find((block) => block.kind === 'step');
+        if (step?.kind !== 'step') throw new Error('fixture has no step');
+        const selected = vi.fn();
+        const screen = await renderScreen(<WorkflowBlockSummary block={step} summary="Analyze it" draft={draft} authoringFacts={facts()}
+            ordinal={1} visibleOrdinal="1" total={1} actions={[]} issue={null} onSelect={selected} inLane={false} testIDPrefix="rest" />);
+        expect(screen.findHostByTestId(`rest-step-${step.id}-session-approvalProfileId`)).not.toBeNull();
+        expect(screen.findHostByTestId(`rest-step-${step.id}-workspace`)).not.toBeNull();
+        // "…" at rest opens the step: its options live with the open card.
+        await screen.pressByTestIdAsync(`rest-step-${step.id}-customize`);
+        expect(selected).toHaveBeenCalledWith(step.id);
+    });
+
+    it('leaves Agent-owned fields out of More settings while no workflow engine answers them (WF-REDESIGN-1116)', async () => {
+        const base = buildWorkflowEditorDraftFromDefinition({ draftId: 'no-engine', name: 'Workflow', definition });
+        const screen = await renderScreen(<WorkflowMoreSettings draftStore={createWorkflowEditorReadable(base)} onChange={() => {}}
+            documentEditable authoringFacts={facts()} testIDPrefix="scope" />);
+        await screen.pressByTestIdAsync('scope-more-settings-toggle');
+        // The engine is "Who runs it" or each step's header: rows waiting on it would only say "Unavailable".
+        const unavailable = screen.root.findAll((node) => typeof node.props?.testID === 'string'
+            && node.props.testID.startsWith('scope-more-settings-session-') && node.props.testID.endsWith('-unavailable'));
+        expect(unavailable.map((node) => node.props.testID)).toEqual([]);
+    });
+
+    it('lists every Session field a step inherits in More settings, the tool policy included', async () => {
+        const screen = await renderScreen(<WorkflowMoreSettings draftStore={createWorkflowEditorReadable(draftWith())} onChange={() => {}}
+            documentEditable authoringFacts={facts()} testIDPrefix="scope" />);
+        await screen.pressByTestIdAsync('scope-more-settings-toggle');
+        expect(screen.findByTestId('scope-more-settings-session-allowedTools-input')).not.toBeNull();
+        expect(screen.findByTestId('scope-more-settings-session-unlistedTools')
+            ?? screen.findByTestId('scope-more-settings-session-unlistedTools-unavailable')).not.toBeNull();
+    });
+
+    it('resets a changed step field through its own chip picker', async () => {
+        const changed = vi.fn();
+        const screen = await renderScreen(<harness.WorkflowInspector subject={{ kind: 'block', blockId: 'analyze' }} presentation="popover"
+            draft={draftWith({ permissionMode: 'plan' })} testIDPrefix="step" onChange={changed} authoringFacts={facts()} />);
+        // The engine lives in the card header; the popover holds the remaining Session chips.
+        expect(screen.findByTestId('step-agent-row')).toBeNull();
+        expect(screen.findHostByTestId('step-control-permissionMode')?.props.accessibilityHint).toBe('workflows.page.changedForStep');
+        await screen.pressByTestIdAsync('step-control-permissionMode');
+        const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
+        const picker = screen.findAllByType(AgentInputChipPickerPopover).find(node => node.props.open);
+        expect(picker).toBeDefined();
+        await act(async () => { picker!.props.onSelect(picker!.props.options[0].id); });
+        const next = changed.mock.calls.at(-1)?.[0];
+        const step = next.blocks.find((block: { id: string }) => block.id === 'analyze');
+        expect(Object.hasOwn(step.execution ?? {}, 'permissionMode')).toBe(false);
+    });
+
+    it('renders an editable built-in Action step without triggering eager Action catalog discovery', async () => {
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const { WORKFLOW_STEP_ACTION_CATALOG_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const unrelated = getActionSpec('teams.archive');
+        const deferred = Object.getOwnPropertyDescriptor(unrelated, 'inputHints')?.get;
+        const block = { kind: 'action' as const, id: 'cmd', actionId: 'machines.command.run', input: {
+            command: { kind: 'literal' as const, value: 'echo ok' },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'builtin-action', name: 'Built-in Action',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
+            composerScope={{ kind: 'machine', machineId: 'machine-a', serverId }}
+            ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="editor" />);
+        expect(screen.findByTestId('editor-action-cmd-field-command')).not.toBeNull();
+        expect(machineRpc).not.toHaveBeenCalled();
+        expect(readCachedDaemonMergedProjectionCacheEntry({
+            machineId: 'machine-a', serverId, sections: WORKFLOW_STEP_ACTION_CATALOG_SECTIONS,
+        })?.workflowActionCatalog.current ?? null).toBeNull();
+        if (typeof deferred === 'function') {
+            expect(Object.getOwnPropertyDescriptor(unrelated, 'inputHints')?.get).toBe(deferred);
+        }
+    });
+
+    it('defers Action trigger catalog discovery until the Action picker opens', async () => {
+        const { WorkflowTriggerBlock } = await import('../triggers/WorkflowTriggerBlock');
+        const { readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const { WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const screen = await renderScreen(<WorkflowTriggerBlock
+            testID="trigger"
+            title="Before running a command"
+            when={{ kind: 'action', phase: 'before', actionIds: ['machines.command.run'] }}
+            incomplete={false}
+            startOptions={[]}
+            machineId="machine-a"
+            serverId={serverId}
+            onChangeWhen={() => {}}
+            onSelectStart={() => {}}
+            onRemove={() => {}}
+        />);
+        expect(machineRpc).not.toHaveBeenCalled();
+        expect(readCachedDaemonMergedProjectionCacheEntry({
+            machineId: 'machine-a', serverId, sections: WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS,
+        })?.workflowActionCatalog.current ?? null).toBeNull();
+        await screen.pressByTestIdAsync('trigger-action.trigger');
+        await waitForHomeGovernance(() => expect(machineRpc).toHaveBeenCalled());
     });
 });

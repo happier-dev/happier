@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApprovalRequestV1Schema, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
+import { ApprovalRequestV1Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { Platform } from 'react-native';
 import { encodeBase64 } from '@/encryption/base64';
 import { Encryption } from '@/sync/encryption/encryption';
@@ -31,7 +32,7 @@ describe('background artifact decryption', () => {
         const codec = new ArtifactEncryption(key);
         const artifact: Artifact = { id: '11111111-1111-4111-8111-111111111111', ownerAccountId: 'owner', access: 'owner',
             encryptionMode: 'e2ee', header: await codec.encryptHeader({ title: 'Exact receipt' }),
-            body: await codec.encryptBody({ body: 'receipt body' }), dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
+            body: await codec.encryptBody({ body: 'receipt body' }), dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         const census = { artifactId: artifact.id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
             dataEncryptionKey: artifact.dataEncryptionKey, callerDataEncryptionKey: artifact.dataEncryptionKey, recipients: [] };
@@ -50,13 +51,13 @@ describe('background artifact decryption', () => {
             }
         } finally { controller.abort(); Object.defineProperty(Platform, 'OS', previousPlatform); }
     });
-    it.each(['new', 'update'] as const)('repairs a transient %s socket decrypt through artifact invalidation without publishing a lock or a raw toast', async kind => {
+    it.each(['new', 'update', 'missing-key'] as const)('requests exact-id repair for a %s socket decrypt failure without publishing a lock or a raw toast', async kind => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(38));
         const worker = createFakeCryptoWorker();
         vi.spyOn(worker, 'decryptDataKeyEnvelopeV1').mockRejectedValue(new Error('native crypto worker timed out'));
         encryption.configureNativeCryptoWorker({ worker, routing: { mode: 'require', minPayloadBytes: 0 } });
         const key = new Uint8Array(32).fill(39);
-        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key));
+        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }));
         const artifactId = '11111111-1111-4111-8111-111111111111';
         const header = await new ArtifactEncryption(key).encryptHeader({ title: 'Kept document' });
         const invalidateArtifactsSync = vi.fn();
@@ -74,14 +75,14 @@ describe('background artifact decryption', () => {
                 await handleUpdateArtifactSocketUpdate({ artifactId, createdAt: 2, encryption,
                     provenance: 'pending ciphertext', provenanceDataEncryptionKey: dataEncryptionKey,
                     body: { version: 2, value: 'pending body' },
-                    artifactDataKeys: new Map([[artifactId, { dataKey: key, envelope: dataEncryptionKey }]]),
+                    artifactDataKeys: kind === 'missing-key' ? new Map() : new Map([[artifactId, { dataKey: key, envelope: dataEncryptionKey }]]),
                     getExistingArtifact: () => ({ id: artifactId, title: 'Kept document', isDecrypted: true,
                         headerVersion: 1, bodyVersion: 1, body: 'Kept content', seq: 1, createdAt: 1, updatedAt: 1, storageMode: 'e2ee' }),
                     updateArtifact: publish, invalidateArtifactsSync, log: { log: () => {} } });
             }
         } finally { Object.defineProperty(Platform, 'OS', previousPlatform); }
         expect(publish).not.toHaveBeenCalled();
-        expect(invalidateArtifactsSync).toHaveBeenCalledOnce();
+        expect(invalidateArtifactsSync).toHaveBeenCalledExactlyOnceWith([artifactId]);
         expect(rawError).not.toHaveBeenCalled();
     });
     it('retains corrupt stored content as locked without writing to the raw error/toast channel', async () => {
@@ -91,8 +92,8 @@ describe('background artifact decryption', () => {
         const codec = new ArtifactEncryption(key);
         const artifact: Artifact = { id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
             header: await codec.encryptHeader({ title: 'Corrupt attribution' }),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
-            provenanceDataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })),
+            provenanceDataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })),
             provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: id, bodyVersion: 1, dataKey: key,
                 provenance: { savedBy: { kind: 'person', accountId: 'owner' } } }),
             headerVersion: 1, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 1 };
@@ -117,8 +118,8 @@ describe('background artifact decryption', () => {
             const id = `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`;
             return { id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
                 header: index === 0 ? profileHeader : header, body, headerVersion: 1, bodyVersion: 1,
-                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
-                provenanceDataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(privateKey)),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })),
+                provenanceDataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(privateKey, { suite: 'legacy', purpose: 'artifact' })),
                 provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: id, bodyVersion: 1,
                     dataKey: privateKey, provenance: { savedBy: { kind: 'person', accountId: 'owner' } } }),
                 seq: index, createdAt: index, updatedAt: index };
@@ -172,13 +173,13 @@ describe('background artifact decryption', () => {
         const key = new Uint8Array(32).fill(35);
         const artifact: Artifact = { id: '11111111-1111-4111-8111-111111111111', ownerAccountId: 'owner', access: 'owner',
             encryptionMode: 'e2ee', header: await new ArtifactEncryption(key).encryptHeader({ title: 'Retryable' }),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         const rawError = vi.spyOn(console, 'error').mockImplementation(() => {});
         const applied: DecryptedArtifact[][] = [];
-        const attempts = vi.fn(() => fetchAndApplyArtifactsList({ credentials: { token: 't' }, encryption,
+        const attempts = vi.fn(async () => { await fetchAndApplyArtifactsList({ credentials: { token: 't' }, encryption,
             artifactDataKeys: new Map(), request: async () => Response.json([artifact]),
-            applyArtifacts: artifacts => applied.push(artifacts) }));
+            applyArtifacts: artifacts => applied.push(artifacts) }); });
         const owner = new InvalidateSync(attempts, { backoff: { minDelayMs: 0, maxDelayMs: 0, maxFailureCount: 2 } });
         try { await owner.invalidateAndAwait(); } finally {
             owner.stop();

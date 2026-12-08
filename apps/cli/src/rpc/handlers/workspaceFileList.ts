@@ -2,11 +2,12 @@ import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { run as runRipgrep } from '@/integrations/ripgrep/index';
 import type { FilesystemAccessPolicy } from './fileSystem/accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPath } from './fileSystem/accessPolicy/filesystemPathAuthorization';
-import { DaemonWorkspaceFileListRequestSchema, WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES, WORKSPACE_FILE_LIST_MAX_RESULTS } from '@happier-dev/protocol/machines/workspaceFiles';
+import { DaemonWorkspaceFileListRequestSchema, WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
 import type { DaemonWorkspaceFileListResponse } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSafeRelativeWorkspacePath, workspaceFileExclusionArguments } from './workspaceFilePaths';
 import { logger } from '@/ui/logger';
+import { listWorkspaceFolders } from './workspaceFolderList';
 
 
 function escapeRipgrepGlob(input: string): string {
@@ -20,11 +21,12 @@ function escapeRipgrepGlob(input: string): string {
         .replace(/\}/g, '\\}');
 }
 
-function buildWorkspaceFileListArguments(query: string | undefined, includeHidden: boolean): string[] {
+function buildWorkspaceFileListArguments(query: string | undefined, includeHidden: boolean, maxDepth: number | undefined): string[] {
     const args = [
         '--no-config',
         '--files',
         ...(includeHidden ? ['--hidden'] : []),
+        ...(maxDepth === undefined ? [] : ['--max-depth', String(maxDepth)]),
         // Native line buffering flushes each filename before traversal completes.
         '--line-buffered',
     ];
@@ -43,7 +45,7 @@ function buildWorkspaceFileListArguments(query: string | undefined, includeHidde
 function selectBoundedPaths(input: Readonly<{
     stdout: string;
     stdoutTruncated: boolean;
-    limit: number;
+    limit?: number;
 }>): Readonly<{ paths: string[]; truncated: boolean }> {
     const rawPaths = input.stdout.split('\n');
     // A byte limit or deadline can bisect the final record. Even a normal exit
@@ -60,7 +62,7 @@ function selectBoundedPaths(input: Readonly<{
             truncated = true;
             continue;
         }
-        if (paths.length >= input.limit) {
+        if (input.limit !== undefined && paths.length >= input.limit) {
             truncated = true;
             break;
         }
@@ -98,10 +100,30 @@ export function registerWorkspaceFileListHandler(
             });
             if (!authorization.valid) return { ok: false, errorCode: 'path_not_allowed' };
 
+            const deadlineAtMs = parsed.data.budgetMs === undefined ? undefined
+                : (context?.requestStartedAtMs ?? Date.now()) + parsed.data.budgetMs;
             try {
+                context?.signal.throwIfAborted();
+                if (parsed.data.resultType === 'folder') {
+                    const startedAtMs = Date.now();
+                    const folders = await listWorkspaceFolders({
+                        rootPath: authorization.resolvedPath,
+                        query: parsed.data.query ?? '',
+                        includeHidden: parsed.data.includeHidden === true,
+                        ...(parsed.data.limit === undefined ? {} : { limit: parsed.data.limit }),
+                        ...(parsed.data.maxDepth === undefined ? {} : { maxDepth: parsed.data.maxDepth }),
+                        ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
+                        ...(context?.signal ? { signal: context.signal } : {}),
+                    });
+                    // Counts only: what the page cost and whether it is complete; never paths.
+                    logger.infoFile('[WORKSPACE FILE LIST] Folder search', { scannedDirectories: folders.scannedDirectories,
+                        matched: folders.paths.length, truncated: folders.truncated, elapsedMs: Date.now() - startedAtMs });
+                    return { ok: true, paths: folders.paths, truncated: folders.truncated };
+                }
                 const result = await runRipgrep(buildWorkspaceFileListArguments(
                     parsed.data.query,
                     parsed.data.includeHidden === true,
+                    parsed.data.maxDepth,
                 ), {
                     cwd: authorization.resolvedPath,
                     ...(context?.signal ? { signal: context.signal } : {}),
@@ -110,10 +132,9 @@ export function registerWorkspaceFileListHandler(
                     // only OS codes are retained in the file log, never paths/prose.
                     maxStderrBytes: WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES,
                     terminateOnStdoutLimit: true,
-                    ...(parsed.data.budgetMs === undefined ? {} : {
-                        deadlineAtMs: (context?.requestStartedAtMs ?? Date.now()) + parsed.data.budgetMs,
-                    }),
+                    ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
                 });
+                context?.signal.throwIfAborted();
                 if (result.deadlineExceeded) logger.infoFile('[WORKSPACE FILE LIST] Budget exhausted');
                 if (result.exitCode === 127) return { ok: false, errorCode: 'ripgrep_unavailable' };
                 const osErrorCodes = [...new Set([...result.stderr.matchAll(/\(os error (\d+)\)/gu)]
@@ -128,7 +149,7 @@ export function registerWorkspaceFileListHandler(
                     // Exit 2 includes traversal failures (for example an unreadable
                     // sibling). Usable paths remain valid, but coverage is partial.
                     stdoutTruncated: result.stdoutTruncated === true || result.exitCode === 2,
-                    limit: parsed.data.limit ?? WORKSPACE_FILE_LIST_MAX_RESULTS,
+                    limit: parsed.data.limit,
                 });
                 if (result.exitCode !== 0 && !isEmptyResult && !result.stdoutTruncated) {
                     if (result.exitCode !== 2 || (bounded.paths.length === 0 && !traversalIncomplete)) {
@@ -141,8 +162,13 @@ export function registerWorkspaceFileListHandler(
                 };
             } catch (error) {
                 if (context?.signal?.aborted || isAbortError(error)) throw error;
-                if (error instanceof Error && 'code' in error && error.code === 'WORKSPACE_ROOT_NOT_FOUND') {
+                if (error instanceof Error && 'code' in error && (error.code === 'WORKSPACE_ROOT_NOT_FOUND'
+                    || (parsed.data.resultType === 'folder' && (error.code === 'ENOENT' || error.code === 'ENOTDIR')))) {
                     return { ok: false, errorCode: 'root_not_found' };
+                }
+                if (parsed.data.resultType === 'folder') {
+                    return { ok: false, errorCode: error instanceof Error && 'code' in error
+                        && (error.code === 'EACCES' || error.code === 'EPERM') ? 'path_not_allowed' : 'ripgrep_failed' };
                 }
                 return { ok: false, errorCode: 'ripgrep_unavailable' };
             }

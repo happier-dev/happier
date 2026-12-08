@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +14,11 @@ import type {
     SelectionListVirtualizedOptionSource,
 } from '../_types';
 
-afterEach(() => act(() => setReducedMotionPreferenceOverride(null)));
+const initialPlatform = Platform.OS;
+afterEach(() => {
+    Platform.OS = initialPlatform;
+    act(() => setReducedMotionPreferenceOverride(null));
+});
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -28,12 +33,16 @@ const scrollToOffset = vi.fn();
 
 const { module: capturedLegendList, state: legendListState } = createCapturingLegendListMock({
     renderItems: true,
+    renderItemLimit: 2,
     refHandle: { scrollToIndex, scrollToOffset },
 });
 
-vi.mock('@legendapp/list/react-native', () => ({
+vi.mock('@legendapp/list/react-native', async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
     LegendList: capturedLegendList.LegendList,
 }));
+
+const { SelectionListBody } = await import('../SelectionListBody');
 
 function makeOptions(count: number, prefix: string): ReadonlyArray<SelectionListOption> {
     return Array.from({ length: count }, (_, i) => ({
@@ -101,6 +110,7 @@ function buildDirectSource(): SelectionListVirtualizedOptionSource {
         stateKey: 'direct-v1',
         getOption: (index) => options[index]!,
         getOptionId: (index) => options[index]?.id ?? '',
+        findItemIndexByOptionIndex: index => index >= 0 && index < options.length ? index : -1,
         findOptionIndexById: (id) => options.findIndex((option) => option.id === id),
         getFirstFocusableOptionIndex: () => 0,
         getNextFocusableOptionIndex: (current, direction) => (
@@ -119,6 +129,75 @@ function buildDirectSource(): SelectionListVirtualizedOptionSource {
  * header offsets) so the focused row is centered in the viewport.
  */
 describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', () => {
+    it('reveals the actual cell offset inside a tall column block, including cells laid out after focus', async () => {
+        Platform.OS = 'ios';
+        const plan: ReadonlyArray<SectionRenderPlan> = [{ id: 'models', options: makeOptions(50, 'model'), virtualization: 'force' }];
+        const props = { step: buildBodyStep(), rootTestID: 'sl', selectedOptionIds: new Set<string>(), plan,
+            columnCount: 2, declaresColumns: true, listboxId: 'listbox', onSelect() {}, onPushStep() {} };
+        const screen = await renderScreen(<SelectionListBody {...props} focusedOptionId="model-48" scrollTargetOptionId="model-48" />);
+        legendListState.props?.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 400 } } });
+        const last = screen.findByTestId('sl:root:option-wrapper:model-48')!;
+        // The option is inside a cell frame stacked 1,440px down the first column.
+        let cellFrame = last.parent;
+        while (cellFrame && !(typeof cellFrame.type === 'string' && typeof cellFrame.props.onLayout === 'function')) cellFrame = cellFrame.parent;
+        if (!cellFrame) throw new Error('Missing cell layout frame');
+        const lastCellFrame = cellFrame;
+        await act(async () => {
+            last.props.onLayout?.({ nativeEvent: { layout: { y: 0, height: 60 } } });
+            lastCellFrame.props.onLayout?.({ nativeEvent: { layout: { y: 1440, height: 60 } } });
+        });
+        expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 1, viewPosition: 0, viewOffset: -1440, animated: true });
+        scrollToIndex.mockClear();
+        await screen.update(<SelectionListBody {...props} focusedOptionId="model-0" scrollTargetOptionId="model-0" />);
+        const first = screen.findByTestId('sl:root:option-wrapper:model-0')!;
+        await act(async () => { first.props.onLayout?.({ nativeEvent: { layout: { y: 0, height: 60 } } }); });
+        expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 1, viewPosition: 0, viewOffset: 0, animated: true });
+        // A label refresh does not cause native layout events for unchanged cell geometry.
+        const refreshedPlan = [{ ...plan[0]!, options: plan[0]!.options.map(option => ({ ...option, label: `Updated ${option.label}` })) }];
+        scrollToIndex.mockClear();
+        await screen.update(<SelectionListBody {...props} plan={refreshedPlan} focusedOptionId="model-0" scrollTargetOptionId="model-0" />);
+        const refreshedFirst = screen.findByTestId('sl:root:option-wrapper:model-0')!;
+        await act(async () => { refreshedFirst.props.onLayout?.({ nativeEvent: { layout: { y: 20, height: 60 } } }); });
+        expect(scrollToIndex).not.toHaveBeenCalled();
+        scrollToIndex.mockClear();
+        await screen.update(<SelectionListBody {...props} plan={refreshedPlan} focusedOptionId="model-48" scrollTargetOptionId="model-48" />);
+        expect(scrollToIndex).toHaveBeenLastCalledWith({ index: 1, viewPosition: 0, viewOffset: -1440, animated: true });
+        await screen.update(<SelectionListBody {...props} plan={refreshedPlan} focusedOptionId="model-0" scrollTargetOptionId="model-0" />);
+        scrollToIndex.mockClear();
+        const reorderedPlan = [{ ...plan[0]!, options: [...plan[0]!.options].reverse() }];
+        await screen.update(<SelectionListBody {...props} plan={reorderedPlan} focusedOptionId="model-0" scrollTargetOptionId="model-0" />);
+        const moved = screen.findByTestId('sl:root:option-wrapper:model-0')!;
+        await act(async () => { moved.props.onLayout?.({ nativeEvent: { layout: { y: 1440, height: 60 } } }); });
+        expect(scrollToIndex).not.toHaveBeenCalled();
+    });
+    it('reveals the last of 54,935 source rows without scanning structural items', async () => {
+        const { SelectionListBody } = await import('../SelectionListBody');
+        let kindReads = 0;
+        const items: SelectionListVirtualizedOptionSource['items'] = Array.from({ length: 54_935 }, (_, index) => ({
+            get kind() { kindReads += 1; return 'option' as const; },
+            key: `indexed-${index}`, optionIndex: index, positionInSet: index + 1,
+        }));
+        const source: SelectionListVirtualizedOptionSource = {
+            items, optionCount: items.length, stateKey: '',
+            getOption: index => ({ id: `indexed-${index}`, label: `File ${index}` }),
+            getOptionId: index => `indexed-${index}`,
+            findOptionIndexById: id => Number(id.slice('indexed-'.length)),
+            findItemIndexByOptionIndex: index => index,
+            getFirstFocusableOptionIndex: () => 0,
+            getNextFocusableOptionIndex: (index, direction) => Math.max(0, Math.min(items.length - 1, index + direction)),
+            isFocusableOptionIndex: index => index >= 0 && index < items.length,
+            getHeader: () => ({ id: 'files' }),
+        };
+        const props = { step: buildBodyStep(), rootTestID: 'sl', selectedOptionIds: new Set<string>(), plan: [],
+            virtualizedOptionSource: source, listboxId: 'listbox', onSelect() {}, onPushStep() {} };
+        const screen = await renderScreen(<SelectionListBody {...props} focusedOptionIndex={0} focusedOptionId="indexed-0" scrollTargetOptionId="indexed-0" />);
+        kindReads = 0;
+        scrollToIndex.mockClear();
+        await screen.update(<SelectionListBody {...props} focusedOptionIndex={54_934} focusedOptionId="indexed-54934" scrollTargetOptionId="indexed-54934" />);
+        expect(kindReads).toBeLessThanOrEqual(12); // Two native-boundary cells plus their semantic wrappers.
+        expect(scrollToIndex).toHaveBeenCalledWith({ index: 54_934, viewPosition: 0.5, animated: true });
+    });
+
     beforeEach(() => {
         setReducedMotionPreferenceOverride(false);
         scrollToIndex.mockClear();
@@ -133,7 +212,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
                 rootTestID="sl"
                 selectedOptionIds={new Set<string>()}
                 plan={buildMultiSectionPlan()}
-                focusedOptionId={null}
+                focusedOptionId={null} scrollTargetOptionId={null}
                 listboxId="listbox"
                 onSelect={() => {}}
                 onPushStep={() => {}}
@@ -146,7 +225,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
                 rootTestID="sl"
                 selectedOptionIds={new Set<string>()}
                 plan={buildMultiSectionPlan()}
-                focusedOptionId="second-4"
+                focusedOptionId="second-4" scrollTargetOptionId="second-4"
                 listboxId="listbox"
                 onSelect={() => {}}
                 onPushStep={() => {}}
@@ -169,7 +248,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
                 rootTestID="sl"
                 selectedOptionIds={new Set<string>()}
                 plan={buildMixedSectionPlan()}
-                focusedOptionId={null}
+                focusedOptionId={null} scrollTargetOptionId={null}
                 listboxId="listbox"
                 onSelect={() => {}}
                 onPushStep={() => {}}
@@ -181,7 +260,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
                 rootTestID="sl"
                 selectedOptionIds={new Set<string>()}
                 plan={buildMixedSectionPlan()}
-                focusedOptionId="provider-10"
+                focusedOptionId="provider-10" scrollTargetOptionId="provider-10"
                 listboxId="listbox"
                 onSelect={() => {}}
                 onPushStep={() => {}}
@@ -204,7 +283,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
                 rootTestID="sl"
                 selectedOptionIds={new Set<string>()}
                 plan={buildMultiSectionPlan()}
-                focusedOptionId="second-4"
+                focusedOptionId="second-4" scrollTargetOptionId="second-4"
                 listboxId="listbox"
                 onSelect={() => {}}
                 onPushStep={() => {}}
@@ -234,7 +313,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
                 selectedOptionIds={new Set<string>()}
                 plan={[]}
                 virtualizedOptionSource={source}
-                focusedOptionId="direct-5"
+                focusedOptionId="direct-5" scrollTargetOptionId="direct-5"
                 focusedOptionIndex={5}
                 listboxId="listbox"
                 onSelect={() => {}}
@@ -264,7 +343,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
                 rootTestID="sl"
                 selectedOptionIds={new Set<string>()}
                 plan={buildMultiSectionPlan()}
-                focusedOptionId={null}
+                focusedOptionId={null} scrollTargetOptionId={null}
                 listboxId="listbox"
                 onSelect={() => {}}
                 onPushStep={() => {}}
@@ -276,7 +355,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
                 rootTestID="sl"
                 selectedOptionIds={new Set<string>()}
                 plan={buildMultiSectionPlan()}
-                focusedOptionId="second-4"
+                focusedOptionId="second-4" scrollTargetOptionId="second-4"
                 listboxId="listbox"
                 onSelect={() => {}}
                 onPushStep={() => {}}

@@ -6,6 +6,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./happier-plugin-ui/connected-account-authentication": {
+      "happier-source": "./src/connectedAccounts/account.ts",
+      "default": "./dist/connectedAccounts/account.js"
+    },
     ".": {
       "happier-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
@@ -29,7 +33,7 @@
   },
   "files": [
     "dist",
-    ".happier-plugin",
+    ".happier-plugin", ".happier-plugin-build",
     "package.json",
     "assets"
   ],
@@ -44,7 +48,8 @@
     "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@happier-dev/plugin-sdk": "0.0.0"
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "smol-toml": "^1.9.0"
   },
   "devDependencies": {
     "typescript": "^5.9.2",

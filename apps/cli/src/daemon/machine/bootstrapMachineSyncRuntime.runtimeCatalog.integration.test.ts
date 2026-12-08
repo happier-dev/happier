@@ -1,13 +1,3 @@
-import { createRequesterSessionCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
-import { access } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { readProcessIdentityByPid } from '../processIdentity';
-import { isSessionRunnerActive } from '../sessions/isSessionRunnerActive';
-import type { TrackedSession } from '../types';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { z } from 'zod/mini';
 import { describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import {
@@ -25,6 +15,7 @@ import {
     type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
 import type { ManagedConnectionState, ManagedConnectionPhase } from '@happier-dev/connection-supervisor';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const usageLimitRecoveryMutationCustodyMocks = vi.hoisted(() => {
     const handle = {
@@ -64,6 +55,7 @@ import { createLocalServicePreviewRoutes } from '@/daemon/local/services/preview
 import { createLocalServicePreviewRegistry } from '@/daemon/local/services/preview/registry';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { DEFAULT_MEMORY_SETTINGS } from '@/settings/memorySettings';
+import { RuntimeAuthRecoveryScheduler } from '../connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 
 import { buildUnavailableMemoryEmbeddingsDiagnostics } from '../memory/resolveOperationalMemoryEmbeddingsSettings';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
@@ -80,21 +72,39 @@ import type { SpawnSessionResult } from '@/rpc/handlers/registerSessionHandlers'
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture, createCompactSessionListRowFixture,
+    createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
-import { readSessionMarkerForPid, writeSessionMarker } from '../sessionRegistry';
+import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
+import { createRequesterSessionCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
+import { access } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readProcessIdentityByPid } from '../processIdentity';
+import { isSessionRunnerActive } from '../sessions/isSessionRunnerActive';
+import type { TrackedSession } from '../types';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol';
+import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { z } from 'zod/mini';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
-import { SessionFollowObserveInactiveResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
-import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher';
+import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
+import { SessionFollowObserveInactiveResponseV1Schema, SessionFollowObserveSourceRoutesRequestV1Schema, SessionFollowObserveSourceRoutesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher.testkit';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import type { SessionFollowRuleInvalidation } from '@/agent/runtime/session/follow/sessionFollowRuleCache';
 
 type ConnectedApiMachineForBootstrap = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
 
@@ -128,6 +138,7 @@ function requireManagedConnectionStateListener(
 function createVoiceInferenceWorkerHandle(): VoiceInferenceWorkerHandle {
     return {
         readProcessRoots: () => [],
+        getPublicModelPacks: async () => null,
         stop: vi.fn(async () => {}),
         getStatus: vi.fn(async () => ({
             serviceState: 'ready' as const,
@@ -140,6 +151,8 @@ function createVoiceInferenceWorkerHandle(): VoiceInferenceWorkerHandle {
         })),
         listModels: vi.fn(async () => []),
         getModelsStatus: vi.fn(async () => []),
+        resolveInstalledPack: async () => { throw new Error('test_pack_unavailable'); },
+        runBackgroundRemoval: async () => { throw new Error('test_background_removal_unavailable'); },
         warmModelPack: vi.fn(async () => {}),
         installModel: vi.fn(async () => ({
             packId: 'stt-pack',
@@ -262,19 +275,20 @@ describe('bootstrapMachineSyncRuntime', () => {
                 metadata: JSON.stringify({ machineId, path: homeDir, flavor: 'claude', claudeSessionId: `native-${id}`,
                     runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) }));
             const app = fastify();
-            app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
-                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+            app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }));
             // The later Session is deliberately on the next page: discovery must
             // continue while the first Session's physical startup is unresolved.
             app.get('/v2/sessions', async request => new URL(request.url, 'http://fixture').searchParams.has('cursor')
-                ? { sessions: [sessions[1]], nextCursor: null, hasNext: false }
-                : { sessions: [sessions[0]], nextCursor: 'next', hasNext: true });
+                ? { sessions: [createCompactSessionListRowFixture(sessions[1])], nextCursor: null, hasNext: false }
+                : { sessions: [createCompactSessionListRowFixture(sessions[0])], nextCursor: 'next', hasNext: true });
+            app.post('/v2/sessions/read-batch', async request => createSessionReadBatchResponseFixture({ request: request.body, sessions }));
             app.get('/v2/sessions/:sessionId', async request => ({ session: sessions.find(session => session.id === (request.params as { sessionId: string }).sessionId) }));
             app.get('/v2/sessions/:sessionId/pending', async request => ({ pending: [{
                 localId: `resume-${(request.params as { sessionId: string }).sessionId}`, messageRole: 'user',
                 requestedAction: { v: 1, kind: 'send_now' }, deliveryStatus: { status: 'queued' },
             }] }));
             app.post('/v2/sessions/:sessionId/follows/inactive-observations', async () => ({ ok: false, v: 1, error: 'forbidden' }));
+            app.post('/v2/follows/pending-receivers', async () => ({ ok: true, v: 1, sessionIds: [] }));
             const restoreHttp = installAxiosFastifyAdapter({ app, origin: new URL(resolveServerHttpBaseUrl()).origin });
             let connectOptions: { onConnect?: () => Promise<void> | void } | undefined;
             const transport = { ...createApiMachineTransportFixture(),
@@ -282,7 +296,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 connect: (options: typeof connectOptions) => { connectOptions = options; },
                 updateDaemonState: async () => 'published' as const, updateMachineMetadata: async () => 'published' as const,
                 emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
-                sendTransferRelayV2Envelope: vi.fn(), sendMachineLiveStreamRelayEnvelope: vi.fn(),
+                sendMachineLiveStreamRelayEnvelope: vi.fn(),
                 getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
                 requestSessionMessageReplyRecoveryForSession: async (sessionId: string) => {
                     effects.push(`requester:${sessionId}`);
@@ -372,12 +386,13 @@ describe('bootstrapMachineSyncRuntime', () => {
             const app = fastify();
             const homeRequests: string[] = [];
             app.addHook('onRequest', async request => { homeRequests.push(`${request.method} ${request.url}`); });
-            app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
-                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
-            app.get('/v2/sessions', async () => ({ sessions: [destination], nextCursor: null, hasNext: false }));
+            app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }));
+            app.get('/v2/sessions', async () => ({ sessions: [createCompactSessionListRowFixture(destination)], nextCursor: null, hasNext: false }));
+            app.post('/v2/sessions/read-batch', async request => createSessionReadBatchResponseFixture({ request: request.body, sessions: [destination] }));
             app.get(`/v2/sessions/${sessionId}`, async () => ({ session: destination }));
             app.get(`/v2/sessions/${sessionId}/messages/reply-capability`, async () => ({ v: 1, protocolVersions: [1] }));
             app.get(`/v2/sessions/${sessionId}/delivery-mutes`, async () => ({ scopes: [] }));
+            app.post('/v2/follows/pending-receivers', async () => ({ ok: true, v: 1, sessionIds: [sessionId] }));
             app.post(`/v2/sessions/${sessionId}/follows/inactive-observations`, async () => ({ ok: true, v: 1, sessionId, target,
                 currentSourceSessionIds: [], observations: [{ source: { kind: 'discussion', discussionId: 'discussion' }, destinationSessionId: sessionId, addressing,
                     policy: { preset: 'important' }, event: { kind: 'needs_you', type: 'decision', mode: 'wait' } }] }));
@@ -407,7 +422,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 setRPCHandlers: vi.fn(emptyMachineRpcLifecycleRegistration), registerLiveStreamRelayRoutes: vi.fn(),
                 connect: vi.fn((options: { onConnect?: () => Promise<void> | void }) => { connectOptions = options; }),
                 updateDaemonState: vi.fn(async () => 'published' as const), updateMachineMetadata: vi.fn(async () => 'published' as const),
-                emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(), sendTransferRelayV2Envelope: vi.fn(),
+                emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
                 sendMachineLiveStreamRelayEnvelope: vi.fn(), enqueueSessionPendingByMachine: enqueue,
                 getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({ invokeLocal: async () => ({ ok: true }) })),
             };
@@ -442,8 +457,13 @@ describe('bootstrapMachineSyncRuntime', () => {
             } finally { await retireMachineSyncRuntimeAttempt(runtime); restoreHttp(); await app.close(); }
         });
     });
-    it('resumes an absent Follow receiver without authored Pending on reconnect and daemon recreation', async () => {
+    it('admits the exact terminal Turn and resumes an absent Follow receiver on reconnect and daemon recreation', async ({ onTestFinished }) => {
+        const channel = await createRequesterCurrentnessSocketHarness();
+        onTestFinished(() => channel.close());
         await withConfiguredDaemonTestHome({ prefix: 'bootstrap-follow-wake-' }, async ({ homeDir }) => {
+            const agentRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+                runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+            onTestFinished(async () => { await agentRuntime.dispose(); await pluginReloadController.shutdown(); });
             const accountId = 'follow-wake-account';
             const machineId = 'follow-wake-machine';
             const destinationSessionId = 'c123456789012345678901234';
@@ -455,27 +475,75 @@ describe('bootstrapMachineSyncRuntime', () => {
                 runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
             let destination = createSessionRecordFixture({ id: destinationSessionId, encryptionMode: 'plain',
                 metadata: JSON.stringify(metadata), metadataLayoutVersion: 0, active: false, pendingCount: 0 });
+            // #52 replayed receiver-demand hints for 1,981 distinct Sessions;
+            // only the destination below has pending Follow work.
+            const otherSessions = Array.from({ length: 1980 }, (_, index) => createSessionRecordFixture({
+                id: `c${String(index + 1000).padStart(23, '0')}`, encryptionMode: 'plain',
+                metadata: JSON.stringify(metadata), metadataLayoutVersion: 0, active: false, pendingCount: 0,
+            }));
+            const recoveryRequests: string[] = [];
+            let pendingReceiverReads = 0;
+            let pendingReceiverIds = [destinationSessionId];
+            let sourceTurnId = 'failed-source-turn';
             const source = createSessionRecordFixture({ id: sourceSessionId, encryptionMode: 'plain',
                 metadata: JSON.stringify({ machineId, path: homeDir, flavor: 'claude' }),
                 ownerAccountId: accountId,
-                metadataLayoutVersion: 0, latestTurnId: 'failed-source-turn', latestTurnStatus: 'failed' });
+                metadataLayoutVersion: 0, latestTurnId: sourceTurnId, latestTurnStatus: 'failed' });
             const observation = { sourceSessionId, destinationSessionId, relation: 'manager', attachedAt: 1,
                 policy: { preset: 'important' }, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
-                observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, turn: { id: 'failed-source-turn', status: 'failed' } } };
+                observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, turn: { id: sourceTurnId, status: 'failed' } } };
+            const publishSourceTurn = (turnId: string) => {
+                sourceTurnId = turnId;
+                source.latestTurnId = turnId;
+                observation.observed.turn.id = turnId;
+            };
             const observationReads: unknown[] = [];
             const acknowledged: unknown[] = [];
+            const admittedTurns: ReturnType<typeof SessionFollowInputV1Schema.parse>[] = [];
             let listReads = 0;
             let homeAvailable = true;
             let targetAdmitted = true;
             let holdDuringHydration = false;
             const explicitStop = { v: 1, cause: 'explicit_stop', requestId: 'held-follow', requestedAtMs: 1 };
             const app = fastify();
-            app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
-                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
-            app.get('/v2/account/session-follow-rules', async () => ({ rules: [] }));
+            const followHomeRequests: string[] = [];
+            let receiverHintBase = -(otherSessions.length + 1);
+            let liveReceiverHintOnly = false;
+            app.addHook('onRequest', async request => { followHomeRequests.push(`${request.method} ${request.url}`); });
+            app.get('/v1/account/profile', async () => ({ id: accountId }));
+            app.get('/v2/changes', async request => {
+                const after = Number((request.query as { after?: string }).after ?? 0);
+                const changes = [destinationSessionId, ...(liveReceiverHintOnly ? [] : otherSessions.map(session => session.id))]
+                    .map((sessionId, index) => ({ cursor: receiverHintBase + index + 1, kind: 'account',
+                        entityId: buildSessionFollowReceiverChangeEntityIdV1(sessionId), changedAt: 1, hint: null }))
+                    .filter(change => change.cursor > after).slice(0, 200);
+                return { changes, nextCursor: changes.at(-1)?.cursor ?? after };
+            });
+            app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }));
+            app.get('/v2/account/session-follow-rules', async () => ({ rules: [{
+                ruleId: 'source-discovery', version: 1, receiver: { kind: 'session', sessionId: destinationSessionId },
+                sources: [{ sourceSessionId, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1 }],
+                content: { t: 'plain', v: { v: 1, enabled: true,
+                    filter: normalizeSessionListFilterV1({ homeServerIds: [target.homeId], scope: 'all_accessible',
+                        show: 'sessions', startedBy: ['you', 'agents', 'triggers'] }), policy: { preset: 'important' } } },
+            }] }));
             app.get('/v2/account/session-follow-preferences', async () => ({ assigned: false, direct: false, team: false, group: false }));
             app.get(`/v2/sessions/${destinationSessionId}/follows/sessions`, async () => ({ sources: [] }));
-            app.get('/v2/sessions', async () => { listReads += 1; return { sessions: [destination], nextCursor: null, hasNext: false }; });
+            app.get(`/v2/sessions/${destinationSessionId}/delivery-mutes`, async () => ({ scopes: [] }));
+            app.get('/v2/sessions', async () => { listReads += 1; return {
+                sessions: [destination, ...otherSessions].map(createCompactSessionListRowFixture), nextCursor: null, hasNext: false,
+            }; });
+            app.post('/v2/sessions/read-batch', async request => createSessionReadBatchResponseFixture({
+                request: request.body, sessions: [destination, ...otherSessions],
+            }));
+            app.post('/v2/follows/pending-receivers', async () => {
+                pendingReceiverReads += 1;
+                return { ok: true, v: 1, sessionIds: pendingReceiverIds };
+            });
+            app.post('/v2/sessions/:sessionId/follows/inactive-observations', async request => {
+                recoveryRequests.push((request.params as { sessionId: string }).sessionId);
+                return { ok: false, v: 1, error: 'forbidden' };
+            });
             app.get(`/v2/sessions/${destinationSessionId}`, async () => ({ session: destination }));
             app.get(`/v2/sessions/${sourceSessionId}`, async () => {
                 if (holdDuringHydration) destination = { ...destination,
@@ -484,7 +552,27 @@ describe('bootstrapMachineSyncRuntime', () => {
             });
             app.get(`/v1/sessions/${sourceSessionId}/messages`, async () => ({ messages: [], hasMore: false,
                 nextBeforeSeq: null, nextAfterSeq: null }));
+            // Home HTTP is the boundary: terminal recovery now verifies one
+            // Turn original and uses ordinary generated Pending before resume.
+            app.post(`/v2/sessions/${sourceSessionId}/follows/occurrence-routes`, async request => {
+                expect(SessionFollowObserveSourceRoutesRequestV1Schema.parse(request.body)).toEqual({
+                    v: 1, destinationSessionId, sourceTurn: { id: sourceTurnId, status: 'failed' },
+                });
+                return SessionFollowObserveSourceRoutesResponseV1Schema.parse({ ok: true, v: 1,
+                    sourceSessionId, routes: [observation] });
+            });
+            app.post(`/v2/sessions/${destinationSessionId}/pending`, async request => {
+                const body = request.body;
+                if (!body || typeof body !== 'object') throw new Error('Missing generated Follow input');
+                const delivery = SessionFollowInputV1Schema.parse(Reflect.get(body, 'followDeliveryV1'));
+                expect(delivery).toEqual({ v: 1, delivery: 'wake', event: { kind: 'failed_or_stopped' },
+                    original: { sourceSessionId, sourceTurn: { id: sourceTurnId, status: 'failed' } } });
+                admittedTurns.push(delivery);
+                return { didWrite: true };
+            });
             app.post(`/v2/sessions/${destinationSessionId}/follows/inactive-observations`, async (request, reply) => {
+                recoveryRequests.push(destinationSessionId);
+                expect(request.headers['x-happier-request-purpose']).toBe('session-follow:receiver-recovery');
                 observationReads.push(request.body);
                 if (!homeAvailable) return reply.code(503).send({ error: 'unavailable' });
                 if (!targetAdmitted) return { ok: false, v: 1, error: 'forbidden' };
@@ -500,10 +588,16 @@ describe('bootstrapMachineSyncRuntime', () => {
             try {
                 // Recreate only the daemon composition; durable Home observations stay unchanged.
                 for (let daemonAttempt = 0; daemonAttempt < 2; daemonAttempt += 1) {
+                    destination = { ...destination, active: false };
                     let running = false;
                     let requesterUnavailable = false;
                     let changedSession: Parameters<ConnectedApiMachineForBootstrap['onSessionChanged']>[0] | undefined;
+                    let followChanged: Parameters<ConnectedApiMachineForBootstrap['onSessionFollowRulesChanged']>[0] | undefined;
                     let connectOptions: { onConnect?: () => Promise<void> | void } | undefined;
+                    let invalidateRules: ((change?: SessionFollowRuleInvalidation) => void) | undefined;
+                    const feed = new ApiMachineClient(credentials.token, { id: machineId, encryptionMode: 'plain',
+                        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+                    feed.onConnectedServicesProjection(async () => {});
                     const transport = { ...createApiMachineTransportFixture(),
                         setRPCHandlers: vi.fn(emptyMachineRpcLifecycleRegistration), registerLiveStreamRelayRoutes: vi.fn(),
                         connect: vi.fn((options: { onConnect?: () => Promise<void> | void }) => { connectOptions = options; }),
@@ -513,8 +607,14 @@ describe('bootstrapMachineSyncRuntime', () => {
                             changedSession = listener;
                             return () => { changedSession = undefined; };
                         }),
+                        onSessionFollowRulesChanged: vi.fn((listener: NonNullable<typeof followChanged>) => {
+                            // The bootstrap also registers the Discussion event presenter.
+                            followChanged ??= listener;
+                            const stop = feed.onSessionFollowRulesChanged(listener);
+                            return () => { stop(); followChanged = undefined; };
+                        }),
                         emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
-                        sendTransferRelayV2Envelope: vi.fn(), sendMachineLiveStreamRelayEnvelope: vi.fn(),
+                        sendMachineLiveStreamRelayEnvelope: vi.fn(),
                         getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({ invokeLocal: async () => ({ ok: true }) })),
                     };
                     // Machine socket and process spawn are external boundaries; scan, admission,
@@ -525,12 +625,14 @@ describe('bootstrapMachineSyncRuntime', () => {
                         expect(options.executionAuthorization).toBeUndefined();
                         launches.push(destinationSessionId);
                         running = true;
+                        destination = { ...destination, active: true };
                         return { type: 'success', sessionId: destinationSessionId };
                     };
                     const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId, credentials, serverId: target.homeId,
                         serverHttpBaseUrl: new URL(resolveServerHttpBaseUrl()).origin, machineId, installationId,
                         signal: new AbortController().signal, isCurrent: async () => !requesterUnavailable,
-                        subscribeInvalidation: () => () => {}, spawnSession: spawn, isSessionAlreadyRunning: async () => running,
+                        subscribeInvalidation: listener => { invalidateRules = listener; return () => { invalidateRules = undefined; }; },
+                        spawnSession: spawn, isSessionAlreadyRunning: async () => running,
                         resolveSourceKeyContext: async () => ({ serverIdentityId: target.homeId, authority: 'account_automation', surface: 'api' }),
                         isPersonalCurrent: () => false, dispatchPersonal: async () => {} });
                     const runtime = await bootstrapMachineSyncRuntime({
@@ -546,9 +648,14 @@ describe('bootstrapMachineSyncRuntime', () => {
                         spawnSession: async () => { throw new Error('Automatic Follow must not use person Resume'); },
                         stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => running,
                         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: target.homeId, machineId }),
-                        dispatchSessionFollowOccurrence: async request => 'observations' in request
-                            ? await dispatcher.dispatchReceiverRange(request)
-                            : { coveredEvents: [], receiverSessionIds: [] },
+                        dispatchSessionFollowOccurrence: async request => {
+                            if ('observations' in request) return dispatcher.dispatchReceiverRange(request);
+                            if ('sourceSessionIdChanged' in request) return {
+                                receiverSessionIds: await dispatcher.readReceiverSessionIds(request.sourceSessionIdChanged),
+                            };
+                            if ('accountFollowSourcesChanged' in request) return dispatcher.dispatchAccountSourceRange(request.accountFollowSourcesChanged);
+                            throw new Error('Unexpected Follow request in receiver recovery');
+                        },
                         readRequesterSessionCredentialBindings: async () => ({ status: 'ready', bindings: requesterUnavailable ? [{
                             sessionId: destinationSessionId, attribution: { serverId: 'requester-home', accountId: 'requester-account', machineId, installationId },
                         }] : [] }),
@@ -561,33 +668,75 @@ describe('bootstrapMachineSyncRuntime', () => {
                     });
                     try {
                         if (!connectOptions?.onConnect) throw new Error('Machine connect callback missing');
+                        const reconnect = async () => {
+                            const before = recoveryRequests.length;
+                            const beforeList = pendingReceiverReads;
+                            // The real Account feed publishes its continuity reset before recovery.
+                            invalidateRules?.({ full: true, continuityReset: true });
+                            receiverHintBase += otherSessions.length + 1;
+                            await (feed as unknown as { syncChangesOnConnect(options: { reason: 'reconnect' }): Promise<void> })
+                                .syncChangesOnConnect({ reason: 'reconnect' });
+                            await connectOptions!.onConnect!();
+                            expect(recoveryRequests.slice(before), 'N inactive Sessions and K pending receivers require K observations')
+                                .toEqual(pendingReceiverIds);
+                            expect(pendingReceiverReads - beforeList, 'one Account-scoped pending receiver read per reconnect').toBe(1);
+                        };
+                        const pushFollowChange = async () => {
+                            receiverHintBase += otherSessions.length + 1;
+                            liveReceiverHintOnly = true;
+                            try {
+                                await (feed as unknown as { syncChangesOnConnect(options: { reason: 'live' }): Promise<void> })
+                                    .syncChangesOnConnect({ reason: 'live' });
+                            } finally { liveReceiverHintOnly = false; }
+                        };
+                        pendingReceiverIds = [];
+                        await reconnect();
+                        expect(launches).toHaveLength(daemonAttempt);
+                        pendingReceiverIds = [destinationSessionId];
                         destination = { ...destination, metadata: JSON.stringify({ ...metadata, sessionExplicitStopV1: explicitStop }) };
-                        await connectOptions.onConnect();
+                        await reconnect();
                         expect(launches).toHaveLength(daemonAttempt);
                         destination = { ...destination, metadata: JSON.stringify(metadata), archivedAt: 1 };
-                        await connectOptions.onConnect();
+                        await reconnect();
                         expect(launches).toHaveLength(daemonAttempt);
                         destination = { ...destination, archivedAt: null };
                         homeAvailable = false;
-                        await connectOptions.onConnect();
+                        await reconnect();
                         expect(launches).toHaveLength(daemonAttempt);
+                        const readsBeforeFailure = observationReads.length;
+                        await expect(Promise.resolve(pushFollowChange())).resolves.toBeUndefined();
+                        expect(observationReads, 'a failed receiver hint is consumed once instead of replaying the Account page')
+                            .toHaveLength(readsBeforeFailure + 1);
+                        vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
+                        try { await vi.advanceTimersByTimeAsync(60_000); }
+                        finally { vi.useRealTimers(); }
+                        expect(observationReads, 'failure adds no recovery requests until another real trigger')
+                            .toHaveLength(readsBeforeFailure + 1);
                         homeAvailable = true;
                         // The first lifetime proves reconnect wake; the recreated
                         // daemon below proves the exact change-feed wake path.
                         if (daemonAttempt === 0) {
-                            await connectOptions.onConnect();
+                            await reconnect();
+                            expect(admittedTurns.length, JSON.stringify([...new Set(followHomeRequests)])).toBeGreaterThan(0);
                             expect(launches).toHaveLength(1);
                         }
                         const launchesBeforeChanges = launches.length;
                         expect(changedSession).toBeTypeOf('function');
                         if (!changedSession) throw new Error('Exact changed Session subscription missing');
-                        homeAvailable = false;
-                        await expect(Promise.resolve(changedSession({ sessionId: destinationSessionId, cursor: 0 })))
-                            .rejects.toThrow(/inactive Session Follow observation/);
-                        homeAvailable = true;
+                        if (!followChanged) throw new Error('Exact Follow subscription missing');
+                        const observationCount = observationReads.length;
+                        for (let cursor = 1; cursor <= 100; cursor++) {
+                            await changedSession({ sessionId: destinationSessionId, cursor });
+                        }
+                        vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
+                        try { await vi.advanceTimersByTimeAsync(60_000); }
+                        finally { vi.useRealTimers(); }
+                        expect(observationReads, 'unrelated Session arrivals and an idle minute do not observe Follow')
+                            .toHaveLength(observationCount);
+                        expect(launches).toHaveLength(launchesBeforeChanges);
                         requesterUnavailable = true;
                         const readsBeforeUnavailableRequester = observationReads.length;
-                        await changedSession({ sessionId: destinationSessionId, cursor: 1 });
+                        await pushFollowChange();
                         expect(observationReads).toHaveLength(readsBeforeUnavailableRequester);
                         requesterUnavailable = false;
                         const scansBeforeUnrelatedChange = listReads;
@@ -595,20 +744,45 @@ describe('bootstrapMachineSyncRuntime', () => {
                         expect(listReads).toBe(scansBeforeUnrelatedChange);
                         expect(launches).toHaveLength(launchesBeforeChanges);
                         targetAdmitted = false;
-                        await changedSession({ sessionId: destinationSessionId, cursor: 2 });
+                        await pushFollowChange();
                         expect(launches).toHaveLength(launchesBeforeChanges);
                         targetAdmitted = true;
                         holdDuringHydration = true;
-                        await changedSession({ sessionId: destinationSessionId, cursor: 3 });
+                        publishSourceTurn(`held-source-turn-${daemonAttempt}`);
+                        await pushFollowChange();
                         expect(launches).toHaveLength(launchesBeforeChanges);
                         holdDuringHydration = false;
                         destination = { ...destination, metadata: JSON.stringify(metadata) };
-                        await changedSession({ sessionId: destinationSessionId, cursor: 4 });
-                        await connectOptions.onConnect();
-                    } finally { dispatcher.dispose(); await retireMachineSyncRuntimeAttempt(runtime); }
+                        const observationsBeforeSourceChange = observationReads.length;
+                        publishSourceTurn(`receiver-wake-turn-${daemonAttempt}`);
+                        await pushFollowChange();
+                        expect(observationReads, 'one real Follow invalidation demands one observation')
+                            .toHaveLength(observationsBeforeSourceChange + 1);
+                        expect(launches).toHaveLength(daemonAttempt + 1);
+                        await reconnect();
+                        const readsBeforeSourceDiscovery = observationReads.length;
+                        const admissionsBeforeSourceDiscovery = admittedTurns.length;
+                        // A new terminal Turn is new source work; replaying the
+                        // same accepted original must not create another input.
+                        publishSourceTurn(`fresh-source-turn-${daemonAttempt}`);
+                        await changedSession({ sessionId: sourceSessionId, cursor: 101 });
+                        expect(observationReads, 'a known private-rule source uses its narrow range, not receiver-wide recovery')
+                            .toHaveLength(readsBeforeSourceDiscovery);
+                        expect(admittedTurns.length, 'source discovery still reaches real original admission')
+                            .toBeGreaterThan(admissionsBeforeSourceDiscovery);
+                        await changedSession({ sessionId: 'c123456789012345678901236', cursor: 102 });
+                        expect(observationReads, 'a source with no admitted range does not observe the receiver')
+                            .toHaveLength(readsBeforeSourceDiscovery);
+                        vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
+                        try { await vi.advanceTimersByTimeAsync(60_000); }
+                        finally { vi.useRealTimers(); }
+                        expect(observationReads, 'settled source discovery has no periodic receiver recovery')
+                            .toHaveLength(readsBeforeSourceDiscovery);
+                    } finally { dispatcher.dispose(); await retireMachineSyncRuntimeAttempt(runtime); await feed.shutdown(); }
                 }
                 expect(observationReads).toContainEqual({ v: 1, machineId, installationId });
                 expect(launches).toEqual([destinationSessionId, destinationSessionId]);
+                expect(admittedTurns.length).toBeGreaterThanOrEqual(2);
                 // A launch is not accepted native input. The resumed host retains hydration,
                 // dispatch/currentness and source-progress ACK responsibility.
                 expect(acknowledged).toEqual([]);
@@ -644,6 +818,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         const automationWorker: AutomationWorkerHandle = {
             stop: vi.fn(),
             refreshAssignments: vi.fn(async () => {}),
+            catchUp: vi.fn(async () => {}),
             pause: vi.fn(),
             resume: vi.fn(),
             handleServerUpdate: vi.fn(),
@@ -666,7 +841,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -953,6 +1127,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         const startAutomationWorkerForMachine = vi.fn((): AutomationWorkerHandle => ({
             stop: vi.fn(),
             refreshAssignments: vi.fn(async () => {}),
+            catchUp: vi.fn(async () => {}),
             pause: vi.fn(),
             resume: vi.fn(),
             handleServerUpdate: vi.fn(),
@@ -960,6 +1135,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         }));
         const memoryWorker: MemoryWorkerHandle = {
             stop: vi.fn(),
+            waitForReady: async () => {},
             reloadSettings: vi.fn(async () => {}),
             clearIndex: vi.fn(async () => {}),
             ensureUpToDate: vi.fn(async () => {}),
@@ -978,6 +1154,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 currentSessionId: null,
                 currentPhase: null,
             })),
+            borrowSearchIndexReaders: () => { throw new Error('Memory search is outside this fixture'); },
             getTier1DbPath: vi.fn(() => null),
             getDeepDbPath: vi.fn(() => null),
         };
@@ -1053,6 +1230,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 throw workerStopFailure;
             }),
             refreshAssignments: vi.fn(async () => {}),
+            catchUp: vi.fn(async () => {}),
             pause: vi.fn(),
             resume: vi.fn(),
             handleServerUpdate: vi.fn(),
@@ -1172,7 +1350,7 @@ describe('bootstrapMachineSyncRuntime', () => {
      * attempt could still wake a probe and stage durable session work after a replacement
      * attempt hydrated the same durable store.
      */
-    it('stops the retired attempt from waking inactive usage-limit recovery', async () => {
+    it('paces inactive usage-limit recovery and stops waking it on retirement', async ({ onTestFinished }) => {
         const storedRecoveryIntents = new Map<string, unknown>();
         const inactiveUsageLimitRecoveryStore = {
             read: (sessionId: string) => storedRecoveryIntents.get(sessionId) ?? null,
@@ -1190,7 +1368,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
             })),
@@ -1220,6 +1397,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             startAutomationWorkerForMachine: vi.fn((): AutomationWorkerHandle => ({
                 stop: vi.fn(),
                 refreshAssignments: vi.fn(async () => {}),
+                catchUp: vi.fn(async () => {}),
                 pause: vi.fn(),
                 resume: vi.fn(),
                 handleServerUpdate: vi.fn(),
@@ -1251,17 +1429,18 @@ describe('bootstrapMachineSyncRuntime', () => {
                 }) => Promise<void> | void;
             }
         ).scheduleInactiveSessionUsageLimitRecoveryCheck;
-        const armRecovery = async (sessionId: string, runCheckNow: () => Promise<unknown>) => {
+        onTestFinished(() => runtime.disposeInactiveSessionUsageLimitRecovery());
+        const armRecovery = async (sessionId: string, resetAtMs: number, runCheckNow: () => Promise<unknown>) => {
             await scheduleInactiveCheck?.({
                 sessionId,
                 recovery: {
                     v: 1,
-                    issueFingerprint: `limit:${sessionId}`,
+                    issueFingerprint: `usage-limit:codex:${sessionId}:100:${resetAtMs}`,
                     status: 'waiting',
                     resumePromptMode: 'off',
                     armedAtMs: Date.now(),
-                    resetAtMs: Date.now() + 40,
-                    nextCheckAtMs: Date.now() + 40,
+                    resetAtMs,
+                    nextCheckAtMs: resetAtMs,
                     attemptCount: 0,
                     maxAttempts: 3,
                     lastProbeError: null,
@@ -1271,22 +1450,49 @@ describe('bootstrapMachineSyncRuntime', () => {
             });
         };
 
-        // The armed timer genuinely wakes a probe while the attempt still owns the scheduler.
-        const beforeRetirement = vi.fn(async () => ({ ok: true, status: 'ready' }));
-        await armRecovery('sess-before-retirement', beforeRetirement);
-        await vi.waitFor(() => expect(beforeRetirement).toHaveBeenCalled());
+        const startTimes: number[] = [];
+        const probe = async () => {
+            startTimes.push(Date.now());
+            return { ok: true, status: 'resumed' };
+        };
+        const resetAtMs = Date.now() + 40;
+        for (const id of ['sess-1', 'sess-2', 'sess-3']) await armRecovery(id, resetAtMs, probe);
+        await vi.waitFor(() => expect(startTimes).toHaveLength(3), { timeout: 5_000 });
+        expect(startTimes[0]).toBeGreaterThanOrEqual(resetAtMs);
+        expect(startTimes[1] - startTimes[0]).toBeGreaterThanOrEqual(950);
+        expect(startTimes[2] - startTimes[1]).toBeGreaterThanOrEqual(950);
 
         await retireMachineSyncRuntimeAttempt(runtime);
 
         const afterRetirement = vi.fn(async () => ({ ok: true, status: 'ready' }));
-        await armRecovery('sess-after-retirement', afterRetirement);
+        await armRecovery('sess-after-retirement', Date.now() + 40, afterRetirement);
         await new Promise((resolve) => setTimeout(resolve, 200));
 
         expect(afterRetirement).not.toHaveBeenCalled();
     });
 
-    it('updates server-work connectivity and rebinds retained usage custody on every online transition', async () => {
+    it('updates server-work connectivity and rebinds retained usage custody on every online transition', async ({ onTestFinished }) => {
         usageLimitRecoveryMutationCustodyMocks.bindRecoveredJournals.mockClear();
+        const presentation = new RuntimeAuthRecoveryScheduler({ nowMs: () => Date.now(),
+            recover: async () => { throw new Error('Terminal presentation must not recover a Provider'); } });
+        onTestFinished(() => presentation.dispose());
+        let receiverAvailable = false;
+        let presentationRequests = 0;
+        let admittedPresentations = 0;
+        await presentation.beginClassifiedFailure({ reportId: 'runtime-auth-report:bootstrap-presentation',
+            sessionId: 'presentation-session', switchesThisTurn: 0,
+            classification: { kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex', profileId: 'fixture',
+                groupId: null, resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' } });
+        await presentation.cancel({ sessionId: 'presentation-session' });
+        const unavailable = createDeferred<void>();
+        presentation.schedulePendingVisibleEventDrain({ delayMs: 0, onError: () => unavailable.resolve(),
+            // External Session delivery boundary; the presentation scheduler remains real.
+            deliver: async () => {
+                presentationRequests += 1;
+                if (!receiverAvailable) throw Object.assign(new Error('Session unavailable'), { code: 'session_unavailable' });
+                admittedPresentations += 1;
+            } });
+        await unavailable.promise;
         let quiescing = false;
         let connectionStateListener: ((state: ManagedConnectionState) => void) | null = null;
         const pauseExternalSessionPassiveFollow = vi.fn(async () => {});
@@ -1294,6 +1500,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         const automationWorker: AutomationWorkerHandle = {
             stop: vi.fn(),
             refreshAssignments: vi.fn(async () => {}),
+            catchUp: vi.fn(async () => {}),
             pause: vi.fn(),
             resume: vi.fn(),
             handleServerUpdate: vi.fn(),
@@ -1318,7 +1525,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -1374,6 +1580,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         await bootstrapMachineSyncRuntime(Object.assign(params, {
             setDaemonServerWorkOnline,
             onMachineConnectionOnline,
+            wakeRuntimeAuthRecoveryPresentation: (sessionId?: string) => presentation.wakePendingVisibleEventDrain(sessionId),
         }));
 
         const applyConnectionState = requireManagedConnectionStateListener(connectionStateListener);
@@ -1405,6 +1612,23 @@ describe('bootstrapMachineSyncRuntime', () => {
         expect(resumeExternalSessionPassiveFollow).toHaveBeenCalledTimes(1);
         expect(automationWorker.pause).toHaveBeenCalledTimes(1);
         expect(automationWorker.resume).toHaveBeenCalledTimes(1);
+
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const beforeReceiverChange = presentationRequests;
+        const sessionChanged = fakeConnectedApiMachine.onSessionChanged.mock.calls[0]?.[0];
+        if (!sessionChanged) throw new Error('Expected installed Session feed boundary');
+        await sessionChanged({ sessionId: 'presentation-session', cursor: 1,
+            followSourceChanged: false, followReceiverAvailabilityChanged: false });
+        await sessionChanged({ sessionId: 'unrelated-session', cursor: 2,
+            followSourceChanged: false, followReceiverAvailabilityChanged: true });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(presentationRequests).toBe(beforeReceiverChange);
+        receiverAvailable = true;
+        await sessionChanged({ sessionId: 'presentation-session', cursor: 3,
+            followSourceChanged: false, followReceiverAvailabilityChanged: true });
+        await vi.waitFor(() => expect(admittedPresentations).toBe(1));
+        expect(presentationRequests).toBe(beforeReceiverChange + 1);
+        expect(presentation.readForSession('presentation-session')[0].pendingVisibleEvents ?? []).toEqual([]);
 
         quiescing = true;
         applyConnectionState(createManagedConnectionState('offline'));
@@ -1467,10 +1691,12 @@ describe('bootstrapMachineSyncRuntime', () => {
             await publicationReceipt;
             return 'published' as const;
         });
-        const refreshAssignments = vi.fn(async () => {});
+        const catchUp = vi.fn(async () => {});
+        const firstMetadataPublicationStarted = createDeferred<void>();
         const firstMetadataPublication = createDeferred<'suppressed'>();
         const updateMachineMetadata = vi.fn(async () => {
             if (updateMachineMetadata.mock.calls.length === 1) {
+                firstMetadataPublicationStarted.resolve();
                 return await firstMetadataPublication.promise;
             }
             return 'published' as const;
@@ -1486,7 +1712,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata,
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -1521,7 +1746,8 @@ describe('bootstrapMachineSyncRuntime', () => {
             attachTransferRuntimeStatePublisher,
             startAutomationWorkerForMachine: vi.fn((): AutomationWorkerHandle => ({
                 stop: vi.fn(),
-                refreshAssignments,
+                refreshAssignments: vi.fn(async () => {}),
+                catchUp,
                 pause: vi.fn(),
                 resume: vi.fn(),
                 handleServerUpdate: vi.fn(),
@@ -1588,14 +1814,17 @@ describe('bootstrapMachineSyncRuntime', () => {
                 }),
             }));
             expect(updateDaemonState).toHaveBeenCalled();
-            expect(refreshAssignments).not.toHaveBeenCalled();
+            // Endpoint admission runs first. Its suppression began shutdown,
+            // so unrelated reconnect work must respect the existing stop signal.
+            expect(catchUp).not.toHaveBeenCalled();
             expect(updateMachineMetadata).not.toHaveBeenCalled();
             expect(daemonState).not.toHaveProperty('peerMediation');
             expect(updateDaemonState).toHaveBeenCalledTimes(1);
 
             quiescing = false;
             const firstConnectionPublicationsResume = result.resumeMachineConnectionPublications();
-            await vi.waitFor(() => expect(updateMachineMetadata).toHaveBeenCalledTimes(1));
+            await firstMetadataPublicationStarted.promise;
+            expect(updateMachineMetadata).toHaveBeenCalledTimes(1);
             const joiningConnectionPublicationsResume = result.resumeMachineConnectionPublications();
             firstMetadataPublication.resolve('suppressed');
             await Promise.all([firstConnectionPublicationsResume, joiningConnectionPublicationsResume]);
@@ -1628,7 +1857,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 transfer: existingTransferState,
                 peerMediation: { loopback: { endpoint: { ...endpoint, expiresAt: now + 600_000 } } },
             });
-            expect(refreshAssignments).toHaveBeenCalledTimes(2);
+            expect(catchUp).toHaveBeenCalledTimes(2);
             expect(updateMachineMetadata).toHaveBeenCalledTimes(2);
             // An owner withdrawal arriving while the earlier advert is being
             // published must drain after its receipt, without waiting for reconnect.
@@ -1755,7 +1984,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
             })),
@@ -1799,6 +2027,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             startAutomationWorkerForMachine: vi.fn((): AutomationWorkerHandle => ({
                 stop: vi.fn(),
                 refreshAssignments: vi.fn(async () => {}),
+                catchUp: vi.fn(async () => {}),
                 pause: vi.fn(),
                 resume: vi.fn(),
                 handleServerUpdate: vi.fn(),
@@ -1953,7 +2182,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             onMachineLiveStreamRelayEnvelope: vi.fn((listener: (payload: MachineLiveStreamRelayEnvelopeV1) => void) => {
                 liveStreamRelayListener = listener;
                 return () => {
@@ -2001,6 +2229,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             startAutomationWorkerForMachine: vi.fn((): AutomationWorkerHandle => ({
                 stop: vi.fn(),
                 refreshAssignments: vi.fn(async () => {}),
+                catchUp: vi.fn(async () => {}),
                 pause: vi.fn(),
                 resume: vi.fn(),
                 handleServerUpdate: vi.fn(),
@@ -2144,7 +2373,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             onPeerTcpTunnelRelayEnvelope: vi.fn((listener: (payload: PeerTcpTunnelRelayEnvelope) => void | Promise<void>) => {
                 tcpTunnelRelayListener.current = listener;
@@ -2184,6 +2412,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             startAutomationWorkerForMachine: vi.fn((): AutomationWorkerHandle => ({
                 stop: vi.fn(),
                 refreshAssignments: vi.fn(async () => {}),
+                catchUp: vi.fn(async () => {}),
                 pause: vi.fn(),
                 resume: vi.fn(),
                 handleServerUpdate: vi.fn(),
@@ -2376,7 +2605,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
             })),
@@ -2432,6 +2660,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             startAutomationWorkerForMachine: vi.fn((): AutomationWorkerHandle => ({
                 stop: vi.fn(),
                 refreshAssignments: vi.fn(async () => {}),
+                catchUp: vi.fn(async () => {}),
                 pause: vi.fn(),
                 resume: vi.fn(),
                 handleServerUpdate: vi.fn(),
@@ -2682,7 +2911,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
             })),
@@ -2721,6 +2949,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             startAutomationWorkerForMachine: vi.fn((): AutomationWorkerHandle => ({
                 stop: vi.fn(),
                 refreshAssignments: vi.fn(async () => {}),
+                catchUp: vi.fn(async () => {}),
                 pause: vi.fn(),
                 resume: vi.fn(),
                 handleServerUpdate: vi.fn(),
@@ -2798,7 +3027,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata,
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -2891,7 +3119,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata,
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -3028,12 +3255,11 @@ describe('bootstrapMachineSyncRuntime', () => {
                 const child = spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"],
                     { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
                 successorState.exited = once(child, 'exit');
-                successorState.tracked = { pid: child.pid!, childProcess: child, startedBy: 'daemon', happySessionId: 'startup-orphan' };
+                successorState.tracked = { trackingKey: legacyPidSessionTrackingKey(child.pid!), pid: child.pid!, childProcess: child, startedBy: 'daemon', happySessionId: 'startup-orphan' };
                 await once(child, 'message');
                 const identity = await readProcessIdentityByPid(child.pid!);
                 if (!identity) throw new Error('Successor process identity unavailable');
                 successorState.tracked.processStartTimeMs = identity.processStartTimeMs;
-                successorState.tracked.processCommandHash = identity.processCommandHash;
             }
             orphanSessionActive = successorState.tracked !== null;
             return { v: 1 as const, status: successorState.tracked ? 'superseded' as const : 'closed' as const, sessionId: 'startup-orphan' };
@@ -3063,7 +3289,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata,
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -3138,12 +3363,12 @@ describe('bootstrapMachineSyncRuntime', () => {
         expect(stopSessionForRemoval).toHaveBeenCalledWith('deleted-session');
         // This obligation appears after bootstrap; reconnect must discover the
         // canonical marker rather than relying on the initial in-memory list.
-        await writeSessionMarker({ pid, happySessionId: 'startup-orphan', startedBy: 'daemon', processStartTimeMs,
+        await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: 'startup-orphan', startedBy: 'daemon', processStartTimeMs,
             ...(requesterCustody ? { requesterWorkAttributionV1: attribution } : {}) });
         expect(captureMachineSessionTerminal).not.toHaveBeenCalled();
         await onConnect();
         expect(orphanSessionActive).toBe(true);
-        expect(await readSessionMarkerForPid(pid)).not.toBeNull();
+        expect(await readSessionMarker(legacyPidSessionTrackingKey(pid))).not.toBeNull();
         publicationQuiescing = true;
         await result.resumeMachineConnectionPublications();
         expect(captureMachineSessionTerminal).toHaveBeenCalledTimes(1);
@@ -3151,7 +3376,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         await result.resumeMachineConnectionPublications();
         expect(orphanSessionActive).toBe(principal === 'withdrawn-requester-successor');
         expect(controlRetired).toBe(principal === 'owner');
-        expect(await readSessionMarkerForPid(pid)).toBeNull();
+        expect(await readSessionMarker(legacyPidSessionTrackingKey(pid))).toBeNull();
         if (requesterCustody) {
             // Orphan recovery does not own requester credential lifetime.
             await expect(access(requesterCustody.path)).resolves.toBeUndefined();

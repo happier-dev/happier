@@ -26,6 +26,10 @@ import type {
 } from '@happier-dev/protocol';
 
 import type { SessionStateFieldWriteValue } from '../../session/state/_types.js';
+import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1, SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { StructuredQuestionAnswerDetailsV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+export type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 export type SessionRuntimeAuthRefreshRequestV1 = Readonly<{
   agentId: string;
@@ -233,7 +237,7 @@ export type SubagentCompleteParamsV1 = Readonly<{
 
 export type PublicSessionStateFieldId = Exclude<
   SessionStateFieldId,
-  'runtime.activity' | 'runtime.externalAgent'
+  'runtime.activity' | 'runtime.turnProgress' | 'runtime.externalAgent'
 >;
 
 export type SessionStateFieldWriteRequestV1<F extends PublicSessionStateFieldId = PublicSessionStateFieldId> = Readonly<{
@@ -280,13 +284,29 @@ export type SessionSystemRecordReadResultV1 = Readonly<{
 
 export type SessionPermissionModeV1 = string;
 
+/** In-process producer invoked with the host-resolved facts at pending admission. */
+export type SessionPermissionChoicesProducerV1 = (
+  facts: Readonly<{ mcpTool: ResolvedMcpToolIdentityV1 | null }>,
+) => NativePermissionChoicesV1;
+
 export type SessionPermissionDecisionRequestV1 = Readonly<{
+  nativeChoices?: NativePermissionChoicesV1;
+  /** A provider prompt that must wait for an explicit answer to the current tool call. */
+  requireExplicitApproval?: true;
   provider?: string;
   /**
    * Runtime-owned provenance for the published request. This is carried separately from tool
    * input so provider-authored arguments cannot impersonate a host/runtime-owned request kind.
    */
   source?: string;
+  /** Producer-sanitized trace facts; request contents are never a trace fallback. */
+  traceSummary?: Readonly<{
+    kind?: string;
+    id?: string;
+    mode?: string;
+    itemCount?: number;
+    optionCount?: number;
+  }>;
   requestId?: string;
   toolCallId?: string;
   toolName?: string;
@@ -319,6 +339,10 @@ export type SessionPermissionFollowUpPromptIntentV1 = Readonly<{
 }>;
 
 export type SessionPermissionDecisionResultV1 = Readonly<{
+  nativeChoice?: NativePermissionChoiceAnswerV1;
+  mode?: SessionPermissionRespondRpcParamsV1['mode'];
+  allowedTools?: readonly string[];
+  execPolicyAmendment?: SessionPermissionRespondRpcParamsV1['execPolicyAmendment'];
   decision: SessionPermissionDecisionV1;
   rationale?: string;
   /**
@@ -327,6 +351,7 @@ export type SessionPermissionDecisionResultV1 = Readonly<{
    * Claude AskUserQuestion uses this to answer the native tool call without a follow-up text turn.
    */
   answers?: StructuredQuestionAnswersV1;
+  answerDetails?: StructuredQuestionAnswerDetailsV1;
   /**
    * Optional typed prompt the host/runtime should deliver as a later user turn after this
    * permission decision settles. This reserves follow-up/next-turn intent explicitly instead
@@ -342,8 +367,9 @@ export type SessionPermissionDecisionResultV1 = Readonly<{
    * permission surface. These must survive the engine -> host -> hook path so the provider can
    * apply allowlist/mode changes instead of re-asking. Claude's ExitPlanMode mode clear and
    * Codex "always allow" responses both ride this field.
+   * The payload is vendor-owned and opaque; the receiving engine narrows its own format.
    */
-  updatedPermissions?: readonly SessionPermissionUpdateV1[];
+  updatedPermissions?: unknown;
 }>;
 
 export interface SessionPermissionsServiceV1 {
@@ -359,11 +385,13 @@ export interface SessionPermissionsServiceV1 {
     source: string;
     decision: 'approved' | 'denied' | 'abort';
     answers?: StructuredQuestionAnswersV1;
+    answerDetails?: StructuredQuestionAnswerDetailsV1;
   }>): Promise<boolean>;
   requestDecision(
     request: SessionPermissionDecisionRequestV1,
     options?: Readonly<{
       signal?: AbortSignal;
+      buildNativeChoices?: SessionPermissionChoicesProducerV1;
       /**
        * Apply the accepted decision at the provider boundary before the answering RPC succeeds.
        * Throwing keeps the request pending so a client cannot persist follow-up policy for an

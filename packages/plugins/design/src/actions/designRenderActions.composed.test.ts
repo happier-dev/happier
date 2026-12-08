@@ -1,0 +1,111 @@
+import { expect, it, vi } from 'vitest';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+
+import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { createDesignRepoFrameEntries, decodeDesignRepoFrame, encodeDesignRepoFrame } from '../artifacts/designRepoFormat.js';
+import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
+import { runDesignRenderAction, type DesignRenderEffects } from './designRenderActions.js';
+import { designRenderActions } from './designRenderDeclarations.js';
+
+const ref = { kind: 'repo', workspaceId: 'launch', machineId: 'selected-checkout', path: '.happier/designs/launch/work.json' } as const;
+const source: DesignFrameV1 = { frameId: 'story', frameRevision: 1, viewportId: 'social-story-reel', styles: {},
+    stylesheet: '.grid { display: grid; grid-template-columns: 2fr 1fr }',
+    layerTree: importDesignHtml('<div class="grid"><h1>Review launch</h1></div>') };
+const { html, css } = encodeDesignRepoFrame(source);
+const { frame } = decodeDesignRepoFrame(createDesignRepoFrameEntries({ story: source }).story!, html, css);
+const work: DesignWorkV1 = { v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['story'],
+    nodes: { story: { kind: 'frame', title: 'Launch', children: [] } }, frames: { story: frame },
+    viewports: [{ id: 'social-story-reel', name: 'Story', width: 1080, height: 1920 }], themeModes: [], assets: [] };
+const scene = { frameId: 'story', frameRevision: frame.frameRevision, viewportId: 'social-story-reel', modeId: 'default' };
+const target = { ...scene, ref };
+const repoSaveBasis = { manifestHash: 'a'.repeat(64), files: {} };
+const repoTarget = { ...target, repoSaveBasis };
+const screenshot = { artifactRef: { serverId: 'home', artifactId: 'captured', revision: { headerVersion: 1, bodyVersion: 1 } },
+    digest: 'a'.repeat(64), byteSize: 67, mime: 'image/png' as const };
+const artifactTarget = { ...scene, ref: { serverId: 'home', artifactId: 'design' }, revision: { headerVersion: 1, bodyVersion: 1 } };
+
+function renderFixture() {
+    // Replace the admitted file read, browser, and screenshot storage boundaries.
+    const effects = {
+        requesterAccountId: 'requester', signal: new AbortController().signal,
+        reverse: vi.fn(async () => { throw new Error('Artifact reverse transport only'); }),
+        open: vi.fn(async () => { throw new Error('Artifact storage only'); }),
+        openRepo: vi.fn(async () => ({ work, media: undefined })),
+        render: vi.fn<DesignRenderEffects['render']>(async ([input]) => {
+            expect(input).toMatchObject({ html: expect.stringContaining('Review launch'), viewport: { width: 1080, height: 1920 } });
+            const nodeId = Object.entries(frame.layerTree.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'h1')![0];
+            return { ok: true, observations: [input?.operation.kind === 'lint/geometry' ? {
+                kind: 'lint/geometry', nodes: [{ nodeId, bounds: { x: 0, y: 1, width: 1100, height: 70 },
+                    text: { color: 'rgb(20, 20, 20)', fontSize: 24, fontWeight: '700', backgrounds: [] } }],
+            } : { kind: 'screenshot', pngBase64: 'capture' }] };
+        }),
+        persist: vi.fn(async () => screenshot),
+    };
+    return effects;
+}
+
+it('captures one exact repo Work scene and preserves checkout and stale-frame refusals', async () => {
+    const effects = renderFixture();
+    await expect(runDesignRenderAction(ids.screenshot, repoTarget, effects)).resolves.toMatchObject({
+        ...target, ...screenshot, placement: 'daemon', width: 1080, height: 1920,
+    });
+    expect(effects.openRepo).toHaveBeenCalledWith(ref, repoSaveBasis);
+    await expect(runDesignRenderAction(ids.screenshot, { ...repoTarget, frameRevision: target.frameRevision - 1 }, effects))
+        .rejects.toMatchObject({ code: 'stale_renderer' });
+    effects.openRepo.mockRejectedValueOnce(new PluginError({ code: 'source_unavailable', message: 'Machine offline' }));
+    await expect(runDesignRenderAction(ids.screenshot, repoTarget, effects)).rejects.toMatchObject({ code: 'source_unavailable' });
+    expect(effects.render).toHaveBeenCalledTimes(1);
+    expect(effects.persist).toHaveBeenCalledTimes(1);
+});
+
+it('lints rendered repo geometry and reports unmeasured contrast without creating an image', async () => {
+    const effects = renderFixture();
+    await expect(runDesignRenderAction(ids.lint, repoTarget, effects)).resolves.toMatchObject({
+        ...target, placement: 'daemon', summary: { errors: 1, warnings: 2 },
+        issues: expect.arrayContaining(['outside_frame', 'safe_zone_overflow', 'contrast_not_checked'].map(code =>
+            expect.objectContaining({ code, frameId: target.frameId }))),
+    });
+    expect(effects.persist).not.toHaveBeenCalled();
+});
+
+it('sends exact mounted PNG bytes to Artifact custody when Studio explicitly saves a capture', async () => {
+    const effects: DesignRenderEffects = {
+        ...renderFixture(),
+        reverse: vi.fn(async () => ({ v: 1, status: 'rendered', target: artifactTarget, requesterAccountId: 'requester',
+            engine: 'chromium', viewport: { width: 1080, height: 1920 },
+            observation: { kind: 'screenshot', pngBase64: 'capture' } })),
+        persist: vi.fn(async () => screenshot),
+    };
+    await expect(runDesignRenderAction(ids.screenshot, { ...artifactTarget, destination: 'artifact' }, effects))
+        .resolves.toMatchObject({ ...screenshot, placement: 'mounted', revision: artifactTarget.revision });
+    expect(effects.persist).toHaveBeenCalledWith('capture', artifactTarget.ref, 'artifact');
+});
+
+it('compiles the exact Artifact into a PDF without querying a mounted renderer or saving media', async () => {
+    const effects: DesignRenderEffects = {
+        ...renderFixture(),
+        open: vi.fn(async () => ({ artifact: { artifactId: 'design', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+            revision: artifactTarget.revision, body: JSON.stringify(work) } })),
+        render: vi.fn(async () => ({ ok: true, observations: [{ kind: 'pdf', pdfBase64: 'JVBERg==' }] })),
+    };
+    await expect(runDesignRenderAction(ids.screenshot, { ...artifactTarget, format: 'pdf' }, effects))
+        .resolves.toMatchObject({ placement: 'daemon', mime: 'application/pdf', pdfBase64: 'JVBERg==' });
+    expect(effects.reverse).not.toHaveBeenCalled();
+    expect(effects.persist).not.toHaveBeenCalled();
+    expect(effects.render).toHaveBeenCalledWith([expect.objectContaining({ operation: { kind: 'pdf' } })]);
+
+    const unavailable: DesignRenderEffects = { ...effects, render: async () => ({ ok: false, errorCode: 'design_renderer_unavailable' }) };
+    await expect(runDesignRenderAction(ids.screenshot, { ...artifactTarget, format: 'pdf' }, unavailable))
+        .rejects.toMatchObject({ code: 'design_pdf_requires_chromium' });
+});
+
+it('declares PNG persistence as an effect and leaves preflight read-only', () => {
+    const capture = designRenderActions[ids.screenshot];
+    expect(capture.dangerLevel).toBe('writesRemote');
+    expect(pluginActionDeclarationIsReadOnlyForInput(capture, artifactTarget)).toBe(false);
+    expect(pluginActionDeclarationIsReadOnlyForInput(capture, { ...artifactTarget, format: 'pdf' })).toBe(true);
+    expect(designRenderActions[ids.lint]).toMatchObject({ readOnly: true, dangerLevel: 'safe' });
+});

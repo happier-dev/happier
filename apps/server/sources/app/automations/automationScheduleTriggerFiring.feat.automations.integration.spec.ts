@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 
 import {
     AutomationTriggerIdSchema,
@@ -7,13 +8,24 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { retainMachinePresenceTransitionInTx } from "@/app/presence/machinePresenceTransitions";
 import { cancelWorkflowRunTx } from "@/app/workflows/workflowRunService";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
 import { claimAutomationRun } from "./automationClaimService";
-import { createAutomation } from "./automationCrudService";
+import { createAutomation, runAutomationNow, setAutomationEnabled, updateAutomationTrigger } from "./automationCrudService";
 import { runAutomationScheduleWorkerPass, startAutomationScheduleWorker } from "./automationScheduleWorker";
+import { emitAutomationScheduleWake } from "./automationScheduleWake";
+import { ensureAutomationScheduleCursorsTx } from "./automationRunQueueService";
+import { toAutomationDefinitionListItemApiDto } from "./automationApiProjection";
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import tweetnacl from 'tweetnacl';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 
 const MACHINE_ID = "machine-schedule-firing";
 
@@ -34,8 +46,22 @@ function intervalTrigger(everyMs: number, enabled = true) {
     };
 }
 
+/**
+ * Delays of the timers the schedule worker arms. Prisma 7 runs its transaction timers in
+ * JavaScript, so a bare setTimeout spy under fake timers also sees database timeouts.
+ */
+function spyScheduleWorkerTimers(): Readonly<{ delays: number[]; restore: () => void }> {
+    const delays: number[] = [];
+    const armed = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((handler: Parameters<typeof setTimeout>[0], delay?: number, ...args: unknown[]) => {
+        if (new Error().stack?.includes("automationScheduleWorker")) delays.push(Number(delay));
+        return armed(handler, delay, ...args);
+    }) as typeof setTimeout);
+    return { delays, restore: () => spy.mockRestore() };
+}
+
 describe("Automation schedule trigger firing (integration)", () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     let accountId: string;
     let automationId: string;
     let fastTriggerId: string;
@@ -45,9 +71,7 @@ describe("Automation schedule trigger firing (integration)", () => {
     const dueAt = new Date("2026-08-27T12:00:00.000Z");
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
-            tempDirPrefix: "happier-automation-schedule-firing-",
-        });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-automation-schedule-firing-" });
     }, 120_000);
 
     afterAll(async () => await harness.close());
@@ -61,12 +85,14 @@ describe("Automation schedule trigger firing (integration)", () => {
             () => db.automationAssignment.deleteMany(),
             () => db.automationTrigger.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.managedMachinePreset.deleteMany(),
+            () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
 
-    async function seedTwoScheduleTriggers(): Promise<void> {
+    async function seedTwoScheduleTriggers(scoped = false, machineId = MACHINE_ID): Promise<void> {
         const account = await db.account.create({
             data: { id: `account-${randomUUID()}`, encryptionMode: "plain" },
             select: { id: true },
@@ -74,20 +100,23 @@ describe("Automation schedule trigger firing (integration)", () => {
         accountId = account.id;
         await db.machine.create({
             data: {
-                id: MACHINE_ID,
+                id: machineId,
                 accountId,
                 metadata: "{}",
-                installationId: `installation-${MACHINE_ID}`,
+                installationId: `installation-${machineId}`,
             },
         });
+        const source = scoped ? await db.session.create({ data: { accountId, tag: randomUUID(),
+            encryptionMode: "plain", metadata: JSON.stringify({ machineId, path: "/tmp/schedule-firing" }) } }) : null;
         const created = await createAutomation({
             accountId,
             input: {
                 automationId: randomUUID(),
                 name: "Two schedule firing",
                 enabled: true,
+                ...(source ? { scopeSessionId: source.id } : {}),
                 executionRecipe: executionRecipe(),
-                assignments: [{ machineId: MACHINE_ID, enabled: true, priority: 1 }],
+                assignments: [{ machineId, enabled: true, priority: 1 }],
                 triggers: [
                     { triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: intervalTrigger(60_000) },
                     { triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: intervalTrigger(120_000) },
@@ -127,6 +156,8 @@ describe("Automation schedule trigger firing (integration)", () => {
                 id: true,
                 triggerId: true,
                 state: true,
+                errorCode: true,
+                causeScheduledFor: true,
                 causeKind: true,
                 causeTriggerKind: true,
                 causeTriggerRevision: true,
@@ -137,39 +168,491 @@ describe("Automation schedule trigger firing (integration)", () => {
         });
     }
 
-    it("discovers a newly due trigger without a local wake while a future schedule is sleeping", async () => {
-        await seedTwoScheduleTriggers();
-        const futureAt = new Date(Date.now() + 60_000);
-        await db.automationTrigger.updateMany({
-            where: { automationId },
-            data: { nextRunAt: futureAt },
+    async function seedOnce(active = true, paused = false) {
+        accountId = `account-${randomUUID()}`;
+        await db.account.create({ data: { id: accountId, encryptionMode: "plain" } });
+        await db.machine.create({ data: { id: MACHINE_ID, accountId, metadata: "{}",
+            installationId: `installation-${MACHINE_ID}`, active } });
+        const source = paused ? await db.session.create({ data: {
+            accountId, tag: randomUUID(), encryptionMode: "plain",
+            metadata: JSON.stringify({ machineId: MACHINE_ID, path: "/tmp/schedule-firing" }),
+        } }) : null;
+        if (source) {
+            await db.session.updateMany({ where: { id: source.id }, data: { botPausedAt: BigInt(dueAt.getTime() - 1) } });
+        }
+        const created = await createAutomation({ accountId, input: {
+            automationId: randomUUID(), name: "Run once", enabled: true,
+            ...(source ? { scopeSessionId: source.id } : {}),
+            executionRecipe: executionRecipe(), assignments: [{ machineId: MACHINE_ID }],
+            triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
+                kind: "schedule", enabled: true, schedule: { kind: "once", scheduledAt: dueAt.getTime() },
+            } }],
+        } });
+        automationId = created.id;
+        expect(toAutomationDefinitionListItemApiDto(created, null).triggers[0]).toMatchObject({
+            schedule: { kind: "once", scheduledAt: dueAt.getTime() }, remainingOccurrences: 1, nextRunAt: dueAt.getTime(),
         });
-        const template = await db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId } });
-        const idlePollMs = 100;
-        const timers = vi.spyOn(globalThis, "setTimeout");
-        const worker = startAutomationScheduleWorker({ idlePollMs });
-        try {
-            await vi.waitFor(() => expect(timers.mock.calls.some(([, delay]) => (
-                delay === idlePollMs || (typeof delay === "number" && delay > 10_000)
-            ))).toBe(true), { interval: 20 });
-            // A database-only commit models another API replica: its process-
-            // local wake cannot reach this worker.
-            const triggerId = randomUUID();
-            await db.automationTrigger.create({
-                data: { ...template, id: triggerId, nextRunAt: new Date() },
+        return created.triggers[0]!;
+    }
+
+    it("admits one absolute occurrence once and never rearms a spent schedule", async () => {
+        const trigger = await seedOnce();
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() - 1) });
+        await expect(readRuns()).resolves.toHaveLength(0);
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 60_000) });
+        await expect(readRuns()).resolves.toMatchObject([{ state: "queued", causeScheduledFor: dueAt }]);
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: trigger.id } }))
+            .resolves.toMatchObject({ nextRunAt: null, remainingOccurrences: 0, enabled: true });
+        await updateAutomationTrigger({ accountId, automationId, triggerId: trigger.id,
+            expectedRevision: trigger.revision, enabled: false });
+        await updateAutomationTrigger({ accountId, automationId, triggerId: trigger.id,
+            expectedRevision: trigger.revision + 1, enabled: true });
+        await inTx(tx => ensureAutomationScheduleCursorsTx({ tx, automationId, now: new Date(dueAt.getTime() + 120_000) }));
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 120_000) });
+        await expect(readRuns()).resolves.toHaveLength(1);
+    });
+
+    it('schedules a preset sandbox on its controller while the original laptop is offline', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const requester = await db.account.create({ data: { id: `requester-${randomUUID()}`, encryptionMode: 'plain' } });
+        const controller = await db.machine.create({ data: { id: `controller-${randomUUID()}`,
+            accountId: requester.id, metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), installationId: randomUUID() } });
+        const laptop = await db.machine.create({ data: { id: `laptop-${randomUUID()}`,
+            accountId: requester.id, metadata: '{}', installationId: randomUUID() } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: requester.id,
+            name: 'Cloud', controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
+            launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud',
+                launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' }, schemaVersion: 1,
+                    name: 'Cloud', choices: {} } } }, recipients: [] } } });
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const recipe = { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } };
+        const automation = await createAutomation({ accountId: requester.id, input: {
+            automationId: randomUUID(), name: 'Cloud repository', enabled: true, executionRecipe: recipe,
+            assignments: [{ machineId: laptop.id }],
+            triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'once', scheduledAt: dueAt.getTime() } } }],
+        } });
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
+            include: { assignments: true } });
+        expect(run.state).toBe('queued');
+        expect(run.assignments).toHaveLength(0);
+        expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller', homeId, presetId: preset.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId });
+    });
+
+    it('schedules a delegated Team pool preset for its requester and refuses an outsider', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const owner = await db.account.create({ data: { id: `pool-owner-${randomUUID()}`, encryptionMode: 'plain' } });
+        const requester = await db.account.create({ data: { id: `pool-requester-${randomUUID()}`, encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { id: `pool-outsider-${randomUUID()}`, encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Automation pool Team' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'admin' },
+            { teamId: team.id, accountId: requester.id, role: 'member' },
+        ] });
+        const controller = await db.machine.create({ data: { id: `pool-controller-${randomUUID()}`,
+            accountId: owner.id, metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            pluginMaterializationRevision: BigInt(1) } });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: { id: poolId, accountId: owner.id, teamId: team.id,
+            name: storedPlainPrivateLabel('Automation pool'),
+            members: { create: { machineId: controller.id, priorityTier: 0 } } } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, teamId: team.id,
+            teamAcquireDelegated: true, name: 'Pool',
+            launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Pool',
+                launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' }, schemaVersion: 1,
+                    name: 'Pool', choices: {} } } }, recipients: [], controllerPoolId: poolId } } });
+        const recipe = { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } };
+        const make = async (accountId: string) => createAutomation({ accountId, input: {
+            automationId: randomUUID(), name: 'Pool repository', enabled: true, executionRecipe: recipe,
+            assignments: [], triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()),
+                trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'once', scheduledAt: dueAt.getTime() } } }],
+        } });
+        const allowed = await make(requester.id);
+        const denied = await make(outsider.id);
+        const io = { in: () => ({ fetchSockets: async () => [{ data: {
+            clientType: 'machine-scoped', userId: owner.id, machineId: controller.id,
+        } }] }) };
+        const forwardRpcForUser = async () => { throw new Error('No repository locality request expected'); };
+        await runAutomationScheduleWorkerPass({ now: dueAt, io,
+            forwardRpcForUser });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: allowed.id } });
+        expect(run).toMatchObject({ state: 'queued', accountId: requester.id,
+            admittedPresetPlacement: { kind: 'controller', homeId, presetId: preset.id,
+                controllerMachineId: controller.id, controllerInstallationId: controller.installationId } });
+        expect(await db.automationRun.count({ where: { automationId: denied.id, state: 'queued' } })).toBe(0);
+        const source = await db.automationRun.create({ data: { accountId: requester.id, originKind: 'direct',
+            causeKind: null, state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(),
+            workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}', revision: 1 } });
+        const watcher = await db.automationTrigger.create({ data: { automationId: allowed.id, kind: 'runLifecycle',
+            enabled: true, sourceRunId: source.id, remainingOccurrences: 1,
+            runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
+                source: { kind: 'workflow_run', runId: source.id }, condition: 'terminal' }) } });
+        await setAutomationEnabled({ accountId: requester.id, automationId: allowed.id, enabled: false,
+            io, forwardRpcForUser });
+        await setAutomationEnabled({ accountId: requester.id, automationId: allowed.id, enabled: true,
+            io, forwardRpcForUser });
+        expect(await db.automationRun.findFirst({ where: { triggerId: watcher.id } })).toMatchObject({
+            accountId: requester.id, state: 'queued', admittedPresetPlacement: {
+                kind: 'controller', controllerMachineId: controller.id,
+                controllerInstallationId: controller.installationId,
+            },
+        });
+        await db.machinePoolMember.updateMany({ where: { poolId }, data: { enabled: false } });
+        await expect(runAutomationNow({ accountId: requester.id, automationId: allowed.id, io,
+            forwardRpcForUser })).rejects.toMatchObject({ code: 'pool_no_available_machine' });
+        await withAuthenticatedTestApp((app) => {
+            app.decorate('machineDaemonPresence', io);
+            app.decorate('forwardRpcForUser', forwardRpcForUser);
+            return automationRoutes(app);
+        }, async app => {
+            const response = await app.inject({ method: 'POST', url: `/v3/automations/${allowed.id}/run-now`,
+                headers: { 'x-test-user-id': requester.id, 'idempotency-key': randomUUID() } });
+            expect(response.statusCode).toBe(409);
+            expect(response.json()).toEqual({ error: 'pool_no_available_machine' });
+        });
+    });
+
+    it("records a paused Bot's absolute occurrence as skipped and never replays it after resume", async () => {
+        const trigger = await seedOnce(true, true);
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        await expect(readRuns()).resolves.toMatchObject([{
+            state: "skipped", errorCode: "bot_paused", causeScheduledFor: dueAt,
+        }]);
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: trigger.id } }))
+            .resolves.toMatchObject({ nextRunAt: null, remainingOccurrences: 0 });
+        await db.session.updateMany({ where: { accountId }, data: { botPausedAt: null } });
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 60_000) });
+        await expect(readRuns()).resolves.toHaveLength(1);
+        await expect(claimAutomationRun({ accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000 }))
+            .resolves.toMatchObject({ run: null });
+    });
+
+    it("records offline at the instant as missed and never runs it on reconnect", async () => {
+        await seedOnce(false);
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        await expect(readRuns()).resolves.toMatchObject([{ state: "missed", errorCode: "machine_offline", causeScheduledFor: dueAt }]);
+        await db.machine.update({ where: { id: MACHINE_ID }, data: { active: true } });
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 60_000) });
+        await expect(readRuns()).resolves.toMatchObject([{ state: "missed", errorCode: "machine_offline" }]);
+        await expect(claimAutomationRun({ accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000 }))
+            .resolves.toMatchObject({ run: null });
+    });
+
+    it("does not admit late after a Machine reconnects beyond the scheduled instant", async () => {
+        await seedOnce(false);
+        // The canonical presence owner retained an offline-to-online transition
+        // while the schedule worker was unavailable; current online is too late.
+        await db.machine.update({ where: { id: MACHINE_ID }, data: { active: true,
+            presenceTransitions: JSON.stringify({ v: 1, revision: 2,
+                offline: { revision: 1, occurredAt: dueAt.getTime() - 1_000 },
+                online: { revision: 2, occurredAt: dueAt.getTime() + 1_000 } }) } });
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 2_000) });
+        await expect(readRuns()).resolves.toMatchObject([{ state: "missed", errorCode: "machine_offline" }]);
+    });
+
+    it("marks erased on-time presence missed after a later disconnect and reconnect", async () => {
+        await seedOnce();
+        // The retained pair is indistinguishable from an offline-at-due target
+        // that reconnected twice. Prefer visible missed over firing uncertain work.
+        await db.machine.update({ where: { id: MACHINE_ID }, data: {
+            presenceTransitions: JSON.stringify({ v: 1, revision: 2,
+                offline: { revision: 1, occurredAt: dueAt.getTime() + 1_000 },
+                online: { revision: 2, occurredAt: dueAt.getTime() + 2_000 } }) } });
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 3_000) });
+        await expect(readRuns()).resolves.toMatchObject([{ state: "missed", errorCode: "machine_presence_at_due_unavailable" }]);
+    });
+
+    it("never fires late when multiple reconnects erase offline-at-due evidence", async () => {
+        await seedOnce(false);
+        for (const [active, offset] of [[false, -1_000], [true, 1_000], [false, 2_000], [true, 3_000]] as const) {
+            await inTx(async tx => {
+                await tx.machine.update({ where: { id: MACHINE_ID }, data: { active } });
+                await retainMachinePresenceTransitionInTx(tx, {
+                    machineId: MACHINE_ID, active, occurredAt: dueAt.getTime() + offset,
+                    recipientAccountIds: [accountId],
+                });
             });
+        }
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 4_000) });
+        await expect(readRuns()).resolves.toMatchObject([{ state: "missed", errorCode: "machine_presence_at_due_unavailable" }]);
+        await expect(claimAutomationRun({ accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000 }))
+            .resolves.toMatchObject({ run: null });
+    });
+
+    it("retains proven on-time presence across a later disconnect without reconnect", async () => {
+        await seedOnce();
+        await db.machine.update({ where: { id: MACHINE_ID }, data: { active: false,
+            presenceTransitions: JSON.stringify({ v: 1, revision: 2,
+                online: { revision: 1, occurredAt: dueAt.getTime() - 1_000 },
+                offline: { revision: 2, occurredAt: dueAt.getTime() + 1_000 } }) } });
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 2_000) });
+        await expect(readRuns()).resolves.toMatchObject([{ state: "queued" }]);
+    });
+
+    it("freezes only on-time targets when the highest-priority assignment is offline", async () => {
+        await seedOnce(false);
+        const onlineId = `${MACHINE_ID}-online`;
+        await db.machine.create({ data: { id: onlineId, accountId, metadata: "{}", active: true, installationId: onlineId } });
+        await db.automationAssignment.updateMany({ where: { automationId }, data: { priority: 2 } });
+        await db.automationAssignment.create({ data: { automationId, machineId: onlineId, priority: 1, enabled: true } });
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        const runs = await readRuns();
+        expect(runs).toMatchObject([{ state: "queued" }]);
+        await expect(db.automationRunAssignment.findMany({ where: { runId: runs[0]!.id }, select: { machineId: true } }))
+            .resolves.toEqual([{ machineId: onlineId }]);
+    });
+
+    it("edits and cancels a pending absolute occurrence before it is due", async () => {
+        const trigger = await seedOnce();
+        const later = new Date(dueAt.getTime() + 60_000);
+        await updateAutomationTrigger({ accountId, automationId, triggerId: trigger.id,
+            expectedRevision: trigger.revision, trigger: { kind: "schedule", schedule: { kind: "once", scheduledAt: later.getTime() } } });
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        await expect(readRuns()).resolves.toHaveLength(0);
+        await updateAutomationTrigger({ accountId, automationId, triggerId: trigger.id,
+            expectedRevision: trigger.revision + 1, enabled: false });
+        await runAutomationScheduleWorkerPass({ now: later });
+        await expect(readRuns()).resolves.toHaveLength(0);
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: trigger.id } }))
+            .resolves.toMatchObject({ nextRunAt: null, remainingOccurrences: 1, enabled: false });
+    });
+
+    it("retains a refused occurrence and arms the later deadline for a ready Account", async () => {
+        await seedTwoScheduleTriggers();
+        const inconsistentAccountId = accountId;
+        const inconsistentAutomationId = automationId;
+        await db.automationTrigger.updateMany({ where: { automationId }, data: { nextRunAt: dueAt } });
+        // This persisted inconsistency is refused by the real content fence,
+        // not a mocked transition result.
+        await db.account.update({ where: { id: accountId }, data: { encryptionMode: "e2ee" } });
+        await seedTwoScheduleTriggers(false, `${MACHINE_ID}-ready`);
+        const later = new Date(dueAt.getTime() + 60_000);
+        await db.automationTrigger.updateMany({ where: { automationId }, data: { nextRunAt: later } });
+
+        await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({
+            progressed: false, failed: false, nextDueAt: later,
+        });
+        await expect(db.automationTrigger.count({
+            where: { automationId: inconsistentAutomationId, enabled: true, nextRunAt: dueAt },
+        })).resolves.toBe(2);
+        await expect(readRuns()).resolves.toHaveLength(0);
+
+        await runAutomationScheduleWorkerPass({ now: later });
+        await expect(db.automationRun.count({ where: { accountId: inconsistentAccountId,
+            automationId: inconsistentAutomationId } })).resolves.toBe(0);
+        await expect(readRuns()).resolves.toHaveLength(2);
+    });
+
+    it("rolls back one failed due transaction and continues admitting the next eligible trigger", async () => {
+        await seedTwoScheduleTriggers();
+        await db.automationTrigger.update({ where: { id: fastTriggerId }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { nextRunAt: new Date(dueAt.getTime() + 1) } });
+        let failedReads = 0;
+        const release = observePrismaRequests(db, { before: request => {
+            const where = (request.args as { where?: { id?: string | { in?: readonly string[] } } }).where;
+            const targetsFastTrigger = where?.id === fastTriggerId
+                || (typeof where?.id === "object" && where.id !== null && Array.isArray(where.id.in) && where.id.in.includes(fastTriggerId));
+            if (request.model === "AutomationTrigger" && (request.action === "findFirst" || request.action === "findMany") && targetsFastTrigger) {
+                failedReads += 1;
+                throw new Error("Persistence boundary unavailable for this trigger");
+            }
+        } });
+        try {
+            await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 1) });
+        } finally { release(); }
+
+        expect(failedReads).toBeGreaterThan(0);
+        await expect(readRuns()).resolves.toMatchObject([{ triggerId: slowTriggerId, state: "queued" }]);
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId }, select: { nextRunAt: true } }))
+            .resolves.toEqual({ nextRunAt: dueAt });
+    });
+
+    it("stops before another admission and resumes the remaining valid work on the next pass", async () => {
+        await seedTwoScheduleTriggers();
+        await db.automationTrigger.updateMany({ where: { automationId }, data: { nextRunAt: dueAt } });
+        let admitted = 0;
+        const release = observePrismaRequests(db, { after: (request, result) => {
+            if (request.model === "AutomationRun" && result && typeof result === "object"
+                && "id" in result && "state" in result && result.state === "queued") admitted += 1;
+        } });
+        try {
+            await runAutomationScheduleWorkerPass({ now: dueAt, shouldStop: () => admitted > 0 });
+        } finally { release(); }
+        await expect(readRuns()).resolves.toHaveLength(1);
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        await expect(readRuns()).resolves.toHaveLength(2);
+    });
+
+    it.each([128, 384])("scans each retained page only once before finding the final deadline (%i open Runs)", async (heldCount) => {
+        await seedTwoScheduleTriggers();
+        const template = await db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId } });
+        const heldIds = [fastTriggerId, ...Array.from({ length: heldCount - 1 }, () => randomUUID())];
+        await db.automationTrigger.createMany({ data: heldIds.slice(1).map(id => ({ ...template, id, nextRunAt: dueAt })) });
+        await db.automationTrigger.update({ where: { id: fastTriggerId }, data: { nextRunAt: dueAt } });
+        const future = new Date(dueAt.getTime() + 60_000);
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { nextRunAt: future } });
+        await db.automationRun.createMany({ data: heldIds.map(triggerId => ({
+            id: randomUUID(), accountId, automationId, originKind: "automation", state: "queued",
+            triggerId, causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: template.revision,
+            causeOccurredAt: dueAt, causeScheduledFor: dueAt, dueAt, scheduledAt: dueAt,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: AutomationTriggerIdSchema.parse(triggerId),
+                evidence: { v: 1, kind: "schedule", scheduledFor: dueAt.getTime() } }),
+        })) });
+        let scans = 0;
+        const release = observePrismaRequests(db, { before: request => {
+            if (request.model === "AutomationTrigger" && request.action === "findMany") scans += 1;
+        } });
+        let cursor: import("./automationScheduleWorker").AutomationScheduleScanCursor | null = null;
+        let result: Awaited<ReturnType<typeof runAutomationScheduleWorkerPass>>;
+        try {
+            do {
+                result = await runAutomationScheduleWorkerPass({ now: dueAt, scanCursor: cursor });
+                cursor = result.continuationCursor;
+            } while (cursor !== null);
+        } finally { release(); }
+        expect(result!.nextDueAt).toEqual(future);
+        // The due pages and their empty tail are read once. The next deadline
+        // query starts after the due window and skips all retained due rows.
+        expect(scans).toBe(heldCount / 128 + 2);
+        await expect(readRuns()).resolves.toHaveLength(heldCount);
+    });
+
+    it("continues past a full retained open-Run cohort without omitting later valid work", async () => {
+        await seedTwoScheduleTriggers();
+        const template = await db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId } });
+        const heldTriggerIds = [fastTriggerId, ...Array.from({ length: 127 }, () => randomUUID())];
+        await db.automationTrigger.createMany({ data: heldTriggerIds.slice(1).map(id => ({ ...template, id, nextRunAt: dueAt })) });
+        await db.automationTrigger.update({ where: { id: fastTriggerId }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { nextRunAt: new Date(dueAt.getTime() + 1) } });
+        // Retained admitted Runs exercise the real indexed open-work filter;
+        // none is a new claim or needs to materialize its private recipe.
+        await db.automationRun.createMany({ data: heldTriggerIds.map(triggerId => ({
+            id: randomUUID(), accountId, automationId, originKind: "automation", state: "queued",
+            triggerId, causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: template.revision,
+            causeOccurredAt: dueAt, causeScheduledFor: dueAt, dueAt, scheduledAt: dueAt,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: AutomationTriggerIdSchema.parse(triggerId),
+                evidence: { v: 1, kind: "schedule", scheduledFor: dueAt.getTime() } }),
+        })) });
+        await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 1), shouldStop: () => true });
+        await expect(db.automationRun.count({ where: { triggerId: slowTriggerId } })).resolves.toBe(0);
+
+        const worker = startAutomationScheduleWorker();
+        try {
             await vi.waitFor(async () => {
-                await expect(readRuns()).resolves.toMatchObject([
-                    { triggerId, state: "queued", causeKind: "trigger", causeTriggerKind: "schedule" },
-                ]);
+                await expect(db.automationRun.count({ where: { triggerId: slowTriggerId } })).resolves.toBe(1);
             }, { timeout: 2_000, interval: 20 });
-            await expect(db.automationTrigger.findUniqueOrThrow({
-                where: { id: fastTriggerId },
-                select: { nextRunAt: true, revision: true },
-            })).resolves.toEqual({ nextRunAt: futureAt, revision: template.revision });
-        } finally {
+        } finally { await worker.stop(); }
+        await expect(readRuns()).resolves.toHaveLength(heldTriggerIds.length + 1);
+        let readsAfterStop = 0;
+        const release = observePrismaRequests(db, { before: request => {
+            if (request.model === "AutomationTrigger" && request.action.startsWith("find")) readsAfterStop += 1;
+        } });
+        try {
+            emitAutomationScheduleWake();
+            await Promise.resolve();
+            expect(readsAfterStop).toBe(0);
+        } finally { release(); }
+    });
+
+    it("retains admission failure recovery after later scan pages make no progress", async () => {
+        await seedTwoScheduleTriggers();
+        const failedDueAt = new Date(Date.now() - 1_000);
+        const template = await db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId } });
+        const heldIds = Array.from({ length: 127 }, () => randomUUID());
+        await db.automationTrigger.createMany({ data: heldIds.map(id => ({ ...template, id, nextRunAt: failedDueAt })) });
+        await db.automationTrigger.update({ where: { id: fastTriggerId }, data: { nextRunAt: failedDueAt } });
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { nextRunAt: new Date(failedDueAt.getTime() + 1) } });
+        await db.automationRun.createMany({ data: [...heldIds, slowTriggerId].map(triggerId => ({
+            id: randomUUID(), accountId, automationId, originKind: "automation", state: "queued",
+            triggerId, causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: template.revision,
+            causeOccurredAt: failedDueAt, causeScheduledFor: failedDueAt, dueAt: failedDueAt, scheduledAt: failedDueAt,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: AutomationTriggerIdSchema.parse(triggerId),
+                evidence: { v: 1, kind: "schedule", scheduledFor: failedDueAt.getTime() } }),
+        })) });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        const timers = spyScheduleWorkerTimers();
+        let failed = false;
+        const release = observePrismaRequests(db, { before: request => {
+            const where = (request.args as { where?: { id?: string | { in?: readonly string[] } } }).where;
+            const targetsFastTrigger = where?.id === fastTriggerId
+                || (typeof where?.id === "object" && where.id !== null && Array.isArray(where.id.in) && where.id.in.includes(fastTriggerId));
+            if (!failed && request.model === "AutomationTrigger" && (request.action === "findFirst" || request.action === "findMany") && targetsFastTrigger) {
+                failed = true; throw new Error("Temporary admission database failure");
+            }
+        } });
+        const worker = startAutomationScheduleWorker();
+        try {
+            await vi.waitFor(() => expect(timers.delays.some((delay) => delay === 10_000)).toBe(true));
+            expect(failed).toBe(true);
+            await vi.advanceTimersByTimeAsync(10_000);
+            await vi.waitFor(async () => expect(await db.automationRun.count({ where: { triggerId: fastTriggerId } })).toBe(1));
+        } finally { await worker.stop(); release(); timers.restore(); vi.useRealTimers(); }
+    });
+
+    it("retries a failed database scan once, then leaves a healthy future schedule idle", async () => {
+        await seedTwoScheduleTriggers();
+        await db.automationTrigger.updateMany({ where: { automationId },
+            data: { nextRunAt: new Date(Date.now() + 600_000) } });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        const timers = spyScheduleWorkerTimers();
+        let reads = 0;
+        let failNextScan = true;
+        const release = observePrismaRequests(db, { before: request => {
+            if (request.model !== "AutomationTrigger" || !request.action.startsWith("find")) return;
+            reads += 1;
+            if (failNextScan) { failNextScan = false; throw new Error("Database temporarily unavailable"); }
+        } });
+        const worker = startAutomationScheduleWorker();
+        try {
+            await vi.waitFor(() => expect(timers.delays.filter((delay) => typeof delay === "number" && (delay === 10_000 || delay > 500_000))).toHaveLength(1));
+            expect(reads).toBe(1);
+            await vi.advanceTimersByTimeAsync(10_000);
+            await vi.waitFor(() => expect(timers.delays.filter((delay) => typeof delay === "number" && (delay === 10_000 || delay > 500_000))).toHaveLength(2));
+            const recoveredReads = reads;
+            expect(recoveredReads).toBeGreaterThan(1);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(reads).toBe(recoveredReads);
+        } finally { await worker.stop(); release(); timers.restore(); vi.useRealTimers(); }
+    });
+
+    it("does no idle scans and wakes for a committed schedule change before its old deadline", async () => {
+        await seedTwoScheduleTriggers();
+        const futureAt = new Date(Date.now() + 600_000);
+        await db.automationTrigger.updateMany({ where: { automationId }, data: { nextRunAt: futureAt } });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        const timers = spyScheduleWorkerTimers();
+        let reads = 0;
+        const release = observePrismaRequests(db, { before: request => {
+            if (request.model === "AutomationTrigger" && request.action.startsWith("find")) reads += 1;
+        } });
+        const worker = startAutomationScheduleWorker();
+        try {
+            await vi.waitFor(() => expect(timers.delays.some((delay) => typeof delay === "number" && (delay === 10_000 || delay > 500_000))).toBe(true));
+            const startupReads = reads;
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(reads - startupReads).toBe(0);
+            const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId } });
+            const scheduledAt = Date.now() + 60_000;
+            await updateAutomationTrigger({ accountId, automationId, triggerId: fastTriggerId,
+                expectedRevision: trigger.revision,
+                trigger: { kind: "schedule", schedule: { kind: "once", scheduledAt } } });
+            await vi.waitFor(() => expect(timers.delays.some((delay) => typeof delay === "number" && delay > 1_000 && delay <= 60_000)).toBe(true));
+            await vi.advanceTimersByTimeAsync(Math.max(0, scheduledAt - Date.now()));
+            await vi.waitFor(async () => expect(await readRuns()).toMatchObject([{ triggerId: fastTriggerId, causeScheduledFor: new Date(scheduledAt) }]));
             await worker.stop();
-            timers.mockRestore();
+            const stoppedReads = reads;
+            emitAutomationScheduleWake();
+            await vi.advanceTimersByTimeAsync(600_000);
+            expect(reads).toBe(stoppedReads);
+        } finally {
+            await worker.stop(); release(); timers.restore(); vi.useRealTimers();
         }
     });
 
@@ -215,6 +698,37 @@ describe("Automation schedule trigger firing (integration)", () => {
         await expect(readRuns()).resolves.toHaveLength(2);
     });
 
+    it("coalesces scoped schedule firings behind an active Run and releases only the latest pending occurrence", async () => {
+        await seedTwoScheduleTriggers(true);
+        await db.automationTrigger.update({ where: { id: fastTriggerId }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: slowTriggerId }, data: { nextRunAt: new Date(dueAt.getTime() + 240_000) } });
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        const active = await claimAutomationRun({ accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000,
+            claimRequest: { machineInstallationId: `installation-${MACHINE_ID}`, nonce: randomUUID(),
+                expiresAt: new Date(Date.now() + 300_000) } });
+        expect(active.run).not.toBeNull();
+        const secondDue = new Date(dueAt.getTime() + 60_000);
+        const newestDue = new Date(dueAt.getTime() + 120_000);
+        await runAutomationScheduleWorkerPass({ now: secondDue });
+        await runAutomationScheduleWorkerPass({ now: newestDue });
+        const runs = await readRuns();
+        expect(runs).toHaveLength(3);
+        expect(runs.find(run => run.id === active.run!.id)).toMatchObject({ state: "claimed", causeScheduledFor: dueAt });
+        expect(runs.find(run => run.causeScheduledFor?.getTime() === secondDue.getTime()))
+            .toMatchObject({ state: "skipped", errorCode: "superseded_by_newer_occurrence" });
+        const newest = runs.find(run => run.causeScheduledFor?.getTime() === newestDue.getTime());
+        expect(newest).toMatchObject({ state: "queued" });
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId }, select: { nextRunAt: true } }))
+            .resolves.toEqual({ nextRunAt: new Date(newestDue.getTime() + 60_000) });
+        const claim = () => claimAutomationRun({ accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000,
+            claimRequest: { machineInstallationId: `installation-${MACHINE_ID}`, nonce: randomUUID(),
+                expiresAt: new Date(Date.now() + 300_000) } });
+        expect((await claim()).run).toBeNull();
+        await inTx(tx => cancelWorkflowRunTx(tx, { accountId, runId: active.run!.id,
+            expectedRevision: active.run!.revision, accountEncryptionMode: "plain" }));
+        expect((await claim()).run?.id).toBe(newest!.id);
+    });
+
     it("keeps open-Run suppression scoped to one trigger so a terminal sibling fires again", async () => {
         await seedTwoScheduleTriggers();
         await db.automationTrigger.update({
@@ -255,8 +769,10 @@ describe("Automation schedule trigger firing (integration)", () => {
             accountId,
             runId: claim.run!.id,
             expectedRevision: claim.run!.revision,
+            accountEncryptionMode: "plain",
         }));
         expect(cancelled.run).toMatchObject({ id: claim.run!.id, state: "cancelled" });
+
 
         // At the next joint due moment the terminal trigger admits its own
         // second occurrence while the open sibling stays suppressed.
@@ -282,5 +798,345 @@ describe("Automation schedule trigger firing (integration)", () => {
         expect(otherRun.state).toBe("queued");
         expect(new Set(settledTriggerRuns.map((run) => run.occurrenceKey)).size).toBe(2);
         expect(new Set(allRuns.map((run) => run.occurrenceKey)).size).toBe(3);
+
+    });
+
+    it("combines same-Account due schedule triggers into one admission transaction while keeping distinct Accounts isolated", async () => {
+        const accountA = await db.account.create({
+            data: { id: `account-a-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const accountB = await db.account.create({
+            data: { id: `account-b-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const machineA = `machine-a-${randomUUID()}`;
+        const machineB = `machine-b-${randomUUID()}`;
+        await db.machine.createMany({
+            data: [
+                { id: machineA, accountId: accountA.id, metadata: "{}", installationId: `inst-${machineA}` },
+                { id: machineB, accountId: accountB.id, metadata: "{}", installationId: `inst-${machineB}` },
+            ],
+        });
+
+        const a1T1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const a1T2 = AutomationTriggerIdSchema.parse(randomUUID());
+        const a2T1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const a2Once = AutomationTriggerIdSchema.parse(randomUUID());
+        const b1T1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const b1T2 = AutomationTriggerIdSchema.parse(randomUUID());
+
+        const autoA1 = await createAutomation({
+            accountId: accountA.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Account A Rule 1",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: machineA, enabled: true, priority: 1 }],
+                triggers: [
+                    { triggerId: a1T1, trigger: intervalTrigger(60_000) },
+                    { triggerId: a1T2, trigger: intervalTrigger(120_000) },
+                ],
+            },
+        });
+        const autoA2 = await createAutomation({
+            accountId: accountA.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Account A Rule 2",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: machineA, enabled: true, priority: 1 }],
+                triggers: [
+                    { triggerId: a2T1, trigger: intervalTrigger(90_000) },
+                    { triggerId: a2Once, trigger: { kind: "schedule", enabled: true, schedule: { kind: "once", scheduledAt: dueAt.getTime() + 1_500 } } },
+                ],
+            },
+        });
+        const autoB1 = await createAutomation({
+            accountId: accountB.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Account B Rule 1",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: machineB, enabled: true, priority: 1 }],
+                triggers: [
+                    { triggerId: b1T1, trigger: intervalTrigger(60_000) },
+                    { triggerId: b1T2, trigger: intervalTrigger(120_000) },
+                ],
+            },
+        });
+
+        const dueA1T1 = dueAt;
+        const dueA1T2 = new Date(dueAt.getTime() + 1_000);
+        const dueA2T1 = new Date(dueAt.getTime() + 500);
+        const dueA2Once = new Date(dueAt.getTime() + 1_500);
+        const dueB1T1 = new Date(dueAt.getTime() + 250);
+        const dueB1T2 = new Date(dueAt.getTime() + 1_250);
+        await db.automationTrigger.update({ where: { id: a1T1 }, data: { nextRunAt: dueA1T1 } });
+        await db.automationTrigger.update({ where: { id: a1T2 }, data: { nextRunAt: dueA1T2 } });
+        await db.automationTrigger.update({ where: { id: a2T1 }, data: { nextRunAt: dueA2T1 } });
+        await db.automationTrigger.update({ where: { id: a2Once }, data: { nextRunAt: dueA2Once } });
+        await db.automationTrigger.update({ where: { id: b1T1 }, data: { nextRunAt: dueB1T1 } });
+        await db.automationTrigger.update({ where: { id: b1T2 }, data: { nextRunAt: dueB1T2 } });
+
+        const accountByTriggerId = new Map<string, string>([
+            [a1T1, accountA.id],
+            [a1T2, accountA.id],
+            [a2T1, accountA.id],
+            [a2Once, accountA.id],
+            [b1T1, accountB.id],
+            [b1T2, accountB.id],
+        ]);
+        const txIdsAll = new Set<string>();
+        const txIdsByAccount = new Map<string, Set<string>>();
+        const release = observePrismaRequests(db, {
+            before: (request) => {
+                if (!request.transactionId) return;
+                txIdsAll.add(request.transactionId);
+            },
+            after: (request, result) => {
+                if (!request.transactionId) return;
+                if (request.model === "AutomationRun" && result && typeof result === "object" && "triggerId" in result) {
+                    const triggerId = (result as { triggerId?: string | null }).triggerId;
+                    const runAccountId = triggerId ? accountByTriggerId.get(triggerId) : undefined;
+                    if (runAccountId) {
+                        const set = txIdsByAccount.get(runAccountId) ?? new Set<string>();
+                        set.add(request.transactionId);
+                        txIdsByAccount.set(runAccountId, set);
+                    }
+                }
+            },
+        });
+        let passResult: Awaited<ReturnType<typeof runAutomationScheduleWorkerPass>>;
+        try {
+            passResult = await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 2_000) });
+        } finally {
+            release();
+        }
+
+        expect(passResult.progressed).toBe(true);
+        expect(passResult.failed).toBe(false);
+        // Exactly 2 admission transactions: 1 for Account A (4 triggers across 2 automations) + 1 for Account B (2 triggers).
+        expect(txIdsAll.size).toBe(2);
+        const txIdsA = txIdsByAccount.get(accountA.id) ?? new Set<string>();
+        const txIdsB = txIdsByAccount.get(accountB.id) ?? new Set<string>();
+        expect(txIdsA.size).toBe(1);
+        expect(txIdsB.size).toBe(1);
+        expect([...txIdsA][0]).not.toBe([...txIdsB][0]);
+
+        const runs = await db.automationRun.findMany({
+            where: { automationId: { in: [autoA1.id, autoA2.id, autoB1.id] } },
+            select: {
+                accountId: true,
+                automationId: true,
+                triggerId: true,
+                state: true,
+                causeScheduledFor: true,
+                occurrenceKey: true,
+            },
+        });
+        expect(runs).toHaveLength(6);
+        const byTrigger = new Map(runs.map((run) => [run.triggerId, run]));
+        const expectedSchedules: Array<readonly [typeof a1T1, string, Date]> = [
+            [a1T1, accountA.id, dueA1T1],
+            [a1T2, accountA.id, dueA1T2],
+            [a2T1, accountA.id, dueA2T1],
+            [a2Once, accountA.id, dueA2Once],
+            [b1T1, accountB.id, dueB1T1],
+            [b1T2, accountB.id, dueB1T2],
+        ];
+        for (const [triggerId, expectedAccountId, expectedDue] of expectedSchedules) {
+            const run = byTrigger.get(triggerId);
+            expect(run).toMatchObject({
+                accountId: expectedAccountId,
+                state: "queued",
+                causeScheduledFor: expectedDue,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                    triggerId,
+                    evidence: { v: 1, kind: "schedule", scheduledFor: expectedDue.getTime() },
+                }),
+            });
+        }
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: a2Once }, select: { nextRunAt: true, remainingOccurrences: true } }))
+            .resolves.toEqual({ nextRunAt: null, remainingOccurrences: 0 });
+    });
+
+    it("fails closed on a revoked or ineligible candidate in a same-Account batch without blocking valid siblings", async () => {
+        const account = await db.account.create({
+            data: { id: `account-revoked-sibling-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const validMachineId = `machine-valid-${randomUUID()}`;
+        const revokedMachineId = `machine-revoked-${randomUUID()}`;
+        await db.machine.createMany({
+            data: [
+                { id: validMachineId, accountId: account.id, metadata: "{}", installationId: `inst-${validMachineId}` },
+                { id: revokedMachineId, accountId: account.id, metadata: "{}", installationId: `inst-${revokedMachineId}` },
+            ],
+        });
+
+        const validTrigger1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const revokedTrigger = AutomationTriggerIdSchema.parse(randomUUID());
+        const validTrigger2 = AutomationTriggerIdSchema.parse(randomUUID());
+
+        const autoValid1 = await createAutomation({
+            accountId: account.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Valid sibling 1",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: validMachineId, enabled: true, priority: 1 }],
+                triggers: [{ triggerId: validTrigger1, trigger: intervalTrigger(60_000) }],
+            },
+        });
+        const autoRevoked = await createAutomation({
+            accountId: account.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Revoked target sibling",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: revokedMachineId, enabled: true, priority: 1 }],
+                triggers: [{ triggerId: revokedTrigger, trigger: intervalTrigger(60_000) }],
+            },
+        });
+        const autoValid2 = await createAutomation({
+            accountId: account.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Valid sibling 2",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: validMachineId, enabled: true, priority: 1 }],
+                triggers: [{ triggerId: validTrigger2, trigger: intervalTrigger(120_000) }],
+            },
+        });
+
+        // Revoke the second automation's sole machine target before due admission.
+        await db.machine.update({
+            where: { id: revokedMachineId },
+            data: { revokedAt: new Date(dueAt.getTime() - 1_000) },
+        });
+        await db.automationTrigger.update({ where: { id: validTrigger1 }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: revokedTrigger }, data: { nextRunAt: new Date(dueAt.getTime() + 500) } });
+        await db.automationTrigger.update({ where: { id: validTrigger2 }, data: { nextRunAt: new Date(dueAt.getTime() + 1_000) } });
+
+        const txIds = new Set<string>();
+        const release = observePrismaRequests(db, {
+            before: (request) => {
+                if (request.transactionId) txIds.add(request.transactionId);
+            },
+        });
+        let passResult: Awaited<ReturnType<typeof runAutomationScheduleWorkerPass>>;
+        try {
+            passResult = await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 1_000) });
+        } finally {
+            release();
+        }
+
+        expect(passResult.progressed).toBe(true);
+        expect(passResult.failed).toBe(false);
+        expect(txIds.size).toBe(1);
+
+        const runs = await db.automationRun.findMany({
+            where: { automationId: { in: [autoValid1.id, autoRevoked.id, autoValid2.id] } },
+            select: { triggerId: true, state: true, causeScheduledFor: true },
+            orderBy: [{ causeScheduledFor: "asc" }],
+        });
+        expect(runs).toEqual([
+            { triggerId: validTrigger1, state: "queued", causeScheduledFor: dueAt },
+            { triggerId: validTrigger2, state: "queued", causeScheduledFor: new Date(dueAt.getTime() + 1_000) },
+        ]);
+    });
+
+    it("fails closed on an Account whose encryption transition fence is not ready without blocking another Account", async () => {
+        const fencedAccount = await db.account.create({
+            data: { id: `account-fenced-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const readyAccount = await db.account.create({
+            data: { id: `account-ready-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const fencedMachine = `machine-fenced-${randomUUID()}`;
+        const readyMachine = `machine-ready-${randomUUID()}`;
+        await db.machine.createMany({
+            data: [
+                { id: fencedMachine, accountId: fencedAccount.id, metadata: "{}", installationId: `inst-${fencedMachine}` },
+                { id: readyMachine, accountId: readyAccount.id, metadata: "{}", installationId: `inst-${readyMachine}` },
+            ],
+        });
+
+        const fencedTrigger1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const fencedTrigger2 = AutomationTriggerIdSchema.parse(randomUUID());
+        const readyTrigger1 = AutomationTriggerIdSchema.parse(randomUUID());
+        const readyTrigger2 = AutomationTriggerIdSchema.parse(randomUUID());
+
+        const autoFenced = await createAutomation({
+            accountId: fencedAccount.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Fenced Account Rule",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: fencedMachine, enabled: true, priority: 1 }],
+                triggers: [
+                    { triggerId: fencedTrigger1, trigger: intervalTrigger(60_000) },
+                    { triggerId: fencedTrigger2, trigger: intervalTrigger(120_000) },
+                ],
+            },
+        });
+        const autoReady = await createAutomation({
+            accountId: readyAccount.id,
+            input: {
+                automationId: randomUUID(),
+                name: "Ready Account Rule",
+                enabled: true,
+                executionRecipe: executionRecipe(),
+                assignments: [{ machineId: readyMachine, enabled: true, priority: 1 }],
+                triggers: [
+                    { triggerId: readyTrigger1, trigger: intervalTrigger(60_000) },
+                    { triggerId: readyTrigger2, trigger: intervalTrigger(120_000) },
+                ],
+            },
+        });
+
+        // Put fencedAccount into an inconsistent encryption state (e2ee mode without contentPublicKey).
+        await db.account.update({
+            where: { id: fencedAccount.id },
+            data: { encryptionMode: "e2ee", contentPublicKey: null, contentPublicKeySig: null },
+        });
+        await db.automationTrigger.update({ where: { id: fencedTrigger1 }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: fencedTrigger2 }, data: { nextRunAt: new Date(dueAt.getTime() + 250) } });
+        await db.automationTrigger.update({ where: { id: readyTrigger1 }, data: { nextRunAt: dueAt } });
+        await db.automationTrigger.update({ where: { id: readyTrigger2 }, data: { nextRunAt: new Date(dueAt.getTime() + 500) } });
+
+        const txIds = new Set<string>();
+        const release = observePrismaRequests(db, {
+            before: (request) => {
+                if (request.transactionId) txIds.add(request.transactionId);
+            },
+        });
+        let passResult: Awaited<ReturnType<typeof runAutomationScheduleWorkerPass>>;
+        try {
+            passResult = await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 500) });
+        } finally {
+            release();
+        }
+        expect(passResult.progressed).toBe(true);
+        expect(passResult.failed).toBe(false);
+        expect(txIds.size).toBe(2);
+
+        await expect(db.automationRun.count({ where: { automationId: autoFenced.id } })).resolves.toBe(0);
+        const readyRuns = await db.automationRun.findMany({
+            where: { automationId: autoReady.id },
+            select: { triggerId: true, state: true },
+        });
+        expect(readyRuns).toHaveLength(2);
+        expect(readyRuns.map((run) => run.triggerId).sort()).toEqual([readyTrigger1, readyTrigger2].sort());
     });
 });

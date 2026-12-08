@@ -19,6 +19,7 @@ import {
 
 const INBOX_MARK_READ_KEYS = [
     'inbox.markAllRead',
+    'inbox.bulk.readUnavailable',
     'inbox.readySessions',
     'inbox.failed',
     'inbox.needsYou',

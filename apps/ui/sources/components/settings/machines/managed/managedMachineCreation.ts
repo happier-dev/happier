@@ -6,59 +6,104 @@ import {
     type ManagedMachineActionIdV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import type { SessionAgentUpdateNoticeV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { approveManagedMachineEnrollment } from '@happier-dev/protocol/machines/managed/installationResponse';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
-import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import {
+    isDeferredManagedMachineAuthorPresetDraft,
+    type ManagedMachineAcquisitionDraft,
+    type ManagedMachineCreationIntent,
+} from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { openManagedMachineReadSnapshots } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
-import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationStore';
-import { managedCreationSetup } from '@/components/settings/machines/managed/managedCreationPresentation';
+import { buildManagedInstallationRetryInput, canRetryManagedInstallation, managedCreationSetup } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { buildReviewedManagedMachineDeleteInput, qualifyManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
+import { isManagedMachineBootstrapIncomplete, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
+import { answerManagedCreationEstablish, answerManagedCreationPrompt } from './managedCreationPrompt';
+import { describeManagedActionFailureDiagnostic, describeManagedObservationDiagnostic } from './managedNativeFailurePresentation';
 
 export type ManagedMachineCreationProgress =
     | Readonly<{ kind: 'idle' }>
     | Readonly<{ kind: 'approval' }>
+    | Readonly<{ kind: 'session_starting';
+        operationAddress: NonNullable<Extract<SessionSpawnNewResultV1, { type: 'pending' }>['operation']>;
+        operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
     | Readonly<{ kind: 'acquiring'; managedId?: string; operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
     | Readonly<{ kind: 'enrollment_pending'; managedId: string }>
     | Readonly<{ kind: 'setup_pending'; managedId: string; machineId: string; state: 'pending' | 'running';
-        environmentSetup: NonNullable<ManagedMachineV1['environmentSetup']>; operation?: ActionOperationSnapshotV1 }>
+        machineSetup: NonNullable<ManagedMachineReadSnapshotV1['machineSetup']>; operation?: ActionOperationSnapshotV1 }>
     | Readonly<{ kind: 'ready'; managedId: string; machineId: string }>
-    | Readonly<{ kind: 'failed'; code: string; managedId?: string; operation?: ActionOperationSnapshotV1;
+    | Readonly<{ kind: 'failed'; code: string; failureCause?: ActionExecuteFailure['failureCause']; diagnosticDetail?: string;
+        managedId?: string; operation?: ActionOperationSnapshotV1;
         operationObservation?: ActionOperationObservation; retryInstallationAvailable?: boolean;
-        environmentSetup?: NonNullable<ManagedMachineV1['environmentSetup']>; retrySetupAvailable?: boolean }>;
+        machineSetup?: NonNullable<ManagedMachineReadSnapshotV1['machineSetup']>; retrySetupAvailable?: boolean;
+        /** Only an optional setup stage failed: the joined machine is usable without it. */
+        continueWithoutSetupAvailable?: boolean }>;
 
 export type ManagedMachineCreationResult =
-    | Readonly<{ kind: 'enrolled'; machine: ManagedMachineV1 & { enrolledMachineId: string } }>
+    | Readonly<{ kind: 'enrolled'; machine: ManagedMachineReadSnapshotV1 & { enrolledMachineId: string }; agentUpdate?: SessionAgentUpdateNoticeV1 }>
     | Readonly<{ kind: 'pending'; managedId: string }>
     | Readonly<{ kind: 'delete_requested'; managedId: string }>
-    | Readonly<{ kind: 'failed'; code: string }>;
+    | Readonly<{ kind: 'failed'; code: string; agentStartFailure?: Extract<
+        NonNullable<NonNullable<ActionOperationSnapshotV1['error']>['details']>, { kind: 'managedAgentStart' }
+    > }>;
+
+type ManagedMachineCreationDraft = ManagedMachineCreationIntent & Readonly<{
+    archiveEffect?: 'keep' | 'stop' | 'delete';
+}>;
 
 /** Receipt fields disclose consequences; only the strict reviewed effect enters admission. */
 export function buildManagedMachineAcquireInput(
-    draft: Pick<ManagedMachineSelectionDraft, 'selection' | 'receipt'>,
+    draft: ManagedMachineCreationDraft,
     agentStart?: ManagedAcquireAgentStartV1,
-): ManagedAcquireInputV1 {
-    const reviewed = draft.selection.kind === 'one-off'
-        ? { selection: draft.selection, reviewedFacts: draft.receipt }
-        : { selection: draft.selection, controller: draft.receipt.controller,
-            retention: draft.receipt.retention, wakeOnAcceptedMessage: draft.receipt.wakeOnAcceptedMessage,
-            reviewedFacts: draft.receipt };
-    return ManagedAcquireInputV1Schema.parse({ ...reviewed, ...(agentStart ? { agentStart } : {}) });
+): ManagedAcquireInputV1 | null {
+    const common = {
+        ...(draft.archiveEffect && draft.archiveEffect !== 'keep' ? { creationScopeRetention: { effect: draft.archiveEffect } } : {}),
+        ...(agentStart ? { agentStart } : {}),
+    };
+    const candidate = isDeferredManagedMachineAuthorPresetDraft(draft)
+        ? { ...common, selection: draft.selection, controller: draft.presetOrigin.controller,
+            ...(draft.presetOrigin.retention ? { retention: draft.presetOrigin.retention } : {}),
+            ...(draft.presetOrigin.wakeOnAcceptedMessage !== undefined ? { wakeOnAcceptedMessage: draft.presetOrigin.wakeOnAcceptedMessage } : {}),
+            presetContentOverride: draft.presetContentOverride }
+        : draft.selection.kind === 'one-off'
+            ? draft.enrollmentIdentity ? { ...common, selection: draft.selection, reviewedFacts: draft.receipt,
+                enrollmentIdentity: draft.enrollmentIdentity } : null
+            : draft.presetContentOverride ? { ...common, selection: draft.selection, controller: draft.receipt.controller,
+                retention: draft.receipt.retention, wakeOnAcceptedMessage: draft.receipt.wakeOnAcceptedMessage,
+                presetContentOverride: draft.presetContentOverride } : null;
+    const parsed = candidate && ManagedAcquireInputV1Schema.safeParse(candidate);
+    return parsed?.success ? parsed.data : null;
 }
 
-/** Explicit Run/Send joins the admitted controller operation, then reads the actual enrolled target. */
+export function isManagedMachineEnrollmentRequester(
+    machine: Pick<ManagedMachineReadSnapshotV1, 'enrollmentAccountId' | 'custodianAccountId'>,
+    accountId: string | undefined,
+): boolean {
+    return accountId !== undefined && machine.enrollmentAccountId === accountId && machine.custodianAccountId !== accountId;
+}
+
+/** Explicit Run/Send joins managed creation, then reads the actual enrolled target. */
 export async function runManagedMachineCreation(input: Readonly<{
-    draft: Pick<ManagedMachineSelectionDraft, 'selection' | 'receipt'> & Partial<Pick<ManagedMachineSelectionDraft, 'archiveEffect'>>;
+    draft: ManagedMachineCreationDraft;
     acquisition: ManagedMachineAcquisitionDraft;
     agentStart?: ManagedAcquireAgentStartV1;
+    acquireOnly?: true;
+    reviewEnrolledDelete?: true;
+    teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
     scope: ServerAccountScope;
     signal: AbortSignal;
     isCurrent: () => boolean;
@@ -68,42 +113,58 @@ export async function runManagedMachineCreation(input: Readonly<{
     onAcquisitionChange: (value: ManagedMachineAcquisitionDraft) => void;
     onProgress: (value: ManagedMachineCreationProgress) => void;
     onApprovalPending: (value: ActionApprovalRegistration) => void;
-    executeAction?: ReturnType<typeof createDefaultActionExecutor>['execute'];
+    executeAction?: FrontDoorActionExecute;
 }>): Promise<ManagedMachineCreationResult> {
     const execute = input.executeAction ?? createFrontDoorActionExecute();
     let acquisition = input.acquisition;
     let observedOperation: ActionOperationSnapshotV1 | undefined;
-    let setupMachine: ManagedMachineV1 | undefined;
-    const fail = (code: string, retryInstallationAvailable?: boolean): ManagedMachineCreationResult => {
+    let agentUpdate: SessionAgentUpdateNoticeV1 | undefined;
+    let setupMachine: ManagedMachineReadSnapshotV1 | undefined;
+    const fail = (code: string, retryInstallationAvailable?: boolean, diagnosticDetail?: string, failure?: ActionExecuteFailure): ManagedMachineCreationResult => {
+        const error = failure ?? (observedOperation?.error?.errorCode === code ? observedOperation.error : undefined);
+        diagnosticDetail ??= error ? describeManagedActionFailureDiagnostic(code, error.details, error.requestId, error.failureCause) : undefined;
         const setup = setupMachine ? managedCreationSetup(setupMachine) : null;
         if (input.isCurrent()) input.onProgress({ kind: 'failed', code,
+            ...(error?.failureCause ? { failureCause: error.failureCause } : {}),
+            ...(diagnosticDetail ? { diagnosticDetail } : {}),
             ...(acquisition.managedId ? { managedId: acquisition.managedId } : {}),
             ...(observedOperation ? { operation: observedOperation } : {}),
             ...(retryInstallationAvailable !== undefined ? { retryInstallationAvailable } : {}),
-            ...(setup ? { environmentSetup: setupMachine!.environmentSetup,
-                retrySetupAvailable: setup.recoveryActions.includes('retrySetup') } : {}),
+            ...(setup ? { machineSetup: setupMachine!.machineSetup,
+                retrySetupAvailable: setup.recoveryActions.includes('retrySetup'),
+                continueWithoutSetupAvailable: setup.recoveryActions.includes('continueWithoutSetup') } : {}),
         });
-        return { kind: 'failed', code };
+        const details = observedOperation?.error?.details;
+        return { kind: 'failed', code,
+            ...(details && 'kind' in details && details.kind === 'managedAgentStart' ? { agentStartFailure: details } : {}),
+        };
     };
     const current = () => input.isCurrent() && !input.signal.aborted;
     if (!current()) return fail('continuation_retired');
     if (!sameStrictJsonValue(acquisition.selection, input.draft.selection)) return fail('request_conflict');
-    if (input.draft.archiveEffect && input.draft.archiveEffect !== 'keep' && !supportedMachineRetentionEffectsV1(input.draft.receipt.retentionCapabilities.supportedIntents).includes(input.draft.archiveEffect)) {
-        return fail('native_intent_unsupported');
+    const deferredAuthorPreset = isDeferredManagedMachineAuthorPresetDraft(input.draft);
+    if (!deferredAuthorPreset) {
+        if (input.draft.archiveEffect && input.draft.archiveEffect !== 'keep'
+            && !supportedMachineRetentionEffectsV1(input.draft.receipt.retentionCapabilities.supportedIntents).includes(input.draft.archiveEffect)) {
+            return fail('native_intent_unsupported');
+        }
+        if (!acquisition.managedId && (input.draft.receipt.optionStatus !== 'current'
+            || input.draft.receipt.prerequisites.some(item => item.status === 'unavailable'))) return fail('review_required');
     }
-    if (!acquisition.managedId && (input.draft.receipt.optionStatus !== 'current'
-        || input.draft.receipt.prerequisites.some(item => item.status !== 'available'))) return fail('review_required');
     const context = { surface: 'ui' as const, authority: 'present_user' as const,
+        teamCredentialPresentation: input.teamCredentialPresentation,
         serverId: input.scope.serverId, expectedAccountId: input.scope.accountId, signal: input.signal };
-    const controller = input.draft.receipt.controller;
-    const executeApproved = async (actionId: ManagedMachineActionIdV1, actionInput: unknown, nativeTarget?: string) =>
-        awaitActionApprovalResult<unknown, { kind: 'completed'; value: unknown } | { kind: 'failed'; code: string }>({
+    let controller = deferredAuthorPreset ? input.draft.presetOrigin.controller : input.draft.receipt.controller;
+    const withActionDispatch = (dispatch: FrontDoorActionExecute['confirmed']) => async (actionId: ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond', actionInput: unknown, nativeTarget?: string) =>
+        awaitActionApprovalResult<unknown, { kind: 'completed'; value: unknown } | { kind: 'failed'; code: string; failure?: ActionExecuteFailure }>({
             signal: input.signal,
             execute: async callbacks => {
-                const outcome = classifyHomeActionOutcome(await execute(actionId, actionInput, {
+                const result = await dispatch(actionId, actionInput, {
                     ...context, ...(nativeTarget ? { executionRunTargetMachineId: nativeTarget } : {}),
-                }));
-                if (outcome.kind === 'failed') return { kind: 'failed' as const, code: homeDomainFailureCode(outcome.failure) };
+                });
+                const outcome = classifyHomeActionOutcome(result);
+                if (outcome.kind === 'failed') return { kind: 'failed' as const, code: homeDomainFailureCode(outcome.failure),
+                    ...(result.ok ? {} : { failure: result }) };
                 if (outcome.kind === 'approval_pending') {
                     input.onApprovalPending(createActionApprovalContinuation<unknown, typeof actionId>({
                         artifactId: outcome.artifactId, actionId, scope: input.scope, expectedInput: actionInput,
@@ -113,42 +174,61 @@ export async function runManagedMachineCreation(input: Readonly<{
                 }
                 return { kind: 'completed' as const, value: outcome.result };
             },
-            succeeded: value => ({ kind: 'completed', value }), failed: code => ({ kind: 'failed', code }),
+            succeeded: value => ({ kind: 'completed', value }), failed: (code, failure) => ({ kind: 'failed', code, ...(failure ? { failure } : {}) }),
             aborted: () => ({ kind: 'failed', code: 'continuation_retired' }),
         });
-    const read = async (): Promise<ManagedMachineV1 | null> => {
+    const executeApproved = withActionDispatch(execute);
+    const executeConfirmed = withActionDispatch(execute.confirmed);
+    let readFailureCode = 'managed_read_failed';
+    let readFailure: ActionExecuteFailure | undefined;
+    const read = async (): Promise<ManagedMachineReadSnapshotV1 | null> => {
         if (!acquisition.managedId || !current()) return null;
         const result = await execute('machines.managed.get', { homeId: acquisition.selection.homeId, managedId: acquisition.managedId }, context);
         if (!current()) return null;
         const outcome = classifyHomeActionOutcome(result);
+        readFailure = result.ok ? undefined : result;
         if (outcome.kind !== 'completed') {
-            fail(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required');
+            readFailureCode = outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required';
             return null;
         }
-        const machine = ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(outcome.result);
-        if (machine.id !== acquisition.managedId || machine.homeId !== acquisition.selection.homeId
-            || !sameStrictJsonValue(machine.controller, controller)) { fail('managed_response_invalid'); return null; }
+        const parsed = ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(outcome.result);
+        const [machine] = await openManagedMachineReadSnapshots(input.scope, [parsed], input.signal);
+        if (!current()) return null;
+        if (!machine || machine.id !== acquisition.managedId || machine.homeId !== acquisition.selection.homeId
+            || controller && !sameStrictJsonValue(machine.controller, controller)) { readFailureCode = 'managed_response_invalid'; return null; }
         return machine;
     };
     const alreadyAdmitted = acquisition.managedId ? await read() : null;
     if (!current()) return fail('continuation_retired');
-    if (acquisition.managedId && !alreadyAdmitted) return { kind: 'failed', code: 'managed_read_failed' };
+    if (acquisition.managedId && !alreadyAdmitted) return fail(readFailureCode, undefined, undefined, readFailure);
     if (alreadyAdmitted?.creationState !== undefined && alreadyAdmitted.creationState !== 'active') return fail('enrollment_retired');
-    if (!alreadyAdmitted?.enrolledMachineId && (!acquisition.managedId || input.retryInstallation)) {
+    if (!acquisition.managedId || input.retryInstallation) {
         if (input.retryInstallation && (!alreadyAdmitted?.resource || alreadyAdmitted.allocation !== 'bound')) return fail('installation_retry_unavailable');
         const actionId = input.retryInstallation ? 'machines.managed.bootstrap.retry' as const : 'machines.managed.acquire' as const;
         const actionInput = input.retryInstallation && alreadyAdmitted
-            ? { homeId: alreadyAdmitted.homeId, managedId: alreadyAdmitted.id, expectedIntentRevision: alreadyAdmitted.intentRevision }
+            ? buildManagedInstallationRetryInput(alreadyAdmitted)
             : buildManagedMachineAcquireInput(input.draft, input.agentStart);
-        const accepted = await awaitActionApprovalResult<ManagedAcceptedV1, { kind: 'accepted'; value: ManagedAcceptedV1 } | { kind: 'failed'; code: string }>({
+        if (!actionInput) return fail('content_unavailable');
+        const accepted = await awaitActionApprovalResult<ManagedAcceptedV1, { kind: 'accepted'; value: ManagedAcceptedV1 }
+            | { kind: 'failed'; code: string; diagnosticDetail?: string; failure?: ActionExecuteFailure }>({
             signal: input.signal,
             execute: async callbacks => {
                 input.onProgress({ kind: 'acquiring', ...(acquisition.managedId ? { managedId: acquisition.managedId } : {}) });
-                const outcome = classifyHomeActionOutcome(await execute(actionId, actionInput, {
+                // Send/Run confirms the creation draft. Installation recovery uses the Action's own review.
+                const dispatch = input.retryInstallation ? execute : execute.confirmed;
+                const result = await dispatch(actionId, actionInput, {
                     ...context, actionRequestId: input.retryInstallation ? `${acquisition.requestId}:bootstrap:${alreadyAdmitted?.intentRevision}` : acquisition.requestId,
-                    executionRunTargetMachineId: controller.machineId,
-                }));
-                if (outcome.kind === 'failed') return { kind: 'failed' as const, code: homeDomainFailureCode(outcome.failure) };
+                    ...(actionId === 'machines.managed.acquire' && input.draft.presetOrigin
+                        ? { managedPresetOrigin: input.draft.presetOrigin } : {}),
+                    ...(controller ? { executionRunTargetMachineId: controller.machineId } : {}),
+                });
+                const outcome = classifyHomeActionOutcome(result);
+                if (outcome.kind === 'failed') {
+                    const code = homeDomainFailureCode(outcome.failure);
+                    const failure = result.ok ? undefined : result;
+                    return { kind: 'failed' as const, code, failure, diagnosticDetail: describeManagedActionFailureDiagnostic(code,
+                        failure?.details, failure?.requestId ?? acquisition.requestId, failure?.failureCause) };
+                }
                 if (outcome.kind === 'approval_pending') {
                     input.onProgress({ kind: 'approval' });
                     input.onApprovalPending(createActionApprovalContinuation<ManagedAcceptedV1, typeof actionId>({
@@ -159,73 +239,123 @@ export async function runManagedMachineCreation(input: Readonly<{
                 }
                 return { kind: 'accepted' as const, value: ManagedMachineActionOutputSchemasV1[actionId].parse(outcome.result) };
             },
-            succeeded: value => ({ kind: 'accepted', value }), failed: code => ({ kind: 'failed', code }),
+            succeeded: value => ({ kind: 'accepted', value }), failed: (code, failure) => ({ kind: 'failed', code, failure,
+                diagnosticDetail: describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId ?? acquisition.requestId, failure?.failureCause) }),
             aborted: () => ({ kind: 'failed', code: 'continuation_retired' }),
         });
-        if (accepted.kind === 'failed') return fail(accepted.code);
+        if (accepted.kind === 'failed') return fail(accepted.code, undefined, accepted.diagnosticDetail, accepted.failure);
         if (acquisition.managedId && acquisition.managedId !== accepted.value.managedId) return fail('resource_mismatch');
         acquisition = { ...acquisition, managedId: accepted.value.managedId, operation: accepted.value.operation };
         // A retired draft must not write the accepted row into its replacement.
         // The admitted Account row remains the paid-resource recovery authority.
         if (current()) input.onAcquisitionChange(acquisition);
+        if (input.acquireOnly) return { kind: 'pending', managedId: accepted.value.managedId };
     }
     if (!current()) return fail('continuation_retired');
-    let operationFailure: string | null = null;
-    const awaitingSetupWithoutGuestOperation = alreadyAdmitted?.environmentSetup
-        && (alreadyAdmitted.environmentSetup.state === 'pending' || alreadyAdmitted.environmentSetup.state === 'running')
-        && !alreadyAdmitted.environmentSetup.operation;
-    if (acquisition.operation && (!alreadyAdmitted?.enrolledMachineId || awaitingSetupWithoutGuestOperation)) {
+    const awaitingSetupWithoutGuestOperation = alreadyAdmitted?.machineSetup
+        && (alreadyAdmitted.machineSetup.state === 'pending' || alreadyAdmitted.machineSetup.state === 'running')
+        && !alreadyAdmitted.machineSetup.operation;
+    // Pool selection binds the controller at admission. Continue from that exact
+    // admitted row rather than selecting again or requiring a controller grant.
+    const scopedMachine = alreadyAdmitted ?? (acquisition.operation && acquisition.selection.kind === 'preset' ? await read() : null);
+    if (!current()) return fail('continuation_retired');
+    if (acquisition.operation && acquisition.selection.kind === 'preset' && !scopedMachine) return fail(readFailureCode, undefined, undefined, readFailure);
+    controller ??= scopedMachine?.controller;
+    let machine: ManagedMachineReadSnapshotV1 | null = null;
+    if (controller && acquisition.operation && (input.retryInstallation || !alreadyAdmitted?.enrolledMachineId || awaitingSetupWithoutGuestOperation)) {
+        let promptMachine = scopedMachine && isManagedMachineEnrollmentRequester(scopedMachine, input.scope.accountId) ? scopedMachine : null;
         input.onProgress({ kind: 'acquiring', managedId: acquisition.managedId });
-        const result = await execute('action.operations.get', { serverId: input.scope.serverId, machineId: controller.machineId,
-            ...acquisition.operation, waitForTerminal: true }, context);
-        if (!current()) return fail('continuation_retired');
-        const outcome = classifyHomeActionOutcome(result);
-        if (outcome.kind !== 'completed') return fail(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required');
-        const found = ActionOperationGetV1ResponseSchema.parse(outcome.result);
-        if (found.kind === 'not_found') return fail('operation_not_found');
-        if (found.operation.operationId !== acquisition.operation.operationId || found.operation.scope.machineId !== controller.machineId
-            || found.operation.scope.accountId !== input.scope.accountId) return fail('operation_scope_mismatch');
-        observedOperation = found.operation;
-        input.onProgress({ kind: 'acquiring', managedId: acquisition.managedId, operation: found.operation });
-        if (found.operation.state === 'accepted' || found.operation.state === 'running') {
-            return acquisition.managedId ? { kind: 'pending', managedId: acquisition.managedId } : fail('managed_response_invalid');
+        while (current()) {
+            const result = await execute('action.operations.get', { serverId: input.scope.serverId, machineId: controller.machineId,
+                ...(promptMachine && isManagedMachineEnrollmentRequester(promptMachine, input.scope.accountId)
+                    ? { managed: { homeId: promptMachine.homeId, managedId: promptMachine.id } } : {}),
+                ...acquisition.operation, waitForTerminal: true, includeManagedPrompt: true }, context);
+            if (!current()) return fail('continuation_retired');
+            const outcome = classifyHomeActionOutcome(result);
+            if (outcome.kind !== 'completed') return fail(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required',
+                undefined, undefined, result.ok ? undefined : result);
+            const found = ActionOperationGetV1ResponseSchema.parse(outcome.result);
+            if (found.kind === 'not_found') return fail('operation_not_found');
+            if (found.operation.operationId !== acquisition.operation.operationId || found.operation.scope.machineId !== controller.machineId
+                || found.operation.scope.accountId !== input.scope.accountId) return fail('operation_scope_mismatch');
+            const question = readManagedInstallationPromptSnapshot(found.operation);
+            if (promptMachine || question) {
+                // Allocation can advance while the operation waits. Correlate its
+                // resource with the current row, not the row read at admission.
+                machine = await read();
+                if (!current()) return fail('continuation_retired');
+                if (!machine) return fail(readFailureCode, undefined, undefined, readFailure);
+                if (!managedMachineOperationMatchesResource(machine, found.operation)) return fail('operation_scope_mismatch');
+                promptMachine = machine;
+            }
+            observedOperation = found.operation;
+            if (found.operation.domainRef?.kind === 'managedMachine') agentUpdate = found.operation.domainRef.agentUpdate;
+            input.onProgress({ kind: 'acquiring', managedId: acquisition.managedId, operation: found.operation });
+            if (promptMachine && question) {
+                const { taskId, ...prompt } = question;
+                const resource = { homeId: promptMachine.homeId, managedId: promptMachine.id };
+                const expectedIntentRevision = promptMachine.intentRevision;
+                const correlation = { ...resource, serverId: input.scope.serverId, operationId: found.operation.operationId, taskId };
+                const answered = prompt.kind === 'administrator.establish'
+                    ? await answerManagedCreationEstablish({ prompt, isCurrent: current,
+                        respond: password => executeApproved('machines.managed.bootstrap.respond', {
+                            ...correlation, purpose: 'establish', promptId: prompt.promptId, password }),
+                        // No answer means no administrator, so the paid creation is cancelled through its own Action.
+                        decline: () => executeConfirmed('machines.managed.cancel', { ...resource,
+                            expectedIntentRevision }),
+                    })
+                    : prompt.kind === 'auth.approveRemoteProvisioning' && isManagedMachineEnrollmentRequester(promptMachine, input.scope.accountId)
+                    ? await approveManagedMachineEnrollment({ prompt, correlation,
+                        respond: answer => executeApproved('machines.managed.bootstrap.respond', answer) })
+                    : await answerManagedCreationPrompt({ prompt, isCurrent: current,
+                        respond: approved => executeApproved('machines.managed.bootstrap.respond', {
+                            ...correlation, purpose: 'approve', prompt, approved }),
+                    });
+                if (!current()) return fail('continuation_retired');
+                if (answered.kind === 'failed') return fail(answered.code, undefined, undefined, answered.failure);
+                // Only a delivered answer advances the existing event-backed wait.
+                continue;
+            }
+            if (found.operation.state === 'accepted' || found.operation.state === 'running') {
+                return acquisition.managedId ? { kind: 'pending', managedId: acquisition.managedId } : fail('managed_response_invalid');
+            }
+            break;
         }
-        operationFailure = found.operation.state === 'failed' ? found.operation.error?.errorCode ?? 'installation_failed'
-            : found.operation.state === 'cancelled' ? 'creation_canceled' : null;
     }
-    let machine = await read();
+    machine ??= await read();
     if (!current()) return fail('continuation_retired');
-    if (!machine) return { kind: 'failed', code: 'managed_read_failed' };
-    if (machine.creationState !== 'active' || machine.allocation === 'confirmed-absent') return fail('enrollment_retired');
-    setupMachine = machine;
-    if (operationFailure) return fail(machine.environmentSetup?.state === 'failed' ? machine.environmentSetup.errorCode ?? operationFailure : operationFailure,
-        Boolean(!machine.enrolledMachineId && machine.resource && machine.allocation === 'bound'));
-    if (!machine.enrolledMachineId) {
-        input.onProgress({ kind: 'enrollment_pending', managedId: machine.id });
-        return { kind: 'pending', managedId: machine.id };
+    if (!machine) return fail(readFailureCode, undefined, undefined, readFailure);
+    const operationError = observedOperation?.state === 'failed' ? observedOperation.error : undefined;
+    if (machine.creationState !== 'active' || machine.allocation === 'confirmed-absent') {
+        return fail(operationError?.errorCode ?? 'enrollment_retired');
     }
     setupMachine = machine;
-    const enrolledMachineId = machine.enrolledMachineId;
+    const bootstrapFailure = isManagedMachineBootstrapIncomplete(machine) ? machine.observation : undefined;
+    const bootstrapFailureCode = bootstrapFailure ? bootstrapFailure.reason?.slice('bootstrap.'.length) || 'installation_failed' : undefined;
     let setup = managedCreationSetup(machine);
-    if (input.setupRecovery === 'delete') {
-        if (!setup?.recoveryActions.includes('delete')) return fail('setup_recovery_unavailable');
+    if (input.reviewEnrolledDelete || input.setupRecovery === 'delete') {
+        if (input.reviewEnrolledDelete && !machine.enrolledMachineId) return fail('intent_changed');
+        // A failed creation's Cancel removes what it allocated (owner ruling 2026-12-05): a failed or cancelled
+        // installation, a failed bootstrap, or a failed setup. A creation still on its way is never deleted from here.
+        if (!input.reviewEnrolledDelete && !bootstrapFailure && !operationError && observedOperation?.state !== 'cancelled'
+            && !setup?.recoveryActions.includes('delete')) return fail('setup_recovery_unavailable');
         const census = await executeApproved('machines.managed.references.get', { homeId: machine.homeId, managedId: machine.id });
         if (!current()) return fail('continuation_retired');
-        if (census.kind === 'failed') return fail(census.code);
+        if (census.kind === 'failed') return fail(census.code, undefined, undefined, census.failure);
         const review = qualifyManagedMachineDeleteReview(machine, census.value);
         if (!review) return fail('managed_response_invalid');
         if (!input.reviewDelete) return fail('review_required');
         const confirmed = await input.reviewDelete(review.census);
         if (!current()) return fail('continuation_retired');
-        if (!confirmed) return fail(setup.errorCode ?? 'setup_failed');
+        if (!confirmed) return fail(setup?.errorCode ?? bootstrapFailureCode ?? 'setup_failed');
         const currentMachine = await read();
         if (!current()) return fail('continuation_retired');
-        if (!currentMachine) return { kind: 'failed', code: 'managed_read_failed' };
+        if (!currentMachine) return fail(readFailureCode, undefined, undefined, readFailure);
         const deleteInput = buildReviewedManagedMachineDeleteInput(currentMachine, review);
         if (!deleteInput) return fail('intent_changed');
-        const deleted = await executeApproved('machines.managed.delete', deleteInput, currentMachine.controller.machineId);
+        const deleted = await executeConfirmed('machines.managed.delete', deleteInput, currentMachine.controller?.machineId);
         if (!current()) return fail('continuation_retired');
-        if (deleted.kind === 'failed') return fail(deleted.code);
+        if (deleted.kind === 'failed') return fail(deleted.code, undefined, undefined, deleted.failure);
         const result = ManagedMachineActionOutputSchemasV1['machines.managed.delete'].parse(deleted.value);
         if (result.kind === 'conflict') return fail('intent_changed');
         if (result.kind === 'refused') return fail(result.code);
@@ -233,23 +363,45 @@ export async function runManagedMachineCreation(input: Readonly<{
         input.onProgress({ kind: 'idle' });
         return { kind: 'delete_requested', managedId: machine.id };
     }
+    const operationFailure = observedOperation?.state === 'failed' ? operationError?.errorCode ?? 'installation_failed'
+        : observedOperation?.state === 'cancelled' ? 'creation_canceled' : null;
+    if (operationFailure) return fail(machine.machineSetup?.state === 'failed' ? machine.machineSetup.errorCode ?? operationFailure : operationFailure,
+        canRetryManagedInstallation(machine));
+    if (bootstrapFailureCode) return fail(bootstrapFailureCode, canRetryManagedInstallation(machine),
+        bootstrapFailure ? describeManagedObservationDiagnostic(bootstrapFailure) : undefined);
+    if (!machine.enrolledMachineId) {
+        input.onProgress({ kind: 'enrollment_pending', managedId: machine.id });
+        return { kind: 'pending', managedId: machine.id };
+    }
+    const enrolledMachineId = machine.enrolledMachineId;
     if (input.setupRecovery) {
         if (!setup?.recoveryActions.includes(input.setupRecovery === 'retry' ? 'retrySetup' : 'continueWithoutSetup')) {
             return fail('setup_recovery_unavailable');
         }
-        const actionId = input.setupRecovery === 'retry' ? 'machines.environment.apply' as const : 'machines.managed.setup.skip' as const;
-        const actionInput = input.setupRecovery === 'retry'
-            ? { homeId: machine.homeId, machineId: enrolledMachineId, presetId: machine.preset!.id, presetRevision: machine.preset!.revision }
-            : { homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision };
+        const actionId = input.setupRecovery === 'retry' ? 'machines.setup.apply' as const : 'machines.managed.setup.skip' as const;
+        let actionInput: unknown = { homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision };
+        if (input.setupRecovery === 'retry') {
+            if (!machine.preset || !machine.machineSetup) return fail('setup_recovery_unavailable');
+            const prepared = await prepareMachineSetupPresetApplyInput({ executeAction: execute, context,
+                homeId: machine.homeId, machineId: enrolledMachineId,
+                preset: { ...machine.preset, setup: 'setup' in machine.machineSetup ? machine.machineSetup.setup : undefined }, isCurrent: current });
+            if (!current()) return fail('continuation_retired');
+            if (!prepared) {
+                input.onProgress({ kind: 'idle' });
+                return { kind: 'pending', managedId: machine.id };
+            }
+            if (!prepared.ok) return fail(homeDomainFailureCode(homeDomainFailureFromActionFailure(prepared)), undefined, undefined, prepared);
+            actionInput = prepared.input;
+        }
         const result = await executeApproved(actionId, actionInput);
         if (!current()) return fail('continuation_retired');
-        if (result.kind === 'failed') return fail(result.code);
+        if (result.kind === 'failed') return fail(result.code, undefined, undefined, result.failure);
         const setupResult = ManagedMachineActionOutputSchemasV1[actionId].parse(result.value);
         if ('operationId' in setupResult) {
             const acceptedOperation = { operationId: setupResult.operationId };
             const observed = await read();
             if (!current()) return fail('continuation_retired');
-            if (!observed) return { kind: 'failed', code: 'managed_read_failed' };
+            if (!observed) return fail(readFailureCode, undefined, undefined, readFailure);
             if (observed.creationState !== 'active' || observed.allocation === 'confirmed-absent'
                 || observed.enrolledMachineId !== enrolledMachineId) return fail('enrollment_retired');
             machine = observed;
@@ -264,13 +416,15 @@ export async function runManagedMachineCreation(input: Readonly<{
         && (setup.state !== 'failed' || input.setupRecovery === 'retry')) {
         if (setup.state === 'pending' || setup.state === 'running') {
             input.onProgress({ kind: 'setup_pending', managedId: machine.id, machineId: enrolledMachineId,
-                state: setup.state, environmentSetup: machine.environmentSetup! });
+                state: setup.state, machineSetup: machine.machineSetup! });
         }
-        const outcome = classifyHomeActionOutcome(await execute('action.operations.get', {
+        const result = await execute('action.operations.get', {
             serverId: input.scope.serverId, machineId: enrolledMachineId, ...setup.operation, waitForTerminal: true,
-        }, context));
+        }, context);
+        const outcome = classifyHomeActionOutcome(result);
         if (!current()) return fail('continuation_retired');
-        if (outcome.kind !== 'completed') return fail(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required');
+        if (outcome.kind !== 'completed') return fail(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required',
+            undefined, undefined, result.ok ? undefined : result);
         const found = ActionOperationGetV1ResponseSchema.parse(outcome.result);
         if (found.kind === 'not_found') return fail('operation_not_found');
         if (found.operation.operationId !== setup.operation.operationId || found.operation.scope.machineId !== enrolledMachineId
@@ -280,7 +434,7 @@ export async function runManagedMachineCreation(input: Readonly<{
     if (input.setupRecovery || setup?.operation) {
         machine = await read();
         if (!current()) return fail('continuation_retired');
-        if (!machine) return { kind: 'failed', code: 'managed_read_failed' };
+        if (!machine) return fail(readFailureCode, undefined, undefined, readFailure);
         if (machine.creationState !== 'active' || machine.allocation === 'confirmed-absent'
             || machine.enrolledMachineId !== enrolledMachineId) return fail('enrollment_retired');
         setupMachine = machine;
@@ -289,9 +443,9 @@ export async function runManagedMachineCreation(input: Readonly<{
     if (setup?.state === 'failed') return fail(setup.errorCode ?? 'setup_failed');
     if (setup?.state === 'pending' || setup?.state === 'running') {
         input.onProgress({ kind: 'setup_pending', managedId: machine.id, machineId: enrolledMachineId,
-            state: setup.state, environmentSetup: machine.environmentSetup!, ...(observedOperation ? { operation: observedOperation } : {}) });
+            state: setup.state, machineSetup: machine.machineSetup!, ...(observedOperation ? { operation: observedOperation } : {}) });
         return { kind: 'pending', managedId: machine.id };
     }
     input.onProgress({ kind: 'ready', managedId: machine.id, machineId: enrolledMachineId });
-    return { kind: 'enrolled', machine: { ...machine, enrolledMachineId } };
+    return { kind: 'enrolled', machine: { ...machine, enrolledMachineId }, ...(agentUpdate ? { agentUpdate } : {}) };
 }

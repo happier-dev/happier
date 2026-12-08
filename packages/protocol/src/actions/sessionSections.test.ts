@@ -1,11 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getActionSpec } from './actionSpecs.js';
-import { executeSessionSectionActionV1, type SessionSectionActionPortV1, type SessionSectionFolderV1 } from './sessionSections.js';
+import { executeSessionSectionActionV1, isSessionStopChildV1, type SessionSectionActionPortV1, type SessionSectionFolderV1 } from './sessionSections.js';
 import { SessionOrganizationFolderSchema, compareSessionSectionOrderV1, projectSessionSectionV1 } from '../sessions/organization/folders.js';
 import { openSessionOrganizationDisplayEnvelopeV1 } from '../sessions/organization/content.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 describe('Session section Actions', () => {
+  it.each(['session.sections.archive', 'session.delete'])('admits only the captured signed Session operand of the %s Stop child', rootActionId => {
+    const child = { rootActionId, effectActionId: 'session.stop', method: 'stop-session',
+      target: { kind: 'session', sessionId: 'member' }, params: { sessionId: 'member' },
+      rootInput: rootActionId === 'session.delete' ? { sessionId: 'member' } : { sectionId: 'launch' } };
+    expect(isSessionStopChildV1(child)).toBe(true);
+    for (const changed of [
+      { effectActionId: 'session.unarchive' }, { method: 'spawn-happy-session' },
+      { params: { sessionId: 'foreign' } }, { target: { kind: 'machine', machineId: 'carrier' } },
+      { rootInput: { sectionId: 'launch', memberIds: ['forged'] } },
+      { rootInput: { sessionId: 'another-owned-session' } },
+    ]) expect(isSessionStopChildV1({ ...child, ...changed })).toBe(false);
+  });
   it('loads the semantic owner before its catalog without losing the declared schemas', async () => {
     vi.resetModules();
     await import('./sessionSections.js');
@@ -21,6 +33,38 @@ describe('Session section Actions', () => {
     expect(getActionSpec('session.sections.delete').safety).toBe('safe');
   });
 
+  it('requires strict section results and publishes a captured inverse only after matching acknowledgement', async () => {
+    const section = { sectionId: 'launch', sortKey: null, displayState: { status: 'available', value: { name: 'Launch', icon: null } } };
+    expect(getActionSpec('session.sections.list').outputSchema!.parse({ sections: [section] })).toEqual({ sections: [section] });
+    expect(getActionSpec('session.sections.list').outputSchema!.safeParse({ sections: [{ ...section, accountId: 'forged' }] }).success).toBe(false);
+    expect(getActionSpec('session.section.set').outputSchema!.safeParse({ sessionId: 's', sectionId: 'launch' }).success).toBe(false);
+    expect(getActionSpec('session.section.set').outputSchema!.parse({ sessionId: 's', sectionId: 'launch', previousSectionId: null })).toEqual({ sessionId: 's', sectionId: 'launch', previousSectionId: null });
+    let mode: 'matched' | 'mismatched' | 'unknown' = 'matched';
+    let storedAssignment = 'captured';
+    const port: SessionSectionActionPortV1 = {
+      assertCurrent: () => {}, allocateFolderId: () => 'unused',
+      readSnapshot: async () => ({ folders: [], folderAssignments: [{ sessionId: 's', folderId: 'captured' }] }),
+      upsertFolder: async () => { throw new Error('unexpected_definition_write'); },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignment: async (sessionId, folderId) => {
+        // Another writer may act after the admitted read. The inverse stays the
+        // captured value; the protocol does not promise a transactional rollback.
+        storedAssignment = 'intervening';
+        storedAssignment = folderId ?? '';
+        return mode === 'unknown' ? { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' }
+          : { sessionId: mode === 'matched' ? sessionId : 'different', folderId };
+      },
+    };
+    expect(await executeSessionSectionActionV1('session.section.set', { sessionId: 's', sectionId: 'launch' }, port))
+      .toEqual({ sessionId: 's', sectionId: 'launch', previousSectionId: 'captured' });
+    expect(storedAssignment).toBe('launch');
+    mode = 'mismatched';
+    expect(await executeSessionSectionActionV1('session.section.set', { sessionId: 's', sectionId: 'launch' }, port))
+      .toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
+    mode = 'unknown';
+    expect(await executeSessionSectionActionV1('session.section.set', { sessionId: 's', sectionId: 'launch' }, port))
+      .toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
+  });
   it.each([
     { name: 'mixed retained keys', keys: [null, 'a0', 'a0', 'a1', 'a2', 'zzz'], expectedKey: 'a3' },
     { name: 'only null or invalid retained keys', keys: [null, '0001', 'zzz'], expectedKey: 'a0' },

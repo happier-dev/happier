@@ -1,11 +1,12 @@
 import { access } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
-import { delimiter as PATH_DELIMITER, join } from 'node:path';
+import { delimiter as PATH_DELIMITER, dirname, join } from 'node:path';
 
 import {
     defaultAndroidToolRunner,
     type AndroidToolRunner,
 } from './process';
+import type { SimulatorPreviewResourceReadResult } from '../adapter';
 
 export type { AndroidToolRunner };
 
@@ -90,6 +91,24 @@ async function defaultFindOnPath(
     return null;
 }
 
+/** The emulator belongs to the selected SDK, with PATH as the existing system-tool fallback. */
+export async function resolveAndroidEmulatorCommand(input: Readonly<{
+    adbCommand: string;
+    env?: Readonly<Record<string, string | undefined>>;
+    pathExists?: (path: string) => Promise<boolean> | boolean;
+}>): Promise<string | null> {
+    const env = input.env ?? process.env;
+    const pathExists = input.pathExists ?? defaultPathExists;
+    const name = process.platform === 'win32' ? 'emulator.exe' : 'emulator';
+    const roots = [env.ANDROID_HOME, env.ANDROID_SDK_ROOT, dirname(dirname(input.adbCommand))];
+    for (const root of roots) {
+        if (!root) continue;
+        const candidate = join(root, 'emulator', name);
+        if (await pathExists(candidate)) return candidate;
+    }
+    return await defaultFindOnPath(name, env);
+}
+
 function boundDiagnosticOutput(value: string): string {
     const bytes = Buffer.from(value, 'utf8');
     if (bytes.byteLength <= MAX_DIAGNOSTIC_OUTPUT_BYTES) return value;
@@ -108,11 +127,13 @@ function normalizeAdbState(state: string): AndroidAdbDeviceRecord['state'] {
 }
 
 export function parseAdbDevicesLongOutput(stdout: string): Readonly<{
+    refreshState: SimulatorPreviewResourceReadResult['refreshState'];
     records: readonly AndroidAdbDeviceRecord[];
     diagnostics: readonly Record<string, unknown>[];
 }> {
     const records: AndroidAdbDeviceRecord[] = [];
     const diagnostics: Record<string, unknown>[] = [];
+    let refreshState: SimulatorPreviewResourceReadResult['refreshState'] = 'idle';
 
     for (const rawLine of stdout.split(/\r?\n/)) {
         const raw = rawLine.trim();
@@ -120,6 +141,7 @@ export function parseAdbDevicesLongOutput(stdout: string): Readonly<{
 
         const parts = raw.split(/\s+/);
         if (parts.length < 2 || parts[0] === undefined || parts[1] === undefined) {
+            refreshState = 'error';
             diagnostics.push({
                 platform: 'android',
                 severity: 'warning',
@@ -132,6 +154,7 @@ export function parseAdbDevicesLongOutput(stdout: string): Readonly<{
         const serial = parts[0].trim();
         const state = parts[1].trim();
         if (!serial || !state) {
+            refreshState = 'error';
             diagnostics.push({
                 platform: 'android',
                 severity: 'warning',
@@ -170,7 +193,7 @@ export function parseAdbDevicesLongOutput(stdout: string): Readonly<{
         records.push(record);
     }
 
-    return { records, diagnostics };
+    return { refreshState, records, diagnostics };
 }
 
 async function collectCandidates(input: Required<Pick<AndroidAdbToolingResolverInput, 'pathExists' | 'findOnPath'>> & Readonly<{

@@ -1,12 +1,16 @@
 import type { WorkspaceManifest } from '@happier-dev/protocol';
 import type { ScmBackendRegistry } from '@/scm/registry';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
+import { hashWorkspaceFile } from '../workspaceExportPackaging/hashWorkspaceFile';
 import type { WorkspaceStagingRoot } from './createWorkspaceStagingRoot';
 import { stageWorkspaceDirectory, type StagedWorkspaceDirectory } from './stageWorkspaceDirectory';
-import { stageWorkspaceFileEntry } from './stageWorkspaceFileEntry';
-import type { StagedWorkspaceFileBlob } from './stageWorkspaceFileBlob';
+import { materializeStagedWorkspaceFileEntry } from './stageWorkspaceFileEntry';
+import { stageWorkspaceFileBlobFromFile, type StagedWorkspaceFileBlob } from './stageWorkspaceFileBlob';
 import { stageWorkspaceSymlink, type StagedWorkspaceSymlink } from './stageWorkspaceSymlink';
 import { verifyStagedWorkspace, type VerifyStagedWorkspaceResult } from './verifyStagedWorkspace';
+
+const STAGE_CONCURRENCY = 16;
 
 type WorkspaceFileManifestEntry = Extract<WorkspaceManifest['entries'][number], { kind: 'file' }>;
 type WorkspaceDirectoryManifestEntry = Extract<WorkspaceManifest['entries'][number], { kind: 'directory' }>;
@@ -47,44 +51,78 @@ export async function stageWorkspaceEntries(params: Readonly<{
         digests: uniqueBlobDigests,
     });
 
-    const stagedDirectories: StagedWorkspaceDirectory[] = [];
-    for (const entry of directoryEntries) {
-        await params.assertCanContinue?.();
-        stagedDirectories.push(await stageWorkspaceDirectory({
-            stagingRoot: params.stagingRoot,
-            relativePath: entry.relativePath,
-        }));
-    }
-
+    // Stage and hash-verify each unique content blob once (deduplicated across duplicate digests),
+    // while keeping `assertCanContinue` called once per directory/file/symlink entry.
+    const stagedBlobPromises = new Map<string, Promise<StagedWorkspaceFileBlob>>();
     const stagedBlobsByDigest = new Map<string, StagedWorkspaceFileBlob>();
-    for (const entry of fileEntries) {
-        await params.assertCanContinue?.();
-        const sourceFilePath = blobSourcePathsByDigest.get(entry.digest);
+    const ensureStagedBlob = (digest: string, relativePath: string): Promise<StagedWorkspaceFileBlob> => {
+        const existing = stagedBlobPromises.get(digest);
+        if (existing) return existing;
+        const sourceFilePath = blobSourcePathsByDigest.get(digest);
         if (!sourceFilePath) {
-            throw new Error(`Missing staged blob source for digest ${entry.digest}`);
+            return Promise.reject(new Error(`Missing staged blob source for digest ${digest}`));
         }
+        const promise = (async () => {
+            const stagedBlob = await stageWorkspaceFileBlobFromFile({
+                stagingRoot: params.stagingRoot,
+                digest,
+                sourceFilePath,
+            });
+            const actualDigest = await hashWorkspaceFile({ filePath: stagedBlob.filePath });
+            if (actualDigest !== digest) {
+                throw new Error(`Staged workspace file blob digest mismatch for ${relativePath}`);
+            }
+            stagedBlobsByDigest.set(stagedBlob.digest, stagedBlob);
+            return stagedBlob;
+        })();
+        stagedBlobPromises.set(digest, promise);
+        return promise;
+    };
 
-        const stagedFile = await stageWorkspaceFileEntry({
-            stagingRoot: params.stagingRoot,
-            relativePath: entry.relativePath,
-            digest: entry.digest,
-            sourceFilePath,
-            executable: entry.executable,
-        });
-        stagedBlobsByDigest.set(stagedFile.blob.digest, stagedFile.blob);
-    }
+    const entryConcurrency = params.assertCanContinue ? 1 : STAGE_CONCURRENCY;
+    const stagedDirectories = await mapWithConcurrency(
+        directoryEntries,
+        entryConcurrency,
+        async (entry) => {
+            await params.assertCanContinue?.();
+            return await stageWorkspaceDirectory({
+                stagingRoot: params.stagingRoot,
+                relativePath: entry.relativePath,
+            });
+        },
+    );
+
+    await mapWithConcurrency(
+        fileEntries,
+        entryConcurrency,
+        async (entry) => {
+            await params.assertCanContinue?.();
+            const stagedBlob = await ensureStagedBlob(entry.digest, entry.relativePath);
+            await materializeStagedWorkspaceFileEntry({
+                stagingRoot: params.stagingRoot,
+                relativePath: entry.relativePath,
+                digest: entry.digest,
+                executable: entry.executable,
+                stagedBlob,
+                verifiedBlobDigest: true,
+            });
+        },
+    );
     const stagedBlobs = [...stagedBlobsByDigest.values()];
 
     // Links cannot redirect regular-file writes during materialization.
-    const stagedSymlinks: StagedWorkspaceSymlink[] = [];
-    for (const entry of symlinkEntries) {
-        await params.assertCanContinue?.();
-        stagedSymlinks.push(await stageWorkspaceSymlink({
-            stagingRoot: params.stagingRoot,
-            relativePath: entry.relativePath,
-            target: entry.target,
-        }));
-    }
+    const stagedSymlinks = await mapWithConcurrency(
+        symlinkEntries,
+        entryConcurrency,
+        async (entry) => {
+            await params.assertCanContinue?.();
+            return await stageWorkspaceSymlink({
+                stagingRoot: params.stagingRoot,
+                relativePath: entry.relativePath,
+                target: entry.target,
+            });
+        },
+    );
 
     const verification = await verifyStagedWorkspace({
         workspaceDirectory: params.stagingRoot.workspaceDirectory,

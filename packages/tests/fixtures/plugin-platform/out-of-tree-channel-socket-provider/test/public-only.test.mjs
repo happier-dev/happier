@@ -52,11 +52,11 @@ test('source fixture conforms through the public Channels V1 provider testkit', 
     principalResolve: 'fixture/principal',
     messageDeliver: 'fixture/deliver',
     deliveryReconcile: 'fixture/reconcile',
-    connectionStop: 'fixture/stop',
   });
 });
 
 test('fixture is a public-only packed provider shape', async () => {
+  const { ConversationProvidersContributionProtocolV1 } = await import('@happier-dev/channels-protocol/v1');
   const packageJson = await readJson('package.json');
   const manifest = await readJson('.happier-plugin/plugin.json');
 
@@ -98,38 +98,21 @@ test('fixture is a public-only packed provider shape', async () => {
       'fixture/test',
       'fixture/endpoint',
       'fixture/principal',
-      'fixture/stop',
       'fixture/deliver',
       'fixture/reconcile',
     ],
   );
-  // Surfaces are protocol-owned per role, not a fixture-wide decision: the
-  // Channels setup/test/resolve roles declare the human-invocable surfaces
-  // (`plugin` + `ui`), so the SDK projects its command-palette placement
-  // default for them, while the delivery roles stay programmatic `plugin`-only
-  // with no placement decision at all. `placement` itself stays retired.
-  const humanInvocableRoleActionIds = new Set([
-    'fixture/setup',
-    'fixture/test',
-    'fixture/endpoint',
-    'fixture/principal',
-  ]);
-  for (const action of manifest.contributes.actions) {
-    if (humanInvocableRoleActionIds.has(action.id)) {
-      assert.deepEqual(action.surfaces, ['plugin', 'ui']);
-      assert.deepEqual(action.placementBindings, ['commandPalette']);
-    } else {
-      assert.deepEqual(action.surfaces, ['plugin']);
-      assert.equal(action.placementBindings, undefined);
-    }
+  const actionsById = new Map(manifest.contributes.actions.map((action) => [action.id, action]));
+  const { operations } = manifest.contributes.targetedPluginContributions[0];
+  for (const [role, actionId] of Object.entries(operations)) {
+    const action = actionsById.get(actionId);
+    assert.ok(action, `Missing Action for provider role ${role}`);
+    const { surfaces } = ConversationProvidersContributionProtocolV1.operations[role].declaration;
+    assert.deepEqual(action.surfaces, surfaces);
+    assert.deepEqual(action.placementBindings, surfaces.includes('ui') ? ['commandPalette'] : undefined);
     assert.equal(action.placement, undefined);
   }
-  const actionsById = new Map(manifest.contributes.actions.map((action) => [action.id, action]));
   assert.equal(actionsById.get('fixture/deliver')?.dangerLevel, 'writesRemote');
-  assert.equal(actionsById.get('fixture/stop')?.dangerLevel, 'writesRemote');
-  assert.deepEqual(manifest.contributes.actions[0].surfaces, ['plugin', 'ui']);
-  assert.deepEqual(manifest.contributes.actions[0].placementBindings, ['commandPalette']);
-  assert.equal(manifest.contributes.actions[0].placement, undefined);
   assert.equal(
     manifest.contributes.actions.some(({ id }) => id === 'fixture/observations-poll'),
     false,
@@ -141,6 +124,7 @@ test('fixture is a public-only packed provider shape', async () => {
     id: 'fixture-socket',
     target: { pluginId: 'happier.channels', pointId: 'providers' },
     protocol: { id: 'happier.channels/providers', version: 1 },
+    descriptor: { v: 1, displayName: 'External socket' },
     operations: {
       setup: 'fixture/setup',
       connectionTest: 'fixture/test',
@@ -148,7 +132,6 @@ test('fixture is a public-only packed provider shape', async () => {
       principalResolve: 'fixture/principal',
       messageDeliver: 'fixture/deliver',
       deliveryReconcile: 'fixture/reconcile',
-      connectionStop: 'fixture/stop',
     },
   }]);
   assert.equal(manifest.contributes.targetedPluginContributions[0].operations.observationsPoll, undefined);

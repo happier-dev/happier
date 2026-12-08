@@ -1,3 +1,4 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { AccountStatusV1, HomeRoleV1 } from "@happier-dev/protocol";
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
@@ -88,7 +89,6 @@ describe("Provider-reset Account replacement", () => {
     }, 120_000);
     afterAll(async () => await harness?.close());
     afterEach(async () => {
-        await db.releasedUsername.deleteMany({});
         await db.session.deleteMany({});
         await db.teamGroupMembershipExternalContribution.deleteMany({});
         await db.teamExternalGroupBinding.deleteMany({});
@@ -130,13 +130,12 @@ describe("Provider-reset Account replacement", () => {
             select: { username: true, usernameAutoFillEnabled: true } }))
             .toEqual({ username: 'admin', usernameAutoFillEnabled: false });
         expect((await db.account.findUniqueOrThrow({ where: { id: oldAccountId } })).username).toBeNull();
-        expect(await db.releasedUsername.count()).toBe(0);
     });
 
     it('rolls back replacement and membership transfer when a different desired username is held', async () => {
         const oldAccountId = await createAccount({ homeRole: 'owner', username: 'original' });
         const membership = await createTeamWithMember({ accountId: oldAccountId });
-        await db.releasedUsername.create({ data: { username: 'held-name', expiresAt: new Date(Date.now() + 86_400_000) } });
+        await createAccount({ username: 'held-name' });
         const replacementAccountId = nextId('held-replacement');
         await expect(inTx(tx => replaceAccountForProviderResetInTx(tx, {
             oldAccountId,
@@ -220,7 +219,11 @@ describe("Provider-reset Account replacement", () => {
             .toEqual({ value: null });
         const changes = await db.accountChange.findMany({ where: { entityId: session.id, kind: "session" }, select: { accountId: true } });
         expect(changes.map(change => change.accountId)).toEqual(expect.arrayContaining([oldAccountId, replacementAccountId]));
-        expect(await db.accountChange.count({ where: { entityId: session.id, kind: "share" } })).toBe(0);
+        const ownerWakes = await db.accountChange.findMany({
+            where: { entityId: session.id, kind: "share" },
+            select: { accountId: true },
+        });
+        expect(ownerWakes).toEqual([{ accountId: ownerAccountId }]);
     });
 
     it("transfers Home role and membership lifetimes into one committed transaction", async () => {
@@ -234,30 +237,57 @@ describe("Provider-reset Account replacement", () => {
             select: { seq: true },
         })).seq;
         const replacementAccountId = nextId("acc-replacement");
-        let retired = false;
-
-        const result = await inTx(async (tx) => await replaceAccountForProviderResetInTx(tx, {
-            oldAccountId,
-            replacement: { accountId: replacementAccountId, publicKey: nextId("replacement-key") },
-            desiredUsername: "ada",
-            retireReplacedAccountInTx: async (tx) => {
-                retired = true;
-                const result = await setAccountStatusInTx(tx, {
-                    actorAccountId: replacementAccountId,
-                    targetAccountId: oldAccountId,
-                    status: "disabled",
-                    authority: "provider_account_replacement",
-                });
-                if (result.status === "rejected") throw new Error(result.code);
-            },
-        }), { isolationLevel: "Serializable" });
+        const costs = { targetReads: 0, ownerCounts: 0 };
+        const result = await inTx(tx => {
+            // Observe the Prisma boundary while forwarding every read to the
+            // real transaction. The lifecycle status lookup shares the guard's
+            // projection, while replacement preflight selects extra fields.
+            const account = {
+                findUnique: (query: Parameters<typeof tx.account.findUnique>[0]) => {
+                    if (query.where.id === oldAccountId && query.select?.homeRole && query.select.status
+                        && Object.keys(query.select).length === 3) costs.targetReads++;
+                    return tx.account.findUnique(query);
+                },
+                count: (query: Parameters<typeof tx.account.count>[0]) => {
+                    const where = query?.where;
+                    if (where?.homeRole === "owner" && where.status === "active"
+                        && typeof where.id === "object" && where.id.not === oldAccountId) costs.ownerCounts++;
+                    return tx.account.count(query);
+                },
+            };
+            const observed = new Proxy(tx, {
+                get(target, key) {
+                    if (key !== "account") return Reflect.get(target, key, target);
+                    return new Proxy(target.account, {
+                        get(delegate, method) {
+                            if (method === "findUnique" || method === "count") return account[method];
+                            return Reflect.get(delegate, method, delegate);
+                        },
+                    });
+                },
+            });
+            return replaceAccountForProviderResetInTx(observed, {
+                oldAccountId,
+                replacement: { accountId: replacementAccountId, publicKey: nextId("replacement-key") },
+                desiredUsername: "ada",
+                retireReplacedAccountInTx: async (retireTx) => {
+                    const result = await setAccountStatusInTx(retireTx, {
+                        actorAccountId: replacementAccountId,
+                        targetAccountId: oldAccountId,
+                        status: "disabled",
+                        authority: "provider_account_replacement",
+                    });
+                    if (result.status === "rejected") throw new Error(result.code);
+                },
+            });
+        }, { isolationLevel: "Serializable" });
+        expect(costs).toEqual({ targetReads: 2, ownerCounts: 1 });
 
         expect(result).toEqual({
             status: "replaced",
             replacementAccountId,
             transferredTeamMembershipCount: 1,
         });
-        expect(retired).toBe(true);
         expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId: viewerAccountId, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID,
         } } })).toMatchObject({ hint: null, cursor: viewerSeqBefore + 1 });
@@ -265,7 +295,10 @@ describe("Provider-reset Account replacement", () => {
             accountId: viewerAccountId,
             kind: "account",
             entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
-        } } })).toMatchObject({ hint: null, cursor: viewerSeqBefore + 2 });
+        } } })).toMatchObject({
+            hint: { homeGovernance: { v: 1, facet: "roster", sessionVisibilityChangedAtCursor: null } },
+            cursor: viewerSeqBefore + 2,
+        });
         expect((await db.account.findUniqueOrThrow({
             where: { id: viewerAccountId },
             select: { seq: true },
@@ -341,8 +374,7 @@ describe("Provider-reset Account replacement", () => {
         const nativeGroup = await db.teamGroup.create({
             data: {
                 teamId: membership.teamId,
-                name: "Replacement continuity",
-                nameKey: nextId("replacement-continuity"),
+                name: storedPlainPrivateLabel("Replacement continuity"),
             },
         });
         const groupBinding = await db.teamExternalGroupBinding.create({

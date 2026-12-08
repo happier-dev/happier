@@ -23,6 +23,8 @@ export const PLANET_GRAIN: Readonly<{ opacity: 0.02; tileSize: 16 }>;
 export const PLANET_ACCENT_HEX: string;
 export const PLANET_ATTENTION_HEX: Readonly<{ light: string; dark: string }>;
 export const PLANET_BREATH_SECONDS: number;
+/** Calm breathing at `seconds`: 0 fully exhaled, 1 fully inhaled, over one `PLANET_BREATH_SECONDS` cycle. */
+export function planetBreathAt(seconds: number): number;
 export const PLANET_FRAME_INTERVAL_MS: number;
 export const PLANET_BREATH_FRAME_INTERVAL_MS: number;
 export function planetFrameIntervalMs(seconds: number): number;
@@ -70,7 +72,7 @@ export function gainPlanetScene(scene: PlanetScene, gain: number): PlanetScene;
 
 export type PlanetSample = Readonly<{
   palette: PlanetPalette; light: PlanetRgb; reveal: number; breath: number; spin: number; glow: number; reach: number;
-  gamma?: number; fleck?: number; detail?: number; full?: number; fleckDot?: boolean;
+  gamma?: number; fleck?: number; detail?: number; full?: number; fleckDot?: boolean; bandStrength?: number; dusk?: number;
 }>;
 export function shadePlanetDot(px: number, py: number, dx: number, dy: number, sample: PlanetSample): Readonly<{ rgb: PlanetRgb; lit: boolean }>;
 
@@ -121,7 +123,9 @@ export const PLANET_SCENE_RENDERER: Readonly<{
   fieldCells: (scene: PlanetResolvedScene, all?: boolean) => readonly RawCell[];
   toArt: (scene: PlanetResolvedScene, x: number, y: number, out: [number, number]) => readonly [number, number];
   brandAt: (scene: PlanetResolvedScene, x: number, y: number) => Readonly<{ lit: boolean; rgb: PlanetRgb }>;
-  sceneHash: (x: number, y: number) => number; digitOf: (i: number, j: number, time?: number, rate?: number) => number;
+  sceneHash: (x: number, y: number, seed?: number) => number;
+  digitOf: (i: number, j: number, time?: number, rate?: number) => number;
+  digitAtStep: (i: number, j: number, step: number) => number;
   bitOf: (i: number, j: number, time?: number, rate?: number) => number;
   sstep: (a: number, b: number, value: number) => number; easeOut: (v: number) => number;
   easeInOut: (v: number) => number; crit: (v: number, stiffness?: number) => number;

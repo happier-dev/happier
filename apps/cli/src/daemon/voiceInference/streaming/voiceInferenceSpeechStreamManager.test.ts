@@ -5,16 +5,7 @@ import { join } from 'node:path';
 
 import {
   DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
-  PEER_APPLICATION_ENCRYPTION_INSTALL_CONFIRMATION_V1,
-  PEER_APPLICATION_ENCRYPTION_INSTALL_PROOF_V1,
-  createPeerApplicationEncryptionAadV1,
-  createPeerApplicationEncryptionNonceV1,
-  createSpeechTranscriptionApplicationAuthorityDigestV1,
   decodeBase64,
-  decodePeerApplicationEncryptedFrameV1,
-  encodeBase64,
-  encodePeerApplicationEncryptedFrameV1,
-  sealEncryptedDataKeyEnvelopeV1,
   type DaemonVoiceInferenceSttStreamEvent,
   ModelPackManifestSchema,
   VoiceSpeechDiagnosticsSettingsV1Schema,
@@ -35,6 +26,9 @@ import { createVoiceInferenceSpeechStreamManager } from './voiceInferenceSpeechS
 import { createVoiceDiagnosticsController } from '../../voiceDiagnostics/controller';
 import { createDiagnosticsControllerWithRemovalFailure } from '../../voiceDiagnostics/controller.testkit';
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@happier-dev/transfers/node';
+import { createMachineStreamKeyAadV1, createMachineStreamKeyNonceV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
+import { createSpeechTranscriptionApplicationAuthorityDigestV1 } from '@happier-dev/protocol/machines/peer/mediation/voiceMediaV1';
+import * as voiceMediaAuthority from '@happier-dev/protocol/machines/peer/mediation/voiceMediaV1';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -72,50 +66,126 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
     worker = await startVoiceInferenceWorker({ runtimeLoader: async () => nativeRuntime });
   });
 
-  it('rejects Agent realtime and wrong-attempt carrier authority before creating an STT session', async () => {
-    const createStreamingTranscriptionSession = vi.fn();
-    nativeRuntime = { ...nativeRuntime, createStreamingTranscriptionSession };
+  it('rejects Agent realtime and wrong-attempt carrier authority before native intake', async () => {
+    const appendPcm16 = vi.fn<RuntimeStreamSession['appendPcm16']>(async () => ({ events: [] }));
+    nativeRuntime = { ...nativeRuntime, createStreamingTranscriptionSession: vi.fn(async () => ({
+      appendPcm16, finish: vi.fn(async () => ({ text: '', language: null, events: [] })),
+      cancel: vi.fn(async () => {}), close: vi.fn(async () => {}),
+    })) };
     const manager = createVoiceInferenceSpeechStreamManager({
       streamRoot: await createTempStreamRoot(),
       voiceInferenceWorker: worker,
     });
     managers.push(manager);
-    const baseBinding = {
-      v: 1 as const,
-      suite: 'aes-256-gcm' as const,
-      flowKind: 'voice_media' as const,
-      routeKind: 'server_relay' as const,
-      authorityDigest: `sha256:${'ab'.repeat(32)}`,
-      accountId: 'account-1',
-      machineId: 'machine-1',
-      tunnelId: 'tunnel-1',
-      applicationAttemptId: 'attempt-1',
-      applicationAuthorityDigest:
-        createSpeechTranscriptionApplicationAuthorityDigestV1('attempt-1'),
+    const started = await manager.start({
+      requestId: 'attempt-1', packId: packId, language: 'en', streamingMode: 'runtime',
+      format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
+    });
+    if (!started.ok) throw new Error('expected stream start');
+    const frame = { streamId: started.streamId, generation: started.generation, seq: 0, payloadBytes: new Uint8Array([0, 0, 1, 0]) };
+    await expect(manager.appendTunnelFrame({ ...frame, voiceMediaApplicationAuthority: {
+      v: 1, applicationKind: 'agent_realtime' as never, applicationAttemptId: 'attempt-1',
+      applicationAuthorityDigest: createSpeechTranscriptionApplicationAuthorityDigestV1('attempt-1'),
+    } })).resolves.toMatchObject({ ok: false, error: 'daemon_voice_inference_stream_application_authority_mismatch' });
+    await expect(manager.appendTunnelFrame({ ...frame, voiceMediaApplicationAuthority: {
+      v: 1, applicationKind: 'speech_transcription', applicationAttemptId: 'attempt-2',
+      applicationAuthorityDigest: createSpeechTranscriptionApplicationAuthorityDigestV1('attempt-2'),
+    } })).resolves.toMatchObject({ ok: false, error: 'daemon_voice_inference_stream_application_authority_mismatch' });
+    expect(appendPcm16).not.toHaveBeenCalled();
+  });
+
+  it('derives one authority digest for 100 frames and rejects a changed digest', async () => {
+    const appendPcm16 = vi.fn<RuntimeStreamSession['appendPcm16']>(async () => ({ events: [] }));
+    nativeRuntime = { ...nativeRuntime, createStreamingTranscriptionSession: async () => ({
+      appendPcm16, finish: async () => ({ text: 'heard', language: 'en', events: [] }),
+      cancel: async () => {}, close: async () => {},
+    }) };
+    const requestId = 'authority-cost-attempt';
+    const authority = {
+      v: 1 as const, applicationKind: 'speech_transcription' as const, applicationAttemptId: requestId,
+      applicationAuthorityDigest: createSpeechTranscriptionApplicationAuthorityDigestV1(requestId),
     };
-    await expect(manager.start({
-      requestId: 'attempt-1',
-      packId: packId,
-      language: 'en',
-      streamingMode: 'runtime',
+    // Observe the real digest owner without replacing its implementation.
+    const digest = vi.spyOn(voiceMediaAuthority, 'createSpeechTranscriptionApplicationAuthorityDigestV1');
+    const manager = createVoiceInferenceSpeechStreamManager({
+      streamRoot: await createTempStreamRoot(), voiceInferenceWorker: worker,
+    });
+    managers.push(manager);
+    const started = DaemonVoiceInferenceSttStreamStartResponseSchema.parse(await manager.start({
+      requestId, packId, language: 'en', streamingMode: 'runtime',
       format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
-      peerApplicationEncryption: {
-        ...baseBinding,
-        applicationKind: 'agent_realtime' as never,
-      },
-    })).resolves.toMatchObject({ ok: false, error: 'voice_inference_invalid_stream_state' });
-    await expect(manager.start({
-      requestId: 'attempt-2',
-      packId: packId,
-      language: 'en',
-      streamingMode: 'runtime',
+    }));
+    if (!started.ok) throw new Error('expected stream start');
+    for (let seq = 0; seq < 100; seq += 1) {
+      expect(DaemonVoiceInferenceSttStreamChunkResponseSchema.parse(await manager.appendTunnelFrame({
+        ...started, seq, payloadBytes: new Uint8Array([seq, 0]), voiceMediaApplicationAuthority: authority,
+      }))).toMatchObject({ ok: true, ackSeq: seq });
+    }
+    expect(digest).toHaveBeenCalledTimes(1);
+    await expect(manager.appendTunnelFrame({
+      ...started, seq: 100, payloadBytes: new Uint8Array([0, 0]),
+      voiceMediaApplicationAuthority: { ...authority, applicationAuthorityDigest: `sha256:${'0'.repeat(64)}` },
+    })).resolves.toMatchObject({ ok: false, error: 'daemon_voice_inference_stream_application_authority_mismatch' });
+    expect(appendPcm16).toHaveBeenCalledTimes(100);
+    expect(DaemonVoiceInferenceSttStreamFinishResponseSchema.parse(await manager.finish({
+      ...started, finalSeq: 99,
+    }))).toMatchObject({ ok: true, finalText: 'heard' });
+  });
+
+  it('passes a PCM subarray to native intake without allocating another audio buffer', async () => {
+    const appendPcm16 = vi.fn<RuntimeStreamSession['appendPcm16']>(async () => ({ events: [] }));
+    nativeRuntime = { ...nativeRuntime, createStreamingTranscriptionSession: async () => ({
+      appendPcm16, finish: async () => ({ text: '', language: null, events: [] }),
+      cancel: async () => {}, close: async () => {},
+    }) };
+    const manager = createVoiceInferenceSpeechStreamManager({
+      streamRoot: await createTempStreamRoot(), voiceInferenceWorker: worker,
+    });
+    managers.push(manager);
+    const started = await manager.start({
+      requestId: 'zero-copy-pcm', packId, language: 'en', streamingMode: 'runtime',
       format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
-      peerApplicationEncryption: {
-        ...baseBinding,
-        applicationKind: 'speech_transcription',
-      },
-    })).resolves.toMatchObject({ ok: false, error: 'voice_inference_invalid_stream_state' });
-    expect(createStreamingTranscriptionSession).not.toHaveBeenCalled();
+    });
+    if (!started.ok) throw new Error('expected stream start');
+    const pcm = new Uint8Array([255, 255, 1, 0, 2, 0, 255, 255]).subarray(2, 6);
+    await expect(manager.appendPcm16Bytes({ ...started, seq: 0, pcm16Bytes: pcm }))
+      .resolves.toMatchObject({ ok: true, ackSeq: 0 });
+    const received = appendPcm16.mock.calls[0]![0].pcm16Bytes;
+    expect([...received]).toEqual([1, 0, 2, 0]);
+    expect(received.buffer === pcm.buffer).toBe(true);
+    expect(received.byteOffset).toBe(pcm.byteOffset);
+    expect(received.byteLength).toBe(pcm.byteLength);
+  });
+
+  it('validates compatibility PCM spellings without base64 re-encoding', async () => {
+    const appendPcm16 = vi.fn<RuntimeStreamSession['appendPcm16']>(async () => ({ events: [] }));
+    nativeRuntime = { ...nativeRuntime, createStreamingTranscriptionSession: async () => ({
+      appendPcm16, finish: async () => ({ text: '', language: null, events: [] }),
+      cancel: async () => {}, close: async () => {},
+    }) };
+    const manager = createVoiceInferenceSpeechStreamManager({
+      streamRoot: await createTempStreamRoot(), voiceInferenceWorker: worker,
+    });
+    managers.push(manager);
+    const started = await manager.start({
+      requestId: 'compatibility-pcm-spellings', packId, language: 'en', streamingMode: 'runtime',
+      format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
+    });
+    if (!started.ok) throw new Error('expected stream start');
+    const encode = vi.spyOn(Buffer.prototype, 'toString');
+    for (const pcm16Base64 of ['', 'A', 'AA==', 'AAAA', 'AQ AC AA==', 'AQACAB==', 'AQACAA=garbage', 'AA_A']) {
+      expect(DaemonVoiceInferenceSttStreamChunkResponseSchema.parse(await manager.appendCompatibilityChunk({
+        ...started, seq: 0, pcm16Base64,
+      }))).toMatchObject({ ok: false, error: 'daemon_voice_inference_stream_invalid_pcm' });
+    }
+    for (const [seq, pcm16Base64] of ['AQACAA==', 'AQACAA', ' \nAQACAA===== \n', 'AQA='].entries()) {
+      expect(DaemonVoiceInferenceSttStreamChunkResponseSchema.parse(await manager.appendCompatibilityChunk({
+        ...started, seq, pcm16Base64,
+      }))).toMatchObject({ ok: true, ackSeq: seq });
+    }
+    expect(appendPcm16.mock.calls.map(([input]) => [...input.pcm16Bytes]))
+      .toEqual([[1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0]]);
+    expect(encode.mock.calls.filter(([encoding]) => encoding === 'base64')).toHaveLength(0);
   });
 
   it('admits only one live STT stream for a signed application attempt', async () => {
@@ -160,6 +230,75 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
     expect(createStreamingTranscriptionSession).toHaveBeenCalledTimes(2);
 
     await manager.dispose();
+  });
+
+  it('admits the next utterance while a closed native stream is still retiring', async () => {
+    const retirement = deferred<void>();
+    const entered = deferred<void>();
+    let created = 0;
+    nativeRuntime = { ...nativeRuntime, createStreamingTranscriptionSession: async () => {
+      const first = ++created === 1;
+      return {
+        appendPcm16: async () => ({ events: [] }),
+        finish: async () => ({ text: 'YES', language: 'en', events: [] }),
+        cancel: async () => { if (first) { entered.resolve(); await retirement.promise; } },
+        close: async () => {},
+      };
+    } };
+    const manager = createVoiceInferenceSpeechStreamManager({
+      streamRoot: await createTempStreamRoot(), voiceInferenceWorker: worker,
+    });
+    managers.push(manager);
+    const request = { requestId: 'readout-call', packId, language: 'en',
+      streamingMode: 'runtime' as const, format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT };
+    const first = await manager.start(request);
+    if (!first.ok) throw new Error('expected initial stream');
+    const cancelling = manager.cancel(first);
+    await entered.promise;
+    try {
+      const next = await manager.start(request);
+      expect(next).toMatchObject({ ok: true });
+      retirement.resolve();
+      await cancelling;
+      // Late cleanup must not release the successor's active reservation.
+      await expect(manager.start(request)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_stream_state' });
+      if (!next.ok) return;
+      await expect(manager.appendPcm16Bytes({ ...next, seq: 0, pcm16Bytes: new Uint8Array([1, 0]) })).resolves.toMatchObject({ ok: true });
+      await expect(manager.finish({ ...next, finalSeq: 0 })).resolves.toMatchObject({ ok: true, finalText: 'YES' });
+    } finally { retirement.resolve(); await cancelling; }
+  });
+
+  it.each(['runtime', 'upload_bridge'] as const)('resumes %s listening for a spoken permission answer after readout cancels capture within the same admitted call', async (streamingMode) => {
+    nativeRuntime = { ...nativeRuntime,
+      transcribeAudio: async () => ({ text: 'YES', language: 'en' }),
+      createStreamingTranscriptionSession: async () => ({
+      appendPcm16: async () => ({ events: [] }),
+      finish: async () => ({ text: 'YES', language: 'en', events: [] }),
+      cancel: async () => {}, close: async () => {},
+    }) };
+    const manager = createVoiceInferenceSpeechStreamManager({
+      streamRoot: await createTempStreamRoot(), voiceInferenceWorker: worker,
+    });
+    managers.push(manager);
+    // Local Voice retains admission across readout, but retires the capture
+    // before speaking a native permission, text-consent or approval question.
+    const request = {
+      requestId: 'permission-question-call', packId, language: 'en',
+      streamingMode, format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
+    };
+    const beforeReadout = await manager.start(request);
+    if (!beforeReadout.ok) throw new Error('expected initial listening stream');
+    await expect(manager.cancel(beforeReadout)).resolves.toMatchObject({ ok: true });
+    const answering = await manager.start(request);
+    expect(answering).toMatchObject({ ok: true });
+    if (!answering.ok) throw new Error('expected permission-answer listening stream');
+    await expect(manager.appendPcm16Bytes({
+      streamId: answering.streamId, generation: answering.generation,
+      seq: 0, pcm16Bytes: new Uint8Array([0, 0, 1, 0]),
+    })).resolves.toMatchObject({ ok: true });
+    await expect(manager.finish({
+      streamId: answering.streamId, generation: answering.generation, finalSeq: 0,
+    })).resolves.toMatchObject({ ok: true, finalText: 'YES' });
   });
 
   it('retires a native start lost with its transport before publishing a late stream', async () => {
@@ -218,6 +357,7 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
     await worker.stop();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     envScope.restore();
     envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_WEB_LATENCY_TRACE']);
     reloadConfiguration();
@@ -387,7 +527,9 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
     expect(received).toEqual([0, 1]);
     const gap = append(3);
     const tail = append(4);
-    await expect(append(5)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_stream_state' });
+    expect(DaemonVoiceInferenceSttStreamChunkResponseSchema.parse(await append(5))).toMatchObject({
+      ok: false, errorCode: 'stream_capacity_exceeded', retryable: true,
+    });
     await manager.cancel({ streamId: started.streamId, generation: started.generation });
     await expect(Promise.all([gap, tail])).resolves.toMatchObject([
       { ok: false, error: 'daemon_voice_inference_stream_not_open' },
@@ -402,6 +544,36 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
     await manager.cancel({ streamId: fresh.streamId, generation: fresh.generation });
     await expect(stranded).resolves.toMatchObject({ ok: false, error: 'daemon_voice_inference_stream_not_open' });
     expect(received).toEqual([0, 1]);
+  });
+
+  it('reports PCM credit exhaustion and accepts the same sequence when credit returns', async () => {
+    const processing = deferred<{ events: [] }>();
+    nativeRuntime = { ...nativeRuntime, createStreamingTranscriptionSession: async () => ({
+      appendPcm16: async ({ seq }) => seq === 0 ? processing.promise : { events: [] },
+      finish: async () => ({ text: '', language: null, events: [] }),
+      cancel: async () => {}, close: async () => {},
+    }) };
+    const manager = createVoiceInferenceSpeechStreamManager({
+      streamRoot: await createTempStreamRoot(), voiceInferenceWorker: worker,
+      maxAdmittedFrames: 2, maxAdmittedBytes: 4,
+    });
+    managers.push(manager);
+    const started = await manager.start({ requestId: 'pcm-credit', packId, language: 'en',
+      streamingMode: 'runtime', format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT });
+    if (!started.ok) throw new Error('Stream did not start');
+    const append = (seq: number, length = 2) => manager.appendPcm16Bytes({
+      streamId: started.streamId, generation: started.generation, seq, pcm16Bytes: new Uint8Array(length),
+    });
+    const first = append(0, 4);
+    try {
+      expect(DaemonVoiceInferenceSttStreamChunkResponseSchema.parse(await append(1))).toMatchObject({
+        ok: false, errorCode: 'stream_capacity_exceeded', retryable: true,
+      });
+    } finally {
+      processing.resolve({ events: [] });
+    }
+    await expect(first).resolves.toMatchObject({ ok: true, ackSeq: 0 });
+    await expect(append(1)).resolves.toMatchObject({ ok: true, ackSeq: 1 });
   });
 
   it.each(['pcm', 'compatibility'] as const)('keeps native %s recognition live beyond the file-upload byte limit', async (ingress) => {
@@ -419,7 +591,6 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
     const streamRoot = await createTempStreamRoot();
     const manager = createVoiceInferenceSpeechStreamManager({
       streamRoot, voiceInferenceWorker: worker,
-      resolveMaxUploadBytes: () => 4,
     });
     managers.push(manager);
     const started = await manager.start({ requestId: `long-${ingress}`, packId, language: 'en',
@@ -437,14 +608,13 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
       });
     }
     expect(received).toEqual(frames.map(pcm => [...pcm]));
-    await expect(manager.status(started)).resolves.toMatchObject({ ok: true, state: 'open', ackSeq: 3 });
     expect(await readdir(streamRoot)).toEqual([]);
     expect(DaemonVoiceInferenceSttStreamFinishResponseSchema.parse(await manager.finish({
       streamId: started.streamId, generation: started.generation, finalSeq: 3,
     }))).toMatchObject({ ok: true, ackSeq: 3, finalText: 'speech after silence' });
   });
 
-  it.each([false, true])('authenticates START-bound PCM and its terminal native failure=%s response', async nativeFailure => {
+  it.each([false, true])('opens stream-key PCM and seals its terminal native failure=%s response', async nativeFailure => {
     process.env.HAPPIER_WEB_LATENCY_TRACE = '1';
     const trace = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
     const appendPcm16 = vi.fn<RuntimeStreamSession['appendPcm16']>(async () => {
@@ -464,151 +634,50 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
       voiceInferenceWorker: worker,
     });
     managers.push(manager);
-    const binding = {
-      v: 1 as const,
-      suite: 'aes-256-gcm' as const,
-      flowKind: 'voice_media' as const,
-      routeKind: 'server_relay' as const,
-      authorityDigest: 'sha256:acdb52b3d7de70428b1c54fbb340ab675b98d6900d2b86ababad20baa7aed6ca',
-      accountId: 'account-1',
-      machineId: 'machine-1',
-      tunnelId: 'tunnel-1',
-      applicationKind: 'speech_transcription' as const,
-      applicationAttemptId: 'runtime-encrypted-relay',
-      applicationAuthorityDigest:
-        createSpeechTranscriptionApplicationAuthorityDigestV1('runtime-encrypted-relay'),
+    const authority = {
+      v: 1 as const, applicationKind: 'speech_transcription' as const, applicationAttemptId: 'runtime-keyed',
+      applicationAuthorityDigest: createSpeechTranscriptionApplicationAuthorityDigestV1('runtime-keyed'),
     };
-    const started = await manager.start({
-      requestId: 'runtime-encrypted-relay',
-      packId: packId,
-      language: 'en',
-      streamingMode: 'runtime',
+    const plainStart = await manager.start({
+      requestId: 'runtime-plain', packId: packId, language: 'en', streamingMode: 'runtime',
       format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
-      peerApplicationEncryption: binding,
     });
-    if (!started.ok || !started.peerApplicationEncryption) throw new Error('expected encrypted stream start');
-    const substreamId = `daemon.voiceInference.stt.${started.streamId}.${started.generation}`;
-    const contentKey = Uint8Array.from({ length: 32 }, (_, index) => index);
-    const envelope = sealEncryptedDataKeyEnvelopeV1({
-      dataKey: contentKey,
-      recipientPublicKey: decodeBase64(started.peerApplicationEncryption.recipientPublicKeyBase64Url, 'base64url'),
-      randomBytes: (length) => new Uint8Array(length).fill(7),
-    });
-    const sealFrame = (phase: 'install' | 'data' | 'finish', sequence: number, plaintext: Uint8Array, envelopeBytes?: Uint8Array) => {
-      const nonce = createPeerApplicationEncryptionNonceV1({ direction: 'client_to_daemon', phase, sequence });
-      const ciphertext = sealAes256GcmBytes({
-        key: contentKey,
-        nonce,
-        aad: createPeerApplicationEncryptionAadV1({
-          authorityDigest: binding.authorityDigest,
-          accountId: binding.accountId,
-          machineId: binding.machineId,
-          tunnelId: binding.tunnelId,
-          applicationKind: binding.applicationKind,
-          applicationAttemptId: binding.applicationAttemptId,
-          applicationAuthorityDigest: binding.applicationAuthorityDigest,
-          direction: 'client_to_daemon',
-          streamId: started.streamId,
-          generation: started.generation,
-          substreamId,
-          sequence,
-          phase,
-        }),
-        plaintext,
-      });
-      return encodePeerApplicationEncryptedFrameV1({
-        v: 1,
-        kind: phase,
-        nonceBase64Url: encodeBase64(nonce, 'base64url'),
-        ciphertextBase64Url: encodeBase64(ciphertext, 'base64url'),
-        ...(envelopeBytes ? { encryptedDataKeyEnvelopeBase64Url: encodeBase64(envelopeBytes, 'base64url') } : {}),
-      });
-    };
-    const openResponse = (phase: 'install' | 'data' | 'finish', sequence: number, payload: Uint8Array) => {
-      const frame = decodePeerApplicationEncryptedFrameV1(payload);
-      if (!frame) throw new Error('expected encrypted response');
-      const nonce = createPeerApplicationEncryptionNonceV1({ direction: 'daemon_to_client', phase, sequence });
-      return openAes256GcmBytes({
-        key: contentKey,
-        nonce,
-        aad: createPeerApplicationEncryptionAadV1({
-          authorityDigest: binding.authorityDigest,
-          accountId: binding.accountId,
-          machineId: binding.machineId,
-          tunnelId: binding.tunnelId,
-          applicationKind: binding.applicationKind,
-          applicationAttemptId: binding.applicationAttemptId,
-          applicationAuthorityDigest: binding.applicationAuthorityDigest,
-          direction: 'daemon_to_client',
-          streamId: started.streamId,
-          generation: started.generation,
-          substreamId,
-          sequence,
-          phase,
-        }),
-        ciphertext: decodeBase64(frame.ciphertextBase64Url, 'base64url'),
-      });
-    };
+    // Without an E2EE RPC owner decision the daemon issues no key.
+    expect(plainStart).not.toHaveProperty('streamKeyBase64Url');
+    const started = await manager.start({
+      requestId: 'runtime-keyed', packId: packId, language: 'en', streamingMode: 'runtime',
+      format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
+    }, undefined, { issueStreamKey: true });
+    if (!started.ok || !started.streamKeyBase64Url) throw new Error('expected keyed stream start');
+    const key = decodeBase64(started.streamKeyBase64Url, 'base64url');
+    const aad = createMachineStreamKeyAadV1({ streamId: started.streamId, generation: started.generation });
+    const stream = { streamId: started.streamId, generation: started.generation };
 
-    const installResponse = await manager.appendPeerApplicationFrame({
-      binding,
-      streamId: started.streamId,
-      generation: started.generation,
-      substreamId,
-      carrierSequence: 0,
-      payloadBytes: sealFrame('install', 0, new TextEncoder().encode(PEER_APPLICATION_ENCRYPTION_INSTALL_PROOF_V1), envelope),
+    const dataResponse = await manager.appendTunnelFrame({ ...stream, seq: 0, voiceMediaApplicationAuthority: authority,
+      payloadBytes: sealAes256GcmBytes({ key, aad, nonce: createMachineStreamKeyNonceV1('client_to_daemon', 0), plaintext: new Uint8Array([0, 0, 1, 0]) }),
     });
-    expect(new TextDecoder().decode(openResponse('install', 0, installResponse))).toBe(PEER_APPLICATION_ENCRYPTION_INSTALL_CONFIRMATION_V1);
-
-    await expect(manager.appendPeerApplicationFrame({
-      binding: { ...binding, tunnelId: 'wrong-tunnel' },
-      streamId: started.streamId,
-      generation: started.generation,
-      substreamId,
-      carrierSequence: 1,
-      payloadBytes: sealFrame('data', 1, new Uint8Array([0, 0, 1, 0])),
-    })).rejects.toThrow('daemon_voice_inference_encryption_authority_mismatch');
-    expect(appendPcm16).not.toHaveBeenCalled();
-
-    const dataResponse = await manager.appendPeerApplicationFrame({
-      binding,
-      streamId: started.streamId,
-      generation: started.generation,
-      substreamId,
-      carrierSequence: 1,
-      payloadBytes: sealFrame('data', 1, new Uint8Array([0, 0, 1, 0])),
-    });
-    const parsedResponse = DaemonVoiceInferenceSttStreamChunkResponseSchema.parse(JSON.parse(new TextDecoder().decode(openResponse('data', 1, dataResponse))));
+    if (!(dataResponse instanceof Uint8Array)) throw new Error('expected sealed response');
+    // Native failure retires the stream and wipes its key; the response stays sealed and openable.
+    const parsedResponse = DaemonVoiceInferenceSttStreamChunkResponseSchema.parse(JSON.parse(new TextDecoder().decode(
+      openAes256GcmBytes({ key, aad, nonce: createMachineStreamKeyNonceV1('daemon_to_client', 0), ciphertext: dataResponse }))));
     expect(appendPcm16).toHaveBeenCalledOnce();
-    expect(trace.mock.calls).toContainEqual([
-      '[VoiceInference] Relay application frame settled',
-      expect.objectContaining({ tunnelId: binding.tunnelId, substreamId, sequence: 1,
-        phase: 'data', ok: !nativeFailure, elapsedMs: expect.any(Number) }),
-    ]);
-    const dataTrace = trace.mock.calls.find(([message, fields]) => message === '[VoiceInference] Relay application frame settled'
-      && fields && typeof fields === 'object' && 'sequence' in fields && fields.sequence === 1)?.[1];
+    const dataTrace = trace.mock.calls.find(([message]) => message === '[VoiceInference] Keyed stream frame settled')?.[1];
+    expect(dataTrace).toMatchObject({ streamId: started.streamId, sequence: 0, ok: !nativeFailure });
     expect(dataTrace && typeof dataTrace === 'object' && 'elapsedMs' in dataTrace ? dataTrace.elapsedMs : undefined)
       .toBeGreaterThanOrEqual(20);
     if (nativeFailure) {
-      expect(parsedResponse).toMatchObject({ ok: false, errorCode: 'cancelled', diagnostic: { operation: 'appendPcm16', code: 'cancelled' } });
+      expect(parsedResponse).toMatchObject({ ok: false, errorCode: 'cancelled', diagnostic: { operation: 'appendPcm16', code: null },
+        failureCause: { phase: 'voice.inference', errorClass: 'Error', errorCode: null, httpStatus: null } });
       expect(runtimeSession.close).toHaveBeenCalledOnce();
       return;
     }
     expect(parsedResponse).toMatchObject({ ok: true, ackSeq: 0 });
-
-    const finishResponse = await manager.appendPeerApplicationFrame({
-      binding,
-      streamId: started.streamId,
-      generation: started.generation,
-      substreamId,
-      carrierSequence: 2,
-      payloadBytes: sealFrame('finish', 2, new TextEncoder().encode(JSON.stringify({ finalSeq: 0 }))),
-    });
-    expect(DaemonVoiceInferenceSttStreamFinishResponseSchema.parse(JSON.parse(new TextDecoder().decode(openResponse('finish', 2, finishResponse))))).toMatchObject({
-      ok: true,
-      ackSeq: 0,
-      finalText: '',
-    });
+    // Plain PCM for a keyed stream is refused before native intake.
+    await expect(manager.appendPcm16Bytes({ ...stream, seq: 1, pcm16Bytes: new Uint8Array([0, 0, 1, 0]) }))
+      .resolves.toMatchObject({ ok: false, error: 'daemon_voice_inference_stream_encryption_required' });
+    expect(appendPcm16).toHaveBeenCalledOnce();
+    // The transcript-bearing finish arrives through the E2EE Machine RPC.
+    await expect(manager.finish({ ...stream, finalSeq: 0 })).resolves.toMatchObject({ ok: true, ackSeq: 0, finalText: '' });
     expect(runtimeSession.finish).toHaveBeenCalledOnce();
   });
 
@@ -776,7 +845,8 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
     expect(await readdir(streamRoot)).toEqual([]);
   });
 
-  it.each(['pcm', 'compatibility'] as const)('preserves the file-upload limit for %s upload bridge starts', async (ingress) => {
+  it.each(['pcm', 'compatibility'] as const)('finishes %s upload bridge streams beyond the file-upload limit', async (ingress) => {
+    vi.stubEnv('HAPPIER_VOICE_INFERENCE_STT_MAX_UPLOAD_BYTES', '48');
     let observedInput: VoiceInferenceRuntimeTranscribeInput | null = null;
     const workerTranscribe = vi.spyOn(worker, 'transcribeAudio');
     const transcribeAudio = vi.fn<VoiceInferenceRuntime['transcribeAudio']>(async (input) => {
@@ -784,7 +854,7 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
       const wav = await readFile(input.filePath);
       expect(wav.subarray(0, 4).toString('ascii')).toBe('RIFF');
       expect(wav.subarray(8, 12).toString('ascii')).toBe('WAVE');
-      expect([...wav.subarray(44)]).toEqual([0, 0, 1, 0]);
+      expect([...wav.subarray(44)]).toEqual([0, 0, 1, 0, 2, 0]);
       return {
         text: 'compatibility transcript',
         language: input.language,
@@ -794,7 +864,6 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
     const manager = createVoiceInferenceSpeechStreamManager({
       streamRoot: await createTempStreamRoot(),
       voiceInferenceWorker: worker,
-      resolveMaxUploadBytes: () => 4,
     });
     managers.push(manager);
 
@@ -816,16 +885,16 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
     await expect(append(0, Buffer.from([0, 0]))).resolves.toMatchObject({ ok: true, ackSeq: 0 });
     await expect(append(1, Buffer.from([1, 0]))).resolves.toMatchObject({ ok: true, ackSeq: 1 });
     await expect(append(2, Buffer.from([2, 0]))).resolves.toMatchObject({
-      ok: false, errorCode: 'invalid_stream_state', error: 'daemon_voice_inference_stream_invalid_pcm',
+      ok: true, ackSeq: 2,
     });
 
     await expect(manager.finish({
       streamId: started.streamId,
       generation: started.generation,
-      finalSeq: 1,
+      finalSeq: 2,
     })).resolves.toMatchObject({
       ok: true,
-      ackSeq: 1,
+      ackSeq: 2,
       finalText: 'compatibility transcript',
       language: 'en',
       modelPackId: packId,
@@ -842,6 +911,7 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
       },
     });
     expect(workerTranscribe).toHaveBeenCalledWith(expect.objectContaining({ uploadId: started.streamId }));
+    vi.unstubAllEnvs();
   });
 
   it('does not select the upload bridge when streaming mode is omitted', async () => {
@@ -873,9 +943,14 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
 
   it.each([
     { cause: Object.assign(new Error('private audio /secret/model.wav token=secret'), { code: 'runtime_timeout' }),
-      errorCode: 'request_timeout', exceptionClass: 'Error', code: 'runtime_timeout' },
+      errorCode: 'request_timeout', exceptionClass: 'Error', code: null },
     { cause: Object.assign(new TypeError('private audio /secret/model.wav token=secret'), { code: 'ERR_NATIVE_FAILURE' }),
-      errorCode: 'internal_error', exceptionClass: 'TypeError', code: 'ERR_NATIVE_FAILURE' },
+      errorCode: 'internal_error', exceptionClass: 'TypeError', code: null },
+    { cause: Object.assign(new TypeError('private audio'), { code: 'privatecode', response: { status: 429 } }),
+      errorCode: 'internal_error', exceptionClass: 'TypeError', code: null },
+    { cause: Object.assign(new Error('private worker detail'), { code: 'internal_error', failureCause: {
+      phase: 'voice.inference.stt_stream_append', errorClass: 'TypeError', errorCode: 'EACCES', httpStatus: null,
+    } }), errorCode: 'internal_error', exceptionClass: 'TypeError', code: 'EACCES' },
     { cause: Object.assign(new Error('private audio /secret/model.wav token=secret'), { name: 'private audio', code: 'token=secret /secret/model.wav' }),
       errorCode: 'internal_error', exceptionClass: 'Error', code: null },
     { cause: 'private audio /secret/model.wav token=secret',
@@ -893,7 +968,6 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
         cancel: vi.fn(async () => {}),
         close: vi.fn(async () => {}),
       };
-      const cancelStt = vi.spyOn(worker, 'cancelStt');
       nativeRuntime = { ...nativeRuntime, createStreamingTranscriptionSession: vi.fn(async () => runtimeSession) };
       const manager = createVoiceInferenceSpeechStreamManager({
         streamRoot: await createTempStreamRoot(),
@@ -918,18 +992,19 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
         pcm16Bytes: new Uint8Array([0, 0]),
       });
       const diagnostic = { operation: 'appendPcm16', streamId: started.streamId, exceptionClass, code };
-      expect(response).toEqual({
+      expect(response).toMatchObject({
         ok: false,
         errorCode,
         error: `voice_inference_${errorCode}`,
         diagnostic,
       });
       expect(DaemonVoiceInferenceSttStreamChunkResponseSchema.parse(response)).toEqual(response);
+      expect(JSON.stringify(response)).not.toContain('privatecode');
       fileLogger.flushSync();
       const log = await readFile(logPath, 'utf8');
       expect(log).toContain(JSON.stringify(diagnostic));
       expect(log).not.toMatch(/private audio|secret|model\.wav|pcm16Bytes/);
-      await expect(manager.status({
+      await expect(manager.cancel({
         streamId: started.streamId,
         generation: started.generation,
       })).resolves.toMatchObject({
@@ -938,9 +1013,58 @@ describe('createVoiceInferenceSpeechStreamManager', () => {
       });
       expect(runtimeSession.cancel).toHaveBeenCalledOnce();
       expect(runtimeSession.close).toHaveBeenCalledOnce();
-      expect(cancelStt).toHaveBeenCalledWith('runtime-request-crash');
     } finally {
       restoreLogger();
     }
+  });
+
+  it('restores PCM and per-frame events after asynchronous compatibility admission reorders frames', async () => {
+    const received: Array<{ seq: number; pcm: number[] }> = [];
+    nativeRuntime = { ...nativeRuntime, createStreamingTranscriptionSession: async () => ({
+      appendPcm16: async ({ seq, pcm16Bytes }) => {
+        received.push({ seq, pcm: [...pcm16Bytes] });
+        return { events: [{ type: 'partial', seq, text: `frame ${seq}`, isEndpoint: false, confidence: null }] };
+      },
+      finish: async () => ({ text: 'heard in order', language: 'en', events: [] }),
+      cancel: async () => {}, close: async () => {},
+    }) };
+    const manager = createVoiceInferenceSpeechStreamManager({
+      streamRoot: await createTempStreamRoot(), voiceInferenceWorker: worker,
+    });
+    managers.push(manager);
+    const started = await manager.start({ requestId: 'async-admission-order', packId, language: 'en',
+      streamingMode: 'runtime', format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT });
+    if (!started.ok) throw new Error('Stream did not start');
+    const firstAdmission = deferred<void>();
+    const admitted: number[] = [];
+    // The composed RPC suite covers real authorization. Here the resulting
+    // asynchronous arrival order reaches the real manager and worker unchanged.
+    const append = async (seq: number) => {
+      if (seq === 0) await firstAdmission.promise;
+      admitted.push(seq);
+      return await manager.appendCompatibilityChunk({
+        streamId: started.streamId, generation: started.generation, seq,
+        pcm16Base64: Buffer.from([seq, 0]).toString('base64'),
+      });
+    };
+    const first = append(0);
+    const third = append(2);
+    const second = append(1);
+    try {
+      expect(admitted).toEqual([2, 1]);
+      expect(received).toEqual([]);
+    } finally {
+      firstAdmission.resolve();
+    }
+    const replies = await Promise.all([first, second, third]);
+    expect(replies.map(reply => DaemonVoiceInferenceSttStreamChunkResponseSchema.parse(reply)))
+      .toMatchObject([0, 1, 2].map(seq => ({
+        ok: true, events: [{ type: 'partial', seq, text: `frame ${seq}` }],
+      })));
+    expect(admitted).toEqual([2, 1, 0]);
+    expect(received).toEqual([0, 1, 2].map(seq => ({ seq, pcm: [seq, 0] })));
+    expect(DaemonVoiceInferenceSttStreamFinishResponseSchema.parse(await manager.finish({
+      streamId: started.streamId, generation: started.generation, finalSeq: 2,
+    }))).toMatchObject({ ok: true, finalText: 'heard in order' });
   });
 });

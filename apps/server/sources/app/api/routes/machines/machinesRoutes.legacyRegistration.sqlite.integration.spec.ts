@@ -1,0 +1,611 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createPersistentTokenGenerator } from "privacy-kit";
+import tweetnacl from "tweetnacl";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
+import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
+import {
+    computeMachineContentRootRequestIdV1, createMachineContentRootAcknowledgementInputV1,
+    createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1,
+} from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
+import {
+    createPluginInstallationManifestPublisherSigningInputV1,
+    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
+} from "@happier-dev/protocol/plugins/installations/manifests";
+import { auth } from "@/app/auth/auth";
+import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import {
+    readCurrentMachinePredecessorInstallationInTx,
+    readMachinePredecessorInstallationsInTx,
+} from "@/app/machines/machinePredecessorInstallations";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
+import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { registerAccountSignInRoutes } from "../auth/registerAccountSignInRoutes";
+import { machinesRoutes } from "./machinesRoutes";
+
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
+    pqcWriterActivationEnabled: true,
+}));
+
+describe("Machine installation registration at the 0.3 cutover", () => {
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+    let app: ReturnType<typeof createAuthenticatedTestApp>;
+    const seed = "machine-cutover-test-auth";
+
+    beforeAll(async () => {
+        harness = await createDatabaseIntegrationHarness({
+            tempDirPrefix: "happier-machine-cutover-",
+            initAuth: true,
+            env: { HANDY_MASTER_SECRET: seed, AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
+        });
+        app = createAuthenticatedTestApp({ authentication: "real" });
+        machinesRoutes(app);
+        registerAccountSignInRoutes(app);
+        await app.ready();
+    }, 120_000);
+    afterAll(async () => {
+        await app?.close();
+        await harness?.close();
+    });
+
+    async function fixture(binding = createSignedAccountContentBinding()) {
+        const account = await db.account.create({
+            data: { ...binding, encryptionMode: "e2ee" },
+        });
+        // The 0.2 Terminal issuer passes only { user, extras: { session } } to privacy-kit.
+        const issuer = await createPersistentTokenGenerator({ service: "handy", seed });
+        const session = randomUUID();
+        const legacyBearer = await issuer.new({ user: account.id, extras: { session } });
+        const register = (token: string, payload: Record<string, unknown>) => app.inject({
+            method: "POST",
+            url: "/v1/machines",
+            headers: { authorization: `Bearer ${token}` },
+            payload,
+        });
+        const id = randomUUID();
+        const installationId = randomUUID();
+        const installation = tweetnacl.sign.keyPair();
+        const proposal = (key = installation, machineId = id, newInstallationId = installationId, replacesMachineId?: string) => {
+            const replacement = replacesMachineId ? { replacesMachineId, replacementReason: "reauth" as const } : {};
+            return {
+                id: machineId,
+                metadata: "opaque-predecessor-metadata",
+                installationId: newInstallationId,
+                installationPublicKey: Buffer.from(key.publicKey).toString("base64url"),
+                ...replacement,
+                installationProof: signMachineInstallationProof({
+                    payload: { version: 1, accountId: account.id, machineId, installationId: newInstallationId, ...replacement },
+                    privateKey: key.secretKey,
+                }),
+            };
+        };
+        const storePredecessor = (key?: Uint8Array) => db.machine.create({
+            data: {
+                id, accountId: account.id, metadata: proposal().metadata, active: false,
+                installationKeyIsPredecessor: true,
+                ...(key ? { installationId, installationPublicKey: new Uint8Array(key) } : {}),
+            },
+        });
+        return { account, legacyBearer, register, id, installation, proposal, storePredecessor };
+    }
+
+    it("rejects a correctly signed predecessor upgrade request until Account enrollment exists", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const request = {
+            v: 1,
+            homeId: await getOrCreateServerIdentityId(),
+            accountId: f.account.id,
+            machineId: f.id,
+            installationId: f.proposal().installationId,
+            installationEd25519Pk: f.proposal().installationPublicKey,
+            signInId: null,
+            xwingPk: Buffer.alloc(1216, 5).toString("base64url"),
+        };
+        const installationSignature = Buffer.from(tweetnacl.sign.detached(Buffer.from(
+            createCanonicalJsonSigningInput({ domain: "happier:machine-content-root-request:v1", request }),
+        ), f.installation.secretKey)).toString("base64url");
+        const response = await app.inject({
+            method: "POST",
+            url: `/v1/machines/${f.id}/content-root-upgrade`,
+            headers: { authorization: `Bearer ${f.legacyBearer}` },
+            payload: { op: "request", request, installationSignature },
+        });
+        expect(response.statusCode, response.body).toBe(409);
+    });
+
+    it("does not treat a shared legacy bearer or a replayed Q signature as installation proof for GET", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const other = await fixture();
+        const otherId = other.proposal().installationId;
+        await db.machine.create({ data: {
+            id: other.id, accountId: f.account.id, metadata: "second-predecessor",
+            installationKeyIsPredecessor: true, installationId: otherId,
+            installationPublicKey: new Uint8Array(other.installation.publicKey),
+        } });
+        const path = `/v1/machines/${f.id}/content-root-upgrade`;
+        const sameBearer = { authorization: `Bearer ${f.legacyBearer}` };
+        function get(proof?: string) {
+            return app.inject({ method: "GET", url: path, headers: {
+                ...sameBearer,
+                ...(proof ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: proof } : {}),
+            } });
+        }
+        const proof = {
+            v: 1 as const, alg: "ed25519-machine-installation-v1" as const,
+            machineId: other.id, installationId: otherId, issuedAt: Date.now(), nonce: randomUUID(),
+            method: "GET" as const, path,
+            bodySha256Base64Url: createHash("sha256").update("null").digest("base64url"),
+        };
+        const secondInstallationProof = Buffer.from(JSON.stringify({ proof: {
+            ...proof,
+            signatureBase64Url: Buffer.from(tweetnacl.sign.detached(
+                createPluginInstallationManifestPublisherSigningInputV1({ proof }),
+                other.installation.secretKey,
+            )).toString("base64url"),
+        } })).toString("base64url");
+        const qSignature = Buffer.from(tweetnacl.sign.detached(Buffer.from(createCanonicalJsonSigningInput({
+            domain: "happier:machine-content-root-request:v1",
+            request: { v: 1, homeId: await getOrCreateServerIdentityId(), accountId: f.account.id, machineId: f.id,
+                installationId: f.proposal().installationId, installationEd25519Pk: f.proposal().installationPublicKey,
+                signInId: null, xwingPk: Buffer.alloc(1216, 5).toString("base64url") },
+        })), f.installation.secretKey)).toString("base64url");
+        const responses = await Promise.all([get(), get(secondInstallationProof), get(qSignature)]);
+        expect(responses.map(response => response.statusCode), responses.map(response => response.body).join("\n"))
+            .toEqual([403, 403, 403]);
+    });
+
+    it.each(["acknowledgement", "revocation", "signOutEverywhere", "replacement"] as const)(
+        "disposes the exact admitted capsule on %s and refuses a replay after withdrawal",
+        async outcome => {
+            const recoverySecret = randomBytes(32);
+            const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+            const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+            const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+            const f = await fixture({
+                publicKey: Buffer.from(incumbent.publicKey).toString("hex"),
+                contentPublicKey,
+                contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
+            });
+            await f.storePredecessor(f.installation.publicKey);
+            const offlineMachineId = randomUUID();
+            const offlineInstallationId = randomUUID();
+            const offlineInstallation = tweetnacl.sign.keyPair();
+            if (outcome === "replacement") {
+                await db.machine.create({ data: {
+                    id: offlineMachineId, accountId: f.account.id, metadata: "offline-predecessor",
+                    active: false, installationKeyIsPredecessor: true,
+                    installationId: offlineInstallationId, installationPublicKey: offlineInstallation.publicKey,
+                } });
+            }
+            await getOrCreateServerIdentityId();
+            const prepare = await inTx(tx => admitAccountPqEnrollmentInTx(tx, f.account.id, { operation: "prepare_pq_enrollment" }));
+            if (prepare.status !== "ready") throw new Error("Expected enrollment preparation");
+            const { homeId, accountId, ed25519Pk, predecessorInstallations } = prepare;
+            const signing = deriveAccountSigningSeedV2(recoverySecret);
+            const accountRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+            const mlDsa65Pk = encode(await deriveAccountMlDsa65PublicKey(signing));
+            const xWingDraft11Pk = encode(accountRecipient.publicKey);
+            const binding = { v: 1 as const, homeId, accountId, ed25519Pk, predecessorInstallations, mlDsa65Pk, xWingDraft11Pk };
+            const possessionSignature = encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signing, randomBytes));
+            const admitted = await inTx(tx => admitAccountPqEnrollmentInTx(tx, f.account.id, {
+                operation: "enroll_pq", mlDsa65Pk, xWingDraft11Pk,
+                incumbentSignature: encode(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey)),
+                possessionSignature,
+            }));
+            if (admitted.status !== "enrolled") throw new Error("Expected enrolled binding");
+            const holder = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+            const path = `/v1/machines/${f.id}/content-root-upgrade`;
+            const post = (body: object, bearer = f.legacyBearer) => app.inject({
+                method: "POST", url: path, headers: { authorization: `Bearer ${bearer}` }, payload: body,
+            });
+            const installationId = f.proposal().installationId;
+            const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
+            const request = {
+                v: 1 as const, homeId, accountId, machineId: f.id, installationId, signInId: null,
+                installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(installationRecipient.publicKey),
+            };
+            const operation = { op: "request" as const, request,
+                installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey) };
+            const requested = await post(operation);
+            expect(requested.statusCode, requested.body).toBe(200);
+            expect(requested.json()).toEqual({ phase: "pending" });
+            const sealed = await sealMachineContentRootDeliveryV1({
+                operation, enrollment: admitted.enrollment, expectedAccount: binding, recoverySecret, randomBytes,
+                installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
+            });
+            if (!sealed) throw new Error("Expected a sealed daemon root");
+            const delivery = await post({ op: "deliver", sealed: { ...sealed, capsule: encode(sealed.capsule) } }, holder);
+            expect(delivery.statusCode, delivery.body).toBe(200);
+            expect(delivery.json()).toEqual({ phase: "delivered" });
+
+            const proof = {
+                v: 1 as const, alg: "ed25519-machine-installation-v1" as const,
+                machineId: f.id, installationId, issuedAt: Date.now(), nonce: randomUUID(), method: "GET" as const, path,
+                bodySha256Base64Url: createHash("sha256").update("null").digest("base64url"),
+            };
+            const proofHeader = encode(Buffer.from(JSON.stringify({ proof: {
+                ...proof, signatureBase64Url: encode(tweetnacl.sign.detached(
+                    createPluginInstallationManifestPublisherSigningInputV1({ proof }), f.installation.secretKey)),
+            } })));
+            const get = (bearer: string, header?: string) => app.inject({
+                method: "GET", url: path, headers: { authorization: `Bearer ${bearer}`,
+                    ...(header ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: header } : {}) },
+            });
+            const readSignIns = (query = "") => app.inject({
+                method: "POST",
+                url: `/v1/account/sign-ins/list${query}`,
+                headers: { authorization: `Bearer ${holder}` },
+                payload: {},
+            });
+            if (outcome === "acknowledgement") {
+                const ordinary = await readSignIns();
+                expect(ordinary.statusCode, ordinary.body).toBe(200);
+                expect(ordinary.json()).not.toHaveProperty("upgradeBlockingMachineIds");
+                const devices = await readSignIns("?includeUpgradeBlockers=1");
+                expect(devices.statusCode, devices.body).toBe(200);
+                expect(devices.json().upgradeBlockingMachineIds).toEqual([f.id]);
+            }
+
+            const byDaemon = await get(f.legacyBearer, proofHeader);
+            expect(byDaemon.statusCode, byDaemon.body).toBe(200);
+            expect(byDaemon.json()).toMatchObject({ slot: { phase: "delivered", sealed: { capsule: encode(sealed.capsule) } } });
+            const byHolder = await get(holder);
+            expect(byHolder.statusCode, byHolder.body).toBe(200);
+            expect(byHolder.json()).toMatchObject({ slot: null });
+
+            const ack = { op: "acknowledge", delivery: sealed.delivery,
+                installationSignature: encode(tweetnacl.sign.detached(
+                    createMachineContentRootAcknowledgementInputV1(sealed.delivery), f.installation.secretKey)) };
+            const readSwitch = async () => (await db.account.findUniqueOrThrow({
+                where: { id: accountId }, select: { accountScopedWriteV2At: true },
+            })).accountScopedWriteV2At;
+            if (outcome === "signOutEverywhere") {
+                // Withdrawing every sign-in withdraws the last blocking reader, like revoke-one and legacy sign-out.
+                await auth.signOutEverywhere(accountId);
+                expect(await readSwitch()).toEqual(expect.any(Date));
+                expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).contentRootUpgradeV1).toBeNull();
+                return;
+            }
+            if (outcome === "revocation") {
+                const response = await app.inject({ method: "POST", url: `/v1/machines/${f.id}/revoke`,
+                    headers: { authorization: `Bearer ${holder}` } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(await readSwitch()).toEqual(expect.any(Date));
+                expect((await post(ack)).statusCode).toBe(403);
+                expect((await get(f.legacyBearer, proofHeader)).statusCode).toBe(403);
+                expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).contentRootUpgradeV1).toBeNull();
+                return;
+            }
+            let accountFenceStatements = 0;
+            const stopObserving = observePrismaRequests(db, { before: request => {
+                if (!request.args || typeof request.args !== "object" || !("query" in request.args)) return;
+                const query = request.args.query;
+                if (typeof query === "string" && (
+                    query.includes('SET "settingsVersion" = "settingsVersion"') || query.includes('FROM "Account" WHERE "id" = $1 FOR UPDATE')
+                )) accountFenceStatements++;
+            } });
+            const accepted = await post(ack).finally(stopObserving);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json()).toEqual({ phase: "ready" });
+            if (outcome === "acknowledgement") {
+                expect(accountFenceStatements).toBe(1);
+                const devices = await readSignIns("?includeUpgradeBlockers=1");
+                expect(devices.statusCode, devices.body).toBe(200);
+                expect(devices.json().upgradeBlockingMachineIds).toEqual([]);
+            }
+            expect(await readSwitch()).toEqual(outcome === "acknowledgement" ? expect.any(Date) : null);
+            if (outcome === "replacement") {
+                await inTx(tx => applyMachineReplacement({
+                    tx, accountId, oldMachineId: offlineMachineId, replacementMachineId: f.id,
+                    reason: "manual_repair", source: "manual", actorUserId: accountId,
+                }));
+                const switched = await readSwitch();
+                expect(switched).toEqual(expect.any(Date));
+                const undo = await app.inject({
+                    method: "DELETE", url: `/v1/machines/${offlineMachineId}/replacement`,
+                    headers: { authorization: `Bearer ${holder}` },
+                });
+                expect(undo.statusCode, undo.body).toBe(200);
+                expect(await readSwitch()).toEqual(switched);
+                const fresh = await auth.createToken(accountId, undefined, {
+                    signIn: "new", kind: "terminal", authority: "account_automation",
+                });
+                const signInId = (await auth.verifyToken(fresh))?.signIn?.id;
+                if (!signInId) throw new Error("Expected current terminal sign-in");
+                const repairProof = {
+                    version: 1 as const, accountId, machineId: offlineMachineId,
+                    installationId: offlineInstallationId, rePairSignInId: signInId,
+                };
+                const repaired = await f.register(fresh, {
+                    id: offlineMachineId, metadata: "offline-predecessor",
+                    installationId: offlineInstallationId, installationPublicKey: encode(offlineInstallation.publicKey),
+                    rePairSignIn: true,
+                    installationProof: signMachineInstallationProof({ payload: repairProof, privateKey: offlineInstallation.secretKey }),
+                });
+                expect(repaired.statusCode, repaired.body).toBe(200);
+                expect(repaired.json()).toMatchObject({ machineSignInRePair: true });
+
+                const upgradedRequest = {
+                    ...request, machineId: offlineMachineId, installationId: offlineInstallationId,
+                    signInId, installationEd25519Pk: encode(offlineInstallation.publicKey),
+                };
+                const directAck = {
+                    v: 1 as const, source: "local-recovery" as const, accountXWingPk: xWingDraft11Pk,
+                    requestId: computeMachineContentRootRequestIdV1(upgradedRequest),
+                };
+                const acknowledgement = createMachineContentRootDirectAcknowledgementInputV1(directAck);
+                const payload = {
+                    op: "acknowledge", ack: directAck,
+                    request: {
+                        op: "request", request: upgradedRequest,
+                        installationSignature: signMachineContentRootRequestV1(upgradedRequest, offlineInstallation.secretKey),
+                    },
+                    installationSignature: encode(tweetnacl.sign.detached(acknowledgement, offlineInstallation.secretKey)),
+                };
+                const submitDirectAck = (accountSignature?: string) => app.inject({
+                    method: "POST", url: `/v1/machines/${offlineMachineId}/content-root-upgrade`,
+                    headers: { authorization: `Bearer ${fresh}` },
+                    payload: { ...payload, accountSignature },
+                });
+                expect((await submitDirectAck()).statusCode).toBe(403);
+                const ready = await submitDirectAck(encode(await signAccountMlDsa65(acknowledgement, signing, randomBytes)));
+                expect(ready.statusCode, ready.body).toBe(200);
+                expect(ready.json()).toEqual({ phase: "ready" });
+                expect(await readSwitch()).toEqual(switched);
+            }
+            expect((await post(ack)).json()).toEqual({ phase: "ready" });
+            const { contentRootUpgradeV1 } = await db.machine.findUniqueOrThrow({ where: { id: f.id } });
+            expect(contentRootUpgradeV1).toMatchObject({ phase: "ready", acknowledgement: sealed.delivery });
+            expect(contentRootUpgradeV1).not.toHaveProperty("sealed");
+            expect((await get(f.legacyBearer, proofHeader)).statusCode).toBe(200);
+            await db.machine.update({ where: { id: f.id }, data: { contentRootUpgradeV1: {
+                phase: "ready", request: operation,
+                acknowledgement: { ...sealed.delivery, accountXWingPk: encode(installationRecipient.publicKey) },
+                installationSignature: ack.installationSignature,
+            } } });
+            expect((await get(holder)).statusCode).toBe(403);
+        },
+    );
+
+    it("refuses legacy creation and first installation binding", async () => {
+        const f = await fixture();
+        const create = await f.register(f.legacyBearer, f.proposal());
+        expect(create.statusCode, create.body).toBe(403);
+        expect(await db.machine.findUnique({ where: { id: f.id } })).toBeNull();
+
+        await f.storePredecessor();
+        const bind = await f.register(f.legacyBearer, f.proposal());
+        expect(bind.statusCode, bind.body).toBe(403);
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
+            installationId: null, installationPublicKey: null, signInId: null,
+        });
+    });
+
+    it("accepts a legacy incumbent's exact reconnect and refuses a different signing key", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const reconnect = await f.register(f.legacyBearer, f.proposal());
+        expect(reconnect.statusCode, reconnect.body).toBe(200);
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
+            signInId: null, installationKeyIsPredecessor: true,
+        });
+
+        const replace = await f.register(f.legacyBearer, f.proposal(tweetnacl.sign.keyPair()));
+        expect(replace.statusCode, replace.body).toBe(403);
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
+            installationPublicKey: f.installation.publicKey, signInId: null,
+        });
+    });
+
+    it("requires re-pairing when an L-only predecessor is restored after the Account switch", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const before = await f.register(f.legacyBearer, f.proposal());
+        expect(before.statusCode, before.body).toBe(200);
+
+        const replacementId = randomUUID();
+        await db.machine.create({ data: {
+            id: replacementId, accountId: f.account.id, metadata: "replacement",
+        } });
+        await inTx(tx => applyMachineReplacement({
+            tx, accountId: f.account.id, oldMachineId: f.id, replacementMachineId: replacementId,
+            source: "manual", reason: "manual_repair", actorUserId: f.account.id,
+        }));
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } }))
+            .toMatchObject({ replacedByMachineId: replacementId });
+
+        // Start from the committed Account write-policy state established by the switch owner.
+        await db.account.update({
+            where: { id: f.account.id }, data: { accountScopedWriteV2At: new Date() },
+        });
+        const holder = await auth.createToken(f.account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const undo = await app.inject({
+            method: "DELETE", url: `/v1/machines/${f.id}/replacement`,
+            headers: { authorization: `Bearer ${holder}` },
+        });
+        expect(undo.statusCode, undo.body).toBe(200);
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } }))
+            .toMatchObject({ replacedByMachineId: null });
+
+        const restored = await f.register(f.legacyBearer, f.proposal());
+        expect(restored.statusCode, restored.body).toBe(409);
+    });
+
+    it("admits only an independently signed installation X-Wing key on the incumbent registration", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const firstRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(71));
+        const otherRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(72));
+        const encodeRecipient = (publicKey: Uint8Array) => Buffer.from(publicKey).toString("base64url");
+        const incumbent = f.proposal();
+        const signed = (installationXWingPublicKey: string) => ({
+            ...incumbent, installationXWingPublicKey,
+            installationProof: signMachineInstallationProof({
+                payload: { version: 1, accountId: f.account.id, machineId: f.id,
+                    installationId: incumbent.installationId, ...{ installationXWingPublicKey } },
+                privateKey: f.installation.secretKey,
+            }),
+        });
+        const recipient = encodeRecipient(firstRecipient.publicKey);
+        const unsigned = await f.register(f.legacyBearer, { ...incumbent, installationXWingPublicKey: recipient });
+        expect(unsigned.statusCode, unsigned.body).toBe(400);
+        const first = await f.register(f.legacyBearer, signed(recipient));
+        expect(first.statusCode, first.body).toBe(200);
+        const repeat = await f.register(f.legacyBearer, signed(recipient));
+        expect(repeat.statusCode, repeat.body).toBe(200);
+        const replace = await f.register(f.legacyBearer, signed(encodeRecipient(otherRecipient.publicKey)));
+        expect(replace.statusCode, replace.body).toBe(400);
+        expect(replace.json()).toMatchObject({ reason: "installation_xwing_recipient_conflict" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
+            installationKeyIsPredecessor: true,
+            signInId: null,
+            installationXWingPublicKey: firstRecipient.publicKey,
+        });
+        const bearer = await auth.createToken(f.account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const selected = (projection: string) => app.inject({
+            method: "POST", url: "/v1/machines/read-batch", payload: { machineIds: [f.id] },
+            headers: { authorization: `Bearer ${bearer}`, accept: projection },
+        });
+        const prepared = await selected("application/json;happier-machine-projection=prepared-birth");
+        expect(prepared.statusCode, prepared.body).toBe(200);
+        expect(prepared.json()).toMatchObject({ results: [{ machineId: f.id, status: "found", machine: {
+            installationId: incumbent.installationId, installationXWingPublicKey: recipient,
+        } }] });
+        const ordinary = await selected("application/json");
+        expect(ordinary.statusCode, ordinary.body).toBe(200);
+        expect(ordinary.json().results[0].machine).not.toHaveProperty("installationXWingPublicKey");
+    });
+
+    it("classifies only a live same-Account legacy credential and the offline incumbent key", async () => {
+        const f = await fixture();
+        const machine = await f.storePredecessor(f.installation.publicKey);
+        const verified = await auth.verifyTokenForRoute(f.legacyBearer);
+        expect(verified?.legacySignIn).toBe(true);
+        const installation = {
+            installationId: machine.installationId!,
+            installationPublicKey: f.installation.publicKey,
+        };
+        const read = (credential = verified!, key = installation.installationPublicKey) => inTx(tx =>
+            readCurrentMachinePredecessorInstallationInTx(tx, {
+                machineId: machine.id, credential, installation: {
+                    ...installation, installationPublicKey: new Uint8Array(key),
+                },
+            }));
+        const member = { machineId: machine.id, ...installation };
+        expect(await inTx(tx => readMachinePredecessorInstallationsInTx(tx, f.account.id))).toEqual([member]);
+        expect(await read()).toEqual(member);
+        const foreign = await auth.verifyTokenForRoute((await fixture()).legacyBearer);
+        expect(await read(foreign!)).toBeNull();
+        expect(await read(verified!, tweetnacl.sign.keyPair().publicKey)).toBeNull();
+
+        await db.account.update({ where: { id: f.account.id }, data: { legacySignInsRevoked: true } });
+        expect(await read()).toBeNull();
+        expect(await inTx(tx => readMachinePredecessorInstallationsInTx(tx, f.account.id))).toEqual([]);
+    });
+
+    it("keeps a 0.3 installation out of the predecessor cohort after automatic replacement and undo", async () => {
+        const f = await fixture();
+        const terminal = await auth.createToken(f.account.id, undefined, {
+            signIn: "new", kind: "terminal", authority: "account_automation",
+        });
+        const owner = await auth.createToken(f.account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const predecessorCandidate = await f.register(terminal, f.proposal());
+        expect(predecessorCandidate.statusCode, predecessorCandidate.body).toBe(200);
+        const replacement = await f.register(terminal, f.proposal(tweetnacl.sign.keyPair(), randomUUID(), randomUUID(), f.id));
+        expect(replacement.statusCode, replacement.body).toBe(200);
+        expect(replacement.json()).toMatchObject({ machineReplacement: { status: "applied" } });
+        const undo = await app.inject({
+            method: "DELETE", url: `/v1/machines/${f.id}/replacement`,
+            headers: { authorization: `Bearer ${owner}` },
+        });
+        expect(undo.statusCode, undo.body).toBe(200);
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
+            signInId: null, replacedByMachineId: null,
+        });
+        expect(await inTx(tx => readMachinePredecessorInstallationsInTx(tx, f.account.id))).toEqual([]);
+    });
+
+    it("binds the actual current sign-in as it installs the first key", async () => {
+        const f = await fixture();
+        await f.storePredecessor();
+        const token = await auth.createToken(f.account.id, { session: randomUUID() }, {
+            signIn: "new", kind: "terminal", authority: "account_automation",
+        });
+        const verified = await auth.verifyToken(token);
+        expect(verified?.signIn?.id).toBeDefined();
+        const bind = await f.register(token, f.proposal());
+        expect(bind.statusCode, bind.body).toBe(200);
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
+            installationPublicKey: f.installation.publicKey, signInId: verified?.signIn?.id, installationKeyIsPredecessor: false,
+        });
+    });
+
+    it("stores the Account-signed installation binding and refuses it once the installation is replaced", async () => {
+        const f = await fixture();
+        const toB64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+        const recoverySecret = new Uint8Array(32).fill(61);
+        const accountMlDsa65Pk = toB64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
+        await db.account.update({ where: { id: f.account.id }, data: { pqSigningPublicKey: Buffer.from(accountMlDsa65Pk, "base64url") } });
+        const terminal = await auth.createToken(f.account.id, { session: randomUUID() }, {
+            signIn: "new", kind: "terminal", authority: "account_automation",
+        });
+        const recipient = toB64((await createXWingDraft11Recipient(new Uint8Array(32).fill(62))).publicKey);
+        const proposal = (key: { publicKey: Uint8Array; secretKey: Uint8Array }, installationId: string) => ({
+            id: f.id, metadata: "opaque-metadata", installationId,
+            installationPublicKey: toB64(key.publicKey), installationXWingPublicKey: recipient,
+            installationProof: signMachineInstallationProof({
+                payload: { version: 1, accountId: f.account.id, machineId: f.id, installationId, installationXWingPublicKey: recipient },
+                privateKey: key.secretKey,
+            }),
+        });
+        const incumbent = proposal(f.installation, randomUUID());
+        const payload = {
+            v: 1 as const, homeId: await getOrCreateServerIdentityId(), accountId: f.account.id, machineId: f.id,
+            installationId: incumbent.installationId, installationEd25519Pk: incumbent.installationPublicKey, installationXWingPk: recipient,
+        };
+        const sign = (machineId: string) => signMachineInstallationBindingV1({
+            payload: { ...payload, machineId }, recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
+        });
+        const moved = await f.register(terminal, { ...incumbent, installationBinding: await sign(randomUUID()) });
+        expect(moved.statusCode, moved.body).toBe(400);
+        expect(moved.json()).toMatchObject({ reason: "machine_installation_binding_invalid" });
+
+        const binding = await sign(f.id);
+        const accepted = await f.register(terminal, { ...incumbent, installationBinding: binding });
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        const again = await f.register(terminal, incumbent);
+        expect(again.statusCode, again.body).toBe(200);
+        expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toEqual(binding);
+        const owner = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const prepared = await app.inject({
+            method: "POST", url: "/v1/machines/read-batch", payload: { machineIds: [f.id] },
+            headers: { authorization: `Bearer ${owner}`, accept: "application/json;happier-machine-projection=prepared-birth" },
+        });
+        expect(prepared.json()).toMatchObject({ results: [{ status: "found", machine: { installationBinding: binding } }] });
+
+        const replaced = await f.register(terminal, proposal(tweetnacl.sign.keyPair(), randomUUID()));
+        expect(replaced.statusCode, replaced.body).toBe(200);
+        expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toBeNull();
+    });
+});

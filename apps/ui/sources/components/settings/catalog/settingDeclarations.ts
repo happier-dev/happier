@@ -1,9 +1,16 @@
+import { ARTIFACT_VIEW_SETTING_ANCHOR, COLLECTION_DISPLAY_SETTING_ANCHOR, artifactCollectionDisplayStorageBinding, collectionDisplayStorageBinding } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import { Platform } from 'react-native';
-import type { AccountSettingKey, AutomationV3Settings, FeatureId, PluginContributionIdentityV1, SettingsDeclarationOperationInputV1, StrictJsonValueSchema } from '@happier-dev/protocol';
+import type { AccountSettingKey} from '@happier-dev/protocol/account/settings/accountSettings';
+import type { AutomationV3Settings} from '@happier-dev/protocol/automations/automationApiV3';
+import type { FeatureId} from '@happier-dev/protocol/features/catalog';
+import type { PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import type { SettingsDeclarationOperationInputV1} from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import type { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { TranslationKeyNoParams } from '@/text';
 import { desktopHostKind, isDesktopHost } from '@/utils/platform/desktopHost';
 
+import type { SETTINGS_ROUTES } from './routes';
 import type { SettingsPageId } from './types';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import type { Settings, WritableSettingsKey } from '@/sync/domains/settings/settings';
@@ -21,7 +28,12 @@ import { BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, rea
     parseBuiltInAccountSettingValueV1, readBuiltInAccountSettingValueV1, buildBuiltInAccountSettingMutationV1,
     type PortableSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { BUILT_IN_SETTINGS_METADATA_V1 } from '@happier-dev/protocol/actions/settings/builtInSettingsMetadata';
-import type { AtmospherePresentation } from '@happier-dev/protocol/account/settings/accountSettings';
+import { readPortableAccountSettingBindingV1 } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
+import type { AtmospherePresentation, ProjectAtmosphere } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { homeAtmosphereStorageBinding } from '@/components/atmosphere/atmosphereSettings';
+import { COLLECTION_RAIL_WIDTH_SETTING_ANCHOR, COLLECTION_RAIL_WIDTH_SETTING_OWNER,
+    collectionRailWidthStorageBinding } from '@/components/ui/lists/collection/collectionRailWidthSetting';
 
 export type SettingValue = z.infer<typeof SettingsDeclarationValueV1Schema>;
 export type SettingScalarValue = Extract<SettingValue, string | number | boolean | null>;
@@ -38,16 +50,19 @@ export type SettingOwnerMutation = (settings: Settings) => SettingsWriteDelta | 
 export type SettingsOwnerActionExecute = SettingsOwnerActionExecuteV1;
 export type SettingOperationContext = Readonly<{
     signal?: AbortSignal;
+    actionContext?: ActionExecutorContext;
     accountScope?: ServerAccountScope;
     input?: SettingsDeclarationOperationInputV1;
     target?: import('@happier-dev/protocol/actions/settingsDeclarationActionFamily').SettingsDeclarationTargetV1;
     isCurrent(): boolean;
     isFeatureEnabled?: (featureId: FeatureId) => Promise<boolean>;
     readSettings(): Promise<Settings>;
-    mutateSettings(mutate: SettingOwnerMutation): Promise<void>;
+    mutateSettings(mutate: SettingOwnerMutation, options?: Readonly<{ rebaseOnConflict: boolean }>): Promise<void>;
     /** Device effects use the answering client's captured Settings owner, never global storage. */
     readLocalSettings?: () => LocalSettings;
     writeLocalSettings?: (delta: Partial<LocalSettings>) => void;
+    /** Alias to a control published by this client's current mounted surface. */
+    openMountedControl?: (anchor: string) => Promise<boolean>;
     services?: SettingsMutationServices;
 }>;
 export type SettingOperationResult = Readonly<{
@@ -76,6 +91,12 @@ export type SettingsMutationServices = Readonly<{
         read(): AtmospherePresentation;
         update(edit: (value: AtmospherePresentation) => AtmospherePresentation): void | Promise<void>;
     }>;
+    /** One mounted Project edit, applied to fresh row state only after Settings Action admission. */
+    projectAtmosphereEdit?: Readonly<{
+        target: Readonly<{ serverId: string; projectKey: string }>;
+        edit: 'home' | ((value: ProjectAtmosphere) => ProjectAtmosphere);
+        shownHomePicture?: AtmospherePresentation['picture']['ref'];
+    }>;
     /** The host owns native picker custody; Action input carries no local bytes or URI. */
     pickAtmospherePicture?: (signal?: AbortSignal) => Promise<Blob | string | null>;
     readAtmospherePictureLibrary?: (signal?: AbortSignal) => Promise<SettingValue>;
@@ -92,13 +113,11 @@ export type SettingsMutationServices = Readonly<{
         profiles: readonly import('@/settings/scmDiffSummary/settings').ScmDiffSummaryCatalogProfile[];
         isCurrent: (settings: Settings) => boolean;
     }> | null>;
-    readAgentCatalog?: (settings: Settings) => Promise<Readonly<{
-        entries: readonly import('@/agents/backendCatalog/agentCatalogProjection').ResolvedAgentCatalogEntry[];
-        isCurrent: (settings: Settings) => boolean;
-    }> | null>;
+    readAgentCatalog?: import('@happier-dev/protocol/voice/settings/voiceSettingBindings').VoiceSettingsMutationServicesV1<Settings>['readAgentCatalog'];
+    prepareLegacyAgentSelection?: import('@happier-dev/protocol/voice/settings/voiceSettingBindings').VoiceSettingsMutationServicesV1<Settings>['prepareLegacyAgentSelection'];
+    importLegacyVoiceChat?: (context: ActionExecutorContext) => ReturnType<typeof import('@/sync/ops/settings/legacyVoiceChatImport').importLegacyVoiceOpenAiChatProvider>;
 }>;
 
-type ScalarSettingKeys<T> = { [K in keyof T]: T[K] extends string | number | boolean | null | undefined ? K : never }[keyof T] & string;
 /** Explicitly admitted preference; declarations never infer a writer from a row id. */
 export type SettingStorageBinding = Readonly<{
     access: 'read_write' | 'read_only' | 'sensitive';
@@ -110,10 +129,10 @@ export type SettingStorageBinding = Readonly<{
     | Readonly<{ scope: 'home'; kind: 'homeSettings'; key: string }>
     | Readonly<{ scope: 'project'; kind: 'projectAtmosphere' }>
     | Readonly<{ scope: 'local'; kind: 'atmospherePictureLibrary' }>
-    | Readonly<{ scope: 'home'; kind: 'sessionAutoFollowPreferences'; field: 'assigned' | 'direct' | 'team' | 'group' }>
+    | Readonly<{ scope: 'home'; kind: 'sessionAutoFollowPreferences'; field: keyof SessionAutoFollowPreferencesV1 }>
     | TeamSettingBindingV1
     | Readonly<{ scope: 'account'; key: AccountSettingKey & WritableSettingsKey }>
-    | Readonly<{ scope: 'local'; key: ScalarSettingKeys<LocalSettings> }>
+    | Readonly<{ scope: 'local'; key: keyof LocalSettings }>
     | Readonly<{
         scope: 'account';
         kind: 'automationSettings';
@@ -130,19 +149,26 @@ export type SettingStorageBinding = Readonly<{
         /** Applied inside the Account CAS owner, including every conflict rebase. */
         mutate: (settings: Settings, value: SettingValue) => SettingsWriteDelta | null;
         /** Resolve a catalog choice before CAS; the returned intent rechecks its captured authority. */
-        prepare?: (settings: Settings, value: SettingValue, services: SettingsMutationServices, context?: Readonly<{ signal?: AbortSignal; isCurrent(): boolean }>) => Promise<SettingOwnerMutation | null>;
+        prepare?: (settings: Settings, value: SettingValue, services: SettingsMutationServices, context?: Readonly<{ signal?: AbortSignal; isCurrent(): boolean; actionContext?: ActionExecutorContext }>) => Promise<SettingOwnerMutation | null>;
     }>
     | Readonly<{
         scope: 'local';
         kind: 'localOwner';
-        read: (local: LocalSettings) => unknown;
+        /** Compatibility state owners preserve the reset intent of their former local field. */
+        resetValue?: SettingValue;
+        /** Device state keyed to an Account cannot be discovered as usable before that authority is captured. */
+        requiresAccountScope?: true;
+        read: (local: LocalSettings, context?: Readonly<{ signal?: AbortSignal; accountScope?: ServerAccountScope; readSettings?: () => Promise<Settings> }>) => unknown;
         parse: (value: unknown) => Readonly<{ success: true; value: SettingValue }> | Readonly<{ success: false }>;
         /**
          * Writes through the device setting's owner, which may apply more than storage (the running
          * theme and status bar) or keep sibling fields of a nested record.
          */
         commit: (local: LocalSettings, value: SettingValue, writeLocal: (delta: Partial<LocalSettings>) => void,
-            context?: Readonly<{ signal?: AbortSignal; isCurrent(): boolean; readLocalSettings?: () => LocalSettings }>) =>
+            context?: Readonly<{ signal?: AbortSignal; isCurrent(): boolean; readLocalSettings?: () => LocalSettings;
+                accountScope?: ServerAccountScope; readSettings?: () => Promise<Settings>;
+                /** Compound device owners persist their account-owned facts through the admitted CAS owner. */
+                mutateSettings?: (mutate: SettingOwnerMutation) => Promise<void> }>) =>
             void | typeof SETTING_VALUE_UNAVAILABLE | Promise<void | typeof SETTING_VALUE_UNAVAILABLE>;
     }>
 );
@@ -213,6 +239,8 @@ export type SettingDeclaration = Readonly<{
     /** Resolved author-owned label for contribution fields; never a host translation-key cast. */
     title?: string;
     description?: string;
+    /** Presentation comes from the same declaration that describes Action approvals. */
+    numberDisplay?: PortableSettingDeclarationV1['numberDisplay'];
     /** Activation-owned contribution fields may only use their admitted Account's projection. */
     contribution?: PluginContributionIdentityV1;
     /** Extra searchable words, as translation keys so they are found in every language. */
@@ -302,7 +330,7 @@ export type SettingsPageDeclaration<Sections extends Record<string, SettingsSect
     sections: Sections;
     /** Every declared section, keyed by its id, ready to hand to `SettingSection`. */
     sectionRefs: Readonly<Record<keyof Sections & string, SettingsSectionRef>>;
-    /** Every declared setting, keyed by its id, ready to hand to `SettingRow`. */
+    /** Declared rows and Actions, keyed by id. Section refs identify the rows search can reveal. */
     settings: Readonly<Record<SettingIds<Sections>, SettingRef>>;
 }>;
 
@@ -317,14 +345,31 @@ function combineHostPredicates(
 
 // The app validates shared translation keys while the portable owner stays independent of UI.
 const portableUiLabels: readonly Readonly<{
-    anchor: string; titleKey: TranslationKeyNoParams; descriptionKey?: TranslationKeyNoParams;
+    anchor: string; sectionId: string; titleKey: TranslationKeyNoParams; descriptionKey?: TranslationKeyNoParams;
     keywordKeys?: readonly TranslationKeyNoParams[]; sectionTitleKey?: TranslationKeyNoParams;
     featureId?: FeatureId;
     labelVariants?: Readonly<Record<string, Readonly<{
         titleKey: TranslationKeyNoParams; descriptionKey?: TranslationKeyNoParams; keywordKeys?: readonly TranslationKeyNoParams[];
     }>>>;
 }>[] = BUILT_IN_SETTINGS_METADATA_V1;
-const portableLabelsByAnchor = new Map(portableUiLabels.map(declaration => [declaration.anchor, declaration]));
+const portableLabelsByAnchor = new Map([
+    ...portableUiLabels.flatMap(declaration => declaration.sectionTitleKey
+        ? [[declaration.sectionId, { ...declaration, titleKey: declaration.sectionTitleKey }] as const] : []),
+    ...portableUiLabels.map(declaration => [declaration.anchor, declaration] as const),
+]);
+
+function readPortableUiLabels(anchor: string, portable: PortableSettingDeclarationV1 | null): (typeof portableUiLabels)[number] | undefined {
+    const labels = portableLabelsByAnchor.get(anchor);
+    if (labels || !portable) return labels;
+    // Dynamic preferences reuse their canonical section's typed labels.
+    const section = portableLabelsByAnchor.get(portable.sectionId);
+    return section ? { anchor, sectionId: portable.sectionId, titleKey: section.titleKey, sectionTitleKey: section.titleKey } : undefined;
+}
+
+/** Settings and their sections share the authored labels used by pages and search. */
+export function readBuiltInSettingUiIdentifierTitleKey(identifier: string): TranslationKeyNoParams | undefined {
+    return portableLabelsByAnchor.get(identifier)?.titleKey;
+}
 
 /** Pages whose rows have no host callbacks take their structure directly from the shared owner. */
 export function builtInSettingsPageSections(anchorPrefix: string): Record<string, SettingsSectionDeclaration> {
@@ -342,8 +387,19 @@ export function builtInSettingsPageSections(anchorPrefix: string): Record<string
 }
 
 function portableStorageBinding(declaration: PortableSettingDeclarationV1): SettingStorageBinding | undefined {
+    if (declaration.anchor === COLLECTION_DISPLAY_SETTING_ANCHOR) return collectionDisplayStorageBinding;
+    if (declaration.anchor === ARTIFACT_VIEW_SETTING_ANCHOR) return artifactCollectionDisplayStorageBinding;
+    if (declaration.anchor === 'appearance.collectionColumns') return readPortableAccountSettingBindingV1(declaration) ?? undefined;
     const binding = declaration.storage;
     if (!binding) return undefined;
+    if (binding.scope === 'account' && binding.owner === 'commandStorage') return readPortableAccountSettingBindingV1(declaration) ?? undefined;
+    if (declaration.anchor === COLLECTION_RAIL_WIDTH_SETTING_ANCHOR && binding.owner === COLLECTION_RAIL_WIDTH_SETTING_OWNER) {
+        return collectionRailWidthStorageBinding;
+    }
+    if (binding.owner === 'homeAtmosphereStorageBinding'
+        && (declaration.anchor === 'appearance.homeAtmosphere' || declaration.anchor === 'appearance.atmosphereLooks')) {
+        return homeAtmosphereStorageBinding(declaration.anchor);
+    }
     if (binding.scope === 'local' && binding.kind === 'atmospherePictureLibrary') return { scope: 'local', kind: 'atmospherePictureLibrary', access: 'read_only' };
     if (binding.scope === 'project' && binding.kind === 'projectAtmosphere') return { scope: 'project', kind: 'projectAtmosphere', access: binding.access };
     const platformBinding = readPortablePlatformAccountSettingBindingV1(declaration, Platform.OS === 'web' ? 'web' : 'native');
@@ -367,15 +423,21 @@ function portableStorageBinding(declaration: PortableSettingDeclarationV1): Sett
             access: binding.access, allowedValues: binding.allowedValues, invertBoolean: binding.invertBoolean };
     }
     if (binding.scope === 'local' && !binding.kind && binding.key) return {
-        scope: 'local', key: binding.key as ScalarSettingKeys<LocalSettings>, access: binding.access,
+        scope: 'local', key: binding.key as keyof LocalSettings, access: binding.access,
         allowedValues: binding.allowedValues, invertBoolean: binding.invertBoolean,
     };
     return undefined;
 }
 
+/** Resolve the same canonical host binding without loading every searchable Settings page. */
+export function readBuiltInSettingUiStorage(anchor: string) {
+    const declaration = readBuiltInSettingDeclarationV1(anchor);
+    return declaration ? portableStorageBinding(declaration) : undefined;
+}
+
 function projectPortableDeclaration(anchor: string, adapter: SettingDeclaration, labelVariant?: string): SettingDeclaration & { titleKey: TranslationKeyNoParams } {
     const portable = readBuiltInSettingDeclarationV1(anchor);
-    const baseLabels = portableLabelsByAnchor.get(anchor);
+    const baseLabels = readPortableUiLabels(anchor, portable);
     const labels = labelVariant ? baseLabels?.labelVariants?.[labelVariant] ?? baseLabels : baseLabels;
     if (!portable || !labels) {
         // Plugin contributions retain their activation-owned projection, not a second built-in list.
@@ -400,7 +462,7 @@ function projectPortableDeclaration(anchor: string, adapter: SettingDeclaration,
         : adapter.operation;
     return {
         ...adapter, titleKey: labels.titleKey, descriptionKey: labels.descriptionKey, keywordKeys: labels.keywordKeys,
-        sensitive: portable.sensitive, storage, operation,
+        sensitive: portable.sensitive, numberDisplay: portable.numberDisplay, storage, operation,
     };
 }
 
@@ -408,18 +470,29 @@ export function builtInSettingUiDeclaration(anchor: string, labelVariant?: strin
     return projectPortableDeclaration(anchor, {}, labelVariant);
 }
 
-/** Picker preferences have portable value owners without pretending to be searchable page rows. */
-export function readBuiltInAccountSettingUiRef(anchor: string, ownerBinding?: Readonly<{
+/** Search and writes resolve the same authored row rather than reconstructing its binding. */
+export function findSettingDeclaration(pages: readonly SettingsPageDeclaration[], anchor: string) {
+    for (const page of pages) {
+        const ref = Object.values(page.settings).find(candidate => candidate.anchor === anchor);
+        if (ref) return { pageId: page.pageId, page, ref };
+    }
+    return null;
+}
+
+/** Portable preference owners need not pretend to be searchable page rows. */
+export function readBuiltInSettingUiRef(anchor: string, ownerBinding?: Readonly<{
     owner: string;
     storage: Extract<SettingStorageBinding, { scope: 'account'; kind: 'owner' }>;
 }>): SettingRef | null {
     const portable = readBuiltInSettingDeclarationV1(anchor);
-    const labels = portableLabelsByAnchor.get(anchor);
+    const labels = readPortableUiLabels(anchor, portable);
     if (!portable || !labels || portable.operation) return null;
     if (ownerBinding && portable.storage?.owner !== ownerBinding.owner) return null;
     const declaration = projectPortableDeclaration(anchor, ownerBinding ? { storage: ownerBinding.storage } : {});
-    if (declaration.storage?.scope !== 'account' || !('key' in declaration.storage) && !ownerBinding) return null;
-    return { ...declaration, anchor, sectionId: portable.sectionId,
+    // The storage owner already resolved its binding. Compound Account/device preferences
+    // use that same admitted owner even when they have no searchable Settings page row.
+    if (declaration.storage?.scope !== 'account' && declaration.storage?.scope !== 'local') return null;
+    return { ...declaration, description: portable.description, anchor, sectionId: portable.sectionId,
         sectionTitleKey: labels.sectionTitleKey, featureId: labels.featureId };
 }
 
@@ -507,7 +580,10 @@ export function collectDeclaredFeatureIds(declarations: readonly SettingsPageDec
 /** The route query parameter that names the setting a page should reveal. */
 export const SETTING_ANCHOR_QUERY_PARAM = 'setting';
 
+type BuiltInSettingsPath = Exclude<(typeof SETTINGS_ROUTES)[keyof typeof SETTINGS_ROUTES], `${string}?${string}`>;
+
 /** The link that opens a settings page and reveals one declared setting on it. */
+export function buildSettingHref<Route extends BuiltInSettingsPath>(route: Route, ref: Pick<SettingRef, 'anchor'>): `${Route}?setting=${string}`;
 export function buildSettingHref<Route extends string>(route: Route, ref: Pick<SettingRef, 'anchor'>): `${Route}${'?' | '&'}setting=${string}`;
 export function buildSettingHref(route: SettingsSubpageRoute, ref: Pick<SettingRef, 'anchor'>, context?: SettingsRouteContext): string | null;
 export function buildSettingHref(route: SettingsSubpageRoute, ref: Pick<SettingRef, 'anchor'>, context?: SettingsRouteContext): string | null {

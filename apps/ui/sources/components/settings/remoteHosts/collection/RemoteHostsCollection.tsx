@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { View } from 'react-native';
 import { Redirect, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -79,7 +80,7 @@ const RemoteHostsUnavailablePage = React.memo(function RemoteHostsUnavailablePag
             <EmptyState
                 testID={desktopOnly ? 'settings.remoteHosts.desktopOnly' : 'settings.remoteHosts.managementDisabled'}
                 layout="page"
-                iconName={desktopOnly ? 'laptop' : 'lock'}
+                scene={desktopOnly ? 'handoff' : 'notAllowed'}
                 title={t(desktopOnly ? 'settings.remoteHostsDesktopOnlyTitle' : 'settings.remoteHostsManagementDisabledTitle')}
                 subtitle={t(desktopOnly ? 'settings.remoteHostsDesktopOnlySubtitle' : 'settings.remoteHostsManagementDisabledSubtitle')}
             />
@@ -104,14 +105,17 @@ export const RemoteHostsActiveTask = React.memo(function RemoteHostsActiveTask()
 export const AddRemoteHostButton = React.memo(function AddRemoteHostButton(props: Readonly<{ replace: boolean }>) {
     const router = useRouter();
     const collection = useRemoteHostsCollection();
+    const addHost = () => { void collection.openHost(null, href => props.replace ? router.replace(href as never) : router.push(href as never)); };
+    usePublishPageCreateAction({ label: t('settings.remoteHostsAddHost'), testID: 'settings.remoteHosts.add', onPress: addHost });
     return (
         <IconButton
             testID="settings.remoteHosts.add"
+            shortcutCommandId="session.new"
             iconName="plus"
             accessibilityLabel={t('settings.remoteHostsAddHost')}
             tooltip={t('settings.remoteHostsAddHost')}
             variant="plain"
-            onPress={() => { void collection.openHost(null, href => props.replace ? router.replace(href as never) : router.push(href as never)); }}
+            onPress={addHost}
         />
     );
 });
@@ -132,12 +136,13 @@ export const RemoteHostsCollectionList = React.memo(function RemoteHostsCollecti
 
     const hostRows = hosts.map((host) => (
         <Item
+            rowRole="catalogRow"
             key={host.id}
             testID={`settings.remoteHosts.hostRow.${host.id}`}
             title={host.name}
             subtitle={hostTargetLine(host)}
             icon={(
-                <HappierCollectionListMark>
+                <HappierCollectionListMark rowRole="catalogRow">
                     <Icon name="desktop" size={20} color={theme.colors.text.secondary} />
                 </HappierCollectionListMark>
             )}
@@ -150,11 +155,12 @@ export const RemoteHostsCollectionList = React.memo(function RemoteHostsCollecti
     ));
     const accessRow = (
         <Item
+            rowRole="catalogRow"
             testID="settings.remoteHosts.accessRow"
             title={t('settingsRemoteHostsPage.accessTitle')}
             subtitle={t('settingsRemoteHostsPage.accessRowSubtitle')}
             icon={(
-                <HappierCollectionListMark>
+                <HappierCollectionListMark rowRole="catalogRow">
                     <Icon name="key" size={20} color={theme.colors.text.secondary} />
                 </HappierCollectionListMark>
             )}
@@ -204,6 +210,7 @@ const RemoteHostDraftRow = React.memo(function RemoteHostDraftRow() {
     const { theme } = useUnistyles();
     return (
         <CollectionDraftRow
+            rowRole="item"
             testID="settings.remoteHosts.rail.draft"
             titles={remoteHostDraftTitle}
             placeholder={t('settingsRemoteHostsPage.newHostTitle')}
@@ -260,7 +267,6 @@ export const RemoteHostsAccessPage = React.memo(function RemoteHostsAccessPage()
         activeRemoteHostSshTunnels,
         hostNameById,
         sshTunnelControl,
-        remoteHostOutcomeActions,
         accessChannels,
         accessEndpointProjection,
         handleAccessEndpointRemediationActionPress,
@@ -294,7 +300,7 @@ export const RemoteHostsAccessPage = React.memo(function RemoteHostsAccessPage()
                     })}
                 </ItemGroup>
             ) : null}
-            {!remoteHostOutcomeActions.relayAccessSelection && accessChannels.length > 0 ? (
+            {accessChannels.length > 0 ? (
                 <AccessEndpointSettingsSection
                     channels={accessChannels}
                     remediationActions={accessEndpointProjection.remediationActions}

@@ -1,12 +1,16 @@
+import { ConnectedAccountSessionModelRefV2Schema, TeamResourceSessionModelSelectionV2Schema, SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type ConnectedAccountSessionModelSelectionV2, type PersonalSessionModelRef, type SessionModelRef, type SessionModelSelectionV2, type SessionModelSelection } from './schemas.js';
+export { NativeSessionModelRefV2Schema, AccountProviderConnectionSessionModelRefV2Schema, ConnectedAccountSessionModelRefV2Schema, TeamResourceSessionModelRefV2Schema, PersonalSessionModelRefSchema, SessionModelRefV2Schema, SessionModelRefSchema, SessionModelSelectionV2Schema, SessionModelSelectionSchema, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef, type SessionModelRefV2, type SessionModelRef, type SessionModelSelectionV2, type SessionModelSelection } from './schemas.js';
+export { readSessionModelSelectionProviderConnectionId, readSessionModelRefProviderConnectionId, projectSessionModelSelectionV2ToV1 } from './projection.js';
+import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
-import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderModelIdSchema } from '../ids.js';
-import { SessionActiveModelSelectionV1Schema, SessionModelSelectionV1Schema, type SessionActiveModelSelectionV1, type SessionModelSelectionV1 } from './v1.js';
-import { TeamCredentialProviderModelSelectionV1Schema, TeamCredentialRouteV1Schema, type TeamCredentialProviderModelSelectionV1, type TeamCredentialRouteV1 } from '../../teams/credentials/resourceV1.js';
+import { SessionActiveModelSelectionV1Schema, serializeSessionModelSelectionV1, deserializeSessionModelSelectionV1, type SessionActiveModelSelectionV1, type SessionModelSelectionV1 } from './v1.js';
+import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/resourceV1.js';
+import { type SessionTeamCredentialBindingIntentV1, type SessionTeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 
-/** The existing active-model carrier's second epoch retains the runtime-opened Team source. */
-export const SessionActiveModelSelectionV2Schema = lazyZodSchema(() => z.strictObject({
+const TeamSessionActiveModelSelectionV2Schema = lazyZodSchema(() => z.strictObject({
   ...SessionActiveModelSelectionV1Schema.shape,
   v: z.literal(2),
   teamCredentialModel: TeamCredentialProviderModelSelectionV1Schema,
@@ -17,11 +21,38 @@ export const SessionActiveModelSelectionV2Schema = lazyZodSchema(() => z.strictO
     context.addIssue({ code: 'custom', path: ['teamCredentialModel'], message: 'Applied Team source must match the active model' });
   }
 })));
+const ConnectedAccountSessionActiveModelSelectionV2Schema = lazyZodSchema(() => z.strictObject({
+  ...SessionActiveModelSelectionV1Schema.shape,
+  v: z.literal(2),
+  connectedAccountSelection: ConnectedAccountSessionModelRefV2Schema,
+}).check(z.superRefine((fact, context) => {
+  if (fact.selection.providerConnectionId !== null
+    || fact.selection.agentTargetKey !== fact.connectedAccountSelection.agentTargetKey
+    || fact.selection.modelId !== fact.connectedAccountSelection.modelId) {
+    context.addIssue({ code: 'custom', path: ['connectedAccountSelection'], message: 'Applied Connected Account source must match the active model' });
+  }
+})));
+/** The second epoch records exactly one qualified source observed by the runner. */
+export const SessionActiveModelSelectionV2Schema = lazyZodSchema(() => z.union([
+  TeamSessionActiveModelSelectionV2Schema, ConnectedAccountSessionActiveModelSelectionV2Schema,
+]));
 export type SessionActiveModelSelectionV2 = z.infer<typeof SessionActiveModelSelectionV2Schema>;
 export const SessionActiveModelSelectionSchema = lazyZodSchema(() => z.union([
   SessionActiveModelSelectionV2Schema, SessionActiveModelSelectionV1Schema,
 ]));
 export type SessionActiveModelSelection = z.infer<typeof SessionActiveModelSelectionSchema>;
+
+export function connectedAccountSessionModelRefKey(ref: ConnectedAccountSessionModelRefV2): string {
+  return JSON.stringify([ref.source, qualifiedPurposeKey(ref.purpose), ref.endpointTemplateId, ref.agentTargetKey, ref.modelId]);
+}
+
+export function areConnectedAccountSessionModelRefsEqual(
+  left: ConnectedAccountSessionModelRefV2 | null | undefined,
+  right: ConnectedAccountSessionModelRefV2 | null | undefined,
+): boolean {
+  if (left === right || (!left && !right)) return true;
+  return Boolean(left && right && connectedAccountSessionModelRefKey(left) === connectedAccountSessionModelRefKey(right));
+}
 
 /** Only accepted native-open facts can qualify the model tuple; intent never supplies its source. */
 export function createSessionActiveModelSelection(input: Readonly<{
@@ -29,101 +60,73 @@ export function createSessionActiveModelSelection(input: Readonly<{
   source: SessionActiveModelSelectionV1['source'];
   runner: SessionActiveModelSelectionV1['runner'];
   teamCredentialModel: TeamCredentialProviderModelSelectionV1 | null | undefined;
+  connectedAccountSelection?: ConnectedAccountSessionModelRefV2 | null;
 }>): SessionActiveModelSelection | null {
-  const { teamCredentialModel, ...fact } = input;
-  if (teamCredentialModel === undefined) return null;
-  const parsed = SessionActiveModelSelectionSchema.safeParse(teamCredentialModel === null
-    ? { ...fact, v: 1 } : { ...fact, v: 2, teamCredentialModel });
+  const { teamCredentialModel, connectedAccountSelection, ...fact } = input;
+  if (teamCredentialModel === undefined || (teamCredentialModel && connectedAccountSelection)) return null;
+  const candidate = connectedAccountSelection
+    ? { ...fact, v: 2, connectedAccountSelection }
+    : teamCredentialModel ? { ...fact, v: 2, teamCredentialModel } : { ...fact, v: 1 };
+  const parsed = SessionActiveModelSelectionSchema.safeParse(candidate);
   return parsed.success ? parsed.data : null;
 }
 
-export const NativeSessionModelRefV2Schema = lazyZodSchema(() => z.strictObject({
-  source: z.literal('native'),
-  agentTargetKey: ProviderAgentTargetKeySchema,
-  modelId: ProviderModelIdSchema,
-}));
+/** Native Execution Actions retain their existing split model selectors. */
+export function projectSessionModelRefToExecutionModelSelection(ref: SessionModelRef):
+  | Readonly<{ modelSelection: PersonalSessionModelRef; teamCredentialModel?: never }>
+  | Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1; modelSelection?: never }> {
+  if (!('source' in ref)) return { modelSelection: ref };
+  if (ref.source === 'connected_account') return { modelSelection: ref };
+  if (ref.source === 'team_resource') {
+    const { source: _source, ...teamRef } = ref;
+    return { teamCredentialModel: { kind: 'team_credential_provider_model', ...teamRef } };
+  }
+  return { modelSelection: {
+    agentTargetKey: ref.agentTargetKey,
+    providerConnectionId: ref.source === 'native' ? null : ref.providerConnectionId,
+    modelId: ref.modelId,
+  } };
+}
 
-export const AccountProviderConnectionSessionModelRefV2Schema = lazyZodSchema(() => z.strictObject({
-  source: z.literal('account_provider_connection'),
-  agentTargetKey: ProviderAgentTargetKeySchema,
-  providerConnectionId: ProviderConnectionIdSchema,
-  modelId: ProviderModelIdSchema,
-}));
+/** Stamp a personal picker or Execution Action operand with its authored selection version. */
+export function createPersonalSessionModelSelection(ref: PersonalSessionModelRef, updatedAt: number): SessionModelSelectionV1 | ConnectedAccountSessionModelSelectionV2 {
+  return 'source' in ref ? { v: 2, ref, updatedAt } : { v: 1, ref, updatedAt };
+}
 
-export const TeamResourceSessionModelRefV2Schema = lazyZodSchema(() => z.strictObject({
-  source: z.literal('team_resource'),
-  resourceId: z.string().check(z.minLength(1)),
-  teamId: z.string().check(z.minLength(1)),
-  expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
-  deliveryMode: TeamCredentialRouteV1Schema,
-  agentTargetKey: ProviderAgentTargetKeySchema,
-  modelId: ProviderModelIdSchema,
-}));
+const modelSelectionEncoder = new TextEncoder();
+const modelSelectionDecoder = new TextDecoder('utf-8', { fatal: true });
 
-export const SessionModelRefV2Schema = lazyZodSchema(() => z.discriminatedUnion('source', [
-  NativeSessionModelRefV2Schema,
-  AccountProviderConnectionSessionModelRefV2Schema,
-  TeamResourceSessionModelRefV2Schema,
-]));
-export type SessionModelRefV2 = z.infer<typeof SessionModelRefV2Schema>;
-
-const SessionModelSelectionV2BaseShape = {
-  v: z.literal(2),
-  updatedAt: z.number().check(z.nonnegative()),
-} as const;
-
-const TeamResourceSessionModelSelectionV2Schema = lazyZodSchema(() => z.strictObject({
-  ...SessionModelSelectionV2BaseShape,
-  ref: TeamResourceSessionModelRefV2Schema,
-}));
-
-export const SessionModelSelectionV2Schema = lazyZodSchema(() => z.union([
-  z.strictObject({
-    ...SessionModelSelectionV2BaseShape,
-    ref: NativeSessionModelRefV2Schema,
-  }),
-  z.strictObject({
-    ...SessionModelSelectionV2BaseShape,
-    ref: AccountProviderConnectionSessionModelRefV2Schema,
-  }),
-  TeamResourceSessionModelSelectionV2Schema,
-]));
-export type SessionModelSelectionV2 = z.infer<typeof SessionModelSelectionV2Schema>;
-
-/** Older readers may consume only the two sources they can represent. */
-export function projectSessionModelSelectionV2ToV1(
-  value: SessionModelSelectionV2,
-): SessionModelSelectionV1 | null {
+/** Process transport preserves the authored source; the retained V1 encoding is unchanged. */
+export function serializeSessionModelSelection(value: SessionModelSelection): string {
+  if (value.v === 1) return serializeSessionModelSelectionV1(value);
   const selection = SessionModelSelectionV2Schema.parse(value);
-  if (selection.ref.source === 'team_resource') return null;
-  return SessionModelSelectionV1Schema.parse({
-    v: 1,
-    ref: {
-      agentTargetKey: selection.ref.agentTargetKey,
-      providerConnectionId: selection.ref.source === 'native'
-        ? null
-        : selection.ref.providerConnectionId,
-      modelId: selection.ref.modelId,
-    },
-    updatedAt: selection.updatedAt,
-  });
+  return `sms2:${encodeBase64(modelSelectionEncoder.encode(JSON.stringify(selection)), 'base64url').replace(/=+$/u, '')}`;
+}
+
+export function deserializeSessionModelSelection(value: string): SessionModelSelection {
+  if (value.startsWith('sms1:')) return deserializeSessionModelSelectionV1(value);
+  if (!value.startsWith('sms2:')) throw new Error('Invalid session model selection transport');
+  try {
+    const selection = SessionModelSelectionV2Schema.parse(JSON.parse(
+      modelSelectionDecoder.decode(decodeBase64(value.slice(5), 'base64url')),
+    ) as unknown);
+    if (serializeSessionModelSelection(selection) !== value) throw new Error('Invalid session model selection transport');
+    return selection;
+  } catch {
+    throw new Error('Invalid session model selection transport');
+  }
+}
+
+/** Connected Accounts and Team resources are source-bound without a Provider Connection id. */
+export function isSessionModelRefSourceBound(ref: SessionModelRef): boolean {
+  return 'source' in ref ? ref.source !== 'native' : ref.providerConnectionId !== null;
 }
 
 /** Sidecar consumed by the canonical Session create/configuration transaction. */
 export function sessionModelSelectionV2TeamBindingIntent(
   value: SessionModelSelectionV2,
-): Readonly<{
-  v: 1;
-  slot: Readonly<{ kind: 'provider_model' }>;
-  resourceId: string;
-  expectedResourceRevision: number;
-  deliveryMode: TeamCredentialRouteV1;
-  teamId?: string;
-}> | Readonly<{
-  v: 1;
-  slot: Readonly<{ kind: 'provider_model' }>;
-  resourceId: null;
-}> {
+  context?: Pick<SessionTeamCredentialProviderModelSelectionV1, 'application' | 'executionMachineId' | 'nativeSource'>,
+): SessionTeamCredentialBindingIntentV1 & Readonly<{ slot: Readonly<{ kind: 'provider_model' }> }> {
   const selection = SessionModelSelectionV2Schema.parse(value);
   if (selection.ref.source !== 'team_resource') {
     return { v: 1, slot: { kind: 'provider_model' }, resourceId: null };
@@ -136,5 +139,7 @@ export function sessionModelSelectionV2TeamBindingIntent(
     expectedResourceRevision: teamSelection.ref.expectedResourceRevision,
     deliveryMode: teamSelection.ref.deliveryMode,
     teamId: teamSelection.ref.teamId,
+    providerModelSelection: { agentTargetKey: teamSelection.ref.agentTargetKey, modelId: teamSelection.ref.modelId, ...context },
+    ...(teamSelection.ref.nativeDelivery ? { nativeDelivery: teamSelection.ref.nativeDelivery } : {}),
   };
 }

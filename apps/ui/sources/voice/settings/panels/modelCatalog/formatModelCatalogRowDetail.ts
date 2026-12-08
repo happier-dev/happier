@@ -1,4 +1,5 @@
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { getLanguageDisplayNameForCode } from '@/constants/Languages';
 import { t } from '@/text';
 
 import type { ModelCatalogRow, ModelCatalogRowState } from './buildModelCatalogRows';
@@ -35,7 +36,7 @@ export function modelCatalogStateLabel(state: ModelCatalogRowState): string {
  * error message on failure. Pure (modulo `t`), so it is unit-testable.
  */
 export function formatModelCatalogRowDetail(row: ModelCatalogRow): string {
-    const parts: string[] = [modelCatalogStateLabel(row.state)];
+    const parts: string[] = [formatModelCatalogRowValue(row)];
     if (row.state === 'downloading' && typeof row.progress === 'number') {
         parts.push(`${Math.round(row.progress * 100)}%`);
     }
@@ -49,4 +50,37 @@ export function formatModelCatalogRowDetail(row: ModelCatalogRow): string {
         parts.push(t('settingsVoice.local.models.modelFiles', { size: formatHappierDataBytes(row.loadedArtifactBytes, { kind: 'storage' }) }));
     }
     return parts.join(' • ');
+}
+
+const LOADED_STATES: ReadonlySet<ModelCatalogRowState> = new Set(['installed', 'warming', 'ready', 'evicted']);
+
+/**
+ * The row's short value: its lifecycle word, or "In use" while the daemon reported a live inference
+ * lease on the installed pack. An unknown lease (`null`) never reads as idle or busy.
+ */
+export function formatModelCatalogRowValue(row: ModelCatalogRow): string {
+    if (row.inUse === true && LOADED_STATES.has(row.state)) return t('settingsVoice.local.models.inUse');
+    return modelCatalogStateLabel(row.state);
+}
+
+/**
+ * What the model covers and its size: the languages the catalog lists (left out when it lists none),
+ * then the download until the model is on the machine, or the model's size once it is. Archive bytes
+ * are the download; loaded artifact bytes, when reported, are the installed size.
+ */
+export function formatModelCatalogRowFacts(row: ModelCatalogRow): string {
+    const languages = row.languages === null || row.languages.length === 0
+        ? null
+        : row.languages.length <= 2
+            ? row.languages.map((code) => getLanguageDisplayNameForCode(code)).join(', ')
+            : t('settingsVoice.local.models.languageCount', { count: row.languages.length });
+    if (LOADED_STATES.has(row.state)) {
+        const bytes = row.loadedArtifactBytes ?? row.archiveBytes;
+        const size = typeof bytes === 'number' ? formatHappierDataBytes(bytes, { kind: 'storage' }) : null;
+        return [languages, size].filter(Boolean).join(' · ');
+    }
+    const size = typeof row.archiveBytes === 'number'
+        ? t('settingsVoice.local.models.downloadSize', { size: formatHappierDataBytes(row.archiveBytes, { kind: 'storage' }) })
+        : t('settingsVoice.local.models.downloadSizeUnknown');
+    return [languages, size].filter(Boolean).join(' · ');
 }

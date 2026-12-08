@@ -1,0 +1,55 @@
+name: Build versioned WebKit SDK
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+# One producer for each exact recipe; release workflows never compile this SDK.
+concurrency:
+  group: webkit-sdk-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Authorize SDK publication actor
+        uses: ./.github/actions/release-actor-guard
+        with:
+          team_slug: release-admins
+          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+      - name: Resolve exact SDK version
+        id: sdk
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(node scripts/ci/download-tauri-webkit.mjs --version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'This exact SDK already exists; refusing to rebuild or replace it.'
+            echo 'exists=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/install-tauri-linux-dependencies
+        if: steps.sdk.outputs.exists != 'true'
+        with:
+          build-webkit: 'true'
+      - name: Build, validate and publish SDK once
+        if: steps.sdk.outputs.exists != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_VERSION: ${{ steps.sdk.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/prepare-tauri-webkit.sh --stage-dir "$RUNNER_TEMP/sdk" --build-dir "$RUNNER_TEMP/build"
+          cd "$RUNNER_TEMP"
+          tar -cJf tauri-webkit-jammy-x64.tar.xz -C sdk .
+          sha256sum tauri-webkit-jammy-x64.tar.xz > tauri-webkit-jammy-x64.tar.xz.sha256
+          gh release create "$SDK_VERSION" tauri-webkit-jammy-x64.tar.xz tauri-webkit-jammy-x64.tar.xz.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$SDK_VERSION" --notes 'Pinned Ubuntu 22.04 x86_64 WebKitGTK SDK; do not replace assets.' --draft --latest=false
+          gh release edit "$SDK_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

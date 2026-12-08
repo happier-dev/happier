@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { AccessibilityInfo, findNodeHandle, Platform } from 'react-native';
+import { findFirstWebFocusableElement } from './webFocusableElements';
+import { useModalFocusEligibility } from '@/modal/context/ModalContentIdContext';
 
 type FocusableFocusReturnTarget = Readonly<{
-    focus?: () => void;
+    focus?: (options?: Readonly<{ preventScroll?: boolean }>) => void;
     isConnected?: boolean;
 }>;
 
@@ -13,6 +15,8 @@ export type FocusReturnTarget = FocusableFocusReturnTarget | NativeFocusReturnTa
 
 export type FocusReturnRef = Readonly<{
     current: FocusReturnTarget;
+    /** The originating focus zone when the opened surface removes its trigger. */
+    fallback?: FocusReturnTarget;
 }> | null | undefined;
 
 /** A host-owned ephemeral focus handoff; never persisted with pane state. */
@@ -20,6 +24,11 @@ export type FocusReturnMutableRef = React.MutableRefObject<FocusReturnTarget>;
 
 export type NavigationFocusReturnIntent = Readonly<{
     testId: string;
+    /** The source's canonical focus command when a transient opener no longer exists. */
+    restoreFallback?: () => boolean;
+    /** Pending returns follow the retained destination's Back lineage, not the new page's focus. */
+    sourceId?: string;
+    previous?: NavigationFocusReturnIntent | null;
 }>;
 
 type FocusReturnContextValue = Readonly<{
@@ -39,8 +48,13 @@ function isCurrentFocusTarget(target: FocusReturnTarget): target is FocusableFoc
     return typeof target === 'object' && target !== null && target.isConnected !== false;
 }
 
-function isNativeFocusTarget(target: FocusReturnTarget): target is NativeFocusReturnTarget {
+function isNativeFocusTarget(target: unknown): target is NativeFocusReturnTarget {
     return typeof target === 'number' && Number.isInteger(target) && target > 0;
+}
+
+/** Reads a screen's existing origin as a focus target without substituting current document focus. */
+export function readFocusReturnTarget(target: unknown): FocusReturnTarget {
+    return canFocusTarget(target) || isNativeFocusTarget(target) ? target : null;
 }
 
 function isRestorableFocusTarget(target: FocusReturnTarget): target is NonNullable<FocusReturnTarget> {
@@ -79,7 +93,8 @@ function focusTarget(target: FocusReturnTarget): boolean {
 
     if (typeof focus === 'function') {
         try {
-            focus.call(target);
+            if (Platform.OS === 'web') focus.call(target, { preventScroll: true });
+            else focus.call(target);
             physicalFocusSucceeded = true;
         } catch {
             physicalFocusSucceeded = false;
@@ -99,7 +114,11 @@ function focusTarget(target: FocusReturnTarget): boolean {
         return true;
     }
     const activeElement = document.activeElement;
-    return activeElement === target || target.contains(activeElement);
+    if (activeElement === target || target.contains(activeElement)) return true;
+    // Menu geometry belongs to a non-focusable wrapper around its surviving
+    // trigger. Return to that control using the same eligibility owner as overlays.
+    const control = findFirstWebFocusableElement(target);
+    return control ? focusTarget(control) : false;
 }
 
 /**
@@ -127,7 +146,7 @@ export function readPressFocusReturnTarget(event: unknown): FocusReturnTarget {
         : null;
     if (canFocusTarget(press?.currentTarget)) return press.currentTarget;
     const nativeTag = press?.nativeEvent?.target;
-    if (isNativeFocusTarget(nativeTag as FocusReturnTarget)) return nativeTag as NativeFocusReturnTarget;
+    if (isNativeFocusTarget(nativeTag)) return nativeTag;
     return typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document);
 }
 
@@ -140,12 +159,34 @@ export function restoreFocusToBestTarget(
         if (focusTarget(trigger)) return true;
     }
 
+    const originFallback = triggerRef?.fallback;
+    if (isRestorableFocusTarget(originFallback)) {
+        if (focusTarget(originFallback)) return true;
+    }
+
     const fallback = fallbackRef?.current;
     if (isRestorableFocusTarget(fallback)) {
         if (focusTarget(fallback)) return true;
     }
 
     return false;
+}
+
+/** A changed selection takes its first control, or the focusable empty list itself. */
+export function usePrimaryFocusReturn(selection: string | number | null, enabled = true) {
+    const modalEligible = useModalFocusEligibility();
+    const targetRef = React.useRef<FocusableFocusReturnTarget | null>(null);
+    const focus = React.useCallback(() => {
+        if (!enabled || !modalEligible) return;
+        const target = targetRef.current;
+        const primary = Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && target instanceof HTMLElement
+            ? findFirstWebFocusableElement(target) : null;
+        restoreFocusToBestTarget({ current: primary }, { current: target });
+    }, [enabled, modalEligible]);
+    React.useEffect(focus, [focus, selection]);
+    return React.useCallback((target: FocusableFocusReturnTarget | null) => {
+        targetRef.current = target;
+    }, []);
 }
 
 export function FocusReturnProvider(props: React.PropsWithChildren) {
@@ -195,4 +236,31 @@ export function useRestoreFocusToTrigger(triggerRef: FocusReturnRef) {
     return React.useCallback(() => {
         return restoreFocusToBestTarget(triggerRef, context?.fallbackRef);
     }, [context?.fallbackRef, triggerRef]);
+}
+
+/**
+ * An inline level pushed inside a form or sheet (a folder browser, a participant picker) takes focus when it
+ * opens and gives it back to the control that opened it when it closes, by Back or by choosing. Attach
+ * `attachEntry` as the level's first control (its Back), so focus does not fall to the document when the
+ * opener is replaced. Attach `attachOrigin` as the opener's ref: it re-attaches when an opener that the level
+ * replaced mounts again. A host whose opener stays mounted and reaches the level through a port records the
+ * pressed control into `originRef` instead.
+ */
+export function useInlineLevelFocusReturn(open: boolean): Readonly<{
+    originRef: FocusReturnMutableRef;
+    attachOrigin: (node: FocusableFocusReturnTarget | null) => void;
+    attachEntry: (node: FocusableFocusReturnTarget | null) => void;
+}> {
+    const originRef = React.useRef<FocusReturnTarget>(null);
+    const entryRef = React.useRef<FocusableFocusReturnTarget | null>(null);
+    const restore = useRestoreFocusToTrigger(originRef);
+    const wasOpen = React.useRef(open);
+    React.useEffect(() => {
+        if (!wasOpen.current && open) entryRef.current?.focus?.({ preventScroll: true });
+        if (wasOpen.current && !open) restore();
+        wasOpen.current = open;
+    }, [open, restore]);
+    const attachOrigin = React.useCallback((node: FocusableFocusReturnTarget | null) => { originRef.current = node; }, []);
+    const attachEntry = React.useCallback((node: FocusableFocusReturnTarget | null) => { entryRef.current = node; }, []);
+    return React.useMemo(() => ({ originRef, attachOrigin, attachEntry }), [attachEntry, attachOrigin]);
 }

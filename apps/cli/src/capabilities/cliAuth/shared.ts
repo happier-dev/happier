@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/cli-common/agents/resolution';
 import { ExecFileTerminationError, execFileWithDeadline, resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
+import { spawnPlacedSessionProcess } from '@/subprocess/supervision/sessionHolder';
 
 export function resolveCliAuthHomeDir(): string {
   const envHome =
@@ -29,8 +30,9 @@ export async function runCliCommandBestEffort(params: Readonly<{
   /** Null keeps the probe pending under caller cancellation instead of the auth diagnostic default. */
   timeoutMs?: number | null;
   signal?: AbortSignal;
+  cwd?: string;
   env?: Readonly<Record<string, string>>;
-  processEnv?: NodeJS.ProcessEnv;
+  processEnv?: Readonly<Record<string, string | undefined>>;
 }>): Promise<Readonly<{ ok: boolean; stdout: string; stderr: string; exitCode: number | null }>> {
   const timeoutMs = params.timeoutMs === null ? undefined : typeof params.timeoutMs === 'number' ? params.timeoutMs : 1_000;
   const isWindows = process.platform === 'win32';
@@ -40,14 +42,18 @@ export async function runCliCommandBestEffort(params: Readonly<{
   const execOptions = {
     timeout: timeoutMs,
     signal: params.signal,
-    terminateOnAbort: params.signal ? terminateProcessTree : undefined,
-    env: execEnv,
+    terminateOnAbort: terminateProcessTree,
+    spawnChild: spawnPlacedSessionProcess,
+    // Native process environments can be sparse despite required ambient UI fields.
+    env: execEnv as NodeJS.ProcessEnv,
+    cwd: params.cwd,
     windowsHide: true,
   };
   const needsJavaScriptRuntime = agentCliPathRequiresJavaScriptRuntime(params.resolvedPath);
   const runtimeExecutable = resolveAgentCliJavaScriptRuntimeCommand(params.resolvedPath, execEnv, {
     isBunRuntime: typeof process.versions.bun === 'string',
     currentExecPath: process.execPath,
+    cwd: params.cwd,
   });
 
   const asString = (value: unknown): string => {
@@ -97,6 +103,10 @@ export async function runCliCommandBestEffort(params: Readonly<{
             : null,
     };
   }
+}
+
+export function hasEnvironmentCredential(environmentVariables: readonly string[], processEnv: NodeJS.ProcessEnv): boolean {
+  return environmentVariables.some((name) => Boolean(processEnv[name]?.trim()));
 }
 
 export function readJsonFileSafe(path: string): unknown | null {

@@ -30,9 +30,25 @@ vi.mock("@/app/monitoring/metrics/sessionBindingMetrics", () => ({
 
 import {
     canReadAccessKeyFromSessionScopedSocket,
-    canPublishFromSessionScopedSocket,
+    isMachineBoundPublisherSocketForSession,
     resolveSessionScopedSocketBinding,
+    resolveSocketResourceIdentity,
+    watchSessionScopedMachineAccess,
 } from "./sessionScopedBinding";
+import { getMachineBoundSessionSocketRoom, getSocketRooms } from "@/app/api/socketRooms";
+
+it("does not retain an access-loss listener for an already disconnected Session socket", () => {
+    const onMachineAccessLoss = vi.fn(() => () => {});
+    const release = watchSessionScopedMachineAccess({
+        socket: { connected: false, data: { sessionScopedBinding: {
+            proof: "machine-access-key", accountId: "u1", machineId: "m1", sessionId: "s1",
+        } } },
+        accountId: "u1",
+        onMachineAccessLoss,
+    });
+    release();
+    expect(onMachineAccessLoss).not.toHaveBeenCalled();
+});
 
 describe("resolveSessionScopedSocketBinding", () => {
     beforeEach(() => {
@@ -73,11 +89,6 @@ describe("resolveSessionScopedSocketBinding", () => {
             cacheWarmState: {
                 session: {
                     active: true,
-                    lastActiveAt: new Date("2026-04-20T11:00:00.000Z"),
-                },
-                machine: {
-                    active: true,
-                    lastActiveAt: new Date("2026-04-20T12:00:00.000Z"),
                 },
             },
         });
@@ -112,9 +123,7 @@ describe("resolveSessionScopedSocketBinding", () => {
             cacheWarmState: {
                 session: {
                     active: true,
-                    lastActiveAt: new Date("2026-04-20T10:00:00.000Z"),
                 },
-                machine: null,
             },
         });
         expect(accessKeyFindUniqueMock).not.toHaveBeenCalled();
@@ -179,37 +188,16 @@ describe("resolveSessionScopedSocketBinding", () => {
         });
     });
 
-    it("rejects machine-bound publishes when a lingering access key points at a replaced machine", async () => {
-        accessKeyFindUniqueMock.mockResolvedValueOnce({
-            machineId: "m1",
-            machine: {
-                revokedAt: null,
-                replacedByMachineId: "m2",
-            },
-        });
-
-        await expect(
-            canPublishFromSessionScopedSocket({
-                socket: {
-                    data: {
-                        clientType: "session-scoped",
-                        sessionScopedBinding: {
-                            sessionId: "s1",
-                            machineId: "m1",
-                            proof: "machine-access-key",
-                        },
-                    },
-                } as any,
-                connection: {
-                    connectionType: "session-scoped",
-                    socket: {} as any,
-                    userId: "u1",
-                    sessionId: "s1",
-                },
-                sessionId: "s1",
-                requireMachineBinding: true,
-            }),
-        ).resolves.toBe(false);
+    it("recognizes only the exact Machine-bound publisher of the targeted Session", () => {
+        const connection = { connectionType: "session-scoped", socket: {} as any, userId: "u1", sessionId: "s1" } as const;
+        const socket = (sessionScopedBinding: unknown) => ({ data: { clientType: "session-scoped", sessionScopedBinding } }) as any;
+        const machineBound = socket({ sessionId: "s1", machineId: "m1", proof: "machine-access-key" });
+        expect(isMachineBoundPublisherSocketForSession({ socket: machineBound, connection, sessionId: "s1" })).toBe(true);
+        expect(isMachineBoundPublisherSocketForSession({ socket: machineBound, connection, sessionId: "s2" })).toBe(false);
+        expect(isMachineBoundPublisherSocketForSession({ socket: socket({ sessionId: "s1", machineId: null, proof: "owner-session" }),
+            connection, sessionId: "s1" })).toBe(false);
+        expect(isMachineBoundPublisherSocketForSession({ socket: machineBound,
+            connection: { connectionType: "user-scoped", socket: {} as any, userId: "u1" }, sessionId: "s1" })).toBe(false);
     });
 
     it("keeps owner-session sockets authorized to read machine access keys within the bound session", async () => {
@@ -264,5 +252,27 @@ describe("resolveSessionScopedSocketBinding", () => {
         ).resolves.toBe(false);
 
         expect(accessKeyFindUniqueMock).not.toHaveBeenCalled();
+    });
+});
+
+describe("resolveSocketResourceIdentity", () => {
+    // Admission trims the handshake ids; the rooms must use the admitted ones, or the
+    // Session-delete / Machine revoke disconnects (getMachineBoundSessionSocketRoom) miss the socket.
+    it("keys a Session-scoped socket's rooms by its admitted binding, not the raw handshake ids", async () => {
+        accessKeyFindUniqueMock.mockResolvedValue({
+            machineId: "m1",
+            session: { active: true, lastActiveAt: 1 },
+            machine: { active: true, lastActiveAt: 1, revokedAt: null, replacedByMachineId: null },
+        });
+        const admitted = await resolveSessionScopedSocketBinding({ userId: "u1", sessionId: " s1 ", machineId: "m1 " });
+        if (!admitted.ok) throw new Error("expected admission");
+        const identity = resolveSocketResourceIdentity({ clientType: "session-scoped", sessionId: " s1 ", machineId: "m1 ",
+            sessionScopedBinding: admitted.binding });
+        const rooms = getSocketRooms({ userId: "u1", clientType: "session-scoped", ...identity });
+        expect(rooms).toContain(getMachineBoundSessionSocketRoom("u1", "s1", "m1"));
+    });
+
+    it("keeps a Machine-scoped socket's handshake Machine id", () => {
+        expect(resolveSocketResourceIdentity({ clientType: "machine-scoped", machineId: "m1" })).toEqual({ machineId: "m1" });
     });
 });

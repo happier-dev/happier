@@ -4,9 +4,7 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { assertValidFirstPartyVersionId, type FirstPartyInstallLayout } from './installLayout.js';
-
-const CURRENT_VERSION_MARKER_FILE = 'current.version';
-const PREVIOUS_VERSION_MARKER_FILE = 'previous.version';
+import { CURRENT_VERSION_MARKER_FILE, PREVIOUS_VERSION_MARKER_FILE } from './installLayoutContract.js';
 
 function resolveMarkerPath(layout: FirstPartyInstallLayout, markerFileName: string): string {
   return join(layout.installRoot, markerFileName);

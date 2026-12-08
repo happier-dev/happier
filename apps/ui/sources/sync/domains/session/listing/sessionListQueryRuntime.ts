@@ -1,9 +1,13 @@
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
+import { socketPresentsHomeOnline } from '@/sync/api/session/socketStatusPresentation';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sync } from '@/sync/sync';
+import { SESSION_LIST_PAGE_DEFAULT_LIMIT, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
+import type { SessionListFetchResult } from '@/sync/engine/sessions/sessionSnapshot';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import {
     fetchConcurrentSessionListQueryPage,
     getConcurrentSessionListQueryHomeAvailability,
@@ -21,9 +25,10 @@ import {
 
 import { buildOrdinarySessionListHomeState, type OrdinarySessionListLifecycle } from './ordinarySessionListHomeState';
 import { readSessionListQueryReadEpoch } from './sessionListQueryInvalidation';
-import type {
-    SessionListQueryHomeState,
-    SessionListQueryPageRequest,
+import {
+    isSessionListCursorRepeated,
+    type SessionListQueryHomeState,
+    type SessionListQueryPageRequest,
 } from './sessionListQueryController';
 
 export type SessionListQueryHomeAvailability = 'online' | 'pending' | 'offline';
@@ -48,11 +53,16 @@ export function getSessionListQueryHomeAvailability(
         return 'pending';
     }
     if (runtimeAvailable && isApplied) {
-        return storage.getState().socketStatus === 'connected' ? 'online' : 'offline';
+        return socketPresentsHomeOnline(storage.getState().socketStatus) ? 'online' : 'offline';
     }
     const concurrentAvailability = getConcurrentSessionListQueryHomeAvailability(serverId);
     if (concurrentAvailability !== 'offline') return concurrentAvailability;
     return 'offline';
+}
+
+/** The applied Home's socket fact that availability reads; a pause and its resume leave it unchanged. */
+export function useAppliedSessionListQuerySocketOnline(): boolean {
+    return useStorage((state) => socketPresentsHomeOnline(state.socketStatus));
 }
 
 export function isSessionListQueryHomeOnline(serverIdRaw: string): boolean {
@@ -155,13 +165,75 @@ function readSharedMembership(membership: SessionListQueryPageRequest['membershi
 }
 
 /** One request per concurrent corpus read; it is aborted only when every caller that wanted it has left. */
-export function fetchSessionListQueryPageForHome(
+export async function fetchSessionListQueryPageForHome(
     serverIdRaw: string,
     page: SessionListQueryPageRequest,
-) {
+): Promise<SessionListFetchResult> {
     const serverId = String(serverIdRaw ?? '').trim();
+    const { selectSession, ...rawPage } = page;
+    if (!selectSession) return fetchSharedPage(serverId, rawPage);
+
+    // The private selector never crosses the transport or changes the raw page's
+    // shared-read identity. Advance existing cursors until one selected page fills.
+    const limit = page.limit ?? (page.source.kind === 'query' ? page.source.body.limit : undefined)
+        ?? SESSION_LIST_PAGE_DEFAULT_LIMIT;
+    const selected = new Map<string, SessionListFetchResult>();
+    let request: SessionListQueryPageRequest = { ...rawPage, hydration: 'required' };
+    let selectionUnavailable = false;
+    let metadataUpgradeRequiredCount = 0;
+    let membershipUnavailableReason: SessionListFetchResult['membershipUnavailableReason'];
+    let attentionNextCursor: string | null = null;
+    let attentionHasNext = false;
+    while (true) {
+        throwIfAborted(page.signal);
+        const result = await fetchSharedPage(serverId, { ...request, limit: limit - selected.size });
+        if (!result.current) return result;
+        selectionUnavailable ||= result.selectionUnavailable === true;
+        metadataUpgradeRequiredCount += result.metadataUpgradeRequiredCount ?? 0;
+        membershipUnavailableReason ??= result.membershipUnavailableReason;
+        if (!request.cursor) {
+            attentionNextCursor = result.attentionNextCursor;
+            attentionHasNext = result.attentionHasNext;
+        }
+        for (const sessionId of result.sessionIds) {
+            if (result.isSessionCurrent?.(sessionId) === false) continue;
+            let membership = selectSession(sessionId, serverId);
+            if (membership === 'metadata_required') {
+                // A compact display can omit a predicate's owner-private identity.
+                // Borrow the Session document loader; this demand never opens its transcript.
+                await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, hydrateMessages: false, signal: page.signal });
+                throwIfAborted(page.signal);
+                if (result.isSessionCurrent?.(sessionId) === false) continue;
+                membership = selectSession(sessionId, serverId);
+            }
+            if (membership === null || membership === 'metadata_required') selectionUnavailable = true;
+            if (membership === true) selected.set(sessionId, result);
+        }
+        const attention = Boolean(request.attentionCursor);
+        const hasNext = attention ? result.attentionHasNext : result.hasNext;
+        const cursor = attention ? result.attentionNextCursor : result.nextCursor;
+        if (selected.size >= limit || !hasNext || !cursor) return {
+            ...result,
+            sessionIds: [...selected.keys()],
+            isSessionCurrent: sessionId => selected.get(sessionId)?.isSessionCurrent?.(sessionId) !== false,
+            ...(!attention ? { attentionNextCursor, attentionHasNext } : {}),
+            selectionUnavailable, metadataUpgradeRequiredCount, membershipUnavailableReason,
+        };
+        if (isSessionListCursorRepeated(attention ? request.attentionCursor : request.cursor, cursor, hasNext)) {
+            throw Object.assign(new Error('Session list cursor did not advance'), { code: 'cursor_not_advancing' });
+        }
+        request = { ...rawPage, hydration: 'required',
+            ...(attention ? { attentionCursor: cursor } : { cursor }) };
+    }
+}
+
+export function readSessionListQueryCorpusRevision(serverId: string): string {
+    return `${readHomeAccountReadRevision(serverId)}:${readSessionListQueryReadEpoch(serverId)}`;
+}
+
+function fetchSharedPage(serverId: string, page: SessionListQueryPageRequest) {
     const key = JSON.stringify([
-        serverId, readHomeAccountReadRevision(serverId), readSessionListQueryReadEpoch(serverId),
+        serverId, readSessionListQueryCorpusRevision(serverId),
         page.source, readSharedMembership(page.membership), page.hydration ?? null, page.candidateStartedBy ?? null,
         page.limit ?? null, page.cursor ?? null, page.attentionCursor ?? null,
     ]);
@@ -176,6 +248,16 @@ async function readSessionListQueryPageForHome(
         return sync.fetchSessionListQueryPage(serverId, page);
     }
     return fetchConcurrentSessionListQueryPage(serverId, page);
+}
+
+export async function openCompleteSessionListQueryCoverage(serverId: string, accountId: string, input: Readonly<{
+    query: SessionListQueryV1;
+    queryKey: string;
+    restore: boolean;
+    signal: AbortSignal;
+}>) {
+    if (!isSyncOwnedOrdinarySessionListHome(serverId)) return null;
+    return sync.openCompleteSessionListQueryCoverage(serverId, accountId, input);
 }
 
 /**

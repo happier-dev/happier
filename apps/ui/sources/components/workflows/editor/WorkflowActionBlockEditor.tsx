@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import type { WorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
-import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { useWorkflowActionCatalog } from '@/components/workflows/presentation/useWorkflowActionCatalog';
+import { useWorkflowActionCatalog, useWorkflowActionCatalogScope } from '@/components/workflows/presentation/useWorkflowActionCatalog';
+import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
@@ -12,7 +13,7 @@ import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1 } from '@happie
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 
-import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
+import { ActionInputFields, formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
 import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { Text } from '@/components/ui/text/Text';
@@ -20,16 +21,25 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { resolvePluginContributedActionIconName } from '@/components/plugins/actions/pluginContributedActionPresentation';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
-import { formatWorkflowBlockOptionsSummary, WorkflowStepOptionsFootChip } from './WorkflowStepOptionsChip';
+import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
 import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
 import { workflowEditorStyles } from './workflowEditorStyles';
 import { WorkflowKindCard } from './WorkflowKindCard';
-import { formatWorkflowFieldLabel, WorkflowBindingRow, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
+import { formatWorkflowExecutionLiteral, formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
+import { WorkflowActionFieldTextValue, WorkflowBindingRow, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
+import { WorkflowActionTextFieldEditor } from './WorkflowActionTextFieldEditor';
+
+const NO_ROWS: readonly ActionFieldRow[] = Object.freeze([]);
+
+/** Typed words, so values can sit inside them: a text, URL or long-text field a command does not take literally. */
+function textCapable(hint: EffectiveActionInputField | null, literalOnly: boolean): boolean {
+    return !literalOnly && hint !== null && (hint.widget === 'text' || hint.widget === 'url' || hint.widget === 'textarea');
+}
 
 /** The literal a newly set field starts from: an empty selection for a multi-select, empty text otherwise. */
 function initialActionFieldLiteral(hint: EffectiveActionInputField | null): WorkflowActionFieldBindingV1 {
@@ -43,19 +53,28 @@ type ActionFieldRow = Readonly<{
     required: boolean;
     /** The canonical hint, when the Action declares one: it draws a literal with its own widget. */
     hint: EffectiveActionInputField | null;
+    nestedFields?: readonly EffectiveActionInputField[];
 }>;
 
 /**
- * One row per field of the Action's input: every declared top-level field, then
- * any field already bound that the declaration no longer lists (kept visible,
- * never dropped).
+ * One row per top-level binding. Required nested controls edit their parent
+ * literal together when the Action has no separate control for that parent.
+ * Previously bound input without a current declaration stays visible.
  */
-function resolveActionFieldRows(spec: WorkflowActionSpec | null, input: WorkflowActionLeafV1['input']): readonly ActionFieldRow[] {
+function resolveActionFieldRows(fields: readonly EffectiveActionInputField[], input: WorkflowActionLeafV1['input']): readonly ActionFieldRow[] {
     const rows: ActionFieldRow[] = [];
     const seen = new Set<string>();
-    const literals = Object.fromEntries(Object.entries(input).flatMap(([name, binding]) => binding.kind === 'literal' ? [[name, binding.value]] : []));
-    for (const field of spec === null ? [] : resolveEffectiveActionInputFields(spec, literals)) {
-        if (field.path.includes('.') || seen.has(field.path)) continue;
+    const nested = new Map<string, EffectiveActionInputField[]>();
+    for (const field of fields) {
+        const dot = field.path.indexOf('.');
+        if (dot !== -1) {
+            const root = field.path.slice(0, dot);
+            const group = nested.get(root) ?? [];
+            group.push(field);
+            nested.set(root, group);
+            continue;
+        }
+        if (seen.has(field.path)) continue;
         seen.add(field.path);
         rows.push({
             key: field.path,
@@ -64,6 +83,11 @@ function resolveActionFieldRows(spec: WorkflowActionSpec | null, input: Workflow
             required: field.required === true,
             hint: { ...field, title: formatWorkflowFieldLabel(field.path, field.title) },
         });
+    }
+    for (const [key, group] of nested) {
+        if (seen.has(key) || group.some(field => field.widget === 'secret') || !group.some(field => field.required)) continue;
+        seen.add(key);
+        rows.push({ key, label: formatWorkflowFieldLabel(key), required: true, hint: null, nestedFields: group });
     }
     for (const key of Object.keys(input)) {
         if (seen.has(key)) continue;
@@ -100,21 +124,42 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     focusRegistration?: (focus: (() => void) | null) => void;
     /** Each field's revealed issue, by field key, in the editor's words (DESIGN-6 P3). */
     fieldIssues?: Readonly<Record<string, string>>;
+    referenceLabels?: Readonly<Record<string, readonly string[]>>;
     slots?: WorkflowDocumentStepSlots | null;
     /** Opens this block's Step options, anchored beside its options control; absent when read-only. */
     onOpenOptions?: (anchorRef: React.RefObject<View | null>) => void;
     testIDPrefix: string;
 }>): React.ReactElement {
     const { block, testIDPrefix } = props;
+    const { theme } = useUnistyles();
     const editable = props.editable !== false;
-    const catalog = useWorkflowActionCatalog(props.composerScope);
-    const spec = React.useMemo(() => findWorkflowActionSpec(block.actionId, catalog.specs), [block.actionId, catalog.specs]);
-    const rows = React.useMemo(() => resolveActionFieldRows(spec, block.input), [block.input, spec]);
-    const literalInput = React.useMemo(() => Object.fromEntries(Object.entries(block.input)
-        .flatMap(([name, binding]) => binding.kind === 'literal' ? [[name, binding.value]] : [])), [block.input]);
-    const fieldOptions = useInputFieldOptions({ machineId: catalog.machineId, serverId: catalog.serverId,
-        enabled: editable && spec !== null,
-        requests: rows.flatMap((row) => row.hint ? [{ field: row.hint, actionId: block.actionId, draftInput: literalInput }] : []) });
+    const isPluginAction = parseQualifiedPluginActionId(block.actionId) !== null;
+    const language = getPreferredLanguage();
+    const authoredHostSpec = React.useMemo(
+        () => (isPluginAction ? null : findWorkflowActionSpec(block.actionId, undefined, { authored: true })),
+        [block.actionId, isPluginAction, language],
+    );
+    const needsCatalog = isPluginAction || authoredHostSpec === null;
+    const catalogScope = useWorkflowActionCatalogScope(props.composerScope, { enabled: editable || needsCatalog });
+    const catalog = useWorkflowActionCatalog(props.composerScope, 'workflowStep', { enabled: needsCatalog });
+    const spec = React.useMemo(
+        () => authoredHostSpec ?? findWorkflowActionSpec(block.actionId, catalog.specs, { authored: true }),
+        [authoredHostSpec, block.actionId, catalog.specs],
+    );
+    const { requests, rows } = React.useMemo(() => {
+        const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
+        const rows = resolveActionFieldRows(fields.map(({ field }) => field), block.input);
+        const offeredOptions = new Set(rows.flatMap(row => {
+            if (!row.nestedFields) return [row.key];
+            if (!props.selected || block.input[row.key]?.kind !== 'literal') return [];
+            return row.nestedFields.filter(field => field.widget === 'select' || field.widget === 'multiselect' || field.inputType)
+                .map(field => field.path);
+        }));
+        return { requests: fields.filter(({ field }) => offeredOptions.has(field.path)), rows };
+    }, [block, spec, props.selected]);
+    const fieldOptions = useInputFieldOptions({ machineId: catalogScope.machineId, sessionId: catalogScope.sessionId, serverId: catalogScope.serverId,
+        enabled: editable && spec !== null && spec.projectionError === undefined,
+        requests });
     const resolveFieldOptions = parseQualifiedPluginActionId(block.actionId) ? fieldOptions.resolveOptions
         : props.resolveFieldOptions ?? fieldOptions.resolveOptions;
     const actionTitle = spec?.title ?? t('workflows.page.blocks.menuAction');
@@ -123,8 +168,19 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const actionGlyph = spec?.plugin ? resolvePluginContributedActionIconName(spec.plugin.icon) : WORKFLOW_BLOCK_KIND_GLYPH.action;
     // Unnamed, the heading carries the card's identity and the card shows only its rows.
     const headingCarriesCard = resolveWorkflowUnnamedHeading(block) === 'card';
-    const actionSource = spec?.plugin?.title ?? (spec === null ? t('workflows.contentUnavailable') : 'Happier');
-    const optionsSummary = formatWorkflowBlockOptionsSummary(block);
+    const catalogReadLabel = !needsCatalog || catalog.phase === 'ready' ? null : catalog.phase === 'error'
+        ? t('common.requestFailed') : catalog.phase === 'loading' ? t('common.loading') : t('common.unavailable');
+    // While the catalog cannot be read, the card's note says so once; the source line does not repeat it.
+    const actionSource = spec?.plugin?.title ?? (spec === null
+        ? catalogReadLabel === null ? t('workflows.page.blocks.actionNotInCatalog') : undefined : 'Happier');
+
+    // Keep meaningful values, declared defaults and fields that need attention in view.
+    // The selected step can disclose the other optional settings (owner 2026-11-06, lab round 1106 F1).
+    const [allSettingsShown, setAllSettingsShown] = React.useState(false);
+    const quietRows = !editable || allSettingsShown ? NO_ROWS : rows.filter((row) =>
+        block.input[row.key] === undefined && row.hint?.unsetLabel === undefined && !row.required && props.fieldIssues?.[row.key] === undefined);
+    const shownRows = quietRows.length === 0 ? rows : rows.filter((row) => !quietRows.includes(row));
+    const moreSettingsShown = quietRows.length > 0 && props.selected === true;
 
     const setBinding = (key: string, binding: WorkflowActionFieldBindingV1 | undefined) => {
         const { [key]: _previous, ...rest } = block.input;
@@ -143,7 +199,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 visibleOrdinal={props.visibleOrdinal ?? null}
                 {...(props.focusRegistration === undefined ? {} : { focusRegistration: props.focusRegistration })}
                 displayName={displayName}
-                {...(headingCarriesCard ? { sourceLabel: actionSource } : {})}
+                {...(headingCarriesCard && actionSource !== undefined ? { sourceLabel: actionSource } : {})}
                 accessibilityLabel={t('workflows.a11y.stepContext', { block: displayName, position: props.ordinal, total: props.total })}
                 actions={editable ? props.actions : []}
                 accessory={props.slots?.state}
@@ -155,35 +211,65 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 testID={`${rowPrefix}-card`}
                 mark={<Icon name={actionGlyph} size={ICON_SIZE.sm} />}
                 title={actionTitle}
-                source={actionSource}
+                {...(actionSource === undefined ? {} : { source: actionSource })}
                 header={!headingCarriesCard}
                 note={spec === null
-                    ? t('workflows.page.blocks.actionUnavailable', { action: displayName })
+                    ? catalogReadLabel ?? t('workflows.page.blocks.actionUnavailable', { action: displayName })
                     : t('workflows.page.blocks.actionSub')}
                 footAccessory={props.onOpenOptions === undefined || !editable ? undefined : (
-                    <WorkflowStepOptionsFootChip
-                        label={optionsSummary.label}
-                        changed={optionsSummary.changed}
-                        onOpen={props.onOpenOptions}
-                        testID={`${rowPrefix}-options`}
-                        labelTestID={`${rowPrefix}-options-label`}
-                    />
+                    <WorkflowStepOptionsMore onOpen={props.onOpenOptions} blockLabel={displayName} testID={`${rowPrefix}-options`} />
                 )}
             >
-            {rows.length === 0 ? (
+            {spec?.projectionError ? <Text testID={`${rowPrefix}-projection-error`} accessibilityRole="alert"
+                style={workflowEditorStyles.groupSummary}>{t('workflows.page.blocks.actionUnavailable', { action: displayName })}</Text> : rows.length === 0 ? spec === null ? null : (
                 <Text style={workflowEditorStyles.groupSummary}>{t('workflows.page.blocks.noFields')}</Text>
-            ) : rows.map((row) => {
+            ) : <>{shownRows.map((row) => {
                 const binding = block.input[row.key];
+                const initialLiteral = spec?.initialInput?.[row.key];
                 const fieldId = `${rowPrefix}-field-${row.key}`;
                 const literalOnly = isWorkflowActionLiteralFieldV1(block.actionId, row.key);
+                const typed = binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
+                const unsetLabel = row.hint?.unsetLabel;
+                // A field with a declared default has nothing to clear to: an emptied choice is the default again.
+                const bindLiteral = (next: unknown) => setBinding(row.key, unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
+                    ? undefined : { kind: 'literal', value: next as Extract<WorkflowValueReference, { kind: 'literal' }>['value'] });
+                // The field's own control for a literal. Unset, a field with a declared default reads that default as its
+                // value; a chosen value never does, so one whose choices are still loading never reads as the default.
+                const literalField = (readsDefault: boolean) => {
+                    const hint = row.hint;
+                    const fields = row.nestedFields ?? (hint === null || hint.widget === 'json' ? undefined : [
+                        readsDefault && unsetLabel !== undefined ? { ...hint, placeholder: unsetLabel }
+                            : hint.placeholder !== undefined || hint.widget === 'select' || hint.widget === 'multiselect'
+                                ? hint : { ...hint, placeholder: t('workflows.condition.literalPlaceholder') },
+                    ]);
+                    if (!fields) return undefined;
+                    return (value: unknown, onChange: (next: unknown) => void) => (
+                        <ActionInputFields
+                            // An empty value well says what goes in it, like the plain value entry (DESIGN-9 N5): a
+                            // typed field asks for a value; a choice keeps its select's own "Choose…" rather than "Type…".
+                            fields={fields}
+                            input={{ [row.key]: value }}
+                            editable={editable}
+                            frame={row.nestedFields === undefined ? 'none' : 'field'}
+                            resolveFieldOptions={resolveFieldOptions}
+                            onPatch={(patch) => onChange(patch[row.key])}
+                            resolveFieldTestID={field => row.nestedFields === undefined ? `${fieldId}-literal` : `${fieldId}-literal:${field.path}`}
+                        />
+                    );
+                };
+                const defaultLiteral = unsetLabel === undefined ? undefined : literalField(true);
+                const chosenLiteral = literalField(false);
                 return (
                     <WorkflowBindingRow
                         key={row.key}
                         testID={fieldId}
                         label={row.label}
                         required={row.required}
+                        structured={row.hint?.widget === 'json'}
                         {...(literalOnly ? { note: t('workflows.actionTitles.commandValuesInEnv') } : {})}
                         binding={binding}
+                        {...(row.hint?.unsetLabel === undefined ? {} : { defaultLabel: row.hint.unsetLabel })}
+                        referenceLabels={props.referenceLabels?.[row.key]}
                         draft={props.draft}
                         fieldName={row.key}
                         editable={editable}
@@ -191,14 +277,45 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         onEdit={props.onSelect}
                         {...(props.fieldIssues?.[row.key] === undefined ? {} : { issue: props.fieldIssues[row.key] })}
                         formatLiteral={(value) => {
+                            // A declared execution value reads in words even where the spec's
+                            // static option label is the wire value (`read_only`).
+                            const execution = formatWorkflowExecutionLiteral(value, row.key);
+                            if (execution !== null) return execution;
                             if (row.hint === null) return null;
-                            const options = resolveFieldOptions(row.hint);
-                            const label = (item: unknown) => options.find((option) => option.value === item)?.label;
-                            const labels = (Array.isArray(value) ? value : [value]).map(label);
-                            return labels.length > 0 && labels.every((entry) => entry !== undefined) ? labels.join(', ') : null;
+                            return formatActionInputFieldChoice(row.hint, value, resolveFieldOptions);
                         }}
-                        onSet={() => { setBinding(row.key, initialActionFieldLiteral(row.hint)); props.onSelect(); }}
-                        renderEditor={() => binding === undefined ? null : binding.kind === 'list' ? (
+                        // A declared default is already a value: pressing it opens its field rather than binding an empty one.
+                        onSet={() => {
+                            if (unsetLabel === undefined) setBinding(row.key, row.nestedFields === undefined
+                                ? initialActionFieldLiteral(row.hint) : { kind: 'literal', value: initialLiteral ?? {} });
+                            props.onSelect();
+                        }}
+                        editorOwnsLabel={typed}
+                        renderEditor={() => binding === undefined ? defaultLiteral === undefined ? null : (
+                            // Unset, the field reads its default as its value; choosing one binds it.
+                            <WorkflowValueReferenceEditor
+                                reference={initialActionFieldLiteral(row.hint) as WorkflowValueReference}
+                                index={0}
+                                draft={props.draft}
+                                stepId={block.id}
+                                literalOnly={literalOnly}
+                                onChange={(next) => next.kind === 'literal' ? bindLiteral(next.value) : setBinding(row.key, next)}
+                                renderLiteral={defaultLiteral}
+                                testIDPrefix={fieldId}
+                            />
+                        ) : typed ? (
+                            // Words with values inside (owner 2026-11-15): typed directly, Insert puts a value at the caret.
+                            <WorkflowActionTextFieldEditor
+                                draft={props.draft}
+                                consumerBlockId={block.id}
+                                binding={binding}
+                                onChange={(next) => setBinding(row.key, next)}
+                                label={row.label}
+                                required={row.required}
+                                placeholder={row.hint?.placeholder ?? t('workflows.condition.literalPlaceholder')}
+                                testID={fieldId}
+                            />
+                        ) : binding.kind === 'list' ? (
                             binding.items.map((item, index) => (
                                 <WorkflowValueReferenceEditor
                                     key={index}
@@ -228,6 +345,22 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                                     testIDPrefix={`${fieldId}-item-${index}`}
                                 />
                             ))
+                        ) : binding.kind === 'object' ? Object.entries(binding.fields).map(([key, reference], index) => (
+                            <View key={key}>
+                                <Text style={workflowEditorStyles.actionFieldLabel}>{key}</Text>
+                                <WorkflowValueReferenceEditor
+                                    reference={reference as WorkflowValueReference}
+                                    index={index}
+                                    draft={props.draft}
+                                    stepId={block.id}
+                                    literalOnly={literalOnly}
+                                    onChange={(next) => setBinding(row.key, { kind: 'object', fields: { ...binding.fields, [key]: next } })}
+                                    testIDPrefix={`${fieldId}-field-${key}`}
+                                />
+                            </View>
+                        )) : binding.kind === 'text' ? (
+                            // A field that takes no typed words (a select) still reads the text it was given.
+                            <WorkflowActionFieldTextValue draft={props.draft} binding={binding} testID={`${fieldId}-text`} />
                         ) : (
                             <WorkflowValueReferenceEditor
                                 reference={binding as WorkflowValueReference}
@@ -235,29 +368,25 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                                 draft={props.draft}
                                 stepId={block.id}
                                 literalOnly={literalOnly}
-                                onChange={(next) => setBinding(row.key, next)}
-                                {...(row.hint === null || row.hint.widget === 'json' ? {} : {
-                                    renderLiteral: (value: unknown, onChange: (next: unknown) => void) => (
-                                        <ActionInputFields
-                                            // An empty value well says what goes in it, like the plain value entry (DESIGN-9 N5).
-                                            fields={[{ ...(row.hint as EffectiveActionInputField),
-                                                placeholder: (row.hint as EffectiveActionInputField).placeholder ?? t('workflows.condition.literalPlaceholder') }]}
-                                            input={{ [row.key]: value }}
-                                            editable={editable}
-                                            frame="none"
-                                            resolveFieldOptions={resolveFieldOptions}
-                                            onPatch={(patch) => onChange(patch[row.key])}
-                                            resolveFieldTestID={() => `${fieldId}-literal`}
-                                        />
-                                    ),
-                                })}
-                                {...(row.required ? {} : { onRemove: () => setBinding(row.key, undefined) })}
+                                initialLiteral={initialLiteral}
+                                onChange={(next) => next.kind === 'literal' ? bindLiteral(next.value) : setBinding(row.key, next)}
+                                {...(chosenLiteral === undefined ? {} : { renderLiteral: chosenLiteral })}
+                                {...(row.required ? {} : { onRemove: () => setBinding(row.key, undefined), label: row.label })}
                                 testIDPrefix={fieldId}
                             />
                         )}
                     />
                 );
-            })}
+            })}{!moreSettingsShown ? null : (
+                <HappierPressable testID={`${rowPrefix}-more-settings`} accessibilityRole="button"
+                    accessibilityLabel={t('workflows.page.blocks.moreSettings', { count: quietRows.length })}
+                    onPress={() => setAllSettingsShown(true)} style={workflowEditorStyles.actionFieldRow}>
+                    <View style={workflowEditorStyles.addRow}>
+                        <Text style={workflowEditorStyles.footAction}>{t('workflows.page.blocks.moreSettings', { count: quietRows.length })}</Text>
+                        <Icon name="caret-down" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+                    </View>
+                </HappierPressable>
+            )}</>}
             </WorkflowKindCard>
             {props.slots?.reviewedCard ?? null}
             {props.slots?.footer ?? null}

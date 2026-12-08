@@ -1,0 +1,252 @@
+import {
+    projectReviewNeedsYouV1,
+    ReviewVerdictContentV1Schema,
+    type ReviewHumanStateV1,
+    type ReviewNeedsYouV1,
+    type ReviewRequestedReviewerV1,
+    type ReviewVerdictV1,
+} from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
+import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
+import type { ReviewAccessCapability } from './reviewAccess';
+import { readAdmittedReviewCountsInTx } from './reviewListService';
+import type { Tx } from '@/storage/inTx';
+import type { ReviewReviewersSetInputV1, ReviewVerdictSubmitInputV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
+import { admitReviewRequestedReviewersInTx, reviewReviewerPrincipalKey } from './reviewReviewerAdmission';
+import { publishReviewChangeInTx } from './comments/store';
+import { prismaRuntime } from '@/storage/prisma';
+
+type HumanRows = Readonly<{
+    requests: readonly ReviewRequestedReviewerV1[];
+    verdicts: readonly ReviewVerdictV1[];
+    needsYou: ReviewNeedsYouV1;
+}>;
+
+function projectRequest(row: Readonly<{
+    id: string;
+    roundOrdinal: number;
+    principal: unknown;
+    required: boolean;
+    eligibleAccounts: readonly Readonly<{ accountId: string }>[];
+}>, audience: ReadonlySet<string>): ReviewRequestedReviewerV1 {
+    const principal = PrincipalRefV1Schema.parse(row.principal);
+    return { id: row.id, roundOrdinal: row.roundOrdinal, principal, required: row.required,
+        needsAccess: row.eligibleAccounts.some(account => !audience.has(account.accountId)) };
+}
+function groupByReview<T extends { reviewId: string }>(rows: readonly T[]): ReadonlyMap<string, readonly T[]> {
+    const result = new Map<string, T[]>();
+    for (const row of rows) {
+        const group = result.get(row.reviewId);
+        if (group) group.push(row); else result.set(row.reviewId, [row]);
+    }
+    return result;
+}
+
+type AdmittedReviewAttentionFact = Readonly<{ currentRoundOrdinal: number; pendingDecisionCount: number | Promise<number> }>;
+type HumanReadInput = Readonly<{
+    actorAccountId: string;
+    reviews: readonly ReviewAccessCapability[];
+    /** Metadata and counts already read in this admitted list snapshot. */
+    facts?: ReadonlyMap<string, AdmittedReviewAttentionFact>;
+}>;
+
+async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<ReadonlyMap<string, HumanRows>> {
+    const result = new Map<string, HumanRows>();
+    if (input.reviews.length === 0) return result;
+    const countsPromise = input.facts === undefined ? readAdmittedReviewCountsInTx(tx, input.reviews.map(row => row.reviewId)) : undefined;
+    let counts: ReadonlyMap<string, { total: number; needsDecision: number }> | undefined;
+    for (const accesses of portableQueryChunks({ values: input.reviews, bindingsPerValue: 1 })) {
+        const reviewIds = accesses.map(access => access.reviewId);
+        const [metadataRows, requestRows, verdictRows, resolvedCounts] = await Promise.all([
+            input.facts === undefined
+                ? tx.reviewMetadata.findMany({ where: { artifactId: { in: reviewIds } }, select: { artifactId: true, currentRoundOrdinal: true } })
+                : Promise.resolve(accesses.map(access => ({ artifactId: access.reviewId, currentRoundOrdinal: input.facts!.get(access.reviewId)!.currentRoundOrdinal }))),
+            tx.reviewRequestedReviewer.findMany({
+                where: { reviewId: { in: reviewIds } },
+                orderBy: [{ roundOrdinal: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+                select: { reviewId: true, id: true, roundOrdinal: true, principal: true, required: true,
+                    eligibleAccounts: { select: { accountId: true } } },
+            }),
+            tx.reviewVerdict.findMany({
+                where: { reviewId: { in: reviewIds } },
+                orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
+                select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true },
+            }),
+            counts === undefined && countsPromise !== undefined ? countsPromise : Promise.resolve(counts),
+        ]);
+        counts = resolvedCounts;
+        const metadataById = new Map(metadataRows.map(row => [row.artifactId, row]));
+        const requestsById = groupByReview(requestRows);
+        const verdictsById = groupByReview(verdictRows);
+        const audiences = requestsById.size === 0
+            ? new Map<string, readonly string[]>()
+            : await resolveArtifactAudiencesInTx(tx, [...requestsById.keys()]);
+        for (const access of accesses) {
+            const metadata = metadataById.get(access.reviewId);
+            if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+            const pendingDecisionCount = await (input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0);
+            result.set(access.reviewId, projectHumanRows({ actorAccountId: input.actorAccountId, access,
+                currentRoundOrdinal: metadata.currentRoundOrdinal,
+                pendingDecisionCount,
+                audience: new Set(audiences.get(access.reviewId) ?? []),
+                requestRows: requestsById.get(access.reviewId) ?? [], verdictRows: verdictsById.get(access.reviewId) ?? [] }));
+        }
+    }
+    return result;
+}
+
+function projectHumanRows(input: Readonly<{
+    actorAccountId: string; access: ReviewAccessCapability; currentRoundOrdinal: number; pendingDecisionCount: number;
+    audience: ReadonlySet<string>;
+    requestRows: readonly Readonly<{ id: string; roundOrdinal: number; principal: unknown; required: boolean;
+        eligibleAccounts: readonly Readonly<{ accountId: string }>[] }>[];
+    verdictRows: readonly Readonly<{ accountId: string; roundOrdinal: number; verdict: string; content: unknown; revision: number; submittedAt: Date }>[];
+}>): HumanRows {
+    const { requestRows, verdictRows } = input;
+    const currentRequests = requestRows.filter(row => row.roundOrdinal === input.currentRoundOrdinal);
+    const requests = currentRequests.map(row => projectRequest(row, input.audience));
+    const verdicts = verdictRows.map(row => ({ accountId: row.accountId, roundOrdinal: row.roundOrdinal,
+        verdict: row.verdict as ReviewVerdictV1['verdict'], content: row.content === null ? undefined : StoredJsonContentEnvelopeSchema.parse(row.content),
+        submittedAt: row.submittedAt.getTime(), revision: row.revision }));
+    const canRead = true;
+    const canDecide = input.access.level !== 'view';
+    const needsYou = projectReviewNeedsYouV1({ reviewId: input.access.reviewId,
+        roundOrdinal: input.currentRoundOrdinal, actorAccountId: input.actorAccountId, canRead, canDecide,
+        pendingDecisionCount: input.pendingDecisionCount, requests: currentRequests.map(request => ({ roundOrdinal: request.roundOrdinal,
+            eligibleAccountIds: request.eligibleAccounts.map(account => account.accountId) })),
+        verdicts });
+    return { requests, verdicts, needsYou };
+}
+
+/** Canonical admitted human-state reader. Access must already be resolved at request admission. */
+export async function readAdmittedReviewHumanStateInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    access: ReviewAccessCapability;
+    /** Already read by the composed detail owner in this admitted snapshot. */
+    facts?: AdmittedReviewAttentionFact;
+}>): Promise<ReviewHumanStateV1> {
+    const rows = (await readHumanRowsInTx(tx, { actorAccountId: input.actorAccountId, reviews: [input.access],
+        facts: input.facts === undefined ? undefined : new Map([[input.access.reviewId, input.facts]]) })).get(input.access.reviewId)!;
+    return { reviewId: input.access.reviewId,
+        roundOrdinal: rows.needsYou.roundOrdinal, requests: [...rows.requests], verdicts: [...rows.verdicts],
+        needsYou: rows.needsYou };
+}
+
+/** Batch projection used by list and Inbox consumers; it performs no per-review access lookup. */
+export async function readAdmittedReviewNeedsYouInTx(tx: Tx, input: HumanReadInput): Promise<ReadonlyMap<string, ReviewNeedsYouV1>> {
+    const result = new Map<string, ReviewNeedsYouV1>();
+    if (input.reviews.length === 0) return result;
+    const countsPromise = input.facts === undefined ? readAdmittedReviewCountsInTx(tx, input.reviews.map(row => row.reviewId)) : undefined;
+    let counts: ReadonlyMap<string, { total: number; needsDecision: number }> | undefined;
+    // The caller Account plus Prisma's implicit LIMIT and OFFSET also consume bindings.
+    for (const accesses of portableQueryChunks({ values: input.reviews, bindingsPerValue: 2, fixedBindings: 3 })) {
+        const metadataRows = input.facts === undefined
+            ? await tx.reviewMetadata.findMany({ where: { artifactId: { in: accesses.map(access => access.reviewId) } },
+                select: { artifactId: true, currentRoundOrdinal: true } })
+            : accesses.map(access => ({ artifactId: access.reviewId, currentRoundOrdinal: input.facts!.get(access.reviewId)!.currentRoundOrdinal }));
+        const currentRounds = metadataRows.map(row => ({ reviewId: row.artifactId, roundOrdinal: row.currentRoundOrdinal }));
+        const [requestRows, verdictRows, resolvedCounts] = await Promise.all([
+            currentRounds.length === 0 ? Promise.resolve([]) : tx.reviewRequestedReviewer.findMany({
+                where: { OR: currentRounds, eligibleAccounts: { some: { accountId: input.actorAccountId } } },
+                select: { reviewId: true, roundOrdinal: true, eligibleAccounts: { select: { accountId: true } } },
+            }),
+            currentRounds.length === 0 ? Promise.resolve([]) : tx.reviewVerdict.findMany({ where: { OR: currentRounds },
+                select: { reviewId: true, accountId: true, roundOrdinal: true } }),
+            counts === undefined && countsPromise !== undefined ? countsPromise : Promise.resolve(counts),
+        ]);
+        counts = resolvedCounts;
+        const metadataById = new Map(metadataRows.map(row => [row.artifactId, row]));
+        const requestsById = groupByReview(requestRows);
+        const verdictsById = groupByReview(verdictRows);
+        for (const access of accesses) {
+            const metadata = metadataById.get(access.reviewId);
+            if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+            const pendingDecisionCount = await (input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0);
+            result.set(access.reviewId, projectReviewNeedsYouV1({ reviewId: access.reviewId,
+                roundOrdinal: metadata.currentRoundOrdinal, actorAccountId: input.actorAccountId,
+                canRead: true, canDecide: access.level !== 'view',
+                pendingDecisionCount,
+                requests: (requestsById.get(access.reviewId) ?? []).map(row => ({ roundOrdinal: row.roundOrdinal,
+                    eligibleAccountIds: row.eligibleAccounts.map(account => account.accountId) })),
+                verdicts: verdictsById.get(access.reviewId) ?? [],
+            }));
+        }
+    }
+    return result;
+}
+
+export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    access: ReviewAccessCapability;
+    request: ReviewReviewersSetInputV1;
+}>): Promise<ReviewHumanStateV1> {
+    if (input.access.level === 'view') throw Object.assign(new Error('review_access_forbidden'), { code: 'review_access_forbidden' });
+    const [current, previous, counts] = await Promise.all([
+        tx.reviewMetadata.findUnique({ where: { artifactId: input.access.reviewId }, select: { currentRoundOrdinal: true } }),
+        tx.reviewRequestedReviewer.findMany({ where: {
+            reviewId: input.access.reviewId, roundOrdinal: input.request.roundOrdinal,
+        }, select: { id: true, principalKey: true, required: true } }),
+        readAdmittedReviewCountsInTx(tx, [input.access.reviewId]),
+    ]);
+    if (!current || current.currentRoundOrdinal !== input.request.roundOrdinal) throw Object.assign(new Error('review_round_not_admitted'), { code: 'review_round_not_admitted' });
+    const requested = new Map(input.request.reviewers.map(reviewer => [reviewReviewerPrincipalKey(reviewer.principal), reviewer]));
+    if (requested.size !== input.request.reviewers.length) throw Object.assign(new Error('review_request_duplicate'), { code: 'review_request_duplicate' });
+    const previousByKey = new Map(previous.map(row => [row.principalKey, row]));
+    const removed = previous.filter(row => !requested.has(row.principalKey));
+    const added = input.request.reviewers.filter(reviewer => !previousByKey.has(reviewReviewerPrincipalKey(reviewer.principal)));
+    const changed = previous.filter(row => requested.has(row.principalKey) && requested.get(row.principalKey)!.required !== row.required);
+    for (const chunk of portableQueryChunks({ values: removed, bindingsPerValue: 1 })) {
+        await tx.reviewRequestedReviewer.deleteMany({ where: { id: { in: chunk.map(row => row.id) } } });
+    }
+    for (const required of [true, false]) {
+        const ids = changed.filter(row => requested.get(row.principalKey)!.required === required).map(row => row.id);
+        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
+            await tx.reviewRequestedReviewer.updateMany({ where: { id: { in: [...chunk] } }, data: { required } });
+        }
+    }
+    if (added.length) await admitReviewRequestedReviewersInTx(tx, { reviewId: input.access.reviewId,
+        roundOrdinal: input.request.roundOrdinal, reviewers: added });
+    if (removed.length || added.length || changed.length) await publishReviewChangeInTx(tx, { reviewId: input.access.reviewId });
+    return readAdmittedReviewHumanStateInTx(tx, { actorAccountId: input.actorAccountId, access: input.access,
+        facts: { currentRoundOrdinal: current.currentRoundOrdinal, pendingDecisionCount: counts.get(input.access.reviewId)?.needsDecision ?? 0 } });
+}
+
+export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    access: ReviewAccessCapability;
+    request: ReviewVerdictSubmitInputV1;
+}>): Promise<ReviewHumanStateV1> {
+    if (input.access.reviewId !== input.request.reviewId) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+    const [metadata, requestRow, previous, counts] = await Promise.all([
+        tx.reviewMetadata.findUnique({ where: { artifactId: input.request.reviewId }, select: { currentRoundOrdinal: true } }),
+        tx.reviewRequestedReviewer.findFirst({ where: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal, eligibleAccounts: { some: { accountId: input.actorAccountId } } }, select: { id: true } }),
+        tx.reviewVerdict.findUnique({ where: { reviewId_roundOrdinal_accountId: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal, accountId: input.actorAccountId } }, select: { revision: true, verdict: true } }),
+        readAdmittedReviewCountsInTx(tx, [input.request.reviewId]),
+    ]);
+    if (!metadata || metadata.currentRoundOrdinal !== input.request.roundOrdinal) throw Object.assign(new Error('review_round_not_admitted'), { code: 'review_round_not_admitted' });
+    if (!requestRow) throw Object.assign(new Error('review_reviewer_not_requested'), { code: 'review_reviewer_not_requested' });
+    const facts = { currentRoundOrdinal: metadata.currentRoundOrdinal, pendingDecisionCount: counts.get(input.request.reviewId)?.needsDecision ?? 0 };
+    const revision = previous?.revision ?? 0;
+    if (input.request.expectedRevision !== undefined && input.request.expectedRevision !== revision) throw Object.assign(new Error('review_verdict_revision_mismatch'), { code: 'review_verdict_revision_mismatch' });
+    const content = input.request.content;
+    if (content && (content.t === 'encrypted' ? 'e2ee' : 'plain') !== input.access.encryptionMode) throw Object.assign(new Error('review_verdict_encryption_mode_mismatch'), { code: 'review_verdict_encryption_mode_mismatch' });
+    if (content?.t === 'plain') {
+        const opened = ReviewVerdictContentV1Schema.safeParse(content.v);
+        if (!opened.success || opened.data.reviewId !== input.request.reviewId || opened.data.roundOrdinal !== input.request.roundOrdinal
+            || opened.data.accountId !== input.actorAccountId || opened.data.revision !== revision + 1) {
+            throw Object.assign(new Error('review_verdict_content_mismatch'), { code: 'review_verdict_content_mismatch' });
+        }
+    }
+    // An identical prose-free retry preserves the existing prose and its revision binding.
+    // A different verdict without prose replaces it; old ciphertext cannot bind to the new revision.
+    if (previous?.verdict === input.request.verdict && content === undefined) {
+        return readAdmittedReviewHumanStateInTx(tx, { actorAccountId: input.actorAccountId, access: input.access, facts });
+    }
+    await tx.reviewVerdict.upsert({ where: { reviewId_roundOrdinal_accountId: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal, accountId: input.actorAccountId } },
+        create: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal, accountId: input.actorAccountId, verdict: input.request.verdict, content: content ?? undefined, revision: revision + 1 },
+        update: { verdict: input.request.verdict, content: content ?? prismaRuntime.DbNull, revision: revision + 1 } });
+    await publishReviewChangeInTx(tx, { reviewId: input.request.reviewId });
+    return readAdmittedReviewHumanStateInTx(tx, { actorAccountId: input.actorAccountId, access: input.access, facts });
+}

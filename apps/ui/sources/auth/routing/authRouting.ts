@@ -16,17 +16,34 @@ export function isTeamEntryRoute(segments: readonly string[]): boolean {
   );
 }
 
+/** The signed-out welcome (`/`): the one place a person arrives without a task in hand. */
+export function isWelcomeRoute(segments: readonly string[]): boolean {
+  const normalized = segments.filter(
+    (s) => !(s.startsWith('(') && s.endsWith(')')),
+  );
+  return normalized.length === 0 || normalized[0] === 'index';
+}
+
+/** Terminal pairing has a native index and a web connect leaf. */
+export function isTerminalConnectEntryRoute(segments: readonly string[]): boolean {
+  const normalized = segments.filter(
+    (s) => !(s.startsWith('(') && s.endsWith(')')),
+  );
+  return normalized[0] === 'terminal' && (
+    normalized.length === 1 ||
+    (normalized.length === 2 && (normalized[1] === 'index' || normalized[1] === 'connect'))
+  );
+}
+
 export function isPublicRouteForUnauthenticated(segments: string[]): boolean {
+  // Home (welcome / login / create account)
+  if (isWelcomeRoute(segments)) return true;
+
   // expo-router includes route groups like "(app)" in segments.
   const normalized = segments.filter(
     (s) => !(s.startsWith('(') && s.endsWith(')')),
   );
-
-  if (normalized.length === 0) return true;
   const first = normalized[0];
-
-  // Home (welcome / login / create account)
-  if (first === 'index') return true;
 
   // Issued account-service callbacks still land at the exact legacy wizard leaf.
   // The former setup index is also public so its root redirect can settle.
@@ -58,10 +75,15 @@ export function isPublicRouteForUnauthenticated(segments: string[]): boolean {
   // OAuth return routes must be reachable before authentication so the callback can finalize.
   if (first === 'oauth') return true;
 
+  // The certificate callback claims the pending sign-in before authentication.
+  if (first === 'mtls' && normalized.length === 1) return true;
+
   // Team invitations and the Team-scoped authentication entry must remain
   // reachable before a Home Account exists. Keep ordinary Team surfaces
   // private: only the exact entry leaf is an unauthenticated destination.
   if (isTeamEntryRoute(segments)) return true;
+  // The import landing owns its explicit Home/sign-in continuation. The Source collection stays private.
+  if (first === 'projects' && normalized.length === 2 && normalized[1] === 'setup') return true;
   // The account service's sign-in returns to `/homes/sign-in` before this device is signed in to a
   // Home; only that exact leaf is public (Add a Home and the Homes page stay private).
   if (
@@ -89,16 +111,23 @@ export function isPublicRouteForUnauthenticated(segments: string[]): boolean {
   // Only the exact public-share bearer landing is unauthenticated. Publication
   // does not make sibling or future nested application routes public.
   if (first === 'share' && normalized.length === 2) return true;
+  // This landing captures the fragment before sign-in; joining still requires
+  // the authenticated Account Action owner and the person's Open gesture.
+  if (first === 'share' && normalized[1] === 'artifact' && normalized.length === 3) return true;
+  // A people share's landing explains that signing in comes first; admission itself is the
+  // authenticated Home's decision, made only after sign-in.
+  if (first === 'preview-link' && normalized.length === 2) return true;
 
   // Desktop activity overlay must stay reachable so the separate Tauri overlay window
   // can bootstrap its own public utility surface before auth state settles.
   if (first === 'desktop' && normalized[1] === 'activity-overlay') return true;
 
-  // The stage performance route must be reachable without credentials because its demo seed
-  // guard intentionally refuses to run when real credentials are present. Keep it closed in
-  // ordinary production builds because it seeds local demo data.
-  if (isDevRouteEnabled() && first === 'dev' && normalized[1] === 'stage-dperf')
-    return true;
+  // The first-open presenter paints before sign-in in its own credential-free realm.
+  if (first === 'desktop' && normalized[1] === 'opening' && normalized.length === 2) return true;
+
+  // The Capture window and the selection layer are thin aux webviews with no Sync: every Account
+  // operation they offer runs in the main window, so they never wait on this webview's auth state.
+  if (first === 'desktop' && (normalized[1] === 'capture' || normalized[1] === 'capture-selection') && normalized.length === 2) return true;
 
   // Loaded native terminal acceptance must work from a clean embedded QA build. The screen is
   // still dev-only and exposes deterministic local bytes, not credentials or PTY controls.
@@ -155,11 +184,52 @@ export function isPublicRouteForUnauthenticated(segments: string[]): boolean {
   )
     return true;
 
+  // The screen capture specimen draws the selection layer and Capture window over a stand-in desktop
+  // with fixture pictures and inert delivery, no account or machine data. Exact dev/debug route only.
+  if (
+    isDevRouteEnabled() &&
+    first === 'dev' &&
+    normalized[1] === 'screen-capture' &&
+    normalized.length === 2
+  )
+    return true;
+
+  // The native approvals specimen draws the real approval card and answered line with fixture
+  // requests and an inert responder, no account or machine data. Exact dev/debug route only.
+  if (
+    isDevRouteEnabled() &&
+    first === 'dev' &&
+    normalized[1] === 'native-approvals' &&
+    normalized.length === 2
+  )
+    return true;
+
+  // The media specimen opens the real Media stage on bundled sample pictures with inert edits,
+  // no account or machine data. Exact dev/debug route only.
+  if (
+    isDevRouteEnabled() &&
+    first === 'dev' &&
+    normalized[1] === 'media' &&
+    normalized.length === 2
+  )
+    return true;
+
+  // The Session defaults (loading, failed), Team "Shared with this Team" and New Session model pane specimens
+  // draw their real views with fixture states and inert callbacks, no account or machine data. Exact dev/debug routes only.
+  if (
+    isDevRouteEnabled() &&
+    first === 'dev' &&
+    (normalized[1] === 'session-defaults' || normalized[1] === 'team-shared' || normalized[1] === 'model-picker-states') &&
+    normalized.length === 2
+  )
+    return true;
+
   // Static real-component surface QA has no Account data, RPCs or persisted callbacks.
   if (
     isDevRouteEnabled() &&
     first === 'dev' &&
-    normalized[1] === 'soft-surfaces' &&
+    (normalized[1] === 'soft-surfaces' || normalized[1] === 'bots-sidebars' || normalized[1] === 'glyphs' || normalized[1] === 'first-open'
+      || normalized[1] === 'personal-home-setup' || normalized[1] === 'account-devices') &&
     normalized.length === 2
   )
     return true;

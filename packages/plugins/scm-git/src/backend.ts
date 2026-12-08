@@ -6,6 +6,7 @@ import {
 import type { BackendRuntimeRegistration as ScmBackendRuntimeRegistration } from '@happier-dev/plugin-sdk/scm/backend';
 
 import { classifyGitDirectoryIgnores } from './directoryIgnores.js';
+import { readGitWorkspaceWatchInputs } from './watchInputs.js';
 import type { ScmBackend } from './types.js';
 import { createGitExecutionFeatureDetector, detectGitRepo, getGitSnapshot, getGitWorktreesEnrichment } from './repository.js';
 import { GIT_SCM_BACKEND_CAPABILITIES } from './capabilities.js';
@@ -43,6 +44,8 @@ import { captureGitCommitTarget } from './operations/commitPublication.js';
 import { gitRemotePublish } from './operations/publishOperations.js';
 import { gitDiffCommit, gitDiffFile, gitBlameFile, gitLogList, gitHistoryEntries } from './operations/readOperations.js';
 import { gitFileAtRevision } from './operations/fileAtRevision.js';
+import { exportGitCommit, fetchGitCommitRef, resolveGitCommitRef } from './operations/exportCommit.js';
+import { checkoutGitRef } from './operations/checkoutRef.js';
 import { gitRemoteAdd, gitRemoteRemove, gitRemoteSetUrl } from './operations/remoteManagementOperations.js';
 import { gitRemoteFetch, gitRemotePull, gitRemotePush } from './operations/remoteOperations.js';
 import { gitRemoveIndexLock } from './operations/removeIndexLockOperation.js';
@@ -51,6 +54,7 @@ import { gitRepositoryInit } from './operations/repositoryInitOperations.js';
 import { gitStashApply, gitStashCreate, gitStashDrop, gitStashList, gitStashPop, gitStashShow } from './operations/stashOperations.js';
 import { gitWorktreeCreate, gitWorktreePrune, gitWorktreeRemove } from './operations/worktreeOperations.js';
 import { gitWorktreeRetire, gitWorktreeReinstate } from './operations/worktreeRetention.js';
+import { gitWorktreeRemoveArchivedClean } from './operations/archivedCleanWorktree.js';
 import { gitIgnoredPaths } from './operations/ignoredPaths.js';
 import { GIT_INSTALLABLE_DEP_ID } from './installables/gitInstallable.js';
 
@@ -67,7 +71,12 @@ export function createGitBackend(): ScmBackend {
             preferenceAllowedModes: ['.git'],
         },
         workspaceIntegration: {
+            checkoutRef: checkoutGitRef,
+            fetchCommitRef: fetchGitCommitRef,
+            resolveCommitRef: resolveGitCommitRef,
+            exportCommit: exportGitCommit,
             classifyDirectoryIgnores: classifyGitDirectoryIgnores,
+            watchInputs: readGitWorkspaceWatchInputs,
             inspectWorkspaceLocation: inspectGitWorkspaceLocation,
             reconcilePostMaterialization: reconcileGitWorkspacePostMaterialization,
             prepareReviewWorkspace: prepareGitReviewWorkspaceAtSelectedRoot,
@@ -146,6 +155,7 @@ export function createGitBackend(): ScmBackend {
         worktreeCreate: gitWorktreeCreate,
         worktreeRemove: gitWorktreeRemove,
         worktreeRetire: gitWorktreeRetire,
+        worktreeRemoveArchivedClean: gitWorktreeRemoveArchivedClean,
         worktreeReinstate: gitWorktreeReinstate,
         worktreePrune: gitWorktreePrune,
         remoteAdd: gitRemoteAdd,
@@ -266,6 +276,7 @@ export function createGitScmBackendRuntimeRegistration(): ScmBackendRuntimeRegis
                 create: backend.worktreeCreate,
                 remove: backend.worktreeRemove,
                 retire: backend.worktreeRetire,
+                removeArchivedClean: backend.worktreeRemoveArchivedClean,
                 reinstate: backend.worktreeReinstate,
                 prune: backend.worktreePrune,
             },
@@ -278,6 +289,10 @@ export function createGitScmBackendRuntimeRegistration(): ScmBackendRuntimeRegis
                 repositoryDescribePublishTargets: backend.hostingRepositoryDescribePublishTargets,
                 repositoryPublish: backend.hostingRepositoryPublish,
                 pullRequestList: backend.pullRequestList,
+                async pullRequestListStates(input) {
+                    const { gitPullRequestListStates } = await import('./operations/pullRequestReadOperations.js');
+                    return await gitPullRequestListStates(input);
+                },
                 pullRequestGet: backend.pullRequestGet,
                 pullRequestOpenCompose: backend.pullRequestOpenCompose,
                 pullRequestOpenOrReuse: backend.pullRequestOpenOrReuse,

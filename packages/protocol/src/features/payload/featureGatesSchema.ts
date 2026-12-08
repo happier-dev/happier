@@ -1,10 +1,17 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { FeatureGateSchema, type FeatureGate } from './featureGate.js';
 
 const DEFAULT_GATE_DISABLED: FeatureGate = { enabled: false };
 const DEFAULT_GATE_ENABLED: FeatureGate = { enabled: true };
+const DEFAULT_HAPPIER_CLOUD_GATES = {
+  recommendSignIn: DEFAULT_GATE_DISABLED,
+  publishToCommunity: DEFAULT_GATE_DISABLED,
+  hostLinks: DEFAULT_GATE_DISABLED,
+  suggest: DEFAULT_GATE_DISABLED,
+  builtInContentServices: DEFAULT_GATE_DISABLED,
+};
 
 const VoiceGateSchema = lazyZodSchema(() => z.object({
   enabled: z.boolean(),
@@ -12,6 +19,10 @@ const VoiceGateSchema = lazyZodSchema(() => z.object({
 }));
 
 export const FeatureGatesSchema = lazyZodSchema(() => z.object({
+  communityIndex: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  usage: z.catch(z._default(z.optional(z.object({
+    compactBatch: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  })), { compactBatch: DEFAULT_GATE_DISABLED }), { compactBatch: DEFAULT_GATE_DISABLED }),
   artifacts: z.catch(z._default(z.optional(z.object({
     queryHints: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
   })), { queryHints: DEFAULT_GATE_DISABLED }), { queryHints: DEFAULT_GATE_DISABLED }),
@@ -24,6 +35,10 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
     })), { enabled: false, externalApi: DEFAULT_GATE_DISABLED }),
   })), { enabled: false, credentialResources: { enabled: false, externalApi: DEFAULT_GATE_DISABLED } }),
   bugReports: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+  plans: z._default(z.optional(z.extend(FeatureGateSchema, {
+    paid: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  })), { enabled: false, paid: DEFAULT_GATE_DISABLED }),
+  supporter: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
   e2ee: z._default(z.optional(z
     .object({
       keylessAccounts: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
@@ -55,6 +70,8 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
       enabled: z.boolean(),
     })), { enabled: false }),
   workflows: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  deployments: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  bots: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
   connectedServices: z._default(z.optional(z
     .object({
       enabled: z.boolean(),
@@ -102,10 +119,18 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
         })), { enabled: false }),
       ephemeralRunner: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       agentSwitching: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+      codeMode: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
       board: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       folders: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       drafts: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
-      filteredListing: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+      filteredListing: z._default(z.optional(z.extend(FeatureGateSchema, {
+        checkoutWorkspaceSelectorVersion: z.catch(z.optional(z.literal(1)), undefined),
+        projectSelectorVersion: z.catch(z.optional(z.literal(1)), undefined),
+        membershipSelectorVersion: z.catch(z.optional(z.literal(1)), undefined),
+        ordinaryPageVersion: z.catch(z.optional(z.literal(1)), undefined),
+        ordinaryPageIncludesActive: z.catch(z.optional(z.literal(true)), undefined),
+        accountFollowCandidatesVersion: z.catch(z.optional(z.literal(1)), undefined),
+      })), DEFAULT_GATE_DISABLED),
       following: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       autonomousExchange: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       conversations: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
@@ -115,6 +140,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
       handoff: { enabled: false },
       ephemeralRunner: DEFAULT_GATE_DISABLED,
       agentSwitching: DEFAULT_GATE_DISABLED,
+      codeMode: DEFAULT_GATE_DISABLED,
       board: DEFAULT_GATE_DISABLED,
       folders: DEFAULT_GATE_DISABLED,
       drafts: DEFAULT_GATE_DISABLED,
@@ -171,6 +197,13 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
       liveStream: { enabled: false, directPeer: DEFAULT_GATE_DISABLED, serverRouted: DEFAULT_GATE_DISABLED },
       rpc: { enabled: false, directPeer: DEFAULT_GATE_DISABLED },
     }),
+  happierCloud: z.catch(z._default(z.optional(z.object({
+    recommendSignIn: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+    publishToCommunity: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+    hostLinks: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+    suggest: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+    builtInContentServices: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  })), DEFAULT_HAPPIER_CLOUD_GATES), DEFAULT_HAPPIER_CLOUD_GATES),
   localServices: z._default(z.optional(z
     .object({
       enabled: z.boolean(),
@@ -184,6 +217,9 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
         })), { enabled: false, terminate: DEFAULT_GATE_DISABLED }),
       preview: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       publicPreview: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+      temporaryPreview: z._default(z.optional(z.object({ enabled: z.boolean(),
+        quickTunnel: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+      })), { enabled: false, quickTunnel: DEFAULT_GATE_DISABLED }),
     })), {
       enabled: false,
       inventory: DEFAULT_GATE_DISABLED,
@@ -192,6 +228,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
       actions: { enabled: false, terminate: DEFAULT_GATE_DISABLED },
       preview: DEFAULT_GATE_DISABLED,
       publicPreview: DEFAULT_GATE_DISABLED,
+      temporaryPreview: { enabled: false, quickTunnel: DEFAULT_GATE_DISABLED },
     }),
   providers: z._default(z.optional(z
     .object({
@@ -232,6 +269,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
     .object({
       enabled: z.boolean(),
       webhooks: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
+      githubChannelsApp: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       ui: z._default(z.optional(z
         .object({
           enabled: z.boolean(),
@@ -248,6 +286,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
     })), {
       enabled: false,
       webhooks: DEFAULT_GATE_DISABLED,
+      githubChannelsApp: DEFAULT_GATE_DISABLED,
       ui: {
         enabled: false,
         hostedWeb: DEFAULT_GATE_DISABLED,

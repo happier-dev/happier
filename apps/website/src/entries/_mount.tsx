@@ -40,7 +40,7 @@ function PageScopedEffects() {
     return null;
 }
 
-export function mount(locale: Locale): void {
+export function mount(locale: Locale, { analytics = true } = {}): void {
     /**
      * Analytics starts before React, not inside it.
      *
@@ -51,8 +51,10 @@ export function mount(locale: Locale): void {
      * initAnalytics() is a no-op when the visitor sends Global Privacy Control,
      * when they have opted out, or when the key is missing.
      */
-    initAnalytics();
-    exposeAnalyticsControls();
+    if (analytics) {
+        initAnalytics();
+        exposeAnalyticsControls();
+    }
 
     // The head's hreflang alternatives are already projected from the canonical
     // route's locale list. Consume those rather than importing the page graph.
@@ -84,7 +86,7 @@ export function mount(locale: Locale): void {
     createRoot(suggestion).render(
         <StrictMode>
             <LocaleProvider locale={locale} path={window.location.pathname} availableLocales={availableLocales}>
-                <PageScopedEffects />
+                {analytics && <PageScopedEffects />}
                 <LocaleSuggestion />
             </LocaleProvider>
         </StrictMode>,

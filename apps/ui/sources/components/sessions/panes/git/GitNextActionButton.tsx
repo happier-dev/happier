@@ -35,9 +35,11 @@ export const GitNextActionButton = React.memo(function GitNextActionButton(props
     const running = props.runningKey !== null && props.runningKey === primary.key;
     const attention = primary.key === 'resolve' || primary.emphasis === 'attention';
     const tone = primary.emphasis === 'primary' && !running && !attention ? 'primary' : 'default';
-    const contentColor = attention ? theme.colors.state.warning.foreground : tone === 'primary'
+    const contentColor = tone === 'primary'
         ? theme.colors.button.primary.tint
         : primary.emphasis === 'quiet' ? theme.colors.text.secondary : theme.colors.text.primary;
+    const labelColor = attention ? theme.colors.state.warning.textForeground : contentColor;
+    const iconColor = attention ? theme.colors.state.warning.foreground : contentColor;
     const onPrimary = React.useCallback(() => props.onRun(primary.key), [primary.key, props.onRun]);
 
     const items = React.useMemo<DropdownMenuItem[]>(() => {
@@ -82,10 +84,11 @@ export const GitNextActionButton = React.memo(function GitNextActionButton(props
                 tone={tone}
                 disabled={primary.disabled || running || primary.key === 'up-to-date'}
                 busy={running}
-                labelColor={contentColor}
-                icon={running ? <ActivitySpinner size={14} color={contentColor} /> : <Icon name={actionIcon(primary.key)} size={14} color={contentColor} />}
+                labelColor={labelColor}
+                icon={running ? <ActivitySpinner size={14} color={iconColor} /> : <Icon name={actionIcon(primary.key)} size={14} color={iconColor} />}
                 onPress={onPrimary}
-                style={[styles.primaryPart, attention ? { backgroundColor: theme.colors.state.warning.background, borderColor: theme.colors.state.warning.border } : null, running || primary.emphasis === 'quiet' ? { borderWidth: 0, backgroundColor: 'transparent', opacity: 1 } : null]}
+                joinedEdge="end"
+                style={[attention ? { backgroundColor: theme.colors.state.warning.background, borderColor: theme.colors.state.warning.border } : null, running || primary.emphasis === 'quiet' ? { borderWidth: 0, backgroundColor: 'transparent', opacity: 1 } : null]}
             />
             <DropdownMenu
                 open={open}
@@ -103,9 +106,10 @@ export const GitNextActionButton = React.memo(function GitNextActionButton(props
                         label=""
                         accessibilityLabel={t('sessionGitPane.flow.menu.open')}
                         tone={tone}
-                        icon={<Icon name="caret-down" size={12} color={contentColor} />}
+                        icon={<Icon name="caret-down" size={12} color={iconColor} />}
                         onPress={toggle}
-                        style={[styles.chevronPart, attention ? { backgroundColor: theme.colors.state.warning.background, borderColor: theme.colors.state.warning.border } : null, running || primary.emphasis === 'quiet' ? { borderWidth: 0, backgroundColor: 'transparent' } : null]}
+                        joinedEdge="start"
+                        style={[attention ? { backgroundColor: theme.colors.state.warning.background, borderColor: theme.colors.state.warning.border } : null, running || primary.emphasis === 'quiet' ? { borderWidth: 0, backgroundColor: 'transparent' } : null]}
                     />
                 )}
             />
@@ -136,7 +140,7 @@ function primaryLabel(action: SessionGitPaneAction): string {
         case 'pull': return t('sessionGitPane.header.pull', { count: count(action.count) });
         case 'fetch': return t('sessionGitPane.flow.action.fetch');
         case 'publish': return t('sessionGitPane.flow.action.publish');
-        case 'create-pr': return t('sessionGitPane.flow.action.createPr');
+        case 'create-pr': return action.reason === 'missing-base' ? t('sessionGitPullRequest.form.chooseBase') : t('sessionGitPane.flow.action.createPr');
         case 'open-pr': return t('sessionGitPane.flow.action.openPr', { number: String(action.count ?? '') });
         case 'resolve': return t('sessionGitPane.flow.action.resolve', { count: count(action.count) });
         case 'up-to-date': return t('sessionGitPane.flow.action.upToDate');
@@ -158,7 +162,7 @@ function menuTitle(action: SessionGitPaneAction): string {
     switch (action.key) {
         case 'push': return action.count ? t('sessionGitPane.header.push', { count: count(action.count) }) : t('sessionGitPane.flow.menu.push');
         case 'pull': return action.count ? t('sessionGitPane.header.pull', { count: count(action.count) }) : t('sessionGitPane.flow.menu.pull');
-        case 'create-pr': return t('sessionGitPane.flow.menu.createPr');
+        case 'create-pr': return action.reason === 'missing-base' ? t('sessionGitPullRequest.form.chooseBase') : t('sessionGitPane.flow.menu.createPr');
         default: return primaryLabel(action);
     }
 }
@@ -177,18 +181,9 @@ function menuSubtitle(action: SessionGitPaneAction, upstream: string | null, bas
 }
 
 const stylesheet = StyleSheet.create(() => ({
+    // The two halves of one split button (`ToolbarButton` `joinedEdge` draws the seam).
     split: {
         flexDirection: 'row',
         alignItems: 'stretch',
-    },
-    primaryPart: {
-        borderTopRightRadius: 0,
-        borderBottomRightRadius: 0,
-    },
-    chevronPart: {
-        borderTopLeftRadius: 0,
-        borderBottomLeftRadius: 0,
-        marginLeft: StyleSheet.hairlineWidth,
-        paddingHorizontal: 6,
     },
 }));

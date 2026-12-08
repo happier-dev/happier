@@ -76,6 +76,26 @@ describe('the Triage composer mount binding', () => {
         });
     });
 
+    it('binds the compact control when the host materializes its full default control state', () => {
+        const mount = readTriageComposerControlMount(controlInput({
+            composer: SESSION_COMPOSER,
+            state: {
+                visible: true,
+                enabled: true,
+                label: 'PRs & Issues',
+                icon: 'change-open',
+                selected: false,
+                selectedChoiceIds: [],
+                accessibilityLabel: 'PRs & Issues',
+            },
+        }));
+
+        expect(mount).toEqual({
+            status: 'bound',
+            composer: SESSION_COMPOSER,
+        });
+    });
+
     it('refuses a mount that is not a composer mount at all', () => {
         // An app-page mount carries ordinary launch input. Treating it as a
         // composer mount is how a picker starts writing to a draft it was never

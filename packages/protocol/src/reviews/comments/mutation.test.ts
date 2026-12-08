@@ -10,6 +10,8 @@ import {
   reviewCommentTransitionAllowedV1,
 } from './mutation.js';
 import { splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, openStoredReviewCommentV1 } from './content.js';
+import { buildReviewTriageTransitionRequestV1 } from './triageTransition.js';
+import { readReviewFindingDecisionV1 } from '../reviewTriageStatus.js';
 
 const actor = { kind: 'user' as const, userId: 'user-1' };
 const input = {
@@ -21,6 +23,44 @@ const input = {
 const runtime = { now: () => 1000, createId: (prefix: string) => `${prefix}-1` };
 
 describe('canonical Review Comment structural mutations', () => {
+  it.each([
+    ['defer', 'single'], ['needs_refinement', 'single'],
+    ['defer', 'bulk'], ['needs_refinement', 'bulk'],
+  ] as const)('reopens ignored findings when %s is chosen through a %s transition', (decision, surface) => {
+    const create = projectReviewCommentStructuralMutationV1('reviews.comments.create', input);
+    const created = deriveReviewCommentStructuralMutationV1({ mutation: create, accountId: 'account-1', actor, current: [], runtime }).records[0]!.structural;
+    const ignore = projectReviewCommentStructuralMutationV1('reviews.comments.transition',
+      buildReviewTriageTransitionRequestV1({ comment: created, decision: 'reject', clientMutationId: 'ignore-first' }));
+    const ignored = deriveReviewCommentStructuralMutationV1({ mutation: ignore, accountId: 'account-1', actor, current: [created], runtime }).records[0]!.structural;
+    expect(readReviewFindingDecisionV1(ignored.reviewTriageStatus, ignored.state)).toBe('reject');
+    const transition = buildReviewTriageTransitionRequestV1({ comment: ignored, decision, clientMutationId: 'choose-again' });
+    const { commentId, expectedServerRevision, ...common } = transition;
+    const mutation = surface === 'single'
+      ? projectReviewCommentStructuralMutationV1('reviews.comments.transition', transition)
+      : projectReviewCommentStructuralMutationV1('reviews.comments.bulkTransition', {
+        ...common, commentIds: [commentId], expectedServerRevisions: { [commentId]: expectedServerRevision }, bulkActionId: 'choose-again',
+      });
+    const updated = deriveReviewCommentStructuralMutationV1({ mutation, accountId: 'account-1', actor, current: [ignored], runtime }).records[0]!.structural;
+    expect(updated).toMatchObject({ state: 'open', reviewTriageStatus: decision, serverRevision: 3 });
+    expect(readReviewFindingDecisionV1(updated.reviewTriageStatus, updated.state)).toBe(decision === 'defer' ? 'defer' : 'undecided');
+    expect(buildReviewTriageTransitionRequestV1({ comment: { ...updated, state: 'resolved' }, decision, clientMutationId: 'preserve-verified' }))
+      .toMatchObject({ toState: 'resolved' });
+  });
+
+  it('retains independent dispositions from two detached Runs of the same engine', () => {
+    const create = projectReviewCommentStructuralMutationV1('reviews.comments.create', input);
+    let current = deriveReviewCommentStructuralMutationV1({ mutation: create, accountId: 'account-1', actor, current: [], runtime }).records[0]!.structural;
+    for (const runId of ['first-run', 'second-run']) {
+      const mutation = projectReviewCommentStructuralMutationV1('reviews.comments.setDisposition', {
+        projectId: input.projectId, commentId: current.id, expectedServerRevision: current.serverRevision,
+        disposition: 'working', clientMutationId: runId,
+      });
+      current = deriveReviewCommentStructuralMutationV1({ mutation, accountId: 'account-1',
+        actor: { kind: 'executionRun', agentId: 'coderabbit', runId }, current: [current], runtime }).records[0]!.structural;
+    }
+    expect(current.dispositions).toEqual({ 'executionRun:coderabbit:first-run': 'working', 'executionRun:coderabbit:second-run': 'working' });
+  });
+
   it('derives offered transitions from the same graph that admits mutations', () => {
     const create = projectReviewCommentStructuralMutationV1('reviews.comments.create', { ...input, authorIntent: 'propose' });
     const first = deriveReviewCommentStructuralMutationV1({ mutation: create, accountId: 'account-1', actor, current: [], runtime }).records[0]!;
@@ -60,18 +100,30 @@ describe('canonical Review Comment structural mutations', () => {
   });
 
   it('admits no sensitive create fields and reconstructs the server-assigned record for sealing', () => {
-    const mutation = projectReviewCommentStructuralMutationV1('reviews.comments.create', input);
+    const finding = { id: 'f1', title: 'Private title', summary: 'private summary', category: 'security', severity: 'high', patch: 'private patch' };
+    const createInput = { ...input, finding };
+    const mutation = projectReviewCommentStructuralMutationV1('reviews.comments.create', createInput);
     expect(JSON.stringify(mutation)).not.toContain('private');
     expect(ReviewCommentStructuralMutationV1Schema.safeParse({ ...mutation, input: { ...mutation.input, anchorIndex: { kind: 'file', filePath: 'private.ts' } } }).success).toBe(false);
     const { projectId: _project, ...withoutScope } = mutation.input;
     expect(ReviewCommentStructuralMutationV1Schema.safeParse({ ...mutation, input: withoutScope }).success).toBe(false);
     const prepared = deriveReviewCommentStructuralMutationV1({ mutation, accountId: 'account-1', actor, current: [], runtime });
-    const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input, prepared: prepared.records[0]!, previous: undefined });
+    const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: createInput, prepared: prepared.records[0]!, previous: undefined });
     const stored = { v: 1 as const, structural: prepared.records[0]!.structural,
       sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ structural: prepared.records[0]!.structural, sensitive, mode: 'plain' }) };
     const opened = openStoredReviewCommentV1({ stored, mode: 'plain' });
     expect(opened.status).toBe('available');
-    if (opened.status === 'available') expect(opened.comment).toMatchObject({ id: 'review-comment-1', body: 'private body', serverRevision: 1, author: actor });
+    if (opened.status === 'available') {
+      expect(opened.comment).toMatchObject({ id: 'review-comment-1', body: 'private body', finding, serverRevision: 1, author: actor });
+      const redactInput = { projectId: input.projectId, commentId: opened.comment.id, expectedServerRevision: 1, clientMutationId: 'redact' };
+      const redact = projectReviewCommentStructuralMutationV1('reviews.comments.redact', redactInput);
+      const preparedRedact = deriveReviewCommentStructuralMutationV1({ mutation: redact, accountId: 'account-1', actor,
+        current: [prepared.records[0]!.structural], runtime }).records[0]!;
+      const redacted = applyReviewCommentPreparedSensitiveMutationV1({ mutation: redact, input: redactInput,
+        prepared: preparedRedact, previous: opened.comment });
+      expect(redacted.body).toBe('');
+      expect(redacted.finding).toBeUndefined();
+    }
   });
 
   it('requires evidence or reason for delegated and pending-review state changes', () => {
@@ -96,6 +148,21 @@ describe('canonical Review Comment structural mutations', () => {
     expect(() => deriveReviewCommentStructuralMutationV1({ mutation, accountId: 'account-1', actor, current: [first.structural],
       runtime: { now: runtime.now, createId: () => { throw externalError; } },
     })).toThrow(externalError);
+  });
+
+  it('applies bulk triage decisions under the same CAS and history as a single decision', () => {
+    const create = projectReviewCommentStructuralMutationV1('reviews.comments.create', input);
+    const created = deriveReviewCommentStructuralMutationV1({ mutation: create, accountId: 'account-1', actor, current: [], runtime }).records[0]!.structural;
+    const mutation = projectReviewCommentStructuralMutationV1('reviews.comments.bulkTransition', {
+      projectId: 'project-1', commentIds: [created.id, 'stale'], expectedServerRevisions: { [created.id]: 1, stale: 1 },
+      expectedState: 'open', toState: 'open', reviewTriageStatus: 'defer', clientMutationId: 'bulk-defer', bulkActionId: 'bulk-action-1',
+    });
+    const result = deriveReviewCommentStructuralMutationV1({ mutation, accountId: 'account-1', actor,
+      current: [created, { ...created, id: 'stale', serverRevision: 2 }], runtime });
+    expect(result.records).toHaveLength(1);
+    expect(result.records[0]?.structural).toMatchObject({ id: created.id, state: 'open', reviewTriageStatus: 'defer', serverRevision: 2,
+      transitionHistory: [expect.anything(), expect.objectContaining({ reviewTriageStatus: 'defer', transitionedBy: actor, bulkActionId: 'bulk-action-1' })] });
+    expect(result.failed).toMatchObject([{ commentId: 'stale', errorCode: 'review_comment_conflict' }]);
   });
 
   it('derives an edit from admitted currentness and preserves private history for its revised binding', () => {

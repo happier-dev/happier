@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { buildProjectCheckoutOpenRoute, buildProjectOpenRoute, buildProjectSourceOpenRoute, readProjectOpenRouteDraft } from './projectOpenRoute';
+import { buildProjectCheckoutOpenRoute, buildProjectOpenRoute, buildProjectSourceOpenRoute, readProjectOpenRouteDraft } from './projectOpenRoute.mjs';
 
 describe('Project Open entrance', () => {
+    it('does not build a repository Open route for a Source without a repository', () => {
+        expect(buildProjectSourceOpenRoute('home', { id: 'source', revision: 1, name: 'Production', audience: [], createdByAccountId: 'account' })).toBeNull();
+    });
     it('captures the exact checkout Home and branch without selecting an execution Machine', () => {
-        const route = buildProjectCheckoutOpenRoute({ serverId: 'other-home', workspaceId: 'checkout' }, 'feature');
+        const checkout = { serverId: 'other-home', workspaceId: 'checkout', machineId: 'machine', rootPath: '/checkout' };
+        const route = buildProjectCheckoutOpenRoute(checkout, 'feature');
         // No way to open is chosen for the person: Open starts on its own default once a Machine is chosen.
         expect(readProjectOpenRouteDraft(route.params)).toEqual({ serverId: 'other-home', machineId: '',
-            source: { kind: 'workspace', workspaceId: 'checkout' }, ref: 'feature' });
-        expect(readProjectOpenRouteDraft(buildProjectCheckoutOpenRoute({ serverId: 'home', workspaceId: 'checkout' }).params))
+            source: { kind: 'workspace', workspaceId: 'checkout', checkout }, ref: 'feature' });
+        expect(readProjectOpenRouteDraft(buildProjectCheckoutOpenRoute(checkout).params))
             .not.toHaveProperty('ref');
     });
     it('retains the exact selected Machine, folder and branch without executing or guessing a checkout name', () => {
@@ -30,6 +34,7 @@ describe('Project Open entrance', () => {
         expect(readProjectOpenRouteDraft(buildProjectOpenRoute(input).params)).toEqual({ ...input, source: admittedSource });
         const route = buildProjectSourceOpenRoute('home', { id: 'source', revision: 2, name: 'Source',
             repository: input.source.selector, defaultRef: 'main', subdir: 'app', audience: [], createdByAccountId: 'account' });
+        if (!route) throw new Error('Repository Source must offer Open');
         const seeded = readProjectOpenRouteDraft(route.params);
         expect(seeded).toMatchObject({ serverId: 'home', machineId: '', source: admittedSource });
         // A saved Source never pre-chooses a fresh clone: an existing checkout on the Machine comes first.

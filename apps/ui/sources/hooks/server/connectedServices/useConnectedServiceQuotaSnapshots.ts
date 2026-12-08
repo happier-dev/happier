@@ -1,8 +1,7 @@
 import * as React from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { useAuth } from '@/auth/context/AuthContext';
-import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import {
@@ -23,12 +22,16 @@ import {
     resolveConnectedAccountUiNegotiation,
 } from '@/sync/domains/connectedServices/resolveConnectedAccountUiNegotiation';
 import { useProfile } from '@/sync/store/hooks';
+import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
 
 import type {
-    ConnectedServiceQuotaSnapshotV1,
-    ProviderAccountUsageRecordId,
+    ConnectedServiceQuotaSnapshotV1} from '@happier-dev/protocol/connect/connected-service-schemas';
+import type {
+    ProviderAccountUsageRecordId} from '@happier-dev/protocol/connect/account-usage-primitives';
+import type {
+    QualifiedConnectedAccountProfileV4,
     QualifiedConnectedAccountQuotaSnapshotV4,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { useCredentialScopedAccountModeResolver } from './useCredentialScopedAccountModeResolver';
@@ -42,6 +45,7 @@ import {
     type QuotaSnapshotLoadContext,
 } from './connectedServiceQuotaSnapshotStore';
 import {
+    buildQualifiedQuotaCredentialScope,
     buildQualifiedQuotaSnapshotScopeKey,
     getQualifiedQuotaSnapshotEntry,
     loadQualifiedQuotaSnapshotOnce,
@@ -97,21 +101,15 @@ export type ConnectedServiceQuotaSnapshotsResult = Readonly<{
     readByKey: Readonly<Record<string, boolean>>;
     refreshingByKey: Readonly<Record<string, boolean>>;
     errorsByKey: Readonly<Record<string, string | null>>;
+    backoffRetryAtByKey: Readonly<Partial<Record<string, number>>>;
     refreshableKeys: readonly string[];
     /** Refresh only the selected accounts, or all admitted accounts when keys are omitted. */
     refresh(keys?: readonly string[]): Promise<void>;
 }>;
 
-type LegacyConnectedServiceQuotaSnapshotsResult = Readonly<{
+type LegacyConnectedServiceQuotaSnapshotsResult = Omit<ConnectedServiceQuotaSnapshotsResult, 'profiles' | 'snapshotsByKey'> & Readonly<{
     profiles: ReadonlyArray<NormalizedLegacyConnectedServiceQuotaProfileRef>;
     snapshotsByKey: Readonly<Record<string, ConnectedServiceQuotaSnapshotV1 | null>>;
-    usageRecordIdsByKey: Readonly<Record<string, ProviderAccountUsageRecordId | null>>;
-    loadingByKey: Readonly<Record<string, boolean>>;
-    readByKey: Readonly<Record<string, boolean>>;
-    refreshingByKey: Readonly<Record<string, boolean>>;
-    errorsByKey: Readonly<Record<string, string | null>>;
-    refreshableKeys: readonly string[];
-    refresh(keys?: readonly string[]): Promise<void>;
 }>;
 
 /**
@@ -121,6 +119,10 @@ type LegacyConnectedServiceQuotaSnapshotsResult = Readonly<{
  * `cache_only`: never read; show what this launch already has.
  */
 export type ConnectedServiceQuotaSnapshotsFetchPolicy = 'poll' | 'once' | 'cache_only';
+
+const QUALIFIED_PROFILE_KEYS = ['connectedAccountsV4'] as const;
+const NO_PROFILE_KEYS = [] as const;
+const NO_QUALIFIED_ACCOUNTS: readonly QualifiedConnectedAccountProfileV4[] = Object.freeze([]);
 
 function buildProfilesSignature(
     profiles: ReadonlyArray<NormalizedConnectedServiceQuotaProfileRef>,
@@ -132,17 +134,32 @@ function buildProfilesSignature(
         .join('\u0001');
 }
 
+const legacyQuotaProjectionCache = new WeakMap<
+    QualifiedConnectedAccountQuotaSnapshotV4,
+    Map<string, ConnectedServiceQuotaSnapshotV1>
+>();
+
 function projectQualifiedQuotaForLegacyUi(params: Readonly<{
     snapshot: QualifiedConnectedAccountQuotaSnapshotV4;
     serviceId: ConnectedServiceId;
     profileId: string;
 }>): ConnectedServiceQuotaSnapshotV1 {
+    const cacheKey = `${params.serviceId}\u0000${params.profileId}`;
+    let byProfile = legacyQuotaProjectionCache.get(params.snapshot);
+    const cached = byProfile?.get(cacheKey);
+    if (cached) return cached;
     const { ref: _qualifiedRef, ...quota } = params.snapshot;
-    return ConnectedServiceQuotaSnapshotV1Schema.parse({
+    const projected = ConnectedServiceQuotaSnapshotV1Schema.parse({
         ...quota,
         serviceId: params.serviceId,
         profileId: params.profileId,
     });
+    if (!byProfile) {
+        byProfile = new Map();
+        legacyQuotaProjectionCache.set(params.snapshot, byProfile);
+    }
+    byProfile.set(cacheKey, projected);
+    return projected;
 }
 
 export function useConnectedServiceQuotaSnapshots(
@@ -157,7 +174,9 @@ export function useConnectedServiceQuotaSnapshots(
     profiles: ReadonlyArray<ConnectedServiceQuotaProfileRefInput>,
     options: Readonly<{ fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy }> = {},
 ): ConnectedServiceQuotaSnapshotsResult {
-    const presented = useLayoutPresentationActive();
+    // Presentation starts and stops loading by subscription: a retained host hidden and shown again
+    // renders only when an entry changed while it was hidden.
+    const presentation = useLayoutPresentationSignal();
     const auth = useAuth();
     const credentials = auth.credentials;
     const quotasEnabled = useFeatureEnabled('connectedServices.quotas');
@@ -165,14 +184,9 @@ export function useConnectedServiceQuotaSnapshots(
     const serverFeatures = useServerFeaturesRuntimeSnapshot({
         enabled: quotasEnabled,
     });
-    const profile = useProfile((profile) => ({ connectedAccountsV4: profile.connectedAccountsV4 }));
     const credentialScope =
         quotasEnabled && credentials && activeServer.serverId
-            ? [
-                activeServer.serverId,
-                String(activeServer.generation),
-                resolveAuthCredentialsScopeKey(credentials),
-            ].join('\u0000')
+            ? buildQualifiedQuotaCredentialScope(credentials, activeServer)
             : '';
     const fetchPolicy = options.fetchPolicy ?? 'poll';
     const resolveAccountMode = useCredentialScopedAccountModeResolver({ credentials, credentialScope });
@@ -192,11 +206,18 @@ export function useConnectedServiceQuotaSnapshots(
     const normalizedProfiles = React.useMemo(() => normalizedInput, [profilesSignature]);
     const negotiation: BuiltInConnectedAccountQuotaNegotiation =
         resolveConnectedAccountUiNegotiation(serverFeatures);
+    // Exact V4 refs and predecessor-server reads do not need the V4 profile inventory.
+    const needsQualifiedProfiles = credentialScope !== '' && negotiation === 'advertised-v4'
+        && normalizedProfiles.some(profile => profile.kind === 'legacy');
+    const qualifiedAccounts = useProfile(profile => needsQualifiedProfiles ? profile.connectedAccountsV4 : NO_QUALIFIED_ACCOUNTS,
+        needsQualifiedProfiles ? QUALIFIED_PROFILE_KEYS : NO_PROFILE_KEYS);
+    const publishedLoadContexts = React.useRef<ReadonlyArray<QuotaRegistration>>([]);
     const loadContexts = React.useMemo(() => {
         if (!quotasEnabled || !credentials || !activeServer.serverId) {
-            return [] as ReadonlyArray<QuotaRegistration>;
+            publishedLoadContexts.current = retainKeyedRows(publishedLoadContexts.current, [], row => row.profileKey);
+            return publishedLoadContexts.current;
         }
-        return normalizedProfiles.flatMap<QuotaRegistration>(
+        const incoming = normalizedProfiles.flatMap<QuotaRegistration>(
             (quotaProfile) => {
             const serverBasis = {
                 serverId: activeServer.serverId,
@@ -223,7 +244,7 @@ export function useConnectedServiceQuotaSnapshots(
                 resolveBuiltInConnectedAccountQuotaTransport({
                     negotiation,
                     profile: quotaProfile,
-                    qualifiedAccounts: profile.connectedAccountsV4,
+                    qualifiedAccounts,
             });
             if (!transport) return [];
             if (transport.kind === 'v4') {
@@ -262,6 +283,10 @@ export function useConnectedServiceQuotaSnapshots(
             }];
             },
         );
+        // Account activity may change without changing any admitted quota transport.
+        // Publish the same registrations so existing observations keep their lifetime.
+        publishedLoadContexts.current = retainKeyedRows(publishedLoadContexts.current, incoming, row => row.profileKey);
+        return publishedLoadContexts.current;
     }, [
         activeServer.generation,
         activeServer.serverId,
@@ -269,56 +294,62 @@ export function useConnectedServiceQuotaSnapshots(
         credentials,
         negotiation,
         normalizedProfiles,
-        profile.connectedAccountsV4,
+        qualifiedAccounts,
         quotasEnabled,
         resolveAccountMode,
     ]);
     const [version, bumpVersion] = React.useReducer((value: number) => value + 1, 0);
 
     React.useEffect(() => {
-        if (!presented || loadContexts.length === 0) return;
+        if (loadContexts.length === 0) return;
+        // A hidden host only notes that an entry changed, and presents it when shown again.
+        let changedWhileHidden = false;
+        const onEntryChange = () => {
+            if (presentation.get()) bumpVersion();
+            else changedWhileHidden = true;
+        };
         const unsubs = loadContexts.map((registration) =>
             registration.kind === 'v4'
-                ? subscribeQualifiedQuotaSnapshotEntry(
-                    registration.key,
-                    bumpVersion,
-                )
-                : subscribeQuotaSnapshotEntry(
-                    registration.key,
-                    bumpVersion,
-                ));
+                ? subscribeQualifiedQuotaSnapshotEntry(registration.key, onEntryChange)
+                : subscribeQuotaSnapshotEntry(registration.key, onEntryChange));
+        const unfollow = followSignal(presentation, (presented) => {
+            if (!presented || !changedWhileHidden) return;
+            changedWhileHidden = false;
+            bumpVersion();
+        });
         return () => {
+            unfollow();
             for (const unsub of unsubs) unsub();
         };
-    }, [loadContexts, presented]);
+    }, [loadContexts, presentation]);
 
     React.useEffect(() => {
-        if (!presented || fetchPolicy !== 'once') return;
-        const releases = loadContexts.map((registration) =>
-            registration.kind === 'v4'
-                ? loadQualifiedQuotaSnapshotOnce(registration.key, registration.loadContext)
-                : retainQuotaSnapshotOnce(registration.key, registration.loadContext));
-        return () => {
-            for (const release of releases) release();
-        };
-    }, [fetchPolicy, loadContexts, presented]);
+        if (fetchPolicy !== 'once') return;
+        return followSignal(presentation, (presented) => {
+            if (!presented) return;
+            const releases = loadContexts.map((registration) =>
+                registration.kind === 'v4'
+                    ? loadQualifiedQuotaSnapshotOnce(registration.key, registration.loadContext)
+                    : retainQuotaSnapshotOnce(registration.key, registration.loadContext));
+            return () => {
+                for (const release of releases) release();
+            };
+        });
+    }, [fetchPolicy, loadContexts, presentation]);
 
     React.useEffect(() => {
-        if (!presented || fetchPolicy !== 'poll') return;
-        const releases = loadContexts.map((registration) =>
-            registration.kind === 'v4'
-                ? retainQualifiedQuotaSnapshotPolling(
-                    registration.key,
-                    registration.loadContext,
-                )
-                : retainQuotaSnapshotPolling(
-                    registration.key,
-                    registration.loadContext,
-                ));
-        return () => {
-            for (const release of releases) release();
-        };
-    }, [fetchPolicy, loadContexts, presented]);
+        if (fetchPolicy !== 'poll') return;
+        return followSignal(presentation, (presented) => {
+            if (!presented) return;
+            const releases = loadContexts.map((registration) =>
+                registration.kind === 'v4'
+                    ? retainQualifiedQuotaSnapshotPolling(registration.key, registration.loadContext)
+                    : retainQuotaSnapshotPolling(registration.key, registration.loadContext));
+            return () => {
+                for (const release of releases) release();
+            };
+        });
+    }, [fetchPolicy, loadContexts, presentation]);
 
     const refresh = React.useCallback(async (keys?: readonly string[]) => {
         const selected = keys ? new Set(keys) : null;
@@ -336,6 +367,7 @@ export function useConnectedServiceQuotaSnapshots(
         }));
     }, [assertLegacyOperationAllowed, loadContexts]);
 
+    const published = React.useRef<ConnectedServiceQuotaSnapshotsResult | undefined>(undefined);
     return React.useMemo(() => {
         const snapshotsByKey: Record<string, ConnectedServiceQuotaSnapshotForUi | null> = {};
         const usageRecordIdsByKey: Record<string, ProviderAccountUsageRecordId | null> = {};
@@ -343,21 +375,8 @@ export function useConnectedServiceQuotaSnapshots(
         const readByKey: Record<string, boolean> = {};
         const refreshingByKey: Record<string, boolean> = {};
         const errorsByKey: Record<string, string | null> = {};
+        const backoffRetryAtByKey: Partial<Record<string, number>> = {};
         const refreshableKeys: string[] = [];
-        if (!quotasEnabled) {
-            return {
-                profiles: normalizedProfiles,
-                snapshotsByKey,
-                usageRecordIdsByKey,
-                loadingByKey,
-                readByKey,
-                refreshingByKey,
-                errorsByKey,
-                refreshableKeys,
-                refresh,
-            } satisfies ConnectedServiceQuotaSnapshotsResult;
-        }
-
         void version;
         for (const registration of loadContexts) {
             if (registration.kind === 'v4') {
@@ -377,6 +396,7 @@ export function useConnectedServiceQuotaSnapshots(
                 readByKey[registration.profileKey] = entry.read;
                 refreshingByKey[registration.profileKey] = entry.refreshing;
                 errorsByKey[registration.profileKey] = entry.error;
+                if (entry.backoffRetryAtMs !== null) backoffRetryAtByKey[registration.profileKey] = entry.backoffRetryAtMs;
                 if (entry.supported !== false) refreshableKeys.push(registration.profileKey);
                 continue;
             }
@@ -390,16 +410,22 @@ export function useConnectedServiceQuotaSnapshots(
             refreshableKeys.push(registration.profileKey);
         }
 
-        return {
+        // Stores already publish stable entries by account. Preserve the unchanged facts when
+        // combining those entries, so a snapshot update doesn't also publish new status maps.
+        const previous = published.current;
+        const next = {
             profiles: normalizedProfiles,
-            snapshotsByKey,
-            usageRecordIdsByKey,
-            loadingByKey,
-            readByKey,
-            refreshingByKey,
-            errorsByKey,
-            refreshableKeys,
+            snapshotsByKey: retainShallow(previous?.snapshotsByKey, snapshotsByKey),
+            usageRecordIdsByKey: retainShallow(previous?.usageRecordIdsByKey, usageRecordIdsByKey),
+            loadingByKey: retainShallow(previous?.loadingByKey, loadingByKey),
+            readByKey: retainShallow(previous?.readByKey, readByKey),
+            refreshingByKey: retainShallow(previous?.refreshingByKey, refreshingByKey),
+            errorsByKey: retainShallow(previous?.errorsByKey, errorsByKey),
+            backoffRetryAtByKey: retainShallow(previous?.backoffRetryAtByKey, backoffRetryAtByKey),
+            refreshableKeys: retainShallow(previous?.refreshableKeys, refreshableKeys),
             refresh,
         } satisfies ConnectedServiceQuotaSnapshotsResult;
-    }, [loadContexts, normalizedProfiles, presented, quotasEnabled, refresh, version]);
+        published.current = retainShallow(previous, next);
+        return published.current;
+    }, [loadContexts, normalizedProfiles, refresh, version]);
 }

@@ -1,20 +1,37 @@
 import { describe, expect, it } from 'vitest';
-import { formatUsageCalendarDate, formatUsageCalendarRange, formatUsageChartClock, formatUsageDuration,
+import { formatTokenCount, formatTokenCountLong, formatUsageCost, formatUsageCalendarDate, formatUsageCalendarRange, formatUsageChartClock, formatUsageDuration,
     formatUsageDurationCompact, formatUsageSharePercent, formatUsageUtcOffset, isUnattributedUsageAgentId } from './usageFormatting.js';
 
 describe('shared Usage formatting', () => {
+    it('keeps unknown quantities distinct from measured zero', () => {
+        expect(formatTokenCount(null)).toBe('—');
+        expect(formatTokenCountLong(null)).toBe('—');
+        expect(formatUsageCost(null, 'USD')).toBe('—');
+        expect(formatTokenCount(0, 'en')).toBe('0');
+        expect(formatTokenCountLong(0, 'en')).toBe('0');
+        expect(formatUsageCost(0, 'USD', 'en')).toBe('$0.00');
+    });
+    it('formats money and compact quantities in the supplied reader locale', () => {
+        expect(formatTokenCount(321_900_000, 'fr')).toBe('321,9\u00a0M');
+        expect(formatUsageCost(21.76, 'USD', 'fr')).toBe('21,76\u00a0$US');
+        expect(formatTokenCount(1_000, 'en')).toBe('1K');
+    });
     it('keeps measured duration rounding and host-owned long/narrow unit labels', () => {
         const labels = {
             seconds: (seconds: number) => `${seconds} s`,
             minutes: (minutes: number) => `${minutes} min`,
             hours: (hours: number, minutes: number) => `${hours} h ${minutes} min`,
         };
-        expect(formatUsageDuration(0, labels)).toBe('0 min');
+        // A measured zero is said in the smallest unit, so a column of short turns keeps one unit (R137 run length).
+        expect(formatUsageDuration(0, labels)).toBe('0 s');
         expect(formatUsageDuration(40_000, labels)).toBe('40 s');
+        // A measured turn too short to round to a second is under one, never "0 min" (R135 N4).
+        expect(formatUsageDuration(300, labels)).toBe('<1 s');
+        expect(formatUsageDurationCompact(300, 'en-US')).toBe('<1s');
         expect(formatUsageDuration(59_500, labels)).toBe('1 min');
         expect(formatUsageDuration(3_570_000, labels)).toBe('1 h 0 min');
         expect(formatUsageDuration(11_520_000, labels)).toBe('3 h 12 min');
-        expect(formatUsageDurationCompact(0, 'en-US')).toBe('0m');
+        expect(formatUsageDurationCompact(0, 'en-US')).toBe('0s');
         expect(formatUsageDurationCompact(3_570_000, 'en-US')).toBe('1h');
         expect(formatUsageDurationCompact(11_520_000, 'en-US')).toBe('3h 12m');
         expect(formatUsageDurationCompact(40_000, 'fr-FR')).toBe(new Intl.NumberFormat('fr-FR', {
@@ -41,6 +58,8 @@ describe('shared Usage formatting', () => {
         expect(formatUsageChartClock(7.5)).toBe('07:30');
         expect(formatUsageSharePercent(0)).toBe('0%');
         expect(formatUsageSharePercent(0.245)).toBe('25%');
+        // A partial share never reads as none or all: Claude's 94k beside Codex's 321M is not "0%".
+        expect([formatUsageSharePercent(0.0003), formatUsageSharePercent(0.9997), formatUsageSharePercent(1)]).toEqual(['<1%', '>99%', '100%']);
         expect(formatUsageUtcOffset(120)).toBe('UTC+02:00');
         expect(formatUsageUtcOffset(-330)).toBe('UTC−05:30');
     });

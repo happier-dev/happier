@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -9,10 +10,13 @@ import {
   PasswordMutationPreparationRequestV1Schema,
 } from './accountSecurity.js';
 import { buildE2eeAccountPasswordChangeRequestV1, buildE2eeAccountPasswordEnrollRequestV1 } from './accountSecurityCrypto.js';
+import { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
+import { deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
 import {
   createPasswordCredentialMutationDigestV1,
   createPasswordCredentialTargetDigestV1,
   createPasswordMutationChallengeSigningInputV1,
+  createPasswordMutationChallengeSigningInputV3,
 } from './passwordMutationChallenge.js';
 import { decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from './accountPasswordCredential.js';
 
@@ -135,7 +139,7 @@ describe('Account Security request schemas', () => {
     }).success).toBe(false);
   });
 
-  it('assembles one canonical E2EE mutation proof and rejects a substituted envelope', () => {
+  it('assembles one canonical E2EE mutation proof and rejects a substituted envelope', async () => {
     const field = (bytes: number, fill = 0) => encodePasswordCredentialFieldV1(new Uint8Array(bytes).fill(fill));
     const recoverySecret = new Uint8Array(32);
     const envelope = {
@@ -167,7 +171,8 @@ describe('Account Security request schemas', () => {
       expectedAccountId: 'account-1', operationKind: 'password_credential_mutation_v1' as const,
       operationDigest: createPasswordCredentialMutationDigestV1(mutation),
     };
-    const built = buildE2eeAccountPasswordChangeRequestV1({
+    const built = await buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret, expectedEnvelope: envelope,
@@ -182,12 +187,33 @@ describe('Account Security request schemas', () => {
       decodePasswordCredentialFieldV1(built.proof.publicKey),
     )).toBe(true);
 
+    const enrolled = await buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
+      action: 'recover', expectedCredentialRevision: 4,
+      accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
+      recoverySecret, expectedEnvelope: envelope,
+      expectedAudience: challenge.audience,
+      preparation: { targetCredential, challenge, proofSuite: 'ml-dsa-65' },
+    });
+    expect(enrolled.targetCredential).toEqual(targetCredential);
+    expect(enrolled.proof).toMatchObject({
+      proofSuite: 'ml-dsa-65',
+      publicKey: envelope.accountSigningPublicKey,
+    });
+    const locator = decodePasswordCredentialFieldV1(envelope.accountSigningPublicKey);
+    expect(await verifyAccountMlDsa65(
+      createPasswordMutationChallengeSigningInputV3(challenge, locator),
+      decodePasswordCredentialFieldV1(enrolled.proof.signature),
+      await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)),
+    )).toBe(true);
+
     const enrollmentMutation = {
       v: 1 as const, action: 'connect' as const, accountId: 'account-1',
       expectedCredentialRevision: null, normalizedNativeEmail: 'person@example.test',
       newCredentialDigest: createPasswordCredentialTargetDigestV1(targetCredential),
     };
-    const enrollment = buildE2eeAccountPasswordEnrollRequestV1({
+    const enrollment = await buildE2eeAccountPasswordEnrollRequestV1({
+      randomBytes: randomBytes,
       email: 'person@example.test',
       verificationToken: 'A'.repeat(43),
       accountId: 'account-1',
@@ -211,7 +237,8 @@ describe('Account Security request schemas', () => {
       targetCredential,
     });
 
-    expect(() => buildE2eeAccountPasswordChangeRequestV1({
+    await expect(buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret, expectedEnvelope: envelope,
@@ -223,10 +250,11 @@ describe('Account Security request schemas', () => {
         },
         challenge,
       },
-    })).toThrow('password_credential_preparation_inconsistent');
+    })).rejects.toThrow('password_credential_preparation_inconsistent');
 
     // Same Home, reached through another address: the proof is still produced.
-    const builtOverLan = buildE2eeAccountPasswordChangeRequestV1({
+    const builtOverLan = await buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret, expectedEnvelope: envelope,
@@ -235,20 +263,22 @@ describe('Account Security request schemas', () => {
     });
     expect(builtOverLan.proof).toEqual(built.proof);
 
-    expect(() => buildE2eeAccountPasswordChangeRequestV1({
+    await expect(buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret, expectedEnvelope: envelope,
       expectedAudience: { ...challenge.audience, serverIdentityId: 'srv_other' },
       preparation: { targetCredential, challenge },
-    })).toThrow('password_credential_challenge_identity_mismatch');
+    })).rejects.toThrow('password_credential_challenge_identity_mismatch');
 
-    expect(() => buildE2eeAccountPasswordChangeRequestV1({
+    await expect(buildE2eeAccountPasswordChangeRequestV1({
+      randomBytes: randomBytes,
       action: 'recover', expectedCredentialRevision: 4,
       accountId: 'account-1', normalizedNativeEmail: 'person@example.test',
       recoverySecret: new Uint8Array(32), expectedEnvelope: envelope,
       expectedAudience: challenge.audience,
       preparation: { targetCredential, challenge: { ...challenge, expectedAccountId: 'account-2' } },
-    })).toThrow('password_credential_challenge_operation_mismatch');
+    })).rejects.toThrow('password_credential_challenge_operation_mismatch');
   });
 });

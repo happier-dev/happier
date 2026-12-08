@@ -1,39 +1,59 @@
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
-import type { ReviewCommentListResponseV1, ReviewCommentGetResponseV1, ReviewCommentTransitionResponseV1 } from '@happier-dev/protocol/reviews/comments/actions';
-import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, type ReviewCommentListResponseV1, type ReviewCommentGetResponseV1, type ReviewCommentTransitionResponseV1, type ReviewCommentBulkTransitionResponseV1 } from '@happier-dev/protocol/reviews/comments/actions';
+import type { ReviewCommentScopeV1, ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { matchesReviewCommentListFilters } from '@happier-dev/protocol/reviews/comments/queries';
+import { readReviewFindingDecisionV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 import { randomUUID } from '@/platform/randomUUID';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import type { ReviewCommentUiActionExecutor } from './api';
+import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 
 /**
  * The durable `ReviewComment`s one review run materialized, shared by every surface that shows that
  * review (its transcript card, its run pane). A finding's decision lives only in its comment: this
- * module reads it with `reviews.comments.list` and writes it with `reviews.comments.transition`
- * (CAS), so a decision made in one place is the decision every other place shows.
+ * module reads it with `reviews.comments.list` and writes single or selected decisions with
+ * `reviews.comments.transition` / `reviews.comments.bulkTransition` (CAS), so every surface agrees.
  *
  * Every entry belongs to the exact Home and Account the review was opened under: reads and writes
  * go through the one Action front door bound to that Home with that Account expected, so a review
  * of another Home never reaches the focused one, and work captured under an Account that is no
  * longer the Home's is refused instead of sent as someone else.
  *
- * It is also where every confirmed ReviewComment write in the UI is announced
- * (`recordReviewCommentWrites`): the SCM review panel keeps its own list of the comments it shows,
- * and the two would otherwise drift apart until one of them reloads.
+ * SCM panels, native Reviews and retained run adapters consume these same windows and confirmed
+ * writes. Different selectors can hold the same comment; its revision and pending decision agree.
  */
 export type ReviewRunCommentsTarget = Readonly<{
     scope: ServerAccountScope;
-    sessionId: string;
-    runId: string;
-}>;
+    reviewId?: string;
+    sessionId?: string;
+    runId?: string;
+    projectId?: string;
+    workspace?: ReviewCommentScopeV1['workspace'];
+    workspaceId?: string;
+} & ({ reviewId: string } | { sessionId: string } | { projectId: string }
+    | { workspace: NonNullable<ReviewCommentScopeV1['workspace']> } | { workspaceId: string })>;
+
+/** The materializer's typed comment reference supplies native Review identity; old runs remain unbound. */
+export function reviewRunCommentsTargetFromFindings(payload: Readonly<{
+    runRef: Readonly<{ runId: string }>;
+    findings: readonly Readonly<{ comment?: Readonly<{ reviewId?: string }> }>[];
+}>): Readonly<{ runId: string; reviewId?: string }> {
+    const reviewId = payload.findings.find(finding => finding.comment?.reviewId)?.comment?.reviewId;
+    return { runId: payload.runRef.runId, ...(reviewId ? { reviewId } : {}) };
+}
 
 export type ReviewRunCommentsSnapshot = Readonly<{
     status: 'idle' | 'loading' | 'loaded' | 'failed';
     comments: readonly ReviewCommentV1[];
+    cursor: string | null;
+    loadingMore: boolean;
+    loadMoreFailed: boolean;
     /** Decisions sent but not yet confirmed, by comment id; shown the moment they are made. */
     pending: Readonly<Record<string, ReviewTriageStatus>>;
 }>;
@@ -42,48 +62,66 @@ type Entry = {
     target: ReviewRunCommentsTarget;
     snapshot: ReviewRunCommentsSnapshot;
     inFlight: Promise<void> | null;
-    /** Decisions for one comment are written one after another so each carries the latest revision. */
-    writeChains: Map<string, Promise<void>>;
+    controller: AbortController | null;
     listeners: Set<() => void>;
 };
+type CommentWriteChain = { write: Promise<void>; pending: ReviewTriageStatus | undefined };
 
-const EMPTY_SNAPSHOT: ReviewRunCommentsSnapshot = Object.freeze({ status: 'idle', comments: [], pending: {} });
+export const EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT: ReviewRunCommentsSnapshot = Object.freeze({ status: 'idle', comments: [], pending: {}, cursor: null, loadingMore: false, loadMoreFailed: false });
 const entries = new Map<string, Entry>();
-const writeListeners = new Set<(comments: readonly ReviewCommentV1[], scope: ServerAccountScope) => void>();
+/** One write chain per canonical comment, even when different selectors hold it. */
+const writeChains = new Map<string, CommentWriteChain>();
 let frontDoor: ReturnType<typeof createFrontDoorActionExecute> | null = null;
 
 /** The review-comment Actions for one exact Home, refused unless that Home still signs in as the Account. */
-function scopedExecutor(scope: ServerAccountScope): ReviewCommentUiActionExecutor {
+export function createReviewCommentExecutor(scope: ServerAccountScope, openedContent?: OpenedArtifactViewContent): ReviewCommentUiActionExecutor {
     frontDoor ??= createFrontDoorActionExecute();
     const execute = frontDoor;
     return async (actionId, input, options) => {
-        const result = await execute(actionId, input, {
+        // Only the first list borrows the Artifact codec. The comments Action
+        // still goes through its own admission and authenticated HTTP request.
+        const opened = actionId === 'reviews.comments.list' ? openedContent : undefined;
+        if (opened) openedContent = undefined;
+        const read = opened ? createFrontDoorActionExecute(undefined, { openedReviewCommentListContent: opened }) : execute;
+        const result = await read(actionId, input, {
             surface: 'ui',
             serverId: scope.serverId,
             expectedAccountId: scope.accountId,
             ...(options?.signal ? { signal: options.signal } : {}),
         });
-        if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+        if (!result.ok) throw createActionExecuteFailureError(result);
         return result.result;
     };
 }
 
-function resolveExecutor(scope: ServerAccountScope, execute?: ReviewCommentUiActionExecutor): ReviewCommentUiActionExecutor {
-    return execute ?? scopedExecutor(scope);
+export function resolveReviewCommentExecutor(scope: ServerAccountScope, execute?: ReviewCommentUiActionExecutor): ReviewCommentUiActionExecutor {
+    return execute ?? createReviewCommentExecutor(scope);
+}
+
+function queryOf(target: ReviewRunCommentsTarget) {
+    return {
+        ...(target.reviewId ? { reviewId: target.reviewId } : target.sessionId ? { sessionId: target.sessionId }
+            : target.workspace ? { workspace: target.workspace } : { projectId: target.projectId, workspaceId: target.workspaceId }),
+        ...(target.runId ? { runId: target.runId } : {}),
+    };
 }
 
 function keyOf(target: ReviewRunCommentsTarget): string {
-    return `${serverAccountScopeKeySuffix(target.scope)}\u0000${target.sessionId}\u0000${target.runId}`;
+    return `${serverAccountScopeKeySuffix(target.scope)}\u0000${JSON.stringify(queryOf(target))}`;
 }
 
 function entryFor(target: ReviewRunCommentsTarget): Entry {
     const key = keyOf(target);
     let entry = entries.get(key);
     if (!entry) {
-        entry = { target, snapshot: EMPTY_SNAPSHOT, inFlight: null, writeChains: new Map(), listeners: new Set() };
+        entry = { target, snapshot: EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT, inFlight: null, controller: null, listeners: new Set() };
         entries.set(key, entry);
     }
     return entry;
+}
+
+function commentWriteKey(scope: ServerAccountScope, commentId: string): string {
+    return `${serverAccountScopeKeySuffix(scope)}\u0000${commentId}`;
 }
 
 function publish(entry: Entry, next: ReviewRunCommentsSnapshot): void {
@@ -97,9 +135,16 @@ function publish(entry: Entry, next: ReviewRunCommentsSnapshot): void {
         });
         next = { ...next, comments: comments.length === previous.comments.length
             && comments.every((comment, index) => comment === previous.comments[index]) ? previous.comments : comments };
+        const pending: Record<string, ReviewTriageStatus> = {};
+        for (const comment of next.comments) {
+            const decision = writeChains.get(commentWriteKey(entry.target.scope, comment.id))?.pending;
+            if (decision) pending[comment.id] = decision;
+        }
+        next = { ...next, pending };
     }
     if (next.pending !== previous.pending && sameStrictJsonValue(next.pending, previous.pending)) next = { ...next, pending: previous.pending };
-    if (next.status === previous.status && next.comments === previous.comments && next.pending === previous.pending) return;
+    if (next.status === previous.status && next.comments === previous.comments && next.pending === previous.pending
+        && next.cursor === previous.cursor && next.loadingMore === previous.loadingMore && next.loadMoreFailed === previous.loadMoreFailed) return;
     entry.snapshot = next;
     for (const listener of entry.listeners) listener();
 }
@@ -115,52 +160,53 @@ function upsert(entry: Entry, comment: ReviewCommentV1): void {
 }
 
 /** Reconciles confirmed server revisions across loaded runs holding the same canonical comment. */
-function updateHeldReviewComments(comments: readonly ReviewCommentV1[], scope: ServerAccountScope): void {
+export function recordReviewCommentReads(comments: readonly ReviewCommentV1[], scope: ServerAccountScope): void {
     for (const comment of comments) {
-        if (!comment.sessionId || !comment.runId) continue;
         // A comment id is Home-local, even when both Homes sign in as the same Account.
         const holding: Entry[] = [];
         let latest = comment;
         for (const entry of entries.values()) {
             const { target } = entry;
-            if (target.sessionId !== comment.sessionId) continue;
-            if (target.runId !== comment.runId && !entry.snapshot.comments.some((held) => held.id === comment.id)) continue;
-            if (!areServerAccountScopesEqual(target.scope, scope) || target.scope.accountId !== comment.accountId || entry.snapshot.status === 'idle') continue;
+            if (!areServerAccountScopesEqual(target.scope, scope) || entry.snapshot.status === 'idle') continue;
+            const held = entry.snapshot.comments.find(item => item.id === comment.id);
+            if (!held && !matchesReviewCommentListFilters(comment, { ...queryOf(target), states: [], includeHistory: true, limit: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 })) continue;
             holding.push(entry);
-            const held = entry.snapshot.comments.find((item) => item.id === comment.id);
             if (held && held.serverRevision > latest.serverRevision) latest = held;
         }
         for (const entry of holding) upsert(entry, latest);
     }
 }
 
-/** Announces a confirmed write to loaded runs and other scoped comment surfaces. */
+/** Reconciles a confirmed write through the same windows that own reads and pending decisions. */
 export function recordReviewCommentWrites(comments: readonly ReviewCommentV1[], scope: ServerAccountScope): void {
-    if (comments.length === 0) return;
-    updateHeldReviewComments(comments, scope);
-    for (const listener of writeListeners) listener(comments, scope);
+    recordReviewCommentReads(comments, scope);
 }
 
-/** Every ReviewComment write any UI surface confirmed, so a surface keeping its own list can follow. */
-export function subscribeReviewCommentWrites(scope: ServerAccountScope, listener: (comments: readonly ReviewCommentV1[]) => void): () => void {
-    const scopedListener = (comments: readonly ReviewCommentV1[], writtenScope: ServerAccountScope) => {
-        if (areServerAccountScopesEqual(scope, writtenScope)) listener(comments);
-    };
-    writeListeners.add(scopedListener);
-    return () => {
-        writeListeners.delete(scopedListener);
-    };
-}
 
-function setPending(entry: Entry, commentId: string, decision: ReviewTriageStatus | null): void {
-    const pending = { ...entry.snapshot.pending };
-    if (decision) pending[commentId] = decision;
-    else delete pending[commentId];
-    publish(entry, { ...entry.snapshot, pending });
+function setPending(entry: Entry, commentIds: readonly string[], decision: ReviewTriageStatus | null): void {
+    for (const id of commentIds) writeChains.get(commentWriteKey(entry.target.scope, id))!.pending = decision ?? undefined;
+    const selected = new Set(commentIds);
+    for (const held of entries.values()) {
+        if (!areServerAccountScopesEqual(held.target.scope, entry.target.scope)) continue;
+        const ids = held === entry ? commentIds : held.snapshot.comments.filter(comment => selected.has(comment.id)).map(comment => comment.id);
+        if (ids.length === 0) continue;
+        const pending = { ...held.snapshot.pending };
+        for (const id of ids) {
+            if (decision) pending[id] = decision;
+            else delete pending[id];
+        }
+        publish(held, { ...held.snapshot, pending });
+    }
 }
 
 export function readReviewRunComments(target: ReviewRunCommentsTarget): ReviewRunCommentsSnapshot {
-    return entries.get(keyOf(target))?.snapshot ?? EMPTY_SNAPSHOT;
+    return entries.get(keyOf(target))?.snapshot ?? EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT;
+}
+
+/** A pushed read failed; retain the last good rows for the person's explicit refresh. */
+export function markReviewRunCommentsFailed(target: ReviewRunCommentsTarget): void {
+    const entry = entryFor(target);
+    publish(entry, { ...entry.snapshot, status: 'failed' });
 }
 
 export function subscribeReviewRunComments(target: ReviewRunCommentsTarget, listener: () => void): () => void {
@@ -168,6 +214,14 @@ export function subscribeReviewRunComments(target: ReviewRunCommentsTarget, list
     entry.listeners.add(listener);
     return () => {
         entry.listeners.delete(listener);
+        if (entry.listeners.size === 0) {
+            entry.controller?.abort();
+            entry.controller = null;
+            entry.inFlight = null;
+            // Finite admitted writes retain their own entry until settlement; closed windows
+            // retain neither decrypted rows nor a cache slot. Reopening starts a current read.
+            if (entries.get(keyOf(target)) === entry) entries.delete(keyOf(target));
+        }
     };
 }
 
@@ -175,38 +229,55 @@ export function subscribeReviewRunComments(target: ReviewRunCommentsTarget, list
  * Loads (or reloads) the run's comments. Concurrent callers share one request; the last known
  * comments stay visible while it runs.
  */
-export function loadReviewRunComments(params: ReviewRunCommentsTarget & Readonly<{
+type LoadParams = ReviewRunCommentsTarget & Readonly<{
     execute?: ReviewCommentUiActionExecutor;
     /** Materialization may reference a canonical comment first created by another review round. */
     commentIds?: readonly string[];
-}>): Promise<void> {
+}>;
+
+export function loadReviewRunComments(params: LoadParams): Promise<void> {
+    return loadReviewRunCommentsPage(params);
+}
+
+/** Explicit continuation reads one candidate page, retaining its cursor on failure. */
+export function loadMoreReviewRunComments(params: LoadParams): Promise<void> {
+    const entry = entryFor(params);
+    if (entry.inFlight) return entry.inFlight;
+    return entry.snapshot.cursor ? loadReviewRunCommentsPage(params, entry.snapshot.cursor) : Promise.resolve();
+}
+
+function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise<void> {
     const entry = entryFor(params);
     if (entry.inFlight) return params.commentIds?.length
         ? entry.inFlight.then(() => ensureReviewRunComments(params))
         : entry.inFlight;
-    const execute = resolveExecutor(params.scope, params.execute);
+    const execute = resolveReviewCommentExecutor(params.scope, params.execute);
+    const controller = new AbortController();
+    entry.controller = controller;
     const revisionsBeforeRead = new Map(entry.snapshot.comments.map((comment) => [comment.id, comment.serverRevision]));
-    if (entry.snapshot.status === 'idle') publish(entry, { ...entry.snapshot, status: 'loading' });
+    if (entry.snapshot.status === 'idle' || entry.snapshot.status === 'failed') publish(entry, { ...entry.snapshot, status: 'loading' });
+    if (cursor) publish(entry, { ...entry.snapshot, loadingMore: true, loadMoreFailed: false });
     const run = (async () => {
         try {
-            const comments: ReviewCommentV1[] = [];
-            let cursor: string | undefined;
-            do {
-                const page = await execute('reviews.comments.list', {
-                    sessionId: params.sessionId,
-                    runId: params.runId,
-                    includeHistory: true,
-                    ...(cursor ? { cursor } : {}),
-                }) as ReviewCommentListResponseV1;
-                comments.push(...page.items);
-                cursor = page.cursor ?? undefined;
-            } while (cursor);
-            for (const commentId of new Set(params.commentIds)) {
-                if (comments.some((comment) => comment.id === commentId)) continue;
-                const result = await execute('reviews.comments.get', { commentId, includeHistory: true }) as ReviewCommentGetResponseV1;
-                if (result.comment.sessionId !== params.sessionId) throw new Error('review_comment_reference_scope_mismatch');
-                comments.push(result.comment);
-            }
+            const page = await execute('reviews.comments.list', {
+                ...queryOf(params),
+                includeHistory: true,
+                limit: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1,
+                ...(cursor ? { cursor } : {}),
+            }, { signal: controller.signal }) as ReviewCommentListResponseV1;
+            if (controller.signal.aborted) return;
+            const comments = cursor ? [...entry.snapshot.comments, ...page.items] : [...page.items];
+            // Native run lists are selected by canonical appearances, including reused earlier-round comments.
+            // Only legacy unbound runs need their historical per-reference adapter.
+            const heldIds = new Set(comments.map(comment => comment.id));
+            const references = await Promise.all([...new Set(params.reviewId ? [] : params.commentIds)]
+                .filter(commentId => !heldIds.has(commentId)).map(async commentId => {
+                    const result = await execute('reviews.comments.get', { commentId, includeHistory: true }, { signal: controller.signal }) as ReviewCommentGetResponseV1;
+                    if (result.comment.sessionId !== params.sessionId) throw new Error('review_comment_reference_scope_mismatch');
+                    return result.comment;
+                }));
+            if (controller.signal.aborted) return;
+            comments.push(...references);
             const latest = new Map(comments.map((comment) => [comment.id, comment]));
             for (const confirmed of entry.snapshot.comments) {
                 const returned = latest.get(confirmed.id);
@@ -215,15 +286,21 @@ export function loadReviewRunComments(params: ReviewRunCommentsTarget & Readonly
                     latest.set(confirmed.id, confirmed);
                 }
             }
-            publish(entry, { ...entry.snapshot, status: 'loaded', comments: [...latest.values()] });
+            publish(entry, { ...entry.snapshot, status: 'loaded', comments: [...latest.values()],
+                cursor: page.cursor ?? null, loadingMore: false, loadMoreFailed: false });
             // A canonical reference can be held by several reviewer runs. A confirmed read is
             // just as authoritative as a write response; no loaded copy may keep an older revision.
-            updateHeldReviewComments(entry.snapshot.comments, params.scope);
+            recordReviewCommentReads(entry.snapshot.comments, params.scope);
         } catch (cause) {
-            publish(entry, { ...entry.snapshot, status: entry.snapshot.status === 'loaded' ? 'loaded' : 'failed' });
+            if (controller.signal.aborted) return;
+            publish(entry, { ...entry.snapshot, status: cursor ? entry.snapshot.status : 'failed',
+                loadingMore: false, loadMoreFailed: Boolean(cursor) });
             throw new Error('review_run_comments_unavailable', { cause });
         } finally {
-            entry.inFlight = null;
+            if (entry.controller === controller) {
+                entry.controller = null;
+                entry.inFlight = null;
+            }
         }
     })();
     entry.inFlight = run;
@@ -237,14 +314,14 @@ export function ensureReviewRunComments(params: ReviewRunCommentsTarget & Readon
 }>): Promise<void> {
     const entry = entryFor(params);
     if (entry.inFlight) return loadReviewRunComments(params);
-    if (entry.snapshot.status === 'loaded' && !params.commentIds?.some((id) => !entry.snapshot.comments.some((comment) => comment.id === id))) return Promise.resolve();
+    if (entry.snapshot.status === 'loaded' && (params.reviewId || !params.commentIds?.some((id) => !entry.snapshot.comments.some((comment) => comment.id === id)))) return Promise.resolve();
     return loadReviewRunComments(params);
 }
 
 /**
  * Records a finding's decision on its comment. Resolves `true` once the server confirms it; on a
- * conflict or failure the comments are reloaded (so the latest decision shows) and it resolves
- * `false`.
+ * conflict or failure the comments are reloaded (so the latest decision shows), then the original
+ * failure reaches the caller. The write queue remains available for its next decision.
  */
 export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonly<{
     commentId: string;
@@ -252,40 +329,116 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
     execute?: ReviewCommentUiActionExecutor;
 }>): Promise<boolean> {
     const entry = entryFor(params);
-    const execute = resolveExecutor(params.scope, params.execute);
-    setPending(entry, params.commentId, params.decision);
-    const previous = entry.writeChains.get(params.commentId) ?? Promise.resolve();
-    let confirmed = false;
+    const execute = resolveReviewCommentExecutor(params.scope, params.execute);
+    const writeKey = commentWriteKey(params.scope, params.commentId);
+    const previous = writeChains.get(writeKey)?.write ?? Promise.resolve();
+    const chain: CommentWriteChain = { write: previous, pending: params.decision };
+    writeChains.set(writeKey, chain);
+    setPending(entry, [params.commentId], params.decision);
     const write = previous.then(async () => {
         const comment = entry.snapshot.comments.find((item) => item.id === params.commentId);
         try {
             if (!comment) throw new Error('review_comment_reference_unavailable');
-            if (comment.reviewTriageStatus === params.decision) {
-                confirmed = true;
-                return;
-            }
-            const response = await execute('reviews.comments.transition', buildReviewTriageTransitionRequestV1({
+            const request = buildReviewTriageTransitionRequestV1({
                 comment,
                 decision: params.decision,
                 clientMutationId: `review-finding-decision:${randomUUID()}`,
-            })) as ReviewCommentTransitionResponseV1;
+            });
+            const sameDecision = readReviewFindingDecisionV1(comment.reviewTriageStatus, comment.state) === params.decision
+                || (params.decision === 'needs_refinement' && comment.reviewTriageStatus === params.decision);
+            if (sameDecision && request.toState === comment.state) {
+                return;
+            }
+            const response = await execute('reviews.comments.transition', request) as ReviewCommentTransitionResponseV1;
             upsert(entry, response.comment);
             recordReviewCommentWrites([response.comment], params.scope);
-            confirmed = true;
-        } catch {
-            await loadReviewRunComments({ ...entry.target, execute }).catch(() => undefined);
+        } catch (error) {
+            if (entries.has(keyOf(entry.target))) await loadReviewRunComments({ ...entry.target, execute }).catch(() => undefined);
+            throw error;
         } finally {
             // A later decision for the same comment owns the pending value once it has been made.
-            if (entry.snapshot.pending[params.commentId] === params.decision) setPending(entry, params.commentId, null);
+            if (writeChains.get(writeKey) === chain) {
+                setPending(entry, [params.commentId], null);
+                writeChains.delete(writeKey);
+            }
         }
     });
-    entry.writeChains.set(params.commentId, write);
-    return write.then(() => confirmed);
+    // Failed writes settle this caller, while later decisions still enter the same queue.
+    chain.write = write.catch(() => undefined);
+    return write.then(() => true);
+}
+
+export type ReviewFindingBulkDecisionResult = Readonly<{ updated: readonly string[]; failed: readonly string[]; failure?: ActionExecuteFailure }>;
+
+/** Selected roots share the same per-comment write chains and confirmed windows as a single decision. */
+export function decideReviewRunFindings(params: ReviewRunCommentsTarget & Readonly<{
+    commentIds: readonly string[];
+    decision: ReviewTriageStatus;
+    execute?: ReviewCommentUiActionExecutor;
+}>): Promise<ReviewFindingBulkDecisionResult> {
+    const entry = entryFor(params);
+    const execute = resolveReviewCommentExecutor(params.scope, params.execute);
+    const ids = [...new Set(params.commentIds)];
+    const previous = ids.map(id => writeChains.get(commentWriteKey(params.scope, id))?.write ?? Promise.resolve());
+    const chains = ids.map(id => {
+        const chain: CommentWriteChain = { write: Promise.resolve(), pending: params.decision };
+        writeChains.set(commentWriteKey(params.scope, id), chain);
+        return chain;
+    });
+    setPending(entry, ids, params.decision);
+    const write = Promise.all(previous).then(async () => {
+        const updated = new Set<string>();
+        const groups = new Map<string, { request: ReturnType<typeof buildReviewTriageTransitionRequestV1>; ids: string[]; revisions: Record<string, number> }>();
+        const commentsById = new Map(entry.snapshot.comments.map(comment => [comment.id, comment]));
+        for (const id of ids) {
+            const comment = commentsById.get(id);
+            if (!comment) continue;
+            const request = buildReviewTriageTransitionRequestV1({ comment, decision: params.decision,
+                clientMutationId: `review-finding-decision:${randomUUID()}` });
+            const sameDecision = readReviewFindingDecisionV1(comment.reviewTriageStatus, comment.state) === params.decision
+                || (params.decision === 'needs_refinement' && comment.reviewTriageStatus === params.decision);
+            if (sameDecision && request.toState === comment.state) { updated.add(id); continue; }
+            const { commentId: _id, expectedServerRevision: _revision, clientMutationId: _mutation, ...shared } = request;
+            const key = JSON.stringify(shared);
+            let group = groups.get(key);
+            if (!group) { group = { request, ids: [], revisions: {} }; groups.set(key, group); }
+            group.ids.push(id);
+            group.revisions[id] = comment.serverRevision;
+        }
+        let reload = false;
+        let failure: ActionExecuteFailure | null = null;
+        try {
+            const failures = await Promise.all([...groups.values()].map(async group => {
+                const { commentId: _id, expectedServerRevision: _revision, ...request } = group.request;
+                try {
+                    const result = await execute('reviews.comments.bulkTransition', { ...request,
+                        commentIds: group.ids, expectedServerRevisions: group.revisions }) as ReviewCommentBulkTransitionResponseV1;
+                    recordReviewCommentWrites(result.updated, params.scope);
+                    for (const comment of result.updated) updated.add(comment.id);
+                } catch (error) {
+                    reload = true;
+                    return readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
+                }
+                return null;
+            }));
+            failure = failures.find(item => item !== null) ?? null;
+            if (reload && entries.has(keyOf(entry.target))) await loadReviewRunComments({ ...entry.target, execute }).catch(() => undefined);
+            return { updated: ids.filter(id => updated.has(id)), failed: ids.filter(id => !updated.has(id)),
+                ...(failure ? { failure } : {}) };
+        } finally {
+            const settled = ids.filter((id, index) => writeChains.get(commentWriteKey(params.scope, id)) === chains[index]);
+            setPending(entry, settled, null);
+            for (const id of settled) writeChains.delete(commentWriteKey(params.scope, id));
+        }
+    });
+    for (const chain of chains) chain.write = write.then(() => undefined, () => undefined);
+    return write;
 }
 
 /** Test seam: forget every run's comments. */
 export function resetReviewRunCommentsForTests(): void {
+    for (const entry of entries.values()) entry.controller?.abort();
     entries.clear();
-    writeListeners.clear();
+    writeChains.clear();
     frontDoor = null;
 }

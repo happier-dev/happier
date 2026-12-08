@@ -74,6 +74,28 @@ function createAdoption(): ProviderAccountUsageAdoptionV1 {
 }
 
 describe('native Agent account-usage host owner', () => {
+    it.each([
+        ['muse-account', 'happier.agent.muse/muse-account'],
+        ['acme.account/usage', 'acme.account/usage'],
+        ['openai-codex', 'happier.agent.codex/openai-codex'],
+        ['anthropic', 'happier.agent.claude/anthropic'],
+    ])('resolves and publishes the selected account for local, qualified and released service address %s', async (address, serviceId) => {
+        notifySnapshot.mockResolvedValue({ ok: true, result: { status: 'snapshot_advanced' } });
+        const service = createNativeAgentAccountUsageService({
+            pluginId: 'happier.agent.muse', sessionId: 'session-1', signal: new AbortController().signal,
+            session: { getMetadataSnapshot: () => ({ path: '/workspace', host: 'test-host', homeDir: '/home/test',
+                happyHomeDir: '/home/test/.happier', happyLibDir: '/home/test/.happier/lib', happyToolsDir: '/home/test/.happier/tools' }) },
+        });
+        const source = { serviceId: address, env: {
+            HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{ kind: 'profile', serviceId, profileId: 'selected' }]),
+        } };
+        expect(await service.resolveSourceContext(source)).toEqual({ serviceId, profileId: 'selected', bindingKind: 'profile' });
+        expect(await service.recordSnapshot({ sessionId: 'session-1', snapshot: createSnapshot(), source })).toEqual({ status: 'recorded' });
+        expect(notifySnapshot).toHaveBeenCalledWith(expect.objectContaining({
+            source: { serviceId, profileId: 'selected', bindingKind: 'profile' }, deriveCredentialFingerprintFromSource: true,
+        }), expect.anything());
+    });
+
     it('preserves recovery presentation while retaining action inventory and rejecting malformed details', () => {
         const recoveryCreditDetails = { grant: { remainingCount: 2, appliesToProviderLimitIds: ['weekly'], unavailableReason: 'cooldown' as const } };
         const recoveryCredits = { availableCount: 0, credits: [{ id: 'grant', kind: 'usage_limit_reset' as const, status: 'unknown' as const }] };
@@ -425,6 +447,62 @@ describe('native Agent account-usage host owner', () => {
             status: 'rejected',
             reason: 'daemon_rejected',
         });
+    });
+
+    it('retries an unreachable daemon and settles its pending observation after recovery', async () => {
+        vi.useFakeTimers();
+        const controller = new AbortController();
+        notifySnapshot.mockResolvedValueOnce({ error: 'No daemon running, no state file found' })
+            .mockResolvedValue({ ok: true, result: { status: 'snapshot_advanced' } });
+        const service = createNativeAgentAccountUsageService({
+            sessionId: 'session-1', signal: controller.signal,
+            session: { getMetadataSnapshot: () => ({ path: '/workspace', host: 'test-host', homeDir: '/home/test',
+                happyHomeDir: '/home/test/.happier', happyLibDir: '/home/test/.happier/lib', happyToolsDir: '/home/test/.happier/tools' }) },
+        });
+        try {
+            await expect(service.recordSnapshot({ sessionId: 'session-1', snapshot: createSnapshot() }))
+                .resolves.toEqual({ status: 'unavailable', reason: 'daemon_unavailable' });
+
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(notifySnapshot).toHaveBeenCalledTimes(2);
+            expect(notifySnapshot.mock.calls[1]?.[0]).toEqual(notifySnapshot.mock.calls[0]?.[0]);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(notifySnapshot).toHaveBeenCalledTimes(2);
+        } finally {
+            controller.abort();
+            vi.useRealTimers();
+        }
+    });
+
+    it('settles a refused intake without automatic retries and accepts a later observation', async () => {
+        vi.useFakeTimers();
+        const controller = new AbortController();
+        notifySnapshot.mockResolvedValue({
+            error: 'Request failed: /provider-account-usage-snapshot, HTTP 503',
+            errorCode: 'provider_account_usage_snapshot_intake_failed',
+            response: { ok: false, errorCode: 'provider_account_usage_snapshot_intake_failed' },
+        });
+        const service = createNativeAgentAccountUsageService({
+            sessionId: 'session-1', signal: controller.signal,
+            session: { getMetadataSnapshot: () => ({ path: '/workspace', host: 'test-host', homeDir: '/home/test',
+                happyHomeDir: '/home/test/.happier', happyLibDir: '/home/test/.happier/lib', happyToolsDir: '/home/test/.happier/tools' }) },
+        });
+        try {
+            const result = await service.recordSnapshot({ sessionId: 'session-1', snapshot: createSnapshot() });
+
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(notifySnapshot).toHaveBeenCalledTimes(1);
+            expect(result).toEqual({ status: 'rejected', reason: 'daemon_rejected' });
+
+            notifySnapshot.mockResolvedValue({ ok: true, result: { status: 'snapshot_advanced' } });
+            await expect(service.recordSnapshot({ sessionId: 'session-1',
+                snapshot: { ...createSnapshot(), observedAtMs: 2, fetchedAtMs: 2 },
+            })).resolves.toEqual({ status: 'recorded' });
+            expect(notifySnapshot).toHaveBeenCalledTimes(2);
+        } finally {
+            controller.abort();
+            vi.useRealTimers();
+        }
     });
 
     it('validates adoption at the session owner and fences work after retirement', async () => {

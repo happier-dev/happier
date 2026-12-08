@@ -1,15 +1,16 @@
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata, type LinkedExternalSessionV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import type { ExternalSessionAgentId } from '@happier-dev/protocol';
 import type { BundledAgentId } from './types.js';
 import { AGENT_IDS } from './types.js';
-import { isLegacyConfiguredBackendSentinelId } from './compat/legacyConfiguredBackend.js';
+import { isLegacyConfiguredBackendSentinelId, readLegacyConfiguredBackendIdFromMetadata } from './compat/legacyConfiguredBackend.js';
 import { getAgentResumeConfig } from './manifest.js';
 import { resolveCanonicalAgentIdFromFlavor } from './resolveAgentIdFromFlavor.js';
-import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { AgentExecutionTargetV1Schema, isCustomAcpAgentContributionIdentityV1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { agentRoutingIdAddressesContributionIdentityV1, buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from './generated/agentIds.js';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -21,6 +22,32 @@ function hasNonEmptyStringField(metadata: Record<string, unknown>, key: string):
   const raw = metadata[key];
   if (typeof raw !== 'string') return false;
   return raw.trim().length > 0;
+}
+
+const BUNDLED_AGENT_ID_BY_CONTRIBUTION_KEY: ReadonlyMap<string, BundledAgentId> = new Map(
+  AGENT_IDS.map((agentId) => {
+    const bundled = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId];
+    return [`${bundled.pluginId}\0${bundled.localId}`, agentId] as const;
+  }),
+);
+
+/** Exact generated identity; a coincident local id never selects a bundled Agent. */
+export function resolveBundledAgentIdFromContributionIdentity(identity: unknown): BundledAgentId | null {
+  if (!identity || typeof identity !== 'object' || Array.isArray(identity)) return null;
+  const record = identity as Record<string, unknown>;
+  if (!Object.hasOwn(record, 'pluginId') || !Object.hasOwn(record, 'localId')) return null;
+  const { pluginId, localId } = record;
+  if (typeof pluginId !== 'string' || typeof localId !== 'string') return null;
+  const matched = BUNDLED_AGENT_ID_BY_CONTRIBUTION_KEY.get(`${pluginId}\0${localId}`);
+  if (!matched) return null;
+  // Preserve PluginContributionIdentityV1Schema closed-object contract without re-running Zod on every lookup.
+  return Object.keys(record).length === 2 ? matched : null;
+}
+
+/** Normalize the qualified spelling of a bundled Agent for comparison with its host routing id. */
+export function normalizeBundledAgentRoutingId(agentId: string): string {
+  if (!agentId.includes('/')) return agentId;
+  return resolveBundledAgentIdFromContributionIdentity(parseQualifiedPluginContributionKey(agentId)) ?? agentId;
 }
 
 /**
@@ -70,14 +97,15 @@ export function resolveDeclaredAgentIdFromSessionMetadata(
 }
 
 /** Which evidence tier decided the Agent identity carried by Session metadata. */
-export type SessionMetadataAgentIdentityBasis = 'declared' | 'flavor' | 'vendorResumeKey' | 'none';
+export type SessionMetadataAgentIdentityBasis = 'declared' | 'flavor' | 'vendorResumeKey' | 'birth' | 'none';
 
 /**
  * Canonical Agent-identity reading of Session metadata.
  *
  * Precedence is authority-ordered, not evidence-counting: a declared runtime or
- * linked-external identity wins, then `flavor`, and only when neither exists may
- * a flat vendor resume key infer identity. Several non-empty flat keys with no
+ * linked-external identity wins, then `flavor`, then a flat vendor resume key.
+ * Only before a runtime identity exists can the committed birth select its Agent.
+ * Several non-empty flat keys with no
  * higher authority are ambiguous and fail closed rather than silently selecting
  * the first Agent in catalog order.
  *
@@ -125,7 +153,9 @@ export function resolveSessionMetadataAgentIdentity(metadata: unknown, admittedL
     };
   }
 
-  const flavorAgentId = resolveCanonicalAgentIdFromFlavor(record.flavor);
+  const qualifiedFlavor = parseQualifiedPluginContributionKey(record.flavor);
+  const flavorAgentId = resolveCanonicalAgentIdFromFlavor(record.flavor)
+    ?? (qualifiedFlavor ? buildQualifiedPluginContributionKey(qualifiedFlavor) : null);
   if (flavorAgentId) {
     return {
       agentId: flavorAgentId,
@@ -139,6 +169,21 @@ export function resolveSessionMetadataAgentIdentity(metadata: unknown, admittedL
     return {
       agentId: vendorResumeKeyAgentIds[0] ?? null,
       basis: 'vendorResumeKey',
+      vendorResumeKeyAgentIds,
+      ambiguousVendorResumeKeys: false,
+    };
+  }
+
+  // Immutable creation provenance selects the first launch, never a later
+  // cutover. Keep its basis distinct so launch consumers retain initial choices.
+  const birth = SessionCreationCorrespondenceV1ReadSchema.safeParse(record.sessionCreationCorrespondenceV1);
+  if (birth.success && vendorResumeKeyAgentIds.length === 0
+    && !readAcpConfiguredBackendV1FromMetadata(record)
+    && !readLegacyConfiguredBackendIdFromMetadata(record)) {
+    const identity = birth.data.recipe.agentTarget.identity;
+    return {
+      agentId: resolveBundledAgentIdFromContributionIdentity(identity) ?? buildQualifiedPluginContributionKey(identity),
+      basis: 'birth',
       vendorResumeKeyAgentIds,
       ambiguousVendorResumeKeys: false,
     };
@@ -182,12 +227,29 @@ export function resolveAgentExecutionTargetFromSessionMetadata(
   const linked = admittedLinkedSession === undefined ? resolveLinkedExternalSessionMetadataV1(record, 'stored') : null;
   const linkedSession = admittedLinkedSession === undefined ? linked?.ok ? linked.linkedSession : null : admittedLinkedSession;
   const bundledIdentity = agentId && isBundledAgentId(agentId) ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId] : null;
-  const candidate = correspondence.success ? correspondence.data.recipe.agentTarget
-    : linkedSession?.qualifiedIdentity ? { kind: 'agent' as const, identity: linkedSession.qualifiedIdentity.agent }
-      : bundledIdentity ? { kind: 'agent' as const, identity: bundledIdentity } : null;
+  const currentIdentity = bundledIdentity ?? parseQualifiedPluginContributionKey(agentId);
+  const matchesCurrentAgent = (identity: { pluginId: string; localId: string }): boolean => currentIdentity
+    ? currentIdentity.pluginId === identity.pluginId && currentIdentity.localId === identity.localId
+    : !agentId || agentRoutingIdAddressesContributionIdentityV1(agentId, identity);
+  const configuredBackend = readAcpConfiguredBackendV1FromMetadata(record);
+  if (configuredBackend && !isCustomAcpAgentContributionIdentityV1(currentIdentity)) return null;
+  if (isCustomAcpAgentContributionIdentityV1(currentIdentity)) {
+    const runtimeDescriptor = readRuntimeDescriptorV1FromMetadata(record);
+    if (runtimeDescriptor || configuredBackend) {
+      const definitionId = runtimeDescriptor ? runtimeDescriptor.agent.definitionId : configuredBackend?.backendId;
+      if (runtimeDescriptor && configuredBackend && definitionId !== configuredBackend.backendId) return null;
+      const current = AgentExecutionTargetV1Schema.safeParse({ kind: 'agent', identity: currentIdentity, definitionId });
+      return current.success ? current.data : null;
+    }
+  }
+  // Birth is immutable provenance. It may supply a matching configured
+  // definition, but cannot select the departing Agent after a cutover.
+  const candidate = correspondence.success && matchesCurrentAgent(correspondence.data.recipe.agentTarget.identity)
+    ? correspondence.data.recipe.agentTarget
+    : linkedSession?.qualifiedIdentity && matchesCurrentAgent(linkedSession.qualifiedIdentity.agent)
+      ? { kind: 'agent' as const, identity: linkedSession.qualifiedIdentity.agent }
+      : currentIdentity ? { kind: 'agent' as const, identity: currentIdentity } : null;
   const parsed = AgentExecutionTargetV1Schema.safeParse(candidate);
   if (!parsed.success) return null;
-  if (agentId && !agentRoutingIdAddressesContributionIdentityV1(agentId, parsed.data.identity)
-    && !(bundledIdentity?.pluginId === parsed.data.identity.pluginId && bundledIdentity.localId === parsed.data.identity.localId)) return null;
   return parsed.data;
 }

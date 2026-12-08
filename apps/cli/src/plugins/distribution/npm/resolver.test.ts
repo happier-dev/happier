@@ -12,12 +12,13 @@ function compatibilityProjection(
   version: string,
   engines: Record<string, unknown> | undefined = { happier: '>=0.0.0' },
   entries: readonly Record<string, unknown>[] = [],
+  pluginId = 'acme.compatibility-fixture',
 ): Record<string, unknown> {
   return {
     version: 1,
     manifest: {
       schemaVersion: 2,
-      id: 'acme.compatibility-fixture',
+      id: pluginId,
       version,
       displayName: 'Compatibility fixture',
       ...(engines ? { engines } : {}),
@@ -45,6 +46,19 @@ describe('resolveNpmArtifactMetadata', () => {
       '3.0.0-beta.1': { name: '@scope/plugin', version: '3.0.0-beta.1', dist: { integrity, tarball: 'https://registry.example.test/@scope/plugin/-/plugin-3.0.0-beta.1.tgz' } },
     },
   };
+
+  it('selects first-party registry compatibility using the requested npm identity', async () => {
+    const projection = compatibilityProjection('1.0.0', undefined, [], 'happier.asciinema');
+    const packageName = '@happier-dev/plugins-asciinema';
+    const result = await resolveNpmArtifactMetadata({
+      request: { ...base, packageName, selection: { ...base.selection, packageName }, selector: { kind: 'tag', value: 'latest' } },
+      client: jsonClient({ name: packageName, 'dist-tags': { latest: '1.0.0' }, versions: {
+        '1.0.0': { name: packageName, version: '1.0.0', happier: { compatibilityProjection: projection },
+          dist: { integrity, tarball: 'https://registry.example.test/plugin.tgz' } },
+      } }),
+    });
+    expect(result.compatibility?.automaticEligible).toBe(true);
+  });
 
   it('resolves a range to one highest immutable exact version', async () => {
     await expect(resolveNpmArtifactMetadata({

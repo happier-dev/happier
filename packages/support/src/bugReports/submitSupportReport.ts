@@ -1,7 +1,5 @@
-import {
-  submitBugReportToService as submitBugReportToSharedService,
-  type BugReportFormPayload,
-} from '@happier-dev/protocol';
+import { submitBugReportToService as submitBugReportToSharedService } from '@happier-dev/protocol/bugs/reports/submit';
+import type { BugReportFormPayload } from '@happier-dev/protocol/bugs/reports/types';
 
 import { collectSupportBugReportArtifacts } from './collectSupportBugReportArtifacts.js';
 import type { SupportReport } from '../types.js';

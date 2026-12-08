@@ -10,6 +10,7 @@ import { installUiListsCommonModuleMocks } from '@/components/ui/lists/uiListsTe
 import { t } from '@/text';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import type { SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 installFileFindAccountBoundaryMocks('home', 'account');
 installUiListsCommonModuleMocks();
@@ -17,6 +18,7 @@ installUiListsCommonModuleMocks();
 const projectOpenAccountActionBoundary = vi.hoisted(() => ({
     capture: false,
     calls: [] as unknown[],
+    opened: null as null | import('@happier-dev/protocol/projects/openProjectV1').OpenProjectResultV1,
 }));
 let projectOpenDraftServerRow: SessionDraftRecordV2 | null = null;
 
@@ -26,7 +28,7 @@ vi.mock('@/sync/api/externalActionAccountTransport', async (importOriginal) => {
     return { ...real, executeOriginalAccountMachineAction: async (params: unknown) => {
         if (!projectOpenAccountActionBoundary.capture) return real.executeOriginalAccountMachineAction(params as never);
         projectOpenAccountActionBoundary.calls.push(params);
-        return { ok: true, result: { kind: 'refused', code: 'FEATURE_UNSUPPORTED' } };
+        return { ok: true, result: projectOpenAccountActionBoundary.opened ?? { kind: 'refused', code: 'FEATURE_UNSUPPORTED' } };
     } };
 });
 
@@ -35,15 +37,17 @@ vi.mock('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage', () => {
     const values = new Map<string, string>();
     return { getSessionDraftPersistenceStorage: () => ({
         getString: (key: string) => values.get(key),
+        getAllKeys: () => [...values.keys()],
         set: (key: string, value: string) => { values.set(key, value); },
         delete: (key: string) => { values.delete(key); },
     }) };
 });
 
-const routerSpies = vi.hoisted(() => ({ back: undefined as undefined | { mockClear(): void; mock: { calls: unknown[][] } } }));
+const routerSpies = vi.hoisted(() => ({ navigation: [] as unknown[], back: undefined as undefined | { mockClear(): void; mock: { calls: unknown[][] } } }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    const mock = createExpoRouterMock({ params: { draftId: '00000000-0000-4000-8000-000000000081', serverId: 'home' } });
+    const mock = createExpoRouterMock({ params: { draftId: '00000000-0000-4000-8000-000000000081', serverId: 'home' },
+        router: { push: value => { routerSpies.navigation.push(value); } } });
     routerSpies.back = mock.spies.back;
     return mock.module;
 });
@@ -57,12 +61,15 @@ beforeEach(() => {
     projectOpenDraftServerRow = null;
     projectOpenAccountActionBoundary.capture = false;
     projectOpenAccountActionBoundary.calls = [];
+    projectOpenAccountActionBoundary.opened = null;
+    routerSpies.navigation = [];
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
 });
 afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); });
 
 /** A signed-in Home with one online Machine and a retained Open draft for one Source. */
-async function seedOpenDraft(draftId: string, scope = { serverId: 'home', accountId: 'account' }) {
+async function seedOpenDraft(draftId: string, scope = { serverId: 'home', accountId: 'account' },
+    transport: Partial<SessionDraftRepositoryTransport> = {}, machinePlatform?: string) {
     const { storage } = await import('@/sync/domains/state/storage');
     const { configureSessionDraftRepository, resetSessionDraftRepositoryForTests, writeProjectOpenDraft, getSessionDraftSnapshot } =
         await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -84,8 +91,10 @@ async function seedOpenDraft(draftId: string, scope = { serverId: 'home', accoun
                     content: request.content, createdAt: 1, updatedAt: 2 };
                 return { status: 'updated', record: projectOpenDraftServerRow };
             },
+            ...transport,
         } });
-    const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
+    const fixture = createMachineFixture({ id: 'machine', activeAt: Date.now() });
+    const machine = machinePlatform ? { ...fixture, metadata: { ...fixture.metadata!, platform: machinePlatform } } : fixture;
     storage.setState({ profileScope: scope, machines: { [machine.id]: machine }, machineListByServerId: { [scope.serverId]: [machine] },
         machineListStatusByServerId: { [scope.serverId]: 'idle' } });
     storage.getState().activateProjectAccountRowsScope(scope);
@@ -103,6 +112,320 @@ async function seedOpenDraft(draftId: string, scope = { serverId: 'home', accoun
 }
 
 describe('Project Open rendered choices', () => {
+    it('keeps unrelated Home reachability out of the mounted Open screen', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const scope = { serverId: 'home', accountId: 'account' };
+        const { machine } = await seedOpenDraft(draftId, scope);
+        const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+        let commits = 0;
+        const screen = await renderScreen(<React.Profiler id="open" onRender={() => { commits += 1; }}>
+            <ProjectOpenScreen routeParams={{ draftId, serverId: scope.serverId }} />
+        </React.Profiler>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('projects.open.where.row')).not.toBeNull());
+            const baseline = commits;
+            await act(async () => recordMachineRequestFailed({ serverId: 'unrelated-home', accountId: scope.accountId, machineId: machine.id }));
+            expect(commits - baseline).toBe(0);
+            await act(async () => recordMachineRequestFailed({ ...scope, machineId: machine.id }));
+            expect(commits - baseline).toBe(1);
+        } finally { await screen.unmount(); clearMachineRequestReachabilityForTest(); }
+    });
+    it('keeps the selected and menu Machine glyph aligned with local identity and platform', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const { machine } = await seedOpenDraft(draftId, undefined, undefined, 'linux');
+        const { getSystemTasksRunner } = await import('@/components/systemTasks/systemTasksRuntime');
+        const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+        const { Icon } = await import('@/components/ui/icons/Icon');
+        const runner = getSystemTasksRunner();
+        publishLocalDaemonStatus(runner, { machineId: null });
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId: 'home' }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.where.row')).not.toBeNull());
+        await act(async () => screen.findAll(node => node.type === DropdownMenu && node.props.testID === 'projects.open.where')[0]!.props.onSelect(machine.id));
+        const glyphs = () => {
+            const row = screen.findByTestId('projects.open.where.row')!;
+            const menu = screen.findAll(node => node.type === DropdownMenu && node.props.testID === 'projects.open.where')[0]!;
+            return [row.findAll(node => node.type === Icon)[0]?.props.name,
+                menu.props.items.find((item: { id: string }) => item.id === machine.id).icon.props.name];
+        };
+        expect(glyphs()).toEqual(['hard-drives', 'hard-drives']);
+        await act(async () => publishLocalDaemonStatus(runner, { machineId: machine.id }));
+        expect(glyphs()).toEqual(['laptop', 'laptop']);
+        await act(async () => publishLocalDaemonStatus(runner, { machineId: null }));
+    });
+
+    it('names a workspace folder by the workspace, not its controller, and offers no other Machine', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const scope = { serverId: 'home', accountId: 'account' };
+        await seedOpenDraft(draftId, scope, undefined, 'linux');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId: 'home', machineId: 'machine',
+            source: { kind: 'folder', path: '/home/coder/repo' },
+            materialization: { kind: 'attach', targetManaged: { managedId: 'guest', controller: { machineId: 'machine', installationId: 'install' } } } } } });
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId: 'home' }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.where.row')).not.toBeNull());
+        expect(screen.findByTestId('projects.open.where.change')).toBeNull();
+        expect(screen.findAll(node => node.type === DropdownMenu && node.props.testID === 'projects.open.where')).toHaveLength(0);
+    });
+
+    it('renders the managed folder form only for a changed controller presence fact', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const scope = { serverId: 'home', accountId: 'account' };
+        const { machine } = await seedOpenDraft(draftId);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const controller = { ...machine, presenceProtocolVersion: 1 as const };
+        storage.setState({ machines: { [controller.id]: controller }, machineListByServerId: { home: [controller] } });
+        const source = { sourceServerId: scope.serverId };
+        storage.getState().applyMachineActivityUpdates([{ id: controller.id, active: true, activeAt: controller.activeAt + 1 }], source);
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId: scope.serverId, machineId: controller.id,
+            source: { kind: 'folder', path: '/remote/workspace' }, materialization: { kind: 'attach',
+                targetManaged: { managedId: 'guest', controller: { machineId: controller.id, installationId: 'install' } } } } } });
+        const commits = vi.fn();
+        const screen = await renderScreen(<React.Profiler id="managed-open-form" onRender={commits}>
+            <ProjectOpenScreen routeParams={{ draftId, serverId: scope.serverId }} />
+        </React.Profiler>);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.where.row')).toBeTruthy());
+        await act(async () => {});
+        expect(commits).toHaveBeenCalled();
+        commits.mockClear();
+        const publish = (active: boolean, activeAt: number) => act(async () => {
+            storage.getState().applyMachineActivityUpdates([{ id: controller.id, active, activeAt }], source);
+        });
+        await publish(true, controller.activeAt + 2);
+        expect(commits).not.toHaveBeenCalled();
+        await publish(false, controller.activeAt + 3);
+        expect(commits).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+    });
+
+    it('opens a managed checkout elsewhere by copying it to the selected controller Machine', async () => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const { machine } = await seedOpenDraft('00000000-0000-4000-8000-000000000081', scope);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { workspaceAddressFromRefV2 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
+        const { buildProjectCheckoutOpenRoute } = await import('./projectOpenRoute.mjs');
+        const checkout = { v: 2, kind: 'managed', id: 'guest-checkout', serverId: scope.serverId, managedId: 'guest',
+            controller: { machineId: machine.id, installationId: 'install' },
+            rootPath: '/home/coder/qa-rws-repo', createdAtMs: 1 } as const;
+        storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [checkout], relationships: [], organizations: [], revisionsByPhysicalKey: {} });
+
+        const address = workspaceAddressFromRefV2(checkout);
+        const route = buildProjectCheckoutOpenRoute(address, 'master');
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={route.params} />);
+        const where = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects.open.where');
+        await vi.waitFor(() => expect(where()).toBeDefined());
+        await act(async () => { where()!.props.onSelect(machine.id); });
+
+        expect(screen.findByTestId('projects.open.use.copy')).toBeTruthy();
+        expect(screen.findByTestId('projects.open.use.existing')).toBeNull();
+        expect(screen.findByTestId('projects.open.submit')?.props.disabled).toBe(false);
+    });
+
+    it.each(['source', 'another-source'])('carries an attached dashboard only after accepting its Source (%s)', async acceptedSourceId => {
+        const draftId = acceptedSourceId === 'source' ? '00000000-0000-4000-8000-000000000083' : '00000000-0000-4000-8000-000000000084';
+        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        onTestFinished(() => home.reset());
+        const serverId = await home.addHome({ name: 'Project Open', serverUrl: 'https://home.test',
+            serverIdentityId: 'srv_project_open_dashboard', accountId: 'account', currentAccount: true });
+        installFileFindAccountBoundaryMocks(serverId, 'account');
+        const scope = { serverId, accountId: 'account' };
+        const seeded = await seedOpenDraft(draftId, scope);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const source = seeded.read().selection.value!.source!;
+        if (source.kind !== 'source') throw new Error('Expected Source');
+        const checkout = { id: 'existing', serverId, machineId: 'machine', rootPath: '/Users/tester/Hello-World',
+            createdAtMs: 1, projectKey: 'private-project', repositoryIdentity: { kind: 'github' as const,
+                deployment: source.selector.provider.baseUrl, repository: source.selector.repository.nameWithOwner } };
+        storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [checkout], relationships: [], organizations: [], revisionsByPhysicalKey: {} });
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId, machineId: 'machine', source: { ...source, id: acceptedSourceId } } } });
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({
+            workspaceRefs: [{ ...checkout, source: { sourceId: acceptedSourceId, revision: 1 } }],
+        }) });
+        projectOpenAccountActionBoundary.capture = true;
+        projectOpenAccountActionBoundary.opened = { kind: 'opened', setup: 'notRequired', directory: checkout.rootPath,
+            workspace: { serverId, machineId: 'machine', workspaceId: checkout.id, rootPath: checkout.rootPath },
+            facts: { projectKey: checkout.projectKey, source: { sourceId: acceptedSourceId, revision: 1 } } };
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId,
+            dashboardSourceId: 'source', dashboardArtifactId: 'shared-dashboard', dashboardServerId: 'foreign-home' }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.submit')?.props.disabled).toBe(false));
+        expect(projectOpenAccountActionBoundary.calls).toEqual([]);
+        expect(routerSpies.navigation).toEqual([]);
+        expect(seeded.read().selection.value).toMatchObject({ source: { id: acceptedSourceId } });
+        await screen.pressByTestIdAsync('projects.open.submit');
+        await vi.waitFor(() => expect(routerSpies.navigation).toHaveLength(1));
+        expect(projectOpenAccountActionBoundary.calls).toHaveLength(1);
+        expect(projectOpenAccountActionBoundary.calls[0]).toMatchObject({ actionId: 'projects.open', input: {
+            source: { kind: 'source', id: acceptedSourceId, checkout: { workspaceId: 'existing', rootPath: checkout.rootPath } },
+            materialization: { kind: 'attach' },
+        } });
+        const url = new URL(String(routerSpies.navigation[0]), 'https://happier.test');
+        expect(url.pathname).toBe('/projects/existing/overview');
+        if (acceptedSourceId === 'source') expect(Object.fromEntries(url.searchParams)).toMatchObject({
+            dashboardSourceId: 'source', dashboardArtifactId: 'shared-dashboard', dashboardServerId: 'foreign-home',
+        });
+        else expect(url.searchParams.has('dashboardArtifactId')).toBe(false);
+    });
+
+    it.each(['focus', 'select'] as const)('accepts a folder with %s completion, leaving the Projects-list write to the host Open', async completion => {
+        const draftId = completion === 'focus' ? '00000000-0000-4000-8000-000000000085' : '00000000-0000-4000-8000-000000000086';
+        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        onTestFinished(() => home.reset());
+        const serverId = await home.addHome({ name: 'Project Open', serverUrl: 'https://home.test',
+            serverIdentityId: 'srv_project_open_add', accountId: 'account', currentAccount: true });
+        installFileFindAccountBoundaryMocks(serverId, 'account');
+        const scope = { serverId, accountId: 'account' };
+        await seedOpenDraft(draftId, scope);
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId, machineId: 'machine',
+            source: { kind: 'folder', path: '/Users/tester/fixture' }, materialization: { kind: 'attach' } } } });
+        const checkout = { id: 'fixture-ref', serverId, machineId: 'machine', rootPath: '/Users/tester/fixture', createdAtMs: 1, projectKey: 'fixture-ref' };
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] }) });
+        const written: unknown[] = [];
+        home.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`, { select: async (_input, request) => {
+            const mutation = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(request.init?.body)));
+            written.push(...mutation.mutations.map(change => ({ key: change.key, expectedRevision: change.expectedRevision,
+                value: change.content && 'v' in change.content ? (change.content.v as { value: unknown }).value : change.content })));
+            return { status: 200, body: { status: 'updated', cursor: 1,
+                rows: mutation.mutations.map(change => ({ key: change.key, revision: 0, content: change.content })) } };
+        } });
+        projectOpenAccountActionBoundary.capture = true;
+        projectOpenAccountActionBoundary.opened = { kind: 'opened', setup: 'notRequired', directory: checkout.rootPath,
+            workspace: { serverId, machineId: 'machine', workspaceId: checkout.id, rootPath: checkout.rootPath },
+            facts: { projectKey: checkout.projectKey } };
+        const selected = vi.fn();
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }}
+            onSelected={completion === 'select' ? selected : undefined} />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.submit')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('projects.open.submit');
+        await vi.waitFor(() => expect(projectOpenAccountActionBoundary.calls).toHaveLength(1));
+        if (completion === 'select') {
+            await vi.waitFor(() => expect(selected).toHaveBeenCalledWith(projectOpenAccountActionBoundary.opened));
+            expect(routerSpies.navigation).toEqual([]);
+            expect(written).toEqual([]);
+            return;
+        }
+        await vi.waitFor(() => expect(routerSpies.navigation).not.toEqual([]));
+        // The accepting host Open records the listing for every caller; this client adds no second writer.
+        expect(written).toEqual([]);
+    });
+
+    it('settles the own-Source chooser from its exact draft while Account draft hydration is held', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const scope = { serverId: 'home', accountId: 'account' };
+        let release!: (value: { items: SessionDraftRecordV2[] }) => void;
+        const heldList = new Promise<{ items: SessionDraftRecordV2[] }>(resolve => { release = resolve; });
+        let listReads = 0;
+        const exactReads: unknown[] = [];
+        const seeded = await seedOpenDraft(draftId, scope, {
+            list: () => { listReads += 1; return heldList; },
+            read: async address => { exactReads.push(address); return { status: 'absent' }; },
+        });
+        const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const backgroundHydration = ensureSessionDraftRepositoryHydrated(scope);
+        onTestFinished(async () => { release({ items: [] }); await backgroundHydration; });
+        const before = seeded.read().selection.value;
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.choices')).toBeTruthy());
+        expect(screen.findByTestId('projects.open.resolving')).toBeFalsy();
+        expect(seeded.read().selection.value).toEqual(before);
+        expect(exactReads).toEqual([{ kind: 'projectOpen', draftId }]);
+        expect(listReads).toBe(1);
+    });
+
+    it('skips redundant remote draft re-hydration when the draft was just seeded in memory via seedAndOpenProjectDraft (F5)', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000089';
+        const scope = { serverId: 'home', accountId: 'account' };
+        const exactReads: unknown[] = [];
+        await seedOpenDraft('00000000-0000-4000-8000-000000000081', scope, {
+            read: async address => { exactReads.push(address); return { status: 'absent' }; },
+        });
+        const { seedAndOpenProjectDraft } = await import('./projectOpenDraftSeed');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const seededOk = await seedAndOpenProjectDraft({
+            selection: { serverId: 'home', machineId: 'machine', source: { kind: 'folder', path: '/home/coder/repo' }, materialization: { kind: 'attach' } },
+            lifetime,
+            randomUUID: () => draftId,
+            navigate: () => {},
+        });
+        expect(seededOk).toBe(true);
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId: 'home' }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.choices')).toBeTruthy());
+        expect(exactReads).toEqual([]);
+    });
+
+    it('keeps the chooser resolving until a newly selected draft read settles', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const nextDraftId = '00000000-0000-4000-8000-000000000082';
+        const scope = { serverId: 'home', accountId: 'account' };
+        let release!: () => void;
+        const heldRead = new Promise<void>(resolve => { release = resolve; });
+        const exactReads: unknown[] = [];
+        await seedOpenDraft(draftId, scope, {
+            read: async address => {
+                exactReads.push(address);
+                if (address.kind === 'projectOpen' && address.draftId === nextDraftId) {
+                    await heldRead;
+                    return { status: 'absent' };
+                }
+                return projectOpenDraftServerRow
+                    ? { status: projectOpenDraftServerRow.content ? 'present' : 'deleted', record: projectOpenDraftServerRow }
+                    : { status: 'absent' };
+            },
+        });
+        onTestFinished(() => { release(); });
+        const { flushProjectOpenDraftForAdmission, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        await flushProjectOpenDraftForAdmission({ scope, draftId });
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.choices')).toBeTruthy());
+        await act(async () => { screen.update(<ProjectOpenScreen routeParams={{ draftId: nextDraftId, serverId: 'home' }} />); });
+        await vi.waitFor(() => expect(exactReads).toEqual([{ kind: 'projectOpen', draftId }, { kind: 'projectOpen', draftId: nextDraftId }]));
+        expect(screen.findByTestId('projects.open.resolving')).toBeTruthy();
+        expect(screen.findByTestId('projects.open.choices')).toBeFalsy();
+        await act(async () => { release(); });
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.choices')).toBeTruthy());
+        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        expect(screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.failed')?.props.details)
+            .toContain('project_open_draft_unavailable');
+        expect(getSessionDraftSnapshot(scope, { kind: 'projectOpen', draftId: nextDraftId })).toBeNull();
+    });
+
+    it.each(['provenance', 'retained', 'repository'] as const)('enables Open for the sole existing Source checkout without writing on mount (%s)', async kind => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const seeded = await seedOpenDraft(draftId);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const scope = { serverId: 'home', accountId: 'account' };
+        const source = seeded.read().selection.value!.source!;
+        if (source.kind !== 'source') throw new Error('Expected Source');
+        storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [{ id: 'existing', serverId: scope.serverId, machineId: seeded.machine.id,
+                rootPath: '/Users/tester/Hello-World', createdAtMs: 1,
+                ...(kind === 'repository' ? { repositoryIdentity: { kind: 'github' as const,
+                    deployment: source.selector.provider.baseUrl, repository: source.selector.repository.nameWithOwner } }
+                    : { source: { sourceId: source.id, revision: source.revision } }) }],
+            relationships: [], organizations: [], revisionsByPhysicalKey: {} });
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId: scope.serverId, machineId: seeded.machine.id,
+            source, ...(kind === 'retained' ? { materialization: { kind: 'attach' } } : {}) } } });
+        const before = seeded.read().selection.value;
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.submit')).toBeTruthy());
+        expect(screen.findByTestId('projects.open.submit')!.props.disabled).toBe(false);
+        expect(screen.findByTestId('projects.open.use.existing')).toBeTruthy();
+        expect(seeded.read().selection.value).toEqual(before);
+    });
+
     it('keeps same-name Machines distinguishable and retains the selected id when reopened after presence changes', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const seeded = await seedOpenDraft(draftId);
@@ -166,10 +489,76 @@ describe('Project Open rendered choices', () => {
         expect(mode()).toBeDefined();
         await act(async () => { mode()!.props.onSelect('copy_once'); });
         expect(seeded.read().selection.value?.materialization).toMatchObject({ workspaceAction: { kind: 'copy_once', contentPolicy: workspaceAction.contentPolicy } });
+        // The content choices stay folded under the copy's Files row until the person opens it.
+        expect(screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.itemProps?.testID === 'projects.open-content-selection-trigger')).toBeUndefined();
+        const { Item } = await import('@/components/ui/lists/Item');
+        const files = screen.findAllByType(Item).find(node => node.props.testID === 'projects.open.files');
+        expect(files).toBeDefined();
+        await act(async () => { files!.props.onPress(); });
         const content = screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.itemProps?.testID === 'projects.open-content-selection-trigger');
         expect(content).toBeDefined();
         await act(async () => { content!.props.onSelect('git_worktree'); });
         expect(seeded.read().selection.value?.materialization).toMatchObject({ workspaceAction: { contentPolicy: { selection: 'git_worktree', extraIncludePatterns: ['.env.local'] } } });
+    });
+    it('presents an offline admission failure with its phase and request id', async () => {
+        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        onTestFinished(() => home.reset());
+        const serverId = await home.addHome({ name: 'Project Open', serverUrl: 'https://offline-open.test',
+            serverIdentityId: 'srv_offline_open', accountId: 'account', currentAccount: true });
+        installFileFindAccountBoundaryMocks(serverId, 'account');
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://offline-open.test',
+            serverIdentityId: 'srv_offline_open', accountId: 'account', machineId: 'machine', actionId: 'projects.open', tokenEpoch: 0,
+            execute: async () => { throw new Error('Offline admission must not execute'); } });
+        for (const path of ['/v1/machines', '/v1/machines/read-batch', '/v1/machines/machine']) home.answer(serverId, path, {
+            select: async (_input, request) => {
+                const response = await boundary.handle(new URL(request.url), request.init);
+                return { status: response!.status, body: await response!.json() };
+            } });
+        const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema } =
+            await import('@happier-dev/protocol/actions/externalActionApi');
+        let refusalRequestId: string | undefined;
+        home.answer(serverId, '/v1/actions/projects.open/execution-authorization', { select: input => {
+            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+            refusalRequestId = request.envelope.requestId;
+            return { status: 409, body: ExternalActionHttpErrorSchema.parse({
+                error: 'invalid_request', code: 'target_unavailable', requestId: request.envelope.requestId,
+                diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+                failureCause: { phase: 'rpc.admission.machine', errorClass: 'HttpStatusError', errorCode: 'target_unavailable', httpStatus: 409 },
+            }) };
+        } });
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const scope = { serverId, accountId: 'account' };
+        await seedOpenDraft(draftId, scope);
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId, machineId: 'machine',
+            source: { kind: 'folder', path: '/repo' }, materialization: { kind: 'attach' } } } });
+        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }} />);
+        await screen.pressByTestIdAsync('projects.open.submit');
+        const banner = () => screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.failed');
+        await vi.waitFor(() => expect(banner()).toBeDefined());
+        expect(refusalRequestId).toBeTypeOf('string');
+        expect(banner()!.props.details.join(' ')).toContain('target_unavailable');
+        expect(banner()!.props.description).toBe(t('errors.machineNotAnswering'));
+        expect(banner()!.props.details.join(' ')).toContain('rpc.admission.machine');
+        expect(banner()!.props.details.join(' ')).toContain(refusalRequestId);
+    });
+    it('says an unclassified Open failure honestly, with what failed behind Details instead of the Action id', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        await seedOpenDraft(draftId);
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        await act(async () => { writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId,
+            patch: { result: { kind: 'refused', code: 'project_open_unavailable',
+                failureCause: { phase: 'projects.open', errorClass: 'Error', errorCode: null, httpStatus: null } } } }); });
+        const banner = screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.refused');
+        expect(banner?.props.title).toBe(t('projects.open.failed'));
+        expect(banner?.props.description).toBe(t('projects.open.failedHint'));
+        expect(banner?.props.details).toEqual(['project_open_unavailable', 'Error']);
     });
     it('explains an unverified Home or Machine target and retains the Open draft', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
@@ -211,6 +600,19 @@ describe('Project Open rendered choices', () => {
         await vi.waitFor(() => expect(screen.findByTestId('projects.open.choices')).toBeTruthy());
         await act(async () => { screen.findByTestId('projects.open')!.props.onLayout({ nativeEvent: { layout: { width: 1000 } } }); });
         expect(screen.findByTestId('projects.open.back')).toBeFalsy();
+    });
+
+    it('shows the chosen Source as the selected row of the source list while the catalog does not list it', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        await seedOpenDraft(draftId);
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        // The retained draft settles after the form mounts: the selected row follows it.
+        const selectedTitles = () => (screen.findByTestId('projects.open.sources')
+            ?.findAll(node => typeof node.props?.testID === 'string' && node.props.selected === true && typeof node.props.title === 'string')
+            .map(node => node.props.title) ?? []).filter((title, index, all) => all.indexOf(title) === index);
+        await vi.waitFor(() => expect(selectedTitles()).toEqual(['Hello-World']));
+        // A list holding the chosen Source is not empty: no "nothing to choose" line beside it.
+        expect(screen.findByTestId('projects.open.noSources')).toBeFalsy();
     });
 
     it.each([{ timed: true, connect: true }, { timed: false, connect: true }, { timed: true, connect: false }])
@@ -294,6 +696,23 @@ describe('Project Open rendered choices', () => {
         expect(screen.findByTestId('projects.open.destination')).toBeTruthy();
     });
 
+    it('names the clone destination and the repository subfolder by what they mean, destination first (TL-A 11-08)', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000086';
+        const seeded = await seedOpenDraft(draftId);
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId: 'home' }} />);
+        const where = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects.open.where');
+        await vi.waitFor(() => expect(where()).toBeDefined());
+        await act(async () => { where()!.props.onSelect(seeded.machine.id); });
+        await act(async () => { screen.pressByTestId('projects.open.destination.change'); });
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const fields = screen.findAllByType(FieldValueItem).filter(node => ['projects.open.destination', 'projects.open.subject.folder'].includes(node.props.testID));
+        expect(fields.map(node => [node.props.testID, node.props.title])).toEqual([
+            ['projects.open.destination', t('projects.open.cloneInto')],
+            ['projects.open.subject.folder', t('projects.open.subfolderInRepository')],
+        ]);
+    });
+
     it('submits the shown clone destination and renders missing clone support through the real projects.open Action path', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } =
@@ -366,11 +785,32 @@ describe('Project Open rendered choices', () => {
         await act(async () => { storage.setState({ machineListStatusByServerId: { home: 'idle' } }); });
         // Settled offline inventory now supplies the real answer without retyping the address.
         await vi.waitFor(() => expect(address()!.props.error).toBe(t('projects.sources.addressNoMachine')));
-        // Choosing where to clone asks that Machine to read the address again; the Home's 503 is now the answer.
+        // Choosing where to clone asks that Machine to read the address again; its failed check is now the answer, naming that Machine.
         await act(async () => { setMachine(true); });
         const where = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects.open.where');
         await act(async () => { where!.props.onSelect(machine.id); });
-        await vi.waitFor(() => expect(address()!.props.error).toBe(t('projects.sources.backendUnavailable')));
+        await vi.waitFor(() => expect(address()!.props.error).toBe(t('projects.sources.addressCheckFailed', { machine: machine.id, code: 'invalid_response' })));
+        // Correcting the address withdraws the refusal for the old one while the person is still typing (QA D3).
+        await act(async () => { address()!.props.onDraftChange('github.com/github/gitignore'); });
+        expect(address()!.props.error).toBeNull();
+    });
+
+    it('carries the exact linked clone address into Open without cloning', async () => {
+        await seedOpenDraft('00000000-0000-4000-8000-000000000081');
+        const { openProjectCloneDraft } = await import('./projectOpenPresentation');
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const navigate = vi.fn();
+        const address = 'https://github.com/acme/Another-Project.git';
+        projectOpenAccountActionBoundary.capture = true;
+        await act(async () => { openProjectCloneDraft(navigate, 'home', address); });
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+        const route = navigate.mock.calls[0]![0];
+        expect(route.params.repositoryAddress).toBe(address);
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={route.params} />);
+        await vi.waitFor(() => expect(screen.findAllByType(FieldValueItem)
+            .find(node => node.props.testID === 'projects.open.subject.address')?.props.value).toBe(address));
+        expect(screen.findByTestId('projects.open.submit')?.props.disabled).toBe(true);
+        expect(projectOpenAccountActionBoundary.calls).toEqual([]);
     });
 
     it('chooses the branch from a field select whose Other entry asks for any ref', async () => {

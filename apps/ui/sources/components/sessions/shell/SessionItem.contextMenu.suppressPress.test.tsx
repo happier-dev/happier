@@ -2,14 +2,18 @@ import React from 'react';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installBrowserClipboardBoundary } from '@/dev/testkit';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 
-import { SessionCurrentProjectionRecordV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol';
+import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
+import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { SESSION_ACTION_RENAME_ID } from '@/components/sessions/actions/sessionActionIds';
+import { SESSION_ROW_ACTION_SELECT_ID } from './row/actionMenu/sessionRowActionMenuTypes';
 
 
 
-import { AccountProfileSchema } from '@happier-dev/protocol';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 
 
@@ -33,15 +37,7 @@ vi.mock('react-native-gesture-handler', () => ({
     GestureDetector: (props: any) => React.createElement('GestureDetector', props, props.children),
 }));
 
-vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
-    DropdownMenu: (props: any) => React.createElement('DropdownMenu', props),
-}));
-
-vi.mock('@/components/ui/forms/dropdown/ContextMenu', () => ({
-    ContextMenu: (props: any) => React.createElement('ContextMenu', props),
-}));
-
-vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => undefined) }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
 
 vi.mock('@/components/ui/avatar/Avatar', () => ({
     Avatar: 'Avatar',
@@ -56,12 +52,9 @@ const navigateToSessionSpy = vi.fn();
 const platformState = vi.hoisted(() => ({
     os: 'ios' as 'ios' | 'android' | 'web',
 }));
-vi.mock('@/utils/platform/responsive', () => ({
+vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/utils/platform/responsive')>(),
     useIsTablet: () => false,
-}));
-
-vi.mock('@/hooks/ui/useHappyAction', () => ({
-    useHappyAction: (fn: any) => [false, fn],
 }));
 
 installSessionShellCommonModuleMocks({
@@ -105,13 +98,30 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const {
+    SESSION_COPY_DEBUG_INFORMATION_MENU_ITEM_ID,
+    SESSION_COPY_ID_MENU_ITEM_ID,
+    SESSION_COPY_PROVIDER_ID_MENU_ITEM_ID,
+} = await import('@/components/sessions/debug/sessionDebugClipboard');
+const { SESSION_COPY_MENU_ITEM_ID } = await import('@/components/sessions/debug/sessionDebugMenuItem');
 let previousStorageState: ReturnType<typeof storage.getState>;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let wireSession: ReturnType<typeof SessionCurrentProjectionRecordV1Schema.parse> | undefined;
+let restorePopoverWebGlobals: (() => void) | undefined;
 const metadataRequests: Array<{ url: string; patch: ReturnType<typeof SessionMetadataTuplePatchV1Schema.parse> }> = [];
 
 async function renderScreen(element: Parameters<typeof renderCanonicalScreen>[0]) {
-    return renderCanonicalScreen(element);
+    // Test Renderer paints popovers inline. Supply the web frame and window ports without a DOM portal target.
+    if (platformState.os === 'web') restorePopoverWebGlobals = withPopoverWebGlobals();
+    return renderCanonicalScreen(element, {
+        createNodeMock: () => ({
+            offsetTop: 32,
+            offsetHeight: 48,
+            measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) =>
+                callback(16, 32, 280, 48),
+            getBoundingClientRect: () => ({ x: 16, y: 32, left: 16, top: 32, right: 296, bottom: 80, width: 280, height: 48 }),
+        }),
+    });
 }
 
 // Collect the real owner before test execution. A cold graph transform inside
@@ -124,26 +134,36 @@ async function importSessionItem() {
     };
 }
 
-function hasSelectMenuItem(items: unknown): boolean {
-    if (!Array.isArray(items)) return false;
-    return items.some((item: unknown) => {
-        if (!item || typeof item !== 'object') return false;
-        return (item as { id?: unknown }).id === 'selection.select';
-    });
+type Screen = Awaited<ReturnType<typeof renderScreen>>;
+
+function menuOptionTestId(actionId: string): string {
+    return `dropdown-option-${actionId.replaceAll('.', '_')}`;
 }
 
-function hasCopyDebugInformationMenuItem(items: unknown): boolean {
-    if (!Array.isArray(items)) return false;
-    return items.some((item: unknown) => {
-        if (!item || typeof item !== 'object') return false;
-        return (item as { id?: unknown }).id === 'session.copyDebugInformation';
-    });
+async function pressMenuOption(screen: Screen, actionId: string) {
+    const testId = menuOptionTestId(actionId);
+    await vi.waitFor(() => expect(screen.findHostByTestId(testId)).toBeTruthy());
+    await screen.pressByTestIdAsync(testId);
+}
+
+async function openMoreMenu(screen: Screen) {
+    const hoverTarget = screen.root.findAll((node) => typeof node.props.onPointerEnter === 'function')[0];
+    await act(async () => { hoverTarget.props.onPointerEnter(); });
+    await screen.pressByTestIdAsync('session-item-more-menu');
+}
+
+async function openTouchMenu(screen: Screen, sessionId: string) {
+    await act(async () => { screen.findHostByTestId(`session-list-item-${sessionId}`)!.props.onLongPress(); });
 }
 
 describe('SessionItem context menu press suppression', () => {
     beforeEach(async () => {
 
 
+        const Clipboard = await import('expo-clipboard');
+        vi.mocked(Clipboard.setStringAsync).mockReset();
+        vi.mocked(Clipboard.setStringAsync).mockResolvedValue(true);
+        installBrowserClipboardBoundary(async text => { await Clipboard.setStringAsync(text); });
         previousStorageState = storage.getState();
         metadataRequests.length = 0;
         wireSession = undefined;
@@ -193,6 +213,8 @@ describe('SessionItem context menu press suppression', () => {
     });
     afterEach(async () => {
         standardCleanup();
+        restorePopoverWebGlobals?.();
+        restorePopoverWebGlobals = undefined;
         navigateToSessionSpy.mockClear();
         modalPromptSpy.mockClear();
         modalShowSpy.mockClear();
@@ -216,47 +238,34 @@ describe('SessionItem context menu press suppression', () => {
         const screen = await renderScreen(
             <SessionItem
                 session={session}
-                serverId="server_a"
+                serverId={account.serverId}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
                 nativeContextMenuOpen={false}
                 onNativeContextMenuOpenChange={onNativeContextMenuOpenChange}
             />,
         );
 
-        const closedMenus = screen.tree.root.findAllByType('ContextMenu' as React.ElementType);
-        expect(closedMenus).toHaveLength(1);
-        expect(closedMenus[0].props.open).toBe(false);
+        const renameOption = menuOptionTestId(SESSION_ACTION_RENAME_ID);
+        expect(screen.findHostByTestId(renameOption)).toBeNull();
 
-        await act(async () => {
-            await screen.update(
-                <SessionItem
-                    session={session}
-                    serverId="server_a"
-                    selected={false}
-                    isFirst={true}
-                    isLast={true}
-                    isSingle={true}
-                    variant="default"
-                    compact={false}
-                    nativeContextMenuOpen={true}
-                    onNativeContextMenuOpenChange={onNativeContextMenuOpenChange}
-                />,
-            );
-        });
+        await screen.update(
+            <SessionItem
+                session={session}
+                serverId={account.serverId}
+                selected={false}
+                compact={false}
+                nativeContextMenuOpen
+                onNativeContextMenuOpenChange={onNativeContextMenuOpenChange}
+            />,
+        );
 
-        const menus = screen.tree.root.findAllByType('ContextMenu' as React.ElementType);
-        expect(menus).toHaveLength(1);
-        expect(menus[0].props.open).toBe(true);
-        expect(menus[0].props.items.some((item: { id?: string }) => item.id === SESSION_ACTION_RENAME_ID)).toBe(true);
+        await vi.waitFor(() => expect(screen.findHostByTestId(renameOption)).toBeTruthy());
     });
 
-    it('shows the copy information context menu item in developer mode', async () => {
-        storage.getState().applyLocalSettings({ devModeEnabled: true }, { persist: false });
+    it.each(['ios', 'android', 'web'] as const)('shows copy information with developer mode disabled on %s', async (platform) => {
+        platformState.os = platform;
+        storage.getState().applyLocalSettings({ devModeEnabled: false }, { persist: false });
         const SessionItem = await importSessionItem();
 
         const session = createSessionFixture({
@@ -272,23 +281,31 @@ describe('SessionItem context menu press suppression', () => {
         });
 
         const screen = await renderScreen(
-            <SessionItem
-                session={session}
-                serverId="server_a"
-                selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
-                compact={false}
-                nativeContextMenuOpen={true}
-                onNativeContextMenuOpenChange={vi.fn()}
-            />,
+            <SessionItem session={session} serverId={account.serverId} selected={false} compact={false} />,
         );
+        const Clipboard = await import('expo-clipboard');
+        for (const [itemId, expected] of [
+            [SESSION_COPY_ID_MENU_ITEM_ID, session.id],
+            [SESSION_COPY_PROVIDER_ID_MENU_ITEM_ID, 'claude-session-1'],
+        ]) {
+            if (platform === 'web') await openMoreMenu(screen);
+            else await openTouchMenu(screen, session.id);
+            await pressMenuOption(screen, SESSION_COPY_MENU_ITEM_ID);
+            await vi.waitFor(() => expect(screen.findHostByTestId(menuOptionTestId(SESSION_COPY_DEBUG_INFORMATION_MENU_ITEM_ID))).toBeTruthy());
 
-        const menus = screen.tree.root.findAllByType('ContextMenu' as React.ElementType);
-        expect(menus).toHaveLength(1);
-        expect(hasCopyDebugInformationMenuItem(menus[0].props.items)).toBe(true);
+            if (platform === 'web') {
+                const testId = menuOptionTestId(itemId);
+                await vi.waitFor(() => expect(screen.findHostByTestId(testId)).toBeTruthy());
+                await act(async () => {
+                    screen.pressByTestId(testId);
+                    expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(expected);
+                });
+            } else {
+                await pressMenuOption(screen, itemId);
+                await vi.waitFor(() => expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(expected));
+            }
+            await vi.waitFor(() => expect(screen.findHostByTestId(menuOptionTestId(SESSION_COPY_MENU_ITEM_ID))).toBeNull());
+        }
     });
 
     it('copies debug information from the full cached session when row metadata is list-projected', async () => {
@@ -297,7 +314,7 @@ describe('SessionItem context menu press suppression', () => {
         const SessionItem = await importSessionItem();
         const fullSession = createSessionFixture({
             id: 'sess_debug_full',
-            serverId: 'server_a',
+            serverId: account.serverId,
             active: false,
             metadata: {
                 path: '/workspace/repo',
@@ -331,30 +348,22 @@ describe('SessionItem context menu press suppression', () => {
         };
 
         const screen = await renderScreen(
-            <SessionItem
-                session={rowSession}
-                serverId="server_a"
-                selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
-                compact={false}
-                nativeContextMenuOpen={true}
-                onNativeContextMenuOpenChange={vi.fn()}
-            />,
+            <SessionItem session={rowSession} serverId={account.serverId} selected={false} compact={false} />,
         );
 
-        const contextMenu = screen.tree.root.findByType('ContextMenu' as React.ElementType);
-        await act(async () => {
-            await contextMenu.props.onSelect('session.copyDebugInformation');
+        await openTouchMenu(screen, rowSession.id);
+        await pressMenuOption(screen, SESSION_COPY_MENU_ITEM_ID);
+        await pressMenuOption(screen, SESSION_COPY_DEBUG_INFORMATION_MENU_ITEM_ID);
+        await vi.waitFor(() => {
+            const copied = vi.mocked(Clipboard.setStringAsync).mock.lastCall?.[0];
+            expect(copied).toContain('codex-session-1');
+            expect(copied).toContain('/tmp/happier/session.log');
         });
 
-        expect(Clipboard.setStringAsync).toHaveBeenCalledWith([
-            'Happier session ID: sess_debug_full',
-            'agentInput.agent.codex session ID: codex-session-1',
-            'Happier logs: /tmp/happier/session.log',
-        ].join('\n'));
+        await openTouchMenu(screen, rowSession.id);
+        await pressMenuOption(screen, SESSION_COPY_MENU_ITEM_ID);
+        await pressMenuOption(screen, SESSION_COPY_PROVIDER_ID_MENU_ITEM_ID);
+        await vi.waitFor(() => expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith('codex-session-1'));
     });
 
     it('suppresses the release press after a native context menu is opened externally', async () => {
@@ -384,10 +393,6 @@ describe('SessionItem context menu press suppression', () => {
             <SessionItem
                 session={session}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
                 nativeContextMenuOpen={false}
                 onNativeContextMenuOpenChange={onNativeContextMenuOpenChange}
@@ -399,10 +404,6 @@ describe('SessionItem context menu press suppression', () => {
                 <SessionItem
                     session={session}
                     selected={false}
-                    isFirst={true}
-                    isLast={true}
-                    isSingle={true}
-                    variant="default"
                     compact={false}
                     nativeContextMenuOpen={true}
                     onNativeContextMenuOpenChange={onNativeContextMenuOpenChange}
@@ -457,10 +458,6 @@ describe('SessionItem context menu press suppression', () => {
                 session={session}
                 serverId={account.home.id}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
                 dragEnabled
                 nativeContextMenuOpen={true}
@@ -472,8 +469,7 @@ describe('SessionItem context menu press suppression', () => {
         if (!itemPressable) throw new Error('expected carryable session pressable');
         expect(itemPressable.props.onLongPress).toEqual(expect.any(Function));
         expect(onNativeContextMenuOpenChange).not.toHaveBeenCalled();
-        const menu = screen.tree.root.findAllByType('ContextMenu' as React.ElementType)[0];
-        expect(menu?.props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'entity.mentionInComposer' })]));
+        expect(screen.findHostByTestId(menuOptionTestId('entity.mentionInComposer'))).not.toBeNull();
     });
 
     it('suppresses the post-carry row press after a whole-row desktop carry', async () => {
@@ -490,12 +486,8 @@ describe('SessionItem context menu press suppression', () => {
         const screen = await renderScreen(
             <SessionItem
                 session={session}
-                serverId="server_a"
+                serverId={account.serverId}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
                 dragEnabled
                 isBeingDragged={true}
@@ -510,12 +502,8 @@ describe('SessionItem context menu press suppression', () => {
             await screen.update(
                 <SessionItem
                     session={session}
-                    serverId="server_a"
+                    serverId={account.serverId}
                     selected={false}
-                    isFirst={true}
-                    isLast={true}
-                    isSingle={true}
-                    variant="default"
                     compact={false}
                     dragEnabled
                     isBeingDragged={false}
@@ -564,10 +552,6 @@ describe('SessionItem context menu press suppression', () => {
             <SessionItem
                 session={session}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
                 dragEnabled={false}
                 nativeContextMenuOpen={false}
@@ -621,10 +605,6 @@ describe('SessionItem context menu press suppression', () => {
             <SessionItem
                 session={session}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
             />,
         );
@@ -657,28 +637,24 @@ describe('SessionItem context menu press suppression', () => {
         });
         const onNativeContextMenuOpenChange = vi.fn();
 
-        const screen = await renderScreen(
-            <SessionItem
-                session={session}
-                selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
-                compact={false}
-                nativeContextMenuOpen={true}
-                onNativeContextMenuOpenChange={onNativeContextMenuOpenChange}
-                serverId={account.home.id}
-            />,
-        );
+        function RowWithControlledMenu() {
+            const [open, setOpen] = React.useState(false);
+            return <SessionItem session={session} selected={false} compact={false} serverId={account.home.id}
+                nativeContextMenuOpen={open} onNativeContextMenuOpenChange={next => {
+                    onNativeContextMenuOpenChange(next);
+                    setOpen(next);
+                }} />;
+        }
+        const screen = await renderScreen(<RowWithControlledMenu />);
 
-        const contextMenu = screen.findByType('ContextMenu' as any);
-        await act(async () => {
-            contextMenu.props.onSelect(SESSION_ACTION_RENAME_ID);
-        });
+        await openTouchMenu(screen, session.id);
+        onNativeContextMenuOpenChange.mockClear();
+        await pressMenuOption(screen, SESSION_ACTION_RENAME_ID);
 
+        await vi.waitFor(() => expect(modalPromptSpy).toHaveBeenCalled());
         expect(onNativeContextMenuOpenChange).toHaveBeenCalledWith(false);
-        expect(modalPromptSpy).toHaveBeenCalled();
+        expect(onNativeContextMenuOpenChange.mock.invocationCallOrder[0]).toBeLessThan(modalPromptSpy.mock.invocationCallOrder[0]!);
+        expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_RENAME_ID))).toBeNull();
         await vi.waitFor(() => expect(metadataRequests.length).toBeGreaterThan(0));
         expect(metadataRequests.every((request) => request.url.startsWith(`${account.home.serverUrl}/v2/sessions/sess_rename`))).toBe(true);
         expect(JSON.parse(wireSession!.metadata).summary.text).toBe('Renamed Session');
@@ -699,13 +675,9 @@ describe('SessionItem context menu press suppression', () => {
             <SessionListSelectionProvider scopeKey="scope-a" visibleOrderedKeys={[selectionKey]}>
                 <SessionItem
                     session={session}
-                    serverId="server_a"
+                    serverId={account.serverId}
                     selectionKey={selectionKey}
                     selected={false}
-                    isFirst={true}
-                    isLast={true}
-                    isSingle={true}
-                    variant="default"
                     compact={false}
                 />
             </SessionListSelectionProvider>,
@@ -737,34 +709,18 @@ describe('SessionItem context menu press suppression', () => {
             <SessionListSelectionProvider scopeKey="scope-a" visibleOrderedKeys={[selectionKey]}>
                 <SessionItem
                     session={session}
-                    serverId="server_a"
+                    serverId={account.serverId}
                     selectionKey={selectionKey}
                     selected={false}
-                    isFirst={true}
-                    isLast={true}
-                    isSingle={true}
-                    variant="default"
                     compact={false}
                 />
             </SessionListSelectionProvider>,
         );
 
-        const hoverTarget = screen.tree.root.findAll((node) => typeof node.props?.onPointerEnter === 'function')[0];
-        expect(hoverTarget).toBeDefined();
-        await act(async () => {
-            hoverTarget.props.onPointerEnter();
-        });
-
-        const menus = screen.tree.root.findAllByType('DropdownMenu' as React.ElementType);
-        const moreMenu = menus.find((menu) => hasSelectMenuItem(menu.props.items));
-        expect(moreMenu).toBeDefined();
-
-        await act(async () => {
-            moreMenu?.props.onSelect('selection.select');
-        });
-
-        const checkbox = screen.findByProps({ testID: 'session-list-selection-checkbox-sess_web_select' });
-        expect(checkbox.props.accessibilityState).toEqual({ checked: true });
+        await openMoreMenu(screen);
+        await pressMenuOption(screen, SESSION_ROW_ACTION_SELECT_ID);
+        await vi.waitFor(() => expect(screen.findHostByTestId('session-list-selection-checkbox-sess_web_select')?.props)
+            .toMatchObject({ role: 'checkbox', 'aria-checked': true }));
     });
 
     it('tracks keyboard focus independently from the selected row', async () => {
@@ -776,7 +732,7 @@ describe('SessionItem context menu press suppression', () => {
         const screen = await renderScreen(
             <SessionListSelectionProvider scopeKey="scope-a" visibleOrderedKeys={keys} store={store}>
                 <SessionItem session={createSessionFixture({ id: 'second' })}
-                    serverId="server_a" selectionKey={keys[1]} />
+                    serverId={account.serverId} selectionKey={keys[1]} />
             </SessionListSelectionProvider>,
         );
         const row = screen.findByProps({ testID: 'session-list-item-second' });
@@ -785,13 +741,51 @@ describe('SessionItem context menu press suppression', () => {
         expect(Array.from(store.getSnapshot().selectedKeys)).toEqual([keys[0]]);
     });
 
+    it('toggles another Sessions row on a hybrid hover-and-touch tap without opening its menu', async () => {
+        platformState.os = 'web';
+        const previousMatchMedia = globalThis.matchMedia;
+        globalThis.matchMedia = query => ({
+            media: query,
+            matches: query === '(pointer: fine)' || query === '(hover: hover)' || query === '(any-pointer: coarse)',
+            onchange: null,
+            addListener() {},
+            removeListener() {},
+            addEventListener() {},
+            removeEventListener() {},
+            dispatchEvent: () => true,
+        });
+        try {
+            const SessionItem = await importSessionItem();
+            const keys = ['server_a:first', 'server_a:second'] as const;
+            const store = createSessionListSelectionStore({ scopeKey: 'hybrid', visibleOrderedKeys: keys });
+            store.replaceWith(keys[0]);
+            const screen = await renderScreen(
+                <SessionListSelectionProvider scopeKey="hybrid" visibleOrderedKeys={keys} store={store}>
+                    <SessionItem session={createSessionFixture({ id: 'second' })}
+                        serverId={account.serverId} selectionKey={keys[1]} />
+                </SessionListSelectionProvider>,
+            );
+            const row = screen.findHostByTestId('session-list-item-second')!;
+            await act(async () => {
+                row.props.onPressIn?.({ nativeEvent: { pointerType: 'touch' } });
+                row.props.onPressOut?.({ nativeEvent: { pointerType: 'touch' } });
+                row.props.onPress({ nativeEvent: { pointerType: 'touch' } });
+            });
+            expect(Array.from(store.getSnapshot().selectedKeys)).toEqual([...keys]);
+            expect(navigateToSessionSpy).not.toHaveBeenCalled();
+            expect(screen.findHostByTestId(menuOptionTestId(SESSION_ROW_ACTION_SELECT_ID))).toBeNull();
+        } finally {
+            globalThis.matchMedia = previousMatchMedia;
+        }
+    });
+
     it('keeps touch long-press as a menu, whose Select item enters selection', async () => {
         const SessionItem = await importSessionItem();
         const selectionKey = 'server_a:sess_touch_select';
         const screen = await renderScreen(
             <SessionListSelectionProvider scopeKey="scope-a" visibleOrderedKeys={[selectionKey]}>
                 <SessionItem session={createSessionFixture({ id: 'sess_touch_select' })}
-                    serverId="server_a" selectionKey={selectionKey} />
+                    serverId={account.serverId} selectionKey={selectionKey} />
             </SessionListSelectionProvider>,
         );
         const row = screen.findByProps({ testID: 'session-list-item-sess_touch_select' });
@@ -799,18 +793,17 @@ describe('SessionItem context menu press suppression', () => {
         expect(screen.tree.root.findAllByProps({ testID: 'session-list-selection-checkbox-sess_touch_select' })).toHaveLength(0);
         await act(async () => { row.props.onPress(); });
         expect(navigateToSessionSpy).not.toHaveBeenCalled();
-        const menu = screen.findByType('ContextMenu' as React.ElementType);
-        expect(hasSelectMenuItem(menu.props.items)).toBe(true);
-        await act(async () => { menu.props.onSelect('selection.select'); });
-        expect(screen.findByProps({ testID: 'session-list-selection-checkbox-sess_touch_select' }).props.accessibilityState.checked).toBe(true);
+        await pressMenuOption(screen, SESSION_ROW_ACTION_SELECT_ID);
+        await vi.waitFor(() => expect(screen.findHostByTestId('session-list-selection-checkbox-sess_touch_select')?.props)
+            .toMatchObject({ accessibilityRole: 'checkbox', accessibilityState: { checked: true } }));
     });
 
-    it('offers fork in the session row dropdown without a subtitle and opens the shared fork flow', async () => {
+    it('opens the shared fork flow from the session row dropdown', async () => {
         platformState.os = 'web';
         const SessionItem = await importSessionItem();
         const session = createSessionFixture({
             id: 'sess_fork',
-            serverId: 'server_a',
+            serverId: account.serverId,
             active: true,
             metadata: {
                 flavor: 'claude',
@@ -824,12 +817,8 @@ describe('SessionItem context menu press suppression', () => {
         const screen = await renderScreen(
             <SessionItem
                 session={session}
-                serverId="server_a"
+                serverId={account.serverId}
                 selected={false}
-                isFirst={true}
-                isLast={true}
-                isSingle={true}
-                variant="default"
                 compact={false}
                 forkActionContext={{
                     settings: {},
@@ -839,19 +828,8 @@ describe('SessionItem context menu press suppression', () => {
             />,
         );
 
-        const hoverContainer = screen.tree.root.findAll((node) => typeof node.props.onPointerEnter === 'function')[0];
-        await act(async () => hoverContainer?.props.onPointerEnter());
-        const dropdown = screen.tree.root.findByType('DropdownMenu' as React.ElementType);
-        const forkItem = dropdown.props.items.find((item: { id: string }) => item.id === 'session.fork');
-
-        expect(forkItem).toMatchObject({
-            id: 'session.fork',
-            title: 'sessionInfo.forkSession',
-            subtitle: undefined,
-        });
-        await act(async () => {
-            await dropdown.props.onSelect('session.fork');
-        });
+        await openMoreMenu(screen);
+        await pressMenuOption(screen, 'session.fork');
 
         await vi.waitFor(() => expect(modalShowSpy).toHaveBeenCalledWith(expect.objectContaining({
             props: expect.objectContaining({ request: expect.objectContaining({

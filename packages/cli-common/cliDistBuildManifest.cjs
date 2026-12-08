@@ -2,11 +2,10 @@
 
 const { createHash } = require('node:crypto');
 const { existsSync, lstatSync, readFileSync, readdirSync, statSync, writeFileSync } = require('node:fs');
-const { dirname, isAbsolute, join, relative, resolve } = require('node:path');
+const { dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 
 const CLI_DIST_BUILD_MANIFEST = '.build-manifest.json';
 const CLI_DIST_BUILD_MANIFEST_TOOL_VERSION = '2';
-const DEFAULT_MAX_FILES = 5_000;
 
 function canStartRegularExpression(source, slashIndex) {
   let index = slashIndex - 1;
@@ -145,14 +144,16 @@ function extractModuleSpecifiers(source) {
     return !span.done && span.value[0] <= index;
   };
   const specifiers = new Set();
-  const matches = text.matchAll(
-    /(?:import|export)\s+(?:[^'"`]*?\s+from\s+)?["']([^"'`]+)["']|import\s*\(\s*["']([^"'`]+)["']\s*\)|require\s*\(\s*["']([^"'`]+)["']\s*\)/g,
-  );
+  const keywords = text.matchAll(/\b(?:import|export|require)\b/g);
+  const declaration = /(?:import\s+(?:[^'"`;]*?\s+from\s+)?|export\s+(?:type\s+)?(?:\{[^}]*\}|\*(?:\s+as\s+[^\s'"`;]+)?)\s+from\s+)["']([^"'`]+)["']/y;
+  const call = /(?:import|require)\s*\(\s*["']([^"'`]+)["']\s*\)/y;
 
-  for (const match of matches) {
-    if (isKeywordMasked(match.index ?? -1)) continue;
-    const specifier = match[1] ?? match[2] ?? match[3];
-    if (specifier) specifiers.add(specifier);
+  for (const keyword of keywords) {
+    // Inspect each actual keyword once. A local export must not scan the
+    // remaining file for another statement's `from` clause.
+    declaration.lastIndex = call.lastIndex = keyword.index;
+    const match = declaration.exec(text) ?? call.exec(text);
+    if (match && !isKeywordMasked(keyword.index)) specifiers.add(match[1]);
   }
 
   return [...specifiers];
@@ -167,10 +168,14 @@ function isPathInsideDirectory(candidatePath, directoryPath) {
   return relativePath === '' || (!relativePath.startsWith('..') && !isAbsolute(relativePath));
 }
 
-function resolveRelativeImport(rootDir, fromFilePath, specifier) {
+function resolveRelativeImport(rootDir, workspacePackageNames, fromFilePath, specifier) {
   const basePath = resolve(dirname(fromFilePath), specifier);
   if (!isPathInsideDirectory(basePath, rootDir)) {
-    return { ok: false, reason: `outside_dist:${basePath}` };
+    // Native bundles can link directly to an emitted entry in a packaged workspace.
+    const [modules, scope, name, file] = relative(dirname(rootDir), basePath).split(sep, 4);
+    if (modules !== 'node_modules' || scope !== '@happier-dev' || !file || !workspacePackageNames.has(`${scope}/${name}`)) {
+      return { ok: false, reason: `outside_dist:${basePath}` };
+    }
   }
 
   const candidates = [
@@ -189,16 +194,15 @@ function resolveRelativeImport(rootDir, fromFilePath, specifier) {
 }
 
 function normalizeMaxFiles(value) {
-  const parsed = Number(value ?? DEFAULT_MAX_FILES);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_FILES;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 function collectRuntimeModuleFiles(rootDir) {
   const files = [];
   const directories = [rootDir];
 
-  while (directories.length > 0) {
-    const directoryPath = directories.shift();
+  for (const directoryPath of directories) {
     let entries;
     try {
       entries = readdirSync(directoryPath, { withFileTypes: true });
@@ -223,6 +227,7 @@ function readCliDistClosure(entrypoint, options = {}) {
   const normalizedEntrypoint = resolve(String(entrypoint ?? ''));
   const rootDir = resolve(String(options.outputDir ?? dirname(normalizedEntrypoint)));
   const maxFiles = normalizeMaxFiles(options.maxFiles);
+  const workspacePackageNames = new Set(options.workspaceRuntimePackages);
   const files = [];
   const missing = [];
   const seen = new Set();
@@ -239,8 +244,9 @@ function readCliDistClosure(entrypoint, options = {}) {
   }
   if (!queue.includes(normalizedEntrypoint)) queue.unshift(normalizedEntrypoint);
 
-  while (queue.length > 0) {
-    if (files.length >= maxFiles) {
+  for (const filePath of queue) {
+    if (seen.has(filePath)) continue;
+    if (maxFiles !== null && files.length >= maxFiles) {
       return {
         ok: false,
         reason: `closure_limit_exceeded:${maxFiles}`,
@@ -250,8 +256,6 @@ function readCliDistClosure(entrypoint, options = {}) {
       };
     }
 
-    const filePath = queue.shift();
-    if (!filePath || seen.has(filePath)) continue;
     seen.add(filePath);
     files.push(filePath);
 
@@ -270,7 +274,7 @@ function readCliDistClosure(entrypoint, options = {}) {
     }
 
     for (const specifier of extractRelativeModuleSpecifiers(source)) {
-      const resolvedImport = resolveRelativeImport(rootDir, filePath, specifier);
+      const resolvedImport = resolveRelativeImport(rootDir, workspacePackageNames, filePath, specifier);
       if (!resolvedImport.ok) {
         missing.push(resolvedImport.reason);
         continue;
@@ -370,10 +374,6 @@ function buildCliDistManifest(entrypoint, options = {}) {
   if (!entrypointValidity.ok) {
     throw new Error(`[cli-dist-manifest] ${entrypointValidity.reason}: ${entrypoint}`);
   }
-  const closure = readCliDistClosureFingerprint(entrypoint, options);
-  if (!closure.ok) {
-    throw new Error(`[cli-dist-manifest] ${closure.reason}: ${entrypoint}`);
-  }
   const inputFingerprint = String(options.inputFingerprint ?? '').trim().toLowerCase();
   if (inputFingerprint && !/^[a-f0-9]{64}$/.test(inputFingerprint)) {
     throw new Error(`[cli-dist-manifest] invalid_input_fingerprint: ${entrypoint}`);
@@ -400,6 +400,10 @@ function buildCliDistManifest(entrypoint, options = {}) {
   }
   if (workspaceRuntimePackages !== undefined && !workspaceRuntimeIdentity) {
     throw new Error(`[cli-dist-manifest] workspace_runtime_packages_without_identity: ${entrypoint}`);
+  }
+  const closure = readCliDistClosureFingerprint(entrypoint, options);
+  if (!closure.ok) {
+    throw new Error(`[cli-dist-manifest] ${closure.reason}: ${entrypoint}`);
   }
 
   return {
@@ -543,7 +547,10 @@ function readCliDistBuildManifest(entrypoint, options = {}) {
     return invalidManifestResult('invalid_build_manifest_file_count', manifestPath);
   }
 
-  const closure = readCliDistClosureFingerprint(normalizedEntrypoint, options);
+  const closure = readCliDistClosureFingerprint(normalizedEntrypoint, {
+    ...options,
+    workspaceRuntimePackages: recordedWorkspaceRuntimePackages,
+  });
   if (!closure.ok) {
     return invalidManifestResult(closure.reason, manifestPath, {
       fileCount: closure.fileCount,
@@ -631,6 +638,32 @@ function parseCliRuntimeAssetManifestEntry(manifest) {
   };
 }
 
+// A single asset keeps the predecessor format; multiple independently consumed
+// native assets share this same owner rather than overwriting one another.
+function parseCliRuntimeAssetManifestEntries(manifest) {
+  const hasSingle = Object.prototype.hasOwnProperty.call(manifest ?? {}, 'runtimeAsset');
+  const hasMultiple = Object.prototype.hasOwnProperty.call(manifest ?? {}, 'runtimeAssets');
+  if (!hasMultiple) {
+    const parsed = parseCliRuntimeAssetManifestEntry(manifest);
+    return { ...parsed, entries: parsed.ok ? [parsed.entry] : [] };
+  }
+  const rawEntries = manifest.runtimeAssets;
+  if (hasSingle || !Array.isArray(rawEntries) || rawEntries.length < 2) {
+    return { ok: false, reason: 'invalid_runtime_asset_manifest_entry', entries: [] };
+  }
+  const entries = [];
+  const paths = new Set();
+  for (const raw of rawEntries) {
+    const parsed = parseCliRuntimeAssetManifestEntry({ runtimeAsset: raw });
+    if (!parsed.ok || paths.has(parsed.entry.relativePath)) {
+      return { ok: false, reason: 'invalid_runtime_asset_manifest_entry', entries: [] };
+    }
+    entries.push(parsed.entry);
+    paths.add(parsed.entry.relativePath);
+  }
+  return { ok: true, reason: 'runtime_asset_manifest', entries };
+}
+
 function resolveCliRuntimeAssetPath(runtimeRoot, relativePath) {
   const normalizedRoot = resolve(String(runtimeRoot ?? ''));
   const normalizedRelativePath = normalizeCliRuntimeAssetRelativePath(relativePath);
@@ -668,9 +701,15 @@ function writeCliRuntimeAssetBuildManifest(params = {}) {
     byteLength: bytes.byteLength,
     sha256: createHash('sha256').update(bytes).digest('hex'),
   };
+  const previous = parseCliRuntimeAssetManifestEntries(manifestResult.manifest);
+  if (!previous.ok && previous.reason !== 'missing_runtime_asset_manifest') {
+    throw new Error(`[cli-dist-manifest] cannot extend invalid runtime asset manifest: ${previous.reason}`);
+  }
+  const entries = [...previous.entries.filter((entry) => entry.relativePath !== relativePath), runtimeAsset];
+  const { runtimeAsset: _previousAsset, runtimeAssets: _previousAssets, ...previousManifest } = manifestResult.manifest;
   const manifest = {
-    ...manifestResult.manifest,
-    runtimeAsset,
+    ...previousManifest,
+    ...(entries.length === 1 ? { runtimeAsset } : { runtimeAssets: entries }),
   };
   writeFileSync(
     manifestResult.manifestPath,
@@ -693,17 +732,17 @@ function refreshCliRuntimeAssetBuildManifest(params = {}) {
       `[cli-dist-manifest] cannot refresh runtime asset from invalid build manifest: ${manifestResult.reason}`,
     );
   }
-  const parsed = parseCliRuntimeAssetManifestEntry(manifestResult.manifest);
-  if (!parsed.ok || !parsed.entry) {
+  const parsed = parseCliRuntimeAssetManifestEntries(manifestResult.manifest);
+  if (!parsed.ok) {
     throw new Error(
       `[cli-dist-manifest] cannot refresh runtime asset from invalid manifest entry: ${parsed.reason}`,
     );
   }
-  return writeCliRuntimeAssetBuildManifest({
-    runtimeRoot,
-    entrypoint,
-    relativePath: parsed.entry.relativePath,
-  });
+  let result;
+  for (const entry of parsed.entries) {
+    result = writeCliRuntimeAssetBuildManifest({ runtimeRoot, entrypoint, relativePath: entry.relativePath });
+  }
+  return result;
 }
 
 function readCliRuntimeAssetIntegrity(params = {}) {
@@ -738,8 +777,8 @@ function readCliRuntimeAssetIntegrity(params = {}) {
       manifestPath: manifestResult.manifestPath,
     };
   }
-  const parsed = parseCliRuntimeAssetManifestEntry(manifestResult.manifest);
-  if (!parsed.ok || !parsed.entry) {
+  const parsed = parseCliRuntimeAssetManifestEntries(manifestResult.manifest);
+  if (!parsed.ok) {
     return {
       ok: false,
       reason: parsed.reason,
@@ -748,8 +787,8 @@ function readCliRuntimeAssetIntegrity(params = {}) {
       manifestPath: manifestResult.manifestPath,
     };
   }
-  const expected = parsed.entry;
-  if (expected.relativePath !== relativePath) {
+  const expected = parsed.entries.find((entry) => entry.relativePath === relativePath);
+  if (!expected) {
     return {
       ok: false,
       reason: 'runtime_asset_not_recorded',

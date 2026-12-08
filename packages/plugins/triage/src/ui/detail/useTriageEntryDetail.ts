@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
-import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import { usePluginHostApi, usePluginHostReadiness, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { isPluginError, PluginError, type JsonValue, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import type {
   TriageDetailSurfaceInputV1,
   TriageLinkedSessionProjectionV1,
@@ -13,23 +13,18 @@ import {
   type TriageReadEntryDetailResultV1,
   TriageReadEntryDetailResultV1Schema,
 } from '../../actions/entryDetailProtocol.js';
-import { readTriageEntryDetail } from '../../actions/readEntryDetail.js';
-import type { CorpusCollectionsV1 } from '../../corpus/collections/bindCorpusCollections.js';
-import type { TriageSurfaceSelectionV1 } from '../state/surface.js';
+import { TRIAGE_SOURCE_RETIRED_CODE } from '../../corpus/configuration/configuredSourceAuthority.js';
+import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { sameTriageEntryRefV1 } from '../state/surface.js';
-import { useTriageDurableAccount } from '../durable/accountDurableState.js';
 import { buildTriageDetailSurfaceInputV1 } from './input.js';
-import { resolveTriageSourceSessionRelationsV1 } from './sourceSurface.js';
 
 /**
  * The selected entry's mounted detail input.
  *
- * Two of the three members the strict boundary requires are Account Collection
- * state. When the mounted Account data client is reachable this hook reads
- * those members through the canonical Collection-backed domain owner. Sources
- * with their own Session relations and mounts without an Account data client
- * use the plugin's own Action transport. The applied observation is already in
- * the reader's device-local projection and is passed in.
+ * The Account Action supplies the configured connection and links through the
+ * composed relation owner. The UI does not select relation ownership from its
+ * local descriptor snapshot or open a parallel raw corpus reader. The applied
+ * observation remains in the reader's device-local projection and is passed in.
  *
  * Descriptor and operation/surface facts deliberately do not travel through
  * this Action. The physical mount's exact targeted snapshot owns them, leaving
@@ -49,6 +44,7 @@ export type TriageEntryDetailStateV1 =
     input: TriageDetailSurfaceInputV1;
     /** Every linked Session page this mount has answered, in Collection order. */
     linkedSessions: readonly TriageLinkedSessionProjectionV1[];
+    linkedSessionsAttention?: true;
     /** The opaque Collection continuation, held only for this mount. */
     linkedSessionsNextCursor?: string;
     linkedSessionsPageState: 'idle' | 'loading' | 'failed';
@@ -57,7 +53,7 @@ export type TriageEntryDetailStateV1 =
   /** The selected connection is retired, removed, or no longer this source's. */
   | Readonly<{ kind: 'unavailable' }>
   /** Detail preparation failed; Retry or host re-admission can read it again. */
-  | Readonly<{ kind: 'unreachable' }>
+  | Readonly<{ kind: 'unreachable'; failure?: PluginError }>
   /**
    * The durable facts read cleanly and still could not compose an admissible
    * detail input — an over-bound Session projection, or an observation that no
@@ -73,7 +69,7 @@ export type TriageMountedEntryDetailStateV1 =
     /** An explicit relationship change starts a fresh authoritative linked-Session walk. */
     refreshLinkedSessions(): void;
   }>)
-  | Readonly<{ kind: 'unreachable'; retry(): void }>;
+  | Readonly<{ kind: 'unreachable'; failure?: PluginError; retry(): void }>;
 
 const READING = Object.freeze({ kind: 'reading' } satisfies TriageEntryDetailStateV1);
 const UNAVAILABLE = Object.freeze({ kind: 'unavailable' } satisfies TriageEntryDetailStateV1);
@@ -143,40 +139,100 @@ function createActionTriageEntryDetailTransport(
   });
 }
 
-/**
- * Read the durable half of detail directly from the mounted Account authority.
- *
- * This is the same domain owner the Account Action calls, over the same three
- * Collection handles and codecs. The UI does not execute a provider operation
- * and does not recreate Session storage: when the generic Session summary
- * service is unavailable in this realm, the link keeps its canonical
- * `sessionId` and omits only presentation metadata, exactly as
- * `readTriageEntryDetail` specifies for an unavailable summary boundary.
- */
-function createDirectTriageEntryDetailTransport(
-  collections: Pick<CorpusCollectionsV1, 'sourceInstances' | 'sessionLinks'>,
-): TriageEntryDetailTransportV1 {
-  return Object.freeze({
-    async read(input, options) {
-      return await readTriageEntryDetail(input, {
-        sourceInstances: collections.sourceInstances,
-        sessionLinks: collections.sessionLinks,
-        readSessionSummary: async () => null,
-        ...(options?.signal ? { signal: options.signal } : {}),
-      });
-    },
-  });
+export type TriageEntryDetailInputSourceV1 = Readonly<{
+  detailData?: JsonValue;
+  selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId' | 'sourceInstanceRowId'>;
+  /** The host-applied present observation for the selected entry and connection; absent while exact read is still in flight. */
+  observation?: TriageDetailSurfaceInputV1['observation'];
+}>;
+
+type PrefetchedDetailRead = Readonly<{
+  key: string;
+  controller: AbortController;
+  promise: Promise<TriageReadEntryDetailResultV1>;
+  adopted: boolean;
+}>;
+
+const prefetchedByHost = new WeakMap<TriageDetailHostV1, Map<string, PrefetchedDetailRead>>();
+
+function detailPrefetchKey(
+  selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId' | 'sourceInstanceRowId'>,
+): string {
+  return JSON.stringify([
+    triageEntryRowKey(selection.entryRef),
+    selection.sourceInstanceId,
+    selection.sourceInstanceRowId ?? null,
+  ]);
 }
 
-export type TriageEntryDetailInputSourceV1 = Readonly<{
-  selection: Pick<TriageSurfaceSelectionV1, 'entryRef' | 'sourceInstanceId'>;
-  /** The host-applied present observation for the selected entry and connection. */
-  observation: TriageDetailSurfaceInputV1['observation'];
-}>;
+function adoptPrefetchedDetailRead(
+  host: TriageDetailHostV1,
+  selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId' | 'sourceInstanceRowId'>,
+): PrefetchedDetailRead | null {
+  const byKey = prefetchedByHost.get(host);
+  const key = detailPrefetchKey(selection);
+  const existing = byKey?.get(key);
+  if (existing === undefined || existing.controller.signal.aborted) return null;
+  byKey?.delete(key);
+  return { ...existing, adopted: true };
+}
+
+/**
+ * Overlap `entries/read-detail-v1` (e.g. `read-github-session-links`) with an in-flight
+ * direct-route `get-github-entry` before `TriageDetailRegion` mounts. The in-flight promise is
+ * consumed once by `useTriageEntryDetail` and aborted if the route changes before mount.
+ */
+export function useTriageEntryDetailPrefetch(
+  selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId' | 'sourceInstanceRowId'> | null,
+): void {
+  const hostApi = usePluginHostApi();
+  const { active } = usePluginSurfaceActivity();
+  const readiness = usePluginHostReadiness(active && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
+  const entryRef = selection?.entryRef;
+  const sourceInstanceId = selection?.sourceInstanceId;
+  const sourceInstanceRowId = selection?.sourceInstanceRowId;
+  const key = entryRef === undefined || sourceInstanceId === undefined
+    ? null
+    : detailPrefetchKey({ entryRef, sourceInstanceId, ...(sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId }) });
+
+  useEffect(() => {
+    if (!active || readiness.pending || readiness.ready === false || key === null || entryRef === undefined || sourceInstanceId === undefined) {
+      return undefined;
+    }
+    let byKey = prefetchedByHost.get(hostApi);
+    if (byKey === undefined) {
+      byKey = new Map();
+      prefetchedByHost.set(hostApi, byKey);
+    }
+    if (byKey.has(key)) return undefined;
+    const controller = new AbortController();
+    const transport = createActionTriageEntryDetailTransport(hostApi);
+    const promise = transport.read({
+      v: 1,
+      entryRef,
+      sourceInstanceId,
+      ...(sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId }),
+    }, { signal: controller.signal });
+    // Prevent unhandled rejection if the prefetch fails before or without adoption.
+    promise.catch(() => {});
+    const record: PrefetchedDetailRead = { key, controller, promise, adopted: false };
+    byKey.set(key, record);
+    return () => {
+      // Defer cleanup by one microtask so a sibling/child `useTriageEntryDetail` mounting in
+      // the exact same React commit can synchronously adopt the prefetched read before abort.
+      queueMicrotask(() => {
+        if (byKey?.get(key) === record) {
+          byKey.delete(key);
+          controller.abort();
+        }
+      });
+    };
+  }, [active, hostApi, key, readiness.pending, readiness.ready]);
+}
 
 export async function readTriageEntryDetailState(
   host: TriageDetailHostV1,
-  source: TriageEntryDetailInputSourceV1,
+  source: TriageEntryDetailInputSourceV1 & Readonly<{ observation: TriageDetailSurfaceInputV1['observation'] }>,
   options?: PluginCancellationOptions,
 ): Promise<TriageEntryDetailStateV1> {
   return await readTriageEntryDetailStateThrough(
@@ -186,30 +242,25 @@ export async function readTriageEntryDetailState(
   );
 }
 
-async function readTriageEntryDetailStateThrough(
-  transport: TriageEntryDetailTransportV1,
-  source: TriageEntryDetailInputSourceV1,
-  options?: PluginCancellationOptions,
-): Promise<TriageEntryDetailStateV1> {
-  let result: TriageReadEntryDetailResultV1;
-  try {
-    result = await transport.read({
-      v: 1,
-      entryRef: source.selection.entryRef,
-      sourceInstanceId: source.selection.sourceInstanceId,
-    }, options);
-  } catch {
-    return UNREACHABLE;
-  }
-  // `invalidCaller` cannot be caused by anything the reader did and cannot be
-  // resolved by them either; it reads as the same unavailable detail rather
-  // than as an accusation.
-  if (result.kind !== 'read') return UNAVAILABLE;
+function buildDetailStateFromResult(
+  result: TriageReadEntryDetailResultV1,
+  source: Readonly<{
+    detailData?: JsonValue;
+    selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId' | 'sourceInstanceRowId'>;
+    observation: TriageDetailSurfaceInputV1['observation'];
+  }>,
+): TriageEntryDetailStateV1 {
+  if (result.kind === 'unavailable') return UNAVAILABLE;
+  if (result.kind === 'invalidCaller') return Object.freeze({ kind: 'unreachable',
+    failure: new PluginError({ code: 'invalidCaller', retryable: false }) });
 
   const built = buildTriageDetailSurfaceInputV1({
     selection: source.selection,
     instance: result.instance,
     observation: source.observation,
+    ...(source.detailData === undefined ? {} : { detailData: source.detailData }),
+    ...(result.admittedReview === undefined ? {} : { admittedReview: result.admittedReview }),
+    ...(result.reviewSkip === undefined ? {} : { reviewSkip: result.reviewSkip }),
     linkedSessions: result.linkedSessions,
     linkedSessionsHasMore: result.linkedSessionsNextCursor !== undefined,
   });
@@ -218,6 +269,7 @@ async function readTriageEntryDetailStateThrough(
       kind: 'ready',
       input: built.input,
       linkedSessions: result.linkedSessions,
+      ...(result.linkedSessionsAttention === true ? { linkedSessionsAttention: true as const } : {}),
       ...(result.linkedSessionsNextCursor === undefined
         ? {}
         : { linkedSessionsNextCursor: result.linkedSessionsNextCursor }),
@@ -225,6 +277,29 @@ async function readTriageEntryDetailStateThrough(
       loadMoreLinkedSessions: () => {},
     })
     : Object.freeze({ kind: 'refused', reason: built.reason });
+}
+
+async function readTriageEntryDetailStateThrough(
+  transport: TriageEntryDetailTransportV1,
+  source: Readonly<{
+    detailData?: JsonValue;
+    selection: Pick<TriageReadEntryDetailInputV1, 'entryRef' | 'sourceInstanceId' | 'sourceInstanceRowId'>;
+    observation: TriageDetailSurfaceInputV1['observation'];
+  }>,
+  options?: PluginCancellationOptions,
+): Promise<TriageEntryDetailStateV1> {
+  let result: TriageReadEntryDetailResultV1;
+  try {
+    result = await transport.read({
+      v: 1,
+      entryRef: source.selection.entryRef,
+      sourceInstanceId: source.selection.sourceInstanceId,
+      ...(source.selection.sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId: source.selection.sourceInstanceRowId }),
+    }, options);
+  } catch (error) {
+    return isPluginError(error) ? Object.freeze({ kind: 'unreachable', failure: error }) : UNREACHABLE;
+  }
+  return buildDetailStateFromResult(result, source);
 }
 
 /**
@@ -237,25 +312,16 @@ export function useTriageEntryDetail(
   source: TriageEntryDetailInputSourceV1 | null,
 ): TriageMountedEntryDetailStateV1 | null {
   const hostApi = usePluginHostApi();
-  const durable = useTriageDurableAccount();
-  const { targetedContributions } = useSurfaceContext();
-  const sourceReadSelection = useRef<Readonly<{ identity: string | null; sourceOwned: boolean }>>({ identity: null, sourceOwned: false });
-  const identity = source === null ? null : `${source.selection.entryRef.source.pluginId}/${source.selection.entryRef.source.localId}/${source.selection.sourceInstanceId}`;
-  const admittedSourceRead = source !== null && resolveTriageSourceSessionRelationsV1(targetedContributions, source.selection.entryRef.source, 'readSessionLinks');
-  // Losing admission cannot reinterpret the same mounted source relationship
-  // as an external Collection relation. A different selection starts fresh.
-  sourceReadSelection.current = { identity, sourceOwned: admittedSourceRead
-    || (sourceReadSelection.current.identity === identity && sourceReadSelection.current.sourceOwned) };
-  const sourceOwned = sourceReadSelection.current.sourceOwned;
-  // Source-owned relations use the declared Action even with mounted Collections;
-  // each nested source operation admits its own execution placement.
-  const useActionTransport = durable.collections === null || sourceOwned;
-  const readiness = usePluginHostReadiness(useActionTransport && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
+  const owner = usePluginUiEphemeralSharedScope();
+  const stateOwner = useRef(owner);
+  const { active } = usePluginSurfaceActivity();
+  const readiness = usePluginHostReadiness(active && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
+  const currentReadiness = useRef(readiness);
+  currentReadiness.current = readiness;
+  const readmissionRevision = useRef(readiness.revision);
   const transport = useMemo<TriageEntryDetailTransportV1>(
-    () => durable.collections !== null && !useActionTransport
-      ? createDirectTriageEntryDetailTransport(durable.collections)
-      : createActionTriageEntryDetailTransport(hostApi),
-    [durable.collections, hostApi, useActionTransport],
+    () => createActionTriageEntryDetailTransport(hostApi),
+    [hostApi, owner],
   );
   const [state, setState] = useState<TriageEntryDetailStateV1 | null>(null);
   const stateRef = useRef<TriageEntryDetailStateV1 | null>(null);
@@ -269,7 +335,13 @@ export function useTriageEntryDetail(
   const replaceLoadedLinkedSessionPages = useRef(false);
   const readPending = useRef(false);
   const refreshAfterRead = useRef(false);
-  const readObservation = useRef<Readonly<{ observedAtMs: number; sourceUpdatedAtMs?: number }> | undefined>(undefined);
+  const readObservation = useRef<Readonly<{ version?: number }> | undefined>(undefined);
+  const [settledRaw, setSettledRaw] = useState<Readonly<{
+    owner: typeof owner;
+    entryRef: TriageReadEntryDetailInputV1['entryRef'];
+    sourceInstanceId: string;
+    result: TriageReadEntryDetailResultV1;
+  }> | null>(null);
 
   const selectedEntryRef = source?.selection.entryRef;
   const retainedEntryRef = useRef(selectedEntryRef);
@@ -279,16 +351,18 @@ export function useTriageEntryDetail(
   }
   const entryRef = retainedEntryRef.current;
   const sourceInstanceId = source?.selection.sourceInstanceId;
+  const sourceInstanceRowId = source?.selection.sourceInstanceRowId;
   const observation = source?.observation;
+  const detailData = source?.detailData;
   const currentObservation = useRef(observation);
   currentObservation.current = observation;
-  const sourceUpdatedAtMs = observation?.sourceUpdatedAtMs;
-  const observedAtMs = observation?.observedAtMs;
+  const snapshotVersion = observation?.snapshot.version;
 
   const publish = useCallback((next: TriageEntryDetailStateV1 | null): void => {
+    stateOwner.current = owner;
     stateRef.current = next;
     setState(next);
-  }, []);
+  }, [owner]);
   const retry = useCallback((): void => {
     if (readiness.pending || readiness.ready === false) return;
     replaceLoadedLinkedSessionPages.current = true;
@@ -320,6 +394,7 @@ export function useTriageEntryDetail(
           v: 1,
           entryRef,
           sourceInstanceId,
+          ...(sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId }),
           linkedSessionsCursor: cursor,
         }, { signal: controller.signal });
       } catch {
@@ -343,6 +418,9 @@ export function useTriageEntryDetail(
         selection: { entryRef, sourceInstanceId },
         instance: result.instance,
         observation,
+        ...(detailData === undefined ? {} : { detailData }),
+        ...(result.admittedReview === undefined ? {} : { admittedReview: result.admittedReview }),
+        ...(result.reviewSkip === undefined ? {} : { reviewSkip: result.reviewSkip }),
         linkedSessions: result.linkedSessions,
         linkedSessionsHasMore: result.linkedSessionsNextCursor !== undefined,
       });
@@ -363,15 +441,12 @@ export function useTriageEntryDetail(
         linkedSessions: Object.freeze([...retained.linkedSessions, ...appended]),
         linkedSessionsPageState: 'idle',
       });
-      if (isSpentTriageLinkedSessionCursorV1(
+      if (result.linkedSessionsAttention === true || isSpentTriageLinkedSessionCursorV1(
         spentLinkedSessionCursors.current,
         result.linkedSessionsNextCursor,
       )) {
-        // Keep every linked Session this page admitted, but do not republish an
-        // cursor this mounted walk already spent as another available page.
-        // This settles both A→A and longer A→B→A cycles. Retry asks the current
-        // Account boundary again after it recovers; the set dies with this
-        // selection and is neither durable custody nor a second paging owner.
+        // Keep the confirmed links and let the existing page control retry
+        // this cursor after an incomplete response or a cursor cycle.
         publish(Object.freeze({
           ...accumulated,
           linkedSessionsNextCursor: cursor,
@@ -389,47 +464,78 @@ export function useTriageEntryDetail(
         }));
       }
     })();
-  }, [entryRef, observation, publish, sourceInstanceId, transport, readiness.pending, readiness.ready]);
+  }, [detailData, entryRef, observation, publish, sourceInstanceId, sourceInstanceRowId, transport, readiness.pending, readiness.ready]);
 
   useEffect(() => {
     readPending.current = false;
     refreshAfterRead.current = false;
-    readObservation.current = observation;
-    if (entryRef === undefined || sourceInstanceId === undefined || observation === undefined) {
+    readObservation.current = observation === undefined
+      ? undefined
+      : { version: observation.snapshot.version };
+    if (entryRef === undefined || sourceInstanceId === undefined) {
       generation.current += 1;
       linkedSessionsController.current?.abort();
+      setSettledRaw(null);
       publish(null);
       return undefined;
     }
     generation.current += 1;
     linkedSessionsController.current?.abort();
     spentLinkedSessionCursors.current.clear();
+    setSettledRaw(null);
     const current = generation.current;
-    const controller = new AbortController();
-    const retained = stateRef.current;
+    const selection = { entryRef, sourceInstanceId, ...(sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId }) };
+    const adopted = retryGeneration === 0 ? adoptPrefetchedDetailRead(hostApi, selection) : null;
+    const controller = adopted?.controller ?? new AbortController();
+    const retained = stateOwner.current === owner ? stateRef.current : null;
+    const admission = currentReadiness.current;
     publish(
       retained?.kind === 'ready'
       && sameTriageEntryRefV1(retained.input.observation.entryRef, entryRef)
       && retained.input.instance.instance.sourceInstanceId === sourceInstanceId
         ? retained
-        : READING
+        : !admission.pending && admission.ready === false ? UNREACHABLE : READING
     );
-    if (readiness.pending || readiness.ready === false) return () => controller.abort();
+    if (adopted === null && (admission.pending || admission.ready === false)) return () => controller.abort();
     readPending.current = true;
     void (async () => {
-      const next = await readTriageEntryDetailStateThrough(
-        transport,
-        { selection: { entryRef, sourceInstanceId },
-          // Observation is local presentation, not an Account read input.
-          // Compose the latest one when this acquisition actually settles.
-          get observation() { return currentObservation.current ?? observation; } },
-        { signal: controller.signal },
-      );
+      let result: TriageReadEntryDetailResultV1;
+      let next: TriageEntryDetailStateV1;
+      try {
+        result = await (adopted !== null
+          ? adopted.promise
+          : transport.read({
+              v: 1,
+              entryRef,
+              sourceInstanceId,
+              ...(sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId }),
+            }, { signal: controller.signal }));
+        if (controller.signal.aborted || current !== generation.current) return;
+        const latestObservation = currentObservation.current;
+        if (latestObservation === undefined) {
+          readPending.current = false;
+          if (result.kind === 'unavailable') {
+            publish(UNAVAILABLE);
+          } else if (result.kind === 'invalidCaller') {
+            publish(Object.freeze({ kind: 'unreachable', failure: new PluginError({ code: 'invalidCaller', retryable: false }) }));
+          } else {
+            setSettledRaw({ owner, entryRef, sourceInstanceId, result });
+          }
+          return;
+        }
+        readObservation.current = { version: latestObservation.snapshot.version };
+        next = buildDetailStateFromResult(result, { selection, observation: latestObservation });
+      } catch (error) {
+        if (controller.signal.aborted || current !== generation.current) return;
+        next = isPluginError(error) ? Object.freeze({ kind: 'unreachable', failure: error }) : UNREACHABLE;
+      }
       if (controller.signal.aborted || current !== generation.current) return;
       readPending.current = false;
       // Ordinary source refresh retains already-loaded pages. An explicit relationship reread
       // must replace them: appending old rows would resurrect the link the user just removed.
-      if (next.kind === 'unreachable' && stateRef.current?.kind === 'ready') {
+      if (next.kind === 'unreachable'
+        && next.failure?.code !== TRIAGE_SOURCE_RETIRED_CODE
+        && stateRef.current?.kind === 'ready') {
         publish(Object.freeze({ ...stateRef.current, linkedSessionsPageState: 'failed' }));
       } else {
         publish(replaceLoadedLinkedSessionPages.current
@@ -447,21 +553,43 @@ export function useTriageEntryDetail(
       readPending.current = false;
       linkedSessionsController.current?.abort();
     };
-  }, [entryRef, publish, retryGeneration, sourceInstanceId, transport, readiness.pending, readiness.ready, readiness.revision]);
+  }, [entryRef, hostApi, owner, publish, retryGeneration, sourceInstanceId, sourceInstanceRowId, transport]);
 
   useEffect(() => {
-    if (observation === undefined || readiness.pending || readiness.ready === false
-      || (readObservation.current?.observedAtMs === observedAtMs
-        && readObservation.current?.sourceUpdatedAtMs === sourceUpdatedAtMs)) return;
-    // A fresh observation also admits same-id connection metadata refreshes.
+    if (!active) return;
+    const changed = readmissionRevision.current !== readiness.revision;
+    readmissionRevision.current = readiness.revision;
+    // Admission governs the next read. Withdrawing it must not cancel work
+    // already admitted, and re-admission can use that still-pending read.
+    if (changed && !readiness.pending && readiness.ready !== false && !readPending.current) {
+      setRetryGeneration((generation) => generation + 1);
+    }
+  }, [active, readiness]);
+
+  useEffect(() => {
+    if (!active || observation === undefined || readiness.pending || readiness.ready === false) return;
+    // First observation arriving for an already-started/settled detail read composes locally without re-reading.
+    if (readObservation.current === undefined) {
+      readObservation.current = { version: snapshotVersion };
+      return;
+    }
+    if (readObservation.current.version === snapshotVersion) return;
+    // A genuine snapshot revision change also admits same-id connection metadata refreshes.
     // Finish the current Account read before acquiring that newer projection.
     if (readPending.current) refreshAfterRead.current = true;
     else setRetryGeneration((generation) => generation + 1);
-  }, [observedAtMs, sourceUpdatedAtMs, readiness.pending, readiness.ready]);
+  }, [active, snapshotVersion, readiness.pending, readiness.ready]);
 
   return useMemo(() => {
-    if (entryRef === undefined || sourceInstanceId === undefined || observation === undefined) return null;
-    if (readiness.pending && state?.kind !== 'ready') return READING;
+    if (entryRef === undefined || sourceInstanceId === undefined) return null;
+    if (observation === undefined) {
+      if (stateOwner.current !== owner) return READING;
+      if (state?.kind === 'unavailable') return state;
+      if (state?.kind === 'unreachable') return Object.freeze({ ...state, retry });
+      return READING;
+    }
+    if (stateOwner.current !== owner) return READING;
+    if (readiness.pending && state?.kind !== 'ready' && settledRaw === null) return READING;
     if (state?.kind === 'ready') {
       if (!sameTriageEntryRefV1(state.input.observation.entryRef, entryRef)
         || state.input.instance.instance.sourceInstanceId !== sourceInstanceId) return READING;
@@ -469,6 +597,9 @@ export function useTriageEntryDetail(
         selection: { entryRef, sourceInstanceId },
         instance: state.input.instance,
         observation,
+        ...(detailData === undefined ? {} : { detailData }),
+        ...(state.input.admittedReview === undefined ? {} : { admittedReview: state.input.admittedReview }),
+        ...(state.input.reviewSkip === undefined ? {} : { reviewSkip: state.input.reviewSkip }),
         linkedSessions: state.input.linkedSessions,
         linkedSessionsHasMore: state.input.linkedSessionsHasMore,
       });
@@ -476,6 +607,21 @@ export function useTriageEntryDetail(
         ? Object.freeze({ ...state, input: built.input, loadMoreLinkedSessions, refreshLinkedSessions: retry })
         : Object.freeze({ kind: 'refused' as const, reason: built.reason });
     }
+    if (settledRaw !== null
+      && settledRaw.owner === owner
+      && sameTriageEntryRefV1(settledRaw.entryRef, entryRef)
+      && settledRaw.sourceInstanceId === sourceInstanceId) {
+      const composed = buildDetailStateFromResult(settledRaw.result, {
+        selection: { entryRef, sourceInstanceId, ...(sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId }) },
+        observation,
+        ...(detailData === undefined ? {} : { detailData }),
+      });
+      if (composed.kind === 'ready') {
+        stateRef.current = composed;
+        return Object.freeze({ ...composed, loadMoreLinkedSessions, refreshLinkedSessions: retry });
+      }
+      return composed.kind === 'unreachable' ? Object.freeze({ ...composed, retry }) : composed;
+    }
     return state?.kind === 'unreachable' ? Object.freeze({ ...state, retry }) : state;
-  }, [entryRef, observation, sourceInstanceId, loadMoreLinkedSessions, retry, state, readiness.pending]);
+  }, [entryRef, owner, observation, detailData, sourceInstanceId, sourceInstanceRowId, loadMoreLinkedSessions, retry, state, settledRaw, readiness.pending]);
 }

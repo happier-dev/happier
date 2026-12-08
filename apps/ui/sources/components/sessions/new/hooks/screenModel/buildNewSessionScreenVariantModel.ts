@@ -18,20 +18,31 @@ import type {
     NewSessionBotCreationModel,
     NewSessionInstructionsCreationModel,
 } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
-import { buildNewSessionManagedProgressBadge } from './newSessionManagedProgressBadge';
+import { presentNewSessionManagedRun } from './newSessionManagedRun';
+import { buildSessionIsolationProgressBadge } from './sessionIsolationProgressBadge';
+import { buildSessionAuthoringCredentialOperands } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveCapturedTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 
 export function buildNewSessionScreenVariantModel(params: Readonly<{
     useEnhancedSessionWizard: boolean;
+    spaceMembership?: NewSessionScreenModel['spaceMembership'];
+    setSpaceMembership?: NewSessionScreenModel['setSpaceMembership'];
+    sessionIsolation?: NewSessionScreenModel['sessionIsolation'];
+    requesterIsolation?: NewSessionScreenModel['requesterIsolation'];
+    creationReview?: Readonly<{
+        draft: Parameters<typeof buildSessionAuthoringCredentialOperands>[0];
+        serverId: string | null;
+        teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
+        onReviewCredentialVisibility?: () => void;
+    }>;
     popoverBoundaryRef: React.RefObject<View>;
-    launchOverlay: React.ReactNode | null;
     temporaryComputerLaunch?: NewSessionTemporaryComputerLaunch;
     managedMachineDraft?: NewSessionManagedMachineDraftModel;
     botCreation?: NewSessionBotCreationModel;
     instructionsCreation?: NewSessionInstructionsCreationModel;
-    launchOnRequestClose?: () => void;
-    overlayPresentation?: 'card' | 'screen';
-    overlayFocusReturnRef?: React.RefObject<View | null>;
-    overlayAccessibilityLabel?: string;
     simplePanelProps: NewSessionSimplePanelProps;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
     setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
@@ -43,44 +54,61 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
     wizardMachineProps: NewSessionWizardMachineProps;
     wizardFooterProps: NewSessionWizardFooterProps;
 }>): NewSessionScreenModel {
-    const managedProgressBadge = buildNewSessionManagedProgressBadge(params.managedMachineDraft);
+    const actionArgs = params.creationReview ? buildSessionAuthoringCredentialOperands(params.creationReview.draft) : null;
+    const selectedSources = params.creationReview ? resolveCapturedTeamCredentialApprovalSources({
+        selection: getActionSpec('session.spawn_new').approvalPresentation?.teamCredentialSources?.(actionArgs),
+        context: { serverId: params.creationReview.serverId, teamCredentialPresentation: params.creationReview.teamCredentialPresentation },
+    }) : [];
+    const creationReviewSummary = selectedSources.length ? presentActionApproval({
+        actionId: 'session.spawn_new', actionArgs, preview: { teamCredentialSources: selectedSources },
+    }).summary : null;
+    // A created machine and a policy sandbox are different starts; at most one reports progress for this Send. A one-off
+    // the draft creates stands above the composer (owner ruling 2026-12-05); a sandbox start keeps its composer badge.
+    const managedRun = presentNewSessionManagedRun(params.managedMachineDraft);
+    const managedProgressBadge = managedRun ? null : buildSessionIsolationProgressBadge(params.sessionIsolation);
     // A Bot is an ordinary composer and an ordinary first turn (lab `b-new`): never the wizard.
     if (!params.useEnhancedSessionWizard || params.botCreation) {
         const simpleProps: NewSessionSimpleScreenProps = {
             ...params.simplePanelProps,
+            creationReviewSummary,
+            onReviewCredentialVisibility: params.creationReview?.onReviewCredentialVisibility,
+            managedMachineDraft: params.managedMachineDraft,
+            managedRun,
             ...(managedProgressBadge ? { statusBadges: [...(params.simplePanelProps.statusBadges ?? []), managedProgressBadge] } : {}),
             checkoutCreationDraft: params.checkoutCreationDraft,
             setCheckoutCreationDraft: params.setCheckoutCreationDraft,
+            // The composer draws the requester's folder hint with its launch notices.
+            requesterIsolation: params.requesterIsolation,
+            // The composer says under its chips what Send will do on the chosen Machine.
+            sessionIsolation: params.sessionIsolation,
         };
 
         return {
             variant: 'simple',
+            spaceMembership: params.spaceMembership,
+            setSpaceMembership: params.setSpaceMembership,
+            sessionIsolation: params.sessionIsolation,
+            requesterIsolation: params.requesterIsolation,
             popoverBoundaryRef: params.popoverBoundaryRef,
-            launchOverlay: params.launchOverlay,
             temporaryComputerLaunch: params.temporaryComputerLaunch,
             managedMachineDraft: params.managedMachineDraft,
             botCreation: params.botCreation,
             instructionsCreation: params.instructionsCreation,
-            launchOnRequestClose: params.launchOnRequestClose ?? (() => undefined),
-            overlayPresentation: params.overlayPresentation,
-            overlayFocusReturnRef: params.overlayFocusReturnRef,
-            overlayAccessibilityLabel: params.overlayAccessibilityLabel,
             simpleProps,
         };
     }
 
     return {
         variant: 'wizard',
+        spaceMembership: params.spaceMembership,
+        setSpaceMembership: params.setSpaceMembership,
+        sessionIsolation: params.sessionIsolation,
+        requesterIsolation: params.requesterIsolation,
         popoverBoundaryRef: params.popoverBoundaryRef,
-        launchOverlay: params.launchOverlay,
         temporaryComputerLaunch: params.temporaryComputerLaunch,
         managedMachineDraft: params.managedMachineDraft,
         botCreation: params.botCreation,
         instructionsCreation: params.instructionsCreation,
-        launchOnRequestClose: params.launchOnRequestClose ?? (() => undefined),
-        overlayPresentation: params.overlayPresentation,
-        overlayFocusReturnRef: params.overlayFocusReturnRef,
-        overlayAccessibilityLabel: params.overlayAccessibilityLabel,
         wizardProps: {
             layout: params.wizardLayoutProps,
             sectionPresentation: params.wizardSectionPresentation,
@@ -88,9 +116,15 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
             profiles: params.wizardProfilesProps,
             agent: params.wizardAgentProps,
             machine: params.wizardMachineProps,
-            footer: managedProgressBadge
-                ? { ...params.wizardFooterProps, statusBadges: [...(params.wizardFooterProps.statusBadges ?? []), managedProgressBadge] }
-                : params.wizardFooterProps,
+            // The wizard draws the requester's folder hint with its launch notices, as the composer does.
+            footer: {
+                ...params.wizardFooterProps,
+                creationReviewSummary,
+                onReviewCredentialVisibility: params.creationReview?.onReviewCredentialVisibility,
+                requesterIsolation: params.requesterIsolation,
+                managedRun,
+                ...(managedProgressBadge ? { statusBadges: [...(params.wizardFooterProps.statusBadges ?? []), managedProgressBadge] } : {}),
+            },
         },
     };
 }

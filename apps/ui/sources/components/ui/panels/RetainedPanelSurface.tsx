@@ -4,6 +4,7 @@ import { Freeze } from 'react-freeze';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
 
 /**
  * `flow` fills the height its host gives it (a pane). `content` takes its own content's height, for a surface that sits
@@ -103,6 +104,10 @@ function useRetainedWebScroll(active: boolean, isWeb: boolean) {
 
 export const RetainedPanelSurface = React.memo((props: Readonly<{
     isActive: boolean;
+    /** The hidden body is still presented elsewhere (a hidden list whose open detail is on screen). Defaults to `isActive`. */
+    presentationActive?: boolean;
+    /** Overlay hosts can leave space outside their children available to the page. */
+    activePointerEvents?: 'auto' | 'box-none';
     testID?: string;
     mode?: RetainedPanelSurfaceMode;
     /** Opt in only for bodies proven safe to suspend, including their layout-effect lifetimes. */
@@ -116,30 +121,38 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
     const [frozen, setFrozen] = React.useState(!active);
     const mode = props.mode ?? 'flow';
     const isWeb = Platform.OS === 'web';
+    const pointer = resolveOverlayPointerEvents(active ? props.activePointerEvents ?? 'auto' : 'none');
     const attachScrollRoot = useRetainedWebScroll(active, isWeb);
 
-    React.useLayoutEffect(() => {
-        if (active) {
-            setHasMounted(true);
-        }
-    }, [active]);
+    // Activation resets both flags during render so revealing a surface costs one commit.
+    if (active && !hasMounted) {
+        setHasMounted(true);
+    }
+    if (active && frozen) {
+        setFrozen(false);
+    }
 
-    // Commit presentation=false once so demand/focus owners withdraw before suspending renders.
-    // Freeze preserves passive effects but disconnects layout effects. Generic
-    // retained content (including external plugin renderers) must stay connected.
+    // Deactivation stays deferred: let children commit the inactive presentation before either
+    // suspension boundary disconnects them. Freeze preserves passive effects but disconnects
+    // layout effects. Generic retained content (including external plugin renderers) must stay connected.
     React.useEffect(() => {
-        setFrozen(!active);
+        if (!active) {
+            setFrozen(true);
+        }
     }, [active]);
 
     if (!active && !hasMounted) {
         return null;
     }
 
+    const wrappedChildren = props.hiddenMode === 'activity'
+        ? <React.Activity mode={!active && frozen ? 'hidden' : 'visible'}>{props.children}</React.Activity>
+        : props.suspendWhenHidden === true
+            ? <Freeze freeze={!active && frozen}>{props.children}</Freeze>
+            : props.children;
     const content = (
-        <PluginSurfaceFocusEligibilityProvider active={active}>
-            <React.Activity mode={props.hiddenMode === 'activity' && !active ? 'hidden' : 'visible'}>
-                <Freeze freeze={props.hiddenMode !== 'activity' && props.suspendWhenHidden === true && !active && frozen}>{props.children}</Freeze>
-            </React.Activity>
+        <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={props.presentationActive ?? active}>
+            {wrappedChildren}
         </PluginSurfaceFocusEligibilityProvider>
     );
 
@@ -148,13 +161,14 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
             <WebInertView
                 ref={attachScrollRoot}
                 testID={props.testID}
-                pointerEvents={active ? 'auto' : 'none'}
+                pointerEvents={pointer.nativePointerEvents}
                 inert={isWeb && !active ? true : undefined}
                 aria-hidden={isWeb && !active ? true : undefined}
                 accessibilityElementsHidden={isWeb ? undefined : !active}
                 importantForAccessibility={isWeb ? undefined : active ? 'auto' : 'no-hide-descendants'}
                 style={[
                     StyleSheet.absoluteFillObject,
+                    pointer.webStyle,
                     {
                         opacity: active ? 1 : 0,
                         display: isWeb ? (active ? 'flex' : 'none') : 'flex',
@@ -170,13 +184,14 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
         <WebInertView
             ref={attachScrollRoot}
             testID={props.testID}
-            pointerEvents={active ? 'auto' : 'none'}
+            pointerEvents={pointer.nativePointerEvents}
             inert={isWeb && !active ? true : undefined}
             aria-hidden={isWeb && !active ? true : undefined}
             accessibilityElementsHidden={isWeb ? undefined : !active}
             importantForAccessibility={isWeb ? undefined : active ? 'auto' : 'no-hide-descendants'}
             style={[
                 mode === 'content' ? { minWidth: 0 } : { flex: 1, minHeight: 0, minWidth: 0 },
+                pointer.webStyle,
                 !active ? { display: 'none' } : null,
             ]}
         >

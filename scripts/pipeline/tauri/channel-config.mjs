@@ -10,7 +10,7 @@ export function resolveTauriChannelConfigFile(environment) {
   const channel = normalizePublicReleaseChannel(environment);
   if (!channel) throw new Error(`unsupported Tauri environment: ${environment}`);
   if (channel === 'stable') return 'tauri.conf.json';
-  return channel === 'publicdev' ? 'tauri.publicdev.conf.json' : 'tauri.preview.conf.json';
+  return `tauri.${channel}.conf.json`;
 }
 
 /** @param {{ environment: string; tauriDir?: string }} options */

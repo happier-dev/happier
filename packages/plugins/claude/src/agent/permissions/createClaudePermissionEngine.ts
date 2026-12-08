@@ -1,15 +1,17 @@
 import type { AgentSessionModesService } from '@happier-dev/plugin-sdk/agents/runtime';
-import type {
-    SessionPermissionDecisionResult as SessionPermissionDecisionResultV1,
-    SessionPermissionsService,
+import {
+    NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+    type SessionPermissionDecisionResult as SessionPermissionDecisionResultV1,
+    type SessionPermissionsService,
 } from '@happier-dev/plugin-sdk/sessions';
 
 import type { PermissionResult } from '../sdk/types.js';
+import { buildClaudePermissionChoices } from './permissionChoices.js';
 import {
     isAskUserQuestionToolName,
     normalizeAskUserQuestionInputForPublication,
     normalizeAskUserQuestionAnswers,
-    buildNativeAskUserQuestionAnswersForClaude,
+    buildAskUserQuestionAnswersForClaude,
 } from './askUserQuestion.js';
 
 export const CLAUDE_NATIVE_QUESTION_REQUEST_SOURCE = 'claude_native_question';
@@ -22,11 +24,12 @@ export type ClaudePermissionEngine = Readonly<{
             requestId?: string | null;
             signal?: AbortSignal;
             toolUseId?: string | null;
+            requireExplicitApproval?: true;
         }>,
     ): Promise<PermissionResult>;
 }>;
 
-export type ClaudePermissionDecision = SessionPermissionDecisionResultV1;
+export type ClaudePermissionDecision = SessionPermissionDecisionResultV1 & Readonly<{ reasonCode?: string }>;
 
 export type ClaudePermissionContext = Readonly<{
     agentRuntime?: Readonly<{ modes?: AgentSessionModesService }>;
@@ -58,16 +61,16 @@ function resolveAllowedToolInput(
     if (!isAskUserQuestionToolName(toolName)) return baseInput;
 
     const answers = result.answers && Array.isArray(normalizedInput.questions)
-        ? buildNativeAskUserQuestionAnswersForClaude(normalizedInput.questions, result.answers)
+        ? buildAskUserQuestionAnswersForClaude(normalizedInput.questions, result.answers, 'hook')
         : normalizeAskUserQuestionAnswers(result.answers);
     return answers ? { ...baseInput, answers } : baseInput;
 }
 
-function resolveRequestId(toolName: string, requestId?: string | null, toolUseId?: string | null): string {
-    const request = typeof requestId === 'string' ? requestId.trim() : '';
-    if (request) return request;
+function resolveRequestId(toolName: string, toolUseId?: string | null, requestId?: string | null): string {
     const explicit = typeof toolUseId === 'string' ? toolUseId.trim() : '';
     if (explicit) return explicit;
+    const request = typeof requestId === 'string' ? requestId.trim() : '';
+    if (request) return request;
     return `claude:${toolName}:${Date.now().toString(36)}`;
 }
 
@@ -83,13 +86,33 @@ function resolveAllowUpdatedPermissions(
     if (Array.isArray(result.updatedPermissions) && result.updatedPermissions.length > 0) {
         return result.updatedPermissions;
     }
-    // An approved ExitPlanMode must clear Happier plan mode and apply the follow-up permission
-    // mode (plan -> default) via hook `updatedPermissions` rather than TUI keystrokes. When the
-    // host did not supply an explicit follow-up mode, default is the canonical post-plan mode.
-    if (isExitPlanModeToolName(toolName)) {
+    // Historical responses did not carry the follow-up mode. Native selections
+    // carry their complete setMode effect in the producer-owned offer above.
+    if (!result.nativeChoice && isExitPlanModeToolName(toolName)) {
         return [{ type: 'setMode', mode: 'default' }];
     }
     return undefined;
+}
+
+/** Translate a host-validated selection at Claude's native response boundary. */
+export function resolveClaudePermissionResult(
+    toolName: string,
+    input: unknown,
+    result: ClaudePermissionDecision,
+): PermissionResult {
+    if (result.decision === 'approved' || result.decision === 'approved_for_session'
+        || result.decision === 'approved_execpolicy_amendment') {
+        const updatedPermissions = resolveAllowUpdatedPermissions(toolName, result);
+        return { behavior: 'allow', updatedInput: resolveAllowedToolInput(toolName, normalizeToolInput(input), result),
+            ...(updatedPermissions ? { updatedPermissions } : {}) };
+    }
+    return {
+        behavior: 'deny',
+        message: result.reasonCode
+            ? `Permission denied (${result.reasonCode})`
+            : result.nativeChoice?.feedback || result.rationale || 'Permission denied',
+        ...(result.decision === 'abort' ? { interrupt: true } : {}),
+    };
 }
 
 /** Native acceptance completes the saved Plan intent without guessing its next permission policy. */
@@ -114,32 +137,36 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
             const publishedInput = normalizeToolInput(
                 normalizeAskUserQuestionInputForPublication(toolName, normalizedInput),
             );
-            const requestId = resolveRequestId(toolName, options.requestId, options.toolUseId);
+            const requestId = resolveRequestId(toolName, options.toolUseId, options.requestId);
+            const requireExplicitApproval = options.requireExplicitApproval === true
+                && !isAskUserQuestionToolName(toolName);
+            const allowSessionPersistence = !requireExplicitApproval;
             const result = await ctx.sessions.current.permissions.requestDecision({
                 provider: 'claude',
                 requestId,
                 toolCallId: requestId,
                 toolName,
                 input: publishedInput,
-            }, { signal: options.signal });
+                ...(requireExplicitApproval ? {
+                    requireExplicitApproval: true,
+                    source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+                } : {}),
+                ...(!isAskUserQuestionToolName(toolName) ? { nativeChoices: buildClaudePermissionChoices({
+                    requestId, toolName, toolInput: publishedInput, allowSessionPersistence,
+                }) } : {}),
+            }, { signal: options.signal,
+                ...(!isAskUserQuestionToolName(toolName) ? { buildNativeChoices: ({ mcpTool }) => buildClaudePermissionChoices({
+                    requestId, toolName, toolInput: publishedInput, mcpTool, allowSessionPersistence,
+                }) } : {}),
+            });
             if (
                 result.decision === 'approved'
                 || result.decision === 'approved_for_session'
                 || result.decision === 'approved_execpolicy_amendment'
             ) {
                 await completeClaudePlanModeBestEffort(ctx, toolName);
-                const updatedPermissions = resolveAllowUpdatedPermissions(toolName, result);
-                return {
-                    behavior: 'allow',
-                    updatedInput: resolveAllowedToolInput(toolName, normalizedInput, result),
-                    ...(updatedPermissions ? { updatedPermissions } : {}),
-                };
             }
-            return {
-                behavior: 'deny',
-                message: result.rationale || 'Permission denied',
-                interrupt: true,
-            };
+            return resolveClaudePermissionResult(toolName, normalizedInput, result);
         },
     });
 }

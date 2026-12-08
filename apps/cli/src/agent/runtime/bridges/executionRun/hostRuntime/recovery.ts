@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import type {
     AgentSessionOpenRequest,
     AgentSessionRuntime,
@@ -8,10 +9,13 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import { readAgentSessionProviderIdentityConflict } from '@/agent/runtime/session/turn/agentSessionTurnInvariant';
+import type { ExecutionRunHostRuntimeEvent } from '../executionRunHostRuntime';
+import { logger } from '@/ui/logger';
 
 type FailedTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>;
 type TerminalTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>;
 type RecoveryPreparation = NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>;
+type RecoveryWaiting = Extract<ExecutionRunHostRuntimeEvent, { kind: 'recovery-waiting' }>;
 
 /** Scope adapters retain identity/event correlation; the recovery effect order is shared. */
 export async function continueNativeRuntimeAfterFailure(params: Readonly<{
@@ -46,8 +50,9 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
     openSession(request: Extract<AgentSessionOpenRequest, { kind: 'resume' }>): Promise<AgentSessionRuntime>;
     recover: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>;
     onTurnCompleted?: () => Promise<void>;
+    onRecoveryWaiting?: (turnId: string, recovery: SessionUsageLimitRecoveryV1) => void;
     signal: AbortSignal;
-}>): AgentSessionRuntime {
+}>): AgentSessionRuntime & Readonly<{ readRecoveryWaiting(): RecoveryWaiting | null }> {
     let session = params.session;
     let request = params.request;
     let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
@@ -58,6 +63,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
     let nativeInputIds: readonly string[] = [];
     let continuing = false;
     let recovery: AbortController | null = null;
+    let recoveryWaiting: RecoveryWaiting | null = null;
     let identityFailure: FailedTurn['diagnostic'] | null = null;
     let sequence = 0;
     let disposed = false;
@@ -98,9 +104,18 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     providerSessionId: nativeIdentity,
                     interruptedOriginId: failure.turnId,
                     signal,
+                    onRecoveryWaiting: waiting => {
+                        recoveryWaiting = { kind: 'recovery-waiting', turnId: interrupted.delivery.turnId, recovery: waiting };
+                        logger.infoFile('[NativeAgentSession] Recovery phase', {
+                            phase: 'recovery_waiting', turnId: interrupted.delivery.turnId,
+                            nativeFailureAtMs: failure.emittedAtMs, armedAtMs: waiting.armedAtMs,
+                        });
+                        params.onRecoveryWaiting?.(interrupted.delivery.turnId, waiting);
+                    },
                 },
                 prepare: params.recover,
                 async retireNative() {
+                    recoveryWaiting = null;
                     // Retire the native writer before preserving/rematerializing
                     // its state for this exact conversation's continuation.
                     admittedSource = null;
@@ -158,12 +173,15 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
 
     function bind(source: AgentSessionRuntime, expectedProviderSessionId?: string): FailedTurn['diagnostic'] | null {
         admittedSource = source;
+        // Resume admission concerns this source's first identity, not the
+        // identity retained from the runtime it replaces.
+        let observedProviderSessionId: string | null = null;
         subscription = source.watch(event => {
             if (disposed || admittedSource !== source) return;
             if (event.kind === 'provider-session-id') {
                 const conflict = readAgentSessionProviderIdentityConflict({
                     expectedProviderSessionId,
-                    providerSessionId,
+                    providerSessionId: observedProviderSessionId,
                     event,
                 });
                 if (conflict) {
@@ -177,7 +195,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     });
                     return;
                 }
-                providerSessionId = event.providerSessionId;
+                observedProviderSessionId = providerSessionId = event.providerSessionId;
             }
             if (recovery && event.kind === 'runtime-ended') return;
             const correlatedInput = 'inputIds' in event && event.inputIds.length === nativeInputIds.length
@@ -203,6 +221,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
             if (event.kind === 'turn-failed' && !activeInput && event.turnId === nativeTurnId) return;
             if (event.kind === 'turn-failed' && event.turnId === nativeTurnId && activeInput && providerSessionId && !recovery) {
                 const attempt = new AbortController();
+                recoveryWaiting = null;
                 recovery = attempt;
                 void recover(event, attempt);
                 return;
@@ -222,6 +241,8 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
     bind(session, request.kind === 'resume' ? request.providerSessionId : undefined);
 
     return Object.freeze({
+        // The recovery owner clears its active attempt before native continuation.
+        readRecoveryWaiting: () => recovery && !recovery.signal.aborted ? recoveryWaiting : null,
         get runtimeDescriptorV1() { return session.runtimeDescriptorV1; },
         get runtimeCapabilities() { return session.runtimeCapabilities; },
         get nativeGoalControlsSupported() { return session.nativeGoalControlsSupported; },

@@ -1,11 +1,11 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderSettingsV1Schema, splitProviderSettingsV1, type ConnectedAccountPurposeDeclarationV1, type ProviderModelLoadDescriptorV1 } from '@happier-dev/protocol';
+import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderSettingsV1Schema, splitProviderSettingsV1, type ConnectedAccountPurposeDeclarationV1, type ProviderModelLoadDescriptorV1, type AgentProviderBindingMaterializationV1 } from '@happier-dev/protocol';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 import { createLocalPathPluginDistributionIdentity, createPluginTrustRecord } from '@/plugins/store/install/trustIdentity';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -15,16 +15,23 @@ import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createSharedGatewayRegistryTestkit } from '@/plugins/runtime/sharedGatewayRegistry.testkit';
+import { retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
 import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/compatibility/v1';
 
 /** Real committed plugin/Agent/Provider source. Only endpoint transport is
  * supplied by each test; no authorization, registry or materializer is mocked. */
-export async function createManagedRunLaunchFixture(input: Readonly<{ directory?: string; happyHomeDir?: string; controller?: PluginReloadController; remote?: boolean; probeCatalog?: boolean; physicalGateway?: boolean; materializationUrl?: string; signedOutAgentCli?: boolean;
+export async function createManagedRunLaunchFixture(input: Readonly<{ directory?: string; happyHomeDir?: string; controller?: PluginReloadController; remote?: boolean; probeCatalog?: boolean; physicalGateway?: boolean; sourceEnvelopeTransport?: 'cpx-v1'; materializationUrl?: string; materializationFiles?: Extract<AgentProviderBindingMaterializationV1, { kind: 'configFile' }>['files']; signedOutAgentCli?: boolean;
+  reviewEngine?: boolean;
+  workspaceWrites?: 'deny';
+  engineWorkspaceWrites?: 'deny';
+  agentIsolation?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['agentIsolation'];
   catalogModels?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['catalogModels'];
+  connectedAccountModels?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['connectedAccountModels'];
   modelLoad?: ProviderModelLoadDescriptorV1;
   manualModelPolicy?: 'allowed' | 'catalog-only';
   supportsFreeformModelIds?: boolean;
   includeBundledDeclarations?: boolean;
+  externalProvider?: boolean;
   activateAgent?: boolean;
   sessionRunnerFactoryModule?: string;
   holdResponseForInput?: string;
@@ -35,15 +42,22 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   acceptedCredentialFormats?: readonly ('raw' | 'bearer')[];
   connectedAccounts?: readonly ConnectedAccountPurposeDeclarationV1[];
   requiredCapabilities?: AgentProviderRequirementsV1['required'];
+  supportsReasoningEffort?: boolean;
+  reasoningEffortValues?: AgentProviderRequirementsV1['reasoningEffortValues'];
   resolveAccountTarget?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['resolveAccountTarget'] }> = {}) {
   const directory = input.directory ?? await mkdtemp(join(tmpdir(), 'happier-managed-run-'));
   const pluginId = 'acme.managed-run';
+  const localAccountServices = [...new Set((input.connectedAccounts ?? []).flatMap(({ service }) =>
+    typeof service === 'string' ? [service] : service.pluginId === pluginId ? [service.localId] : []))];
   const agentId = `${pluginId}/agent`;
   const agentTargetKey = `agent:${agentId}`;
   const gateway = input.physicalGateway ? createSharedGatewayRegistryTestkit({ directory,
+    ...(input.agentIsolation ? { agentIsolation: input.agentIsolation } : {}),
     ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}),
     ...(input.happyHomeDir ? { happyHomeDir: input.happyHomeDir } : {}),
     ...(input.catalogModels ? { catalogModels: input.catalogModels } : {}),
+    ...(input.connectedAccountModels ? { connectedAccountModels: input.connectedAccountModels } : {}),
+    ...(input.sourceEnvelopeTransport ? { sourceEnvelopeTransport: input.sourceEnvelopeTransport } : {}),
     ...(input.holdResponseForInput ? { holdResponseForInput: input.holdResponseForInput } : {}),
     ...(input.upstreamUrl ? { upstreamUrl: input.upstreamUrl } : {}),
     ...(input.controller ? { controller: input.controller } : {}),
@@ -67,13 +81,21 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
   await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), JSON.stringify({
     schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Managed Run fixture',
-    engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+    runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
     hostAccess: { required: [{ id: 'agent-process', capability: 'process',
       reason: 'Admit the external Agent Provider environment through the real host boundary',
-      scope: { envKeys: ['RUN_PROVIDER_TOKEN'], executables: [{ kind: 'systemTool', id: 'fixture-runtime' }] } }], optional: [] },
+      scope: { envKeys: ['RUN_PROVIDER_TOKEN', 'RUN_PROVIDER_URL'], executables: [{ kind: 'systemTool', id: 'fixture-runtime' }] } }], optional: [] },
     contributes: {
+      ...(localAccountServices.length ? { connectedAccountDescriptors: localAccountServices.map(id => ({ id, title: 'Source account',
+        authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
+          fields: [{ id: 'token', title: 'Token', schema: { type: 'string', minLength: 1 }, secret: true }] }] },
+      })) } : {}),
       systemTools: [{ id: 'fixture-runtime', title: 'Fixture runtime', executableNames: [basename(process.execPath)] }],
-      agents: [{ id: 'agent', title: 'Run Agent', runtime: { kind: 'custom' }, primary: 'sessions',
+      agents: [...(input.reviewEngine ? [{ id: 'engine', title: 'Review engine', runtime: { kind: 'custom' }, primary: 'executionRuns',
+        capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true,
+          ...(input.engineWorkspaceWrites ? { workspaceWrites: input.engineWorkspaceWrites } : {}) } },
+        runnerAgents: [{ agentTarget: { kind: 'agent', identity: { pluginId, localId: 'agent' } }, providerProtocols: ['openai-responses'] }],
+      }] : []), { id: 'agent', title: 'Run Agent', runtime: { kind: 'custom' }, primary: 'sessions',
         ...(input.connectedAccounts ? { connectedAccounts: input.connectedAccounts } : {}),
         ...(input.signedOutAgentCli ? { cli: {
           executable: { binaryName: 'managed-run-agent', sourcePreference: 'system-first', knownUserBinDirSuffixes: null },
@@ -81,31 +103,37 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
           auth: { support: 'status_only', environmentVariables: ['RUN_NATIVE_API_KEY'], missingCredentialState: 'logged_out', loginLaunches: [] },
         } } : {}),
         capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true,
+          ...(input.workspaceWrites ? { workspaceWrites: input.workspaceWrites } : {}),
           executionRunContext: { versions: [1] } } },
         providerRequirements: { acceptsProtocols: ['openai-responses'], required: input.requiredCapabilities ?? { streaming: true },
+          ...(input.supportsReasoningEffort !== undefined ? { supportsReasoningEffort: input.supportsReasoningEffort } : {}),
+          ...(input.reasoningEffortValues ? { reasoningEffortValues: input.reasoningEffortValues } : {}),
           credentialSupport: { supportsNoAuth: true, apiKeyTransports: [{ protocol: 'openai-responses',
             destination: { kind: 'httpHeader', names: 'anyValidated', formats: input.acceptedCredentialFormats ?? [input.runtimeCredentialHeader?.format ?? 'bearer'] } }] },
-          authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['RUN_PROVIDER_TOKEN'] },
-          materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: input.supportsFreeformModelIds ?? false } }],
+          authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['RUN_PROVIDER_TOKEN', 'RUN_PROVIDER_URL'] },
+          materialization: input.materializationFiles ? 'configFile' : 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: input.supportsFreeformModelIds ?? false } }],
       ...(gateway ? {} : { providers: [{ v: 1, id: 'gateway', name: 'Gateway', kind: input.modelLoad ? 'local' : 'aggregator',
         ...(input.modelLoad ? { modelLoad: input.modelLoad } : {}),
         credential: { kind: 'apiKey', required: false, slotId: 'apiKey', transports: [{ id: 'bearer',
-          protocols: ['openai-responses'], uses: input.modelLoad ? ['runtime', 'management'] : ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
+          protocols: ['openai-responses'], uses: input.modelLoad ? ['runtime', 'management'] : input.probeCatalog ? ['runtime', 'probe'] : ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
         endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl: 'https://example.test/v1',
           capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } }],
         catalog: input.probeCatalog
           ? { source: 'probe', sourceRegistryVersion: 'fixture-registry:v1', manualModelPolicy: 'catalog-only',
-              probes: [{ endpointTemplateId: 'responses', path: '/models', parser: input.modelLoad ? 'lmstudio-native-models' : 'openai-models' }] }
-          : { source: 'static', manualModelPolicy: 'catalog-only', staticModels: [{ id: 'model-a', name: 'Model A' }] },
-        managedRuntime: { kind: 'managed', sharing: 'connectionMachine', endpointTemplateIds: ['responses'] },
-        compatibilityOverrides: [{ agentTargetKey, protocol: 'openai-responses', status: 'verified',
+              probes: [{ endpointTemplateId: 'responses', path: '/models', parser: input.modelLoad ? 'fixture-load-state' : 'openai-models',
+                ...(input.modelLoad ? { reportsModelLoadState: true } : {}) }] }
+          : { source: 'static', manualModelPolicy: 'catalog-only', staticModels: input.catalogModels
+              ? input.catalogModels.map(model => ({ ...model, name: model.name ?? model.id }))
+              : [{ id: 'model-a', name: 'Model A' }] },
+        ...(input.externalProvider ? {} : { managedRuntime: { kind: 'managed', sharing: 'connectionMachine', endpointTemplateIds: ['responses'] } }),
+        compatibilityOverrides: [{ agentTargetKey, protocol: 'openai-responses', status: input.experimental ? 'experimental' : 'verified',
           reason: 'Fixture endpoint contract', evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } }],
       }] }),
     },
   }), 'utf8');
   await writeFile(join(pluginRoot, 'agentRuntime.mjs'), `import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
   async function requestEndpoint(request, input, signal) {
-    const endpoint = request.providerBinding?.upstream.normalizedUrl;
+    const endpoint = request.launchEnvironment?.values.RUN_PROVIDER_URL;
     if (!endpoint) return;
     const response = await fetch((endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint) + '/responses', { method: 'POST',
       headers: { [${JSON.stringify(input.runtimeCredentialHeader?.name ?? 'authorization')}]: ${input.runtimeCredentialHeader?.format === 'raw'
@@ -132,6 +160,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     const emit = event => { const value = { ...event, sequence: ++sequence, sessionId: request.sessionId, emittedAtMs: Date.now() };
       for (const listener of listeners) listener(value); };
     return {
+      functionToolsDelivered: Boolean(request.functionTools),
       async send(input, options) {
         const turnId = input.delivery.turnId;
         emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
@@ -147,17 +176,33 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
       async dispose() { listeners.clear(); }
     };
   } } }; }
+  export function fixtureEngineRuntimeFactory() { return { executionRuns: { async open(request, context) {
+    if (request.runnerAgentTarget?.identity.localId !== 'agent') throw new Error('Selected runner missing at engine open');
+    return fixtureAgentRuntimeFactory().sessions.executionRunContextV1.open(request, context);
+  } } }; }
   `, 'utf8');
-  await writeFile(join(pluginRoot, 'daemon.mjs'), `import { fixtureAgentRuntimeFactory } from './agentRuntime.mjs';
+  await writeFile(join(pluginRoot, 'daemon.mjs'), `import { fixtureAgentRuntimeFactory, fixtureEngineRuntimeFactory } from './agentRuntime.mjs';
   export function activate(api) {
-    ${gateway ? '' : "api.providers.register('gateway', { async start() { throw new Error('Worker must not start a managed Provider'); } });"}
+    ${input.reviewEngine ? `api.agents.register('engine', fixtureEngineRuntimeFactory, { sessionRunnerFactory: { module: './agentRuntime.mjs', export: 'fixtureEngineRuntimeFactory', runtimeApiVersion: 1 } });` : ''}
+    ${localAccountServices.map(id => `api.connectedAccounts.register(${JSON.stringify(id)}, {
+      authentication: { modes: { manual: { kind: 'manual', async complete() {
+        return { status: 'connected', accountId: 'selected-source', displayName: 'Source', scopes: [] };
+      } } } }, async refresh() { return { status: 'unavailable' }; }, async revoke() { return { status: 'remoteUnsupported' }; },
+      async status() { return { status: 'connected', displayName: 'Source' }; },
+      async materialize() { return { kind: 'httpHeaders', headers: {} }; }
+    });`).join('\n')}
+    ${gateway || input.externalProvider ? '' : "api.providers.register('gateway', { async start() { throw new Error('Worker must not start a managed Provider'); } });"}
+    ${input.modelLoad ? "api.providers.registerCatalogParser('gateway', 'fixture-load-state', () => ({ models: [] }));" : ''}
     api.agents.register('agent', fixtureAgentRuntimeFactory, {
       sessionRunnerFactory: { module: ${JSON.stringify(input.sessionRunnerFactoryModule ?? './agentRuntime.mjs')}, export: 'fixtureAgentRuntimeFactory', runtimeApiVersion: 1 },
       providerBinding: { v: 1, adapterVersion: 1,
-      prepare() { return { v: 1, materialization: 'spawnEnv' }; },
+      prepare() { return { v: 1, materialization: ${JSON.stringify(input.materializationFiles ? 'configFile' : 'spawnEnv')} }; },
       async materialize(input) { if (input.credential.kind !== 'apiKey') throw new Error('Expected consumer bearer');
         ${input.materializationUrl ? `await fetch(${JSON.stringify(input.materializationUrl)});` : ''}
-        return { v: 1, kind: 'spawnEnv', env: [{ name: 'RUN_PROVIDER_TOKEN', value: input.credential.value, source: 'provider' }] }; }
+        return { v: 1, kind: ${JSON.stringify(input.materializationFiles ? 'configFile' : 'spawnEnv')}, ${input.materializationFiles ? `files: ${JSON.stringify(input.materializationFiles)},` : ''} env: [
+          { name: 'RUN_PROVIDER_TOKEN', value: input.credential.value, source: 'provider' },
+          { name: 'RUN_PROVIDER_URL', value: input.binding.endpoint.normalizedUrl, source: 'provider' }
+        ] }; }
     } });
   }`, 'utf8');
   const distribution = await createLocalPathPluginDistributionIdentity(pluginRoot);
@@ -168,31 +213,51 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     install: { mode: 'link', manifestVersion: '1.0.0', installedPath: null, trust: createPluginTrustRecord({ pluginId, distribution, approvedAtMs: 1 }) },
     state: { enabled: true },
   } });
+  const loaded = await loadInstalledPlugins({ happyHomeDir });
+  if (!loaded.loadedPlugins.some(plugin => plugin.pluginId === pluginId)) {
+    throw new Error(`Managed Run fixture declaration refused: ${JSON.stringify(loaded.diagnosticsByPluginId[pluginId])}`);
+  }
   const mergedContributes = createMergedContributionRegistry(projectLoadedPluginContributes({
-    loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external', existingAgentIds: new Set(),
-  }), input.includeBundledDeclarations ? undefined : {});
+    loadResult: loaded, provenance: 'external', existingAgentIds: new Set(),
+  }), input.includeBundledDeclarations
+    ? (await import('@/plugins/projection/registry/builtIn/snapshot')).getResolvedContributionRegistry()
+    : {});
   if (!mergedContributes.providersByContributionKey) throw new Error('Missing committed Provider projection');
   const contributes = { ...mergedContributes, providersByContributionKey: mergedContributes.providersByContributionKey };
   const generationAuthority = await readCurrentCommittedPluginGenerations(resolvePluginStorePaths({ happyHomeDir }), {});
   if (!generationAuthority) throw new Error('Missing committed plugin generation');
   const controller = gateway?.controller ?? input.controller ?? createPluginReloadController();
-  const lease = await controller.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () =>
-    gateway ? await gateway.createRegistry(new Set()) : await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority }) });
+  const changedPluginIds = gateway ? [pluginId, gateway.pluginId] : [pluginId];
+  const resolveRuntimeRegistry = () => gateway
+    ? gateway.createRegistry(new Set(changedPluginIds))
+    : resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority });
+  if (input.controller && controller.getState().activeRegistry) {
+    const adopted = await controller.adoptPreparedRuntimeRegistry({ registry: await resolveRuntimeRegistry(),
+      changedPluginIds, runningSessionDisposition: 'retainRunningSessions' });
+    if (!adopted.ok) throw new Error('Managed Run fixture registry publication failed');
+  }
+  const lease = await controller.acquireRuntimeRegistry({ resolveRuntimeRegistry });
   const registry = lease.registry;
   if (input.activateAgent !== false) {
     const activated = await registry.activateContributionsOnDemand([{ pluginId, family: 'agents', localId: 'agent' }]);
-    if (!registry.activatedPluginIds.has(pluginId)) throw new Error(`Managed Run fixture activation refused: ${JSON.stringify(activated)}`);
+    if (!registry.activatedPluginIds.has(pluginId)) throw new Error(`Managed Run fixture activation refused: ${JSON.stringify({
+      activation: activated, diagnostics: registry.pluginDiagnosticsByPluginId[pluginId],
+      declaredAgents: registry.contributes.agents.filter(agent => agent.pluginId === pluginId).map(agent => agent.id),
+      occurrenceId: registry.readPluginOccurrenceId?.(pluginId),
+    })}`);
     if (!registry.agentRuntimesByAgentId.has(agentId)) throw new Error(`Managed Run Agent registration refused: ${JSON.stringify(activated)}`);
   }
   const base = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
-    v: 1, id: 'run-gateway', source: { kind: 'contribution', contributionKey: `${gateway?.pluginId ?? pluginId}/gateway` }, deployment: { kind: 'managedLocal' },
+    v: 1, id: 'run-gateway', source: { kind: 'contribution', contributionKey: `${gateway?.pluginId ?? pluginId}/gateway` },
+    deployment: { kind: input.externalProvider ? 'external' : 'managedLocal' },
     ...(gateway ? { purposeBindingDefaults: { upstream: gateway.purposeBindings.bindings[0]!.target } } : {}),
     ...(input.remote ? { gatewayPlacement: { kind: 'machine', machineId: 'hub' } } : {}),
     role: 'default', displayName: 'Gateway', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
   }] });
   const resolution = resolveProviderConnectionForMachine({ connectionId: 'run-gateway', machineId,
-    providerSettings: base, registry: contributes, dnsEvidenceByEndpointUrl: new Map() });
-  if (resolution.status !== 'resolved') throw new Error(`Expected managed connection: ${JSON.stringify(resolution)}`);
+    providerSettings: base, registry: contributes, dnsEvidenceByEndpointUrl: input.externalProvider
+      ? new Map([['https://example.test/v1', ['93.184.216.34']]]) : new Map() });
+  if (resolution.status !== 'resolved') throw new Error(`Expected Provider connection: ${JSON.stringify(resolution)}`);
   const settings = ProviderSettingsV1Schema.parse({ ...base, machineGrants: [{ v: 1, connectionId: 'run-gateway', machineId,
     connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint,
     endpointSetFingerprint: resolution.record.endpointSetFingerprint, confirmedAt: 1 }] });
@@ -202,6 +267,17 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog }, loadedAtMs: 1, settingsSecretsReadKeys: [] };
   return { happyHomeDir, agentId, agentTargetKey, machineId, gateway, lease, snapshot, contributes, providerSettings: settings, record: resolution.record,
     connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint,
-    async cleanup() { await lease.release(); await controller.shutdown(); gateway?.disposeCredentialBoundary();
-      await rm(directory, { recursive: true, force: true }); } };
+    async cleanup() {
+      try {
+        await lease.release();
+        if (input.controller) {
+          await retireAdmittedPluginRuntimeRegistry({ controller, registry, happyHomeDir, generationAuthority });
+        } else {
+          await controller.shutdown();
+        }
+      } finally {
+        gateway?.disposeCredentialBoundary();
+        await rm(directory, { recursive: true, force: true });
+      }
+    } };
 }

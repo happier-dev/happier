@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import type { PluginWorkflowContributionV1 } from '@happier-dev/protocol/plugins/manifest';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -7,10 +8,12 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import { pluginListingAdds } from '../model/pluginContributionKindLabel';
+import { browseCategoryTitle, describePluginContentCounts, describePluginContentOmissions } from '../model/pluginMarketplaceModel';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
+import { BrowserExtensionListingFacts, type BrowserExtensionListingFactsProps } from './BrowserExtensionListingFacts';
 
 function realmLabels(entry: PluginMarketplaceCatalogEntry): readonly string[] {
   return entry.executableRealms.map((realm) => {
@@ -54,26 +57,58 @@ export function PluginListingAddsSection(
     entry: PluginMarketplaceCatalogEntry;
     description?: string;
     testID?: string;
+    onOpenSuggestedAutomation?: (automation: PluginWorkflowContributionV1) => void;
   }>,
 ) {
-  const adds = pluginListingAdds(props.entry.contributions);
-  if (adds.length === 0) return null;
+  const vendor = props.entry.vendorPlugin;
+  // A vendor package says what it contains in counts and what Happier left out; a Happier listing names the kinds.
+  const contents = vendor?.contentCounts ? describePluginContentCounts(vendor.contentCounts) : null;
+  const omissions = describePluginContentOmissions(vendor?.notImported);
+  const adds = contents ? [] : pluginListingAdds(props.entry.contributions);
+  const automations = vendor?.suggestedAutomations ?? [];
+  const openSuggestion = props.onOpenSuggestedAutomation;
+  const hasAdds = (contents?.length ?? 0) > 0 || adds.length > 0 || omissions.length > 0;
   return (
-    <ItemGroup
-      title={t('settingsPlugins.catalog.adds')}
-      {...(props.description ? { description: props.description } : {})}
-    >
-      {adds.map((add, index) => (
-        <Item
-          key={add.key}
-          testID={index === 0 ? props.testID : undefined}
-          title={add.title}
-          subtitle={add.description}
-          mode="info"
-          showChevron={false}
-        />
-      ))}
-    </ItemGroup>
+    <>
+      {hasAdds ? (
+        <ItemGroup
+          title={t('settingsPlugins.catalog.adds')}
+          {...(props.description ? { description: props.description } : {})}
+        >
+          {(contents ?? []).map((content, index) => (
+            <Item key={content} testID={index === 0 ? props.testID : undefined} title={content}
+              mode="info" showChevron={false} />
+          ))}
+          {adds.map((add, index) => (
+            <Item
+              key={add.key}
+              testID={index === 0 ? props.testID : undefined}
+              title={add.title}
+              subtitle={add.description}
+              mode="info"
+              showChevron={false}
+            />
+          ))}
+          {omissions.length > 0 ? (
+            <Item testID="settings.plugins.listing.notImported" title={t('settingsPlugins.gitInstall.notImported')}
+              subtitle={omissions.join(', ')} mode="info" showChevron={false} />
+          ) : null}
+        </ItemGroup>
+      ) : null}
+      {openSuggestion && automations.length > 0 ? (
+        <ItemGroup title={t('settingsPlugins.surfaces.suggestedAutomationsTitle')}>
+          {automations.map((automation) => (
+            <Item
+              key={automation.id}
+              testID={`settings.plugins.listing.suggestedAutomation.${automation.id}`}
+              title={automation.title}
+              {...(automation.description ? { subtitle: automation.description } : {})}
+              onPress={() => openSuggestion(automation)}
+            />
+          ))}
+        </ItemGroup>
+      ) : null}
+    </>
   );
 }
 
@@ -81,14 +116,18 @@ export function PluginListingAddsSection(
  * A listing's published facts before install (where it runs, platforms, source, categories) and its links. A host
  * that frames these facts as the trust decision (the Add details) passes its own section title and description.
  */
-export function PluginListingFacts(
-  props: Readonly<{
+type PluginCatalogListingFactsProps = Readonly<{
     entry: PluginMarketplaceCatalogEntry;
     title?: string;
     description?: string;
     testID?: string;
-  }>,
-) {
+}>;
+
+export function PluginListingFacts(props: PluginCatalogListingFactsProps | BrowserExtensionListingFactsProps) {
+    return 'browserExtension' in props ? <BrowserExtensionListingFacts {...props} /> : <PluginCatalogListingFacts {...props} />;
+}
+
+function PluginCatalogListingFacts(props: PluginCatalogListingFactsProps) {
   const { theme } = useUnistyles();
   const { entry } = props;
   const links = [
@@ -120,18 +159,23 @@ export function PluginListingFacts(
         title={props.title ?? t('common.details')}
         {...(props.description ? { description: props.description } : {})}
       >
-        <Item
-          title={t('settingsPlugins.surfaces.listingRunsIn')}
-          detail={describeCatalogFacts(realmLabels(entry))}
-          mode="info"
-          showChevron={false}
-        />
-        <Item
-          title={t('settingsPlugins.surfaces.listingPlatforms')}
-          detail={describeCatalogFacts(platformLabels(entry))}
-          mode="info"
-          showChevron={false}
-        />
+        {/* An undeclared fact (a content-only plugin runs nowhere of its own) has no row rather than "None". */}
+        {entry.executableRealms.length > 0 ? (
+          <Item
+            title={t('settingsPlugins.surfaces.listingRunsIn')}
+            detail={describeCatalogFacts(realmLabels(entry))}
+            mode="info"
+            showChevron={false}
+          />
+        ) : null}
+        {entry.platforms.length > 0 ? (
+          <Item
+            title={t('settingsPlugins.surfaces.listingPlatforms')}
+            detail={describeCatalogFacts(platformLabels(entry))}
+            mode="info"
+            showChevron={false}
+          />
+        ) : null}
         <Item
           title={t('settingsPlugins.surfaces.listingSource')}
           detail={entry.sourceTitle}
@@ -141,7 +185,7 @@ export function PluginListingFacts(
         {entry.categories.length > 0 ? (
           <Item
             title={t('settingsPlugins.surfaces.listingCategories')}
-            detail={entry.categories.join(', ')}
+            detail={entry.categories.map(browseCategoryTitle).join(', ')}
             mode="info"
             showChevron={false}
           />

@@ -6,7 +6,7 @@ import { logger } from '@/ui/logger';
 import type { SummaryShardIndexDbHandle } from '../summaryShardIndexDb';
 import type { DeepIndexDbHandle } from './deepIndexDb';
 import { chunkTranscriptRows } from './chunkTranscriptRows';
-import type { OperationalMemoryEmbeddingsSettings } from '../resolveOperationalMemoryEmbeddingsSettings';
+import type { MemoryDocumentEmbeddingsProvider } from './embeddings/embeddingsProviderTypes';
 import {
   extractMemoryIndexableTranscriptItemFromDecryptedRow,
 } from '../transcript/extractIndexableItem';
@@ -32,7 +32,6 @@ export type SyncDeepIndexSettings = Readonly<{
     failureBackoffBaseMs: number;
     failureBackoffMaxMs: number;
   }>;
-  embeddings?: OperationalMemoryEmbeddingsSettings | null;
   forceSnapshot?: boolean;
 }>;
 
@@ -60,7 +59,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
   fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<DecryptedTranscriptRow[]>;
   fetchRecentDecryptedRows?: (sessionId: string, signal?: AbortSignal) => Promise<DecryptedTranscriptRow[]>;
   observedSnapshotSeqBySessionId?: ReadonlyMap<string, number>;
-  embedDocuments?: (texts: readonly string[], signal?: AbortSignal) => Promise<Float32Array[]>;
+  embeddings?: MemoryDocumentEmbeddingsProvider;
   signal?: AbortSignal;
 }>): Promise<ReadonlySet<string>> {
   const completedSessionIds = new Set<string>();
@@ -102,8 +101,11 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
 
     const afterSeq = Math.max(0, Math.trunc(cursors.lastDeepIndexedSeq));
     let rows: DecryptedTranscriptRow[] = [];
+    // `new_only` admits rows created since enable, so once a pass has applied rows its projection
+    // only grows: later Turns continue after that checkpoint. The recent window establishes the
+    // first checkpoint without scanning the whole pre-enable history.
     const needsBoundedSnapshot = params.settings.coveragePolicy?.type !== 'full'
-      || params.settings.backfillPolicy === 'new_only'
+      || (params.settings.backfillPolicy === 'new_only' && afterSeq === 0)
       || params.settings.forceSnapshot === true
       || params.deep.hasSessionArtifactsOutsidePolicy({ sessionId, policyKey });
     try {
@@ -204,10 +206,8 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       }
       run.deepChunksCreated += chunks.length;
 
-      const emb = params.settings.embeddings;
-      const provider = String(emb?.providerKind ?? '').trim();
-      const modelId = String(emb?.modelId ?? '').trim();
-      if (emb?.enabled === true && typeof params.embedDocuments === 'function' && provider && modelId) {
+      if (params.embeddings) {
+        const { providerKind: provider, modelId, embedDocuments } = params.embeddings;
         const chunksToEmbed = params.deep.listChunksWithoutEmbeddings({
           sessionId,
           provider,
@@ -216,7 +216,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
         });
         if (chunksToEmbed.length > 0) {
           try {
-            const vectors = await params.embedDocuments(chunksToEmbed.map((chunk) => chunk.text), params.signal);
+            const vectors = await embedDocuments(chunksToEmbed.map((chunk) => chunk.text), params.signal);
             params.signal?.throwIfAborted();
             if (Array.isArray(vectors) && vectors.length === chunksToEmbed.length) {
               for (let i = 0; i < chunksToEmbed.length; i += 1) {

@@ -4,5 +4,6 @@
  */
 export {
   reclaimJsonOwnerFileLockSnapshot,
+  unlinkCreatedJsonOwnerFileLock,
   withJsonOwnerFileLock,
-} from '@happier-dev/plugin-sdk/host/fs/json-owner-file-lock';
+} from '@happier-dev/cli-common/fs/jsonOwnerFileLock';

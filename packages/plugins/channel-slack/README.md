@@ -11,8 +11,10 @@ This source implementation is not a stable-release availability claim.
 Create an app in the workspace that will own the connection. This manifest uses
 message events for joined channels, private channels, direct messages and group
 direct messages. It deliberately does not also subscribe to `app_mention`:
-mentions are recognizable in the message text, and subscribing to both streams
-can produce two events for one message. App manifest and subscription contracts:
+mentions are recognizable in the message text. Existing apps may subscribe to
+either stream or both: the provider maps a post's workspace, channel and exact
+native timestamp to one occurrence, so Channels deduplicates twin events even
+when Slack gives them different event IDs. App manifest and subscription contracts:
 [Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/),
 [message events](https://docs.slack.dev/reference/events/message/), and
 [app manifests](https://docs.slack.dev/reference/app-manifest/), retrieved
@@ -29,6 +31,7 @@ oauth_config:
   scopes:
     bot:
       - chat:write
+      - files:read
       - users:read
       - channels:read
       - channels:history
@@ -74,7 +77,12 @@ must correspond to the bot's app. `auth.test` supplies the workspace/bot IDs,
 tests and observer startup. Account health verifies that both tokens are
 accepted; the shared socket handshake owns app correspondence. Event acknowledgements
 follow successful core admission; reconnects cannot promise replay of missed
-events. Native `event_id` supplies occurrence identity to the core census.
+events. Original posts use workspace/channel/message-timestamp occurrence
+identity in the core census; edits retain their separate native `event_id`.
+Slack documents message timestamps as unique within a channel:
+[message events](https://docs.slack.dev/reference/events/message/), and
+[app mentions](https://docs.slack.dev/reference/events/app_mention/), retrieved
+2026-11-09.
 Sources: [auth.test](https://docs.slack.dev/reference/methods/auth.test/),
 [bots.info](https://docs.slack.dev/reference/methods/bots.info/),
 [apps.connections.open](https://docs.slack.dev/reference/methods/apps.connections.open/),
@@ -118,9 +126,9 @@ retrieved 2026-10-20.
 Socket reconnects report continuity loss through core history-gap/readiness
 Actions and preserve the existing explicit baseline-recovery journey. Socket
 receive progress is not a durable checkpoint. Edits become bodyless
-`unsupportedEdit`; deletes are ignored. Files and rich/shared attachments become
-bodyless `unsupportedContent`, so attachment text cannot become a command.
-No `attachmentFetch` role or HTTP Events API transport is declared in this unit.
+`unsupportedEdit`; deletes are ignored. Native uploaded files use the shared descriptor and attachment-fetch path.
+Rich/shared attachment blocks remain bodyless `unsupportedContent`, so their
+fallback text cannot become a command. No HTTP Events API transport is declared.
 See [message events](https://docs.slack.dev/reference/events/message/),
 [message_changed](https://docs.slack.dev/reference/events/message/message_changed/)
 and [message attachments](https://docs.slack.dev/tools/node-slack-sdk/reference/types/interfaces/MessageAttachment/),
@@ -135,3 +143,13 @@ thread replies, reconnect gaps, rate limits and credential repair before
 release. Source tests use documented HTTP/WebSocket boundary fakes and the real
 Channels composition/conformance harness. No live workspace or real Slack send
 is part of those tests.
+
+## Inbound files (unreleased development source)
+
+Native uploaded files retain their caption and native thread. Descriptors contain
+file identity and metadata, never a private download URL or token. On Session
+materialization, the provider uses `files.info` with the selected bot's
+`files:read` scope and downloads the private bytes without following redirects.
+Channels' existing attachment runtime stages and transfers the bytes; a failed
+fetch remains visibly unavailable with the admitted message retained. Legacy
+attachment blocks remain unsupported. Real Slack-tenant QA is release evidence.

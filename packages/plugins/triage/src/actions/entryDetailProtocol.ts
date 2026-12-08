@@ -4,11 +4,14 @@ import {
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolUnion,
+    TriageIdentifierV1ProtocolSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 import {
+    TriageAdmittedReviewV1Schema,
     TriageConfiguredSourceInstanceV1Schema,
     TriageEntryRefV1Schema,
     TriageLinkedSessionProjectionV1Schema,
+    TriageReviewSkipV1Schema,
     TriageSourceInstanceIdV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -25,9 +28,8 @@ export const TRIAGE_READ_PULL_REQUEST_STATUS_ACTION_LOCAL_ID_V1 = 'entries/read-
  * observation, is already in the reader's device-local projection. Both paths
  * compose the strict input through the one boundary builder.
  *
- * Mounted self and authenticated host agent/MCP/CLI/API callers use this exact
- * contract. The handler enforces provenance and source admission; a supplied
- * entry/source address never grants another plugin access to private config.
+ * Same-Account callers use this exact contract. The handler enforces admitted
+ * source/kind selection and configured-instance correspondence.
  */
 
 export const TriageReadEntryDetailInputV1Schema = defineProtocolObject({
@@ -40,6 +42,10 @@ export const TriageReadEntryDetailInputV1Schema = defineProtocolObject({
      * choosing "the first" would silently show a different provider's truth.
      */
     sourceInstanceId: TriageSourceInstanceIdV1Schema,
+    /** A Session PR review requires a connected source before it can continue. */
+    forSessionPullRequest: defineProtocolLiteral(true).optional(),
+    /** A known private row address; the stored row still owns identity and lifecycle. */
+    sourceInstanceRowId: TriageIdentifierV1ProtocolSchema.optional(),
     /** Absent reads the first linked-Session page; present continues it opaquely. */
     linkedSessionsCursor: ProtocolCollectionOpaqueCursorV1Schema.optional(),
 }, { policy: 'closed' });
@@ -55,7 +61,8 @@ export type TriageReadEntryDetailInputV1 = ReturnType<
  * through to another connection, which would open a different provider's answer
  * under the entry the reader chose.
  *
- * `linkedSessions` is required and `[]` means no links — never "unknown".
+ * `linkedSessions` contains confirmed links. An empty list with no continuation
+ * or attention means the relation was read and had no links.
  * A retained link whose generic Session summary is unavailable or tombstoned
  * keeps its `sessionId` and omits the two presentation fields, exactly as
  * `CONTRACT.md` §7 requires; no reader may infer that such a Session was never
@@ -71,8 +78,14 @@ export const TriageReadEntryDetailResultV1Schema = defineProtocolUnion([
         kind: defineProtocolLiteral('read'),
         instance: TriageConfiguredSourceInstanceV1Schema,
         linkedSessions: defineProtocolArray(TriageLinkedSessionProjectionV1Schema),
-        /** The Collection owner's opaque continuation; absent means this page completed the relation. */
+        /** Some Session links could not be read. Any confirmed links are still returned. */
+        linkedSessionsAttention: defineProtocolLiteral(true).optional(),
+        /** The Collection owner's opaque continuation for the next page. */
         linkedSessionsNextCursor: ProtocolCollectionOpaqueCursorV1Schema.optional(),
+        /** The entry's latest admitted PR Review and round; absent when none was admitted through Triage. */
+        admittedReview: TriageAdmittedReviewV1Schema.optional(),
+        /** The entry's latest skipped Review, recorded from Prepare's typed result; absent when none or a Review was admitted since. */
+        reviewSkip: TriageReviewSkipV1Schema.optional(),
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('unavailable'),

@@ -1,4 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { homeGovernancePolicyProjectionFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import '@/sync/domains/state/storage';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { NO_HOME_CAPABILITIES_V1 } from '@happier-dev/protocol/home/governance';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -7,30 +11,30 @@ import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from 
 import { ManagedResourceDependencyV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readFriendMutationProfile } from '@/sync/ops/friends';
 
+installDisconnectedServerSocketBoundary();
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+
+beforeAll(async () => { await loadSyncSingletonForTests(); });
+
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
-const getCredentialsForServerUrlMock = vi.hoisted(() => vi.fn());
-
-vi.mock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch', () => ({
-    runtimeFetchWithServerReachability: runtimeFetchMock,
-}));
-
-vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
-    const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
-    return createTokenStorageModuleMock({
-        importOriginal,
-        tokenStorage: { getCredentialsForServerUrl: getCredentialsForServerUrlMock },
-    });
-});
 
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
 
 import {
     createHomeDomainActionExecutorForScope,
+    homeDomainActionFailureFromDomainFailure,
     homeDomainFailureCode,
     homeDomainFailureFromActionFailure,
 } from './homeDomainActions';
@@ -44,20 +48,12 @@ function tokenForSub(sub: string): string {
 }
 
 function projection() {
-    return {
+    return homeGovernanceProjectionFixture({
         viewer: { accountId: 'account', homeRole: 'owner', status: 'active' },
         capabilities: { ...NO_HOME_CAPABILITIES_V1, viewAdministration: true },
-        policy: { revision: 3, teamCreationPolicy: 'managed_only', authentication: { status: 'inherited' } },
-        setupState: 'owned',
+        policy: homeGovernancePolicyProjectionFixture({ revision: 3 }),
         activeOwnerCount: 1,
-        teamsEnabled: true,
-        authenticationOptions: {
-            methods: [],
-            permittedAccountModes: ['e2ee'],
-            recommendedProvisioningMode: 'e2ee',
-            signInService: { deploymentMode: null, canDisable: false },
-        },
-    };
+    });
 }
 
 function jsonResponse(body: unknown, status: number): Response {
@@ -65,15 +61,16 @@ function jsonResponse(body: unknown, status: number): Response {
 }
 
 async function scopeForNewHome(serverUrl: string) {
-    const serverId = (await upsertServerProfile({ serverUrl, name: serverUrl })).id;
+    const serverId = await homes.addHome({ serverUrl, name: serverUrl, accountId: 'account', active: false });
     await setActiveServerId(serverId, { scope: 'device' });
     return { serverId, scope: createServerAccountScope(serverId, 'account')! };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+    await homes.reset();
     runtimeFetchMock.mockReset();
-    getCredentialsForServerUrlMock.mockReset();
-    getCredentialsForServerUrlMock.mockResolvedValue({ token: tokenForSub('account') });
+    setRuntimeFetch((url, init) => createServerAccountConnectionProbeHttpResponse(new URL(String(url)).pathname)
+        ?? runtimeFetchMock({ url: String(url), init }));
 });
 
 it.each(['team_not_found', 'invitation_not_found', 'group_not_found', 'home_account_not_found', 'team_forbidden'])(
@@ -88,6 +85,48 @@ it('keeps a disabled Team route unsupported after the Action envelope is decoded
     expect(homeDomainFailureFromActionFailure({ errorCode: 'teams_unavailable' }).kind).toBe('unsupported');
 });
 
+it.each(['approval_rejected', 'approval_stale', 'outcome_unknown', 'home_unreachable', 'team_forbidden'])(
+    'preserves the admitted failure evidence when decoding %s', (errorCode) => {
+        const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode, error: errorCode,
+            requestId: 'request-home-cause', effectAttempted: false,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: 'machine_unavailable', httpStatus: null } });
+        expect(homeDomainFailureFromActionFailure(failure)).toMatchObject({
+            requestId: failure.requestId, effectAttempted: false, failureCause: failure.failureCause,
+            ...(errorCode === 'outcome_unknown' ? { kind: 'outcome_unknown', code: errorCode } : {}),
+        });
+    },
+);
+
+it.each(['outcome_unknown', 'unreachable', 'unsupported', 'forbidden'] as const)(
+    'retains Home failure evidence when encoding %s for the Action executor', (kind) => {
+        const failure = { kind, retryable: false, code: kind === 'forbidden' ? 'team_forbidden' : null,
+            requestId: 'request-home-encode', effectAttempted: true,
+            failureCause: { phase: 'home.response', errorClass: 'HttpStatusError' as const, errorCode: 'team_forbidden', httpStatus: 403 } };
+        expect(homeDomainActionFailureFromDomainFailure('teams.members.list', failure)).toMatchObject({
+            requestId: failure.requestId, effectAttempted: true, failureCause: failure.failureCause,
+        });
+    },
+);
+
+it.each([
+    { status: 409, error: 'references_conflict', kind: 'conflict' },
+    { status: 403, error: 'references_conflict', kind: 'unknown' },
+    { status: 409, error: 'unknown_refusal', kind: 'unknown' },
+])('preserves the Saved Secret currentness classification for $status $error', ({ status, error, kind }) => {
+    expect(homeDomainFailureFromActionFailure({ errorCode: error, details: { error, httpStatus: status } }, 'secrets.shared.delete'))
+        .toMatchObject({ kind, code: error, httpStatus: status, retryable: false });
+});
+
+it('retains only canonical vault repair hints for Saved Secret failures', () => {
+    const failure = { errorCode: 'authentication_required', details: { repair: 'unlock', nativeError: 'private-marker' } };
+    expect(homeDomainFailureFromActionFailure(failure, 'secrets.list')).toMatchObject({
+        code: 'authentication_required', details: { repair: 'unlock' },
+    });
+    expect(JSON.stringify(homeDomainFailureFromActionFailure(failure, 'secrets.list'))).not.toContain('private-marker');
+    expect(homeDomainFailureFromActionFailure({ ...failure, details: { repair: 'private-marker' } }, 'secrets.list').details).toBeUndefined();
+    expect(homeDomainFailureFromActionFailure(failure, 'teams.members.list').details).toBeUndefined();
+});
+
 it('retains retryable Team qualification failure inside a successful discovery transport', () => {
     // Discovery carries per-Team refusals in HTTP 200. The original single-Team
     // owner serves this exact refusal as 503, so it must still offer Retry.
@@ -100,7 +139,9 @@ it('retains retryable Team qualification failure inside a successful discovery t
         'teams.members.list').retryable).toBe(false);
 });
 
-afterEach(() => {
+afterEach(async () => {
+    resetRuntimeFetch();
+    await homes.reset();
     vi.clearAllMocks();
 });
 
@@ -112,7 +153,7 @@ describe('createHomeDomainActionExecutorForScope', () => {
         runtimeFetchMock.mockImplementation(async () => jsonResponse({ user }, 200));
         const executor = createActionExecutor({
             homeDomainAction: createHomeDomainActionExecutorForScope(scope),
-            isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, normalizeActionsSettingsV1(context.actionsSettings), context),
+            readActionsSettings: (context) => normalizeActionsSettingsV1(context.actionsSettings),
         } as ActionExecutorDeps);
         for (const surface of ['ui', 'agent', 'mcp'] as const) {
             const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
@@ -140,13 +181,15 @@ describe('createHomeDomainActionExecutorForScope', () => {
     it.each(['friends.add', 'friends.remove'] as const)('keeps Off and Ask admission ahead of %s, without disabling the profile neighbour', async (actionId) => {
         const { scope, serverId } = await scopeForNewHome('https://friends-policy.example');
         runtimeFetchMock.mockResolvedValue(jsonResponse({ user: null }, 200));
-        let storedApproval: unknown;
+        let accepted = false;
+        let confirmations = 0;
         const executor = createActionExecutor({
             homeDomainAction: createHomeDomainActionExecutorForScope(scope),
-            isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, normalizeActionsSettingsV1(context.actionsSettings), context),
-            approvalsCreate: async ({ request }) => {
-                storedApproval = ApprovalRequestV2Schema.parse(request);
-                return { artifactId: 'friends-approval' };
+            readActionsSettings: (context) => normalizeActionsSettingsV1(context.actionsSettings),
+            presentUserActionConfirmation: async () => {
+                confirmations += 1;
+                expect(runtimeFetchMock).not.toHaveBeenCalled();
+                return accepted;
             },
         } as ActionExecutorDeps);
         const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId,
@@ -156,9 +199,13 @@ describe('createHomeDomainActionExecutorForScope', () => {
             .toMatchObject({ ok: false, errorCode: 'action_disabled' });
         const ask = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
         expect(await executor.execute(actionId, { uid: 'friend-1' }, { ...context, actionsSettings: ask }))
-            .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'friends-approval' } });
-        expect(storedApproval).toMatchObject({ actionId, actionArgs: { uid: 'friend-1' } });
+            .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
         expect(runtimeFetchMock).not.toHaveBeenCalled();
+        accepted = true;
+        expect(await executor.execute(actionId, { uid: 'friend-1' }, { ...context, actionsSettings: ask }))
+            .toEqual({ ok: true, result: { user: null } });
+        expect(confirmations).toBe(2);
+        expect(runtimeFetchMock).toHaveBeenCalledTimes(1);
         // The profile read remains available under a Friends-only policy override.
         expect(getActionSpec('account.profile.get').surfaces.ui).toBe(true);
         expect(await executor.prepare('account.profile.get', {}, { ...context, actionsSettings: off }))
@@ -212,13 +259,27 @@ describe('createHomeDomainActionExecutorForScope', () => {
     });
     it.each([
         { payload: { error: 'credential_scope_denied' }, errorCode: 'credential_scope_denied' },
-        { payload: { error: 'credential_scope_denied', details: {} }, errorCode: 'home_forbidden' },
+        { payload: { error: 'credential_scope_denied', details: {} }, errorCode: 'credential_scope_denied' },
         { payload: { error: 'unknown_denial' }, errorCode: 'home_forbidden' },
-    ])('classifies the strict credential scope refusal: $errorCode', async ({ payload, errorCode }) => {
+    ])("preserves the HTTP owner's credential refusal classification: $errorCode", async ({ payload, errorCode }) => {
         const { scope } = await scopeForNewHome('https://scope-denial.example');
         runtimeFetchMock.mockResolvedValue(jsonResponse(payload, 403));
         await expect(createHomeDomainActionExecutorForScope(scope)({ actionId: 'session.delete', input: { sessionId: 'same' }, context: {} }))
             .resolves.toMatchObject({ ok: false, errorCode, error: errorCode });
+    });
+
+    it.each([
+        { body: { error: 'home_forbidden' }, code: 'home_forbidden' },
+        { body: { error: 'proxy_denied' }, code: null },
+    ])('distinguishes a typed Home authority denial from an untyped HTTP 403: $code', async ({ body, code }) => {
+        const { scope } = await scopeForNewHome('https://identity-denied.example');
+        runtimeFetchMock.mockResolvedValue(jsonResponse(body, 403));
+        const result = await createHomeDomainActionExecutorForScope(scope)({
+            actionId: 'home.identity.connections.list', input: { v: 1 }, context: { surface: 'ui', authority: 'present_user' },
+        });
+        expect(homeDomainFailureFromActionFailure(ActionExecuteFailureSchema.parse(result))).toMatchObject({
+            kind: 'forbidden', httpStatus: 403, retryable: false, code,
+        });
     });
 
     it.each([
@@ -278,6 +339,23 @@ describe('createHomeDomainActionExecutorForScope', () => {
             .toBe('https://home-a.example/v1/home/governance/get');
     });
 
+    it('tells the Home an automation caller is not the person, so caller-authored confirmations never count', async () => {
+        const { scope } = await scopeForNewHome('https://home-ceiling.example');
+        runtimeFetchMock.mockImplementation(async () => jsonResponse({ error: 'home_policy_widening_unconfirmed' }, 409));
+        const execute = createHomeDomainActionExecutorForScope(scope);
+        const input = { expectedRevision: 3, confirmWidening: true, authenticationPolicy: { v: 1, admission: 'self_service' } };
+
+        // Agent-authored hosted HTML runs Host Actions in the app as account automation.
+        await execute({ actionId: 'home.policy.set', input,
+            context: { surface: 'ui', authority: 'account_automation' } as never });
+        await execute({ actionId: 'home.policy.set', input,
+            context: { surface: 'ui', authority: 'present_user' } as never });
+
+        const ceilings = runtimeFetchMock.mock.calls.map(([request]) =>
+            new Headers(request?.init?.headers).get('x-happier-authority-ceiling'));
+        expect(ceilings).toEqual(['account_automation', null]);
+    });
+
     it('carries managed GitHub administration through the same exact-Home executor', async () => {
         const { scope } = await scopeForNewHome('https://home-github.example');
         runtimeFetchMock.mockResolvedValue(jsonResponse({ registrations: [], installations: [] }, 200));
@@ -297,7 +375,6 @@ describe('createHomeDomainActionExecutorForScope', () => {
     it('uses the Action row side-effect class to preserve an ambiguous mutation outcome', async () => {
         const { scope } = await scopeForNewHome('https://home-loss.example');
         runtimeFetchMock.mockImplementation(async (params) => {
-            params.onIssued?.();
             throw Object.assign(new Error('response lost'), { code: 'ECONNRESET' });
         });
 
@@ -413,7 +490,7 @@ describe('createHomeDomainActionExecutorForScope', () => {
 
     it('fails closed without issuing a request when the credential authenticates another Account', async () => {
         const { scope } = await scopeForNewHome('https://home-d.example');
-        getCredentialsForServerUrlMock.mockResolvedValue({ token: tokenForSub('someone-else') });
+        await TokenStorage.setCredentialsForServerUrl('https://home-d.example', { serverId: scope.serverId }, { token: tokenForSub('someone-else') });
 
         const execute = createHomeDomainActionExecutorForScope(scope);
         const result = await execute({
@@ -458,6 +535,15 @@ describe('createHomeDomainActionExecutorForScope', () => {
 });
 
 describe('Home domain contributed-family failure decoding', () => {
+    it('preserves the Machine availability cause and remedy only for target unavailability', () => {
+        const details = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
+        expect(homeDomainFailureFromActionFailure({ errorCode: 'target_unavailable', details }))
+            .toEqual({ kind: 'unknown', retryable: false, code: 'target_unavailable', details });
+        expect(homeDomainFailureFromActionFailure({ errorCode: 'admission_unavailable', details }))
+            .toEqual({ kind: 'unknown', retryable: false, code: 'admission_unavailable' });
+        expect(homeDomainFailureFromActionFailure({ errorCode: 'target_unavailable', details: { ...details, secret: 'private' } }))
+            .toEqual({ kind: 'unknown', retryable: false, code: 'target_unavailable' });
+    });
     it('preserves validated retained admission details without accepting unrelated error data', () => {
         const details = { error: 'invalid_request', code: 'target_unavailable', requestId: 'request-a',
             managedAdmission: { managedId: 'managed-a' } };

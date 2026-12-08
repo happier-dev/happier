@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
@@ -6,11 +8,12 @@ import { projectMachineAgent } from '@/agents/machineAgents/machineAgentModel';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { agentColumnFacts } from './agentColumnAdapter';
 
 import {
     buildAgentCollection,
     isCommandAgentDefinition,
-    resolveAgentCollectionLandingId,
+    resolveAgentRowAttention,
     resolveSelectedAgentCollectionId,
 } from './agentCollectionModel';
 
@@ -45,11 +48,28 @@ function agent(agentId: string, state: MachineAgent['state'], overrides: Partial
         ...projectMachineAgent({ agentId, title: agentId, facts: null, checking: false, stale: false, connectedServices: [], job: null }),
         installed: state !== 'notInstalled' && state !== 'unsupported',
         state,
+        ...(state === 'needsSignIn' ? { signInTrouble: true as const } : {}),
         ...overrides,
     };
 }
 
 describe('buildAgentCollection', () => {
+    it('supplies held Machine counts and versions to the shared column context without inventing unknown facts', () => {
+        const row = buildAgentCollection({ entries: [entry('claude')], agents: [], query: '' }).onMachine[0]!;
+        const input = { context: null, machineId: 'active', heldSummary: {
+            machineCount: 4, versions: ['2.1.4'], unknownVersionCount: 0, complete: true,
+        } };
+        expect(agentColumnFacts(row, input).context).toBe('projects.identity.machineCount(count=4) · 2.1.4');
+        expect(agentColumnFacts(row, { ...input, heldSummary: { ...input.heldSummary, unknownVersionCount: 1 } }).context)
+            .toBe('projects.identity.machineCount(count=4)');
+        expect(agentColumnFacts(row, { ...input, context: 'fallback', heldSummary: { ...input.heldSummary, complete: false } }).context)
+            .toBe('settingsAgents.collection.machineCountAtLeast(count=4)');
+        expect(agentColumnFacts(row, { ...input, context: 'fallback', heldSummary: { ...input.heldSummary, machineCount: 0, complete: false } }).context)
+            .toBe('fallback');
+        expect(agentColumnFacts(row, { ...input, heldSummary: { ...input.heldSummary, versions: ['2.1.4', '2.2.0'] } }).context)
+            .toBe('projects.identity.machineCount(count=4) · 2.1.4, 2.2.0');
+    });
+
     it('groups agents by what the selected machine reports: detected CLIs on the machine, missing ones available to install', () => {
         const collection = buildAgentCollection({
             entries: [entry('claude'), entry('cursor'), entry('codex'), entry('helper', { cli: null })],
@@ -117,7 +137,7 @@ describe('buildAgentCollection', () => {
         expect(collection.total).toBe(1);
     });
 
-    it('retains canonical unsupported and job states, and does not flag stale sign-in facts as trouble', () => {
+    it('retains canonical unsupported/job states and last-known sign-in trouble', () => {
         const collection = buildAgentCollection({
             entries: [entry('antigravity'), entry('claude'), entry('codex'), entry('gemini')],
             agents: [agent('antigravity', 'unsupported'), agent('claude', 'installing'), agent('codex', 'failed'), agent('gemini', 'needsSignIn', { stale: true })],
@@ -125,7 +145,7 @@ describe('buildAgentCollection', () => {
         });
         expect(collection.available.map((row) => row.status)).toEqual(['unsupported']);
         expect(collection.onMachine.map((row) => [row.status, row.trouble])).toEqual([
-            ['installing', false], ['failed', false], ['needsSignIn', false],
+            ['installing', false], ['failed', false], ['needsSignIn', true],
         ]);
     });
 });
@@ -185,27 +205,15 @@ describe('resolveSelectedAgentCollectionId', () => {
     });
 });
 
-describe('resolveAgentCollectionLandingId', () => {
-    const collection = buildAgentCollection({
-        entries: [entry('cursor'), entry('claude'), entry('codex')],
-        agents: [agent('cursor', 'notInstalled'), agent('claude', 'ready'), agent('codex', 'ready')],
-        query: '',
-    });
-
-    it('returns to the agent visited last while it is still listed', () => {
-        expect(resolveAgentCollectionLandingId(collection, 'codex')).toBe('codex');
-        expect(resolveAgentCollectionLandingId(collection, 'cursor')).toBe('cursor');
-    });
-
-    it('otherwise opens the first agent on the machine, then the first listed', () => {
-        expect(resolveAgentCollectionLandingId(collection, 'gone')).toBe('claude');
-        expect(resolveAgentCollectionLandingId(collection, null)).toBe('claude');
-        const nothingInstalled = buildAgentCollection({
-            entries: [entry('cursor')],
-            agents: [agent('cursor', 'notInstalled')],
+describe('resolveAgentRowAttention', () => {
+    it('asks for a sign-in whenever the machine reports one, verified trouble or not; updates and failures keep their own state', () => {
+        const collection = buildAgentCollection({
+            entries: [entry('claude'), entry('opencode'), entry('gemini'), entry('codex'), entry('cursor')],
+            agents: [agent('claude', 'needsSignIn', { signInTrouble: false }), agent('opencode', 'needsSignIn'),
+                agent('gemini', 'updateAvailable'), agent('codex', 'failed'), agent('cursor', 'ready')],
             query: '',
         });
-        expect(resolveAgentCollectionLandingId(nothingInstalled, null)).toBe('cursor');
-        expect(resolveAgentCollectionLandingId(buildAgentCollection({ entries: [], agents: [], query: '' }), null)).toBeNull();
+        const byId = Object.fromEntries(collection.onMachine.map((row) => [row.key, resolveAgentRowAttention(row)]));
+        expect(byId).toEqual({ claude: 'signIn', opencode: 'signIn', gemini: 'update', codex: 'failed', cursor: null });
     });
 });

@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -8,10 +9,33 @@ import test from 'node:test';
 import ts from 'typescript';
 import { deriveTypecheckProjects, readTypecheckProject } from './deriveTypecheckProjects.mjs';
 import { verifyTypeScriptProjectCoverage } from './prepareTypeScriptProjectBuild.mjs';
-import { prepareReferencedTypecheckDeclarations } from './prepareReferencedTypecheckDeclarations.mjs';
-import { prepareUiTypecheckProjects } from '../../apps/ui/scripts/deriveTypecheckProjects.mjs';
+import { orderTypecheckProjects, prepareReferencedTypecheckDeclarations } from './prepareReferencedTypecheckDeclarations.mjs';
+import { prepareWorkspaceSourceTypecheckProjects } from './workspaceSourceTypecheck.mjs';
+import { deriveUiTypecheckProjects, prepareUiTypecheckProjects } from '../../apps/ui/scripts/deriveTypecheckProjects.mjs';
 import { deriveCliTypecheckProjects, prepareCliTypecheckProjects } from '../../apps/cli/scripts/deriveTypecheckProjects.mjs';
 import { installUiTypecheckFixtureDependencies } from '../testing/lib/typecheckProjectFixture.mjs';
+
+test('UI partition roots exclude native build output and derive existing config membership', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-ui-partition-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const authored = ts.readConfigFile(new URL('../../apps/ui/tsconfig.json', import.meta.url).pathname, ts.sys.readFile).config;
+  await mkdir(join(root, 'src-tauri/target/debug'), { recursive: true });
+  await mkdir(join(root, 'sources'), { recursive: true });
+  await writeFile(join(root, 'sources/entry.ts'), 'export const value = 1;');
+  await writeFile(join(root, 'src-tauri/target/debug/binary.ts'), Buffer.from([0, 1, 2]));
+  await writeFile(join(root, 'vitest.current.config.ts'), 'export default {};');
+  await writeFile(join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: { types: [] }, include: authored.include, exclude: authored.exclude }));
+  for (const name of ['foundation', 'core', 'source', 'test', 'test-components', 'test-other']) {
+    await writeFile(join(root, `tsconfig.${name}.json`), JSON.stringify({ extends: './tsconfig.json', files: ['vitest.removed.config.ts'], include: [] }));
+  }
+  const inventory = await deriveUiTypecheckProjects(root);
+  const configs = await Promise.all(inventory.map(async project => JSON.parse(await readFile(project.configPath, 'utf8'))));
+  const files = configs.flatMap(config => config.files);
+  assert.ok(files.includes(join(root, 'sources/entry.ts')));
+  assert.ok(!files.some(file => file.includes('/src-tauri/target/')));
+  assert.ok(!files.some(file => file.endsWith('vitest.removed.config.ts')));
+  assert.ok(configs.slice(3).some(config => config.files.includes(join(root, 'vitest.current.config.ts'))));
+});
 
 for (const failure of ['ENOENT', 'ENOTDIR', 'EISDIR']) {
   test(`public derivation handles a listed root changed before reading: ${failure}`, { skip: process.platform === 'win32' }, async t => {
@@ -72,6 +96,22 @@ for (const failure of ['ENOENT', 'ENOTDIR', 'EISDIR']) {
   });
 }
 
+test('Vitest setup roots belong to the test program rather than source declarations', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-compiler-setup-owner-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src'), { recursive: true });
+  await writeFile(join(root, 'src/entry.ts'), 'export const entry = true;');
+  await writeFile(join(root, 'src/vitestSetup.ts'), 'export const setup = true;');
+  await writeFile(join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: { noEmit: true, types: [] }, include: ['src/**/*.ts'] }));
+  for (const name of ['foundation', 'services', 'core', 'source', 'test', 'test-ui']) await writeFile(join(root, `tsconfig.${name}.json`), JSON.stringify({ extends: './tsconfig.json', files: [], include: [] }));
+  const inventory = await deriveCliTypecheckProjects(root);
+  const owners = [];
+  for (const project of inventory) {
+    if (readTypecheckProject(project.configPath).parsed.fileNames.includes(join(root, 'src/vitestSetup.ts'))) owners.push(project.project);
+  }
+  assert.deepEqual(owners, ['test'], 'setup-only cross-app imports must not introduce a source declaration cycle');
+});
+
 test('compiler switches isolate internal declarations and keep references on the selected graph', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-typecheck-compiler-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -109,7 +149,7 @@ test('compiler switches isolate internal declarations and keep references on the
   }
 });
 
-test('app compiler programs resolve current SDK declarations over installed author-example copies', async t => {
+test('app compiler programs resolve current workspace source over installed author-example copies', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-compiler-author-example-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const exampleDir = join(root, 'packages/plugin-sdk/examples/public-authoring');
@@ -129,15 +169,23 @@ test('app compiler programs resolve current SDK declarations over installed auth
     await mkdir(installed, { recursive: true });
     await writeFile(join(installed, 'package.json'), JSON.stringify({ name: pkg.name,
       exports: Object.fromEntries(Object.entries(pkg.exports).map(([name, target]) => [name, { types: target }])) }));
+    const directory = join(root, 'packages', pkg.directory);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ name: pkg.name,
+      exports: Object.fromEntries(Object.entries(pkg.exports).map(([name, target]) => [name, {
+        'happier-source': target.replace('./dist/', './src/').replace('.d.ts', '.ts'), types: target,
+      }])) }));
     for (const target of Object.values(pkg.exports)) {
-      for (const [directory, declaration] of [
-        [installed, 'export declare const outdated: true;'],
-        [join(root, 'packages', pkg.directory), 'export declare const current: true;'],
-      ]) {
-        await mkdir(dirname(join(directory, target)), { recursive: true });
-        await writeFile(join(directory, target), declaration);
-      }
+      await mkdir(dirname(join(installed, target)), { recursive: true });
+      await writeFile(join(installed, target), 'export declare const outdated: true;');
+      const source = target.replace('./dist/', './src/').replace('.d.ts', '.ts');
+      await mkdir(dirname(join(directory, source)), { recursive: true });
+      await writeFile(join(directory, source), 'export const current = true;');
     }
+  }
+  for (const app of ['ui', 'cli', 'server']) {
+    await mkdir(join(root, 'apps', app), { recursive: true });
+    await writeFile(join(root, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
   }
   for (const app of ['ui', 'cli']) {
     const packageDir = join(root, 'apps', app);
@@ -145,49 +193,22 @@ test('app compiler programs resolve current SDK declarations over installed auth
     const authored = ts.parseConfigFileTextToJson('tsconfig.json',
       await readFile(new URL(`../../apps/${app}/tsconfig.json`, import.meta.url), 'utf8'));
     assert.equal(authored.error, undefined);
-    const { options, errors } = ts.parseJsonConfigFileContent({
+    await writeFile(join(packageDir, 'tsconfig.json'), JSON.stringify({
       compilerOptions: authored.config.compilerOptions, files: [join(exampleDir, 'usageCoach.ts')],
-    }, ts.sys, packageDir, undefined, join(packageDir, 'tsconfig.json'));
-    assert.equal(errors.length, 0);
+    }));
+    const project = { project: 'tsconfig.json', authoredProject: 'tsconfig.json', args: ['--noEmit', '-p', 'tsconfig.json'] };
+    await prepareWorkspaceSourceTypecheckProjects([project], packageDir);
+    const { parsed: { options } } = readTypecheckProject(project.project);
+    assert.ok(options.customConditions.includes('happier-source'));
+    assert.equal(options.paths['@happier-dev/plugin-sdk/*'], undefined, 'old declaration wildcards cannot bypass source exports');
     for (const pkg of packages) for (const [subpath, target] of Object.entries(pkg.exports)) {
       const name = pkg.name + (subpath === '.' ? '' : subpath.slice(1));
       const resolved = ts.resolveModuleName(name, join(exampleDir, 'usageCoach.ts'), options, ts.sys).resolvedModule;
-      assert.equal(resolved?.resolvedFileName, join(root, 'packages', pkg.directory, target),
-        `${app}: ${name} must use its current workspace declaration, not an old installed example dependency`);
+      assert.equal(resolved?.resolvedFileName,
+        join(root, 'packages', pkg.directory, target.replace('./dist/', './src/').replace('.d.ts', '.ts')),
+        `${app}: ${name} must use its canonical workspace source`);
     }
   }
-  // CLI prepares foreign declaration producers before checking its own tests.
-  // Those programs must retain the host's public workspace identity as well.
-  const cli = join(root, 'apps/cli');
-  const cliAuthored = ts.parseConfigFileTextToJson('tsconfig.json',
-    await readFile(new URL('../../apps/cli/tsconfig.json', import.meta.url), 'utf8')).config;
-  await mkdir(join(cli, 'src'), { recursive: true });
-  await writeFile(join(cli, 'src/entry.ts'), 'export const entry = true;');
-  await writeFile(join(cli, 'src/owner.test.ts'),
-    'export { current } from "../../../packages/plugin-sdk/examples/public-authoring/usageCoach";');
-  await writeFile(join(cli, 'tsconfig.json'), JSON.stringify({ ...cliAuthored, include: ['src/**/*.ts'] }));
-  for (const name of ['foundation', 'services', 'core', 'source', 'test', 'test-ui']) {
-    await writeFile(join(cli, `tsconfig.${name}.json`), JSON.stringify({ extends: './tsconfig.json', files: [], include: [] }));
-  }
-  await writeFile(join(exampleDir, 'usageCoach.ts'), 'export { current } from "@happier-dev/plugin-sdk/actions";');
-  await mkdir(join(exampleDir, 'internal'), { recursive: true });
-  await writeFile(join(exampleDir, 'internal/owner.ts'), 'export const owner = true;');
-  await writeFile(join(exampleDir, 'tsconfig.json'), JSON.stringify({
-    compilerOptions: { module: 'esnext', moduleResolution: 'bundler', lib: ['ES2022', 'DOM'],
-      paths: { 'example-internal/*': ['./internal/*'] } }, files: ['usageCoach.ts'],
-  }));
-  const inventory = await deriveCliTypecheckProjects(cli);
-  const consumer = { project: inventory.find(project => project.project === 'test').configPath,
-    authoredProject: join(cli, 'tsconfig.test.json') };
-  const producers = await prepareReferencedTypecheckDeclarations([consumer], cli, inventory);
-  const producer = producers.find(project => project.project.startsWith(exampleDir));
-  assert.ok(producer, 'the example has a real independently prepared DOM declaration program');
-  const { parsed } = readTypecheckProject(producer.project);
-  assert.equal(ts.resolveModuleName('@happier-dev/plugin-sdk/actions', join(exampleDir, 'usageCoach.ts'),
-    parsed.options, ts.sys).resolvedModule?.resolvedFileName, join(root, 'packages/plugin-sdk/dist/actions/index.d.ts'));
-  assert.equal(ts.resolveModuleName('example-internal/owner', join(exampleDir, 'usageCoach.ts'),
-    parsed.options, ts.sys).resolvedModule?.resolvedFileName, join(exampleDir, 'internal/owner.ts'),
-  'foreign private aliases retain their own resolution base');
 });
 
 test('CLI browser-library dependencies do not become the UI compiler owner', async t => {
@@ -224,14 +245,14 @@ test('CLI browser-library dependencies do not become the UI compiler owner', asy
   assert.ok(node.files.includes(join(cli, 'src/node.test.ts')), 'DOM declarations do not turn a Node test into UI composition');
   assert.ok(!ui.files.includes(join(cli, 'src/node.test.ts')));
   assert.ok(ui.files.includes(join(cli, 'src/ui.test.ts')));
-  assert.deepEqual(node.compilerOptions, {}, 'ordinary tests keep the authored CLI environment');
-  assert.deepEqual(ui.compilerOptions, { lib: ['dom', 'dom.iterable', 'es2022'] },
+  assert.equal(node.compilerOptions.lib, undefined, 'ordinary tests keep the authored CLI libraries');
+  assert.deepEqual(ui.compilerOptions.lib, ['dom', 'dom.iterable', 'es2022'],
     'only additive libraries cross the host boundary; JSX and export conditions stay consumer-owned');
   const browser = inventory.foreignProjects.find(project => project.configPath === join(root, 'packages/browser/tsconfig.json'));
-  assert.ok(browser.files.includes(join(root, 'packages/browser/src/document.ts')), 'the foreign producer remains independently prepared');
+  assert.equal(browser, undefined, 'shared dependencies retain the consumer environment');
 });
 
-test('library ownership follows the producer program, not excluded consumer test support', async t => {
+test('library-only dependency differences retain the consuming program environment', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-compiler-program-owner-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cli = join(root, 'apps/cli');
@@ -255,10 +276,7 @@ test('library ownership follows the producer program, not excluded consumer test
   }
   const inventory = await deriveCliTypecheckProjects(cli);
   const browser = inventory.foreignProjects.find(project => project.configPath === join(root, 'packages/browser/tsconfig.json'));
-  assert.ok(browser.files.includes(join(root, 'packages/browser/src/excluded/document.ts')),
-    'an imported producer implementation remains owned even when excluded as a root');
-  assert.ok(!browser.files.includes(join(root, 'packages/browser/src/testkit/runtime.test-support.ts')),
-    'excluded consumer-only support must not be compiled under the producer environment');
+  assert.equal(browser, undefined, 'dependencies do not acquire package-owned declaration environments');
 });
 
 test('foreign declaration roots retain their transitive implementation membership', async t => {
@@ -446,7 +464,8 @@ test('dependency partitions keep cycles whole and prerequisites before their con
   const root = await mkdtemp(join(tmpdir(), 'happier-compiler-graph-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const files = {
-    'src/leaf.ts': 'export const leaf = 1;',
+    'src/leaf.ts': 'export * as providers from "../dependency/providerNamespace.js"; export const leaf = 1;',
+    'dependency/providerNamespace.ts': 'export const provider = 1;',
     'src/service.ts': 'import { leaf } from "./leaf"; export const service = leaf;',
     'src/a.ts': 'import "./b"; import "./service";',
     'src/b.ts': 'import "./c";',
@@ -472,6 +491,8 @@ test('dependency partitions keep cycles whole and prerequisites before their con
   const owned = path => configs.findIndex(config => config.files.includes(resolve(root, path)));
   for (const path of Object.keys(files).filter(path => !path.endsWith('.d.ts'))) assert.equal(configs.filter(config => config.files.includes(resolve(root, path))).length, 1, path);
   assert.equal(owned('src/leaf.ts'), 0);
+  assert.ok(owned('dependency/providerNamespace.ts') <= owned('src/leaf.ts'),
+    'namespace re-exports outside the authored root glob join the prerequisite closure');
   assert.equal(owned('src/service.ts'), 1);
   for (const path of ['src/a.ts', 'src/b.ts', 'src/c.ts']) assert.equal(owned(path), 2, path);
   assert.equal(owned('src/entry.ts'), 3);
@@ -535,6 +556,30 @@ test('explicit legacy test membership cannot re-add excluded cross-app compositi
     'ordinary explicit tests outside editor include globs must remain checked');
 });
 
+test('explicit roots in a secondary test partition stay checked outside editor globs', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-compiler-secondary-tests-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src'), { recursive: true });
+  await writeFile(join(root, 'src/entry.ts'), 'export const entry = true;');
+  const browserTest = 'src/browser.test.ts';
+  await writeFile(join(root, browserTest), 'import "./entry";');
+  await writeFile(join(root, 'tsconfig.json'), JSON.stringify({ include: ['src/**/*.ts'], exclude: [browserTest] }));
+  const sourceNames = ['foundation', 'core', 'source'];
+  const testNames = ['test', 'test-ui'];
+  for (const name of [...sourceNames, ...testNames]) {
+    await writeFile(join(root, `tsconfig.${name}.json`), JSON.stringify({
+      extends: './tsconfig.json', include: [], files: name === 'test-ui' ? [browserTest] : [],
+    }));
+  }
+  const inventory = await deriveTypecheckProjects(root, {
+    sourceNames, testNames, testGroup: path => path === browserTest ? 1 : 0,
+  });
+  const projects = await Promise.all(inventory.map(async ({ configPath }) => JSON.parse(await readFile(configPath, 'utf8'))));
+  assert.deepEqual(inventory.filter((_, index) => projects[index].files.includes(join(root, browserTest)))
+    .map(project => project.project), ['test-ui']);
+  assert.ok(inventory.baseline.fileNames.includes(join(root, browserTest)));
+});
+
 test('foreign source ownership does not parse a published dependency build config', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-compiler-vendor-owner-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -592,4 +637,225 @@ for (const allowJs of [false, true]) test(`imported JavaScript joins compiler ow
   assert.ok(!files.includes(join(dependencyDir, 'index.js')), 'dependency JavaScript must not become authored emission roots');
   assert.ok(!files.includes(join(typedDependencyDir, 'runtime.js')),
     'self-referenced dependency JavaScript must not become authored emission roots');
+});
+
+test('TypeScript require() calls do not add compiler roots the compiler would never load', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-compiler-ts-require-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src'), { recursive: true });
+  const dependencyDir = join(root, 'node_modules/dev-runtime/src');
+  await mkdir(dependencyDir, { recursive: true });
+  // Metro follows this literal require at bundle time; TypeScript does not in
+  // a .ts file, so its vendored TS sources (and their lib references) must
+  // stay out of the derived compiler programs.
+  await writeFile(join(root, 'src/entry.ts'),
+    'declare const require: (id: string) => unknown; export const load = () => require("dev-runtime/src/setup");');
+  await writeFile(join(dependencyDir, 'setup.ts'), '/// <reference lib="esnext" />\ndeclare var leaked: number;');
+  await writeFile(join(root, 'node_modules/dev-runtime/package.json'), JSON.stringify({ name: 'dev-runtime' }));
+  await writeFile(join(root, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { moduleResolution: 'bundler', module: 'esnext', types: [] }, include: ['src/**/*.ts'],
+  }));
+  const names = ['foundation', 'core', 'source', 'test'];
+  for (const name of names) await writeFile(join(root, `tsconfig.${name}.json`), JSON.stringify({
+    extends: './tsconfig.json', files: name === 'test' ? [] : ['src/entry.ts'], include: [],
+  }));
+  const program = ts.createProgram({ rootNames: [join(root, 'src/entry.ts')], options: { moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext, types: [], noEmit: true } });
+  assert.ok(!program.getSourceFiles().some(file => file.fileName.includes('/node_modules/dev-runtime/')), 'fixture premise: the compiler does not load it');
+  const inventory = await deriveTypecheckProjects(root, { sourceNames: names.slice(0, -1), testNames: ['test'] });
+  const files = (await Promise.all(inventory.map(async ({ configPath }) => JSON.parse(await readFile(configPath, 'utf8')).files))).flat();
+  assert.ok(files.includes(join(root, 'src/entry.ts')));
+  assert.deepEqual(files.filter(file => file.includes('/node_modules/dev-runtime/')), []);
+});
+
+
+test('server build scripts keep testkit imports out of the Server declaration project cycle', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-server-script-owner-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, 'apps/cli');
+  // Reproduced nl3 edges: Server lightSqliteHarness -> tests cache declaration;
+  // tests serverLight -> Server generateClients. The source modules are acyclic.
+  const files = {
+    'apps/cli/src/entry.ts': 'export const entry = true;',
+    'apps/cli/src/consumer.test.ts': 'import { launch } from "../../../packages/tests/src/serverLight"; import { harness } from "../../server/sources/harness"; export { launch, harness };',
+    'apps/server/sources/harness.ts': 'import { cache } from "../../../packages/tests/src/cache.mjs"; export const harness = cache;',
+    'apps/server/sources/storage/types.ts': 'export {}; declare global { namespace PrismaJson { type UsageReportData = { count: number }; } }',
+    'apps/server/sources/usage.ts': 'export const usage: PrismaJson.UsageReportData = { count: 1 };',
+    'apps/server/scripts/generateClients.ts': 'import { usage } from "../sources/usage"; export const current = usage.count > 0;',
+    'packages/tests/src/serverLight.ts': 'import { current } from "../../../apps/server/scripts/generateClients"; export const launch = current;',
+    'packages/tests/src/ambient.ts': 'import { launch } from "./serverLight"; declare global { var fixtureLaunch: typeof launch; }',
+    'packages/tests/src/cache.d.mts': 'export declare const cache: boolean;',
+    ...Object.fromEntries(['cli', 'server', 'tests'].map(name => [
+      name === 'tests' ? 'packages/tests/tsconfig.json' : `apps/${name}/tsconfig.json`,
+      JSON.stringify({ compilerOptions: { strict: true, module: 'esnext', moduleResolution: 'bundler', types: [],
+        paths: { '@/*': [name === 'server' ? './sources/*' : name === 'tests' ? '../../apps/cli/src/*' : './src/*'] } },
+        include: [name === 'server' ? 'sources/**/*.ts' : 'src/**/*'] }),
+    ])),
+  };
+  // Copy the owning production configuration when present, retaining the RED
+  // graph rather than failing fixture setup before that owner is introduced.
+  const scriptsConfig = await readFile(new URL('../../apps/server/scripts/tsconfig.json', import.meta.url), 'utf8')
+    .catch(error => { if (error.code !== 'ENOENT') throw error; });
+  if (scriptsConfig !== undefined) files['apps/server/scripts/tsconfig.json'] = scriptsConfig;
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+  const names = ['foundation', 'services', 'core', 'source', 'test', 'test-ui'];
+  for (const name of names) await writeFile(join(cli, `tsconfig.${name}.json`), JSON.stringify({
+    extends: './tsconfig.json', files: [], include: [],
+  }));
+  const inventory = await deriveCliTypecheckProjects(cli);
+  const projects = inventory.map(item => ({ project: item.configPath, authoredProject: join(cli, `tsconfig.${item.project}.json`) }));
+  const producers = await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
+  const scripts = producers.find(item => item.project.startsWith(join(root, 'apps/server/scripts')));
+  const { config } = readTypecheckProject(scripts.project);
+  assert.ok(config.files.includes(join(root, 'apps/server/sources/usage.ts')), 'the script producer compiles the imported Server implementation');
+  assert.ok(config.files.includes(join(root, 'apps/server/sources/storage/types.ts')), 'the script producer inherits the Server type namespace');
+});
+
+test('CLI build scripts do not make Server declarations depend on CLI source', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-cli-script-owner-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, 'apps/cli');
+  // Real acyclic imports: CLI testkit -> Server harness -> workspace resolver
+  // -> CLI bundled-plugin membership. The last file belongs to build tooling.
+  const files = {
+    'apps/cli/src/entry.ts': 'export { harness } from "../../server/sources/harness";',
+    'apps/cli/src/consumer.test.ts': 'export const consumer = true;',
+    'apps/server/sources/harness.ts': 'import { membership } from "../../../scripts/resolver"; export const harness = membership;',
+    'scripts/resolver.ts': 'export { membership } from "../apps/cli/scripts/build-owned/membership";',
+    'apps/cli/scripts/build-owned/membership.ts': 'export const membership = true;',
+    ...Object.fromEntries(['cli', 'server'].map(name => [`apps/${name}/tsconfig.json`,
+      JSON.stringify({ compilerOptions: { strict: true, declaration: name === 'cli', module: 'esnext', moduleResolution: 'bundler', types: [],
+        paths: { '@/*': [name === 'server' ? './sources/*' : './src/*'] } },
+        include: [name === 'server' ? 'sources/**/*.ts' : 'src/**/*.ts'] }),
+    ])),
+  };
+  const scriptsConfig = await readFile(new URL('../../apps/cli/scripts/tsconfig.json', import.meta.url), 'utf8')
+    .catch(error => { if (error.code !== 'ENOENT') throw error; });
+  if (scriptsConfig !== undefined) files['apps/cli/scripts/tsconfig.json'] = scriptsConfig;
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+  const names = ['foundation', 'services', 'core', 'source', 'test', 'test-ui'];
+  for (const [index, name] of names.entries()) {
+    await writeFile(join(cli, `tsconfig.${name}.json`), JSON.stringify({ extends: './tsconfig.json', files: [], include: [],
+      references: names.slice(0, Math.min(index, 4)).map(prior => ({ path: `./tsconfig.${prior}.json` })),
+    }));
+  }
+  const inventory = await deriveCliTypecheckProjects(cli);
+  const server = inventory.foreignProjects.find(project => project.configPath === join(root, 'apps/server/tsconfig.json'));
+  assert.ok(server);
+  assert.equal(server.references.some(reference => reference.configPath === join(cli, 'tsconfig.json')), false,
+    'Server tooling must not refer back to the CLI source declaration owner');
+  const projects = inventory.map(item => ({ project: item.configPath, authoredProject: join(cli, `tsconfig.${item.project}.json`) }));
+  await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
+});
+
+test('a foreign declaration producer uses its own JavaScript compiler setting', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-compiler-producer-javascript-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ui = join(root, 'apps/ui');
+  const javascript = join(root, 'packages/tools/match.cjs');
+  const files = {
+    'apps/ui/src/entry.ts': 'export { value } from "../../server/src/entry";',
+    'apps/server/src/entry.ts': 'import "../../../packages/tools/match.cjs"; export const value = true;',
+    'packages/tools/match.cjs': 'module.exports = { value: true };',
+    ...Object.fromEntries(['ui', 'server'].map(name => [`apps/${name}/tsconfig.json`,
+      JSON.stringify({ compilerOptions: { allowJs: name === 'ui', module: 'esnext', moduleResolution: 'bundler', types: [],
+        paths: { '@/*': ['./src/*'] } }, include: ['src/**/*.ts'] }),
+    ])),
+  };
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+  const names = ['foundation', 'core', 'source', 'test'];
+  for (const name of names) await writeFile(join(ui, `tsconfig.${name}.json`), JSON.stringify({
+    extends: './tsconfig.json', include: [], files: name === 'test' ? [] : ['src/entry.ts'],
+  }));
+  const inventory = await deriveTypecheckProjects(ui, { sourceNames: names.slice(0, -1), testNames: ['test'] });
+  const projects = inventory.map(item => ({ project: item.configPath, authoredProject: join(ui, `tsconfig.${item.project}.json`) }));
+  const producers = await prepareReferencedTypecheckDeclarations(projects, ui, inventory);
+  const server = producers.find(project => project.authoredProject === join(root, 'apps/server/tsconfig.json'));
+  assert.ok(server);
+  const { parsed } = readTypecheckProject(server.project);
+  assert.ok(parsed.fileNames.includes(join(root, 'apps/server/src/entry.ts')));
+  assert.ok(!parsed.fileNames.includes(javascript));
+});
+
+test('a project reference cycle names every member and its authored owner', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-reference-cycle-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = (name, reference) => writeFile(join(root, `${name}.json`), JSON.stringify({
+    compilerOptions: { composite: true }, files: [], references: [{ path: `./${reference}.json` }] }));
+  await config('consumer', 'generated');
+  await config('generated', 'consumer');
+  const projects = [{ project: join(root, 'consumer.json') },
+    { project: join(root, 'generated.json'), authoredProject: join(root, 'owner/tsconfig.json') }];
+  assert.throws(() => orderTypecheckProjects(projects, root), error => {
+    assert.equal(error.code, 'TYPECHECK_REFERENCE_CYCLE');
+    assert.deepEqual(error.cycle, ['consumer.json', 'generated.json (owner/tsconfig.json)', 'consumer.json']);
+    return true;
+  });
+});
+
+test('a UI source importing a CLI-owned authored declaration needs no declaration producer', async t => {
+  // Reproduced 2026-11-18 (nl1, nl3, controller): UI testkit source imported the
+  // CLI build-owned projector through its authored .d.mts. That declaration is in
+  // no CLI emitting partition, so reference preparation threw "Missing TypeScript
+  // declaration owner" before any compiler started.
+  const root = await mkdtemp(join(tmpdir(), 'happier-ui-cli-declaration-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, 'apps/cli');
+  const ui = join(root, 'apps/ui');
+  const options = namespace => ({ module: 'esnext', moduleResolution: 'bundler', types: [], strict: true,
+    paths: { '@/*': [namespace] } });
+  const files = {
+    'apps/cli/src/entry.ts': 'export const entry = true;',
+    'apps/cli/src/consumer.test.ts': 'export const consumer = true;',
+    'apps/cli/scripts/projector.mjs': 'export const projector = true;\n',
+    'apps/cli/scripts/projector.d.mts': 'export declare const projector: boolean;\n',
+    'apps/cli/tsconfig.json': JSON.stringify({ compilerOptions: options('./src/*'), include: ['src/**/*.ts'] }),
+    'apps/ui/sources/harness.ts': 'export { projector } from "../../cli/scripts/projector.mjs";\n',
+    'apps/ui/sources/entry.ts': 'export const entry = true;',
+    'apps/ui/package.json': JSON.stringify({ name: 'ui-fixture' }),
+    'apps/cli/package.json': JSON.stringify({ name: 'cli-fixture' }),
+    'apps/ui/tsconfig.json': JSON.stringify({ compilerOptions: options('./sources/*'), include: ['sources/**/*.ts'] }),
+    'apps/ui/tsconfig.test.json': JSON.stringify({ extends: './tsconfig.json', compilerOptions: { noEmit: true },
+      files: ['sources/components/check.test.ts', 'sources/domain/check.test.ts'], include: [] }),
+  };
+  for (const name of ['foundation', 'services', 'core', 'source', 'test-ui']) {
+    files[`apps/cli/tsconfig.${name}.json`] = JSON.stringify({ extends: './tsconfig.json', files: [], include: [] });
+  }
+  files['apps/cli/tsconfig.test.json'] = JSON.stringify({ extends: './tsconfig.json', compilerOptions: { noEmit: true },
+    references: [{ path: '../ui/tsconfig.source.json' }], files: [], include: [] });
+  for (const name of ['foundation', 'core', 'source']) {
+    files[`apps/ui/tsconfig.${name}.json`] = JSON.stringify({ extends: './tsconfig.json', files: [], include: [] });
+  }
+  for (const name of ['test-components', 'test-other']) {
+    const dir = name === 'test-components' ? 'components' : 'domain';
+    files[`apps/ui/sources/${dir}/check.test.ts`] = 'export const checked = true;';
+    files[`apps/ui/tsconfig.${name}.json`] = JSON.stringify({ extends: './tsconfig.test.json',
+      include: [`sources/${dir}/**/*.test.ts`] });
+  }
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+  await installUiTypecheckFixtureDependencies(t, ui);
+  const names = ['foundation', 'services', 'core', 'source', 'test', 'test-ui'];
+  const projects = names.map(name => {
+    const args = ['--project', `tsconfig.${name}.json`];
+    return { project: `tsconfig.${name}.json`, authoredProject: `tsconfig.${name}.json`, args, authoredArgs: args };
+  });
+  const inventory = await prepareCliTypecheckProjects(projects, cli);
+  const producers = await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
+  const harness = join(ui, 'sources/harness.ts');
+  const owner = producers.find(project => readTypecheckProject(project.project).parsed.fileNames.includes(harness));
+  assert.ok(owner, 'the importing UI source is a declaration producer');
+  const { config } = readTypecheckProject(owner.project);
+  assert.deepEqual((config.references ?? []).map(reference => resolve(dirname(owner.project), reference.path))
+    .filter(path => path.startsWith(cli)), [], 'an authored declaration is read directly, never through a CLI declaration producer');
 });

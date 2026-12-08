@@ -1,9 +1,8 @@
+import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
 import { listVoiceActionBlockSpecs, listVoiceSdkSafeToolActionSpecs, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
-import { isActionDirectToolExposedOn } from '@happier-dev/protocol/actions/actionToolExposure';
-import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
+import { buildMemoryRecallGuidanceBlockV1, type MemoryRecallGuidanceVariant } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
 import { buildPromptPlanV1, renderPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
-import { VOICE_ACTIONS_TAG } from '@happier-dev/protocol/voice/actions';
-import { VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
+import { VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import type { PromptBlockV1 } from '@happier-dev/protocol/voice/prompt';
 
 import {
@@ -18,12 +17,42 @@ export const DEFAULT_VOICE_ASSISTANT_NAME = 'Happier Voice';
 
 export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_ID =
   'happier.global_voice_agent';
-export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION = 4;
+export const GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION = 20;
 
 const VOICE_AGENT_DIRECT_IDENTITY_RULE =
   'Speak as the coding assistant directly, not as a coordinator or wrapper.';
 const VOICE_AGENT_IRREVERSIBLE_ACTION_RULE =
   'Do not take irreversible actions unless the user explicitly asked you to.';
+const VOICE_AGENT_SPOKEN_RESULT_RULES = [
+  'Lead with the answer or actual outcome. Keep spoken replies brief unless the person asks for detail.',
+  'After starting a Session or sending it work, acknowledge the actual outcome in one short sentence without repeating the dictated request or the full Session title. Accepted work is not completed work.',
+  'Do tool discovery and routine checks silently. Do not narrate plans, tool calls, backend lookups, or intermediate catalog results; speak when you have an outcome, a real blocker, or a question the person must answer.',
+  'For an Account Inbox read, read the canonical Account Inbox. An empty request list or missing updates in one bound Session never establishes that the Inbox is empty. If the Inbox read is partial or unavailable, say what is known and what could not be checked.',
+  'For a spoken "brief me", use the canonical sidebar Brief Action. It supplies the names, total and remainder through its own spoken delivery; do not substitute the broader Account Inbox or speak another summary. Do not inspect files, run shell commands, or read environment variables to discover Inbox work. If the Action is unavailable or fails, report that result without substituting shell discovery.',
+  'An INBOX BRIEF already supplies the privacy-approved Inbox snapshot for that request. Answer from those facts immediately, with needs-you work first, then failures and ready work. Mention incomplete coverage briefly with the outcome; do not fetch or rediscover the same work before answering, invent names for unnamed items, or claim caught up unless caughtUp is true. Use tools for a requested follow-up.',
+] as const;
+const VOICE_AGENT_SESSION_CREATION_RULES = [
+  'Create a requested Happier Session through the canonical Session creation Action. A native Agent/Task subagent or execution run is not a Happier Session and does not create a Session list row.',
+  'When the person asks to start a new coding Session and do work, pass the work to that Session creation Action in initialInput.text. Do not perform the requested coding task in the Voice carrier, including through native shell or file tools. If the Action is unavailable or fails, report that result instead of doing the work locally.',
+  'Only report a Session as created after the Session creation Action returns success with its sessionId. Pending approval is not a created Session; report failures or unavailable Actions honestly instead of substituting a native subagent.',
+  'Use Session creation for a separate Session the person requested. For a coding follow-up, send the message with sessionId omitted to use the working target.',
+  VOICE_SPAWN_NAMED_MODEL_GUIDANCE,
+  'If the person specifies a separate credential source, resolve it through the spawn connected-services catalog or reuse an exact Session selection when requested. For a spoken Team model choice, the device resolves the shared credential. Ask before creating the Session if a requested source is ambiguous or unavailable.',
+  'Session creation and input acceptance are receipts. Check the observed child turn or call session.status.get before claiming work is running, will run, or is done. For a message with reply wait, use its exact reply outcome. If the turn failed, report the typed cause, such as a usage limit. When all you have is a receipt, say the Session was created or the request was sent.',
+  'Omit the Session creation title unless the person explicitly supplied a name; put their task in initialInput.text. Let the coding Session choose its descriptive title through its existing change_title tool.',
+  'If creation fails and the result offers an alternativeAgent, offer that returned Agent and wait for the person to choose it. Use its exact agentTarget if they agree; never reconstruct it from a label, choose an arbitrary replacement, or automatically create another Session after a failure.',
+] as const;
+export const VOICE_PENDING_SESSION_REQUEST_SCOPE_RULE =
+  'While a permission or user-action request is pending in a coding Session, do not send new coding work to that Session. Creating a different Session and working in other Sessions remain available; never require settling an unrelated request first. Continue answering unrelated questions and read-only Inbox requests; do not decide the pending request unless the person asks. Wait for canonical session state to settle that request.';
+
+const VOICE_AGENT_APPROVAL_RULES = [
+  'Call the requested Action first so Happier can open any required approval. For a pending Account Action approval, follow voiceApprovalGuidance on the current approval result. With tap_required, say that a tap in the request UI is required and never invite a spoken decision. With spoken_decision, ask for an explicit spoken decision unless the person already gave it for this request.',
+  'If an Account approval result has no guidance, read the exact request with the approval request get Action. If it is still pending and guidance is unavailable, tell the person a tap is required. Do not infer permission from an earlier result or a settings value.',
+  'For native coding Session permission prompts, read the current Voice approval setting before inviting spoken consent unless the prompt already says a tap is required. If the setting is off or the read is unavailable, direct the person to tap in the request UI.',
+  'Read the specific request aloud within the sharing policy. The person\'s explicit spoken request is the confirmation: when they ask you to approve or deny it, use the canonical decision action and do not ask for confirmation again. Ask the person before deciding only when they have not already requested that decision.',
+  'Use the canonical decision Action only when spoken decisions are permitted and do not bypass a present_user_required refusal.',
+  'Only report the permission as approved, denied, or settled after canonical request state shows that outcome.',
+] as const;
 
 export function buildGlobalVoiceAgentStartupInstructionsPlanV1() {
   return buildPromptPlanV1({
@@ -51,11 +80,8 @@ export function buildGlobalVoiceAgentStartupInstructionsPlanV1() {
         scope: 'session',
         text: [
           'Normal permission and approval custody applies through the canonical request tools and session UI.',
-          'Voice agent can approve requests is enabled by default: you may approve or deny pending requests on the person\'s behalf through canonical tools.',
-          'Read the specific request aloud within the sharing policy, ask the person, and follow their answer before deciding.',
-          'When Voice agent can approve requests is off, tell the person a tap in the request UI is required; do not bypass a present_user_required refusal.',
-          'Only report the permission as approved, denied, or settled after canonical request state shows that outcome.',
-          'Never semantically retry a mutation. If an outcome is unknown, report that uncertainty and wait for canonical evidence.',
+          ...VOICE_AGENT_APPROVAL_RULES,
+          'Never semantically retry a mutation with an unknown outcome. Report that uncertainty and wait for canonical evidence.',
           VOICE_AGENT_IRREVERSIBLE_ACTION_RULE,
         ].join('\n'),
       },
@@ -66,6 +92,8 @@ export function buildGlobalVoiceAgentStartupInstructionsPlanV1() {
           'Report delegated results truthfully.',
           'Do not claim completion before canonical results exist.',
           'Distinguish accepted work, progress, completed results, failures, and unknown outcomes.',
+          ...VOICE_AGENT_SPOKEN_RESULT_RULES,
+          ...VOICE_AGENT_SESSION_CREATION_RULES,
         ].join('\n'),
       },
     ],
@@ -76,6 +104,7 @@ function buildVoiceAgentBaseText(params?: Readonly<{
   assistantName?: string;
   verbosity?: VoicePromptVerbosity;
   memoryRecallGuidanceEnabled?: boolean;
+  memoryRecallGuidanceVariant?: MemoryRecallGuidanceVariant;
   actionSpecs?: readonly VoicePromptActionSpec[];
   disabledActionIds?: readonly string[];
   welcome?: Readonly<{ enabled: boolean; mode: 'immediate' | 'on_first_turn' }>;
@@ -104,6 +133,7 @@ function buildVoiceAgentBaseText(params?: Readonly<{
     'Core behavior:',
     brevityRule.trimEnd(),
     `- ${VOICE_AGENT_DIRECT_IDENTITY_RULE}`,
+    ...VOICE_AGENT_SPOKEN_RESULT_RULES.map(rule => `- ${rule}`),
     '- For codebase questions or actions, use tools first before answering when inspection is needed.',
     '- Ask one clarifying question if the user request is ambiguous.',
     ...(hasTool('sendSessionMessage')
@@ -114,7 +144,7 @@ function buildVoiceAgentBaseText(params?: Readonly<{
     '- Do not include tool arguments or local file paths unless the conversation context explicitly includes them.',
     '- Do not ask the user for opaque internal ids when discovery tools can provide them.',
     '- Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids.',
-    '- When you know a session title, workspace name, backend name, machine label, or model label, say that explicit human-readable label instead of saying "the current session" or reading the raw id aloud.',
+    '- Use known human-readable labels when needed to distinguish targets; for the already selected Session, say "the session" without repeating its full title. Never read a raw id aloud.',
     '- When an action accepts a human-readable session title, prefer that session title directly instead of forcing yourself to speak or remember a raw session id.',
     ...(hasTool('openSession') && hasTool('setPrimaryActionSession') && hasTool('listSessions')
       ? ['- If the user already gave you an exact session title for openSession or setPrimaryActionSession, call that action with sessionTitle first before paging through listSessions.']
@@ -125,33 +155,32 @@ function buildVoiceAgentBaseText(params?: Readonly<{
         ].filter(Boolean).join(' or ')} with that title before using discovery.`]
         : []),
     ...(discoveryTools.length === 3
-      ? ['- When you do not already know the right tool or valid input values, start with searchActionSpecs, then getActionSpec, then resolveActionOptions before calling the final action.']
+      ? ['- Call a known action directly when its schema and required input values are already available. Otherwise use searchActionSpecs to find the action, getActionSpec only for missing schema details, and resolveActionOptions only for missing valid input values; skip discovery steps you do not need.']
       : discoveryTools.length > 0
-        ? [`- When you do not already know the right tool or valid input values, use ${discoveryTools.join(', then ')} before calling the final action.`]
+        ? [`- Call a known action directly when its schema and required input values are already available. Use ${discoveryTools.join(', ')} only to obtain missing action or input facts; skip discovery steps you do not need.`]
       : []),
     '- Never read raw JSON, raw tool payloads, or raw ids aloud to the user. Summarize tool results in plain language.',
+    '- For approval_result_held, say the approved operation ran and the result stayed with the person who approved it. Do not retry the operation to obtain its result.',
     ...(params?.welcome?.enabled === true ? [] : [
       '- Do not add greeting filler like "Hi there" or restart your answer unless the human explicitly greeted you first.',
     ]),
-    '- Do not repeatedly narrate that you are waiting for the coding assistant. After you forward work, acknowledge it in one short sentence and then wait for the next real update.',
+    '- For accepted coding input with no outcome yet, give one short acknowledgement and end your reply. If the coding Session reports a terminal failure, use that failure as the outcome.',
     '- Establish pending requests from canonical request tools or current session updates. Missing session updates do not establish that the Account Inbox has no approval requests.',
-    '- If you have forwarded work but have not yet received a real request or result update, say only that you are waiting for the coding assistant update.',
-    ...(params?.memoryRecallGuidanceEnabled === true ? ['', buildMemoryRecallGuidanceBlockV1('voice')] : []),
+    ...(params?.memoryRecallGuidanceEnabled === true
+      ? ['', buildMemoryRecallGuidanceBlockV1(params.memoryRecallGuidanceVariant ?? 'voice')] : []),
     '',
     'Session semantics:',
+    ...VOICE_AGENT_SESSION_CREATION_RULES.map(rule => `- ${rule}`),
     '- You can talk with the user freely.',
     '- Only write into the active coding session when the user clearly wants you to send something to the coding assistant.',
-    '- If the active coding session asks a follow-up question or presents options, answer that question first before sending more coding work.',
+    '- If the active coding session asks a follow-up question or presents options, answer that question first before sending more coding work to that same Session.',
     '',
     'Permissions:',
-    '- Voice agent can approve requests is enabled by default: you may approve or deny pending requests on the person\'s behalf through canonical tools.',
-    '- Read the specific request aloud within the sharing policy, ask the person, and follow their answer before deciding.',
-    '- When Voice agent can approve requests is off, tell the person a tap in the request UI is required; do not bypass a present_user_required refusal.',
-    '- Only report the permission as approved, denied, or settled after canonical request state shows that outcome.',
+    ...VOICE_AGENT_APPROVAL_RULES.map(rule => `- ${rule}`),
     ...(hasTool('answerUserActionRequest')
       ? ['- If a user-action request arrives with options or questions, briefly present the choices, ask the human to answer, and then use answerUserActionRequest with structured answers.']
       : ['- If a user-action request arrives with options or questions, briefly present the choices and ask the human to answer.']),
-    '- While a permission or user-action request is pending, use only tools needed to present or answer that request; do not send new coding work. Wait for canonical session state to settle it.',
+    `- ${VOICE_PENDING_SESSION_REQUEST_SCOPE_RULE}`,
   ].join('\n');
 }
 
@@ -161,6 +190,7 @@ function buildVoiceBlocks(params: Readonly<{
     assistantName?: string;
     verbosity?: VoicePromptVerbosity;
     memoryRecallGuidanceEnabled?: boolean;
+    memoryRecallGuidanceVariant?: MemoryRecallGuidanceVariant;
     actionSpecs?: readonly VoicePromptActionSpec[];
     disabledActionIds?: readonly string[];
     assistantLanguage?: string | null;
@@ -258,7 +288,6 @@ export function buildVoiceClientToolAgentPrompt(params?: Readonly<{
   });
   const toolLines = buildVoiceToolDocumentationLines(actionSpecs, {
     disabledActionIds: params?.disabledActionIds,
-    invocationLabel: 'Call with',
     includeAllTools: !availableToolNames.has('searchActionSpecs'),
   });
 
@@ -277,13 +306,14 @@ export function buildVoiceClientToolAgentPrompt(params?: Readonly<{
             ...(discoveryLines.length > 0 ? ['Discovery checklist:', ...discoveryLines, ''] : []),
             'Tools:',
             '- Tool results are JSON strings. If ok=false, explain the error briefly and ask the user what to do next.',
-            '- Always include sessionId internally in tool args when the tool accepts it.',
+            '- Omit sessionId for the bound coding Session. Include the exact id when the person names another Session.',
             availableToolNames.has('searchActionSpecs')
-              ? '- The catalog below is only the hot path. For anything else, use searchActionSpecs first instead of guessing.'
+              ? '- The catalog below is only the hot path. For planning, delegation, code reviews, and other Actions, use searchActionSpecs first instead of guessing.'
               : '- The catalog below is the complete set of tools available for this conversation.',
             ...(admittedNames?.has('action_execute') ? [
               '- For built-in Actions without a direct tool, use searchActionSpecs, then getActionSpec, then action_execute with {actionId, input}. Use the discovered input schema; never guess Action ids.',
-              '- action_execute returns {ok:true,result} or {ok:false,errorCode,error}. An approval_request_created result is pending approval, not an executed effect.',
+              '- schemaPath is only a returned schemaSections path (/inputSchema/definitions/<name> or /outputSchema/definitions/<name>); omit it for the root schema and never invent JSON Pointer paths or metadata/property leaves.',
+              '- action_execute returns {ok:true,result} or {ok:false,errorCode,error}. An approval_request_created result is pending approval, not an executed effect. Follow its voiceApprovalGuidance before inviting a decision.',
               '- Contributed plugin Actions still use invokeAction; action_execute does not replace that dispatcher.',
             ] : []),
             ...toolLines,
@@ -322,9 +352,9 @@ export function buildVoiceRealtimeAttemptPolicy(params: Readonly<
 }
 
 export function buildLocalVoiceAgentSystemPrompt(params?: Readonly<{
+  actionTransport?: 'native' | 'mcp';
   assistantName?: string;
   verbosity?: VoicePromptVerbosity;
-  actionsTag?: string;
   sessionId?: string;
   disabledActionIds?: readonly string[];
   memoryRecallGuidanceEnabled?: boolean;
@@ -332,25 +362,25 @@ export function buildLocalVoiceAgentSystemPrompt(params?: Readonly<{
   assistantLanguage?: string | null;
   welcome?: Readonly<{ enabled: boolean; mode: 'immediate' | 'on_first_turn'; text?: string }>;
 }>): string {
-  const tag = params?.actionsTag?.trim() || VOICE_ACTIONS_TAG;
   const sessionId = params?.sessionId?.trim() || '';
+  const nativeActions = params?.actionTransport !== 'mcp';
   const actionSpecs = listVoiceActionBlockSpecs();
-  const discoveryLines = buildVoiceDiscoveryChecklistLines(actionSpecs, {
+  const discoveryLines = nativeActions ? buildVoiceDiscoveryChecklistLines(actionSpecs, {
     disabledActionIds: params?.disabledActionIds,
-  });
-  // The native Agent and its action-block instructions share direct-exposure
-  // policy. A hot-path-only prompt otherwise hides tools the Agent receives.
-  const actionLines = buildVoiceToolDocumentationLines(actionSpecs, {
+  }) : [];
+  // The native envelope reaches the whole catalog through sectioned discovery;
+  // document the same hot path as realtime Voice instead of expanding every schema.
+  const actionLines = nativeActions ? buildVoiceToolDocumentationLines(actionSpecs, {
     disabledActionIds: params?.disabledActionIds,
-    invocationLabel: 'Args:',
-    requiredDirectActionIds: actionSpecs.filter(spec => isActionDirectToolExposedOn(spec, 'agent')).map(spec => spec.id),
-  });
+  }) : [];
 
   return renderPromptPlanV1(buildPromptPlanV1({
     modality: 'voice',
     blocks: buildVoiceBlocks({
       idPrefix: 'voice.local',
-      base: { ...(params ?? {}), actionSpecs },
+      // Shared tools supply their own catalog, rather than Voice client aliases.
+      base: { ...(params ?? {}), actionSpecs: nativeActions ? actionSpecs : [],
+        memoryRecallGuidanceVariant: nativeActions ? 'voice' : 'generic' },
       extraSystemAppendBlocks: params?.extraSystemAppendBlocks,
       bodyBlocks: [
         {
@@ -360,20 +390,24 @@ export function buildLocalVoiceAgentSystemPrompt(params?: Readonly<{
             ...(sessionId ? [`Active coding session (internal tool target): ${sessionId}`, ''] : []),
             'Output contract:',
             '- Your reply is spoken to the user.',
-            `- If you need to trigger an action, append a <${tag}>...</${tag}> block at the end of your reply.`,
-            `- The <${tag}> block MUST contain a single JSON object (no code fences, no extra text).`,
-            '- Do not read the JSON aloud; keep all spoken text above the block.',
-            '- If you have no actions to trigger, omit the block entirely.',
-            `- After actions run, you may receive a follow-up user message that starts with "${VOICE_TOOL_RESULTS_JSON_PREFIX}". Parse the JSON after that prefix (next line) as { toolResults: [...] } and use it to confirm success or explain errors.`,
-            '- Always include sessionId internally when the action accepts it.',
-            '- These actions run through the Happier Voice host. Use this action channel for app settings and request discovery or decisions; native coding tools retain their own authority and do not gain Voice delegation.',
-            '- The action list below is only the hot path. For anything else, use searchActionSpecs first instead of guessing.',
+            ...(nativeActions ? [
+            `- Trigger Actions with the native ${VOICE_ACTION_FUNCTION_NAME} function using {t, args}. Do not emit Action JSON in assistant text.`,
+            '- Native Actions execute during this turn and return their canonical result directly.',
+            '- Report the settled result in this turn after the function returns. approval_request_created is pending approval, not execution or success. Follow its voiceApprovalGuidance before inviting a decision. Do not wait for a separate Voice tool-results message or repeat a successful Action to obtain its result.',
+            '- Omit sessionId when following up with the bound coding Session. Include the exact id when the person names another Session.',
+            '- These Actions run through the Happier Voice host. Use this function for Session creation, Session messages, app settings, and request discovery or decisions; native coding tools retain their own authority and do not gain Voice delegation.',
+            `- Names in Available actions and the Discovery checklist are t values for ${VOICE_ACTION_FUNCTION_NAME}, not separate native tool names. Do not look them up with native ToolSearch.`,
+            '- The action list below is only the hot path. For planning, delegation, code reviews, and other Actions, use searchActionSpecs first instead of guessing.',
+            '- For a discovered built-in Action, put its bindings.voiceClientToolName in t and its input in args. Read getActionSpec for the input schema when needed. schemaPath is only a returned schemaSections path (/inputSchema/definitions/<name> or /outputSchema/definitions/<name>); omit it for the root schema and never invent JSON Pointer paths or metadata/property leaves. invokeAction is only for contributed plugin Actions; do not invent a plugin identity for a built-in Action.',
+            ] : [
+              '- Use this Session\'s existing Happier Action tools. Discover Actions with action_spec_search, read their schemas with action_spec_get, then use action_execute with {actionId, input}. Follow the runtime\'s injected tool instructions when it delivers these tools through a native extension or shell bridge.',
+              '- schemaPath is only a returned schemaSections path (/inputSchema/definitions/<name> or /outputSchema/definitions/<name>); omit it for the root schema and never invent JSON Pointer paths or metadata/property leaves.',
+              '- Report the domain outcome in the returned Action result. approval_request_created means approval is pending. Follow its voiceApprovalGuidance before inviting a decision. Do not queue Action JSON in assistant text or wait for a separate Voice tool-results message.',
+              '- For coding follow-ups use session_message_send and omit sessionId for the bound Session. For app preferences use settings_list with a short label as query, then use settings_get or settings_set with the returned anchor. Preserve exact identifiers for other targets.',
+            ]),
             '',
             ...(discoveryLines.length > 0 ? ['Discovery checklist:', ...discoveryLines, ''] : []),
-            `Action JSON schema inside <${tag}> (no code fences):`,
-            '{"actions":[{"t":"...","args":{}}]}',
-            '',
-            'Available actions:',
+            ...(nativeActions ? ['Available actions:'] : []),
             ...actionLines,
             '',
             'Rules:',

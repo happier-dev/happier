@@ -9,6 +9,7 @@ import { registerPublicShareViewerRoutes } from "./registerPublicShareViewerRout
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { inReadSnapshot } from "@/storage/inTx";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
+import { registerArtifactSignedInLinkRoutes } from './registerArtifactSignedInLinkRoutes';
 
 /**
  * Public session sharing API routes
@@ -16,6 +17,7 @@ import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverF
  * Public shares are always view-only for security
  */
 export function publicShareRoutes(app: Fastify): void {
+    registerArtifactSignedInLinkRoutes(app);
     // `sharing.public` is the one availability owner for both authenticated
     // management and anonymous publication reads. Apply it to the complete route
     // family so build-policy denial cannot leave a hidden-but-callable endpoint.

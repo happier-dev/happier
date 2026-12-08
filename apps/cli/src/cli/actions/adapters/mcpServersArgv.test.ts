@@ -7,9 +7,8 @@ import { createPersonalSavedSecretActionExecuteV1 } from '@happier-dev/protocol/
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { MCP_SERVER_ACTION_INPUT_SCHEMAS_V1, MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
-import type { McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { McpServerCatalogRowReadResponseV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 as service } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { MCP_SIGN_IN_CONNECTED_ACCOUNT_DESCRIPTOR } from '@/mcp/oauth/mcpSignInRuntime';
 import { tryHandleMcpServerCliCommand } from './mcpServersArgv';
@@ -27,7 +26,7 @@ describe('MCP compiled CLI predecessor spellings', () => {
       readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
         readRow: async () => {
           if (failedRead) throw new Error('Unavailable HTTP transport');
-          return { status: 'present', revision, content: { t: 'plain', v: catalog } };
+          return McpServerCatalogRowReadResponseV1Schema.parse({ status: 'present', revision, content: { t: 'plain', v: catalog } });
         } }),
       mutate: (change, expectedRevision) => commitMcpServerCatalogMutationV1({ catalog, revision, change, scope: null,
         writeCatalog: async candidate => {
@@ -52,8 +51,8 @@ describe('MCP compiled CLI predecessor spellings', () => {
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), mcpServerAction,
       personalSavedSecretActionExecute: ({ actionId, input }) => personalSecret(actionId, input),
-      isActionApprovalRequired: (actionId, context) => isApprovalRequiredByActionsSettings(actionId, normalizeActionsSettingsV1({ v: 1,
-        approvalWaivedSurfaces: requireApproval ? {} : { 'mcp.servers.create': ['cli'], 'mcp.servers.duplicate': ['cli'] } }), context) });
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+        approvalWaivedSurfaces: requireApproval ? {} : { 'mcp.servers.create': ['cli'], 'mcp.servers.duplicate': ['cli'] } }) });
     const output = captureConsoleJsonOutput<unknown>();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const deps = { readCredentialsFn: async () => ({ token: 'test-token', encryption: null }),
@@ -207,7 +206,7 @@ describe('MCP compiled CLI tools', () => {
     const mcpServerAction = createMcpServerActionExecuteV1({
       readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => {
         if (changed === 'home') { vi.stubEnv('HAPPIER_SERVER_URL', 'https://changed-home.example.test'); reloadConfiguration(); }
-        return { status: 'present', revision, content: { t: 'plain', v: catalog } };
+        return McpServerCatalogRowReadResponseV1Schema.parse({ status: 'present', revision, content: { t: 'plain', v: catalog } });
       } }),
       mutate: (change, expectedRevision) => commitMcpServerCatalogMutationV1({ catalog, revision, change, scope: null,
         writeCatalog: async candidate => {
@@ -218,8 +217,8 @@ describe('MCP compiled CLI tools', () => {
       async machine() { throw new Error('Tools are Account-owned'); },
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), mcpServerAction,
-      isActionApprovalRequired: (actionId, context) => isApprovalRequiredByActionsSettings(actionId, normalizeActionsSettingsV1({ v: 1,
-        approvalWaivedSurfaces: requireApproval ? {} : { 'mcp.servers.tools.set': ['cli'] } }), context) });
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+        approvalWaivedSurfaces: requireApproval ? {} : { 'mcp.servers.tools.set': ['cli'] } }) });
     const output = captureConsoleJsonOutput<unknown>();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const deps = { readCredentialsFn: async () => ({ token: changed === 'account' && reads++ > 0 ? 'changed-token' : 'test-token', encryption: null }),
@@ -303,8 +302,8 @@ describe('MCP compiled CLI Test', () => {
       async machine(request) { requests.push(request); return { ok: true, toolCount: 1, toolNamesSample: ['echo'], durationMs: 1 }; },
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), mcpServerAction,
-      isActionApprovalRequired: (actionId, context) => isApprovalRequiredByActionsSettings(actionId, normalizeActionsSettingsV1({ v: 1,
-        approvalWaivedSurfaces: { 'mcp.servers.test': ['cli'] } }), context) });
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+        approvalWaivedSurfaces: { 'mcp.servers.test': ['cli'] } }) });
     vi.spyOn(console, 'log').mockImplementation(() => {});
     expect(await tryHandleMcpServerCliCommand({ argv, actionExecutionDeps: {
       readCredentialsFn: async () => ({ token: 'test-token', encryption: null }),
@@ -400,11 +399,11 @@ describe('MCP compiled CLI sign-in journey', () => {
       resolveAdministrationMachine: async () => 'machine', describeConnectedService: async () => described, connectedServiceAction,
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), mcpServerAction, connectedServiceAction,
-      isActionApprovalRequired: (actionId, context) => isApprovalRequiredByActionsSettings(actionId, normalizeActionsSettingsV1({ v: 1,
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
         approvalWaivedSurfaces: { 'mcp.servers.signIn.start': ['cli'],
           'connectedServices.authentication.completeOAuth': ['cli'], 'connectedServices.authentication.cancel': ['cli'],
-          'connectedServices.accounts.revoke': ['cli'] } }), context) });
-    terminal.prompt.mockResolvedValue('https://app.happier.dev/oauth/mcp/callback?code=returned-code&state=attempt.nonce&iss=https%3A%2F%2Fissuer.example.test');
+          'connectedServices.accounts.revoke': ['cli'] } }) });
+    terminal.prompt.mockResolvedValue('https://cloud.happier.dev/oauth/mcp/callback?code=returned-code&state=attempt.nonce&iss=https%3A%2F%2Fissuer.example.test');
     const jsonOutput = argv.includes('--json') ? captureConsoleJsonOutput<unknown>() : null;
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     let credentialReads = 0;
@@ -431,7 +430,7 @@ describe('MCP compiled CLI sign-in journey', () => {
         authorizationUrl: 'https://issuer.example.test/authorize?state=attempt.nonce' } });
       return;
     }
-    expect(commands).toContainEqual({ machineId: 'machine', command: { operation: 'completeOAuth', attemptId: 'attempt',
+    expect(commands).toContainEqual({ command: { operation: 'completeOAuth', attemptId: 'attempt',
       completion: { code: 'returned-code', state: 'attempt.nonce', callbackUrl: mode.callbackUrl, iss: 'https://issuer.example.test' } } });
     expect(configurationValues).toMatchObject({ serverId: 'server-id', resource: 'https://resource.example.test/mcp', stepUp: argv.includes('--step-up') });
     if (argv.includes('--client-id') || argv.some(value => value.includes('person-app'))) {
@@ -443,8 +442,8 @@ describe('MCP compiled CLI sign-in journey', () => {
       expect(removedAppAdmitted).toBe(true);
       expect(configurationValues.registrations).toEqual({});
     }
-    expect(commands).toContainEqual({ machineId: 'machine', command: { operation: 'read', attemptId: 'attempt', waitForProviderStart: true } });
-    expect(commands).toContainEqual({ machineId: 'machine', command: { operation: 'cancel', attemptId: 'attempt' } });
+    expect(commands).toContainEqual({ command: { operation: 'read', attemptId: 'attempt', waitForProviderStart: true } });
+    expect(commands).not.toContainEqual(expect.objectContaining({ command: expect.objectContaining({ operation: 'cancel' }) }));
     expect(log.mock.calls.some(args => args.some(value => typeof value === 'string' && value.includes('https://issuer.example.test/authorize')))).toBe(true);
   });
 });

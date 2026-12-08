@@ -5,8 +5,9 @@ import {
 import { isBundledAgentId } from '@/agents/catalog/catalog';
 import { isLegacyCompatAgentType } from '@/agents/backendCatalog/legacyCompatAgents';
 import { peekTempData, storeTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
-import type { SessionAuthoringExecutionTargetV2 } from '@happier-dev/protocol';
+import type { SessionAuthoringExecutionTargetV2 } from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { newSessionRouteKeys, readNewSessionRouteParams } from '@/components/appShell/workspace/promptLinkParams';
 
 type RouteLike = Readonly<{
     key?: string;
@@ -35,49 +36,36 @@ type NavigationLike = Readonly<{
 
 type RouterLike = Readonly<{
     replace: (...args: any[]) => unknown;
+    /** A docked composer's picker lives in its pane's history; returning steps that pane back. */
+    back?: () => unknown;
 }>;
 
-const NEW_SESSION_PARAM_KEYS = new Set([
-    'agent',
-    'agentType',
-    'automation',
-    'backendTarget',
-    'backendTargetKey',
-    'dataId',
-    'directory',
-    'directoryKind',
-    'draftId',
-    'draftOrigin',
-    'machineId',
-    'machinePoolId',
-    'path',
-    'profileId',
-    'previewMachineId',
-    'resumeSessionId',
-    'secretId',
-    'secretRequirementResultId',
-    'secretSessionOnlyId',
-    'spawnServerId',
-    'worktree',
-]);
+const newSessionRouteKeySet = new Set<string>(newSessionRouteKeys);
 
 function isNonEmptyString(value: unknown): value is string {
     return typeof value === 'string' && value.trim().length > 0;
 }
 
-function isRouteParamArray(value: unknown): value is Array<string | number> {
-    return Array.isArray(value) && value.every((entry) => typeof entry === 'string' || typeof entry === 'number');
-}
-
-function isRouteParamValue(value: unknown): value is NewSessionRouteParamValue {
-    return value == null
-        || typeof value === 'string'
-        || typeof value === 'number'
-        || isRouteParamArray(value);
-}
-
 function routeIsNestedNewSessionPicker(routeName: string, routePath: string): boolean {
-    return routeName.includes('/new/pick') || routeName.includes('(app)/new/pick') || routePath.startsWith('/new/pick');
+    return isNewSessionPickerSubflowPath(routeName) || isNewSessionPickerSubflowPath(routePath);
+}
+
+export function isNewSessionPickerSubflowPath(pathname: string): boolean {
+    const path = `/${pathname.replace(/^\/?\(app\)\//, '').replace(/^\/+/, '')}`;
+    return path.startsWith('/new/pick/') || path === '/settings/machines/add' || path.startsWith('/settings/machines/add/');
+}
+
+export function hasNewSessionPickerContinuation(params: Readonly<Record<string, unknown>>): boolean {
+    return isNonEmptyString(params.draftId) || isNonEmptyString(params.newSessionHostDraftId);
+}
+
+/** Subflows carry the existing draft context; their own route fields win. */
+export function buildNewSessionPickerSubflowHref(href: string, currentParams: Readonly<Record<string, unknown>>, routeParams: RouteParams = {}) {
+    const context: RouteParams = hasNewSessionPickerContinuation(currentParams) ? pickNewSessionRouteParams(currentParams) : {};
+    // Add's `path` names a connection way, not the composer's folder alias.
+    delete context.path;
+    const [pathname = href, query] = href.split('?');
+    return { pathname, params: { ...context, ...Object.fromEntries(new URLSearchParams(query)), ...routeParams } };
 }
 
 function routeHasExplicitDescriptor(route: RouteLike | null | undefined): boolean {
@@ -98,8 +86,10 @@ function routeLooksLikeNewSession(route: RouteLike | null | undefined): boolean 
 
     const params = route.params;
     if (!params || typeof params !== 'object') return false;
+    if (isNonEmptyString((params as UnknownRouteParams).newSessionHostDraftId)) return true;
+    if (name || path) return false;
     for (const key of Object.keys(params)) {
-        if (NEW_SESSION_PARAM_KEYS.has(key)) return true;
+        if (newSessionRouteKeySet.has(key)) return true;
     }
     return false;
 }
@@ -109,7 +99,7 @@ export function pickNewSessionRouteParams(params: Readonly<UnknownRouteParams> |
         return {};
     }
 
-    const nextParams = pickRawNewSessionRouteParams(params);
+    const nextParams = readNewSessionRouteParams(params);
     return normalizeNewSessionRouteParams(nextParams);
 }
 
@@ -121,21 +111,6 @@ export function buildNewSessionPickerFallbackHref(params: Readonly<object> | nul
         pathname: '/new',
         params: pickNewSessionRouteParams(params as UnknownRouteParams | null | undefined),
     };
-}
-
-function pickRawNewSessionRouteParams(params: Readonly<UnknownRouteParams>): RouteParams {
-    const nextParams: RouteParams = {};
-    for (const [key, value] of Object.entries(params)) {
-        if (!NEW_SESSION_PARAM_KEYS.has(key)) {
-            continue;
-        }
-        if (!isRouteParamValue(value)) {
-            continue;
-        }
-        nextParams[key] = value;
-    }
-
-    return nextParams;
 }
 
 function normalizeNewSessionRouteParams(nextParams: RouteParams): RouteParams {
@@ -194,6 +169,8 @@ export function setNewSessionPickerReturnParams(params: Readonly<{
     routeParams: RouteParams;
     currentParams?: RouteParams;
     replaceParams?: RouteParams;
+    /** The shell host applies results only while this exact draft is still open. */
+    returnToHost?: ((draftId: string, patch: Readonly<Record<string, unknown>>) => boolean) | null;
     /**
      * Rich target selected by a nested picker. It rides the existing one-shot
      * NewSessionData channel; route params remain routing/compatibility fields.
@@ -201,6 +178,7 @@ export function setNewSessionPickerReturnParams(params: Readonly<{
     authoringExecutionTarget?: SessionAuthoringExecutionTargetV2;
     /** Reviewed composer intent, never an acquisition. */
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
+    managedMachineUseOptions?: NewSessionData['managedMachineUseOptions'];
 }>): 'dispatch' | 'replace' {
     const currentDataId = isNonEmptyString(params.currentParams?.dataId)
         ? params.currentParams.dataId
@@ -215,11 +193,16 @@ export function setNewSessionPickerReturnParams(params: Readonly<{
             machineId: undefined,
             executionTarget: params.managedMachineSelection ? null : params.authoringExecutionTarget,
             managedMachineSelection: params.managedMachineSelection ?? null,
+            managedMachineUseOptions: params.managedMachineSelection ? params.managedMachineUseOptions : undefined,
             temporaryComputerActivationRef: null,
         } satisfies NewSessionData);
     const routeParams = authoringDataId === null
         ? params.routeParams
         : { ...params.routeParams, dataId: authoringDataId };
+    const hostDraftId = params.currentParams?.newSessionHostDraftId;
+    if (isNonEmptyString(hostDraftId) && params.returnToHost?.(hostDraftId, routeParams)) {
+        return 'dispatch';
+    }
     const navigationState = params.navigation.getState();
     const targetRouteKey = resolveNewSessionPickerReturnRouteKey(navigationState);
     if (targetRouteKey) {
@@ -242,16 +225,33 @@ export function setNewSessionPickerReturnParams(params: Readonly<{
 
     // Normalize once after merge so we can reliably clear stale compat carriers like
     // `agentType=customAcp` when later params carry a real backend target.
-    const mergedRawParams: RouteParams = {
-        ...pickRawNewSessionRouteParams((currentRouteParams ?? {}) as UnknownRouteParams),
-        ...pickRawNewSessionRouteParams((params.currentParams ?? {}) as UnknownRouteParams),
-        ...pickRawNewSessionRouteParams((params.replaceParams ?? {}) as UnknownRouteParams),
-        ...pickRawNewSessionRouteParams((routeParams ?? {}) as UnknownRouteParams),
-    };
+    const mergedRawParams = readNewSessionRouteParams(
+        currentRouteParams ?? {}, params.currentParams ?? {}, params.replaceParams ?? {}, routeParams,
+    );
 
     params.router.replace({
         pathname: '/new',
         params: normalizeNewSessionRouteParams(mergedRawParams),
     });
     return 'replace';
+}
+
+/** Apply once, then leave every pushed step of this picker continuation. */
+export function completeNewSessionPickerReturn(params: Parameters<typeof setNewSessionPickerReturnParams>[0]): 'dispatch' | 'replace' {
+    const result = setNewSessionPickerReturnParams(params);
+    if (result !== 'dispatch') return result;
+    const state = params.navigation.getState();
+    const routes = state?.routes ?? [];
+    const index = state?.index ?? routes.length - 1;
+    const key = resolveNewSessionPickerReturnRouteKey(state);
+    let target = key ? routes.findIndex(route => route.key === key) : -1;
+    if (target < 0 && isNonEmptyString(params.currentParams?.newSessionHostDraftId)) {
+        const first = routes.findIndex(route => (route.params as UnknownRouteParams | undefined)?.newSessionHostDraftId === params.currentParams?.newSessionHostDraftId);
+        target = first - 1;
+    }
+    if (target >= 0 && index > target) params.navigation.dispatch({ type: 'POP', payload: { count: index - target } });
+    // Opened from a docked composer, the picker was pushed into the pane that holds the page (ruling 14:10Z), not onto
+    // a navigator stack: step that pane back to the page, where the composer already holds the choice.
+    else if (target < 0 && isNonEmptyString(params.currentParams?.newSessionHostDraftId)) params.router.back?.();
+    return result;
 }

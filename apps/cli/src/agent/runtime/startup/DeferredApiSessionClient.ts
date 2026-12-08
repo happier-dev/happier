@@ -5,7 +5,7 @@ import type {
 } from './deferredSessionBuffer';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandler, RpcHandlerManagerLike } from '@/api/rpc/types';
-import type { AgentState, Metadata, UserMessage } from '@/api/types';
+import type { AgentState, Metadata, Session, UserMessage } from '@/api/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type {
   MaterializeNextPendingOptions,
@@ -35,6 +35,10 @@ export type DeferredApiSessionTarget = Readonly<{
   subscribeExecutionRunActivitySnapshots?: (
     listener: (activeCount: number) => void,
   ) => () => void;
+  subscribeToSessionConnectionState?: ApiSessionClient['subscribeToSessionConnectionState'];
+  readRpcHandlerAvailability?: ApiSessionClient['readRpcHandlerAvailability'];
+  subscribeToRpcHandlerAvailability?: ApiSessionClient['subscribeToRpcHandlerAvailability'];
+  bindPromptLibraryAccountOperation?: ApiSessionClient['bindPromptLibraryAccountOperation'];
   enqueueRegisteredSessionStateFieldMutation?: (
     mutation: RegisteredSessionStateFieldMutationV1,
   ) => void | Promise<void>;
@@ -43,6 +47,8 @@ export type DeferredApiSessionTarget = Readonly<{
   updateAgentStateRequestSettlement: (updater: (state: AgentState) => AgentState) => Promise<void>;
   keepAlive: (thinking: boolean, mode: 'local' | 'remote') => void;
   getMetadataSnapshot: () => Metadata | null;
+  getProjectKey?: () => Session['projectKey'];
+  getPendingMessageEditHoldIds?: () => readonly string[] | null;
   getAgentStateSnapshot: () => AgentState | null;
   fetchLatestUserPermissionIntentFromTranscript?: (
     opts?: { take?: number },
@@ -51,7 +57,7 @@ export type DeferredApiSessionTarget = Readonly<{
   waitForMetadataUpdate: (abortSignal?: AbortSignal) => Promise<boolean>;
   popPendingMessage: () => Promise<boolean>;
   shouldAttemptPendingMaterialization?: () => boolean;
-  reconcilePendingProviderInputCustodyBeforeMaterialization?: () => Promise<boolean>;
+  reconcilePendingProviderInputCustodyBeforeMaterialization?: (opts?: Readonly<{ beforeClaim?: boolean }>) => Promise<boolean>;
   readDurableProviderInputAcceptanceV1?: (
     localId: string,
   ) => Promise<DurableProviderInputAcceptanceV1>;
@@ -92,6 +98,7 @@ export class DeferredApiSessionClient {
   private readonly boundMetadataUpdatedHandlers = new Set<() => void>();
   private readonly executionRunActivitySubscriptions =
     new Set<DeferredExecutionRunActivitySubscription>();
+  private readonly transportSubscriptions = new Map<(target: DeferredApiSessionTarget) => (() => void) | null, (() => void) | null>();
   private target: DeferredApiSessionTarget | null = null;
   private attachPromise: Promise<void> | null = null;
   private flushInFlight: Promise<void> | null = null;
@@ -317,6 +324,38 @@ export class DeferredApiSessionClient {
     };
   }
 
+  subscribeToSessionConnectionState(listener: Parameters<ApiSessionClient['subscribeToSessionConnectionState']>[0]): () => void {
+    return this.subscribeToTransport(target => target.subscribeToSessionConnectionState?.(listener) ?? null);
+  }
+
+  readRpcHandlerAvailability(method: string): boolean | undefined {
+    return this.target ? this.target.readRpcHandlerAvailability?.(method) : false;
+  }
+
+  subscribeToRpcHandlerAvailability(method: string, listener: () => void): () => void {
+    return this.subscribeToTransport(target => target.subscribeToRpcHandlerAvailability?.(method, listener) ?? null);
+  }
+
+  bindPromptLibraryAccountOperation(read: Parameters<ApiSessionClient['bindPromptLibraryAccountOperation']>[0]): () => void {
+    return this.subscribeToTransport(target => target.bindPromptLibraryAccountOperation?.(read) ?? null);
+  }
+
+  private subscribeToTransport(bind: (target: DeferredApiSessionTarget) => (() => void) | null): () => void {
+    if (this.cancelled) return () => {};
+    this.transportSubscriptions.set(bind, null);
+    if (this.target) this.bindTransportSubscription(this.target, bind);
+    return () => {
+      this.transportSubscriptions.get(bind)?.();
+      this.transportSubscriptions.delete(bind);
+    };
+  }
+
+  private bindTransportSubscription(target: DeferredApiSessionTarget, bind: (target: DeferredApiSessionTarget) => (() => void) | null): void {
+    const unsubscribe = bind(target);
+    if (this.transportSubscriptions.has(bind)) this.transportSubscriptions.set(bind, unsubscribe);
+    else unsubscribe?.();
+  }
+
   async enqueueRegisteredSessionStateFieldMutation(
     mutation: RegisteredSessionStateFieldMutationV1,
   ): Promise<void> {
@@ -463,6 +502,14 @@ export class DeferredApiSessionClient {
     return target.getMetadataSnapshot();
   }
 
+  getProjectKey(): Session['projectKey'] {
+    return this.target?.getProjectKey?.();
+  }
+
+  getPendingMessageEditHoldIds(): readonly string[] | null {
+    return this.target?.getPendingMessageEditHoldIds?.() ?? null;
+  }
+
   getAgentStateSnapshot(): AgentState | null {
     return this.target?.getAgentStateSnapshot() ?? null;
   }
@@ -539,9 +586,9 @@ export class DeferredApiSessionClient {
     return this.target?.shouldAttemptPendingMaterialization?.() ?? true;
   }
 
-  async reconcilePendingProviderInputCustodyBeforeMaterialization(): Promise<boolean> {
+  async reconcilePendingProviderInputCustodyBeforeMaterialization(opts?: Readonly<{ beforeClaim?: boolean }>): Promise<boolean> {
     return await this.withAttachedTarget(
-      (target) => target.reconcilePendingProviderInputCustodyBeforeMaterialization?.() ?? Promise.resolve(true),
+      (target) => target.reconcilePendingProviderInputCustodyBeforeMaterialization?.(opts) ?? Promise.resolve(true),
       true,
     );
   }
@@ -731,6 +778,7 @@ export class DeferredApiSessionClient {
     if (target) {
       this.detachRetainedTargetObservers(target);
     }
+    this.transportSubscriptions.clear();
 
     const entries = this.buffer;
     this.buffer = [];
@@ -789,6 +837,9 @@ export class DeferredApiSessionClient {
     }
     for (const subscription of this.executionRunActivitySubscriptions) {
       this.bindExecutionRunActivitySubscription(target, subscription);
+    }
+    for (const [bind, unsubscribe] of this.transportSubscriptions) {
+      if (!unsubscribe) this.bindTransportSubscription(target, bind);
     }
   }
 
@@ -864,6 +915,11 @@ export class DeferredApiSessionClient {
   }
 
   private detachRetainedTargetObservers(target: DeferredApiSessionTarget): void {
+    for (const [bind, unsubscribe] of this.transportSubscriptions) {
+      unsubscribe?.();
+      // Attachment can be retried; only retire the target binding here.
+      this.transportSubscriptions.set(bind, null);
+    }
     for (const listener of this.boundMetadataUpdatedHandlers) {
       target.off?.('metadata-updated', listener);
     }

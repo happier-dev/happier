@@ -1,20 +1,19 @@
-import { SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS } from '../../sessionAgentTransitionActionFamily.js';
 import { SessionAgentTransitionRequestV1Schema } from '../../../sessions/agentTransition.js';
 import { resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult } from '../resultProjection.js';
-import { PluginSessionInputAttachmentsV1Schema, PluginSessionInputSourceV1Schema, PluginSessionUserTextAuthoredFieldSchemasV1, derivePluginSessionInputLocalIdV1 } from '../../../sessions/messages/sessionInputAdmission.js';
+import { PluginSessionInputAttachmentsV1Schema, PluginSessionInputSourceV1Schema, PluginSessionUserTextAuthoredFieldSchemasV1, SessionInputAdmissionRejectionCodeV1Schema, derivePluginSessionInputLocalIdV1, stripSessionInputProtectedMeta, SESSION_MESSAGE_PROVENANCE_META_KEY } from '../../../sessions/messages/sessionInputAdmission.js';
 import { resolveSubagentLaunchStructuredSend } from '../../../messages/structured/subagentLaunchV1.js';
 import { resolveSubagentCommandStructuredSend } from '../../../messages/structured/subagentCommandV1.js';
 import { PendingRequestedActionV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '../../../runtime/input/structuredInputV1.js';
-import { SCM_WALKTHROUGH_QUESTION_META_KEY_V1, SESSION_TOOL_ANSWER_DELIVERY_KIND } from '../../../sessions/messages/sessionMessageMeta.js';
-import { SessionSendMessageInputSchema } from '../../actionSpecs.js';
+import { SCM_WALKTHROUGH_QUESTION_META_KEY_V1, SESSION_TOOL_ANSWER_DELIVERY_KIND, SessionMessageMetaSchema } from '../../../sessions/messages/sessionMessageMeta.js';
+import { SessionSendMessageInputSchema, type AdmittedActionInputById } from '../../actionSpecs.js';
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../../../messages/structured/participantMessageV1.js';
 import { ProviderConnectionIdSchema } from '../../../providers/ids.js';
 import { SessionMessageExplicitReplyV1Schema } from '../../../sessions/messages/sessionMessageReplyV1.js';
 import { AutonomousExchangeControlRequestV1Schema } from '../../../sessions/messages/autonomousExchangeV1.js';
 import type { ActionExecutorContext } from '../types.js';
-import { PendingLocalIdSchema } from '../../../sessions/pending/pendingLocalId.js';
+import { deriveActionRequestPendingLocalId, PendingLocalIdSchema } from '../../../sessions/pending/pendingLocalId.js';
 import { readNonEmptyString } from '../../../inputs/inputRecords.js';
 import type { DispatchFacts } from '../coreInvocation.js';
 import type { SessionMessageSendAdmission } from '../callerContext.js';
@@ -29,7 +28,7 @@ function resolveSessionMessageSendLocalId(
   if (explicitLocalId.success) return explicitLocalId.data;
   const actionRequestId = readNonEmptyString(ctx.actionRequestId);
   return actionRequestId
-    ? PendingLocalIdSchema.parse(`action-request:${actionRequestId}`)
+    ? deriveActionRequestPendingLocalId(actionRequestId)
     : null;
 }
 
@@ -40,7 +39,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
   const { actionId, deps, parsed, ctx, sessionMessageSendAdmission, data, dispatchFacts } = inv;
         if (actionId === 'session.agent.transition') {
           if (!deps.sessionAgentTransition) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-          const input = SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS[actionId].parse(parsed.data);
+          const input = parsed.data as AdmittedActionInputById['session.agent.transition'];
           const request = SessionAgentTransitionRequestV1Schema.parse({ v: 1, ...input });
           const serverId = resolveServerIdForSession(deps, ctx, request.sessionId);
           return completeActionResult(await deps.sessionAgentTransition({ request, context: ctx,
@@ -49,6 +48,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
           }));
         }
         if (actionId === 'session.message.send') {
+          if (!deps.sessionSendMessage) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
           const actionCaller = ctx.actionCaller ?? { kind: 'host' as const };
@@ -106,6 +106,8 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
             ? data.providerConnectionId
             : undefined;
           const { permissionModeOverride, sessionInputSource } = sessionMessageSendAdmission;
+          const input = parsed.data as AdmittedActionInputById['session.message.send'];
+          const modelSelection = 'message' in input && 'modelSelection' in input ? input.modelSelection : undefined;
           const retainedLocalId = actionCaller.kind === 'plugin'
             ? null
             : resolveSessionMessageSendLocalId(data, ctx);
@@ -121,9 +123,23 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
           );
           const toolAnswerDelivery = actionCaller.kind === 'plugin' && parsedToolAnswerDelivery?.success
             ? parsedToolAnswerDelivery.data : undefined;
-          const messageMeta = structuredSubagentInput || data.structuredInput !== undefined
+          const parsedAuthoredMeta = data.messageMeta === undefined ? undefined : SessionMessageMetaSchema.safeParse(data.messageMeta);
+          if (parsedAuthoredMeta && !parsedAuthoredMeta.success) {
+            return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+          }
+          const authoredMeta = parsedAuthoredMeta?.success ? stripSessionInputProtectedMeta(parsedAuthoredMeta.data) : undefined;
+          if (authoredMeta) {
+            delete authoredMeta[SESSION_MESSAGE_PROVENANCE_META_KEY];
+            // Configuration reaches the effect only through the explicit fields
+            // already checked by Action admission, never through authored context.
+            delete authoredMeta.permissionMode;
+            delete authoredMeta.model;
+            delete authoredMeta.modelSelectionV1;
+          }
+          const messageMeta = authoredMeta || structuredSubagentInput || data.structuredInput !== undefined
             || data.forgeEvidence !== undefined || toolAnswerDelivery || ctx.sessionMessageScmWalkthroughQuestion !== undefined
             ? {
+                ...authoredMeta,
                 ...(structuredSubagentInput
                   ? structuredSubagentInput.messageMeta
                   : data.structuredInput !== undefined
@@ -149,6 +165,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
               permissionModes: ctx.externalActionCredential.grant.permissionModes,
             } } : {}),
             sessionId,
+            ...(modelSelection ? { modelSelection } : {}),
             message: structuredSubagentInput?.text ?? String(data.message ?? ''),
             ...(data.recipient === undefined ? {} : {
               recipient: ParticipantRecipientRoutingIdentityV1Schema.parse(data.recipient),
@@ -183,7 +200,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
                 : {}),
             ...(data.reply === 'none' || data.reply === 'wait' || data.reply === 'return'
               ? { reply: data.reply }
-              : typeof data.wait === 'boolean' ? { wait: data.wait } : {}),
+              : {}),
             ...(typeof data.returnToSessionId === 'string' ? { returnToSessionId: data.returnToSessionId } : {}),
             ...(typeof data.timeoutSeconds === 'number' ? { timeoutSeconds: data.timeoutSeconds } : {}),
             ...(serverId ? { serverId } : {}),
@@ -199,7 +216,16 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
             });
           }
           const res = await deps.sessionSendMessage(sendMessageArgs);
-          return completeActionResult(res);
+          const result = completeActionResult(res);
+          if (!result.ok) {
+            // A returned input refusal is definitive. Preserve the owner's
+            // code as a domain result so plugin bridges do not throw it into
+            // a caller's ambiguous transport-failure recovery.
+            const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(result.errorCode);
+            if (rejection.success) return { ok: true, result: { status: 'rejected', code: rejection.data,
+              ...(result.failureCause ? { failureCause: result.failureCause } : {}) } };
+          }
+          return result;
         }
 
         if (actionId === 'session.message.reply') {

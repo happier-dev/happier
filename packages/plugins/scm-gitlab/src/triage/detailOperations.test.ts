@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TriagePullRequestStatusResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageGetResultV1Schema, TriagePullRequestStatusResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import {
   EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
   isExternalActionResultWithinResponseEnvelopeLimitV1,
@@ -28,7 +28,7 @@ import {
 } from './detailOperations.js';
 import { admitGitlabItemInvocation } from './admission.js';
 import { readGitlabPipelinesPage } from './detail/reads.js';
-import { readGitlabTriageEntryForOverview } from './sourceGet.js';
+import { getGitlabTriageEntry, readGitlabTriageEntryForOverview } from './sourceGet.js';
 import { createGitlabHttpFetcher, readGitlabConnectedAccounts } from './invocation.js';
 import {
   GITLAB_TEST_COLLISION_SCOPE,
@@ -88,6 +88,115 @@ function pathOf(request: RecordedGitlabRequest): string {
 }
 
 describe('GitLab shared pull request status', () => {
+  it('retains first-page jobs without a passing verdict when the next page fails', async () => {
+    const stub = createStubGitlabTransport({ respond: request => {
+      const path = pathOf(request);
+      if (path.endsWith('/merge_requests/7')) return ok(mergeRequest);
+      if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+      if (path.endsWith('/approvals')) return { status: 403 };
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, status: 'success' }]);
+      if (path.endsWith('/pipelines/91/jobs')) {
+        if (new URL(request.url).searchParams.get('page') === '2') return { status: 503 };
+        const next = new URL(request.url);
+        next.searchParams.set('page', '2');
+        return ok([{ id: 1, name: 'unit', status: 'success' }], gitlabNextLinkHeader(next.toString()));
+      }
+      return undefined;
+    } });
+    const result = TriagePullRequestStatusResultV1Schema.parse(await readGitlabPullRequestStatus({
+      v: 1, instance: gitlabTestConfiguredInstance(), localRef: MERGE_REQUEST_REF,
+      lastKnownLocator: { v: 1, routingToken: ROUTING_TOKEN },
+    }, stub.context));
+    expect(result).toMatchObject({ kind: 'status', checks: {
+      state: 'incomplete', passed: null, failed: null, pending: null, total: null,
+      incomplete: true, rows: [{ id: '1', name: 'unit', state: 'passed' }],
+    } });
+  });
+
+  it.each([
+    { label: 'permission refusal', response: { status: 403, body: { message: '403' } },
+      failure: { class: 'permission', code: 'forbidden' }, expected: { state: 'unknown', rows: [] } },
+    { label: 'malformed successful response', response: ok({ jobs: [] }),
+      failure: { class: 'unsupportedContract', code: 'gitlab-detail-response-invalid' }, expected: { state: 'unknown', rows: [] } },
+    { label: 'malformed job beside a healthy job', response: ok([{ id: 1, name: 'unit', status: 'success' }, { id: 2 }]),
+      failure: { class: 'unsupportedContract', code: 'gitlab-detail-response-invalid' },
+      expected: { state: 'incomplete', rows: [{ id: '1', name: 'unit', state: 'passed' }] } },
+  ])('retains observed merge-request facts and the issued jobs failure for $label', async ({ response, failure, expected }) => {
+    const requestId = 'gitlab-pipeline-jobs-request-91';
+    const stub = createStubGitlabTransport({ respond: (request) => {
+      const path = pathOf(request);
+      if (path.endsWith('/merge_requests/7')) return ok(mergeRequest);
+      if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+      if (path.endsWith('/approvals')) return { status: 403 };
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, status: 'running' }]);
+      if (path.endsWith('/pipelines/91/jobs')) return response;
+      return undefined;
+    } });
+    const result = TriagePullRequestStatusResultV1Schema.parse(await readGitlabPullRequestStatus({
+      v: 1, instance: gitlabTestConfiguredInstance(), localRef: MERGE_REQUEST_REF,
+      lastKnownLocator: { v: 1, routingToken: ROUTING_TOKEN },
+    }, { ...stub.context, requestId }));
+    expect(result).toMatchObject({
+      kind: 'status', branch: { headRevision: 'a'.repeat(40) },
+      checks: { ...expected, passed: null, failed: null, total: null, failure: { ...failure, requestId } },
+    });
+    expect(stub.requests.filter(request => pathOf(request).endsWith('/pipelines/91/jobs'))).toHaveLength(1);
+  });
+
+  it.each([
+    { has_conflicts: true, merge_status: 'cannot_be_merged', expected: true },
+    { has_conflicts: false, merge_status: 'can_be_merged', expected: false },
+    { has_conflicts: false, merge_status: 'checking', expected: null },
+    { has_conflicts: undefined, merge_status: 'unchecked', expected: null },
+  ])('retains only native GitLab conflict evidence ($merge_status) without inventing thread coverage', async ({ has_conflicts, merge_status, expected }) => {
+    const stub = createStubGitlabTransport({ respond: request => {
+      const path = pathOf(request);
+      if (path.endsWith('/merge_requests/7')) return ok({ ...mergeRequest, has_conflicts, merge_status });
+      if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+      if (path.endsWith('/approvals')) return ok({ approvals_left: 0, approved_by: [] });
+      if (path.endsWith('/approval_rules')) return { status: 403 };
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([]);
+      return undefined;
+    } });
+    const status = TriagePullRequestStatusResultV1Schema.parse(await readGitlabPullRequestStatus({
+      v: 1, instance: gitlabTestConfiguredInstance(), localRef: MERGE_REQUEST_REF,
+      lastKnownLocator: { v: 1, routingToken: ROUTING_TOKEN },
+    }, stub.context));
+    expect(status).toMatchObject({ kind: 'status', branch: { headRevision: 'a'.repeat(40) },
+      merge: { conflicts: expected } });
+    if (status.kind !== 'status') throw new Error('expected status');
+    expect(status.review?.threads).toBeUndefined();
+    expect(stub.requests.filter(request => pathOf(request).endsWith('/merge_requests/7'))).toHaveLength(1);
+    expect(stub.requests.some(request => pathOf(request).includes('/discussions'))).toBe(false);
+  });
+
+  it.each([true, false])('retains only observed readiness destinations (available=%s)', async (available) => {
+    const sourceUrl = `${GITLAB_TEST_ORIGIN}/${ROUTING_TOKEN}/-/merge_requests/7`;
+    const detailsUrl = `${GITLAB_TEST_ORIGIN}/${ROUTING_TOKEN}/-/jobs/1`;
+    const stub = createStubGitlabTransport({ respond: (request) => {
+      const path = pathOf(request);
+      if (path.endsWith('/merge_requests/7')) return ok({ ...mergeRequest, web_url: available ? sourceUrl : undefined });
+      if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+      if (path.endsWith('/approvals')) return { status: 403 };
+      if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, status: 'failed' }]);
+      if (path.endsWith('/pipelines/91/jobs')) return ok([{ id: 1, name: 'unit', status: 'failed',
+        web_url: available ? detailsUrl : '/relative/jobs/1' }]);
+      return undefined;
+    } });
+    const result = TriagePullRequestStatusResultV1Schema.parse(await readGitlabPullRequestStatus({
+      v: 1, instance: gitlabTestConfiguredInstance(), localRef: MERGE_REQUEST_REF,
+      lastKnownLocator: { v: 1, routingToken: ROUTING_TOKEN },
+    }, stub.context));
+    if (result.kind !== 'status' || !result.checks) throw new Error('fixture status missing');
+    if (available) expect(result).toMatchObject({ sourceUrl, checks: { rows: [{ id: '1', detailsUrl }] } });
+    else {
+      expect(Object.hasOwn(result, 'sourceUrl')).toBe(false);
+      expect(Object.hasOwn(result.checks.rows[0]!, 'detailsUrl')).toBe(false);
+    }
+    expect(stub.requests.filter((request) => pathOf(request).endsWith('/merge_requests/7'))).toHaveLength(1);
+    expect(stub.requests.filter((request) => pathOf(request).endsWith('/pipelines/91/jobs'))).toHaveLength(1);
+  });
+
   const mergeRequest = {
     id: 700, project_id: 3, iid: 7,
     references: { full: `${ROUTING_TOKEN}!7` },
@@ -111,8 +220,41 @@ describe('GitLab shared pull request status', () => {
       fetcher: createGitlabHttpFetcher(stub.context), signal: stub.context.signal, nowMs: Date.now(),
     })).toMatchObject({ result: { kind: 'present' }, pullRequest: {
       branch: { head: 'feature/status', base: 'main' },
-      merge: { state: 'blocked', blocker: 'not_approved' },
+      merge: { state: 'blocked', blocker: 'not_approved', draft: false, nativeState: 'not_approved' },
     } });
+  });
+
+  it('keeps explicit GitLab drafts blocked even while native merge status is mergeable', async () => {
+    const stub = createStubGitlabTransport({ respond: (request) => {
+      if (pathOf(request).endsWith('/merge_requests/7')) return ok({ ...mergeRequest, draft: true, detailed_merge_status: 'mergeable' });
+      if (pathOf(request).endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+      return undefined;
+    } });
+    expect(await readGitlabTriageEntryForOverview({
+      get: { v: 1, instance: gitlabTestConfiguredInstance(), localRef: MERGE_REQUEST_REF,
+        lastKnownLocator: { v: 1, routingToken: ROUTING_TOKEN } },
+      connectedAccounts: readGitlabConnectedAccounts(stub.context), fetcher: createGitlabHttpFetcher(stub.context),
+      signal: stub.context.signal, nowMs: Date.now(),
+    })).toMatchObject({ pullRequest: {
+      merge: { state: 'blocked', draft: true, nativeState: 'mergeable' },
+      branch: { headRevision: 'a'.repeat(40) },
+    } });
+  });
+
+  it('retains the observed native head when GitLab branch display labels are unavailable', async () => {
+    const stub = createStubGitlabTransport({ respond: (request) => {
+      if (pathOf(request).endsWith('/merge_requests/7')) return ok({ ...mergeRequest, source_branch: null, target_branch: null });
+      if (pathOf(request).endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+      return undefined;
+    } });
+    const read = await readGitlabTriageEntryForOverview({
+      get: { v: 1, instance: gitlabTestConfiguredInstance(), localRef: MERGE_REQUEST_REF,
+        lastKnownLocator: { v: 1, routingToken: ROUTING_TOKEN } },
+      connectedAccounts: readGitlabConnectedAccounts(stub.context), fetcher: createGitlabHttpFetcher(stub.context),
+      signal: stub.context.signal, nowMs: Date.now(),
+    });
+    expect(read.pullRequest?.branch).toEqual({ headRevision: 'a'.repeat(40) });
+    expect(stub.requests).toHaveLength(2);
   });
 
   it('publishes real job counts and rows across pages, approval facts and branch', async () => {
@@ -153,11 +295,13 @@ describe('GitLab shared pull request status', () => {
     expect(status).toMatchObject({ kind: 'status',
       checks: { state: 'complete', passed: 1, failed: 1, pending: 1, total: 4, incomplete: false },
       review: { decision: 'reviewRequired', reviewers: [
-        { name: 'approved-reviewer', verb: 'approved' }, { name: 'pending-reviewer', verb: 'pending' },
+        { id: 'user:approved-reviewer', name: 'approved-reviewer', verb: 'approved' },
+        { id: 'user:pending-reviewer', name: 'pending-reviewer', verb: 'pending' },
       ], incomplete: false },
       merge: { state: 'blocked', blocker: 'not_approved' },
       branch: { head: 'feature/status', base: 'main' },
     });
+    expect(stub.requests.some((request) => pathOf(request).endsWith('/approval_rules'))).toBe(false);
   });
 
   it('keeps passing pipeline aggregates unknown when the jobs cannot be read', async () => {
@@ -208,6 +352,38 @@ describe('GitLab shared pull request status', () => {
 /* ------------------------------------------------------------------ overview */
 
 describe('GitLab overview plane', () => {
+  it.each([
+    { name: 'the complete body beyond the navigation budget', description: `${'Full issue notes.\n'.repeat(600)}End of issue notes.`, truncated: false },
+    { name: 'an explicitly incomplete body at the Action response boundary', description: '🪴'.repeat(Math.ceil(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 4)), truncated: true },
+  ])('seeds $name from the canonical exact read', async ({ description, truncated }) => {
+    const stub = createStubGitlabTransport({ respond: request => {
+      const path = pathOf(request);
+      if (path.endsWith('/issues/7')) return ok({ id: 700, project_id: 3, iid: 7,
+        references: { full: `${ROUTING_TOKEN}#7` },
+        web_url: `${GITLAB_TEST_ORIGIN}/${ROUTING_TOKEN}/-/issues/7`,
+        title: 'Exact issue', description, state: 'opened', updated_at: '2026-08-01T00:05:00Z' });
+      if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+      return undefined;
+    } });
+    const result = TriageGetResultV1Schema.parse(await getGitlabTriageEntry({
+      get: { v: 1, instance: gitlabTestConfiguredInstance(), localRef: ISSUE_REF,
+        lastKnownLocator: { v: 1, routingToken: ROUTING_TOKEN } },
+      connectedAccounts: readGitlabConnectedAccounts(stub.context), fetcher: createGitlabHttpFetcher(stub.context),
+      signal: stub.context.signal, nowMs: 1_760_000_000_000,
+    }));
+    if (result.kind !== 'present') throw new Error(`Expected exact issue: ${result.kind}`);
+    const seed = result.detailData;
+    if (seed === null || typeof seed !== 'object' || Array.isArray(seed)) throw new Error('Exact read did not seed native Overview');
+    const overview = GitlabOverviewResultV1Schema.parse(seed.overview);
+    if (overview.kind !== 'overview') throw new Error('Exact Overview was unavailable');
+    expect(overview.descriptionTruncated).toBe(truncated);
+    expect(overview.description === description).toBe(!truncated);
+    expect(isExternalActionResultWithinResponseEnvelopeLimitV1(result)).toBe(true);
+    expect(stub.requests.map(request => pathOf(request))).toEqual([
+      `/api/v4/projects/${encodeURIComponent(ROUTING_TOKEN)}/issues/7`, '/api/v4/user',
+    ]);
+  });
+
   it('rereads the exact routed item and returns its current metadata and description', async () => {
     const stub = createStubGitlabTransport({
       respond: (request) => {
@@ -229,6 +405,7 @@ describe('GitLab overview plane', () => {
           });
         }
         if (path.endsWith('/user')) return ok({ id: 41, username: 'viewer' });
+        if (path.endsWith('/merge_requests/7/pipelines')) return ok([{ id: 91, status: 'failed', sha: 'a'.repeat(40) }]);
         return undefined;
       },
     });
@@ -240,9 +417,14 @@ describe('GitLab overview plane', () => {
       kind: 'overview',
       description: 'Current provider description',
       descriptionTruncated: false,
-      observation: { kind: 'present', snapshot: { title: 'Current provider title' } },
+      observation: { kind: 'present', snapshot: { title: 'Current provider title', facts: expect.arrayContaining([
+        { id: 'gitlab/checks', importance: 'primary', value: { kind: 'status', value: 'Failing', tone: 'danger' } },
+      ]) } },
     });
     expect(stub.requests[0]?.url).toContain('/projects/group%2Fsubgroup%2Fproject/');
+    expect(stub.requests.filter(request => pathOf(request).endsWith('/merge_requests/7/pipelines'))
+      .map(request => new URL(request.url).search)).toEqual(['?per_page=1']);
+    expect(stub.requests.some(request => pathOf(request).includes('/jobs'))).toBe(false);
   });
 });
 
@@ -489,6 +671,34 @@ describe('GitLab changes plane', () => {
     expect(result.diffLimitStatus).toBe('unknown');
   });
 
+  it('counts added and removed lines only from a patch GitLab says is whole', async () => {
+    const patch = '@@ -1,3 +1,4 @@\n context\n-old one\n-old two\n+new one\n+new two\n+new three\n';
+    const stub = createStubGitlabTransport({
+      respond: (request) => (
+        pathOf(request).endsWith('/merge_requests/7/diffs')
+          ? ok([
+            { old_path: 'src/a.ts', new_path: 'src/a.ts', collapsed: false, too_large: false, diff: patch },
+            // Collapsed, too large, silent about completeness, or with no patch: no count is drawn.
+            { old_path: 'src/b.ts', new_path: 'src/b.ts', collapsed: true, too_large: false, diff: '' },
+            { old_path: 'src/c.ts', new_path: 'src/c.ts', collapsed: false, too_large: true, diff: patch },
+            { old_path: 'src/d.ts', new_path: 'src/d.ts', diff: patch },
+            { old_path: 'src/e.bin', new_path: 'src/e.bin', collapsed: false, too_large: false, diff: '' },
+          ])
+          : undefined
+      ),
+    });
+
+    const result = GitlabChangesResultV1Schema.parse(
+      await listGitlabChanges(planeInput(), stub.context),
+    );
+    if (result.kind !== 'changes') throw new Error('the changes page must settle');
+    expect(result.rows.map(row => row.lines ?? null)).toEqual([
+      { additions: 3, deletions: 2 }, null, null, null, null,
+    ]);
+    // The page carries the counts, never the patch text itself.
+    expect(JSON.stringify(result)).not.toContain('new three');
+  });
+
   it('keeps the default changed-file read on current /diffs only', async () => {
     const stub = createStubGitlabTransport({
       respond: (request) => (
@@ -586,6 +796,35 @@ describe('GitLab approvals plane', () => {
     ]);
   });
 
+  it('fetches approvals state and approval rules concurrently in readGitlabApprovals', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const stub = createStubGitlabTransport({
+      respond: (request) => {
+        const path = pathOf(request);
+        if (path.endsWith('/merge_requests/7/approvals')) return ok(APPROVAL_STATE);
+        if (path.endsWith('/merge_requests/7/approval_rules')) {
+          return ok([{ id: 4, name: 'Backend owners', approvals_required: 1, approved: false }]);
+        }
+        return undefined;
+      },
+    });
+    const baseRequest = stub.context.services.http.request;
+    stub.context.services.http.request = async (request) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return baseRequest(request);
+    };
+
+    const result = GitlabApprovalsResultV1Schema.parse(
+      await readGitlabApprovals(itemInput(), stub.context),
+    );
+    expect(result.kind).toBe('approvals');
+    expect(maxInFlight).toBe(2);
+  });
+
   it('preserves provider approvers and rules beyond the retired local count ceilings', async () => {
     const approvedBy = Array.from(
       { length: 41 },
@@ -647,24 +886,28 @@ describe('GitLab approvals plane', () => {
     expect(result.projectionTruncated).toBe(true);
   });
 
-  it('keeps a real rules failure distinct from a licence answer', async () => {
+  it.each([503, 200])('keeps a real rules failure distinct from a licence answer with its request identity (%s)', async (status) => {
+    const requestId = 'c139f47f-0fd2-439e-a562-71ad933c1815';
     const stub = createStubGitlabTransport({
       respond: (request) => {
         const path = pathOf(request);
         if (path.endsWith('/merge_requests/7/approvals')) return ok(APPROVAL_STATE);
         if (path.endsWith('/merge_requests/7/approval_rules')) {
-          return { status: 503, body: { message: 'unavailable' } };
+          return { status, body: { message: 'unavailable' } };
         }
         return undefined;
       },
     });
 
     const result = GitlabApprovalsResultV1Schema.parse(
-      await readGitlabApprovals(itemInput(), stub.context),
+      await readGitlabApprovals(itemInput(), { ...stub.context, requestId }),
     );
     if (result.kind !== 'approvals') throw new Error('the approvals read must settle');
     // A forge outage is not a licence tier, and must not be reported as one.
     expect(result.rules.kind).toBe('unavailable');
+    expect(result.rules).toMatchObject({ kind: 'unavailable', failure: { requestId } });
+    expect(result.userCanApprove).toBe(true);
+    expect(result.approvalsRequired).toBe(2);
   });
 });
 

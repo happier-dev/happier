@@ -1,10 +1,11 @@
-import { AgentsAcpBackendsGetInputV1Schema, AgentsAcpBackendsGetOutputV1Schema, AgentsAcpBackendsUpsertInputV1Schema, AgentsAcpBackendsUpsertOutputV1Schema, applyAcpBackendUpsertV1 } from '../../../acp/catalog/catalogMutationsV1.js';
+import { AgentsAcpBackendsGetOutputV1Schema, AgentsAcpBackendsUpsertOutputV1Schema, applyAcpBackendUpsertV1 } from '../../../acp/catalog/catalogMutationsV1.js';
 import { installAcpRegistryAgentV1 } from '../../../acp/catalog/registry/installAcpRegistryAgentV1.js';
-import { AgentsAcpBackendsInstallFromRegistryInputV1Schema } from '../../../acp/catalog/registry/registryInstallActionV1.js';
+import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { readRecord, readNonEmptyString } from '../../../inputs/inputRecords.js';
 import { resolveAcpPlatformFitV1 } from '../../../acp/catalog/registry/acpPlatformFitV1.js';
 import { MachinesAgentsListOutputSchema, MachineAcpInventoryDefinitionSchema } from '../../../capabilities/machineAgentInventory.js';
+import { buildConfiguredAcpAgentSelectionV1 } from '../../../agents/executionTargetV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 
@@ -24,7 +25,7 @@ export async function dispatchAgentsAcp(inv: Pick<CoreInvocation, 'actionId' | '
 
         if (actionId === 'agents.acp.backends.get') {
           if (!deps.readAccountAcpCatalog) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          const request = AgentsAcpBackendsGetInputV1Schema.parse(data);
+          const request = data as AdmittedActionInputById[typeof actionId];
           const catalog = await deps.readAccountAcpCatalog({ ...(ctx.signal ? { signal: ctx.signal } : {}) });
           if (catalog.status !== 'ready') return { ok: false, errorCode: 'acp_catalog_unavailable', error: 'acp_catalog_unavailable' };
           const backend = catalog.record.definitions.find(entry => entry.id === request.backendId);
@@ -33,17 +34,19 @@ export async function dispatchAgentsAcp(inv: Pick<CoreInvocation, 'actionId' | '
         }
 
         if (actionId === 'agents.acp.backends.installFromRegistry') {
-          return await installAcpRegistryAgentV1(AgentsAcpBackendsInstallFromRegistryInputV1Schema.parse(data), ctx, deps);
+          return await installAcpRegistryAgentV1(data as AdmittedActionInputById[typeof actionId], ctx, deps);
         }
         if (actionId === 'agents.acp.backends.upsert' && data.dryRun === true) {
           if (!deps.readAccountAcpCatalog) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          const request = AgentsAcpBackendsUpsertInputV1Schema.parse(data);
+          if (!deps.machinesList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          const request = data as AdmittedActionInputById[typeof actionId];
           const catalog = await deps.readAccountAcpCatalog({ ...(ctx.signal ? { signal: ctx.signal } : {}) });
           if (catalog.status !== 'ready') return { ok: false, errorCode: 'acp_catalog_unavailable', error: 'acp_catalog_unavailable' };
           const outcome = applyAcpBackendUpsertV1({ settings: { v: 2, backends: catalog.record.definitions },
             backend: request.backend, nowMs: Date.now() });
           if (!outcome.ok) return projectAcpUpsertRefusal(outcome);
-          const inventory = await deps.machinesList({ purpose: 'input', ...(ctx.serverId ? { serverId: ctx.serverId } : {}) });
+          const selection = buildConfiguredAcpAgentSelectionV1(outcome.backend.id);
+          const inventory = await deps.machinesList({ purpose: 'input', ...(ctx.serverId ? { serverId: ctx.serverId } : {}) }, ctx);
           const failure = readActionFailureEnvelope(inventory);
           if (failure) return failure;
           const rawMachines = readRecord(inventory).items;
@@ -62,10 +65,10 @@ export async function dispatchAgentsAcp(inv: Pick<CoreInvocation, 'actionId' | '
                 title: outcome.backend.title, launch: outcome.backend.launch });
               try {
                 const result = MachinesAgentsListOutputSchema.safeParse(await deps.machinesAgentsList({ machineId,
-                  agentId: 'custom-acp', definitionId: draft.definitionId, draftDefinitions: [draft], refresh: true,
+                  agentId: selection.agentId, definitionId: draft.definitionId, draftDefinitions: [draft], refresh: true,
                   ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
                 }, ctx));
-                const facts = result.success ? result.data.items.find(item => item.agentId === 'custom-acp'
+                const facts = result.success ? result.data.items.find(item => item.agentId === selection.agentId
                   && item.definitionId === draft.definitionId) : undefined;
                 if (facts) commandFound = facts.installed;
               } catch {

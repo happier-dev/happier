@@ -1,10 +1,19 @@
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react-test-renderer';
-import { NavigationContext, useNavigation } from '@react-navigation/native';
+import { act, type ReactTestInstance } from 'react-test-renderer';
+import { NavigationContext, useNavigation, useIsFocused as useNativeIsFocused } from '@react-navigation/native';
+import Color from 'color';
+import { useRouter } from 'expo-router';
 
-import { createDeferred, flushHookEffects, installTimerCensus, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
+import { HomePlanet } from '@/components/atmosphere/HomePlanet';
+import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { HomeHub } from './HomeHub';
@@ -12,14 +21,17 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { storage } from '@/sync/domains/state/storage';
 import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { HOME_HUB_DEFAULT_LAYOUT, type HomeHubLayoutValue } from '@happier-dev/protocol/home';
+import { getHomeHubDefaultLayoutV1, type HomeHubLayoutValue } from '@happier-dev/protocol/home';
 import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 import { CardGridCell } from '@/components/ui/cardGrid/CardGrid';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { StyleSheet } from 'react-native';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { HomeWidgetAddPopover } from '@/components/widgets/add/HomeWidgetAddPopover';
 import { WidgetAddSurface } from '@/components/widgets/add/WidgetAddSurface';
 import type { WidgetAddSection } from '@/components/widgets/add/widgetAddModel';
 import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityTargetFeedback } from '@/components/sessions/board/SessionSurfaceEntityDrag';
@@ -28,8 +40,18 @@ import { Text } from '@/components/ui/text/Text';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { decryptArtifactWithBody } from '@/sync/engine/artifacts/syncArtifacts';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
-import { WelcomePlanet } from '@/components/atmosphere/moments/WelcomePlanet';
+import { GlyphSurface, type GlyphSurfaceProps } from '@/components/atmosphere/glyph/GlyphSurface';
+import { HomeCompletedBots } from './HomeCompletedBots';
+import { HomeBotFaces } from './HomeBotFaces';
+import { HOME_HUB_COMPOSER_SECTION_ID } from './HomeHubSectionList';
+import { setHomeArrivalMotionPending } from './homeArrival';
 import { atmosphereStageStore } from '@/components/atmosphere/atmosphereStage';
+import { AtmosphereLayer } from '@/components/atmosphere/AtmosphereLayer';
+import { AtmosphereSurfaceFrame } from '@/components/atmosphere/AtmosphereSurfaceFrame';
+import { PageAtmosphereStage } from '@/components/atmosphere/PageAtmosphereStage';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
+import { GlassRuntimeEnvironmentProvider } from '@/components/ui/glass/glassRuntimeEnvironment';
+import { apiSocket } from '@/sync/api/session/apiSocket';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -52,13 +74,18 @@ const settings = vi.hoisted(() => ({
     scrollOffset: 0,
     presented: undefined as boolean | undefined,
     measureAtmosphere: false,
+    belowHeroTop: 0,
 }));
 const atmospherePaints = vi.hoisted(() => ({ count: 0, font: {} }));
+vi.mock('@/components/atmosphere/glyph/glyphAtlas.native', async () => ({
+    glyphAtlas: (await import('@/dev/testkit/mocks/reactNativeSkia')).createGlyphAtlasRasterMock,
+}));
 vi.mock('@shopify/react-native-skia', async () => ({
-    ...(await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock(),
+    ...(await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaGlyphMock({
+        onPicture: () => { atmospherePaints.count++; },
+    }),
     // Font readiness and physical picture allocation are native boundaries.
-    useFont: () => atmospherePaints.font,
-    createPicture: () => { atmospherePaints.count++; return { dispose() {} }; },
+    useTypeface: () => atmospherePaints.font,
 }));
 installDisconnectedServerSocketBoundary();
 let artifact = createHomeHubArtifactHttpBoundary('account-home');
@@ -226,6 +253,7 @@ afterEach(async () => {
     settings.scrollOffset = 0;
     settings.presented = undefined;
     settings.measureAtmosphere = false;
+    settings.belowHeroTop = 0;
     usage.summary = { entries: [], asOf: null, source: 'none' };
     usage.listeners.clear();
     widgets.projection = null;
@@ -244,22 +272,26 @@ function RoutedHomeBoundary({ children }: React.PropsWithChildren) {
     return <NavigationContext.Provider value={useNavigation()}>{children}</NavigationContext.Provider>;
 }
 
-async function renderHome(request = artifact.request, initial: 'stored' | 'missing' = 'stored') {
+async function renderHome(request = artifact.request, initial: 'stored' | 'missing' = 'stored', wrapper?: React.ComponentType<React.PropsWithChildren>, connected = false) {
     if (!connection) {
         if (initial === 'stored') artifact.seed({ v: 1, items: [], ...settings.layout });
         restoreSyncLoader = (await loadSyncSingletonForTests()).dispose;
         restoreActionLoader = await installRealActionExecutorModuleLoader();
-        connection = await restoreServerAccountForTest({ serverUrl: 'https://home-layout.test', accountId: 'account-home', request });
+        connection = await restoreServerAccountForTest({
+            serverUrl: 'https://home-layout.test', accountId: 'account-home', request,
+            ...(connected ? { configureSocket: configureConnectedServerSocketBoundary } : {}),
+        });
         const scope = { serverId: connection.home.id, accountId: 'account-home' };
         storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope });
     }
-    if (settings.measureAtmosphere) storage.setState(state => ({ ...state,
-        localSettings: { ...state.localSettings, homeWelcomeSeenAt: null },
+    if (settings.measureAtmosphere) {
+        storage.setState(state => ({ ...state,
         settings: { ...state.settings, homeAtmosphere: { ...state.settings.homeAtmosphere,
-            source: 'planet', moments: { ...state.settings.homeAtmosphere.moments, welcome: true, loading: false },
+            source: 'planet', moments: { ...state.settings.homeAtmosphere.moments, loading: false },
         } },
-    }));
-    const element = () => (
+        }));
+    }
+    const body = () => (
         // The route adapter reads navigator presence before consulting useIsFocused.
         // Model a routed Home, rather than a preview that is always focused.
         <RoutedHomeBoundary>
@@ -285,6 +317,7 @@ async function renderHome(request = artifact.request, initial: 'stored' | 'missi
         </InjectedAuthProvider>
         </RoutedHomeBoundary>
     );
+    const element = () => wrapper ? React.createElement(wrapper, null, body()) : body();
     const contentNode = { getBoundingClientRect: () => ({ left: 0, top: 56 - settings.scrollOffset, width: 800, height: 800 }) };
     const rendered = await renderScreen(element(), {
         createNodeMock: node => {
@@ -294,7 +327,7 @@ async function renderHome(request = artifact.request, initial: 'stored' | 'missi
                 scrollTo: () => {},
                 getBoundingClientRect: () => ({ left: 0, top: 0, width: settings.viewport.width, height: settings.viewport.height }),
                 measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) =>
-                    done(0, 0, settings.viewport.width, settings.viewport.height),
+                    done(0, testID === 'home-hub.below-hero' ? settings.belowHeroTop : 0, settings.viewport.width, settings.viewport.height),
             };
             if (testID === 'home-hub') return { getInnerViewNode: () => contentNode, scrollTo: () => {},
                 getBoundingClientRect: () => ({ left: 0, top: 56, width: settings.viewport.width, height: settings.viewport.height }) };
@@ -326,7 +359,7 @@ function storedInstances(): WidgetInstanceV1[] {
 /** Customize is a page state; the list that shows, hides and orders sections opens from its bar. */
 async function openSections(screen: Awaited<ReturnType<typeof renderHome>>) {
     await act(async () => { screen.pressByTestId('home-hub.customize'); });
-    await flushHookEffects({ cycles: 2 });
+    await vi.waitFor(() => expect(screen.findByTestId('home-hub.customizing.sections')).toBeTruthy());
     await act(async () => { screen.pressByTestId('home-hub.customizing.sections'); });
     await flushHookEffects({ cycles: 2 });
 }
@@ -340,11 +373,163 @@ function shownSections(text: string): string[] {
     return [...text.matchAll(/section:([a-z]+)/g)].map((match) => match[1]!);
 }
 
+
+/** A Home card menu's entries as it shows them open: group destinations are built only when it opens (`openActions`). */
+function openEntries(menu: ReactTestInstance) {
+    return menu.props.openActions?.() ?? menu.props.actions;
+}
 describe('HomeHub', () => {
-    it('parks planet paints, moments and timers with retained Home and returns without replaying Welcome', async () => {
+    it('mounts the live Home planet only after the launch curtain has left', async () => {
+        settings.measureAtmosphere = true;
+        settings.viewport = { width: 1100, height: 900 };
+        settings.layout = { order: [HOME_HUB_COMPOSER_SECTION_ID], hidden: [] };
+        const launch = startTestLaunchCurtain();
+        let screen: Awaited<ReturnType<typeof renderHome>> | undefined;
+        try {
+            const home = await renderHome();
+            screen = home;
+            await vi.waitFor(() => expect(home.findByTestId('home-hero')).not.toBeNull());
+            const planet = () => home.findAllByType(HomePlanet);
+            expect(planet()).toHaveLength(0);
+
+            await act(async () => launch.finish());
+            await vi.waitFor(() => expect(planet()).toHaveLength(1));
+        } finally {
+            await screen?.unmount();
+            launch.dispose();
+        }
+    });
+
+    it('keeps excluded Home opaque beside an included Project without remounting its scroll content across inclusion', async () => {
+        settings.measureAtmosphere = true;
+        function Shell(props: React.PropsWithChildren) {
+            const focused = useNativeIsFocused();
+            const navigation = useRouter();
+            return <GlassRuntimeEnvironmentProvider value={{ atmosphereBehind: 'band' }}>
+                <AtmosphereLayer sheetRadius={12} chrome={false} />
+                <DestinationInstanceContext.Provider value={{ tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/', visible: true, focused, isFocused: () => widgets.focused, navigation }}>
+                    <PageAtmosphereStage pathname="/" params={{}}>{props.children}</PageAtmosphereStage>
+                </DestinationInstanceContext.Provider>
+                <AtmosphereSurfaceFrame surface={{ project: { serverId: 'srv', projectKey: 'p1' } }} focused={!focused} visible showLook={false}>
+                    <Text>Project</Text>
+                </AtmosphereSurfaceFrame>
+            </GlassRuntimeEnvironmentProvider>;
+        }
+        const screen = await renderHome(undefined, 'stored', Shell);
+        const include = async (shown: boolean) => act(async () => storage.setState(state => ({ ...state,
+            settings: { ...state.settings, homeAtmosphere: { ...state.settings.homeAtmosphere,
+                showOn: shown ? ['home', 'projects'] : ['projects'],
+                planet: { ...state.settings.homeAtmosphere.planet, digits: false },
+                moments: { ...state.settings.homeAtmosphere.moments, loading: false },
+            } },
+        })));
+        const focus = async (home: boolean) => act(async () => {
+            widgets.focused = home;
+            widgets.focusListeners.forEach(listener => listener());
+        });
+        const masks = () => screen.findAllHostsByTestId('atmosphere-excluded-pane');
+        const expectOpaque = () => {
+            expect(masks()).toHaveLength(1);
+            expect(Color(flattenTestStyle(masks()[0]!.props.style).backgroundColor as string).alpha()).toBe(1);
+        };
+        try {
+            await include(false);
+            await vi.waitFor(() => expect(screen.findHostByTestId('home-hub')).not.toBeNull());
+            // The OS lays out even an excluded Home, whose hero/headline is absent.
+            await act(async () => {
+                for (let node = screen.findHostByTestId('home-hub'); node; node = node.parent) {
+                    if (typeof node.type === 'string') node.props.onLayout?.({ nativeEvent: {
+                        layout: { x: 0, y: 0, width: settings.viewport.width, height: settings.viewport.height },
+                    } });
+                }
+            });
+            const content = screen.findHostByTestId('home-hub');
+            expectOpaque();
+            await focus(false);
+            expectOpaque();
+            expect(atmosphereStageStore.get().stage?.surface).toEqual({ project: { serverId: 'srv', projectKey: 'p1' } });
+            await include(true);
+            await vi.waitFor(() => expect(screen.findByTestId('home-hero')).not.toBeNull());
+            expect(screen.findHostByTestId('home-hub')).toBe(content);
+            expect(masks()).toHaveLength(0);
+            const hero = screen.findByTestId('home-hero');
+            await focus(true);
+            await focus(false);
+            expect(screen.findByTestId('home-hero')).toBe(hero);
+            await include(false);
+            expectOpaque();
+            await focus(true);
+            expect(screen.findHostByTestId('home-hub')).toBe(content);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([false, true])('admits setup and attention during arrival when the hero leaves them in view (%s)', async (inView) => {
+        settings.measureAtmosphere = true;
+        settings.viewport = { width: 800, height: 600 };
+        settings.belowHeroTop = inView ? 350 : 750;
+        settings.layout = { order: [HOME_HUB_COMPOSER_SECTION_ID, 'attention', 'setup'], hidden: [] };
+        setHomeArrivalMotionPending(true);
+        let screen: Awaited<ReturnType<typeof renderHome>> | undefined;
+        try {
+            screen = await renderHome(async (input, init) =>
+                createEmptyAccountBootstrapHttpResponse(new URL(String(input)).pathname, init) ?? artifact.request(input, init),
+                'stored', undefined, true);
+            await vi.waitFor(() => expect(screen!.findByTestId('home-hero')).not.toBeNull());
+            await act(async () => {
+                screen!.findHostByTestId('home-hub.below-hero')?.props.onLayout({ nativeEvent: {
+                    layout: { x: 0, y: settings.belowHeroTop, ...settings.viewport },
+                } });
+            });
+            expect(Boolean(screen.findHostByTestId('home-hub.section.setup'))).toBe(inView);
+            expect(Boolean(screen.findHostByTestId('home-hub.section.attention'))).toBe(inView);
+            if (!inView) expect(widgets.setupRenders).toBe(0);
+
+            await act(async () => { setHomeArrivalMotionPending(false); });
+            await vi.waitFor(() => expect(screen!.findHostByTestId('home-hub.section.setup')).not.toBeNull());
+            expect(screen.findHostByTestId('home-hub.section.attention')).not.toBeNull();
+        } finally {
+            await screen?.unmount();
+            setHomeArrivalMotionPending(false);
+        }
+    });
+
+    it('ends the Horizon planet above Done while you were away', async () => {
+        const before = storage.getState();
+        settings.measureAtmosphere = true;
+        settings.viewport = { width: 1100, height: 900 };
+        settings.belowHeroTop = 700;
+        settings.layout = { order: [HOME_HUB_COMPOSER_SECTION_ID], hidden: [] };
+        const screen = await renderHome();
+        try {
+            await act(async () => storage.setState(state => ({ ...state,
+                settings: { ...state.settings, homeAtmosphere: { ...state.settings.homeAtmosphere,
+                    moments: { ...state.settings.homeAtmosphere.moments, loading: false },
+                } },
+            })));
+            await vi.waitFor(() => expect(screen.findByTestId('home-hero')).not.toBeNull());
+            // Only the acknowledged layout places the composer in the hero, which brings this list under it.
+            await vi.waitFor(() => expect(screen.findHostByTestId('home-hub.below-hero')?.findAllByType(HomeCompletedBots.type)).toHaveLength(1));
+            await act(async () => {
+                screen.findHostByTestId('home-hub.below-hero')?.props.onLayout({ nativeEvent: {
+                    layout: { x: 0, y: settings.belowHeroTop, ...settings.viewport },
+                } });
+            });
+            await vi.waitFor(() => {
+                const { scene } = screen.findByType(GlyphSurface).props as GlyphSurfaceProps;
+                const layers = typeof scene === 'function' ? scene(0) : scene;
+                expect(layers.find(layer => layer.kind === 'planet')?.fade?.to).toBeLessThan(settings.belowHeroTop);
+            });
+        } finally {
+            await screen.unmount();
+            await act(async () => storage.setState(state => ({ ...state, settings: { ...state.settings, homeAtmosphere: before.settings.homeAtmosphere } })));
+        }
+    });
+
+    it('parks planet paints and timers outside the viewport and on retained Home, then resumes', async () => {
         const before = storage.getState();
         settings.presented = true;
         settings.measureAtmosphere = true;
+        settings.belowHeroTop = settings.viewport.height + 150;
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'Date', 'performance'] });
         const timers = installTimerCensus(stack => stack.replaceAll('\\', '/').includes('/components/atmosphere/') ? 'atmosphere' : null);
         let fires = 0;
@@ -363,22 +548,34 @@ describe('HomeHub', () => {
                         layout: { x: 0, y: 0, width: settings.viewport.width, height: settings.viewport.height },
                     } });
                 }
+                screen!.findByTestId('home-hub')!.props.onLayout({ nativeEvent: {
+                    layout: { x: 0, y: 0, ...settings.viewport },
+                } });
+                screen!.findHostByTestId('home-hub.below-hero')?.props.onLayout({ nativeEvent: {
+                    layout: { x: 0, y: settings.belowHeroTop, ...settings.viewport },
+                } });
             });
-            // A first arrival exercises the real Welcome state owner; landing it enters digit rest.
-            const welcome = screen.findByType(WelcomePlanet);
-            await act(async () => welcome.props.onLanded());
-            expect(screen.findAllByType(WelcomePlanet)).toHaveLength(0);
-            const seen = storage.getState().localSettings.homeWelcomeSeenAt;
-            expect(seen).not.toBeNull();
+            await vi.waitFor(() => expect(timers.read().filter(timer => timer.consumer === 'atmosphere')).toHaveLength(1));
             const restingPaints = atmospherePaints.count;
             await act(async () => { vi.advanceTimersByTime(2000); });
             expect(atmospherePaints.count).toBeGreaterThan(restingPaints);
+            const scroll = (y: number) => act(async () => {
+                screen!.findByTestId('home-hub')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y } } });
+            });
+            await scroll(settings.viewport.height * 2);
+            const offscreen = atmospherePaints.count;
+            await act(async () => { vi.advanceTimersByTime(60_000); });
+            expect(atmospherePaints.count).toBe(offscreen);
+            expect(timers.read().filter(timer => timer.consumer === 'atmosphere')).toHaveLength(0);
+            await scroll(0);
+            await act(async () => { vi.advanceTimersByTime(2000); });
+            expect(atmospherePaints.count).toBeGreaterThan(offscreen);
             settings.presented = false;
             await screen.rerender();
             const hiddenPaints = atmospherePaints.count;
             const hiddenFires = fires;
             await act(async () => storage.setState(state => ({ ...state, settings: { ...state.settings, homeAtmosphere: {
-                ...state.settings.homeAtmosphere, planet: { ...state.settings.homeAtmosphere.planet, style: 'rich' },
+                ...state.settings.homeAtmosphere, planet: { ...state.settings.homeAtmosphere.planet, intensity: 'full' },
             } } })));
             await act(async () => { vi.advanceTimersByTime(300_000); });
             expect(atmospherePaints.count - hiddenPaints).toBe(0);
@@ -387,8 +584,6 @@ describe('HomeHub', () => {
             expect(atmosphereStageStore.get().panes).toHaveLength(0);
             settings.presented = true;
             await screen.rerender();
-            expect(screen.findAllByType(WelcomePlanet)).toHaveLength(0);
-            expect(storage.getState().localSettings.homeWelcomeSeenAt).toBe(seen);
             const resumedPaints = atmospherePaints.count;
             await act(async () => { vi.advanceTimersByTime(2000); });
             expect(atmospherePaints.count).toBeGreaterThan(resumedPaints);
@@ -396,7 +591,6 @@ describe('HomeHub', () => {
             await screen?.unmount();
             storage.setState(state => ({ ...state,
                 settings: { ...state.settings, homeAtmosphere: before.settings.homeAtmosphere },
-                localSettings: { ...state.localSettings, homeWelcomeSeenAt: before.localSettings.homeWelcomeSeenAt },
             }));
             timers.stop();
             vi.restoreAllMocks();
@@ -414,8 +608,7 @@ describe('HomeHub', () => {
         try {
             await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
             await act(async () => { screen.pressByTestId('home-hub.customize'); });
-            await flushHookEffects({ cycles: 2 });
-            expect(screen.findByTestId('home-hub.customizing.sections')).toBeTruthy();
+            await vi.waitFor(() => expect(screen.findByTestId('home-hub.customizing.sections')).toBeTruthy());
             settings.presented = false;
             await screen.rerender();
             const parkedReads = reads;
@@ -431,6 +624,42 @@ describe('HomeHub', () => {
             await vi.waitFor(() => expect(shownSections(screen.getTextContent())).toEqual(['setup', 'start', 'attention']));
             expect(reads).toBeGreaterThan(parkedReads);
             expect(screen.findByTestId('home-hub.customizing.sections')).toBeTruthy();
+        } finally { await screen.unmount(); }
+    });
+
+    // Owner 11-06 (lab mnBots B): on a phone the Bots' faces sit under the greeting. When the composer leads
+    // Home in the hero, Done while you were away follows the hero, so the faces lead it rather than trail it.
+    it('puts the phone Bot faces under the greeting, before Done while you were away, once', async () => {
+        settings.viewport = { width: 390, height: 900 };
+        settings.layout = { order: [HOME_HUB_COMPOSER_SECTION_ID], hidden: [] };
+        const screen = await renderHome();
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('home-hub.below-hero')?.findAllByType(HomeCompletedBots.type)).toHaveLength(1));
+            const below = screen.findHostByTestId('home-hub.below-hero')!;
+            const order = below.findAll(node => node.type === HomeBotFaces.type || node.type === HomeCompletedBots.type)
+                .map(node => node.type === HomeBotFaces.type ? 'faces' : 'done');
+            expect(order).toEqual(['faces', 'done']);
+            expect(screen.findAllByType(HomeBotFaces.type)).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
+    it('carries the phone Back on its own head line, inside the page, so cards never scroll under a fixed Back (owner 1111)', async () => {
+        settings.viewport = { width: 390, height: 900 };
+        // Pushed on a phone (the Sessions logo opens it at /home): not a main screen, so it has a way back.
+        function PushedPhoneHome(props: React.PropsWithChildren) {
+            const focused = useNativeIsFocused();
+            const navigation = useRouter();
+            return <DestinationInstanceContext.Provider value={{ tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/home',
+                visible: true, focused, isFocused: () => widgets.focused, navigation }}>{props.children}</DestinationInstanceContext.Provider>;
+        }
+        const screen = await renderHome(undefined, 'stored', PushedPhoneHome);
+        try {
+            await flushHookEffects({ cycles: 10 });
+            const back = screen.findByTestId('home-back');
+            expect(back).not.toBeNull();
+            let inPage = false;
+            for (let node = back?.parent ?? null; node; node = node.parent) if (node.props?.testID === 'home-hub') inPage = true;
+            expect(inPage).toBe(true);
         } finally { await screen.unmount(); }
     });
 
@@ -453,27 +682,60 @@ describe('HomeHub', () => {
             expect(holdsText(screen.findByTestId('home-hero')!, 'section:start')).toBe(false);
         } finally { read.resolve(); }
     });
+    it('says once that the Home cannot be reached while its sections wait, and offers Retry', async () => {
+        const screen = await renderHome();
+        publishAppliedActiveServerRuntimeAvailability(true);
+        await act(async () => { storage.setState({ endpointStatus: 'offline', socketStatus: 'disconnected', endpointReason: null, syncError: null }); });
+        expect(screen.findAllByTestId('home-hub').length).toBeGreaterThan(0);
+        expect(screen.findAllByTestId('home-unreachable').length).toBeGreaterThan(0);
+        expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
+    });
+
     it('holds a quiet page while it is not known yet whether a machine can run a session', async () => {
         settings.guidanceKind = 'loading';
         const loading = await renderHome();
-        // Neither the hub nor the getting-started guidance (and its mark) draws until the answer.
-        expect(loading.findByTestId('home-hub.loading') ?? loading.findByTestId('home-unreachable')).toBeTruthy();
+        // Neither the hub nor the getting-started guidance (and its mark) draws until the answer; the page holds
+        // Home's own shape (greeting, composer), the same placeholder the shell draws while Home's page loads.
+        expect(loading.findByTestId('home-hub.loading-composer') ?? loading.findByTestId('home-unreachable')).toBeTruthy();
         expect(loading.getTextContent()).not.toContain('guidance');
         expect(shownSections(loading.getTextContent())).toEqual([]);
         standardCleanup();
 
+        settings.guidanceKind = 'start_daemon';
+        const stopped = await renderHome();
+        expect(stopped.getTextContent()).toContain('guidance');
+    });
+
+    it('opens a Home with no machine yet as Home itself (58d AF1), with zero machine RPC', async () => {
         settings.guidanceKind = 'connect_machine';
-        const firstRun = await renderHome();
-        expect(firstRun.getTextContent()).toContain('guidance');
+        const rpc = vi.spyOn(apiSocket, 'machineRPC');
+        const screen = await renderHome(artifact.request, 'missing');
+        await flushHookEffects({ cycles: 10 });
+        // The widgets carry "no machine yet": no whole-pane guidance replaces Home.
+        expect(screen.getTextContent()).not.toContain('guidance');
+        expect(screen.findByTestId('home-hub')).toBeTruthy();
+        expect(screen.findByTestId('home-hub.section.default:builtin:machine_fleet')).toBeTruthy();
+        expect(screen.findByTestId('home-hub.section.default:builtin:usage_capacity')).toBeTruthy();
+        // Where agents will run is the one question: Machines leads the cards, ahead of Capacity.
+        const cards = screen.findAll((node) => typeof node.props?.testID === 'string'
+            && /^home-hub\.section\.default:builtin:(machine_fleet|usage_capacity)$/.test(node.props.testID));
+        expect(cards[0]?.props.testID).toBe('home-hub.section.default:builtin:machine_fleet');
+        // Composer, then the cards; what Get set up still asks waits below them.
+        expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'automations', 'setup']);
+        // No suggestion can run before a machine exists: the composer stands alone.
+        expect(widgets.composerSuggestions.at(-1)).toBe('none');
+        // appFirst.homeOpen: nothing on Home asks a machine (there is none to ask).
+        expect(rpc).toHaveBeenCalledTimes(0);
     });
 
     it('keeps the default composer hidden after an initial layout read failure and retries the Account layout', async () => {
         settings.layout = { order: ['attention', 'automations', 'start'], hidden: ['setup'] };
         let failRead = true;
         const screen = await renderHome(async (input, init) => {
-            // A reachable Home with no Machines: an unanswered census would read as an unreachable
-            // Home, whose page replaces the layout failure this case exercises.
-            if (new URL(String(input)).pathname === '/v1/machines') return Response.json([]);
+            // Keep this Home reachable: a bootstrap failure would replace the layout error with
+            // the canonical Home-unreachable page, before this case can exercise layout recovery.
+            const bootstrap = createEmptyAccountBootstrapHttpResponse(new URL(String(input)).pathname, init);
+            if (bootstrap) return bootstrap;
             if (failRead && new URL(String(input)).pathname === `/v1/artifacts/${artifact.artifactId}`) {
                 return Response.json({ invalid: 'artifact response' });
             }
@@ -488,8 +750,8 @@ describe('HomeHub', () => {
         expect(holdsText(screen.findByTestId('home-hero')!, 'section:start')).toBe(false);
     });
 
-    it('asks an Account with no name on the no-computer Home, through the one Add your name block and its dismissal', async () => {
-        settings.guidanceKind = 'connect_machine';
+    it('asks an Account with no name on the reconnect Home, through the one Add your name block and its dismissal', async () => {
+        settings.guidanceKind = 'start_daemon';
         const screen = await renderHome();
         const scope = storage.getState().profileScope!;
         const setName = async (name: string | null) => {
@@ -529,15 +791,17 @@ describe('HomeHub', () => {
     it('keeps the Home Look entry after selecting None and can reopen it to restore Planet', async () => {
         const screen = await renderHome();
         await screen.pressByTestIdAsync('look-chip');
+        await vi.waitFor(() => expect(screen.findByTestId('look-source:none')).toBeTruthy());
         await screen.pressByTestIdAsync('look-source:none');
-        expect(storage.getState().settings.homeAtmosphere.source).toBe('none');
+        await act(async () => { await vi.waitFor(() => expect(storage.getState().settings.homeAtmosphere.source).toBe('none')); });
         expect(screen.findByTestId('home-hero')).toBeNull();
         // Closing and reopening exercises the actual Home entry, without Customize.
         if (screen.findByTestId('look-panel')) await screen.pressByTestIdAsync('look-chip');
         expect(screen.findByTestId('look-chip')).toBeTruthy();
         await screen.pressByTestIdAsync('look-chip');
+        await vi.waitFor(() => expect(screen.findByTestId('look-source:planet')).toBeTruthy());
         await screen.pressByTestIdAsync('look-source:planet');
-        expect(storage.getState().settings.homeAtmosphere.source).toBe('planet');
+        await act(async () => { await vi.waitFor(() => expect(storage.getState().settings.homeAtmosphere.source).toBe('planet')); });
         expect(screen.findByTestId('home-hero')).toBeTruthy();
     });
 
@@ -549,14 +813,16 @@ describe('HomeHub', () => {
         expect(holdsText(moved.findByTestId('home-hero')!, 'section:start')).toBe(false);
         // Moved lower it still stands over the atmosphere: its suggestions keep the hero's presentation,
         // never the plain page's tiles.
-        expect(widgets.composerSuggestions.at(-1)).toBe('links');
+        expect(widgets.composerSuggestions.at(-1)).toBe('pills');
     });
 
     it('presents the composer\'s suggestions as tiles only on the plain page', async () => {
         settings.layout = { order: ['automations', 'start'], hidden: [] };
         const screen = await renderHome();
         await screen.pressByTestIdAsync('look-chip');
+        await vi.waitFor(() => expect(screen.findByTestId('look-source:none')).toBeTruthy());
         await screen.pressByTestIdAsync('look-source:none');
+        await act(async () => { await vi.waitFor(() => expect(storage.getState().settings.homeAtmosphere.source).toBe('none')); });
         expect(screen.findByTestId('home-hero')).toBeNull();
         expect(widgets.composerSuggestions.at(-1)).toBe('tiles');
     });
@@ -588,8 +854,8 @@ describe('HomeHub', () => {
         await act(async () => {
             screen.findByTestId('home-layout.automations.grip')!.props.onKeyDown({ key: 'ArrowUp', preventDefault() {} });
         });
-        const announcement = (id: string) => screen.findByTestId(id)!.findAllByType(Text)
-            .map(node => node.props.children).join('');
+        const announcement = (id: string) => screen.findByTestId(id)!.findAll(node => typeof node.type === 'string')
+            .flatMap(node => node.children.filter(child => typeof child === 'string')).join('');
         // Home also mounts surface feedback. The foreground list owns this
         // move's announcement and its acknowledgement, so Home stays silent.
         expect.soft(announcement('home-layout.reorder.status')).not.toBe('');
@@ -607,7 +873,7 @@ describe('HomeHub', () => {
 
         screen.pressByTestId('home-layout.reset');
         await flushHookEffects({ cycles: 2 });
-        expect(artifact.layout()).toEqual(HOME_HUB_DEFAULT_LAYOUT);
+        expect(artifact.layout()).toEqual(getHomeHubDefaultLayoutV1());
         expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']);
 
         // The header button closes it again.
@@ -671,7 +937,10 @@ describe('HomeHub', () => {
 describe('HomeHub plugin widgets', () => {
     it('shows Capacity through the canonical widget frame only for a missing layout, without writing it on mount', async () => {
         const screen = await renderHome(artifact.request, 'missing');
-        expect(screen.findByTestId('home-hub.section.default:builtin:usage_capacity')).toBeTruthy();
+        const limits = screen.findByTestId('home-hub.section.default:builtin:usage_capacity');
+        expect(limits).toBeTruthy();
+        expect(holdsText(limits!, 'usage.board.plans.capacityCaption')).toBe(true);
+        expect(holdsText(limits!, 'widgetAdd.inputLabels.bestAvailableCost')).toBe(false);
         expect(screen.findByTestId('home-hub.section.usage')).toBeNull();
         expect(artifact.writes).toEqual([]);
     });
@@ -763,10 +1032,55 @@ describe('HomeHub plugin widgets', () => {
         expect(artifact.layout()).toEqual(before);
         if (kind === 'widget') {
             const menu = screen.findAllByType(ItemRowActions).find(node => node.props.overflowTriggerTestID === `home-hub.${instance.id}.menuTrigger`)!;
-            await act(async () => menu.props.actions.find((action: { id: string }) => action.id === 'hide').onPress());
+            await act(async () => openEntries(menu).find((action: { id: string }) => action.id === 'hide').onPress());
             await vi.waitFor(() => expect(artifact.layout().items).toEqual([]));
             expect(artifact.layout().hidden).not.toContain(instance.id);
         }
+    });
+
+    it('lets the widget frame alone decide the ⋯: a card shows it at rest on a hover pointer, a plain widget rests it unseen', async () => {
+        widgets.projection = widgetProjectionOf([{ pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app' }],
+            { 'acme.ci': widgetInstalledPackage('acme.ci', 'CI') });
+        const copy = (id: string): WidgetInstanceV1 => ({ v: 1, id, definition: { kind: 'installed', surface: { pluginId: 'acme.ci', localId: 'checks' } }, bindings: {} });
+        const card = copy('card-copy'); const plain = copy('plain-copy'); const inGroup = copy('group-copy');
+        settings.layout = { order: ['start', 'attention', 'setup', card.id, plain.id, 'checks-group'], hidden: [], items: [
+            { kind: 'widget', instance: card, frameStyle: 'card' },
+            { kind: 'widget', instance: plain, frameStyle: 'plain' },
+            { kind: 'group', id: 'checks-group', title: 'Checks group', width: 'full', frameStyle: 'card', dividers: 'hairline',
+                children: [{ kind: 'widget', instance: inGroup, size: 'small' }] }] };
+        const screen = await renderHome();
+        await lay(screen, { [card.id]: 300, [plain.id]: 520, [inGroup.id]: 740 });
+        // Hidden means some ancestor of the trigger draws it transparent at rest.
+        const hiddenAtRest = (triggerTestID: string) => {
+            const menu = screen.findAllByType(ItemRowActions).find(node => node.props.overflowTriggerTestID === triggerTestID);
+            expect(menu, triggerTestID).toBeDefined();
+            for (let node = menu!.parent; node; node = node.parent) {
+                const style = StyleSheet.flatten(node.props?.style as never) as { opacity?: number } | undefined;
+                if (style?.opacity === 0) return true;
+            }
+            return false;
+        };
+        expect(hiddenAtRest(`home-hub.${card.id}.menuTrigger`)).toBe(false);
+        expect(hiddenAtRest('home-hub.section.checks-group.menu.trigger')).toBe(false);
+        expect(hiddenAtRest(`home-hub.${plain.id}.menuTrigger`)).toBe(true);
+    });
+
+    it('keeps the plugin source when the named Home group only supplies an alias', async () => {
+        widgets.projection = widgetProjectionOf([
+            { pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app',
+                inputs: { fields: [{ path: 'repository', title: 'Repository', widget: 'text' }] } },
+        ], { 'acme.ci': widgetInstalledPackage('acme.ci', 'CI') });
+        const copy: WidgetInstanceV1 = { v: 1, id: 'alias-child',
+            definition: { kind: 'installed', surface: { pluginId: 'acme.ci', localId: 'checks' } },
+            bindings: { repository: { kind: 'context', slot: 'repository' } } };
+        settings.layout = { order: ['alias-group'], hidden: [], items: [{
+            kind: 'group', id: 'alias-group', title: 'Checks group', width: 'full', frameStyle: 'card', dividers: 'hairline',
+            context: { repository: { kind: 'context', slot: 'pageRepository' } },
+            children: [{ kind: 'widget', instance: copy, size: 'small' }],
+        }] };
+        const screen = await renderHome();
+        await lay(screen, { [copy.id]: 300 });
+        expect(screen.findByTestId('home-hub.section.alias-child.frame.source')?.props.children).toBe('CI');
     });
 
     it('draws a group as one frame around its widgets; a grouped widget offers group entries, never its own frame', async () => {
@@ -789,12 +1103,12 @@ describe('HomeHub plugin widgets', () => {
         expect(screen.getTextContent()).toContain('happier');
 
         const childMenu = screen.findAllByType(ItemRowActions).find(node => node.props.overflowTriggerTestID === `home-hub.${first.id}.menuTrigger`)!;
-        const ids = childMenu.props.actions.map((action: { id: string }) => action.id);
+        const ids = openEntries(childMenu).map((action: { id: string }) => action.id);
         expect(ids).toEqual(expect.arrayContaining(['removeFromGroup', 'ungroup']));
         expect(ids).not.toContain('frameStyle');
 
         // Remove from group: the widget goes back on its own card beside the group; the group keeps the other.
-        await act(async () => { childMenu.props.actions.find((action: { id: string }) => action.id === 'removeFromGroup').onPress(); });
+        await act(async () => { openEntries(childMenu).find((action: { id: string }) => action.id === 'removeFromGroup').onPress(); });
         await vi.waitFor(() => {
             const items = (artifact.layout() as unknown as { items: Array<{ kind: string; id?: string; instance?: { id: string }; children?: unknown[] }> }).items;
             expect(items.find(item => item.kind === 'group')?.children).toHaveLength(1);
@@ -936,7 +1250,7 @@ describe('HomeHub plugin widgets', () => {
 
         // The bar's ⋯ is the one group menu, without a second Rename beside the field.
         const menu = screen.findAllByType(ItemRowActions).find(node => node.props.overflowTriggerTestID === 'home-hub.section.g.bar.menu.trigger')!;
-        const ids = menu.props.actions.map((action: { id: string }) => action.id);
+        const ids = openEntries(menu).map((action: { id: string }) => action.id);
         expect(ids).toEqual(expect.arrayContaining(['saveGroup', 'ungroup']));
         expect(ids).not.toContain('rename');
 
@@ -1003,12 +1317,21 @@ describe('HomeHub plugin widgets', () => {
             frameStyle: 'card', dividers: 'hairline', children: [{ kind: 'widget', instance: only, size: 'small' }] }] };
         const screen = await renderHome();
         await lay(screen, { [only.id]: 300 });
+        expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
         // While customizing, the lone widget keeps its half beside an empty slot.
         await act(async () => { screen.pressByTestId('home-hub.customize'); });
         await flushHookEffects({ cycles: 2 });
-        await act(async () => { screen.pressByTestId('home-hub.section.happier.slot.add'); });
-        await flushHookEffects({ cycles: 3 });
-        const surface = screen.root.findAllByType(WidgetAddSurface).find(node => node.props.open === true)!;
+        expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
+
+        const openedPicker = () => screen.root.findAllByType(WidgetAddSurface).find(node => node.props.open === true);
+        await screen.pressByTestIdAsync('home-hub.customizing.add');
+        await vi.waitFor(() => expect(openedPicker()).toBeDefined());
+        await act(async () => { openedPicker()!.props.onRequestClose(); });
+        expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
+
+        await screen.pressByTestIdAsync('home-hub.section.happier.slot.add');
+        await vi.waitFor(() => expect(openedPicker()).toBeDefined());
+        const surface = openedPicker()!;
         const entry = surface.props.sections.flatMap((section: WidgetAddSection) => section.entries)
             .find((candidate: { title: string }) => candidate.title === 'Checks')!;
         const setup = entry.setup!();
@@ -1107,9 +1430,9 @@ describe('HomeHub plugin widgets', () => {
 
         // ⋯ → Rename: the title becomes a field; Enter keeps the new name for this copy only.
         const menu = screen.findByTestId(`home-hub.${main.id}.menu`)!.findByType(ItemRowActions);
-        const actionIds = menu.props.actions.map((action: { id: string }) => action.id);
+        const actionIds = openEntries(menu).map((action: { id: string }) => action.id);
         expect(actionIds.slice(0, 2)).toEqual(['editInputs', 'rename']);
-        const onRename = menu.props.actions.find((action: { id: string }) => action.id === 'rename')?.onPress;
+        const onRename = openEntries(menu).find((action: { id: string }) => action.id === 'rename')?.onPress;
         if (!onRename) throw new Error('Expected the rename action to be executable');
         await act(async () => { onRename(); });
         await flushHookEffects({ cycles: 2 });
@@ -1167,39 +1490,65 @@ describe('HomeHub plugin widgets', () => {
         expect(screen.findByTestId(`home-hub.section.${CHECKS}`)).toBeTruthy();
     });
 
-    it('builds a widget body only while Home is focused and the widget is near the viewport', async () => {
+    it('keeps visible split Home widgets current and builds newly visible bodies without keyboard focus', async () => {
         installWidgets();
-        const screen = await renderHome();
-        // Not laid out yet: nothing runs.
-        expect(widgets.bodyMounts.latest ?? 0).toBe(0);
+        function SplitHome({ children }: React.PropsWithChildren) {
+            const focused = useNativeIsFocused();
+            const navigation = useRouter();
+            return <DestinationInstanceContext.Provider value={{ tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/',
+                visible: true, focused, isFocused: () => widgets.focused, navigation }}>{children}</DestinationInstanceContext.Provider>;
+        }
+        const screen = await renderHome(undefined, 'stored', SplitHome);
+        try {
+            // Not laid out yet: nothing runs.
+            expect(widgets.bodyMounts.latest ?? 0).toBe(0);
 
-        await lay(screen, { [LATEST]: 900, [CHECKS]: 5000 });
-        expect(widgets.bodyMounts.latest).toBe(1);
-        expect(widgets.bodyMounts.checks ?? 0).toBe(0);
-        expect(screen.findByTestId(`home-hub.section.${CHECKS}.deferred`)).toBeTruthy();
+            await lay(screen, { [LATEST]: 900, [CHECKS]: 5000 });
+            // Both frames have measured positions. The first is just below the fold and must not
+            // instantiate the runtime (and its declarations) during the cold Home presentation.
+            expect(widgets.bodyMounts.latest ?? 0).toBe(0);
+            expect(widgets.bodyMounts.checks ?? 0).toBe(0);
+            expect(screen.findByTestId(`home-hub.section.${LATEST}.deferred`)).toBeTruthy();
 
-        // Scrolled far down: the first leaves, the second arrives.
-        await act(async () => {
-            settings.scrollOffset = 4600;
-            screen.findByTestId('home-hub')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 4600 } } });
-        });
-        await flushHookEffects({ cycles: 2 });
-        expect(widgets.bodyMounts.latest).toBe(0);
-        expect(widgets.bodyMounts.checks).toBe(1);
+            const scroll = (y: number) => act(async () => {
+                settings.scrollOffset = y;
+                screen.findByTestId('home-hub')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y } } });
+            });
+            await scroll(150);
+            expect(widgets.bodyMounts.latest).toBe(1);
+            expect(widgets.bodyMounts.checks ?? 0).toBe(0);
+            expect(screen.findByTestId(`home-hub.section.${CHECKS}.deferred`)).toBeTruthy();
 
-        // Another page covers Home: nothing keeps running behind it.
-        await act(async () => {
-            widgets.focused = false;
-            for (const listener of [...widgets.focusListeners]) listener();
-        });
-        await flushHookEffects({ cycles: 2 });
-        expect(widgets.bodyMounts.checks).toBe(0);
+            // Scrolled far down: the first leaves, the second arrives.
+            await scroll(4600);
+            await flushHookEffects({ cycles: 2 });
+            expect(widgets.bodyMounts.latest).toBe(0);
+            expect(widgets.bodyMounts.checks).toBe(1);
+
+            // Focus moves to the other visible pane; Home still presents live widget data.
+            await act(async () => {
+                widgets.focused = false;
+                for (const listener of [...widgets.focusListeners]) listener();
+            });
+            await flushHookEffects({ cycles: 2 });
+            expect(widgets.bodyMounts.checks).toBe(1);
+            await act(async () => {
+                widgets.data.checks = 17;
+                widgets.dataListeners.forEach(listener => listener());
+            });
+            expect(screen.getTextContent()).toContain('widget:checks=17');
+            // Scrolling an unfocused pane must also instantiate its newly visible widget.
+            await scroll(150);
+            await flushHookEffects({ cycles: 2 });
+            expect(widgets.bodyMounts.latest).toBe(1);
+            expect(widgets.bodyMounts.checks).toBe(0);
+        } finally { await screen.unmount(); }
     });
 
     it('re-renders only the widget whose data changed — never the hub or its sibling sections', async () => {
         installWidgets();
         const screen = await renderHome();
-        await lay(screen, { [LATEST]: 900, [CHECKS]: 1100 });
+        await lay(screen, { [LATEST]: 400, [CHECKS]: 650 });
         expect(widgets.bodyMounts.latest).toBe(1);
         expect(widgets.bodyMounts.checks).toBe(1);
 

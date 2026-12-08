@@ -6,6 +6,7 @@ import { resolveHappierBrandFallback } from '@happier-dev/plugin-ui/presentation
 import { AvatarSkia } from "./AvatarSkia";
 import { AvatarGradient } from "./AvatarGradient";
 import { AvatarBrutalist } from "./AvatarBrutalist";
+import { AvatarPlanet } from './AvatarPlanet';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { useSetting } from '@/sync/store/settingsReadHooks';
@@ -14,6 +15,7 @@ import { shadowLevelStyle } from '@/shadowElevation';
 import {
     resolveAgentIdFromFlavor,
     getAgentAvatarOverlaySizes,
+    hasAgentIconMark,
 } from '@/agents/catalog/catalog';
 
 interface AvatarProps {
@@ -80,6 +82,8 @@ const SQUARE_MARK_CONTROL_SIZE = 28;
 export const Avatar = React.memo((props: AvatarProps) => {
     const { flavor, size = 48, imageUrl, thumbhash, hasUnreadMessages, unreadBadgeTestID, testID, accessibilityLabel, monogram, ...avatarProps } = props;
     const { theme } = useUnistyles();
+    const imageLabel = accessibilityLabel || (props.title ? props.id : undefined);
+    const imageAccessibility = { accessible: Boolean(imageLabel), accessibilityRole: imageLabel ? 'image' as const : undefined, accessibilityLabel: imageLabel };
     // A square mark is clipped to the theme's own radius step, so it nests with rows and sheets
     // instead of drawing hard corners (DESIGN.md: radii derive from one base).
     const squareRadius = theme.borderRadius[size >= SQUARE_MARK_CONTROL_SIZE ? 'md' : 'sm'];
@@ -87,6 +91,11 @@ export const Avatar = React.memo((props: AvatarProps) => {
     const showFlavorIcons = useSetting('showFlavorIcons');
 
     const agentId = resolveAgentIdFromFlavor(flavor);
+    // An Agent the catalog carries no presentation for — an installed Agent, a session whose Agent is
+    // unreadable, or a bundled Agent with no mark of its own (Muse) — has no mark to show. Wearing the
+    // default Agent's mark would claim the session belongs to that Agent, and an empty badge is a blank
+    // disc over the avatar, so it stays bare.
+    const overlayAgentId = showFlavorIcons && agentId && hasAgentIconMark(agentId, theme) ? agentId : null;
 
     const unreadBadgeSize = Math.round(size * 0.4);
     const unreadBadgeElement = hasUnreadMessages ? (
@@ -111,12 +120,11 @@ export const Avatar = React.memo((props: AvatarProps) => {
             />
         );
 
-        const overlayAgentId = showFlavorIcons ? agentId : null;
         if (overlayAgentId || hasUnreadMessages) {
             const { circleSize, iconSize } = getAgentAvatarOverlaySizes(overlayAgentId ?? '', size);
 
             return (
-                <View testID={testID} accessible={Boolean(accessibilityLabel || props.title)} accessibilityRole="image" accessibilityLabel={accessibilityLabel ?? (props.title ? props.id : undefined)} style={[styles.container, { width: size, height: size }]}>
+                <View testID={testID} {...imageAccessibility} style={[styles.container, { width: size, height: size }]}>
                     {imageElement}
                     {overlayAgentId && (
                         <View style={[styles.flavorIcon, {
@@ -134,7 +142,7 @@ export const Avatar = React.memo((props: AvatarProps) => {
         }
 
         return testID || accessibilityLabel || props.title ? (
-            <View testID={testID} accessible={Boolean(accessibilityLabel || props.title)} accessibilityRole="image" accessibilityLabel={accessibilityLabel ?? (props.title ? props.id : undefined)}>
+            <View testID={testID} {...imageAccessibility}>
                 {imageElement}
             </View>
         ) : imageElement;
@@ -144,7 +152,8 @@ export const Avatar = React.memo((props: AvatarProps) => {
     // Determine which avatar variant to render
     const generated = avatarStyle === 'pixelated' ? <AvatarSkia {...avatarProps} size={size} />
         : avatarStyle === 'brutalist' ? <AvatarBrutalist {...avatarProps} size={size} />
-            : <AvatarGradient {...avatarProps} size={size} />;
+            : avatarStyle === 'planet' ? <AvatarPlanet id={avatarProps.id} size={size} monochrome={avatarProps.monochrome} />
+                : <AvatarGradient {...avatarProps} size={size} />;
     const artwork = avatarProps.square
         ? <View style={{ width: size, height: size, borderRadius: squareRadius, overflow: 'hidden' }}>{generated}</View>
         : generated;
@@ -152,15 +161,11 @@ export const Avatar = React.memo((props: AvatarProps) => {
     const firstGrapheme = monogramName ? resolveHappierBrandFallback(monogramName)
         : props.title ? resolveHappierBrandFallback(props.id) : undefined;
 
-    // An Agent the catalog carries no presentation for — an installed Agent, or a
-    // session whose Agent is unreadable — has no mark to show. Wearing the default
-    // Agent's mark would claim the session belongs to that Agent, so it stays bare.
-    const overlayAgentId = showFlavorIcons ? agentId : null;
     const { circleSize, iconSize } = getAgentAvatarOverlaySizes(overlayAgentId ?? '', size);
 
     if (overlayAgentId || hasUnreadMessages || firstGrapheme || testID || accessibilityLabel) {
         return (
-            <View testID={testID} accessible={Boolean(accessibilityLabel || props.title)} accessibilityRole="image" accessibilityLabel={accessibilityLabel ?? (props.title ? props.id : undefined)} style={[styles.container, { width: size, height: size }]}>
+            <View testID={testID} {...imageAccessibility} style={[styles.container, { width: size, height: size }]}>
                 {artwork}
                 {firstGrapheme ? <View style={styles.monogram} pointerEvents="none" accessible={false}>
                     <Text testID="avatar-monogram" style={[styles.monogramText, { fontSize: size * 0.45, lineHeight: size * 0.6 }]}>{firstGrapheme}</Text>

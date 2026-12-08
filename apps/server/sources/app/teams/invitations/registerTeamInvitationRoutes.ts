@@ -2,17 +2,17 @@ import { z } from "zod/mini";
 
 import { normalizeVerifiedEmail, type NormalizedVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { buildTeamJoinUrl, TeamInvitationAcceptInputV1Schema, TeamInvitationAcceptResultV1Schema, TeamInvitationAcceptApprovalPrepareInputV1Schema, TeamInvitationAcceptApprovalPrepareResultV1Schema, TeamInvitationCreateInputV1Schema, TeamInvitationCreateResultV1Schema, TeamInvitationListInputV1Schema, TeamInvitationPreviewInputV1Schema, TeamInvitationPreviewResultV1Schema, TeamInvitationReissueInputV1Schema, TeamInvitationRevokeInputV1Schema, TeamInvitationRowV1Schema, TeamInvitationReissueResultV1Schema, TeamInvitationsPageV1Schema, type TeamInvitationRowV1 } from '@happier-dev/protocol/teams/invitation';
-import { teamErrorHttpStatusV1, TeamErrorV1Schema, type TeamErrorCodeV1 } from '@happier-dev/protocol/teams';
+import { teamErrorHttpStatusV1, TeamErrorV1Schema, type TeamErrorCodeV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
 import {
     createServerFeatureGatePreHandler,
 } from "@/app/features/catalog/serverFeatureGate";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { readTeamOperationAuthenticationFromRequest } from "../actorContext";
 import { createTeamRouteApp } from "../teamRouteApp";
-import { acceptTeamInvitationInTx } from "./accept";
+import { acceptTeamInvitationInTx, TeamInvitationAcceptanceAbort } from "./accept";
 import {
     acceptTeamInvitationPostAuthContinuationInTx,
     createTeamInvitationPostAuthContinuationInTx,
@@ -60,6 +60,8 @@ const TEAM_INVITATION_ERROR_CODE: Record<TeamInvitationAnyError, TeamErrorCodeV1
     team_authentication_required: "team_authentication_required",
     team_authentication_unavailable: "team_authentication_unavailable",
     invalid_team_cursor: "invalid_team_cursor",
+    team_member_limit_reached: "team_member_limit_reached",
+    team_seats_required: "team_seats_required",
 };
 
 /**
@@ -70,7 +72,7 @@ const TEAM_INVITATION_ERROR_CODE: Record<TeamInvitationAnyError, TeamErrorCodeV1
  */
 type TeamErrorReply = Readonly<{
     code: (status: 400 | 403 | 404 | 409 | 503) => {
-        send: (payload: Readonly<{ error: TeamErrorCodeV1 }>) => void;
+        send: (payload: TeamErrorV1) => void;
     };
 }>;
 
@@ -78,12 +80,12 @@ type TeamErrorReply = Readonly<{
  * The single domain-result → HTTP mapping for this family, delegating the status to
  * the one shared Team mapping so no route duplicates a status decision.
  */
-function sendTeamError(reply: TeamErrorReply, error: TeamErrorCodeV1): void {
-    reply.code(teamErrorHttpStatusV1(error)).send({ error });
+function sendTeamError(reply: TeamErrorReply, error: TeamErrorCodeV1, details?: TeamErrorV1["details"]): void {
+    reply.code(teamErrorHttpStatusV1(error)).send({ error, ...(details === undefined ? {} : { details }) });
 }
 
-function sendServiceError(reply: TeamErrorReply, error: TeamInvitationAnyError): void {
-    sendTeamError(reply, TEAM_INVITATION_ERROR_CODE[error]);
+function sendServiceError(reply: TeamErrorReply, error: TeamInvitationAnyError, details?: TeamErrorV1["details"]): void {
+    sendTeamError(reply, TEAM_INVITATION_ERROR_CODE[error], details);
 }
 
 // The route and the Action row answer with one declared shape, so a client can
@@ -131,8 +133,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
      * carrier returns `null`, which the UI presents as unavailable rather than a link
      * that only works on devices which already know this Home.
      */
-    async function renderJoinUrl(token: string): Promise<string | null> {
-        const target = await deps.resolveJoinLinkTarget();
+    function renderJoinUrl(token: string, target: Awaited<ReturnType<TeamInvitationRouteDeps["resolveJoinLinkTarget"]>>): string | null {
         if (target.applicationOrigin === null || !target.homeTarget?.trim()) return null;
         return buildTeamJoinUrl({
             applicationOrigin: target.applicationOrigin,
@@ -146,38 +147,32 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
      * the address the link is rendered at. Neither is invented, and `null` means
      * this Home can render no link at all, so there is nothing to mail.
      */
-    async function resolveInvitationHomeName(): Promise<string | null> {
-        const [target, home] = await Promise.all([
-            deps.resolveJoinLinkTarget(),
-            deps.resolveJoinScreenHomeIdentity(),
-        ]);
+    async function resolveInvitationHomeName(target: Awaited<ReturnType<TeamInvitationRouteDeps["resolveJoinLinkTarget"]>>): Promise<string | null> {
         if (target.applicationOrigin === null || !target.homeTarget?.trim()) return null;
+        const home = await deps.resolveJoinScreenHomeIdentity();
         return home.displayName ?? new URL(target.applicationOrigin).host;
     }
 
-    /** Whether this Home can both send mail and render the link mail must carry. */
-    async function canDeliverInvitationEmail(): Promise<boolean> {
-        if (!await deps.email.isDeliveryReady()) return false;
-        return (await resolveInvitationHomeName()) !== null;
+    /** The name is also the admitted fact that this Home can send a portable invitation. */
+    async function resolveDeliverableInvitationHomeName(target: Awaited<ReturnType<TeamInvitationRouteDeps["resolveJoinLinkTarget"]>>): Promise<string | null> {
+        if (!await deps.email.isDeliveryReady()) return null;
+        return resolveInvitationHomeName(target);
     }
 
     async function deliverAndProject(input: Readonly<{
         invitation: TeamInvitationRowV1;
-        token: string;
+        joinUrl: string | null;
         teamName: string;
         recipient: NormalizedVerifiedEmail;
         homeName: string;
         inviterAccountId: string;
     }>): Promise<TeamInvitationRowV1> {
-        const joinUrl = await renderJoinUrl(input.token);
-        // The precondition proved an origin exists; a race that removed it leaves the
-        // invitation real and its delivery simply unattempted rather than fabricated.
-        if (joinUrl === null) return input.invitation;
+        if (input.joinUrl === null) return input.invitation;
         const lastEmailDelivery = await deliverTeamInvitationEmail(deps.email, {
             invitationId: input.invitation.id,
             inviterAccountId: input.inviterAccountId,
             recipient: input.recipient,
-            joinUrl,
+            joinUrl: input.joinUrl,
             homeName: input.homeName,
             teamName: input.teamName,
             role: input.invitation.role,
@@ -202,7 +197,9 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         // its normalized value and the mail owner's current bounded readiness fact.
         const recipient = rawRecipient === null ? null : normalizeVerifiedEmail(rawRecipient);
         if (rawRecipient !== null && recipient === null) return sendTeamError(reply, "invalid_team_input");
-        const emailDeliveryAvailable = recipient === null || await canDeliverInvitationEmail();
+        const joinLinkTarget = await deps.resolveJoinLinkTarget();
+        const homeName = recipient === null ? null : await resolveDeliverableInvitationHomeName(joinLinkTarget);
+        const emailDeliveryAvailable = recipient === null || homeName !== null;
 
         const result = await inTx(async (tx) => createTeamInvitationForActorInTx(tx, {
             teamId: request.body.teamId,
@@ -214,7 +211,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
             requestKey: request.body.requestKey,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }), { isolationLevel: "ReadCommitted" /* Complete Account admission and the Team guard precede fresh authority and replay reads. */ });
-        if (!result.ok) return sendServiceError(reply, result.error);
+        if (!result.ok) return sendServiceError(reply, result.error, result.details);
 
         // A replayed intent mints nothing and delivers nothing: the mail for this
         // invitation was already attempted once and its recorded result is on the
@@ -228,14 +225,13 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         // An email-bound bearer goes only to the mail boundary. The manager never
         // receives it, so a redacted or lost result recovers by explicit reissue.
         if (recipient) {
-            const homeName = await resolveInvitationHomeName();
             if (homeName === null) {
                 return reply.send({ invitation: result.value.invitation, joinUrl: null });
             }
             return reply.send({
                 invitation: await deliverAndProject({
                     invitation: result.value.invitation,
-                    token,
+                    joinUrl: renderJoinUrl(token, joinLinkTarget),
                     teamName: result.value.teamName,
                     recipient,
                     homeName,
@@ -246,7 +242,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         }
         return reply.send({
             invitation: result.value.invitation,
-            joinUrl: await renderJoinUrl(token),
+            joinUrl: renderJoinUrl(token, joinLinkTarget),
         });
     });
 
@@ -259,7 +255,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => listTeamInvitationsForActorInTx(tx, {
+        const result = await inReadSnapshot(async (tx) => listTeamInvitationsForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             cursor: request.body.cursor,
@@ -273,7 +269,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         // authority. A manager surface can then withhold the Email offer instead of
         // presenting one this Home would refuse — and, when this Home can render no
         // join link at all, say that instead of offering a link to reissue.
-        const homeName = await resolveInvitationHomeName();
+        const homeName = await resolveInvitationHomeName(await deps.resolveJoinLinkTarget());
         return reply.send({
             ...result.value,
             emailDelivery: await deps.email.isDeliveryReady() && homeName !== null ? "available" : "unavailable",
@@ -328,7 +324,9 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         // state. Resolve it before opening the membership/invitation transaction;
         // the service receives only the bounded fact it needs for its atomic
         // revoke-and-replace decision.
-        const emailDeliveryAvailable = await canDeliverInvitationEmail();
+        const joinLinkTarget = await deps.resolveJoinLinkTarget();
+        const homeName = await resolveDeliverableInvitationHomeName(joinLinkTarget);
+        const emailDeliveryAvailable = homeName !== null;
 
         const result = await inTx(async (tx) => reissueTeamInvitationForActorInTx(tx, {
             teamId: request.body.teamId,
@@ -355,7 +353,6 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         if (recipientEmailNormalized !== null) {
             const recipient = replacementRecipient
                 ?? normalizeVerifiedEmail(recipientEmailNormalized);
-            const homeName = await resolveInvitationHomeName();
             if (recipient === null || homeName === null) {
                 return reply.send({
                     previous: result.value.previous,
@@ -367,7 +364,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
                 previous: result.value.previous,
                 replacement: await deliverAndProject({
                     invitation: result.value.replacement,
-                    token,
+                    joinUrl: renderJoinUrl(token, joinLinkTarget),
                     teamName: result.value.teamName,
                     recipient,
                     homeName,
@@ -379,7 +376,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         return reply.send({
             previous: result.value.previous,
             replacement: result.value.replacement,
-            joinUrl: await renderJoinUrl(token),
+            joinUrl: renderJoinUrl(token, joinLinkTarget),
         });
     });
 
@@ -414,7 +411,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
     }, async (request, reply) => {
         if (request.validationError) return reply.send({ outcome: "unavailable" });
         const home = await deps.resolveJoinScreenHomeIdentity();
-        const result = await inTx(async (tx) => previewTeamInvitationByTokenInTx(tx, {
+        const result = await inReadSnapshot(async (tx) => previewTeamInvitationByTokenInTx(tx, {
             token: request.body.token,
             home,
         }));
@@ -481,7 +478,10 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
             : acceptTeamInvitationInTx(tx, {
                 token: request.body.token,
                 accountId: request.userId,
-            }), { isolationLevel: "ReadCommitted" /* Existing Team admission precedes policy reads; conditional consume owns the single-use winner. */ });
+            }), { isolationLevel: "ReadCommitted" /* Existing Team admission precedes policy reads; conditional consume owns the single-use winner. */ }).catch((error: unknown) => {
+            if (error instanceof TeamInvitationAcceptanceAbort) return error.result;
+            throw error;
+        });
         return reply.send(result);
     });
 }

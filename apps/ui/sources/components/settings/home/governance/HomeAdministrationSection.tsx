@@ -2,9 +2,10 @@ import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { View } from 'react-native';
 
-import { PageHeader, renderPageHeaderText, type PageHeaderProps } from '@/components/ui/layout/PageHeader';
+import { PageHeader, renderPageHeaderText, type PageHeaderMetaFact, type PageHeaderProps } from '@/components/ui/layout/PageHeader';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -18,6 +19,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { HomeClaimSetup } from './HomeClaimSetup';
 import { HomeConsoleMenu, useHomeConsoleNavigation } from './HomeConsoleNavigation';
+import { isApprovalRequestV2InFlightStatus } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 /**
  * A condition that occupies the page because there is genuinely nothing else
@@ -61,6 +63,8 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
     title: string;
     /** The destination's purpose line. */
     description?: string;
+    /** Destination-specific explanation of a settled Home refusal. */
+    forbiddenBody?: string;
     /** An entity header rendered from the Home once it has answered (the Home overview). */
     renderHeader?: (context: HomeAdministrationContext) => React.ReactNode;
     /**
@@ -69,10 +73,26 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
      * second argument of `children`.
      */
     childRendersHeader?: boolean;
+    /**
+     * The page's known sections, holding their rows while the Home is read, so the page keeps its shape when the
+     * Home answers (as `TeamSection` does). Without it the wait is one state under the header.
+     */
+    renderLoading?: () => React.ReactNode;
     /** `virtualized-list`: the child draws the page with a `VirtualizedItemList` and places the header in its list header. */
     presentation?: 'item-list' | 'virtualized-list';
     /** The page's own actions in its header once the Home has answered (Invite people on People and Teams). */
-    pageActions?: (context: HomeAdministrationContext) => Pick<PageHeaderProps, 'actions' | 'primaryAction'>;
+    pageActions?: (context: HomeAdministrationContext) => Pick<PageHeaderProps, 'actions' | 'primaryAction' | 'actionsPlacement'>;
+    /**
+     * The page's own facts on the header's facts line, in every state: a fact still being read is `pending`, so the
+     * line holds its place before the Home answers and nothing moves when it does (Plans: how many limits differ
+     * from their defaults). They follow the Home's name where the header names it.
+     */
+    meta?: readonly PageHeaderMetaFact[];
+    /**
+     * The page's staged-edit bar (`PagePinnedBar`), a sibling under the page's scroll so it stays reachable on a page
+     * taller than its window. Rendered once the Home has answered; null while nothing is staged.
+     */
+    pinnedBar?: (context: HomeAdministrationContext) => React.ReactNode;
     children: (context: HomeAdministrationContext, header?: React.ReactNode) => React.ReactNode;
 }>) {
     const navigation = useNavigation();
@@ -106,6 +126,13 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
         serverId: props.serverId,
         onExecuted: approvalRefresh,
     });
+    const approvalAction = React.useMemo(() => approvalId ? {
+        label: t('approvals.details'),
+        onPress: () => router.push(`/inbox/approvals/${encodeURIComponent(approvalId)}?serverId=${encodeURIComponent(props.serverId)}`),
+    } : undefined, [approvalId, props.serverId, router]);
+    useCurrentUiContextLocalCommands(binding.kind === 'bound' && binding.state.kind === 'ready' && approvalAction ? [{
+        key: 'approval.open', title: approvalAction.label, invoke: approvalAction.onPress,
+    }] : [], { contextKey: scopeKey });
 
     React.useEffect(() => {
         navigation.setOptions({ title: props.title });
@@ -120,13 +147,14 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
     // line where the header names the Home, and otherwise sits after the title, so the header never
     // grows a line for it (nor keeps an empty one waiting for it).
     const updating = 'state' in binding && binding.state.kind === 'ready' && binding.state.updating;
-    const renderPlainHeader = (actions?: Pick<PageHeaderProps, 'actions' | 'primaryAction'>) => (
+    const renderPlainHeader = (actions?: Pick<PageHeaderProps, 'actions' | 'primaryAction' | 'actionsPlacement'>) => (
         <PageHeader
             testID="home-admin-page-header"
             title={props.title}
             description={props.description}
             actions={actions?.actions}
             primaryAction={actions?.primaryAction}
+            actionsPlacement={actions?.actionsPlacement}
             titleAccessory={updating && !namesHome ? (
                 <View testID="home-admin-updating">
                     {renderPageHeaderText({ role: 'meta', text: t('homeGovernance.updating'), header: false })}
@@ -135,24 +163,33 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
             meta={namesHome ? [
                 // An empty line keeps its place until the Home's name is known.
                 ...('homeName' in binding ? [{ key: 'home', icon: 'house' as const, text: binding.homeName }] : []),
+                ...(props.meta ?? []),
                 ...(updating ? [{ key: 'updating', text: t('homeGovernance.updating'), testID: 'home-admin-updating' }] : []),
-            ] : undefined}
+            ] : props.meta}
         />
     );
     const plainHeader = renderPlainHeader();
     // Where the console rail is not beside the page, its pages are a menu above the header.
     const consoleMenu = <HomeConsoleMenu serverId={props.serverId} />;
-    const conditionPage = (condition: React.ReactNode) => (
+    // A page with a staged-edit bar keeps one tree in every state: the bar is a sibling below the scroll, never
+    // scrolled off, and the page's list is not remounted when the Home answers or the bar comes and goes.
+    const withPinnedBar = (page: React.ReactElement, bar: React.ReactNode = null) => (props.pinnedBar ? (
+        <View style={PAGE_WITH_PINNED_BAR_STYLE}>
+            {page}
+            {bar}
+        </View>
+    ) : page);
+    const conditionPage = (condition: React.ReactNode) => withPinnedBar(
         <ItemList>
             {consoleMenu}
             {plainHeader}
             {condition}
-        </ItemList>
+        </ItemList>,
     );
 
     if (binding.kind === 'resolving') {
         return conditionPage(
-            <HomeAdministrationStateCard kind="loading" title={t('homeGovernance.loading')} testID="home-admin-resolving" />,
+            props.renderLoading?.() ?? <HomeAdministrationStateCard kind="loading" title={t('homeGovernance.loading')} testID="home-admin-resolving" />,
         );
     }
 
@@ -191,7 +228,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
 
     if (state.kind === 'unobserved' || state.kind === 'loading') {
         return conditionPage(
-            <HomeAdministrationStateCard kind="loading" title={t('homeGovernance.loading')} testID="home-admin-loading" />,
+            props.renderLoading?.() ?? <HomeAdministrationStateCard kind="loading" title={t('homeGovernance.loading')} testID="home-admin-loading" />,
         );
     }
 
@@ -223,7 +260,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
                 kind={denied || unsupported ? 'unavailable' : 'error'}
                 title={denied ? t('homeGovernance.forbiddenTitle') : t('homeGovernance.unavailableTitle')}
                 body={denied
-                    ? t('homeGovernance.forbiddenBody')
+                    ? props.forbiddenBody ?? t('homeGovernance.forbiddenBody')
                     : unsupported
                         ? t('homeGovernance.unsupportedBody')
                         : t('homeGovernance.unavailableBody')}
@@ -235,6 +272,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
 
     const context: HomeAdministrationContext = {
         scope: state.scope,
+        credentialLifetime: binding.lifetime,
         homeName,
         projection: state.projection,
         mutationsAvailable: state.mutationsAvailable && !approvalPending,
@@ -258,14 +296,11 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
                     title={t('approvals.title')}
                     description={approvalError
                         ? t('approvals.loadError')
-                        : approvalLoading || approvalStatus === 'open' || approvalStatus === 'approved' || approvalStatus === 'executing'
+                        : approvalLoading || isApprovalRequestV2InFlightStatus(approvalStatus)
                             ? t('approvals.status.open')
                             : undefined}
                     accessibilityLiveRegion={approvalError ? 'assertive' : 'polite'}
-                    action={{
-                        label: t('approvals.details'),
-                        onPress: () => router.push(`/inbox/approvals/${encodeURIComponent(approvalId)}?serverId=${encodeURIComponent(props.serverId)}`),
-                    }}
+                    action={approvalAction}
                 />
             ) : null}
             {/* Retained content stays on screen; the reason it may be behind is
@@ -308,7 +343,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
         );
     }
 
-    return (
+    const page = (
         <ItemList>
             {consoleMenu}
             {props.childRendersHeader ? null : header}
@@ -318,4 +353,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
             </React.Fragment>
         </ItemList>
     );
+    return withPinnedBar(page, props.pinnedBar?.(context));
 });
+
+const PAGE_WITH_PINNED_BAR_STYLE = { flex: 1 } as const;

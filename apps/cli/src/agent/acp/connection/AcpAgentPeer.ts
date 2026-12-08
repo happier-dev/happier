@@ -1,5 +1,6 @@
 import {
   methods,
+  RequestError,
   type AuthenticateRequest,
   type AuthenticateResponse,
   type CancelNotification,
@@ -26,8 +27,10 @@ import {
   type SetSessionModeResponse,
 } from '@agentclientprotocol/sdk';
 import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes } from '@happier-dev/protocol/bugs/reports/redaction';
+import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 
 import type { AcpClientConnectionOptions } from './types';
+import { projectAcpPromptFailureCause } from './projectAcpPromptFailureCause';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 
 const ACP_ERROR_DIAGNOSTIC_MAX_BYTES = 16_384;
@@ -55,18 +58,22 @@ export class AcpAgentPeer {
     private readonly context: ClientContext,
     private readonly connectionSignal: AbortSignal,
     private readonly isAuthenticationSetupFailure?: AcpClientConnectionOptions['isAuthenticationSetupFailure'],
+    private readonly projectTerminalEvidence?: AcpClientConnectionOptions['projectTerminalEvidence'],
   ) {}
 
   private assertActive(): void {
-    if (this.connectionSignal.aborted) throw new Error('ACP connection is closed');
+    if (this.connectionSignal.aborted) {
+      throw Object.assign(new Error('ACP connection is closed'), { retryable: false });
+    }
   }
 
-  private async requestWithDiagnostics<Response>(request: () => Promise<Response>): Promise<Response> {
+  private async requestWithDiagnostics<Response>(request: () => Promise<Response>, prompt = false): Promise<Response> {
     try {
       return await request();
     } catch (error) {
       if (!(error instanceof Error)) throw error;
 
+      const failureCause = prompt && error instanceof RequestError ? projectAcpPromptFailureCause(error) : undefined;
       const data = (error as Error & { data?: unknown }).data;
       const dataRecord = data && typeof data === 'object' && !Array.isArray(data)
         ? data as Record<string, unknown>
@@ -75,9 +82,28 @@ export class AcpAgentPeer {
         code: 'code' in error ? error.code : undefined,
         data,
       }) === true;
-      const rawDetails = typeof dataRecord?.details === 'string'
-        ? dataRecord.details.trim().slice(0, ACP_ERROR_DIAGNOSTIC_MAX_BYTES)
-        : '';
+      // The Agent reads its own vendor facts from `data` here, before the payload is reduced below;
+      // only the projected, validated diagnostic survives.
+      let projectedDiagnostic = null;
+      if (this.projectTerminalEvidence) {
+        const rawCode = 'code' in error ? error.code : undefined;
+        const jsonData = AgentRuntimeJsonValueV1Schema.safeParse(data);
+        projectedDiagnostic = this.projectTerminalEvidence({
+          kind: 'request_error',
+          code: typeof rawCode === 'number' || typeof rawCode === 'string' ? rawCode : null,
+          message: error.message,
+          data: jsonData.success ? jsonData.data : null,
+        });
+      }
+      // Keep diagnostic identity alongside prose, without retaining arbitrary
+      // provider payloads (request bodies, headers or credential material).
+      const rawDetails = [
+        typeof dataRecord?.details === 'string' ? dataRecord.details.trim() : '',
+        ...(['service', 'errorName'] as const).flatMap((key) => {
+          const value = dataRecord?.[key];
+          return typeof value === 'string' && value.trim() ? [`${key}=${value.trim()}`] : [];
+        }),
+      ].filter(Boolean).join('; ');
       const sanitizedDetails = rawDetails
         ? trimBugReportTextToMaxBytes(
           redactBugReportSensitiveText(rawDetails),
@@ -115,6 +141,22 @@ export class AcpAgentPeer {
           ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
         );
       }
+      if (projectedDiagnostic) {
+        if (!Object.isExtensible(safeError)
+          || Object.getOwnPropertyDescriptor(safeError, 'diagnostic')?.configurable === false) {
+          safeError = cloneErrorWithSanitizedData(safeError, sanitizedData);
+        }
+        // The canonical public diagnostic owner adopts a supplied, validated diagnostic as-is.
+        Object.defineProperty(safeError, 'diagnostic', {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: projectedDiagnostic,
+        });
+      }
+      if (failureCause && !projectedDiagnostic) {
+        Object.defineProperty(safeError, 'failureCause', { configurable: true, value: failureCause });
+      }
       if (authenticationSetupFailure) {
         if (!Object.isExtensible(safeError)
           || Object.getOwnPropertyDescriptor(safeError, 'authenticationSetupFailure')?.configurable === false) {
@@ -125,6 +167,9 @@ export class AcpAgentPeer {
           value: true,
         });
       }
+      // This peer cannot reconnect. Retrying on its closed transport only delays
+      // the existing startup failure; provider refusals on a live peer may retry.
+      if (this.connectionSignal.aborted) Object.assign(safeError, { retryable: false });
       throw safeError;
     }
   }
@@ -173,7 +218,7 @@ export class AcpAgentPeer {
 
   prompt(params: PromptRequest): Promise<PromptResponse> {
     this.assertActive();
-    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.prompt, params));
+    return this.requestWithDiagnostics(() => this.context.request(methods.agent.session.prompt, params), true);
   }
 
   setSessionMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse> {

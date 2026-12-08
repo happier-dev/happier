@@ -13,6 +13,7 @@ import { inTx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import type { AuthMethodRouteContext } from "@/app/auth/methods/types";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 describe("native Plain password reset", () => {
     let harness: LightSqliteHarness;
@@ -44,7 +45,7 @@ describe("native Plain password reset", () => {
             await db.accountEmail.create({ data: { accountId: prepared.account.id, normalizedEmail: email, address: email } });
             const oldIdentity = await db.accountIdentity.findUniqueOrThrow({ where: { accountId_provider: { accountId: prepared.account.id, provider: "email" } } });
             const issued = await prepared.issue();
-            const token = await auth.createToken(prepared.account.id, undefined, { kind: "account", authority: "present_user", authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }] });
+            const token = await auth.createToken(prepared.account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user", authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }] });
             const post = (url: string, payload: Record<string, unknown>) => prepared.app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
             const changed = await post("/v1/account/password/change", { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: original, newPassword: changedPassword });
             expect(changed.statusCode, changed.body).toBe(200);
@@ -177,7 +178,7 @@ describe("native Plain password reset", () => {
         const prepared = await fixture("policy-disabled-submit@example.test");
         try {
             const issued = await prepared.issue();
-            const session = await auth.createToken(prepared.account.id, undefined, {
+            const session = await auth.createToken(prepared.account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
@@ -213,9 +214,9 @@ describe("native Plain password reset", () => {
     it("atomically replaces one credential, consumes its bearer and revokes sessions while preserving PATs", async () => {
         const prepared = await fixture("reset@example.test");
         try {
-            const session = await auth.createToken(prepared.account.id, undefined, { kind: "account", authority: "present_user",
+            const session = await auth.createToken(prepared.account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
-            const pat = await auth.createApiToken({ accountId: prepared.account.id, tokenId: crypto.randomUUID(), label: "Preserved by reset" });
+            const pat = await auth.createApiToken({ accountId: prepared.account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(prepared.account.id, "Preserved by reset") });
             const first = await prepared.issue();
             const sibling = await prepared.issue();
             const outcomes = await Promise.all([prepared.submit(first.rawBearer), prepared.submit(sibling.rawBearer)]);

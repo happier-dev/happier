@@ -1,39 +1,46 @@
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { requirePluginBindingCaller } from '../pluginPermissions.js';
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
+import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
 import { SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema } from '../../../sessions/permissions/questionV1.js';
-import { z } from 'zod/mini';
-import { SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondRpcParamsV1Schema } from '../../../sessions/permissions/respondRpcParamsV1.js';
-import { SessionConnectedServiceAuthSwitchRpcParamsSchema } from '../../../connect/sessionConnectedServiceAuthSwitch.js';
+import { z } from '../../../zodRuntimePolicy.js';
+import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionRequestCreatedAtSchema } from '../../../sessions/permissions/respondRpcParamsV1.js';
+import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchRoutingSchema, SessionConnectedServiceAuthSwitchSuccessSchema } from '../../../connect/sessionConnectedServiceAuthSwitch.js';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionRequestSchema, SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
 import { SessionPermissionRemoteGrantRevokeInputV1Schema, SessionPermissionRemoteGrantRevokeOutputV1Schema, SessionPermissionRemoteGrantsListInputV1Schema, SessionPermissionRemoteGrantsListOutputV1Schema, SessionPermissionRemotePendingListInputV1Schema, SessionPermissionRemotePendingListOutputV1Schema, SessionPermissionRemoteRespondInputV1Schema, SessionPermissionRemoteRespondOutputV1Schema, SessionUserActionRemoteAnswerInputV1Schema, SessionUserActionRemoteAnswerOutputV1Schema } from '../../../sessions/permissions/v1.js';
-import { VoiceTrackedSessionAddressV1Schema, VoiceTrackedTargetsActionResultV1Schema } from '../../../sessions/follow/voiceTrackedTargetsCompatibilityV1.js';
-import { StructuredQuestionAnswersV1Schema } from '../../../tools/structuredQuestionAnswersV1.js';
+import { VoiceTrackedTargetsActionResultV1Schema } from '../../../sessions/follow/voiceTrackedTargetsCompatibilityV1.js';
+import { VoiceTrackedSessionAddressV1Schema } from '../../../sessions/follow/voiceTrackedSessionAddressV1.js';
+import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema } from '../../../tools/structuredQuestionAnswersV1.js';
 import { SESSION_ATTENTION_STANDING_HTTP_PATH_V1, SessionAttentionSetInputV1Schema, SessionAttentionSetResultV1Schema } from '../../../sessions/organization/attentionAction.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
+import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 
 
 export const SessionPermissionRespondInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string().check(z.minLength(1))),
-  decision: SessionPermissionRespondActionDecisionV1Schema,
+  decision: z.optional(SessionPermissionRespondActionDecisionV1Schema),
   requestId: z.optional(z.string().check(z.minLength(1))),
   // Optional only at the released action compatibility boundary. Current UI
   // producers stamp it and current host requests require an exact match.
   turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  reason: SessionPermissionRespondRpcParamsV1Schema._zod.def.options[0].shape.reason,
-  mode: SessionPermissionRespondRpcParamsV1Schema._zod.def.options[0].shape.mode,
-  allowedTools: SessionPermissionRespondRpcParamsV1Schema._zod.def.options[0].shape.allowedTools,
-  execPolicyAmendment: SessionPermissionRespondRpcParamsV1Schema._zod.def.options[0].shape.execPolicyAmendment,
-  updatedPermissions: SessionPermissionRespondRpcParamsV1Schema._zod.def.options[0].shape.updatedPermissions,
-  answers: SessionPermissionRespondRpcParamsV1Schema._zod.def.options[0].shape.answers,
-}));
+  reason: SessionPermissionRespondPayloadV1Schema.shape.reason,
+  mode: SessionPermissionRespondPayloadV1Schema.shape.mode,
+  allowedTools: SessionPermissionRespondPayloadV1Schema.shape.allowedTools,
+  execPolicyAmendment: SessionPermissionRespondPayloadV1Schema.shape.execPolicyAmendment,
+  updatedPermissions: SessionPermissionRespondPayloadV1Schema.shape.updatedPermissions,
+  nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
+}).check(z.refine((value) => value.decision !== undefined || value.nativeChoice !== undefined, 'A permission answer is required')));
 
 export const SessionUserActionAnswerItemSchema = lazyZodSchema(() => z.strictObject({
   question: z.string().check(z.minLength(1), z.refine((value) => value.trim().length > 0, {
     message: 'question must not be blank',
   })),
-  values: z.optional(z.array(z.string()).check(z.minLength(1))),
+  values: z.optional(z.array(z.string())),
+  freeText: z.optional(z.string()),
+  note: z.optional(z.string()),
   // Compatibility for clients through the released 0.2.2 preview. Remove `answer`
   // after that preview leaves the supported mixed-version window.
   answer: z.optional(z.string().check(z.minLength(1))),
@@ -41,7 +48,7 @@ export const SessionUserActionAnswerItemSchema = lazyZodSchema(() => z.strictObj
   if (value.answer !== undefined && value.values !== undefined) {
     ctx.addIssue({ code: "custom", message: 'answer and values cannot both be provided' });
   }
-  if (value.answer === undefined && value.values === undefined) {
+  if (value.answer === undefined && value.values === undefined && value.freeText === undefined && value.note === undefined) {
     ctx.addIssue({ code: "custom", message: 'answer or values is required' });
   }
 })));
@@ -50,18 +57,21 @@ export function validateSessionUserActionAnswer(
   value: Readonly<{
     decision?: 'approve' | 'reject' | 'request_changes';
     disposition?: 'pass_up';
+    requestCreatedAt?: number;
     updatedPermissions?: unknown;
     reason?: string;
     answers?: readonly Readonly<{
       question: string;
       values?: readonly string[];
       answer?: string;
+      freeText?: string;
+      note?: string;
     }>[];
   }>,
   ctx: z.core.$RefinementCtx,
 ): void {
   if (value.disposition === 'pass_up') {
-    if (value.decision !== undefined || value.answers !== undefined || value.updatedPermissions !== undefined
+    if (value.decision !== undefined || value.answers !== undefined || value.updatedPermissions !== undefined || value.requestCreatedAt !== undefined
       || ['allowedTools', 'execPolicyAmendment', 'mode', 'approved'].some(key => Object.prototype.hasOwnProperty.call(value, key))) {
       ctx.addIssue({ code: 'custom', message: 'pass_up cannot include an answer or permission decision' });
     }
@@ -78,7 +88,7 @@ export function validateSessionUserActionAnswer(
       });
       continue;
     }
-    structuredAnswers[entry.question] = entry.values ?? [entry.answer!];
+    structuredAnswers[entry.question] = entry.values ?? (entry.answer === undefined ? [] : [entry.answer]);
   }
   if (hasAnswers && !StructuredQuestionAnswersV1Schema.safeParse(structuredAnswers).success) {
     ctx.addIssue({
@@ -86,6 +96,15 @@ export function validateSessionUserActionAnswer(
       message: 'invalid structured answers',
       path: ['answers'],
     });
+  }
+  const details = Object.fromEntries((value.answers ?? []).flatMap(entry => (
+    entry.freeText === undefined && entry.note === undefined ? [] : [[entry.question, {
+      ...(entry.freeText === undefined ? {} : { freeText: entry.freeText }),
+      ...(entry.note === undefined ? {} : { note: entry.note }),
+    }]]
+  )));
+  if (!StructuredQuestionAnswerDetailsV1Schema.safeParse(details).success) {
+    ctx.addIssue({ code: 'custom', message: 'invalid structured answer details', path: ['answers'] });
   }
   if (!hasAnswers && value.decision === undefined) {
     ctx.addIssue({
@@ -104,7 +123,7 @@ export function validateSessionUserActionAnswer(
   }
 }
 
-export const SessionUserActionAnswerInputSchema = lazyZodSchema(() => z.looseObject({
+export const SessionUserActionAnswerInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(z.string().check(z.minLength(1))),
   requestId: z.optional(z.string().check(z.minLength(1))),
   decision: z.optional(z.enum(['approve', 'reject', 'request_changes'])),
@@ -112,6 +131,9 @@ export const SessionUserActionAnswerInputSchema = lazyZodSchema(() => z.looseObj
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   answers: z.optional(z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1))),
   updatedPermissions: z.optional(StrictJsonValueSchema),
+  // Activity question taps stamp their notification turn, as for permission answers.
+  turnId: SessionPermissionRespondInputSchema.shape.turnId,
+  requestCreatedAt: z.optional(SessionQuestionRequestCreatedAtSchema),
 }).check(z.superRefine(validateSessionUserActionAnswer)));
 
 export const SessionUserActionAnswerPluginInputSchema = lazyZodSchema(() => z.strictObject({
@@ -121,6 +143,7 @@ export const SessionUserActionAnswerPluginInputSchema = lazyZodSchema(() => z.st
   disposition: z.optional(z.literal('pass_up')),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   answers: z.optional(z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1))),
+  requestCreatedAt: SessionUserActionAnswerInputSchema.shape.requestCreatedAt,
 }).check(z.superRefine(validateSessionUserActionAnswer)));
 
 export const SessionInteractionResponseSuccessSchema = lazyZodSchema(() => z.strictObject({
@@ -138,15 +161,14 @@ export const SessionControlSwitchInputSchema = lazyZodSchema(() => z.strictObjec
 }));
 export const SessionControlSwitchOutputSchema = lazyZodSchema(() => z.strictObject({ switched: z.literal(true) }));
 
-export const SessionConfigOptionSetInputSchema = lazyZodSchema(() => z.strictObject({
-  sessionId: z.optional(z.string().check(z.minLength(1))),
-  configId: NonBlankOpaqueIdentifierSchema,
-  valueId: z.string(),
-}));
+export const SessionConfigOptionSetInputSchema = lazyZodSchema(() =>
+  z.extend(SessionConfigOptionRequestSchema, { sessionId: z.optional(SessionConfigOptionRequestSchema.shape.sessionId) }));
 
-export const SessionConnectedServicesAuthSetInputSchema = lazyZodSchema(() => z.extend(SessionConnectedServiceAuthSwitchRpcParamsSchema, {
+export const SessionConnectedServicesAuthSetInputSchema = lazyZodSchema(() => z.strictObject({
+  sessionId: z.string().check(z.trim(), z.minLength(1)),
   machineId: z.string().check(z.trim(), z.minLength(1)),
   serverId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
+  routing: SessionConnectedServiceAuthSwitchRoutingSchema,
 }));
 
 export const SessionPrimaryTargetInputSchema = lazyZodSchema(() => z.union([
@@ -190,14 +212,22 @@ export function projectPluginSessionInteractionResponse(value: unknown): unknown
   return parsed.data;
 }
 
-export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
+function createSessionInteractionActionSpecs() {
+  return Object.freeze([
   {
-    id: 'session.permission.respond', executionPlacement: 'session', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp'] }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.permission.respond', executionPlacement: 'session', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'optional',flow: 'deferred'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     prompting: { voiceHotPath: true },
     title: 'Respond to permission request',
     sideEffectClass: 'write',
     description: 'Approve or deny an active permission request in a session.',
     safety: 'safe',
+    safetyForInput: (input: unknown) => {
+      const answer = input as { decision?: unknown; nativeChoice?: unknown } | null;
+      // Opaque native choices are resolved by the Session, not by the caller.
+      if (answer?.nativeChoice) return 'danger';
+      return answer?.decision === 'deny' || answer?.decision === 'denied' || answer?.decision === 'abort' ? 'safe' : 'danger';
+    },
     placements: [],
     bindings: { voiceClientToolName: 'session_permission_respond', rpcMethod: 'session.permission.respond' },
     surfaces: {
@@ -217,7 +247,6 @@ export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
           path: 'decision',
           title: 'Decision',
           widget: 'select',
-          required: true,
           options: [
             { value: 'allow', label: 'Allow' },
             { value: 'deny', label: 'Deny' },
@@ -225,6 +254,7 @@ export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
         },
         { path: 'requestId', title: 'Request id', widget: 'text' },
         { path: 'turnId', title: 'Turn id', widget: 'text' },
+        { path: 'nativeChoice', title: 'Offered native choice (JSON)', widget: 'json' },
       ],
     },
     outputSchema: SessionInteractionResponseSuccessSchema,
@@ -453,8 +483,9 @@ export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
     executionPlacement: 'session',
     safety: 'safe',
     placements: [],
+    toolExposure: { agent: 'direct', mcp: 'direct' },
     bindings: { voiceClientToolName: 'raiseNeedsYou', mcpToolName: 'session_needs_you_raise', rpcMethod: 'session.needs_you.raise' },
-    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: { fields: [
       { path: 'sessionId', title: 'Session', widget: 'text' },
       { path: 'mode', title: 'Wait or continue', widget: 'select', options: [
@@ -475,10 +506,15 @@ export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.user_action.answer', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     title: 'Respond to user-action request',
     sideEffectClass: 'write',
     description: 'Approve, reject, request changes, or provide structured answers for an active user-action request. Target the Session that owns the request; a forwarded or passed-up question stays on its original asking Session, not the current handler Session.',
     safety: 'safe',
+    safetyForInput: (input: unknown) => {
+      const answer = input as { decision?: unknown } | null;
+      return answer?.decision === 'approve' ? 'danger' : 'safe';
+    },
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },
     bindings: { voiceClientToolName: 'answerUserActionRequest', mcpToolName: 'session_user_action_answer', rpcMethod: 'session.user_action.answer' },
@@ -509,6 +545,8 @@ export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
         { path: 'requestId', title: 'Request id', widget: 'text' },
+        { path: 'requestCreatedAt', title: 'Question creation time (ms)', widget: 'number',
+          description: 'Use the displayed pending question’s creation time to answer or dismiss that occurrence.' },
         {
           path: 'decision',
           title: 'Decision',
@@ -558,6 +596,7 @@ export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.mode.set', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Set session mode',
     sideEffectClass: 'write',
     description: 'Request a new ACP session mode for the current session when the active provider supports session modes.',
@@ -592,14 +631,15 @@ export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
       ],
     },
     outputSchema: StrictJsonValueSchema,
-    inputSchema: SessionModeSetInputSchema,
+    inputSchema: lazyZodSchema(() => z.extend(SessionModeSetInputSchema, { sessionId: z.optional(SessionTargetV1Schema) })),
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.config_option.set', approval: {result: 'optional',flow: 'deferred'},
-    executionPlacement: 'client',
+    id: SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, approval: {result: 'optional',flow: 'deferred'},
+    sessionTarget: { field: 'sessionId', cardinality: 'many' },
+    executionPlacement: 'session',
     title: 'Set session configuration option',
     sideEffectClass: 'write',
-    description: 'Set one provider-owned configuration option for the current session.',
+    description: 'Set one provider-owned configuration option for the current session. Pass null as valueId to withdraw its override, including when the option is no longer available.',
     safety: 'safe',
     placements: [],
     bindings: { mcpToolName: 'session_config_option_set' },
@@ -608,23 +648,24 @@ export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
       voice: false,
       agent: true,
       mcp: true,
-      cli: false,
+      cli: true,
       rpc: false,
     },
     inputHints: {
       title: 'Set session configuration option',
       fields: [
         { path: 'sessionId', title: 'Session id', widget: 'text' },
-        { path: 'configId', title: 'Configuration id', widget: 'text', required: true },
-        { path: 'valueId', title: 'Value id', widget: 'text', required: true },
+        { path: 'configId', title: 'Configuration id', widget: 'text', required: true, optionsSourceId: SESSION_CONFIG_OPTION_IDS_SOURCE_ID },
+        { path: 'valueId', title: 'Value id', widget: 'text', required: true, optionsSourceId: SESSION_CONFIG_OPTION_VALUES_SOURCE_ID },
       ],
     },
-    outputSchema: StrictJsonValueSchema,
-    inputSchema: SessionConfigOptionSetInputSchema,
+    outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(SessionConfigOptionWriteReceiptSchema)),
+    inputSchema: lazyZodSchema(() => z.extend(SessionConfigOptionSetInputSchema, { sessionId: z.optional(SessionTargetV1Schema) })),
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.connected_services_auth.set', approval: {result: 'optional',flow: 'deferred'},
-    executionPlacement: 'client',
+    id: SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, approval: {result: 'optional',flow: 'deferred'},
+    sessionTarget: { field: 'sessionId', cardinality: 'many' },
+    executionPlacement: 'session',
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Set session connected-account routing',
     sideEffectClass: 'write',
@@ -632,13 +673,15 @@ export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
     safety: 'danger',
     placements: [],
     bindings: { mcpToolName: 'session_connected_services_auth_set' },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: false, rpc: false },
-    inputHints: { title: 'Set session connected-account routing', fields: [] },
-    outputSchema: StrictJsonValueSchema,
-    inputSchema: SessionConnectedServicesAuthSetInputSchema,
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    inputHints: { title: 'Set session connected-account routing', fields: [
+      { path: 'routing', title: 'Connected-account routing', widget: 'json', optionsSourceId: SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID },
+    ] },
+    outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(SessionConnectedServiceAuthSwitchSuccessSchema)),
+    inputSchema: lazyZodSchema(() => z.extend(SessionConnectedServicesAuthSetInputSchema, { sessionId: SessionTargetV1Schema })),
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.target.primary.set', executionPlacement: 'client', approval: {result: 'optional',flow: 'deferred'},
+    id: SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1, executionPlacement: 'client', approval: {result: 'optional',flow: 'deferred'},
     title: 'Set primary action session',
     sideEffectClass: 'write',
     description: 'Set which session the voice assistant should target by default.',
@@ -696,4 +739,7 @@ export const SESSION_INTERACTION_ACTION_SPECS = Object.freeze([
     inputSchema: SessionTrackedTargetsInputSchema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const SESSION_INTERACTION_ACTION_SPECS: ReturnType<typeof createSessionInteractionActionSpecs> = lazyActionSpecArray(createSessionInteractionActionSpecs);
 

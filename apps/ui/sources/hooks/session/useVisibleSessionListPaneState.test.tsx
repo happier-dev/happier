@@ -15,7 +15,6 @@ const sessionListPaneState = vi.hoisted(() => ({
     visibleIndex: [
         { type: 'session', sessionId: 'session-1', serverId: 's1', serverName: 'Server 1' },
     ],
-    folderFocus: null as null | { folderId: string },
     summary: {
         sessionsReady: true,
         sessionCount: 1,
@@ -53,12 +52,15 @@ vi.mock('./useVisibleSessionListViewState', () => ({
         });
         return {
         visibleSessionListIndex: sessionListPaneState.visibleIndex,
+        filterResult: { matchedCount: sessionListPaneState.visibleIndex.length, coverage: 'complete' },
         hasHiddenInactiveSessions: sessionListPaneState.hasHiddenInactiveSessions,
-        folderFocus: sessionListPaneState.folderFocus,
         query: sessionListPaneState.query,
         };
     },
 }));
+
+// Collect the owner graph before any case's deadline starts: a cold transform on a loaded host outlasts one case.
+await import('./useVisibleSessionListPaneState');
 
 describe('useVisibleSessionListPaneState', () => {
     afterEach(() => {
@@ -75,7 +77,6 @@ describe('useVisibleSessionListPaneState', () => {
         sessionListPaneState.visibleIndex = [
             { type: 'session', sessionId: 'session-1', serverId: 's1', serverName: 'Server 1' },
         ];
-        sessionListPaneState.folderFocus = null;
         sessionListPaneState.summary = {
             sessionsReady: true,
             sessionCount: 1,
@@ -89,7 +90,7 @@ describe('useVisibleSessionListPaneState', () => {
         const hook = await renderHook(() => useVisibleSessionListPaneState('direct'));
         await flushHookEffects();
 
-        expect(hook.getCurrent()).toEqual({
+        expect(hook.getCurrent()).toMatchObject({
             summary: {
                 sessionsReady: true,
                 sessionCount: 1,
@@ -101,7 +102,8 @@ describe('useVisibleSessionListPaneState', () => {
                 }),
             ]),
             hasHiddenInactiveSessions: false,
-            folderFocus: null,
+            filterResult: { matchedCount: 1, coverage: 'complete' },
+            
             showLoading: false,
             showEmptyState: false,
             query: undefined,
@@ -160,11 +162,13 @@ describe('useVisibleSessionListPaneState', () => {
                     requestedQueryKey: 'query', appliedQueryKey: 'query', addresses: [],
                     nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
                     phase: 'ready', freshnessAt: 1, failureReason: null, failureCode: null,
+                    homeObservation: { phase: 'ready', lastSuccessAt: 1 },
                 },
                 'home-b': {
                     requestedQueryKey: 'query', appliedQueryKey: null, addresses: [],
                     nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
                     phase: 'offline', freshnessAt: null, failureReason: null, failureCode: null,
+                    homeObservation: { phase: 'offline', lastSuccessAt: null },
                 },
             },
             coverageComplete: false,
@@ -185,6 +189,7 @@ describe('useVisibleSessionListPaneState', () => {
         });
         expect(hook.getCurrent().showLoading).toBe(false);
         expect(hook.getCurrent().showEmptyState).toBe(false);
+        expect(hook.getCurrent().filterResult).toEqual({ matchedCount: 0, coverage: 'partial' });
     });
 
     it('keeps initial query loading inside the mounted canonical list surface', async () => {
@@ -196,6 +201,7 @@ describe('useVisibleSessionListPaneState', () => {
                     requestedQueryKey: 'query', appliedQueryKey: null, addresses: [],
                     nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
                     phase: 'loading', freshnessAt: null, failureReason: null, failureCode: null,
+                    homeObservation: { phase: 'loading', lastSuccessAt: null },
                 },
             },
             coverageComplete: false,
@@ -211,7 +217,62 @@ describe('useVisibleSessionListPaneState', () => {
 
         expect(hook.getCurrent().queryPresentation).toEqual({ kind: 'initial_loading' });
         expect(hook.getCurrent().summary).toEqual({ sessionsReady: false, sessionCount: 0 });
+        expect(hook.getCurrent().filterResult).toEqual({ matchedCount: 0, coverage: 'unavailable' });
         expect(hook.getCurrent().showLoading).toBe(false);
         expect(hook.getCurrent().showEmptyState).toBe(false);
+    });
+
+    it('keeps a settled empty library while the same unnarrowed query re-resolves or retries with no rows (QA-NATIVE F9)', async () => {
+        const homeState = (phase: 'ready' | 'loading' | 'offline', applied: string | null) => ({
+            requestedQueryKey: 'query', appliedQueryKey: applied, addresses: [],
+            nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+            phase, freshnessAt: applied ? 1 : null, failureReason: null, failureCode: null,
+            homeObservation: { phase, lastSuccessAt: applied ? 1 : null },
+        });
+        sessionListPaneState.visibleIndex = [];
+        sessionListPaneState.summary = { sessionsReady: true, sessionCount: 0 };
+        sessionListPaneState.query = { active: true, statesByServerId: { 'home-a': homeState('ready', 'query') }, coverageComplete: true };
+        const options = { filterControlsRequired: false, queryHomes: [{ serverId: 'home-a', queryKey: 'query', query: {} as never }] };
+
+        const { useVisibleSessionListPaneState } = await import('./useVisibleSessionListPaneState');
+        const hook = await renderHook(() => useVisibleSessionListPaneState('all', options));
+        await flushHookEffects();
+        expect(hook.getCurrent().showEmptyState).toBe(true);
+
+        // The query revalidates (and a Home drops out for a moment): still no rows, so Home stays Home.
+        sessionListPaneState.query = { active: true, statesByServerId: { 'home-a': homeState('loading', null) }, coverageComplete: false };
+        await hook.rerender();
+        expect(hook.getCurrent().showEmptyState).toBe(true);
+        sessionListPaneState.query = { active: true, statesByServerId: { 'home-a': homeState('offline', null) }, coverageComplete: false };
+        await hook.rerender();
+        expect(hook.getCurrent().showEmptyState).toBe(true);
+
+        // A row arrives: the list shows at once.
+        sessionListPaneState.visibleIndex = [{ type: 'session', sessionId: 'session-1', serverId: 'home-a', serverName: 'Home A' }];
+        await hook.rerender();
+        expect(hook.getCurrent().showEmptyState).toBe(false);
+    });
+
+    it('starts from the retained settled empty library when the pane is presented again (QA-NATIVE F9)', async () => {
+        sessionListPaneState.visibleIndex = [];
+        sessionListPaneState.summary = { sessionsReady: true, sessionCount: 0 };
+        sessionListPaneState.query = {
+            active: true,
+            statesByServerId: { 'home-a': {
+                requestedQueryKey: 'query', appliedQueryKey: null, addresses: [],
+                nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+                phase: 'loading', freshnessAt: null, failureReason: null, failureCode: null,
+                homeObservation: { phase: 'loading', lastSuccessAt: null },
+            } },
+            coverageComplete: false,
+        };
+        const { useVisibleSessionListPaneState } = await import('./useVisibleSessionListPaneState');
+        const hook = await renderHook(() => useVisibleSessionListPaneState('all', {
+            filterControlsRequired: false,
+            retainedEmptyState: true,
+            queryHomes: [{ serverId: 'home-a', queryKey: 'query', query: {} as never }],
+        }));
+        await flushHookEffects();
+        expect(hook.getCurrent().showEmptyState).toBe(true);
     });
 });

@@ -1,7 +1,15 @@
-import { z } from 'zod/mini';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeProofSuiteSchema, type KeyChallengeContinuationV1 } from './keyChallenge.js';
+import { z } from '../zodRuntimePolicy.js';
 import { TeamInvitationPostAuthContinuationV1Schema } from '../teams/invitation.js';
+import { HostedTermsAcceptanceSchema } from './hostedTermsAcceptance.js';
 
-const ExternalOAuthParamsBaseResponseSchema = z.strictObject({ url: z.string().check(z.minLength(1)) });
+const ExternalOAuthParamsBaseResponseSchema = z.strictObject({
+  url: z.string().check(z.minLength(1)),
+  /** Present only when the request opted in and the server bound a desktop app return. */
+  desktopAttemptId: z.optional(z.string().check(z.minLength(1))),
+});
 
 const AccountDirectoryOAuthParamsResponseSchema =
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalOAuthParamsBaseResponseSchema, {
@@ -34,9 +42,11 @@ export const ExternalOAuthFinalizeAuthRequestSchema = z.strictObject({
     proof: z.optional(z.string().check(z.minLength(1))),
     reset: z.optional(z.boolean()),
     username: z.optional(z.string().check(z.minLength(1))),
+    termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
     publicKey: z.string().check(z.minLength(1)),
-    challenge: z.string().check(z.minLength(1)),
-    signature: z.string().check(z.minLength(1)),
+    challengeId: z.string().check(z.minLength(1), z.maxLength(128)),
+    proofSuite: KeyChallengeProofSuiteSchema,
+    signature: z.string().check(z.minLength(1), z.maxLength(KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH)),
     contentPublicKey: z.optional(z.string().check(z.minLength(1))),
     contentPublicKeySig: z.optional(z.string().check(z.minLength(1))),
   }).check(z.superRefine((value, ctx) => {
@@ -52,9 +62,28 @@ export const ExternalOAuthFinalizeAuthRequestSchema = z.strictObject({
 
 export type ExternalOAuthFinalizeAuthRequest = z.infer<typeof ExternalOAuthFinalizeAuthRequestSchema>;
 
+export function createExternalOAuthFinalizeContinuationV1(input: Readonly<{
+  providerId: string;
+  pending: string;
+  reset?: boolean;
+  username?: string;
+}>): KeyChallengeContinuationV1 {
+  return {
+    kind: 'external_oauth_finalize',
+    digest: computeCanonicalDomainSeparatedDigest('happier:external-oauth-finalize:v1', [
+      createCanonicalJsonSigningInput({
+        providerId: input.providerId.trim().toLowerCase(), pending: input.pending.trim(),
+        reset: input.reset === true, username: input.username?.trim() ?? '',
+      }),
+    ]),
+  };
+}
+
+
 export const ExternalOAuthFinalizeAuthSuccessResponseSchema = z.strictObject({
     success: z.literal(true),
     token: z.string().check(z.trim(), z.minLength(1)),
+    accountCreated: z.optional(z.literal(true)),
     teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
   });
 export type ExternalOAuthFinalizeAuthSuccessResponse = z.infer<typeof ExternalOAuthFinalizeAuthSuccessResponseSchema>;

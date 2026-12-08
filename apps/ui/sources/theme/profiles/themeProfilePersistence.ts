@@ -1,15 +1,15 @@
 import { z } from 'zod/mini';
+import { ThemeProfileIdSchema, ThemeProfileStoredSchema, ThemeReferenceSchema, type ThemeReference } from '@happier-dev/protocol/account/settings/themeProfiles';
+export { ThemeProfileLibrarySchema, ThemeProfileLibraryStoredSchema } from '@happier-dev/protocol/account/settings/themeProfiles';
 
-import { THEME_PROFILE_MAX_PROFILES, THEME_PROFILE_SCHEMA_VERSION } from './themeProfileConstants';
+import { projectThemeProfileMigration } from './themeProfileMigrationEdits';
+export { mergeThemeProfileLibraries } from './themeProfileLibraryComposition';
 import {
     migrateThemeProfileOverrideTokenIds,
-    sanitizeThemeProfileOverrides,
-    sanitizeThemeProfileName,
-    sanitizeThemeProfileOverridesForV1TrustBoundary,
     isRouteSafeThemeProfileId,
     isReservedThemeProfileId,
 } from './themeProfileImportExport';
-import type { ThemeProfileMode, ThemeProfileSelectionByMode, ThemeProfileV1, ThemeProfilesLocalStateV1 } from './themeProfileTypes';
+import type { ThemeProfileMigrationIntent, ThemeProfileDeviceSelectionByMode, ThemeProfileMode, ThemeProfileSelectionByMode, ThemeProfileV1, ThemeProfilesLocalStateV1, ThemeProfilesStateSnapshot } from './themeProfileTypes';
 import { getBuiltInThemeProfileDefinition, isBuiltInThemeProfilePresetId } from './builtInThemeProfiles';
 import { inferThemeProfileAssetAppearance, isThemeProfileAssetAppearance } from './themeProfileAssetAppearance';
 
@@ -34,8 +34,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> => (
 
 const stableStringify = (value: unknown): string => JSON.stringify(value);
 
-const themeProfileModes = ['light', 'dark'] as const satisfies readonly ThemeProfileMode[];
-
 const isKnownThemeProfileId = (
     value: unknown,
     seenIds: ReadonlySet<string>,
@@ -48,45 +46,17 @@ const sanitizeActiveProfileId = (
     seenIds: ReadonlySet<string>,
 ): string | null => (isKnownThemeProfileId(value, seenIds) ? value : null);
 
-const parseThemeProfile = (value: unknown): Readonly<{ profile: ThemeProfileV1; changed: boolean }> | null => {
+export const parseThemeProfile = (value: unknown): Readonly<{ profile: ThemeProfileV1; changed: boolean }> | null => {
     if (!isRecord(value)) return null;
-    if (value.schemaVersion !== THEME_PROFILE_SCHEMA_VERSION) return null;
-    if (typeof value.id !== 'string' || value.id.trim().length === 0) return null;
-    if (!isRouteSafeThemeProfileId(value.id.trim())) return null;
-    if (isReservedThemeProfileId(value.id.trim())) return null;
-    const name = sanitizeThemeProfileName(value.name);
-    if (!name) return null;
-    if (typeof value.createdAt !== 'string' || typeof value.updatedAt !== 'string') return null;
-    if (!isRecord(value.base) || value.base.light !== 'light' || value.base.dark !== 'dark') return null;
-    if (!isRecord(value.overrides)) return null;
-
-    const sanitizedOverrides = sanitizeThemeProfileOverridesForV1TrustBoundary({
-        light: value.overrides.light,
-        dark: value.overrides.dark,
-    });
-    if (!sanitizedOverrides) return null;
-
-    const profileWithoutAssetAppearance = {
-        schemaVersion: THEME_PROFILE_SCHEMA_VERSION,
-        id: value.id.trim(),
-        name,
-        createdAt: value.createdAt,
-        updatedAt: value.updatedAt,
-        base: { light: 'light', dark: 'dark' },
-        overrides: sanitizedOverrides,
-    } satisfies Omit<ThemeProfileV1, 'assetAppearance'>;
-
+    const candidate = { ...value };
+    if (!isThemeProfileAssetAppearance(candidate.assetAppearance)) delete candidate.assetAppearance;
+    const parsed = ThemeProfileStoredSchema.safeParse(candidate);
+    if (!parsed.success) return null;
     const profile: ThemeProfileV1 = {
-        ...profileWithoutAssetAppearance,
-        assetAppearance: isThemeProfileAssetAppearance(value.assetAppearance)
-            ? value.assetAppearance
-            : inferThemeProfileAssetAppearance(profileWithoutAssetAppearance),
+        ...parsed.data,
+        assetAppearance: parsed.data.assetAppearance ?? inferThemeProfileAssetAppearance(parsed.data),
     };
-
-    return {
-        profile,
-        changed: stableStringify(profile) !== stableStringify(value),
-    };
+    return { profile, changed: stableStringify(profile) !== stableStringify(value) };
 };
 
 export const parseThemeProfilesLocalState = (value: unknown): ParseThemeProfilesLocalStateResult => {
@@ -98,7 +68,7 @@ export const parseThemeProfilesLocalState = (value: unknown): ParseThemeProfiles
     let changed = false;
     const seenIds = new Set<string>();
 
-    for (const sourceProfile of value.profiles.slice(0, THEME_PROFILE_MAX_PROFILES)) {
+    for (const sourceProfile of value.profiles) {
         const parsedProfile = parseThemeProfile(sourceProfile);
         if (!parsedProfile || seenIds.has(parsedProfile.profile.id) || isBuiltInThemeProfilePresetId(parsedProfile.profile.id)) {
             changed = true;
@@ -108,10 +78,6 @@ export const parseThemeProfilesLocalState = (value: unknown): ParseThemeProfiles
         profiles.push(parsedProfile.profile);
         seenIds.add(parsedProfile.profile.id);
         changed = changed || parsedProfile.changed;
-    }
-
-    if (value.profiles.length > THEME_PROFILE_MAX_PROFILES) {
-        changed = true;
     }
 
     let activeProfileIds: ThemeProfileSelectionByMode;
@@ -157,10 +123,7 @@ export const migrateThemeProfileLocalStateTokenIds = (state: ThemeProfilesLocalS
         changed = true;
         return {
             ...profile,
-            overrides: sanitizeThemeProfileOverrides({
-                light: light.overrides,
-                dark: dark.overrides,
-            }),
+            overrides: { light: light.overrides, dark: dark.overrides },
         };
     });
 
@@ -172,6 +135,94 @@ export const migrateThemeProfileLocalStateTokenIds = (state: ThemeProfilesLocalS
 
 export const ThemeProfilesLocalStateSchema: z.ZodMiniType<ThemeProfilesLocalStateV1> = z.pipe(z
     .unknown(), z.transform((value) => parseThemeProfilesLocalState(value).state));
+
+export const ThemeProfileSelectionSchema: z.ZodMiniType<ThemeProfileSelectionByMode> = z.pipe(z.unknown(), z.transform((value) => {
+    const record = isRecord(value) ? value : {};
+    const read = (id: unknown): string | null => (
+        typeof id === 'string' && isRouteSafeThemeProfileId(id)
+        && (!isReservedThemeProfileId(id) || isBuiltInThemeProfilePresetId(id)) ? id : null
+    );
+    return { light: read(record.light), dark: read(record.dark) };
+}));
+
+const ThemeProfileLegacySelectionSchema = z.strictObject({
+    legacyProfileId: ThemeProfileIdSchema.check(z.refine((id) => !isReservedThemeProfileId(id))),
+});
+
+export const ThemeProfileDeviceSelectionSchema: z.ZodMiniType<ThemeProfileDeviceSelectionByMode> = z.pipe(z.unknown(), z.transform((value) => {
+    const record = isRecord(value) ? value : {};
+    const canonical = ThemeProfileSelectionSchema.parse(record);
+    const read = (mode: ThemeProfileMode): ThemeProfileDeviceSelectionByMode[ThemeProfileMode] => {
+        if (!isRecord(record[mode])) return canonical[mode];
+        const reference = ThemeReferenceSchema.safeParse(record[mode]);
+        if (reference.success) return reference.data;
+        const parsed = ThemeProfileLegacySelectionSchema.safeParse(record[mode]);
+        return parsed.success ? parsed.data : null;
+    };
+    return { light: read('light'), dark: read('dark') };
+}));
+
+/** Released custom ids remain migration input; current writes use tagged references. */
+export function readThemeProfileReferenceSelection(selection: ThemeProfileDeviceSelectionByMode | null): Readonly<Record<ThemeProfileMode, ThemeReference | null>> {
+    const read = (mode: ThemeProfileMode): ThemeReference | null => {
+        const value = selection?.[mode];
+        if (value && typeof value === 'object' && 'kind' in value) return value;
+        return typeof value === 'string' && isBuiltInThemeProfilePresetId(value) ? { kind: 'built-in', presetId: value } : null;
+    };
+    return { light: read('light'), dark: read('dark') };
+}
+
+/** Resolve visible definitions, including released migration input when supplied. */
+export function resolveThemeProfilesStateSnapshot(
+    profiles: readonly ThemeProfileV1[],
+    legacy: ThemeProfilesLocalStateV1,
+    activeProfileIds: ThemeProfileDeviceSelectionByMode | null,
+    pendingIntent?: ThemeProfileMigrationIntent | null,
+    pendingProfiles?: readonly ThemeProfileV1[],
+): ThemeProfilesStateSnapshot {
+    const selection = activeProfileIds ?? legacy.activeProfileIds;
+    const merged = projectThemeProfileMigration(profiles, legacy, pendingIntent, pendingProfiles);
+    const composedProfiles = merged.profiles;
+    const composedIds = new Set(composedProfiles.map((profile) => profile.id));
+    const resolve = (id: ThemeProfileDeviceSelectionByMode[ThemeProfileMode]): string | null => {
+        let resolved: string | null = null;
+        if (typeof id === 'string') {
+            resolved = activeProfileIds === null && !isBuiltInThemeProfilePresetId(id) ? merged.legacyProfileIds.get(id) ?? null : id;
+        } else if (id && 'kind' in id) {
+            if (id.kind === 'artifact') resolved = id.id;
+            if (id.kind === 'built-in') resolved = id.presetId;
+        } else if (id) {
+            resolved = merged.legacyProfileIds.get(id.legacyProfileId) ?? null;
+        }
+        return sanitizeActiveProfileId(resolved, composedIds);
+    };
+    const origins: Array<[string, string]> = [];
+    if (merged.legacy.profiles.length) {
+        const legacyIds = new Set(merged.legacy.profiles.map(profile => profile.id));
+        const accountIds = new Set(profiles.map((profile) => profile.id));
+        for (const [legacyId, displayedId] of merged.legacyProfileIds) {
+            if (legacyIds.has(legacyId) && !accountIds.has(displayedId)) origins.push([displayedId, legacyId]);
+        }
+    }
+    return {
+        themeProfiles: {
+            profiles: composedProfiles,
+            activeProfileIds: { light: resolve(selection.light), dark: resolve(selection.dark) },
+        },
+        legacyProfileIds: Object.fromEntries(origins),
+    };
+}
+
+export function resolveThemeProfilesState(
+    profiles: readonly ThemeProfileV1[],
+    legacy: ThemeProfilesLocalStateV1,
+    activeProfileIds: ThemeProfileDeviceSelectionByMode | null,
+    pendingIntent?: ThemeProfileMigrationIntent | null,
+    pendingProfiles?: readonly ThemeProfileV1[],
+): ThemeProfilesLocalStateV1 {
+    return resolveThemeProfilesStateSnapshot(profiles, legacy, activeProfileIds, pendingIntent, pendingProfiles).themeProfiles;
+}
+
 
 export const findThemeProfileById = (
     state: ThemeProfilesLocalStateV1,
@@ -190,38 +241,3 @@ export const findActiveThemeProfileForMode = (
     state: ThemeProfilesLocalStateV1,
     mode: ThemeProfileMode,
 ): ThemeProfileV1 | null => findThemeProfileById(state, getActiveThemeProfileIdForMode(state, mode));
-
-export const setActiveThemeProfileForMode = (
-    state: ThemeProfilesLocalStateV1,
-    mode: ThemeProfileMode,
-    profileId: string | null,
-): ThemeProfilesLocalStateV1 => ({
-    ...state,
-    activeProfileIds: {
-        ...state.activeProfileIds,
-        [mode]: findThemeProfileById(state, profileId) ? profileId : null,
-    },
-});
-
-export const clearActiveThemeProfiles = (
-    state: ThemeProfilesLocalStateV1,
-): ThemeProfilesLocalStateV1 => ({
-    ...state,
-    activeProfileIds: DEFAULT_THEME_PROFILE_SELECTION_BY_MODE,
-});
-
-export const clearActiveThemeProfileReferences = (
-    state: ThemeProfilesLocalStateV1,
-    profileId: string,
-): ThemeProfilesLocalStateV1 => ({
-    ...state,
-    activeProfileIds: {
-        light: state.activeProfileIds.light === profileId ? null : state.activeProfileIds.light,
-        dark: state.activeProfileIds.dark === profileId ? null : state.activeProfileIds.dark,
-    },
-});
-
-export const isThemeProfileActive = (
-    state: ThemeProfilesLocalStateV1,
-    profileId: string,
-): boolean => themeProfileModes.some((mode) => state.activeProfileIds[mode] === profileId);

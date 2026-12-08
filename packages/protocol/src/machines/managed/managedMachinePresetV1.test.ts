@@ -2,77 +2,211 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 
 import * as protocol from './managedMachinePresetV1.js';
+import * as rootProtocol from '../../index.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { MachinePresetActionInputSchemasV1 } from './machinePresetActionsV1.js';
+import { buildManagedConfigurationFactsV1 } from './managedConfigurationV1.js';
 import { ManagedMachineActionInputSchemasV1 } from './actionsV1.js';
+import { encodeBase64 } from '../../crypto/base64.js';
+import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
+import { createManagedMachinePresetContentV1Schema } from './managedMachinePresetContentV1.js';
 
-describe('managed preset recipe contracts', () => {
-  it('rejects deadline preset writes while preserving reusable policies and reviewed one-off/live deadlines', () => {
-    const deadline = { kind: 'deadline', at: 4_000, effect: 'delete', interrupts: true } as const;
-    const preset = { id: 'policy-preset', homeId: 'home', name: 'Guest', owner: { kind: 'account', accountId: 'owner' },
-      recipe: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
-      controller: { machineId: 'controller', installationId: 'installation' }, wakeOnAcceptedMessage: true };
-    const create = MachinePresetActionInputSchemasV1['machines.presets.create'];
-    const update = MachinePresetActionInputSchemasV1['machines.presets.update'];
-    expect(create.safeParse({ ...preset, retention: deadline }).success).toBe(false);
-    expect(update.safeParse({ homeId: 'home', id: preset.id, expectedRevision: 2,
-      patch: { retention: deadline, wakeOnAcceptedMessage: false } }).success).toBe(false);
-    for (const retention of [{ kind: 'until-delete' }, { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }] as const) {
-      expect(create.parse({ ...preset, retention })).toEqual({ ...preset, retention });
-      expect(update.parse({ homeId: 'home', id: preset.id, expectedRevision: 2,
-        patch: { retention, wakeOnAcceptedMessage: false } })).toMatchObject({ patch: { retention, wakeOnAcceptedMessage: false } });
+const launch = {
+  provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1,
+  name: 'Guest', choices: {},
+} as const;
+const setup = { scripts: [{ body: 'echo setup', affects: 'none' as const }] } as const;
+
+function plainContent(name = 'Team guest', overrides: Readonly<Record<string, unknown>> = {}) {
+  return { t: 'plain' as const, v: { v: 1 as const, name, launch, ...overrides } };
+}
+
+function preset(overrides: Readonly<Record<string, unknown>> = {}) {
+  return {
+    id: 'preset', homeId: 'home', revision: 1,
+    owner: { kind: 'account' as const, accountId: 'owner' },
+    contentEncryptionMode: 'plain' as const, content: plainContent(), recipients: [], ...overrides,
+  };
+}
+
+describe('managed preset content and structural contracts', () => {
+  it('accepts legacy presets and transports a configuration counter without exposing content equality', () => {
+    expect(protocol.ManagedMachinePresetV1Schema.parse(preset())).not.toHaveProperty('configurationRevision');
+    expect(protocol.ManagedMachinePresetV1Schema.parse(preset({ configurationRevision: 0 })))
+      .toMatchObject({ configurationRevision: 0 });
+    const { revision: _revision, ...create } = preset({ configurationRevision: 0 });
+    expect(MachinePresetActionInputSchemasV1['machines.presets.create'].parse(create)).toMatchObject({ configurationRevision: 0 });
+    const update = { id: 'preset', homeId: 'home', expectedRevision: 1, patch: { configurationRevision: 2 } };
+    expect(MachinePresetActionInputSchemasV1['machines.presets.update'].parse(update)).toEqual(update);
+    for (const configurationRevision of [-1, 1.5]) {
+      expect(protocol.ManagedMachinePresetV1Schema.safeParse(preset({ configurationRevision })).success).toBe(false);
     }
-    expect(create.parse(preset)).not.toHaveProperty('retention');
-    expect(update.parse({ homeId: 'home', id: preset.id, expectedRevision: 2,
-      patch: { retention: null, wakeOnAcceptedMessage: null } })).toMatchObject({ patch: { retention: null, wakeOnAcceptedMessage: null } });
-    const oneOff = { selection: { kind: 'one-off', homeId: 'home', controller: preset.controller,
-      launch: preset.recipe, retention: deadline, wakeOnAcceptedMessage: false } };
+    expect(protocol.ManagedMachinePresetV1Schema.safeParse(preset({ configurationDigest: 'private-equality' })).success).toBe(false);
+  });
+
+  it('keeps preset search client-local and rejects it at the list wire', () => {
+    const input = { homeId: 'home', includeArchived: false, cursor: 'cursor' };
+    expect(protocol.ManagedMachinePresetListInputV1Schema.parse(input)).toEqual(input);
+    expect(protocol.ManagedMachinePresetListInputV1Schema.safeParse({ ...input, search: 'guest' }).success).toBe(false);
+    expect(MachinePresetActionInputSchemasV1['machines.presets.list'].safeParse({ ...input, search: 'guest' }).success).toBe(false);
+  });
+
+  it('keeps private values in the mode-tagged content and Account envelopes', () => {
+    const value = preset({ owner: { kind: 'team', teamId: 'team' },
+      controller: { machineId: 'controller', installationId: 'installation' },
+      teamAcquireDelegated: true, content: plainContent('Team guest', { controllerDisplayName: 'Company builder' }) });
+    expect(protocol.ManagedMachinePresetV1Schema.parse(value)).toEqual(value);
+    for (const legacy of ['name', 'launch', 'setup', 'controllerDisplayName']) {
+      expect(protocol.ManagedMachinePresetV1Schema.safeParse({ ...value, [legacy]: 'legacy' }).success).toBe(false);
+    }
+    const { revision: _revision, ...create } = value;
+    expect(protocol.ManagedMachinePresetCreateInputV1Schema.parse(create)).toEqual(create);
+    expect(protocol.ManagedMachinePresetUpdateInputV1Schema.parse({ homeId: value.homeId, id: value.id,
+      expectedRevision: value.revision, patch: { contentEncryptionMode: 'plain', content: value.content, recipients: [] } }))
+      .toMatchObject({ patch: { contentEncryptionMode: 'plain', content: value.content, recipients: [] } });
+  });
+
+  it('preserves structural controller and pool targets without manufacturing either one', () => {
+    const value = preset({ controllerPoolId: 'c1d23348-62b4-4584-aeb2-3c8e312acc8c',
+      owner: { kind: 'team', teamId: 'team' }, teamAcquireDelegated: true });
+    expect(protocol.ManagedMachinePresetV1ReadSchema.parse(value)).toMatchObject({ controllerPoolId: value.controllerPoolId });
+    expect(protocol.ManagedMachinePresetV1Schema.safeParse({ ...value,
+      controller: { machineId: 'controller', installationId: 'installation' } }).success).toBe(false);
+    expect(protocol.ManagedMachinePresetUpdateInputV1Schema.parse({ homeId: value.homeId, id: value.id,
+      expectedRevision: value.revision, patch: { controller: null, controllerPoolId: value.controllerPoolId } }))
+      .toMatchObject({ patch: { controllerPoolId: value.controllerPoolId } });
+  });
+
+  it('normalizes retained singular setup scripts at the private content reader', () => {
+    const body = '\r\necho retained\r\n';
+    const check = { executable: 'fixture-check', args: [], unsatisfiedExitCodes: [1], requiredFacts: [] };
+    const storedSetup = { setupScript: body, setupScriptAffects: 'none', setupScriptCheck: check,
+      toolchain: { adapterId: 'mise', config: '[tools]\nnode = "22"' } };
+    const stored = { v: 1, name: 'Retained', launch, setup: storedSetup };
+    const canonical = { v: 1, name: 'Retained', launch,
+      setup: { toolchain: storedSetup.toolchain, scripts: [{ body, affects: 'none', check }] } };
+    const contentSchema = createManagedMachinePresetContentV1Schema(PluginJsonValueV2Schema);
+    expect(contentSchema.safeParse({ v: 1, name: 'Hosted', launch, hostedProviderSecretRef: { resourceId: 'saved-secret', resourceRevision: 2 } }).success).toBe(true);
+    expect(createStoredReadSchema(contentSchema).parse(stored)).toEqual(canonical);
+    expect(contentSchema.parse(canonical)).toEqual(canonical);
+    expect(contentSchema.safeParse(stored).success).toBe(false);
+  });
+
+  it('keeps pool funding separate from a customer Saved Secret', () => {
+    const schema = createManagedMachinePresetContentV1Schema(PluginJsonValueV2Schema);
+    const secret = { resourceId: 'saved-secret', resourceRevision: 2 };
+    expect(schema.safeParse({ v: 1, name: 'Hosted', launch,
+      funding: { kind: 'customerProviderAccount' }, hostedProviderSecretRef: secret }).success).toBe(true);
+    expect(schema.safeParse({ v: 1, name: 'Hosted', launch,
+      funding: { kind: 'happierCredits', meter: 'awakeSeconds' }, hostedProviderSecretRef: secret }).success).toBe(false);
+    expect(schema.safeParse({ v: 1, name: 'Hosted', launch,
+      funding: { kind: 'operatorProviderAccount' }, hostedProviderSecretRef: secret }).success).toBe(false);
+  });
+
+  it('treats private bodies as opaque while enforcing only mode tags and outer structural constraints', () => {
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    const setupOnly = preset({ controller, content: plainContent('Setup only', { launch: undefined, setup }) });
+    expect(protocol.ManagedMachinePresetV1Schema.parse(setupOnly)).toEqual(setupOnly);
+    const encryptedContent = { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(40)) };
+    expect(protocol.ManagedMachinePresetV1Schema.safeParse(preset({ contentEncryptionMode: 'e2ee', content: encryptedContent, recipients: [] })).success).toBe(true);
+    expect(protocol.ManagedMachinePresetV1Schema.safeParse(preset({ content: plainContent('Portable'),
+      teamAcquireDelegated: true })).success).toBe(false);
+    const opaquePlain = preset({ content: { t: 'plain', v: { privateBody: 'server must not inspect this' } }, recipients: [] });
+    expect(protocol.ManagedMachinePresetV1Schema.parse(opaquePlain)).toEqual(opaquePlain);
+  });
+
+  it('refuses reviewed acquisition facts outside the private content envelope', () => {
+    const descriptor = { id: 'vm', title: 'VM', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
+      launchSchema: { type: 'object', properties: {}, additionalProperties: false },
+      resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
+      billing: { location: 'cloud', stoppedBilling: 'billed' }, retention: { supportedIntents: ['start', 'stop', 'delete'] },
+      actions: { check: 'check', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } } as const;
+    const value = preset({ id: 'delegated', owner: { kind: 'team', teamId: 'team' },
+      controller: { machineId: 'controller', installationId: 'installation' }, teamAcquireDelegated: true });
+    const delegatedAcquire = { kind: 'ready' as const, provisioner: descriptor,
+      reviewedFacts: buildManagedConfigurationFactsV1({ choicesSchema: z.strictObject({}), launch,
+        controller: value.controller, billing: descriptor.billing, retentionCapabilities: descriptor.retention,
+        prerequisites: [], optionStatus: 'current', preset: { id: value.id, revision: value.revision,
+          name: 'Team guest', retention: { kind: 'until-delete' } } }) };
+    expect(protocol.ManagedMachinePresetV1Schema.safeParse({ ...value, delegatedAcquire }).success).toBe(false);
+    const { revision: _revision, ...create } = value;
+    expect(protocol.ManagedMachinePresetCreateInputV1Schema.safeParse({ ...create, delegatedAcquire }).success).toBe(false);
+  });
+
+  it('keeps Team delegation, retention, wake, and limit as structural mutation fields', () => {
+    const value = preset({ owner: { kind: 'team', teamId: 'team' },
+      controller: { machineId: 'controller', installationId: 'installation' } });
+    for (const teamAcquireDelegated of [false, true]) {
+      const { revision: _revision, ...create } = { ...value, teamAcquireDelegated };
+      expect(MachinePresetActionInputSchemasV1['machines.presets.create'].parse(create)).toMatchObject({ teamAcquireDelegated });
+      expect(MachinePresetActionInputSchemasV1['machines.presets.update'].parse({ homeId: value.homeId, id: value.id,
+        expectedRevision: value.revision, patch: { teamAcquireDelegated } })).toMatchObject({ patch: { teamAcquireDelegated } });
+    }
+    const deadline = { kind: 'deadline', at: 4_000, effect: 'delete' } as const;
+    expect(MachinePresetActionInputSchemasV1['machines.presets.create'].safeParse({
+      ...(() => { const { revision: _revision, ...create } = value; return create; })(), retention: deadline,
+    }).success).toBe(false);
+    expect(MachinePresetActionInputSchemasV1['machines.presets.update'].parse({ homeId: value.homeId, id: value.id,
+      expectedRevision: value.revision, patch: { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        simultaneousLimit: { maximum: 2 } } })).toMatchObject({ patch: { simultaneousLimit: { maximum: 2 } } });
+    const oneOff = { enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+      role: 'server', adminAccessAtCreation: 'preauthorized' }, selection: { kind: 'one-off', homeId: 'home',
+      controller: value.controller, launch, retention: deadline, wakeOnAcceptedMessage: false } };
     expect(ManagedMachineActionInputSchemasV1['machines.managed.acquire'].parse(oneOff)).toEqual(oneOff);
-    const live = { homeId: 'home', managedId: 'managed', expectedIntentRevision: 2,
-      retention: deadline, wakeOnAcceptedMessage: false };
-    expect(ManagedMachineActionInputSchemasV1['machines.managed.retention.update'].parse(live)).toEqual(live);
   });
-  it('keeps revisioned environment references canonical on mutation and tolerantly reads stored additions', () => {
-    const schema = protocol.createManagedMachinePresetV1Schema(z.strictObject({ cores: z.number().check(z.int(), z.positive()) }));
-    const environment = { toolchain: { adapterId: 'mise', config: '[tools]\nnode = "22"' }, setupScript: 'echo setup',
-      secretRefs: { v: 1, bindings: { API_TOKEN: { ref: 'setup-token' } } } };
-    const preset = { id: 'environment-preset', homeId: 'home', revision: 2, name: 'Tools', owner: { kind: 'account', accountId: 'owner' },
-      recipe: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: { cores: 2 } },
-      controller: { machineId: 'controller', installationId: 'installation' }, environment };
-    expect(schema.parse(preset)).toEqual(preset);
-    const stored = { ...preset, environment: { ...environment, future: true,
-      toolchain: { ...environment.toolchain, future: true }, secretRefs: { ...environment.secretRefs, future: true,
-        bindings: { API_TOKEN: { ...environment.secretRefs.bindings.API_TOKEN, future: true } } } } };
+
+  it('validates contributed launch choices at the private content owner and drops stored additions only at read', () => {
+    const schema = createManagedMachinePresetContentV1Schema(z.strictObject({ cores: z.number().check(z.int(), z.positive()) }));
+    const contributedLaunch = { ...launch, choices: { cores: 2 } };
+    const value = { v: 1, name: 'My VM', launch: contributedLaunch };
+    expect(schema.parse(value)).toEqual(value);
+    const stored = { ...value, future: true,
+      launch: { ...contributedLaunch, extra: true, choices: { cores: 2, future: true } } };
     expect(schema.safeParse(stored).success).toBe(false);
-    expect(createStoredReadSchema(schema).parse(stored)).toEqual(preset);
-    expect(schema.safeParse({ ...preset, environment: { secretRefs: { v: 1, bindings: { API_TOKEN: { value: 'raw-secret' } } } } }).success).toBe(false);
-    expect(protocol.ManagedMachinePresetUpdateInputV1Schema.parse({ homeId: 'home', id: preset.id, expectedRevision: 2,
-      patch: { environment: null } })).toMatchObject({ patch: { environment: null } });
+    expect(createStoredReadSchema(schema).parse(stored)).toEqual(value);
+    expect(schema.safeParse({ ...value, launch: { ...contributedLaunch, choices: { cores: 0 } } }).success).toBe(false);
   });
-  it('validates contributed choices once and drops stored extras without relaxing mutation admission', () => {
-    // The contribution supplies its launch schema; all surrounding host admission stays real.
-    const schema = protocol.createManagedMachinePresetV1Schema(z.strictObject({ cores: z.number().check(z.int(), z.positive()) }));
-    const preset = {
-      id: 'preset-a', homeId: 'home-a', revision: 1, name: 'My VM',
-      owner: { kind: 'account', accountId: 'owner' },
-      recipe: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1,
-        name: 'guest', choices: { cores: 2 } },
-      controller: { machineId: 'host-a', installationId: 'installation-a' },
-    };
-    expect(schema.parse(preset)).toEqual(preset);
-    const stored = { ...preset, extra: true, recipe: { ...preset.recipe, extra: true,
-      choices: { cores: 2, future: true } }, owner: { ...preset.owner, extra: true } };
-    expect(schema.safeParse(stored).success).toBe(false);
-    expect(createStoredReadSchema(schema).parse(stored)).toEqual(preset);
-    expect(schema.safeParse({ ...preset, recipe: { ...preset.recipe, choices: { cores: 0 } } }).success).toBe(false);
-    expect(schema.safeParse({ ...preset, owner: { kind: 'group', teamId: 'team', groupId: 'group' } }).success).toBe(false);
-    expect(schema.safeParse({ ...preset, owner: { kind: 'team', teamId: 'team' } }).success).toBe(true);
-    expect(schema.safeParse({ ...preset, controller: { poolId: 'pool-a' } }).success).toBe(false);
-    expect(schema.safeParse({ ...preset, simultaneousLimit: { maximum: 0 } }).success).toBe(false);
-    expect(schema.parse({ ...preset, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }))
-      .toMatchObject({ retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
-    // Absence remains inheritance, rather than a stored false or a copied category default.
-    expect(schema.parse(preset)).not.toHaveProperty('wakeOnAcceptedMessage');
-    expect(schema.parse(preset)).not.toHaveProperty('retention');
+
+  it('binds tagged private content to the persisted owner mode while exposing the unrefined base schema', () => {
+    const encryptedContent = { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(40).fill(7)) };
+    const encrypted = preset({ contentEncryptionMode: 'e2ee', content: encryptedContent, recipients: [] });
+    expect(protocol.ManagedMachinePresetV1Schema.parse(encrypted)).toEqual(encrypted);
+    expect(protocol.ManagedMachinePresetV1Schema.safeParse({ ...encrypted, contentEncryptionMode: 'plain' }).success).toBe(false);
+    expect(protocol.ManagedMachinePresetV1Schema.safeParse({ ...preset(), contentEncryptionMode: 'e2ee' }).success).toBe(false);
+
+    const structurallyCompleteButSemanticallyInvalid = preset({
+      controller: { machineId: 'controller', installationId: 'installation' },
+      controllerPoolId: 'c1d23348-62b4-4584-aeb2-3c8e312acc8c',
+    });
+    expect(protocol.createManagedMachinePresetV1BaseSchema(PluginJsonValueV2Schema)
+      .safeParse(structurallyCompleteButSemanticallyInvalid).success).toBe(true);
+    expect(protocol.ManagedMachinePresetV1Schema.safeParse(structurallyCompleteButSemanticallyInvalid).success).toBe(false);
+  });
+
+  it('defines the server-owned recipient census request and ready/refused result contract', () => {
+    const input = { homeId: 'home', owner: { kind: 'team' as const, teamId: 'team' },
+      controller: { machineId: 'controller', installationId: 'installation' } };
+    expect(protocol.ManagedMachinePresetRecipientCensusInputV1Schema.parse(input)).toEqual(input);
+    expect(protocol.ManagedMachinePresetRecipientCensusInputV1Schema.parse({ ...input, presetId: 'existing-preset' }))
+      .toEqual({ ...input, presetId: 'existing-preset' });
+    expect(protocol.ManagedMachinePresetRecipientCensusResultV1Schema.parse({
+      kind: 'ready', contentEncryptionMode: 'plain', recipients: [],
+    })).toEqual({ kind: 'ready', contentEncryptionMode: 'plain', recipients: [] });
+    expect(protocol.ManagedMachinePresetRecipientCensusResultV1Schema.parse({
+      kind: 'refused', code: 'permission_denied',
+    })).toEqual({ kind: 'refused', code: 'permission_denied' });
+    expect(rootProtocol.ManagedMachinePresetRecipientCensusResultV1Schema)
+      .toBe(protocol.ManagedMachinePresetRecipientCensusResultV1Schema);
+  });
+  it('exposes the Account-mode migration opaque inventory and snapshot fence', () => {
+    const privatePlain = { t: 'plain' as const, v: { opaque: 'private preset body' } };
+    const inventory = { presets: [{ presetId: 'preset-personal', expectedRevision: 4, contentEncryptionMode: 'plain' as const, content: privatePlain, recipientEnvelope: null }], snapshots: [{ managedId: 'managed-retained', presetId: 'preset-personal', contentEncryptionMode: 'plain' as const, content: privatePlain, recipientEnvelope: null }] };
+    const directive = { presets: [{ presetId: 'preset-personal', expectedRevision: 4, replacement: { content: privatePlain, recipients: [] } }], snapshots: [{ managedId: 'managed-retained', presetId: 'preset-personal', expectedContentEncryptionMode: 'plain' as const, expectedContent: privatePlain, expectedRecipientEnvelope: null, replacement: { content: privatePlain, recipients: [] } }] };
+    const inventorySchema = Reflect.get(protocol, 'ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema') as Readonly<{ parse(value: unknown): unknown }>;
+    const directiveSchema = Reflect.get(protocol, 'AccountEncryptionMigrateManagedMachinePresetsDirectiveV1Schema') as Readonly<{ parse(value: unknown): unknown; safeParse(value: unknown): Readonly<{ success: boolean }> }>;
+    expect(inventorySchema.parse(inventory)).toEqual(inventory);
+    expect(directiveSchema.parse(directive)).toEqual(directive);
+    expect(directiveSchema.safeParse({ ...directive, snapshots: [{ ...directive.snapshots[0], expectedContentEncryptionMode: 'e2ee' }] }).success).toBe(false);
+    expect(rootProtocol.ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema).toBe(inventorySchema);
   });
 });

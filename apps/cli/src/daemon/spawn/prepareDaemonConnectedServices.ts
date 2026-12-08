@@ -1,7 +1,19 @@
+import { randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import type { TransitionConnectedServiceAdmission } from '@/session/agentTransition/failedFirstLaunch';
+import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { prepareDaemonAgentIsolationIdentity, type PreparedDaemonAgentIsolationIdentity, type PrepareAgentIsolationMember } from './prepareDaemonAgentIsolationIdentity';
+export type { PrepareAgentIsolationMember } from './prepareDaemonAgentIsolationIdentity';
+import { resolveConnectedServiceMaterializedRootDir } from '../connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
-import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
+import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 
+import type { PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
+import { createAllowedEnvKeySet, isAllowedEnvKey } from '@/utils/env/envKeyAllowlist';
+import { mergeProcessEnv, stripUnsetEnvironmentVariables, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type {
     SessionSyncPendingInputServerContractResult,
@@ -9,7 +21,7 @@ import type {
 import { configuration } from '@/configuration';
 import { getActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
-import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
 
 import {
@@ -21,6 +33,7 @@ import {
     buildConnectedServiceCredentialSpawnErrorResult,
     buildConnectedServiceDiagnosticSpawnValidationErrorResult,
     buildConnectedServiceMaterializationSpawnErrorResult,
+    readConnectedServiceSpawnFailureLogFields,
 } from '../connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { buildConnectedServiceUxDiagnostic } from '../connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { ConnectedServiceMaterializationBlockedError, materializeConnectedServicesForSpawn } from '../connectedServices/materialize/materializeConnectedServicesForSpawn';
@@ -28,10 +41,13 @@ import {
     readConnectedServiceMaterializationIdentityFromEnvironment,
     readConnectedServiceMaterializationIdentityFromSpawnOptions,
     resolveConnectedServiceMaterializationIdentityForSpawn,
+    resolveSessionMaterializationKey,
 } from '../connectedServices/materialization/identity';
 import type { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
+import { resolveConnectedServiceAuthForLaunch, type ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import {
     ConnectedServiceQualifiedPurposeAuthorityError,
+    ConnectedServiceSpawnNoEligibleMemberError,
     ConnectedServiceSpawnResumeUnreachableError,
     resolveConnectedServiceAuthForSpawn,
 } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
@@ -51,11 +67,11 @@ import { shouldResolveConnectedServiceAuthForSpawn } from '../connectedServices/
 import type { ConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { expandSpawnProfileEnvironment } from './resolveSpawnChildEnvironment';
 
 type SpawnCredentials = NonNullable<Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['credentials']>;
 type SpawnApi = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['api'];
 type SpawnAccountUsageStore = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['accountUsageStore'];
-type SpawnAuthGroupSwitchCoordinator = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['authGroupSwitchCoordinator'];
 type SpawnPredictiveSwitchGuard = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['predictiveSwitchGuard'];
 type ConnectedServiceAuth = Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>>;
 
@@ -98,14 +114,11 @@ function buildMaterializationIdentityMissingSpawnErrorResult(input: Readonly<{
 }
 
 export function buildConnectedServiceQuotaPreflightIncompleteSpawnErrorResult(): Extract<SpawnSessionResult, { type: 'error' }> {
-    return {
-        type: 'error',
-        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-        errorMessage: 'connected_service_quota_preflight_incomplete',
-    };
+    return projectSpawnValidationFailure('connected_service_quota_preflight_incomplete');
 }
 
 export type PreparedDaemonConnectedServices = Readonly<{
+    agentLaunchMaterials?: import('../agentIsolation/agentLaunchMaterials').AgentLaunchMaterialization;
     ok: true;
     auth: ConnectedServiceAuth;
     sessionConnectedAccounts?: NonNullable<ConnectedServiceAuth>['sessionConnectedAccounts'];
@@ -120,10 +133,19 @@ export type PreparedDaemonConnectedServices = Readonly<{
 }>;
 
 export async function prepareDaemonConnectedServices(input: Readonly<{
+    preparedAgentIsolationIdentity?: PreparedDaemonAgentIsolationIdentity;
+    prepareAgentIsolationMember?: PrepareAgentIsolationMember;
+    signal?: AbortSignal;
     options: SpawnSessionOptions;
+    onCredentialPreflightRefused?: () => void;
+    transitionAccountAdmission?: TransitionConnectedServiceAdmission;
+    managedPurpose?: Pick<PreparedManagedPurposeLaunch, 'agentConnectedServices'>;
+    providerMaterialization?: SessionProviderBindingMetadataV1['materialization'];
+    profileEnvironmentVariables?: Readonly<Record<string, string>>;
     normalizedExistingSessionId: string;
     requestedSessionId: string;
     effectiveResume: string;
+    candidatePersistedSessionFile?: string | null;
     catalogAgentId: CatalogAgentId | null;
     credentials: SpawnCredentials;
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot;
@@ -134,7 +156,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     api: SpawnApi;
     providerAccountUsageStore?: SpawnAccountUsageStore;
     connectedServiceRefreshCoordinator: ConnectedServiceRefreshCoordinator | null;
-    authGroupSwitchCoordinator?: SpawnAuthGroupSwitchCoordinator | null;
+    createConnectedServiceLaunchAuthGroupCoordinator?: ConnectedServiceLaunchAuthGroupCoordinatorFactory;
     predictiveSwitchGuard?: SpawnPredictiveSwitchGuard;
     processEnv: NodeJS.ProcessEnv;
     connectedServicesMaterializationBaseDir: string;
@@ -155,21 +177,23 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     ok: false;
     result: Extract<SpawnSessionResult, { type: 'error' }>;
 }>> {
-    const admittedBindings = ConnectedServicesBindingsIngressSchema.safeParse(input.options.connectedServices);
+    const admittedBindings = ConnectedServicesBindingsIngressSchema.safeParse(
+        input.managedPurpose ? input.managedPurpose.agentConnectedServices ?? undefined : input.options.connectedServices,
+    );
     if (!admittedBindings.success) {
         return {
             ok: false,
-            result: {
-                type: 'error',
-                errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                errorMessage: 'connected_service_bindings_invalid',
-            },
+            result: projectSpawnValidationFailure('connected_service_bindings_invalid'),
         };
     }
     const admittedOptions = {
         ...input.options,
-        ...(admittedBindings.data ? { connectedServices: admittedBindings.data } : {}),
+        ...(input.managedPurpose || admittedBindings.data ? { connectedServices: admittedBindings.data } : {}),
     };
+    const accountPluginSettingsSource = input.options.requesterSessionBootstrap
+        ? createRequesterPluginSettingsSource({ bootstrap: input.options.requesterSessionBootstrap,
+            isCurrent: input.isAccountRuntimeCurrent, signal: input.signal })
+        : undefined;
     const shouldResolveAuth = shouldResolveConnectedServiceAuthForSpawn(admittedOptions);
     const catalogStartedAt = performance.now();
     const catalogEntry = admittedBindings.data && input.catalogAgentId
@@ -217,13 +241,36 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     const options: SpawnSessionOptions = materializationIdentity
         ? { ...admittedOptions, connectedServiceMaterializationIdentityV1: materializationIdentity }
         : admittedOptions;
-    const materializationKey =
-        materializationIdentity?.id
-        || input.normalizedExistingSessionId
+    const accountAdmission = input.transitionAccountAdmission ?? options.multiProviderPoolLaunchAdmission?.account;
+    if (accountAdmission && (!shouldResolveAuth || !input.catalogAgentId
+        || !areSameAgentRoutingIdentity(accountAdmission.agentId, input.catalogAgentId)
+        || input.transitionAccountAdmission
+            && input.transitionAccountAdmission.materializationId !== materializationIdentity?.id
+        || !isDeepStrictEqual(accountAdmission.bindings, options.connectedServices))) {
+        return { ok: false, result: projectSpawnValidationFailure('connected_service_bindings_invalid') };
+    }
+    const materializationKey = resolveSessionMaterializationKey(materializationIdentity,
+        input.normalizedExistingSessionId
         || input.requestedSessionId
-        || 'unmaterialized-connected-services';
+        || 'unmaterialized-connected-services');
     const authSessionId = input.normalizedExistingSessionId || undefined;
     let auth: ConnectedServiceAuth = null;
+    let isolationIdentity = input.preparedAgentIsolationIdentity;
+    if (!isolationIdentity) {
+        const prepared = await prepareDaemonAgentIsolationIdentity({
+            hasAgentRuntime: input.catalogAgentId !== null, prepareAgentIsolationMember: input.prepareAgentIsolationMember,
+            requesterWorkAttributionV1: options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1,
+            signal: input.signal,
+        });
+        if (!prepared.ok) return prepared;
+        isolationIdentity = prepared;
+    }
+    const { memberIdentity, nativeIdentity } = isolationIdentity;
+    const agentLaunchTarget = nativeIdentity && input.catalogAgentId ? {
+        ...(memberIdentity ? { memberIdentity } : {}),
+        runtimeHome: resolveConnectedServiceMaterializedRootDir({ baseDir: nativeIdentity.home,
+            agentId: input.catalogAgentId, materializationKey }),
+    } : undefined;
 
     if (shouldResolveAuth && input.catalogAgentId) {
         const activeAccountSettings = input.accountSettingsSnapshot ?? getActiveAccountSettingsSnapshot();
@@ -233,9 +280,14 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
             input.catalogAgentId,
         ).stateMode === 'shared';
         try {
-            auth = await resolveConnectedServiceAuthForSpawn({
+            auth = await resolveConnectedServiceAuthForLaunch({
+                signal: input.signal,
+                ...(agentLaunchTarget ? { agentLaunchTarget } : {}),
                 agentId: input.catalogAgentId,
+                modelId: options.modelSelection?.ref.modelId,
                 connectedServicesBindingsRaw: options.connectedServices,
+                ...(accountAdmission ? { admittedAuth: accountAdmission.auth,
+                    retainAdmittedAccount: input.transitionAccountAdmission?.retainAdmittedAccount ?? true } : {}),
                 materializationKey,
                 requesterWorkAttributionV1: options.requesterSessionBootstrap?.attribution
                     ?? options.requesterWorkAttributionV1,
@@ -246,27 +298,29 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                 connectedAccountsOwner: input.connectedAccountsOwner,
                 ...(input.options.requesterSessionBootstrap
                   ? { allowNativeAccountState: input.options.requesterSessionBootstrap.allowNativeAccountCredentials === true } : {}),
+                ...(accountPluginSettingsSource ? { accountPluginSettingsSource } : {}),
                 ...(input.isAccountRuntimeCurrent ? { isAccountRuntimeCurrent: input.isAccountRuntimeCurrent } : {}),
                 ...(input.qualifiedConnectedAccountApi ? { qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi } : {}),
                 api: input.api,
                 accountUsageStore: input.providerAccountUsageStore ?? null,
-                quotaFreshnessMs: 5 * 60_000,
                 nowMs: () => Date.now(),
                 ...(authSessionId ? { sessionId: authSessionId } : {}),
-                authGroupSwitchCoordinator: input.authGroupSwitchCoordinator ?? null,
                 predictiveSwitchGuard: input.predictiveSwitchGuard ?? null,
                 accountSettings: activeAccountSettings?.settings ?? null,
                 processEnv: input.processEnv,
                 credentialRefreshService: input.connectedServiceRefreshCoordinator,
                 vendorResumeId: input.effectiveResume || null,
+                candidatePersistedSessionFile: input.candidatePersistedSessionFile,
                 ...(options.runtimeDescriptorV1
                     ? { runtimeDescriptorV1: options.runtimeDescriptorV1 }
                     : {}),
                 resumeReachabilityRequired: spawnSharedStateContinuityRequested,
+                userInitiated: options.executionAuthorization?.provenance === 'user_request',
                 resolveQualifiedPurposeBindingSnapshot: (bindings) =>
                     resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
                         agentId: input.catalogAgentId!,
                         bindings,
+                        teamCredentialBindings: options.teamCredentialBindings,
                         contributions: input.pluginRuntimeRegistry.contributes,
                         catalogEntry,
                     }),
@@ -282,8 +336,9 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                             return input.activatePurposeBindings!({
                                 subject: {
                                     kind: 'operation',
-                                    operationId: materializationKey,
+                                    operationId: randomUUID(),
                                     consumer,
+                                    consumers: snapshot.purposes.map(purpose => purpose.consumer),
                                     // The Session this launch materializes for:
                                     // its direct Team material opens only
                                     // through that Session's Home-admitted
@@ -300,8 +355,19 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                         },
                     }
                     : {}),
-            });
+            }, input.createConnectedServiceLaunchAuthGroupCoordinator ?? (async () => null));
         } catch (error) {
+            if (error instanceof ConnectedServiceSpawnNoEligibleMemberError) {
+                return { ok: false, result: {
+                    type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+                    errorMessage: error.code,
+                    errorDetail: { kind: 'launch_error', code: error.failureCause?.code ?? error.code,
+                        ...(error.failureCause ? { failureCause: error.failureCause } : {}),
+                        message: error.failureCause ? 'The selected pool has reached its usage limits.'
+                            : 'No connected account in the selected pool is available.',
+                        connectedAccountPool: { serviceId: error.serviceId, excluded: [...error.excluded] } },
+                } };
+            }
             if (error instanceof ConnectedServiceQualifiedPurposeAuthorityError) {
                 return {
                     ok: false,
@@ -372,9 +438,11 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                 error,
             });
             if (credentialError) {
+                if (!input.effectiveResume) input.onCredentialPreflightRefused?.();
                 logger.warn('[DAEMON RUN] Connected services credential preflight failed; failing closed before spawn', {
                     agentId: input.catalogAgentId,
-                    code: credentialError.errorMessage,
+                    code: credentialError.errorCode,
+                    ...readConnectedServiceSpawnFailureLogFields(credentialError),
                 });
                 return { ok: false, result: credentialError };
             }
@@ -387,19 +455,20 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
             });
             return {
                 ok: false,
-                result: {
-                    type: 'error',
-                    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                    errorMessage: `Connected services resolution failed: ${safeResolutionFailure}`,
-                },
+                result: projectSpawnValidationFailure('connected_service_resolution_failed', `Connected services resolution failed: ${safeResolutionFailure}`),
             };
         }
         if (missingIdentityRepair) {
             try {
                 await missingIdentityRepair.persistAfterMaterialization();
             } catch (error) {
-                const cleanup = auth?.cleanupOnFailure ?? null;
-                await Promise.resolve(cleanup?.());
+                try {
+                    await auth?.cleanupOnFailure?.();
+                } catch (cleanupError) {
+                    logger.warn('[DAEMON RUN] Connected-service materialization cleanup failed after identity repair refusal', {
+                        reason: sanitizeConnectedServiceDiagnosticError(cleanupError),
+                    });
+                }
                 logger.warn('[DAEMON RUN] Failed to persist repaired connected-service materialization identity after exact existing-session materialization', {
                     reason: sanitizeConnectedServiceDiagnosticError(error),
                 });
@@ -416,25 +485,64 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         logger.warn('[DAEMON RUN] Ignoring connected-services spawn request for configured backend target');
     }
 
-    if (!auth && input.options.requesterSessionBootstrap
-        && !input.options.requesterSessionBootstrap.allowNativeAccountCredentials && input.catalogAgentId) {
-        // Provider and API-key launches still need a real isolated Agent home.
-        // This is the same native-home materializer, with no Connected Account
-        // authority or credential selection manufactured for an empty home.
+    const requiresRequesterNativeHome = Boolean(agentLaunchTarget || (input.options.requesterSessionBootstrap
+        && !input.options.requesterSessionBootstrap.allowNativeAccountCredentials));
+    const providerNativeHomeDescriptor = !auth && !requiresRequesterNativeHome && materializationIdentity
+        && input.providerMaterialization === 'spawnEnv'
+        ? await catalogEntry?.getConnectedServiceStateSharingDescriptor?.() : null;
+    const providerNativeHome = providerNativeHomeDescriptor?.providerSupportStatus === 'supported'
+        ? providerNativeHomeDescriptor.nativeHome : undefined;
+    let providerHomeSource: ProcessEnvInput | undefined;
+    if (providerNativeHome) {
+        const profileEnvironment = expandSpawnProfileEnvironment(
+            input.profileEnvironmentVariables ?? options.environmentVariables ?? {}, options.profileId, input.processEnv,
+        );
+        const homeKeys = createAllowedEnvKeySet([providerNativeHome.environmentKey]);
+        let explicitHome: string | undefined;
+        const profileEntries = Object.entries(profileEnvironment);
+        for (let index = profileEntries.length - 1; index >= 0; index -= 1) {
+            const entry = profileEntries[index];
+            if (!entry || !isAllowedEnvKey(entry[0], homeKeys)) continue;
+            explicitHome = entry[1].trim();
+            break;
+        }
+        // Keep a valid explicit home. The committed materialization identity
+        // otherwise gives the Agent the same native home after Stop.
+        if (!explicitHome || !isAbsolute(explicitHome)) {
+            providerHomeSource = stripUnsetEnvironmentVariables(
+                mergeProcessEnv({ baseEnv: input.processEnv, explicitEnv: profileEnvironment }),
+                [
+                    ...(explicitHome === undefined ? [] : [providerNativeHome.environmentKey]),
+                    ...(providerNativeHome.sourceEnvironmentKey ? [providerNativeHome.sourceEnvironmentKey] : []),
+                ],
+            );
+        }
+    }
+
+    if (!auth && input.catalogAgentId && (requiresRequesterNativeHome || providerHomeSource)) {
         try {
             const isolated = await materializeConnectedServicesForSpawn({ agentId: input.catalogAgentId,
+                ...(agentLaunchTarget ? { agentLaunchTarget } : {}),
                 materializationKey, activeServerDir: input.activeServerDir ?? configuration.activeServerDir,
                 baseDir: input.connectedServicesMaterializationBaseDir, sessionDirectory: options.directory,
-                recordsByServiceId: new Map(), allowNativeAccountState: false,
+                recordsByServiceId: new Map(), allowNativeAccountState: Boolean(providerHomeSource),
+                ...(providerHomeSource ? { processEnv: providerHomeSource, nativeHomeOnly: true, signal: input.signal } : {}),
+                ...(accountPluginSettingsSource ? { accountPluginSettingsSource } : {}),
                 ...(input.isAccountRuntimeCurrent ? { isAccountRuntimeCurrent: input.isAccountRuntimeCurrent } : {}),
-                accountSettings: input.accountSettingsSnapshot?.settings ?? null });
+                accountSettings: input.accountSettingsSnapshot?.settings
+                    ?? (providerHomeSource ? getActiveAccountSettingsSnapshot()?.settings : null) ?? null });
             if (!isolated) throw new Error('agent_native_home_unavailable');
             auth = { ...isolated, cleanupOnFailure: isolated.cleanupOnFailure ?? null,
                 cleanupOnExit: isolated.cleanupOnExit ?? null,
-                connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, qualifiedPurposeBindingSnapshot: null };
-        } catch {
-            return { ok: false, result: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                errorMessage: 'Requester Agent credential isolation unavailable' } };
+                connectedServicesBindings: (providerHomeSource && admittedBindings.data) || { v: 2, bindingsByServiceId: {} },
+                qualifiedPurposeBindingSnapshot: null };
+        } catch (error) {
+            if (providerHomeSource) {
+                return { ok: false, result: error instanceof ConnectedServiceMaterializationBlockedError
+                    ? buildConnectedServiceMaterializationSpawnErrorResult({ agentId: input.catalogAgentId, diagnostics: error.diagnostics })
+                    : projectSpawnValidationFailure('connected_service_resolution_failed', 'Agent native home unavailable') };
+            }
+            return { ok: false, result: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', 'Requester Agent credential isolation unavailable') };
         }
     }
     const effectiveBindings = auth?.connectedServicesBindings ?? options.connectedServices;
@@ -446,6 +554,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         ? resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
             agentId: input.catalogAgentId,
             bindings: effectiveBindingsV1,
+            teamCredentialBindings: options.teamCredentialBindings,
             contributions: input.pluginRuntimeRegistry.contributes,
             catalogEntry,
         })
@@ -453,6 +562,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     return {
         ok: true,
         auth,
+        ...(auth?.agentLaunchMaterials ? { agentLaunchMaterials: auth.agentLaunchMaterials } : {}),
         ...(auth?.sessionConnectedAccounts ? { sessionConnectedAccounts: auth.sessionConnectedAccounts } : {}),
         materializationIdentity,
         options: {

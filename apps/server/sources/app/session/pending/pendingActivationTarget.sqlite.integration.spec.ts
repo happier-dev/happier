@@ -3,25 +3,35 @@ import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, afterEach, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
-import { setMachineAccessGrantInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createFakeSocket } from '@/app/api/testkit/socketHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { eventRouter, type ClientConnection } from '@/app/events/eventRouter';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
-import { enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery } from './pendingMessageService';
+import { removeSessionFollowSource, setSessionFollowSource } from '@/app/session/follow/sessionFollowEdgeService';
+import { SessionFollowInputV1Schema, deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { clearSessionExplicitStopV1FromMetadata, writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, withSessionInputRequestV1,
+    withSessionInputAuthority, settleSessionInputRequestV1, settleSessionMessageProvenanceV1,
+    SESSION_MESSAGE_PROVENANCE_META_KEY, type SessionInputRequestV1, type SessionInputAdmissionReceiptV1,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from './pendingMessageService';
 import { armPendingActivationAuthorizationInTx } from './pendingActivationAuthorization';
-import { emitPendingActivationHint, loadPendingActivationPublication } from './publishPendingMutation';
+import { emitPendingActivationHint, emitPendingChanged, loadPendingActivationPublication } from './publishPendingMutation';
 
 describe('exact requester pending activation target (real SQLite)', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-requester-pending-target-', initAuth: false,
-            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_SQL_TELEMETRY: '1',
                 HAPPIER_SERVER_IDENTITY_ID: 'srv_01234567890123456789012345678901' } });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
@@ -51,9 +61,31 @@ describe('exact requester pending activation target (real SQLite)', () => {
         return { custodian, requester, session, selectedMachine, otherMachine, input, target };
     }
 
+    function protectedContent(options: Pick<SessionInputRequestV1, 'replyIntent' | 'followDeliveryV1'> = {}) {
+        const host = buildTrustedHostSessionInputAdmissionV1(options.followDeliveryV1 ? 'agent' : 'ui');
+        const request = SessionInputRequestV1Schema.parse({ ...host.request, ...options });
+        const meta = withSessionInputRequestV1({ [SESSION_MESSAGE_PROVENANCE_META_KEY]: host.provenance }, request);
+        const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'admitted original' }, meta } };
+        const finalContent = (receipt: SessionInputAdmissionReceiptV1) => ({ ...content, v: { ...content.v, meta: {
+            ...withSessionInputAuthority(meta, settleSessionInputRequestV1({ request, inputAdmissionReceipt: receipt,
+                currentSessionPermissionCeiling: 'default' })),
+            [SESSION_MESSAGE_PROVENANCE_META_KEY]: settleSessionMessageProvenanceV1({ request,
+                requestedProvenance: host.provenance, inputAdmissionReceipt: receipt }),
+        } } });
+        return { content, finalContent };
+    }
+
+    async function admittedReceipt(sessionId: string, localId: string) {
+        const original = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
+        const receipt = readStoredSessionInputAdmissionReceipt(original.inputAdmissionReceipt);
+        if (!receipt) throw new Error('Expected the input admission owner to retain its receipt');
+        return receipt;
+    }
+
     it('retains the selected second tuple and emits only a content-free exact custodian Machine hint without an Account cursor', async () => {
         const f = await fixture();
-        const result = await enqueuePendingMessage(f.input);
+        harness.resetEnv({ HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' });
+        const { result, summary: enqueueSql } = await captureSqlTelemetry(() => enqueuePendingMessage(f.input));
         expect(result).toMatchObject({ ok: true, didWrite: true });
         if (!result.ok || !('activationTarget' in result) || !result.activationTarget) throw new Error('Missing accepted activation');
         const receipt = (await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId: f.input.localId } } })).inputAdmissionReceipt;
@@ -79,9 +111,12 @@ describe('exact requester pending activation target (real SQLite)', () => {
         const custodianChanges = await db.accountChange.count({ where: { accountId: f.custodian.id } });
         try {
             for (const connection of connections) eventRouter.addConnection(connection.userId, connection);
-            await emitPendingActivationHint({ sessionId: f.session.id, changedByAccountId: f.requester.id,
-                pendingCount: result.pendingCount, pendingVersion: result.pendingVersion, recipientCursors: result.recipientCursors,
-                activationTarget: result.activationTarget });
+            const activationTarget = result.activationTarget;
+            const { summary } = await captureSqlTelemetry(() => emitPendingActivationHint({
+                sessionId: f.session.id, changedByAccountId: f.requester.id,
+                pendingCount: result.pendingCount, pendingVersion: result.pendingVersion,
+                recipientCursors: result.recipientCursors, activationTarget,
+            }));
             expect(selectedSocket.emit).toHaveBeenCalledWith('ephemeral', {
                 type: 'pending-activation-requested', target: f.target, requestId: f.input.localId,
                 requestedAt: expect.any(Number), pendingVersion: result.pendingVersion,
@@ -90,7 +125,45 @@ describe('exact requester pending activation target (real SQLite)', () => {
             expect(browserSocket.emit).not.toHaveBeenCalled();
             expect(requesterSocket.emit).not.toHaveBeenCalled();
             expect(await db.accountChange.count({ where: { accountId: f.custodian.id } })).toBe(custodianChanges);
+            expect(summary?.sqlCount).toBe(17);
+            const reads = (table: string) => enqueueSql?.sqlFingerprints
+                ?.filter(statement => statement.verb === 'SELECT' && statement.table === table)
+                .reduce((sum, statement) => sum + statement.count, 0);
+            expect([reads('Session'), reads('SessionPendingMessage')]).toEqual([7, 1]);
         } finally { for (const connection of connections) eventRouter.removeConnection(connection.userId, connection); }
+    });
+
+    it('publishes an accepted activation from one decision of its current target', async () => {
+        const f = await fixture();
+        const result = await enqueuePendingMessage(f.input);
+        if (!result.ok || !('activationTarget' in result) || !result.activationTarget) throw new Error('Missing accepted activation');
+        // Prisma's tracing helper is the client's own instrumentation boundary: every client operation passes it.
+        const operations: string[] = [];
+        const instrumented = globalThis as { PRISMA_INSTRUMENTATION?: unknown };
+        const previous = instrumented.PRISMA_INSTRUMENTATION;
+        const selectedSocket = createFakeSocket();
+        const connection: ClientConnection = { connectionType: 'machine-scoped', userId: f.custodian.id,
+            machineId: f.selectedMachine.id, socket: selectedSocket as unknown as Socket };
+        eventRouter.addConnection(connection.userId, connection);
+        instrumented.PRISMA_INSTRUMENTATION = { helper: {
+            isEnabled: () => false, getTraceParent: () => '00-10-10-00', dispatchEngineSpans: () => undefined, getActiveContext: () => undefined,
+            runInChildSpan: (options: { name?: string; attributes?: { name?: string } } | string, callback: () => unknown) => {
+                if (typeof options === 'object' && options.name === 'operation') operations.push(options.attributes?.name ?? '?');
+                return callback();
+            },
+        } };
+        try {
+            await emitPendingChanged({ sessionId: f.session.id, changedByAccountId: f.requester.id,
+                pendingCount: result.pendingCount, pendingVersion: result.pendingVersion,
+                recipientCursors: result.recipientCursors, activationTarget: result.activationTarget });
+        } finally {
+            instrumented.PRISMA_INSTRUMENTATION = previous;
+            eventRouter.removeConnection(connection.userId, connection);
+        }
+        expect(selectedSocket.emit).toHaveBeenCalledWith('ephemeral', expect.objectContaining({
+            type: 'pending-activation-requested', target: f.target, requestId: f.input.localId }));
+        // Each decision of the target reads its exact AccessKey binding once (the Machine grant currentness).
+        expect(operations.filter(name => name === 'AccessKey.findMany')).toHaveLength(1);
     });
 
     it('preserves explicit same-owner uninstalled predecessor placement without manufacturing an admitted target', async () => {
@@ -166,6 +239,175 @@ describe('exact requester pending activation target (real SQLite)', () => {
         expect(await resolveAcceptedPendingDelivery({ actorUserId: f.requester.id, sessionId: f.session.id,
             localId: f.input.localId, publisherAuthority: { ...binding, committedFence: otherCurrent.committedFence } }))
             .toMatchObject({ ok: false, error: 'forbidden' });
+    });
+
+    it.each(['before materialization', 'after materialization'] as const)(
+        'settles materialized input after Machine grant withdrawal without resending and refuses a fresh input (%s)', async withdrawal => {
+        const f = await fixture();
+        const protectedInput = protectedContent();
+        const input = { ...f.input, content: protectedInput.content };
+        expect(await enqueuePendingMessage(input)).toMatchObject({ ok: true });
+        const finalContent = protectedInput.finalContent(await admittedReceipt(f.session.id, input.localId));
+        const binding = { accountId: f.requester.id, sessionId: f.session.id, machineId: f.selectedMachine.id };
+        const presence = createSessionPublisherPresence();
+        const registered = await presence.registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the selected publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const withdraw = async () => {
+            expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: f.custodian.id,
+                machineId: f.selectedMachine.id, principal: { kind: 'account', accountId: f.requester.id } })))
+                .toMatchObject({ kind: 'removed' });
+            await db.machine.update({ where: { id: f.selectedMachine.id }, data: {
+                operationProtocolCapabilities: {}, operationProtocolCapabilitiesRevision: null,
+            } });
+        };
+        if (withdrawal === 'before materialization') await withdraw();
+        expect(await materializeNextPendingMessage({ actorUserId: f.requester.id, sessionId: f.session.id,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority }))
+            .toMatchObject({ ok: true, didMaterialize: true });
+        if (withdrawal === 'after materialization') await withdraw();
+        expect(await settlePendingInputAdmission({ actorUserId: f.requester.id, sessionId: f.session.id,
+            localId: input.localId, publisherAuthority, decision: { kind: 'admit', finalContent } }))
+            .toMatchObject({ ok: true, result: { status: 'accepted', localId: input.localId } });
+        const settle = () => resolveAcceptedPendingDelivery({ actorUserId: f.requester.id, sessionId: f.session.id,
+            localId: f.input.localId, publisherAuthority });
+        expect(await settle()).toMatchObject({ ok: true, didResolve: true });
+        expect(await settle()).toMatchObject({ ok: true, didResolve: false });
+        expect(await db.sessionMessage.count({ where: { sessionId: f.session.id, localId: f.input.localId } })).toBe(1);
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: f.session.id, localId: f.input.localId } })).toBe(0);
+        expect(await enqueuePendingMessage({ ...f.input, localId: randomUUID() })).toMatchObject({ ok: false });
+    });
+
+    it('refuses settlement by a replacement installation of the admitted publisher', async () => {
+        const f = await fixture();
+        expect(await enqueuePendingMessage(f.input)).toMatchObject({ ok: true });
+        const binding = { accountId: f.requester.id, sessionId: f.session.id, machineId: f.selectedMachine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the selected publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        expect(await materializeNextPendingMessage({ actorUserId: f.requester.id, sessionId: f.session.id,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority }))
+            .toMatchObject({ ok: true, didMaterialize: true });
+        await db.machine.update({ where: { id: f.selectedMachine.id }, data: { installationId: randomUUID() } });
+        expect(await resolveAcceptedPendingDelivery({ actorUserId: f.requester.id, sessionId: f.session.id,
+            localId: f.input.localId, publisherAuthority })).toMatchObject({ ok: false, error: 'forbidden' });
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: f.session.id, localId: f.input.localId } })).toBe(1);
+    });
+
+    it('settles an admitted human ask after its target share is withdrawn and refuses a new ask', async () => {
+        const f = await fixture();
+        const human = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const source = await db.session.create({ data: { accountId: human.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.session.id, createdByAccountId: f.requester.id,
+            accountId: human.id, accessLevel: 'edit' } });
+        const reply = { mode: 'return', humanOrigin: { sessionId: source.id } } as const;
+        await db.machine.update({ where: { id: f.selectedMachine.id }, data: { operationProtocolCapabilities: {
+            sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] },
+        } } });
+        const protectedInput = protectedContent({ replyIntent: reply });
+        const input = { ...f.input, actorUserId: human.id, reply, content: protectedInput.content };
+        expect(await enqueuePendingMessage(input)).toMatchObject({ ok: true });
+        const finalContent = protectedInput.finalContent(await admittedReceipt(f.session.id, input.localId));
+        const binding = { accountId: f.requester.id, sessionId: f.session.id, machineId: f.selectedMachine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the selected publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        expect(await materializeNextPendingMessage({ actorUserId: f.requester.id, sessionId: f.session.id,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority }))
+            .toMatchObject({ ok: true, didMaterialize: true });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: f.session.id, accountId: human.id } });
+        expect(await settlePendingInputAdmission({ actorUserId: f.requester.id, sessionId: f.session.id,
+            localId: input.localId, publisherAuthority,
+            decision: { kind: 'admit', finalContent, validation: { reply } } }))
+            .toMatchObject({ ok: true, result: { status: 'accepted', localId: input.localId } });
+        expect(await enqueuePendingMessage({ ...input, localId: randomUUID() })).toMatchObject({ ok: false });
+    });
+
+    it.each(['kept', 'removed'] as const)('reconciles a stopped receiver’s claimed Follow after its route is %s', async (route) => {
+        const f = await fixture();
+        const source = await db.session.create({ data: { accountId: f.requester.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const stopped = writeSessionExplicitStopV1ToMetadata({}, {
+            v: 1, cause: 'explicit_stop', requestId: 'receiver-stop', requestedAtMs: Date.now(),
+        });
+        await db.session.update({ where: { id: f.session.id }, data: { metadata: JSON.stringify(stopped) } });
+        const follow = { accountId: f.requester.id, sourceSessionId: source.id, destinationSessionId: f.session.id, authentication };
+        expect(await setSessionFollowSource({ ...follow, policy: { preset: 'everything' } })).toMatchObject({ ok: true });
+        const terminalAt = BigInt(Date.now());
+        const sourceTurn = { id: randomUUID(), status: 'completed' } as const;
+        await db.sessionTurn.create({ data: { sessionId: source.id, turnId: sourceTurn.id, status: sourceTurn.status,
+            startedAt: terminalAt, updatedAt: terminalAt, terminalAt } });
+        await db.session.update({ where: { id: source.id }, data: { latestTurnId: sourceTurn.id, latestTurnStatus: sourceTurn.status } });
+        const occurrences = [];
+        for (const [seq, kind, delivery] of [[1, 'update_posted', 'wake'], [2, 'message', 'next_turn']] as const) {
+            const sourceMessage = { seq, localId: randomUUID() };
+            await db.sessionMessage.create({ data: { sessionId: source.id, ...sourceMessage, messageRole: 'agent',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'source update' } } } } });
+            await db.session.update({ where: { id: source.id }, data: { seq } });
+            occurrences.push({ delivery, original: { sourceSessionId: source.id, sourceMessage }, event: { kind } });
+        }
+        occurrences.push({ delivery: 'wake', original: { sourceSessionId: source.id, sourceTurn }, event: { kind: 'finished' } });
+        const originals: { localId: string; delivery: 'wake' | 'next_turn'; finalContent: ReturnType<ReturnType<typeof protectedContent>['finalContent']> }[] = [];
+        for (const occurrence of occurrences) {
+            const followDeliveryV1 = SessionFollowInputV1Schema.parse({ v: 1, ...occurrence });
+            const protectedInput = protectedContent({ followDeliveryV1 });
+            const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: f.session.id, original: followDeliveryV1.original });
+            expect(await enqueuePendingMessage({ ...f.input, localId, followDeliveryV1,
+                requestedAction: { v: 1, kind: 'enqueue' }, followRelations: [{ relation: 'follower' }],
+                content: protectedInput.content })).toMatchObject({ ok: true });
+            originals.push({ localId, delivery: followDeliveryV1.delivery,
+                finalContent: protectedInput.finalContent(await admittedReceipt(f.session.id, localId)) });
+        }
+        const laterInput = { ...f.input, localId: randomUUID(), requestedAction: { v: 1, kind: 'enqueue' } as const };
+        expect(await enqueuePendingMessage(laterInput)).toMatchObject({ ok: true });
+        if (route === 'removed') expect(await removeSessionFollowSource(follow)).toEqual({ ok: true, value: { changed: true } });
+        await db.session.update({ where: { id: f.session.id }, data: {
+            metadata: JSON.stringify(clearSessionExplicitStopV1FromMetadata(stopped, 'receiver-stop')),
+        } });
+        const binding = { accountId: f.requester.id, sessionId: f.session.id, machineId: f.selectedMachine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the selected publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const materialize = () => materializeNextPendingMessage({ actorUserId: f.requester.id, sessionId: f.session.id,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority });
+        const reconcile = (input: { localId: string; finalContent: (typeof originals)[number]['finalContent'] }) =>
+            settlePendingInputAdmission({ actorUserId: f.requester.id, sessionId: f.session.id,
+                localId: input.localId, publisherAuthority, decision: { kind: 'admit', finalContent: input.finalContent } });
+        const accepted = (localId: string) => resolveAcceptedPendingDelivery({ actorUserId: f.requester.id,
+            sessionId: f.session.id, localId, publisherAuthority });
+        const cancellation = { ok: true, result: { status: 'rejected', code: 'session_input_cancelled' } };
+        for (const [index, original] of originals.entries()) {
+            expect(await materialize()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: original.localId } });
+            const admitted = await reconcile(original);
+            if (route === 'kept' || original.delivery === 'wake') {
+                expect(admitted).toMatchObject({ ok: true, result: { status: 'accepted', localId: original.localId } });
+            } else {
+                expect(admitted).toMatchObject(cancellation);
+            }
+            if (route === 'kept') {
+                expect(await reconcile(original)).toMatchObject({ ok: true, result: { status: 'alreadyAccepted', localId: original.localId } });
+                return;
+            }
+            expect(await reconcile(original)).toMatchObject({ ...cancellation, pendingCount: 3 - index });
+            const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+                sessionId: f.session.id, localId: original.localId,
+            } } });
+            expect(row).toMatchObject({ status: 'discarded', discardedReason: 'session_input_cancelled' });
+            expect(await reconcile(original)).toMatchObject({ ...cancellation, pendingCount: 3 - index });
+            const replayedRow = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+                sessionId: f.session.id, localId: original.localId,
+            } } });
+            expect(replayedRow.updatedAt).toEqual(row.updatedAt);
+        }
+        expect(await materialize()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: laterInput.localId } });
+        expect(await accepted(laterInput.localId)).toMatchObject({ ok: true, didResolve: true });
+        expect(await accepted(laterInput.localId)).toMatchObject({ ok: true, didResolve: false });
+        expect(await materialize()).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 0 });
+        expect(await db.sessionMessage.count({ where: { sessionId: f.session.id, localId: laterInput.localId } })).toBe(1);
     });
 
     it('keeps target-less predecessor input from becoming foreign publisher authority', async () => {

@@ -1,6 +1,7 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { ReviewCommentPublicationPlanV1 } from '@happier-dev/plugin-sdk/reviews';
+import type { ReviewCommentClaimPublicationDispatchResponseV1, ReviewCommentPublicationPlanV1, ReviewCommentPublicationResultV1 } from '@happier-dev/plugin-sdk/reviews';
 import type { TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it } from 'vitest';
 
@@ -187,7 +188,10 @@ function harness(input: Readonly<{
   pullRequests?: readonly unknown[];
   threadReads?: readonly unknown[];
   claimDisposition?: 'dispatch' | 'reconcile';
+  priorResult?: ReviewCommentPublicationResultV1;
+  entryInstructions?: Readonly<ReviewCommentClaimPublicationDispatchResponseV1['instructions']['entries']>;
   settlementError?: Error;
+  claimError?: Error;
   respond?: (request: Captured) => Reply | undefined;
 }>) {
   const requests: Captured[] = [];
@@ -233,6 +237,7 @@ function harness(input: Readonly<{
           && actionInput.settlement !== undefined) {
           throw input.settlementError;
         }
+        if (input.claimError !== undefined) throw input.claimError;
         const candidate = actionInput as ReviewCommentPublicationPlanV1;
         const disposition = input.claimDisposition ?? 'dispatch';
         return {
@@ -247,10 +252,10 @@ function harness(input: Readonly<{
             ? null
             : { publicationCorrelationId: VERDICT_CORRELATION },
           instructions: {
-            entries: candidate.entries.map(() => disposition),
+            entries: input.entryInstructions ?? candidate.entries.map((_entry, index) => input.priorResult?.entries[index]?.outcome.kind === 'published' ? 'confirmed' : disposition),
             verdict: candidate.verdict === null ? null : disposition,
           },
-          priorResult: null,
+          priorResult: input.priorResult ?? null,
         };
       },
     },
@@ -316,6 +321,90 @@ const threadWrites = (requests: readonly Captured[]) =>
     && new URL(candidate.url).pathname.toLowerCase().includes('/threads'));
 
 describe('Azure DevOps Reviews publication', () => {
+
+  it.each([
+    { landed: false, summary: false },
+    { landed: true, summary: false },
+    { landed: false, summary: true },
+  ])('honors a mixed reconcile entry and dispatch verdict with marker=$landed summary=$summary', async ({ landed, summary: summaryEntryKind }) => {
+    const original = summaryEntryKind ? summaryEntry('comment-1') : entry('comment-1');
+    const publicationPlan = plan({
+      entries: [{ ...original, snapshot: { ...original.snapshot, commitSha: ADVANCED_HEAD } }],
+      verdict: { kind: 'comment', body: 'Review summary' },
+    });
+    const existing = landed ? [thread(70, [{ id: 71, content: marker('A'.repeat(43)) }])] : [];
+    const summary = thread(900, [{ id: 901, content: verdictMarker() }]);
+    const { context, requests, claimedPlans } = harness({
+      entryInstructions: ['reconcile'],
+      threadReads: [{ value: existing }, { value: existing }, { value: [...existing, summary] }],
+    });
+    const expected = {
+      entries: [{ outcome: landed ? { kind: 'published', externalRef: '70:71' } : { kind: 'uncertain' } }],
+      verdict: { outcome: { kind: 'published', externalRef: '900:901' } },
+    };
+    await expect(submitAzureDevOpsPullRequestReview(request(publicationPlan), context)).resolves.toMatchObject({ kind: 'settled', publication: expected });
+    expect(claimedPlans.at(-1)).toMatchObject({ settlement: { result: expected } });
+    expect(providerWrites(requests)).toHaveLength(1);
+    expect(threadWrites(requests)[0]?.body).toMatchObject({ comments: [{ content: `Review summary\n\n${verdictMarker()}` }] });
+  });
+
+  it.each(['dispatch', 'reconcile'] as const)('preserves a confirmed %s receipt when its snapshot no longer projects', async (claimDisposition) => {
+    const staleEntry = (id: string) => {
+      const original = entry(id);
+      return { ...original, snapshot: { ...original.snapshot, commitSha: ADVANCED_HEAD } };
+    };
+    const entries = [staleEntry('comment-1'), ...(claimDisposition === 'dispatch' ? [staleEntry('comment-2')] : [])];
+    const publicationPlan = plan({ entries });
+    const priorResult: ReviewCommentPublicationResultV1 = {
+      publicationPlanId: PLAN_ID,
+      entries: entries.map((candidate, index) => ({
+        happierCommentId: candidate.happierCommentId,
+        publicationCorrelationId: String.fromCharCode(65 + index).repeat(43),
+        outcome: index === 0 ? { kind: 'published', externalRef: '70:71' } : { kind: 'skippedPriorFailure' },
+      })),
+      verdict: { kind: 'notRequested' },
+    };
+    const expected = {
+      ...priorResult,
+      entries: priorResult.entries.map((candidate, index) => index === 0 ? candidate : {
+        ...candidate, outcome: { kind: 'failed', code: 'anchor_unresolvable' },
+      }),
+    };
+    const { context, requests, claimedPlans } = harness({ claimDisposition, priorResult });
+    await expect(submitAzureDevOpsPullRequestReview(request(publicationPlan), context)).resolves.toMatchObject({ kind: 'settled', publication: expected });
+    expect(claimedPlans.at(-1)).toMatchObject({ settlement: { result: expected } });
+    expect(providerWrites(requests)).toHaveLength(0);
+  });
+
+  it.each(['inline', 'summary'] as const)('durably fails a fresh unresolvable %s snapshot without provider writes', async (kind) => {
+    const original = kind === 'inline' ? entry('comment-1') : summaryEntry('comment-1');
+    const publicationPlan = plan({
+      entries: [{ ...original, snapshot: { ...original.snapshot, commitSha: ADVANCED_HEAD } }],
+      verdict: kind === 'summary' ? { kind: 'comment', body: 'Summary' } : null,
+    });
+    const { context, requests, claimedPlans } = harness({});
+    await expect(submitAzureDevOpsPullRequestReview(request(publicationPlan), context)).resolves.toMatchObject({
+      kind: 'settled', publication: { entries: [{ outcome: { kind: 'failed', code: 'anchor_unresolvable' } }] },
+    });
+    expect(claimedPlans.at(-1)).toMatchObject({ settlement: { result: { entries: [{ outcome: { kind: 'failed', code: 'anchor_unresolvable' } }] } } });
+    expect(providerWrites(requests)).toHaveLength(0);
+  });
+
+  it.each(['claim', 'settlement'] as const)('retains typed %s failure identity beside publication truth', async (phase) => {
+    const error = new PluginError({ code: 'review_claim_denied', retryable: false, details: { requestId: 'request-azure-publication' } });
+    const landed = { value: [thread(70, [{ id: 71, content: marker('A'.repeat(43)) }])] };
+    const { context, requests } = harness({ threadReads: [landed], ...(phase === 'claim' ? { claimError: error } : { settlementError: error }) });
+    const publication = submitAzureDevOpsPullRequestReview(request(plan()), context);
+    if (phase === 'claim') {
+      await expect(publication).rejects.toMatchObject({ code: error.code, details: { requestId: 'request-azure-publication' } });
+      return;
+    }
+    const result = AzureReviewPublicationResultV1Schema.parse(await publication);
+    expect(result).toMatchObject({ kind: 'settled', failure: { code: error.code, requestId: 'request-azure-publication' } });
+    if (phase === 'settlement') expect(result).toMatchObject({ publication: { entries: [{ outcome: { kind: 'published', externalRef: '70:71' } }] } });
+    expect(threadWrites(requests)).toHaveLength(0);
+  });
+
   it.each([
     ['provider', { providerId: 'github' }],
     ['account', { configuredAccountId: 'account-2' }],
@@ -351,7 +440,6 @@ describe('Azure DevOps Reviews publication', () => {
   it('treats a malformed raw thread row as incomplete reconciliation and never risks a duplicate', async () => {
     const { context, requests } = harness({
       threadReads: [
-        { value: [] },
         { value: [{ id: 'not-an-integer', comments: [{ id: 4, content: 'possibly the marker' }] }] },
       ],
     });
@@ -368,9 +456,8 @@ describe('Azure DevOps Reviews publication', () => {
   });
 
   it('keeps confirmed effects and still rereads when the canonical settlement fails', async () => {
-    const landed = { value: [thread(70, [{ id: 71, content: marker('A'.repeat(43)) }])] };
     const { context, requests } = harness({
-      threadReads: [{ value: [] }, { value: [] }, landed],
+      threadReads: [{ value: [] }],
       settlementError: new Error('canonical settlement unavailable'),
     });
 
@@ -378,12 +465,12 @@ describe('Azure DevOps Reviews publication', () => {
       await submitAzureDevOpsPullRequestReview(request(plan()), context),
     );
 
-    // The comment is on the pull request and the marker reread proved it. Losing that result
+    // The comment is on the pull request and Azure's 201 response proved it. Losing that result
     // because Happier's own settlement call failed would report a published comment as nothing
     // at all, and would skip the mandatory post-mutation observation entirely.
     expect(result).toMatchObject({
       kind: 'settled',
-      publication: { entries: [{ outcome: { kind: 'published', externalRef: '70:71' } }] },
+      publication: { entries: [{ outcome: { kind: 'published', externalRef: '900:901' } }] },
       failure: { code: 'azure-devops/publication-settlement-unconfirmed' },
     });
     expect(threadWrites(requests)).toHaveLength(1);
@@ -425,7 +512,7 @@ describe('Azure DevOps Reviews publication', () => {
         ? plan()
         : plan({ entries: [], verdict: { kind: 'comment', body: 'Summary' } });
       const { context, requests } = harness({
-        threadReads: [{ value: [] }, duplicates],
+        threadReads: [duplicates],
       });
 
       const result = AzureReviewPublicationResultV1Schema.parse(
@@ -446,7 +533,7 @@ describe('Azure DevOps Reviews publication', () => {
       thread(72, [{ id: 73, content: exactMarker }]),
     ] };
     const { context, requests } = harness({
-      threadReads: [{ value: [] }, { value: [] }, duplicates],
+      threadReads: [{ value: [] }, duplicates],
       respond: ({ method, url }) => method === 'POST'
         && new URL(url).pathname.toLowerCase().endsWith('/threads')
         ? { status: 422, body: { message: 'The anchor was rejected.' } }
@@ -501,12 +588,8 @@ describe('Azure DevOps Reviews publication', () => {
         comments: [{ isDeleted: true, id: 'malformed-deleted-comment', content: exactMarker }],
       },
     ] };
-    const landed = { value: [
-      ...deletedOnly.value,
-      thread(70, [{ id: 71, content: exactMarker }]),
-    ] };
     const { context, requests } = harness({
-      threadReads: [deletedOnly, deletedOnly, landed],
+      threadReads: [deletedOnly],
     });
 
     const result = AzureReviewPublicationResultV1Schema.parse(
@@ -515,7 +598,7 @@ describe('Azure DevOps Reviews publication', () => {
 
     expect(result).toMatchObject({
       kind: 'settled',
-      publication: { entries: [{ outcome: { kind: 'published', externalRef: '70:71' } }] },
+      publication: { entries: [{ outcome: { kind: 'published', externalRef: '900:901' } }] },
     });
     expect(threadWrites(requests)).toHaveLength(1);
   });
@@ -605,18 +688,12 @@ describe('Azure DevOps Reviews publication', () => {
     });
   });
 
-  it('stops before the next effect when the head moves after the claim and published prefix', async () => {
-    const firstMarker = marker('A'.repeat(43));
-    const firstLanded = { value: [thread(100, [{ id: 101, content: firstMarker }])] };
-    const { context, requests } = harness({
+  it('rejects a moved head after multi-page anchor reads before consuming the canonical claim', async () => {
+    const { context, requests, claimedPlans } = harness({
       pullRequests: [
         pullRequest(),
-        pullRequest(),
-        pullRequest(),
-        pullRequest({ lastMergeSourceCommit: { commitId: ADVANCED_HEAD } }),
         pullRequest({ lastMergeSourceCommit: { commitId: ADVANCED_HEAD } }),
       ],
-      threadReads: [{ value: [] }, { value: [] }, firstLanded, firstLanded],
     });
 
     const result = AzureReviewPublicationResultV1Schema.parse(
@@ -627,19 +704,11 @@ describe('Azure DevOps Reviews publication', () => {
     );
 
     expect(result).toMatchObject({
-      kind: 'settled',
-      publication: {
-        entries: [
-          { happierCommentId: 'comment-1', outcome: { kind: 'published' } },
-          {
-            happierCommentId: 'comment-2',
-            outcome: { kind: 'failed', code: 'azure-devops/review-head-advanced' },
-          },
-        ],
-        verdict: { outcome: { kind: 'skippedPriorFailure' } },
-      },
+      kind: 'rejected',
+      reason: 'head-advanced',
     });
-    expect(threadWrites(requests)).toHaveLength(1);
+    expect(claimedPlans).toHaveLength(0);
+    expect(threadWrites(requests)).toHaveLength(0);
   });
 
   it('folds diff-less entries into one verdict summary in plan order while publishing inline entries first', async () => {
@@ -649,26 +718,22 @@ describe('Azure DevOps Reviews publication', () => {
       summaryEntry('run-summary', 'run'),
       summaryEntry('finding-summary', 'finding'),
     ];
-    const inlineMarker = marker('B'.repeat(43));
     const summaryContent = [
       entries[0]!.body, marker('A'.repeat(43)),
       entries[2]!.body, marker('C'.repeat(43)),
       entries[3]!.body, marker('D'.repeat(43)),
       'Overall summary', verdictMarker(),
     ].join('\n\n');
-    const inlineLanded = { value: [thread(100, [{ id: 101, content: inlineMarker }])] };
-    const allLanded = { value: [
-      thread(100, [{ id: 101, content: inlineMarker }]),
-      thread(110, [{ id: 111, content: summaryContent }]),
-    ] };
+    let post = 0;
     const { context, requests } = harness({
-      threadReads: [
-        { value: [] },
-        { value: [] },
-        inlineLanded,
-        inlineLanded,
-        allLanded,
-      ],
+      threadReads: [{ value: [] }],
+      respond: ({ method, url }) => {
+        if (method !== 'POST' || !new URL(url).pathname.toLowerCase().endsWith('/threads')) return undefined;
+        post += 1;
+        return post === 1
+          ? { status: 201, body: { id: 100, comments: [{ id: 101 }] } }
+          : { status: 201, body: { id: 110, comments: [{ id: 111 }] } };
+      },
     });
 
     const result = AzureReviewPublicationResultV1Schema.parse(
@@ -714,9 +779,8 @@ describe('Azure DevOps Reviews publication', () => {
       'Body folder-summary', marker('A'.repeat(43)),
       'Overall summary', verdictMarker(),
     ].join('\n\n');
-    const landed = { value: [thread(110, [{ id: 111, content: exactSummary }])] };
     const { context, requests } = harness({
-      threadReads: [{ value: [] }, { value: [] }, landed],
+      threadReads: [{ value: [] }],
     });
 
     const result = AzureReviewPublicationResultV1Schema.parse(
@@ -729,8 +793,8 @@ describe('Azure DevOps Reviews publication', () => {
     expect(result).toMatchObject({
       kind: 'settled',
       publication: {
-        entries: [{ outcome: { kind: 'published', externalRef: '110:111' } }],
-        verdict: { outcome: { kind: 'published', externalRef: '110:111' } },
+        entries: [{ outcome: { kind: 'published', externalRef: '900:901' } }],
+        verdict: { outcome: { kind: 'published', externalRef: '900:901' } },
       },
     });
     expect(threadWrites(requests)).toHaveLength(1);
@@ -769,8 +833,8 @@ describe('Azure DevOps Reviews publication', () => {
       await submitAzureDevOpsPullRequestReview(request(plan()), context),
     );
 
-    expect(result).toMatchObject({ kind: 'rejected', reason: 'unsupported-anchor' });
-    expect(claimedPlans).toHaveLength(0);
+    expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'failed', code: 'anchor_unresolvable' } }] } });
+    expect(claimedPlans.at(-1)).toMatchObject({ settlement: { result: { entries: [{ outcome: { kind: 'failed', code: 'anchor_unresolvable' } }] } } });
     expect(providerWrites(requests)).toHaveLength(0);
     expect(requests.some(({ url }) => new URL(url).pathname.toLowerCase().includes('/iterations')))
       .toBe(false);
@@ -856,15 +920,9 @@ describe('Azure DevOps Reviews publication', () => {
         entries: [replyEntry],
         verdict: null,
       });
-      const landed = { value: [thread(7, [
-        { id: 11, content: 'Parent' },
-        { id: 12, content: marker('A'.repeat(43)) },
-      ])] };
       const { context, requests } = harness({
         threadReads: [
           { value: [thread(7, [{ id: 11, content: 'Parent' }])] },
-          { value: [thread(7, [{ id: 11, content: 'Parent' }])] },
-          landed,
         ],
       });
 
@@ -879,7 +937,7 @@ describe('Azure DevOps Reviews publication', () => {
       expect(result).toMatchObject({
         kind: 'settled',
         publication: {
-          entries: [{ outcome: { kind: 'published', externalRef: '7:12' } }],
+          entries: [{ outcome: { kind: 'published', externalRef: '7:902' } }],
           verdict: { kind: 'notRequested' },
         },
       });
@@ -903,14 +961,7 @@ describe('Azure DevOps Reviews publication', () => {
       thread(7, [{ id: 11, content: 'Parent' }]),
       thread(8, [{ id: 81, content: exactMarker }]),
     ] };
-    const after = { value: [
-      thread(7, [
-        { id: 11, content: 'Parent' },
-        { id: 12, content: exactMarker },
-      ]),
-      thread(8, [{ id: 81, content: exactMarker }]),
-    ] };
-    const { context, requests } = harness({ threadReads: [before, before, after] });
+    const { context, requests } = harness({ threadReads: [before] });
 
     const result = AzureReviewPublicationResultV1Schema.parse(
       await replyAzureDevOpsPullRequestThread({
@@ -922,7 +973,7 @@ describe('Azure DevOps Reviews publication', () => {
 
     expect(result).toMatchObject({
       kind: 'settled',
-      publication: { entries: [{ outcome: { kind: 'published', externalRef: '7:12' } }] },
+      publication: { entries: [{ outcome: { kind: 'published', externalRef: '7:902' } }] },
     });
     expect(threadWrites(requests)).toHaveLength(1);
   });
@@ -984,7 +1035,7 @@ describe('Azure DevOps Reviews publication', () => {
       const { context, requests } = harness({
         claimDisposition: disposition,
         threadReads: disposition === 'dispatch'
-          ? [{ value: [] }, { value: [] }, landed]
+          ? [{ value: [] }]
           : [landed],
       });
 
@@ -997,7 +1048,7 @@ describe('Azure DevOps Reviews publication', () => {
 
       expect(result).toMatchObject({
         kind: 'settled',
-        publication: { verdict: { outcome: { kind: 'published', externalRef: '80:81' } } },
+        publication: { verdict: { outcome: { kind: 'published', externalRef: disposition === 'dispatch' ? '900:901' : '80:81' } } },
       });
       expect(requests.filter((candidate) => candidate.method === 'PUT')).toHaveLength(0);
       expect(threadWrites(requests)).toHaveLength(disposition === 'dispatch' ? 1 : 0);
@@ -1011,9 +1062,8 @@ describe('Azure DevOps Reviews publication', () => {
     'publishes the marker-bearing summary before the markerless %s vote and settles synchronous acceptance',
     async (kind, vote) => {
       const exactMarker = verdictMarker();
-      const landed = { value: [thread(90, [{ id: 91, content: `Summary\n\n${exactMarker}` }])] };
       const { context, requests, claimedPlans } = harness({
-        threadReads: [{ value: [] }, { value: [] }, landed],
+        threadReads: [{ value: [] }],
       });
 
       const result = AzureReviewPublicationResultV1Schema.parse(
@@ -1025,7 +1075,7 @@ describe('Azure DevOps Reviews publication', () => {
 
       expect(result).toMatchObject({
         kind: 'settled',
-        publication: { verdict: { outcome: { kind: 'published', externalRef: '90:91' } } },
+        publication: { verdict: { outcome: { kind: 'published', externalRef: '900:901' } } },
       });
       expect(claimedPlans).toHaveLength(2);
       expect(providerWrites(requests).map(({ method }) => method)).toEqual(['POST', 'PUT']);
@@ -1037,15 +1087,12 @@ describe('Azure DevOps Reviews publication', () => {
   );
 
   it('keeps an answer-lost vote uncertain even when the final authoritative read shows that vote', async () => {
-    const exactMarker = verdictMarker();
-    const landed = { value: [thread(90, [{ id: 91, content: `Summary\n\n${exactMarker}` }])] };
     const { context, requests } = harness({
       pullRequests: [
         pullRequest(),
-        pullRequest(),
         pullRequest({ reviewers: [{ id: VIEWER_ID, vote: 10 }] }),
       ],
-      threadReads: [{ value: [] }, { value: [] }, landed],
+      threadReads: [{ value: [] }],
       respond: ({ method, url }) => method === 'PUT'
         && new URL(url).pathname.toLowerCase().includes('/reviewers/')
         ? { status: 503, body: { message: 'answer lost after vote dispatch' } }
@@ -1061,7 +1108,7 @@ describe('Azure DevOps Reviews publication', () => {
 
     expect(result).toMatchObject({
       kind: 'settled',
-      publication: { verdict: { outcome: { kind: 'uncertain', externalRef: '90:91' } } },
+      publication: { verdict: { outcome: { kind: 'uncertain', externalRef: '900:901' } } },
       observation: { kind: 'present' },
     });
     expect(providerWrites(requests).map(({ method }) => method)).toEqual(['POST', 'PUT']);
@@ -1073,7 +1120,7 @@ describe('Azure DevOps Reviews publication', () => {
     const { context, requests } = harness({
       claimDisposition: 'reconcile',
       pullRequests: [pullRequest({ reviewers: [{ id: VIEWER_ID, vote: 10 }] })],
-      threadReads: [landed, landed],
+      threadReads: [landed],
     });
 
     const result = AzureReviewPublicationResultV1Schema.parse(
@@ -1091,10 +1138,8 @@ describe('Azure DevOps Reviews publication', () => {
   });
 
   it('preserves the confirmed summary ref on a failed vote without enumerable undefined fields', async () => {
-    const exactMarker = verdictMarker();
-    const landed = { value: [thread(90, [{ id: 91, content: `Summary\n\n${exactMarker}` }])] };
     const { context } = harness({
-      threadReads: [{ value: [] }, { value: [] }, landed],
+      threadReads: [{ value: [] }],
       respond: ({ method, url }) => method === 'PUT'
         && new URL(url).pathname.toLowerCase().includes('/reviewers/')
         ? { status: 422, body: {} }
@@ -1112,7 +1157,7 @@ describe('Azure DevOps Reviews publication', () => {
       throw new Error('failed vote must settle its canonical verdict result');
     }
     expect(result.publication.verdict.outcome).toMatchObject({
-      kind: 'failed', externalRef: '90:91',
+      kind: 'failed', externalRef: '900:901',
     });
     expect(Object.values(result.publication.verdict.outcome)).not.toContain(undefined);
   });
@@ -1147,5 +1192,82 @@ describe('Azure DevOps Reviews publication', () => {
         && new URL(url).pathname.toLowerCase().endsWith('/threads')),
     );
     expect(threadWrites(requests)).toHaveLength(1);
+  });
+
+  it('publishes 10 inline comments + approve verdict with one thread read, single admission, and overlapped settlement/observation', async () => {
+    const entries = Array.from({ length: 10 }, (_, index) => entry(`comment-${index + 1}`));
+    let nextThreadId = 500;
+    let voteSent = false;
+    const { context, requests } = harness({
+      respond: ({ method, url }) => {
+        const path = new URL(url).pathname.toLowerCase();
+        if (method === 'POST' && path.endsWith('/threads')) {
+          nextThreadId += 1;
+          return { status: 201, body: { id: nextThreadId, comments: [{ id: 1 }] } };
+        }
+        if (method === 'PUT' && path.includes('/reviewers/')) {
+          voteSent = true;
+          return { body: { id: VIEWER_ID, vote: 10 } };
+        }
+        return undefined;
+      },
+    });
+    const actions = context.services.actions;
+    const executeAction = actions.execute.bind(actions);
+    const http = context.services.http;
+    const requestHttp = http.request.bind(http);
+    let activeFinalize = 0;
+    let peakFinalize = 0;
+    Object.assign(actions, {
+      async execute(...args: Parameters<typeof executeAction>) {
+        const settling = typeof args[1] === 'object' && args[1] !== null && 'settlement' in args[1];
+        if (settling) peakFinalize = Math.max(peakFinalize, ++activeFinalize);
+        try {
+          if (settling) await Promise.resolve();
+          return await executeAction(...args);
+        } finally {
+          if (settling) activeFinalize -= 1;
+        }
+      },
+    });
+    Object.assign(http, {
+      async request(...args: Parameters<typeof requestHttp>) {
+        const path = new URL(args[0].url).pathname.toLowerCase();
+        const finalObserve = (args[0].method ?? 'GET') === 'GET'
+          && path.endsWith(`/pullrequests/${String(PULL_REQUEST_ID)}`)
+          && voteSent;
+        if (finalObserve) peakFinalize = Math.max(peakFinalize, ++activeFinalize);
+        try {
+          if (finalObserve) await Promise.resolve();
+          return await requestHttp(...args);
+        } finally {
+          if (finalObserve) activeFinalize -= 1;
+        }
+      },
+    });
+
+    const result = AzureReviewPublicationResultV1Schema.parse(
+      await submitAzureDevOpsPullRequestReview(request(plan({
+        entries,
+        verdict: { kind: 'approve', body: 'Approved.' },
+      })), context),
+    );
+
+    expect(result).toMatchObject({
+      kind: 'settled',
+      publication: {
+        entries: entries.map((_entry, index) => ({ outcome: { kind: 'published', externalRef: `${501 + index}:1` } })),
+        verdict: { outcome: { kind: 'published', externalRef: '511:1' } },
+      },
+    });
+    const threadGets = requests.filter(({ method, url }) => method === 'GET'
+      && new URL(url).pathname.toLowerCase().endsWith(`/pullrequests/${String(PULL_REQUEST_ID)}/threads`));
+    const prGets = requests.filter(({ method, url }) => method === 'GET'
+      && new URL(url).pathname.toLowerCase().endsWith(`/pullrequests/${String(PULL_REQUEST_ID)}`));
+    const nonConnectionRequests = requests.filter(({ url }) => !new URL(url).pathname.toLowerCase().endsWith('/_apis/connectiondata'));
+    expect(threadGets).toHaveLength(1);
+    expect(prGets).toHaveLength(3);
+    expect(nonConnectionRequests).toHaveLength(18);
+    expect(peakFinalize).toBe(2);
   });
 });

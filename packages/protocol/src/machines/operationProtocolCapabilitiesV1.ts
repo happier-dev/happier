@@ -1,20 +1,41 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { IrohEndpointDescriptorV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '../account/encryptionMode.js';
+import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
-export const MachineOperationProtocolVersionsV1Schema = lazyZodSchema(() => z.readonly(z
-  .tuple([z.literal(1)])));
+import {
+  MachineOperationProtocolCapabilityV1Schema,
+  MachineOperationProtocolVersionsV1Schema,
+  MachineSessionSpawnProtocolCapabilityV1Schema,
+  type MachineOperationProtocolCapabilityV1,
+} from './operationProtocolCapabilityPrimitivesV1.js';
+export {
+  MachineOperationProtocolCapabilityV1Schema,
+  MachineOperationProtocolVersionsV1Schema,
+  MachineSessionSpawnProtocolCapabilityV1Schema,
+  type MachineOperationProtocolCapabilityV1,
+} from './operationProtocolCapabilityPrimitivesV1.js';
 
-export const MachineOperationProtocolCapabilityV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
-    protocolVersions: MachineOperationProtocolVersionsV1Schema,
-  })));
+const MachineProviderBrokerOperationProtocolCapabilitySchema = lazyZodSchema(() => z.readonly(z.strictObject({
+  protocolVersions: z.union([
+    MachineOperationProtocolVersionsV1Schema,
+    z.readonly(z.tuple([z.literal(1), z.literal(3)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(4)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(4)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(3), z.literal(4)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(2)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
+  ]),
+})));
 
-const MachineOperationProtocolCapabilityThroughV2Schema = lazyZodSchema(() => z.readonly(z.strictObject({
+const MachineSessionInputAdmissionCapabilitySchema = lazyZodSchema(() => z.readonly(z.strictObject({
   protocolVersions: z.union([
     MachineOperationProtocolVersionsV1Schema,
     z.readonly(z.tuple([z.literal(1), z.literal(2)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
   ]),
 })));
 
@@ -28,12 +49,17 @@ export const MachineIrohEndpointCapabilityV1Schema = lazyZodSchema(() => z.reado
     protocolVersions: MachineOperationProtocolVersionsV1Schema,
   }))));
 
-export const MachineOperationProtocolCapabilitiesV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
-    sessionInputAdmission: z.optional(MachineOperationProtocolCapabilityThroughV2Schema),
+const MachineEnrollmentRecoverySchema = lazyZodSchema(() => z.nullable(z.literal(ACCOUNT_MODE_DOWNGRADE_UNVERIFIED)));
+
+const MachineOperationProtocolCapabilitiesV1ObjectSchema = lazyZodSchema(() => z.strictObject({
+    // Installed ingress enforces the admitted requester's execution/file boundary
+    // or refuses before effects. This is not native setup/effectiveness evidence.
+    requesterExecutionIsolation: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    sessionInputAdmission: z.optional(MachineSessionInputAdmissionCapabilitySchema),
     sessionMessageReply: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Published only once the admitted host can open B witnesses and release held Pending input.
     sessionPendingResetStart: z.optional(MachineOperationProtocolCapabilityV1Schema),
-    sessionSpawn: z.optional(MachineOperationProtocolCapabilityThroughV2Schema),
+    sessionSpawn: z.optional(MachineSessionSpawnProtocolCapabilityV1Schema),
     sessionSpawnPlacementOrigin: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionSpawnAuthoringOrigin: z.optional(MachineOperationProtocolCapabilityV1Schema),
     pluginWebhookClaim: z.optional(MachineOperationProtocolCapabilityV1Schema),
@@ -43,7 +69,7 @@ export const MachineOperationProtocolCapabilitiesV1Schema = lazyZodSchema(() => 
     localServicePreviewNativeAccess: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // This declares the broker application ingress, not source/resource readiness.
     // Daemons publish it only after handler registration and Home support negotiation.
-    providerBrokerIngress: z.optional(MachineOperationProtocolCapabilityThroughV2Schema),
+    providerBrokerIngress: z.optional(MachineProviderBrokerOperationProtocolCapabilitySchema),
     // Bounded finite-transfer RPC ingress. A host publishes it only after those
     // handlers are installed, which is what lets a client that has no daemon
     // state at all — an ephemeral Session Runner — still be reachable for
@@ -52,26 +78,44 @@ export const MachineOperationProtocolCapabilitiesV1Schema = lazyZodSchema(() => 
     // Finite Project execution support is installed-handler-backed, independently
     // of user accepting policy and current queue capacity.
     projectFiniteExecution: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    // Authentication and control RPC family backed by an attached daemon runtime.
+    connectedAccountAuthentication: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    // Capture index projections accept the caller's viewport-derived page limit.
+    scmComparisonIndexPaging: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    // Live status projections accept the caller's viewport-derived page limit.
+    scmStatusSnapshotPaging: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Host-owned optional context composition. Wake is deliberately absent
     // until the centralized context-only producer exists.
     sessionFollow: z.optional(z.readonly(z.strictObject({
       contextV1: z.literal(true),
       wakeOnHumanChangeV1: z.optional(z.literal(true)),
     }))),
-  })));
+    // The installed daemon's Account-mode refusal. Null records recovery; absent means unobserved.
+    enrollmentRecovery: z.optional(MachineEnrollmentRecoverySchema),
+  }));
 
-/** Retained Machine reads strip extras; publication and events stay strict. */
+export const MachineOperationProtocolCapabilitiesV1Schema = defineStoredReadProjection(
+  lazyZodSchema(() => z.readonly(MachineOperationProtocolCapabilitiesV1ObjectSchema)),
+  () => {
+    const shape = MachineOperationProtocolCapabilitiesV1ObjectSchema.shape;
+    // Every optional leaf retains its own value validation. A newer or malformed
+    // leaf supplies no support, without withdrawing independently valid siblings.
+    const readShape = Object.fromEntries(Object.entries(shape).map(([name, schema]) => [
+      name, z.catch(createStoredReadSchema(schema), undefined),
+    ])) as { [K in keyof typeof shape]: z.ZodMiniCatch<(typeof shape)[K]> };
+    return z.readonly(z.object(readShape));
+  },
+);
+
+/** Retained reads strip extras and isolate invalid leaves; writes stay strict. */
 export const MachineOperationProtocolCapabilitiesV1StoredReadSchema = createStoredReadSchema(
   MachineOperationProtocolCapabilitiesV1Schema,
 );
 
-export type MachineOperationProtocolCapabilityV1 = z.infer<
-  typeof MachineOperationProtocolCapabilityV1Schema
->;
 export type MachineOperationProtocolCapabilitiesV1 = z.infer<
   typeof MachineOperationProtocolCapabilitiesV1Schema
 >;
-export type MachineOperationProtocolCapabilityNameV1 = keyof MachineOperationProtocolCapabilitiesV1;
+export type MachineOperationProtocolCapabilityNameV1 = Exclude<keyof MachineOperationProtocolCapabilitiesV1, 'enrollmentRecovery'>;
 export type MachineIrohEndpointAuthorityV1 = Readonly<{
   endpointId: string;
   relayUrls?: readonly string[];
@@ -83,10 +127,12 @@ export type MachineIrohEndpointAuthorityV1 = Readonly<{
 export function readMachineIrohEndpointAuthorityV1(input: Readonly<{
   capabilities: unknown;
   revision: unknown;
+  requiredCapability?: MachineOperationProtocolCapabilityNameV1;
 }>): MachineIrohEndpointAuthorityV1 | null {
   const capabilities = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(input.capabilities);
   if (
     !capabilities.success
+    || (input.requiredCapability !== undefined && !capabilities.data[input.requiredCapability])
     || !Number.isInteger(input.revision)
     || (input.revision as number) < 1
     || !capabilities.data.irohMachineEndpoint
@@ -120,12 +166,23 @@ const MachineOperationProtocolCapabilityMachineIdSchema = lazyZodSchema(() => z
  */
 export const MachineUpdateOperationProtocolCapabilitiesRequestV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
     machineId: z.optional(MachineOperationProtocolCapabilityMachineIdSchema),
-    capabilities: MachineOperationProtocolCapabilitiesV1Schema,
+    capabilities: z.readonly(z.omit(MachineOperationProtocolCapabilitiesV1ObjectSchema, { enrollmentRecovery: true })),
   })));
 
 export type MachineUpdateOperationProtocolCapabilitiesRequestV1 = z.infer<
   typeof MachineUpdateOperationProtocolCapabilitiesRequestV1Schema
 >;
+
+/** The recovery observation has its own write arm, independent of handler registration. */
+export const MachineRuntimeFactsPublicationRequestV1Schema = lazyZodSchema(() => z.union([
+  MachineUpdateOperationProtocolCapabilitiesRequestV1Schema,
+  z.readonly(z.strictObject({
+    machineId: z.optional(MachineOperationProtocolCapabilityMachineIdSchema),
+    enrollmentRecovery: MachineEnrollmentRecoverySchema,
+  })),
+]));
+
+export type MachineRuntimeFactsPublicationRequestV1 = z.infer<typeof MachineRuntimeFactsPublicationRequestV1Schema>;
 
 export const MachineUpdateOperationProtocolCapabilitiesResponseV1Schema = lazyZodSchema(() => z.readonly(z
   .discriminatedUnion('result', [
@@ -146,7 +203,7 @@ export type MachineUpdateOperationProtocolCapabilitiesResponseV1 = z.infer<
 >;
 
 /**
- * Capability absence or malformed persisted data is incompatible. This is the
+ * Capability absence or a malformed persisted leaf is incompatible. This is the
  * sole predicate for exact Machine-operation protocol leaves; callers must not
  * infer support from daemon version, liveness, or encrypted daemon state.
  */
@@ -164,27 +221,24 @@ export function supportsMachineOperationProtocolCapabilityV1(
 
 export function supportsMachineSessionSpawnProtocolVersionV1(
   capabilities: unknown,
-  protocolVersion: 1 | 2,
+  protocolVersion: 1 | 2 | 3 | 4,
 ): boolean {
   const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
   return parsed.success
     && parsed.data.sessionSpawn?.protocolVersions.some((version) => version === protocolVersion) === true;
 }
 
-/** Target input uses V2; a main-only admission leaf must never authorize it. */
+/** Primary input uses V1, exact Run input V2, and explicit Run recovery V3. */
 export function supportsMachineSessionInputAdmissionProtocolVersion(
   capabilities: unknown,
-  version: 1 | 2,
+  version: 1 | 2 | 3,
 ): boolean {
   const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
   if (!parsed.success) return false;
-  const protocolVersions = parsed.data.sessionInputAdmission?.protocolVersions;
-  return version === 1
-    ? protocolVersions?.[0] === 1
-    : protocolVersions?.[1] === 2;
+  return parsed.data.sessionInputAdmission?.protocolVersions.some((supported) => supported === version) === true;
 }
 
-/** Follow is supported only by a valid complete stored Machine projection. */
+/** Follow is supported only by its own valid stored Machine capability leaf. */
 export function supportsMachineSessionFollowContextV1(capabilities: unknown): boolean {
   const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
   return parsed.success && parsed.data.sessionFollow?.contextV1 === true;
@@ -195,4 +249,10 @@ export function supportsMachineSessionFollowWakeOnHumanChangeV1(capabilities: un
   return parsed.success
     && parsed.data.sessionFollow?.contextV1 === true
     && parsed.data.sessionFollow.wakeOnHumanChangeV1 === true;
+}
+
+/** Exact broker application epoch, decided from the one stored capability leaf. */
+export function supportsMachineProviderBrokerProtocolVersion(capabilities: unknown, version: 1 | 2 | 3 | 4): boolean {
+  const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
+  return parsed.success && parsed.data.providerBrokerIngress?.protocolVersions.some(supported => supported === version) === true;
 }

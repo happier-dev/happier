@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PluginAvailabilityDescriptorV2, PluginProjectedActionV2, PluginProjectionV2 } from '@happier-dev/protocol';
+import type { PluginAvailabilityDescriptorV2} from '@happier-dev/protocol/plugins/contributions/public-types';
+import type { PluginProjectedActionV2, PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import {
     type PluginUiResolvedSemanticCommandV1,
 } from '@happier-dev/protocol/plugins/ui';
@@ -72,8 +73,6 @@ function createProjectedHeaderAction(params?: Readonly<{
             },
             ...(params?.extraActions ?? {}),
         },
-        toolsById: {},
-        commandsById: {},
         resourcesById: {},
         settingsById: {},
         familiesById: {
@@ -218,6 +217,7 @@ describe('pluginHeaderActions — contribution-reference resolution', () => {
         expect(result).toEqual({ ok: true, result: { completed: true } });
         expect(execute).toHaveBeenCalledWith('machine-1', {
             serverId: 'server-a',
+            requestId: expect.any(String),
             expectedContributorOccurrenceId: HEADER_OCCURRENCE_ID,
             qualifiedActionId: 'acme.plugin/roundtrip',
             sessionId: 'sess-1',
@@ -521,6 +521,7 @@ describe('pluginHeaderActions — scoped projection authority', () => {
 
         expect(execute).toHaveBeenCalledWith('machine-projection', {
             serverId: 'server-projection',
+            requestId: expect.any(String),
             expectedContributorOccurrenceId: HEADER_OCCURRENCE_ID,
             qualifiedActionId: 'acme.plugin/roundtrip',
             sessionId: 'sess-1',
@@ -593,8 +594,6 @@ function createOrderedHeaderActions(): PluginProjectionV2 {
             'acme.plugin/zzz-first': action('zzz-first'),
             'acme.plugin/mmm-second': action('mmm-second'),
         },
-        toolsById: {},
-        commandsById: {},
         resourcesById: {},
         settingsById: {},
         familiesById: {

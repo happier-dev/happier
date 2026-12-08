@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkerUpdateV1 } from '@happier-dev/protocol';
+import { composeExecutionRunWorkerUpdateHeadlineV1, composeWorkflowRunWorkerUpdateHeadlineV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
@@ -14,6 +15,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 
 import { WorkerUpdateCard } from './WorkerUpdateCard';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -43,7 +45,18 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
 const initialState = storage.getState();
 let screen: RenderScreenResult | null = null;
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
-beforeEach(async () => { home = await serveSessionActionHome(); });
+const mutePath = '/v2/sessions/lead/delivery-mutes';
+beforeEach(async () => {
+    home = await serveSessionActionHome({
+        homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: 'session-account', currentAccount: true }],
+        route: request => {
+            if (request.path !== mutePath) return undefined;
+            if (request.method === 'PUT') return Response.json({ changed: true, disposition: 'muted' });
+            if (request.method === 'DELETE') return Response.json({ changed: true, disposition: 'unmuted' });
+            return undefined;
+        },
+    });
+});
 afterEach(async () => {
     await screen?.unmount();
     screen = null;
@@ -64,6 +77,52 @@ function workerMessage(id: string, update: WorkerUpdateV1): WorkerMessage {
 }
 
 describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
+    it('mutes the exact worker for the receiving Session and exposes Undo', async () => {
+        const { serverId } = home;
+        act(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, active: true })]));
+        const update: WorkerUpdateV1 = {
+            v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'settled',
+            wake: 'finished', headline: 'Worker finished', canInspect: false,
+        };
+        screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
+            <WorkerUpdateCard update={update} messageId="update" serverId={serverId} at={1} />
+        </AppSessionTranscriptSourceProvider>);
+        const card = screen;
+        const muteRequests = () => home.requests.filter(request => request.path === mutePath)
+            .map(({ method, accountId, body }) => ({ method, accountId, body }));
+        const body = { scope: { kind: 'sender_session', sessionId: 'worker' } };
+        expect(muteRequests()).toEqual([]);
+        await card.pressByTestIdAsync('worker-update-mute');
+        await vi.waitFor(() => expect(card.findByTestId('worker-update-muted')).not.toBeNull());
+        expect(muteRequests()).toEqual([{ method: 'PUT', accountId: 'session-account', body }]);
+        await card.pressByTestIdAsync('worker-update-unmute');
+        await vi.waitFor(() => expect(card.findByTestId('worker-update-mute')).not.toBeNull());
+        expect(muteRequests()).toEqual([{ method: 'PUT', accountId: 'session-account', body }, { method: 'DELETE', accountId: 'session-account', body }]);
+    });
+
+    it.each([
+        { state: 'interrupted', code: 'connected_service_run_materialization_blocked' },
+        { state: 'failed', code: 'connected_service_run_materialization_blocked' },
+        { state: 'failed', code: 'plugin_action_execution_placement_unavailable' },
+    ] as const)(
+        'presents a $state Workflow refusal ($code) while retaining the Agent text', async ({ state, code }) => {
+            const update = composeWorkflowRunWorkerUpdateV1({
+                run: createWorkflowRunSummaryFixture({ state, attentionRequired: false }),
+                failure: { recordId: 'failed-step', reason: { code } },
+            });
+            expect(update?.result).toBe(code);
+            if (!update) throw new Error('Expected a failed Workflow worker update');
+            const card = await renderCard(update, getActiveServerSnapshot().serverId);
+            expect(card.findByTestId('worker-update-issue')).not.toBeNull();
+            if (code === 'connected_service_run_materialization_blocked') {
+                expect(card.getTextContent()).toContain(t('workflows.problem.preExecution.connectedAccountPreparationBlocked'));
+            }
+            expect(card.getTextContent()).not.toContain(code);
+            await card.pressByTestIdAsync('worker-update-details-toggle');
+            expect(card.getTextContent()).toContain(code);
+        },
+    );
+
     it.each([1_800_000_000_000, null])('shows the carried failure and only a provider-reported reset (%s)', async resetAtMs => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'failed-child', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,
@@ -71,10 +130,27 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
                 occurredAt: 1000, sanitizedPreview: 'Account quota exhausted', usageLimit: { v: 1, resetAtMs,
                     retryAfterMs: null, quotaScope: 'provider', recoverability: 'wait' } } };
         const card = await renderCard(update, getActiveServerSnapshot().serverId);
-        expect(card.getTextContent()).toContain('Account quota exhausted');
+        // A usage limit is said as the limit itself; the provider's words stay under Details.
+        expect(card.getTextContent()).toContain(t('session.usageLimitRecovery.banner.title'));
         expect(card.getTextContent()).toContain(t('sessionWork.workerUpdate.state.failed'));
         expect(card.findAllHostsByTestId('worker-update-reset')).toHaveLength(resetAtMs === null ? 0 : 1);
-        if (resetAtMs !== null) expect(card.getTextContent()).toContain(new Date(resetAtMs).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
+        if (resetAtMs !== null) expect(card.getTextContent()).toContain(t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, Date.now()) }));
+    });
+    it('says a raw schema failure once, as one line, with the raw text behind Details', async () => {
+        const raw = '[\n  {\n    "code": "unrecognized_keys",\n    "keys": ["diagnostics"],\n    "message": "Unrecognized key: \\"diagnostics\\""\n  }\n]';
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'schema-failed', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Background run failed', canInspect: false,
+            result: `Native Agent session turn failed: ${raw}`,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'agent_session_error', source: 'agent_session_error',
+                occurredAt: 1000, sanitizedPreview: raw } };
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        // One plain line; the Agent's own text and the schema JSON wait behind Details.
+        expect(card.getTextContent()).toContain(t('errors.agentStoppedWithError'));
+        expect(card.getTextContent()).not.toContain('Native Agent session turn failed');
+        expect(card.getTextContent()).not.toContain('unrecognized_keys');
+        expect(card.findAllHostsByTestId('worker-update-result')).toHaveLength(0);
+        await card.pressByTestIdAsync('worker-update-details-toggle');
+        expect(card.getTextContent().split('unrecognized_keys').length - 1).toBe(1);
     });
     it('keeps historical results while only the latest update for each worker answers its current request', async () => {
         const serverId = getActiveServerSnapshot().serverId;
@@ -134,9 +210,9 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(answersIn(cards[2])).toHaveLength(1);
         // A request the worker has moved past is told in the past tense, not as a live ask.
         const stateWord = (card: typeof cards[number]) => card.findAll(node => node.props.testID === 'worker-update-state' && typeof node.type === 'string')[0]?.props.children;
-        expect(stateWord(cards[0])).toBe(`${t('sessionWork.workerUpdate.state.neededYou')} · Worker question`);
-        expect(stateWord(cards[1])).toBe(`${t('sessionWork.workerUpdate.state.needsYou')} · Worker question`);
-        expect(stateWord(cards[2])).toBe(`${t('sessionWork.workerUpdate.state.needsYou')} · Worker question`);
+        expect(stateWord(cards[0])).toBe(`${t('sessionWork.workerUpdate.state.neededYou')} ·\u00A0Worker question`);
+        expect(stateWord(cards[1])).toBe(`${t('sessionWork.workerUpdate.state.needsYou')} ·\u00A0Worker question`);
+        expect(stateWord(cards[2])).toBe(`${t('sessionWork.workerUpdate.state.needsYou')} ·\u00A0Worker question`);
         expect(screen.getTextContent()).toContain('First result');
         expect(screen.getTextContent()).toContain('Later result');
         expect(screen.getTextContent()).toContain('different command');
@@ -180,7 +256,7 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
             headline: 'Checkout UI retry states', canInspect: true, transcriptPointer: { kind: 'session', sessionId: worker.id },
         }, serverId);
 
-        expect(card.findHostByTestId('worker-update-state')?.props.children).toBe(`${t('sessionWork.workerUpdate.state.needsYou')} · Checkout UI retry states`);
+        expect(card.findHostByTestId('worker-update-state')?.props.children).toBe(`${t('sessionWork.workerUpdate.state.needsYou')} ·\u00A0Checkout UI retry states`);
         expect(card.findByTestId('worker-update-answers')).not.toBeNull();
         // No pane host around this card: Peek is not offered where it could not open.
         expect(card.findByTestId('worker-update-peek')).toBeNull();
@@ -217,9 +293,9 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'session', workerId: worker.id,
             ownerState: 'settled', wake: 'finished', headline: 'Review the rollback plan · settled', canInspect: false };
         const card = await renderCard(update, serverId);
-        expect(card.findHostByTestId('worker-update-state')?.props.children).toBe(t('sessionWork.workerUpdate.state.settled'));
+        expect(card.findHostByTestId('worker-update-state')?.props.children).toBe(t('sessionWork.workerUpdate.state.finished'));
         await card.update(<WorkerUpdateCard update={{ ...update, headline: '2 findings' }} serverId={serverId} />);
-        expect(card.findHostByTestId('worker-update-state')?.props.children).toBe(`${t('sessionWork.workerUpdate.state.settled')} · 2 findings`);
+        expect(card.findHostByTestId('worker-update-state')?.props.children).toBe(`${t('sessionWork.workerUpdate.state.finished')} ·\u00A02 findings`);
     });
 
     it('gives a workflow run that needs you one primary Review, to the exact step in its Home', async () => {
@@ -270,5 +346,35 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(card.findAllHostsByTestId('worker-update-action:review')).toHaveLength(0);
         await card.pressByTestIdAsync('worker-update-inspect');
         expect(navigate).toHaveBeenCalledTimes(1);
+    });
+    // R11 M9: "Workflow succeeded · finished" said one fact twice; the run's name leads and the state word speaks once.
+    it('names a content-free workflow run by its workflow and states its outcome once', async () => {
+        act(() => {
+            storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' } });
+            storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
+                createWorkflowRunSummaryFixture({ id: 'run_named', state: 'succeeded' }),
+                { kind: 'available', value: { title: 'FIN D06 Named Workflow' } },
+            )]);
+        });
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'workflow_run', workerId: 'run_named', ownerState: 'succeeded',
+            wake: 'finished', headline: composeWorkflowRunWorkerUpdateHeadlineV1({ ownerState: 'succeeded' }), canInspect: false };
+        const card = await renderCard(update, 'home-a');
+        expect(card.findHostByTestId('worker-update-title')?.props.children).toBe('FIN D06 Named Workflow');
+        expect(card.findHostByTestId('worker-update-state')?.props.children).toBe(t('sessionWork.workerUpdate.state.finished'));
+        await card.unmount();
+        // Unknown on this device: the kind names it, still with one state word.
+        const unknown = await renderCard({ ...update, workerId: 'run_unknown' }, 'home-a');
+        expect(unknown.findHostByTestId('worker-update-title')?.props.children).toBe(t('sessionWork.kinds.workflowRun'));
+        expect(unknown.findHostByTestId('worker-update-state')?.props.children).toBe(t('sessionWork.workerUpdate.state.finished'));
+        await unknown.unmount();
+    });
+
+    it('names a content-free failed run by its kind with one state word, and does not repeat the kind beside it', async () => {
+        const card = await renderCard({ v: 1, workerKind: 'execution_run', workerId: 'run_plain', ownerState: 'failed',
+            wake: 'needs_you', headline: composeExecutionRunWorkerUpdateHeadlineV1('failed'), canInspect: false },
+        getActiveServerSnapshot().serverId);
+        expect(card.findHostByTestId('worker-update-title')?.props.children).toBe(t('sessionWork.kinds.backgroundRun'));
+        expect(card.findHostByTestId('worker-update-state')?.props.children).toBe(t('sessionWork.workerUpdate.state.failed'));
+        expect(String(card.findHostByTestId('worker-update-kind')?.props.children ?? '')).not.toContain(t('sessionWork.kinds.backgroundRun'));
     });
 });

@@ -15,7 +15,7 @@ describe('Antigravity agent definition', () => {
   });
   it('admits negotiated ACP modes without inventing static choices', () => {
     expect(AGENT_DEFINITION).toMatchObject({
-      sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode' },
+      sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode', agentModeIds: ['plan'] },
       sessionModesKind: 'acpAgentModes',
     });
     expect(AGENT_DEFINITION.core).not.toHaveProperty('sessionModes');
@@ -50,12 +50,12 @@ describe('Antigravity agent definition', () => {
       enablementCompatibilityBackendIds: ['antigravity-localharness', 'antigravity-terminal'],
     });
     expect(AGENT_DEFINITION).not.toHaveProperty('runtimeContributions');
-    expect(PLUGIN_MANIFEST.contributes.agents[0]?.connectedAccounts).toEqual([
+    expect(PLUGIN_MANIFEST.contributes.agents[0]?.connectedAccounts).toEqual(expect.arrayContaining([
       expect.objectContaining({
         service: 'antigravity-account',
         credentialKinds: ['oauth'],
       }),
-    ]);
+    ]));
     expect(AGENT_DEFINITION).not.toHaveProperty('agentCliRuntime');
     expect(PLUGIN_MANIFEST.contributes.agents[0]?.cli).toMatchObject({
       executable: { binaryName: 'agy', sourcePreference: 'system-first' },
@@ -63,29 +63,20 @@ describe('Antigravity agent definition', () => {
       auth: {
         support: 'login_terminal',
         machineLoginKey: 'antigravity-cli',
-        loginLaunches: [{ kind: 'primary', target: 'agent_acp', args: [] }],
+        loginLaunches: [{ kind: 'primary', target: 'provider_cli', args: ['acp', '--login'] }],
       },
     });
   });
 
   it('keeps model authority with the negotiated ACP session, carrying no CLI-derived fallback', () => {
-    // Happier ACP sessions run the managed `agy_acp_server`; the interactive `agy`
-    // CLI is a separate identity. `agy models` output is not a model source for
-    // ACP sessions, so the ACP agent declaration carries no static model
-    // fallback: models come from the ACP handshake of the live session.
+    // Models come from the live `agy acp` handshake; the declaration carries no
+    // static fallback catalog.
     expect(AGENT_DEFINITION).not.toHaveProperty('modelConfig');
     expect(JSON.stringify(PLUGIN_MANIFEST)).not.toContain('Gemini 3.5');
 
     const agent = PLUGIN_MANIFEST.contributes.agents[0];
     expect(agent?.runtime).toMatchObject({
-      kind: 'acp',
-      transport: {
-        kind: 'stdio',
-        executable: { kind: 'managedDependency', id: 'agy-acp-server' },
-      },
-      definition: {
-        auth: { methodId: 'oauth-personal' },
-      },
+      kind: 'custom',
     });
     expect(agent?.runtime).not.toHaveProperty('definition.models');
     expect(agent?.runtime).not.toHaveProperty('definition.defaultModel');

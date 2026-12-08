@@ -1,6 +1,7 @@
 import type { ExecutionRunManagedProviderSourceOpener } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
 import { createAccountConnectionManagedConsumerSourceOpen, type AccountConnectionManagedConsumerRequest } from '@/providers/broker/accountConnectionSource';
 import type { OpenAccountConnectionProviderBrokerAccess } from '@/providers/broker/accountConnectionClient';
+import { unwrapTrustedManagedBrokerResponse } from '@/providers/broker/providerBrokerApplicationFailure';
 import type { ProviderConnectionRegistryReader } from '@/providers/broker/providerConnectionSource';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
@@ -50,16 +51,16 @@ export function createDaemonAccountConnectionManagedConsumerOpen(input: Readonly
       if (!await admitConsumer()) { await opened.cleanup(); return null; }
       const cleanup = async () => { await opened.cleanup(); };
       return {
-        access: opened.access,
-        revalidate: async (signal) => {
-          if (!await admitConsumer(undefined, signal)) return false;
-          try { await opened.readHttpBinding(signal); return await isCurrent(signal); } catch { return false; }
+        access: {
+          ...opened.access,
+          request: async request => await unwrapTrustedManagedBrokerResponse(await opened.access.request(request)),
         },
+        revalidate: async signal => await isCurrent(signal) && opened.isCurrent(),
         cleanup,
         retire: cleanup,
       };
     }
-    return await createAccountConnectionManagedConsumerSourceOpen({
+    const opened = await createAccountConnectionManagedConsumerSourceOpen({
       homeId: input.homeId, accountId: input.accountId, machineId,
       expectedAccountSettingsScopeKey: context.expectedAccountSettingsScopeKey,
       getAccountSettingsSnapshot: () => ownedSnapshot,
@@ -73,5 +74,8 @@ export function createDaemonAccountConnectionManagedConsumerOpen(input: Readonly
         signal: context.signal, isCurrent,
       }),
     })({ ...context.request, signal: context.signal });
+    return opened ? { ...opened,
+      revalidate: async (signal?: AbortSignal) => await isCurrent(signal) && await opened.revalidate(signal),
+    } : null;
   };
 }

@@ -28,6 +28,14 @@ import type { PluginUiPageHeaderActionV1Input } from './sessionHeaderActions.js'
 import { PluginSurfaceTargetV1Schema } from './surfaceTargets.js';
 
 if (false) {
+  const acceptedMachinePage: PluginUiViewV2Input = {
+    id: 'machine-tools', renderer: 'machine-renderer', container: 'appPage',
+    target: { kind: 'machine', serverIdPath: '/serverId', machineIdPath: '/machineId' },
+  };
+  // @ts-expect-error Services-panel context cannot declare a Machine app page.
+  const rejectedServicesPage: PluginUiViewV2Input = { id: 'service-tools', renderer: 'machine-renderer', container: 'appPage', target: { kind: 'services' } };
+  void [acceptedMachinePage, rejectedServicesPage];
+
   const acceptedHomeWidget: PluginUiViewV2Input = { sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' },
     id: 'home', renderer: 'native', container: 'widget', target: { kind: 'app' },
     home: { default: 'shown' },
@@ -137,6 +145,47 @@ describe('plugin UI destination declaration grammar', () => {
 });
 
 describe('plugin UI destination binding normalization', () => {
+  it('admits an Environment app page without letting its manifest supply a different Environment', () => {
+    const declaration = {
+      id: 'environment-details', renderer: 'details', container: 'appPage',
+      target: { kind: 'deploymentEnvironment' },
+    };
+    expect(PluginUiViewV2Schema.safeParse(declaration).success).toBe(true);
+    expect(normalizePluginUiDestinationBindingV1({
+      pluginId: 'acme.deployments', destinationId: declaration.id, rendererId: declaration.renderer,
+      container: declaration.container, target: declaration.target,
+    })).toMatchObject({
+      container: 'appPage', targetKind: 'deploymentEnvironment',
+      target: declaration.target, surfaceContextPlacement: 'deploymentEnvironmentSurface',
+    });
+    expect(PluginUiViewV2Schema.safeParse({
+      ...declaration, target: { ...declaration.target, environmentId: 'another-environment' },
+    }).success).toBe(false);
+  });
+
+  it('admits a public Machine page through the registry without accepting Services-panel masquerades', () => {
+    const declaration = {
+      id: 'machine-tools', renderer: 'machine-renderer', container: 'appPage',
+      target: { kind: 'machine', serverIdPath: '/serverId', machineIdPath: '/machineId' },
+    };
+    expect(PluginUiViewV2Schema.safeParse(declaration).success).toBe(true);
+    const binding = normalizePluginUiDestinationBindingV1({
+      pluginId: 'acme.machine-tools', destinationId: declaration.id,
+      rendererId: declaration.renderer, container: declaration.container, target: declaration.target,
+    });
+    expect(binding).toMatchObject({
+      container: 'appPage', targetKind: 'machine', target: declaration.target,
+      surfaceContextPlacement: 'machineSurface', instancePolicy: 'singleton',
+    });
+    expect(PluginUiDestinationBindingV1Schema.safeParse(binding).success).toBe(true);
+    for (const target of [{ kind: 'services' }, { ...declaration.target, sessionIdPath: '/sessionId' }]) {
+      expect(PluginUiViewV2Schema.safeParse({ ...declaration, target }).success).toBe(false);
+    }
+    expect(PluginUiViewV2Schema.safeParse({ ...declaration, container: 'servicesPanel' }).success).toBe(false);
+    expect(PluginUiViewV2Schema.safeParse({ ...declaration, container: 'rightSidebarTab' }).success).toBe(false);
+    expect(PluginUiViewV2Schema.safeParse({ ...declaration, target: { kind: 'services' }, container: 'servicesPanel' }).success).toBe(true);
+  });
+
   it('closes retired generic display vocabulary while retaining static destination badges', () => {
     expect(tokens).not.toHaveProperty('PluginUiThemeRoleV1Schema');
     expect(tokens).not.toHaveProperty('PluginUiBadgeVariantV1Schema');
@@ -184,7 +233,7 @@ describe('plugin UI destination binding normalization', () => {
       ...binding!,
       platforms: ['desktop'],
     }).success).toBe(true);
-    expect(schema?.safeParse({ ...binding!, platforms: ['ios'] }).success).toBe(false);
+    expect(schema?.safeParse({ ...binding!, platforms: ['ios'] }).success).toBe(true);
     expect(schema?.safeParse({ ...binding!, methodCeiling: ['context'] }).success).toBe(false);
     expect(schema?.safeParse({ ...binding!, platforms: ['desktop', 'desktop'] }).success).toBe(false);
     expect(schema?.safeParse({ ...binding!, platforms: [] }).success).toBe(false);
@@ -293,7 +342,7 @@ describe('plugin UI destination binding normalization', () => {
       destinationId: 'wrong-target',
       rendererId: 'shared-renderer',
       container: 'appPage',
-      target: { kind: 'project', projectIdPath: '/project/id' },
+      target: { kind: 'services' },
       instancePolicy: 'singleton',
     });
 
@@ -496,24 +545,34 @@ describe('plugin UI destination binding normalization', () => {
     })).toBe(false);
   });
 
-  it('admits a phone File viewer without widening ordinary destination slots or platform masks', () => {
+  it('admits phone details tabs without widening pane slots or conservative predecessor masks', () => {
     const binding = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.viewer', destinationId: 'file', rendererId: 'body',
       container: 'detailsTab', target: { kind: 'project' }, instancePolicy: 'singleton' });
+    const sessionBinding = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.viewer', destinationId: 'entry', rendererId: 'body',
+      container: 'detailsTab', target: { kind: 'session' }, instancePolicy: 'multiple' });
     const pane = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.viewer', destinationId: 'panel', rendererId: 'body',
       container: 'detailsPane', target: { kind: 'project' } });
-    if (!binding || !pane) throw new Error('Destination fixture must normalize');
+    if (!binding || !sessionBinding || !pane) throw new Error('Destination fixture must normalize');
     const runtime = { platform: 'web' as const, formFactor: 'phone' as const };
-    expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding, ...runtime })).toBe(false);
+    for (const detailsTab of [binding, sessionBinding]) {
+      expect(detailsTab.platforms).toEqual(expect.arrayContaining(['desktop', 'web', 'ios', 'android']));
+      expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: detailsTab, ...runtime })).toBe(true);
+      expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: detailsTab,
+        platform: 'ios', formFactor: 'phone' })).toBe(true);
+      expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: detailsTab,
+        platform: 'android', formFactor: 'phone' })).toBe(true);
+    }
     expect(surfaceRegistry.isPluginUiSurfaceBindingAdmittedAtRuntimeV1({ binding, ...runtime, hostPurpose: 'openableContentViewer' })).toBe(true);
     expect(surfaceRegistry.isPluginUiSurfaceBindingAdmittedAtRuntimeV1({ binding, ...runtime, platform: 'ios', hostPurpose: 'openableContentViewer' })).toBe(true);
     expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: pane, ...runtime, hostPurpose: 'openableContentViewer' })).toBe(false);
-    expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: { ...binding, instancePolicy: 'multiple' },
-      ...runtime, hostPurpose: 'openableContentViewer' })).toBe(false);
     expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: { ...binding, platforms: ['desktop'] },
       ...runtime, hostPurpose: 'openableContentViewer' })).toBe(false);
-    const { instancePolicy: _instancePolicy, ...legacyInput } = binding;
-    expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: legacyInput, platform: 'web', formFactor: 'tablet' })).toBe(true);
-    expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: legacyInput, ...runtime, hostPurpose: 'openableContentViewer' })).toBe(false);
+    const predecessor = { ...binding, platforms: ['desktop', 'web'] as const };
+    expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: predecessor, ...runtime })).toBe(true);
+    expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: predecessor,
+      platform: 'ios', formFactor: 'phone' })).toBe(false);
+    expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: predecessor,
+      platform: 'ios', formFactor: 'tablet' })).toBe(true);
   });
 
   it('admits desktop/tablet pane bindings only at the observed tablet form factor', () => {
@@ -644,7 +703,7 @@ describe('V2 destination declarations', () => {
     expect(PluginUiViewV2Schema.safeParse({
       ...sessionView,
       container: 'appPage',
-      target: { kind: 'project', projectIdPath: '/project/id' },
+      target: { kind: 'services' },
     }).success).toBe(false);
   });
 
@@ -811,6 +870,27 @@ describe('embedded widget role', () => {
 });
 
 describe('Registry-derived inline role vocabulary', () => {
+  it.each(['session', 'app'] as const)('admits SCM PR content for an exact %s context without destination semantics', (kind) => {
+    const view = PluginUiViewV2Schema.safeParse({ id: 'pull-request', renderer: 'pr-renderer', container: 'scmPullRequest', target: { kind } });
+    expect(view.success ? null : view.error.issues).toBeNull();
+    expect(surfaceRegistry.resolvePluginUiInlineSurfaceSlotV1('scmPullRequest', 'content', kind)?.targetKind).toBe(kind);
+    expect(surfaceRegistry.resolvePluginUiInlineSurfaceSlotV1('scmPullRequest', 'fill', kind)).toBeNull();
+    expect(surfaceRegistry.resolvePluginUiDestinationBindingSlotV1('scmPullRequest', kind)).toBeNull();
+  });
+  it('admits Session Work section content for an exact session context without destination semantics', () => {
+    const view = PluginUiViewV2Schema.safeParse({
+      id: 'work-tasks',
+      renderer: 'work-tasks-renderer',
+      container: 'sessionWorkSection',
+      target: { kind: 'session' },
+    });
+    expect(view.success ? null : view.error.issues).toBeNull();
+    expect(surfaceRegistry.resolvePluginUiInlineSurfaceSlotV1('sessionWorkSection', 'content', 'session')?.targetKind).toBe('session');
+    expect(surfaceRegistry.resolvePluginUiInlineSurfaceSlotV1('sessionWorkSection', 'fill', 'session')).toBeNull();
+    expect(surfaceRegistry.resolvePluginUiInlineSurfaceSlotV1('sessionWorkSection', 'content', 'app')).toBeNull();
+    expect(surfaceRegistry.resolvePluginUiDestinationBindingSlotV1('sessionWorkSection', 'session')).toBeNull();
+    expect(surfaceRegistry.isPluginUiAuthoredViewInlineSurfaceRoleV1('sessionWorkSection')).toBe(true);
+  });
   it('derives the inline role enum from the one slot table instead of a parallel list', () => {
     expect([...surfaceRegistry.PluginUiInlineSurfaceRoleV1Schema.options].sort())
       .toEqual(Object.keys(surfaceRegistry.PLUGIN_UI_INLINE_SURFACE_SLOTS_V1).sort());
@@ -828,6 +908,7 @@ describe('Registry-derived inline role vocabulary', () => {
     expect(surfaceRegistry.isPluginUiAuthoredViewInlineSurfaceRoleV1('widget')).toBe(true);
     expect(surfaceRegistry.isPluginUiAuthoredViewInlineSurfaceRoleV1('sessionSubagentLaunch')).toBe(true);
     expect(surfaceRegistry.isPluginUiAuthoredViewInlineSurfaceRoleV1('sessionSubagentDetails')).toBe(true);
+    expect(surfaceRegistry.isPluginUiAuthoredViewInlineSurfaceRoleV1('scmPullRequest')).toBe(true);
     // Session info sections are their own contribution family, never `ui.views`.
     expect(surfaceRegistry.isPluginUiAuthoredViewInlineSurfaceRoleV1('sessionInfoSection')).toBe(false);
     expect(surfaceRegistry.isPluginUiAuthoredViewInlineSurfaceRoleV1('detailsTab')).toBe(false);

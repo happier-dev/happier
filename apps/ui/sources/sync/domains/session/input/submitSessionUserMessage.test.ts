@@ -5,6 +5,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { DirectMessageSubmitResult, SessionSubmitPort } from './types';
 import { submitSessionUserMessage } from './submitSessionUserMessage';
 import { buildOutgoingUserTextRecord } from '@/sync/domains/messages/outgoingUserMessage';
+import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
+import { SessionMessageModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 
 function createSession(overrides: Partial<Session> = {}): Session {
     return {
@@ -35,6 +37,7 @@ function createSession(overrides: Partial<Session> = {}): Session {
 function createPort() {
     const enqueuePendingMessage = vi.fn<SessionSubmitPort['enqueuePendingMessage']>(async () => ({ localId: 'pending-1', accepted: true }));
     const updatePendingRequestedAction = vi.fn(async () => undefined);
+    const blockPendingDelivery = vi.fn(async (_sessionId: string, _localId: string, _reason: string, _options?: unknown) => undefined);
     const ensureSessionRuntimeForPendingInput = vi.fn(async () => ({ type: 'success' as const }));
     const shouldDelegatePendingActivationToDaemon = vi.fn(async () => false);
     const isMachineReachable = vi.fn(() => false);
@@ -42,13 +45,14 @@ function createPort() {
     const port: SessionSubmitPort = {
         enqueuePendingMessage,
         updatePendingRequestedAction,
+        blockPendingDelivery,
         ensureSessionRuntimeForPendingInput,
         shouldDelegatePendingActivationToDaemon,
         isMachineReachable,
         sendMessage,
         isSessionTargetRemoteToActiveServer: () => false,
     };
-    return { port, enqueuePendingMessage, updatePendingRequestedAction, ensureSessionRuntimeForPendingInput, shouldDelegatePendingActivationToDaemon, isMachineReachable, sendMessage };
+    return { port, enqueuePendingMessage, updatePendingRequestedAction, blockPendingDelivery, ensureSessionRuntimeForPendingInput, shouldDelegatePendingActivationToDaemon, isMachineReachable, sendMessage };
 }
 
 function submitOptions(session: Session) {
@@ -78,7 +82,189 @@ function createAccountLifetime(scope = { serverId: 'server-1', accountId: 'accou
     };
 }
 
+describe('Send after a person Stop', () => {
+    const stop = { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 5 } as const;
+    const heldSession = (overrides: Partial<Session> = {}) => createSession({ active: false, presence: 0,
+        metadata: { ...createSession().metadata!, flavor: 'claude', sessionExplicitStopV1: stop } as Session['metadata'], ...overrides });
+    const personResume = expect.objectContaining({ executionAuthorization: { provenance: 'user_request', requestId: 'pending-1' } });
+
+    it.each(['online_only', 'when_available'] as const)(
+        'resumes through the explicit Resume admission, exactly once, under the %s policy', async policy => {
+            const harness = createPort();
+            harness.isMachineReachable.mockReturnValue(true);
+            harness.shouldDelegatePendingActivationToDaemon.mockResolvedValue(true);
+            const result = await submitSessionUserMessage(harness.port, { ...submitOptions(heldSession()),
+                configuredMode: 'server_pending', sessionInactiveResumePolicy: policy,
+                resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' } });
+            expect(result).toMatchObject({ type: 'success', persistence: 'pending', localId: 'pending-1' });
+            expect(harness.enqueuePendingMessage).toHaveBeenCalledOnce();
+            // Delegating would hand the row to the daemon's automatic admission, which refuses a hold.
+            expect(harness.enqueuePendingMessage.mock.calls[0]?.[4]).not.toHaveProperty('resumeWhenAvailable');
+            expect(harness.shouldDelegatePendingActivationToDaemon).not.toHaveBeenCalled();
+            expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledOnce();
+            expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledWith(personResume);
+        });
+
+    it('keeps the row queued with the true reason when the resume fails', async () => {
+        const harness = createPort();
+        harness.isMachineReachable.mockReturnValue(true);
+        harness.port.ensureSessionRuntimeForPendingInput = async () => ({ type: 'error',
+            errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'The machine refused the session' });
+        expect(await submitSessionUserMessage(harness.port, { ...submitOptions(heldSession()),
+            configuredMode: 'server_pending', sessionInactiveResumePolicy: 'online_only',
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' } })).toMatchObject({
+            type: 'wake_failed', persistence: 'pending', errorMessage: 'The machine refused the session', localId: 'pending-1' });
+        expect(harness.blockPendingDelivery).not.toHaveBeenCalled();
+    });
+
+    it('resumes for a queued message sent now, without delegating and without blocking on failure', async () => {
+        const harness = createPort();
+        harness.shouldDelegatePendingActivationToDaemon.mockResolvedValue(true);
+        const ensure = vi.fn(async () => ({ type: 'error' as const,
+            errorCode: 'SPAWN_VALIDATION_FAILED' as const, errorMessage: 'The machine refused the session' }));
+        harness.port.ensureSessionRuntimeForPendingInput = ensure;
+        expect(await submitSessionUserMessage(harness.port, { ...submitOptions(heldSession()), localId: 'queued-input',
+            existingDurablePendingMessage: true, requestedAction: { v: 1, kind: 'send_now' },
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' } })).toMatchObject({ type: 'wake_failed', persistence: 'pending' });
+        expect(ensure).toHaveBeenCalledOnce();
+        expect(ensure).toHaveBeenCalledWith(expect.objectContaining({
+            executionAuthorization: { provenance: 'user_request', requestId: 'queued-input' } }));
+        expect(harness.shouldDelegatePendingActivationToDaemon).not.toHaveBeenCalled();
+        expect(harness.blockPendingDelivery).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['automation', { surface: 'ui', authority: 'account_automation', actionCaller: { kind: 'host' } }],
+        ['another Session', { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 1 } }],
+    ] as const)('resumes for %s too: a send crosses the hold whoever sends it', async (_name, actionContext) => {
+        const harness = createPort();
+        harness.isMachineReachable.mockReturnValue(true);
+        await submitSessionUserMessage(harness.port, { ...submitOptions(heldSession()), actionContext,
+            configuredMode: 'server_pending', sessionInactiveResumePolicy: 'online_only',
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' } });
+        expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledOnce();
+        expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledWith(personResume);
+    });
+
+    it('never crosses an archive with a person Resume', async () => {
+        const harness = createPort();
+        harness.isMachineReachable.mockReturnValue(true);
+        await submitSessionUserMessage(harness.port, { ...submitOptions(heldSession({ archivedAt: 9 })),
+            configuredMode: 'server_pending', sessionInactiveResumePolicy: 'online_only',
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' } });
+        expect(harness.ensureSessionRuntimeForPendingInput).not.toHaveBeenCalledWith(personResume);
+    });
+
+    it('does not mint a person Resume for an ordinary Send into a Session without a hold', async () => {
+        const harness = createPort();
+        harness.isMachineReachable.mockReturnValue(true);
+        await submitSessionUserMessage(harness.port, { ...submitOptions(createSession({ active: false, presence: 0,
+            metadata: { ...createSession().metadata!, flavor: 'claude' } })),
+            configuredMode: 'server_pending', sessionInactiveResumePolicy: 'online_only',
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' } });
+        expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledOnce();
+        expect(harness.ensureSessionRuntimeForPendingInput).not.toHaveBeenCalledWith(personResume);
+    });
+});
+
 describe('submitSessionUserMessage Pending action ownership', () => {
+    it.each([false, true])('returns a typed send failure without schema diagnostics (direct=%s)', async forceImmediate => {
+        const session = createSession();
+        const harness = createPort();
+        const refuse = async () => {
+            SessionMessageModelSelectionV1Schema.parse({ v: 1, updatedAt: 20,
+                ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'default' } });
+            return { localId: 'unreachable' };
+        };
+        harness.sendMessage.mockImplementation(refuse);
+        harness.enqueuePendingMessage.mockImplementation(refuse);
+        const result = await submitSessionUserMessage(harness.port, { ...submitOptions(session), forceImmediate });
+        expect(result).toMatchObject({ type: 'send_failed', persistence: 'none', errorCode: 'invalid_parameters' });
+        // The existing Composer presenter uses its translated send-failure fallback.
+        expect(result.errorMessage).toBeUndefined();
+    });
+    it('blocks an existing durable input in its original Account when automatic wake is definitely refused', async () => {
+        const session = createSession({ active: false, presence: 0,
+            metadata: { ...createSession().metadata!, flavor: 'claude' } });
+        const harness = createPort();
+        const { lifetime } = createAccountLifetime();
+        // A refused managed wake reaches the pending-input port as UNEXPECTED with the refusal as its RPC code.
+        harness.port.ensureSessionRuntimeForPendingInput = async () => ({ type: 'error',
+            errorCode: 'UNEXPECTED', rpcErrorCode: 'forbidden', errorMessage: 'Automatic Session resume refused' });
+        const result = await submitSessionUserMessage(harness.port, {
+            ...submitOptions(session), serverId: 'server-1', accountLifetime: lifetime,
+            localId: 'accepted-input', existingDurablePendingMessage: true,
+            requestedAction: { v: 1, kind: 'send_now' },
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+        });
+        expect(harness.blockPendingDelivery).toHaveBeenCalledWith('s1', 'accepted-input', 'session_input_target_unavailable', {
+            serverId: 'server-1', accountLifetime: lifetime,
+        });
+        expect(result).toMatchObject({ type: 'wake_failed', persistence: 'pending', localId: 'accepted-input',
+            errorCode: 'forbidden', wake: { attempted: true, state: 'failed' } });
+        expect(harness.enqueuePendingMessage).not.toHaveBeenCalled();
+        expect(harness.sendMessage).not.toHaveBeenCalled();
+    });
+    it.each([false, true])('keeps a pool-refused input as a runtime failure, not a missing conversation (existing=%s)', async existingDurablePendingMessage => {
+        const session = createSession({ active: false, presence: 0,
+            metadata: { ...createSession().metadata!, flavor: 'claude' } });
+        const harness = createPort();
+        harness.isMachineReachable.mockReturnValue(true);
+        const errorDetail = { kind: 'launch_error' as const, code: 'no_eligible_member', message: 'No connected account is available',
+            connectedAccountPool: { serviceId: 'happier.agent.codex/openai-codex', excluded: [
+                { profileId: 'private-profile', reason: 'auth_invalid' as const },
+            ] } };
+        harness.port.ensureSessionRuntimeForPendingInput = async () => ({ type: 'error',
+            errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'no_eligible_member', errorDetail });
+        const result = await submitSessionUserMessage(harness.port, {
+            ...submitOptions(session), sessionInactiveResumePolicy: 'online_only',
+            localId: 'accepted-input', existingDurablePendingMessage,
+            requestedAction: { v: 1, kind: 'send_now' },
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+        });
+        expect(harness.blockPendingDelivery).toHaveBeenCalledWith('s1', existingDurablePendingMessage ? 'accepted-input' : 'pending-1',
+            'runtime_config_blocked', expect.anything());
+        expect(result).toMatchObject({ type: 'wake_failed', persistence: 'pending', errorDetail });
+        expect(harness.sendMessage).not.toHaveBeenCalled();
+    });
+    it.each([false, true])('preserves accepted custody when its wake is cancelled (existing input=%s)', async existingDurablePendingMessage => {
+        const session = createSession({ active: false, presence: 0,
+            metadata: { ...createSession().metadata!, flavor: 'claude' } });
+        const harness = createPort();
+        const controller = new AbortController();
+        harness.isMachineReachable.mockReturnValue(true);
+        harness.port.ensureSessionRuntimeForPendingInput = async () => {
+            controller.abort();
+            throw controller.signal.reason;
+        };
+        const result = await submitSessionUserMessage(harness.port, {
+            ...submitOptions(session), localId: 'accepted-input', existingDurablePendingMessage,
+            sessionInactiveResumePolicy: 'online_only', requestedAction: { v: 1, kind: 'send_now' },
+            actionContext: { surface: 'ui', signal: controller.signal },
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+        });
+        expect(result).toMatchObject({ persistence: 'pending', localId: existingDurablePendingMessage ? 'accepted-input' : 'pending-1' });
+        expect(harness.blockPendingDelivery).not.toHaveBeenCalled();
+    });
+    it('retains the original Action child custody when accepted input needs its runtime', async () => {
+        const session = createSession({ active: false, presence: 0 });
+        const harness = createPort();
+        harness.isMachineReachable.mockReturnValue(true);
+        const actionContext = { surface: 'ui' as const, actionRequestId: 'original-send', hostReviewedChild: {
+            invoke: async () => ({ ok: true as const, result: {} }),
+        } };
+        let receivedContext: unknown;
+        harness.port.ensureSessionRuntimeForPendingInput = async options => {
+            receivedContext = Reflect.get(options, 'actionContext');
+            return { type: 'success' };
+        };
+        expect(await submitSessionUserMessage(harness.port, {
+            ...submitOptions(session), actionContext, sessionInactiveResumePolicy: 'online_only',
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+        })).toMatchObject({ type: 'success', persistence: 'pending' });
+        expect(receivedContext).toBe(actionContext);
+    });
+
     it('keeps an ordinary message pending and returns the typed person hold from launch admission', async () => {
         const session = createSession({ active: false, presence: 0,
             metadata: { ...createSession().metadata!, flavor: 'claude' } });
@@ -94,6 +280,9 @@ describe('submitSessionUserMessage Pending action ownership', () => {
             errorCode: 'SPAWN_VALIDATION_FAILED',
             errorDetail: { kind: 'launch_error', code: 'held_by_person' },
             wake: { attempted: true, state: 'failed' }, localId: 'pending-1' });
+        // A person's Stop hold leaves the row queued behind "Stopped by you" + Resume;
+        // blocking it would hide that Resume and strand the input (P03-LIFECYCLE-FIX).
+        expect(harness.blockPendingDelivery).not.toHaveBeenCalled();
         expect(harness.sendMessage).not.toHaveBeenCalled();
         expect(harness.updatePendingRequestedAction).not.toHaveBeenCalled();
     });
@@ -215,6 +404,21 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         expect(onlineHarness.shouldDelegatePendingActivationToDaemon).not.toHaveBeenCalled();
         expect(onlineHarness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledTimes(1);
     });
+
+    it.each(['online_only', 'when_available'] as const)(
+        'does not resume a running Session whose live presence this client has not observed yet (%s)', async policy => {
+            // A freshly opened client holds the Session's running state but no live presence
+            // sample until the runtime next publishes; idle runtimes publish nothing.
+            const harness = createPort();
+            harness.isMachineReachable.mockReturnValue(true);
+            await submitSessionUserMessage(harness.port, {
+                ...submitOptions(createSession({ active: true, presence: undefined })),
+                sessionInactiveResumePolicy: policy,
+                resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+            });
+            expect(harness.enqueuePendingMessage).toHaveBeenCalledTimes(1);
+            expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledTimes(0);
+        });
 
     it('durably delegates when-available activation to the daemon', async () => {
         const session = createSession({ active: false, presence: 0 });
@@ -523,6 +727,28 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         expect(onOutboundHandoff).not.toHaveBeenCalled();
     });
 
+    it('correlates the UI submit boundary before waiting for delivery support', async () => {
+        const session = createSession({ pendingVersion: undefined });
+        const { port } = createPort();
+        const localId = 'input-awaiting-support';
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(2_000);
+        try {
+            port.refreshSessionForSubmit = async () => {
+                await Promise.resolve();
+                clock.mockReturnValue(2_250);
+                return createSession();
+            };
+            await submitSessionUserMessage(port, { ...submitOptions(session), localId });
+            const decision = syncReliabilityTelemetry.recentEvents().find(event =>
+                event.name === 'ui.sessionMessage.delivery.decision' && event.fields.requestedLocalId === localId);
+            expect(decision?.fields).toMatchObject({
+                sessionId: session.id, startedAtMs: 2_000, supportRefreshSucceeded: true,
+            });
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('retires an exact submit paused in support refresh without any delivery or Composer handoff', async () => {
         const session = createSession({ pendingVersion: undefined });
         const harness = createPort();
@@ -555,6 +781,33 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         expect(harness.enqueuePendingMessage).not.toHaveBeenCalled();
         expect(harness.sendMessage).not.toHaveBeenCalled();
         expect(onOutboundHandoff).not.toHaveBeenCalled();
+    });
+
+    it('uses the exact accepted Pending authorization without refreshing the Session', async () => {
+        const session = createSession({ active: false, presence: 0 });
+        const harness = createPort();
+        const account = createAccountLifetime();
+        const authorization = { requestId: 'pending-1', requestedAt: 123, status: 'waiting' } as const;
+        const accepted = { localId: 'pending-1', accepted: true, pendingActivationAuthorization: authorization };
+        harness.enqueuePendingMessage.mockResolvedValueOnce(accepted);
+        const refresh = vi.fn(async () => createSession({
+            pendingActivationAuthorization: { ...authorization, requestId: 'different-input' },
+        }));
+        harness.port.refreshSessionForSubmit = refresh;
+
+        await expect(submitSessionUserMessage(harness.port, {
+            ...submitOptions(session),
+            accountLifetime: account.lifetime,
+            serverId: account.lifetime.scope.serverId,
+            requestedAction: { v: 1, kind: 'send_now' },
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+        })).resolves.toMatchObject({ type: 'success', persistence: 'pending', localId: accepted.localId });
+
+        expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledWith(expect.objectContaining({
+            accountLifetime: account.lifetime,
+            pendingActivationAuthorization: authorization,
+        }));
+        expect(refresh).not.toHaveBeenCalled();
     });
 
     it('carries exact Account authority through pending wake and remote-control admission', async () => {
@@ -988,6 +1241,29 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         expect(enqueuePendingMessage).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { kind: 'send_now', existing: false },
+        { kind: 'steer_now', existing: false },
+        { kind: 'send_now', existing: true },
+        { kind: 'steer_now', existing: true },
+    ] as const)('persists $kind without waking a running Session (durable row=$existing)', async ({ kind, existing }) => {
+        const session = createSession({ metadata: { ...createSession().metadata!, flavor: 'claude' } });
+        const { port, enqueuePendingMessage, updatePendingRequestedAction, ensureSessionRuntimeForPendingInput,
+            shouldDelegatePendingActivationToDaemon } = createPort();
+
+        await expect(submitSessionUserMessage(port, {
+            ...submitOptions(session),
+            ...(existing ? { localId: 'durable-running', existingDurablePendingMessage: true } : {}),
+            configuredMode: 'server_pending',
+            requestedAction: { v: 1, kind },
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+        })).resolves.toMatchObject({ type: 'success', persistence: 'pending', wake: { attempted: false, state: 'not_needed' } });
+
+        expect(existing ? updatePendingRequestedAction : enqueuePendingMessage).toHaveBeenCalledTimes(1);
+        expect(shouldDelegatePendingActivationToDaemon).not.toHaveBeenCalled();
+        expect(ensureSessionRuntimeForPendingInput).not.toHaveBeenCalled();
+    });
+
     it('wakes an inactive durable row with request identity only', async () => {
         const session = createSession({
             active: false,
@@ -1011,6 +1287,28 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         expect(ensureSessionRuntimeForPendingInput).toHaveBeenCalledWith(expect.objectContaining({
             executionAuthorization: { provenance: 'user_request', requestId: 'durable-wake-1' },
         }));
+    });
+
+    it('returns a typed wake failure when newly queued input has no Resume target', async () => {
+        const session = createSession({
+            active: false,
+            presence: 0,
+            metadata: { ...createSession().metadata!, flavor: 'claude' },
+        });
+        const { port, ensureSessionRuntimeForPendingInput } = createPort();
+
+        await expect(submitSessionUserMessage(port, {
+            ...submitOptions(session),
+            configuredMode: 'server_pending',
+            requestedAction: { v: 1, kind: 'send_now' },
+        })).resolves.toMatchObject({
+            type: 'wake_failed',
+            persistence: 'pending',
+            localId: 'pending-1',
+            errorCode: 'SESSION_NOT_RESUMABLE',
+            wake: { attempted: false, state: 'failed' },
+        });
+        expect(ensureSessionRuntimeForPendingInput).not.toHaveBeenCalled();
     });
 
     it('distinguishes action persistence failure from a later wake failure', async () => {
@@ -1062,12 +1360,13 @@ describe('submitSessionUserMessage Pending action ownership', () => {
                 requestedAction: { v: 1, kind: 'send_now' },
                 resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
             })).resolves.toMatchObject({
-                type: 'wake_pending',
+                type: 'wake_failed',
                 persistence: 'pending',
                 localId: 'durable-wake-failed',
                 wake: { attempted: true, state: 'failed' },
             });
             expect(wakeFailure.updatePendingRequestedAction).toHaveBeenCalledBefore(wakeFailure.port.ensureSessionRuntimeForPendingInput as ReturnType<typeof vi.fn>);
+            expect(wakeFailure.blockPendingDelivery).toHaveBeenCalledWith('s1', 'durable-wake-failed', 'session_input_target_unavailable', {});
         }
     });
 });

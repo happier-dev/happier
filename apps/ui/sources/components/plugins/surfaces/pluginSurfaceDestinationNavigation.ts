@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { usePaneRegion, type PaneRegion } from '@/components/appShell/panes/paneRegionContext';
 import {
     isPluginUiDestinationBindingAdmittedAtRuntimeV1,
     type PluginUiDestinationRuntimeFormFactorV1,
@@ -29,6 +30,7 @@ import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/
 import { resolvePluginSurfaceDestinationDisabledReason } from './pluginSurfaceDestinations';
 import type {
     PluginUiDestinationProjection,
+    PluginUiProjectionModel,
     PluginUiSettingsPageProjection,
     PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
@@ -36,7 +38,7 @@ import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /**
  * The one normalized result of an admitted `openSurface` destination lookup.
@@ -52,6 +54,8 @@ export type PluginSurfaceDestinationOpenResolution<
 > = Readonly<{
     ok: true;
     request: PluginSurfaceOpenRequest;
+    /** Host-local column of the mounted opener, never part of the plugin request. */
+    openerRegion?: PaneRegion | null;
     /**
      * Retains the incumbent name for container adapters, but can be either a
      * surface placement or a Settings-page projection. Both are exact Registry
@@ -144,6 +148,8 @@ export type PluginSurfaceDestinationOpenSurfaceHandlerInput = Readonly<{
      * a page, pane, or another selected plugin surface.
      */
     handlers: PluginSurfaceDestinationContainerHandlers;
+    /** Window presentation uses the same admitted binding and its incumbent owner. */
+    windowHandlers?: PluginSurfaceDestinationContainerHandlers;
 }>;
 
 /**
@@ -153,13 +159,21 @@ export type PluginSurfaceDestinationOpenSurfaceHandlerInput = Readonly<{
  */
 export type PluginSurfaceDestinationNavigationBindingInput = Omit<
     PluginSurfaceDestinationOpenSurfaceHandlerInput,
-    'handlers'
->;
+    'handlers' | 'windowHandlers'
+> & Readonly<{
+    /** The current catalog owned by this navigation scope, including resource handlers. */
+    projection?: PluginUiProjectionModel | null;
+    /** AppShell can acquire exact origin demand before the destination has mounted. */
+    prepareExecutionOrigin?: (pluginId: string) => Promise<(Pick<
+        PluginSurfaceDestinationOpenSurfaceHandlerInput, 'placements' | 'settingsPages'
+    > & Readonly<{ release: () => void }>) | null>;
+}>;
 
 type PluginSurfaceDestinationPlacementOwner = {
     [Container in PluginSurfacePlacementContainer]: Readonly<{
         container: Container;
         handler: PluginSurfaceDestinationContainerHandler<PluginUiSurfacePlacementProjection>;
+        openWindow?: PluginSurfaceDestinationContainerHandler<PluginUiSurfacePlacementProjection>;
     }>;
 }[PluginSurfacePlacementContainer];
 
@@ -167,6 +181,7 @@ export type PluginSurfaceDestinationNavigationOwner =
     | Readonly<{
         container: 'settingsPage';
         handler: PluginSurfaceDestinationContainerHandler<PluginUiSettingsPageProjection>;
+        openWindow?: PluginSurfaceDestinationContainerHandler<PluginUiSettingsPageProjection>;
     }>
     | PluginSurfaceDestinationPlacementOwner;
 
@@ -181,7 +196,8 @@ export type PluginSurfaceDestinationNavigationBinding = Readonly<{
      * target and omit `openSurface` when it does not match.
      */
     readonly targetKind: PluginUiTargetKindV1;
-    openSurface: PluginSurfaceOpenHandler;
+    readonly projection?: PluginUiProjectionModel | null;
+    openSurface(request: PluginSurfaceOpenRequest, sourceAccount?: ServerAccountScope, openerRegion?: PaneRegion | null): ReturnType<PluginSurfaceOpenHandler>;
     /**
      * Existing route/pane/details/settings owners register their exact
      * container adapter. More than one active adapter for a container is a
@@ -266,16 +282,17 @@ export function resolvePluginSurfaceDestinationOpen(input: Omit<
         && input.accountLifetime?.isCurrent() === true;
     const disabledReason = resolvePluginSurfaceDestinationDisabledReason(placement, input.policyContext);
     if (disabledReason) {
-        return unavailable(disabledReason === 'policy_deferred'
-            ? 'plugin_surface_open_destination_policy_unavailable' : disabledReason);
+        return unavailable(disabledReason);
     }
     if (placement.availability.state !== 'available' && !routeOnly) {
         return unavailable(placement.availability.reason);
     }
-    // Only the route owner has a bounded plugin-local sub-path grammar. A
-    // pane/cockpit/details adapter must reject it rather than silently losing
-    // a caller-visible location while still reporting navigation success.
-    if (placement.binding.container !== 'appPage' && input.request.subPath !== undefined) {
+    // Only the route owners (an App Page and a Settings page) have a bounded
+    // plugin-local sub-path grammar. A pane/cockpit/details adapter must reject
+    // it rather than silently losing a caller-visible location while still
+    // reporting navigation success.
+    if (placement.binding.container !== 'appPage' && placement.binding.container !== 'settingsPage'
+        && input.request.subPath !== undefined) {
         return {
             ok: false,
             code: 'invalid_payload',
@@ -344,7 +361,7 @@ function isSurfacePlacementResolution(
 export function createPluginSurfaceDestinationOpenSurfaceHandler(
     input: PluginSurfaceDestinationOpenSurfaceHandlerInput,
 ): PluginSurfaceOpenHandler {
-    return async (request) => {
+    return async (request, sourceAccount, openerRegion) => {
         const resolved = resolvePluginSurfaceDestinationOpen({
             placements: input.placements,
             ...(input.settingsPages === undefined ? {} : { settingsPages: input.settingsPages }),
@@ -357,15 +374,19 @@ export function createPluginSurfaceDestinationOpenSurfaceHandler(
         });
         if (!resolved.ok) {
             return input.enclosingOpenSurface && isDestinationOutsideTargetScope(resolved)
-                ? await input.enclosingOpenSurface(request)
+                ? await input.enclosingOpenSurface(request, sourceAccount, openerRegion)
                 : resolved;
         }
+        const handlers = request.presentation === 'window' ? input.windowHandlers : input.handlers;
+        if (request.presentation === 'window' && !handlers?.[resolved.placement.binding.container]) {
+            return unsupportedWindowPresentation();
+        }
         if (isSettingsPageResolution(resolved)) {
-            const handler = input.handlers.settingsPage;
+            const handler = handlers?.settingsPage;
             if (!handler) {
                 return unavailable('plugin_surface_open_destination_owner_unavailable');
             }
-            return await handler(resolved);
+            return await handler({ ...resolved, openerRegion });
         }
         if (!isSurfacePlacementResolution(resolved)) {
             return unavailable('plugin_surface_open_destination_owner_unavailable');
@@ -374,12 +395,16 @@ export function createPluginSurfaceDestinationOpenSurfaceHandler(
         if (container === 'settingsPage') {
             return unavailable('plugin_surface_open_destination_owner_unavailable');
         }
-        const handler = input.handlers[container];
+        const handler = handlers?.[container];
         if (!handler) {
             return unavailable('plugin_surface_open_destination_owner_unavailable');
         }
-        return await handler(resolved);
+        return await handler({ ...resolved, openerRegion });
     };
+}
+
+function unsupportedWindowPresentation(): PluginSurfaceOpenOutcome {
+    return { ok: false, code: 'unsupported_method', reason: 'plugin_surface_open_window_unsupported' };
 }
 
 type RegisteredPluginSurfaceDestinationOwner = (
@@ -400,7 +425,8 @@ function createPluginSurfaceDestinationNavigationBindingFromReader(
                 if (!isSettingsPageResolution(resolution)) {
                     return unavailable('plugin_surface_open_destination_owner_unavailable');
                 }
-                return await owner.handler(resolution);
+                const handler = resolution.request.presentation === 'window' ? owner.openWindow : owner.handler;
+                return handler ? await handler(resolution) : unsupportedWindowPresentation();
             }
             if (
                 !isSurfacePlacementResolution(resolution)
@@ -408,7 +434,8 @@ function createPluginSurfaceDestinationNavigationBindingFromReader(
             ) {
                 return unavailable('plugin_surface_open_destination_owner_unavailable');
             }
-            return await owner.handler(resolution);
+            const handler = resolution.request.presentation === 'window' ? owner.openWindow : owner.handler;
+            return handler ? await handler(resolution) : unsupportedWindowPresentation();
         };
         const current = ownersByContainer.get(owner.container) ?? new Set<RegisteredPluginSurfaceDestinationOwner>();
         current.add(delegate);
@@ -421,38 +448,53 @@ function createPluginSurfaceDestinationNavigationBindingFromReader(
         };
     };
 
-    const openSurface: PluginSurfaceOpenHandler = async (request) => {
+    const openSurface: PluginSurfaceDestinationNavigationBinding['openSurface'] = async (request, sourceAccount, openerRegion) => {
         const input = readInput();
-        const resolved = resolvePluginSurfaceDestinationOpen({
-            placements: input.placements,
-            ...(input.settingsPages === undefined ? {} : { settingsPages: input.settingsPages }),
-            targetKind: input.targetKind,
-            ...(input.accountLifetime === undefined ? {} : { accountLifetime: input.accountLifetime }),
-            ...(input.scopedLaunchFacts === undefined ? {} : { scopedLaunchFacts: input.scopedLaunchFacts }),
-            ...(input.policyContext === undefined ? {} : { policyContext: input.policyContext }),
-            ...(input.runtimeAdmission === undefined ? {} : { runtimeAdmission: input.runtimeAdmission }),
-            request,
-        });
-        if (!resolved.ok) {
-            return input.enclosingOpenSurface && isDestinationOutsideTargetScope(resolved)
-                ? await input.enclosingOpenSurface(request)
-                : resolved;
+        if (sourceAccount && !areServerAccountScopesEqual(sourceAccount, input.accountLifetime?.scope)) {
+            return unavailable('plugin_surface_open_origin_unavailable');
         }
-        const container = resolved.placement.binding.container;
-        const owners = ownersByContainer.get(container);
-        if (!owners || owners.size !== 1) {
-            return unavailable('plugin_surface_open_destination_owner_unavailable');
+        const prepare = input.prepareExecutionOrigin && input.placements?.some(placement => (
+            isExactDestination(placement, request, input.targetKind)
+            && (placement.binding.container === 'rightSidebarTab' || request.input !== undefined)
+        )) ? input.prepareExecutionOrigin : null;
+        const prepared = prepare ? await prepare(request.destination.pluginId) : undefined;
+        if (prepared === null) return unavailable('plugin_surface_open_origin_unavailable');
+        try {
+            const catalog = prepared ?? input;
+            const resolved = resolvePluginSurfaceDestinationOpen({
+                placements: catalog.placements,
+                settingsPages: catalog.settingsPages,
+                targetKind: input.targetKind,
+                ...(input.accountLifetime === undefined ? {} : { accountLifetime: input.accountLifetime }),
+                ...(input.scopedLaunchFacts === undefined ? {} : { scopedLaunchFacts: input.scopedLaunchFacts }),
+                ...(input.policyContext === undefined ? {} : { policyContext: input.policyContext }),
+                ...(input.runtimeAdmission === undefined ? {} : { runtimeAdmission: input.runtimeAdmission }),
+                request,
+            });
+            if (!resolved.ok) {
+                return input.enclosingOpenSurface && isDestinationOutsideTargetScope(resolved)
+                    ? await input.enclosingOpenSurface(request, sourceAccount, openerRegion)
+                    : resolved;
+            }
+            const container = resolved.placement.binding.container;
+            const owners = ownersByContainer.get(container);
+            if (!owners || owners.size !== 1) {
+                return unavailable('plugin_surface_open_destination_owner_unavailable');
+            }
+            const owner = owners.values().next().value as RegisteredPluginSurfaceDestinationOwner | undefined;
+            return owner
+                ? await owner({ ...resolved, openerRegion })
+                : unavailable('plugin_surface_open_destination_owner_unavailable');
+        } finally {
+            prepared?.release();
         }
-        const owner = owners.values().next().value as RegisteredPluginSurfaceDestinationOwner | undefined;
-        return owner
-            ? await owner(resolved)
-            : unavailable('plugin_surface_open_destination_owner_unavailable');
     };
 
     // A scope host keeps one binding identity while its facts change, so the
-    // target is read at access time from the same reader the resolver uses.
+    // target and catalog are read from the same current facts as the resolver.
     return Object.freeze({
         get targetKind() { return readInput().targetKind; },
+        get projection() { return readInput().projection; },
         openSurface,
         registerOwner,
     });
@@ -486,7 +528,20 @@ export function PluginSurfaceDestinationNavigationBindingProvider(props: Readonl
 
 /** The target-scope binding installed by the host, if this surface has one. */
 export function usePluginSurfaceDestinationNavigationBinding(): PluginSurfaceDestinationNavigationBinding | null {
-    return React.useContext(PluginSurfaceDestinationNavigationBindingContext);
+    const binding = React.useContext(PluginSurfaceDestinationNavigationBindingContext);
+    const openSurface = usePaneRegionPluginSurfaceOpener(binding?.openSurface);
+    return React.useMemo(() => binding && openSurface ? {
+        get targetKind() { return binding.targetKind; },
+        get projection() { return binding.projection; },
+        registerOwner: binding.registerOwner,
+        openSurface,
+    } satisfies PluginSurfaceDestinationNavigationBinding : null, [binding, openSurface]);
+}
+
+/** Stamp the actual mounted column, including when a parent lends its opener to a child surface. */
+export function usePaneRegionPluginSurfaceOpener(open: PluginSurfaceOpenHandler | undefined): PluginSurfaceOpenHandler | undefined {
+    const region = usePaneRegion();
+    return React.useMemo(() => open ? (request, account, origin) => open(request, account, origin ?? region) : undefined, [open, region]);
 }
 
 /**
@@ -540,7 +595,7 @@ export type PluginSurfacePaneLaunchStore = PluginSurfaceLaunchInputStore<PluginS
 
 /** Host-private identity; launch JSON never affects a pane selection or key. */
 export function buildPluginSurfacePaneLaunchKey(input: Readonly<{
-    container: PluginSurfacePaneLaunch['container'];
+    container: PluginSurfacePaneLaunch['container'] | 'appPage';
     destination: PluginUiDestinationReferenceV1;
     instanceKey?: PluginUiInstanceKeyV1;
 }>): string {

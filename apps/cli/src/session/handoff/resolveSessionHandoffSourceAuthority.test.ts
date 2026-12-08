@@ -41,6 +41,11 @@ function resolve(rawSession: Record<string, unknown>) {
 }
 
 describe('resolveSessionHandoffSourceAuthority', () => {
+  it('refuses to plan a Muse handoff before finding a transfer route', () => {
+    expect(resolve(layoutZeroSession({ machineId: 'machine-source', path: '/repo', flavor: 'muse' })))
+      .toMatchObject({ ok: false, errorCode: 'handoff_unsupported' });
+  });
+
   it('routes an explicit owner managed marker but never infers ownership from its path', () => {
     expect(resolve(layoutZeroSession({ machineId: 'machine-source', path: '/private/session-directories/allocation',
       sessionDirectoryV1: { v: 1, kind: 'managed' },
@@ -56,6 +61,29 @@ describe('resolveSessionHandoffSourceAuthority', () => {
       path: '/repo',
       externalSessionV1: VALID_LINK,
     }))).toEqual({ ok: true, sourceMachineId: 'machine-source', sourceRootPath: '/repo', sessionStorageMode: 'direct' });
+  });
+
+  it.each([undefined, 'machine-stale'])('routes an owner-only Claude link to its own machine when top-level ids are %s', machineId => {
+    const metadata = {
+      ...(machineId ? { machineId } : {}),
+      externalSessionV1: {
+        v: 1,
+        agentId: 'claude',
+        machineId: 'machine-linked',
+        remoteSessionId: 'remote-claude',
+        source: { kind: 'claudeConfig', configDir: '/home/user/.claude' },
+      },
+    };
+    const ownerMetadata = createSessionOwnerMetadataV1({ metadata });
+    if (!ownerMetadata.ok) throw new Error('Expected owner metadata');
+
+    expect(resolve({
+      ...(machineId ? { machineId: 'machine-raw' } : {}),
+      metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+      metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata.ownerMetadata),
+      encryptionMode: 'plain',
+    })).toEqual({ ok: true, sourceMachineId: 'machine-linked', sessionStorageMode: 'direct' });
   });
 
   /**

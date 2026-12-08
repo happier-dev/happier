@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { WorkspaceRepositoryTreeList } from '@/components/projects/files/WorkspaceRepositoryTreeList';
@@ -10,7 +10,7 @@ import { useSessionFileTabFront } from '@/components/appShell/panes/details/useF
 import { DiffStat } from '@/components/workspaces/scm/DiffStat';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { isTouchPrimaryPointer } from '@/components/ui/interactiveTargetSize';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -25,6 +25,7 @@ import {
     TURN_CHANGES_PAGE_ROWS,
     nextTurnChangesVisibleCount,
 } from './turnChangesCardModel';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 export type TurnChangesCardWorkspace = Readonly<{
     serverId?: string | null;
@@ -32,7 +33,7 @@ export type TurnChangesCardWorkspace = Readonly<{
     rootPath?: string | null;
 }>;
 
-export type TurnChangesFrontSession = Readonly<{ sessionId: string; serverId?: string | null }>;
+export type TurnChangesFrontSession = Readonly<{ sessionId: string; serverId?: string | null; rootPath?: string }>;
 
 export type TurnChangesCardProps = Readonly<{
     /** Every file the turn changed, from the turn's own evidence (never the later working copy). */
@@ -46,6 +47,8 @@ export type TurnChangesCardProps = Readonly<{
     onOpenInFiles?: (() => void) | null;
     /** Opens this turn's walkthrough. Absent while no walkthrough destination exists. */
     onWalkThrough?: (() => void) | null;
+    /** A copied Session: reviews the sandbox's changes to bring back to the folder (lab F3). Absent otherwise. */
+    onBringBack?: (() => void) | null;
     /** Starts open (a surface that is itself about this turn); the transcript card starts collapsed. */
     initiallyOpen?: boolean;
     testID?: string;
@@ -71,7 +74,7 @@ export const TurnChangesCard = React.memo(function TurnChangesCard(props: TurnCh
     const isBodyBlock = (id: string) => id === 'tool-turn-changes-count' || id.startsWith('tool-turn-changes-file-');
     const revealBody = Boolean(find.blocks?.some((block) => isBodyBlock(block.id) && block.sourceRanges.length > 0)
         || (find.reveal && isBodyBlock(find.reveal.blockId)));
-    const hasActions = Boolean(props.onWalkThrough || props.onOpenInFiles);
+    const hasActions = Boolean(props.onBringBack || props.onWalkThrough || props.onOpenInFiles);
 
     const header = (state: Readonly<{ expanded: boolean; headerProps: Readonly<{ onPress: () => void }> }>) => (
         <View testID={`${testID}-header`} style={styles.header}>
@@ -83,7 +86,7 @@ export const TurnChangesCard = React.memo(function TurnChangesCard(props: TurnCh
                 accessibilityLabel={titleLabel}
                 style={styles.title}
             >
-                <Icon name={state.expanded ? 'caret-down' : 'caret-right'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+                <DisclosureCaret expanded={state.expanded} size={ICON_SIZE.xs} />
                 {/* The counts are a smaller step than the title: they share its baseline, not its centre. */}
                 <View style={styles.titleLine}>
                     <ToolFindText text={titleLabel} blockId="tool-turn-changes-title" messageId={props.messageId} style={styles.titleText} numberOfLines={1} />
@@ -93,6 +96,15 @@ export const TurnChangesCard = React.memo(function TurnChangesCard(props: TurnCh
             </Pressable>
             {hasActions ? (
                 <View testID={`${testID}-actions`} style={styles.actions}>
+                    {props.onBringBack ? (
+                        <RoundButton
+                            testID={`${testID}-bring-back`}
+                            size="small"
+                            display="secondary"
+                            title={t('machineDetailPage.projectFiles.bringBack')}
+                            onPress={props.onBringBack}
+                        />
+                    ) : null}
                     {props.onWalkThrough ? (
                         <RoundButton
                             testID={`${testID}-walk`}
@@ -150,7 +162,7 @@ const TurnChangesCardBody = React.memo(function TurnChangesCardBody(props: Reado
     countLabel: string;
 }>) {
     const display = useGitDisplaySettings();
-    const pageRows = isTouchPrimaryPointer() ? TURN_CHANGES_PAGE_ROWS.touch : TURN_CHANGES_PAGE_ROWS.precise;
+    const pageRows = useHappierTouchPrimaryPointer(Platform.OS) ? TURN_CHANGES_PAGE_ROWS.touch : TURN_CHANGES_PAGE_ROWS.precise;
     const [visibleCount, setVisibleCount] = React.useState(() => nextTurnChangesVisibleCount({ visible: 0, total: props.files.length, pageRows }));
     const shownCount = props.findBodyActive ? props.files.length : Math.min(visibleCount, props.files.length);
     const showMore = React.useCallback(() => {
@@ -239,7 +251,7 @@ const TurnChangesList = React.memo(function TurnChangesList(props: Readonly<{
 /** One changed-file row; it alone subscribes to whether its file is the front tab (one boolean, per row). */
 function TurnChangesFileRow(props: React.ComponentProps<typeof ScmChangeRow> & Readonly<{ frontSession: TurnChangesFrontSession | null }>) {
     const { frontSession, ...row } = props;
-    const front = useSessionFileTabFront(frontSession?.sessionId, frontSession?.serverId, row.file.fullPath);
+    const front = useSessionFileTabFront(frontSession?.sessionId, frontSession?.serverId, row.file.fullPath, frontSession?.rootPath);
     return <ScmChangeRow {...row} selected={front} />;
 }
 

@@ -12,6 +12,7 @@ import {
   PLUGIN_TRANSCRIPT_ACTIVITY_CONTENT_TYPE_V1,
   PluginTranscriptActivityResourceSnapshotV1Schema,
 } from '@happier-dev/plugin-sdk/resources';
+import { PluginSettingFieldSchemaV2Schema } from '@happier-dev/plugin-sdk/settings';
 import {
   COMPOSER_CONTROL_STATE_CONTENT_TYPE_V1,
   ComposerControlStateV1Schema,
@@ -27,6 +28,7 @@ import {
   SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
   SessionPullRequestBindingInputV1Schema,
   SessionPullRequestBindingResultV1Schema,
+  SESSION_PULL_REQUEST_WATCH_SETTINGS,
 } from '@happier-dev/channels-protocol/v1';
 
 import {
@@ -43,6 +45,7 @@ import {
   CHANNEL_STATE_RECORD_KIND,
 } from './collections.js';
 import { CONVERSATION_DELIVERY_CUSTODY_STATES } from './deliveryCustody.js';
+import { SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION } from './sessionPullRequestWatchPolicy.js';
 
 /**
  * `PluginManifest` types every contribution entry as `{ id, [key: string]: unknown }`,
@@ -82,9 +85,20 @@ import {
 } from './manifest.js';
 import {
   createCurrentConversationConnectionFixture,
-  createCurrentConversationPendingOldTransportStopFixture,
   type ConversationConnectionFixtureAuthority,
 } from './testkit/currentConnectionFixture.js';
+
+it('admits exactly the safe Fix attempt values in the Account watch preference', () => {
+  const field = SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION.fields
+    .find(({ id }) => id === SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit);
+  if (!field) throw new Error('Expected the declared Fix attempt limit');
+  const admitted = parsePluginManifest(PLUGIN_MANIFEST);
+  if (!admitted.ok) throw new Error(admitted.diagnostics.map(diagnostic => diagnostic.message).join('; '));
+  const validate = compilePluginJsonSchema(PluginSettingFieldSchemaV2Schema.parse(field.schema));
+  expect(isValidPluginJsonSchemaValue(validate, Number.MAX_SAFE_INTEGER)).toBe(true);
+  expect(isValidPluginJsonSchemaValue(validate, null)).toBe(true);
+  expect(isValidPluginJsonSchemaValue(validate, Number.MAX_SAFE_INTEGER + 1)).toBe(false);
+});
 
 function firstNonJsonPath(value: unknown, path = '$'): string | null {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return null;
@@ -111,6 +125,16 @@ function firstNonJsonPath(value: unknown, path = '$'): string | null {
 
 const PRIVATE_PROTOCOL_PACKAGE = ['@happier-dev', 'protocol'].join('/');
 
+async function readChannelsTranslationMessages(locale: string): Promise<Readonly<Record<string, unknown>>> {
+  const translation = PLUGIN_MANIFEST.contributes?.ui?.translations?.find(entry => entry.locale === locale);
+  if (!translation || !('resourceId' in translation)) throw new Error(`Expected a Channels locale Resource: ${locale}`);
+  const resource = PLUGIN_MANIFEST.contributes?.resources?.find(({ id }) => id === translation.resourceId);
+  if (typeof resource?.path !== 'string') throw new Error('Expected a packaged locale path');
+  const messages: unknown = JSON.parse(await readFile(new URL(`../${resource.path}`, import.meta.url), 'utf8'));
+  if (!messages || typeof messages !== 'object' || Array.isArray(messages)) throw new Error('Expected a locale message map');
+  return messages as Readonly<Record<string, unknown>>;
+}
+
 /**
  * Every TypeScript file this plugin ships or tests with, not a hand-kept
  * sample of them: `@happier-dev/protocol` is a host-internal package the
@@ -127,13 +151,41 @@ async function listPluginSourceUrls(directory: URL): Promise<readonly URL[]> {
 }
 
 describe('Channels core manifest', () => {
+  it('declares every UI locale through a packaged JSON Resource without inline copy', async () => {
+    const admitted = parsePluginManifest(PLUGIN_MANIFEST);
+    if (!admitted.ok) throw new Error(admitted.diagnostics.map(diagnostic => diagnostic.message).join('; '));
+    const normalized = admitted.manifest;
+    const translations = normalized.contributes?.ui?.translations ?? [];
+    expect(translations).toHaveLength(12);
+    for (const translation of translations) {
+      expect(translation).not.toHaveProperty('messages');
+      expect(translation).toHaveProperty('resourceId');
+      if (!('resourceId' in translation)) throw new Error('Expected a locale Resource reference');
+      const resource = normalized.contributes?.resources?.find(({ id }) => id === translation.resourceId);
+      expect(resource).toMatchObject({ kind: 'asset', contentType: 'application/json' });
+      if (typeof resource?.path !== 'string') throw new Error('Expected a packaged locale path');
+      const messages: unknown = JSON.parse(await readFile(new URL(`../${resource.path}`, import.meta.url), 'utf8'));
+      expect(messages).toBeTypeOf('object');
+      expect(messages).not.toBeNull();
+      expect(Object.values(messages as Record<string, unknown>).every(value => typeof value === 'string')).toBe(true);
+    }
+  });
+
   it('makes every management Action requestable by agents and MCP without changing confirmation policy', () => {
+    const noUiConfirmation = new Set<string>([
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate,
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCancel,
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize,
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss,
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.sessionProjectionNoticeDismiss,
+    ]);
     const observational = new Set<string>([
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingList,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressAttention,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryAttention,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryRead,
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionRetest,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead,
@@ -143,6 +195,9 @@ describe('Channels core manifest', () => {
       const action = PLUGIN_MANIFEST.contributes?.actions?.find((entry) => entry.id === id);
       expect(action, id).toBeDefined();
       expect(action?.surfaces, id).toEqual(expect.arrayContaining(['agent', 'mcp']));
+      if (noUiConfirmation.has(id)) {
+        expect(action?.confirmationWhen, id).toEqual({ presentUserUi: false });
+      }
       if (id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart) {
         expect(action?.hostAccess).toEqual(['account-storage', 'bound-session']);
       }
@@ -150,12 +205,34 @@ describe('Channels core manifest', () => {
         expect(action?.dangerLevel, id).toBe('safe');
         expect(action?.confirmation, id).toBeUndefined();
       } else {
-        expect(action?.dangerLevel, id).toBe(id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart
-          || id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionSetupRemediate ? 'writesRemote' : 'writesLocal');
+        expect(action?.dangerLevel, id).toBe(id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete
+          || id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete
+          || id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionTransfer ? 'destructive'
+          : id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart
+            || id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionSetupRemediate ? 'writesRemote' : 'writesLocal');
         expect(action?.confirmation, id).toMatchObject({
           title: expect.any(String), body: expect.any(String), confirmLabel: expect.any(String),
         });
       }
+    }
+  });
+
+  it('records a delivery resolution without requesting another confirmation', () => {
+    expect(PLUGIN_MANIFEST.contributes?.actions?.find(action => action.id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryResolve))
+      .toMatchObject({ confirmationWhen: { presentUserUi: false } });
+  });
+
+  it('declares binding changes as confirmed by the person\'s own UI click only', () => {
+    const parsed = parsePluginManifest(PLUGIN_MANIFEST);
+    if (!parsed.ok) throw new Error(parsed.diagnostics.map(diagnostic => diagnostic.message).join('; '));
+    for (const id of [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate, CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled]) {
+      const action = parsed.manifest.contributes.actions?.find(declaration => declaration.id === id);
+      expect(action, id).toMatchObject({
+        dangerLevel: 'writesLocal',
+        confirmationWhen: { presentUserUi: false },
+        confirmation: { title: expect.any(String), body: expect.any(String), confirmLabel: expect.any(String) },
+      });
     }
   });
 
@@ -191,7 +268,7 @@ describe('Channels core manifest', () => {
       id: 'happier.channels',
       version: '0.0.0',
       displayName: 'Conversation Channels',
-      entrypoints: { daemon: './.happier-plugin/daemon.js' },
+      entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     });
     expect(Object.keys(CHANNELS_PLUGIN.manifest.contributes).sort()).toEqual([
       'accountCollections',
@@ -200,10 +277,14 @@ describe('Channels core manifest', () => {
       'composerAttachments',
       'composerControls',
       'events',
+      'inputTypes',
+      'machineRoles',
+      'notifications',
       'pluginContributionPoints',
       'resources',
       'sessionHeaderActions',
       'sessionInfoSections',
+      'settings',
       'transcriptActivities',
       'ui',
     ]);
@@ -254,17 +335,51 @@ describe('Channels core manifest', () => {
     )).toMatchObject({
       dangerLevel: 'writesLocal',
       confirmation: {
-        title: expect.any(String),
-        body: expect.any(String),
-        confirmLabel: expect.any(String),
+        title: { fallback: expect.any(String) },
+        body: { fallback: expect.any(String) },
+        confirmLabel: { fallback: expect.any(String) },
       },
     });
   });
 
-  it('declares and observes the one Channels-owned provider contribution point', () => {
-    const point = PLUGIN_MANIFEST.contributes?.pluginContributionPoints?.[0];
+  it('admits the binding read/write confirmation predicate through canonical manifest normalization', () => {
+    const binding = PLUGIN_MANIFEST.contributes?.actions?.find(
+      action => action.id === SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
+    );
+    if (!binding) throw new Error('Expected the Session PR binding Action');
+    // Retain the declared Resources required by the real manifest's brand icon.
+    const manifest = { ...PLUGIN_MANIFEST, contributes: { ...PLUGIN_MANIFEST.contributes, actions: [binding] } };
+    const parsed = parsePluginManifest(manifest);
+    if (!parsed.ok) throw new Error(parsed.diagnostics.map(diagnostic => diagnostic.message).join('; '));
+    expect(parsed.manifest.contributes.actions?.[0]).toMatchObject({
+      dangerLevel: 'writesLocal',
+      confirmationWhen: {
+        default: { op: 'and', all: [
+          { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'list' } },
+          { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'readRelations' } },
+          { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'unlink' } },
+          { op: 'not', predicate: { op: 'truthy', path: 'automationId' } },
+          { op: 'or', any: [
+            { op: 'not', predicate: { op: 'eq', path: 'kind', value: 'attach' } },
+            { op: 'truthy', path: 'target' },
+          ] },
+        ] },
+        presentUserUi: false,
+      },
+      confirmation: { title: { fallback: expect.any(String) } },
+    });
+    expect(parsePluginManifest({ ...manifest, contributes: { actions: [{ ...binding,
+      confirmationWhen: { default: { op: 'and', predicates: [] }, presentUserUi: false },
+    }] } }).ok).toBe(false);
+  });
 
-    expect(PLUGIN_MANIFEST.contributes?.pluginContributionPoints).toHaveLength(1);
+  it('declares and observes the one Channels-owned provider contribution point', () => {
+    const providerPoints = PLUGIN_MANIFEST.contributes?.pluginContributionPoints?.filter(
+      point => point.id === CHANNELS_PROVIDER_POINT_ID,
+    );
+    const point = providerPoints?.[0];
+
+    expect(providerPoints).toHaveLength(1);
     expect(point).toMatchObject({
       id: CHANNELS_PROVIDER_POINT_ID,
       maxContributionsPerContributor: 1,
@@ -296,7 +411,7 @@ describe('Channels core manifest', () => {
     ]);
   });
 
-  it('projects one Resource-driven native settings page through the generic settings catalog', () => {
+  it('projects one Resource-driven native settings page through the generic settings catalog', async () => {
     const ui = PLUGIN_MANIFEST.contributes?.ui;
 
     expect(ui).toMatchObject({
@@ -327,21 +442,19 @@ describe('Channels core manifest', () => {
         kind: 'reactNative',
         artifact: 'channels-glance-native',
       }],
-      settingsGroups: [{
-        id: 'channels',
-        title: { key: 'plugins.channels.title', fallback: 'Conversation Channels' },
-        icon: 'settings',
-      }],
+      // Owner Q2 (2026-10-30): Channels setup lives at Settings → Channels, a host Settings group row.
       settingsPages: [{
         id: 'connections',
-        group: { kind: 'plugin', localId: 'channels' },
-        title: { key: 'plugins.channels.settings.connections', fallback: 'Connections' },
+        group: { kind: 'host', id: 'sessionsBehavior' },
+        title: { key: 'plugins.channels.page.title', fallback: 'Channels' },
         renderer: 'channels-renderer',
       }],
     });
-    expect(ui?.translations?.[0]?.messages).toMatchObject({
+    expect(ui).not.toHaveProperty('settingsGroups');
+    const messages = await readChannelsTranslationMessages('en');
+    expect(messages).toMatchObject({
       'plugins.channels.surface.saved': 'Saved to your Account. The selected machine will reconcile this policy when it is available.',
-      'plugins.channels.surface.stopPending': 'Stop reconciliation pending',
+      'plugins.channels.surface.deleteRecoveryRequired': 'Delete again to finish cleanup',
       'plugins.channels.surface.providerFallback': 'Integration provider',
       'plugins.channels.surface.transportCheckpointedPull': 'Checkpointed pull',
       'plugins.channels.surface.selectedMachineSummary': 'Runs on your selected machine',
@@ -352,7 +465,7 @@ describe('Channels core manifest', () => {
       'plugins.channels.surface.minute': 'minute',
       'plugins.channels.surface.days': 'days',
     });
-    expect(ui?.translations?.[0]?.messages).not.toHaveProperty('plugins.channels.surface.backToConnections');
+    expect(messages).not.toHaveProperty('plugins.channels.surface.backToConnections');
   });
 
   it('leaves Channels encoded-row ceilings to the deployment Collection owner', () => {
@@ -392,51 +505,16 @@ describe('Channels core manifest', () => {
     ]);
     expect(collections?.find(({ id }) => id === CHANNEL_STATE_COLLECTION_ID)).toMatchObject({
       id: CHANNEL_STATE_COLLECTION_ID,
-      schemaVersion: 10,
-      readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-      migrations: [{
-        id: 'channel-state-v1-to-v2',
-        fromSchemaVersion: 1,
-        toSchemaVersion: 2,
-      }, {
-        id: 'channel-state-v2-to-v3',
-        fromSchemaVersion: 2,
-        toSchemaVersion: 3,
-      }, {
-        id: 'channel-state-v3-to-v4',
-        fromSchemaVersion: 3,
-        toSchemaVersion: 4,
-      }, {
-        id: 'channel-state-v4-to-v5',
-        fromSchemaVersion: 4,
-        toSchemaVersion: 5,
-      }, {
-        id: 'channel-state-v5-to-v6',
-        fromSchemaVersion: 5,
-        toSchemaVersion: 6,
-      }, {
-        id: 'channel-state-v6-to-v7',
-        fromSchemaVersion: 6,
-        toSchemaVersion: 7,
-      }, {
-        id: 'channel-state-v7-to-v8',
-        fromSchemaVersion: 7,
-        toSchemaVersion: 8,
-      }, {
-        id: 'channel-state-v8-to-v9',
-        fromSchemaVersion: 8,
-        toSchemaVersion: 9,
-      }, {
-        id: 'channel-state-v9-to-v10',
-        fromSchemaVersion: 9,
-        toSchemaVersion: 10,
-      }],
       rowIdField: CHANNEL_STATE_FIELD.id,
       serverReadable: [
         CHANNEL_STATE_FIELD.recordKind,
         CHANNEL_STATE_FIELD.version,
         CHANNEL_STATE_FIELD.connectionId,
         CHANNEL_STATE_FIELD.bindingId,
+        CHANNEL_STATE_FIELD.sessionId,
+        CHANNEL_STATE_FIELD.heldBotId,
+        CHANNEL_STATE_FIELD.prBinding,
+        CHANNEL_STATE_FIELD.prUpdateAt,
         CHANNEL_STATE_FIELD.terminal,
         CHANNEL_STATE_FIELD.attention,
         CHANNEL_STATE_FIELD.dueAt,
@@ -461,6 +539,31 @@ describe('Channels core manifest', () => {
           ],
         },
         {
+          id: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
+          fields: [
+            { field: CHANNEL_STATE_FIELD.connectionId, direction: 'asc' },
+            { field: CHANNEL_STATE_FIELD.recordKind, direction: 'asc' },
+          ],
+        },
+        {
+          id: CHANNEL_STATE_INDEX_ID.bySessionKindBindingUpdateV1,
+          fields: [
+            { field: CHANNEL_STATE_FIELD.sessionId, direction: 'asc' },
+            { field: CHANNEL_STATE_FIELD.recordKind, direction: 'asc' },
+            { field: CHANNEL_STATE_FIELD.bindingId, direction: 'asc' },
+            { field: CHANNEL_STATE_FIELD.prUpdateAt, direction: 'desc' },
+          ],
+        },
+        {
+          id: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1,
+          fields: [
+            { field: CHANNEL_STATE_FIELD.recordKind, direction: 'asc' },
+            { field: CHANNEL_STATE_FIELD.prBinding, direction: 'asc' },
+            { field: CHANNEL_STATE_FIELD.sessionId, direction: 'asc' },
+            { field: CHANNEL_STATE_FIELD.bindingId, direction: 'asc' },
+          ],
+        },
+        {
           id: CHANNEL_STATE_INDEX_ID.byAttention,
           fields: [
             { field: CHANNEL_STATE_FIELD.attention, direction: 'asc' },
@@ -476,14 +579,22 @@ describe('Channels core manifest', () => {
             { field: CHANNEL_STATE_FIELD.id, direction: 'asc' },
           ],
         },
+        {
+          id: CHANNEL_STATE_INDEX_ID.byHeldBot,
+          fields: [
+            { field: CHANNEL_STATE_FIELD.heldBotId, direction: 'asc' },
+            { field: CHANNEL_STATE_FIELD.createdAt, direction: 'asc' },
+            { field: CHANNEL_STATE_FIELD.id, direction: 'asc' },
+          ],
+        },
       ],
       uiQueries: [],
       relations: [],
     });
     expect(collections?.find(({ id }) => id === CHANNEL_DELIVERIES_COLLECTION_ID)).toMatchObject({
       id: CHANNEL_DELIVERIES_COLLECTION_ID,
-      schemaVersion: 3,
-      readableSchemaVersions: [1, 2],
+      schemaVersion: 8,
+      readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
       rowIdField: CHANNEL_DELIVERIES_FIELD.id,
       serverReadable: [
         CHANNEL_DELIVERIES_FIELD.recordKind,
@@ -507,6 +618,15 @@ describe('Channels core manifest', () => {
           ],
         },
         {
+          id: CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt,
+          fields: [
+            { field: CHANNEL_DELIVERIES_FIELD.connectionId, direction: 'asc' },
+            { field: CHANNEL_DELIVERIES_FIELD.bindingId, direction: 'asc' },
+            { field: CHANNEL_DELIVERIES_FIELD.updatedAt, direction: 'asc' },
+            { field: CHANNEL_DELIVERIES_FIELD.id, direction: 'asc' },
+          ],
+        },
+        {
           id: CHANNEL_DELIVERIES_INDEX_ID.byConnectionAttention,
           fields: [
             { field: CHANNEL_DELIVERIES_FIELD.connectionId, direction: 'asc' },
@@ -520,6 +640,14 @@ describe('Channels core manifest', () => {
           fields: [
             { field: CHANNEL_DELIVERIES_FIELD.terminal, direction: 'asc' },
             { field: CHANNEL_DELIVERIES_FIELD.retryNotBefore, direction: 'asc' },
+            { field: CHANNEL_DELIVERIES_FIELD.id, direction: 'asc' },
+          ],
+        },
+        {
+          id: CHANNEL_DELIVERIES_INDEX_ID.byTerminalUpdatedAt,
+          fields: [
+            { field: CHANNEL_DELIVERIES_FIELD.terminal, direction: 'asc' },
+            { field: CHANNEL_DELIVERIES_FIELD.updatedAt, direction: 'asc' },
             { field: CHANNEL_DELIVERIES_FIELD.id, direction: 'asc' },
           ],
         },
@@ -624,6 +752,14 @@ describe('Channels core manifest', () => {
         scope: 'session',
         contentType: 'application/vnd.happier.composer-control-state+json;v=1',
         maxBytes: 65_536,
+        hostAccess: ['account-storage'],
+      },
+      {
+        id: 'session-conversations-attention-count-v1',
+        source: 'dynamic',
+        kind: 'config',
+        scope: 'session',
+        contentType: 'application/json',
         hostAccess: ['account-storage'],
       },
     ]);
@@ -940,6 +1076,12 @@ describe('Channels core manifest', () => {
 
   it('owns C3/C4 ingress, checkpoint, frontier, and rotation state in the same strict collection', () => {
     const validate = compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema);
+    const observationShell = {
+      v: 1, occurrenceId: 'occurrence-1', occurredAt: 1, transport: { kind: 'poll' },
+      endpoint: { kind: 'direct', audience: 'direct', id: 'chat-1' },
+      actor: { principalId: 'principal-1', kind: 'human', isIntegrationSelf: false },
+      message: { id: 'message-1', revision: '1', addressingEvidence: 'none', contentProvenance: 'original', providerTimestamp: 1 },
+    };
     const ingress = {
       [CHANNEL_STATE_FIELD.id]: 'C'.repeat(43),
       [CHANNEL_STATE_FIELD.recordKind]: CHANNEL_STATE_RECORD_KIND.ingressObligation,
@@ -960,7 +1102,10 @@ describe('Channels core manifest', () => {
           requestedPermissionCeiling: 'default',
           remoteApprovalMaxScope: 'off',
         },
-        censusId: 'D'.repeat(43),
+        normalizedIngress: { kind: 'fullText', observation: {
+          ...observationShell, message: { ...observationShell.message, text: 'Investigate this.' },
+        } },
+        observationShell,
         sourceAuthority: {
           connectionAuthorityEpoch: 1,
           bindingRevision: 1,
@@ -1025,6 +1170,7 @@ describe('Channels core manifest', () => {
         compacted: null,
         phase: 'prepared',
         connectionAuthorityEpoch: 1,
+        // Historical census rows stay schema-readable, but have no live reader.
         maximumObservationAgeMs: 60_000,
         checkpointCoveredAt: null,
         conflict: null,
@@ -1124,7 +1270,7 @@ describe('Channels core manifest', () => {
       ...ingressCensus,
       payload: {
         ...ingressCensus.payload,
-        matchedBindings: [{ bindingId: 'binding-1', bindingRevision: 1 }],
+        matchedBindings: [{ bindingId: 'binding-1', arbitraryAuthority: true }],
       },
     })).toBe(false);
     expect(isValidPluginJsonSchemaValue(validate, {
@@ -1177,9 +1323,8 @@ describe('Channels core manifest', () => {
         compacted: { ...compactedCensusPayload.compacted, replayDigest: 'not-a-digest' },
       },
     })).toBe(false);
-    // `replayDigest` is the only digest domain: it covers the canonical
-    // `{text, eventCandidate}` replay identity, and no predecessor text-only
-    // arm remains readable or writable.
+    // The retired digest remains readable, but new compacted rows need only
+    // their body-free occurrence envelope and exact member identities.
     expect(isValidPluginJsonSchemaValue(validate, {
       ...ingressCensus,
       payload: {
@@ -1200,7 +1345,7 @@ describe('Channels core manifest', () => {
           retainedAttentionObligationRowIds: [],
         },
       },
-    })).toBe(false);
+    })).toBe(true);
     // Retirement is atomic at the Collection owner, so a compact census never
     // stages member tombstone revisions of its own.
     expect(isValidPluginJsonSchemaValue(validate, {
@@ -1240,7 +1385,7 @@ describe('Channels core manifest', () => {
       },
     })).toBe(false);
     const {
-      maximumObservationAgeMs: _maximumObservationAgeMs,
+      maximumObservationAgeMs,
       ...ingressCensusWithoutObservationAge
     } = ingressCensus.payload;
     expect(isValidPluginJsonSchemaValue(validate, {
@@ -1251,10 +1396,15 @@ describe('Channels core manifest', () => {
       ...ingressCensus,
       payload: { ...ingressCensus.payload, text: 'must not become a prompt store' },
     })).toBe(false);
-    const { censusId: _censusId, ...ingressWithoutCensus } = ingress.payload;
+    const { normalizedIngress: _normalizedIngress, ...ingressWithoutInput } = ingress.payload;
     expect(isValidPluginJsonSchemaValue(validate, {
       ...ingress,
-      payload: ingressWithoutCensus,
+      payload: ingressWithoutInput,
+    })).toBe(false);
+    const { observationShell: _observationShell, ...ingressWithoutShell } = ingress.payload;
+    expect(isValidPluginJsonSchemaValue(validate, {
+      ...ingress,
+      payload: ingressWithoutShell,
     })).toBe(false);
     const { occurredAt: _occurredAt, ...observationWithoutOccurredAt } = ingressCensus.payload.normalizedIngress.observation;
     expect(isValidPluginJsonSchemaValue(validate, {
@@ -1421,24 +1571,10 @@ describe('Channels core manifest', () => {
         webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA',
         webhookSourceInstanceId: 'source-1',
       },
-      overlapSafety: 'destructive',
+      overlapSafety: 'providerExclusive',
       replayContinuity: 'checkpointed',
       outboundTextLimit: { maximum: 4_096, unit: 'unicodeCodePoints' },
     });
-    const pendingDeleteStop = createCurrentConversationPendingOldTransportStopFixture({
-      connectionId: connection[CHANNEL_STATE_FIELD.connectionId],
-      authority: connectionAuthority,
-      predecessorCheckpointedPollInvocation: {
-        connectionRevision: 1,
-        authorityEpoch: connectionAuthority.authorityEpoch,
-        transportOrigin: connectionAuthority.transportOrigin,
-      },
-      authorityEpoch: 1,
-      reason: 'delete',
-      predecessorTransportKind: 'durablePush',
-      overlapSafety: connection.payload.overlapSafety,
-    });
-
     expect(isValidPluginJsonSchemaValue(validate, connection)).toBe(false);
     expect(isValidPluginJsonSchemaValue(validate, {
       ...connection,
@@ -1447,7 +1583,6 @@ describe('Channels core manifest', () => {
         transport: { kind: 'checkpointedPull' },
         overlapSafety: 'safe',
         deletionState: 'pendingStopReconciliation',
-        pendingOldTransportStop: pendingDeleteStop,
       },
     })).toBe(false);
     expect(isValidPluginJsonSchemaValue(validate, {
@@ -1466,7 +1601,6 @@ describe('Channels core manifest', () => {
         replayContinuity: 'none',
         enabled: false,
         deletionState: 'pendingStopReconciliation',
-        pendingOldTransportStop: pendingDeleteStop,
       },
     })).toBe(true);
     expect(isValidPluginJsonSchemaValue(validate, {
@@ -1477,38 +1611,12 @@ describe('Channels core manifest', () => {
         replayContinuity: 'none',
         enabled: false,
         deletionState: 'pendingStopReconciliation',
-        pendingOldTransportStop: pendingDeleteStop,
         historyGap: {
           reportedAt: 1,
           reason: 'providerHistoryUnavailable',
         },
       },
     })).toBe(true);
-
-    const retainedAcceptedTransfer = {
-      ...connection,
-      payload: {
-        ...connection.payload,
-        transport: { kind: 'checkpointedPull' },
-        overlapSafety: 'safe',
-        replayContinuity: 'checkpointed',
-        authorityEpoch: 2,
-        pendingOldTransportStop: {
-          ...pendingDeleteStop,
-          stopRequest: {
-            ...pendingDeleteStop.stopRequest,
-            reason: 'transfer',
-            authorityEpoch: 1,
-          },
-          acceptedPossibleLoss: true,
-        },
-      },
-    };
-    const roundTrippedAcceptedTransfer = JSON.parse(JSON.stringify(retainedAcceptedTransfer));
-    expect(isValidPluginJsonSchemaValue(validate, roundTrippedAcceptedTransfer)).toBe(true);
-    expect(roundTrippedAcceptedTransfer.payload.pendingOldTransportStop).toEqual(
-      retainedAcceptedTransfer.payload.pendingOldTransportStop,
-    );
   });
 
   it('retains archive-specific delivery recovery privately instead of flattening it into generic failure data', () => {
@@ -1534,12 +1642,12 @@ describe('Channels core manifest', () => {
         content: { text: 'Please unarchive the thread before retrying.' },
         deliveryKey: 'binding-1:recovery-1',
         replyContext: null,
-        mentionPolicy: 'suppress',
+
         linkPreviewPolicy: 'suppress',
         state: 'notDelivered',
         attemptCount: 1,
         attemptId: null,
-        startedAt: null,
+
         providerMessageIds: [],
         failedChunk: null,
         archiveRecovery: 'ownerMustUnarchiveOrRebind',
@@ -1582,7 +1690,7 @@ describe('Channels core manifest', () => {
     });
   });
 
-  it('persists one state-derived delivery projection and an active attempt timestamp', () => {
+  it('persists state-derived delivery projection and active attempt identity without an unused timestamp', () => {
     const validate = compilePluginJsonSchema(CHANNEL_DELIVERIES_COLLECTION.schema);
     const retryDue = {
       [CHANNEL_DELIVERIES_FIELD.id]: 'E'.repeat(43),
@@ -1606,12 +1714,12 @@ describe('Channels core manifest', () => {
         content: { text: 'Retrying shortly.' },
         deliveryKey: 'binding-1:retry-1',
         replyContext: null,
-        mentionPolicy: 'suppress',
+
         linkPreviewPolicy: 'suppress',
         state: 'retryDue',
         attemptCount: 1,
         attemptId: null,
-        startedAt: null,
+
         providerMessageIds: [],
         failedChunk: null,
         archiveRecovery: null,
@@ -1660,14 +1768,13 @@ describe('Channels core manifest', () => {
         ...retryDue.payload,
         state: 'attempting',
         attemptId: 'attempt-1',
-        startedAt: null,
       },
       [CHANNEL_DELIVERIES_FIELD.retryNotBefore]: undefined,
     })).toBe(false);
     expect(isValidPluginJsonSchemaValue(validate, {
-      ...retryDue,
-      payload: { ...retryDue.payload, mentionPolicy: 'providerDefault' },
-    })).toBe(false);
+      ...retryDueWithoutDue,
+      payload: { ...retryDue.payload, state: 'attempting', attemptId: 'attempt-1' },
+    })).toBe(true);
 
     const { [CHANNEL_DELIVERIES_FIELD.retryNotBefore]: _due, ...partial } = {
       ...retryDue,
@@ -1746,7 +1853,7 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
     });
   });
 
-  it('is an app destination: a rail page with its own column, and a Home widget offered in Customize', () => {
+  it('offers the Channels app destination in the rail with its own column and the Home widget in Customize', async () => {
     const ui = PLUGIN_MANIFEST.contributes?.ui;
     const views = ui?.views ?? [];
 
@@ -1758,7 +1865,7 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
       target: { kind: 'app' },
       renderer: 'channels-renderer',
       title: { key: 'plugins.channels.page.title', fallback: 'Channels' },
-      icon: 'conversations',
+      icon: 'send',
       placement: { kind: 'rail' },
       column: { renderer: 'channels-glance' },
     });
@@ -1775,7 +1882,7 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
         { pluginId: 'happier.channels', localId: 'connections-v1' },
       ],
       title: { key: 'plugins.channels.widget.title', fallback: 'Channels' },
-      icon: 'conversations',
+      icon: 'send',
       home: { default: 'available' },
     });
     // The column and the widget share one small artifact; both only navigate.
@@ -1785,7 +1892,7 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
       artifact: 'channels-glance-native',
       requiredHostMethods: ['openSurface'],
     });
-    expect(ui?.translations?.[0]?.messages).toMatchObject({
+    expect(await readChannelsTranslationMessages('en')).toMatchObject({
       'plugins.channels.page.title': 'Channels',
       'plugins.channels.widget.title': 'Channels',
     });
@@ -1799,11 +1906,12 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
       container: 'rightSidebarTab',
       target: { kind: 'session' },
       renderer: 'channels-renderer',
+      countResourceId: 'session-conversations-attention-count-v1',
       title: {
         key: 'plugins.channels.session.title',
         fallback: 'External conversations',
       },
-      icon: 'globe',
+      icon: 'send',
     }, expect.objectContaining({
       id: 'session-conversations-widget',
       container: 'widget',
@@ -1865,7 +1973,7 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
         key: 'plugins.channels.session.title',
         fallback: 'External conversations',
       },
-      icon: 'globe',
+      icon: 'send',
       command: {
         kind: 'openSurface',
         destination: 'session-conversations',
@@ -1881,7 +1989,7 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
         key: 'plugins.channels.session.composerChip',
         fallback: 'External conversations',
       },
-      icon: 'globe',
+      icon: 'send',
       scopes: ['session'],
       state: { resource: 'session-conversations-state-v1' },
       interaction: {
@@ -1929,8 +2037,8 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
     expect(ComposerControlStateV1Schema.safeParse({ visible: true, count: 1 }).success).toBe(true);
   });
 
-  it('localizes every Session-facing string it contributes', () => {
-    expect(PLUGIN_MANIFEST.contributes?.ui?.translations?.[0]?.messages).toMatchObject({
+  it('localizes every Session-facing string it contributes', async () => {
+    expect(await readChannelsTranslationMessages('en')).toMatchObject({
       'plugins.channels.session.title': 'External conversations',
       'plugins.channels.session.composerChip': 'External conversations',
       'plugins.channels.session.composerChipAttention': 'External delivery needs attention',

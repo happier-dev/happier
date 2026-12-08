@@ -1,4 +1,5 @@
-import { Buffer } from 'node:buffer';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES } from '@/plugins/runtime/invocation/services/managedServiceRequestSize';
 
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -64,10 +65,14 @@ const HttpMethodSchema = z.enum([
   'DELETE',
   'OPTIONS',
 ]);
-const CanonicalBodyBase64Schema = z.string().check(z.maxLength(Math.ceil(MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES / 3) * 4), z.regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u), z.refine((value) => Buffer.from(value, 'base64').byteLength <= MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES
-    && Buffer.from(value, 'base64').toString('base64') === value, 'Expected at most 16 MiB of canonical padded Base64'));
-const CanonicalChunkBase64Schema = z.string().check(z.maxLength(87_384), z.regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u), z.refine((value) => Buffer.from(value, 'base64').byteLength <= 64 * 1024
-    && Buffer.from(value, 'base64').toString('base64') === value, 'Expected at most 64 KiB of canonical padded Base64'));
+const CanonicalBodyBase64Schema = z.string().check(z.maxLength(Math.ceil(MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES / 3) * 4), z.refine((value) => {
+    const decodedLength = readCanonicalPaddedBase64DecodedLength(value);
+    return decodedLength !== null && decodedLength <= MAX_MANAGED_SERVICE_REQUEST_BODY_BYTES;
+  }, 'Expected at most 16 MiB of canonical padded Base64'));
+const CanonicalChunkBase64Schema = z.string().check(z.maxLength(87_384), z.refine((value) => {
+    const decodedLength = readCanonicalPaddedBase64DecodedLength(value);
+    return decodedLength !== null && decodedLength <= 64 * 1024;
+  }, 'Expected at most 64 KiB of canonical padded Base64'));
 const PositiveTimeoutSchema = z.number().check(z.int(), z.minimum(1), z.maximum(2_147_483_647));
 const HostManagedServiceLocalIdSchema = asHostProtocolZod(
   ManagedServiceLocalIdSchema,
@@ -104,6 +109,7 @@ export const ManagedServiceEndpointReadOpenRequestV1Schema = z.union([
     route: EndpointProjectionOpenRouteSchema,
     pathAndQuery: PathAndQuerySchema,
     headers: RequestHeadersSchema,
+    interactive: z.optional(z.literal(true)),
   }),
   z.strictObject({
     v: z.literal(1),
@@ -111,6 +117,7 @@ export const ManagedServiceEndpointReadOpenRequestV1Schema = z.union([
     route: ExactHandleRouteSchema,
     pathAndQuery: PathAndQuerySchema,
     headers: RequestHeadersSchema,
+    interactive: z.optional(z.literal(true)),
     method: z.optional(HttpMethodSchema),
     bodyBase64: z.optional(CanonicalBodyBase64Schema),
     timeoutMs: z.optional(PositiveTimeoutSchema),
@@ -147,6 +154,7 @@ export const ManagedServiceEndpointReadOpenResultV1Schema = z.discriminatedUnion
     v: z.literal(1),
     requestId: RequestIdSchema,
     status: z.literal('unavailable'),
+    failureCause: z.optional(asHostProtocolZod(ActionFailureCauseV1Schema)),
   }),
 ]);
 
@@ -175,6 +183,7 @@ export const ManagedServiceEndpointReadNextResultV1Schema = z.discriminatedUnion
     v: z.literal(1),
     requestId: RequestIdSchema,
     status: z.literal('unavailable'),
+    failureCause: z.optional(asHostProtocolZod(ActionFailureCauseV1Schema)),
   }),
 ]);
 

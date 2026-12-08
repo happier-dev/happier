@@ -1,9 +1,15 @@
+import type { VoiceCarrierPreparation } from '@/voice/persistence/voiceConversationSession';
+import { readVoiceConversationBindingMetadata } from './voiceConversationBindingMetadata';
+import { storage } from '@/sync/domains/state/storage';
+import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+import { isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
+import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
 import type { StoreApi } from 'zustand/vanilla';
 
 import { voiceSessionBindingStore } from './voiceConversationBindingStore';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import type { VoiceConversationTargeting } from '@/voice/session/types';
-import type { VoiceConversationBindingResolution, VoiceSessionBinding } from './voiceConversationBindingTypes';
+import type { VoiceConversationBindingResolution, VoiceSessionBinding, VoiceConversationSelection } from './voiceConversationBindingTypes';
 import { resolveVoiceConversationNavigationAddress } from './resolveVoiceConversationNavigationAddress';
 import {
     areSessionAddressesEqual,
@@ -52,10 +58,13 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
     resolveBinding: (params: Readonly<{
         adapterId: string;
         controlSessionId: string;
+        conversationSelection?: VoiceConversationSelection;
+        onConversationSelection?: (selection: VoiceConversationSelection) => void;
+        onAgentSelection?: VoiceAgentSelectionObserver;
         requestedTargetSessionId?: string | null;
         requestedTargetServerId?: string | null;
         signal?: AbortSignal;
-    }>) => Promise<VoiceConversationBindingResolution | null>;
+    }>) => Promise<(VoiceConversationBindingResolution & { carrierPreparation?: VoiceCarrierPreparation }) | null>;
     resolveExistingBindingByConversationSessionId?: (
         conversationSessionId: string,
     ) => VoiceSessionBinding | null;
@@ -81,6 +90,9 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
     const ensureBound = async (params: Readonly<{
         adapterId: string;
         controlSessionId: string;
+        conversationSelection?: VoiceConversationSelection;
+        onConversationSelection?: (selection: VoiceConversationSelection) => void;
+        onAgentSelection?: VoiceAgentSelectionObserver;
         requestedTargetSessionId?: string | null;
         requestedTargetServerId?: string | null;
         signal?: AbortSignal;
@@ -97,6 +109,9 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             requestedTargetSessionId,
             requestedTargetServerId: params.requestedTargetServerId,
             signal: params.signal,
+            conversationSelection: params.conversationSelection,
+            onConversationSelection: params.onConversationSelection,
+            onAgentSelection: params.onAgentSelection,
         });
         params.signal?.throwIfAborted();
         if (!resolution) return null;
@@ -104,11 +119,14 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             // An exact synced binding is discovery, not local admission, until this
             // explicit Start binds it on this client. Later remote writes cannot steal it.
             store.getState().bind(existing);
+            const admitted = store.getState().getByControlSessionId(controlSessionId);
+            if (admitted && resolution.carrierPreparation) Object.assign(admitted, { carrierPreparation: resolution.carrierPreparation });
+            params.onConversationSelection?.({ kind: 'continue', conversationSessionAddress: existing.conversationSessionAddress });
             return existing;
         }
 
         const previous = store.getState().getByConversationSessionId(resolution.conversationSessionId);
-        const nextBinding: VoiceSessionBinding = {
+        let nextBinding: VoiceSessionBinding = {
             adapterId,
             controlSessionId: resolution.controlSessionId,
             conversationSessionId: resolution.conversationSessionId,
@@ -118,9 +136,21 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             updatedAt: nowMs(),
         };
 
-        await Promise.resolve(persistBinding(nextBinding));
+        const persisted = readVoiceConversationBindingMetadata(
+            resolution.conversationSessionId,
+            readVoiceSessionOwnerMetadataFromState(storage.getState(), resolution.conversationSessionAddress),
+            { sourceServerId: resolution.conversationSessionAddress.serverId },
+        );
+        if (!persisted || !hasSameBindingSemantics(persisted, adapterId, resolution)) {
+            await Promise.resolve(persistBinding(nextBinding));
+        } else {
+            nextBinding = persisted;
+        }
         params.signal?.throwIfAborted();
         store.getState().bind(nextBinding);
+        const admitted = store.getState().getByControlSessionId(controlSessionId);
+        if (admitted && resolution.carrierPreparation) Object.assign(admitted, { carrierPreparation: resolution.carrierPreparation });
+        params.onConversationSelection?.({ kind: 'continue', conversationSessionAddress: nextBinding.conversationSessionAddress });
 
         if (
             previous
@@ -223,6 +253,12 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
                 params.targetSessionAddress.sessionId,
             )
             : null;
+        if (targetSessionAddress && (
+            areSessionAddressesEqual(previous.conversationSessionAddress, targetSessionAddress)
+            || isVoiceConversationSystemSessionMetadata(
+                readVoiceSessionOwnerMetadataFromState(storage.getState(), targetSessionAddress),
+            )
+        )) return previous;
         if (haveSameTargetAddress(previous.targetSessionAddress, targetSessionAddress)) return previous;
 
         const nextBinding: VoiceSessionBinding = {

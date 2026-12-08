@@ -1,9 +1,10 @@
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 
 import { MemorySearchQueryV1Schema, MemorySearchScopeSchema, resolveMemorySearchCorporaV1 } from '@happier-dev/protocol/memory/memorySearch';
 import type { MemorySearchResultV1, MemoryWindowV1 } from '@happier-dev/protocol';
 import { MemoryStatusV1Schema, type MemoryDocumentStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
-import { MemorySettingsV1Schema } from '@happier-dev/protocol/memory/memorySettings';
+import { MemorySettingsWriteRequestV1Schema } from '@happier-dev/protocol/memory/memorySettings';
 import { MemoryWindowRequestV1Schema, MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
@@ -18,9 +19,9 @@ import type { MemoryWorkerHandle } from '@/daemon/memory/memoryWorker';
 import { getSqliteFootprintBytes } from '@/daemon/memory/sqliteFootprint';
 import { logger } from '@/ui/logger';
 
-const EnsureUpToDateParamsSchema = z.looseObject({
+const EnsureUpToDateParamsSchema = lazyZodSchema(() => z.looseObject({
     sessionId: z.optional(z.string().check(z.minLength(1))),
-  });
+  }));
 
 function disabledResult(): MemorySearchResultV1 {
   return { v: 1, ok: false, errorCode: 'memory_disabled', error: 'memory_disabled' };
@@ -33,6 +34,7 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
   const { rpcHandlerManager, memoryWorker } = params;
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_STATUS, async (raw: unknown, context) => {
+    await memoryWorker.waitForReady(context?.signal);
     const settings = memoryWorker.getSettings();
     const embeddingsDiagnostics = memoryWorker.getEmbeddingsDiagnostics();
     const tier1DbPath = memoryWorker.getTier1DbPath();
@@ -198,16 +200,19 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
     });
   });
 
-  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET, async () => {
+  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET, async (_raw: unknown, context) => {
+    await memoryWorker.waitForReady(context?.signal);
     const { readMemorySettingsFromDisk } = await import('@/settings/memorySettings');
     return await readMemorySettingsFromDisk();
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, async (raw: unknown) => {
-    const parsed = MemorySettingsV1Schema.safeParse(raw);
+    const parsed = MemorySettingsWriteRequestV1Schema.safeParse(raw);
     if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
-    const next = await writeMemorySettingsToDisk(parsed.data);
+    const { patchMemoryHintRunnerOnDisk, writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
+    const next = 'v' in parsed.data
+      ? await writeMemorySettingsToDisk(parsed.data)
+      : await patchMemoryHintRunnerOnDisk(parsed.data);
     // Persistence acknowledges the user's change. Native discovery, index
     // reconciliation and draining stay serialized by the worker's lifecycle.
     void memoryWorker.reloadSettings().catch((error: unknown) => {
@@ -241,6 +246,7 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
       return { v: 1, ok: false, errorCode: 'memory_invalid_query', error: 'memory_invalid_query' };
     }
 
+    await memoryWorker.waitForReady(context?.signal);
     const settings = memoryWorker.getSettings();
     if (!settings.enabled) return disabledResult();
     if (parsed.data.scope.type === 'project' && !memoryWorker.resolveDocumentSearchScope) {
@@ -258,13 +264,12 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
     const preferDeep = deepSessions || corpora.includes('documents')
       || (externalRequested && externalEnabled);
 
+    const readers = memoryWorker.borrowSearchIndexReaders();
+    const signal = context?.signal ? AbortSignal.any([context.signal, readers.signal]) : readers.signal;
     if (preferDeep) {
       const deepPath = memoryWorker.getDeepDbPath();
       if (!deepPath) return { v: 1, ok: false, errorCode: 'memory_index_missing', error: 'memory_index_missing' };
       const embeddings = resolveOperationalMemoryEmbeddingsSettings(settings.embeddings);
-      const embedQuery = embeddings?.enabled && memoryWorker.embedQuery
-        ? async (text: string, signal?: AbortSignal) => await memoryWorker.embedQuery!(text, signal) ?? new Float32Array()
-        : undefined;
       return await searchTier2Memory({
         dbPath: deepPath,
         query,
@@ -274,8 +279,8 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
         previewChars: settings.deep.previewChars,
         candidateLimit: settings.deep.candidateLimit,
         ...(embeddings ? { embeddings } : {}),
-        ...(embedQuery ? { embedQuery } : {}),
-        ...(context?.signal ? { signal: context.signal } : {}),
+        ...(memoryWorker.embedQuery ? { embedQuery: memoryWorker.embedQuery } : {}),
+        signal, readers,
         ...(memoryWorker.resolveDocumentSearchScope ? { resolveDocuments: memoryWorker.resolveDocumentSearchScope } : {}),
       });
     }
@@ -283,8 +288,9 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
     const tier1Path = memoryWorker.getTier1DbPath();
     if (!tier1Path) return { v: 1, ok: false, errorCode: 'memory_index_missing', error: 'memory_index_missing' };
     const projectScope = query.scope.type === 'project' && memoryWorker.resolveDocumentSearchScope
-      ? await memoryWorker.resolveDocumentSearchScope(query.scope, context?.signal) : undefined;
-    return searchTier1Memory({ dbPath: tier1Path, query, ...(projectScope ? { projectScope } : {}) });
+      ? await memoryWorker.resolveDocumentSearchScope(query.scope, signal) : undefined;
+    signal.throwIfAborted();
+    return searchTier1Memory({ dbPath: tier1Path, query, readers, ...(projectScope ? { projectScope } : {}) });
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_MEMORY_GET_WINDOW, async (raw: unknown, context): Promise<MemoryWindowV1> => {
@@ -292,6 +298,7 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
     if (!parsed.success) {
       return MemoryWindowV1Schema.parse({ v: 1, snippets: [], citations: [] });
     }
+    await memoryWorker.waitForReady(context?.signal);
     const settings = memoryWorker.getSettings();
     if (!settings.enabled) {
       return MemoryWindowV1Schema.parse({ v: 1, snippets: [], citations: [] });

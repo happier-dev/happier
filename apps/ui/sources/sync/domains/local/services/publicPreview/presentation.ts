@@ -1,9 +1,39 @@
-import type { LocalServicePreviewDiagnosticV1 } from '@happier-dev/protocol';
+import type { LocalServicePreviewDiagnosticV1 } from '@happier-dev/protocol/local/services/preview/diagnostics/v1';
 
 import { t } from '@/text';
 import type { TranslationKey } from '@/text/i18n';
 
-import type { LocalServicePublicPreviewState } from './store';
+import type { LocalServicePublicPreviewState, LocalServiceTemporaryAddressOffer } from './store';
+import { resolveLocalServicePublicPreviewPolicyReasonText } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+
+type TemporaryAddressAudience = Pick<LocalServiceTemporaryAddressOffer, 'audience' | 'testOnly'>;
+
+export function temporaryAddressProviderLabel(provider: LocalServiceTemporaryAddressOffer['provider']): string {
+    return t(provider === 'cloudflareQuick' ? 'localServices.publicPreview.temporary.cloudflare' : 'localServices.publicPreview.temporary.tailscale');
+}
+
+export function temporaryAddressAudienceLabel(route: TemporaryAddressAudience): string {
+    if (route.audience === 'tailnet') return t('localServices.publicPreview.temporary.tailnet');
+    return t(route.testOnly ? 'localServices.publicPreview.temporary.publicTest' : 'localServices.publicPreview.temporary.public');
+}
+
+export function temporaryAddressReach(route: TemporaryAddressAudience): string {
+    if (route.audience === 'tailnet') return t('localServices.publicPreview.temporary.reachTailnet');
+    return t(route.testOnly ? 'localServices.publicPreview.temporary.reachPublic' : 'localServices.publicPreview.consequenceReach');
+}
+
+export function temporaryAddressUnavailableSubtitle(offer: LocalServiceTemporaryAddressOffer): string {
+    const reason = offer.reasonCode && resolveLocalServicePublicPreviewPolicyReasonText(offer.reasonCode);
+    return reason || t('localServices.publicPreview.temporary.providerUnavailable');
+}
+
+export function temporaryAddressStoppedSubtitle(reason: string | undefined): string {
+    switch (reason) {
+        case 'connector_exited': return t('localServices.publicPreview.temporary.providerExited');
+        case 'origin_stopped': return t('localServices.publicPreview.temporary.serviceStopped');
+        default: return t('localServices.publicPreview.temporary.stopped');
+    }
+}
 
 const PUBLIC_PREVIEW_DIAGNOSTIC_REASON_KEYS: Partial<Record<LocalServicePreviewDiagnosticV1['code'], TranslationKey>> = {
     dns_tls_not_ready: 'localServices.publicPreview.disabledReason.dnsTlsUnavailable',
@@ -13,21 +43,6 @@ const PUBLIC_PREVIEW_DIAGNOSTIC_REASON_KEYS: Partial<Record<LocalServicePreviewD
     public_preview_rate_limited: 'localServices.publicPreview.disabledReason.rateLimited',
     public_preview_revoked: 'localServices.publicPreview.disabledReason.revoked',
 };
-
-const PUBLIC_PREVIEW_POLICY_REASON_KEYS = {
-    audit_sink_unavailable: 'localServices.publicPreview.disabledReason.auditUnavailable',
-    dns_tls_unavailable: 'localServices.publicPreview.disabledReason.dnsTlsUnavailable',
-    invalid_policy: 'localServices.publicPreview.disabledReason.policyInvalid',
-    invalid_public_base_url: 'localServices.publicPreview.disabledReason.publicBaseUrlUnavailable',
-    mode_not_allowed: 'localServices.publicPreview.disabledUnsupportedModeSubtitle',
-    preview_not_eligible: 'localServices.publicPreview.disabledReason.previewNotEligible',
-    public_preview_disabled: 'localServices.publicPreview.disabledPolicySubtitle',
-    public_token_secret_missing: 'localServices.publicPreview.disabledReason.secretLinkUnavailable',
-    rate_limit_checker_unavailable: 'localServices.publicPreview.disabledReason.rateLimitUnavailable',
-    rate_limit_profile_not_allowed: 'localServices.publicPreview.disabledReason.rateLimitUnavailable',
-    session_not_authorized: 'localServices.publicPreview.disabledReason.sessionNotAuthorized',
-    too_many_public_exposures: 'localServices.publicPreview.disabledLimitSubtitle',
-} as const satisfies Record<string, TranslationKey>;
 
 /**
  * Copy for `capabilities.localServices.{preview,publicPreview}.disabledReasons`.
@@ -121,10 +136,8 @@ function resolveDiagnosticSubtitle(
     if (!diagnostic) return null;
 
     const reasonCode = readReasonCodeFromDetails(diagnostic.details);
-    const reasonKey = reasonCode
-        ? PUBLIC_PREVIEW_POLICY_REASON_KEYS[reasonCode as keyof typeof PUBLIC_PREVIEW_POLICY_REASON_KEYS]
-        : undefined;
-    if (reasonKey) return t(reasonKey);
+    const policyReason = reasonCode ? resolveLocalServicePublicPreviewPolicyReasonText(reasonCode) : null;
+    if (policyReason) return policyReason;
 
     const diagnosticKey = PUBLIC_PREVIEW_DIAGNOSTIC_REASON_KEYS[diagnostic.code];
     return diagnosticKey ? t(diagnosticKey) : null;
@@ -143,19 +156,20 @@ export function resolveLocalServicePublicPreviewCreateDisabledSubtitle(input: Re
     state: LocalServicePublicPreviewState;
     activeExposureCount: number;
     previewId: string | null;
+    homeFeatureEnabled?: boolean;
     capabilityDisabledReasons?: readonly string[];
 }>): string | null {
     const diagnosticSubtitle = resolveDiagnosticSubtitle(input.state, input.previewId);
     if (diagnosticSubtitle) return diagnosticSubtitle;
 
     const policy = input.state.policy;
-    if (!policy?.enabled || !policy.allowedModes.includes('secret_link')) {
+    if (input.homeFeatureEnabled === false || !policy?.enabled || !policy.allowedModes.includes('secret_link')) {
         const capabilitySubtitle = resolveCapabilityDisabledReasonText(
             'publicPreview',
             input.capabilityDisabledReasons,
         );
         if (capabilitySubtitle) return capabilitySubtitle;
-        return policy?.enabled
+        return input.homeFeatureEnabled !== false && policy?.enabled
             ? t('localServices.publicPreview.disabledUnsupportedModeSubtitle')
             : t('localServices.publicPreview.disabledPolicySubtitle');
     }

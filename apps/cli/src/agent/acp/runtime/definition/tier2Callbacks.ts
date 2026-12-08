@@ -438,5 +438,10 @@ export function composeAcpTier2PermissionHandler(params: Readonly<{
           abortPendingRequestsAndFlush: fallbackHandler.abortPendingRequestsAndFlush.bind(fallbackHandler),
         }
       : {}),
+    ...(fallbackHandler?.retainPendingRequestPastTurn
+      ? {
+          retainPendingRequestPastTurn: fallbackHandler.retainPendingRequestPastTurn.bind(fallbackHandler),
+        }
+      : {}),
   };
 }

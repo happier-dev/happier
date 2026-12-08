@@ -2,8 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type { LocalServicePublicExposureModeV1 } from '@happier-dev/protocol';
+import type { DaemonLocalServicePublicPreviewCreateRequestV1, LocalServicePublicExposureModeV1 } from '@happier-dev/protocol/local/services/public/v1';
 
+import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -14,11 +15,22 @@ import type { TranslationKey } from '@/text/i18n';
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { t } from '@/text';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import type { LocalServiceTemporaryAddressOffer } from '@/sync/domains/local/services/publicPreview/store';
+import {
+    temporaryAddressAudienceLabel,
+    temporaryAddressProviderLabel,
+    temporaryAddressReach,
+    temporaryAddressUnavailableSubtitle,
+} from '@/sync/domains/local/services/publicPreview/presentation';
 
-export type LocalServiceExposureDecision = Readonly<{
-    mode: LocalServicePublicExposureModeV1;
-    ttlMs: number;
-}>;
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+
+import { LocalServicePreviewAudienceEditor } from './LocalServicePreviewAudienceEditor';
+
+export type LocalServiceExposureDecision = Readonly<Pick<DaemonLocalServicePublicPreviewCreateRequestV1,
+    'mode' | 'ttlMs' | 'audience' | 'temporaryProvider'>>;
 
 export type LocalServiceExposureModeChoice = Readonly<{
     mode: LocalServicePublicExposureModeV1;
@@ -85,10 +97,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         fontSize: 13,
         color: theme.colors.text.secondary,
     },
-    commit: {
-        gap: theme.space.s8,
-        paddingTop: theme.space.s2,
-    },
 }));
 
 function Consequence(props: Readonly<{
@@ -110,19 +118,23 @@ function Consequence(props: Readonly<{
 
 /**
  * Who can open the link, per link type — the one consequence that differs between them. The server
- * decides it (`public/runtime.ts`): a secret link opens for anyone holding it; a signed-in link only
- * for a signed-in person who can open the Session it belongs to.
+ * decides it (`public/runtime.ts`): a secret link opens for anyone holding it; a people share only
+ * for a signed-in person in the audience chosen below.
  */
 const REACH_BY_MODE: Readonly<Record<LocalServicePublicExposureModeV1, TranslationKey>> = {
     secret_link: 'localServices.publicPreview.consequenceReach',
     public: 'localServices.publicPreview.consequenceReach',
-    authenticated: 'localServices.publicPreview.consequenceReachSignedIn',
+    people: 'localServices.publicPreview.consequenceReachPeople',
 };
 
 type ExposureSheetProps = CustomModalInjectedProps & Readonly<{
     modeChoices: readonly LocalServiceExposureModeChoice[];
     ttlChoices: readonly LocalServiceExposureTtlChoice[];
+    temporaryOffers?: readonly LocalServiceTemporaryAddressOffer[];
+    homeUnavailableSubtitle?: string | null;
     testIDPrefix: string;
+    /** The Home whose people directory a people share picks from. */
+    serverId?: string;
     onResolve: (decision: LocalServiceExposureDecision | null) => void;
 }>;
 
@@ -142,16 +154,43 @@ type ExposureSheetProps = CustomModalInjectedProps & Readonly<{
  * the tablist semantics), and the commit is `RoundButton`. This is not a second consent gate — it
  * IS the gate, and the daemon still rejects any create that does not carry the acknowledgement.
  */
+/** The order link types read in, and the first is the default (lab K): the secret link leads whatever order the server lists. */
+const LINK_TYPE_ORDER: readonly LocalServicePublicExposureModeV1[] = ['secret_link', 'people', 'public'];
+type ExposureRouteChoice = 'home' | LocalServiceTemporaryAddressOffer['provider'];
+
 const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
     const styles = stylesheet;
+    const { onResolve, onClose } = props;
+    const modeChoices = React.useMemo(() => [...props.modeChoices]
+        .sort((a, b) => LINK_TYPE_ORDER.indexOf(a.mode) - LINK_TYPE_ORDER.indexOf(b.mode)), [props.modeChoices]);
     const [mode, setMode] = React.useState<LocalServicePublicExposureModeV1>(
-        () => props.modeChoices[0]?.mode ?? 'secret_link',
+        () => modeChoices[0]?.mode ?? 'secret_link',
     );
+    const [route, setRoute] = React.useState<ExposureRouteChoice | null>(() => modeChoices.length ? 'home' : null);
     const [ttlMs, setTtlMs] = React.useState<number>(() => props.ttlChoices[0]?.ttlMs ?? 0);
+    const [audience, setAudience] = React.useState<NonNullable<LocalServiceExposureDecision['audience']>>([]);
+    const scope = useActiveServerAccountScope(props.serverId);
+    const homeRoute = route === 'home';
+    const temporaryRoute = props.temporaryOffers?.find((offer) => offer.provider === route);
+    const canCommit = homeRoute ? mode !== 'people' || audience.length > 0 : temporaryRoute?.availability === 'available';
+    const reach = homeRoute ? t(REACH_BY_MODE[mode]) : temporaryRoute ? temporaryAddressReach(temporaryRoute) : null;
+    const routeChoices = props.temporaryOffers?.length ? [{
+        id: 'home',
+        title: t('localServices.publicPreview.temporary.home'),
+        subtitle: props.homeUnavailableSubtitle ?? undefined,
+        disabled: modeChoices.length === 0,
+    } satisfies SelectionTile<ExposureRouteChoice>, ...props.temporaryOffers.map((offer): SelectionTile<ExposureRouteChoice> => ({
+        id: offer.provider,
+        title: temporaryAddressProviderLabel(offer.provider),
+        subtitle: offer.availability === 'available'
+            ? temporaryAddressAudienceLabel(offer)
+            : `${temporaryAddressAudienceLabel(offer)}\n${temporaryAddressUnavailableSubtitle(offer)}`,
+        disabled: offer.availability === 'unavailable',
+    }))] : null;
 
     const modeTabs = React.useMemo(
-        () => props.modeChoices.map((choice) => ({ id: choice.mode, label: choice.label })),
-        [props.modeChoices],
+        () => modeChoices.map((choice) => ({ id: choice.mode, label: choice.label })),
+        [modeChoices],
     );
     const ttlTabs = React.useMemo(
         () => props.ttlChoices.map((choice) => ({ id: String(choice.ttlMs), label: choice.label })),
@@ -161,23 +200,48 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
     const fixedTtlLabel = props.ttlChoices.length === 1 ? props.ttlChoices[0]?.label ?? null : null;
 
     const commit = React.useCallback(() => {
-        props.onResolve({ mode, ttlMs });
-        props.onClose();
-    }, [mode, props, ttlMs]);
+        if (!canCommit) return;
+        if (temporaryRoute) {
+            onResolve({ mode: 'public', ttlMs, temporaryProvider: temporaryRoute.provider });
+        } else {
+            onResolve(mode === 'people' ? { mode, ttlMs, audience } : { mode, ttlMs });
+        }
+        onClose();
+    }, [audience, canCommit, mode, onClose, onResolve, temporaryRoute, ttlMs]);
 
     const cancel = React.useCallback(() => {
-        props.onResolve(null);
-        props.onClose();
-    }, [props]);
+        onResolve(null);
+        onClose();
+    }, [onClose, onResolve]);
+
+    const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: cancel, testID: `${props.testIDPrefix}-cancel` }}>
+        <RoundButton testID={`${props.testIDPrefix}-commit`} title={t('localServices.publicPreview.confirmCta')}
+            disabled={!canCommit} onPress={commit} />
+    </ModalCardFooterActions>, [cancel, canCommit, commit, props.testIDPrefix]);
+    useModalCardChrome(props.setChrome, {
+        kind: 'card', title: t('localServices.publicPreview.confirmTitle'),
+        phonePresentation: 'sheet', bodyScroll: 'auto', footer,
+    });
 
     return (
         <View style={styles.body}>
-            <View style={styles.consequences}>
-                <Consequence
-                    iconName="globe"
-                    text={t(REACH_BY_MODE[mode])}
-                    testID={`${props.testIDPrefix}-consequence-reach`}
+            {routeChoices ? (
+                <SelectionTiles
+                    options={routeChoices}
+                    value={route}
+                    onChange={setRoute}
+                    accessibilityLabel={t('localServices.publicPreview.temporary.chooseAddress')}
+                    testIdPrefix={`${props.testIDPrefix}-route`}
+                    density="compact"
+                    maximumColumns={1}
                 />
+            ) : null}
+            <View style={styles.consequences}>
+                {reach ? <Consequence
+                    iconName="globe"
+                    text={reach}
+                    testID={`${props.testIDPrefix}-consequence-reach`}
+                /> : null}
                 <Consequence
                     iconName="clock"
                     text={t('localServices.publicPreview.consequenceExpiry')}
@@ -191,7 +255,7 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
             </View>
 
             {/* One allowed mode is not a decision: the bar appears only when the server offers a choice. */}
-            {modeTabs.length > 1 ? (
+            {homeRoute && modeTabs.length > 1 ? (
                 <View style={styles.choice}>
                     <Text style={styles.choiceLabel}>{t('localServices.publicPreview.linkTypeLabel')}</Text>
                     <SegmentedTabBar
@@ -204,6 +268,11 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
                         compact
                     />
                 </View>
+            ) : null}
+
+            {homeRoute && mode === 'people' && scope ? (
+                <LocalServicePreviewAudienceEditor scope={scope} draft={audience} onChange={(draft) => setAudience([...draft])}
+                    testID={`${props.testIDPrefix}-audience`} />
             ) : null}
 
             {ttlTabs.length > 1 ? (
@@ -228,21 +297,7 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
                 </View>
             ) : null}
 
-            <View style={styles.commit}>
-                <RoundButton
-                    testID={`${props.testIDPrefix}-commit`}
-                    title={t('localServices.publicPreview.confirmCta')}
-                    size="normal"
-                    onPress={commit}
-                />
-                <RoundButton
-                    testID={`${props.testIDPrefix}-cancel`}
-                    title={t('common.cancel')}
-                    size="normal"
-                    display="secondary"
-                    onPress={cancel}
-                />
-            </View>
+            {props.setChrome ? null : footer}
         </View>
     );
 };
@@ -255,7 +310,10 @@ export async function showLocalServiceExposureSheet(params: Readonly<{
     serviceTitle: string;
     modeChoices: readonly LocalServiceExposureModeChoice[];
     ttlChoices: readonly LocalServiceExposureTtlChoice[];
+    temporaryOffers?: readonly LocalServiceTemporaryAddressOffer[];
+    homeUnavailableSubtitle?: string | null;
     testIDPrefix?: string;
+    serverId?: string;
 }>): Promise<LocalServiceExposureDecision | null> {
     const testIDPrefix = params.testIDPrefix ?? 'local-service-exposure-sheet';
     const deferred = createDeferredOnce<LocalServiceExposureDecision | null>();
@@ -265,12 +323,16 @@ export async function showLocalServiceExposureSheet(params: Readonly<{
         props: {
             modeChoices: params.modeChoices,
             ttlChoices: params.ttlChoices,
+            temporaryOffers: params.temporaryOffers,
+            homeUnavailableSubtitle: params.homeUnavailableSubtitle,
             testIDPrefix,
+            ...(params.serverId ? { serverId: params.serverId } : {}),
             onResolve: deferred.resolve,
         },
         onRequestClose: () => deferred.resolve(null),
         chrome: {
             kind: 'card',
+            phonePresentation: 'sheet',
             title: t('localServices.publicPreview.confirmTitle'),
             subtitle: t('localServices.publicPreview.confirmMessage', { service: params.serviceTitle }),
             testID: `${testIDPrefix}-modal`,

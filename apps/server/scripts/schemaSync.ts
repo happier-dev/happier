@@ -67,7 +67,7 @@ export function generateSqliteSchemaFromPostgres(postgresSchema: string): string
     return generateProviderSchemaFromPostgres(postgresSchema, {
         provider: "sqlite",
         output: "../../generated/sqlite-client",
-        previewFeatures: ["metrics"],
+        previewFeatures: [],
     });
 }
 
@@ -75,7 +75,7 @@ export function generateMySqlSchemaFromPostgres(postgresSchema: string): string 
     return generateProviderSchemaFromPostgres(postgresSchema, {
         provider: "mysql",
         output: "../../generated/mysql-client",
-        previewFeatures: ["metrics", "relationJoins"],
+        previewFeatures: ["relationJoins"],
     });
 }
 
@@ -104,11 +104,16 @@ function generateProviderSchemaFromPostgres(
         body = stripRelationMapArguments(body);
         // SQLite String already maps to TEXT and has no native @db.Text annotation.
         body = body.replace(/[ \t]+@db\.Text\b/g, "");
+        body = body.replace(/^model\s+UsageAccountingProjection\s+\{[\s\S]*?^\}/gm,
+            model => model.replace(/[ \t]+@db\.VarChar\(\d+\)/g, "").replace(/[ \t]+$/gm, ""));
     }
 
     if (opts.provider === "mysql") {
         // Publication documents follow the admitted transport/query size, not VARCHAR or TEXT limits.
-        body = body.replace(/^model\s+AccountPublicProfile\s+\{[\s\S]*?^\}/gm,
+        body = body.replace(/^model\s+(?:AccountPublicProfile|CommunityIndexListing|CommunityIndexVersion|CommunityIndexReport)\s+\{[\s\S]*?^\}/gm,
+            model => model.replace(/@db\.Text\b/g, "@db.LongText"));
+        // Projection payloads retain full native identities and exact accounting operands.
+        body = body.replace(/^model\s+UsageAccountingProjection\s+\{[\s\S]*?^\}/gm,
             model => model.replace(/@db\.Text\b/g, "@db.LongText"));
         // Preserve the String API and full Account/key identity index. Column
         // collation is enforced by the MySQL migration, not expressible in Prisma.
@@ -117,8 +122,10 @@ function generateProviderSchemaFromPostgres(
                 `$1 @db.VarChar(${MYSQL_USER_KV_KEY_MAX_CHARACTERS})`));
         // Artifact migrations use LONGBLOB for stored content and wrapped keys;
         // Prisma's default Bytes mapping is BLOB and would disagree with that storage contract.
-        body = body.replace(/^model\s+(?:Artifact|ArtifactRevision|ArtifactKeyEnvelope)\s+\{[\s\S]*?^\}/gm,
+        body = body.replace(/^model\s+(?:Artifact|ArtifactRevision|ArtifactKeyEnvelope|CommunityIndexVersion)\s+\{[\s\S]*?^\}/gm,
             (model) => model.replace(/^([ \t]*\w+\s+Bytes\??)(?!\?)(?![^\n]*@db\.)/gm, "$1 @db.LongBlob"));
+        // Stored-content byte siblings retain the existing text/JSON document capacity.
+        body = body.replace(/^([ \t]*\w+Bytes\s+Bytes\?)(?![^\n]*@db\.)/gm, "$1 @db.LongBlob");
         // Personal Follow policy and accepted one-shot source references are
         // serialized documents, not VARCHAR(191) identifiers.
         body = body.replace(/^model\s+AccountSessionFollow\s+\{[\s\S]*?^\}/gm,
@@ -147,6 +154,13 @@ function generateProviderSchemaFromPostgres(
 
         body = annotateMySqlTeamFields(body);
 
+        // The attribution primary key and grant lookups include several text fields.
+        // Bound their domain-sized components so the composite keys fit InnoDB utf8mb4.
+        body = body.replace(/^model\s+(?:HostedUsageAttribution|UsageGrant)\s+\{[\s\S]*?^\}/gm,
+            model => model
+                .replace(/^([ \t]*(?:ownerKind|period|metric|meter)\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(64)")
+                .replace(/^([ \t]*status\s+String)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(32)"));
+
 	        // MySQL defaults `String` to VARCHAR(191), which is too small for our encrypted state blobs.
 	        body = body.replace(/^(\s*metadata\s+String\b)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*ownerMetadata\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
@@ -159,11 +173,13 @@ function generateProviderSchemaFromPostgres(
 	        body = body.replace(/^(\s*policyJson\s+String\b)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*stateJson\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
             body = body.replace(/^(\s*workspaceJson\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
-            body = body.replace(/^(\s*(?:runLifecycleConfigurationJson|causeRunLifecycleEvidenceJson)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
+            body = body.replace(/^(\s*(?:runLifecycleConfigurationJson|causeRunLifecycleEvidenceJson|causeActionEvidenceJson|causePluginEventEvidenceJson|actionIdsJson)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*workflowAcceptedSnapshotEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*workflowCheckpointEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
-	        body = body.replace(/^(\s*workflowInvocationJson\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
+	        body = body.replace(/^(\s*workflowDisplaySummaryEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
+	        body = body.replace(/^(\s*(?:workflowInvocationJson|automationLifecycleFactsJson)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*contentEnvelope\s+String\b)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
+	        body = body.replace(/^(\s*accountRefreshEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 
         body = annotateMySqlRepeatKeyFields(body);
 
@@ -202,9 +218,9 @@ function generateProviderSchemaFromPostgres(
     const generatorClient = [
         'generator client {',
         '    provider        = "prisma-client-js"',
-        '    // Include cross-compiled query engines so release artifacts can run on all published server targets.',
-        '    binaryTargets   = ["native", "debian-openssl-3.0.x", "linux-arm64-openssl-3.0.x", "darwin", "darwin-arm64", "windows"]',
-        `    previewFeatures = [${opts.previewFeatures.map((v) => JSON.stringify(v)).join(", ")}]`,
+        ...(opts.previewFeatures.length > 0
+            ? [`    previewFeatures = [${opts.previewFeatures.map((v) => JSON.stringify(v)).join(", ")}]`]
+            : []),
         `    output          = "${opts.output}"`,
         '}',
     ].join('\n');
@@ -212,7 +228,6 @@ function generateProviderSchemaFromPostgres(
     const datasourceDb = [
         'datasource db {',
         `    provider = "${opts.provider}"`,
-        '    url      = env("DATABASE_URL")',
         '}',
     ].join('\n');
 
@@ -288,15 +303,23 @@ function annotateMySqlTeamFields(schemaBody: string): string {
             (model) => model.replace(/^([ \t]*description\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.LongText"),
         )
         .replace(
+            /^model\s+TeamGroup\s+\{[\s\S]*?^\}\s*$/gm,
+            (model) => model.replace(/^([ \t]*name\s+String)(?![^\n]*@db\.)/m, "$1 @db.LongText"),
+        )
+        .replace(
             /^model\s+TeamCredentialResource\s+\{[\s\S]*?^\}\s*$/gm,
             (model) => model
                 // Resource ids are caller-supplied by the V1 contract up to 256 characters.
                 .replace(/^([ \t]*id\s+String\s+@id\s+@default\(cuid\(\)\))(?![^\n]*@db\.)/m, "$1 @db.VarChar(256)")
-                .replace(/^([ \t]*(?:displayName|sourceBindingJson|directSourceVersionsJson|requestPolicyJson)\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.LongText"),
+                .replace(/^([ \t]*(?:displayName|sourceBindingJson|directSourceVersionsJson|requestPolicyJson|disclosureCeiling)\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.LongText"),
         )
         .replace(
             /^model\s+(?:TeamCredentialExternalApiKey|TeamCredentialRecipientMaterial|TeamCredentialActivityEvent|TeamCredentialGroupGrant|TeamCredentialMemberGrant|SessionTeamCredentialBinding)\s+\{[\s\S]*?^\}\s*$/gm,
             (model) => model.replace(/^([ \t]*resourceId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(256)"),
+        )
+        .replace(
+            /^model\s+SessionTeamCredentialBinding\s+\{[\s\S]*?^\}\s*$/gm,
+            (model) => model.replace(/^([ \t]*nativeDeliveryJson\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.LongText"),
         )
         .replace(
             /^model\s+TeamCredentialExternalApiKey\s+\{[\s\S]*?^\}\s*$/gm,
@@ -428,6 +451,18 @@ function annotateMySqlPluginPermissionIndexes(schemaBody: string): string {
 function annotateMySqlPluginCollectionFields(schemaBody: string): string {
     return schemaBody
         .replace(
+            /^model\s+(?:PluginCollectionGrant|PluginCollectionKeyEnvelope)\s+\{[\s\S]*?^\}\s*$/gm,
+            model => model.replace(/^(\s*rowDbId\s+String)(?![^\n]*@db\.)/m, '$1 @db.VarChar(25)'),
+        )
+        .replace(
+            /^model\s+PluginCollectionUsage\s+\{[\s\S]*?^\}\s*$/gm,
+            model => model.replace(/^(\s*(?:pluginId|collectionId)\s+String)(?![^\n]*@db\.)/gm, '$1 @db.VarChar(256)'),
+        )
+        .replace(
+            /^model\s+PluginCollectionContractUsage\s+\{[\s\S]*?^\}\s*$/gm,
+            model => model.replace(/^(\s*contractId\s+String)(?![^\n]*@db\.)/m, '$1 @db.VarChar(25)'),
+        )
+        .replace(
             /^model\s+PluginCollectionContract\s+\{[\s\S]*?^\}\s*$/gm,
             (model) => model
                 .replace(/^(\s*id\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(25)")
@@ -535,6 +570,12 @@ function annotateMySqlPluginAvailabilityFields(schemaBody: string): string {
                 .replace(/^(\s*desiredVersion\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(256)"),
         )
         .replace(
+            /^model\s+AccountPluginDeclarationBody\s+\{[\s\S]*?^\}\s*$/gm,
+            (model) => model
+                .replace(/^(\s*pluginId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(256)")
+                .replace(/^(\s*declarationDigest\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(71)"),
+        )
+        .replace(
             /^model\s+AccountPluginRelease\s+\{[\s\S]*?^\}\s*$/gm,
             (model) => model
                 .replace(/^(\s*id\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(25)")
@@ -568,6 +609,11 @@ function annotateMySqlPluginAvailabilityFields(schemaBody: string): string {
 
 function annotateMySqlEventAutomationFields(schemaBody: string): string {
     return schemaBody
+        .replace(
+            /^model\s+AutomationTrigger\s+\{[\s\S]*?^\}\s*$/gm,
+            // Qualified plugin Action ids are not bounded by MySQL's default VARCHAR(191).
+            (model) => model.replace(/^(\s*actionId\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.LongText"),
+        )
         .replace(
             /^model\s+Automation\s+\{[\s\S]*?^\}\s*$/gm,
             (model) => model
@@ -648,11 +694,13 @@ function annotateMySqlPluginWebhookIngressFields(schemaBody: string): string {
                 .replace(/^(\s*id\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(28)")
                 .replace(/^(\s*pluginId\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(256)")
                 .replace(/^(\s*(?:webhookContributionId|handlerActionId|sourceInstanceId|ensureIdempotencyKey)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(128)")
+                .replace(/^(\s*checkId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(2000)")
+                .replace(/^(\s*checkIdDigest\s+String)(?![^\n]*@db\.)/m, "$1 @db.Char(64)")
                 .replace(/^(\s*ensureRequestFingerprint\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.Char(64)")
                 .replace(/^(\s*setupKind\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(64)")
                 .replace(/^(\s*routingKind\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(64)")
                 .replace(/^(\s*routeId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(25)")
-                .replace(/^(\s*providerInstallationId\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(20)")
+                .replace(/^(\s*providerInstallationId\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(64)")
                 .replace(/^(\s*(?:target|previousTarget).*\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)"),
         )
         .replace(
@@ -684,7 +732,7 @@ function annotateMySqlPluginWebhookIngressFields(schemaBody: string): string {
                 .replace(/^(\s*routeId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(25)")
                 .replace(/^(\s*deliveryIdentityDigest\s+String)(?![^\n]*@db\.)/m, "$1 @db.Char(64)")
                 .replace(/^(\s*verifierKind\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(64)")
-                .replace(/^(\s*target.*\s+String)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)")
+                .replace(/^(\s*target.*\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)")
                 .replace(/^(\s*payloadKind\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(16)")
                 .replace(/^(\s*state\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(32)")
                 .replace(/^(\s*(?:leaseId|claimedByMachineId|claimedByMachineInstallationId)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)")
@@ -698,6 +746,7 @@ function annotateMySqlPluginWebhookIngressFields(schemaBody: string): string {
 
 function annotateMySqlSessionOrganizationFields(schemaBody: string): string {
     return schemaBody
+        .replace(/^(\s*displayDbValue\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.LongText")
         .replace(
             /^model\s+SessionOrganizationFolder\s+\{[\s\S]*?^\}\s*$/gm,
             (model) => model
@@ -769,7 +818,7 @@ function annotateMySqlQualifiedConnectedAccountFields(schemaBody: string): strin
 function annotateMySqlAccountApiTokenFields(schemaBody: string): string {
     return schemaBody.replace(
         /^model\s+AccountApiToken\s+\{[\s\S]*?^\}\s*$/gm,
-        (model) => model.replace(/^\s*(label\s+String)(?![^\n]*@db\.)/m, "    $1 @db.VarChar(256)"),
+        (model) => model.replace(/^\s*(label\s+String)(?![^\n]*@db\.)/m, "    $1 @db.LongText"),
     );
 }
 
@@ -777,10 +826,9 @@ function annotateMySqlAccountDirectoryFields(schemaBody: string): string {
     return schemaBody
         .replace(
             /^model\s+AccountHomeDirectoryEntry\s+\{[\s\S]*?^\}\s*$/gm,
-            (model) => model.replace(
-                /^(\s*canonicalServerUrl\s+String)(?![^\n]*@db\.)/m,
-                "$1 @db.VarChar(512)",
-            ),
+            (model) => model
+                .replace(/^(\s*canonicalServerUrl\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(512)")
+                .replace(/^(\s*label\s+String)(?![^\n]*@db\.)/m, "$1 @db.LongText"),
         )
         .replace(
             /^model\s+AccountDirectoryLink\s+\{[\s\S]*?^\}\s*$/gm,

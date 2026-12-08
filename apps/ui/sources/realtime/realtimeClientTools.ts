@@ -2,6 +2,7 @@ import {
   createVoiceToolHandlers,
   type VoiceToolHandler,
 } from '@/voice/tools/handlers';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import {
@@ -22,8 +23,12 @@ type RealtimeClientTools = Readonly<Record<string, VoiceToolHandler>>;
 
 export function createRealtimeClientTools(input: Readonly<{
   currentUiContext?: VoiceCurrentUiToolPort;
+  currentServerId?: string;
+  resolveCurrentSessionAddress?: () => Promise<SessionAddress | null>;
 }> = {}): RealtimeClientTools {
   const allTools = createVoiceToolHandlers({
+    currentServerId: input.currentServerId,
+    resolveCurrentSessionAddress: input.resolveCurrentSessionAddress,
     resolveSessionId: async (explicitSessionId) =>
       await resolveToolSessionId({
         explicitSessionId,
@@ -40,12 +45,13 @@ export function createRealtimeClientTools(input: Readonly<{
 }
 
 /**
- * Provider SDKs that do not expose a stable call identity and observable result
- * delivery cannot safely host mutations across connection loss. Keep their
- * tool surface useful by projecting only canonical read-only actions.
+ * Direct SDK execute callbacks have no canonical call identity. Effects use
+ * canonical tool calls and the Action barrier; these callbacks execute reads.
  */
 export function createRealtimeReadOnlyClientTools(input: Readonly<{
   currentUiContext?: VoiceCurrentUiToolPort;
+  currentServerId?: string;
+  resolveCurrentSessionAddress?: () => Promise<SessionAddress | null>;
 }> = {}): RealtimeClientTools {
   const allTools = createRealtimeClientTools(input);
   const tools: Record<string, VoiceToolHandler> = {};

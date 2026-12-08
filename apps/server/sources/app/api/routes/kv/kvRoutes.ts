@@ -1,27 +1,27 @@
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountScopedWritePolicyChangedError } from '@/app/encryption/accountScopedWritePolicy';
 import { AccountStoredContentUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
+import { isTransactionStorageError } from '@/storage/transactionErrors';
+import { sendTransactionUnavailable } from '@/app/api/utils/sendTransactionUnavailable';
 import { Fastify } from "../../types";
 import { kvGet } from "@/app/kv/kvGet";
 import { kvList } from "@/app/kv/kvList";
-import { kvBulkGet } from "@/app/kv/kvBulkGet";
+import { ACCOUNT_KV_BULK_READ_MAX, kvBulkGet } from "@/app/kv/kvBulkGet";
 import { kvMutate, KvMutationRequestSchema } from "@/app/kv/kvMutate";
 import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
     readAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import {
-    assertAccountJsonKvStoredContentMatchesAccountMode,
     classifyAccountJsonKvStoredContent,
     isAccountJsonKvKey,
     AccountJsonKvStoredContentModeMismatchError,
     AccountJsonKvStoredContentUpgradeRequiredError,
 } from "@/app/kv/accountJsonKvStoredContent";
-import {
-    deriveAccountEncryptionCurrentnessFromRow,
-} from "@/app/encryption/accountContentKeyAdmission";
+import { assertAccountJsonKvReadStoredContentMatchesAccount } from "@/app/kv/accountJsonKvStoredContentRead";
 import { AccountScopedKvReservedKeyError } from "@/app/kv/accountScopedKv";
-import { db } from "@/storage/db";
 import { log } from "@/utils/logging/log";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 
@@ -39,37 +39,6 @@ function containsCurrentAccountJsonKvStoredContent(
         return classification.domain !== "generic"
             && classification.representation.startsWith("current_");
     });
-}
-
-async function assertAccountJsonKvReadStoredContentMatchesAccount(
-    accountId: string,
-    items: ReadonlyArray<Readonly<{ key: string; value: string }>>,
-): Promise<void> {
-    const accountJsonItems = items.filter((item) => isAccountJsonKvKey(item.key));
-    if (accountJsonItems.length === 0) return;
-
-    const account = await db.account.findUnique({
-        where: { id: accountId },
-        select: {
-            encryptionMode: true,
-            publicKey: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-        },
-    });
-    const currentness = account
-        ? deriveAccountEncryptionCurrentnessFromRow(account)
-        : null;
-    if (!currentness || currentness.status !== "ready") {
-        throw new AccountJsonKvStoredContentModeMismatchError();
-    }
-    for (const item of accountJsonItems) {
-        assertAccountJsonKvStoredContentMatchesAccountMode({
-            key: item.key,
-            value: privacyKit.decodeBase64(item.value),
-            accountMode: currentness.currentness.encryptionMode,
-        });
-    }
 }
 
 export function kvRoutes(app: Fastify) {
@@ -108,14 +77,10 @@ export function kvRoutes(app: Fastify) {
             if (!result) {
                 return reply.code(404).send({ error: 'Key not found' });
             }
-            await assertAccountJsonKvReadStoredContentMatchesAccount(
-                userId,
-                [result],
-            );
             if (
-                containsCurrentAccountJsonKvStoredContent([result])
-                && !readAccountStoredContentCompatibilityForHttpRequest(request)
+                !readAccountStoredContentCompatibilityForHttpRequest(request)
                     .supportsCurrentProtocol
+                && containsCurrentAccountJsonKvStoredContent([result])
             ) {
                 await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(
                     request,
@@ -123,6 +88,10 @@ export function kvRoutes(app: Fastify) {
                 );
                 return;
             }
+            await assertAccountJsonKvReadStoredContentMatchesAccount(
+                userId,
+                [result],
+            );
 
             return reply.send(result);
         } catch (error) {
@@ -172,14 +141,10 @@ export function kvRoutes(app: Fastify) {
 
         try {
             const result = await kvList({ uid: userId }, { prefix, limit, afterKey });
-            await assertAccountJsonKvReadStoredContentMatchesAccount(
-                userId,
-                result.items,
-            );
             if (
-                containsCurrentAccountJsonKvStoredContent(result.items)
-                && !readAccountStoredContentCompatibilityForHttpRequest(request)
+                !readAccountStoredContentCompatibilityForHttpRequest(request)
                     .supportsCurrentProtocol
+                && containsCurrentAccountJsonKvStoredContent(result.items)
             ) {
                 await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(
                     request,
@@ -187,6 +152,10 @@ export function kvRoutes(app: Fastify) {
                 );
                 return;
             }
+            await assertAccountJsonKvReadStoredContentMatchesAccount(
+                userId,
+                result.items,
+            );
             return reply.send(result);
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {
@@ -205,7 +174,7 @@ export function kvRoutes(app: Fastify) {
         preHandler: app.authenticate,
         schema: {
             body: z.object({
-                keys: z.array(z.string()).check(z.minLength(1), z.maxLength(100))
+                keys: z.array(z.string()).check(z.minLength(1), z.maxLength(ACCOUNT_KV_BULK_READ_MAX))
             }),
             response: {
                 200: z.object({
@@ -230,14 +199,10 @@ export function kvRoutes(app: Fastify) {
 
         try {
             const result = await kvBulkGet({ uid: userId }, keys);
-            await assertAccountJsonKvReadStoredContentMatchesAccount(
-                userId,
-                result.values,
-            );
             if (
-                containsCurrentAccountJsonKvStoredContent(result.values)
-                && !readAccountStoredContentCompatibilityForHttpRequest(request)
+                !readAccountStoredContentCompatibilityForHttpRequest(request)
                     .supportsCurrentProtocol
+                && containsCurrentAccountJsonKvStoredContent(result.values)
             ) {
                 await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(
                     request,
@@ -245,6 +210,10 @@ export function kvRoutes(app: Fastify) {
                 );
                 return;
             }
+            await assertAccountJsonKvReadStoredContentMatchesAccount(
+                userId,
+                result.values,
+            );
             return reply.send(result);
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {
@@ -271,7 +240,7 @@ export function kvRoutes(app: Fastify) {
                         version: z.number()
                     }))
                 }),
-                409: z.object({
+                409: z.union([AccountScopedWritePolicyChangedResponseSchema, z.object({
                     success: z.literal(false),
                     errors: z.array(z.object({
                         key: z.string(),
@@ -279,14 +248,18 @@ export function kvRoutes(app: Fastify) {
                         version: z.number(),
                         value: z.nullable(z.string())
                     }))
-                }),
+                })]),
                 400: z.object({
                     error: z.literal('Invalid parameters')
                 }),
                 426: AccountStoredContentUpgradeRequiredV1Schema,
                 500: z.object({
                     error: z.literal('Failed to mutate values')
-                })
+                }),
+                503: z.object({
+                    error: z.literal('transaction-unavailable'),
+                    retryAfterMs: z.number(),
+                }),
             }
         }
     }, async (request, reply) => {
@@ -320,6 +293,9 @@ export function kvRoutes(app: Fastify) {
             if (error instanceof AccountScopedKvReservedKeyError) {
                 return reply.code(400).send({ error: 'Invalid parameters' });
             }
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
+            }
             if (error instanceof AccountJsonKvStoredContentUpgradeRequiredError) {
                 await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(
                     request,
@@ -329,6 +305,9 @@ export function kvRoutes(app: Fastify) {
             }
             if (error instanceof AccountJsonKvStoredContentModeMismatchError) {
                 return reply.code(400).send({ error: 'Invalid parameters' });
+            }
+            if (isTransactionStorageError(error)) {
+                return sendTransactionUnavailable(reply, { error: 'transaction-unavailable', retryAfterMs: 1_000 });
             }
             log({ module: 'api', level: 'error' }, `Failed to mutate KV values: ${error}`);
             return reply.code(500).send({ error: 'Failed to mutate values' });

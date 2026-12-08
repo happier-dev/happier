@@ -18,6 +18,7 @@ import {
 } from '@/sync/domains/plugins/ui/projection';
 import {
     pluginUiProjectionAdmissionTargetKey,
+    readPluginUiProjectionAdmissionEntry,
     readPluginUiProjectionAdmissionSnapshot,
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
 import {
@@ -25,12 +26,18 @@ import {
     subscribeMachineContributionRegistryProjectionInvalidation,
     type MachineContributionRegistryProjectionFailureReason,
 } from '@/sync/ops/machineContributionRegistryProjection';
-import { loadDaemonMergedProjectionCacheEntry, readDaemonMergedProjectionRetryDelayMs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { getMachineContributionRegistryProjectionAuthorityRevision } from '@/sync/ops/machineContributionRegistryProjectionRevision';
+import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
+import { daemonProjectionHasSections, loadDaemonMergedProjectionCacheEntry, readDaemonProjectionCoveredPlugins, readDaemonMergedProjectionRetryDelayMs,
+    readObservedDaemonMergedProjectionCacheEntry, subscribeDaemonMergedProjectionSummary } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import {
+    useEndpointLastConnectedAt,
+    useEndpointOnlineVerdict,
     useEndpointStatus,
     useSetting,
 } from '@/sync/domains/state/storage';
-import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { loadPluginUiProjectionWarmCacheEntries } from '@/sync/domains/state/warmCachePersistence';
+import { useMachinePresenceSummaries, useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import {
     captureActiveServerAccountScopeLifetime,
     getActiveServerAccountScope,
@@ -42,7 +49,9 @@ import {
     subscribeAppliedActiveServer,
 } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { buildCacheKey, currentProjectionCacheEntry,
+    subscribeDaemonMergedProjectionPublications } from '@/agents/backendCatalog/daemonMergedProjectionCache';
 import {
     type ConnectedAccountDescriptorMachineProjection,
 } from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
@@ -51,11 +60,9 @@ const CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR = Object.freeze({
     kind: 'error' as const,
     reason: 'transport' as const,
 });
-// Setup reads credential descriptors and exactly one purpose declaration across
-// Resources, Actions and provisioners. It does not present plugin UI, browser
-// destinations or input widgets; those families must not delay this admission.
-const PLUGIN_UI_PURPOSE_SECTIONS = ['familiesById.connectedAccounts', 'resourcesById',
-    'actionsById', 'familiesById.machineProvisioners'] as const;
+import { APP_SHELL_PRESENTATION_SECTIONS, type AppShellPresentationSection, CONNECTED_ACCOUNT_PROJECTION_SECTIONS, LIST_EXTENSION_PROJECTION_SECTIONS, MOUNTED_PLUGIN_UI_SECTIONS, PLUGIN_UI_SECTIONS, REGISTRY_SOURCE_PROJECTION_SECTIONS, SKILL_PROJECTION_SECTIONS, THEME_PROJECTION_SECTIONS } from './projectionSections';
+import { selectPresentedPluginUiProjection } from './presentedPluginUiProjection';
+export { PLUGIN_UI_SECTIONS, PLUGIN_SEARCH_SECTIONS } from './projectionSections';
 const CONNECTED_ACCOUNT_PROJECTION_UNSUPPORTED = Object.freeze({
     kind: 'error' as const,
     reason: 'unsupported' as const,
@@ -83,12 +90,15 @@ type LoadedProjectionState = Readonly<{
     accountLifetime: ActiveServerAccountScopeLifetime | null;
     authorityKey: string | null;
     failureReason?: MachineContributionRegistryProjectionFailureReason;
+    /** The projection authority revision this snapshot was confirmed under. */
+    authorityRevision?: number;
     /**
-     * A failed refresh never proves absence. When the describe for this
-     * authority failed over a snapshot this process already confirmed, that
+     * A failed refresh never proves absence. When a re-read under the same
+     * projection authority failed over a snapshot this process confirmed, that
      * snapshot stays admitted (and interactive while the machine is online)
      * under this key while retries continue. Only offline presence, a
-     * daemon-answered `unsupported`, or Account retirement withdraw it.
+     * daemon-answered `unsupported`, or Account retirement withdraw it. A
+     * failed answer to an authority change admits nothing (fail closed).
      */
     failedRefreshAuthorityKey?: string;
     /**
@@ -100,6 +110,21 @@ type LoadedProjectionState = Readonly<{
     pluginUiProjection: PluginUiProjectionModel;
     pluginBrowserProjection: PluginBrowserProjectionModel;
     connectedAccountProjection: ConnectedAccountDescriptorMachineProjection | null;
+    /**
+     * The answer for this authority covered only the always-loaded installed-package sections.
+     * Presentation sections are unread, not empty: `phase` stays establishing for them.
+     */
+    installedPackages?: Readonly<{ authorityKey: string; projection: PluginUiProjectionModel;
+        /** Plugins whose UI slices this answer holds: their entries in `projection` are current. */
+        presentedPluginIds?: ReadonlySet<string>;
+        mountedPresentationPluginIds?: ReadonlySet<string>;
+        currentPresentationSections?: readonly AppShellPresentationSection[];
+        /** This answer read the registry source section: `projection`'s registry sources are current. */
+        registrySourcesRead?: boolean;
+        skillsRead?: boolean;
+        /** The addressed theme family can publish independently of the rest of presentation. */
+        themesRead?: boolean;
+        listExtensionsRead?: boolean }>;
 }>;
 
 export type PluginUiProjectionCurrentness = Readonly<{
@@ -116,6 +141,32 @@ export type PluginUiProjectionCurrentness = Readonly<{
     accountLifetime: ServerAccountScopeLifetime | null;
     /** Present on machine-owned reports; aggregate surface projections have no descriptor authority. */
     connectedAccountProjection?: ConnectedAccountDescriptorMachineProjection | null;
+    /**
+     * Current installed-package facts while this Machine's presentation sections are not loaded.
+     * Only package identity, custody and execution facts are meaningful here: its UI families are
+     * unread, never an empty catalog. Null once presentation is current (it then carries them).
+     */
+    installedPackagesProjection?: PluginUiProjectionModel | null;
+    /**
+     * Plugins whose presentation `installedPackagesProjection` carries current (their UI slices
+     * were read). Other plugins in it are not loaded. Null when none, or once presentation is current.
+     */
+    presentedPluginIds?: ReadonlySet<string> | null;
+    /** Plugins whose mounted surfaces are ready while independent catalogs remain unread. */
+    mountedPresentationPluginIds?: ReadonlySet<string> | null;
+    /** Whole UI sections answered by the current Machine authority while its catalogue establishes. */
+    currentPresentationSections?: readonly AppShellPresentationSection[];
+    /**
+     * `installedPackagesProjection`'s registry source declarations are current: their section was
+     * read, so they publish without waiting on this Machine's other presentation sections.
+     */
+    registrySourcesCurrent?: boolean;
+    /** The Skill family in `installedPackagesProjection` has a current answer. */
+    skillsCurrent?: boolean;
+    /** The theme family in `installedPackagesProjection` has a current answer. */
+    themesCurrent?: boolean;
+    /** The Collection list extensions in `installedPackagesProjection` have a current answer. */
+    listExtensionsCurrent?: boolean;
 }>;
 
 /**
@@ -165,10 +216,18 @@ function createRestoredLoadedProjectionState(input: Readonly<{
             platform: input.platform,
         })
         : null;
-    if (!restored) return createEmptyLoadedProjectionState(input.targetKey, input.accountLifetime);
+    return createRetainedLoadedProjectionState(input.targetKey, input.accountLifetime, restored);
+}
+
+function createRetainedLoadedProjectionState(
+    targetKey: string,
+    accountLifetime: ActiveServerAccountScopeLifetime | null,
+    restored: PluginUiProjectionModel | null,
+): LoadedProjectionState {
+    if (!restored) return createEmptyLoadedProjectionState(targetKey, accountLifetime);
     return {
-        targetKey: input.targetKey,
-        accountLifetime: input.accountLifetime,
+        targetKey,
+        accountLifetime,
         authorityKey: null,
         phase: 'current',
         pluginUiProjection: restored,
@@ -201,11 +260,177 @@ function isAccountLifetimeCurrent(
     return accountLifetime?.isCurrent() ?? true;
 }
 
+function usePluginUiProjectionHomeCurrentness(serverId: string | null, hasTarget: boolean) {
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(hasTarget ? serverId : null);
+    const accountResolving = Boolean(hasTarget && serverId && resolution.kind === 'resolving');
+    const accountLifetime = hasTarget ? serverId ? binding : captureActiveServerAccountScopeLifetime() : null;
+    const accountLifetimeCurrent = serverId ? accountLifetime?.isCurrent() === true : isAccountLifetimeCurrent(accountLifetime);
+    const endpointOnline = useEndpointOnlineVerdict();
+    const endpointStatus = useEndpointStatus();
+    const endpointLastConnectedAt = useEndpointLastConnectedAt();
+    const appliedServerId = React.useSyncExternalStore(
+        subscribeAppliedActiveServer, getAppliedActiveServerId, getAppliedActiveServerId,
+    );
+    const focusedAccountScope = getActiveServerAccountScope();
+    // The singleton endpoint reports only its applied Home/Account.
+    const usesFocusedEndpoint = !serverId || Boolean(
+        areServerProfileIdentifiersEquivalent(serverId, appliedServerId)
+        && (!focusedAccountScope || accountLifetime?.scope.accountId === focusedAccountScope.accountId),
+    );
+    return {
+        accountLifetime, accountLifetimeCurrent, accountResolving, endpointLastConnectedAt, usesFocusedEndpoint,
+        endpointAdmitsReads: !usesFocusedEndpoint || endpointOnline,
+        endpointFirstConnecting: usesFocusedEndpoint && !endpointOnline
+            && endpointStatus === 'connecting' && endpointLastConnectedAt === null,
+    };
+}
+
+function resolvePluginUiProjectionPhase(
+    targetKey: string | null,
+    accountLifetimeCurrent: boolean,
+    accountResolving: boolean,
+    loadedProjection: LoadedProjectionState | null,
+    awaitingFocusedEndpoint: boolean,
+    hasAuthority: boolean,
+    authorityKey?: string | null,
+): PluginUiProjectionPhase {
+    if (!targetKey || !accountLifetimeCurrent) return accountResolving ? 'establishing' : 'unavailable';
+    const loadedPhase = loadedProjection?.phase ?? 'establishing';
+    if (loadedPhase === 'unavailable') return 'unavailable';
+    if (loadedPhase === 'current' && loadedProjection?.connectedAccountProjection === CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR) {
+        return 'retainedOffline';
+    }
+    if (awaitingFocusedEndpoint) return 'establishing';
+    if (!hasAuthority) return loadedPhase === 'current' ? 'retainedOffline' : 'unavailable';
+    return loadedPhase === 'current'
+        && (loadedProjection?.authorityKey === authorityKey || loadedProjection?.failedRefreshAuthorityKey === authorityKey)
+        ? 'current' : 'establishing';
+}
+
+type PluginUiProjectionTarget = Readonly<{ machineId: string; serverId: string | null }>;
+
+const EMPTY_PROJECTION_TARGETS: readonly never[] = Object.freeze([]);
+const sameProjectionReachability = (left: readonly MachinePresenceSummary[], right: readonly MachinePresenceSummary[]) =>
+    left.length === right.length && left.every((presence, index) => presence.reachability === right[index]?.reachability);
+
+/**
+ * Read presence and retained Device presentation together. A Machine attaches
+ * a passive reader once it has published a live answer; that reader then owns
+ * its reconnects and revisions.
+ */
+export function usePluginUiProjectionObservers<T extends PluginUiProjectionTarget>(
+    serverId: string | null,
+    targets: readonly T[],
+) {
+    const { accountLifetime, accountLifetimeCurrent, accountResolving, endpointAdmitsReads, endpointFirstConnecting } =
+        usePluginUiProjectionHomeCurrentness(serverId, targets.length > 0);
+    const platform = resolvePluginUiProjectionPlatform();
+    const previousObservers = React.useRef<Readonly<{
+        accountLifetime: typeof accountLifetime;
+        targets: readonly T[];
+    }> | null>(null);
+    const observer = React.useMemo(() => {
+        const scope = accountLifetime?.scope;
+        const candidates = new Map(targets.map(target => [buildCacheKey(target.machineId, target.serverId), target]));
+        // A fleet membership edit must not detach a surviving reader between
+        // authority invalidation and its successor answer.
+        const previous = previousObservers.current;
+        const attached = new Set<T>(previous?.accountLifetime === accountLifetime
+            ? previous.targets.filter(target => candidates.get(buildCacheKey(target.machineId, target.serverId)) === target) : []);
+        let changed = attached.size > 0;
+        let snapshot: readonly T[] = EMPTY_PROJECTION_TARGETS;
+        const attach = (target: T): boolean => {
+            if (attached.has(target)) return false;
+            attached.add(target);
+            changed = true;
+            return true;
+        };
+        const discover = (key: string): boolean => {
+            const target = candidates.get(key);
+            if (!target || attached.has(target) || !scope || !accountLifetime?.isCurrent()) return false;
+            const entry = currentProjectionCacheEntry(key);
+            return Boolean(entry && areServerAccountScopesEqual(scope, entry.accountScope ?? null) && attach(target));
+        };
+        const discoverAll = () => {
+            if (!scope || !accountLifetime?.isCurrent() || candidates.size === 0) return;
+            for (const key of candidates.keys()) discover(key);
+        };
+        discoverAll();
+        return {
+            getSnapshot: () => {
+                if (changed) {
+                    snapshot = targets.filter(target => attached.has(target));
+                    changed = false;
+                }
+                return snapshot;
+            },
+            subscribe: (listener: () => void) => {
+                if (!scope || candidates.size === 0) return () => {};
+                const unsubscribe = subscribeDaemonMergedProjectionPublications(key => {
+                    if (discover(key)) listener();
+                });
+                discoverAll();
+                // Include an answer published between render and subscription.
+                if (changed) listener();
+                return unsubscribe;
+            },
+        };
+    }, [accountLifetime, targets]);
+    const attached = React.useSyncExternalStore(observer.subscribe, observer.getSnapshot, observer.getSnapshot);
+    React.useLayoutEffect(() => {
+        previousObservers.current = { accountLifetime, targets: attached };
+    }, [accountLifetime, attached]);
+    const coldTargets = React.useMemo(() => {
+        const attachedTargets = new Set(attached);
+        return targets.filter(target => !attachedTargets.has(target));
+    }, [attached, targets]);
+    const coldIds = React.useMemo(() => coldTargets.map(target => target.machineId), [coldTargets]);
+    const presence = useMachinePresenceSummaries(serverId, coldIds, undefined, sameProjectionReachability);
+    const coldReports = React.useMemo(() => {
+        const scope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
+        const warmEntries = scope && coldTargets.length > 0
+            ? loadPluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId) : null;
+        return coldTargets.map((target, index): PluginUiProjectionCurrentness => {
+            const reachability = presence[index]?.reachability;
+            const awaitingFocusedEndpoint = endpointFirstConnecting && reachability !== 'unreachable';
+            const hasAuthority = endpointAdmitsReads && reachability === 'reachable';
+            const targetKey = pluginUiProjectionAdmissionTargetKey(target);
+            const retained = readPluginUiProjectionAdmissionEntry(warmEntries?.[targetKey], {
+                machineId: target.machineId, platform,
+            });
+            const loaded = retained ? createRetainedLoadedProjectionState(targetKey, accountLifetime, retained) : null;
+            const phase = resolvePluginUiProjectionPhase(targetKey, accountLifetimeCurrent, accountResolving,
+                loaded, awaitingFocusedEndpoint, hasAuthority);
+            return {
+                pluginUiProjection: phase === 'unavailable' ? null : retained ?? EMPTY_PLUGIN_UI_PROJECTION,
+                pluginBrowserProjection: null,
+                phase,
+                unavailableReasonCode: (phase === 'unavailable' || phase === 'retainedOffline') && accountLifetimeCurrent
+                    ? 'plugin_machine_unreachable' : undefined,
+                interactionEnabled: false,
+                machineId: target.machineId,
+                serverId: target.serverId,
+                platform,
+                accountLifetime,
+                connectedAccountProjection: null,
+                installedPackagesProjection: null,
+                presentedPluginIds: null,
+                registrySourcesCurrent: false,
+                skillsCurrent: false,
+                themesCurrent: false,
+                listExtensionsCurrent: false,
+            };
+        });
+    }, [accountLifetime, accountLifetimeCurrent, accountResolving, coldTargets, endpointAdmitsReads,
+        endpointFirstConnecting, platform, presence]);
+    return { attached, coldReports };
+}
+
 /**
  * Canonical client owner for daemon-described plugin UI/browser projection
- * currentness. A reconnect or replaced daemon advances the machine's projection
- * revision (the one endpoint-identity signal), which starts a fresh request even when transport
- * timestamps and daemon versions do not change. A lapsed heartbeat that resumes on the same
+ * currentness. Registry changes, daemon replacement and explicit refresh advance
+ * the machine's projection revision. Socket reconnection reconciles those facts;
+ * it does not itself change the catalogue. A lapsed heartbeat that resumes on the same
  * endpoint is not a new endpoint: the confirmed projection is current again as soon as presence is.
  */
 export function usePluginUiProjectionCurrentness(params: Readonly<{
@@ -213,10 +438,17 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     serverId?: string | null;
     enabled?: boolean;
     reloadRevision?: number;
+    /** Observe admitted/retained presentation only; never create daemon demand. */
+    load?: boolean;
     /** Setup consumes the credential-use declarations, beyond ordinary UI presentation. */
     includeConnectedAccountPurposes?: boolean;
+    /** Stable presented demand; omitted for complete UI presentation. */
+    sections?: readonly string[];
 }>): PluginUiProjectionCurrentness {
-    const sections = params.includeConnectedAccountPurposes ? PLUGIN_UI_PURPOSE_SECTIONS : PLUGIN_UI_SECTIONS;
+    // Purpose setup consumes the daemon's dedicated admission answer, rather
+    // than waiting for a full presentation graph's section hydration.
+    const selection = params.includeConnectedAccountPurposes ? 'connectedAccountAdmission' as const : undefined;
+    const sections = selection ? undefined : params.sections ?? PLUGIN_UI_SECTIONS;
     // Local and remote Settings use the same language authority and narrow subscription.
     useSetting('preferredLanguage');
     const locale = getPreferredLanguage();
@@ -231,36 +463,17 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     const targetKey = enabled && machineId
         ? pluginUiProjectionAdmissionTargetKey({ serverId, machineId })
         : null;
-    const { binding: routedAccountLifetime } = useServerCredentialAccountScopeBinding(targetKey ? serverId : null);
-    // Explicit Homes borrow the existing credential owner, never the focused
-    // Home's Account. Unqualified legacy readers retain their incumbent owner.
-    const accountLifetime = targetKey
-        ? serverId ? routedAccountLifetime : captureActiveServerAccountScopeLifetime()
-        : null;
-    const accountLifetimeCurrent = serverId
-        ? accountLifetime?.isCurrent() === true
-        : isAccountLifetimeCurrent(accountLifetime);
+    const {
+        accountLifetime, accountLifetimeCurrent, accountResolving, endpointLastConnectedAt, usesFocusedEndpoint,
+        endpointAdmitsReads, endpointFirstConnecting,
+    } = usePluginUiProjectionHomeCurrentness(serverId, Boolean(targetKey));
     const target = React.useMemo(() => (
         targetKey && machineId ? { machineId, serverId } : null
     ), [machineId, serverId, targetKey]);
-    const endpointStatus = useEndpointStatus();
     const machinePresence = useMachinePresenceSummary(serverId, machineId?.trim() ?? null);
-    const appliedServerId = React.useSyncExternalStore(
-        subscribeAppliedActiveServer,
-        getAppliedActiveServerId,
-        getAppliedActiveServerId,
-    );
-    const focusedAccountScope = getActiveServerAccountScope();
-    // The singleton endpoint reports only its applied Home/Account. A routed
-    // projection on another Home is admitted by that Home's existing RPC
-    // transport, not withdrawn when the focused connection is torn down.
-    const usesFocusedEndpoint = !serverId || Boolean(
-        areServerProfileIdentifiersEquivalent(serverId, appliedServerId)
-        && (!focusedAccountScope || accountLifetime?.scope.accountId === focusedAccountScope.accountId),
-    );
     const online = Boolean(
         targetKey
-        && (!usesFocusedEndpoint || endpointStatus === 'online')
+        && endpointAdmitsReads
         && machinePresence.reachability === 'reachable',
     );
     const subscribeProjectionInvalidation = React.useCallback((listener: () => void) => (
@@ -278,23 +491,46 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         getProjectionInvalidationRevision,
         getProjectionInvalidationRevision,
     );
+    const getProjectionAuthorityRevision = React.useCallback(() => (
+        target && accountLifetimeCurrent
+            ? getMachineContributionRegistryProjectionAuthorityRevision(target)
+            : 0
+    ), [accountLifetime, accountLifetimeCurrent, target]);
+    const projectionAuthorityRevision = React.useSyncExternalStore(
+        subscribeProjectionInvalidation,
+        getProjectionAuthorityRevision,
+        getProjectionAuthorityRevision,
+    );
+    // Only an authority invalidation changes what admits this projection. A
+    // same-authority refresh re-reads (requestKey) while the last-good answer
+    // stays current; an equal answer is retained by the adoption below.
+    const reloadRevision = params.reloadRevision ?? 0;
+    const requestEndpointEpoch = usesFocusedEndpoint ? endpointLastConnectedAt : 'routed';
     const authorityKey = targetKey && online && accountLifetimeCurrent
         ? [
             targetKey,
-            params.reloadRevision ?? 0,
-            projectionInvalidationRevision,
+            reloadRevision,
+            projectionAuthorityRevision,
             locale,
-            params.includeConnectedAccountPurposes === true ? 'purposes' : 'ui',
+            params.includeConnectedAccountPurposes === true ? 'purposes' : params.sections?.join(',') ?? 'ui',
         ].join(':')
         : null;
-    const currentAuthorityKeyRef = React.useRef(authorityKey);
-    currentAuthorityKeyRef.current = authorityKey;
+    // Each new connection re-reads what its gap may have missed; the admitted answer stays current meanwhile.
+    const requestKey = authorityKey === null ? null
+        : `${authorityKey}:${projectionInvalidationRevision}:${requestEndpointEpoch}`;
+    const currentRequestKeyRef = React.useRef(requestKey);
+    currentRequestKeyRef.current = requestKey;
     // A real reload/reconnect starts a fresh attempt; a newly mounted sibling
     // instead joins the shared owner's existing failure/recovery cadence.
-    const lastRequestedAuthorityKeyRef = React.useRef<string | null>(null);
+    const lastProjectionRequestRef = React.useRef<{
+        requestKey: string | null;
+        targetKey: string | null;
+        reloadRevision: number;
+        endpointEpoch: typeof requestEndpointEpoch;
+    } | null>(null);
     const currentAccountLifetimeRef = React.useRef(accountLifetime);
     currentAccountLifetimeRef.current = accountLifetime;
-    const currentPluginUiProjectionRef = React.useRef<PluginUiProjectionModel | null>(null);
+    const currentRuntimeProjectionRef = React.useRef<PluginUiProjectionModel | null>(null);
     const [loadedProjectionState, setLoadedProjection] = React.useState<LoadedProjectionState>(() => (
         targetKey && machineId
             ? createRestoredLoadedProjectionState({ targetKey, machineId, accountLifetime, platform })
@@ -319,7 +555,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             // own cache; an old callback may never clear it.
             if (currentAccountLifetimeRef.current !== accountLifetime) return;
             currentAccountLifetimeRef.current = null;
-            currentAuthorityKeyRef.current = null;
+            currentRequestKeyRef.current = null;
             // Capture may retire A while a sibling renders B. Fence authority
             // immediately, then publish React state after that render. A late
             // publication must not clear a successor's settled projection.
@@ -375,26 +611,40 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         let cancelled = false;
         const abort = new AbortController();
         let retryTimer: ReturnType<typeof setTimeout> | null = null;
+        let detachActiveWait: (() => void) | null = null;
         let nextRetryEntry: Awaited<ReturnType<typeof loadDaemonMergedProjectionCacheEntry>> = null;
-        let shareRetryCadence = lastRequestedAuthorityKeyRef.current === null
-            || lastRequestedAuthorityKeyRef.current === authorityKey;
-        lastRequestedAuthorityKeyRef.current = authorityKey;
+        const previousRequest = lastProjectionRequestRef.current;
+        let shareRetryCadence = previousRequest === null || previousRequest.requestKey === requestKey;
+        // The shared loader admits sections and registry revisions. Explicit
+        // reloads and connection gaps still require a fresh read of this target.
+        let reuseFreshReady = previousRequest === null || previousRequest.targetKey !== targetKey
+            || (previousRequest.reloadRevision === reloadRevision && previousRequest.endpointEpoch === requestEndpointEpoch);
+        lastProjectionRequestRef.current = { requestKey, targetKey, reloadRevision, endpointEpoch: requestEndpointEpoch };
 
         const isRequestCurrent = (): boolean => (
             !cancelled
-            && currentAuthorityKeyRef.current === authorityKey
+            && currentRequestKeyRef.current === requestKey
             && currentAccountLifetimeRef.current === accountLifetime
             && isAccountLifetimeCurrent(accountLifetime)
         );
 
+        const publishForCurrentRequest = (update: (previous: LoadedProjectionState) => LoadedProjectionState): void => {
+            setLoadedProjection((previous) => {
+                if (!isRequestCurrent()) return previous;
+                // A queued update can rebase on state from before the Home binding settled.
+                // Keep facts only from the admitted request's exact scope.
+                return update(previous.targetKey === targetKey && previous.accountLifetime === accountLifetime
+                    ? previous : restoreRetained());
+            });
+        };
+
         const scheduleRetry = (failureReason: MachineContributionRegistryProjectionFailureReason = 'error'): void => {
             if (!isRequestCurrent() || retryTimer !== null) return;
-            setLoadedProjection((previous) => {
-                if (previous.targetKey !== targetKey
-                    || previous.accountLifetime !== accountLifetime
-                    || (previous.connectedAccountProjection === CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR
-                        && previous.failureReason === failureReason)) return previous;
-                if (previous.phase === 'current' && previous.authorityKey !== null) {
+            publishForCurrentRequest((previous) => {
+                if (previous.connectedAccountProjection === CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR
+                    && previous.failureReason === failureReason) return previous;
+                if (previous.phase === 'current' && previous.authorityKey !== null
+                    && previous.authorityRevision === projectionAuthorityRevision) {
                     return previous.failedRefreshAuthorityKey === authorityKey
                         ? previous
                         : { ...previous, failedRefreshAuthorityKey: authorityKey };
@@ -403,78 +653,140 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                 return { ...retained, failureReason, phase: retained.phase === 'current' ? 'current' : 'unavailable',
                     connectedAccountProjection: CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR };
             });
+            if (failureReason === 'aborted' || params.load === false) return;
             const delayMs = readDaemonMergedProjectionRetryDelayMs(nextRetryEntry);
+            if (delayMs === null) return;
             retryTimer = setTimeout(() => {
                 retryTimer = null;
-                requestProjection();
+                retryWhenActive();
             }, delayMs);
         };
+
+        // A backgrounded app or hidden tab has no viewer, and its background
+        // teardown is what failed the read: wait for the runtime to return
+        // instead of retrying Machine reads on the backoff cadence.
+        const retryWhenActive = (): void => {
+            if (isRuntimeActive()) {
+                requestProjection();
+                return;
+            }
+            if (detachActiveWait) return;
+            detachActiveWait = subscribeToRuntimeActiveChange(() => {
+                if (!isRuntimeActive()) return;
+                detachActiveWait?.();
+                detachActiveWait = null;
+                requestProjection();
+            });
+        };
+
+        const adoptProjection = (entry: Awaited<ReturnType<typeof loadDaemonMergedProjectionCacheEntry>>): void => {
+            if (!isRequestCurrent()) return;
+            nextRetryEntry = entry;
+            shareRetryCadence = true;
+            reuseFreshReady = true;
+            if (!entry || entry.kind === 'error') {
+                // Cancellation is not a transient transport failure. A fresh
+                // presented demand may try again, but this mount must not poll.
+                scheduleRetry(entry?.kind === 'error' ? entry.reason : 'aborted');
+                return;
+            }
+            if (entry.kind === 'unsupported') {
+                publishForCurrentRequest(() => createUnavailableLoadedProjectionState(targetKey, accountLifetime));
+                return;
+            }
+            const projection = entry.inputs.pluginProjectionV2;
+            if (!projection) {
+                scheduleRetry();
+                return;
+            }
+            const presentationReady = daemonProjectionHasSections(entry, sections);
+            const connectedAccountsReady = daemonProjectionHasSections(entry, CONNECTED_ACCOUNT_PROJECTION_SECTIONS);
+            const registrySourcesRead = daemonProjectionHasSections(entry, REGISTRY_SOURCE_PROJECTION_SECTIONS);
+            const skillsRead = daemonProjectionHasSections(entry, SKILL_PROJECTION_SECTIONS);
+            const themesRead = daemonProjectionHasSections(entry, THEME_PROJECTION_SECTIONS);
+            const listExtensionsRead = daemonProjectionHasSections(entry, LIST_EXTENSION_PROJECTION_SECTIONS);
+            publishForCurrentRequest((previous) => {
+                const connectedAccountProjection = connectedAccountsReady
+                    ? entry.inputs.connectedAccountProjection : previous.connectedAccountProjection;
+                // A catalog's answered descriptor family settles independently
+                // of UI sections nobody has requested. It grants no UI authority.
+                // Installed packages always load first; they are current facts for
+                // origin candidates, kept apart from the unread presentation.
+                // A held answer of plugin slices presents exactly those plugins (a mounted
+                // surface's or the Session's); every other plugin is not loaded, never absent.
+                if (!presentationReady) {
+                    const covered = sections ? readDaemonProjectionCoveredPlugins(entry, sections) : null;
+                    const mounted = sections === PLUGIN_UI_SECTIONS
+                        ? readDaemonProjectionCoveredPlugins(entry, MOUNTED_PLUGIN_UI_SECTIONS) : null;
+                    const held = previous.installedPackages;
+                    const answered = APP_SHELL_PRESENTATION_SECTIONS.filter(section => daemonProjectionHasSections(entry, [section]));
+                    const priorSections = held?.currentPresentationSections;
+                    const currentPresentationSections = priorSections && priorSections.length === answered.length
+                        && answered.every((section, index) => priorSections[index] === section)
+                        ? priorSections : answered.length ? Object.freeze(answered) : undefined;
+                    const presentedPluginIds = held?.presentedPluginIds && covered
+                        && held.presentedPluginIds.size === covered.size && [...covered].every(id => held.presentedPluginIds!.has(id))
+                        ? held.presentedPluginIds : covered?.size ? covered : undefined;
+                    const mountedPresentationPluginIds = held?.mountedPresentationPluginIds && mounted
+                        && held.mountedPresentationPluginIds.size === mounted.size
+                        && [...mounted].every(id => held.mountedPresentationPluginIds!.has(id))
+                        ? held.mountedPresentationPluginIds : mounted?.size ? mounted : undefined;
+                    const installedPackages = held?.authorityKey === authorityKey
+                        && held.projection === entry.inputs.pluginUiProjection && held.presentedPluginIds === presentedPluginIds
+                        && held.mountedPresentationPluginIds === mountedPresentationPluginIds
+                        && held.currentPresentationSections === currentPresentationSections
+                        && (held.registrySourcesRead ?? false) === registrySourcesRead
+                        && (held.skillsRead ?? false) === skillsRead
+                        && (held.themesRead ?? false) === themesRead
+                        && (held.listExtensionsRead ?? false) === listExtensionsRead
+                        ? held : { authorityKey, projection: entry.inputs.pluginUiProjection, presentedPluginIds, mountedPresentationPluginIds,
+                            currentPresentationSections, registrySourcesRead, skillsRead, themesRead, listExtensionsRead };
+                    return previous.connectedAccountProjection === connectedAccountProjection
+                        && previous.installedPackages === installedPackages
+                        ? previous : { ...previous, connectedAccountProjection, installedPackages };
+                }
+                // A completed request and the shared subscription can deliver
+                // the same answer. Admit that model and authority only once.
+                if (previous.authorityKey === authorityKey && previous.phase === 'current'
+                    && previous.pluginUiProjection === entry.inputs.pluginUiProjection
+                    && previous.connectedAccountProjection === connectedAccountProjection) return previous;
+                return {
+                    targetKey, accountLifetime, authorityKey, authorityRevision: projectionAuthorityRevision, phase: 'current',
+                    connectedAccountProjection,
+                    pluginUiProjection: entry.inputs.pluginUiProjection,
+                    pluginBrowserProjection: resolvePluginBrowserProjectionState(previous.pluginBrowserProjection, projection),
+                };
+            });
+        };
+
+        if (params.load === false) {
+            // Same passive-cache pattern as the merged-input detail hook.
+            // Observation has no TTL-driven acquisition: the canonical owner
+            // still checks exact Account, locale and projection revision.
+            const observe = () => {
+                const entry = readObservedDaemonMergedProjectionCacheEntry({ ...target, accountLifetime, sections: [], selection });
+                if (entry) adoptProjection(entry);
+            };
+            const unsubscribe = subscribeDaemonMergedProjectionSummary({ ...target, selection }, observe);
+            observe();
+            return () => { cancelled = true; unsubscribe(); };
+        }
 
         const requestProjection = (): void => {
             if (!isRequestCurrent()) return;
             // The one per-machine projection owner: every reader of this
             // machine shares its request and its projection revision.
             void loadDaemonMergedProjectionCacheEntry({
-                sections,
+                // A purpose selection names its own answer; it has no section narrowing.
+                sections: sections ?? 'complete',
+                selection,
                 machineId: target.machineId,
                 serverId: target.serverId,
                 accountLifetime,
                 signal: abort.signal,
-                reuseFreshReady: shareRetryCadence,
+                reuseFreshReady,
                 shareRetryCadence,
-            }).then((entry) => {
-                if (!isRequestCurrent()) return;
-                nextRetryEntry = entry;
-                shareRetryCadence = true;
-                if (!entry || entry.kind === 'error') {
-                    // Keep the last-known snapshot, but retry a current
-                    // transient failure without letting it regain authority.
-                    scheduleRetry(entry?.kind === 'error' ? entry.reason : 'error');
-                    return;
-                }
-                if (entry.kind === 'unsupported') {
-                    // The full acquisition owner already retired this exact
-                    // machine's retained admission before publishing unsupported.
-                    setLoadedProjection((previous) => {
-                        if (
-                            previous.targetKey !== targetKey
-                            || previous.accountLifetime !== accountLifetime
-                            || !isRequestCurrent()
-                        ) {
-                            return previous;
-                        }
-                        return createUnavailableLoadedProjectionState(targetKey, accountLifetime);
-                    });
-                    return;
-                }
-                const projection = entry.inputs.pluginProjectionV2;
-                if (!projection) {
-                    scheduleRetry();
-                    return;
-                }
-                const connectedAccountProjection = entry.inputs.connectedAccountProjection;
-                setLoadedProjection((previous) => {
-                    if (
-                        previous.targetKey !== targetKey
-                        || previous.accountLifetime !== accountLifetime
-                        || !isRequestCurrent()
-                    ) {
-                        return previous;
-                    }
-                    return {
-                        targetKey,
-                        accountLifetime,
-                        authorityKey,
-                        phase: 'current',
-                        connectedAccountProjection,
-                        pluginUiProjection: entry.inputs.pluginUiProjection,
-                        pluginBrowserProjection: resolvePluginBrowserProjectionState(
-                            previous.pluginBrowserProjection,
-                            projection,
-                        ),
-                    };
-                });
-            }).catch(() => {
+            }).then(adoptProjection).catch(() => {
                 scheduleRetry();
             });
         };
@@ -485,8 +797,9 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             cancelled = true;
             abort.abort();
             if (retryTimer !== null) clearTimeout(retryTimer);
+            detachActiveWait?.();
         };
-    }, [accountLifetime, authorityKey, platform, target, targetKey]);
+    }, [accountLifetime, authorityKey, requestKey, params.load, platform, reloadRevision, requestEndpointEpoch, sections, selection, target, targetKey]);
 
     const hasLoadedCurrentScope = Boolean(
         targetKey
@@ -494,23 +807,12 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         && loadedProjection.targetKey === targetKey
         && loadedProjection.accountLifetime === accountLifetime,
     );
-    const phase: PluginUiProjectionPhase = !targetKey || !accountLifetimeCurrent
-        ? 'unavailable'
-        : !hasLoadedCurrentScope
-            ? 'establishing'
-            : loadedProjection.phase === 'unavailable'
-                ? 'unavailable'
-                : loadedProjection.phase === 'current'
-                    && loadedProjection.connectedAccountProjection === CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR
-                    ? 'retainedOffline'
-                : !authorityKey
-                    ? loadedProjection.phase === 'current'
-                        ? 'retainedOffline'
-                        : 'unavailable'
-                    : loadedProjection.phase === 'current'
-                        && (loadedProjection.authorityKey === authorityKey || loadedProjection.failedRefreshAuthorityKey === authorityKey)
-                        ? 'current'
-                        : 'establishing';
+    // Retained bytes can describe the installation while the Home first connects.
+    // A reconnect after confirmed transport still withdraws live authority.
+    const awaitingFocusedEndpoint = endpointFirstConnecting && machinePresence.reachability !== 'unreachable';
+    const phase = !hasLoadedCurrentScope && targetKey && accountLifetimeCurrent ? 'establishing'
+        : resolvePluginUiProjectionPhase(targetKey, accountLifetimeCurrent, accountResolving, loadedProjection,
+            awaitingFocusedEndpoint, authorityKey !== null, authorityKey);
     const interactionEnabled = phase === 'current';
     const unavailableReasonCode = (phase === 'unavailable' || phase === 'retainedOffline') && targetKey && accountLifetimeCurrent
         ? loadedProjection.connectedAccountProjection === CONNECTED_ACCOUNT_PROJECTION_UNSUPPORTED
@@ -531,7 +833,21 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     const connectedAccountProjection = hasLoadedCurrentScope
         ? loadedProjection.connectedAccountProjection
         : null;
-    currentPluginUiProjectionRef.current = currentPluginUiProjection;
+    const installedPackagesProjection = hasLoadedCurrentScope && authorityKey !== null && phase !== 'current'
+        && loadedProjection.installedPackages?.authorityKey === authorityKey
+        ? loadedProjection.installedPackages.projection : null;
+    const presentedPluginIds = installedPackagesProjection ? loadedProjection.installedPackages?.presentedPluginIds ?? null : null;
+    const mountedPresentationPluginIds = installedPackagesProjection ? loadedProjection.installedPackages?.mountedPresentationPluginIds ?? null : null;
+    const currentPresentationSections = installedPackagesProjection ? loadedProjection.installedPackages?.currentPresentationSections : undefined;
+    const registrySourcesCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.registrySourcesRead === true;
+    const skillsCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.skillsRead === true;
+    const themesCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.themesRead === true;
+    const listExtensionsCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.listExtensionsRead === true;
+    // A mounted plugin's answered slices are current before the full catalog.
+    // Publish the same admitted presentation the AppShell's Machine member uses.
+    const { projection: runtimeProjection } = selectPresentedPluginUiProjection({ phase,
+        pluginUiProjection: currentPluginUiProjection, installedPackagesProjection, presentedPluginIds, mountedPresentationPluginIds });
+    currentRuntimeProjectionRef.current = runtimeProjection;
     const reactNativeRuntimeProjectionSourceRef = React.useRef<PluginUiReactNativeRuntimeProjectionSource | null>(null);
 
     React.useEffect(() => {
@@ -549,15 +865,15 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         const source = reactNativeRuntimeProjectionSourceRef.current;
         if (!source) return;
         source.update({
-            projection: currentPluginUiProjection,
+            projection: runtimeProjection,
             accountLifetime,
             isCurrent: () => (
                 currentAccountLifetimeRef.current === accountLifetime
-                && currentPluginUiProjectionRef.current === currentPluginUiProjection
+                && currentRuntimeProjectionRef.current === runtimeProjection
                 && isAccountLifetimeCurrent(accountLifetime)
             ),
         });
-    }, [accountLifetime, currentPluginUiProjection]);
+    }, [accountLifetime, runtimeProjection]);
 
     return React.useMemo(() => ({
         pluginUiProjection: currentPluginUiProjection,
@@ -570,7 +886,23 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         platform,
         accountLifetime,
         connectedAccountProjection,
+        installedPackagesProjection,
+        presentedPluginIds,
+        mountedPresentationPluginIds,
+        currentPresentationSections,
+        registrySourcesCurrent,
+        skillsCurrent,
+        themesCurrent,
+        listExtensionsCurrent,
     }), [
+        installedPackagesProjection,
+        presentedPluginIds,
+        mountedPresentationPluginIds,
+        currentPresentationSections,
+        registrySourcesCurrent,
+        skillsCurrent,
+        themesCurrent,
+        listExtensionsCurrent,
         interactionEnabled,
         connectedAccountProjection,
         machineId,

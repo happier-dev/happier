@@ -2,47 +2,15 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
+import type { ActionDtoShape_0812ae71a217b97a, ActionDtoShape_09f37c5c79ff72ba, ActionDtoShape_0bb4e311ac3b0b4a, ActionDtoShape_103e11c72879e016, ActionDtoShape_10fab732fb908174, ActionDtoShape_14d50a2d324f7ad6, ActionDtoShape_16fb9acc9411fc89, ActionDtoShape_1e00cda677c8e326, ActionDtoShape_1eafb77fe1af6783, ActionDtoShape_203f9f5493740f9c, ActionDtoShape_2983a694706de750, ActionDtoShape_2be191103b117fe3, ActionDtoShape_2e835d0637e6fa6e, ActionDtoShape_3a8ae1f519901524, ActionDtoShape_67a511c17c683b6d, ActionDtoShape_6b88f77fbe370482, ActionDtoShape_867615f406d9aa68, ActionDtoShape_86847a7011a05f99, ActionDtoShape_86a72727ea6bcd5e, ActionDtoShape_8cd57edc7896dbe8, ActionDtoShape_945bcd99afe89436, ActionDtoShape_a54f914c5d980d2a, ActionDtoShape_afb582e46612fcd1, ActionDtoShape_b096c57da1710da6, ActionDtoShape_b8634ca7a1b41c3c, ActionDtoShape_b8c38a293e038cdd, ActionDtoShape_babd38950fcc407b, ActionDtoShape_baebcdda3c2ee712, ActionDtoShape_ca15d2ccdd1fb1e4, ActionDtoShape_d41c1dc9d4a3b90a, ActionDtoShape_d4eae54b9b1320d0, ActionDtoShape_ded7596faeff18ca, ActionDtoShape_e300c55ad38f6703, ActionDtoShape_fdb9a9e112dcfd08 } from './pluginActionDtoShapes.generated.js';
 
 export type MachineConnectionActionInputById = {
-    readonly "machines.terminal.open": {
-        terminalKey: string;
-        serverId: string;
-        machineId: string;
-        cwd?: string | undefined;
-        workspace?: {
-            serverId: string;
-            workspaceId: string;
-            machineId: string;
-            rootPath: string;
-        } | undefined;
-        cols?: number | undefined;
-        rows?: number | undefined;
-        initialCommand?: string | undefined;
-        launch?: {
-            kind: 'package_script';
-            runTargetId: string;
-        } | {
-            kind: 'agent_login';
-            agentId: string;
-            launchId?: 'primary' | 'device_code' | undefined;
-        } | {
-            kind: 'session_attach';
-            sessionId: string;
-        } | {
-            kind: 'happier_cli';
-            args: string[];
-        } | undefined;
-        sessionId?: string | undefined;
-    };
+    readonly "machines.terminal.open": ActionDtoShape_e300c55ad38f6703;
     readonly "machines.terminal.list": {
         serverId: string;
         machineId: string;
-        workspace?: {
-            serverId: string;
-            workspaceId: string;
-            machineId: string;
-            rootPath: string;
-        } | undefined;
+        workspace?: ActionDtoShape_10fab732fb908174;
+        machineShell?: true | undefined;
     };
     readonly "machines.terminal.read": {
         terminalId: string;
@@ -56,35 +24,36 @@ export type MachineConnectionActionInputById = {
         maxFrames?: number | undefined;
         rendererId?: string | undefined;
         surfaceEpoch?: number | undefined;
+        holdForOutput?: boolean | undefined;
     };
     readonly "machines.terminal.write": {
         terminalId: string;
         event: {
-            t: 'text';
-            text: string;
+            t: 'ime';
+            phase: 'cancel' | 'commit' | 'start' | 'update';
+            text?: string | undefined;
         } | {
             t: 'key';
             key: string;
-            modifiers?: ('shift' | 'ctrl' | 'alt' | 'meta')[] | undefined;
+            modifiers?: ('alt' | 'ctrl' | 'meta' | 'shift')[] | undefined;
+        } | {
+            t: 'mouse';
+            kind: 'down' | 'move' | 'up' | 'wheel';
+            x: number;
+            y: number;
+            button?: number | undefined;
+            modifiers?: ('alt' | 'ctrl' | 'meta' | 'shift')[] | undefined;
         } | {
             t: 'paste';
             text: string;
             bracketed: boolean;
         } | {
-            t: 'ime';
-            phase: 'start' | 'update' | 'commit' | 'cancel';
-            text?: string | undefined;
-        } | {
-            t: 'mouse';
-            kind: 'down' | 'up' | 'move' | 'wheel';
-            x: number;
-            y: number;
-            button?: number | undefined;
-            modifiers?: ('shift' | 'ctrl' | 'alt' | 'meta')[] | undefined;
-        } | {
             t: 'resize';
             cols: number;
             rows: number;
+        } | {
+            t: 'text';
+            text: string;
         };
         serverId: string;
         machineId: string;
@@ -94,53 +63,45 @@ export type MachineConnectionActionInputById = {
         serverId: string;
         machineId: string;
     };
-    readonly "machines.terminal.restart": {
-        terminalKey: string;
-        serverId: string;
+    readonly "machines.terminal.restart": ActionDtoShape_e300c55ad38f6703;
+    readonly "machines.security.inspect": {
         machineId: string;
-        cwd?: string | undefined;
-        workspace?: {
-            serverId: string;
-            workspaceId: string;
-            machineId: string;
-            rootPath: string;
-        } | undefined;
-        cols?: number | undefined;
-        rows?: number | undefined;
-        initialCommand?: string | undefined;
-        launch?: {
-            kind: 'package_script';
-            runTargetId: string;
-        } | {
-            kind: 'agent_login';
-            agentId: string;
-            launchId?: 'primary' | 'device_code' | undefined;
-        } | {
-            kind: 'session_attach';
-            sessionId: string;
-        } | {
-            kind: 'happier_cli';
-            args: string[];
-        } | undefined;
-        sessionId?: string | undefined;
+        serverId?: string | undefined;
+        observation?: 'settled' | undefined;
     };
+    readonly "machines.doctor.snapshot": {
+        machineId: string;
+        refresh?: boolean | undefined;
+        serverId?: string | undefined;
+    };
+    readonly "machines.activity.list": {
+        limit: number;
+        projectSourceId?: string | undefined;
+        environmentId?: string | undefined;
+        machineId?: string | undefined;
+        actorAccountId?: string | undefined;
+        kind?: 'operation' | 'receipt' | undefined;
+        requestedAtFromMs?: number | undefined;
+        requestedAtToMs?: number | undefined;
+        cursor?: undefined | ActionDtoShape_86a72727ea6bcd5e;
+        serverId?: string | undefined;
+    };
+    readonly "machines.capabilities.detect": ActionDtoShape_09f37c5c79ff72ba;
+    readonly "machines.runs.list": ActionDtoShape_09f37c5c79ff72ba;
     readonly "machines.metadata.update": {
         patch: {
-            displayName?: string | null | undefined;
-            windowsRemoteSessionLaunchMode?: 'hidden' | 'windows_terminal' | 'console' | null | undefined;
+            displayName?: null | string | undefined;
+            windowsRemoteSessionLaunchMode?: 'console' | 'hidden' | 'windows_terminal' | null | undefined;
         };
         machineId: string;
         expectedVersion?: number | undefined;
         serverId?: string | undefined;
+    } & {
+        clientId?: string | undefined;
     };
-    readonly "machines.daemon.stop": {
-        machineId: string;
-        serverId?: string | undefined;
-    };
-    readonly "machines.remove": {
-        machineId: string;
-        serverId?: string | undefined;
-    };
+    readonly "machines.daemon.stop": ActionDtoShape_09f37c5c79ff72ba;
+    readonly "machines.remove": ActionDtoShape_09f37c5c79ff72ba;
+    readonly "machines.cli.updateRemote": ActionDtoShape_09f37c5c79ff72ba;
     readonly "machines.capabilities.install": {
         capabilityId: `dep.${string}`;
         method: 'install' | 'upgrade';
@@ -153,35 +114,39 @@ export type MachineConnectionActionInputById = {
         confirmActiveOldMachine?: boolean | undefined;
         serverId?: string | undefined;
     };
-    readonly "machines.replacement.clear": {
-        machineId: string;
-        serverId?: string | undefined;
+    readonly "machines.replacement.clear": ActionDtoShape_09f37c5c79ff72ba;
+    readonly "machines.add.local.start": ({
+        serverId: string;
+        purpose: 'relay_repair';
+    } | {
+        serverId: string;
+        reconsiderCli?: boolean | undefined;
+    }) & {
+        clientId?: string | undefined;
     };
-    readonly "machines.add.ssh.start": {
+    readonly "machines.add.local.cancel": ActionDtoShape_0bb4e311ac3b0b4a;
+    readonly "machines.add.ssh.start": ({
+        savedHostId: string;
+        expectedHostRevision: 'absent' | number;
+        serverId: string;
+        enrollmentIdentity?: ActionDtoShape_6b88f77fbe370482;
+    } | {
         serverId: string;
         host: string;
         username?: string | undefined;
         port?: number | undefined;
         authMode?: 'agent' | 'keyfile' | 'password' | undefined;
         identityFilePath?: string | undefined;
-    } | {
-        serverId: string;
-        savedHostId: string;
-        expectedHostRevision: number | 'absent';
+        enrollmentIdentity?: ActionDtoShape_6b88f77fbe370482;
+    }) & {
+        clientId?: string | undefined;
     };
-    readonly "machines.add.ssh.status": {
-        taskId: string;
-    };
+    readonly "machines.add.ssh.status": ActionDtoShape_67a511c17c683b6d;
     readonly "machines.add.ssh.respond": {
         taskId: string;
         answer: {
-            kind: 'ssh.password';
-        } | {
-            kind: 'ssh.trustHost';
-            trusted: boolean;
-        } | {
-            kind: 'ssh.replaceHostKey';
-            trusted: boolean;
+            kind: 'administrator.establish';
+            promptId: string;
         } | {
             kind: 'auth.approveRemoteProvisioning';
             approved: boolean;
@@ -191,162 +156,564 @@ export type MachineConnectionActionInputById = {
         } | {
             kind: 'releaseChannel.switchDefaultForSetup';
             switchDefaultReleaseChannel: boolean;
+        } | {
+            kind: 'ssh.password';
+        } | {
+            kind: 'ssh.replaceHostKey';
+            trusted: boolean;
+        } | {
+            kind: 'ssh.trustHost';
+            trusted: boolean;
         };
+    } & {
+        clientId?: string | undefined;
     };
-    readonly "machines.add.ssh.cancel": {
-        taskId?: string | undefined;
-    };
-    readonly "homes.reconnect": {
-        serverId: string;
-    };
+    readonly "machines.add.ssh.cancel": ActionDtoShape_0bb4e311ac3b0b4a;
+    readonly "homes.reconnect": ActionDtoShape_14d50a2d324f7ad6;
     readonly "homes.connect": {
         address: string;
         displayName?: string | undefined;
         acceptInsecureHttp?: boolean | undefined;
         acceptCanonicalUrl?: boolean | undefined;
+    } & {
+        clientId?: string | undefined;
     };
-    readonly "machines.add.command": {
-        method: 'another_computer';
-        serverId: string;
-        os: 'macos' | 'linux' | 'windows';
-    } | {
+    readonly "homes.switch": {
+        targetHomeId: string;
+        scope?: 'device' | 'tab' | undefined;
+    } & {
+        clientId: string;
+    };
+    readonly "homes.forget": {
+        targetHomeId: string;
+    } & {
+        clientId: string;
+    };
+    readonly "homes.connect_and_focus": {
+        address: string;
+        displayName?: string | undefined;
+        acceptInsecureHttp?: boolean | undefined;
+        acceptCanonicalUrl?: boolean | undefined;
+        scope?: 'device' | 'tab' | undefined;
+    } & {
+        clientId: string;
+    };
+    readonly "homes.personal.create": ({
         method: 'ssh';
-        serverId: string;
-        os: 'macos' | 'linux' | 'windows';
         host: string;
         username?: string | undefined;
         port?: number | undefined;
         authMode?: 'agent' | 'keyfile' | 'password' | undefined;
         identityFilePath?: string | undefined;
+    } | {
+        method: 'this_computer';
+    } | {
+        savedHostId: string;
+        expectedHostRevision: 'absent' | number;
+        method: 'ssh';
+    }) & {
+        clientId?: string | undefined;
     };
-    readonly "machines.pairing.create": {
+    readonly "machines.add.command": ({
+        method: 'another_computer';
         serverId: string;
+        os: 'linux' | 'macos' | 'windows';
+    } | {
+        method: 'ssh';
+        serverId: string;
+        os: 'linux' | 'macos' | 'windows';
+        host: string;
+        username?: string | undefined;
+        port?: number | undefined;
+        authMode?: 'agent' | 'keyfile' | 'password' | undefined;
+        identityFilePath?: string | undefined;
+        enrollmentIdentity?: ActionDtoShape_6b88f77fbe370482;
+    }) & {
+        clientId?: string | undefined;
+    };
+    readonly "machines.pairing.create": ActionDtoShape_14d50a2d324f7ad6;
+    readonly "machines.pairing.cancel": {
+        serverId: string;
+        pairId: string;
+    } & {
+        clientId?: string | undefined;
+    };
+    readonly "machines.managed.bootstrap.respond": ({
+        purpose: 'approve';
+        prompt: ActionDtoShape_b096c57da1710da6;
+        approved: boolean;
+        serverId: string;
+        homeId: string;
+        managedId: string;
+        operationId: string;
+        taskId: string;
+    } | {
+        purpose: 'establish';
+        promptId: string;
+        password: string;
+        serverId: string;
+        homeId: string;
+        managedId: string;
+        operationId: string;
+        taskId: string;
+    }) & {
+        clientId?: string | undefined;
     };
 };
 export type MachineConnectionActionResultById = {
-    readonly "machines.terminal.open": {
-        [x: string]: unknown;
-        ok: true;
-        terminalId: string;
-        reused: boolean;
-    } | {
-        [x: string]: unknown;
+    readonly "machines.terminal.open": ActionDtoShape_b8c38a293e038cdd;
+    readonly "machines.terminal.list": null | {
         ok: false;
-        errorCode: 'terminal_disabled' | 'terminal_not_found' | 'terminal_forbidden' | 'terminal_unavailable' | 'terminal_cwd_denied' | 'terminal_spawn_failed' | 'terminal_invalid_request' | 'terminal_busy' | 'terminal_resize_unavailable' | 'agent_login_unsupported' | 'agent_cli_missing';
+        errorCode: 'agent_cli_missing' | 'agent_login_unsupported' | 'effect_in_progress' | 'service_admission_unavailable' | 'service_generation_changed' | 'service_unavailable' | 'terminal_busy' | 'terminal_cwd_denied' | 'terminal_disabled' | 'terminal_forbidden' | 'terminal_invalid_request' | 'terminal_not_found' | 'terminal_resize_unavailable' | 'terminal_spawn_failed' | 'terminal_unavailable';
         error: string;
-        spawnFailure?: {
-            reason: 'too_many_open_files' | 'no_ptys' | 'process_limit' | 'out_of_memory' | 'other';
-            errno?: string | undefined;
-        } | undefined;
-    };
-    readonly "machines.terminal.list": {
+        spawnFailure?: ActionDtoShape_d4eae54b9b1320d0;
+    } | ActionDtoShape_103e11c72879e016 | {
         ok: true;
         terminals: {
             terminalId: string;
             terminalKey: string;
             cwd: string;
             ended: boolean;
-            exit: {
-                exitCode: number | null;
-                signal: number | null;
-            } | null;
+            exit: null | {
+                exitCode: null | number;
+                signal: null | number;
+            };
             sessionId?: string | undefined;
-            terminalGuardStateV1?: {
+            terminalGuardStateV1?: undefined | {
                 v: 1;
                 kind: 'stopping';
                 rule: 'idle_terminals';
                 stopAt: number;
-            } | undefined;
+            };
         }[];
-    } | {
-        ok: false;
-        errorCode: 'terminal_disabled' | 'terminal_not_found' | 'terminal_forbidden' | 'terminal_unavailable' | 'terminal_cwd_denied' | 'terminal_spawn_failed' | 'terminal_invalid_request' | 'terminal_busy' | 'terminal_resize_unavailable' | 'agent_login_unsupported' | 'agent_cli_missing';
-        error: string;
-        spawnFailure?: {
-            reason: 'too_many_open_files' | 'no_ptys' | 'process_limit' | 'out_of_memory' | 'other';
-            errno?: string | undefined;
-        } | undefined;
-    } | null;
-    readonly "machines.terminal.read": {
+        machineShell?: undefined | ActionDtoShape_203f9f5493740f9c | ActionDtoShape_103e11c72879e016 | {
+            ok: true;
+            cwd: string;
+            preparation?: 'member_not_prepared' | undefined;
+        };
+    };
+    readonly "machines.terminal.read": ActionDtoShape_1eafb77fe1af6783 | ActionDtoShape_945bcd99afe89436;
+    readonly "machines.terminal.write": ActionDtoShape_1eafb77fe1af6783 | {
         ok: true;
-        terminalId: string;
-        frames: ({
-            t: 'bytes';
-            terminalId: string;
-            seq: number;
-            byteOffset: number;
-            byteLength: number;
-            encoding: 'base64';
-            data: string;
+    };
+    readonly "machines.terminal.close": ActionDtoShape_203f9f5493740f9c | {
+        [x: string]: unknown;
+        ok: true;
+    } | ActionDtoShape_103e11c72879e016;
+    readonly "machines.terminal.restart": ActionDtoShape_b8c38a293e038cdd;
+    readonly "machines.security.inspect": {
+        grade: {
+            kind: 'graded';
+            band: 'A' | 'B' | 'C' | 'D' | 'F';
         } | {
-            t: 'gap';
-            terminalId: string;
-            droppedBeforeByteOffset: number;
-            nextAvailableByteOffset: number;
-            reason: 'ring_overflow' | 'consumer_too_slow' | 'session_restarted';
+            kind: 'incomplete';
+            lowerBand: 'A' | 'B' | 'C' | 'D' | 'F';
+            upperBand: 'A' | 'B' | 'C' | 'D' | 'F';
         } | {
-            t: 'url';
-            terminalId: string;
-            byteOffset: number;
-            url: string;
-            kind: 'auth' | 'generic';
-            suggestOpen?: boolean | undefined;
+            kind: 'no_applicable_evidence';
+        };
+        rows: ({
+            check: 'firewall' | 'isolation' | 'osUpdates' | 'privateExposure' | 'rebootRequired' | 'sshPassword' | 'sshRootCredential';
+            state: 'fail' | 'inapplicable' | 'pass';
+            reason?: 'admin_access_unavailable' | 'foreign_effect_conflict' | 'native_effect_failed' | 'needs_admin_to_check' | 'no_agent_sessions' | 'no_network_ingress' | 'no_reachable_ssh_listener' | 'package_manager_busy' | 'plan_changed' | 'private_scope_unenforceable' | 'remove_unsupported' | 'required_fact_unavailable' | 'validation_failed' | undefined;
+            evidence?: ActionDtoShape_b8634ca7a1b41c3c;
+            repair?: undefined | {
+                actionId: 'deployments.domains.remove';
+                target: {
+                    expectedRevision: number;
+                    environmentId: string;
+                    domainId: string;
+                    expectedDomainRevision: number;
+                    machineId: string;
+                };
+            } | {
+                actionId: 'localServices.publicPreview.revoke';
+                target: ActionDtoShape_afb582e46612fcd1;
+            } | {
+                actionId: 'machines.agentIsolation.preview';
+                target: {
+                    machineId: string;
+                };
+            } | {
+                actionId: 'machines.reachability.configure';
+                target: {
+                    machineId: string;
+                };
+            } | {
+                actionId: 'machines.reboot';
+                target: {
+                    machineId: string;
+                };
+            } | {
+                actionId: 'machines.setup.plan';
+                target: {
+                    machineId: string;
+                };
+                inputHints: {
+                    recipe: {
+                        pluginId: 'happier.machine.recipes';
+                        recipeId: 'ssh-hardening';
+                        revision: '1';
+                    };
+                } | {
+                    scope: 'all' | 'security';
+                };
+            };
+            risk?: 'direct' | 'gap' | 'maintenance' | undefined;
         } | {
-            t: 'exit';
-            terminalId: string;
-            byteOffset: number;
-            exitCode: number | null;
-            signal: number | null;
-        } | {
-            t: 'legacyOnly';
-            terminalId: string;
-            provider: 'unknown' | 'windows-conpty' | 'python-relay';
-            reason: string;
+            check: 'firewall' | 'isolation' | 'osUpdates' | 'privateExposure' | 'rebootRequired' | 'sshPassword' | 'sshRootCredential';
+            state: 'unread';
+            reason: 'admin_access_unavailable' | 'firewall_unobserved' | 'foreign_effect_conflict' | 'isolation_unobserved' | 'native_effect_failed' | 'needs_admin_to_check' | 'package_manager_busy' | 'plan_changed' | 'private_routes_restricted' | 'private_routes_unobserved' | 'private_scope_unenforceable' | 'reboot_status_unreported' | 'remove_unsupported' | 'security_updates_unclassified' | 'ssh_policy_unobserved' | 'ssh_reachability_unobserved' | 'updates_observation_unavailable' | 'updates_unsupported' | 'validation_failed';
+            evidence?: ActionDtoShape_b8634ca7a1b41c3c;
+            repair?: undefined;
+            recovery?: undefined | {
+                actionId: 'machines.security.inspect' | 'machines.setup.adminAccess.set';
+                target: {
+                    machineId: string;
+                };
+            };
         })[];
-        nextByteOffset: number;
-        availableByteOffset: number;
-        droppedBeforeByteOffset: number;
-        done: boolean;
-        nextControlCursor?: number | undefined;
-    } | {
-        ok: false;
-        code: string;
-        message: string;
+        updates: ActionDtoShape_babd38950fcc407b;
     };
-    readonly "machines.terminal.write": {
-        ok: true;
-    } | {
-        ok: false;
-        code: string;
-        message: string;
+    readonly "machines.doctor.snapshot": {
+        capturedAt: string;
+        daemon: null | {
+            running: boolean;
+            healthy: boolean | null;
+        };
+        backgroundService: null | {
+            installed: boolean;
+            running: boolean;
+            healthy: boolean | null;
+        };
+        doctorSnapshot?: undefined | {
+            capturedAt: string;
+            server: {
+                activeServerId: string;
+                serverUrl: string;
+                publicServerUrl: string;
+                webappUrl: string;
+            };
+            accountId: null | string;
+            settings: {
+                activeServerId: null | string;
+                servers: {
+                    id: string;
+                    name: string;
+                    serverUrl: string;
+                    webappUrl: string;
+                    createdAt: number;
+                    updatedAt: number;
+                    lastUsedAt: number;
+                    publicServerUrl?: string | undefined;
+                }[];
+                knownAccountIds: string[];
+            };
+            daemonStatus?: undefined | {
+                server: {
+                    activeServerId: string;
+                    serverUrl: string;
+                    localServerUrl: null | string;
+                    publicServerUrl: string;
+                    webappUrl: string;
+                    comparableKey: null | string;
+                };
+                daemon: {
+                    running: boolean;
+                    pid: null | number;
+                    httpPort: null | number;
+                    healthy?: boolean | null | undefined;
+                    startedWithCliVersion?: string | undefined;
+                    startedWithPublicReleaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                    runtimeId?: string | undefined;
+                    startupSource?: string | undefined;
+                    serviceManaged?: boolean | null | undefined;
+                    serviceLabel?: null | string | undefined;
+                };
+                service: {
+                    installed: boolean;
+                    running: boolean;
+                    autostart?: 'at-login' | 'on-demand' | null | undefined;
+                };
+                auth: {
+                    authenticated: boolean;
+                    machineRegistered: boolean;
+                    machineId: null | string;
+                    needsAuth: boolean;
+                    accountId: null | string;
+                    credentialState?: 'invalid' | 'missing' | 'unknown' | 'valid' | undefined;
+                    machineRegistrationState?: 'local-only' | 'no-local-id' | 'server-confirmed' | undefined;
+                    accountLabel?: null | string | undefined;
+                };
+            };
+            resourceVitals?: undefined | {
+                sample: ActionDtoShape_2be191103b117fe3;
+                attention: null | ActionDtoShape_3a8ae1f519901524;
+                self: {
+                    sampledAt: number;
+                    eventLoopBusyFraction: null | number;
+                    rssBytes: number;
+                    heapUsedBytes: number;
+                    heapTotalBytes: number;
+                    activeHandleCount: null | number;
+                    unavailableReason?: 'runtime_not_reported' | undefined;
+                };
+            };
+            installations?: undefined | {
+                happier?: undefined | {
+                    activeInvocation: null | {
+                        path: string;
+                        realPath: null | string;
+                        invokerName: null | string;
+                        ring: 'dev' | 'preview' | 'stable' | null;
+                        version: null | string;
+                        installationId: null | string;
+                    };
+                    installations: {
+                        id: string;
+                        source: 'firstPartyManaged' | 'fromSource' | 'npmGlobal' | 'pathBinary' | 'selfHostManaged' | 'stackManaged' | 'unknown';
+                        components: string[];
+                        ring: 'dev' | 'preview' | 'stable' | null;
+                        version: null | string;
+                        path: string;
+                        realPath: null | string;
+                        shimName: null | string;
+                        onPath: boolean;
+                        managedRoot: null | string;
+                    }[];
+                };
+            };
+            services?: undefined | {
+                happier?: undefined | {
+                    services: {
+                        id: string;
+                        serviceType: string;
+                        platform: 'darwin' | 'linux' | 'win32';
+                        backend: 'launchd' | 'schtasks-system' | 'schtasks-user' | 'systemd-system' | 'systemd-user';
+                        label: string;
+                        verification: 'candidate' | 'verified';
+                        ring: 'dev' | 'preview' | 'stable' | null;
+                        instanceId: null | string;
+                        scope: 'system' | 'user';
+                        definitionPath: string;
+                        executablePath: null | string;
+                        installed: boolean;
+                        running: boolean;
+                        targetMode?: 'default-following' | 'pinned' | undefined;
+                        serverUrl?: null | string | undefined;
+                        publicServerUrl?: null | string | undefined;
+                    }[];
+                };
+            };
+            repairSummary?: undefined | {
+                [x: string]: unknown;
+                schemaVersion?: number | undefined;
+                status?: 'blocked' | 'needs_attention' | 'ok' | 'unknown' | undefined;
+                findingCounts?: undefined | {
+                    total: number;
+                    info?: number | undefined;
+                    warning?: number | undefined;
+                    error?: number | undefined;
+                    actionable?: number | undefined;
+                    autoRepairable?: number | undefined;
+                };
+                findingKinds?: string[] | undefined;
+                generatedAt?: string | undefined;
+            };
+            localRelays?: undefined | {
+                [x: string]: unknown;
+                relays: {
+                    [x: string]: unknown;
+                    id: string;
+                    releaseChannel: 'dev' | 'preview' | 'stable';
+                    relayUrl: null | string;
+                    version: null | string;
+                    installed: boolean;
+                    running: boolean | null;
+                    healthy: boolean | null;
+                    serviceEnabled?: boolean | null | undefined;
+                    port?: null | number | undefined;
+                    installRoot?: null | string | undefined;
+                }[];
+            };
+            automaticStartup?: undefined | {
+                [x: string]: unknown;
+                entries: {
+                    [x: string]: unknown;
+                    id: string;
+                    label: string;
+                    scope: 'system' | 'user';
+                    installed: boolean;
+                    running: boolean | null;
+                    releaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                    targetMode?: 'default-following' | 'legacy-pinned' | 'pinned' | undefined;
+                    definitionPath?: null | string | undefined;
+                    relayUrl?: null | string | undefined;
+                }[];
+                defaultFollowingCount?: number | undefined;
+                pinnedCount?: number | undefined;
+            };
+            activeStack?: undefined | {
+                [x: string]: unknown;
+                activeServerId: string;
+                relayUrl: string;
+                releaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                publicRelayUrl?: string | undefined;
+                localRelayUrl?: null | string | undefined;
+                source?: string | undefined;
+            };
+            serviceHealth?: undefined | {
+                [x: string]: unknown;
+                backgroundService?: undefined | {
+                    [x: string]: unknown;
+                    installed: boolean;
+                    running: boolean;
+                    healthy: boolean | null;
+                    serviceLabel?: null | string | undefined;
+                    releaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                    relayUrl?: null | string | undefined;
+                };
+            };
+            homeTransports?: undefined | {
+                homeServerIdentityId: string;
+                state: 'connected' | 'connecting' | 'disconnected' | 'reconnecting' | 'unavailable' | 'unknown';
+                remoteEndpointId?: string | undefined;
+                effectiveConfiguration?: undefined | {
+                    policy: 'automatic' | 'disabled';
+                    relayUrls: string[];
+                    directAddressCount: number;
+                    relayUrlCount?: number | undefined;
+                    relayUrlsTruncated?: boolean | undefined;
+                };
+                current?: ActionDtoShape_a54f914c5d980d2a;
+                lastKnown?: ActionDtoShape_a54f914c5d980d2a;
+                lastTransitionAtMs?: number | undefined;
+                diagnosticError?: undefined | {
+                    code: string;
+                    atMs: number;
+                    message?: string | undefined;
+                };
+            }[];
+            warnings?: undefined | {
+                code: string;
+                severity: 'error' | 'info' | 'warning';
+                message: string;
+                repairCommands: string[];
+            }[];
+        };
     };
-    readonly "machines.terminal.close": {
-        [x: string]: unknown;
-        ok: false;
-        errorCode: 'terminal_disabled' | 'terminal_not_found' | 'terminal_forbidden' | 'terminal_unavailable' | 'terminal_cwd_denied' | 'terminal_spawn_failed' | 'terminal_invalid_request' | 'terminal_busy' | 'terminal_resize_unavailable' | 'agent_login_unsupported' | 'agent_cli_missing';
-        error: string;
-        spawnFailure?: {
-            reason: 'too_many_open_files' | 'no_ptys' | 'process_limit' | 'out_of_memory' | 'other';
-            errno?: string | undefined;
-        } | undefined;
-    } | {
-        [x: string]: unknown;
-        ok: true;
+    readonly "machines.activity.list": {
+        items: readonly ({
+            kind: 'operation';
+            operation: ActionDtoShape_d41c1dc9d4a3b90a;
+            requestedAtMs: number;
+            id: string;
+        } | {
+            kind: 'receipt';
+            environment: ActionDtoShape_ded7596faeff18ca;
+            receipt: {
+                v: 1;
+                id: string;
+                environmentId: string;
+                targetLinkId: string;
+                revision: number;
+                operation: 'deploy' | 'promote' | 'rollback' | 'teardown';
+                state: 'cancelled' | 'failed' | 'outcome_unknown' | 'queued' | 'running' | 'running_unverified' | 'skipped' | 'succeeded';
+                requestKey: string;
+                requestedByAccountId: null | string;
+                actionOperationId: string;
+                requestedAtMs: number;
+                contentArtifactId: null | string;
+                contentHeaderVersion: number;
+                contentBodyVersion: number;
+                originRunId?: string | undefined;
+                approvalProfileId?: string | undefined;
+                acceptedExecution?: ActionDtoShape_1e00cda677c8e326;
+                predecessorDeploymentId?: string | undefined;
+                rollbackOfDeploymentId?: string | undefined;
+                restoreBackupId?: string | undefined;
+                promotedFromDeploymentId?: string | undefined;
+                cancelRequestedAtMs?: number | undefined;
+                startedAtMs?: number | undefined;
+                settledAtMs?: number | undefined;
+                title?: string | undefined;
+                actor?: ActionDtoShape_86847a7011a05f99;
+                machineIds?: string[] | undefined;
+                steps?: undefined | {
+                    id: string;
+                    label: string;
+                    state: 'cancelled' | 'failed' | 'outcome_unknown' | 'pending' | 'running' | 'skipped' | 'succeeded';
+                    startedAtMs?: number | undefined;
+                    settledAtMs?: number | undefined;
+                    durationMs?: number | undefined;
+                    streamRef?: string | undefined;
+                    machineId?: string | undefined;
+                }[];
+                source?: ActionDtoShape_ca15d2ccdd1fb1e4;
+                failure?: null | undefined | ActionDtoShape_baebcdda3c2ee712;
+            };
+            requestedAtMs: number;
+            id: string;
+        })[];
+        nextCursor: null | ActionDtoShape_86a72727ea6bcd5e;
+        coverage: 'complete' | 'partial';
+        unavailableSources: readonly {
+            kind: 'environment' | 'machine';
+            id: string;
+            code: string;
+        }[];
     };
-    readonly "machines.terminal.restart": {
-        [x: string]: unknown;
-        ok: true;
-        terminalId: string;
-        reused: boolean;
+    readonly "machines.capabilities.detect": {
+        status: 'completed';
     } | {
+        status: 'failed';
+        reason: 'error' | 'not-supported' | 'server-switch-abort';
+        error?: undefined | {
+            name?: string | undefined;
+            rpcErrorCode?: string | undefined;
+            connectionPhase?: 'reachability-start' | 'reachability-wait' | 'socket-connect' | undefined;
+        };
+    };
+    readonly "machines.runs.list": {
         [x: string]: unknown;
-        ok: false;
-        errorCode: 'terminal_disabled' | 'terminal_not_found' | 'terminal_forbidden' | 'terminal_unavailable' | 'terminal_cwd_denied' | 'terminal_spawn_failed' | 'terminal_invalid_request' | 'terminal_busy' | 'terminal_resize_unavailable' | 'agent_login_unsupported' | 'agent_cli_missing';
-        error: string;
-        spawnFailure?: {
-            reason: 'too_many_open_files' | 'no_ptys' | 'process_limit' | 'out_of_memory' | 'other';
-            errno?: string | undefined;
-        } | undefined;
+        runs: {
+            [x: string]: unknown;
+            status: 'cancelled' | 'failed' | 'running' | 'succeeded' | 'timeout';
+            startedAtMs: number;
+            updatedAtMs: number;
+            pid: number;
+            happySessionId: null | string;
+            runId: string;
+            callId: string;
+            sidechainId: string;
+            intent: 'agent' | 'delegate' | 'memory_hints' | 'plan' | 'review' | 'scm_commit_message' | 'scm_diff_summary' | 'side_question' | 'task' | 'voice_agent';
+            backendTarget: {
+                kind: 'backend';
+                backendId: string;
+            };
+            finishedAtMs?: number | undefined;
+            lastActivityAtMs?: number | undefined;
+            errorCode?: string | undefined;
+            resultSizeBytes?: number | undefined;
+            resolvedSelection?: ActionDtoShape_0812ae71a217b97a;
+            permissionMode?: string | undefined;
+            approvalProfileId?: null | string | undefined;
+            runClass?: 'bounded' | 'long_lived' | undefined;
+            ioMode?: 'request_response' | 'streaming' | undefined;
+            retentionPolicy?: 'ephemeral' | 'resumable' | undefined;
+            notifyParentOnCompletion?: boolean | undefined;
+            processCommandHash?: string | undefined;
+            launchOrigin?: ActionDtoShape_8cd57edc7896dbe8;
+            requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
+            process?: undefined | {
+                [x: string]: unknown;
+                pid: number;
+                name?: string | undefined;
+                cmd?: string | undefined;
+                cpu?: number | undefined;
+                memory?: number | undefined;
+            };
+        }[];
     };
     readonly "machines.metadata.update": {
         version: number;
@@ -355,81 +722,72 @@ export type MachineConnectionActionResultById = {
         message: string;
     };
     readonly "machines.remove": {
-        ok: true;
-        machineAlreadyRevoked: boolean;
-        providerCleanup: 'complete' | 'not_needed';
-    } | {
         ok: false;
         status: number;
         error: string;
         machineRevoked: true;
         providerCleanup: 'pending';
         retryable: boolean;
+    } | ActionDtoShape_16fb9acc9411fc89 | {
+        ok: true;
+        machineAlreadyRevoked: boolean;
+        providerCleanup: 'complete' | 'not_needed';
     } | {
-        ok: false;
-        status: number;
-        error: string;
+        status: 'revoked' | 'revoked_cleanup_pending';
+    };
+    readonly "machines.cli.updateRemote": {
+        status: 'accepted';
     };
     readonly "machines.capabilities.install": {
+        supported: false;
+        reason: 'error' | 'not-supported';
+        requestDisposition?: 'notSent' | 'outcomeUnknown' | undefined;
+    } | {
         supported: true;
         response: {
-            ok: true;
-            result?: JsonValue | undefined;
-        } | {
             ok: false;
             error: {
                 message: string;
                 code?: string | undefined;
             };
             logPath?: string | undefined;
+        } | {
+            ok: true;
+            result?: JsonValue | undefined;
         };
-    } | {
-        supported: false;
-        reason: 'error' | 'not-supported';
-        requestDisposition?: 'notSent' | 'outcomeUnknown' | undefined;
     };
-    readonly "machines.replacement.set": {
-        ok: true;
-    } | {
-        ok: false;
-        status: number;
-        error: string;
+    readonly "machines.replacement.set": ActionDtoShape_867615f406d9aa68;
+    readonly "machines.replacement.clear": ActionDtoShape_867615f406d9aa68;
+    readonly "machines.add.local.start": {
+        taskId: string;
     };
-    readonly "machines.replacement.clear": {
-        ok: true;
-    } | {
-        ok: false;
-        status: number;
-        error: string;
-    };
+    readonly "machines.add.local.cancel": ActionDtoShape_2983a694706de750;
     readonly "machines.add.ssh.start": {
         taskId: string;
     };
     readonly "machines.add.ssh.status": {
         taskId: string;
-        status: 'running' | 'canceling' | 'succeeded' | 'failed' | 'canceled';
-        currentStepId: string | null;
+        status: 'canceled' | 'canceling' | 'failed' | 'running' | 'succeeded';
+        currentStepId: null | string;
         awaitingInput: boolean;
-        prompt: {
+        prompt: null | {
             kind: string;
             message: string;
             requiresPresentUser: boolean;
             fingerprint?: string | undefined;
-            existingFingerprint?: string | null | undefined;
+            existingFingerprint?: null | string | undefined;
             target?: string | undefined;
-            publicKey?: string | null | undefined;
-        } | null;
-        machineId: string | null;
-        errorCode: string | null;
+            publicKey?: null | string | undefined;
+            promptId?: string | undefined;
+            administratorUsername?: string | undefined;
+        };
+        machineId: null | string;
+        errorCode: null | string;
     };
     readonly "machines.add.ssh.respond": {
         taskId: string;
     };
-    readonly "machines.add.ssh.cancel": {
-        taskId: string;
-    } | {
-        pendingCanceled: true;
-    };
+    readonly "machines.add.ssh.cancel": ActionDtoShape_2983a694706de750;
     readonly "homes.reconnect": {
         serverId: string;
     };
@@ -439,13 +797,42 @@ export type MachineConnectionActionResultById = {
         serverUrl: string;
         name: string;
     } | {
-        kind: 'invalid_address';
-    } | {
         kind: 'declined';
+    } | {
+        kind: 'invalid_address';
     } | {
         kind: 'mixed_content';
     } | {
         kind: 'unreachable';
+    };
+    readonly "homes.switch": {
+        status: 'accepted';
+        serverId: string;
+    };
+    readonly "homes.forget": {
+        status: 'accepted';
+        serverId: string;
+    };
+    readonly "homes.connect_and_focus": {
+        kind: 'declined';
+    } | {
+        kind: 'invalid_address';
+    } | {
+        kind: 'mixed_content';
+    } | {
+        kind: 'unreachable';
+    } | {
+        status: 'accepted';
+        serverId: string;
+    };
+    readonly "homes.personal.create": {
+        status: 'created';
+        address: null | string;
+    } | ActionDtoShape_fdb9a9e112dcfd08 | {
+        status: 'setup_started';
+    } | {
+        status: 'task_started';
+        taskId: string;
     };
     readonly "machines.add.command": {
         command: string;
@@ -455,5 +842,12 @@ export type MachineConnectionActionResultById = {
         pairId: string;
         link: string;
         expiresAtMs: number;
+    };
+    readonly "machines.pairing.cancel": {
+        pairId: string;
+        outcome: 'cancelled' | 'completion_won';
+    };
+    readonly "machines.managed.bootstrap.respond": {
+        taskId: string;
     };
 };

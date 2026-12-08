@@ -1,44 +1,46 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { DaemonTerminalLaunchIntent, DaemonTerminalShellAvailabilityV1 } from '@happier-dev/protocol/daemon/terminal';
 
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import { useTerminalApprovalOpener } from '@/components/terminal/embedded/useTerminalApprovalOpener';
 import { useMachineTerminalSession } from '@/hooks/machine/useMachineTerminalSession';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
-import { useMachine } from '@/sync/domains/state/storage';
-import { t } from '@/text';
 
 import { MachineTerminalGuardWarning } from './MachineTerminalGuardWarning';
+import { describeMachineTerminalTitle } from './machineTerminalTitle';
 
 export type MachineTerminalSheetTarget = Readonly<{
   serverId: string;
   machineId: string;
   machineName: string;
-}>;
+} & (
+  | { machineShell: Extract<DaemonTerminalShellAvailabilityV1, { ok: true }>; launch?: never }
+  | { machineShell?: never; launch: Extract<DaemonTerminalLaunchIntent, { kind: 'service_shell' }> }
+)>;
 
 /**
- * "Open terminal" on a machine's page: a shell on that machine in a card (a sheet on phones). The terminal is
+ * A machine or service shell in a card (a sheet on phones). The terminal is
  * opened through the same `machines.terminal.open` Action every other terminal uses (the session controller's
  * admission), so approval policy and agent parity stay with that owner; the shell ends with the card.
  */
 export function showMachineTerminalSheet(
   target: MachineTerminalSheetTarget,
 ): void {
+  const close = React.createRef<() => Promise<boolean>>();
   Modal.show({
     component: MachineTerminalModal,
-    props: target,
+    props: { ...target, close },
+    onDismissRequest: () => close.current?.() ?? true,
     chrome: {
       kind: 'card',
       phonePresentation: 'sheet',
       testID: 'machine-terminal-modal',
-      title: t('machineDetailPage.terminalSheetTitle', {
-        machine: target.machineName,
-      }),
+      title: describeMachineTerminalTitle(target.machineName),
       scrollHost: 'body',
       bodyScroll: 'none',
       dimensions: { size: 'lg' },
@@ -47,37 +49,8 @@ export function showMachineTerminalSheet(
   });
 }
 
-/** The shell opens in the machine's home folder, read from its decrypted details (`readMachineTerminalHomeDir`). */
-export function readMachineTerminalHomeDir(
-  machine: Readonly<{ metadata?: Readonly<{ homeDir?: string | null }> | null }> | null | undefined,
-): string | null {
-  return machine?.metadata?.homeDir?.trim() || null;
-}
-
 const MachineTerminalModal = React.memo(function MachineTerminalModal(
-  props: MachineTerminalSheetTarget,
-) {
-  const machine = useMachine(props.machineId);
-  const homeDir = readMachineTerminalHomeDir(machine);
-  // Until this device can read the machine's details there is no folder to open in: the card says so and the
-  // shell starts by itself once they arrive (no fallback folder, no request that can only be refused).
-  if (homeDir === null) {
-    return (
-      <View style={[styles.frame, styles.waiting]}>
-        <SurfaceStateCard
-          testID="machine-terminal-waiting"
-          kind="loading"
-          title={t('machineDetailPage.terminalSheetWaitingTitle', { machine: props.machineName })}
-          reason={t('machineDetailPage.terminalSheetWaitingBody')}
-        />
-      </View>
-    );
-  }
-  return <MachineTerminalShell {...props} homeDir={homeDir} />;
-});
-
-const MachineTerminalShell = React.memo(function MachineTerminalShell(
-  props: MachineTerminalSheetTarget & Readonly<{ homeDir: string }>,
+  props: MachineTerminalSheetTarget & { close: React.RefObject<(() => Promise<boolean>) | null> },
 ) {
   const presence = useMachinePresenceSummary(props.serverId, props.machineId);
   const terminalRef = React.useRef<EmbeddedTerminalRendererHandle | null>(null);
@@ -89,13 +62,15 @@ const MachineTerminalShell = React.memo(function MachineTerminalShell(
   const controller = useMachineTerminalSession({
     machineId: props.machineId,
     serverId: props.serverId,
-    cwd: props.homeDir,
+    cwd: props.machineShell?.cwd ?? null,
+    launch: props.launch,
     machineReachable: presence.reachability === 'unknown' ? null : presence.reachability === 'reachable',
     machineRpcTargetAvailable: true,
     terminalKey,
     terminalRef,
     closeOnUnmount: true,
   });
+  React.useImperativeHandle(props.close, () => controller.closeForDismissal, [controller.closeForDismissal]);
   const onOpenApproval = useTerminalApprovalOpener(controller);
   return (
     <View style={styles.frame}>
@@ -105,9 +80,7 @@ const MachineTerminalShell = React.memo(function MachineTerminalShell(
         terminalKey={terminalKey}
       />
       <EmbeddedTerminalPane
-        title={t('machineDetailPage.terminalSheetTitle', {
-          machine: props.machineName,
-        })}
+        title={describeMachineTerminalTitle(props.machineName)}
         controller={{ ...controller, onOpenApproval }}
         terminalRef={terminalRef}
         chrome="none"
@@ -120,9 +93,6 @@ const MachineTerminalShell = React.memo(function MachineTerminalShell(
 });
 
 const styles = StyleSheet.create(() => ({
-  waiting: {
-    justifyContent: 'center',
-  },
   frame: {
     flex: 1,
     minHeight: 360,

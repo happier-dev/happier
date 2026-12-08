@@ -27,6 +27,317 @@ inventory](https://github.com/happier-dev/happier/blob/v0.3/packages/plugin-ui/A
 `node_modules/@happier-dev/plugin-ui/API.md` in the generated project is the
 exact installed inventory. Do not guess exports from examples or app source.
 
+## Bulk selection (0.3 development)
+
+Selection is opt-in in the unpublished 0.3 development source. Use one
+`useListMultiSelectionController({ scopeKey, rows: 'collection' })` for one
+logical collection, then pass it to `selection.multiple.store`. The mounted
+`List` or `Collection` supplies row order and eligibility, including unmounted
+rows; do not maintain another selected-IDs state.
+
+This complete List example assumes your plugin declares the `archive` Action
+and the translation keys shown below. The Action receives the selected keys,
+performs the effect, and returns its domain result. Translate that result in
+your domain owner when it needs more detail than the hook's execution state.
+
+```tsx
+import {
+  ActionFailure, List, Stack, useExecutePluginAction,
+  useListMultiSelectionController, usePluginTranslation,
+} from '@happier-dev/plugin-ui';
+
+type Entry = Readonly<{ id: string; title: string; canArchive: boolean }>;
+
+export function EntryList({ items, scopeKey, retainedKeys, onOpen }: {
+  items: readonly Entry[];
+  scopeKey: string;
+  retainedKeys?: readonly string[];
+  onOpen: (id: string) => void;
+}) {
+  const t = usePluginTranslation();
+  const selection = useListMultiSelectionController({ scopeKey, rows: 'collection' });
+  const archive = useExecutePluginAction({
+    pluginId: 'com.example.entries', localId: 'archive',
+  });
+  const busy = archive.execution.status === 'pending';
+
+  return <List
+    accessibilityLabel={t('entries.title', 'Entries')}
+    items={items}
+    keyForItem={(item: Entry) => item.id}
+    renderItem={(item: Entry) => <List.Item title={item.title} />}
+    selection={{
+      onSelectedKeyChange: onOpen,
+      multiple: {
+        store: selection,
+        isItemSelectable: (item: Entry) => item.canArchive,
+        retainedSelectionKeys: retainedKeys,
+      },
+    }}
+    footer={<Stack gap="small">
+      <List.SelectionActionBar
+        actions={[{
+          id: 'archive', label: t('entries.archive', 'Archive selected'),
+          glyph: 'check', emphasis: 'primary', busy,
+        }]}
+        status={busy ? t('entries.archiving', 'Archiving…') : null}
+        onAction={(_id, keys) => { void archive.execute({ keys: [...keys] }); }}
+      />
+      <ActionFailure execution={archive.execution} />
+    </Stack>}
+  />;
+}
+```
+
+Mount the surface through `defineUiSurface` as usual. Put
+`List.SelectionActionBar` in the List's `footer`, or in a Collection's
+`footer` with that Collection's store; it must render inside the same selection
+provider. It uses Happier's shared bar, count, overflow menu, and clear control.
+A precise-pointer list without an authored bar still shows the default count
+and clear control. Touch offers Select/Done. Keep one bar per store, even when
+several groups share the selection.
+
+Every action names a `glyph` from Plugin UI's icon set. The bar decides from its
+own width whether labels show: all of them when they fit, otherwise every action
+as its glyph alone with the count shortened to a number (the label stays the
+action's tooltip and accessible name). When even the glyphs do not fit, it keeps
+the first ones and the primary and folds the rest under ⋯. There is no prop for
+this; a status or a Stop label keeps its words.
+
+`isItemSelectable` excludes placeholders, continuation rows, or other
+ineligible records from toggle, range, and select-all while leaving them
+readable. Built-in List search retains chosen rows hidden by that search.
+When an external owner narrows the dataset before handing it to the List,
+supply that owner's still-existing hidden keys through
+`retainedSelectionKeys`; this does not make a visible ineligible row eligible.
+Remove deleted keys from that retention set. Changing `scopeKey` clears the
+selection; ordinary rerenders preserve it. Use stable entity keys and a scope
+that identifies the records the actions may address.
+
+With row focus outside an editable field:
+
+| Input | Result |
+| --- | --- |
+| Arrow keys | Move focus through rows; horizontal direction follows the layout. |
+| Home / End | Focus the first / last row. |
+| PageUp / PageDown | Move focus by the measured viewport. |
+| X / Space | Toggle the focused eligible row. |
+| Shift+Arrow | Extend the range, skipping ineligible rows. |
+| Shift+Home / Shift+End | Extend the range to the first / last eligible row. |
+| Cmd+A (macOS) / Ctrl+A | Select all visible eligible rows. |
+| Escape | Clear a live selection; otherwise leave Escape to the surrounding surface. |
+| Cmd-click (macOS) / Ctrl-click | Toggle the clicked row. |
+| Shift-click | Extend the selection from its anchor. |
+
+The bar passes selected keys to `onAction`; it does not resolve targets,
+authorize work, confirm effects, or execute mutations. Route effects through
+your existing Action owner, as `useExecutePluginAction` does above. Forward
+its pending state to `busy`, its meaningful localized progress to `status`,
+and typed failures to `ActionFailure`. An optional `emphasis` marks one
+primary action; omitted emphasis keeps the existing tone-based presentation.
+Keep selection until the outcome owner decides to clear it; a refusal or
+uncertain outcome must not silently discard the person's chosen rows.
+
+## Usage meter rows (0.3 development)
+
+Use `UsageMeterRow` and `UsageMeterStack` from
+`@happier-dev/plugin-ui/components` for the same usage presentation as core.
+The stack aligns name columns. Rows support inline or stacked layouts, loading,
+unknown values, remaining capacity and optional pace facts. Supply formatted
+values, reset wording and accessible labels from your domain's localization;
+the component does not read accounts, choose quota thresholds or start a timer.
+
+```tsx
+import { UsageMeterRow, UsageMeterStack } from '@happier-dev/plugin-ui/components';
+
+function Usage() {
+  return <UsageMeterStack>
+    <UsageMeterRow label="Weekly" remainingPct={42}
+      value="~42% left" valueKnown resetText="in 2h"
+      accessibilityLabel="Weekly, approximately 42% left, resets in 2 hours" />
+    <UsageMeterRow label="Requests" remainingPct={null}
+      amount value="320 requests" valueKnown
+      accessibilityLabel="Requests, 320 requests" />
+  </UsageMeterStack>;
+}
+```
+
+An uncapped `amount` with `remainingPct={null}` keeps its reported value and
+draws no bar. A known zero uses `remainingPct={0}` and keeps an empty bar.
+For missing observations, pass localized unavailable wording and
+`valueKnown={false}`. Use `size="wide"` with `wideResetText` and
+`wideAccessibilityLabel` to include clock-time wording when the row has room;
+narrow rows keep `resetText` and `accessibilityLabel`.
+
+## Offered decisions (0.3 development)
+
+`OfferedChoices` from `@happier-dev/plugin-ui/components` renders core's adaptive decision row,
+ordered list, withheld-choice explanation and optional feedback field. Supply resolved `refusal`,
+`available`, `description` and `allowsFeedback` facts per choice, a `primaryId`, localized
+`unavailableReason`, `feedbackPlaceholder` and `cancelLabel`, and `onChoose`.
+The presenter keeps opaque choice IDs and labels, sends trimmed optional feedback and preserves the
+caller's list order. Permission scope, eligibility and submission remain with their existing owners.
+
+```tsx
+<OfferedChoices choices={choices} primaryId="once"
+  disabled={false} busyChoiceId={null} unavailableReason="Ask the owner"
+  feedbackPlaceholder="What should change?" cancelLabel="Cancel"
+  onChoose={(id, feedback) => submitOfferedChoice(id, feedback)} />
+```
+
+`OfferedChoiceFeedbackInput` shares the multiline field with core's plan-change prompt.
+Both components receive their theme from the mounted plugin surface.
+
+## Agent action launch controls (0.3 development)
+
+Use `AgentActionButton` from `@happier-dev/plugin-ui/components` when a
+configured agent action can start immediately or open for instructions. Its
+`AgentActionLaunchMode` is `start` or `review`: the main button passes the
+configured `launchMode` to `onLaunch`, and the menu offers **Start now** and
+**Add instructions…** as explicit choices. `review` opens the New Session
+composer for editing and sending; it does not mean a formal pull request review.
+
+```tsx
+import {
+  AgentActionButton,
+  type AgentActionLaunchMode,
+} from '@happier-dev/plugin-ui/components';
+
+function FixControl({ launchMode, launch, editAction }: {
+  launchMode: AgentActionLaunchMode;
+  launch: (mode: AgentActionLaunchMode) => void;
+  editAction: () => void;
+}) {
+  return <AgentActionButton
+    title="Fix with my agent"
+    actionName="Fix"
+    launchMode={launchMode}
+    onLaunch={launch}
+    onEdit={editAction}
+  />;
+}
+```
+
+Render it inside your `defineUiSurface` tree, which supplies the host, theme
+and translation providers. The button owns presentation only. Your `launch`
+callback forwards the mode and configured action to the existing Action or
+handoff owner, which resolves the prompt, Profile, placement, checkout and
+delivery. Preserve that owner's typed outcome and recovery; selecting a mode
+does not itself create a Session or acknowledge a send.
+
+`startUnavailableReason` disables the menu's **Start now** row and explains why.
+The main button still uses `launchMode`, so its launch owner must also honor
+availability. `disabled` disables both faces while the action is unavailable
+or busy. Optional `groups` and `onSelectDestination` add existing Session
+destinations; use `onMenuOpenChange` to acquire those choices only while needed.
+Each destination still goes through the same delivery owner. `onEdit` opens
+the configured action record; omit it when no editor is offered.
+
+## Execution checklists (0.3 development)
+
+Import `PlanChecklistCard` and its `PlanChecklistItem` and
+`PlanChecklistExecutionState` types from `@happier-dev/plugin-ui/components`.
+On same-realm native and web surfaces, it renders the existing checklist used
+by deployment logs and onboarding, including nested steps, disclosure, execution
+logs and diagnostic copying. Keep selection, expansion and execution state in
+your surface and pass the corresponding callbacks; the component does not run
+work or acquire logs. Hosts without the checklist presentation bridge render
+the optional `fallback` instead.
+
+```tsx
+import { PlanChecklistCard, type PlanChecklistItem } from '@happier-dev/plugin-ui/components';
+
+const items: readonly PlanChecklistItem[] = [
+  { id: 'build', title: 'Build', satisfied: false, disabled: false },
+];
+
+<PlanChecklistCard
+  items={items}
+  phase="execute"
+  selectedIds={['build']}
+  expandedIds={['build']}
+  executionById={{
+    build: { status: 'running', logs: [{ ts: 0, level: 'info', message: 'Build started' }] },
+  }}
+  onToggleExpanded={toggleExpanded}
+/>
+```
+
+## Live viewer input (0.3 development)
+
+`HappierLiveStreamInputLayer` from `@happier-dev/plugin-ui/components` is the
+shared browser, Computer and simulator input surface. A viewer selects `direct`
+or `trackpad` through `mode`; the host remembers that choice by its viewer's
+device-local identity. Keep the source's real `supports` result and current
+control ownership when mounting it:
+
+```tsx
+<HappierLiveStreamInputLayer
+  testID="my-plugin-viewer"
+  inputAccepted={viewerHasControl}
+  supports={sourceSupports}
+  mode={inputMode}
+  localZoom
+  viewport={viewport}
+  content={pictureBounds}
+  onViewTransformChange={setLocalPictureTransform}
+  renderCursor={renderLocalCursor}
+  onGesture={relayToSelectedSource}
+/>
+```
+
+The transform applies to the local picture; it never resizes the remote
+viewport. The source relay owns input delivery. Mouse and pen hover emits only
+while input is accepted, coalescing to the latest position per animation frame.
+Trackpad movement uses relative pointer motion, taps address that pointer,
+two-finger translation scrolls and pinch zooms the local picture. Browser
+long-press drag uses live pointer phases; Computer drivers with atomic drag
+send it on release and show the path locally. Keep simulator input direct and
+omit `localZoom` so pinch continues to reach the device.
+
+### Viewer control bar
+
+`RemoteViewerControlBar` and `useRemoteViewerActions` from
+`@happier-dev/plugin-ui/components` add the touch, modifier, arrow-key and
+clipboard controls Happier's own viewers use. The hook holds the input intent:
+it arms one-shot and locked modifiers, and applies them to the next key or tap.
+Pass every gesture through `prepareGesture` so the layer's taps pick up those
+modifiers, and relay what it returns:
+
+```tsx
+const actions = useRemoteViewerActions({
+  enabled: viewerHasControl,
+  sendGesture: relayToSelectedSource,
+  // Optional; omit each one the source does not support.
+  clipboardShortcut: runClipboardShortcut,
+  supportedModifiers: sourceModifiers,
+});
+
+<HappierLiveStreamInputLayer
+  /* …props from the example above… */
+  onGesture={(gesture) => {
+    const prepared = actions.prepareGesture(gesture);
+    if (prepared) relayToSelectedSource(prepared);
+  }}
+/>
+
+<RemoteViewerControlBar
+  testID="my-plugin-viewer-controls"
+  actions={actions}
+  controls={{ mode: inputMode, setMode: setInputMode, resetZoom }}
+  enabled={viewerHasControl}
+  host={viewerBarHost}
+  labels={viewerBarLabels}
+  spacing={{ inset: 8, gap: 4 }}
+/>
+```
+
+The bar owns its tabs, panels and order. You supply its leaves through `host`
+(`Surface`, `Button`, `IconButton`, `SegmentedTabBar` and `KeyHint`) and all of
+its words through `labels`, so it matches your surface and language. The bar
+disables clipboard controls when no `clipboardShortcut` is available, and lists
+only `supportedModifiers`. Modifiers reset when `enabled` turns false.
+
 ## Coach evaluator values (0.3 development)
 
 An evaluator declares an ordinary dynamic Resource and Action, then registers
@@ -49,6 +360,69 @@ producers invalidate through `observe` and dispose subscriptions on retirement.
 This is a development-source contract; check the installed SDK's capability
 matrix before targeting a published host.
 
+## Row status line (0.3 development)
+
+Use `RowStatusLine` under a row title for compact status words and one next
+action. `quiet` shows secondary text; `warn` and `bad` add a coloured trouble
+indicator. `busy` adds a spinner without hiding that indicator or the action.
+The caller supplies translated words and owns the operation's lifecycle.
+
+```tsx
+import { RowStatusLine } from '@happier-dev/plugin-ui/components';
+
+<RowStatusLine
+  text={signingIn ? 'Waiting for sign-in' : 'Sign in needed'}
+  tone="warn"
+  busy={signingIn}
+  action={{ label: 'Sign in', onPress: startSignIn }}
+/>
+```
+
+A row that runs a command can lead the line with it: `lead` shows the command
+in mono before the outcome and is shortened first, so the outcome stays whole.
+When the row's own icon already shows the state, pass `marked` to keep the
+colour without the extra dot.
+
+```tsx
+<RowStatusLine lead="yarn lint" text="Exited with code 1 at 10:12" tone="bad" marked />
+```
+
+Rows default to one truncating line; pass `numberOfLines={2}` inside a card.
+For an announcing notice, use `Status` instead. Check the installed package's
+API inventory before using this development-source addition.
+
+## Composer status item (0.3 development)
+
+`ComposerStatusBadge` from `@happier-dev/plugin-ui/components` is the status item
+Happier draws in a Session's instrument strip, under the composer: the same capsule,
+spacing, caret and press target, drawn in your plugin's theme. Give it a short
+sentence-case `label` (or `labelKey`), a `tone` (`active` for work under way,
+`complete`, `warning` when it needs a look, `paused` or `neutral` for a plain fact)
+and, if you like, a leading `icon` token. `emphasis="quiet"` drops the capsule and
+leaves plain words for a fact that should not compete with the chips.
+
+```tsx
+import { ComposerStatusBadge } from '@happier-dev/plugin-ui/components';
+
+<ComposerStatusBadge
+  label="PR #482 · checks running"
+  tone="active"
+  icon="branch"
+  opensPopover
+  expanded={open}
+  anchorRef={anchorRef}
+  onPress={() => setOpen(!open)}
+/>
+```
+
+With `onPress` it is a button; `opensPopover` adds the caret and announces
+`expanded`, and `anchorRef` is the node your popover anchors to. The label stays
+on one line and truncates; pass `numberOfLines={0}` only for disclosure text that
+must stay whole. In matching 0.3 development SDK and host builds, declare a
+Composer region with `placement: 'statusStrip'` to mount this item beside the
+host badges. The [Composer guide](/plugins/guides/composer) describes scopes and
+Resource demand.
+
 ## Find and Search (0.3 development)
 
 A trusted same-realm surface can join the host's Find shortcuts and `ui.find`
@@ -58,6 +432,19 @@ surface's `FindController`, and its current focus/open/input-focus callbacks.
 Pass `null` while the surface has no findable content. The hook returns false
 when no host registration binding is available; it does not install listeners
 or search content itself. Hidden mounts cannot receive targeted Find commands.
+
+On web, also provide `containsTarget(target)` for the surface's DOM root. The
+host uses pointer and focus interactions to keep Find addressed to that surface
+when clicking readable text leaves focus on the page body. An interaction
+outside every registered surface clears that address; a focused surface takes
+precedence. For example, with a DOM `rootRef`:
+
+```tsx
+containsTarget: target => target instanceof Node && rootRef.current?.contains(target) === true
+```
+
+The hook forwards the latest callback without registering again on each render.
+Native surfaces continue to supply their existing focus callback.
 
 Use `HappierFindBar` and the pure `matchFindText` from `/components` for shared
 chrome and matching. `HappierFindHighlightedText` draws half-open UTF-16 ranges,
@@ -71,6 +458,68 @@ To add a source to universal Search, declare the existing
 and implement its referenced Action. Native Agent transcript search instead
 uses the External Sessions source's `contentSearch` declaration and existing
 transcript readers; it does not create a plugin-owned index.
+
+### Log lines (0.3 development)
+
+Use `LogLine` from `@happier-dev/plugin-ui` to display a log message beside
+source metadata. Pass the line's number or clock as `gutter`, and any further
+columns, such as a severity or a service, as `prefix`. `LogLine` sets the gutter's
+type and spaces the columns, the message and consecutive lines, so every log
+reads alike. Long messages wrap in their own column. Pass structured
+messages as `plainText` to display them literally. For native terminal output,
+pass the log index's ANSI tokens and plain text, with any Find ranges expressed
+as half-open UTF-16 offsets into that line's plain text.
+
+```tsx
+import { LogLine, Text } from '@happier-dev/plugin-ui';
+
+function AppLog({ clock, service, body }: { clock: string; service: string; body: string }) {
+  return (
+    <LogLine
+      gutter={{ value: clock }}
+      prefix={<Text variant="code" tone="secondary" value={service} />}
+      message={{ plainText: body }}
+    />
+  );
+}
+```
+
+Your surface supplies admitted lines, scroll or follow behavior, and any
+on-demand body reads.
+
+### Prompt-picker rows and preview (0.3 development)
+
+`HappierPromptPickerRow`, `HappierPromptPickerMetaLine` and
+`HappierPromptPickerPreview` from `/components` draw the prompt picker's
+composition: a row's glyph, title and meta line ("Snippet · `/review`"), and the
+highlighted row's text with what choosing it does and when it was edited. They
+own layout only. Your surface owns the list, its selection and keys, the data,
+reading a prompt's text, and what choosing one does. They register nothing and
+add no contribution family.
+
+Supply a `host` whose `Text` draws the role, colour, line count, mono face and
+tabular figures the picker asks for, and `colors` from your theme. Mark the query
+in a title with `matchFindText` and `HappierFindHighlightedText`. Inside the
+preview, render loading and failure as the shared `SurfaceState` line; it
+stands on the preview's own edge. Announce a failure with
+`accessibilitySemantics="alert"` and give it its one recovery:
+
+```tsx
+<HappierPromptPickerPreview host={host} colors={colors} meta={meta}
+  action="Inserts" origin="Edited 3d ago">
+  {failed
+    ? <SurfaceState size="line" kind="error" accessibilitySemantics="alert"
+        title="Couldn’t read this snippet" action={{ label: 'Retry', onPress: retry }} />
+    : text !== undefined
+      ? <HappierText variant="body">{text}</HappierText>
+      : <SurfaceState size="line" kind="loading" title="Reading the snippet" />}
+</HappierPromptPickerPreview>
+```
+
+The maintained
+[public-authoring example](https://github.com/happier-dev/happier/blob/v0.3/packages/plugin-sdk/examples/public-authoring/ui/reviewPanelPortable.tsx)
+composes a small controlled snippet picker this way (`ReviewSnippetPicker`),
+including a `/`-prefixed filter `TextField`.
 
 ## Host API
 
@@ -94,10 +543,21 @@ function PluginPanel() {
 export const renderSurface = defineUiSurface(PluginPanel);
 ```
 
-The managed UI build targets the one initial **Host API 1.0.0** contract.
-Authors do not configure an API range, select a second Host API tier, or add a
-version-sniffing fallback: consume the bound host API supplied to the admitted
-surface and handle its typed unavailable or cancellation result.
+In unpublished 0.3 development source, the managed UI build requests **Host API
+1.1.0**. Consume the bound API supplied to the admitted surface and handle its
+typed unavailable or cancellation result. Negotiation reports which methods
+the mounted host supports; an older host that cannot admit the requested API
+returns `incompatible_api_version`.
+
+In 0.3 development source, the host also provides `@happier-dev/protocol`
+subpaths: every public subpath that React Native can load. The managed build
+leaves those imports out of your artifact and uses the host's instance instead
+of bundling a private copy. It records them as `executable.hostModules` in
+`ui-artifacts.json`. A host that lacks a recorded module refuses the artifact as
+incompatible (`generated_ui_host_api_mismatch`) and never resolves another copy;
+if evaluation reaches the import, it fails with `unknown_host_module` and names
+the specifier. A Protocol module with Node-only imports is still bundled.
+Rebuild with the SDK that matches the oldest host you target.
 
 `@happier-dev/plugin-sdk/ui/client` is the hosted-web bootstrap client; do not
 use it from a React Native renderer. Use the curated `plugin-ui` controls for
@@ -123,14 +583,223 @@ permit an admitted surface to construct a host provider, access internal mount
 state, or import app, host, or protocol internals. Keep
 `defineUiSurface` as the sole provider installation boundary.
 
+### Host-rendered Action controls (0.3 development source)
+
+Use `Action.Control` when a person's Run button needs fresh input from your
+existing controller. This unpublished contract registers a host-owned accessible
+button. In a React Native surface the host draws it where you declare
+`Action.Control`, so it stays inside your details pane, sheet or dialog. In a
+hosted-web surface it sits in the mounted surface's action slot, outside the iframe.
+Either way the button is the host's: only a person's press on it prepares a run.
+
+```tsx
+<Action.Control
+  action="projects.compute.exec"
+  title="Run"
+  controller={runController}
+  signal={renderContext.signal}
+  fallback={<Text value="Run is unavailable on this host." />}
+/>
+```
+
+The host requests `runController.prepare({ signal })` on its physical press.
+Return `{ input }` after validation, or `null` to cancel before invocation.
+Honor the signal: disposal and mount retirement abort preparation, and late
+input is not submitted. `onSettled(execution)` receives the original canonical
+Action envelope, including pending approval, operation identity and unknown
+outcomes. Retain those references and follow the Action's existing approval or
+operation status; pending acceptance is not completion. Do not automatically
+repeat a write when its acceptance is unknown. Replacing the controller does
+not transfer settlement from the controller that prepared the invocation.
+
+When your same-realm React Native surface shows the exact Action input for a
+person to review, set `confirmation.mountedReview` to `exact_input` on your
+plugin's Action declaration and pass the displayed input as `reviewedInput`
+to `Action.Control`. The host treats the press as confirmation after comparing
+the displayed input with the result of `prepare`. If the input changed,
+`onSettled` receives `approval_stale` before any dispatch. Keep the draft
+available so the person can review the updated input.
+
+For inline commits in matching unpublished 0.3 development SDK and host source,
+declare a `PluginUiActionBinding<Value>`. The host submits the Action when the
+person commits in the control. The binding prepares input and consumes the
+original settlement; neither callback receives an executor.
+
+```tsx
+import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
+
+const statusAction = {
+  action: { pluginId, localId: transitionActionId },
+  prepare(status, { signal }) {
+    if (status === null) return null;
+    return writeState.prepare(buildTransitionInput(status), { signal });
+  },
+  onSettled(execution) {
+    return writeState.settle(execution);
+  },
+} satisfies PluginUiActionBinding<string | null>;
+
+<Menu
+  trigger="Status"
+  triggerAccessibilityLabel="Status"
+  open={open}
+  onOpenChange={setOpen}
+  onSelect={() => {}}
+  items={[{ id: 'done', label: 'Done', action: statusAction }]}
+/>
+<PropertyList items={[{
+  id: 'status', label: 'Status', value: statusLabel,
+  editor: { kind: 'choice', value: status, choices, action: statusAction },
+}]} />
+```
+
+Here `writeState` and `buildTransitionInput` stand for your existing write-state
+and input adapters, not SDK functions. Split any existing execute-and-settle
+function: `prepare(value, { signal })` validates, begins the existing busy state and returns
+`{ input }` or `null` to cancel, either synchronously or through a Promise. Required
+`onSettled(execution)` receives the untouched host envelope; preserve your
+pending approval, uncertain write, created-record and created-Session handling.
+It may return a boolean (`false` retains the draft), or your existing envelope or
+domain settlement for PropertyList's refusal or uncertain notice. Keep the draft
+and never replay a write with an unknown result. The host waits for preparation
+using the captured gesture and cancels before dispatch when its mount or binding
+retires. Unmounting Action.Control after execution admission still delivers
+settlement to the original preparing controller exactly once; do not reopen a
+cancelled draft in settlement.
+Use the host preparation signal to cancel async preparation when the control
+retires. A binding's optional `signal` is for the person's explicit Stop; the host
+forwards it to the Action's existing cancellation path. Control withdrawal alone
+does not cancel admitted work.
+
+For a control that selects between Actions, declare an `actions` map instead of
+`action`. Preparation returns the declared key together with its input. The same
+contract works on every bound component; a name-tone editor can select its set
+or clear Action from the committed `colorToken`:
+
+```tsx
+const labelColorAction = {
+  actions: {
+    set: { pluginId, localId: setColorActionId },
+    clear: { pluginId, localId: clearColorActionId },
+  },
+  async prepare(value, { signal }) {
+    const prepared = await writeState.prepare(buildColorInput(value), { signal });
+    if (prepared === null) return null;
+    return {
+      action: value.colorToken === null ? 'clear' : 'set',
+      input: prepared.input,
+    };
+  },
+  onSettled(execution) {
+    return writeState.settle(execution);
+  },
+} satisfies PluginUiActionBinding<
+  { name: string; colorToken: string | null },
+  'set' | 'clear'
+>;
+```
+
+Assign this binding to `PropertyNameTones.action`. Here `buildColorInput` is your
+input adapter. The `action` and `actions` forms are mutually exclusive. The host
+checks that the selected key belongs to your declared map; an invalid selection
+settles as `invalid_action` without executing an Action.
+
+Menu item, PropertyList editor and name-tone, RelationList add, IconButton, Form
+submit and Toggle bindings use this same mechanism. Their prepared values are,
+respectively, the selected id, typed property value, `{ name, colorToken }`,
+selected relation id, `undefined`, normalized form fields and boolean.
+`RelationListEntry.removeAction` also accepts a string binding: it receives the
+entry's `id` on the removal press, instead of a local `onRemove` callback. A binding
+may supply an `accessibilityLabel`. Choices, tones and relations commit on
+selection without another Save; typed properties keep their existing Save.
+Changing props or typing into a draft does not execute the Action. Use
+Action.Control for a button-shaped Action; its optional `accessibilityLabel`
+can differ from its visible `title`.
+
+Inline bindings require the native or same-realm React Native Web host.
+Hosted HTML and unsupported hosts keep these commits unavailable. Action.Control
+can still register a host-slot button outside the iframe when that interaction
+fits. A raw executeAction call never supplies a fallback for person authority.
+
+An RNW author fixture has two parts. `Action.Control` renders `null` in the
+author tree, so render its observable host slots beside your author component
+inside a test-only `defineUiSurface` wrapper:
+
+```tsx
+import { useSyncExternalStore } from 'react';
+import { Button } from '@happier-dev/plugin-ui';
+import { createPluginUiActionControlTestHost } from '@happier-dev/plugin-sdk/testing';
+
+const submitted: unknown[] = [];
+const actionHost = createPluginUiActionControlTestHost(async request => {
+  submitted.push(request);
+  return { ok: true, result: null };
+});
+
+function HostActionSlots() {
+  const slots = useSyncExternalStore(
+    actionHost.subscribe, actionHost.getSnapshot, actionHost.getSnapshot,
+  );
+  return <>{slots.map(({ id, presentation }) => <Button
+    key={id}
+    title={presentation.title}
+    accessibilityLabel={presentation.accessibilityLabel ?? presentation.title}
+    disabled={presentation.disabled}
+    onPress={() => { void actionHost.pressById(id); }}
+  />)}</>;
+}
+```
+
+Pass `actionHost.handler` as the `actionControl` handler of your existing
+`createPluginUiTestkit` fixture. Its immutable snapshots change when slots or
+their presentation change; ids keep presses distinct when titles repeat.
+
+For inline bound controls, give that same host to the public semantic adapter:
+
+```tsx
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+
+const adapter = createPluginUiRnwSemanticSurfaceAdapter({
+  overlays: true,
+  actionBindings: actionHost,
+});
+```
+
+Pass `adapter` to `createPluginUiTestkit`, then physically press the rendered
+control through `fixture.press`. The host's `commit` shares the binding lifecycle
+used by the app; without `actionBindings`, bound controls stay disabled. Check
+the original settlement, submitted action and input, and that prop-only updates
+submit nothing. The configured test executor supplies test decisions; this
+fixture does not establish runtime person authority. Calling preparation,
+settlement or raw executeAction directly skips the interaction being tested.
+
+For non-React surfaces, `hostApi.actionControl({ action, presentation },
+controller, { signal })` provides the same binding. Its handle has `update`
+and `dispose`; dispose it on cleanup. Here `signal` is explicit Stop. Use
+`withdrawalSignal` for control retirement without cancelling admitted work.
+Explicit Stop settles once with the typed `aborted` result; it does not promise
+a later successful execution response. The mounted surface's lifetime still
+owns cancellation. Unsupported hosts show the component's
+`fallback` and may be reported through `onUnavailable`.
+
+Only the host's physical gesture supplies person authority. `Action.Execute`,
+`useExecutePluginAction` and raw `executeAction` remain plugin automation calls.
+A host control does not waive explicit Ask policy or setup consent. Keep an
+Allow preference and Run as separate gestures. Declare reviewed values through
+[`confirmation.inputFields`](/plugins/api/actions-tools-commands#actions) on the
+Action, rather than building a second confirmation dialog. Check the installed
+API inventory and target host before adopting this development contract.
+
 ### Floating frames in development
 
 `FloatingFrame` is the controlled frame shared with Happier's Session viewer.
 The public component supplies theme and reduced-motion defaults; the neutral
 primitive is also available as `HappierFloatingFrame` from `/components`. Supply the frame rectangle,
-available space, body aspect and measured obstacles. The shared geometry owner
-handles corner placement, usable minimum width and a request to dock when the
-picture cannot fit. Your domain still owns the mode and settled rectangle.
+the available rectangle (the viewport the frame may float in) and the body aspect.
+The frame stays inside that rectangle and shrinks to fit it over whatever is behind;
+it does not dock itself. Docking is your own explicit control: the
+frame only asks for `expanded` or `floating`. Your domain still owns the mode and
+settled rectangle.
 
 In the native app, the host supplies finger drag through its optional
 `companionNativeFrame` presentation binding. Only a floating frame with
@@ -157,9 +826,11 @@ revision rows consume the canonical owner's saved revision facts.
 These components do not authorize publication, fetch Artifacts, retain bearer
 secrets, or restore revisions. Those operations remain with the admitted host
 services. `HappierHtmlSandboxFrame` owns reading-area geometry and state
-presentation only: its typed `renderFrame` binding must enforce the host's URL
-admission, isolated origin, platform sandbox and navigation policy. Passing HTML
-to a frame does not establish an execution sandbox. Consult the installed API
+presentation only: its typed `renderFrame` binding must enforce the platform
+sandbox and navigation policy. Private HTML Artifact content is opened by the
+authorized host and passed directly to its opaque sandbox; this component does
+not require an isolated-origin URL. Passing HTML to a frame does not establish
+an execution sandbox. Consult the installed API
 inventory for the exact bindings; this development surface is not a released
 stability or platform-certification promise.
 
@@ -191,7 +862,12 @@ border/background/edge colors. Style the child input with
 nativeMinimumTargetSize, presentation })`. Match the box's `multiline` and
 `presentation` to those metrics; `presentation="document"` gives long prose a
 roomier reading treatment. Your input owns its value, label, caret, validation
-and submission, and your error renderer owns its alert semantics.
+and submission, and your error renderer owns its alert semantics. Its optional
+`leading` sits before the input with no gap, so the value continues it (a
+shortcut's `/`), and `trailing` sits at the end for inline actions or a mark;
+the box gives the input the room between them. Decide yourself whether
+assistive technology reads them. `TextField presentation="field"` exposes the
+same slots as decoration.
 
 `HappierSearchFieldBox` frames a child search input with `colors`, a `radius`,
 optional `leading`/`trailing` content and `minimumTargetSize`. Supply
@@ -199,6 +875,108 @@ optional `leading`/`trailing` content and `minimumTargetSize`. Supply
 The wrapper adds no keyboard stop or accessible name; label the input itself.
 It does not search or retain a query. A custom material adapter may use
 `renderSurface({ style, children })` while retaining the shared focus target.
+
+### Resource automations and subject pickers (0.3 development source)
+
+When your plugin declares a resource kind through [`subjectKinds`](/plugins/api/actions-tools-commands#plugin-subject-identities-03-development-source),
+import `AutomationSubjectPicker` and `AutomationsSection` from
+`@happier-dev/plugin-ui/components` (or `@happier-dev/plugin-ui`) inside your
+`defineUiSurface` tree to let the person pick a domain resource and view or
+author Automations attached to it:
+
+```tsx
+import * as React from 'react';
+import type {
+  AutomationSubjectV1,
+  PluginSubjectKindListInputV1,
+} from '@happier-dev/plugin-sdk/automations';
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { defineUiSurface, usePluginHostApi } from '@happier-dev/plugin-ui';
+import {
+  AutomationsSection,
+  AutomationSubjectPicker,
+  Button,
+} from '@happier-dev/plugin-ui/components';
+
+export function TicketAutomationExample(props: Readonly<{
+  pluginId: string;
+  page?: Omit<PluginSubjectKindListInputV1, 'cursor'>;
+}>) {
+  const host = usePluginHostApi();
+  const [subject, setSubject] = React.useState<AutomationSubjectV1 | null>(null);
+  const kind = React.useMemo(() => ({
+    kind: 'plugin' as const,
+    pluginId: props.pluginId,
+    subjectKindId: 'ticket',
+  }), [props.pluginId]);
+
+  return <>
+    <AutomationSubjectPicker
+      testID="ticket-picker"
+      kind={kind}
+      page={props.page}
+      value={subject}
+      onChange={setSubject}
+    />
+    {subject ? (
+      <AutomationsSection
+        testID="ticket-automations"
+        subject={subject}
+      />
+    ) : null}
+    <Button
+      testID="ticket-close"
+      title="Close ticket"
+      disabled={subject?.kind !== 'plugin'}
+      onPress={async () => {
+        if (subject?.kind !== 'plugin') return;
+        await host.executeAction(
+          { pluginId: subject.pluginId, localId: 'close-ticket' },
+          { ticket: subject.identity },
+        );
+      }}
+    />
+  </>;
+}
+
+function TicketAutomationSurface(context: RenderContext) {
+  return <TicketAutomationExample pluginId={context.plugin.id} page={{ limit: 20 }} />;
+}
+
+export const renderSurface = defineUiSurface(TicketAutomationSurface);
+```
+
+Keep these boundaries when composing `AutomationSubjectPicker` and `AutomationsSection`:
+
+- **`AutomationSubjectPicker`** accepts your `kind` descriptor (`{ kind: 'plugin', pluginId, subjectKindId }`, plus core kinds such as `'healthCheck'` or `'app'`), optional `page` query/limit parameters (`Omit<PluginSubjectKindListInputV1, 'cursor'>` for `'plugin'`), `value: AutomationSubjectV1 | null`, `onChange(subject)`, optional `disabled`, and optional `testID`. A closed or disabled picker performs no reads; opening it runs the declared read-only `listAction` with host-owned cursor pagination and Machine/Account scope. Selecting an entry returns only the complete `AutomationSubjectV1` identity to `onChange`, never raw option lists or host handles.
+- **`AutomationsSection`** accepts the complete qualified `subject: AutomationSubjectV1`, optional `subjectName` (displayed by the host for that resource), and optional `testID`. Pass the full `AutomationSubjectV1` identity rather than a bare local id so Home, plugin id, kind id, and domain identity stay intact. The host owns trigger reads, authoring, and mutations within the active Account scope; an unmounted or hidden section makes no reads. Plugin subjects remain owner-only, including when a linked Workflow is shared.
+- **Host fallback**: on a host that does not supply the automation presentation binding, each component renders its localized unavailable message (addressed by `${testID}-unavailable` when `testID` is set) without inventing a plugin-side trigger store or picker.
+
+## Code editing and device drafts (0.3 development)
+
+Render `CodeEditor` from `@happier-dev/plugin-ui/components` with the current
+document's `resetKey`, `value`, `language` and `onChange`. The mounted
+presentation host supplies the editor. Where only the text field fallback is
+available, basic editing still works. If you use `onSelection`, its ranges are
+ordered, zero-based UTF-16 offsets and a collapsed range is a caret.
+
+Import `CodeEditorSelectionRange` and `CodeEditorCompletionSource` from that
+same entry point. To offer domain-specific suggestions, pass a `completionSource`
+with optional `triggerCharacters` and `complete(position, signal)`. Honor the
+signal when the editor retires a request. Completion positions use one-based
+lines and zero-based UTF-16 characters and document offsets. An item can
+specify a `range` to replace, or leave it unset to replace the current word.
+
+For drafts that should survive a reload on the same device, use the negotiated
+`deviceState` method from the bound surface Host API. It accepts a keyed JSON
+read, write or remove request. The host adds the Home, Account, plugin and
+contribution scope. Include the resource identity in your own key when one
+surface can edit several resources. Keep input live while loading a draft and
+show a typed unavailable outcome if the host cannot access device storage.
+
+The Database Console stores its SQL text and SQL-only history this way. It keeps
+parameters, result cells and staged changes in the workbench. Device drafts stay
+on the current device, outside Account settings.
 
 ## Collection filters and saved views (0.3 development)
 
@@ -211,6 +989,27 @@ unavailable; they never silently turn a saved selection into a match-all view.
 Evaluation does not activate a plugin, invoke Actions, read Resources or start
 watches. Your existing source owns acquisition and retirement.
 
+The same public import exposes `conditionModelFromFilter` and
+`applyCollectionConditionEdit` for the shared condition editor. Its
+`CollectionConditionBindings.evaluator` defaults to `list`; use `daemonRule`
+only with fields whose registry declares that support. Unsupported fields are
+not offered for new conditions, and stored unsupported conditions remain
+unavailable. The current plugin-field adapter declares list support only.
+Host Follow and matching-session routing editors use `daemonRule`, so list-only
+Branch, Needs-you and plugin conditions cannot be saved as executable rules.
+
+Declare fields in `definePlugin({ ui: { listExtensions: { localId: descriptor } } })`.
+The descriptor selects a host list entity, `sessionWork`, `workflow`,
+`workflowRun`, `discussion`, or `service`, and supplies optional `filterFields`.
+Workflow Run declarations can carry a held fact key and optional column
+presentation. The optional `rowMark` references a
+declared field for the same entity and chooses `context` or `mark`; the host
+qualifies that reference. Import the canonical `PluginCollectionListExtensionV1`
+type from `@happier-dev/plugin-sdk/ui`. Resource references use the existing
+Resource contribution contract. Declaring one does not read it, and Resource-backed
+host-row marks and filters remain deferred. Row operations use ordinary Actions
+with their existing placements and Session operands.
+
 `useCollectionSavedViewsControl` supplies controlled select/create/rename/update/
 delete presentation without owning storage. Give it admitted items, localized
 labels, the selected identity, mutation callbacks and the captured authority's
@@ -220,10 +1019,176 @@ retires private naming drafts, and stale callbacks cannot replace the next
 scope's presentation. Create and rename callbacks return acceptance; a refused
 write keeps the draft available for correction.
 
-The shared picker does not prescribe persistence: Triage keeps saved views and
-its selected view in Account storage, while host spaces keep their selection on
-the device. Host Resource-backed row fields are deferred; a plugin-owned page
-can supply its own held custom facts through the pure adapter without importing
+For a read-only lens, or a domain with its own editing Actions, compose
+`useCollectionSavedViewsSelection` with `Dropdown`. This is also the selection
+owner used by built-in collection titles. It requires no membership writer:
+
+```tsx
+const picker = useCollectionSavedViewsSelection({
+  scope: host,
+  items: views, // Domain-owned { id, label, ... } catalog.
+  selectedId,
+  labels: { title: words.spaces, unselected: words.allItems },
+  onSelect: setSelectedId,
+});
+const lens = <Dropdown
+  open={picker.open}
+  onOpenChange={picker.onOpenChange}
+  trigger={picker.selected?.label ?? words.allItems}
+  items={picker.items}
+  radioGroups={picker.radioGroups}
+  onSelect={picker.selectItem}
+/>;
+```
+
+The scope withdraws an open picker when its Account changes. The caller supplies
+effective enablement through its admitted catalog and `disabled`; membership
+and editing Actions remain domain callbacks composed beside that selection.
+
+`CollectionSavedViewsStrip` draws the same selection as the spaces strip Happier's
+own lists use: one tab per view (its glyph when every view has an `icon`, words on
+every tab otherwise), an add control, a sideways swipe between views on a phone,
+`shortcuts` for the desktop digit shortcuts (⌃1–⌃9 on a Mac) while the surface is
+presented, and `onReorder` for dragging a tab with a pointer. Resolve `onReorder` true only when your own write accepted
+the move; offer another path for touch, as Manage spaces does. The strip's swipe,
+drag and shortcuts need the host, so a hosted-web surface keeps selection, arrow
+keys and add only.
+
+```tsx
+<CollectionSavedViewsStrip
+  scope={host}
+  items={views} // { id, label, icon? }
+  selectedId={selectedId}
+  labels={{ title: words.views, add: words.newView }}
+  onSelect={setSelectedId}
+  onAdd={openNewView}
+  onReorder={(id, beforeId) => saveOrder(id, beforeId)}
+  shortcuts
+/>
+```
+
+`CollectionConditionTokens` keeps a collection's active conditions visible as removable
+chips. Supply `tokens` (`id`, `label`, `valueLabel`), `onRemove`, a `testIDPrefix`,
+and localized `labels={{ remove: (field) => words.remove(field), save: words.saveAsSpace }}`.
+An optional `onSave` adds Save as space. Conditions wrap in a narrow column; Save
+keeps its accessible name and becomes an icon when its words crowd the chips.
+The collection owner retains filtering and persistence.
+
+## Avatars, loading pages and card footers (0.3 development)
+
+Use `AvatarStack` for overlapping identity marks. Each entry supplies a stable
+`key` and rendered `content`; `slot` fits the marks into one leading avatar slot,
+with the first entry in front. Give the stack one `accessibilityLabel` when the
+marks convey a combined identity.
+
+```tsx
+<AvatarStack size={20} slot accessibilityLabel={words.reviewers} entries={[
+  { key: 'ada', content: <Avatar name="Ada" /> },
+  { key: 'lin', content: <Avatar name="Lin" /> },
+]} />
+<PageLoadingRows testID="reviews-loading" header loadingLabel={words.loading} />
+<ModalCardFooterActions cancel={{ onPress: close }} cancelLabel={words.cancel}
+  note={words.publishConsequence}>
+  <Button title={words.publish} onPress={publish} />
+</ModalCardFooterActions>
+```
+
+`PageLoadingRows` reserves four rows and an optional page-header placeholder;
+the caller still owns the load. `ModalCardFooterActions` places Cancel and its
+note before the actions. Inside the host's phone sheet, the sheet supplies
+dismissal and the footer shows only the actions.
+
+For clipped horizontal content, `HorizontalScrollEdgeMask` takes `children`,
+the measured `width` and `ramps`. A stop is pixels from the leading edge or
+`{ fromEnd: pixels }`; a `null` start or end leaves that edge clear of a fade.
+Browser masking uses CSS, and native masking uses the containing Happier host.
+These are unpublished Developer Preview source components from
+`@happier-dev/plugin-ui/components`; check your installed API inventory first.
+
+## Collection identity and scope (0.3 development)
+
+`CollectionTitleButton` opens the caller's Space menu or dialog with the same
+heading anatomy as built-in collection titles. Supply its current `expanded`
+state and `hasPopup`; `scale="section"` keeps it a section heading on phones.
+`CollectionTitleNaturalWidthContext` lets an adjacent control yield to the whole
+title before it truncates, including the chevron and optical inset.
+
+`CollectionSpaceIcon` draws a glyph or an already-held Project favicon:
+
+```tsx
+<CollectionTitleButton testID="review-space" label={words.reviews}
+  accessibilityLabel={words.chooseSpace} expanded={open} hasPopup="menu"
+  onPress={() => setOpen(true)} />
+<CollectionSpaceIcon size={20} icon={{ kind: 'icon', name: 'review' }} />
+<CollectionSpaceIcon size={20} icon={{ kind: 'project', favicon: heldFavicon }} />
+```
+
+Project selection and favicon acquisition stay with the caller. A missing held
+favicon draws the identity fallback without starting a read. These are unpublished
+Developer Preview source components, demonstrated in the maintained external
+authoring fixture's `BuiltInParityExample`.
+
+## Registry suggestions and recovery (0.3 development)
+
+`RegistryShelf`, `RegistryShelfAddControl` and `RegistrySourcesUnavailable` from
+`@happier-dev/plugin-ui/components` draw the registry presentation used by built-in
+capability pages. These are unpublished Developer Preview source components;
+check your installed Plugin UI inventory before targeting them.
+
+Give the shelf listings you already hold and a projection for their identity,
+title, description and test identifier. A lone suggestion draws as a row; several
+draw as cards, with a separate Add target. A settled empty shelf stays quiet.
+`browseAll` supplies an optional destination, and `unavailable` keeps a failed
+source's recovery beside any retained suggestions.
+
+```tsx
+<RegistryShelf
+  testID="workflow-suggestions"
+  title={words.suggestions}
+  items={suggestions}
+  projection={listingProjection}
+  loading={loading}
+  columnTitle={words.workflow}
+  where={(listing) => listing.publisher}
+  onOpen={openListing}
+  action={(listing) => <RegistryShelfAddControl
+    testID={`workflow-add.${listing.id}`}
+    title={listing.title}
+    state={addState(listing.id)}
+    addLabel={words.add}
+    addedLabel={words.added}
+    failedLabel={words.tryAgain}
+    onAdd={() => addListing(listing)}
+  />}
+  unavailable={failure ? { message: failure.message, onRetry: refresh } : undefined}
+/>
+```
+
+The caller owns catalog demand, projection, declared Actions and their result
+states (`available`, `adding`, `added`, `failed`). The Add control acknowledges
+its own `adding` → `added` transition; listings already added when mounted stay
+silent. For a standalone outage, pass `RegistrySourcesUnavailable` a `failures`
+array of `{ key, message, details?, onRetry }` and a `testID`. It keeps technical
+details behind disclosure and invokes each distinct retry callback once per
+press. `size="page"` can show a single failure's optional `source` and `reason`
+as the page state. Neither component starts catalog reads or retries by itself.
+
+## Needs-you row highlight (0.3 development)
+
+Set `needsYou` on a `Collection` anatomy to give a row that waits on the person
+the highlight they chose under Appearance: nothing extra (Dot, the default), a
+static bar (Accent), or a sweep across the row (Glint, Shimmer). Return
+`{ unopened }` for that row and `null` for the rest; motion runs only until the
+person opens it, and never while the row is hidden or under reduced motion. Leave
+it off rows in a Needs you shelf, which already say so. Outside `Collection`, draw
+`CollectionRowNeedsYouHighlight` under your row's content, or read
+`useCollectionRowNeedsYouHighlight` for the leading mark and pulse. A hosted-web
+surface has no such preference and stays on Dot.
+
+The shared picker does not prescribe persistence: Triage keeps saved views in
+Account storage and its selected lens in the device page location. Host spaces
+also keep their selection on the device. Host Resource-backed row fields are
+deferred; a plugin-owned page can supply its own held custom facts through the pure adapter without importing
 host or protocol internals. These are development-source contracts; check the
 installed Plugin UI inventory before targeting a published package.
 
@@ -236,6 +1201,17 @@ freshness line and recovery action. Before the first successful read it shows
 loading or an error with Retry. Set `isEmpty` when your decoded content is empty;
 the component does not infer emptiness from Resource bytes.
 
+In 0.3 development source, the hook's explicit `refresh()` cancels an unresolved
+read and starts its replacement, so Retry can recover a stalled read. Projection
+hooks and contextual Resource controls share this behavior. Pass
+`refresh({ supersede: false })` to queue behind the current read instead.
+Automatic watch invalidations still coalesce behind the current read.
+
+In unreleased 0.3 source, a dynamic Resource may still be preparing its runtime
+before the first read finishes. Keep that state loading rather than showing an
+empty result. Preparation failures use the same read error and Retry path;
+the component does not impose a separate preparation timeout.
+
 For typed shared content in unreleased 0.3 source, keep a stable
 `PluginUiResourceProjection` descriptor and use
 `useLivePluginResourceProjection(reference, projection, selector, { enabled })`.
@@ -246,6 +1222,24 @@ subscription dimensions; unchanged selections do not notify consumers.
 Set `enabled: false` for an undemanded body so it opens no read or watch.
 This hook uses the same Resource lifetime, not a separate reader or poller.
 Check the installed Plugin UI inventory before targeting this source addition.
+
+Import the hooks and `PluginUiResourceProjection` from `@happier-dev/plugin-ui`
+or its `/hostApi` entry point. Use `usePluginResource` for a snapshot and
+`useLivePluginResource` for a dynamic Resource that signals changes. Watch
+events invalidate the snapshot and the mounted Resource store re-reads it.
+Multiple consumers of the same reference in a mount share that entry and its
+watch. When the host cannot watch, the hook reports the subscription state
+and still supports a manual refresh. A `defineUiSurface` mount supplies this
+store automatically. See [Resource authoring](/plugins/api/sdk-entrypoints#one-resources-path-three-resource-workflows)
+for the producer side.
+
+For a standalone integration that owns its Resource lifetime,
+`@happier-dev/plugin-ui/advanced` exports `createPluginUiResourceStore` and
+`createPluginUiHostApiResourceClient`. Create one store for the bound client.
+Use `getEntry(reference)` to read its snapshot and `subscribe(listener, true)`
+to request live updates. Call the returned unsubscribe when demand ends, and
+call `store.dispose()` when the integration retires. Ordinary admitted
+surfaces use their mounted hooks, so their watches retire with the surface.
 
 `SceneArt` from `/components` renders a built-in or authored scene through the
 same host renderer used by `EmptyState`. A host without that renderer supplies
@@ -372,6 +1366,11 @@ Series without an explicit `color` use the ordered ramp from
 `theme.colors.dataAccent` against the theme surface. Older snapshots omit
 `dataAccent`; the shared chart then uses `theme.colors.accent`.
 
+`theme.colors.blue` and `theme.colors.purple` are the host's hues for a colour a
+person picks for a mark: `Badge` `dot` and a menu item's `swatch` accept `'blue'`
+and `'purple'` beside the semantic tones. Older snapshots omit them; the mark
+then uses `theme.colors.accent` (blue) or `theme.colors.info` (purple).
+
 Use `width`/`viewportHeight` for explicit plot room. `normalized` changes share
 geometry while preserving exact numbers; `fitLine`, `minimumMaximum` and
 `domain: { min, max }` control the value scale. `strokeWidth`, `plotInset`,
@@ -380,6 +1379,8 @@ geometry and formatting. `showAxis`, `showLegend`, `showGrid`, `showScaleValues`
 `showReadout`, `showPointLabels`, `showPeakValue` and `showAnnotations` choose
 visible context. Provide localized `summary`, `unknownLabel`, `valuesLabel`
 and `valuesCollapseLabel` where needed; `testID` identifies the chart.
+With `showPeakValue`, `peakEligibleBucketIds` restricts the annotation to the
+listed point IDs. An empty list hides the annotation.
 Each `axisTicks` entry can be a `{ label, bucket }` pair, with a zero-based
 bucket index, to put the label at that observation. String ticks spread in order
 over the buckets, from the first observation to the last.
@@ -434,6 +1435,21 @@ per-run pointer controls. Details retains the exact rows when the plot cannot
 fit. The renderer displays caller-supplied coordinates and labels; it does not
 infer durations from point events.
 
+### OutcomeScatter
+
+`OutcomeScatter` plots caller-supplied `points` (`x`, `y`, an optional `color`,
+`annotation` and `labelled` name) against `xLabel` and `yLabel`. When the plot
+fits, it is the body at rest; the value rows sit behind the same Details control
+the other charts use. Each row keeps every value as text at any width, read
+with its column's name; name the annotation column with `annotationLabel`, and
+localize the control with `valuesLabel` and `valuesCollapseLabel`. When the plot
+cannot fit (`size="tile"` or `"inline"`, a narrow width, or a domain with one
+value), the value rows are the body. `formatX` sets the x wording on the axis,
+rows and guides; `formatY` sets the y value's wording with its unit ("0
+merged") in the rows, a point's reading and the readout, where it is then read
+without the y heading; `basis` is said once, as the caption above the plot, and each
+amount is read aloud with it once.
+
 ### CapacityBar
 
 `CapacityBar` compares an exact `value` against `capacity`. `CapacityBarProps`
@@ -484,13 +1500,21 @@ import { CompositionStrip } from '@happier-dev/plugin-ui/components';
   ]} />
 ```
 
+### Measured durations
+
+In unpublished 0.3 development source, import `formatUsageDurationCompact` from
+`@happier-dev/plugin-ui/components` for a measured duration in milliseconds.
+It shares Happier's duration rounding and uses the supplied locale's narrow
+unit labels: `formatUsageDurationCompact(40_000, 'en-US')` returns `40s`.
+Represent an unknown measurement explicitly before calling it.
+
 ### Byte figures
 
 Use `formatHappierDataBytes(bytes, { kind, locale? })` from `/components` for
 byte amounts. `kind` is required: `storage` uses decimal steps of 1,000 for
 disk, files, scans and Trash; `memory` uses binary steps of 1,024 for RAM,
-processes, swap and ceilings. Both use the labels B, KB, MB, GB, TB and PB;
-memory labels are GB rather than GiB. Choose the kind from what the amount
+processes, swap and ceilings. Storage uses B, KB, MB, GB, TB and PB;
+memory uses B, KiB, MiB, GiB, TiB and PiB. Choose the kind from what the amount
 measures, not from the platform or its current magnitude.
 
 ```tsx
@@ -498,7 +1522,7 @@ import { formatHappierDataBytes, formatHappierDataBytesParts }
   from '@happier-dev/plugin-ui/components';
 
 formatHappierDataBytes(1_000_000_000, { kind: 'storage', locale: 'en-US' }); // '1 GB'
-formatHappierDataBytes(1_073_741_824, { kind: 'memory', locale: 'en-US' }); // '1 GB'
+formatHappierDataBytes(1_073_741_824, { kind: 'memory', locale: 'en-US' }); // '1 GiB'
 formatHappierDataBytesParts(1_000_000_000, { kind: 'storage', locale: 'en-US' }); // { value: '1', unit: 'GB' }
 ```
 
@@ -751,6 +1775,20 @@ declared `glyph`, or
 Keep this resolver free of writes: the host resolves again on release and
 dispatches the admitted Action through its existing approval policy.
 
+A nested target's resolver also receives `parentTargetInput` from its mounted
+immediate parent in the same drag scope. Use it to compose card ordering with a
+column's destination without copying the column's input into every card. The
+child still owns admission; a refused child does not fall through to its parent.
+
+If your Action can return a domain refusal or an uncertain write after successful
+execution, register `PluginDropTargetRuntime.settle(result)` too. Parse your
+Action's result schema there and return an `EntityDropOutcomeV1`: `applied` only
+for a confirmed effect, `refused` with its reason, or `unknown` when the result
+does not establish whether the effect happened. This callback only projects the
+result; it must not write or retry. The host preserves transport and approval
+failures before calling it. Omit it when successful execution establishes the
+effect and the returned data needs no domain settlement.
+
 For example, a copy target can return
 `preview: { verb: 'Copy', target: 'Review queue', glyph: 'copy' }`.
 Choose a bounded named mark from `EntityDropPreviewV1['glyph']` in the SDK's
@@ -807,6 +1845,16 @@ component; the shared list owner retains row semantics, accessibility,
 virtualization, and host presentation behavior. Do not replace it with a raw
 list implementation just to reproduce a curated List surface.
 
+In 0.3 development source, a `List` with `items` or `sections` and `renderItem` can pass
+`pageLayout={{ estimatedRowHeight }}` to window its custom rows in the containing
+Happier page. Use the existing row owner's height for the initial estimate; the
+shared page virtualizer measures rendered rows. Optional `columns`,
+`columnGapPx` and `rowGapPx` retain a directory layout. The containing page keeps
+scroll ownership; omitting `pageLayout` retains ordinary List scrolling.
+To keep `ItemGroup` headings and sheets in a sectioned list, set
+`pageLayout={{ sectionSheets: { gap: 'large' } }}`. This uses the shared page row
+minimum as the initial estimate and accepts any `Stack` gap.
+
 In 0.3 development source, `leadHappierListRows` and
 `HappierListOverflowFooter` are public `/components` and root exports for a
 bounded list. Call `leadHappierListRows(rows, expanded)` and render its returned
@@ -837,6 +1885,13 @@ physical focus target; List still owns focus and selection, and Collection
 still owns its viewport memory. An adapter does not expose native refs or
 grant data/query authority. `Collection.virtualizer` covers its row and card
 Lists; page-scrolling rows continue to use the page's scroller.
+
+In 0.3 development source, when two pages in the same plugin show the same
+logical list in a Collection with its own scroller, give `useHappierCollection` the same
+`retainedViewport: { scope, key }` on both pages. Read `scope` with
+`usePluginUiEphemeralSharedScope()` and choose a stable `key` for the logical
+view. Collection remembers its scroll position by presentation and column for
+that plugin occurrence. Ordinary Collections keep scroll state within their mount.
 
 For a declared Resource, use `usePluginResource` from
 `@happier-dev/plugin-ui`. Use `useLivePluginResource` only when the
@@ -972,7 +2027,33 @@ token (`review`, `escalating`, …); the words still name it. The table's Entry 
 row's second line uses the anatomy's `byline` ("payments-api #2481 · Mara Okafor")
 when it has one, and `glyphBadge` pins a small icon or live dot to the row's glyph
 (`{ icon, tone }` or `{ live: true }`); the table shows neither, because its own
-columns say the same. Pass the narrowings in force as `search.tokens`
+columns say the same. An anatomy with nothing for a second line (no `byline`,
+`where`, `reason` or `description`) draws one-line list rows on the dense row
+height: the title, then its `titleSuffix` inline (a status word, "Working"), then
+the end-aligned `titleMeta` ("4.1 GB"). Keep the figure and the name in
+`accessibilityLabel`; the suffix gives way before the title does. A list that
+scrolls with its page (`presentation="list"`, `scroll="page"`) can line figures up
+in columns: mark a field `listColumn: true` and wide rows draw it as its own end
+column at the field's `minWidth`, with the column titles once at the top of the
+first sheet (a service's Ports, Memory and Up). A phone draws no columns; your
+`byline` receives `{ fieldColumns }` so it can say those facts on the row's second
+line instead. While the columns show, a row-aligned `titleMeta`
+(`titleMetaAlign: 'row'`) gives its place to them, so declare that fact as a
+field too. Groups that share one page section (`section` on each group) sit on one
+sheet under sub-headings that keep their end: "customer-portal · Production"
+shortens the shared start first. On a phone a sub-heading recomposes: its name
+keeps line 1, and what its rows share and its action move to line 2. When a title
+is an identifier (a host name, a path), set the anatomy's `titleIdentifier: true`.
+The list and the table's title cell then draw it on one line in the host's mono
+face, ending in an ellipsis, instead of wrapping it like a name; keep the whole
+value in `accessibilityLabel`. A quiet word that leads the title on its line (a
+request's method before its route, "GET /invoices/:id") goes in `titleLead`;
+both the list and the table draw it in the title's face and secondary ink. When a title is a record's name that should stay on one
+line (a file name such as `checkout-bug-repro.mov`), set `titleTruncates: true`
+instead: the list keeps it in the body face and ends it in an ellipsis. A row's
+`⋯` (from `useRowActions`) waits for the pointer, focus or a long press; for a
+short list of records people act on where they stand (a few files), pass
+`rowActionsAtRest` on the Collection so every row shows its `⋯` at rest. Pass the narrowings in force as `search.tokens`
 (`{ key, qualifier, label, onRemove }`): they sit inside the search field, each one
 press to remove. To put that search into your own toolbar row, pass `header` as a
 render: `header={({ search, selection, pageActions }) => <Row>{search}{selection}{trailing controls}{pageActions}</Row>}`
@@ -990,44 +2071,153 @@ a custom animated composition may supply a public `HappierDisclosureMotionDriver
 while honoring `reducedMotion`. Its header receives the toggle and expanded
 accessibility state together. Keep `defineUiSurface` as the provider boundary.
 
-### Custom grid card bodies (0.3 development)
+In unreleased 0.3 development source, groups are derived by default. To make a
+Board column assignable, set `membership: { kind: 'assignable', target: {
+targetId: 'your-declared-target', input: yourTargetInput } }` on its group in
+`useHappierCollection`'s grouping axis. The column, including an empty column
+kept by `retainEmpty`, mounts the existing `DropTarget`. Declare and register
+that target through the DnD contract and have it resolve to your existing domain
+Action; that owner retains confirmation and the write. Use `{ kind: 'derived' }`
+when membership follows facts that dropping an item cannot change.
 
-For `presentation="grid"`, `CollectionAnatomy.cardContent` replaces the generic
-card head and description with your domain body. This is **unreleased 0.3
-development API**. Supply `{ height, render(item), ownsFooter? }`: `height` is
-the exact body height at normal text size, scaled with the reader's text size.
-Every card shares that height, and the body must fit it. Unlike a static
-`preview`, the rendered body may subscribe to live data through your existing
-data owner.
-
-Keep the body's own component under the shared card activation and focus
-target. For example, extending the `Item` anatomy above:
+In unreleased 0.3 development source, `headerPlacement="list"` puts that header
+over the list pane in a collection-scrolling split, letting the adjacent detail
+start at the top. The default, `"across"`, spans both panes. Page-scrolling
+collections keep the header in their page scroll flow. For example, using your
+existing model, anatomy and detail renderer:
 
 ```tsx
-import { Stack, Text, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+<Collection
+  model={model}
+  anatomy={anatomy}
+  accessibilityLabel="Extensions"
+  presentation="list"
+  detail="auto"
+  minListWidth={280}
+  minDetailWidth={420}
+  preferredListRatio={0.4}
+  search={{ label: 'Search extensions', value: query, onValueChange: setQuery }}
+  headerPlacement="list"
+  header={({ search }) => <Row>{search}</Row>}
+  renderDetail={renderDetail}
+/>
+```
+
+### Card slots and rich bodies (0.3 development)
+
+In **unreleased 0.3 development source**, grid and board cards share the same
+identity header, title, description and quiet facts. Use `Collection` with
+`presentation="grid"` or `"board"`; its internal `CollectionCards` renderer is
+not a separate author component. Supply bounded slots through
+`CollectionAnatomy.card`: `headerRight(item)` for independent controls or related
+package marks, `facts(item)` for quiet metadata, and `body: { render(item),
+heightAtNormalText? }` for rich domain content. The optional height is a
+text-scaled minimum for a measured body band; content can grow beyond it.
+Use `card.description(item)` for a rendered description, such as a live domain
+status line, in the description's existing place below the title. It replaces
+the string `description` on cards and reserves the same description band;
+`card.body` is for additional content below that band. Keep the string anatomy
+when list and table consumers also need the description.
+Unlike a static `preview`, a rich body may subscribe through your existing data
+owner. The Collection retains framing, selection, keyboard focus and activation.
+
+For example, extending the `Item` anatomy above with a caller-owned `choose`:
+
+```tsx
+import { BrandMark, Button, Stack, Text, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 
 const gridAnatomy: CollectionAnatomy<Item> = {
-  glyph: () => null,
+  glyph: () => <BrandMark externallyLabelled />,
   title: (item) => item.title,
+  rowRole: 'catalogRow',
+  description: (item) => item.summary,
   accessibilityLabel: (item) => item.title,
-  cardContent: {
-    height: 120,
-    render: (item) => <Stack><Text value={item.title} /><Text value={item.summary} /></Stack>,
+  columnTitles: { title: 'Item' },
+  card: {
+    headerRight: (item) => <Button size="small" title="Choose" onPress={() => choose(item)} />,
+    facts: () => <Text value="From your library" variant="meta" />,
+    body: { render: (item) => <Stack><Text value={item.summary} /></Stack> },
   },
 };
 ```
 
-The default keeps the anatomy's `reason` and `action` in their footer slots.
-Set `ownsFooter: true` only when your body draws that footer area itself; the
-grid then reserves no separate footer band. An anatomy `action` remains its
-own target outside the card's primary target, positioned over that area.
-Put interactive footer controls there instead of nesting a button in the
-card's body. List, table and board presentations retain their existing anatomy.
+Without `card.headerRight`, the card uses `reason` and `action`; without
+`card.facts`, it uses the held byline/where, signal, agent and age facts.
+An explicit slot replaces its default, so include any controls or safety facts
+the item still needs. Header and body controls are separate press and focus
+targets from card-open. Cards have no divided footer band. An item with no
+description adds no empty description band; truly title-only cards remain compact.
+List and table still consume the shared semantic anatomy.
+
+For a group, put exact package `BrandMark` targets in `headerRight`; the host
+resolves each manifest-owned brand. Keep group membership and deduplication in
+your data projection. `wrapItem` remains for interaction or presence decorators
+such as drag; it does not replace card framing. Navigation metadata belongs in
+`destination`, which accepts a qualified plugin destination or `{ href }`.
+
+The existing `WidgetFrame` uses the same portable chrome. Its `accessory` holds
+header controls, `facts` holds quiet metadata, and children retain the rich body.
+Optional `onOpen` adds a separate frame-open target; do not nest a second card
+around it or replace its disclosure and body lifecycle.
+In unreleased 0.3 source, changing `frameStyle` between `card` and `plain` keeps
+the body and header controls mounted. Keep one `WidgetFrame` and change its prop:
+
+```tsx
+const [frameStyle, setFrameStyle] = useState<'card' | 'plain'>('card');
+
+<WidgetFrame
+  frameStyle={frameStyle}
+  placement="board"
+  title="Review choices"
+  accessory={<Button title={frameStyle === 'card' ? 'Hide frame' : 'Show frame'}
+    onPress={() => setFrameStyle(current => current === 'card' ? 'plain' : 'card')} />}
+>
+  <ReviewChoices />
+</WidgetFrame>
+```
+
+An adapter that supplies `HappierMaterialSurfaceRender` must also honor
+`input.noCoat`: keep the same root and child placement, remove only its material
+paint, and inherit the surrounding material context.
 
 ### Interactive row controls and spanning fields (0.3 development)
 
 These additions describe **unreleased 0.3 development source**, not shipped
 package availability. Check your installed API inventory before using them.
+
+Collections with a `description` anatomy use `catalogRow`, including in narrow
+columns. A peer without its own description keeps that collection's row role.
+Set `anatomy.rowRole` explicitly to `catalogRow`, `item` or `menu` when the
+content needs an explicit role; title-only navigation, search results and
+sidebar rows can keep `item`. Standalone `List.Item` and `Item` accept the same
+`rowRole`, while ordinary preference rows keep their divided page anatomy.
+An optional `kindLabel` identifies rows in a mixed-kind catalog; omit it when
+the collection already names the kind.
+
+Use `capabilityCollectionAnatomy` for installable things with capability status.
+Its shared description projection keeps the description beside an independent
+control on a narrow row. Only the speaking status's own `fix` replaces the visible
+description; the full description remains in the accessible row name. For example,
+with the page's existing `enable` and `signIn` Action handlers:
+
+```tsx
+import { Button, capabilityCollectionAnatomy } from '@happier-dev/plugin-ui/components';
+
+const anatomy = capabilityCollectionAnatomy<Item>({
+  title: item => item.title,
+  description: item => item.summary,
+  facts: () => ({}),
+  status: item => item.id === 'signed-out'
+    ? { kind: 'signin', fix: { kind: 'sign_in', onPress: () => signIn(item) } }
+    : { kind: 'offline' },
+  action: item => <Button title="Enable" onPress={() => enable(item)} />,
+  accessibilityLabel: item => `${item.title}. ${item.summary}`,
+  testID: item => `capability:${item.id}`,
+});
+```
+
+Pass this anatomy to the existing `Collection`; an Offline row keeps its summary
+and Enable control, while the signed-out row keeps its independent Sign in fix.
 
 Put an interactive control beside a row's primary press target with
 `anatomy.titleControls`: it follows `titleSuffix` in the table and ends the
@@ -1069,6 +2259,11 @@ function connectionAnatomy(inspect: (id: string) => void): CollectionAnatomy<Con
 }
 ```
 
+In a table, columns that do not fit drop by width, lowest `priority` first, and
+the title keeps the room a sentence needs. When titles are short codes, such as a
+size or a version, set `titleMinWidth` in 0.3 development so the comparison
+columns keep that room. The title still takes whatever width is left.
+
 A custom `List.Item` whose children contain controls can use
 `contentBesidePressable` for the same sibling structure. Its content sits above
 the row target; a custom control wrapper must opt into pointer events with
@@ -1093,6 +2288,65 @@ import { Button, List } from '@happier-dev/plugin-ui';
 remove the window's coverage or continuation information. Do not add a manual
 hint line for a collection that has no built-in detail.
 
+### Open a flow sheet (0.3 development)
+
+Use `FlowSheet` for a flow that connects, creates or runs something. It takes
+`open`, `onOpenChange`, a question `title`, optional `subtitle` and `headerTop`,
+`children` for the body, and `footer` for `ModalCardFooterActions`. Set `screenKey`
+to the current step so each step fits its content while keeping the same width.
+
+```tsx
+<FlowSheet open={open} onOpenChange={setOpen} title="Connect this source?"
+  screenKey="connect" footer={
+    <ModalCardFooterActions cancel={{ onPress: () => setOpen(false) }}>
+      <Button title="Connect source" variant="primary" onPress={connect} />
+    </ModalCardFooterActions>
+  }>
+  <Text>The source will be available in this project.</Text>
+</FlowSheet>
+```
+
+Import these components from `@happier-dev/plugin-ui`. The mounted Happier host
+draws its own `ModalCardFrame`: a medium-width desktop sheet and a bottom sheet
+on phones, with the question head, bounded body scroll and pinned footer.
+Escape, browser Back, the close control and backdrop call `onOpenChange(false)`.
+Keep the component mounted while closed so the host can finish its exit motion.
+
+This is an additive Developer Preview presentation contract in unreleased 0.3.
+It adds no Host API method or wire epoch. Use matching development Plugin UI and
+host builds for the sheet presentation. A runtime without the optional
+`renderFlowSheet` presentation binding renders the open head, body and footer
+in place; it does not provide modal focus containment or modal dismissal.
+
+### Pin a Popover footer (0.3 development)
+
+Use `Popover` from `@happier-dev/plugin-ui/components` when a form needs one
+persistent action below its scrollable body. Pass the action in `sheet.footer`.
+The matching development host keeps it below the anchored popover's scroller
+on wide surfaces and below the bottom sheet's scroller on phones.
+
+```tsx
+import { Button, Popover } from '@happier-dev/plugin-ui/components';
+
+<Popover
+  open={open}
+  onOpenChange={setOpen}
+  trigger="Add a row"
+  triggerAccessibilityLabel="Add a row"
+  sheet={{
+    title: 'Add a row',
+    footer: <Button title="Stage row" disabled={!draftReady} onPress={stageRow} />,
+  }}
+>
+  <RowFields draft={draft} onChange={setDraft} />
+</Popover>
+```
+
+Keep the editable fields in the body and the final control in the footer.
+Use the trigger Popover provides so that the host manages focus and dismissal.
+If the body already displays a visible title, set `sheet.header` to `'none'`
+and keep `sheet.title` as the sheet's accessible name.
+
 ### Phone headers and page sheets (0.3 development)
 
 In the same unreleased contract, pass the page's `title` to Collection and place
@@ -1110,6 +2364,16 @@ lists use their section anatomy without that header. Inside an existing page
 section's sheet, Collection reuses the enclosing sheet rather than nesting
 another one. Let the shared owner compose this phone layout.
 
+In the 0.3 development contract, a page-scrolling table sits in one rounded
+sheet. Tell Collection what stands right above that sheet with `sheetAfter`, and it
+spaces the sheet for you. Use `'purpose'` when your page's description is the last
+thing above the table: the sheet then keeps the pause a page's first section has.
+Use `'line'` when a count or filter line ends your header: the table stays close to
+it. Leave it out under a toolbar, or when your header ends in a section of its own.
+When a table holds a single titled group, Collection draws that group's title above
+the sheet, in line with the page's other section titles. Groups become bands inside
+the sheet only when there are two or more.
+
 In the 0.3 development contract, pass `Collection.sort` with the active `key`,
 `direction` and `onChange(key)` to make `sortable` field titles interactive.
 Optional `orders: [{ key, label }]` adds a named-order menu to the table's title
@@ -1120,11 +2384,57 @@ ordered data. The menu is absent in list and board; header controls can read
 `useHappierCollectionLayout()?.composition` to keep a toolbar Order in those
 presentations without repeating it above the table.
 
+When rows come from an Account Collection, add `collectionIndex` to each
+sortable `CollectionField` and use `createPluginCollectionTableQuery` from
+`@happier-dev/plugin-ui/data`. It translates the field and direction into the
+declared index query and carries the returned cursor across pages; it resets to
+the first page when sorting changes. Do not reorder a loaded page in the UI.
+
+To have a Collection draw the host's saved column choices, pass
+`columns={{ collectionId: 'com.example.reviews' }}`. Use a stable identifier
+for the table kind and a stable `key` for each `anatomy.fields` entry. The
+primary title stays first and visible. Set `defaultHidden: true` on optional
+fields. `onColumnsFit` reports the field keys that fit, or `null` when the
+current layout draws no columns. The column binding reads preferences. Host
+pages such as Services provide their own Columns menu. To contribute a field
+to the Services menu, use [a service list extension](/plugins/manifest/contributions#common-contribution-families).
+
 Use `Tabs tabList="host"` when an enclosing detail frame already draws the tab
 strip and requests one panel. Use `layout="fill"` inside a bounded region for a
 self-scrolling view. A retained `Tabs.Item retention="retain"` mounts only after
 its first visit; its asynchronous work must consume `useTabPanelActivity()` and
 stop when `activeSignal` aborts. Retention ends with the Tabs mount.
+In **0.3 development source**, a retained hosted tab also returns to its
+previous position in the detail frame's shared `ScrollArea`.
+
+A tab can carry its count after the title with `badge` ("3"). When the count is
+itself a state, such as how many apps are failing, give it that state's tone
+with `badgeTone="danger"` (or `"warning"`). Leave the badge quiet for a plain total.
+
+In **0.3 development source**, an outer detail view can use
+`Tabs presentation="page" pageKind={{ pluginId, localId }}`. Keep `value` and
+`onValueChange` controlled by the same panel owner. The Items supply the labels,
+badges and navigation metadata; Happier applies the saved order to the strip
+inside the detail column and uses that declaration for phone navigation.
+Pass `phonePresented` from the Collection detail's `pushed` state when the
+detail is presented beside, or over, its collection. Nested source Tabs stay
+`tabList="host"` so they cannot replace the outer navigation.
+
+Pass `lead` for what leads the page above its tabs, such as a pushed detail's
+title and facts. While the tab row is in the page, the selected panel's own
+`ScrollArea` draws the lead and the row first: the lead scrolls away and the row
+stays pinned at the top of that one scroll. A panel without a `ScrollArea` (a
+bounded chat) gets both drawn above it instead.
+When the row is the host's navigation (phone Bottom, or `tabList="host"`), the
+selected panel places `<Tabs.Lead />` where its story starts, so the lead
+scrolls away with it. Nested Tabs without a `lead` pass the outer one through.
+
+The strip's **More → Customize** opens Happier's shared navigation customizer
+for that page kind. Phone Top keeps the strip beside its content; phone Bottom
+uses the host bar. Both use the single host More menu for phone overflow.
+A rejected controlled selection keeps the previous panel and permits another
+attempt. Hosts without the installed page-navigation operation retain ordinary
+local Tabs. Matching development SDK and host versions are required.
 
 `Step` is a story or check, not a workflow runner. A numbered marker is
 `{ kind: 'number', value: 1 }`; a checks marker is
@@ -1132,7 +2442,8 @@ stop when `activeSignal` aborts. Retention ends with the Tabs mount.
 `failed`). The label names the state for assistive technology; `titleKey` and
 the state marker's `labelKey` resolve your plugin's declared translations, with
 the supplied words as fallbacks. Put reading content in its body and quiet
-context in `trailing`.
+context in `trailing`. In 0.3 development, omit `marker` for sections such as
+Notes or Activity. The heading and body then align with the rest of the story.
 
 `HappierDisclosure` belongs to the public `/components` entry, while `Step`
 and `Tabs` belong to the ordinary package entry. It is controlled by `expanded`
@@ -1148,6 +2459,11 @@ The renderer stays mounted and the visible panel remains labelled by the selecte
 tab. Inside that renderer, host-mode Tabs still own each panel's retention and
 active interval. For a persistent outer `ScrollArea`, `scrollEnabled={false}` lets
 a bounded child panel own scrolling without remounting the renderer.
+
+In **0.3 development source**, use `ScrollArea clipContentOverflow` for a
+self-contained scroll region such as a detail header. On web it clips
+descendant overflow, including touch hit frames, at the laid-out content edge.
+Content that exceeds the viewport still scrolls.
 
 For a PRs & Issues source, declare the panels on the source descriptor and render
 only the requested panel. The [source detail and fix-link recipe](/plugins/ui#source-detail-panels-and-fix-pull-requests)
@@ -1168,9 +2484,16 @@ phone. Put the tab's add action and its one live fact there with
 ```
 
 The actions render in the header, outside your surface's tree, and keep your
-plugin's context. Where the host mounts the surface without a pane header (a
-page or a widget), `PaneHeaderContent` renders nothing, so keep an add path in
-the body as well (an empty state's action). `triggerIcon` on `Menu` and `Popover`
+plugin's context. In a widget on Home or a Board the same content goes to the
+widget's frame header (its live fact and its "+", before ⋯). A widget can also
+pass `caption` to name the part of your plugin it comes from beside its title
+("Tasks" when the plugin also has "PRs & Issues"); without it the frame names your
+plugin. When the widget passes `onOpen` with `caption`, the frame draws a
+footer link to that page. An optional `openAttention` adds a highlighted fact
+inside the link, for example `openAttention="5 need you"`. Omit it when there
+is nothing to flag. Tab headers ignore these widget fields. Where the host
+mounts the surface without either header (a page), `PaneHeaderContent` renders
+nothing, so keep an add path in the body as well (an empty state's action). `triggerIcon` on `Menu` and `Popover`
 draws the trigger as a glyph alone, the way the host's own "+" and ⋯ look. With
 `triggerAppearance="control"` or `"primary"` the glyph leads the visible words
 instead, exactly like a `Button`'s leading icon: use it for a primary action that
@@ -1195,10 +2518,27 @@ label ("Loaded 10:42"), so one notice can carry the reason beside its `action`.
 `BrandMark size="small"` sits at text size beside a label; larger sizes keep their
 image steps.
 
+In **unreleased 0.3 development source**, public `BrandMark` reads the mounted
+plugin's manifest-owned artwork, or an exact package selected by `pluginId`.
+Public `HappierBrandMark` accepts admitted PNG bytes and a theme; `Image` accepts
+an admitted packaged PNG Resource. None accepts a remote `uri` or arbitrary
+`source`. The host's catalog URL binding is private. Absent, refused or broken
+brand artwork uses one bare grapheme in secondary ink; declared monochrome
+artwork uses primary ink, while coloured artwork keeps its supplied colours.
+Use `externallyLabelled` when adjacent text already names the mark, or `showName`
+when the mark should include its name.
+
+For a custom identity adapter, `resolveHappierBrandFallback(displayName)` from
+`/components` returns the same uppercase first grapheme. It returns `?` for an
+empty name or a runtime without grapheme segmentation. Reuse it rather than
+slicing a name, which can split an emoji or a combined character.
+
 A `Popover` that holds a large panel (a form, a picker with search, a detail view) sets
 `floatingRole="panel"`, so Happier draws it with the same heavier coat as its own dialogs and
 panels and its words stay legible over the page. Leave it off for a small popover; menus keep the
 lighter coat. The coat is Happier's to paint: there is no opacity or colour prop.
+
+For keyed live facts in 0.3 development source, pass a stable `useRowItem(item)` hook that subscribes to your canonical owner and returns the same item key. Rows, cards, peeks, accessibility labels and actions read that returned item. Update the model input for membership, order or group changes. A stable `useDetailHeader(key)` hook can subscribe to the selected title band below the container; it receives `null` when closed and can return `undefined` to retain `detailHeader` as the fallback. Keep both hooks backed by the existing owner rather than another item cache.
 
 In the Developer Preview source contract, a page Collection can supply
 `detailHeader(key)` with the item's `title`, optional `subtitle` and `actions`,
@@ -1223,6 +2563,17 @@ end the detail's own full-height column with
 `<DetailsPaneFooter>{primary}</DetailsPaneFooter>` after the part that scrolls.
 Beside the list or in the host's details pane `pushed` is `false`: draw no footer
 and keep the primary in the details header's `actions`.
+
+An item opened by its address rather than from a list on the page (a link to a
+pull request opened in its own tab) uses `DetailPage`. Give it the item's
+`title`, `subtitle`, `leading`, `actions`, `onBack` and `pushedBelowWidthPx` (the
+width at which the item's list page stops splitting: its `minListWidth` plus
+`minDetailWidth`), and render the detail as its child function:
+`{({ pushed, headerHosted }) => <EntryDetail ... />}`. Narrower than that it
+composes exactly like a Collection's pushed detail: the way back, the title
+leading the detail's story (`useDetailPageLead`) and the primary in a
+`DetailsPaneFooter`. Wider, `pushed` and `headerHosted` are `false`, so the
+detail draws its own header and actions.
 
 A row can open in place: pass `expanded` and `expandedContent` to `List.Item`
 and toggle `expanded` from its `onPress`. Put a few calm facts in it
@@ -1408,9 +2759,10 @@ Use `StoredImage` with a `StoredImageRefV1` from
 reference, including its media identity, dimensions, byte size and `file` facts
 (Session, storage, relative path, digest and MIME type). Capture, attachment,
 snapshot and Session-event Actions can return these references. You may retain
-a reference across surface remounts or pass it to another plugin; the receiving
-plugin's declared Session scope still decides access. A reference grants no read
-permission, and arbitrary file paths cannot replace native Session-image facts.
+a reference across surface remounts or pass it to another plugin. A reference
+grants no read permission of its own: the current Account's actual access to that
+Session decides the read, and arbitrary file paths cannot replace native
+Session-image facts.
 
 ```tsx
 import { StoredImage } from '@happier-dev/plugin-ui';
@@ -1418,11 +2770,10 @@ import { StoredImage } from '@happier-dev/plugin-ui';
 <StoredImage image={imageReference} accessibilityLabel="Captured page preview" />
 ```
 
-Image reads require the plugin's declared `sessions` HostAccess **read** scope
-(and the selected scope when access is optional), not the broader linked-Session
-UI scope. The same scope owner applies on the daemon. Plain/E2EE mismatches or
-unavailable encryption material return an unavailable image, never a plaintext
-fallback. The app thumbnail and `StoredImage` share `HappierStoredImage` in
+Image reads need no `sessions` manifest grant, and the linked-Session UI scope
+does not authorize them. The daemon checks the host's actual Account and Session
+access. Plain/E2EE mismatches or unavailable encryption material return an
+unavailable image, never a plaintext fallback. The app thumbnail and `StoredImage` share `HappierStoredImage` in
 `/components`. These are development-source interfaces; package publication
 and loaded-runtime verification remain separate.
 
@@ -1445,7 +2796,16 @@ own Work tab, Inbox and workflow maps use, from
   disclosure. Loading retains the section header and skeleton instead.
 - `HappierWorkRowShell` and `HappierWorkSummary`: a Work row's pressable shell
   and its identity leaf (mark, title, one line of facts, the state word at the
-  trailing edge).
+  trailing edge). `factsTail` holds a last fact, such as an age, that stays on
+  the line when the facts are too long for it: the facts truncate first and the
+  tail never does. It follows the facts after the same separator, stands alone
+  when no fact renders, and keeps a numeric `0`. Absent facts (`null`,
+  `undefined`, `false` and `''`) are skipped in `facts` and `factsTail` alike,
+  so a conditional fact never leaves a stray separator. Use it only for the one
+  piece of trailing information that must stay visible on a narrow row; put
+  ordinary metadata in `facts`. On a `page` row, `trailingMeta` sets the date in
+  one right-aligned column after the row's own control, so dates line up however
+  wide each control is; pass `null` on a row with no date to keep that column.
 - `buildHappierWorkMap` and `HappierWorkMapView`: a map of work built only from
   the parent each node declares, drawn as cards on a rail or in side-by-side lanes;
   `density="compact"` is the mini-map a row carries.
@@ -1480,11 +2840,16 @@ does not establish package publication or loaded-platform validation.
 The development-source `session.work.get` (`{ sessionId }`) and `inbox.get`
 (`{}`) host Actions can read the answering client's existing mounted Work or
 Inbox owner. Their results distinguish `ready`, `loading` and `unavailable`;
-they do not open those surfaces, load a second projection or interpret
+Inbox also reports `partial` with coverage when some sources are unavailable.
+Its lead group roots require both `serverId` and `sessionId`, including for an
+unreadable lead, so equal Session ids in different Homes remain distinct.
+They do not open those surfaces, load a second projection or interpret
 `unavailable` as empty. Calls are bound to the invoking Home and Account.
 Use them only when your installed SDK's generated
 [host Action reference](/plugins/api/host-actions) lists them. Rendering the
-primitives below does not itself mount a host data source.
+primitives below does not itself mount a host data source. A generated Inbox
+result type does not grant a plugin permission to read the Inbox; caller
+admission still applies.
 
 ```tsx
 import * as React from 'react';
@@ -1521,6 +2886,7 @@ function DeployWork({ deploys, onOpen }: DeployWorkProps) {
             phase="attention"
             mark={<DeployMark />}
             facts={[deploy.environment, deploy.stepLabel]}
+            factsTail={deploy.age}
             trailingState={deploy.status}
             accessibilityLabel={`${deploy.name}, ${deploy.status.word}`}
           />
@@ -1553,6 +2919,130 @@ the surface environment. The words stay yours: a row says the owner's own state
 ("Waiting for approval"), never the bucket label. A row carries no answer
 controls; open the place where the request is answered once.
 
+## Review runner and account controls (0.3 development)
+
+Import `ReviewRunnerPicker` and `ConnectedAccountPurposeTargetChooser` from
+`@happier-dev/plugin-ui/components` in a mounted native plugin surface.
+`ReviewRunnerPicker` draws the same Agent rows as the built-in Review launcher;
+pass the owner's offered `options`, `selectedId`, and `onSelect`, with optional
+`children` for configuration and `addMember` for panel composition. It does not
+discover Agents or decide their availability.
+
+`ConnectedAccountPurposeTargetChooser` takes the declaring plugin's
+`localizedTextPluginId`, a public SDK account-purpose `declaration`, the selected
+`value`, and `onChange(target, teamResource)`. The host owns account eligibility,
+labels, group selection and connection. Use `accountsOnly` when the caller stores
+one exact account. Callbacks contain references, never credentials. Hosts without
+these presentation controls show an unavailable state.
+
+For a consumer that materializes the purpose inside an execution, pass
+`teamCredentialScope={{ serverId, machineId }}`. The native Home catalog then
+offers the viewer's entitled Team resources for that execution Machine, using
+the same feature decision and discovery owner as built-in surfaces. Omit the
+scope on consumers that cannot use Team credentials. `teamResourcesOnly` offers
+only Team choices when the selection is made for other people.
+
+These are unreleased 0.3 development exports. Runner declarations, account
+purposes, repository/change scopes, engine options and finding extensions use the
+same [execution-run SDK contracts](/plugins/agent-runtimes/execution-runs)
+for bundled and third-party engines.
+
+## Review findings (0.3 development)
+
+`HappierReviewFinding` and `HappierReviewFindingBody` draw the same finding
+disclosure and opened body as Happier's Review page. Use them inside your existing
+Review surface. Pass the SDK's `ReviewFinding` and the comment owner's projected
+decision; the components read no resources and perform no Review mutations.
+
+```tsx
+import {
+  HappierReviewFinding,
+  HappierReviewFindingBody,
+  formatHappierReviewFindingLocation,
+} from '@happier-dev/plugin-ui';
+
+<HappierReviewFinding
+  rowId={comment.id}
+  finding={finding}
+  severityLabel={severityLabel}
+  location={formatHappierReviewFindingLocation(finding)}
+  decision={decision}
+  decisionEditable={canEditDecision}
+  decisionControl={decisionControl}
+  expanded={expanded}
+  onToggleExpanded={toggleFinding}
+>
+  <HappierReviewFindingBody
+    rowId={comment.id}
+    finding={finding}
+    currentBodyMarkdown={comment.bodyMarkdown}
+    labels={{ where: 'Where', verification: 'How it was verified', conversation: 'Conversation' }}
+    reviewers={reviewerMarksAndNames}
+    seenBefore={history}
+    conversation={conversation}
+  />
+</HappierReviewFinding>;
+```
+
+Supply localized labels and bind `decisionControl` to the existing admitted
+comment Actions. `decision` is `{ value, label }` or `null`; making a decision
+read-only keeps its saved word and ignored styling while hiding the editor.
+The body preserves the current explanation, original evidence, history and
+conversation. Its default Markdown and diff use the mounted host's existing
+renderers. Native adapters can supply `renderMarkdown` and `renderWhere` to keep
+their existing code frame and copy control. `extensions` carries already-admitted
+finding content; it does not resolve or activate contributions.
+
+## Page headers and group labels (0.3 development)
+
+`PageHeader` is the header Happier's own pages draw. `actionsLayout` chooses how the
+controls meet the title: `wrap` (the default) keeps them on the title row and wraps
+them beneath when the title needs its width, `inline` keeps them on it, and `hang`
+hangs the mark and controls from the title's line with the description and facts
+beneath at full width. Use `hang` for an entity page with a long description.
+
+A `meta` fact with `mono: true` is an address, path or id: one mono line that gives
+up its middle rather than wrapping, names the whole value to assistive technology,
+and copies it on tap through the host clipboard, saying "Copied" in its place.
+
+`count` is the page's count line, the last line of the header. Happier's own main
+screens draw the same line ("12 Machines · 3 online"). Pass the counts your owner
+reports, each part already saying its number in words. Absent or empty parts drop
+out, and with no parts there is no line. Never count rendered rows for it. While
+the counts are still loading, set `countPending` so the line keeps its place and
+nothing moves when they arrive.
+
+`NavigationList.Group` takes `detail` and `detailEnd` for a quiet fact after the
+title. `detailEnd` is the part that tells same-named groups apart (a machine's short
+id, "Offline"): it stays whole while a narrow label shortens `detail` first.
+
+In 0.3 development source, data-sized navigation columns use `NavigationList`'s
+`items`, `keyForItem` and `renderItem` props. The shared list virtualizer mounts
+the presented window; put row-specific Session hooks inside the row component
+so offscreen entries do not acquire activity. Use `empty` for loading or empty
+content. Children remain available for a fixed set of destinations.
+
+On the web, the rows take one Tab stop, and arrow keys or J/K move focus through
+every row, including rows not yet on screen. When `items` mixes
+`NavigationList.Group` labels in with the rows, pass `isItemRow` so the keys
+skip the labels.
+
+```tsx
+<NavigationList title={t('Conversations')} items={conversations}
+  keyForItem={(conversation) => conversation.id}
+  renderItem={(conversation) => <ConversationRow conversation={conversation} />}
+  empty={<Text value={t('No conversations yet')} />} />
+```
+
+```tsx
+<PageHeader title={machine.name} leading={<BrandMark />} actionsLayout="hang"
+  meta={[{ key: 'path', text: machine.home, mono: true }]} actions={<Menu />} />
+<PageHeader title={t('Apps')} description={t('What runs on your Machines.')}
+  count={[t('{n} apps', { n: apps.total }), apps.failing > 0 ? t('{n} failing', { n: apps.failing }) : null]}
+  countPending={apps.total === undefined} />
+<NavigationList.Group title={repo.name} detail={machine.name} detailEnd={`${machine.shortId} · ${t('Offline')}`} />
+```
+
 ## Shared story components (0.3 development)
 
 Use `Timeline` for an ordered activity rail. Supply `items`, `keyForItem`,
@@ -1581,7 +3071,8 @@ It keeps the words on one truncating line without announcing every row refresh.
 source mark. The default notice remains a polite status region.
 
 Use `Metric caption="…"` for its visible contextual line below the value;
-`label` names what the value counts for assistive technology.
+`label` names what the value counts for assistive technology. Pass `size="stat"`
+when the metric is one of a row of labelled facts.
 
 `<Stack grow>` and `<Row grow>` fill available space and allow their contents to
 shrink without hand-written flex styles. Use `ApprovalPrompt` for permission
@@ -1590,6 +3081,34 @@ requests, with `title`, `subtitle`, body children and decision controls in
 or grant permission. Pass `tone="attention"` when the request is waiting on the
 person: the card takes the same amber ring and tint as any work that needs them.
 Leave it neutral for requests the person started.
+
+Pass `chrome="compact"` where the request has little room (a notch, a popover row):
+a small card with no ring, your small mark in `icon`, and everything on one edge.
+`surfaceStyle` replaces its fill. `eyebrow` adds the source line above the title
+("Bash"). Facts stay in the body and the decision stays in `footer`.
+
+Put the request's arguments in the prompt's body with `ApprovalFields`, the
+same table Happier's own approval cards draw: each argument's label beside its
+value in one quiet inset table. Pass `rows` in the words people read. A row is
+a `value`, a structured value's `entries` (each `{ label, value, depth }`, with
+`value: null` for a group heading), `answers` to questions, or a `notice` that a
+value can't be shown here. Put exact ids and raw values in `technicalDetails`;
+they fold behind one "Technical details" line at the end. Use
+`anatomy="stack"` to set each label above its value instead. With no rows and no
+details it draws nothing.
+
+```tsx
+<ApprovalPrompt tone="attention" title={t('Change when a machine stops')}
+  footer={<DecisionButtons />}>
+  <ApprovalFields
+    rows={[
+      { kind: 'value', key: 'keep', label: t('Keep it'), value: t('Stop after 1 h unused') },
+      { kind: 'value', key: 'wake', label: t('Wake'), value: t('On your next message') },
+    ]}
+    technicalDetails={[{ key: 'machine', label: t('Machine ID'), value: machine.id }]}
+  />
+</ApprovalPrompt>
+```
 
 `<MotionFeedback trigger={confirmedSequence} decorative>` acknowledges a
 confirmed result. Change the trigger only after success, and expose that result
@@ -1647,6 +3166,56 @@ source's localized `name`, optional `status` and semantic `tone`; choose
 `presentation="compact"`, `"summary"` or `"list"` for the container. Full list
 rows accept `detail` and `actions`. Filtering, state vocabulary and operations
 remain source-owned.
+
+In unreleased 0.3 source panels, `useTriageSourcePanelIntentV1` from
+`@happier-dev/triage-sources/ui` binds a source-declared list to the mounted
+Triage Action. Bind `{ kind: 'loadMoreSourceItems', list: 'files' }` for paging,
+or `{ kind: 'setSourceItemExpanded', list: 'files' }` for expansion. Publish the
+available operands in the binding's `commands`, and call the returned intent
+from the visible control. Expansion includes `itemId` and `expanded`; paging
+includes `list`. Agents invoke `happier.triage/actions/ui/mounted-v1` with
+`{ mountId, operation }`, using those published commands. The existing active
+panel controller owns state and reads; unknown or inactive lists/items and
+exhausted pages return `unavailable`. This development seam changes in place
+and requires matching Triage/source packages; it is not a released SDK contract.
+
+### Render captured queries, endpoints, traces, and logs (0.3 development)
+
+Import `CaptureQueries`, `CaptureEndpoints`, `CaptureTraces`, and `CaptureLogs`
+from `@happier-dev/plugin-ui/components`. Supply the selected source's page,
+loading state, and locale. Your surface owns source selection, capture reads,
+and paging. Pass `more` when the read returns a next page.
+
+```tsx
+import type { DatabaseCaptureEndpointV1, DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
+import {
+  CaptureEndpoints, CaptureLogs, CaptureTraces, Stack, type CapturedLogBodyReader,
+} from '@happier-dev/plugin-ui/components';
+
+export function RequestsAndLogs(props: Readonly<{
+  endpoints: readonly DatabaseCaptureEndpointV1[];
+  traces: readonly DatabaseCaptureSummaryV1[];
+  logs: readonly DatabaseCaptureSummaryV1[];
+  loading: boolean;
+  locale: string;
+  openTrace: (trace: DatabaseCaptureSummaryV1) => void;
+  readLogBody: CapturedLogBodyReader;
+}>) {
+  const { endpoints, traces, logs, loading, locale, openTrace, readLogBody } = props;
+  return (
+    <Stack gap="medium">
+      <CaptureEndpoints items={endpoints} loading={loading} locale={locale} />
+      <CaptureTraces items={traces} loading={loading} locale={locale} onOpen={openTrace} />
+      <CaptureLogs items={logs} loading={loading} locale={locale} readBody={readLogBody} />
+    </Stack>
+  );
+}
+```
+
+For a split list and detail layout, pass `detail` to `CaptureQueries` or
+`CaptureTraces` with the selected row ID, a selection handler, and your detail
+renderer. For logs, bind `readLogBody` to the selected source. The component
+calls it when a reader expands a truncated log line.
 
 ## Accessibility and offline snapshots
 

@@ -1,9 +1,11 @@
 import * as React from 'react';
+import { THEME_SURFACE_REGISTRY, themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { INLINE_REFERENCE_HREF_PREFIX_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { Platform, type StyleProp, type TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { readIconSvgCssUrl } from '@/components/ui/icons/iconSvgMarkup';
-import { resolveReferenceChipIconName } from '@/components/ui/referenceChip/referenceChipIcon';
+import { useIconSvgCssUrlReader } from '@/components/ui/icons/iconSvgMarkup';
+import { readReferenceChipAgentMarkCssUrl, resolveReferenceChipIconName } from '@/components/ui/referenceChip/referenceChipIcon';
 import { referenceChipLinkRule, type ReferenceChipInks } from '@/components/ui/referenceChip/referenceChipStyles';
 import { nativeReferenceChipColor, nativeReferenceChipGlyph } from '@/components/ui/referenceChip/nativeReferenceChip';
 import { NATIVE_REFERENCE_CHIP_ANATOMY } from '@/components/ui/forms/multiTextInputTypography';
@@ -24,16 +26,23 @@ import {
 } from '../markdownInlineReferences';
 import { useEnrichedMarkdownRuntimeStatus } from './preloadEnrichedMarkdownRuntime';
 import { resolveEnrichedMarkdownFlavor } from './resolveEnrichedMarkdownFlavor';
-import { useEnrichedMarkdownStyle } from './useEnrichedMarkdownStyle';
-import type { MarkdownRenderingProfile } from '../rendering/MarkdownRenderingProfile';
+import { useEnrichedMarkdownStyle, type EnrichedMarkdownStyleBundle } from './useEnrichedMarkdownStyle';
+import { isAssistantMarkdownProfile, type MarkdownRenderingProfile } from '../rendering/MarkdownRenderingProfile';
 import {
     resolveStreamingTextRevealConfig,
     type StreamingTextRevealPreset,
 } from '../streaming/streamingTextRevealConfig';
 import { useWebRevealStyleInsertion } from '../streaming/useWebRevealStyleInsertion';
 import { MarkdownWorkspaceFileLinksContext } from '../rendering/MarkdownLinkPolicyContext';
+import { useMarkdownAppLinkOpener } from './useMarkdownAppLinkOpener';
 
 const ENRICHED_REVEAL_STYLE_ID = 'happier-streaming-enriched-markdown-reveal-style';
+// Registry-derived once, shared by every assistant render and streamed append.
+const ASSISTANT_ELEMENT_ATTRIBUTES = Object.fromEntries(
+    Object.keys(THEME_SURFACE_REGISTRY['assistant-text'].parts)
+        .filter(part => part !== 'root')
+        .map(part => [part, { 'data-surface': 'assistant-text', 'data-part': part, 'data-state': 'default' }]),
+);
 const ENRICHED_REVEAL_DURATION_VAR = '--happier-streaming-enriched-markdown-duration';
 const ENRICHED_REVEAL_EASING_VAR = '--happier-streaming-enriched-markdown-easing';
 const ENRICHED_REVEAL_TRANSLATE_Y_VAR = '--happier-streaming-enriched-markdown-y';
@@ -134,16 +143,44 @@ type EnrichedMarkdownTextAdapterProps = Readonly<{
     }) => void }>[];
 }>;
 
+const nativeEmptyReferencesMarkdownStyleCache = new WeakMap<EnrichedMarkdownStyleBundle, EnrichedMarkdownStyleBundle['markdownStyle']>();
+
+function resolveNativeEmptyReferencesMarkdownStyle(styleBundle: EnrichedMarkdownStyleBundle): EnrichedMarkdownStyleBundle['markdownStyle'] {
+    const cached = nativeEmptyReferencesMarkdownStyleCache.get(styleBundle);
+    if (cached) return cached;
+    const base = styleBundle.markdownStyle;
+    const referenceChips = JSON.stringify({
+        anatomy: Object.fromEntries(Object.entries(NATIVE_REFERENCE_CHIP_ANATOMY)
+            .map(([name, value]) => [name, value * styleBundle.uiFontScale])),
+        fontSize: base.paragraph?.fontSize,
+        fontFamily: Typography.default('medium').fontFamily,
+        references: {},
+    });
+    const next = { ...base, link: { ...base.link, referenceChips } };
+    nativeEmptyReferencesMarkdownStyleCache.set(styleBundle, next);
+    return next;
+}
+
 /**
- * The colours of the inline references in one run. The package draws a link with its own inline style,
- * so web uses one scoped rule per resolved reference; native consumes the same resolved presentation.
- * A reference that carries a severity reads as ink on its tint with the severity's dot leading the label
- * (Walkthrough lab WT5-R6): colour marks the severity, the words stay text. Every other reference is the
- * shared reference chip (`referenceChipStyles`), led by its glyph or picture.
+ * The colours of the inline references in one run. Mounted only on web when the run actually
+ * resolves inline references so ordinary prose rows incur zero extra theme/icon subscriptions.
  */
-function useWebInlineReferenceStyle(scope: string, references: ReadonlyMap<string, MarkdownInlineReference>, ink: string, inks: ReferenceChipInks): void {
-    const css = React.useMemo(() => [...(Platform.OS === 'web' ? references.entries() : [])].map(([href, reference]) => {
-        const selector = `[data-happier-md-refs="${scope}"] a[href="${href.replace(/["\\]/g, (char) => `\\${char}`)}"]`;
+const WebInlineReferenceStyleEffect = React.memo(function WebInlineReferenceStyleEffect(props: Readonly<{
+    scope: string;
+    references: ReadonlyMap<string, MarkdownInlineReference>;
+    ink: string;
+}>) {
+    const readIconSvgCssUrl = useIconSvgCssUrlReader(true);
+    const { theme } = useUnistyles();
+    const secondary = theme.colors.text.secondary;
+    const tertiary = theme.colors.text.tertiary;
+    const accent = theme.colors.accent.blue;
+    const focus = theme.colors.border.focus;
+    const inks = React.useMemo<ReferenceChipInks>(() => ({
+        secondary, tertiary, accent, focus,
+    }), [accent, focus, secondary, tertiary]);
+    const css = React.useMemo(() => [...props.references.entries()].map(([href, reference]) => {
+        const selector = `[data-happier-md-refs="${props.scope}"] a[href="${href.replace(/["\\]/g, (char) => `\\${char}`)}"]`;
         if (!reference.severity) {
             const icon = resolveReferenceChipIconName({ ref: href.slice(INLINE_REFERENCE_HREF_PREFIX_V1.length), glyph: reference.glyph });
             return referenceChipLinkRule(selector, {
@@ -151,11 +188,12 @@ function useWebInlineReferenceStyle(scope: string, references: ReadonlyMap<strin
                 background: reference.background,
                 inks,
                 thumbnailUri: reference.thumbnail?.uri ?? null,
-                glyphUrl: icon ? readIconSvgCssUrl(icon) : null,
+                glyphUrl: (reference.agentId ? readReferenceChipAgentMarkCssUrl(reference.agentId, theme) : null)
+                    ?? (icon ? readIconSvgCssUrl(icon) : null),
             });
         }
         const rule = `${selector} {`
-            + ` color: ${reference.severity ? ink : reference.foreground} !important; background-color: ${reference.background} !important;`
+            + ` color: ${reference.severity ? props.ink : reference.foreground} !important; background-color: ${reference.background} !important;`
             + ' text-decoration: none !important; border-radius: 6px; padding: 1px 6px; font-size: 0.86em; font-weight: 600;'
             // A long reference (a file path) wraps inside its message rather than running past the bubble; each
             // line keeps the chip's fill and inset.
@@ -164,16 +202,17 @@ function useWebInlineReferenceStyle(scope: string, references: ReadonlyMap<strin
             ? `${rule}\n${selector}::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 4px;`
                 + ` margin-right: 5px; vertical-align: 1px; background-color: ${reference.foreground}; }`
             : rule;
-    }).join('\n'), [ink, inks, references, scope]);
+    }).join('\n'), [props.ink, inks, props.references, props.scope, readIconSvgCssUrl, theme]);
     React.useLayoutEffect(() => {
         if (Platform.OS !== 'web' || typeof document === 'undefined' || !css) return undefined;
         const style = document.createElement('style');
-        style.setAttribute('data-happier-md-refs-style', scope);
+        style.setAttribute('data-happier-md-refs-style', props.scope);
         style.textContent = css;
         document.head.appendChild(style);
         return () => { style.remove(); };
-    }, [css, scope]);
-}
+    }, [css, props.scope]);
+    return null;
+});
 
 export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTextAdapterProps) => {
     const workspaceFileLinks = React.useContext(MarkdownWorkspaceFileLinksContext);
@@ -181,10 +220,13 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
     const runtimeStatus = useEnrichedMarkdownRuntimeStatus();
     const styleBundle = useEnrichedMarkdownStyle({
         profile: props.profile,
-        textStyle: props.textStyle,
+        textStyle: props.profile === 'user'
+            ? [props.textStyle, themeSurfaceStyles.surface({ surface: 'user-bubble', part: 'text', state: 'default' })]
+            : props.textStyle,
     });
 
     const inlineReferences = props.inlineReferences;
+    const openAppHref = useMarkdownAppLinkOpener();
     const handleLinkPress = React.useCallback((event: { url: string }) => {
         // A cited reference belongs to its owner; it is never opened as a URL.
         if (event.url.startsWith(INLINE_REFERENCE_HREF_PREFIX_V1)) {
@@ -194,9 +236,8 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
         }
         const normalizedUrl = normalizeMarkdownLinkUrl(event.url, { workspaceFileLinks });
         if (!normalizedUrl) return;
-        if (props.onLinkPress?.(normalizedUrl) === true) return;
-        void openMarkdownLinkUrl(normalizedUrl);
-    }, [inlineReferences, props.onLinkPress, workspaceFileLinks]);
+        void openMarkdownLinkUrl(normalizedUrl, undefined, { openAppHref, onLinkPress: props.onLinkPress });
+    }, [inlineReferences, props.onLinkPress, workspaceFileLinks, openAppHref]);
     const revealConfig = resolveStreamingTextRevealConfig({
         animated: props.streamingAnimated,
         preset: props.streamingRevealPreset,
@@ -207,18 +248,16 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
     );
     const sanitizedMarkdown = sanitized.markdown;
     const referenceScope = React.useId();
-    // The words take the ink of the prose they sit in.
-    const { theme } = useUnistyles();
-    const chipInks = React.useMemo<ReferenceChipInks>(() => ({
-        secondary: theme.colors.text.secondary, tertiary: theme.colors.text.tertiary,
-        accent: theme.colors.accent.blue, focus: theme.colors.border.focus,
-    }), [theme.colors.accent.blue, theme.colors.border.focus, theme.colors.text.secondary, theme.colors.text.tertiary]);
-    useWebInlineReferenceStyle(referenceScope, sanitized.references, String(styleBundle.markdownStyle.paragraph?.color ?? 'inherit'), chipInks);
-    // Ordinary native links share the run's link colour; chips carry their own resolved inks.
+    // Ordinary native links share the cached empty-reference style bundle with zero per-row serialization;
+    // chips resolve their inks from the bundle's secondary color (blockquote.color) without an extra useUnistyles() subscription.
+    const secondaryInk = styleBundle.markdownStyle.blockquote?.color ?? styleBundle.markdownStyle.paragraph?.color ?? '#666666';
     const markdownStyle = React.useMemo(() => {
         const base = styleBundle.markdownStyle;
-        const citesSeverity = [...sanitized.references.values()].some((reference) => reference.severity);
         if (Platform.OS === 'web') return base;
+        if (sanitized.references.size === 0) {
+            return resolveNativeEmptyReferencesMarkdownStyle(styleBundle);
+        }
+        const citesSeverity = [...sanitized.references.values()].some((reference) => reference.severity);
         const referenceChips = JSON.stringify({
             anatomy: Object.fromEntries(Object.entries(NATIVE_REFERENCE_CHIP_ANATOMY)
                 .map(([name, value]) => [name, value * styleBundle.uiFontScale])),
@@ -228,15 +267,15 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
                 label: reference.label,
                 glyph: nativeReferenceChipGlyph(href.slice(INLINE_REFERENCE_HREF_PREFIX_V1.length), reference.glyph, Platform.OS, reference.thumbnail != null),
                 thumbnail: reference.thumbnail?.uri ?? '',
-                foreground: nativeReferenceChipColor(reference.foreground),
+                foreground: nativeReferenceChipColor(reference.textForeground ?? reference.foreground),
                 background: nativeReferenceChipColor(reference.background),
-                glyphInk: nativeReferenceChipColor(chipInks.secondary),
+                glyphInk: nativeReferenceChipColor(secondaryInk),
             }])),
         });
         return { ...base, link: { ...base.link, referenceChips,
             ...(citesSeverity && base.paragraph?.color ? { color: base.paragraph.color } : {}),
         } };
-    }, [chipInks.secondary, sanitized.references, styleBundle.markdownStyle, styleBundle.uiFontScale]);
+    }, [sanitized.references, secondaryInk, styleBundle]);
     const flavor = React.useMemo(
         () => resolveEnrichedMarkdownFlavor(sanitizedMarkdown),
         [sanitizedMarkdown],
@@ -256,10 +295,13 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
     useWebRevealStyleInsertion({ enabled: props.profile === 'widget', injectStyle: injectEnrichedWidgetStyle });
 
     const platformProps = React.useMemo<Record<string, unknown>>(() => {
+        const userTextDataSet = props.profile === 'user' ? themeSurfaceDataSet('user-bubble', 'text', 'default') : null;
         if (Platform.OS === 'web') {
             const webProps: Record<string, unknown> = {
+                elementAttributes: isAssistantMarkdownProfile(props.profile) ? ASSISTANT_ELEMENT_ATTRIBUTES : undefined,
                 'data-testid': props.testID,
                 'data-happier-enriched-markdown-profile': props.profile,
+                ...(userTextDataSet ? { 'data-surface': userTextDataSet.surface, 'data-part': userTextDataSet.part, 'data-state': userTextDataSet.state } : {}),
             };
             if (sanitized.references.size > 0) webProps['data-happier-md-refs'] = referenceScope;
             if (props.streamingAnimated) {
@@ -280,6 +322,7 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
 
         return {
             testID: props.testID,
+            ...(props.profile === 'user' ? { dataSet: themeSurfaceDataSet('user-bubble', 'text', 'default') } : {}),
             enableLinkPreview: false,
             allowFontScaling: true,
             streamingAnimation: props.streamingAnimated && flavor === 'commonmark',
@@ -291,7 +334,9 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
             ? { ...styleBundle.containerStyle, width: undefined }
             : styleBundle.containerStyle;
         if (Platform.OS !== 'web') {
-            return baseContainerStyle;
+            return props.profile === 'user'
+                ? [baseContainerStyle, themeSurfaceStyles.surface({ surface: 'user-bubble', part: 'text', state: 'default' })]
+                : baseContainerStyle;
         }
 
         return ({
@@ -309,7 +354,8 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
         } as unknown) as EnrichedMarkdownTextProps['containerStyle'];
     }, [props.fillContainer, props.profile, revealConfig, styleBundle]);
 
-    return (
+    const showWebInlineReferenceStyle = Platform.OS === 'web' && sanitized.references.size > 0;
+    const enrichedElement = (
         <EnrichedMarkdownText
             key={runtimeStatus === 'ready' ? 'runtime-ready' : 'runtime-cold'}
             {...platformProps}
@@ -323,5 +369,16 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
             allowTrailingMargin={props.keepTrailingMargin === true}
             flavor={flavor}
         />
+    );
+    if (!showWebInlineReferenceStyle) return enrichedElement;
+    return (
+        <>
+            <WebInlineReferenceStyleEffect
+                scope={referenceScope}
+                references={sanitized.references}
+                ink={String(styleBundle.markdownStyle.paragraph?.color ?? 'inherit')}
+            />
+            {enrichedElement}
+        </>
     );
 });

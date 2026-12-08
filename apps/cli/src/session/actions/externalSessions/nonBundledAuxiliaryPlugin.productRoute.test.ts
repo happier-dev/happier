@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
 import {
   deriveExternalSessionsAutoLinkSourcePolicyIdV1,
   ExternalSessionsAgentIdSchema,
@@ -15,7 +16,7 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
-import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -24,7 +25,10 @@ import { resolveLinkedExternalSessionQualifiedIdentity } from '@/api/session/ext
 import { createConfiguredPluginExternalSessionsAdapter } from '@/session/external/configuredSourceMaterializer';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import type { LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { loadLinkedExternalSession, type LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { readProcessRunState } from '@/daemon/processRunState';
+import type { DaemonSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import {
   resolveExternalTakeoverSpawnOptionsFromRuntimeRegistry,
   spawnResolvedExternalTakeoverSession,
@@ -59,7 +63,12 @@ import {
 import { createExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
 import { deriveExternalSessionPluginOperationDurableKey } from '@/session/external/pluginOperationDurableKey';
 import { createPersistedTakeoverAdmissionWaiter } from '@/daemon/spawn/persistedTakeoverAdmission';
+import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import { createExternalSessionPersistedTakeoverAdmissionOwner } from './persistedTakeoverAdmission';
+import { createDefaultExternalSessionTakeoverStartActionExecutor } from './takeoverStartAction';
+import { readExternalSessionOperationRecord, resolveExternalSessionOperationAccountScope } from './operationRecordStore';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
+import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 
 const fetchSessionByIdMock = vi.fn();
 const fetchSessionsPageMock = vi.fn();
@@ -68,9 +77,10 @@ const getOrCreateSessionByTagMock = vi.fn();
 const readCredentialsMock = vi.fn();
 const fetchAccountProfileMock = vi.fn();
 const fetchAccountEncryptionCurrentnessMock = vi.fn();
-const listSessionMarkersMock = vi.fn(async () => []);
+const listSessionMarkersMock = vi.fn<() => Promise<DaemonSessionMarker[]>>(async () => []);
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async importOriginal => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
   readStoredCredentials: (...args: unknown[]) => readCredentialsMock(...args),
 }));
 
@@ -85,11 +95,13 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
   getOrCreateSessionByTag: (...args: unknown[]) => getOrCreateSessionByTagMock(...args),
 }));
 
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => ({
   ...await importOriginal<
-    typeof import('@/api/client/connectedServiceCredentialApi')
+    typeof import('@/api/client/accountEncryptionCurrentness')
   >(),
   fetchAccountEncryptionCurrentness: (...args: unknown[]) =>
+    fetchAccountEncryptionCurrentnessMock(...args),
+  fetchAccountEncryptionCurrentnessFromServer: (...args: unknown[]) =>
     fetchAccountEncryptionCurrentnessMock(...args),
 }));
 
@@ -97,6 +109,8 @@ vi.mock('@/daemon/sessionRegistry', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/daemon/sessionRegistry')>(),
   listSessionMarkers: () => listSessionMarkersMock(),
 }));
+
+vi.mock('@/daemon/processRunState', () => ({ readProcessRunState: vi.fn() }));
 
 const PLUGIN_ID = 'acme.external-sessions-product-route';
 const REPLACEMENT_PLUGIN_ID = 'acme.external-sessions-product-route-replacement';
@@ -211,7 +225,7 @@ async function materializeAuxiliaryOnlyPlugin(
     id: pluginId,
     version,
     displayName: 'External Sessions product-route fixture',
-    engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+    engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
     entrypoints: { daemon: './daemon.mjs' },
     hostAccess: { required: [], optional: [] },
     contributes: {
@@ -453,7 +467,7 @@ async function materializeAuthorOnlyPlugin(pluginRoot: string): Promise<void> {
     id: AUTHOR_PLUGIN_ID,
     version: '1.0.0',
     displayName: 'External Sessions author-only fixture',
-    engines: { happier: '^0.2.0' },
+    engines: { happier: '^0.3.0' },
     runtime: { apiVersion: 1 },
     entrypoints: { daemon: './daemon.mjs' },
     hostAccess: {
@@ -487,6 +501,18 @@ async function materializeAuthorOnlyPlugin(pluginRoot: string): Promise<void> {
 describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', () => {
   let controllerOwnsRegistry = false;
 
+  beforeEach(() => {
+    readCredentialsMock.mockResolvedValue(null);
+    installAxiosRequestMethodAdapter();
+    // The authenticated Home publishes explicit default-on Account intent reads;
+    // admission, installed source custody and activation remain real.
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const response = absentAccountPluginAvailabilityHttpResponse(String(url), body);
+      if (response) return response;
+      throw new Error(`Unexpected fixture HTTP request: ${new URL(String(url)).pathname}`);
+    });
+  });
+
   afterEach(async () => {
     vi.clearAllMocks();
     if (controllerOwnsRegistry) {
@@ -494,6 +520,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       const registry = pluginReloadController.getState().activeRegistry;
       if (registry) await retireAdmittedPluginRuntimeRegistry({ controller: pluginReloadController, registry });
     }
+    vi.restoreAllMocks();
   });
 
   afterAll(async () => {
@@ -526,7 +553,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
         },
       };
     });
-    let runtimeRegistry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+    let runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
     let linkedMetadata: unknown = null;
     try {
       await materializeAuxiliaryOnlyPlugin(sourceRoot);
@@ -641,6 +668,16 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       );
       expect(takeoverInput.request.targetDirectory).toBe('/local/selected/workspace');
 
+      fetchSessionByIdMock.mockResolvedValueOnce(null);
+      await expect(external.takeover(ref, {
+        targetStorageMode: 'persisted',
+        idempotencyKey: 'missing-linked-session',
+      })).rejects.toMatchObject({
+        code: 'plugin_external_takeover_link_unavailable',
+        data: { failureCause: { errorCode: 'session_not_found' } },
+      });
+      expect(takeoverStart).toHaveBeenCalledOnce();
+
       const linkEffectsBeforeRetirement = getOrCreateSessionByTagMock.mock.calls.length;
       const followEffectsBeforeRetirement = followExecute.mock.calls.length;
       const takeoverEffectsBeforeRetirement = takeoverStart.mock.calls.length;
@@ -688,7 +725,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
   it('preserves the optional takeover sibling for a real-loader auxiliary-only Agent', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-external-takeover-home-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-external-takeover-plugin-'));
-    let runtimeRegistry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+    let runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
     const custodyWarning = vi.spyOn(logger, 'warn');
     try {
       await materializeAuxiliaryOnlyPlugin(pluginRoot, '1.0.0', PLUGIN_ID, true);
@@ -733,8 +770,12 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       join(tmpdir(), 'happier-external-source-key-unavailable-home-'),
     );
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-external-source-key-plugin-'));
-    let unownedRegistry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+    let unownedRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
     try {
+      // The current-global configured-source owner captures its authenticated
+      // Home when the registry is built, before demand activation.
+      readCredentialsMock.mockResolvedValue({ token: 'token', encryption: null });
+      fetchAccountProfileMock.mockResolvedValue({ connectedServicesV2: [] });
       await materializeAuxiliaryOnlyPlugin(pluginRoot, '1.0.0', PLUGIN_ID, true);
       await seedCurrentLocalPathPluginFixture({
         happyHomeDir,
@@ -800,6 +841,8 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
         encryptionMode: 'plain',
         metadata: JSON.stringify(linkedMetadata),
         metadataVersion: 4,
+        agentState: null,
+        agentStateVersion: 0,
         active: false,
         thinking: false,
       };
@@ -815,6 +858,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
         updatedAt: 1,
       });
       fetchSessionByIdMock.mockImplementation(async () => currentRawSession);
+      fetchAccountProfileMock.mockResolvedValue({ connectedServicesV2: [] });
       listSessionMarkersMock.mockResolvedValue([]);
 
       const persistedRecord = await productionTakeoverRecord({
@@ -839,10 +883,109 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       expect(listSessionMarkersMock).toHaveBeenCalled();
       listSessionMarkersMock.mockClear();
 
+      // Bounded continuation keeps its admitted Account/source. Physical
+      // quiescence is still observed, without reopening the ambient Home.
+      readCredentialsMock.mockResolvedValueOnce(null);
+      const admissionReadCount = fetchSessionByIdMock.mock.calls.length;
+      const credentialReadCount = readCredentialsMock.mock.calls.length;
+      await expect(loadCurrentExternalSessionExternalLinkedTakeoverSource(
+        externalLinkedRecord,
+        externalLinked,
+      )).resolves.toMatchObject({
+        linked: externalLinked.linked,
+        permitsAdmission: false,
+      });
+      expect(fetchSessionByIdMock).toHaveBeenCalledTimes(admissionReadCount);
+      expect(readCredentialsMock).toHaveBeenCalledTimes(credentialReadCount);
+      expect(listSessionMarkersMock).toHaveBeenCalled();
+      readCredentialsMock.mockReset().mockResolvedValue({
+        token: 'token',
+        encryption: { type: 'legacy', secret: new Uint8Array([1]) },
+      });
+      listSessionMarkersMock.mockClear();
+
+      const credentialFor = (sub: string) => ({
+        token: `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`,
+        encryption: null,
+      });
+      const admittedCredentials = credentialFor('takeover-account-a');
+      readCredentialsMock.mockReset()
+        .mockResolvedValueOnce(admittedCredentials)
+        .mockResolvedValue(credentialFor('takeover-account-b'));
+      fetchSessionByIdMock.mockImplementation(async ({ token }: { token: string }) => {
+        if (token !== admittedCredentials.token) throw new Error('wrong_account_source_read');
+        return currentRawSession;
+      });
+      const start = createDefaultExternalSessionTakeoverStartActionExecutor({
+        activeServerDir: happyHomeDir,
+        operationExclusion: createExternalSessionOperationExclusion({
+          activeServerDir: happyHomeDir, ownerId: 'takeover-admission-account-owner',
+        }),
+        publishProgress: async () => undefined,
+        sendHistoricalCommand: async (command) => ({
+          v: 1,
+          kind: 'authority',
+          claim: command.claim,
+          revision: command.expectedRevision,
+          priorStableStorage: { state: 'machine_only' },
+        }),
+      });
+      const { sourceGeneration: _generation, sourceCustody: _custody, ...publicSource } = externalLinkedRecord.request.source;
+      const started = await start.start({
+        request: { ...externalLinkedRecord.request, source: publicSource },
+      });
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true, progress: { status: 'awaiting_user_resume' } });
+      if (!started.ok) throw new Error('expected captured Account A takeover admission');
+      const admittedScope = resolveExternalSessionOperationAccountScope(happyHomeDir, admittedCredentials.token);
+      if (!admittedScope) throw new Error('expected Account A scope');
+      await expect(readExternalSessionOperationRecord(
+        happyHomeDir, started.progress.operationId, admittedScope,
+      )).resolves.toMatchObject({ request: { sessionId: externalLinkedRecord.request.sessionId } });
+      await expect(readExternalSessionOperationRecord(happyHomeDir, started.progress.operationId)).resolves.toBeNull();
+      readCredentialsMock.mockReset().mockResolvedValue({
+        token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) },
+      });
+      fetchSessionByIdMock.mockImplementation(async () => currentRawSession);
+
       await expect(loadCurrentExternalSessionPersistedTakeoverSource(
         persistedRecord,
       )).rejects.toMatchObject({ actionCode: 'not_allowed' });
       expect(listSessionMarkersMock).toHaveBeenCalled();
+      listSessionMarkersMock.mockClear();
+
+      const boundedSource = await loadLinkedExternalSession({
+        credentials: admittedCredentials,
+        sessionId: persistedRecord.request.sessionId,
+        machineId: persistedRecord.request.source.machineId,
+      });
+      if (!boundedSource.ok) throw new Error('Expected the direct linked source admitted for Resume');
+      const stoppedPid = 4242;
+      const stoppedGeneration = 1717171717000;
+      listSessionMarkersMock.mockResolvedValueOnce([{
+        trackingKey: legacyPidSessionTrackingKey(stoppedPid),
+        pid: stoppedPid,
+        happySessionId: persistedRecord.request.sessionId,
+        happyHomeDir,
+        processStartTimeMs: stoppedGeneration,
+        createdAt: 1,
+        updatedAt: 2,
+        metadata: {
+          runtimeDescriptorV1: { v: 1, agentId: AGENT_ID, agent: {} },
+          nativeResumeIdentityV1: { v: 1, vendorResumeId: persistedRecord.request.source.remoteSessionId },
+        },
+      }]);
+      vi.mocked(readProcessRunState).mockResolvedValueOnce('dead');
+      await expect(loadCurrentExternalSessionPersistedTakeoverSource(
+        persistedRecord,
+        'allow_advanced_for_catch_up',
+        { credentials: admittedCredentials, linked: boundedSource.session },
+      )).resolves.toMatchObject({
+        quiescence: {
+          status: 'verified_stopped',
+          sourceIdentity: { sourceKey: sourceKeyOwner.sourceKey },
+          processIdentity: { pid: stoppedPid, startedAtMs: stoppedGeneration },
+        },
+      });
       listSessionMarkersMock.mockClear();
 
       await expect(loadCurrentExternalSessionPersistedTakeoverTarget(
@@ -865,7 +1008,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
         loadCurrentExternalSessionExternalLinkedTakeoverSource(
           staleGenerationRecord,
         ),
-      ).rejects.toMatchObject({ actionCode: 'source_unavailable' });
+      ).rejects.toMatchObject({ actionCode: 'source_changed' });
       expect(listSessionMarkersMock).not.toHaveBeenCalled();
 
       currentRawSession = {
@@ -927,7 +1070,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
   it('prepares only an idle hosted persisted takeover retry with requested terminal placement', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-hosted-takeover-home-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-hosted-takeover-plugin-'));
-    let unownedRegistry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+    let unownedRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
     try {
       await materializeAuxiliaryOnlyPlugin(pluginRoot, '1.0.0', PLUGIN_ID, true, true);
       await seedCurrentLocalPathPluginFixture({
@@ -1037,7 +1180,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
   it('consumes the real-loader takeover sibling through a declarative ACP primary for direct and persisted spawn', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-external-takeover-acp-home-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-external-takeover-acp-plugin-'));
-    let runtimeRegistry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+    let runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
     try {
       await materializeAuxiliaryOnlyPlugin(
         pluginRoot,
@@ -1156,8 +1299,14 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
     const replacementPluginRoot = await mkdtemp(
       join(tmpdir(), 'happier-external-product-plugin-replacement-'),
     );
-    let unownedRegistry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+    let unownedRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
     try {
+      // The current-global source owner captures its authenticated Home when
+      // this registry is admitted, before any consumer activates the Agent.
+      readCredentialsMock.mockResolvedValue({
+        token: 'token',
+        encryption: { type: 'legacy', secret: new Uint8Array([1]) },
+      });
       await materializeAuxiliaryOnlyPlugin(pluginRoot);
       await seedCurrentLocalPathPluginFixture({
         happyHomeDir,
@@ -1184,10 +1333,6 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       const runtimeRegistry = unownedRegistry;
       unownedRegistry = null;
 
-      readCredentialsMock.mockResolvedValue({
-        token: 'token',
-        encryption: { type: 'legacy', secret: new Uint8Array([1]) },
-      });
       fetchAccountEncryptionCurrentnessMock.mockResolvedValue({
         mode: 'plain', version: 1, signingKeyFingerprint: null,
         contentKeyFingerprint: null, updatedAt: 1,

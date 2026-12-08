@@ -114,6 +114,7 @@ export {
 } from './relayAccessKinds.js';
 export {
   installRemoteFirstPartyComponent,
+  prepareManagedGuestCliLocalBuildPayload,
   normalizeRemoteReleaseArch,
   normalizeRemoteReleaseOs,
   resolveRemoteInstalledFirstPartyBinaryPath,
@@ -124,6 +125,7 @@ export {
   extractFirstScannedSshKnownHostLine,
   parseSshKnownHostLine,
   resolveSshKnownHostTrust,
+  persistSshKnownHostTrust,
   type ParsedSshKnownHostLine,
   type ResolvedSshHostTrust,
 } from './sshHostTrust.js';

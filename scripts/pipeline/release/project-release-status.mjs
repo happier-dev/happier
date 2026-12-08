@@ -6,12 +6,15 @@ import { appendFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
+import { parseReleaseVerificationRisks } from '../release-validation/release-risk.mjs';
+import { parseReleaseVerificationPolicy } from '../release-validation/resolve-validation-plan.mjs';
 import { summarizeReleaseStatus } from './summarize-release-status.mjs';
+import { parsePluginSelection } from './plugin-publication.mjs';
 
 /** @param {Record<string, string | undefined>} env @param {string} name */
 const value = (env, name) => env[name] === 'true';
 /** @param {Record<string, string | undefined>} env @param {string} name */
-const result = (env, name) => ['success', 'skipped'].includes(env[name] ?? '') ? env[name] : 'failed';
+const result = (env, name) => ['success', 'skipped', 'pending'].includes(env[name] ?? '') ? env[name] : 'failed';
 /** @param {Record<string, string | undefined>} env @param {string} name @param {readonly string[]} allowed */
 const choice = (env, name, allowed) => allowed.includes(env[name] ?? '') ? env[name] : allowed[0];
 
@@ -25,10 +28,10 @@ export function projectReleaseStatus(mode, env) {
   const sourceSha = env.SOURCE_SHA;
   const exact = (name) => result(env, name) === 'success';
   const requested = (id, requestedValue, required, evidence) => ({ id, requested: requestedValue, required, evidence });
-  const observed = (id, name, verified, recoveryHint) => ({
+  const observed = (id, name, verified, recoveryHint, identity = {}) => ({
     id,
     result: result(env, name),
-    identity: { sourceSha, verified },
+    identity: { sourceSha, verified, ...identity },
     recoveryHint,
   });
   const candidate = (id, product, requestedValue, resultName, versionName, resumeVerifiedName, recoveryHint) => {
@@ -40,7 +43,8 @@ export function projectReleaseStatus(mode, env) {
     return {
       id,
       result: requestedValue ? (verified ? 'success' : result(env, resultName)) : 'skipped',
-      identity: { sourceSha, verified, ...(verified ? { product, version } : {}) },
+      // A published candidate keeps its identity when verification fails, so a resume re-verifies the same bytes.
+      identity: { sourceSha, verified, ...(requestedValue && exact(resultName) && version ? { product, version } : {}) },
       recoveryHint,
     };
   };
@@ -50,22 +54,20 @@ export function projectReleaseStatus(mode, env) {
     identity: { sourceSha, verified: false, ...identity },
     recoveryHint,
   });
-  const promoted = (id, name, resumeCompleteName, recoveryHint) => {
+  const promoted = (id, name, resumeCompleteName, recoveryHint, candidateVerifiedName) => {
     const complete = exact(name) || value(env, resumeCompleteName);
     return {
       id,
       result: complete ? 'success' : result(env, name),
-      identity: { sourceSha, verified: complete && exact('RELEASE_VERIFY_RESULT') },
+      identity: { sourceSha, verified: complete && (exact('RELEASE_VERIFY_RESULT') || value(env, candidateVerifiedName)) },
       recoveryHint,
     };
   };
-  const npmPackage = (id, packageName, requestedValue, resultName, versionName, integrityName, recoveryHint) => {
-    const version = env[versionName] || '';
-    const integrity = env[integrityName] || '';
-    const verified = requestedValue && exact(resultName) && version !== '' && integrity !== '';
+  const npmPublication = (id, packageName, requestedValue, publishResult, version, integrity, recoveryHint) => {
+    const verified = requestedValue && publishResult === 'success' && version !== '' && integrity !== '';
     return {
       id,
-      result: requestedValue ? (verified ? 'success' : result(env, resultName)) : 'skipped',
+      result: requestedValue ? (verified ? 'success' : publishResult) : 'skipped',
       identity: {
         sourceSha,
         verified,
@@ -74,6 +76,21 @@ export function projectReleaseStatus(mode, env) {
       recoveryHint,
     };
   };
+  const npmPackage = (id, packageName, requestedValue, resultName, versionName, integrityName, recoveryHint) => npmPublication(
+    id, packageName, requestedValue, result(env, resultName), env[versionName] || '', env[integrityName] || '', recoveryHint,
+  );
+  const pluginRecords = JSON.parse(env.NPM_PLUGINS_JSON || '[]');
+  const pluginPublications = parsePluginSelection(env.REQUEST_PLUGINS || '[]').map((id) => {
+    const record = pluginRecords.find((entry) => entry.id === id);
+    const publishResult = record?.result === 'success' ? 'success' : 'failed';
+    const { version = '', integrity = '', packageName = '' } = record ?? {};
+    return {
+      ...npmPublication(`npm_plugin:${id}`, packageName, true, publishResult, version, integrity, { job: 'publish_plugins', plugin: id }),
+      requested: true,
+      required: false,
+      evidence: 'verified',
+    };
+  });
 
   if (mode === 'nightly') {
     const desktopOriginRunId = Number(env.DESKTOP_ORIGIN_RUN_ID || env.RELEASE_RUN);
@@ -97,8 +114,10 @@ export function projectReleaseStatus(mode, env) {
     });
     const promotedVerified = (name) => exact(name) && exact('POST_PROMOTION_RESULT');
     const items = [
+      ...pluginPublications,
       item('candidate', true, 'verified', 'CANDIDATE_RESULT', exact('CANDIDATE_RESULT'), { job: 'prepare_release_candidate' }),
-      item('immutable_candidate_verification', true, 'verified', 'IMMUTABLE_VERIFICATION_RESULT', exact('IMMUTABLE_VERIFICATION_RESULT'), { job: 'release_verify' }),
+      item('immutable_candidate_verification', true, 'verified', 'IMMUTABLE_VERIFICATION_RESULT', exact('IMMUTABLE_VERIFICATION_RESULT'), { job: 'release_verify' },
+        env.VERIFICATION_RISKS_JSON ? { verificationRisks: parseReleaseVerificationRisks(JSON.parse(env.VERIFICATION_RISKS_JSON)) } : {}),
       candidateItem('cli-immutable-candidate', 'cli', 'CLI_CANDIDATE_RESULT', 'CLI_CANDIDATE_VERSION', 'CLI_RESUME_VERIFIED', { job: 'cli' }),
       candidateItem('hstack-immutable-candidate', 'stack', 'STACK_CANDIDATE_RESULT', 'STACK_CANDIDATE_VERSION', 'HSTACK_RESUME_VERIFIED', { job: 'hstack' }),
       candidateItem('server-immutable-candidate', 'server', 'SERVER_CANDIDATE_RESULT', 'SERVER_CANDIDATE_VERSION', 'SERVER_RESUME_VERIFIED', { job: 'server_runtime' }),
@@ -109,14 +128,15 @@ export function projectReleaseStatus(mode, env) {
       item('server_rolling_release', false, 'verified', 'SERVER_RESULT', promotedVerified('SERVER_RESULT'), { job: 'promote_server' }),
       item('runner_rolling_release', false, 'verified', 'RUNNER_RESULT', promotedVerified('RUNNER_RESULT'), { job: 'promote_runner' }),
       item('ui_web_rolling_release', false, 'verified', 'UI_WEB_RESULT', promotedVerified('UI_WEB_RESULT'), { job: 'promote_ui_web' }),
-      item('ui_mobile', false, 'accepted', 'MOBILE_RESULT', false, { job: 'ui_mobile' }),
-      item('ui_desktop', false, 'accepted', 'DESKTOP_RESULT', false, { job: 'ui_desktop' }, { candidateOriginRunId: desktopOriginRunId }),
+      ...(env.RELEASE_CHANNEL === 'alpha' ? [] : [item('ui_mobile', false, 'accepted', 'MOBILE_RESULT', false, { job: 'ui_mobile' })]),
+      ...(env.RELEASE_CHANNEL === 'alpha' ? [] : [item('ui_desktop', false, 'accepted', 'DESKTOP_RESULT', false, { job: 'ui_desktop' }, { candidateOriginRunId: desktopOriginRunId })]),
       item('docker', false, 'accepted', 'DOCKER_RESULT', false, { job: 'docker' }),
+      item('npm', false, 'accepted', 'NPM_RESULT', false, { job: 'publish_npm' }),
       item('post_promotion_identity', false, 'verified', 'POST_PROMOTION_RESULT', exact('POST_PROMOTION_RESULT'), { job: 'verify_promoted' }),
     ];
     return summarizeReleaseStatus({
       run: baseRun(env),
-      channel: 'dev',
+      channel: env.RELEASE_CHANNEL ?? 'dev',
       sourceSha,
       requestedSurfaces: items.map(({ id, requested: isRequested, required, evidence }) => ({ id, requested: isRequested, required, evidence })),
       surfaces: items.map(({ id, result: surfaceResult, identity, recoveryHint }) => ({ id, result: surfaceResult, identity, recoveryHint })),
@@ -140,6 +160,10 @@ export function projectReleaseStatus(mode, env) {
     channel: env.RELEASE_CHANNEL,
     sourceSha,
     requestedSurfaces: [
+      ...pluginPublications.map(({ id, requested, required, evidence }) => ({ id, requested, required, evidence })),
+      ...(env.CHANNEL_PROMOTION_RESULT === undefined ? [] : [requested('channel_promotion', true, false, 'verified')]),
+      ...(env.GITHUB_LATEST_RESULT === undefined ? [] : [requested('github_latest', env.RELEASE_CHANNEL === 'production', false, 'accepted')]),
+      ...(env.HOMEBREW_RESULT === undefined ? [] : [requested('homebrew_tap', value(env, 'REQUEST_HOMEBREW'), false, 'accepted')]),
       requested('candidate', true, true, 'verified'), requested('immutable_candidate_verification', true, true, 'verified'),
       requested('cli-immutable-candidate', request.cli, false, 'verified'), requested('hstack-immutable-candidate', request.stack, false, 'verified'), requested('server-immutable-candidate', request.server, false, 'verified'), requested('runner-immutable-candidate', request.runner, false, 'verified'), requested('ui-web-immutable-candidate', request.uiWeb, false, 'verified'),
       requested('cli_rolling_release', request.cli, false, 'verified'), requested('hstack_rolling_release', request.stack, false, 'verified'), requested('server_rolling_release', request.server, false, 'verified'), requested('runner_rolling_release', request.runner, false, 'verified'), requested('ui_web_rolling_release', request.uiWeb, false, 'verified'),
@@ -148,18 +172,33 @@ export function projectReleaseStatus(mode, env) {
       requested('npm_plugin_sdk', request.pluginSdk, false, 'verified'), requested('npm_plugin_ui', request.pluginSdk, false, 'verified'), requested('npm_sdk', request.sdk, false, 'verified'),
     ],
     surfaces: [
+      ...pluginPublications.map(({ id, result, identity, recoveryHint }) => ({ id, result, identity, recoveryHint })),
+      ...(env.CHANNEL_PROMOTION_RESULT === undefined ? [] : [observed('channel_promotion', 'CHANNEL_PROMOTION_RESULT', exact('CHANNEL_PROMOTION_RESULT'), { job: env.RELEASE_CHANNEL === 'production' ? 'promote_main' : 'promote_preview' })]),
+      ...(env.GITHUB_LATEST_RESULT === undefined ? [] : [accepted('github_latest', 'GITHUB_LATEST_RESULT', '', { job: 'promote_github_latest' })]),
+      ...(env.HOMEBREW_RESULT === undefined ? [] : [accepted('homebrew_tap', 'HOMEBREW_RESULT', '', { job: 'publish_homebrew_tap' })]),
       observed('candidate', 'CANDIDATE_RESULT', exact('CANDIDATE_RESULT'), { job: 'prepare_release_candidate' }),
-      observed('immutable_candidate_verification', 'IMMUTABLE_VERIFICATION_RESULT', exact('IMMUTABLE_VERIFICATION_RESULT'), { job: 'verify_release_candidates' }),
+      observed('immutable_candidate_verification', 'IMMUTABLE_VERIFICATION_RESULT', exact('IMMUTABLE_VERIFICATION_RESULT'), { job: 'verify_release_candidates' },
+        { ...(env.VERIFICATION_RISKS_JSON ? { verificationRisks: parseReleaseVerificationRisks(JSON.parse(env.VERIFICATION_RISKS_JSON)) } : {}),
+          ...(env.VERIFICATION_PROFILE ? { verificationPolicy: parseReleaseVerificationPolicy({
+            profileId: env.VERIFICATION_PROFILE,
+            includeSuiteIds: String(env.INCLUDE_VALIDATION_SUITES ?? '').split(',').map(value => value.trim()).filter(Boolean),
+            waiveSuiteIds: String(env.WAIVE_VALIDATION_SUITES ?? '').split(',').map(value => value.trim()).filter(Boolean),
+          }) } : {}),
+          ...(env.SOURCE_PLATFORM_RESULT === undefined ? {} : { sourceValidationGates: {
+            platform: result(env, 'SOURCE_PLATFORM_RESULT'), mysql: result(env, 'SOURCE_MYSQL_RESULT'),
+            trustRoots: result(env, 'SOURCE_TRUST_ROOTS_RESULT'),
+          } }),
+        }),
       candidate('cli-immutable-candidate', 'cli', request.cli, 'CLI_CANDIDATE_RESULT', 'CLI_VERSION', 'CLI_RESUME_VERIFIED', { job: 'publish_cli_binaries' }),
       candidate('hstack-immutable-candidate', 'stack', request.stack, 'STACK_CANDIDATE_RESULT', 'STACK_VERSION', 'HSTACK_RESUME_VERIFIED', { job: 'publish_hstack_binaries' }),
       candidate('server-immutable-candidate', 'server', request.server, 'SERVER_CANDIDATE_RESULT', 'SERVER_VERSION', 'SERVER_RESUME_VERIFIED', { job: 'publish_server_runtime' }),
       candidate('runner-immutable-candidate', 'runner', request.runner, 'RUNNER_CANDIDATE_RESULT', 'RUNNER_VERSION', 'RUNNER_RESUME_VERIFIED', { job: 'publish_runner_binaries' }),
       candidate('ui-web-immutable-candidate', 'ui-web', request.uiWeb, 'UI_WEB_CANDIDATE_RESULT', 'UI_WEB_VERSION', 'UI_WEB_RESUME_VERIFIED', { job: 'publish_ui_web' }),
-      promoted('cli_rolling_release', 'CLI_RESULT', 'CLI_ROLLING_RESUME_COMPLETE', { job: 'promote_cli_binaries' }),
-      promoted('hstack_rolling_release', 'STACK_RESULT', 'STACK_ROLLING_RESUME_COMPLETE', { job: 'promote_hstack_binaries' }),
-      promoted('server_rolling_release', 'SERVER_RESULT', 'SERVER_ROLLING_RESUME_COMPLETE', { job: 'promote_server_runtime' }),
-      promoted('runner_rolling_release', 'RUNNER_RESULT', 'RUNNER_ROLLING_RESUME_COMPLETE', { job: 'promote_runner_binaries' }),
-      promoted('ui_web_rolling_release', 'UI_WEB_RESULT', 'UI_WEB_ROLLING_RESUME_COMPLETE', { job: 'promote_ui_web' }),
+      promoted('cli_rolling_release', 'CLI_RESULT', 'CLI_ROLLING_RESUME_COMPLETE', { job: 'promote_cli_binaries' }, 'CLI_RESUME_VERIFIED'),
+      promoted('hstack_rolling_release', 'STACK_RESULT', 'STACK_ROLLING_RESUME_COMPLETE', { job: 'promote_hstack_binaries' }, 'HSTACK_RESUME_VERIFIED'),
+      promoted('server_rolling_release', 'SERVER_RESULT', 'SERVER_ROLLING_RESUME_COMPLETE', { job: 'promote_server_runtime' }, 'SERVER_RESUME_VERIFIED'),
+      promoted('runner_rolling_release', 'RUNNER_RESULT', 'RUNNER_ROLLING_RESUME_COMPLETE', { job: 'promote_runner_binaries' }, 'RUNNER_RESUME_VERIFIED'),
+      promoted('ui_web_rolling_release', 'UI_WEB_RESULT', 'UI_WEB_ROLLING_RESUME_COMPLETE', { job: 'promote_ui_web' }, 'UI_WEB_RESUME_VERIFIED'),
       accepted('deploy_ui', 'DEPLOY_UI_RESULT', 'DEPLOY_UI_RESUME_COMPLETE', { job: 'deploy_ui' }, deployUiResumeIdentity),
       accepted('deploy_server', 'DEPLOY_SERVER_RESULT', 'DEPLOY_SERVER_RESUME_COMPLETE', { job: 'deploy_server' }),
       accepted('deploy_website', 'DEPLOY_WEBSITE_RESULT', 'DEPLOY_WEBSITE_RESUME_COMPLETE', { job: 'deploy_website' }),

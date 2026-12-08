@@ -1,20 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 
 import { buildAccountSettingsSnapshot } from './buildAccountSettingsSnapshot';
 
 describe('buildAccountSettingsSnapshot', () => {
-    it('tracks canonical session density and derives compact view flags from it', () => {
-        const snapshot = buildAccountSettingsSnapshot({
+    it('does not send Session layout contents or retired density carriers to analytics', () => {
+        const snapshot = buildAccountSettingsSnapshot(settingsParse({
             ...settingsDefaults,
             sessionListDensity: 'narrow',
-        });
-
-        expect(snapshot.properties.acct_setting__sessionListDensity).toBe('narrow');
-        expect(snapshot.properties.derived__compact_session_view).toBe(true);
-        expect(snapshot.properties.derived__compact_session_view_minimal).toBe(true);
+        }));
+        expect(snapshot.properties).not.toHaveProperty('acct_setting__collectionDisplayPreferencesV1');
+        expect(snapshot.properties).not.toHaveProperty('acct_setting__sessionListDensity');
     });
 
     it('does not expose legacy compatibility fields or raw feature toggle storage in current-state account analytics', () => {
@@ -55,12 +53,10 @@ describe('buildAccountSettingsSnapshot', () => {
             agentInputChipDensity: 'icons',
             useEnhancedSessionWizard: true,
             hideInactiveSessions: true,
-            groupInactiveSessionsByProject: true,
             showFlavorIcons: false,
             avatarStyle: 'gradient',
-            sessionListActiveGroupingV1: 'date',
-            sessionListInactiveGroupingV1: 'project',
-            sessionListSectionModeV1: 'single',
+            sessionListLayoutV1: 'recent_activity',
+            sessionListAttentionPlacementV1: 'top',
             useMachinePickerSearch: true,
             usePathPickerSearch: true,
         });
@@ -79,12 +75,14 @@ describe('buildAccountSettingsSnapshot', () => {
         expect(snapshot.properties.acct_setting__agentInputChipDensity).toBe('icons');
         expect(snapshot.properties.acct_setting__useEnhancedSessionWizard).toBe(true);
         expect(snapshot.properties.acct_setting__hideInactiveSessions).toBe(true);
-        expect(snapshot.properties.acct_setting__groupInactiveSessionsByProject).toBe(true);
+        expect(snapshot.properties).not.toHaveProperty('acct_setting__groupInactiveSessionsByProject');
         expect(snapshot.properties.acct_setting__showFlavorIcons).toBe(false);
         expect(snapshot.properties.acct_setting__avatarStyle).toBe('gradient');
-        expect(snapshot.properties.acct_setting__sessionListActiveGroupingV1).toBe('date');
-        expect(snapshot.properties.acct_setting__sessionListInactiveGroupingV1).toBe('project');
-        expect(snapshot.properties.acct_setting__sessionListSectionModeV1).toBe('single');
+        expect(snapshot.properties.acct_setting__sessionListLayoutV1).toBe('recent_activity');
+        expect(snapshot.properties.acct_setting__sessionListAttentionPlacementV1).toBe('top');
+        for (const key of ['sessionListActiveGroupingV1', 'sessionListInactiveGroupingV1', 'sessionListSectionModeV1']) {
+            expect(snapshot.properties).not.toHaveProperty(`acct_setting__${key}`);
+        }
         expect(snapshot.properties.acct_setting__useMachinePickerSearch).toBe(true);
         expect(snapshot.properties.acct_setting__usePathPickerSearch).toBe(true);
     });

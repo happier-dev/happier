@@ -7,15 +7,19 @@ import type {
   StorageItemV1,
 } from '@happier-dev/protocol/storage/storageV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import {
   getWidgetSizeFootprintV1,
   type WidgetSizeV1,
 } from '@happier-dev/protocol/widgets';
 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { renderScreen } from '@/dev/testkit';
+import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -44,7 +48,9 @@ const { machineStorageStore } =
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { MachineStorageWidget } = await import('./MachineStorageWidget');
 const { MachineWorktreesWidget } = await import('./MachineWorktreesWidget');
+const { MachineSuggestionWidget } = await import('./MachineSuggestionWidget');
 const { t } = await import('@/text');
+const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
 
 const GB = 1_000_000_000;
 const size = (bytes: number) => ({
@@ -136,6 +142,7 @@ function machine(overrides: Partial<Machine> = {}): Machine {
   return createMachineFixture({
     id: 'machine',
     activeAt: Date.now(),
+    presenceProtocolVersion: 1,
     storageMode: 'plain',
     isShared: false,
     metadata: {
@@ -164,12 +171,17 @@ function machine(overrides: Partial<Machine> = {}): Machine {
 }
 
 type Rpc = Readonly<{ method: string; payload?: Record<string, unknown> }>;
+function MetaHost(props: Readonly<{ children: React.ReactNode }>) {
+  const [meta, setMeta] = React.useState<React.ReactNode>(null);
+  return <WidgetFrameBodyMetaContext.Provider value={setMeta}>{meta}{props.children}</WidgetFrameBodyMetaContext.Provider>;
+}
 async function mount(
-  body: 'storage' | 'worktrees',
+  body: 'storage' | 'worktrees' | 'suggestion',
   widgetSize: WidgetSizeV1,
   input: Record<string, unknown> = {},
   overrides: Partial<Machine> = {},
   summary: HappierStorageSummaryV1 = SUMMARY,
+  policyRefused: () => boolean = () => false,
 ) {
   const serverId = await home.addHome({
     name: 'Widget Home',
@@ -184,11 +196,7 @@ async function mount(
   home.answer(serverId, '/v2/account/settings', {
     body: { content: { t: 'plain', v: {} }, version: 1 },
   });
-  storage.setState({
-    machines: {},
-    machineListByServerId: { [serverId]: [machine(overrides)] },
-    machineListStatusByServerId: { [serverId]: 'idle' },
-  });
+  await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(overrides)]);
   let pile: Array<Record<string, unknown>> = [];
   const pileResult = () => ({
     revision: 2,
@@ -198,6 +206,7 @@ async function mount(
   const calls: Rpc[] = [];
   transport.rpc.mockImplementation(async (rpc: Rpc) => {
     calls.push(rpc);
+    if (policyRefused()) throw new RpcError('Storage policy is unavailable', 'policy_unavailable');
     const input = rpc.payload ?? {};
     switch (rpc.method) {
       case RPC_METHODS.DAEMON_STORAGE_WATCH:
@@ -219,8 +228,9 @@ async function mount(
     }
   });
   const Body =
-    body === 'storage' ? MachineStorageWidget : MachineWorktreesWidget;
+    body === 'storage' ? MachineStorageWidget : body === 'suggestion' ? MachineSuggestionWidget : MachineWorktreesWidget;
   const screen = await renderScreen(
+    <MetaHost>
     <WidgetPresentationProvider
       value={{
         size: widgetSize,
@@ -234,7 +244,8 @@ async function mount(
         serverId={serverId}
         testID="widget"
       />
-    </WidgetPresentationProvider>,
+    </WidgetPresentationProvider>
+    </MetaHost>,
   );
   return {
     screen,
@@ -261,6 +272,52 @@ afterEach(async () => {
 });
 
 describe('Machine storage widgets', () => {
+  it('Worktrees marks retained rows as last known without borrowing the summary time', async () => {
+    const { screen, serverId } = await mount('worktrees', 'medium');
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull()); });
+    transport.rpc.mockRejectedValue(new Error('refresh failed'));
+    const resolution = await resolveServerCredentialAccountScope(serverId);
+    if (resolution.kind !== 'bound') throw new Error('Widget Home must be bound');
+    const key = { serverId: resolution.scope.serverId, machineId: 'machine', expectedAccountId: resolution.scope.accountId, list: 'worktrees' as const };
+    await act(async () => {
+      machineStorageStore.retryItems(key);
+      await vi.waitFor(() => expect(machineStorageStore.getItems(key).status).toBe('error'));
+    });
+    expect(screen.findByTestId('widget.rows')).not.toBeNull();
+    expect(screen.findByTestId('widget.lastKnown')).not.toBeNull();
+    expect(screen.findByTestId('widget.asOf')).toBeNull();
+  });
+
+  it.each(['storage', 'suggestion'] as const)('%s dates retained sizes after a failed refresh', async (body) => {
+    const { screen, serverId } = await mount(body, 'medium');
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull()); });
+    transport.rpc.mockRejectedValue(new Error('refresh failed'));
+    const resolution = await resolveServerCredentialAccountScope(serverId);
+    if (resolution.kind !== 'bound') throw new Error('Widget Home must be bound');
+    await act(async () => {
+      await machineStorageStore.read({ serverId: resolution.scope.serverId, machineId: 'machine', expectedAccountId: resolution.scope.accountId });
+    });
+    expect(screen.findByTestId(body === 'storage' ? 'widget.ring' : 'widget.hero')).not.toBeNull();
+    expect(screen.findByTestId('widget.asOf')).not.toBeNull();
+  });
+
+  it.each(['storage', 'suggestion'] as const)('%s dates retained sizes when its machine goes offline', async (body) => {
+    const { screen, serverId } = await mount(body, 'medium');
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull()); });
+    expect(screen.findByTestId('widget.asOf')).toBeNull();
+    await act(async () => {
+      const admitted = resolveServerScopedMachine(storage.getState(), serverId, 'machine');
+      expect(admitted).not.toBeNull();
+      publishMachineActivityForTest([admitted!], { active: false, activeAt: Date.now() - 3_600_000 });
+    });
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId('widget.offline')).not.toBeNull();
+    });
+    expect(screen.findByTestId('widget.asOf')).not.toBeNull();
+    expect(screen.findByTestId(body === 'storage' ? 'widget.ring' : 'widget.hero')).not.toBeNull();
+  });
+
   it('Worktrees: Review collects only the ones that can go into the pile, then opens the Worktrees page', async () => {
     const { screen, pileSets } = await mount('worktrees', 'medium');
     await act(async () => {
@@ -347,8 +404,16 @@ describe('Machine storage widgets', () => {
     expect(zero.screen.findByTestId('widget.review')).toBeNull();
   });
 
-  it('Storage: a recipient sees the disk but gets no Review, and a chosen volume that is gone is a dash, never zero', async () => {
-    const recipient = await mount('storage', 'medium', {}, { isShared: true });
+  it('Storage: a Manage grantee can review cleanup', async () => {
+    const manager = await mount('storage', 'medium', {}, { isShared: true });
+    await act(async () => { await vi.waitFor(() => expect(manager.screen.findByTestId('widget.review')).not.toBeNull()); });
+    expect(manager.screen.findByTestId('widget.recipient')).toBeNull();
+  });
+
+  it('Storage: a Use recipient sees the disk but gets no Review, and a chosen volume that is gone is a dash, never zero', async () => {
+    const recipient = await mount('storage', 'medium', {}, { isShared: true, access: {
+      role: 'use', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready',
+    } });
     await act(async () => {
       await vi.waitFor(() =>
         expect(
@@ -367,5 +432,52 @@ describe('Machine storage widgets', () => {
       );
     });
     expect(gone.screen.getTextContent()).not.toContain('0 GB');
+  });
+
+  it('Storage: an unreadable resources policy says so in the widget, and once sized it keeps the disk but offers no Review', async () => {
+    const never = await mount('storage', 'medium', {}, {}, SUMMARY, () => true);
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(never.screen.findByTestId('widget.policy.unavailable')).not.toBeNull(),
+      );
+    });
+    expect(never.screen.getTextContent()).toContain(t('machineStorage.states.policyUnavailable'));
+    standardCleanup();
+    machineStorageStore.reset();
+    let refused = false;
+    const sized = await mount('storage', 'medium', {}, {}, SUMMARY, () => refused);
+    await act(async () => {
+      await vi.waitFor(() => expect(sized.screen.findByTestId('widget.review')).not.toBeNull());
+    });
+    refused = true;
+    const resolution = await resolveServerCredentialAccountScope(sized.serverId);
+    if (resolution.kind !== 'bound') throw new Error('Widget Home must be bound');
+    await act(async () => {
+      await machineStorageStore.read({ serverId: resolution.scope.serverId, machineId: 'machine', expectedAccountId: resolution.scope.accountId });
+    });
+    expect(sized.screen.findByTestId('widget.review')).toBeNull();
+    expect(sized.screen.getTextContent()).toContain('412 GB free');
+    expect(sized.screen.getTextContent()).not.toContain(t('machineStorage.breakdown.canGo'));
+  });
+
+  it('Storage Large: a suggestion row recomposes to the width the widget gives it, so a phone card never clips the size or the verdict', async () => {
+    const { screen } = await mount('storage', 'large');
+    await act(async () => {
+      await vi.waitFor(() => expect(screen.findByTestId('widget.easy.pw')).not.toBeNull());
+    });
+    const placesFiguresBeneathTitle = () => screen.findAllByTestId('widget.easy.pw').some(node => node.props.bottomElement != null);
+    // Before the widget has a measure, or on a wide card, the row keeps its one-line composition.
+    expect(placesFiguresBeneathTitle()).toBe(false);
+    await act(async () => {
+      screen.findHostByTestId('widget.easy')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 332, height: 160 } } });
+    });
+    // A phone card (332 px of row): the bar and the verdict sit beneath the name, the size stays beside it, the tick stays.
+    expect(placesFiguresBeneathTitle()).toBe(true);
+    expect(screen.findByTestId('widget.easy.pw-collect')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Playwright browsers');
+    await act(async () => {
+      screen.findHostByTestId('widget.easy')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 880, height: 160 } } });
+    });
+    expect(placesFiguresBeneathTitle()).toBe(false);
   });
 });

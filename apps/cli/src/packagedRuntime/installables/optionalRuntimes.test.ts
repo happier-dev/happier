@@ -12,6 +12,7 @@ const boundary = vi.hoisted(() => ({
   publicKey: '',
   release: { assets: [] as Array<{ name: string; browser_download_url: string }> },
   requests: [] as string[],
+  runtimeProbes: 0,
   offline: false,
   releaseWait: null as Promise<void> | null,
   server: null as Server | null,
@@ -25,7 +26,10 @@ vi.mock('@/configuration', () => ({
     get happyHomeDir() { return boundary.home; },
     get logsDir() { return join(boundary.home, 'logs'); },
     get settingsFile() { return join(boundary.home, 'settings.json'); },
+    get serversDir() { return join(boundary.home, 'servers'); },
     get activeServerDir() { return join(boundary.home, 'servers', 'fixture'); },
+    activeServerId: 'fixture',
+    buildDefaultProfile: { home: null },
     currentCliVersion: '0.2.13-dev.6',
     publicReleaseRing: 'publicdev',
     isDaemonProcess: false,
@@ -50,15 +54,18 @@ vi.mock('node:module', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:module')>();
   return {
     ...actual,
-    createRequire: (filename: Parameters<typeof actual.createRequire>[0]) =>
-      String(filename).replaceAll('\\', '/').endsWith('/apps/cli/package.json')
-        ? actual.createRequire(join(boundary.home, 'source', 'package.json'))
-        : actual.createRequire(filename),
+    createRequire: (filename: Parameters<typeof actual.createRequire>[0]) => {
+      if (String(filename).replaceAll('\\', '/').endsWith('/apps/cli/package.json')) {
+        boundary.runtimeProbes += 1;
+        return actual.createRequire(join(boundary.home, 'source', 'package.json'));
+      }
+      return actual.createRequire(filename);
+    },
   };
 });
 
 import { createInstallableCapabilitiesFromContributions } from '@/capabilities/registry/installables';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { ensureInstalledFirstPartyComponent } from '@happier-dev/cli-common/firstPartyRuntime';
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol';
 import { ensureOptionalRuntime, resolveInstalledOptionalRuntime } from './optionalRuntimes';
@@ -150,6 +157,7 @@ async function prepareSignedOptionalRelease(kind: 'memory' | 'voice' | 'difftast
 beforeEach(async () => {
   boundary.home = await mkdtemp(join(tmpdir(), 'happier-optional-runtime-'));
   boundary.requests = [];
+  boundary.runtimeProbes = 0;
   boundary.offline = false;
   boundary.releaseWait = null;
   vi.stubEnv('HAPPIER_HOME_DIR', boundary.home);
@@ -167,7 +175,9 @@ beforeEach(async () => {
   await mkdir(join(boundary.home, 'source'), { recursive: true });
   await writeFile(join(boundary.home, 'source', 'package.json'), '{}');
   await prepareSignedOptionalRelease();
-  await writeFile(join(boundary.home, 'settings.json'), JSON.stringify({ schemaVersion: 1, machineId: 'fixture-machine' }));
+  const registrationDir = join(boundary.home, 'servers', 'fixture');
+  await mkdir(registrationDir, { recursive: true });
+  await writeFile(join(registrationDir, 'machine-registration.json'), JSON.stringify({ machineId: 'fixture-machine' }));
 });
 
 afterEach(async () => {
@@ -195,6 +205,23 @@ describe('optional runtime installation through capabilities', () => {
     expect(await ensureOptionalRuntime(INSTALLABLE_KEYS.LOCAL_VOICE_RUNTIME)).toBe(entry);
     expect(await capability.invoke!({ method: 'install' })).toMatchObject({ ok: true });
     expect(await resolveInstalledOptionalRuntime(INSTALLABLE_KEYS.LOCAL_VOICE_RUNTIME)).toBe(entry);
+    expect(boundary.requests).toEqual([]);
+  });
+
+  it('uses the source Transformers Node entry from the workspace dependency tree offline', async () => {
+    const dependencyRoot = join(boundary.home, 'node_modules', '@huggingface', 'transformers');
+    const entry = join(dependencyRoot, 'dist', 'transformers.node.mjs');
+    await mkdir(dirname(entry), { recursive: true });
+    await writeFile(join(dependencyRoot, 'package.json'), JSON.stringify({
+      name: '@huggingface/transformers',
+      exports: { node: { import: './dist/transformers.node.mjs', require: './dist/transformers.node.cjs' } },
+    }));
+    await writeFile(join(dirname(entry), 'transformers.node.cjs'), 'module.exports = {};');
+    await writeFile(entry, 'export const pipeline = () => {};');
+    boundary.offline = true;
+
+    expect(await resolveInstalledOptionalRuntime(INSTALLABLE_KEYS.LOCAL_EMBEDDINGS)).toBe(entry);
+    expect(await ensureOptionalRuntime(INSTALLABLE_KEYS.LOCAL_EMBEDDINGS)).toBe(entry);
     expect(boundary.requests).toEqual([]);
   });
 
@@ -318,31 +345,7 @@ describe('optional runtime installation through capabilities', () => {
     expect(boundary.requests).toHaveLength(1);
   });
 
-  it('retries a failed worker epoch once after explicit installation succeeds', async () => {
-    vi.doMock('@huggingface/transformers', async () => {
-      const { access } = await import('node:fs/promises');
-      const { join } = await import('node:path');
-      const { resolveFirstPartyVersionInstallPath } = await import('@happier-dev/cli-common/firstPartyRuntime');
-      return {
-        env: {},
-        pipeline: async () => {
-          await access(join(
-            resolveFirstPartyVersionInstallPath({
-              componentId: 'happier-memory-runtime',
-              versionId: '0.2.13-dev.6',
-              channel: 'publicdev',
-              processEnv: { ...process.env, HAPPIER_HOME_DIR: boundary.home },
-            }),
-            'node_modules',
-            '@huggingface',
-            'transformers',
-            'dist',
-            'transformers.node.mjs',
-          ));
-          return async () => ({ data: new Float32Array([1, 0]), dims: [1, 2] });
-        },
-      };
-    });
+  it('retries a requested Memory preset after explicit installation succeeds', async () => {
     const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
     await writeMemorySettingsToDisk({
       v: 1,
@@ -350,22 +353,140 @@ describe('optional runtime installation through capabilities', () => {
       indexMode: 'deep',
       embeddings: { mode: 'preset', presetId: 'balanced' },
     });
-    const { startMemoryWorker } = await import('@/daemon/memory/memoryWorker');
+    const { startMemoryWorker } = await import('@/daemon/memory/testkit/startMemoryWorker');
+    const modelIdentity = 'memory-fixture:installed';
+    const acquireEmbeddingPack = vi.fn(async () => {
+      try {
+        const runtimePath = await ensureOptionalRuntime(INSTALLABLE_KEYS.LOCAL_EMBEDDINGS);
+        return { ok: true as const, runtimePath, localPath: join(boundary.home, 'prepared-pack'), modelIdentity };
+      } catch {
+        return { ok: false as const, code: 'local_inference_unavailable' };
+      }
+    });
     const worker = await startMemoryWorker({
       credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       machineId: 'fixture-machine',
+      acquireEmbeddingPack,
       deps: { fetchDecryptedTranscriptPageAfterSeq: async () => [] },
     });
     try {
-      await vi.waitFor(() => expect(worker.getEmbeddingsDiagnostics()).toMatchObject({ runtimeState: 'error' }));
+      await worker.waitForReady();
+      expect(acquireEmbeddingPack).not.toHaveBeenCalled();
+      await expect(worker.embedQuery?.('query')).resolves.toBeNull();
+      expect(worker.getEmbeddingsDiagnostics()).toMatchObject({ runtimeState: 'unavailable', usingFallback: true });
       expect(boundary.requests).toEqual([]);
 
       expect(await (await memoryCapability()).invoke!({ method: 'install' })).toMatchObject({ ok: true });
       expect(boundary.requests).toHaveLength(1);
       await vi.waitFor(() => expect(worker.getEmbeddingsDiagnostics()).toMatchObject({ runtimeState: 'ready', usingFallback: false }));
+      await expect(worker.embedQuery?.('query')).resolves.toMatchObject({ modelId: modelIdentity, vector: new Float32Array([1, 0]) });
+      expect(acquireEmbeddingPack).toHaveBeenCalledTimes(2);
     } finally {
       await worker.stop();
-      vi.doUnmock('@huggingface/transformers');
+    }
+  });
+
+  it('applies the admitted Agent Session Account policy for a cold SDK call and isolates cancellation', async () => {
+    const { createLocalInferenceService } = await import('@/daemon/inference/createLocalInferenceService');
+    const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+    const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const { createVoiceInferenceWorkerLifecycle } = await import('@/daemon/voiceInference/voiceInferenceWorker.lifecycle');
+    const { resolveVoiceInferencePaths } = await import('@/daemon/voiceInference/voiceInferencePaths');
+    const { BIREFNET_LITE_MODEL_PACK_ID, getModelPackCatalogEntry } = await import('@happier-dev/protocol/modelPacks/catalog');
+    const token = (id: string) => `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.fixture`;
+    const credentials = { token: token('requester'), encryption: null };
+    const installedCredentials = { token: token('installed'), encryption: null };
+    const machineId = 'fixture-machine';
+    const settings = (allowed: boolean) => accountSettingsParse({
+      installablesPolicyByMachineId: { [machineId]: { 'local-embeddings': { autoInstallWhenNeeded: allowed } } },
+    });
+    publishAccountSettings(settings(false));
+    const requesterAccount = (allowed: boolean) => createInvocationSavedSecretOperationContextV1({
+      credentials, serverHttpBaseUrl: 'https://requester.example', isCurrent: async () => true,
+      snapshot: { source: 'cache', settings: settings(allowed), settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
+    });
+    const admission = { runtimeAccountId: 'requester', sessionId: 'agent-session' };
+    const authority = { approvalContext: admission, requesterAccount: requesterAccount(true), installedCredentials, machineId };
+    const packPath = join(resolveVoiceInferencePaths().packsRootDir, BIREFNET_LITE_MODEL_PACK_ID);
+    await mkdir(packPath, { recursive: true });
+    const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
+    if (pack?.runtimeFamily !== 'transformers_onnx') throw new Error('expected a built-in Vision pack');
+    await writeFile(join(packPath, 'pack.json'), JSON.stringify(pack.manifest));
+    const worker = createVoiceInferenceWorkerLifecycle({ visionRuntime: {
+      async warmModel() {},
+      async runBackgroundRemoval({ outputPath }) { await writeFile(outputPath, 'cutout'); },
+      async synthesizeTts() { throw new Error('unexpected speech request'); },
+      async transcribeAudio() { throw new Error('unexpected speech request'); },
+    } });
+    const release = Promise.withResolvers<void>();
+    try {
+      const service = createLocalInferenceService(() => worker);
+      const input = { task: 'background-removal', input: { image: { mimeType: 'image/png', bytes: new Uint8Array() } } } as const;
+      const { run } = service;
+      await expect(run(input, undefined, { ...authority, approvalContext: { ...admission, runtimeAccountId: 'other-person' } }))
+        .rejects.toMatchObject({ code: 'local_inference_runtime_install_forbidden' });
+      await expect(run(input, undefined, { ...authority, requesterAccount: requesterAccount(false) }))
+        .rejects.toMatchObject({ code: 'local_inference_runtime_install_forbidden' });
+      expect(boundary.requests).toEqual([]);
+
+      boundary.releaseWait = release.promise;
+      const cancel = new AbortController();
+      const first = run(input, { signal: cancel.signal }, authority).catch((error: unknown) => error);
+      const peer = run(input, undefined, authority).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(boundary.requests).toHaveLength(1));
+      cancel.abort();
+      expect(await first).toMatchObject({ code: 'plugin_operation_aborted' });
+      release.resolve();
+      await expect(peer).resolves.toMatchObject({ image: { mimeType: 'image/png', bytes: Buffer.from('cutout') } });
+      expect(await resolveInstalledOptionalRuntime(INSTALLABLE_KEYS.LOCAL_EMBEDDINGS)).toBeTruthy();
+      expect(boundary.requests).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await worker.stop();
+    }
+  });
+
+  it('avoids redundant within-run optional-runtime probes on cold local inference acquisition while emitting needs_runtime', async () => {
+    const { createLocalInferenceService } = await import('@/daemon/inference/createLocalInferenceService');
+    const { createVoiceInferenceWorkerLifecycle } = await import('@/daemon/voiceInference/voiceInferenceWorker.lifecycle');
+    const { resolveVoiceInferencePaths } = await import('@/daemon/voiceInference/voiceInferencePaths');
+    const { BIREFNET_LITE_MODEL_PACK_ID, getModelPackCatalogEntry } = await import('@happier-dev/protocol/modelPacks/catalog');
+    publishAccountSettings();
+    const packPath = join(resolveVoiceInferencePaths().packsRootDir, BIREFNET_LITE_MODEL_PACK_ID);
+    await mkdir(packPath, { recursive: true });
+    const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
+    if (pack?.runtimeFamily !== 'transformers_onnx') throw new Error('expected a built-in Vision pack');
+    await writeFile(join(packPath, 'pack.json'), JSON.stringify(pack.manifest));
+    const worker = createVoiceInferenceWorkerLifecycle({ visionRuntime: {
+      async warmModel() {},
+      async runBackgroundRemoval({ outputPath }) { await writeFile(outputPath, 'cutout'); },
+      async synthesizeTts() { throw new Error('unexpected speech request'); },
+      async transcribeAudio() { throw new Error('unexpected speech request'); },
+    } });
+    const phases: string[] = [];
+    try {
+      const service = createLocalInferenceService(() => worker);
+      boundary.runtimeProbes = 0;
+      const result = await service.run(
+        { task: 'background-removal', input: { image: { mimeType: 'image/png', bytes: new Uint8Array() } } },
+        { onProgress: (progress) => phases.push(progress.phase) },
+      );
+      expect(result).toMatchObject({ image: { mimeType: 'image/png', bytes: Buffer.from('cutout') } });
+      expect(phases).toContain('needs_runtime');
+      // 1 pre-install probe + 1 post-install verification probe (no redundant probes within the same cold acquisition).
+      expect(boundary.runtimeProbes).toBeLessThanOrEqual(2);
+      // Warm run probes fresh (no global cache): 1 probe and no needs_runtime phase.
+      phases.length = 0;
+      boundary.runtimeProbes = 0;
+      await service.run(
+        { task: 'background-removal', input: { image: { mimeType: 'image/png', bytes: new Uint8Array() } } },
+        { onProgress: (progress) => phases.push(progress.phase) },
+      );
+      expect(phases).not.toContain('needs_runtime');
+      expect(boundary.runtimeProbes).toBe(1);
+    } finally {
+      await worker.stop();
     }
   });
 

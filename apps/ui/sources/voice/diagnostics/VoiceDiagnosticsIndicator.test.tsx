@@ -1,16 +1,19 @@
 import * as React from 'react';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { createMachineFixture, registerStandardCleanupTarget, renderScreen, renderHook, standardCleanup, waitForTestEvent, type RenderScreenResult } from '@/dev/testkit';
 import { createDiagnosticsTestEvents } from './diagnosticsTestEvents';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { VoiceSpeechDiagnosticsConfigureRequestV1Schema, VoiceSpeechDiagnosticsRevokeCaptureRequestV1Schema, VoiceSpeechDiagnosticsStatusResponseV1Schema,
   resolveVoiceSpeechDiagnosticsStoragePolicy } from '@happier-dev/protocol/voice/diagnostics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { tLoose } from '@/text';
 
 const runtimeState = vi.hoisted(() => ({ daemonStateVersion: 1, isOnline: true }));
@@ -73,6 +76,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
 const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
 const { useMachineCliDetectionTarget } = await import('@/sync/store/hooks');
+const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
 const { VoiceDiagnosticsIndicator: Indicator } = await import('./VoiceDiagnosticsIndicator');
 const { ModalProvider } = await import('@/modal');
 const { WebAlertModal } = await import('@/modal/components/WebAlertModal');
@@ -80,7 +84,10 @@ let modalScreen: RenderScreenResult;
 function readAlertDialogs() {
   return modalScreen.findAllByType(WebAlertModal).filter(node => node.props.config.type === 'alert');
 }
-async function respondToVisibleConfirmation() {
+async function respondToVisibleConfirmation(required = false) {
+  if (required) await waitForHomeGovernance(() => {
+    expect(modalScreen.findAllByType(WebAlertModal).some(node => node.props.visible !== false && node.props.config.type === 'confirm')).toBe(true);
+  });
   // The host retains hidden dialogs during exit. Only a visible confirmation
   // can accept another user gesture.
   if (modalScreen.findAllByType(WebAlertModal).some(node => node.props.visible !== false && node.props.config.type === 'confirm')) {
@@ -91,14 +98,18 @@ let home: Awaited<ReturnType<typeof serveAccountHomes>>;
 let disconnect: (() => Promise<void>) | undefined;
 function VoiceDiagnosticsIndicator(props: React.ComponentProps<typeof Indicator>) {
   React.useLayoutEffect(() => {
-    const machines = ['m1', 'm2'].map(id => createMachineFixture({ id, active: runtimeState.isOnline,
+    if (props.sessionId) setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: props.sessionId,
+      status: 'connected', mode: 'listening', canStop: true });
+    const machines = ['m1', 'm2'].map(id => createMachineFixture({ id, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, active: runtimeState.isOnline,
       activeAt: runtimeState.isOnline ? Date.now() : 0, daemonStateVersion: runtimeState.daemonStateVersion,
       daemonState: { status: 'running', startedAt: runtimeState.daemonStateVersion } }));
+    publishMachineActivityForTest(machines);
     storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
       machineListByServerId: { [home.homes.diagnostics!.id]: machines } });
     storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({ diagnostics,
       executionMachine: { mode: 'fixed', machineId: machineState.machineId } }) }, storage.getState().settings));
-  });
+  }, [props.sessionId, runtimeState.isOnline, runtimeState.daemonStateVersion, machineState.machineId,
+    diagnostics.enabled, diagnostics.consentVersion, diagnostics.captureSttInput, diagnostics.captureTtsOutput]);
   return React.createElement(Indicator, props);
 }
 
@@ -116,6 +127,7 @@ import {
 } from './capturePolicy';
 import { useVoiceDiagnosticsRuntimeSync } from './useVoiceDiagnosticsRuntimeSync';
 import { resetVoiceDiagnosticsRevocationForTests } from './runtimeRevocation';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
 
 function RuntimeSyncIndicatorHarness(props: Readonly<{
   voice: unknown;
@@ -153,9 +165,12 @@ describe('VoiceDiagnosticsIndicator', () => {
   });
 
   beforeEach(async () => {
+    resetVoiceSessionStoreForTests();
     platformState.OS = 'web';
     home = await serveAccountHomes({ homes: [{ key: 'diagnostics', serverUrl: 'https://diagnostics-indicator.test', accountId: 'account-a' }],
-      route: ({ path, method, body }) => createPlainMachineReadHttpResponseFixture(path,
+      route: ({ path, method, body }) => path === '/v1/machines'
+        ? Response.json(['m1', 'm2'].map(id => createPlainMachineRowFixture({ id, accountId: 'account-a' })))
+        : createPlainMachineReadHttpResponseFixture(path,
         { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, 'account-a') ?? undefined });
     disconnect = await home.restoreActiveConnection();
     modalScreen = await renderScreen(React.createElement(ModalProvider, { children: null }));
@@ -181,7 +196,7 @@ describe('VoiceDiagnosticsIndicator', () => {
     revokeState.pending = null;
     resetVoiceDiagnosticsSessionPolicyForTests();
     const machine = createMachineFixture({ id: 'm1', activeAt: Date.now() });
-    storage.setState({ machines: { m1: machine }, machineListByServerId: { [home.homes.diagnostics!.id]: [machine] } });
+    await publishMachineInventoryForTest({ serverId: home.homes.diagnostics!.id, accountId: 'account-a' }, [machine]);
     storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({ diagnostics,
       executionMachine: { mode: 'fixed', machineId: 'm1' } }) }, storage.getState().settings));
     const readiness = await renderHook(() => useMachineCliDetectionTarget('m1'));
@@ -190,6 +205,19 @@ describe('VoiceDiagnosticsIndicator', () => {
     await readiness.unmount();
     const runtimeStatus = await renderHook(useVoiceDiagnosticsRuntimeStatus);
     registerStandardCleanupTarget({ unmount: runtimeStatus.subscribe(diagnosticsEvents.notify) });
+  });
+
+  it('reflects disabled settings Actions on session opt-out and restores availability', async () => {
+    const screen = await renderScreen(<VoiceDiagnosticsIndicator sessionId="session-1" />);
+    const action = () => screen.tree.root.findByProps({ accessibilityLabel: tLoose('settingsVoice.diagnostics.sessionOptOut') });
+    expect(action().props.disabled).not.toBe(true);
+    const settings = storage.getState().settings.actionsSettingsV1;
+    await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+      actions: { 'settings.invoke': { disabledSurfaces: ['ui'] } } }) }); });
+    expect(action().props.disabled).toBe(true);
+    expect(action().props.accessibilityState).toMatchObject({ disabled: true });
+    await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: settings }); });
+    expect(action().props.disabled).not.toBe(true);
   });
 
   it('uses persistent text plus color and is removed for a session opt-out', async () => {
@@ -205,8 +233,8 @@ describe('VoiceDiagnosticsIndicator', () => {
       tree.root.findByType('Pressable' as any).props.onPress();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
-    expect(tree.toJSON()).toBeNull();
+    await respondToVisibleConfirmation(true);
+    await waitForHomeGovernance(() => expect(tree.toJSON()).toBeNull());
     expect(rpcRequests).toContainEqual(expect.objectContaining({ method: `m1:${RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_REVOKE_CAPTURE}`,
       params: expect.objectContaining({ authorizationId: expect.any(String) }) }));
   });
@@ -223,7 +251,7 @@ describe('VoiceDiagnosticsIndicator', () => {
       ? action.props.style({ pressed: false })
       : action.props.style;
     const frame = flattenStyle(style);
-    const expectedMinimum = resolveMinimumInteractiveTargetSize('web');
+    const expectedMinimum = HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
     expect(frame.minWidth).toBe(expectedMinimum);
     expect(frame.minHeight).toBe(expectedMinimum);
   });
@@ -457,7 +485,6 @@ describe('VoiceDiagnosticsIndicator', () => {
   });
 
   it('does not revoke on cancel and suppresses duplicate actions while a revoke is pending', async () => {
-    const { VoiceDiagnosticsIndicator } = await import('./VoiceDiagnosticsIndicator');
     let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(React.createElement(VoiceDiagnosticsIndicator, { sessionId: 'session-1' })); registerStandardCleanupTarget(tree);
@@ -468,8 +495,9 @@ describe('VoiceDiagnosticsIndicator', () => {
       tree.root.findByType('Pressable' as any).props.onPress();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
+    await respondToVisibleConfirmation(true);
     expect(revokeCaptureAuthorization).not.toHaveBeenCalled();
+    await waitForHomeGovernance(() => expect(tree.root.findByType('Pressable' as any).props.disabled).toBe(false));
 
     modalState.confirmed = true;
     let release!: () => void;
@@ -480,19 +508,18 @@ describe('VoiceDiagnosticsIndicator', () => {
       press();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
-    expect(revokeCaptureAuthorization).toHaveBeenCalledOnce();
+    await respondToVisibleConfirmation(true);
+    await waitForHomeGovernance(() => expect(revokeCaptureAuthorization).toHaveBeenCalledOnce());
     await act(async () => {
       release();
       await revokeState.pending;
       await Promise.resolve();
     });
     await respondToVisibleConfirmation();
-    expect(tree.toJSON()).toBeNull();
+    await waitForHomeGovernance(() => expect(tree.toJSON()).toBeNull());
   });
 
   it('completes an exact-machine opt-out without disabling a newly selected daemon', async () => {
-    const { VoiceDiagnosticsIndicator } = await import('./VoiceDiagnosticsIndicator');
     let tree!: renderer.ReactTestRenderer;
     let release!: () => void;
     revokeState.pending = new Promise<void>((resolve) => { release = resolve; });
@@ -504,7 +531,8 @@ describe('VoiceDiagnosticsIndicator', () => {
       tree.root.findByType('Pressable' as any).props.onPress();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
+    await respondToVisibleConfirmation(true);
+    await waitForHomeGovernance(() => expect(revokeCaptureAuthorization).toHaveBeenCalledOnce());
     await act(async () => {
       publishVoiceDiagnosticsRuntimeStatus({ phase: 'status_unknown', machineId: 'm2' });
       tree.update(React.createElement(VoiceDiagnosticsIndicator, { sessionId: 'session-1' }));
@@ -518,7 +546,7 @@ describe('VoiceDiagnosticsIndicator', () => {
     });
     await respondToVisibleConfirmation();
 
-    expect(tree.toJSON()).toBeNull();
+    await waitForHomeGovernance(() => expect(tree.toJSON()).toBeNull());
     expect(readAlertDialogs()).toEqual([]);
     expect(rpcRequests).toContainEqual(expect.objectContaining({ method: `m1:${RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_REVOKE_CAPTURE}` }));
   });
@@ -583,8 +611,8 @@ describe('VoiceDiagnosticsIndicator', () => {
     });
     await respondToVisibleConfirmation();
     const retryActionStyle = tree.root.findByType('Pressable' as any).props.style;
-    expect(retryActionStyle.minWidth).toBeGreaterThanOrEqual(resolveMinimumInteractiveTargetSize('web'));
-    expect(retryActionStyle.minHeight).toBeGreaterThanOrEqual(resolveMinimumInteractiveTargetSize('web'));
+    expect(retryActionStyle.minWidth).toBeGreaterThanOrEqual(HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
+    expect(retryActionStyle.minHeight).toBeGreaterThanOrEqual(HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
 
     configureState.failedCalls.delete('m1:disabled');
     const oldMachineDisableCallsBeforeRetry = configure.mock.calls.filter(
@@ -639,6 +667,6 @@ describe('VoiceDiagnosticsIndicator', () => {
       tree.root.findByType('Pressable' as any).props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 60, height: 24 } } });
     });
     const slop = tree.root.findByType('Pressable' as any).props.hitSlop as Record<'top' | 'bottom', number>;
-    expect(24 + slop.top + slop.bottom).toBe(resolveMinimumInteractiveTargetSize('android'));
+    expect(24 + slop.top + slop.bottom).toBe(resolveHappierMinimumInteractiveTargetSize('android'));
   });
 });

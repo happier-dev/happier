@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { decodeChunkedEnvelope, encodeChunkedEnvelope } from './chunkedBridge';
+import { decodeChunkedEnvelope, encodeChunkedEnvelope, serializeChunkedEnvelope } from './chunkedBridge';
 
 describe('chunkedBridge', () => {
     it('roundtrips small envelopes without chunking', () => {
@@ -120,8 +120,13 @@ describe('chunkedBridge', () => {
         }
     });
 
-    it('rejects chunk envelopes that declare too many parts', () => {
-        expect(() =>
+    it('rejects excessive chunk counts without evicting an admitted assembly', () => {
+        const envelope = { v: 1 as const, type: 'doc', payload: { doc: 'keep this assembly' } };
+        const chunks = encodeChunkedEnvelope({ envelope, maxChunkBytes: 16, messageId: 'preserved' });
+        expect(chunks.length).toBeGreaterThan(1);
+        expect(decodeChunkedEnvelope({ message: chunks[0]!, maxPendingMessages: 1, nowMs: 0 })).toBeNull();
+
+        expect(
             decodeChunkedEnvelope({
                 message: {
                     v: 1,
@@ -129,11 +134,50 @@ describe('chunkedBridge', () => {
                     payload: {
                         messageId: 'too-many',
                         index: 0,
-                        total: 2 ** 32,
+                        // One beyond the decoder's existing 4,096-part boundary.
+                        total: 4_097,
                         data: 'YQ==',
                     },
                 },
+                maxPendingMessages: 1,
+                nowMs: 0,
             }),
-        ).not.toThrow();
+        ).toBeNull();
+
+        const completed = chunks.slice(1).map((message) =>
+            decodeChunkedEnvelope({ message, maxPendingMessages: 1, nowMs: 0 }),
+        ).filter((message) => message !== null);
+        expect(completed).toEqual([envelope]);
+    });
+
+    it('skips UTF-8 and base64 encoding for small unchunked envelopes and stringifies once', () => {
+        const textEncodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+        const stringifySpy = vi.spyOn(JSON, 'stringify');
+        try {
+            for (let i = 0; i < 20; i += 1) {
+                const envelope = { v: 1 as const, type: 'docChanged', payload: { doc: `line ${i} — hello`, version: i } };
+                const encoded = encodeChunkedEnvelope({ envelope, maxChunkBytes: 64_000, messageId: `small-${i}` });
+                expect(encoded).toEqual([envelope]);
+
+                const serialized = serializeChunkedEnvelope({ envelope, maxChunkBytes: 64_000, messageId: `ser-${i}` });
+                expect(serialized).toHaveLength(1);
+                expect(JSON.parse(serialized[0]!)).toEqual(envelope);
+            }
+            // All 40 calls fit far below maxChunkBytes/4: 0 UTF-8 encodes (40 -> 0) and 1 JSON.stringify per call.
+            expect(textEncodeSpy).not.toHaveBeenCalled();
+            expect(stringifySpy).toHaveBeenCalledTimes(40);
+        } finally {
+            textEncodeSpy.mockRestore();
+            stringifySpy.mockRestore();
+        }
+
+        // Near-boundary multi-byte UTF-8 still chunks accurately when base64 exceeds maxChunkBytes.
+        const multiByte = { v: 1 as const, type: 'doc', payload: { doc: '😀'.repeat(20) } };
+        const serializedChunks = serializeChunkedEnvelope({ envelope: multiByte, maxChunkBytes: 64, messageId: 'mb-1' });
+        expect(serializedChunks.length).toBeGreaterThan(1);
+        const reassembled = serializedChunks
+            .map((raw) => decodeChunkedEnvelope({ message: JSON.parse(raw) }))
+            .find((item) => item !== null);
+        expect(reassembled).toEqual(multiByte);
     });
 });

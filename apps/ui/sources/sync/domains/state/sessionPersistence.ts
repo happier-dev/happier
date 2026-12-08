@@ -6,7 +6,7 @@ import { ReviewCommentDraftSchema } from '@/sync/domains/input/reviewComments/re
 import { SessionActionDraftSchema } from '@/sync/domains/sessionActions/sessionActionDraftMeta';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { scopedSessionLocalStateKey } from './sessionLocalStateKeys';
+import { legacySessionDraftMigrationCompleteKey, scopedSessionLocalStateKey } from './sessionLocalStateKeys';
 import { getPersistenceStorage } from './persistenceStorage';
 
 function sessionDraftsKey(scope?: ServerAccountScope | null): string {
@@ -45,6 +45,14 @@ function sessionActionDraftsKey(scope?: ServerAccountScope | null): string {
     return scopedSessionLocalStateKey('session-action-drafts-v1', scope);
 }
 
+export function hasRetainedSessionDraftBuckets(scope: ServerAccountScope): boolean {
+    const mmkv = getPersistenceStorage();
+    return [sessionDraftsKey(scope), sessionActionDraftsKey(scope)].some(key => {
+        const raw = mmkv.getString(key);
+        return raw !== undefined && raw !== '{}';
+    });
+}
+
 export function loadSessionDrafts(scope?: ServerAccountScope | null): Record<string, string> {
     const mmkv = getPersistenceStorage();
     const drafts = mmkv.getString(sessionDraftsKey(scope));
@@ -61,6 +69,7 @@ export function loadSessionDrafts(scope?: ServerAccountScope | null): Record<str
 
 export function saveSessionDrafts(drafts: Record<string, string>, scope?: ServerAccountScope | null) {
     const mmkv = getPersistenceStorage();
+    if (scope && Object.keys(drafts).length > 0) mmkv.delete(legacySessionDraftMigrationCompleteKey(scope));
     mmkv.set(sessionDraftsKey(scope), JSON.stringify(drafts));
 }
 
@@ -205,23 +214,34 @@ export function loadSessionActionDrafts(scope?: ServerAccountScope | null): Sess
     }
 }
 
-export function saveSessionActionDrafts(
-    drafts: SessionActionDraftsByAddressKey,
+/** Only the one-way importer retires source entries; this is never an active draft writer. */
+export function removeImportedSessionActionDrafts(
+    imported: readonly z.infer<typeof SessionActionDraftSchema>[],
     scope: ServerAccountScope,
 ): void {
     const mmkv = getPersistenceStorage();
     const key = sessionActionDraftsKey(scope);
-    const scopedDrafts = Object.fromEntries(Object.entries(drafts).flatMap(([key, entries]) => {
-        const exactEntries = entries.filter((draft) => (
-            draft.address.serverId === scope.serverId && draft.accountId === scope.accountId
-        ));
-        return exactEntries.length > 0 ? [[key, exactEntries] as const] : [];
-    }));
-    if (Object.keys(scopedDrafts).length === 0) {
-        mmkv.delete(key);
-        return;
+    const raw = mmkv.getString(key);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const remaining: Record<string, unknown> = {};
+    for (const [sourceKey, entries] of Object.entries(parsed)) {
+        if (!Array.isArray(entries)) { remaining[sourceKey] = entries; continue; }
+        const retained = entries.filter((entry: unknown) => {
+            const addressed = StoredSessionActionDraftSchema.safeParse(entry);
+            if (addressed.success) return !imported.some((draft) => draft.id === addressed.data.id
+                && draft.address.sessionId === addressed.data.address.sessionId
+                && draft.address.serverId === addressed.data.address.serverId && draft.accountId === addressed.data.accountId);
+            if (entry && typeof entry === 'object' && ('address' in entry || 'accountId' in entry)) return true;
+            const legacy = StoredLegacySessionActionDraftSchema.safeParse(entry);
+            return !legacy.success || !imported.some((draft) => draft.id === legacy.data.id
+                && draft.address.sessionId === legacy.data.sessionId && legacy.data.sessionId === sourceKey.trim());
+        });
+        if (retained.length) remaining[sourceKey] = retained;
     }
-    mmkv.set(key, JSON.stringify(scopedDrafts));
+    if (Object.keys(remaining).length) mmkv.set(key, JSON.stringify(remaining));
+    else mmkv.delete(key);
 }
 
 export function loadSessionPermissionModes(scope?: ServerAccountScope | null): Record<string, PermissionMode> {

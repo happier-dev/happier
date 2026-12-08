@@ -1,12 +1,15 @@
+import { admitNativeActionCompletion, type NativeActionCompletionHost } from './automationActionCompletion';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 
 import { AutomationEventActionHttpPathsV1, AutomationEventActionHttpRequestSchemasV1, AutomationEventAdmitHttpRequestV1Schema } from '@happier-dev/protocol/automations/event';
-import { AutomationEventActionOutputSchemasV1, AutomationEventAdmitHttpResultV1Schema, AutomationEventAdmitInputV1Schema, AutomationEventAdmitResultV1Schema, AutomationEventSourceStatusReportV1Schema, AutomationEventSourcesListInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { AUTOMATION_EVENT_ACTION_IDS_V1, AutomationEventActionOutputSchemasV1, AutomationEventAdmitHttpResultV1Schema, AutomationEventAdmitInputV1Schema, AutomationEventAdmitResultV1Schema, AutomationEventSourceStatusReportV1Schema, AutomationEventSourcesListInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
-import type { ActionExecutorDeps, AutomationEventActionHttpCallerV1, AutomationEventActionHttpRequestByIdV1, AutomationEventAdmitHttpRequestV1, AutomationEventAdmitItemResultV1, AutomationEventAdmitResultV1, AutomationAccountCurrentnessWitnessV1, AutomationEventActionIdV1, AutomationEventSourceStatusReportV1, AutomationEventSourcesListInputV1, AutomationEventSourcesListTransportV1, PluginMachineMaterializationRefV1, PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { AutomationEventAdmitInputV1, AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import type { ActionExecutorDeps, AutomationEventActionHttpCallerV1, AutomationEventActionHttpRequestByIdV1, AutomationEventAdmitHttpRequestV1, AutomationEventAdmitItemResultV1, AutomationEventAdmitResultV1, AutomationEventActionIdV1, AutomationEventSourceStatusReportV1, AutomationEventSourcesListInputV1, AutomationEventSourcesListTransportV1, PluginMachineMaterializationRefV1, PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol';
 
 import { fetchChangesAccountId } from '@/api/changes';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -33,11 +36,7 @@ import {
 
 type ExecuteAutomationEventAction = NonNullable<ActionExecutorDeps['automationEventAction']>;
 
-const INSTALLED_AUTOMATION_EVENT_ACTION_PRODUCERS_V1: ReadonlySet<AutomationEventActionIdV1> = new Set([
-  'automation.event.sources.list',
-  'automation.event.admit',
-  'automation.event.source.status.report',
-]);
+const INSTALLED_AUTOMATION_EVENT_ACTION_PRODUCERS_V1: ReadonlySet<AutomationEventActionIdV1> = new Set(AUTOMATION_EVENT_ACTION_IDS_V1);
 
 /**
  * Resolves the one generation-local adopted set that owns Event definitions
@@ -56,6 +55,23 @@ export type AutomationEventActionTransport = Readonly<{
     signal?: AbortSignal,
   ): Promise<unknown>;
 }>;
+
+export type CommittedAutomationEventObservationV1 = Readonly<{
+  /** Whether the committed occurrence created or rejoined an executable Run. */
+  admitted: boolean;
+  caller: PluginMachineMaterializationRefV1;
+  /** Original host-stamped caller for subsequent independently admitted Actions. */
+  actionCaller: Parameters<ExecuteAutomationEventAction>[0]['caller'];
+  definition: AutomationEventSourceDefinitionV1;
+  observation: AutomationEventAdmitInputV1;
+  signal: AbortSignal;
+}>;
+
+type StatusPublication = {
+  acknowledged: string | null;
+  active: number;
+  latest: Readonly<{ signature: string | null; result: Promise<unknown> }> | null;
+};
 
 function failure(
   errorCode: string,
@@ -120,7 +136,36 @@ function isSameAdmissionSelector(
     && left.sourceSelectorId === right.sourceSelectorId;
 }
 
-function createDefaultTransport(credentials: StoredCredentials): AutomationEventActionTransport {
+function statusReportCallerKey(caller: AutomationEventActionHttpCallerV1): string {
+  return createCanonicalJsonSigningInput({
+    ...(caller.requesterOperation ? { requesterOperation: caller.requesterOperation } : {}),
+    pluginId: caller.pluginId,
+    materialization: caller.materialization,
+    occurrenceId: caller.occurrenceId,
+    sourceCustody: caller.sourceCustody,
+  });
+}
+
+async function awaitWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return await promise;
+  signal.throwIfAborted();
+  return await new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('Aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function createDefaultTransport(credentials: Pick<StoredCredentials, 'token'>): AutomationEventActionTransport {
   return Object.freeze({
     async execute(actionId, request, signal) {
       const path = AutomationEventActionHttpPathsV1[actionId];
@@ -163,15 +208,21 @@ function createDefaultTransport(credentials: StoredCredentials): AutomationEvent
  */
 export function createAutomationEventActionExecutor(params: Readonly<{
   credentials: StoredCredentials;
+  /** Physical installation bearer carries the existing requester admission. */
+  publisherCredentials?: Pick<StoredCredentials, 'token'>;
+  requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
   transport?: AutomationEventActionTransport;
   revalidateCallerMaterialization?: RevalidatePluginActionCallerMaterialization;
   /** Rechecks the exact host-stamped admitted bytes; it never substitutes one. */
   revalidateCallerOccurrence?: RevalidatePluginActionCallerOccurrence;
   resolveAccountId?: (signal?: AbortSignal) => Promise<string>;
   resolveAdoptedDefinitionSet?: ResolveAutomationEventAdoptedDefinitionSetV1;
+  /** Commits source-owned projections before the runner may advance its checkpoint. */
+  onCommittedObservation?(input: CommittedAutomationEventObservationV1): Promise<void>;
+  nativeCompletion?: NativeActionCompletionHost;
   randomBytes?: (length: number) => Uint8Array;
 }>): ExecuteAutomationEventAction {
-  const transport = params.transport ?? createDefaultTransport(params.credentials);
+  const transport = params.transport ?? createDefaultTransport(params.publisherCredentials ?? params.credentials);
   const revalidateCallerMaterialization = params.revalidateCallerMaterialization;
   const revalidateCallerOccurrence = params.revalidateCallerOccurrence;
   const resolveAccountId = params.resolveAccountId
@@ -180,6 +231,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       ...(signal ? { signal } : {}),
     }));
   const randomBytes = params.randomBytes ?? nodeRandomBytes;
+  const statusPublications = new Map<string, StatusPublication>();
 
   return async (args) => {
     const admissionFailure = (errorCode: string, error?: string) => {
@@ -255,10 +307,11 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       sourceListInput = parsed.data;
       if (sourceListInput.transport.kind === 'durablePush') {
         sourceListWebhookInvocationReference = readCurrentPluginWebhookInvocationReferenceV1();
-        // A durable Event producer has no Action-controlled endpoint identity.
-        // It can list sources only inside the generic worker's current claimed
-        // delivery context, which the host keeps private through this call.
-        if (!sourceListWebhookInvocationReference) {
+        // Background monitoring uses the endpoint's existing exact target.
+        // A delivery invocation still carries its private claim and may never
+        // fall back to background disclosure after that claim becomes stale.
+        if (readCurrentPluginWebhookInvocationSignalV1() !== null
+          && sourceListWebhookInvocationReference === null) {
           return failure('automation_event_adopted_definitions_unavailable');
         }
       }
@@ -292,7 +345,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
     if (currentCatalogStatus !== null) {
       let projection: ReturnType<AutomationEventAdoptedDefinitionSetV1['readPublicProjection']>;
       try {
-        projection = adoptedDefinitionSet?.readPublicProjection() ?? { kind: 'initializing' };
+        projection = adoptedDefinitionSet?.readPublicProjection({ definitions: [] }) ?? { kind: 'initializing' };
       } catch {
         return failure('automation_event_adopted_definitions_unavailable');
       }
@@ -325,12 +378,21 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       } catch {
         return failure('automation_event_adopted_definitions_unavailable');
       }
-      return result.kind === 'unavailable'
-        ? failure('automation_event_adopted_definitions_unavailable')
-        : result;
+      if (result.kind === 'unavailable') {
+        return result.retryable === false
+          ? {
+            ok: false as const,
+            errorCode: 'automation_event_adopted_definitions_unavailable',
+            error: result.conflictCode ?? 'automation_event_adopted_definitions_unavailable',
+            details: { retryable: false as const },
+          }
+          : failure('automation_event_adopted_definitions_unavailable');
+      }
+      return result;
     }
 
     const caller: AutomationEventActionHttpCallerV1 = {
+      ...(params.requesterOperation ? { requesterOperation: params.requesterOperation } : {}),
       pluginId: args.caller.pluginId,
       ...(args.caller.contributionLocalId
         ? { contributionLocalId: args.caller.contributionLocalId }
@@ -344,6 +406,21 @@ export function createAutomationEventActionExecutor(params: Readonly<{
     if (args.actionId === 'automation.event.admit') {
       admissionInput = AutomationEventAdmitInputV1Schema.safeParse(args.input);
       if (!admissionInput.success) return admissionFailure('automation_event_host_evidence_unavailable');
+      if (admissionInput.data.definitions.length === 0) {
+        if (!admissionInput.data.sourceInstanceId || !params.nativeCompletion
+          || admissionInput.data.eventRef.pluginId !== args.caller.pluginId) {
+          return admissionFailure('automation_event_host_evidence_unavailable');
+        }
+        try {
+          const notices = await admitNativeActionCompletion(params.nativeCompletion, { ...admissionInput.data,
+            sourceInstanceId: admissionInput.data.sourceInstanceId, machineId: materialization.data.machineId }, { signal });
+          return notices.length ? { ...admissionFailure('automation_event_host_evidence_unavailable'),
+            automationNotices: notices } : { results: [] };
+        } catch {
+          signal.throwIfAborted();
+          return admissionFailure('automation_event_host_evidence_unavailable');
+        }
+      }
       if (adoptedDefinitionSet === null) {
         // Exactly one watcher-scope generation-local adopted set can contain
         // the requested selectors: a trigger persists exactly one observation
@@ -367,7 +444,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
           watcherCandidates.push(candidate);
           let projection: ReturnType<AutomationEventAdoptedDefinitionSetV1['readPublicProjection']>;
           try {
-            projection = candidate.readPublicProjection();
+            projection = candidate.readPublicProjection({ definitions: admissionInput.data.definitions });
           } catch {
             return admissionFailure('automation_event_adopted_definitions_unavailable');
           }
@@ -459,8 +536,14 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         if (prepared === null) {
           return admissionFailure('automation_event_host_evidence_unavailable');
         }
+        // Preparation owns first-use adoption. Read its public projection only
+        // after that owner has acquired the source snapshot.
+        const projection = params.onCommittedObservation
+          ? adoptedDefinitionSet.readPublicProjection({ definitions: preparedInput.definitions }) : null;
+        if (projection && projection.kind !== 'available') {
+          return admissionFailure('automation_event_adopted_definitions_unavailable');
+        }
 
-        let successorAccountCurrentness: AutomationAccountCurrentnessWitnessV1 | undefined;
         while (mergedResults.length < preparedInput.definitions.length) {
           if (signal.aborted) {
             appendUnavailableTail();
@@ -468,7 +551,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
           }
           let next;
           try {
-            next = await prepared.next(successorAccountCurrentness);
+            next = await prepared.next();
           } catch {
             appendUnavailableTail();
             break;
@@ -532,7 +615,6 @@ export function createAutomationEventActionExecutor(params: Readonly<{
             appendUnavailableTail();
             break;
           }
-          successorAccountCurrentness = callResult.data.continuation.accountCurrentness;
         }
         const orderedResults = preparedGroupByPosition.map((group) => {
           const result = mergedResults[group];
@@ -544,6 +626,28 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         const result: AutomationEventAdmitResultV1 = AutomationEventAdmitResultV1Schema.parse({
           results: orderedResults,
         });
+        if (result.results.some(outcome => outcome.kind === 'refreshDefinition' && outcome.reason === 'definitionStale')) {
+          adoptedDefinitionSet.invalidate?.();
+        }
+        if (params.onCommittedObservation && projection?.kind === 'available') {
+          const definitionsBySelector = new Map(projection.definitions.map(definition =>
+            [automationEventAdmissionSelectorKey(definition), definition]));
+          const committedSources = new Set<string>();
+          for (const [index, selector] of preparedDefinitions.entries()) {
+            const outcome = mergedResults[index];
+            if (!outcome?.checkpointSafe) continue;
+            const definition = definitionsBySelector.get(automationEventAdmissionSelectorKey(selector));
+            if (!definition || outcome.kind === 'skipped') continue;
+            const sourceKey = createCanonicalJsonSigningInput({ eventRef: definition.eventRef,
+              sourceInstanceId: definition.sourceInstanceId, sourceContractVersion: definition.sourceContractVersion,
+              sourceConfig: definition.sourceConfig, observationTransport: definition.observationTransport });
+            if (committedSources.has(sourceKey)) continue;
+            committedSources.add(sourceKey);
+            await params.onCommittedObservation({ admitted: outcome.kind === 'admitted' || outcome.kind === 'rejoined',
+              caller: materialization.data, actionCaller: args.caller, definition,
+              observation: admissionInput.data, signal });
+          }
+        }
         recordCurrentPluginWebhookAutomationAdmissionResultV1({ input: admissionInput.data, result });
         return result;
       }
@@ -563,8 +667,50 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         caller,
         input: parsedStatusInput?.success ? parsedStatusInput.data : args.input,
       });
-      const result = await executeTransport('automation.event.source.status.report', request);
-      return result;
+      const key = createCanonicalJsonSigningInput({
+        caller: statusReportCallerKey(caller),
+        target: request.input.kind === 'catalogReconciliation'
+          ? request.input.scope
+          : request.input.triggerId,
+      });
+      const signature = request.input.kind === 'catalogReconciliation'
+        ? createCanonicalJsonSigningInput({
+          observedRevision: request.input.observedRevision,
+          adoptedRevision: request.input.adoptedRevision,
+          state: request.input.state,
+          nextRetryAt: request.input.nextRetryAt,
+        })
+        : request.input.observedDelta === 0 && request.input.admittedDelta === 0 && request.input.skippedDelta === 0
+          ? createCanonicalJsonSigningInput(request.input)
+          : null;
+      const publication = statusPublications.get(key) ?? { acknowledged: null, active: 0, latest: null };
+      if (signature !== null) {
+        if (publication.acknowledged === signature) return {};
+        if (publication.latest?.signature === signature) {
+          return await awaitWithAbortSignal(publication.latest.result, transportSignal);
+        }
+      }
+      // A delta or different report supersedes the earlier acknowledgement.
+      // Overlapping writes can settle in either order, so only a standalone
+      // acknowledged write can establish the next locally known status.
+      const standalone = publication.active === 0;
+      publication.acknowledged = null;
+      publication.active += 1;
+      const flight = { signature, result: executeTransport('automation.event.source.status.report', request) };
+      publication.latest = flight;
+      statusPublications.set(key, publication);
+      try {
+        const response = await flight.result;
+        if (standalone && publication.latest === flight
+          && (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== false)) {
+          publication.acknowledged = signature;
+        }
+        return response;
+      } finally {
+        if (publication.latest === flight) publication.latest = null;
+        publication.active -= 1;
+        if (publication.active === 0 && publication.acknowledged === null) statusPublications.delete(key);
+      }
     } catch (error) {
       if (args.actionId === 'automation.event.admit') {
         invalidateCurrentPluginWebhookAutomationAdmissionResultV1();

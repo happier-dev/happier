@@ -27,6 +27,7 @@ describe('shared item and group semantics', () => {
       showNavigationAccessory: true,
       keepNavigationAccessoryWithAccessory: false,
       showDivider: true,
+      multiline: true,
     })).toEqual({
       accessibilityState: { selected: true },
       tabIndex: 0,
@@ -38,6 +39,15 @@ describe('shared item and group semantics', () => {
       accessoryPlacement: 'outside',
       navigationAccessoryVisible: false,
     });
+  });
+
+  // Owner ruling 2026-11-17 23:52Z: one list-row rule for every row, sheets included: only a row of two or more lines is
+  // ruled, even where its group asks for a divider.
+  it('draws a sheet row divider only under a row of two or more lines', () => {
+    const divider = (multiline: boolean | undefined) => resolveHappierItemBehavior({
+      hasPrimaryAction: true, showDivider: true, ...(multiline === undefined ? {} : { multiline }),
+    }).dividerVisible;
+    expect([divider(true), divider(false), divider(undefined)]).toEqual([true, false, false]);
   });
 
   it('projects one accessibility state for core and public rows', () => {
@@ -92,6 +102,16 @@ describe('shared item and group semantics', () => {
     })).toBe(1);
   });
 
+  it('uses a viewport page target, skips disabled rows and clamps at the ends', () => {
+    const entries = Array.from({ length: 9 }, (_, index) => ({ disabled: index === 5 || index === 8 }));
+    const navigation = { entries, currentIndex: 1, rtl: false };
+    expect(resolveHappierRovingSelection({ ...navigation, key: 'PageDown', pageTargetIndex: 5 })).toBe(6);
+    expect(resolveHappierRovingSelection({ ...navigation, key: 'PageDown', pageTargetIndex: 8 })).toBe(7);
+    expect(resolveHappierRovingSelection({ ...navigation, currentIndex: 7, key: 'PageDown', pageTargetIndex: 8 })).toBe(7);
+    expect(resolveHappierRovingSelection({ ...navigation, currentIndex: 7, key: 'PageUp', pageTargetIndex: 5 })).toBe(4);
+    expect(resolveHappierRovingSelection({ ...navigation, key: 'PageDown' })).toBeNull();
+  });
+
   it('enters a combobox list with no active row from its ends, and leaves a plain list key unclaimed', () => {
     // A combobox's active descendant may be none (the input owns focus): Down enters at the first
     // enabled row, Up at the last. A list whose focus is always on a row claims nothing from "none".
@@ -116,6 +136,11 @@ describe('shared item and group semantics', () => {
       entries: [{ disabled: true }],
       selectedIndex: -1,
     })).toBeNull();
+    // An all-selectable collection passes its count: the same rule without an entry inventory.
+    expect(resolveHappierRovingTabStop({ entries: { selectableCount: 3 }, selectedIndex: 2 })).toBe(2);
+    expect(resolveHappierRovingTabStop({ entries: { selectableCount: 3 }, selectedIndex: -1 })).toBe(0);
+    expect(resolveHappierRovingTabStop({ entries: { selectableCount: 3 }, selectedIndex: 3 })).toBe(0);
+    expect(resolveHappierRovingTabStop({ entries: { selectableCount: 0 }, selectedIndex: -1 })).toBeNull();
   });
 
   it('encodes sectioned cell identity so no composed virtualizer cell key collides', () => {

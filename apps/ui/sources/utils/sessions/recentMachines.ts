@@ -37,3 +37,21 @@ export function getRecentMachinesFromSessions(params: {
         .sort((a, b) => b.timestamp - a.timestamp)
         .map((item) => item.machine);
 }
+
+export function orderMachinesByRecentIds(
+    machines: Machine[],
+    recentMachineIds: readonly string[] | null | undefined,
+): Machine[] {
+    if (!recentMachineIds || recentMachineIds.length === 0 || machines.length === 0) return [];
+    const byId = new Map(machines.map((m) => [m.id, m] as const));
+    const ordered: Machine[] = [];
+    const seen = new Set<string>();
+    for (const machineId of recentMachineIds) {
+        if (!machineId || seen.has(machineId)) continue;
+        const machine = byId.get(machineId);
+        if (!machine) continue;
+        seen.add(machineId);
+        ordered.push(machine);
+    }
+    return ordered;
+}

@@ -1,7 +1,13 @@
+import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { buildPromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { readApprovalProfileCatalogInvalidation, type ApprovalProfileCatalogInvalidation } from '@/settings/profiles/hydrateProfileCatalog';
 import { createAccountEncryptionCurrentnessObservation, projectAccountEncryptionIdentity, sameAccountEncryptionIdentity,
-    waitForAccountEncryptionObservation, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
+    waitForAccountEncryptionObservation, type AccountE2eeCustody, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { readAccountE2eeCustodyForToken } from '@/persistence';
+import { admitCliReportedAccountMode } from './accountModeAdmission';
 import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
-import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionSupervisor, type ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
+import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionState, type ManagedConnectionSupervisor, type ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { fetchAccountEncryptionCurrentnessFromServer, AccountEncryptionCurrentnessUnavailableError } from './accountEncryptionCurrentness';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
@@ -9,15 +15,28 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { logger } from '@/ui/logger';
 import { DEFAULT_ACCOUNT_CHANGES_PAGE_LIMIT, fetchChanges } from '@/api/changes';
 import { readSessionFollowChangeHintV1, readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
-import { readConnectedServicesAccountChangeV1, readProviderAccountUsageRefreshRecordIdV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1 } from '@happier-dev/protocol/changes';
+import { isChangesPageFull, readConnectedServicesAccountChangeV1, readProviderAccountUsageRefreshRecordIdV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1,
+    type ChangeEntry } from '@happier-dev/protocol/changes';
 import { parseConnectedAccountCatalogPhysicalKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { RunFollowOriginalV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, readAccountIdentitiesChangeV1 } from '@happier-dev/protocol/changes';
+import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
+import { fetchPendingSessionFollowReceivers } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 
 export type RunFollowAvailability = Extract<RunFollowOriginalV1['source'], { kind: 'execution_run' }>
     | Readonly<{ kind: 'reconnected' }> | Readonly<{ kind: 'machine'; machineId: string }>;
 export type RequesterSessionFollowRuleInvalidation = Readonly<{ full: true; continuityReset?: true }>;
+/** Access invalidations only; current admission remains with the Environment read owner. */
+export type RequesterEnvironmentAccessObservation =
+    | Readonly<{ kind: 'changes'; environmentIds: readonly string[] }>
+    | Readonly<{ kind: 'reset' }>
+    | Readonly<{ kind: 'retired' }>;
 
 type Scope = Readonly<{ accountId: string; token: string; serverBaseUrl: string; signal?: AbortSignal }>;
+type FollowSourceListener = (sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) => void;
+type FollowReceiverRecovery = Readonly<{ machineId: string; installationId: string; getBoundSessionId: () => string | null }>;
 export type RequesterAccountSettingsObservation = Readonly<
     { kind: 'settings'; update: unknown } | { kind: 'hint'; version: unknown }
     | { kind: 'reconnected' } | { kind: 'disconnected' }
@@ -33,21 +52,59 @@ export type RequesterSessionInventoryObservation =
     | Readonly<{ kind: 'changes'; sessionIds: readonly string[]; reset: boolean }>
     | Readonly<{ kind: 'connected' | 'disconnected' | 'currentness' | 'unavailable' }>
     | Readonly<{ kind: 'activity'; id: string; active: boolean; activeAt: number }>;
+type WitnessReadOptions = Readonly<{ requireLiveObservation?: true; refresh?: true; waitForReconnect?: true }>;
+export type ReadHomeSessionDefaults = (
+    homeId: string, readSigned: (signal: AbortSignal) => Promise<HomeSessionDefaultsProjectionV1>, signal?: AbortSignal,
+) => Promise<HomeSessionDefaultsProjectionV1>;
+const isHomeSessionDefaultsChange = (entityId: string) =>
+    entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 || entityId === 'self';
+
+const launchCatalogKeys = {
+    mcp: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1,
+    skillRules: buildPromptLibraryPhysicalKeyV1('skill-rules'),
+} as const;
+export type RequesterLaunchCatalog = keyof typeof launchCatalogKeys;
+type CaptureLaunchCatalogRead = (catalog: RequesterLaunchCatalog) => (() => boolean) | undefined;
+
 type Observation = Readonly<{
+    readHomeSessionDefaults: ReadHomeSessionDefaults;
+    captureLaunchCatalogRead: CaptureLaunchCatalogRead;
+    subscribeWitness(listener: (witness: AccountEncryptionCurrentnessResponse | null) => void, onRetired?: () => void): () => void;
     read(signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true }>): Promise<AccountEncryptionIdentity>;
+    readWitness(signal?: AbortSignal, options?: WitnessReadOptions): Promise<AccountEncryptionCurrentnessResponse>;
     isCurrent(expected: AccountEncryptionIdentity): boolean;
     subscribeAccountSettings(listener: (event: RequesterAccountSettingsObservation) => void): () => void;
+    subscribeApprovalProfiles(listener: (change: ApprovalProfileCatalogInvalidation) => void, isDemanded: () => boolean): () => void;
     subscribeSessionFollowRules(listener: (change?: RequesterSessionFollowRuleInvalidation) => void): () => void;
     subscribeRunFollowAvailability(listener: (change: RunFollowAvailability) => void): () => void;
     subscribeConnectedAccounts(listener: (event: RequesterConnectedAccountObservation) => void): () => void;
+    hasCurrentConnectedAccountChangesObserver(): boolean;
     /** Exact Session invalidation; null rebuilds demanded ranges after a gap/reconnect. */
-    subscribeSessionFollowSources(listener: (sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) => void): () => void;
+    subscribeSessionFollowSources(listener: FollowSourceListener, receiverRecovery?: FollowReceiverRecovery): () => void;
     subscribeSessionInventory(listener: (event: RequesterSessionInventoryObservation) => void): () => void;
+    subscribeEnvironmentAccess(listener: (event: RequesterEnvironmentAccessObservation) => void): () => void;
+    /**
+     * A same-process reader of this exact Account feed (the Machine catch-up) becomes its feed owner:
+     * while attached, Account wakes no longer trigger this observer's own `/v2/changes` read; the owner
+     * hands each fully consumed page to `consumeOwnedFeedPage` instead. Every other trigger (connect,
+     * new demand, currentness change, a page that does not continue this cursor) still reads itself.
+     */
+    attachFeedOwner(): () => void;
+    consumeOwnedFeedPage(page: OwnedFeedPage): void;
     dispose(): Promise<void>;
 }>;
-type SharedObservation = Observation & {
+/** One fully consumed page of the Account feed, in cursor order (`after` → `nextCursor`). */
+export type OwnedFeedPage = Readonly<{ after: number; changes: readonly ChangeEntry[]; nextCursor: number }>;
+type FollowPageEffects = {
+    recoveringReceivers: boolean; sessionIds: Set<string> | null; environmentIds: Set<string>;
+    resetEnvironmentAccess: boolean; environmentAccessRetired: boolean; resetInventory: boolean; inventoryUnavailable: boolean;
+};
+type SharedObservation = Omit<Observation, 'readHomeSessionDefaults' | 'captureLaunchCatalogRead'> & {
+    readHomeSessionDefaults(token: string, ...args: Parameters<ReadHomeSessionDefaults>): ReturnType<ReadHomeSessionDefaults>;
+    captureLaunchCatalogRead(token: string, catalog: RequesterLaunchCatalog): ReturnType<CaptureLaunchCatalogRead>;
     scope: Readonly<{ accountId: string; serverBaseUrl: string }>;
     references: Map<string, { count: number }>;
+    peek(): AccountEncryptionIdentity | null;
     releaseCredential(token: string): Promise<void>;
 };
 
@@ -55,6 +112,62 @@ type SharedObservation = Observation & {
 // It stores a fact, never credentials selected by Account id or invocation authorization.
 const observations = new Map<string, SharedObservation>();
 const scopeKey = (scope: Scope) => JSON.stringify([normalizeServerHttpBaseUrl(scope.serverBaseUrl), scope.accountId]);
+
+type ConnectedCurrentnessHolder = Readonly<{
+    accountId: string;
+    token: string;
+    serverBaseUrl: string;
+    held: CredentialAccountEncryptionCurrentness;
+    canRefresh: boolean;
+}>;
+// Same-process connected Account sockets (such as a live Session host's user
+// socket) push identity changes without opening a duplicate observer socket.
+// Borrowing stays bound to exact (normalized serverBaseUrl, token) and ends
+// immediately on disconnect, dispose, or unregister.
+const connectedCurrentnessHolders = new Map<string, Set<ConnectedCurrentnessHolder>>();
+const connectedCurrentnessKey = (serverBaseUrl: string, token: string) =>
+    `${normalizeServerHttpBaseUrl(serverBaseUrl)}\0${token}`;
+
+export function registerConnectedAccountEncryptionCurrentness(
+    scope: Readonly<{ accountId: string; token: string; serverBaseUrl: string }>,
+    held: CredentialAccountEncryptionCurrentness,
+    options?: Readonly<{ pushOnly?: true }>,
+): () => void {
+    const serverBaseUrl = normalizeServerHttpBaseUrl(scope.serverBaseUrl);
+    const key = connectedCurrentnessKey(serverBaseUrl, scope.token);
+    const entry: ConnectedCurrentnessHolder = {
+        accountId: scope.accountId, token: scope.token, serverBaseUrl, held, canRefresh: !options?.pushOnly,
+    };
+    let entries = connectedCurrentnessHolders.get(key);
+    if (!entries) {
+        entries = new Set();
+        connectedCurrentnessHolders.set(key, entries);
+    }
+    entries.add(entry);
+    let active = true;
+    return () => {
+        if (!active) return;
+        active = false;
+        const current = connectedCurrentnessHolders.get(key);
+        if (!current) return;
+        current.delete(entry);
+        if (current.size === 0) connectedCurrentnessHolders.delete(key);
+    };
+}
+
+function admittedConnectedCurrentness(
+    scope: Readonly<{ accountId?: string; token: string; serverBaseUrl: string }>,
+    options?: Readonly<{ refresh?: true }>,
+): CredentialAccountEncryptionCurrentness | undefined {
+    const entries = connectedCurrentnessHolders.get(connectedCurrentnessKey(scope.serverBaseUrl, scope.token));
+    if (!entries) return undefined;
+    for (const entry of entries) {
+        if (scope.accountId !== undefined && entry.accountId !== scope.accountId) continue;
+        if (options?.refresh && !entry.canRefresh) continue;
+        if (entry.held.getDiagnosticState().connected) return entry.held;
+    }
+    return undefined;
+}
 
 function admittedObservation(scope: Readonly<{ accountId?: string; token: string; serverBaseUrl: string }>): SharedObservation | undefined {
     const accountId = scope.accountId ?? readAccountIdFromToken(scope.token);
@@ -70,11 +183,11 @@ function admittedObservation(scope: Readonly<{ accountId?: string; token: string
     return undefined;
 }
 
-async function readAdmittedObservation(observed: SharedObservation, scope: Readonly<{
+async function readAdmittedObservation<T>(observed: SharedObservation, scope: Readonly<{
     accountId?: string; token: string; serverBaseUrl: string; signal?: AbortSignal;
-}>): Promise<AccountEncryptionIdentity> {
+}>, read: () => Promise<T>): Promise<T> {
     const credentialReference = observed.references.get(scope.token);
-    const identity = await observed.read(scope.signal);
+    const identity = await read();
     // A surviving peer (or a newly admitted reference for the same token)
     // cannot extend this borrower's captured credential-reference lifetime.
     if (scope.signal?.aborted) throw scope.signal.reason ?? new AccountEncryptionCurrentnessUnavailableError();
@@ -90,27 +203,135 @@ export function readObservedAccountEncryptionCurrentness(scope: Readonly<{
     token: string; serverBaseUrl: string; signal?: AbortSignal;
 }>): Promise<AccountEncryptionIdentity> | null {
     const observed = admittedObservation(scope);
-    return observed ? readAdmittedObservation(observed, scope) : null;
+    if (observed) return readAdmittedObservation(observed, scope, () => observed.read(scope.signal));
+    const connectedHeld = admittedConnectedCurrentness(scope);
+    return connectedHeld ? connectedHeld.read(scope.signal) : null;
+}
+
+/** Borrow the existing live fact through the authenticated credential without initiating a read. */
+export function peekObservedAccountEncryptionCurrentness(scope: Readonly<{
+    token: string; serverBaseUrl: string;
+}>): AccountEncryptionIdentity | null {
+    return admittedObservation(scope)?.peek() ?? admittedConnectedCurrentness(scope)?.peek() ?? null;
+}
+
+/** Full retained response for consumers already inside this exact Account/Home admission. */
+export function readObservedAccountEncryptionCurrentnessWitness(scope: Readonly<{
+    token: string; serverBaseUrl: string; signal?: AbortSignal;
+}>, options?: Readonly<{ refresh?: true }>): Promise<AccountEncryptionCurrentnessResponse> | null {
+    const observed = admittedObservation(scope);
+    if (observed) return readAdmittedObservation(observed, scope, () => observed.readWitness(scope.signal, options));
+    const connectedHeld = admittedConnectedCurrentness(scope, options);
+    return connectedHeld ? connectedHeld.readWitness(scope.signal, options) : null;
+}
+
+/**
+ * The currentness state for one Account credential on an Account update
+ * transport. This computer's custody for the bearer is read from creation
+ * (fail closed until then) and again beside every fresh HTTP read; the
+ * transport feeds `connected`/`disconnected`/`update` (pushed identity changes).
+ */
+export function createCredentialAccountEncryptionCurrentness(input: Readonly<{
+    accountId: string; serverBaseUrl: string; readToken: () => string;
+}>) {
+    let accountE2eeCustody: AccountE2eeCustody = 'active';
+    const readCustody = () => readAccountE2eeCustodyForToken(input.readToken()).then(custody => { accountE2eeCustody = custody; });
+    void readCustody();
+    return createAccountEncryptionCurrentnessObservation({
+        accountId: input.accountId,
+        accountE2eeCustody: () => accountE2eeCustody,
+        readFresh: async signal => (await Promise.all([readCustody(),
+            fetchAccountEncryptionCurrentnessFromServer({ token: input.readToken(), serverBaseUrl: input.serverBaseUrl, signal })]))[1],
+        unavailable: () => new AccountEncryptionCurrentnessUnavailableError(),
+    });
+}
+export type CredentialAccountEncryptionCurrentness = ReturnType<typeof createCredentialAccountEncryptionCurrentness>;
+
+function canBorrowAccountCurrentness(token: string, headers?: Readonly<Record<string, string>>): boolean {
+    if (!headers) return true;
+    return Object.entries(headers).find(([key]) => key.toLowerCase() === 'authorization')?.[1] === `Bearer ${token}`;
+}
+
+/**
+ * The Account encryption currentness read rule (one owner, two usages):
+ *
+ * - `read`: read-only consumers that open content the Home already stored
+ *   (Session snapshot syncs and other display reads) reuse the held
+ *   observation witness when this exact credential and Home hold one, and read
+ *   fresh only when none is held. The held witness preserves the security
+ *   contract these reads need: every fresh read and every pushed update is
+ *   admitted against this device's custody (a Home-reported E2EE→plain
+ *   downgrade is refused), a pushed identity change (mode or key fingerprint)
+ *   invalidates it before any later read, and disconnects retire it. A read
+ *   therefore never opens content under a mode or key the Home has retired.
+ * - Writes and seals keep `fetchAccountEncryptionCurrentness`: their exact
+ *   witness must carry the Account-wide cursor, which an observation cannot
+ *   supply (a claim advances that cursor before its socket wake).
+ */
+export async function readAccountEncryptionCurrentnessForRead(
+    params: Parameters<typeof fetchAccountEncryptionCurrentnessFromServer>[0] & Readonly<{
+        /** The caller's own connected Account update transport state for this exact credential. */
+        held?: CredentialAccountEncryptionCurrentness | null;
+    }>,
+): Promise<AccountEncryptionCurrentnessResponse> {
+    const { held, ...read } = params;
+    const serverBaseUrl = read.serverBaseUrl ?? resolveServerHttpBaseUrl();
+    if (!read.request && canBorrowAccountCurrentness(read.token, read.authorizationHeaders)) {
+        const observed = readObservedAccountEncryptionCurrentnessWitness({ token: read.token, serverBaseUrl, signal: read.signal });
+        const borrowed = observed ?? (held?.getDiagnosticState().connected ? held.readWitness(read.signal) : null);
+        if (borrowed) {
+            const witness = await borrowed;
+            if (read.credentials) await admitCliReportedAccountMode(witness.mode, read.credentials);
+            return witness;
+        }
+    }
+    return await fetchAccountEncryptionCurrentnessFromServer({ ...read, serverBaseUrl });
 }
 
 export function sameRequesterAccountEncryptionCurrentness(a: AccountEncryptionIdentity, b: AccountEncryptionIdentity): boolean {
     return sameAccountEncryptionIdentity(a, b);
 }
 
-/** Encryption identity only; exact Account cursor/Settings witnesses still use fresh HTTP. */
-export async function readRequesterAccountEncryptionCurrentness(scope: Readonly<{
+type RequesterCurrentnessReadScope = Readonly<{
     accountId?: string; token: string; serverBaseUrl?: string; signal?: AbortSignal;
     authorizationHeaders?: Readonly<Record<string, string>>;
-}>): Promise<AccountEncryptionIdentity> {
+    /** This finite operation independently authenticated and admitted the exact credential. */
+    retainCredentialReference?: true;
+}>;
+
+/** Encryption identity only; exact Account cursor/Settings witnesses still use fresh HTTP. */
+export function readRequesterAccountEncryptionCurrentness(scope: RequesterCurrentnessReadScope): Promise<AccountEncryptionIdentity>;
+/** Keep a borrowed identity current through its consumer; fresh HTTP is independent of other holders. */
+export function readRequesterAccountEncryptionCurrentness<T>(scope: RequesterCurrentnessReadScope,
+    consume: (currentness: AccountEncryptionIdentity) => Promise<T>): Promise<T>;
+export async function readRequesterAccountEncryptionCurrentness<T>(scope: RequesterCurrentnessReadScope,
+    consume?: (currentness: AccountEncryptionIdentity) => Promise<T>): Promise<AccountEncryptionIdentity | T> {
     const serverBaseUrl = scope.serverBaseUrl ?? resolveServerHttpBaseUrl();
-    const suppliedAuthorization = scope.authorizationHeaders
-        ? Object.entries(scope.authorizationHeaders).find(([key]) => key.toLowerCase() === 'authorization')?.[1]
-        : null;
     // A signed Action request must retain its own fresh authenticated transport.
-    const observed = !scope.authorizationHeaders || suppliedAuthorization === `Bearer ${scope.token}`
-        ? admittedObservation({ ...scope, serverBaseUrl }) : undefined;
-    return observed ? await readAdmittedObservation(observed, { ...scope, serverBaseUrl })
-        : projectAccountEncryptionIdentity(await fetchAccountEncryptionCurrentnessFromServer({ ...scope, serverBaseUrl }));
+    const canBorrowObserved = canBorrowAccountCurrentness(scope.token, scope.authorizationHeaders);
+    const observed = canBorrowObserved ? admittedObservation({ ...scope, serverBaseUrl }) : undefined;
+    const connectedHeld = !observed && canBorrowObserved
+        ? admittedConnectedCurrentness({ ...scope, serverBaseUrl }) : undefined;
+    const read = async () => {
+        const currentness = observed ? await observed.read(scope.signal)
+            : connectedHeld ? await connectedHeld.read(scope.signal)
+                : projectAccountEncryptionIdentity(await fetchAccountEncryptionCurrentnessFromServer({ ...scope, serverBaseUrl }));
+        if (!consume) return currentness;
+        const result = await consume(currentness);
+        if (observed && !observed.isCurrent(currentness)) throw new AccountEncryptionCurrentnessUnavailableError();
+        if (connectedHeld && (!connectedHeld.getDiagnosticState().connected || !connectedHeld.isCurrent(currentness))) {
+            throw new AccountEncryptionCurrentnessUnavailableError();
+        }
+        return result;
+    };
+    if (!observed) return await read();
+    const retained = scope.retainCredentialReference
+        ? acquireRequesterAccountEncryptionCurrentness({ ...observed.scope, token: scope.token }) : undefined;
+    try {
+        return await readAdmittedObservation(observed, { ...scope, serverBaseUrl }, read);
+    } finally {
+        await retained?.dispose();
+    }
 }
 
 /** A synchronous fence after distinct Machine/Home awaits, without another HTTP read. */
@@ -119,6 +340,16 @@ export function isRequesterAccountEncryptionCurrentnessObserved(scope: Scope, ex
 }
 
 /** One exact Account/Home observation shared by live finite and Session custody. */
+/** The incumbent follow readers consume Account, Session and Share rows. */
+const FOLLOW_CHANGE_KINDS: ReadonlySet<string> = new Set(['account', 'session', 'share']);
+
+function isAccountWakeOutsideFollowKinds(body: unknown, machineAvailabilityDemanded: boolean, approvalProfilesDemanded: boolean): boolean {
+    const kinds = body && typeof body === 'object' && 'changeKinds' in body ? body.changeKinds : undefined;
+    return Array.isArray(kinds) && kinds.length > 0 && kinds.every(kind => typeof kind === 'string'
+        && !FOLLOW_CHANGE_KINDS.has(kind) && !(machineAvailabilityDemanded && kind === 'machine')
+        && !(approvalProfilesDemanded && kind === 'artifact'));
+}
+
 export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Observation {
     const key = scopeKey(scope);
     let shared = observations.get(key);
@@ -134,12 +365,34 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
     let released = false;
     const subscriptions = new Set<() => void>();
     return {
+        readHomeSessionDefaults: (homeId, readSigned, signal) =>
+            owned.readHomeSessionDefaults(scope.token, homeId, readSigned,
+                signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal),
+        captureLaunchCatalogRead(catalog) {
+            const captured = !released && owned.captureLaunchCatalogRead(scope.token, catalog);
+            return captured ? () => !released && captured() : undefined;
+        },
         read: (signal, options) => released ? Promise.reject(new AccountEncryptionCurrentnessUnavailableError())
             : owned.read(signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal, options),
+        readWitness: (signal, options) => released ? Promise.reject(new AccountEncryptionCurrentnessUnavailableError())
+            : owned.readWitness(signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal, options),
         isCurrent: expected => !released && owned.isCurrent(expected),
+        subscribeWitness(listener, onRetired) {
+            if (released) throw new AccountEncryptionCurrentnessUnavailableError();
+            const detach = owned.subscribeWitness(listener);
+            const retire = () => { detach(); onRetired?.(); };
+            subscriptions.add(retire);
+            return () => { subscriptions.delete(retire); detach(); };
+        },
         subscribeAccountSettings(listener) {
             if (released) throw new AccountEncryptionCurrentnessUnavailableError();
             const release = owned.subscribeAccountSettings(listener);
+            subscriptions.add(release);
+            return () => { subscriptions.delete(release); release(); };
+        },
+        subscribeApprovalProfiles(listener, isDemanded) {
+            if (released) throw new AccountEncryptionCurrentnessUnavailableError();
+            const release = owned.subscribeApprovalProfiles(listener, isDemanded);
             subscriptions.add(release);
             return () => { subscriptions.delete(release); release(); };
         },
@@ -155,9 +408,9 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
             subscriptions.add(release);
             return () => { subscriptions.delete(release); release(); };
         },
-        subscribeSessionFollowSources(listener) {
+        subscribeSessionFollowSources(listener, receiverRecovery) {
             if (released) throw new AccountEncryptionCurrentnessUnavailableError();
-            const release = owned.subscribeSessionFollowSources(listener);
+            const release = owned.subscribeSessionFollowSources(listener, receiverRecovery);
             subscriptions.add(release);
             return () => { subscriptions.delete(release); release(); };
         },
@@ -172,6 +425,21 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
             const release = owned.subscribeConnectedAccounts(listener);
             subscriptions.add(release);
             return () => { subscriptions.delete(release); release(); };
+        },
+        hasCurrentConnectedAccountChangesObserver: () => !released && owned.hasCurrentConnectedAccountChangesObserver(),
+        attachFeedOwner() {
+            if (released) throw new AccountEncryptionCurrentnessUnavailableError();
+            const detach = owned.attachFeedOwner();
+            subscriptions.add(detach);
+            return () => { subscriptions.delete(detach); detach(); };
+        },
+        consumeOwnedFeedPage: page => { if (!released) owned.consumeOwnedFeedPage(page); },
+        subscribeEnvironmentAccess(listener) {
+            if (released) throw new AccountEncryptionCurrentnessUnavailableError();
+            const release = owned.subscribeEnvironmentAccess(listener);
+            const retire = () => { listener({ kind: 'retired' }); release(); };
+            subscriptions.add(retire);
+            return () => { subscriptions.delete(retire); release(); };
         },
         async dispose() {
             if (released) return;
@@ -202,47 +470,189 @@ function createObservation(scope: Scope): SharedObservation {
     let hasConnected = false;
     let disposed = false;
     let unsupported = false;
-    const currentness = createAccountEncryptionCurrentnessObservation({
-        accountId: scope.accountId,
-        readFresh: signal => fetchAccountEncryptionCurrentnessFromServer({ token: activeToken,
-            serverBaseUrl: scope.serverBaseUrl, signal }),
-        unavailable: () => new AccountEncryptionCurrentnessUnavailableError(),
-    });
+    const currentness = createCredentialAccountEncryptionCurrentness({ accountId: scope.accountId,
+        serverBaseUrl: scope.serverBaseUrl, readToken: () => activeToken });
     let supervisor: ManagedConnectionSupervisor | undefined;
+    const connectionWaiters = new Set<(state: ManagedConnectionState) => void>();
     const settingsListeners = new Set<(event: RequesterAccountSettingsObservation) => void>();
+    const approvalProfileListeners = new Map<(change: ApprovalProfileCatalogInvalidation) => void, () => boolean>();
+    const publishApprovalProfiles = (change: ApprovalProfileCatalogInvalidation) => {
+        for (const [listener, isDemanded] of approvalProfileListeners) if (isDemanded()) listener(change);
+    };
     let settingsEvent: RequesterAccountSettingsObservation | null = null;
     const followListeners = new Set<(change?: RequesterSessionFollowRuleInvalidation) => void>();
     const runAvailabilityListeners = new Set<(change: RunFollowAvailability) => void>();
     const publishRunAvailability = (change: RunFollowAvailability) => {
         for (const listener of runAvailabilityListeners) listener(change);
     };
-    const sourceListeners = new Set<(sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) => void>();
+    const sourceListeners = new Map<FollowSourceListener, FollowReceiverRecovery | undefined>();
     const connectedAccountListeners = new Set<(event: RequesterConnectedAccountObservation) => void>();
     const inventoryListeners = new Set<(event: RequesterSessionInventoryObservation) => void>();
+    const environmentAccessListeners = new Set<(event: RequesterEnvironmentAccessObservation) => void>();
+    const publishEnvironmentAccess = (event: RequesterEnvironmentAccessObservation) => {
+        for (const listener of environmentAccessListeners) listener(event);
+    };
     const publishInventory = (event: RequesterSessionInventoryObservation) => {
         for (const listener of inventoryListeners) listener(event);
     };
     let followCursor = 0;
     let followCursorAcknowledged = false;
+    let feedOwners = 0;
     let followSyncRequested = false;
     let followRequestedCursor: number | undefined;
     let followSyncPending: Promise<void> | null = null;
+    const launchCatalogRevision = { mcp: 0, skillRules: 0 };
+    let launchCatalogWake: number | undefined;
+    const invalidateLaunchCatalogs = (entityIds?: readonly string[]) => {
+        for (const kind of ['mcp', 'skillRules'] as const) {
+            if (!entityIds?.length || entityIds.includes(launchCatalogKeys[kind])) launchCatalogRevision[kind]++;
+        }
+    };
+    let homeDefaults: Readonly<{ homeId: string; value: HomeSessionDefaultsProjectionV1 }> | undefined;
+    let homeDefaultsRevision = 0;
+    let homeDefaultsWake: number | undefined;
+    const invalidateHomeDefaults = () => { homeDefaults = undefined; homeDefaultsRevision++; };
     const publishFollow = (continuityReset?: true) => {
         for (const listener of followListeners) listener({ full: true, ...(continuityReset ? { continuityReset } : {}) });
     };
-    const publishSource = (sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) => {
-        for (const listener of sourceListeners) listener(sourceSessionId, receiver, availabilityChanged, sourceChanged);
+    const publishSource = (sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false,
+        recovering = false) => {
+        for (const [listener, recovery] of sourceListeners) {
+            // Cache invalidation remains broad; bound receiver work comes from
+            // the same Account pending-work owner used by the installed daemon.
+            if (recovery && (sourceSessionId === null || recovering)) continue;
+            listener(sourceSessionId, receiver, availabilityChanged, sourceChanged);
+        }
+    };
+    const recoverFollowReceivers = async (token: string, signal: AbortSignal, current: () => boolean) => {
+        const groups = new Map<string, { machineId: string; installationId: string; receivers: Map<string, FollowSourceListener[]> }>();
+        for (const [listener, recovery] of sourceListeners) {
+            const sessionId = recovery?.getBoundSessionId();
+            if (!recovery || !sessionId) continue;
+            const key = JSON.stringify([recovery.machineId, recovery.installationId]);
+            let group = groups.get(key);
+            if (!group) {
+                group = { machineId: recovery.machineId, installationId: recovery.installationId, receivers: new Map() };
+                groups.set(key, group);
+            }
+            group.receivers.set(sessionId, [...(group.receivers.get(sessionId) ?? []), listener]);
+        }
+        await Promise.all([...groups.values()].map(async group => {
+            const pending = await runWithServerHttpBaseUrl(scope.serverBaseUrl, () => fetchPendingSessionFollowReceivers({
+                token, machineId: group.machineId, installationId: group.installationId, signal, reason: 'receiver-recovery',
+            }));
+            if (!current()) return;
+            if (pending && 'failure' in pending) logger.warn('Requester pending Follow recovery unavailable; source custody retained', {
+                failure: pending.failure,
+            });
+            if (!pending?.ok) return;
+            for (const sessionId of pending.sessionIds) {
+                for (const listener of group.receivers.get(sessionId) ?? []) {
+                    if (sourceListeners.has(listener)) listener(sessionId, true);
+                }
+            }
+        }));
     };
     const publishConnectedAccounts = (event: RequesterConnectedAccountObservation) => {
         for (const listener of connectedAccountListeners) listener(event);
     };
+    const hasApprovalProfileDemand = () => {
+        for (const isDemanded of approvalProfileListeners.values()) if (isDemanded()) return true;
+        return false;
+    };
     const hasFollowDemand = () => followListeners.size > 0 || sourceListeners.size > 0 || connectedAccountListeners.size > 0
-        || inventoryListeners.size > 0;
+        || inventoryListeners.size > 0 || environmentAccessListeners.size > 0 || runAvailabilityListeners.size > 0
+        || hasApprovalProfileDemand();
     const publishSettings = (event: RequesterAccountSettingsObservation) => {
-        settingsEvent = event;
+        // Reconnect invalidates existing publications. A newly admitted holder
+        // already bootstrapped Settings after its fresh witness and must not
+        // recover again from a replayed connection edge.
+        settingsEvent = event.kind === 'reconnected' ? null : event;
         for (const listener of settingsListeners) listener(event);
     };
-    const invalidate = () => { lifetime.abort(); lifetime = new AbortController(); followCursorAcknowledged = false; currentness.invalidate(); };
+    const invalidate = () => {
+        lifetime.abort();
+        lifetime = new AbortController();
+        followCursorAcknowledged = false;
+        homeDefaultsWake = undefined;
+        invalidateHomeDefaults();
+        launchCatalogWake = undefined;
+        invalidateLaunchCatalogs();
+        currentness.invalidate();
+    };
+    /** One classification of a consumed Account feed page for every follow reader. */
+    const classifyFollowPage = (changes: readonly ChangeEntry[], page: FollowPageEffects) => {
+        const approvalProfiles = readApprovalProfileCatalogInvalidation(changes);
+        if (approvalProfiles) publishApprovalProfiles(approvalProfiles);
+        if (changes.some(change => change.kind === 'account'
+            && readSessionFollowChangeHintV1(change.hint) !== null)) publishFollow();
+        for (const change of changes) {
+            if (change.kind === 'account' && isHomeSessionDefaultsChange(change.entityId)
+                && (homeDefaultsWake === undefined || change.cursor > homeDefaultsWake)) invalidateHomeDefaults();
+            if (change.kind === 'account') {
+                invalidateLaunchCatalogs([change.entityId]);
+            }
+            if (change.kind === 'machine') publishRunAvailability({ kind: 'machine', machineId: change.entityId });
+            if (environmentAccessListeners.size > 0) {
+                const deployment = readDeploymentAccountChangeV1(change);
+                if (deployment && deployment.deploymentId === undefined) page.environmentIds.add(deployment.environmentId);
+                if (readAccountIdentitiesChangeV1(change) || change.kind === 'account'
+                    && (change.entityId === PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1
+                        || change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
+                        || change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)) {
+                    page.resetEnvironmentAccess = true;
+                }
+            }
+            const receiver = readSessionFollowReceiverChangeV1(change);
+            if (receiver !== null) publishSource(receiver, true, undefined, undefined, page.recoveringReceivers);
+            if (change.kind === 'session') {
+                const availabilityChanged = readSessionFollowReceiverAvailabilityChangedV1(change, followCursor);
+                const sourceChanged = readSessionFollowSourceChangedV1(change, followCursor);
+                // An older server can classify a metadata write as
+                // non-source without qualifying receiver availability.
+                // Preserve that distinction for bounded own-receiver recovery.
+                if (availabilityChanged !== false || sourceChanged) {
+                    publishSource(change.entityId, undefined, availabilityChanged, sourceChanged ? undefined : false, page.recoveringReceivers);
+                }
+                page.sessionIds?.add(change.entityId);
+            }
+        }
+        page.resetInventory ||= inventoryListeners.size > 0 && changes.some(change => change.kind === 'share'
+            || change.kind === 'account' && change.entityId === 'teams');
+        const quotaRefreshRecordIds = changes.flatMap(change => {
+            const recordId = readProviderAccountUsageRefreshRecordIdV1(change);
+            return recordId ? [recordId] : [];
+        });
+        const serviceChanges = changes.flatMap(change => {
+            const scope = readConnectedServicesAccountChangeV1(change);
+            return scope ? [scope] : [];
+        });
+        const hasCatalogChange = changes.some(change => change.kind === 'account'
+            && parseConnectedAccountCatalogPhysicalKeyV1(change.entityId) !== null);
+        const hasConnectedAccountChange = hasCatalogChange || serviceChanges.length > 0;
+        const services = !hasCatalogChange && serviceChanges.length > 0 && serviceChanges.every(change => change.scope === 'service')
+            ? serviceChanges.flatMap(change => change.scope === 'service' ? [change.ref] : [])
+            : undefined;
+        if (quotaRefreshRecordIds.length || hasConnectedAccountChange) {
+            publishConnectedAccounts({
+                ...(quotaRefreshRecordIds.length ? { quotaRefreshRecordIds } : {}),
+                ...(!hasConnectedAccountChange ? { quotaRefreshOnly: true } : {}),
+                ...(services ? { services } : {}),
+            });
+        }
+    };
+    const newFollowPageEffects = (recoveringReceivers: boolean): FollowPageEffects => ({ recoveringReceivers,
+        sessionIds: inventoryListeners.size ? new Set<string>() : null, environmentIds: new Set<string>(),
+        resetEnvironmentAccess: false, environmentAccessRetired: false, resetInventory: false, inventoryUnavailable: false });
+    const publishFollowPageEffects = (page: FollowPageEffects) => {
+        if (environmentAccessListeners.size) {
+            if (page.environmentAccessRetired) publishEnvironmentAccess({ kind: 'retired' });
+            else if (page.resetEnvironmentAccess) publishEnvironmentAccess({ kind: 'reset' });
+            else if (page.environmentIds.size) publishEnvironmentAccess({ kind: 'changes', environmentIds: [...page.environmentIds] });
+        }
+        if (inventoryListeners.size) publishInventory(page.inventoryUnavailable ? { kind: 'unavailable' }
+            : { kind: 'changes', sessionIds: page.sessionIds ? [...page.sessionIds] : [], reset: page.resetInventory });
+    };
     // Classify the incumbent Account feed before invalidating private rules:
     // ordinary Session updates must not reload the rule corpus per occurrence.
     const syncFollowChanges = (requestedCursor?: number) => {
@@ -271,9 +681,7 @@ function createObservation(scope: Scope): SharedObservation {
                 }
                 followSyncRequested = false;
                 followRequestedCursor = undefined;
-                const sessionIds = inventoryListeners.size ? new Set<string>() : null;
-                let resetInventory = false;
-                let inventoryUnavailable = false;
+                const page = newFollowPageEffects(!followCursorAcknowledged);
                 let more = false;
                 do {
                     followCursorAcknowledged = false;
@@ -282,66 +690,34 @@ function createObservation(scope: Scope): SharedObservation {
                     }));
                     if (!current()) return;
                     if (result.status === 'ok') {
-                        if (result.response.changes.some(change => change.kind === 'account'
-                            && readSessionFollowChangeHintV1(change.hint) !== null)) publishFollow();
-                        for (const change of result.response.changes) {
-                            const receiver = readSessionFollowReceiverChangeV1(change);
-                            if (receiver !== null) publishSource(receiver, true);
-                            if (change.kind === 'session') {
-                                const availabilityChanged = readSessionFollowReceiverAvailabilityChangedV1(change, followCursor);
-                                const sourceChanged = readSessionFollowSourceChangedV1(change, followCursor);
-                                // An older server can classify a metadata write as
-                                // non-source without qualifying receiver availability.
-                                // Preserve that distinction for bounded own-receiver recovery.
-                                if (availabilityChanged !== false || sourceChanged) {
-                                    publishSource(change.entityId, undefined, availabilityChanged, sourceChanged ? undefined : false);
-                                }
-                                sessionIds?.add(change.entityId);
-                            }
-                        }
-                        resetInventory ||= inventoryListeners.size > 0 && result.response.changes.some(change => change.kind === 'share'
-                            || change.kind === 'account' && change.entityId === 'teams');
-                        const quotaRefreshRecordIds = result.response.changes.flatMap(change => {
-                            const recordId = readProviderAccountUsageRefreshRecordIdV1(change);
-                            return recordId ? [recordId] : [];
-                        });
-                        const serviceChanges = result.response.changes.flatMap(change => {
-                            const scope = readConnectedServicesAccountChangeV1(change);
-                            return scope ? [scope] : [];
-                        });
-                        const hasCatalogChange = result.response.changes.some(change => change.kind === 'account'
-                            && parseConnectedAccountCatalogPhysicalKeyV1(change.entityId) !== null);
-                        const hasConnectedAccountChange = hasCatalogChange || serviceChanges.length > 0;
-                        const services = !hasCatalogChange && serviceChanges.length > 0 && serviceChanges.every(change => change.scope === 'service')
-                            ? serviceChanges.flatMap(change => change.scope === 'service' ? [change.ref] : [])
-                            : undefined;
-                        if (quotaRefreshRecordIds.length || hasConnectedAccountChange) {
-                            publishConnectedAccounts({
-                                ...(quotaRefreshRecordIds.length ? { quotaRefreshRecordIds } : {}),
-                                ...(!hasConnectedAccountChange ? { quotaRefreshOnly: true } : {}),
-                                ...(services ? { services } : {}),
-                            });
-                        }
+                        classifyFollowPage(result.response.changes, page);
                         followCursor = result.response.nextCursor;
                         followCursorAcknowledged = true;
-                        more = result.response.changes.length === DEFAULT_ACCOUNT_CHANGES_PAGE_LIMIT;
+                        more = isChangesPageFull(result.response, DEFAULT_ACCOUNT_CHANGES_PAGE_LIMIT);
                     } else {
+                        invalidateHomeDefaults();
+                        invalidateLaunchCatalogs();
+                        launchCatalogWake = undefined;
                         // A gap/failed classification cannot preserve a trusted cached rule set.
                         publishFollow(true);
                         publishSource(null);
+                        publishApprovalProfiles({});
                         publishConnectedAccounts({ resetQuotaSchedule: true });
                         if (result.status === 'cursor-gone') {
+                            page.recoveringReceivers = true;
                             followCursor = result.currentCursor;
-                            resetInventory = true;
+                            page.resetInventory = true;
+                            page.resetEnvironmentAccess = true;
                         } else {
-                            inventoryUnavailable = true;
+                            page.inventoryUnavailable = true;
+                            page.environmentAccessRetired = true;
                             logger.warn('Requester Follow Account changes unavailable.');
                         }
                         more = false;
                     }
                 } while (more && current());
-                if (current() && inventoryListeners.size) publishInventory(inventoryUnavailable ? { kind: 'unavailable' }
-                    : { kind: 'changes', sessionIds: sessionIds ? [...sessionIds] : [], reset: resetInventory });
+                if (page.recoveringReceivers && current()) await recoverFollowReceivers(token, captured.signal, current);
+                if (current()) publishFollowPageEffects(page);
             }
         })().finally(() => {
             if (followSyncPending === work) followSyncPending = null;
@@ -349,7 +725,10 @@ function createObservation(scope: Scope): SharedObservation {
         });
         followSyncPending = work;
         // Transport failures are normalized by fetchChanges; keep listener failures observed, too.
-        void work.catch(() => { if (current()) logger.warn('Requester Follow invalidation unavailable.'); });
+        void work.catch(() => { if (current()) {
+            publishEnvironmentAccess({ kind: 'retired' });
+            logger.warn('Requester Follow invalidation unavailable.');
+        } });
     };
     // Stop settles the socket adapter's in-flight connect; never queue retirement
     // behind a connect or HTTP read that may still be waiting on the network.
@@ -387,8 +766,29 @@ function createObservation(scope: Scope): SharedObservation {
                 if (body && typeof body === 'object' && 't' in body) {
                     if (body.t === 'account-change') {
                         const parsed = UpdateContainerSchema.safeParse(raw);
-                        if (parsed.success) syncFollowChanges(Number.isSafeInteger(parsed.data.seq) && parsed.data.seq >= 0
-                            ? parsed.data.seq : undefined);
+                        const wake = parsed.success && parsed.data.body.t === 'account-change' ? parsed.data.body : undefined;
+                        if (!wake || (!wake.changeKinds?.length || wake.changeKinds.includes('account'))
+                            && (!wake.entityIds?.length || wake.entityIds.some(isHomeSessionDefaultsChange))) {
+                            invalidateHomeDefaults();
+                            if (parsed.success && parsed.data.seq > followCursor) {
+                                homeDefaultsWake = Math.max(homeDefaultsWake ?? 0, parsed.data.seq);
+                            }
+                        }
+                        if (!wake || (!wake.changeKinds?.length || wake.changeKinds.includes('account'))
+                            && (!wake.entityIds?.length || wake.entityIds.some(id => Object.values(launchCatalogKeys).some(key => key === id)))) {
+                            invalidateLaunchCatalogs(wake?.entityIds);
+                            if (parsed.success && parsed.data.seq > followCursor) {
+                                launchCatalogWake = Math.max(launchCatalogWake ?? 0, parsed.data.seq);
+                            }
+                        }
+                        // A wake routed only to kinds no follow reader classifies (for example first-boot
+                        // plugin availability claims) carries nothing here; the cursor stays where it is,
+                        // and the next relevant wake reads from it. Unrouted wakes stay coarse.
+                        // An attached same-process feed owner reads this wake and hands its page over.
+                        if (feedOwners === 0 && parsed.success && !isAccountWakeOutsideFollowKinds(parsed.data.body, runAvailabilityListeners.size > 0, hasApprovalProfileDemand())) {
+                            syncFollowChanges(Number.isSafeInteger(parsed.data.seq) && parsed.data.seq >= 0
+                                ? parsed.data.seq : undefined);
+                        }
                     } else if (body.t === 'update-account' && 'id' in body && body.id === scope.accountId && 'settingsV2' in body) {
                         publishSettings({ kind: 'settings', update: UpdateContainerSchema.safeParse(raw).success ? body.settingsV2 : undefined });
                     } else if (body.t === 'account-settings-changed') {
@@ -399,6 +799,9 @@ function createObservation(scope: Scope): SharedObservation {
                     lifetime.abort();
                     lifetime = new AbortController();
                     followCursorAcknowledged = false;
+                    invalidateHomeDefaults();
+                    invalidateLaunchCatalogs();
+                    publishEnvironmentAccess({ kind: 'retired' });
                     publishInventory({ kind: 'currentness' });
                     if (inventoryListeners.size) syncFollowChanges();
                 }
@@ -432,20 +835,24 @@ function createObservation(scope: Scope): SharedObservation {
             transport.onConnected(() => { if (isActive()) {
                 const reconnected = hasConnected;
                 hasConnected = true;
-                connected = true; invalidate(); currentness.connected(); publishInventory({ kind: 'connected' });
+                connected = true; invalidate(); currentness.connected({ refresh: false }); publishInventory({ kind: 'connected' });
+                publishEnvironmentAccess({ kind: 'reset' });
                 publishSettings({ kind: 'reconnected' }); publishFollow(true); publishSource(null);
+                publishApprovalProfiles({});
                 // Initial attachment already has its caller's cold demand.
                 if (reconnected) publishRunAvailability({ kind: 'reconnected' });
                 publishConnectedAccounts({ resetQuotaSchedule: true }); syncFollowChanges();
             } });
-            transport.onDisconnected(() => { if (isActive()) { connected = false; invalidate(); currentness.disconnected(); publishInventory({ kind: 'disconnected' }); publishSettings({ kind: 'disconnected' }); publishFollow(true); publishSource(null); } });
+            transport.onDisconnected(() => { if (isActive()) { connected = false; invalidate(); currentness.disconnected(); publishEnvironmentAccess({ kind: 'retired' }); publishInventory({ kind: 'disconnected' }); publishSettings({ kind: 'disconnected' }); publishFollow(true); publishSource(null); } });
             return transport;
         };
         supervisor = createManagedConnectionSupervisor({ ...DEFAULT_MANAGED_CONNECTION_POLICY,
             createTransport,
             probeReadiness: async () => ({ status: 'ready' }), classifyTransportErrorToProbeResult,
+            onStateChange: state => { for (const waiter of connectionWaiters) waiter(state); },
             onAuthFailed: () => {
                 connected = false; invalidate(); currentness.disconnected();
+                publishEnvironmentAccess({ kind: 'retired' });
                 publishInventory({ kind: 'disconnected' });
                 publishInventory({ kind: 'unavailable' });
             },
@@ -453,19 +860,67 @@ function createObservation(scope: Scope): SharedObservation {
         // A runtime without this transport keeps the incumbent fresh HTTP path.
         // Once a channel exists, connection failure is unknown, never fallback.
         try { await startConnection(); } catch (error) {
+            publishEnvironmentAccess({ kind: 'retired' });
             publishInventory({ kind: 'unavailable' });
             if (createdTransport) throw error;
             logger.warn('Account encryption observation transport unavailable; using fresh HTTP reads.');
             unsupported = true;
         }
     })();
+    const prepareRead = async (signal?: AbortSignal, options?: WitnessReadOptions) => {
+        signal?.throwIfAborted();
+        const readerSignal = signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal;
+        await waitForObservation(initial, readerSignal);
+        if (disposed) throw new AccountEncryptionCurrentnessUnavailableError();
+        if (unsupported) {
+            if (options?.requireLiveObservation) throw new AccountEncryptionCurrentnessUnavailableError();
+            return readerSignal;
+        }
+        // A credential may retire while its previous connection is still starting.
+        while (connectionReady) {
+            const starting = connectionReady;
+            await waitForObservation(starting, readerSignal);
+            if (connectionReady === starting) break;
+        }
+        signal?.throwIfAborted();
+        if (disposed) throw new AccountEncryptionCurrentnessUnavailableError();
+        if (!connected && options?.waitForReconnect) {
+            let resolveReconnect!: () => void;
+            const reconnected = new Promise<void>(resolve => { resolveReconnect = resolve; });
+            const settle = (state: ManagedConnectionState) => {
+                if (state.phase === 'online' || state.phase === 'auth_failed'
+                    || state.reason === 'manual_disconnect' || state.failure) resolveReconnect();
+            };
+            connectionWaiters.add(settle);
+            try {
+                settle(supervisor!.getState());
+                await waitForObservation(reconnected, readerSignal);
+            } finally {
+                connectionWaiters.delete(settle);
+            }
+        }
+        if (!connected) throw Object.assign(new AccountEncryptionCurrentnessUnavailableError(), { retryable: true });
+        return readerSignal;
+    };
+    const readFallback = (signal: AbortSignal) => {
+        const fallbackSignal = AbortSignal.any([signal, lifetime.signal]);
+        return waitForObservation(fetchAccountEncryptionCurrentnessFromServer({ token: activeToken,
+            serverBaseUrl: scope.serverBaseUrl, signal: fallbackSignal }), fallbackSignal);
+    };
     return {
         scope: { accountId: scope.accountId, serverBaseUrl: normalizeServerHttpBaseUrl(scope.serverBaseUrl) },
         references,
+        subscribeWitness: currentness.subscribeWitness,
         subscribeAccountSettings(listener) {
             settingsListeners.add(listener);
             if (settingsEvent) listener(settingsEvent);
             return () => { settingsListeners.delete(listener); };
+        },
+        subscribeApprovalProfiles(listener, isDemanded) {
+            const alreadyDemanded = hasFollowDemand();
+            approvalProfileListeners.set(listener, isDemanded);
+            if (!alreadyDemanded) syncFollowChanges();
+            return () => { approvalProfileListeners.delete(listener); };
         },
         subscribeSessionFollowRules(listener) {
             const alreadyDemanded = hasFollowDemand();
@@ -474,16 +929,20 @@ function createObservation(scope: Scope): SharedObservation {
             return () => { followListeners.delete(listener); };
         },
         subscribeRunFollowAvailability(listener) {
+            const alreadyDemanded = hasFollowDemand();
             runAvailabilityListeners.add(listener);
+            if (!alreadyDemanded) syncFollowChanges();
             return () => { runAvailabilityListeners.delete(listener); };
         },
-        subscribeSessionFollowSources(listener) {
+        subscribeSessionFollowSources(listener, receiverRecovery) {
             const alreadyDemanded = hasFollowDemand();
-            sourceListeners.add(listener);
-            listener(null);
+            sourceListeners.set(listener, receiverRecovery);
+            if (!receiverRecovery) listener(null);
             if (!alreadyDemanded) syncFollowChanges();
             return () => { sourceListeners.delete(listener); };
         },
+        hasCurrentConnectedAccountChangesObserver: () => !disposed && connected
+            && connectedAccountListeners.size > 0 && followCursorAcknowledged && !followSyncPending,
         subscribeConnectedAccounts(listener) {
             const alreadyDemanded = hasFollowDemand();
             connectedAccountListeners.add(listener);
@@ -497,6 +956,38 @@ function createObservation(scope: Scope): SharedObservation {
             syncFollowChanges();
             return () => { inventoryListeners.delete(listener); };
         },
+        attachFeedOwner() {
+            feedOwners++;
+            let attached = true;
+            return () => {
+                if (!attached) return;
+                attached = false;
+                feedOwners--;
+                // Wakes are this observer's again; read anything the owner had not handed over.
+                if (feedOwners === 0) syncFollowChanges();
+            };
+        },
+        consumeOwnedFeedPage(feed) {
+            if (disposed || !connected || !hasFollowDemand()) return;
+            // Already classified through this cursor (the owner caught up from an older checkpoint).
+            if (followCursorAcknowledged && !followSyncPending && feed.nextCursor <= followCursor) return;
+            // Only an exact continuation of this cursor can be classified as-is; anything else reads itself.
+            if (followSyncPending || !followCursorAcknowledged || feed.after !== followCursor) {
+                syncFollowChanges(feed.nextCursor);
+                return;
+            }
+            const page = newFollowPageEffects(false);
+            classifyFollowPage(feed.changes, page);
+            followCursor = feed.nextCursor;
+            publishFollowPageEffects(page);
+        },
+        subscribeEnvironmentAccess(listener) {
+            const alreadyDemanded = hasFollowDemand();
+            environmentAccessListeners.add(listener);
+            listener({ kind: connected ? 'reset' : 'retired' });
+            if (!alreadyDemanded) syncFollowChanges();
+            return () => { environmentAccessListeners.delete(listener); };
+        },
         async releaseCredential(token) {
             if (disposed || token !== activeToken || references.has(token)) return;
             const nextToken = references.keys().next().value;
@@ -506,6 +997,7 @@ function createObservation(scope: Scope): SharedObservation {
             connected = false;
             invalidate();
             currentness.disconnected();
+            publishEnvironmentAccess({ kind: 'retired' });
             publishInventory({ kind: 'disconnected' });
             // Settings holders lose the retired credential's channel like any disconnect.
             publishSettings({ kind: 'disconnected' });
@@ -522,41 +1014,65 @@ function createObservation(scope: Scope): SharedObservation {
             });
         },
         isCurrent: expected => !disposed && (unsupported || connected && currentness.isCurrent(expected)),
+        peek: currentness.peek,
         async read(signal, options) {
-            signal?.throwIfAborted();
-            const readerSignal = signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal;
-            await waitForObservation(initial, readerSignal);
-            if (disposed) throw new AccountEncryptionCurrentnessUnavailableError();
-            if (unsupported) {
-                // Retained private snapshots require push continuity. Other
-                // readers retain their incumbent fresh-HTTP fallback.
-                if (options?.requireLiveObservation) throw new AccountEncryptionCurrentnessUnavailableError();
-                const fallbackSignal = AbortSignal.any([readerSignal, lifetime.signal]);
-                return projectAccountEncryptionIdentity(await waitForObservation(fetchAccountEncryptionCurrentnessFromServer({ token: activeToken,
-                    serverBaseUrl: scope.serverBaseUrl, signal: fallbackSignal }), fallbackSignal));
+            const readerSignal = await prepareRead(signal, options);
+            return unsupported ? projectAccountEncryptionIdentity(await readFallback(readerSignal))
+                : await currentness.read(readerSignal);
+        },
+        captureLaunchCatalogRead(token, catalog) {
+            const ready = () => !disposed && token === activeToken && references.has(token) && connected
+                && hasFollowDemand() && followCursorAcknowledged && !followSyncPending
+                && (launchCatalogWake === undefined || launchCatalogWake <= followCursor);
+            if (!ready()) return undefined;
+            const revision = launchCatalogRevision[catalog];
+            return () => revision === launchCatalogRevision[catalog] && ready();
+        },
+        async readHomeSessionDefaults(token, homeId, readSigned, signal) {
+            const callerSignal = signal ?? retirement.signal;
+            callerSignal.throwIfAborted();
+            // The signed reader still admits membership on cold or standalone paths.
+            // Only reuse a projection on an already demanded, caught-up exact bearer feed.
+            if (token !== activeToken || !references.has(token) || !connected || !hasFollowDemand()) {
+                return await waitForObservation(readSigned(callerSignal), callerSignal);
             }
-            // A credential may retire while its previous connection is still starting.
-            while (connectionReady) {
-                const starting = connectionReady;
-                await waitForObservation(starting, readerSignal);
-                if (connectionReady === starting) break;
+            const captured = lifetime;
+            const observationSignal = AbortSignal.any([callerSignal, captured.signal]);
+            const ready = () => followCursorAcknowledged && !followSyncPending
+                && (homeDefaultsWake === undefined || homeDefaultsWake <= followCursor);
+            if (ready() && homeDefaults?.homeId === homeId) return homeDefaults.value;
+            const revision = homeDefaultsRevision;
+            let value: HomeSessionDefaultsProjectionV1;
+            try {
+                value = await waitForObservation(readSigned(observationSignal), observationSignal);
+            } catch (error) {
+                if (captured.signal.aborted && !callerSignal.aborted) {
+                    throw new AccountEncryptionCurrentnessUnavailableError();
+                }
+                throw error;
             }
-            signal?.throwIfAborted();
-            if (disposed) throw new AccountEncryptionCurrentnessUnavailableError();
-            if (!connected) throw Object.assign(new AccountEncryptionCurrentnessUnavailableError(), { retryable: true });
-            return await currentness.read(readerSignal);
+            if (revision !== homeDefaultsRevision) throw new AccountEncryptionCurrentnessUnavailableError();
+            if (ready()) homeDefaults = { homeId, value };
+            return value;
+        },
+        async readWitness(signal, options) {
+            const readerSignal = await prepareRead(signal, options);
+            return unsupported ? await readFallback(readerSignal) : await currentness.readWitness(readerSignal, options);
         },
         async dispose() {
             disposed = true; activeTransport = undefined; connected = false; retirement.abort(); invalidate();
             currentness.dispose();
+            publishEnvironmentAccess({ kind: 'retired' });
             publishInventory({ kind: 'disconnected' });
             publishSettings({ kind: 'disconnected' });
             settingsListeners.clear();
+            approvalProfileListeners.clear();
             followListeners.clear();
             runAvailabilityListeners.clear();
             sourceListeners.clear();
             connectedAccountListeners.clear();
             inventoryListeners.clear();
+            environmentAccessListeners.clear();
             settingsEvent = null;
             await stopConnection();
             await initial;

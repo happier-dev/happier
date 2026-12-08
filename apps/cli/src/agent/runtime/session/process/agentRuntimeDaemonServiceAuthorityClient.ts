@@ -1,9 +1,17 @@
+import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { randomUUID } from 'node:crypto';
+import { on } from 'node:events';
+import { watch } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { configuration } from '@/configuration';
 import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 
 import {
   AGENT_RUNTIME_DAEMON_SERVICES_PATH,
+  PROVIDER_BROKER_CARRIER_OPEN_PHASE,
   AgentRuntimeDaemonServiceRequestV1Schema,
   AgentRuntimeDaemonServiceResponseV1Schema,
   type AgentRuntimeDaemonServiceRequestV1,
@@ -16,12 +24,15 @@ import type {
 } from './agentRuntimeRunnerProtocol';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import type { SessionInputEnqueueResultV1 } from '@happier-dev/protocol';
-import type { SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { TeamCredentialErrorCodeV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import {
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
   readAgentRuntimeDaemonServiceAuthority,
   readCurrentRunnerAgentRuntimeDaemonServiceAuthority,
+  type AgentRuntimeDaemonServiceAuthorityDocumentV2,
   type AgentRuntimeDaemonServiceAuthorityExpectedInput,
 } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { buildDaemonControlHttpHeaders, readDaemonControlHttpResponse } from '@/daemon/controlHttp';
@@ -36,7 +47,8 @@ import {
 } from './agentRuntimeDaemonPluginServicesProtocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { TeamCredentialDirectMaterialOperationError } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
-import { isProvenPreDispatchConnectionFailure } from '@/api/client/classifyServerEndpointError';
+import { isProvenPreDispatchConnectionFailure, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
+import { DaemonLocallyPersistedStateSchema } from '@/persistence';
 import { readMcpRequestAuthDiagnosticCode } from '@/mcp/runtime/mcpRequestAuth';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunch';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -64,13 +76,13 @@ export function recordRunnerTeamCredentialRefusalRead(input: Readonly<{
   } catch { /* Diagnostics cannot change the refusal read outcome. */ }
 }
 
-export async function readCurrentRunnerTeamCredentialBrokerDenial(
+export async function readCurrentRunnerTeamCredentialBrokerFailureEvidence(
   input: Readonly<{
     authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
     turnId: string;
     signal?: AbortSignal;
   }>,
-): Promise<SessionRuntimeTeamCredentialDenialDetailsV1 | null> {
+): Promise<SessionBrokerApplicationFailureEvidence | null> {
   let diagnostic: Readonly<{
     outcome: 'hit' | 'miss' | 'failed';
     reason?: 'no_evidence' | 'read_failed';
@@ -89,7 +101,8 @@ export async function readCurrentRunnerTeamCredentialBrokerDenial(
     diagnostic = response.result.denial
       ? { outcome: 'hit' }
       : { outcome: 'miss', reason: 'no_evidence' };
-    return response.result.denial;
+    return { denial: response.result.denial, ...(response.result.carrierFailure
+      ? { carrierFailure: response.result.carrierFailure } : {}) };
   } finally {
     recordRunnerTeamCredentialRefusalRead({ authority: input.authority, turnId: input.turnId, ...diagnostic });
   }
@@ -97,9 +110,9 @@ export async function readCurrentRunnerTeamCredentialBrokerDenial(
 
 /** The existing Session capability selects the policy's Account and source. */
 export async function readCurrentRunnerAgentStartPolicyV1(
-  sessionId: string, signal?: AbortSignal,
+  sessionId: string, signal?: AbortSignal, environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): Promise<RequesterAgentStartPolicyV1 | null> {
-  const path = process.env[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  const path = environment[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
   if (!path) return null;
   const current = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
     happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
@@ -137,7 +150,8 @@ export function isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition(
       === RUNNER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_TRANSITION_CODE;
 }
 
-function unavailableResponse(cause?: RunnerDaemonPluginServicesPreparationCauseV1): AgentRuntimeDaemonServiceResponseV1 {
+function unavailableResponse(cause?: RunnerDaemonPluginServicesPreparationCauseV1,
+  failureCause?: ActionFailureCauseV1): AgentRuntimeDaemonServiceResponseV1 {
   return {
     ok: false,
     error: {
@@ -145,11 +159,12 @@ function unavailableResponse(cause?: RunnerDaemonPluginServicesPreparationCauseV
       message:
         'Native Agent privileged effect authority is unavailable before dispatch',
       ...(cause ? { cause } : {}),
+      ...(failureCause ? { failureCause } : {}),
     },
   };
 }
-
-function unknownOutcomeResponse(cause?: RunnerDaemonPluginServicesPreparationCauseV1): AgentRuntimeDaemonServiceResponseV1 {
+function unknownOutcomeResponse(cause?: RunnerDaemonPluginServicesPreparationCauseV1,
+  failureCause?: ActionFailureCauseV1): AgentRuntimeDaemonServiceResponseV1 {
   return {
     ok: false,
     error: {
@@ -157,8 +172,33 @@ function unknownOutcomeResponse(cause?: RunnerDaemonPluginServicesPreparationCau
       message:
         'Native Agent privileged effect outcome is unknown after dispatch',
       ...(cause ? { cause } : {}),
+      ...(failureCause ? { failureCause } : {}),
     },
   };
+}
+
+/** The failed control-route boundary: its status only. Refusal codes stay file-log evidence. */
+function responseCause(httpStatus: number): ActionFailureCauseV1 {
+  return { phase: 'agent_runtime.daemon_response', errorClass: 'HttpStatusError', errorCode: null,
+    httpStatus: httpStatus >= 100 && httpStatus <= 599 ? httpStatus : null };
+}
+
+/**
+ * Project a daemon preparation refusal before the native effect starts. An
+ * uncertain daemon request can block preparation without dispatching that effect.
+ */
+export function projectDaemonServiceRefusalCause(
+  error: Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'],
+) {
+  if (error.failureCause !== undefined) {
+    const code = error.code === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE
+      ? NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE
+      : error.code;
+    return projectSessionRuntimeFailureCause({ code, failureCause: error.failureCause }, 'turn_start');
+  }
+  return projectSessionRuntimeFailureCause({ failureCause: {
+    phase: 'agent_runtime.daemon_result', errorClass: 'Error', errorCode: readActionErrorCodeV1(error), httpStatus: null,
+  } }, 'turn_start');
 }
 
 async function didCurrentRunnerAuthorityRotate(
@@ -247,8 +287,10 @@ export function createCurrentRunnerManagedProviderRunServices(
     if (response.ok) return response.result;
     const code = ProviderErrorCodeV1Schema.safeParse(response.error.code);
     if (code.success) throw createProviderErrorV1(code.data,
-      'runtimeBindingBasis' in operation ? { connectionId: operation.runtimeBindingBasis.connectionId } : {});
-    throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
+      'runtimeBindingBasis' in operation ? { connectionId: operation.runtimeBindingBasis.connectionId } : {}, response.error);
+    throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+      failureCause: projectDaemonServiceRefusalCause(response.error),
+    });
   };
   const services: RunnerManagedProviderRunServices = {
     async resolvePurpose({ signal, ...proof }) {
@@ -270,9 +312,11 @@ export function createCurrentRunnerManagedProviderRunServices(
       if (result.ok && result.result.kind === 'provider_managed.binding') return result.result;
       if (!result.ok) {
         const code = ProviderErrorCodeV1Schema.safeParse(result.error.code);
-        if (code.success) throw createProviderErrorV1(code.data, { connectionId: proof.runtimeBindingBasis.connectionId });
+        if (code.success) throw createProviderErrorV1(code.data, { connectionId: proof.runtimeBindingBasis.connectionId }, result.error);
       }
-      throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
+      throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+        ...(!result.ok ? { failureCause: projectDaemonServiceRefusalCause(result.error) } : {}),
+      });
     },
     async closeBinding(proof) {
       const result = await dispatch({ kind: 'provider_managed.binding.close', requestId: randomUUID(), ...proof });
@@ -302,25 +346,39 @@ export async function openCurrentRunnerTeamCredentialProviderBinding(
     return response.result;
   }
   if (!response.ok) {
-    if (response.error.code === 'team_credential_provider_selection_not_current') {
-      throw new SessionTeamCredentialLaunchUnavailableError();
+    if (response.error.failureCause?.phase === PROVIDER_BROKER_CARRIER_OPEN_PHASE) {
+      throw Object.assign(new Error(response.error.message), {
+        code: response.error.code,
+        failureCause: projectDaemonServiceRefusalCause(response.error),
+      });
     }
-    const providerCode = ProviderErrorCodeV1Schema.safeParse(response.error.code);
-    if (providerCode.success) {
-      throw Object.assign(new Error(providerCode.data), createProviderErrorV1(providerCode.data, {
-        connectionId: input.operation.resourceId,
-      }));
+    if (response.error.code === REASONING_EFFORT_NOT_ALLOWED) {
+      throw new SessionTeamCredentialLaunchUnavailableError(REASONING_EFFORT_NOT_ALLOWED, 'binding', response.error);
+    }
+    if (response.error.code === 'team_credential_provider_selection_not_current') {
+      throw new SessionTeamCredentialLaunchUnavailableError(undefined, 'binding', response.error);
     }
     const brokerCode = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(response.error.code);
+    const providerCode = ProviderErrorCodeV1Schema.safeParse(response.error.code);
+    if (providerCode.success) {
+      const error = brokerCode.success
+        ? new SessionTeamCredentialLaunchUnavailableError(brokerCode.data, 'binding', response.error)
+        : new Error(providerCode.data);
+      throw Object.assign(error, createProviderErrorV1(providerCode.data, {
+        connectionId: input.operation.resourceId,
+      }, response.error));
+    }
     if (brokerCode.success) {
-      throw new SessionTeamCredentialLaunchUnavailableError(brokerCode.data);
+      throw new SessionTeamCredentialLaunchUnavailableError(brokerCode.data, 'binding', response.error);
     }
     const teamCredentialCode = TeamCredentialErrorCodeV1Schema.safeParse(response.error.code);
     if (teamCredentialCode.success) {
-      throw new TeamCredentialDirectMaterialOperationError({ error: teamCredentialCode.data });
+      throw new TeamCredentialDirectMaterialOperationError({ error: teamCredentialCode.data }, response.error);
     }
   }
-  throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
+  throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+    ...(!response.ok ? { failureCause: projectDaemonServiceRefusalCause(response.error) } : {}),
+  });
 }
 
 export async function closeCurrentRunnerTeamCredentialProviderBinding(
@@ -400,12 +458,31 @@ export async function resolveCurrentAgentRuntimeDaemonTurnContributions(
   ) {
     return response.result.contributions;
   }
-  throw createNativeAgentSessionEffectBoundaryError(
+  const preparationCause = !response.ok && response.error.cause
+    ? { ...response.error.cause, requestId: input.requestId } : undefined;
+  const failureCause = response.ok ? undefined : projectDaemonServiceRefusalCause(response.error);
+  if (!response.ok
+    && response.error.code !== NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE
+    && response.error.code !== NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE) {
+    // The daemon has settled a pre-dispatch refusal. Preserve only its code
+    // and closed diagnostic; its message may contain private source content.
+    throw new PluginError({ code: response.error.code, message: 'Session input preparation was refused',
+      retryable: response.error.retryable ?? true,
+      ...(preparationCause || failureCause ? { details: {
+        ...(preparationCause ? { cause: preparationCause } : {}),
+        ...(failureCause ? { failureCause } : {}),
+      } } : {}) });
+  }
+  const boundaryError = createNativeAgentSessionEffectBoundaryError(
     // Turn contributions are resolved before new-turn admission and before
     // Provider send. A lost daemon response may make the contribution result
     // unusable, but cannot make the Provider effect ambiguous.
     'authority_unavailable_before_effect',
   );
+  throw Object.assign(boundaryError, {
+    ...(preparationCause ? { preparationCause } : {}),
+    ...(failureCause ? { failureCause } : {}),
+  });
 }
 
 export async function admitCurrentRunnerSessionInput(
@@ -530,12 +607,12 @@ export async function authorizeCurrentAgentRuntimeDaemonModelTransition(
     if (providerCode.success) {
       throw Object.assign(new Error(providerCode.data), createProviderErrorV1(providerCode.data, {
         connectionId: input.selection.providerConnectionId,
-      }));
+      }, response.error));
     }
   }
-  throw createNativeAgentSessionEffectBoundaryError(
-    'authority_unavailable_before_effect',
-  );
+  throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+    ...(!response.ok ? { failureCause: projectDaemonServiceRefusalCause(response.error) } : {}),
+  });
 }
 
 
@@ -544,6 +621,7 @@ export async function attestCurrentRunnerAgentSessionOpen(
     authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
     requestId: string;
     phase?: SessionOpenAttestationOperation['phase'];
+    failure?: SessionOpenAttestationOperation['failure'];
     request: SessionOpenAttestationOperation['request'];
     providerSessionId: string | null;
     timeoutMs?: number | null;
@@ -564,6 +642,7 @@ export async function attestCurrentRunnerAgentSessionOpen(
           kind: 'session.open.attest',
           requestId: input.requestId,
           phase,
+          ...(input.failure ? { failure: input.failure } : {}),
           request: input.request,
           providerSessionId: input.providerSessionId,
         },
@@ -585,9 +664,9 @@ export async function attestCurrentRunnerAgentSessionOpen(
   ) {
     return response.result;
   }
-  throw createNativeAgentSessionEffectBoundaryError(
-    'authority_unavailable_before_effect',
-  );
+  throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+    ...(!response.ok ? { failureCause: projectDaemonServiceRefusalCause(response.error) } : {}),
+  });
 }
 
 export async function dispatchCurrentRunnerDaemonPluginService(
@@ -645,7 +724,9 @@ export async function dispatchCurrentRunnerDaemonPluginService(
     throw new PluginError({
       code: response.error.code,
       message: response.error.message,
+      ...(response.error.retryable === undefined ? {} : { retryable: response.error.retryable }),
       ...(response.error.cause ? { details: { cause: response.error.cause } } : {}),
+      ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
     });
   }
   throw createNativeAgentSessionEffectBoundaryError(
@@ -822,15 +903,64 @@ export async function validateCurrentRunnerManagedServiceEndpointRead(
   );
 }
 
+type DaemonServiceDispatchInput = Readonly<{
+  authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
+  createRequest(capability: string): AgentRuntimeDaemonServiceRequestV1;
+  timeoutMs?: number | null;
+  signal?: AbortSignal;
+}>;
+
+async function waitForReplacementTurnAuthority(
+  expected: AgentRuntimeDaemonServiceAuthorityExpectedInput,
+  incumbent: AgentRuntimeDaemonServiceAuthorityDocumentV2,
+  signal: AbortSignal,
+): Promise<AgentRuntimeDaemonServiceAuthorityDocumentV2 | null> {
+  const statePath = configuration.daemonStateFile;
+  signal.throwIfAborted();
+  try {
+    // Subscribe before the first read so a publication during the failed
+    // connection or while installing the watcher cannot strand this turn.
+    const watcher = watch(dirname(statePath), { persistent: false });
+    const changes = on(watcher, 'change', { signal, close: ['close'] });
+    try {
+      const readAttachment = async () => {
+        const content = await readFile(statePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (content === null) return undefined;
+        const state = DaemonLocallyPersistedStateSchema.safeParse(JSON.parse(content));
+        if (!state.success || state.data.httpPort === 0) return undefined;
+
+        // The bootstrap publishes its listener after retained attachment and
+        // its currentness fence. The authority file alone is published earlier.
+        const current = await readAgentRuntimeDaemonServiceAuthority(expected);
+        if (current?.httpPort === state.data.httpPort
+          && (current.httpPort !== incumbent.httpPort || current.capability !== incumbent.capability)) {
+          return current;
+        }
+        // A successor ready without this runner's authority is a refusal.
+        return state.data.httpPort === incumbent.httpPort ? undefined : null;
+      };
+      const attachment = await readAttachment();
+      if (attachment !== undefined) return attachment;
+      for await (const [, filename] of changes) {
+        if (filename != null && filename !== basename(statePath)) continue;
+        const attachment = await readAttachment();
+        if (attachment !== undefined) return attachment;
+      }
+    } finally {
+      watcher.close();
+      await changes.return?.();
+    }
+  } catch {
+    signal.throwIfAborted();
+  }
+  return null;
+}
+
 export async function dispatchCurrentAgentRuntimeDaemonServiceRequest(
-  input: Readonly<{
-    authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
-    createRequest(
-      capability: string,
-    ): AgentRuntimeDaemonServiceRequestV1;
-    timeoutMs?: number | null;
-    signal?: AbortSignal;
-  }>,
+  input: DaemonServiceDispatchInput,
 ): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const authority =
     await readAgentRuntimeDaemonServiceAuthority(input.authority);
@@ -840,16 +970,7 @@ export async function dispatchCurrentAgentRuntimeDaemonServiceRequest(
       checkpoint: 'authority_read',
       code: NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE,
     });
-    return unavailableResponse();
-  }
-
-  const issuedRequest = input.createRequest(authority.capability);
-  const request = AgentRuntimeDaemonServiceRequestV1Schema.parse({ ...issuedRequest,
-    context: { ...issuedRequest.context, ...(input.authority.executionRunSnapshotId
-      ? { executionRunSnapshotId: input.authority.executionRunSnapshotId } : {}) },
-  });
-  if (request.context.token !== authority.capability) {
-    return unavailableResponse();
+    return unavailableResponse(undefined, { phase: 'agent_runtime.authority_read', errorClass: 'Error', errorCode: null, httpStatus: null });
   }
 
   // Native launch preparation can await Project setup, approval and requester
@@ -861,6 +982,33 @@ export async function dispatchCurrentAgentRuntimeDaemonServiceRequest(
   const signal = input.signal && timeoutSignal
     ? AbortSignal.any([input.signal, timeoutSignal])
     : input.signal ?? timeoutSignal ?? undefined;
+  return dispatchAtAuthority(input, authority, signal, timeoutSignal, true);
+}
+
+async function dispatchAtAuthority(
+  input: DaemonServiceDispatchInput,
+  authority: AgentRuntimeDaemonServiceAuthorityDocumentV2,
+  signal: AbortSignal | undefined,
+  timeoutSignal: AbortSignal | null,
+  allowAttachmentWait: boolean,
+): Promise<AgentRuntimeDaemonServiceResponseV1> {
+  const issuedRequest = input.createRequest(authority.capability);
+  const request = AgentRuntimeDaemonServiceRequestV1Schema.parse({ ...issuedRequest,
+    context: { ...issuedRequest.context, ...(input.authority.executionRunSnapshotId
+      ? { executionRunSnapshotId: input.authority.executionRunSnapshotId } : {}) },
+  });
+  if (request.context.token !== authority.capability) {
+    return unavailableResponse();
+  }
+
+  const operation = request.operation;
+  const waitForAttachment = allowAttachmentWait && input.signal && !input.authority.executionRunSnapshotId && (
+    operation.kind === 'turn.admission.authorize'
+    || (operation.kind === 'turn_contributions.resolve'
+      && operation.request.kind !== 'lifecycleHook'
+      && operation.request.kind !== 'composerAttachmentAccepted'
+      && operation.request.kind !== 'settleComposerStagedMedia')
+  );
 
   try {
     const response = await readDaemonControlHttpResponse({
@@ -877,12 +1025,6 @@ export async function dispatchCurrentAgentRuntimeDaemonServiceRequest(
       || response.status === 501
       || response.status === 503
     ) {
-      if (await didCurrentRunnerAuthorityRotate({
-        expected: input.authority,
-        observed: authority,
-      })) {
-        throw createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError();
-      }
       // Only the route's two post-dispatch custody responses prove dispatch
       // occurred. A merely well-formed typed 503 may still be a pre-dispatch
       // refusal and therefore is not evidence of an ambiguous effect. The
@@ -894,6 +1036,17 @@ export async function dispatchCurrentAgentRuntimeDaemonServiceRequest(
       try { settledCandidate = rawBody.trim() ? JSON.parse(rawBody) as unknown : null; }
       catch { /* Malformed control responses retain the existing classification. */ }
       const settled = AgentRuntimeDaemonServiceResponseV1Schema.safeParse(settledCandidate);
+      if (response.status === 403 && operation.kind === 'provider_broker.binding.open'
+        && settled.success && !settled.data.ok
+        && settled.data.error.failureCause?.phase === PROVIDER_BROKER_CARRIER_OPEN_PHASE) {
+        return settled.data;
+      }
+      if (await didCurrentRunnerAuthorityRotate({
+        expected: input.authority,
+        observed: authority,
+      })) {
+        throw createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError();
+      }
       // Preserve the failed boundary before the effect classifier deliberately
       // collapses it. Only admitted diagnostic codes enter this local record;
       // capability paths, tokens, request content and response text never do.
@@ -930,10 +1083,10 @@ export async function dispatchCurrentAgentRuntimeDaemonServiceRequest(
               === 'agent_runtime_daemon_service_admission_invalid'
           )
         ) {
-          return unknownOutcomeResponse(cause);
+          return unknownOutcomeResponse(cause, responseCause(response.status));
         }
       }
-      return unavailableResponse(cause);
+      return unavailableResponse(cause, responseCause(response.status));
     }
     const parsedBody = rawBody.trim()
       ? JSON.parse(rawBody) as unknown
@@ -952,13 +1105,18 @@ export async function dispatchCurrentAgentRuntimeDaemonServiceRequest(
     })) {
       throw createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError();
     }
-    return unknownOutcomeResponse();
+    return unknownOutcomeResponse(undefined, responseCause(response.status));
   } catch (error) {
     input.signal?.throwIfAborted();
     if (
       isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition(error)
     ) {
       throw error;
+    }
+    if (waitForAttachment && signal && !signal.aborted && readNormalizedConnectionErrorCode(error) === 'ECONNREFUSED') {
+      const replacement = await waitForReplacementTurnAuthority(input.authority, authority, signal);
+      if (replacement) return dispatchAtAuthority(input, replacement, signal, timeoutSignal, false);
+      return unavailableResponse(undefined, projectActionFailureCauseV1(error, 'agent_runtime.daemon_connect'));
     }
     if (await didCurrentRunnerAuthorityRotate({
       expected: input.authority,
@@ -967,10 +1125,10 @@ export async function dispatchCurrentAgentRuntimeDaemonServiceRequest(
       throw createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError();
     }
     if (isProvenPreDispatchConnectionFailure(error)) {
-      return unavailableResponse();
+      return unavailableResponse(undefined, projectActionFailureCauseV1(error, 'agent_runtime.daemon_connect'));
     }
     return unknownOutcomeResponse(timeoutSignal?.aborted
       ? { code: 'TimeoutError', stage: 'dispatch' }
-      : undefined);
+      : undefined, projectActionFailureCauseV1(error, 'agent_runtime.daemon_response'));
   }
 }

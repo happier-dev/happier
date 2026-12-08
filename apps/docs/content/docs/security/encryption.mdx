@@ -80,6 +80,22 @@ After a device is restored:
 - the same account can continue using the web app, desktop app, and CLI,
 - session sharing continues to work through Happier’s normal access controls.
 
+## Planned 0.3 encryption changes
+
+The planned 0.3 encryption upgrade starts by deriving new keys from your existing
+recovery key. If someone recorded an older 0.2 device-link or terminal sign-in
+that carried that key and later breaks the exchange, they can recover the recovery
+key and derive the new keys too.
+
+Previously encrypted sessions and credentials already issued keep their original
+protection. Anyone who kept a copy of an old content key can still open data
+encrypted with it. Existing sign-in tokens follow the usual expiry and revocation
+rules. A future option to rotate your recovery key is intended to give new writes
+fresh keys while keeping your history readable.
+
+These changes are in development. Release coverage will depend on which clients,
+content and connections have been verified.
+
 ## Plaintext storage mode
 
 Some deployments choose to store **new** session content as plaintext on the server instead of encrypted-at-rest.
@@ -128,11 +144,30 @@ Safe next actions are:
 Server at-rest sealing cannot recover client-E2EE ciphertext, and a new plaintext login
 does not manufacture the missing key.
 
+In 0.3 development builds, Accounts with plugin data cannot change encryption modes
+yet. If conversion is refused for this reason, the current mode and data remain
+unchanged. Keep using the current encryption mode until plugin data conversion is
+supported.
+
 In the current 0.3 development flow, older Automation triggers tied to an encrypted
 Session stay encrypted. A trusted device that retains the original material can use
 them; a keyless device sees a locked trigger and can delete it. Switching the Account
 to plaintext and recovering older triggers keep the old encryption key on that
 device, even when no encrypted history is currently listed.
+
+A server's word alone never switches a device that holds the Account's encryption
+keys to plaintext. When the Account is switched to plaintext on another device,
+your other devices pause Account changes and show **Switched to unencrypted on
+another device** in Account encryption settings. **Keep keys and continue** keeps
+the keys for older encrypted history and continues in plaintext on that device. If
+no one on your account made the change, don't continue. On a computer, run
+`happier auth keep-encryption-keys`, or sign in again without the key. This is the
+current 0.3 development flow.
+
+In 0.3 development, the Machines list and the affected Machine’s Overview show
+when its running daemon needs that confirmation, including with Monitoring Off.
+Run the command on the affected Machine and reconnect the daemon. If someone
+else owns the Machine, ask them to confirm the change there.
 
 **Forget the old encryption key** explicitly removes that device's historical key.
 Its confirmation lists known encrypted Sessions, triggers and run history; if the

@@ -14,7 +14,8 @@ import {
  * - `right`, the sidebar whose content the action rail picks. Widening it stops at the width that
  *   keeps the main content at its minimum.
  * - `details`, the wider pane. Widening it past that width turns it into an overlay over the main
- *   content instead of squeezing it (`overlayWhenWiderThanBudget`).
+ *   content instead of squeezing it (`overlayWhenWiderThanBudget`), for the rest of that open. Each open
+ *   docks it, clamped, whenever its minimum fits; only a window too narrow for that overlays it.
  * The threshold is always the main content's minimum width, never a separate number.
  */
 export const PANE_SIZING_DEFAULTS = {
@@ -42,6 +43,41 @@ export const PANE_SIZING_DEFAULTS = {
         maxPx: Number.POSITIVE_INFINITY,
     },
 } as const;
+
+/**
+ * The details column's width. A person's dragged width always wins. Until they drag, a destination whose detail is the
+ * reading surface (an item opened beside its list) asks for its own width, within what keeps main at its minimum; a
+ * stored width already over that budget is kept as the preference and clamped where it docks.
+ */
+export function resolveDetailsDockPreferredPx(input: Readonly<{
+    storedPx: number;
+    storedDefaultPx: number;
+    destinationPreferredPx: number | undefined;
+    budgetMaxPx: number;
+}>): number {
+    if (input.destinationPreferredPx === undefined || input.storedPx !== input.storedDefaultPx) return input.storedPx;
+    // A destination that reads narrower than the default starts there and leaves the rest to the page.
+    if (input.destinationPreferredPx < input.storedPx) return input.destinationPreferredPx;
+    return Math.max(input.storedPx, Math.min(input.destinationPreferredPx, input.budgetMaxPx));
+}
+
+/**
+ * The right sidebar's width. A person's dragged width always wins. Until they drag, the main column keeps its
+ * reading width and the side pane takes the canvas beyond it, so a wide window doesn't float the transcript in empty
+ * space beside a narrow pane; it never starts narrower than the stored default. The rendered size is still clamped
+ * by the dock budget. A full-width reading preference leaves no spare canvas, so the default stands.
+ */
+export function resolveRightDockPreferredPx(input: Readonly<{
+    storedPx: number;
+    storedDefaultPx: number;
+    containerWidthPx: number;
+    mainReadingWidthPx: number;
+    /** The column an open Details takes beside it: the spare canvas is what is left after that column. */
+    besidePx?: number;
+}>): number {
+    if (input.storedPx !== input.storedDefaultPx || !Number.isFinite(input.mainReadingWidthPx)) return input.storedPx;
+    return Math.max(input.storedPx, Math.round(input.containerWidthPx - input.mainReadingWidthPx - (input.besidePx ?? 0)));
+}
 
 function clamp(value: number, min: number, max: number): number {
     return Math.min(max, Math.max(min, value));

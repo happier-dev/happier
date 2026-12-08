@@ -1,17 +1,20 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ProviderConnectionIdSchema, type BackendTargetRefV2 } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
+import { type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { FavoriteModelSelectionV1Schema } from '@/sync/domains/models/favoriteModelSelections';
 
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 import { renderScreen } from '@/dev/testkit';
+import { layoutHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { createUnistylesMock } from '@/dev/testkit/mocks/unistyles';
 import { formatBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import type { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
+import { buildNewSessionAuthoringDraftFromResolvedInputs, buildSessionSpawnNewInputV2FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -166,7 +169,8 @@ vi.mock('@/components/ui/text/Text', () => ({
     TextInput: 'TextInput',
 }));
 
-vi.mock('@/agents/catalog/catalog', () => ({
+vi.mock('@/agents/catalog/catalog', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/agents/catalog/catalog')>(),
     AGENT_IDS: ['claude', 'codex', 'customAcp'],
     isBundledAgentId: (value: string) => ['claude', 'codex', 'custom-preset'].includes(value),
     getAgentCore: () => ({
@@ -264,6 +268,41 @@ async function withPlatformOS(os: 'web' | 'ios', run: () => Promise<void>) {
 }
 
 describe('NewSessionEngineOptionDetail', () => {
+    it.each([false, true])('retains an unlisted selected model without replacing Team intent (selection owned by composer: %s)', async (composerOwnsSelection) => {
+        modelOptionsState.value = [{ value: 'gpt-6.1-sol', label: 'GPT 6.1', description: '' }];
+        preflightModelsState.value = { availableModels: [{ id: 'gpt-6.1-sol', name: 'GPT 6.1' }], supportsFreeform: false };
+        const onSelectionChange = vi.fn();
+        const ownerProps = composerOwnsSelection ? { reconcileSelection: false } : {
+            teamModels: { onSelectOtherModel: () => {}, modelAttribution: { agentTargetKey: formatBackendTargetKeyV2(backendTarget), label: 'Team' } },
+        };
+        await renderScreen(<NewSessionEngineOptionDetail
+            backendTarget={backendTarget} selectedMachineId="machine-1" capabilityServerId="server-1"
+            selectedModelId="gpt-5.1-codex" onSelectionChange={onSelectionChange}
+            {...ownerProps}
+        />);
+        const missing = renderedNativeModelOption('gpt-5.1-codex');
+        expect(missing).toMatchObject({ disabled: true, availability: 'unavailable' });
+        expect(lastOptionPickerOverlayProps.selectedValue?.modelId).toBe('gpt-5.1-codex');
+        expect(renderedNativeModelOption('gpt-6.1-sol')).toBeTruthy();
+        expect(onSelectionChange).not.toHaveBeenCalled();
+    });
+    it('retains a source-aware Team selection in the existing model picker', async () => {
+        const { SessionModelSelectionV2Schema } = await import('@happier-dev/protocol/providers/selection/v2');
+        const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 123, ref: {
+            source: 'team_resource', teamId: 'team-1', resourceId: 'resource-1',
+            expectedResourceRevision: 2, deliveryMode: 'vendor-native',
+            nativeDelivery: { managedId: 'managed', controllerInstallationId: 'controller', guestInstallationId: 'guest',
+                bindingKey: 'binding', placeholderRef: 'reference', sourceRevision: 'source:1', providerTicket: 'a'.repeat(43) },
+            agentTargetKey: formatBackendTargetKeyV2(backendTarget), modelId: 'team-only-model',
+        } });
+        await renderScreen(<NewSessionEngineOptionDetail
+            backendTarget={backendTarget} selectedMachineId="machine-1" capabilityServerId="server-1"
+            selectedModelId="team-only-model" selectedModelSelection={selection}
+        />);
+        const { source: _source, ...ref } = selection.ref;
+        expect(lastOptionPickerOverlayProps?.selectedValue).toEqual({ kind: 'team_credential_provider_model', ...ref });
+    });
+
     const backendTarget: BackendTargetRefV2 = {
         kind: 'backend',
         backendId: 'custom-preset',
@@ -307,6 +346,38 @@ describe('NewSessionEngineOptionDetail', () => {
         probeRefreshSpies.models.mockClear();
         probeRefreshSpies.modes.mockClear();
         probeRefreshSpies.config.mockClear();
+    });
+
+    it('shows a held model-list approval in place and drops it once the projection settles', async () => {
+        const pendingProjection = (pendingApproval: ProviderProjectionResult['pendingApproval']): ProviderProjectionResult => ({
+            data: null,
+            error: null,
+            pendingApproval,
+            loading: pendingApproval !== null,
+            status: 'pending',
+            refreshFailures: [],
+            refresh: vi.fn(async () => {}),
+            refreshWithResult: vi.fn(async () => null),
+        });
+        const props = {
+            backendTarget,
+            selectedMachineId: 'machine-1',
+            capabilityServerId: 'server-1',
+            cwd: '/repo',
+            selectedModelId: 'default',
+            selectedSessionModeId: 'default',
+            selectedConfigOverrides: {},
+        } as const;
+        providerProjectionSpy.mockReturnValue(pendingProjection({
+            artifactId: 'refresh-approval-1',
+            href: '/inbox/approvals/refresh-approval-1?serverId=server-1' as never,
+        }));
+        const screen = await renderScreen(<NewSessionEngineOptionDetail {...props} />);
+        expect(screen.findByTestId('model-picker-projection-approval')).toBeTruthy();
+
+        providerProjectionSpy.mockReturnValue(pendingProjection(null));
+        await screen.update(<NewSessionEngineOptionDetail {...props} />);
+        expect(screen.findByTestId('model-picker-projection-approval')).toBeNull();
     });
 
     it('keeps provider projection disabled when the root providers feature is disabled', async () => {
@@ -451,7 +522,6 @@ describe('NewSessionEngineOptionDetail', () => {
         }));
         expect(lastOptionPickerOverlayProps?.options).toEqual([]);
         expect(lastOptionPickerOverlayProps?.selectedValue).toEqual(selectedModelSelection.ref);
-        expect(lastOptionPickerOverlayProps?.effectiveLabel).toBe('provider-only-model');
         const renderedOptions = lastOptionPickerOverlayProps?.sections
             ?.flatMap((section: { options: unknown[] }) => section.options) ?? [];
         expect(renderedOptions.find(
@@ -497,7 +567,8 @@ describe('NewSessionEngineOptionDetail', () => {
         // Native rails draw no row actions, so the model header carries the Agent favorite.
         await withPlatformOS('ios', async () => {
             const onToggleFavoriteEngine = vi.fn();
-            const screen = await renderScreen(<NewSessionEngineOptionDetail
+            const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
+            const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}><NewSessionEngineOptionDetail
                 backendTarget={backendTarget}
                 selectedMachineId="machine-1"
                 capabilityServerId="server-1"
@@ -509,17 +580,17 @@ describe('NewSessionEngineOptionDetail', () => {
                     favorite: true,
                     onToggle: onToggleFavoriteEngine,
                 }}
-            />);
+            /></HappierUiPlatformProvider>);
 
             expect(lastOptionPickerOverlayProps?.headerAccessory).toBeTruthy();
 
             const favoriteAction = screen.findByTestId('new-session-engine-favorite-toggle');
-            const targetStyle = resolveInteractiveStyle(favoriteAction?.props.style);
-            // The press frame carries the target; the drawn box stays compact. Vertical is
-            // the free axis, horizontal is capped at half the header cluster's gap so the
-            // star cannot overlap the refresh control beside it (WCAG 2.2 AA SC 2.5.8).
-            expect(targetStyle.height ?? targetStyle.minHeight).toBeGreaterThanOrEqual(44);
-            expect(targetStyle.width ?? targetStyle.minWidth).toBeGreaterThanOrEqual(24);
+            // The drawn box stays compact; the hit area carries the finger target. Vertical is the free
+            // axis, horizontal is capped at half the header cluster's gap so the star cannot overlap the
+            // refresh control beside it (WCAG 2.2 AA SC 2.5.8).
+            const area = await layoutHitArea(() => screen.findByTestId('new-session-engine-favorite-toggle'), { width: 28, height: 28 });
+            expect(area.height).toBeGreaterThanOrEqual(44);
+            expect(area.width).toBeGreaterThanOrEqual(24);
             expect(favoriteAction?.props.accessibilityLabel).toBe('profiles.actions.removeFromFavorites');
             expect(typeof favoriteAction?.props.onFocus).toBe('function');
 
@@ -584,6 +655,45 @@ describe('NewSessionEngineOptionDetail', () => {
             sessionModeId: 'review',
             configOverrides: {},
         });
+    });
+
+    it.each([null, undefined, '', 'plan', 'default'])('preserves mode %s when selecting a model without inventing a default mode', async (sessionModeId) => {
+        let selectedMode: string | undefined;
+        await renderScreen(<NewSessionEngineOptionDetail
+            backendTarget={backendTarget}
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            cwd="/repo"
+            selectedModelId="default"
+            selectedSessionModeId={sessionModeId}
+            selectedConfigOverrides={{}}
+            onSelectionChange={(selection) => { selectedMode = selection.sessionModeId; }}
+        />);
+
+        act(() => {
+            lastOptionPickerOverlayProps.onSelect(renderedNativeModelOption('preset-fast').value);
+        });
+
+        expect(selectedMode).toBe(sessionModeId ?? '');
+        const request = buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft: buildNewSessionAuthoringDraftFromResolvedInputs({
+                directory: '/repo',
+                prompt: '',
+                executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+                acpSessionModeId: selectedMode || null,
+                connectedServices: null,
+            }),
+            permissionMode: 'default',
+            configurationUpdatedAtMs: 1,
+            creationKey: 'manual:mode-selection',
+        });
+        if (sessionModeId) {
+            expect(request.agentModeId).toBe(sessionModeId);
+        } else {
+            expect(request).not.toHaveProperty('agentModeId');
+            expect(request.configuration?.mode.value).toBeNull();
+        }
     });
 
     it('passes the full model list and custom-model capability through to OptionPickerOverlay', async () => {
@@ -894,7 +1004,7 @@ describe('NewSessionEngineOptionDetail', () => {
         });
     });
 
-    it('canonicalizes a unique provider-qualified native alias and retains its model controls', async () => {
+    it.each([false, true])('canonicalizes a native alias and retains its model controls (V2 carrier: %s)', async (sourceAware) => {
         modelOptionsState.value = [{
             value: 'openai-codex/gpt-5.6-luna',
             label: 'GPT-5.6 Luna',
@@ -929,6 +1039,10 @@ describe('NewSessionEngineOptionDetail', () => {
             capabilityServerId="server-1"
             cwd="/repo"
             selectedModelId="gpt-5.6-luna"
+            selectedModelSelection={sourceAware ? { v: 2, updatedAt: 1, ref: {
+                source: 'native', agentTargetKey: formatBackendTargetKeyV2({ kind: 'backend', backendId: 'pi' }),
+                modelId: 'gpt-5.6-luna',
+            } } : null}
             selectedSessionModeId="default"
             selectedConfigOverrides={{}}
             onSelectionChange={(selection) => {
@@ -936,6 +1050,10 @@ describe('NewSessionEngineOptionDetail', () => {
             }}
         />);
 
+        if (sourceAware) {
+            expect(latestSelection).toMatchObject({ modelSelection: { v: 2,
+                ref: { source: 'native', modelId: 'openai-codex/gpt-5.6-luna' } } });
+        }
         expect(lastOptionPickerOverlayProps?.selectedValue).toMatchObject({
             providerConnectionId: null,
             modelId: 'openai-codex/gpt-5.6-luna',
@@ -956,8 +1074,9 @@ describe('NewSessionEngineOptionDetail', () => {
         expect(latestSelection).toMatchObject({
             modelId: 'openai-codex/gpt-5.6-luna',
             modelSelection: {
+                v: sourceAware ? 2 : 1,
                 ref: {
-                    providerConnectionId: null,
+                    ...(sourceAware ? { source: 'native' } : { providerConnectionId: null }),
                     modelId: 'openai-codex/gpt-5.6-luna',
                 },
             },

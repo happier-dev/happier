@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { Pressable, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
-import { HappierPressable, happierPageTextMetrics, withHappierPageSectionDividers } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, HappierProgress, happierPageTextMetrics, withHappierPageSectionDividers } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -144,19 +145,53 @@ export const VoicePipelineCard = React.memo(function VoicePipelineCard(props: Vo
     );
 });
 
-function StepReadiness(props: Readonly<{ readiness: VoicePipelineStepReadiness }>) {
-    const { readiness } = props;
-    const toneStyle = readiness.tone === 'needs_you'
+/**
+ * The pipeline's readiness without its steps (lab v12): inside a chosen mode or engine row, whose choice rows already
+ * name what hears, thinks and speaks. Each open fact keeps its message and the one action that fixes it; a ready
+ * pipeline draws nothing but its own rows.
+ */
+export function VoicePipelineReadinessFacts(props: Pick<VoicePipelineCardProps, 'status' | 'steps' | 'serviceReadiness' | 'children' | 'testID'>) {
+    const facts = props.steps.flatMap((step) => (step.readiness ? [{ key: step.key, readiness: step.readiness }] : []));
+    if (props.serviceReadiness) facts.push({ key: 'service', readiness: props.serviceReadiness });
+    if (facts.length === 0 && !props.children) return null;
+    return (
+        <View testID={props.testID} style={styles.factsOnly}>
+            {facts.map((fact) => <StepReadiness key={fact.key} readiness={fact.readiness} />)}
+            {props.children}
+        </View>
+    );
+}
+
+/**
+ * One readiness condition in words: the tone's glyph, then the message in the tone's ink (amber needs
+ * you, rose cannot work here, quiet otherwise). Pipeline steps and engine rows share it, so a condition
+ * reads the same wherever it shows.
+ */
+export function VoiceReadinessLine(props: Readonly<{
+    tone: Exclude<VoiceReadinessTone, 'ready' | 'unknown'>;
+    message: string;
+    testID?: string;
+}>) {
+    const toneStyle = props.tone === 'needs_you'
         ? styles.readinessNeedsYou
-        : readiness.tone === 'blocked'
+        : props.tone === 'blocked'
             ? styles.readinessBlocked
             : styles.readinessQuiet;
     return (
+        <View testID={props.testID} style={styles.readinessLine}>
+            <View style={styles.glyphSlot}><VoiceReadinessGlyph tone={props.tone} /></View>
+            <Text style={[styles.readinessText, toneStyle]}>{props.message}</Text>
+        </View>
+    );
+}
+
+function StepReadiness(props: Readonly<{ readiness: VoicePipelineStepReadiness }>) {
+    const { readiness } = props;
+    const { theme } = useUnistyles();
+    const progressTheme = usePluginUiTheme(theme);
+    return (
         <View style={styles.readiness}>
-            <View style={styles.readinessLine}>
-                <View style={styles.glyphSlot}><VoiceReadinessGlyph tone={readiness.tone} /></View>
-                <Text style={[styles.readinessText, toneStyle]}>{readiness.message}</Text>
-            </View>
+            <VoiceReadinessLine tone={readiness.tone} message={readiness.message} />
             {readiness.action ? (
                 <View style={styles.readinessAction}>
                     <RoundButton
@@ -170,13 +205,14 @@ function StepReadiness(props: Readonly<{ readiness: VoicePipelineStepReadiness }
                 </View>
             ) : null}
             {typeof readiness.progress === 'number' ? (
-                <View
-                    style={styles.progressTrack}
-                    accessibilityRole="progressbar"
-                    accessibilityValue={{ min: 0, max: 100, now: Math.round(readiness.progress * 100) }}
-                >
-                    <View style={[styles.progressFill, { width: `${Math.max(0, Math.min(1, readiness.progress)) * 100}%` }]} />
-                </View>
+                <HappierProgress
+                    value={readiness.progress}
+                    label={readiness.message}
+                    theme={progressTheme}
+                    height={4}
+                    fillColor={theme.colors.text.primary}
+                    trackColor={theme.colors.border.default}
+                />
             ) : null}
         </View>
     );
@@ -185,22 +221,27 @@ function StepReadiness(props: Readonly<{ readiness: VoicePipelineStepReadiness }
 function PipelineStepTile(props: Readonly<{ step: VoicePipelineStep }>) {
     const { theme } = useUnistyles();
     const { step } = props;
-    const needsYou = step.readiness?.tone === 'needs_you' || step.readiness?.tone === 'blocked';
+    // Amber asks for the person; rose says the step cannot work here (VE-01).
+    const toneStyle = step.readiness?.tone === 'blocked'
+        ? styles.tileBlocked
+        : step.readiness?.tone === 'needs_you' ? styles.tileNeedsYou : null;
     return (
         <View
-            accessibilityLabel={`${step.roleLabel}: ${step.name}`}
-            style={[styles.tile, needsYou ? styles.tileNeedsYou : null, step.selected ? styles.tileSelected : null]}
+            accessibilityLabel={`${step.roleLabel}: ${step.name}. ${step.where}`}
+            style={[styles.tile, toneStyle, step.selected ? styles.tileSelected : null]}
         >
-            <Text style={styles.role}>{step.roleLabel}</Text>
+            <Text style={styles.role} numberOfLines={1}>{step.roleLabel}</Text>
+            {/* The engine's name may take a second line (a three-word name fits no third of a page column);
+                other facts are one line each, and the row form shows them whole. */}
             <View style={styles.engine}>
                 <View style={styles.mark}>{step.mark}</View>
-                <Text style={styles.engineName}>{step.name}</Text>
+                <Text style={styles.engineName} numberOfLines={2}>{step.name}</Text>
             </View>
             <View style={styles.where}>
                 <View style={styles.whereGlyph}>
                     <Icon name={step.whereIcon} size={13} color={theme.colors.text.secondary} />
                 </View>
-                <Text style={styles.whereText}>{step.where}</Text>
+                <Text style={styles.whereText} numberOfLines={1}>{step.where}</Text>
             </View>
             {step.readiness ? <StepReadiness readiness={step.readiness} /> : null}
         </View>
@@ -240,7 +281,7 @@ function StepsPressArea(props: Readonly<{ onPress?: () => void; style: StyleProp
 
 const styles = StyleSheet.create((theme) => ({
     card: {
-        borderRadius: PAGE_LIST_METRICS.sheetRadiusPx + 2,
+        borderRadius: PAGE_LIST_METRICS.sheetRadiusPx,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.border.default,
         backgroundColor: theme.colors.surface.sectionTint,
@@ -285,11 +326,12 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         color: theme.colors.text.secondary,
     },
+    // The steps stand on the card's own paper: their text starts on the title's edge.
     flow: {
         flexDirection: 'row',
         alignItems: 'stretch',
-        paddingHorizontal: theme.space.s10,
-        paddingBottom: theme.space.s10,
+        paddingHorizontal: theme.space.s4,
+        paddingBottom: theme.space.s4,
     },
     arrow: {
         width: 28,
@@ -299,23 +341,21 @@ const styles = StyleSheet.create((theme) => ({
     tile: {
         flex: 1,
         minWidth: 0,
-        borderRadius: 12,
+        borderRadius: theme.space.s8,
         paddingHorizontal: 14,
-        paddingVertical: theme.space.s12,
+        paddingTop: theme.space.s4,
+        paddingBottom: theme.space.s12,
         gap: theme.space.s4,
-        // A step is one more tint layer inside the card's tint: a breath darker on light and a small
-        // lift on dark (DESIGN.md: dark is layered, not inverted). `inset` is the navigation plane,
-        // which sits below the page on dark and made the steps read sunken.
-        backgroundColor: theme.colors.surface.sectionTint,
     },
+    // The ink selection, not a second box: only the step the page below is editing has a ground of its own.
     tileNeedsYou: {
         backgroundColor: theme.colors.state.warning.background,
     },
+    tileBlocked: {
+        backgroundColor: theme.colors.state.danger.background,
+    },
     tileSelected: {
-        borderWidth: 1.5,
-        borderColor: theme.colors.text.primary,
-        paddingHorizontal: 12.5,
-        paddingVertical: 10.5,
+        backgroundColor: theme.colors.surface.selected,
     },
     role: {
         ...Typography.variant('meta', 'semiBold'),
@@ -372,10 +412,10 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
     },
     readinessNeedsYou: {
-        color: theme.colors.state.warning.foreground,
+        color: theme.colors.state.warning.textForeground,
     },
     readinessBlocked: {
-        color: theme.colors.state.danger.foreground,
+        color: theme.colors.state.danger.textForeground,
     },
     readinessQuiet: {
         color: theme.colors.text.secondary,
@@ -383,16 +423,9 @@ const styles = StyleSheet.create((theme) => ({
     readinessAction: {
         flexDirection: 'row',
     },
-    progressTrack: {
-        height: 4,
-        borderRadius: 2,
-        overflow: 'hidden',
-        backgroundColor: theme.colors.border.default,
-    },
-    progressFill: {
-        height: '100%',
-        borderRadius: 2,
-        backgroundColor: theme.colors.text.primary,
+    factsOnly: {
+        gap: theme.space.s10,
+        minWidth: 0,
     },
     rows: {
         borderTopWidth: StyleSheet.hairlineWidth,

@@ -1,33 +1,72 @@
-import { z } from 'zod/mini';
+import type { ScmHostingRepositorySummary } from '../../scm/repositoryProvisioning.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { ProjectSessionDefaultsPatchV1Schema, ProjectSessionDefaultsLeafV1Schema } from '../projectSessionDefaultsStorageV1.js';
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { ScmCredentialFreeRepositorySelectorV1Schema, ScmRepositoryContainedSubdirV1Schema } from '../../scm/repositoryClone.js';
-import { AccountPrincipalRefV1Schema, PrincipalRefV1Schema, TeamPrincipalRefV1Schema } from '../../teams/principal.js';
-import { PromptArtifactRefV1Schema } from '../../prompts/library/promptArtifactRefsV1.js';
+import { PrincipalRefV1Schema, TeamPrincipalRefV1Schema } from '../../teams/principal.js';
+import { ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
+import { ProjectSourceIdentityV1Schema, ProjectSourceOwnerV1Schema, ProjectSourceAudienceTeamV1Schema, projectSourceCreateFieldsV1 } from './projectSourceIdentityV1.js';
+export { ProjectSourceOwnerV1Schema, type ProjectSourceOwnerV1 } from './projectSourceIdentityV1.js';
+import { PromptArtifactRefV1Schema, PromptDocArtifactRefV1Schema } from '../../prompts/library/promptArtifactRefsV1.js';
 import { PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema } from '../../prompts/library/promptStacksV1.js';
 import { readScmHostingRepositoryIdentity } from '../../scm/hostingRepositoryIdentity.js';
 import { ActionOperationIdentifierV1Schema } from '../../actions/operations/identifierV1.js';
+import { SharedSavedSecretReferenceSelectionV1Schema } from '../../account/settings/savedSecretReferenceV1.js';
+import { DeploymentArtifactContentReferenceV1Schema } from '../../deployments/deploymentArtifactContentReferenceV1.js';
+import { ArtifactAccessGrantMutationResponseV1Schema } from '../../artifacts/artifactAccessV1.js';
+import { MachineAccessGrantV1Schema, MachineAccessReadinessV1Schema } from '../../machines/machineAccessV1.js';
+import { ProjectSetupContentRevisionV1Schema, ProjectSetupPublicationAttributionV1Schema } from '../projectSetupV1.js';
+import { WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
+import { ProjectSourcesReadInputV1Schema, type ProjectSourcesReadInputV1 } from './projectSourceRefV1.js';
+export { ProjectSourcesReadInputV1Schema, type ProjectSourcesReadInputV1 } from './projectSourceRefV1.js';
 
 export const PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'projects:sources' as const;
 
-export const ProjectSourceRepositorySelectorV1Schema = ScmCredentialFreeRepositorySelectorV1Schema;
+export const ProjectSourceRepositorySelectorV1Schema: typeof ScmCredentialFreeRepositorySelectorV1Schema = ScmCredentialFreeRepositorySelectorV1Schema;
 export type ProjectSourceRepositorySelectorV1 = z.infer<typeof ProjectSourceRepositorySelectorV1Schema>;
-export const ProjectSourceOwnerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  AccountPrincipalRefV1Schema, TeamPrincipalRefV1Schema,
-]));
-// Unlike presentation extras, an ambiguous persisted owner cannot be dropped into validity.
-defineStoredReadProjection(ProjectSourceOwnerV1Schema, () => ProjectSourceOwnerV1Schema);
-export type ProjectSourceOwnerV1 = z.infer<typeof ProjectSourceOwnerV1Schema>;
+
+/** Project hosted discovery into the credential-free saved selector's owned fields. */
+export function projectSourceRepositorySelectorFromHostingSummaryV1(repository: ScmHostingRepositorySummary,
+  protocol: ProjectSourceRepositorySelectorV1['protocol']): ProjectSourceRepositorySelectorV1 {
+  return ProjectSourceRepositorySelectorV1Schema.parse({
+    provider: z.object(ProjectSourceRepositorySelectorV1Schema.shape.provider.shape).parse(repository.provider),
+    repository: z.object(ProjectSourceRepositorySelectorV1Schema.shape.repository.shape).parse(repository), protocol,
+  });
+}
+
 export const ProjectSourceGrantV1Schema = lazyZodSchema(() => z.strictObject({ principal: PrincipalRefV1Schema, level: z.literal('view') }));
 export type ProjectSourceGrantV1 = z.infer<typeof ProjectSourceGrantV1Schema>;
+const SetupAttachmentAuthoringV1Schema = lazyZodSchema(() => z.strictObject({
+  purpose: z.literal('setup'),
+  ref: z.strictObject({ ...PromptArtifactRefV1Schema.shape, kind: z.literal('doc') }),
+  contentRevision: ProjectSetupContentRevisionV1Schema,
+}));
+const DesignSystemRefV1Schema = lazyZodSchema(() => z.strictObject({
+  ...PromptArtifactRefV1Schema.shape, kind: z.literal('design_system'),
+}));
+export const ProjectDesignSystemAttachmentV1Schema = lazyZodSchema(() => z.strictObject({
+  purpose: z.literal('design_system'),
+  ref: DesignSystemRefV1Schema,
+  revision: z.strictObject({ kind: z.enum(['pinned', 'published']), bodyVersion: z.number().check(z.int(), z.positive()) }),
+}));
+export type ProjectDesignSystemAttachmentV1 = z.infer<typeof ProjectDesignSystemAttachmentV1Schema>;
+export const ProjectDesignBreakpointsV1Schema = lazyZodSchema(() => z.array(z.number().check(z.int(), z.positive()))
+  .check(z.minLength(1), z.refine(widths => new Set(widths).size === widths.length)));
 export const SourceAttachmentV1Schema = lazyZodSchema(() => z.discriminatedUnion('purpose', [
   z.strictObject({ purpose: z.literal('context'), entry: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PromptStackEntryV1Schema, { ref: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(PromptArtifactRefV1Schema) })) }),
   z.strictObject({ purpose: z.literal('dashboard'), ref: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(PromptArtifactRefV1Schema) }),
+  z.strictObject({ ...SetupAttachmentAuthoringV1Schema.shape, ...ProjectSetupPublicationAttributionV1Schema.shape }),
+  z.strictObject({ purpose: z.literal('onboarding_task'), ref: PromptDocArtifactRefV1Schema }),
+  ProjectDesignSystemAttachmentV1Schema,
 ]));
 export type SourceAttachmentV1 = z.infer<typeof SourceAttachmentV1Schema>;
 const SourceAttachmentAuthoringV1Schema = lazyZodSchema(() => z.discriminatedUnion('purpose', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SourceAttachmentV1Schema._zod.def.options[0], { entry: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PromptStackEntryAuthoringV1Schema, { ref: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(PromptArtifactRefV1Schema) })) })),
   SourceAttachmentV1Schema._zod.def.options[1],
+  SetupAttachmentAuthoringV1Schema,
+  SourceAttachmentV1Schema._zod.def.options[3],
+  ProjectDesignSystemAttachmentV1Schema,
 ]));
 // Source folders use clone's containment admission, with one canonical root representation.
 const ProjectSourceSubdirV1Schema = lazyZodSchema(() => z.pipe(z.union([
@@ -37,61 +76,122 @@ export function normalizeProjectSourceSubdirV1(value: string | null | undefined)
   return value == null ? undefined : ProjectSourceSubdirV1Schema.parse(value);
 }
 export const ProjectSourceV1Schema = lazyZodSchema(() => z.strictObject({
-  id: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.positive()), name: z.string().check(z.trim(), z.minLength(1)),
+  ...ProjectSourceIdentityV1Schema.shape,
   repository: z.optional(ProjectSourceRepositorySelectorV1Schema),
-  owner: z.optional(ProjectSourceOwnerV1Schema),
   defaultRef: z.optional(z.string().check(z.trim(), z.minLength(1))), subdir: z.optional(ProjectSourceSubdirV1Schema),
   audience: z.array(ProjectSourceGrantV1Schema), createdByAccountId: z.string().check(z.minLength(1)),
+  /** Server-observed creation time in epoch milliseconds. Older Source rows may omit it. */
+  createdAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   attachments: z.optional(z.array(SourceAttachmentV1Schema)),
+  designBreakpoints: z.optional(ProjectDesignBreakpointsV1Schema),
+  /** Demand-read labels; not authorable or persisted on the Source. */
+  audienceTeams: z.optional(z.array(ProjectSourceAudienceTeamV1Schema)),
 }));
 export type ProjectSourceV1 = z.infer<typeof ProjectSourceV1Schema>;
-export const ProjectSourceV1StoredSchema = createStoredReadSchema(ProjectSourceV1Schema);
+
+/** Only the saved repository selector supplies the logical Source's hosting identity. */
+export function readProjectSourceRepositoryIdentityV1(selector: ProjectSourceRepositorySelectorV1 | null | undefined) {
+  return selector ? readScmHostingRepositoryIdentity({ ...selector.provider, nameWithOwner: selector.repository.nameWithOwner }) : null;
+}
+export const ProjectSourceV1StoredSchema: typeof ProjectSourceV1Schema = createStoredReadSchema(ProjectSourceV1Schema);
+export const ProjectSourceListItemV1Schema = lazyZodSchema(() => z.extend(ProjectSourceV1Schema, {
+  sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
+}));
+export type ProjectSourceListItemV1 = z.infer<typeof ProjectSourceListItemV1Schema>;
 const id = z.string().check(z.minLength(1));
 const revision = z.number().check(z.int(), z.positive());
-export const ProjectSourcesListInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: id, query: z.optional(z.string()), audience: z.optional(PrincipalRefV1Schema), cursor: z.optional(id), limit: z.optional(z.number().check(z.int(), z.positive())) }));
-export const ProjectSourcesReadInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: id, sourceId: id }));
-export const ProjectSourcesCreateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.pick(ProjectSourceV1Schema, { name: true, repository: true, owner: true, defaultRef: true, subdir: true }), { serverId: id, requestKey: id, audience: z.optional(z.array(ProjectSourceGrantV1Schema)) })));
+export const ProjectSourcesListInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: id, query: z.optional(z.string()), audience: z.optional(PrincipalRefV1Schema), sharedWithTeamId: z.optional(id), cursor: z.optional(id), limit: z.optional(z.number().check(z.int(), z.positive())) }));
+export const ProjectSourcesCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.pick(ProjectSourceV1Schema, { name: true, repository: true, owner: true, defaultRef: true, subdir: true }).shape,
+  serverId: id, requestKey: projectSourceCreateFieldsV1.requestKey, audience: z.optional(z.array(ProjectSourceGrantV1Schema)),
+}));
 export const ProjectSourceAttachmentIntentV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('attach'), attachment: SourceAttachmentAuthoringV1Schema }),
   z.strictObject({ kind: z.literal('detach'), purpose: z.literal('context'), attachmentId: id }),
   z.strictObject({ kind: z.literal('detach'), purpose: z.literal('dashboard'), ref: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(PromptArtifactRefV1Schema) }),
+  z.strictObject({ kind: z.literal('detach'), purpose: z.literal('setup'), ref: z.strictObject({ ...PromptArtifactRefV1Schema.shape, kind: z.literal('doc') }) }),
+  z.strictObject({ kind: z.literal('detach'), purpose: z.literal('onboarding_task'), ref: PromptDocArtifactRefV1Schema }),
+  z.strictObject({ kind: z.literal('detach'), purpose: z.literal('design_system'), ref: DesignSystemRefV1Schema }),
   z.strictObject({ kind: z.literal('reorder'), attachmentId: id, beforeId: z.nullable(id) }),
   z.strictObject({ kind: z.literal('budget'), attachmentId: id, maxChars: z.nullable(z.number().check(z.int(), z.positive())) }),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PromptStackSetEnabledIntentV1Schema, { entryId: true }), { attachmentId: id })),
 ]));
 export type ProjectSourceAttachmentIntentV1 = z.infer<typeof ProjectSourceAttachmentIntentV1Schema>;
 export const ProjectSourcePatchV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionDefaults: z.optional(ProjectSessionDefaultsPatchV1Schema),
   name: z.optional(ProjectSourceV1Schema.shape.name), repository: z.optional(z.nullable(ProjectSourceRepositorySelectorV1Schema)),
   owner: z.optional(ProjectSourceOwnerV1Schema),
   defaultRef: z.optional(z.nullable(ProjectSourceV1Schema.shape.defaultRef._zod.def.innerType)),
   subdir: z.optional(z.pipe(z.nullable(ProjectSourceV1Schema.shape.subdir._zod.def.innerType), z.transform(value => value ?? null))),
   audience: z.optional(z.array(ProjectSourceGrantV1Schema)), attachment: z.optional(ProjectSourceAttachmentIntentV1Schema),
+  designBreakpoints: z.optional(z.nullable(ProjectDesignBreakpointsV1Schema)),
 }));
 export const ProjectSourcesUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: id, sourceId: id, expectedRevision: revision, patch: ProjectSourcePatchV1Schema }));
+/** Prospective sharing audience; the Source owner admits it before recipient preparation. */
+export const ProjectSourcePublicationPatchV1Schema = lazyZodSchema(() => z.pick(ProjectSourcePatchV1Schema, { owner: true, audience: true }));
+export type ProjectSourcePublicationPatchV1 = z.infer<typeof ProjectSourcePublicationPatchV1Schema>;
 export const ProjectSourcesDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: id, sourceId: id, expectedRevision: revision }));
 export const ProjectSourcesMoveToTeamInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: id, sourceId: id, expectedRevision: revision, teamId: id, requestKey: id,
 }));
-export const ProjectSourcesFailureV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(false), error: z.enum(['source_unavailable', 'source_access_denied', 'source_invalid', 'source_conflict', 'artifact_unavailable', 'artifact_wrong_kind', 'source_backend_unavailable']), current: z.optional(ProjectSourceV1Schema) }));
+export const ProjectSourcesFailureV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(false), error: z.enum(['source_unavailable', 'source_access_denied', 'source_invalid', 'source_conflict', 'artifact_unavailable', 'artifact_wrong_kind', 'source_backend_unavailable', 'managed_default_machine_not_member_usable']), effectAttempted: z.optional(z.boolean()), current: z.optional(ProjectSourceV1Schema) }));
 export type ProjectSourcesFailureV1 = z.infer<typeof ProjectSourcesFailureV1Schema>;
-export const ProjectSourcesReadOutputV1Schema = lazyZodSchema(() => z.union([z.strictObject({ ok: z.literal(true), source: ProjectSourceV1Schema, canManage: z.boolean() }), ProjectSourcesFailureV1Schema]));
-export const ProjectSourcesCreateOutputV1Schema = ProjectSourcesReadOutputV1Schema;
-export const ProjectSourcesUpdateOutputV1Schema = ProjectSourcesReadOutputV1Schema;
-export const ProjectSourcesDeleteOutputV1Schema = lazyZodSchema(() => z.union([z.strictObject({ ok: z.literal(true), sourceId: id, revision }), ProjectSourcesFailureV1Schema]));
-export const ProjectSourcesListOutputV1Schema = lazyZodSchema(() => z.union([z.strictObject({ ok: z.literal(true), sources: z.array(ProjectSourceV1Schema), coverage: z.strictObject({ complete: z.boolean(), nextCursor: z.nullable(id) }) }), ProjectSourcesFailureV1Schema]));
+const ProjectSourcesReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), source: ProjectSourceV1Schema, canManage: z.boolean(),
+  /** Source owner side only (the Account owner, or the owning Team's settings managers); audience admins never write defaults. Absent = no authority. */
+  canManageSessionDefaults: z.optional(z.boolean()), sessionDefaults: z.optional(ProjectSessionDefaultsLeafV1Schema),
+  /** A Source that carries a setup: the link this Home renders for it (null when the Home cannot render one). */
+  setupLink: z.optional(z.nullable(z.string().check(z.minLength(1)))) }));
+export const ProjectSourcesReadOutputV1Schema = lazyZodSchema(() => z.union([ProjectSourcesReadSuccessV1Schema, ProjectSourcesFailureV1Schema]));
+export const ProjectSourcesCreateOutputV1Schema: typeof ProjectSourcesReadOutputV1Schema = ProjectSourcesReadOutputV1Schema;
+/** The Action can also link the saved Source to an accepted private checkout. */
+export const ProjectSourcesCreateActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ProjectSourcesCreateInputV1Schema.shape,
+  checkout: z.optional(WorkspaceAddressV2Schema),
+}));
+export type ProjectSourcesCreateActionInputV1 = z.infer<typeof ProjectSourcesCreateActionInputV1Schema>;
+export const ProjectSourceCheckoutLinkV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ status: z.literal('linked'), workspaceId: id }),
+  z.strictObject({ status: z.literal('unlinked'), errorCode: id }),
+]));
+export type ProjectSourceCheckoutLinkV1 = z.infer<typeof ProjectSourceCheckoutLinkV1Schema>;
+export const ProjectSourcesCreateActionOutputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...ProjectSourcesReadSuccessV1Schema.shape,
+    checkout: z.optional(ProjectSourceCheckoutLinkV1Schema) }),
+  ProjectSourcesFailureV1Schema,
+]));
+export const ProjectSourcesUpdateOutputV1Schema: typeof ProjectSourcesReadOutputV1Schema = ProjectSourcesReadOutputV1Schema;
+export const ProjectSourcesDeleteOutputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ok: z.literal(true), sourceId: id, revision }),
+  ProjectSourcesFailureV1Schema,
+]));
+export const ProjectSourcesListOutputV1Schema = lazyZodSchema(() => z.union([z.strictObject({ ok: z.literal(true), sources: z.array(ProjectSourceListItemV1Schema), coverage: z.strictObject({ complete: z.boolean(), nextCursor: z.nullable(id) }) }), ProjectSourcesFailureV1Schema]));
 // Existing Action-operation addresses are observations, never transfer custody.
 const ProjectSourceMoveChildOperationV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: id, machineId: id, operationId: ActionOperationIdentifierV1Schema,
 }));
+/** Known owner acknowledgements for visible recovery, never transfer or replay authority. */
+export const ProjectSourceMoveResourceEffectsV1Schema = lazyZodSchema(() => z.strictObject({
+  machineGrants: z.array(z.extend(MachineAccessGrantV1Schema, { readiness: MachineAccessReadinessV1Schema })),
+  secretCopies: z.array(z.extend(SharedSavedSecretReferenceSelectionV1Schema, {
+    sourceRef: SharedSavedSecretReferenceSelectionV1Schema.shape.ref,
+    sourceRevision: SharedSavedSecretReferenceSelectionV1Schema.shape.resourceRevision,
+  })),
+  artifacts: z.array(z.strictObject({ artifactId: ArtifactAccessGrantMutationResponseV1Schema.shape.artifactId,
+    preparation: ArtifactAccessGrantMutationResponseV1Schema.shape.preparation })),
+  bindingArtifacts: z.array(z.strictObject({ environmentId: id, ...DeploymentArtifactContentReferenceV1Schema.shape })),
+  bindings: z.array(z.strictObject({ environmentId: id, revision })),
+  renewedTokenIds: z.array(id),
+  renewedTriggers: z.array(z.strictObject({ automationId: id, triggerId: id, revision })),
+}));
+export type ProjectSourceMoveResourceEffectsV1 = z.infer<typeof ProjectSourceMoveResourceEffectsV1Schema>;
 export const ProjectSourcesMoveToTeamOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('completed'), source: z.extend(ProjectSourceV1Schema, { owner: TeamPrincipalRefV1Schema }),
-    childOperations: z.array(ProjectSourceMoveChildOperationV1Schema) }),
+    childOperations: z.array(ProjectSourceMoveChildOperationV1Schema), resourceEffects: z.optional(ProjectSourceMoveResourceEffectsV1Schema) }),
   z.strictObject({ kind: z.enum(['held', 'partial', 'outcome_unknown']), source: z.optional(ProjectSourceV1Schema),
-    childOperations: z.array(ProjectSourceMoveChildOperationV1Schema) }),
+    childOperations: z.array(ProjectSourceMoveChildOperationV1Schema), resourceEffects: z.optional(ProjectSourceMoveResourceEffectsV1Schema) }),
   ProjectSourcesFailureV1Schema,
 ]));
 export type ProjectSourcesListInputV1 = z.infer<typeof ProjectSourcesListInputV1Schema>;
-export type ProjectSourcesReadInputV1 = z.infer<typeof ProjectSourcesReadInputV1Schema>;
 export type ProjectSourcesCreateInputV1 = z.infer<typeof ProjectSourcesCreateInputV1Schema>;
 export type ProjectSourcesUpdateInputV1 = z.infer<typeof ProjectSourcesUpdateInputV1Schema>;
 export type ProjectSourcesDeleteInputV1 = z.infer<typeof ProjectSourcesDeleteInputV1Schema>;
@@ -114,7 +214,7 @@ export type ProjectSourceAdmissionV1 = Readonly<{
 
 function effectiveSourceSelection(selection: ProjectSourceSelectionV1, overrides: Readonly<{ ref?: string; subdir?: string }>) {
   const selector = ProjectSourceRepositorySelectorV1Schema.parse(selection.selector);
-  const identity = readScmHostingRepositoryIdentity({ ...selector.provider, nameWithOwner: selector.repository.nameWithOwner });
+  const identity = readProjectSourceRepositoryIdentityV1(selector);
   if (!identity) throw new Error('source_invalid');
   const locator = (value: string | undefined) => value === undefined ? null
     : value.includes('://') ? new URL(value.trim()).href : value.trim();

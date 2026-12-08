@@ -56,8 +56,8 @@
  * A source contributes its identity; the page is one.
  */
 
+import { TriageSourceReadFailureDetails } from '../ui/readFailure.js';
 import * as React from 'react';
-import { raceWithTimeout } from '@happier-dev/plugin-sdk/async';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
   Badge,
@@ -113,6 +113,8 @@ import type { TriageSourceSettingsScopeSelectionV1, TriageSourceSettingsDraftFie
 export type TriageSourceSettingsSurfaceIdentityV1 = Readonly<{
   /** The contributing source plugin's own id, exactly as the host knows it. */
   pluginId: string;
+  /** The contribution id that identifies this source in configured instances. */
+  sourceLocalId: string;
   /** That plugin's local id for its own read-only `listInstances` Action. */
   listInstancesLocalActionId: string;
   /** That plugin's Connected Account service contribution local id. */
@@ -170,21 +172,6 @@ function isSettledConfigurationSuccess(outcome: TriageSourceSettingsConfiguratio
 export function createTriageSourceSettingsSurface(
   identity: TriageSourceSettingsSurfaceIdentityV1,
 ): RenderSurface {
-  return createTriageSourceSettingsSurfaceWithDiscoveryDeadline(identity);
-}
-
-/** Test-only source-module seam; intentionally not re-exported by this package. */
-export function createTriageSourceSettingsSurfaceForTesting(
-  identity: TriageSourceSettingsSurfaceIdentityV1,
-  input: Readonly<{ discoveryDeadlineMs: number }>,
-): RenderSurface {
-  return createTriageSourceSettingsSurfaceWithDiscoveryDeadline(identity, input.discoveryDeadlineMs);
-}
-
-function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
-  identity: TriageSourceSettingsSurfaceIdentityV1,
-  discoveryDeadlineMs?: number,
-): RenderSurface {
   const { sourceDisplayName } = identity;
   const scopeSelection = identity.scopeSelection;
   const DraftEditor = scopeSelection === undefined ? identity.DraftEditor
@@ -208,7 +195,9 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
     const discovery = useExecutePluginAction(listInstances);
     const configuredRead = useExecutePluginAction(TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1);
     const administer = useExecutePluginAction(TRIAGE_SOURCES_ADMINISTER_ACTION_REF_V1);
-    const discoveryReadiness = usePluginHostReadiness();
+    // The source Action owns Account/native placement. Wait for its requester,
+    // then let that owner decide whether this discovery needs a Machine.
+    const discoveryReadiness = usePluginHostReadiness(false);
     const configuredReadiness = usePluginHostReadiness(false);
 
     const [outcomes, setOutcomes] = React.useState<ConfigurationOutcomes>({});
@@ -247,28 +236,13 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
       const invocation = runDiscovery({ v: 1 }, { signal: controller.signal });
       const active = { controller, invocation };
       activeDiscovery.current = active;
-      void invocation.then(
-        () => {
-          if (activeDiscovery.current === active) activeDiscovery.current = null;
-        },
-        () => {
-          if (activeDiscovery.current === active) activeDiscovery.current = null;
-        },
-      );
-      void (async () => {
-        try {
-          if (discoveryDeadlineMs === undefined) {
-            await invocation;
-          } else {
-            await raceWithTimeout(invocation, discoveryDeadlineMs);
-          }
-        } finally {
-          // This invocation is no longer current to this page. The mounted
-          // host/action boundary owns the resulting outcome-unknown state.
-          controller.abort();
-        }
-      })();
-    }, [discoveryDeadlineMs, runDiscovery]);
+      const settled = () => {
+        if (activeDiscovery.current === active) activeDiscovery.current = null;
+        // The mounted host/action boundary owns the settled execution outcome.
+        controller.abort();
+      };
+      void invocation.then(settled, settled);
+    }, [runDiscovery]);
 
     React.useEffect(() => {
       if (discoveryReadiness.pending || discoveryReadiness.ready === false) return;
@@ -289,13 +263,15 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
     // discovery, and re-acquires through that requester's admission signal.
     React.useEffect(() => {
       if (configuredReadiness.pending || configuredReadiness.ready === false) return;
-      void runConfiguredRead({ v: 1 });
-    }, [configuredReadiness.pending, configuredReadiness.ready, configuredReadiness.revision, runConfiguredRead]);
+      void runConfiguredRead({ v: 1, source: { pluginId: identity.pluginId, localId: identity.sourceLocalId } });
+    }, [configuredReadiness.pending, configuredReadiness.ready, configuredReadiness.revision, identity.pluginId, identity.sourceLocalId, runConfiguredRead]);
 
     const read = React.useCallback(() => {
       if (!discoveryReadiness.pending && discoveryReadiness.ready !== false) startDiscovery();
-      if (!configuredReadiness.pending && configuredReadiness.ready !== false) void runConfiguredRead({ v: 1 });
-    }, [configuredReadiness.pending, configuredReadiness.ready, discoveryReadiness.pending, discoveryReadiness.ready, runConfiguredRead, startDiscovery]);
+      if (!configuredReadiness.pending && configuredReadiness.ready !== false) void runConfiguredRead({
+        v: 1, source: { pluginId: identity.pluginId, localId: identity.sourceLocalId },
+      });
+    }, [configuredReadiness.pending, configuredReadiness.ready, discoveryReadiness.pending, discoveryReadiness.ready, identity.pluginId, identity.sourceLocalId, runConfiguredRead, startDiscovery]);
 
     const refresh = React.useCallback(() => {
       // Everything this page learned from its own presses is discarded, because the
@@ -320,7 +296,7 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
       setLearned((previous) => {
         const current = previous[key] ?? UNKNOWN_TRIAGE_SOURCE_SETTINGS_ROW_LIFECYCLE_V1;
         const next = advanceTriageSourceSettingsRowLifecycle(current, outcome, input);
-        // A refused, raced, unreadable or unknown arm teaches nothing, and recording
+        // A refused, unreadable or unknown arm teaches nothing, and recording
         // it here would shadow what the target's own read says about this row.
         return next === current ? previous : { ...previous, [key]: next };
       });
@@ -334,7 +310,7 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
       const { row, control } = edit;
       let input: TriageSourceAdministrationActionInputV1;
       if (control === 'add') {
-        input = { v: 1, kind: 'create', draft };
+        input = { v: 1, kind: 'create', source: { pluginId: identity.pluginId, localId: identity.sourceLocalId }, draft };
       } else {
         if (row.sourceInstanceId === null) return;
         input = control === 'restore'
@@ -343,7 +319,7 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
       }
       const outcome = await submit(row.key, input);
       if (isSettledConfigurationSuccess(outcome)) setDraftEdit(null);
-    }, [submit]);
+    }, [identity.pluginId, identity.sourceLocalId, submit]);
 
     const runControl = React.useCallback((
       row: TriageSourceSettingsRowV1,
@@ -364,27 +340,8 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
         setDraftEdit({ row, control });
         return;
       }
-      if (control === 'add') {
-        void submit(row.key, { v: 1, kind: 'create', draft: row.draft });
-        return;
-      }
-      if (row.sourceInstanceId === null) return;
-      if (control === 'restore') {
-        void submit(row.key, {
-          v: 1,
-          kind: 'reactivate',
-          sourceInstanceId: row.sourceInstanceId,
-          draft: row.draft,
-        });
-        return;
-      }
-      void submit(row.key, {
-        v: 1,
-        kind: 'reconfigure',
-        sourceInstanceId: row.sourceInstanceId,
-        draft: row.draft,
-      });
-    }, [DraftEditor, submit]);
+      void submitDraft({ row, control }, row.draft);
+    }, [DraftEditor, submit, submitDraft]);
 
     const discoveredRead = readTriageSourceDiscovery(discovery.execution);
     // A settled host refusal has no discovery request to fail. Present the
@@ -463,10 +420,15 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
           ) : null}
 
           {showConfiguredNotice && configuredNotice !== null ? (
-            <Banner tone={configuredNotice.tone} title={configuredNotice.title} description={configuredNotice.description} />
+            <>
+              <Banner tone={configuredNotice.tone} title={configuredNotice.title} description={configuredNotice.description} />
+              {configured.kind === 'unreachable' && configured.failure !== undefined
+                ? <TriageSourceReadFailureDetails failures={[configured.failure]} /> : null}
+            </>
           ) : null}
 
           {state.kind === 'listed' && !state.complete ? (
+            <>
             <Banner
               tone="warning"
               title={text('plugins.triage.sourceSettings.incomplete.title', 'This list may be incomplete')}
@@ -474,6 +436,8 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
                 ? text('plugins.triage.sourceSettings.incomplete.description', 'Some accounts or scopes could not be enumerated, so one you expect may be missing.')
                 : describeTriageSourceFailure(state.listingFailure, text)}
             />
+            <TriageSourceReadFailureDetails failures={[state.listingFailure]} />
+            </>
           ) : null}
 
           {/*
@@ -514,15 +478,15 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
             ) : null}
 
             {state.kind === 'unreachable' ? (
+              <>
               <ErrorState
                 layout="line"
                 title={text('plugins.triage.sourceSettings.unreachable.title', '{source} could not be read', { source: sourceDisplayName })}
-                description={state.failure === null
-                  ? state.message ?? text('plugins.triage.sourceSettings.unreachable.noMachine', 'No machine answered this read.')
-                  : describeTriageSourceFailure(state.failure, text)}
-                {...(state.failure === null ? {} : { details: state.failure.code })}
+                description={state.message ?? describeTriageSourceFailure(state.failure, text)}
                 action={<Button title={text('plugins.triage.sourceSettings.tryAgain', 'Try again')} variant="secondary" size="small" onPress={refresh} />}
               />
+              <TriageSourceReadFailureDetails failures={[state.failure]} />
+              </>
             ) : null}
 
             {rows.length === 0 && state.kind === 'listed' ? (
@@ -541,69 +505,74 @@ function createTriageSourceSettingsSurfaceWithDiscoveryDeadline(
               const inline = row.controls.filter((control) => control.id !== 'remove');
               const remove = row.controls.find((control) => control.id === 'remove');
               return (
-                <Item
-                  key={row.key}
-                  title={row.title}
-                  {...(row.status === null ? {} : { subtitle: row.status })}
-                  {...(row.locator === null ? {} : { detail: row.locator })}
-                  tone={row.tone}
-                  expanded={editing}
-                  expandedContent={editing && DraftEditor !== undefined && draftEdit !== null && draftEdit.row.draft !== null ? (
-                    // The row becomes its editor in place: what the user pressed is
-                    // what opens, and Cancel folds it back to the same row.
-                    <DraftEditor
-                      key={JSON.stringify([draftEdit.row.key, draftEdit.row.configuredConfiguration ?? draftEdit.row.draft.configuration])}
-                      draft={draftEdit.row.configuredConfiguration === null
-                        ? draftEdit.row.draft
-                        : { ...draftEdit.row.draft, configuration: draftEdit.row.configuredConfiguration }}
-                      busy={submitting === draftEdit.row.key}
-                      onSubmit={async (draft) => {
-                        await submitDraft(draftEdit, draft);
-                      }}
-                      onCancel={() => {
-                        if (submitting === null) setDraftEdit(null);
-                      }}
-                    />
-                  ) : undefined}
-                  accessoryOutsidePressable
-                  accessory={editing ? undefined : (
-                    <>
-                      {row.keyFollowsProviderName ? (
-                        <Badge tone="neutral" value={text('plugins.triage.sourceSettings.followsProviderName', 'Follows the provider name')} />
-                      ) : null}
-                      {inline.map((control) => (
-                        <Button
-                          key={control.id}
-                          title={control.label}
-                          variant={control.variant}
-                          size="small"
-                          busy={busy}
-                          disabled={submitting !== null}
-                          accessibilityLabel={control.accessibilityLabel}
-                          onPress={() => {
-                            runControl(row, control.id);
-                          }}
-                        />
-                      ))}
-                    </>
-                  )}
-                  {...(remove === undefined ? {} : {
-                    secondaryActions: [{
-                      id: 'remove',
-                      label: remove.accessibilityLabel,
-                      destructive: true,
-                      disabled: submitting !== null,
-                    }],
-                    secondaryActionAccessibilityLabel: text(
-                      'plugins.triage.sourceSettings.control.moreActions',
-                      'More actions for {title}',
-                      { title: row.title },
-                    ),
-                    onSecondaryAction: () => {
-                      runControl(row, 'remove');
-                    },
-                  })}
-                />
+                <React.Fragment key={row.key}>
+                  <Item
+                    title={row.title}
+                    {...(row.status === null ? {} : { subtitle: row.status })}
+                    {...(row.locator === null ? {} : { detail: row.locator })}
+                    tone={row.tone}
+                    expanded={editing}
+                    expandedContent={editing && DraftEditor !== undefined && draftEdit !== null && draftEdit.row.draft !== null ? (
+                      // The row becomes its editor in place: what the user pressed is
+                      // what opens, and Cancel folds it back to the same row.
+                      <DraftEditor
+                        key={JSON.stringify([draftEdit.row.key, draftEdit.row.configuredConfiguration ?? draftEdit.row.draft.configuration])}
+                        draft={draftEdit.row.configuredConfiguration === null
+                          ? draftEdit.row.draft
+                          : { ...draftEdit.row.draft, configuration: draftEdit.row.configuredConfiguration }}
+                        busy={submitting === draftEdit.row.key}
+                        onSubmit={async (draft) => {
+                          await submitDraft(draftEdit, draft);
+                        }}
+                        onCancel={() => {
+                          if (submitting === null) setDraftEdit(null);
+                        }}
+                      />
+                    ) : undefined}
+                    accessoryOutsidePressable
+                    accessory={editing ? undefined : (
+                      <>
+                        {row.keyFollowsProviderName ? (
+                          <Badge tone="neutral" value={text('plugins.triage.sourceSettings.followsProviderName', 'Follows the provider name')} />
+                        ) : null}
+                        {inline.map((control) => (
+                          <Button
+                            key={control.id}
+                            title={control.label}
+                            variant={control.variant}
+                            size="small"
+                            busy={busy}
+                            disabled={submitting !== null}
+                            accessibilityLabel={control.accessibilityLabel}
+                            onPress={() => {
+                              runControl(row, control.id);
+                            }}
+                          />
+                        ))}
+                      </>
+                    )}
+                    {...(remove === undefined ? {
+                      secondaryActions: undefined,
+                      onSecondaryAction: undefined,
+                    } : {
+                      secondaryActions: [{
+                        id: 'remove',
+                        label: remove.accessibilityLabel,
+                        destructive: true,
+                        disabled: submitting !== null,
+                      }],
+                      secondaryActionAccessibilityLabel: text(
+                        'plugins.triage.sourceSettings.control.moreActions',
+                        'More actions for {title}',
+                        { title: row.title },
+                      ),
+                      onSecondaryAction: () => {
+                        runControl(row, 'remove');
+                      },
+                    })}
+                  />
+                  <TriageSourceReadFailureDetails failures={[row.failure]} />
+                </React.Fragment>
               );
             })}
           </ItemGroup>

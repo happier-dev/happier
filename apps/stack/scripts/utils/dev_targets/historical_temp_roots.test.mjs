@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, utimes, symlink, access, rm, link, stat, chmod } from 'node:fs/promises';
@@ -17,6 +18,7 @@ test('historical sweep uses exactly two real process censuses independent of can
       await mkdir(join(proc, '42', 'fd'), { recursive: true });
       await writeFile(join(proc, '42', 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
       await writeFile(join(proc, '42', 'environ'), '');
+      await writeFile(join(proc, '42', 'cmdline'), '');
       await writeFile(join(proc, '42', 'maps'), '');
       await symlink(root, join(proc, '42', 'cwd'));
       const old = new Date(Date.now() - 48 * 3600000);
@@ -51,6 +53,7 @@ test('final census follows every tree recheck and retains references acquired si
   await mkdir(join(proc, '42', 'fd'), { recursive: true });
   await writeFile(join(proc, '42', 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(proc, '42', 'environ'), '');
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   const cwd = join(proc, '42', 'cwd');
   await symlink(root, cwd);
@@ -128,6 +131,7 @@ test('procfs ESRCH completes custody census while unreadable live processes reta
       await mkdir(join(processRoot, 'fd'), { recursive: true });
       await writeFile(join(processRoot, 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
       await writeFile(join(processRoot, 'environ'), '');
+      await writeFile(join(processRoot, 'cmdline'), '');
       await writeFile(join(processRoot, 'maps'), '');
       await symlink(root, join(processRoot, 'cwd'));
       const candidate = join(temp, 'hstack-completed');
@@ -150,6 +154,79 @@ test('procfs ESRCH completes custody census while unreadable live processes reta
       assert.equal(result.retainedRoots, code === 'ESRCH' ? 0 : 1);
       assert.equal(result.observationUnavailable === null, code === 'ESRCH');
       assert.equal(fs.existsSync(candidate), code !== 'ESRCH');
+    });
+  }
+});
+
+test('unreadable process supervisors require their approved identity and preserve other processes references', async t => {
+  for (const [comm, parentComm, parentUid, code, skip, parentPid = '41', argv = [], userManagerParent = false] of [
+    ['sshd', 'sshd', 0, 'EACCES', true],
+    ['sshd-session', 'sshd-session', 0, 'EPERM', true],
+    ['node', 'sshd', 0, 'EACCES', false],
+    ['sshd-session', 'sshd', process.getuid() || 1000, 'EACCES', false],
+    ['sshd-session', 'node', 0, 'EACCES', false],
+    ['sshd-session', 'sshd', 0, 'EIO', false],
+    ['sshd-session', null, 0, 'EACCES', false],
+    ['systemd', 'systemd', 0, 'EACCES', true, '1', ['/usr/lib/systemd/systemd', '--user']],
+    ['systemd', 'systemd', 0, 'EACCES', false, '1', ['/usr/lib/systemd/systemd']],
+    ['systemd', 'systemd', process.getuid() || 1000, 'EACCES', false, '1', ['/usr/lib/systemd/systemd', '--user']],
+    ['systemd', 'systemd', 0, 'EACCES', false, '41', ['/usr/lib/systemd/systemd', '--user']],
+    ['systemd', 'systemd', 0, 'EACCES', false, '1', ['/usr/lib/systemd/systemd', '--system', '--user']],
+    ['(sd-pam)', 'systemd', process.getuid(), 'EACCES', true, '41', [], true],
+    ['(sd-pam)', 'systemd', process.getuid(), 'EPERM', true, '41', [], true],
+    ['(sd-pam)', 'systemd', process.getuid() + 1, 'EACCES', false, '41', [], true],
+    ['(sd-pam)', 'systemd', process.getuid(), 'EACCES', false],
+    ['(sd-pam)', 'sshd', 0, 'EACCES', false],
+  ]) {
+    await t.test(`${comm}/${parentComm}/${parentUid}/${code}/${parentPid}/${argv.join(' ')}/${userManagerParent}`, async t => {
+      const { root } = await createTempFixture(t, { prefix: 'hstack-ssh-reference-' });
+      const temp = join(root, 'tmp'), proc = join(root, 'proc');
+      const uidLine = uid => `Uid:\t${Array(4).fill(uid).join('\t')}\n`;
+      for (const pid of [parentPid, '42', '43']) await mkdir(join(proc, pid, 'fd'), { recursive: true });
+      await writeFile(join(proc, parentPid, 'status'), uidLine(parentUid));
+      if (parentComm !== null) await writeFile(join(proc, parentPid, 'comm'), `${parentComm}\n`);
+      await writeFile(join(proc, '42', 'status'), `PPid:\t${parentPid}\n${uidLine(process.getuid())}`);
+      await writeFile(join(proc, '42', 'comm'), `${comm}\n`);
+      await writeFile(join(proc, '42', 'cmdline'), argv.join('\0') + '\0');
+      await writeFile(join(proc, '43', 'status'), uidLine(process.getuid()));
+      for (const pid of [parentPid, '43']) {
+        await writeFile(join(proc, pid, 'environ'), '');
+        await writeFile(join(proc, pid, 'cmdline'), '');
+        await writeFile(join(proc, pid, 'maps'), '');
+        await symlink(root, join(proc, pid, 'cwd'));
+      }
+      if (userManagerParent) {
+        await mkdir(join(proc, '1', 'fd'), { recursive: true });
+        await writeFile(join(proc, '1', 'status'), uidLine(0));
+        await writeFile(join(proc, '1', 'environ'), '');
+        await writeFile(join(proc, '1', 'cmdline'), '');
+        await writeFile(join(proc, '1', 'maps'), '');
+        await symlink(root, join(proc, '1', 'cwd'));
+        await writeFile(join(proc, parentPid, 'status'), `PPid:\t1\n${uidLine(parentUid)}`);
+        await writeFile(join(proc, parentPid, 'cmdline'), '/usr/lib/systemd/systemd\0--user\0');
+      }
+      const old = new Date(Date.now() - 48 * 3600000);
+      for (const name of ['hstack-unused', 'hstack-held']) {
+        await mkdir(join(temp, name), { recursive: true });
+        await utimes(join(temp, name), old, old);
+      }
+      await symlink(join(temp, 'hstack-held'), join(proc, '43', 'fd', '3'));
+      const read = fs.readFileSync;
+      // Only the procfs permission boundary is mocked; all reference and
+      // candidate decisions run through the production collector and reaper.
+      t.mock.method(fs, 'readFileSync', (path, ...args) => {
+        if (path === join(proc, '42', 'environ')) throw Object.assign(new Error('procfs denied'), { code });
+        return read(path, ...args);
+      });
+      syncBuiltinESMExports();
+      t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+      const result = reapHistoricalTempRoots(temp, proc, { dryRun: true });
+      assert.equal(result.observationUnavailable === null, skip);
+      assert.equal(result.reclaimableRoots, skip ? 1 : 0);
+      assert.equal(result.retainedRoots, skip ? 1 : 2);
+      assert.equal(result.reclaimedRoots, 0);
+      await access(join(temp, 'hstack-unused'));
+      await access(join(temp, 'hstack-held'));
     });
   }
 });
@@ -198,6 +275,7 @@ test('historical retention reclaims read-only Go-cache trees without changing he
   await mkdir(join(proc, '42', 'fd'), { recursive: true });
   await writeFile(join(proc, '42', 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(proc, '42', 'environ'), '');
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   await mkdir(outside);
   await writeFile(join(outside, 'keep'), 'separately owned data');
@@ -236,6 +314,7 @@ test('same-UID procfs permission denial uses complete read-only observation, nev
   await mkdir(join(proc, '42', 'fd'), { recursive: true });
   await writeFile(join(proc, '42', 'status'), `Name:\tunknown-native\nState:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(proc, '42', 'environ'), `PRIVATE_SECRET=must-not-be-emitted\0TMPDIR=${join(temp, 'happier-inherited')}\0`);
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   const old = new Date(Date.now() - 48 * 3600000);
   for (const name of ['happier-old', 'happier-held', 'happier-inherited']) {
@@ -356,6 +435,7 @@ test('historical sweep reclaims only old known roots with no cwd, fd or mapped-f
   await symlink(join(temp, 'happier-fd', 'data'), join(proc, '42', 'fd', '9'));
   await symlink(join(temp, 'yarn--live', 'data'), join(proc, '42', 'fd', '11'));
   await symlink(join(temp, 'happier-collision') + '2/data', join(proc, '42', 'fd', '10'));
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), `1-2 r--p 0 00:00 1 ${join(temp, 'happier-mapped', 'data')}\n`);
   await utimes(join(temp, 'happier-recent-child', 'data'), new Date(), new Date());
   await utimes(join(temp, 'yarn--recent-child', 'data'), new Date(), new Date());
@@ -400,6 +480,7 @@ test('unavailable fresh process observation settles the sweep and reports retain
   await mkdir(join(proc, '42', 'fd'), { recursive: true });
   await writeFile(join(proc, '42', 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(proc, '42', 'environ'), '');
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   await symlink(root, join(proc, '42', 'cwd'));
   const historical = new Date(Date.now() - 48 * 3600000);
@@ -424,24 +505,25 @@ test('unavailable fresh process observation settles the sweep and reports retain
   assert.match(result.observationUnavailable ?? '', /EACCES/);
 });
 
-test('sweep retains inherited TMPDIR and test roots before a detached process first uses them', async t => {
+test('sweep retains inherited TMPDIR, command lifetime and test roots before a detached process first uses them', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-inherited-scratch-' });
   const temp = join(root, 'tmp'), proc = join(root, 'proc');
   await mkdir(temp);
   await mkdir(join(proc, '42', 'fd'), { recursive: true });
   await writeFile(join(proc, '42', 'status'), 'State:\tS (sleeping)\n');
   await symlink(root, join(proc, '42', 'cwd'));
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
-  for (const name of ['hstack-command', 'happier-test']) {
+  for (const name of ['hstack-command', 'hstack-lifetime', 'happier-test']) {
     await mkdir(join(temp, name));
     await utimes(join(temp, name), old, old);
   }
-  await writeFile(join(proc, '42', 'environ'), `TMPDIR=${join(temp, 'hstack-command')}\0HAPPIER_TEST_TEMP_ROOTS=${join(temp, 'happier-test')}\0`);
+  await writeFile(join(proc, '42', 'environ'), `TMPDIR=${join(temp, 'hstack-command')}\0HAPPIER_REMOTE_EXEC_COMMAND_TEMP=${join(temp, 'hstack-lifetime')}\0HAPPIER_TEST_TEMP_ROOTS=${join(temp, 'happier-test')}\0`);
   assert.equal(reapHistoricalTempRoots(temp, proc).reclaimedRoots, 0);
-  for (const name of ['hstack-command', 'happier-test']) await access(join(temp, name));
+  for (const name of ['hstack-command', 'hstack-lifetime', 'happier-test']) await access(join(temp, name));
   await rm(join(proc, '42'), { recursive: true });
-  assert.equal(reapHistoricalTempRoots(temp, proc).reclaimedRoots, 2);
+  assert.equal(reapHistoricalTempRoots(temp, proc).reclaimedRoots, 3);
 });
 
 test('owner-supplied staging candidates reuse historical custody and retain mapped hard links and symlinks', async t => {
@@ -460,6 +542,7 @@ test('owner-supplied staging candidates reuse historical custody and retain mapp
     await utimes(join(parent, name), old, old);
   }
   await link(join(parent, 'darwin-arm64', 'output'), join(root, 'mapped-output'));
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), `1-2 r--p 0 00:00 1 ${join(root, 'mapped-output')}\n`);
   await symlink(join(parent, 'unknown'), join(parent, 'linux-x64'));
   const result = reapHistoricalTempRoots(parent, proc, { candidateNames: ['linux-arm64', 'darwin-arm64', 'linux-x64'] });
@@ -508,4 +591,47 @@ test('count-retention owners can reclaim recent unheld candidates while retainin
   const result = reapHistoricalTempRoots(parent, proc, options);
   assert.equal(result.reclaimedRoots, 1);
   assert.equal(result.reclaimedBytes, allocatedBytes, 'hard-linked Cargo outputs occupy storage once');
+});
+
+test('process census stats each mapped path once and never stats kernel-object descriptors', { skip: process.platform === 'win32' }, async t => {
+  // A census walks every same-UID process (~2,200 on the controller, 2026-11-16): each maps the same
+  // runtime libraries many times and holds sockets/pipes whose identity is never a file in a temp root.
+  const { root } = await createTempFixture(t, { prefix: 'hstack-census-stats-' });
+  const parent = join(root, 'tmp'), proc = join(root, 'proc'), library = join(root, 'lib', 'libnode.so');
+  await mkdir(join(root, 'lib'), { recursive: true });
+  await writeFile(library, '');
+  const old = new Date(Date.now() - 48 * 3600000);
+  for (const name of ['hstack-mapped', 'hstack-unused']) {
+    await mkdir(join(parent, name), { recursive: true });
+    await writeFile(join(parent, name, 'data'), '');
+    await utimes(join(parent, name, 'data'), old, old);
+    await utimes(join(parent, name), old, old);
+  }
+  for (const pid of ['42', '43']) {
+    await mkdir(join(proc, pid, 'fd'), { recursive: true });
+    await writeFile(join(proc, pid, 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
+    await writeFile(join(proc, pid, 'environ'), '');
+    const mapped = pid === '42' ? `1-2 r--p 0 00:00 1 ${join(parent, 'hstack-mapped', 'data')}\n` : '';
+    await writeFile(join(proc, pid, 'cmdline'), '');
+    await writeFile(join(proc, pid, 'maps'), `${Array(5).fill(`1-2 r-xp 0 00:00 1 ${library}\n`).join('')}${mapped}`);
+    await symlink(root, join(proc, pid, 'cwd'));
+    await symlink('socket:[123]', join(proc, pid, 'fd', '3'));
+    await symlink('pipe:[456]', join(proc, pid, 'fd', '4'));
+  }
+  const statSync = fs.statSync;
+  const stats = new Map();
+  t.mock.method(fs, 'statSync', (path, ...args) => {
+    stats.set(String(path), (stats.get(String(path)) ?? 0) + 1);
+    return statSync(path, ...args);
+  });
+  t.mock.method(console, 'error', () => {});
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const result = reapHistoricalTempRoots(parent, proc);
+  assert.deepEqual(result.reclaimedNames, ['hstack-unused']);
+  await access(join(parent, 'hstack-mapped'));
+  // Two censuses per sweep: the shared library is stat'd once per census, not once per mapping line.
+  assert.equal(stats.get(library), 2);
+  const kernelObjectStats = [...stats.keys()].filter(path => /\/fd\/[34]$|^(socket|pipe):/.test(path));
+  assert.deepEqual(kernelObjectStats, []);
 });

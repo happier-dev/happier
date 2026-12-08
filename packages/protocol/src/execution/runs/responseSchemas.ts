@@ -1,10 +1,14 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
+import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
-import { ExecutionRunPermissionRequestIdentitySchema } from './runPrimitives.js';
+import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema } from './runPrimitives.js';
 import { ExecutionRunTransportErrorCodeSchema } from './runPrimitives.js';
 export { ExecutionRunTransportErrorCodeSchema, type ExecutionRunTransportErrorCode } from './runPrimitives.js';
 
+import { PluginSourceCustodyV1Schema } from '../../plugins/runtime/sourceCustody.js';
 import { BackendTargetRefSchema } from '../../backends/targets/backendTargetRef.js';
 import {
   ExecutionRunClassSchema,
@@ -47,10 +51,15 @@ import { ProviderAgentTargetKeySchema } from '../../providers/ids.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { ReviewFindingsV2Schema } from '../../messages/structured/reviewFindingsV2.js';
-import { SessionRuntimeIssueV1Schema } from '../../sessions/control/runtimeIssueV1.js';
+import { readSessionRuntimeIssueCode, SessionRuntimeIssueV1Schema } from '../../sessions/control/runtimeIssueV1.js';
+import { projectSessionRuntimeIssueMetadataV1 } from '../../sessions/control/runtimeIssueMetadataV1.js';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { ActionInputIssueSchema } from '../../actions/executor/actionInputValidation.js';
 import { ActionErrorClassV1Schema, type ActionErrorClassV1 } from '../../actions/actionErrorClassV1.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from '../../workflows/workflowTargetUnavailableReasonV1.js';
+import { ExecutionRunPreflightFailureV1Schema } from './preflight.js';
+import { ConnectedServiceUxDiagnosticV1Schema, readConnectedServiceUxDiagnosticFromError } from '../../connect/connectedServiceUxDiagnostics.js';
+import { AgentStartRefusalV1Schema } from '../../account/settings/admitAgentStartV1.js';
 
 /** A refusal offers choices, never credential material or permission to use a route. */
 export const ExecutionRunChildChoiceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -84,18 +93,42 @@ const ExecutionRunStartFailureEvidenceV1Schema = lazyZodSchema(() => z.strictObj
   refusal: z.optional(ExecutionRunStartRefusalV1Schema),
 }));
 
+// Run-start failures forward repair facts, never prose from an arbitrary rejected input.
+export const ExecutionRunContextRefusalReasonSchema = lazyZodSchema(() =>
+  z.enum(['seed_budget_too_small', 'summary_refused', 'unavailable']));
+
+const ExecutionRunRefusalReasonSchema = lazyZodSchema(() => z.union([
+  ExecutionRunContextRefusalReasonSchema, SessionTeamCredentialBindingMutationRejectionV1Schema.shape.reason,
+]));
+
+const ExecutionRunStartInputIssuesSchema = lazyZodSchema(() => z.array(z.omit(ActionInputIssueSchema, { message: true })));
+
 /**
  * Strict, versioned evidence emitted by the execution-run start owner. A caller
  * may consider a fresh attempt only after `noRunCreated` and its own durable
  * policy authorizes one; absent, malformed, or contradictory evidence must be
  * treated as `outcomeUnknown`.
  */
-export const ExecutionRunStartFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
+    executionRunStart: typeof ExecutionRunStartFailureEvidenceV1Schema;
+    agentStartRefusal: z.ZodMiniOptional<typeof AgentStartRefusalV1Schema>;
+    executionRunPreflight: z.ZodMiniOptional<typeof ExecutionRunPreflightFailureV1Schema>;
+    updateRequired: z.ZodMiniOptional<typeof OperationUpdateRequiredV1Schema>;
+    childChoice: z.ZodMiniOptional<typeof ExecutionRunChildChoiceV1Schema>;
+    providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
+    uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
+    issues: z.ZodMiniOptional<typeof ExecutionRunStartInputIssuesSchema>;
+    reason: z.ZodMiniOptional<typeof ExecutionRunRefusalReasonSchema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   executionRunStart: ExecutionRunStartFailureEvidenceV1Schema,
+  agentStartRefusal: z.optional(AgentStartRefusalV1Schema),
+  executionRunPreflight: z.optional(ExecutionRunPreflightFailureV1Schema),
   updateRequired: z.optional(OperationUpdateRequiredV1Schema),
   childChoice: z.optional(ExecutionRunChildChoiceV1Schema),
   providerError: z.optional(ProviderErrorV1Schema),
-  issues: z.optional(z.array(ActionInputIssueSchema)),
+  uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
+  issues: z.optional(ExecutionRunStartInputIssuesSchema),
+  reason: z.optional(ExecutionRunRefusalReasonSchema),
 }));
 export type ExecutionRunStartFailureDetailsV1 = z.infer<typeof ExecutionRunStartFailureDetailsV1Schema>;
 
@@ -114,10 +147,14 @@ export function withExecutionRunStartFailureDetails(
 ): ExecutionRunStartFailureDetailsV1 {
   const evidence = details && typeof details === 'object' && 'executionRunStart' in details
     ? details.executionRunStart : undefined;
+  const agentStartRefusal = AgentStartRefusalV1Schema.safeParse(details && typeof details === 'object'
+    && 'agentStartRefusal' in details ? details.agentStartRefusal : details);
   const parsedClass = ActionErrorClassV1Schema.safeParse(errorClass ?? (
     evidence && typeof evidence === 'object' && 'errorClass' in evidence ? evidence.errorClass : undefined));
-  const refusal = ExecutionRunStartRefusalV1Schema.safeParse(evidence && typeof evidence === 'object'
-    && 'refusal' in evidence ? evidence.refusal : undefined);
+  const refusal = ExecutionRunStartRefusalV1Schema.safeParse((evidence && typeof evidence === 'object'
+    && 'refusal' in evidence ? evidence.refusal : undefined)
+    ?? (details && typeof details === 'object' && 'code' in details && details.code === 'target_unavailable'
+      && 'reason' in details ? { code: details.reason, phase: 'agent_start_context' } : undefined));
   const updateRequired = details && typeof details === 'object' && !Array.isArray(details)
     ? OperationUpdateRequiredV1Schema.safeParse(
         (details as Readonly<Record<string, unknown>>).updateRequired,
@@ -127,27 +164,53 @@ export function withExecutionRunStartFailureDetails(
     && 'childChoice' in details ? details.childChoice : undefined);
   const providerError = ProviderErrorV1Schema.safeParse(details && typeof details === 'object'
     && 'providerError' in details ? details.providerError : undefined);
-  const issues = z.array(ActionInputIssueSchema).safeParse(details && typeof details === 'object'
+  const issues = ExecutionRunStartInputIssuesSchema.safeParse(details && typeof details === 'object'
     && 'issues' in details ? details.issues : undefined);
+  const preflight = ExecutionRunPreflightFailureV1Schema.safeParse(details && typeof details === 'object'
+    && 'executionRunPreflight' in details ? details.executionRunPreflight : undefined);
+  const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(details);
+  const reason = ExecutionRunRefusalReasonSchema.safeParse(details && typeof details === 'object'
+    && 'reason' in details ? details.reason : undefined);
   return {
     executionRunStart: { v: 1, runCreation, ...(parsedClass.success ? { errorClass: parsedClass.data } : {}),
       ...(refusal.success ? { refusal: refusal.data } : {}) },
+    ...(agentStartRefusal.success ? { agentStartRefusal: agentStartRefusal.data } : {}),
     ...(updateRequired?.success ? { updateRequired: updateRequired.data } : {}),
     ...(childChoice.success ? { childChoice: childChoice.data } : {}),
     ...(providerError.success ? { providerError: providerError.data } : {}),
     ...(issues.success ? { issues: issues.data } : {}),
+    ...(preflight.success ? { executionRunPreflight: preflight.data } : {}),
+    ...(uxDiagnostic ? { uxDiagnostic } : {}),
+    ...(reason.success ? { reason: reason.data } : {}),
   };
 }
 
 export const ExecutionRunStatusSchema = ExecutionRunStatusSchemaBase;
 export type ExecutionRunStatus = ExecutionRunStatusBase;
-export const ExecutionRunListRequestSchema = ExecutionRunListRequestSchemaBase;
+export const ExecutionRunListRequestSchema: typeof ExecutionRunListRequestSchemaBase = ExecutionRunListRequestSchemaBase;
 export type ExecutionRunListRequest = ExecutionRunListRequestBase;
 
-export const ExecutionRunErrorSchema = lazyZodSchema(() => z.looseObject({
+export const ExecutionRunErrorSchema: z.ZodMiniObject<{
+    code: z.ZodMiniString<string>;
+    message: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    inputDispatch: z.ZodMiniOptional<z.ZodMiniLiteral<"not_attempted">>;
+    details: z.ZodMiniOptional<z.ZodMiniObject<{
+        reason: typeof ExecutionRunRefusalReasonSchema;
+    }, z.core.$strict>>;
+    runtimeIssueV1: z.ZodMiniOptional<typeof SessionRuntimeIssueV1Schema>;
+    uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
+    providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
+    failureCause: z.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
+}, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   code: z.string().check(z.minLength(1)),
   message: z.optional(z.string()),
+  /** Present only when the Run owner knows it never dispatched the initial input. */
+  inputDispatch: z.optional(z.literal('not_attempted')),
+  details: z.optional(z.strictObject({ reason: ExecutionRunRefusalReasonSchema })),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
+  uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
+  providerError: z.optional(ProviderErrorV1Schema),
+  failureCause: z.optional(ActionFailureCauseV1Schema),
 }));
 export type ExecutionRunError = z.infer<typeof ExecutionRunErrorSchema>;
 
@@ -165,11 +228,16 @@ export const ExecutionRunTurnResultV1Schema = lazyZodSchema(() => z.discriminate
 ]));
 export type ExecutionRunTurnResultV1 = z.infer<typeof ExecutionRunTurnResultV1Schema>;
 
-export const ExecutionRunInputTurnV1Schema = lazyZodSchema(() => z.strictObject({
+const executionRunInputTurnWitnessFields = () => ({
   turnId: z.string().check(z.minLength(1)),
   inputIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
   state: z.enum(['active', 'completed', 'failed', 'cancelled']),
+});
+
+export const ExecutionRunInputTurnV1Schema = lazyZodSchema(() => z.strictObject({
+  ...executionRunInputTurnWitnessFields(),
   result: z.optional(ExecutionRunTurnResultV1Schema),
+  error: z.optional(ExecutionRunErrorSchema),
 }));
 export type ExecutionRunInputTurnV1 = z.infer<typeof ExecutionRunInputTurnV1Schema>;
 
@@ -180,14 +248,54 @@ const ExecutionRunInputTurnsV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 export const ExecutionRunPermissionAttentionSchema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('permission_required'),
+  kind: ExecutionRunAttentionKindSchema,
   requestIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
   requests: z.optional(z.array(ExecutionRunPermissionRequestIdentitySchema).check(z.minLength(1))),
-}).check(z.refine(value => value.requests === undefined || value.requests.length === value.requestIds.length
+  /** When both kinds are pending, the primary kind is permission_required. */
+  questionRequestIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+}).check(z.refine(value => value.questionRequestIds === undefined || (value.kind === 'permission_required'
+  && new Set(value.questionRequestIds).size === value.questionRequestIds.length
+  && value.questionRequestIds.length < value.requestIds.length
+  && value.questionRequestIds.every(id => value.requestIds.includes(id))),
+{ message: 'Mixed attention must identify its question subset' }), z.refine(value => value.requests === undefined || value.requests.length === value.requestIds.length
   && new Set(value.requestIds).size === value.requestIds.length
   && new Set(value.requests.map(request => request.requestId)).size === value.requests.length
   && value.requests.every(request => value.requestIds.includes(request.requestId)), { message: 'Permission occurrence identities must match request ids' })));
-export const ExecutionRunPublicStateSchema = lazyZodSchema(() => z.looseObject({
+export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
+    runId: z.ZodMiniString<string>;
+    originWorkflowRunId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    callId: z.ZodMiniString<string>;
+    sidechainId: z.ZodMiniString<string>;
+    intent: typeof ExecutionRunIntentSchema;
+    backendTarget: typeof BackendTargetRefSchema;
+    display: z.ZodMiniOptional<typeof ExecutionRunDisplaySchema>;
+    launchOrigin: z.ZodMiniOptional<typeof ExecutionRunLaunchOriginSchema>;
+    profileId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    profileSourceCustody: z.ZodMiniOptional<typeof PluginSourceCustodyV1Schema>;
+    requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
+    resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
+    permissionMode: z.ZodMiniString<string>;
+    approvalProfileId: z.ZodMiniOptional<z.ZodMiniNullable<typeof ApprovalProfileIdV1Schema>>;
+    retentionPolicy: typeof ExecutionRunRetentionPolicySchema;
+    promoted: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    sideQuestionContextMode: z.ZodMiniOptional<z.ZodMiniEnum<{ "native_fork": "native_fork"; "replay": "replay"; "none": "none" }>>;
+    sideQuestionEffectiveModelId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    runClass: typeof ExecutionRunClassSchema;
+    ioMode: typeof ExecutionRunIoModeSchema;
+    status: typeof ExecutionRunStatusSchema;
+    turnInFlight: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    inputTurns: z.ZodMiniOptional<typeof ExecutionRunInputTurnsV1Schema>;
+    interaction: z.ZodMiniOptional<typeof ExecutionRunInteractionV1Schema>;
+    attention: z.ZodMiniOptional<typeof ExecutionRunPermissionAttentionSchema>;
+    lifecycle: z.ZodMiniOptional<typeof ExecutionRunLifecycleV1Schema>;
+    availableActionIds: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniString<string>>>;
+    resumeHandle: z.ZodMiniOptional<typeof ExecutionRunResumeHandleSchema>;
+    transcript: z.ZodMiniOptional<typeof ExecutionRunTranscriptSchema>;
+    voicePolicy: typeof ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy;
+    startedAtMs: z.ZodMiniNumber<number>;
+    finishedAtMs: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+    error: z.ZodMiniOptional<typeof ExecutionRunErrorSchema>;
+}, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   /** Retained host launch provenance, never authored execution input. */
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
@@ -197,11 +305,18 @@ export const ExecutionRunPublicStateSchema = lazyZodSchema(() => z.looseObject({
   backendTarget: BackendTargetRefSchema,
   display: z.optional(ExecutionRunDisplaySchema),
   launchOrigin: z.optional(ExecutionRunLaunchOriginSchema),
+  profileId: z.optional(z.string().check(z.minLength(1))),
+  profileSourceCustody: z.optional(PluginSourceCustodyV1Schema),
   requestedConfiguration: z.optional(ExecutionRunRequestedConfigurationSchema),
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   // Policy/class fields are required for client surfaces (e.g. to decide if send/resume controls apply).
   permissionMode: z.string().check(z.minLength(1)),
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   retentionPolicy: ExecutionRunRetentionPolicySchema,
+  promoted: z.optional(z.boolean()),
+  /** Context actually opened for a side question after provider selection. */
+  sideQuestionContextMode: z.optional(z.enum(['native_fork', 'replay', 'none'])),
+  sideQuestionEffectiveModelId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   runClass: ExecutionRunClassSchema,
   ioMode: ExecutionRunIoModeSchema,
   status: ExecutionRunStatusSchema,
@@ -229,6 +344,24 @@ export const ExecutionRunPublicStateSchema = lazyZodSchema(() => z.looseObject({
 }));
 export type ExecutionRunPublicState = z.infer<typeof ExecutionRunPublicStateSchema>;
 
+/**
+ * Run state on the Session socket, which the server reads in clear in every
+ * Account mode. Turns carry only their witness; results and errors stay on Run reads.
+ */
+export const ExecutionRunSessionUpdateStateSchema = lazyZodSchema(() => z.looseObject({
+  ...ExecutionRunPublicStateSchema.shape,
+  error: z.optional(z.pipe(ExecutionRunErrorSchema, z.transform((error): ExecutionRunError => ({
+    code: readSessionRuntimeIssueCode(error.code) ?? error.runtimeIssueV1?.source ?? 'unknown',
+    ...(error.runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(error.runtimeIssueV1) } : {}),
+  })))),
+  inputTurns: z.optional(z.strictObject({
+    occurrenceId: z.string().check(z.minLength(1)),
+    current: z.optional(z.strictObject(executionRunInputTurnWitnessFields())),
+    last: z.optional(z.strictObject(executionRunInputTurnWitnessFields())),
+  })),
+}));
+export type ExecutionRunSessionUpdateState = z.infer<typeof ExecutionRunSessionUpdateStateSchema>;
+
 /** Retained lifetime and current work are separate: an idle interactive run remains sendable. */
 export function isExecutionRunActive(run: Readonly<{
   status?: string | null;
@@ -241,7 +374,9 @@ export function isExecutionRunActive(run: Readonly<{
 }
 
 
-export const ExecutionRunListResponseSchema = lazyZodSchema(() => z.looseObject({
+export const ExecutionRunListResponseSchema: z.ZodMiniObject<{
+    runs: z.ZodMiniArray<typeof ExecutionRunPublicStateSchema>;
+}, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runs: z.array(ExecutionRunPublicStateSchema),
 }));
 export type ExecutionRunListResponse = z.infer<typeof ExecutionRunListResponseSchema>;
@@ -257,7 +392,15 @@ export const ExecutionRunGetRequestSchema = lazyZodSchema(() => z.looseObject({
 }));
 export type ExecutionRunGetRequest = z.infer<typeof ExecutionRunGetRequestSchema>;
 
-export const ExecutionRunGetResponseSchema = lazyZodSchema(() => z.looseObject({
+export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
+    run: typeof ExecutionRunPublicStateSchema;
+    latestToolResult: z.ZodMiniOptional<z.ZodMiniUnknown>;
+    structuredMeta: z.ZodMiniOptional<z.ZodMiniObject<{
+        kind: z.ZodMiniString<string>;
+        payload: z.ZodMiniUnknown;
+    }, z.core.$loose>>;
+    reviewFindings: z.ZodMiniOptional<typeof ReviewFindingsV2Schema>;
+}, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   run: ExecutionRunPublicStateSchema,
   latestToolResult: z.optional(z.unknown()),
   structuredMeta: z.optional(z.looseObject({ kind: z.string(), payload: z.unknown() })),
@@ -277,8 +420,8 @@ const executionRunFollowFrontierResponseFields = () => ({
   runId: z.string().check(z.minLength(1)),
   status: ExecutionRunStatusSchema,
   terminalEventId: z.nullable(z.string().check(z.minLength(1))),
-  /** Existing sanitized recovery facts, never a Run result body or read grant. */
-  runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
+  /** Clear Home reads get recovery metadata, never native diagnostic content. */
+  runtimeIssueV1: z.optional(z.pipe(SessionRuntimeIssueV1Schema, z.transform(projectSessionRuntimeIssueMetadataV1))),
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
   outputs: z.optional(z.array(ExecutionRunFollowOutputV1Schema)),
 });
@@ -317,7 +460,34 @@ const ExecutionRunWaitObservationTimeoutSchema = lazyZodSchema(() => z.strictObj
   deadlineAtMs: z.number(),
 }));
 
-export const ExecutionRunWaitResultSchema = lazyZodSchema(() => z.union([
+export const ExecutionRunWaitResultSchema: z.ZodMiniUnion<readonly [
+    typeof ExecutionRunWaitCompletedResultSchema,
+    z.ZodMiniObject<{
+        ok: z.ZodMiniLiteral<true>;
+        status: z.ZodMiniLiteral<"running">;
+        disposition: z.ZodMiniLiteral<"needs_attention">;
+        result: typeof ExecutionRunGetResponseSchema;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        ok: z.ZodMiniLiteral<true>;
+        status: typeof ExecutionRunStatusSchema;
+        disposition: z.ZodMiniLiteral<"snapshot">;
+        result: typeof ExecutionRunGetResponseSchema;
+    }, z.core.$strict>,
+    typeof ExecutionRunWaitObservationTimeoutSchema,
+    ReturnType<typeof z.extend<typeof ExecutionRunWaitObservationTimeoutSchema, {
+        status: typeof ExecutionRunTerminalStatusSchema;
+        result: typeof ExecutionRunGetResponseSchema;
+    }>>,
+    z.ZodMiniObject<{
+        ok: z.ZodMiniLiteral<false>;
+        code: z.ZodMiniEnum<{ "cancelled": "cancelled"; "observation_timeout": "observation_timeout" }>;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        ok: z.ZodMiniLiteral<false>;
+        code: typeof ExecutionRunTransportErrorCodeSchema;
+    }, z.core.$strict>,
+]> = lazyZodSchema(() => z.union([
   ExecutionRunWaitCompletedResultSchema,
   z.strictObject({ ok: z.literal(true), status: z.literal('running'), disposition: z.literal('needs_attention'),
     result: ExecutionRunGetResponseSchema }).check(z.superRefine((value, ctx) => {
@@ -338,12 +508,25 @@ export const ExecutionRunWaitResultSchema = lazyZodSchema(() => z.union([
     if (value.result.run.status !== value.status) ctx.addIssue({ code: "custom",
       path: ['result', 'run', 'status'], message: 'timeout status must match the observed run status' });
   })),
-  z.strictObject({ ok: z.literal(false), code: z.literal('cancelled') }),
+  z.strictObject({ ok: z.literal(false), code: z.enum(['cancelled', 'observation_timeout']) }),
   z.strictObject({ ok: z.literal(false), code: ExecutionRunTransportErrorCodeSchema }),
 ]));
 export type ExecutionRunWaitResult = z.infer<typeof ExecutionRunWaitResultSchema>;
 
-export const ExecutionRunStartResponseSchema = lazyZodSchema(() => z.looseObject({
+export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
+    runId: z.ZodMiniString<string>;
+    callId: z.ZodMiniString<string>;
+    sidechainId: z.ZodMiniString<string>;
+    requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
+    resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
+    wait: z.ZodMiniOptional<typeof ExecutionRunWaitResultSchema>;
+    preparedInstructionsFor: z.ZodMiniOptional<typeof ExecutionRunPreparedInstructionsForSchema>;
+    voiceReady: z.ZodMiniOptional<z.ZodMiniObject<{
+        resumeHandle: z.ZodMiniNullable<typeof ExecutionRunResumeHandleSchema>;
+        voicePolicy: typeof ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy;
+    }, z.core.$strict>>;
+    actionInvocation: z.ZodMiniOptional<typeof ExternalActionRequesterInvocationV1Schema>;
+}, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   callId: z.string().check(z.minLength(1)),
   sidechainId: z.string().check(z.minLength(1)),
@@ -351,6 +534,11 @@ export const ExecutionRunStartResponseSchema = lazyZodSchema(() => z.looseObject
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   wait: z.optional(ExecutionRunWaitResultSchema),
   preparedInstructionsFor: z.optional(ExecutionRunPreparedInstructionsForSchema),
+  voiceReady: z.optional(z.strictObject({
+    resumeHandle: z.nullable(ExecutionRunResumeHandleSchema),
+    voicePolicy: ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy,
+  })),
+  actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema),
 }));
 export type ExecutionRunStartResponse = z.infer<typeof ExecutionRunStartResponseSchema>;
 

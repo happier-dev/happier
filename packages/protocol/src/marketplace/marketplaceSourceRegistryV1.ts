@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 const MarketplaceSourceUrlV1Schema = lazyZodSchema(() => z.pipe(z.string().check(z.trim(), z.minLength(1)), z.transform((value, context) => {
   try {
@@ -18,7 +18,7 @@ const MarketplaceSourceUrlV1Schema = lazyZodSchema(() => z.pipe(z.string().check
   }
 })));
 
-export const DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE = 'Happier curated marketplace';
+export const DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE = 'Happier catalog';
 export const PUBLIC_NPM_REGISTRY_ORIGIN_V1 = 'https://registry.npmjs.org';
 export const COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1 = 'marketplace:community-npm';
 export const DEFAULT_CURATED_MARKETPLACE_SOURCE_DESCRIPTION = 'Official curated source';

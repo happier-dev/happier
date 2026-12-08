@@ -25,11 +25,12 @@ function createPolicy(): RetentionPolicy {
         domains: {
             sessions: { mode: 'keep_forever' },
             sessionSidechainMessages: { mode: 'keep_forever' },
+            toolOutputs: { mode: 'keep_forever' },
             accountChanges: { mode: 'keep_forever' },
             usageEvents: { mode: 'keep_forever' },
+            providerAccountUsageHistory: { mode: 'keep_forever' },
             voiceSessionLeases: { mode: 'keep_forever' },
             userFeedItems: { mode: 'keep_forever' },
-            sessionShareAccessLogs: { mode: 'keep_forever' },
             publicShareAccessLogs: { mode: 'keep_forever' },
             terminalAuthRequests: { mode: 'keep_forever' },
             accountAuthRequests: { mode: 'keep_forever' },
@@ -39,6 +40,7 @@ function createPolicy(): RetentionPolicy {
             automationRuns: { mode: 'keep_forever' },
             automationRunEvents: { mode: 'keep_forever' },
             homeAdministrationEvents: { mode: 'keep_forever' },
+            reviews: { mode: 'keep_forever' },
         },
     };
 }

@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import * as securityFingerprints from '@happier-dev/protocol/providers/securityFingerprintsV1';
 
 import {
-  PROVIDER_ENDPOINT_SAFETY_LIMITS,
   createProviderErrorV1,
   createProviderObservationAuthorizationFingerprintV1,
   type ProviderCatalogProbeV1,
@@ -13,7 +14,8 @@ import {
 
 import { createProviderRuntimeStateStore } from '../runtimeState';
 import type { ProviderProbeAuthorizationPort } from './authorization';
-import { createProviderProbeHttpClient, type ProviderProbeTransport } from './client';
+import { createProviderProbeHttpClient, type ProviderProbeTransport, type ProviderProbeManagedServiceRequest } from './client';
+import { createProviderLocalCatalogFallbackRunner } from './localCommand';
 import {
   createProviderCatalogRefreshFingerprint,
   createProviderCatalogService,
@@ -101,6 +103,36 @@ const managedSource = {
 } satisfies ProviderManagedCatalogSource;
 
 describe('provider catalog service', () => {
+  it.each([false, true])('retains the command parser cause after failed HTTP probes (managed: %s)', async managed => {
+    const failureCause = { phase: 'providers.catalog.decode', errorClass: 'Error' as const,
+      errorCode: 'provider_contribution_unavailable', httpStatus: null };
+    const failureResponse = { status: 503, headers: {}, body: Buffer.alloc(0) };
+    const runtimeStore = await store();
+    const service = createProviderCatalogService({
+      client: createProviderProbeHttpClient({ resolveAddresses: async () => ['127.0.0.1'], transport: async () => failureResponse }),
+      authorization: authPort(), runtimeStore, createObservationId: () => 'command-failure',
+      managedCatalogRuntime: { launch: async () => ({ ok: true,
+        endpointUrl: () => 'http://127.0.0.1:45123/v1',
+        access: { request: async () => ({ ...failureResponse, body: new Response('').body }) },
+        isCurrent: () => true, close: async () => {},
+      }) },
+      localCatalogFallback: createProviderLocalCatalogFallbackRunner({ runner: {
+        runSystemTool: async () => ({ ok: true, exitCode: 0, stdout: '{}', stderr: '' }),
+      } }),
+    });
+    const endpointTemplateId = managed ? managedSource.endpointTemplateId : endpoints[0]!.endpointTemplateId;
+    const result = await service.refresh({ connectionId, machineId, endpoints: managed ? [] : endpoints,
+      ...(managed ? { managedSources: [managedSource] } : {}),
+      probes: [{ endpointTemplateId, path: '/models', parser: 'openai-models' }],
+      catalogFallback: { endpointTemplateId, lookupNames: ['catalog'], fixedArgs: ['models'], parser: 'fixture-command' },
+      contributedCatalogParsers: { pluginId: 'fixture-provider', parsersByFormat: { 'fixture-command': () => {
+        throw new PluginError({ code: 'plugin_service_unavailable', message: 'private-command-diagnostic', failureCause });
+      } } },
+    });
+    expect(result).toMatchObject({ status: 'error', error: { code: 'provider_probe_response_invalid', failureCause } });
+    expect(JSON.stringify(result)).not.toContain('private-command-diagnostic');
+  });
+
   it('does not resolve a credential when fresh dispatch DNS is unsafe', async () => {
     const resolveCredential = vi.fn(async () => ({
       ok: true as const,
@@ -753,21 +785,15 @@ describe('provider catalog service', () => {
     expect(settled.endpointHealth[0]?.state).toEqual({ status: 'available', activity: 'idle', observedAt: 10_000 });
   });
 
-  it('uses one authorized bounded managed runtime and commits no transient endpoint health', async () => {
+  it('uses one authorized managed runtime and commits no transient endpoint health', async () => {
     const close = vi.fn(async () => {});
-    const managedRequest = vi.fn(async (request: Readonly<{
-      pathAndQuery: string;
-      headers: Readonly<Record<string, string>>;
-      timeoutMs: number;
-    }>) => {
+    const managedRequest = vi.fn<ProviderProbeManagedServiceRequest>(async (request) => {
       // The probe reaches the supervised service through the exact handle, so
       // it hands over a relative path and never a second authenticated URL.
       expect(request.pathAndQuery).toBe('/v1/models');
       expect(Object.keys(request.headers).map((name) => name.toLowerCase()))
         .not.toContain('authorization');
-      expect(request.timeoutMs).toBeLessThanOrEqual(
-        PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs,
-      );
+      expect(request.timeoutMs).toBeUndefined();
       return {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -802,7 +828,8 @@ describe('provider catalog service', () => {
       createObservationId: () => 'managed-observation',
     });
 
-    await expect(service.refresh({
+    const fingerprint = vi.spyOn(securityFingerprints, 'createProviderManagedProbeRequestFingerprintV1');
+    const result = await service.refresh({
       connectionId,
       machineId,
       endpoints: [],
@@ -812,7 +839,11 @@ describe('provider catalog service', () => {
         parser: 'openai-models',
       }],
       managedSources: [managedSource],
-    })).resolves.toMatchObject({
+    }).then(result => {
+      expect(fingerprint).toHaveBeenCalledTimes(1);
+      return result;
+    }).finally(() => fingerprint.mockRestore());
+    expect(result).toMatchObject({
       status: 'success',
       models: [{ id: 'gpt-5-codex' }],
     });
@@ -844,11 +875,7 @@ describe('provider catalog service', () => {
       },
     ] satisfies readonly ProviderManagedCatalogSource[];
     const close = vi.fn(async () => {});
-    const managedRequest = vi.fn(async (request: Readonly<{
-      pathAndQuery: string;
-      headers: Readonly<Record<string, string>>;
-      timeoutMs: number;
-    }>) => ({
+    const managedRequest = vi.fn<ProviderProbeManagedServiceRequest>(async (request) => ({
       status: 503,
       headers: { 'content-type': 'application/json' },
       body: new Response('{"error":"temporarily unavailable"}').body,
@@ -992,78 +1019,6 @@ describe('provider catalog service', () => {
     });
     expect(close).toHaveBeenCalledTimes(1);
     expect((await runtimeStore.read()).catalogs).toEqual([]);
-  });
-
-  it('refuses a retired contributed catalog format instead of authoring a current observation', async () => {
-    const runtimeStore = await store();
-    let generationIsCurrent = true;
-    const parse = vi.fn(() => ({ models: [{ id: 'acme/sonnet' }], loadStates: [] }));
-    const service = createProviderCatalogService({
-      client: createProviderProbeHttpClient({
-        resolveAddresses: async () => ['93.184.216.34'],
-        transport: async () => {
-          // The contributing plugin is replaced while this probe is in flight,
-          // exactly as a reload does to queued or running probe work.
-          generationIsCurrent = false;
-          return {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-            body: Buffer.from('{"catalog":[]}'),
-          };
-        },
-      }),
-      authorization: authPort(),
-      runtimeStore,
-      now: () => 10_000,
-      createObservationId: () => 'must-not-commit',
-    });
-
-    await expect(service.refresh({
-      connectionId,
-      machineId,
-      endpoints,
-      probes: [{ endpointTemplateId: 'openai', path: '/catalog', parser: 'acme-catalog-v3' }],
-      contributedCatalogParsers: {
-        parsersByFormat: { 'acme-catalog-v3': parse },
-        isCurrent: () => generationIsCurrent,
-      },
-    })).resolves.toMatchObject({
-      status: 'error',
-      error: { code: 'provider_contribution_unavailable' },
-    });
-    expect((await runtimeStore.read()).catalogs).toEqual([]);
-    expect((await runtimeStore.read()).endpointHealth).toEqual([]);
-  });
-
-  it('never dispatches a probe for a contributed format whose generation is already retired', async () => {
-    const runtimeStore = await store();
-    const transport = vi.fn<ProviderProbeTransport>();
-    const service = createProviderCatalogService({
-      client: createProviderProbeHttpClient({
-        resolveAddresses: async () => ['93.184.216.34'],
-        transport,
-      }),
-      authorization: authPort(),
-      runtimeStore,
-      now: () => 10_000,
-      createObservationId: () => 'must-not-commit',
-    });
-
-    await expect(service.refresh({
-      connectionId,
-      machineId,
-      endpoints,
-      probes: [{ endpointTemplateId: 'openai', path: '/catalog', parser: 'acme-catalog-v3' }],
-      contributedCatalogParsers: {
-        parsersByFormat: { 'acme-catalog-v3': () => ({ models: [], loadStates: [] }) },
-        isCurrent: () => false,
-      },
-    })).resolves.toMatchObject({
-      status: 'error',
-      error: { code: 'provider_contribution_unavailable' },
-    });
-    expect(transport).not.toHaveBeenCalled();
-    expect((await runtimeStore.read()).endpointHealth).toEqual([]);
   });
 
 });

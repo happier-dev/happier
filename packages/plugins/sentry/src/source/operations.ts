@@ -11,12 +11,13 @@
  * administration Action.
  */
 
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { SentrySourceContext } from '../api/sentryApiClient.js';
 import type {
   ConnectedAccountMetadataList,
   ConnectedAccountRef,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readTriageSourceAccountListingV1 } from '@happier-dev/triage-sources/runtime';
+import { fitActionResultSequenceV1 } from '@happier-dev/triage-sources/projection/actionResultSequence';
 import {
   TriageGetInputV1Schema,
   isTriageSourceConnectedAccountInstanceV1,
@@ -361,7 +362,7 @@ function compareAccounts(left: ConnectedAccountRef, right: ConnectedAccountRef):
  */
 export async function listSentryInstances(
   input: unknown,
-  context: PluginInvocationContext,
+  context: SentrySourceContext,
 ): Promise<TriageListInstancesResultV1> {
   TriageListInstancesInputV1Schema.parse(input);
   const nowMs = Date.now();
@@ -381,69 +382,68 @@ export async function listSentryInstances(
     ? { status: 'complete', accounts: [] }
     : outcome.listing;
 
-  const candidates: TriageSourceInstanceDraftV1[] = [];
-  const failures: SentryInstanceFailureV1[] = [];
-  let incompleteReason: TriageSourceFailureV1 | null = null;
-
   const accounts = [...listed.accounts]
     .sort((left, right) => compareAccounts(left.account, right.account));
 
-  for (const entry of accounts) {
+  const perAccount = await Promise.all(accounts.map(async (entry): Promise<Readonly<{
+    candidates: readonly TriageSourceInstanceDraftV1[];
+    failures: readonly SentryInstanceFailureV1[];
+    incompleteReason: TriageSourceFailureV1 | null;
+  }>> => {
     const binding: SentryAccountBindingV1 = Object.freeze({
       purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE,
       account: entry.account,
     });
     const route = resolveSentryAccountRoute(entry.connectedAccountOrigins);
     if (!route.ok) {
-      failures.push(Object.freeze({ binding, failure: toTriageFailure(route.failure) }));
-      continue;
+      return {
+        candidates: [],
+        failures: [Object.freeze({ binding, failure: toTriageFailure(route.failure) })],
+        incompleteReason: null,
+      };
     }
     const client = await createSentryApiClient(context, {
       account: entry.account,
       deployment: route.deployment,
       nowMs: () => nowMs,
     });
-    const walked = await collectAccountCandidates({
+    return collectAccountCandidates({
       client,
       binding,
       deployment: route.deployment,
       nowMs,
     });
+  }));
+
+  const candidates: TriageSourceInstanceDraftV1[] = [];
+  const failures: SentryInstanceFailureV1[] = [];
+  let incompleteReason: TriageSourceFailureV1 | null = null;
+  for (const walked of perAccount) {
     candidates.push(...walked.candidates);
     failures.push(...walked.failures);
     incompleteReason ??= walked.incompleteReason;
   }
 
   const frozenFailures = Object.freeze([...failures]);
-  if (listed.status === 'truncated') {
-    // The incumbent listing has no resumable cursor, so an elision can never be
-    // reported as complete discovery — and it never retires anything either.
-    return Object.freeze({
-      kind: 'incomplete' as const,
-      candidates: Object.freeze(candidates),
-      failures: frozenFailures,
-      failure: sourceFailure(SENTRY_FAILURE_CODES.accountListTruncated),
+  // Both an incomplete native walk and omission at the public response byte
+  // boundary preserve useful candidates without claiming complete discovery.
+  const listingFailure = listed.status === 'truncated'
+    ? sourceFailure(SENTRY_FAILURE_CODES.accountListTruncated) : incompleteReason;
+  return fitActionResultSequenceV1(candidates, (included, omittedCount): TriageListInstancesResultV1 => {
+    const failure = listingFailure ?? (omittedCount > 0
+      ? sourceFailure(SENTRY_FAILURE_CODES.instanceListResponseTruncated) : null);
+    const retained = Object.freeze([...included]);
+    if (failure !== null) return Object.freeze({
+      kind: 'incomplete' as const, candidates: retained, failures: frozenFailures, failure,
     });
-  }
-  if (incompleteReason !== null) {
-    return Object.freeze({
-      kind: 'incomplete' as const,
-      candidates: Object.freeze(candidates),
-      failures: frozenFailures,
-      failure: incompleteReason,
-    });
-  }
-  return Object.freeze({
-    kind: 'complete' as const,
-    candidates: Object.freeze(candidates),
-    failures: frozenFailures,
-  });
+    return Object.freeze({ kind: 'complete' as const, candidates: retained, failures: frozenFailures });
+  }).result;
 }
 
 /** One provider page of the V1 full scan for one exact configured instance. */
 export async function scanSentrySource(
   input: unknown,
-  context: PluginInvocationContext,
+  context: SentrySourceContext,
 ): Promise<TriageScanResultV1> {
   const parsed = TriageScanInputV1Schema.parse(input);
   const failed = (failure: TriageSourceFailureV1): TriageScanResultV1 => Object.freeze({
@@ -513,7 +513,7 @@ export async function scanSentrySource(
 /** One authoritative read of one local ref through one exact configured instance. */
 export async function getSentrySourceEntry(
   input: unknown,
-  context: PluginInvocationContext,
+  context: SentrySourceContext,
 ): Promise<TriageGetResultV1> {
   const parsed = TriageGetInputV1Schema.parse(input);
   const localRef: TriageSourceEntryLocalRefV1 = toTriageLocalRef({
@@ -547,11 +547,14 @@ export async function getSentrySourceEntry(
     deployment: routed.deployment,
     nowMs: () => Date.now(),
   });
-  const resolved = await readSentryIssue(client, routed.instance, parsed.localRef.entryId);
+  const resolved = await readSentryIssue(client, routed.instance, parsed.localRef.entryId, { includeOverview: true });
 
   switch (resolved.kind) {
     case 'present':
-      return toTriagePresentObservation(resolved.snapshot);
+      return Object.freeze({
+        ...toTriagePresentObservation(resolved.snapshot),
+        ...(resolved.overview === undefined ? {} : { detailData: resolved.overview }),
+      });
     case 'merged':
       return Object.freeze({
         kind: 'merged' as const,

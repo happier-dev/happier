@@ -43,6 +43,28 @@ describe('recap activity matrix facts', () => {
         expect(facts.cells.map(cell => cell.value)).toEqual([7, null, null]);
         expect(facts.cells.every(cell => !cell.emphasized)).toBe(true);
     });
+    it.each([
+        ['hour', 3_600_000, 0],
+        ['day', 0, 0],
+        ['week', 0, null],
+    ] as const)('uses %s inventory only when it identifies a recorded day', (granularity, recordedOffset, expected) => {
+        const startMs = Date.UTC(2024, 3, 21, 22);
+        const day = 86_400_000;
+        const input = {
+            calendarDays: [{ date: '2024-04-22', eventCount: 7 }],
+            mode: 'daily',
+            range: { startMs, endMs: startMs + 3 * day, granularity, timeZoneOffsetMinutes: 120 },
+            recordedBucketStarts: new Set([granularity === 'week' ? startMs : startMs + day + recordedOffset]),
+            accentColor: '#ff8800',
+            emptyColor: '#ffffff',
+        } as const;
+
+        const facts = usageHeatmapPresentation(input);
+        expect(facts.cells.map(cell => [cell.id, cell.value])).toEqual([
+            ['2024-04-22', 7], ['2024-04-23', expected], ['2024-04-24', null],
+        ]);
+    });
+
     it('preserves exact measured zero, unavailable history and positive outlier tones', async () => {
         const facts = usageActivityGridPresentation([0, 1, 2, 3, 4, 5, 1_000].map((tokens, index) => ({ timestamp: index + 1, active: true, tokens, cost: 0 })), '#ff8800', '#ffffff');
         expect(new Set(facts.cells.filter(cell => cell.value !== null && cell.value > 0).map(cell => cell.color)).size).toBeGreaterThanOrEqual(3);

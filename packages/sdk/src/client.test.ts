@@ -1,6 +1,8 @@
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol';
+import { MachinePoolCreateInputV1Schema } from '@happier-dev/protocol/machines/pools';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import {
@@ -8,9 +10,9 @@ import {
   ActionIdSchema,
   ExternalActionRequestEnvelopeV2Schema,
   createActionExecutor,
-  isApprovalRequiredByActionsSettings,
   type ActionExecutorDeps,
   PublicActionIdSchema,
+  SignedRootActionIdSchema,
   getActionSpec,
   openExternalActionRequestV2,
   prepareExternalActionResponseV2,
@@ -217,8 +219,8 @@ describe('Happier SDK client', () => {
     const target = { serverId: 'home', machineId: 'machine' };
     const workspace = { ...target, workspaceId: 'accepted', rootPath: '/repo' };
     const settings = { v: 1 as const, actions: {}, approvalWaivedSurfaces: {
-      'machines.terminal.open': ['api' as const], 'machines.terminal.write': ['api' as const],
-      'machines.terminal.close': ['api' as const], 'machines.terminal.restart': ['api' as const],
+      'machines.terminal.open': ['api' as const], 'machines.terminal.restart': ['api' as const],
+      'projects.script.run': ['api' as const],
     } };
     const physicalEffects: Array<Readonly<{ actionId: string; input: unknown }>> = [];
     const results = {
@@ -237,8 +239,8 @@ describe('Happier SDK client', () => {
         physicalEffects.push({ actionId, input });
         return results[actionId];
       },
-      isActionApprovalRequired: (actionId, context) => isApprovalRequiredByActionsSettings(actionId, settings, context, getActionSpec(actionId).safety),
-    } as Pick<ActionExecutorDeps, 'machineTerminalAction' | 'isActionApprovalRequired'> as ActionExecutorDeps);
+      readActionsSettings: () => settings,
+    } as Pick<ActionExecutorDeps, 'machineTerminalAction' | 'readActionsSettings'> as ActionExecutorDeps);
     vi.stubGlobal('fetch', vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
       const request = JSON.parse(String(init?.body)) as { input: unknown };
       const actionId = ActionIdSchema.parse(decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1)!));
@@ -246,25 +248,25 @@ describe('Happier SDK client', () => {
         execution: await executor.execute(PublicActionIdSchema.parse(actionId), request.input, { surface: 'api', serverId: target.serverId }) });
     }));
     const client = connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN });
-    const open = { ...target, terminalKey: 'member', workspace };
-    const terminal = { ...target, terminalId: 'pty' };
-    const read = { ...terminal, byteOffset: 0 };
-    const write = { ...terminal, event: { t: 'text', text: 'pwd\r' } } as const;
+    const open = { ...target, terminalKey: 'member', workspace,
+      launch: { kind: 'package_script', runTargetId: 'script:test' } } as const;
     try {
       await expect(client.actions.machines.terminal.open(open)).resolves.toEqual(results['machines.terminal.open']);
-      await expect(client.actions.machines.terminal.list(target)).resolves.toEqual(results['machines.terminal.list']);
-      await expect(client.actions.machines.terminal.read(read)).resolves.toEqual(results['machines.terminal.read']);
-      await expect(client.actions.machines.terminal.write(write)).resolves.toEqual(results['machines.terminal.write']);
-      await expect(client.actions.machines.terminal.close(terminal)).resolves.toEqual(results['machines.terminal.close']);
       await expect(client.actions.machines.terminal.restart(open)).resolves.toEqual(results['machines.terminal.restart']);
+      // These ids remain person Actions; a token cannot acquire interactive PTY
+      // custody, even when ordinary Action approval has been waived.
+      for (const verb of ['list', 'read', 'write', 'close']) {
+        const actionId = `machines.terminal.${verb}`;
+        expect(SignedRootActionIdSchema.parse(actionId)).toBe(actionId);
+        expect(PublicActionIdSchema.safeParse(actionId).success).toBe(false);
+        expect(Reflect.has(client.actions.machines.terminal, verb)).toBe(false);
+      }
       await expect(client.actions.machines.terminal.open({ ...open,
         // @ts-expect-error A business Action cannot mint requester custody.
         requesterAccountId: 'forged',
       })).rejects.toMatchObject({ name: 'HappierActionError', code: 'invalid_parameters' });
       expect(physicalEffects).toEqual([
-        { actionId: 'machines.terminal.open', input: open }, { actionId: 'machines.terminal.list', input: target },
-        { actionId: 'machines.terminal.read', input: read }, { actionId: 'machines.terminal.write', input: write },
-        { actionId: 'machines.terminal.close', input: terminal }, { actionId: 'machines.terminal.restart', input: open },
+        { actionId: 'machines.terminal.open', input: open }, { actionId: 'machines.terminal.restart', input: open },
       ]);
     } finally { await client.close(); }
   });
@@ -272,8 +274,7 @@ describe('Happier SDK client', () => {
     const target = { serverId: 'home', machineId: 'machine' };
     const principal = { kind: 'account', accountId: 'bob' } as const;
     const grant = { machineId: 'machine', principal, level: 'view' } as const;
-    const saved = { kind: 'saved', grant, readiness: 'ready', canPrepareKeys: false } satisfies
-      PublicActionResultById['machines.access.grant.set'];
+    const saved = { kind: 'saved', grant, readiness: 'ready', canPrepareKeys: false } satisfies PublicActionResultById['machines.access.grant.set'];
     const access = { machineId: 'machine', custodian: { accountId: 'alice', displayName: 'Alice' },
       access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
       canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] } as const;
@@ -288,8 +289,8 @@ describe('Happier SDK client', () => {
         permissionWrites++;
         return saved;
       },
-      isActionApprovalRequired: (actionId, context) => isApprovalRequiredByActionsSettings(actionId, settings, context),
-    } as Pick<ActionExecutorDeps, 'machineAccessAction' | 'isActionApprovalRequired'> as ActionExecutorDeps);
+      readActionsSettings: () => settings,
+    } as Pick<ActionExecutorDeps, 'machineAccessAction' | 'readActionsSettings'> as ActionExecutorDeps);
     const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
       const request = JSON.parse(String(init?.body)) as { input: unknown };
       const actionId = ActionIdSchema.parse(decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1)!));
@@ -333,6 +334,8 @@ describe('Happier SDK client', () => {
       attentionNextCursor: null, attentionHasNext: false };
     let accountBootstrapReads = 0;
     let refused = false;
+    const failureCause = { phase: 'controller.context', errorClass: 'ManagedMachineControllerError',
+      errorCode: 'controller_unavailable', httpStatus: 503 };
     // HTTP is the only replaced boundary; credential, mode selection and Action preparation remain real.
     const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
       expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${bearer}`);
@@ -349,8 +352,9 @@ describe('Happier SDK client', () => {
       }]);
       const request = JSON.parse(String(init?.body)) as { v: number; target: unknown };
       expect(request.v).toBe(1);
+      expect(request).not.toHaveProperty('apiTokenContentAccess');
       expect(request.target).toEqual({ kind: 'machine', machineId: 'alice-machine' });
-      if (refused) return response({ error: 'invalid_request', code: 'target_unavailable' }, 409);
+      if (refused) return response({ error: 'invalid_request', code: 'target_unavailable', failureCause }, 409);
       return responseForRequest(init, { v: 1, actionId: 'session.list', execution: { ok: true, result } });
     });
     vi.stubGlobal('fetch', fetch);
@@ -359,7 +363,7 @@ describe('Happier SDK client', () => {
       await expect(client.machine('alice-machine').actions.session.list({})).resolves.toEqual(result);
       refused = true;
       await expect(client.machine('alice-machine').actions.session.list({})).rejects.toMatchObject({
-        name: 'HappierTransportError', code: 'target_unavailable', status: 409,
+        name: 'HappierTransportError', code: 'target_unavailable', status: 409, failureCause,
         message: 'The Happier API returned HTTP 409 (target_unavailable).',
       });
       expect(accountBootstrapReads).toBe(0);
@@ -372,7 +376,8 @@ describe('Happier SDK client', () => {
       const request = JSON.parse(String(init?.body)) as { input: unknown };
       expect(request.input).toEqual({ query: {
         v: 1, storage: 'archived', includeInactive: false, scope: 'all_accessible', attention: 'any',
-        audiences: [], folderIds: ['folder-a', 'folder-b'], tagIds: ['tag-a', 'tag-b'], limit: 17,
+        audiences: { include: [], exclude: [] }, folderIds: ['folder-a', 'folder-b'],
+        tagIds: { include: ['tag-a', 'tag-b'], exclude: [] }, limit: 17,
       } });
       return responseForRequest(init, { v: 1, actionId: 'session.list', execution: { ok: true, result } });
     });
@@ -406,8 +411,8 @@ describe('Happier SDK client', () => {
         scope: 'assigned_to_me' as const,
         attention: 'needs_my_attention' as const,
         includeAttention: true,
-        audiences: [{ kind: 'team' as const, teamId: 'private-team-sentinel' }],
-        tagIds: ['private-tag-sentinel'],
+        audiences: { include: [{ kind: 'team' as const, teamId: 'private-team-sentinel' }], exclude: [] },
+        tagIds: { include: ['private-tag-sentinel'], exclude: ['excluded-tag-sentinel'] },
         attentionCursor: 'cursor_v1_private-later-page-sentinel',
         limit: 17,
       },
@@ -453,7 +458,7 @@ describe('Happier SDK client', () => {
       const binding = { serverIdentityId: context.serverIdentityId, accountId: context.accountId,
         credentialId: context.tokenId, actionId: 'session.list', requestId: request.requestId,
         target: { kind: 'machine' as const, machineId: 'machine-1' } };
-      expect(openExternalActionRequestV2({ envelope: request, binding, material })?.input).toEqual(expectedInput);
+      expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material })?.input).toEqual(expectedInput);
       const prepared = prepareExternalActionResponseV2({ binding, request, material,
         randomBytes: (length) => new Uint8Array(length).fill(4), executedMachineId: 'machine-1',
         execution: { ok: true, result: expectedResult } });
@@ -469,7 +474,7 @@ describe('Happier SDK client', () => {
         attentionNextCursor: null, attentionHasNext: false };
       expectedResult = fluentResult;
       const defaultQuery = { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible',
-        attention: 'any', audiences: [], tagIds: [] };
+        attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } };
       expectedInput = { query: defaultQuery };
       await expect(client.machine('machine-1').sessions.list()).resolves.toEqual(fluentResult);
       await expect(client.sessions.list({ folderIds: undefined, tagIds: undefined, cursor: undefined,
@@ -506,7 +511,7 @@ describe('Happier SDK client', () => {
       await expect(client.actions.session.list({
         query: {
           v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-          audiences: [], tagIds: [],
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         },
       })).rejects.toMatchObject({ code: 'session_list_query_update_required' });
     } finally {
@@ -553,7 +558,7 @@ describe('Happier SDK client', () => {
     const input: PublicActionInputById['session.list'] = {
       query: {
         v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-        audiences: [], tagIds: [],
+        audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
       },
     };
     try {
@@ -587,7 +592,7 @@ describe('Happier SDK client', () => {
       await expect(client.actions.session.list({
         query: {
           v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-          audiences: [], tagIds: [],
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         },
       })).rejects.toMatchObject({ code: 'session_list_query_update_required' });
     } finally {
@@ -617,7 +622,7 @@ describe('Happier SDK client', () => {
       await expect(client.actions.session.list({
         query: {
           v: 1, storage: 'active', includeInactive: false, scope: 'following', attention: 'any',
-          audiences: [], tagIds: [],
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         },
       })).rejects.toMatchObject({
         code: 'filtered_session_listing_unavailable',
@@ -652,7 +657,7 @@ describe('Happier SDK client', () => {
       await expect(client.actions.session.list({
         query: {
           v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-          audiences: [], tagIds: [],
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         },
       })).resolves.toMatchObject({
         view: 'awareness',
@@ -684,7 +689,7 @@ describe('Happier SDK client', () => {
       await expect(client.actions.session.list({
         query: {
           v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-          audiences: [], tagIds: [],
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         },
       })).rejects.toMatchObject({ code: 'session_list_query_update_required' });
     } finally {
@@ -761,7 +766,7 @@ describe('Happier SDK client', () => {
       const binding = { serverIdentityId: context.serverIdentityId, accountId: context.accountId,
         credentialId: context.tokenId, actionId: isRun ? 'workflow.trigger.run_now' : 'session.message.send',
         requestId: request.requestId, target: { kind: 'machine' as const, machineId: 'machine-1' } };
-      expect(openExternalActionRequestV2({ envelope: request, binding, material })?.input)
+      expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material })?.input)
         .toMatchObject(isRun ? { automationId: 'private-automation-sentinel', idempotencyKey: 'qa-run-retry' }
           : { message: 'private-input-sentinel' });
       if (isRun) expect(Reflect.get(request, 'idempotencyKey')).toBe('qa-run-retry');
@@ -1688,7 +1693,7 @@ describe('Happier SDK client', () => {
       execution: { ok: true, result: {
         type: 'success', disposition: 'created', sessionId: 'session-1',
         executionTarget: { serverId: 'server-1', machineId: 'machine-7' },
-        organizationPlacement: { folderId: null, tagIds: [] },
+        organizationPlacement: { sectionId: null, tagIds: [] },
         initialInput: { status: 'notRequested' },
       } },
       requestId: JSON.parse(String(init?.body)).requestId,
@@ -1721,6 +1726,8 @@ describe('Happier SDK client', () => {
         run: {
           id: 'run-1', origin: { kind: 'automation', automationId: 'automation-1' },
           sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+          attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false,
+          attentionSeenFailureAt: null,
           state: 'queued', revision: 1, machineId: 'machine-1',
           workflowCustodyState: null, originDeliveryAckRevision: null,
           availability: {
@@ -1728,6 +1735,7 @@ describe('Happier SDK client', () => {
             cancel: false, inspectExecution: false, disabledReasons: [],
           },
           createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+          finishedAt: null,
         },
         admission: 'created',
       } },
@@ -1769,7 +1777,12 @@ describe('Happier SDK client', () => {
     vi.stubGlobal('fetch', fetch);
 
     const poolId = '99d55938-f860-4af8-8023-01fecec86f35';
-    const create = { poolId, name: 'Fast', description: 'Home-readable', members: [] };
+    const create = MachinePoolCreateInputV1Schema.parse({
+      poolId,
+      name: { content: { t: 'plain', v: 'Fast' }, recipients: [] },
+      description: { content: { t: 'plain', v: 'Home-readable' }, recipients: [] },
+      members: [],
+    });
     const client = connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN });
     await callsTransport(client.actions.machines.pools.list({}));
     await callsTransport(client.actions.machines.pools.get({ poolId }));
@@ -1909,7 +1922,7 @@ describe('Happier SDK client', () => {
             disposition: 'created',
             sessionId: 'session-1',
             executionTarget: { serverId: 'server-1', machineId: 'machine-7' },
-            organizationPlacement: { folderId: null, tagIds: [] },
+            organizationPlacement: { sectionId: null, tagIds: [] },
             initialInput: { status: 'alreadyAccepted', localId: 'initial-input-1' },
           },
         },
@@ -2117,7 +2130,7 @@ describe('Happier SDK client', () => {
             disposition: 'created',
             sessionId: 'session-1',
             executionTarget: { serverId: 'server-1', machineId: 'machine-7' },
-            organizationPlacement: { folderId: null, tagIds: [] },
+            organizationPlacement: { sectionId: null, tagIds: [] },
             initialInput: { status: 'accepted', localId: 'initial-input-1' },
           },
         },
@@ -2190,7 +2203,7 @@ describe('Happier SDK client', () => {
             disposition: 'created',
             sessionId: 'session-1',
             executionTarget: { serverId: 'server-1', machineId: 'machine-7' },
-            organizationPlacement: { folderId: null, tagIds: [] },
+            organizationPlacement: { sectionId: null, tagIds: [] },
             initialInput: { status: 'notRequested' },
           },
         },
@@ -2330,7 +2343,7 @@ describe('Happier SDK client', () => {
                 disposition: 'created',
                 sessionId: 'session-1',
                 executionTarget: { serverId: 'server-1', machineId: 'machine-7' },
-                organizationPlacement: { folderId: null, tagIds: [] },
+                organizationPlacement: { sectionId: null, tagIds: [] },
                 initialInput,
               },
             },
@@ -2385,7 +2398,7 @@ describe('Happier SDK client', () => {
       disposition: 'created',
       sessionId: 'session-1',
       executionTarget: { serverId: 'server-1', machineId: 'machine-7' },
-      organizationPlacement: { folderId: null, tagIds: [] },
+      organizationPlacement: { sectionId: null, tagIds: [] },
       initialInput: { status: 'rejected', code: 'session_input_target_update_required' },
     } as const;
     vi.stubGlobal('fetch', vi.fn(async (_url: URL | RequestInfo, init?: RequestInit) => responseForRequest(init, {
@@ -2673,6 +2686,35 @@ describe('Happier SDK client', () => {
       code: 'invalid_token',
       status: 401,
     });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('retains the code-only cause of an uncertain %s Action', async mode => {
+    const diagnostic = { reason: 'daemon_rpc_refused', errorCode: 'RPC_FORBIDDEN' };
+    const context = { serverIdentityId: 'srv_sdk', accountId: 'account-1',
+      tokenId: '123e4567-e89b-42d3-a456-426614174000',
+      contentPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=' };
+    const wrappingSecret = new Uint8Array(32).fill(7);
+    const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret,
+      contentPrivateKey: Uint8Array.from({ length: 32 }, (_, i) => i + 1), randomBytes: length => new Uint8Array(length).fill(3) });
+    const token = mode === 'plain' ? TEST_API_TOKEN : formatAccountApiTokenCredentialV1({
+      bearer: `hap_v1_${context.tokenId}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), serverIdentityId: context.serverIdentityId,
+      accountId: context.accountId, contentPublicKey: context.contentPublicKey });
+    let mismatched = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: URL | RequestInfo, init?: RequestInit) =>
+      String(url).endsWith('/encryption-access') ? response({ v: 1, accountId: context.accountId,
+        tokenId: context.tokenId, encryptionAccess }) : new URL(String(url)).pathname === '/v1/machines' ? response([]) : response({
+      error: 'invalid_request', code: 'action_outcome_unknown',
+      requestId: mismatched ? 'another-request' : JSON.parse(String(init?.body)).requestId, diagnostic,
+    }, 502)));
+    await expect(connect({ endpoint: 'http://daemon', token }).machine('machine-1')
+      .actions.execute('action.spec.get', { id: 'session.message.send' }))
+      .rejects.toMatchObject({ code: 'action_outcome_unknown', status: 502,
+        details: mode === 'plain' ? { diagnostic } : diagnostic });
+    mismatched = true;
+    await expect(connect({ endpoint: 'http://daemon', token }).machine('machine-1')
+      .actions.execute('action.spec.get', { id: 'session.message.send' }))
+      .rejects.toMatchObject({ code: undefined, status: 502 });
   });
 
   it.each([
@@ -3124,7 +3166,7 @@ describe('Happier SDK client', () => {
               disposition: 'created',
               sessionId: 'session-1',
               executionTarget: { serverId: 'server-1', machineId: 'machine-7' },
-              organizationPlacement: { folderId: null, tagIds: [] },
+              organizationPlacement: { sectionId: null, tagIds: [] },
               initialInput: { status: 'notRequested' },
             },
           },

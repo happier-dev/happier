@@ -1,11 +1,12 @@
-import type { DiscardedPendingMessage, PendingMessage, Session } from '@/sync/domains/state/storageTypes';
+import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { canSteerUserMessageNow } from '@/sync/domains/session/control/submitMode';
-import { projectUiSessionRuntimeAwareness } from '@/sync/domains/session/attention/runtimePresentation';
-import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessage';
-import { sync } from '@/sync/sync';
+import { isSessionRuntimeRunning, projectUiSessionRuntimeAwareness } from '@/sync/domains/session/attention/runtimePresentation';
+import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
+import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { canUseDirectPendingDeliveryActions } from './pendingMessageVisualState';
+import { canUseDirectPendingDeliveryActions, type PendingMessagesPresentation } from './pendingMessageVisualState';
 
 export function getPendingMaterializingKey(message: Pick<PendingMessage, 'id' | 'localId'>): string {
     return typeof message.localId === 'string' && message.localId.length > 0 ? message.localId : message.id;
@@ -13,53 +14,50 @@ export function getPendingMaterializingKey(message: Pick<PendingMessage, 'id' | 
 
 export function getPendingMessageSendPresentation(session: Session | null) {
     const canSteerNow = canSteerUserMessageNow({ session });
-    const backgroundActive = derivePendingMessagesRuntimePresentation(session).backgroundActive;
+    const { backgroundActive, working } = derivePendingMessagesRuntimePresentation(session);
+    const running = session !== null && isSessionRuntimeRunning(session);
     return {
         sendNowActionLabel: canSteerNow ? t('session.pendingMessages.actions.sendNowInterrupt')
             : backgroundActive ? t('session.pendingMessages.actions.sendToAgentNow') : t('session.pendingMessages.actions.sendNow'),
         sendNowConfirmationTitle: canSteerNow ? t('session.pendingMessages.sendConfirm.interruptTitle')
             : backgroundActive ? t('session.pendingMessages.sendConfirm.backgroundTitle') : t('session.pendingMessages.sendConfirm.title'),
-        sendNowConfirmationBody: session?.presence !== 'online' ? t('session.pendingMessages.sendConfirm.resumeBody')
-            : backgroundActive ? t('session.pendingMessages.sendConfirm.backgroundBody') : t('session.pendingMessages.sendConfirm.body'),
+        // A confirmation names what the send changes: a resume, background work, or the running turn. A running
+        // Session with no turn and no background work loses nothing, so it sends without asking (`null`).
+        sendNowConfirmationBody: !running ? t('session.pendingMessages.sendConfirm.resumeBody')
+            : backgroundActive ? t('session.pendingMessages.sendConfirm.backgroundBody')
+                : working ? t('session.pendingMessages.sendConfirm.body') : null,
     };
 }
 
-/** Resubmit the existing durable identity, then remove only a directly committed legacy row. */
+/** UI presentation for the canonical retained-input Action. */
 export async function sendPendingMessageWithIntent(opts: {
     sessionId: string;
     serverId?: string;
+    expectedAccountId: string;
+    executor: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
     isCurrent?: () => boolean;
     session: Session | null;
-    message: PendingMessage | DiscardedPendingMessage;
+    message: PendingMessage;
     deliveryIntent: 'steer_now' | 'interrupt_and_send';
 }): Promise<void> {
     const { message } = opts;
-    const owner = opts.serverId ? { serverId: opts.serverId } : undefined;
     if (opts.isCurrent?.() === false) return;
-    const discarded = 'discardedAt' in message;
-    if (!discarded && !canUseDirectPendingDeliveryActions(message)) return;
+    if (!canUseDirectPendingDeliveryActions(message, undefined, opts.session)) return;
     if (opts.deliveryIntent === 'interrupt_and_send') {
         const presentation = getPendingMessageSendPresentation(opts.session);
-        if (!await Modal.confirm(presentation.sendNowConfirmationTitle, presentation.sendNowConfirmationBody,
-            { confirmText: presentation.sendNowActionLabel })) return;
+        if (presentation.sendNowConfirmationBody !== null
+            && !await Modal.confirm(presentation.sendNowConfirmationTitle, presentation.sendNowConfirmationBody,
+                { confirmText: presentation.sendNowActionLabel })) return;
     }
     if (opts.isCurrent?.() === false) return;
     try {
-        const result = await sync.sendPendingMessageNow(opts.sessionId, {
-            localId: getPendingMaterializingKey(message), createdAt: message.createdAt, rawRecord: message.rawRecord,
-            text: message.text, displayText: message.displayText, deliveryIntent: opts.deliveryIntent,
-        }, ...(owner ? [owner] as const : [] as const));
-        if (opts.isCurrent?.() === false) return;
-        if (result.type === 'committed' && result.persistence === 'provider_direct' && result.providerAcceptancePending !== true) {
-            if (discarded) await sync.deleteDiscardedPendingMessage(opts.sessionId, message.id, ...(owner ? [owner] as const : [] as const));
-            else {
-                try { await sync.deletePendingMessage(opts.sessionId, message.id, ...(owner ? [owner] as const : [] as const)); }
-                catch (deleteError) {
-                    try { await sync.discardPendingMessage(opts.sessionId, message.id, ...(owner ? [owner] as const : [] as const)); }
-                    catch { throw deleteError; }
-                }
-            }
-        }
+        const result = await opts.executor.execute('session.pending.sendNow', {
+            sessionId: opts.sessionId, localId: getPendingMaterializingKey(message), serverId: opts.serverId,
+            ...(message.recipient ? { targetExecutionRunId: message.recipient.runId } : {}),
+            deliveryIntent: opts.deliveryIntent,
+        }, { surface: 'ui', authority: 'present_user', defaultSessionId: opts.sessionId,
+            serverId: opts.serverId, expectedAccountId: opts.expectedAccountId });
+        if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode)) throw new Error(result.error);
     } catch (error) {
         Modal.alert(t('common.error'), error instanceof Error ? error.message : t('session.pendingMessages.errors.sendFailed'));
     }
@@ -68,6 +66,7 @@ export async function sendPendingMessageWithIntent(opts: {
 export function derivePendingMessagesRuntimePresentation(
     session: Session | null,
     pendingMessages: ReadonlyArray<PendingMessage> = [],
+    queueContext?: Pick<PendingMessagesPresentation, 'latestLocalOutboundPendingUserMessageAt'>,
 ) {
     return projectUiSessionRuntimeAwareness({
         id: session?.id,
@@ -77,7 +76,8 @@ export function derivePendingMessagesRuntimePresentation(
         presence: session?.presence,
         thinking: session?.thinking,
         thinkingAt: session?.thinkingAt,
-        optimisticThinkingAt: session?.optimisticThinkingAt ?? readLatestLocalOutboundPendingUserMessageAt(pendingMessages),
+        optimisticThinkingAt: session?.optimisticThinkingAt ?? (queueContext
+            ? queueContext.latestLocalOutboundPendingUserMessageAt : readLatestLocalOutboundPendingUserMessageAt(pendingMessages)),
         hasPendingUserMessages: (session?.pendingCount ?? pendingMessages.length) > 0,
         latestTurnStatus: session?.latestTurnStatus ?? null,
         latestTurnStatusObservedAt: session?.latestTurnStatusObservedAt ?? null,

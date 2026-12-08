@@ -47,6 +47,10 @@ export type ExecutionRunLiveIntervention = Readonly<{
 
 export type ExecutionRunBackendController = {
   kind: 'backend';
+  /** The admitted Workflow's existing private requester, held by this occurrence only. */
+  requesterSessionBootstrap?: import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap;
+  /** The canonical resume owner's in-flight preparation, never retained authority. */
+  resumeMaterialization?: Readonly<{ isCurrent(): boolean }>;
   /** Same admitted snapshot as this occurrence's executable runtime. */
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   readNativeOfferedModel?: ExecutionRunNativeOfferedModelReader;
@@ -54,10 +58,13 @@ export type ExecutionRunBackendController = {
   /** Stable identity for this exact controller lifetime, including resume replacements. */
   controllerOccurrenceId: string;
   backend: ExecutionRunHostRuntime;
+  ownedProcessStop?: ReturnType<typeof import('@/processes/terminate/terminateProcessTree').createProcessTreeStopper>;
   backendSupportsResume: boolean;
   /** Runtime-private address used to deliver input and lifecycle controls. */
   runtimeId: string | null;
   buffer: string;
+  /** Admitted result contract for the current native turn. */
+  turnResultContract?: import('@happier-dev/protocol/execution/runs/resultContract').ExecutionRunProfileResultContract;
   sidechainStreamBuffer: string;
   sidechainStreamKey: string;
   streamWriter: StreamedTranscriptWriter | null;
@@ -111,6 +118,8 @@ export type ExecutionRunBackendController = {
   releaseSessionInputAttachment?: () => Promise<void>;
   failureSignal?: ExecutionRunControllerFailureSignal;
   pendingHostBarrier?: Promise<void>;
+  /** Exact retained completion queued by the runtime listener, private to this controller. */
+  hostCompletionPublication?: Readonly<{ turnId: string; publication: Promise<void> }>;
   /** Host publication on the current barrier has not settled yet. */
   hostWorkPending?: boolean;
   /** A profile-authored continuation is preparing or awaiting native acceptance. */
@@ -138,6 +147,11 @@ export type ExecutionRunBackendController = {
 
 export type ExecutionRunVoiceAgentController = {
   kind: 'voice_agent';
+  /** Shares physical custody across this detached occurrence's chat, commit and replacement runtimes. */
+  nativeProcessOwner?: ReturnType<typeof import('@/plugins/runtime/invocation/services/exec').createNativeProcessCustodyForHost>;
+  ownedProcessStop?: ExecutionRunBackendController['ownedProcessStop'];
+  /** The same resume preparation owner as backend Runs. */
+  resumeMaterialization?: Readonly<{ isCurrent(): boolean }>;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   readNativeOfferedModel?: ExecutionRunNativeOfferedModelReader;
   nativeModelRegistry?: ResolvedContributionRegistry;

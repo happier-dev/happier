@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { isServerFetchConnectivityProbeRequest } from '@/dev/testkit/mocks/serverFetch';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -63,6 +63,20 @@ describe('Artifact HTTP authority projection', () => {
             httpRequest.mockResolvedValueOnce(new Response(JSON.stringify(response), { status: 200 }));
             await expect(fetchArtifactBlob({ token: 'token' }, 'private', blobId, 'plain')).rejects.toMatchObject({ code: expect.stringMatching(/^artifact_/) });
         }
+    });
+
+    it('preserves a definitive private-storage refusal for binary writes', async () => {
+        httpRequest.mockResolvedValueOnce(Response.json({
+            error: 'private_storage_unavailable',
+            reason: 's3_private_bucket_missing',
+        }, { status: 503 }));
+        const blob = { blobId: '00000000-0000-4000-8000-000000000001', content: { t: 'plain' as const, v: 'AA==' } };
+        await expect(createArtifact({ token: 't' }, { id: '00000000-0000-4000-8000-000000000002',
+            header: 'header', body: 'body', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, blob },
+        { retry: 'none' })).rejects.toMatchObject({
+            status: 503, code: 'private_storage_unavailable', canTryAgain: false,
+            details: { reason: 's3_private_bucket_missing' },
+        });
     });
 
     it('selects only the captured owner for an Account migration, not received document grants', async () => {

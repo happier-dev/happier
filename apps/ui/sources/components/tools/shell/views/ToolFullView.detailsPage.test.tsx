@@ -2,12 +2,13 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createTestSessionTranscriptSource,
   renderWithSessionTranscriptSource as renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
 import { createUseSettingMock } from '@/dev/testkit/mocks/storage';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { toolActionOutcomeLabel } from '../presentation/resolveToolActionFailure';
+import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { readDecodedToolResult, resolveToolCallOutcome } from '../presentation/resolveToolCallOutcome';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import {
@@ -140,6 +141,68 @@ const createSessionPendingCall = makeToolCall({
 });
 
 describe('ToolFullView as the tool-details page', () => {
+  it('reopens the exact Shell result on reconnect and drops expired output behind the cursor', async () => {
+    let connection: 'live' | 'offline' = 'live';
+    let expired = false;
+    const loadToolOutput = vi.fn(async ({ messageId }: { messageId: string }) => {
+      expect(messageId).toBe('shell-result-row');
+      return expired ? { status: 'expired', days: 7 } as const
+        : { status: 'available', result: { exitCode: 0, stdout: 'detached fixture stdout' } } as const;
+    });
+    const source = {
+      ...createTestSessionTranscriptSource({ sessionId: 's1',
+        authorship: { viewerScope: { serverId: 'home-1', accountId: 'viewer' }, hasOtherNamedCollaborator: false } }),
+      loadToolOutput,
+      useConnectionState: () => connection,
+    };
+    const tool = makeToolCall({ id: 'shell-use', name: 'Bash', state: 'completed', input: { command: 'echo fixture' },
+      result: { exitCode: 0 }, toolOutputMessageId: 'shell-result-row', toolOutputAvailability: { status: 'available' } });
+    const screen = await renderScreen(<ToolFullView tool={tool} owningMessageId="shell-call-row" />, source);
+    await act(async () => {});
+    expect(loadToolOutput).toHaveBeenCalledTimes(1);
+    expect(screen.getTextContent()).toContain('detached fixture stdout');
+    connection = 'offline';
+    await screen.update(<ToolFullView tool={tool} owningMessageId="shell-call-row" />);
+    expect(screen.getTextContent()).not.toContain('detached fixture stdout');
+    expect(loadToolOutput).toHaveBeenCalledTimes(1);
+    expired = true;
+    connection = 'live';
+    await screen.update(<ToolFullView tool={tool} owningMessageId="shell-call-row" />);
+    await act(async () => {});
+    expect(screen.getTextContent()).not.toContain('detached fixture stdout');
+    expect(screen.findByTestId('tool-details-result-expired')).toBeTruthy();
+    expect(loadToolOutput).toHaveBeenCalledTimes(2);
+    await screen.update(<ToolFullView tool={{ ...tool, toolOutputAvailability: { status: 'expired', days: 7 } }}
+      owningMessageId="shell-call-row" />);
+    expect(loadToolOutput).toHaveBeenCalledTimes(2);
+  });
+
+  it('replaces expired Shell output in the details page and in Debug', async () => {
+    const tool = makeToolCall({
+      name: 'Bash', state: 'completed', input: { command: 'echo retained-command' },
+      result: { stdout: 'stale-output-sentinel', exitCode: 0 },
+      toolOutputAvailability: { status: 'expired', days: 30 },
+    });
+    const screen = await renderScreen(<ToolFullView tool={tool} owningMessageId="shell-expired" />);
+    expect(screen.findByTestId('tool-details-result-expired')).toBeTruthy();
+    expect(screen.getTextContent()).toContain('retained-command');
+    await screen.pressByTestIdAsync('tool-details-debug-toggle');
+    expect(screen.getTextContent()).not.toContain('stale-output-sentinel');
+  });
+
+  it.each(['denied', 'canceled'] as const)('keeps the Shell %s decision quiet in details and its header', async (status) => {
+    const tool = makeToolCall({ name: 'Bash', state: 'error', result: { error: 'Terminal permission outcome' },
+      permission: { id: 'shell-permission', status, decision: status === 'denied' ? 'denied' : 'abort',
+        ...(status === 'denied' ? { decisionActor: { kind: 'accountUser', accountId: 'owner', relationship: 'owner' } as const } : {}) },
+    });
+    const screen = await renderScreen(<ToolFullView tool={tool} owningMessageId="shell-decision" sessionId="s1"
+      header={<ToolDetailsPageHeader tool={tool} metadata={null} />} />);
+    const label = formatApprovalStatusLabel(status === 'denied' ? 'rejected' : 'canceled');
+    expect(headerOutcome(screen)).toBe(label);
+    expect(collectHostText(screen.tree).join('\n')).toContain(label);
+    expect(screen.findByTestId('tool-error-body')).toBeNull();
+  });
+
   it('presents contextual Session operands without inventing a value for malformed input', async () => {
     for (const [input, sessionId, expectedSession] of [
       [{}, 'originating-session', 'originating-session'],
@@ -158,7 +221,9 @@ describe('ToolFullView as the tool-details page', () => {
         await screen.pressByTestIdAsync('approvals.technical-details.header');
         expect(collectHostText(screen.tree).join('\n')).toContain(expectedSession);
       } else {
-        expect(warnings.length).toBeGreaterThan(0);
+        // A completed call is history: no approval advice, and no Session value invented for it.
+        expect(warnings).toHaveLength(0);
+        expect(collectHostText(screen.tree).join('\n')).not.toContain('originating-session');
       }
       await screen.unmount();
     }
@@ -174,9 +239,9 @@ describe('ToolFullView as the tool-details page', () => {
     expect(collectHostText(screen.tree).join('\n')).toContain('toolView.approvalRequested.title');
     for (const disposition of ['rejected', 'canceled'] as const) {
       await screen.update(page(disposition));
-      expect(headerOutcome(screen)).toBe(toolActionOutcomeLabel('refused'));
+      expect(headerOutcome(screen)).toBe(formatApprovalStatusLabel(disposition));
       const visible = collectHostText(screen.tree).join('\n');
-      expect(visible).toContain(`approvals.status.${disposition}`);
+      expect(visible).toContain(formatApprovalStatusLabel(disposition));
       // A person's rejection or a cancel is not Happier refusing the call: the row says only the request's outcome.
       expect(visible).not.toContain('toolView.actionOutcome.refusedReason');
       expect(visible).not.toContain('toolView.approvalRequested.title');
@@ -276,14 +341,14 @@ describe('ToolFullView as the tool-details page', () => {
     expect(headerOutcome(screen)).toBe('toolView.approvalRequested.title');
   });
 
-  it('reads a completed call whose Action approval was declined as refused in its header, never Completed', async () => {
+  it('retains a completed call’s declined or canceled approval decision in its header', async () => {
     const call = makeToolCall({ name: 'writeTextFile', state: 'completed', input: { path: './notes.txt', content: 'x' }, result: null });
     const header = async (declinedApproval: 'rejected' | 'canceled' | null) =>
       headerOutcome(await renderScreen(React.createElement(ToolDetailsPageHeader, { tool: call, metadata: null, declinedApproval })));
 
     expect(await header(null)).toBe('toolView.outcome.completed');
-    expect(await header('rejected')).toBe(toolActionOutcomeLabel('refused'));
-    expect(await header('canceled')).toBe(toolActionOutcomeLabel('refused'));
+    expect(await header('rejected')).toBe(formatApprovalStatusLabel('rejected'));
+    expect(await header('canceled')).toBe(formatApprovalStatusLabel('canceled'));
   });
 
   it('names the Agent that asked a question in the page header, and nothing when no asker is given', async () => {

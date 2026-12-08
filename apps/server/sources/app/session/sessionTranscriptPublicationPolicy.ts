@@ -1,7 +1,10 @@
+import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import type { MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from "@prisma/client";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PrimaryTurnStatusV1Schema, type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SessionSurfacesChangeHintV1Schema } from '@happier-dev/protocol/sessions/board';
+import { SESSION_UPDATED_MESSAGE_HINT_KEYS, SessionSystemRecordChangeHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { type ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
@@ -110,7 +113,8 @@ function suppressSessionTranscriptPublicationRecipientValue<T>(): SessionTranscr
     return { kind: "suppress" };
 }
 
-function isFiniteSessionTranscriptPublicationRecipient(
+/** A collaborator bounded by a publication ceiling: its pushes and hints are filtered separately. */
+export function isFiniteSessionTranscriptPublicationRecipient(
     publication: SessionTranscriptPublicationFields,
     recipientAccountId: string,
 ): boolean {
@@ -142,7 +146,9 @@ function filterPublishedSequenceFacts(values: readonly number[], ceiling: number
 }
 
 function isPublishedSessionTranscriptChangeHint(hint: unknown, ceiling: number): boolean {
-    if (SessionSurfacesChangeHintV1Schema.safeParse(hint).success) return true;
+    const record = SessionSystemRecordChangeHintV1Schema.safeParse(hint);
+    if (record.success && record.data.sessionRecords.address.owner === 'host'
+        && record.data.sessionRecords.address.namespace === 'surface') return true;
     if (!isRecord(hint)) return false;
     if (
         hasOnlyKeys(hint, ["lastMessageSeq", "lastMessageId"], ["lastMessageSeq"])
@@ -151,8 +157,9 @@ function isPublishedSessionTranscriptChangeHint(hint: unknown, ceiling: number):
         return true;
     }
     if (
-        hasOnlyKeys(hint, ["updatedMessageSeq", "updatedMessageId"], ["updatedMessageSeq"])
+        hasOnlyKeys(hint, SESSION_UPDATED_MESSAGE_HINT_KEYS, ["updatedMessageSeq"])
         && isPublishedSequence(hint.updatedMessageSeq, ceiling)
+        && (hint.updatedMessageUpdatedAt === undefined || readServerTimestamp(hint.updatedMessageUpdatedAt) !== null)
     ) {
         return true;
     }
@@ -203,6 +210,13 @@ function createCompleteSnapshotPublicationWhere(): Prisma.SessionWhereInput {
             gte: 0,
             lte: db.session.fields.seq,
         },
+    };
+}
+
+function createIncompletePublicationWhere(): Prisma.SessionWhereInput {
+    return {
+        currentStorageState: { not: 'hosted' },
+        NOT: createCompleteSnapshotPublicationWhere(),
     };
 }
 
@@ -306,12 +320,7 @@ export function createSessionTranscriptPublicationRecencyQueryBranches(): readon
             ],
         },
         {
-            where: {
-                NOT: [
-                    { currentStorageState: "hosted" },
-                    completeSnapshotWhere,
-                ],
-            },
+            where: createIncompletePublicationWhere(),
             orderBy: [
                 { createdAt: "desc" },
                 { id: "desc" },
@@ -356,13 +365,17 @@ export function createSessionTranscriptPublicationActivityQueryBranches(
     orderBy: readonly Prisma.SessionOrderByWithRelationInput[];
 }>[] {
     const completeSnapshotWhere = createCompleteSnapshotPublicationWhere();
-    return [
+    const branches: readonly Readonly<{
+        where: Prisma.SessionWhereInput;
+        cursorWheres: readonly Prisma.SessionWhereInput[];
+        orderBy: readonly Prisma.SessionOrderByWithRelationInput[];
+    }>[] = [
         {
             where: {
                 currentStorageState: "hosted",
                 meaningfulActivityAt: { not: null },
             },
-            cursorWhere: createMeaningfulActivityCursorWhere(cursor),
+            cursorWheres: createMeaningfulActivityCursorWheres(cursor),
             orderBy: [
                 { meaningfulActivityAt: "desc" },
                 { id: "desc" },
@@ -373,7 +386,7 @@ export function createSessionTranscriptPublicationActivityQueryBranches(
                 currentStorageState: "hosted",
                 meaningfulActivityAt: null,
             },
-            cursorWhere: createCreatedAtCursorWhere(cursor),
+            cursorWheres: createCreatedAtCursorWheres(cursor),
             orderBy: [
                 { createdAt: "desc" },
                 { id: "desc" },
@@ -381,26 +394,25 @@ export function createSessionTranscriptPublicationActivityQueryBranches(
         },
         {
             where: completeSnapshotWhere,
-            cursorWhere: createMaterializedObservationCursorWhere(cursor),
+            cursorWheres: createMaterializedObservationCursorWheres(cursor),
             orderBy: [
                 { materializedThroughSourceAt: "desc" },
                 { id: "desc" },
             ],
         },
         {
-            where: {
-                NOT: [
-                    { currentStorageState: "hosted" },
-                    completeSnapshotWhere,
-                ],
-            },
-            cursorWhere: createCreatedAtCursorWhere(cursor),
+            where: createIncompletePublicationWhere(),
+            cursorWheres: createCreatedAtCursorWheres(cursor),
             orderBy: [
                 { createdAt: "desc" },
                 { id: "desc" },
             ],
         },
     ];
+    // Timestamp ties and earlier timestamps are disjoint. Taking top-k from
+    // each lets the B-tree seek on both columns, including a large timestamp tie.
+    return branches.flatMap(({ cursorWheres, ...branch }) =>
+        cursorWheres.map(cursorWhere => ({ ...branch, cursorWhere })));
 }
 
 /**
@@ -648,8 +660,8 @@ export async function loadSessionTranscriptPublication(
 ): Promise<SessionTranscriptPublicationFields> {
     return await reader.session.findUnique({
         where: { id: sessionId },
-        select: SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-    }) ?? { currentStorageState: "legacy_external_unknown" };
+        select: withSessionContentSelect(SESSION_TRANSCRIPT_PUBLICATION_SELECT),
+    }).then(decodeSessionStoredContent) ?? { currentStorageState: "legacy_external_unknown" };
 }
 
 export function applySessionTranscriptPublicationCeiling(
@@ -758,10 +770,12 @@ export type SessionTranscriptPublicationRealtimeProjection = Readonly<{
     latestTurnId?: string | null;
     latestTurnStatus?: PrimaryTurnStatusV1 | null;
     latestTurnStatusObservedAt?: number | null;
+    lifecycleStateReason?: MachineDeletedSessionLifecycleReason;
     lastRuntimeIssue?: SessionRuntimeIssueV1 | null;
     rollbackEligibleTurnStarts?: readonly number[];
     runtimeActivityState?: "active" | "idle" | "unknown";
     runtimeActivityActiveCount?: number;
+    runtimeActivityScheduledWake?: SessionRuntimeScheduledWake;
     runtimeActivityObservedAt?: number | null;
     runtimeActivityRevision?: number;
     meaningfulActivityAt?: number;
@@ -875,8 +889,8 @@ export async function loadSessionTranscriptPublicationRecipientProjection(
     if (typeof sessionId !== "string" || !sessionId) return null;
     return await db.session.findUnique({
         where: { id: sessionId },
-        select: SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
-    });
+        select: withSessionContentSelect(SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT),
+    }).then(decodeSessionStoredContent);
 }
 
 /**
@@ -1033,53 +1047,41 @@ function readDateMs(value: unknown): number | null {
     return Number.isSafeInteger(timestamp) && timestamp >= 0 ? timestamp : null;
 }
 
-function createMeaningfulActivityCursorWhere(
+function createMeaningfulActivityCursorWheres(
     cursor: SessionTranscriptPublicationActivityCursor | null | undefined,
-): Prisma.SessionWhereInput {
-    if (!cursor) return {};
+): readonly Prisma.SessionWhereInput[] {
+    if (!cursor) return [{}];
     const activityAt = createCursorDate(cursor.activityAt);
-    if (!activityAt) return { id: { in: [] } };
-    return {
-        AND: [{
-            OR: [
-                { meaningfulActivityAt: { lt: activityAt } },
-                { meaningfulActivityAt: activityAt, id: { lt: cursor.sessionId } },
-            ],
-        }],
-    };
+    if (!activityAt) return [{ id: { in: [] } }];
+    return [
+        { meaningfulActivityAt: { lt: activityAt } },
+        { meaningfulActivityAt: activityAt, id: { lt: cursor.sessionId } },
+    ];
 }
 
-function createCreatedAtCursorWhere(
+function createCreatedAtCursorWheres(
     cursor: SessionTranscriptPublicationActivityCursor | null | undefined,
-): Prisma.SessionWhereInput {
-    if (!cursor) return {};
+): readonly Prisma.SessionWhereInput[] {
+    if (!cursor) return [{}];
     const activityAt = createCursorDate(cursor.activityAt);
-    if (!activityAt) return { id: { in: [] } };
-    return {
-        AND: [{
-            OR: [
-                { createdAt: { lt: activityAt } },
-                { createdAt: activityAt, id: { lt: cursor.sessionId } },
-            ],
-        }],
-    };
+    if (!activityAt) return [{ id: { in: [] } }];
+    return [
+        { createdAt: { lt: activityAt } },
+        { createdAt: activityAt, id: { lt: cursor.sessionId } },
+    ];
 }
 
-function createMaterializedObservationCursorWhere(
+function createMaterializedObservationCursorWheres(
     cursor: SessionTranscriptPublicationActivityCursor | null | undefined,
-): Prisma.SessionWhereInput {
+): readonly Prisma.SessionWhereInput[] {
     if (!cursor || !Number.isSafeInteger(cursor.activityAt) || cursor.activityAt < 0) {
-        return cursor ? { id: { in: [] } } : {};
+        return cursor ? [{ id: { in: [] } }] : [{}];
     }
     const activityAt = BigInt(cursor.activityAt);
-    return {
-        AND: [{
-            OR: [
-                { materializedThroughSourceAt: { lt: activityAt } },
-                { materializedThroughSourceAt: activityAt, id: { lt: cursor.sessionId } },
-            ],
-        }],
-    };
+    return [
+        { materializedThroughSourceAt: { lt: activityAt } },
+        { materializedThroughSourceAt: activityAt, id: { lt: cursor.sessionId } },
+    ];
 }
 
 function createCursorDate(value: number): Date | null {

@@ -1,15 +1,22 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { AccessibleMachineAccessV1Schema } from './machineAccessV1.js';
 import { MachineKindFromLegacyProjectionSchema } from './machineKind.js';
 import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machineContentKeyBindingSchema.js';
 import { MachineOperationProtocolCapabilitiesV1Schema } from './operationProtocolCapabilitiesV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
-import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
+import { MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
+import { MachineInstallationBindingV1Schema } from './identity/machineInstallationBindingV1.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
 import { DevcontainerChildProjectionV1Schema } from './managed/devcontainerV1.js';
+import { DeploymentAppMachineAssociationV1Schema } from './enrollmentV1.js';
+import { ManagedMachineRefV1Schema, ManagedMachineRefReadV1Schema, ManagedMachineInputRuntimeV1Schema } from './managed/managedMachineV1.js';
+import { MachinePresenceTransitionsV1Schema } from './machinePresenceTransitionsV1.js';
 
 /** The persisted owner envelope and both revisions form one content identity. */
 export const MachineKeyBasisV1Schema = lazyZodSchema(() => z.strictObject({
@@ -59,7 +66,10 @@ export type MachineContentKeyTransitionResultV1<PublishedMachineRow> =
 /** Known fields of the incumbent Machine row; stored reads drop additive fields. */
 const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)),
+  managedMachineRef: defineStoredReadProjection(z.nullable(ManagedMachineRefV1Schema), () => ManagedMachineRefReadV1Schema),
+  managedInputRuntime: z.optional(z.nullable(ManagedMachineInputRuntimeV1Schema)),
   devcontainerChild: z.optional(z.nullable(DevcontainerChildProjectionV1Schema)),
+  deploymentApp: z.optional(z.nullable(DeploymentAppMachineAssociationV1Schema)),
   metadata: z.nullable(z.string()),
   metadataVersion: z.number().check(z.int(), z.nonnegative()),
   daemonState: z.nullable(z.string()),
@@ -68,11 +78,15 @@ const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject(
   keyBasis: z.optional(MachineKeyBasisV1Schema),
   storageMode: z.optional(z.enum(['plain', 'e2ee'])),
   access: z.optional(AccessibleMachineAccessV1Schema),
+  sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   recipientWorkPending: z.optional(z.boolean()),
   recipientWorkCursor: z.optional(z.number().check(z.int(), z.nonnegative())),
   kind: z.optional(MachineKindFromLegacyProjectionSchema),
   installationId: z.optional(z.nullable(z.string())),
   installationPublicKey: z.optional(z.nullable(z.string())),
+  installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
+  /** Account-signed binding of the installation keys; sealers verify it against their trusted Account key. */
+  installationBinding: z.optional(MachineInstallationBindingV1Schema),
   contentPublicKeyFingerprint: z.optional(z.nullable(z.string())),
   runnerContentKeyBinding: z.optional(z.nullable(RunnerMachineContentKeyBindingV1Schema)),
   operationProtocolCapabilities: z.catch(z.optional(z.nullable(MachineOperationProtocolCapabilitiesV1Schema)), null),
@@ -85,6 +99,8 @@ const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject(
   seq: z.optional(z.number().check(z.int(), z.nonnegative())),
   active: z.optional(z.boolean()),
   activeAt: z.optional(z.number()),
+  presenceProtocolVersion: z.optional(z.literal(1)),
+  presenceTransitions: z.optional(z.nullable(MachinePresenceTransitionsV1Schema)),
   revokedAt: z.optional(z.nullable(z.number())),
   createdAt: z.optional(z.number()),
   updatedAt: z.optional(z.number()),
@@ -111,7 +127,8 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   custodianAccountId: string;
   /** Persisted Account mode, captured by the authenticated caller. */
   targetMode?: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  /** Content-root custody seals the current-format owner proposal once the PQ writers are on. */
+  material: AccountScopedContentCryptoMaterial | null;
   dataKeyPublicKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   observe: (signal?: AbortSignal) => Promise<MachinePublishedRowV1>;
@@ -152,10 +169,21 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   if (!toPlain && transferable(raw, machine)) return machine;
   let proposed: ReturnType<typeof createMachineDataEncryptionKeyV1> | null = null;
   if (!toPlain) {
-    try {
-      proposed = createMachineDataEncryptionKeyV1({ material,
-        ...(params.dataKeyPublicKey ? { dataKeyPublicKey: params.dataKeyPublicKey } : {}), randomBytes: params.randomBytes });
-    } catch { throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable'); }
+    const refusal = () => new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+    const produce = (create: () => ReturnType<typeof createMachineDataEncryptionKeyV1>) => {
+      try { return create(); } catch { throw refusal(); }
+    };
+    // Once the PQ writers are on, the Home refuses a new owner wrap in the old format, so a
+    // custodian without the current content root gets the typed refusal instead of a legacy proposal.
+    const contentRoot = pqcWriterActivationEnabled ? material.contentRoot : undefined;
+    if (contentRoot) {
+      proposed = produce(() => createMachineDataEncryptionKeyV1({ contentRoot, randomBytes: params.randomBytes }));
+    } else if (pqcWriterActivationEnabled || material.type === 'contentRoot') {
+      throw refusal();
+    } else {
+      proposed = produce(() => createMachineDataEncryptionKeyV1({ material,
+        ...(params.dataKeyPublicKey ? { dataKeyPublicKey: params.dataKeyPublicKey } : {}), randomBytes: params.randomBytes }));
+    }
   }
   const metadata = await params.decodeStored(machine, raw.metadata);
   const daemonState = raw.daemonState === null ? null : await params.decodeStored(machine, raw.daemonState);

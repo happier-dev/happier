@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { SessionListHeaderItem } from './sessionListHeaderItem';
-import { FolderGroupHeader, ProjectGroupHeader } from './sessionListChrome';
+import { SessionSectionHeader, ProjectGroupHeader } from './sessionListChrome';
 import { SessionListOrganizeModeProvider, useSessionListOrganizeMode } from './organize/SessionListOrganizeMode';
 import { useSessionListRowMoveActionHandlers } from './useSessionListRowMoveActionHandlers';
 import { treeRowId } from './drop-resolution/treeRowId';
@@ -71,9 +71,9 @@ describe('SessionListHeaderItem Organize source', () => {
                 <SessionListOrganizeModeProvider>
                     {organize ? <EnterOrganize /> : null}
                     <SessionListHeaderItem item={item} collapsedKeys={{}} projectHeaderViewModelByGroupKey={new Map()}
-                        hasMultipleMachines={false} onOpenProject={vi.fn()} onCreateSessionFromWorkspaceScope={vi.fn()}
+ onOpenProject={vi.fn()} onCreateSessionFromWorkspaceScope={vi.fn()}
                         onAddFolderToWorkspace={vi.fn()} onRenameWorkspace={vi.fn()} onResetWorkspaceName={vi.fn()}
-                        onToggleCollapse={onPress} onFocusFolder={onPress}
+                        onToggleCollapse={onPress}
                         overlayShared={{ overlayVisible: { value: 0 }, overlayKind: { value: 0 }, overlayTop: { value: 0 },
                             overlayHeight: { value: 0 }, overlayLeft: { value: 0 }, overlayRight: { value: 0 }, overlayDepth: { value: 0 } }}
                         resolveDropResult={() => ({ result: { instruction: { kind: 'idle' }, visual: { kind: 'none' } }, geometry: { kind: 'none' } })}
@@ -82,7 +82,7 @@ describe('SessionListHeaderItem Organize source', () => {
             </InjectedAuthProvider>,
         );
         expect(screen.root.findAllByType(EntityDragGrip)).toHaveLength(organize ? 1 : 0);
-        const header = screen.root.find(matchesComponent(headerKind === 'folder' ? FolderGroupHeader : ProjectGroupHeader));
+        const header = screen.root.find(matchesComponent(headerKind === 'folder' ? SessionSectionHeader : ProjectGroupHeader));
         let wholeHeaderGesture = false;
         for (let ancestor = header.parent; ancestor; ancestor = ancestor.parent) {
             if (String(ancestor.type) === 'GestureDetector') wholeHeaderGesture = true;
@@ -100,6 +100,9 @@ describe('SessionListHeaderItem Organize source', () => {
             const getRowMoveActionHandlers = useSessionListRowMoveActionHandlers({
                 openMoveSheetForTreeRow: async () => {},
                 moveTreeRowToWorkspaceRoot: () => {},
+                readSectionMoveMenuItems: () => null,
+                moveTreeRowToSection: () => {},
+            readSpaceMembershipMenu: () => null,
                 moveTreeRowByKeyboard: (rowId, label, direction) => { writes.push({ rowId, label, direction }); },
             });
             return <InjectedAuthProvider credentials={{ token: 'test-token' }}>
@@ -109,14 +112,14 @@ describe('SessionListHeaderItem Organize source', () => {
                         workspace: { t: 'workspaceRef', serverId: scope.serverId, workspaceRefId: 'workspace_a' },
                         workspaceScopeHint: scope }}
                     collapsedKeys={{}} projectHeaderViewModelByGroupKey={new Map()}
-                    hasMultipleMachines={false} onOpenProject={() => {}} onCreateSessionFromWorkspaceScope={() => {}}
+ onOpenProject={() => {}} onCreateSessionFromWorkspaceScope={() => {}}
                     onAddFolderToWorkspace={() => {}} onRenameWorkspace={() => {}} onResetWorkspaceName={() => {}}
                     onToggleCollapse={() => {}} getRowMoveActionHandlers={getRowMoveActionHandlers}
                 />
             </InjectedAuthProvider>;
         }
         const screen = await renderScreen(<Header title="Planning" />);
-        const findHeader = () => screen.root.find(matchesComponent(headerKind === 'folder' ? FolderGroupHeader : ProjectGroupHeader));
+        const findHeader = () => screen.root.find(matchesComponent(headerKind === 'folder' ? SessionSectionHeader : ProjectGroupHeader));
         const first = findHeader().props;
         expect(typeof first.onMoveUp).toBe('function');
         const menuItems = screen.root.find(matchesComponent(DropdownMenu)).props.items;
@@ -142,6 +145,28 @@ describe('SessionListHeaderItem Organize source', () => {
             { rowId, label: 'Renamed', direction: 'up' },
             { rowId, label: 'Renamed', direction: 'down' },
         ]);
+    });
+
+    // The list hands each Project header only its own view model (SessionListHeaderItemWithFacts), never the map.
+    it('renders a Project header from its own view model alone, as the session list hands it', async () => {
+        headerPlatform.os = 'web';
+        const scope = { serverId: 'srv_header', machineId: 'machine_a', rootPath: '/repo' };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: 'test-token' }}>
+            <SessionListHeaderItem
+                item={{ type: 'header', title: 'Planning', headerKind: 'project', groupKey: 'project:planning',
+                    serverId: scope.serverId, workspaceKey: 'workspace_a',
+                    workspace: { t: 'workspaceRef', serverId: scope.serverId, workspaceRefId: 'workspace_a' },
+                    workspaceScopeHint: scope }}
+                collapsedKeys={{}}
+                projectHeaderViewModel={{ collapseKey: 'project:planning', displayTitle: 'Planning', hasCustomLabel: false,
+                    workspaceRefId: 'workspace_a', legacyWorkspaceKey: 'workspace_a', scopeHint: scope, seedSessionId: null,
+                    serverId: scope.serverId, machineDetail: { name: 'Studio', end: 'a1b2' } }}
+                onOpenProject={() => {}} onCreateSessionFromWorkspaceScope={() => {}}
+                onAddFolderToWorkspace={() => {}} onRenameWorkspace={() => {}} onResetWorkspaceName={() => {}}
+                onToggleCollapse={() => {}}
+            />
+        </InjectedAuthProvider>);
+        expect(screen.root.find(matchesComponent(ProjectGroupHeader)).props.machineDetail).toEqual({ name: 'Studio', end: 'a1b2' });
     });
 
 });

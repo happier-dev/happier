@@ -1,44 +1,40 @@
 import {
   type ActionId,
+  type ActionExecuteResult,
+  type ActionExecutorContext,
   type ActionsSettingsV1,
   type ApprovalRequestOriginV1,
   type ResolvedActionOption,
   type ReviewCommentPrincipalHeaderV1,
 } from '@happier-dev/protocol';
-import { createActionToolNameToIdMap, listPluginActionBackedTools, resolveActionToolCatalogAvailability, resolveDiscoveredPluginActionAvailability } from './actionToolCatalog';
-import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { createActionToolNameToIdMap, resolveActionToolCatalogAvailability, resolveDiscoveredPluginActionAvailability } from './actionToolCatalog';
+import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { normalizeExecutionRunToolResult } from './executionRunToolResult';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
-import { bindContextualActionToolInput, projectSessionBoundActionToolInputSchema } from './actionToolContext';
-import { preparePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { actionInputIssueFailure, projectActionInputJsonSchemaIssues } from '@happier-dev/protocol/actions/executor/actionInputValidation';
-import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { createSensitiveDiagnosticTextRedactor } from '@happier-dev/protocol/bugs/reports/redaction';
-import type { SensitiveDiagnosticValuesLease } from '@happier-dev/protocol/bugs/reports';
-import { projectTargetActionFailure } from '@/plugins/runtime/invocation/actionExecutor';
-import { registerTargetActionDiagnosticInput } from '@/plugins/runtime/invocation/diagnostics';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { bindContextualActionToolInput, normalizeActionExecuteInput } from './actionToolContext';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-type ActionExecutorResult = Readonly<
-  | { ok: true; result: unknown }
-  | { ok: false; errorCode: string; error: string; details?: unknown }
->;
+type ActionExecutorResult = ActionExecuteResult;
 
 type ActionExecutorLike = Readonly<{
   execute: (
     actionId: ActionId,
     input: unknown,
     ctx: Readonly<{
-      defaultSessionId: string;
+      defaultSessionId?: string;
       defaultSessionMachineId?: string | null;
-      surface: 'mcp' | 'cli' | 'agent';
+      surface: import('./actionToolCatalog').HappierBuiltInToolSurface;
       authority?: 'account_automation';
       approvalOrigin?: ApprovalRequestOriginV1 | null;
       callerPermissionMode?: string | null;
       causalPermissionAuthority?: unknown;
+      nativeRealtimeInput?: true;
       actionRequestAttributionV1?: ActionRequestAttributionV1;
       sessionInputSource?: unknown;
       sessionAgentSpawnPolicyV1?: unknown;
@@ -50,13 +46,15 @@ type ActionExecutorLike = Readonly<{
       expectedContributorOccurrenceId?: string;
       sessionListAccess?: 'current_session' | 'led_subtree';
       reviewCommentPrincipal?: ReviewCommentPrincipalHeaderV1;
+      prepareContributedToolInput?: ActionExecutorContext['prepareContributedToolInput'];
     }>,
+    definition?: ActionDefinitionV1,
   ) => Promise<ActionExecutorResult>;
 }>;
 
 type ActionToolBridgeResult =
-  | Readonly<{ ok: true; result: unknown }>
-  | Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
+  | Extract<ActionExecuteResult, { ok: true }>
+  | ActionExecuteFailure;
 
 type DynamicActionOptionsResult = Readonly<{
   actionId: ActionId | null;
@@ -67,7 +65,7 @@ type DynamicActionOptionsResult = Readonly<{
 
 type DynamicActionOptionsBridgeResult =
   | Readonly<{ ok: true; result: DynamicActionOptionsResult }>
-  | Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
+  | ActionExecuteFailure;
 
 export type ResolveActionOptionsInput = Readonly<{
   actionId: ActionId | null;
@@ -86,15 +84,15 @@ export type ActionToolExecutionOptions = Readonly<{
   actionRequestId?: string | null;
 }>;
 
+function normalizeActionExecutorFailure(result: Extract<ActionExecutorResult, { ok: false }>): ActionExecuteFailure {
+  const { operationCredentialUses: _operationCredentialUses, ...failure } = result;
+  return failure;
+}
+
 function normalizeActionExecutorResult(result: ActionExecutorResult): ActionToolBridgeResult {
-  return result.ok
-    ? { ok: true, result: result.result }
-    : {
-        ok: false,
-        errorCode: result.errorCode,
-        error: result.error,
-        ...(result.details !== undefined ? { details: result.details } : {}),
-      };
+  return result.ok ? { ok: true, result: result.result,
+    ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) }
+    : normalizeActionExecutorFailure(result);
 }
 
 function normalizeActionToolResult(
@@ -103,35 +101,31 @@ function normalizeActionToolResult(
   input: unknown,
 ): ActionToolBridgeResult {
   if (result.ok && isInputRecord(result.result) && result.result.kind === 'approval_request_created') {
-    return { ok: true, result: result.result };
+    return normalizeActionExecutorResult(result);
   }
   if (!actionId.startsWith('execution.run.')) {
     return normalizeActionExecutorResult(result);
   }
 
   if (!result.ok) {
-    return {
-      ok: false,
-      errorCode: result.errorCode,
-      error: result.error,
-      ...(result.details !== undefined ? { details: result.details } : {}),
-    };
+    return normalizeActionExecutorResult(result);
   }
 
-  return normalizeExecutionRunToolResult(
+  const normalized = normalizeExecutionRunToolResult(
     result.result,
     actionId === 'execution.run.wait'
       ? { runId: readTrimmedStringField(isInputRecord(input) ? input : {}, 'runId') }
       : undefined,
   );
+  return result.automationNotices ? { ...normalized, automationNotices: result.automationNotices } : normalized;
 }
 
 async function buildActionExecutorContext(params: Readonly<{
   actionId: string;
   input: unknown;
-  defaultSessionId: string;
+  defaultSessionId?: string;
   defaultSessionMachineId?: string | null;
-  surface: 'mcp' | 'cli' | 'agent';
+  surface: import('./actionToolCatalog').HappierBuiltInToolSurface;
   options?: ActionToolExecutionOptions;
   resolveCallerPermissionMode?: (() => Promise<string | null> | string | null) | null;
   resolveActiveTurnPermissionWitness?: (() => Promise<unknown> | unknown) | null;
@@ -144,13 +138,15 @@ async function buildActionExecutorContext(params: Readonly<{
   sessionListAccess?: 'current_session' | 'led_subtree';
   resolveReviewCommentActor?: (() => Extract<ReviewCommentPrincipalHeaderV1['actor'], { kind: 'agent' }> | null) | null;
 }>): Promise<Readonly<{
-  defaultSessionId: string;
+  defaultSessionId?: string;
   defaultSessionMachineId?: string | null;
-  surface: 'mcp' | 'cli' | 'agent';
+  surface: import('./actionToolCatalog').HappierBuiltInToolSurface;
   approvalOrigin?: ApprovalRequestOriginV1 | null;
   authority?: 'account_automation';
   callerPermissionMode?: string | null;
   causalPermissionAuthority?: unknown;
+  nativeRealtimeInput?: true;
+  signal?: AbortSignal;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   sessionInputSource?: unknown;
   sessionAgentSpawnPolicyV1?: unknown;
@@ -162,7 +158,7 @@ async function buildActionExecutorContext(params: Readonly<{
   reviewCommentPrincipal?: ReviewCommentPrincipalHeaderV1;
   onWaitSnapshot?: (snapshot: unknown) => void | Promise<void>;
 }>> {
-  const callerPermissionMode = params.surface === 'agent' && params.resolveCallerPermissionMode
+  let callerPermissionMode = (params.surface === 'agent' || params.surface === 'voice') && params.resolveCallerPermissionMode
     ? await params.resolveCallerPermissionMode()
     : null;
   const reviewActor = params.surface !== 'cli' ? params.resolveReviewCommentActor?.() : null;
@@ -171,19 +167,28 @@ async function buildActionExecutorContext(params: Readonly<{
     && typeof params.resolveActiveTurnPermissionWitness === 'function';
   let causalPermissionAuthority: unknown = null;
   let activeTurnAttribution: unknown;
+  let activeDiscussionAddressing: unknown;
   let activeTurnId: string | null = null;
   let activeInputId: string | null = null;
+  let nativeRealtimeInput = false;
+  let admissionSignal: AbortSignal | undefined;
   if (hasActiveTurnPermissionWitnessResolver) {
     try {
       const rawWitness = await params.resolveActiveTurnPermissionWitness!();
       const witness = isInputRecord(rawWitness) ? rawWitness : null;
+      nativeRealtimeInput = isInputRecord(witness?.nativeRealtimeAdmission);
+      admissionSignal = witness?.signal instanceof AbortSignal ? witness.signal : undefined;
+      if (nativeRealtimeInput) callerPermissionMode = typeof witness?.callerPermissionMode === 'string'
+        ? witness.callerPermissionMode : null;
       causalPermissionAuthority = witness?.causalPermissionAuthority ?? null;
       activeTurnAttribution = witness?.actionRequestAttributionV1;
+      activeDiscussionAddressing = witness?.discussionAddressing;
       activeTurnId = typeof witness?.turnId === 'string' && witness.turnId.trim().length > 0
         ? witness.turnId.trim()
         : null;
-      activeInputId = typeof witness?.inputId === 'string' && witness.inputId.trim().length > 0
-        ? witness.inputId.trim()
+      const sourceInputId = witness?.sourceInputId ?? witness?.inputId;
+      activeInputId = typeof sourceInputId === 'string' && sourceInputId.trim().length > 0
+        ? sourceInputId.trim()
         : null;
     } catch {
       // An active-turn reader failure is non-authorizing; do not fall back to
@@ -191,13 +196,15 @@ async function buildActionExecutorContext(params: Readonly<{
       causalPermissionAuthority = null;
     }
   }
+  const signal = params.options?.signal && admissionSignal
+    ? AbortSignal.any([params.options.signal, admissionSignal]) : params.options?.signal ?? admissionSignal;
   const sessionAgentSpawnPolicyV1 =
-    params.getSessionAgentSpawnPolicyV1 && (requiresActionAgentStartDepthV1(params.actionId)
+    params.getSessionAgentSpawnPolicyV1 && (requiresActionAgentWorkPolicyV1(params.actionId)
       || isAgentStartActionInvocationV1(params.actionId, isInputRecord(params.input) ? params.input : {}))
-      ? await params.getSessionAgentSpawnPolicyV1(params.options?.signal)
+      ? await params.getSessionAgentSpawnPolicyV1(signal)
       : params.sessionAgentSpawnPolicyV1;
   const origin = params.options?.approvalOrigin;
-  const runtimeRunId = params.surface === 'agent' ? params.resolveRuntimeRunId?.() : undefined;
+  const runtimeRunId = (params.surface === 'agent' || params.surface === 'voice') ? params.resolveRuntimeRunId?.() : undefined;
   const explicitActionRequestId = params.options?.actionRequestId;
   const actionRequestId = typeof explicitActionRequestId === 'string'
     && explicitActionRequestId.trim().length > 0
@@ -220,7 +227,8 @@ async function buildActionExecutorContext(params: Readonly<{
         ? { sessionListAccess: 'led_subtree' as const }
         : {}),
     ...(params.options?.approvalOrigin ? { approvalOrigin: params.options.approvalOrigin } : {}),
-    ...(params.options?.signal ? { signal: params.options.signal } : {}),
+    ...(signal ? { signal } : {}),
+    ...(nativeRealtimeInput ? { nativeRealtimeInput: true as const } : {}),
     ...(params.options?.onWaitSnapshot ? { onWaitSnapshot: params.options.onWaitSnapshot } : {}),
     ...(actionRequestId ? { actionRequestId } : {}),
     ...(callerPermissionMode ? { callerPermissionMode } : {}),
@@ -230,12 +238,13 @@ async function buildActionExecutorContext(params: Readonly<{
     ...(activeTurnAttribution !== undefined
       ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(activeTurnAttribution) }
       : {}),
-    ...(hasActiveTurnPermissionWitnessResolver && activeTurnId
+    ...(hasActiveTurnPermissionWitnessResolver && activeTurnId && params.defaultSessionId
       ? {
           sessionInputSource: {
             sourceSessionId: params.defaultSessionId,
             sourceTurnId: activeTurnId,
             ...(activeInputId ? { sourceInputId: activeInputId } : {}),
+            ...(activeDiscussionAddressing !== undefined ? { discussionAddressing: activeDiscussionAddressing } : {}),
             via: params.sessionInputVia ?? 'action',
           },
         }
@@ -250,34 +259,50 @@ async function buildActionExecutorContext(params: Readonly<{
   };
 }
 
+type PluginToolOccurrenceIndex = Readonly<{
+  byActionId: ReadonlyMap<string, string | null>;
+  byActionAndToolName: ReadonlyMap<string, string | null>;
+}>;
+
+const occurrenceIndexByPluginCatalog = new WeakMap<readonly ProjectedPluginToolCatalogEntry[], PluginToolOccurrenceIndex>();
+
+function getPluginToolOccurrenceIndex(
+  pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[],
+): PluginToolOccurrenceIndex {
+  const cached = occurrenceIndexByPluginCatalog.get(pluginToolCatalog);
+  if (cached) return cached;
+  const byActionId = new Map<string, string | null>();
+  const byActionAndToolName = new Map<string, string | null>();
+  for (let i = 0; i < pluginToolCatalog.length; i += 1) {
+    const tool = pluginToolCatalog[i]!;
+    const occurrenceId = tool.expectedContributorOccurrenceId?.trim();
+    if (!occurrenceId) continue;
+    const prevByAction = byActionId.get(tool.actionId);
+    if (prevByAction === undefined) byActionId.set(tool.actionId, occurrenceId);
+    else if (prevByAction !== occurrenceId) byActionId.set(tool.actionId, null);
+
+    const compositeKey = `${tool.actionId}\0${tool.name}`;
+    const prevByTool = byActionAndToolName.get(compositeKey);
+    if (prevByTool === undefined) byActionAndToolName.set(compositeKey, occurrenceId);
+    else if (prevByTool !== occurrenceId) byActionAndToolName.set(compositeKey, null);
+  }
+  const index: PluginToolOccurrenceIndex = { byActionId, byActionAndToolName };
+  occurrenceIndexByPluginCatalog.set(pluginToolCatalog, index);
+  return index;
+}
+
 function resolveExpectedContributorOccurrenceId(params: Readonly<{
   actionId: string;
   toolName?: string;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>): string | undefined {
-  const occurrences = new Set(
-    (params.pluginToolCatalog ?? [])
-      .filter((tool) => (
-        tool.actionId === params.actionId
-        && (params.toolName === undefined || tool.name === params.toolName)
-      ))
-      .map((tool) => tool.expectedContributorOccurrenceId?.trim())
-      .filter((value): value is string => Boolean(value)),
-  );
-  return occurrences.size === 1 ? [...occurrences][0] : undefined;
-}
-
-function normalizeActionExecuteInput(input: unknown): unknown {
-  if (typeof input !== 'string') return input;
-
-  const trimmed = input.trim();
-  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return input;
-
-  try {
-    return JSON.parse(trimmed) as unknown;
-  } catch {
-    return input;
-  }
+  const catalog = params.pluginToolCatalog;
+  if (!catalog || catalog.length === 0) return undefined;
+  const index = getPluginToolOccurrenceIndex(catalog);
+  const resolved = params.toolName === undefined
+    ? index.byActionId.get(params.actionId)
+    : index.byActionAndToolName.get(`${params.actionId}\0${params.toolName}`);
+  return typeof resolved === 'string' ? resolved : undefined;
 }
 
 function isInputRecord(value: unknown): value is Record<string, unknown> {
@@ -308,10 +333,29 @@ function readActionOptionsPayload(payload: unknown): DynamicActionOptionsResult 
   };
 }
 
+function validateContextualActionInput(actionId: string, actionInput: unknown): ActionToolBridgeResult | null {
+  if (actionId !== 'projects.compute.exec' || !isInputRecord(actionInput)) return null;
+  const cwd = actionInput.cwd;
+  const workspace = isInputRecord(actionInput.workspace) ? actionInput.workspace : null;
+  const rootPath = workspace && typeof workspace.rootPath === 'string' ? workspace.rootPath.trim() : '';
+  if (typeof cwd !== 'string' || !rootPath) return null;
+  const resolved = resolveWorkspaceSubpathV1(rootPath, cwd);
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      errorCode: resolved.reason === 'outside_root' ? 'outside_root' : 'invalid_action_input',
+      error: 'Working directory must stay within the workspace root.',
+    };
+  }
+  return null;
+}
+
 export function createActionToolExecutorBridge(params: Readonly<{
+  /** The executor consumes the private input binder at its contributed Action placement owner. */
+  prepareContributedToolInputAtExecution?: boolean;
   executor: ActionExecutorLike;
   isActionEnabled?: (id: ActionId) => boolean;
-  surface?: 'mcp' | 'cli' | 'agent';
+  surface?: import('./actionToolCatalog').HappierBuiltInToolSurface;
   actionsSettings?: ActionsSettingsV1 | null;
   getActionsSettings?: (() => ActionsSettingsV1 | null) | null;
   resolveCallerPermissionMode?: (() => Promise<string | null> | string | null) | null;
@@ -325,45 +369,99 @@ export function createActionToolExecutorBridge(params: Readonly<{
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
   requiredDirectActionIds?: readonly ActionId[];
+  getRequiredDirectActionIds?: ((sessionWorkspace?: WorkspaceAddressV1 | null) => readonly ActionId[] | undefined) | null;
   /** Map from the same admitted inventory used by tool registration. */
   actionToolNameToId?: ReadonlyMap<string, string>;
+  getActionToolNameToId?: (() => ReadonlyMap<string, string> | undefined) | null;
   defaultSessionMachineId?: string | null;
   defaultSessionRootPath?: string | null;
+  defaultSessionWorkspace?: WorkspaceAddressV1 | null;
+  getDefaultSessionWorkspace?: (() => WorkspaceAddressV1 | null) | null;
   /** Exact host-owned Session corpus available to non-Agent tool surfaces. */
   resolveSessionListAccess?: (defaultSessionId: string) => 'current_session' | 'led_subtree' | undefined;
 }>): Readonly<{
   executeActionByToolName: (
     toolName: string,
     toolArgs: unknown,
-    defaultSessionId: string,
+    defaultSessionId: string | undefined,
     options?: ActionToolExecutionOptions,
   ) => Promise<ActionToolBridgeResult>;
-  resolveActionOptions: (args: ResolveActionOptionsInput, defaultSessionId: string) => Promise<DynamicActionOptionsBridgeResult | null>;
+  resolveActionOptions: (args: ResolveActionOptionsInput, defaultSessionId: string | undefined) => Promise<DynamicActionOptionsBridgeResult | null>;
   isActionEnabled: (id: ActionId) => boolean;
 }> {
   const isActionEnabled = params.isActionEnabled ?? (() => true);
   const surface = params.surface ?? 'agent';
   const readActionsSettings = () => params.getActionsSettings?.() ?? params.actionsSettings ?? null;
-  const actionToolNameToId = params.actionToolNameToId ?? createActionToolNameToIdMap({
-    surface,
-    isActionEnabled,
-    actionsSettings: readActionsSettings(),
-    registry: params.registry,
-    pluginToolCatalog: params.pluginToolCatalog,
-    requiredDirectActionIds: params.requiredDirectActionIds,
-  });
-  const resolveAvailability = (actionId: string, toolName?: string) => resolveActionToolCatalogAvailability({
+  const readDefaultSessionWorkspace = () => params.getDefaultSessionWorkspace
+    ? params.getDefaultSessionWorkspace()
+    : params.defaultSessionWorkspace;
+  const readRequiredDirectActionIds = (sessionWorkspace?: WorkspaceAddressV1 | null) => params.getRequiredDirectActionIds
+    ? params.getRequiredDirectActionIds(sessionWorkspace)
+    : params.requiredDirectActionIds;
+  let cachedToolNameToId: Readonly<{
+    requiredDirectActionIdsKey: string;
+    actionsSettingsRef: ActionsSettingsV1 | null;
+    actionsSettingsDigest: string;
+    map: ReadonlyMap<string, string>;
+  }> | null = null;
+  const resolveActionToolNameToId = (
+    currentActionsSettings: ActionsSettingsV1 | null,
+    sessionWorkspace?: WorkspaceAddressV1 | null,
+  ): ReadonlyMap<string, string> => {
+    const provided = params.getActionToolNameToId?.() ?? params.actionToolNameToId;
+    if (provided) return provided;
+    const requiredDirectActionIds = readRequiredDirectActionIds(sessionWorkspace);
+    const requiredDirectActionIdsKey = requiredDirectActionIds ? requiredDirectActionIds.join('\0') : '';
+    if (
+      cachedToolNameToId
+      && cachedToolNameToId.requiredDirectActionIdsKey === requiredDirectActionIdsKey
+      && cachedToolNameToId.actionsSettingsRef === currentActionsSettings
+    ) {
+      return cachedToolNameToId.map;
+    }
+    const actionsSettingsDigest = currentActionsSettings === null ? 'null' : JSON.stringify(currentActionsSettings);
+    if (
+      cachedToolNameToId
+      && cachedToolNameToId.requiredDirectActionIdsKey === requiredDirectActionIdsKey
+      && cachedToolNameToId.actionsSettingsDigest === actionsSettingsDigest
+    ) {
+      return cachedToolNameToId.map;
+    }
+    const map = createActionToolNameToIdMap({
+      surface,
+      isActionEnabled,
+      actionsSettings: currentActionsSettings,
+      registry: params.registry,
+      pluginToolCatalog: params.pluginToolCatalog,
+      requiredDirectActionIds,
+    });
+    cachedToolNameToId = {
+      requiredDirectActionIdsKey,
+      actionsSettingsRef: currentActionsSettings,
+      actionsSettingsDigest,
+      map,
+    };
+    return map;
+  };
+  const resolveAvailability = (actionId: string, toolName?: string, currentActionsSettings?: ActionsSettingsV1 | null) => resolveActionToolCatalogAvailability({
     actionId,
     toolName,
     surface,
     isActionEnabled,
-    actionsSettings: readActionsSettings(),
+    actionsSettings: currentActionsSettings === undefined ? readActionsSettings() : currentActionsSettings,
     registry: params.registry,
     pluginToolCatalog: params.pluginToolCatalog,
   });
 
   return {
     executeActionByToolName: async (toolName, toolArgs, defaultSessionId, options) => {
+      // Voice's tool host lives in its carrier Session. The answering App
+      // owns the working coding target and resolves omission there.
+      const defaultSessionWorkspace = readDefaultSessionWorkspace();
+      const currentActionsSettings = readActionsSettings();
+      const toolContext = { ...(surface === 'voice' ? {} : { defaultSessionId }),
+        defaultSessionMachineId: params.defaultSessionMachineId, defaultSessionRootPath: params.defaultSessionRootPath,
+        defaultSessionWorkspace };
       if (toolName === 'action_execute') {
         const argsRecord = isInputRecord(toolArgs) ? toolArgs : null;
         const actionId = argsRecord ? readTrimmedStringField(argsRecord, 'actionId') : '';
@@ -384,105 +482,77 @@ export function createActionToolExecutorBridge(params: Readonly<{
           sessionAgentSpawnPolicyV1: params.sessionAgentSpawnPolicyV1,
           getSessionAgentSpawnPolicyV1: params.getSessionAgentSpawnPolicyV1 ?? null,
           resolveRuntimeRunId: params.resolveRuntimeRunId,
-          actionsSettings: readActionsSettings(),
-          sessionListAccess: params.resolveSessionListAccess?.(defaultSessionId),
+          actionsSettings: currentActionsSettings,
+          sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined,
           expectedContributorOccurrenceId: resolveExpectedContributorOccurrenceId({ actionId, pluginToolCatalog: params.pluginToolCatalog }),
         });
-        let definition: import('@happier-dev/protocol').ActionDefinitionV1 | null = null;
+        const authoredInput = argsRecord && Object.prototype.hasOwnProperty.call(argsRecord, 'input')
+          ? normalizeActionExecuteInput(argsRecord.input) : {};
         if (parseQualifiedPluginActionId(actionId)) {
+          const prepareContributedToolInput: NonNullable<ActionExecutorContext['prepareContributedToolInput']> = definition => {
+            if (definition.id !== actionId) {
+              return { ok: false, errorCode: 'action_disabled', error: 'Action is unavailable' };
+            }
+            const availability = resolveDiscoveredPluginActionAvailability({
+              actionId, surfaces: definition.surfaces, surface, actionsSettings: executorContext.actionsSettings,
+            });
+            if (!availability.available) {
+              return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
+            }
+            return { ok: true, input: bindContextualActionToolInput({
+              actionId, input: authoredInput, contextualDefaults: definition.contextualDefaults,
+              context: toolContext, registry: params.registry, pluginToolCatalog: params.pluginToolCatalog,
+            }) };
+          };
+          if (params.prepareContributedToolInputAtExecution) {
+            return normalizeActionToolResult(actionId, await params.executor.execute(actionId as ActionId, authoredInput, {
+              ...executorContext, prepareContributedToolInput,
+            }), authoredInput);
+          }
           const discovery = await params.executor.execute('action.spec.get', { id: actionId }, executorContext);
           if (!discovery.ok) return normalizeActionExecutorResult(discovery);
           const parsed = ActionDefinitionV1Schema.safeParse(isInputRecord(discovery.result) ? discovery.result.actionSpec : null);
-          if (!parsed.success || parsed.data.id !== actionId) {
-            return { ok: false, errorCode: 'action_disabled', error: 'Action is unavailable' };
-          }
-          definition = parsed.data;
+          if (!parsed.success) return { ok: false, errorCode: 'action_disabled', error: 'Action is unavailable' };
+          const prepared = prepareContributedToolInput(parsed.data);
+          if (!prepared.ok) return prepared;
+          return normalizeActionToolResult(actionId, await params.executor.execute(
+            actionId as ActionId, prepared.input, executorContext, parsed.data,
+          ), prepared.input);
         }
-        const availability = definition
-          ? resolveDiscoveredPluginActionAvailability({ actionId, surfaces: definition.surfaces, surface, actionsSettings: executorContext.actionsSettings })
-          : resolveAvailability(actionId);
+        const availability = resolveAvailability(actionId, undefined, executorContext.actionsSettings);
         if (!availability.available) {
           return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
         }
         const actionInput = bindContextualActionToolInput({
           actionId,
-          contextualDefaults: definition?.contextualDefaults,
-          input: argsRecord && Object.prototype.hasOwnProperty.call(argsRecord, 'input')
-            ? normalizeActionExecuteInput(argsRecord.input)
-            : {},
-          context: { defaultSessionId, defaultSessionMachineId: params.defaultSessionMachineId, defaultSessionRootPath: params.defaultSessionRootPath },
+          input: authoredInput,
+          context: toolContext,
           registry: params.registry,
           pluginToolCatalog: params.pluginToolCatalog,
         });
-        return normalizeActionToolResult(actionId, await params.executor.execute(
-          actionId as ActionId,
-          actionInput,
-          executorContext,
-        ), actionInput);
+        const contextualFailure = validateContextualActionInput(actionId, actionInput);
+        if (contextualFailure) return contextualFailure;
+        return normalizeActionToolResult(actionId, await params.executor.execute(actionId as ActionId, actionInput, executorContext), actionInput);
       }
 
-      const actionId = actionToolNameToId.get(toolName);
+      const actionId = resolveActionToolNameToId(currentActionsSettings, defaultSessionWorkspace).get(toolName);
       if (!actionId) {
         return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
       }
-      const availability = resolveAvailability(actionId, toolName);
+      const availability = resolveAvailability(actionId, toolName, currentActionsSettings);
       if (!availability.available) {
         return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
-      }
-
-      // Host-generated Tools share their Action's schema and parser. Declared
-      // plugin Tools (bundled or installed) own an independent, possibly narrower
-      // JSON Schema contract. Admit that contract without running Action parsing,
-      // defaults or transforms in the Tool/presentation layer.
-      const tool = listPluginActionBackedTools({ registry: params.registry, pluginToolCatalog: params.pluginToolCatalog })
-        .find(candidate => candidate.name === toolName && candidate.actionId === actionId);
-      if (tool) {
-        const schema = projectSessionBoundActionToolInputSchema({ actionId, inputSchema: tool.inputSchema,
-          contextualDefaults: tool.contextualDefaults, registry: params.registry, pluginToolCatalog: params.pluginToolCatalog,
-          context: { defaultSessionId, defaultSessionMachineId: params.defaultSessionMachineId, defaultSessionRootPath: params.defaultSessionRootPath } });
-        if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
-          return { ok: false, errorCode: 'action_schema_invalid', error: 'action_schema_invalid' };
-        }
-        const prepared = preparePluginJsonSchema(schema);
-        if (!prepared.validate(toolArgs)) {
-          // Capture the compiler's error bag before awaiting discovery, which
-          // can itself compile/validate another schema in the same realm.
-          const issues = projectActionInputJsonSchemaIssues(prepared.validate, prepared.jsonSchema, toolArgs);
-          const discoveryInput = { id: actionId };
-          const context = await buildActionExecutorContext({ actionId: 'action.spec.get', input: discoveryInput,
-            defaultSessionId, surface, options, actionsSettings: readActionsSettings() });
-          const discovery = await params.executor.execute('action.spec.get', discoveryInput, context);
-          if (!discovery.ok) return normalizeActionExecutorResult(discovery);
-          const definition = ActionDefinitionV1Schema.safeParse(isInputRecord(discovery.result) ? discovery.result.actionSpec : null);
-          if (!definition.success || definition.data.id !== actionId) {
-            return { ok: false, errorCode: 'action_disabled', error: 'Action is unavailable' };
-          }
-          const secretInputPaths = (definition.data.inputHints?.fields ?? [])
-            .filter(field => field.widget === 'secret').map(field => field.path);
-          const input = AgentRuntimeJsonValueV1Schema.safeParse(toolArgs);
-          if (!input.success) return actionInputIssueFailure({ code: 'invalid_json_value', path: [] });
-          const redactor = createSensitiveDiagnosticTextRedactor();
-          const leases: SensitiveDiagnosticValuesLease[] = [];
-          try {
-            registerTargetActionDiagnosticInput(input.data, secretInputPaths, value => {
-              if (value.length > 0) leases.push(redactor.register([value]));
-            });
-            const failure = projectTargetActionFailure({ status: 'invalid', code: 'plugin_action_input_schema_invalid',
-              message: 'plugin_action_input_schema_invalid', issues: issues.map(issue => ({ ...issue, message: 'invalid_parameters' })) },
-            value => redactor.redact(value), { input: input.data, secretInputPaths });
-            return { ...actionInputIssueFailure(...('issues' in failure ? failure.issues ?? [] : [])),
-              errorCode: 'plugin_action_input_schema_invalid', error: 'plugin_action_input_schema_invalid' };
-          } finally { for (const lease of leases.reverse()) lease.close(); }
-        }
       }
 
       const actionInput = bindContextualActionToolInput({
         actionId,
         input: toolArgs,
-        context: { defaultSessionId, defaultSessionMachineId: params.defaultSessionMachineId, defaultSessionRootPath: params.defaultSessionRootPath },
+        context: toolContext,
         registry: params.registry,
         pluginToolCatalog: params.pluginToolCatalog,
       });
+      const contextualFailure = validateContextualActionInput(actionId, actionInput);
+      if (contextualFailure) return contextualFailure;
       return normalizeActionToolResult(actionId, await params.executor.execute(
         actionId as ActionId,
         actionInput,
@@ -500,8 +570,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
           sessionAgentSpawnPolicyV1: params.sessionAgentSpawnPolicyV1,
           getSessionAgentSpawnPolicyV1: params.getSessionAgentSpawnPolicyV1 ?? null,
           resolveRuntimeRunId: params.resolveRuntimeRunId,
-          actionsSettings: readActionsSettings(),
-          sessionListAccess: params.resolveSessionListAccess?.(defaultSessionId),
+          actionsSettings: currentActionsSettings,
+          sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined,
           expectedContributorOccurrenceId:
             resolveExpectedContributorOccurrenceId({
               actionId,
@@ -532,20 +602,15 @@ export function createActionToolExecutorBridge(params: Readonly<{
       const result = await params.executor.execute(
         'action.options.resolve',
         input,
-        {
-          defaultSessionId,
-          surface,
-          ...(surface === 'agent' ? { authority: 'account_automation' as const } : {}),
-          actionsSettings: readActionsSettings(),
-        },
+        await buildActionExecutorContext({ actionId: 'action.options.resolve', input, defaultSessionId, surface,
+          actionsSettings: readActionsSettings(), resolveCallerPermissionMode: params.resolveCallerPermissionMode,
+          resolveActiveTurnPermissionWitness: params.resolveActiveTurnPermissionWitness,
+          resolveReviewCommentActor: params.resolveReviewCommentActor,
+          sessionInputVia: params.sessionInputVia,
+          sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined }),
       );
       if (!result.ok) {
-        return {
-          ok: false,
-          errorCode: result.errorCode,
-          error: result.error,
-          ...(result.details === undefined ? {} : { details: result.details }),
-        };
+        return normalizeActionExecutorFailure(result);
       }
 
       const payload = readActionOptionsPayload(result.result);

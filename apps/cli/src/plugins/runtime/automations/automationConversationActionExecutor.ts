@@ -1,6 +1,6 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 
 import { AutomationConversationActionHttpPathsV1, AutomationConversationActionHttpRequestSchemasV1, AutomationConversationAdmitEncryptedHttpRequestV1Schema } from '@happier-dev/protocol/automations/event';
 import { AutomationConversationActionInputSchemasV1, AutomationConversationActionOutputSchemasV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -10,9 +10,9 @@ import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/p
 import { buildAutomationConversationOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1, sealAutomationOccurrenceTriggerEvidenceEnvelopeV1, sealAutomationRunTriggerEvidenceEnvelopeV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { sealAutomationConversationReplyContextStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
-import type { AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterialSnapshotV1, ActionExecutorDeps, AutomationConversationActionHttpRequestByIdV1, AutomationConversationActionIdV1, PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
+import type { AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterialSnapshotV1, ActionExecutorDeps, AutomationConversationActionHttpRequestByIdV1, AutomationConversationActionIdV1, AutomationConversationAdmitHttpRequestV1, PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
 
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchChangesAccountId } from '@/api/changes';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
@@ -30,6 +30,10 @@ import {
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
+import {
+  readCurrentPluginWebhookInvocationReferenceV1,
+  readCurrentPluginWebhookInvocationSignalV1,
+} from '../webhooks/pluginWebhookInvocationReference';
 
 type ExecuteAutomationConversationAction = NonNullable<ActionExecutorDeps['automationConversationAction']>;
 
@@ -121,8 +125,8 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       ...(signal ? { signal } : {}),
     }));
   const resolveAccountEncryptionCurrentness = params.resolveAccountEncryptionCurrentness
-    ?? (async (signal?: AbortSignal) => await fetchAccountEncryptionCurrentness({
-      token: params.credentials.token,
+    ?? (async (signal?: AbortSignal) => await readAccountEncryptionCurrentnessForRead({
+      credentials: params.credentials, token: params.credentials.token,
       ...(signal ? { signal } : {}),
     }));
   const resolveAccountEncryptionMaterial = params.resolveAccountEncryptionMaterial
@@ -210,7 +214,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       }, args.signal);
     }
 
-    const input = AutomationConversationAdmitInputV1Schema.parse(args.input);
+    const { durableWebhook, ...input } = AutomationConversationAdmitInputV1Schema.parse(args.input);
     // The server cannot open a sealed occurrence's sender or binding. Prove
     // the same semantic correspondence in either Account mode before sealing.
     if (!isAutomationConversationAdmitScopedCorrespondenceV1(input)) {
@@ -227,6 +231,23 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
     if (accountEncryption === null) {
       return failure('automation_conversation_account_encryption_unavailable');
     }
+    const actionId = args.actionId;
+    const admit = async (request: AutomationConversationAdmitHttpRequestV1) => {
+      const staleCaller = await callerNoLongerCurrent();
+      if (staleCaller) return staleCaller;
+      const signedRequest = durableWebhook === undefined ? request : { ...request, durableWebhook };
+      const webhookSignal = readCurrentPluginWebhookInvocationSignalV1();
+      if (webhookSignal === null) return await transport.execute(actionId, signedRequest, args.signal);
+      const webhookInvocationReference = readCurrentPluginWebhookInvocationReferenceV1();
+      if (webhookInvocationReference === null) {
+        return failure('delivery_lease_unavailable');
+      }
+      return await transport.execute(
+        actionId,
+        { ...signedRequest, webhookInvocationReference },
+        args.signal ? AbortSignal.any([args.signal, webhookSignal]) : webhookSignal,
+      );
+    };
     if (!isAvailableE2eeAutomationAccountEncryptionV1(accountEncryption)) {
       const plainReplyHandoff = input.resultDelivery.kind === 'none'
         ? undefined
@@ -244,6 +265,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
               },
               sender: input.sender,
               text: input.text,
+              ...(input.prUpdate === undefined ? {} : { prUpdate: input.prUpdate }),
               resultDelivery: input.resultDelivery,
               hostEvidence: input.hostEvidence,
             }),
@@ -257,18 +279,12 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
             }),
           };
         })();
-      const staleCaller = await callerNoLongerCurrent();
-      if (staleCaller) return staleCaller;
-      return await transport.execute(
-        'automation.conversation.admit',
-        {
-          v: 1,
-          caller,
-          input,
-          ...(plainReplyHandoff === undefined ? {} : { replyHandoff: plainReplyHandoff }),
-        },
-        args.signal,
-      );
+      return await admit({
+        v: 1,
+        caller,
+        input,
+        ...(plainReplyHandoff === undefined ? {} : { replyHandoff: plainReplyHandoff }),
+      });
     }
 
     const accountId = await resolveAccountId(args.signal);
@@ -285,6 +301,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       },
       sender: input.sender,
       text: input.text,
+      ...(input.prUpdate === undefined ? {} : { prUpdate: input.prUpdate }),
       resultDelivery: input.resultDelivery,
       hostEvidence: input.hostEvidence,
     });
@@ -338,8 +355,6 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
         ...(replyHandoff === undefined ? {} : { replyHandoff }),
       },
     });
-    const staleCaller = await callerNoLongerCurrent();
-    if (staleCaller) return staleCaller;
-    return await transport.execute('automation.conversation.admit', request, args.signal);
+    return await admit(request);
   };
 }

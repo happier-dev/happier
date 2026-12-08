@@ -1,15 +1,19 @@
+import { resolveThemeSurfaceAddress } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { Platform, Pressable, StyleProp, ViewStyle, TextStyle, StyleSheet as RNStyleSheet } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
-import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { MENU_ROW_METRICS, MENU_ROW_SHAPE, MENU_ROW_TRAILING } from '@/components/ui/lists/itemDensityMetrics';
 import { HAPPIER_MENU_ROW_TEXT } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
 import { buildActionRowAccessibilityLabel } from './actionRowAccessibility';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { HappierOptionRow, useHappierMaterialColorResolver, type HappierFocusable, type HappierOptionRowControlProps, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
+import { ITEM_TITLE_MAX_LINES_WITHOUT_SUBTITLE } from './itemTextClamp';
+import { HappierOptionRow, happierHoverPaintTransitionStyle, useHappierMaterialColorResolver, type HappierFocusable, type HappierOptionRowControlProps, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
+import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { resolveSelectableRowPaint } from './selectableRowPaint';
 
 
 /**
@@ -56,9 +60,8 @@ export type SelectableRowProps = Readonly<{
 
     variant?: SelectableRowVariant;
     /**
-     * `menu`: a row of a floating menu (dropdown, action list). Whatever the variant's density, it
-     * spans the menu's content width at the shared inset and radius (`MENU_ROW_METRICS`), and its
-     * highlight is a fill, never an outline.
+     * `menu`: a row of a floating menu (dropdown, action list). Whatever the variant's density, its
+     * highlight is the menu's edge-to-edge fill (`MENU_ROW_SHAPE`), never an outline.
      */
     presentation?: 'menu';
     onPress?: () => void;
@@ -70,6 +73,9 @@ export type SelectableRowProps = Readonly<{
     accessibilityRole?: 'radio' | 'checkbox';
     /** Overrides the checked state without changing the visual keyboard highlight. */
     accessibilityChecked?: boolean;
+    /** Disclosure state and the web ID of the region opened by the row. */
+    expanded?: boolean;
+    controls?: string;
     /**
      * Exposes an applied choice while retaining button activation semantics.
      * Native accessibility uses `selected`; web uses the valid toggle-button
@@ -81,18 +87,22 @@ export type SelectableRowProps = Readonly<{
 
     containerStyle?: StyleProp<ViewStyle>;
     titleStyle?: StyleProp<TextStyle>;
+    /** The title's line clamp, when the menu owning this row decides it. */
+    titleLines?: number;
     subtitleStyle?: StyleProp<TextStyle>;
 }>;
 
-const stylesheet = StyleSheet.create((theme) => ({
+const stylesheet = StyleSheet.create((theme) => {
+    const paint = resolveSelectableRowPaint(theme);
+    return {
     row: {
         flexDirection: 'row',
         alignItems: 'center',
         // A row: the `md` step of the one radius base.
         borderRadius: theme.borderRadius.md,
-        backgroundColor: 'transparent',
+        backgroundColor: paint.background.color,
         borderWidth: RNStyleSheet.hairlineWidth || 1,
-        borderColor: 'transparent',
+        borderColor: paint.border.color,
     },
     rowSlim: {
         paddingHorizontal: theme.space.s16,
@@ -111,36 +121,17 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginVertical: theme.space.s2,
         borderRadius: theme.borderRadius.md,
     },
-    rowPressed: {
-        backgroundColor: theme.colors.surface.pressed,
-    },
-    rowHovered: {
-        backgroundColor: theme.colors.surface.pressed,
-    },
-    rowSelected: {
-        backgroundColor: theme.colors.surface.pressedOverlay,
-        borderColor: theme.colors.border.strong,
-    },
-    // Palette variant states (match old CommandPaletteItem styles exactly)
-    rowSelectablePressed: {
-        backgroundColor: theme.colors.surface.pressed,
-    },
-    rowSelectableHovered: {
-        backgroundColor: theme.dark ? theme.colors.surface.elevated : theme.colors.surface.inset,
-    },
     rowDisabled: {
         opacity: 0.5,
     },
     rowMenu: {
         alignSelf: 'stretch',
-        marginHorizontal: MENU_ROW_METRICS.insetPx,
+        // Whatever row variant a menu picks, its highlight is the menu's edge-to-edge fill (MENU_ROW_SHAPE),
+        // and its pitch is the menu's own (one transient-menu scale, whatever the list density).
+        ...MENU_ROW_SHAPE,
+        paddingVertical: MENU_ROW_METRICS.paddingVerticalPx,
         marginVertical: 0,
-        paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
-        borderRadius: MENU_ROW_METRICS.radiusPx,
         borderWidth: 0,
-    },
-    rowMenuSelected: {
-        backgroundColor: theme.colors.surface.selected,
     },
     left: {
         marginRight: theme.space.s12,
@@ -148,6 +139,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         // Optical, not geometric — see ICON_LABEL_OPTICAL_NUDGE_STYLE.
         ...ICON_LABEL_OPTICAL_NUDGE_STYLE,
+    },
+    // A menu row's leading column is one width, so every title of a menu starts on one edge: a glyph sits centred
+    // in it and an identity mark (`MENU_ROW_METRICS.identityMarkPx`) overhangs it evenly instead of widening it.
+    leftMenu: {
+        width: MENU_ROW_METRICS.iconBoxSizePx,
+        marginRight: MENU_ROW_METRICS.iconMarginRightPx,
     },
     content: {
         flex: 1,
@@ -169,23 +166,23 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The one menu row type, shared with plugin menus (`HAPPIER_MENU_ROW_TEXT`).
     title: {
         ...Typography.default(),
-        color: theme.colors.text.primary,
+        color: paint.foreground.color,
         fontSize: HAPPIER_MENU_ROW_TEXT.label.fontSize,
         lineHeight: HAPPIER_MENU_ROW_TEXT.label.lineHeight,
         letterSpacing: HAPPIER_MENU_ROW_TEXT.label.letterSpacing,
     },
     titleSelectable: {
-        color: theme.colors.text.primary,
+        color: paint.foreground.color,
         fontSize: 15,
         letterSpacing: -0.2,
     },
     titleDestructive: {
-        color: theme.colors.state.danger.foreground,
+        color: resolveSelectableRowPaint(theme, { destructive: true }).foreground.color,
     },
     subtitle: {
         ...Typography.default(),
         flexShrink: 1,
-        color: theme.colors.text.secondary,
+        color: paint.secondary.color,
         fontSize: HAPPIER_MENU_ROW_TEXT.subtitle.fontSize,
         lineHeight: HAPPIER_MENU_ROW_TEXT.subtitle.lineHeight,
     },
@@ -197,7 +194,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         minWidth: 0,
     },
     subtitleSelectable: {
-        color: theme.colors.text.secondary,
+        color: paint.secondary.color,
         letterSpacing: -0.1,
     },
     right: {
@@ -215,7 +212,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
     },
-}));
+    };
+});
 
 export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>, SelectableRowProps>(function SelectableRow(props, ref) {
     const { theme } = useUnistyles();
@@ -289,35 +287,31 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
             }
         : (disabled ? ({ disabled: true } as const) : undefined);
     // Retain the native adapter's registered style binding and web-only paint.
-    const rowStyle = (pressed: boolean) => ([
+    const rowStyle = (pressed: boolean) => {
+        const paint = resolveSelectableRowPaint(theme, { selected, hovered: isHovered, pressed, disabled, menu: isMenu, selectable: variant === 'selectable' });
+        return [
         styles.row,
         rowVariantStyle,
+        // The fill's shared hover timing: in at once under the pointer, out over the hover fade.
+        happierHoverPaintTransitionStyle(isHovered || pressed, readReducedMotionPreference()),
         Platform.OS === 'web' && disabled ? ({ cursor: 'not-allowed' } satisfies React.CSSProperties) : null,
-        pressed && !disabled
-            ? (variant === 'selectable' ? styles.rowSelectablePressed : styles.rowPressed)
-            : null,
-        isHovered && !selected && !disabled
-            ? (variant === 'selectable' ? styles.rowSelectableHovered : styles.rowHovered)
-            : null,
-        selected
-            ? (isMenu ? styles.rowMenuSelected : styles.rowSelected)
-            : null,
-        selected ? { backgroundColor: paintColor(isMenu ? theme.colors.surface.selected : theme.colors.surface.pressedOverlay) }
-            : isHovered && !disabled ? { backgroundColor: paintColor(variant === 'selectable' ? (theme.dark ? theme.colors.surface.elevated : theme.colors.surface.inset) : theme.colors.surface.pressed) }
-                : pressed && !disabled ? { backgroundColor: paintColor(theme.colors.surface.pressed) } : null,
+        { backgroundColor: paint.background.source.kind === 'fixed' ? paint.background.color : paintColor(paint.background.color), borderColor: paint.border.color },
         disabled ? styles.rowDisabled : null,
         isMenu ? styles.rowMenu : null,
         props.containerStyle,
-    ]) as HappierStyleProp;
+        ] as HappierStyleProp;
+    };
     const handleKeyDown = React.useCallback((event: unknown) => {
         props.onKeyDown?.(event);
     }, [props.onKeyDown]);
-    const semanticProps: HappierOptionRowControlProps = {
+    // OptionRow forwards the control props to the same native or web Pressable.
+    const semanticProps: HappierOptionRowControlProps & Pick<React.AriaAttributes, 'aria-expanded' | 'aria-controls'> = {
         testID: props.testID,
         onKeyDown: Platform.OS === 'web' && props.onKeyDown
             ? handleKeyDown
             : undefined,
-        accessibilityState,
+        accessibilityState: props.expanded === undefined ? accessibilityState : { ...accessibilityState, expanded: props.expanded },
+        ...(Platform.OS === 'web' ? { 'aria-expanded': props.expanded, 'aria-controls': props.controls } : undefined),
         accessibilityRole: Platform.OS === 'web' ? undefined : (props.accessibilityRole ?? (props.onPress ? 'button' : undefined)),
         accessibilityLabel,
         ...(webRole ? { role: webRole } : undefined),
@@ -333,11 +327,16 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
     };
 
     return <HappierOptionRow
+        themeSurface={isMenu ? resolveThemeSurfaceAddress({ surface: 'menu', part: 'row' }, { disabled, selected }) : undefined}
         ref={ref as React.Ref<HappierFocusable>}
         title={props.title}
         subtitle={props.subtitle}
-        // A menu is scanned, not read: one purpose line per row; the row's accessible name keeps the whole text.
-        subtitleLines={isMenu ? 1 : undefined}
+        // A menu has no other place to read the rest of a choice's description (a
+        // permission mode's risk, a disabled action's recovery), so it wraps.
+        subtitleLines={isMenu ? 0 : undefined}
+        // Its title wraps like a grouped row's (a narrow phone menu beside a pin read "Workflo…"), unless its menu
+        // sets the clamp (a field's choices read as the field's value, on one line).
+        titleLines={props.titleLines ?? (isMenu ? ITEM_TITLE_MAX_LINES_WITHOUT_SUBTITLE : undefined)}
         titleLeading={titleLeading}
         titleAccessory={titleAccessory}
         subtitleLeading={subtitleLeading}
@@ -353,6 +352,9 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         splitPressOpacity={motionTokens.press.opacity}
         styles={{
             ...styles,
+            left: isMenu ? [styles.left, styles.leftMenu] as HappierStyleProp : styles.left,
+            // A menu row's trailing controls sit on its one line and never grow it (MENU_ROW_TRAILING).
+            right: isMenu ? [styles.right, MENU_ROW_TRAILING] as HappierStyleProp : styles.right,
             // The native adapter retains its exact style binding (including registered RN styles).
             title: [styles.title, titleVariantStyle, titleColorStyle, props.titleStyle] as HappierStyleProp,
             titleWithAccessories: [styles.title, styles.titleText, titleVariantStyle, titleColorStyle, props.titleStyle] as HappierStyleProp,

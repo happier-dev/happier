@@ -39,6 +39,7 @@ export async function prepareFoundSkillExport(params: Readonly<{
   const published = await params.lifecycle.publishTransferWhenReady({
     transferId: `prompt-asset-download:${randomUUID()}`,
     payloadSource,
+    requiresAdmittedEnvelope: true,
   });
   return {
     transferId: published.transferId,

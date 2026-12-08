@@ -48,6 +48,7 @@ const retainedRunnerOperationClassification = [
             'plugin_services.close_v1',
             'plugin_logger.write_v1',
             'plugin_storage.get_v1',
+            'plugin_storage.get_many_v1',
             'plugin_storage.set_v1',
             'plugin_storage.delete_v1',
             'plugin_storage.list_v1',
@@ -64,12 +65,19 @@ const retainedRunnerOperationClassification = [
             'plugin_settings.watch.open_v1',
             'plugin_secrets.status_v1',
             'plugin_secrets.get_v1',
+            'plugin_secrets.read_saved_secret_v1',
+            'plugin_secrets.save_shared_v1',
             'plugin_secrets.set_v1',
             'plugin_secrets.delete_v1',
             'plugin_events.emit_v1',
             'plugin_events.subscribe.open_v1',
             'plugin_events.host.subscribe.open_v1',
             'plugin_fetch.request_v1',
+            'plugin_fetch.prepare_read_v1',
+            'plugin_fetch.prepared_read.request_v1',
+            'plugin_fetch.prepared_read.dispose_v1',
+            'plugin_fs.get_plugin_data_directory_v1',
+            'plugin_fs.prepare_download_v1',
             'plugin_fs.read_file_v1',
             'plugin_fs.write_file_v1',
             'plugin_fs.stat_v1',
@@ -91,6 +99,7 @@ const retainedRunnerOperationClassification = [
             'plugin_notifications.preferences_v1',
             'plugin_notifications.watch_preferences.open_v1',
             'plugin_connected_accounts.get_binding_v1',
+            'plugin_connected_accounts.resolve_selection_v1',
             'plugin_connected_accounts.materialize_v1',
             'plugin_connected_accounts.list_accounts_v1',
             'plugin_connected_accounts.materialize_listed_account_v1',
@@ -100,9 +109,12 @@ const retainedRunnerOperationClassification = [
             'plugin_services.subscription.close_v1',
             'plugin_exec.agent_cli.check_readiness_v1',
             'plugin_exec.system_tools.resolve_v1',
+            'plugin_exec.executable.resolve_v1',
             'plugin_exec.launch.authorize_v1',
             'plugin_exec.resolved_agent_launch.authorize_v1',
             'plugin_exec.launch.release_v1',
+            'host_scm.run_v1',
+            'host_scm.checkpoint_v1',
         ],
     },
     {
@@ -144,6 +156,24 @@ const retainedRunnerOperationClassification = [
 }>[];
 
 describe('runner daemon PluginServices v1 protocol', () => {
+    it('accepts saved-secret operands while rejecting caller-supplied admission and Account authority', () => {
+        const read = { kind: 'plugin_secrets.read_saved_secret_v1', requestId: 'read', invocationId: 'invocation',
+            ref: 'saved-secret', resourceRevision: 7 };
+        const save = { kind: 'plugin_secrets.save_shared_v1', requestId: 'save', invocationId: 'invocation', id: 'token',
+            input: { label: 'Shared', bytes: 'AP8=', audience: { teamGrants: ['team-1'] } } };
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse(read).success).toBe(true);
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse(save).success).toBe(true);
+        for (const authority of [{ sharedSaveAdmission: { id: 'token', purpose: 'data.connection' } },
+            { accountId: 'other' }, { credentials: { token: 'caller-token' } }]) {
+            expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({ ...read, ...authority }).success).toBe(false);
+            expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({ ...save, ...authority }).success).toBe(false);
+            expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({ ...save, input: { ...save.input, ...authority } }).success).toBe(false);
+        }
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({ ...save,
+            input: { ...save.input, audience: { teamGrants: ['team-1'], accountId: 'other' } } }).success).toBe(false);
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({ ...save,
+            input: { ...save.input, bytes: 'not-base64' } }).success).toBe(false);
+    });
     it.each([
         ['command', { command: `/${'c'.repeat(32_768)}` }],
         ['cwd', { cwd: `/${'d'.repeat(32_768)}` }],
@@ -154,6 +184,7 @@ describe('runner daemon PluginServices v1 protocol', () => {
             kind: 'plugin_exec.resolved_agent_launch.authorize_v1',
             requestId: 'request-resolved',
             invocationId: 'invocation-1',
+            agentLaunchKind: 'attach',
             launch: { command: '/native/agent', cwd: '/project', args: ['--session'], env: {}, ...values },
         };
         expect(RunnerDaemonPluginServiceOperationV1Schema.parse(operation)).toEqual(operation);
@@ -164,6 +195,7 @@ describe('runner daemon PluginServices v1 protocol', () => {
             kind: 'plugin_exec.resolved_agent_launch.authorize_v1',
             requestId: 'request-resolved',
             invocationId: 'invocation-1',
+            agentLaunchKind: 'attach',
             launch: { command: '/native/agent', args: ['--session'], env: {} },
         };
         for (const invalid of [
@@ -174,6 +206,63 @@ describe('runner daemon PluginServices v1 protocol', () => {
         ]) {
             expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse(invalid).success).toBe(false);
         }
+    });
+
+    it.each(['resolved', 'declared'] as const)('transports selected MCP frame bytes only in native authorization (%s)', envelope => {
+        const material = {
+            runtimeHome: '/var/lib/happier-agent/runtime/selected-session',
+            environment: { HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE: '/var/lib/happier-agent/runtime/selected-session/files/mcp.json' },
+            selectedMaterials: [{ relativePath: 'files/mcp.json', contentBase64: Buffer.from('{}').toString('base64') }],
+            nativeIdentity: { agentUid: 2401, agentGid: 2401, home: '/var/lib/happier-agent' },
+        };
+        const resolved = {
+            kind: 'plugin_exec.resolved_agent_launch.authorize_v1',
+            requestId: 'request-mcp', invocationId: 'invocation-1', agentLaunchKind: 'exec',
+            mcpLaunchMaterial: material,
+            launch: { command: '/native/happier', args: ['mcp-launcher'], env: {} },
+        };
+        const operation = envelope === 'resolved' ? resolved : {
+            kind: 'plugin_exec.launch.authorize_v1', requestId: 'request-mcp', invocationId: 'invocation-1',
+            agentNativeLaunch: true, mcpLaunchMaterial: material,
+            request: { executable: { kind: 'systemTool', id: 'native-agent' }, args: ['--session'] },
+        };
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse(operation).success).toBe(true);
+        for (const invalidMaterial of [
+            { ...material, ambientAuthority: true },
+            { ...material, runtimeHome: '../daemon-private' },
+            { ...material, selectedMaterials: [{ relativePath: '../escape', contentBase64: 'e30=' }] },
+            { ...material, selectedMaterials: [{ relativePath: 'files/mcp.json', contentBase64: 'not base64' }] },
+            { ...material, selectedMaterials: [material.selectedMaterials[0], material.selectedMaterials[0]] },
+            { ...material, nativeIdentity: { ...material.nativeIdentity, agentUid: 0 } },
+        ]) expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({
+            ...operation, mcpLaunchMaterial: invalidMaterial,
+        }).success).toBe(false);
+        const { launch: _launch, ...admission } = resolved;
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({ ...admission, phase: 'admit' }).success).toBe(false);
+    });
+
+    it('keeps phase-absent resolved launches compatible while admission cannot carry a launch tuple', () => {
+        // The prior CLI-private producer sent this resolved shape without phase.
+        // agentLaunchKind was already required before the admission-only extension.
+        const resolved = {
+            kind: 'plugin_exec.resolved_agent_launch.authorize_v1',
+            requestId: 'request-resolved', invocationId: 'invocation-1', agentLaunchKind: 'attach',
+            launch: { command: '/native/agent', args: ['--session'], env: {} },
+        };
+        expect(RunnerDaemonPluginServiceOperationV1Schema.parse(resolved)).toEqual(resolved);
+        expect(RunnerDaemonPluginServiceOperationV1Schema.parse({ ...resolved, phase: 'resolved' }))
+            .toEqual({ ...resolved, phase: 'resolved' });
+        const admission = { kind: resolved.kind, requestId: 'request-admit', invocationId: resolved.invocationId,
+            phase: 'admit', agentLaunchKind: 'attach' };
+        expect(RunnerDaemonPluginServiceOperationV1Schema.parse(admission)).toEqual(admission);
+        for (const invalid of [
+            { ...admission, launch: resolved.launch },
+            { ...admission, sessionMcpContext: undefined },
+            { ...admission, ambientAuthority: true },
+            { ...admission, phase: 'future' },
+            { ...admission, agentLaunchKind: 'future' },
+            { ...admission, phase: 'resolved' },
+        ]) expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse(invalid).success).toBe(false);
     });
 
     it('rejects malformed managed Provider bootstraps through the schema result', () => {
@@ -391,8 +480,9 @@ describe('runner daemon PluginServices v1 protocol', () => {
         ).toBe(false);
     });
 
-    it('exposes exactly the eleven Provider facade operations', () => {
+    it('exposes every Provider facade operation', () => {
         expect(RUNNER_DAEMON_PROVIDER_OPERATION_IDS_V1).toEqual([
+            'usage.refresh',
             'connections.describe',
             'connections.mutate',
             'connections.bindingStatus',
@@ -405,6 +495,25 @@ describe('runner daemon PluginServices v1 protocol', () => {
             'migrations.confirm',
             'migrations.confirmConflict',
         ]);
+    });
+
+    it('admits only plugin-owned pages in plugin notification transport', () => {
+        const operation = { kind: 'plugin_notifications.send_v1', requestId: 'request-page', invocationId: 'invocation-1',
+            request: { clientRequestId: 'notification', categoryId: 'build', title: 'Done', itemId: 'build-1' } };
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({ ...operation,
+            request: { ...operation.request, page: { pageId: 'builds', subPath: '/build-1' } } }).success).toBe(true);
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({ ...operation,
+            request: { ...operation.request, page: { kind: 'host', page: 'machine_service',
+                machine: { serverId: 'home', machineId: 'machine' }, service: { kind: 'deployment', machineId: 'machine',
+                    environmentId: 'environment', environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' } } } }).success).toBe(false);
+    });
+    it('carries encoded notification image bytes and HTML through the strict runner operation', () => {
+        const operation = { kind: 'plugin_notifications.send_v1', requestId: 'request-report', invocationId: 'invocation-1',
+            request: { clientRequestId: 'report-1', categoryId: 'reports', title: 'Report', html: '<img src="cid:chart-1">',
+                attachments: [{ cid: 'chart-1', filename: 'chart.png', mime: 'image/png', bytesBase64: 'AQID' }] } };
+        expect(RunnerDaemonPluginServiceOperationV1Schema.parse(operation)).toEqual(operation);
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({ ...operation,
+            request: { ...operation.request, attachments: [{ ...operation.request.attachments[0], bytesBase64: 'not-base64' }] } }).success).toBe(false);
     });
 
     it('accepts explicit PluginServices operations and rejects generic authority', () => {
@@ -431,7 +540,7 @@ describe('runner daemon PluginServices v1 protocol', () => {
             { kind: 'plugin_settings.get_v1', requestId: 'request-7', invocationId: 'invocation-1', scope: 'daemon', id: 'theme' },
             { kind: 'plugin_settings.set_v1', requestId: 'request-8', invocationId: 'invocation-1', scope: 'daemon', id: 'theme', value: { t: 'string', value: 'dark' }, expectedRevision: 'revision-1' },
             { kind: 'plugin_settings.reset_v1', requestId: 'request-9', invocationId: 'invocation-1', scope: 'account', id: 'theme' },
-            { kind: 'plugin_settings.watch.open_v1', requestId: 'request-9a', invocationId: 'invocation-1', scope: 'account', subscriptionId: 'settings-watch' },
+            { kind: 'plugin_settings.watch.open_v1', requestId: 'request-9a', invocationId: 'invocation-1', scope: 'account', subscriptionId: 'settings-watch', keys: ['theme'] },
             { kind: 'plugin_secrets.status_v1', requestId: 'request-10', invocationId: 'invocation-1', id: 'token' },
             { kind: 'plugin_secrets.get_v1', requestId: 'request-11', invocationId: 'invocation-1', id: 'token', reason: 'connect' },
             { kind: 'plugin_secrets.set_v1', requestId: 'request-12', invocationId: 'invocation-1', id: 'token', value: 'secret' },
@@ -440,8 +549,13 @@ describe('runner daemon PluginServices v1 protocol', () => {
             { kind: 'plugin_events.subscribe.open_v1', requestId: 'request-14a', invocationId: 'invocation-1', subscriptionId: 'event-watch', event: { pluginId: 'fixture.plugin', localId: 'changed' } },
             { kind: 'plugin_events.host.subscribe.open_v1', requestId: 'request-14b', invocationId: 'invocation-1', subscriptionId: 'host-event-watch', target: { eventId: '@happier/runtime/turn-complete', scope: { kind: 'session', sessionId: 'session-1' } } },
             { kind: 'plugin_fetch.request_v1', requestId: 'request-15', invocationId: 'invocation-1', request: { url: 'https://example.com', redirect: 'error' } },
+            { kind: 'plugin_fetch.prepare_read_v1', requestId: 'request-15-read', invocationId: 'invocation-1', request: { intent: 'get', url: 'https://example.com', redirect: 'error' } },
+            { kind: 'plugin_fetch.prepared_read.request_v1', requestId: 'request-15-send', invocationId: 'invocation-1', readId: 'prepared-read' },
+            { kind: 'plugin_fetch.prepared_read.dispose_v1', requestId: 'request-15-dispose', invocationId: 'invocation-1', readId: 'prepared-read' },
             { kind: 'plugin_actions.execute_v1', requestId: 'request-15-action', invocationId: 'invocation-1', actionId: 'session.list', input: { t: 'object', value: {} } },
             { kind: 'plugin_providers.invoke_v1', requestId: 'request-15a', invocationId: 'invocation-1', operation: 'connections.describe', request: { t: 'object', value: {} } },
+            { kind: 'plugin_fs.get_plugin_data_directory_v1', requestId: 'request-plugin-data', invocationId: 'invocation-1', relativePath: 'config/native-state' },
+            { kind: 'plugin_fs.prepare_download_v1', requestId: 'request-download', invocationId: 'invocation-1', name: 'download.bin', bytes: 'AP8=', destination: { destinationId: 'receiver-destination' } },
             { kind: 'plugin_fs.read_file_v1', requestId: 'request-16', invocationId: 'invocation-1', path: { root: 'workspace', relativePath: 'README.md' } },
             { kind: 'plugin_fs.write_file_v1', requestId: 'request-17', invocationId: 'invocation-1', path: { root: 'pluginData', relativePath: 'state.bin' }, data: 'AA==' },
             { kind: 'plugin_fs.stat_v1', requestId: 'request-18', invocationId: 'invocation-1', path: { root: 'workspace', relativePath: '.' } },
@@ -477,8 +591,9 @@ describe('runner daemon PluginServices v1 protocol', () => {
             { kind: 'plugin_services.subscription.close_v1', requestId: 'request-35b', invocationId: 'invocation-1', subscriptionId: 'subscription-1' },
             { kind: 'plugin_exec.agent_cli.check_readiness_v1', requestId: 'request-36', invocationId: 'invocation-1', request: { candidates: ['codex'], requirement: 'any', includeVersion: true } },
             { kind: 'plugin_exec.system_tools.resolve_v1', requestId: 'request-37', invocationId: 'invocation-1', request: { toolId: 'codex', purpose: 'session' } },
+            { kind: 'plugin_exec.executable.resolve_v1', requestId: 'request-37-resolve', invocationId: 'invocation-1', executable: { kind: 'managedDependency', id: 'codex-acp' } },
             { kind: 'plugin_exec.launch.authorize_v1', requestId: 'request-38', invocationId: 'invocation-1', request: { executable: { kind: 'systemTool', id: 'codex' }, args: ['--version'] } },
-            { kind: 'plugin_exec.resolved_agent_launch.authorize_v1', requestId: 'request-38-resolved', invocationId: 'invocation-1', launch: { command: '/native/agent', args: ['--session'], env: {} } },
+            { kind: 'plugin_exec.resolved_agent_launch.authorize_v1', requestId: 'request-38-resolved', invocationId: 'invocation-1', agentLaunchKind: 'exec', launch: { command: '/native/agent', args: ['--session'], env: {} } },
             { kind: 'plugin_exec.launch.release_v1', requestId: 'request-38a', invocationId: 'invocation-1', authorizationId: 'authorization-1' },
             { kind: 'plugin_services.close_v1', requestId: 'request-39', invocationId: 'invocation-1' },
         ];
@@ -892,7 +1007,7 @@ describe('runner daemon PluginServices v1 protocol', () => {
                         'plugin_connected_accounts.watch.event_v1',
                     invocationId: 'invocation-1',
                     subscriptionId: 'subscription-1',
-                    event: { kind: 'resync' },
+                    event: { kind: 'resync', authorityChanged: false },
             },
         ]) {
             expect(
@@ -901,16 +1016,22 @@ describe('runner daemon PluginServices v1 protocol', () => {
                 event.kind,
             ).toBe(true);
         }
-        expect(
-            RunnerDaemonPluginServiceSubscriptionEventV1Schema
-                .safeParse({
-                    kind:
-                        'plugin_connected_accounts.watch.event_v1',
-                    invocationId: 'invocation-1',
-                    subscriptionId: 'subscription-1',
-                    event: { kind: 'edge' },
-                }).success,
-        ).toBe(false);
+        for (const event of [
+            { kind: 'edge', authorityChanged: false },
+            { kind: 'resync' },
+            { kind: 'resync', authorityChanged: 'true' },
+        ]) {
+            expect(
+                RunnerDaemonPluginServiceSubscriptionEventV1Schema
+                    .safeParse({
+                        kind:
+                            'plugin_connected_accounts.watch.event_v1',
+                        invocationId: 'invocation-1',
+                        subscriptionId: 'subscription-1',
+                        event,
+                    }).success,
+            ).toBe(false);
+        }
     });
 
     it('round-trips binary and JSON values without object-tag ambiguity', () => {
@@ -943,5 +1064,27 @@ describe('runner daemon PluginServices v1 protocol', () => {
             message: 'Unavailable',
             outcome: 'unknown_after_dispatch',
         }).success).toBe(false);
+    });
+});
+
+// Large binary values must survive the runner's actual encoder/schema boundary on Bun.
+describe('runner base64 grammar', () => {
+    it.each([4, 16])('accepts %i MiB encoded results and filesystem writes', mib => {
+        const bytes = Buffer.alloc(mib * 1024 * 1024, 97);
+        expect(RunnerDaemonPluginServiceResultV1Schema.safeParse({
+            kind: 'plugin_services.result_v1', requestId: 'r',
+            value: encodeRunnerDaemonPluginServiceWireValueV1(bytes),
+        }).success).toBe(true);
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({
+            kind: 'plugin_fs.write_file_v1', requestId: 'r', invocationId: 'i',
+            path: { root: 'pluginData', relativePath: 'large.bin' }, data: bytes.toString('base64'),
+        }).success).toBe(true);
+    });
+    it('preserves structural byte spellings and rejects malformed bytes', () => {
+        const result = (base64: string) => RunnerDaemonPluginServiceResultV1Schema.safeParse({
+            kind: 'plugin_services.result_v1', requestId: 'r', value: { t: 'bytes', base64 },
+        }).success;
+        for (const value of ['', 'AA==', 'AB==']) expect(result(value)).toBe(true);
+        for (const value of ['A', 'AA==\n', 'A===', 'AA-_']) expect(result(value)).toBe(false);
     });
 });

@@ -5,11 +5,11 @@ import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/se
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
-import { runWithRequesterSessionCurrentnessCheckpoint } from "@/daemon/sessionEncryption/requesterCurrentness";
+
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { createProjectAgentNativeLaunchOwner } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import type { HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocation/services/exec';
-import { readSavedSecretCatalogForOperation } from "@/settings/secrets/savedSecretCatalogRead";
+import { readSavedSecretMaterializerForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readAccountLaunchProfiles, readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { resolveEffectiveLaunchProfileSecretBindings } from './resolveForegroundProfileSavedSecretEnvironment';
@@ -19,6 +19,14 @@ import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/pro
 import { createExecutionRunProjectSetupProjection, createExecutionRunProjectSetupProjectionOwner, projectExecutionRunSetupBase } from '@/agent/runtime/bridges/executionRun/executionRunProjectSetup';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { logger } from '@/utils/logger';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { mergeProjectLaunchLayers } from '@/workspaces/projectSetup/projectLaunchEnvironment';
+import { selectProjectRequesterSecretBindings } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import type { resolveGitIdentity } from '@/scm/gitIdentity';
 
 /** The retained producer owns review; its runner controller owns lifecycle and Stop. */
 function retainRunSetup(input: Readonly<{
@@ -80,12 +88,20 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     ingress?: RpcHandlerContext;
     /** Original startup/Run occurrence, retained by its existing lifecycle owner. */
     operation?: ProjectSetupOperationContext;
+    /** Exact admitted root and existing executable child port, retained only for this launch. */
+    setupAutostart?: import('@/workspaces/projectSetup/projectSetupAutostart').ProjectSetupAutostartContext;
     /** Host-authored identity and control of the existing Session-owned Run. */
     executionRun?: RetainedExecutionRunControl & Readonly<{ runId: string }>;
+    prepareNativeOperation?: (cwd: string, signal: AbortSignal, correlationId: string) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
+    disposeNativeOperation?: () => Promise<void>;
     isCurrent(): boolean | Promise<boolean>;
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
+    /** The native invocation's already-qualified installed Account Agent.
+     * This is not a substitute for unknown or unrecovered private birth. */
+    resolveInstalledAccountRuntime?: (signal: AbortSignal) => Promise<ProjectFiniteActionRuntime | null>;
 }>) {
     let owner: ReturnType<typeof createProjectAgentNativeLaunchOwner> | undefined;
+    let readGitIdentity: (() => Pick<Parameters<typeof resolveGitIdentity>[0], 'person' | 'isCustodian'>) | undefined;
     let runSetup: ReturnType<typeof retainRunSetup>;
     let disposed = false;
     // Attribute the private authorization wait without recording paths, launch
@@ -106,7 +122,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     const unavailable = (code: string, reason?: 'invocation_retired' | 'runner_authority_unavailable' | 'requester_not_current'
         | 'ingress_missing' | 'settings_context_missing' | 'settings_scope_unavailable' | 'finite_runtime_unavailable'): never => {
         if (reason) logger.debug('[PluginExec] Native launch requester refusal', { reason, ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
-        throw new PluginError({ code, message: 'Project native launch context is unavailable' });
+        throw new PluginError({ code, message: 'Project native launch context is unavailable',
+            ...(reason ? { details: { cause: { code: reason, stage: 'dispatch' } } } : {}) });
     };
     const assertCurrent = async () => {
         input.signal.throwIfAborted();
@@ -117,15 +134,38 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     };
     const ingress: RpcHandlerContext = input.ingress ?? { signal: input.signal,
         ...(input.requester ? { requesterSessionBootstrap: input.requester.bootstrap } : {}) };
-    const prepare: HostAgentNativeLaunchPreparation = async (signal, cwd, environment) => {
+    const prepare: HostAgentNativeLaunchPreparation = async (signal, cwd, environment, prepareMemberProjectAccess) => {
         await assertCurrent();
-        if (!ingress.requesterSessionBootstrap && !ingress.callerInputAuthorization) {
-            return unavailable('project_requester_credentials_unavailable', 'ingress_missing');
-        }
         if (!owner) {
-            const runtime = await observe('runtime_resolution', () => input.resolveRuntime(ingress));
+            const installedAccount = !ingress.requesterSessionBootstrap && !ingress.callerInputAuthorization && !ingress.machineAdmission;
+            const runtime = await observe('runtime_resolution', () => installedAccount
+                ? input.resolveInstalledAccountRuntime?.(signal) ?? Promise.resolve(null) : input.resolveRuntime(ingress));
             await assertCurrent();
-            if (!runtime) return unavailable('project_finite_execution_unavailable', 'finite_runtime_unavailable');
+            // The runtime builder's custody refusal (a grantee without requester custody) keeps its own code.
+            if (!runtime) return installedAccount
+                ? unavailable('project_requester_credentials_unavailable', 'ingress_missing')
+                : unavailable((await import('@/workspaces/projectSetup/projectFiniteAction')).readProjectFiniteIngressRefusal(ingress)?.errorCode
+                    ?? 'project_finite_execution_unavailable', 'finite_runtime_unavailable');
+            const session = ingress.requesterSessionBootstrap;
+            const requesterAccount = runtime.accountAuthorization
+                ? readRequesterAccountActionContext(runtime.accountAuthorization) : undefined;
+            const admission = ingress.machineAdmission;
+            const identity = runtime.requesterIdentity;
+            const isCustodian = session || installedAccount
+                ? identity?.kind === 'isolated' && !identity.separationRequired
+                : admission !== undefined && isCustodianMachineAdmission(admission);
+            const installedCredentials = installedAccount && isCustodian ? runtime.credentials : undefined;
+            const installedScope = installedCredentials
+                ? runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(installedCredentials))
+                : undefined;
+            readGitIdentity = () => {
+                const installed = installedScope ? getActiveAccountSettingsSnapshot() : undefined;
+                const snapshot = session?.savedSecretOperationContext.readSnapshot()
+                    ?? requesterAccount?.savedSecretOperationContext?.readSnapshot()
+                    ?? (installed?.scopeKey === installedScope ? installed : undefined);
+                return { person: snapshot?.settings.scmGitIdentity ?? null, isCustodian };
+            };
+            let installedSecretOperation: Promise<SavedSecretOperationContextV1> | undefined;
             if (!input.operation && input.executionRun) runSetup = retainRunSetup({ runId: input.executionRun.runId,
                 control: input.executionRun, signal: input.signal, runtime, ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
             const operation = input.operation ?? runSetup?.context;
@@ -135,31 +175,58 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                 await assertCurrent();
                 return current;
             } }, ingress, cwd: input.cwd,
+                ...(input.setupAutostart ? { setupAutostart: input.setupAutostart } : {}),
                 ...(operation ? { operation } : {}),
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-                async resolveSecretInputs() {
+                async resolveSecretInputs(projectBindings, requirements) {
                     await assertCurrent();
                     const selected = input.references ?? {};
-                    const operationContext = input.requester?.bootstrap.savedSecretOperationContext
+                    let operationContext = input.requester?.bootstrap.savedSecretOperationContext
                         ?? (runtime.accountAuthorization ? readRequesterAccountActionContext(runtime.accountAuthorization)?.savedSecretOperationContext : undefined);
+                    const installedCredentials = runtime.credentials;
+                    if (!operationContext && installedAccount && installedCredentials) {
+                        // Association is already established by the canonical
+                        // preparer before it demands secrets. Capture only this
+                        // qualified runtime's Account; never publish or borrow an
+                        // ambient settings source, or manufacture Session birth.
+                        installedSecretOperation ??= runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl, async () => {
+                            const credentials = installedCredentials;
+                            const snapshot = await bootstrapAccountSettingsContext({ credentials, signal,
+                                mode: 'blocking', publication: 'invocation', honorAccountSettingsModeEnv: false });
+                            await assertCurrent();
+                            if (runtime.isCurrent && !await runtime.isCurrent()) return unavailable('project_requester_credentials_unavailable', 'requester_not_current');
+                            return createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+                                secretSources: runtime.plugins?.secretSources,
+                                serverHttpBaseUrl: runtime.serverHttpBaseUrl, isCurrent: async () => {
+                                    await assertCurrent();
+                                    return !runtime.isCurrent || await runtime.isCurrent();
+                                } });
+                        });
+                        operationContext = await installedSecretOperation;
+                    }
                     if (!operationContext) return unavailable('project_requester_credentials_unavailable', 'settings_context_missing');
                     const credentials = operationContext.credentials;
                     const snapshot = operationContext.readSnapshot();
-                    if (!credentials || !snapshot || snapshot.scopeKey !== resolveAccountSettingsScopeKey(credentials)) {
+                    if (!credentials || !snapshot || snapshot.scopeKey !== runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl,
+                        () => resolveAccountSettingsScopeKey(credentials))) {
                         return unavailable('project_requester_credentials_unavailable', 'settings_scope_unavailable');
                     }
-                    let bindings = selected.secretReferenceOverlay?.bindings ?? {};
+                    let inheritedBindings = selected.secretReferenceOverlay?.bindings;
                     if (selected.profileId) {
                         const profiles = await readAccountLaunchProfiles(readProfileSettingsFromAccountSnapshot(snapshot), credentials,
                             signal, snapshot.profileCatalog, operationContext);
                         await assertCurrent();
                         const profile = profiles.visibleProfiles.find(profile => profile.id === selected.profileId && profile.enabled !== false);
                         if (!profile) return unavailable('profile_catalog_unavailable');
-                        bindings = resolveEffectiveLaunchProfileSecretBindings({ profile,
+                        inheritedBindings = resolveEffectiveLaunchProfileSecretBindings({ profile,
                             accountSettings: readProfileSettingsFromAccountSnapshot(operationContext.readSnapshot() ?? snapshot) ?? {},
                             ...(selected.secretReferenceOverlay ? { secretReferenceOverlay: selected.secretReferenceOverlay } : {}) });
                     }
-                    const current = await readSavedSecretCatalogForOperation({ expectedScopeKey: snapshot.scopeKey,
+                    const bindings = selectProjectRequesterSecretBindings({ v: 1,
+                        bindings: mergeProjectLaunchLayers(projectBindings?.bindings, inheritedBindings),
+                    }, requirements)?.bindings ?? {};
+                    const { snapshot: current, materializer } = await readSavedSecretMaterializerForOperation({ expectedScopeKey: snapshot.scopeKey,
+                        secretSources: runtime.plugins?.secretSources,
                         references: Object.values(bindings), signal, operationContext });
                     await assertCurrent();
                     // Only Profile defaults may acquire their current shared revision.
@@ -168,7 +235,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                         && !Object.hasOwn(selected.secretReferenceOverlay?.bindings ?? {}, name)
                         && parseSavedSecretRefV1(binding.ref).kind === 'shared_resource');
                     const revisions = readSavedSecretRevisionsFromSnapshotV1(current, unversioned.map(([, binding]) => binding.ref),
-                        { isCurrent: () => operationContext.readSnapshot() === current });
+                        { operationContext });
                     if (unversioned.length && revisions.status !== 'ready') return unavailable('project_environment_binding_unavailable');
                     const exact = Object.fromEntries(Object.entries(bindings).map(([name, binding]) => {
                         const revision = revisions.status === 'ready' && unversioned.some(([defaultName]) => defaultName === name)
@@ -176,20 +243,22 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                         return [name, revision === undefined ? binding : { ...binding, revision }];
                     }));
                     return { secretEnvironment: { accountSettings: current.rawSettings ?? current.settings,
+                        savedSecretMaterializer: materializer,
                         settingsSecretsReadKeys: current.settingsSecretsReadKeys,
                         ...(current.savedSecretResources ? { savedSecretResources: current.savedSecretResources } : {}) },
                         ...(Object.keys(exact).length ? { environmentBindings: SecretReferenceOverlayV1Schema.parse({ v: 1, bindings: exact }) } : {}) };
                 },
             });
         }
-        return await observe('project_preparation', () => owner!.prepare(signal, cwd, environment));
+        const prepared = await observe('project_preparation', () => owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess));
+        return { ...prepared, gitIdentity: readGitIdentity?.() };
     };
     // One original occurrence owns one setup reservation and review producer.
     // Multiple qualified children keep their own tuples, but cannot overwrite
     // that occurrence's pending setup or race the lazy owner construction.
     let preparation = Promise.resolve();
-    const prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation = (signal, cwd, environment) => {
-        const next = preparation.then(() => runWithRequesterSessionCurrentnessCheckpoint(() => prepare(signal, cwd, environment)));
+    const prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation = (...args) => {
+        const next = preparation.then(() => (() => prepare(...args))());
         preparation = next.then(() => undefined, () => undefined);
         return next;
     };

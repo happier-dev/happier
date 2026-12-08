@@ -1,4 +1,4 @@
-import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol';
+import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { apiSocket } from '@/sync/api/session/apiSocket';
@@ -15,7 +15,7 @@ type BootstrapRequestAuthority = Readonly<{
 
 export type PluginAccountCollectionContractBootstrapDependencies = Readonly<{
     captureRequestAuthority: (scope: ServerAccountScope) => Promise<BootstrapRequestAuthority>;
-    refreshAvailability: () => Promise<void>;
+    refreshAvailability: (pluginId: string) => Promise<void>;
 }>;
 
 export type EnsureActivePluginAccountCollectionContractInput = Readonly<{
@@ -26,6 +26,31 @@ export type EnsureActivePluginAccountCollectionContractInput = Readonly<{
     readAvailability: () => PluginAccountAvailabilityReader;
 }> & (Readonly<{ ref: PluginCollectionContractRefV1; collectionId?: never }>
     | Readonly<{ ref?: never; collectionId: string }>);
+
+const normalizedContractsByManifest = new WeakMap<object, ReturnType<typeof normalizePluginAccountCollectionContractsV1>>();
+const claimBodyByManifest = new WeakMap<object, string>();
+
+function readNormalizedManifestContracts(
+    pluginId: string,
+    manifest: Readonly<{ contributes: Readonly<{ accountCollections: Parameters<typeof normalizePluginAccountCollectionContractsV1>[0]['contributions'] }> }>,
+): ReturnType<typeof normalizePluginAccountCollectionContractsV1> {
+    const cached = normalizedContractsByManifest.get(manifest);
+    if (cached) return cached;
+    const normalized = normalizePluginAccountCollectionContractsV1({
+        pluginId,
+        contributions: manifest.contributes.accountCollections,
+    });
+    normalizedContractsByManifest.set(manifest, normalized);
+    return normalized;
+}
+
+function readSerializedClaimBody(manifest: object): string {
+    const cached = claimBodyByManifest.get(manifest);
+    if (cached !== undefined) return cached;
+    const serialized = JSON.stringify({ manifest });
+    claimBodyByManifest.set(manifest, serialized);
+    return serialized;
+}
 
 export function createPluginAccountCollectionContractBootstrap(
     dependencies: PluginAccountCollectionContractBootstrapDependencies,
@@ -42,15 +67,15 @@ export function createPluginAccountCollectionContractBootstrap(
     return async input => {
         if (!current(input)) return false;
         if (admitted(input)) return true;
-        const selected = input.readAvailability().readCurrentAccountExecution(input.pluginId);
+        const selected = await input.readAvailability().ensureCurrentAccountExecution(input.pluginId);
+        if (!current(input)) return false;
         if (selected.kind !== 'available' || selected.release !== null || selected.sourceCustody.kind !== 'bundled_first_party'
             || selected.sourceCustody.packagedRuntime.kind !== 'source_declaration') return false;
-        const contracts = normalizePluginAccountCollectionContractsV1({ pluginId: input.pluginId,
-            contributions: selected.manifest.contributes.accountCollections });
+        const contracts = readNormalizedManifestContracts(input.pluginId, selected.manifest);
         if (!contracts.some(ref => ref.collectionId === (input.ref?.collectionId ?? input.collectionId)
             && (!input.ref || (ref.schemaVersion === input.ref.schemaVersion
                 && ref.contractDigest === input.ref.contractDigest && ref.pluginId === input.ref.pluginId)))) return false;
-        const key = JSON.stringify([input.accountLifetime.scope.serverId, input.accountLifetime.scope.accountId, input.pluginId, selected.custodyId]);
+        const key = `${input.accountLifetime.scope.serverId}\0${input.accountLifetime.scope.accountId}\0${input.pluginId}\0${selected.custodyId}`;
         const incumbent = pending.get(key);
         let operation = incumbent?.lifetime === input.accountLifetime ? incumbent.promise : undefined;
         if (!operation) {
@@ -64,14 +89,14 @@ export function createPluginAccountCollectionContractBootstrap(
                     if (!input.accountLifetime.isCurrent() || selection.kind !== 'available' || selection.custodyId !== selected.custodyId) return false;
                     const response = await authority.request(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'], {
                         method: 'POST', headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ manifest: selected.manifest }), signal: controller.signal,
+                        body: readSerializedClaimBody(selected.manifest), signal: controller.signal,
                     });
                     if (!response.ok) return false;
                     const result = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.safeParse(await response.json());
                     if (!result.success || result.data.intent.pluginId !== input.pluginId || !input.accountLifetime.isCurrent()) return false;
                     // The server derives and publishes the writer. Only the incumbent
                     // sync refresh can make that result visible to Data admission.
-                    await dependencies.refreshAvailability();
+                    await dependencies.refreshAvailability(input.pluginId);
                     return input.accountLifetime.isCurrent();
                 } catch {
                     return false;
@@ -102,5 +127,5 @@ export const ensureActivePluginAccountCollectionContract = createPluginAccountCo
             activeRequest: (path, init) => apiSocket.request(path, init) });
         return { request: authority.request, release: authority.release };
     },
-    refreshAvailability: async () => { await sync.refreshPluginAccountAvailability(); },
+    refreshAvailability: async pluginId => { await sync.refreshPluginAccountAvailability([pluginId]); },
 });

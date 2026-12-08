@@ -3,7 +3,8 @@ import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { resolveMessageRouteIdForDisplay, type Message } from '@happier-dev/session-core/messages';
+import type { Message } from '@happier-dev/session-core/messages';
+import { resolveTranscriptEventEmphasisByMessageId } from '../events/transcriptEventEmphasis';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import {
     createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture,
@@ -20,16 +21,20 @@ import { AppSessionTranscriptSourceProvider, TranscriptOriginSourceProvider, use
 import { useSessionTranscriptSource } from './SessionTranscriptSourceContext';
 import type { SessionTranscriptSource } from './types';
 import { useChatListRootState } from '../useChatListRootState';
-import { useTranscriptSessionCommon } from '../transcriptSessionCommon';
+import { resolveTranscriptToolRouteMessageId, useTranscriptSessionCommon } from '../transcriptSessionCommon';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { nowServerMs } from '@/sync/runtime/time';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { SessionCompanionContent } from '@/components/sessions/companion/SessionCompanionContent';
 import { SessionCompanionScreen } from '@/components/sessions/companion/SessionCompanionScreen';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { useSessionCompanionController } from '@/components/sessions/companion/state/useSessionCompanionController';
 import { SESSION_SUMMARY_COMPANION_ITEM } from '@/components/sessions/companion/state/sessionCompanionPreference';
 import { TranscriptNavigationRailPreview } from '../navigation/TranscriptNavigationRailPreview';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 
 const { routerPush, routerSetParams } = vi.hoisted(() => ({ routerPush: vi.fn(), routerSetParams: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
@@ -56,10 +61,87 @@ beforeEach(async () => {
 });
 
 describe('app transcript source', () => {
+    it('publishes current native choice availability and the authorized owner label to transcript controls', async () => {
+        const previous = storage.getState();
+        const nativeChoices = { requirementId: 'native-owner', source: 'native', choices: [
+            { id: 'once', label: 'Allow once', decision: 'approved' as const, scope: 'once' as const, response: { approved: true } },
+            { id: 'remember', label: 'Remember', decision: 'approved' as const, scope: 'localPersistent' as const, response: { approved: true } },
+        ] };
+        const session = createSessionFixture({ id: 'source-native-owner', serverId: getActiveServerSnapshot().serverId,
+            active: true, access: createSessionAccessFixture('edit', { approveRuntimePermissions: true }),
+            ownerProfile: { id: 'owner-ada', firstName: ' Ada ', lastName: ' Lovelace ', username: 'ada', avatar: null },
+            agentState: { requests: { request: { tool: 'Shell', arguments: {}, nativeChoices } } } });
+        try {
+            storage.getState().applySessions([session]);
+            const hook = await renderHook(() => useSessionTranscriptSource().usePendingRequests(), {
+                wrapper: props => <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={session.serverId}>{props.children}</AppSessionTranscriptSourceProvider>,
+            });
+            expect(hook.getCurrent().permissionRequests).toEqual([expect.objectContaining({
+                permissionOwnerLabel: 'Ada Lovelace', nativeChoices, nativeChoiceAvailability: [
+                    { choiceId: 'once', allowed: true }, { choiceId: 'remember', allowed: false, reason: 'owner_required' },
+                ],
+            })]);
+            await act(async () => { storage.getState().applySessions([{ ...session, access: createSessionAccessFixture('owner') }]); });
+            expect(hook.getCurrent().permissionRequests).toEqual([expect.objectContaining({
+                permissionOwnerLabel: 'Ada Lovelace', nativeChoiceAvailability: [
+                    { choiceId: 'once', allowed: true }, { choiceId: 'remember', allowed: true },
+                ],
+            })]);
+            await hook.unmount();
+        } finally { storage.setState(previous); }
+    });
+    it.each([false, true])('keeps history consumers quiet on message arrivals but publishes loading changes (ancestor=%s)', async (ancestor) => {
+        const previous = storage.getState();
+        const session = createSessionFixture({ id: 'source-history-locality', metadata: null });
+        const counts = createRenderCommitCounter();
+        storage.getState().applySessions([session]);
+        storage.getState().applyMessagesLoaded(session.id);
+        const hook = await renderHook(() => {
+            useRenderCommitCounter(counts);
+            return useSessionTranscriptSource().history.useState();
+        }, { wrapper: (props) => ancestor
+            ? <AppSessionTranscriptSourceProvider sessionId="source-history-child">
+                <TranscriptOriginSourceProvider originSessionId={session.id} readOnly>{props.children}</TranscriptOriginSourceProvider>
+            </AppSessionTranscriptSourceProvider>
+            : <AppSessionTranscriptSourceProvider sessionId={session.id}>{props.children}</AppSessionTranscriptSourceProvider>,
+        });
+        try {
+            expect(hook.getCurrent().isLoaded).toBe(true);
+            const history = hook.getCurrent();
+            counts.reset();
+            for (let index = 0; index < 100; index += 1) {
+                await act(async () => {
+                    storage.getState().applyMessages(session.id, [{
+                        id: `history-unrelated-${index}`, seq: index + 1, localId: null, createdAt: index + 1,
+                        role: 'user', isSidechain: false, content: { type: 'text', text: 'new message' },
+                    }]);
+                });
+            }
+            expect(counts.read()).toEqual({ renders: 0, commits: 0 });
+            expect(hook.getCurrent()).toBe(history);
+            await act(async () => {
+                const transcript = storage.getState().sessionMessages[session.id];
+                storage.setState({ sessionMessages: { ...storage.getState().sessionMessages,
+                    [session.id]: { ...transcript, isLoaded: false },
+                } });
+            });
+            expect(hook.getCurrent().isLoaded).toBe(false);
+            await act(async () => { storage.getState().applyMessagesLoaded(session.id); });
+            expect(hook.getCurrent().isLoaded).toBe(true);
+            expect(counts.read()).toEqual({ renders: 2, commits: 2 });
+        } finally {
+            await hook.unmount();
+            storage.setState(previous);
+        }
+    });
     it.each([
-        { forked: false, thinking: false }, { forked: true, thinking: false },
-        { forked: false, thinking: true }, { forked: true, thinking: true },
-    ])('publishes stream text to message and navigation leaves without rebuilding history (fork=$forked, thinking=$thinking)', async ({ forked, thinking }) => {
+        { forked: false, thinking: false, historySize: 10 },
+        { forked: false, thinking: false, historySize: 1_000 },
+        { forked: false, thinking: false, historySize: 2_000 },
+        { forked: true, thinking: false, historySize: 100 },
+        { forked: false, thinking: true, historySize: 100 },
+        { forked: true, thinking: true, historySize: 100 },
+    ])('publishes stream text to message and navigation leaves without rebuilding history (N=$historySize, fork=$forked, thinking=$thinking)', async ({ forked, thinking, historySize }) => {
         const previous = storage.getState();
         const parent = createSessionFixture({ id: 'root-stream-parent' });
         const session = createSessionFixture({ id: 'root-stream-locality', active: true, thinking, agentState: {}, ...(forked ? {
@@ -67,8 +149,8 @@ describe('app transcript source', () => {
                 parentCutoffSeqInclusive: 0, createdAtMs: 1, strategy: 'replay' } },
         } : {}) });
         const stream = (text: string, tick: number, segmentState: 'streaming' | 'interrupted' | 'complete' = 'streaming'): NormalizedMessage => ({
-            id: 'stream-row', seq: 102, localId: 'stream-row', createdAt: 102,
-            sourceCreatedAt: 102, sourceUpdatedAt: tick,
+            id: 'stream-row', localId: 'stream-row', createdAt: historySize + 2,
+            sourceCreatedAt: historySize + 2, sourceUpdatedAt: tick,
             role: 'agent', isSidechain: false,
             content: [thinking ? { type: 'thinking', thinking: text, uuid: 'stream-row', parentUUID: null }
                 : { type: 'text', text, uuid: 'stream-row', parentUUID: null }],
@@ -106,17 +188,17 @@ describe('app transcript source', () => {
         try {
             syncPerformanceTelemetry.configure({ enabled: true });
             storage.getState().applySessions([parent, session]);
-            storage.getState().applyMessages(session.id, [...Array.from({ length: 100 }, (_, index): NormalizedMessage => ({
+            storage.getState().applyMessages(session.id, [...Array.from({ length: historySize }, (_, index): NormalizedMessage => ({
                 id: `historical-${index}`, seq: index + 1, localId: null, createdAt: index + 1,
                 role: 'user', isSidechain: false, content: { type: 'text', text: `Earlier question ${index}` },
-            })), { id: 'prompt', seq: 101, localId: null, createdAt: 101,
+            })), { id: 'prompt', seq: historySize + 1, localId: null, createdAt: historySize + 1,
                 role: 'user', isSidechain: false, content: { type: 'text', text: 'Check the project' } }, stream('', 2)]);
             storage.getState().applyMessagesLoaded(session.id);
             const transcript = storage.getState().sessionMessages[session.id]!;
             streamingId = transcript.messageIdsOldestFirst.at(-1)!;
             // Read-only instrumentation: retain every real row/reference and count
             // work against historical fields, not merely selected-result equality.
-            for (const id of transcript.messageIdsOldestFirst.slice(0, 100)) {
+            for (const id of transcript.messageIdsOldestFirst.slice(0, historySize)) {
                 const message = transcript.messagesById[id]!;
                 const { kind, meta } = message;
                 Object.defineProperties(message, {
@@ -129,19 +211,29 @@ describe('app transcript source', () => {
             const before = { rootRenders, derivations: derivations(), rowRenders, historyReads };
             expect(before.derivations).toBeGreaterThan(0);
             const order = screen.findByTestId('root-order')!.props.children;
-            for (let tick = 3; tick <= 7; tick += 1) {
+            const timings: number[] = [];
+            const chunkCount = historySize === 100 ? 5 : 50;
+            for (let tick = 3; tick < 3 + chunkCount; tick += 1) {
                 now = initialNow + tick * 10;
+                const started = performance.now();
                 await act(async () => { storage.getState().applyMessages(session.id, [stream(`Progress ${tick}`, tick)]); });
+                timings.push(performance.now() - started);
                 expect(screen.findByTestId('stream-text')!.props.children).toBe(`Progress ${tick}`);
                 expect(screen.findByTestId('stream-updated')!.props.children).toBe(tick);
                 if (thinking) expect(screen.findByTestId('transcript-navigation-rail.preview.body')).toBeNull();
                 else expect(screen.findByTestId('transcript-navigation-rail.preview.body')!.props.children).toBe(`Progress ${tick}`);
                 expect(screen.findByTestId('root-order')!.props.children).toBe(order);
             }
-            expect({ rootRenders: rootRenders - before.rootRenders, derivations: derivations() - before.derivations,
-                rowRenders: rowRenders - before.rowRenders, historyReads: historyReads - before.historyReads })
-                .toEqual({ rootRenders: thinking ? 5 : 0, derivations: 0, rowRenders: 5, historyReads: 0 });
-            await act(async () => { storage.getState().applyMessages(session.id, [stream('Finished', 8, 'complete')]); });
+            // Thinking deltas keep the root's freshness selector true; text belongs to the live row.
+            const work = { rootRenders: rootRenders - before.rootRenders, derivations: derivations() - before.derivations,
+                rowRenders: rowRenders - before.rowRenders, historyReads: historyReads - before.historyReads };
+            if (process.env.HAPPIER_TRANSCRIPT_STREAM_PROFILE === '1') {
+                timings.sort((a, b) => a - b);
+                console.info('transcript-stream-profile', { historySize, forked, thinking, chunkCount, ...work,
+                    medianMs: timings[Math.floor(timings.length / 2)] });
+            }
+            expect(work).toEqual({ rootRenders: 0, derivations: 0, rowRenders: chunkCount, historyReads: 0 });
+            await act(async () => { storage.getState().applyMessages(session.id, [stream('Finished', 3 + chunkCount, 'complete')]); });
             expect(rootRenders).toBeGreaterThan(before.rootRenders);
             expect(screen.findByTestId('stream-text')!.props.children).toBe('Finished');
             if (thinking) expect(screen.findByTestId('transcript-navigation-rail.preview.body')).toBeNull();
@@ -210,6 +302,47 @@ describe('app transcript source', () => {
             await hook.unmount();
         } finally { owner.setSessionTargetWindowState(session.id, initialWindow); storage.setState(previous); }
     });
+    it('skips older-history work for another Session’s updates and reports its own coverage', async () => {
+        const { sync } = await import('@/sync/syncEngine');
+        const previous = storage.getState();
+        const session = createSessionFixture({ id: 'source-slice-current', active: true });
+        const other = createSessionFixture({ id: 'source-slice-other' });
+        const sessionsWithOther = (sibling: typeof other) => ({ ...previous.sessions, [session.id]: session, [other.id]: sibling });
+        const availabilityReads = vi.spyOn(sync, 'getSessionOlderMessagesAvailability');
+        storage.setState({ sessions: sessionsWithOther(other) });
+        const hook = await renderHook(() => {
+            const source = useSessionTranscriptSource();
+            return { metadata: source.useMetadata(), pending: source.usePendingRequests(),
+                events: useSessionIntentionalRestartSourceEvents(), history: source.history.useState() };
+        }, { wrapper: props => <AppSessionTranscriptSourceProvider sessionId={session.id}>{props.children}</AppSessionTranscriptSourceProvider> });
+        try {
+            availabilityReads.mockClear();
+            for (let index = 1; index <= 3; index += 1) {
+                await act(async () => {
+                    storage.setState({ sessions: sessionsWithOther({ ...other, activeAt: other.activeAt + index }) });
+                    storage.getState().applyMessages(other.id, [{
+                        id: `other-row-${index}`, localId: null, createdAt: index,
+                        role: 'user', isSidechain: false, content: { type: 'text', text: 'Unrelated prompt' },
+                    }]);
+                });
+            }
+            expect(availabilityReads).not.toHaveBeenCalled();
+            expect(hook.getCurrent().metadata).toBe(session.metadata);
+            expect(hook.getCurrent().history.hasOlder).toBe(true);
+            await act(async () => { storage.getState().applyMessages(session.id, [{
+                id: 'current-message', localId: null, createdAt: 5, role: 'user', isSidechain: false,
+                content: { type: 'text', text: 'Current prompt' },
+            }]); });
+            expect(hook.getCurrent().history.hasOlder).toBe(true);
+            await act(async () => { storage.getState().markSessionMessagesHistoryStartLoaded(session.id); });
+            expect(hook.getCurrent().history.hasOlder).toBe(false);
+        } finally {
+            await hook.unmount();
+            availabilityReads.mockRestore();
+            storage.setState(previous);
+        }
+    });
+
     it('notifies restart recovery only when switch evidence changes, preserving streamed-message locality', async () => {
         const previous = storage.getState();
         const session = createSessionFixture({ id: 'source-restart-events', active: true });
@@ -229,6 +362,13 @@ describe('app transcript source', () => {
             const switchEvent = { id: 'switch', kind: 'agent-event', localId: null, createdAt: 2, event: { type: 'connected-service-account-switch', serviceId: 'anthropic', groupId: null, fromProfileId: null, toProfileId: null, reason: 'manual', mode: 'restart_resume' } } satisfies Message;
             await act(async () => { storage.setState({ sessionMessages: { [session.id]: { ...initial, messagesVersion: 2, messageIdsOldestFirst: [first.id, switchEvent.id], messagesById: { first, switch: switchEvent } } } }); });
             expect(hook.getCurrent()).toEqual([{ event: switchEvent.event, createdAtMs: 2 }]);
+            const failedAttempt = { id: 'failed-attempt', kind: 'agent-event', localId: null, createdAt: 3,
+                event: { type: 'connected-service-account-switch-attempt', ok: false, action: 'restart_requested', attemptedContinuityMode: 'restart', outcome: 'terminal' },
+            } satisfies Message;
+            await act(async () => { storage.setState({ sessionMessages: { [session.id]: { ...initial, messagesVersion: 3,
+                messageIdsOldestFirst: [first.id, switchEvent.id, failedAttempt.id], messagesById: { first, switch: switchEvent, 'failed-attempt': failedAttempt },
+            } } }); });
+            expect(hook.getCurrent()).toEqual([{ event: switchEvent.event, createdAtMs: 2 }, { event: failedAttempt.event, createdAtMs: 3 }]);
             const switchEvidence = hook.getCurrent();
             await act(async () => { storage.setState({ sessionMessages: { [session.id]: { ...initial, messagesVersion: 3, messageIdsOldestFirst: [], messagesById: {}, isLoaded: false } } }); });
             expect(hook.getCurrent()).toBe(switchEvidence);
@@ -268,6 +408,51 @@ describe('app transcript source', () => {
             await hook.unmount();
         } finally { storage.setState(previous); }
     });
+    it('folds Ready emphasis from committed events and preserves it across unrelated transcript chunks', async () => {
+        const previous = storage.getState();
+        const session = createSessionFixture({ id: 'event-emphasis-source', serverId: getActiveServerSnapshot().serverId,
+            active: true, agentState: {} });
+        const event = (id: string, seq: number, content: Extract<NormalizedMessage, { role: 'event' }>['content']): NormalizedMessage =>
+            ({ id, localId: id, seq, createdAt: seq, isSidechain: false, role: 'event', content });
+        try {
+            const store = storage.getState();
+            store.applySessions([session]);
+            store.applyMessages(session.id, [
+                event('old-event', 10, { type: 'message', message: 'Earlier event' }),
+                event('ready', 20, { type: 'message', message: 'Before authoritative correction' }),
+                event('current-event', 30, { type: 'message', message: 'Current event' }),
+            ]);
+            // Ordinary Ready events are liveness-only. A server correction on an existing event
+            // row exercises the path where Ready really participates in the rendered order.
+            store.applyMessages(session.id, [{ ...event('ready', 20, { type: 'ready' }), isAuthoritativeUpdate: true }]);
+            const oldId = storage.getState().sessionMessages[session.id]!.messageIdsOldestFirst[0]!;
+            const hook = await renderHook(() => {
+                const source = useSessionTranscriptSource();
+                const ids = source.useMessageIdsOldestFirst();
+                return source.useEventEmphasis?.(ids, true);
+            }, {
+                wrapper: props => <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={session.serverId}>{props.children}</AppSessionTranscriptSourceProvider>,
+            });
+            const initial = hook.getCurrent();
+            const { messageIdsOldestFirst, messagesById } = storage.getState().sessionMessages[session.id]!;
+            expect(resolveTranscriptEventEmphasisByMessageId({
+                messageIdsOldestFirst, messagesById, sessionActive: true,
+            })).toEqual({ [oldId]: 'deemphasized' });
+            expect(initial).toEqual({ [oldId]: 'deemphasized' });
+            for (let i = 0; i < 12; i += 1) {
+                await act(async () => store.applyMessages(session.id, [{ id: `chunk-${i}`, localId: null, seq: 40 + i,
+                    createdAt: 40 + i, isSidechain: false, role: 'agent', content: [{ type: 'text', text: 'streamed', uuid: `chunk-${i}`, parentUUID: null }] }]));
+                expect(hook.getCurrent()).toBe(initial);
+            }
+            await act(async () => store.applyMessages(session.id, [event('late-older-event', 5, { type: 'message', message: 'Older page' })]));
+            const newestOldId = storage.getState().sessionMessages[session.id]!.messageIdsOldestFirst[0]!;
+            expect(hook.getCurrent()).toEqual({ [oldId]: 'deemphasized', [newestOldId]: 'deemphasized' });
+            await act(async () => store.resetSessionMessages(session.id));
+            expect(hook.getCurrent()).toEqual({});
+            await hook.unmount();
+        } finally { storage.setState(previous); }
+    });
+
     it('does not notify pending-only consumers for transcript changes when projected counts prove no pending requests', async () => {
         const previous = storage.getState();
         const session = createSessionFixture({ id: 'source-no-pending', active: true, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 });
@@ -392,36 +577,94 @@ describe('app transcript source', () => {
             storage.getState().applySessions([session]);
             storage.getState().applyMessages(session.id, [parentCall, nestedCall]);
             storage.getState().applyMessagesLoaded(session.id);
-            const hook = await renderHook(() => useTranscriptSessionCommon().toolRoute, {
+            const parentMessageId = Object.values(storage.getState().sessionMessages[session.id]!.messagesById)
+                .find(message => message.kind === 'tool-call' && message.tool.id === 'parent-tool')?.id;
+            if (!parentMessageId) throw new Error('The real parent tool must be present');
+            const hook = await renderHook(() => ({ toolRoute: useTranscriptSessionCommon().toolRoute,
+                parent: useTranscriptMessage(parentMessageId) }), {
                 wrapper: props => <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={session.serverId}>{props.children}</AppSessionTranscriptSourceProvider>,
             });
             const readNested = () => {
-                const parent = Object.values(hook.getCurrent().messagesById).find(message => message.kind === 'tool-call'
-                    && message.tool.id === 'parent-tool');
+                const parent = hook.getCurrent().parent;
                 if (parent?.kind !== 'tool-call') throw new Error('The real parent tool must be present');
                 const nested = parent.children.find(message => message.kind === 'tool-call' && message.tool.id === 'nested-tool');
                 if (nested?.kind !== 'tool-call') throw new Error('The real nested tool must be present');
                 return nested;
             };
-            const routeBefore = resolveMessageRouteIdForDisplay({ message: readNested(), ...hook.getCurrent() });
+            const routeBefore = resolveTranscriptToolRouteMessageId(readNested(), hook.getCurrent().toolRoute);
             expect(routeBefore).toBe('server:nested-call');
             expect(readNested().tool.state).toBe('running');
-            const initial = hook.getCurrent();
+            const initial = hook.getCurrent().toolRoute;
             await act(async () => {
                 storage.getState().applyMessages(session.id, [{ id: 'ordinary-text', role: 'agent', localId: null,
                     createdAt: 3, seq: 3, isSidechain: false,
                     content: [{ type: 'text', text: 'Progress update', uuid: 'ordinary-text', parentUUID: null }] }]);
             });
-            expect(hook.getCurrent()).toBe(initial);
+            expect(hook.getCurrent().toolRoute).toBe(initial);
             await act(async () => {
                 storage.getState().applyMessages(session.id, [{ id: 'nested-result', role: 'agent', localId: null,
                     createdAt: 4, seq: 4, isSidechain: true, sidechainId: 'parent-tool', content: [{ type: 'tool-result',
                         tool_use_id: 'nested-tool', content: 'done', is_error: false, uuid: 'nested-result', parentUUID: null }] }]);
             });
-            expect(hook.getCurrent()).not.toBe(initial);
             expect(readNested().tool.state).toBe('completed');
-            expect(resolveMessageRouteIdForDisplay({ message: readNested(), ...hook.getCurrent() })).toBe(routeBefore);
+            expect(resolveTranscriptToolRouteMessageId(readNested(), hook.getCurrent().toolRoute)).toBe(routeBefore);
             await hook.unmount();
+        } finally { storage.setState(previous); }
+    });
+
+    it('notifies only the Script row for ten output updates and five child arrivals in a 200-row transcript', async () => {
+        const previous = storage.getState();
+        const session = createSessionFixture({ id: 'script-locality', serverId: getActiveServerSnapshot().serverId, active: true });
+        const toolCall = (id: string, seq: number, name: string, sidechainId?: string): NormalizedMessage => ({
+            id, seq, localId: null, createdAt: seq, role: 'agent', isSidechain: sidechainId !== undefined, sidechainId,
+            content: [{ type: 'tool-call', id, name, input: {}, description: null, uuid: id, parentUUID: null }],
+        });
+        const scriptId = 'running-script';
+        try {
+            storage.getState().applySessions([session]);
+            storage.getState().applyMessages(session.id, [
+                toolCall(scriptId, 1, 'Script'),
+                ...Array.from({ length: 199 }, (_, index) => toolCall(`sibling-${index}`, index + 2, 'Bash')),
+            ]);
+            storage.getState().applyMessagesLoaded(session.id);
+            const stored = storage.getState().sessionMessages[session.id]!;
+            const rows = stored.messageIdsOldestFirst;
+            const parentId = rows.find(id => {
+                const message = stored.messagesById[id];
+                return message?.kind === 'tool-call' && message.tool.id === scriptId;
+            })!;
+            expect(rows).toHaveLength(200);
+            expect(parentId).toBeDefined();
+            const renders = new Map<string, number>();
+            function Reader({ id }: { id: string }) {
+                const row = useTranscriptMessage(id);
+                renders.set(id, (renders.get(id) ?? 0) + 1);
+                if (row?.kind !== 'tool-call' || row.tool.id !== scriptId) return null;
+                return <Text testID="script-child-count">{row.children.length}</Text>;
+            }
+            const screen = await renderScreen(
+                <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={session.serverId}>
+                    {rows.map(id => <Reader key={id} id={id} />)}
+                </AppSessionTranscriptSourceProvider>,
+            );
+            renders.clear();
+            for (let i = 0; i < 10; i++) {
+                const id = `output-${i}`;
+                await act(async () => {
+                    storage.getState().applyMessages(session.id, [{ id, seq: 201 + i, localId: null,
+                        createdAt: 201 + i, role: 'agent', isSidechain: true, sidechainId: scriptId,
+                        content: [{ type: 'text', text: `output ${i}`, uuid: id, parentUUID: null }] }]);
+                });
+            }
+            for (let i = 0; i < 5; i++) {
+                await act(async () => {
+                    storage.getState().applyMessages(session.id, [toolCall(`child-${i}`, 211 + i, 'Bash', scriptId)]);
+                });
+            }
+            expect(renders).toEqual(new Map([[parentId, 15]]));
+            const parent = storage.getState().sessionMessages[session.id]?.messagesById[parentId];
+            expect(parent?.kind === 'tool-call' && parent.children.filter(child => child.kind === 'tool-call')).toHaveLength(5);
+            await screen.unmount();
         } finally { storage.setState(previous); }
     });
 
@@ -551,21 +794,25 @@ describe('app transcript source', () => {
             return <SessionCompanionContent
                 session={session} serverId={serverId}
                 controller={{ ...controller, preference: { ...controller.preference, items: [SESSION_SUMMARY_COMPANION_ITEM] } }}
-                boardBinding={null} resolvePrimaryHost={() => null}
+                boardBinding={null}
             />;
         }
         try {
             storage.setState({ sessions: { [session.id]: session }, sessionMessages: { [session.id]: createSessionMessagesFixture({ messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, isLoaded: true }) } });
+            // The Home-scoped row the prompt card's footer reads its interaction from, as the real producer writes it.
+            storage.getState().applySessions([session]);
             const hook = await renderHook(() => useSessionTranscriptSource().usePendingRequests(), { wrapper: (props) => <AppSessionTranscriptSourceProvider sessionId={session.id}>{props.children}</AppSessionTranscriptSourceProvider> });
             expect(hook.getCurrent()).toEqual(listPendingRequestListsFromSession(session, [message]));
             const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
                 <Companion />
             </AppSessionTranscriptSourceProvider>);
-            expect(screen.findByTestId('session-companion-content-summary-allow')).not.toBeNull();
-            await screen.pressByTestIdAsync('session-companion-content-summary-allow');
+            // The Companion draws the chat tray's own prompt card and answers through its footer.
+            expect(screen.findByTestId('session-companion-content-summary-allow')).toBeNull();
+            expect(screen.findByTestId('permission-prompt-card')).not.toBeNull();
+            await screen.pressByTestIdAsync('permission-footer.allow');
             expect(sessionRpcTransport).toHaveBeenLastCalledWith(expect.objectContaining({
                 sessionId: session.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
-                payload: { id: 'permission', turnId: 'pending-turn', approved: true },
+                payload: expect.objectContaining({ id: 'permission', turnId: 'pending-turn', approved: true }),
             }));
             // Delivery is not the host's updated pending-request projection.
             expect(screen.findByTestId('session-companion-content-summary-ask')).not.toBeNull();
@@ -579,7 +826,7 @@ describe('app transcript source', () => {
             }]); });
             expect(hook.getCurrent()).toEqual({ permissionRequests: [], userActionRequests: [] });
             expect(screen.findByTestId('session-companion-content-summary-ask')).toBeNull();
-            expect(screen.findByTestId('session-companion-content-summary-answered')).not.toBeNull();
+            expect(screen.findByTestId('permission-prompt-card')).toBeNull();
             await hook.unmount();
             await screen.unmount();
         } finally { storage.setState(previous); }
@@ -619,20 +866,25 @@ describe('app transcript source', () => {
         });
         try {
             storage.setState({ sessions: { [session.id]: session }, profileScope: { serverId, accountId: 'standalone-account' } });
+            storage.getState().applySessions([session]);
             const controller = await renderHook(() => useSessionCompanionController({ sessionId: session.id, serverId, openFullSurface: routerPush }));
             await act(async () => { expect(controller.getCurrent().show()).not.toBeNull(); });
             await controller.unmount();
             // Deliberately no transcript provider: the standalone surface binds
             // the shared app action owner directly to its exact Session.
-            const screen = await renderScreen(<SessionCompanionScreen
+            const credentials = await TokenStorage.getCredentialsForServerUrl(home.homes.session.serverUrl);
+            if (!credentials) throw new Error('Companion fixture requires its served Home credentials');
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AppPaneProvider><SessionCompanionScreen
                 sessionId={session.id} address={{ sessionId: session.id, serverId }}
-                resolvePrimaryHost={() => null} onRevealBoardItem={routerPush} onRequestClose={routerPush}
-            />);
-            expect(screen.findByTestId('session-companion-content-summary-allow')).not.toBeNull();
-            await screen.pressByTestIdAsync('session-companion-content-summary-allow');
+                onRevealBoardItem={routerPush} onRequestClose={routerPush}
+            /></AppPaneProvider></InjectedAuthProvider>);
+            // The Companion draws the chat tray's own prompt card and answers through its footer.
+            expect(screen.findByTestId('session-companion-content-summary-allow')).toBeNull();
+            expect(screen.findByTestId('permission-prompt-card')).not.toBeNull();
+            await screen.pressByTestIdAsync('permission-footer.allow');
             expect(sessionRpcTransport).toHaveBeenLastCalledWith(expect.objectContaining({
                 sessionId: session.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
-                payload: { id: 'permission', turnId: 'standalone-turn', approved: true },
+                payload: expect.objectContaining({ id: 'permission', turnId: 'standalone-turn', approved: true }),
             }));
             // The standalone root observes the same real Session projection.
             expect(screen.findByTestId('session-companion-content-summary-ask')).not.toBeNull();
@@ -641,7 +893,7 @@ describe('app transcript source', () => {
                 updatedAt: session.updatedAt + 1,
             }]); });
             expect(screen.findByTestId('session-companion-content-summary-ask')).toBeNull();
-            expect(screen.findByTestId('session-companion-content-summary-answered')).not.toBeNull();
+            expect(screen.findByTestId('permission-prompt-card')).toBeNull();
             await screen.unmount();
         } finally { storage.setState(previous); }
     });

@@ -1,73 +1,161 @@
+import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
+import { triageTaskWriteInvocationFailureV1 } from '../actions/taskWriteFailure.js';
 
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type PluginActionInputById, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import {
   projectTriageDisplayTextV1,
   type TriageConfiguredSourceInstanceV1, type TriageEntryRefV1, type TriageEntryStateV1,
   type TriageGetInputV1, type TriageGetResultV1, type TriageScanInputV1, type TriageScanResultV1,
-  type TriageSourceEntryLocalRefV1, type TriageSourceInstanceDraftV1, type TriageTaskFieldsV1,
+  type TriageSourceEntryLocalRefV1, type TriageTaskFieldsV1,
   type TriageTaskCreateInputV1, type TriageTaskEditInputV1, type TriageTaskTransitionInputV1,
   type TriageTaskWriteResultV1, type TriageSourceLinkSessionInputV1, type TriageSourceLinkSessionResultV1,
-  type TriageSourceReadSessionLinksInputV1, type TriageSourceReadSessionLinksResultV1,
+  type TriageSourceReadSessionLinksInputV1, type TriageSourceReadSessionLinksResultV1, type TriageSourceSessionLinksSliceV1,
 } from '@happier-dev/triage-protocol/v1';
 
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, isInternalTaskReferenceV1 } from './identity.js';
+import { INTERNAL_TASK_SOURCE_V1, INTERNAL_TASK_SOURCE_LABEL_V1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from './identity.js';
 export { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from './identity.js';
+import { isInternalTaskConfiguredInstanceV1 } from './configuration.js';
+import type { InternalTaskDetailDataV1 } from './detailData.js';
+import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from './failure.js';
+export { INTERNAL_TASK_DRAFT_V1, isInternalTaskConfiguredInstanceV1 } from './configuration.js';
 
-/** This adapter owns the built-in source, never the Account todo model or CAS. */
-export const INTERNAL_TASK_DRAFT_V1 = {
-  v: 1, binding: { purpose: 'tasks', source: 'accountData' }, localInstanceKey: 'personal', keyStability: 'stable',
-  configuration: { v: 1, token: 'happier-tasks-v1' }, locator: { v: 1, displayLabel: 'Happier tasks' },
-} as const satisfies TriageSourceInstanceDraftV1;
-
-type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>;
+export type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>;
+type TaskRead = Extract<PluginActionResultById['tasks.internal.read'], { status: 'applied' | 'refused' }>;
 type Task = TaskList['todos'][number];
 type TaskFields = PluginActionInputById['tasks.internal.edit']['fields'];
-const UNAVAILABLE = { class: 'transient', code: 'accountDataUnavailable' } as const;
+type TaskReadContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
+const UNAVAILABLE = INTERNAL_TASK_DATA_UNAVAILABLE_V1;
 const INVALID_ADDRESS = { class: 'unsupportedContract', code: 'invalidTaskAddress' } as const;
 
-export const INTERNAL_TASK_STATES_V1 = ['backlog', 'unstarted', 'started', 'completed', 'canceled'] as const;
-export function internalTaskStateV1(state: Task['state']): TriageEntryStateV1 {
-  return state === 'completed' || state === 'canceled'
-    ? { presentation: state === 'completed' ? 'resolved' : 'closed', nativeLabel: state === 'completed' ? 'Completed' : 'Canceled', completionReason: state }
-    : { presentation: 'active', stage: state, nativeLabel: state === 'backlog' ? 'Backlog' : state === 'started' ? 'Started' : 'Unstarted' };
+export const INTERNAL_TASK_SORT_FIELDS_V1 = Object.freeze(['updated', 'created', 'status', 'due'] as const);
+/** Fields this adapter maps to internal task writes; the contribution advertises this same subset. */
+export const INTERNAL_TASK_EDIT_FIELDS_V1 = Object.freeze(['title', 'body', 'assigneeIds', 'labelIds', 'dueDate', 'parent', 'blockedBy'] as const);
+type InternalTaskStatePresentation = TriageEntryStateV1 & Readonly<{ nativeLabel: string }>;
+const TASK_STATE_PRESENTATION = {
+  backlog: { presentation: 'active', stage: 'backlog', nativeLabel: 'Backlog' },
+  unstarted: { presentation: 'active', stage: 'unstarted', nativeLabel: 'To do' },
+  started: { presentation: 'active', stage: 'started', nativeLabel: 'In progress' },
+  ready_for_review: { presentation: 'active', stage: 'started', nativeLabel: 'Ready for review' },
+  completed: { presentation: 'resolved', completionReason: 'completed', nativeLabel: 'Done' },
+  canceled: { presentation: 'closed', completionReason: 'canceled', nativeLabel: 'Canceled' },
+} as const satisfies Record<Task['state'], InternalTaskStatePresentation>;
+export const INTERNAL_TASK_STATES_V1 = Object.keys(TASK_STATE_PRESENTATION) as (keyof typeof TASK_STATE_PRESENTATION)[];
+export function internalTaskStateV1(state: Task['state']): InternalTaskStatePresentation {
+  return TASK_STATE_PRESENTATION[state];
 }
 
-function taskRef(id: string): TriageEntryRefV1 { return { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id) }; }
-export function isInternalTaskConfiguredInstanceV1(instance: TriageConfiguredSourceInstanceV1): boolean {
-  return instance.instance.source.pluginId === INTERNAL_TASK_SOURCE_V1.pluginId && instance.instance.source.localId === INTERNAL_TASK_SOURCE_V1.localId
-    && instance.binding.purpose === INTERNAL_TASK_DRAFT_V1.binding.purpose && 'source' in instance.binding && instance.binding.source === 'accountData'
-    && instance.localInstanceKey === INTERNAL_TASK_DRAFT_V1.localInstanceKey && instance.configuration.token === INTERNAL_TASK_DRAFT_V1.configuration.token;
+function ownerOf(task: Task, list: Pick<TaskList, 'scope'>): string { return task.ownerAccountId ?? list.scope.accountId; }
+function personAssigneeOf(task: Task): string | undefined {
+  return task.assignee === undefined ? task.owner : task.assignee.kind === 'person' ? task.assignee.accountId : undefined;
 }
-function admitsRef(ref: TriageSourceEntryLocalRefV1): boolean { return ref.kindId === 'task' && ref.collisionScope === 'personal'; }
+function taskKey(id: string, ownerAccountId: string): string { return JSON.stringify([ownerAccountId, id]); }
+function taskRef(id: string, ownerAccountId: string, viewerAccountId: string): TriageEntryRefV1 {
+  return { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, ownerAccountId === viewerAccountId ? undefined : ownerAccountId) };
+}
+function blockerRef(blocker: NonNullable<Task['blockedBy']>[number], ownerAccountId: string, viewerAccountId: string): TriageEntryRefV1 {
+  if (typeof blocker === 'string') return taskRef(blocker, ownerAccountId, viewerAccountId);
+  // Stored personal references, like bare ids, were authored in the task owner's Account.
+  return isInternalTaskReferenceV1(blocker) && blocker.collisionScope === 'personal'
+    ? taskRef(blocker.entryId, ownerAccountId, viewerAccountId) : blocker;
+}
+function admitsRef(ref: TriageSourceEntryLocalRefV1): boolean { return internalTaskOwnerAccountIdV1(ref, '') !== null; }
 
 function taskDueDate(task: Task): string | null {
   return task.dueAt === undefined ? null : new Date(task.dueAt).toISOString();
 }
 
-async function readTasks(context: TriageDataActionContext): Promise<TaskList | null> {
+const inFlightTaskListReads = new WeakMap<object, Promise<TaskList | null>>();
+const passTaskListReads = new WeakMap<object, Promise<TaskList | null>>();
+
+async function executeTaskList(context: TaskReadContext, input: PluginActionInputById['tasks.internal.list']): Promise<TaskList | null> {
   try {
-    const result = await context.services.actions.execute('tasks.internal.list', {}, { signal: context.signal });
+    const result = await context.services.actions.execute('tasks.internal.list', input, { signal: context.signal });
     return !isPluginActionApprovalRequestCreated(result) && result.status === 'ok' ? result : null;
-  } catch (error) { if (context.signal.aborted) throw error; return null; }
+  } catch (error) { if (context.signal.aborted || isPluginError(error)) throw error; return null; }
 }
 
-function observation(task: Task, list: TaskList,
-  children: readonly Task[] = list.todos.filter(candidate => candidate.parentId === task.id),
+async function readTasks(context: TaskReadContext, input: PluginActionInputById['tasks.internal.list'] = {}): Promise<TaskList | null> {
+  if (Object.keys(input).length > 0) return executeTaskList(context, input);
+  const passRead = passTaskListReads.get(context);
+  if (passRead !== undefined) return passRead;
+  const inFlight = inFlightTaskListReads.get(context);
+  if (inFlight !== undefined) return inFlight;
+  const read = executeTaskList(context, input).finally(() => {
+    if (inFlightTaskListReads.get(context) === read) inFlightTaskListReads.delete(context);
+  });
+  inFlightTaskListReads.set(context, read);
+  return read;
+}
+export { readTasks as readInternalTaskList };
+
+/**
+ * Shares one admitted `tasks.internal.list` inventory read across all readers
+ * participating in the same pass `context` (e.g. `listEntries`, `sourceSessionRelations`,
+ * and `workItems/runtime`), without any TTL cache or cross-pass retention.
+ */
+export function readPassInternalTaskList(context: TaskReadContext): Promise<TaskList | null> {
+  let read = passTaskListReads.get(context);
+  if (read === undefined) {
+    read = readTasks(context);
+    passTaskListReads.set(context, read);
+  }
+  return read;
+}
+
+async function readTask(localRef: TriageSourceEntryLocalRefV1, context: TaskReadContext): Promise<TaskRead | null> {
+  try {
+    const ownerAccountId = localRef.collisionScope === 'personal' ? undefined : internalTaskOwnerAccountIdV1(localRef, '')!;
+    const result = await context.services.actions.execute('tasks.internal.read', { taskId: localRef.entryId,
+      ...(ownerAccountId === undefined ? {} : { ownerAccountId }) }, { signal: context.signal });
+    return !isPluginActionApprovalRequestCreated(result) && (result.status === 'applied' || result.status === 'refused') ? result : null;
+  } catch (error) { if (context.signal.aborted || isPluginError(error)) throw error; return null; }
+}
+
+/** All projections join owner-relative parent ids; unreadable siblings leave membership unknown. */
+function indexChildren(list: TaskList, parents: readonly Task[]): ReadonlyMap<string, readonly Task[]> {
+  const unavailableOwners = new Set(list.unavailableTasks?.map(task => task.ownerAccountId));
+  const childrenByParent = new Map<string, Task[]>(parents
+    .filter(task => !unavailableOwners.has(ownerOf(task, list)))
+    .map(task => [taskKey(task.id, ownerOf(task, list)), []]));
+  if (parents.length > 0) for (const task of list.todos) {
+    const parentId = task.parentId;
+    if (parentId !== undefined) childrenByParent.get(taskKey(parentId, ownerOf(task, list)))?.push(task);
+  }
+  return childrenByParent;
+}
+
+function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: readonly Task[],
 ): Extract<TriageGetResultV1, { kind: 'present' }> {
   const title = projectTriageDisplayTextV1(task.title);
   const dueDate = taskDueDate(task);
+  const ownerAccountId = ownerOf(task, list);
+  const assignee = personAssigneeOf(task);
+  const assigneeName = assignee === ownerAccountId ? task.ownerDisplayName ?? undefined : assignee;
+  const assigneeLabel = assignee === undefined && task.assignee === undefined ? null
+    : assigneeName === undefined ? undefined : projectTriageDisplayTextV1(assigneeName).value || undefined;
+  const ref = (id: string) => taskRef(id, ownerAccountId, list.scope.accountId);
   return {
-    kind: 'present', localRef: internalTaskLocalRefV1(task.id), locator: { v: 1, displayPath: title.value || task.id, routingToken: task.id },
-    snapshot: { v: 1, title: title.value || task.id, scopeLabel: 'Personal', scopeDisplayName: 'Happier',
+    kind: 'present', localRef: internalTaskLocalRefV1(task.id, ownerAccountId === list.scope.accountId ? undefined : ownerAccountId),
+    locator: { v: 1, displayPath: title.value || task.id, routingToken: task.id },
+    snapshot: { v: 1, title: title.value || task.id, scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1,
+      scopeUnitId: ownerAccountId === list.scope.accountId ? 'mine' : 'shared',
       state: internalTaskStateV1(task.state), createdAtMs: task.createdAt, facts: [],
+      ...(task.labels === undefined ? {} : { labels: task.labels }),
+      ...(task.labelColors === undefined ? {} : { labelColors: task.labelColors }),
+      ...(task.access === 'view' ? { taskCapabilities: { editFields: [], transitions: [] } } : {}),
+      ...(task.version === undefined ? {} : { version: task.version }),
+      ...(task.readiness === undefined ? {} : { taskReadiness: task.readiness }),
+      ...(assigneeLabel === undefined ? {} : { assigneeLabel }),
       ...(dueDate === null ? {} : { dueDate }),
       ...(task.state === 'completed' && task.completedAt !== undefined ? { completedAtMs: task.completedAt } : {}),
-      relations: { ...(task.parentId === undefined ? {} : { parent: taskRef(task.parentId) }), blockedBy: (task.blockedBy ?? []).map(taskRef),
-        children: { total: children.length, completed: children.filter(child => child.done).length, entries: children.map(child => taskRef(child.id)), complete: true } },
+      relations: { ...(task.parentId === undefined ? {} : { parent: ref(task.parentId) }),
+        blockedBy: (task.blockedBy ?? []).map(blocker => blockerRef(blocker, ownerAccountId, list.scope.accountId)),
+        ...(children === undefined ? {} : { children: { total: children.length, completed: children.filter(child => child.done).length,
+          entries: children.map(child => ref(child.id)), complete: true } }) },
       ...(title.truncated ? { projectionTruncated: true } : {}),
     },
-    viewer: { involvement: [...(task.owner === undefined || task.owner === list.scope.accountId ? ['assignee' as const] : []),
+    viewer: { involvement: [...(assignee === list.scope.accountId ? ['assignee' as const] : []),
       ...(task.createdBy === list.scope.accountId ? ['author' as const] : [])], sourceAttention: { level: 'none' } }, sourceUpdatedAtMs: task.updatedAt,
   };
 }
@@ -75,7 +163,15 @@ function observation(task: Task, list: TaskList,
 export async function scanInternalTasks(input: TriageScanInputV1, context: TriageDataActionContext): Promise<TriageScanResultV1> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance)) return { kind: 'failed', failure: INVALID_ADDRESS };
   const list = await readTasks(context);
+  return projectInternalTaskScan(input, list);
+}
+
+/** Scan, order and links consume this operation's already authorized Task inventory. */
+export function projectInternalTaskScan(input: TriageScanInputV1, list: TaskList | null): TriageScanResultV1 {
   if (list === null) return { kind: 'failed', failure: UNAVAILABLE };
+  const sort = input.sort;
+  if (sort !== undefined && !INTERNAL_TASK_SORT_FIELDS_V1.some(field => field === sort.field)) return { kind: 'failed', failure: INVALID_ADDRESS };
+  const sortKey = sort === undefined ? undefined : JSON.stringify([sort.field, sort.direction]);
   const completedSinceMs = input.completed?.kindIds.includes('task') ? input.completed.sinceMs : undefined;
   let after: string | undefined;
   let limit: number;
@@ -86,72 +182,177 @@ export async function scanInternalTasks(input: TriageScanInputV1, context: Triag
       if (typeof cursor !== 'object' || cursor === null || !('after' in cursor) || typeof cursor.after !== 'string'
         || !('limit' in cursor) || typeof cursor.limit !== 'number' || !Number.isSafeInteger(cursor.limit) || cursor.limit < 1
         || ('completedSinceMs' in cursor ? cursor.completedSinceMs : undefined) !== completedSinceMs
-        || Object.keys(cursor).some(key => key !== 'after' && key !== 'limit' && key !== 'completedSinceMs')) return { kind: 'failed', failure: INVALID_ADDRESS };
+        || ('sortKey' in cursor ? cursor.sortKey : undefined) !== sortKey
+        || Object.keys(cursor).some(key => key !== 'after' && key !== 'limit' && key !== 'completedSinceMs' && key !== 'sortKey')) return { kind: 'failed', failure: INVALID_ADDRESS };
       after = cursor.after; limit = cursor.limit;
     } catch { return { kind: 'failed', failure: INVALID_ADDRESS }; }
   }
-  const byId = new Map(list.todos.map(task => [task.id, task]));
-  const ids = [...new Set([...list.undoneOrder, ...list.completedOrder, ...list.todos.map(task => task.id)])].filter(id => {
+  const keyOf = (task: Task) => taskKey(task.id, ownerOf(task, list));
+  const byId = new Map(list.todos.map(task => [keyOf(task), task]));
+  const shared = list.todos.filter(task => ownerOf(task, list) !== list.scope.accountId).sort((left, right) =>
+    Number(left.done) - Number(right.done) || left.createdAt - right.createdAt
+      || ownerOf(left, list).localeCompare(ownerOf(right, list)) || left.id.localeCompare(right.id));
+  const ids = [...new Set([...list.undoneOrder.map(id => taskKey(id, list.scope.accountId)),
+    ...list.completedOrder.map(id => taskKey(id, list.scope.accountId)),
+    ...list.todos.filter(task => ownerOf(task, list) === list.scope.accountId).map(keyOf), ...shared.map(keyOf)])].filter(id => {
     const task = byId.get(id);
     return task !== undefined && (completedSinceMs === undefined || task.state !== 'completed'
       || task.completedAt !== undefined && task.completedAt >= completedSinceMs);
   });
+  if (sort !== undefined) {
+    const valueOf = (task: Task) => {
+      switch (sort.field) {
+        case 'updated': return task.updatedAt;
+        case 'created': return task.createdAt;
+        case 'status': return internalTaskStateV1(task.state).nativeLabel;
+        case 'due': return taskDueDate(task);
+        case 'repository': return null;
+      }
+    };
+    ids.sort((leftId, rightId) => {
+      const left = byId.get(leftId)!;
+      const right = byId.get(rightId)!;
+      const leftValue = valueOf(left);
+      const rightValue = valueOf(right);
+      // Missing fields remain last in either direction; equal values retain a stable native identity order.
+      if (leftValue === null && rightValue !== null) return 1;
+      if (rightValue === null && leftValue !== null) return -1;
+      const primary = leftValue === null || rightValue === null ? 0
+        : typeof leftValue === 'number' && typeof rightValue === 'number' ? leftValue - rightValue
+        : String(leftValue).localeCompare(String(rightValue));
+      return (sort.direction === 'asc' ? primary : -primary)
+        || left.id.localeCompare(right.id) || ownerOf(left, list).localeCompare(ownerOf(right, list));
+    });
+  }
   const start = after === undefined ? 0 : ids.indexOf(after) + 1;
   if (after !== undefined && start === 0) return { kind: 'failed', failure: { class: 'transient', code: 'taskOrderChanged' } };
   const pageIds = ids.slice(start, start + limit);
-  const childrenByParent = new Map<string, Task[]>(pageIds.map(id => [id, []]));
-  if (pageIds.length > 0) for (const task of list.todos) {
-    const parentId = task.parentId;
-    if (parentId !== undefined) childrenByParent.get(parentId)?.push(task);
-  }
+  const childrenByParent = indexChildren(list, pageIds.map(id => byId.get(id)!));
   const page = pageIds.flatMap(id => {
     const task = byId.get(id);
     return task ? [observation(task, list, childrenByParent.get(id))] : [];
   });
+  const unavailableCount = list.unavailableTasks?.length ?? 0;
   return start + limit >= ids.length
-    ? { kind: 'complete', observations: page, evidence: { kind: 'walkFinished' } }
+    ? { kind: 'complete', observations: page, evidence: unavailableCount === 0 ? { kind: 'walkFinished' }
+      : { kind: 'partial', reason: 'taskContentUnavailable' } }
     : { kind: 'page', observations: page, evidence: { kind: 'partial', reason: 'pageLimit' },
       continuation: { v: 1, token: JSON.stringify({ after: ids[start + limit - 1], limit,
-        ...(completedSinceMs === undefined ? {} : { completedSinceMs }) }) } };
+        ...(completedSinceMs === undefined ? {} : { completedSinceMs }),
+        ...(sortKey === undefined ? {} : { sortKey }) }) } };
 }
 
 export async function getInternalTask(input: TriageGetInputV1, context: TriageDataActionContext): Promise<TriageGetResultV1> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'unresolved', localRef: input.localRef, failure: INVALID_ADDRESS };
-  const list = await readTasks(context);
-  if (list === null) return { kind: 'unresolved', localRef: input.localRef, failure: UNAVAILABLE };
-  const task = list.todos.find(candidate => candidate.id === input.localRef.entryId);
-  if (!task) return { kind: 'absent', localRef: input.localRef };
-  return { ...observation(task, list), taskFields: {
-    title: task.title, body: task.notes ?? '', assigneeIds: task.owner === undefined ? [] : [task.owner],
+  const knownOwner = input.localRef.collisionScope === 'personal'
+    ? context.accountScope?.accountId
+    : internalTaskOwnerAccountIdV1(input.localRef, '') ?? undefined;
+  const readChildren = (ownerAccountId: string, taskId: string) =>
+    readTasks(context, { parent: { ownerAccountId, taskId } }).catch(error => {
+      // Inverse children enrich the exact Task read; their absence does not hide its content.
+      if (context.signal.aborted) throw error;
+      return null;
+    });
+  const [result, prefetchedRelations] = knownOwner !== undefined
+    ? await Promise.all([readTask(input.localRef, context), readChildren(knownOwner, input.localRef.entryId)])
+    : [await readTask(input.localRef, context), undefined];
+  if (result === null) return { kind: 'unresolved', localRef: input.localRef, failure: UNAVAILABLE };
+  if (result.status === 'refused') return result.reason === 'task_not_found'
+    ? { kind: 'absent', localRef: input.localRef }
+    : { kind: 'unresolved', localRef: input.localRef, failure: { class: 'permission', code: result.reason } };
+  const task = result.todo;
+  const owner = ownerOf(task, result);
+  // The exact read owns the Task. The same admitted list owner supplies only its children.
+  const relations = prefetchedRelations !== undefined && owner === knownOwner && task.id === input.localRef.entryId
+    ? prefetchedRelations
+    : await readChildren(owner, task.id);
+  const children = relations === null || relations.unavailableTasks?.length ? undefined : relations.todos;
+  return taskGetResult(task, result, input.localRef, children);
+}
+
+function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: TriageSourceEntryLocalRefV1,
+  children?: readonly Task[]): TriageGetResultV1 {
+  const owner = ownerOf(task, list);
+  const assignee = personAssigneeOf(task);
+  return { ...observation(task, list, children), localRef, taskFields: {
+    title: task.title, body: task.notes ?? '', assigneeIds: assignee === undefined ? [] : [assignee],
     labelIds: [...(task.labels ?? [])], dueDate: taskDueDate(task),
-    parent: task.parentId === undefined ? null : taskRef(task.parentId), blockedBy: (task.blockedBy ?? []).map(taskRef),
-  } };
+    parent: task.parentId === undefined ? null : taskRef(task.parentId, owner, list.scope.accountId),
+    blockedBy: (task.blockedBy ?? []).map(blocker => blockerRef(blocker, owner, list.scope.accountId)),
+  }, detailData: {
+    state: task.state,
+    ...(task.notes === undefined ? {} : { notes: task.notes }),
+    ...(task.access === undefined ? {} : { access: task.access }),
+    ...(task.links === undefined ? {} : { links: task.links }),
+    ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
+    ...(task.attemptBinding === undefined ? {} : { claim: { attemptBinding: task.attemptBinding,
+      ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) } }),
+  } satisfies InternalTaskDetailDataV1 };
+}
+
+export type InternalTaskBatchResultV1 = Readonly<{
+  observation: TriageGetResultV1;
+  sessionLinks: TriageSourceReadSessionLinksResultV1;
+}>;
+
+/** One operation's authorized inventory serves every selected task and its links. */
+export async function getInternalTasks(inputs: readonly TriageGetInputV1[], context: TaskReadContext,
+  admittedList?: TaskList | null): Promise<readonly InternalTaskBatchResultV1[]> {
+  if (inputs.length === 0) return [];
+  const list = admittedList === undefined ? await readTasks(context) : admittedList;
+  const byId = new Map(list?.todos.map(task => [taskKey(task.id, ownerOf(task, list)), task]));
+  const unavailable = new Map(list?.unavailableTasks?.map(task => [taskKey(task.taskId, task.ownerAccountId), task]));
+  const selected = inputs.map(input => list === null ? undefined
+    : byId.get(taskKey(input.localRef.entryId, internalTaskOwnerAccountIdV1(input.localRef, list.scope.accountId) ?? '')));
+  const children = list === null ? new Map<string, readonly Task[]>()
+    : indexChildren(list, selected.filter((task): task is Task => task !== undefined));
+  return inputs.map((input, index): InternalTaskBatchResultV1 => {
+    if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return {
+      observation: { kind: 'unresolved', localRef: input.localRef, failure: INVALID_ADDRESS },
+      sessionLinks: { kind: 'failed', failure: INVALID_ADDRESS },
+    };
+    if (list === null) return {
+      observation: { kind: 'unresolved', localRef: input.localRef, failure: UNAVAILABLE },
+      sessionLinks: { kind: 'failed', failure: UNAVAILABLE },
+    };
+    const task = selected[index];
+    const key = taskKey(input.localRef.entryId, internalTaskOwnerAccountIdV1(input.localRef, list.scope.accountId)!);
+    const missing = unavailable.get(key);
+    return {
+      observation: task === undefined
+        ? { kind: 'unresolved', localRef: input.localRef, failure: missing === undefined
+          ? { class: 'permission', code: 'task_not_found' } : UNAVAILABLE }
+        : taskGetResult(task, list, input.localRef, children.get(key)),
+      sessionLinks: projectInternalTaskSessionLinks(input, { scope: list.scope, todos: task === undefined ? [] : [task],
+        ...(missing === undefined ? {} : { unavailableTasks: [missing] }) }),
+    };
+  });
 }
 
 function fieldsFrom(fields: TriageTaskFieldsV1): TaskFields | null {
-  const supported = ['title', 'body', 'assigneeIds', 'labelIds', 'dueDate', 'parent', 'blockedBy'];
+  const supported: readonly string[] = INTERNAL_TASK_EDIT_FIELDS_V1;
   if (Object.keys(fields).some(field => !supported.includes(field)) || (fields.assigneeIds?.length ?? 0) > 1
-    || (fields.parent != null && !isInternalTaskReferenceV1(fields.parent)) || fields.blockedBy?.some(ref => !isInternalTaskReferenceV1(ref))) return null;
+    || (fields.parent != null && !isInternalTaskReferenceV1(fields.parent))) return null;
   const dueAt = fields.dueDate == null ? fields.dueDate : Date.parse(fields.dueDate);
   if (typeof dueAt === 'number' && !Number.isFinite(dueAt)) return null;
   return {
     ...(fields.title === undefined ? {} : { title: fields.title }), ...(fields.body === undefined ? {} : { notes: fields.body }),
     ...(fields.assigneeIds === undefined ? {} : { owner: fields.assigneeIds[0] ?? null }),
     ...(fields.labelIds === undefined ? {} : { labels: [...fields.labelIds] }), ...(dueAt === undefined ? {} : { dueAt }),
-    ...(fields.parent === undefined ? {} : { parentId: fields.parent === null ? null : fields.parent.entryId }),
-    ...(fields.blockedBy === undefined ? {} : { blockedBy: fields.blockedBy.map(ref => ref.entryId) }),
+    ...(fields.parent === undefined ? {} : { parentId: fields.parent }),
+    ...(fields.blockedBy === undefined ? {} : { blockedBy: [...fields.blockedBy] }),
   };
 }
 
-type HostWriteResult = PluginActionResultById['tasks.internal.edit'];
-async function invokeWrite(operation: () => Promise<HostWriteResult | ActionApprovalRequestCreatedResult>, list: TaskList,
+type HostWriteResult = PluginActionResultById['tasks.internal.create' | 'tasks.internal.edit' | 'tasks.internal.transition'];
+async function invokeWrite(operation: () => Promise<HostWriteResult | ActionApprovalRequestCreatedResult>,
   context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
-  try { return writeResult(await operation(), list); }
-  catch (error) { if (context.signal.aborted) throw error; return { kind: 'uncertain', failure: UNAVAILABLE }; }
+  try { return writeResult(await operation()); }
+  catch (error) { if (context.signal.aborted) throw error; return triageTaskWriteInvocationFailureV1(error); }
 }
-function writeResult(result: HostWriteResult | ActionApprovalRequestCreatedResult, list: TaskList): TriageTaskWriteResultV1 {
+function writeResult(result: HostWriteResult | ActionApprovalRequestCreatedResult): TriageTaskWriteResultV1 {
   if (isPluginActionApprovalRequestCreated(result)) return { kind: 'refused', reason: 'approvalRequired' };
-  if (result.status === 'applied') return { kind: 'applied', observation: observation(result.todo, { ...list, todos: list.todos.filter(task => task.id !== result.todo.id).concat(result.todo) }) };
+  if (result.status === 'applied') return { kind: 'applied', observation: observation(result.todo, result) };
   if (result.status === 'uncertain') return { kind: 'uncertain', failure: UNAVAILABLE };
   if (result.status === 'refused') return { kind: 'refused', reason: result.reason };
   return { kind: 'failed', failure: UNAVAILABLE };
@@ -159,61 +360,114 @@ function writeResult(result: HostWriteResult | ActionApprovalRequestCreatedResul
 
 export async function createInternalTask(input: TriageTaskCreateInputV1, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || input.kindId !== 'task') return { kind: 'refused', reason: 'unsupportedKind' };
+  if (input.placeId !== undefined) return { kind: 'refused', reason: 'unsupportedField' };
+  const state = INTERNAL_TASK_STATES_V1.find(candidate => candidate === input.initialStatusId);
+  if (input.initialStatusId !== undefined && state === undefined) return { kind: 'refused', reason: 'unsupportedTransition' };
   const fields = fieldsFrom(input.fields);
   if (!fields) return { kind: 'refused', reason: 'unsupportedField' };
-  const list = await readTasks(context);
-  if (!list) return { kind: 'failed', failure: UNAVAILABLE };
   return invokeWrite(() => context.services.actions.execute('tasks.internal.create', { fields: {
     title: input.fields.title, ...(fields.notes == null ? {} : { notes: fields.notes }),
     ...(fields.owner == null ? {} : { owner: fields.owner }), ...(fields.dueAt == null ? {} : { dueAt: fields.dueAt }),
     ...(fields.parentId == null ? {} : { parentId: fields.parentId }), ...(fields.blockedBy == null ? {} : { blockedBy: fields.blockedBy }),
-    ...(fields.labels == null ? {} : { labels: fields.labels }), createdBy: list.scope.accountId,
-  } }, { signal: context.signal }), list, context);
+    ...(fields.labels == null ? {} : { labels: fields.labels }),
+    ...(state === undefined ? {} : { state }),
+  } }, { signal: context.signal }), context);
 }
 
 export async function editInternalTask(input: TriageTaskEditInputV1, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'refused', reason: 'unsupportedKind' };
+  const ownerAccountId = input.localRef.collisionScope === 'personal' ? undefined : internalTaskOwnerAccountIdV1(input.localRef, '')!;
   const fields = fieldsFrom(input.fields);
   if (!fields) return { kind: 'refused', reason: 'unsupportedField' };
-  const list = await readTasks(context);
-  if (!list) return { kind: 'failed', failure: UNAVAILABLE };
-  return invokeWrite(() => context.services.actions.execute('tasks.internal.edit', { scope: list.scope, taskId: input.localRef.entryId, fields }, { signal: context.signal }), list, context);
+  return invokeWrite(() => context.services.actions.execute('tasks.internal.edit', { taskId: input.localRef.entryId,
+    ...(ownerAccountId === undefined ? {} : { ownerAccountId }),
+    ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }), fields }, { signal: context.signal }), context);
 }
 
 export async function transitionInternalTask(input: TriageTaskTransitionInputV1, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'refused', reason: 'unsupportedKind' };
+  if ((input.fieldValues?.length ?? 0) > 0) return { kind: 'refused', reason: 'unsupportedField' };
   const state = INTERNAL_TASK_STATES_V1.find(candidate => candidate === input.transitionId);
   if (!state) return { kind: 'refused', reason: 'unsupportedTransition' };
-  const list = await readTasks(context);
-  if (!list) return { kind: 'failed', failure: UNAVAILABLE };
-  return invokeWrite(() => context.services.actions.execute('tasks.internal.transition', { scope: list.scope, taskId: input.localRef.entryId, state }, { signal: context.signal }), list, context);
+  const ownerAccountId = input.localRef.collisionScope === 'personal' ? undefined : internalTaskOwnerAccountIdV1(input.localRef, '')!;
+  return invokeWrite(() => context.services.actions.execute('tasks.internal.transition', { taskId: input.localRef.entryId,
+    ...(ownerAccountId === undefined ? {} : { ownerAccountId }),
+    ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }),
+    ...(input.claim === undefined ? {} : { claim: input.claim }), state }, { signal: context.signal }), context);
 }
 
 export async function linkInternalTaskSession(input: TriageSourceLinkSessionInputV1, context: TriageDataActionContext): Promise<TriageSourceLinkSessionResultV1> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { status: 'failed' };
-  const list = await readTasks(context);
-  if (!list) return { status: 'failed' };
-  const result = await context.services.actions.execute('tasks.internal.session.link', { scope: list.scope, taskId: input.localRef.entryId,
-    session: { ...list.scope, sessionId: input.sessionId }, linked: input.linked }, { signal: context.signal });
+  const ownerAccountId = input.localRef.collisionScope === 'personal' ? undefined : internalTaskOwnerAccountIdV1(input.localRef, '')!;
+  const result = await context.services.actions.execute('tasks.internal.session.link', { taskId: input.localRef.entryId,
+    ...(ownerAccountId === undefined ? {} : { ownerAccountId }),
+    session: { sessionId: input.sessionId }, linked: input.linked }, { signal: context.signal });
   return !isPluginActionApprovalRequestCreated(result) && (result.status === 'linked' || result.status === 'unlinked') ? { status: result.status } : { status: 'failed' };
 }
 
-export async function readInternalTaskSessionLinks(input: TriageSourceReadSessionLinksInputV1, context: TriageDataActionContext): Promise<TriageSourceReadSessionLinksResultV1> {
-  if (!isInternalTaskConfiguredInstanceV1(input.instance) || (input.localRef !== undefined && !admitsRef(input.localRef))) return { kind: 'failed', failure: INVALID_ADDRESS };
-  const list = await readTasks(context);
-  if (!list) return { kind: 'failed', failure: UNAVAILABLE };
-  const links: Extract<TriageSourceReadSessionLinksResultV1, { kind: 'complete' }>['links'][number][] = [];
+export async function readInternalTaskSessionLinks(input: TriageSourceReadSessionLinksInputV1, context: TaskReadContext,
+  admittedList?: TaskList | null): Promise<TriageSourceReadSessionLinksResultV1> {
+  if ('sessionIds' in input) {
+    const admitted = isInternalTaskConfiguredInstanceV1(input.instance);
+    const list = admitted
+      ? admittedList === undefined ? await readTasks(context) : admittedList
+      : null;
+    const sessionIds = new Set(input.sessionIds);
+    const projected = list === null ? null : projectInternalTaskSessionLinks({ sessionIds }, list);
+    const bySession = new Map<string, TaskSessionLink[]>();
+    if (projected !== null) {
+      for (const link of projected.links) {
+        const links = bySession.get(link.sessionId) ?? [];
+        links.push(link);
+        bySession.set(link.sessionId, links);
+      }
+    }
+    return { kind: 'sessionSet', slices: [...sessionIds].map(sessionId => {
+      const links = bySession.get(sessionId) ?? [];
+      const result: TriageSourceSessionLinksSliceV1 = projected === null
+        ? { kind: 'failed', failure: admitted ? UNAVAILABLE : INVALID_ADDRESS }
+        : projected.kind === 'partial' ? { ...projected, links } : { kind: 'complete', links };
+      return { sessionId, result };
+    }) };
+  }
+
+  if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'failed', failure: INVALID_ADDRESS };
+  const read = await readTask(input.localRef, context);
+  if (read === null) return { kind: 'failed', failure: UNAVAILABLE };
+  if (read.status === 'refused') return { kind: 'failed', failure: { class: 'permission', code: read.reason } };
+  return projectInternalTaskSessionLinks(input, { scope: read.scope, todos: [read.todo] });
+}
+
+type TaskSessionLink = Extract<TriageSourceSessionLinksSliceV1, { kind: 'complete' }>['links'][number];
+
+export function projectInternalTaskSessionLinks(input: { localRef?: TriageSourceEntryLocalRefV1; sessionIds?: ReadonlySet<string> },
+  list: Pick<TaskList, 'scope' | 'todos' | 'unavailableTasks'>): Exclude<TriageSourceSessionLinksSliceV1, { kind: 'failed' }> {
+  const links: TaskSessionLink[] = [];
   for (const task of list.todos) {
-    if (input.localRef !== undefined && input.localRef.entryId !== task.id) continue;
+    const ownerAccountId = ownerOf(task, list);
+    if (input.localRef !== undefined && (input.localRef.entryId !== task.id
+      || internalTaskOwnerAccountIdV1(input.localRef, list.scope.accountId) !== ownerAccountId)) continue;
     const seen = new Set<string>();
-    for (const [key, link] of Object.entries(task.linkedSessions ?? {})) {
-      if (link.session !== undefined && (link.session.serverId !== list.scope.serverId || link.session.accountId !== list.scope.accountId)) continue;
-      const sessionId = link.session?.sessionId ?? key;
-      if ((input.sessionId !== undefined && input.sessionId !== sessionId) || seen.has(sessionId)) continue;
+    const appendLink = (sessionId: string, linkedAtMs: number) => {
+      if ((input.sessionIds !== undefined && !input.sessionIds.has(sessionId)) || seen.has(sessionId)) return;
       seen.add(sessionId);
-      links.push({ localRef: internalTaskLocalRefV1(task.id), sessionId, linkedAtMs: link.linkedAt,
+      links.push({ localRef: internalTaskLocalRefV1(task.id, ownerAccountId === list.scope.accountId ? undefined : ownerAccountId), sessionId, linkedAtMs,
         displayPath: projectTriageDisplayTextV1(task.title).value || task.id });
+    };
+    for (const [key, link] of Object.entries(task.linkedSessions ?? {})) {
+      // A shared task carries its author's qualified links. Session access is
+      // decided by the Session owner when read/opened, not by the linking Account.
+      if (link.session !== undefined && link.session.serverId !== list.scope.serverId) continue;
+      if (link.session === undefined && ownerAccountId !== list.scope.accountId) continue;
+      appendLink(link.session?.sessionId ?? key, link.linkedAt);
+    }
+    // Take binds the Session independently of any manual link. A retained Run
+    // from an earlier attempt is history and does not establish current work.
+    if (task.attemptBinding !== undefined && task.claimedAt !== undefined) {
+      appendLink(task.attemptBinding.sessionId, task.claimedAt);
     }
   }
-  return { kind: 'complete', links };
+  const unavailableRefs = list.unavailableTasks?.map(task => internalTaskLocalRefV1(task.taskId,
+    task.ownerAccountId === list.scope.accountId ? undefined : task.ownerAccountId)) ?? [];
+  return unavailableRefs.length === 0 ? { kind: 'complete', links } : { kind: 'partial', links, unavailableRefs };
 }

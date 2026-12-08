@@ -19,8 +19,9 @@
   },
   "files": [
     "dist",
-    ".happier-plugin",
-    "package.json"
+    ".happier-plugin", ".happier-plugin-build",
+    "package.json",
+    "assets"
   ],
   "scripts": {
     "tsc": "node ../../../scripts/workspaces/runTypeScriptCli.mjs",

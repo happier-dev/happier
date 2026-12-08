@@ -1,0 +1,290 @@
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { readMachineIsolationPolicyV1, type MachineIsolationPolicyV1, type MachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import { selectMachineIsolationWorkChoiceV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
+import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '@happier-dev/protocol/account/settings/connected-services';
+import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { tryNormalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionPlacementSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import type { ConnectedServiceBindingsV2, SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol';
+import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { ConnectedServicesDefaultUnavailableError, materializeSessionSpawnConnectedServicesDefaults, readAgentPurposeDefaults, type ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
+import { readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
+
+type SpawnDefaultSelections = Pick<SessionSpawnNewInputV2,
+  'executionTarget' | 'agentTarget' | 'projectContext' | 'approvalProfileId' | 'primaryTeamId' | 'initialAccess' | 'permissionMode' | 'modelSelection' | 'configuration' | 'teamCredentialBindings' | 'identity' | 'attestedContext' | 'isolationOverride' | 'sourceContext' | 'sessionPlacement'>
+  & Readonly<{ connectedServices?: SessionSpawnNewInputV2['connectedServices'] | null }>;
+
+export type SessionSpawnIsolationDecision = Readonly<{
+  policy: MachineIsolationPolicyV1;
+  workKind: keyof MachineIsolationPolicyV1['workKinds'];
+  choice: MachineIsolationPolicyV1['workKinds']['sessions'];
+  configuredSandbox?: MachineIsolationPolicyV1['configuredSandboxes'][string];
+}>;
+
+function isolationUnavailable(reason: string): never {
+  throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+    details: { reason }, effectAttempted: false });
+}
+
+export function resolveSessionSpawnIsolation(
+  input: Pick<SpawnDefaultSelections, 'configuration' | 'sourceContext' | 'sessionPlacement' | 'attestedContext' | 'identity' | 'isolationOverride'>,
+  openedMetadata: unknown,
+  context?: ActionExecutorContext,
+  admittedWorkflowPlacement?: SessionPlacementSelectionV1,
+): SessionSpawnIsolationDecision | null {
+  const selectedPlacement = admittedWorkflowPlacement ?? input.sessionPlacement;
+  if (selectedPlacement?.kind === 'in_place') return null;
+  let policy: MachineIsolationPolicyV1 | null;
+  try { policy = readMachineIsolationPolicyV1(openedMetadata ?? {}); }
+  catch { return isolationUnavailable('machine_isolation_policy_unreadable'); }
+  if (readSessionSpawnConfigurationSource(input) === 'retained') return null;
+  const selectedSandbox = selectedPlacement?.kind === 'machine' ? selectedPlacement.configuredSandbox : undefined;
+  if (!policy) return selectedSandbox ? isolationUnavailable('machine_isolation_sandbox_unavailable') : null;
+  const binding = context?.externalActionExecutionAuthorization?.binding;
+  const caller = readInitiatingActionCallerV1(context?.actionCaller);
+  const run = admittedWorkflowPlacement !== undefined || caller?.kind === 'workflowRun'
+    || caller?.kind === 'automationRun' || Boolean(binding?.workflowActionOrigin);
+  // Plugin background ingress (a channel message with no person present) is Bots & channels
+  // work, whether or not one verified sender attested it; the host stamps that origin surface.
+  const pluginCaller = context?.actionCaller?.kind === 'plugin' ? context.actionCaller : undefined;
+  const bot = binding?.actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
+    || (pluginCaller !== undefined && (input.attestedContext !== undefined || pluginCaller.originSurface === 'background'));
+  if (!run && !bot && (input.identity?.bot || input.identity?.createdAsBot)) {
+    return isolationUnavailable('machine_isolation_bot_origin_unavailable');
+  }
+  const workKind = resolveSessionSpawnIsolationWorkKind({ workflowRun: run, bot });
+  if (input.isolationOverride) {
+    const manage = context?.machineAdmission?.role === 'manage' || binding?.admittedMachineRole === 'manage';
+    const interactive = context !== undefined
+      && (isPresentUserHostInvocation(context) || isHomeAdmittedPresentUserHostInvocation(context, SESSION_SPAWN_NEW_ACTION_ID_V1))
+      && context.interactivePresentation !== 'unavailable'
+      && context.presentUserApproval?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      && Boolean(context.presentUserApproval.inputDigest);
+    if (!manage || !interactive || run || bot) throw createActionExecuteFailureError({ ok: false,
+      errorCode: 'permission_denied', error: 'permission_denied',
+      details: { reason: 'machine_isolation_override_requires_interactive_manage' }, effectAttempted: false });
+  }
+  const selection = selectMachineIsolationWorkChoiceV1(policy, { workKind,
+    ...(input.isolationOverride ? { choice: { kind: 'directly' as const } } : selectedSandbox ? {
+      choice: { kind: selectedSandbox.kind, configuredSandboxId: selectedSandbox.configuredSandboxId,
+        lifecycle: selectedSandbox.lifecycle },
+    } : {}),
+  });
+  if (selection.status === 'unavailable') return isolationUnavailable(selection.reason);
+  const { choice, configuredSandbox } = selection;
+  if (selectedSandbox && configuredSandbox && (selectedSandbox.presetId !== configuredSandbox.presetId
+    || buildQualifiedPluginContributionKey(selectedSandbox.provisioner) !== buildQualifiedPluginContributionKey(configuredSandbox.provisioner))) {
+    return isolationUnavailable('machine_isolation_sandbox_unavailable');
+  }
+  return { policy, workKind, choice, configuredSandbox };
+}
+
+function readGovernanceResult(raw: unknown): unknown {
+  const failure = ActionExecuteFailureSchema.safeParse(raw);
+  if (failure.success) throw createActionExecuteFailureError(failure.data);
+  return raw;
+}
+
+/** Fill unset launch facets once, using the acting Account's admitted plaintext settings. */
+export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSelections, params: Readonly<{
+  agentId: string;
+  openedMachineMetadata?: unknown;
+  startContext?: ActionExecutorContext;
+  admittedInput?: Pick<SessionSpawnNewInputV2, 'approvalProfileId'>;
+  admittedWorkflowPlacement?: SessionPlacementSelectionV1;
+  machineIsolation?: MachineIsolationV1 | null;
+  machineIsolationPolicy?: Readonly<Pick<MachineIsolationPolicyV1, 'agentNativeSandboxEnabled'>> | null;
+  sandboxTypeSupportsNativeSandbox?: boolean;
+  nativeSandboxAvailable?: boolean;
+  accountSettings: unknown;
+  purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
+  readPurposeCatalog?: () => Promise<ConnectedAccountCatalogSnapshotV1>;
+  organizationPolicy: OrganizationPolicyLoadResult;
+  capturedContext?: ManagedSessionDefaultsContext;
+  unavailableDefaults?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
+  authoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
+  readTeam?: (teamId: string) => Promise<unknown>;
+  readHome?: () => Promise<unknown>;
+  readPersonalDefaults?: ManagedSessionDefaultsContextLoaderV1['readPersonalDefaults'];
+  readSource?: ManagedSessionDefaultsContextLoaderV1['readSource'];
+  resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
+  signal?: AbortSignal;
+}>) {
+  const targetKey = buildBackendTargetKeyV2(input.agentTarget);
+  const declarations = readAgentPurposeDefaults({ agentId: params.agentId });
+  const explicitPurposes = declarations.flatMap((entry): ManagedConnectedServiceDefaultV1[] => {
+    if (input.connectedServices === null) return [{ ...entry, target: null, teamResource: null }];
+    const binding = input.connectedServices?.bindingsByServiceId[buildQualifiedPluginContributionKey(entry.service)];
+    const slot = input.teamCredentialBindings?.find(intent => intent.slot.kind === 'connected_service_purpose'
+      && qualifiedPurposeKey(intent.slot.purpose) === qualifiedPurposeKey(entry.purpose));
+    if (!binding && !slot) return [];
+    const target = binding?.source === 'connected'
+      ? binding.selection === 'group'
+        ? { kind: 'group' as const, service: entry.service, groupId: binding.groupId }
+        : { kind: 'account' as const, account: { service: entry.service, accountId: binding.profileId } }
+      : null;
+    // Session Team bindings omit teamId; retain the authored selection below
+    // only when the canonical decision actually selected explicit intent.
+    return [{ purpose: entry.purpose, service: entry.service, target, teamResource: null }];
+  });
+  if (explicitPurposes.length > 0) {
+    // An explicit authentication source leaves unchosen optional sources native,
+    // rather than adding saved alternatives. Required additive purposes still default.
+    // Submit that intent to the shared precedence owner so policy locks still apply.
+    const requiredPurposes = new Set(resolveAgentSpawnPurposeDeclarations({
+      agentId: params.agentId, contributions: readCurrentContributionRegistry(),
+    })?.declarations.filter(entry => entry.required).map(entry => entry.purpose));
+    const explicitKeys = new Set(explicitPurposes.map(entry => qualifiedPurposeKey(entry.purpose)));
+    for (const entry of declarations) {
+      if (explicitKeys.has(qualifiedPurposeKey(entry.purpose)) || requiredPurposes.has(entry.purpose.purpose)) continue;
+      explicitPurposes.push({ ...entry, target: null, teamResource: null });
+    }
+  }
+  const sharedTeamIds = new Set(input.initialAccess?.grants.flatMap(({ subject }) => subject.kind === 'account' ? [] : [subject.teamId]));
+  const policy = getOrganizationPolicySessionDefaults(params.organizationPolicy);
+  // Explicit choices (including the native disposition for other optional
+  // sources) outrank saved member values. A policy lock also settles its
+  // purpose without consulting the member catalog.
+  const settledPurposes = new Set([
+    ...explicitPurposes,
+    ...(policy?.locked ? policy.values.connectedServicesByAgentTargetKey?.[targetKey] ?? [] : []),
+  ].map(entry => qualifiedPurposeKey(entry.purpose)));
+  const purposeCatalog = params.purposeCatalog?.status !== 'ready'
+    && declarations.some(entry => !settledPurposes.has(qualifiedPurposeKey(entry.purpose)))
+    && params.readPurposeCatalog
+    ? await params.readPurposeCatalog() : params.purposeCatalog;
+  const accountSettings = params.accountSettings;
+  const settings = accountSettings && typeof accountSettings === 'object' && !Array.isArray(accountSettings)
+    ? accountSettings as Readonly<Record<string, unknown>> : {};
+  const memberDefaults = readSessionSpawnMemberDefaults(input.agentTarget, {
+    agentId: params.agentId, accountSettings: settings, purposeCatalog,
+  });
+  const captured = params.capturedContext ? { context: params.capturedContext, unavailableDefaults: params.unavailableDefaults }
+    : readSessionSpawnConfigurationSource(input) === 'retained'
+      ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: params.unavailableDefaults }
+      : await loadManagedSessionDefaultsContextV1({ ...input.projectContext,
+    primaryTeamId: input.primaryTeamId, sharedTeamIds: [...sharedTeamIds], memberDefaults, policyDefaults: policy,
+    creationMachineApprovalProfileId: tryNormalizeActionsSettingsV1(settings.actionsSettingsV1)
+      ?.machineApprovalProfiles?.[input.executionTarget.machineId],
+  }, {
+    ...(params.readPersonalDefaults ? { readPersonalDefaults: params.readPersonalDefaults } : {}),
+    readSource: source => params.readSource!(source),
+    ...(params.readTeam ? { readTeam: async (teamId: string) => {
+      const raw = await params.readTeam!(teamId);
+      const failure = ActionExecuteFailureSchema.safeParse(raw);
+      return failure.success ? failure.data : TeamSummaryV1Schema.parse(raw);
+    } } : {}),
+    ...(params.readHome ? { readHome: async () => HomeSessionDefaultsProjectionV1Schema.parse(readGovernanceResult(await params.readHome!())) } : {}),
+  });
+  const capturedContext = captured.context;
+  const completedContext = buildManagedSessionDefaultsContext({ context: capturedContext, memberDefaults, policy,
+    creationMachineApprovalProfileId: tryNormalizeActionsSettingsV1(settings.actionsSettingsV1)
+      ?.machineApprovalProfiles?.[input.executionTarget.machineId] });
+  const explicitPermission = input.permissionMode ?? input.configuration?.permissionIntent.value ?? undefined;
+  const explicitModel = readSessionSpawnModelChoice(input, input.agentTarget);
+  const authoredPlacement = params.authoredChoices?.sessionPlacement
+    ?? (params.authoredChoices ? undefined : input.sessionPlacement);
+  const explicitPlacement = authoredPlacement && authoredPlacement.kind !== 'managed' ? authoredPlacement
+    : !params.authoredChoices || params.authoredChoices.executionTarget
+      ? { kind: 'machine' as const, target: params.authoredChoices?.executionTarget ?? input.executionTarget }
+      : undefined;
+  const resolved = resolveManagedSessionDefaults({
+    ...completedContext,
+    machineIsolation: params.machineIsolation,
+    machineIsolationPolicy: params.machineIsolationPolicy,
+    sandboxTypeSupportsNativeSandbox: params.sandboxTypeSupportsNativeSandbox,
+    nativeSandboxAvailable: params.nativeSandboxAvailable,
+    explicitAgentSandbox: input.configuration?.nativeSandbox,
+    retainedNativeProfile: input.configuration?.providerSessionResume !== undefined,
+    agentTargetKey: targetKey,
+    explicitChoices: {
+      defaultAgentTarget: params.authoredChoices ? params.authoredChoices.agentTarget : input.agentTarget,
+      ...(input.approvalProfileId === undefined ? {} : { approvalProfileId: input.approvalProfileId }),
+      ...(explicitPlacement ? { placement: explicitPlacement } : {}),
+      ...(explicitPermission ? { permissionModeByAgentTargetKey: { [targetKey]: explicitPermission } } : {}),
+      ...(explicitModel !== undefined ? { modelByAgentTargetKey: { [targetKey]: explicitModel } } : {}),
+      connectedServicesByAgentTargetKey: { [targetKey]: explicitPurposes },
+    },
+  });
+  const decisions = new Map(resolved.connectedServices.flatMap(decision => decision.value
+    ? [[qualifiedPurposeKey(decision.value.purpose), decision] as const] : []));
+  const teamDefaultsUnscoped = params.startContext !== undefined && isSignedSessionSpawnWithoutRequesterTeam(params.startContext);
+  // Managed purposes cannot introduce an undeclared consumer or service.
+  const selectedPurposes = declarations.flatMap(entry => {
+    const decision = decisions.get(qualifiedPurposeKey(entry.purpose));
+    if (!decision?.value) return [];
+    if (teamDefaultsUnscoped && decision.value.teamResource) {
+      if (decision.lock) throw new ConnectedServicesDefaultUnavailableError('connected_services_team_default_requires_current_resource');
+      return [];
+    }
+    return [decision.value];
+  });
+  const payload = selectedPurposes.length > 0 ? await materializeSessionSpawnConnectedServicesDefaults({
+    agentId: params.agentId, purposeDefaults: selectedPurposes,
+    ...(params.resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog: params.resolveTeamCredentialResourceCatalog } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
+  }) : null;
+  const bindingsByServiceId: ConnectedServiceBindingsV2['bindingsByServiceId'] = {
+    ...input.connectedServices?.bindingsByServiceId,
+    ...(payload?.connectedServices ?? projectAgentConnectedAccountPurposeDefaultsToSessionBindings(selectedPurposes))?.bindingsByServiceId,
+  };
+  for (const entry of declarations) {
+    const serviceId = buildQualifiedPluginContributionKey(entry.service);
+    const decision = decisions.get(qualifiedPurposeKey(entry.purpose));
+    const explicit = input.connectedServices?.bindingsByServiceId[serviceId];
+    if (decision?.source !== 'explicit') continue;
+    if (explicit) bindingsByServiceId[serviceId] = explicit;
+    else delete bindingsByServiceId[serviceId];
+  }
+  const selectedModel = resolved.model.value;
+  const modelBinding = selectedModel?.v === 2 && selectedModel.ref.source === 'team_resource'
+    ? sessionModelSelectionV2TeamBindingIntent(selectedModel) : undefined;
+  const explicitTeamBindings = input.teamCredentialBindings?.filter(intent => intent.slot.kind === 'provider_model'
+    ? !resolved.model.lock
+    : !decisions.get(qualifiedPurposeKey(intent.slot.purpose))?.lock);
+  const admittedTeamBindings: SessionTeamCredentialBindingIntentListV1 = [
+    ...(payload?.teamCredentialBindings ?? []), ...(modelBinding ? [modelBinding] : []),
+  ];
+  const teamCredentialBindings = mergeSessionTeamCredentialBindingIntents({ explicit: explicitTeamBindings, admitted: admittedTeamBindings });
+  const approvalProfile = resolved.approvalProfileId;
+  const inheritedTeamOrGroupProfile = params.admittedInput !== undefined
+    && params.admittedInput.approvalProfileId === undefined
+    && params.startContext?.approvalProfileTeamOrGroupDerived === true
+    && approvalProfile.source === 'explicit'
+    && typeof approvalProfile.value === 'string'
+    && approvalProfile.value === params.startContext.approvalProfileId;
+  return {
+    resolveIsolation: () => resolveSessionSpawnIsolation(input, params.openedMachineMetadata, params.startContext, params.admittedWorkflowPlacement),
+    placement: resolved.placement,
+    ...(captured.unavailableDefaults ? { unavailableDefaults: captured.unavailableDefaults } : {}),
+    primaryTeamId: capturedContext.primaryTeamId,
+    approvalProfileId: approvalProfile.value ?? null,
+    approvalProfileTeamOrGroupDerived: approvalProfile.teamOrGroupDerived || inheritedTeamOrGroupProfile,
+    nativeSandbox: resolved.agentSandbox.value,
+    agentSandbox: resolved.agentSandbox,
+    permissionMode: resolved.permissionMode.value,
+    resolvedModelSelection: selectedModel,
+    modelSelection: selectedModel ?? input.modelSelection,
+    connectedServices: { v: 2 as const, bindingsByServiceId },
+    ...(teamCredentialBindings ? { teamCredentialBindings } : {}),
+    ...(payload ? { connectedServicesUpdatedAt: payload.connectedServicesUpdatedAt } : {}),
+  };
+}

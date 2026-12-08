@@ -1,11 +1,18 @@
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
+import { changesMachineInstallationKey, resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
 import { Fastify } from "../../types";
-import { persistentMachineWhere } from '@/app/machines/machineSelection';
+import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { z } from "zod/mini";
+import { readDeploymentAppEnrollmentsForMachinesInTx } from '@/app/deployments/deploymentAppEnrollment';
+import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
@@ -20,13 +27,19 @@ import {
     computeContentPublicKeyFingerprint,
     normalizeContentPublicKeyFingerprint,
     validateMachineInstallationProof,
-    type VerifiedMachineInstallationIdentity,
+    readStoredMachineInstallationBinding,
+    verifyMachineInstallationBindingForRegistration,
 } from "@/app/machines/installationProof";
 import {
     acquireMachineRegistrationAccountsInTx,
+    assertLegacyMachineRegistrationAllowed,
+    assertMachineInstallationSignInBoundInTx,
+    requireCurrentMachineInstallationSignInInTx,
+    bindMachineRegistrationCredentialInTx,
     createMachineWithInstallationIdentityInTx,
-    resolveMachineContentPublicKeyFingerprintForStorage,
+    MachineRegistrationLimitError,
     MachineStorageModeMismatchError,
+    readMachineRegistrationCredentialToBind,
     revokeMachineInTx,
     recheckMachineStoredContentMutationAdmissionInTx,
 } from "@/app/machines/machineMutations";
@@ -34,10 +47,13 @@ import {
     serializeExternalActionMachineBootstrapRow,
     serializeMachineRow,
     serializeAccessibleMachineRow,
+    serializeMachineHostFacts,
     type MachineSerializationRow,
 } from "@/app/machines/machineSerialization";
 import type { FastifyRequest } from "fastify";
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, machineUpdateMatchesStoredMode } from '@happier-dev/protocol/machines/machineStoredContent';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
     deriveAccountEncryptionCurrentnessFromRow,
 } from "@/app/encryption/accountContentKeyAdmission";
@@ -45,46 +61,128 @@ import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
     readAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
+import { registerMachineContentRootUpgradeRoutes } from "./registerMachineContentRootUpgradeRoutes";
 import { registerMachineReplacementRoutes } from "./registerMachineReplacementRoutes";
 import { registerMachineAdmissionRoutes } from "./registerMachineAdmissionRoutes";
+import { registerAlwaysOnServerEnrollmentRoutes } from './registerAlwaysOnServerEnrollmentRoutes';
 import { registerMachineSessionMessageReplyRoutes } from './registerMachineSessionMessageReplyRoutes';
 import { registerMachinePoolRoutes } from "./pools/registerMachinePoolRoutes";
 import { registerMachinePresetRoutes } from "./managed/registerMachinePresetRoutes";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { ManagedEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRoutes";
-import { requireManagedMachineRegistrationInTx, linkManagedEnrollmentInTx } from "@/app/machines/managed/managedMutations";
-import { ManagedMachineError, readMachineDevcontainerChildInTx, readMachineDevcontainerChildrenInTx } from "@/app/machines/managed/managedRows";
+import { requireMachineEnrollmentInTx, linkMachineEnrollmentInTx } from "@/app/machines/machineEnrollment";
+import { requiresLegacyMachineRegistrationRePairInTx } from "@/app/machines/machineContentRootReadiness";
+import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
-import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { transitionMachineContentKeyInTx, readMachineContentKeySnapshotInTx } from "@/app/machines/transitionMachineContentKeyInTx";
 import { readCurrentManagedGuestActivityInTx } from '@/app/auth/externalActionExecutionAuthorization';
+import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { registerMachineAccessRoutes } from './machineAccessRoutes';
+import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { parseStoredMachinePresenceTransitions } from '@/app/presence/machinePresenceTransitions';
 import {
     listMachineCandidatesInTx,
+    listScopedTeamMachineCandidatesInTx,
     readAccessibleMachineOpeningsInTx,
 } from '@/app/machines/machineAccess';
 
+// Accept is presentation demand only. An admitted Archive reads host facts even
+// when its installed signer omits that unsigned header.
+function readMachineProjection(request: FastifyRequest): 'hostFacts' | undefined {
+    const binding = request.externalActionExecutionAuthorizationBinding;
+    if (request.externalActionExecutionAuthorized === true
+        && binding?.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1
+        && binding.presetPreparationAdmission) return 'hostFacts';
+    return request.headers.accept === 'application/json;happier-machine-projection=host-facts' ? 'hostFacts' : undefined;
+}
+
+type MachineReadProjection = 'hostFacts' | 'actionBootstrap' | 'preparedBirth';
+
+/** Read the activation-signed Session binding of each owned runner in the discovery snapshot. */
+async function readRunnerClaimsInTx(tx: Tx, creatorAccountId: string,
+    accessible: readonly { machine: Pick<MachineSerializationRow, 'id' | 'kind'>; owned: boolean }[]) {
+    const runnerIds = accessible.filter(({ machine, owned }) => owned && machine.kind === 'ephemeral_session_runner')
+        .map(({ machine }) => machine.id);
+    // Creator Account and Prisma's OFFSET each use a fixed binding.
+    const claims = new Map<string, unknown>();
+    for (const ids of portableQueryChunks({ values: runnerIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const activations = await tx.ephemeralRunnerActivation.findMany({
+            where: { creatorAccountId, machineId: { in: [...ids] } },
+            select: { machineId: true, claim: true },
+        });
+        for (const activation of activations) claims.set(activation.machineId, activation.claim);
+    }
+    return claims;
+}
+
 async function readAccessibleMachineProjectionsInTx(
     tx: Tx,
-    input: Readonly<{ actorAccountId: string; machineIds: readonly string[]; request: FastifyRequest }>,
+    input: Readonly<{ actorAccountId: string; machineIds: readonly string[]; request: FastifyRequest; projection?: MachineReadProjection;
+        compactRevoked?: boolean;
+        discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
+        admission?: SocketRpcMachineAdmissionContextV1 }>,
 ) {
-    // Recipient-work facts only schedule the present user's UI key repair; automation, API-token
-    // and terminal reads never consume them, so they do not pay for the recipient query.
-    const schedulesRecipientRepair = input.request.authAuthority === 'present_user' && input.request.authTokenKind === 'account';
+    const { authAuthority, authTokenKind, externalActionExecutionAuthorized } = input.request;
+    // The UI repairs through present-user Manage access. Paired terminals use
+    // exact snapshots to schedule repair for their own Account's Machines.
+    const schedulesAccountRepair = authAuthority === 'present_user' && authTokenKind === 'account';
+    const schedulesTerminalRepair = authTokenKind === 'terminal' && input.discovery === undefined;
+    const schedulesRecipientRepair = input.projection !== 'hostFacts'
+        && externalActionExecutionAuthorized !== true && (schedulesAccountRepair || schedulesTerminalRepair);
+    const preparedBirth = input.projection === 'preparedBirth';
+    const includePresenceHistory = preparedBirth || input.request.headers.accept === MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
     const openings = await readAccessibleMachineOpeningsInTx(tx, { actorAccountId: input.actorAccountId, machineIds: input.machineIds,
-        ...(schedulesRecipientRepair ? { includeRecipientWork: true as const } : {}) });
-    const children = await readMachineDevcontainerChildrenInTx(tx, [...openings.keys()]);
+        discovery: input.discovery,
+        ...(preparedBirth ? { includeInstallationRecipient: true as const } : {}),
+        ...(input.admission ? { admission: input.admission } : {}),
+        ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
+    const openingRows = [...openings.values()].map(opening => opening.machine);
+    const includeOrdinaryBodies = input.projection === undefined || preparedBirth;
+    const children = includeOrdinaryBodies ? await projectMachineDevcontainerChildrenInTx(tx, openingRows) : null;
+    const apps = includeOrdinaryBodies ? await readDeploymentAppEnrollmentsForMachinesInTx(tx, {
+        machines: openingRows,
+        reader: { accountId: input.request.userId, authentication: readTeamOperationAuthenticationFromRequest(input.request) },
+    }) : null;
     return input.machineIds.flatMap(machineId => {
         const opening = openings.get(machineId);
         if (!opening) return [];
         const { machine } = opening;
-        return [{ ...opening, projection: serializeAccessibleMachineRow(machine, {
-            ...opening,
-            devcontainerChild: children.get(machine.id) ?? null,
-            recipientAccountStoredContentProtocolVersion:
-                readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion,
-        }) }];
+        let projection;
+        if (input.projection === 'hostFacts') {
+            projection = serializeMachineHostFacts(machine, opening.access);
+        } else {
+            const row = {
+                ...serializeAccessibleMachineRow(machine, {
+                    ...opening,
+                    devcontainerChild: children?.get(machine.id) ?? null,
+                    deploymentApp: apps?.get(machine.id) ?? null,
+                    omitBodies: input.projection === 'actionBootstrap',
+                    recipientAccountStoredContentProtocolVersion:
+                        readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion,
+                }),
+                ...(preparedBirth && opening.access.accessState === 'ready' && machine.installationId
+                    && machine.installationPublicKey && machine.installationXWingPublicKey
+                    ? {
+                        installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
+                        // Sealers verify this against the Account signing key from their own trusted scope.
+                        ...readStoredMachineInstallationBinding(machine.installationBinding),
+                    } : {}),
+                ...(includePresenceHistory ? { presenceTransitions: parseStoredMachinePresenceTransitions(machine.presenceTransitions) } : {}),
+            };
+            if (input.compactRevoked && machine.revokedAt !== null && !opening.recipientWorkPending) {
+                // Keep the replacement identity and retained Event facts. The
+                // full projection carries the content and wrapping for exact readers.
+                const { metadata, daemonState, dataEncryptionKey, keyBasis, ...facts } = row;
+                projection = facts;
+            } else {
+                projection = row;
+            }
+        }
+        return [{ ...opening, projection }];
     });
 }
 
@@ -93,10 +191,18 @@ async function readRequestedMachineProjectionsInTx(
     tx: Tx,
     request: FastifyRequest,
     machineIds: readonly string[],
+    projection?: MachineReadProjection,
 ) {
     let actorAccountId = request.userId;
     let admittedIds = machineIds;
     const guestProof = request.externalActionManagedGuestActivity;
+    const deploymentProof = request.externalActionDeploymentChildMachineRead;
+    if (deploymentProof) {
+        if (guestProof || request.externalActionExecutionAuthorized !== true) return [];
+        admittedIds = machineIds.filter(id => id === deploymentProof.machineId);
+        if (!admittedIds.length) return [];
+        actorAccountId = deploymentProof.actorAccountId;
+    }
     if (guestProof) {
         const binding = request.externalActionExecutionAuthorizationBinding;
         if (!binding || request.externalActionExecutionAuthorized !== true) return [];
@@ -107,12 +213,8 @@ async function readRequestedMachineProjectionsInTx(
         // Only this verified controller's exact guest can borrow its custody.
         actorAccountId = binding.custodianAccountId;
     }
-    const projections = await readAccessibleMachineProjectionsInTx(tx, { actorAccountId, machineIds: admittedIds, request });
-    if (guestProof) {
-        const binding = request.externalActionExecutionAuthorizationBinding;
-        const current = binding ? await readCurrentManagedGuestActivityInTx(tx, binding, guestProof.machineId) : null;
-        if (!current || current.installationId !== guestProof.installationId) return [];
-    }
+    const projections = await readAccessibleMachineProjectionsInTx(tx, { actorAccountId, machineIds: admittedIds, request, projection,
+        ...(deploymentProof ? { admission: deploymentProof.codecAdmission } : {}) });
     return projections;
 }
 
@@ -129,78 +231,46 @@ function isMachineRevokedError(value: unknown): value is { error: 'machine_revok
     return (value as { error?: unknown }).error === 'machine_revoked';
 }
 
-async function serializeMachineRowForRequest(
-    row: MachineSerializationRow,
+type SerializableMachineRequestRow = Omit<MachineSerializationRow, 'managedResource'> & Readonly<{
+    accountId: string;
+    managedResource?: StoredManagedMachine | null;
+    deploymentAppDeploymentId?: string | null;
+}>;
+
+async function serializeMachineRowForRequestInTx(
+    tx: Tx,
+    row: SerializableMachineRequestRow,
     request: FastifyRequest,
     storageMode?: "plain" | "e2ee",
 ) {
-    return serializeMachineRow(row, {
-        devcontainerChild: await inTx(tx => readMachineDevcontainerChildInTx(tx, row.id)),
+    if (storageMode === "e2ee" && request.authLegacySignIn
+        && await requiresLegacyMachineRegistrationRePairInTx(tx, row.accountId, row.id)) {
+        throw new MachineRegistrationReplacementError(409, MACHINE_REGISTRATION_SIGN_IN_REQUIRED);
+    }
+    const machine = row.managedResource !== undefined
+        ? {
+            id: row.id,
+            accountId: row.accountId,
+            managedResource: row.managedResource,
+            deploymentAppDeploymentId: row.deploymentAppDeploymentId ?? null,
+            revokedAt: row.revokedAt ?? null,
+            replacedByMachineId: row.replacedByMachineId ?? null,
+        }
+        : await tx.machine.findUniqueOrThrow({ where: { id: row.id }, select: {
+            id: true, accountId: true, managedResource: true, deploymentAppDeploymentId: true, revokedAt: true, replacedByMachineId: true,
+        } });
+    const [projectedMachine] = await withManagedWakeAvailabilityInTx(tx, [machine]);
+    const apps = await readDeploymentAppEnrollmentsForMachinesInTx(tx, { machines: [machine],
+        reader: { accountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request) },
+    });
+    return serializeMachineRow({ ...row, ...projectedMachine }, {
+        devcontainerChild: (await projectMachineDevcontainerChildrenInTx(tx, [machine])).get(row.id) ?? null,
+        deploymentApp: apps.get(row.id) ?? null,
         ...(storageMode ? { storageMode } : {}),
         recipientAccountStoredContentProtocolVersion:
             readAccountStoredContentCompatibilityForHttpRequest(request)
                 .declaration?.protocolVersion,
     });
-}
-
-type ExistingMachineInstallationIdentity = Readonly<{
-    dataEncryptionKey: Uint8Array | null;
-    installationId?: string | null;
-    installationPublicKey?: Uint8Array | null;
-    contentPublicKeyFingerprint?: string | null;
-}>;
-
-type InstallationIdentityUpdateResolution =
-    | Readonly<{
-        ok: true;
-        data: {
-            installationId?: string;
-            installationPublicKey?: Uint8Array<ArrayBuffer>;
-            contentPublicKeyFingerprint?: string | null;
-        };
-    }>
-    | Readonly<{ ok: false; reason: string }>;
-
-function resolveInstallationIdentityUpdate(
-    machine: ExistingMachineInstallationIdentity,
-    identity: VerifiedMachineInstallationIdentity | null,
-): InstallationIdentityUpdateResolution {
-    if (!identity) {
-        return { ok: true, data: {} };
-    }
-
-    if (machine.installationId && machine.installationId !== identity.installationId) {
-        return { ok: false, reason: "installation_id_mismatch" };
-    }
-    if (machine.installationPublicKey && !bytesEqual(machine.installationPublicKey, identity.installationPublicKey)) {
-        return { ok: false, reason: "installation_public_key_mismatch" };
-    }
-    const currentFingerprint = resolveMachineContentPublicKeyFingerprintForStorage({
-        dataEncryptionKey: machine.dataEncryptionKey,
-        contentPublicKeyFingerprint: machine.contentPublicKeyFingerprint ?? null,
-    });
-    const incomingFingerprint = resolveMachineContentPublicKeyFingerprintForStorage({
-        dataEncryptionKey: machine.dataEncryptionKey,
-        contentPublicKeyFingerprint: identity.contentPublicKeyFingerprint,
-    });
-    if (
-        currentFingerprint
-        && incomingFingerprint
-        && currentFingerprint !== incomingFingerprint
-    ) {
-        return { ok: false, reason: "content_public_key_fingerprint_mismatch" };
-    }
-
-    return {
-        ok: true,
-        data: {
-            ...(!machine.installationId ? { installationId: identity.installationId } : {}),
-            ...(!machine.installationPublicKey ? { installationPublicKey: identity.installationPublicKey } : {}),
-            ...((machine.contentPublicKeyFingerprint ?? null) !== (currentFingerprint ?? incomingFingerprint)
-                ? { contentPublicKeyFingerprint: currentFingerprint ?? incomingFingerprint }
-                : {}),
-        },
-    };
 }
 
 function describeUnknownError(error: unknown): { code?: string; message: string } {
@@ -220,9 +290,11 @@ function describeUnknownError(error: unknown): { code?: string; message: string 
 
 export function machinesRoutes(app: Fastify) {
     registerMachineAdmissionRoutes(app);
+    registerAlwaysOnServerEnrollmentRoutes(app);
     registerMachineSessionMessageReplyRoutes(app);
     registerMachineAccessRoutes(app);
     registerMachineReplacementRoutes(app);
+    registerMachineContentRootUpgradeRoutes(app);
     registerMachinePoolRoutes(app, { io: app.machineDaemonPresence });
     registerMachinePresetRoutes(app);
     registerManagedMachineRoutes(app);
@@ -277,11 +349,15 @@ export function machinesRoutes(app: Fastify) {
                 contentPublicKeySig: z.optional(z.string()),
                 installationId: z.optional(z.string()),
                 installationPublicKey: z.optional(z.string()),
+                installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
                 installationProof: z.optional(z.unknown()),
+                /** Account-signed binding of these installation keys from pairing (machineInstallationBindingV1). */
+                installationBinding: z.optional(z.unknown()),
                 replacesMachineId: z.optional(z.string()),
                 replacementReason: z.optional(z.string()),
+                rePairSignIn: z.optional(z.literal(true)),
                 contentPublicKeyFingerprint: z.optional(z.string()),
-                managedEnrollment: z.optional(ManagedEnrollmentCorrelationV1Schema),
+                managedEnrollment: z.optional(MachineEnrollmentCorrelationV1Schema),
             })
         }
     }, async (request, reply) => {
@@ -296,21 +372,34 @@ export function machinesRoutes(app: Fastify) {
             contentPublicKeySig: contentPublicKeySigB64,
             installationId,
             installationPublicKey,
+            installationXWingPublicKey,
             installationProof,
+            installationBinding,
             replacesMachineId,
             replacementReason,
+            rePairSignIn,
             contentPublicKeyFingerprint,
             managedEnrollment,
         } = request.body;
-        const accountStorageState = await db.account.findUnique({
-            where: { id: userId },
-            select: {
-                publicKey: true,
-                encryptionMode: true,
-                contentPublicKey: true,
-                contentPublicKeySig: true,
-            },
-        });
+        const [accountStorageState, machine] = await Promise.all([
+            db.account.findUnique({
+                where: { id: userId },
+                select: {
+                    publicKey: true,
+                    encryptionMode: true,
+                    contentPublicKey: true,
+                    contentPublicKeySig: true,
+                    pqSigningPublicKey: true,
+                },
+            }),
+            db.machine.findFirst({
+                where: {
+                    accountId: userId,
+                    id,
+                },
+                include: { managedResource: true },
+            }).then(decodeMachineStoredContent),
+        ]);
         if (!accountStorageState) {
             return reply.code(500).send({ error: "internal" });
         }
@@ -326,12 +415,6 @@ export function machinesRoutes(app: Fastify) {
         }
         const accountMode =
             accountCurrentness.currentness.encryptionMode;
-        const machine = await db.machine.findFirst({
-            where: {
-                accountId: userId,
-                id,
-            },
-        });
         const proposedDataEncryptionKey = machine && dataEncryptionKey === undefined
             ? machine.dataEncryptionKey
             : dataEncryptionKey;
@@ -394,7 +477,11 @@ export function machinesRoutes(app: Fastify) {
         // Guardrail: for E2EE accounts, reject machine writes that include a DEK envelope but whose
         // claimed content public key does not match the account. Without this, a token/key mismatch
         // can create machine rows that permanently fail DEK decryption for the actual account key.
-        if (machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string") {
+        const proposedEnvelope = machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string"
+            ? decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey) : null;
+        const proposedSelfEnvelope = proposedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(proposedEnvelope) === ENCRYPTED_DATA_KEY_SELF_TAG;
+        // The create transaction checks SELF against the Account's signed current recipient.
+        if (machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string" && !proposedSelfEnvelope) {
             const requireContentPublicKeyForDek = parseBooleanEnv(
                 requestHomeEnv.HAPPIER_MACHINES_REQUIRE_CONTENT_PUBLIC_KEY_FOR_DEK,
                 false,
@@ -534,22 +621,60 @@ export function machinesRoutes(app: Fastify) {
             ? replacementReason.trim()
             : "machine_rotation";
 
+        const rePairSignInId = rePairSignIn ? request.authSignInId : undefined;
+        if (rePairSignIn && (!machine || !rePairSignInId || replacesMachineId || managedEnrollment)) {
+            return reply.code(409).send({ error: "invalid-params", reason: MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE });
+        }
         const installationRegistration = validateMachineInstallationProof({
             accountId: userId,
             machineId: id,
             installationId,
             installationPublicKey,
+            installationXWingPublicKey,
             installationProof,
             replacesMachineId,
             replacementReason: automaticReplacementReason,
+            rePairSignInId,
             contentPublicKeyFingerprint: resolvedContentPublicKeyFingerprint,
         });
         if (!installationRegistration.ok) {
             return reply.code(400).send({ error: "invalid-params", reason: installationRegistration.reason });
         }
-        const verifiedInstallationIdentity = installationRegistration.identity;
-        if (managedEnrollment && !verifiedInstallationIdentity) {
+        if ((managedEnrollment || rePairSignIn) && !installationRegistration.identity) {
             return reply.code(400).send({ error: "invalid-params", reason: "installation_identity_required" });
+        }
+        const verifiedInstallationBinding = installationBinding === undefined ? undefined : await verifyMachineInstallationBindingForRegistration({
+            binding: installationBinding,
+            identity: installationRegistration.identity,
+            homeId: await getOrCreateServerIdentityId(process.env),
+            accountId: userId,
+            machineId: id,
+            accountSigningPublicKey: accountStorageState.pqSigningPublicKey,
+        });
+        if (verifiedInstallationBinding === null) {
+            return reply.code(400).send({ error: "invalid-params", reason: "machine_installation_binding_invalid" });
+        }
+        const verifiedInstallationIdentity = installationRegistration.identity && verifiedInstallationBinding
+            ? { ...installationRegistration.identity, installationBinding: verifiedInstallationBinding }
+            : installationRegistration.identity;
+        const terminalCredential = request.authTerminalCredential;
+        const registrationCredential = {
+            managedEnrollment,
+            legacySignIn: request.authLegacySignIn,
+            tokenEpoch: request.authTokenEpoch,
+            currentSignInId: request.authSignInId,
+            signInId: request.authLegacySignIn || (terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment)
+                ? undefined : request.authSignInId ?? terminalCredential?.signInId,
+            ...(rePairSignIn && verifiedInstallationIdentity ? { rePairInstallation: verifiedInstallationIdentity } : {}),
+        };
+
+        try {
+            assertLegacyMachineRegistrationAllowed(machine, verifiedInstallationIdentity, registrationCredential);
+        } catch (error) {
+            if (error instanceof MachineRegistrationReplacementError) {
+                return reply.code(error.statusCode).send({ error: "invalid-params", reason: error.reason });
+            }
+            throw error;
         }
 
         if (machine) {
@@ -563,49 +688,54 @@ export function machinesRoutes(app: Fastify) {
             }
             const wantsInstallationUpdate = Object.keys(installationIdentityUpdate.data).length > 0;
             const wantsAutomaticReplacement = Boolean(verifiedInstallationIdentity?.replacesMachineId);
+            const wantsCredentialBinding = rePairSignIn || Boolean(readMachineRegistrationCredentialToBind(machine, registrationCredential));
 
             if (
                 !wantsInstallationUpdate
                 && !wantsAutomaticReplacement
+                && !wantsCredentialBinding
                 && !managedEnrollment
             ) {
                 try {
-                    await inTx(tx => requireManagedMachineRegistrationInTx(tx, { custodianAccountId: userId, machineId: id }), { readOnly: true });
+                    const registered = await inTx(async tx => {
+                        await requireMachineEnrollmentInTx(tx, { accountId: userId, machineId: id });
+                        // Registration content is create-only: adopt the winning content basis.
+                        return serializeMachineRowForRequestInTx(tx, machine, request, accountMode);
+                    }, { readOnly: true });
+                    log({ module: 'machines', machineId: id, userId }, 'Found existing machine');
+                    return reply.send({ machine: registered });
                 } catch (error) {
                     if (error instanceof ManagedMachineError) return reply.code(409).send({ error: "invalid-params", reason: error.code });
+                    if (error instanceof MachineRegistrationReplacementError) {
+                        return reply.code(error.statusCode).send({ error: "invalid-params", reason: error.reason });
+                    }
                     throw error;
                 }
-                // Registration content is create-only: adopt the winning content basis.
-                // Note: This checks the pre-tx row (which may be slightly stale under concurrency),
-                // but the response is still safe and consistent for the authenticated account.
-                log({ module: 'machines', machineId: id, userId }, 'Found existing machine');
-                return reply.send({
-                    machine: {
-                        ...await serializeMachineRowForRequest(machine, request, accountMode),
-                    }
-                });
             }
 
             log({ module: 'machines', machineId: id, userId }, 'Updating existing machine');
 
-            type UpdatedMachineRow =
-                | Parameters<typeof serializeMachineRow>[0]
+            type UpdatedMachineResponse =
+                | Awaited<ReturnType<typeof serializeMachineRowForRequestInTx>>
                 | null
                 | { error: 'machine_revoked' }
                 | { error: 'invalid_installation_identity'; reason: string }
                 | { error: 'machine_storage_mode_mismatch' };
             let machineReplacement: MachineRegistrationReplacementResult | null = null;
-            let updated: UpdatedMachineRow;
+            let updated: UpdatedMachineResponse;
             try {
                 updated = await inTx(async (tx) => {
-                    await acquireMachineRegistrationAccountsInTx(tx, { accountId: userId, machineId: id, managedEnrollment });
-                    await requireManagedMachineRegistrationInTx(tx, { custodianAccountId: userId, machineId: id, enrollment: managedEnrollment });
+                    const declarationBodies = await acquireMachineRegistrationAccountsInTx(tx, {
+                        accountId: userId, machineId: id, managedEnrollment, installationIdentity: verifiedInstallationIdentity,
+                    });
+                    await requireMachineEnrollmentInTx(tx, { accountId: userId, machineId: id, enrollment: managedEnrollment, declarationBodies });
                     const current = await tx.machine.findFirst({
                         where: {
                             accountId: userId,
                             id,
                         },
-                    });
+                        include: { managedResource: true },
+                    }).then(decodeMachineStoredContent);
                     if (!current) return null;
                     if (current.revokedAt) return { error: 'machine_revoked' as const };
 
@@ -627,34 +757,23 @@ export function machinesRoutes(app: Fastify) {
                         return { error: 'machine_storage_mode_mismatch' as const };
                     }
 
+                    assertLegacyMachineRegistrationAllowed(current, verifiedInstallationIdentity, registrationCredential);
                     const currentInstallationIdentityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity);
                     if (!currentInstallationIdentityUpdate.ok) {
                         return { error: 'invalid_installation_identity' as const, reason: currentInstallationIdentityUpdate.reason };
                     }
+                    const requiredSignInId = changesMachineInstallationKey(currentInstallationIdentityUpdate.data)
+                        ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)
+                        : undefined;
+                    if (!managedEnrollment) await bindMachineRegistrationCredentialInTx(tx, current, registrationCredential);
                     const currentWantsInstallationUpdate = Object.keys(currentInstallationIdentityUpdate.data).length > 0;
-                    const currentWantsAutomaticReplacement = Boolean(verifiedInstallationIdentity?.replacesMachineId);
-
-                    if (
-                        !currentWantsInstallationUpdate
-                        && !currentWantsAutomaticReplacement
-                    ) {
-                        if (managedEnrollment) await linkManagedEnrollmentInTx(tx, managedEnrollment, userId, current.id);
-                        return current;
-                    }
 
                     // Registration metadata/state/envelope are create-only. Existing metadata also contains
                     // user-owned fields such as displayName, and the server cannot merge its
                     // encrypted value. Daemons refresh their owned fields through the versioned
                     // machine-update-metadata socket after registration.
                     const updatedMachine = currentWantsInstallationUpdate
-                        ? await tx.machine.update({
-                            where: { accountId_id: { accountId: userId, id } },
-                            data: {
-                                ...(currentWantsInstallationUpdate && verifiedInstallationIdentity
-                                    ? currentInstallationIdentityUpdate.data
-                                    : {}),
-                            },
-                        })
+                        ? await updateMachineInstallationIdentityInTx(tx, current, currentInstallationIdentityUpdate.data)
                         : current;
 
                     if (
@@ -671,11 +790,16 @@ export function machinesRoutes(app: Fastify) {
                             replacementMachine: updatedMachine,
                             replacesMachineId: verifiedInstallationIdentity.replacesMachineId,
                             reason: automaticReplacementReason,
+                            signInId: readMachineRegistrationCredentialToBind(updatedMachine, registrationCredential),
                         });
                     }
 
-                    if (managedEnrollment) await linkManagedEnrollmentInTx(tx, managedEnrollment, userId, updatedMachine.id);
-                    return updatedMachine;
+                    if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, updatedMachine.id, declarationBodies, registrationCredential.signInId);
+                    await assertMachineInstallationSignInBoundInTx(tx, updatedMachine.id, requiredSignInId);
+                    const rowForSerialization: SerializableMachineRequestRow = managedEnrollment
+                        ? { ...updatedMachine, managedResource: undefined }
+                        : { ...updatedMachine, managedResource: current.managedResource };
+                    return serializeMachineRowForRequestInTx(tx, rowForSerialization, request, accountMode);
                 }, {
                     // Exclusive Account admission protects installation and managed lifecycle predicates.
                     isolationLevel: "ReadCommitted",
@@ -685,7 +809,7 @@ export function machinesRoutes(app: Fastify) {
                 if (error instanceof MachineRegistrationReplacementError) {
                     return reply.code(error.statusCode).send({ error: "invalid-params", reason: error.reason });
                 }
-                if (managedEnrollment && (isPrismaErrorCode(error, 'P2028') || isPrismaErrorCode(error, 'P1008'))) {
+                if ((managedEnrollment || wantsCredentialBinding) && (isPrismaErrorCode(error, 'P2028') || isPrismaErrorCode(error, 'P1008'))) {
                     throw error;
                 }
 
@@ -693,10 +817,17 @@ export function machinesRoutes(app: Fastify) {
                 // can fail (P2028/P1008) which would brick daemon startup/session spawning. Degrade only for
                 // best-effort installation refreshes. Content/key replacement is never a registration write.
                 if (isPrismaErrorCode(error, 'P2028') || isPrismaErrorCode(error, 'P1008')) {
+                    let registered;
                     try {
-                        await inTx(tx => requireManagedMachineRegistrationInTx(tx, { custodianAccountId: userId, machineId: id }), { readOnly: true });
+                        registered = await inTx(async tx => {
+                            await requireMachineEnrollmentInTx(tx, { accountId: userId, machineId: id });
+                            return serializeMachineRowForRequestInTx(tx, machine, request, accountMode);
+                        }, { readOnly: true });
                     } catch (currentnessError) {
                         if (currentnessError instanceof ManagedMachineError) return reply.code(409).send({ error: "invalid-params", reason: currentnessError.code });
+                        if (currentnessError instanceof MachineRegistrationReplacementError) {
+                            return reply.code(currentnessError.statusCode).send({ error: "invalid-params", reason: currentnessError.reason });
+                        }
                         throw currentnessError;
                     }
                     log(
@@ -710,11 +841,7 @@ export function machinesRoutes(app: Fastify) {
                         },
                         'Machine update skipped due to transaction contention',
                     );
-                    return reply.send({
-                        machine: {
-                            ...await serializeMachineRowForRequest(machine, request, accountMode),
-                        },
-                    });
+                    return reply.send({ machine: registered });
                 }
                 throw error;
             }
@@ -740,9 +867,8 @@ export function machinesRoutes(app: Fastify) {
             }
 
             return reply.send({
-                machine: {
-                    ...await serializeMachineRowForRequest(updated, request, accountMode),
-                },
+                machine: updated,
+                ...(rePairSignIn ? { machineSignInRePair: true } : {}),
                 ...(machineReplacement ? { machineReplacement } : {}),
             });
         } else {
@@ -753,8 +879,10 @@ export function machinesRoutes(app: Fastify) {
             let machineReplacement: MachineRegistrationReplacementResult | null = null;
             try {
                 const created = await inTx(async (tx) => {
-                    await acquireMachineRegistrationAccountsInTx(tx, { accountId: userId, machineId: id, managedEnrollment });
-                    await requireManagedMachineRegistrationInTx(tx, { custodianAccountId: userId, machineId: id, enrollment: managedEnrollment });
+                    const declarationBodies = await acquireMachineRegistrationAccountsInTx(tx, {
+                        accountId: userId, machineId: id, managedEnrollment, installationIdentity: verifiedInstallationIdentity,
+                    });
+                    await requireMachineEnrollmentInTx(tx, { accountId: userId, machineId: id, enrollment: managedEnrollment, declarationBodies });
                     const registered = await createMachineWithInstallationIdentityInTx(tx, {
                     accountId: userId,
                     machineId: id,
@@ -764,9 +892,11 @@ export function machinesRoutes(app: Fastify) {
                     installationIdentity: verifiedInstallationIdentity,
                     contentPublicKeyFingerprint: resolvedContentPublicKeyFingerprint,
                     replacementReason: automaticReplacementReason,
-                    managedEnrollment,
+                    declarationBodies,
+                    registrationAccountsAcquired: true,
+                    ...registrationCredential,
                     });
-                    return registered;
+                    return { ...registered, machine: await serializeMachineRowForRequestInTx(tx, registered.machine, request, accountMode) };
                 }, {
                     // Registration's Account fence protects replacement and enrollment without stale snapshots.
                     isolationLevel: "ReadCommitted",
@@ -777,6 +907,13 @@ export function machinesRoutes(app: Fastify) {
                 if (e instanceof MachineStorageModeMismatchError) {
                     return reply.code(400).send({ error: "invalid-params", reason: e.code });
                 }
+                if (e instanceof MachineRegistrationLimitError) {
+                    return reply.code(e.statusCode).send({
+                        error: e.code,
+                        ...(e.limit !== undefined ? { limit: e.limit } : {}),
+                        ...(e.current !== undefined ? { current: e.current } : {}),
+                    });
+                }
                 if (e instanceof ManagedMachineError) return reply.code(409).send({ error: "invalid-params", reason: e.code });
                 if (e instanceof MachineRegistrationReplacementError) {
                     return reply.code(e.statusCode).send({ error: "invalid-params", reason: e.reason });
@@ -784,7 +921,7 @@ export function machinesRoutes(app: Fastify) {
                 // Concurrency safety: multiple clients may race to create the same machine (e.g. daemon + session spawns).
                 // If we lost the race, fetch the winner row and return it instead of surfacing a 500.
                 if (isPrismaErrorCode(e, 'P2002')) {
-                    const existingSameAccount = await db.machine.findFirst({ where: { accountId: userId, id } });
+                    const existingSameAccount = await db.machine.findFirst({ where: { accountId: userId, id } }).then(decodeMachineStoredContent);
                     if (existingSameAccount) {
                         if (existingSameAccount.revokedAt) {
                             return reply.code(410).send({ error: 'machine_revoked' });
@@ -799,27 +936,43 @@ export function machinesRoutes(app: Fastify) {
                             );
                             return;
                         }
-                        let rejoinedMachine = existingSameAccount;
+                        let rejoinedMachine;
                         {
                             try {
                                 rejoinedMachine = await inTx(async tx => {
-                                    await acquireMachineRegistrationAccountsInTx(tx, { accountId: userId, machineId: id, managedEnrollment });
-                                    await requireManagedMachineRegistrationInTx(tx, { custodianAccountId: userId, machineId: id, enrollment: managedEnrollment });
-                                    const current = await tx.machine.findUnique({ where: { accountId_id: { accountId: userId, id } } });
+                                    const declarationBodies = await acquireMachineRegistrationAccountsInTx(tx, {
+                                        accountId: userId, machineId: id, managedEnrollment, installationIdentity: verifiedInstallationIdentity,
+                                    });
+                                    await requireMachineEnrollmentInTx(tx, { accountId: userId, machineId: id, enrollment: managedEnrollment, declarationBodies });
+                                    const current = await tx.machine.findUnique({
+                                        where: { accountId_id: { accountId: userId, id } },
+                                        include: { managedResource: true },
+                                    }).then(decodeMachineStoredContent);
                                     if (!current || current.revokedAt) throw new ManagedMachineError("enrollment_retired");
-                                    let winningMachine = current;
-                                    if (managedEnrollment) {
-                                        const identityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity);
-                                        if (!identityUpdate.ok) throw new ManagedMachineError("enrollment_retired");
-                                        if (Object.keys(identityUpdate.data).length > 0) winningMachine = await tx.machine.update({ where: { accountId_id: { accountId: userId, id } }, data: identityUpdate.data });
-                                        await linkManagedEnrollmentInTx(tx, managedEnrollment, userId, existingSameAccount.id);
+                                    let winningMachine: Omit<typeof current, 'managedResource'> = current;
+                                    assertLegacyMachineRegistrationAllowed(current, verifiedInstallationIdentity, registrationCredential);
+                                    const identityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity);
+                                    if (!identityUpdate.ok) throw new MachineRegistrationReplacementError(400, identityUpdate.reason);
+                                    const requiredSignInId = changesMachineInstallationKey(identityUpdate.data)
+                                        ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)
+                                        : undefined;
+                                    if (Object.keys(identityUpdate.data).length > 0) {
+                                        winningMachine = await updateMachineInstallationIdentityInTx(tx, current, identityUpdate.data);
+                                        await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: current.id });
                                     }
+                                    if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, existingSameAccount.id, declarationBodies, registrationCredential.signInId);
+                                    else await bindMachineRegistrationCredentialInTx(tx, winningMachine, registrationCredential);
                                     if (verifiedInstallationIdentity?.replacesMachineId) {
                                         machineReplacement = await applyVerifiedMachineRegistrationReplacement({ tx, accountId: userId,
                                             replacementMachineId: existingSameAccount.id, replacementMachine: winningMachine,
-                                            replacesMachineId: verifiedInstallationIdentity.replacesMachineId, reason: automaticReplacementReason });
+                                            replacesMachineId: verifiedInstallationIdentity.replacesMachineId, reason: automaticReplacementReason,
+                                            signInId: readMachineRegistrationCredentialToBind(winningMachine, registrationCredential) });
                                     }
-                                    return winningMachine;
+                                    await assertMachineInstallationSignInBoundInTx(tx, winningMachine.id, requiredSignInId);
+                                    const rowForSerialization: SerializableMachineRequestRow = managedEnrollment
+                                        ? { ...winningMachine, managedResource: undefined }
+                                        : { ...winningMachine, managedResource: current.managedResource };
+                                    return serializeMachineRowForRequestInTx(tx, rowForSerialization, request, accountMode);
                                 }, {
                                     // Rejoin uses the same exclusive registration admission as create/update.
                                     isolationLevel: "ReadCommitted",
@@ -832,9 +985,7 @@ export function machinesRoutes(app: Fastify) {
                         }
                         log({ module: 'machines', machineId: id, userId }, 'Machine created concurrently; returning existing machine');
                         return reply.send({
-                            machine: {
-                                ...await serializeMachineRowForRequest(rejoinedMachine, request, accountMode),
-                            },
+                            machine: rejoinedMachine,
                             ...(machineReplacement ? { machineReplacement } : {}),
                         });
                     }
@@ -849,9 +1000,7 @@ export function machinesRoutes(app: Fastify) {
             }
 
             return reply.send({
-                machine: {
-                    ...await serializeMachineRowForRequest(newMachine, request, accountMode),
-                },
+                machine: newMachine,
                 ...(machineReplacement ? { machineReplacement } : {}),
             });
         }
@@ -878,7 +1027,7 @@ export function machinesRoutes(app: Fastify) {
                     accountId: userId,
                     id,
                 },
-            });
+            }).then(decodeMachineStoredContent);
             if (!machine) return { kind: 'not_found' as const };
             if (
                 isPlainMachineDataKeyMarker(machine.dataEncryptionKey)
@@ -895,7 +1044,7 @@ export function machinesRoutes(app: Fastify) {
                 machineId: id,
             });
             return revoked.ok
-                ? { kind: 'ok' as const, machine: revoked.machine }
+                ? { kind: 'ok' as const, machine: await serializeMachineRowForRequestInTx(tx, revoked.machine, request) }
                 : { kind: 'not_found' as const };
         });
 
@@ -907,7 +1056,7 @@ export function machinesRoutes(app: Fastify) {
             return;
         }
 
-        return reply.send({ machine: await serializeMachineRowForRequest(result.machine, request) });
+        return reply.send({ machine: result.machine });
     });
 
 
@@ -915,7 +1064,10 @@ export function machinesRoutes(app: Fastify) {
     app.get('/v1/machines', {
         preHandler: app.authenticate,
         schema: {
-            querystring: z.object({ includeRevoked: z.optional(z.enum(['true', 'false'])) }),
+            querystring: z.object({ includeRevoked: z.optional(z.enum(['true', 'false'])),
+                revokedProjection: z.optional(z.literal('compact')),
+                daemonStateScope: z.optional(z.literal('active')),
+                sharedWithTeamId: z.optional(z.string().check(z.minLength(1))) }),
         },
         config: {
             allowApiToken: true,
@@ -933,47 +1085,35 @@ export function machinesRoutes(app: Fastify) {
         // Ordinary discovery stays persistent-only. Restricted Runner bootstrap
         // is still owner-only; persistent shared targets use current access.
         const isApiTokenCaller = request.authTokenKind === "api_token";
-        const accessible = await inReadSnapshot(async (tx) => {
-            const ids = await listMachineCandidatesInTx(tx, userId, { includeRevokedOwned });
-            const machines = await tx.machine.findMany({
-                where: {
-                    id: { in: ids },
-                    ...(includeRevokedOwned ? {} : { revokedAt: null }),
-                    ...(isApiTokenCaller ? {} : persistentMachineWhere),
-                },
-                orderBy: { lastActiveAt: 'desc' },
-                select: { id: true },
-            });
-            return readAccessibleMachineProjectionsInTx(tx, { actorAccountId: userId, machineIds: machines.map(machine => machine.id), request });
+        const projection = readMachineProjection(request);
+        let sharedWithTeamScopes: Awaited<ReturnType<typeof listScopedTeamMachineCandidatesInTx>> | undefined;
+        const { accessible, claimByMachineId } = await inReadSnapshot(async (tx) => {
+            sharedWithTeamScopes = request.query.sharedWithTeamId
+                ? await listScopedTeamMachineCandidatesInTx(tx, userId, request.query.sharedWithTeamId) : undefined;
+            const ids = sharedWithTeamScopes ? [...sharedWithTeamScopes.keys()]
+                : await listMachineCandidatesInTx(tx, userId, { includeRevokedOwned });
+            const machines = await readAccessibleMachineProjectionsInTx(tx, { actorAccountId: userId, machineIds: ids, request, projection,
+                compactRevoked: !isApiTokenCaller && request.query.revokedProjection === 'compact',
+                discovery: { includeRevoked: includeRevokedOwned, persistentOnly: !isApiTokenCaller } });
+            const accessible = machines.sort((left, right) => right.machine.lastActiveAt.getTime() - left.machine.lastActiveAt.getTime());
+            const claimByMachineId = isApiTokenCaller && projection !== 'hostFacts'
+                ? await readRunnerClaimsInTx(tx, userId, accessible) : undefined;
+            return { accessible, claimByMachineId };
         });
-        if (isApiTokenCaller) {
-            // A Runner is also selectable by the exact Session it was activated
-            // for. That correspondence travels as the activation's persisted,
-            // activation-signed claim — never as a Home-authored Session id — so
-            // the SDK can verify it before sealing. Persistent Machines have none.
-            const runnerIds = accessible
-                .filter(({ machine, owned }) => owned && machine.kind === "ephemeral_session_runner")
-                .map(({ machine }) => machine.id);
-            const activations = runnerIds.length === 0 ? [] : await db.ephemeralRunnerActivation.findMany({
-                where: { creatorAccountId: userId, machineId: { in: runnerIds } },
-                select: { machineId: true, claim: true },
-            });
-            const claimByMachineId = new Map(
-                activations.map((activation) => [activation.machineId, activation.claim]),
-            );
+        if (isApiTokenCaller && projection !== 'hostFacts') {
             return accessible.map(({ machine, owned, access, callerDataEncryptionKey }) => {
-                return serializeExternalActionMachineBootstrapRow({
+                return { ...serializeExternalActionMachineBootstrapRow({
                     ...machine,
-                    activationClaim: claimByMachineId.get(machine.id) ?? null,
+                    activationClaim: claimByMachineId?.get(machine.id) ?? null,
                     access,
                     ...(!owned ? {
                         dataEncryptionKey: access.accessState === 'ready' ? callerDataEncryptionKey : null,
                     } : {}),
-                });
+                }), ...(sharedWithTeamScopes?.has(machine.id) ? { sharedWithTeamScope: sharedWithTeamScopes.get(machine.id) } : {}) };
             });
         }
         if (
-            accessible.some(({ access }) => access.resourceMode === 'plain')
+            !isApiTokenCaller && accessible.some(({ access }) => access.resourceMode === 'plain')
             && !readAccountStoredContentCompatibilityForHttpRequest(request)
                 .supportsCurrentProtocol
         ) {
@@ -984,7 +1124,31 @@ export function machinesRoutes(app: Fastify) {
             return;
         }
 
-        return accessible.map(({ projection }) => projection);
+        const daemonStateScope = request.query.daemonStateScope;
+        const rows = accessible.map(({ machine, projection, recipientWorkPending }) => ({ ...projection,
+            ...(daemonStateScope === 'active' && !machine.active && !recipientWorkPending && 'daemonState' in projection
+                ? { daemonState: null } : {}),
+            ...(sharedWithTeamScopes?.has(machine.id) ? { sharedWithTeamScope: sharedWithTeamScopes.get(machine.id) } : {}),
+        }));
+        // The present-user census also drives retries of pending key repair.
+        // Deliver the rows to that owner while repair still needs attention.
+        const hasPendingKeyRepair = rows.some(row => 'recipientWorkPending' in row && row.recipientWorkPending === true);
+        if (!isApiTokenCaller && projection !== 'hostFacts' && !hasPendingKeyRepair
+            && request.headers.accept === MACHINE_PRESENCE_EVENTS_PROJECTION_V1) {
+            const hash = createHash('sha256').update(JSON.stringify([userId, includeRevokedOwned, request.query.sharedWithTeamId]));
+            if (daemonStateScope) hash.update(JSON.stringify({ daemonStateScope }));
+            // The ordinary heartbeat only moves activeAt and census order. Keep
+            // presence transitions and the admitted access projection in the validator.
+            for (const { activeAt: _heartbeat, ...row } of rows.toSorted((a, b) => a.id.localeCompare(b.id))) {
+                hash.update(JSON.stringify(row));
+            }
+            const etag = `W/"machine-census-v1-${hash.digest('hex')}"`;
+            reply.header('ETag', etag).header('Cache-Control', 'private, no-store');
+            if (request.headers['if-none-match']?.split(',').some(value => value.trim() === etag)) {
+                return reply.code(304).send();
+            }
+        }
+        return rows;
     });
 
     app.post('/v1/machines/read-batch', {
@@ -993,7 +1157,10 @@ export function machinesRoutes(app: Fastify) {
         schema: { body: MachineReadBatchRequestV1Schema },
     }, async (request, reply) => {
         const ids = [...new Set(request.body.machineIds)];
-        const accessible = await inReadSnapshot(tx => readRequestedMachineProjectionsInTx(tx, request, ids));
+        const mediaType = request.headers.accept;
+        const projection = mediaType === MACHINE_PREPARED_BIRTH_PROJECTION_V1 ? 'preparedBirth'
+            : mediaType === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined;
+        const accessible = await inReadSnapshot(tx => readRequestedMachineProjectionsInTx(tx, request, ids, projection));
         if (accessible.some(result => result.access.resourceMode === 'plain')
             && !readAccountStoredContentCompatibilityForHttpRequest(request).supportsCurrentProtocol) {
             await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(request, reply);
@@ -1019,7 +1186,8 @@ export function machinesRoutes(app: Fastify) {
         }
     }, async (request, reply) => {
         const { id } = request.params;
-        const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id]))[0] ?? null);
+        const projection = readMachineProjection(request);
+        const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id], projection))[0] ?? null);
 
         if (!result) {
             return reply.code(404).send({ error: 'Machine not found' });

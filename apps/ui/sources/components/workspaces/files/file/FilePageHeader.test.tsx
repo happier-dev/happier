@@ -1066,8 +1066,9 @@ describe('FilePageHeader', () => {
     expect(
       multipleAreaScreen.findByTestId('file-details-diff-area-menu'),
     ).toBeTruthy();
-    const menus = multipleAreaScreen.findAllByType('DropdownMenu' as any);
-    expect(menus.at(-1)?.props.items.map((item: any) => item.id)).toEqual([
+    const { SelectionListFilterChip } = await import('@/components/ui/selectionList');
+    const chips = multipleAreaScreen.findAllByType(SelectionListFilterChip);
+    expect(chips.at(-1)?.props.filter.options?.map((item: { id: string }) => item.id)).toEqual([
       'pending',
       'included',
       'both',
@@ -1096,13 +1097,12 @@ describe('FilePageHeader', () => {
       onApplySelectedLines: () => {},
       onClearSelection: () => {},
     };
+    const { SelectionListFilterChip } = await import('@/components/ui/selectionList');
     const areaTitles = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
-      const menu = screen
-        .findAllByType('DropdownMenu' as any)
-        .find((node: any) =>
-          (node.props.items ?? []).some((item: any) => item.id === 'pending'),
-        );
-      return (menu?.props.items ?? []).map((item: any) => item.title);
+      const chip = screen
+        .findAllByType(SelectionListFilterChip)
+        .find((node) => node.props.filter.options?.some((item: { id: string }) => item.id === 'pending'));
+      return (chip?.props.filter.options ?? []).map((item: { label: string }) => item.label);
     };
 
     const indexScreen = await renderScreen(
@@ -1221,5 +1221,33 @@ describe('FilePageHeader', () => {
     expect(
       findChildByTestId(viewActions, 'file-details-stage-file'),
     ).toBeNull();
+  });
+
+  // The band's 30 px controls sit 4 px apart (the toggle is 28): unbounded, each reaches 7 px sideways and neighbours overlap.
+  it('splits the identity band gap between its Comment, Find and Expand controls so their hit areas never overlap', async () => {
+    const { FilePageHeader } = await import('./FilePageHeader');
+    const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
+    const { hitAreaOverlap, readHitArea } = await import('@/dev/testkit/harness/hitFrameReach');
+    const screen = await renderScreen(
+      React.createElement(HappierUiPlatformProvider as any, { platform: { platform: 'ios', colorScheme: 'light' } },
+        React.createElement(FilePageHeader as any, {
+          displayMode: 'diff', onDisplayMode: () => {}, diffMode: 'pending', onDiffMode: () => {},
+          hasPendingDelta: true, hasIncludedDelta: false, scmWriteEnabled: false, includeExcludeEnabled: false,
+          virtualSelectionEnabled: false, isSelectedForCommit: false, lineSelectionEnabled: false, selectedLineCount: 0,
+          isApplyingStage: false, inFlightScmOperation: null, onStageFile: () => {}, onUnstageFile: () => {},
+          onApplySelectedLines: () => {}, onClearSelection: () => {},
+          modes: [{ id: 'view', displayMode: 'file' }, { id: 'changes', displayMode: 'diff' }],
+          find: { onOpen: () => {} }, expand: { onOpen: () => {} },
+          reviewCommentsEnabled: true, onToggleCommentMode: () => {},
+        }),
+      ),
+    );
+    const drawn = { width: 30, height: 30 };
+    const comment = readHitArea(screen.findByTestId('file-details-comment-mode')!, drawn);
+    const find = readHitArea(screen.findByTestId('file-header-find')!, drawn);
+    const expand = readHitArea(screen.findByTestId('file-header-expand')!, drawn);
+    expect(hitAreaOverlap(comment, find, { axis: 'horizontal', gap: 4 })).toBe(0);
+    expect(hitAreaOverlap(find, expand, { axis: 'horizontal', gap: 4 })).toBe(0);
+    expect(find.drawn).toEqual(drawn);
   });
 });

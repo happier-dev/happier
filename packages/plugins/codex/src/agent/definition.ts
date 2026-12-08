@@ -1,6 +1,7 @@
 import { codexStateSharingDescriptor } from './auth/services/state/sharing/descriptor.js';
-import { CODEX_NATIVE_HOME, CODEX_CONNECTED_SERVICE_HOME_DIRECTORY_NAME } from '@happier-dev/plugin-sdk/first-party/connected-accounts';
+import { CODEX_NATIVE_HOME, CODEX_CONNECTED_SERVICE_HOME_DIRECTORY_NAME } from './nativeHome.js';
 import type { PluginCustomAgentDeclaration } from '@happier-dev/plugin-sdk/agents';
+import type { AgentSessionCompactionCapability } from '@happier-dev/plugin-sdk/agents/runtime';
 
 const { providerId: _providerId, ...stateSharing } = codexStateSharingDescriptor;
 export const AGENT_STATE_SHARING_DESCRIPTOR = {
@@ -14,6 +15,17 @@ export const AGENT_STATE_SHARING_DESCRIPTOR = {
 
 // IMPORTANT: this must stay JSON-serializable (data-only).
 const CODEX_AGENT_ID = 'codex';
+
+/** The native app-server dispatches verified image blocks on both new turns and steers. */
+export const CODEX_NATIVE_SESSION_MEDIA_CAPABILITIES = Object.freeze({
+  acceptsImageInput: { supported: true },
+} as const);
+
+export const CODEX_NATIVE_SESSION_COMPACTION_CAPABILITIES = Object.freeze({
+  events: true,
+  manual: true,
+  idle: { mode: 'host', defaultEnabled: false, defaultMinContextTokens: 180_000 },
+} as const satisfies AgentSessionCompactionCapability);
 
 const CODEX_RUNTIME_KIND_ALIASES = [
   { input: 'acp', runtimeKind: 'acp' },
@@ -81,6 +93,7 @@ export const AGENT_DEFINITION = Object.freeze({
     },
     resume: { vendorResume: 'experimental' as const, vendorResumeIdField: 'codexSessionId' },
     sessionStorage: { direct: true, persisted: true },
+    nativeSandbox: { off: true as const },
     structuredOutput: { formats: ['json'] },
     sessionCapabilities: {
       sessionListing: 'supported',
@@ -88,19 +101,22 @@ export const AGENT_DEFINITION = Object.freeze({
       sessionRollback: { conversation: 'supported' },
       usageLimitRecovery: { checkNow: 'supported' },
       usageReporting: 'supported',
-    },
+      compaction: CODEX_NATIVE_SESSION_COMPACTION_CAPABILITIES,
+    } as const,
     runtimeKinds: {
       defaultKind: 'appServer',
       byKind: {
         mcp: {
           kind: 'mcp',
           overrides: {
+            tools: { nativeCodeMode: false },
             resume: { vendorResume: 'unsupported' as const },
             sessionCapabilities: {
               sessionFork: { conversation: 'unsupported' },
               sessionRollback: { conversation: 'unsupported' },
               usageLimitRecovery: { checkNow: 'unsupported' },
               usageReporting: 'unsupported',
+              compaction: null,
             },
             handoff: { vendorStateTransfer: 'unsupported' },
             localControl: null,
@@ -109,11 +125,13 @@ export const AGENT_DEFINITION = Object.freeze({
         acp: {
           kind: 'acp',
           overrides: {
+            tools: { nativeCodeMode: false },
             sessionCapabilities: {
               sessionFork: { conversation: 'unsupported' },
               sessionRollback: { conversation: 'unsupported' },
               usageLimitRecovery: { checkNow: 'unsupported' },
               usageReporting: 'unsupported',
+              compaction: null,
             },
             localControl: null,
           },
@@ -128,10 +146,16 @@ export const AGENT_DEFINITION = Object.freeze({
       attachStrategy: 'provider_attach',
       remoteWritable: true,
     },
-    tools: { delivery: 'native_mcp', support: 'supported',
+    tools: { delivery: 'native_mcp', support: 'supported', noTools: true, nativeCodeMode: true,
       mcpToolControl: { off: 'hidden' as const, approval: 'host' as const }, mcpToolCallIdMetaKey: 'callId' },
   },
-  sessionModeDescriptor: { source: 'acp', semantics: 'policy-presets', runtimeSwitch: 'metadata-gating' },
+  sessionModeDescriptor: {
+    source: 'acp',
+    semantics: 'policy-presets',
+    runtimeSwitch: 'metadata-gating',
+    // App Server uses the native collaboration mode value as its Session mode ID.
+    planModeId: 'plan',
+  } as const,
   sessionModesKind: 'acpPolicyPresets',
   modelConfig: {
     supportsSelection: true,

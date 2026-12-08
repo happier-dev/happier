@@ -12,6 +12,7 @@ import {
     EMPTY_AGENT_ACTIVITY_COUNTS,
     NO_AGENT_ACTIVITY_EVIDENCE,
     NO_SESSION_AGENT_ACTIVITY_ATTENTION,
+    SESSION_AGENT_ACTIVITY_ATTENTION_KINDS,
     deriveAgentActivityCounts,
     deriveAgentActivityEntries,
     sortAgentActivityEntries,
@@ -23,6 +24,7 @@ import {
     type SessionAgentActivityAttentionKind,
 } from '@/sync/domains/session/agentActivity';
 import { deriveSessionSubagentPendingAttentionKinds } from '@/sync/domains/session/subagents/deriveSessionSubagentPendingAttentionKinds';
+import { groupPendingSessionRequestsByRun } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { Message } from "@happier-dev/session-core/messages";
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -51,8 +53,8 @@ import { useSessionSubagents } from './useSessionSubagents';
  * **The two widths are not an optimisation.** `useSessionAgentActivity` subscribes to the narrow
  * subagent-source projection and nothing else, so a host that only needs a number — the session
  * header, a session-list row, a composer badge — never re-renders on a streamed token.
- * `useSessionAgentActivityRoster` adds the full transcript, which a rendered roster already pays for
- * and which the pending-permission observation requires. Shipping only the wide one silently
+ * Both widths read durable Run requests from the Session. `useSessionAgentActivityRoster` adds the
+ * full transcript for other sidechain prompts, which a rendered roster already pays for. Shipping only the wide one silently
  * re-subscribes every count-shaped surface to the transcript.
  *
  * Both widths derive the roster from the SAME narrow projection, and everything downstream of the
@@ -136,6 +138,8 @@ export type SessionAgentActivityParams = Readonly<{
      * that has one passes it so both derivations see the same object.
      */
     session?: Session | null;
+    /** A companion can show source metadata without demanding the Session's Run roster. */
+    executionRunRosterEnabled?: boolean;
     /**
      * Forwarded to `useSessionSubagents`, which uses it only to decide whether execution runs are
      * CONTROLLABLE. A host that already has one passes it rather than letting a second runtime
@@ -185,6 +189,7 @@ export function useSessionAgentActivity(params: SessionAgentActivityParams): Ses
         serverId: serverScopeId || params.serverId,
         session,
         messages: session ? messages : EMPTY_MESSAGES,
+        executionRunRosterEnabled: params.executionRunRosterEnabled,
         ...(params.externalSessionRuntime ? { externalSessionRuntime: params.externalSessionRuntime } : {}),
     });
 
@@ -200,9 +205,7 @@ export function useSessionAgentActivity(params: SessionAgentActivityParams): Ses
 /**
  * The enriched width: the same model, plus the transcript facts a rendered roster shows.
  *
- * Today that is the pending-attention observation, which is the only way a row can reach `waiting`
- * — the publisher cannot see a prompt, so this width is where the escalation becomes possible at
- * all, and the only place that can tell an approval apart from a question.
+ * Transcript-only sidechain prompts supplement the durable Run prompts available in both widths.
  */
 export function useSessionAgentActivityRoster(
     params: SessionAgentActivityParams,
@@ -220,6 +223,7 @@ export function useSessionAgentActivityRoster(
         serverId: serverScopeId || params.serverId,
         session,
         messages: session ? messages : EMPTY_MESSAGES,
+        executionRunRosterEnabled: params.executionRunRosterEnabled,
         ...(params.externalSessionRuntime ? { externalSessionRuntime: params.externalSessionRuntime } : {}),
     });
     const enrichment = useSessionAgentActivityTranscriptEnrichment({
@@ -246,8 +250,9 @@ function useSessionAgentActivityTranscriptEnrichment(params: Readonly<{
     sessionId: string;
     subagents: readonly SessionSubagent[];
 }>): SessionAgentActivityEnrichment {
-    const { messages } = useSessionMessages(params.sessionId);
-    const reducerState = useSessionMessagesReducerState(params.sessionId);
+    // Pending-attention facts come from tool and request rows; streamed text never changes them.
+    const { messages } = useSessionMessages(params.sessionId, { textUpdates: false });
+    const reducerState = useSessionMessagesReducerState(params.sessionId, { textUpdates: false });
     const { subagents } = params;
 
     return React.useMemo(() => {
@@ -285,13 +290,23 @@ function useMergedSessionAgentActivity(params: Readonly<{
     }, [params.headline, session]);
 
     const { attentionKindsBySubagentId } = enrichment;
+    const hasRuns = subagents.some((subagent) => subagent.kind === 'execution_run');
+    const pendingByRun = React.useMemo(
+        () => session && hasRuns ? groupPendingSessionRequestsByRun(session) : null,
+        [hasRuns, session],
+    );
     const merged = React.useMemo(() => {
-        const local = subagents.map((subagent) => toLocalAgentActivityEntry({
-            subagent,
-            attentionKinds: attentionKindsBySubagentId?.get(subagent.id) ?? NO_SESSION_AGENT_ACTIVITY_ATTENTION,
-        }));
+        const local = subagents.map((subagent) => {
+            const transcriptKinds = attentionKindsBySubagentId?.get(subagent.id) ?? NO_SESSION_AGENT_ACTIVITY_ATTENTION;
+            const runRequests = subagent.kind === 'execution_run' && subagent.runRef
+                ? pendingByRun?.get(subagent.runRef.runId) : undefined;
+            if (!runRequests) return toLocalAgentActivityEntry({ subagent, attentionKinds: transcriptKinds });
+            const kinds = new Set(transcriptKinds);
+            for (const request of runRequests) kinds.add(request.kind);
+            return toLocalAgentActivityEntry({ subagent, attentionKinds: SESSION_AGENT_ACTIVITY_ATTENTION_KINDS.filter((kind) => kinds.has(kind)) });
+        });
         return deriveAgentActivityEntries({ headline, local, runtimeLostSinceMs });
-    }, [attentionKindsBySubagentId, headline, subagents, runtimeLostSinceMs]);
+    }, [attentionKindsBySubagentId, headline, pendingByRun, subagents, runtimeLostSinceMs]);
 
     const derivedEntries = React.useMemo(
         () => sortAgentActivityEntries(merged.entries, merged.evidenceAtMsById),

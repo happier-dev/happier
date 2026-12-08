@@ -14,7 +14,12 @@ type GrantedTeam = Readonly<{ id: string; name: string | null; sessionCreationPo
 const EMPTY_TEAMS: readonly GrantedTeam[] = Object.freeze([]);
 
 /** Artifact grants nominate Teams; the existing Team reader decides which are viewable. */
-export function useWorkflowRunVisibility(sourceArtifactId: string | null | undefined) {
+export function useWorkflowRunVisibility(sourceArtifactId: string | null | undefined, custody?: Readonly<{
+    selectedTeamId?: string;
+    onChange?: (teamId: string) => void;
+}>) {
+    const onChangeRef = React.useRef(custody?.onChange);
+    onChangeRef.current = custody?.onChange;
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const addressedLifetime = useWorkflowAccountLifetime();
     const lifetime = addressedLifetime === undefined ? activeLifetime : addressedLifetime;
@@ -24,6 +29,7 @@ export function useWorkflowRunVisibility(sourceArtifactId: string | null | undef
     const [state, setState] = React.useState<Readonly<{
         identity: string; status: 'ready' | 'loading' | 'failed'; teams: readonly GrantedTeam[]; shared?: boolean; selectedTeamId?: string;
         lifetime: ActiveServerAccountScopeLifetime | null;
+        error?: unknown;
     }>>({ identity, lifetime, status: sourceArtifactId ? 'loading' : 'ready', teams: EMPTY_TEAMS });
     React.useEffect(() => {
         if (!sourceArtifactId) {
@@ -72,23 +78,28 @@ export function useWorkflowRunVisibility(sourceArtifactId: string | null | undef
                         ...(current.identity === identity ? { selectedTeamId: current.selectedTeamId } : {}) };
                 });
             };
-            releases.push(subscribeTeamsSnapshots(project));
+            releases.push(subscribeTeamsSnapshots(project, { scopes: [lifetime.scope], slices: ['team'] }));
             for (const address of addresses) releases.push(observeTeam(lifetime.scope, address));
             if (attempt > 0) for (const address of addresses) void refreshTeam(lifetime.scope, address);
             project();
-        }, () => {
-            if (!abort.signal.aborted && lifetime.isCurrent()) setState({ identity, lifetime, status: 'failed', teams: EMPTY_TEAMS });
+        }, (error: unknown) => {
+            if (!abort.signal.aborted && lifetime.isCurrent()) setState({ identity, lifetime, status: 'failed', teams: EMPTY_TEAMS, error });
         });
         return () => { abort.abort(); releases.forEach((release) => release()); retirement.dispose(); };
     }, [attempt, identity, lifetime, sourceArtifactId]);
     const onChange = React.useCallback((selectedTeamId: string) => {
         if (!lifetime?.isCurrent()) return;
+        if (onChangeRef.current) {
+            if (state.identity === identity && state.lifetime === lifetime && state.status === 'ready'
+                && state.teams.some(team => team.id === selectedTeamId)) onChangeRef.current(selectedTeamId);
+            return;
+        }
         setState((current) => current.identity === identity && current.lifetime === lifetime && current.status === 'ready'
             && current.teams.some((team) => team.id === selectedTeamId) ? { ...current, selectedTeamId } : current);
-    }, [identity, lifetime]);
+    }, [identity, lifetime, state]);
     const current = state.identity === identity && state.lifetime === lifetime ? state : {
-        status: sourceArtifactId ? 'loading' as const : 'ready' as const, teams: EMPTY_TEAMS, shared: false, selectedTeamId: undefined,
+        status: sourceArtifactId ? 'loading' as const : 'ready' as const, teams: EMPTY_TEAMS, shared: false, selectedTeamId: undefined, error: undefined,
     };
-    const resolution = resolveWorkflowRunVisibleTeamV1(current.teams.map((team) => team.id), current.selectedTeamId);
-    return { status: current.status, teams: current.teams, shared: current.shared === true, resolution, onChange, retry };
+    const resolution = resolveWorkflowRunVisibleTeamV1(current.teams.map((team) => team.id), custody?.selectedTeamId ?? current.selectedTeamId);
+    return { status: current.status, teams: current.teams, shared: current.shared === true, error: current.error, resolution, onChange, retry };
 }

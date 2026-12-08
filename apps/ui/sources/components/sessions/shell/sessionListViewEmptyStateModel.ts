@@ -1,3 +1,5 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+
 import type { SessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 
 import {
@@ -6,6 +8,41 @@ import {
     type SessionListViewContext,
     type SessionListViewFilters,
 } from './search/sessionListViewFilters';
+
+const RUN_SUBJECT_COPY = {
+    'sessionsList.queryInitialLoadingTitle': 'sessionsList.runsQuery.loading',
+    'sessionsList.queryUpdatingTitle': 'sessionsList.runsQuery.updating',
+    'sessionsList.queryRefreshFailedRetainedDescription': 'sessionsList.runsQuery.retained',
+    'sessionsList.queryRefreshFailedEmptyDescription': 'sessionsList.runsQuery.loadFailed',
+    'sessionsList.queryNoMatchesLoadedTitle': 'sessionsList.runsQuery.noMatchesLoaded',
+    'sessionsList.queryNoMatchesLoadedDescription': 'sessionsList.runsQuery.olderMatches',
+    'sessionsList.querySearchOlder': 'sessionsList.runsQuery.searchOlder',
+    'sessionsList.queryMoreAvailableTitle': 'sessionsList.runsQuery.more',
+    'sessionsList.queryMoreAvailableDescription': 'sessionsList.runsQuery.moreDescription',
+    'sessionsList.queryNoMatchesTitle': 'sessionsList.runsQuery.noMatches',
+    'sessionsList.queryTeamEmptyTitle': 'sessionsList.runsQuery.teamEmpty',
+    'sessionsList.queryTeamEmptyDescription': 'sessionsList.runsQuery.teamDescription',
+    'sessionsList.queryBrowseAllAccessible': 'sessionsList.runsQuery.browseAll',
+    'sessionsList.queryAssignedEmptyTitle': 'sessionsList.runsQuery.assigned',
+    'sessionsList.queryFollowingEmptyTitle': 'sessionsList.runsQuery.following',
+    'sessionsList.queryInvolvingEmptyTitle': 'sessionsList.runsQuery.involving',
+    'sessionsList.queryAttentionEmptyTitle': 'sessionsList.runsQuery.attention',
+    'sessionsList.queryReachableEmptyTitle': 'sessionsList.runsQuery.empty',
+    'sessionsList.queryReachableEmptyDescription': 'sessionsList.runsQuery.emptyDescription',
+    'sessionsList.queryHistoricalSharesWithheldTitle': 'sessionsList.runsQuery.sharesHidden',
+    'sessionsList.queryHistoricalSharesWithheldDescription': 'sessionsList.runsQuery.sharesDescription',
+    'sessionsList.querySpaceEmptyDescription': 'sessionsList.runsQuery.spaceDescription',
+    'sessionsList.searchSessions': 'sessionsList.runsQuery.search',
+    'sessionsList.searchSessionsPlaceholder': 'sessionsList.runsQuery.searchPlaceholder',
+} as const;
+
+type RunSubjectCopyKey = typeof RUN_SUBJECT_COPY[keyof typeof RUN_SUBJECT_COPY];
+
+/** The query/list owner supplies the subject; search chrome and state lines use its vocabulary. */
+export function sessionListSubjectCopyKey<Key extends string>(key: Key, show: SessionListViewFilters['show'] | undefined): Key | RunSubjectCopyKey {
+    if (show !== 'runs' || !Object.hasOwn(RUN_SUBJECT_COPY, key)) return key;
+    return RUN_SUBJECT_COPY[key as keyof typeof RUN_SUBJECT_COPY];
+}
 
 export type SessionListViewEmptyStateAction =
     | 'retry'
@@ -17,11 +54,19 @@ export type SessionListViewEmptyStateAction =
 export type SessionListViewEmptyStateModel =
     | Readonly<{ mode: 'none' }>
     | Readonly<{
+        mode: 'empty';
+        titleKey: 'sessionsList.querySpaceEmptyTitle';
+        titleParams: Readonly<{ name: string }>;
+        descriptionKey: 'sessionsList.querySpaceEmptyDescription' | RunSubjectCopyKey;
+        action: null;
+    }>
+    | Readonly<{
         mode: 'empty' | 'status';
         titleKey:
             | 'sessionsList.queryInitialLoadingTitle'
             | 'sessionsList.queryUpdatingTitle'
             | 'sessionsList.querySomeHomesUnavailableTitle'
+            | 'sessionsList.queryIncompleteTitle'
             | 'sessionsList.queryRefreshFailedTitle'
             | 'sessionsList.queryMoreAvailableTitle'
             | 'sessionsList.queryNoMatchesLoadedTitle'
@@ -33,9 +78,12 @@ export type SessionListViewEmptyStateModel =
             | 'sessionsList.queryFollowingEmptyTitle'
             | 'sessionsList.queryInvolvingEmptyTitle'
             | 'sessionsList.queryReachableEmptyTitle'
-            | 'sessionsList.queryHistoricalSharesWithheldTitle';
+            | 'sessionsList.queryHistoricalSharesWithheldTitle'
+            | RunSubjectCopyKey;
         descriptionKey:
             | 'sessionsList.querySomeHomesUnavailableDescription'
+            | 'sessionsList.queryHomesNeedUpdateDescription'
+            | 'sessionsList.queryHomesNotSelectedDescription'
             | 'sessionsList.queryRefreshFailedRetainedDescription'
             | 'sessionsList.queryRefreshFailedEmptyDescription'
             | 'sessionsList.queryMoreAvailableDescription'
@@ -45,6 +93,7 @@ export type SessionListViewEmptyStateModel =
             | 'sessionsList.queryTeamEmptyDescription'
             | 'sessionsList.queryReachableEmptyDescription'
             | 'sessionsList.queryHistoricalSharesWithheldDescription'
+            | RunSubjectCopyKey
             | null;
         action: SessionListViewEmptyStateAction | null;
     }>;
@@ -57,20 +106,38 @@ function equalSets(left: ReadonlySet<string>, right: ReadonlySet<string>): boole
     return true;
 }
 
+function readOtherStructuralFacets(filters: SessionListViewFilters) {
+    // These facets have their own empty-state recovery or set comparison below.
+    const {
+        searchQuery: _searchQuery, scope: _scope, attention: _attention, includeInactive: _includeInactive,
+        homeServerIds: _homeServerIds, audiences: _audiences, tagIds: _tagIds,
+        ...facets
+    } = filters;
+    return facets;
+}
+
 function hasChangedStructuralFacet(filters: SessionListViewFilters, defaults: SessionListViewFilters): boolean {
-    return filters.source !== defaults.source
+    return !sameStrictJsonValue(readOtherStructuralFacets(filters), readOtherStructuralFacets(defaults))
         || !equalSets(new Set(filters.homeServerIds), new Set(defaults.homeServerIds))
         || !equalSets(
-            new Set(filters.audiences.map(buildQualifiedAudienceSelectionKey)),
-            new Set(defaults.audiences.map(buildQualifiedAudienceSelectionKey)),
+            new Set(filters.audiences.include.map(buildQualifiedAudienceSelectionKey)),
+            new Set(defaults.audiences.include.map(buildQualifiedAudienceSelectionKey)),
         )
         || !equalSets(
-            new Set(filters.tagIds.map(buildQualifiedTagAddressKey)),
-            new Set(defaults.tagIds.map(buildQualifiedTagAddressKey)),
+            new Set(filters.audiences.exclude.map(buildQualifiedAudienceSelectionKey)),
+            new Set(defaults.audiences.exclude.map(buildQualifiedAudienceSelectionKey)),
+        )
+        || !equalSets(
+            new Set(filters.tagIds.include.map(buildQualifiedTagAddressKey)),
+            new Set(defaults.tagIds.include.map(buildQualifiedTagAddressKey)),
+        )
+        || !equalSets(
+            new Set(filters.tagIds.exclude.map(buildQualifiedTagAddressKey)),
+            new Set(defaults.tagIds.exclude.map(buildQualifiedTagAddressKey)),
         );
 }
 
-export function resolveSessionListViewEmptyState(input: Readonly<{
+function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
     presentation: SessionListQueryPresentation;
     visibleSessionCount: number;
     filters: SessionListViewFilters;
@@ -78,6 +145,8 @@ export function resolveSessionListViewEmptyState(input: Readonly<{
     viewContext: SessionListViewContext;
     includeInactive: boolean;
     hasHiddenInactiveSessions: boolean;
+    /** The selected non-default Space: its saved filter is the baseline, so an empty list is that Space being empty. */
+    emptySpaceName?: string | null;
 }>): SessionListViewEmptyStateModel {
     const hasRows = input.visibleSessionCount > 0;
     const hasSearch = input.filters.searchQuery.trim().length > 0;
@@ -92,14 +161,15 @@ export function resolveSessionListViewEmptyState(input: Readonly<{
         const recoverable = input.presentation.unavailableHomes.some((home) => (
             home.reason === 'offline' || home.reason === 'error'
         ));
-        // An unavailable Home that retrying cannot fix (disabled, unsupported) leaves
-        // the current facets unanswerable. With no rows behind them that is a dead end,
-        // so the incumbent clear action is the way back to a corpus this Home can serve.
+        const filtered = hasSearch || hasChangedStructuralFacet(input.filters, input.defaults);
+        const unsupported = input.presentation.unavailableHomes.some(home => home.reason === 'unsupported');
         return {
             mode: hasRows ? 'status' : 'empty',
-            titleKey: 'sessionsList.querySomeHomesUnavailableTitle',
-            descriptionKey: 'sessionsList.querySomeHomesUnavailableDescription',
-            action: recoverable ? 'retry' : (hasRows ? null : 'clear_filters'),
+            titleKey: !hasRows && filtered ? 'sessionsList.queryNoMatchesLoadedTitle'
+                : recoverable ? 'sessionsList.querySomeHomesUnavailableTitle' : 'sessionsList.queryIncompleteTitle',
+            descriptionKey: recoverable ? 'sessionsList.querySomeHomesUnavailableDescription'
+                : unsupported ? 'sessionsList.queryHomesNeedUpdateDescription' : 'sessionsList.queryHomesNotSelectedDescription',
+            action: recoverable ? 'retry' : !hasRows && filtered ? 'clear_filters' : null,
         };
     }
     if (input.presentation.kind === 'error') {
@@ -182,6 +252,15 @@ export function resolveSessionListViewEmptyState(input: Readonly<{
             action: null,
         };
     }
+    if (input.emptySpaceName) {
+        return {
+            mode: 'empty',
+            titleKey: 'sessionsList.querySpaceEmptyTitle',
+            titleParams: { name: input.emptySpaceName },
+            descriptionKey: 'sessionsList.querySpaceEmptyDescription',
+            action: null,
+        };
+    }
     const scopeTitleKey = input.filters.scope === 'my_work'
         ? 'sessionsList.queryMyWorkEmptyTitle' as const
         : input.filters.scope === 'assigned_to_me'
@@ -204,5 +283,16 @@ export function resolveSessionListViewEmptyState(input: Readonly<{
         titleKey: 'sessionsList.queryReachableEmptyTitle',
         descriptionKey: 'sessionsList.queryReachableEmptyDescription',
         action: null,
+    };
+}
+
+export function resolveSessionListViewEmptyState(input: Parameters<typeof resolveSessionListViewEmptyStateForSessions>[0]): SessionListViewEmptyStateModel {
+    const model = resolveSessionListViewEmptyStateForSessions(input);
+    if (model.mode === 'none') return model;
+    if ('titleParams' in model) return { ...model, descriptionKey: sessionListSubjectCopyKey(model.descriptionKey, input.filters.show) };
+    return {
+        ...model,
+        titleKey: sessionListSubjectCopyKey(model.titleKey, input.filters.show),
+        descriptionKey: model.descriptionKey === null ? null : sessionListSubjectCopyKey(model.descriptionKey, input.filters.show),
     };
 }

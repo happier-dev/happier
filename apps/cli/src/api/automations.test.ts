@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAutomationDefinition, deleteAutomationDefinition, getAutomationDefinition, listAutomationDefinitions, reconcileAutomationDefinition, runAutomationNowReceipt } from './automations';
+import { createAutomationDefinition, deleteAutomationDefinition, getAutomationDefinition, listAutomationDefinitionDetails, listAutomationDefinitions, reconcileAutomationDefinition, runAutomationNowReceipt } from './automations';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
+import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 
 const { get, post, request } = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
   request: vi.fn(),
 }));
-vi.mock('axios', () => ({ default: { get, post, request } }));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: Object.assign(actual.default.create(), { get, post, request }) };
+});
 vi.mock('@/session/transport/http/serverHttpBaseUrl', () => ({
   resolveServerHttpBaseUrl: () => 'https://api.example.test',
 }));
@@ -32,10 +37,10 @@ describe('runAutomationNow', () => {
 
   it('patches only the admitted recipe through the existing Automation definition owner', async () => {
     const controller = new AbortController();
-    const executionRecipe = { v: 2 as const, templateVersion: 2, triggerEvidence: null,
+    const executionRecipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 2, triggerEvidence: null,
       managedTarget: null, workflow: { t: 'plain' as const, v: { workspace: { directory: '/repo' },
-        executionTarget: { kind: 'session' as const }, inlineDefinition: { version: 1 as const,
-          blocks: [{ kind: 'wait' as const, id: 'wait', document: { text: 'Wait', references: [], attachments: [] } }] } } } };
+        executionTarget: { kind: 'session' as const }, inlineDefinition: WorkflowDefinitionV1Schema.parse({ version: 1,
+          blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Wait', references: [], attachments: [] } }] }) } } });
     const row = { id: 'automation-1', name: 'Renamed', description: null, enabled: false,
       workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null,
       templateVersion: 2, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers: [], executionRecipe };
@@ -60,7 +65,36 @@ describe('runAutomationNow', () => {
     expect(post.mock.calls[0]?.slice(0, 2)).toEqual(['https://api.example.test/v3/automations/query', expect.objectContaining(query)]);
   });
 
-  it.each(['list', 'get', 'reconcile'] as const)('cancels an authenticated %s operation at its HTTP boundary', async operation => {
+  it('reads a selected detail page with its cursor and private definition arm in one authenticated request', async () => {
+    const controller = new AbortController();
+    const row = { id: 'automation-one', name: 'Triggers', description: null, enabled: true,
+      workflowDefinitionId: null, scopeSessionId: 'session-one', targetType: null, existingSessionId: null,
+      templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+      observationOnly: { kind: 'observationOnly', templateVersion: 1 } };
+    post.mockResolvedValue({ status: 200, data: { automations: [row], nextCursor: 'next-page' } });
+    const selection = { limit: 70, cursor: 'previous-page', workflowDefinitionIds: ['builtin:review'], scopeSessionId: 'session-one' };
+    await expect(listAutomationDefinitionDetails({ token: 'token-1', signal: controller.signal, ...selection }))
+      .resolves.toEqual({ automations: [row], nextCursor: 'next-page' });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith('https://api.example.test/v3/automations/query',
+      { ...selection, details: true }, expect.objectContaining({ signal: controller.signal,
+        headers: expect.objectContaining({ Authorization: 'Bearer token-1' }) }));
+    expect(get).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('rejects a summary-only reply to a detail read without retrying singleton reads', async () => {
+    const summary = { id: 'automation-one', name: 'Triggers', description: null, enabled: true,
+      workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null,
+      templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers: [] };
+    post.mockResolvedValue({ status: 200, data: { automations: [summary], nextCursor: null } });
+    await expect(listAutomationDefinitionDetails({ token: 'token-1' })).rejects.toThrow();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(get).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each(['list', 'details', 'get', 'reconcile'] as const)('cancels an authenticated %s operation at its HTTP boundary', async operation => {
     const controller = new AbortController();
     controller.abort();
     const aborted = new Error('cancelled');
@@ -70,6 +104,7 @@ describe('runAutomationNow', () => {
     post.mockImplementation((_url, _body, options) => observeCancellation(options));
     request.mockImplementation(options => observeCancellation(options));
     const pending = operation === 'list' ? listAutomationDefinitions({ token: 'token-1', managedTargetUnindexed: true, signal: controller.signal })
+      : operation === 'details' ? listAutomationDefinitionDetails({ token: 'token-1', signal: controller.signal })
       : operation === 'get' ? getAutomationDefinition({ token: 'token-1', automationId: 'automation-1', signal: controller.signal })
         : reconcileAutomationDefinition({ token: 'token-1', automationId: 'automation-1', signal: controller.signal, input: {
           expectedTemplateVersion: 1, name: 'Triggers', description: null, enabled: true, assignments: [], triggers: [], removedTriggers: [],
@@ -78,7 +113,7 @@ describe('runAutomationNow', () => {
     else await expect(pending).rejects.toBe(aborted);
   });
 
-  it.each(['run', 'list', 'get', 'create', 'reconcile', 'delete'] as const)(
+  it.each(['run', 'list', 'details', 'get', 'create', 'reconcile', 'delete'] as const)(
     'preserves typed HTTP refusal through the Workflow failure consumer for %s without disclosing raw content', async operation => {
       const response = { status: 400, data: { code: 'FST_ERR_VALIDATION', error: 'Bad Request',
         message: 'private validation input', headers: { authorization: 'private credential' } } };
@@ -93,6 +128,7 @@ describe('runAutomationNow', () => {
         switch (operation) {
           case 'run': return runAutomationNowReceipt({ token: 'token-1', automationId: 'automation-1' });
           case 'list': return listAutomationDefinitions({ token: 'token-1' });
+          case 'details': return listAutomationDefinitionDetails({ token: 'token-1' });
           case 'get': return getAutomationDefinition({ token: 'token-1', automationId: 'automation-1' });
           case 'create': return createAutomationDefinition({ token: 'token-1', input });
           case 'reconcile': return reconcileAutomationDefinition({ token: 'token-1', automationId: 'automation-1', input: {
@@ -107,10 +143,22 @@ describe('runAutomationNow', () => {
       expect(JSON.stringify(failure)).not.toContain('private');
     });
 
+  it('keeps the Machine admission refusal and status in the Run now failure cause', async () => {
+    post.mockResolvedValue({ status: 409, data: { error: 'target_unavailable' } });
+
+    const failure = await runAutomationNowReceipt({ token: 'token-1', automationId: 'automation-1' })
+      .catch(error => normalizeWorkflowActionThrownError(error, undefined, false, 'workflow.trigger.run_now'));
+
+    expect(failure).toMatchObject({ ok: false, errorCode: 'target_unavailable', failureCause: {
+      phase: 'workflow.trigger.run_now', errorCode: 'target_unavailable', httpStatus: 409,
+    } });
+  });
+
   it('keeps unknown HTTP bodies private while preserving the response status', async () => {
     post.mockResolvedValue({ status: 502, data: { error: 'private_token_value', message: 'private response', details: { secret: 'private' } } });
     const failure = await runAutomationNowReceipt({ token: 'token-1', automationId: 'automation-1' }).catch(normalizeWorkflowActionThrownError);
-    expect(failure).toEqual({ ok: false, errorCode: 'workflow_outcome_unresolved', error: expect.any(String) });
+    expect(failure).toMatchObject({ ok: false, errorCode: 'workflow_outcome_unresolved', error: expect.any(String),
+      failureCause: { errorCode: null, httpStatus: 502 } });
     expect(JSON.stringify(failure)).not.toContain('private');
   });
 
@@ -170,6 +218,16 @@ describe('runAutomationNow', () => {
     } })).rejects.toMatchObject({ code });
   });
 
+  it('preserves the Event declaration reason through the Automation HTTP and Workflow failure owners', async () => {
+    request.mockResolvedValue({ status: 400, data: { error: 'event_contribution_not_current' } });
+    const failure = await reconcileAutomationDefinition({ token: 'token-1', automationId: 'automation-1', input: {
+      expectedTemplateVersion: 1, name: 'Triggers', description: null, enabled: true,
+      assignments: [], triggers: [], removedTriggers: [],
+    } }).catch(normalizeWorkflowActionThrownError);
+    expect(failure).toMatchObject({ ok: false, errorCode: 'currentness_conflict',
+      details: { reason: 'event_contribution_not_current' } });
+  });
+
   it('uses the authenticated V3 definition-list owner and validates its response', async () => {
     get.mockResolvedValue({
       status: 200,
@@ -201,6 +259,14 @@ describe('runAutomationNow', () => {
     expect(get).toHaveBeenLastCalledWith(
       'https://api.example.test/v3/automations?limit=100&scope=account_inline', expect.anything());
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unsupported selected read without falling back to an Account census', async () => {
+    post.mockResolvedValue({ status: 404, data: { error: 'Not found' } });
+    await expect(listAutomationDefinitions({ token: 'token-1', workflowDefinitionIds: ['builtin:review'] }))
+      .rejects.toMatchObject({ code: 'workflow_http_error', details: { status: 404 } });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('uses the V3 run-now owner and sends the caller occurrence identity', async () => {
@@ -243,10 +309,11 @@ describe('runAutomationNow', () => {
     );
   });
 
-  it('preserves authentication rejection from the current Automation list owner', async () => {
+  it.each([listAutomationDefinitions, listAutomationDefinitionDetails])('preserves authentication rejection from the current Automation list owner', async list => {
     get.mockResolvedValue({ status: 401, data: { error: 'unauthorized' } });
+    post.mockResolvedValue({ status: 401, data: { error: 'unauthorized' } });
 
-    await expect(listAutomationDefinitions({ token: 'token-1', limit: 20 })).rejects.toMatchObject({
+    await expect(list({ token: 'token-1', limit: 20 })).rejects.toMatchObject({
       response: { status: 401 },
       code: 'not_authenticated',
     });

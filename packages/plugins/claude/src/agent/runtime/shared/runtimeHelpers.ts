@@ -1,6 +1,7 @@
 import type { ClaudeRuntimeActivityPublisher } from './runtimeActivityPublisher.js';
 import type { ClaudePermissionContext } from '../../permissions/createClaudePermissionEngine.js';
 import type { ClaudeRuntimeLogger } from '../dependencies.js';
+import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { isolateClaudeRuntimeAuthEnv } from '../../auth/services/runtime/env.js';
 import {
@@ -49,6 +50,16 @@ export function readClaudeRuntimeString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+export function readClaudeRuntimeConfigModelUpdate(
+  value: unknown,
+  providerModel?: AgentSessionProviderBinding['model'],
+): string | null | undefined {
+  if (value === null) return null;
+  const modelId = readClaudeRuntimeString(value);
+  if (modelId === null) return undefined;
+  return modelId === 'default' && !providerModel ? null : modelId;
 }
 
 export type ClaudeRuntimeSessionParams = Readonly<{
@@ -118,8 +129,8 @@ export function publishClaudeRuntimeActivityUpdate(params: Readonly<{
   logPrefix: string;
   promise: Promise<void>;
   reason: string;
-}>): void {
-  void params.promise.catch((error) => {
+}>): Promise<void> {
+  return params.promise.catch((error) => {
     params.logger.debug(`${params.logPrefix} failed to publish runtime activity ${params.reason}`, { error });
   });
 }
@@ -130,8 +141,8 @@ export function publishClaudeProviderTaskInventory(params: Readonly<{
   ledger: ReturnType<typeof createClaudeProviderActivityLedger>;
   runtimeActivityPublisher: ClaudeRuntimeActivityPublisher;
   reason: string;
-}>): void {
-  publishClaudeRuntimeActivityUpdate({
+}>): Promise<void> {
+  return publishClaudeRuntimeActivityUpdate({
     logger: params.logger,
     logPrefix: params.logPrefix,
     promise: params.runtimeActivityPublisher.publish(params.ledger.getSnapshot()),
@@ -146,12 +157,11 @@ export function observeClaudeProviderTaskActivity(params: Readonly<{
   runtimeActivityPublisher: ClaudeRuntimeActivityPublisher;
   logger: ClaudeRuntimeLogger;
   logPrefix: string;
-}>): boolean {
-  if (isReplayClaudeAgentSdkMessage(params.row)) return false;
+}>): ClaudeProviderTaskActivity | null {
+  if (isReplayClaudeAgentSdkMessage(params.row)) return null;
   const activity = readClaudeProviderTaskActivity(params.row, params.providerSessionId);
-  if (!activity) return false;
-  applyClaudeProviderTaskActivity({ ...params, activity });
-  return true;
+  if (activity) applyClaudeProviderTaskActivity({ ...params, activity });
+  return activity;
 }
 
 export function applyClaudeProviderTaskActivity(params: Readonly<{

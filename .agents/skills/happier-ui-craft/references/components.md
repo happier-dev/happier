@@ -21,11 +21,17 @@ owner, do not create one. Paths are under `apps/ui/sources/` unless stated.
 
 ## Structure
 
+Pick by content kind first (SKILL.md → "Information design comes before components"): configure →
+`ItemGroup` + `Item`; browse and act → `Collection`; monitor → `Status`, meters, sparklines and check
+history in `WidgetFrame`; read → `PageHeader` with facts, then the content; create → the flow sheet
+(`ModalCardFrame` with the question head). The `ItemGroup` and `Item` rows below are the configuration shape, not the default for
+every page.
+
 | Need | Use |
 | --- | --- |
 | A configuration or detail page | `ItemList` (page presentation by default) + `PageHeader` (`components/ui/layout/PageHeader.tsx`: title, description, `actions`, `leading` mark, `meta` facts with icons, and a back slot filled by the navigation chrome); settings use `SettingsPageHeader`. Non-page lists explicitly use `presentation="grouped"`. |
-| A section | `ItemGroup` with `title`, `description`, optional `action` (drops beneath the title on narrow widths); `surface="none"` for sheetless content (tiles, a button row) |
-| A row | `Item` |
+| A configuration section | `ItemGroup` with `title`, `description`, optional `action` (drops beneath the title on narrow widths); `surface="none"` for sheetless content (tiles, a button row) |
+| A configuration or navigation row | `Item` (records you browse and act on are Collection rows, not `Item`s on a sheet) |
 | A described catalog record, including a narrow Settings column | Shared `catalogRow` role in `HAPPIER_COLLECTION_LIST_METRICS`, selected by the Collection binding; core `Item` and public `List.Item` consume it. Preference subtitles do not select it. |
 | A card in a grid, shelf or Board | Existing `Collection` → `CollectionCards` → portable `HappierWidgetFrame`; use `card.headerRight`, `card.facts`, `card.body`, never a replacement frame |
 | A rich widget | Existing public/core `WidgetFrame` over the same portable chrome; retain disclosure, Resource/body demand, manipulation and independent controls |
@@ -46,8 +52,15 @@ owner, do not create one. Paths are under `apps/ui/sources/` unless stated.
 | Stale content (retained, behind) | `SurfaceFreshnessLine` under the header ("As of 10:42 · devbox isn't answering · Retry"); never over an empty body |
 | The mark at the head of an entity page or row | `PageHeaderMarkSlot` (bare fixed-size slot for both logos and glyphs) |
 | Menus, pickers, tooltips | `Popover` + `FloatingOverlay`; searchable choices in a popover use `SelectionList` content full-bleed; compact pickers anchored to a chip use `portal.sizeToContent`. Tooltips are `AnchoredTooltip` (via `IconButton` `tooltip` / `Tooltip`): content-sized, centred on the anchor (`anchorAlign: 'center'` + `sizeToContent`), `flip`ped and clamped to the window |
-| A menu row | `SelectableRow presentation="menu"` (what `DropdownMenu` and `ActionListSection` draw): full content width at `MENU_ROW_METRICS.insetPx`, radius concentric with the surface (`FLOATING_OVERLAY_METRICS`), highlight a fill, never an outline |
-| A form field | `FieldItem` / `FieldTextInput` (one field shape: `components/ui/forms/fieldBox.ts`); lists of values `StringListField` |
+| A row's picker or submenu | Opens beside its row on wide screens (`DropdownMenu` submenu; the composer + menu renders its row pickers inside the menu, anchored to the row), on the shared submenu hover intent (`useSubmenuHoverIntent`). On a phone a `phonePresentation="sheet"` popover opened from inside a phone sheet pushes inside that sheet (`components/ui/popover/phoneSheetPush.tsx`) with `ModalBackButton` in the band; Escape and hardware back pop, the scrim and drag close the sheet. Never a second sheet, never a local back stack |
+| A menu row | `SelectableRow presentation="menu"` (what `DropdownMenu` and `ActionListSection` draw): edge to edge (owner 2026-11-08): the hover and selection fill spans the menu's full width with no side inset and no rounded pill, the row's own padding (`MENU_ROW_METRICS.paddingHorizontalPx`) keeps words and glyphs off the edge, and the surface's corner radius clips the first and last row; highlight a fill, never an outline. Every dropdown, ⋯ menu, submenu, list picker and phone-sheet menu uses it; no menu draws its own inset or pill |
+| A form field | `FieldItem` / `FieldTextInput` on preference pages (one field shape: `components/ui/forms/fieldBox.ts`); lists of values `StringListField`. A flow stacks `HappierField` |
+| A flow sheet | `ModalCardFrame` (`md`, top-placed on web, bounded, one `screenKey` per step) + `HappierModalHeader` question head + `HappierModalCardFooterActions` |
+| Steps of a flow | `WizardStepDots` in the head: centred dots, current a short pill, all filled on the result. `HappierSetupSteps` stays for setup checklists and prerequisites on pages; a deploy run keeps its labelled strip |
+| Two short fields on one line | `HappierFieldRow` (stacks on a narrow sheet); a kind select beside its address takes `proportion="compactStart"` with a `HappierChoiceField` `leading` glyph |
+| A record page's group break, or a sheet's release connector | `HappierSectionRule` (page form: hairline, equal space; sheet form: hairline, bare mark, label) |
+| Facts of a purchase, receipt or plan | `HappierMetadata presentation="leaders"` (glyph, key, dotted leader, mono value, sum row); a price is its price line; an upgrade's "What changes" its compare columns. Record pages show plain label over value |
+| One titled decision in a flow (a token's protection, a decrypt consent, a billing line) | `HappierDecisionBlock`: title (+ price), one-line lead, a hairline card of leaders and/or one consent switch; `divided` above a sheet's primary |
 | A pressable surface | `HappierPressable` — its focus ring follows `:focus-visible` on web, so a mouse press never leaves a ring and keyboard focus always shows one. A control that is not a `HappierPressable` paints its ring through `isHappierFocusVisible` / `resolveHappierFocusRingVisible` (`@happier-dev/plugin-ui/presentation`), never from React Native Web's raw `focused` |
 
 ## Control decision table
@@ -60,15 +73,23 @@ owner, do not create one. Paths are under `apps/ui/sources/` unless stated.
 | Which view of the same content to show (Steps · Flow, list filters, chart lenses) | Segmented view switch; announces tabs | `SegmentedTabBar` (default `role="tablist"`) |
 | One of many, or long labels | Bordered field select | `DropdownMenu` (field trigger on pages) |
 | A value on a scale with steps | Slider with end glyphs | `components/ui/forms/Slider.tsx` |
-| Filter a list inside a rail or popover | Compact bordered search field (the same one as the settings sidebar) | `components/ui/forms/CompactSearchField.tsx` |
+| Search or filter a list, anywhere: a rail, a popover, above a page's list | The one search field (`placement="page"` takes the page's column) | `components/ui/forms/CompactSearchField.tsx` |
+| What a page or toolbar shows: a project, machine or catalog scope, a filter, a sort | Filter chip, in the header or beside the search; never a bordered field | `SelectionListFilterChip` (`components/ui/selectionList`) |
+| A value in a form that lays out its own rows (a value's type, a pull request's base) | Bare bordered field | `components/ui/forms/ValueFieldSelect.tsx` |
 | Something that changes how the app looks | Visual tiles with real previews | `SelectionTiles variant="visual"` |
-| One of a few actions that deserve space | Action tiles | `SelectionTiles variant="action"` |
+| One of a few actions that deserve space | Action tiles (inside a flow sheet these become choice rows) | `SelectionTiles variant="action"` |
+| One of a few options that each need a sentence or a price, in a flow | Choice rows; the chosen row takes the lightest tint edge to edge and opens its follow-up in place | `HappierRadioChoiceList` |
+| A machine, provider, account or model in a flow | A field that opens its picker, each entry with its mark and state | `DropdownMenu` field trigger / `SelectionList` |
 | A destination | Summary + chevron | `Item` with `detail` + chevron |
 | An operation | Inline button | `RoundButton` (`display` primary / secondary / destructive) |
 | A machine scope | Header chip | `MachineAdministrationTargetSelector presentation="chip"` |
 | Rare operations on an entity | `⋯` menu | `IconButton` + `Popover` |
 
 Rules that come with the table:
+- Button size says where the button stands, not how much it matters: fill says that. Every button in a page header
+  is the page control height, level with the chips and fields beside it; `PageHeader` decides, so a header action
+  passes no `size`. A button on a toolbar line with chips or fields is that same height. `small` is for inside the
+  content (a row, a card, a section, a rail, a pinned bar). `normal` is also every dialog and form action. `large` is a hero call to action (onboarding, story decks).
 - Visual previews render the real component (session row, avatar, theme window) at static props.
   No subscriptions, no RPCs, no drawn replicas.
 - A slider exists only for a real ordered scale; its steps are the setting's real values.
@@ -79,6 +100,7 @@ Rules that come with the table:
   check that a filled secondary does not read as disabled, and use `display="destructive"` for the
   irreversible action.
 - Visual tile rows fill the section width as equal tiles; action tiles wrap to one column on phones.
+- A visual tile's name and its description are both centred under the preview, whether or not it has a description.
 
 ## Status and badges
 

@@ -1,17 +1,22 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import type { CustomModalInjectedProps } from '@/modal';
-import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
-import { Popover } from '@/components/ui/popover/Popover';
+import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
 import { t } from '@/text';
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
 import { KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot } from '@/keyboard';
 
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
-import { WorkflowRunComposer } from './WorkflowRunComposer';
+import type { WorkflowRunComposer as WorkflowRunComposerComponent } from './WorkflowRunComposer';
 import { WorkflowAccountLifetimeProvider, useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+const LazyWorkflowRunComposer = retryableLazy(async () => ({
+    default: (await import('./WorkflowRunComposer')).WorkflowRunComposer,
+}));
 
 /**
  * The focused-modal presenter for the workflow start composer.
@@ -19,10 +24,10 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
  * Run now anchors to its button; other entry points use the canonical modal.
  * Both presentations share the same composer and preserve the caller's draft.
  *
- * Closing (outside press, Escape, the modal's close) cancels only the unsubmitted command. The caller's draft, values and
+ * Closing (outside press or Escape) cancels only the unsubmitted command. The caller's draft, values and
  * pending Run id are untouched.
  */
-export type WorkflowRunComposerModalProps = React.ComponentProps<typeof WorkflowRunComposer>;
+export type WorkflowRunComposerModalProps = React.ComponentProps<typeof WorkflowRunComposerComponent>;
 
 function WorkflowRunComposerModal(
     props: WorkflowRunComposerModalProps & CustomModalInjectedProps & Readonly<{
@@ -30,10 +35,16 @@ function WorkflowRunComposerModal(
         accountLifetime?: ServerAccountScopeLifetime | null;
     }>,
 ): React.ReactElement {
-    // The modal's own close control dismisses it (`onRequestClose`); the composer has no Cancel row.
+    // The modal owns dismissal (`onRequestClose`); the composer has no Cancel row.
     const { keyboardContext, accountLifetime, ...composerProps } = props;
     return <WorkflowAccountLifetimeProvider value={accountLifetime}><KeyboardShortcutContextBridge snapshot={keyboardContext}>
-        <WorkflowRunComposer {...composerProps} autoFocusComposer={composerProps.autoFocusComposer ?? true} />
+        {/* The identity lead and form share the card's edge at every width. */}
+        <View style={styles.inset}>
+            <React.Suspense fallback={null}>
+                <LazyWorkflowRunComposer {...composerProps} autoFocusComposer={composerProps.autoFocusComposer ?? true}
+                    contentPaddingHorizontal={composerProps.contentPaddingHorizontal ?? COMPOSER_CONTENT_HORIZONTAL_INSET} />
+            </React.Suspense>
+        </View>
     </KeyboardShortcutContextBridge></WorkflowAccountLifetimeProvider>;
 }
 
@@ -47,16 +58,17 @@ export function useWorkflowRunComposerModal(params: Readonly<{
     props: WorkflowRunComposerModalProps | null;
     testID?: string;
     anchorRef?: React.RefObject<View | null>;
+    /**
+     * What the sheet opens below when that differs from the control that opened it: the editor's
+     * header hangs it under its save line, never over it (FIN QA-DESIGN-R3). Focus returns to `anchorRef`.
+     */
+    placementRef?: React.RefObject<View | null>;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>): React.ReactElement | null {
-    const { width } = useWindowDimensions();
     const keyboardContext = useKeyboardShortcutContextSnapshot();
     const accountLifetime = useWorkflowAccountLifetime(params.accountLifetime);
-    // An entry point whose trigger is not on screen (a step's "run with another agent" while the
-    // header's Run again is withdrawn) has nothing to anchor to and uses the canonical modal.
-    const anchored = params.anchorRef !== undefined && params.anchorRef.current != null && !isMobileLayoutWidth(width);
     const hostedIntentRef = React.useRef(false);
-    hostedIntentRef.current = params.open && !anchored && params.props !== null;
+    hostedIntentRef.current = params.open && params.props !== null;
     const onRunRef = React.useRef(params.props?.onRun);
     onRunRef.current = params.props?.onRun;
     // The canonical host retains content for its exit motion. Its retired Start must not
@@ -72,39 +84,26 @@ export function useWorkflowRunComposerModal(params: Readonly<{
     const modalProps = React.useMemo(() => params.props === null ? null
         : { ...params.props, onRun: runForCurrentIntent, keyboardContext, accountLifetime }, [accountLifetime, keyboardContext, params.props, runForCurrentIntent]);
     useWorkflowCardModal({
-        open: params.open && !anchored,
+        open: params.open,
         component: WorkflowRunComposerModal,
         props: modalProps,
         title: params.props?.workflowName ?? t('workflows.start.workflow'),
         testID: params.testID ?? 'workflow-run-inputs-modal',
-        phonePresentation: 'sheet',
-        material: 'solid',
+        // The card's body is the one scroller: a long preview (identity, steps, inputs, where it runs) keeps
+        // Start reachable on a short phone or at large text instead of under the sheet's edge.
+        chrome: { ...createAnchoredSheetChrome({
+            title: params.props?.workflowName ?? t('workflows.start.workflow'),
+            testID: params.testID ?? 'workflow-run-inputs-modal',
+            ...(params.placementRef?.current ? { anchor: { kind: 'view', ref: params.placementRef } as const }
+                : params.anchorRef?.current ? { anchor: { kind: 'view', ref: params.anchorRef } as const } : {}),
+        }), header: 'none', bodyScroll: 'auto' },
         focusReturnRef: params.anchorRef,
         ...(params.props === null ? {} : { onRequestClose: cancelHostedIntent }),
     });
-    if (!params.open || params.props === null || !anchored || params.anchorRef === undefined) return null;
-    const composerProps = params.props;
-    return (
-        <Popover
-            open
-            anchorRef={params.anchorRef}
-            focusReturnRef={params.anchorRef}
-            // Anchored under Run now, right edges aligned (convo-N7); it flips above only when the
-            // space below cannot hold it, and never covers the page from the window's top edge.
-            placement="bottom"
-            flip
-            portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false, anchorAlign: 'end' }}
-            maxWidthCap={520}
-            onRequestClose={params.props.onCancel}
-        >
-            {({ maxHeight, maxWidth }) => (
-                <FloatingOverlay role="panel" maxHeight={maxHeight} surfaceChrome="theme"
-                    containerStyle={{ width: Math.min(maxWidth, 520) }}>
-                    <WorkflowAccountLifetimeProvider value={accountLifetime}>
-                        <WorkflowRunComposer {...composerProps} autoFocusComposer={composerProps.autoFocusComposer ?? true} triggerNamesShortcut />
-                    </WorkflowAccountLifetimeProvider>
-                </FloatingOverlay>
-            )}
-        </Popover>
-    );
+    return null;
 }
+
+const styles = StyleSheet.create((theme) => ({
+    /** The anchored sheet has no header of its own: the composer's lead keeps its marks clear of the top edge. */
+    inset: { paddingTop: theme.space.s12 },
+}));

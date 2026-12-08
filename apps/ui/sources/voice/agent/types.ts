@@ -1,18 +1,27 @@
 import type {
   ExecutionRunUserTranscriptDirective,
-  ExecutionRunTurnStreamReadResponse,
+  ExecutionRunTurnStreamReadResponse} from '@happier-dev/protocol/execution/runs/streaming';
+import type {
   ExecutionRunReplaySeedRequest,
   ExecutionRunResumeHandle,
-  ExecutionRunVoiceAgentIntentInputV1,
-  AcpConfigOptionOverridesV1,
-  ProviderBoundModelRef,
-  ConnectedServiceBindingsV2,
+  ExecutionRunVoiceAgentIntentInputV1} from '@happier-dev/protocol/execution/runs/startRequest';
+import type {
+  AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
+import type {
+  ProviderBoundModelRef} from '@happier-dev/protocol/providers/selection/v1';
+import type {
+  ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
+import type {
   VoiceAgentOutputEffectV1,
-  VoiceAgentOutputEventV1,
-  VoiceAssistantAction,
+  VoiceAgentOutputEventV1} from '@happier-dev/protocol/voice/outputEvents';
+import type {
+  VoiceAssistantAction} from '@happier-dev/protocol/voice/actions';
+import type {
   BackendTargetRefV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { PermissionIntent } from '@happier-dev/agents';
+import type { ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 export type VoiceAgentAgentSource = 'session' | 'agent';
@@ -25,6 +34,12 @@ export type VoiceAgentAcceptedOutputV1 = Readonly<{
 }>;
 
 export type VoiceAgentSendTurnOptions = Readonly<{
+  /** Captured by the UI turn owner, never supplied by provider tool arguments. */
+  turnOrigin?: import('@/voice/tools/executeSpokenAction').SpokenActionTurnOrigin;
+  /** Same host read-back used by native tools during this provider turn. */
+  playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback;
+  /** Host-authored facts for this turn, excluded from the person's transcript. */
+  context?: string;
   onOutputEvent?: (output: VoiceAgentAcceptedOutputV1) => void | Promise<void>;
   /** Called after the daemon has accepted the user transcript, before response streaming. */
   onUserTranscriptAccepted?: () => void | Promise<void>;
@@ -47,6 +62,8 @@ export type VoiceAgentStartParams = Readonly<{
   commitModelId?: string;
   chatModelSelection?: ProviderBoundModelRef;
   commitModelSelection?: ProviderBoundModelRef;
+  chatTeamCredentialModel?: TeamCredentialProviderModelSelectionV1;
+  commitTeamCredentialModel?: TeamCredentialProviderModelSelectionV1;
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   /** Session-sourced Voice starts follow the bound target Agent's applied auth selection. */
   connectedServices?: ConnectedServiceBindingsV2;
@@ -101,6 +118,8 @@ export type VoiceAgentStartParams = Readonly<{
 
 export type VoiceAgentStartResult = Readonly<{
   voiceAgentId: string;
+  voiceReady?: import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunStartResponse['voiceReady'];
+  actionInvocation?: ExternalActionRequesterInvocationBaseV1;
   preparedInstructionsFor?: ExecutionRunTurnStreamReadResponse['preparedInstructionsFor'];
   effective?: {
     chatModelId: string;
@@ -113,7 +132,7 @@ export type VoiceAgentTurnStreamEvent =
   | Readonly<{ t: 'voice_output'; output: VoiceAgentOutputEventV1 }>
   | Readonly<{ t: 'delta'; textDelta: string }>
   | Readonly<{ t: 'done'; assistantText: string; actions?: VoiceAssistantAction[] }>
-  | Readonly<{ t: 'error'; error: string; errorCode?: string }>
+  | Readonly<import('@happier-dev/protocol/execution/runs/streaming').ExecutionRunTurnStreamEventError>
   | Readonly<{ t: 'cancelled' }>;
 
 const PROCESS_LOCAL_VOICE_AGENT_ACTION_EFFECT_ID = Symbol.for(
@@ -152,6 +171,9 @@ export function readVoiceAgentActionEffectId(action: unknown): string | null {
 
 export type VoiceAgentHandle = Readonly<{
   signal?: AbortSignal;
+  actionInvocation?: ExternalActionRequesterInvocationBaseV1;
+  /** Current provider send on this existing Run; native and MCP tools share its origin. */
+  toolTurnContext?: { current?: Readonly<Pick<VoiceAgentSendTurnOptions, 'turnOrigin' | 'playHostText'>> };
   voicePolicy?: ExecutionRunVoiceAgentIntentInputV1['voicePolicy'];
   accountLifetime: ServerAccountScopeLifetime;
   /** Transcript-memory boundary admitted with this handle, shared by replay and welcome. */
@@ -162,6 +184,7 @@ export type VoiceAgentHandle = Readonly<{
   backend: 'daemon';
   rpcSessionId: string;
   agentBackendId: string | null;
+  agentBackendTarget?: import('@happier-dev/protocol/backends/targets/backendTargetRef').BackendTargetRefV1;
 }>;
 
 export interface VoiceAgentClient {
@@ -198,7 +221,7 @@ export interface VoiceAgentClient {
     }>,
   ): Promise<{ streamId: string }>;
   readTurnStream(
-    params: Readonly<{ sessionId: string; voiceAgentId: string; streamId: string; cursor: number; maxEvents?: number; signal?: AbortSignal }>,
+    params: Readonly<{ sessionId: string; voiceAgentId: string; streamId: string; cursor: number; maxEvents?: number; waitForEvents?: boolean; signal?: AbortSignal }>,
   ): Promise<ExecutionRunTurnStreamReadResponse>;
   cancelTurnStream(params: Readonly<{ sessionId: string; voiceAgentId: string; streamId: string }>): Promise<{ ok: true }>;
   commitUserTranscript?(params: Readonly<{

@@ -153,3 +153,45 @@ describe('useTranscriptExpansionState', () => {
         await hook.unmount();
     });
 });
+
+describe('plan step disclosure', () => {
+    const facts = { active: false, holdsUnread: false, awaitsApproval: false };
+    const params = { recordLocalTranscriptInteractionIntent: () => {}, prepareLocalHeightChange: () => 'none' as const };
+
+    it('opens a step while it is active and folds it when done, unless it still holds unread rows', async () => {
+        const hook = await renderHook(() => useTranscriptExpansionState(params));
+        const resolve = hook.getCurrent().resolvePlanStepDisclosure;
+        expect(resolve('s1', { ...facts, active: true })).toEqual({ expanded: true, foldable: true });
+        expect(resolve('s1', facts)).toEqual({ expanded: false, foldable: true });
+        expect(resolve('s1', { ...facts, holdsUnread: true })).toEqual({ expanded: true, foldable: true });
+        await hook.unmount();
+    });
+
+    it("keeps a person's open or close for the visit, through the step finishing and unread rows", async () => {
+        const mutations: TranscriptRowLayoutMutation[] = [];
+        const hook = await renderHook(() => useTranscriptExpansionState({ ...params,
+            prepareLocalHeightChange: (mutation: TranscriptRowLayoutMutation) => { mutations.push(mutation); return 'none' as const; } }));
+        await act(async () => { hook.getCurrent().setPlanStepExpanded('active', false); });
+        await act(async () => { hook.getCurrent().setPlanStepExpanded('done', true); });
+        const resolve = hook.getCurrent().resolvePlanStepDisclosure;
+        expect(resolve('active', { ...facts, active: true }).expanded).toBe(false);
+        expect(resolve('active', facts).expanded).toBe(false);
+        expect(resolve('done', facts).expanded).toBe(true);
+        await act(async () => { hook.getCurrent().setPlanStepExpanded('unread', false); });
+        expect(hook.getCurrent().resolvePlanStepDisclosure('unread', { ...facts, holdsUnread: true }).expanded).toBe(false);
+        expect(mutations).toEqual([
+            { reason: 'collapse', sourceId: 'active' },
+            { reason: 'expand', sourceId: 'done' },
+            { reason: 'collapse', sourceId: 'unread' },
+        ]);
+        await hook.unmount();
+    });
+
+    it('cannot fold a step while one of its calls waits for approval', async () => {
+        const hook = await renderHook(() => useTranscriptExpansionState(params));
+        await act(async () => { hook.getCurrent().setPlanStepExpanded('s1', false); });
+        expect(hook.getCurrent().resolvePlanStepDisclosure('s1', { ...facts, awaitsApproval: true }))
+            .toEqual({ expanded: true, foldable: false });
+        await hook.unmount();
+    });
+});

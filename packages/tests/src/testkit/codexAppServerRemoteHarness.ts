@@ -1,19 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { CODEX_SUPPORTED_RUNTIME_VERSION } from '../../../plugins/codex/src/agent/cli/supportedRuntime';
 
 import { createTestAuth, type TestAuth } from './auth';
+import { startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
 import { seedCliAuthForTestAccount } from './cliAuth';
 import { writeCliSessionAttachFile } from './cliAttachFile';
-import { stopDaemonFromHomeDir } from './daemon/daemon';
+import { resolveDaemonStartupPhaseTimeoutMs, startTestDaemon } from './daemon/daemon';
 import { writeTestManifestForServer } from './manifestForServer';
 import { encryptLegacyBase64 } from './messageCrypto';
 import { repoRootDir } from './paths';
 import { startServerLight, type StartedServer } from './process/serverLight';
 import { spawnLoggedProcess, type SpawnedProcess } from './process/spawnProcess';
-import { pnpmCommand } from './process/commands';
+import { resolveCliTestLaunchSpec } from './process/cliLaunchSpec';
 import { createSessionWithCiphertexts, fetchSessionV2, type SessionV2 } from './sessions';
+import { waitFor } from './timing';
 
 export type FakeCodexAppServerRequest = Readonly<{
   method?: string;
@@ -79,6 +84,13 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   requestLogPath: string;
   /** Observe the actual provider process terminal for composed spawn tests. */
   captureTerminalEnvironment?: boolean;
+  /** Canned vendor output for composed structured-task journeys. */
+  assistantReply?: string;
+  /** Emit the native modelNotFound variant for this test prompt. */
+  refuseModelForPrompt?: string;
+  /** Send inference through the provider config supplied to the native thread. */
+  answerFromConfiguredResponses?: boolean;
+  distinctThreadStarts?: boolean;
   /** Optional provider-boundary fixture, reread on each model/list request. */
   modelListStatePath?: string;
   /**
@@ -104,8 +116,32 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '#!/usr/bin/env node',
     'import { appendFile, readFile, rm, writeFile } from "node:fs/promises";',
     'import readline from "node:readline";',
+
+    'import { createServer } from "node:http";',
+    'import { connect } from "node:net";',
+    'import { mkdir } from "node:fs/promises";',
+    'import { dirname } from "node:path";',
+    `import WebSocketPackage from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('ws')).href)};`,
+    'const { WebSocketServer } = WebSocketPackage;',
+    `const nativeVersion = ${JSON.stringify(CODEX_SUPPORTED_RUNTIME_VERSION)};`,
+    'if (process.argv.includes("--version")) { console.log(`codex-cli ${nativeVersion}`); process.exit(0); }',
+    'if (process.argv[2] === "features") process.exit(0);',
+    'if (process.argv[3] === "proxy") {',
+    '  const socket = connect(process.argv[process.argv.indexOf("--sock") + 1]);',
+    '  process.stdin.pipe(socket); socket.pipe(process.stdout);',
+    '  socket.on("end", () => process.exit(0));',
+    '  socket.on("error", () => process.exit(1));',
+    '  await new Promise(() => {});',
+    '}',
     `const requestLogPath = ${JSON.stringify(params.requestLogPath)};`,
+    `const distinctThreadStarts = ${JSON.stringify(params.distinctThreadStarts === true)};`,
+    'let threadStarts = 0;',
     `const captureTerminalEnvironment = ${params.captureTerminalEnvironment === true};`,
+    `const assistantReply = ${JSON.stringify(params.assistantReply ?? null)};`,
+    `const refuseModelForPrompt = ${JSON.stringify(params.refuseModelForPrompt ?? null)};`,
+    `const answerFromConfiguredResponses = ${params.answerFromConfiguredResponses === true};`,
+    'let selectedProvider;',
+    'let selectedModel;',
     `const modelListStatePath = ${JSON.stringify(params.modelListStatePath ?? null)};`,
     `const expectedResumeThreadId = ${JSON.stringify(expectedResumeThreadId)};`,
     `const goalStatePath = ${JSON.stringify(join(params.dir, 'fake-codex-app-server.goal.json'))};`,
@@ -113,6 +149,12 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     `const goalSetBehavior = ${JSON.stringify(goalSetBehavior)};`,
     `const vendorPlugins = ${JSON.stringify(vendorPlugins)};`,
     `const skills = ${JSON.stringify(skills)};`,
+
+    'if (process.argv[2] === "debug" && process.argv[3] === "models") {',
+    '  const state = modelListStatePath ? JSON.parse(await readFile(modelListStatePath, "utf8")) : null;',
+    '  console.log(JSON.stringify({ models: (state?.models ?? [{ id: "gpt-5.4" }]).map(model => ({ slug: model.id, tool_mode: "code_mode_only" })) }));',
+    '  process.exit(0);',
+    '}',
     'const configuredRateLimitsSnapshot = (() => {',
     '  const raw = process.env.HAPPIER_E2E_FAKE_CODEX_APP_SERVER_RATE_LIMITS_JSON;',
     '  if (!raw) return null;',
@@ -136,11 +178,13 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  const parsed = Number.parseInt(String(turnDelayMsRaw), 10);',
     '  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;',
     '})();',
-    'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
     'let turnCounter = 0;',
     'let activeTurnId = null;',
     'let activeTurn = null;',
     'let completedTurns = [];',
+    'function projectTurn(id, rootTurnId, status, itemsView, items = []) {',
+    '  return { id, rootTurnId, status, itemsView, items, error: null, startedAt: null, completedAt: null, durationMs: null };',
+    '}',
     'function readReviewLabel(target) {',
     '  if (target?.custom && typeof target.custom.instructions === "string") return target.custom.instructions.trim() || "custom review";',
     '  if (target?.type === "custom" && typeof target.instructions === "string") return target.instructions.trim() || "custom review";',
@@ -196,65 +240,79 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'function buildSkillsListResponse(cwd) {',
     '  return { data: [{ cwd, skills: skills.map((skill) => ({ name: skill.name, description: skill.description ?? "", shortDescription: skill.description ?? null, interface: { displayName: skill.displayName ?? skill.name, shortDescription: skill.description ?? null, iconSmall: null, iconLarge: null, brandColor: null, defaultPrompt: null }, dependencies: null, path: skill.path, scope: "repo", enabled: skill.enabled === true })), errors: [] }] };',
     '}',
-    'for await (const line of rl) {',
-    '  if (!line.trim()) continue;',
+    'async function handleRequest(line, write) {',
+    '  if (!line.trim()) return;',
     '  const msg = JSON.parse(line);',
     '  await appendFile(requestLogPath, JSON.stringify({ method: msg.method ?? null, params: msg.params ?? null, ...(captureTerminalEnvironment ? { terminal: { tmux: process.env.TMUX ?? null, pane: process.env.TMUX_PANE ?? null } } : {}) }) + "\\n");',
     '  if (msg.method === "initialize") {',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: { serverInfo: { name: "fake-codex-app-server", version: "0.0.0" } } }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: { userAgent: `codex-cli/${nativeVersion}`, serverInfo: { name: "fake-codex-app-server", version: nativeVersion } } }) + "\\n");',
+    '    return;',
     '  }',
-    '  if (msg.method === "initialized") continue;',
+    '  if (msg.method === "initialized") return;',
+
+    '  if (msg.method === "config/read") {',
+    '    const override = process.argv.find(arg => arg.startsWith("features.code_mode.excluded_tool_namespaces="));',
+    '    const excluded = override ? JSON.parse(override.slice(override.indexOf("=") + 1)) : [];',
+    '    write(JSON.stringify({ id: msg.id, result: { config: { features: { code_mode: { excluded_tool_namespaces: excluded } }, mcp_servers: {} } } }) + "\\n");',
+    '    return;',
+    '  }',
+    '  if (msg.method === "thread/name/set") {',
+    '    write(JSON.stringify({ id: msg.id, result: {} }) + "\\n");',
+    '    return;',
+    '  }',
     '  if (msg.method === "thread/start") {',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId: "thread-started", model: "gpt-5.4", serviceTier: null } }) + "\\n");',
-    '    continue;',
+    '    selectedProvider = msg.params?.config?.["model_providers." + msg.params?.modelProvider];',
+    '    selectedModel = msg.params?.model;',
+    '    const threadId = distinctThreadStarts ? `thread-${process.pid}-${++threadStarts}` : "thread-started";',
+    '    write(JSON.stringify({ id: msg.id, result: { threadId, model: answerFromConfiguredResponses ? selectedModel : "gpt-5.4", serviceTier: null } }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "thread/fork") {',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId: "thread-forked", model: "gpt-5.4", serviceTier: null } }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: { threadId: "thread-forked", model: "gpt-5.4", serviceTier: null } }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "thread/resume") {',
     '    const requestedThreadId = typeof msg.params?.threadId === "string" ? msg.params.threadId : null;',
     '    if (expectedResumeThreadId !== null && requestedThreadId !== expectedResumeThreadId) {',
-    '      process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "thread/resume rejected unexpected thread id" } }) + "\\n");',
-    '      continue;',
+    '      write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "thread/resume rejected unexpected thread id" } }) + "\\n");',
+    '      return;',
     '    }',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId: msg.params?.threadId ?? null, model: "gpt-5.4", serviceTier: null } }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: { threadId: msg.params?.threadId ?? null, model: "gpt-5.4", serviceTier: null } }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "thread/read") {',
     '    const threadId = typeof msg.params?.threadId === "string" ? msg.params.threadId : "thread-started";',
     '    const turns = completedTurns.filter((turn) => turn.threadId === threadId);',
     '    if (activeTurn?.threadId === threadId) turns.push(activeTurn);',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId, turns: msg.params?.includeTurns === true ? turns : [] } }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: { threadId, turns: msg.params?.includeTurns === true ? turns : [] } }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "collaborationMode/list") {',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: [{ name: "Default", mode: "default", reasoning_effort: null }] }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: [{ name: "Default", mode: "default", reasoning_effort: null }] }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "model/list") {',
     '    const state = modelListStatePath ? JSON.parse(await readFile(modelListStatePath, "utf8")) : null;',
     '    if (state?.delayMs) await new Promise((resolve) => setTimeout(resolve, state.delayMs));',
     '    const response = state?.error ? { error: { code: -32000, message: "fixture model discovery unavailable" } } : { result: state?.models ?? [{ id: "gpt-5.4", displayName: "GPT-5.4", isDefault: true }] };',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, ...response }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, ...response }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "account/rateLimits/read" && configuredRateLimitsSnapshot !== null) {',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: configuredRateLimitsSnapshot }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: configuredRateLimitsSnapshot }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "thread/goal/get") {',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: currentGoal }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: currentGoal }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "thread/goal/set") {',
     '    const nowIso = new Date().toISOString();',
     '    const providedObjective = typeof msg.params?.objective === "string" ? msg.params.objective.trim() : "";',
     '    const objective = providedObjective || (goalSetBehavior === "nativePartial" && currentGoal?.objective ? currentGoal.objective : "");',
     '    if (!objective) {',
-    '      process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "objective required" } }) + "\\n");',
-    '      continue;',
+    '      write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "objective required" } }) + "\\n");',
+    '      return;',
     '    }',
     '    const tokenBudget = Object.prototype.hasOwnProperty.call(msg.params ?? {}, "tokenBudget")',
     '      ? msg.params.tokenBudget',
@@ -270,77 +328,96 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      updatedAt: nowIso',
     '    };',
     '    await persistGoal();',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: currentGoal }) + "\\n");',
-    '    process.stdout.write(JSON.stringify({ method: "thread/goal/updated", params: { threadId: currentGoal.threadId, goal: currentGoal } }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: currentGoal }) + "\\n");',
+    '    write(JSON.stringify({ method: "thread/goal/updated", params: { threadId: currentGoal.threadId, goal: currentGoal } }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "thread/goal/clear") {',
     '    const threadId = typeof msg.params?.threadId === "string" ? msg.params.threadId : currentGoal?.threadId ?? "thread-started";',
     '    currentGoal = null;',
     '    await persistGoal();',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId } }) + "\\n");',
-    '    process.stdout.write(JSON.stringify({ method: "thread/goal/cleared", params: { threadId } }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: { threadId } }) + "\\n");',
+    '    write(JSON.stringify({ method: "thread/goal/cleared", params: { threadId } }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "plugin/list") {',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: buildPluginListResponse() }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: buildPluginListResponse() }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "plugin/read") {',
     '    const pluginId = typeof msg.params?.id === "string" ? msg.params.id : null;',
     '    const path = typeof msg.params?.path === "string" ? msg.params.path : null;',
     '    const plugin = vendorPlugins.find((candidate) => candidate.id === pluginId || candidate.mentionPath === path) ?? null;',
     '    if (!plugin) {',
-    '      process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "plugin not found" } }) + "\\n");',
-    '      continue;',
+    '      write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "plugin not found" } }) + "\\n");',
+    '      return;',
     '    }',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: plugin }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: plugin }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "skills/list") {',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: buildSkillsListResponse(msg.params?.cwds?.[0] ?? null) }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: buildSkillsListResponse(msg.params?.cwds?.[0] ?? null) }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "turn/start") {',
     '    turnCounter += 1;',
     '    const threadId = msg.params?.threadId ?? "thread-started";',
     '    const input = Array.isArray(msg.params?.input) ? msg.params.input : [];',
-    '    if (configuredRateLimitsSnapshot !== null) process.stdout.write(JSON.stringify({ method: "account/rateLimits/updated", params: configuredRateLimitsSnapshot }) + "\\n");',
+    '    if (configuredRateLimitsSnapshot !== null) write(JSON.stringify({ method: "account/rateLimits/updated", params: configuredRateLimitsSnapshot }) + "\\n");',
     '    const promptText = String(input[0]?.text ?? `prompt-${turnCounter}`);',
     '    const turnId = `turn-${turnCounter}`;',
     '    activeTurnId = turnId;',
     '    activeTurn = { id: turnId, threadId, items: [{ type: "userMessage", text: promptText }] };',
     '    const messageId = `msg_${turnCounter}`;',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: { turn: { id: turnId }, threadId } }) + "\\n");',
+    '    write(JSON.stringify({ id: msg.id, result: { turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
+    '    if (refuseModelForPrompt && promptText.includes(refuseModelForPrompt)) {',
+    '      setTimeout(() => {',
+    '        const error = { message: "Private model lookup detail", codexErrorInfo: "modelNotFound", additionalDetails: null, misalignment: null };',
+    '        write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',
+    '        write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { ...projectTurn(turnId, turnId, "failed", "summary"), error } } }) + "\\n");',
+    '        activeTurn = null;',
+    '        activeTurnId = null;',
+    '      }, turnDelayMs + 5);',
+    '      return;',
+    '    }',
+    '    let responseText = assistantReply;',
+    '    if (answerFromConfiguredResponses) {',
+    '      if (!selectedProvider?.base_url || !selectedModel) throw Error("No native Responses provider was supplied");',
+    '      const response = await fetch(selectedProvider.base_url.replace(/\\/$/, "") + "/responses", { method: "POST",',
+    '        headers: { "content-type": "application/json", authorization: "Bearer " + process.env[selectedProvider.env_key] },',
+    '        body: JSON.stringify({ model: selectedModel, input: promptText, stream: false }) });',
+    '      if (!response.ok) throw Error("Native Responses inference returned " + response.status);',
+    '      responseText = (await response.json()).output[0].content[0].text;',
+    '    }',
     '    setTimeout(() => {',
-    '      process.stdout.write(JSON.stringify({ method: "turn/started", params: { threadId, turn: { id: turnId } } }) + "\\n");',
+    '      write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '    }, turnDelayMs + 5);',
     '    setTimeout(() => {',
-    '      process.stdout.write(JSON.stringify({ method: "item/agentMessage/delta", params: { itemId: messageId, delta: `reply:${promptText}:` } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/agentMessage/delta", params: { itemId: messageId, delta: responseText ?? `reply:${promptText}:` } }) + "\\n");',
     '    }, turnDelayMs + 6);',
     '    setTimeout(() => {',
-    '      if (activeTurn?.id === turnId) activeTurn.items.push({ id: messageId, type: "agentMessage", text: `reply:${promptText}:done` });',
-    '      process.stdout.write(JSON.stringify({ method: "item/completed", params: { item: { id: messageId, type: "agentMessage", text: `reply:${promptText}:done` } } }) + "\\n");',
+    '      if (activeTurn?.id === turnId) activeTurn.items.push({ id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` });',
+    '      write(JSON.stringify({ method: "item/completed", params: { item: { id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` } } }) + "\\n");',
     '    }, turnDelayMs + 7);',
     '    setTimeout(() => {',
-    '      process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { id: turnId } } }) + "\\n");',
+    '      write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: projectTurn(turnId, turnId, "completed", "summary", [{ id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done`, phase: null }]) } }) + "\\n");',
     '      if (activeTurn?.id === turnId) { completedTurns.push(activeTurn); activeTurn = null; }',
     '      if (activeTurnId === turnId) activeTurnId = null;',
     '    }, turnDelayMs + 10);',
-    '    continue;',
+    '    return;',
     '  }',
     '  if (msg.method === "turn/steer") {',
     '    const threadId = typeof msg.params?.threadId === "string" ? msg.params.threadId : "thread-started";',
     '    const expectedTurnId = typeof msg.params?.expectedTurnId === "string" ? msg.params.expectedTurnId : (typeof msg.params?.turnId === "string" ? msg.params.turnId : null);',
     '    if (!expectedTurnId || expectedTurnId !== activeTurnId) {',
-    '      process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "turn/steer requires active expectedTurnId" } }) + "\\n");',
-    '      continue;',
+    '      write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "turn/steer requires active expectedTurnId" } }) + "\\n");',
+    '      return;',
     '    }',
     '    const steerInput = Array.isArray(msg.params?.input) ? msg.params.input : [];',
     '    const steerText = String(steerInput[0]?.text ?? "");',
     '    if (activeTurn?.id === expectedTurnId) activeTurn.items.push({ type: "userMessage", text: steerText });',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId, turn: { id: expectedTurnId } } }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: { threadId, turn: { id: expectedTurnId } } }) + "\\n");',
+    '    return;',
     '  }',
     '  if (msg.method === "review/start") {',
     '    turnCounter += 1;',
@@ -352,36 +429,36 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    const messageId = `review-msg-${turnCounter}`;',
     '    const reviewLabel = readReviewLabel(msg.params?.target);',
     '    const reviewText = buildFakeReviewText();',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: { turn: { id: turnId }, reviewThreadId } }) + "\\n");',
+    '    write(JSON.stringify({ id: msg.id, result: { turn: projectTurn(turnId, null, "inProgress", "notLoaded", [{ id: turnId, type: "userMessage", clientId: null, content: [{ type: "text", text: reviewLabel, text_elements: [] }] }]), reviewThreadId } }) + "\\n");',
     '    setTimeout(() => {',
-    '      process.stdout.write(JSON.stringify({ method: "item/started", params: { threadId: reviewThreadId, turnId, item: { id: enteredId, type: "enteredReviewMode", review: reviewLabel } } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/started", params: { threadId: reviewThreadId, turnId, item: { id: enteredId, type: "enteredReviewMode", review: reviewLabel } } }) + "\\n");',
     '    }, turnDelayMs + 5);',
     '    setTimeout(() => {',
-    '      process.stdout.write(JSON.stringify({ method: "item/completed", params: { threadId: reviewThreadId, turnId, item: { id: enteredId, type: "enteredReviewMode", review: reviewLabel } } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/completed", params: { threadId: reviewThreadId, turnId, item: { id: enteredId, type: "enteredReviewMode", review: reviewLabel } } }) + "\\n");',
     '    }, turnDelayMs + 6);',
     '    setTimeout(() => {',
-    '      process.stdout.write(JSON.stringify({ method: "item/started", params: { threadId: reviewThreadId, turnId, item: { id: exitedId, type: "exitedReviewMode", review: reviewLabel } } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/started", params: { threadId: reviewThreadId, turnId, item: { id: exitedId, type: "exitedReviewMode", review: reviewLabel } } }) + "\\n");',
     '    }, turnDelayMs + 7);',
     '    setTimeout(() => {',
-    '      process.stdout.write(JSON.stringify({ method: "item/completed", params: { threadId: reviewThreadId, turnId, item: { id: exitedId, type: "exitedReviewMode", review: reviewText } } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/completed", params: { threadId: reviewThreadId, turnId, item: { id: exitedId, type: "exitedReviewMode", review: reviewText } } }) + "\\n");',
     '    }, turnDelayMs + 8);',
     '    setTimeout(() => {',
-    '      process.stdout.write(JSON.stringify({ method: "item/completed", params: { threadId: reviewThreadId, turnId, item: { id: messageId, type: "agentMessage", text: reviewText } } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/completed", params: { threadId: reviewThreadId, turnId, item: { id: messageId, type: "agentMessage", text: reviewText } } }) + "\\n");',
     '    }, turnDelayMs + 9);',
     '    setTimeout(() => {',
-    '      process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId: reviewThreadId, turn: { id: turnId } } }) + "\\n");',
+    '      write(JSON.stringify({ method: "turn/completed", params: { threadId: reviewThreadId, turn: projectTurn(turnId, null, "completed", "summary", [{ id: exitedId, type: "exitedReviewMode", review: reviewText }]) } }) + "\\n");',
     '    }, turnDelayMs + 10);',
-    '    continue;',
+    '    return;',
     '  }',
     '  if (msg.method === "thread/rollback") {',
     '    const numTurns = Number(msg.params?.numTurns);',
     '    if (!Number.isInteger(numTurns) || numTurns < 1 || typeof msg.params?.threadId !== "string" || msg.params.threadId.length === 0) {',
-    '      process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "thread/rollback requires { threadId, numTurns >= 1 }" } }) + "\\n");',
-    '      continue;',
+    '      write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "thread/rollback requires { threadId, numTurns >= 1 }" } }) + "\\n");',
+    '      return;',
     '    }',
     '    if (activeTurn?.threadId === msg.params.threadId) {',
-    '      process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32000, message: "Cannot roll back while an active turn is running" } }) + "\\n");',
-    '      continue;',
+    '      write(JSON.stringify({ id: msg.id, error: { code: -32000, message: "Cannot roll back while an active turn is running" } }) + "\\n");',
+    '      return;',
     '    }',
     '    const retainedTurns = [];',
     '    let remainingToDrop = numTurns;',
@@ -394,10 +471,27 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      retainedTurns.unshift(turn);',
     '    }',
     '    completedTurns = retainedTurns;',
-    '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId: msg.params.threadId } }) + "\\n");',
-    '    continue;',
+    '    write(JSON.stringify({ id: msg.id, result: { threadId: msg.params.threadId } }) + "\\n");',
+    '    return;',
     '  }',
-    '  process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32601, message: "method not found" } }) + "\\n");',
+    '  write(JSON.stringify({ id: msg.id, error: { code: -32601, message: "method not found" } }) + "\\n");',
+    '}',
+    'const listenIndex = process.argv.indexOf("--listen");',
+    'const listenUrl = listenIndex < 0 ? "stdio://" : process.argv[listenIndex + 1];',
+    'if (listenUrl.startsWith("unix://")) {',
+    '  const socketPath = listenUrl.slice("unix://".length);',
+    '  await mkdir(dirname(socketPath), { recursive: true });',
+    '  const server = createServer();',
+    '  const sockets = new WebSocketServer({ server, perMessageDeflate: false });',
+    '  sockets.on("connection", socket => {',
+    '    socket.on("message", payload => {',
+    '      void handleRequest(payload.toString(), line => { if (socket.readyState === socket.OPEN) socket.send(line.trimEnd()); });',
+    '    });',
+    '  });',
+    '  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(socketPath, resolve); });',
+    '} else {',
+    '  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
+    '  for await (const line of rl) await handleRequest(line, value => process.stdout.write(value));',
     '}',
   ].join('\n');
   await writeFile(scriptPath, script, { encoding: 'utf8', mode: 0o755 });
@@ -431,6 +525,7 @@ export type StartedCodexAppServerRemoteHarness = Readonly<{
   requestLogPath: string;
   fakeAppServerPath: string;
   readySession: SessionV2;
+  waitForProviderStartup: () => Promise<void>;
   stopRuntime: () => Promise<void>;
   stop: () => Promise<void>;
 }>;
@@ -444,17 +539,22 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
   manifestEnv?: Record<string, string>;
   metadataOverrides?: Record<string, unknown>;
   waitForPublishedMetadata?: boolean;
+  serverRequestProxy?: Omit<Parameters<typeof startHttpRequestRecordingProxy>[0], 'targetBaseUrl'>;
 }>): Promise<StartedCodexAppServerRemoteHarness> {
   const startedAt = new Date().toISOString();
   const server = await startServerLight({
     testDir: params.testDir,
     dbProvider: 'sqlite',
     extraEnv: {
+      ...process.env,
       HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
     },
   });
 
-  const serverBaseUrl = server.baseUrl;
+  const serverProxy = params.serverRequestProxy
+    ? await startHttpRequestRecordingProxy({ targetBaseUrl: server.baseUrl, ...params.serverRequestProxy })
+    : undefined;
+  const serverBaseUrl = serverProxy?.baseUrl ?? server.baseUrl;
   const auth = await createTestAuth(serverBaseUrl);
   const cliHome = resolve(join(params.testDir, 'cli-home'));
   const workspaceDir = resolve(join(params.testDir, 'workspace'));
@@ -469,7 +569,6 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
       path: workspaceDir,
       host: 'e2e',
       name: params.testName,
-      createdAt: Date.now(),
       permissionMode: 'default',
       permissionModeUpdatedAt: 1000,
       codexBackendMode: 'appServer',
@@ -518,13 +617,21 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     ...params.cliEnvOverrides,
   };
 
+  const launch = await resolveCliTestLaunchSpec({ testDir: params.testDir, env: cliEnv }, {
+    snapshotDir: resolve(params.testDir, 'cli-launch'),
+    skipDistIntegrityCheck: true,
+    skipSourceFreshnessCheck: true,
+  });
+  const daemon = await startTestDaemon({ testDir: params.testDir, happyHomeDir: cliHome, env: cliEnv }).catch(async error => {
+    await launch.cleanup?.();
+    await serverProxy?.stop();
+    await server.stop();
+    throw error;
+  });
   const proc: SpawnedProcess = spawnLoggedProcess({
-    command: pnpmCommand(),
+    command: launch.command,
     args: [
-      '-s',
-      'workspace',
-      '@happier-dev/cli',
-      'dev',
+      ...launch.args,
       'codex',
       '--existing-session',
       sessionId,
@@ -533,8 +640,9 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
       '--happy-starting-mode',
       'remote',
     ],
-    cwd: repoRootDir(),
-    env: cliEnv,
+    cwd: launch.cwd ?? repoRootDir(),
+    env: { ...cliEnv, ...launch.env },
+    cleanup: launch.cleanup,
     stdoutPath: resolve(join(params.testDir, 'cli.stdout.log')),
     stderrPath: resolve(join(params.testDir, 'cli.stderr.log')),
   });
@@ -544,12 +652,16 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     if (runtimeStopped) return;
     runtimeStopped = true;
     await proc.stop().catch(() => {});
-    await stopDaemonFromHomeDir(cliHome).catch(() => {});
+    await daemon.stop();
   };
 
   const stop = async (): Promise<void> => {
-    await stopRuntime();
-    await server.stop().catch(() => {});
+    try {
+      await stopRuntime();
+    } finally {
+      await serverProxy?.stop();
+      await server.stop().catch(() => {});
+    }
   };
 
   try {
@@ -564,6 +676,13 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
       requestLogPath,
       fakeAppServerPath: fakeAppServer,
       readySession: await fetchSessionV2(serverBaseUrl, auth.token, sessionId),
+      waitForProviderStartup: () => waitFor(async () => {
+        if (proc.child.exitCode !== null || proc.child.signalCode !== null) {
+          throw new Error(`Native Codex Session exited before provider startup; see ${proc.stdoutPath} and ${proc.stderrPath}`);
+        }
+        return (await readFakeCodexAppServerRequestLog(requestLogPath)).some(request => request.method === 'initialize');
+      }, { timeoutMs: resolveDaemonStartupPhaseTimeoutMs(cliEnv, undefined), failFast: true,
+        context: 'native Codex provider initialize request' }),
       stopRuntime,
       stop,
     };

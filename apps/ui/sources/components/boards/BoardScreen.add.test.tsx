@@ -1,21 +1,32 @@
 /** @vitest-environment jsdom */
+import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, buildWorkBoardArtifactHeaderV1, createWorkBoardV1, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { buildWorkBoardItemKeyV1, createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { WidgetDefinitionV1Schema, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { storage } from '@/sync/domains/state/storageStore';
+import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { BoardScreen } from './BoardScreen';
+import { BoardScreen, FilteredBoardScreen } from './BoardScreen';
+import { readFilteredBoardRoute } from './boardsRoutes';
 
+const viewport = vi.hoisted(() => ({ width: 390, height: 844, scale: 1, fontScale: 1 }));
 vi.mock('react-native', async () => ({
     ...await vi.importActual<typeof import('react-native-web')>('react-native-web'),
-    useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }),
+    useWindowDimensions: () => viewport,
+    Dimensions: { get: () => viewport, addEventListener: () => ({ remove() {} }) },
 }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/boards/qa43-board' }).module);
 
@@ -25,43 +36,210 @@ await import('@/sync/syncEngine');
 
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 let restoreBrowserLocks: ReturnType<typeof installBrowserStorageLockBoundary>;
-beforeEach(() => { restoreBrowserLocks = installBrowserStorageLockBoundary(); });
+beforeEach(async () => {
+    restoreBrowserLocks = installBrowserStorageLockBoundary();
+    await prepareSessionDraftPersistenceStorage();
+});
 afterEach(async () => {
     try { await standardCleanup(); await home?.dispose(); }
-    finally { home = undefined; restoreBrowserLocks(); }
+    finally { home = undefined; viewport.width = 390; viewport.height = 844; restoreBrowserLocks(); }
+});
+
+async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: string) => void,
+    handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1) {
+    if (desktop) { viewport.width = 1440; viewport.height = 900; }
+    // This fixture admits an Account directly instead of starting unrelated cold Sync
+    // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
+    home = await createPlainArtifactHomeFixture('https://board-phone.test', { accountId: sharedWidget ? 'viewer' : 'owner', ...(handleRequest ? { handleRequest } : {}) });
+    prepare?.(home.home.id);
+    const board: WorkBoardV1 = { ...createWorkBoardV1({ id: 'qa43-board', name: 'QA43 Board' }), ...(desktop ? { mode: 'by_status' as const } : {}), ...(source ? { source } : {}) };
+    const storedBoard: WorkBoardV1 = sharedWidget ? { ...board, widgets: [{ kind: 'widget', size: 'medium',
+        ref: { surface: { serverId: home.home.id, accountId: 'owner', owner: { kind: 'workBoard', boardId: board.id } }, instanceId: sharedWidget.id },
+        instance: { v: 1, id: sharedWidget.id, definition: { kind: 'inline', definition: sharedWidget }, bindings: {} },
+    }] } : board;
+    home.boundary.replaceStoredRow({
+        id: board.id, header: encodePlainArtifactStoredContent(buildWorkBoardArtifactHeaderV1(storedBoard)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(storedBoard) }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+        seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+    });
+    if (sharedWidget) home.boundary.seedAccountGrant(board.id, 'viewer', 'edit');
+    const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const find = (testID: string) => document.querySelector<HTMLElement>(`[data-testid=${JSON.stringify(testID)}]`);
+    const expectReady = (testID: string, present = true) => waitForHomeGovernance(async () => {
+        await act(async () => {});
+        if (present) expect(find(testID), document.body.textContent).not.toBeNull();
+        else expect(find(testID), document.body.textContent).toBeNull();
+    });
+    const press = async (testID: string) => { await act(async () => { find(testID)!.click(); }); };
+    const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn() };
+    await act(async () => root.render(<InjectedAuthProvider credentials={credentials}>
+        <AppPaneProvider><DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: { id: board.id } }}
+            pathname={`/boards/${board.id}`} focused visible phone={!desktop}
+            navigation={navigation}>
+            <BoardScreen boardId={board.id} />
+        </DestinationInstanceHost></AppPaneProvider>
+    </InjectedAuthProvider>));
+    // jsdom has no layout engine: deliver the measured widths RNW would, so the real pane policy decides.
+    const measure = async () => { for (const node of Array.from(container.querySelectorAll<HTMLElement>('*'))) {
+        const handler = (node as HTMLElement & { __reactLayoutHandler?: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void }).__reactLayoutHandler;
+        if (handler) await act(async () => handler({ nativeEvent: { layout: { x: 0, y: 0, width: viewport.width, height: viewport.height } } }));
+    } };
+    return { serverId: home.home.id, find, expectReady, press, measure, navigation, dispose: async () => { await act(async () => root.unmount()); container.remove(); } };
+}
+
+it('renders the shared inline widget inside a Work Board opened by another Account', async () => {
+    const widget = WidgetDefinitionV1Schema.parse({ v: 1, id: 'shared-board-widget', name: 'Shared widget',
+        sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
+        inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
+        body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'The shared body rendered' } } },
+    });
+    const screen = await mountBoard(undefined, undefined, undefined, true, widget);
+    try {
+        const cardId = `board-widget:${widget.id}`;
+        await screen.expectReady(cardId);
+        await screen.measure();
+        await waitForHomeGovernance(async () => {
+            await act(async () => {});
+            expect(screen.find(cardId)?.textContent).toContain('The shared body rendered');
+        });
+    } finally { await screen.dispose(); }
+});
+
+describe('Opening a Board card', () => {
+    const sessionRef = (id: string) => ({ kind: 'session' as const, qualifiedId: { serverId: 'https://board-phone.test', id } });
+    const cardID = (ref: ReturnType<typeof sessionRef>) => `board-status-card:${buildWorkBoardItemKeyV1(ref)}`;
+    // A Session card shows for a Session the Account's list knows: its row is the fixture, its reader stays real.
+    const adopt = (...refs: ReturnType<typeof sessionRef>[]) => (serverId: string) => {
+        for (const ref of refs) ref.qualifiedId.serverId = serverId;
+        storage.setState({ sessionListRowsByServerId: { [serverId]: Object.fromEntries(refs.map(ref => [ref.qualifiedId.id,
+            createSessionFixture({ id: ref.qualifiedId.id, serverId, active: true, metadata: { ...createSessionFixture().metadata!, name: `Session ${ref.qualifiedId.id}` } })])) } });
+    };
+
+    it('opens over the board on a desktop: no route change, the board stays, another card swaps it, Escape dismisses', async () => {
+        const first = sessionRef('session-first');
+        const second = sessionRef('session-second');
+        const { find, expectReady, press, measure, navigation, dispose } = await mountBoard({ picked: [first, second], sections: [] }, adopt(first, second), undefined, true);
+        try {
+            await expectReady(cardID(first));
+            await measure();
+            const board = find('board-header');
+            await press(cardID(first));
+            await expectReady('board-card-details');
+            await measure();
+            await expectReady('multi-pane-details-overlay');
+            expect(navigation.push).not.toHaveBeenCalled();
+            expect(find('board-header')).toBe(board);
+            // The board stays live under it: there is no scrim between the person and the next card.
+            expect(find('multi-pane-details-scrim')).toBeNull();
+            await press('inbox.detail.open');
+            expect(JSON.stringify(navigation.push.mock.lastCall)).toContain(first.qualifiedId.id);
+            navigation.push.mockClear();
+
+            await press(cardID(second));
+            await expectReady('multi-pane-details-overlay');
+            expect(navigation.push).not.toHaveBeenCalled();
+            await press('inbox.detail.open');
+            expect(JSON.stringify(navigation.push.mock.lastCall)).toContain(second.qualifiedId.id);
+
+            await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+            await expectReady('board-card-details', false);
+            expect(find('board-header')).toBe(board);
+        } finally { await dispose(); }
+    });
+    it('leaves every board control enabled while nothing is open', async () => {
+        const ref = sessionRef('session-enabled');
+        const { find, expectReady, measure, dispose } = await mountBoard({ picked: [ref], sections: [] }, adopt(ref), undefined, true);
+        try {
+            await expectReady(cardID(ref));
+            await measure();
+            expect(find(cardID(ref))!.closest('[aria-disabled="true"]')).toBeNull();
+            expect(find('board-header.add')!.closest('[aria-disabled="true"]')).toBeNull();
+        } finally { await dispose(); }
+    });
+    it('closes when the board itself is pressed, and only while a detail is open', async () => {
+        const ref = sessionRef('session-only');
+        const { find, expectReady, press, measure, dispose } = await mountBoard({ picked: [ref], sections: [] }, adopt(ref), undefined, true);
+        // The page press is a pointer gesture on the board's own surface, as the responder system receives it.
+        const pressBoard = async () => { for (const type of ['mousedown', 'mouseup']) await act(async () => {
+            find('board-header')!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 })); }); };
+        try {
+            await expectReady(cardID(ref));
+            await measure();
+            await pressBoard();
+            expect(find('board-card-details')).toBeNull();
+            await press(cardID(ref));
+            await expectReady('board-card-details');
+            await pressBoard();
+            await expectReady('board-card-details', false);
+        } finally { await dispose(); }
+    });
+    it('pushes the Session on a phone, with no overlay', async () => {
+        const ref = sessionRef('session-phone');
+        const { find, expectReady, press, navigation, dispose } = await mountBoard({ picked: [ref], sections: [] }, adopt(ref));
+        try {
+            await expectReady(cardID(ref));
+            await press(cardID(ref));
+            expect(navigation.push).toHaveBeenCalledTimes(1);
+            expect(find('multi-pane-details-overlay')).toBeNull();
+        } finally { await dispose(); }
+    });
 });
 
 describe('Board phone Add entry points', () => {
-    it('opens one Add surface from the empty CTA and again from the navigation overflow', async () => {
-        // This fixture admits an Account directly instead of starting unrelated cold Sync
-        // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
-        home = await createPlainArtifactHomeFixture('https://board-phone.test', { accountId: 'owner' });
-        const board = createWorkBoardV1({ id: 'qa43-board', name: 'QA43 Board' });
-        home.boundary.replaceStoredRow({
-            id: board.id, header: encodePlainArtifactStoredContent(buildWorkBoardArtifactHeaderV1(board)),
-            body: encodePlainArtifactStoredContent({ body: JSON.stringify(board) }),
-            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
-            seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+    it('shows the board page with its header while the board itself is still being read, never a blank page', async () => {
+        // The network boundary: the Home's Artifact reads wait.
+        let release: () => void = () => undefined;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const { find, expectReady, dispose } = await mountBoard(undefined, undefined, async (path) => {
+            if (path.startsWith('/v1/artifacts')) await held;
+            return null;
         });
-        const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
-        const container = document.createElement('div');
-        document.body.append(container);
-        const root = createRoot(container);
-        const find = (testID: string) => document.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
-        const expectReady = (testID: string, present = true) => waitForHomeGovernance(async () => {
-            await act(async () => {});
-            if (present) expect(find(testID), document.body.textContent).not.toBeNull();
-            else expect(find(testID), document.body.textContent).toBeNull();
-        });
-        const press = async (testID: string) => { await act(async () => { find(testID)!.click(); }); };
         try {
-        await act(async () => root.render(<InjectedAuthProvider credentials={credentials}>
-            <DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: { id: board.id } }}
-                pathname={`/boards/${board.id}`} focused visible phone
-                navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
-                <BoardScreen boardId={board.id} />
-            </DestinationInstanceHost>
-        </InjectedAuthProvider>));
+            await expectReady('board-opening');
+            expect(find('board-header')).not.toBeNull();
+            expect(find('board-pending')).not.toBeNull();
+            release();
+            await expectReady('board-empty');
+            expect(find('board-opening')).toBeNull();
+        } finally { release(); await dispose(); }
+    });
+    it('opens a Workflow card on the Home named by its qualified target', async () => {
+        const ref = { kind: 'workflow' as const, qualifiedId: { serverId: 'https://board-phone.test', id: 'workflow-home-test' } };
+        const { expectReady, press, navigation, dispose } = await mountBoard({ picked: [ref], sections: [] }, serverId => {
+            ref.qualifiedId.serverId = serverId;
+        });
+        try {
+            const testID = `board-status-card:${buildWorkBoardItemKeyV1(ref)}`;
+            await expectReady(testID);
+            await press(testID);
+            expect(navigation.push).toHaveBeenCalledWith({ pathname: '/workflows/[id]', params: {
+                id: ref.qualifiedId.id, serverId: ref.qualifiedId.serverId,
+            } });
+        } finally { await dispose(); }
+    });
+    it('keeps the canvas total quiet while a selected source is still answering, even with an explicit pick', async () => {
+        const serverId = 'https://board-phone.test';
+        const { find, expectReady, dispose, serverId: admittedServerId } = await mountBoard({
+            picked: [{ kind: 'machine', qualifiedId: { serverId, id: 'picked-machine' } }], sections: ['my_machines'],
+        }, serverId => storage.setState({ machineListByServerId: { [serverId]: null }, machineListStatusByServerId: { [serverId]: 'loading' } }));
+        try {
+            await expectReady('board-header');
+            expect(find('board-header')?.textContent).not.toMatch(/\d+ items?/);
+            await act(async () => storage.setState({ machineListByServerId: { [admittedServerId]: [] },
+                machineListStatusByServerId: { [admittedServerId]: 'idle' } }));
+            await waitForHomeGovernance(async () => {
+                await act(async () => {});
+                expect(find('board-header')?.textContent).toMatch(/1 item/);
+            });
+        } finally { await dispose(); }
+    });
+    it('opens one Add surface from the empty CTA and again from the navigation overflow', async () => {
+        const { find, expectReady, press, dispose } = await mountBoard();
+        try {
         await expectReady('board-empty');
         // The empty state says the board is empty; the header meta does not say it again.
         expect(find('board-header')?.textContent ?? '').not.toMatch(/Nothing here yet|addedByHandNone/);
@@ -78,8 +256,74 @@ describe('Board phone Add entry points', () => {
         await expectReady('board-add.popover');
         expect(document.querySelectorAll('[data-testid="board-add.popover"]')).toHaveLength(1);
         } finally {
-            await act(async () => root.unmount());
-            container.remove();
+            await dispose();
         }
     });
+
+    it('invites adding to a board whose source has answered and matches nothing, rather than leaving a bare canvas', async () => {
+        const { find, expectReady, press, dispose } = await mountBoard({ picked: [], sections: ['my_machines'] }, serverId => {
+            storage.setState({ machineListByServerId: { [serverId]: [] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+        });
+        try {
+            await expectReady('board-empty');
+            expect(find('board-header.source')).not.toBeNull();
+            await press('board-empty.add');
+            await expectReady('board-add.popover');
+        } finally {
+            await dispose();
+        }
+    });
+
+    it.each([false, true])('keeps the canvas until Machines answer (with items: %s)', async withItems => {
+        const { serverId, find, expectReady, dispose } = await mountBoard({ picked: [], sections: ['my_machines'] }, serverId => {
+            storage.setState({ machineListByServerId: { [serverId]: null }, machineListStatusByServerId: { [serverId]: 'loading' } });
+        });
+        try {
+            await expectReady('board-header');
+            expect(find('board-empty')).toBeNull();
+            expect(find('board-by-status')).not.toBeNull();
+            // The unanswered source says so quietly inside the canvas: neither empty nor a bare surface.
+            expect(find('board-pending')).not.toBeNull();
+            const machine = createMachineFixture({ id: 'fx124-machine' });
+            await act(async () => storage.setState({
+                machineListByServerId: { [serverId]: withItems ? [machine] : [] },
+                machineListStatusByServerId: { [serverId]: 'idle' },
+            }));
+            await expectReady('board-empty', !withItems);
+            expect(find('board-pending')).toBeNull();
+            if (withItems) await waitForHomeGovernance(async () => {
+                await act(async () => {});
+                expect(document.querySelector('[data-testid^="board-status-card:"]')).not.toBeNull();
+            });
+        } finally {
+            await dispose();
+        }
+    });
+});
+
+it('names a Board of everything under a coordinator after that coordinator', async () => {
+    home = await createPlainArtifactHomeFixture('https://board-phone.test', { accountId: 'owner' });
+    const serverId = home.home.id;
+    storage.setState({ sessionListRowsByServerId: { [serverId]: { coordinator: createSessionFixture({ id: 'coordinator', serverId, active: true,
+        metadata: { ...createSessionFixture().metadata!, name: 'Payments coordinator' } }) } } });
+    // The coordinator menu's route shape ("Open as Board"): the Home, everything under that Session.
+    const filter = readFilteredBoardRoute(JSON.stringify({ show: 'both', startedBy: ['you'], scope: 'all_accessible', attention: 'any',
+        underSessionId: 'coordinator', homeServerIds: [serverId], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all' }))!;
+    const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => root.render(<InjectedAuthProvider credentials={credentials}>
+        <AppPaneProvider><DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: {} }} pathname="/boards" focused visible phone
+            navigation={{ push: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
+            <FilteredBoardScreen filter={filter} />
+        </DestinationInstanceHost></AppPaneProvider>
+    </InjectedAuthProvider>));
+    try {
+        await waitForHomeGovernance(async () => {
+            await act(async () => {});
+            const view = document.querySelector('[data-testid="board-filter-view"]');
+            expect(view?.textContent, document.body.textContent).toContain('Payments coordinator');
+        });
+    } finally { await act(async () => root.unmount()); container.remove(); }
 });

@@ -1,24 +1,30 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { Server, type Socket } from 'socket.io';
 
 import {
     DIRECT_ROUTE_GRANT_TTL_MS,
     ProviderConnectionIdSchema,
     type ProviderBrokerOpenRequestV1,
     type ProviderBrokerRequestAdmissionV1,
-    type SignedProviderBrokerRouteGrantV1,
+    type SignedProviderBrokerModelRouteGrantV1,
 } from '@happier-dev/protocol';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams';
 import { db } from '@/storage/db';
 import { logger } from '@/utils/logging/log';
+import { createSessionPublisherPresence, expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
 import { readSessionDetail } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { createServerRpcForwarder } from '@/app/api/socket/serverRpcForwarder';
+import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
+import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import {
     PROVIDER_BROKER_ROUTE_GRANT_TTL_MS,
-    admitTeamCredentialProviderBrokerRequest as admitTeamCredentialProviderBrokerRequestOwner,
-    authorizeTeamCredentialProviderModelCatalog as authorizeTeamCredentialProviderModelCatalogOwner,
+    admitTeamCredentialProviderBrokerRequest,
+    authorizeTeamCredentialProviderModelCatalog,
     openRunnerTeamCredentialProviderBroker as openRunnerTeamCredentialProviderBrokerOwner,
     openTeamCredentialProviderBroker as openTeamCredentialProviderBrokerOwner,
 } from './providerBrokerAdmission';
@@ -26,22 +32,40 @@ import {
     admitSessionTeamCredentialBindingInTx,
     readSessionTeamCredentialBindingInTx,
     writeSessionTeamCredentialBindingsInTx,
+    grantRequiredTeamVisibilityAndValidateBindingInTx,
 } from './sessionBinding';
 import { updateTeamCredentialResourceInTx } from './resourceUpdate';
-import { resolveTeamCredentialBrokerPlacementFingerprint } from './brokerPlacementResolver';
 import { createExecutionRunBrokerCurrentnessResolver } from './executionRunBrokerAuthorityResolver';
-import { setTeamCredentialAudienceInTx } from './resourceAudience';
+import { revokeTeamCredentialAudienceForMembershipInTx, setTeamCredentialAudienceInTx } from './resourceAudience';
+import { applyTeamGroupContributionInTx } from '../groups/groupContributions';
+import { archiveTeamGroupForActorInTx } from '../groups/groupService';
+import { archiveTeamInTx } from '../lifecycle';
+import { setTeamMembershipStatusInTx } from '../memberships/membershipService';
+import { deleteTeamCredentialResourceInTx } from './resourceDelete';
+import { upsertTeamCredentialUsageLimitInTx } from './resourceLimits';
 import { readTeamCredentialCatalogInTx, readTeamCredentialResourceAdministrationInTx } from './resourceRead';
+import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
+import { PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { deleteMachinePool } from '@/app/machines/pools/machinePoolService';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { DaemonExecutionRunBrokerAuthorityRequestV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
 import { selectMachinePoolCandidate } from '@happier-dev/protocol/machines/pools';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { setTeamPolicyInTx } from '@/app/teams/policy';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import {
+    bindExternalActionExecutionAuthorizationHttpPathV1,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { registerTeamCredentialProviderBrokerRoutes } from './providerBrokerRoutes';
 import { emailPasswordAuthMethodModule } from '@/app/auth/methods/modules/emailPasswordAuthMethodModule';
 import { issuePasswordMutationKeyChallengeV1 } from '@/app/auth/keyChallengeV2';
@@ -55,7 +79,7 @@ import * as privacyKit from 'privacy-kit';
 import { openAccountConnectionProviderBroker, admitAccountConnectionProviderBroker } from '@/app/providers/providerBrokerAdmission';
 import { admitProviderBrokerConsumerInTx } from '@/app/providers/brokerConsumerAdmission';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
-import { verifyProviderBrokerRouteGrantSignatureV1, verifyProviderBrokerRouteGrantSignatureV2 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
+import { signProviderBrokerRouteGrantV1, verifyProviderBrokerRouteGrantSignatureV1, verifyProviderBrokerRouteGrantSignatureV2 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { resolveTeamCredentialSourceMemberCurrentnessInTx } from './resourceSourceResolver';
 import { setMachineAccessGrantInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
@@ -69,6 +93,49 @@ import {
     createQualifiedConnectedAccountServiceDigest,
     createQualifiedConnectedAccountIdentityDigest,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
+import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ProviderAccountUsageDaySummaryBatchFrameV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { ProviderBrokerQuotaAdmissionResponseV4Schema, ProviderBrokerQuotaOpenResponseV4Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { createProviderAccountUsageRecordKey, createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
+import {
+    mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx,
+} from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { writeQualifiedProviderAccountUsageRecord } from '@/app/api/routes/connect/qualifiedConnectedAccounts/usageRepository';
+
+// Observe the real database boundary: each invocation traverses signed
+// Account and Session authority once, in its deciding transaction.
+async function observeAdmission<T>(
+    operation: () => Promise<T>,
+    expectedReads: { account: number; session: number; transactions?: number; credentialResource?: number; sessionContext?: number } = { account: 1, session: 1 },
+    mode: 'write' | 'read' = 'write',
+): Promise<T> {
+    const writer = Reflect.get(Reflect.get(db, '_requestHandler'), 'client');
+    const reads = { account: 0, session: 0, credentialResource: 0, sessionContext: 0 };
+    const transactions = new Set<string>();
+    const stop = observeSqliteRequests({ before: request => {
+        if (request.transactionId === undefined || (request.client === writer ? 'write' : 'read') !== mode) return;
+        transactions.add(request.transactionId);
+        if (request.action !== 'findUnique' || !request.args || typeof request.args !== 'object'
+            || !('select' in request.args) || !request.args.select || typeof request.args.select !== 'object') return;
+        if (request.model === 'Account' && 'tokenEpoch' in request.args.select) reads.account += 1;
+        if (request.model === 'Session' && 'latestTurnStatus' in request.args.select) reads.session += 1;
+        if (request.model === 'Session' && 'primaryTeamId' in request.args.select) reads.sessionContext += 1;
+        if (request.model === 'TeamCredentialResource') reads.credentialResource += 1;
+    } });
+    try {
+        const result = await operation();
+        expect(reads).toMatchObject({ account: expectedReads.account, session: expectedReads.session });
+        if (expectedReads.credentialResource !== undefined) expect(reads.credentialResource).toBe(expectedReads.credentialResource);
+        if (expectedReads.sessionContext !== undefined) expect(reads.sessionContext).toBe(expectedReads.sessionContext);
+        if (expectedReads.transactions !== undefined) expect(transactions.size).toBe(expectedReads.transactions);
+        return result;
+    } finally { stop(); }
+}
 
 const TEST_AUTHENTICATION = {
     env: process.env,
@@ -121,30 +188,6 @@ function openRunnerTeamCredentialProviderBroker(
     return openRunnerTeamCredentialProviderBrokerOwner(withCurrentPresence(input));
 }
 
-type CatalogInput = Parameters<typeof authorizeTeamCredentialProviderModelCatalogOwner>[0];
-function authorizeTeamCredentialProviderModelCatalog(
-    input: Omit<CatalogInput, 'readCurrentBrokerPresence'> & Partial<Pick<CatalogInput, 'readCurrentBrokerPresence'>> & Readonly<{
-        brokerPresence: import('@/app/machines/machineDaemonPresence').MachineDaemonPresenceInventory;
-    }>,
-) {
-    return authorizeTeamCredentialProviderModelCatalogOwner({
-        ...input,
-        readCurrentBrokerPresence: input.readCurrentBrokerPresence ?? (async () => input.brokerPresence),
-    });
-}
-
-type RequestAdmissionInput = Parameters<typeof admitTeamCredentialProviderBrokerRequestOwner>[0];
-function admitTeamCredentialProviderBrokerRequest(
-    input: Omit<RequestAdmissionInput, 'readCurrentBrokerPresence'>
-        & Partial<Pick<RequestAdmissionInput, 'readCurrentBrokerPresence'>>
-        & Readonly<{ brokerPresence: import('@/app/machines/machineDaemonPresence').MachineDaemonPresenceInventory }>,
-) {
-    return admitTeamCredentialProviderBrokerRequestOwner({
-        ...input,
-        readCurrentBrokerPresence: input.readCurrentBrokerPresence ?? (async () => input.brokerPresence),
-    });
-}
-
 const FIXTURE_APPLICATION = {
     agentTargetKey: 'agent:happier.agent.codex/codex',
     implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -152,26 +195,26 @@ const FIXTURE_APPLICATION = {
     protocol: 'openai-responses',
 } as const;
 
-function fixtureProviderProjection(connectionId: string, modelIds: readonly string[] = ['model-1']) {
+function fixtureProviderProjection(connectionId: string, modelIds: readonly string[] = ['model-1'], application: ProviderBrokerOpenRequestV1['application'] = FIXTURE_APPLICATION) {
     return {
         status: 'success',
-        agentTargetKey: FIXTURE_APPLICATION.agentTargetKey,
+        agentTargetKey: application.agentTargetKey,
         groups: [{
             connectionId, providerName: 'CLIProxyAPI', connectionName: 'Work',
             connectionRole: 'named', connectionDisplayNameMode: 'custom', connectionRevision: 1,
             sourceAuthority: {
-                provider: { identity: FIXTURE_APPLICATION.implementationIdentity, definitionRevision: 1 },
+                provider: { identity: application.implementationIdentity, definitionRevision: 1 },
                 connectionSecurityFingerprint: `connection-security:v1:${connectionId}`,
             },
             sourceRevision: 'source-revision-1', modelLoadAction: 'available', modelLoadPreflightPolicy: null,
             authorization: { authorized: true }, manualModelPolicy: 'allowed',
             supportsFreeformModelIds: false, suppressedConnectedServiceIds: [],
             rows: modelIds.map(modelId => ({
-                ref: { agentTargetKey: FIXTURE_APPLICATION.agentTargetKey, providerConnectionId: connectionId, modelId },
-                descriptor: { id: modelId, name: modelId }, application: FIXTURE_APPLICATION,
+                ref: { agentTargetKey: application.agentTargetKey, providerConnectionId: connectionId, modelId },
+                descriptor: { id: modelId, name: modelId }, application,
                 sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
                 compatibility: {
-                    result: { status: 'verified', selectedProtocol: FIXTURE_APPLICATION.protocol, evidence: { sourceUrls: ['https://example.com/provider'], verifiedAt: '2026-09-10' } },
+                    result: { status: 'verified', selectedProtocol: application.protocol, evidence: { sourceUrls: ['https://example.com/provider'], verifiedAt: '2026-09-10' } },
                     compatibilityFingerprint: 'compatibility:v1:current', confirmed: false,
                 },
                 endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
@@ -188,7 +231,7 @@ function fixtureProviderProjection(connectionId: string, modelIds: readonly stri
  */
 async function createBrokerFixture(
     label: string,
-    options: Readonly<{ requesterPublicKeyHex?: string; custodianOnWorker?: boolean }> = {},
+    options: Readonly<{ requesterPublicKeyHex?: string; custodianOnWorker?: boolean; application?: ProviderBrokerOpenRequestV1['application'] }> = {},
 ) {
     const requester = await db.account.create({ data: options.requesterPublicKeyHex
         ? { encryptionMode: 'e2ee', publicKey: options.requesterPublicKeyHex }
@@ -230,6 +273,10 @@ async function createBrokerFixture(
         team,
         broker,
         worker,
+        suspendRequester: async () => await inTx(tx => setTeamMembershipStatusInTx(tx, {
+            teamId: team.id, membershipId: requesterMembership.id,
+            accountId: requester.id, status: 'suspended',
+        })),
         createResource: async (connectionId: string) => await db.teamCredentialResource.create({ data: {
             teamId: team.id,
             custodianAccountId: custodian.id,
@@ -247,10 +294,10 @@ async function createBrokerFixture(
             brokerMachineId: broker.id,
             memberGrants: { create: { teamMembershipId: requesterMembership.id, deliveryMode: 'brokered' } },
         } }),
-        createSession: async () => {
+        createSession: async (suffix = '') => {
             const session = await db.session.create({ data: {
-                id: `session-${label}-${requester.id}`,
-                tag: `broker-${label}-${requester.id}`,
+                id: `session-${label}-${requester.id}${suffix}`,
+                tag: `broker-${label}-${requester.id}${suffix}`,
                 accountId: requester.id,
                 metadata: '{}',
                 active: true,
@@ -285,7 +332,9 @@ async function createBrokerFixture(
             sessionId?: string;
             consumer?: ProviderBrokerOpenRequestV1['consumer'];
             modelId?: string;
-            refreshAuthority?: SignedProviderBrokerRouteGrantV1;
+            refreshAuthority?: SignedProviderBrokerModelRouteGrantV1;
+            poolMember?: Readonly<{ authority: SignedProviderBrokerModelRouteGrantV1; usageEventId: string }>;
+            readProviderProjection?: OpenInput['readProviderProjection'];
             resolveExecutionRunCurrentness?: OpenInput['resolveExecutionRunCurrentness'];
             readCurrentPresence?: OpenInput['readCurrentPresence'];
             readPoolSourceEligibility?: OpenInput['readPoolSourceEligibility'];
@@ -301,36 +350,40 @@ async function createBrokerFixture(
                 sourceRevision: 'source-revision-1',
                 initiatorMachineId: worker.id,
                 consumer: input.consumer ?? { kind: 'session', sessionId: input.sessionId! },
-                application: FIXTURE_APPLICATION,
+                application: options.application ?? FIXTURE_APPLICATION,
                 ...(input.refreshAuthority ? { refreshAuthority: input.refreshAuthority } : {}),
+                ...(input.poolMember ? { poolMember: input.poolMember } : {}),
             },
             initiatorPresence: workerPresence,
             brokerPresence,
             nowMs: 1,
             grantId: crypto.randomUUID(),
             signingKey: { keyId: 'fixture-home', secretKey: signingKey.secretKey },
-            readProviderProjection: async () => fixtureProviderProjection(connectionIdOf(input.resource), ['model-1', 'model-2']),
+            readProviderProjection: input.readProviderProjection ?? (async () => fixtureProviderProjection(connectionIdOf(input.resource), ['model-1', 'model-2'], options.application)),
             readPoolSourceEligibility: async () => ({ eligibleMachineIds: new Set([broker.id]), reasons: new Map() }),
             ...(input.readCurrentPresence ? { readCurrentPresence: input.readCurrentPresence } : {}),
             ...(input.readPoolSourceEligibility ? { readPoolSourceEligibility: input.readPoolSourceEligibility } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
-            ...(input.refreshAuthority
-                ? { verifyRefreshAuthority: (candidate: SignedProviderBrokerRouteGrantV1) => candidate.payload.grantId === input.refreshAuthority!.payload.grantId }
-                : {}),
+            verifyRefreshAuthority: authority => verifyProviderBrokerRouteGrantSignatureV1({
+                authority,
+                nowMs: 1,
+                signingCapability: { keyId: 'fixture-home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url'), expiresAt: null },
+            }),
             ...(input.resolveExecutionRunCurrentness
                 ? { resolveExecutionRunCurrentness: input.resolveExecutionRunCurrentness }
                 : {}),
         }),
         admit: async (input: Readonly<{
-            authority: SignedProviderBrokerRouteGrantV1;
+            authority: SignedProviderBrokerModelRouteGrantV1;
             resource: FixtureResource;
             requestId: string;
             generation?: boolean;
             modelId?: string;
             sourceMemberKey?: string;
+            brokerAccountId?: string;
             resolveExecutionRunCurrentness?: OpenInput['resolveExecutionRunCurrentness'];
         }>) => await admitTeamCredentialProviderBrokerRequest({
-            authenticatedBrokerAccountId: custodian.id,
+            authenticatedBrokerAccountId: input.brokerAccountId ?? custodian.id,
             request: {
                 v: 1,
                 authority: input.authority,
@@ -339,32 +392,26 @@ async function createBrokerFixture(
                 requestId: `${label}-${input.requestId}`,
                 requestFacts: {
                     generation: input.generation ?? false,
-                    routeKind: 'openai_responses',
+                    routeKind: options.application?.protocol === 'openai-chat' ? 'openai_chat_completions' : 'openai_responses',
                     modelId: input.modelId ?? 'model-1',
                     reasoningEffort: null,
                 },
             },
             observedAt: new Date(Date.UTC(2026, 8, 23, 10, 0, 0, requestSequence += 1)),
-            brokerPresence,
             verifyAuthority: candidate => candidate.payload.grantId === input.authority.payload.grantId,
             ...(input.resolveExecutionRunCurrentness
                 ? { resolveExecutionRunCurrentness: input.resolveExecutionRunCurrentness }
                 : {}),
         }),
         catalog: async (input: Readonly<{
-            authority: SignedProviderBrokerRouteGrantV1;
+            authority: SignedProviderBrokerModelRouteGrantV1;
             resource: FixtureResource;
-            resolveExecutionRunCurrentness?: OpenInput['resolveExecutionRunCurrentness'];
         }>) =>
             await authorizeTeamCredentialProviderModelCatalog({
                 authenticatedBrokerAccountId: custodian.id,
                 authority: input.authority,
                 expectedResourceRevision: input.resource.revision,
-                brokerPresence,
                 verifyAuthority: candidate => candidate.payload.grantId === input.authority.payload.grantId,
-                ...(input.resolveExecutionRunCurrentness
-                    ? { resolveExecutionRunCurrentness: input.resolveExecutionRunCurrentness }
-                    : {}),
             }),
     };
 }
@@ -375,12 +422,14 @@ describe('Team credential Provider broker admission', () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'team-provider-broker-admission-',
+            initEncrypt: true,
             // Auth tokens authenticate the real Account Security route.
             initAuth: true,
             env: {
                 HAPPIER_FEATURE_TEAMS__ENABLED: '1',
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
                 HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
+                HAPPIER_FEATURE_SHARING_SESSION__ENABLED: '1',
                 // The Home offers email/password, so a restricted Team can
                 // accept it and a credential's evidence of it can be current.
                 HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
@@ -396,6 +445,560 @@ describe('Team credential Provider broker admission', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
+    it('quota admission uses the actual requester and conceals the source from non-recipients', async () => {
+        const fixture = await createBrokerFixture('quota-audience');
+        const resource = await fixture.createResource('quota-source');
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        app.decorate('forwardRpcForUser', async () => { throw new Error('Quota must never use Home RPC'); });
+        app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => {
+            throw new Error('Non-recipient requests must refuse before broker presence');
+        } }) });
+        registerTeamCredentialProviderBrokerRoutes(app);
+        const open = async (resourceId: string) => await app.inject({
+            method: 'POST', url: '/v1/teams/credential-resources/broker/open',
+            headers: { authorization: `Bearer ${token}`, 'x-happier-quota-freshness': '1' },
+            payload: { v: 4, resourceId, initiatorMachineId: fixture.worker.id, consumer: { kind: 'quota_read' } },
+        });
+        try {
+            const existing = await open(resource.id);
+            const missing = await open(crypto.randomUUID());
+            expect([existing.statusCode, missing.statusCode]).toEqual([200, 200]);
+            expect(existing.headers['x-happier-quota-freshness']).toBeUndefined();
+            expect([existing.json(), missing.json()]).toEqual([
+                { ok: false, reasonCode: 'access_removed' }, { ok: false, reasonCode: 'access_removed' },
+            ]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(['plain', 'e2ee', 'plain_pool', 'e2ee_pool'] as const)('opens quota for a Plain recipient with a %s custodian', async mode => {
+        const fixture = await createBrokerFixture(`quota-privacy-${mode}`);
+        const encrypted = mode === 'e2ee' || mode === 'e2ee_pool';
+        if (encrypted) await db.account.update({ where: { id: fixture.custodian.id },
+            data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const service = { pluginId: 'example.connected-accounts', localId: 'quota-privacy' };
+        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+        const writeSource = async (accountId: string, remaining: number) => {
+            const ref = { service, accountId };
+            const providerSubject = `private-provider-subject-${accountId}`;
+            const credential = await mutateQualifiedConnectedServiceCredential({
+                accountId: fixture.custodian.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+                content: encrypted ? { t: 'encrypted', c: 'opaque-e2ee-quota-fixture' } : { t: 'plain', v: { token: 'fixture' } },
+                metadata: { scopes: [], providerIdentity: { accountId: providerSubject } },
+            });
+            if (credential.status !== 'written') throw new Error('Expected quota fixture credential');
+            const identity = await inTx(tx => readQualifiedConnectedAccountSourceIdentityInTx(tx, { accountId: fixture.custodian.id, ref }));
+            if (!identity) throw new Error('Expected quota fixture credential identity');
+            const row = await fixture.createResource(`quota-source-${accountId}`);
+            const resource = await db.teamCredentialResource.update({ where: { id: row.id }, data: { sourceBindingJson: JSON.stringify({
+                v: 1, kind: 'connected_account', target: { kind: 'account', account: ref }, credentialIncarnation: identity.incarnation,
+            }) } });
+            const recordKey = createProviderAccountUsageRecordKey({ accountSubjectId: providerSubject });
+            const fixtureSnapshot = createUsageSnapshot({ fetchedAt: Date.now(), recordKey });
+            const snapshot = { ...fixtureSnapshot, meters: fixtureSnapshot.meters.map(meter => ({ ...meter,
+                remaining, remainingPct: remaining, used: 100 - remaining, usedPct: 100 - remaining, utilizationPct: 100 - remaining,
+            })) };
+            expect(await writeQualifiedProviderAccountUsageRecord({
+                accountId: fixture.custodian.id, source: { ref, bindingKind: 'account' },
+                expectedCredentialRevision: credential.credentialRevision, expectedConfigurationRevision: null,
+                recordId: snapshot.recordId, recordKey, status: 'ok', fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
+                ...(encrypted ? { payloadMode: 'sealed_account_scoped_v1' as const,
+                    sealedPayload: sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }),
+                } : { payloadMode: 'plain_json_v1' as const, snapshot }),
+            })).toMatchObject({ sourceOutcome: { status: 'linked' } });
+            return { resource, recordId: snapshot.recordId, fetchedAtMs: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs };
+        };
+        const sentinel = 17.314159;
+        const secondSentinel = 82.75;
+        const first = await writeSource('private-first-account', sentinel);
+        let resource = first.resource;
+        let secondResourceId: string | undefined;
+        if (mode === 'plain_pool' || mode === 'e2ee_pool') {
+            const second = await writeSource('private-second-account', secondSentinel);
+            secondResourceId = second.resource.id;
+            const groupId = 'plain-quota-pool';
+            const digests = { qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+                qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }) };
+            const group = await db.connectedServiceAuthGroup.create({ data: { accountId: fixture.custodian.id, ...digests,
+                servicePluginId: service.pluginId, serviceLocalId: service.localId, groupId, policyJson: '{}' } });
+            await db.connectedServiceAuthGroupMember.createMany({ data: [first.resource.id, second.resource.id].map(teamCredentialResourceId => ({
+                accountId: fixture.custodian.id, ...digests, groupDbId: group.id, teamCredentialResourceId,
+            })) });
+            const pool = await fixture.createResource(groupId);
+            resource = await db.teamCredentialResource.update({ where: { id: pool.id }, data: {
+                sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_pool', target: { kind: 'group', service, groupId },
+                    poolIncarnation: group.id }),
+            } });
+        }
+        const brokerInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        const workerInstallation = tweetnacl.sign.keyPair();
+        const installationId = crypto.randomUUID();
+        await db.machine.update({ where: { accountId_id: { accountId: fixture.requester.id, id: fixture.worker.id } }, data: {
+            installationId, installationPublicKey: workerInstallation.publicKey,
+            metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier' }),
+            dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+        } });
+        await db.machine.update({ where: { accountId_id: { accountId: fixture.custodian.id, id: fixture.broker.id } }, data: {
+            installationPublicKey: brokerInstallation.publicKey,
+            operationProtocolCapabilities: {
+                irohMachineEndpoint: { protocolVersions: [1], endpointId: '2'.repeat(64) },
+                providerBrokerIngress: { protocolVersions: [1, 4] },
+            },
+        } });
+
+        const onlineMachines = [fixture.worker, fixture.broker];
+        const logs: string[] = [];
+        const app = Fastify({ logger: { stream: { write: (line: string) => { logs.push(line); } } } }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        const forwardRpc = vi.fn(async () => { throw new Error('Quota must never use Home RPC'); });
+        app.decorate('forwardRpcForUser', forwardRpc);
+        app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => onlineMachines.map(machine => ({
+            data: { clientType: 'machine-scoped', userId: machine.accountId, machineId: machine.id },
+        })) }) });
+        registerTeamCredentialProviderBrokerRoutes(app);
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        registerExternalActionRoutes(app);
+        let batchRequests = 0;
+        app.addHook('onRequest', async request => {
+            if (request.url === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) batchRequests++;
+        });
+        const token = await auth.createToken(fixture.requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const open = async (initiatorMachineId?: string, includeFreshness = false) => await app.inject({
+            method: 'POST', url: '/v1/teams/credential-resources/broker/open', headers: {
+                authorization: `Bearer ${token}`,
+                ...(includeFreshness ? { 'x-happier-quota-freshness': '1' } : {}),
+            },
+            payload: { v: 4, resourceId: resource.id, initiatorMachineId, consumer: { kind: 'quota_read' } },
+        });
+        const homeUsageReads: string[] = [];
+        const observe = observeSqliteRequests({ before: query => {
+            if (query.model === 'ProviderAccountUsageRecord') homeUsageReads.push(query.action);
+        } });
+        try {
+            const response = await open(encrypted ? fixture.worker.id : undefined, true);
+            expect(response.statusCode, response.body).toBe(200);
+            const result = ProviderBrokerQuotaOpenResponseV4Schema.parse(response.json());
+            expect(result.ok).toBe(true);
+            if (!result.ok) throw new Error(result.reasonCode);
+            if (mode === 'plain' || mode === 'e2ee') {
+                const hidden = await fixture.createResource('hidden-quota-source');
+                await db.teamCredentialResource.update({ where: { id: hidden.id }, data: {
+                    quotaVisible: false, sourceBindingJson: resource.sourceBindingJson,
+                } });
+                const otherTeam = await db.team.create({ data: {
+                    name: 'Team without the quota requester',
+                    memberships: { create: { accountId: fixture.custodian.id, role: 'owner' } },
+                } });
+                const nonMemberShare = await db.teamCredentialResource.create({
+                    data: {
+                        teamId: otherTeam.id,
+                        custodianAccountId: fixture.custodian.id,
+                        displayName: 'Other Team quota',
+                        enabled: true,
+                        quotaVisible: true,
+                        disclosureCeiling: 'brokered_only',
+                        allMembersDeliveryMode: 'brokered',
+                        sessionUsePolicy: 'personal_allowed',
+                        sourceBindingJson: resource.sourceBindingJson,
+                        brokerMachineId: fixture.broker.id,
+                    },
+                });
+                const issued = await app.inject({
+                    method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('usage.query'),
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { v: 1, machineId: fixture.worker.id, envelope: { v: 1, requestId: crypto.randomUUID(),
+                        target: { kind: 'machine', machineId: fixture.worker.id },
+                        input: { queries: [{ period: { startMs: 10, endMs: 20 } }] },
+                    } },
+                });
+                expect(issued.statusCode, issued.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH;
+                const effectActionId = 'connectedServices.quota.get';
+                const payload = { queries: [resource.id, hidden.id, nonMemberShare.id].map(resourceId => ({ teamQuota: {
+                        v: 4, resourceId, initiatorMachineId: fixture.worker.id, consumer: { kind: 'quota_read' },
+                } })) };
+                const batch = await app.inject({
+                    method: 'POST', url: path, payload, headers: {
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(authorization.binding.target),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId, target: authorization.binding.target,
+                            requestId: authorization.binding.requestId, installationId, privateKey: workerInstallation.secretKey,
+                            method: 'POST', path, body: payload,
+                        }),
+                    },
+                });
+                expect(batch.statusCode, batch.body).toBe(200);
+                expect(batchRequests).toBe(1);
+                const frames = batch.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
+                expect(frames).toHaveLength(3);
+                expect(frames).toContainEqual({ index: 1, kind: 'team_quota', value: { ok: false, reasonCode: 'quota_hidden' } });
+                expect(frames).toContainEqual({ index: 2, kind: 'team_quota', value: { ok: false, reasonCode: 'access_removed' } });
+                if (encrypted) {
+                    expect(frames).toContainEqual({ index: 0, kind: 'team_quota', value: {
+                        ok: true, plainWindows: [], routes: [expect.objectContaining({ authority: expect.objectContaining({
+                            payload: expect.objectContaining({ initiator: expect.objectContaining({ accountId: fixture.requester.id }),
+                                target: expect.objectContaining({ custodianAccountId: fixture.custodian.id }) }),
+                        }) })],
+                    } });
+                    expect(batch.body).not.toContain(String(sentinel));
+                    expect(batch.body).not.toContain(first.recordId);
+                } else {
+                    expect(frames).toContainEqual({ index: 0, kind: 'team_quota', value: result,
+                        freshness: response.headers['x-happier-quota-freshness'] });
+                }
+            }
+            if (!encrypted) {
+                expect(result.routes).toEqual([]);
+                const remainingPct = mode === 'plain' ? sentinel : (sentinel + secondSentinel) / 2;
+                expect(result.plainWindows).toEqual([expect.objectContaining({ meterId: 'weekly', remainingPct, observations: 1 })]);
+                if (mode === 'plain') {
+                    expect(response.headers['x-happier-quota-freshness']).toBe(`${first.fetchedAtMs},${first.staleAfterMs}`);
+                }
+                if (mode === 'plain_pool') {
+                    for (const privateValue of [String(sentinel), String(secondSentinel), first.resource.id, secondResourceId!,
+                        'private-first-account', 'private-second-account', first.recordId]) {
+                        expect(response.body).not.toContain(privateValue);
+                    }
+                    await db.teamCredentialResource.update({ where: { id: first.resource.id }, data: { quotaVisible: false } });
+                    expect((await open()).json()).toEqual({ ok: true, routes: [], plainWindows: [
+                        expect.objectContaining({ meterId: 'weekly', remainingPct: secondSentinel, observations: 1 }),
+                    ] });
+                    await db.teamCredentialResource.update({ where: { id: secondResourceId! }, data: { quotaVisible: false } });
+                    expect((await open()).json()).toEqual({ ok: false, reasonCode: 'quota_hidden' });
+                }
+            } else {
+                expect(response.headers['x-happier-quota-freshness']).toBeUndefined();
+                expect(result.plainWindows).toEqual([]);
+                expect(result.routes).toEqual([expect.objectContaining({ authority: expect.objectContaining({ payload: expect.objectContaining({
+                    consumer: { kind: 'quota_read' }, initiator: expect.objectContaining({ accountId: fixture.requester.id }),
+                    target: expect.objectContaining({ custodianAccountId: fixture.custodian.id }),
+                }) }) })]);
+                expect((await open()).json()).toEqual({ ok: false, reasonCode: 'machine_required' });
+                const authority = result.routes[0]!.authority;
+                const brokerToken = await auth.createToken(fixture.custodian.id, undefined,
+                    { kind: 'account', authority: 'present_user', signIn: 'new' });
+                const admitQuota = (token = brokerToken) => app.inject({
+                    method: 'POST', url: '/v1/teams/credential-resources/broker/admit',
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 4, authority },
+                });
+                const accepted = await admitQuota();
+                expect(accepted.statusCode, accepted.body).toBe(200);
+                const admission = ProviderBrokerQuotaAdmissionResponseV4Schema.parse(accepted.json());
+                if (!admission.ok) throw new Error(admission.reasonCode);
+                const sealed = openBoxBundleWithSecretKey({
+                    bundle: Buffer.from(admission.sealedSources, 'base64'),
+                    recipientSecretKey: deriveBoxSecretKeyFromSeed(brokerInstallation.secretKey.subarray(0, 32)),
+                });
+                expect(sealed).not.toBeNull();
+                const expectedSources = secondResourceId ? ['private-first-account', 'private-second-account'] : ['private-first-account'];
+                const decoded = JSON.parse(new TextDecoder().decode(sealed!));
+                expect(decoded).toHaveLength(expectedSources.length);
+                expect(decoded).toEqual(expect.arrayContaining(expectedSources.map(accountId => expect.objectContaining({
+                    kind: 'connected_account', target: expect.objectContaining({ account: { service, accountId } }),
+                }))));
+                expect((await admitQuota(token)).json()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+
+                const hiddenResourceId = secondResourceId ? first.resource.id : resource.id;
+                await db.teamCredentialResource.update({ where: { id: hiddenResourceId }, data: { quotaVisible: false } });
+                expect((await admitQuota()).json()).toEqual({ ok: false, reasonCode: 'quota_hidden' });
+                await db.teamCredentialResource.update({ where: { id: hiddenResourceId }, data: { quotaVisible: true } });
+                await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: hiddenResourceId } });
+                expect((await admitQuota()).json()).toEqual({ ok: false, reasonCode: 'access_removed' });
+                // Restore the fixture's entitlement for the placement checks below.
+                const membership = await db.teamMembership.findFirstOrThrow({
+                    where: { teamId: fixture.team.id, accountId: fixture.requester.id },
+                });
+                await db.teamCredentialMemberGrant.create({ data: {
+                    resourceId: hiddenResourceId, teamMembershipId: membership.id, deliveryMode: 'brokered',
+                } });
+                expect(homeUsageReads).toEqual([]);
+                expect(response.body).not.toContain(String(sentinel));
+                expect(response.body).not.toContain('private-first-account');
+                expect(response.body).not.toContain('private-second-account');
+                if (secondResourceId) {
+                    expect(response.body).not.toContain(first.resource.id);
+                    expect(response.body).not.toContain(secondResourceId);
+                    const secondBroker = await db.machine.create({ data: {
+                        id: `second-broker-${fixture.custodian.id}`, accountId: fixture.custodian.id, metadata: '{}',
+                        kind: 'persistent', active: true, operationProtocolCapabilitiesRevision: 1,
+                        installationPublicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20)).publicKey,
+                        operationProtocolCapabilities: {
+                            irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) },
+                            providerBrokerIngress: { protocolVersions: [1, 4] },
+                        },
+                    } });
+                    onlineMachines.push(secondBroker);
+                    await db.teamCredentialResource.update({ where: { id: secondResourceId }, data: { brokerMachineId: secondBroker.id } });
+                    expect((await open(fixture.worker.id)).json()).toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+                }
+                expect(result.routes[0]?.authority.payload).not.toHaveProperty('source');
+                expect(logs.join('')).not.toContain(String(sentinel));
+            }
+            expect(forwardRpc).not.toHaveBeenCalled();
+        } finally {
+            observe();
+            await app.close();
+        }
+        if (encrypted) {
+            const stored = await db.providerAccountUsageRecord.findUniqueOrThrow({
+                where: { accountId_recordId: { accountId: fixture.custodian.id, recordId: first.recordId } },
+                include: { history: true },
+            });
+            expect(stored).toMatchObject({ payloadMode: 'sealed_account_scoped_v1', snapshot: null });
+            expect(JSON.stringify(stored)).not.toContain(String(sentinel));
+        }
+    });
+
+    it('admits first and second Pi broker generations before turn publication and still refuses withdrawal', async () => {
+        // The daemon catalog is a remote boundary; use the Pi/OpenAI-chat
+        // application shape of the reported Muse-model carrier, not a native Muse Agent.
+        const fixture = await createBrokerFixture('pi-first-turn', { application: {
+            agentTargetKey: 'agent:happier.agent.pi/pi',
+            implementationIdentity: { pluginId: 'happier.agent.muse', localId: 'muse' },
+            endpointTemplateId: 'openai-chat', protocol: 'openai-chat',
+        } });
+        const resource = await fixture.createResource('muse-provider');
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        if (!opened.ok) throw new Error(`broker open failed: ${opened.reasonCode}`);
+        const admit = (requestId: string) => fixture.admit({ authority: opened.authority, resource, requestId, generation: true });
+        // Cold first call arrives before the asynchronously published begin.
+        await expect(admit('cold')).resolves.toMatchObject({ ok: true });
+        const mutate = async (turnId: string, action: 'begin' | 'complete', observedAt: number) => {
+            await expect(applySessionTurnMutation({ actorUserId: fixture.requester.id,
+                authentication: TEST_AUTHENTICATION,
+                mutation: { v: 1, sessionId: session.id, mutationId: `${turnId}-${action}`, turnId, action, observedAt },
+            })).resolves.toMatchObject({ ok: true, didApply: true });
+        };
+        await mutate('first', 'begin', 1);
+        await expect(admit('first-active')).resolves.toMatchObject({ ok: true });
+        await mutate('first', 'complete', 2);
+        // The second call can likewise precede its own begin; the completed
+        // prior turn must not be used for this request's attribution.
+        await expect(admit('second-before-begin')).resolves.toMatchObject({ ok: true });
+        await mutate('second', 'begin', 3);
+        await expect(admit('second-active')).resolves.toMatchObject({ ok: true });
+        await expect(db.usageEvent.findMany({ where: { teamCredentialResourceId: resource.id },
+            orderBy: { observedAt: 'asc' }, select: { turnId: true } })).resolves.toEqual([
+            { turnId: null }, { turnId: 'first' }, { turnId: null }, { turnId: 'second' },
+        ]);
+        await fixture.suspendRequester();
+        await expect(admit('withdrawn')).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(4);
+    });
+
+    it('distinguishes inactive Session refusal from turn-publication refusal without exposing state', async () => {
+        const fixture = await createBrokerFixture('inactive-reason');
+        const resource = await fixture.createResource('inactive-provider');
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        if (!opened.ok) throw new Error(`broker open failed: ${opened.reasonCode}`);
+        await db.session.update({ where: { id: session.id }, data: { active: false } });
+        const warn = vi.spyOn(logger, 'warn');
+        try {
+            await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'inactive', generation: true }))
+                .resolves.toEqual({ ok: false, reasonCode: 'session_not_active' });
+            expect(warn).toHaveBeenCalledWith({ module: 'provider-broker-admission', operation: 'request',
+                reasonCode: 'session_not_active', refusalReason: 'session_missing_or_inactive' });
+        } finally { warn.mockRestore(); }
+    });
+
+    it('keeps an admitted Session carrier retryable across presence expiry and refuses it after publisher close', async () => {
+        const fixture = await createBrokerFixture('carrier-presence', { application: {
+            ...FIXTURE_APPLICATION, protocol: 'openai-chat',
+        } });
+        const resource = await fixture.createResource('carrier-presence-provider');
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const publisher = createSessionPublisherPresence();
+        const socket = {};
+        const registration = await publisher.registerPublisher({
+            socket,
+            binding: { accountId: fixture.requester.id, machineId: fixture.worker.id, sessionId: session.id },
+            completeActivitySnapshot: { state: 'active', activeCount: 1 },
+        });
+        if (registration.status !== 'registered') throw new Error(`publisher registration failed: ${registration.status}`);
+        const input = { resource, sessionId: session.id, authentication: TEST_AUTHENTICATION };
+        const opened = await fixture.open(input);
+        if (!opened.ok) throw new Error(`broker open failed: ${opened.reasonCode}`);
+        const refresh = () => fixture.open({ ...input, refreshAuthority: opened.authority });
+        await expect(refresh()).resolves.toMatchObject({ ok: true });
+
+        await expect(expireSessionPublisherCandidates({
+            candidates: [{ sessionId: session.id, observedFence: registration.committedFence }],
+        })).resolves.toMatchObject([{ status: 'expired' }]);
+        await expect(refresh()).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        await expect(fixture.open(input)).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        await expect(fixture.catalog({ authority: opened.authority, resource }))
+            .resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'offline', generation: true }))
+            .resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        await expect(db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).resolves.toBe(0);
+
+        await expect(publisher.touchPublisher({ socket })).resolves.toMatchObject({ status: 'touched' });
+        await expect(refresh()).resolves.toMatchObject({ ok: true });
+        await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'recovered', generation: true }))
+            .resolves.toMatchObject({ ok: true });
+
+        await expect(publisher.closePublisher({ socket })).resolves.toMatchObject({ status: 'closed' });
+        await expect(refresh()).resolves.toEqual({ ok: false, reasonCode: 'session_not_active' });
+    });
+
+    it.each(['machine-agent37', 'machine-boat'] as const)('admits declared managed provider roles for %s under the requesting native Action', async plugin => {
+        const fixture = await createBrokerFixture(`finite-managed-${plugin}`);
+        const { PLUGIN_MANIFEST } = plugin === 'machine-agent37'
+            ? await import('../../../../../../packages/plugins/machine-agent37/src/manifest')
+            : await import('../../../../../../packages/plugins/machine-boat/src/manifest');
+        const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
+        const manifest = PluginManifestV2Schema.parse(PLUGIN_MANIFEST);
+        const { createReleaseLessDeclarationV1 } = await import('@/app/plugins/availability/currentDeclaration');
+        const { admitTeamCredentialActionDeclarationInTx, readTeamCredentialActionDeclaration } = await import('./actionDeclarationAdmission');
+        await db.accountPluginIntent.create({ data: { accountId: fixture.requester.id, pluginId: manifest.id,
+            enabled: true, desiredVersion: null, writableCollections: [], releaseLessDeclaration: createReleaseLessDeclarationV1(manifest) } });
+        const descriptor = manifest.contributes.machineProvisioners[0]!;
+        const service = { pluginId: manifest.id, localId: manifest.contributes.connectedAccountDescriptors[0]!.id };
+        const source = { v: 1 as const, kind: 'connected_account' as const, credentialIncarnation: 'owner-credential',
+            target: { kind: 'account' as const, account: { service, accountId: 'owner-cloud' } } };
+        for (const role of ['options', 'acquire'] as const) {
+            const localId = descriptor.actions[role]!;
+            const consumer = { kind: 'action_operation' as const, operationId: `native-${role}`,
+                actionId: `${manifest.id}/actions/${localId}`, pluginVersion: manifest.version,
+                purpose: { consumer: { pluginId: manifest.id, localId }, purpose: 'cloud-api' } };
+            const input = { accountId: fixture.requester.id, machineId: fixture.worker.id,
+                rootActionId: role === 'options' ? 'machines.provisioners.options' : 'machines.managed.acquire',
+                pluginVersion: manifest.version, consumer, source,
+                preparedDeclaration: await readTeamCredentialActionDeclaration({ accountId: fixture.requester.id,
+                    machineId: fixture.worker.id, consumer }) };
+            expect(await inTx(tx => admitTeamCredentialActionDeclarationInTx(tx, input)))
+                .toMatchObject({ ok: true, action: { id: localId } });
+            expect(await inTx(tx => admitTeamCredentialActionDeclarationInTx(tx, { ...input,
+                rootActionId: 'machines.managed.get' })))
+                .toEqual({ ok: false, reason: 'action_not_declared' });
+            expect(await inTx(tx => admitTeamCredentialActionDeclarationInTx(tx, { ...input,
+                consumer: { ...consumer, actionId: 'example.other/actions/options' } })))
+                .toEqual({ ok: false, reason: 'action_not_declared' });
+        }
+    });
+
+    it('admits a finite Action only for its current declared purpose and shared source', async () => {
+        const fixture = await createBrokerFixture('finite-declaration');
+        const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
+        const { createReleaseLessDeclarationV1 } = await import('@/app/plugins/availability/currentDeclaration');
+        const { admitTeamCredentialActionDeclarationInTx, readTeamCredentialActionDeclaration } = await import('./actionDeclarationAdmission');
+        const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'example.cloud', version: '1.0.0',
+            displayName: 'Cloud', engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
+            hostAccess: { required: [{ id: 'cloud-api', capability: 'connectedAccounts', reason: 'Provision Machines',
+                scope: { serviceRefs: ['cloud'], operations: ['use'] } }], optional: [] },
+            contributes: { actions: [{ id: 'options', title: 'Options', scopes: ['machine'], surfaces: ['plugin'],
+                dangerLevel: 'safe', execution: { target: 'daemon' }, hostAccess: ['cloud-api'],
+                inputSchema: { type: 'object' }, resultSchema: { type: 'object' } }] } });
+        await db.accountPluginIntent.create({ data: { accountId: fixture.requester.id, pluginId: manifest.id,
+            enabled: true, desiredVersion: null, writableCollections: [], releaseLessDeclaration: createReleaseLessDeclarationV1(manifest) } });
+        const consumer = { kind: 'action_operation' as const, operationId: 'finite-request',
+            actionId: 'example.cloud/actions/options', pluginVersion: manifest.version,
+            purpose: { consumer: { pluginId: manifest.id, localId: 'options' }, purpose: 'cloud-api' } };
+        const source = { v: 1 as const, kind: 'connected_account' as const, credentialIncarnation: 'owner-credential',
+            target: { kind: 'account' as const, account: { service: { pluginId: manifest.id, localId: 'cloud' }, accountId: 'owner-cloud' } } };
+        const preparedDeclaration = await readTeamCredentialActionDeclaration({ accountId: fixture.requester.id,
+            machineId: fixture.worker.id, consumer });
+        const input = { accountId: fixture.requester.id, machineId: fixture.worker.id, rootActionId: consumer.actionId,
+            pluginVersion: manifest.version, consumer, source, preparedDeclaration };
+        const admitted = await inTx(tx => admitTeamCredentialActionDeclarationInTx(tx, input));
+        expect(admitted).toMatchObject({ ok: true, declaration: { version: manifest.version,
+            manifestDigestSha256: createReleaseLessDeclarationV1(manifest).manifestDigestSha256 }, action: { id: 'options' } });
+        expect(await inTx(tx => admitTeamCredentialActionDeclarationInTx(tx, { ...input,
+            rootActionId: 'action.invoke' }))).toEqual({ ok: false, reason: 'action_not_declared' });
+        expect(await inTx(tx => admitTeamCredentialActionDeclarationInTx(tx, { ...input,
+            rootActionId: 'action.invoke', admittedReviewedChildActionId: 'example.cloud/actions/other' })))
+            .toEqual({ ok: false, reason: 'action_not_declared' });
+        expect(await inTx(tx => admitTeamCredentialActionDeclarationInTx(tx, { ...input,
+            rootActionId: 'action.invoke', admittedReviewedChildActionId: consumer.actionId })))
+            .toMatchObject({ ok: true, action: { id: 'options' } });
+        expect(await inTx(tx => admitTeamCredentialActionDeclarationInTx(tx, { ...input,
+            consumer: { ...consumer, purpose: { ...consumer.purpose, purpose: 'undeclared' } } })))
+            .toEqual({ ok: false, reason: 'purpose_not_declared' });
+        expect(await inTx(tx => admitTeamCredentialActionDeclarationInTx(tx, { ...input,
+            source: { ...source, target: { ...source.target, account: { ...source.target.account,
+                service: { pluginId: 'example.other', localId: 'cloud' } } } } })))
+            .toEqual({ ok: false, reason: 'source_not_declared' });
+        await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId: fixture.requester.id, pluginId: manifest.id } },
+            data: { enabled: false } });
+        expect(await inTx(tx => admitTeamCredentialActionDeclarationInTx(tx, input)))
+            .toEqual({ ok: false, reason: 'action_not_declared' });
+        expect(await readTeamCredentialActionDeclaration({ accountId: fixture.requester.id,
+            machineId: fixture.worker.id, consumer })).toBeNull();
+    });
+
+    it.each(['connected_account', 'connected_pool'] as const)('preserves reconnect-required source health in %s broker admission', async kind => {
+        const fixture = await createBrokerFixture(`reauth-${kind}`);
+        const service = { pluginId: 'example.connected-accounts', localId: 'service' };
+        const ref = { service, accountId: 'reauth-source' };
+        const metadata = { v: 4, storage: 'stored_envelope_v1', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', values: {} };
+        const credential = await db.serviceAccountToken.create({ data: {
+            accountId: fixture.custodian.id, ...createServiceAccountTokenIdentityFields({ ref, authenticationModeId: 'device' }),
+            token: Buffer.from('constructed-private-token'), metadata,
+        } });
+        const groupId = 'reauth-pool';
+        const pool = await db.connectedServiceAuthGroup.create({ data: {
+            accountId: fixture.custodian.id, servicePluginId: service.pluginId, serviceLocalId: service.localId,
+            qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }),
+            groupId, displayName: 'Source health pool', policyJson: '{}', activeConnectedAccountId: ref.accountId,
+        } });
+        await db.connectedServiceAuthGroupMember.create({ data: {
+            groupDbId: pool.id, accountId: fixture.custodian.id, credentialId: credential.id,
+            qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }),
+            qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(ref), priority: 0, enabled: true,
+        } });
+        const initial = await fixture.createResource('reauth-resource');
+        const resource = await db.teamCredentialResource.update({ where: { id: initial.id }, data: {
+            sourceBindingJson: JSON.stringify(kind === 'connected_account'
+                ? { v: 1, kind, target: { kind: 'account', account: ref }, credentialIncarnation: credential.id }
+                : { v: 1, kind, target: { kind: 'group', service, groupId }, poolIncarnation: pool.id }),
+        } });
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        if (!opened.ok) throw new Error(opened.reasonCode);
+        const resolveRun: NonNullable<OpenInput['resolveExecutionRunCurrentness']> = async () => ({
+            ok: true, parentSessionId: session.id, occurrenceId: 'reauth-run-occurrence', intent: 'agent', runtimeState: 'active_turn',
+            teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: 'brokered' },
+        });
+        const runOpened = await fixture.open({ resource, consumer: { kind: 'execution_run', executionRunId: 'reauth-run' },
+            authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness: resolveRun });
+        if (!runOpened.ok) throw new Error(runOpened.reasonCode);
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: ref.accountId });
+        await db.serviceAccountToken.update({ where: { id: credential.id }, data: {
+            metadata: { ...metadata, health: { v: 1, status: 'needs_reauth', reconnectRequired: true } },
+        } });
+        // A fresh open reports source health. An admitted catalog or model
+        // request does not re-read that source's health.
+        expect(await fixture.catalog({ resource, authority: opened.authority }))
+            .toEqual({ ok: true });
+        expect(await fixture.catalog({ resource, authority: runOpened.authority }))
+            .toEqual({ ok: true });
+        expect(await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
+            .toMatchObject({ ok: false, reasonCode: 'connected_service_credential_reconnect_required' });
+        await db.serviceAccountToken.update({ where: { id: credential.id }, data: { metadata } });
+        expect(await fixture.admit({ resource, authority: opened.authority, sourceMemberKey, requestId: 'recovered' })).toMatchObject({ ok: true });
+        expect((await db.connectedServiceAuthGroup.findUniqueOrThrow({ where: { id: pool.id } })).activeConnectedAccountId).toBe(ref.accountId);
+    });
+
     it('preserves the consumer refusal when the Session loses its Machine access', async () => {
         const fixture = await createBrokerFixture('consumer-machine-refusal');
         const resource = await fixture.createResource('consumer-machine-connection');
@@ -405,8 +1008,21 @@ describe('Team credential Provider broker admission', () => {
         if (!opened.ok) throw new Error(`broker open failed: ${opened.reasonCode}`);
         await db.accessKey.deleteMany({ where: { accountId: fixture.requester.id,
             machineId: fixture.worker.id, sessionId: session.id } });
-        await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'access-removed' }))
-            .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        const sink = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+        try {
+            await expect(fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
+                .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+            expect(sink.mock.calls).toEqual([[{
+                module: 'provider-broker-admission', operation: 'open',
+                reasonCode: 'resource_forbidden', refusalReason: 'consumer_machine_access_missing',
+            }]]);
+        } finally {
+            sink.mockRestore();
+        }
+        // Machine access is decided on fresh admission; an admitted catalog
+        // read does not repeat that decision.
+        await expect(fixture.catalog({ authority: opened.authority, resource }))
+            .resolves.toEqual({ ok: true });
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(0);
     });
 
@@ -444,24 +1060,29 @@ describe('Team credential Provider broker admission', () => {
                 authenticatedBrokerAccountId: fixture.custodian.id,
                 authority: opened.authority,
                 expectedResourceRevision: resource.revision,
-                brokerPresence: { state: 'known', machineIds: new Set([fixture.broker.id]) } as const,
-                verifyAuthority: (candidate: SignedProviderBrokerRouteGrantV1) => candidate.payload.grantId === opened.authority.payload.grantId,
-                readCurrentBrokerPresence: async (): Promise<never> => { throw new Error('private presence error never logged'); },
+                verifyAuthority: (candidate: SignedProviderBrokerModelRouteGrantV1) => candidate.payload.grantId === opened.authority.payload.grantId,
             };
-            await expect(authorizeTeamCredentialProviderModelCatalog(authorityInput))
-                .resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
-            expectRecord('presence_read_failed', 'catalog');
+            const { result: catalog, readSnapshots, writeTransactions } = await captureSqliteTransactionModes(undefined,
+                () => authorizeTeamCredentialProviderModelCatalog(authorityInput));
+            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+            expect(catalog).toEqual({ ok: true });
+            expect(sink).not.toHaveBeenCalled();
+            // Both admitted catalog and request reads use job activity only;
+            // presence is observed during the open above.
             await expect(admitTeamCredentialProviderBrokerRequest({
-                ...authorityInput,
+                authenticatedBrokerAccountId: authorityInput.authenticatedBrokerAccountId,
+                verifyAuthority: authorityInput.verifyAuthority,
                 observedAt: new Date(1),
                 request: {
                     v: 1, authority: opened.authority, expectedResourceRevision: resource.revision,
                     sourceMemberKey: providerSourceMemberKey(connectionId, 'apiKey'),
-                    requestId: 'refused-request-never-logged',
+                    requestId: 'admitted-request-without-presence-read',
                     requestFacts: { generation: false, routeKind: 'openai_responses', modelId: 'model-1', reasoningEffort: null },
                 },
-            })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
-            expectRecord('presence_read_failed', 'request');
+            })).resolves.toMatchObject({ ok: true });
+            expect(sink.mock.calls.filter(([entry]) => (entry as { module?: string } | undefined)?.module
+                === 'provider-broker-admission')).toEqual([]);
+            sink.mockClear();
 
             await expect(open({ readCurrentPresence: async () => ({
                 initiatorPresence: { state: 'known', machineIds: new Set([fixture.worker.id]) },
@@ -475,11 +1096,59 @@ describe('Team credential Provider broker admission', () => {
             }) })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
             expectRecord('broker_presence_unknown');
 
+            await db.teamMembership.update({
+                where: { teamId_accountId: { teamId: fixture.team.id, accountId: fixture.requester.id } },
+                data: { status: 'suspended' },
+            });
+            await expect(open()).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+            expect(sink.mock.calls).toEqual([[{
+                module: 'provider-broker-admission', operation: 'open',
+                reasonCode: 'resource_forbidden', refusalReason: 'access_removed',
+            }]]);
+            sink.mockClear();
+            await db.teamMembership.update({
+                where: { teamId_accountId: { teamId: fixture.team.id, accountId: fixture.requester.id } },
+                data: { status: 'active' },
+            });
+
+            const otherResource = await fixture.createResource('refusal-reasons-other-connection');
+            await expect(fixture.open({
+                resource: otherResource,
+                sessionId: session.id,
+                authentication: TEST_AUTHENTICATION,
+            })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+            expect(sink.mock.calls).toEqual([[{
+                module: 'provider-broker-admission', operation: 'open',
+                reasonCode: 'resource_forbidden', refusalReason: 'binding_resource_mismatch',
+            }]]);
+            sink.mockClear();
+
             await db.machine.update({ where: { id: fixture.worker.id }, data: { operationProtocolCapabilities: {} } });
-            await expect(open()).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            const missingEndpoint = {
+                ok: false,
+                reasonCode: 'broker_unavailable',
+                failureCause: {
+                    phase: 'providers.team_credential.broker_admission', errorClass: 'Error',
+                    errorCode: 'initiator_endpoint_missing', httpStatus: null,
+                },
+            };
+            await expect(open()).resolves.toEqual(missingEndpoint);
             expectRecord('initiator_endpoint_missing');
             sink.mockImplementationOnce(() => { throw new Error('diagnostic sink unavailable'); });
-            await expect(open()).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+            await expect(open()).resolves.toEqual(missingEndpoint);
+
+            // A later Session can open the same model once the Machine publishes
+            // its endpoint. The failed admission must not become a shared result.
+            await db.machine.update({ where: { id: fixture.worker.id }, data: {
+                operationProtocolCapabilities: fixture.worker.operationProtocolCapabilities ?? {},
+                operationProtocolCapabilitiesRevision: 2,
+            } });
+            const laterSession = await fixture.createSession('-later');
+            await fixture.selectForSession(laterSession.id, resource, TEST_AUTHENTICATION);
+            await expect(open({ sessionId: laterSession.id })).resolves.toMatchObject({
+                ok: true,
+                authority: { payload: { consumer: { kind: 'session', sessionId: laterSession.id } } },
+            });
         } finally {
             sink.mockRestore();
         }
@@ -605,8 +1274,21 @@ describe('Team credential Provider broker admission', () => {
             } else {
                 await db.serviceAccountToken.delete({ where: { id: credential.id } });
             }
-            expect(await fixture.admit({ resource, authority: opened.authority, sourceMemberKey, requestId: 'withdrawn' }))
-                .toMatchObject({ ok: false, reasonCode: kind === 'connected_pool' ? 'resource_changed' : 'resource_unavailable' });
+            // Source/member withdrawal is not re-read per model request.
+            if (kind === 'connected_account') {
+                // Source removal affects the next acquisition. The already
+                // admitted catalog read does not re-read that source.
+                expect(await fixture.catalog({ resource, authority: opened.authority }))
+                    .toEqual({ ok: true });
+                expect(await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
+                    .toMatchObject({ ok: false });
+            } else {
+                // A Pool authorizes the Pool, not one member: the custodian's own
+                // Pool selector re-enters before each request and stops choosing
+                // a disabled member (CLI "re-enters the canonical Pool source
+                // owner and switches before the next admission uses a source").
+                expect(await fixture.catalog({ resource, authority: opened.authority })).toEqual({ ok: true });
+            }
         },
     );
 
@@ -643,6 +1325,86 @@ describe('Team credential Provider broker admission', () => {
             slot: { kind: 'provider_model' }, deliveryMode: 'brokered' }))).toMatchObject({ resourceRevision: resource.revision });
     });
 
+    it('asks the Run owner once at open and never for catalog reads, and still ends the Run job when the share is withdrawn', async () => {
+        const fixture = await createBrokerFixture('run-single-owner-read');
+        const resource = await fixture.createResource('run-single-owner-read-connection');
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const resolveRun = vi.fn<NonNullable<OpenInput['resolveExecutionRunCurrentness']>>(async () => ({
+            ok: true, parentSessionId: session.id, occurrenceId: 'single-read-occurrence',
+            intent: 'agent', runtimeState: 'active_turn', activeTurnId: 'single-read-turn',
+            teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: 'brokered' },
+        }));
+        const runOpen = await fixture.open({ resource, consumer: { kind: 'execution_run', executionRunId: 'single-read-run' },
+            authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness: resolveRun });
+        if (!runOpen.ok) throw new Error(runOpen.reasonCode);
+        // One Run-owner read admits the open.
+        expect(resolveRun).toHaveBeenCalledTimes(1);
+        // Catalog reads consume the signed job and never ask the Run owner again.
+        for (let index = 0; index < 3; index += 1) {
+            await expect(fixture.catalog({ authority: runOpen.authority, resource })).resolves.toEqual({ ok: true });
+        }
+        expect(resolveRun).toHaveBeenCalledTimes(1);
+        // A model request still reads the Run's live turn for per-turn accounting.
+        await expect(fixture.admit({ authority: runOpen.authority, resource, requestId: 'single-read-request', generation: true,
+            resolveExecutionRunCurrentness: resolveRun })).resolves.toMatchObject({ ok: true });
+        expect(resolveRun).toHaveBeenCalledTimes(2);
+
+        // Cross-person negative: the custodian withdraws the share from this member.
+        await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId: fixture.custodian.id,
+            input: { resourceId: resource.id, expectedRevision: resource.revision, allMembersAllowedRoutes: null, groupGrants: [],
+                memberGrants: [] },
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+        }))).resolves.toMatchObject({ ok: true });
+        const withdrawn = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        await expect(fixture.catalog({ authority: runOpen.authority, resource: withdrawn }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(fixture.admit({ authority: runOpen.authority, resource: withdrawn, requestId: 'after-withdrawal',
+            resolveExecutionRunCurrentness: resolveRun })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(fixture.open({ resource: withdrawn, consumer: { kind: 'execution_run', executionRunId: 'single-read-run' },
+            authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness: resolveRun }))
+            .resolves.toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+    });
+
+    it('opens a child Run after a non-revoking resource edit and refuses it after access is revoked', async () => {
+        const fixture = await createBrokerFixture('child-run-policy-edit');
+        const resource = await fixture.createResource('child-run-connection');
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: fixture.team.id } });
+        const resolveRun: NonNullable<OpenInput['resolveExecutionRunCurrentness']> = async () => ({
+            ok: true, parentSessionId: session.id, occurrenceId: 'child-occurrence',
+            intent: 'agent', runtimeState: 'active_turn',
+            teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: 'brokered' },
+        });
+        const openChild = async (revision: number) => await fixture.open({
+            resource: { ...resource, revision },
+            consumer: { kind: 'execution_run', executionRunId: 'child-run' },
+            authentication: TEST_AUTHENTICATION,
+            resolveExecutionRunCurrentness: resolveRun,
+        });
+
+        await expect(openChild(resource.revision)).resolves.toMatchObject({ ok: true });
+        const edited = await inTx(tx => updateTeamCredentialResourceInTx(tx, {
+            actorAccountId: fixture.custodian.id,
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            patch: { resourceId: resource.id, expectedRevision: resource.revision, sessionUsePolicy: 'team_context_required' },
+        }));
+        if (!edited.ok) throw new Error(edited.error);
+        expect(edited.revision).toBe(resource.revision + 1);
+        await expect(openChild(edited.revision)).resolves.toMatchObject({ ok: true });
+
+        await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId: fixture.custodian.id,
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            input: { resourceId: resource.id, expectedRevision: edited.revision, allMembersAllowedRoutes: null,
+                groupGrants: [], memberGrants: [] },
+        }))).resolves.toMatchObject({ ok: true });
+        const revoked = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        await expect(openChild(revoked.revision)).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+    });
+
     it('admits a personal connection with positive partial presence and withdraws it when the exact hub capability disappears', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const createMachine = async (id: string, endpointId: string, ingress: readonly number[]) => await db.machine.create({ data: {
@@ -662,28 +1424,38 @@ describe('Team credential Provider broker admission', () => {
         const common = { homeId: 'personal-home', actorAccountId: account.id,
             readCurrentPresence: async () => ({ initiatorPresence: connectedPresence, targetPresence: connectedPresence }),
             resolveExecutionRunCurrentness: async () => ({ ok: false as const, reasonCode: 'execution_run_not_found' as const }) };
-        const opened = await openAccountConnectionProviderBroker({ ...common, nowMs: 100, grantId: 'personal-grant', tokenEpoch: 0,
+        const opened = await observeAdmission(() => openAccountConnectionProviderBroker({ ...common, nowMs: 100, grantId: 'personal-grant', tokenEpoch: 0,
             signingKey: { keyId: 'personal-home', secretKey: key.secretKey }, verifyRefreshAuthority: verifyAuthority,
             request: { v: 2, source: { kind: 'account_connection', connectionId: ProviderConnectionIdSchema.parse('personal-connection'),
                 expectedConnectionSecurityFingerprint: 'connection-security:v1:test',
                 expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:test' },
                 initiatorMachineId: worker.id, targetMachineId: hub.id, consumer: { kind: 'session', sessionId: session.id },
-                application: FIXTURE_APPLICATION } });
+                application: FIXTURE_APPLICATION } }));
         expect(opened).toMatchObject({ ok: true, authority: { payload: { homeId: 'personal-home', accountId: account.id,
             source: { kind: 'account_connection', connectionId: 'personal-connection' }, target: { machineId: hub.id } } } });
         if (!opened.ok) throw new Error('personal open refused');
         expect(verifyAuthority(opened.authority)).toBe(true);
-        await expect(admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-            request: { v: 2, authority: opened.authority } })).resolves.toEqual({ ok: true });
-        await expect(admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
+        await expect(observeAdmission(() => admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
+            request: { v: 2, authority: opened.authority } }), { account: 1, session: 1, transactions: 1 }, 'read')).resolves.toEqual({ ok: true });
+        await expect(openAccountConnectionProviderBroker({ ...common, nowMs: 100, grantId: 'personal-grant-offline', tokenEpoch: 0,
+            signingKey: { keyId: 'personal-home', secretKey: key.secretKey }, verifyRefreshAuthority: verifyAuthority,
             readCurrentPresence: async () => ({ initiatorPresence: connectedPresence,
                 targetPresence: { state: 'partial', machineIds: new Set([worker.id]) } }),
-            request: { v: 2, authority: opened.authority } })).resolves.toMatchObject({ ok: false });
+            request: { v: 2, source: { kind: 'account_connection', connectionId: ProviderConnectionIdSchema.parse('personal-connection'),
+                expectedConnectionSecurityFingerprint: 'connection-security:v1:test',
+                expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:test' },
+                initiatorMachineId: worker.id, targetMachineId: hub.id, consumer: { kind: 'session', sessionId: session.id },
+                application: FIXTURE_APPLICATION } })).resolves.toMatchObject({ ok: false });
         await db.machine.update({ where: { id: hub.id }, data: { operationProtocolCapabilities: {
             irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) }, providerBrokerIngress: { protocolVersions: [1] },
         }, operationProtocolCapabilitiesRevision: 2 } });
-        await expect(admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-            request: { v: 2, authority: opened.authority } })).resolves.toEqual({ ok: false, reasonCode: 'update_required' });
+        await expect(openAccountConnectionProviderBroker({ ...common, nowMs: 100, grantId: 'personal-grant-v1', tokenEpoch: 0,
+            signingKey: { keyId: 'personal-home', secretKey: key.secretKey }, verifyRefreshAuthority: verifyAuthority,
+            request: { v: 2, source: { kind: 'account_connection', connectionId: ProviderConnectionIdSchema.parse('personal-connection'),
+                expectedConnectionSecurityFingerprint: 'connection-security:v1:test',
+                expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:test' },
+                initiatorMachineId: worker.id, targetMachineId: hub.id, consumer: { kind: 'session', sessionId: session.id },
+                application: FIXTURE_APPLICATION } })).resolves.toEqual({ ok: false, reasonCode: 'update_required' });
     });
 
     it('admits a personal hub from a granted foreign worker and withdraws authority with Machine Use', async () => {
@@ -712,7 +1484,7 @@ describe('Team credential Provider broker admission', () => {
             providerBrokerIngress: { protocolVersions: [1, 2] },
             irohMachineEndpoint: { protocolVersions: [1], endpointId: '2'.repeat(64) },
         } } });
-        const token = await auth.createToken(fixture.requester.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -720,6 +1492,17 @@ describe('Team credential Provider broker admission', () => {
         const presenceRooms: string[] = [];
         let presenceFetches = 0;
         let revokeDuringPresence = false;
+        let revokeBeforeAdmitReply = false;
+        app.addHook('onSend', async (request, _reply, payload) => {
+            if (request.routeOptions.url === PROVIDER_BROKER_ACCOUNT_ADMIT_HTTP_PATH_V2 && revokeBeforeAdmitReply) {
+                revokeBeforeAdmitReply = false;
+                await expect(inTx(tx => removeMachineAccessGrantInTx(tx, {
+                    actorAccountId: fixture.custodian.id, machineId: fixture.worker.id,
+                    principal: { kind: 'account', accountId: fixture.requester.id },
+                }))).resolves.toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
+            }
+            return payload;
+        });
         const sockets = [
             { data: { clientType: 'machine-scoped', userId: fixture.custodian.id, machineId: fixture.worker.id } },
             { data: { clientType: 'machine-scoped', userId: fixture.requester.id, machineId: hub.id } },
@@ -752,13 +1535,15 @@ describe('Team credential Provider broker admission', () => {
             } } });
             const coinciding = await open();
             expect({ status: coinciding.statusCode, body: coinciding.json(), presenceFetches }).toEqual({
-                status: 200, body: { ok: false, reasonCode: 'resource_unavailable' }, presenceFetches: 0,
+                status: 200, body: { ok: false, reasonCode: 'resource_unavailable' }, presenceFetches: 2,
             });
+            presenceRooms.length = 0;
+            presenceFetches = 0;
             await db.machine.update({ where: { id: hub.id }, data: { operationProtocolCapabilities: {
                 providerBrokerIngress: { protocolVersions: [1, 2] },
                 irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) },
             } } });
-            const response = await open();
+            const response = await observeAdmission(() => open());
             const opened = ProviderBrokerAccountOpenResponseV2Schema.parse(response.json());
             if (!opened.ok) throw new Error(`personal foreign open refused: ${opened.reasonCode}`);
             expect({ status: response.statusCode, body: response.json(), presenceRooms }).toMatchObject({
@@ -787,20 +1572,35 @@ describe('Team credential Provider broker admission', () => {
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 2, authority: opened.authority } })).json();
             expect((await open({ refreshAuthority: opened.authority })).json()).toMatchObject({ ok: true });
             expect(await admit()).toEqual({ ok: true });
-            await inTx(tx => removeMachineAccessGrantInTx(tx, {
-                actorAccountId: fixture.custodian.id, machineId: fixture.worker.id,
-                principal: { kind: 'account', accountId: fixture.requester.id },
-            }));
+            // The grant is withdrawn after Home settles admission and before
+            // the already admitted request receives its response.
+            revokeBeforeAdmitReply = true;
+            expect(await admit()).toEqual({ ok: true });
+            expect(revokeBeforeAdmitReply).toBe(false);
             const reads = presenceRooms.length;
             expect((await open()).json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
             expect((await open({ refreshAuthority: opened.authority })).json()).toMatchObject({ ok: false });
-            expect(await admit()).toMatchObject({ ok: false });
-            expect(presenceRooms).toHaveLength(reads);
+            expect(await admit()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+            // Discovery prepares transport identities for open/refresh only.
+            expect(presenceRooms).toHaveLength(reads + 4);
             await grant();
             // A grant is sufficient for the initiator only; it cannot turn a
             // foreign Machine into this Account's private catalog hub.
-            expect((await open({ targetMachineId: fixture.broker.id })).json()).toMatchObject({ ok: false });
-            expect(presenceRooms).toHaveLength(reads);
+            const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+            try {
+                expect((await open({ targetMachineId: fixture.broker.id })).json())
+                    .toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+                expect(warn).toHaveBeenCalledWith({ module: 'provider-broker-admission', operation: 'account_open',
+                    reasonCode: 'broker_unavailable', refusalReason: 'target_endpoint_unavailable' });
+                vi.stubEnv('HAPPIER_FEATURE_PROVIDERS__ENABLED', '0');
+                expect((await open()).json()).toEqual({ ok: false, reasonCode: 'resource_unavailable' });
+                expect(warn).toHaveBeenCalledWith({ module: 'provider-broker-admission', operation: 'account_open',
+                    reasonCode: 'resource_unavailable', refusalReason: 'providers_disabled' });
+            } finally {
+                vi.unstubAllEnvs();
+                warn.mockRestore();
+            }
+            expect(presenceRooms).toHaveLength(reads + 4);
             revokeDuringPresence = true;
             expect((await open()).json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
         } finally {
@@ -808,9 +1608,74 @@ describe('Team credential Provider broker admission', () => {
         }
     });
 
+    it('continues a signed personal Run with only credential currentness after its one open admission', async () => {
+        const fixture = await createBrokerFixture('personal-run-continuation');
+        await db.machine.update({ where: { id: fixture.worker.id }, data: { accountId: fixture.custodian.id,
+            installationId: crypto.randomUUID(), metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux',
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
+        await expect(inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: fixture.custodian.id,
+            machineId: fixture.worker.id, principal: { kind: 'account', accountId: fixture.requester.id }, level: 'view' })))
+            .resolves.toMatchObject({ kind: 'saved', readiness: 'ready' });
+        const hub = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.requester.id,
+            metadata: '{}', active: true, operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 2] },
+                irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) } }, operationProtocolCapabilitiesRevision: 1 } });
+        let rpcCalls = 0;
+        const resolveExecutionRunCurrentness = createExecutionRunBrokerCurrentnessResolver({
+            app: { forwardRpcForUser: async ({ params: rawParams, userId }) => {
+                const params = DaemonExecutionRunBrokerAuthorityRequestV1Schema.parse(rawParams);
+                rpcCalls += 1;
+                expect(userId).toBe(fixture.custodian.id);
+                return { ok: true as const, result: { status: 'current', requestNonce: params.requestNonce,
+                    serverIdentityId: params.serverIdentityId, requestingAccountId: params.requestingAccountId,
+                    workerMachineId: params.workerMachineId, executionRunId: params.executionRunId,
+                    occurrenceId: 'personal-run-occurrence', parentSessionId: null, intent: 'voice_agent',
+                    runtimeState: 'active_turn', activeTurnId: 'personal-run-turn', teamCredentialProviderModel: null } };
+            } },
+            resolveServerIdentityId: async () => 'personal-run-home', createNonce: () => crypto.randomUUID(),
+        });
+        let presenceReads = 0;
+        const common = { homeId: 'personal-run-home', actorAccountId: fixture.requester.id, resolveExecutionRunCurrentness,
+            readCurrentPresence: async () => {
+                presenceReads += 1;
+                return { initiatorPresence: { state: 'partial' as const, machineIds: new Set([fixture.worker.id]) },
+                    targetPresence: { state: 'partial' as const, machineIds: new Set([hub.id]) } };
+            } };
+        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(49));
+        const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
+            signingCapability: { keyId: common.homeId, publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null } });
+        const opened = await openAccountConnectionProviderBroker({ ...common, tokenEpoch: 0, nowMs: 100,
+            grantId: crypto.randomUUID(), signingKey: { keyId: common.homeId, secretKey: signing.secretKey }, verifyRefreshAuthority: verifyAuthority,
+            request: { v: 2, initiatorMachineId: fixture.worker.id, targetMachineId: hub.id,
+                consumer: { kind: 'execution_run', executionRunId: 'personal-run' }, application: FIXTURE_APPLICATION,
+                source: { kind: 'account_connection', connectionId: ProviderConnectionIdSchema.parse('personal-run'),
+                    expectedConnectionSecurityFingerprint: 'connection-security:v1:test',
+                    expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:test' } } });
+        if (!opened.ok) throw new Error(opened.reasonCode);
+        expect(rpcCalls).toBe(1);
+        const admit = (overrides: Partial<Parameters<typeof admitAccountConnectionProviderBroker>[0]> = {}) =>
+            admitAccountConnectionProviderBroker({ ...common, verifyAuthority, request: { v: 2, authority: opened.authority }, ...overrides });
+        rpcCalls = 0;
+        presenceReads = 0;
+        for (const operation of [admit, admit]) {
+            await expect(observeAdmission(() => operation(), { account: 1, session: 0, transactions: 1 }, 'read')).resolves.toEqual({ ok: true });
+        }
+        expect({ rpcCalls, presenceReads }).toEqual({ rpcCalls: 0, presenceReads: 0 });
+        await expect(admit({ actorAccountId: fixture.custodian.id })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(admit({ homeId: 'other-home' })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(admit({ request: { v: 2, authority: { ...opened.authority,
+            payload: { ...opened.authority.payload, consumer: { kind: 'execution_run', executionRunId: 'other-run' } } } } }))
+            .resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
+        await auth.signOutEverywhere(fixture.requester.id);
+        await expect(admit()).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        expect(rpcCalls).toBe(0);
+    });
+
     it.each([
-        ['session', 'open'], ['session', 'refresh'], ['session', 'admit'],
-        ['execution_run', 'open'], ['execution_run', 'refresh'], ['execution_run', 'admit'],
+        // Signed Session and Run continuations use read-snapshot liveness only;
+        // expiry refresh is the next fenced admission boundary.
+        ['session', 'open'], ['session', 'refresh'],
+        ['execution_run', 'open'], ['execution_run', 'refresh'],
     ] as const)('settles personal %s %s authority inside the transaction before grant withdrawal', async (consumerKind, operation) => {
         const fixture = await createBrokerFixture(`personal-transaction-${consumerKind}-${operation}`);
         await db.machine.update({ where: { id: fixture.worker.id }, data: {
@@ -864,7 +1729,7 @@ describe('Team credential Provider broker admission', () => {
             if (result && typeof result === 'object' && 'result' in result) {
                 const admission = result.result;
                 if (admission && typeof admission === 'object' && 'ok' in admission && admission.ok === true
-                    && ++successfulAdmissions === 2) {
+                    && ++successfulAdmissions === 1) {
                     committedAdmission = admission;
                     db.$transaction = originalTransaction;
                     await expect(inTx(tx => removeMachineAccessGrantInTx(tx, {
@@ -893,10 +1758,72 @@ describe('Team credential Provider broker admission', () => {
                 expect(result).toEqual(signedAtCommit);
             }
             expect(await openAccountConnectionProviderBroker(openInput)).toMatchObject({ ok: false });
-            expect(presenceReads).toBe(1);
+            expect(presenceReads).toBe(2);
         } finally {
             db.$transaction = originalTransaction;
         }
+    });
+
+    it('requires exact Machine access for each new request on a signed personal Session', async () => {
+        const fixture = await createBrokerFixture('personal-session-continuation');
+        await db.machine.update({ where: { id: fixture.worker.id }, data: { accountId: fixture.custodian.id,
+            installationId: crypto.randomUUID(), metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux',
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
+        await expect(inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: fixture.custodian.id,
+            machineId: fixture.worker.id, principal: { kind: 'account', accountId: fixture.requester.id }, level: 'view' })))
+            .resolves.toMatchObject({ kind: 'saved', readiness: 'ready' });
+        const session = await fixture.createSession();
+        const hub = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.requester.id,
+            metadata: '{}', active: true, operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 2] },
+                irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) } }, operationProtocolCapabilitiesRevision: 1 } });
+        let presenceReads = 0;
+        const common = { homeId: 'personal-session-home', actorAccountId: fixture.requester.id,
+            resolveExecutionRunCurrentness: async () => ({ ok: false as const, reasonCode: 'execution_run_not_found' as const }),
+            readCurrentPresence: async () => {
+                presenceReads += 1;
+                return { initiatorPresence: { state: 'partial' as const, machineIds: new Set([fixture.worker.id]) },
+                    targetPresence: { state: 'partial' as const, machineIds: new Set([hub.id]) } };
+            } };
+        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
+        const verifyAuthority = (authority: unknown) => verifyProviderBrokerRouteGrantSignatureV2({ authority, nowMs: 100,
+            signingCapability: { keyId: common.homeId, publicKey: Buffer.from(signing.publicKey).toString('base64url'), expiresAt: null } });
+        const opened = await openAccountConnectionProviderBroker({ ...common, tokenEpoch: 0, nowMs: 100,
+            grantId: crypto.randomUUID(), signingKey: { keyId: common.homeId, secretKey: signing.secretKey }, verifyRefreshAuthority: verifyAuthority,
+            request: { v: 2, initiatorMachineId: fixture.worker.id, targetMachineId: hub.id,
+                consumer: { kind: 'session', sessionId: session.id }, application: FIXTURE_APPLICATION,
+                source: { kind: 'account_connection', connectionId: ProviderConnectionIdSchema.parse('personal-session'),
+                    expectedConnectionSecurityFingerprint: 'connection-security:v1:test',
+                    expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:test' } } });
+        if (!opened.ok) throw new Error(opened.reasonCode);
+        const admit = (overrides: Partial<Parameters<typeof admitAccountConnectionProviderBroker>[0]> = {}) =>
+            admitAccountConnectionProviderBroker({ ...common, verifyAuthority, request: { v: 2, authority: opened.authority }, ...overrides });
+        presenceReads = 0;
+        let machineReads = 0;
+        const stopMachineProbe = observeSqliteRequests({ before: request => {
+            if (request.model === 'Machine') machineReads += 1;
+        } });
+        try {
+            for (const operation of [admit, admit]) {
+                await expect(observeAdmission(() => operation(), { account: 1, session: 1, transactions: 1 }, 'read')).resolves.toEqual({ ok: true });
+            }
+            expect({ presenceReads, machineReads }).toEqual({ presenceReads: 0, machineReads: 0 });
+        } finally {
+            stopMachineProbe();
+        }
+        await expect(admit({ actorAccountId: fixture.custodian.id })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(admit({ homeId: 'other-home' })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await db.session.update({ where: { id: session.id }, data: { active: false, publisherGenerationLastActiveAt: null } });
+        await expect(admit()).resolves.toEqual({ ok: false, reasonCode: 'session_not_active' });
+        await db.session.update({ where: { id: session.id }, data: { active: true } });
+        await expect(inTx(tx => removeMachineAccessGrantInTx(tx, {
+            actorAccountId: fixture.custodian.id, machineId: fixture.worker.id,
+            principal: { kind: 'account', accountId: fixture.requester.id },
+        }))).resolves.toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
+        await expect(admit()).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await auth.signOutEverywhere(fixture.requester.id);
+        await expect(admit()).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        expect(presenceReads).toBe(0);
     });
 
     it('uses the native direct TCP tunnel admission window for new broker streams', () => {
@@ -934,7 +1861,7 @@ describe('Team credential Provider broker admission', () => {
         const resource = await fixture.createResource('connection-self-broker');
         const session = await fixture.createSession();
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
-        const token = await auth.createToken(fixture.requester.id, undefined, {
+        const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" },
             kind: 'terminal', authority: 'account_automation',
         });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
@@ -969,7 +1896,7 @@ describe('Team credential Provider broker admission', () => {
         }
     });
 
-    it('admits a view-granted foreign initiator using custodian presence and rechecks Machine grant revocation', async () => {
+    it('admits a view-granted foreign initiator once and enforces Machine grant revocation on fresh opens', async () => {
         const fixture = await createBrokerFixture('foreign-initiator');
         const resource = await fixture.createResource('connection-foreign-initiator');
         const session = await fixture.createSession();
@@ -985,7 +1912,7 @@ describe('Team credential Provider broker admission', () => {
             principal: { kind: 'account', accountId: fixture.requester.id }, level: 'view',
         }))).resolves.toMatchObject({ kind: 'saved', readiness: 'ready', grant: { level: 'view' } });
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
-        const token = await auth.createToken(fixture.requester.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -1017,16 +1944,15 @@ describe('Team credential Provider broker admission', () => {
             modelId: 'model-1', sourceRevision: 'source-revision-1', initiatorMachineId: fixture.worker.id,
             consumer: { kind: 'session', sessionId: session.id }, application: FIXTURE_APPLICATION,
         };
-        const open = (refreshAuthority?: SignedProviderBrokerRouteGrantV1) => app.inject({
+        const open = (refreshAuthority?: SignedProviderBrokerModelRouteGrantV1) => app.inject({
             method: 'POST', url: '/v1/teams/credential-resources/broker/open',
             headers: { authorization: `Bearer ${token}` }, payload: { ...payload, ...(refreshAuthority ? { refreshAuthority } : {}) },
         });
         try {
             const response = await open();
             expect({ status: response.statusCode, body: response.json(), presenceRooms }).toMatchObject({
+                // Presence is read once, for the one placement decision.
                 status: 200, body: { ok: true }, presenceRooms: [
-                    getMachineSocketRoom(fixture.custodian.id, fixture.worker.id),
-                    getMachineSocketRoom(fixture.custodian.id, fixture.broker.id),
                     getMachineSocketRoom(fixture.custodian.id, fixture.worker.id),
                     getMachineSocketRoom(fixture.custodian.id, fixture.broker.id),
                 ],
@@ -1043,11 +1969,13 @@ describe('Team credential Provider broker admission', () => {
                 actorAccountId: fixture.custodian.id, machineId: fixture.worker.id,
                 principal: { kind: 'account', accountId: fixture.requester.id },
             }));
-            expect(await fixture.catalog({ resource, authority: opened.authority })).toMatchObject({ ok: false });
-            expect(await fixture.admit({ resource, authority: opened.authority, requestId: 'revoked' })).toMatchObject({ ok: false });
+            // Fresh opens re-admit Machine access. The existing job's catalog
+            // read and transport renewal consume the original admission.
+            expect(await fixture.catalog({ resource, authority: opened.authority })).toEqual({ ok: true });
             const readsBeforeRefusal = { projectionReads, presenceReads: presenceRooms.length };
             expect((await open()).json()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
-            expect((await open(opened.authority)).json()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+            expect({ projectionReads, presenceReads: presenceRooms.length }).toEqual(readsBeforeRefusal);
+            expect((await open(opened.authority)).json()).toMatchObject({ ok: true });
             expect({ projectionReads, presenceReads: presenceRooms.length }).toEqual(readsBeforeRefusal);
             await inTx(tx => setMachineAccessGrantInTx(tx, {
                 actorAccountId: fixture.custodian.id, machineId: fixture.worker.id,
@@ -1060,7 +1988,7 @@ describe('Team credential Provider broker admission', () => {
         }
     });
 
-    it.each(['machine', 'endpoint'] as const)('selects a distinct Pool peer before source eligibility when hashing would pick the initiator %s', async topology => {
+    it.each(['machine', 'endpoint'] as const)('selects the same Machine Pool broker while excluding a different Machine with a colliding endpoint (%s)', async topology => {
         const fixture = await createBrokerFixture(`pool-peer-${topology}`);
         const capabilities = {
             providerBrokerIngress: { protocolVersions: [1] },
@@ -1092,7 +2020,7 @@ describe('Team credential Provider broker admission', () => {
         } });
         const resource = await fixture.createResource(`connection-pool-peer-${topology}`);
         await db.teamCredentialResource.update({ where: { id: resource.id }, data: { brokerMachineId: null, brokerPoolId: pool.id } });
-        // Pin a consumer whose ordinary Pool hash chooses the unusable peer.
+        // Pin a consumer whose ordinary Pool hash chooses the coinciding peer.
         let sequence = 0;
         let sessionId: string;
         do {
@@ -1131,13 +2059,15 @@ describe('Team credential Provider broker admission', () => {
                 return fixtureProviderProjection(`connection-pool-peer-${topology}`);
             },
         });
-        expect(opened).toMatchObject({ ok: true, target: { brokerMachineId: fixture.broker.id } });
-        // The unusable peer must receive no source-eligibility or catalog RPC.
-        expect(eligibilityDemand).toEqual([[fixture.broker.id]]);
-        expect(projectionDemand).toEqual([fixture.broker.id]);
+        const selectedMachineId = topology === 'machine' ? coinciding.id : fixture.broker.id;
+        expect(opened).toMatchObject({ ok: true, target: { brokerMachineId: selectedMachineId } });
+        expect(eligibilityDemand.map(machineIds => new Set(machineIds))).toEqual([
+            new Set(topology === 'machine' ? members.map(member => member.machineId) : [fixture.broker.id]),
+        ]);
+        expect(projectionDemand).toEqual([selectedMachineId]);
     });
 
-    it.each(['machine', 'pool', 'endpoint'] as const)('refuses coinciding Team broker %s identities before projection or signing', async topology => {
+    it.each(['machine', 'pool', 'endpoint'] as const)('admits same-Machine Team broker placement and refuses another Machine with its endpoint (%s)', async topology => {
         const fixture = await createBrokerFixture(`coinciding-${topology}`);
         const session = await fixture.createSession();
         await db.machine.update({ where: { id: fixture.worker.id }, data: {
@@ -1166,7 +2096,7 @@ describe('Team credential Provider broker admission', () => {
             } } });
         }
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
-        const token = await auth.createToken(fixture.requester.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -1189,9 +2119,27 @@ describe('Team credential Provider broker admission', () => {
                     modelId: 'model-1', sourceRevision: 'source-revision-1', initiatorMachineId: fixture.worker.id,
                     consumer: { kind: 'session', sessionId: session.id }, application: FIXTURE_APPLICATION,
                 } });
-            expect({ status: response.statusCode, body: response.json(), projectionReads }).toEqual({
-                status: 200, body: { ok: false, reasonCode: 'resource_unavailable' }, projectionReads: 0,
-            });
+            expect(response.statusCode).toBe(200);
+            if (topology === 'endpoint') {
+                expect({ body: response.json(), projectionReads }).toEqual({
+                    body: { ok: false, reasonCode: 'resource_unavailable', failureCause: {
+                        phase: 'providers.team_credential.broker_admission',
+                        errorClass: 'Error', errorCode: 'broker_machine_mismatch', httpStatus: null,
+                    } }, projectionReads: 0,
+                });
+            } else {
+                const opened = response.json();
+                expect(opened).toMatchObject({ ok: true, target: { brokerMachineId: fixture.worker.id }, authority: { payload: {
+                    initiator: { machineId: fixture.worker.id, endpointId: '1'.repeat(64) },
+                    target: { machineId: fixture.worker.id, endpointId: '1'.repeat(64) },
+                } } });
+                expect(projectionReads).toBe(1);
+                await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'same-machine-before-revocation' }))
+                    .resolves.toMatchObject({ ok: true, brokerMachineId: fixture.worker.id });
+                await fixture.suspendRequester();
+                await expect(fixture.catalog({ authority: opened.authority, resource }))
+                    .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+            }
         } finally {
             await app.close();
         }
@@ -1225,12 +2173,70 @@ describe('Team credential Provider broker admission', () => {
         });
         await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'before-revocation' }))
             .resolves.toMatchObject({ ok: true, brokerMachineId: fixture.broker.id });
-        await db.teamMembership.update({
-            where: { teamId_accountId: { teamId: fixture.team.id, accountId: fixture.requester.id } },
-            data: { status: 'suspended' },
+        await fixture.suspendRequester();
+        await expect(fixture.catalog({ authority: opened.authority, resource }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+    });
+
+    it.each([
+        { condition: 'an exact, current Chat-only model', refusal: null },
+        { condition: 'an unreadable persisted request policy', refusal: 'resource_corrupt' },
+        { condition: 'a conflicting Iroh endpoint identity', refusal: 'broker_machine_mismatch' },
+        { condition: 'an unavailable custodian catalog transport', refusal: 'provider_catalog_unavailable' },
+        { condition: 'a stale Chat model projection', refusal: 'projection_not_current' },
+    ] as const)('opens or explains a single-model Grok share with $condition', async ({ refusal }) => {
+        const application = {
+            agentTargetKey: 'agent:happier.agent.grok/grok',
+            implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+            endpointTemplateId: 'openai-chat',
+            protocol: 'openai-chat',
+        } as const;
+        const modelId = 'muse-spark-1.3-contributor';
+        const connectionId = 'connection-grok-chat';
+        const fixture = await createBrokerFixture('grok-chat', { application });
+        const saved = await fixture.createResource(connectionId);
+        const resource = await db.teamCredentialResource.update({ where: { id: saved.id }, data: {
+            sessionUsePolicy: 'team_context_required',
+            requestPolicyJson: JSON.stringify({ allowedModelIds: [modelId], allowedProtocolKinds: null, reasoningEffort: null }),
+        } });
+        await expect(inTx(tx => resolveTeamCredentialEntitlementInTx(tx, {
+            resourceId: resource.id, accountId: fixture.requester.id,
+        }))).resolves.toMatchObject({ ok: true, mayBroker: true, mayReceiveDirect: false });
+        const session = await fixture.createSession();
+        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: fixture.team.id } });
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+
+        if (refusal === 'resource_corrupt') {
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { requestPolicyJson: '{}' } });
+        }
+        if (refusal === 'broker_machine_mismatch') {
+            await db.machine.update({ where: { id: fixture.broker.id }, data: {
+                operationProtocolCapabilities: {
+                    providerBrokerIngress: { protocolVersions: [1] },
+                    irohMachineEndpoint: { protocolVersions: [1], endpointId: '1'.repeat(64) },
+                },
+                operationProtocolCapabilitiesRevision: 2,
+            } });
+        }
+        const projection = fixtureProviderProjection(connectionId, [modelId], application);
+        if (refusal === 'projection_not_current') projection.groups[0]!.sourceRevision = 'source-revision-2';
+        const result = await fixture.open({
+            resource, modelId, sessionId: session.id, authentication: TEST_AUTHENTICATION,
+            readProviderProjection: async ({ custodianAccountId }) => {
+                expect(custodianAccountId).toBe(fixture.custodian.id);
+                if (refusal === 'provider_catalog_unavailable') throw new Error('RPC transport unavailable');
+                return projection;
+            },
         });
-        await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'after-revocation' }))
-            .resolves.toMatchObject({ ok: false });
+        if (refusal) {
+            expect(result).toMatchObject({ ok: false, reasonCode: 'resource_unavailable', failureCause: {
+                phase: 'providers.team_credential.broker_admission', errorCode: refusal,
+            } });
+        } else {
+            expect(result).toMatchObject({ ok: true, authority: { payload: {
+                application, initiator: { accountId: fixture.requester.id }, target: { custodianAccountId: fixture.custodian.id },
+            } } });
+        }
     });
 
     it.each(['account', 'terminal'] as const)('ends broker authority when its exact %s credential is revoked', async kind => {
@@ -1238,10 +2244,10 @@ describe('Team credential Provider broker admission', () => {
         const resource = await fixture.createResource(`connection-credential-${kind}`);
         const session = await fixture.createSession();
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
-        const token = await auth.createToken(fixture.requester.id, undefined, {
+        const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" },
             kind, authority: kind === 'account' ? 'present_user' : 'account_automation',
         });
-        const custodianToken = await auth.createToken(fixture.custodian.id, undefined, {
+        const custodianToken = await auth.createToken(fixture.custodian.id, undefined, { signIn: { none: "readiness" },
             kind: 'terminal', authority: 'account_automation',
         });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
@@ -1257,20 +2263,41 @@ describe('Team credential Provider broker admission', () => {
         ] }) });
         registerTeamCredentialProviderBrokerRoutes(app);
         try {
-            const response = await app.inject({ method: 'POST', url: '/v1/teams/credential-resources/broker/open',
-                headers: { authorization: `Bearer ${token}` }, payload: {
-                    v: 1, resourceId: resource.id, expectedResourceRevision: resource.revision,
-                    modelId: 'model-1', sourceRevision: 'source-revision-1', initiatorMachineId: fixture.worker.id,
-                    consumer: { kind: 'session', sessionId: session.id }, application: FIXTURE_APPLICATION,
-                } });
+            const openRequest = {
+                v: 1, resourceId: resource.id, expectedResourceRevision: resource.revision,
+                modelId: 'model-1', sourceRevision: 'source-revision-1', initiatorMachineId: fixture.worker.id,
+                consumer: { kind: 'session', sessionId: session.id }, application: FIXTURE_APPLICATION,
+            } as const;
+            const open = (actorToken: string, payload: typeof openRequest & { refreshAuthority?: SignedProviderBrokerModelRouteGrantV1 }) =>
+                app.inject({ method: 'POST', url: '/v1/teams/credential-resources/broker/open',
+                    headers: { authorization: `Bearer ${actorToken}` }, payload });
+            const response = await open(token, openRequest);
             expect(response.statusCode).toBe(200);
             const opened = response.json<Awaited<ReturnType<typeof fixture.open>>>();
             if (!opened.ok) throw new Error(`expected credential-bound open: ${opened.reasonCode}`);
+            await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+                actorAccountId: fixture.custodian.id,
+                input: { resourceId: resource.id, expectedRevision: resource.revision,
+                    allMembersAllowedRoutes: ['brokered'], groupGrants: [], memberGrants: [] },
+                authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            }))).resolves.toMatchObject({ ok: true });
+            const current = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+            expect(current.revision).toBeGreaterThan(resource.revision);
+            const refreshRequest = { ...openRequest, refreshAuthority: opened.authority };
+            const wrongRequester = await open(custodianToken, refreshRequest);
+            expect(wrongRequester.json()).toEqual({ ok: false, reasonCode: 'invalid_request' });
+            const refreshedResponse = await open(token, refreshRequest);
+            expect(refreshedResponse.statusCode).toBe(200);
+            const refreshed = refreshedResponse.json<Awaited<ReturnType<typeof fixture.open>>>();
+            if (!refreshed.ok) throw new Error(`expected refreshed credential-bound open: ${refreshed.reasonCode}`);
+            expect(refreshed.authority.payload).toMatchObject({ initiator: { accountId: fixture.requester.id },
+                target: { custodianAccountId: fixture.custodian.id }, consumer: openRequest.consumer });
+            expect(refreshed.authority.payload.brokerPlacementFingerprint).not.toBe(opened.authority.payload.brokerPlacementFingerprint);
             const admit = async (requestId: string) => {
                 const result = await app.inject({
                     method: 'POST', url: '/v1/teams/credential-resources/broker/admit',
                     headers: { authorization: `Bearer ${custodianToken}` }, payload: {
-                        v: 1, authority: opened.authority, expectedResourceRevision: resource.revision,
+                        v: 1, authority: refreshed.authority, expectedResourceRevision: current.revision,
                         sourceMemberKey: providerSourceMemberKey(`connection-credential-${kind}`, 'apiKey'),
                         requestId, requestFacts: {
                             generation: false, routeKind: 'openai_responses', modelId: 'model-1', reasoningEffort: null,
@@ -1287,7 +2314,7 @@ describe('Team credential Provider broker admission', () => {
             expect(usageBefore).toBe(1);
             await expect(admit('after-revoke'))
                 .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
-            await expect(fixture.catalog({ authority: opened.authority, resource }))
+            await expect(fixture.catalog({ authority: refreshed.authority, resource: current }))
                 .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
             expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(usageBefore);
         } finally {
@@ -1296,7 +2323,7 @@ describe('Team credential Provider broker admission', () => {
     });
 
     it.each(['machine-to-pool', 'pool-to-pool', 'pool-to-machine'] as const)(
-        'ends established Session and Run authority on resource relocation %s, not on policy or Pool-member edits',
+        'ends established Session and Run authority on resource relocation %s, not on presentation or Pool-member edits',
         async (relocation) => {
             const fixture = await createBrokerFixture(relocation);
             const pools = await Promise.all(['original', 'replacement'].map(name => db.machinePool.create({ data: {
@@ -1321,9 +2348,10 @@ describe('Team credential Provider broker admission', () => {
                 authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness: resolveRun });
             if (!sessionOpen.ok || !runOpen.ok) throw new Error('expected initial broker opens');
 
-            // Revisions and selection membership are not ongoing operation authority.
+            // Presentation and Pool membership do not change the admitted job.
+            // A resource revision change below does end that job.
             resource = await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
-                displayName: 'Updated policy presentation', revision: { increment: 1 },
+                displayName: 'Updated policy presentation',
             } });
             await db.machinePoolMember.deleteMany({ where: { poolId: pools[0].id } });
             await expect(fixture.admit({ authority: sessionOpen.authority, resource, requestId: 'same-placement' }))
@@ -1332,8 +2360,8 @@ describe('Team credential Provider broker admission', () => {
                 refreshAuthority: sessionOpen.authority })).resolves.toMatchObject({ ok: true });
             await expect(fixture.admit({ authority: runOpen.authority, resource, requestId: 'same-placement-run',
                 resolveExecutionRunCurrentness: resolveRun })).resolves.toMatchObject({ ok: true });
-            await expect(fixture.catalog({ authority: runOpen.authority, resource,
-                resolveExecutionRunCurrentness: resolveRun })).resolves.toMatchObject({ ok: true });
+            await expect(fixture.catalog({ authority: runOpen.authority, resource }))
+                .resolves.toMatchObject({ ok: true });
             await expect(fixture.open({ resource, consumer: runOpen.authority.payload.consumer,
                 authentication: TEST_AUTHENTICATION, refreshAuthority: runOpen.authority,
                 resolveExecutionRunCurrentness: resolveRun })).resolves.toMatchObject({ ok: true });
@@ -1345,19 +2373,27 @@ describe('Team credential Provider broker admission', () => {
             } });
             const usageBefore = await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } });
             await expect(fixture.admit({ authority: sessionOpen.authority, resource, requestId: 'relocated-session' }))
-                .resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
+                .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
             await expect(fixture.admit({ authority: runOpen.authority, resource, requestId: 'relocated-run',
-                resolveExecutionRunCurrentness: resolveRun })).resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
+                resolveExecutionRunCurrentness: resolveRun })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
             await expect(fixture.catalog({ authority: sessionOpen.authority, resource }))
-                .resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
-            await expect(fixture.catalog({ authority: runOpen.authority, resource,
-                resolveExecutionRunCurrentness: resolveRun })).resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
-            await expect(fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION,
-                refreshAuthority: sessionOpen.authority })).resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
-            await expect(fixture.open({ resource, consumer: runOpen.authority.payload.consumer,
-                authentication: TEST_AUTHENTICATION, refreshAuthority: runOpen.authority,
-                resolveExecutionRunCurrentness: resolveRun })).resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
+                .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+            await expect(fixture.catalog({ authority: runOpen.authority, resource }))
+                .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
             expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(usageBefore);
+            // The relocated job is over; its next refresh is decided by the open
+            // admission at the current placement, never renewed in place.
+            const relocatedSession = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION,
+                refreshAuthority: sessionOpen.authority });
+            expect(relocatedSession).toMatchObject({ ok: true });
+            expect(relocatedSession.ok && relocatedSession.authority.payload.brokerPlacementFingerprint)
+                .not.toBe(sessionOpen.authority.payload.brokerPlacementFingerprint);
+            const relocatedRun = await fixture.open({ resource, consumer: runOpen.authority.payload.consumer,
+                authentication: TEST_AUTHENTICATION, refreshAuthority: runOpen.authority,
+                resolveExecutionRunCurrentness: resolveRun });
+            expect(relocatedRun).toMatchObject({ ok: true });
+            expect(relocatedRun.ok && relocatedRun.authority.payload.brokerPlacementFingerprint)
+                .not.toBe(runOpen.authority.payload.brokerPlacementFingerprint);
             await expect(fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
                 .resolves.toMatchObject({ ok: true });
         },
@@ -1487,7 +2523,11 @@ describe('Team credential Provider broker admission', () => {
             consumer: { kind: 'session' as const, sessionId: session.id },
             application: canonicalApplication,
         };
-        const tryOpen = (request: ProviderBrokerOpenRequestV1, response: unknown) => openTeamCredentialProviderBroker({
+        const tryOpen = (
+            request: ProviderBrokerOpenRequestV1,
+            response: unknown,
+            resolveExecutionRunCurrentness?: OpenInput['resolveExecutionRunCurrentness'],
+        ) => openTeamCredentialProviderBroker({
             actorAccountId: requester.id,
             authentication: { env: process.env, authority: 'present_user', authenticationEvidence: [] },
             request,
@@ -1498,6 +2538,7 @@ describe('Team credential Provider broker admission', () => {
             // Deliberately invalid: any path that reaches signing fails the test.
             signingKey: { keyId: 'must-not-sign', secretKey: new Uint8Array() },
             readProviderProjection: async () => response,
+            ...(resolveExecutionRunCurrentness ? { resolveExecutionRunCurrentness } : {}),
         });
         const connectedServiceSlot = {
             kind: 'connected_service_purpose' as const,
@@ -1562,10 +2603,14 @@ describe('Team credential Provider broker admission', () => {
             consumer: { kind: 'execution_run', executionRunId: 'run-without-home-authority' },
         }, projection())).resolves.toEqual({ ok: false, reasonCode: 'execution_run_authority_unavailable' });
         await expect(tryOpen({ ...openRequest, expectedResourceRevision: resource.revision + 1 }, projection())).resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
-        await expect(tryOpen({ ...openRequest, modelId: 'forged' }, projection())).resolves.toEqual({ ok: false, reasonCode: 'resource_unavailable' });
-        await expect(tryOpen({ ...openRequest, sourceRevision: 'forged' }, projection())).resolves.toEqual({ ok: false, reasonCode: 'resource_unavailable' });
-        await expect(tryOpen({ ...openRequest, application: { ...canonicalApplication, endpointTemplateId: 'forged' } }, projection())).resolves.toEqual({ ok: false, reasonCode: 'resource_unavailable' });
-        await expect(tryOpen(openRequest, projection(true))).resolves.toEqual({ ok: false, reasonCode: 'resource_unavailable' });
+        const unavailable = (errorCode: string) => ({
+            ok: false, reasonCode: 'resource_unavailable', failureCause: { errorCode },
+        });
+        await expect(tryOpen({ ...openRequest, modelId: 'forged' }, projection())).resolves.toMatchObject(unavailable('projection_not_current'));
+        await expect(tryOpen({ ...openRequest, sourceRevision: 'forged' }, projection())).resolves.toMatchObject(unavailable('projection_not_current'));
+        await expect(tryOpen({ ...openRequest, application: { ...canonicalApplication, endpointTemplateId: 'forged' } }, projection()))
+            .resolves.toMatchObject(unavailable('application_unavailable'));
+        await expect(tryOpen(openRequest, projection(true))).resolves.toMatchObject(unavailable('provider_catalog_unavailable'));
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(0);
 
         const currentnessSigningKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
@@ -1588,20 +2633,26 @@ describe('Team credential Provider broker admission', () => {
         expect(inactiveProjectionReads).toBe(0);
 
         await db.session.update({ where: { id: session.id }, data: { active: true } });
+        // Placement is decided once. A broker that drops after it was placed
+        // fails the tunnel dial visibly; the next open places again.
         let brokerConnectedAtFinalObservation = true;
+        let presenceReads = 0;
         await expect(openTeamCredentialProviderBroker({
             actorAccountId: requester.id,
             authentication: TEST_AUTHENTICATION,
             request: openRequest,
             initiatorPresence: { state: 'known', machineIds: new Set([worker.id]) },
             brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
-            readCurrentPresence: async () => ({
-                initiatorPresence: { state: 'known', machineIds: new Set([worker.id]) },
-                brokerPresence: {
-                    state: 'known',
-                    machineIds: new Set(brokerConnectedAtFinalObservation ? [broker.id] : []),
-                },
-            }),
+            readCurrentPresence: async () => {
+                presenceReads += 1;
+                return {
+                    initiatorPresence: { state: 'known', machineIds: new Set([worker.id]) },
+                    brokerPresence: {
+                        state: 'known',
+                        machineIds: new Set(brokerConnectedAtFinalObservation ? [broker.id] : []),
+                    },
+                };
+            },
             nowMs: 1,
             grantId: crypto.randomUUID(),
             signingKey: { keyId: 'currentness-home', secretKey: currentnessSigningKey.secretKey },
@@ -1609,7 +2660,8 @@ describe('Team credential Provider broker admission', () => {
                 brokerConnectedAtFinalObservation = false;
                 return projection();
             },
-        })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        })).resolves.toMatchObject({ ok: true, target: { brokerMachineId: broker.id } });
+        expect(presenceReads).toBe(1);
 
         const detachedSigningKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30));
         await db.session.update({ where: { id: session.id }, data: { active: false } });
@@ -1653,29 +2705,43 @@ describe('Team credential Provider broker admission', () => {
             authenticatedBrokerAccountId: custodian.id,
             authority: detachedOpen.authority,
             expectedResourceRevision: resource.revision,
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === detachedOpen.authority.payload.grantId,
-            resolveExecutionRunCurrentness: resolveDetachedRun,
         })).resolves.toEqual({ ok: true });
         const authorizeDetachedCatalog = () => authorizeTeamCredentialProviderModelCatalog({
             authenticatedBrokerAccountId: custodian.id,
             authority: detachedOpen.authority,
             expectedResourceRevision: resource.revision,
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === detachedOpen.authority.payload.grantId,
-            resolveExecutionRunCurrentness: resolveDetachedRun,
         });
         await db.machine.update({ where: { id: worker.id }, data: { revokedAt: new Date(1) } });
-        await expect(authorizeDetachedCatalog()).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(authorizeDetachedCatalog()).resolves.toEqual({ ok: true });
+        await expect(tryOpen({ ...openRequest, consumer: detachedOpen.authority.payload.consumer }, projection(), resolveDetachedRun))
+            .resolves.toMatchObject({ ok: false, reasonCode: 'broker_unavailable',
+                failureCause: { errorCode: 'initiator_endpoint_missing' },
+            });
         await db.machine.update({ where: { id: worker.id }, data: { revokedAt: null } });
+        // Raw drift does not perform withdrawal: the real membership writer's
+        // revision invalidation is covered by the suspension cases below.
         await db.teamMembership.update({ where: { id: requesterMembership.id }, data: { status: 'suspended' } });
-        await expect(authorizeDetachedCatalog()).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(authorizeDetachedCatalog()).resolves.toEqual({ ok: true });
+        await expect(tryOpen({ ...openRequest, consumer: detachedOpen.authority.payload.consumer }, projection(), resolveDetachedRun))
+            .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
         await db.teamMembership.update({ where: { id: requesterMembership.id }, data: { status: 'active' } });
         await db.teamCredentialResource.update({
             where: { id: resource.id },
             data: { sessionUsePolicy: 'team_context_required' },
         });
-        await expect(authorizeDetachedCatalog()).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(authorizeDetachedCatalog()).resolves.toEqual({ ok: true });
+        const openWithRestrictedPolicy = () =>
+            tryOpen({ ...openRequest, consumer: detachedOpen.authority.payload.consumer }, projection(), resolveDetachedRun);
+        await expect(openWithRestrictedPolicy()).resolves.toEqual({
+            ok: false, reasonCode: 'resource_forbidden',
+            failureCause: { phase: 'providers.team_credential.session_use_policy', errorClass: 'Error',
+                errorCode: 'team_context_required', httpStatus: null },
+        });
+        await db.teamMembership.update({ where: { id: requesterMembership.id }, data: { status: 'suspended' } });
+        await expect(openWithRestrictedPolicy()).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await db.teamMembership.update({ where: { id: requesterMembership.id }, data: { status: 'active' } });
         await db.teamCredentialResource.update({
             where: { id: resource.id },
             data: { sessionUsePolicy: 'personal_allowed' },
@@ -1697,7 +2763,6 @@ describe('Team credential Provider broker admission', () => {
             authenticatedBrokerAccountId: custodian.id,
             request: detachedRequest('detached-catalog-request', false),
             observedAt: new Date('2026-09-09T09:26:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === detachedOpen.authority.payload.grantId,
             resolveExecutionRunCurrentness: resolveDetachedRun,
         })).resolves.toMatchObject({
@@ -1707,19 +2772,37 @@ describe('Team credential Provider broker admission', () => {
             // private broker exactly as it is on the external path.
             usageEventId: expect.any(String),
         });
-        await expect(admitTeamCredentialProviderBrokerRequest({
-            authenticatedBrokerAccountId: custodian.id,
-            request: detachedRequest('detached-idle-generation', true),
-            observedAt: new Date('2026-09-09T09:27:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
-            verifyAuthority: candidate => candidate.payload.grantId === detachedOpen.authority.payload.grantId,
-            resolveExecutionRunCurrentness: resolveDetachedRun,
-        })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        // Pino is the external diagnostic sink. The wire keeps one public code;
+        // the settled record names which Run currentness fact refused.
+        const detachedRefusalSink = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+        try {
+            await expect(admitTeamCredentialProviderBrokerRequest({
+                authenticatedBrokerAccountId: custodian.id,
+                request: detachedRequest('detached-idle-generation', true),
+                observedAt: new Date('2026-09-09T09:27:00.000Z'),
+                verifyAuthority: candidate => candidate.payload.grantId === detachedOpen.authority.payload.grantId,
+                resolveExecutionRunCurrentness: resolveDetachedRun,
+            })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+            await expect(admitTeamCredentialProviderBrokerRequest({
+                authenticatedBrokerAccountId: custodian.id,
+                request: detachedRequest('detached-retired-occurrence', false),
+                observedAt: new Date('2026-09-09T09:27:30.000Z'),
+                verifyAuthority: candidate => candidate.payload.grantId === detachedOpen.authority.payload.grantId,
+                resolveExecutionRunCurrentness: async () => ({ ...await resolveDetachedRun(), occurrenceId: 'detached-occurrence-replaced' }),
+            })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+            expect(detachedRefusalSink.mock.calls).toEqual([
+                [{ module: 'provider-broker-admission', operation: 'request',
+                    reasonCode: 'operation_not_current', refusalReason: 'execution_run_turn_not_active' }],
+                [{ module: 'provider-broker-admission', operation: 'request',
+                    reasonCode: 'operation_not_current', refusalReason: 'execution_run_occurrence_mismatch' }],
+            ]);
+        } finally {
+            detachedRefusalSink.mockRestore();
+        }
         await expect(admitTeamCredentialProviderBrokerRequest({
             authenticatedBrokerAccountId: custodian.id,
             request: detachedRequest('detached-active-generation', true),
             observedAt: new Date('2026-09-09T09:28:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === detachedOpen.authority.payload.grantId,
             resolveExecutionRunCurrentness: async () => ({
                 ...await resolveDetachedRun(),
@@ -1804,11 +2887,7 @@ describe('Team credential Provider broker admission', () => {
             authenticatedBrokerAccountId: custodian.id,
             authority: runOpen.authority,
             expectedResourceRevision: resource.revision,
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === runOpen.authority.payload.grantId,
-            resolveExecutionRunCurrentness: async ({ expectedOccurrenceId }) => expectedOccurrenceId === 'occurrence-current'
-                ? { ok: true, parentSessionId: session.id, occurrenceId: expectedOccurrenceId, intent: 'agent', runtimeState: 'idle', teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: 'brokered' as const } }
-                : { ok: false, reasonCode: 'operation_not_current' },
         })).resolves.toEqual({ ok: true });
         const runRequest: ProviderBrokerRequestAdmissionV1 = {
             v: 1,
@@ -1827,7 +2906,6 @@ describe('Team credential Provider broker admission', () => {
             authenticatedBrokerAccountId: custodian.id,
             request: runRequest,
             observedAt: new Date('2026-09-09T09:29:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === runOpen.authority.payload.grantId,
             resolveExecutionRunCurrentness: async () => ({
                 ok: true,
@@ -1849,7 +2927,6 @@ describe('Team credential Provider broker admission', () => {
             authenticatedBrokerAccountId: custodian.id,
             request: runRequest,
             observedAt: new Date('2026-09-09T09:30:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === runOpen.authority.payload.grantId,
             resolveExecutionRunCurrentness: async ({ expectedOccurrenceId }) => {
                 announceAdmissionCurrentness();
@@ -1902,56 +2979,22 @@ describe('Team credential Provider broker admission', () => {
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(1);
         await db.usageEvent.deleteMany({ where: { teamCredentialResourceId: resource.id } });
 
-        let announceDisconnectCurrentness!: () => void;
-        let releaseDisconnectCurrentness!: () => void;
-        const disconnectCurrentnessStarted = new Promise<void>(resolve => { announceDisconnectCurrentness = resolve; });
-        const disconnectCurrentnessReleased = new Promise<void>(resolve => { releaseDisconnectCurrentness = resolve; });
-        const disconnectedRequestId = 'run-request-broker-disconnected';
-        const disconnectedAdmission = admitTeamCredentialProviderBrokerRequest({
-            authenticatedBrokerAccountId: custodian.id,
-            request: { ...runRequest, requestId: disconnectedRequestId },
-            observedAt: new Date('2026-09-09T09:31:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
-            readCurrentBrokerPresence: async () => ({ state: 'known', machineIds: new Set() }),
-            verifyAuthority: candidate => candidate.payload.grantId === runOpen.authority.payload.grantId,
-            resolveExecutionRunCurrentness: async ({ expectedOccurrenceId }) => {
-                announceDisconnectCurrentness();
-                await disconnectCurrentnessReleased;
-                return expectedOccurrenceId === 'occurrence-current'
-                    ? { ok: true, parentSessionId: session.id, occurrenceId: expectedOccurrenceId, intent: 'agent', runtimeState: 'active_turn', teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: 'brokered' as const } }
-                    : { ok: false, reasonCode: 'operation_not_current' };
-            },
-        });
-        await disconnectCurrentnessStarted;
-        expect(await db.usageEvent.count({ where: { externalKey: disconnectedRequestId } })).toBe(0);
-        releaseDisconnectCurrentness();
-        await expect(disconnectedAdmission).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
-        expect(await db.usageEvent.count({ where: { externalKey: disconnectedRequestId } })).toBe(0);
+        // Request admission reads no broker presence (the admitted job's broker
+        // is the caller), so a disconnected-broker refusal has no request leg.
 
-        const authority: SignedProviderBrokerRouteGrantV1 = {
-            payload: {
-                v: 1,
-                grantId: 'grant-1',
-                aud: 'happier-provider-broker-route-v1',
-                issuedAt: 1,
-                expiresAt: 2,
-                teamId: team.id,
-                resourceId: resource.id,
-                sourceRevision: 'source-revision-1',
-                brokerPlacementFingerprint: resolveTeamCredentialBrokerPlacementFingerprint(resource)!,
-                initiatorTokenEpoch: requester.tokenEpoch,
-                initiator: { accountId: requester.id, machineId: worker.id, endpointId: workerEndpointId },
-                target: { custodianAccountId: custodian.id, machineId: broker.id, endpointId: brokerEndpointId },
-                consumer: { kind: 'session', sessionId: session.id },
-                application: {
-                    agentTargetKey: 'codex',
-                    implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
-                    endpointTemplateId: 'openai-responses',
-                    protocol: 'openai-responses',
-                },
-            },
-            signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) },
-        };
+        const opened = await openTeamCredentialProviderBroker({
+            actorAccountId: requester.id,
+            authentication: TEST_AUTHENTICATION,
+            request: openRequest,
+            initiatorPresence: { state: 'known', machineIds: new Set([worker.id]) },
+            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
+            nowMs: 1,
+            grantId: 'grant-1',
+            signingKey: { keyId: 'currentness-home', secretKey: currentnessSigningKey.secretKey },
+            readProviderProjection: async () => projection(),
+        });
+        if (!opened.ok) throw new Error(`expected Session broker open: ${opened.reasonCode}`);
+        const authority = opened.authority;
         const request: ProviderBrokerRequestAdmissionV1 = {
             v: 1,
             authority,
@@ -1969,7 +3012,6 @@ describe('Team credential Provider broker admission', () => {
             authenticatedBrokerAccountId: custodian.id,
             request,
             observedAt: new Date('2026-09-09T10:00:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
         });
 
@@ -1977,7 +3019,6 @@ describe('Team credential Provider broker admission', () => {
             authenticatedBrokerAccountId: custodian.id,
             authority,
             expectedResourceRevision: resource.revision,
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
         })).resolves.toEqual({ ok: true });
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(0);
@@ -2004,16 +3045,9 @@ describe('Team credential Provider broker admission', () => {
             authenticatedBrokerAccountId: custodian.id,
             authority,
             expectedResourceRevision: resource.revision,
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
-        })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
-        await expect(admitTeamCredentialProviderBrokerRequest({
-            authenticatedBrokerAccountId: custodian.id,
-            request: { ...request, requestId: 'request-connected-service-slot-substitution' },
-            observedAt: new Date('2026-09-09T09:58:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
-            verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
-        })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        })).resolves.toEqual({ ok: true });
+        await expect(tryOpen(openRequest, projection())).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(0);
         await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
             sessionId: session.id,
@@ -2038,7 +3072,6 @@ describe('Team credential Provider broker admission', () => {
                 authenticatedBrokerAccountId: custodian.id,
                 request: { ...request, requestId, requestFacts },
                 observedAt: new Date('2026-09-09T09:59:00.000Z'),
-                brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
                 verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
             })).resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
         }
@@ -2071,7 +3104,6 @@ describe('Team credential Provider broker admission', () => {
             // A prior admission in the same millisecond is still recorded
             // usage; timestamp equality cannot create a second allowance.
             observedAt: new Date('2026-09-09T10:00:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
         })).resolves.toMatchObject({ ok: false, reasonCode: 'team_credential_usage_limit' });
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(1);
@@ -2085,13 +3117,14 @@ describe('Team credential Provider broker admission', () => {
                 operationProtocolCapabilitiesRevision: { increment: 1 },
             },
         });
-        await expect(admitTeamCredentialProviderBrokerRequest({
+        // The transport authenticates the endpoint on every new stream;
+        // a catalog read does not re-read the Machine endpoint.
+        await expect(authorizeTeamCredentialProviderModelCatalog({
             authenticatedBrokerAccountId: custodian.id,
-            request: { ...request, requestId: 'request-worker-endpoint-rotated' },
-            observedAt: new Date('2026-09-09T10:00:30.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
+            authority,
+            expectedResourceRevision: resource.revision,
             verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
-        })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        })).resolves.toEqual({ ok: true });
         await db.machine.update({
             where: { id: worker.id },
             data: {
@@ -2106,8 +3139,8 @@ describe('Team credential Provider broker admission', () => {
         // "re-qualifies the credential that opened an operation on every
         // request" below, which uses the real Team policy and factor owners.
 
-        // Clearing the Session's selection through the canonical writer ends
-        // the operation on its next request.
+        // Clearing the selection affects the next admission. The in-progress
+        // turn witness and admitted catalog remain active.
         const selectProviderModel = async (resourceId: string | null, expectedResourceRevision: number) =>
             await inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
                 sessionId: session.id,
@@ -2125,7 +3158,13 @@ describe('Team credential Provider broker admission', () => {
                 authentication: TEST_AUTHENTICATION,
             }));
         await expect(selectProviderModel(null, resource.revision)).resolves.toEqual({ ok: true });
-        await expect(admit()).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(authorizeTeamCredentialProviderModelCatalog({
+            authenticatedBrokerAccountId: custodian.id,
+            authority,
+            expectedResourceRevision: resource.revision,
+            verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
+        })).resolves.toEqual({ ok: true });
+        await expect(tryOpen(openRequest, projection())).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(1);
         await expect(db.sessionTurn.findUniqueOrThrow({
             where: { sessionId_turnId: { sessionId: session.id, turnId: 'turn-1' } },
@@ -2146,7 +3185,7 @@ describe('Team credential Provider broker admission', () => {
         // policy edit made by the real resource owner".
     });
 
-    it('rechecks the exact Session-use policy on every broker request', async () => {
+    it('decides Session-use policy at admission and preserves the admitted job when Session context changes', async () => {
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: `Broker session policy ${crypto.randomUUID()}` } });
@@ -2180,7 +3219,7 @@ describe('Team credential Provider broker admission', () => {
                 v: 1,
                 kind: 'provider_connection',
                 connectionId: 'connection-policy',
-                connectionSecurityFingerprint: 'connection-security:v1:policy',
+                connectionSecurityFingerprint: 'connection-security:v1:connection-policy',
                 credentialSlotId: 'apiKey',
             }),
             brokerMachineId: broker.id,
@@ -2227,31 +3266,25 @@ describe('Team credential Provider broker admission', () => {
                 observedAt: 1,
             },
         })).resolves.toMatchObject({ ok: true, didApply: true });
-        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: null } });
-        const authority: SignedProviderBrokerRouteGrantV1 = {
-            payload: {
-                v: 1,
-                grantId: `grant-policy-${requester.id}`,
-                aud: 'happier-provider-broker-route-v1',
-                issuedAt: 1,
-                expiresAt: 2,
-                teamId: team.id,
-                resourceId: resource.id,
-                sourceRevision: 'source-revision-1',
-                brokerPlacementFingerprint: resolveTeamCredentialBrokerPlacementFingerprint(resource)!,
-                initiatorTokenEpoch: requester.tokenEpoch,
-                initiator: { accountId: requester.id, machineId: worker.id, endpointId: workerEndpointId },
-                target: { custodianAccountId: custodian.id, machineId: broker.id, endpointId: brokerEndpointId },
-                consumer: { kind: 'session', sessionId: session.id },
-                application: {
-                    agentTargetKey: 'codex',
-                    implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
-                    endpointTemplateId: 'openai-responses',
-                    protocol: 'openai-responses',
-                },
+        const open = () => openTeamCredentialProviderBroker({
+            actorAccountId: requester.id,
+            authentication: TEST_AUTHENTICATION,
+            request: {
+                v: 1, resourceId: resource.id, expectedResourceRevision: resource.revision,
+                sourceRevision: 'source-revision-1', modelId: 'model-1', initiatorMachineId: worker.id,
+                consumer: { kind: 'session', sessionId: session.id }, application: FIXTURE_APPLICATION,
             },
-            signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) },
-        };
+            initiatorPresence: { state: 'known', machineIds: new Set([worker.id]) },
+            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
+            nowMs: 1,
+            grantId: crypto.randomUUID(),
+            signingKey: { keyId: 'fixture-home', secretKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43)).secretKey },
+            readProviderProjection: async () => fixtureProviderProjection('connection-policy'),
+        });
+        const opened = await open();
+        if (!opened.ok) throw new Error(`expected Team-context broker open: ${opened.reasonCode}`);
+        const authority = opened.authority;
+        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: null } });
         const request: ProviderBrokerRequestAdmissionV1 = {
             v: 1,
             authority,
@@ -2260,27 +3293,28 @@ describe('Team credential Provider broker admission', () => {
             requestId: `request-policy-${requester.id}`,
             requestFacts: { generation: false, routeKind: 'openai_responses', modelId: 'model-1', reasoningEffort: null },
         };
-        // The Session binding witness exists and entitlement passes, but the
-        // live Session no longer carries the required Team context.
-        await expect(admitTeamCredentialProviderBrokerRequest({
+        // Context policy belongs to admission. Catalog and request reads only
+        // decide whether the previously admitted job is still active.
+        const catalog = () => authorizeTeamCredentialProviderModelCatalog({
             authenticatedBrokerAccountId: custodian.id,
-            request,
-            observedAt: new Date('2026-09-09T11:00:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
+            authority,
+            expectedResourceRevision: resource.revision,
             verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
-        })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
-        // Restoring the required Team context re-admits the same witness.
-        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: team.id } });
+        });
+        await expect(catalog()).resolves.toEqual({ ok: true });
+        await expect(open()).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
         await expect(admitTeamCredentialProviderBrokerRequest({
             authenticatedBrokerAccountId: custodian.id,
             request,
             observedAt: new Date('2026-09-09T11:00:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
         })).resolves.toMatchObject({ ok: true, resourceId: resource.id });
+        // Restoring Team context admits a fresh job again.
+        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: team.id } });
+        await expect(open()).resolves.toMatchObject({ ok: true });
     });
 
-    it('keeps an established Session operation usable across a harmless policy edit made by the real resource owner', async () => {
+    it('ends an admitted Session job when the resource owner advances its revision', async () => {
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: `Broker policy edit ${crypto.randomUUID()}` } });
@@ -2356,9 +3390,8 @@ describe('Team credential Provider broker admission', () => {
             }],
             authentication: TEST_AUTHENTICATION,
         }))).resolves.toEqual({ ok: true });
-        // The signed claim comes from a real broker open against the resource
-        // as it was. It names the operation, never the mutable revision
-        // (`04-private-iroh-broker-transport.md:272`).
+        // The signed claim comes from a real broker open and binds the resource
+        // revision inside its opaque job fingerprint.
         const opened = await openTeamCredentialProviderBroker({
             actorAccountId: requester.id,
             authentication: TEST_AUTHENTICATION,
@@ -2397,16 +3430,13 @@ describe('Team credential Provider broker admission', () => {
             authenticatedBrokerAccountId: custodian.id,
             request,
             observedAt: new Date('2026-09-09T11:00:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
         });
         await expect(admit(requestAt(resource.revision, `request-revision-1-${requester.id}`)))
             .resolves.toMatchObject({ ok: true, resourceId: resource.id });
-        // The custodian (a Team owner) tightens the Session-use policy to the
-        // Team context this Session already has — an authority edit that
-        // advances the revision but still allows this use. Nothing about the
-        // operation's identity changed, and no production writer advances the
-        // Session's witness: the edit goes through the real resource owner only.
+        // The custodian tightens the Session-use policy through the resource
+        // owner. Its revision change ends the existing job even if the new
+        // policy would permit this Session to re-admit.
         const edited = await inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id,
             authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
@@ -2419,7 +3449,7 @@ describe('Team credential Provider broker admission', () => {
         if (!edited.ok) throw new Error(`expected the policy edit to apply: ${edited.error}`);
         expect(edited.revision).toBe(resource.revision + 1);
         await expect(admit(requestAt(edited.revision, `request-revision-2-${requester.id}`)))
-            .resolves.toMatchObject({ ok: true, resourceId: resource.id });
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
         // The same Session still passes its per-turn witness check at the
         // canonical Session admission, without re-selecting the resource.
         await expect(inTx(tx => admitSessionTeamCredentialBindingInTx(tx, {
@@ -2429,28 +3459,31 @@ describe('Team credential Provider broker admission', () => {
             deliveryMode: 'brokered',
             authentication: TEST_AUTHENTICATION,
         }))).resolves.toMatchObject({ ok: true, binding: { resourceRevision: edited.revision } });
-        // The request still has to present the resource as it is now.
+        // Presenting the old revision cannot revive the admitted job.
         await expect(admit(requestAt(resource.revision, `request-revision-3-${requester.id}`)))
-            .resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
-        // A credential-identity change is still an end of this claim.
-        await expect(admit({
-            ...requestAt(edited.revision, `request-revision-4-${requester.id}`),
-            sourceMemberKey: providerSourceMemberKey('connection-revision', 'other-slot'),
-        })).resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        // A credential-identity change is decided by the broker's source owner
+        // (it forwards only under the member it selected and acquired) and by
+        // the next acquisition, not by a per-request Home source read.
         // So is losing access, removed through the real audience owner.
         await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
             actorAccountId: custodian.id,
             input: {
                 resourceId: resource.id,
                 expectedRevision: edited.revision,
-                allMembersDeliveryMode: null,
+                allMembersAllowedRoutes: null,
                 groupGrants: [],
                 memberGrants: [],
             },
             authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
         }))).resolves.toMatchObject({ ok: true });
-        await expect(admit(requestAt(edited.revision, `request-revision-5-${requester.id}`)))
-            .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        // The audience writer advances the resource revision again.
+        await expect(authorizeTeamCredentialProviderModelCatalog({
+            authenticatedBrokerAccountId: custodian.id,
+            authority,
+            expectedResourceRevision: edited.revision + 1,
+            verifyAuthority: candidate => candidate.payload.grantId === authority.payload.grantId,
+        })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
     });
 
     it('selects a source-eligible Pool member once and keeps that exact Machine authoritative after membership edits', async () => {
@@ -2756,7 +3789,6 @@ describe('Team credential Provider broker admission', () => {
                 },
             },
             observedAt: new Date(1),
-            brokerPresence: { state: 'known', machineIds: new Set([reviewedRunnerMachineId]) },
             verifyAuthority: candidate => candidate.payload.grantId === runnerOpen.authority.payload.grantId,
         });
         await expect(admitRunner('runner-current')).resolves.toMatchObject({ ok: true });
@@ -2864,7 +3896,7 @@ describe('Team credential Provider broker admission', () => {
             expect(slowOpen.target.brokerMachineId).toBe(slowExpectedMachineId);
             expect(slowOpen.authority.payload.executionRunOccurrenceId).toBe(`slow-occurrence-${slowExecutionRunId}`);
             expect({ slowCurrentnessCalls, slowEligibilityCalls, slowProjectionCalls }).toEqual({
-                slowCurrentnessCalls: 2,
+                slowCurrentnessCalls: 1,
                 slowEligibilityCalls: 1,
                 slowProjectionCalls: 1,
             });
@@ -2926,7 +3958,10 @@ describe('Team credential Provider broker admission', () => {
                 projectionRacePresence.delete(fallback.id);
                 return projection;
             },
-        })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        // Placement is decided once, before projection. A selected member that
+        // drops during projection fails the tunnel dial visibly; the next open
+        // places again.
+        })).resolves.toMatchObject({ ok: true, target: { brokerMachineId: fallback.id } });
 
         let announceEndpointProjection!: () => void;
         let releaseEndpointProjection!: () => void;
@@ -2960,7 +3995,10 @@ describe('Team credential Provider broker admission', () => {
             },
         });
         releaseEndpointProjection();
-        await expect(endpointRotationRace).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
+        // The grant names the endpoint placement chose; a rotation during
+        // projection is seen at the dial and the next open.
+        await expect(endpointRotationRace).resolves.toMatchObject({ ok: true,
+            target: { brokerMachineId: fallback.id, endpointId: fallbackEndpointId } });
         await db.machine.update({
             where: { id: fallback.id },
             data: {
@@ -3004,7 +4042,7 @@ describe('Team credential Provider broker admission', () => {
             data: { revision: resource.revision },
         });
 
-        const opened = await openTeamCredentialProviderBroker({
+        const opened = await observeAdmission(() => openTeamCredentialProviderBroker({
             actorAccountId: requester.id,
             authentication: { env: process.env, authority: 'present_user', authenticationEvidence: [] },
             request,
@@ -3024,7 +4062,7 @@ describe('Team credential Provider broker admission', () => {
                 expect(input.brokerMachineId).toBe(fallback.id);
                 return projection;
             },
-        });
+        }), { account: 1, session: 1, transactions: 2 });
         if (!opened.ok) throw new Error(`expected Pool broker open: ${opened.reasonCode}`);
         expect(opened).toMatchObject({
             ok: true,
@@ -3061,7 +4099,6 @@ describe('Team credential Provider broker admission', () => {
             authenticatedBrokerAccountId: custodian.id,
             request: admissionRequest,
             observedAt: new Date('2026-09-11T10:00:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([fallback.id]) },
             verifyAuthority: candidate => candidate.payload.grantId === opened.authority.payload.grantId,
         })).resolves.toMatchObject({ ok: true, brokerMachineId: fallback.id });
 
@@ -3106,21 +4143,9 @@ describe('Team credential Provider broker admission', () => {
         })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
         await db.machine.update({ where: { id: fallback.id }, data: { revokedAt: null } });
 
-        // A materialized Runner keeps the selection its creator reviewed, while
-        // an established refresh must use the resource's current policy. Editing
-        // that policy cannot require a different activation selection revision.
+        // A materialized Runner keeps the exact Machine its creator reviewed
+        // while renewing the same admitted resource revision.
         await db.session.update({ where: { id: session.id }, data: { primaryTeamId: team.id } });
-        const policyEdit = await inTx(tx => updateTeamCredentialResourceInTx(tx, {
-            actorAccountId: custodian.id,
-            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
-            patch: {
-                resourceId: resource.id,
-                expectedRevision: resource.revision,
-                sessionUsePolicy: 'team_context_required',
-            },
-        }));
-        if (!policyEdit.ok) throw new Error(`expected Runner policy edit: ${policyEdit.error}`);
-        expect(policyEdit.revision).toBe(resource.revision + 1);
         const refreshRunner = (
             overrides: Partial<ProviderBrokerOpenRequestV1> = {},
             authority = runnerOpen.authority,
@@ -3158,39 +4183,56 @@ describe('Team credential Provider broker admission', () => {
         });
         const runnerRefreshed = await refreshRunner();
         expect(runnerRefreshed).toMatchObject({ ok: true, target: { brokerMachineId: reviewedRunnerMachineId } });
-        if (!runnerRefreshed.ok) throw new Error(`expected Runner policy refresh: ${runnerRefreshed.reasonCode}`);
+        if (!runnerRefreshed.ok) throw new Error(`expected Runner refresh: ${runnerRefreshed.reasonCode}`);
         expect(runnerRefreshed.authority.payload.grantId).not.toBe(runnerOpen.authority.payload.grantId);
         await expect(refreshRunner({}, runnerRefreshed.authority))
             .resolves.toMatchObject({ ok: true, target: { brokerMachineId: reviewedRunnerMachineId } });
         await expect(admitTeamCredentialProviderBrokerRequest({
             authenticatedBrokerAccountId: custodian.id,
             request: { ...admissionRequest, authority: runnerRefreshed.authority,
-                expectedResourceRevision: policyEdit.revision, requestId: crypto.randomUUID() },
+                expectedResourceRevision: resource.revision, requestId: crypto.randomUUID() },
             observedAt: new Date('2026-09-11T10:01:00.000Z'),
-            brokerPresence: { state: 'known', machineIds: new Set([reviewedRunnerMachineId]) },
             verifyAuthority: candidate => candidate.payload.grantId === runnerRefreshed.authority.payload.grantId,
         })).resolves.toMatchObject({ ok: true, brokerMachineId: reviewedRunnerMachineId });
-        // The retained request revision is still the reviewed activation CAS;
-        // replacing it with the latest policy revision cannot authorize a refresh.
-        await expect(refreshRunner({ expectedResourceRevision: policyEdit.revision }))
-            .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
-        await expect(refreshRunner({ refreshAuthority: undefined }))
-            .resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
-        await expect(refreshRunner({ modelId: 'forged-model' }))
+        await expect(refreshRunner({ modelId: 'forged-model', refreshAuthority: undefined }))
             .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
         await expect(refreshRunner({ sourceRevision: 'replaced-source' }))
             .resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
         await expect(refreshRunner({ application: { ...application, endpointTemplateId: 'other-endpoint' } }))
             .resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
-        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: null } });
-        await expect(refreshRunner()).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
-        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: team.id } });
         await db.machine.update({ where: { id: reviewedRunnerMachineId }, data: { revokedAt: new Date() } });
         await expect(refreshRunner()).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
         await db.machine.update({ where: { id: reviewedRunnerMachineId }, data: { revokedAt: null } });
         await db.account.update({ where: { id: requester.id }, data: { tokenEpoch: { increment: 1 } } });
         await expect(refreshRunner()).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
         await db.account.update({ where: { id: requester.id }, data: { tokenEpoch: requester.tokenEpoch } });
+
+        const policyEdit = await inTx(tx => updateTeamCredentialResourceInTx(tx, {
+            actorAccountId: custodian.id,
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            patch: {
+                resourceId: resource.id,
+                expectedRevision: resource.revision,
+                sessionUsePolicy: 'team_context_required',
+            },
+        }));
+        if (!policyEdit.ok) throw new Error(`expected Runner policy edit: ${policyEdit.error}`);
+        expect(policyEdit.revision).toBe(resource.revision + 1);
+        // The revision-moved job is never renewed; its refresh is decided by the
+        // Runner's open admission, which refuses the frozen selection's old revision.
+        await expect(refreshRunner()).resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
+        await expect(admitTeamCredentialProviderBrokerRequest({
+            authenticatedBrokerAccountId: custodian.id,
+            request: { ...admissionRequest, authority: runnerRefreshed.authority,
+                expectedResourceRevision: policyEdit.revision, requestId: crypto.randomUUID() },
+            observedAt: new Date('2026-09-11T10:01:00.000Z'),
+            verifyAuthority: candidate => candidate.payload.grantId === runnerRefreshed.authority.payload.grantId,
+        })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        // A new resource revision cannot replace the reviewed activation CAS.
+        await expect(refreshRunner({ expectedResourceRevision: policyEdit.revision }))
+            .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(refreshRunner({ refreshAuthority: undefined }))
+            .resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
 
         const beforeDeleteChange = await db.accountChange.findFirst({
             where: { accountId: requester.id, entityId: 'teams' },
@@ -3225,13 +4267,12 @@ describe('Team credential Provider broker admission', () => {
                 authenticatedBrokerAccountId: custodian.id,
                 request: { ...admissionRequest, requestId, expectedResourceRevision },
                 observedAt: new Date('2026-09-11T10:01:00.000Z'),
-                brokerPresence: { state: 'known', machineIds: new Set([fallback.id]) },
                 verifyAuthority: candidate => candidate.payload.grantId === opened.authority.payload.grantId,
             })).resolves.toEqual({ ok: false, reasonCode: 'broker_unavailable' });
         }
     });
 
-    it('re-qualifies the credential that opened an operation on every request, so revocation ends the next request on the existing stream', async () => {
+    it('keeps admitted broker jobs active across qualification drift while fresh opens and token revocation remain enforced', async () => {
         // The requester is a keyed Account, so it keeps a login route after it
         // removes its password through the real Account Security route below.
         const requesterSigning = tweetnacl.sign.keyPair();
@@ -3275,7 +4316,7 @@ describe('Team credential Provider broker admission', () => {
         } } });
         // The requester's password-authenticated credential, and the evidence
         // the Home verified on it.
-        const requesterToken = await auth.createToken(fixture.requester.id, undefined, {
+        const requesterToken = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" },
             kind: 'account',
             authority: 'present_user',
             authenticationEvidence: [...passwordEvidence],
@@ -3305,10 +4346,9 @@ describe('Team credential Provider broker admission', () => {
         expect(await usage()).toBe(2);
 
         // The Team owner restricts the Team to email/password through the real
-        // Team policy owner. Each existing stream keeps its signed authority;
-        // its next request re-qualifies the exact credential that opened it.
-        // The Account holding a password does not qualify the credential that
-        // never presented it.
+        // Team policy owner. Existing jobs consume their signed admission;
+        // this changed qualification applies to fresh opens, not another
+        // permission evaluation for each request of an admitted job.
         await expect(inTx(tx => setTeamPolicyInTx(tx, {
             actorAccountId: fixture.custodian.id,
             teamId: fixture.team.id,
@@ -3321,21 +4361,24 @@ describe('Team credential Provider broker admission', () => {
             authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [...passwordEvidence] },
         }))).resolves.toMatchObject({ ok: true });
         await expect(fixture.admit({ authority: unqualifiedOpen.authority, resource, requestId: 'unqualified-2' }))
-            .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+            .resolves.toMatchObject({ ok: true });
         await expect(fixture.catalog({ authority: unqualifiedOpen.authority, resource }))
-            .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+            .resolves.toEqual({ ok: true });
         await expect(fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
             .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION,
+            refreshAuthority: unqualifiedOpen.authority })).resolves.toMatchObject({ ok: true });
         await expect(fixture.admit({ authority: qualifiedOpen.authority, resource, requestId: 'qualified-2' }))
             .resolves.toMatchObject({ ok: true });
         await expect(fixture.catalog({ authority: qualifiedOpen.authority, resource }))
             .resolves.toEqual({ ok: true });
-        expect(await usage()).toBe(3);
+        expect(await usage()).toBe(4);
 
         // The requester removes the qualifying password factor through the
-        // real Account Security route. The qualified stream's very next request
-        // is refused — before any usage is recorded or anything is forwarded —
-        // although the stream and its signed authority are unchanged.
+        // real Account Security route. Qualification is decided at admission,
+        // so the admitted route runs on, while the next admission with that
+        // credential (fresh open or turn) is refused. Transport renewal keeps
+        // the admitted job and does not re-qualify that factor.
         const challenge = await issuePasswordMutationKeyChallengeV1({ env: process.env, mutation: {
             v: 1, action: 'remove', accountId: fixture.requester.id, expectedCredentialRevision: 1,
             normalizedNativeEmail: requesterEmail, newCredentialDigest: null,
@@ -3371,10 +4414,635 @@ describe('Team credential Provider broker admission', () => {
             await app.close();
         }
         await expect(fixture.admit({ authority: qualifiedOpen.authority, resource, requestId: 'qualified-3' }))
-            .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+            .resolves.toMatchObject({ ok: true });
         await expect(fixture.catalog({ authority: qualifiedOpen.authority, resource }))
+            .resolves.toEqual({ ok: true });
+        await expect(fixture.open({ resource, sessionId: session.id, authentication: withPassword }))
             .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
-        expect(await usage()).toBe(3);
+        await expect(fixture.open({ resource, sessionId: session.id, authentication: withPassword,
+            refreshAuthority: qualifiedOpen.authority })).resolves.toMatchObject({ ok: true });
+        expect(await usage()).toBe(5);
+
+        // Revoking the credential itself (sign out everywhere through the real
+        // auth owner) ends the admitted route on its next request and at the
+        // retained check, before any usage is recorded.
+        await auth.signOutEverywhere(fixture.requester.id);
+        await expect(fixture.admit({ authority: qualifiedOpen.authority, resource, requestId: 'qualified-4' }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(fixture.catalog({ authority: qualifiedOpen.authority, resource }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        expect(await usage()).toBe(5);
+    });
+
+    it.each(['provider_connection', 'qualified_connected_account'] as const)(
+        'admits a %s broker job once at its open and serves each later request through the active-job lookup only', async sourceKind => {
+        // Owner rulings 10-29/10-30: check once at admission; each later call
+        // is a cheap "this admitted job is still active" lookup. Revocation
+        // withdraws the custodian's route (the Team-change wake below), so the
+        // NEXT request cannot reach the source; the Home does not re-run the
+        // requester's permission evaluation per model request.
+        const application = sourceKind === 'qualified_connected_account' ? {
+            ...FIXTURE_APPLICATION,
+            implementationIdentity: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' },
+            endpointTemplateId: 'vercel-responses',
+        } : FIXTURE_APPLICATION;
+        const fixture = await createBrokerFixture(`admitted-job-${sourceKind}`, { application });
+        const initial = await fixture.createResource('connection-admitted-job');
+        let resource = initial;
+        let sourceMemberKey = providerSourceMemberKey('connection-admitted-job', 'apiKey');
+        if (sourceKind === 'qualified_connected_account') {
+            const service = { pluginId: 'happier.machine.vercel', localId: 'vercel-account' };
+            const ref = { service, accountId: 'admitted-job-source' };
+            const credential = await db.serviceAccountToken.create({ data: {
+                accountId: fixture.custodian.id,
+                ...createServiceAccountTokenIdentityFields({ ref, authenticationModeId: 'oauth' }),
+                token: Buffer.from('constructed-private-token'),
+                metadata: { v: 4, storage: 'stored_envelope_v1', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', values: {} },
+            } });
+            resource = await db.teamCredentialResource.update({ where: { id: initial.id }, data: {
+                sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_account', target: { kind: 'account', account: ref },
+                    credentialIncarnation: credential.id,
+                    providerPurpose: { consumer: application.implementationIdentity, purpose: 'model-inference' },
+                }),
+            } });
+            sourceMemberKey = computeTeamCredentialSourceMemberKeyV1({
+                kind: 'connected_account', service, connectedAccountId: ref.accountId,
+            });
+        }
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const statements: string[] = [];
+        const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        onDbClientQuery(client, event => statements.push(event.query));
+        await client.$connect();
+        const original = db.$transaction;
+        // Observe the native DB transport; every admission owner and query stays real.
+        db.$transaction = new Proxy(original, { apply(_target, _receiver, args) {
+            return Reflect.apply(client.$transaction, client, args);
+        } });
+        // Tables only the requester-permission evaluation reads: credential
+        // grants, the Session-binding witness, Machine access and the
+        // broker/initiator Machine endpoints. (Team/TeamMembership are also read
+        // by the usage-change publication to the Team's administrators, an
+        // accounting effect every admitted request keeps.)
+        const authorityTables = /["`](TeamGroupMembership|TeamCredentialMemberGrant|TeamCredentialGroupGrant|SessionTeamCredentialBinding|Machine|AccessKey|MachineGrant)["`]/;
+        const authorityReads = async <T>(run: () => Promise<T>) => {
+            statements.length = 0;
+            const result = await run();
+            const selects = statements.filter(sql => /^\s*SELECT/i.test(sql));
+            return { result, reads: selects.filter(sql => authorityTables.test(sql)).length,
+                activeJobReads: selects.filter(sql => /JOIN "TeamCredentialResource" r\b/.test(sql)
+                    && /JOIN "Session" s\b/.test(sql)).length,
+                policyReads: selects.filter(sql => sql.includes('"requestPolicyJson"')).length,
+                statements: statements.length };
+        };
+        try {
+            const opened = await authorityReads(() => fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }));
+            if (!opened.result.ok) throw new Error(`expected the broker open to succeed: ${opened.result.reasonCode}`);
+            const authority = opened.result.authority;
+            // The open is the job's one admission.
+            expect(opened.reads).toBeGreaterThan(0);
+            const usage = () => db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } });
+            const perRequest = [];
+            for (const requestId of ['job-1', 'job-2', 'job-3']) {
+                const { result, ...counts } = await authorityReads(() => fixture.admit({ authority, resource, sourceMemberKey, requestId }));
+                expect(result).toMatchObject({ ok: true, operation: { kind: 'session', sessionId: session.id } });
+                expect(counts).toMatchObject({ activeJobReads: 1, reads: 0, policyReads: 0 });
+                perRequest.push(counts);
+            }
+            console.info('BROKER_ADMISSION_AUTHORITY_READS', JSON.stringify({ open: opened.reads, openStatements: opened.statements, perRequest }));
+            expect(await usage()).toBe(3);
+
+            // The per-request protocol check rejects mismatched facts before the active-job lookup or usage.
+            const wrongRoute = await authorityReads(() => admitTeamCredentialProviderBrokerRequest({
+                authenticatedBrokerAccountId: fixture.custodian.id,
+                request: { v: 1, authority, expectedResourceRevision: resource.revision,
+                    sourceMemberKey, requestId: 'admitted-job-wrong-route',
+                    requestFacts: { generation: true, routeKind: 'anthropic_messages', modelId: 'model-1', reasoningEffort: null } },
+                observedAt: new Date(),
+                verifyAuthority: () => true,
+            }));
+            expect(wrongRoute).toMatchObject({ result: { ok: false, reasonCode: 'invalid_request' },
+                activeJobReads: 0, reads: 0, policyReads: 0 });
+            expect(await usage()).toBe(3);
+
+            // The wrong Account and a foreign Home signature are refused.
+            await expect(admitTeamCredentialProviderBrokerRequest({
+                authenticatedBrokerAccountId: fixture.requester.id,
+                request: { v: 1, authority, expectedResourceRevision: resource.revision,
+                    sourceMemberKey, requestId: 'admitted-job-wrong-account',
+                    requestFacts: { generation: false, routeKind: 'openai_responses', modelId: 'model-1', reasoningEffort: null } },
+                observedAt: new Date(),
+                verifyAuthority: () => true,
+            })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+            await expect(admitTeamCredentialProviderBrokerRequest({
+                authenticatedBrokerAccountId: fixture.custodian.id,
+                request: { v: 1, authority, expectedResourceRevision: resource.revision,
+                    sourceMemberKey, requestId: 'admitted-job-foreign-home',
+                    requestFacts: { generation: false, routeKind: 'openai_responses', modelId: 'model-1', reasoningEffort: null } },
+                observedAt: new Date(),
+                verifyAuthority: () => false,
+            })).resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
+
+            // The custodian revokes the member through the real audience owner.
+            // That write advances the job's resource revision and wakes the
+            // custodian; catalog/request activity and fresh opens refuse it.
+            const custodianSeq = async () => (await db.account.findUniqueOrThrow({ where: { id: fixture.custodian.id }, select: { seq: true } })).seq;
+            const seqBefore = await custodianSeq();
+            await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+                actorAccountId: fixture.custodian.id,
+                input: { resourceId: resource.id, expectedRevision: resource.revision,
+                    allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [] },
+                authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            }))).resolves.toMatchObject({ ok: true });
+            expect(await custodianSeq()).toBeGreaterThan(seqBefore);
+            const current = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+            await expect(fixture.catalog({ authority, resource: current })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+            await expect(fixture.open({ resource: current, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
+                .resolves.toMatchObject({ ok: false });
+            await expect(fixture.admit({ authority, resource: current, sourceMemberKey, requestId: 'job-after-audience-withdrawal' }))
+                .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+            expect(await usage()).toBe(3);
+
+            // A withdrawn resource ends the admitted job on its next request.
+            await expect(inTx(tx => deleteTeamCredentialResourceInTx(tx, {
+                actorAccountId: fixture.custodian.id, resourceId: resource.id, expectedRevision: current.revision,
+                authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            }))).resolves.toEqual({ ok: true });
+            await expect(fixture.admit({ authority, resource: current, sourceMemberKey, requestId: 'job-after-delete' }))
+                .resolves.toMatchObject({ ok: false });
+            expect(await usage()).toBe(3);
+        } finally {
+            db.$transaction = original;
+            await client.$disconnect();
+        }
+    });
+
+    it('decides a refresh whose job the resource moved past through the open admission: withdrawal refuses, restoration re-admits', async () => {
+        // A Session tunnel refreshes its signed job before each carrier stream,
+        // so that refresh is the consumer's next admission boundary. A job the
+        // resource revision moved past is over; the ordinary open admission
+        // decides the refresh against the current grant for the same requester.
+        const fixture = await createBrokerFixture('restore-admission');
+        const resource = await fixture.createResource('connection-restore-admission');
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const member = await db.teamMembership.findFirstOrThrow({
+            where: { teamId: fixture.team.id, accountId: fixture.requester.id }, select: { id: true } });
+        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        if (!opened.ok) throw new Error(`expected the broker open to succeed: ${opened.reasonCode}`);
+        const refresh = (
+            current: Readonly<{ id: string; revision: number; sourceBindingJson: string }>,
+            refreshAuthority = opened.authority,
+        ) => fixture.open({ resource: current, sessionId: session.id, authentication: TEST_AUTHENTICATION, refreshAuthority });
+        const setAudience = async (expectedRevision: number, granted: boolean) => await inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId: fixture.custodian.id,
+            input: { resourceId: resource.id, expectedRevision, allMembersAllowedRoutes: null, groupGrants: [],
+                memberGrants: granted ? [{ teamMembershipId: member.id, allowedRoutes: ['brokered'] }] : [] },
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+        }));
+        const usage = () => db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } });
+
+        // Control: an unchanged resource renews the same admitted job.
+        const renewed = await refresh(resource);
+        expect(renewed).toMatchObject({ ok: true });
+        if (!renewed.ok) return;
+        expect(renewed.authority.payload.brokerPlacementFingerprint).toBe(opened.authority.payload.brokerPlacementFingerprint);
+
+        // Withdrawal ends the job at its next request and refuses the next
+        // refresh as the withdrawal it is, not as a stale operation.
+        await expect(setAudience(resource.revision, false)).resolves.toMatchObject({ ok: true });
+        const withdrawn = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        await expect(fixture.admit({ authority: opened.authority, resource: withdrawn, requestId: 'after-withdrawal' }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(refresh(resource)).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        await expect(refresh(withdrawn)).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        await expect(refresh(resource, {
+            ...opened.authority,
+            payload: { ...opened.authority.payload, grantId: crypto.randomUUID() },
+        })).resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
+        await expect(fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
+            .resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+
+        // The idle Session still has its original selection revision after
+        // the custodian's writes. The current grant permits that model again.
+        await expect(setAudience(withdrawn.revision, true)).resolves.toMatchObject({ ok: true });
+        const restored = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        expect(restored.revision).toBe(resource.revision + 2);
+        const readmitted = await refresh(resource);
+        expect(readmitted).toMatchObject({ ok: true });
+        if (!readmitted.ok) return;
+        expect(readmitted.authority.payload.brokerPlacementFingerprint)
+            .not.toBe(opened.authority.payload.brokerPlacementFingerprint);
+        const usageBefore = await usage();
+        await expect(fixture.admit({ authority: readmitted.authority, resource: restored, requestId: 'after-restore' }))
+            .resolves.toMatchObject({ ok: true, operation: { kind: 'session', sessionId: session.id } });
+        // The superseded job stays over.
+        await expect(fixture.admit({ authority: opened.authority, resource: restored, requestId: 'old-job-after-restore' }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        expect(await usage()).toBe(usageBefore + 1);
+
+        await db.teamCredentialResource.update({
+            where: { id: resource.id },
+            data: {
+                revision: { increment: 1 },
+                requestPolicyJson: JSON.stringify({ allowedModelIds: ['model-2'], allowedProtocolKinds: null, reasoningEffort: null }),
+            },
+        });
+        await expect(refresh(resource, readmitted.authority)).resolves.toEqual({ ok: false, reasonCode: 'model_not_allowed' });
+    });
+
+    it.each(['all-members', 'group-derived'] as const)(
+        'withdraws a %s broker job when its Team membership is removed', async audience => {
+        const fixture = await createBrokerFixture(`${audience}-withdrawal`);
+        const created = await fixture.createResource(`connection-${audience}-withdrawal`);
+        const member = await db.teamMembership.findFirstOrThrow({
+            where: { teamId: fixture.team.id, accountId: fixture.requester.id }, select: { id: true },
+        });
+        await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: created.id } });
+        if (audience === 'all-members') {
+            await db.teamCredentialResource.update({
+                where: { id: created.id }, data: { allMembersDeliveryMode: 'brokered' },
+            });
+        } else {
+            const group = await db.teamGroup.create({ data: {
+                teamId: fixture.team.id, name: 'Broker group',
+            } });
+            await db.teamGroupMembership.create({ data: {
+                teamId: fixture.team.id, teamGroupId: group.id,
+                teamMembershipId: member.id, nativeContribution: true,
+            } });
+            await db.teamCredentialGroupGrant.create({ data: {
+                resourceId: created.id, teamGroupId: group.id, deliveryMode: 'brokered',
+            } });
+        }
+        const resource = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: created.id } });
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        if (!opened.ok) throw new Error(`expected the broker open to succeed: ${opened.reasonCode}`);
+        await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'before-withdrawal' }))
+            .resolves.toMatchObject({ ok: true });
+        await inTx(async tx => {
+            await revokeTeamCredentialAudienceForMembershipInTx(tx, {
+                teamId: fixture.team.id, teamMembershipId: member.id, accountId: fixture.requester.id,
+                actor: { kind: 'account', accountId: fixture.custodian.id },
+            });
+            await tx.teamMembership.delete({ where: { id: member.id } });
+        });
+        const current = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        expect(current.revision).toBe(resource.revision + 1);
+        await expect(fixture.admit({ authority: opened.authority, resource: current, requestId: 'after-withdrawal' }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        },
+    );
+
+    it.each(['last group contribution', 'group archive', 'Team archive'] as const)(
+        'ends an admitted broker job after %s', async withdrawal => {
+            const fixture = await createBrokerFixture(`withdraw-${withdrawal.replaceAll(' ', '-')}`);
+            const created = await fixture.createResource(`connection-${withdrawal.replaceAll(' ', '-')}`);
+            const membership = await db.teamMembership.findFirstOrThrow({
+                where: { teamId: fixture.team.id, accountId: fixture.requester.id }, select: { id: true },
+            });
+            const group = withdrawal === 'Team archive' ? null : await db.teamGroup.create({ data: {
+                teamId: fixture.team.id, name: `Group ${withdrawal}`,
+            } });
+            if (group) {
+                await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: created.id } });
+                await db.teamGroupMembership.create({ data: {
+                    teamId: fixture.team.id, teamGroupId: group.id,
+                    teamMembershipId: membership.id, nativeContribution: true,
+                } });
+                await db.teamCredentialGroupGrant.create({ data: {
+                    resourceId: created.id, teamGroupId: group.id, deliveryMode: 'brokered',
+                } });
+            }
+            const resource = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: created.id } });
+            const session = await fixture.createSession();
+            await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+            const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+            if (!opened.ok) throw new Error(`expected the broker open to succeed: ${opened.reasonCode}`);
+            await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'before-withdrawal' }))
+                .resolves.toMatchObject({ ok: true });
+
+            if (withdrawal === 'last group contribution' && group) {
+                await expect(inTx(tx => applyTeamGroupContributionInTx(tx, {
+                    teamId: fixture.team.id, teamGroupId: group.id, teamMembershipId: membership.id,
+                    contribution: { kind: 'native' }, desired: 'absent', historyAccess: 'from_membership',
+                }))).resolves.toMatchObject({ outcome: 'removed' });
+            } else if (withdrawal === 'group archive' && group) {
+                await expect(inTx(tx => archiveTeamGroupForActorInTx(tx, {
+                    teamId: fixture.team.id, actorAccountId: fixture.custodian.id, groupId: group.id,
+                    authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+                }))).resolves.toMatchObject({ ok: true });
+            } else {
+                await expect(inTx(tx => archiveTeamInTx(tx, {
+                    teamId: fixture.team.id, actorAccountId: fixture.custodian.id,
+                    authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+                }))).resolves.toMatchObject({ ok: true });
+            }
+            const current = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+            expect(current.revision).toBe(resource.revision + 1);
+            await expect(fixture.admit({ authority: opened.authority, resource: current, requestId: 'after-withdrawal' }))
+                .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        },
+    );
+
+    it.each(['session', 'execution_run'] as const)('uses the upstream broker as the actual %s requester after a shared pool switches to a borrowed member', async kind => {
+        const fixture = await createBrokerFixture(`borrowed-pool-${kind}`);
+        const sourceOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const upstreamTeam = await db.team.create({ data: { name: 'Borrowed pool upstream' } });
+        await db.teamMembership.create({ data: { teamId: upstreamTeam.id, accountId: sourceOwner.id, role: 'owner' } });
+        const borrower = await db.teamMembership.create({ data: { teamId: upstreamTeam.id,
+            accountId: fixture.custodian.id, role: 'member' } });
+        const upstreamBroker = await db.machine.create({ data: {
+            id: `upstream-machine-${sourceOwner.id}`, accountId: sourceOwner.id, metadata: '{}', kind: 'persistent', active: true,
+            operationProtocolCapabilities: {
+                providerBrokerIngress: { protocolVersions: [1] },
+                irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) },
+            }, operationProtocolCapabilitiesRevision: 1,
+        } });
+        const upstreamPlacementPool = kind === 'execution_run' ? await db.machinePool.create({ data: {
+            id: crypto.randomUUID(), accountId: sourceOwner.id, name: 'Upstream placements',
+            members: { create: { machineId: upstreamBroker.id, priorityTier: 0, enabled: true } },
+        } }) : null;
+        const service = { pluginId: 'example.connected-accounts', localId: 'service' };
+        const metadata = { v: 4, storage: 'stored_envelope_v1', credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb', values: {} };
+        const credential = async (accountId: string, localId: string) => {
+            const ref = { service, accountId: localId };
+            const token = await db.serviceAccountToken.create({ data: {
+                accountId, ...createServiceAccountTokenIdentityFields({ ref, authenticationModeId: 'device' }),
+                token: Buffer.from('constructed-private-token'), metadata,
+            } });
+            return { ref, token };
+        };
+        const own = await credential(fixture.custodian.id, 'pool-owned-leaf');
+        const borrowed = await credential(sourceOwner.id, 'upstream-borrowed-leaf');
+        const upstream = await db.teamCredentialResource.create({ data: {
+            teamId: upstreamTeam.id, custodianAccountId: sourceOwner.id, displayName: 'Upstream', enabled: true,
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+            ...(upstreamPlacementPool ? { brokerPoolId: upstreamPlacementPool.id } : { brokerMachineId: upstreamBroker.id }),
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_account',
+                target: { kind: 'account', account: borrowed.ref }, credentialIncarnation: borrowed.token.id }),
+            memberGrants: { create: { teamMembershipId: borrower.id, deliveryMode: 'brokered' } },
+        } });
+        const groupId = 'mixed-borrowed-pool';
+        const digests = { qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }) };
+        const group = await db.connectedServiceAuthGroup.create({ data: { accountId: fixture.custodian.id, ...digests,
+            servicePluginId: service.pluginId, serviceLocalId: service.localId, groupId, policyJson: '{}',
+            activeConnectedAccountId: own.ref.accountId } });
+        await db.connectedServiceAuthGroupMember.create({ data: { accountId: fixture.custodian.id, ...digests,
+            groupDbId: group.id, credentialId: own.token.id,
+            qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(own.ref) } });
+        const shared = await fixture.createResource('mixed-borrowed-pool');
+        const pool = await db.teamCredentialResource.update({ where: { id: shared.id }, data: {
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_pool', target: { kind: 'group', service, groupId },
+                poolIncarnation: group.id }),
+        } });
+        const session = kind === 'session' ? await fixture.createSession() : null;
+        if (session) {
+            await fixture.selectForSession(session.id, pool, TEST_AUTHENTICATION);
+        }
+        const consumer = session ? { kind: 'session' as const, sessionId: session.id }
+            : { kind: 'execution_run' as const, executionRunId: 'detached-borrowed-pool-run' };
+        const resolveExecutionRunCurrentness: NonNullable<OpenInput['resolveExecutionRunCurrentness']> = async input => {
+            expect(input.requestingAccountId).toBe(fixture.requester.id);
+            expect(input.workerMachineId).toBe(fixture.worker.id);
+            return {
+                ok: true, parentSessionId: null, occurrenceId: 'detached-borrowed-pool-occurrence',
+                intent: 'agent', runtimeState: 'active_turn', activeTurnId: 'borrowed-pool-turn',
+                teamCredentialProviderModel: { resourceId: pool.id, deliveryMode: 'brokered' },
+            };
+        };
+        const open = async (extra: Pick<Parameters<typeof fixture.open>[0], 'poolMember' | 'readProviderProjection' | 'readCurrentPresence' | 'readPoolSourceEligibility'> = {}) =>
+            await fixture.open({ resource: pool, consumer, authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness, ...extra });
+        const poolOpen = await open();
+        if (!poolOpen.ok) throw new Error(`expected pool open: ${poolOpen.reasonCode}`);
+        await expect(fixture.admit({ authority: poolOpen.authority, resource: pool, requestId: 'owned-before-switch', resolveExecutionRunCurrentness,
+            sourceMemberKey: computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: own.ref.accountId }),
+        })).resolves.toMatchObject({ ok: true, quotaVisible: false });
+        const member = await db.connectedServiceAuthGroupMember.create({ data: { accountId: fixture.custodian.id, ...digests,
+            groupDbId: group.id, teamCredentialResourceId: upstream.id } });
+        await db.connectedServiceAuthGroup.update({ where: { id: group.id }, data: {
+            activeConnectedAccountId: null, activeTeamCredentialMemberKey: member.id,
+        } });
+        const route = async (requestId: string) => {
+            const admitted = await fixture.admit({ authority: poolOpen.authority, resource: pool, requestId, generation: true, sourceMemberKey: member.id, resolveExecutionRunCurrentness });
+            if (!admitted.ok || !admitted.usageEventId) throw new Error('expected shared pool admission');
+            return admitted.usageEventId;
+        };
+        let upstreamProjections = 0;
+        const reopen = async (usageEventId: string) => await open({
+            poolMember: { authority: poolOpen.authority, usageEventId },
+            async readPoolSourceEligibility(eligibility) {
+                expect(eligibility).toMatchObject({ resourceId: upstream.id, modelId: 'model-1', application: poolOpen.authority.payload.application });
+                expect(eligibility.sourceRevision).toBeUndefined();
+                return { eligibleMachineIds: new Set([upstreamBroker.id]), reasons: new Map() };
+            },
+            async readProviderProjection({ custodianAccountId }) {
+                expect(custodianAccountId).toBe(sourceOwner.id);
+                upstreamProjections += 1;
+                return fixtureProviderProjection('upstream-borrowed-leaf', ['model-1', 'model-2']);
+            },
+            async readCurrentPresence({ initiatorAccountId, brokerAccountId }) {
+                expect(initiatorAccountId).toBe(fixture.requester.id);
+                expect(brokerAccountId).toBe(sourceOwner.id);
+                return {
+                    initiatorPresence: { state: 'partial', machineIds: new Set([fixture.worker.id]) },
+                    brokerPresence: { state: 'partial', machineIds: new Set([upstreamBroker.id]) },
+                };
+            },
+        });
+        const inaccessible = await reopen(await route('borrowed-without-access'));
+        expect(inaccessible).toEqual({ ok: false, reasonCode: 'access_removed' });
+        await db.teamCredentialResource.update({ where: { id: upstream.id }, data: {
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'provider_connection', connectionId: 'private-replacement',
+                connectionSecurityFingerprint: 'replacement-fingerprint', credentialSlotId: 'apiKey' }),
+        } });
+        await expect(reopen(await route('borrowed-without-access-after-source-change'))).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        await db.teamCredentialResource.update({ where: { id: upstream.id }, data: { sourceBindingJson: upstream.sourceBindingJson } });
+        expect(upstreamProjections).toBe(0);
+        const recipient = await db.teamMembership.create({ data: { teamId: upstreamTeam.id,
+            accountId: fixture.requester.id, role: 'member' } });
+        await db.teamCredentialResource.update({ where: { id: upstream.id }, data: {
+            memberGrants: { create: { teamMembershipId: recipient.id, deliveryMode: 'brokered' } },
+        } });
+        await db.teamCredentialUsageLimit.create({ data: {
+            resourceId: upstream.id, subjectKind: 'team_member', subjectId: fixture.requester.id,
+            period: 'day', metric: 'inference_requests', maximum: '1', createdAt: new Date('2026-09-23T09:00:00Z'),
+        } });
+        if (session) await expect(applySessionTurnMutation({ actorUserId: fixture.requester.id, authentication: TEST_AUTHENTICATION,
+            mutation: { v: 1, sessionId: session.id, mutationId: 'begin-borrowed-pool-turn', turnId: 'borrowed-pool-turn',
+                action: 'begin', observedAt: 1 } })).resolves.toMatchObject({ ok: true, didApply: true });
+        const firstReceipt = await route('borrowed-with-access');
+        const opened = await reopen(firstReceipt);
+        if (!opened.ok) throw new Error(`expected requester upstream open: ${opened.reasonCode}`);
+        expect(opened.authority.payload).toMatchObject({ resourceId: upstream.id, poolRequest: { resourceId: pool.id, usageEventId: firstReceipt },
+            initiator: { accountId: fixture.requester.id }, consumer: poolOpen.authority.payload.consumer });
+        const admit = (authority: SignedProviderBrokerModelRouteGrantV1, requestId: string) => fixture.admit({ authority, resource: upstream,
+            requestId, generation: true, brokerAccountId: sourceOwner.id, resolveExecutionRunCurrentness,
+            sourceMemberKey: computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service,
+                connectedAccountId: borrowed.ref.accountId }),
+        });
+        await expect(admit(opened.authority, 'borrowed-accepted')).resolves.toMatchObject({ ok: true, resourceId: upstream.id, quotaVisible: false });
+        await expect(admit(opened.authority, 'borrowed-replay')).resolves.toMatchObject({ ok: false, reasonCode: 'duplicate_request' });
+        const secondOpen = await reopen(await route('borrowed-over-limit'));
+        if (!secondOpen.ok) throw new Error(`expected next upstream open: ${secondOpen.reasonCode}`);
+        await expect(admit(secondOpen.authority, 'borrowed-over-limit')).resolves.toMatchObject({ ok: false, reasonCode: 'team_credential_usage_limit' });
+        expect(await db.usageEvent.findMany({ where: { teamCredentialResourceId: upstream.id },
+            select: { teamCredentialActorAccountId: true, teamCredentialResourceId: true, sessionId: true, executionRunId: true, turnId: true } })).toEqual([
+            { teamCredentialActorAccountId: fixture.requester.id, teamCredentialResourceId: upstream.id, sessionId: session?.id ?? null,
+                executionRunId: consumer.kind === 'execution_run' ? consumer.executionRunId : null, turnId: 'borrowed-pool-turn' },
+        ]);
+        await db.teamCredentialResource.update({ where: { id: upstream.id }, data: { enabled: false } });
+        await expect(reopen(await route('borrowed-while-disabled'))).resolves.toEqual({ ok: false, reasonCode: 'disabled' });
+    });
+
+    it('ends an admitted broker job when its Team membership is suspended', async () => {
+        const fixture = await createBrokerFixture('suspended-member');
+        const resource = await fixture.createResource('connection-suspended-member');
+        const membership = await db.teamMembership.findFirstOrThrow({
+            where: { teamId: fixture.team.id, accountId: fixture.requester.id }, select: { id: true },
+        });
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        if (!opened.ok) throw new Error(`expected the broker open to succeed: ${opened.reasonCode}`);
+        await inTx(tx => setTeamMembershipStatusInTx(tx, {
+            teamId: fixture.team.id, membershipId: membership.id,
+            accountId: fixture.requester.id, status: 'suspended',
+        }));
+        const current = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        expect(current.revision).toBe(resource.revision + 1);
+        await expect(fixture.admit({ authority: opened.authority, resource: current, requestId: 'after-suspension' }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+    });
+
+    it('ends an active broker job when its credential resource is deleted', async () => {
+        // The composed TH.J3 journey owns limit edits and member withdrawal.
+        // Keep deletion independent: this job has not already been withdrawn.
+        const fixture = await createBrokerFixture('active-resource-delete');
+        const resource = await fixture.createResource('connection-active-resource-delete');
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        if (!opened.ok) throw new Error(`expected the broker open to succeed: ${opened.reasonCode}`);
+        await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'before-delete' }))
+            .resolves.toMatchObject({ ok: true });
+        const usage = () => db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } });
+        const usageBefore = await usage();
+        const refresh = () => fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION,
+            refreshAuthority: opened.authority });
+        await expect(refresh()).resolves.toMatchObject({ ok: true });
+        await expect(inTx(tx => deleteTeamCredentialResourceInTx(tx, {
+            actorAccountId: fixture.custodian.id, resourceId: resource.id, expectedRevision: resource.revision,
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+        }))).resolves.toEqual({ ok: true });
+        await expect(refresh()).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'after-delete' }))
+            .resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        expect(await usage()).toBe(usageBefore);
+    });
+
+    it('serves each request of an admitted turn with one active-job read and accounting, independent of source and roster', async () => {
+        // Route row 17 (P15 + P7): the per-request work is the admitted job's
+        // own liveness (signed credential, resource, Session turn) plus the
+        // usage fact and limits. Source and member currentness are not re-read
+        // per request: a changed source withdraws the route through the
+        // custodian's retained check and re-admits at the next acquisition.
+        const fixture = await createBrokerFixture('active-job-reads');
+        const service = { pluginId: 'example.connected-accounts', localId: 'service' };
+        const ref = { service, accountId: 'active-job-source' };
+        const metadata = { v: 4, storage: 'stored_envelope_v1', credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb', values: {} };
+        const credential = await db.serviceAccountToken.create({ data: {
+            accountId: fixture.custodian.id, ...createServiceAccountTokenIdentityFields({ ref, authenticationModeId: 'device' }),
+            token: Buffer.from('constructed-private-token'), metadata,
+        } });
+        const initial = await fixture.createResource('active-job-resource');
+        const resource = await db.teamCredentialResource.update({ where: { id: initial.id }, data: {
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_account', target: { kind: 'account', account: ref },
+                credentialIncarnation: credential.id }),
+        } });
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: ref.accountId });
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        await expect(applySessionTurnMutation({
+            actorUserId: fixture.requester.id,
+            authentication: TEST_AUTHENTICATION,
+            mutation: { v: 1, sessionId: session.id, mutationId: 'begin-active-job-turn', turnId: 'active-job-turn', action: 'begin', observedAt: 1 },
+        })).resolves.toMatchObject({ ok: true, didApply: true });
+        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        if (!opened.ok) throw new Error(`expected the broker open to succeed: ${opened.reasonCode}`);
+
+        const statements: string[] = [];
+        const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        onDbClientQuery(client, event => statements.push(event.query));
+        await client.$connect();
+        const original = db.$transaction;
+        // Observe the native DB transport; every admission owner and query stays real.
+        db.$transaction = new Proxy(original, { apply(_target, _receiver, args) {
+            return Reflect.apply(client.$transaction, client, args);
+        } });
+        const sourceTables = /["`](ServiceAccountToken|ConnectedServiceAuthGroup|ConnectedServiceAuthGroupMember)["`]/;
+        const measure = async (requestId: string) => {
+            statements.length = 0;
+            const result = await fixture.admit({ authority: opened.authority, resource, requestId, generation: true, sourceMemberKey });
+            const selects = statements.filter(sql => /^\s*SELECT/i.test(sql));
+            const accountingStart = selects.findIndex(sql => /["`]UsageEvent["`]/.test(sql));
+            return { result, total: statements.length, sourceReads: selects.filter(sql => sourceTables.test(sql)).length,
+                activeJobReads: selects.slice(0, accountingStart).length };
+        };
+        try {
+            const small = [await measure('active-job-1'), await measure('active-job-2')];
+            // Twenty more Team members with credential grants: per-request work
+            // must not grow with the Team roster.
+            for (let index = 0; index < 20; index += 1) {
+                const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const membership = await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: member.id, role: 'member' } });
+                await db.teamCredentialMemberGrant.create({ data: { resourceId: resource.id, teamMembershipId: membership.id, deliveryMode: 'brokered' } });
+            }
+            const large = [await measure('active-job-3'), await measure('active-job-4')];
+            const all = [...small, ...large];
+            console.info('BROKER_ACTIVE_JOB_STATEMENTS', JSON.stringify(all.map(({ total, sourceReads, activeJobReads }) => ({ total, sourceReads, activeJobReads }))));
+            for (const measured of all) {
+                expect(measured.result).toMatchObject({ ok: true, operation: { kind: 'session', sessionId: session.id } });
+                expect(measured.sourceReads).toBe(0);
+                expect(measured.activeJobReads).toBe(1);
+            }
+            // The same shape for every request, whatever the roster size.
+            expect(new Set(all.map(({ total }) => total)).size).toBe(1);
+            // One usage fact per request, attributed to the exact source member.
+            await expect(db.usageEvent.findMany({ where: { teamCredentialResourceId: resource.id },
+                select: { teamCredentialSourceCredentialId: true, turnId: true } }))
+                .resolves.toEqual(Array.from({ length: 4 }, () => ({ teamCredentialSourceCredentialId: sourceMemberKey, turnId: 'active-job-turn' })));
+        } finally {
+            db.$transaction = original;
+            await client.$disconnect();
+        }
+
+        // Source change control: an admitted job stays active until its resource
+        // revision changes. A fresh open re-admits against the current source.
+        await db.serviceAccountToken.delete({ where: { id: credential.id } });
+        await db.serviceAccountToken.create({ data: {
+            accountId: fixture.custodian.id, ...createServiceAccountTokenIdentityFields({ ref, authenticationModeId: 'device' }),
+            token: Buffer.from('constructed-replacement-token'), metadata,
+        } });
+        await expect(fixture.catalog({ authority: opened.authority, resource })).resolves.toEqual({ ok: true });
+        const renewed = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION,
+            refreshAuthority: opened.authority });
+        expect(renewed).toMatchObject({ ok: true });
+        if (!renewed.ok) throw new Error(`expected admitted-job transport renewal: ${renewed.reasonCode}`);
+        expect(renewed.authority.payload).toEqual({ ...opened.authority.payload,
+            grantId: renewed.authority.payload.grantId,
+            issuedAt: renewed.authority.payload.issuedAt,
+            expiresAt: renewed.authority.payload.expiresAt,
+        });
+        expect(renewed.authority.payload.grantId).not.toBe(opened.authority.payload.grantId);
+        await expect(fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }))
+            .resolves.toMatchObject({ ok: false });
+        // (The recipient-change control — audience removal → retained check
+        // withdraws, fresh open refused — is in "admits a broker job once…".)
     });
 
     it('authorizes an attached Run against its own selection, never its parent Session selection', async () => {
@@ -3440,26 +5108,31 @@ describe('Team credential Provider broker admission', () => {
             resolveExecutionRunCurrentness: resolveRun,
         })).resolves.toEqual({ ok: false, reasonCode: 'execution_run_terminal' });
         runCurrent = true;
-        // So does losing the grant to B, whatever the parent selected; the
-        // grant is removed through the real audience owner.
+        // Losing the grant to B, whatever the parent selected, withdraws the
+        // Run's route: the custodian's retained revalidation (catalog) and a
+        // fresh open refuse it. The grant is removed through the real audience
+        // owner.
         await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
             actorAccountId: fixture.custodian.id,
             input: {
                 resourceId: runResource.id,
                 expectedRevision: runResource.revision,
-                allMembersDeliveryMode: null,
+                allMembersAllowedRoutes: null,
                 groupGrants: [],
                 memberGrants: [],
             },
             authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
         }))).resolves.toMatchObject({ ok: true });
-        await expect(fixture.admit({
+        await expect(fixture.catalog({
             authority: opened.authority,
-            resource: runResource,
-            requestId: 'run-b-4',
-            generation: true,
+            resource: await db.teamCredentialResource.findUniqueOrThrow({ where: { id: runResource.id } }),
+        })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(fixture.open({
+            resource: await db.teamCredentialResource.findUniqueOrThrow({ where: { id: runResource.id } }),
+            consumer: { kind: 'execution_run', executionRunId: 'run-b' },
+            authentication: TEST_AUTHENTICATION,
             resolveExecutionRunCurrentness: resolveRun,
-        })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        })).resolves.toMatchObject({ ok: false });
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: runResource.id } })).toBe(2);
     });
 
@@ -3472,7 +5145,9 @@ describe('Team credential Provider broker admission', () => {
         const resource = await fixture.createResource('connection-models');
         const session = await fixture.createSession();
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
-        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        const opened = await observeAdmission(() =>
+            fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }),
+        { account: 1, session: 1, transactions: 2, credentialResource: 2, sessionContext: 1 });
         if (!opened.ok) throw new Error(`expected the broker open to succeed: ${opened.reasonCode}`);
         expect(opened.authority.payload).not.toHaveProperty('modelId');
 
@@ -3493,6 +5168,132 @@ describe('Team credential Provider broker admission', () => {
         });
         expect(renewed).toMatchObject({ ok: true, target: { brokerMachineId: opened.target.brokerMachineId } });
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(2);
+    });
+
+    it('admits detached reviewers in the assigned Workflow Session and preserves personal access without an origin', async () => {
+        const fixture = await createBrokerFixture('detached-reviewers');
+        const origin = await fixture.createSession();
+        const outsideTeam = await fixture.createSession('-outside-team');
+        const ownerSession = await db.session.create({ data: {
+            accountId: fixture.custodian.id, tag: 'detached-review-machine-owner',
+            metadata: '{}', primaryTeamId: fixture.team.id,
+        } });
+        await db.session.update({ where: { id: origin.id }, data: {
+            active: false, primaryTeamId: fixture.team.id, encryptionMode: 'plain',
+            currentStorageState: 'hosted',
+        } });
+        const installationId = crypto.randomUUID();
+        await db.machine.update({ where: { id: fixture.worker.id }, data: {
+            accountId: fixture.custodian.id, installationId,
+            metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux',
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+        } });
+        await expect(inTx(tx => setMachineAccessGrantInTx(tx, {
+            actorAccountId: fixture.custodian.id, machineId: fixture.worker.id,
+            principal: { kind: 'account', accountId: fixture.requester.id }, level: 'view',
+        }))).resolves.toMatchObject({ kind: 'saved' });
+        const createWorkflow = (session: typeof origin, assignmentInstallationId: string, state: 'running' | 'succeeded' = 'running') =>
+            db.automationRun.create({ data: {
+                id: crypto.randomUUID(), accountId: session.accountId, originKind: 'direct', causeKind: null,
+                originSessionId: session.id, claimedByMachineId: fixture.worker.id, state,
+                scheduledAt: new Date(0), dueAt: new Date(0),
+                workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}',
+                assignments: { create: { machineId: fixture.worker.id, admittedMachineInstallationId: assignmentInstallationId } },
+            } });
+        const workflow = await createWorkflow(origin, installationId);
+        const automation = await db.automation.create({ data: {
+            accountId: fixture.requester.id, name: 'Account-scoped Automation', templateCiphertext: '{}',
+        } });
+        const automationWithoutOrigin = await db.automationRun.create({ data: {
+            id: crypto.randomUUID(), accountId: fixture.requester.id, automationId: automation.id,
+            originKind: 'automation', causeKind: 'manual', causeOccurredAt: new Date(0),
+            claimedByMachineId: fixture.worker.id, state: 'running',
+            scheduledAt: new Date(0), dueAt: new Date(0),
+            workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}',
+            assignments: { create: { machineId: fixture.worker.id, admittedMachineInstallationId: installationId } },
+        } });
+        const personal = await fixture.createResource('personal-automation');
+        const unrelated = await createWorkflow(outsideTeam, installationId);
+        const otherAccount = await createWorkflow(ownerSession, installationId);
+        const otherInstallation = await createWorkflow(origin, crypto.randomUUID());
+        const terminal = await createWorkflow(origin, installationId, 'succeeded');
+
+        const [visibility, context] = await Promise.all(
+            (['team_visibility_required', 'team_context_required'] as const).map(async policy => {
+                const resource = await fixture.createResource(policy);
+                return db.teamCredentialResource.update({ where: { id: resource.id }, data: { sessionUsePolicy: policy } });
+            }),
+        );
+        await expect(inTx(tx => grantRequiredTeamVisibilityAndValidateBindingInTx(tx, {
+            accountId: fixture.requester.id, sessionId: origin.id, consentTeamId: fixture.team.id,
+            intent: { v: 1, slot: { kind: 'provider_model' }, resourceId: visibility.id,
+                expectedResourceRevision: visibility.revision, deliveryMode: 'brokered' },
+            authentication: TEST_AUTHENTICATION,
+        }))).resolves.toMatchObject({ ok: true });
+
+        const openReviewer = async (resource: typeof visibility, workflowRunId: string | undefined, verified = true) => {
+            const executionRunId = crypto.randomUUID();
+            const io = new Server();
+            // Substitute the authenticated socket and its worker ACK. Home
+            // still selects the socket and reads the installation from its data.
+            const target = {
+                id: crypto.randomUUID(), connected: true,
+                data: { clientType: 'machine-scoped', machineId: fixture.worker.id, userId: fixture.custodian.id,
+                    ...(verified ? { verifiedMachineInstallationId: installationId } : {}) },
+                timeout: () => ({
+                    emitWithAck: async (_event: string, request: { params: unknown }) => {
+                        const params = DaemonExecutionRunBrokerAuthorityRequestV1Schema.parse(request.params);
+                        return {
+                            status: 'current', requestNonce: params.requestNonce, serverIdentityId: params.serverIdentityId,
+                            workerMachineId: params.workerMachineId, requestingAccountId: params.requestingAccountId,
+                            executionRunId: params.executionRunId, occurrenceId: executionRunId, parentSessionId: null,
+                            workflowRunId, intent: 'agent', runtimeState: 'active_turn',
+                            teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: 'brokered' },
+                        };
+                    },
+                }),
+            };
+            qualifyCurrentAccountStoredContentSocket(target);
+            const method = `${fixture.worker.id}:${RPC_METHODS.DAEMON_EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE}`;
+            const room = buildRpcMethodRoom({ userId: fixture.custodian.id, method });
+            io.sockets.sockets.set(target.id, target as unknown as Socket);
+            io.sockets.adapter.rooms.set(room, new Set([target.id]));
+            try {
+                const resolveExecutionRunCurrentness = createExecutionRunBrokerCurrentnessResolver({
+                    app: { forwardRpcForUser: createServerRpcForwarder({ io }) },
+                    resolveServerIdentityId: async () => 'srv_detached_reviewers', createNonce: () => crypto.randomUUID(),
+                });
+                return await fixture.open({ resource, consumer: { kind: 'execution_run', executionRunId },
+                    authentication: TEST_AUTHENTICATION, resolveExecutionRunCurrentness });
+            } finally {
+                io.sockets.sockets.delete(target.id);
+                io.sockets.adapter.rooms.delete(room);
+            }
+        };
+        for (const resource of [visibility, context]) {
+            await expect(openReviewer(resource, workflow.id)).resolves.toMatchObject({ ok: true });
+            await expect(openReviewer(resource, unrelated.id)).resolves.toMatchObject({
+                ok: false, reasonCode: 'resource_forbidden', failureCause: { errorCode: resource.sessionUsePolicy },
+            });
+        }
+        await expect(openReviewer(personal, automationWithoutOrigin.id)).resolves.toMatchObject({ ok: true });
+        await expect(openReviewer(personal, workflow.id, false)).resolves.toMatchObject({ ok: true });
+        for (const denied of [otherInstallation, otherAccount, terminal]) {
+            await expect(openReviewer(context, denied.id)).resolves.toMatchObject({
+                ok: false, reasonCode: 'resource_forbidden', failureCause: { errorCode: 'team_context_required' },
+            });
+        }
+        await expect(openReviewer(context, workflow.id, false)).resolves.toMatchObject({
+            ok: false, reasonCode: 'resource_forbidden', failureCause: { errorCode: 'team_context_required' },
+        });
+        await expect(openReviewer(context, undefined)).resolves.toMatchObject({
+            ok: false, reasonCode: 'resource_forbidden', failureCause: { errorCode: 'team_context_required' },
+        });
+        await fixture.suspendRequester();
+        await expect(openReviewer(context, workflow.id)).resolves.toMatchObject({
+            ok: false, reasonCode: 'resource_forbidden',
+        });
     });
 
     it('admits an attached Run only on the selection its own Run owner attests, or its parent Session selection when it inherits', async () => {
@@ -3577,7 +5378,11 @@ describe('Team credential Provider broker admission', () => {
         // The custodian (a Team owner) offers its source to the requester only
         // and never grants itself recipient rights.
         const fixture = await createBrokerFixture('source-only-bob');
-        const resource = await fixture.createResource('connection-source-only-bob');
+        const policy = { allowedProtocolKinds: ['openai_responses'], allowedModelIds: ['model-1'], reasoningEffort: null };
+        const createdResource = await fixture.createResource('connection-source-only-bob');
+        const resource = await db.teamCredentialResource.update({
+            where: { id: createdResource.id }, data: { requestPolicyJson: JSON.stringify(policy) },
+        });
         const session = await fixture.createSession();
         const custodianAuthentication = { authenticationAuthority: 'present_user', authenticationEvidence: [] } as const;
 
@@ -3620,5 +5425,41 @@ describe('Team credential Provider broker admission', () => {
         await expect(fixture.catalog({ authority: opened.authority, resource })).resolves.toEqual({ ok: true });
         await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'bob-1' }))
             .resolves.toMatchObject({ ok: true, resourceId: resource.id });
+
+        const issuedAt = Date.now();
+        const signingKey = resolvePeerMediationGrantSigningConfig(process.env, issuedAt);
+        if (!signingKey.ok) throw new Error(signingKey.reasonCode);
+        const routeAuthority = signProviderBrokerRouteGrantV1({
+            signingKey,
+            payload: { ...opened.authority.payload, issuedAt, expiresAt: issuedAt + PROVIDER_BROKER_ROUTE_GRANT_TTL_MS },
+        });
+        const brokerToken = await auth.createToken(fixture.custodian.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
+        const requesterToken = await auth.createToken(fixture.requester.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
+        await withAuthenticatedTestApp(registerTeamCredentialProviderBrokerRoutes, async (app) => {
+            const authorize = (token: string, selection: { expectedResourceRevision: number } | { includeRequestPolicy: true }) => app.inject({
+                method: 'POST',
+                url: PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, authority: routeAuthority, ...selection },
+            });
+            const control = await authorize(brokerToken, { expectedResourceRevision: resource.revision });
+            expect({ status: control.statusCode, body: control.json() }).toEqual({ status: 200, body: { ok: true } });
+            const projection = await authorize(brokerToken, { includeRequestPolicy: true });
+            expect({ status: projection.statusCode, body: projection.json() }).toEqual({
+                status: 200,
+                body: { ok: true, requestPolicySnapshot: {
+                    resourceRevision: resource.revision, source: JSON.parse(resource.sourceBindingJson), policy,
+                } },
+            });
+            expect((await authorize(requesterToken, { includeRequestPolicy: true })).json())
+                .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+            await fixture.suspendRequester();
+            expect((await authorize(brokerToken, { includeRequestPolicy: true })).json())
+                .toMatchObject({ ok: false, reasonCode: 'operation_not_current' });
+        }, { authentication: 'real' });
     });
 });

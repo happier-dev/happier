@@ -1,11 +1,21 @@
+import { projectVerifiedExternalActionRequesterContext, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readScmPersonGitIdentity, runWithGitIdentity } from '@/scm/gitIdentity';
+import type { ScmBackendContext } from '@/scm/types';
+import { runWithScmHostingActionExecutor } from '../hostingProviders/executionAuthority';
+import { discoverScmRepositories } from '../repositoryDiscovery';
+import type { ScmRepositoryDiscoverRequest } from '@happier-dev/protocol/scm/repositoryDiscovery';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { FileReviewNoteV1, FileReviewNoteOperationV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { scmPathMatchesScopePath } from '@happier-dev/protocol/scm/pathScope';
 import { logger } from '@/ui/logger';
 import type { ScmHistoryEntriesRequest, ScmHistoryEntriesResponse } from '@happier-dev/protocol/scm/entriesHistoryV1';
 import { SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm/operationError';
 import { ScmDiffSummaryErrorCodeSchema, ScmDiffSummaryGenerateInputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import type { ScmDiffSummaryGenerateOutput } from '@happier-dev/protocol/scm/diffSummary';
+import type { ScmDiffSummaryResult } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { ScmDiffSummaryResultClearInputSchema, ScmDiffSummaryResultListInputSchema, ScmDiffSummaryResultReadInputSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
 import { buildReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrences';
@@ -18,22 +28,29 @@ import type * as scm from '@happier-dev/protocol/scm';
 import { parseScmRepositoryCloneRpcRequest, projectScmLegacyRpcResponse } from './scmRpcCompatibility';
 import { isStoredScmReviewEvidenceAction } from './placement';
 import { prepareDiscardAgainstComparison, type PreparedComparisonDiscard } from './discard/discardAgainstComparison';
-import { DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
+import { applySuggestions } from './applySuggestions';
+import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
 
 import { resolveFilesystemAccessPolicy, type FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import type { ScmBackendRegistry } from '@/scm/registry';
-import { resolveCwd } from '@/scm/runtime';
+import { resolveCwd, describeScmGitIdentity } from '@/scm/runtime';
 import { createNonRepositoryScmSnapshotResponse, notRepositoryResponse, runScmRoute } from '@/scm/rpc/dispatch';
-import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonFile, readCapturedScmComparisonPage } from '@/scm/comparisons/captureScmComparison';
+import { findCapturedComparisonFile, projectCapturedComparison, projectCapturedScmOutput } from '@/scm/comparisons/projectCapturedComparison';
 import type { ReadRepositoryCheckpointTranscriptPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
 import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmDiffSummaryResultAction } from './executeScmDiffSummaryResultAction';
-import { summarizeScmDiffSummarySevenDayCost } from './scmDiffSummarySevenDayCost';
+import { isScmDiffSummarySevenDayCostRecord, summarizeScmDiffSummarySevenDayCost } from './scmDiffSummarySevenDayCost';
 import { executeScmCommitPlanAction } from '../commitPlans/executeScmCommitPlanAction';
 import { readRepositoryCheckpointBranchEvidence, readRepositoryCheckpointPullRequestEvidence } from '../checkpoints/sessionEvidence';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { configuration } from '@/configuration';
+import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
+import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
+import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
+import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
+import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { resolveScmHostingRepositoryAddress } from '@/scm/hostingProviders/resolveAddress';
 import { readScmHostingRepository } from '@/scm/hostingProviders/readRepository';
 import type { ResolvedScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
@@ -73,8 +90,12 @@ export type ExecuteScmActionOperationParams = Readonly<{
     /** Host admission for stored provenance; undefined explicitly asks for unscoped access. */
     authorizeSession?: (sessionId: string | undefined) => Promise<boolean>;
     executeCanonicalAction?: Parameters<ScmActionExecute>[0]['executeCanonicalAction'];
+    executeHostingProviderAction?: Parameters<ScmActionExecute>[0]['executeHostingProviderAction'];
     /** Exact host-stamped caller context, never parsed from SCM Action input. */
     actionContext?: ActionExecutorContext;
+    /** Installed lifecycle owner; RPC adapters delegate rather than emitting removal. */
+    removeWorktree?: (input: Readonly<{ worktreePath: string; request: scm.ScmWorktreeRemoveRequest;
+        remove(beforeEffect: NonNullable<ScmBackendContext['beforeFilesystemMutation']>): Promise<scm.ScmWorktreeRemoveResponse> }>) => Promise<scm.ScmWorktreeRemoveResponse>;
     executeReviewedMarks?: (evidence: ScmComparison | ScmReviewedMarksSource, request: ScmReviewedUnmarkInput, reviewed: boolean) => Promise<ScmReviewedMarkResponse>;
     /** Released RPC readers have a closed outer error-code vocabulary. */
     rpcCompatibility?: true;
@@ -84,7 +105,8 @@ export type ExecuteScmActionOperationParams = Readonly<{
 
 async function admitReviewScope(params: ExecuteScmActionOperationParams,
     scope: Readonly<{ cwd: string; sessionId?: string; sourceSessionId?: string }>): Promise<boolean> {
-    if (params.actionContext?.serverId && params.actionContext.serverId !== configuration.activeServerId) return false;
+    if (params.actionContext?.serverId
+        && !await isServerProfileHomeIdentity(configuration.activeServerId, params.actionContext.serverId)) return false;
     if (!resolveCwd(scope.cwd, params.workingDirectory, params.accessPolicy ?? resolveFilesystemAccessPolicy()).ok) return false;
     const sessionIds = new Set([scope.sessionId, scope.sourceSessionId].filter((id): id is string => Boolean(id)));
     // Empty provenance is still protected scope: a Session/shared caller must
@@ -136,6 +158,8 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
     }
 
     switch (params.actionId) {
+        case 'scm.suggestion.apply':
+            return runMutation(() => applySuggestions(params.input as scm.ScmSuggestionApplyRequest, routeBase));
         case 'scm.hostingRepository.get':
             return readScmHostingRepository({
                 selector: (params.input as ScmHostingRepositoryGetRequestV1).selector,
@@ -144,6 +168,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
         case 'scm.hostingRepository.resolveAddress':
             return resolveScmHostingRepositoryAddress({
                 address: (params.input as ScmHostingRepositoryResolveAddressRequestV1).address,
+                includeDefaultBranch: true,
                 registry: params.hostingProviderRegistry, signal: params.signal,
             });
         case 'scm.diffSummary.result.list': {
@@ -162,7 +187,10 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 const records = await readRetainedExecutionRunRecords().catch(() => null);
                 // Permission-filter costs too: unrelated workspace usage is not this caller's data.
                 const allowedRecords = [];
+                const requesterAccountId = readScmAccountScope();
                 for (const record of records ?? []) {
+                    if (!isExecutionRunInRequesterAccountScope(record, requesterAccountId)) continue;
+                    if (!isScmDiffSummarySevenDayCostRecord(record.state, untilMs)) continue;
                     const cwd = record.state.launch?.cwd;
                     const sessionId = record.state.sessionId;
                     if (cwd && await admitReviewScope(params, { cwd, ...(sessionId ? { sessionId } : {}) })) allowedRecords.push(record);
@@ -253,7 +281,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                                 const groups = await Promise.all(status.snapshot.entries.map(async entry => {
                                     const areas = status.snapshot!.capabilities.supportedDiffAreas;
                                     return (await Promise.all(areas.map(async area => {
-                                        const diff = await selection.backend.diffFile({ context, request: { cwd: authorized.cwd, path: entry.path, area } });
+                                        const diff = await selection.backend.diffFile({ context, request: { cwd: authorized.cwd, path: entry.path, previousPath: entry.previousPath ?? undefined, area } });
                                         if (!diff.success) throw new Error('Live change evidence is unavailable');
                                         const layer = area === 'both' ? 'combined' : area === 'included' ? 'staged' : entry.kind === 'untracked' ? 'untracked' : 'unstaged';
                                         return buildReviewUnits(entry.path, layer, diff.diff ?? '').map(unit => unit.key);
@@ -305,20 +333,34 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
             const request = params.input as ScmComparisonCaptureInput;
             const authorized = resolveCwd(request.cwd, params.workingDirectory, params.accessPolicy ?? resolveFilesystemAccessPolicy());
             if (!authorized.ok) return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: authorized.error };
-            const sourceSessionId = typeof request.source.sessionId === 'string' ? request.source.sessionId : undefined;
-            if (!await admitReviewScope(params, { cwd: authorized.cwd,
-                ...(request.sessionId ? { sessionId: request.sessionId } : {}), ...(sourceSessionId ? { sourceSessionId } : {}) })) {
-                return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Comparison evidence is unavailable for this caller.' };
-            }
+            const unavailable = { success: false as const, errorCode: 'DIFF_UNAVAILABLE' as const,
+                error: 'Comparison evidence is unavailable for this caller.' };
+            const admitSource = (source: ScmComparison['source']) => admitReviewScope(params, { cwd: authorized.cwd,
+                ...(request.sessionId ? { sessionId: request.sessionId } : {}),
+                ...(typeof source.sessionId === 'string' ? { sourceSessionId: source.sessionId } : {}) });
+            if (!request.comparisonId && !await admitSource(request.source!)) return unavailable;
+            const admittedSourceRead = scmRpcOperationContextStorage.getStore()?.context.localActionContext?.scmPullRequestComparisonRead;
+            const readPullRequestComparisonPage = admittedSourceRead && !request.comparisonId && request.source?.kind === 'pullRequest'
+                && sameStrictJsonValue(admittedSourceRead.sourceAction, request.source.locator.sourceAction)
+                ? admittedSourceRead.readPage : params.readPullRequestComparisonPage;
             try {
+                if (request.comparisonId && request.projection) {
+                    const page = await readCapturedScmComparisonPage({ ...request, comparisonId: request.comparisonId,
+                        cwd: authorized.cwd, projection: request.projection });
+                    if (page.success && !await admitSource(page.comparison.source)) return unavailable;
+                    return page;
+                }
                 const captured = request.comparisonId
                     ? await readCapturedScmComparison({ ...request, comparisonId: request.comparisonId, cwd: authorized.cwd })
                     : await captureScmComparison({ ...request, cwd: authorized.cwd,
+                    source: request.source!, // The fresh-capture schema requires a source.
+                    signal: params.signal,
                     ...(params.registry ? { registry: params.registry } : {}),
                     ...(params.readComparisonTranscriptPage ? { readTranscriptPage: params.readComparisonTranscriptPage } : {}),
-                    ...(params.readPullRequestComparisonPage ? { readPullRequestComparisonPage: params.readPullRequestComparisonPage } : {}),
+                    ...(readPullRequestComparisonPage ? { readPullRequestComparisonPage } : {}),
                 });
-                return { success: true, comparison: captured.comparison, metadata: captured.metadata };
+                if (request.comparisonId && !await admitSource(captured.comparison.source)) return unavailable;
+                return projectCapturedComparison(captured, request.projection);
             } catch (error) {
                 const code = error && typeof error === 'object' && 'code' in error
                     ? ScmDiffSummaryErrorCodeSchema.safeParse(error.code) : null;
@@ -332,9 +374,13 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 request,
                 ...routeBase,
                 onNonRepository: async () => ({ success: true, isRepo: false }),
-                runWithBackend: async ({ context, selection }) => selection.backend.describeBackend
-                    ? await selection.backend.describeBackend({ context, request })
-                    : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' },
+                runWithBackend: async ({ context, selection }) => {
+                    if (!selection.backend.describeBackend) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' };
+                    const result = await selection.backend.describeBackend({ context, request });
+                    const identity = await describeScmGitIdentity(context.cwd);
+                    return identity ? { ...result, gitIdentity: identity.identity,
+                        gitIdentityResolution: { source: identity.source, identity: identity.identity } } : result;
+                },
             });
         }
         case 'scm.status.snapshot': {
@@ -371,19 +417,45 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
             return params.deliverFileAtRevision ? await params.deliverFileAtRevision(request, response, params.signal) : response;
         }
         case 'scm.diff.file': {
-            const request = params.input as scm.ScmDiffFileRequest;
+            const request = params.input as scm.ScmDiffFileActionRequest;
+            if ('captured' in request && request.captured) {
+                const authorized = resolveCwd(request.cwd, params.workingDirectory, params.accessPolicy ?? resolveFilesystemAccessPolicy());
+                const unavailable = { success: false as const, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED,
+                    error: 'Captured file evidence is unavailable for this caller, source or file.' };
+                if (!authorized.ok) return unavailable;
+                const sourceSessionId = typeof request.captured.source.sessionId === 'string' ? request.captured.source.sessionId : undefined;
+                if (!await admitReviewScope(params, { cwd: authorized.cwd,
+                    ...(request.captured.sessionId ? { sessionId: request.captured.sessionId } : {}),
+                    ...(sourceSessionId ? { sourceSessionId } : {}) })) return unavailable;
+                try {
+                    const captured = await readCapturedScmComparisonFile({ cwd: authorized.cwd, ...request.captured });
+                    const file = findCapturedComparisonFile(captured, request.captured.path);
+                    if (!file || typeof file.evidence.unifiedDiff !== 'string') return unavailable;
+                    if (Buffer.byteLength(file.evidence.unifiedDiff, 'utf8') * 2 > WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES) {
+                        return { ...unavailable, error: 'Captured file evidence exceeds the socket response limit.' };
+                    }
+                    const response = { success: true, diff: file.evidence.unifiedDiff, capturedFile: file };
+                    return Buffer.byteLength(JSON.stringify(response), 'utf8') <= WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES
+                        ? response : { ...unavailable, error: 'Captured file evidence exceeds the socket response limit.' };
+                } catch { return unavailable; }
+            }
+            let liveRequest: scm.ScmDiffFileRequest;
+            if ('renamed' in request && request.renamed) {
+                const { renamed, ...base } = request;
+                liveRequest = { ...base, ...renamed };
+            } else liveRequest = request;
             const response = await runScmRoute<scm.ScmDiffFileRequest, scm.ScmDiffFileResponse>({
-                request,
+                request: liveRequest,
                 ...routeBase,
                 onNonRepository: async () => notRepositoryResponse<scm.ScmDiffFileResponse>(),
                 runWithBackend: async ({ context, selection }) => selection.backend.diffFile
-                    ? await selection.backend.diffFile({ context, request })
+                    ? await selection.backend.diffFile({ context, request: liveRequest })
                     : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' },
             });
-            if (!response.success || response.diff === undefined || request.area !== 'both') return response;
+            if (!response.success || response.diff === undefined || liveRequest.area !== 'both') return response;
             return {
                 ...response,
-                reviewUnits: buildReviewUnits(request.path, 'combined', response.diff).map(({ key, hunkIndex, runIndex, hunk }) => ({
+                reviewUnits: buildReviewUnits(liveRequest.path, 'combined', response.diff).map(({ key, hunkIndex, runIndex, hunk }) => ({
                     key, hunkIndex, runIndex,
                     oldStart: hunk.oldStart, oldLines: hunk.oldLines,
                     newStart: hunk.newStart, newLines: hunk.newLines,
@@ -499,7 +571,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                             weight: Buffer.byteLength(JSON.stringify(item.result.inverseEdits), 'utf8') }];
                         return [];
                     }).sort((a, b) => b.weight - a.weight);
-                    const exceedsReplyBudget = () => Buffer.byteLength(JSON.stringify(projectedResponse()), 'utf8') > DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES;
+                    const exceedsReplyBudget = () => Buffer.byteLength(JSON.stringify(projectedResponse()), 'utf8') > WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES;
                     while (exceedsReplyBudget() && undoPayloads.length) {
                         const { item, bytes } = undoPayloads.shift()!;
                         if (!params.prepareFileBytesExport) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMPARISON_UNAVAILABLE,
@@ -769,7 +841,9 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
         }
         case 'scm.worktree.remove': {
             const request = params.input as scm.ScmWorktreeRemoveRequest;
-            return runMutation(async () => runScmRoute<scm.ScmWorktreeRemoveRequest, scm.ScmWorktreeRemoveResponse>({
+            return runMutation(async () => {
+                let removalFailure: unknown;
+                const result = await runScmRoute<scm.ScmWorktreeRemoveRequest, scm.ScmWorktreeRemoveResponse>({
                 request,
                 ...routeBase,
                 onNonRepository: async () => notRepositoryResponse<scm.ScmWorktreeRemoveResponse>(),
@@ -782,11 +856,23 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                     if (!target.valid) {
                         return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH, error: target.error };
                     }
-                    return selection.backend.worktreeRemove
-                        ? await selection.backend.worktreeRemove({ context, request: { ...request, worktreePath: target.resolvedPath } })
-                        : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' };
+                    const remove = selection.backend.worktreeRemove;
+                    if (!remove) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' };
+                    const run = (beforeEffect?: NonNullable<ScmBackendContext['beforeFilesystemMutation']>) => remove({ context: { ...context,
+                        ...(beforeEffect ? { beforeFilesystemMutation: async missingWorktree => {
+                            await context.beforeFilesystemMutation?.(missingWorktree); await beforeEffect(missingWorktree);
+                        } } : {}) }, request: { ...request, worktreePath: target.resolvedPath } });
+                    if (!params.removeWorktree) return run();
+                    try { return await params.removeWorktree({ worktreePath: target.resolvedPath,
+                        request, remove: run }); }
+                    catch (error) { removalFailure = error; throw error; }
                 },
-            }));
+                });
+                // The SCM adapter's closed error vocabulary cannot flatten a
+                // Project cleanup refusal or cancellation into COMMAND_FAILED.
+                if (removalFailure !== undefined) throw removalFailure;
+                return result;
+            });
         }
         case 'scm.worktree.prune': {
             const request = params.input as scm.ScmWorktreePruneRequest;
@@ -863,6 +949,12 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
             }));
         }
         case 'scm.remote.push': {
+            if (scmRpcOperationContextStorage.getStore()?.managedProject?.kind === 'missing') {
+                const errorCode = SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED;
+                return { success: false, errorCode, outcome: {
+                    v: 1, kind: 'needs_input', errorCode, nextActions: [{ kind: 'connect_repository' }],
+                } } satisfies scm.ScmRemoteResponse;
+            }
             const request = params.input as scm.ScmRemoteRequest;
             return runMutation(async () => runScmRoute<scm.ScmRemoteRequest, scm.ScmRemoteResponse>({
                 request,
@@ -1108,6 +1200,9 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                     : notRepositoryResponse<ScmPullRequestRunStackedResponse>(),
             }));
         }
+        case 'scm.repository.discover':
+            return discoverScmRepositories({ request: params.input as ScmRepositoryDiscoverRequest,
+                ...routeBase, hostingProviderRegistry: params.hostingProviderRegistry });
         case 'scm.repository.init':
             return runMutation(async () => await runScmRepositoryInitRoute({
                 request: params.input as ScmRepositoryInitRequest,
@@ -1140,6 +1235,13 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
 export async function executeScmActionOperation(
     params: ExecuteScmActionOperationParams,
 ): Promise<unknown> {
+    const accountId = readActionPrincipalAccountId(params.actionContext) ?? readScmAccountScope();
+    return accountId ? runWithScmAccountScope(accountId, () => executeScmActionOperationInAccountScope(params),
+        params.actionContext?.externalActionExecutionAuthorization)
+        : executeScmActionOperationInAccountScope(params);
+}
+
+async function executeScmActionOperationInAccountScope(params: ExecuteScmActionOperationParams): Promise<unknown> {
     const spec = getActionSpec(params.actionId);
     const parsed = params.rpcCompatibility && params.actionId === 'scm.repository.clone'
         ? parseScmRepositoryCloneRpcRequest(params.input)
@@ -1164,13 +1266,31 @@ export async function executeScmActionOperation(
             request = { ...scopedRequest, pullRequestDraft: scopedRequest.pullRequestDraft ?? {}, outputs: ['summary'] };
         }
     }
-    const result = params.actionId === 'scm.diffSummary.generate' || params.actionId === 'scm.diffSummary.draftPullRequest'
+    const localActionId = params.actionId;
+    const requesterContext = params.actionContext && projectVerifiedExternalActionRequesterContext(params.actionContext);
+    const root = requesterContext?.verifiedExternalActionRequester?.authorization.binding;
+    const local = requesterContext?.authenticatedLocalRootCustody ?? requesterContext?.localActionContext?.authenticatedLocalRootCustody
+        ?? requesterContext?.inheritedLocalActionContext?.authenticatedLocalRootCustody;
+    const admission = requesterContext?.machineAdmission;
+    const custodianAccountId = admission?.custodianAccountId ?? root?.custodianAccountId ?? local?.accountId;
+    const target = admission ?? root ?? local;
+    const requester = selectHostRequesterExecutionIdentity({ actionContext: requesterContext,
+        hostHomeServerIdentityId: root?.serverIdentityId ?? local?.serverIdentityId,
+        hostCustodianAccountId: custodianAccountId,
+        ...(target ? { hostExecutionTarget: { machineId: target.machineId, installationId: target.installationId } } : {}) });
+    const isCustodian = !params.actionContext || !!custodianAccountId && requester.kind !== 'unknown'
+        && isCustodianMachineAdmission({ actorAccountId: requester.requester.accountId, custodianAccountId });
+    const result = localActionId === 'scm.diffSummary.generate' || localActionId === 'scm.diffSummary.draftPullRequest'
         ? await params.executeDiffSummary?.({ request })
-        : await runLocalScmAction({
+        : await runWithGitIdentity({
+            person: readScmPersonGitIdentity((request as scm.ScmRequestBase).gitIdentity, isCustodian),
+            // Private root custody is established by ingress; Manage is not custodian identity.
+            isCustodian,
+        }, () => runWithScmHostingActionExecutor(params.executeHostingProviderAction, () => runLocalScmAction({
             ...params,
-            actionId: params.actionId,
+            actionId: localActionId,
             input: request,
-        });
+        })));
     if (result === undefined) {
         throw new Error(`SCM action operation is unavailable: ${params.actionId}`);
     }
@@ -1188,6 +1308,14 @@ export async function executeScmActionOperation(
         ? result : spec.outputSchema.parse(result);
     if (settled && typeof settled === 'object' && !Array.isArray(settled)) {
         const response = settled as Record<string, unknown>;
+        // The Action schema above owns the result shape. Project only outward
+        // replies; model context, refinements and Undo retain complete evidence.
+        if (params.actionId.startsWith('scm.diffSummary.') && 'result' in response) {
+            const saved = response.result as ScmDiffSummaryResult;
+            settled = { ...response, result: { ...saved, output: projectCapturedScmOutput(saved.output) } };
+        } else if (params.actionId === 'scm.diffSummary.generate' || params.actionId === 'scm.diffSummary.draftPullRequest') {
+            settled = projectCapturedScmOutput(settled as ScmDiffSummaryGenerateOutput);
+        }
         // Prepared workspaces publish their closed currentness/verification result, not a Git operation outcome.
         if (!params.actionId.startsWith('scm.diffSummary.') && params.actionId !== 'scm.reviewWorkspace.materializePrepared'
             && spec.sideEffectClass !== 'read' && typeof response.success === 'boolean') {

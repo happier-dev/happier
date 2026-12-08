@@ -1,4 +1,11 @@
-import { subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import { deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
+
+import { isDataKeyAuthCredentials, isLegacyAuthCredentials, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { encodeBase64 } from '@/encryption/base64';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { subscribeAccountSettingsPersistenceMutations } from '@/sync/domains/state/accountSettingsPersistence';
 import { subscribeLocalAttentionSettingsMutations } from '@/sync/domains/state/settingsPersistence';
 import { subscribeAccountEncryptionModeCacheInvalidation } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -15,8 +22,7 @@ export type HomeRemoteAlertPreparedContextV1 = Readonly<{
     accountId: string;
     credential:
         | Readonly<{ token: string; encryptionMode: 'plain' }>
-        | Readonly<{ token: string; encryptionMode: 'legacy_e2ee'; machineKey: string }>
-        | Readonly<{ token: string; encryptionMode: 'e2ee'; machineKey: string }>;
+        | Readonly<{ token: string; encryptionMode: 'legacy_e2ee' | 'e2ee'; machineKey?: string; sessionSelfWrappingKey?: string }>;
     settingsVersion: number;
     accountEncryptionVersion: number;
     registrationId: string;
@@ -43,15 +49,21 @@ function parseCredential(value: unknown): HomeRemoteAlertPreparedContextV1['cred
     const row = value as Record<string, unknown>;
     const token = text(row.token);
     if (!token) return null;
-    if (row.encryptionMode === 'plain' && Object.keys(row).sort().join(',') === 'encryptionMode,token') {
+    const keys = Object.keys(row).sort().join(',');
+    if (row.encryptionMode === 'plain' && keys === 'encryptionMode,token') {
         return { token, encryptionMode: 'plain' };
     }
+    const { encryptionMode } = row;
+    if (encryptionMode !== 'e2ee' && encryptionMode !== 'legacy_e2ee') return null;
     const machineKey = text(row.machineKey);
-    if (machineKey && Object.keys(row).sort().join(',') === 'encryptionMode,machineKey,token') {
-        if (row.encryptionMode === 'legacy_e2ee') return { token, encryptionMode: 'legacy_e2ee', machineKey };
-        if (row.encryptionMode === 'e2ee') return { token, encryptionMode: 'e2ee', machineKey };
-    }
-    return null;
+    const sessionSelfWrappingKey = text(row.sessionSelfWrappingKey);
+    if (!machineKey && !sessionSelfWrappingKey) return null;
+    const credential = { token, encryptionMode,
+        ...(machineKey ? { machineKey } : {}),
+        ...(sessionSelfWrappingKey ? { sessionSelfWrappingKey } : {}) } satisfies HomeRemoteAlertPreparedContextV1['credential'];
+    if (keys !== Object.keys(credential).sort().join(',')) return null;
+    if (sessionSelfWrappingKey && readCanonicalPaddedBase64DecodedLength(sessionSelfWrappingKey) !== 32) return null;
+    return credential;
 }
 
 function parseContext(value: unknown): HomeRemoteAlertPreparedContextV1 | null {
@@ -138,16 +150,40 @@ export function persistHomeRemoteAlertPreparedContext(mutation: Mutation): boole
 
 export function buildHomeRemoteAlertPreparedCredential(
     credentials: AuthCredentials,
-    accountEncryptionMode: 'plain' | 'e2ee',
+    accountEncryption: Pick<AccountEncryptionIdentity, 'mode' | 'rotatedContentKeyFingerprint'>,
 ): HomeRemoteAlertPreparedContextV1['credential'] | null {
-    if (accountEncryptionMode === 'plain') return { token: credentials.token, encryptionMode: 'plain' };
-    if ('encryption' in credentials) {
-        return { token: credentials.token, encryptionMode: 'e2ee', machineKey: credentials.encryption.machineKey };
+    if (accountEncryption.mode === 'plain') return { token: credentials.token, encryptionMode: 'plain' };
+    const storedRoot = isDataKeyAuthCredentials(credentials) ? credentials.encryption.contentRoot : undefined;
+    if (storedRoot !== undefined && readCanonicalPaddedBase64DecodedLength(storedRoot) !== 32) return null;
+    let material: AccountScopedCryptoMaterial;
+    try {
+        material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
+    } catch {
+        return null;
     }
-    if ('secret' in credentials) {
-        return { token: credentials.token, encryptionMode: 'legacy_e2ee', machineKey: credentials.secret };
+
+    const encryptionMode = material.type === 'legacy' ? 'legacy_e2ee' : 'e2ee';
+    const rotated = Boolean(accountEncryption.rotatedContentKeyFingerprint
+        || (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator));
+    const contentRoot = material.contentRoot;
+    try {
+        const legacyKey = rotated ? undefined : resolveAccountContentSecretKey(material);
+        const machineKey = legacyKey ? encodeBase64(legacyKey, 'base64') : undefined;
+        legacyKey?.fill(0);
+        if (!contentRoot) return machineKey ? { token: credentials.token, encryptionMode, machineKey } : null;
+        const wrappingKey = deriveDataKeySelfWrappingKeyV1(contentRoot, 'session');
+        try {
+            return { token: credentials.token, encryptionMode,
+                ...(machineKey ? { machineKey } : {}),
+                sessionSelfWrappingKey: encodeBase64(wrappingKey, 'base64') };
+        } finally {
+            wrappingKey.fill(0);
+        }
+    } finally {
+        contentRoot?.fill(0);
+        if (material.type === 'legacy') material.secret.fill(0);
+        else material.machineKey.fill(0);
     }
-    return null;
 }
 
 // Credential mutation is the canonical revocation/rotation choke point. Any

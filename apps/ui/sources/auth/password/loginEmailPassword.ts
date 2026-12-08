@@ -1,7 +1,8 @@
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { readEmailPasswordSignInCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import { acceptPasswordTextV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { acceptPasswordTextV1, decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { admitReportedAccountMode } from '@happier-dev/sync-client';
 import { authenticatePlainPassword, preloginEmailPassword, unlockEmailPassword } from '@/sync/api/auth/emailPassword';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
@@ -53,6 +54,14 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
     const prelogin = await preloginEmailPassword(request, input.email);
     assertCurrent();
     if (prelogin.kind === 'plain_password') {
+        // Prelogin names no Account, so the target's active custody governs password disclosure.
+        const custody = await readEmailPasswordSignInCustody({
+            endpointUrl: input.target.endpointUrl,
+            canonicalServerUrl: input.target.canonicalServerUrl,
+            serverIdentityId: input.target.serverIdentityId,
+            credentialTarget: input.credentialTarget,
+        });
+        admitReportedAccountMode({ reported: 'plain', custody });
         const credentials = await authenticatePlainPassword(request, {
             v: 1,
             email: input.email,
@@ -78,7 +87,15 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
         if (!arePasswordEnvelopeKdfsEqual(prelogin.kdf, unlocked.envelope.kdf)) {
             throw new HappyError('Password authentication failed', false, { kind: 'auth', code: 'authentication_failed' });
         }
-        secret = await openPasswordEnvelope(unlocked.envelope, keys.wrapKey);
+        const { envelope } = unlocked;
+        if (envelope.v === 2 && (envelope.accountId !== unlocked.expectedAccountId
+            || envelope.homeId !== unlocked.challenge.audience.serverIdentityId
+            || (input.target.serverIdentityId !== undefined && envelope.homeId !== input.target.serverIdentityId)
+            || unlocked.proofSuite !== 'ml-dsa-65')) {
+            throw new HappyError('Password authentication failed', false, { kind: 'auth', code: 'authentication_failed' });
+        }
+        const locator = envelope.v === 2 ? decodePasswordCredentialFieldV1(envelope.accountSigningPublicKey) : undefined;
+        secret = await openPasswordEnvelope(envelope, keys.wrapKey);
         keys.wrapKey.fill(0);
         assertCurrent();
         const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
@@ -92,8 +109,10 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
             signal: input.signal,
             isCurrent: input.isCurrent,
             secret,
+            locator,
             expectedAccountId: unlocked.expectedAccountId,
             requireKeyChallengeV2: true,
+            ...(unlocked.proofSuite ? { proofSuite: unlocked.proofSuite } : {}),
             ...(input.credentialTarget === 'account_directory'
                 // The unlock challenge is Home-purpose; the directory credential is redeemed at
                 // its own Key Challenge, for the Account the unlock named and no other.
@@ -107,6 +126,29 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
                 : { issuedChallenge: unlocked.challenge }),
         });
         assertCurrent();
+        if (envelope.v === 2 && locator) {
+            // History uses the Home credential minted from this exact password unlock.
+            const homeCredentials = input.credentialTarget === 'account_directory'
+                ? await authGetTokenAtEndpoint({
+                    ...input.target, secret, locator,
+                    issuedChallenge: unlocked.challenge,
+                    expectedAccountId: unlocked.expectedAccountId,
+                    requireKeyChallengeV2: true,
+                    signal: input.signal,
+                    isCurrent: input.isCurrent,
+                })
+                : authenticated;
+            const { readOriginalRecoveryContentKey } = await import('@/auth/encryption/readOriginalRecoveryContentKey');
+            assertCurrent();
+            const legacyContentKey = await readOriginalRecoveryContentKey({
+                request: createServerFetchAtEndpoint({
+                    ...input.target, credentials: homeCredentials, signal: input.signal,
+                }),
+                homeId: envelope.homeId, accountId: envelope.accountId, locator, secret, assertCurrent,
+            });
+            return { token: authenticated.token, secret: encodePasswordCredentialFieldV1(secret),
+                recoveryLocator: envelope.accountSigningPublicKey, legacyContentKey };
+        }
         return { token: authenticated.token, secret: encodePasswordCredentialFieldV1(secret) };
     } finally {
         keys.authKey.fill(0);

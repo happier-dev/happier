@@ -1,16 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 
 import { renderHook } from '@/dev/testkit';
 import {
+    configureSessionDraftRepository,
+    createSessionDraftRepository,
     getSessionComposerDraftSnapshot,
     getSessionDraftSnapshot,
     resetSessionDraftRepositoryForTests,
     purgeSessionDraftPresentation,
     writeDiscussionSessionDraft,
+    type SessionDraftRepositoryTransport,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncryption';
+import { DiscussionDraftDocumentV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { DiscussionDraftSubmission } from '@/sync/ops/discussions/discussionRepository';
 
 import { seedDiscussionDraft, useDiscussionDraft } from './useDiscussionDraft';
@@ -34,10 +40,86 @@ const existingAddress = {
 } as const;
 
 afterEach(() => {
+    configureSessionDraftRepository({ syncEnabled: false });
     resetSessionDraftRepositoryForTests();
 });
 
 describe('useDiscussionDraft', () => {
+    it('restores the exact encrypted Discussion draft, selected mention and Triage entry on a fresh client', async () => {
+        let record: SessionDraftRecordV2 | undefined;
+        const transport: SessionDraftRepositoryTransport = {
+            read: vi.fn(async address => record && address.kind === 'discussion' && address.discussionId === existingAddress.discussionId
+                ? { status: 'present' as const, record }
+                : { status: 'absent' as const }),
+            mutate: async ({ address, content }) => {
+                record = { address, content, createdAt: 1, updatedAt: 1, revision: 3 };
+                return { status: 'updated', record };
+            },
+            list: async () => { throw new Error('A foreground draft does not need the Account draft list'); },
+        };
+        const makeCipher = () => createSessionDraftCipher({ accountMode: 'e2ee',
+            accountCryptoMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) },
+            getSessionContext: () => null, randomBytes: length => new Uint8Array(length) });
+        const local = new Map<string, string>();
+        const author = createSessionDraftRepository({ scope, transport, syncEnabled: true, cipher: makeCipher(),
+            storage: { getString: key => local.get(key), getAllKeys: () => [...local.keys()],
+                set: (key, value) => { local.set(key, value); }, delete: key => { local.delete(key); } },
+        });
+        const selected = mention('happier.session', 'session:session-alex', 'Alex', 6);
+        const text = `Ask:  ${selected.tokenText}`;
+        const attached = { v: 1, instanceId: 'task-instance', attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+            key: 'selected-task', value: { v: 1, entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('selected-task', scope.accountId) },
+                sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: '2f1c9b4e-7a55-4a8c-9d2e-0b6f4c3a1d78' } },
+            presentation: { label: 'Private draft title', typeLabel: 'Triage' } };
+        author.writeDiscussionSessionDraft({ scope, address: existingAddress, patch: { text, mentions: [selected], attachments: [attached] } });
+        expect(await author.flushSessionDraft({ scope, address: existingAddress })).toMatchObject({ status: 'clean' });
+        expect(record).toMatchObject({ content: { t: 'encrypted' } });
+
+        configureSessionDraftRepository({ scope, transport, syncEnabled: true, cipher: makeCipher() });
+        expect(getSessionDraftSnapshot(scope, existingAddress)).toBeNull();
+        const restored = await renderHook(() => useDiscussionDraft({ scope, address: existingAddress }));
+        try {
+            await act(async () => {});
+            expect(restored.getCurrent()).toMatchObject({ text, mentions: [selected], attachments: [attached] });
+            expect(vi.mocked(transport.read).mock.calls).toEqual([[existingAddress]]);
+        } finally {
+            await restored.unmount();
+        }
+    });
+
+    it('carries edits made during creation into the confirmed discussion draft', async () => {
+        const hook = await renderHook(() => useDiscussionDraft({ scope, address: newAddress }));
+        act(() => { hook.getCurrent().setTitle('First conversation'); hook.getCurrent().setText('First question'); });
+        const submitted = hook.getCurrent().captureSubmittedCurrentness();
+        act(() => { hook.getCurrent().setText(`Next ${ana}`); hook.getCurrent().setMentions([mention('happier.account', 'account:ana', 'Ana', 5)]); });
+        await act(async () => { await hook.getCurrent().clearAfterObservedSuccess(submitted, existingAddress.discussionId); });
+        expect(getSessionComposerDraftSnapshot(scope, existingAddress)?.composer).toMatchObject({
+            text: { value: `Next ${ana}` }, mentions: { value: [mention('happier.account', 'account:ana', 'Ana', 5)] },
+        });
+        expect(hook.getCurrent().text).toBe('');
+        await hook.unmount();
+    });
+    it('preserves reply and passage context authored after a retained question opened for review', async () => {
+        const passage = { ref: { kind: 'doc' as const, artifactId: 'next-source', serverId: scope.serverId },
+            revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 6 }, quote: 'source' };
+        writeDiscussionSessionDraft({ scope, address: existingAddress, patch: { text: 'Retained question' } });
+        const hook = await renderHook(() => useDiscussionDraft({ scope, address: existingAddress }));
+        const retained = hook.getCurrent().captureSubmittedCurrentness();
+        act(() => {
+            hook.getCurrent().setReplyTarget({ kind: 'message', messageId: 'next-reply' });
+            hook.getCurrent().setPassage(passage);
+        });
+        let submitted: DiscussionDraftSubmission;
+        act(() => { submitted = hook.getCurrent().captureSubmittedCurrentness({ kind: 'post', discussionId: existingAddress.discussionId,
+            localId: 'reviewed-question' }, { content: buildDiscussionContent('Retained question', []), retainedCurrentness: retained.currentness }); });
+        await act(async () => { await hook.getCurrent().clearAfterObservedSuccess(submitted!); });
+        expect(hook.getCurrent().text).toBe('');
+        expect(hook.getCurrent().replyTarget).toEqual({ kind: 'message', messageId: 'next-reply' });
+        expect(hook.getCurrent().passage).toEqual(passage);
+        expect(hook.getCurrent().submitted).toBeNull();
+        expect(hook.getCurrent().pendingMutationAttempt).toBeNull();
+        await hook.unmount();
+    });
     it('clears the submitted passage, reply and invitees independently of newer text after acceptance', async () => {
         const passage = { ref: { kind: 'doc' as const, artifactId: 'notes', serverId: scope.serverId },
             revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 6 }, quote: 'source' };
@@ -550,5 +632,38 @@ describe('useDiscussionDraft', () => {
         const kept = await renderHook(() => useDiscussionDraft({ scope, address: newAddress }));
         expect(kept.getCurrent().text).toBe('My own unsent words');
         await kept.unmount();
+    });
+
+    it('does not re-run DiscussionDraftDocumentV2Schema.safeParse or re-render composer:false subscribers on plain-text keystrokes (R2-UI-2)', async () => {
+        writeDiscussionSessionDraft({ scope, address: existingAddress, patch: { text: '', mentions: [] } });
+        let hostRenders = 0;
+        const composerHook = await renderHook(() => useDiscussionDraft({ scope, address: existingAddress, composer: true }));
+        const hostHook = await renderHook(() => {
+            hostRenders += 1;
+            return useDiscussionDraft({ scope, address: existingAddress, composer: false });
+        });
+        const safeParseSpy = vi.spyOn(DiscussionDraftDocumentV2Schema, 'safeParse');
+        try {
+            const initialHostRenders = hostRenders;
+            for (let i = 1; i <= 10; i++) {
+                act(() => {
+                    composerHook.getCurrent().setComposer({ text: 'a'.repeat(i), mentions: [] });
+                });
+            }
+            // Cost contract (R2-UI-2): 0 full Zod document parses and 0 host re-renders on plain-text keystrokes.
+            expect(safeParseSpy).toHaveBeenCalledTimes(0);
+            expect(hostRenders).toBe(initialHostRenders);
+            expect(composerHook.getCurrent().text).toBe('aaaaaaaaaa');
+
+            // Real-change control: non-composer mutations still reach the composer:false subscriber.
+            act(() => {
+                composerHook.getCurrent().setReplyTarget({ kind: 'message', messageId: 'msg-42' });
+            });
+            expect(hostHook.getCurrent().replyTarget).toEqual({ kind: 'message', messageId: 'msg-42' });
+        } finally {
+            safeParseSpy.mockRestore();
+            await composerHook.unmount();
+            await hostHook.unmount();
+        }
     });
 });

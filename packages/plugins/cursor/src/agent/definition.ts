@@ -17,6 +17,7 @@ export const AGENT_DEFINITION = Object.freeze({
       experimentalResumePolicy: 'runtime_checked',
     },
     sessionStorage: { direct: true, persisted: true },
+    nativeSandbox: { off: true as const },
     sessionCapabilities: {
       sessionListing: 'unsupported',
       sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
@@ -26,7 +27,7 @@ export const AGENT_DEFINITION = Object.freeze({
     localControl: { supported: true, topology: 'exclusive', attachStrategy: 'unsupported' },
     tools: { delivery: 'native_mcp', support: 'experimental' },
   },
-  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode' },
+  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode' } as const,
   sessionModesKind: 'acpAgentModes',
   modelConfig: {
     supportsSelection: true,
@@ -40,6 +41,7 @@ export const AGENT_DEFINITION = Object.freeze({
     staticModels: [{
       id: 'composer-2.5-fast',
       name: 'Composer 2.5 Fast',
+      upstreamRef: { vendor: 'cursor', vendorModelId: 'composer-2.5' },
       description: 'Cursor Composer 2.5 fast model, discovered dynamically when the Cursor CLI is available.',
     }],
   },

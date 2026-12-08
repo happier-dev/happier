@@ -5,7 +5,7 @@
   "displayName": "Happier Zipformer Voice Fixture",
   "description": "Installed-plugin fixture for the public Voice model-pack vertical.",
   "engines": {
-    "happier": "^0.2.0"
+    "happier": "^0.3.0"
   },
   "runtime": {
     "apiVersion": 1
@@ -40,9 +40,10 @@
     "optional": []
   },
   "contributes": {
-    "voiceModelPacks": [
+    "modelPacks": [
       {
         "id": "zipformer-en-20m",
+        "task": "automatic-speech-recognition",
         "schemaVersion": 1,
         "executionHosts": [
           "daemon"

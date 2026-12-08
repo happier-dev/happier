@@ -1,5 +1,7 @@
+import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
+import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { KILO_ACP_COMMAND } from './agent/acp/command.js';
@@ -7,18 +9,28 @@ import { KILO_PERMISSION_ENV } from './agent/permissions/kiloPermissionPolicy.js
 import { createKiloAgentRuntime } from './agent/runtime/factory.js';
 import { KILO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { kiloExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { KILO_PROVIDER_BINDING_ADAPTER_V1, KILO_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
+import { KILO_CODEX_PURPOSE, prepareKiloConnectedAccount } from './agent/runtime/connectedAccounts.js';
+import { KILO_KEY_ACCOUNTS, KILO_KEY_DECLARATIONS, KILO_KEY_ENVIRONMENT_USES } from './agent/runtime/connectedAccountKeys.js';
+import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const {
   id: KILO_AGENT_SETTINGS_CONTRIBUTION_ID,
   ...KILO_AGENT_SETTINGS_DECLARATION
 } = KILO_AGENT_SETTINGS_CONTRIBUTION;
 
+const MODEL_SOURCE_ACCOUNTS = [{
+  purpose: KILO_CODEX_PURPOSE,
+  service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
+  nativeModelIdPrefix: 'openai/',
+  materializationKinds: ['httpHeaders' as const], credentialKinds: ['oauth' as const],
+}, ...KILO_KEY_DECLARATIONS];
+
 export const KILO_PLUGIN = definePlugin({
   id: 'happier.agent.kilo',
   version: '0.0.0',
   displayName: 'Kilo',
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'kilo-workspace',
@@ -31,7 +43,7 @@ export const KILO_PLUGIN = definePlugin({
       reason: 'Run the declared Kilo CLI executable.',
       scope: {
         executables: [{ kind: 'systemTool', id: 'kilo-cli' }],
-        envKeys: [KILO_PERMISSION_ENV],
+        envKeys: [...new Set([KILO_PERMISSION_ENV, ...KILO_PROVIDER_OWNED_ENV_KEYS, ...KILO_KEY_ENVIRONMENT_USES.map(use => use.environmentKey), CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV])],
       },
     }],
     optional: [],
@@ -63,8 +75,30 @@ export const KILO_PLUGIN = definePlugin({
             loginLaunches: [{ kind: 'primary', args: [], initialInput: '/connect\r' }],
           },
         },
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
+        connectedAccounts: MODEL_SOURCE_ACCOUNTS,
+        providerRequirements: {
+          acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'],
+          required: { streaming: true, toolRoundTrips: true },
+          credentialSupport: {
+            supportsNoAuth: true,
+            supportsAdditionalCredentials: true,
+            noAuthProtocols: ['openai-chat'],
+            apiKeyTransports: [
+              { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] } },
+              { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] } },
+              { protocol: 'anthropic', destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] } },
+            ],
+          },
+          authIsolation: {
+            suppressConnectedServiceIds: MODEL_SOURCE_ACCOUNTS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
+            ownedEnvKeys: [...KILO_PROVIDER_OWNED_ENV_KEYS],
+          },
+          materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
+        },
         catalog: {
+          agentCliSystemTool: { toolId: 'kilo-cli' },
           acpRegistryIds: [...AGENT_DEFINITION.acpRegistryIds],
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
         },
@@ -99,7 +133,28 @@ export const KILO_PLUGIN = definePlugin({
         },
       },
       factory: createKiloAgentRuntime,
+      connectedAccountLaunch: {
+        environmentUses: KILO_KEY_ENVIRONMENT_USES,
+        requestAuthUses: [{ purpose: KILO_CODEX_PURPOSE, materialization: {
+          kind: 'httpHeaders', origin: 'https://chatgpt.com', headerNames: ['authorization', 'chatgpt-account-id'],
+        } }],
+        continuity: {
+          verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(KILO_ACP_COMMAND, {
+            inspectionUnavailable: 'kilo_resume_inspection_unavailable',
+            unreachable: 'kilo_resume_unreachable',
+          }),
+        },
+      },
+      providerBinding: KILO_PROVIDER_BINDING_ADAPTER_V1,
       preflightSessionControls: {
+        prepareLaunchEnvironment: async ({ environment, modelId, connectedAccounts, signal }) => {
+          const bindings = await Promise.all([...KILO_KEY_ACCOUNTS.map(row => row.purpose), KILO_CODEX_PURPOSE]
+              .map(purpose => connectedAccounts.getBinding(purpose, { signal })));
+          const prepared = await prepareKiloConnectedAccount({ modelId, launchEnvironment: { values: environment, unset: [] },
+            connectedAccounts: bindings.flatMap(binding => binding ? [{ purpose: binding.purpose, account: binding.account }] : []) });
+          return { environment: prepared.launchEnvironment?.values ?? { ...environment, ...prepared.env },
+            unset: prepared.launchEnvironment?.unset, catalogConfidence: prepared.models?.catalogConfidence, dispose() {} };
+        },
         catalogs: { kind: 'acp', command: KILO_ACP_COMMAND },
         models: {
           command: {

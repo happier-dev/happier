@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { teamAcceptedSignInNames } from '@/components/teams/entry/teamSignInRequirement';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
@@ -13,10 +15,11 @@ import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type {
     AuthEntryActionV1,
     AuthEntryProjectionV1,
+    TeamEntryUnavailableReasonV1} from '@happier-dev/protocol/auth/entry';
+import type {
     TeamInvitationAcceptResultV1,
-    TeamEntryUnavailableReasonV1,
     TeamInvitationPostAuthContinuationV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/teams/invitation';
 
 import { fetchAuthEntry } from '@/auth/entry/authEntryClient';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -41,14 +44,19 @@ import {
     presentTeamsDisabledOnHome,
 } from '@/components/teams/entry/teamAuthenticationFailure';
 import { resolveTeamJoinPresentation } from '@/components/teams/join/teamJoinOutcome';
-import { TeamInvitationPreviewDetails } from '@/components/teams/join/TeamInvitationPreviewDetails';
-import { TeamJoinedCard } from '@/components/teams/join/TeamJoinedCard';
+import { describeTeamInvitationPreviewRefusal, TeamInvitationPreviewDetails } from '@/components/teams/join/TeamInvitationPreviewDetails';
+import { TeamInvitationJoinActions, TeamInvitationOffer } from '@/components/teams/entry/TeamInvitationOffer';
+import { TeamJoinedCard, type OpenJoinedTeam } from '@/components/teams/join/TeamJoinedCard';
 import { useTeamInvitationPreview, type TeamInvitationPreviewState } from '@/hooks/teams/useTeamInvitationPreview';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
-import { TeamEntryShell } from '@/components/teams/entry/TeamEntryShell';
+import { UnauthenticatedRouteShell } from '@/components/onboarding/unauthShell';
+import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
+import { UnauthenticatedRouteStep } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { TEAM_ENTRY_LOGO_SIZE, TeamEntryIdentity, type TeamEntryLogo } from '@/components/teams/entry/TeamEntryIdentity';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { FIRST_RUN_WORKFLOW_LAYER } from '@/components/ui/motion/stepMotion/StepMotionLayer';
+import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -190,6 +198,18 @@ type TeamAuthEntrySurfaceProps = Readonly<{
      * the resolved Team and Home identify the canonical Team sign-in destination.
      */
     accountServiceReturnTo?: string;
+    /**
+     * `sign_in_rule`: a member opened this page to meet the Team's sign-in rule from a refusal in the app. The page
+     * says which sign-in the Team needs and offers only those; creating an Account or switching to another one is
+     * not what that member came for.
+     */
+    purpose?: 'sign_in_rule';
+    /**
+     * Draws a chosen method's own step (its form) on this page. With `purpose: 'sign_in_rule'` and exactly one
+     * accepted method that has a form, there is nothing to choose, so the page opens that method in place under the
+     * same Team, Account and Home instead of offering one tile that leads to a second step.
+     */
+    renderChosenMethod?: (selection: TeamAuthEntrySelection) => React.ReactNode;
 }> & (
     | Readonly<{
         teamId: string;
@@ -197,6 +217,7 @@ type TeamAuthEntrySurfaceProps = Readonly<{
         onContinue?: never;
         invitation?: never;
         onAdmissionComplete?: never;
+        onSetupTeam?: never;
     }>
     /**
      * Team entry for somebody already signed in to that exact Home. The scope is
@@ -209,6 +230,7 @@ type TeamAuthEntrySurfaceProps = Readonly<{
         onContinue: () => Promise<void> | void;
         invitation?: never;
         onAdmissionComplete?: never;
+        onSetupTeam?: never;
     }>
     | Readonly<{
         teamId?: never;
@@ -217,7 +239,9 @@ type TeamAuthEntrySurfaceProps = Readonly<{
         invitation:
             | Readonly<{ token: string; accountScope?: ServerAccountScope }>
             | Readonly<{ continuation: TeamInvitationPostAuthContinuationV1; accountScope?: ServerAccountScope }>;
-        onAdmissionComplete: (result: InvitationAdmissionSuccess) => Promise<void> | void;
+        onAdmissionComplete: (result: InvitationAdmissionSuccess) => ReturnType<OpenJoinedTeam>;
+        /** Optional member setup continues the same admitted Account after its name step. */
+        onSetupTeam?: (result: InvitationAdmissionSuccess) => ReturnType<OpenJoinedTeam>;
     }>
 );
 
@@ -226,8 +250,9 @@ function admissionFailureTitle(failure: HomeDomainFailure): string {
         case 'outcome_unknown':
             return t('teams.join.acceptanceOutcomeUnknown');
         case 'unreachable':
-        case 'unknown':
             return t('teams.join.offlineTitle');
+        case 'unknown':
+            return t('common.error');
         case 'unsupported':
         case 'invalid':
             return t('teams.join.updateRequiredTitle');
@@ -287,6 +312,8 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
             : undefined),
         [scopeServerId, scopeAccountId],
     );
+    // The signed-in Account's own name on this device: the Home's entry answer may not carry it.
+    const viewerProfile = useShareViewerProfile(accountScope ?? null);
     const entryKey = React.useMemo(
         () => Symbol('team-auth-entry-destination'),
         [
@@ -528,7 +555,11 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 }
                 const requiresHomeArrival = value.outcome === 'joined'
                     && !areServerProfileIdentifiersEquivalent(accountScope.serverId, getActiveServerSnapshot().serverId);
-                setAdmissionState({ kind: 'complete', entryKey, accountScope, result: value, requiresHomeArrival });
+                runStepMove({
+                    layer: FIRST_RUN_WORKFLOW_LAYER,
+                    kind: 'step',
+                    commit: () => setAdmissionState({ kind: 'complete', entryKey, accountScope, result: value, requiresHomeArrival }),
+                });
                 // The admitted Account's profile belongs to its Home. Retain
                 // this result and shell while reaching that existing owner;
                 // a blocked arrival retries focus alone, never acceptance.
@@ -647,10 +678,22 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
     if (loadState.kind === 'ready') {
         const { projection } = loadState;
         const teamName = projection.team.name;
-        const homeDisplayName = projection.home.displayName
-            ?? resolveHomeDisplayLabel(getServerProfileById(resolvedTarget?.serverIdentityId ?? ''), '');
+        // A member meeting this Team's sign-in rule already has an Account here and only needs a sign-in the Team
+        // accepts: the page says which, and offers only those.
+        const meetingSignInRule = props.purpose === 'sign_in_rule' && accountScope !== undefined
+            && projection.state === 'admission_required' && !invitation;
+        // The Home by its name. A member meeting a rule is on a Home this device already has, so it is labelled by the
+        // Home display-name owner (the name the Home publishes, else the one this device gave it, else "This Home"),
+        // never by the address the entry answer may carry as its label.
+        const homeDisplayName = meetingSignInRule
+            ? resolveHomeDisplayLabel(getServerProfileById(projection.home.serverId), projection.home.serverId)
+            : projection.home.displayName
+                ?? resolveHomeDisplayLabel(getServerProfileById(projection.home.serverId), projection.home.serverId);
+        // The Home's entry answer may carry the Account without its name (an end-to-end encrypted profile): this
+        // device names its own signed-in Account from the profile it holds.
         const accountLabel = projection.account
-            ? resolveViewerAccountDisplayName(formatAccountDisplayName(projection.account))
+            ? resolveViewerAccountDisplayName(formatAccountDisplayName(projection.account)
+                ?? (viewerProfile ? formatAccountDisplayName(viewerProfile) : null))
             : null;
         const signInServiceName = projectedSignInService?.mode === 'external'
             ? accountServiceDiscovery?.accountServiceDisplayName
@@ -668,42 +711,344 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         const invitedMailboxMask = previewState.kind === 'ready'
             ? previewState.preview.recipientEmailMask
             : null;
-        const switchAccountOffered = projection.state === 'admission_required'
+        const switchAccountOffered = !meetingSignInRule && projection.state === 'admission_required'
             && projection.actions.some((action) => action.kind === 'switch_account');
         const entryActions = invitationProjection
             ? leadWithHomeSignUp(projection.actions)
-            : projection.actions;
+            : meetingSignInRule
+                // Creating an Account would not meet this member's rule; only the accepted sign-ins remain.
+                ? projection.actions.filter((action) => action.kind !== 'switch_account'
+                    && !(action.kind === 'authenticate' && action.action === 'provision'))
+                : projection.actions;
+        const requiredSignIns = meetingSignInRule ? teamAcceptedSignInNames(entryActions.flatMap((action) =>
+            action.kind !== 'authenticate' && action.kind !== 'provider_unavailable' ? []
+                : action.origin === 'team' ? [{ kind: 'team_connection' as const }]
+                    : [{ kind: 'home_method' as const, methodId: action.methodId }])) : '';
         const firstRunnableAuthenticateIndex = entryActions.findIndex((action) => action.kind === 'authenticate');
-        content = (
+        const selectionFor = (action: TeamAuthenticationAction): TeamAuthEntrySelection => ({
+            action,
+            teamId: projection.team.teamId,
+            teamName: projection.team.name,
+            teamLogo: projection.team.logo ?? null,
+            target: props.target,
+            ...(invitation ? {
+                invitationEmailVerificationRequired:
+                    invitationProjection?.invitationEmailVerificationRequired === true,
+            } : {}),
+        });
+        // One accepted sign-in with a form and nothing else to offer: its form is this page's body. A one-tap method
+        // keeps its card, because pressing it is the sign-in and it must not start on arrival.
+        const onlyAction = meetingSignInRule && entryActions.length === 1 && entryActions[0]!.kind === 'authenticate'
+            && accountServiceContext.kind === 'none'
+            ? entryActions[0]! as TeamAuthenticationAction
+            : null;
+        const onlyActionKind = onlyAction ? projectTeamAuthAction(onlyAction)?.execution.kind : undefined;
+        const chosenMethod = onlyAction && props.renderChosenMethod
+            && (onlyActionKind === 'key_entry' || onlyActionKind === 'email_password')
+            ? props.renderChosenMethod(selectionFor(onlyAction))
+            : null;
+        // One message per state, matching the actions below it: a member opens the Team, a signed-in
+        // person with a usable invitation joins, and an invitation that cannot be used (or is still
+        // being read) is explained by its preview alone. Only the sign-in choices ask to sign in.
+        const entryStatus = projection.state === 'already_member'
+            ? t('teams.join.alreadyMemberTitle')
+            : requiredSignIns
+                ? t('teams.errors.signInRequired', { methods: requiredSignIns })
+            : invitation && !invitationIsJoinable
+                ? null
+                : invitation && accountScope
+                    ? t('teams.entry.readyToJoinStatus')
+                    : t('teams.entry.readyStatus');
+        // An invitation the Home says is still open reads as the offer itself: who invited them to
+        // which Team, one facts line, what the role means, then who they are and one way to join.
+        // Joined, terminal and failure states keep the Team's ordinary identity header.
+        const offeredInvitation = invitation
+            && !completedAdmission
+            && previewState.kind === 'ready'
+            && previewState.preview.state === 'active'
+            ? previewState
+            : null;
+        const entryActionList = (
+            <WelcomeActionList admission={admission}>
+                {projection.state === 'already_member' ? (
+                    <WelcomeActionCard
+                        testID="team-auth-entry-continue"
+                        primary
+                        // The one way on for a member is a centred button, not a choice card.
+                        presentation="button"
+                        title={invitation
+                            ? t('teams.join.openTeam', { team: teamName })
+                            : t('common.continue')}
+                        onPress={async () => {
+                            if (invitation) await props.onAdmissionComplete?.({ outcome: 'already_member', teamId: projection.team.teamId });
+                            else await props.onContinue?.();
+                        }}
+                    />
+                ) : invitation && accountScope ? (
+                    invitationIsJoinable ? (
+                        <TeamInvitationJoinActions
+                            joinTitle={invitedMailboxVerificationRequired
+                                ? t('teams.join.joinWithCurrentAccount')
+                                : t('teams.join.joinAction', { team: teamName })}
+                            joinSubtitle={invitedMailboxVerificationRequired && invitedMailboxMask
+                                ? t('teams.join.addInvitedAddressNotice', { email: invitedMailboxMask })
+                                : undefined}
+                            onJoin={() => acceptInvitation(projection)}
+                            offered={offeredInvitation !== null}
+                            onUseAnotherAccount={switchAccountOffered ? props.onRecoverIdentity : undefined}
+                        />
+                    ) : null
+                ) : invitation && !invitationIsJoinable ? null : <>
+                    {accountServiceHref && accountServiceDiscovery ? (
+                        <WelcomeActionCard
+                            testID="team-auth-entry-account-service"
+                            primary
+                            title={t('teams.entry.continueWith', {
+                                method: accountServiceDiscovery.accountServiceDisplayName
+                                    ?? accountServiceAddressLabel(accountServiceDiscovery.endpointUrl),
+                            })}
+                            subtitle={t('settingsAccount.accountServiceSignInService')}
+                            onPress={() => { router.push(accountServiceHref); }}
+                        />
+                    ) : accountServiceUnreachable ? (
+                        /*
+                         * The Home says sign-in happens at a service this device
+                         * cannot reach. Dropping the handoff silently would leave the
+                         * page claiming the Home's own methods are all there is, which
+                         * is not what the Home published. The account-entry surfaces
+                         * answer this exact state the same way — name it and offer the
+                         * same probe again — so this reuses their copy and the hook's
+                         * own `retry` rather than inventing a second recovery.
+                         */
+                        <WelcomeActionCard
+                            testID="team-auth-entry-account-service-unavailable"
+                            primary={false}
+                            iconName="cloud-slash"
+                            title={accountServiceEntry.status === 'unsupported'
+                                ? t('welcome.signInServiceUnsupportedTitle')
+                                : t('welcome.signInServiceUnavailableTitle')}
+                            subtitle={t('welcome.signInServiceUnavailableHomeBody')}
+                            onPress={accountServiceEntry.retry}
+                        />
+                    ) : null}
+                    {entryActions.map((action, index) => {
+                        if (action.kind === 'provider_unavailable') {
+                            // The Home names an accepted method this person cannot use.
+                            const reasonCopy = action.reason === 'provider_disabled'
+                                ? t('teams.entry.providerUnavailableDisabled')
+                                : action.reason === 'provider_setup_incomplete'
+                                    ? t('teams.entry.providerUnavailableSetupIncomplete')
+                                    : t('teams.entry.providerUnavailableUnavailable');
+                            return (
+                                <WelcomeActionCard
+                                    key={`${action.origin}:${action.methodId}:unavailable`}
+                                    testID={`team-auth-entry-unavailable:${action.methodId}`}
+                                    primary={false}
+                                    title={t('teams.entry.providerUnavailableTitle', { method: action.presentation.displayName })}
+                                    subtitle={reasonCopy}
+                                    unavailable={{}}
+                                />
+                            );
+                        }
+                        if (action.kind !== 'authenticate') return null;
+                        /*
+                         * The card says which journey it starts with the same glyph
+                         * Welcome and the shared auth host use, because one owner
+                         * answers that per execution and this page already converts a
+                         * Team action into exactly that execution before running it.
+                         */
+                        const execution = projectTeamAuthAction(action)?.execution ?? null;
+                        /*
+                         * When the Home published a bounded icon hint for this provider
+                         * it is the more specific answer, so it wins over the per-execution
+                         * glyph. A hint this app ships no glyph for narrows away and the
+                         * shared entry icon still renders.
+                         */
+                        const presentation = execution
+                            ? describeHomeAuthenticationAction({
+                                execution,
+                                providerName: action.presentation.displayName,
+                            })
+                            : null;
+                        const iconName = asIconName(action.presentation.iconHint)
+                            ?? presentation?.iconName;
+                        /*
+                         * A Home publishes sign-in and sign-up as separate actions of
+                         * one native method. The shared presentation owner names each
+                         * journey ("New here?", "Use a key", "Create account"), so the
+                         * page never shows one method twice under one label. External
+                         * providers keep the Team wording: the same provider card
+                         * both signs in and creates the Account.
+                         */
+                        const native = execution !== null && execution.kind !== 'oauth';
+                        const sameMethodCount = entryActions.filter((other) => (
+                            other.kind === 'authenticate' && other.methodId === action.methodId
+                        )).length;
+                        return (
+                            <WelcomeActionCard
+                                key={`${action.origin}:${action.methodId}:${action.action}:${action.mode}`}
+                                testID={sameMethodCount > 1
+                                    ? `team-auth-entry-action:${action.methodId}:${action.action}`
+                                    : `team-auth-entry-action:${action.methodId}`}
+                                primary={index === firstRunnableAuthenticateIndex && accountServiceHref === null}
+                                title={native && presentation
+                                    ? presentation.title
+                                    : t('teams.entry.continueWith', { method: action.presentation.displayName })}
+                                subtitle={native ? presentation?.description : undefined}
+                                {...(iconName ? { iconName } : {})}
+                                accentColor={action.presentation.connectButtonColor}
+                                onPress={() => props.onSelectAction(selectionFor(action))}
+                            />
+                        );
+                    })}
+                    {switchAccountOffered && props.onRecoverIdentity ? (
+                        <WelcomeActionCard
+                            testID="team-auth-entry-use-another-account"
+                            primary={false}
+                            title={t('teams.join.useAnotherAccount')}
+                            subtitle={t('teams.join.useAnotherAccountHint')}
+                            onPress={props.onRecoverIdentity}
+                        />
+                    ) : null}
+                    {props.onUseCurrentAccount ? (
+                        <WelcomeActionCard
+                            testID="team-auth-entry-use-current-account"
+                            primary={false}
+                            title={t('teams.join.useCurrentAccount')}
+                            onPress={props.onUseCurrentAccount}
+                        />
+                    ) : null}
+                </>}
+            </WelcomeActionList>
+        );
+        const signInServiceNotice = signInServiceName ? (
+            <Text
+                testID="team-auth-entry-sign-in-service-origin"
+                style={styles.guidance}
+            >
+                {t(accountServiceUnreachable
+                    ? 'teams.entry.signInServiceUnavailableOrigin'
+                    : 'teams.entry.signInServiceOrigin', { service: signInServiceName })}
+            </Text>
+        ) : null;
+        // An admission answer replaces the offer or the ready body; the identity header stays.
+        const admissionStateCard = admissionTerminal && admissionTerminalPresentation ? (
+            <SurfaceStateCard
+                testID={`team-auth-entry-admission-${admissionTerminal.outcome}`}
+                kind="warning"
+                title={admissionTerminalPresentation.title}
+                reason={admissionTerminalPresentation.body ?? undefined}
+                action={admissionTerminalPresentation.identityAction && props.onRecoverIdentity
+                    ? {
+                        label: t(admissionTerminalPresentation.identityAction === 'sign_in_with_invited'
+                            ? 'teams.join.signInWithInvited' : 'teams.join.useAnotherAccount'),
+                        onPress: props.onRecoverIdentity,
+                    }
+                    : admissionTerminalPresentation.exitToHappier
+                        ? { label: t('teams.entry.returnToHappier'), onPress: () => router.replace('/') }
+                        : undefined}
+                accessibilitySemantics="status"
+            />
+        ) : admissionState.kind === 'incompatible' ? (
+            <SurfaceStateCard
+                testID="team-auth-entry-admission-incompatible"
+                kind="warning"
+                title={t('teams.join.updateRequiredTitle')}
+                action={{ label: t('common.retry'), onPress: retry }}
+                accessibilitySemantics="status"
+            />
+        ) : admissionState.kind === 'failed' ? (
+            <SurfaceStateCard
+                testID={`team-auth-entry-admission-failure-${admissionState.failure.kind}`}
+                kind="error"
+                title={admissionFailureTitle(admissionState.failure)}
+                reason={admissionState.failure.kind === 'unreachable'
+                    ? t('teams.join.offlineBody')
+                    : undefined}
+                action={(admissionState.failure.retryable
+                    || admissionState.failure.kind === 'outcome_unknown') ? {
+                    label: t('teams.join.retry'),
+                    onPress: () => runAction(
+                        'team-auth-entry-admission-retry',
+                        () => acceptInvitation(projection),
+                    ),
+                } : undefined}
+                accessibilitySemantics="status"
+            />
+        ) : admissionState.kind === 'approval_refused' ? (
+            <SurfaceStateCard
+                testID="team-auth-entry-admission-approval-refused"
+                kind="warning"
+                title={approvalRefusalTitle(admissionState.code)}
+                // Nobody was admitted and the invitation is untouched,
+                // so the same offer stays retryable from here.
+                action={{
+                    label: t('teams.join.retry'),
+                    onPress: () => runAction(
+                        'team-auth-entry-admission-retry',
+                        () => acceptInvitation(projection),
+                    ),
+                }}
+                accessibilitySemantics="status"
+            />
+        ) : approvalPending ? (
+            <SurfaceStateCard
+                testID="team-auth-entry-admission-approval"
+                kind="loading"
+                title={t('approvals.title')}
+                reason={t('approvals.status.open')}
+                action={approvalId && accountScope ? {
+                    label: t('approvals.details'),
+                    onPress: () => router.push(buildApprovalHref(approvalId, accountScope.serverId)),
+                } : undefined}
+                accessibilitySemantics="status"
+            />
+        ) : null;
+        content = offeredInvitation ? (
+            <TeamInvitationOffer
+                testID="team-auth-entry-ready"
+                teamId={projection.team.teamId}
+                teamName={teamName}
+                logo={projection.team.logo ?? null}
+                previewState={offeredInvitation}
+                homeLabel={homeDisplayName ?? t('common.homeProductName')}
+                headerNotice={signInServiceNotice}
+                status={admissionStateCard}
+                signedIn={Boolean(accountScope)}
+                accountLabel={accountLabel}
+                statusLine={entryStatus}
+                onRetryPreview={retry}
+                actions={entryActionList}
+            />
+        ) : (
             <View testID="team-auth-entry-ready" style={styles.content}>
                 <TeamEntryIdentity
                     testIDPrefix="team-auth-entry"
                     teamId={projection.team.teamId}
                     teamName={teamName}
                     logo={projection.team.logo ?? null}
+                    heading={completedAdmission
+                        ? resolveTeamJoinPresentation(completedAdmission.result, teamName).title
+                        : undefined}
                 >
-                    <Text style={styles.subtitle}>
-                        {t('teams.entry.onHome', {
-                            home: homeDisplayName,
-                        })}
-                    </Text>
-                    {signInServiceName ? (
-                        <Text
-                            testID="team-auth-entry-sign-in-service-origin"
-                            style={styles.guidance}
-                        >
-                            {t(accountServiceUnreachable
-                                ? 'teams.entry.signInServiceUnavailableOrigin'
-                                : 'teams.entry.signInServiceOrigin', { service: signInServiceName })}
+                    {completedAdmission || !homeDisplayName || (meetingSignInRule && accountLabel) ? null : (
+                        <Text style={styles.subtitle}>
+                            {t('teams.entry.onHome', {
+                                home: homeDisplayName,
+                            })}
                         </Text>
-                    ) : null}
-                    {accountLabel ? (
+                    )}
+                    {signInServiceNotice}
+                    {accountLabel && !completedAdmission ? (
                         <Text
                             testID="team-auth-entry-account-label"
                             accessibilityRole="text"
                             style={styles.guidance}
                         >
-                            {t('teams.entry.signedInTo', { home: homeDisplayName, account: accountLabel })}
+                            {meetingSignInRule && homeDisplayName
+                                // Who and where on one identity line: the Account and the Home it is signed in to.
+                                ? `${t('teams.entry.signedInTo', { account: accountLabel })} · ${homeDisplayName}`
+                                : t('teams.entry.signedInTo', { account: accountLabel })}
                         </Text>
                     ) : null}
                 </TeamEntryIdentity>
@@ -716,77 +1061,14 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                         teamName={teamName}
                         accountScope={completedAdmission.accountScope}
                         onOpenTeam={() => props.onAdmissionComplete?.(completedAdmission.result)}
-                    />
-                ) : admissionTerminal && admissionTerminalPresentation ? (
-                    <SurfaceStateCard
-                        testID={`team-auth-entry-admission-${admissionTerminal.outcome}`}
-                        kind="warning"
-                        title={admissionTerminalPresentation.title}
-                        reason={admissionTerminalPresentation.body ?? undefined}
-                        action={admissionTerminalPresentation.identityAction === 'sign_in_with_invited' && props.onRecoverIdentity ? {
-                            label: t('teams.join.signInWithInvited'),
-                            onPress: props.onRecoverIdentity,
+                        setupContinuation={'onSetupTeam' in props && props.onSetupTeam ? {
+                            label: t('teams.join.setUpForTeam', { team: teamName }),
+                            onContinue: () => props.onSetupTeam?.(completedAdmission.result),
                         } : undefined}
-                        accessibilitySemantics="status"
                     />
-                ) : admissionState.kind === 'incompatible' ? (
-                    <SurfaceStateCard
-                        testID="team-auth-entry-admission-incompatible"
-                        kind="warning"
-                        title={t('teams.join.updateRequiredTitle')}
-                        action={{ label: t('common.retry'), onPress: retry }}
-                        accessibilitySemantics="status"
-                    />
-                ) : admissionState.kind === 'failed' ? (
-                    <SurfaceStateCard
-                        testID={`team-auth-entry-admission-failure-${admissionState.failure.kind}`}
-                        kind="error"
-                        title={admissionFailureTitle(admissionState.failure)}
-                        reason={admissionState.failure.kind === 'unreachable'
-                            || admissionState.failure.kind === 'unknown'
-                            ? t('teams.join.offlineBody')
-                            : undefined}
-                        action={(admissionState.failure.retryable
-                            || admissionState.failure.kind === 'outcome_unknown') ? {
-                            label: t('teams.join.retry'),
-                            onPress: () => runAction(
-                                'team-auth-entry-admission-retry',
-                                () => acceptInvitation(projection),
-                            ),
-                        } : undefined}
-                        accessibilitySemantics="status"
-                    />
-                ) : admissionState.kind === 'approval_refused' ? (
-                    <SurfaceStateCard
-                        testID="team-auth-entry-admission-approval-refused"
-                        kind="warning"
-                        title={approvalRefusalTitle(admissionState.code)}
-                        // Nobody was admitted and the invitation is untouched,
-                        // so the same offer stays retryable from here.
-                        action={{
-                            label: t('teams.join.retry'),
-                            onPress: () => runAction(
-                                'team-auth-entry-admission-retry',
-                                () => acceptInvitation(projection),
-                            ),
-                        }}
-                        accessibilitySemantics="status"
-                    />
-                ) : approvalPending ? (
-                    <SurfaceStateCard
-                        testID="team-auth-entry-admission-approval"
-                        kind="loading"
-                        title={t('approvals.title')}
-                        reason={t('approvals.status.open')}
-                        action={approvalId && accountScope ? {
-                            label: t('approvals.details'),
-                            onPress: () => router.push(buildApprovalHref(approvalId, accountScope.serverId)),
-                        } : undefined}
-                        accessibilitySemantics="status"
-                    />
-                ) : (
+                ) : admissionStateCard ?? (
                     <>
-                        <Text
+                        {entryStatus ? <Text
                             testID="team-auth-entry-status"
                             accessibilityRole="text"
                             accessibilityLiveRegion="polite"
@@ -794,188 +1076,12 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                             role="status"
                             style={styles.guidance}
                         >
-                            {projection.state === 'already_member'
-                                ? t('teams.join.alreadyMemberTitle')
-                                : t('teams.entry.readyStatus')}
-                        </Text>
+                            {entryStatus}
+                        </Text> : null}
                         {invitation ? (
                             <TeamInvitationPreviewDetails state={previewState} onRetry={retry} />
                         ) : null}
-                        <WelcomeActionList admission={admission}>
-                            {projection.state === 'already_member' ? (
-                                <WelcomeActionCard
-                                    testID="team-auth-entry-continue"
-                                    primary
-                                    title={invitation
-                                        ? t('teams.join.openTeam', { team: teamName })
-                                        : t('common.continue')}
-                                    onPress={() => invitation
-                                        ? props.onAdmissionComplete?.({ outcome: 'already_member', teamId: projection.team.teamId })
-                                        : props.onContinue?.()}
-                                />
-                            ) : invitation && accountScope ? (
-                                invitationIsJoinable ? (
-                                    <>
-                                        <WelcomeActionCard
-                                            testID="team-auth-entry-join"
-                                            primary
-                                            title={invitedMailboxVerificationRequired
-                                                ? t('teams.join.joinWithCurrentAccount')
-                                                : t('teams.join.joinAction', { team: teamName })}
-                                            subtitle={invitedMailboxVerificationRequired && invitedMailboxMask
-                                                ? t('teams.join.addInvitedAddressNotice', { email: invitedMailboxMask })
-                                                : undefined}
-                                            onPress={() => acceptInvitation(projection)}
-                                        />
-                                        {switchAccountOffered && props.onRecoverIdentity ? (
-                                            <WelcomeActionCard
-                                                testID="team-auth-entry-use-another-account"
-                                                primary={false}
-                                                title={t('teams.join.useAnotherAccount')}
-                                                subtitle={t('teams.join.useAnotherAccountHint')}
-                                                onPress={props.onRecoverIdentity}
-                                            />
-                                        ) : null}
-                                    </>
-                                ) : null
-                            ) : invitation && !invitationIsJoinable ? null : <>
-                                {accountServiceHref && accountServiceDiscovery ? (
-                                    <WelcomeActionCard
-                                        testID="team-auth-entry-account-service"
-                                        primary
-                                        title={t('teams.entry.continueWith', {
-                                            method: accountServiceDiscovery.accountServiceDisplayName
-                                                ?? accountServiceAddressLabel(accountServiceDiscovery.endpointUrl),
-                                        })}
-                                        subtitle={t('settingsAccount.accountServiceSignInService')}
-                                        onPress={() => { router.push(accountServiceHref); }}
-                                    />
-                                ) : accountServiceUnreachable ? (
-                                    /*
-                                     * The Home says sign-in happens at a service this device
-                                     * cannot reach. Dropping the handoff silently would leave the
-                                     * page claiming the Home's own methods are all there is, which
-                                     * is not what the Home published. The account-entry surfaces
-                                     * answer this exact state the same way — name it and offer the
-                                     * same probe again — so this reuses their copy and the hook's
-                                     * own `retry` rather than inventing a second recovery.
-                                     */
-                                    <WelcomeActionCard
-                                        testID="team-auth-entry-account-service-unavailable"
-                                        primary={false}
-                                        iconName="cloud-slash"
-                                        title={accountServiceEntry.status === 'unsupported'
-                                            ? t('welcome.signInServiceUnsupportedTitle')
-                                            : t('welcome.signInServiceUnavailableTitle')}
-                                        subtitle={t('welcome.signInServiceUnavailableHomeBody')}
-                                        onPress={accountServiceEntry.retry}
-                                    />
-                                ) : null}
-                                {entryActions.map((action, index) => {
-                                    if (action.kind === 'provider_unavailable') {
-                                        /*
-                                         * An accepted Team sign-in that cannot run right now is
-                                         * named with the Home's safe reason (teams-lane-03/01
-                                         * §10.2, TA-R17) instead of vanishing. Its one useful
-                                         * action is to ask the Home again.
-                                         */
-                                        const reasonCopy = action.reason === 'provider_disabled'
-                                            ? t('teams.entry.providerUnavailableDisabled')
-                                            : action.reason === 'provider_setup_incomplete'
-                                                ? t('teams.entry.providerUnavailableSetupIncomplete')
-                                                : t('teams.entry.providerUnavailableUnavailable');
-                                        return (
-                                            <WelcomeActionCard
-                                                key={`${action.origin}:${action.methodId}:unavailable`}
-                                                testID={`team-auth-entry-unavailable:${action.methodId}`}
-                                                primary={false}
-                                                title={t('teams.entry.providerUnavailableTitle', { method: action.presentation.displayName })}
-                                                subtitle={reasonCopy}
-                                                iconName={asIconName(action.presentation.iconHint) ?? 'cloud-slash'}
-                                                onPress={retry}
-                                            />
-                                        );
-                                    }
-                                    if (action.kind !== 'authenticate') return null;
-                                    /*
-                                     * The card says which journey it starts with the same glyph
-                                     * Welcome and the shared auth host use, because one owner
-                                     * answers that per execution and this page already converts a
-                                     * Team action into exactly that execution before running it.
-                                     */
-                                    const execution = projectTeamAuthAction(action)?.execution ?? null;
-                                    /*
-                                     * When the Home published a bounded icon hint for this provider
-                                     * it is the more specific answer, so it wins over the per-execution
-                                     * glyph. A hint this app ships no glyph for narrows away and the
-                                     * shared entry icon still renders.
-                                     */
-                                    const presentation = execution
-                                        ? describeHomeAuthenticationAction({
-                                            execution,
-                                            providerName: action.presentation.displayName,
-                                        })
-                                        : null;
-                                    const iconName = asIconName(action.presentation.iconHint)
-                                        ?? presentation?.iconName;
-                                    /*
-                                     * A Home publishes sign-in and sign-up as separate actions of
-                                     * one native method. The shared presentation owner names each
-                                     * journey ("New here?", "Use a key", "Create account"), so the
-                                     * page never shows one method twice under one label. External
-                                     * providers keep the Team wording: the same provider card
-                                     * both signs in and creates the Account.
-                                     */
-                                    const native = execution !== null && execution.kind !== 'oauth';
-                                    const sameMethodCount = entryActions.filter((other) => (
-                                        other.kind === 'authenticate' && other.methodId === action.methodId
-                                    )).length;
-                                    return (
-                                        <WelcomeActionCard
-                                            key={`${action.origin}:${action.methodId}:${action.action}:${action.mode}`}
-                                            testID={sameMethodCount > 1
-                                                ? `team-auth-entry-action:${action.methodId}:${action.action}`
-                                                : `team-auth-entry-action:${action.methodId}`}
-                                            primary={index === firstRunnableAuthenticateIndex && accountServiceHref === null}
-                                            title={native && presentation
-                                                ? presentation.title
-                                                : t('teams.entry.continueWith', { method: action.presentation.displayName })}
-                                            subtitle={native ? presentation?.description : undefined}
-                                            {...(iconName ? { iconName } : {})}
-                                            accentColor={action.presentation.connectButtonColor}
-                                            onPress={() => props.onSelectAction({
-                                                action,
-                                                teamId: projection.team.teamId,
-                                                teamName: projection.team.name,
-                                                teamLogo: projection.team.logo ?? null,
-                                                target: props.target,
-                                                ...(invitation ? {
-                                                    invitationEmailVerificationRequired:
-                                                        invitationProjection?.invitationEmailVerificationRequired === true,
-                                                } : {}),
-                                            })}
-                                        />
-                                    );
-                                })}
-                                {switchAccountOffered && props.onRecoverIdentity ? (
-                                    <WelcomeActionCard
-                                        testID="team-auth-entry-use-another-account"
-                                        primary={false}
-                                        title={t('teams.join.useAnotherAccount')}
-                                        subtitle={t('teams.join.useAnotherAccountHint')}
-                                        onPress={props.onRecoverIdentity}
-                                    />
-                                ) : null}
-                                {props.onUseCurrentAccount ? (
-                                    <WelcomeActionCard
-                                        testID="team-auth-entry-use-current-account"
-                                        primary={false}
-                                        title={t('teams.join.useCurrentAccount')}
-                                        onPress={props.onUseCurrentAccount}
-                                    />
-                                ) : null}
-                            </>}
-                        </WelcomeActionList>
+                        {chosenMethod ?? entryActionList}
                     </>
                 )}
             </View>
@@ -1005,14 +1111,11 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         const updateRequired = isIncompatible && featureArm === 'unsupported';
         const isOffline = loadState.kind === 'offline'
             || (isIncompatible && featureArm === 'unknown');
-        // A Home that named its reason gets §10 copy that says what to do next;
-        // `entry_not_available` keeps the opaque card that reveals nothing —
-        // unless this Home's own invitation preview already declared that Teams
-        // are turned off here, which is a current Home stating an operator
-        // choice, not a missing Team.
+        // The bounded preview may disclose a more specific reason to this exact bearer.
         const contextualReason = loadState.kind === 'unavailable'
-            ? presentTeamEntryUnavailableReason(loadState.reason)
-                ?? (previewState.kind === 'feature_unavailable' ? presentTeamsDisabledOnHome() : null)
+            ? loadState.reason === 'invitation_unavailable' || loadState.reason === 'entry_not_available'
+                ? describeTeamInvitationPreviewRefusal(previewState) ?? presentTeamEntryUnavailableReason(loadState.reason)
+                : presentTeamEntryUnavailableReason(loadState.reason)
             : null;
         const named = contextualReason ?? (featureArm === 'server_disabled' || featureArm === 'policy_disabled'
             ? presentTeamsDisabledOnHome()
@@ -1020,43 +1123,41 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         const retryableTerminal = loadState.kind === 'offline'
             || loadState.kind === 'incompatible'
             || (loadState.kind === 'unavailable' && loadState.reason === 'directory_delayed');
-        content = (
-            <SurfaceStateCard
-                testID={`team-auth-entry-${loadState.kind}`}
-                kind={named?.kind ?? (isIncompatible ? 'warning' : isOffline ? 'error' : 'unavailable')}
+        // A terminal answer is a step of its own (lab direction A, problem steps): its mark, what happened, and its one
+        // way on. Every §10 refusal ends with "or go back to your own work", and a restricted Team reached from a public
+        // link is otherwise a dead end with nothing but an endless Retry; this is the same exit the OAuth Team failure
+        // card offers.
+        const testID = `team-auth-entry-${loadState.kind}`;
+        return (
+            <UnauthenticatedRouteStep
+                shellTestID="team-auth-entry-shell"
+                stepId={`team-auth-entry:${loadState.kind}`}
+                testID={testID}
+                status
+                mark={<StepMark iconName={named?.glyph ?? (isIncompatible ? 'arrows-clockwise' : isOffline ? 'wifi-slash' : 'link')} />}
                 title={named?.title ?? (updateRequired
                     ? t('teams.join.updateRequiredTitle')
                     : isOffline
-                        ? t('teams.join.offlineTitle')
+                        ? t('common.error')
                         : isIncompatible
                             ? t('teams.unavailable.title')
                             : t('teams.errors.notFound'))}
-                reason={named?.body ?? (isOffline ? t('teams.join.offlineBody') : undefined)}
-                {...(loadState.kind === 'unavailable' && named
-                    ? { diagnosticCode: loadState.reason }
-                    : {})}
-                action={retryableTerminal ? { label: t('common.retry'), onPress: retry } : undefined}
-                // Every §10 refusal ends with "or go back to your own work", and
-                // a restricted Team reached from a public link is otherwise a
-                // dead end with nothing but an endless Retry. This is the same
-                // exit the OAuth Team failure card offers.
-                secondaryAction={{
-                    label: t('teams.entry.returnToHappier'),
-                    onPress: () => router.replace('/'),
-                }}
-                accessibilitySemantics="status"
+                subtitle={named?.body ?? (isOffline ? t('teams.errors.loadFailed') : undefined)}
+                onBack={props.onBack}
+                primary={retryableTerminal ? { testID: `${testID}-action`, label: t('common.retry'), onPress: retry } : undefined}
+                leave={{ testID: `${testID}-secondary-action`, onPress: () => router.replace('/') }}
             />
         );
     }
 
     return (
-        <TeamEntryShell
+        <UnauthenticatedRouteShell
             testID="team-auth-entry-shell"
-            stepId={`team-auth-entry:${loadState.kind}`}
+            stepId={`team-auth-entry:${completedAdmission ? 'admission-complete' : loadState.kind}`}
             onBack={props.onBack}
         >
             {content}
-        </TeamEntryShell>
+        </UnauthenticatedRouteShell>
     );
 });
 

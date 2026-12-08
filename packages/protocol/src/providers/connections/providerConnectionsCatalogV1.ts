@@ -12,13 +12,23 @@ import { addProviderConnectionV1, addOrUpdateProviderManualModelV1, bindProvider
 import { readOwnRecordValue } from '../ownRecordValue.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { resolveCatalogRowInitializationV1 } from '../../account/settings/catalogRowInitialization.js';
+import { transferredAccountSettingsSourceNeedsCleanupV1 } from '../../account/settings/accountSettingsLegacyCleanup.js';
 
 export { listProviderConnectionsCatalogSavedSecretRefsV1, rewriteProviderConnectionsCatalogSavedSecretRefsV1 } from './connectionRowsV1.js';
 export { readRetainedProviderConnectionsCatalogV1 } from './connectionRowsV1.js';
+const PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 = ['providerSettingsV1'] as const;
+/** Every host decides a ready catalog's remaining source pass from its admitted raw Settings document. */
+export function providerConnectionsSourceNeedsCleanupV1(input: Readonly<{
+  rawSettings: Readonly<Record<string, unknown>> | null | undefined; cleanupPending: boolean;
+}>): boolean {
+  return transferredAccountSettingsSourceNeedsCleanupV1({ ...input, sourceRoots: PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 });
+}
 export type ProviderConnectionsSourceTransferV1 = Readonly<{
-  /** A current source owner can prove cleanup unnecessary; absent rows still initialize. */
+  /** A current source owner can prove cleanup unnecessary (see providerConnectionsSourceNeedsCleanupV1); absent rows still initialize. */
   needsSourceCleanup?(): boolean;
-  readSourceSnapshot(): Promise<Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>>;
+  readSourceSnapshot(purpose: 'initialization' | 'cleanup'): Promise<ProviderConnectionsSourceSnapshotV1>;
+  prepareActivationSource?(source: ProviderConnectionsSourceSnapshotV1): Promise<ProviderConnectionsSourceSnapshotV1>;
   initializeCatalog(input: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>):
     Promise<ReturnType<typeof ProviderConnectionsRowMutationResponseV1Schema.parse>>;
   replaceSource?(input: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number }>): Promise<
@@ -27,10 +37,12 @@ export type ProviderConnectionsSourceTransferV1 = Readonly<{
   normalizeHistory?(input: Readonly<{ activeTransferredRoots: readonly string[] }>): Promise<
     Readonly<{ status: 'complete' }> | Readonly<{ status: 'cleanup-pending'; versions: readonly number[] }>>;
 }>;
+type ProviderConnectionsSourceSnapshotV1 = Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>;
 type LoadInput = Readonly<{
   mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
   readRow(): Promise<ProviderConnectionsCatalogRowReadResultV1>;
   transfer?: ProviderConnectionsSourceTransferV1;
+  beforeActivation?: (catalog: Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'partial' }>) => Promise<boolean>;
   onReadyBeforeCleanup?: (catalog: Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>;
   hasPendingCleanup?: () => boolean;
 }>;
@@ -45,7 +57,8 @@ export type ProviderConnectionImportPreparationV1 =
   | Readonly<{ status: 'prepared'; connectionId: string; catalog: ProviderConnectionsCatalogV1; changed: boolean }>
   | Readonly<{ status: 'invalid' | 'conflict' }>;
 type ReadyCatalog = Extract<ProviderConnectionsCatalogSnapshotV1, { status: 'ready' }>;
-export type ProviderConnectionImportCommitResultV1 = Readonly<{ status: 'applied' | 'conflict' | 'cancelled' | 'outcome_unknown' }>
+export type ProviderConnectionImportCommitResultV1 = Readonly<{ status: 'applied'; revision: number }>
+  | Readonly<{ status: 'conflict' }> | Readonly<{ status: 'cancelled' }> | Readonly<{ status: 'outcome_unknown' }>
   | Readonly<{ status: 'refused'; reason: string }>;
 export type ProviderConnectionImportIntentV1 = Readonly<{
   candidate: ProviderConnectionImportCandidateV1;
@@ -106,6 +119,7 @@ export function prepareProviderConnectionImportV1(catalog: ProviderConnectionsCa
       if (previous && !sameStrictJsonValue(readProviderManualModelFactsV1(previous), readProviderManualModelFactsV1({
         ...previous, ...model,
         name: model.name ?? previous.name,
+        contextWindowTokens: model.contextWindowTokens ?? previous.contextWindowTokens,
         reasoningEffortLevels: model.reasoningEffortLevels ?? previous.reasoningEffortLevels,
       }))) return { status: 'conflict' };
       if (!previous) settings = addOrUpdateProviderManualModelV1(settings, { connectionId: connection.id, model, addedAt: model.addedAt });
@@ -187,14 +201,8 @@ export async function loadProviderConnectionsCatalogV1(input: LoadInput | Provid
   if (!current()) return { status: 'unavailable', reason: 'scope-retired' };
   if (receipt.status === 'refused') return { status: 'unavailable', reason: receipt.reason };
   if (receipt.status === 'conflict') return { status: 'conflict' };
-  const winner = await readCatalog(input);
-  if (input.signal?.aborted) return { status: 'cancelled' };
-  if (!current()) return { status: 'unavailable', reason: 'scope-retired' };
-  if (winner.status !== 'ready') return { status: 'unavailable', reason: winner.status === 'unavailable'
-    ? winner.reason : 'catalog-not-ready' };
-  const verified = prepareProviderConnectionImportV1(winner.catalog, intent.candidate);
-  return verified.status === 'prepared' && !verified.changed
-    ? { status: 'applied', connectionId: verified.connectionId, catalog: winner } : { status: 'conflict' };
+  return { status: 'applied', connectionId: prepared.connectionId,
+    catalog: { ...captured, revision: receipt.revision, catalog: prepared.catalog } };
 }
 
 /** The undeployed root is opened once into its sole row; no fallback or transfer control. */
@@ -204,24 +212,50 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
   const transfer = input.transfer;
   let source: Awaited<ReturnType<ProviderConnectionsSourceTransferV1['readSourceSnapshot']>> | undefined;
   if (catalog.status === 'unavailable' && catalog.reason === 'authority-not-confirmed') {
-    try { source = await transfer.readSourceSnapshot(); }
+    try { source = await transfer.readSourceSnapshot('initialization'); }
     catch { return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }; }
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    const retained = readRetainedProviderConnectionsCatalogV1(source.raw);
+    let retained = readRetainedProviderConnectionsCatalogV1(source.raw);
     if (retained.status !== 'ready') return retained.status === 'partial'
       ? { status: 'partial', revision: 'absent', catalog: retained.catalog, diagnostics: retained.diagnostics } : retained;
-    const receipt = await transfer.initializeCatalog({ catalog: retained.catalog, expectedRevision: 'absent', sourceSettingsVersion: source.version });
+    if (input.beforeActivation && Object.hasOwn(source.raw, 'providerSettingsV1')) {
+      const projection = { status: 'partial' as const, revision: 'absent' as const, catalog: retained.catalog,
+        diagnostics: [{ path: 'providerSettingsV1', reason: 'source_activation_pending' }] };
+      if (!await input.beforeActivation(projection)) return projection;
+    }
+    if (transfer.prepareActivationSource) {
+      try {
+        const prepared = await transfer.prepareActivationSource(source);
+        if (prepared !== source) {
+          source = prepared;
+          retained = readRetainedProviderConnectionsCatalogV1(source.raw);
+          if (retained.status !== 'ready') return retained.status === 'partial'
+            ? { status: 'partial', revision: 'absent', catalog: retained.catalog, diagnostics: retained.diagnostics } : retained;
+        }
+      } catch { return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }; }
+    }
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    if (receipt.status === 'settings-conflict') return { status: 'unavailable', reason: 'source-version-conflict' };
-    // An ACK is not an opened authoritative snapshot. Read the actual concurrent winner.
-    catalog = await readCatalog(input);
+    const sourceVersion = source.version;
+    const retainedCatalog = retained.catalog;
+    const initialized = await resolveCatalogRowInitializationV1({
+      initialize: () => transfer.initializeCatalog({ catalog: retainedCatalog, expectedRevision: 'absent', sourceSettingsVersion: sourceVersion }),
+      onUpdated: revision => ({ status: 'ready' as const, revision, catalog: retainedCatalog }),
+      reread: () => readCatalog(input),
+      isAborted: () => Boolean(input.signal?.aborted),
+      onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
+      onSettingsConflict: () => ({ status: 'unavailable' as const, reason: 'source-version-conflict' as const }),
+    });
+    if (initialized.status === 'reread' && initialized.threw) {
+      return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' };
+    }
+    catalog = initialized.value;
   }
   if (catalog.status !== 'ready') return catalog;
   if (!source && transfer.needsSourceCleanup?.() === false) {
     await input.onReadyBeforeCleanup?.(catalog);
     return catalog;
   }
-  try { source ??= await transfer.readSourceSnapshot(); }
+  try { source ??= await transfer.readSourceSnapshot('cleanup'); }
   catch {
     await input.onReadyBeforeCleanup?.(catalog);
     return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-unavailable' } };
@@ -245,14 +279,16 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   await input.onReadyBeforeCleanup?.(catalog);
   if (input.hasPendingCleanup?.() || !transfer.replaceSource) return catalog;
-  if (!sourceRemoved && Object.hasOwn(source.raw, 'providerSettingsV1')) {
+  const hasProviderSourceRoot = Object.hasOwn(source.raw, 'providerSettingsV1');
+  if (!sourceRemoved && hasProviderSourceRoot) {
     const removed = await transfer.replaceSource({ raw, expectedVersion: source.version });
     if (removed.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-conflict' } };
   }
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+  if (!sourceRemoved && !hasProviderSourceRoot) return { ...catalog, cleanup: { status: 'complete' } };
   if (!transfer.normalizeHistory) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } };
   let history: Awaited<ReturnType<NonNullable<ProviderConnectionsSourceTransferV1['normalizeHistory']>>>;
-  try { history = await transfer.normalizeHistory({ activeTransferredRoots: ['providerSettingsV1'] }); }
+  try { history = await transfer.normalizeHistory({ activeTransferredRoots: PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 }); }
   catch {
     return input.signal?.aborted ? { status: 'unavailable', reason: 'cancelled' }
       : { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } };

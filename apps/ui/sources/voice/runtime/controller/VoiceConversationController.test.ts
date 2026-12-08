@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
 import { createDeferred as deferred, waitForTestEvent } from '@/dev/testkit';
-import type { VoiceRealtimeJsonValue, VoiceRealtimeToolCallV1 } from '@happier-dev/protocol';
+import type { VoiceRealtimeJsonValue, VoiceRealtimeToolCallV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { PartialOptions as ElevenLabsSdkStartOptions } from '@elevenlabs/client';
 
 import type {
@@ -14,11 +15,15 @@ import { createXaiVoiceRuntimeEnvironment, XaiVoiceWebSocket } from '@/dev/testk
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { log } from '@/log';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceRealtimeProtocolAdapter } from '@/voice/runtime/protocol/VoiceRealtimeProtocolAdapter';
 import { createRealtimeToolBarrier } from '@/voice/tools/realtimeToolBarrier';
 import { createVoiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { useVoiceConversationRuntimeStore } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
 import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { resolveVoiceAttemptControl } from '@/components/voice/attempt/resolveVoiceAttemptControl';
+import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
+import { resolveVoiceSnapshotRecoveryAction } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { storage } from '@/sync/domains/state/storage';
@@ -182,7 +187,6 @@ function createAdapter(overrides: Partial<VoiceRealtimeProtocolAdapter> = {}): V
       clearInput: true,
       stopSession: true,
       resumption: 'resume',
-      replay: 'stable_ids',
       exactMessage: false,
     },
     prepare: async () => ({
@@ -190,7 +194,6 @@ function createAdapter(overrides: Partial<VoiceRealtimeProtocolAdapter> = {}): V
       session: {
         config: { session: 'fixture' },
         safeMetadata: null,
-        toolResultReplay: 'stable_ids',
       },
     }),
     ...overrides,
@@ -265,6 +268,37 @@ function createMachineFixture() {
 }
 
 describe('VoiceConversationController', () => {
+  it('settles an actual OpenAI auth-refresh refusal without reconnecting or reminting', async () => {
+    const environment = await createOpenAiVoiceRuntimeEnvironment();
+    const browser = installVoiceWebRtcBrowserBoundary();
+    const composed = await environment.createRuntime(browser);
+    try {
+      const starting = composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      await Promise.race([browser.peerCreated().then(peer => peer.dataChannelCreated), starting]);
+      browser.peer.channel.open();
+      await starting;
+      const mintCount = environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets')).length;
+      browser.peer.channel.message(JSON.stringify({
+        type: 'error', event_id: 'refused-auth-refresh',
+        error: { type: 'invalid_request_error', code: 'invalid_client_secret', message: 'private-provider-detail' },
+      }));
+      await waitForTestEvent(composed.runtime.adapter.subscribe!, () => composed.runtime.adapter.getSnapshot().errorCode,
+        code => code === 'voice_auth_refresh_failed');
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'voice_auth_refresh_failed' });
+      expect(composed.controller?.getOwnedAttemptId()).toBeNull();
+      expect(browser.peers).toHaveLength(1);
+      expect(environment.providerFetch.mock.calls.filter(([url]) => String(url).endsWith('/client_secrets'))).toHaveLength(mintCount);
+      expect(browser.peer.close).toHaveBeenCalledTimes(1);
+      expect(browser.micSession.teardown).toHaveBeenCalledTimes(1);
+      expect(log.getLogs().join('\n')).not.toContain('private-provider-detail');
+    } finally {
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      await environment.dispose();
+      browser.restore();
+    }
+  });
+
   it('ends an expired OpenAI session with its typed cause and no automatic remint or reconnect', async () => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
     const browser = installVoiceWebRtcBrowserBoundary();
@@ -458,6 +492,86 @@ describe('VoiceConversationController', () => {
     }
   });
 
+  it.each([
+    ['client_tool_result', 'voice_tool_result_delivery_unrecoverable'],
+    ['user_message', 'voice_service_unavailable'],
+  ])('settles ElevenLabs asynchronous %s delivery failure with visible Retry and a clean call', async (messageType, code) => {
+    const { withGeneratedElevenLabsVoiceRuntime } = await import('@/dev/testkit/harness/elevenLabsVoiceRuntime');
+    elevenLabsSdk.startSession
+      .mockResolvedValueOnce(createElevenLabsSdkSession('elevenlabs-dropped-result'))
+      .mockResolvedValueOnce(createElevenLabsSdkSession('elevenlabs-clean-retry'));
+    await withGeneratedElevenLabsVoiceRuntime(async ({ adapter, lifecycle }) => {
+      await lifecycle.toggle(null);
+      expect(adapter.getSnapshot().status).toBe('connected');
+      const callbacks: ElevenLabsSdkStartOptions = elevenLabsSdk.startSession.mock.calls[0]?.[0];
+      if (messageType === 'client_tool_result') {
+        const parameters = {};
+        callbacks.onIncomingEvent?.({ type: 'client_tool_call', client_tool_call: {
+          tool_call_id: 'dropped-tool', tool_name: 'listSessions', parameters,
+        } });
+        const tool = callbacks.clientTools?.listSessions;
+        if (!tool) throw new Error('Expected provider listSessions callback');
+        // The SDK awaits this callback, then sends the result asynchronously.
+        // Its LiveKit reconnect does not publish onDisconnect to the host.
+        await tool(parameters);
+      }
+      callbacks.onDebug?.({ type: 'send_message_error', message: {
+        message: { type: messageType, tool_call_id: 'dropped-tool', result: 'private-tool-output' },
+        error: Object.assign(new Error('Failed to send message via WebRTC: private-vendor-error'),
+          { name: 'PublishDataError', code: 14 }),
+      } });
+      await vi.waitFor(() => expect(adapter.getSnapshot()).toMatchObject({ errorCode: code, errorRecoveryAction: 'retry' }));
+      const snapshot = adapter.getSnapshot();
+      expect(snapshot).toMatchObject({ errorCode: code, errorRecoveryAction: 'retry', canStop: false });
+      expect(snapshot.errorFailureCause).toEqual({ phase: messageType === 'client_tool_result'
+        ? 'elevenlabs.tool_result.publish' : 'elevenlabs.control.publish',
+        errorClass: 'Error', errorCode: null, httpStatus: null, nativeErrorCode: '14' });
+      expect(resolveVoiceSurfaceState(snapshot)).toBe('error');
+      expect(resolveVoiceAttemptControl({ ...snapshot, surfaceState: resolveVoiceSurfaceState(snapshot),
+        tone: 'neutral', muted: false, capturing: false, startAdmitted: true, hasRecovery: true,
+      })).toMatchObject({ primaryAction: 'recover', recoveryAvailable: true });
+      expect(elevenLabsSdk.startSession).toHaveBeenCalledOnce();
+      await lifecycle.retry(snapshot.sessionId ?? '');
+      expect(elevenLabsSdk.startSession).toHaveBeenCalledTimes(2);
+      expect(adapter.getSnapshot().status).toBe('connected');
+      expect(elevenLabsSdk.startSession.mock.calls[1]?.[0]).not.toBe(callbacks);
+      expect(log.getLogs().join('\n')).not.toMatch(/private-tool-output|private-vendor-error/);
+      await adapter.stop({ sessionId: adapter.getSnapshot().sessionId ?? '' });
+    });
+  });
+
+  it('retains ElevenLabs user and assistant SDK messages through the generated runtime', async () => {
+    const { withGeneratedElevenLabsVoiceRuntime } = await import('@/dev/testkit/harness/elevenLabsVoiceRuntime');
+    const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+    const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+    elevenLabsSdk.startSession.mockResolvedValue(createElevenLabsSdkSession('elevenlabs-transcript'));
+    await withGeneratedElevenLabsVoiceRuntime(async ({ adapter }) => {
+      // Exercise actual direct-media carrier publication, not the harness's
+      // pre-admitted binding used by its unrelated context consumers.
+      voiceSessionBindingStore.getState().unbind('qa-history');
+      await adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      expect(voiceSessionBindingStore.getState().getByControlSessionId(adapter.getSnapshot().sessionId ?? ''))
+        .toMatchObject({ conversationSessionId: 'qa-history', lifetime: 'runtime_attempt' });
+      const callbacks: ElevenLabsSdkStartOptions = elevenLabsSdk.startSession.mock.calls[0]?.[0];
+      // @elevenlabs/client 1.18.0 BaseConversation.handleUserTranscript /
+      // handleAgentResponse project these exact payloads from the provider wire.
+      callbacks.onMessage?.({ source: 'user', role: 'user', event_id: 42, message: 'What is two plus two?' });
+      callbacks.onMessage?.({ source: 'ai', role: 'agent', event_id: 43, message: 'Two plus two is four.' });
+      const retained = () => readStoredSessionMessages(storage.getState(), 'qa-history');
+      await waitForTestEvent(storage.subscribe, retained,
+        entries => entries.some(entry => entry.kind === 'agent-text' && entry.text === 'Two plus two is four.'));
+      expect(retained()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'user-text', text: 'What is two plus two?' }),
+        expect.objectContaining({ kind: 'agent-text', text: 'Two plus two is four.' }),
+      ]));
+      await adapter.stop({ sessionId: adapter.getSnapshot().sessionId ?? '' });
+      expect(retained()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'user-text', text: 'What is two plus two?' }),
+        expect.objectContaining({ kind: 'agent-text', text: 'Two plus two is four.' }),
+      ]));
+    });
+  });
+
   it('passes the provider-neutral start request through preparation without interpreting it', async () => {
     const { withGeneratedElevenLabsVoiceRuntime } = await import('@/dev/testkit/harness/elevenLabsVoiceRuntime');
     elevenLabsSdk.startSession.mockResolvedValue(createElevenLabsSdkSession('elevenlabs-start-request'));
@@ -611,7 +725,7 @@ describe('VoiceConversationController', () => {
   it.each([
     'session_refresh_failed',
     'session_metadata_wait_timed_out',
-    'metadata_write_rejected',
+    'birth_metadata_missing',
   ] as const)('preserves the bounded %s diagnostic when a coded start failure is recorded', async (reason) => {
     const machine = createMachineFixture();
     const failed = vi.fn(machine.machine.failed);
@@ -643,6 +757,7 @@ describe('VoiceConversationController', () => {
       attemptId: 1,
       code: 'VOICE_CONVERSATION_METADATA_COMMIT_FAILED',
       diagnosticReason: reason,
+      failureCause: { phase: 'voice.runtime', errorClass: 'Error', errorCode: null, httpStatus: null },
     });
   });
 
@@ -675,6 +790,7 @@ describe('VoiceConversationController', () => {
     'resource prepare',
     'provider prepare',
   ] as const)('normalizes typed %s decline codes at every controller output', async (boundary) => {
+    const failureCause = projectActionFailureCauseV1(Object.assign(new TypeError('private provider response'), { status: 429 }), 'voice.preflight');
     for (const [code, expectedCode] of [
       ['machine unavailable at /Users/private/repository', 'voice_connection_failed'],
       ['VOICE_AGENT_TARGET_MACHINE_OFFLINE', 'VOICE_AGENT_TARGET_MACHINE_OFFLINE'],
@@ -685,15 +801,15 @@ describe('VoiceConversationController', () => {
       const adapter = createAdapter({
         releasePrepared,
         ...(boundary === 'provider preflight'
-          ? { preflight: async () => ({ kind: 'declined' as const, code }) }
+          ? { preflight: async () => ({ kind: 'declined' as const, code, failureCause }) }
           : {}),
         ...(boundary === 'provider prepare'
-          ? { prepare: async () => ({ kind: 'declined' as const, code }) }
+          ? { prepare: async () => ({ kind: 'declined' as const, code, failureCause }) }
           : {}),
       });
       const resources = boundary === 'resource prepare'
         ? {
-            prepare: vi.fn(async () => ({ kind: 'declined' as const, code })),
+            prepare: vi.fn(async () => ({ kind: 'declined' as const, code, failureCause })),
             release: vi.fn(async () => {}),
           }
         : undefined;
@@ -717,6 +833,7 @@ describe('VoiceConversationController', () => {
         controlSessionId: `decline-${boundary}`,
         attemptId: 1,
         code: expectedCode,
+        failureCause,
       });
       expect(releasePrepared).toHaveBeenCalledWith({
         controlSessionId: `decline-${boundary}`,
@@ -902,12 +1019,15 @@ describe('VoiceConversationController', () => {
       expect(firstPeer.close).toHaveBeenCalledTimes(1);
       expect(connectedPublications).toBe(1);
       expect(composed.runtime.adapter.getSnapshot().status).toBe('connecting');
+      expect(resolveVoiceSnapshotRecoveryAction(composed.runtime.adapter.getSnapshot())).toBe('retry');
       browser.peer.channel.open();
       await expect(reconnecting).resolves.toBe(true);
       expect(connectedPublications).toBe(2);
       expect(composed.controller?.getOwnedAttemptId()).toBe(ownedAttempt);
       expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
       expect(useVoiceConversationRuntimeStore.getState().snapshot.reconnecting).toBe(false);
+      expect(composed.runtime.adapter.getSnapshot().reconnectRetryAvailable).toBeUndefined();
+      expect(resolveVoiceSnapshotRecoveryAction(composed.runtime.adapter.getSnapshot())).toBeNull();
     } finally {
       unsubscribe();
       vi.useRealTimers();
@@ -1609,7 +1729,59 @@ describe('VoiceConversationController', () => {
     }
   });
 
-  it('retries transient preparation failures within the reconnect budget', async () => {
+  it.each(['internal_error', 'invalid_request_error', 'permission_denied'])(
+    'settles a Grok request failure %s with diagnostic code, retained question and canonical retry recovery', async (providerCode) => {
+    const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+    const { resolveVoiceAttemptRecoveryAvailable } = await import('@/components/voice/attempt/voiceAttemptRecovery');
+    const { resolveVoiceSurfaceRecovery } = await import('@/components/voice/surface/resolveVoiceSurfaceRecovery');
+    const environment = await createXaiVoiceRuntimeEnvironment();
+    await environment.installSettings(true);
+    const composed = await environment.createRuntime();
+    try {
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      const socket = environment.physicalSockets[0]!;
+      socket.emit('message', { data: JSON.stringify({
+        type: 'conversation.item.input_audio_transcription.completed', event_id: 'grok-question',
+        item_id: 'question', transcript: 'What is the capital of Japan?',
+      }) });
+      await waitForTestEvent(storage.subscribe, () => readCanonicalVoiceTranscriptSnapshot(environment.historySessionId),
+        entries => entries.some(entry => entry.text === 'What is the capital of Japan?'));
+      log.clear();
+      socket.emit('message', { data: JSON.stringify({
+        type: 'error', event_id: 'grok-request-failed',
+        error: { code: providerCode, message: 'private-provider-detail' },
+      }) });
+      await waitForTestEvent(composed.runtime.adapter.subscribe!, () => composed.runtime.adapter.getSnapshot(),
+        snapshot => snapshot.errorMessage === 'provider_response_invalid');
+      const snapshot = composed.runtime.adapter.getSnapshot();
+      expect(snapshot).toMatchObject({
+        status: 'disconnected', errorCode: 'provider_error', errorMessage: 'provider_response_invalid',
+        errorRecoveryAction: 'retry', canStop: false,
+      });
+      expect(resolveVoiceSurfaceState(snapshot)).toBe('error');
+      expect(resolveVoiceAttemptRecoveryAvailable(resolveVoiceSurfaceRecovery(snapshot.errorRecoveryAction), {
+        connectRecoveryTarget: { kind: 'unavailable' }, runtimeRecoveryTarget: null,
+        attemptSessionId: snapshot.sessionId, startSessionId: null, globalStartAuthorized: true,
+      })).toBe(true);
+      expect(composed.getController().getOwnedAttemptId()).toBeNull();
+      expect(environment.physicalSockets).toHaveLength(1);
+      await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => socket.readyState,
+        state => state === XaiVoiceWebSocket.CLOSED);
+      const retained = () => readStoredSessionMessages(storage.getState(), environment.historySessionId);
+      await waitForTestEvent(storage.subscribe, retained,
+        entries => entries.some(entry => entry.kind === 'user-text' && entry.text === 'What is the capital of Japan?'));
+      expect(retained()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'user-text', text: 'What is the capital of Japan?' }),
+      ]));
+      expect(log.getLogs().join('\n')).toContain(`"providerCode":"${providerCode}"`);
+      expect(log.getLogs().join('\n')).not.toContain('private-provider-detail');
+    } finally {
+      await composed.dispose();
+      await environment.dispose();
+    }
+  });
+
+  it('retries transient preparation failures through cancellable reconnect backoff', async () => {
     const { readVoiceProviderConversationMetadata } = await import('@/voice/persistence/voiceProviderConversationMetadata');
     const environment = await createXaiVoiceRuntimeEnvironment();
     await environment.installSettings(true);
@@ -1672,7 +1844,7 @@ describe('VoiceConversationController', () => {
     }
   });
 
-  it('preserves a typed preparation decline during reconnect instead of flattening it to exhaustion', async () => {
+  it('settles a typed preparation decline during reconnect without retrying it', async () => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
     const respond = environment.providerFetch.getMockImplementation();
     if (!respond) throw new Error('OpenAI HTTP boundary is absent');
@@ -1761,7 +1933,7 @@ describe('VoiceConversationController', () => {
     const environment = await createXaiVoiceRuntimeEnvironment();
     await environment.installSettings(true);
     const composed = await environment.createRuntime();
-    const { SessionCurrentProjectionRecordV1Schema, projectSessionOwnerCompatibilityViewV1 } = await import('@happier-dev/protocol');
+    const [{ SessionCurrentProjectionRecordV1Schema}, { projectSessionOwnerCompatibilityViewV1}] = await Promise.all([import('@happier-dev/protocol/sessions/listing/response'), import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1')]);
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const { readVoiceProviderConversationMetadata } = await import('@/voice/persistence/voiceProviderConversationMetadata');
     const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
@@ -1863,47 +2035,70 @@ describe('VoiceConversationController', () => {
     }
   });
 
-  it('settles reconnect exhaustion once and aborts a pending backoff on stop', async () => {
+  it('retains cancellable reconnect backoff across repeated failures and lets a fresh Start supersede it', async () => {
     const { createPublicPcmVoiceConversationForTest } = await import('@/voice/registry/externalVoiceProviderActivation.testkit');
     const conversation = await createPublicPcmVoiceConversationForTest(cleanup => ownedRuntimeCleanups.push(cleanup));
     const firstContext = conversation.context;
     const firstAttempt = conversation.getController().getOwnedAttemptId();
     const budget = VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.reconnect;
-    const gates = Array.from({ length: budget.maxRetries }, () => conversation.sdk.holdNextOpen());
-    let exhaustionPublications = 0;
-    machineSubscriptions.push(useVoiceConversationRuntimeStore.subscribe(({ snapshot }, previous) => {
-      if (snapshot.controlSessionId === conversation.controlSessionId && snapshot.state === 'error'
-        && snapshot.error?.reason === 'reconnect_exhausted' && previous.snapshot.state !== 'error') {
-        exhaustionPublications += 1;
+    // Six physical failures cross the removed five-attempt cutoff. The contract
+    // is continued, paced recovery until End or a fresh Start, not a new budget.
+    const gates = Array.from({ length: 6 }, () => conversation.sdk.holdNextOpen());
+    const reconnectRecoveries: Array<ReturnType<typeof resolveVoiceSnapshotRecoveryAction>> = [];
+    machineSubscriptions.push(conversation.adapter.subscribe!(() => {
+      const snapshot = conversation.adapter.getSnapshot();
+      if (snapshot.presentationState === 'reconnecting') {
+        reconnectRecoveries.push(resolveVoiceSnapshotRecoveryAction(snapshot));
       }
     }));
+    const expectEndAvailable = () => {
+      const snapshot = conversation.adapter.getSnapshot();
+      expect(snapshot.reconnectRetryAvailable).toBe(true);
+      expect(resolveVoiceSnapshotRecoveryAction(snapshot)).toBe('retry');
+      expect(resolveVoiceAttemptControl({
+        ...snapshot,
+        surfaceState: resolveVoiceSurfaceState(snapshot),
+        tone: 'neutral',
+        muted: snapshot.micMuted === true,
+        capturing: false,
+        startAdmitted: true,
+        hasRecovery: true,
+      })).toMatchObject({ canStop: true, primaryAction: 'end', surfaceState: 'reconnecting' });
+    };
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const reconnecting = conversation.requestReconnect();
-      for (let slot = 1; slot <= budget.maxRetries; slot += 1) {
+      for (const [index, gate] of gates.entries()) {
+        const slot = index + 1;
         await waitForTestEvent(conversation.adapter.subscribe!, () => conversation.adapter.getSnapshot().reconnectRetryAvailable, value => value === true);
         expect(conversation.adapter.getSnapshot().reconnectRetryAvailable).toBe(true);
         await vi.advanceTimersByTimeAsync(Math.min(budget.maxBackoffMs,
           budget.baseBackoffMs * budget.backoffFactor ** (slot - 1)));
-        await Promise.race([gates[slot - 1]!.entered, reconnecting]);
+        expectEndAvailable();
+        await Promise.race([gate.entered, reconnecting]);
+        // B2: Retry stays offered during the physical connection attempt too,
+        // without withdrawing it on intermediate reconnect publications.
+        expectEndAvailable();
+        expect(new Set(reconnectRecoveries)).toEqual(new Set(['retry']));
         expect(conversation.sdk.openCount).toBe(slot + 1);
         expect(conversation.getController().getOwnedAttemptId()).toBe(firstAttempt);
-        gates[slot - 1]!.reject(new Error('offline'));
+        gate.reject(new Error('offline'));
+        await Promise.race([
+          waitForTestEvent(conversation.adapter.subscribe!, () => conversation.adapter.getSnapshot().reconnectRetryAvailable, value => value === true),
+          reconnecting,
+        ]);
+        expect(conversation.adapter.getSnapshot().reconnectRetryAvailable).toBe(true);
+        expectEndAvailable();
       }
-      await expect(reconnecting).resolves.toBe(false);
-      expect(conversation.adapter.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'reconnect_exhausted' });
-      expect(conversation.getController().getOwnedControlSessionId()).toBeNull();
-      expect(exhaustionPublications).toBe(1);
-      expect(firstContext.close).toHaveBeenCalledTimes(1);
-      expect(conversation.browser.micTrack.stop).toHaveBeenCalledTimes(1);
-      await conversation.adapter.stop({ sessionId: conversation.controlSessionId });
-      expect(exhaustionPublications).toBe(1);
-      expect(firstContext.close).toHaveBeenCalledTimes(1);
 
       // Fresh admission includes real async preparation; only reconnect
       // backoff belongs to this test's fake clock.
       vi.useRealTimers();
       await conversation.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      await expect(reconnecting).resolves.toBe(false);
+      expect(conversation.getController().getOwnedAttemptId()).not.toBe(firstAttempt);
+      expect(conversation.adapter.getSnapshot().status).toBe('connected');
+      expect(firstContext.close).toHaveBeenCalledTimes(1);
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const secondContext = conversation.context;
       const secondConnection = conversation.getConnection();
@@ -1912,6 +2107,7 @@ describe('VoiceConversationController', () => {
       const pendingReconnect = conversation.requestReconnect();
       await waitForTestEvent(conversation.adapter.subscribe!, () => conversation.adapter.getSnapshot().reconnectRetryAvailable, value => value === true);
       expect(conversation.adapter.getSnapshot().reconnectRetryAvailable).toBe(true);
+      expectEndAvailable();
       expect(secondConnection?.state()).toBe('closed');
       await conversation.adapter.stop({ sessionId: conversation.controlSessionId });
       await expect(pendingReconnect).resolves.toBe(false);
@@ -1923,7 +2119,6 @@ describe('VoiceConversationController', () => {
       expect(secondContext.close).toHaveBeenCalledTimes(1);
       await conversation.adapter.stop({ sessionId: conversation.controlSessionId });
       expect(secondContext.close).toHaveBeenCalledTimes(1);
-      expect(exhaustionPublications).toBe(1);
     } finally {
       vi.useRealTimers();
     }
@@ -2109,7 +2304,7 @@ describe('VoiceConversationController', () => {
     const executeCall = vi.fn(async () => ({ effectReceipt: 'controller-effect' }));
     const submitResults = vi.fn(async () => {});
     const toolBarrier = createRealtimeToolBarrier({
-      classifyCall: () => 'mutation', authorizeCall: async () => ({ status: 'allowed' }),
+      classifyCall: () => 'mutation',
       executeCall, redactResult: value => value, submitResults, continueResponse: async () => {},
     });
     const projectTranscript = vi.fn<NonNullable<VoiceConversationControllerDeps['projectTranscript']>>(
@@ -2131,7 +2326,7 @@ describe('VoiceConversationController', () => {
 
     await controller.start({ controlSessionId: 'controller-canonical-session' });
     await vi.waitFor(() => expect(submitResults).toHaveBeenCalledOnce());
-    expect(executeCall).toHaveBeenCalledWith(calls[0], expect.any(AbortSignal));
+    expect(executeCall).toHaveBeenCalledWith(calls[0], expect.any(AbortSignal), 'synthetic');
     expect(submitResults).toHaveBeenCalledWith('response-controller-1', [expect.objectContaining({
       callId: 'call-controller-1', status: 'success', output: { effectReceipt: 'controller-effect' },
     })], expect.any(AbortSignal));
@@ -2148,167 +2343,69 @@ describe('VoiceConversationController', () => {
     await expect(toolBarrier.run({ responseId: 'response-after-stop', calls })).rejects.toMatchObject({ code: 'disposed' });
   });
 
-  it('detaches provider delivery but preserves the attempt tool barrier across reconnect', async () => {
-    const first = createConnectionFixture();
-    const second = createConnectionFixture();
-    const calls = [{
-      v: 1 as const, responseId: 'response-before-reconnect', callId: 'call-before-reconnect',
-      toolName: 'sendSessionMessage', order: 0, arguments: { message: 'retained execution' },
-    }];
-    first.events.push(openAiToolResponse('response-before-reconnect', calls));
-    const execution = deferred<VoiceRealtimeJsonValue>();
-    let executionSignal: AbortSignal | null = null;
-    const executeCall = vi.fn(async (_call: VoiceRealtimeToolCallV1, signal: AbortSignal) => {
-      executionSignal = signal;
-      return await execution.promise;
+  it('submits the real admitted mutation result after more than thirty seconds through the controller', async () => {
+    const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    const { createDefaultRealtimeToolBarrier } = await import('@/voice/tools/defaultRealtimeToolBarrier');
+    const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: 'local_conversation', audibleWaitingCue: true },
+      actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['voice'] } } }));
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    expect(await createDefaultActionExecutor().execute('settings.get', { anchor: 'voiceConversations.audibleWaitingCue' }, {
+      surface: 'agent', authority: 'account_automation', serverId: account.scope.serverId,
+      expectedAccountId: account.scope.accountId,
+    })).toMatchObject({ ok: true, result: { value: true } });
+    const preflight = await createDefaultActionExecutor().execute('settings.set', { anchor: 'voiceConversations.audibleWaitingCue', value: true }, {
+      surface: 'voice', serverId: account.scope.serverId,
     });
-    const submitResults = vi.fn(async () => {});
-    const continueResponse = vi.fn(async () => {});
-    const barrier = createRealtimeToolBarrier({
-      classifyCall: () => 'mutation', authorizeCall: async () => ({ status: 'allowed' }),
-      executeCall, redactResult: value => value, submitResults, continueResponse,
+    expect(preflight, JSON.stringify(preflight)).toMatchObject({ ok: true });
+    const connection = createConnectionFixture();
+    const calls = [{ v: 1 as const, responseId: 'slow-response', callId: 'slow-call',
+      toolName: 'action_execute', order: 0, arguments: { actionId: 'settings.set',
+        input: { anchor: 'voiceConversations.audibleWaitingCue', value: false } } }];
+    connection.events.push(openAiToolResponse('slow-response', calls));
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const submitted = deferred<readonly unknown[]>();
+    const request = account.request.getMockImplementation()!;
+    // Only the Home HTTP write is delayed; controller, handlers and Action admission stay real.
+    account.request.mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === '/v2/account/settings' && init?.method === 'POST') {
+        entered.resolve();
+        await release.promise;
+      }
+      return request(input, init);
     });
-    let connectionIndex = 0;
+    const barrier = createDefaultRealtimeToolBarrier({
+      resolveSessionId: () => null,
+      currentServerId: account.scope.serverId,
+      submitResults: async (_responseId, results) => { submitted.resolve(results); },
+      continueResponse: async () => {},
+    });
     const controller = createVoiceConversationController({
-      adapter: createAdapter(),
-      machine: createMachineFixture().machine,
-      createConnection: async () => [first.connection, second.connection][connectionIndex++]!,
-      isSelectionCurrent: () => true,
-      onCanonicalEvent: async () => {},
-      createToolBarrier: () => barrier,
-      waitBeforeReconnect: async () => {},
-      maxReconnectAttempts: 1,
+      adapter: createAdapter(), machine: createMachineFixture().machine,
+      createConnection: async () => connection.connection, isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {}, createToolBarrier: () => barrier,
     });
-
-    await controller.start({ controlSessionId: 'tool-reconnect' });
-    await vi.waitFor(() => expect(executeCall).toHaveBeenCalledOnce());
-    first.finishEvents();
-    await vi.waitFor(() => expect(second.connect).toHaveBeenCalledOnce());
-    expect(executionSignal).not.toBeNull();
-    expect(executeCall.mock.calls[0]![1].aborted).toBe(false);
-    expect(submitResults).not.toHaveBeenCalled();
-    execution.resolve({ receipt: 'retained-execution' });
-    await vi.waitFor(() => expect(submitResults).toHaveBeenCalledOnce());
-    expect(submitResults).toHaveBeenCalledWith('response-before-reconnect', [expect.objectContaining({
-      callId: 'call-before-reconnect', output: { receipt: 'retained-execution' },
-    })], expect.any(AbortSignal));
-    expect(executeCall).toHaveBeenCalledOnce();
-    expect(continueResponse).toHaveBeenCalledOnce();
-    await controller.stop();
-    expect(executeCall.mock.calls[0]![1].aborted).toBe(true);
-    await expect(barrier.run({ responseId: 'after-stop', calls })).rejects.toMatchObject({ code: 'disposed' });
-  });
-  it('reconnects and redelivers the same retained tool result without repeating the effect', async () => {
-    const first = createConnectionFixture();
-    const second = createConnectionFixture();
-    const calls = [{
-      v: 1 as const,
-      responseId: 'response-delivery-retry',
-      callId: 'call-delivery-retry',
-      toolName: 'sendSessionMessage',
-      order: 0,
-      arguments: { message: 'continue once' },
-    }];
-    first.events.push(openAiToolResponse('response-delivery-retry', calls));
-    const executeCall = vi.fn(async () => ({ ok: true }));
-    const submitResults = vi.fn()
-      .mockRejectedValueOnce(new Error('provider connection lost'))
-      .mockResolvedValueOnce(undefined);
-    const continueResponse = vi.fn(async () => {});
-    const toolBarrier = createRealtimeToolBarrier({
-      classifyCall: () => 'mutation',
-      authorizeCall: async () => ({ status: 'allowed' }),
-      executeCall,
-      redactResult: (value) => value,
-      submitResults,
-      continueResponse,
-    });
-    let connectionIndex = 0;
-    const machine = createMachineFixture();
-    const controller = createVoiceConversationController({
-      adapter: createAdapter(),
-      machine: machine.machine,
-      createConnection: async () => [first.connection, second.connection][connectionIndex++]!,
-      isSelectionCurrent: () => true,
-      onCanonicalEvent: async () => {},
-      createToolBarrier: () => toolBarrier,
-      waitBeforeReconnect: async () => {},
-      maxReconnectAttempts: 1,
-    });
-
-    await controller.start({ controlSessionId: 'tool-delivery-retry' });
-    await vi.waitFor(() => expect(second.connect).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(submitResults).toHaveBeenCalledTimes(2));
-
-    expect(executeCall).toHaveBeenCalledTimes(1);
-    expect(continueResponse).toHaveBeenCalledTimes(1);
-    expect(machine.transitions).not.toContain('failed');
-
-    await controller.stop();
+    vi.useFakeTimers();
+    try {
+      await controller.start({ controlSessionId: 'slow-tool-session' });
+      await Promise.race([entered.promise, submitted.promise.then(result => { throw new Error(JSON.stringify(result)); })]);
+      await vi.advanceTimersByTimeAsync(30_001);
+      release.resolve();
+      expect(await submitted.promise).toEqual([expect.objectContaining({
+        callId: 'slow-call', status: 'success', output: expect.objectContaining({ ok: true,
+          result: expect.objectContaining({ anchor: 'voiceConversations.audibleWaitingCue', value: false }) }),
+      })]);
+      expect(account.persistedSettings.voice.audibleWaitingCue).toBe(false);
+    } finally {
+      release.resolve();
+      await controller.stop();
+      vi.useRealTimers();
+      await account.dispose();
+    }
   });
 
-  it('redelivers a detached provider response through the retained barrier without repeating its effect', async () => {
-    const first = createConnectionFixture();
-    const second = createConnectionFixture();
-    const calls = [{
-      v: 1 as const,
-      responseId: 'response-transport-detach',
-      callId: 'call-transport-detach',
-      toolName: 'sendSessionMessage',
-      order: 0,
-      arguments: { message: 'deliver once' },
-    }];
-    first.events.push(openAiToolResponse('response-transport-detach', calls));
-    const deliveryStarted = vi.fn();
-    const executeCall = vi.fn(async () => ({ ok: true, receipt: 'transport-detach' }));
-    const submitResults = vi.fn()
-      .mockImplementationOnce(async (
-        _responseId: string,
-        _results: readonly unknown[],
-        signal: AbortSignal,
-      ) => {
-        deliveryStarted();
-        await new Promise<void>((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(new Error('transport detached')), { once: true });
-        });
-      })
-      .mockResolvedValueOnce(undefined);
-    const continueResponse = vi.fn(async () => {});
-    const toolBarrier = createRealtimeToolBarrier({
-      classifyCall: () => 'mutation',
-      authorizeCall: async () => ({ status: 'allowed' }),
-      executeCall,
-      redactResult: (value) => value,
-      submitResults,
-      continueResponse,
-    });
-    let connectionIndex = 0;
-    const machine = createMachineFixture();
-    const controller = createVoiceConversationController({
-      adapter: createAdapter(),
-      machine: machine.machine,
-      createConnection: async () => [first.connection, second.connection][connectionIndex++]!,
-      isSelectionCurrent: () => true,
-      onCanonicalEvent: async () => {},
-      createToolBarrier: () => toolBarrier,
-      waitBeforeReconnect: async () => {},
-      maxReconnectAttempts: 1,
-    });
-
-    await controller.start({ controlSessionId: 'tool-transport-detach' });
-    await vi.waitFor(() => expect(deliveryStarted).toHaveBeenCalledTimes(1));
-    first.finishEvents();
-    await vi.waitFor(() => expect(second.connect).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(submitResults).toHaveBeenCalledTimes(2));
-
-    expect(executeCall).toHaveBeenCalledTimes(1);
-    expect(continueResponse).toHaveBeenCalledTimes(1);
-    expect(machine.failureCodes).toEqual([]);
-
-    await controller.stop();
-  });
-
-  it('fails the turn when detached settled tool results cannot be correlated to a resumed provider response', async () => {
+  it('settles a dropped pending call as unrecoverable and Retry starts a clean conversation', async () => {
     const first = createConnectionFixture();
     const second = createConnectionFixture();
     const calls = [{
@@ -2333,37 +2430,23 @@ describe('VoiceConversationController', () => {
       });
     });
     const continueResponse = vi.fn(async () => {});
-    const toolBarrier = createRealtimeToolBarrier({
-      classifyCall: () => 'mutation',
-      authorizeCall: async () => ({ status: 'allowed' }),
-      executeCall,
-      redactResult: (value) => value,
-      submitResults,
-      continueResponse,
-    });
     let connectionIndex = 0;
-    let preparationCount = 0;
     const machine = createMachineFixture();
+    const adapter = createAdapter();
     const controller = createVoiceConversationController({
-      adapter: createAdapter({
-        // A declaration may support resumption in general while the next
-        // prepared carrier is a fresh session with no stable call identity.
-        prepare: async () => ({
-          kind: 'prepared' as const,
-          session: {
-            config: {},
-            safeMetadata: null,
-            toolResultReplay: ++preparationCount === 1 ? 'stable_ids' as const : 'none' as const,
-          },
-        }),
-      }),
+      adapter,
       machine: machine.machine,
       createConnection: async () => [first.connection, second.connection][connectionIndex++]!,
       isSelectionCurrent: () => true,
       onCanonicalEvent: async () => {},
-      createToolBarrier: () => toolBarrier,
+      createToolBarrier: () => createRealtimeToolBarrier({
+        classifyCall: () => 'mutation',
+        executeCall,
+        redactResult: (value) => value,
+        submitResults,
+        continueResponse,
+      }),
       waitBeforeReconnect: async () => {},
-      maxReconnectAttempts: 1,
     });
 
     await controller.start({ controlSessionId: 'tool-no-resume' });
@@ -2376,6 +2459,11 @@ describe('VoiceConversationController', () => {
     expect(executeCall).toHaveBeenCalledTimes(1);
     expect(continueResponse).not.toHaveBeenCalled();
 
+    expect(second.connect).not.toHaveBeenCalled();
+    await controller.start({ controlSessionId: 'tool-retry-clean' });
+    expect(second.connect).toHaveBeenCalledOnce();
+    expect(submitResults).toHaveBeenCalledOnce();
+    expect(executeCall).toHaveBeenCalledOnce();
     await controller.stop();
   });
 

@@ -11,6 +11,10 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createTriageListPublicationV1 } from '../ui/list/publication.js';
+import { planTriageListItemsV1 } from '../ui/list/sections.js';
+import { fileURLToPath } from 'node:url';
+import { fixtureCommandTimeoutMs, runBoundedFixtureCommand } from '../../../../plugin-sdk/src/test-support/boundedFixtureCommand.js';
 
 import {
     listTriageEntries,
@@ -19,22 +23,108 @@ import {
 } from '../actions/listEntries.js';
 import {
     MAX_TRIAGE_LIST_SOURCE_BATCH_V1,
+    TriageListEntriesResultV1Schema,
     type TriageListEntriesInputV1,
 } from '../actions/listEntriesProtocol.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import type { CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
-import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
+import { createTestkitCorpusCollections, selectTestkitExternalSourceInput } from '../corpus/testkit/corpusCollections.test-support.js';
+import { createTestkitEmptyInternalTaskSource } from '../corpus/testkit/internalTaskSource.test-support.js';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
 import {
     testkitLocator,
     testkitSnapshot,
     testkitViewer,
 } from '../corpus/testkit/observations.test-support.js';
-import { TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS } from '../refresh/refreshEligibility.js';
-import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1, TRIAGE_LIST_DEFAULT_LENS_V1 } from './listWindow.js';
+import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1, TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey } from './listWindow.js';
 import { createTriageListWindowStore } from './listWindowStore.js';
-import { resolveTriageListShellState } from '../ui/shell/windowState.js';
+import { createNoPersistenceTriageFixture, NO_PERSISTENCE_EXTERNAL_INSTANCE_IDS } from './noPersistence.test-support.js';
+import { readTriageListFailureNotice, readTriageSourceFailureRowV1, resolveTriageListShellState } from '../ui/shell/windowState.js';
 import { projectTriagePickerCorpusFacts } from '../composer/pickerFacts.js';
+import { projectTriageWindowRow } from '../ui/marks/pinnedRows.js';
+import { readTriageEntryRowAnnouncementV1 } from '../ui/window/entryDisplay.js';
+
+it('keeps the read model off device storage and starts fresh after its populated process exits', async () => {
+    const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
+    const runner = fileURLToPath(new URL('../../../../../node_modules/vite-node/vite-node.mjs', import.meta.url));
+    const fixture = fileURLToPath(new URL('./listWindowStore.process.test-support.ts', import.meta.url));
+    const results: Array<{ phase: string; pid: number; deviceWrites: string[]; durableWrites: string[] }> = [];
+    for (const phase of ['populate', 'fresh']) {
+        const output = await runBoundedFixtureCommand(`QB84 ${phase} process`, packageRoot,
+            [runner, '--config', 'vitest.config.ts', fixture, phase]);
+        const record = output.split('\n').find(line => line.startsWith('QB84_PROCESS '));
+        expect(record, output).toBeDefined();
+        const result = JSON.parse(record!.slice('QB84_PROCESS '.length)) as (typeof results)[number];
+        expect(result.phase).toBe(phase);
+        expect(result.deviceWrites).toEqual([]);
+        expect(result.durableWrites).toEqual([]);
+        results.push(result);
+        console.info(record);
+    }
+    expect(results[0]?.pid).not.toBe(results[1]?.pid);
+}, fixtureCommandTimeoutMs * 2);
+
+it('materializes one configured source independently on two Machines without shared writes', async () => {
+    const [sourceInstanceId] = NO_PERSISTENCE_EXTERNAL_INSTANCE_IDS;
+    const fixture = createNoPersistenceTriageFixture({ sourceInstanceIds: [sourceInstanceId], externalOnly: true });
+    await fixture.verifyDurableWriteTraps();
+
+    const nowMs = 1_760_000_000_000;
+    const firstEntered = Promise.withResolvers<void>();
+    const secondEntered = Promise.withResolvers<void>();
+    const firstReply = Promise.withResolvers<TriageScanResultV1>();
+    const secondReply = Promise.withResolvers<TriageScanResultV1>();
+    const pending = [
+        { entered: firstEntered, response: firstReply },
+        { entered: secondEntered, response: secondReply },
+    ];
+    fixture.setScan(async () => {
+        const next = pending.shift();
+        if (!next) throw new Error('Unexpected provider read');
+        next.entered.resolve();
+        return next.response.promise;
+    });
+    function result(title: string, sourceUpdatedAtMs: number): TriageScanResultV1 {
+        return { kind: 'complete', evidence: { kind: 'walkFinished' }, observations: [{
+            kind: 'present',
+            localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: 'same-entry' },
+            locator: testkitLocator(), snapshot: testkitSnapshot({ title }), viewer: testkitViewer(), sourceUpdatedAtMs,
+        }] };
+    }
+
+    // Each store represents its Machine's process-local projection. Both read
+    // through the same Account Collections and aggregate Action boundary.
+    const first = createTriageListWindowStore({ readEntries: fixture.readEntries, nowMs: () => nowMs });
+    const second = createTriageListWindowStore({ readEntries: fixture.readEntries, nowMs: () => nowMs });
+    const newer = result('First Machine, newer provider observation', nowMs);
+    const older = result('Second Machine, older provider observation', nowMs - 1);
+    try {
+        const firstPass = first.refresh('view');
+        await firstEntered.promise;
+        const secondPass = second.refresh('view');
+        await secondEntered.promise;
+        secondReply.resolve(older);
+        await secondPass;
+        expect(first.getSnapshot().window).toBeUndefined();
+        expect(second.getSnapshot().window?.rows.map(row => row.content?.outcome.snapshot.title))
+            .toEqual(['Second Machine, older provider observation']);
+
+        firstReply.resolve(newer);
+        await firstPass;
+        expect(first.getSnapshot().window?.rows.map(row => row.content?.outcome.snapshot.title))
+            .toEqual(['First Machine, newer provider observation']);
+        expect(second.getSnapshot().window?.rows.map(row => row.content?.outcome.snapshot.title))
+            .toEqual(['Second Machine, older provider observation']);
+        expect(fixture.scannedPages.get(sourceInstanceId)).toEqual(['initial', 'initial']);
+        expect(fixture.durableWriteAttempts).toEqual([]);
+    } finally {
+        firstReply.resolve(newer);
+        secondReply.resolve(older);
+        first.dispose();
+        second.dispose();
+    }
+});
 
 /**
  * The composed PRs & Issues vertical, driven end to end.
@@ -53,6 +143,7 @@ const SOURCE_A = Object.freeze({ pluginId: 'happier.example.source', localId: 'e
 const SOURCE_B = Object.freeze({ pluginId: 'happier.other.source', localId: 'other-forge' });
 const INSTANCE_A = '11111111-1111-4111-8111-111111111111';
 const INSTANCE_B = '22222222-2222-4222-8222-222222222222';
+const INTERNAL_INSTANCE_ID = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId;
 
 type ScanFn = (input: TriageScanInputV1) => Promise<TriageScanResultV1>;
 
@@ -135,10 +226,14 @@ function createHarness(options: Readonly<{
     /** Seeded by default; a single-connection mount is its own configured set. */
     configureSourceA?: boolean;
     configureSourceB?: boolean;
+    admitInternal?: boolean;
+    wholeCatalog?: boolean;
     /** Two distinct configured accounts of one source can observe one canonical entry. */
     sameSourceForB?: boolean;
     /** Substitute only the provider scan boundary for a discriminating walk fixture. */
     scanA?: ScanFn;
+    scanB?: ScanFn;
+    sortFields?: readonly import('@happier-dev/triage-protocol/v1').TriageListSortFieldV1[];
 }> = {}) {
     const admitSourceB = options.admitSourceB ?? true;
     const sourceForB = options.sameSourceForB ? SOURCE_A : SOURCE_B;
@@ -183,6 +278,7 @@ function createHarness(options: Readonly<{
                 v: 1,
                 purpose: 'triage-source',
                 displayName: 'Example forge',
+                ...(options.sortFields === undefined ? {} : { sortFields: options.sortFields }),
                 kinds: [{ id: 'pull-request', workflowSubject: 'pullRequest', displayName: 'Pull request' }],
             },
             operations: { listInstances: {}, scan: handle, get: {} },
@@ -270,9 +366,6 @@ function createHarness(options: Readonly<{
         rowsPerSubmittedLimit: false,
         /** Entry ids the provider boundary handed to the aggregate. */
         acquiredEntryIds: [] as string[],
-        /** Advance the test clock once when the one-source tail batch starts. */
-        ageEarlierBatchesOnWidePage: false,
-        agedEarlierBatches: false,
     };
 
     const scanA: ScanFn = async (input) => {
@@ -281,10 +374,6 @@ function createHarness(options: Readonly<{
         if (state.holdSourceA !== null) await state.holdSourceA;
         if (state.rowsPerSubmittedLimit) {
             const limit = input.page.kind === 'initial' ? input.page.limit : 1;
-            if (state.ageEarlierBatchesOnWidePage && limit > 1 && !state.agedEarlierBatches) {
-                state.agedEarlierBatches = true;
-                clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS + 1;
-            }
             const sourceInstanceId = input.instance.instance.sourceInstanceId;
             const observations = Array.from({ length: limit }, (unused, index) => {
                 const entryId = `${sourceInstanceId}-${String(index).padStart(2, '0')}`;
@@ -480,6 +569,7 @@ function createHarness(options: Readonly<{
 
     const scanB: ScanFn = async (input) => {
         scanCalls.count += 1;
+        if (options.scanB !== undefined) return await options.scanB(input);
         if (state.sourceBFailure !== null) {
             return { kind: 'failed', failure: state.sourceBFailure };
         }
@@ -507,12 +597,15 @@ function createHarness(options: Readonly<{
         };
     };
 
-    const admitted = options.sameSourceForB
+    const internal = createTestkitEmptyInternalTaskSource();
+    const external = options.sameSourceForB
         ? [admittedSource(SOURCE_A, scanA)]
         : admitSourceB
             ? [admittedSource(SOURCE_A, scanA), admittedSource(SOURCE_B, scanB)]
             : [admittedSource(SOURCE_A, scanA)];
-    const executeScan: TriageAdmittedOperationExecutorV1 = async (operation, input) => {
+    const admitted = [...(options.wholeCatalog && options.admitInternal !== false ? [internal.contribution] : []), ...external];
+    const executeScan: TriageAdmittedOperationExecutorV1 = async (operation, input, options) => {
+        if (operation === internal.contribution.operations.scan) return await internal.scan(operation, input, options);
         const scan = scans.get(operation as unknown as object);
         if (scan === undefined) throw new Error('No admitted scan handle for this operation.');
         return await scan(input);
@@ -543,7 +636,7 @@ function createHarness(options: Readonly<{
         if (
             state.sourceBInvocationRejected
             && input.sources.kind === 'selected'
-            && input.sources.sourceInstanceIds.includes(INSTANCE_B)
+            && input.sources.sourceInstances.map(source => source.sourceInstanceId).includes(INSTANCE_B)
         ) {
             throw new Error('The other forge action was refused.');
         }
@@ -558,11 +651,12 @@ function createHarness(options: Readonly<{
         }
         return result;
     };
-    const readAdmittedEntries = async (input: TriageListEntriesInputV1) => await listTriageEntries(input, {
+    const readAdmittedEntries = async (input: TriageListEntriesInputV1) => await listTriageEntries(
+        options.wholeCatalog ? input : await selectTestkitExternalSourceInput(input, collections.sourceInstances), {
         sourceInstances: collections.sourceInstances,
-        readAdmittedSources: async () => admitted.filter((source) => (
+        readSourceSnapshot: async () => ({ contributions: admitted.filter((source) => (
             source.contributor.pluginId !== SOURCE_A.pluginId || state.sourceAContributionAvailable
-        )),
+        )) }),
         executeScan,
         nowMs: () => clock.nowMs,
     });
@@ -571,7 +665,330 @@ function createHarness(options: Readonly<{
 }
 
 describe('the mounted PRs & Issues window store', () => {
-    it('retries a previously demanded initial read when the reader changes the lens after enumeration failed', async () => {
+    it('opens the deferred source after the Machine is admitted without a new page-view demand', async () => {
+        const harness = createHarness();
+        harness.state.sourceAContributionAvailable = false;
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            store.setSourceMachineReadiness({ pending: true, ready: false });
+            await store.refresh('view');
+            expect(store.getSnapshot().sourceAdmissionPending).toBe(true);
+            expect(store.getSnapshot().window?.rows.some(row => row.entryRef.source.pluginId === SOURCE_A.pluginId)).toBe(false);
+
+            harness.state.sourceAContributionAvailable = true;
+            store.setSourceMachineReadiness({ pending: false, ready: true });
+
+            await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
+            expect(store.getSnapshot().sourceAdmissionPending).toBeUndefined();
+            expect(store.getSnapshot().window?.rows.some(row => row.entryRef.source.pluginId === SOURCE_A.pluginId)).toBe(true);
+            // Already-available SOURCE_B must NOT be rescanned a second time when SOURCE_A becomes available
+            // (1 scan for SOURCE_B in pass 1 + 1 scan for newly-available SOURCE_A in pass 2 = 2 total, not 3).
+            expect(harness.scanCalls.count).toBe(2);
+            // Per-source pass numbers advance ONLY for sources actually read in that pass.
+            const sourceAId = store.getSnapshot().configuredSources.find(s => s.source.pluginId === SOURCE_A.pluginId)!.sourceInstanceId;
+            const sourceBId = store.getSnapshot().configuredSources.find(s => s.source.pluginId === SOURCE_B.pluginId)!.sourceInstanceId;
+            expect(store.getSnapshot().passes).toBe(2);
+            expect(store.getSnapshot().sourcePasses?.[sourceBId]).toBe(1);
+            expect(store.getSnapshot().sourcePasses?.[sourceAId]).toBe(2);
+        } finally { store.dispose(); }
+    });
+
+    it('does not rescan already-available sources when machine readiness settles and deferred sources stay unavailable', async () => {
+        const harness = createHarness();
+        harness.state.sourceAContributionAvailable = false;
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            store.setSourceMachineReadiness({ pending: true, ready: false });
+            await store.refresh('view');
+            const passesBefore = store.getSnapshot().passes;
+            expect(harness.scanCalls.count).toBe(1);
+
+            store.setSourceMachineReadiness({ pending: false, ready: true });
+            await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
+            await Promise.resolve();
+            expect(harness.scanCalls.count).toBe(1);
+            expect(store.getSnapshot().passes).toBe(passesBefore);
+        } finally { store.dispose(); }
+    });
+
+    it('does not rescan already-available task sources when deferred machine admission drops non-task placeholders', async () => {
+        const harness = createHarness();
+        harness.state.sourceAContributionAvailable = false;
+        let dropSourceAFromTaskRoster = false;
+        const readEntries: typeof harness.readEntries = async (input, options) => {
+            const result = await harness.readEntries(input, options);
+            if (!dropSourceAFromTaskRoster) return result;
+            return {
+                ...result,
+                configuredSources: result.configuredSources.filter(
+                    (summary) => summary.source.pluginId !== SOURCE_A.pluginId,
+                ),
+            };
+        };
+        const store = createTriageListWindowStore({ readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 123 } });
+            store.setSourceMachineReadiness({ pending: true, ready: false });
+            await store.refresh('view');
+            expect(store.getSnapshot().sourceAdmissionPending).toBe(true);
+            const passesBefore = store.getSnapshot().passes;
+            expect(harness.scanCalls.count).toBe(1);
+
+            // Machine admission settles: SOURCE_A's descriptor arrives with no task kinds,
+            // so the task-scoped roster drops SOURCE_A while SOURCE_B is unchanged.
+            dropSourceAFromTaskRoster = true;
+            store.setSourceMachineReadiness({ pending: false, ready: true });
+            await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
+            await Promise.resolve();
+            expect(store.getSnapshot().sourceAdmissionPending).toBeUndefined();
+            expect(store.getSnapshot().configuredSources.map((s) => s.source.pluginId)).toEqual([SOURCE_B.pluginId]);
+            expect(harness.scanCalls.count).toBe(1);
+            expect(store.getSnapshot().passes).toBe(passesBefore);
+        } finally { store.dispose(); }
+    });
+
+    it('still rescans a previously-available source if its configurationRevision changed during deferred machine recovery', async () => {
+        const harness = createHarness();
+        harness.state.sourceAContributionAvailable = false;
+        let bumpSourceBRevision = false;
+        const readEntries: typeof harness.readEntries = async (input, options) => {
+            const result = await harness.readEntries(input, options);
+            if (!bumpSourceBRevision) return result;
+            return {
+                ...result,
+                configuredSources: result.configuredSources
+                    .filter((summary) => summary.source.pluginId !== SOURCE_A.pluginId)
+                    .map((summary) => summary.source.pluginId === SOURCE_B.pluginId
+                        ? { ...summary, configurationRevision: (summary.configurationRevision ?? 1) + 1 }
+                        : summary),
+            };
+        };
+        const store = createTriageListWindowStore({ readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 123 } });
+            store.setSourceMachineReadiness({ pending: true, ready: false });
+            await store.refresh('view');
+            expect(harness.scanCalls.count).toBe(1);
+
+            bumpSourceBRevision = true;
+            store.setSourceMachineReadiness({ pending: false, ready: true });
+            await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
+            expect(harness.scanCalls.count).toBe(2);
+        } finally { store.dispose(); }
+    });
+
+    it('publishes an exact observation into retained truth and only its keyed reader, preserving shape until the lens changes', async () => {
+        const harness = createHarness();
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            await store.refresh('view');
+            const before = store.getSnapshot().window!;
+            const row = before.rows.find(candidate => candidate.entryRef.source.pluginId === SOURCE_A.pluginId)!;
+            const sibling = before.rows.find(candidate => candidate !== row)!;
+            const key = triageEntryRowKey(row.entryRef);
+            const changed = vi.fn();
+            const untouched = vi.fn();
+            const all = vi.fn();
+            store.subscribeRow(key, changed);
+            store.subscribeRow(triageEntryRowKey(sibling.entryRef), untouched);
+            store.subscribe(all);
+            const prior = row.observations[0]!;
+            if (prior.outcome.kind !== 'present') throw new Error('Expected a present fixture');
+            const observation = { ...prior, entryRef: row.entryRef, observedAtMs: prior.observedAtMs + 1,
+                outcome: { ...prior.outcome, snapshot: testkitSnapshot({ title: 'Closed after native write',
+                    state: { presentation: 'closed', nativeLabel: 'Closed' } }) } };
+            const unacquired = { ...observation, entryRef: { ...row.entryRef, entryId: 'exact-only-not-acquired' } };
+            expect(store.publishObservation(unacquired)).toBeNull();
+            expect(store.getRow(triageEntryRowKey(unacquired.entryRef))).toBeNull();
+            expect(store.getSnapshot().window).toBe(before);
+            const published = store.publishObservation(observation);
+            expect(published?.content?.outcome.snapshot.title).toBe('Closed after native write');
+            expect(store.getRow(key)).toBe(published);
+            expect(store.getSnapshot().window?.rows.find(candidate => triageEntryRowKey(candidate.entryRef) === key)).toBe(published);
+            expect(store.getSnapshot().window?.rows.find(candidate => candidate.entryRef === sibling.entryRef)).toBe(sibling);
+            expect(changed).toHaveBeenCalledTimes(1);
+            expect(untouched).not.toHaveBeenCalled();
+            expect(all).toHaveBeenCalledTimes(1);
+            store.publishObservation(observation);
+            expect(changed).toHaveBeenCalledTimes(1);
+            expect(all).toHaveBeenCalledTimes(1);
+            const scans = harness.scanCalls.count;
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'Closed after native write' });
+            expect(store.getSnapshot().window?.rows).toEqual([published]);
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'Middle' });
+            expect(store.getSnapshot().window?.rows).not.toContain(published);
+            expect(store.getRow(key)).toBe(published);
+            expect(harness.scanCalls.count).toBe(scans);
+            const unresolved = store.publishObservation({ ...observation, observedAtMs: observation.observedAtMs + 1,
+                outcome: { kind: 'unresolved', failure: { class: 'transient', code: 'offline' } } });
+            expect(unresolved?.content).toBe(published?.content);
+            expect(unresolved?.attention).toBe(published?.attention);
+            expect(unresolved?.presence.kind).toBe('unresolved');
+        } finally { store.dispose(); }
+    });
+
+    it('builds one display item for a title change in a 1,000-row mounted publication', async () => {
+        const harness = createHarness({ configureSourceB: false, scanA: async input => {
+            const offset = input.page.kind === 'initial' ? 0 : Number(input.page.continuation.token);
+            const observations = Array.from({ length: Math.min(MAX_TRIAGE_LIST_WINDOW_ROWS_V1, 1_000 - offset) }, (_, index) => presentObservation({
+                entryId: `entry-${offset + index}`, title: `Entry ${offset + index}`, sourceUpdatedAtMs: 10_000 - offset - index,
+            }));
+            return offset + observations.length === 1_000
+                ? { kind: 'complete', evidence: { kind: 'walkFinished' }, observations }
+                : { kind: 'page', evidence: { kind: 'partial', reason: 'more-pages' }, observations,
+                    continuation: { v: 1, token: `${offset + observations.length}` } };
+        } });
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        const publication = createTriageListPublicationV1();
+        let builds = 0;
+        publication.setPlanner((rows, previous) => planTriageListItemsV1({ rows, pins: [], workflowSubjectOf: () => {
+            builds += 1;
+            return 'pullRequest';
+        } }, previous));
+        const unsubscribe = store.subscribe(change => publication.synchronize(store.getSnapshot(), change));
+        try {
+            await store.refresh('view');
+            while ((store.getSnapshot().window?.rows.length ?? 0) < 1_000) {
+                expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
+                await store.loadMore();
+            }
+            expect(publication.getItems()).toHaveLength(1_000);
+            const before = publication.getItems();
+            const revision = publication.getRevision();
+            const row = store.getSnapshot().window!.rows[0]!;
+            const sibling = store.getSnapshot().window!.rows[1]!;
+            const siblingReads = vi.fn();
+            store.subscribeRow(triageEntryRowKey(sibling.entryRef), siblingReads);
+            builds = 0;
+            const updated = store.publishObservation({ ...row.observations[0]!, entryRef: row.entryRef,
+                outcome: { ...row.content!.outcome, snapshot: { ...row.content!.outcome.snapshot, title: 'Changed title' } } });
+            expect(updated?.content?.outcome.snapshot.title).toBe('Changed title');
+            expect(builds).toBe(1);
+            expect(publication.getRevision()).toBe(revision);
+            expect(publication.getItems()).toBe(before);
+            expect(publication.getItem(triageEntryRowKey(row.entryRef))?.row.title).toBe('Changed title');
+            expect(siblingReads).not.toHaveBeenCalled();
+            // Activation uses the display projection's selected connection, including a connection-only change.
+            const selected = { ...updated!, selected: { kind: 'selected' as const, sourceInstanceId: INSTANCE_B,
+                reason: 'onlyPresent' as const } };
+            const current = store.getSnapshot();
+            publication.synchronize({ ...current, window: { ...current.window!,
+                rows: current.window!.rows.map(value => value === updated ? selected : value) } }, {
+                changedRows: [selected], metadataChanged: false, structureChanged: false,
+            });
+            expect(publication.getItems().find(item => item.key === triageEntryRowKey(row.entryRef))?.row.sourceInstanceId).toBe(INSTANCE_B);
+            expect(builds).toBe(2);
+        } finally { unsubscribe(); store.dispose(); }
+    });
+
+    it.each(['complete', 'partial'] as const)('filters 2,000 retained %s rows without provider scans and keeps Load more independent of text', async coverage => {
+        const queries: string[] = [];
+        const harness = createHarness({ configureSourceB: false, scanA: async input => {
+            queries.push(input.query ?? '');
+            const offset = input.page.kind === 'initial' ? 0 : Number(input.page.continuation.token);
+            const count = offset < 2_000 ? Math.min(MAX_TRIAGE_LIST_WINDOW_ROWS_V1, 2_000 - offset) : 1;
+            const observations = Array.from({ length: count }, (_, index) => presentObservation({
+                entryId: `entry-${offset + index}`,
+                title: (offset + index) % 2 === 0 ? 'triage target' : 'Change',
+                sourceUpdatedAtMs: 10_000 - offset - index,
+            }));
+            return coverage === 'complete' && offset + count === 2_000
+                ? { kind: 'complete', evidence: { kind: 'walkFinished' }, observations }
+                : { kind: 'page', evidence: { kind: 'partial', reason: 'more-pages' }, observations,
+                    continuation: { v: 1, token: `${offset + count}` } };
+        } });
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            await store.refresh('view');
+            while ((store.getSnapshot().window?.rows.length ?? 0) < 2_000) await store.loadMore();
+            expect(store.getSnapshot().window?.coverage).toBe(coverage);
+            const scans = queries.length;
+            vi.useFakeTimers();
+            for (let length = 1; length <= 'triage'.length; length += 1) {
+                store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'triage'.slice(0, length) });
+                await vi.runAllTimersAsync();
+                expect(queries).toHaveLength(scans);
+            }
+            expect(store.getSnapshot().window?.rows).toHaveLength(1_000);
+            vi.useRealTimers();
+            if (coverage === 'partial') {
+                expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
+                await store.loadMore();
+                expect(queries).toHaveLength(scans + 1);
+                expect(queries.at(-1)).toBe('');
+                expect(harness.actionInputs.at(-1)?.resume?.[0]?.continuation.token).toBe('2000');
+                expect(store.getSnapshot().window?.rows).toHaveLength(1_001);
+            }
+            const scansBeforeClear = queries.length;
+            store.setLens(TRIAGE_LIST_DEFAULT_LENS_V1);
+            expect(store.getSnapshot().window?.rows).toHaveLength(coverage === 'partial' ? 2_001 : 2_000);
+            expect(queries).toHaveLength(scansBeforeClear);
+        } finally { store.dispose(); vi.useRealTimers(); }
+    });
+
+    it('keeps equal semantic rows, lanes and configured sources while publishing completion separately', async () => {
+        const harness = createHarness();
+        let projected = 0;
+        let sourceLabel: string | undefined;
+        const store = createTriageListWindowStore({
+            readEntries: async input => {
+                const result = await harness.readEntries(input);
+                const displayLabel = sourceLabel;
+                return displayLabel === undefined ? result : { ...result, configuredSources: result.configuredSources.map(summary =>
+                    summary.sourceInstanceId === INSTANCE_A ? { ...summary, displayLabel } : summary) };
+            },
+            nowMs: () => harness.clock.nowMs,
+            onRowProjected: () => { projected += 1; },
+        });
+        try {
+            await store.refresh('view');
+            const before = store.getSnapshot();
+            expect(before.window?.rows).toHaveLength(2);
+            expect(store.project({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'Middle' })?.rows).toHaveLength(1);
+            expect(store.getSnapshot().window).toBe(before.window);
+            projected = 0;
+            for (let refresh = 0; refresh < 3; refresh += 1) {
+                // Move across displayed minute units, independently from refresh eligibility.
+                harness.clock.nowMs += 60_000;
+                await store.refresh('manual');
+                const after = store.getSnapshot();
+                expect(after.completedAtMs).toBe(harness.clock.nowMs);
+                expect(after.window).toBe(before.window);
+                expect(after.configuredSources).toBe(before.configuredSources);
+            }
+            expect(projected).toBe(0);
+            const retainedRow = before.window?.rows[0];
+            if (retainedRow === undefined) throw new Error('Missing retained fixture row');
+            const latest = store.getSnapshot();
+            const announcement = (completedAtMs: number | undefined) => readTriageEntryRowAnnouncementV1(
+                projectTriageWindowRow(retainedRow, new Map(), { stale: true,
+                    ...(completedAtMs === undefined ? {} : { completedAtMs }) }),
+                { nowMs: harness.clock.nowMs + 120_000, locale: 'en' });
+            expect(announcement(latest.completedAtMs)).not.toBe(announcement(before.completedAtMs));
+            expect(store.getSnapshot().window?.rows[0]).toBe(retainedRow);
+            const byId = new Map(before.window?.rows.map(row => [row.entryRef.entryId, row]));
+            harness.state.titleOfFirstEntry = 'One actual changed finding';
+            harness.clock.nowMs += 1;
+            await store.refresh('manual');
+            expect(projected).toBe(1);
+            const after = store.getSnapshot().window;
+            expect(after?.rows.filter(row => row !== byId.get(row.entryRef.entryId))).toHaveLength(1);
+            expect(after?.lanes).toBe(before.window?.lanes);
+            const priorSummaries = store.getSnapshot().configuredSources;
+            sourceLabel = 'Renamed source';
+            projected = 0;
+            harness.clock.nowMs += 1;
+            await store.refresh('manual');
+            const renamed = store.getSnapshot();
+            expect(renamed.window).toBe(after);
+            expect(projected).toBe(0);
+            expect(renamed.configuredSources.find(summary => summary.sourceInstanceId === INSTANCE_A)?.displayLabel).toBe(sourceLabel);
+            expect(renamed.configuredSources.find(summary => summary.sourceInstanceId === INSTANCE_B)).toBe(
+                priorSummaries.find(summary => summary.sourceInstanceId === INSTANCE_B));
+        } finally { store.dispose(); }
+    });
+
+    it('keeps a failed acquisition until explicit retry when the reader changes only a local facet', async () => {
         const harness = createHarness();
         const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
         try {
@@ -580,10 +997,11 @@ describe('the mounted PRs & Issues window store', () => {
             expect(store.getSnapshot().error).toBeDefined();
             expect(harness.actionInputs).toHaveLength(1);
             harness.state.enumerationRejected = false;
-            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'Middle' });
-            // A failed first demand is not a never-demanded cold window.
-            expect(harness.actionInputs.filter(input => input.limit === 0)).toHaveLength(2);
-            await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, filters: { ...TRIAGE_LIST_DEFAULT_LENS_V1.filters,
+                sources: [{ source: SOURCE_B }] } });
+            expect(harness.actionInputs.filter(input => input.limit === 0)).toHaveLength(1);
+            expect(store.getSnapshot().error).toBeDefined();
+            await store.refresh('manual');
             expect(store.getSnapshot().error).toBeUndefined();
             expect(store.getSnapshot().window?.rows.map(row => row.entryRef.entryId)).toEqual(['3']);
         } finally { store.dispose(); }
@@ -616,6 +1034,7 @@ describe('the mounted PRs & Issues window store', () => {
         });
 
         await store.refresh('view');
+        await store.loadMore();
         const snapshot = store.getSnapshot();
 
         expect(snapshot.pending).toBe('idle');
@@ -636,18 +1055,16 @@ describe('the mounted PRs & Issues window store', () => {
             reason: 'attention',
         });
         const transportPages = harness.actionInputs.filter((input) => (
-            input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0
+            input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0
         ));
-        expect(transportPages).toHaveLength(1);
-        expect(transportPages[0]?.sources).toEqual({
-            kind: 'selected',
-            sourceInstanceIds: [INSTANCE_A, INSTANCE_B],
-        });
+        expect(transportPages.map(input => input.sources)).toEqual([INSTANCE_A, INSTANCE_B, INSTANCE_A]
+            .map(id => ({ kind: 'selected', sourceInstances: [{ sourceInstanceId: id, configurationRowId: instanceRow(id === INSTANCE_A ? 'a' : 'b', SOURCE_A, id, 1).instanceTag }] })));
+        expect(transportPages[2]?.resume?.map(entry => entry.sourceInstanceId)).toEqual([INSTANCE_A]);
         store.dispose();
     });
 
-    it('enumerates every configured source cursor page then submits sequential transport batches through the same coordinator', async () => {
-        const harness = createHarness({ configureSourceB: false });
+    it('enumerates every configured source cursor page then reads each source once through the same coordinator', async () => {
+        const harness = createHarness({ configureSourceB: false, wholeCatalog: true });
         for (let index = 0; index < MAX_TRIAGE_LIST_SOURCE_BATCH_V1; index += 1) {
             const sourceInstanceId = `${String(index + 3).padStart(8, '0')}-1111-4111-8111-111111111111`;
             harness.control.sourceInstances.seed(toCorpusStoredValue(instanceRow(
@@ -665,7 +1082,10 @@ describe('the mounted PRs & Issues window store', () => {
 
         await store.refresh('view');
 
-        expect(store.getSnapshot().configuredSources).toHaveLength(MAX_TRIAGE_LIST_SOURCE_BATCH_V1 + 1);
+        expect(store.getSnapshot().configuredSources).toHaveLength(MAX_TRIAGE_LIST_SOURCE_BATCH_V1 + 2);
+        expect(store.getSnapshot().configuredSources[0]?.sourceInstanceId).toBe(INTERNAL_INSTANCE_ID);
+        expect(store.getSnapshot().window?.lanes.find(lane => lane.sourceInstanceId === INTERNAL_INSTANCE_ID))
+            .toMatchObject({ exhausted: true, health: { kind: 'walkFinished' } });
 
         const enumerationPages = harness.actionInputs.filter((input) => (
             input.sources.kind === 'allConfigured' && input.limit === 0
@@ -678,19 +1098,20 @@ describe('the mounted PRs & Issues window store', () => {
         });
 
         const batches = harness.actionInputs.filter((input) => (
-            input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0
+            input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0
         ));
         expect(batches.map((input) => (
-            input.sources.kind === 'selected' ? input.sources.sourceInstanceIds.length : 0
-        ))).toEqual([MAX_TRIAGE_LIST_SOURCE_BATCH_V1, 1]);
+            input.sources.kind === 'selected' ? input.sources.sourceInstances.length : 0
+        ))).toEqual(Array.from({ length: MAX_TRIAGE_LIST_SOURCE_BATCH_V1 + 2 }, () => 1));
+        expect(batches.reduce((sum, input) => sum + input.limit, 0)).toBe(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
         expect(new Set(batches.flatMap((input) => (
-            input.sources.kind === 'selected' ? input.sources.sourceInstanceIds : []
-        ))).size).toBe(MAX_TRIAGE_LIST_SOURCE_BATCH_V1 + 1);
+            input.sources.kind === 'selected' ? input.sources.sourceInstances.map(source => source.sourceInstanceId) : []
+        ))).size).toBe(MAX_TRIAGE_LIST_SOURCE_BATCH_V1 + 2);
         store.dispose();
     });
 
     it('keeps every row acquired from 33 configured sources visible or resumable', async () => {
-        const harness = createHarness({ configureSourceB: false });
+        const harness = createHarness({ configureSourceB: false, wholeCatalog: true });
         for (let index = 0; index < MAX_TRIAGE_LIST_SOURCE_BATCH_V1; index += 1) {
             const sourceInstanceId = `${String(index + 3).padStart(8, '0')}-1111-4111-8111-111111111111`;
             harness.control.sourceInstances.seed(toCorpusStoredValue(instanceRow(
@@ -712,13 +1133,16 @@ describe('the mounted PRs & Issues window store', () => {
         const snapshot = store.getSnapshot();
         const visible = new Set(snapshot.window?.rows.map((row) => row.entryRef.entryId) ?? []);
         const hiddenAcquired = harness.state.acquiredEntryIds.filter((entryId) => !visible.has(entryId));
-        expect(harness.state.acquiredEntryIds).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
+        const sourceBudgets = harness.actionInputs.filter(input => input.sources.kind === 'selected'
+            && input.sources.sourceInstances.map(source => source.sourceInstanceId).some(id => id !== INTERNAL_INSTANCE_ID));
+        expect(harness.state.acquiredEntryIds).toHaveLength(sourceBudgets.reduce((sum, input) => sum + input.limit, 0));
+        expect(harness.state.acquiredEntryIds.length).toBeLessThanOrEqual(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
         expect(hiddenAcquired.length === 0 || snapshot.loadMore?.kind === 'available').toBe(true);
         store.dispose();
     });
 
     it('leaves configured sources beyond one 56-row window explicitly resumable', async () => {
-        const harness = createHarness({ configureSourceB: false });
+        const harness = createHarness({ configureSourceB: false, wholeCatalog: true });
         for (let index = 0; index < (MAX_TRIAGE_LIST_WINDOW_ROWS_V1 + 7); index += 1) {
             const sourceInstanceId = `${String(index + 3).padStart(8, '0')}-1111-4111-8111-111111111111`;
             harness.control.sourceInstances.seed(toCorpusStoredValue(instanceRow(
@@ -739,24 +1163,24 @@ describe('the mounted PRs & Issues window store', () => {
 
         const first = store.getSnapshot();
         const firstBatches = harness.actionInputs.filter((input) => (
-            input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0
+            input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0
         ));
         expect(firstBatches.map((input) => input.sources.kind === 'selected'
-            ? [input.sources.sourceInstanceIds.length, input.limit]
-            : [])).toEqual([[32, 32], [24, 24]]);
-        expect(harness.state.acquiredEntryIds).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
-        expect(first.window?.rows).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
+            ? [input.sources.sourceInstances.length, input.limit]
+            : [])).toEqual(Array.from({ length: MAX_TRIAGE_LIST_WINDOW_ROWS_V1 }, () => [1, 1]));
+        expect(harness.state.acquiredEntryIds).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1 - 1);
+        expect(first.window?.rows).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1 - 1);
         expect(first.window?.coverage).toBe('partial');
         expect(first.loadMore).toEqual({ kind: 'available' });
 
         await store.loadMore();
 
         const allBatches = harness.actionInputs.filter((input) => (
-            input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0
+            input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0
         ));
         expect(allBatches.at(-1)?.sources.kind === 'selected'
-            ? allBatches.at(-1)?.sources.sourceInstanceIds.length
-            : null).toBe(8);
+            ? allBatches.at(-1)?.sources.sourceInstances.length
+            : null).toBe(1);
         const visible = new Set(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId) ?? []);
         expect(harness.state.acquiredEntryIds.every((entryId) => visible.has(entryId))).toBe(true);
         expect(store.getSnapshot().loadMore).toEqual({ kind: 'exhausted' });
@@ -768,11 +1192,11 @@ describe('the mounted PRs & Issues window store', () => {
         expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
         await store.loadMore();
         const refreshedBatches = harness.actionInputs.filter((input) => (
-            input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0
+            input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0
         ));
         expect(refreshedBatches.at(-1)?.sources.kind === 'selected'
-            ? refreshedBatches.at(-1)?.sources.sourceInstanceIds.length
-            : null).toBe(8);
+            ? refreshedBatches.at(-1)?.sources.sourceInstances.length
+            : null).toBe(1);
         expect(store.getSnapshot().loadMore).toEqual({ kind: 'exhausted' });
         store.dispose();
     });
@@ -782,7 +1206,7 @@ describe('the mounted PRs & Issues window store', () => {
         async (replacement) => {
             let failPrefix = false;
             const retryAtMs = 1_760_000_010_000;
-            const harness = createHarness({ configureSourceA: false, configureSourceB: false,
+            const harness = createHarness({ configureSourceA: false, configureSourceB: false, wholeCatalog: true,
                 scanA: async (input) => failPrefix && input.instance.instance.sourceInstanceId.startsWith('00000003-') ? {
                     kind: 'failed',
                     failure: { class: 'rateLimit', code: 'prefix-rate-limit', retryNotBeforeMs: retryAtMs },
@@ -813,12 +1237,14 @@ describe('the mounted PRs & Issues window store', () => {
                 await store.refresh('view');
                 failPrefix = replacement === 'failed-prefix';
                 if (replacement === 'configuration') suffixId = seed(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
-                else if (replacement === 'lens') store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'Change' });
+                else if (replacement === 'lens') store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 123 } });
                 else store.replaceReadTransport();
                 await store.refresh('manual');
 
                 if (failPrefix) {
-                    expect(store.getSnapshot().loadMore).toBeUndefined();
+                    expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
+                    await store.loadMore();
+                    expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId)).toContain(suffixId);
                     expect(store.getSnapshot().window?.lanes.some((lane) => lane.health.kind === 'failed')).toBe(true);
                     failPrefix = false;
                     harness.clock.nowMs = retryAtMs;
@@ -833,7 +1259,7 @@ describe('the mounted PRs & Issues window store', () => {
                 expect(store.getSnapshot().loadMore).toEqual({ kind: 'exhausted' });
                 const batches = harness.actionInputs.filter((input) => input.sources.kind === 'selected');
                 expect(batches.every((input) => input.sources.kind === 'selected'
-                    && input.sources.sourceInstanceIds.length <= MAX_TRIAGE_LIST_SOURCE_BATCH_V1
+                    && input.sources.sourceInstances.length <= MAX_TRIAGE_LIST_SOURCE_BATCH_V1
                     && input.limit <= MAX_TRIAGE_LIST_WINDOW_ROWS_V1)).toBe(true);
             } finally {
                 store.dispose();
@@ -939,30 +1365,28 @@ describe('the mounted PRs & Issues window store', () => {
         },
     );
 
-    it('derives freshness from each lane completion rather than the final transport batch', async () => {
-        const harness = createHarness({ configureSourceB: false });
+    it('publishes each lane completion rather than the last source settlement as the read time', async () => {
+        const harness = createHarness();
         const firstCompletedAtMs = harness.clock.nowMs;
-        for (let index = 0; index < MAX_TRIAGE_LIST_SOURCE_BATCH_V1; index += 1) {
-            const sourceInstanceId = `${String(index + 3).padStart(8, '0')}-1111-4111-8111-111111111111`;
-            harness.control.sourceInstances.seed(toCorpusStoredValue(instanceRow(
-                `f${String(index).padStart(4, '0')}x`,
-                SOURCE_A,
-                sourceInstanceId,
-                index + 3,
-                `account-f${String(index + 3)}`,
-            )));
-        }
-        harness.state.rowsPerSubmittedLimit = true;
-        harness.state.ageEarlierBatchesOnWidePage = true;
+        let release = (): void => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
         const store = createTriageListWindowStore({
-            readEntries: harness.readEntries,
+            readEntries: async input => {
+                if (input.sources.kind === 'selected' && input.sources.sourceInstances.map(source => source.sourceInstanceId).includes(INSTANCE_B)) await held;
+                return harness.readEntries(input);
+            },
             nowMs: () => harness.clock.nowMs,
         });
-
-        await store.refresh('view');
-
-        expect(harness.state.agedEarlierBatches).toBe(true);
-        expect(store.getSnapshot().freshness).toBe('stale');
+        const cycle = store.refresh('view');
+        try {
+            await vi.waitFor(() => expect(store.getSnapshot().window?.rows).toHaveLength(1));
+            expect(store.getSnapshot()).not.toHaveProperty('completedAtMs');
+            harness.clock.nowMs += 1;
+        } finally {
+            release();
+            await cycle;
+        }
+        expect(store.getSnapshot().freshness).toBe('fresh');
         expect(store.getSnapshot()).toHaveProperty('completedAtMs', firstCompletedAtMs);
         store.dispose();
     });
@@ -978,20 +1402,20 @@ describe('the mounted PRs & Issues window store', () => {
 
             harness.clock.nowMs += 1;
             await store.refresh('view');
-            expect(store.getSnapshot()).toHaveProperty('completedAtMs', firstCompletedAtMs);
+            expect(store.getSnapshot()).toHaveProperty('completedAtMs', firstCompletedAtMs + 1);
 
             harness.state.sourceBFails = true;
             harness.clock.nowMs += 1;
             await store.refresh('manual');
-            expect(store.getSnapshot()).toMatchObject({ freshness: 'stale', completedAtMs: firstCompletedAtMs });
+            expect(store.getSnapshot()).toMatchObject({ freshness: 'stale', completedAtMs: firstCompletedAtMs + 1 });
             harness.state.enumerationRejected = true;
             harness.clock.nowMs += 1;
             await store.refresh('manual');
-            expect(store.getSnapshot()).toMatchObject({ freshness: 'stale', completedAtMs: firstCompletedAtMs });
+            expect(store.getSnapshot()).toMatchObject({ freshness: 'stale', completedAtMs: firstCompletedAtMs + 1 });
 
             harness.state.enumerationRejected = false;
             harness.state.sourceBFails = false;
-            harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS;
+            harness.clock.nowMs += 1;
             await store.refresh('manual');
             expect(store.getSnapshot()).toMatchObject({ freshness: 'fresh', completedAtMs: harness.clock.nowMs });
             harness.clock.nowMs += 1;
@@ -1018,9 +1442,69 @@ describe('the mounted PRs & Issues window store', () => {
         } finally { store.dispose(); }
     });
 
-    it('does not claim a completed list read for empty or never-readable configured lanes', async () => {
+    it('settles a budget-partial and finished mixed pass while naming an unavailable external source', async () => {
+        let title = 'Current partial row';
+        const harness = createHarness({ scanA: async () => ({
+            kind: 'complete',
+            observations: [presentObservation({ entryId: 'partial', title, sourceUpdatedAtMs: 3_000 })],
+            evidence: { kind: 'partial', reason: 'projection-budget' },
+        }) });
+        const unavailableId = '33333333-3333-4333-8333-333333333333';
+        harness.control.sourceInstances.seed(toCorpusStoredValue(instanceRow('c',
+            { pluginId: 'external.ledger', localId: 'entries' }, unavailableId, 3)));
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            await store.refresh('view');
+            const snapshot = store.getSnapshot();
+            expect(snapshot).toMatchObject({ freshness: 'fresh', pending: 'idle', passes: 1,
+                completedAtMs: harness.clock.nowMs });
+            expect(snapshot.window).toMatchObject({ coverage: 'partial', lanes: [
+                { sourceInstanceId: INSTANCE_A, health: { kind: 'partial', reason: 'projection-budget' } },
+                { sourceInstanceId: INSTANCE_B, health: { kind: 'walkFinished' } },
+                { sourceInstanceId: unavailableId, health: { kind: 'unavailable' } },
+            ] });
+            expect(snapshot.window?.rows.map(row => row.entryRef.entryId).sort()).toEqual(['3', 'partial']);
+            expect(snapshot.configuredSources.map(source => source.available)).toEqual([true, true, false]);
+            expect(snapshot.unreadableSources ?? []).toEqual([]);
+            expect(resolveTriageListShellState(snapshot)).toMatchObject({ kind: 'window', stale: false,
+                showReadWarning: true, failure: { kind: 'sources', sources: [{ sourceInstanceId: unavailableId }] } });
+            // An unavailable contribution adds no provider work or follow-up pass.
+            expect(harness.scanCalls.count).toBe(2);
+            const calls = harness.actionInputs.length;
+            const settledWindow = snapshot.window;
+            for (let read = 0; read < 100; read += 1) expect(store.getSnapshot().window).toBe(settledWindow);
+            expect(harness.actionInputs).toHaveLength(calls);
+            harness.clock.nowMs += 1;
+            expect(store.getSnapshot()).toMatchObject({ freshness: 'fresh', completedAtMs: snapshot.completedAtMs });
+            expect(harness.actionInputs).toHaveLength(calls);
+
+            // Losing admission retains rows and names availability once, rather
+            // than giving its old read error authority over the healthy source.
+            harness.state.sourceAContributionAvailable = false;
+            await store.refresh('manual');
+            const unavailable = store.getSnapshot();
+            expect(unavailable).toMatchObject({ freshness: 'fresh', completedAtMs: harness.clock.nowMs });
+            expect(unavailable.window?.rows.map(row => row.entryRef.entryId).sort()).toEqual(['3', 'partial']);
+            const unavailableShell = resolveTriageListShellState(unavailable);
+            expect(unavailableShell.kind === 'window' ? unavailableShell.failure?.sources.map(source => source.sourceInstanceId) : [])
+                .toEqual([INSTANCE_A, unavailableId]);
+
+            harness.state.sourceAContributionAvailable = true;
+            title = 'Changed after source re-admission';
+            harness.clock.nowMs += 1;
+            await store.refresh('manual');
+            const recovered = store.getSnapshot();
+            expect(recovered).toMatchObject({ freshness: 'fresh', completedAtMs: harness.clock.nowMs });
+            expect(recovered.window?.rows.find(row => row.entryRef.entryId === 'partial')?.content?.outcome.snapshot.title).toBe(title);
+            expect(resolveTriageListShellState(recovered)).toMatchObject({ failure: {
+                sources: [{ sourceInstanceId: unavailableId }],
+            } });
+        } finally { store.dispose(); }
+    });
+
+    it('does not claim a completed list read for empty or entirely unavailable configured lanes', async () => {
         for (const empty of [true, false]) {
-            const harness = createHarness({ configureSourceA: !empty, configureSourceB: !empty, admitSourceB: false });
+            const harness = createHarness({ configureSourceA: false, configureSourceB: !empty, admitSourceB: false });
             const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
             try {
                 await store.refresh('view');
@@ -1031,7 +1515,7 @@ describe('the mounted PRs & Issues window store', () => {
     });
 
     it('settles a repeated configured-source cursor instead of looping the mounted read', async () => {
-        const harness = createHarness({ configureSourceB: false });
+        const harness = createHarness({ configureSourceB: false, wholeCatalog: true });
         for (let index = 0; index < MAX_TRIAGE_LIST_SOURCE_BATCH_V1; index += 1) {
             const sourceInstanceId = `${String(index + 3).padStart(8, '0')}-1111-4111-8111-111111111111`;
             harness.control.sourceInstances.seed(toCorpusStoredValue(instanceRow(
@@ -1091,13 +1575,9 @@ describe('the mounted PRs & Issues window store', () => {
         }
     });
 
-    it('projects fresh, aged and failed shared windows into the provider-silent picker', async () => {
+    it('projects completed and failed shared reads into the provider-silent picker', async () => {
         const harness = createHarness();
-        const store = createTriageListWindowStore({
-            readEntries: harness.readEntries,
-            nowMs: () => harness.clock.nowMs,
-        });
-
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
         const pickerFacts = () => {
             const calls = harness.scanCalls.count;
             const facts = projectTriagePickerCorpusFacts({ snapshot: store.getSnapshot(), nowMs: harness.clock.nowMs });
@@ -1107,36 +1587,17 @@ describe('the mounted PRs & Issues window store', () => {
         expect(pickerFacts().freshness).toEqual({ kind: 'neverSynchronized' });
         await store.refresh('view');
         expect(pickerFacts().freshness).toEqual({ kind: 'current' });
-
-        // Inside the shared minimum interval, view demand joins rather than
-        // multiplying into a second provider read.
         const callsAfterFirstPass = harness.scanCalls.count;
-        await store.refresh('view');
-        expect(harness.scanCalls.count).toBe(callsAfterFirstPass);
-        expect(store.getSnapshot().freshness).toBe('fresh');
-
-        harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS - 1;
-        expect(pickerFacts().freshness).toEqual({ kind: 'current' });
         harness.clock.nowMs += 1;
-        expect(pickerFacts().freshness).toEqual({ kind: 'stale', lastMaterializedAtMs: store.getSnapshot().window!.assembledAtMs });
-        expect(resolveTriageListShellState(store.getSnapshot())).toMatchObject({ stale: true, showReadWarning: false });
-
         harness.state.titleOfFirstEntry = 'Consolidate the two normalizers';
         await store.refresh('view');
-
-        const snapshot = store.getSnapshot();
         expect(harness.scanCalls.count).toBeGreaterThan(callsAfterFirstPass);
-        expect(snapshot.freshness).toBe('fresh');
-        const first = snapshot.window?.rows[0];
-        const outcome = first?.observations[0]?.outcome;
-        expect(outcome?.kind === 'present' ? outcome.snapshot.title : null)
+        expect(store.getSnapshot().window?.rows[0]?.content?.outcome.snapshot.title)
             .toBe('Consolidate the two normalizers');
         expect(pickerFacts().freshness).toEqual({ kind: 'current' });
+        expect(resolveTriageListShellState(store.getSnapshot())).toMatchObject({ stale: false, showReadWarning: false });
 
-        // A failed explicit revalidation is stale even inside the age interval,
-        // retains the usable rows, and recovers only after a successful read.
         const retainedRows = pickerFacts().rows;
-        harness.clock.nowMs += 1;
         harness.state.sourceBFails = true;
         await store.refresh('manual');
         expect(pickerFacts().freshness.kind).toBe('stale');
@@ -1181,56 +1642,31 @@ describe('the mounted PRs & Issues window store', () => {
         expect(store.getSnapshot().passes).toBe(0);
         await store.refresh('view');
         expect(store.getSnapshot().passes).toBe(1);
-        // Inside the minimum interval a view demand reads nothing: no pass.
+        // Each settled demand reads, even at the same clock instant.
         await store.refresh('view');
-        expect(store.getSnapshot().passes).toBe(1);
+        expect(store.getSnapshot().passes).toBe(2);
         // A manual press reads, even when what it read is unchanged.
         await store.refresh('manual');
-        expect(store.getSnapshot().passes).toBe(2);
+        expect(store.getSnapshot().passes).toBe(3);
         store.dispose();
     });
 
-    it('derives fresh-to-stale on read without scheduling a clock-driven wake', async () => {
-        const realSetTimeout = globalThis.setTimeout;
-        let freshnessWake: (() => void) | null = null;
-        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler, delay, ...args) => {
-            if (delay === TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS && typeof handler === 'function') {
-                freshnessWake = () => { handler(...args); };
-                return 1 as unknown as ReturnType<typeof setTimeout>;
-            }
-            return realSetTimeout(handler, delay, ...args);
-        }) as typeof setTimeout);
+    it('retains successful freshness without scheduling a clock-driven wake', async () => {
+        const harness = createHarness();
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
         try {
-            const harness = createHarness();
-            const store = createTriageListWindowStore({
-                readEntries: harness.readEntries,
-                nowMs: () => harness.clock.nowMs,
-            });
-            const observedFreshness: string[] = [];
-            const unsubscribe = store.subscribe(() => {
-                observedFreshness.push(store.getSnapshot().freshness);
-            });
-            try {
-                await store.refresh('view');
-                expect(store.getSnapshot().freshness).toBe('fresh');
-                observedFreshness.length = 0;
-
-                // Freshness ages on read; only explicit demand owns wakeups.
-                expect(freshnessWake).toBeNull();
-                const settled = store.getSnapshot();
-                harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS;
-                expect(observedFreshness).toEqual([]);
-                expect(store.getSnapshot()).not.toBe(settled);
-                expect(store.getSnapshot().freshness).toBe('stale');
-                const stale = store.getSnapshot();
-                expect(store.getSnapshot()).toBe(stale);
-            } finally {
-                unsubscribe();
-                store.dispose();
-            }
-        } finally {
-            setTimeoutSpy.mockRestore();
-        }
+            await store.refresh('view');
+            const settled = store.getSnapshot();
+            const reads = harness.scanCalls.count;
+            let publications = 0;
+            const unsubscribe = store.subscribe(() => { publications += 1; });
+            harness.clock.nowMs += 24 * 60 * 60 * 1_000;
+            expect(store.getSnapshot()).toBe(settled);
+            expect(store.getSnapshot().freshness).toBe('fresh');
+            expect(harness.scanCalls.count).toBe(reads);
+            expect(publications).toBe(0);
+            unsubscribe();
+        } finally { store.dispose(); }
     });
 
     it('names the connections it could not reach rather than calling the list unreadable', async () => {
@@ -1249,14 +1685,16 @@ describe('the mounted PRs & Issues window store', () => {
         });
 
         await store.refresh('view');
+        await store.loadMore();
         expect(store.getSnapshot().window?.rows).toHaveLength(3);
 
         harness.state.enumerationRejected = true;
-        harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS + 1;
+        harness.clock.nowMs += 1;
         await store.refresh('manual');
 
         const snapshot = store.getSnapshot();
         expect(snapshot.window?.rows.map((row) => row.entryRef.entryId)).toEqual(['1', '3', '2']);
+        expect(snapshot.window?.coverage).toBe('partial');
         expect(snapshot.error).toBeUndefined();
         // Every connection this pass would have asked is named, because none of
         // them was read — `core/SURFACE.md` §6.2 row 4 asks for the affected
@@ -1329,7 +1767,7 @@ describe('the mounted PRs & Issues window store', () => {
                     expect(store.getSnapshot().window).toBeUndefined();
                 } else {
                     expect(store.getSnapshot().error).toBeUndefined();
-                    expect(store.getSnapshot().window?.rows).toHaveLength(3);
+                    expect(store.getSnapshot().window?.rows).toHaveLength(2);
                     expect(store.getSnapshot().freshness).toBe('fresh');
                 }
             }
@@ -1338,6 +1776,43 @@ describe('the mounted PRs & Issues window store', () => {
         }
     });
 
+    it('retains a source invocation Request ID through the scan, window and source disclosures', async () => {
+        const requestId = 'a72d338d-5ad9-44c9-b722-f080c7cb84e1';
+        const harness = createHarness({ configureSourceB: false, scanA: async () => {
+            throw new PluginError({ code: 'plugin_action_generation_retired', retryable: false,
+                details: { requestId } });
+        } });
+        // F's loaded census has fourteen active connections. Keeping their
+        // diagnostics must not trigger a second read of any connection.
+        const sourceInstanceIds = [INSTANCE_A, ...Array.from({ length: 13 }, (_, index) =>
+            `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`)];
+        for (const [index, sourceInstanceId] of sourceInstanceIds.slice(1).entries()) {
+            harness.control.sourceInstances.seed(toCorpusStoredValue(instanceRow(
+                `request-id-${String(index).padStart(2, '0')}`, SOURCE_A, sourceInstanceId, index + 1,
+            )));
+        }
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            await store.refresh('view');
+            expect(harness.scanCalls.count).toBe(sourceInstanceIds.length);
+            expect(store.getSnapshot().unreadableSources).toHaveLength(sourceInstanceIds.length);
+            for (const sourceInstanceId of sourceInstanceIds) {
+                expect(store.getSnapshot().unreadableSources).toContainEqual(expect.objectContaining({
+                    sourceInstanceId, code: 'plugin_action_generation_retired', requestId,
+                }));
+            }
+            const state = resolveTriageListShellState(store.getSnapshot());
+            if (state.kind !== 'window' || state.failure === null) throw new Error('Expected the named source failure');
+            expect(state.failure.sources).toHaveLength(sourceInstanceIds.length);
+            for (const source of state.failure.sources) {
+                expect(source).toMatchObject({ requestId });
+                expect(readTriageSourceFailureRowV1(source).details).toContain(requestId);
+            }
+            expect(readTriageListFailureNotice(state.failure).details).toContain(requestId);
+        } finally {
+            store.dispose();
+        }
+    });
     it('keeps whether retrying can help, and the host diagnostic, beside the aggregate failure', async () => {
         // The shell used to print the host's bare code ("unavailable") as the
         // sentence and offered Refresh whatever the host said. The store keeps
@@ -1358,9 +1833,30 @@ describe('the mounted PRs & Issues window store', () => {
             code: 'unsupported_method',
             message: 'unsupported_method',
             retryable: false,
+            diagnostics: ['host_api_method_not_installed:executeAction'],
             detail: 'unsupported_method · host_api_method_not_installed:executeAction',
         });
         permanentStore.dispose();
+
+        const unsettled = createHarness();
+        unsettled.state.enumerationRejectedWith = new PluginError({
+            code: 'timeout',
+            retryable: false,
+            details: { requestId: 'list-read-request' },
+            diagnostics: [{ code: 'plugin_ui_action_outcome_unknown', severity: 'error' }],
+        });
+        const unsettledStore = createTriageListWindowStore({
+            readEntries: unsettled.readEntries,
+            nowMs: () => unsettled.clock.nowMs,
+        });
+        await unsettledStore.refresh('view');
+        expect(unsettledStore.getSnapshot()).toMatchObject({
+            pending: 'idle',
+            error: { code: 'timeout', retryable: false },
+        });
+        expect(unsettledStore.getSnapshot().error?.detail).toContain('list-read-request');
+        expect(unsettledStore.getSnapshot().error?.diagnostics).toEqual(['plugin_ui_action_outcome_unknown']);
+        unsettledStore.dispose();
 
         const transient = createHarness();
         transient.state.enumerationRejectedWith = new PluginError({ code: 'unavailable', retryable: true });
@@ -1395,10 +1891,11 @@ describe('the mounted PRs & Issues window store', () => {
         });
 
         await store.refresh('view');
+        await store.loadMore();
         expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId)).toEqual(['1', '3', '2']);
 
         harness.state.sourceBFails = true;
-        harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS + 1;
+        harness.clock.nowMs += 1;
         await store.refresh('manual');
 
         const snapshot = store.getSnapshot();
@@ -1432,6 +1929,7 @@ describe('the mounted PRs & Issues window store', () => {
         });
 
         await store.refresh('view');
+        await store.loadMore();
         const snapshot = store.getSnapshot();
 
         expect(snapshot.window?.rows.map((row) => row.entryRef.entryId)).toEqual(['1', '3']);
@@ -1452,6 +1950,7 @@ describe('the mounted PRs & Issues window store', () => {
         });
 
         await store.refresh('view');
+        await store.loadMore();
         expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId))
             .toEqual(['1', '3', '2']);
 
@@ -1459,8 +1958,9 @@ describe('the mounted PRs & Issues window store', () => {
         // before it reaches entry 2.
         harness.state.titleOfFirstEntry = 'Consolidate the two normalizers';
         harness.state.sourceASecondPageFails = true;
-        harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS + 1;
+        harness.clock.nowMs += 1;
         await store.refresh('manual');
+        await store.loadMore();
 
         const snapshot = store.getSnapshot();
         // Entry 2 was never re-read, so its last known good survives; entry 1
@@ -1499,7 +1999,7 @@ describe('the mounted PRs & Issues window store', () => {
         // implementation passes every list test and quietly loses user-visible
         // state".
         harness.state.sourceAGeneration = 2;
-        harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS + 1;
+        harness.clock.nowMs += 1;
         await store.refresh('manual');
 
         const secondPass = store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId) ?? [];
@@ -1538,7 +2038,7 @@ describe('the mounted PRs & Issues window store', () => {
             .toEqual(['1', '2']);
 
         harness.state.sourceAReplacementOutcome = outcome;
-        harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS + 1;
+        harness.clock.nowMs += 1;
         await store.refresh('manual');
         if (outcome === 'failsAfterPage') await store.loadMore();
 
@@ -1559,7 +2059,7 @@ describe('the mounted PRs & Issues window store', () => {
         // Every configured connection is unavailable, so the cycle refused no
         // request and reached no provider at all. Stamping it left the surface
         // saying "Up to date" over a list that had read nothing.
-        const harness = createHarness({ configureSourceA: false, admitSourceB: false });
+        const harness = createHarness({ configureSourceA: false, admitSourceB: false, admitInternal: false });
         const store = createTriageListWindowStore({
             readEntries: harness.readEntries,
             nowMs: () => harness.clock.nowMs,
@@ -1575,41 +2075,7 @@ describe('the mounted PRs & Issues window store', () => {
         store.dispose();
     });
 
-    it('does not claim a finished walk while a configured source has no admitted contribution', async () => {
-        const harness = createHarness({ admitSourceB: false });
-        const store = createTriageListWindowStore({
-            readEntries: harness.readEntries,
-            nowMs: () => harness.clock.nowMs,
-        });
-
-        await store.refresh('view');
-        const snapshot = store.getSnapshot();
-
-        // The source is still configured; it simply could not be asked. Dropping
-        // it from the lane set makes the window claim a completeness it does not
-        // have, and an empty list then says every configured source answered.
-        expect(snapshot.configuredSources.map((source) => source.available)).toEqual([true, false]);
-        expect(snapshot.window?.lanes).toContainEqual({
-            sourceInstanceId: INSTANCE_B,
-            source: SOURCE_B,
-            health: { kind: 'unavailable' },
-            exhausted: false,
-        });
-        expect(snapshot.window?.coverage).toBe('partial');
-        // And the window is not current either. One connection answering is not
-        // the list being up to date when another was never read at all, and the
-        // freshness line is the only place the reader is told which of the two
-        // they are looking at.
-        expect(snapshot.freshness).toBe('stale');
-        // A source this pass never asked is not accused of anything. Naming it
-        // here would be the same lost attribution in the other direction: the
-        // reader would be told a connection could not be read when nothing ever
-        // tried to read it.
-        expect(snapshot.unreadableSources ?? []).toEqual([]);
-        store.dispose();
-    });
-
-    it('preserves each source health inside one mixed Action result', async () => {
+    it('preserves each source health beside independently settled rows', async () => {
         const harness = createHarness();
         const store = createTriageListWindowStore({
             readEntries: harness.readEntries,
@@ -1637,19 +2103,17 @@ describe('the mounted PRs & Issues window store', () => {
         });
         // The rows the other connection did admit stay, and the window stops
         // claiming currentness it does not have.
-        expect(snapshot.window?.rows.map((row) => row.entryRef.entryId)).toEqual(['1', '2']);
+        expect(snapshot.window?.rows.map((row) => row.entryRef.entryId)).toEqual(['1']);
         expect(snapshot.freshness).toBe('stale');
 
         await store.refresh('manual');
         const transportPages = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         );
         // A manual press retries both lanes when neither provider supplied a
         // retry deadline. Local failure pacing cannot refuse explicit demand.
-        expect(transportPages.at(-1)?.sources).toEqual({
-            kind: 'selected',
-            sourceInstanceIds: [INSTANCE_A, INSTANCE_B],
-        });
+        expect(transportPages.slice(-2).flatMap(input => input.sources.kind === 'selected'
+            ? input.sources.sourceInstances.map(source => source.sourceInstanceId) : [])).toEqual([INSTANCE_A, INSTANCE_B]);
         store.dispose();
     });
 
@@ -1672,8 +2136,7 @@ describe('the mounted PRs & Issues window store', () => {
             nowMs: () => harness.clock.nowMs,
         });
         const firstEligibleAtMs = harness.clock.nowMs + 60_000;
-        // Both deadlines are far beyond the aggregate failure backoff, so each
-        // connection's own answer is its stated provider deadline.
+        // Each connection's own answer is its stated provider deadline.
         harness.state.sourceAFailure = {
             class: 'rateLimit',
             code: 'secondary-limit',
@@ -1707,9 +2170,21 @@ describe('the mounted PRs & Issues window store', () => {
         // mount. One store, one coordinator, one pass per configured source.
         await Promise.all([store.refresh('view'), store.refresh('view')]);
 
-        // Source A walks two pages, source B one.
-        expect(harness.scanCalls.count).toBe(3);
-        expect(store.getSnapshot().window?.rows).toHaveLength(3);
+        // One bounded read per source; A retains its next page for Load More.
+        expect(harness.scanCalls.count).toBe(2);
+        expect(store.getSnapshot().window?.rows).toHaveLength(2);
+
+        // A joining view must not erase the person's already queued fresh read.
+        let release!: () => void;
+        harness.state.holdSourceA = new Promise<void>((resolve) => { release = resolve; });
+        const viewing = store.refresh('view');
+        await vi.waitFor(() => { expect(harness.scanCalls.count).toBeGreaterThan(2); });
+        const manual = store.refresh('manual');
+        const joining = store.refresh('view');
+        release();
+        await Promise.all([viewing, manual, joining]);
+        expect(harness.scanCalls.count).toBe(6);
+        expect(store.getSnapshot().pending).toBe('idle');
         store.dispose();
     });
     /**
@@ -1750,6 +2225,39 @@ describe('the mounted PRs & Issues window store', () => {
         store.dispose();
     });
 
+    it('projects pending metadata once before a targeted refresh using the admitted roster', async () => {
+        const harness = createHarness();
+        const clock = vi.fn(() => harness.clock.nowMs);
+        const reads = vi.fn(harness.readEntries);
+        const store = createTriageListWindowStore({ readEntries: reads, nowMs: clock });
+        try {
+            await store.refresh('view');
+            const [source] = store.getSnapshot().configuredSources;
+            expect(source).toBeDefined();
+            let entered!: (count: number) => void;
+            const enteredRead = new Promise<number>(resolve => { entered = resolve; });
+            let release!: () => void;
+            const heldRead = new Promise<void>(resolve => { release = resolve; });
+            reads.mockImplementationOnce(async input => {
+                entered(clock.mock.calls.length);
+                await heldRead;
+                return harness.readEntries(input);
+            });
+            clock.mockClear();
+            const refresh = store.refreshSources([source!.sourceInstanceId]);
+            try {
+                // Each full pending projection asks the refresh coordinator for its visible deadline.
+                expect(await enteredRead).toBe(2);
+            } finally {
+                release();
+                await refresh;
+            }
+            expect(store.getSnapshot().pending).toBe('idle');
+        } finally {
+            store.dispose();
+        }
+    });
+
     it('expires a published refresh deadline on read without a clock-driven wake', async () => {
         vi.useFakeTimers();
         try {
@@ -1785,80 +2293,36 @@ describe('the mounted PRs & Issues window store', () => {
         }
     });
 
-    it('does not extend freshness from a cycle that read nothing', async () => {
+    it('retains the successful read time while provider deadlines refuse demand', async () => {
         const harness = createHarness();
-        const store = createTriageListWindowStore({
-            readEntries: harness.readEntries,
-            nowMs: () => harness.clock.nowMs,
-        });
-        const readAtMs = harness.clock.nowMs;
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            await store.refresh('view');
+            const readAtMs = store.getSnapshot().completedAtMs;
+            const loadedRows = store.getSnapshot().window?.rows.map(row => row.key);
+            expect(loadedRows?.length).toBeGreaterThan(0);
+            const deadlineMs = harness.clock.nowMs + 10;
+            harness.state.sourceAFailure = { class: 'rateLimit', code: 'source-busy', retryNotBeforeMs: deadlineMs };
+            harness.state.sourceBFailure = { class: 'rateLimit', code: 'source-busy', retryNotBeforeMs: deadlineMs };
+            await store.refresh('manual');
+            const reads = harness.scanCalls.count;
+            harness.clock.nowMs += 1;
+            await store.refresh('view');
+            expect(harness.scanCalls.count).toBe(reads);
+            expect(store.getSnapshot()).toMatchObject({ freshness: 'stale', completedAtMs: readAtMs });
+            expect(store.getSnapshot().window?.rows.map(row => row.key)).toEqual(loadedRows);
 
-        await store.refresh('view');
-        expect(store.getSnapshot().freshness).toBe('fresh');
-
-        // A paced-away view trigger must not extend the last successful read.
-        harness.clock.nowMs = readAtMs + 10_000;
-        const before = harness.scanCalls.count;
-        await store.refresh('view');
-        expect(harness.scanCalls.count).toBe(before);
-
-        harness.clock.nowMs = readAtMs + TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS + 1;
-        expect(store.getSnapshot().freshness).toBe('stale');
-        await store.refresh('view');
-        expect(harness.scanCalls.count).toBeGreaterThan(before);
-        expect(store.getSnapshot().freshness).toBe('fresh');
-        store.dispose();
+            harness.state.sourceAFailure = null;
+            harness.state.sourceBFailure = null;
+            harness.clock.nowMs = deadlineMs;
+            await store.refresh('view');
+            expect(harness.scanCalls.count).toBeGreaterThan(reads);
+            expect(store.getSnapshot()).toMatchObject({ freshness: 'fresh', completedAtMs: deadlineMs });
+        } finally { store.dispose(); }
     });
 
-    /**
-     * `pendingTrigger` is the intent of ONE cycle, and a cycle that ran it has
-     * spent it.
-     *
-     * Manual **Refresh** is the one trigger the shared minimum interval does not
-     * refuse. It was raised for the press and never lowered, so every later view
-     * demand — a remount, a focus, a visibility change — inherited the press and
-     * read the provider at interaction speed, which is the pacing the interval
-     * exists to impose. The intent is consumed at the start of the cycle that
-     * carries it, so a manual press queued WHILE a cycle is running still
-     * reaches the next one.
-     */
-    it('stops treating later view demand as the manual press a finished cycle already spent', async () => {
-        // This regression needs one valid resumable frontier. The endless-page
-        // fixture returns a full transport page, so keep it on the single-source
-        // geometry it models rather than submitting that page to a smaller
-        // mixed-lane share and testing the page-limit rejection path instead.
-        const harness = createHarness({ configureSourceB: false });
-        harness.state.sourceANeverFinishes = true;
-        const store = createTriageListWindowStore({
-            readEntries: harness.readEntries,
-            nowMs: () => harness.clock.nowMs,
-        });
-        const readAtMs = harness.clock.nowMs;
 
-        await store.refresh('view');
-        // The reader presses Refresh. That intent belongs to the cycle it drives.
-        await store.refresh('manual');
-        const afterManualPress = harness.scanCalls.count;
-        expect(afterManualPress).toBeGreaterThan(0);
-
-        // View demand inside the minimum interval must read nothing at all.
-        harness.clock.nowMs = readAtMs + 10_000;
-        await store.refresh('view');
-
-        expect(harness.scanCalls.count).toBe(afterManualPress);
-        // A paced-away refresh did not happen, so it cannot consume the valid
-        // frontier the last successful acquisition returned. The mounted
-        // continuation row must remain actionable and resume that frontier.
-        expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
-        await store.loadMore();
-        const lastProviderInput = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
-        ).at(-1);
-        expect(lastProviderInput?.resume).toHaveLength(1);
-        store.dispose();
-    });
-
-    it('does not load an old continuation while a lens replacement is paced away', async () => {
+    it('does not load an old continuation while a provider deadline holds the replacement', async () => {
         const harness = createHarness({ configureSourceB: false });
         harness.state.sourceANeverFinishes = true;
         const store = createTriageListWindowStore({
@@ -1869,7 +2333,7 @@ describe('the mounted PRs & Issues window store', () => {
         await store.refresh('view');
         await store.loadMore();
         const readsBeforeLensChange = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         ).length;
         const publishedDuringLensChange: Array<ReturnType<typeof store.getSnapshot>['loadMore']> = [];
         let changingLens = false;
@@ -1877,30 +2341,35 @@ describe('the mounted PRs & Issues window store', () => {
             if (changingLens) publishedDuringLensChange.push(store.getSnapshot().loadMore);
         });
 
-        // The lens invalidates the old frontier synchronously, while the
-        // coordinator is still inside its minimum interval. Load More must
-        // wait for the replacement generation rather than reuse that cursor.
+        // An actual provider deadline holds the replacement read. The lens
+        // still invalidates the old frontier synchronously.
+        harness.state.sourceAFailure = { class: 'rateLimit', code: 'source-busy', retryNotBeforeMs: harness.clock.nowMs + 10 };
+        await store.refresh('manual');
         changingLens = true;
-        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'older' });
+        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 123 } });
         changingLens = false;
         expect(publishedDuringLensChange).not.toContainEqual({ kind: 'available' });
         expect(store.getSnapshot().loadMore).not.toEqual({ kind: 'available' });
         await store.loadMore();
 
         const readsAfterAttempt = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         );
-        expect(readsAfterAttempt).toHaveLength(readsBeforeLensChange);
+        expect(readsAfterAttempt).toHaveLength(readsBeforeLensChange + 1);
         expect(store.getSnapshot().pending).not.toBe('append');
         unsubscribe();
         store.dispose();
     });
 
-    it('never publishes an in-flight append after the mounted lens identity changes', async () => {
+    it('cancels the superseded append and never publishes its late partial window', async () => {
         const harness = createHarness({ configureSourceB: false });
         harness.state.sourceANeverFinishes = true;
+        let appendSignal: AbortSignal | undefined;
         const store = createTriageListWindowStore({
-            readEntries: harness.readEntries,
+            readEntries: (input, options) => {
+                if (input.resume !== undefined) appendSignal = options?.signal;
+                return harness.readEntries(input);
+            },
             nowMs: () => harness.clock.nowMs,
         });
         await store.refresh('view');
@@ -1917,31 +2386,26 @@ describe('the mounted PRs & Issues window store', () => {
         });
 
         const append = store.loadMore();
-        await vi.waitFor(() => {
-            const providerReads = harness.actionInputs.filter(
-                (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
-            );
-            expect(providerReads).toHaveLength(2);
-            expect(providerReads.at(-1)?.resume).toHaveLength(1);
-        });
+        try {
+            await vi.waitFor(() => expect(appendSignal?.aborted).toBe(false));
+            lensChanged = true;
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 123 } });
+            expect(appendSignal?.aborted).toBe(true);
+            // The transport can still return rows after cancellation. They must never be published.
+            release();
+            await append;
+            await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
 
-        lensChanged = true;
-        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, order: 'oldest' });
-        release();
-        await append;
-        await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
-
-        // `p0-*` is produced only by the old continuation that was already in
-        // flight. The replacement lens may keep the retained first page and may
-        // publish its own first-page reacquisition, but the late append must
-        // never become an observable window between those two states.
-        expect(publishedAfterLensChange.some((ids) => ids.some((id) => id.startsWith('p0-'))))
-            .toBe(false);
-        expect(store.getSnapshot().window?.rows.every((row) => row.entryRef.entryId.startsWith('p1-')))
-            .toBe(true);
-
-        unsubscribe();
-        store.dispose();
+            expect(publishedAfterLensChange.flat().some((id) => id.startsWith('p0-'))).toBe(false);
+            const replacementRows = store.getSnapshot().window?.rows ?? [];
+            expect(replacementRows).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
+            expect(replacementRows.every((row) => row.entryRef.entryId.startsWith('p1-'))).toBe(true);
+        } finally {
+            release();
+            await append;
+            unsubscribe();
+            store.dispose();
+        }
     });
 
     it('never publishes an in-flight append after the mounted read transport is replaced', async () => {
@@ -1967,7 +2431,7 @@ describe('the mounted PRs & Issues window store', () => {
         const append = store.loadMore();
         await vi.waitFor(() => {
             const providerReads = harness.actionInputs.filter(
-                (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+                (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
             );
             expect(providerReads).toHaveLength(2);
             expect(providerReads.at(-1)?.resume).toHaveLength(1);
@@ -1989,7 +2453,7 @@ describe('the mounted PRs & Issues window store', () => {
         expect(publishedAfterReplacement.some((ids) => ids.some((id) => id.startsWith('p0-'))))
             .toBe(false);
         const providerReads = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         );
         expect(providerReads.at(-1)?.resume).toBeUndefined();
 
@@ -2017,12 +2481,11 @@ describe('the mounted PRs & Issues window store', () => {
         ));
         await store.refresh('view');
 
-        // The old slot is still inside its minimum interval. A revision-aware
-        // acquisition must retire that slot, start the new configuration at its
+        // A revision-aware acquisition must retire the old slot, start the new configuration at its
         // first page, and retain no row or frontier from the former Account.
         expect(harness.scanCalls.count).toBeGreaterThan(readsBeforeReconfigure);
         const lastProviderInput = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         ).at(-1);
         expect(lastProviderInput?.resume).toBeUndefined();
         expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId))
@@ -2064,7 +2527,7 @@ describe('the mounted PRs & Issues window store', () => {
         await store.refresh('view');
         expect(harness.scanCalls.count).toBeGreaterThan(readsBeforeReadmission);
         const readmittedInput = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         ).at(-1);
         expect(readmittedInput?.resume).toBeUndefined();
 
@@ -2081,7 +2544,7 @@ describe('the mounted PRs & Issues window store', () => {
      * again cannot bring them back without another provider read. The reader
      * narrows, widens, and finds entries silently missing.
      */
-    it('projects a narrowed lens over the retained page instead of narrowing the read', async () => {
+    it('projects a narrowed facet over the retained page instead of narrowing the read', async () => {
         const harness = createHarness();
         const store = createTriageListWindowStore({
             readEntries: harness.readEntries,
@@ -2089,16 +2552,18 @@ describe('the mounted PRs & Issues window store', () => {
         });
 
         await store.refresh('view');
+        await store.loadMore();
         expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId))
             .toEqual(['1', '3', '2']);
 
-        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'older' });
-        expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId)).toEqual(['2']);
+        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, filters: { ...TRIAGE_LIST_DEFAULT_LENS_V1.filters,
+            sources: [{ source: SOURCE_A }] } });
+        expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId)).toEqual(['1', '2']);
 
         // The refresh a reader takes while their filter is narrow.
-        harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS + 1;
+        harness.clock.nowMs += 1;
         await store.refresh('manual');
-        expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId)).toEqual(['2']);
+        expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId)).toEqual(['1', '2']);
 
         // Clearing it restores every entry the page carried, locally, without
         // reading any provider again.
@@ -2163,67 +2628,104 @@ describe('the mounted PRs & Issues window store', () => {
         store.dispose();
     });
 
-    it('reacquires from page one when query, order, or Smart policy changes', async () => {
-        const harness = createHarness({ configureSourceB: false });
-        harness.state.sourceAOverDelivers = true;
+    it('re-ranks acquired pages without reads and retains their frontier after order or Smart policy changes', async () => {
+        // QB86: ranking changes only the fetched window, never its acquisition or continuation.
+        const harness = createHarness({ configureSourceB: false, scanA: async input => {
+            const page = input.page.kind === 'initial' ? 1 : Number(input.page.continuation.token);
+            return {
+                kind: 'page',
+                observations: Array.from({ length: MAX_TRIAGE_LIST_WINDOW_ROWS_V1 }, (_, index) => presentObservation({
+                    entryId: `page-${page}-${index}`,
+                    title: `Change ${page}.${index}`,
+                    sourceUpdatedAtMs: 1_000_000 - page * MAX_TRIAGE_LIST_WINDOW_ROWS_V1 - index,
+                    involvement: page === 2 && index === 0 ? ['reviewRequested'] : [],
+                })),
+                evidence: { kind: 'partial', reason: 'more-pages' },
+                continuation: { v: 1, token: `${page + 1}` },
+            };
+        } });
         const store = createTriageListWindowStore({
             readEntries: harness.readEntries,
             nowMs: () => harness.clock.nowMs,
         });
-
-        await store.refresh('view');
-        const providerReads = () => harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
-        );
-        const afterInitial = providerReads().length;
-
-        // A React rebind may copy the lens and its arrays without changing the
-        // reader's request. That is not a new generation and must not spend a
-        // provider read merely because object identity changed.
-        store.setLens({
-            ...TRIAGE_LIST_DEFAULT_LENS_V1,
-            filters: {
-                sources: [...TRIAGE_LIST_DEFAULT_LENS_V1.filters.sources],
-                types: [...TRIAGE_LIST_DEFAULT_LENS_V1.filters.types],
-                scopes: [...TRIAGE_LIST_DEFAULT_LENS_V1.filters.scopes],
-                states: [...TRIAGE_LIST_DEFAULT_LENS_V1.filters.states],
-                attention: [...TRIAGE_LIST_DEFAULT_LENS_V1.filters.attention],
-            },
-        });
-        expect(providerReads()).toHaveLength(afterInitial);
-
-        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'older' });
-        await vi.waitFor(() => {
-            expect(providerReads()).toHaveLength(afterInitial + 1);
-        });
-        expect(providerReads().at(-1)?.resume).toBeUndefined();
-
-        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, order: 'oldest' });
-        await vi.waitFor(() => {
-            expect(providerReads()).toHaveLength(afterInitial + 2);
-        });
-        expect(providerReads().at(-1)?.order).toBe('oldest');
-        expect(store.getSnapshot().window?.rows[0]?.entryRef.entryId).toBe('first-0');
-
-        store.setLens({
-            ...TRIAGE_LIST_DEFAULT_LENS_V1,
-            order: 'oldest',
-            smartPolicy: { v: 1, precedence: ['activity', 'attention'] },
-        });
-        await vi.waitFor(() => {
-            expect(providerReads()).toHaveLength(afterInitial + 3);
-        });
-        expect(providerReads().at(-1)?.smartPolicy).toEqual({
-            v: 1,
-            precedence: ['activity', 'attention'],
-        });
-
-        store.dispose();
+        try {
+            await store.refresh('view');
+            await store.loadMore();
+            const acquired = store.getSnapshot().window?.rows ?? [];
+            expect(acquired).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1 * 2);
+            expect(acquired[0]?.entryRef.entryId).toBe('page-1-0');
+            const reads = harness.actionInputs.length;
+            const scans = harness.scanCalls.count;
+            const smartLens = { ...TRIAGE_LIST_DEFAULT_LENS_V1, order: 'smart' as const };
+            store.setLens(smartLens);
+            expect(store.getSnapshot().window?.rows[0]?.entryRef.entryId).toBe('page-2-0');
+            expect(new Set(store.getSnapshot().window?.rows)).toEqual(new Set(acquired));
+            expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
+            store.setLens({ ...smartLens, smartPolicy: { v: 1, precedence: ['activity', 'attention'] } });
+            expect(store.getSnapshot().window?.rows).toEqual(acquired);
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, order: 'oldest' });
+            expect(store.getSnapshot().window?.rows).toEqual([...acquired].reverse());
+            expect(harness.actionInputs).toHaveLength(reads);
+            expect(harness.scanCalls.count).toBe(scans);
+            await store.loadMore();
+            const resumed = harness.actionInputs.filter(input => input.sources.kind === 'selected'
+                && input.sources.sourceInstances.length > 0).at(-1);
+            expect(resumed?.resume?.[0]?.continuation?.token).toBe('3');
+            expect(harness.scanCalls.count).toBe(scans + 1);
+            expect(store.getSnapshot().window?.rows).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1 * 3);
+            expect(store.getSnapshot().window?.rows[0]?.entryRef.entryId)
+                .toBe(`page-3-${MAX_TRIAGE_LIST_WINDOW_ROWS_V1 - 1}`);
+        } finally { store.dispose(); }
     });
 
-    it('discards the old frontier when a filter changes after Load More', async () => {
+    it('keeps an in-flight append when order and Smart policy change', async () => {
         const harness = createHarness({ configureSourceB: false });
         harness.state.sourceANeverFinishes = true;
+        let appendSignal: AbortSignal | undefined;
+        const store = createTriageListWindowStore({
+            readEntries: async (input, options) => {
+                if (input.resume !== undefined) appendSignal = options?.signal;
+                return await harness.readEntries(input);
+            },
+            nowMs: () => harness.clock.nowMs,
+        });
+        let release = (): void => {};
+        let append: Promise<unknown> | undefined;
+        try {
+            await store.refresh('view');
+            harness.state.holdSourceA = new Promise<void>(resolve => { release = resolve; });
+            append = store.loadMore();
+            await vi.waitFor(() => expect(appendSignal).toBeDefined());
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, order: 'smart' });
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, order: 'oldest',
+                smartPolicy: { v: 1, precedence: ['activity', 'attention'] } });
+            expect(appendSignal?.aborted).toBe(false);
+            release();
+            await append;
+            expect(harness.scanCalls.count).toBe(2);
+            expect(store.getSnapshot().window?.rows).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1 * 2);
+            expect(store.getSnapshot().window?.rows[0]?.entryRef.entryId)
+                .toBe(`p0-${MAX_TRIAGE_LIST_WINDOW_ROWS_V1 - 1}`);
+            expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
+        } finally { release(); await append; store.dispose(); }
+    });
+
+    it.each(['facet'] as const)('preserves acquired depth and frontier after a display-only %s edit', async () => {
+        let changed = false;
+        const harness = createHarness({ configureSourceB: false, scanA: async input => {
+            const page = input.page.kind === 'initial' ? 1 : Number(input.page.continuation.token);
+            return {
+                kind: 'page',
+                observations: endlessPage(page % 2).map((observation, index) => changed && index === 0
+                    && observation.kind === 'present' ? {
+                        ...observation,
+                        snapshot: { ...observation.snapshot, title: 'Change reaching the filtered consumer' },
+                        sourceUpdatedAtMs: observation.sourceUpdatedAtMs + 1,
+                    } : observation),
+                evidence: { kind: 'partial', reason: 'more-pages' },
+                continuation: { v: 1, token: `${page + 1}` },
+            };
+        } });
         const store = createTriageListWindowStore({
             readEntries: harness.readEntries,
             nowMs: () => harness.clock.nowMs,
@@ -2231,6 +2733,9 @@ describe('the mounted PRs & Issues window store', () => {
 
         await store.refresh('view');
         await store.loadMore();
+        const acquiredDepth = store.getSnapshot().window?.rows.length;
+        const readsBefore = harness.scanCalls.count;
+        expect(acquiredDepth).toBe(MAX_TRIAGE_LIST_WINDOW_ROWS_V1 * 2);
 
         store.setLens({
             ...TRIAGE_LIST_DEFAULT_LENS_V1,
@@ -2241,18 +2746,58 @@ describe('the mounted PRs & Issues window store', () => {
         });
 
         const providerReads = () => harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         );
-        await vi.waitFor(() => {
-            expect(providerReads()).toHaveLength(3);
-        });
-        expect(providerReads().at(-1)?.resume).toBeUndefined();
-        expect(store.getSnapshot().window?.rows).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
+        expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
+        expect(store.getSnapshot().window?.rows).toHaveLength(acquiredDepth!);
+        expect(harness.scanCalls.count).toBe(readsBefore);
+        await store.loadMore();
+        expect(providerReads()).toHaveLength(3);
+        expect(providerReads().at(-1)?.resume).toHaveLength(1);
+        expect(store.getSnapshot().window?.rows).toHaveLength(acquiredDepth!);
+
+        // A display-only edit must retain acquisition, not freeze the source.
+        // A later real refresh still publishes a matching changed provider row.
+        changed = true;
+        harness.clock.nowMs += 1;
+        await store.refresh('manual');
+        expect(store.getSnapshot().window?.rows.find(row => row.entryRef.entryId === 'p1-0')
+            ?.content?.outcome.snapshot.title).toBe('Change reaching the filtered consumer');
 
         store.dispose();
     });
 
-    it('replaces the old paging generation when order changes', async () => {
+    it('projects the latest text over an in-flight neutral read without cancelling or replacing it', async () => {
+        const harness = createHarness({ configureSourceB: false });
+        let heldSignal: AbortSignal | undefined;
+        let release = (): void => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const store = createTriageListWindowStore({
+            nowMs: () => harness.clock.nowMs,
+            readEntries: async (input, options) => {
+                if (input.sources.kind === 'selected') {
+                    heldSignal = options?.signal;
+                    await held;
+                }
+                return await harness.readEntries(input);
+            },
+        });
+        const cycle = store.refresh('view');
+        try {
+            await vi.waitFor(() => expect(heldSignal).toBeDefined());
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'no match' });
+            store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'normalizer' });
+            expect(heldSignal?.aborted).toBe(false);
+            release();
+            await cycle;
+            expect(store.getSnapshot().window?.rows.map(row => row.entryRef.entryId)).toEqual(['1']);
+            expect(harness.scanCalls.count).toBe(1);
+            expect(harness.actionInputs.every(input => input.query === undefined)).toBe(true);
+            expect(store.getSnapshot().error).toBeUndefined();
+        } finally { release(); await cycle; store.dispose(); }
+    });
+
+    it('reacquires from page one and replaces the old paging generation when the completed-since window changes', async () => {
         const harness = createHarness({ configureSourceB: false });
         harness.state.sourceANeverFinishes = true;
         const store = createTriageListWindowStore({
@@ -2264,9 +2809,9 @@ describe('the mounted PRs & Issues window store', () => {
         await store.loadMore();
         expect(store.getSnapshot().window?.rows).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1 * 2);
 
-        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, order: 'oldest' });
+        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 123 } });
         const providerReads = () => harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         );
         await vi.waitFor(() => {
             expect(providerReads()).toHaveLength(3);
@@ -2277,7 +2822,7 @@ describe('the mounted PRs & Issues window store', () => {
 
         const reacquisition = providerReads().at(-1);
         expect(reacquisition?.resume).toBeUndefined();
-        expect(reacquisition?.order).toBe('oldest');
+        expect(reacquisition?.tasks).toEqual({ completedSinceMs: 123 });
         const reacquiredIds = store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId) ?? [];
         expect(reacquiredIds).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
         expect(reacquiredIds.every((entryId) => entryId.startsWith('p1-'))).toBe(true);
@@ -2285,7 +2830,7 @@ describe('the mounted PRs & Issues window store', () => {
         store.dispose();
     });
 
-    it('keeps the new-order generation pending until a failed reacquisition recovers', async () => {
+    it('keeps the new completed-since generation pending until a failed reacquisition recovers', async () => {
         const harness = createHarness({ configureSourceB: false });
         harness.state.sourceANeverFinishes = true;
         const store = createTriageListWindowStore({
@@ -2298,10 +2843,10 @@ describe('the mounted PRs & Issues window store', () => {
         harness.state.sourceANeverFinishes = false;
         harness.state.sourceAFailure = { class: 'transient', code: 'provider-busy' };
 
-        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, order: 'oldest' });
+        store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 123 } });
         await vi.waitFor(() => {
             expect(store.getSnapshot().pending).toBe('idle');
-            expect(store.getSnapshot().window?.lanes[0]?.health.kind).toBe('failed');
+            expect(store.getSnapshot().window?.lanes.find(lane => lane.sourceInstanceId === INSTANCE_A)?.health.kind).toBe('failed');
         });
 
         harness.state.sourceAFailure = null;
@@ -2335,7 +2880,7 @@ describe('the mounted PRs & Issues window store', () => {
         store.dispose();
     });
 
-    it('publishes one mixed Action result after every included connection settles', async () => {
+    it('publishes settled source rows while another source is still pending', async () => {
         const harness = createHarness();
         let release = (): void => {};
         harness.state.holdSourceB = new Promise<void>((resolve) => { release = resolve; });
@@ -2344,32 +2889,45 @@ describe('the mounted PRs & Issues window store', () => {
             nowMs: () => harness.clock.nowMs,
         });
 
-        /** Every window published while the cycle was still running. */
-        const published: string[][] = [];
-        const unsubscribe = store.subscribe(() => {
-            const snapshot = store.getSnapshot();
-            if (snapshot.pending === 'idle' || snapshot.window === undefined) return;
-            published.push(snapshot.window.rows.map((row) => row.entryRef.entryId));
-        });
-
         const cycle = store.refresh('view');
         try {
-            // A mixed Action has one result boundary, so it cannot publish a
-            // per-source half-result before the included connections settle.
-            for (let turn = 0; turn < 100 && published.length === 0; turn += 1) {
-                await new Promise((resolve) => { setTimeout(resolve, 0); });
-            }
-            expect(published).toEqual([]);
+            await vi.waitFor(() => expect(store.getSnapshot().window?.rows.map(row => row.entryRef.entryId))
+                .toEqual(['1']));
+            const snapshot = store.getSnapshot();
+            expect(snapshot.window?.coverage).toBe('partial');
+            expect(snapshot.window?.lanes.find(lane => lane.sourceInstanceId === INSTANCE_B)?.health.kind)
+                .toBe('unavailable');
+            expect(snapshot.unreadableSources).toBeUndefined();
+            expect(resolveTriageListShellState(snapshot)).toMatchObject({ kind: 'window', refreshing: true });
         } finally {
             release();
+            await cycle;
+            store.dispose();
         }
 
-        await cycle;
-        unsubscribe();
         expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId))
-            .toEqual(['1', '3', '2']);
+            .toEqual(['1', '3']);
         expect(store.getSnapshot().pending).toBe('idle');
-        store.dispose();
+    });
+
+    it.each(['refused', 'rateLimit'] as const)('keeps settled rows when another source is %s', async failure => {
+        const harness = createHarness();
+        if (failure === 'refused') harness.state.sourceBInvocationRejected = true;
+        else harness.state.sourceBFailure = { class: 'rateLimit', code: 'quota', retryNotBeforeMs: harness.clock.nowMs + 60_000 };
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            await store.refresh('view');
+            const snapshot = store.getSnapshot();
+            expect(snapshot.window?.rows.map(row => row.entryRef.entryId)).toEqual(['1']);
+            expect(snapshot.pending).toBe('idle');
+            expect(snapshot.error).toBeUndefined();
+            expect(snapshot.window?.lanes.find(lane => lane.sourceInstanceId === INSTANCE_B)?.health.kind)
+                .toBe(failure === 'refused' ? 'unavailable' : 'failed');
+            expect(resolveTriageListShellState(snapshot)).toMatchObject({ kind: 'window', showReadWarning: true,
+                failure: { sources: [expect.objectContaining({ sourceInstanceId: INSTANCE_B })] } });
+        } finally {
+            store.dispose();
+        }
     });
 });
 
@@ -2456,56 +3014,28 @@ describe('appending another bounded window to one mount', () => {
         store.dispose();
     });
 
-    it('carries every active lane frontier through one mixed invocation per transport page', async () => {
+    it('resumes each active source frontier exactly once without replaying page one', async () => {
         const harness = createHarness();
         harness.state.mixedSourcesNeverFinish = true;
-        const store = createTriageListWindowStore({
-            readEntries: harness.readEntries,
-            nowMs: () => harness.clock.nowMs,
-        });
-
-        await store.refresh('view');
-        const scanInputsAfterRefresh = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
-        );
-        expect(scanInputsAfterRefresh).toHaveLength(1);
-        expect(scanInputsAfterRefresh[0]?.sources).toEqual({
-            kind: 'selected',
-            sourceInstanceIds: [INSTANCE_A, INSTANCE_B],
-        });
-
-        await store.loadMore();
-
-        // Load More resumes both still-active lanes together exactly once. It
-        // neither replays page one nor fans the frontier out into one Action per
-        // source.
-        const scanInputsAfterLoadMore = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
-        );
-        expect(scanInputsAfterLoadMore).toHaveLength(2);
-        expect(scanInputsAfterLoadMore[1]?.sources).toEqual(
-            { kind: 'selected', sourceInstanceIds: [INSTANCE_A, INSTANCE_B] },
-        );
-        expect(scanInputsAfterLoadMore[1]?.resume?.map((entry) => entry.sourceInstanceId))
-            .toEqual([INSTANCE_A, INSTANCE_B]);
-        const resumedPages = scanInputsAfterLoadMore[1]?.resume?.map(
-            (entry) => Number(entry.continuation?.token),
-        ) ?? [];
-        expect(resumedPages).toHaveLength(2);
-        expect(resumedPages.every((page) => page > 1)).toBe(true);
-
-        await store.loadMore();
-        const afterSecondAppend = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
-        );
-        expect(afterSecondAppend).toHaveLength(3);
-        const secondResumedPages = afterSecondAppend[2]?.resume?.map(
-            (entry) => Number(entry.continuation?.token),
-        ) ?? [];
-        expect(secondResumedPages).toHaveLength(2);
-        expect(secondResumedPages.every((page, index) => page > (resumedPages[index] ?? 0))).toBe(true);
-
-        store.dispose();
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        const reads = () => harness.actionInputs.filter(input => input.sources.kind === 'selected'
+            && input.sources.sourceInstances.length > 0);
+        try {
+            await store.refresh('view');
+            expect(reads().map(input => input.sources)).toEqual([INSTANCE_A, INSTANCE_B]
+                .map(id => ({ kind: 'selected', sourceInstances: [{ sourceInstanceId: id, configurationRowId: instanceRow(id === INSTANCE_A ? 'a' : 'b', SOURCE_A, id, 1).instanceTag }] })));
+            let precedingPages = [1, 1];
+            for (let append = 0; append < 2; append += 1) {
+                const before = reads().length;
+                await store.loadMore();
+                const resumed = reads().slice(before);
+                expect(resumed.map(input => input.resume?.map(entry => entry.sourceInstanceId)))
+                    .toEqual([[INSTANCE_A], [INSTANCE_B]]);
+                const pages = resumed.map(input => Number(input.resume?.[0]?.continuation?.token));
+                expect(pages.every((page, index) => page > (precedingPages[index] ?? 0))).toBe(true);
+                precedingPages = pages;
+            }
+        } finally { store.dispose(); }
     });
 
     it('restarts the mixed paging generation when a configured source appears before Load More', async () => {
@@ -2522,31 +3052,131 @@ describe('appending another bounded window to one mount', () => {
         await store.loadMore();
 
         const transportPages = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         );
         // Source B cannot join A's prior frontier: a configured-set change is
         // a new mixed acquisition generation, so both start from their first
-        // page under the same Action invocation.
-        expect(transportPages).toHaveLength(2);
-        expect(transportPages[1]?.sources).toEqual({
-            kind: 'selected',
-            sourceInstanceIds: [INSTANCE_A, INSTANCE_B],
-        });
-        expect(transportPages[1]?.resume).toBeUndefined();
+        // page through their independent Actions.
+        expect(transportPages).toHaveLength(3);
+        expect(transportPages.slice(1).map(input => input.sources)).toEqual([INSTANCE_A, INSTANCE_B]
+            .map(id => ({ kind: 'selected', sourceInstances: [{ sourceInstanceId: id, configurationRowId: instanceRow(id === INSTANCE_A ? 'a' : 'b', SOURCE_A, id, 1).instanceTag }] })));
+        expect(transportPages.slice(1).every(input => input.resume === undefined)).toBe(true);
         expect(store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId))
             .toEqual(expect.arrayContaining(['a-1', 'b-1']));
 
         await store.loadMore();
         const resumed = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
-        ).at(-1);
-        expect(resumed?.resume?.map((entry) => entry.sourceInstanceId))
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
+        ).slice(-2);
+        expect(resumed.flatMap(input => input.resume?.map(entry => entry.sourceInstanceId) ?? []))
             .toEqual([INSTANCE_A, INSTANCE_B]);
-        const resumedPages = resumed?.resume?.map((entry) => Number(entry.continuation?.token)) ?? [];
+        const resumedPages = resumed.flatMap(input => input.resume?.map(entry => Number(entry.continuation?.token)) ?? []);
         expect(resumedPages).toHaveLength(2);
         expect(resumedPages.every((page) => page > 1)).toBe(true);
 
         store.dispose();
+    });
+
+    it.each(['configured source', 'completed-since window'] as const)('continues healthy replacement frontiers after a %s change while a failed lane recovers', async (change) => {
+        const harness = createHarness({ configureSourceB: change !== 'configured source' });
+        harness.state.mixedSourcesNeverFinish = true;
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        const reads = () => harness.actionInputs.filter(input => input.sources.kind === 'selected'
+            && input.sources.sourceInstances.length > 0);
+        try {
+            await store.refresh('view');
+            await store.loadMore();
+            const beforeReplacement = reads().length;
+            harness.state.sourceBFails = true;
+            if (change === 'configured source') {
+                harness.control.sourceInstances.seed(toCorpusStoredValue(instanceRow('b', SOURCE_B, INSTANCE_B, 2)));
+                await store.loadMore();
+            } else {
+                store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 123 } });
+                await vi.waitFor(() => {
+                    expect(store.getSnapshot().pending).toBe('idle');
+                    expect(store.getSnapshot().window?.lanes.find(lane => lane.sourceInstanceId === INSTANCE_B)?.health.kind).toBe('failed');
+                });
+            }
+            expect(reads().slice(beforeReplacement).every(input => input.resume === undefined)).toBe(true);
+            expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
+            const beforeAppend = reads().length;
+            await store.loadMore();
+            const appended = reads().slice(beforeAppend);
+            expect(appended).toHaveLength(1);
+            expect(appended[0]?.sources).toEqual({ kind: 'selected', sourceInstances: [{ sourceInstanceId: INSTANCE_A, configurationRowId: instanceRow('a', SOURCE_A, INSTANCE_A, 1).instanceTag }] });
+            // The replacement returned page one's frontier, not the old cut's next page.
+            expect(appended[0]?.resume?.[0]?.continuation?.token).toBe('2');
+            expect(store.getSnapshot().window?.rows.map(row => row.entryRef.entryId))
+                .toEqual(expect.arrayContaining(['a-1', 'a-2']));
+            expect(store.getSnapshot().window?.lanes.find(lane => lane.sourceInstanceId === INSTANCE_B)?.health.kind).toBe('failed');
+
+            harness.state.sourceBFails = false;
+            const beforeRecovery = reads().length;
+            await store.refresh('manual');
+            expect(reads().slice(beforeRecovery).every(input => input.resume === undefined)).toBe(true);
+            expect(store.getSnapshot().window?.rows.map(row => row.entryRef.entryId).sort()).toEqual(['a-1', 'b-1']);
+            expect(store.getSnapshot().window?.lanes.every(lane => lane.health.kind !== 'failed')).toBe(true);
+            expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
+        } finally { store.dispose(); }
+    });
+
+    it('reserves the returned page geometry when a deferred lane exceeds its mixed-window share', async () => {
+        const harness = createHarness({ configureSourceB: false, wholeCatalog: true, admitInternal: false,
+            scanA: async input => {
+                const page = input.page.kind === 'initial' ? 1 : Number(input.page.continuation.token.split(':')[0]);
+                const limit = input.page.kind === 'initial' ? input.page.limit : Number(input.page.continuation.token.split(':')[1]);
+                return {
+                    kind: 'page',
+                    observations: Array.from({ length: limit }, (_, index) => presentObservation({
+                        entryId: `${input.instance.instance.sourceInstanceId}-${page}-${index}`,
+                        title: 'Change', sourceUpdatedAtMs: 1_000,
+                    })),
+                    evidence: { kind: 'partial', reason: 'more-pages' },
+                    continuation: { v: 1, token: `${page + 1}:${limit}` },
+                };
+            },
+        });
+        for (let index = 0; index < 10; index += 1) {
+            harness.control.sourceInstances.seed(toCorpusStoredValue(instanceRow(
+                `geometry${index}`, SOURCE_A,
+                `${String(index + 3).padStart(8, '0')}-1111-4111-8111-111111111111`, index + 3,
+            )));
+        }
+        const inputs: TriageListEntriesInputV1[] = [];
+        const store = createTriageListWindowStore({
+            readEntries: async input => {
+                inputs.push(input);
+                if (input.sources.kind === 'selected' && input.sources.sourceInstances.map(source => source.sourceInstanceId).includes(INSTANCE_A)
+                    && input.limit < 10) {
+                    // The Action transport can defer a source before its first
+                    // provider call, returning its required geometry without a cursor.
+                    const result = await harness.readEntries({ ...input, limit: 0 });
+                    return TriageListEntriesResultV1Schema.parse({ ...result, window: {
+                        ...result.window,
+                        rows: [],
+                        coverage: 'partial',
+                        lanes: [{ sourceInstanceId: INSTANCE_A, source: SOURCE_A,
+                            health: { kind: 'partial', reason: 'more-pages' }, exhausted: false }],
+                        continuations: [{ sourceInstanceId: INSTANCE_A, pageLimit: 10 }],
+                    } });
+                }
+                return await harness.readEntries(input);
+            },
+            nowMs: () => harness.clock.nowMs,
+        });
+        try {
+            await store.refresh('view');
+            expect(store.getSnapshot().window?.rows.some(row => row.entryRef.entryId.startsWith(INSTANCE_A))).toBe(false);
+            expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });
+            const beforeAppend = inputs.length;
+            await store.loadMore();
+            const resumed = inputs.slice(beforeAppend).find(input => input.sources.kind === 'selected'
+                && input.sources.sourceInstances.map(source => source.sourceInstanceId).includes(INSTANCE_A));
+            expect(resumed?.limit).toBe(10);
+            expect(resumed?.resume).toEqual([{ sourceInstanceId: INSTANCE_A, pageLimit: 10 }]);
+            expect(store.getSnapshot().window?.rows.map(row => row.entryRef.entryId)).toContain(`${INSTANCE_A}-1-0`);
+        } finally { store.dispose(); }
     });
 
     it('keeps paging healthy frontiers when one lane fails', async () => {
@@ -2559,7 +3189,7 @@ describe('appending another bounded window to one mount', () => {
 
         await store.refresh('view');
         const initialFrontiers = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         ).at(-1)?.resume;
         harness.state.sourceBFails = true;
         await store.loadMore();
@@ -2580,11 +3210,11 @@ describe('appending another bounded window to one mount', () => {
 
         await store.loadMore();
         const transportPages = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         );
         expect(transportPages.at(-1)?.sources).toEqual({
             kind: 'selected',
-            sourceInstanceIds: [INSTANCE_A],
+            sourceInstances: [{ sourceInstanceId: INSTANCE_A, configurationRowId: instanceRow('a', SOURCE_A, INSTANCE_A, 1).instanceTag }],
         });
         expect(transportPages.at(-1)?.resume).toHaveLength(1);
         expect(Number(transportPages.at(-1)?.resume?.[0]?.continuation?.token))
@@ -2627,13 +3257,13 @@ describe('appending another bounded window to one mount', () => {
         await store.loadMore();
         const callsAtDepthTwo = harness.scanCalls.count;
 
-        harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS + 1;
+        harness.clock.nowMs += 1;
         await store.refresh('manual');
 
         expect(harness.scanCalls.count).toBe(callsAtDepthTwo + 1);
         expect(store.getSnapshot().window?.rows).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
         const lastProviderInput = harness.actionInputs.filter(
-            (input) => input.sources.kind === 'selected' && input.sources.sourceInstanceIds.length > 0,
+            (input) => input.sources.kind === 'selected' && input.sources.sourceInstances.length > 0,
         ).at(-1);
         expect(lastProviderInput?.resume).toBeUndefined();
 
@@ -2648,6 +3278,7 @@ describe('appending another bounded window to one mount', () => {
         });
 
         await store.refresh('view');
+        await store.loadMore();
         expect(store.getSnapshot().window?.coverage).toBe('complete');
         expect(store.getSnapshot().loadMore).toEqual({ kind: 'exhausted' });
 
@@ -2776,7 +3407,7 @@ describe('appending another bounded window to one mount', () => {
         await store.loadMore();
 
         harness.state.sourceADropsReviewRequest = true;
-        harness.clock.nowMs += TRIAGE_VIEW_REFRESH_MIN_INTERVAL_MS + 1;
+        harness.clock.nowMs += 1;
         await store.refresh('manual');
 
         const row = store.getSnapshot().window?.rows[0];
@@ -2791,4 +3422,204 @@ describe('appending another bounded window to one mount', () => {
 
         store.dispose();
     });
+});
+
+it('restarts provider acquisition for a source-owned field sort and carries it on every page', async () => {
+  const inputs: TriageListEntriesInputV1[] = [];
+  const harness = createHarness({ configureSourceB: false, admitSourceB: false, sortFields: ['created'] });
+  harness.state.mixedSourcesNeverFinish = true;
+  const store = createTriageListWindowStore({ readEntries: async input => {
+    inputs.push(input);
+    return harness.readEntries(input);
+  }, nowMs: () => harness.clock.nowMs });
+  try {
+    await store.refresh('view');
+    const before = inputs.length;
+    const sort = { field: 'created', direction: 'asc' } as const;
+    store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, sort });
+    await store.refresh('view');
+    const firstSortedPage = inputs.length;
+    await store.loadMore();
+    expect(inputs.length).toBeGreaterThan(firstSortedPage);
+    expect(inputs.slice(before).filter(input => input.sources.kind === 'selected')).not.toHaveLength(0);
+    expect(inputs.slice(before).filter(input => input.limit > 0).every(input => input.sort?.field === 'created' && input.sort.direction === 'asc')).toBe(true);
+  } finally { store.dispose(); }
+});
+it('keeps one aggregate sorted prefix across selected source lanes instead of regrouping returned rows', async () => {
+ const harness = createHarness({ sortFields: ['created', 'updated'] });
+ const inputs: TriageListEntriesInputV1[] = [];
+ let expectedKeys: string[] = [];
+ const store = createTriageListWindowStore({ lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1, sort: { field: 'created', direction: 'asc' } },
+  readEntries: async input => {
+   inputs.push(input);
+   const result = await harness.readEntries(input);
+   if (input.limit === 0) return result;
+   // The real Action builds the wire rows; this transport fixture publishes their authoritative alternating order.
+   const grouped = result.window.rows;
+   const a = grouped.filter(row => row.entryRef.source.pluginId === SOURCE_A.pluginId);
+   const b = grouped.filter(row => row.entryRef.source.pluginId === SOURCE_B.pluginId);
+   const rows = Array.from({ length: Math.max(a.length, b.length) }, (_, index) => [b[index], a[index]])
+    .flat().filter((row): row is (typeof grouped)[number] => row !== undefined);
+   expectedKeys = rows.map(row => triageEntryRowKey(row.entryRef));
+   return TriageListEntriesResultV1Schema.parse({ ...result, window: { ...result.window, rows } });
+  }, nowMs: () => harness.clock.nowMs });
+ try {
+  await store.refresh('view');
+  const sortedReads = inputs.filter(input => input.limit > 0);
+  expect(sortedReads).toHaveLength(1);
+  expect(sortedReads[0]?.sources).toEqual({ kind: 'selected', sourceInstances: [
+   { sourceInstanceId: INSTANCE_A, configurationRowId: expect.any(String) },
+   { sourceInstanceId: INSTANCE_B, configurationRowId: expect.any(String) },
+  ] });
+  expect(store.getSnapshot().window?.rows.map(row => triageEntryRowKey(row.entryRef))).toEqual(expectedKeys);
+  const before = inputs.length;
+  store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, sort: { field: 'created', direction: 'asc' },
+   filters: { ...TRIAGE_LIST_DEFAULT_LENS_V1.filters, sources: [{ source: SOURCE_B }] } });
+  await store.refresh('view');
+  const selectedReads = inputs.slice(before).filter(input => input.limit > 0);
+  expect(selectedReads).not.toHaveLength(0);
+  expect(selectedReads.every(input => input.sources.kind === 'selected'
+   && input.sources.sourceInstances.length === 1 && input.sources.sourceInstances[0]?.sourceInstanceId === INSTANCE_B)).toBe(true);
+ } finally { store.dispose(); }
+});
+
+it('retains the last aggregate ordered prefix as stale when a sorted refresh fails before emitting rows', async () => {
+ const harness = createHarness({ configureSourceB: false, admitSourceB: false, sortFields: ['created'] });
+ const store = createTriageListWindowStore({ lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1, sort: { field: 'created', direction: 'asc' } },
+  readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+ try {
+  await store.refresh('view');
+  const before = store.getSnapshot().window?.rows.map(row => triageEntryRowKey(row.entryRef));
+  expect(before?.length).toBeGreaterThan(0);
+  harness.state.sourceAFailure = { class: 'transient', code: 'source-busy' };
+  await store.refresh('manual');
+  expect(store.getSnapshot().window?.rows.map(row => triageEntryRowKey(row.entryRef))).toEqual(before);
+  expect(store.getSnapshot().freshness).toBe('stale');
+ } finally { store.dispose(); }
+});
+
+it('opens a 400-entry corpus with one provider page per configured source', async () => {
+    const scan: ScanFn = async ({ instance, page }) => {
+        if (page.kind !== 'initial') throw new Error('Opening the window must not consume continuation pages');
+        const prefix = instance.instance.sourceInstanceId;
+        const observations = Array.from({ length: Math.min(page.limit, 100) }, (_, index) =>
+            presentObservation({ entryId: `${prefix}-${index}`, title: `Entry ${index}`,
+                sourceUpdatedAtMs: 10_000 - index }));
+        return observations.length === 100
+            ? { kind: 'complete', evidence: { kind: 'walkFinished' }, observations }
+            : { kind: 'page', evidence: { kind: 'partial', reason: 'more-pages' }, observations,
+                continuation: { v: 1, token: String(observations.length) } };
+    };
+    const harness = createHarness({ scanA: scan, scanB: scan, sortFields: ['updated'] });
+    for (const index of [3, 4]) {
+        const sourceInstanceId = `0000000${index}-1111-4111-8111-111111111111`;
+        harness.control.sourceInstances.seed(toCorpusStoredValue(
+            instanceRow(`extra-${index}`, SOURCE_A, sourceInstanceId, index, `account-${index}`),
+        ));
+    }
+    const store = createTriageListWindowStore({
+        lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1, sort: { field: 'updated', direction: 'desc' } },
+        readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs,
+    });
+    try {
+        await store.refresh('view');
+        expect(harness.actionInputs.filter(input => input.limit > 0)).toHaveLength(1);
+        expect(harness.scanCalls.count).toBe(4);
+        expect(store.getSnapshot().window?.rows.length).toBeGreaterThan(0);
+        expect(store.getSnapshot().loadMore?.kind).toBe('available');
+    } finally {
+        store.dispose();
+    }
+});
+
+it('admits a sorted head beyond the window row count before choosing the first visible row', async () => {
+ const lastId = String(MAX_TRIAGE_LIST_WINDOW_ROWS_V1 + 3).padStart(8, '0') + '-1111-4111-8111-111111111111';
+ const harness = createHarness({ configureSourceB: false, wholeCatalog: true, sortFields: ['updated'],
+  scanA: async input => {
+   const id = input.instance.instance.sourceInstanceId;
+   return { kind: 'complete', observations: [presentObservation({ entryId: id, title: id,
+    sourceUpdatedAtMs: id === lastId ? 1_000_000 : 1 })], evidence: { kind: 'walkFinished' } };
+  } });
+ for (let index = 0; index <= MAX_TRIAGE_LIST_WINDOW_ROWS_V1; index += 1) {
+  const id = String(index + 3).padStart(8, '0') + '-1111-4111-8111-111111111111';
+  harness.control.sourceInstances.seed(toCorpusStoredValue(instanceRow('s' + String(index).padStart(4, '0') + 'x', SOURCE_A, id, index + 3, 'account-s' + index)));
+ }
+ const store = createTriageListWindowStore({ lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1, sort: { field: 'updated', direction: 'desc' } },
+  readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+ try {
+  await store.refresh('view');
+  expect(store.getSnapshot().window?.rows[0]?.entryRef.entryId).toBe(lastId);
+  expect(store.getSnapshot().window?.rows).toHaveLength(MAX_TRIAGE_LIST_WINDOW_ROWS_V1);
+  expect(store.getSnapshot().loadMore?.kind).toBe('available');
+ } finally { store.dispose(); }
+});
+
+it('keeps a source-silent default projection honest about sources outside its sorted acquisition', async () => {
+ const harness = createHarness({ sortFields: ['created'] });
+ const store = createTriageListWindowStore({ lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1,
+  sort: { field: 'created', direction: 'asc' },
+  filters: { ...TRIAGE_LIST_DEFAULT_LENS_V1.filters, sources: [{ source: SOURCE_B }] } },
+  readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+ try {
+  await store.refresh('view');
+  expect(store.getSnapshot().window?.coverage).toBe('complete');
+  const reads = harness.actionInputs.length;
+  const projected = store.project(TRIAGE_LIST_DEFAULT_LENS_V1);
+  expect(projected?.lanes.map(lane => lane.sourceInstanceId)).toEqual([INSTANCE_A, INSTANCE_B]);
+  expect(projected?.coverage).toBe('partial');
+  expect(harness.actionInputs).toHaveLength(reads);
+ } finally { store.dispose(); }
+});
+
+
+it('admits a newly matching exact observation into a sorted retained window without page reads', async () => {
+ const harness = createHarness({ configureSourceB: false, admitSourceB: false, sortFields: ['created'] });
+ let reads = 0;
+ const store = createTriageListWindowStore({ lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1, sort: { field: 'created', direction: 'asc' } },
+  readEntries: async input => { reads++; return harness.readEntries(input); }, nowMs: () => harness.clock.nowMs });
+ try {
+  await store.refresh('view');
+  const first = store.getSnapshot().window?.rows[0];
+  if (!first) throw new Error('Expected acquired row');
+  const entryRef = { ...first.entryRef, entryId: 'new-matching-row' };
+  const before = reads;
+  store.publishObservation({ ...first.observations[0]!, entryRef }, false, { reconcileMembership: true });
+  expect(store.getSnapshot().window?.rows.some(row => row.entryRef.entryId === entryRef.entryId)).toBe(true);
+  expect(reads).toBe(before);
+ } finally { store.dispose(); }
+});
+
+it('keeps all 200 retained rows when clearing an exact query after pushed completion and restoration', async () => {
+ let reads = 0;
+ const harness = createHarness({ configureSourceB: false, scanA: async input => {
+  reads++;
+  const offset = input.page.kind === 'initial' ? 0 : Number(input.page.continuation.token);
+  const count = Math.min(MAX_TRIAGE_LIST_WINDOW_ROWS_V1, 200 - offset);
+  const observations = Array.from({ length: count }, (_, index) => presentObservation({
+   entryId: `entry-${offset + index}`, title: `Task ${String(offset + index).padStart(3, '0')}`, sourceUpdatedAtMs: 10_000 - offset - index,
+  }));
+  return offset + count === 200 ? { kind: 'complete', evidence: { kind: 'walkFinished' }, observations }
+   : { kind: 'page', evidence: { kind: 'partial', reason: 'more-pages' }, observations, continuation: { v: 1, token: `${offset + count}` } };
+ } });
+ const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+ try {
+  await store.refresh('view');
+  while ((store.getSnapshot().window?.rows.length ?? 0) < 200) await store.loadMore();
+  const before = reads;
+  store.setLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: '001' });
+  const row = store.getSnapshot().window?.rows[0];
+  expect(store.getSnapshot().window?.rows).toHaveLength(1);
+  if (!row) throw new Error('Expected matching row');
+  const observation = row.observations[0]!;
+  if (observation.outcome.kind !== 'present') throw new Error('Expected present Task');
+  for (const state of [{ presentation: 'resolved', completionReason: 'completed', nativeLabel: 'Done' },
+   { presentation: 'active', stage: 'unstarted', nativeLabel: 'To do' }] as const) {
+   store.publishObservation({ ...observation, entryRef: row.entryRef, observedAtMs: 20_000,
+    outcome: { ...observation.outcome, snapshot: { ...observation.outcome.snapshot, state } } }, false, { reconcileMembership: true });
+   expect(store.getSnapshot().window?.rows).toHaveLength(1);
+  }
+  store.setLens(TRIAGE_LIST_DEFAULT_LENS_V1);
+  expect(store.getSnapshot().window?.rows).toHaveLength(200);
+  expect(reads).toBe(before);
+ } finally { store.dispose(); }
 });

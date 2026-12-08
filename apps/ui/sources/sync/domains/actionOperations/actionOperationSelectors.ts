@@ -1,9 +1,15 @@
-import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol';
+import { isMachineSetupOperationActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { readActionOperationTaskQuestionV1, type ActionOperationSudoQuestionV1,
+    type ActionOperationTaskQuestionV1 } from '@happier-dev/protocol/actions/operations/taskQuestionV1';
 import { isSameInputOptionValue } from '@happier-dev/protocol/inputs';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { areServerProfileIdentifiersEquivalent } from '../server/serverProfiles';
 
-import { isActionOperationTerminal, resolveActionOperationObservation, type ActionOperationObservation, type ActionOperationStoreSnapshot } from './actionOperationStore';
+import { isActionOperationReviewHeld, isActionOperationTerminal, resolveActionOperationObservation, type ActionOperationObservation, type ActionOperationStoreSnapshot } from './actionOperationStore';
+import { managedMachineReceiptKeys } from './managedMachineReceipts';
+import { isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource } from './managedMachineOperation';
 import {
     actionOperationAddressKey,
     actionOperationMachineAddressKey,
@@ -13,8 +19,11 @@ import {
     type ActionOperationAddress,
     type ActionOperationSessionAddress,
     type ActionOperationProjectWorkspaceQuery,
+    type ActionOperationProjectSourceQuery,
     type ActionOperationProjectScriptQuery,
     type ActionOperationManagedMachineQuery,
+    type ActionOperationMachineSetupRunQuery,
+    type ActionOperationMachineSetupQuery,
     type ActionOperationProjectServicesQuery,
     type QualifiedActionOperation,
 } from './qualifiedActionOperation';
@@ -24,15 +33,67 @@ export type ActionOperationProjection = Readonly<{
     snapshot: ActionOperationSnapshotV1;
     observation: ActionOperationObservation;
     isUnavailableProjection: boolean;
+    snapshotComplete?: true;
     followUpAttention?: string | null;
+    agentIsolationRecovery?: QualifiedActionOperation['agentIsolationRecovery'];
 }>;
 
-export type InboxActionOperationReason = 'failed' | 'status_unavailable' | 'setup_needs_attention';
+export type InboxActionOperationReason = 'failed' | 'status_unavailable' | 'setup_needs_attention' | 'review_required' | 'attendance_required';
+
+export type ActionOperationSudoPrompt = ActionOperationSudoQuestionV1;
+
+/** Only the current owning operation may expose a transient Machine question. */
+export function readActionOperationSudoPrompt(snapshot: ActionOperationSnapshotV1): ActionOperationSudoPrompt | null {
+    const question = readActionOperationTaskQuestionV1(snapshot);
+    return question?.taskKind === 'remote.ssh.bootstrapMachine.v1' ? null : question;
+}
+
+export type ActionOperationTaskQuestion = ActionOperationTaskQuestionV1;
+
+/** Consume the finite task's current question through its operation, without inventing a managed resource. */
+export function readActionOperationTaskQuestion(snapshot: ActionOperationSnapshotV1): ActionOperationTaskQuestion | null {
+    return readActionOperationTaskQuestionV1(snapshot);
+}
+
+export type ActionOperationSection = 'inProgress' | 'needsAttention' | 'recent';
+
+export function readActionOperationIntervention(snapshot: ActionOperationSnapshotV1): 'review' | 'attendance' | null {
+    if (isActionOperationTerminal(snapshot.state)) return null;
+    if (snapshot.setupReview || isActionOperationReviewHeld(snapshot)) return 'review';
+    return readActionOperationTaskQuestion(snapshot) ? 'attendance' : null;
+}
+
+/** Activity rows and the closed launcher share the same lifecycle classification. */
+export function classifyActionOperationSection(
+    snapshot: ActionOperationSnapshotV1,
+    observation: ActionOperationObservation = 'available',
+    followUpAttention?: string | null,
+): ActionOperationSection {
+    if (followUpAttention || readActionOperationIntervention(snapshot)) return 'needsAttention';
+    if (snapshot.actionId.startsWith('sessions.external.') && snapshot.progress?.kind === 'phase'
+        && ['awaiting_user_resume', 'failed', 'reconciliation_required'].includes(snapshot.progress.phase)) return 'needsAttention';
+    if (!isActionOperationTerminal(snapshot.state)) {
+        return resolveActionOperationObservation(snapshot, observation) === 'unavailable' ? 'needsAttention' : 'inProgress';
+    }
+    return snapshot.state === 'failed' || snapshot.state === 'cancelled' ? 'needsAttention' : 'recent';
+}
 
 export type InboxActionOperationEntry = Readonly<{
     operation: ActionOperationProjection;
     reason: InboxActionOperationReason;
+    /** A failure's unseen attempts of the same work item, newest first; `operation` is the first. */
+    attempts?: readonly ActionOperationProjection[];
 }>;
+
+/**
+ * One work item: the same Action on the same Machine, Session and Workflow cause. Its repeated failures are one
+ * Needs you row ("Failed 3×", UI refinements ruling 2026-11-21), counted once by the Inbox and its badge.
+ */
+export function readActionOperationWorkItemKey(operation: Pick<ActionOperationProjection, 'serverId' | 'snapshot'>): string {
+    const { snapshot } = operation;
+    return JSON.stringify([operation.serverId, snapshot.scope.accountId, snapshot.scope.machineId,
+        snapshot.scope.sessionId ?? null, snapshot.actionId, snapshot.originRunId ?? null]);
+}
 
 export type ActionOperationActivitySummary = Readonly<{
     activeCount: number;
@@ -54,21 +115,55 @@ export type ActionOperationSelectors = Readonly<{
         accountId?: string | null,
     ): ActionOperationSnapshotV1 | null;
     selectActive(state: ActionOperationStoreSnapshot): readonly ActionOperationProjection[];
+    selectMachineReboots(state: ActionOperationStoreSnapshot, scope: Readonly<{ serverId: string; accountId: string }> | null): readonly ActionOperationProjection[];
+    selectDeploymentTargetLinks(state: ActionOperationStoreSnapshot, query: DeploymentTargetLinkOperationQuery): readonly ActionOperationProjection[];
     selectForSession(state: ActionOperationStoreSnapshot, address: ActionOperationSessionAddress): readonly ActionOperationProjection[];
     selectForProjectScript(state: ActionOperationStoreSnapshot, query: ActionOperationProjectScriptQuery): ActionOperationProjection | null;
+    selectLatestProjectScript(state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery): ActionOperationProjection | null;
     selectForProjectSetup(state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery): ActionOperationProjection | null;
+    selectForProjectOpen(state: ActionOperationStoreSnapshot, query: ActionOperationProjectSourceQuery): ActionOperationProjection | null;
     selectHeldProjectSetupReview(state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery): ActionOperationProjection | null;
+    selectHeldProjectSetupReviews(state: ActionOperationStoreSnapshot, accountId: string, workspaces: readonly WorkspaceAddressV1[]): readonly ActionOperationProjection[];
     selectForManagedMachine(state: ActionOperationStoreSnapshot, query: ActionOperationManagedMachineQuery): ActionOperationProjection | null;
+    selectForMachineSetup(state: ActionOperationStoreSnapshot, query: ActionOperationMachineSetupQuery): ActionOperationProjection | null;
+    selectForMachineSetupRun(state: ActionOperationStoreSnapshot, query: ActionOperationMachineSetupRunQuery): ActionOperationProjection | null;
     selectForProjectServices(state: ActionOperationStoreSnapshot, query: ActionOperationProjectServicesQuery): readonly ActionOperationProjection[];
     selectInbox(state: ActionOperationStoreSnapshot): readonly InboxActionOperationEntry[];
     selectActivitySummary(state: ActionOperationStoreSnapshot): ActionOperationActivitySummary;
     selectInboxSummary(state: ActionOperationStoreSnapshot): InboxActionOperationSummary;
+    /** Every failed attempt of the addressed operation's work item, newest first (the Inbox row's detail). */
+    selectFailedAttempts(state: ActionOperationStoreSnapshot, address: ActionOperationAddress): readonly ActionOperationProjection[];
     selectHasUnseenTerminal(state: ActionOperationStoreSnapshot): boolean;
     selectHasAttention(state: ActionOperationStoreSnapshot): boolean;
 }>;
 
 const EMPTY_OPERATIONS: readonly ActionOperationProjection[] = Object.freeze([]);
 const EMPTY_INBOX_OPERATIONS: readonly InboxActionOperationEntry[] = Object.freeze([]);
+
+function projectOperationWorkspaceKey(workspace: WorkspaceAddressV1): string | null {
+    const rootPath = normalizeWorkspaceRootPathV1(workspace.rootPath);
+    return rootPath ? JSON.stringify([workspace.serverId, workspace.machineId, workspace.workspaceId, rootPath]) : null;
+}
+
+function readProjectOperationWorkspace(operation: QualifiedActionOperation, accountId: string): WorkspaceAddressV1 | null {
+    const { snapshot } = operation;
+    const attachment = snapshot.domainRef;
+    if (snapshot.scope.accountId !== accountId || attachment?.kind !== 'projectCommand') return null;
+    const source = attachment.sourceWorkspace;
+    return source?.serverId === operation.serverId ? source : null;
+}
+
+function isProjectSetupReviewHeld(snapshot: ActionOperationSnapshotV1): boolean {
+    return !isActionOperationTerminal(snapshot.state) && snapshot.setupReview !== undefined;
+}
+
+export type DeploymentTargetLinkOperationQuery = Readonly<{
+    serverId: string | null;
+    accountId: string | null;
+    /** Undefined recovers the Environment across its original controllers; null is unresolved. */
+    machineId: string | null | undefined;
+    environmentId: string | null;
+}>;
 
 export type TerminalActionOperationQuery = Readonly<{
     serverId: string | null;
@@ -87,7 +182,7 @@ export function selectTerminalActionOperation(state: ActionOperationStoreSnapsho
     for (const operation of state.operationsByKey.values()) {
         const { snapshot } = operation;
         const output = snapshot.domainRef;
-        if ((output?.kind === 'projectCommand' || output?.kind === 'machineEnvironment')
+        if ((output?.kind === 'projectCommand' || output?.kind === 'machineSetup')
             && snapshot.scope.accountId === query.accountId
             && areServerProfileIdentifiersEquivalent(output.serverId, query.serverId)
             && output.machineId === query.machineId && output.terminalId === query.terminalId) return operation;
@@ -124,6 +219,8 @@ function isUnseen(
     if (!isActionOperationTerminal(operation.snapshot.state)) return false;
     const key = actionOperationAddressKey({ serverId: operation.serverId, operationId: operation.snapshot.operationId });
     const seen = state.seenAtByOperationKey.get(key);
+    // Setup attempts have distinct operation IDs. A correction to an acknowledged receipt stays acknowledged.
+    if (seen && operation.snapshot.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1) return false;
     return seen === undefined || operation.snapshot.revision > seen.revision;
 }
 
@@ -133,7 +230,7 @@ function shouldIncludeOperation(
     operation: QualifiedActionOperation,
 ): boolean {
     return !(
-        (operation.snapshot.state === 'succeeded'
+        (isActionOperationTerminal(operation.snapshot.state)
             && state.dismissedRecentOperationKeys.has(key)
             && readFollowUpAttention(state, operation) === null)
         || (state.unavailableOperationKeys.has(key) && state.dismissedUnavailableOperationKeys.has(key))
@@ -170,29 +267,77 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
     let previousState: ActionOperationStoreSnapshot | null = null;
     let previousAll: readonly ActionOperationProjection[] = EMPTY_OPERATIONS;
     let previousActive: readonly ActionOperationProjection[] = EMPTY_OPERATIONS;
+    let previousMachineReboots: readonly ActionOperationProjection[] = EMPTY_OPERATIONS;
+    let previousMachineRebootsState: ActionOperationStoreSnapshot | null = null;
+    let previousMachineRebootScope: Readonly<{ serverId: string; accountId: string }> | null = null;
+    let previousDeploymentTargetLinks: readonly ActionOperationProjection[] = EMPTY_OPERATIONS;
+    let previousDeploymentTargetLinksState: ActionOperationStoreSnapshot | null = null;
+    let previousDeploymentTargetLinkQuery: DeploymentTargetLinkOperationQuery | null = null;
+    let previousInboxState: ActionOperationStoreSnapshot | null = null;
     let previousInbox: readonly InboxActionOperationEntry[] = EMPTY_INBOX_OPERATIONS;
     let previousActivitySummaryState: ActionOperationStoreSnapshot | null = null;
     let previousActivitySummary: ActionOperationActivitySummary = Object.freeze({ activeCount: 0, hasAttention: false });
     let previousInboxSummaryState: ActionOperationStoreSnapshot | null = null;
     let previousInboxSummary: InboxActionOperationSummary = Object.freeze({ count: 0, hasAttention: false });
     const projectionCache = new WeakMap<QualifiedActionOperation, ActionOperationProjection>();
-    const sessionCache = new Map<string, readonly ActionOperationProjection[]>();
-    const serviceCache = new Map<string, readonly ActionOperationProjection[]>();
+    const createScopedListCache = () => {
+        let currentState: ActionOperationStoreSnapshot | null = null;
+        let current = new Map<string, readonly ActionOperationProjection[]>();
+        let previous = new Map<string, readonly ActionOperationProjection[]>();
+        return {
+            read(
+                state: ActionOperationStoreSnapshot,
+                key: string,
+                compute: () => readonly ActionOperationProjection[],
+            ): readonly ActionOperationProjection[] {
+                if (state !== currentState) {
+                    previous = state.operationsByKey.size === 0 ? new Map() : current;
+                    current = new Map();
+                    currentState = state;
+                }
+                if (state.operationsByKey.size === 0) return EMPTY_OPERATIONS;
+                const hit = current.get(key);
+                if (hit !== undefined) return hit;
+                const next = compute();
+                const prior = previous.get(key) ?? EMPTY_OPERATIONS;
+                const stable = next.length === 0
+                    ? EMPTY_OPERATIONS
+                    : hasSameItems(prior, next) ? prior : Object.freeze(next);
+                current.set(key, stable);
+                return stable;
+            },
+            clear() {
+                currentState = null;
+                current.clear();
+                previous.clear();
+            },
+        };
+    };
+    const sessionCache = createScopedListCache();
+    const attemptsCache = createScopedListCache();
+    const serviceCache = createScopedListCache();
 
     const readProjection = (state: ActionOperationStoreSnapshot, key: string, operation: QualifiedActionOperation): ActionOperationProjection => {
-        const snapshot = operation.snapshot;
+        const displayTitle = state.displayTitleByOperationKey.get(key);
+        const effectiveTitle = displayTitle ?? operation.snapshot.title;
         const isUnavailableProjection = state.unavailableOperationKeys.has(key);
         const observation = readOperationObservation(state, key, operation);
         const followUpAttention = readFollowUpAttention(state, operation);
         const cached = projectionCache.get(operation);
         if (
-            cached?.snapshot === snapshot
+            cached
+            && cached.snapshot.title === effectiveTitle
             && cached.serverId === operation.serverId
             && cached.observation === observation
             && cached.isUnavailableProjection === isUnavailableProjection
             && cached.followUpAttention === followUpAttention
         ) return cached;
-        const projection = Object.freeze({ serverId: operation.serverId, snapshot, observation, isUnavailableProjection, followUpAttention });
+        const snapshot = displayTitle && displayTitle !== operation.snapshot.title
+            ? Object.freeze({ ...operation.snapshot, title: displayTitle })
+            : operation.snapshot;
+        const projection = Object.freeze({ serverId: operation.serverId, snapshot, observation, isUnavailableProjection, followUpAttention,
+            ...(operation.snapshotComplete ? { snapshotComplete: operation.snapshotComplete } : {}),
+            ...(operation.agentIsolationRecovery ? { agentIsolationRecovery: operation.agentIsolationRecovery } : {}) });
         projectionCache.set(operation, projection);
         return projection;
     };
@@ -207,12 +352,56 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             ? EMPTY_OPERATIONS
             : hasSameItems(previousAll, next) ? previousAll : Object.freeze(next);
         const active = nextAll.filter((operation) => !isActionOperationTerminal(operation.snapshot.state));
+        if (state.operationsByKey.size === 0) {
+            sessionCache.clear();
+            attemptsCache.clear();
+            serviceCache.clear();
+        }
         previousState = state;
         previousAll = nextAll;
         previousActive = active.length === 0
             ? EMPTY_OPERATIONS
             : hasSameItems(previousActive, active) ? previousActive : Object.freeze(active);
         return previousAll;
+    };
+
+    const selectMachineReboots = (state: ActionOperationStoreSnapshot, scope: Readonly<{ serverId: string; accountId: string }> | null): readonly ActionOperationProjection[] => {
+        if (state === previousMachineRebootsState && scope === previousMachineRebootScope) return previousMachineReboots;
+        // Dismissal affects Activity visibility, not a retained operation's subject.
+        const next = [...state.operationsByKey.entries()]
+            .filter(([, operation]) => scope && operation.snapshot.actionId === 'machines.reboot'
+                && operation.snapshot.scope.accountId === scope.accountId
+                && areServerProfileIdentifiersEquivalent(operation.serverId, scope.serverId))
+            .map(([key, operation]) => readProjection(state, key, operation))
+            .sort(compareOperations);
+        previousMachineRebootsState = state;
+        previousMachineRebootScope = scope;
+        if (!hasSameItems(previousMachineReboots, next)) previousMachineReboots = Object.freeze(next);
+        return previousMachineReboots;
+    };
+
+    const selectDeploymentTargetLinks = (state: ActionOperationStoreSnapshot, query: DeploymentTargetLinkOperationQuery): readonly ActionOperationProjection[] => {
+        if (state === previousDeploymentTargetLinksState && query === previousDeploymentTargetLinkQuery) return previousDeploymentTargetLinks;
+        const next: ActionOperationProjection[] = [];
+        if (query.serverId && query.accountId && query.machineId !== null && query.machineId !== '' && query.environmentId) {
+            for (const [key, operation] of state.operationsByKey) {
+                const { snapshot } = operation;
+                const domain = snapshot.domainRef;
+                if (domain?.kind !== 'deploymentTargetLink'
+                    || !areServerProfileIdentifiersEquivalent(operation.serverId, query.serverId)
+                    || !areServerProfileIdentifiersEquivalent(domain.serverId, query.serverId)
+                    || snapshot.scope.accountId !== query.accountId
+                    || query.machineId !== undefined && snapshot.scope.machineId !== query.machineId
+                    || domain.environmentId !== query.environmentId) continue;
+                // Activity dismissal does not discard an Environment's retained Link result.
+                next.push(readProjection(state, key, operation));
+            }
+            next.sort(compareOperations);
+        }
+        previousDeploymentTargetLinksState = state;
+        previousDeploymentTargetLinkQuery = query;
+        if (!hasSameItems(previousDeploymentTargetLinks, next)) previousDeploymentTargetLinks = Object.freeze(next);
+        return previousDeploymentTargetLinks;
     };
 
     const selectById = (state: ActionOperationStoreSnapshot, address: ActionOperationAddress) => {
@@ -224,25 +413,73 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         return operation ? readProjection(state, key, operation) : null;
     };
 
+    const selectForMachineSetup = (state: ActionOperationStoreSnapshot, query: ActionOperationMachineSetupQuery): ActionOperationProjection | null => {
+        if (!query.serverId || !query.accountId || !query.machineId) return null;
+        let selected: ActionOperationProjection | null = null;
+        for (const [key, operation] of state.operationsByKey) {
+            const { snapshot } = operation;
+            if (!areServerProfileIdentifiersEquivalent(operation.serverId, query.serverId)
+                || snapshot.scope.accountId !== query.accountId || snapshot.scope.machineId !== query.machineId
+                || snapshot.originRunId !== undefined || !isMachineSetupOperationActionIdV1(snapshot.actionId)) continue;
+            const projection = readProjection(state, key, operation);
+            if (!selected || compareOperations(projection, selected) < 0) selected = projection;
+        }
+        return selected;
+    };
+
+    const selectForMachineSetupRun = (state: ActionOperationStoreSnapshot, query: ActionOperationMachineSetupRunQuery): ActionOperationProjection | null => {
+        if (!query.serverId || !query.accountId || !query.machineId || !query.runId) return null;
+        let selected: ActionOperationProjection | null = null;
+        for (const [key, operation] of state.operationsByKey) {
+            const { snapshot } = operation;
+            const domain = snapshot.domainRef;
+            if (!areServerProfileIdentifiersEquivalent(operation.serverId, query.serverId)
+                || snapshot.scope.accountId !== query.accountId || snapshot.scope.machineId !== query.machineId
+                || snapshot.originRunId !== query.runId || domain?.kind !== 'machineSetup'
+                || domain.machineId !== query.machineId
+                || !areServerProfileIdentifiersEquivalent(domain.serverId, query.serverId)) continue;
+            const projection = readProjection(state, key, operation);
+            if (!selected || compareOperations(projection, selected) < 0) selected = projection;
+        }
+        return selected;
+    };
+
     const selectProjectOperation = (
         state: ActionOperationStoreSnapshot,
         query: ActionOperationProjectWorkspaceQuery,
         matches: (snapshot: ActionOperationSnapshotV1) => boolean,
+        compare = compareOperations,
     ): ActionOperationProjection | null => {
         const serverId = normalizeActionOperationServerId(query.workspace.serverId);
-        const rootPath = normalizeWorkspaceRootPathV1(query.workspace.rootPath);
-        if (!serverId || !query.accountId || !rootPath) return null;
-        selectAll(state);
+        if (!serverId || !query.accountId) return null;
+        const workspaceKey = projectOperationWorkspaceKey({ ...query.workspace, serverId });
+        if (!workspaceKey) return null;
         let selected: ActionOperationProjection | null = null;
         for (const [key, operation] of state.operationsByKey) {
             const snapshot = operation.snapshot;
-            const attachment = snapshot.domainRef;
-            if (operation.serverId !== serverId || snapshot.scope.accountId !== query.accountId || attachment?.kind !== 'projectCommand') continue;
-            const source = attachment.sourceWorkspace;
-            if (!source || source.serverId !== serverId || source.machineId !== query.workspace.machineId
-                || source.workspaceId !== query.workspace.workspaceId || normalizeWorkspaceRootPathV1(source.rootPath) !== rootPath
-                || !matches(snapshot)) continue;
+            if (operation.serverId !== serverId || !matches(snapshot)) continue;
+            const source = readProjectOperationWorkspace(operation, query.accountId);
+            if (!source || projectOperationWorkspaceKey(source) !== workspaceKey) continue;
             // Activity dismissal affects Activity, not the checkout's last/current run.
+            const projection = readProjection(state, key, operation);
+            const order = selected ? compare(projection, selected) : -1;
+            if (!selected || order < 0 || (order === 0 && key < actionOperationAddressKey({ serverId: selected.serverId, operationId: selected.snapshot.operationId }))) selected = projection;
+        }
+        return selected;
+    };
+
+    const selectForProjectOpen = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectSourceQuery): ActionOperationProjection | null => {
+        const serverId = normalizeActionOperationServerId(query.serverId);
+        if (!serverId || !query.accountId || !query.machineId || !query.sourceId) return null;
+        let selected: ActionOperationProjection | null = null;
+        for (const [key, operation] of state.operationsByKey) {
+            const { snapshot } = operation;
+            if (operation.serverId !== serverId || snapshot.scope.accountId !== query.accountId
+                || snapshot.scope.machineId !== query.machineId || snapshot.actionId !== 'projects.open'
+                || (query.requestId !== undefined && snapshot.requestId !== query.requestId)) continue;
+            // Native Open on an adopted folder has no Source reference. Its admitted request still identifies it.
+            const matchesSource = snapshot.domainRef?.kind === 'projectOpen' && snapshot.domainRef.sourceId === query.sourceId;
+            if (!matchesSource && (query.requestId === undefined || snapshot.domainRef !== undefined)) continue;
             const projection = readProjection(state, key, operation);
             const order = selected ? compareOperations(projection, selected) : -1;
             if (!selected || order < 0 || (order === 0 && key < actionOperationAddressKey({ serverId: selected.serverId, operationId: selected.snapshot.operationId }))) selected = projection;
@@ -259,68 +496,82 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
                 && isSameInputOptionValue(attachment.script.source, query.selection.source);
     });
 
+    const selectLatestProjectScript = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => selectProjectOperation(state, query, snapshot => (
+        snapshot.actionId === 'projects.script.run' && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.script !== undefined
+    ), (a, b) => b.snapshot.createdAt - a.snapshot.createdAt);
+
     const selectForProjectSetup = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => selectProjectOperation(state, query, snapshot => (
         snapshot.actionId === 'projects.prepare' && snapshot.domainRef?.kind === 'projectCommand'
         && snapshot.domainRef.purpose === 'setup' && snapshot.domainRef.script === undefined
     ));
 
     /** The setup review this checkout is waiting on, whichever standalone preparation or Script run holds it. */
-    const selectHeldProjectSetupReview = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => selectProjectOperation(state, query, snapshot => (
-        !isActionOperationTerminal(snapshot.state) && snapshot.setupReview !== undefined
-    ));
+    const selectHeldProjectSetupReview = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) =>
+        selectProjectOperation(state, query, isProjectSetupReviewHeld);
+
+    const selectHeldProjectSetupReviews = (state: ActionOperationStoreSnapshot, accountId: string, workspaces: readonly WorkspaceAddressV1[]) => {
+        if (!accountId || workspaces.length === 0) return EMPTY_OPERATIONS;
+        const workspaceKeys = new Set(workspaces.map(projectOperationWorkspaceKey).filter(key => key !== null));
+        const reviews: ActionOperationProjection[] = [];
+        for (const [key, operation] of state.operationsByKey) {
+            if (!isProjectSetupReviewHeld(operation.snapshot)) continue;
+            const source = readProjectOperationWorkspace(operation, accountId);
+            const workspaceKey = source && projectOperationWorkspaceKey(source);
+            if (workspaceKey && workspaceKeys.has(workspaceKey)) reviews.push(readProjection(state, key, operation));
+        }
+        return reviews.sort(compareOperations);
+    };
 
     const selectForProjectServices = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectServicesQuery) => {
         const serverId = normalizeActionOperationServerId(query.serverId);
         if (!serverId || !query.accountId) return EMPTY_OPERATIONS;
         const key = JSON.stringify([serverId, query.accountId, query.machineId, query.refId]);
-        const services = new Map<string, ActionOperationProjection>();
-        for (const operation of selectAll(state)) {
-            const { snapshot } = operation;
-            const domain = snapshot.domainRef;
-            if (operation.serverId !== serverId || snapshot.scope.accountId !== query.accountId
-                || (snapshot.actionId !== 'projects.service.relocate' && snapshot.actionId !== 'localServices.launcher.start')
-                || (snapshot.actionId === 'projects.service.relocate' && snapshot.scope.machineId !== query.machineId)
-                || domain?.kind !== 'projectService' || domain.declaration.selection.kind !== 'manifest') continue;
-            const sourceMatches = domain.sourceWorkspace
-                ? areServerProfileIdentifiersEquivalent(domain.sourceWorkspace.serverId, serverId) && domain.sourceWorkspace.refId === query.refId
-                : areServerProfileIdentifiersEquivalent(domain.workspace.serverId, serverId) && domain.workspace.machineId === query.machineId
-                    && domain.workspace.workspaceId === query.refId;
-            if (!sourceMatches) continue;
-            const name = domain.declaration.selection.name;
-            const selected = services.get(name);
-            if (!selected || compareProjectServiceActionOperations(operation, selected) < 0) services.set(name, operation);
-        }
-        const next = [...services.values()];
-        const previous = serviceCache.get(key) ?? EMPTY_OPERATIONS;
-        const result = hasSameItems(previous, next) ? previous : Object.freeze(next);
-        serviceCache.set(key, result);
-        return result;
+        return serviceCache.read(state, key, () => {
+            const services = new Map<string, ActionOperationProjection>();
+            for (const operation of selectAll(state)) {
+                const { snapshot } = operation;
+                const domain = snapshot.domainRef;
+                if (operation.serverId !== serverId || snapshot.scope.accountId !== query.accountId
+                    || (snapshot.actionId !== 'projects.service.relocate' && snapshot.actionId !== 'localServices.launcher.start')
+                    || (snapshot.actionId === 'projects.service.relocate' && snapshot.scope.machineId !== query.machineId)
+                    || domain?.kind !== 'projectService' || domain.declaration.selection.kind !== 'manifest') continue;
+                const sourceMatches = domain.sourceWorkspace
+                    ? areServerProfileIdentifiersEquivalent(domain.sourceWorkspace.serverId, serverId) && domain.sourceWorkspace.refId === query.refId
+                    : areServerProfileIdentifiersEquivalent(domain.workspace.serverId, serverId) && domain.workspace.machineId === query.machineId
+                        && domain.workspace.workspaceId === query.refId;
+                if (!sourceMatches) continue;
+                const name = domain.declaration.selection.name;
+                const selected = services.get(name);
+                if (!selected || compareProjectServiceActionOperations(operation, selected) < 0) services.set(name, operation);
+            }
+            return [...services.values()];
+        });
     };
 
     const selectForManagedMachine = (state: ActionOperationStoreSnapshot, query: ActionOperationManagedMachineQuery) => {
-        const serverId = normalizeActionOperationServerId(query.serverId);
-        if (!serverId || !query.accountId || !query.machineId || !query.managedId) return null;
-        selectAll(state);
-        let selected: ActionOperationProjection | null = null;
-        for (const [key, operation] of state.operationsByKey) {
-            const snapshot = operation.snapshot;
-            if (operation.serverId !== serverId || snapshot.scope.accountId !== query.accountId) continue;
-            const attachment = snapshot.domainRef;
-            const isCreation = snapshot.actionId === 'machines.managed.acquire' || snapshot.actionId === 'machines.managed.bootstrap.retry';
-            const managed = snapshot.scope.machineId === query.machineId && attachment?.kind === 'managedMachine'
-                && attachment.id === query.managedId;
-            const setupScope = snapshot.actionId === 'machines.environment.apply' && snapshot.scope.machineId === query.enrolledMachineId
-                || isCreation && snapshot.scope.machineId === query.machineId;
-            const setup = Boolean(query.homeId && query.enrolledMachineId) && setupScope && attachment?.kind === 'machineEnvironment'
-                && attachment.serverId === query.homeId && attachment.machineId === query.enrolledMachineId && attachment.managedId === query.managedId;
-            if (!managed && !setup) continue;
-            // An explicit resource detail retains its observed operation after Activity dismissal.
-            if (!selected || snapshot.createdAt > selected.snapshot.createdAt
-                || snapshot.createdAt === selected.snapshot.createdAt && snapshot.operationId < selected.snapshot.operationId) {
-                selected = readProjection(state, key, operation);
+        let winner: QualifiedActionOperation | undefined;
+        let winnerKey = '';
+        const machine = query.managedMachine;
+        const incompleteMachine = machine && isManagedMachineBootstrapIncomplete(machine) ? machine : null;
+        for (const receiptKey of managedMachineReceiptKeys(query)) {
+            for (const key of state.managedMachineReceiptIndex.get(receiptKey) ?? []) {
+                const operation = state.operationsByKey.get(key);
+                if (!operation) continue;
+                const { snapshot } = operation;
+                if (incompleteMachine) {
+                    if (snapshot.domainRef?.kind === 'managedMachine' && !managedMachineOperationMatchesResource(incompleteMachine, snapshot)) continue;
+                    // Retention waiting for idle stays in Activity while the creation receipt owns bootstrap recovery.
+                    if (snapshot.state === 'running' && isManagedMachineRetentionWaitOperation(snapshot)) continue;
+                }
+                if (!winner || snapshot.createdAt > winner.snapshot.createdAt
+                    || snapshot.createdAt === winner.snapshot.createdAt && snapshot.operationId < winner.snapshot.operationId) {
+                    winner = operation;
+                    winnerKey = key;
+                }
             }
         }
-        return selected;
+        // Explicit resource detail retains its observed operation after Activity dismissal.
+        return winner ? readProjection(state, winnerKey, winner) : null;
     };
 
     const selectSnapshotByRequestId = (
@@ -353,22 +604,29 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         const normalizedServerId = normalizeActionOperationServerId(address.serverId);
         if (!normalizedServerId || address.accountId === null || address.accountId === '') return EMPTY_OPERATIONS;
         const cacheKey = actionOperationSessionAddressKey({ ...address, serverId: normalizedServerId });
-        const operations = selectAll(state).filter((operation) => (
-            operation.serverId === normalizedServerId && operation.snapshot.scope.sessionId === address.sessionId
+        return sessionCache.read(state, cacheKey, () => selectAll(state).filter((operation) => (
+            operation.serverId === normalizedServerId && (operation.snapshot.scope.sessionId === address.sessionId
+                || operation.snapshot.domainRef?.kind === 'spawnAttempt'
+                    && operation.snapshot.domainRef.destinationSessionId === address.sessionId)
             && (address.accountId === undefined || operation.snapshot.scope.accountId === address.accountId)
-        ));
-        const cached = sessionCache.get(cacheKey) ?? EMPTY_OPERATIONS;
-        const stable = operations.length === 0
-            ? EMPTY_OPERATIONS
-            : hasSameItems(cached, operations) ? cached : Object.freeze(operations);
-        sessionCache.set(cacheKey, stable);
-        return stable;
+        )));
     };
 
     const selectInbox = (state: ActionOperationStoreSnapshot): readonly InboxActionOperationEntry[] => {
+        if (state === previousInboxState) return previousInbox;
+        // selectAll orders settled operations newest first, so a work item's first failure is its latest attempt.
+        const failuresByWorkItem = new Map<string, ActionOperationProjection[]>();
         const next = selectAll(state).flatMap((operation): readonly InboxActionOperationEntry[] => {
             if (operation.snapshot.state === 'failed' && isUnseen(state, operation)) {
-                return [{ operation, reason: 'failed' }];
+                const key = readActionOperationWorkItemKey(operation);
+                const attempts = failuresByWorkItem.get(key);
+                if (attempts) {
+                    attempts.push(operation);
+                    return [];
+                }
+                const first = [operation];
+                failuresByWorkItem.set(key, first);
+                return [{ operation, reason: 'failed', attempts: first }];
             }
             if (
                 operation.snapshot.state === 'succeeded'
@@ -376,6 +634,10 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             ) {
                 return [{ operation, reason: 'setup_needs_attention' }];
             }
+            if (!isActionOperationTerminal(operation.snapshot.state) && isActionOperationReviewHeld(operation.snapshot)) {
+                return [{ operation, reason: 'review_required' }];
+            }
+            if (readActionOperationTaskQuestion(operation.snapshot)) return [{ operation, reason: 'attendance_required' }];
             if (
                 (operation.snapshot.state === 'accepted' || operation.snapshot.state === 'running')
                 && operation.isUnavailableProjection
@@ -384,6 +646,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             }
             return [];
         });
+        previousInboxState = state;
         if (next.length === 0) {
             previousInbox = EMPTY_INBOX_OPERATIONS;
             return previousInbox;
@@ -392,19 +655,26 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             previousInbox.length === next.length
             && previousInbox.every((entry, index) => (
                 entry.operation === next[index]?.operation && entry.reason === next[index]?.reason
+                && hasSameItems(entry.attempts ?? EMPTY_OPERATIONS, next[index]?.attempts ?? EMPTY_OPERATIONS)
             ))
         ) return previousInbox;
         previousInbox = Object.freeze(next.map((entry) => Object.freeze(entry)));
         return previousInbox;
     };
 
-    const selectHasUnseenTerminal = (state: ActionOperationStoreSnapshot) => selectAll(state).some((operation) => isUnseen(state, operation));
-    const selectHasAttention = (state: ActionOperationStoreSnapshot) => (
-        selectActive(state).length > 0
-        || selectHasUnseenTerminal(state)
-        || selectAll(state).some((operation) => operation.followUpAttention !== null)
-    );
+    const selectFailedAttempts = (state: ActionOperationStoreSnapshot, address: ActionOperationAddress): readonly ActionOperationProjection[] => {
+        if (state.operationsByKey.size === 0) {
+            attemptsCache.clear();
+            return EMPTY_OPERATIONS;
+        }
+        const addressed = selectById(state, address);
+        if (!addressed || addressed.snapshot.state !== 'failed') return EMPTY_OPERATIONS;
+        const workItem = readActionOperationWorkItemKey(addressed);
+        return attemptsCache.read(state, workItem, () => selectAll(state).filter(operation => operation.snapshot.state === 'failed'
+            && readActionOperationWorkItemKey(operation) === workItem));
+    };
 
+    const selectHasUnseenTerminal = (state: ActionOperationStoreSnapshot) => selectAll(state).some((operation) => isUnseen(state, operation));
     const selectActivitySummary = (state: ActionOperationStoreSnapshot): ActionOperationActivitySummary => {
         if (state === previousActivitySummaryState) return previousActivitySummary;
         let activeCount = 0;
@@ -412,14 +682,10 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         for (const [key, operation] of state.operationsByKey) {
             if (!shouldIncludeOperation(state, key, operation)) continue;
             const snapshot = operation.snapshot;
-            if (!isActionOperationTerminal(snapshot.state)) {
-                hasAttention = true;
-                if (readOperationObservation(state, key, operation) === 'available') activeCount += 1;
-                continue;
-            }
-            if (isUnseen(state, operation) || readFollowUpAttention(state, operation) !== null) {
-                hasAttention = true;
-            }
+            const observation = readOperationObservation(state, key, operation);
+            const section = classifyActionOperationSection(snapshot, observation, readFollowUpAttention(state, operation));
+            if (section === 'inProgress' && observation === 'available') activeCount += 1;
+            if (section !== 'recent' || isUnseen(state, operation)) hasAttention = true;
         }
         previousActivitySummaryState = state;
         if (
@@ -434,17 +700,22 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
     const selectInboxSummary = (state: ActionOperationStoreSnapshot): InboxActionOperationSummary => {
         if (state === previousInboxSummaryState) return previousInboxSummary;
         let count = 0;
+        const failedWorkItems = new Set<string>();
         for (const [key, operation] of state.operationsByKey) {
             if (!shouldIncludeOperation(state, key, operation)) continue;
             const snapshot = operation.snapshot;
-            if (
-                (snapshot.state === 'failed' && isUnseen(state, operation))
-                || (snapshot.state === 'succeeded' && readFollowUpAttention(state, operation) !== null)
+            if (snapshot.state === 'failed' && isUnseen(state, operation)) {
+                failedWorkItems.add(readActionOperationWorkItemKey(operation));
+            } else if (
+                (snapshot.state === 'succeeded' && readFollowUpAttention(state, operation) !== null)
+                || (!isActionOperationTerminal(snapshot.state) && isActionOperationReviewHeld(snapshot))
+                || readActionOperationTaskQuestion(snapshot) !== null
                 || (!isActionOperationTerminal(snapshot.state) && state.unavailableOperationKeys.has(key))
             ) {
                 count += 1;
             }
         }
+        count += failedWorkItems.size;
         previousInboxSummaryState = state;
         if (previousInboxSummary.count !== count) {
             previousInboxSummary = Object.freeze({ count, hasAttention: count > 0 });
@@ -457,17 +728,25 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         selectById,
         selectSnapshotByRequestId,
         selectActive,
+        selectMachineReboots,
+        selectDeploymentTargetLinks,
         selectForSession,
         selectForProjectScript,
+        selectLatestProjectScript,
         selectForProjectSetup,
+        selectForProjectOpen,
         selectHeldProjectSetupReview,
+        selectHeldProjectSetupReviews,
         selectForManagedMachine,
+        selectForMachineSetup,
+        selectForMachineSetupRun,
         selectForProjectServices,
         selectInbox,
         selectActivitySummary,
         selectInboxSummary,
+        selectFailedAttempts,
         selectHasUnseenTerminal,
-        selectHasAttention,
+        selectHasAttention: state => selectActivitySummary(state).hasAttention,
     };
 }
 

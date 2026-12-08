@@ -4,9 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderTestkitScreen, standardCleanup } from '@/dev/testkit';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { installAccountCommonModuleMocks } from './accountTestHelpers';
-import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { AuthEntryProjectionV1Schema, type AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
+
+type AuthEntryHttpReply = Readonly<{ status: 200; body: AuthEntryProjectionV1 }>
+    | Readonly<{ status: 404 | 503 }>;
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -14,14 +22,9 @@ const shared = vi.hoisted(() => ({
     canOpenURL: vi.fn(async () => true),
     openURL: vi.fn(async () => true),
     pendingConnectAtRequest: null as Awaited<ReturnType<typeof TokenStorage.getPendingExternalConnect>>,
-    authEntryResult: { current: { kind: 'unsupported' } as any },
-    fetchHomeAuthEntry: vi.fn(async (_request?: Readonly<{ signal?: AbortSignal | null }>) => shared.authEntryResult.current),
-    featuresSnapshot: {
-        current: {
-            status: 'ready' as const,
-            features: { capabilities: { auth: { providers: {} } } },
-        } as any,
-    },
+    authEntryReply: { current: { status: 404 } as AuthEntryHttpReply },
+    readAuthEntryReply: vi.fn(async (_request?: Readonly<{ signal?: AbortSignal | null }>): Promise<AuthEntryHttpReply> => shared.authEntryReply.current),
+    featuresResponse: { current: null as ReturnType<typeof createRootLayoutFeaturesResponse> | null },
     routerPush: vi.fn(),
     connectFailure: false,
 }));
@@ -53,6 +56,9 @@ installAccountCommonModuleMocks({
     },
 });
 
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+
 vi.mock('expo-image', () => ({
     Image: 'Image',
 }));
@@ -81,42 +87,37 @@ function inlineActionProps(node: React.ReactNode) {
 
 const { Item } = await import('@/components/ui/lists/Item');
 await import('@/sync/syncEngine');
-const { ProviderIdentityItems } = await import('./ProviderIdentityItems');
+const { ProviderIdentityItems, resetProviderCatalogForTests } = await import('./ProviderIdentityItems');
 const { storage } = await import('@/sync/domains/state/storageStore');
-const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { resetServerFeaturesClientForTests, getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+const accountId = 'identity-test-account';
+const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
 
-describe('ProviderIdentityItems', () => {
-    const initialStorageState = storage.getState();
-
-    beforeEach(async () => {
-        mountedScreen = undefined;
-        shared.canOpenURL.mockClear();
-        shared.openURL.mockClear();
-        shared.routerPush.mockClear();
-        shared.fetchHomeAuthEntry.mockReset();
-        shared.fetchHomeAuthEntry.mockImplementation(async () => shared.authEntryResult.current);
-        shared.authEntryResult.current = { kind: 'unsupported' };
-        shared.featuresSnapshot.current = { status: 'ready', features: createRootLayoutFeaturesResponse() };
-        shared.connectFailure = false;
-        shared.pendingConnectAtRequest = null;
-        setRuntimeFetch(async (input, init) => {
-            const path = new URL(String(input)).pathname;
-            if (path === '/health') return Response.json({ status: 'ok' });
-            if (path === '/v1/auth/ping') return Response.json({});
+function restoreHome(serverUrl: string, additionalRequestOrigins: readonly string[] = []) {
+    return restoreServerAccountForTest({
+        serverUrl,
+        credentials,
+        additionalRequestOrigins,
+        request: async (input, init) => {
+            const url = new URL(String(input));
+            const path = url.pathname;
+            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/auth/entry') {
-                const result = await shared.fetchHomeAuthEntry({ signal: init?.signal });
-                return result.kind === 'ready'
-                    ? Response.json(result.projection)
-                    : Response.json({}, { status: result.kind === 'unsupported' ? 404 : 503 });
+                const result = await shared.readAuthEntryReply({ signal: init?.signal });
+                return result.status === 200
+                    ? Response.json(AuthEntryProjectionV1Schema.parse(result.body))
+                    : Response.json({}, { status: result.status });
             }
-            if (path === '/v1/features') return Response.json(FeaturesResponseSchema.parse(shared.featuresSnapshot.current.features));
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                return Response.json(FeaturesResponseSchema.parse(shared.featuresResponse.current));
+            }
             if (path.startsWith('/v1/connect/external/')) {
                 shared.pendingConnectAtRequest = await TokenStorage.getPendingExternalConnect();
-                // Current connect route failures use the global server error projection,
-                // not a provider-specific code manufactured by an internal catalog mock.
+                // Current connect route failures use the global server error projection.
                 if (shared.connectFailure) return Response.json({
                     error: 'Internal Server Error',
                     message: 'An unexpected error occurred',
@@ -124,23 +125,40 @@ describe('ProviderIdentityItems', () => {
                 }, { status: 500 });
                 return Response.json({ url: path.includes('/github/') ? 'javascript:alert(1)' : 'https://auth.example.test/connect' });
             }
-            throw new Error(`Unexpected identity test request: ${path}`);
-        });
-        await upsertAndActivateServer({ serverUrl: 'https://home-a.example.test', scope: 'tab' });
+            return createEmptyAccountBootstrapHttpResponse(path + url.search, init);
+        },
+    });
+}
+
+describe('ProviderIdentityItems', () => {
+    const initialStorageState = storage.getState();
+    const connections: Awaited<ReturnType<typeof restoreHome>>[] = [];
+
+    beforeEach(async () => {
+        mountedScreen = undefined;
+        resetProviderCatalogForTests();
+        shared.canOpenURL.mockClear();
+        shared.openURL.mockClear();
+        shared.routerPush.mockClear();
+        shared.readAuthEntryReply.mockReset();
+        shared.readAuthEntryReply.mockImplementation(async () => shared.authEntryReply.current);
+        shared.authEntryReply.current = { status: 404 };
+        shared.featuresResponse.current = createRootLayoutFeaturesResponse();
+        shared.connectFailure = false;
+        shared.pendingConnectAtRequest = null;
         resetServerFeaturesClientForTests();
-        storage.setState({ profile: profileDefaults });
+        connections.push(await restoreHome('https://home-a.example.test', ['https://home-b.example.test']));
     });
 
     afterEach(async () => {
         vi.useRealTimers();
         await standardCleanup();
-        await disconnectActiveServerConnection();
-        resetRuntimeFetch();
+        while (connections.length > 0) await connections.pop()?.dispose();
         resetServerFeaturesClientForTests();
         storage.setState(initialStorageState, true);
     });
     it('fails closed when linked-identity management metadata is absent', async () => {
-        shared.authEntryResult.current = { kind: 'ready', projection: { v: 1, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null } };
+        shared.authEntryReply.current = { status: 200, body: { v: 1, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null } };
 
         await renderScreen(
             <ProviderIdentityItems
@@ -151,7 +169,7 @@ describe('ProviderIdentityItems', () => {
                         profileUrl: null, showOnProfile: true,
                     }],
                 }}
-                credentials={{ token: 't', secret: 's' }}
+                credentials={credentials}
                 applyProfile={() => {}}
                 returnTo="/settings/account"
             />,
@@ -168,7 +186,7 @@ describe('ProviderIdentityItems', () => {
         // An exact supported older Home: it cannot host a managed identity, so
         // absent management metadata is its normal answer rather than a fact the
         // client failed to classify.
-        shared.authEntryResult.current = { kind: 'unsupported' };
+        shared.authEntryReply.current = { status: 404 };
 
         await renderScreen(
             <ProviderIdentityItems
@@ -179,7 +197,7 @@ describe('ProviderIdentityItems', () => {
                         profileUrl: null, showOnProfile: true,
                     }],
                 }}
-                credentials={{ token: 't', secret: 's' }}
+                credentials={credentials}
                 applyProfile={() => {}}
                 returnTo="/settings/account"
             />,
@@ -194,7 +212,7 @@ describe('ProviderIdentityItems', () => {
 
     it('renders disconnect and profile publication from independent server permissions', async () => {
         shared.routerPush.mockClear();
-        shared.authEntryResult.current = { kind: 'ready', projection: { v: 1, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null } };
+        shared.authEntryReply.current = { status: 200, body: { v: 1, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null } };
 
         await renderScreen(
             <ProviderIdentityItems
@@ -216,7 +234,7 @@ describe('ProviderIdentityItems', () => {
                         publishProfileReason: null,
                     }],
                 }}
-                credentials={{ token: 't', secret: 's' }}
+                credentials={credentials}
                 applyProfile={() => {}}
                 returnTo="/settings/account"
             />,
@@ -233,11 +251,11 @@ describe('ProviderIdentityItems', () => {
     });
 
     it('discards a stale provider projection after the selected Home changes', async () => {
-        let resolveHomeA: ((value: any) => void) | undefined;
-        const homeA = new Promise((resolve) => { resolveHomeA = resolve; });
-        const ready = (id: string, displayName: string) => ({
-            kind: 'ready',
-            projection: {
+        let resolveHomeA: ((value: AuthEntryHttpReply) => void) | undefined;
+        const homeA = new Promise<AuthEntryHttpReply>((resolve) => { resolveHomeA = resolve; });
+        const ready = (id: string, displayName: string): AuthEntryHttpReply => ({
+            status: 200,
+            body: {
                 v: 1,
                 state: 'ready',
                 scope: { kind: 'home' },
@@ -248,29 +266,22 @@ describe('ProviderIdentityItems', () => {
                 autoRedirect: null,
             },
         });
-        shared.fetchHomeAuthEntry.mockReset();
-        shared.fetchHomeAuthEntry.mockImplementationOnce(async () => await homeA);
-        shared.fetchHomeAuthEntry.mockResolvedValueOnce(ready('provider-b', 'Provider B'));
+        shared.readAuthEntryReply.mockReset();
+        shared.readAuthEntryReply.mockImplementationOnce(async () => await homeA);
+        shared.readAuthEntryReply.mockResolvedValueOnce(ready('provider-b', 'Provider B'));
 
         const element = (
             <ProviderIdentityItems
                 profile={profileDefaults}
-                credentials={{ token: 't', secret: 's' }}
+                credentials={credentials}
                 applyProfile={() => {}}
                 returnTo="/settings/account"
             />
         );
-        const screen = await renderScreen(element);
+        await renderScreen(element);
+        await vi.waitFor(() => expect(shared.readAuthEntryReply).toHaveBeenCalledTimes(1));
         await act(async () => {
-            await upsertAndActivateServer({ serverUrl: 'https://home-b.example.test', scope: 'tab' });
-            await screen.update(
-            <ProviderIdentityItems
-                profile={profileDefaults}
-                credentials={{ token: 't', secret: 's' }}
-                applyProfile={() => {}}
-                returnTo="/settings/account"
-            />,
-            );
+            connections.push(await restoreHome('https://home-b.example.test'));
         });
         await vi.waitFor(() => expect(itemProps().some((p) => p.title === 'Provider B')).toBe(true));
 
@@ -279,11 +290,9 @@ describe('ProviderIdentityItems', () => {
     });
 
     it('discovers an unlinked deployment OIDC provider from the supported-old-server feature payload', async () => {
-        shared.fetchHomeAuthEntry.mockImplementation(async () => shared.authEntryResult.current);
-        shared.authEntryResult.current = { kind: 'unsupported' };
-        shared.featuresSnapshot.current = {
-            status: 'ready',
-            features: createRootLayoutFeaturesResponse({
+        shared.readAuthEntryReply.mockImplementation(async () => shared.authEntryReply.current);
+        shared.authEntryReply.current = { status: 404 };
+        shared.featuresResponse.current = createRootLayoutFeaturesResponse({
                 capabilities: {
                     auth: {
                         providers: {
@@ -297,14 +306,13 @@ describe('ProviderIdentityItems', () => {
                         },
                     },
                 },
-            }),
-        };
+        });
 
         await getServerFeaturesSnapshot({ force: true });
         await renderScreen(
             <ProviderIdentityItems
                 profile={profileDefaults}
-                credentials={{ token: 't', secret: 's' }}
+                credentials={credentials}
                 applyProfile={() => {}}
                 returnTo="/settings/account"
             />,
@@ -319,10 +327,10 @@ describe('ProviderIdentityItems', () => {
     });
 
     it('keeps the canonical first presentation and connect action when later rows share a method', async () => {
-        shared.fetchHomeAuthEntry.mockImplementation(async () => shared.authEntryResult.current);
-        shared.authEntryResult.current = {
-            kind: 'ready',
-            projection: {
+        shared.readAuthEntryReply.mockImplementation(async () => shared.authEntryReply.current);
+        shared.authEntryReply.current = {
+            status: 200,
+            body: {
                 v: 1,
                 state: 'ready',
                 scope: { kind: 'home' },
@@ -351,7 +359,7 @@ describe('ProviderIdentityItems', () => {
         await renderScreen(
             <ProviderIdentityItems
                 profile={profileDefaults}
-                credentials={{ token: 't', secret: 's' }}
+                credentials={credentials}
                 applyProfile={() => {}}
                 returnTo="/settings/account"
             />,
@@ -367,9 +375,9 @@ describe('ProviderIdentityItems', () => {
     });
 
     it('keeps a linked provider visible when it is absent from the current catalog', async () => {
-        shared.authEntryResult.current = {
-            kind: 'ready',
-            projection: {
+        shared.authEntryReply.current = {
+            status: 200,
+            body: {
                 v: 1,
                 state: 'ready',
                 scope: { kind: 'home' },
@@ -391,7 +399,7 @@ describe('ProviderIdentityItems', () => {
                         showOnProfile: false,
                     }],
                 }}
-                credentials={{ token: 't', secret: 's' }}
+                credentials={credentials}
                 applyProfile={() => {}}
                 returnTo="/settings/account"
             />,
@@ -403,9 +411,9 @@ describe('ProviderIdentityItems', () => {
     });
 
     it('presents provider failures through localized identity copy without exposing raw text', async () => {
-        shared.authEntryResult.current = {
-            kind: 'ready',
-            projection: {
+        shared.authEntryReply.current = {
+            status: 200,
+            body: {
                 v: 1,
                 state: 'ready',
                 scope: { kind: 'home' },
@@ -427,7 +435,7 @@ describe('ProviderIdentityItems', () => {
         await renderScreen(
             <ProviderIdentityItems
                 profile={profileDefaults}
-                credentials={{ token: 't', secret: 's' }}
+                credentials={credentials}
                 applyProfile={() => {}}
                 returnTo="/settings/account"
             />,
@@ -467,7 +475,7 @@ describe('ProviderIdentityItems', () => {
     });
 
     it('clears pending connect state and blocks unsafe connect URLs', async () => {
-        shared.authEntryResult.current = { kind: 'unsupported' };
+        shared.authEntryReply.current = { status: 404 };
         shared.canOpenURL.mockClear();
         shared.openURL.mockClear();
 
@@ -479,7 +487,7 @@ describe('ProviderIdentityItems', () => {
         await renderScreen(
             <ProviderIdentityItems
                 profile={profileDefaults}
-                credentials={{ token: 't', secret: 's' }}
+                credentials={credentials}
                 applyProfile={() => {}}
                 returnTo="/settings/account"
             />,

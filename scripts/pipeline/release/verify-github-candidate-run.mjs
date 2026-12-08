@@ -6,10 +6,13 @@ import { appendFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
+import { resolvePublicReleaseSourceRef } from './lib/public-release-rings.mjs';
+
 const CHANNEL_BRANCHES = Object.freeze({
   dev: 'dev',
   preview: 'preview',
   stable: 'main',
+  alpha: resolvePublicReleaseSourceRef('alpha'),
 });
 
 /** @param {unknown} value */
@@ -170,7 +173,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (!expectedWorkflowPath) throw new Error('[release] --expected-workflow-path is required');
   if (!/^[a-f0-9]{40}$/.test(expectedHeadSha)) throw new Error('[release] --expected-head-sha must be a full commit ID');
   if (!Object.hasOwn(CHANNEL_BRANCHES, channel)) {
-    throw new Error('[release] --channel must be dev, preview, or stable');
+    throw new Error('[release] --channel must be dev, preview, stable, or alpha');
   }
   if (!artifactName) throw new Error('[release] --artifact-name is required');
   if (!token) throw new Error('[release] GITHUB_TOKEN is required for candidate provenance admission');

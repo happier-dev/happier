@@ -1,8 +1,11 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
-import { HOME_LOGIN_APPROVAL_DECISION_HTTP_PATH_V1 } from "@happier-dev/protocol";
+import { HOME_LOGIN_APPROVAL_DECISION_HTTP_PATH_V1, HOME_LOGIN_APPROVALS_HTTP_PATH_V1, encodeBase64 } from "@happier-dev/protocol";
 
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
@@ -14,6 +17,7 @@ import { enableAuthentication } from "../../utils/enableAuthentication";
 import { enableErrorHandlers } from "../../utils/enableErrorHandlers";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
@@ -30,7 +34,7 @@ function createTestApp() {
 const APPROVAL_ENV = { HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: "1" } as const;
 
 const baseRowFacts = {
-    requesterBoxPublicKeyBase64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    requesterBoxPublicKeyBase64: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(5))).publicKey),
     approvalBindingProof: "approval-binding-proof-1",
     issuerServerIdentityId: "srv_issuer",
     issuerSubjectId: "issuer-subject-1",
@@ -106,6 +110,26 @@ describe("Home login approval (gate + routes) (integration)", () => {
     });
 
     describe("HomeApprovalGate policy and pending lifecycle", () => {
+        it("publishes one content-free Account wake per actual approval transition, never for unchanged evaluation or a denied decision", async () => {
+            const account = await ensurePrimaryAccount();
+            const gate = createHomeApprovalGate(APPROVAL_ENV);
+            const before = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
+            const created = await gate.evaluate({ accountId: account.id, ...baseRowFacts });
+            if (created.kind !== 'approval_required') throw new Error('Expected pending approval');
+            const publication = await db.accountChange.findFirst({ where: { accountId: account.id, kind: 'account', entityId: HOME_LOGIN_APPROVALS_HTTP_PATH_V1 } });
+            expect(publication).toMatchObject({ cursor: before.seq + 1, hint: null });
+            await gate.evaluate({ accountId: account.id, ...baseRowFacts });
+            expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(before.seq + 1);
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const app = createTestApp();
+            authRoutes(app);
+            await app.ready();
+            const decide = () => app.inject({ method: 'POST', url: `/v1/auth/home-login/approvals/${created.request.approvalId}/decision`, headers: { authorization: `Bearer ${token}` }, payload: { decision: 'approve' } });
+            expect((await decide()).json()).toEqual({ status: 'approved' });
+            expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(before.seq + 2);
+            expect((await decide()).json()).toEqual({ status: 'already_decided' });
+            expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(before.seq + 2);
+        });
         it("allows redemption immediately when the Home-local approval policy is disabled", async () => {
             const account = await ensurePrimaryAccount();
             const gate = createHomeApprovalGate({});
@@ -338,7 +362,7 @@ describe("Home login approval (gate + routes) (integration)", () => {
                     select: { id: true },
                 });
                 const pending = await createAssertionRow();
-                const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+                const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
                 const app = createTestApp();
                 let suspendAfterAdmission = true;
                 // Pause at the real HTTP lifecycle boundary after the registered
@@ -386,7 +410,7 @@ describe("Home login approval (gate + routes) (integration)", () => {
                     authority: "home_administration",
                 }))).resolves.toEqual({ status: "applied" });
                 expect(await auth.verifyToken(token)).toBeNull();
-                const freshToken = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+                const freshToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
                 const fresh = await app.inject({
                     method: "POST",
                     url: `/v1/auth/home-login/approvals/${pending.id}/decision`,
@@ -402,10 +426,10 @@ describe("Home login approval (gate + routes) (integration)", () => {
             const account = await ensurePrimaryAccount();
             const pending = await createAssertionRow();
             const [accountToken, terminalToken, directoryToken, pat] = await Promise.all([
-                auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" }),
-                auth.createToken(account.id, { session: "approval-terminal" }, { kind: "terminal", authority: "account_automation" }),
-                auth.createToken(account.id, undefined, { kind: "account_directory", authority: "present_user" }),
-                auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: "approval PAT" }),
+                auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
+                auth.createToken(account.id, { session: "approval-terminal" }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" }),
+                auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" }),
+                auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "approval PAT") }),
             ]);
 
             const app = createTestApp();
@@ -452,17 +476,24 @@ describe("Home login approval (gate + routes) (integration)", () => {
             const otherAccount = await db.account.create({ data: { publicKey: "pk-list-other" }, select: { id: true } });
             await createAssertionRow({ accountId: otherAccount.id });
 
-            const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const app = createTestApp();
             authRoutes(app);
             await app.ready();
 
+            let projectedColumns = 0;
+            const stop = observeSqliteRequests({ after: ({ model, action }, rows) => {
+                if (model === "AuthPairingSession" && action === "findMany" && Array.isArray(rows)) {
+                    projectedColumns = Object.keys(rows[0] ?? {}).length;
+                }
+            } });
             const res = await app.inject({
                 method: "GET",
                 url: "/v1/auth/home-login/approvals",
                 headers: { authorization: `Bearer ${token}` },
-            });
+            }).finally(stop);
             expect(res.statusCode).toBe(200);
+            expect(projectedColumns).toBe(7);
             const body = res.json();
             expect(body).toEqual([
                 {
@@ -489,7 +520,7 @@ describe("Home login approval (gate + routes) (integration)", () => {
             const approveRow = await createAssertionRow();
             const rejectRow = await createAssertionRow({ requestedDeviceLabel: null });
 
-            const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const app = createTestApp();
             authRoutes(app);
             await app.ready();
@@ -541,7 +572,7 @@ describe("Home login approval (gate + routes) (integration)", () => {
         it("allows only one winner when conflicting decisions race", async () => {
             const account = await ensurePrimaryAccount();
             const row = await createAssertionRow();
-            const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const app = createTestApp();
             authRoutes(app);
             await app.ready();
@@ -570,7 +601,7 @@ describe("Home login approval (gate + routes) (integration)", () => {
             const otherAccount = await db.account.create({ data: { publicKey: "pk-decide-other" }, select: { id: true } });
             const foreign = await createAssertionRow({ accountId: otherAccount.id });
 
-            const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const app = createTestApp();
             authRoutes(app);
             await app.ready();
@@ -595,7 +626,7 @@ describe("Home login approval (gate + routes) (integration)", () => {
         it("fails closed on malformed decision bodies and unknown approval ids", async () => {
             const account = await ensurePrimaryAccount();
             await createAssertionRow();
-            const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const app = createTestApp();
             authRoutes(app);
             await app.ready();

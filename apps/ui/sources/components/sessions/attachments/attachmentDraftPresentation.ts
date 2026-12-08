@@ -1,0 +1,57 @@
+import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
+import { projectAgentInputAttachmentRowItem, type AgentInputAttachment, type AgentInputAttachmentsRowItem, type AgentInputPastedTextAttachment } from '@/components/sessions/agentInput/agentInputContracts';
+import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { t } from '@/text';
+import type { AttachmentDraft } from './attachmentDraftModel';
+
+export function resolveAttachmentSourceName(source: AttachmentUploadSource): string {
+    return source.kind === 'web' ? source.file.name : source.name;
+}
+
+export function resolveAttachmentImagePresentation(source: AttachmentUploadSource) {
+    if (source.kind === 'folder') return null;
+    const viewer = resolveFileViewerKind(source.kind === 'web'
+        ? { path: source.file.name, mimeType: source.file.type }
+        : { path: source.name, mimeType: source.mimeType, ...(source.kind === 'memory' ? { head: source.bytes } : {}) });
+    return viewer.kind === 'image' || viewer.kind === 'svg' ? viewer : null;
+}
+
+/** Tray and offscreen numbering consume the same source-to-row presentation. */
+export function projectAttachmentDraftToAgentInputAttachment(draft: AttachmentDraft, options: Readonly<{
+    webPreviewUri?: string;
+    onRemove?: () => void;
+    stageEdit?: AgentInputAttachment['stageEdit'];
+    preparePastedTextEdit?: AgentInputPastedTextAttachment['prepareEdit'];
+}> = {}): AgentInputAttachment {
+    const source = draft.source;
+    const image = resolveAttachmentImagePresentation(source);
+    const uri = image ? source.kind === 'native' ? source.uri
+        : source.kind === 'memory' ? source.previewUri : options.webPreviewUri : null;
+    const name = resolveAttachmentSourceName(source);
+    const pastedTextNumber = (source.kind === 'web' || source.kind === 'memory') ? source.pastedTextNumber : undefined;
+    const pastedText = pastedTextNumber === undefined || (source.kind !== 'web' && source.kind !== 'memory') ? null : {
+            name, number: pastedTextNumber, bytes: source.kind === 'web' ? source.file.size : source.bytes.byteLength,
+            prepareEdit: options.preparePastedTextEdit,
+            readText: async () => {
+                if (draft.errorCode === 'attachment_source_missing') throw new Error(t('attachments.alerts.sourceMissingBody'));
+                const bytes = source.kind === 'memory' ? source.bytes : new Uint8Array(await source.file.arrayBuffer());
+                return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+            },
+        };
+    return {
+        key: draft.id, label: pastedText ? t('composerReferences.pastedText', { number: pastedText.number }) : name,
+        ...(pastedText ? { pastedText } : {}),
+        attachmentType: source.kind === 'folder' ? 'folder' : 'file', status: draft.status,
+        preview: uri && image ? { kind: 'image', uri, mimeType: image.mimeType } : undefined,
+        uploadProgress: draft.uploadProgress, error: draft.error, errorCode: draft.errorCode,
+        ...(options.onRemove ? { onRemove: options.onRemove } : {}),
+        ...(image && options.stageEdit ? { stageEdit: options.stageEdit, hasImageMarks: draft.edit !== undefined } : {}),
+    };
+}
+
+/** Picture identity survives an unmount; only its hook-owned web preview URL expires. */
+export function projectAttachmentDraftToAgentInputRowItem(draft: AttachmentDraft): AgentInputAttachmentsRowItem {
+    const row = projectAgentInputAttachmentRowItem(projectAttachmentDraftToAgentInputAttachment(draft));
+    return resolveAttachmentImagePresentation(draft.source)
+        ? { ...row, kind: 'media', media: 'image' } : row;
+}

@@ -1,10 +1,16 @@
-import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
+import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
+import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { SpawnSessionErrorCode } from '@/session/shared/spawnSessionContract';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
 import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { ProviderErrorV1, SessionEnvOverlayV1 } from '@happier-dev/protocol';
+import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+import type { HostAgentIsolationLaunchContext } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { ProviderBindingLaunchHandoffV1 } from '@/plugins/runtime/providerBindings/handoff';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
@@ -33,13 +39,13 @@ import {
 import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import { dispatchDaemonSpawnHookEvent } from '@/plugins/runtime/hooks/execution/dispatchDaemonSpawnHookEvent';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from './spawnExplicitEnvKeysMarker';
+import { readAccountSettingsEnvironmentOverrideKeys } from '@/settings/applyAccountSettingsToProcessEnv';
 import type { ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
 import {
-  resolveQualifiedRequestAuthPurposeBindingsFromSnapshot,
   type AgentSpawnQualifiedPurposeBindingSnapshot,
 } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { buildMissingAgentCliCommandErrorMessage } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
-import { detectNativeAgentCliAuthStatus } from '@/capabilities/cliAuth/detectNativeAgentCliAuthStatus';
+import { readHeldNativeAgentCliAuthStatus } from '@/capabilities/cliAuth/heldNativeAgentCliAuthStatus';
 import {
   resolveAgentCliLaunchSpecForSession,
   type AgentCliLaunchSpec,
@@ -56,6 +62,15 @@ import { HAPPIER_SESSION_CREATE_ROLES_ENV_KEY } from '@/session/shared/sessionCr
 import { HAPPIER_SESSION_CREATE_AUTHORING_ORIGIN_ENV_KEY } from '@/session/shared/sessionCreateAuthoringOrigin';
 import { resolveExistingSessionHandoffState } from '@/session/handoff/agentBundle/import';
 import { requiresAgentSessionCli } from '@/agent/catalog/runtimeEntry';
+import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
+import { resolveMemberRunnableAgentCliLaunch, type MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
+import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+
+export type AdmittedProviderToolPrerequisites = (basis: Readonly<{
+  agentId: string | null;
+  registry?: ResolvedExecutablePluginRuntimeRegistry;
+  processEnv: NodeJS.ProcessEnv;
+}>) => boolean;
 
 type ResolveSpawnChildEnvironmentSuccess = {
   ok: true;
@@ -66,6 +81,7 @@ type ResolveSpawnChildEnvironmentSuccess = {
   providerBindingLaunchHandoff?: ProviderBindingLaunchHandoffV1;
   /** Exact non-secret built-in Agent CLI launch admitted for this spawn. */
   agentCliLaunchSpec?: AgentCliLaunchSpec;
+  providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   cleanupOnFailure: (() => void | Promise<void>) | null;
   cleanupOnExit: (() => void | Promise<void>) | null;
   materializationDiagnostics?: readonly ConnectedServicesMaterializationDiagnostic[];
@@ -76,6 +92,7 @@ type ResolveSpawnChildEnvironmentFailure = {
   errorCode: SpawnSessionErrorCode;
   errorMessage: string;
   agentId?: string;
+  errorDetail?: SessionSpawnLaunchErrorV1;
   providerError?: ProviderErrorV1;
   cleanupOnFailure: (() => void | Promise<void>) | null;
   cleanupOnExit: (() => void | Promise<void>) | null;
@@ -86,7 +103,7 @@ export type ResolveSpawnChildEnvironmentResult =
   | ResolveSpawnChildEnvironmentSuccess
   | ResolveSpawnChildEnvironmentFailure;
 
-function expandSpawnProfileEnvironment(
+export function expandSpawnProfileEnvironment(
   profileEnv: Readonly<Record<string, string>>,
   profileId: string | undefined,
   processEnv: NodeJS.ProcessEnv,
@@ -99,8 +116,12 @@ function expandSpawnProfileEnvironment(
   );
 }
 
-/** Shared executable admission before Session commit and against the final launch environment. */
+/** An admitted Agent can have no external CLI when its current Session factory owns execution. */
+export type AdmittedSpawnAgentCliLaunch = Readonly<{ ok: true; launchSpec?: AgentCliLaunchSpec }>;
+
+/** Select the executable in the admitted launch scope. */
 export async function validateSpawnAgentCliLaunch(input: Readonly<{
+  memberAgentCliLaunch?: MemberAgentCliLaunchContext;
   agentId: string;
   options: SpawnSessionOptions;
   processEnv: NodeJS.ProcessEnv;
@@ -110,8 +131,8 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
   savedSecretOperationContext?: Parameters<typeof resolveAgentCliLaunchSpecForSession>[1]['savedSecretOperationContext'];
 }>): Promise<Readonly<
-  | { ok: true; launchSpec?: AgentCliLaunchSpec }
-  | { ok: false; errorMessage: string }
+  | AdmittedSpawnAgentCliLaunch
+  | { ok: false; errorMessage: string; errorCode?: SpawnSessionErrorCode; errorDetail?: SessionSpawnLaunchErrorV1 }
 >> {
   const profileEnv = input.profileEnvironmentVariables
     ? expandSpawnProfileEnvironment(
@@ -123,9 +144,21 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
       ...(input.happyHomeDir ? { HAPPIER_HOME_DIR: input.happyHomeDir } : {}) },
     ...(input.pluginRuntimeRegistry ? { catalogSnapshot: input.pluginRuntimeRegistry.contributes } : {}),
   };
-  const launchSpec = await resolveAgentCliLaunchSpecForSession(input.agentId, {
-    ...resolutionOptions, options: input.options, savedSecretOperationContext: input.savedSecretOperationContext,
-  });
+  if (input.memberAgentCliLaunch && input.pluginRuntimeRegistry
+    && !requiresAgentSessionCli(input.agentId, input.pluginRuntimeRegistry)) return { ok: true };
+  let launchSpec: AgentCliLaunchSpec | null;
+  try {
+    launchSpec = input.memberAgentCliLaunch ? await resolveMemberRunnableAgentCliLaunch({
+      agentId: input.agentId, runtimeSpec: resolveAgentCliRuntimeSpecForLookupId(input.agentId, resolutionOptions),
+      processEnv: resolutionOptions.processEnv, memberLaunch: input.memberAgentCliLaunch,
+    }) : await resolveAgentCliLaunchSpecForSession(input.agentId, {
+      ...resolutionOptions, options: input.options, savedSecretOperationContext: input.savedSecretOperationContext,
+    });
+  } catch (error) {
+    if (!isPluginError(error) || error.code !== 'agent_cli_not_runnable') throw error;
+    const { errorCode, errorMessage, errorDetail } = projectSpawnValidationFailure(error.code);
+    return { ok: false, errorCode, errorMessage, errorDetail };
+  }
   if (launchSpec !== null) return { ok: true, launchSpec };
   // Only an admitted, current native Session factory proves that no CLI is required.
   if (input.pluginRuntimeRegistry && !requiresAgentSessionCli(input.agentId, input.pluginRuntimeRegistry)) {
@@ -156,7 +189,7 @@ type LateProviderBindingMaterialization =
 type ProviderBindingPrerequisiteContext = Readonly<{
   v: 1;
   agentTargetKey: string;
-  connectionId: string;
+  connectionId?: string;
   modelId: string;
 }>;
 
@@ -218,10 +251,14 @@ function chainCleanupCallbacks(
 }
 
 export async function resolveSpawnChildEnvironment(params: {
+  agentIsolation?: HostAgentIsolationLaunchContext;
+  memberAgentCliLaunch?: MemberAgentCliLaunchContext;
+  admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
   savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
   happyHomeDir?: string;
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
   options: SpawnSessionOptions;
+  retainedConnectedServices?: SpawnSessionOptions['connectedServices'];
   existingSessionMetadata?: Readonly<Record<string, unknown>> | null;
   /** Home-written inference witness from this Session's protected attach, never Spawn options. */
   acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
@@ -246,6 +283,7 @@ export async function resolveSpawnChildEnvironment(params: {
   materializeProviderBindingAfterHooks?: () => Promise<LateProviderBindingMaterialization>;
   providerBindingContext?: ProviderBindingPrerequisiteContext;
   providerBindingPrerequisitesOnly?: boolean;
+  providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   runtimePrerequisitesAlreadyResolved?: boolean;
   allowNativeAccountCredentials?: boolean;
 }): Promise<ResolveSpawnChildEnvironmentResult> {
@@ -264,10 +302,14 @@ export async function resolveSpawnChildEnvironment(params: {
 }
 
 async function resolveSpawnChildEnvironmentImpl(params: {
+  agentIsolation?: HostAgentIsolationLaunchContext;
+  memberAgentCliLaunch?: MemberAgentCliLaunchContext;
+  admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
   savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
   happyHomeDir?: string;
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
   options: SpawnSessionOptions;
+  retainedConnectedServices?: SpawnSessionOptions['connectedServices'];
   existingSessionMetadata?: Readonly<Record<string, unknown>> | null;
   acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
   resolvedAgentId?: string | null;
@@ -290,6 +332,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   materializeProviderBindingAfterHooks?: () => Promise<LateProviderBindingMaterialization>;
   providerBindingContext?: ProviderBindingPrerequisiteContext;
   providerBindingPrerequisitesOnly?: boolean;
+  providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   runtimePrerequisitesAlreadyResolved?: boolean;
   allowNativeAccountCredentials?: boolean;
 }): Promise<ResolveSpawnChildEnvironmentResult> {
@@ -311,10 +354,10 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     : null;
   const resolvedAgentId = normalizedResolvedAgentId
     ?? (backendTarget?.sourceKind === 'built_in' ? backendTarget.backendId : null);
-  const selectedAgentCredentialEnvironmentVariables = resolvedAgentId
-    ? params.pluginRuntimeRegistry?.contributes.agentDefinitionsById
-      .get(resolvedAgentId)?.cliMetadata?.auth.environmentVariables ?? []
-    : [];
+  const selectedAgent = resolvedAgentId
+    ? params.pluginRuntimeRegistry?.contributes.agentDefinitionsById.get(resolvedAgentId)
+    : undefined;
+  const selectedAgentCredentialEnvironmentVariables = selectedAgent?.cliMetadata?.auth.environmentVariables ?? [];
   const explicitResumeId = readNonBlankOpaqueIdentifier(params.options.resume);
   const runtimeDescriptorV1 = readCanonicalSpawnRuntimeSelection(params.options).runtimeDescriptorV1;
   const connectedServices = projectDaemonSpawnConnectedServices(
@@ -325,7 +368,10 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   const createToolResolutionContext = (signal?: AbortSignal) =>
     createDaemonSpawnToolResolutionContext({
       processEnv: params.processEnv,
+      ...(params.pluginRuntimeRegistry ? { catalogSnapshot: params.pluginRuntimeRegistry.contributes } : {}),
       ...(signal ? { signal } : {}),
+      readAdmittedAgentCli: () => params.memberAgentCliLaunch && resolvedAgentId && agentCliLaunchSpec
+        ? { agentId: resolvedAgentId, launch: agentCliLaunchSpec, member: params.memberAgentCliLaunch } : undefined,
       installablesRegistry: () => resolveSpawnHookInstallablesRegistry(
         params.happyHomeDir,
         params.pluginRuntimeRegistry
@@ -343,9 +389,14 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   let runtimeSelectionEnv: Record<string, string> = {};
 
   function buildRuntimeSelectionPayload() {
+    const admission = params.providerToolPrerequisitesAdmitted;
+    const providerToolPrerequisitesAdmitted = params.providerBindingContext
+      && !params.memberAgentCliLaunch
+      && admission?.({ agentId: resolvedAgentId, registry: params.pluginRuntimeRegistry, processEnv: params.processEnv });
     return {
       ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
       ...(params.providerBindingContext ? { hasExternalModelBinding: true as const } : {}),
+      ...(providerToolPrerequisitesAdmitted ? { providerToolPrerequisitesAdmitted: true as const } : {}),
       ...(params.options.directory ? { cwd: params.options.directory, directory: params.options.directory } : {}),
       ...(Object.keys(runtimeSelectionEnv).length > 0 ? { env: runtimeSelectionEnv } : {}),
       ...(connectedServices ? { connectedServices } : {}),
@@ -362,6 +413,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   async function readPluginSpawnDecision(): Promise<Readonly<{
     allowed: boolean;
     errorMessage: string | null;
+    agentPluginAllowed?: boolean;
   }>> {
     if (!params.happyHomeDir) {
       return { allowed: true, errorMessage: null };
@@ -406,6 +458,11 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       return {
         allowed: true,
         errorMessage: null,
+        agentPluginAllowed: params.providerBindingPrerequisitesOnly === true
+          && !!selectedAgent?.pluginId && result.outcomes.some(outcome =>
+          outcome.pluginId === selectedAgent.pluginId && outcome.status === 'fulfilled'
+          && outcome.result !== null && typeof outcome.result === 'object'
+          && Reflect.get(outcome.result, 'decision') === 'allow'),
       };
     }
 
@@ -499,6 +556,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   }
 
   const explicitEnvKeysForChild = Array.from(new Set<string>([
+    ...readAccountSettingsEnvironmentOverrideKeys(params.processEnv),
     ...Object.keys(profileEnv),
     ...Object.keys(sanitizedAuthEnv),
   ]));
@@ -517,19 +575,25 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     `[DAEMON RUN] Final environment variable set prepared (${Object.keys(extraEnv).length} vars)`,
   );
 
-  async function validateAgentCliLaunch(agentId: string, processEnv: NodeJS.ProcessEnv): Promise<Readonly<
-    | { ok: true; launchSpec?: AgentCliLaunchSpec }
-    | { ok: false; errorMessage: string }
-  >> {
+  function validateAgentCliLaunch(agentId: string, processEnv: NodeJS.ProcessEnv) {
     return validateSpawnAgentCliLaunch({ agentId, processEnv, options: params.options,
+      memberAgentCliLaunch: params.memberAgentCliLaunch,
       pluginRuntimeRegistry: params.pluginRuntimeRegistry,
       savedSecretOperationContext: params.savedSecretOperationContext });
   }
 
-  let agentCliLaunchSpec: AgentCliLaunchSpec | undefined;
-  if (resolvedAgentId) {
+  let agentCliLaunchSpec = params.admittedAgentCliLaunch?.launchSpec;
+  // One executable admission per spawn: the final launch reuses this decision.
+  let agentCliAdmitted = params.admittedAgentCliLaunch !== undefined;
+  const preliminaryIsolation = params.providerBindingPrerequisitesOnly && !params.memberAgentCliLaunch
+    ? params.agentIsolation?.read()
+    : undefined;
+  const memberLaunchPending = preliminaryIsolation
+    && resolveMachineAgentExecutionPlacementV1({ policy: preliminaryIsolation, platform: process.platform }) === 'member';
+  if (resolvedAgentId && !memberLaunchPending && !agentCliAdmitted) {
     // Admission precedes prerequisite hooks: dependency setup cannot substitute
-    // for the Agent executable or start a download for a missing Agent.
+    // for the Agent executable or start a download for a missing Agent. A
+    // member's admission runs as that member, and the hooks reuse it.
     const agentCliValidation = await validateAgentCliLaunch(resolvedAgentId, {
       ...params.processEnv,
       ...extraEnv,
@@ -538,8 +602,9 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     if (!agentCliValidation.ok) {
       return {
         ok: false,
-        errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
+        errorCode: agentCliValidation.errorCode ?? SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
         errorMessage: agentCliValidation.errorMessage,
+        ...(agentCliValidation.errorDetail ? { errorDetail: agentCliValidation.errorDetail } : {}),
         agentId: resolvedAgentId,
         cleanupOnFailure,
         cleanupOnExit,
@@ -547,15 +612,21 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       };
     }
     agentCliLaunchSpec = agentCliValidation.launchSpec;
+    agentCliAdmitted = true;
   }
 
-  if (!params.runtimePrerequisitesAlreadyResolved && params.daemonSpawnHooks?.resolveRuntimePrerequisites) {
+  if (!memberLaunchPending && (!params.runtimePrerequisitesAlreadyResolved || params.memberAgentCliLaunch)
+    && params.daemonSpawnHooks?.resolveRuntimePrerequisites) {
     const validation = await params.daemonSpawnHooks.resolveRuntimePrerequisites(buildRuntimeSelection());
     if (!validation.ok) {
       return {
         ok: false,
         errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
         errorMessage: validation.errorMessage,
+        errorDetail: projectSpawnValidationFailure(
+          validation.reasonCode ?? 'agent_runtime_prerequisites_refused',
+          validation.errorMessage,
+        ).errorDetail,
         cleanupOnFailure,
         cleanupOnExit,
         ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
@@ -566,14 +637,15 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   recordEnvironmentPhase('agent_prerequisites');
   // Provider launches enter this function once after connection/grant
   // authorization and again after their final environment is materialized.
-  // Plugin decisions run for both environments: the first pass protects the
-  // authorization boundary, while the final pass validates settings and other
-  // prerequisites selected by the materialized child environment.
-  const shouldResolvePluginPrerequisites =
+  // The preliminary pass has no member launch material. Validate those
+  // prerequisites on the final pass, after the member's executable admission
+  // and before delivering the Provider environment to the Agent.
+  const shouldResolvePluginPrerequisites = !memberLaunchPending && (
     params.providerBindingPrerequisitesOnly
     || !params.runtimePrerequisitesAlreadyResolved
     || params.pluginRuntimeRegistry !== undefined
-    || params.providerBindingContext !== undefined;
+    || params.providerBindingContext !== undefined);
+  let agentPluginAllowed = false;
   if (shouldResolvePluginPrerequisites) {
     const pluginSpawnDecision = await readPluginSpawnDecision();
     if (!pluginSpawnDecision.allowed) {
@@ -581,15 +653,22 @@ async function resolveSpawnChildEnvironmentImpl(params: {
         ok: false,
         errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
         errorMessage: pluginSpawnDecision.errorMessage ?? 'Plugin spawn prerequisite hook denied daemon spawn.',
+        errorDetail: projectSpawnValidationFailure('plugin_spawn_prerequisite_denied').errorDetail,
         cleanupOnFailure,
         cleanupOnExit,
         ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
       };
     }
+    agentPluginAllowed = pluginSpawnDecision.agentPluginAllowed === true;
   }
 
   recordEnvironmentPhase('plugin_prerequisites');
   if (params.providerBindingPrerequisitesOnly) {
+    const providerToolPrerequisitesAdmitted: AdmittedProviderToolPrerequisites | undefined =
+      agentPluginAllowed && resolvedAgentId && params.pluginRuntimeRegistry
+      ? basis => basis.agentId === resolvedAgentId && basis.registry === params.pluginRuntimeRegistry
+        && basis.processEnv === params.processEnv
+      : undefined;
     return {
       ok: true,
       expandedEnvironmentVariables: extraEnv,
@@ -597,6 +676,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       unsetEnvKeys: [],
       providerEnvKeys: [],
       ...(agentCliLaunchSpec ? { agentCliLaunchSpec } : {}),
+      ...(providerToolPrerequisitesAdmitted ? { providerToolPrerequisitesAdmitted } : {}),
       cleanupOnFailure,
       cleanupOnExit,
       ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
@@ -613,12 +693,16 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       augmentedEnvironment = stripSessionControlEnvOverrides(sanitizeEnvVarRecord(
         params.daemonSpawnHooks.augmentEnv(buildRuntimeSelection()),
       ));
-    } catch {
+    } catch (error) {
       params.logWarn('[DAEMON RUN] Agent daemon spawn environment hook failed');
+      const failure = isPluginError(error)
+        ? projectSpawnValidationFailure(error.code, projectPluginFailureMessage(error.message))
+        : projectSpawnValidationFailure('agent_spawn_environment_hook_failed', 'Agent daemon spawn environment hook failed.');
       return {
         ok: false,
-        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-        errorMessage: 'Agent daemon spawn environment hook failed.',
+        errorCode: failure.errorCode,
+        errorMessage: failure.errorMessage,
+        errorDetail: failure.errorDetail,
         cleanupOnFailure,
         cleanupOnExit,
         ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
@@ -684,19 +768,20 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     }
   }
   const providerUnsetIdentities = new Set(providerUnsetEnvKeys.map((name) => name.toLowerCase()));
+  let requesterNativeHome: Readonly<{
+    agentId: string;
+    homeKey: string | undefined;
+    root: string | null | undefined;
+  }> | undefined;
   if (params.allowNativeAccountCredentials === false && resolvedAgentId) {
     const entry = params.pluginRuntimeRegistry?.acquireAgentCatalogEntry
       ? await params.pluginRuntimeRegistry.acquireAgentCatalogEntry(resolvedAgentId)
       : params.pluginRuntimeRegistry?.contributes.catalogEntriesById[resolvedAgentId];
     const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();
-    const homeKey = descriptor?.nativeHome?.environmentKey;
-    const root = params.connectedServiceAuth?.targetMaterializedRoot;
-    // Only the actual materializer's isolated requester home can replace the
-    // custodian's native login/configuration. An API key alone proves neither.
-    if (!homeKey || !root || sanitizedAuthEnv[homeKey] !== root) return {
-      ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-      errorMessage: 'Requester Agent credential isolation unavailable', agentId: resolvedAgentId,
-      cleanupOnFailure, cleanupOnExit, ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
+    requesterNativeHome = {
+      agentId: resolvedAgentId,
+      homeKey: descriptor?.nativeHome?.environmentKey,
+      root: params.connectedServiceAuth?.targetMaterializedRoot,
     };
     const rawRequirements = params.pluginRuntimeRegistry?.contributes.agentDefinitionsById.get(resolvedAgentId)?.definition.providerRequirements;
     const requirements = AgentProviderRequirementsV1Schema.safeParse(rawRequirements);
@@ -722,6 +807,15 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     ...providerUnsetEnvKeys,
   ]);
   extraEnvForChild = stripUnsetEnvironmentVariables(extraEnvForChild, unsetEnvKeys);
+  // Only the actual materializer's isolated requester home can replace the
+  // custodian's native login/configuration after all launch overlays and unsets.
+  if (requesterNativeHome && (!requesterNativeHome.homeKey || !requesterNativeHome.root
+    || extraEnvForChild[requesterNativeHome.homeKey] !== requesterNativeHome.root)) return {
+    ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+    errorMessage: 'Requester Agent credential isolation unavailable', agentId: requesterNativeHome.agentId,
+    errorDetail: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable').errorDetail,
+    cleanupOnFailure, cleanupOnExit, ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
+  };
   const survivingProfileCredentialEnvironmentVariables =
     selectedAgentCredentialEnvironmentVariables.filter((name) => (
       Object.prototype.hasOwnProperty.call(expandedProfileEnv, name)
@@ -766,16 +860,20 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'existing_session_state_verification_failed';
       return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
         errorMessage: `${code}: ${error instanceof Error ? error.message : 'Existing native state could not be verified'}`,
+        errorDetail: projectSpawnValidationFailure('existing_session_state_verification_failed').errorDetail,
         cleanupOnFailure, cleanupOnExit, ...(materializationDiagnostics ? { materializationDiagnostics } : {}) };
     }
   }
   if (resolvedAgentId) {
-    const validation = await validateAgentCliLaunch(resolvedAgentId, effectiveAgentEnvironment);
+    const validation = agentCliAdmitted
+      ? { ok: true as const, launchSpec: agentCliLaunchSpec }
+      : await validateAgentCliLaunch(resolvedAgentId, effectiveAgentEnvironment);
     if (!validation.ok) {
       return {
         ok: false,
-        errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
+        errorCode: validation.errorCode ?? SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
         errorMessage: validation.errorMessage,
+        ...(validation.errorDetail ? { errorDetail: validation.errorDetail } : {}),
         agentId: resolvedAgentId,
         cleanupOnFailure,
         cleanupOnExit,
@@ -784,31 +882,59 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     }
     agentCliLaunchSpec = validation.launchSpec;
     const agentIdentity = params.pluginRuntimeRegistry?.contributes.agentDefinitionsById.get(resolvedAgentId)?.identity;
-    const hasConnectedAccountRequestAuth = agentIdentity && resolveQualifiedRequestAuthPurposeBindingsFromSnapshot(
-      params.connectedServiceAuth?.qualifiedPurposeBindingSnapshot ?? null,
-    ).some(({ purpose }) => purpose.consumer.pluginId === agentIdentity.pluginId
+    const hasConnectedAccountAuth = agentIdentity && params.connectedServiceAuth?.qualifiedPurposeBindingSnapshot
+      ?.bindings.some(({ purpose }) => purpose.consumer.pluginId === agentIdentity.pluginId
       && purpose.consumer.localId === agentIdentity.localId);
     const acceptedTeamBinding = params.acceptedTeamCredentialBinding;
-    const hasAcceptedTeamBrokerInference = Boolean(params.options.existingSessionId
+    const retainedModel = readSessionModelSelectionV2FromMetadata(params.existingSessionMetadata);
+    if (params.options.existingSessionId && retainedModel?.ref.source === 'team_resource'
+      && (acceptedTeamBinding?.slot.kind !== 'provider_model'
+        || acceptedTeamBinding.resourceId === null
+        || resolveRetainedTeamProviderBindingRevisionV1(retainedModel.ref, acceptedTeamBinding) === null
+        || (retainedModel.ref.deliveryMode === 'vendor-native' && (!retainedModel.ref.nativeDelivery || !acceptedTeamBinding.nativeDelivery)))) {
+      return {
+        ok: false,
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorMessage: 'team_credential_provider_binding_unavailable',
+        errorDetail: projectSpawnValidationFailure('team_credential_provider_binding_unavailable').errorDetail,
+        agentId: resolvedAgentId,
+        cleanupOnFailure,
+        cleanupOnExit,
+        ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
+      };
+    }
+    const hasAcceptedTeamPinnedInference = Boolean(params.options.existingSessionId
       && acceptedTeamBinding?.slot.kind === 'provider_model'
       && acceptedTeamBinding.resourceId !== null
-      && acceptedTeamBinding.deliveryMode === 'brokered');
+      && (acceptedTeamBinding.deliveryMode === 'brokered' || acceptedTeamBinding.deliveryMode === 'direct'
+        || (acceptedTeamBinding.deliveryMode === 'vendor-native' && acceptedTeamBinding.nativeDelivery)));
     // The admitted Provider route owns credential transport. External bindings
     // materialize above; managed bindings materialize after Session admission.
-    // Qualified Connected Account request-auth also owns its transport; none
-    // of these routes require the Agent's unrelated native sign-in.
-    const auth = !agentCliLaunchSpec || params.providerBindingContext || hasConnectedAccountRequestAuth || hasAcceptedTeamBrokerInference
+    // The runner opens Direct Team material through the accepted Session slot.
+    // Selected Connected Accounts have already passed purpose admission and
+    // materialization, including native files/environment and request auth.
+    // Their credential authority supersedes an unrelated ambient sign-in probe.
+    const nativeAuthLaunch = params.providerBindingContext || hasConnectedAccountAuth || hasAcceptedTeamPinnedInference
+      ? undefined
+      : agentCliLaunchSpec;
+    const authCatalogEntry = nativeAuthLaunch && params.pluginRuntimeRegistry
+      ? await (params.pluginRuntimeRegistry.acquireAgentCatalogEntry
+        ? params.pluginRuntimeRegistry.acquireAgentCatalogEntry(resolvedAgentId)
+        : params.pluginRuntimeRegistry.contributes.catalogEntriesById[resolvedAgentId])
+      : undefined;
+    const nativeHome = authCatalogEntry
+      ? (await authCatalogEntry.getConnectedServiceStateSharingDescriptor?.())?.nativeHome
+      : undefined;
+    const auth = !nativeAuthLaunch
       ? null
-      : await detectNativeAgentCliAuthStatus({
+      : await readHeldNativeAgentCliAuthStatus({
         agentId: resolvedAgentId,
-        resolvedPath: agentCliLaunchSpec.resolvedPath,
+        resolvedPath: nativeAuthLaunch.resolvedPath,
         processEnv: effectiveAgentEnvironment,
-        ...(params.pluginRuntimeRegistry ? {
-          authSpec: await (params.pluginRuntimeRegistry.acquireAgentCatalogEntry
-            ? await params.pluginRuntimeRegistry.acquireAgentCatalogEntry(resolvedAgentId)
-            : params.pluginRuntimeRegistry.contributes.catalogEntriesById[resolvedAgentId]
-          )?.getCliAuthSpec?.() ?? null,
-        } : {}),
+        ...(nativeHome ? { nativeHome } : {}),
+        authEnvironmentVariables: selectedAgentCredentialEnvironmentVariables,
+        forLaunch: true,
+        ...(params.pluginRuntimeRegistry ? { authSpec: await authCatalogEntry?.getCliAuthSpec?.() ?? null } : {}),
       });
     if (auth?.state === 'logged_out') {
       return {
@@ -842,6 +968,9 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   if (params.options.sessionConfigOptionOverrides) {
     extraEnvForChild.HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON = JSON.stringify(params.options.sessionConfigOptionOverrides);
   }
+  if (!params.options.existingSessionId && params.options.nativeSandbox !== undefined) {
+    extraEnvForChild.HAPPIER_SESSION_NATIVE_SANDBOX = params.options.nativeSandbox;
+  }
   if (!params.options.existingSessionId && params.options.identity !== undefined) {
     extraEnvForChild.HAPPIER_SESSION_INITIAL_IDENTITY_JSON = JSON.stringify(
       SessionIdentityAdditionsV1Schema.parse(params.options.identity),
@@ -850,7 +979,9 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   if (!params.options.existingSessionId && params.options.memoryEnabled !== undefined) {
     extraEnvForChild.HAPPIER_SESSION_INITIAL_MEMORY_ENABLED = JSON.stringify(params.options.memoryEnabled);
   }
-  const connectedServicesBindingsJson = serializeSessionConnectedServicesBindingsForEnv(params.options.connectedServices);
+  const connectedServicesBindingsJson = serializeSessionConnectedServicesBindingsForEnv(
+    params.retainedConnectedServices ?? params.options.connectedServices,
+  );
   if (connectedServicesBindingsJson) {
     extraEnvForChild[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] = connectedServicesBindingsJson;
   }
@@ -881,11 +1012,9 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   }
   extraEnvForChild[SESSION_MACHINE_WORKSPACE_PATH_ENV] = params.options.directory;
   const uniqueExplicitEnvKeysForChild = Array.from(new Set(explicitEnvKeysForChild));
-  if (uniqueExplicitEnvKeysForChild.length > 0) {
-    extraEnvForChild[HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR] = JSON.stringify(
-      uniqueExplicitEnvKeysForChild,
-    );
-  }
+  extraEnvForChild[HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR] = JSON.stringify(
+    uniqueExplicitEnvKeysForChild,
+  );
 
   return {
     ok: true,

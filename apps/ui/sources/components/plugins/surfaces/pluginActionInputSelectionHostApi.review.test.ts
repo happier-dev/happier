@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PluginUiHostApiRequestEnvelopeV1, PluginUiSelectActionInputResultV1 } from '@happier-dev/protocol/plugins/ui';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { Modal } from '@/modal';
+// Load the real Run body during collection; module transformation is outside selector settlement.
+import '@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection';
 import { createDeferred } from '@/dev/testkit';
 
 import { createPluginActionInputSelectionHostApiHandler } from './pluginActionInputSelectionHostApi';
@@ -16,20 +19,40 @@ function reviewRequest(): PluginUiHostApiRequestEnvelopeV1 {
     }, method: 'selectActionInput', payload: {
         hostAction: { action: 'review.start', projection: 'executionRunLaunch' },
         sessionId: 'prepared-session', serverId: 'session-home',
-        draft: { engineIds: ['claude'], instructions: 'Review the selected PR' },
+        draft: { reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Review the selected PR' },
     } };
 }
+const anchor = { kind: 'rect', rect: { left: 20, top: 30, width: 80, height: 32 } } as const;
 function mount() {
     const controller = new AbortController();
     const handler = createPluginActionInputSelectionHostApiHandler({
         host: { machineId: 'source-machine', serverId: 'source-home', targetPluginId: 'acme.triage',
-            accountLifetime, signal: controller.signal }, isCurrent: () => !controller.signal.aborted,
+            accountLifetime, signal: controller.signal }, isCurrent: () => !controller.signal.aborted, anchor,
     });
     return { handler, controller };
 }
 afterEach(() => vi.restoreAllMocks());
 
 describe('host review launch selection lifecycle', () => {
+    it('returns the complete mixed Review composition without invoking the Review Action', async () => {
+        const selection = { kind: 'reviewComposition', input: ReviewStartInputSchema.parse({
+            reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'requested-person' }, required: true },
+                { kind: 'engine', engineId: 'claude' }],
+            steps: [{ kind: 'review', reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'requested-person' }, required: true }], instructions: 'Approve the result' }],
+            instructions: 'Review the selected PR', then: 'report',
+        }) };
+        vi.spyOn(Modal, 'show').mockImplementation(config => {
+            const props = config.props as { onResolve: (result: typeof selection) => void };
+            props.onResolve(selection);
+            return 'review-modal';
+        });
+        vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+        const request = reviewRequest();
+        request.payload = { hostAction: { action: 'review.start', projection: 'composition' },
+            sessionId: 'prepared-session', serverId: 'session-home', draft: { instructions: 'Review the selected PR' } };
+        expect(await mount().handler(request)).toEqual(selection);
+    });
+
     it('refuses an unbound source Account before native presentation', async () => {
         const show = vi.spyOn(Modal, 'show').mockImplementation((config) => {
             config.onRequestClose?.();
@@ -47,7 +70,7 @@ describe('host review launch selection lifecycle', () => {
         const shown = createDeferred<{ sessionId: string; serverId: string; onResolve: (result: LaunchSelection | null) => void }>();
         // Native presentation is the genuine user/system boundary. The production
         // component beneath it uses the real shared controls and launch admission.
-        vi.spyOn(Modal, 'show').mockImplementation((config) => {
+        const show = vi.spyOn(Modal, 'show').mockImplementation((config) => {
             shown.resolve(config.props as { sessionId: string; serverId: string; onResolve: (result: LaunchSelection | null) => void });
             return 'review-modal';
         });
@@ -55,6 +78,7 @@ describe('host review launch selection lifecycle', () => {
         const { handler } = mount();
         const selecting = handler(reviewRequest());
         const presentation = await shown.promise;
+        expect(show.mock.calls[0]?.[0].chrome).toMatchObject({ scrollHost: 'bounded', bodyScroll: 'none', anchor });
         expect(presentation).toMatchObject({ sessionId: 'prepared-session', serverId: 'session-home' });
         const result: LaunchSelection = { kind: 'executionRunLaunch', input: {
             secretReferenceOverlay: { v: 1, bindings: { OPENAI_API_KEY: { ref: 'happier:shared-secret:v1:selected-key', revision: 7 } } },

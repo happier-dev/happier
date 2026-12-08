@@ -1,20 +1,29 @@
-import { ACCOUNT_SETTING_DEFINITIONS, resolveNewSessionWizardSectionPresentation, type AccountSettings, type NewSessionWizardSelectionSectionId } from '../../account/settings/accountSettings.js';
+import { ACCOUNT_SETTING_DEFINITIONS, KeyboardShortcutRuleSchema, KeyboardShortcutRulesSchema, resolveNewSessionWizardSectionPresentation, type AccountSettings, type NewSessionWizardSelectionSectionId } from '../../account/settings/accountSettings.js';
 import { GlassTintIntensitySchema } from '../../account/settings/glassTint.js';
 import type { SettingDomainValueV1 } from './settingsOwnerActions.js';
 import { normalizeActionsSettingsV1, setActionApprovalOverride, type ActionSurfaceKey } from '../actionSettings.js';
-import { accountNotificationStorageBinding } from './notificationPreferenceMutations.js';
-import { z } from 'zod/mini';
-import { DEFAULT_AGENT_ID } from '../../agents/defaultAgent.js';
+import { accountNotificationEventSoundStorageBinding, accountNotificationStorageBinding } from './notificationPreferenceMutations.js';
+import { HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT } from '../../account/settings/attentionDeliveryPolicy.js';
+import { z } from '../../zodRuntimePolicy.js';
 import { readDirectConnectionsEnabled, withDirectConnectionsEnabled, readMachineDirectConnectionChoice, withMachineDirectConnectionChoice } from '../../account/settings/peerMediationPreferencesV1.js';
 import { MachineRetentionDefaultsV1Schema, updateMachineRetentionCategoryPreferenceV1, type MachineRetentionCategoryV1 } from '../../account/settings/machineRetentionDefaultsV1.js';
 import { UI_FEATURE_REGISTRY, listUiFeatureToggleDefinitions, resolveUiFeatureToggleEnabled, buildUiFeatureToggleChange, buildUiFeatureExperimentsChange } from './featurePreferenceMutations.js';
 import { GLASS_PRESETS, GLASS_BLUR_STEPS, GLASS_SURFACE_GROUPS, readGlassTintIntensity, resolveGlassTintSettingsDelta, readGlassMaterials, readGlassPreset, readGlassSurfaceMode, resolveGlassSurfaceModeSettingsDelta, resolveGlassPresetSettingsDelta, resolveGlassIntensitySettingsDelta, resolveGlassSurfaceSettingsDelta, type GlassSurfaceGroup } from './glassPreferenceMutations.js';
 import { buildKeyboardShortcutResetDelta, buildKeyboardShortcutSetDelta, buildKeyboardShortcutToggleDelta } from './keyboardPreferenceMutations.js';
 import { prepareDefaultProviderStateSharingChangeV1, prepareAgentProviderStateSharingChangeV1, AgentProviderStateSharingChangeV1Schema, type ProviderStateSharingMutationServicesV1 } from './providerStateSharingMutations.js';
-import { BackendTargetKeyV2InputSchema } from '../../backends/targets/backendTargetRefV2.js';
+import { BackendTargetKeyV2InputSchema, readBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { LlmTaskRunnerChoiceV1Schema } from '../../llm/tasks/llmTaskRunnerConfigV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { QualifiedConnectedAccountGroupRefSchema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { SessionReminderPresetIntentSchema, applySessionReminderPresetIntent } from '../../account/settings/sessionReminderPresetsV1.js';
 import { buildScmGitRepoBackendPreferenceSettingsDelta, getFirstPartyScmBackendQualifiedId, getFirstPartyScmBackendLegacyLocalId, resolveScmGitRepoPreferredBackendId } from '../../scm/backendIdentity.js';
 import { ScmDiffAreaSchema } from '../../scm/workingSnapshot.js';
+import { artifactCollectionDisplayStorageBinding, collectionDisplayStorageBinding } from './collectionDisplaySettingBinding.js';
+import { collectionColumnsStorageBinding } from './collectionColumnSettingBinding.js';
+import { isConnectedAccountUsageReadsKey, updateConnectedAccountUsageReads } from '../../connect/connectedAccountUsageReads.js';
+import { ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema, ExternalSessionsAutoLinkSourcePolicyV1Schema, readExternalSessionsSettingsV1,
+    removeExternalSessionsAutoLinkSourcePolicyV1, upsertExternalSessionsAutoLinkSourcePolicyV1 } from '../../sessions/external/followLifecycleV1.js';
 export * from './featurePreferenceMutations.js';
 export * from './glassPreferenceMutations.js';
 export * from './keyboardPreferenceMutations.js';
@@ -22,23 +31,26 @@ export * from './providerStateSharingMutations.js';
 import { THINKING_DISPLAY_CHOICES, isThinkingDisplayChoice, resolveThinkingDisplayChoice, resolveThinkingDisplayChoiceDelta,
     normalizeScmRemoteConfirmPolicy, shouldConfirmRemoteOperation, setRemoteConfirmationForKind,
     resolveQuotaGaugeWindowModes, isQuotaGaugeWindowMode, type ConnectedServiceQuotaGaugeWindowMode, readUsagePersonalPaceTarget, setUsagePersonalPaceTarget,
-    SESSION_LIST_LAYOUT_CHOICES, resolveSessionListLayoutChoice, resolveSessionListLayoutSettingsDelta,
-    resolveSessionListViewOptionSelectionDelta, resolveEffectiveSessionListFolderSortMode } from './accountSettingChoiceReducers.js';
+    resolveUsagePoolPaceTargets, setUsagePoolPaceTarget,
+} from './accountSettingChoiceReducers.js';
 
 type CoupledSettings = Pick<AccountSettings, 'codingPromptBehaviorV1' | 'usageLimitRecoverySettingsV1' | 'usagePacingTargetsV1'
     | 'scmRemoteConfirmPolicy' | 'attentionDeliveryPolicyV1' | 'sessionThinkingDisplayMode' | 'sessionThinkingInlinePresentation'
     | 'newSessionWizardSectionPresentationV1' | 'sessionProviderUsageGaugeWindowModes' | 'sessionProviderUsageGaugeWindowMode'
-    | 'sessionListSectionModeV1' | 'sessionListActiveGroupingV1' | 'sessionListInactiveGroupingV1'
-    | 'sessionListOrderingModeV1' | 'sessionFolderViewModeV1' | 'sessionListFolderSortModeV1' | 'sessionListWorkingPlacementModeV1'
     | 'peerMediationPreferencesV1' | 'favoriteProfiles' | 'experiments' | 'featureToggles'
-    | 'glassBlurEnabled' | 'glassBlurIntensity' | 'glassTintIntensity' | 'glassSurfaceMaterials' | 'scmCommitMessageGeneratorBackendId'
+    | 'glassBlurEnabled' | 'glassBlurIntensity' | 'glassTintIntensity' | 'glassSurfaceMaterials' | 'scmCommitMessageGeneratorRunnerV1'
     | 'machineRetentionDefaultsV1' | 'connectedServicesProviderStateSharingSettingsV1'
-    | 'keyboardShortcutDisabledCommandIdsV1' | 'keyboardShortcutOverridesV1' | 'commandPaletteEnabled'
+    | 'keyboardShortcutDisabledCommandIdsV1' | 'keyboardShortcutOverridesV1'
     | 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'
     | 'sessionTmuxSessionName' | 'sessionTmuxIsolated' | 'sessionTmuxTmpDir' | 'actionsSettingsV1'
     | 'sessionDefaultPermissionModeByTargetKey' | 'backendEnabledByTargetKey' | 'backendCliSourcePreferenceByTargetKey'
+    | 'sessionIdleCompactionEnabledByTargetKey' | 'sessionIdleCompactionMinContextTokensByTargetKey' | 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey'
+    | 'connectedAccountStatusEnabledByTargetKey' | 'connectedServicesAccountUsageReadsByServiceIdV1'
+    | 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'
     | 'scmGitRepoPreferredBackend' | 'scmGitRepoPreferredBackendQualifiedId' | 'scmDefaultDiffModeByBackend'
-    | 'toolViewDetailLevelByToolName' | 'toolViewExpandedDetailLevelByToolName'>;
+    | 'toolViewDetailLevelByToolName' | 'toolViewExpandedDetailLevelByToolName' | 'sessionReminderPresetsV1'
+    | 'externalSessionsSettingsV1' | 'collectionDisplayPreferencesV1' | 'collectionColumnPreferencesV1' | 'sessionListIdentityDisplay' | 'sessionListLayoutV1'
+    | 'sessionListStatusWords' | 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'>;
 
 export type PortableAccountSettingBindingV1 = Readonly<{
     scope: 'account'; kind: 'owner'; access: 'read_write' | 'read_only' | 'sensitive';
@@ -46,6 +58,9 @@ export type PortableAccountSettingBindingV1 = Readonly<{
     read: (settings: CoupledSettings) => unknown;
     parse: (value: unknown) => Readonly<{ success: true; value: SettingDomainValueV1 }> | Readonly<{ success: false }>;
     mutate: (settings: CoupledSettings, value: SettingDomainValueV1) => Partial<CoupledSettings> | null;
+    // For sparse intents whose storage schema preserves fields outside the read projection.
+    mutatePersisted?: (settings: Readonly<Record<string, unknown>>, value: SettingDomainValueV1) => Partial<CoupledSettings> | null;
+    reset?: (key: unknown) => Readonly<{ success: true; value: SettingDomainValueV1 }> | Readonly<{ success: false }>;
 }>;
 export type PortableAccountSettingPreparationResultV1 =
     | Readonly<{ status: 'prepared'; mutate: (settings: CoupledSettings) => Partial<CoupledSettings> | null }>
@@ -58,6 +73,55 @@ export type PreparedPortableAccountSettingBindingV1 = PortableAccountSettingBind
 
 const boolean = (value: unknown) => typeof value === 'boolean' ? { success: true as const, value } : { success: false as const };
 const owner = { scope: 'account', kind: 'owner', access: 'read_write' } as const;
+function mutateMultiProviderPools(settings: Readonly<{ defaultMultiProviderPoolIdV1?: unknown }>, value: SettingDomainValueV1): Partial<CoupledSettings> | null {
+    const parsed = ACCOUNT_SETTING_DEFINITIONS.multiProviderPoolsV1.parseMutationValue(value);
+    if (!parsed.success) return null;
+    const defaultId = settings.defaultMultiProviderPoolIdV1;
+    const clearDefault = typeof defaultId === 'string' && !parsed.data.some(pool => pool.id === defaultId);
+    return { multiProviderPoolsV1: parsed.data, ...(clearDefault ? { defaultMultiProviderPoolIdV1: null } : {}) };
+}
+const multiProviderPoolsStorage: PortableAccountSettingBindingV1 = { ...owner,
+    read: settings => settings.multiProviderPoolsV1,
+    parse: value => {
+        const parsed = ACCOUNT_SETTING_DEFINITIONS.multiProviderPoolsV1.parseMutationValue(value);
+        if (!parsed.success) return { success: false };
+        const json = StrictJsonValueSchema.safeParse(parsed.data);
+        return json.success ? { success: true, value: json.data } : { success: false };
+    },
+    mutate: mutateMultiProviderPools,
+    mutatePersisted: mutateMultiProviderPools,
+};
+const ExternalSessionsAutoLinkSourceIntentSchema = z.union([
+    ExternalSessionsAutoLinkSourcePolicyV1Schema, ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema,
+]);
+function mutateExternalSessionsAutoLinkSource(settings: Readonly<{ externalSessionsSettingsV1?: unknown }>, value: SettingDomainValueV1): Partial<CoupledSettings> | null {
+    const parsed = ExternalSessionsAutoLinkSourceIntentSchema.safeParse(value);
+    if (!parsed.success) return null;
+    return { externalSessionsSettingsV1: 'enabledAtMs' in parsed.data
+        ? upsertExternalSessionsAutoLinkSourcePolicyV1(settings.externalSessionsSettingsV1, parsed.data)
+        : removeExternalSessionsAutoLinkSourcePolicyV1(settings.externalSessionsSettingsV1, parsed.data) };
+}
+/** Upsert one complete policy, or remove its exact identity, against the latest Account value. */
+export const externalSessionsAutoLinkSourceStorage: PortableAccountSettingBindingV1 = { ...owner,
+    read: settings => readExternalSessionsSettingsV1(settings.externalSessionsSettingsV1)?.autoLinkSourcePolicies ?? [],
+    parse: value => {
+        const parsed = ExternalSessionsAutoLinkSourceIntentSchema.safeParse(value);
+        return parsed.success ? { success: true, value: parsed.data } : { success: false };
+    },
+    mutate: mutateExternalSessionsAutoLinkSource,
+    mutatePersisted: mutateExternalSessionsAutoLinkSource,
+};
+export const sessionReminderPresetStorage: PortableAccountSettingBindingV1 = { ...owner,
+    read: settings => settings.sessionReminderPresetsV1,
+    parse: value => {
+        const parsed = SessionReminderPresetIntentSchema.safeParse(value);
+        return parsed.success ? { success: true, value: parsed.data } : { success: false };
+    },
+    mutate: (settings, value) => {
+        const parsed = SessionReminderPresetIntentSchema.safeParse(value);
+        return parsed.success ? { sessionReminderPresetsV1: applySessionReminderPresetIntent(settings.sessionReminderPresetsV1, parsed.data) } : null;
+    },
+};
 export const scmGitRoutingStorage: PortableAccountSettingBindingV1 = { ...owner,
     read: settings => resolveScmGitRepoPreferredBackendId({ legacyPreference: settings.scmGitRepoPreferredBackend,
         qualifiedPreference: settings.scmGitRepoPreferredBackendQualifiedId }),
@@ -116,13 +180,15 @@ export function toolDetailOverrideStorage(kind: 'collapsed' | 'expanded'): Porta
         },
     };
 }
-type AgentPreferenceKey = 'sessionDefaultPermissionModeByTargetKey' | 'backendEnabledByTargetKey' | 'backendCliSourcePreferenceByTargetKey';
+type AgentPreferenceKey = 'sessionDefaultPermissionModeByTargetKey' | 'backendEnabledByTargetKey' | 'backendCliSourcePreferenceByTargetKey'
+    | 'sessionIdleCompactionEnabledByTargetKey' | 'sessionIdleCompactionMinContextTokensByTargetKey' | 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey';
 const AgentPreferenceIntentSchema = z.strictObject({ agentTargetKey: BackendTargetKeyV2InputSchema, value: StrictJsonValueSchema });
 /** One target-sized intent, revalidated and rebased by the existing Settings CAS owner. */
 function agentPreferenceStorage(key: AgentPreferenceKey): PortableAccountSettingBindingV1 {
     function parse(value: unknown) {
         const intent = AgentPreferenceIntentSchema.safeParse(value);
         if (!intent.success) return null;
+        if (intent.data.value === null) return { intent: intent.data, record: null };
         const record = ACCOUNT_SETTING_DEFINITIONS[key].parseMutationValue({ [intent.data.agentTargetKey]: intent.data.value });
         return record.success && record.data !== null && typeof record.data === 'object' && !Array.isArray(record.data)
             && Object.entries(record.data).some(([target, value]) => target === intent.data.agentTargetKey && value === intent.data.value)
@@ -130,14 +196,39 @@ function agentPreferenceStorage(key: AgentPreferenceKey): PortableAccountSetting
     }
     return { ...owner, read: settings => settings[key],
         parse: value => { const admitted = parse(value); return admitted ? { success: true, value: admitted.intent } : { success: false }; },
-        mutate: (settings, value) => { const admitted = parse(value); return admitted ? {
-            [key]: { ...settings[key], ...admitted.record },
-        } : null; },
+        reset: key => { const target = BackendTargetKeyV2InputSchema.safeParse(key); return target.success
+            ? { success: true, value: { agentTargetKey: target.data, value: null } } : { success: false }; },
+        mutate: (settings, value) => {
+            const admitted = parse(value);
+            if (!admitted) return null;
+            const next = { ...settings[key], ...admitted.record };
+            if (admitted.record === null) delete next[admitted.intent.agentTargetKey];
+            return { [key]: next };
+        },
     };
 }
 export const agentDefaultPermissionStorage = agentPreferenceStorage('sessionDefaultPermissionModeByTargetKey');
 export const agentEnabledStorage = agentPreferenceStorage('backendEnabledByTargetKey');
 export const agentExecutableSourceStorage = agentPreferenceStorage('backendCliSourcePreferenceByTargetKey');
+export const agentIdleCompactionStorage = agentPreferenceStorage('sessionIdleCompactionEnabledByTargetKey');
+export const agentIdleCompactionMinContextTokensStorage = agentPreferenceStorage('sessionIdleCompactionMinContextTokensByTargetKey');
+export const agentIdleCompactionCacheWindowOverrideMsStorage = agentPreferenceStorage('sessionIdleCompactionCacheWindowOverrideMsByTargetKey');
+const ConnectedServiceUsageReadsIntentSchema = z.strictObject({ serviceKey: z.string().check(z.maxLength(1024)), value: z.nullable(z.boolean()) });
+/** One qualified service or account's "Read account usage" switch. */
+export const connectedServiceUsageReadsStorage: PortableAccountSettingBindingV1 = { ...owner,
+    read: settings => settings.connectedServicesAccountUsageReadsByServiceIdV1,
+    parse: value => { const intent = ConnectedServiceUsageReadsIntentSchema.safeParse(value);
+        return intent.success && isConnectedAccountUsageReadsKey(intent.data.serviceKey) ? { success: true, value: intent.data } : { success: false }; },
+    reset: key => typeof key === 'string' && isConnectedAccountUsageReadsKey(key)
+        ? { success: true, value: { serviceKey: key, value: null } } : { success: false },
+    mutate: (settings, value) => {
+        const intent = ConnectedServiceUsageReadsIntentSchema.safeParse(value);
+        if (!intent.success) return null;
+        const next = updateConnectedAccountUsageReads({ valuesByServiceKey: settings.connectedServicesAccountUsageReadsByServiceIdV1 ?? {},
+            serviceKey: intent.data.serviceKey, value: intent.data.value });
+        return next ? { connectedServicesAccountUsageReadsByServiceIdV1: next } : null;
+    },
+};
 export const sharingPerAgentStorage: PreparedPortableAccountSettingBindingV1 = { ...owner,
     read: settings => settings.connectedServicesProviderStateSharingSettingsV1.byAgentId,
     parse: value => { const parsed = AgentProviderStateSharingChangeV1Schema.safeParse(value);
@@ -195,7 +286,7 @@ const MachineDirectConnectionKeySchema = z.string().check(z.trim(), z.minLength(
 const MachineDirectConnectionChoiceSchema = z.enum(['default', 'direct', 'relay']);
 export const machineDirectConnectionStorage = {
     scope: 'account', kind: 'machineDirectConnection', access: 'read_write',
-    allowedValues: ['default', 'direct', 'relay'],
+    allowedValues: MachineDirectConnectionChoiceSchema.options,
     key: MachineDirectConnectionKeySchema,
     value: MachineDirectConnectionChoiceSchema,
     read: (settings: Pick<AccountSettings, 'peerMediationPreferencesV1'>, machineId: string) =>
@@ -257,15 +348,26 @@ export function glassSurfaceStorageBinding(group: GlassSurfaceGroup, field: 'blu
         ? typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? resolveGlassSurfaceSettingsDelta(settings, group, { opacity: value }) : null
         : value === 'off' || value === 'light' || value === 'regular' || value === 'strong' ? resolveGlassSurfaceSettingsDelta(settings, group, { blur: value }) : null,
 }; }
-function parseCommitMessageAgent(value: unknown) {
-    if (typeof value !== 'string' || !value.trim()) return { success: false as const };
-    const parsed = ACCOUNT_SETTING_DEFINITIONS.scmCommitMessageGeneratorBackendId.parseMutationValue(value.trim());
-    return parsed.success && typeof parsed.data === 'string' ? { success: true as const, value: parsed.data } : { success: false as const };
+/**
+ * The commit message runner choice: `{ v: 1, mode: 'auto' }` or one explicit runner
+ * (LlmTaskRunnerConfigV1). A bare Agent id is accepted as that Agent on its default model.
+ */
+function parseCommitMessageRunner(value: unknown): Readonly<{ success: true; value: SettingDomainValueV1 }> | Readonly<{ success: false }> {
+    const agentId = typeof value === 'string' ? value.trim() : null;
+    const agentTargetKey = agentId ? readBackendTargetKeyV2({ kind: 'builtInAgent', agentId }) : null;
+    if (agentId !== null && !agentTargetKey) return { success: false };
+    const candidate = agentTargetKey
+        ? { v: 1, modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'default' }, permissionMode: 'no_tools' } : value;
+    const parsed = ACCOUNT_SETTING_DEFINITIONS.scmCommitMessageGeneratorRunnerV1.parseMutationValue(candidate);
+    return parsed.success ? { success: true, value: StrictJsonValueSchema.parse(parsed.data) } : { success: false };
 }
 export const commitMessageAgentStorage: PortableAccountSettingBindingV1 = { ...owner,
-    read: settings => settings.scmCommitMessageGeneratorBackendId.trim() || DEFAULT_AGENT_ID,
-    parse: parseCommitMessageAgent,
-    mutate: (_settings, value) => { const parsed = parseCommitMessageAgent(value); return parsed.success ? { scmCommitMessageGeneratorBackendId: parsed.value } : null; },
+    read: settings => settings.scmCommitMessageGeneratorRunnerV1,
+    parse: parseCommitMessageRunner,
+    mutate: (_settings, value) => {
+        const parsed = parseCommitMessageRunner(value);
+        return parsed.success ? { scmCommitMessageGeneratorRunnerV1: parsed.value === null ? null : LlmTaskRunnerChoiceV1Schema.parse(parsed.value) } : null;
+    },
 };
 export const sharingConfigStorage: PortableAccountSettingBindingV1 = { ...owner,
     read: settings => settings.connectedServicesProviderStateSharingSettingsV1.defaults.configMode,
@@ -365,23 +467,32 @@ export const terminalHostStorage: PortableAccountSettingBindingV1 = { ...owner, 
     parse: value => value === 'none' || value === 'tmux' || value === 'zellij' || value === 'herdr' ? { success: true, value } : { success: false },
     mutate: (_settings, value) => value === 'none' || value === 'tmux' || value === 'zellij' || value === 'herdr' ? { sessionTerminalHost: value, sessionUseTmux: value === 'tmux' } : null,
 };
-const commandValueSchema = z.strictObject({ enabled: z.boolean(), binding: z.optional(z.nullable(z.string().check(z.trim()))) });
+const commandValueSchema = z.strictObject({ enabled: z.boolean(), binding: z.optional(z.nullable(z.string().check(z.trim()))),
+    bindings: z.optional(z.pipe(z.array(z.lazy(() => z.strictObject(KeyboardShortcutRuleSchema.shape))), KeyboardShortcutRulesSchema)) });
 export function commandStorage(commandId: string): PortableAccountSettingBindingV1 { return { ...owner,
-    read: settings => ({ enabled: !settings.keyboardShortcutDisabledCommandIdsV1.includes(commandId) && (commandId !== 'commandPalette.open' || settings.commandPaletteEnabled), binding: settings.keyboardShortcutOverridesV1[commandId]?.[0]?.binding ?? null }),
+    read: settings => ({ enabled: !settings.keyboardShortcutDisabledCommandIdsV1.includes(commandId), binding: settings.keyboardShortcutOverridesV1[commandId]?.[0]?.binding ?? null }),
     parse: (value): ReturnType<PortableAccountSettingBindingV1['parse']> => {
         const parsed = commandValueSchema.safeParse(value);
-        if (!parsed.success || parsed.data.binding != null && !buildKeyboardShortcutSetDelta({ commandId, binding: parsed.data.binding, disabledCommandIds: [], overrides: {} })) return { success: false };
+        if (!parsed.success || parsed.data.binding !== undefined && parsed.data.bindings !== undefined) return { success: false };
+        if (parsed.data.bindings !== undefined) {
+            const delta = buildKeyboardShortcutSetDelta({ commandId, bindings: parsed.data.bindings, disabledCommandIds: [], overrides: {} });
+            if (!delta || !ACCOUNT_SETTING_DEFINITIONS.keyboardShortcutOverridesV1.parseMutationValue(delta.keyboardShortcutOverridesV1).success) return { success: false };
+            return { success: true, value: { enabled: parsed.data.enabled, bindings: parsed.data.bindings } };
+        }
+        if (parsed.data.binding != null && !buildKeyboardShortcutSetDelta({ commandId, binding: parsed.data.binding, disabledCommandIds: [], overrides: {} })) return { success: false };
         if (parsed.data.binding != null && !ACCOUNT_SETTING_DEFINITIONS.keyboardShortcutOverridesV1.parseMutationValue({ [commandId]: [{ binding: parsed.data.binding }] }).success) return { success: false };
         return { success: true, value: parsed.data.binding === undefined
             ? { enabled: parsed.data.enabled } : { enabled: parsed.data.enabled, binding: parsed.data.binding } };
     },
     mutate: (settings, value) => {
         const parsed = commandValueSchema.safeParse(value);
-        if (!parsed.success) return null;
+        if (!parsed.success || parsed.data.binding !== undefined && parsed.data.bindings !== undefined) return null;
         // An enabled-only intent preserves every platform-qualified override rule.
-        if (parsed.data.binding === undefined) return buildKeyboardShortcutToggleDelta(settings.keyboardShortcutDisabledCommandIdsV1, commandId, !parsed.data.enabled);
+        if (parsed.data.binding === undefined && parsed.data.bindings === undefined) return buildKeyboardShortcutToggleDelta(settings.keyboardShortcutDisabledCommandIdsV1, commandId, !parsed.data.enabled);
         const current = { commandId, disabledCommandIds: settings.keyboardShortcutDisabledCommandIdsV1, overrides: settings.keyboardShortcutOverridesV1 };
-        const bindingDelta = parsed.data.binding === null ? buildKeyboardShortcutResetDelta(current) : buildKeyboardShortcutSetDelta({ ...current, binding: parsed.data.binding });
+        const bindingDelta = parsed.data.bindings !== undefined ? buildKeyboardShortcutSetDelta({ ...current, bindings: parsed.data.bindings })
+            : parsed.data.binding === null ? buildKeyboardShortcutResetDelta(current)
+            : parsed.data.binding !== undefined ? buildKeyboardShortcutSetDelta({ ...current, binding: parsed.data.binding }) : null;
         if (bindingDelta && !ACCOUNT_SETTING_DEFINITIONS.keyboardShortcutOverridesV1.parseMutationValue(bindingDelta.keyboardShortcutOverridesV1).success) return null;
         return bindingDelta ? { ...bindingDelta, ...buildKeyboardShortcutToggleDelta(bindingDelta.keyboardShortcutDisabledCommandIdsV1, commandId, !parsed.data.enabled) } : null;
     },
@@ -400,6 +511,23 @@ export const personalPaceTargetStorage: PortableAccountSettingBindingV1 = { ...o
     parse: value => value === null || typeof value === 'number' && Number.isFinite(value) && value >= 0 ? { success: true, value } : { success: false },
     mutate: (settings, value) => value === null || typeof value === 'number' && Number.isFinite(value) && value >= 0
         ? { usagePacingTargetsV1: setUsagePersonalPaceTarget(settings.usagePacingTargetsV1, value) } : null,
+};
+const PoolPaceTargetIntentSchema = lazyZodSchema(() => z.strictObject({
+    group: QualifiedConnectedAccountGroupRefSchema,
+    utilizationFraction: z.nullable(z.number().check(z.minimum(0))),
+}));
+export const poolPaceTargetStorage: PortableAccountSettingBindingV1 = { ...owner,
+    read: settings => [...resolveUsagePoolPaceTargets(settings.usagePacingTargetsV1).values()],
+    parse: (value) => {
+        const intent = PoolPaceTargetIntentSchema.safeParse(value);
+        return intent.success ? { success: true, value: intent.data } : { success: false };
+    },
+    mutate: (settings, value) => {
+        const intent = PoolPaceTargetIntentSchema.safeParse(value);
+        if (!intent.success) return null;
+        const { group, utilizationFraction } = intent.data;
+        return { usagePacingTargetsV1: setUsagePoolPaceTarget(settings.usagePacingTargetsV1, group, utilizationFraction) };
+    },
 };
 export function remoteConfirmationStorage(kind: 'pull' | 'push'): PortableAccountSettingBindingV1 { return { ...owner,
     read: settings => shouldConfirmRemoteOperation(normalizeScmRemoteConfirmPolicy(settings.scmRemoteConfirmPolicy), kind), parse: boolean,
@@ -434,20 +562,6 @@ export const gaugeWindowStorage: PortableAccountSettingBindingV1 = { ...owner,
         return parsed.success && (parsed.data === null || isGaugeWindowModes(parsed.data)) ? { sessionProviderUsageGaugeWindowModes: parsed.data } : null;
     },
 };
-export const sessionListLayoutStorageBinding: PortableAccountSettingBindingV1 = { ...owner, allowedValues: SESSION_LIST_LAYOUT_CHOICES,
-    read: resolveSessionListLayoutChoice,
-    parse: value => typeof value === 'string' && SESSION_LIST_LAYOUT_CHOICES.some(choice => choice === value) ? { success: true, value } : { success: false },
-    mutate: (settings, value) => value === 'projects' || value === 'recent_activity' || value === 'active_inactive' ? resolveSessionListLayoutSettingsDelta(value, settings) : null,
-};
-type ListChoiceKey = 'sessionListOrderingModeV1' | 'sessionFolderViewModeV1' | 'sessionListFolderSortModeV1' | 'sessionListActiveGroupingV1' | 'sessionListInactiveGroupingV1' | 'sessionListWorkingPlacementModeV1';
-export function listChoiceStorage(key: ListChoiceKey, prefix: string): PortableAccountSettingBindingV1 { return { ...owner,
-    read: settings => key === 'sessionListFolderSortModeV1' ? resolveEffectiveSessionListFolderSortMode({ orderingMode: settings.sessionListOrderingModeV1, folderSortMode: settings.sessionListFolderSortModeV1 }) : settings[key],
-    parse: value => {
-        const parsed = ACCOUNT_SETTING_DEFINITIONS[key].parseMutationValue(value);
-        return parsed.success && typeof parsed.data === 'string' ? { success: true, value: parsed.data } : { success: false };
-    },
-    mutate: (settings, value) => typeof value === 'string' ? resolveSessionListViewOptionSelectionDelta(`${prefix}:${value}`, settings) : null,
-}; }
 
 export function readPortableAccountSettingBindingV1(declaration: Readonly<{
     storage?: Readonly<{ owner?: string; options?: unknown; key?: string }>;
@@ -455,6 +569,12 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
     const storage = declaration.storage;
     const args: readonly unknown[] = Array.isArray(storage?.options) ? storage.options : [];
     switch (storage?.owner) {
+        case 'multiProviderPoolsStorage': return multiProviderPoolsStorage;
+        case 'collectionDisplayStorageBinding': return collectionDisplayStorageBinding;
+        case 'collectionColumnsStorageBinding': return collectionColumnsStorageBinding;
+        case 'artifactCollectionDisplayStorageBinding': return artifactCollectionDisplayStorageBinding;
+        case 'externalSessionsAutoLinkSourceStorage': return externalSessionsAutoLinkSourceStorage;
+        case 'sessionReminderPresetStorage': return sessionReminderPresetStorage;
         case 'instructionsAgentEditsStorage': return instructionsAgentEditsStorage;
         case 'account.directConnections': return directConnectionsStorage;
         case 'profiles.defaultEnvironment.showFirst': return defaultEnvironmentShowFirstStorage;
@@ -472,6 +592,10 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
         }
         case 'sourceControl.commitMessageAgent': return commitMessageAgentStorage;
         case 'agents.defaultPermission': return agentDefaultPermissionStorage;
+        case 'agents.idleCompaction': return agentIdleCompactionStorage;
+        case 'agents.idleCompaction.minContextTokens': return agentIdleCompactionMinContextTokensStorage;
+        case 'agents.idleCompaction.cacheWindowOverrideMs': return agentIdleCompactionCacheWindowOverrideMsStorage;
+        case 'agents.accountStatus': return connectedServiceUsageReadsStorage;
         case 'agents.enabled': return agentEnabledStorage;
         case 'agents.executableSource': return agentExecutableSourceStorage;
         case 'connectedServicesAgentSignIn.sharingPerAgent': return sharingPerAgentStorage;
@@ -486,14 +610,19 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
         case 'responseOptionsStorage': return responseOptionsStorage;
         case 'autoWaitStorage': return autoWaitStorage;
         case 'personalPaceTargetStorage': return personalPaceTargetStorage;
+        case 'poolPaceTargetStorage': return poolPaceTargetStorage;
         case 'thinkingDisplayStorageBinding': return thinkingDisplayStorageBinding;
         case 'gaugeWindowStorage': return gaugeWindowStorage;
-        case 'sessionListLayoutStorageBinding': return sessionListLayoutStorageBinding;
         case 'accountNotificationStorageBinding': {
-            const id = (['ready', 'permission_request', 'user_action_request', 'follow_update', 'connected_service_account_switch',
+            const id = (['ready', 'permission_request', 'user_action_request', 'task_failed', 'follow_update', 'connected_service_account_switch',
                 'connected_service_quota_blocked', 'connected_service_quota_recovered', 'pushEnabled', 'mutePhoneWhenComputerFocused',
                 'readyPreview', 'requestPreview', 'soundPreset', 'quietHours'] as const).find(key => key === args[0]);
             return id ? accountNotificationStorageBinding(id) : null;
+        }
+        case 'accountNotificationEventSoundStorageBinding': {
+            const events = Object.keys(HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT) as (keyof typeof HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT)[];
+            const event = events.find(event => event === args[0]);
+            return event ? accountNotificationEventSoundStorageBinding(event) : null;
         }
         case 'scmGitRoutingStorage': return scmGitRoutingStorage;
         case 'scmBackendDefaultDiffStorage': return scmBackendDefaultDiffStorage;
@@ -502,10 +631,6 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
         case 'presentationStorage': {
             const section = (['profiles', 'backends', 'models', 'machines', 'paths', 'permissions'] as const).find(key => key === args[0]);
             return section ? presentationStorage(section) : null;
-        }
-        case 'listChoiceStorage': {
-            const key = (['sessionListOrderingModeV1', 'sessionFolderViewModeV1', 'sessionListFolderSortModeV1', 'sessionListActiveGroupingV1', 'sessionListInactiveGroupingV1', 'sessionListWorkingPlacementModeV1'] as const).find(key => key === args[0]);
-            return key && typeof args[1] === 'string' ? listChoiceStorage(key, args[1]) : null;
         }
         default: return null;
     }

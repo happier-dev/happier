@@ -81,7 +81,7 @@ function findRimmedAncestor(target: HTMLElement | null): HTMLElement | null {
 }
 
 function resolveRenderedColor(
-  property: 'backgroundColor' | 'borderTopColor',
+  property: 'backgroundColor' | 'borderTopColor' | 'color',
   value: string,
 ): string {
   const probe = document.createElement('div');
@@ -143,6 +143,33 @@ describe('controlled overlay presentation', () => {
       expect(mount.container.querySelector('[role="dialog"]')).toBeNull();
     } finally { mount.unmount(); }
   });
+  it('pins an anchored popover\'s requested footer under its scrolling content, as the phone sheet does', async () => {
+    function LongForm() {
+      const [open, setOpen] = useState(true);
+      return <Popover open={open} onOpenChange={setOpen} trigger="New row" triggerAccessibilityLabel="New row"
+        sheet={{ title: 'New row', footer: <Button title="Stage row" onPress={() => {}} /> }}>
+        {Array.from({ length: 40 }, (_, index) => <Text key={index} value={`Field ${index}`} />)}
+      </Popover>;
+    }
+    const mount = mountWithPresentationHost(<LongForm />, input => <>{input.content}</>);
+    try {
+      const dialog = mount.container.querySelector<HTMLElement>('[role="dialog"]')!;
+      const scrollerOf = (element: Element | null | undefined) => {
+        for (let node = element?.parentElement ?? null; node && node !== dialog; node = node.parentElement) {
+          const overflow = getComputedStyle(node).overflowY;
+          if (overflow === 'auto' || overflow === 'scroll') return node;
+        }
+        return null;
+      };
+      const field = [...dialog.querySelectorAll('*')].find(node => node.childElementCount === 0 && node.textContent === 'Field 39');
+      const stage = [...dialog.querySelectorAll('[role="button"]')].find(node => node.textContent === 'Stage row');
+      expect(scrollerOf(field)).not.toBeNull();
+      expect(stage).toBeDefined();
+      // Long content scrolls; the footer stays outside the scroller, in view at the surface's end.
+      expect(scrollerOf(stage)).toBeNull();
+    } finally { mount.unmount(); }
+  });
+
   it('keeps a composer status trigger disabled and lets the host compose its phone sheet', async () => {
     const onOpenChange = vi.fn();
     const context = createSurfaceContext();
@@ -176,6 +203,10 @@ describe('controlled overlay presentation', () => {
       expect(onOpenChange).not.toHaveBeenCalled();
       expect(mount.container.textContent).toContain('Phone pull request facts');
       expect(mount.container.querySelector('[role="dialog"]')).toBeNull();
+      // Words in the phone sheet stand on the same content edge as in the anchored popover, not on the sheet's edge.
+      const facts = [...mount.container.querySelectorAll<HTMLElement>('div')].find(node => node.textContent === 'Phone pull request facts'
+        && node.style.paddingLeft !== '');
+      expect(facts?.style.paddingLeft).toBe('12px');
     } finally { mount.unmount(); }
   });
   it('keeps hosted anchored choices in the canonical menu focus, chrome and dismissal owner', async () => {
@@ -264,6 +295,28 @@ describe('controlled overlay presentation', () => {
     // A well is a circle with no outline: the fill is its own edge.
     expect(parseFloat(well.borderTopLeftRadius)).toBe(parseFloat(well.width) / 2);
     expect(well.borderTopWidth).toBe('0px');
+    mount.unmount();
+  });
+
+  it('inks an icon trigger\'s glyph in its trigger tone, so a toolbar\'s primary reads by ink rather than by fill', () => {
+    const context = createSurfaceContext();
+    const host: PluginUiPresentationHost = {
+      ...createPresentationHost(() => null),
+      renderIcon: (input) => <span data-icon={input.name} style={{ color: input.color }} />,
+    };
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <PluginUiPresentationHostProviderInternal host={host}>
+          <Menu open={false} onOpenChange={() => undefined} trigger="More" triggerIcon="more" triggerAppearance="well"
+            triggerTextTone="secondary" triggerAccessibilityLabel="More" items={[{ id: 'a', label: 'A' }]} onSelect={() => undefined} />
+          <Menu open={false} onOpenChange={() => undefined} trigger="New" triggerIcon="add" triggerAppearance="well"
+            triggerAccessibilityLabel="New" items={[{ id: 'a', label: 'A' }]} onSelect={() => undefined} />
+        </PluginUiPresentationHostProviderInternal>
+      </PluginUiProvider>,
+    );
+    const ink = (name: string) => getComputedStyle(mount.container.querySelector<HTMLElement>(`[data-icon="${name}"]`)!).color;
+    expect(ink('more')).toBe(resolveRenderedColor('color', context.theme.colors.secondaryText));
+    expect(ink('add')).toBe(resolveRenderedColor('color', context.theme.colors.text));
     mount.unmount();
   });
 
@@ -531,7 +584,8 @@ describe('controlled overlay presentation', () => {
     mount.unmount();
   });
 
-  it('asks the host material for a panel coat only when a Popover declares itself a panel, and never for a Menu', () => {
+  // Owner 2026-11-11 (OWNER-1330-COAT/03): anchored popovers are menu glass; a declared panel is accepted for compatibility.
+  it('never asks the host material for a panel coat from an anchored popover or a Menu, even when one declares itself a panel', () => {
     const floatingRoles: Array<string | undefined> = [];
     const host: PluginUiPresentationHost = {
       ...createPresentationHost((input) => input.content),
@@ -552,7 +606,7 @@ describe('controlled overlay presentation', () => {
     mountOverlay(<Popover open onOpenChange={() => undefined} trigger="Options" triggerAccessibilityLabel="Open options" floatingRole="panel"><Text value="Panel" /></Popover>);
     mountOverlay(<Popover open onOpenChange={() => undefined} trigger="Options" triggerAccessibilityLabel="Open options"><Text value="Small popover" /></Popover>);
     mountOverlay(<Menu open onOpenChange={() => undefined} trigger="Options" triggerAccessibilityLabel="Open options" items={[{ id: 'one', label: 'One' }]} onSelect={() => undefined} />);
-    expect(floatingRoles).toEqual(['panel', undefined, undefined]);
+    expect(floatingRoles).toEqual([undefined, undefined, undefined]);
   });
 
   it('uses a named controlled radio group to keep menuitemradio checks exclusive', async () => {
@@ -636,6 +690,31 @@ describe('controlled overlay presentation', () => {
     mount.unmount();
   });
 
+  it('titles only the groups that ask for a heading and draws a row price at its end', () => {
+    const renderPopover = vi.fn((input: Parameters<RenderPopover>[0]) => input.content);
+    const mount = mountWithPresentationHost(
+      <Menu
+        open
+        onOpenChange={() => undefined}
+        trigger="Looked after by"
+        triggerAccessibilityLabel="Looked after by"
+        groups={[
+          { id: 'machines', accessibilityLabel: 'One of your machines', showLabel: true, items: [{ id: 'maya', label: 'maya-mbp', price: 'Free' }] },
+          { id: 'home', accessibilityLabel: 'Happier Cloud', items: [{ id: 'home', label: 'Happier Cloud', price: '+$4/mo' }] },
+        ]}
+        onSelect={() => undefined}
+      />,
+      renderPopover,
+    );
+    const text = mount.container.textContent ?? '';
+    expect(text).toContain('One of your machines');
+    expect(text.split('Happier Cloud').length - 1).toBe(1);
+    const rows = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(['maya-mbp · Free', 'Happier Cloud · +$4/mo']);
+    expect(rows[1]?.textContent).toContain('+$4/mo');
+    mount.unmount();
+  });
+
   it('uses the host popover for a keyboard-focusable semantic menu', async () => {
     const onOpenChange = vi.fn();
     const onSelect = vi.fn();
@@ -660,6 +739,11 @@ describe('controlled overlay presentation', () => {
     const input = renderPopover.mock.calls[0]?.[0];
     expect(input?.autoFocusOnOpen).toBe(true);
     expect(mount.container.querySelector('[role="menu"]')).not.toBeNull();
+    const menuRoot = mount.container.querySelector<HTMLElement>('[data-surface="menu"][data-part="root"]');
+    expect(menuRoot).toBe(findRimmedAncestor(mount.container.querySelector('[role="menu"]')));
+    expect(menuRoot?.getAttribute('data-state')).toBe('default');
+    expect(mount.container.querySelector('[role="menuitem"]')?.getAttribute('data-state')).toBe('disabled');
+    expect(mount.container.querySelector('[role="menuitemcheckbox"]')?.getAttribute('data-state')).toBe('checked');
     expect(mount.container.querySelector('[role="menuitemcheckbox"]')?.getAttribute('aria-checked')).toBe('true');
     expect(mount.container.querySelector('[role="menuitemradio"]')?.getAttribute('aria-checked')).toBe('false');
 
@@ -683,7 +767,7 @@ describe('controlled overlay presentation', () => {
       scope?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       scope?.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
     });
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith('scope');
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('scope', { anchorRef: input?.anchorRef });
     expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
     mount.unmount();
   });
@@ -827,7 +911,9 @@ describe('controlled overlay presentation', () => {
     await act(async () => {
       finalRow?.click();
     });
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith('final');
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('final', expect.objectContaining({
+      anchorRef: expect.objectContaining({ current: expect.anything() }),
+    }));
     expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
     mount.unmount();
   });

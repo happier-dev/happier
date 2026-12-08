@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { ActionIdSchema } from '../../actions/actionIds.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -26,13 +26,13 @@ export const MachineGuardActivityEntryV1Schema = lazyZodSchema(() => z.strictObj
   v: z.literal(1), id: id(), at: bytes(), kind: z.enum(MACHINE_GUARD_ACTIVITY_KINDS_V1),
   rule: z.enum(MACHINE_GUARD_ACTIVITY_RULES_V1),
   subject: z.optional(z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('session'), sessionId: id(), title: z.string() }),
+    z.strictObject({ kind: z.literal('session'), sessionId: id(), title: z.nullable(z.string()) }),
     z.strictObject({ kind: z.literal('browser') }),
     z.strictObject({ kind: z.literal('service'), label: z.string(), port: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(65535))) }),
     z.strictObject({ kind: z.literal('processes'), count: count() }),
     z.strictObject({ kind: z.literal('trash'), items: count() }),
     z.strictObject({ kind: z.literal('terminal'), terminalKey: id(), label: z.string(), idleMs: bytes() }),
-    z.strictObject({ kind: z.literal('housekeeping'), logs: z.optional(count()), recordings: z.optional(count()), trashEntries: z.optional(count()) }),
+    z.strictObject({ kind: z.literal('housekeeping'), logs: z.optional(count()), recordings: z.optional(count()), trashEntries: z.optional(count()), agentSessions: z.optional(count()) }),
   ])),
   trigger: z.optional(z.strictObject({ level: z.enum(['elevated', 'critical']), sinceMs: bytes(),
     inUseBytes: z.optional(bytes()), swapBytes: z.optional(bytes()) })),
@@ -57,7 +57,7 @@ export function isMachineGuardRestorationWayBackV1(item: MachineGuardActivityWay
 }
 
 // Presentation receipts are additive-open/drop on stored read; known fields stay strict.
-export const MachineGuardActivityStoredReadV1Schema = createStoredReadSchema(MachineGuardActivityEntryV1Schema);
+export const MachineGuardActivityStoredReadV1Schema: typeof MachineGuardActivityEntryV1Schema = createStoredReadSchema(MachineGuardActivityEntryV1Schema);
 export const MachineGuardActivityRowV1Schema = lazyZodSchema(() => z.safeExtend(MachineGuardActivityEntryV1Schema, { undoneAt: z.optional(bytes()) }));
 export type MachineGuardActivityRowV1 = z.infer<typeof MachineGuardActivityRowV1Schema>;
 export const MachineGuardActivityRangeV1Schema = z.enum(['today', '7d', '30d']);

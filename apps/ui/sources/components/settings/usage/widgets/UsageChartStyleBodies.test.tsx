@@ -1,12 +1,24 @@
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
+import { View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
+import { ChartInteractionProvider, UsageCrew } from '@happier-dev/plugin-ui/presentation';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import {
   resolveUsagePageAggregation,
   type UsageQueryResultSlice,
 } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen } from '@/dev/testkit';
-import { UsageChartPending } from './UsageChartStyleBodies';
+import { UsageChartPending, UsageCrewBody } from './UsageChartStyleBodies';
+import { UsagePageDependencyNoticeContext } from './usageBodyKit';
+import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
+import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { usageChartMetricName } from './usageChartHost';
+import { usageCrewLabels } from './usageChartLabels';
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { lightTheme } from '@/theme';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -15,13 +27,105 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
 
+it('names a chart\'s measure without how its tokens were added up (80B M2)', () => {
+  expect(usageChartMetricName('tokens')).toBe(t('usage.board.charts.metric_tokens'));
+});
+
+it.each(['en', 'fr'] as const)('keeps an unreported Crew share quiet in the real %s host while preserving zero', async language => {
+  const previousLanguage = getPreferredLanguage();
+  await preloadTranslations(language);
+  setPreferredLanguageFromSettings(language);
+  try {
+    const label = t('usage.board.charts.crewA11y');
+    const screen = await renderScreen(<ChartInteractionProvider renderDatum={(datum, visual, testID) =>
+      <View testID={testID} accessibilityLabel={`${datum.label}: ${datum.value}`} accessibilityHint={datum.subtitle}>{visual}</View>}>
+      <UsageCrew theme={projectPluginUiTheme(lightTheme)} paint={{ accent: lightTheme.colors.text.primary, paper: lightTheme.colors.surface.base, dark: false }}
+        label={label} width={390} testID="crew" agents={[{ id: 'codex', name: 'Codex', color: lightTheme.colors.text.primary }, { id: 'claude', name: 'Claude Code', color: lightTheme.colors.text.primary }]}
+        model={[{ agentId: 'codex', share: null, activeDays: 3 }, { agentId: 'claude', share: 0, activeDays: 0 }]}
+        labels={usageCrewLabels(null)} />
+    </ChartInteractionProvider>);
+    expect(screen.findByTestId('crew.agent.codex')).toBeNull();
+    expect(screen.getTextContent()).toContain('Codex');
+    expect(screen.getTextContent()).toContain(usageCrewLabels(null).days(3));
+    expect(screen.findByTestId('crew.agent.claude')?.props.accessibilityLabel).toBe(`${label} · Claude Code: 0%`);
+    await screen.unmount();
+  } finally { setPreferredLanguageFromSettings(previousLanguage); }
+});
+
+it('uses the same Crew day basis for each member and the period, with coverage in the caption or rows', async () => {
+  const startMs = Date.UTC(2026, 8, 7);
+  const endMs = startMs + 86_400_000;
+  const query = normalizeUsageQuery({ period: { startMs, endMs }, includeActivity: true, includeSessionEvidence: false });
+  const tokens = { input: 25, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 25 };
+  const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+  const contributions = ['codex', 'claude'].map(agentId => ({
+    id: agentId, agentId, source: 'runtime', sourceContext: { path: 'runtime' as const },
+    machineId: agentId, sessionId: agentId, turnId: null, modelId: null, projectKey: null, workspaceId: null,
+    observedAtMs: startMs + 1, eventCount: 0, tokens, cost,
+  }));
+  function Placement({ mixed }: { mixed: boolean }) {
+    const [caption, setCaption] = React.useState<string | null>(null);
+    const value: UsageAnalyticsQueryResponse = {
+      v: 1, contributions, totals: { eventCount: 0, tokens: { ...tokens, input: 50, total: 50 }, cost },
+      coverage: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [], ranked: [],
+        range: { startMs, endMs, complete: true },
+        sources: contributions.map(row => ({
+          source: row.source, machineId: row.machineId, path: 'runtime', status: 'available',
+          eventCount: 1, historyComplete: mixed && row.agentId === 'claude',
+        })),
+      },
+    };
+    const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'partial', value }] },
+      bundledUsageModelPriceCatalog).results[0]!;
+    return <WidgetFrameBodyCaptionContext.Provider value={setCaption}>
+      <WidgetFrame testID="frame" placement="home" frameStyle="card" title="Crew" mark="check-square" source={caption ?? undefined}
+        body={{ kind: 'content', children: <UsageCrewBody query={query} model={{ refresh: async () => {} }} slice={slice} serverId="home" id="usage_breakdowns" testID="crew-body" /> }} />
+    </WidgetFrameBodyCaptionContext.Provider>;
+  }
+  const partial = t('usage.board.charts.coveragePartialShort');
+  // The frame titles the card; the caption keeps the metric and the day basis, never the Style's name (clarity 1203 #8).
+  const caption = `${usageChartMetricName('tokens')} · ${t('usage.board.charts.activeBasis_usage')}`;
+  const rowCaveat = t('usage.board.charts.coveragePartial');
+  const screen = await renderScreen(<Placement mixed={false} />);
+  expect(screen.findByTestId('crew-body.crewChart')).not.toBeNull();
+  expect(screen.getTextContent()).toContain(t('usage.board.charts.daysOf', { count: 1, total: 1 }));
+  expect(screen.getTextContent()).toContain(`${caption} · ${partial}`);
+  expect(screen.getTextContent()).not.toContain(rowCaveat);
+  await screen.update(<Placement mixed />);
+  expect(screen.getTextContent()).toContain(caption);
+  expect(screen.getTextContent()).not.toContain(`${caption} · ${partial}`);
+  // Rows that differ keep their short word on one line; the long reason is the share's press detail (82E N4).
+  expect(screen.getTextContent()).not.toContain(rowCaveat);
+  expect(screen.getTextContent()).toContain(partial);
+  expect(screen.getTextContent()).toContain(t('usage.board.charts.coverageMeasuredShort'));
+});
+
 describe('Usage chart bodies while activity is still being read', () => {
+  it.each([
+    ['pending', 'loading'], ['available', 'needsData'], ['partial', 'needsData'], ['error', 'unavailable'],
+  ] as const)('uses the requested accounting read for an accounting-only chart (%s)', async (status, state) => {
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 604_800_000 },
+      includeActivity: true, includeSessionEvidence: false });
+    const value = { v: 1 as const, totals: { eventCount: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } };
+    const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status,
+      ...(status === 'error' ? { errorCode: 'usage_query_failed' } : {}),
+      ...(status === 'available' || status === 'partial' ? { value } : {}),
+    }] }, bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await renderScreen(<UsageChartPending slice={slice} testID="chart" title="Needs another week"
+      reason="later" onRetry={() => {}} />);
+    expect(screen.findByTestId(`chart.${state}`)).not.toBeNull();
+    for (const other of ['loading', 'needsData', 'unavailable'])
+      if (other !== state) expect(screen.findByTestId(`chart.${other}`)).toBeNull();
+  });
+
   it('reads while activity is outstanding even when accounting already answered partially', async () => {
     const query = normalizeUsageQuery({
       period: { relative: '7days' },
       granularity: 'day',
     });
-    const base = resolveUsagePageAggregation({ queries: [query] }).results[0]!;
+    const base = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;
     const slice: UsageQueryResultSlice = {
       ...base,
       sources: [
@@ -35,6 +139,7 @@ describe('Usage chart bodies while activity is still being read', () => {
         testID="sky"
         title="Busy time isn't recorded"
         reason="later"
+        onRetry={() => {}}
       />,
     );
     expect(screen.findByTestId('sky.loading')).not.toBeNull();
@@ -46,7 +151,7 @@ describe('Usage chart bodies while activity is still being read', () => {
       period: { relative: '7days' },
       granularity: 'day',
     });
-    const base = resolveUsagePageAggregation({ queries: [query] }).results[0]!;
+    const base = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;
     const slice: UsageQueryResultSlice = {
       ...base,
       sources: [
@@ -60,9 +165,50 @@ describe('Usage chart bodies while activity is still being read', () => {
         testID="sky"
         title="Busy time isn't recorded"
         reason="later"
+        onRetry={() => {}}
       />,
     );
     expect(screen.findByTestId('sky.needsData')).not.toBeNull();
+    // A failed activity read is unknown, never "not recorded".
+    await screen.update(<UsageChartPending slice={{ ...slice, sources: [{ source: 'accounting', status: 'partial', asOfMs: 1 },
+      { source: 'how_you_work', status: 'error', errorCode: 'usage_query_failed' }] }} testID="sky" title="Busy time isn't recorded" reason="later" onRetry={() => {}} />);
+    expect(screen.findByTestId('sky.needsData')).toBeNull();
+    expect(screen.findByTestId('sky.unavailable')).not.toBeNull();
     expect(screen.findByTestId('sky.loading')).toBeNull();
+  });
+});
+
+describe('a measure its view says is unrecorded once (81 R4)', () => {
+  it('reports the dependency to its page and keeps its axes quiet; off a page it says the sentence itself', async () => {
+    const query = normalizeUsageQuery({ period: { relative: '30days' } });
+    const base = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;
+    const slice: UsageQueryResultSlice = { ...base, sources: [
+      { source: 'accounting', status: 'available', asOfMs: 1 }, { source: 'how_you_work', status: 'available', asOfMs: 1 }] };
+    const reported: string[] = [];
+    const register = (dependency: string) => { reported.push(dependency); return () => {}; };
+    const pending = <UsageChartPending slice={slice} testID="sky" title="Busy time isn't recorded" reason="later" dependency="busy"
+      ghost={<View testID="sky.ghost" />} onRetry={() => {}} />;
+    const onPage = await renderScreen(<UsagePageDependencyNoticeContext.Provider value={register}>{pending}</UsagePageDependencyNoticeContext.Provider>);
+    expect(reported).toEqual(['busy']);
+    expect(onPage.findByTestId('sky.needsData')).toBeNull();
+    expect(onPage.findByTestId('sky.ghost')).not.toBeNull();
+    await onPage.unmount();
+    const offPage = await renderScreen(pending);
+    expect(offPage.findByTestId('sky.needsData')).not.toBeNull();
+  });
+});
+
+describe('Rhythm card name while its first read is in flight', () => {
+  // Review 77B V17: the card arrived as "Rhythm" and turned into "Sky of days" when the facts landed.
+  it('lends the Style name before the facts arrive', async () => {
+    const { UsageWidgetBody } = await import('./UsageWidgetBody');
+    const query = normalizeUsageQuery({ period: { relative: '30days' } });
+    const lent: (WidgetFrameBodyIdentity | null)[] = [];
+    const facts = { authority: { serverId: 'home', accountId: 'usage-account' }, query, slice: null, pending: true, error: null,
+      refresh: async () => {} };
+    await renderScreen(<WidgetFrameBodyIdentityContext.Provider value={(identity) => { lent.push(identity); }}>
+      <UsageWidgetBody id="usage_rhythm" input={{ style: 'sky' }} serverId="home" testID="sky" facts={facts} />
+    </WidgetFrameBodyIdentityContext.Provider>);
+    expect(lent.at(-1)?.title).toBe(t('usage.board.charts.inputSky'));
   });
 });

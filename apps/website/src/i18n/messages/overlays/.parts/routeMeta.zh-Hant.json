@@ -1,16 +1,16 @@
 {
   "/": {
     "title": "Happier：Claude Code、Codex 用戶端",
-    "description": "在手機、瀏覽器或桌面上執行 Claude Code、Codex 等 13 個代理程式。開源、端對端加密、可自行架設，用你自己的訂閱。",
+    "description": "在手機、瀏覽器或桌面上執行 Claude Code、Codex 等 {agentCount} 個代理程式。開源、端對端加密、可自行架設，用你自己的訂閱。",
     "ogTitle": "Happier — 一個用戶端，管每一個 AI 程式設計代理程式。",
-    "ogDescription": "Claude Code、Codex、OpenCode、Cursor，另外還有 9 個 — 收在同一個端對端加密的應用程式裡，在每一台裝置上，用你自己的訂閱。開源，可自行架設。",
-    "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。Claude Code、Codex、OpenCode、Cursor、Gemini、Copilot，另外還有 7 個。"
+    "ogDescription": "Claude Code、Codex、OpenCode、Cursor，另外還有 {agentCount-4} 個 — 收在同一個端對端加密的應用程式裡，在每一台裝置上，用你自己的訂閱。開源，可自行架設。",
+    "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。Claude Code、Codex、OpenCode、Cursor、Antigravity、Copilot。"
   },
   "/agents": {
-    "title": "Happier 執行的 13 個 AI 程式設計代理程式",
-    "description": "一個開源應用程式，管 13 個命令列代理程式：Claude Code、Codex、OpenCode、Pi 等，都在你自己的電腦上、用你自己的帳號。",
+    "title": "Happier 執行的 {agentCount} 個 AI 程式設計代理程式",
+    "description": "一個開源應用程式，管 {agentCount} 個命令列代理程式：Claude Code、Codex、OpenCode、Pi 等，都在你自己的電腦上、用你自己的帳號。",
     "ogTitle": "Happier 執行的每一個 AI 程式設計代理程式",
-    "ogDescription": "十三個命令列程式設計代理程式，一個應用程式，在你的手機、瀏覽器和桌面上。每一個都在你自己的電腦上執行，用你自己的訂閱或 API 金鑰。",
+    "ogDescription": "{agentCount}個命令列程式設計代理程式，一個應用程式，在你的手機、瀏覽器和桌面上。每一個都在你自己的電腦上執行，用你自己的訂閱或 API 金鑰。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
   },
   "/agents/claude-code": {
@@ -41,13 +41,6 @@
     "ogDescription": "Cursor 提供不需要編輯器視窗的無頭代理程式。Happier 在你的電腦上執行它，並把對話放到你的手機上。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
   },
-  "/agents/gemini": {
-    "title": "Gemini CLI 在每台裝置上 — Happier",
-    "description": "Google 的開源終端機代理程式在你自己的環境裡執行，包含你自己的 Cloud 專案。Happier 把工作階段加密後帶到你的手機。",
-    "ogTitle": "在你使用的每台裝置上使用 Gemini CLI",
-    "ogDescription": "Google 的開源終端機代理程式；如果你的組織是那樣運作的，它就跑在你自己的 Google Cloud 專案上，並且可以從手機閱讀。",
-    "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
-  },
   "/agents/github-copilot": {
     "title": "GitHub Copilot CLI，從手機驅動",
     "description": "GitHub Copilot 命令列代理程式跑在你的電腦或建置機上，可從任何地方驅動。獨立的開源用戶端，不是 GitHub 的產品。",
@@ -71,9 +64,9 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI 上手機、筆電與瀏覽器",
-    "description": "Kilo CLI 和另外 12 個命令列代理程式共用一個開源應用程式，跑在你自己的電腦上、用你自己的帳號。沒有席次，沒有功能鎖。",
+    "description": "Kilo CLI 和另外 {agentCount-1} 個命令列代理程式共用一個開源應用程式，跑在你自己的電腦上、用你自己的帳號。沒有席次，沒有功能鎖。",
     "ogTitle": "在手機、筆電和瀏覽器上使用 Kilo CLI",
-    "ogDescription": "一個開源應用程式，管 Kilo 和你可能裝了的另外 12 個命令列程式設計代理程式。",
+    "ogDescription": "一個開源應用程式，管 Kilo 和你可能裝了的另外 {agentCount-1} 個命令列程式設計代理程式。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
   },
   "/agents/kiro": {

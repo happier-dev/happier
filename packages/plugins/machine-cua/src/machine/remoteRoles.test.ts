@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PluginApi, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginApi, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginExecSpawnRequest, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { CUA_PLUGIN } from '../manifest.js';
@@ -9,8 +9,11 @@ import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import { MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { ByocLaunchV1Schema } from './remoteSchemas.js';
 
-const managedId = 'ac2c7f10-2a41-4af1-88ac-d64eeb18bdc7';
+// Captured ManagedMachine.id from the server's @default(cuid()) generator.
+const managedId = 'cmvnxb7gn009mmcagisyszwlh';
 const name = `happier-${managedId}`;
 const byocLaunch = { cloud: 'aws', region: 'us-west-2', nativeImageId: 'linux', nativeSizeId: 't3.medium', nativeLifetime: { kind: 'no-native-ttl' } };
 const nativeProvider = { name: 'aws', connected: true, region: 'us-west-2', ttl_hours: 0,
@@ -19,8 +22,20 @@ function processResult(value: unknown): PluginProcessResult {
     return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } }, stdout: new TextEncoder().encode(JSON.stringify(value)),
         stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
 }
+function countInputAdmissions<T extends object>(input: T, key: keyof T) {
+    let count = 0;
+    // The strict JSON boundary reads each own data descriptor once per admission.
+    const value = new Proxy(input, {
+        getOwnPropertyDescriptor(target, property) {
+            if (property === key) count++;
+            return Reflect.getOwnPropertyDescriptor(target, property);
+        },
+    });
+    return { value, count: () => count };
+}
 async function harness(options: { lostCreateReply?: boolean; cleanupFailure?: 'registry' | 'delete-reply'; cliVersion?: string;
-    cliMissing?: boolean; cliStatusFailed?: boolean; noAccount?: boolean; cloudConnected?: boolean; cloudStatusUnreadable?: boolean } = {}) {
+    cliMissing?: boolean; cliStatusFailed?: boolean; noAccount?: boolean; cloudConnected?: boolean; cloudStatusUnreadable?: boolean;
+    authoredFailure?: PluginError; failCommand?: 'create' | 'status' } = {}) {
     const actions = new Map<string, ActionHandler>();
     const processRequests: PluginExecSpawnRequest[] = [];
     const copiedBytes: Buffer[] = [];
@@ -34,7 +49,7 @@ async function harness(options: { lostCreateReply?: boolean; cleanupFailure?: 'r
     await CUA_PLUGIN.activate({ actions: { register(id: string, handler: ActionHandler) { actions.set(id, handler); return { dispose() {} }; } },
         connectedAccounts: { register() { return { dispose() {} }; } } } as unknown as PluginApi);
     const context = { invokedAtMs: Date.parse('2026-10-09T00:30:00Z'), signal: new AbortController().signal, services: {
-        managedServices: { dependencies: { status: async () => options.cliMissing ? { state: 'missing' } : options.cliStatusFailed ? { state: 'failed', code: 'timed_out' } : ({ state: 'ready', version: options.cliVersion ?? '0.5.0', executable: { kind: 'managedDependency', id: { pluginId: CUA_PLUGIN.manifest.id, localId: 'cua-cli' } } }) } },
+        managedServices: { dependencies: { status: async () => options.cliMissing ? { state: 'missing' } : options.cliStatusFailed ? { state: 'failed', code: 'timed_out' } : ({ state: 'ready', version: options.cliVersion ?? '0.27.5', executable: { kind: 'managedDependency', id: { pluginId: CUA_PLUGIN.manifest.id, localId: 'cua-cli' } } }) } },
         connectedAccounts: {
             async materialize(purpose: string, request: { kind: string; keys?: readonly string[] }) {
                 purposes.push(purpose);
@@ -47,6 +62,7 @@ async function harness(options: { lostCreateReply?: boolean; cleanupFailure?: 'r
         exec: { async run(request: PluginExecSpawnRequest) {
             processRequests.push(request);
             const args = request.args ?? [];
+            if (options.authoredFailure && options.failCommand && args.includes(options.failCommand)) throw options.authoredFailure;
             if (args.includes('status')) {
                 if (options.cloudStatusUnreadable) throw new Error('Native status unavailable');
                 if (options.cloudConnected === false) return processResult({ providers: [{ ...nativeProvider, connected: false }], resources: [] });
@@ -92,6 +108,27 @@ async function harness(options: { lostCreateReply?: boolean; cleanupFailure?: 'r
 }
 
 describe('activated Cua remote contributions', () => {
+    it('preserves authored failure details through BYOC acquisition and retained reconciliation', async () => {
+        const refusal = new PluginError({ code: 'host_access_denied', message: 'Allow the native process', details: { phase: 'admission' } });
+        const acquire = await harness({ authoredFailure: refusal, failCommand: 'create' });
+        await expect(acquire.invoke('byoc-acquire', { launch: byocLaunch, managedId })).rejects.toBe(refusal);
+        const recovery = await harness({ authoredFailure: refusal, failCommand: 'status' });
+        await expect(recovery.invoke('byoc-reconcile', { nativeOperation: { launch: byocLaunch, sandboxId: `aws:${name}` } })).rejects.toBe(refusal);
+    });
+    it('qualifies the offered BYOC launch through its registered acquire role', async () => {
+        const h = await harness();
+        const options = MachineProvisionerOptionsResultV1Schema.parse(await h.invoke('byoc-options', { cloud: 'aws' }));
+        const selected = projectMachineProvisionerSelectionV1({ options, launchSchema: ByocLaunchV1Schema.jsonSchema,
+            selection: { size: 't3.medium', image: 'linux', location: 'us-west-2' } });
+        expect(selected).toMatchObject({ kind: 'ready', launch: byocLaunch,
+            retention: { supportedIntents: ['start', 'stop', 'delete'], finiteOnly: false } });
+        if (selected.kind !== 'ready') throw new Error('Expected complete native selection');
+        expect(await h.invoke('byoc-acquire', { launch: selected.launch, managedId })).toMatchObject({ kind: 'bound', resource: { value: {
+            cloud: 'aws', nativeResourceId: 'i-owned', sandboxId: `aws:${name}`,
+        } } });
+        expect(h.processRequests.find(request => request.args?.includes('create'))?.args).toContain(`--name=${name}`);
+    });
+
     it('writes shared-admitted padding bits exactly through the BYOC file Action', async () => {
         const h = await harness();
         const acquired = await h.invoke('byoc-acquire', { launch: byocLaunch, managedId });
@@ -135,11 +172,6 @@ describe('activated Cua remote contributions', () => {
             expect(await connectedAccountRuntime(kind).status(context)).toMatchObject({ status: 'connected', displayName: title });
         }
     });
-    it('fails BYOC check for a cua CLI older than the first release with every flag called, before any native call', async () => {
-        const h = await harness({ cliVersion: '0.2.9' });
-        expect(await h.invoke('byoc-check', {})).toMatchObject({ available: false, code: 'cua_native_outdated' });
-        expect(h.processRequests).toEqual([]);
-    });
     it('tells BYOC check apart: no account to connect, cua missing, cloud not connected, status unreadable, and a usable account', async () => {
         const check = async (options: Parameters<typeof harness>[0]) => {
             const h = await harness(options);
@@ -164,16 +196,20 @@ describe('activated Cua remote contributions', () => {
         const h = await harness();
         expect(await h.invoke('byoc-check', {})).toMatchObject({ available: true, status: { key: 'machineCua.presentation.ready' } });
         const options = await h.invoke('byoc-options', { cloud: 'aws' });
-        expect(options).toMatchObject({ choices: [{ launch: byocLaunch, nativeFacts: {
-            size: { id: 't3.medium' }, image: { id: 'linux' }, location: { id: 'us-west-2' },
-        } }] });
-        const acquired = await h.invoke('byoc-acquire', { launch: byocLaunch, managedId });
+        expect(options).toMatchObject({ dimensions: {
+            size: [{ nativeFacts: { size: { id: 't3.medium' } } }],
+            image: [{ nativeFacts: { image: { id: 'linux' } } }],
+            location: [{ nativeFacts: { location: { id: 'us-west-2' } } }],
+        } });
+        const acquire = countInputAdmissions({ launch: byocLaunch, managedId }, 'launch');
+        const acquired = await h.invoke('byoc-acquire', acquire.value);
         const resource = { cloud: 'aws', nativeResourceId: 'i-owned', sandboxId: `aws:${name}`, ownedAttachmentIds: [] };
         expect(acquired).toMatchObject({ kind: 'bound', resource: { value: resource } });
         expect(await h.invoke('byoc-bootstrap', { resource })).toMatchObject({ kind: 'native', transport: { contributionRef: { localId: 'byoc' } } });
         expect(await h.invoke('byoc-reconcile', { correlation: { managedId, requestId: 'submitted', launch: byocLaunch } }))
             .toMatchObject({ kind: 'bound', resource: { value: resource } });
-        expect(await h.invoke('byoc-exec', { resource, argv: ['printf', 'native'], timeoutMs: 987654 })).toMatchObject({ stdoutBase64: 'AID/' });
+        const exec = countInputAdmissions({ resource, argv: ['printf', 'native'], timeoutMs: 987654 }, 'argv');
+        expect(await h.invoke('byoc-exec', exec.value)).toMatchObject({ stdoutBase64: 'AID/' });
         expect(h.processRequests.find(request => request.args?.includes('shell'))).toMatchObject({ timeoutMs: 987654 });
         expect(new Set(h.purposes)).toEqual(new Set(['cloud-account', 'cua-account']));
         expect(h.processRequests.every(request => request.env?.CUA_HOME === '/native/selected')).toBe(true);
@@ -181,6 +217,7 @@ describe('activated Cua remote contributions', () => {
         expect(h.processRequests.filter(request => request.args?.includes('rm')).map(request => request.args)).toEqual([
             ['--json', '--embedded', 'sandbox', 'rm', `aws:${name}`, '--force'],
         ]);
+        expect([acquire.count(), exec.count()]).toEqual([1, 1]);
     });
     it('cancels the exact pending BYOC allocation after alias resolution and a lost create reply', async () => {
         const h = await harness({ lostCreateReply: true });

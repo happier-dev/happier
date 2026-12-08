@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep, win32 } from 'node:path';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { writeSecureTempTextFileSync } from '@happier-dev/plugin-sdk/fs';
 import { removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { logger } from '@/ui/logger';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createPreflightCatalogCleanupScope, type PreflightCatalogCleanupScope } from '@/capabilities/probes/preflightCatalogCleanupScope';
 
 import type { ManagedServiceSpec, ManagedServices } from '@happier-dev/plugin-sdk/managed-services';
@@ -13,6 +15,7 @@ import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import type {
     AgentCliAuthContributionV1,
+    AgentAccountSettingsContributionV1,
     AgentCliSessionCommandBuildOptionsResultV1,
     AgentCliSessionCommandDeclarationV1,
     AgentCliSessionCommandOptionsV1,
@@ -36,15 +39,14 @@ import type { ManagedExecutableRef, PluginAgentCliMetadata, RuntimeDescriptorV1 
 import { type PluginSystemToolContributionV1 } from '@happier-dev/protocol/plugins/contributions/system-tools';
 
 import { probeAcpCatalogs, probeAcpSessionControls } from '@/capabilities/probes/probeAcpCatalogs';
-import type { PreflightSessionControlsProbeParams } from '@/capabilities/probes/preflightSessionControlsProbeAdapterTypes';
+import type { PreflightSessionControlsProbeAdapter, PreflightSessionControlsProbeParams } from '@/capabilities/probes/preflightSessionControlsProbeAdapterTypes';
 import type { CliAuthSpec, CliAuthStatusDraft } from '@/capabilities/cliAuth/types';
-import { runCliCommandBestEffort } from '@/capabilities/cliAuth/shared';
 import type {
     CatalogAgentId,
     ConnectedServiceStateSharingDescriptor,
 } from '@/agent/catalog/types';
 import type { DaemonSpawnHooks } from '@/daemon/spawnHooks';
-import { createStablePluginExecService, type ResolvedPluginExecutable } from '@/plugins/runtime/invocation/services/exec';
+import { createStablePluginExecService, disposePluginProtocolClientGracefullyForHost, type ResolvedPluginExecutable } from '@/plugins/runtime/invocation/services/exec';
 import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
 import {
     createAgentCliSystemToolService,
@@ -154,12 +156,14 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
     | 'connectedAccountRequestAuthUses'
     | 'connectedAccountFileEnvironmentUses'
     | 'connectedAccountEnvironmentUses'
+    | 'prepareConnectedAccountLaunchEnvironment'
     | 'connectedAccountEnvironmentUnsetUses'
     | 'connectedAccountSwitchContinuity'
     | 'connectedAccountNativeHome'
     | 'getConnectedServiceStateSharingDescriptor'
     | 'getConnectedServiceSharedStateFileMerge'
     | 'getConnectedServiceRuntimeAuthAdapter'
+    | 'sanitizeRetainedConnectedServiceMaterializedHome'
     | 'verifyResumeReachable'
 > {
     const requestAuthUses = params.connectedAccountLaunch.requestAuthUses;
@@ -181,6 +185,7 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
         : declaredSwitchContinuity;
     const stateSharingDescriptor = params.connectedAccountLaunch.stateSharingDescriptor;
     const continuity = params.connectedAccountLaunch.continuity;
+    const sanitizeRetainedMaterializedHome = continuity?.sanitizeRetainedMaterializedHome;
     const nativeAuthCodec = continuity?.nativeAuthCodec;
     const nativeHomeEnvironmentKey = stateSharingDescriptor?.nativeHome?.environmentKey;
     if (
@@ -365,16 +370,20 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
                     },
                 }
                 : {}),
-            probeQuota: async (input: RuntimeAuthTargetInput) => {
-                if (!params.isCurrent()) return retiredAdapterResult;
-                const result = await contributedAdapter.probeQuota({
-                    ...commonRuntimeAuthInput(input),
-                    ...(input.readProviderUsage
-                        ? { readProviderUsage: input.readProviderUsage as (params?: JsonValue) => Promise<unknown> }
-                        : {}),
-                });
-                return params.isCurrent() ? result : retiredAdapterResult;
-            },
+            ...(contributedAdapter.probeQuota
+                ? {
+                    probeQuota: async (input: RuntimeAuthTargetInput) => {
+                        if (!params.isCurrent()) return retiredAdapterResult;
+                        const result = await contributedAdapter.probeQuota!({
+                            ...commonRuntimeAuthInput(input),
+                            ...(input.readProviderUsage
+                                ? { readProviderUsage: input.readProviderUsage as (params?: JsonValue) => Promise<unknown> }
+                                : {}),
+                        });
+                        return params.isCurrent() ? result : retiredAdapterResult;
+                    },
+                }
+                : {}),
             refreshActiveProfile: async (input: RuntimeAuthTargetInput) => {
                 if (!params.isCurrent()) return retiredAdapterResult;
                 const result = await contributedAdapter.refreshActiveProfile(commonRuntimeAuthInput(input));
@@ -392,6 +401,14 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
         ...(fileEnvironmentUses === undefined
             ? {}
             : { connectedAccountFileEnvironmentUses: fileEnvironmentUses }),
+        ...(params.connectedAccountLaunch.prepareEnvironment === undefined ? {} : {
+            prepareConnectedAccountLaunchEnvironment: (input: Parameters<NonNullable<AgentConnectedAccountLaunchContributionV1['prepareEnvironment']>>[0]) => {
+                if (!params.isCurrent()) throw new Error('plugin_generation_retired');
+                const result = params.connectedAccountLaunch.prepareEnvironment!(input);
+                if (!params.isCurrent()) throw new Error('plugin_generation_retired');
+                return result;
+            },
+        }),
         ...(environmentUses === undefined
             ? {}
             : { connectedAccountEnvironmentUses: environmentUses }),
@@ -419,6 +436,13 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
         ...(runtimeAuthAdapter === null
             ? {}
             : { getConnectedServiceRuntimeAuthAdapter: async () => runtimeAuthAdapter }),
+        ...(sanitizeRetainedMaterializedHome === undefined
+            ? {}
+            : {
+                sanitizeRetainedConnectedServiceMaterializedHome: async (identityRoot: string) => {
+                    if (params.isCurrent()) await sanitizeRetainedMaterializedHome(identityRoot);
+                },
+            }),
         ...(continuity?.verifyResumeReachable === undefined
             ? {}
             : {
@@ -624,17 +648,20 @@ export function projectAgentTerminalPromptSubmitVerificationCatalogEntry(params:
  * the Agent interprets bounded command output into the shared auth result.
  */
 export function projectAgentCliAuthCatalogEntry(params: Readonly<{
+    agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     agentId: CatalogAgentId;
     pluginId: string;
     cliAuth: AgentCliAuthContributionV1;
     cli: PluginAgentCliMetadata;
+    nativeHome?: ResolvedCatalogEntry['connectedAccountNativeHome'];
     runtimeSpec?: AgentCliRuntimeDescriptor | null;
     systemTools: readonly PluginSystemToolContributionV1[];
     agentCliSystemTool?: AgentCliSystemToolBinding | null;
     hostAccess?: ResolvedAgentContribution['hostAccess'];
+    retirementSignal?: AbortSignal;
     isCurrent(): boolean;
 }>): Pick<ResolvedCatalogEntry, 'getCliAuthSpec'> {
-    const staticProbe = createNativeAgentCliAuthStaticProbe(params.cli);
+    const staticProbe = createNativeAgentCliAuthStaticProbe(params.cli, params.nativeHome);
     const admittedSystemToolIds = new Set<string>();
     for (const request of params.hostAccess?.required ?? []) {
         if (request.capability !== 'process') continue;
@@ -657,11 +684,14 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
                 ...(params.cli.executable.alternativeBinaryNames ?? []),
             ],
             isSafeForBackgroundChecks: isPluginAgentCliAuthBackgroundCheckSafe(params.cli),
-            detectAuthStatus: async ({ processEnv = process.env, timeoutMs: probeTimeoutMs }): Promise<CliAuthStatusDraft> => {
+            ...(params.cliAuth.signInState ? { signInState: params.cliAuth.signInState } : {}),
+            detectAuthStatus: async ({ processEnv = sessionProcessEnvironment(), cwd, timeoutMs: probeTimeoutMs, nativeExecution }): Promise<CliAuthStatusDraft> => {
                 if (!params.isCurrent()) {
                     return { state: 'unknown', reason: 'probe_failed' };
                 }
-                const staticCredential = staticProbe?.readPresentCredential(processEnv);
+                // Member files are private to that OS user. Only the native
+                // command may inspect them; do not read them as the daemon.
+                const staticCredential = nativeExecution ? null : staticProbe?.readPresentCredential(processEnv);
                 // A native status command owns file/keychain readiness, including
                 // Agent-specific home overrides. Default-home file presence cannot
                 // override its result for the final launch environment.
@@ -672,12 +702,17 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
                     ),
                 ));
                 const systemToolExec = createProviderScopedStableExecService({
-                    cwd: process.cwd(),
+                    ...((nativeExecution?.agentIsolation ?? params.agentIsolation)
+                        ? { agentIsolation: nativeExecution?.agentIsolation ?? params.agentIsolation } : {}),
+                    cwd: nativeExecution?.cwd ?? cwd ?? sessionWorkingDirectory(),
                     environment: executableEnvironment,
                     systemTools: admittedSystemTools,
                     agentId: params.agentId,
                     runtimeSpec: params.runtimeSpec,
                     agentCliSystemTool: params.agentCliSystemTool,
+                    signal: nativeExecution ? AbortSignal.any([nativeExecution.signal,
+                        ...(params.retirementSignal ? [params.retirementSignal] : [])]) : params.retirementSignal,
+                    isOccurrenceCurrent: params.isCurrent,
                 });
                 const unavailable = () => ({
                     ok: false,
@@ -689,17 +724,17 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
                     const status = await params.cliAuth.detectAuthStatus({
                         runDeclaredSystemToolCommand: async ({ toolId, args, timeoutMs }) => {
                             try {
-                                const resolved = await systemToolExec.systemTools.resolve({
-                                    toolId,
-                                    purpose: `Probe ${params.agentId} CLI authentication`,
-                                });
-                                const result = await runCliCommandBestEffort({
-                                    resolvedPath: resolved.executablePath,
+                                const execution = await systemToolExec.run({
+                                    executable: { kind: 'systemTool', id: toolId },
                                     args: [...args],
+                                    env: executableEnvironment,
                                     timeoutMs: timeoutMs ?? probeTimeoutMs,
-                                    processEnv: executableEnvironment,
                                 });
-                                return params.isCurrent() ? result : unavailable();
+                                const result = readPreflightCommandResult(execution);
+                                return params.isCurrent() ? {
+                                    ...result,
+                                    ok: result.ok && execution.termination.requestedBy.kind === 'none',
+                                } : unavailable();
                             } catch {
                                 return unavailable();
                             }
@@ -794,7 +829,7 @@ function applyPreflightCommandEnvironment(
     const exclude = command.environmentExcludeKeys
         ? new Set(command.environmentExcludeKeys)
         : null;
-    const selected = Object.fromEntries(Object.entries(environment).filter(([key]) => (
+    const selected = Object.fromEntries(Object.entries({ ...environment, ...command.environment }).filter(([key]) => (
         (allow === null || allow.has(key))
         && (exclude === null || !exclude.has(key))
     )));
@@ -806,21 +841,29 @@ function applyPreflightCommandEnvironment(
     return Object.freeze(selected);
 }
 
+// Preserve the native owner's typed file refusal through the optional probe
+// projection. Other unavailable discovery retains its existing null result.
+function unavailablePreflightResult(error: unknown): null {
+    if (isPluginError(error) && error.code === 'agent_launch_required_file_unavailable') throw error;
+    return null;
+}
+
 async function withPreparedPreflightCommand<T>(
     command: AgentPreflightSessionControlsCommandV1,
     input: AgentPreflightSessionControlsProbeInputV1 & Readonly<{ bypassCache?: boolean; signal?: AbortSignal }>,
     environment: Readonly<Record<string, string>>,
-    run: (args: readonly string[], env: Readonly<Record<string, string>>, preferredPath?: string) => Promise<T>,
+    run: (args: readonly string[], env: Readonly<Record<string, string>>, preferredPath?: string, requiredFiles?: readonly string[]) => Promise<T>,
     cleanupScope?: PreflightCatalogCleanupScope,
+    commandArgsSuffix: readonly string[] = [],
 ): Promise<T> {
-    const selectedEnvironment = applyPreflightCommandEnvironment(environment, command);
+    const selectedToolchain = applyPreflightCommandEnvironment(environment, command);
     const artifacts: string[] = [];
     const cleanup = async () => { await Promise.all(artifacts.map((path) => removeHappierTempDirAsync(path))); };
     const releaseCleanup = await cleanupScope?.retain(cleanup);
     try {
         input.signal?.throwIfAborted();
         const prepared = command.prepareCommand?.(input);
-        if (prepared === undefined) return await run(command.args, selectedEnvironment);
+        if (prepared === undefined) return await run([...command.args, ...commandArgsSuffix], selectedToolchain);
         if (!prepared || !Array.isArray(prepared.args) || Object.keys(prepared).some((key) => key !== 'args' && key !== 'preferredPath')) {
             throw new TypeError('Invalid prepared preflight command');
         }
@@ -828,6 +871,7 @@ async function withPreparedPreflightCommand<T>(
             throw new TypeError('Invalid prepared preflight executable path');
         }
         const args: string[] = [];
+        const requiredFiles: string[] = [];
         for (const argument of prepared.args) {
             input.signal?.throwIfAborted();
             if (typeof argument === 'string') { args.push(argument); continue; }
@@ -840,6 +884,7 @@ async function withPreparedPreflightCommand<T>(
                 const path = writeSecureTempTextFileSync({ prefix: 'happier-agent-preflight', suffix: argument.suffix, contents: argument.contents });
                 artifacts.push(dirname(path));
                 args.push(path);
+                requiredFiles.push(path);
             } else if (argument.kind === 'environmentPath') {
                 if (Object.keys(argument).some((key) => !['kind', 'key', 'relativePath'].includes(key))
                     || typeof argument.key !== 'string' || !command.environmentKeys?.includes(argument.key)
@@ -850,7 +895,7 @@ async function withPreparedPreflightCommand<T>(
                 const relativePath: string = argument.relativePath;
                 const parts = relativePath.split(/[\\/]/);
                 if (parts.some((part) => !part || part === '..' || part === '.')) throw new TypeError('Invalid preflight relative path');
-                const root = selectedEnvironment[argument.key];
+                const root = selectedToolchain[argument.key];
                 if (!root || !isAbsolute(root)) throw new TypeError('Preflight environment root is unavailable');
                 const canonicalRoot = await realpath(root);
                 const path = await realpath(resolve(canonicalRoot, ...parts));
@@ -859,10 +904,11 @@ async function withPreparedPreflightCommand<T>(
                     throw new TypeError('Preflight environment path escapes its root');
                 }
                 args.push(path);
+                requiredFiles.push(path);
             } else { throw new TypeError('Unknown prepared preflight argument'); }
         }
         input.signal?.throwIfAborted();
-        return await run(args, selectedEnvironment, prepared.preferredPath);
+        return await run([...args, ...commandArgsSuffix], selectedToolchain, prepared.preferredPath, requiredFiles);
     } finally {
         try { await cleanup(); } finally { releaseCleanup?.(); }
     }
@@ -934,6 +980,20 @@ function createPreflightProbeSignal(
     return signal ? AbortSignal.any([signal, retirementSignal]) : retirementSignal;
 }
 
+/** Projects the same runtime fact for active daemon and retained runner catalogs. */
+export function projectAgentRuntimeInputCapacityCatalogEntry(params: Readonly<{
+    preflightSessionControls: Pick<AgentPreflightSessionControlsContributionV1, 'resolveMaxInputUnicodeCharacters'>;
+    isCurrent(): boolean;
+}>): Pick<ResolvedCatalogEntry, 'resolveRuntimeMaxInputUnicodeCharacters'> {
+    const resolveLimit = params.preflightSessionControls.resolveMaxInputUnicodeCharacters;
+    if (!resolveLimit) return Object.freeze({});
+    return Object.freeze({ resolveRuntimeMaxInputUnicodeCharacters: (input: Parameters<NonNullable<ResolvedCatalogEntry['resolveRuntimeMaxInputUnicodeCharacters']>>[0]) => {
+        if (!params.isCurrent()) return null;
+        const limit = resolveLimit(readPreflightProbeInput({ ...input, environment: {} }));
+        return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? limit : null;
+    } });
+}
+
 /**
  * Projects a public Agent preflight declaration through the incumbent catalog
  * probe seam. The Agent receives only strict settings JSON, environment
@@ -942,8 +1002,10 @@ function createPreflightProbeSignal(
  * projection owner.
  */
 export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonly<{
+    agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     agentId: CatalogAgentId;
     preflightSessionControls: AgentPreflightSessionControlsContributionV1;
+    modelConfigOptionId?: string;
     systemTools: readonly PluginSystemToolContributionV1[];
     runtimeSpec?: AgentCliRuntimeDescriptor | null;
     agentCliSystemTool?: AgentCliSystemToolBinding | null;
@@ -957,14 +1019,26 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
 }>): Pick<ResolvedCatalogEntry,
     | 'needsAccountSettingsForProbes'
     | 'preparePreflightLaunchEnvironment'
+    | 'resolveNativeCatalogSettingSources'
     | 'resolveNativeSkillDirectories'
     | 'resolveNativePluginSkillRoots'
     | 'resolveProbePluginSettings'
     | 'resolveModelsProbeVariant'
     | 'resolveSessionControlsProbeVariant'
     | 'getPreflightSessionControlsProbeAdapter'
+    | 'resolveRuntimeMaxInputUnicodeCharacters'
 > {
     const contribution = params.preflightSessionControls;
+    type AcpPreflightDeclaration = Extract<NonNullable<AgentPreflightSessionControlsContributionV1['catalogs']>, { kind: 'acp' }>;
+    const declaredAcpAuthentication = (catalogs: AcpPreflightDeclaration, probe: AgentPreflightSessionControlsProbeInputV1) => ({
+        ...(catalogs.authenticationMethodId ? { authenticationMethodId: catalogs.authenticationMethodId } : {}),
+        ...(catalogs.selectAuthentication ? { selectAuthentication: (initializeResult: JsonValue) => catalogs.selectAuthentication!({ initializeResult, probe }) } : {}),
+    });
+    const resolveModelConfigOptionId = async (): Promise<string | undefined> => {
+        if (params.modelConfigOptionId !== undefined) return params.modelConfigOptionId;
+        const { getAgentModelConfig } = await import('@happier-dev/agents');
+        return getAgentModelConfig(params.agentId)?.acpModelConfigOptionId ?? undefined;
+    };
     const declaredSystemToolIds = new Set(params.systemTools.map((tool) => tool.id));
     for (const toolId of [...(contribution.models?.commandToolIds ?? []), ...(contribution.catalogs?.commandToolIds ?? []), ...(contribution.managedServiceCommands ?? []).map((command) => command.toolId)]) {
         if (!declaredSystemToolIds.has(toolId)) {
@@ -1029,8 +1103,11 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
         return [base, `tool:${toolId}`].filter((part): part is string => Boolean(part)).join('|');
     };
     const createContext = async (
-        probeParams: PreflightSessionControlsProbeParams,
-    ): Promise<AgentPreflightSessionControlsProbeContextV1> => {
+        probeParams: Omit<PreflightSessionControlsProbeParams, 'timeoutMs' | 'probeKind'> & {
+            timeoutMs?: number;
+            probeKind?: PreflightSessionControlsProbeParams['probeKind'] | 'resume_reachability';
+        },
+    ): Promise<AgentPreflightSessionControlsProbeContextV1 & Readonly<{ acquireNativeInput(): Promise<AgentPreflightSessionControlsProbeInputV1> }>> => {
         const signal = createPreflightProbeSignal(probeParams.signal, params.retirementSignal);
         const assertCurrent = (): void => {
             if (!params.isCurrent() || signal.aborted) {
@@ -1048,7 +1125,8 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             accountSettings: probeParams.accountSettings,
             environment,
         });
-        const exec = createProviderScopedStableExecService({
+        const createExec = (environment: Readonly<Record<string, string>>) => createProviderScopedStableExecService({
+            ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
             cwd: probeParams.cwd,
             environment,
             systemTools: params.systemTools,
@@ -1061,6 +1139,28 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             isOccurrenceCurrent: params.isCurrent,
             additionalAllowedEnvironmentKeys: contribution.managedServiceCommands?.flatMap((command) => command.environmentKeys ?? []),
         });
+        const exec = createExec(environment);
+        let nativeContext: Promise<Readonly<{
+            environment: Readonly<Record<string, string>>;
+            exec: ReturnType<typeof createProviderScopedStableExecService>;
+            input: AgentPreflightSessionControlsProbeInputV1;
+        }>> | undefined;
+        const acquireNativeContext = () => nativeContext ??= (async () => {
+            assertCurrent();
+            const environment = Object.freeze({
+                ...readPreflightProbeEnvironment(probeParams.acquireEnvironment
+                    ? await probeParams.acquireEnvironment(signal) : probeParams.env),
+                ...params.nativeEnvironment,
+            });
+            assertCurrent();
+            const input = readPreflightProbeInput({
+                pluginSettings, runtimeDescriptorV1: probeParams.runtimeDescriptorV1,
+                runtimeKindOverride: probeParams.runtimeKindOverride,
+                accountSettings: probeParams.accountSettings, environment,
+            });
+            const exec = createExec(environment);
+            return { environment, exec, input };
+        })();
         const unavailable = (): AgentPreflightSessionControlsCommandResultV1 => Object.freeze({
             ok: false,
             stdout: '',
@@ -1074,13 +1174,15 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 try {
                     assertCurrent();
                     if (command.toolId === undefined) return unavailable();
-                    return await withPreparedPreflightCommand(command, { ...input, bypassCache: probeParams.bypassCache, signal }, environment, async (args, env, preferredPath) => {
+                    const { environment, exec, input } = await acquireNativeContext();
+                    return await withPreparedPreflightCommand(command, { ...input, bypassCache: probeParams.bypassCache, signal }, environment, async (args, env, preferredPath, requiredFiles) => {
                         assertCurrent();
                         const resolved = await exec.systemTools.resolve({ toolId: command.toolId!, purpose: `Probe ${params.agentId} Session controls`, cwd: probeParams.cwd, signal, ...(preferredPath ? { preferredPath } : {}) });
                         assertCurrent();
                         const execution = exec.run({
                             executable: resolved.executable,
                             args,
+                            requiredFiles,
                             ...(command.stdin === undefined ? {} : { stdin: new TextEncoder().encode(command.stdin) }),
                             cwd: { root: 'workspace', relativePath: '' },
                             env,
@@ -1098,8 +1200,9 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                             if (!observed.ok) logger.info('[agent-preflight] Command failed', { agentId: params.agentId, toolId: command.toolId });
                             return observed;
                         } finally { releaseCleanup?.(); }
-                    }, probeParams.cleanupScope);
-                } catch {
+                    }, probeParams.cleanupScope, probeParams.commandArgsSuffix);
+                } catch (error) {
+                    unavailablePreflightResult(error);
                     logger.info('[agent-preflight] Command unavailable', { agentId: params.agentId, toolId: command.toolId });
                     return unavailable();
                 }
@@ -1111,7 +1214,8 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                     throw new Error('Agent preflight JSON-RPC command is not declared');
                 }
                 assertCurrent();
-                return await withPreparedPreflightCommand(command, { ...input, bypassCache: probeParams.bypassCache, signal }, environment, async (args, env, preferredPath) => {
+                const { environment, exec, input } = await acquireNativeContext();
+                return await withPreparedPreflightCommand(command, { ...input, bypassCache: probeParams.bypassCache, signal }, environment, async (args, env, preferredPath, requiredFiles) => {
                     assertCurrent();
                     const executable = command.toolId !== undefined
                         ? (await exec.systemTools.resolve({ toolId: command.toolId, purpose: `Probe ${params.agentId} Session controls`, cwd: probeParams.cwd, signal, ...(preferredPath ? { preferredPath } : {}) })).executable
@@ -1125,6 +1229,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                         launch: {
                             executable,
                             args,
+                            requiredFiles,
                             cwd: { root: 'workspace', relativePath: '' },
                             env,
                             maxStderrBytes: PREFLIGHT_COMMAND_OUTPUT_MAX_BYTES,
@@ -1133,7 +1238,25 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                         maxFrameBytes: PREFLIGHT_JSON_RPC_MAX_FRAME_BYTES,
                         requestTimeoutMs: probeParams.timeoutMs,
                     }, { signal });
-                    const releaseCleanup = await probeParams.cleanupScope?.retain(() => handle.dispose());
+                    let disposal: Promise<void> | undefined;
+                    const dispose = () => disposal ??= disposePluginProtocolClientGracefullyForHost(handle, async () => {
+                        await handle.process.closeStdin();
+                        await handle.wait();
+                    }).catch((error: unknown) => {
+                        const failure = isPluginError(error) ? error.data : undefined;
+                        if (probeParams.probeKind !== 'models'
+                            && !(probeParams.probeKind === 'resume_reachability' && failure?.code === 'plugin_exec_termination_incomplete')) {
+                            throw error;
+                        }
+                        // Exec owns process settlement. Preserve the inspection's own result or rejection.
+                        logger.warnLocalFile('[agent-preflight] JSON-RPC cleanup failed', {
+                            agentId: params.agentId,
+                            phase: 'process_cleanup',
+                            code: failure?.code ?? 'action_failed',
+                            retryable: failure?.retryable ?? false,
+                        });
+                    });
+                    const releaseCleanup = await probeParams.cleanupScope?.retain(dispose);
                     try {
                         const client = Object.freeze({
                             onNotification: handle.client.onNotification.bind(handle.client),
@@ -1153,9 +1276,9 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                         assertCurrent();
                         return result;
                     } finally {
-                        try { await handle.dispose(); } finally { releaseCleanup?.(); }
+                        try { await dispose(); } finally { releaseCleanup?.(); }
                     }
-                }, probeParams.cleanupScope);
+                }, probeParams.cleanupScope, probeParams.commandArgsSuffix);
             };
         const resolveDeclaredSystemTool: AgentPreflightSessionControlsProbeContextV1['resolveDeclaredSystemTool'] = async (request) => {
             if (!declaredSystemToolIds.has(request.toolId)) throw new Error('Agent preflight system tool is not declared');
@@ -1176,13 +1299,14 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             if (!command || !declaredSystemToolIds.has(requested.toolId)) throw new Error('Agent preflight managed service command is not declared');
             if (typeof mode.launch.cwd === 'string' || mode.launch.cwd?.root !== 'workspace' || mode.launch.cwd.relativePath !== '') throw new Error('Agent preflight managed service must use its scoped working directory');
             if (!params.bindManagedServices) throw new Error('Agent preflight managed service owner is unavailable');
-            return await withPreparedPreflightCommand(command, { ...input, bypassCache: probeParams.bypassCache, signal }, environment, async (args, env) => {
+            const { environment, exec, input } = await acquireNativeContext();
+            return await withPreparedPreflightCommand(command, { ...input, bypassCache: probeParams.bypassCache, signal }, environment, async (args, env, _preferredPath, requiredFiles) => {
                 assertCurrent();
                 const services = params.bindManagedServices!({ exec, signal });
                 const service = await services.supervise({
                     ...spec,
                     startupTimeoutMs: probeParams.timeoutMs,
-                    mode: { ...mode, launch: { ...mode.launch, executable: { kind: 'systemTool', id: toolId }, args, env: { ...env, ...mode.launch.env } } },
+                    mode: { ...mode, launch: { ...mode.launch, executable: { kind: 'systemTool', id: toolId }, args, requiredFiles, env: { ...env, ...mode.launch.env } } },
                 }, { signal });
                 const releaseCleanup = await probeParams.cleanupScope?.retain(() => service.dispose());
                 try {
@@ -1203,32 +1327,52 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 } finally {
                     try { await service.dispose(); } finally { releaseCleanup?.(); }
                 }
-            }, probeParams.cleanupScope);
+            }, probeParams.cleanupScope, probeParams.commandArgsSuffix);
+        };
+        const resolveRequestedAcpControls = async (request: PreflightCommandRequest & Readonly<{ authenticationMethodId?: string }>) => {
+            const catalogs = contribution.catalogs;
+            const declaration = catalogs && 'kind' in catalogs && catalogs.kind === 'acp' && isExactPreflightCommand(catalogs.command, request)
+                ? catalogs : null;
+            const authentication = request.authenticationMethodId ? { authenticationMethodId: request.authenticationMethodId }
+                : declaration ? declaredAcpAuthentication(declaration, (await acquireNativeContext()).input) : {};
+            return { ...authentication, resolveSessionModeIds: declaration?.resolveSessionModeIds };
         };
         const probeDeclaredAcpCatalogs: AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpCatalogs'] =
             async (request) => await withDeclaredJsonRpcClient(request, async (client, scopedSignal) => (
                 await probeAcpCatalogs({ client, signal: scopedSignal, cwd: probeParams.cwd,
-                    ...(request.authenticationMethodId ? { authenticationMethodId: request.authenticationMethodId } : {}),
+                    ...await resolveRequestedAcpControls(request),
                 })
             ));
         const probeDeclaredAcpSessionControls: NonNullable<AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpSessionControls']> =
             async (request) => await withDeclaredJsonRpcClient(request, async (client, scopedSignal) => {
+                const modelConfigOptionId = request.modelConfigOptionId ?? await resolveModelConfigOptionId();
                 const controls = await probeAcpSessionControls({ client, signal: scopedSignal, cwd: probeParams.cwd,
-                    ...(request.authenticationMethodId ? { authenticationMethodId: request.authenticationMethodId } : {}) });
+                    modelConfigOptionId: request.modelConfigOptionId ?? modelConfigOptionId,
+                    configOptionOverrides: request.configOptionOverrides ?? probeParams.configOptionOverrides,
+                    ...await resolveRequestedAcpControls(request) });
                 const { normalizeAcpModelsSnapshot } = await import('@/capabilities/probes/agentModelsProbe');
                 const { normalizeAcpModesSnapshot } = await import('@/capabilities/probes/agentModesProbe');
                 return {
-                    models: normalizeAcpModelsSnapshot(controls.models, controls.configOptions)
+                    models: normalizeAcpModelsSnapshot(controls.models, controls.configOptions, request.modelConfigOptionId ?? modelConfigOptionId)
                         ?? (Array.isArray(controls.models) && controls.models.length === 0 ? [] : null),
                     modes: normalizeAcpModesSnapshot(controls.modes, controls.configOptions)
                         ?? (Array.isArray(controls.modes) && controls.modes.length === 0 ? [] : null),
                     configOptions: controls.configOptions,
+                    ...(controls.currentModelId === undefined ? {} : { currentModelId: controls.currentModelId }),
+                    ...(controls.modelConfigOptionId === undefined ? {} : { modelConfigOptionId: controls.modelConfigOptionId }),
+                    ...(controls.refreshError ? { refreshError: true } : {}),
+                    ...(controls.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: controls.refreshErrorMessage }),
+                    ...(controls.failureCause ? { failureCause: controls.failureCause } : {}),
+                    ...(controls.observedAt === undefined ? {} : { observedAt: controls.observedAt }),
                 };
             });
         return Object.freeze({
+            acquireNativeInput: async () => (await acquireNativeContext()).input,
             ...input,
+            ...(probeParams.configOptionOverrides ? { configOptionOverrides: probeParams.configOptionOverrides } : {}),
             cwd: probeParams.cwd,
             bypassCache: probeParams.bypassCache,
+            includeConfiguredDefaultModel: probeParams.includeConfiguredDefaultModel,
             signal,
             runDeclaredSystemToolCommand,
             probeDeclaredAcpCatalogs,
@@ -1238,12 +1382,24 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             withDeclaredManagedService,
         });
     };
-    type AcpPreflightDeclaration = Extract<NonNullable<AgentPreflightSessionControlsContributionV1['catalogs']>, { kind: 'acp' }>;
+    const withNativeInspection: NonNullable<PreflightSessionControlsProbeAdapter['withNativeInspection']> = async (probeParams, inspect) => {
+        const cleanupScope = createPreflightCatalogCleanupScope();
+        try {
+            const context = await createContext({ ...probeParams, probeKind: 'resume_reachability', cleanupScope });
+            return await inspect(Object.freeze({
+                cwd: probeParams.cwd,
+                withDeclaredJsonRpcClient: context.withDeclaredJsonRpcClient,
+            }));
+        } finally {
+            await cleanupScope.dispose();
+        }
+    };
     const withDeclaredAcpPreflight = async <T>(
-        context: AgentPreflightSessionControlsProbeContextV1,
+        context: Awaited<ReturnType<typeof createContext>>,
         catalogs: AcpPreflightDeclaration,
         inspect: (params: Parameters<typeof probeAcpCatalogs>[0]) => Promise<T>,
     ): Promise<T> => {
+        const modelConfigOptionId = await resolveModelConfigOptionId();
         const toolId = catalogs.resolveCommandToolId
             ? resolveSettingsSelectedSystemToolId({
                 commandToolIds: catalogs.commandToolIds ?? [],
@@ -1257,8 +1413,10 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             toolId ? { toolId, args: catalogs.command.args } : { executable: catalogs.command.executable!, args: catalogs.command.args },
             async (client, signal) => await inspect({
                 client, signal, cwd: context.cwd,
-                ...(catalogs.authenticationMethodId ? { authenticationMethodId: catalogs.authenticationMethodId } : {}),
-                ...(catalogs.selectAuthentication ? { selectAuthentication: (initializeResult) => catalogs.selectAuthentication!({ initializeResult, probe: context }) } : {}),
+                configOptionOverrides: context.configOptionOverrides,
+                resolveSessionModeIds: catalogs.resolveSessionModeIds,
+                ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),
+                ...declaredAcpAuthentication(catalogs, await context.acquireNativeInput()),
             }),
         );
     };
@@ -1296,13 +1454,14 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
         }
     };
     const invoke = <T>(
-        callback: ((context: AgentPreflightSessionControlsProbeContextV1) => Promise<T> | T) | undefined,
+        callback: ((context: Awaited<ReturnType<typeof createContext>>) => Promise<T> | T) | undefined,
         probeParams: PreflightSessionControlsProbeParams,
     ): Promise<T | null> => callback
-        ? withProbeLifetime(probeParams, async (scopedParams) => callback(await createContext(scopedParams))).catch(() => null)
+        ? withProbeLifetime(probeParams, async (scopedParams) => callback(await createContext(scopedParams)))
         : Promise.resolve(null);
     return Object.freeze({
         ...(params.resolvePluginSettings ? { resolveProbePluginSettings: params.resolvePluginSettings } : {}),
+        ...projectAgentRuntimeInputCapacityCatalogEntry({ preflightSessionControls: contribution, isCurrent: params.isCurrent }),
         ...(contribution.resolveNativePluginSkillRoots ? { resolveNativePluginSkillRoots: async (
             input: Parameters<NonNullable<AgentPreflightSessionControlsContributionV1['resolveNativePluginSkillRoots']>>[0],
         ) => {
@@ -1312,6 +1471,14 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             input.signal?.throwIfAborted();
             if (!params.isCurrent()) throw new Error('Agent native skill discovery belongs to a retired generation');
             return roots;
+        } } : {}),
+        ...(contribution.resolveNativeCatalogSettingSources ? { resolveNativeCatalogSettingSources: async (
+            input: Parameters<NonNullable<AgentPreflightSessionControlsContributionV1['resolveNativeCatalogSettingSources']>>[0],
+        ) => {
+            if (!params.isCurrent()) throw new Error('Agent native catalog discovery belongs to a retired generation');
+            const sources = await contribution.resolveNativeCatalogSettingSources!(input);
+            if (!params.isCurrent()) throw new Error('Agent native catalog discovery belongs to a retired generation');
+            return sources;
         } } : {}),
         ...(contribution.resolveNativeSkillDirectories ? { resolveNativeSkillDirectories: async (
             input: Parameters<NonNullable<AgentPreflightSessionControlsContributionV1['resolveNativeSkillDirectories']>>[0],
@@ -1348,6 +1515,8 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             }
             : {}),
         getPreflightSessionControlsProbeAdapter: async () => Object.freeze({
+            ...(contribution.observesConfiguredDefaultModel ? { observesConfiguredDefaultModel: true as const } : {}),
+            ...(acpDeclaration || (contribution.jsonRpcCommands?.length ?? 0) > 0 ? { withNativeInspection } : {}),
             // JSON-RPC preflight is the existing retryable probe form; static
             // command parsing uses the incumbent one-shot/cooldown behavior.
             ...((contribution.jsonRpcCommands?.length ?? 0) > 0
@@ -1379,10 +1548,15 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             } : {}),
             ...(acpDeclaration ? {
                 probeModelsRaw: async (probeParams: PreflightSessionControlsProbeParams) => await invoke(async (context) => {
+                    const modelConfigOptionId = await resolveModelConfigOptionId();
                     const { normalizeAcpModelsSnapshot } = await import('@/capabilities/probes/agentModelsProbe');
                     const controls = await withDeclaredAcpPreflight(context, acpDeclaration, probeAcpSessionControls);
-                    return normalizeAcpModelsSnapshot(controls.models, controls.configOptions)
+                    const availableModels = normalizeAcpModelsSnapshot(controls.models, controls.configOptions, modelConfigOptionId)
                         ?? (Array.isArray(controls.models) && controls.models.length === 0 ? [] : null);
+                    return controls.refreshError ? { availableModels: availableModels ?? [], refreshError: true, source: availableModels === null ? 'unavailable' : 'dynamic',
+                        ...(controls.observedAt === undefined ? {} : { observedAt: controls.observedAt }),
+                        ...(controls.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: controls.refreshErrorMessage }),
+                        ...(controls.failureCause ? { failureCause: controls.failureCause } : {}) } : availableModels;
                 }, probeParams),
                 probeModesRaw: async (probeParams: PreflightSessionControlsProbeParams) => await invoke(async (context) => {
                     const { normalizeAcpModesSnapshot } = await import('@/capabilities/probes/agentModesProbe');
@@ -1390,9 +1564,14 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                     return normalizeAcpModesSnapshot(controls.modes, controls.configOptions)
                         ?? (Array.isArray(controls.modes) && controls.modes.length === 0 ? [] : null);
                 }, probeParams),
-                probeConfigOptionsRaw: async (probeParams: PreflightSessionControlsProbeParams) => await invoke(async (context) => (
-                    await withDeclaredAcpPreflight(context, acpDeclaration, probeAcpSessionControls)
-                )?.configOptions ?? null, probeParams),
+                probeConfigOptionsRaw: async (probeParams: PreflightSessionControlsProbeParams) => await invoke(async (context) => {
+                    const controls = await withDeclaredAcpPreflight(context, acpDeclaration, probeAcpSessionControls);
+                    return controls.configOptions === null ? null : { configOptions: controls.configOptions,
+                        ...(controls.refreshError ? { refreshError: true } : {}),
+                        ...(controls.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: controls.refreshErrorMessage }),
+                        ...(controls.failureCause ? { failureCause: controls.failureCause } : {}),
+                        ...(controls.modelConfigOptionId === undefined ? {} : { modelConfigOptionId: controls.modelConfigOptionId }) };
+                }, probeParams),
             } : {}),
             ...(contribution.models
                 ? {
@@ -1434,7 +1613,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                         return fallback.parseOutput
                             ? await fallback.parseOutput(fallbackResult)
                             : fallbackResult.stdout;
-                    }).catch(() => null),
+                    }).catch(unavailablePreflightResult),
                 }
                 : {}),
             ...(contribution.probeModels
@@ -1551,6 +1730,27 @@ export function projectAgentCliSessionCommandCatalogEntry(params: Readonly<{
         params.agentId,
     );
     const isCurrent = params.isCurrent ?? (() => true);
+    const resolveSessionRuntimePreferences: NonNullable<ResolvedCatalogEntry['resolveSessionRuntimePreferences']> | null = cliSessionCommand.buildSessionOptions
+        ? async (input: SessionRuntimePreferencesInput) => {
+            if (!isCurrent()) return {};
+            if (!params.resolvePluginSettings) {
+                const result = normalizeAgentCliSessionCommandOptions(
+                    await cliSessionCommand.buildSessionOptions!({
+                        ...input,
+                        pluginSettings: Object.freeze({}),
+                    }),
+                );
+                return isCurrent() ? result : {};
+            }
+            const result = normalizeAgentCliSessionCommandOptions(
+                await cliSessionCommand.buildSessionOptions!({
+                    ...input,
+                    pluginSettings: await params.resolvePluginSettings() ?? Object.freeze({}),
+                }),
+            );
+            return isCurrent() ? result : {};
+        }
+        : null;
     return Object.freeze({
         getCliCommandHandler: createCliSessionCommandHandler(
             cliSessionCommand,
@@ -1558,32 +1758,11 @@ export function projectAgentCliSessionCommandCatalogEntry(params: Readonly<{
                 cliSubcommand: params.agentId,
                 runtimeAuthorityAgentId: params.agentId,
             },
+            resolveSessionRuntimePreferences,
             {},
             isCurrent,
         ),
-        ...(cliSessionCommand.buildSessionOptions
-            ? {
-                resolveSessionRuntimePreferences: async (input: SessionRuntimePreferencesInput) => {
-                    if (!isCurrent()) return {};
-                    if (!params.resolvePluginSettings) {
-                        const result = normalizeAgentCliSessionCommandOptions(
-                            await cliSessionCommand.buildSessionOptions!({
-                                ...input,
-                                pluginSettings: Object.freeze({}),
-                            }),
-                        );
-                        return isCurrent() ? result : {};
-                    }
-                    const result = normalizeAgentCliSessionCommandOptions(
-                        await cliSessionCommand.buildSessionOptions!({
-                            ...input,
-                            pluginSettings: await params.resolvePluginSettings() ?? Object.freeze({}),
-                        }),
-                    );
-                    return isCurrent() ? result : {};
-                },
-            }
-            : {}),
+        ...(resolveSessionRuntimePreferences ? { resolveSessionRuntimePreferences } : {}),
     });
 }
 
@@ -1593,6 +1772,7 @@ export function createCliSessionCommandHandler(
         cliSubcommand: string;
         runtimeAuthorityAgentId: string;
     }>,
+    resolveSessionRuntimePreferences: NonNullable<ResolvedCatalogEntry['resolveSessionRuntimePreferences']> | null,
     deps: CliSessionCommandHandlerDeps = {},
     isCurrent: () => boolean = () => true,
 ) {
@@ -1628,6 +1808,7 @@ export function createCliSessionCommandHandler(
             if (!isCurrent()) return;
             await runBackendSessionCliCommand({
                 context,
+                resolveSessionRuntimePreferences,
                 backendIdForSessionRuntime: cliSessionCommand.sessionRuntimeId,
                 runtimeAuthorityAgentId: identity.runtimeAuthorityAgentId,
                 isExplicitCliSubcommand: context.args[0] === identity.cliSubcommand,
@@ -1660,6 +1841,7 @@ export function createCliSessionCommandHandler(
 }
 
 function createProviderScopedStableExecService(params: Readonly<{
+    agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     cwd: string;
     environment: Readonly<Record<string, string>>;
     additionalAllowedEnvironmentKeys?: readonly string[];
@@ -1675,14 +1857,9 @@ function createProviderScopedStableExecService(params: Readonly<{
     const workspaceRoot = resolve(params.cwd);
     const systemTools = createProviderScopedSystemToolResolver(params);
     return createStablePluginExecService({
-        allowedExecutables: [...params.systemTools.map((tool) => Object.freeze({ kind: 'systemTool' as const, id: tool.id })), ...(params.managedExecutableRefs ?? [])],
-        allowedEnvKeys: Object.freeze([...new Set([...Object.keys(params.environment), ...(params.additionalAllowedEnvironmentKeys ?? []), 'CI'])]),
+        ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
+        defaultCwd: params.cwd,
         environment: Object.freeze({}),
-        allowedCwdScopes: Object.freeze([{
-            root: 'workspace' as const,
-            pathPrefix: '',
-            access: Object.freeze(['read' as const]),
-        }]),
         signal: params.signal ?? new AbortController().signal,
         isOccurrenceCurrent: params.isOccurrenceCurrent ?? (() => true),
         async resolveExecutable(executable) {
@@ -1757,3 +1934,5 @@ function createProviderScopedSystemToolResolver(params: Readonly<{
         })
         : unboundSystemTools;
 }
+
+export { projectAgentAccountSettingsCatalogEntry } from './agentAccountSettingsCatalogEntry';

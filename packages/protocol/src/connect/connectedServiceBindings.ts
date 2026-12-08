@@ -1,14 +1,13 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
-import {
-    buildQualifiedPluginContributionKey,
-    parseQualifiedPluginContributionKey,
-} from '../plugins/contributionIdentity.js';
+import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import {
     BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID,
+    type BuiltInLegacyConnectedAccountOperation,
+    type BuiltInLegacyConnectedServiceId,
 } from './generatedBuiltInLegacyConnectedAccountCompatibility.js';
-import { QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountPersistence.js';
+import { ConnectedAccountServiceIdentityV1Schema, QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountPersistence.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 export const ConnectedServiceIdSchema = lazyZodSchema(() => z.enum([
@@ -23,15 +22,47 @@ export const ConnectedServiceIdSchema = lazyZodSchema(() => z.enum([
 
 export type ConnectedServiceId = z.infer<typeof ConnectedServiceIdSchema>;
 
+export type QualifiedConnectedAccountLegacyPeerClass =
+    | "exact_v0_2_1"
+    | "revisioned_v2_v3";
+
+/** The generated released-peer projection is the sole operation authority. */
+export function isBuiltInLegacyConnectedAccountPeerOperationSupported(
+    params: Readonly<{
+        serviceId: string;
+        peerClass: QualifiedConnectedAccountLegacyPeerClass;
+        operation: BuiltInLegacyConnectedAccountOperation;
+    }>,
+): boolean {
+    const compatibility =
+        BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[
+            params.serviceId as BuiltInLegacyConnectedServiceId
+        ];
+    if (!compatibility) return false;
+    const operations: readonly BuiltInLegacyConnectedAccountOperation[] =
+        params.peerClass === "exact_v0_2_1"
+            ? compatibility.peerOperations.exactV0_2_1
+            : compatibility.peerOperations.revisionedV2V3;
+    return operations.includes(params.operation);
+}
+
 /** Exact qualified identity key for a current Connected Account service. */
 export const ConnectedAccountServiceKeySchema = lazyZodSchema(() => z
-    .string().check(z.refine((value) => parseQualifiedPluginContributionKey(value) !== null, 'Invalid qualified Connected Account service key')));
+    .string().check(z.refine((value) => {
+        const separator = value.indexOf('/');
+        if (separator <= 0) return false;
+        const service = ConnectedAccountServiceIdentityV1Schema.safeParse({
+            pluginId: value.slice(0, separator),
+            localId: value.slice(separator + 1),
+        });
+        return service.success && buildQualifiedPluginContributionKey(service.data) === value;
+    }, 'Invalid qualified Connected Account service key')));
 
 export type ConnectedAccountServiceKey = z.infer<typeof ConnectedAccountServiceKeySchema>;
 
 /**
  * Wire/persisted ingress for one Connected Account service key. Qualified
- * Plugin contribution keys pass through unchanged; released bundled scalar
+ * Connected Account keys pass through unchanged; released bundled scalar
  * service ids normalize through the sole legacy normalizer above (provenance
  * and removal condition are documented there). All other inputs — malformed,
  * non-canonical, or unknown scalar ids — are rejected with a typed issue.
@@ -76,6 +107,7 @@ const ConnectedServiceGroupBindingV1Schema = lazyZodSchema(() => z.looseObject({
         selection: z.literal('group'),
         groupId: ConnectedServiceAuthGroupIdSchema,
         profileId: z.optional(ConnectedServiceProfileIdSchema),
+        appliedProfileId: z.optional(ConnectedServiceProfileIdSchema),
     }));
 
 export const ConnectedServiceBindingSelectionV1Schema = lazyZodSchema(() => z.union([
@@ -90,7 +122,6 @@ export const TeamResourceBrokeredConnectedServiceSelectionV2Schema = lazyZodSche
     source: z.literal('team_resource'),
     resourceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     deliveryMode: z.literal('brokered'),
-    disclosedMember: z.optional(z.never()),
 }));
 
 export const TeamResourceDirectConnectedServiceSelectionV2Schema = lazyZodSchema(() => z.strictObject({
@@ -114,22 +145,10 @@ export type TeamResourceConnectedServiceSelectionV2 = z.infer<
     typeof TeamResourceConnectedServiceSelectionV2Schema
 >;
 
-/** The exact Session/recipient selection identity, independent of absent optional wire fields. */
-export function teamResourceConnectedServiceSelectionKey(binding: TeamResourceConnectedServiceSelectionV2): string {
-    return JSON.stringify([
-        binding.resourceId,
-        binding.deliveryMode,
-        binding.disclosedMember ? buildQualifiedPluginContributionKey(binding.disclosedMember.service) : null,
-        binding.disclosedMember?.accountId ?? null,
-    ]);
-}
-
-export function areTeamResourceConnectedServiceSelectionsEqual(
-    left: TeamResourceConnectedServiceSelectionV2,
-    right: TeamResourceConnectedServiceSelectionV2,
-): boolean {
-    return teamResourceConnectedServiceSelectionKey(left) === teamResourceConnectedServiceSelectionKey(right);
-}
+export {
+    areTeamResourceConnectedServiceSelectionsEqual,
+    teamResourceConnectedServiceSelectionKey,
+} from './teamResourceConnectedServiceSelectionIdentity.js';
 
 export const ConnectedServiceBindingSelectionV2Schema = lazyZodSchema(() => z.union([
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(ConnectedServiceNativeBindingV1Schema),
@@ -244,7 +263,7 @@ export function readBuiltInLegacyConnectedAccountServiceKeyIngress(
     value: unknown,
 ): ConnectedAccountServiceKey | null {
     if (typeof value !== 'string') return null;
-    if (parseQualifiedPluginContributionKey(value)) return value;
+    if (ConnectedAccountServiceKeySchema.safeParse(value).success) return value;
     const compatibility = Reflect.get(
         BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID,
         value,

@@ -1,9 +1,9 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { DocEditProposalV1Schema, DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
+import { CanvasEditProposalV1Schema, CanvasNodeRefV1Schema, DocEditProposalV1Schema, DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
 
-import { DiscussionIdSchema } from './references.js';
+import { DiscussionIdSchema, DiscussionLocalIdSchema } from './references.js';
 export {
   DiscussionIdSchema, DiscussionMessageIdSchema, DiscussionLocalIdSchema,
   DiscussionAccountIdSchema, DiscussionAddressV1Schema, DiscussionSelectionSourceV1Schema,
@@ -18,10 +18,13 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowDecimalV1Schema } from '../workflows/workflowProgressV1.js';
 import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../workflows/workflowIdsV1.js';
 import { MentionRefV1Schema } from '../runtime/input/mentionRefV1.js';
+import { PortableComposerAttachmentV1Schema, readComposerExpressionV1 } from '../runtime/input/composerAttachmentV1.js';
+import { readRegistryAssetMessageReferenceV1 } from '../registries/registryAssetPackV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { ComposerReferenceTriggerV1Schema } from '../plugins/contributions/composerReferenceProviders.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { StoredAttachmentPayloadV1Schema, readAttachmentPayloadFilesV1, type StoredAttachmentPayloadV1 } from '../transfers/attachments/attachmentPayloadV1.js';
+import { TriageEntryRefV1Schema, isInternalTaskReferenceV1 } from '../tasks/entryRefV1.js';
 import type { BinaryBlobReferenceV1 } from '../storage/binaryBlobV1.js';
 
 function nfcString() {
@@ -45,13 +48,33 @@ const DiscussionInlineReferenceV1Schema = lazyZodSchema(() => {
   return z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<typeof schema.shape, z.core.$strict>;
 });
 
+// Give action declarations a reference to the schema while preserving its parsed type.
+export interface DiscussionExpressionAttachmentSchemaV1
+  extends z.ZodMiniType<z.infer<typeof PortableComposerAttachmentV1Schema>> {}
+
+const DiscussionExpressionAttachmentV1Schema = lazyZodSchema<DiscussionExpressionAttachmentSchemaV1>(
+  () => PortableComposerAttachmentV1Schema,
+);
+
 export const DiscussionMessagePartV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('text'), text: nfcString() }),
   z.strictObject({ t: z.literal('mention'), participant: DiscussionParticipantRefV1Schema }),
   z.strictObject({ t: z.literal('reference'), reference: DiscussionInlineReferenceV1Schema }),
+  z.strictObject({ t: z.literal('triage_entry'), entry: asProtocolZod(TriageEntryRefV1Schema).check(
+    z.refine(entry => !isInternalTaskReferenceV1(entry) || entry.collisionScope !== 'personal',
+      'A shared entry must identify the Task owner'),
+  ) }),
   z.strictObject({ t: z.literal('attachment'), attachment: StoredAttachmentPayloadV1Schema }),
+  z.strictObject({ t: z.literal('expression'), attachment: DiscussionExpressionAttachmentV1Schema }).check(
+    z.refine(part => readComposerExpressionV1(part.attachment) !== null, { path: ['attachment'] }),
+  ),
 ]));
 export type DiscussionMessagePartV1 = z.infer<typeof DiscussionMessagePartV1Schema>;
+
+export function readDiscussionMessageExpressionV1(part: DiscussionMessagePartV1) {
+  if (part.t === 'expression') return readComposerExpressionV1(part.attachment);
+  return part.t === 'reference' ? readRegistryAssetMessageReferenceV1(part.reference) : null;
+}
 
 /** Immutable authored proposal; its disposition is separate host output. */
 export const DiscussionDocEditProposalContentV1Schema = lazyZodSchema(() => z.strictObject({
@@ -59,16 +82,30 @@ export const DiscussionDocEditProposalContentV1Schema = lazyZodSchema(() => z.st
   proposal: DocEditProposalV1Schema,
 }));
 export type DiscussionDocEditProposalContentV1 = z.infer<typeof DiscussionDocEditProposalContentV1Schema>;
+export const DiscussionCanvasEditProposalContentV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('canvas_edit_proposal'), proposal: CanvasEditProposalV1Schema,
+}));
+export type DiscussionCanvasEditProposalContentV1 = z.infer<typeof DiscussionCanvasEditProposalContentV1Schema>;
+
+/** Display provenance is sealed with the body and never supplies posting authority. */
+export const DiscussionExternalSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('channel'),
+  providerPluginId: z.string().check(z.minLength(1)),
+  conversationDisplayName: nfcString().check(z.minLength(1)),
+  senderDisplayName: z.optional(nfcString().check(z.minLength(1))),
+  /** Sealed correlation to accepted ingress; never posting or access authority. */
+  inputLocalId: z.optional(DiscussionLocalIdSchema),
+}));
+export type DiscussionExternalSourceV1 = z.infer<typeof DiscussionExternalSourceV1Schema>;
 
 /**
- * The authored human document. A message must say something: at least one
- * mention, reference, attachment or non-blank text run. Adjacent empty text parts are rejected so
- * two clients cannot produce different bytes for the same visible message and
- * then disagree about request equality.
+ * The authored human document must contain meaningful parts. Adjacent empty text
+ * runs are rejected so clients agree about visible content and retry equality.
  */
 export const DiscussionTextMessageContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   parts: z.array(DiscussionMessagePartV1Schema).check(z.minLength(1)),
+  externalSource: z.optional(DiscussionExternalSourceV1Schema),
 }).check(z.superRefine((value, context) => {
   let hasMeaningfulPart = false;
   for (let index = 0; index < value.parts.length; index += 1) {
@@ -94,7 +131,7 @@ export const DiscussionTextMessageContentV1Schema = lazyZodSchema(() => z.strict
     context.addIssue({
       code: 'custom',
       path: ['parts'],
-      message: 'Discussion content must contain at least one mention, reference, attachment or non-blank text run',
+      message: 'Discussion content must contain a structured part or a non-blank text run',
     });
   }
   const roots = new Set<string>(), blobs = new Set<string>();
@@ -118,13 +155,21 @@ export const DiscussionDocPassageCommentContentV1Schema = lazyZodSchema(() => z.
 }));
 export type DiscussionDocPassageCommentContentV1 = z.infer<typeof DiscussionDocPassageCommentContentV1Schema>;
 
+export const DiscussionCanvasNodeCommentContentV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('canvas_node_comment'),
+  node: CanvasNodeRefV1Schema,
+  content: DiscussionTextMessageContentV1Schema,
+}));
+
 export const DiscussionMessageContentV1Schema = lazyZodSchema(() => z.union([
   DiscussionTextMessageContentV1Schema,
   z.strictObject({ kind: z.literal('workflow_result'), value: StrictJsonValueSchema, summary: nfcString(),
     source: z.strictObject({ runId: WorkflowRunIdV1Schema, invocationRecordId: WorkflowInvocationRecordIdSchema,
       invocationAttempt: WorkflowDecimalV1Schema }) }),
   DiscussionDocPassageCommentContentV1Schema,
+  DiscussionCanvasNodeCommentContentV1Schema,
   DiscussionDocEditProposalContentV1Schema,
+  DiscussionCanvasEditProposalContentV1Schema,
 ]));
 export type DiscussionMessageContentV1 = z.infer<typeof DiscussionMessageContentV1Schema>;
 export const DiscussionMessageContentV1StoredSchema = createStoredReadSchema(DiscussionMessageContentV1Schema);
@@ -133,12 +178,18 @@ export function isDiscussionDocEditProposalContentV1(content: DiscussionMessageC
   return 'kind' in content && content.kind === 'doc_edit_proposal';
 }
 
+export function isDiscussionArtifactEditProposalContentV1(content: DiscussionMessageContentV1):
+  content is DiscussionDocEditProposalContentV1 | DiscussionCanvasEditProposalContentV1 {
+  return 'kind' in content && (content.kind === 'doc_edit_proposal' || content.kind === 'canvas_edit_proposal');
+}
+
 /** Text consumers share one projection; previews omit reviewed Doc text, full human reads retain it. */
 export function readDiscussionMessagePartsV1(content: DiscussionMessageContentV1,
   projection: 'body' | 'preview' = 'body'): readonly DiscussionMessagePartV1[] {
   if (!('kind' in content)) return content.parts;
   if (content.kind === 'workflow_result') return [{ t: 'text', text: content.summary }];
-  if (content.kind === 'doc_passage_comment') return content.content.parts;
+  if (content.kind === 'doc_passage_comment' || content.kind === 'canvas_node_comment') return content.content.parts;
+  if (content.kind === 'canvas_edit_proposal') return content.proposal.rationale ? [{ t: 'text', text: content.proposal.rationale }] : [];
   if (projection === 'preview') return [{ t: 'text', text: content.proposal.reason }];
   return [{ t: 'text', text: [content.proposal.before, content.proposal.after, content.proposal.reason].join('\n') }];
 }

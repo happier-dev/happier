@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { describe, expect, it } from 'vitest';
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
@@ -11,19 +12,23 @@ const SOURCE_TABS = [
   'Attachments', 'Similar issues', 'Merged issues', 'User feedback', 'Activity',
 ] as const;
 
-function mountTabStrip(): ReturnType<typeof mountThroughReactNativeWeb> {
+function tabStrip(value: string): React.ReactElement {
   const context = createSurfaceContext();
-  return mountThroughReactNativeWeb(
+  return (
     <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
-      <Tabs value="Occurrences" onValueChange={() => {}} ariaLabel="Issue detail" testID="detail-tabs">
+      <Tabs value={value} onValueChange={() => {}} ariaLabel="Issue detail" testID="detail-tabs">
         {SOURCE_TABS.map((title) => (
           <Tabs.Item key={title} value={title} title={title}>
             <React.Fragment>{`${title} content`}</React.Fragment>
           </Tabs.Item>
         ))}
       </Tabs>
-    </PluginUiProvider>,
+    </PluginUiProvider>
   );
+}
+
+function mountTabStrip(value = 'Occurrences'): ReturnType<typeof mountThroughReactNativeWeb> {
+  return mountThroughReactNativeWeb(tabStrip(value));
 }
 
 function scrollableAncestorsOf(element: Element, root: Element): HTMLElement[] {
@@ -60,5 +65,67 @@ describe('Tabs horizontal overflow', () => {
     // label is unreadable; the scroller, not the trigger, absorbs the overflow.
     for (const trigger of triggers) expect(getComputedStyle(trigger).flexShrink).toBe('0');
     mount.unmount();
+  });
+
+  describe('the selected tab in a narrow pane', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    // jsdom has no layout engine or ResizeObserver: the test supplies the browser's geometry (each trigger's offset
+    // box) and delivers RNW's own layout events. The strip, its scroller and React Native Web's measurement stay real.
+    const TAB_WIDTH = 90;
+    const TAB_PITCH = 100;
+    const PANE_WIDTH = 386;
+    const deliverLayout = (node: Element, width: number) => {
+      const handler = Reflect.get(node, '__reactLayoutHandler') as ((event: unknown) => void) | undefined;
+      expect(handler).toBeDefined();
+      handler!({ nativeEvent: { layout: { x: 0, y: 0, width, height: 36 } } });
+    };
+    const layOut = (mount: ReturnType<typeof mountThroughReactNativeWeb>) => {
+      const tablist = mount.container.querySelector<HTMLElement>('[role="tablist"]')!;
+      Array.from(tablist.children).forEach((trigger, index) => {
+        Object.defineProperties(trigger, {
+          offsetLeft: { configurable: true, value: index * TAB_PITCH },
+          offsetWidth: { configurable: true, value: TAB_WIDTH },
+        });
+      });
+      const scroller = scrollableAncestorsOf(tablist, mount.container)[0]!;
+      const scroll = vi.fn();
+      Object.defineProperty(scroller, 'scroll', { configurable: true, value: scroll });
+      act(() => {
+        deliverLayout(scroller, PANE_WIDTH);
+        deliverLayout(tablist, SOURCE_TABS.length * TAB_PITCH - (TAB_PITCH - TAB_WIDTH));
+      });
+      return scroll;
+    };
+    const settle = () => act(async () => { await vi.runAllTimersAsync(); });
+
+    it('scrolls a chosen tab past the pane edge fully into view, and leaves a visible one where it is', async () => {
+      const mount = mountTabStrip();
+      const scroll = layOut(mount);
+      await settle();
+      expect(scroll).not.toHaveBeenCalled();
+
+      await mount.render(tabStrip('Activity'));
+      await settle();
+      const left = (scroll.mock.calls.at(-1)?.[0] as { left?: number } | undefined)?.left;
+      expect(left).toBeDefined();
+      const activity = SOURCE_TABS.indexOf('Activity') * TAB_PITCH;
+      expect(left!).toBeLessThanOrEqual(activity);
+      expect(left! + PANE_WIDTH).toBeGreaterThanOrEqual(activity + TAB_WIDTH);
+      mount.unmount();
+    });
+
+    it('opens on a selected tab past the pane edge already in view', async () => {
+      const mount = mountTabStrip('User feedback');
+      const scroll = layOut(mount);
+      await settle();
+      const left = (scroll.mock.calls.at(-1)?.[0] as { left?: number } | undefined)?.left;
+      const feedback = SOURCE_TABS.indexOf('User feedback') * TAB_PITCH;
+      expect(left).toBeDefined();
+      expect(left!).toBeLessThanOrEqual(feedback);
+      expect(left! + PANE_WIDTH).toBeGreaterThanOrEqual(feedback + TAB_WIDTH);
+      mount.unmount();
+    });
   });
 });

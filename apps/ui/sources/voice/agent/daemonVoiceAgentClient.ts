@@ -1,20 +1,23 @@
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
+import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { sessionRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isSocketIoAckTimeoutError } from '@happier-dev/sync-client';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ExecutionRunActionResponseSchema, ExecutionRunEnsureOrStartResponseSchema } from '@happier-dev/protocol/execution/runs/index';
-import { ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunActionResponseSchema, ExecutionRunEnsureResponseSchema } from '@happier-dev/protocol/execution/runs/index';
+import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema, ExecutionRunUserTranscriptCommitResponseSchema, type ExecutionRunTurnStreamReadResponse } from '@happier-dev/protocol/execution/runs/streaming';
 import { ExecutionRunPreparedInstructionsForSchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import type { ExecutionRunUserTranscriptDirective, VoiceAssistantAction } from '@happier-dev/protocol';
+import type { ExecutionRunUserTranscriptDirective} from '@happier-dev/protocol/execution/runs/streaming';
+import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 
 import type { VoiceAgentClient, VoiceAgentStartParams, VoiceAgentStartResult, VoiceAgentSendTurnOptions } from './types';
 import { streamVoiceAgentTurn } from './streamVoiceAgentTurn';
-import { requiresProviderSafeModelSelectionRpc } from '@/sync/ops/providerDaemonSessionCompatibility';
-import { requiresProviderSafeExecutionRunStartRpc } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExternalActionRequesterInvocationBaseV1Schema } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { defaultExecutionRunRetention } from '@happier-dev/protocol/actions/specs/executionRunCli';
 
 const VOICE_AGENT_LIFECYCLE_RPC_TIMEOUT_MS = null;
 
@@ -29,12 +32,11 @@ function ensureOk<S extends { safeParse: (v: unknown) => unknown }>(value: unkno
   throw new Error('invalid_rpc_response');
 }
 
-function throwIfRpcError(value: any): void {
-  if (value && typeof value === 'object' && typeof value.error === 'string') {
-    throw createRpcCallError({ error: value.error, errorCode: value.errorCode });
-  }
-  if (value && typeof value === 'object' && (value as any).ok === false && typeof (value as any).error === 'string') {
-    throw createRpcCallError({ error: String((value as any).error), errorCode: (value as any).errorCode });
+function throwIfRpcError(value: unknown): void {
+  if (value && typeof value === 'object' && 'error' in value && typeof value.error === 'string') {
+    const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(value);
+    throw Object.assign(createRpcCallError({ error: value.error,
+      errorCode: 'errorCode' in value && typeof value.errorCode === 'string' ? value.errorCode : undefined }), uxDiagnostic ? { uxDiagnostic } : {});
   }
 }
 
@@ -98,35 +100,34 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     const chatModelId = normalizeVoiceAgentModelId(params.chatModelId);
     const commitModelId = normalizeVoiceAgentModelId(params.commitModelId, true);
     const launchProfileId = normalizeVoiceAgentLaunchProfileId(params.launchProfileId);
-    const chatModelSelection = params.chatModelSelection ?? (chatModelId
+    const chatModelSelection = params.chatTeamCredentialModel ? undefined : params.chatModelSelection ?? (chatModelId
       ? { agentTargetKey, providerConnectionId: null, modelId: chatModelId }
       : params.chatModelId?.trim() === 'default' ? null : undefined);
-    const commitModelSelection = params.commitModelSelection ?? (commitModelId && commitModelId !== 'default'
+    const commitModelSelection = params.commitTeamCredentialModel ? undefined : params.commitModelSelection ?? (commitModelId && commitModelId !== 'default'
       ? { agentTargetKey, providerConnectionId: null, modelId: commitModelId }
       : undefined);
-    const ensureOrStartMethod = requiresProviderSafeExecutionRunStartRpc({ modelSelection: chatModelSelection }, true)
-      || requiresProviderSafeModelSelectionRpc(chatModelSelection, commitModelSelection)
-      ? SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1
-      : SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START;
     const startPayload = {
       intent: 'voice_agent',
       backendTarget,
       permissionMode: params.permissionIntent,
-      retentionPolicy: params.retentionPolicy ?? 'ephemeral',
+      retentionPolicy: params.retentionPolicy ?? defaultExecutionRunRetention('voice_agent'),
       runClass: 'long_lived',
       ioMode: 'streaming',
       ...(params.resumeHandle ? { resumeHandle: params.resumeHandle } : {}),
       ...(chatModelId ? { chatModelId } : {}),
       ...(commitModelId ? { commitModelId } : {}),
+      ...(params.chatTeamCredentialModel ? { teamCredentialModel: params.chatTeamCredentialModel,
+        modelId: params.chatTeamCredentialModel.modelId } : {}),
       ...(chatModelSelection !== undefined
         ? {
             ...(chatModelSelection ? { modelId: chatModelSelection.modelId } : {}),
             modelSelection: chatModelSelection,
           }
         : {}),
-      ...(commitModelSelection || params.voicePolicy
+      ...(commitModelSelection || params.commitTeamCredentialModel || params.voicePolicy
         ? { intentInput: {
             ...(commitModelSelection ? { commitModelSelection } : {}),
+            ...(params.commitTeamCredentialModel ? { commitTeamCredentialModel: params.commitTeamCredentialModel } : {}),
             ...(params.voicePolicy ? { voicePolicy: params.voicePolicy } : {}),
           } }
         : {}),
@@ -148,21 +149,39 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     };
 
     const ensureOrStart = async () => {
-      const res: any = await this.sessionRpc({
-        sessionId: params.sessionId,
-        method: ensureOrStartMethod,
-        timeoutMs: VOICE_AGENT_LIFECYCLE_RPC_TIMEOUT_MS,
-        payload: {
-          runId: typeof params.existingRunId === 'string' ? params.existingRunId : null,
-          resume: params.resumeWhenInactive !== false,
-          start: startPayload,
-        },
-      });
-      throwIfRpcError(res);
-      const parsed = ensureOk(res, ExecutionRunEnsureOrStartResponseSchema);
-      if (!parsed.ok) throw createRpcCallError({ error: parsed.error, errorCode: parsed.errorCode });
-      return { voiceAgentId: parsed.runId,
-        ...(parsed.preparedInstructionsFor ? { preparedInstructionsFor: parsed.preparedInstructionsFor } : {}) };
+      const execute = createFrontDoorActionExecute();
+      const existingRunId = typeof params.existingRunId === 'string' ? params.existingRunId : null;
+      const res = await execute(existingRunId ? 'execution.run.ensure' : 'execution.run.start', existingRunId
+        ? { sessionId: params.sessionId, runId: existingRunId, resume: params.resumeWhenInactive !== false }
+        : { ...startPayload, sessionId: params.sessionId }, {
+          surface: 'voice', serverId: this.scope.serverId, expectedAccountId: this.scope.accountId,
+          defaultSessionId: params.sessionId, actionCaller: { kind: 'host' },
+          ...(this.lifetimeSignal ? { signal: this.lifetimeSignal } : {}),
+        });
+      if (!res.ok) {
+        const failure = ExecutionRunStartFailureDetailsV1Schema.safeParse(res.details);
+        const uxDiagnostic = failure.success ? failure.data.uxDiagnostic : readConnectedServiceUxDiagnosticFromError(res);
+        const error = Object.assign(createRpcCallError(res),
+          failure.success ? { details: failure.data, providerError: failure.data.providerError } : {},
+          uxDiagnostic ? { uxDiagnostic } : {});
+        if (failure.success && failure.data.executionRunStart.runCreation === 'outcomeUnknown') {
+          throw new VoiceAgentStartOutcomeUnknownError(error);
+        }
+        throw error;
+      }
+      const parsed = existingRunId ? ensureOk(res.result, ExecutionRunEnsureResponseSchema)
+        : ensureOk(res.result, ExecutionRunStartResponseSchema);
+      throwIfRpcError(parsed);
+      const prepared = ExecutionRunPreparedInstructionsForSchema.safeParse('preparedInstructionsFor' in parsed
+        ? parsed.preparedInstructionsFor : undefined);
+      const invocation = ExternalActionRequesterInvocationBaseV1Schema.safeParse('actionInvocation' in parsed
+        ? parsed.actionInvocation : undefined);
+      const common = {
+        ...(invocation.success ? { actionInvocation: invocation.data } : {}),
+        ...(prepared.success ? { preparedInstructionsFor: prepared.data } : {}) };
+      if (existingRunId) return { voiceAgentId: existingRunId, ...common };
+      const fresh = ExecutionRunStartResponseSchema.parse(parsed);
+      return { voiceAgentId: fresh.runId, ...common, ...(fresh.voiceReady ? { voiceReady: fresh.voiceReady } : {}) };
     };
 
     try {
@@ -189,7 +208,7 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
   ): Promise<{ assistantText: string; actions?: VoiceAssistantAction[] }> {
     // The non-streaming daemon turn shares the single canonical turn read-loop. We omit
     // No output observer is needed in this non-streaming path, but reuse the same
-    // poll / timeout / abort / cancel semantics from streamVoiceAgentTurn so there is exactly
+    // event-wait / abort / cancel semantics from streamVoiceAgentTurn so there is exactly
     // one parser and one abort path for daemon turns.
     const handle = {
       client: this,
@@ -298,17 +317,19 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
   }
 
   async readTurnStream(
-    params: Readonly<{ sessionId: string; voiceAgentId: string; streamId: string; cursor: number; maxEvents?: number; signal?: AbortSignal }>,
+    params: Readonly<{ sessionId: string; voiceAgentId: string; streamId: string; cursor: number; maxEvents?: number; waitForEvents?: boolean; signal?: AbortSignal }>,
   ): Promise<ExecutionRunTurnStreamReadResponse> {
     const res: any = await this.sessionRpc({
       sessionId: params.sessionId,
       method: SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ,
       signal: params.signal,
+      ...(params.waitForEvents ? { timeoutMs: null } : {}),
       payload: {
         runId: params.voiceAgentId,
         streamId: params.streamId,
         cursor: params.cursor,
         ...(typeof params.maxEvents === 'number' ? { maxEvents: params.maxEvents } : {}),
+        ...(params.waitForEvents ? { waitForEvents: true } : {}),
       },
     });
     throwIfRpcError(res);

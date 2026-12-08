@@ -1,8 +1,6 @@
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
-import { useRouter } from 'expo-router';
 import * as React from 'react';
-import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useAuth } from '@/auth/context/AuthContext';
@@ -11,9 +9,18 @@ import { resolveHomeAuthenticationTarget, type ResolvedHomeAuthenticationTarget 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { SecretKeyEntryForm, type SecretKeyEntrySubmitResult } from '@/components/account/restore/SecretKeyEntryForm';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { usePortableHomeLinkTarget } from '@/components/teams/join/teamJoinTarget';
 import { Text } from '@/components/ui/text/Text';
-import { WizardModalShell } from '@/components/onboarding';
+import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { StepForm, stepFieldLabelStyle } from '@/components/onboarding/unauthShell/StepFormParts';
+import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
+import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { encodeBase64 } from '@/encryption/base64';
 import {
     fetchAccountSecurity,
@@ -52,6 +59,7 @@ type RecoveryContext = Readonly<{
     credentialRevision: number;
     expectedAudience: Readonly<{ origin: string; serverIdentityId: string }>;
     secret: Uint8Array;
+    locator?: Uint8Array;
 }>;
 
 function clearRecoveryContext(ref: React.MutableRefObject<RecoveryContext | null>): void {
@@ -65,10 +73,19 @@ function clearRecoveryContext(ref: React.MutableRefObject<RecoveryContext | null
  * owner replace the wrapper around that same secret.
  */
 export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecoveryScreen(
-    props: Readonly<{ homeTarget: string | null }>,
+    props: Readonly<{ homeTarget: string | null; returnToWelcome?: () => void }>,
 ) {
     const auth = useAuth();
     const router = useRouter();
+    const leaveRecovery = () => {
+        if (router.canGoBack()) {
+            router.back();
+        } else if (!auth.isAuthenticated && props.returnToWelcome) {
+            props.returnToWelcome();
+        } else {
+            router.replace('/');
+        }
+    };
     // Acquiring the Home a recovery link names — observing it and proving its
     // stable identity before this device records it — belongs to the portable
     // Home link owner. This screen consumes the result and owns nothing about it.
@@ -82,9 +99,22 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         const target = resolveHomeAuthenticationTarget(portableTarget.target);
         return target ? { kind: 'ready', target } : RECOVERY_TARGET_UNAVAILABLE;
     }, [portableTarget]);
+    // The Home is named by the Home label owner: its name, "This Home", or its address only when
+    // an unnamed Home has nothing else to tell it apart.
+    const targetProfile = React.useMemo(
+        () => (targetState.kind === 'ready' ? getServerProfileById(targetState.target.serverId) : null),
+        [targetState],
+    );
+    const targetHomeLabel = useHomeDisplayLabel(targetProfile);
+    const homeContext = targetState.kind === 'ready' ? (
+        <HomeContextLine
+            testID="e2ee-password-recovery-home"
+            label={targetProfile ? targetHomeLabel : toServerUrlDisplay(targetState.target.canonicalServerUrl)}
+        />
+    ) : undefined;
     const destination = useExactHomeDestination({
         refreshAuth: auth.refreshFromActiveServer,
-        onFocused: React.useCallback(() => router.replace('/'), [router]),
+        onFocused: React.useCallback(() => resolvePostAuthLanding({ replace: router.replace }), [router]),
     });
     const [phase, setPhase] = React.useState<'key' | 'password'>('key');
     const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft());
@@ -124,6 +154,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
 
     const handleKey = React.useCallback(async (input: Readonly<{
         secret: Uint8Array;
+        locator?: Uint8Array;
     }>): Promise<SecretKeyEntrySubmitResult> => {
         if (targetState.kind !== 'ready') return { kind: 'failed' };
         const { target } = targetState;
@@ -131,8 +162,10 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         const isCurrent = () => mountedRef.current && !signal.aborted;
         try {
             const credentials = await authGetTokenAtEndpoint({
+                proofSuite: 'discover',
                 ...target,
                 secret: input.secret,
+                ...(input.locator ? { locator: input.locator } : {}),
                 requireKeyChallengeV2: true,
                 requireExistingAccount: true,
                 signal,
@@ -164,6 +197,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                     serverIdentityId: target.serverIdentityId,
                 },
                 secret: input.secret.slice(),
+                ...(input.locator ? { locator: input.locator.slice() } : {}),
             };
             if (!isCurrent()) {
                 clearRecoveryContext(contextRef);
@@ -206,6 +240,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 normalizedNativeEmail: context.normalizedNativeEmail,
                 newPassword: validated.password,
                 secret: context.secret,
+                ...(context.locator ? { recoveryLocator: context.locator } : {}),
                 expectedAudience: context.expectedAudience,
                 signal,
             });
@@ -217,8 +252,10 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 run: async () => await auth.loginWithCredentials({
                     token: context.credentials.token,
                     secret: encodeBase64(context.secret, 'base64url'),
+                    ...(context.locator ? { recoveryLocator: encodeBase64(context.locator, 'base64url') } : {}),
                 }, {
                     target: { serverUrl: target.canonicalServerUrl, serverId: target.serverId },
+                    signInMethodId: 'email_password',
                 }),
                 onCompleted: () => { completed = true; },
             });
@@ -238,22 +275,22 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
     }, [auth, busy, destination, draft, targetState]);
 
     const problemMessage = problem ? resolveEmailPasswordProblemMessage(problem) : null;
+    const embedded = props.returnToWelcome !== undefined;
 
     // The password is already replaced and the credential persisted. Only
     // reaching that Home is left, so a device that cannot get there keeps the
     // visible retry rather than being dropped back onto the previous Home.
     if (destination.state.kind !== 'idle') {
         const destinationState = destination.state;
-        return <WizardModalShell
+        return <AuthRouteStepFrame
+            embedded={embedded}
             testID="e2ee-password-recovery"
-            stepIndex={1}
-            stepCount={2}
-            showSkip={false}
+            progress={{ index: 1, count: 2 }}
             title={t('settingsAccount.nativePassword.resetTitle')}
-            onBack={() => router.back()}
-            {...(destinationState.kind === 'blocked'
-                ? { onPrimary: destinationState.retry, primaryLabel: t('common.retry') }
-                : {})}
+            onBack={leaveRecovery}
+            primary={destinationState.kind === 'blocked'
+                ? { label: t('common.retry'), onPress: destinationState.retry }
+                : undefined}
         >
             <Text
                 testID="e2ee-password-recovery-destination-home"
@@ -264,67 +301,78 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                     ? t('settingsAccount.nativePassword.working')
                     : t('settingsAccount.nativePassword.serverUnavailable')}
             </Text>
-        </WizardModalShell>;
+        </AuthRouteStepFrame>;
     }
 
     if (targetState.kind !== 'ready') {
         const retryTarget = targetState.kind === 'unavailable' ? targetState.retry : undefined;
-        return <WizardModalShell
+        // The Home has not answered yet: a door-width notice (with Try again once it failed) above the next step,
+        // which waits until the Home is ready (lab direction A "Recover · Home unavailable").
+        return <AuthRouteStepFrame
+            embedded={embedded}
             testID="e2ee-password-recovery"
-            stepIndex={0}
-            stepCount={2}
-            showSkip={false}
-            onBack={() => router.back()}
+            progress={{ index: 0, count: 2 }}
+            onBack={leaveRecovery}
+            mark={<StepMark iconName="lifebuoy" />}
             title={t('settingsAccount.nativePassword.forgotTitle')}
-            {...(retryTarget ? { onPrimary: retryTarget, primaryLabel: t('common.retry') } : {})}
+            primary={{ label: t('settingsAccount.nativePassword.useRecoveryKey'), onPress: () => {}, disabled: true, iconName: 'key' }}
         >
-            <Text testID="e2ee-password-recovery-target-state" accessibilityRole={targetState.kind === 'unavailable' ? 'alert' : undefined}>
-                {targetState.kind === 'loading'
+            <SurfaceStateCard
+                testID="e2ee-password-recovery-target-state"
+                size="line"
+                lineLayout="notice"
+                kind={targetState.kind === 'loading' ? 'loading' : 'warning'}
+                title={targetState.kind === 'loading'
                     ? t('settingsAccount.nativePassword.working')
                     : t('settingsAccount.nativePassword.serverUnavailable')}
-            </Text>
-        </WizardModalShell>;
+                accessibilitySemantics={targetState.kind === 'unavailable' ? 'alert' : 'status'}
+                actionGlyph={retryTarget ? 'retry' : undefined}
+                action={retryTarget ? { testID: 'e2ee-password-recovery-retry', label: t('common.retry'), onPress: retryTarget } : undefined}
+            />
+        </AuthRouteStepFrame>;
     }
 
     if (phase === 'key') {
-        return <WizardModalShell
+        return <AuthRouteStepFrame
+            embedded={embedded}
             testID="e2ee-password-recovery"
-            stepIndex={0}
-            stepCount={2}
-            showSkip={false}
-            onBack={() => router.back()}
+            progress={{ index: 0, count: 2 }}
+            onBack={leaveRecovery}
             title={t('settingsAccount.nativePassword.useRecoveryKey')}
-            subtitle={targetState.target.canonicalServerUrl}
+            subtitle={t('connect.restoreWithSecretKeyDescription')}
+            context={homeContext}
         >
             <SecretKeyEntryForm
-                description={t('connect.restoreWithSecretKeyDescription')}
                 submitTitle={t('settingsAccount.nativePassword.continue')}
                 onSubmit={handleKey}
             />
-        </WizardModalShell>;
+        </AuthRouteStepFrame>;
     }
 
-    return <WizardModalShell
+    return <AuthRouteStepFrame
+        embedded={embedded}
         testID="e2ee-password-recovery"
-        stepIndex={1}
-        stepCount={2}
-        showSkip={false}
+        progress={{ index: 1, count: 2 }}
         title={t('settingsAccount.nativePassword.resetTitle')}
         subtitle={t('settingsAccount.nativePassword.resetChooseNew')}
+        context={homeContext}
         onBack={() => {
             clearRecoveryContext(contextRef);
             setDraft(createEmailPasswordDraft());
             setProblem(null);
             setPhase('key');
         }}
-        onPrimary={() => { void submitPassword(); }}
-        primaryLabel={t('settingsAccount.nativePassword.setNewPassword')}
-        primaryDisabled={busy}
+        primary={{
+            label: t('settingsAccount.nativePassword.setNewPassword'),
+            onPress: () => { void submitPassword(); },
+            disabled: busy,
+        }}
     >
-        <View style={styles.fields}>
+        <StepForm>
             <PasswordField
                 testID="e2ee-password-recovery-password"
                 label={t('settingsAccount.nativePassword.newPassword')}
+                labelStyle={stepFieldLabelStyle()}
                 value={draft.password}
                 onChangeText={(password) => setDraft((current) => ({ ...current, password }))}
                 autoComplete="new-password"
@@ -338,6 +386,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
             <PasswordField
                 testID="e2ee-password-recovery-confirm"
                 label={t('settingsAccount.nativePassword.confirmPassword')}
+                labelStyle={stepFieldLabelStyle()}
                 value={draft.confirmPassword}
                 onChangeText={(confirmPassword) => setDraft((current) => ({ ...current, confirmPassword }))}
                 autoComplete="new-password"
@@ -353,11 +402,10 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 </Text>
             ) : null}
             {busy ? <Text accessibilityLiveRegion="polite">{t('settingsAccount.nativePassword.working')}</Text> : null}
-        </View>
-    </WizardModalShell>;
+        </StepForm>
+    </AuthRouteStepFrame>;
 });
 
 const styles = StyleSheet.create((theme) => ({
-    fields: { gap: theme.space.s16 },
     error: { color: theme.colors.status.error },
 }));

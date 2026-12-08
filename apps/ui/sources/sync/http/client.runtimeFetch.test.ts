@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
+import { readRequestOrigin, REQUEST_ORIGIN_HEADER, type RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { Platform } from 'react-native';
+import { once } from 'node:events';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { peekServerReachabilityScope, startServerReachabilitySupervisor } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
 
+const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+
 afterEach(async () => {
+    Object.defineProperty(Platform, 'OS', originalPlatform);
     const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
     await resetServerReachabilitySupervisors();
     const { stopAllEndpointSupervisorsForTests } = await import('@/sync/runtime/connectivity/endpointSupervisorPool');
@@ -16,6 +23,77 @@ afterEach(async () => {
 });
 
 describe('serverFetch runtime fetch override', () => {
+    it('sends a declared origin to the exact QA Home and preserves legacy cross-origin preflight', async () => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        vi.stubGlobal('location', { origin: 'https://ui.example.test' });
+        const endpointUrl = 'https://home.example.test';
+        const read = vi.fn<RuntimeFetch>(async () => new Response(null, { status: 200 }));
+        setRuntimeFetch(read);
+        const { createServerFetchAtEndpoint } = await import('./client');
+        const request = createServerFetchAtEndpoint({ endpointUrl, credentials: null });
+        const requestOrigin = { owner: 'session-list', purpose: 'read-page',
+            callSite: 'sync/api/session/sessionRows.ts#readPage' } satisfies RequestOriginDeclaration;
+        const requestTraceId = 'c0d29d6e-bdd7-4e00-a9a7-6c2b905ef9ae';
+        await request('/v1/features', undefined, { retry: 'none', requestOrigin, requestTraceId });
+        expect(new Headers(read.mock.calls.at(-1)?.[1]?.headers).get(REQUEST_ORIGIN_HEADER)).toBeNull();
+
+        vi.stubGlobal('__HAPPIER_PERF_REQUEST_ORIGIN__', endpointUrl);
+        await request('/v1/features', undefined, { retry: 'none', requestOrigin, requestTraceId });
+        const header = new Headers(read.mock.calls.at(-1)?.[1]?.headers).get(REQUEST_ORIGIN_HEADER);
+        expect(readRequestOrigin(header)).toEqual({ process: 'ui', ...requestOrigin, traceId: requestTraceId });
+    });
+
+    it.each([302, 307, 308])('scopes credentials and secret-body replay from a captured Home for %i', async (status) => {
+        let secondHopRequests = 0;
+        let secondHopCredentials = false;
+        let secondHopOrigin = false;
+        let secondHopBody = false;
+        const server = createServer(async (request, response) => {
+            let body = '';
+            for await (const chunk of request) body += String(chunk);
+            const address = server.address();
+            if (!address || typeof address === 'string') throw new Error('Missing listener port');
+            if (request.url === '/redirect') {
+                response.writeHead(status, { Location: `http://localhost:${address.port}/second-hop?secret=not-for-diagnostics` });
+                response.end();
+                return;
+            }
+            if (request.url?.startsWith('/second-hop')) {
+                secondHopRequests += 1;
+                secondHopCredentials ||= Boolean(request.headers.authorization);
+                secondHopOrigin ||= Boolean(request.headers[REQUEST_ORIGIN_HEADER]);
+                secondHopBody ||= body.length > 0;
+            }
+            response.writeHead(200);
+            response.end('ok');
+        });
+        server.listen(0);
+        await once(server, 'listening');
+        try {
+            const address = server.address();
+            if (!address || typeof address === 'string') throw new Error('Missing listener port');
+            setRuntimeFetch(globalThis.fetch);
+            const { createServerFetchAtEndpoint } = await import('./client');
+            const request = createServerFetchAtEndpoint({
+                endpointUrl: `http://127.0.0.1:${address.port}`,
+                credentials: { token: createAccountTokenForTests('redirect-account') },
+            });
+            const operation = request('/redirect', {
+                method: 'POST', body: 'synthetic-approval-body', redirect: 'follow',
+            }, { retry: 'none' });
+            if (status === 302) expect((await operation).status).toBe(200);
+            else await expect(operation).rejects.toMatchObject({ code: 'credential_request_redirect_refused', retryable: false, status });
+            expect(secondHopRequests).toBe(status === 302 ? 1 : 0);
+            expect(secondHopCredentials).toBe(false);
+            expect(secondHopOrigin).toBe(false);
+            expect(secondHopBody).toBe(false);
+            expect(await (await request('/ordinary', undefined, { retry: 'none' })).text()).toBe('ok');
+        } finally {
+            server.closeAllConnections();
+            await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        }
+    });
+
     it('reads credentials for the captured active Home instead of ambient credentials', async () => {
         await upsertAndActivateServer({ serverUrl: 'https://home-a.example.test', name: 'Captured Home' });
         const token = createAccountTokenForTests('captured-account');

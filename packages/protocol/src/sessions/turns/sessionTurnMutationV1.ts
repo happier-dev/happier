@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 
 import { SessionIdSchema, SessionIndexedIdentifierMaxLengthV1, TurnIdSchema } from '../idsV1.js';
@@ -12,6 +12,10 @@ import {
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { ExecutionRunIdSchema } from '../idsV1.js';
 import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
+import { SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
+import { AutomationSessionLifecycleFactsSchema } from '../../automations/automationSessionLifecycle.js';
+export { SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
+export type { SessionTurnLifecycleStatusV1 } from './sessionTurnLifecycleStatusV1.js';
 
 export const SessionTurnInitiatorV1Schema = lazyZodSchema(() => z.enum(['user', 'agent_session', 'host', 'workflow']));
 export const SessionTurnWorkflowInvocationV1Schema = lazyZodSchema(() => z.strictObject({
@@ -38,15 +42,6 @@ export type SessionTurnProviderCheckpointV1 = z.infer<
   typeof SessionTurnProviderCheckpointV1Schema
 >;
 
-export const SessionTurnLifecycleStatusV1Schema = lazyZodSchema(() => z.enum([
-  'in_progress',
-  'waiting',
-  'completed',
-  'cancelled',
-  'failed',
-]));
-export type SessionTurnLifecycleStatusV1 = z.infer<typeof SessionTurnLifecycleStatusV1Schema>;
-
 export const SessionTurnRollbackStateV1Schema = lazyZodSchema(() => z.enum([
   'not_eligible',
   'eligible',
@@ -60,6 +55,7 @@ export const SessionTurnTranscriptAnchorsV1Schema = lazyZodSchema(() => z.readon
     startSeqInclusive: z.optional(z.number().check(z.int(), z.nonnegative())),
     endSeqInclusive: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     finalAssistantMessageSeq: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
+    toolsRan: z.optional(z.boolean()),
     providerCheckpoint: z.optional(SessionTurnProviderCheckpointV1Schema),
   })));
 export type SessionTurnTranscriptAnchorsV1 = z.infer<typeof SessionTurnTranscriptAnchorsV1Schema>;
@@ -90,10 +86,21 @@ const SessionTurnMutationBaseV1Schema = lazyZodSchema(() => z.strictObject({
 
 const ExactSessionTurnMutationBaseV1Schema = lazyZodSchema(() => z.omit(SessionTurnMutationBaseV1Schema, { agentId: true }));
 
-export const ExactSessionTurnEndMutationV1Schema = lazyZodSchema(() => z.readonly((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExactSessionTurnMutationBaseV1Schema, {
-  action: z.literal('end_session'),
-  turnId: TurnIdSchema,
-}))));
+export const SESSION_HOST_LOST_TURN_ISSUE_CODE = 'session_host_lost';
+
+export const ExactSessionTurnEndMutationV1Schema = lazyZodSchema(() => z.readonly(z.union([
+  z.strictObject({
+    ...ExactSessionTurnMutationBaseV1Schema.shape,
+    action: z.literal('end_session'),
+    turnId: TurnIdSchema,
+  }),
+  z.strictObject({
+    ...ExactSessionTurnMutationBaseV1Schema.shape,
+    action: z.literal('fail'),
+    turnId: TurnIdSchema,
+    issue: SessionRuntimeIssueV1Schema.check(z.refine(issue => issue.code === SESSION_HOST_LOST_TURN_ISSUE_CODE)),
+  }),
+])));
 export type ExactSessionTurnEndMutationV1 = z.infer<typeof ExactSessionTurnEndMutationV1Schema>;
 
 export function isExactSessionTurnEndMutationV1(
@@ -113,6 +120,7 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('begin'),
+    automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     /** Host-correlated input that caused this exact native turn start. */
     startingInputId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(SessionIndexedIdentifierMaxLengthV1))),
     initiator: z.optional(SessionTurnInitiatorV1Schema),
@@ -133,6 +141,7 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('complete'),
+    automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     transcriptAnchors: z.optional(SessionTurnTranscriptAnchorsV1Schema),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
@@ -140,10 +149,12 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('fail'),
+    automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     issue: SessionRuntimeIssueV1Schema,
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('cancel'),
+    automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     reason: z.optional(SessionTurnReasonV1Schema),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionTurnMutationBaseV1Schema, {
@@ -164,6 +175,10 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
     reason: z.optional(SessionTurnReasonV1Schema),
   })),
 ]).check(z.superRefine((mutation, context) => {
+  if (mutation.action !== 'complete' && 'transcriptAnchors' in mutation
+    && mutation.transcriptAnchors?.toolsRan !== undefined) {
+    context.addIssue({ code: 'custom', path: ['transcriptAnchors', 'toolsRan'], message: 'Tool activity is settled by turn completion' });
+  }
   if (mutation.action !== 'end_session' || mutation.turnId === undefined) return;
   if (!ExactSessionTurnEndMutationV1Schema.safeParse(mutation).success) {
     context.addIssue({
@@ -203,7 +218,7 @@ export const ExactSessionTurnMutationPositiveReceiptV1Schema = lazyZodSchema(() 
     sessionId: asProtocolZod(SessionIdSchema),
     mutationId: SessionTurnMutationIdV1Schema,
     turnId: TurnIdSchema,
-    action: z.literal('end_session'),
+    action: z.enum(['end_session', 'fail']),
     decision: z.enum(['applied', 'duplicate-terminal']),
     observedAt: SessionTurnObservedAtV1Schema,
     appliedAt: SessionTurnObservedAtV1Schema,

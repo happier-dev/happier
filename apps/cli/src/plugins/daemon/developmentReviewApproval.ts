@@ -4,7 +4,6 @@ import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolve
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
-import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import type { DaemonPluginChangeService } from './changeService';
 
@@ -23,6 +22,7 @@ export function createDaemonPluginDevelopmentReviewApprovalPublisher(params: Rea
     const origin = await params.resolveCurrentMachineExecutionOriginContext();
     if (!origin) throw new Error('plugin_development_approval_origin_unavailable');
     await ensureCliActionPolicySettings(params.credentials, serverHttpBaseUrl);
+    const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
     const executor = createCliActionExecutor({
       token: params.credentials.token,
       credentials: params.credentials,

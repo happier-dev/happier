@@ -1,5 +1,7 @@
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedProviderAccountUsageSourceLinkOutcomeV4Schema, QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { AcquiredProviderAccountUsageSnapshot } from './acquiredSnapshot';
 import { ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { mergeProviderAccountSubscription, type ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
@@ -15,6 +17,12 @@ import type { AccountEncryptionModeReadOptions } from '@/api/client/connectedSer
 import type { StoredCredentials } from '@/persistence';
 import type { RequesterSessionRuntimeContext } from '../../sessionEncryption/requesterSessionCredentials';
 import { createConnectedServiceQuotaPersistenceScheduler } from '../quotas/createConnectedServiceQuotaPersistenceScheduler';
+import { createQuotaPersistenceBackoff } from '../quotas/createQuotaPersistenceBackoff';
+import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from '../quotas/resolveConnectedServiceQuotasDaemonOptions';
+import { maintainProviderAccountUsageDaySummaries } from './dailySummaryPersistence';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { logger } from '@/ui/logger';
 import {
   shouldPersistQuotaSnapshot,
   type QuotaPersistenceMaterialState,
@@ -25,11 +33,140 @@ import {
   type ProviderAccountUsageFingerprintKey,
 } from './fingerprint';
 
-const DEFAULT_PROVIDER_ACCOUNT_USAGE_PERSISTENCE_MIN_FRESHNESS_MS = 60_000;
-
 type AccountUsageApi = Readonly<{
   getAccountEncryptionMode: (options?: AccountEncryptionModeReadOptions) => Promise<'plain' | 'e2ee' | 'unknown'>;
 }>;
+
+type ProviderAccountUsageSourceLinkFailureCode = Extract<
+  ReturnType<typeof QualifiedProviderAccountUsageSourceLinkOutcomeV4Schema.parse>,
+  { status: 'skipped' }
+>['reason'];
+
+class ProviderAccountUsageSourceLinkError extends Error {
+  constructor(readonly code: ProviderAccountUsageSourceLinkFailureCode) {
+    super(code);
+    this.name = 'ProviderAccountUsageSourceLinkError';
+  }
+}
+
+export function isProviderAccountUsageSourceLinkFailureCode(code: unknown): code is ProviderAccountUsageSourceLinkFailureCode {
+  const outcome = QualifiedProviderAccountUsageSourceLinkOutcomeV4Schema.safeParse({ status: 'skipped', reason: code });
+  return outcome.success && outcome.data.status === 'skipped';
+}
+
+export function isProviderAccountUsageOwnershipRefusalCode(code: unknown): boolean {
+  return isProviderAccountUsageSourceLinkFailureCode(code) && code === 'ownership_unproven';
+}
+
+/** One publication owner for all key-holding CLI quota producers. A failed
+ * summary leaves accepted detail intact for the next maintenance pass. */
+export async function persistProviderAccountUsageWithDaySummaries(input: Readonly<{
+  token: string; write: Parameters<typeof writeQualifiedProviderAccountUsageV4>[0]['write'];
+  material?: AccountScopedCryptoMaterial; signal?: AbortSignal; nowMs: number;
+  randomBytes?: (length: number) => Uint8Array;
+  writer?: typeof writeQualifiedProviderAccountUsageV4;
+  daySummaryMaintenance: UsageDaySummaryMaintenance;
+  stageDaySummaries?: (recordId: string, throughMs: number) => void;
+}>) {
+  const result = await (input.writer ?? writeQualifiedProviderAccountUsageV4)({ token: input.token, write: input.write,
+    ...(input.material ? { material: input.material } : {}), ...(input.signal ? { signal: input.signal } : {}) });
+  if (result.source?.status === 'skipped') {
+    logger.warnLocalFile('Provider account usage source link skipped', { phase: 'source_link', reason: result.source.reason });
+    throw new ProviderAccountUsageSourceLinkError(result.source.reason);
+  }
+  const write = QualifiedProviderAccountUsageWriteV4Schema.parse(input.write);
+  const nowMs = Math.max(input.nowMs, write.fetchedAt ?? 0);
+  if (input.stageDaySummaries) {
+    input.stageDaySummaries(write.recordId, nowMs);
+    return { ...result, dailySummary: null };
+  }
+  const dailySummary = await input.daySummaryMaintenance({ ...input, target: write,
+    recordId: write.recordId, accountMode: write.payloadMode === 'plain_json_v1' ? 'plain' : 'e2ee', nowMs });
+  return { ...result, dailySummary };
+}
+
+/** Saved-account passes and new observations share optional maintenance and its diagnostics. */
+async function maintainProviderAccountUsageDaySummariesForRecord(
+  input: Parameters<typeof maintainProviderAccountUsageDaySummaries>[0],
+) {
+  try {
+    const dailySummary = await maintainProviderAccountUsageDaySummaries(input);
+    if (dailySummary.status === 'partial') logger.warnLocalFile('Provider account usage daily summary maintenance unavailable',
+      { phase: 'daily_summary', reason: 'content_unavailable', writtenDays: dailySummary.days, unavailableDays: dailySummary.unavailableDays.length });
+    else if (dailySummary.status === 'refused') logger.warnLocalFile('Provider account usage daily summary maintenance refused',
+      { phase: 'daily_summary', operation: dailySummary.operation, errorCode: dailySummary.errorCode, writtenDays: dailySummary.days });
+    else if (dailySummary.status === 'unavailable') logger.warnLocalFile('Provider account usage daily summary maintenance unavailable',
+      { phase: 'daily_summary', reason: dailySummary.reason, writtenDays: dailySummary.days });
+    return dailySummary;
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    const reason = readHttpStatus(error) === 401 || readHttpStatus(error) === 403 ? 'authority_unavailable' as const : 'write_failed' as const;
+    logger.warnLocalFile('Provider account usage daily summary maintenance unavailable', { phase: 'daily_summary', reason, writtenDays: 0 });
+    return { status: 'unavailable' as const, reason };
+  }
+}
+
+type DaySummaryMaintenanceInput = Parameters<typeof maintainProviderAccountUsageDaySummaries>[0]
+  & Readonly<{ target: Omit<QualifiedProviderAccountUsagePersistenceTarget, 'expectedCredentialRevision'>
+    & Readonly<{ expectedCredentialRevision: ConnectedServiceCredentialRevisionV1 | null }> }>;
+type DaySummaryMaintenanceResult = Awaited<ReturnType<typeof maintainProviderAccountUsageDaySummariesForRecord>>;
+export type UsageDaySummaryMaintenance = (input: DaySummaryMaintenanceInput) => Promise<DaySummaryMaintenanceResult>;
+
+/** All quota writers in this Account runtime maintain the same Home record. */
+export function createProviderAccountUsageDaySummaryAdmission() {
+  type Attempt = {
+    accountMode: DaySummaryMaintenanceInput['accountMode'];
+    revisions: Map<string, string>;
+    result: Promise<DaySummaryMaintenanceResult>;
+    parked?: 'conflict' | 'refused';
+  };
+  const attempts = new Map<string, Attempt>();
+  const readAuthority = ({ source, expectedCredentialRevision, expectedConfigurationRevision }: DaySummaryMaintenanceInput['target']) => ({
+    sourceKey: buildQualifiedConnectedAccountLocalSubjectId(source.ref),
+    revision: JSON.stringify([expectedCredentialRevision, expectedConfigurationRevision]),
+  });
+  const maintain: UsageDaySummaryMaintenance = async input => {
+    input.signal?.throwIfAborted();
+    const { recordId, accountMode } = input;
+    const { sourceKey, revision } = readAuthority(input.target);
+    const previous = attempts.get(recordId);
+    const lastRevision = previous?.revisions.get(sourceKey);
+    if (previous && (!previous.parked || (previous.accountMode === accountMode
+      && (lastRevision === undefined || lastRevision === revision)))) {
+      if (lastRevision === undefined) previous.revisions.set(sourceKey, revision);
+      return await previous.result;
+    }
+
+    const attempt: Attempt = {
+      accountMode, revisions: new Map([[sourceKey, revision]]),
+      result: maintainProviderAccountUsageDaySummariesForRecord(input),
+    };
+    attempts.set(recordId, attempt);
+    try {
+      const result = await attempt.result;
+      if (result.status === 'conflict' || result.status === 'refused') attempt.parked = result.status;
+      return result;
+    } finally {
+      if (!attempt.parked) attempts.delete(recordId);
+    }
+  };
+  return {
+    maintain,
+    authorityChanged(recordId: string, current?: Pick<DaySummaryMaintenanceInput, 'target' | 'accountMode'>) {
+      const previous = attempts.get(recordId);
+      if (!previous?.parked) return;
+      if (current && current.accountMode === previous.accountMode) {
+        const { sourceKey, revision } = readAuthority(current.target);
+        // A direct write may already have attempted this revision before its feed arrived.
+        if (previous.revisions.get(sourceKey) === revision) return;
+      }
+      attempts.delete(recordId);
+    },
+    refresh(recordId: string) {
+      return attempts.get(recordId)?.parked === 'conflict' && attempts.delete(recordId);
+    },
+  };
+}
 
 /**
  * Caller-proven V4 source and currentness basis. The scheduler owns only the
@@ -62,7 +199,7 @@ type ProviderAccountUsagePersistencePayload = Readonly<{
 
 export type ProviderAccountUsagePersistenceScheduler = Readonly<{
   recordInBandSnapshot(
-    snapshot: ProviderAccountUsageSnapshotV1,
+    snapshot: AcquiredProviderAccountUsageSnapshot,
     options?: Readonly<{
       targets?: readonly QualifiedProviderAccountUsagePersistenceTarget[];
     }>,
@@ -207,13 +344,14 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
   accountScope?: string;
   minFreshnessMs?: number;
   writeQualifiedProviderAccountUsage?: typeof writeQualifiedProviderAccountUsageV4;
+  resolveDaySummaryMaintenance?: () => UsageDaySummaryMaintenance | undefined;
 }>): ProviderAccountUsagePersistenceScheduler {
   const fingerprintKey = resolveFingerprintKey(params);
   const minFreshnessMs = Math.max(
     0,
     Math.trunc(
       params.minFreshnessMs
-        ?? DEFAULT_PROVIDER_ACCOUNT_USAGE_PERSISTENCE_MIN_FRESHNESS_MS,
+        ?? DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS,
     ),
   );
   const stateByPersistenceKey = new Map<string, QuotaPersistenceMaterialState & Readonly<{ subscription?: ProviderAccountSubscriptionV1 }>>();
@@ -221,6 +359,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     params.writeQualifiedProviderAccountUsage
     ?? writeQualifiedProviderAccountUsageV4;
 
+  let standaloneMaintenance: ReturnType<typeof createProviderAccountUsageDaySummaryAdmission> | undefined;
   async function persistPayload(
     persistenceKey: string,
     payload: ProviderAccountUsagePersistencePayload,
@@ -275,7 +414,9 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       staleAfterMs: payload.snapshot.staleAfterMs,
       metadata: { materialFingerprint: payload.materialFingerprint },
     };
-    await writeProviderAccountUsage({ token: params.credentials.token, write,
+    await persistProviderAccountUsageWithDaySummaries({ token: params.credentials.token, write, writer: writeProviderAccountUsage,
+      daySummaryMaintenance: params.resolveDaySummaryMaintenance?.() ?? (standaloneMaintenance ??= createProviderAccountUsageDaySummaryAdmission()).maintain,
+      nowMs: params.now(), randomBytes: params.randomBytes,
       ...(accountMode === 'e2ee' ? { material: requireAccountEncryptionCredentials(params.credentials).encryption } : {}) });
     stateByPersistenceKey.set(persistenceKey, { ...payload.materialState, ...(payload.snapshot.subscription ? { subscription: payload.snapshot.subscription } : {}) });
   }
@@ -287,13 +428,15 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     run: persistPayload,
     maxConcurrent: 2,
     minKeyIntervalMs: 0,
-    maxConsecutiveFailures: 5,
+    backoff: createQuotaPersistenceBackoff({ now: params.now }),
     now: params.now,
     shouldRetry: (error) =>
       !(error instanceof QualifiedConnectedAccountCompatibilityError)
+      && !(error instanceof ProviderAccountUsageSourceLinkError)
       && readHttpStatus(error) !== 409,
     shouldPauseAfterFailure: (error) =>
       !(error instanceof QualifiedConnectedAccountCompatibilityError)
+      && !(error instanceof ProviderAccountUsageSourceLinkError)
       && readHttpStatus(error) !== 409,
   });
 

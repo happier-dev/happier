@@ -16,14 +16,6 @@ type TargetRegistration = Readonly<{
     registration: ContributionRuntimeRegistration;
 }>;
 
-function readPromiseLikeThen(value: unknown): ((...args: readonly unknown[]) => unknown) | null {
-    if (!value || (typeof value !== 'object' && typeof value !== 'function')) return null;
-    const then = Reflect.get(value, 'then');
-    return typeof then === 'function'
-        ? then as (...args: readonly unknown[]) => unknown
-        : null;
-}
-
 /**
  * Registration already owns method identity and static-data capture. This
  * target adapter only fences the committed generation's values at invocation;
@@ -67,29 +59,7 @@ function guardCapturedRuntimeValue<T>(params: Readonly<{
             const guardedFunction = function (this: unknown, ...args: readonly unknown[]): unknown {
                 assertActive();
                 assertOperationNotAborted(args);
-                const result = Reflect.apply(runtimeFunction, this, args);
-                const then = readPromiseLikeThen(result);
-                if (then) {
-                    const settled = new Promise<unknown>((resolve, reject) => {
-                        try {
-                            Reflect.apply(then, result, [resolve, reject]);
-                        } catch (error) {
-                            reject(error);
-                        }
-                    });
-                    return settled.then(
-                        (resolved) => {
-                            assertActive();
-                            return resolved;
-                        },
-                        (error: unknown) => {
-                            assertActive();
-                            throw error;
-                        },
-                    );
-                }
-                assertActive();
-                return result;
+                return Reflect.apply(runtimeFunction, this, args);
             };
             const frozenGuardedFunction = Object.freeze(guardedFunction);
             guardedByValue.set(value, frozenGuardedFunction);

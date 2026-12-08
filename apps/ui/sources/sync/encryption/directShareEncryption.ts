@@ -29,6 +29,8 @@ export function encryptDataKeyForRecipientV0(
 ): string {
     const recipientPublicKey = decodeBase64(recipientContentPublicKeyB64, 'base64');
     return encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey: sessionDataKey,
         recipientPublicKey,
         randomBytes: getRandomBytes,

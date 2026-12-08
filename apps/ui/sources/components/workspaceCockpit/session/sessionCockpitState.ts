@@ -9,7 +9,10 @@ export type SessionMobileSurface =
     | 'companion'
     | 'board'
     | 'agents'
+    | 'automations'
+    | 'connections'
     | 'collaboration'
+    | 'skills'
     | 'tabs'
     | 'browser'
     | 'services'
@@ -17,7 +20,7 @@ export type SessionMobileSurface =
     | SessionPluginMobileSurface;
 export type SessionLegacyRouteKind = 'index' | 'files' | 'git' | 'details' | 'terminal';
 
-type SessionRightTabId = 'git' | 'files' | 'navigation' | 'agents' | 'collaboration' | 'board' | 'terminal' | 'browser' | 'services' | SessionPluginMobileSurface;
+type SessionRightTabId = Exclude<SessionMobileSurface, 'chat' | 'tabs' | 'companion' | 'browse'> | 'files';
 type SessionRoutePathQueryValue = string | number | boolean | null | undefined;
 
 type SessionRoutePathOptions = Readonly<{
@@ -41,7 +44,10 @@ export function normalizeSessionMobileSurface(value: string | null | undefined):
         || normalized === 'companion'
         || normalized === 'board'
         || normalized === 'agents'
+        || normalized === 'automations'
+        || normalized === 'connections'
         || normalized === 'collaboration'
+        || normalized === 'skills'
         || normalized === 'tabs'
         || normalized === 'browser'
         || normalized === 'services'
@@ -106,37 +112,10 @@ export function resolveSessionRightTabIdForSurface(
     if (surface === 'browse') {
         return 'files';
     }
-    if (surface === 'git') {
-        return 'git';
-    }
-    if (surface === 'terminal' && terminalTabAvailable) {
-        return 'terminal';
-    }
-    if (surface === 'browser') {
-        return 'browser';
-    }
-    if (surface === 'services') {
-        return 'services';
-    }
-    if (surface === 'navigation') {
-        return 'navigation';
-    }
-    if (surface === 'agents') {
-        return 'agents';
-    }
-    if (surface === 'collaboration') {
-        return 'collaboration';
-    }
-    if (surface === 'board') {
-        return 'board';
-    }
-    if (surface === 'chat' || surface === 'tabs' || surface === 'companion') {
+    if (surface === 'chat' || surface === 'tabs' || surface === 'companion' || (surface === 'terminal' && !terminalTabAvailable)) {
         return null;
     }
-    if (isSessionPluginMobileSurface(surface)) {
-        return surface;
-    }
-    return null;
+    return surface;
 }
 
 export function resolveSessionMobileSurfaceIntent(input: Readonly<{
@@ -167,36 +146,8 @@ export function resolveSessionMobileSurfaceIntent(input: Readonly<{
         return persistedSurface;
     }
 
-    if (input.activeRightTabId === 'git') {
-        return 'git';
-    }
-    if (input.activeRightTabId === 'files') {
-        return 'browse';
-    }
-    if (input.activeRightTabId === 'terminal' && input.terminalTabAvailable === true) {
-        return 'terminal';
-    }
-    if (input.activeRightTabId === 'browser') {
-        return 'browser';
-    }
-    if (input.activeRightTabId === 'services') {
-        return 'services';
-    }
-    if (input.activeRightTabId === 'navigation') {
-        return 'navigation';
-    }
-    if (input.activeRightTabId === 'agents') {
-        return 'agents';
-    }
-    if (input.activeRightTabId === 'collaboration') {
-        return 'collaboration';
-    }
-    if (input.activeRightTabId === 'board') {
-        return 'board';
-    }
-    if (input.activeRightTabId && isSessionPluginMobileSurface(input.activeRightTabId)) {
-        return input.activeRightTabId;
-    }
+    const tabSurface = normalizeSessionMobileSurface(input.activeRightTabId === 'files' ? 'browse' : input.activeRightTabId);
+    if (tabSurface && resolveSessionRightTabIdForSurface(tabSurface, input.terminalTabAvailable === true) === input.activeRightTabId) return tabSurface;
     if (input.detailsTargetPresent === true) {
         return 'tabs';
     }
@@ -216,26 +167,41 @@ export function resolveSessionCockpitLandingSurface(
     return viewerPresenting ? 'chat' : requestedSurface;
 }
 
+/**
+ * The route of a phone cockpit surface: always the Session's own route, the surface in its `mobileSurface` query
+ * (owner 2026-11-17). Every cockpit tab is a peer view of that one route, so a tab press replaces only its query and
+ * the retained cockpit keeps its scenes. The one exception is a Tabs link that names a Details page
+ * (`details=…`): that page is its own destination (`/session/<id>/details`, see `buildSessionDetailsTabHref`).
+ */
 export function resolveSessionRoutePathForSurface(
     sessionId: string,
     surface: SessionMobileSurface,
     options?: SessionRoutePathOptions,
 ): `/session/${string}` {
-    const encodedSessionId = encodeURIComponent(sessionId);
+    const detailsPage = surface === 'tabs' && normalizeRouteQueryValue(options?.query?.details) !== null;
+    return buildSessionRoutePath(sessionId, detailsPage ? 'details' : null, detailsPage ? null : surface, options);
+}
+
+/**
+ * The classic (non-cockpit) phone's full-screen pane screens: `/session/<id>/files|git|terminal`. The cockpit never
+ * routes here; on a cockpit these legacy links redirect to their surface (`resolveSessionCockpitLegacyLeafRedirect`).
+ */
+export function resolveSessionPaneScreenRoutePath(
+    sessionId: string,
+    surface: 'browse' | 'git' | 'terminal',
+    options?: SessionRoutePathOptions,
+): `/session/${string}` {
+    return buildSessionRoutePath(sessionId, surface === 'browse' ? 'files' : surface, null, options);
+}
+
+function buildSessionRoutePath(
+    sessionId: string,
+    leaf: Exclude<SessionLegacyRouteKind, 'index'> | null,
+    mobileSurface: SessionMobileSurface | null,
+    options?: SessionRoutePathOptions,
+): `/session/${string}` {
     const searchParams = new URLSearchParams();
-    if (
-        surface === 'chat'
-        || surface === 'navigation'
-        || surface === 'companion'
-        || surface === 'board'
-        || surface === 'agents'
-        || surface === 'collaboration'
-        || surface === 'browser'
-        || surface === 'services'
-        || surface.startsWith('plugin:')
-    ) {
-        searchParams.set('mobileSurface', surface);
-    }
+    if (mobileSurface) searchParams.set('mobileSurface', mobileSurface);
     const serverId = normalizeRouteQueryValue(options?.serverId);
     if (serverId) {
         searchParams.set('serverId', serverId);
@@ -249,20 +215,30 @@ export function resolveSessionRoutePathForSurface(
             searchParams.set(key, normalized);
         }
     }
+    const basePath = `/session/${encodeURIComponent(sessionId)}${leaf ? `/${leaf}` : ''}` as const;
+    return appendRouteSearchParams(basePath, searchParams);
+}
 
-    if (surface === 'browse') {
-        return appendRouteSearchParams(`/session/${encodedSessionId}/files`, searchParams);
-    }
-    if (surface === 'git') {
-        return appendRouteSearchParams(`/session/${encodedSessionId}/git`, searchParams);
-    }
-    if (surface === 'tabs') {
-        return appendRouteSearchParams(`/session/${encodedSessionId}/details`, searchParams);
-    }
-    if (surface === 'terminal') {
-        return appendRouteSearchParams(`/session/${encodedSessionId}/terminal`, searchParams);
-    }
-    return appendRouteSearchParams(`/session/${encodedSessionId}`, searchParams);
+/**
+ * Where an old cockpit tab link (`/session/<id>/files|git|terminal`, or a `/details` link that names no page) lands on
+ * a phone cockpit: its surface on the Session route, keeping the link's other query. Null for every other leaf,
+ * including a Details page link. The route leaves call this once through `useSessionCockpitLegacyLeafRedirect`.
+ */
+export function resolveSessionCockpitLegacyLeafRedirect(input: Readonly<{
+    leaf: string;
+    sessionId: string;
+    params: Readonly<Record<string, unknown>>;
+    terminalTabAvailable: boolean;
+}>): `/session/${string}` | null {
+    const { leaf } = input;
+    if (leaf !== 'files' && leaf !== 'git' && leaf !== 'terminal' && leaf !== 'details') return null;
+    if (leaf === 'details' && normalizeRouteQueryValue(input.params.details) !== null) return null;
+    const surface = resolveSessionMobileSurfaceIntent({ routeKind: leaf, terminalTabAvailable: input.terminalTabAvailable });
+    const { id: _id, serverId, ...query } = input.params;
+    return resolveSessionRoutePathForSurface(input.sessionId, surface, {
+        serverId: typeof serverId === 'string' ? serverId : null,
+        query: Object.fromEntries(Object.entries(query).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+    });
 }
 
 export function resolveSessionCockpitRouteFromPathname(
@@ -306,6 +282,11 @@ export function resolveSessionCockpitRouteFromPathname(
     };
 }
 
+/** The bare Details URL names a retained Session workspace, not one resource. */
+export function isSessionDetailsWorkspacePath(pathname: string | null | undefined): boolean {
+    return resolveSessionCockpitRouteFromPathname(pathname)?.surface === 'tabs';
+}
+
 export function shouldRouteSessionCockpitSurfacePressThroughUrl(input: Readonly<{
     pathname: string | null | undefined;
     sessionId: string;
@@ -323,10 +304,38 @@ export function shouldRouteSessionCockpitSurfacePressThroughUrl(input: Readonly<
     if (!currentRoute || currentRoute.sessionId !== input.sessionId) {
         return true;
     }
+    // Tabs presents a page through the phone rail owner, or the existing empty scene when there is no page.
+    // Neither presentation changes the Session tab's route, including the navigator's later state-change echo.
+    if (input.surface === 'tabs') return false;
     // A root URL carrying desktop pane intent still needs the phone route
     // projection, even when the selected tab already matches that intent.
-    const path = input.pathname?.split(/[?#]/, 1)[0]?.replace(/\/+$/, '');
-    if (path === `/session/${encodeURIComponent(input.sessionId)}`
+    if (isSessionRootRoutePath(input.pathname, input.sessionId)
         && (input.paneUrlState?.details || input.paneUrlState?.rightTabId || input.paneUrlState?.bottomTabId)) return true;
     return currentRoute.surface !== input.surface;
+}
+
+/** Whether the pathname is the Session's root route (`/session/<id>`), whatever its query. */
+export function isSessionRootRoutePath(pathname: string | null | undefined, sessionId: string): boolean {
+    const path = pathname?.split(/[?#]/, 1)[0]?.replace(/\/+$/, '');
+    return path === `/session/${encodeURIComponent(sessionId)}`;
+}
+
+/**
+ * The phone surface a Session URL's desktop pane intent asks for (an open Details page presents on Tabs, a right
+ * sidebar tab on its own surface), or null when the URL carries none. The cockpit navigator consumes it once.
+ */
+export function resolveSessionPaneIntentSurface(
+    paneUrlState: SessionPaneUrlState | null | undefined,
+    terminalTabAvailable: boolean,
+    explicitRootSurfaceHint?: string | null,
+): SessionMobileSurface | null {
+    if (!paneUrlState?.details && !paneUrlState?.rightTabId) return null;
+    return resolveSessionMobileSurfaceIntent({
+        routeKind: 'index',
+        detailsTargetPresent: paneUrlState.details !== undefined,
+        activeRightTabId: paneUrlState.details ? null : paneUrlState.rightTabId,
+        // A URL that names its own surface asks for that surface; the sidebar tab it still carries is retained layout.
+        persistedSurface: explicitRootSurfaceHint,
+        terminalTabAvailable,
+    });
 }

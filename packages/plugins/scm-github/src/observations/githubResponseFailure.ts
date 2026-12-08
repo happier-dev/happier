@@ -1,7 +1,10 @@
-import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
-import { isBoundedInvocationDeadline } from '@happier-dev/triage-sources/runtime';
+import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import { readTriageResponseHeaderV1, MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1, projectTriageDisplayTextV1,
+  type TriageSourceFailureClassV1 } from '@happier-dev/triage-protocol/v1';
+import { isBoundedInvocationDeadline, TriageSourceAuthorizationErrorV1 } from '@happier-dev/triage-sources/runtime';
 
 import {
+  isGithubSecondaryRateLimitResponse,
   readGithubApiResponseFacts,
   readGithubContentCreationThrottleRetryAfterMs,
   readGithubRateLimitRetryAfterMs,
@@ -29,11 +32,10 @@ import {
  *    repository this credential cannot see is indistinguishable from a deletion, and
  *    treating it as absence deletes a real row with its marks and Session links.
  *  - `GET /repos/{owner}/{repo}/pulls/{number}` publishes no such `410`/`301` contract.
- *    Pull requests do not transfer; they close. Its absence ladder therefore stays
- *    `404` plus a readable-repository confirmation, and the issue ladder is NOT
- *    generalized onto it.
- *  - A bare `404` on either endpoint is permission-masked and indistinguishable from
- *    "exists but you cannot see it".
+ *    Pull requests do not transfer. A pull request `404` can mask a missing
+ *    pull-request permission even when the repository metadata is readable.
+ *  - A `404` on either endpoint is indistinguishable from "exists but you
+ *    cannot see it".
  *  - `403` is NOT globally throttling. GitHub answers `403` with
  *    `x-accepted-github-permissions` when a permission is missing, and uses `403` for a
  *    secondary rate limit only with the documented limit message or an exhausted
@@ -43,19 +45,17 @@ import {
  * arm — `unknown` — never absence.
  */
 
-export type GithubResponseFailureClassV1 =
-  | 'authentication'
-  | 'permission'
-  | 'rateLimit'
-  | 'transient'
-  | 'unsupportedContract'
-  | 'unknown';
+export type GithubResponseFailureClassV1 = TriageSourceFailureClassV1;
 
 export type GithubResponseFailureV1 = Readonly<{
+  requestId?: string;
   class: GithubResponseFailureClassV1;
   code: string;
   /** Absolute epoch milliseconds, derived only from provider retry evidence. */
   retryNotBeforeMs?: number;
+  detail?: string;
+  /** Validated provider permission sets: commas mean AND; semicolons mean OR. */
+  requiredPermissions?: string;
 }>;
 
 /**
@@ -70,6 +70,7 @@ export const GITHUB_RESPONSE_FAILURE_CODE = Object.freeze({
   notFound: 'github_not_found',
   gone: 'github_gone',
   unprocessable: 'github_unprocessable',
+  reviewOwnPullRequest: 'github_review_own_pull_request',
   serverError: 'github_server_error',
   rateLimited: 'github_rate_limited',
   secondaryRateLimited: 'github_secondary_rate_limited',
@@ -77,6 +78,17 @@ export const GITHUB_RESPONSE_FAILURE_CODE = Object.freeze({
 
 /** GitHub names the permission a rejected request required on this response header. */
 const ACCEPTED_PERMISSIONS_HEADER = 'x-accepted-github-permissions';
+const OWN_PULL_REQUEST_REVIEW_MESSAGE = /^can\s*not (?:approve|request changes on) your own pull request[.!]?$/iu;
+
+/** GitHub header grammar: commas form a required set; semicolons separate alternatives. */
+function readAcceptedGithubPermissions(headers: Readonly<Record<string, string>>): string | undefined {
+  const raw = readTriageResponseHeaderV1(headers, ACCEPTED_PERMISSIONS_HEADER);
+  if (raw === null || new TextEncoder().encode(raw).byteLength > MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1) return undefined;
+  const alternatives = raw.split(';').map(set => set.split(',').map(permission => permission.trim()));
+  if (alternatives.some(set => set.length === 0 || set.some(permission => !/^[a-z_]+=(?:read|write|admin)$/u.test(permission)))) return undefined;
+  const detail = alternatives.map(set => set.join(', ')).join('; ');
+  return new TextEncoder().encode(detail).byteLength <= MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1 ? detail : undefined;
+}
 
 /**
  * GitHub answered about this exact resource: it is deleted, renamed, or masked
@@ -102,6 +114,19 @@ export function classifyGithubResponseFacts(
   facts: GithubResponseFactsV1,
   nowMs: number,
 ): GithubResponseFailureV1 {
+  const classified = classifyGithubResponseStatus(facts, nowMs);
+  const failure = facts.requestId === undefined ? classified : { ...classified, requestId: facts.requestId };
+  const requestId = readTriageResponseHeaderV1(facts.headers, 'x-github-request-id');
+  if (requestId === null || !/^[A-Za-z0-9][A-Za-z0-9:._-]*$/u.test(requestId)) return failure;
+  const diagnostic = `GitHub request ID: ${requestId}`;
+  if (new TextEncoder().encode(diagnostic).byteLength > MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1) return failure;
+  return Object.freeze({ ...failure, detail: projectTriageDisplayTextV1(
+    failure.detail === undefined ? diagnostic : `${diagnostic}; ${failure.detail}`,
+    MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1,
+  ).value });
+}
+
+function classifyGithubResponseStatus(facts: GithubResponseFactsV1, nowMs: number): GithubResponseFailureV1 {
   // Every throttle family GitHub publishes, wherever it reports it: the primary
   // and secondary limits, and a content-creation `422` GitHub itself says to
   // retry. A throttle is never a permanent failure.
@@ -110,9 +135,9 @@ export function classifyGithubResponseFacts(
   if (retryAfterMs !== null) {
     return Object.freeze({
       class: 'rateLimit',
-      code: facts.status === 429
-        ? GITHUB_RESPONSE_FAILURE_CODE.rateLimited
-        : GITHUB_RESPONSE_FAILURE_CODE.secondaryRateLimited,
+      code: facts.status === 422 || isGithubSecondaryRateLimitResponse(facts)
+        ? GITHUB_RESPONSE_FAILURE_CODE.secondaryRateLimited
+        : GITHUB_RESPONSE_FAILURE_CODE.rateLimited,
       retryNotBeforeMs: nowMs + retryAfterMs,
     });
   }
@@ -120,11 +145,13 @@ export function classifyGithubResponseFacts(
     return Object.freeze({ class: 'authentication', code: GITHUB_RESPONSE_FAILURE_CODE.unauthorized });
   }
   if (facts.status === 403) {
+    const detail = readAcceptedGithubPermissions(facts.headers);
     return Object.freeze({
       class: 'permission',
       code: readTriageResponseHeaderV1(facts.headers, ACCEPTED_PERMISSIONS_HEADER) === null
         ? GITHUB_RESPONSE_FAILURE_CODE.forbidden
         : GITHUB_RESPONSE_FAILURE_CODE.insufficientScope,
+      ...(detail === undefined ? {} : { detail, requiredPermissions: detail }),
     });
   }
   if (facts.status === 404) {
@@ -134,6 +161,13 @@ export function classifyGithubResponseFacts(
     return Object.freeze({ class: 'unknown', code: GITHUB_RESPONSE_FAILURE_CODE.gone });
   }
   if (facts.status === 422) {
+    if (facts.messages.some(message => OWN_PULL_REQUEST_REVIEW_MESSAGE.test(message.trim()))) {
+      return Object.freeze({
+        class: 'permission',
+        code: GITHUB_RESPONSE_FAILURE_CODE.reviewOwnPullRequest,
+        detail: 'GitHub blocks approving or requesting changes on your own pull request. Post a comment or ask another account to review.',
+      });
+    }
     return Object.freeze({ class: 'unsupportedContract', code: GITHUB_RESPONSE_FAILURE_CODE.unprocessable });
   }
   if (facts.status >= 500) {
@@ -162,7 +196,15 @@ export function describeGithubRateLimitFailure(retryNotBeforeMs: number | undefi
 }
 
 /** A thrown transport/cancellation outcome, classified without inspecting a credential. */
-export function classifyGithubTransportFailure(error: unknown): GithubResponseFailureV1 {
+export function classifyGithubTransportFailure(error: unknown, requestId?: string): GithubResponseFailureV1 {
+  requestId ??= isPluginError(error) ? readPluginErrorRequestIdV1(error) : undefined;
+  const failure = classifyGithubTransportOutcome(error);
+  return requestId === undefined || failure.requestId !== undefined
+    ? failure : Object.freeze({ ...failure, requestId });
+}
+
+function classifyGithubTransportOutcome(error: unknown): GithubResponseFailureV1 {
+  if (error instanceof TriageSourceAuthorizationErrorV1) return error.failure;
   if (isBoundedInvocationDeadline(error)) {
     return Object.freeze({ class: 'transient', code: 'github_request_timed_out' });
   }

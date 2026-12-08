@@ -5,6 +5,7 @@ import type { TriageLensNarrowingV1 } from '../state/narrowing.js';
 import { readTriageLensNarrowingV1 } from '../state/narrowing.js';
 import { TRIAGE_LIST_NO_FILTERS_V1 } from '../../projection/listWindow.js';
 import {
+    readTriageListEmptyBelowPinsV1,
     readTriageListEmptyState,
     readTriageListEmptyStateKeys,
     resolveTriageListEmptyState,
@@ -30,29 +31,45 @@ function windowState(input: Readonly<{
     failure?: TriageListShellFailureV1 | null;
     refreshing?: boolean;
     rows?: TriageListWindowV1['rows'];
+    lanes?: TriageListWindowV1['lanes'];
 }>): TriageListShellStateV1 {
     return {
         kind: 'window',
         window: {
             v: 1,
             rows: input.rows ?? [],
-            lanes: [],
+            lanes: input.lanes ?? [],
             coverage: input.coverage,
             assembledAtMs: 0,
         },
         refreshing: input.refreshing ?? false,
         stale: false,
         failure: input.failure ?? null,
+        body: { kind: input.failure ? 'selected-source-failure' : 'healthy-empty', coverage: input.coverage, lanes: [], loadMore: undefined },
+        wholeScanFailure: input.failure ?? null,
+        outsideSourcesAttention: null,
     };
 }
 
 describe('the empty PRs & Issues list', () => {
-    it('keeps an empty Tasks lens distinct from all-clear and offers only real continuations', () => {
+    it('offers a task start when the inventory is empty, keeping a narrowed audience distinct', () => {
+        const narrowing = readTriageLensNarrowingV1({ filters: { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine' }, query: '' });
+        const tracker = { sourceInstanceId: '00000000-0000-4000-8000-000000000009',
+            source: { pluginId: 'happier.example.tracker', localId: 'tracker' }, health: { kind: 'walkFinished' as const }, exhausted: true };
+        expect(readTriageListEmptyState(windowState({ coverage: 'complete', lanes: [tracker] }), 0, { narrowing }))
+            .toMatchObject({ kind: 'taskStart', next: [] });
+        // With no tracker connected beside the personal list, the empty inventory is the Tasks first run.
+        expect(readTriageListEmptyState(windowState({ coverage: 'complete' }), 0, { narrowing }))
+            .toMatchObject({ kind: 'taskFirstRun', next: [] });
+        expect(resolveTriageListEmptyState({ coverage: 'complete', failure: null, refreshing: false, narrowing }))
+            .toMatchObject({ kind: 'noTasks' });
+    });
+    it('keeps an empty Tasks lens distinct from all-clear while the window is unfinished', () => {
         const narrowing = readTriageLensNarrowingV1({ filters: { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine' }, query: '' });
         expect(resolveTriageListEmptyState({ coverage: 'complete', failure: null, refreshing: false, narrowing }))
             .toMatchObject({ kind: 'noTasks', next: [] });
         expect(resolveTriageListEmptyState({ coverage: 'partial', failure: null, refreshing: false, narrowing }))
-            .toMatchObject({ kind: 'noTasksYet', next: ['loadMore'] });
+            .toMatchObject({ kind: 'noTasksYet', next: [] });
     });
     it('claims every source answered only when a complete window really is empty', () => {
         expect(resolveTriageListEmptyState({
@@ -139,18 +156,14 @@ describe('the empty PRs & Issues list', () => {
     });
 
     it('offers each narrowed empty list the way out that matches what narrowed it', () => {
-        // A narrowed empty list never leaves the reader at a sentence: a search that
-        // matched nothing is cleared from the search box, a facet from the rail, and
-        // a window that has not finished reading can also be read further. The steps
-        // are decided here, beside the sentence they belong to, so the copy and the
-        // control cannot name different ways out.
+        // A search that matched nothing can be cleared, as can a selected facet.
         const next = (coverage: 'complete' | 'partial', narrowing: TriageLensNarrowingV1) =>
             resolveTriageListEmptyState({ coverage, failure: null, refreshing: false, narrowing }).next;
 
         expect(next('complete', SEARCH_NARROWED)).toEqual(['clearSearch']);
-        expect(next('partial', SEARCH_NARROWED)).toEqual(['loadMore', 'clearSearch']);
+        expect(next('partial', SEARCH_NARROWED)).toEqual(['clearSearch']);
         expect(next('complete', FACET_NARROWED)).toEqual(['clearFilters']);
-        expect(next('partial', FACET_NARROWED)).toEqual(['loadMore', 'clearFilters']);
+        expect(next('partial', FACET_NARROWED)).toEqual(['clearFilters']);
         // Nothing the reader narrowed, nothing to undo: the healthy, reading and bounded
         // states have their own header controls.
         expect(next('complete', NOT_NARROWED)).toEqual([]);
@@ -183,6 +196,18 @@ describe('the empty PRs & Issues list', () => {
             description: 'Could not be reached just now.',
         });
         expect(`${resolved.title} ${resolved.description}`).not.toMatch(/answered/u);
+    });
+
+    it.each([
+        { narrowing: SEARCH_NARROWED, step: 'clearSearch' },
+        { narrowing: FACET_NARROWED, step: 'clearFilters' },
+    ] as const)('keeps the way out of the reader\'s own narrowing beside a failing source ($step)', ({ narrowing, step }) => {
+        // The failure still leads (the reader must not conclude their narrowing matched nothing), but a query or
+        // filter that emptied what was read is never stranded without the press that undoes it.
+        const resolved = resolveTriageListEmptyState({ coverage: 'complete', failure: BROKEN_SOURCE, refreshing: false, narrowing });
+
+        expect(resolved.kind).toBe('sourceFailure');
+        expect(resolved.next).toEqual([step]);
     });
 
     it('never claims every source answered while the walk is still bounded', () => {
@@ -243,5 +268,29 @@ describe('the empty PRs & Issues list', () => {
         // filtered result announced as a healthy empty account.
         expect(readTriageListEmptyState(windowState({ coverage: 'complete' }), 0, { narrowing: NOT_NARROWED }))
             .toMatchObject({ kind: 'healthy' });
+    });
+});
+
+describe('readTriageListEmptyBelowPinsV1', () => {
+    const below = (state: TriageListShellStateV1, unpinned: number, pinned: number, narrowing: TriageLensNarrowingV1) =>
+        readTriageListEmptyBelowPinsV1(state, { pinned, unpinned }, { narrowing });
+
+    it('answers a filter that left only pins, so it never ends in a blank canvas', () => {
+        expect(below(windowState({ coverage: 'complete' }), 0, 2, FACET_NARROWED)?.kind).toBe('noMatch');
+        expect(below(windowState({ coverage: 'complete' }), 0, 2, SEARCH_NARROWED)?.kind).toBe('noSearchMatch');
+        expect(below(windowState({ coverage: 'partial' }), 0, 2, FACET_NARROWED)?.kind).toBe('noMatchYet');
+    });
+
+    it('names unreadable sources below pins rather than inventing more pages after exhaustion', () => {
+        const answer = below(windowState({ coverage: 'complete', failure: BROKEN_SOURCE }), 0, 2, FACET_NARROWED);
+        expect(answer?.kind).toBe('sourceFailure');
+        expect(`${answer?.title} ${answer?.description}`).toContain('example-forge');
+        expect(answer?.next).toEqual(['clearFilters']);
+    });
+
+    it('stays out of a list with rows, an unnarrowed list, and a list with no pins', () => {
+        expect(below(windowState({ coverage: 'complete' }), 3, 2, FACET_NARROWED)).toBeNull();
+        expect(below(windowState({ coverage: 'complete' }), 0, 2, NOT_NARROWED)).toBeNull();
+        expect(below(windowState({ coverage: 'complete' }), 0, 0, FACET_NARROWED)).toBeNull();
     });
 });

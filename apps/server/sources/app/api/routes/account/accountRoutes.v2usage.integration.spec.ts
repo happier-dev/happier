@@ -1,11 +1,45 @@
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { EphemeralUpdateSchema } from "@happier-dev/protocol/updates";
 import { eventRouter } from "@/app/events/eventRouter";
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createApiCorsOptions } from '../../api';
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { accountRoutes } from "./accountRoutes";
+import { TransactionConflictExhaustedError, TransactionDeadlineExceededError } from "@/storage/transactionErrors";
+import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
+import { UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { formatUsageAnalyticsBatchAccept } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { request as requestHttp } from 'node:http';
+import type { FastifyReply, FastifyRequest, HookHandlerDoneFunction, RouteOptions } from 'fastify';
+import type { TransactionClient } from '@/storage/prisma';
+
+const databaseFault = vi.hoisted(() => ({ error: null as unknown,
+    onSnapshot: null as ((reader: TransactionClient) => TransactionClient) | null }));
+// Substitute only database adapters; transaction classification, routes and HTTP serialization stay real.
+vi.mock("@/storage/db", async importOriginal => {
+    const actual = await importOriginal<typeof import("@/storage/db")>();
+    return { ...actual, db: new Proxy(actual.db, {
+        get(target, key) {
+            const value: unknown = Reflect.get(target, key);
+            if (key !== "$transaction" || typeof value !== "function") return value;
+            return (...args: unknown[]) => databaseFault.error ? Promise.reject(databaseFault.error) : Reflect.apply(value, target, args);
+        },
+    }) };
+});
+vi.mock("@/storage/prisma", async importOriginal => {
+    const actual = await importOriginal<typeof import("@/storage/prisma")>();
+    return { ...actual, withSqliteReadSnapshot: (...args: Parameters<typeof actual.withSqliteReadSnapshot>) => {
+        if (databaseFault.error) throw databaseFault.error;
+        return actual.withSqliteReadSnapshot(reader => {
+            return args[0](databaseFault.onSnapshot?.(reader) ?? reader);
+        }, args[1]);
+    } };
+});
 
 const { emitEphemeral } = vi.hoisted(() => ({
     emitEphemeral: vi.fn(),
@@ -34,6 +68,7 @@ describe("accountRoutes v2 usage", () => {
     });
 
     afterEach(async () => {
+        databaseFault.error = null;
         harness.resetEnv();
         await harness.resetDbTables([
             () => db.usageEvent.deleteMany(),
@@ -44,13 +79,369 @@ describe("accountRoutes v2 usage", () => {
         ]);
     });
 
+    it('reads accepted native import coverage in Account scope without a connected Machine', async () => {
+        const account = await db.account.create({ data: { publicKey: 'native-import-coverage' } });
+        const other = await db.account.create({ data: { publicKey: 'native-import-coverage-other' } });
+        const seed = (accountId: string, agentId: string, observedAt: number, createdAt: number, captureOrigin = 'native') =>
+            db.usageEvent.create({ data: { accountId, machineId: 'offline', agentId, source: 'native_log',
+                scope: 'turn_delta', observedAt: new Date(observedAt), createdAt: new Date(createdAt), metadata: { captureOrigin } } });
+        await seed(account.id, 'claude', 100, 1_000);
+        await seed(account.id, 'claude', 200, 1_100);
+        await seed(account.id, 'claude', 800, 1_900, 'runtime');
+        await seed(account.id, 'codex', 300, 1_200);
+        await seed(other.id, 'claude', 900, 2_000);
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v2/usage/sources/import-coverage',
+                headers: { 'x-test-user-id': account.id }, payload: { agents: ['claude'], machines: ['offline'] } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ imports: [{ machineId: 'offline', agentId: 'claude', recordCount: 2,
+                firstObservedAtMs: 100, lastObservedAtMs: 200, lastReceivedAtMs: 1_100 }] });
+        });
+    });
+
+    it('keeps vendor API-equivalent provenance out of the authenticated Reported subtotal', async () => {
+        const account = await db.account.create({ data: { publicKey: 'pk-usage-reported-bases' } });
+        await db.usageEvent.createMany({ data: [
+            { accountId: account.id, observedAt: new Date(100), agentId: 'claude', source: 'runtime',
+                scope: 'turn_delta', inputTokens: 7, totalTokens: 7, reportedCostUsd: 2,
+                costSource: 'provider_reported_api_equivalent' },
+            { accountId: account.id, observedAt: new Date(200), agentId: 'codex', source: 'runtime',
+                scope: 'turn_delta', inputTokens: 11, totalTokens: 11, reportedCostUsd: 1,
+                costSource: 'provider_reported' },
+        ] });
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v2/usage/query',
+                headers: { 'x-test-user-id': account.id }, payload: { costMode: 'reported' } });
+            expect(response.statusCode).toBe(200);
+            const result = UsageAnalyticsQueryResponseSchema.parse(response.json());
+            expect(result.totals.cost).toMatchObject({ reportedUsd: 1, effectiveUsd: 1 });
+            expect(result.costFacts).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: 'reported', amountUsd: 1, source: 'provider_reported' }),
+                expect.objectContaining({ kind: 'api_equivalent', amountUsd: 2, source: 'provider_reported_api_equivalent' }),
+            ]));
+        });
+    });
+
+    it.each(['/v1/usage/query', '/v2/usage/query', '/v2/usage/query-batch'])(
+        'reads raw Usage without building a projection through %s', async url => {
+        const account = await db.account.create({ data: { publicKey: `pk-usage-lazy-${url}` } });
+        const unrelated = await db.account.create({ data: { publicKey: `pk-usage-unvisited-${url}` } });
+        await db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(100),
+            agentId: 'codex', source: 'runtime', scope: 'turn_delta', inputTokens: 7, totalTokens: 7 } });
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url,
+                headers: { 'x-test-user-id': account.id },
+                payload: url.endsWith('query-batch') ? { queries: [{}], contributionQueries: [] } : {} });
+            expect(response.statusCode, response.body).toBe(200);
+            const body = response.json();
+            expect(url.endsWith('query-batch') ? body.results[0].value.totals.tokens.total
+                : url.startsWith('/v1/') ? body.usage[0]?.tokens.total : body.totals.tokens.total).toBe(7);
+            expect(await db.usageAccountingProjection.count({ where: { accountId: account.id } })).toBe(0);
+            expect(await db.usageAccountingProjection.count({ where: { accountId: unrelated.id } })).toBe(0);
+        });
+    });
+
+    it.each(['/v1/usage/query', '/v2/usage/query', '/v2/usage/query-batch'])(
+        'does no row projection after the HTTP reader closes during capture through %s, and serves the next reader', async url => {
+        const account = await db.account.create({ data: { publicKey: `pk-usage-aborted-${url}` }, select: { id: true } });
+        await db.usageEvent.createMany({ data: [1, 2, 3].map(index => ({ accountId: account.id,
+            observedAt: new Date(index), agentId: 'codex', source: 'runtime', scope: 'turn_delta', inputTokens: index, totalTokens: index })) });
+        let readStarted!: () => void;
+        let readFailed!: (error: Error) => void;
+        let releaseRead!: () => void;
+        let readerClosed!: () => void;
+        let handlerFinished!: () => void;
+        const started = new Promise<void>((resolve, reject) => { readStarted = resolve; readFailed = reject; });
+        const released = new Promise<void>(resolve => { releaseRead = resolve; });
+        const closed = new Promise<void>(resolve => { readerClosed = resolve; });
+        const finished = new Promise<void>(resolve => { handlerFinished = resolve; });
+        let pause = true;
+        let projectedRows = 0;
+        let repliesAfterClose = 0;
+        // Pause only the genuine persistence boundary. Real admission, accounting,
+        // projection and HTTP lifecycle remain exercised beneath the route.
+        databaseFault.onSnapshot = reader => new Proxy(reader, { get(target, key, receiver) {
+            if (key !== 'usageEvent') return Reflect.get(target, key, receiver);
+            return new Proxy(target.usageEvent, { get(eventReader, method, eventReceiver) {
+                if (method !== 'findMany') return Reflect.get(eventReader, method, eventReceiver);
+                return async (...args: Parameters<typeof eventReader.findMany>) => {
+                    const rows = await eventReader.findMany(...args);
+                    if (pause) { pause = false; readStarted(); await released; }
+                    return rows.map(row => new Proxy(row, { get(value, property, valueReceiver) {
+                        projectedRows++;
+                        return Reflect.get(value, property, valueReceiver);
+                    } }));
+                };
+            } });
+        } });
+        try {
+            await withAuthenticatedTestApp(app => {
+                app.addHook('onRoute', (options: RouteOptions) => {
+                    if (options.url !== url) return;
+                    const handler = options.handler;
+                    options.handler = async function (request, reply) {
+                        try { return await handler.call(this, request, reply); }
+                        finally { handlerFinished(); }
+                    };
+                });
+                app.addHook('onRequest', (_request: FastifyRequest, reply: FastifyReply, done: HookHandlerDoneFunction) => {
+                    reply.raw.once('close', readerClosed);
+                    done();
+                });
+                app.addHook('onSend', async (_request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
+                    if (reply.raw.destroyed) repliesAfterClose++;
+                    handlerFinished();
+                    return payload;
+                });
+                accountRoutes(app);
+            }, async app => {
+                const address: string = await app.listen({ host: '127.0.0.1', port: 0 });
+                const payload = url.endsWith('query-batch') ? { queries: [{}], contributionQueries: [] } : {};
+                const client = requestHttp(address + url, { method: 'POST', headers: {
+                    'content-type': 'application/json', 'x-test-user-id': account.id,
+                } }, response => {
+                    response.resume();
+                    readFailed(new Error(`HTTP ${response.statusCode} completed before the paused database read`));
+                });
+                client.on('error', () => {});
+                client.end(JSON.stringify(payload));
+                try {
+                    await started;
+                    client.destroy();
+                    await closed;
+                } finally { client.destroy(); releaseRead(); }
+                await finished;
+                expect(projectedRows).toBe(0);
+                expect(repliesAfterClose).toBe(0);
+                const next = await app.inject({ method: 'POST', url, headers: { 'x-test-user-id': account.id }, payload });
+                expect(next.statusCode, next.body).toBe(200);
+                expect(projectedRows).toBeGreaterThan(0);
+                expect(url.endsWith('query-batch') ? next.json().results[0].value.totals.tokens.total
+                    : url.startsWith('/v1/') ? next.json().usage[0].tokens.total : next.json().totals.tokens.total).toBe(6);
+            });
+        } finally { releaseRead(); databaseFault.onSnapshot = null; }
+    });
+
+    it.each(["/v1/usage/query", "/v2/usage/query"].flatMap(url => [
+        { url, code: "database_transaction_timeout", failure: () => new TransactionDeadlineExceededError(new Error("private database detail"), "usage-query") },
+        { url, code: "database_transaction_conflict_exhausted", failure: () => new TransactionConflictExhaustedError(new Error("private database detail")) },
+    ]))("preserves terminal storage $code and recovery through $url", async ({ url, code, failure }) => {
+        const account = await db.account.create({ data: { publicKey: `pk-query-deadline-${url}` }, select: { id: true } });
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const query = () => app.inject({ method: "POST", url,
+                headers: { "x-test-user-id": account.id }, payload: {} });
+            databaseFault.error = failure();
+            const unavailable = await query();
+            expect(unavailable.statusCode, unavailable.body).toBe(503);
+            expect(unavailable.json()).toEqual({ error: code, statusCode: 503 });
+            expect(unavailable.body).not.toContain("private");
+            databaseFault.error = new Error("private unrelated failure");
+            const unexpected = await query();
+            expect(unexpected.statusCode).toBe(500);
+            expect(unexpected.body).not.toContain("private");
+            databaseFault.error = null;
+            expect((await query()).statusCode).toBe(200);
+        });
+    });
+
+    it('reports zero for empty model/Machine selections on scalar and batch routes', async () => {
+        const account = await db.account.create({ data: { publicKey: 'qa-usage-acct-1030-empty', encryptionMode: 'plain' }, select: { id: true } });
+        await db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(), agentId: 'codex',
+            modelId: 'a-different-model', source: 'runtime', scope: 'turn_delta', inputTokens: 7, totalTokens: 7 } });
+        const common = { machines: ['ae694c29-6fe7-4324-b7d3-0bff5a8961e0'], breakdown: ['model'], includeQuotaHistory: false,
+            includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, timeZoneOffsetMinutes: 0 };
+        const counters = ['qa-usage-acct-1030-counter-a', 'qa-usage-acct-1030-counter-b'];
+        const input = [{ ...common, period: { relative: 'today' }, modelIds: counters }, { ...common, period: {}, modelIds: counters },
+            { ...common, period: { relative: 'today' }, modelIds: ['qa-usage-acct-1030-model-a', 'qa-usage-acct-1030-model-b'] }];
+        const queries = input.map(value => usageQueryToAnalyticsRequest(normalizeUsageQuery(value)));
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const unfiltered = await app.inject({ method: 'POST', url: '/v2/usage/query', headers, payload: {} });
+            expect(unfiltered.json().totals.tokens.total).toBe(7);
+            for (const query of queries) {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/query', headers, payload: query });
+                expect(response.statusCode, response.body).toBe(200);
+                const value = UsageAnalyticsQueryResponseSchema.parse(response.json());
+                expect(value.totals).toMatchObject({ eventCount: 0, tokens: { total: 0 } });
+                expect(value.breakdowns?.model).toEqual([]);
+            }
+            const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch', headers, payload: { queries } });
+            expect(response.statusCode, response.body).toBe(200);
+            const batch = UsageAnalyticsQueryBatchResponseSchema.parse(response.json());
+            expect(batch.results).toHaveLength(3);
+            for (const row of batch.results) {
+                expect(row).not.toHaveProperty('error');
+                if ('value' in row) expect(row.value.totals).toMatchObject({ eventCount: 0, tokens: { total: 0 } });
+            }
+        });
+    });
+
+    it('allows cross-origin Usage batch reads with the negotiated NDJSON Accept header', async () => {
+        const account = await db.account.create({ data: { publicKey: 'pk-usage-cors', encryptionMode: 'plain' }, select: { id: true } });
+        const query = usageQueryToAnalyticsRequest(normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 } }));
+        const origin = 'https://client.example.test';
+        const url = '/v2/usage/query-batch';
+        const requestedHeaders = ['accept', 'authorization', 'content-type'];
+        await withAuthenticatedTestApp(app => {
+            app.register(import('@fastify/cors'), createApiCorsOptions({}));
+            accountRoutes(app);
+        }, async app => {
+            const preflight = await app.inject({ method: 'OPTIONS', url, headers: {
+                origin,
+                'access-control-request-method': 'POST',
+                'access-control-request-headers': requestedHeaders.join(','),
+            } });
+            const response = await app.inject({ method: 'POST', url, headers: {
+                origin,
+                'x-test-user-id': account.id,
+                'content-type': 'application/json',
+                accept: formatUsageAnalyticsBatchAccept('work'),
+            }, payload: { queries: [query], contributionQueries: [query] } });
+
+            expect(response.statusCode).toBe(200);
+            expect(response.headers['access-control-allow-origin']).toBe('*');
+            expect(response.headers['content-type']).toContain('application/x-ndjson');
+            const chunks = response.body.trim().split('\n')
+                .map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
+            expect(chunks.flatMap(chunk => chunk.results)).toHaveLength(1);
+
+            expect(preflight.statusCode).toBe(204);
+            expect(preflight.headers['access-control-allow-origin']).toBe('*');
+            expect(String(preflight.headers['access-control-allow-methods']).split(/,\s*/)).toContain('POST');
+            expect(String(preflight.headers['access-control-allow-headers']).split(/,\s*/))
+                .toEqual(expect.arrayContaining(requestedHeaders));
+        });
+    });
+
+    it('delivers aggregate slices without raw rows and pages only explicitly requested contribution detail', async () => {
+        const account = await db.account.create({ data: { publicKey: 'pk-usage-slice-delivery', encryptionMode: 'plain' }, select: { id: true } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-slice-delivery',
+            encryptionMode: 'plain', metadata: '{}' }, select: { id: true } });
+        const query = usageQueryToAnalyticsRequest(normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 },
+            includeSessionEvidence: false, includeWorkEvidence: false, topLimit: 2, breakdown: ['agent'] }));
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            for (let index = 0; index < 5; index++) {
+                const ingested = await app.inject({ method: 'POST', url: '/v2/usage-events', headers,
+                    payload: { sessionId: session.id, observedAt: 100 + index, agentId: 'codex', source: 'runtime', scope: 'turn_delta', isCumulative: false,
+                        modelId: 'gpt-5.4', tokens: { input: 10, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 },
+                        cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
+                expect(ingested.statusCode, ingested.body).toBe(200);
+            }
+            const read = (contributionQueries: typeof query[], contributionOffset = 0) => app.inject({ method: 'POST',
+                url: '/v2/usage/query-batch', headers, payload: { queries: [query], contributionQueries, contributionOffset } });
+            const compact = await read([]);
+            expect(compact.statusCode, compact.body).toBe(200);
+            const summary = UsageAnalyticsQueryBatchResponseSchema.parse(compact.json());
+            expect(summary.results[0]).toMatchObject({ value: { totals: { eventCount: 5, tokens: { total: 50 } } } });
+            expect(summary.results[0]).not.toHaveProperty('value.contributions');
+            expect(summary).not.toHaveProperty('contributionPages');
+            const rows: string[] = [];
+            let offset: number | null = 0;
+            while (offset !== null) {
+                const response = await read([query], offset);
+                expect(response.statusCode, response.body).toBe(200);
+                const body = response.json() as { contributionPages: { rows: { id: string }[]; offset: number;
+                    totalCount: number; nextOffset: number | null }[]; results: unknown[] };
+                expect(body.results[0]).not.toHaveProperty('value.contributions');
+                const page = body.contributionPages[0]!;
+                expect(page.totalCount).toBe(5);
+                expect(page.offset).toBe(offset);
+                expect(page.rows.length).toBeLessThanOrEqual(query.topLimit);
+                rows.push(...page.rows.map(row => row.id));
+                offset = page.nextOffset;
+            }
+            expect(rows).toHaveLength(5);
+            expect(new Set(rows).size).toBe(5);
+            const streamed = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                headers: { ...headers, accept: 'application/x-ndjson' }, payload: { queries: [query], contributionQueries: [query] } });
+            expect(streamed.statusCode).toBe(200);
+            const streamedBody: string = streamed.body;
+            const chunks = streamedBody.trim().split('\n').map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
+            expect(chunks.flatMap(chunk => chunk.results)).toHaveLength(1);
+            const streamedPages = chunks.flatMap(chunk => chunk.contributionPages ?? []);
+            expect(streamedPages).toHaveLength(1);
+            expect(streamedPages[0]).toMatchObject({ query: { topLimit: query.topLimit }, offset: 0, totalCount: 5, nextOffset: null });
+            expect(streamedPages[0]?.rows.map(row => row.id)).toEqual(rows);
+            const aggregate = { ...query, topLimit: 3 };
+            let captures = 0;
+            databaseFault.onSnapshot = reader => { captures++; return reader; };
+            try {
+                const mixed = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                    headers: { ...headers, accept: formatUsageAnalyticsBatchAccept() },
+                    payload: { queries: [query, aggregate], contributionQueries: [query] } });
+                expect(mixed.statusCode, mixed.body).toBe(200);
+                expect(captures).toBe(1);
+                const frames = mixed.body.trim().split('\n')
+                    .map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
+                expect(frames.slice(0, 3).map(frame => frame.results.map(result => result.query)))
+                    .toEqual([[], [aggregate], [query]]);
+                expect(frames.slice(0, 3).every(frame => frame.contributionPages === undefined)).toBe(true);
+                expect(frames.slice(3).flatMap(frame => frame.contributionPages ?? []))
+                    .toEqual(chunks.flatMap(frame => frame.contributionPages ?? []));
+            } finally { databaseFault.onSnapshot = null; }
+            const priced = { ...query, includePriceCatalog: true };
+            for (const media of ['application/json', 'application/x-ndjson']) {
+                const prices = (version?: string) => app.inject({ method: 'POST',
+                    url: `/v2/usage/query-batch${version ? `?priceCatalogVersion=${version}` : ''}`,
+                    headers: { ...headers, accept: media }, payload: { queries: [priced], contributionQueries: [] } });
+                const first = await prices();
+                expect(first.statusCode).toBe(200);
+                const firstLine = first.body.trim().split('\n')[0]!;
+                const catalog = UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(firstLine)).priceCatalog;
+                expect(catalog).toBeDefined();
+                const digest = computeSha256HexDigest(createCanonicalJsonSigningInput(catalog));
+                const repeated = await prices(digest);
+                expect(repeated.statusCode).toBe(200);
+                expect(repeated.headers['content-type']).toMatch(/;\s*price-catalog=(?:"retained"|retained)(?:;|$)/);
+                expect(first.body.length - repeated.body.length).toBeGreaterThan(50_000);
+                const changed = await prices('0'.repeat(64));
+                expect(changed.statusCode).toBe(200);
+                expect(changed.headers['content-type']).not.toContain('price-catalog=');
+                const changedFirstLine = changed.body.trim().split('\n')[0]!;
+                expect(UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(changedFirstLine)).priceCatalog).toEqual(catalog);
+            }
+            const workStream = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                headers: { ...headers, accept: 'application/x-ndjson; contribution-projection=work' },
+                payload: { queries: [query], contributionQueries: [query] } });
+            expect(workStream.statusCode).toBe(200);
+            const workStreamBody: string = workStream.body;
+            const workChunks = workStreamBody.trim().split('\n').map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
+            const fullRows = chunks.flatMap(chunk => chunk.contributionPages?.flatMap(page => page.rows) ?? []);
+            const workRows = workChunks.flatMap(chunk => chunk.contributionPages?.flatMap(page => page.rows) ?? []);
+            expect(workRows).toEqual(fullRows.map(row => {
+                const { context: _context, connectedAccount: _account, providerConnectionId: _connection,
+                    providerAttribution: _attribution, providerSource: _source, ...work } = row;
+                return work;
+            }));
+            expect(JSON.stringify(workRows).length).toBeLessThan(JSON.stringify(fullRows).length);
+            const dictionaryStream = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                headers: { ...headers, accept: 'application/x-ndjson; contribution-projection=work; contribution-encoding=dictionary' },
+                payload: { queries: [query], contributionQueries: [query] } });
+            expect(dictionaryStream.statusCode).toBe(200);
+            const dictionaryStreamBody: string = dictionaryStream.body;
+            const dictionaryChunks = dictionaryStreamBody.trim().split('\n')
+                .map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
+            expect(dictionaryChunks).toEqual(workChunks);
+            expect(dictionaryStream.body.length).toBeLessThan(workStream.body.length);
+            const sharedStream = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                headers: { ...headers, accept: 'application/x-ndjson; contribution-projection=work; contribution-encoding=dictionary-v2' },
+                payload: { queries: [query], contributionQueries: [query] } });
+            expect(sharedStream.statusCode).toBe(200);
+            const sharedChunks = sharedStream.body.trim().split('\n').map(line => JSON.parse(line));
+            expect(sharedChunks.some(chunk => chunk.contributionPages?.some((page: { rows: Record<string, unknown> }) =>
+                Object.hasOwn(page.rows, 'constants')))).toBe(true);
+            expect(sharedChunks.map(chunk => UsageAnalyticsQueryBatchResponseSchema.parse(chunk))).toEqual(workChunks);
+        });
+    });
+
     it("keeps shared-session usage viewer-bound and retires the read when the grant is removed", async () => {
         const [owner, reader, outsider] = await Promise.all(["owner", "reader", "outsider"].map(role =>
             db.account.create({ data: { publicKey: `pk-usage-shared-${role}`, encryptionMode: "plain" }, select: { id: true } })));
         const session = await db.session.create({ data: { accountId: owner.id, tag: "usage-shared",
             encryptionMode: "plain", metadata: "{}" }, select: { id: true } });
-        await db.sessionShare.create({ data: { sessionId: session.id, sharedByUserId: owner.id,
-            sharedWithUserId: reader.id, accessLevel: "view", canApprovePermissions: false } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
+            accountId: reader.id, accessLevel: "view", canApprovePermissions: false } });
         await db.usageEvent.create({ data: { accountId: owner.id, sessionId: session.id, observedAt: new Date(1000),
             agentId: "claude", source: "runtime", scope: "turn_delta", inputTokens: 10, totalTokens: 10 } });
         await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, content: { t: "plain", v: {} } } });
@@ -69,7 +460,7 @@ describe("accountRoutes v2 usage", () => {
             expect(legacy.statusCode).toBe(200);
             expect(legacy.json().usage).toEqual([]);
             expect((await query(outsider.id)).statusCode).toBe(404);
-            await db.sessionShare.deleteMany({ where: { sessionId: session.id } });
+            await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: session.id } });
             expect((await query(reader.id)).statusCode).toBe(404);
         });
     });
@@ -99,6 +490,20 @@ describe("accountRoutes v2 usage", () => {
             expect(current.json().totals.tokens.total).toBe(10);
             expect(previous.json().messageStats.messageCount).toBe(1);
             expect(current.json().messageStats.messageCount).toBe(1);
+            const batched = await app.inject({ method: 'POST', url: '/v2/usage/query-batch', headers,
+                payload: { queries: [
+                    { filters: { sessionIds: [session.id] }, dateRange: { startMs: 0, endMs: 1000 }, includeMessageStats: true },
+                    { filters: { sessionIds: [session.id] }, dateRange: { startMs: 1000, endMs: 2000 }, includeMessageStats: true },
+                    { filters: { sessionIds: ['unreadable-session'] }, dateRange: { startMs: 0, endMs: 2000 } },
+                ] } });
+            expect(batched.statusCode, batched.body).toBe(200);
+            expect(batched.json().results.map((result: { value?: unknown; error?: string }) => result.value ?? result.error))
+                .toEqual([expect.objectContaining({ totals: expect.objectContaining({ tokens: expect.objectContaining({ total: 5 }) }),
+                    messageStats: { sessionCount: 1, messageCount: 1 } }),
+                expect.objectContaining({ totals: expect.objectContaining({ tokens: expect.objectContaining({ total: 10 }) }),
+                    messageStats: { sessionCount: 1, messageCount: 1 } }), 'not_found']);
+            expect(batched.json()).not.toHaveProperty('priceCatalog');
+            expect(batched.json().results[0].value).not.toHaveProperty('contributions');
             const legacy = await app.inject({ method: "POST", url: "/v1/usage/query", headers,
                 payload: { sessionId: session.id, endTime: 1, groupBy: "day" } });
             expect(legacy.statusCode).toBe(200);
@@ -235,8 +640,12 @@ describe("accountRoutes v2 usage", () => {
             userId: account.id,
             recipientFilter: { type: "user-scoped-only" },
             payload: { type: "usage", id: session.id, key: "k1", tokens: { total: 10, prompt: 5 },
-                cost: { total: 0.1 }, timestamp: expect.any(Number) },
+                cost: { total: 0.1 }, timestamp: expect.any(Number), accountingChange: { sessionId: session.id },
+                accountingChangeRecorded: true },
         }]);
+        expect(await db.accountChange.count({
+            where: { accountId: account.id, kind: 'account', entityId: USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+        })).toBe(1);
     });
 
     it("returns 404 when sessionId does not belong to user", async () => {
@@ -331,7 +740,7 @@ describe("accountRoutes v2 usage", () => {
                     totals: {
                         eventCount: 2,
                         tokens: { total: 15, input: 9, output: 6 },
-                        cost: { reportedUsd: 0.15, estimatedUsd: 0, currency: "USD" },
+                        cost: { reportedUsd: 0.15, estimatedUsd: null, currency: "USD" },
                     },
                 });
             },
@@ -401,7 +810,7 @@ describe("accountRoutes v2 usage", () => {
                     totals: {
                         eventCount: 2,
                         tokens: { total: 25, input: 15, output: 10 },
-                        cost: { reportedUsd: 0.25, estimatedUsd: 0, currency: "USD" },
+                        cost: { reportedUsd: 0.25, estimatedUsd: null, currency: "USD" },
                     },
                 });
             },
@@ -485,6 +894,8 @@ describe("accountRoutes v2 usage", () => {
                     type: "usage",
                     id: session.id,
                     key: "claude:claude-sonnet-4-6",
+                    accountingChange: { sessionId: session.id, observedFromMs: 1_714_000_000_000 },
+                    accountingChangeRecorded: true,
                     tokens: {
                         total: 15,
                         input: 10,
@@ -497,10 +908,12 @@ describe("accountRoutes v2 usage", () => {
                         total: 0.12,
                         reportedUsd: 0.12,
                         estimatedUsd: 0,
-                        invoiceUsd: 0,
                     },
                     timestamp: expect.any(Number),
                 });
+                expect(await db.accountChange.count({
+                    where: { accountId: account.id, kind: 'account', entityId: USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+                })).toBe(1);
 
                 const query = await app.inject({
                     method: "POST",

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { useActiveSelectionMachineGroups } from './useActiveSelectionMachineGroups';
 import { renderScreen } from '@/dev/testkit';
+import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,9 +18,9 @@ type ProbeProps = Readonly<{
 function Probe(props: ProbeProps) {
     const value = useActiveSelectionMachineGroups({
         activeServerSnapshot: { serverId: 'server-a', serverUrl: 'https://a.example.test', generation: 1 } as any,
-        allMachines: props.allMachines as any,
+        visibleActiveMachines: selectVisibleMachineInventory(props.allMachines),
         serverProfiles: (props.serverProfiles ?? [{ id: 'server-a', name: 'Server A', serverUrl: 'https://a.example.test', lastUsedAt: 1 }]) as any,
-        machineListByServerId: props.machineListByServerId ?? {},
+        visibleMachineListByServerId: props.machineListByServerId ?? {},
         machineListStatusByServerId: {},
         settings: {
             serverSelectionGroups: null,
@@ -36,7 +37,7 @@ function Probe(props: ProbeProps) {
 }
 
 describe('useActiveSelectionMachineGroups', () => {
-    it('filters revoked machines out of visible groups and hasAnyVisibleMachines', async () => {
+    it('exposes visibility from the admitted inventory projection', async () => {
         const captured: any[] = [];
         const allMachines = [
             { id: 'm-ok', revokedAt: null },
@@ -53,7 +54,7 @@ describe('useActiveSelectionMachineGroups', () => {
         expect(latest.visibleMachineGroups[0].status).toBe('loading');
     });
 
-    it('reports no visible machines when all are revoked', async () => {
+    it('reports no visible machines when the admitted projection is empty', async () => {
         const captured: any[] = [];
         const allMachines = [
             { id: 'm-revoked', revokedAt: 123 },
@@ -91,7 +92,7 @@ describe('useActiveSelectionMachineGroups', () => {
         function IdentityProbe() {
             const value = useActiveSelectionMachineGroups({
                 activeServerSnapshot: { serverId: 'srv_identity_active', serverUrl: 'https://a.example.test', generation: 1 } as any,
-                allMachines: [],
+                visibleActiveMachines: [],
                 serverProfiles: [
                     {
                         id: 'server-a',
@@ -101,7 +102,7 @@ describe('useActiveSelectionMachineGroups', () => {
                         lastUsedAt: 1,
                     },
                 ] as any,
-                machineListByServerId: {
+                visibleMachineListByServerId: {
                     srv_identity_active: [{ id: 'm-identity', revokedAt: null }] as any,
                 },
                 machineListStatusByServerId: { srv_identity_active: 'idle' },

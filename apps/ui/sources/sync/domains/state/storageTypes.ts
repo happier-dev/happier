@@ -1,23 +1,38 @@
+import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import type { MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import type { TranscriptAccountActorMetadata } from "@happier-dev/session-core/messages";
+import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { z } from "zod/mini";
 import type { PermissionMode, ModelMode } from "@/sync/domains/permissions/permissionTypes";
 import type {
-    PendingDeliveryBlockedReason,
-    PendingActivationAuthorizationV1,
+    PendingDeliveryBlockedReason} from "@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason";
+import type { PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import type {
+    PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1} from "@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1";
+import type {
     PrimaryTurnStatusV1,
-    ScmBackendId,
+    SessionRuntimeIssueV1} from "@happier-dev/protocol/sessions/control/runtimeIssueV1";
+import type {
+    ScmBackendId} from "@happier-dev/protocol/scm";
+import type {
     ScmHostingProviderRef,
-    ScmPullRequestStatusProjection,
-    SessionAccessAccountSummaryV1,
-    SessionMessageRole,
+    ScmPullRequestStatusProjection} from "@happier-dev/protocol/scm/pullRequests";
+import type {
+    SessionAccessAccountSummaryV1} from "@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1";
+import type {
+    SessionMessageRole} from "@happier-dev/protocol/sessions/messages/sessionMessageRole";
+import type {
     SessionManagerV1,
-    SessionManagedSessionsV1,
-    SessionRuntimeIssueV1,
-    SessionTurnsProjectionV1,
-    SessionContextUsageSnapshotV1,
+    SessionManagedSessionsV1} from "@happier-dev/protocol/sessions/follow/sessionManagerV1";
+import type {
+    SessionTurnsProjectionV1} from "@happier-dev/protocol/sessions/turns/sessionTurnV1";
+import type {
+    SessionContextUsageSnapshotV1} from "@happier-dev/protocol/usage/contextUsage";
+import type {
     SessionViewerProjectionV1,
-} from "@happier-dev/protocol";
+} from "@happier-dev/protocol/sessions/personal/viewer";
 import type { SessionMessageAcceptedDeliveryFactsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { Metadata, AgentState } from "@happier-dev/session-core/state";
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
@@ -27,6 +42,8 @@ import type { ScmOperationState as ProtocolScmOperationState } from '@happier-de
 import type { SessionWorkDisplayV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 
 export interface Session {
+    /** Local custody fact from the exact encrypted Session reader. */
+    historicalContentReadOnly?: true,
     [SESSION_OWNER_METADATA_PROJECTION]?: SessionOwnerMetadataProjection | null,
     [SESSION_LIST_DOCUMENT_ADMISSION]?: SessionListDocumentAdmission,
     /** Ephemeral row display only; never a full work-state or mutation-readiness witness. */
@@ -34,6 +51,9 @@ export interface Session {
     id: string,
     ownerAccountId?: string,
     serverId?: string,
+    /** Accepted non-content Project relationship published by the Session owner. */
+    projectKey?: string | null,
+    botPausedAt?: number | null,
     seq: number,
     /**
      * Session content encryption mode. Missing means legacy/unknown and should be treated as `e2ee`.
@@ -57,6 +77,7 @@ export interface Session {
     pendingCount?: number,
     pendingBlockedCount?: number,
     pendingActivationAuthorization?: PendingActivationAuthorizationV1 | null,
+    pendingActivationFailureDetails?: PendingActivationFailureDetailsV1 | null,
     lastViewedSessionSeq?: number | null,
     unreadSince?: number | null,
     /** Absent only for supported Homes predating private viewer projection. */
@@ -66,8 +87,10 @@ export interface Session {
     pendingRequestObservedAt?: number | null,
     /** The Session this one reports to (ORC R-03). Ids only; membership grants nothing. */
     manager?: SessionManagerV1 | null,
-    origin?: import('@happier-dev/protocol').SessionAwarenessOriginV1,
+    origin?: import('@happier-dev/protocol/sessions/awareness/projectionV1').SessionAwarenessOriginV1,
     workDepth?: number,
+    /** Owner-only Home-accepted provider route; authoritative even while the Session is stopped. */
+    acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null,
     /** Direct `manager` children, counted by the server (awareness `reports`). */
     managedSessions?: SessionManagedSessionsV1 | null,
     /** Viewer-private Follow census projection; absent is unknown. */
@@ -75,12 +98,14 @@ export interface Session {
     latestTurnId?: string | null,
     latestTurnStatus?: PrimaryTurnStatusV1 | null,
     latestTurnStatusObservedAt?: number | null,
+    lifecycleStateReason?: MachineDeletedSessionLifecycleReason,
     rollbackEligibleTurnStarts?: readonly number[] | null,
     sessionTurns?: SessionTurnsProjectionV1 | null,
     latestReadyEventSeq?: number | null,
     latestReadyEventAt?: number | null,
     lastRuntimeIssue?: SessionRuntimeIssueV1 | null,
     runtimeActivityActiveCount?: number | null,
+    runtimeActivityScheduledWake?: SessionRuntimeScheduledWake;
     runtimeActivityState?: 'active' | 'idle' | 'unknown' | null,
     runtimeActivityObservedAt?: number | null,
     runtimeActivityRevision?: number | null,
@@ -117,6 +142,8 @@ export interface Session {
      */
     hasOtherNamedCollaborator?: boolean,
     metadataLayoutVersion?: number,
+    /** Recipient-safe Computer routing supplied by Home only for Machine managers. */
+    computerMachineBinding?: V2SessionRecord['computerMachineBinding'],
     /** Producer-owned memory-only route projection; never changes the Session access role. */
     metadataProjection?: 'sessionOnly' | 'displayOnly',
     metadata: Metadata | null,
@@ -146,14 +173,7 @@ export interface Session {
     presence?: "online" | number,
     optimisticThinkingAt?: number | null; // Local-only timestamp used for immediate "processing" UI feedback after submit
     resumingAt?: number | null; // Local-only: set at resume initiation; cleared by post-attach activity, definitive failure, or a bounded post-acceptance fallback.
-    thinkingGraceUntil?: number | null; // Local-only timestamp used to debounce thinking indicator and avoid flicker between streaming chunks
     lastTurnCompletedAt?: number | null; // Local-only explicit terminal lifecycle timestamp used for completion surfaces
-    todos?: Array<{
-        content: string;
-        status: 'pending' | 'in_progress' | 'completed';
-        priority: 'high' | 'medium' | 'low';
-        id: string;
-    }>;
     draft?: string | null; // Local draft message, not synced to server
     permissionMode?: PermissionMode | null; // Local permission mode, not synced to server
     permissionModeUpdatedAt?: number | null; // Local timestamp to coordinate inferred (from last message) vs user-selected mode, not synced to server
@@ -200,13 +220,23 @@ export type { PendingDeliveryBlockedReason };
 export interface PendingMessage extends TranscriptAccountActorMetadata {
     /** Home-projected Follow original, separate from person-authored encrypted content. */
     pendingHostFollowInput?: import('@happier-dev/protocol/sessions/follow/sessionFollowInputV1').SessionFollowInputV1;
-    recipient?: Extract<import('@happier-dev/protocol').ParticipantRecipientRoutingIdentityV1, { kind: 'execution_run' }>;
+    recipient?: Extract<import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientRoutingIdentityV1, { kind: 'execution_run' }>;
     id: string;
     localId: string | null;
     createdAt: number;
     updatedAt: number;
     source?: 'local_outbound' | 'server_pending';
     deliveryStatus?: 'queued' | 'accepted';
+    /**
+     * Local display only: a new Session's launch owns this first message until its terminal result.
+     * No Message writer (send, retry, edit, remove, reorder) may act on it; `failed` keeps the text visible
+     * with the launch's typed reason and the persisted New Session draft that still holds the input;
+     * `unresolved` means the launch's terminal wait ended without a known outcome (the input may have been accepted).
+     */
+    pendingLaunch?: Readonly<{ state: 'starting' }> | Readonly<{ state: 'unresolved' }>
+        | Readonly<{ state: 'failed'; message: string; draftId: string | null;
+            /** The producer's refusal, including its recovery remedy; never inferred from display copy. */
+            failure?: Extract<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1, { type: 'error' }> }>;
     /** Durable-outbox authority for local outbound rows; never inferred from the active server. */
     pendingOutboxScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
     /** Durable local outbox operation; `cancel` must never be presented or retried as a send. */
@@ -220,12 +250,12 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     /** Exact server-projected original input for this Account's held check-in. */
     pendingAutonomousExchangeRoot?: import('@happier-dev/protocol/sessions/messages/autonomousExchangeV1').AutonomousExchangeRootV1;
     /** Descriptive detail for a delivering row; never an outcome or settlement authority. */
-    pendingDeliveryDetail?: import('@happier-dev/protocol').PendingDeliveryDetailV1;
+    pendingDeliveryDetail?: import('@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1').PendingDeliveryDetailV1;
     pendingDeliveryStatusRaw?: string;
     pendingDeliveryBlockedReason?: PendingDeliveryBlockedReason;
     pendingDeliveryBlockedReasonRaw?: string;
     /** Server-owned action intent for this durable Pending row. */
-    pendingRequestedAction?: import('@happier-dev/protocol').PendingRequestedActionV1;
+    pendingRequestedAction?: import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1').PendingRequestedActionV1;
     /** Corrupt non-null action data is visible and never treated as ordinary enqueue. */
     pendingRequestedActionMalformed?: boolean;
     /** Protocol-owned role for eligibility decisions; null means an older/unknown row. */
@@ -240,7 +270,8 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
 
 export interface DiscardedPendingMessage extends PendingMessage {
     discardedAt: number;
-    discardedReason: 'switch_to_local' | 'manual' | 'dismissed_uncertain' | 'resent_as_new';
+    discardedReason: 'switch_to_local' | 'manual' | 'dismissed_uncertain' | 'resent_as_new' | 'resume_failed' | PreDispatchInputRejectionCodeV1;
+    pendingFailure?: import('@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1').PendingDeliveryFailureV1;
 }
 
 export interface DecryptedMessage {
@@ -267,6 +298,9 @@ export const MachineLockedReasonSchema = z.enum([
     'content_unreadable',
     'recipient_key_pending',
     'recipient_access_refused',
+    'content_unpublished',
+    'custodian_only',
+    'daemon_upgrade_required',
 ]);
 
 export type MachineLockedReason = z.infer<typeof MachineLockedReasonSchema>;
@@ -280,15 +314,26 @@ export type MachineAvailability =
 
 export interface Machine {
     id: string;
+    /** Undefined on an unhydrated placeholder; null is Home's ordinary Machine projection. */
+    managedMachineRef?: import('@happier-dev/protocol/machines/managed/managedMachineV1').ManagedMachineRefV1 | null;
+    /** Home's admitted App Environment and placement, present only in a hydrated Machine row. */
+    deploymentApp?: import('@happier-dev/protocol/machines/enrollmentV1').DeploymentAppMachineAssociationV1 | null;
+    /** Home's native qualification and owner-enabled wake presentation; absence makes no claim. */
+    managedInputRuntime?: import('@happier-dev/protocol/machines/managed/managedMachineV1').ManagedMachineInputRuntimeV1 | null;
     access?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1;
     /** Inventory scope derived from the authenticated requester and projected custodian. */
     isShared?: boolean;
-    kind?: import('@happier-dev/protocol').MachineKind;
+    kind?: import('@happier-dev/protocol/machines/machineKind').MachineKind;
     seq: number;
     createdAt: number;
     updatedAt: number;
     active: boolean;
     activeAt: number;  // Changed from lastActiveAt to activeAt for consistency
+    /** In-memory presence answer; omitted from wire and warm display persistence. */
+    activity?: import('@/sync/domains/machines/machineActivity').MachineActivityState;
+    /** Home-owned transition-only presence; absent on legacy Homes. */
+    presenceProtocolVersion?: 1;
+    presenceTransitions?: import('@happier-dev/protocol/machines/machinePresenceTransitionsV1').MachinePresenceTransitionsV1 | null;
     revokedAt?: number | null;
     replacedByMachineId?: string | null;
     replacedAt?: number | string | null;
@@ -299,13 +344,19 @@ export interface Machine {
     /** Existing authenticated Machine row field, in standard base64; never an Account key. */
     installationPublicKey?: string | null;
     contentPublicKeyFingerprint?: string | null;
-    operationProtocolCapabilities?: import('@happier-dev/protocol').MachineOperationProtocolCapabilitiesV1 | null;
+    operationProtocolCapabilities?: import('@happier-dev/protocol/machines/operationProtocolCapabilitiesV1').MachineOperationProtocolCapabilitiesV1 | null;
     operationProtocolCapabilitiesRevision?: number | null;
     metadata: MachineMetadata | null;
     metadataVersion: number;
     daemonState: any | null;  // Dynamic daemon state (runtime info)
     daemonStateVersion: number;
+    /** Account change covered by this opened socket publication. Never persisted. */
+    daemonStatePushCursor?: number;
     storageMode?: 'plain' | 'e2ee';
+    /** Identity from the revoked census. Exact presentation can still open the historical content. */
+    historicalContentOmitted?: true;
+    /** The active roster reported the revision without opening its offline body. */
+    offlineDaemonStateOmitted?: true;
     /** Published owner envelope identity; shared callers may receive another opening envelope. */
     keyBasis?: import('@happier-dev/protocol/machines/machineContentKeyTransitionV1').MachineKeyBasisV1;
     dataEncryptionKey?: string | null;
@@ -491,6 +542,16 @@ export interface ScmWorkingSnapshot {
     pullRequestStatus?: ScmPullRequestStatusProjection | null;
     hasConflicts: boolean;
     entries: ScmWorkingEntry[];
+    /** This read delivered one page; totals and summary still describe the whole working copy. */
+    entriesPage?: Readonly<{ totalFiles: number; nextCursor: number | null }>;
+    /**
+     * A poorer delivery level: `entries` was not sent, so it says nothing about which files changed.
+     * 'summary' carries `summary` (the shared counts); 'facts' measured no working copy at all.
+     */
+    detail?: 'summary' | 'facts';
+    /** Content revision of a full changed-file list; offered back so an unchanged re-read sends no list. */
+    listRevision?: string;
+    summary?: Readonly<{ changedFiles: number; includedAdded: number; includedRemoved: number; pendingAdded: number; pendingRemoved: number }>;
     totals: {
         isComplete?: boolean;
         includedFiles: number;

@@ -1,3 +1,6 @@
+import type { LimitTable } from '@/app/plans/accountLimits';
+import { retainByAccountTier } from './retentionTierBatches';
+import { isSessionRetentionEnforcing } from '@/app/retention/retentionNotice';
 import { readRetentionDomainDefinitions, type RetentionDomainId } from '@/app/retention/config/retentionDomains';
 import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
 import { resolveEffectiveRetentionDomains } from '@/app/retention/config/retentionPolicyState';
@@ -14,13 +17,16 @@ import {
     runSessionSidechainMessageRetentionRule,
     type SidechainRetentionCursor,
 } from '@/app/retention/rules/sessionSidechainMessageRetentionRule';
-import { createSessionShareAccessLogRetentionRule } from '@/app/retention/rules/sessionShareAccessLogRetentionRule';
+import { createSessionToolOutputRetentionRule } from '@/app/retention/rules/sessionToolOutputRetentionRule';
 import { runSessionRetentionRule } from '@/app/retention/rules/sessionRetentionRule';
 import { createTerminalAuthRequestRetentionRule } from '@/app/retention/rules/terminalAuthRequestRetentionRule';
 import { createAccountAuthRequestRetentionRule } from '@/app/retention/rules/accountAuthRequestRetentionRule';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
+import { createProviderAccountUsageHistoryRetentionRule } from '@/app/retention/rules/providerAccountUsageHistoryRetentionRule';
 import { createUserFeedItemRetentionRule } from '@/app/retention/rules/userFeedItemRetentionRule';
 import { createVoiceSessionLeaseRetentionRule } from '@/app/retention/rules/voiceSessionLeaseRetentionRule';
+import { createIntrinsicExpiryRetentionRules } from '@/app/retention/rules/intrinsicExpiryRetentionRules';
+import { createReviewRetentionRule } from '@/app/retention/rules/reviewRetentionRule';
 
 export type RetentionRuleResult = Readonly<{
     id: string;
@@ -47,42 +53,50 @@ export type RetentionRule = Readonly<{
  * `config/retentionDomains.ts`). The `satisfies` below makes a new domain without a rule a type error.
  */
 const RETENTION_RULE_FACTORIES = Object.freeze({
-    sessions: (): RetentionRule => {
+    sessions: (table?: LimitTable): RetentionRule => retainByAccountTier('sessions', 'sessionRetentionDays', table, policy => {
+        const domain = resolveEffectiveRetentionDomains(policy).sessions;
+        return domain.mode === 'keep_forever' ? null : domain.inactivityDays;
+    }, ({ days, sessionWhere }) => {
         let afterSessionId: string | undefined;
-        return {
-            id: 'sessions',
-            run: async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, now }) => {
-                const domain = resolveEffectiveRetentionDomains(policy).sessions;
-                if (domain.mode === 'keep_forever') return { id: 'sessions', deleted: 0, hasMore: false };
-                const cutoff = new Date(now.getTime() - domain.inactivityDays * 24 * 60 * 60 * 1000);
-                const result = await runSessionRetentionRule({ cutoff, batchSize, dryRun, afterSessionId, maxDeletesPerRulePerRun });
-                afterSessionId = result.nextSessionId ?? undefined;
-                return { id: 'sessions', ...result };
-            },
+        return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, now }) => {
+            const { mode } = policy.domains.sessions;
+            if (mode === 'keep_forever') return { id: 'sessions', deleted: 0 };
+            const cutoff = new Date(now.getTime() - days * 86_400_000);
+            const result = await runSessionRetentionRule({
+                cutoff, batchSize, mode, dryRun: dryRun || !isSessionRetentionEnforcing(policy, now),
+                afterSessionId, maxDeletesPerRulePerRun, sessionWhere, now,
+                notice: policy.startsAt === undefined ? null : {
+                    mode, startsAt: policy.startsAt, noticeDays: policy.noticeDays!, retentionDays: days,
+                },
+            });
+            afterSessionId = result.nextSessionId ?? undefined;
+            return { id: 'sessions', ...result };
         };
-    },
-    sessionSidechainMessages: (): RetentionRule => {
+    }),
+    sessionSidechainMessages: (table?: LimitTable): RetentionRule => retainByAccountTier('sessionSidechainMessages', 'subagentRetentionDays', table, policy => {
+        const domain = resolveEffectiveRetentionDomains(policy).sessionSidechainMessages;
+        return domain.mode === 'delete_older_than' ? domain.days : null;
+    }, ({ days, key, sessionWhere }) => {
         let dryRunCursor: SidechainRetentionCursor | null | undefined;
-        return {
-            id: 'sessionSidechainMessages',
-            run: async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, shouldContinue, now }) => {
-                const domain = resolveEffectiveRetentionDomains(policy).sessionSidechainMessages;
-                if (domain.mode === 'keep_forever') return { id: 'sessionSidechainMessages', deleted: 0, hasMore: false };
-                const cutoff = new Date(now.getTime() - domain.days * 24 * 60 * 60 * 1000);
-                const result = await runSessionSidechainMessageRetentionRule({
-                    cutoff,
-                    batchSize,
-                    dryRun,
-                    maxDeletesPerRulePerRun,
-                    maxCandidatesPerRulePerRun,
-                    shouldContinue,
-                    ...(dryRun ? { startCursor: dryRunCursor ?? null, persistCursor: false } : null),
-                });
-                if (dryRun) dryRunCursor = result.nextCursor;
-                return { id: 'sessionSidechainMessages', ...result };
-            },
+        return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, shouldContinue, now }) => {
+            const preview = dryRun || (table !== undefined && !isSessionRetentionEnforcing(policy, now));
+            const cutoff = new Date(now.getTime() - days * 86_400_000);
+            const result = await runSessionSidechainMessageRetentionRule({
+                cutoff,
+                batchSize,
+                dryRun: preview,
+                maxDeletesPerRulePerRun,
+                maxCandidatesPerRulePerRun,
+                shouldContinue,
+                sessionWhere,
+                ...(key === 'legacy' ? {} : { tierKey: key }),
+                ...(preview ? { startCursor: dryRunCursor ?? null, persistCursor: false } : null),
+            });
+            if (preview) dryRunCursor = result.nextCursor;
+            return { id: 'sessionSidechainMessages', ...result };
         };
-    },
+    }),
+    toolOutputs: createSessionToolOutputRetentionRule,
     accountChanges: (): RetentionRule => {
         let dryRunOffset = 0;
         return {
@@ -104,9 +118,9 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
         };
     },
     usageEvents: createUsageEventRetentionRule,
+    providerAccountUsageHistory: createProviderAccountUsageHistoryRetentionRule,
     voiceSessionLeases: createVoiceSessionLeaseRetentionRule,
     userFeedItems: createUserFeedItemRetentionRule,
-    sessionShareAccessLogs: createSessionShareAccessLogRetentionRule,
     publicShareAccessLogs: createPublicShareAccessLogRetentionRule,
     terminalAuthRequests: createTerminalAuthRequestRetentionRule,
     accountAuthRequests: createAccountAuthRequestRetentionRule,
@@ -116,8 +130,17 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
     automationRuns: createAutomationRunRetentionRule,
     automationRunEvents: createAutomationRunEventRetentionRule,
     homeAdministrationEvents: createHomeAdministrationEventRetentionRule,
+    reviews: createReviewRetentionRule,
 } satisfies Record<RetentionDomainId, () => RetentionRule>);
 
-export function createRetentionRuleRegistry(): readonly RetentionRule[] {
-    return Object.freeze(readRetentionDomainDefinitions().map((definition) => RETENTION_RULE_FACTORIES[definition.id]()));
+/**
+ * The hourly sweep's rules: one per operator retention domain, then the intrinsic
+ * expiry passes records carry themselves (webhook leases/credentials/deliveries,
+ * Account encryption transitions), which no operator policy switches off.
+ */
+export function createRetentionRuleRegistry(table?: LimitTable): readonly RetentionRule[] {
+    return Object.freeze([
+        ...readRetentionDomainDefinitions().map((definition) => RETENTION_RULE_FACTORIES[definition.id](table)),
+        ...createIntrinsicExpiryRetentionRules(),
+    ]);
 }

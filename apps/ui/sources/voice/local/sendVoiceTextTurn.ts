@@ -1,25 +1,25 @@
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { createTtsPlaybackController, type TtsSpeakHandle } from '@/voice/output/TtsController';
-import { speakAssistantSpeech, speakAssistantText } from '@/voice/output/speakAssistantText';
+import { prepareAssistantSpeech, speakAssistantText } from '@/voice/output/speakAssistantText';
 import { toSpeechText } from '@happier-dev/protocol/voice/speechText';
 import { resolveVoiceNetworkTimeoutMs } from '@/voice/runtime/fetchWithTimeout';
 import { captureAssistantTextMessageBaseline, waitForNextAssistantTextMessageEntry } from '@/voice/runtime/waitForNextAssistantTextMessage';
 import {
-  appendVoiceConversationAssistantText,
+  persistVoiceConversationSpokenAssistantText,
   appendVoiceConversationNoteText,
   appendVoiceConversationUserText,
 } from '@/voice/transcript/voiceConversationTranscript';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { transitionVoiceRuntimeToIdle } from '@/voice/runtime/machine/voiceConversationRuntimeHelpers';
-import { classifyVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
-import type { VoiceMachineErrorKind } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
+import { classifyVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
 import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutputStatusStore';
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import {
+  createDurableVoiceTextTurnError,
   submitDurableVoiceTextTurn,
   type VoiceTextTurnPendingPort,
 } from '@/voice/binding/sendVoiceSessionComposerText';
@@ -32,6 +32,8 @@ import type {
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
+import { publishVoiceConversationFirstHumanTitle } from '@/voice/persistence/voiceConversationTitle';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 type VoicePlaybackControllerLike = Readonly<{
   registerStopper: VoicePlaybackStopperRegistrar;
@@ -50,17 +52,14 @@ type VoiceAgentSessionsLike = Readonly<{
   ) => Promise<{ assistantText: string; actions?: ReadonlyArray<unknown> }>;
 }>;
 
-/** Carries playback failure facts to the lifecycle owner without ending its mic. */
-export class VoiceTextTurnError extends Error {
-  constructor(readonly kind: VoiceMachineErrorKind, readonly code: string, cause: unknown) {
-    super(code, { cause });
-  }
-}
+export { VoiceMachineFailure as VoiceTextTurnError } from '@/voice/runtime/machine/voiceMachineError';
 
 export async function sendVoiceTextTurn(params: {
   sessionId: string;
   settings: any;
   userText: string;
+  context?: string;
+  turnOrigin?: import('@/voice/tools/executeSpokenAction').SpokenActionTurnOrigin;
   playbackController: VoicePlaybackControllerLike;
   voiceAgentSessions: VoiceAgentSessionsLike;
   signal?: AbortSignal;
@@ -82,6 +81,8 @@ export async function sendVoiceTextTurn(params: {
   onAssistantFinalAvailable?: (assistantEntryId: string | null) => void;
   /** Clear the echo guard + protected-head window when the reply stops/aborts. */
   onTtsStopped?: () => void;
+  /** A pending native request owns speech until its readout and listening rearm finish. */
+  waitForPendingReadout?: () => Promise<boolean>;
   pendingPort?: VoiceTextTurnPendingPort;
   durableDispatch?: Readonly<{
     localId: string;
@@ -91,17 +92,35 @@ export async function sendVoiceTextTurn(params: {
   /** Provider-owned current UI port carried by this exact local voice attempt. */
   currentUiContext?: VoiceCurrentUiToolPort;
 }): Promise<void> {
+  const { sessionId, playbackController, voiceAgentSessions, ...input } = params;
+  return prepareVoiceTextTurn({ sessionId, playbackController, voiceAgentSessions })(input);
+}
+
+type VoiceTextTurnContext = Pick<Parameters<typeof sendVoiceTextTurn>[0], 'sessionId' | 'playbackController' | 'voiceAgentSessions'>;
+
+/** Capture existing output and attempt ownership before recognition or durable admission. */
+export function prepareVoiceTextTurn(
+  context: VoiceTextTurnContext,
+): (input: Omit<Parameters<typeof sendVoiceTextTurn>[0], keyof VoiceTextTurnContext>) => Promise<void> {
+  const playbackEpoch = context.playbackController.captureEpoch();
+  const registerPlaybackStopper =
+    context.playbackController.registerStopper.captureAttempt?.() ?? context.playbackController.registerStopper;
+  return input => dispatchVoiceTextTurn({ ...context, ...input }, playbackEpoch, registerPlaybackStopper);
+}
+
+async function dispatchVoiceTextTurn(
+  params: Parameters<typeof sendVoiceTextTurn>[0],
+  playbackEpoch: number,
+  registerPlaybackStopper: VoicePlaybackStopperRegistrar,
+): Promise<void> {
   const sessionId = normalizeNonEmptyString(params.sessionId);
   if (!sessionId) {
     throw new Error('session_id_required');
   }
   const { settings, userText } = params;
-  const registerPlaybackStopper =
-    params.playbackController.registerStopper.captureAttempt?.() ?? params.playbackController.registerStopper;
   const { adapterId, config } = resolveLocalVoiceAdapterSettings(settings);
   const networkTimeoutMs = resolveVoiceNetworkTimeoutMs(config?.networkTimeoutMs, 15_000);
-  const conversationMode =
-    adapterId === 'local_conversation' ? ((config?.conversationMode ?? 'direct_session') as 'direct_session' | 'agent') : 'direct_session';
+  const { conversationMode } = config;
   const sessionBinding = resolveVoiceBindingBySessionId({ sessionId });
   const projectedConversationSessionId = sessionBinding?.conversationSessionId ?? null;
   const uiOwnsTranscriptProjection = sessionBinding?.transcriptMode === 'synthetic';
@@ -119,25 +138,22 @@ export async function sendVoiceTextTurn(params: {
       text: userText,
       pendingPort: params.pendingPort,
       dispatch: async ({ localId, deliveryCommand, onAccepted }) => {
-        await sendVoiceTextTurn({
+        await dispatchVoiceTextTurn({
           ...params,
           durableDispatch: { localId, deliveryCommand },
           onUserTranscriptAccepted: onAccepted,
-        }).catch((error: unknown) => {
+        }, playbackEpoch, registerPlaybackStopper).catch((error: unknown) => {
           dispatchOutcome.failure = { error };
           throw error;
         });
       },
     });
-    if (!result.ok) throw Object.assign(new Error(result.message ?? result.reason), { code: result.errorCode ?? result.reason });
-    if (result.disposition === 'settled') {
-      // Pending settlement acknowledges the input, not successful reply audio.
-      // Preserve the original turn failure for the lifecycle's single publisher.
-      if (dispatchOutcome.failure) throw dispatchOutcome.failure.error;
-      return;
-    }
-    const code = result.errorCode ?? (result.disposition === 'ambiguous' ? 'voice_turn_dispatch_ambiguous' : 'voice_turn_pending');
-    throw Object.assign(new Error(code), { code });
+    // Pending owns durable delivery settlement; the original turn failure owns
+    // the runtime diagnostic for both rejected and already accepted input.
+    if (dispatchOutcome.failure) throw dispatchOutcome.failure.error;
+    if (!result.ok) throw createDurableVoiceTextTurnError(result);
+    if (result.disposition === 'settled' || result.disposition === 'accepted_unsettled') return;
+    throw createDurableVoiceTextTurnError(result);
   }
 
   const transitionVoiceRuntimeToIdleIfCurrent = (idleParams: Parameters<typeof transitionVoiceRuntimeToIdle>[0]) => {
@@ -223,9 +239,9 @@ export async function sendVoiceTextTurn(params: {
     voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId });
     const canonicalOutputTurnIds = new Set<string>();
     let streamingPlaybackError: unknown = null;
+    let disposeStreamingSpeech = async () => {};
     try {
       throwIfAborted();
-      const playbackEpoch = params.playbackController.captureEpoch();
       let currentOutputTurnId: string | null = null;
       let canonicalTurnFinalized = false;
       let canonicalTurnCancelled = false;
@@ -234,6 +250,37 @@ export async function sendVoiceTextTurn(params: {
       let queuedChunkCount = 0;
       let nextChunkIndex = 0;
       const pendingChunks: string[] = [];
+      type SpeechChunk = { text: string; prepared?: ReturnType<typeof prepareAssistantSpeech> };
+      const speechChunks = new Set<SpeechChunk>();
+      let clearStreamingStopper = () => {};
+      const stopStreamingSpeech = () => {
+        canonicalTurnCancelled = true;
+        speakHandle?.abort();
+        for (const chunk of speechChunks) chunk.prepared?.cancel();
+      };
+      params.signal?.addEventListener('abort', stopStreamingSpeech, { once: true });
+      disposeStreamingSpeech = async () => {
+        clearStreamingStopper();
+        params.signal?.removeEventListener('abort', stopStreamingSpeech);
+        stopStreamingSpeech();
+        await Promise.all(Array.from(speechChunks, chunk => chunk.prepared?.done));
+        speechChunks.clear();
+      };
+      const prefetchSpeech = () => {
+        if (canonicalTurnCancelled || params.signal?.aborted || streamingPlaybackError !== null) return;
+        // Two resident sentences: the playing head and one synthesized successor.
+        let resident = 0;
+        for (const chunk of speechChunks) {
+          if (resident++ === 2) break;
+          chunk.prepared ??= prepareAssistantSpeech({
+            sessionId, text: chunk.text, settings, networkTimeoutMs, registerPlaybackStopper,
+            onSpeaking: () => {
+              seedReplyTtsGuard(chunk.text);
+              voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
+            },
+          });
+        }
+      };
 
       const beginOutputTurn = (turnId: string) => {
         if (currentOutputTurnId === turnId) return;
@@ -252,43 +299,36 @@ export async function sendVoiceTextTurn(params: {
       // turn share a `groupId`, advance only on a contiguous `chunkIndex` run,
       // and the queue serializes `playChunk` with per-chunk backpressure. This is
       // the single ordering owner — the previous ad-hoc serial promise chain is
-      // gone, and every provider TTS controller converges on `speakAssistantSpeech`
-      // inside `playChunk` below.
-      const playbackQueue = createTtsPlaybackController<{ text: string }>({
+      // gone. Prepared speech retains the provider synthesis lifecycle while
+      // this queue alone releases each sentence's audio for playback.
+      const playbackQueue = createTtsPlaybackController<SpeechChunk>({
         playChunk: async (chunk) => {
           // The terminal sentinel carries empty text purely to mark the group's
           // last chunk; nothing to speak, just advance/retire the queue.
           if (!chunk.text) return;
-          if (params.signal?.aborted) return;
-          if (!params.playbackController.isEpochCurrent(playbackEpoch)) return;
-          // The provider playback registered by speakAssistantSpeech is the one
-          // physical target. Registering this ordering queue as another target
-          // would make the latest-wins playback owner stop the queue when the
-          // first real chunk registers, discarding every later chunk. An
-          // interrupt advances playbackEpoch and stops the active provider;
-          // the checks above then retire every queued successor without audio.
-          await speakAssistantSpeech({
-            sessionId,
-            text: chunk.text,
-            settings,
-            networkTimeoutMs,
-            registerPlaybackStopper,
-            onSpeaking: () => {
-              seedReplyTtsGuard(chunk.text);
-              voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
-            },
-          });
+          if (await params.waitForPendingReadout?.()) {
+            chunk.prepared?.cancel();
+            await chunk.prepared?.done;
+            speechChunks.delete(chunk);
+            prefetchSpeech();
+            return;
+          }
+          if (params.signal?.aborted || !params.playbackController.isEpochCurrent(playbackEpoch)) return;
+          await chunk.prepared?.play();
+          speechChunks.delete(chunk);
+          prefetchSpeech();
         },
         onPlaybackError: (_chunk, error) => {
           if (canonicalTurnCancelled || params.signal?.aborted || streamingPlaybackError !== null) return;
           streamingPlaybackError = error;
-          speakHandle?.abort();
+          stopStreamingSpeech();
         },
       });
 
       const ensureQueueStarted = () => {
         if (speakHandle) return;
         speakHandle = playbackQueue.speak();
+        clearStreamingStopper = registerPlaybackStopper(stopStreamingSpeech);
       };
 
       // When the assistant text ends we mark the latest enqueued chunk as the
@@ -299,12 +339,14 @@ export async function sendVoiceTextTurn(params: {
         ensureQueueStarted();
         const batch = pendingChunks.splice(0, pendingChunks.length);
         batch.forEach((text, offset) => {
-          playbackQueue.enqueue({
+          const chunk: SpeechChunk = { text };
+          speechChunks.add(chunk);
+          prefetchSpeech();
+          playbackQueue.enqueue(Object.assign(chunk, {
             groupId: streamingGroupId,
             chunkIndex: nextChunkIndex + offset,
             isLastChunk: markLast && offset === batch.length - 1,
-            text,
-          });
+          }));
         });
         nextChunkIndex += batch.length;
       };
@@ -322,7 +364,7 @@ export async function sendVoiceTextTurn(params: {
 
       // Mark the end of the streamed turn and wait for the queue to drain. If
       // every real chunk was already emitted eagerly, enqueue a terminal sentinel
-      // (empty text → `speakAssistantSpeech` no-ops) so the group retires and the
+      // (empty text → playback no-ops) so the group retires and the
       // speak handle's `done` resolves.
       const finalizeStreamedTurn = async () => {
         const handle = speakHandle;
@@ -353,6 +395,7 @@ export async function sendVoiceTextTurn(params: {
           }
         } finally {
           speakHandle = null;
+          clearStreamingStopper();
         }
       };
 
@@ -364,8 +407,10 @@ export async function sendVoiceTextTurn(params: {
         const handle = speakHandle;
         if (handle) {
           handle.abort();
+          for (const chunk of speechChunks) chunk.prepared?.cancel();
           params.playbackController.interrupt();
           await handle.done;
+          await Promise.all(Array.from(speechChunks, chunk => chunk.prepared?.done));
         }
       };
 
@@ -418,7 +463,9 @@ export async function sendVoiceTextTurn(params: {
           return;
         }
 
+        if (await params.waitForPendingReadout?.()) return;
         throwIfAborted();
+        if (!params.playbackController.isEpochCurrent(playbackEpoch)) return;
         await speakAssistantText({
           sessionId,
           text: assistantText,
@@ -432,15 +479,24 @@ export async function sendVoiceTextTurn(params: {
         });
       };
 
-      const agentTurnResult = await runVoiceAgentTurnWithTools({
+      await runVoiceAgentTurnWithTools({
         sessionId,
         userText,
+        ...(params.context ? { context: params.context } : {}),
+        turnOrigin: params.turnOrigin,
         durableLocalId: params.durableDispatch!.localId,
         currentToolSessionAddress,
         ...(params.currentUiContext ? { currentUiContext: params.currentUiContext } : {}),
         voiceAgentSessions: params.voiceAgentSessions,
         signal: params.signal,
-        onUserTranscriptAccepted: params.onUserTranscriptAccepted,
+        onUserTranscriptAccepted: async () => {
+          await params.onUserTranscriptAccepted?.();
+          if (projectedConversationSessionId && params.turnOrigin !== 'synthetic') {
+            fireAndForget(publishVoiceConversationFirstHumanTitle(projectedConversationSessionId, userText), {
+              tag: 'voice.firstHumanTitle',
+            });
+          }
+        },
         onOutputEvent: consumeCanonicalOutputEvent,
         onPreparedInstructionsFor: preparedInstructionsFor => {
           if (params.signal?.aborted || !params.playbackController.isEpochCurrent(playbackEpoch)) return;
@@ -450,32 +506,41 @@ export async function sendVoiceTextTurn(params: {
           throwIfAborted();
           let assistantEntryId: string | null = null;
           if (projectedConversationSessionId && uiOwnsTranscriptProjection) {
-            assistantEntryId = appendVoiceConversationAssistantText({
+            assistantEntryId = await persistVoiceConversationSpokenAssistantText({
               conversationSessionId: projectedConversationSessionId,
               text: assistantText,
             });
           }
           await speakAssistantReply(assistantText, turnIndex, assistantEntryId);
         },
+        // The Action owner resumes its captured invocation after host playback.
+        // A model follow-up is never responsible for delivering confirmation.
+        playHostText: async ({ text, signal }) => {
+          // Drain admitted narration before its next chunk can replace host playback.
+          await finalizeStreamedTurn();
+          await params.waitForPendingReadout?.();
+          if (signal.aborted || !params.playbackController.isEpochCurrent(playbackEpoch)) return { status: 'cancelled' };
+          clearReplyTtsGuard();
+          let readBackStarted = false;
+          try {
+            await speakAssistantText({
+              sessionId, text, settings, networkTimeoutMs, registerPlaybackStopper,
+              onSpeaking: () => {
+                readBackStarted = true;
+                seedReplyTtsGuard(text, null);
+                voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
+              },
+            });
+            return { status: readBackStarted && !signal.aborted
+              && params.playbackController.isEpochCurrent(playbackEpoch) ? 'completed' : 'cancelled' };
+          } finally {
+            clearReplyTtsGuard();
+          }
+        },
         onToolResults: async ({ toolResults }) => {
-          appendSyntheticToolResultNotes(toolResults as ReadonlyArray<LocalVoiceAgentToolResultEntry>);
+          appendSyntheticToolResultNotes(toolResults);
         },
       });
-      if (agentTurnResult.disposition === 'tool_round_limit_reached') {
-        const turnId = 'local_voice_agent:tool_round_limit';
-        voiceOutputStatusStore.show({
-          sessionId,
-          turnId,
-          statusId: 'tool_round_limit_reached',
-          text: 'Tool round limit reached before the requested actions could run.',
-        });
-        if (projectedConversationSessionId && uiOwnsTranscriptProjection) {
-          appendVoiceConversationNoteText({
-            conversationSessionId: projectedConversationSessionId,
-            text: 'Tool round limit reached before the requested actions could run.',
-          });
-        }
-      }
       return;
     } catch (error) {
       // Queue/remote cancellation after a playback fault cannot erase its cause.
@@ -485,7 +550,7 @@ export async function sendVoiceTextTurn(params: {
           kind: 'tts_failed',
           reason: 'tts_failed',
         });
-        throw new VoiceTextTurnError(machineError.kind, machineError.reason, streamingPlaybackError);
+        throw new VoiceMachineFailure(machineError.kind, machineError.reason, streamingPlaybackError);
       }
       if (isTurnAbortedError(error) || params.signal?.aborted) {
         transitionVoiceRuntimeToIdleIfCurrent({ controlSessionId: sessionId });
@@ -493,6 +558,7 @@ export async function sendVoiceTextTurn(params: {
       }
       throw error instanceof Error ? error : new Error('send_failed');
     } finally {
+      await disposeStreamingSpeech();
       for (const turnId of canonicalOutputTurnIds) {
         voiceOutputStatusStore.clear({ sessionId, turnId });
       }
@@ -512,32 +578,35 @@ export async function sendVoiceTextTurn(params: {
   // The provider may reply before enqueue's HTTP acknowledgement. Demand its
   // transcript before submission so Sync retains that real reply for playback.
   const releaseReplyConsumer = autoSpeak ? registerSessionRealtimeTranscriptConsumer(sessionId) : null;
-  let submittedUserLocalId: string | undefined;
-  voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId });
+  let assistantEntry: Awaited<ReturnType<typeof waitForNextAssistantTextMessageEntry>>;
+  if (params.playbackController.isEpochCurrent(playbackEpoch)) {
+    voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId });
+  }
   try {
     throwIfAborted();
+    const directAddress = currentToolSessionAddress?.sessionId === sessionId
+      ? currentToolSessionAddress
+      : resolveSessionAddressFromLocalState(storage.getState(), sessionId);
     const submission = await sync.submitMessage(sessionId, userText, undefined, undefined, {
+      ...(directAddress ? { serverId: directAddress.serverId } : {}),
       callerSurface: 'voice_turn',
       forceImmediate: true,
       hostAdmissionOrigin: 'voice',
     });
-    submittedUserLocalId = submission.localId;
+    if (!autoSpeak) {
+      transitionVoiceRuntimeToIdleIfCurrent({ controlSessionId: sessionId });
+      return;
+    }
+    assistantEntry = await waitForNextAssistantTextMessageEntry(
+      sessionId,
+      baselineIds,
+      baselineCount,
+      params.signal,
+      submission.localId,
+    );
   } finally {
     releaseReplyConsumer?.();
   }
-
-  if (!autoSpeak) {
-    transitionVoiceRuntimeToIdleIfCurrent({ controlSessionId: sessionId });
-    return;
-  }
-
-  const assistantEntry = await waitForNextAssistantTextMessageEntry(
-    sessionId,
-    baselineIds,
-    baselineCount,
-    params.signal,
-    submittedUserLocalId,
-  );
   if (params.signal?.aborted) {
     transitionVoiceRuntimeToIdleIfCurrent({ controlSessionId: sessionId });
     return;
@@ -552,6 +621,8 @@ export async function sendVoiceTextTurn(params: {
     return;
   }
   try {
+    if (await params.waitForPendingReadout?.()) return;
+    if (!params.playbackController.isEpochCurrent(playbackEpoch)) return;
     await speakAssistantText({
       sessionId,
       text: assistantEntry.text,

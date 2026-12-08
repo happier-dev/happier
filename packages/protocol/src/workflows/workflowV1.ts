@@ -1,16 +1,22 @@
-import * as zMini from 'zod/mini';
-import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import * as zMini from '../zodRuntimePolicy.js';
+import { lazyZodSchema  } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
 
 import { ConnectedServiceBindingsV2IngressSchema } from '../connect/connectedServiceBindings.js';
 import { ExecutionRunResultContractV1Schema } from '../execution/runs/resultContractV1.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
-import { SessionModelSelectionV1Schema } from '../providers/selection/v1.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { PluginUiOpenResourceIntentV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
+import { InteractionTransientChoiceV1Schema } from '../plugins/interactions/transientV1.js';
+import { SessionModelSelectionSchema } from '../providers/selection/v2.js';
 import {
   SessionAuthoringSelectionFieldsV1,
 } from '../sessions/authoring/selectionFieldsV1.js';
 import { PortableRuntimeDescriptorV1Schema } from '../sessions/metadata/runtimeDescriptorV1.js';
 import { WorkflowStepComposerDocumentSchema } from './workflowComposerDocumentV1.js';
+import { WorkflowRetryV1Schema } from './workflowRetryV1.js';
+import { WorkflowActionTextDocumentV1Schema } from './workflowActionTextV1.js';
+import type { WorkflowValidationIssue } from './workflowValidationIssueV1.js';
 import {
   WorkflowAuthoredProducerRefSchema,
   WorkflowAuthoredResultReferenceSchema,
@@ -28,12 +34,19 @@ import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { WorkflowRoleV1Schema, type WorkflowRoleV1 } from '../prompts/roles/rolesV1.js';
 import { WorkflowDefinitionRefV1StringSchema } from './workflowDefinitionRefV1.js';
 import type { InputFieldHint } from '../inputs/inputFields.js';
+import {
+  PluginLocalizedStringV2Schema,
+  resolvePluginLocalizedStringV2Text,
+  type PluginLocalizedStringV2,
+} from '../plugins/contributions/publicTypes.js';
 import { InputTypeReferenceV1Schema } from '../inputs/inputTypes.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { isWorkflowActionLiteralFieldV1 } from './stepActionsV1.js';
-import { AgentLaunchEnvironmentV1Schema, AgentSessionProviderResumeV1Schema } from '../runtime/agentSessionV1.js';
+import { AgentSessionProviderResumeV1Schema } from '../runtime/agentSessionV1.js';
 import { readCapabilitySelectionCarrierV1 } from '../reach/sessionCapabilitySelectionV1.js';
 import { findInvalidWorkflowResultFieldName } from './workflowResultFieldsV1.js';
+import { SessionSpawnEnvironmentVariablesV2Schema, SessionSpawnNewSelectionV2BaseSchema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
+import { isWorkflowRunSummaryActionIdV1 } from '../actions/actionIds.js';
 
 export {
   WorkflowStepComposerDocumentSchema,
@@ -62,6 +75,11 @@ export const WorkflowInputDefinitionSchema = lazyZodSchema(() => z.strictObject(
   /** Bind the real source Session at admission; never a fabricated origin. */
   defaultFrom: z.optional(z.literal('origin_session')),
   description: z.optional(z.string()),
+  presentation: z.optional(z.strictObject({
+    title: z.optional(PluginLocalizedStringV2Schema),
+    placeholder: z.optional(PluginLocalizedStringV2Schema),
+    optionLabels: z.optional(z.record(z.string(), PluginLocalizedStringV2Schema)),
+  })),
   optionsSourceId: z.optional(z.string().check(z.minLength(1))),
   inputType: zMini.optional(InputTypeReferenceV1Schema),
 }).check(z.superRefine((value, ctx) => {
@@ -98,10 +116,10 @@ export type WorkflowInputDefinition = z.infer<typeof WorkflowInputDefinitionSche
  * words ("qa_note" → "Qa note"). Every field, chip and review row names an input through this one rule.
  */
 export function workflowInputTitle(
-  definition: Pick<WorkflowInputDefinition, 'name'>,
-  presentation?: Readonly<{ title?: string }>,
+  definition: Pick<WorkflowInputDefinition, 'name' | 'presentation'>,
+  resolveText: (text: PluginLocalizedStringV2) => string = resolvePluginLocalizedStringV2Text,
 ): string {
-  if (presentation?.title) return presentation.title;
+  if (definition.presentation?.title !== undefined) return resolveText(definition.presentation.title);
   const words = definition.name
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/[_\-.]+/g, ' ')
@@ -113,12 +131,13 @@ export function workflowInputTitle(
 /** Presentation adapter only: Workflow admission, defaults and references stay Workflow-owned. */
 export function workflowInputToFieldHint(
   definition: WorkflowInputDefinition,
-  presentation?: Readonly<{ title?: string; optionLabels?: Readonly<Record<string, string>> }>,
+  resolveText: (text: PluginLocalizedStringV2) => string = resolvePluginLocalizedStringV2Text,
 ): InputFieldHint {
   const hasChoices = definition.enum !== undefined || definition.optionsSourceId !== undefined || definition.inputType !== undefined;
   return {
     path: definition.name,
-    title: workflowInputTitle(definition, presentation),
+    title: workflowInputTitle(definition, resolveText),
+    ...(definition.presentation?.placeholder === undefined ? {} : { placeholder: resolveText(definition.presentation.placeholder) }),
     ...(definition.description === undefined ? {} : { description: definition.description }),
     widget: hasChoices ? definition.multiple || definition.valueType === 'json' && !definition.inputType ? 'multiselect' : 'select'
       : definition.valueType === 'string' ? 'text' : definition.valueType,
@@ -126,13 +145,17 @@ export function workflowInputToFieldHint(
     ...(definition.inputType ? { inputType: definition.inputType } : {}),
     ...(hasChoices ? { requireExplicitSelection: true } : {}),
     ...(definition.enum === undefined ? {} : {
-      options: definition.enum.map((value) => ({ value, label: presentation?.optionLabels?.[value] ?? value })),
+      options: definition.enum.map((value) => {
+        const labels = definition.presentation?.optionLabels;
+        const label = labels && Object.hasOwn(labels, value) ? labels[value] : undefined;
+        return { value, label: label === undefined ? value : resolveText(label) };
+      }),
     }),
     ...(definition.optionsSourceId === undefined ? {} : { optionsSourceId: definition.optionsSourceId }),
   };
 }
 
-export const WorkflowResultContractSchema = ExecutionRunResultContractV1Schema;
+export const WorkflowResultContractSchema = lazyZodSchema(() => ExecutionRunResultContractV1Schema);
 export type WorkflowResultContract = z.infer<typeof WorkflowResultContractSchema>;
 
 /**
@@ -158,8 +181,9 @@ const WORKFLOW_SESSION_AUTHORING_SELECTION_SHAPE = {
   // The catalog entry carries a `.default(null)` for draft hydration. A workflow
   // definition must distinguish omission from an explicit null, so this consumes
   // the underlying selection schema without that default.
-  modelSelection: zMini.optional(zMini.nullable(SessionModelSelectionV1Schema)),
+  modelSelection: zMini.optional(zMini.nullable(zMini.lazy(() => SessionModelSelectionSchema))),
   profileId: zMini.optional(SessionAuthoringSelectionFieldsV1.profileId),
+  approvalProfileId: zMini.optional(SessionAuthoringSelectionFieldsV1.approvalProfileId),
   permissionMode: zMini.optional(SessionAuthoringSelectionFieldsV1.permissionMode),
   acpSessionModeId: zMini.optional(SessionAuthoringSelectionFieldsV1.acpSessionModeId),
   sessionConfigOptionOverrides: zMini.optional(SessionAuthoringSelectionFieldsV1.sessionConfigOptionOverrides),
@@ -188,16 +212,52 @@ export const WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS = Object.freeze(
 export const WorkflowStepExecutionSelectionSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowSessionAuthoringSelectionSchema, {
   /** Incoming runtime intent; arbitration remains at the Session runtime snapshot owner. */
   permissionModeUpdatedAt: z.optional(z.number().check(z.int())),
-  /** Execution-only launch values, composed by the incumbent Session spawn owner. */
-  launchEnvironment: zMini.optional(AgentLaunchEnvironmentV1Schema.check(zMini.refine((environment) => environment.unset.length === 0, {
-    message: 'Workflow Session launches cannot unset inherited environment values',
-  }))),
+  /** Execution-only launch environment in the Session spawn vocabulary, composed by the Session spawn owner. */
+  environmentVariables: zMini.optional(SessionSpawnEnvironmentVariablesV2Schema),
   /** Native Agent continuation; the Happier conversation may still be fresh. */
   providerSessionResume: zMini.optional(AgentSessionProviderResumeV1Schema),
   conversation: zMini.optional(WorkflowConversationSelectionSchema),
   workspace: zMini.optional(WorkflowWorkspaceSelectionSchema),
+  // New Session choices reuse the Session spawn selection's own fields and schemas,
+  // so the New Session chips write exactly these keys (WORKFLOW_SESSION_LAUNCH_FIELD_IDS).
+  ...z.pick(SessionSpawnNewSelectionV2BaseSchema, { title: true, organizationPlacement: true, primaryTeamId: true,
+    memoryEnabled: true, secretReferenceOverlay: true, teamCredentialBindings: true, projectContext: true,
+  } as const satisfies Record<WorkflowSessionLaunchFieldId, true>).shape,
 })));
 export type WorkflowStepExecutionSelection = z.infer<typeof WorkflowStepExecutionSelectionSchema>;
+
+/**
+ * New Session choices a workflow default or step carries in the Session spawn vocabulary.
+ * `secretReferenceOverlay` is a launch choice every new Agent process honours; the rest shape
+ * the Session record itself. Machine placement stays with the Run target (steps run on the
+ * Run's Machine), so `placementOrigin` and managed-target placement are not step choices.
+ */
+export const WORKFLOW_SESSION_LAUNCH_FIELD_IDS = Object.freeze([
+  'title', 'organizationPlacement', 'primaryTeamId', 'memoryEnabled', 'secretReferenceOverlay', 'teamCredentialBindings', 'projectContext',
+] as const satisfies readonly (keyof SessionSpawnNewSelectionV2)[]);
+export type WorkflowSessionLaunchFieldId = (typeof WORKFLOW_SESSION_LAUNCH_FIELD_IDS)[number];
+
+/** Selection fields only an Agent step consumes; other leaves never launch an Agent. */
+export const WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS = Object.freeze([
+  'environmentVariables', 'providerSessionResume', ...WORKFLOW_SESSION_LAUNCH_FIELD_IDS,
+] as const satisfies readonly (keyof WorkflowStepExecutionSelection)[]);
+
+/**
+ * Choices a background (detached) run cannot honour because it has no Session, terminal or
+ * native Session continuation. The one owner for admission refusal and the editor's reason.
+ */
+export const WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS = Object.freeze([
+  'environmentVariables', 'providerSessionResume', 'transcriptStorage', 'terminal',
+  'windowsRemoteSessionLaunchMode', 'windowsRemoteSessionConsole', 'windowsTerminalWindowName',
+  ...WORKFLOW_SESSION_LAUNCH_FIELD_IDS.filter(field => field !== 'secretReferenceOverlay' && field !== 'projectContext'),
+] as const satisfies readonly (keyof WorkflowStepExecutionSelection)[]);
+
+/** Whether a resolved leaf selection carries a choice its execution target cannot honour. */
+export function findWorkflowUnsupportedSelectionFieldV1(selection: Readonly<Record<string, unknown>>,
+  executionTarget: WorkflowLeafExecutionTargetV1): keyof WorkflowStepExecutionSelection | null {
+  if (executionTarget.kind !== 'detached_run') return null;
+  return WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS.find(field => selection[field] !== undefined) ?? null;
+}
 
 function projectStoredCapabilitySelection(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
@@ -229,34 +289,62 @@ export const WorkflowParticipantBindingV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('item'), field: z.literal('value'), path: z.optional(WorkflowResultPathSchema),
     roster: z.optional(WorkflowInputNameSchema) }),
 ]));
+/**
+ * The value an engine-choice input or item supplies (an option key, a Role or an Agent with its
+ * model and effort). Authored selections never carry it: `resolveWorkflowStepSelectionV1` projects
+ * a bound value once onto the flat `agentTarget` / `modelSelection` / `reasoning_effort` fields.
+ */
 export const WorkflowLiteralEngineSelectionV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ role: z.string().check(z.minLength(1)) }),
   z.strictObject({ agentTarget: AgentExecutionTargetV1Schema,
-    modelSelection: zMini.optional(zMini.nullable(SessionModelSelectionV1Schema)), effort: z.optional(z.string().check(z.minLength(1))) }),
+    modelSelection: zMini.optional(zMini.nullable(SessionModelSelectionSchema)), effort: z.optional(z.string().check(z.minLength(1))) }),
 ]));
-export const WorkflowEngineSelectionV1Schema = lazyZodSchema(() => z.union([
-  WorkflowLiteralEngineSelectionV1Schema, WorkflowSelectionBindingV1Schema,
-]));
-export type WorkflowEngineSelectionV1 = z.infer<typeof WorkflowEngineSelectionV1Schema>;
+export type WorkflowLiteralEngineSelectionV1 = z.infer<typeof WorkflowLiteralEngineSelectionV1Schema>;
 export const WorkflowStepSelectionV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowStepExecutionSelectionSchema, {
-  engine: z.optional(WorkflowEngineSelectionV1Schema),
+  /** The Role that runs the step, as the New Session role chip writes it. */
+  roleId: SessionSpawnNewSelectionV2BaseSchema.shape.roleId,
+  /** An engine choice supplied by an immutable input or the current item. */
+  engine: z.optional(WorkflowSelectionBindingV1Schema),
   participant: z.optional(WorkflowParticipantBindingV1Schema),
   executionTarget: z.optional(WorkflowLeafExecutionTargetV1Schema),
 })).check(z.superRefine((selection, context) => {
-  if (selection.participant !== undefined && (selection.engine !== undefined || selection.conversation !== undefined
+  if (selection.participant !== undefined && (selection.engine !== undefined || selection.roleId !== undefined || selection.conversation !== undefined
     || selection.agentTarget !== undefined || selection.modelSelection !== undefined || selection.executionTarget?.kind === 'detached_run')) {
     context.addIssue({ code: 'custom', path: ['participant'], message: 'A participant owns its Session and launch selection' });
   }
-  if (selection.engine === undefined) return;
+  if (selection.engine !== undefined && selection.roleId !== undefined) {
+    context.addIssue({ code: 'custom', path: ['roleId'], message: 'Choose a Role or an engine binding, not both' });
+  }
+  if (selection.engine === undefined && selection.roleId === undefined) return;
   for (const field of ['agentTarget', 'modelSelection'] as const) {
-    if (selection[field] !== undefined) context.addIssue({ code: 'custom', path: [field], message: 'An engine arm cannot also set a flat engine field' });
+    if (selection[field] !== undefined) context.addIssue({ code: 'custom', path: [field], message: 'A Role or engine binding chooses the Agent and model' });
   }
   if (selection.sessionConfigOptionOverrides?.overrides.reasoning_effort !== undefined) {
-    context.addIssue({ code: 'custom', path: ['sessionConfigOptionOverrides', 'overrides', 'reasoning_effort'], message: 'Engine effort belongs to the engine arm' });
+    context.addIssue({ code: 'custom', path: ['sessionConfigOptionOverrides', 'overrides', 'reasoning_effort'], message: 'A Role or engine binding chooses the effort' });
   }
 })));
 export type WorkflowStepSelectionV1 = z.infer<typeof WorkflowStepSelectionV1Schema>;
-defineStoredReadProjection(WorkflowStepSelectionV1Schema, () => (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(projectStoredCapabilitySelection), createStoredReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowStepSelectionV1Schema)))));
+/** Retained pre-flat Runs keep their admitted engine choice at the stored-read boundary. */
+function projectStoredStepSelection(raw: unknown): unknown {
+  const projected = projectStoredCapabilitySelection(raw);
+  if (!projected || typeof projected !== 'object' || Array.isArray(projected)) return projected;
+  const record = projected as Record<string, unknown>;
+  const literal = WorkflowLiteralEngineSelectionV1Schema.safeParse(record.engine);
+  if (!literal.success) return projected;
+  const { engine: _engine, ...selection } = record;
+  if ('role' in literal.data) return { ...selection, roleId: literal.data.role };
+  const config = WorkflowStepExecutionSelectionSchema.shape.sessionConfigOptionOverrides.safeParse(selection.sessionConfigOptionOverrides);
+  if (!config.success) return projected;
+  return { ...selection, agentTarget: literal.data.agentTarget,
+    ...(literal.data.modelSelection !== undefined ? { modelSelection: literal.data.modelSelection } : {}),
+    ...(literal.data.effort !== undefined ? { sessionConfigOptionOverrides: {
+      v: 1, updatedAt: config.data?.updatedAt ?? 0,
+      overrides: { ...config.data?.overrides, reasoning_effort: { value: literal.data.effort, updatedAt: 0 } },
+    } } : {}),
+  };
+}
+
+defineStoredReadProjection(WorkflowStepSelectionV1Schema, () => (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(projectStoredStepSelection), createStoredReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowStepSelectionV1Schema)))));
 
 /** An authored block title; blank input restores the derived presentation label. */
 export const WorkflowBlockNameV1Schema = lazyZodSchema(() => z.optional(z.pipe(z.string().check(z.trim()), z.transform((name) => name || undefined))));
@@ -269,6 +357,22 @@ function omitEmptyWorkflowBlockName<T extends { name?: string }>(block: T): T {
 /** Relative to the immediately preceding block in the same ordered list. Omission means success. */
 export const WorkflowRunWhenV1Schema = lazyZodSchema(() => z.enum(['success', 'failure', 'always']));
 export type WorkflowRunWhenV1 = z.infer<typeof WorkflowRunWhenV1Schema>;
+
+export type WorkflowOnFailureV1 = Readonly<{
+  then: 'stop' | 'continue';
+  steps?: readonly WorkflowBlock[];
+}>;
+
+const workflowOnFailureFields = <T extends z.ZodMiniType>(block: T) => ({
+  onFailure: z.optional(z.strictObject({
+    then: z.enum(['stop', 'continue']),
+    steps: z.optional(z.array(block)),
+  })),
+});
+
+function canonicalFailureFields(): { onFailure: z.ZodMiniOptional<z.ZodMiniType<WorkflowOnFailureV1>> } {
+  return workflowOnFailureFields(z.lazy((): z.ZodMiniType<WorkflowBlock> => WorkflowBlockSchema));
+}
 
 export const WorkflowStepSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('step'),
@@ -286,6 +390,8 @@ export const WorkflowStepSchema = lazyZodSchema(() => z.strictObject({
   pauseForReview: z.optional(z.boolean()),
   onlyWhen: zMini.optional(WorkflowConditionSchema),
   runWhen: z.optional(WorkflowRunWhenV1Schema),
+  ...canonicalFailureFields(),
+  retry: z.optional(WorkflowRetryV1Schema),
 }).check(z.refine((step) => step.inputMode === 'none' || step.document.text.length > 0, {
   path: ['document', 'text'], message: 'An Agent step needs a prompt or explicit inputless creation',
 }), z.overwrite(omitEmptyWorkflowBlockName)));
@@ -301,19 +407,28 @@ export type WorkflowActionValueReferenceV1 = z.infer<typeof WorkflowActionValueR
 export const WorkflowActionFieldBindingV1Schema = lazyZodSchema(() => z.union([
   WorkflowActionValueReferenceV1Schema,
   z.strictObject({ kind: z.literal('list'), items: z.array(WorkflowActionValueReferenceV1Schema) }),
+  z.strictObject({ kind: z.literal('object'), fields: z.record(z.string(), WorkflowActionValueReferenceV1Schema) }),
+  /** Workflow values inside the field's text, substituted at run time by the field's declared type. */
+  z.strictObject({ kind: z.literal('text'), document: WorkflowActionTextDocumentV1Schema, input: z.array(WorkflowActionValueReferenceV1Schema) }),
 ]));
 export type WorkflowActionFieldBindingV1 = z.infer<typeof WorkflowActionFieldBindingV1Schema>;
 const workflowLeafFields = { id: WorkflowBlockIdSchema, name: WorkflowBlockNameV1Schema, execution: zMini.optional(WorkflowStepSelectionV1Schema), onlyWhen: zMini.optional(WorkflowConditionSchema), runWhen: zMini.optional(WorkflowRunWhenV1Schema) };
-function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, { kind: string }> }>, context: z.core.$RefinementCtx) {
+function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1> }>, context: z.core.$RefinementCtx) {
   for (const [field, binding] of Object.entries(value.input)) {
-    if (isWorkflowActionLiteralFieldV1(value.actionId, field) && binding.kind !== 'literal') {
-      context.addIssue({ code: 'custom', path: ['input', field], message: 'Command text must be literal; bind dynamic values through env' });
+    if (!isWorkflowActionLiteralFieldV1(value.actionId, field)) continue;
+    const literal = binding.kind === 'literal'
+      || field === 'argv' && binding.kind === 'list' && binding.items.every(item => item.kind === 'literal');
+    if (!literal) {
+      context.addIssue({ code: 'custom', path: ['input', field], message: 'Command text and argv elements must be literal' });
     }
   }
 }
 export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('action'),
-  actionId: z.string().check(z.minLength(1), z.refine((id) => !id.startsWith('workflow.run.'), 'Workflow composition uses a Workflow leaf')),
+  ...canonicalFailureFields(),
+  retry: z.optional(WorkflowRetryV1Schema),
+  actionId: z.string().check(z.minLength(1), z.refine((id) => !id.startsWith('workflow.run.')
+    || isWorkflowRunSummaryActionIdV1(id), 'Workflow composition uses a Workflow leaf')),
   input: z._default(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema), {}),
   timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   pauseForReview: z.optional(z.boolean()),
@@ -321,14 +436,39 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
 export type WorkflowActionLeafV1 = z.infer<typeof WorkflowActionLeafV1Schema>;
 export const WorkflowNestedLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('workflow'), workflowRef: WorkflowDefinitionRefV1StringSchema,
+  ...canonicalFailureFields(),
   input: z._default(z.record(WorkflowInputNameSchema, WorkflowValueReferenceSchema), {}),
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));
 export type WorkflowNestedLeafV1 = z.infer<typeof WorkflowNestedLeafV1Schema>;
+const workflowWaitFields = () => ({
+  waitKind: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  choices: z.optional(z.array(z.extend(InteractionTransientChoiceV1Schema, { requireNote: z.optional(z.boolean()) }))
+    .check(z.minLength(1), z.refine(choices => new Set(choices.map(choice => choice.id)).size === choices.length, 'Wait choice ids must be unique'))),
+  links: z.optional(z.array(z.strictObject({
+    label: z.string().check(z.trim(), z.minLength(1)),
+    intent: asProtocolZod(PluginUiOpenResourceIntentV1Schema),
+  }))),
+});
+export const WorkflowWaitMetadataV1Schema = lazyZodSchema(() => z.strictObject(workflowWaitFields()));
+export type WorkflowWaitMetadataV1 = z.infer<typeof WorkflowWaitMetadataV1Schema>;
 export const WorkflowWaitLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('wait'), document: WorkflowStepComposerDocumentSchema,
+  ...canonicalFailureFields(),
+  ...workflowWaitFields(),
+  /** Facts shown for this human decision, captured before entering the hold. */
+  input: z.optional(z.array(WorkflowValueReferenceSchema)),
   result: zMini.optional(WorkflowResultContractSchema),
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));
 export type WorkflowWaitLeafV1 = z.infer<typeof WorkflowWaitLeafV1Schema>;
+
+export function projectWorkflowWaitMetadataV1({ waitKind, choices, links }: WorkflowWaitLeafV1): WorkflowWaitMetadataV1 | undefined {
+  if (waitKind === undefined && choices === undefined && links === undefined) return undefined;
+  return {
+    ...(waitKind === undefined ? {} : { waitKind }),
+    ...(choices === undefined ? {} : { choices }),
+    ...(links === undefined ? {} : { links }),
+  };
+}
 export const WorkflowLeafV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [WorkflowAgentLeafV1Schema, WorkflowActionLeafV1Schema, WorkflowNestedLeafV1Schema, WorkflowWaitLeafV1Schema]));
 export type WorkflowLeafV1 = z.infer<typeof WorkflowLeafV1Schema>;
 function refineWorkflowEvaluatorRunWhen(value: Readonly<{ runWhen?: WorkflowRunWhenV1 }>, context: z.core.$RefinementCtx) {
@@ -377,6 +517,15 @@ export type WorkflowRepetition =
 export type WorkflowBlock =
   | WorkflowLeafV1
   | Readonly<{
+    kind: 'group';
+    id: string;
+    name?: string;
+    body: readonly WorkflowBlock[];
+    always?: readonly WorkflowBlock[];
+    onlyWhen?: WorkflowCondition;
+    runWhen?: never;
+  }>
+  | Readonly<{
     kind: 'parallel';
     id: string;
     name?: string;
@@ -413,22 +562,20 @@ export const WorkflowEvaluateRepetitionFieldsSchema = lazyZodSchema(() => z.stri
 
 function createWorkflowRepetitionSchema(evaluator: z.ZodMiniType) {
   return z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('count'), count: WorkflowValueReferenceSchema }),
-  z.strictObject({
-    kind: z.literal('items'),
-    items: WorkflowValueReferenceSchema,
-    execution: z.enum(WORKFLOW_ITEM_EXECUTION_MODES),
-    failurePolicy: z.enum(WORKFLOW_FAILURE_POLICIES),
-    maxConcurrent: z.optional(z.number().check(z.int(), z.positive(), z.int())),
-  }),
-  z.strictObject({
-    kind: z.literal('until'),
-    maxIterations: WorkflowMaxIterationsV1Schema,
-    stopWhen: WorkflowConditionSchema,
-  }),
-  lazyZodSchema(() => z.extend(WorkflowEvaluateRepetitionFieldsSchema, {
-    evaluator,
-  })),
+    z.strictObject({ kind: z.literal('count'), count: WorkflowValueReferenceSchema }),
+    z.strictObject({
+      kind: z.literal('items'),
+      items: WorkflowValueReferenceSchema,
+      execution: z.enum(WORKFLOW_ITEM_EXECUTION_MODES),
+      failurePolicy: z.enum(WORKFLOW_FAILURE_POLICIES),
+      maxConcurrent: z.optional(z.number().check(z.int(), z.positive(), z.int())),
+    }),
+    z.strictObject({
+      kind: z.literal('until'),
+      maxIterations: WorkflowMaxIterationsV1Schema,
+      stopWhen: WorkflowConditionSchema,
+    }),
+    lazyZodSchema(() => z.extend(WorkflowEvaluateRepetitionFieldsSchema, { evaluator })),
   ]);
 }
 export const WorkflowRepetitionSchema = createWorkflowRepetitionSchema(WorkflowEvaluatorLeafV1Schema) as z.ZodMiniType<WorkflowRepetition>;
@@ -448,6 +595,9 @@ export type WorkflowInsertBlockV1 =
   })
   | (Omit<Extract<WorkflowBlock, { kind: 'if' }>, 'id' | 'then' | 'otherwise'> & {
     id?: string; then: readonly WorkflowInsertBlockV1[]; otherwise: readonly WorkflowInsertBlockV1[];
+  })
+  | (Omit<Extract<WorkflowBlock, { kind: 'group' }>, 'id' | 'body' | 'always'> & {
+    id?: string; body: readonly WorkflowInsertBlockV1[]; always?: readonly WorkflowInsertBlockV1[];
   });
 
 // Canonical non-recursive fields, also used by insertion's optional-id dialect.
@@ -472,6 +622,11 @@ export const WorkflowIfBlockFieldsSchema = lazyZodSchema(() => z.strictObject({
   when: WorkflowConditionSchema,
   runWhen: z.optional(WorkflowRunWhenV1Schema),
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));
+const WorkflowGroupFieldsSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('group'), id: WorkflowBlockIdSchema,
+  name: WorkflowBlockNameV1Schema,
+  onlyWhen: zMini.optional(WorkflowConditionSchema),
+}).check(z.overwrite(omitEmptyWorkflowBlockName)));
 
 const WorkflowParallelBranchFieldsSchema = lazyZodSchema(() => z.strictObject({ id: WorkflowBlockIdSchema, name: WorkflowBlockNameV1Schema }));
 function isBlockRecord(value: unknown): value is Record<string, unknown> {
@@ -479,20 +634,62 @@ function isBlockRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Visits only block lists; conditions and JSON retain their own schema owners. */
-function workflowChildLists(value: unknown): { blocks: unknown[]; path: (string | number)[] }[] {
+export function workflowChildLists(value: WorkflowBlock): { blocks: readonly WorkflowBlock[]; path: (string | number)[] }[];
+export function workflowChildLists(value: unknown, includeEvaluator: boolean): { blocks: unknown[]; path: (string | number)[] }[];
+export function workflowChildLists(value: unknown, includeEvaluator = false): { blocks: readonly unknown[]; path: (string | number)[] }[] {
   if (!isBlockRecord(value)) return [];
   if (value.kind === 'parallel' && Array.isArray(value.branches)) {
     return value.branches.flatMap((branch, index) => isBlockRecord(branch) && Array.isArray(branch.blocks)
       ? [{ blocks: branch.blocks, path: ['branches', index, 'blocks'] }] : []);
   }
-  const keys = value.kind === 'loop' ? ['body'] : value.kind === 'if' ? ['then', 'otherwise'] : [];
-  return keys.flatMap((key) => Array.isArray(value[key]) ? [{ blocks: value[key], path: [key] }] : []);
+  const keys = value.kind === 'loop' ? ['body'] : value.kind === 'if' ? ['then', 'otherwise']
+    : value.kind === 'group' ? ['body', 'always'] : [];
+  const lists = keys.flatMap((key) => Array.isArray(value[key]) ? [{ blocks: value[key], path: [key] }] : []);
+  if (includeEvaluator && value.kind === 'loop' && isBlockRecord(value.repetition) && value.repetition.kind === 'evaluate') {
+    for (const list of workflowChildLists(value.repetition.evaluator, false)) {
+      lists.push({ blocks: list.blocks, path: ['repetition', 'evaluator', ...list.path.map(String)] });
+    }
+  }
+  if (isBlockRecord(value.onFailure) && Array.isArray(value.onFailure.steps)) {
+    return [...lists, { blocks: value.onFailure.steps, path: ['onFailure', 'steps'] }];
+  }
+  return lists;
+}
+
+/** Authored depth-first order, including evaluators; stored projections need no full block admission. */
+export function walkWorkflowBlocks(blocks: readonly WorkflowBlock[], order?: 'execution'): readonly WorkflowBlock[];
+export function walkWorkflowBlocks(blocks: readonly unknown[], order?: 'execution'): readonly unknown[];
+export function walkWorkflowBlocks(blocks: readonly unknown[], order?: 'execution'): readonly unknown[] {
+  const collected: unknown[] = [];
+  const pending = [...blocks].reverse();
+  while (pending.length > 0) {
+    const block = pending.pop();
+    collected.push(block);
+    const repetition = isBlockRecord(block) && block.kind === 'loop' && isBlockRecord(block.repetition)
+      && block.repetition.kind === 'evaluate' ? block.repetition : undefined;
+    if (repetition && order === 'execution') pending.push(repetition.evaluator);
+    const lists = workflowChildLists(block, false);
+    for (let listIndex = lists.length - 1; listIndex >= 0; listIndex -= 1) {
+      const list = lists[listIndex]!.blocks;
+      for (let index = list.length - 1; index >= 0; index -= 1) pending.push(list[index]);
+    }
+    if (repetition && order !== 'execution') pending.push(repetition.evaluator);
+  }
+  return collected;
 }
 
 function workflowFieldsWithOptionalId<T extends z.core.$ZodShape>(schema: z.ZodMiniObject<T>) {
   // Rebuild the same strict field shape before changing id: Zod's partial()
   // rejects object overwrite checks. The variant retains the canonical fields.
   return z.extend(z.strictObject(schema.shape), { id: zMini.optional(WorkflowBlockIdSchema) });
+}
+
+function replaceWorkflowChildFields<T extends z.ZodMiniObject, Fields extends z.core.$ZodShape>(schema: T, fields: Fields) {
+  // The field refinements inspect the unchanged leaf data. Preserve them while
+  // replacing recursive children with the structural walk's own elements.
+  const shape = { ...schema.shape, ...fields };
+  return z.core.clone(schema, { ...schema._zod.def, shape }) as unknown as
+    z.ZodMiniObject<Omit<T['shape'], keyof Fields> & Fields>;
 }
 
 /** One structural engine for canonical parsing, ingress and normalization. */
@@ -506,14 +703,23 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
   const parallel = optionalIds ? workflowFieldsWithOptionalId(WorkflowParallelBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowParallelBlockFieldsSchema;
   // A lane's blank name is omitted, exactly as a block's (one canonical spelling).
   const branch = (optionalIds ? lazyZodSchema(() => z.partial(WorkflowParallelBranchFieldsSchema, { id: true })) : WorkflowParallelBranchFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName));
-  const loop = optionalIds ? z.extend(workflowFieldsWithOptionalId(WorkflowLoopBlockFieldsSchema), {
-    repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [step, action]).check(z.superRefine(refineWorkflowEvaluatorRunWhen))),
-  }).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowLoopBlockFieldsSchema;
+  const loop = optionalIds ? workflowFieldsWithOptionalId(WorkflowLoopBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowLoopBlockFieldsSchema;
   const conditional = optionalIds ? workflowFieldsWithOptionalId(WorkflowIfBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowIfBlockFieldsSchema;
-  const canonicalShallow = z.discriminatedUnion('kind', [step, action, workflow, wait,
+  const group = optionalIds ? workflowFieldsWithOptionalId(WorkflowGroupFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowGroupFieldsSchema;
+  const shallowFailure = workflowOnFailureFields(z.unknown());
+  const shallowStep = replaceWorkflowChildFields(step, shallowFailure);
+  const shallowAction = replaceWorkflowChildFields(action, shallowFailure);
+  const canonicalShallow = z.discriminatedUnion('kind', [
+    shallowStep,
+    shallowAction,
+    replaceWorkflowChildFields(workflow, shallowFailure),
+    replaceWorkflowChildFields(wait, shallowFailure),
     z.extend(parallel, { branches: z.array(z.extend(branch, { blocks: z.array(z.unknown()).check(z.minLength(1)) })).check(z.minLength(1)) }),
-    z.extend(loop, { body: z.array(z.unknown()).check(z.minLength(1)) }),
+    replaceWorkflowChildFields(loop, { body: z.array(z.unknown()).check(z.minLength(1)),
+      repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [shallowStep, shallowAction])
+        .check(z.superRefine(refineWorkflowEvaluatorRunWhen))) }),
     z.extend(conditional, { then: z.array(z.unknown()).check(z.minLength(1)), otherwise: z._default(z.array(z.unknown()), []) }),
+    z.safeExtend(group, { body: z.array(z.unknown()).check(z.minLength(1)), always: z.optional(z.array(z.unknown())) }),
   ]);
   const shallow = dialect === 'stored' ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   const schema = z.pipe(z.unknown(), z.transform((value, context): T => {
@@ -556,7 +762,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
       }
       // Even a malformed parent reports its malformed descendants, preserving
       // normalization's exact repair paths. Failed output is never returned.
-      const lists = workflowChildLists(parsed.success ? parsed.data : task.value);
+      const lists = workflowChildLists(parsed.success ? parsed.data : task.value, true);
       for (let listIndex = lists.length - 1; listIndex >= 0; listIndex -= 1) {
         const list = lists[listIndex]!;
         for (let index = list.blocks.length - 1; index >= 0; index -= 1) {
@@ -573,12 +779,18 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
   // derived from the same field owners and used only for JSON Schema projection,
   // never as a second runtime parser (the same bridge as internalProtocolZodAdapter).
   const projection = z.lazy(() => {
-    const shapes = [step, action, workflow, wait,
+    const handler = workflowOnFailureFields(schema);
+    const projectedStep = replaceWorkflowChildFields(step, handler);
+    const projectedAction = replaceWorkflowChildFields(action, handler);
+    const shapes = [projectedStep, projectedAction, replaceWorkflowChildFields(workflow, handler), replaceWorkflowChildFields(wait, handler),
       z.extend(parallel, {
         branches: z.array(z.extend(branch, { blocks: z.array(schema).check(z.minLength(1)) })).check(z.minLength(1)),
       }),
-      z.extend(loop, { body: z.array(schema).check(z.minLength(1)) }),
+      replaceWorkflowChildFields(loop, { body: z.array(schema).check(z.minLength(1)),
+        repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [projectedStep, projectedAction])
+          .check(z.superRefine(refineWorkflowEvaluatorRunWhen))) }),
       z.extend(conditional, { then: z.array(schema).check(z.minLength(1)), otherwise: z._default(z.array(schema), []) }),
+      z.safeExtend(group, { body: z.array(schema).check(z.minLength(1)), always: z.optional(z.array(schema)) }),
     ] as const;
     return allowShorthand ? z.union([z.string().check(z.minLength(1)), ...shapes]) : z.discriminatedUnion('kind', shapes);
   });
@@ -593,9 +805,11 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
   return schema;
 }
 
-export const WorkflowBlockSchema = defineStoredReadProjection(createWorkflowBlockSchema<WorkflowBlock>('canonical'),
+// Union construction inspects leaf shapes; keep all block dialects cold until
+// cyclic composer/attachment imports have finished initializing.
+export const WorkflowBlockSchema = defineStoredReadProjection(lazyZodSchema(() => createWorkflowBlockSchema<WorkflowBlock>('canonical')),
   () => createWorkflowBlockSchema<WorkflowBlock>('stored'));
-export const WorkflowInsertBlockV1Schema = createWorkflowBlockSchema<WorkflowInsertBlockV1>('insert');
+export const WorkflowInsertBlockV1Schema = lazyZodSchema(() => createWorkflowBlockSchema<WorkflowInsertBlockV1>('insert'));
 
 export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   version: z.literal(1),
@@ -603,6 +817,8 @@ export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   defaults: z._default(WorkflowStepSelectionV1Schema, {}),
   roles: z.optional(z.array(WorkflowRoleV1Schema)),
   blocks: z.array(WorkflowBlockSchema).check(z.minLength(1)),
+  onRunFailure: z.optional(z.array(WorkflowBlockSchema)),
+  alwaysAtEnd: z.optional(z.array(WorkflowBlockSchema)),
   finalOutput: zMini.optional(WorkflowAuthoredResultReferenceSchema),
 }));
 
@@ -612,8 +828,25 @@ export type WorkflowDefinitionV1 = Readonly<{
   defaults: WorkflowStepSelectionV1;
   roles?: readonly WorkflowRoleV1[];
   blocks: readonly WorkflowBlock[];
+  onRunFailure?: readonly WorkflowBlock[];
+  alwaysAtEnd?: readonly WorkflowBlock[];
   finalOutput?: z.infer<typeof WorkflowAuthoredResultReferenceSchema>;
 }>;
+
+/** Root and group handlers extend the owner's existing invocation slots. */
+export function workflowDefinitionInvocationBlocksV1(definition: Readonly<{
+  blocks: readonly WorkflowBlock[];
+  onRunFailure?: readonly WorkflowBlock[];
+  alwaysAtEnd?: readonly WorkflowBlock[];
+}>): readonly WorkflowBlock[] {
+  return definition.onRunFailure?.length || definition.alwaysAtEnd?.length
+    ? [...definition.blocks, ...definition.onRunFailure ?? [], ...definition.alwaysAtEnd ?? []]
+    : definition.blocks;
+}
+
+export function workflowGroupInvocationBlocksV1(group: Extract<WorkflowBlock, { kind: 'group' }>): readonly WorkflowBlock[] {
+  return group.always?.length ? [...group.body, ...group.always] : group.body;
+}
 
 /**
  * Structural parse only. Semantic validation (ids, references, scopes, provable
@@ -648,9 +881,13 @@ export type WorkflowIngressBlock =
   | (Omit<Extract<WorkflowBlock, { kind: 'if' }>, 'then' | 'otherwise'> & Readonly<{
     then: readonly WorkflowIngressBlock[];
     otherwise: readonly WorkflowIngressBlock[];
+  }>)
+  | (Omit<Extract<WorkflowBlock, { kind: 'group' }>, 'body' | 'always'> & Readonly<{
+    body: readonly WorkflowIngressBlock[];
+    always?: readonly WorkflowIngressBlock[];
   }>);
 
-export const WorkflowIngressBlockSchema = createWorkflowBlockSchema<WorkflowIngressBlock>('ingress');
+export const WorkflowIngressBlockSchema = lazyZodSchema(() => createWorkflowBlockSchema<WorkflowIngressBlock>('ingress'));
 
 export const WorkflowIngressSchema = lazyZodSchema(() => z.strictObject({
   version: z.optional(z.literal(1)),
@@ -659,6 +896,8 @@ export const WorkflowIngressSchema = lazyZodSchema(() => z.strictObject({
   defaults: z.optional(z.nullable(WorkflowStepSelectionV1Schema)),
   roles: z.optional(z.array(WorkflowRoleV1Schema)),
   blocks: z.array(WorkflowIngressBlockSchema).check(z.minLength(1)),
+  onRunFailure: z.optional(z.array(WorkflowIngressBlockSchema)),
+  alwaysAtEnd: z.optional(z.array(WorkflowIngressBlockSchema)),
   finalOutput: zMini.optional(WorkflowAuthoredResultReferenceSchema),
 }));
 export type WorkflowIngressV1 = z.infer<typeof WorkflowIngressSchema>;
@@ -679,39 +918,12 @@ export const WorkflowIngressContextV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type WorkflowIngressContextV1 = z.infer<typeof WorkflowIngressContextV1Schema>;
 
-export const WORKFLOW_VALIDATION_ISSUE_CODES = [
-  'invalid_version',
-  'unknown_field',
-  'invalid_id',
-  'duplicate_id',
-  'missing_reference',
-  'invalid_reference_scope',
-  'invalid_input',
-  'missing_required_input',
-  'invalid_result_contract',
-  'invalid_condition',
-  'invalid_repetition',
-  'invalid_max_concurrent',
-  'unsupported_persisted_attachment',
-  'conversation_workspace_mismatch',
-  'target_unavailable',
-] as const;
-export type WorkflowValidationIssueCode = (typeof WORKFLOW_VALIDATION_ISSUE_CODES)[number];
-
-export const WorkflowValidationIssueV1Schema = lazyZodSchema(() => z.strictObject({
-  code: z.enum(WORKFLOW_VALIDATION_ISSUE_CODES),
-  path: z.string(), message: z.string(), blockId: z.optional(z.string()),
-  severity: z.enum(['error', 'warning']),
-}));
-
-export type WorkflowValidationIssue = Readonly<{
-  code: WorkflowValidationIssueCode;
-  /** JSON-pointer-like location of the exact block or field, e.g. `/blocks/1/input/0`. */
-  path: string;
-  message: string;
-  blockId?: string;
-  severity: 'error' | 'warning';
-}>;
+export {
+  WORKFLOW_VALIDATION_ISSUE_CODES,
+  WorkflowValidationIssueV1Schema,
+  type WorkflowValidationIssue,
+  type WorkflowValidationIssueCode,
+} from './workflowValidationIssueV1.js';
 
 export type WorkflowTargetValidationState = 'not_requested' | 'checked' | 'unavailable';
 

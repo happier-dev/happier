@@ -17,7 +17,6 @@ import { useWhereItsOnNames } from '@/components/capabilities/where/useWhereItsO
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import {
   ExpandableItem,
-  ExpandableItemCaret,
 } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -48,6 +47,7 @@ import type { McpServerRecovery } from './mcpServerRecovery';
 import { useMcpServerUpdate } from './useMcpServerUpdate';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { refreshMcpServerCatalog } from '@/sync/engine/settings/mcpServerCatalogEngine';
+import { useMcpAgentTakes } from '../add/useMcpAddPlaces';
 
 function formatTime(ms: number): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -77,7 +77,8 @@ export function useMcpServerDetail(
   projection: ReturnType<typeof useReachProjection>;
   placeMachines: { machineId: string; name: string; online: boolean | null }[];
   projects: ReturnType<typeof useWhereItsOnNames>['projects'];
-  agentIds: string[];
+  agentIds: readonly string[];
+  agentTakes: ReturnType<typeof useMcpAgentTakes>;
   names: ReturnType<typeof useWhereItsOnNames>['names'];
   onMachines: readonly (McpServerMachineFact & Readonly<{ lastSeenAt: number | null }>)[];
   tests: ReturnType<typeof useMcpServerMachineTests>;
@@ -87,13 +88,14 @@ export function useMcpServerDetail(
   signIn: ReturnType<typeof useMcpServerSignIn>;
   statuses: ReturnType<typeof mcpServerStatus>;
   machineStatuses: ReturnType<typeof mcpServerMachineStatuses>;
-  testOnline: () => void;
+  testMachines: () => void;
 } {
   const router = useRouter();
   const serverId = server.id;
   const reach = useReachRules('mcp_server', serverId);
   const projection = useReachProjection('mcp_server', serverId);
-  const { machines, scope } = useReachMachines();
+  const { machines, scope, placeMachines: machineNames, agentIds } = useReachMachines();
+  const agentTakes = useMcpAgentTakes(machines);
   const tests = useMcpServerMachineTests(serverId, server);
   const updateExecution = useMountedActionExecution(scope);
   const reloadCatalog = React.useCallback(() => scope ? refreshMcpServerCatalog(scope) : Promise.resolve(), [scope]);
@@ -109,14 +111,10 @@ export function useMcpServerDetail(
       })),
     [machines],
   );
-  const agentIds = React.useMemo(
-    () => [...new Set(machines.flatMap((machine) => machine.agentIds))],
-    [machines],
-  );
   const tools = useMcpServerTools(serverId, catalogRevision, agentIds);
   const { names, projects } = useWhereItsOnNames({
     agentIds,
-    machines: placeMachines,
+    machines: machineNames,
     machineId: tools.list?.perAgent.machineId ?? null,
     serverId: scope?.serverId ?? null,
   });
@@ -142,12 +140,14 @@ export function useMcpServerDetail(
       }));
   }, [machines, projection]);
 
-  const signIn = useMcpServerSignIn(server, placeMachines);
+  const signIn = useMcpServerSignIn(server, placeMachines, { authenticationRequired:
+    Object.values(tests.results).some(result => result?.ok === false && result.errorCode === 'mcp_sign_in_required'),
+  });
   const startSignIn = signIn.start;
   const runTest = tests.run;
   const { afterRegistryAdd } = useLocalSearchParams<{ afterRegistryAdd?: string }>();
   const administration = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.mcpServers,
-    { enabled: afterRegistryAdd === '1' });
+    { enabled: afterRegistryAdd === '1', rows: 'selected' });
   const registryAddHandled = React.useRef<string | null>(null);
   React.useEffect(() => {
     const targetKey = JSON.stringify([scope?.serverId, scope?.accountId, serverId]);
@@ -167,7 +167,7 @@ export function useMcpServerDetail(
       reconnect: () => void startSignIn(),
       grantAccess: () => void startSignIn({ stepUp: true }),
       addKey: recovery?.addKey,
-      howToFix: recovery?.howToFix ?? ((machineId: string) => router.push(machinePageHref({ door: 'rail', target: { machineId, serverId: scope?.serverId }, page: 'installables' }) as never)),
+      howToFix: recovery?.howToFix ?? ((machineId: string) => router.push(machinePageHref({ door: 'rail', target: { machineId, serverId: scope?.serverId }, tab: { id: 'setup', page: 'tools' } }) as never)),
       tryAgain: (machineId: string) => runTest([machineId]),
     }),
     [recovery, router, runTest, scope?.serverId, startSignIn],
@@ -191,13 +191,8 @@ export function useMcpServerDetail(
     () => mcpServerMachineStatuses(statusInput),
     [statusInput],
   );
-  const testOnline = React.useCallback(
-    () =>
-      runTest(
-        onMachines
-          .filter((machine) => machine.online)
-          .map((machine) => machine.machineId),
-      ),
+  const testMachines = React.useCallback(
+    () => runTest(onMachines.map((machine) => machine.machineId)),
     [onMachines, runTest],
   );
 
@@ -207,6 +202,7 @@ export function useMcpServerDetail(
     placeMachines,
     projects,
     agentIds,
+    agentTakes,
     names,
     onMachines,
     tests,
@@ -216,7 +212,7 @@ export function useMcpServerDetail(
     signIn,
     statuses,
     machineStatuses,
-    testOnline,
+    testMachines,
   };
 }
 
@@ -311,6 +307,17 @@ export function McpServerWhereAndTools(
   props: Readonly<{ detail: McpServerDetail; readOnly?: boolean }>,
 ) {
   const { detail } = props;
+  const places = React.useMemo(
+    () => ({
+      agentIds: detail.agentIds,
+      machines: detail.placeMachines,
+      projects: detail.projects,
+    }),
+    [detail.agentIds, detail.placeMachines, detail.projects],
+  );
+  const onUndo = React.useCallback(async () => {
+    await detail.reach.undoLast();
+  }, [detail.reach.undoLast]);
   return (
     <>
       <WhereItsOnControl
@@ -319,16 +326,12 @@ export function McpServerWhereAndTools(
         presentation="section"
         rules={detail.reach.rules}
         status={detail.reach.status}
+        valueAvailable={detail.reach.valueAvailable}
         projection={detail.reach.status === 'ready' ? detail.projection : null}
-        places={{
-          agentIds: detail.agentIds,
-          machines: detail.placeMachines,
-          projects: detail.projects,
-        }}
+        places={places}
+        agentTakes={detail.agentTakes}
         onChange={detail.reach.change}
-        onUndo={async () => {
-          await detail.reach.undoLast();
-        }}
+        onUndo={onUndo}
       />
       <McpServerToolsSection
         testID="mcp.server.tools"
@@ -337,6 +340,9 @@ export function McpServerWhereAndTools(
         agentNames={detail.names.agentNames}
         installedAgentIds={detail.agentIds}
         onChange={detail.tools.set}
+        loading={detail.tools.loading}
+        settledTokensPerTurn={detail.tools.settledTokensPerTurn}
+        onLoadingChange={detail.tools.setLoading}
         errorCode={detail.tools.errorCode}
         onRetry={detail.tools.reload}
         readOnly={props.readOnly}
@@ -385,7 +391,8 @@ export function McpServerMachinesAndDetails(
       deviceIcon: 'desktop',
       who,
       offline: machine.online === false,
-      status: rowStatus(detail.machineStatuses.get(machine.machineId)),
+      // Offline is said once by the section's offline row; the row keeps its last-known tools and date.
+      status: machine.online === false ? null : rowStatus(detail.machineStatuses.get(machine.machineId)),
       ...(machine.online === null ? { note: t('common.unknown') } : {}),
       ...(machine.online === false && machine.lastSeenAt
         ? {
@@ -427,7 +434,7 @@ export function McpServerMachinesAndDetails(
           label: t('capabilities.mcp.detail.test'),
           icon: 'play',
           busy: running,
-          onPress: detail.testOnline,
+          onPress: detail.testMachines,
         }}
       />
       {hasDetails ? (
@@ -437,11 +444,11 @@ export function McpServerMachinesAndDetails(
             expanded={detailsOpen}
             onExpandedChange={setDetailsOpen}
             showDivider={false}
-            header={({ headerProps, expanded }) => (
+            header={({ headerProps }) => (
               <Item
                 {...(headerProps as Readonly<Record<string, unknown>>)}
                 title={t('capabilities.mcp.detail.detailsTitle')}
-                leftElement={<ExpandableItemCaret expanded={expanded} />}
+                keepChevronWithRightElement
                 rightElement={
                   version ? (
                     <Text
@@ -455,7 +462,6 @@ export function McpServerMachinesAndDetails(
                     </Text>
                   ) : undefined
                 }
-                showChevron={false}
               />
             )}
           >

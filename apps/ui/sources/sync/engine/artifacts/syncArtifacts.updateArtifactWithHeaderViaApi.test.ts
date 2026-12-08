@@ -4,17 +4,21 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import type { ArtifactDataKeyCache } from './syncArtifacts';
 import type { ArtifactUpdateRequest, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, type ArtifactBlobReferenceV1 } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import { type ArtifactBlobReferenceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
-import { signAccountContentKeyBindingV1, verifyAccountContentKeyBindingV1, openEncryptedDataKeyEnvelopeV1,
-  type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol';
+import { signAccountContentKeyBindingV1, verifyAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import {
+  type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { openArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
-import { createWorkBoardV1, buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol';
+import { createWorkBoardV1} from '@happier-dev/protocol/boards/workBoardV1';
+import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 
 
 const fileReference: ArtifactBlobReferenceV1 = { blobId: 'b6a4bb92-8b93-4b18-b8b4-230041388a62',
@@ -40,8 +44,8 @@ describe('updateArtifactWithHeaderViaApi', () => {
       if (path === `/v1/artifacts/${board.id}` && init?.method !== 'POST') return Response.json({ ...current, publicAudience,
         encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         header: encodePlainArtifactStoredContent(current.rawHeader), body: encodePlainArtifactStoredContent({ body: current.body }) });
-      if (path.endsWith('/revisions')) return Response.json({ revisions: [{ bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: JSON.stringify(pinned) }),
-        createdAt: 1, sizeBytes: 1 }], retentionCount: 1 });
+      if (path.endsWith('/revisions/1')) return Response.json({ bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: JSON.stringify(pinned) }),
+        createdAt: 1, sizeBytes: 1 });
       if (init?.method !== 'POST') throw new Error('Unexpected HTTP request');
       const wire = JSON.parse(String(init.body)) as ArtifactUpdateRequest;
       expect(wire.expectedHeaderVersion).toBe(current.headerVersion);
@@ -125,8 +129,8 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const encryption = callerId === 'owner' ? ownerEncryption : editorEncryption;
     const dataKey = new Uint8Array(32).fill(17);
     const codec = new ArtifactEncryption(dataKey);
-    const ownerContentEnvelope = encodeBase64(await ownerEncryption.encryptEncryptionKey(dataKey));
-    const editorContentEnvelope = encodeBase64(await editorEncryption.encryptEncryptionKey(dataKey));
+    const ownerContentEnvelope = encodeBase64(await ownerEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }));
+    const editorContentEnvelope = encodeBase64(await editorEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }));
     const callerContentEnvelope = callerId === 'owner' ? ownerContentEnvelope : editorContentEnvelope;
     const recipients = [ ['owner', ownerSecret], ['editor', editorSecret] ] as const;
     const recipientRows = recipients.map(([recipientAccountId, contentSecret], index) => {
@@ -186,6 +190,62 @@ describe('updateArtifactWithHeaderViaApi', () => {
       dataKey: privateKey })).resolves.toEqual({ savedBy: { kind: 'person', accountId: callerId } });
     const editorPrivateKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(recipientRows[1]!.encryptedProvenanceDataKey!), recipientSecretKeyOrSeed: editorSecret });
     expect(editorPrivateKey).toEqual(privateKey);
+  });
+  it('skips E2EE provenance initialization when savedBy is explicitly null while preserving it for ordinary document writes', async () => {
+    const artifactId = '22222222-2222-4222-8222-222222222222';
+    const ownerSecret = new Uint8Array(32).fill(25);
+    const encryption = await Encryption.createFromContentKeyPair({
+      publicKey: x25519.getPublicKey(ownerSecret),
+      machineKey: ownerSecret,
+    });
+    const dataKey = new Uint8Array(32).fill(26);
+    const codec = new ArtifactEncryption(dataKey);
+    const ownerEnvelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }));
+    const cache: ArtifactDataKeyCache = new Map([[artifactId, { envelope: ownerEnvelope, dataKey }]]);
+    let current: DecryptedArtifact = {
+      id: artifactId,
+      ownerAccountId: 'owner',
+      access: 'owner',
+      title: 'Approval',
+      rawHeader: { title: 'Approval' },
+      header: { title: 'Approval' },
+      body: 'Before',
+      provenance: undefined,
+      headerVersion: 1,
+      bodyVersion: 1,
+      seq: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      storageMode: 'e2ee',
+      isDecrypted: true,
+    };
+    const calls: string[] = [];
+    let lastWrite: ArtifactUpdateRequest | undefined;
+    const request = async (path: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${path}`);
+      if (init?.method !== 'POST') throw new Error(`Unexpected non-POST request when savedBy is null: ${path}`);
+      lastWrite = JSON.parse(String(init.body)) as ArtifactUpdateRequest;
+      return Response.json({ success: true, headerVersion: 2, bodyVersion: 2 });
+    };
+    const { updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    await updateArtifactWithHeaderViaApi({
+      credentials: { token: createAccountTokenForTests('owner') },
+      artifactId,
+      header: { title: 'Approval' },
+      body: 'After',
+      savedBy: null,
+      expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+      encryption,
+      artifactDataKeys: cache,
+      request,
+      getArtifact: () => current,
+      updateArtifact: row => { current = row; },
+    });
+    expect(calls).toEqual([`POST /v1/artifacts/${artifactId}`]);
+    expect(lastWrite?.provenance).toBeUndefined();
+    expect(lastWrite?.provenanceDataEncryptionKey).toBeUndefined();
+    expect(current.headerVersion).toBe(2);
+    expect(current.bodyVersion).toBe(2);
   });
   it.each(['plain', 'e2ee'] as const)('deliberately clears a %s file through the binary-aware route and keeps later text edits on the ordinary route', async (mode) => {
     const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(9)) : null;
@@ -252,7 +312,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const dataKey = mode === 'e2ee' ? ArtifactEncryption.generateDataEncryptionKey() : null;
     const artifactDataKeys: ArtifactDataKeyCache = new Map();
     const artifactId = 'document';
-    if (dataKey && encryption) artifactDataKeys.set(artifactId, { envelope: encodeBase64(await encryption.encryptEncryptionKey(dataKey)), dataKey });
+    if (dataKey && encryption) artifactDataKeys.set(artifactId, { envelope: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })), dataKey });
     const reference: ArtifactBlobReferenceV1 = { blobId: 'b6a4bb92-8b93-4b18-b8b4-230041388a62',
       mime: 'application/zip', sizeBytes: 3, sha256: hashArtifactBinaryContent(new Uint8Array([1, 2, 3])) };
     const current: DecryptedArtifact = { id: artifactId, header: { title: 'File' }, rawHeader: { title: 'File' },

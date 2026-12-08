@@ -51,7 +51,6 @@ vi.mock('react-native', async () => {
             Dimensions: {
                 get: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
             },
-            useWindowDimensions: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
         });
 });
 vi.mock('react-native-unistyles', async () => {
@@ -112,7 +111,7 @@ Object.defineProperty(captured, 'markdownProps', { get: () => {
 function applyTranscriptSettings() {
     getStorage().setState({ settings: { ...settingsDefaults,
         sessionThinkingDisplayMode: 'inline', sessionThinkingInlinePresentation: 'full', sessionThinkingInlineChrome: 'plain',
-        transcriptStreamingSmoothingEnabled: captured.streamingSmoothingEnabled, transcriptStreamingSettleDelayMs: 200,
+        transcriptStreamingSmoothingEnabled: captured.streamingSmoothingEnabled, transcriptHideSuggestedRepliesAfterReply: true, transcriptStreamingSettleDelayMs: 200,
         transcriptStreamingPartialOutputEnabled: captured.streamingPartialEnabled,
         transcriptStreamingMarkdownRenderingEnabled: captured.streamingMarkdownEnabled } });
 }
@@ -162,6 +161,32 @@ describe('MessageView (streaming smoothing)', () => {
         vi.useRealTimers();
         currentTree = null;
         getStorage().setState(previousStore, true);
+    });
+
+    it('advances reveal text without rendering message actions, selection or jump chrome', async () => {
+        const { MessageView } = await import('./MessageView');
+        const { CommittedMessageActions } = await import('./messageActions/CommittedMessageActions');
+        const { MessageSelectionCheckbox } = await import('./messageSelection/MessageSelectionCheckbox');
+        const { TranscriptJumpAttention } = await import('./navigation/TranscriptJumpHighlightOverlay');
+        const interaction = { canSendMessages: true, canApprovePermissions: true };
+        const screen = await renderScreen(<MessageView message={createAgentMessage()} metadata={null} sessionId="s1" interaction={interaction} />);
+        await screen.update(<MessageView message={createAgentMessage({ text: `Hello ${'streamed text '.repeat(8)}` })} metadata={null} sessionId="s1" interaction={interaction} />);
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        const before = String(captured.markdownProps.at(-1)?.markdown);
+        // Observe committed props at the renderer boundary, without mocking any chrome.
+        const readChrome = () => screen.root.findAll(node => node.type === CommittedMessageActions
+            || node.type === MessageSelectionCheckbox || node.type === TranscriptJumpAttention).map(node => node.props);
+        let previous = readChrome();
+        expect(previous.length).toBeGreaterThan(0);
+        let chromeUpdates = 0;
+        for (let frame = 0; frame < 30; frame += 1) {
+            await act(async () => { vi.advanceTimersByTime(16); });
+            const next = readChrome();
+            chromeUpdates += next.filter((props, index) => props !== previous[index]).length;
+            previous = next;
+        }
+        expect(String(captured.markdownProps.at(-1)?.markdown).length).toBeGreaterThan(before.length);
+        expect(chromeUpdates).toBe(0);
     });
 
     it('records streaming Markdown placeholder history only after the same-message render commits', async () => {
@@ -782,6 +807,39 @@ describe('MessageView (streaming smoothing)', () => {
 
         expect(screen.findByTestId('transcript-streaming-plain:m1')).not.toBe(null);
         expect(captured.markdownProps).toHaveLength(0);
+    });
+
+    it('draws a held streaming message from its text leaf, and Copy reads the streamed text', async () => {
+        // The transcript row holds the message through text-only stream deltas (holdsStreamedAgentTextDelta).
+        captured.streamingSmoothingEnabled = false;
+        const { MessageView } = await import('./MessageView');
+        const { CommittedMessageActions } = await import('./messageActions/CommittedMessageActions');
+        const meta = (updatedAtMs: number) => ({ happierStreamSegmentV1: { v: 1, segmentKind: 'assistant',
+            segmentLocalId: 'segment-1', segmentState: 'streaming', startedAtMs: 1_000, updatedAtMs } }) satisfies AgentTextMessage['meta'];
+        const held = createAgentMessage({ localId: 'segment-1', text: 'Hello', meta: meta(1_000) });
+        const source = createTestSessionTranscriptSource({ messages: [held] });
+        applyTranscriptSettings();
+        const screen = await renderSourceScreen(withMotion(<MessageView message={held} metadata={null} sessionId="s1"
+            interaction={{ canSendMessages: true, canApprovePermissions: true }} />), source);
+        currentTree = screen;
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(String(captured.markdownProps.at(-1)?.markdown)).toBe('Hello');
+        await act(async () => {
+            source.update({ messages: [{ ...held, text: 'Hello streamed world', meta: meta(1_050) }],
+                agentState: null, metadata: null, reducerState: null });
+        });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(String(captured.markdownProps.at(-1)?.markdown)).toBe('Hello streamed world');
+        const actions = screen.root.find(node => node.type === CommittedMessageActions);
+        expect(actions.props.readCopyText()).toBe('Hello streamed world');
+        // A structural change (the segment's end) is the row's to redraw: the leaf does not follow it.
+        await act(async () => {
+            source.update({ messages: [{ ...held, text: 'Hello streamed world, done', meta: { happierStreamSegmentV1: {
+                ...meta(1_100).happierStreamSegmentV1, segmentState: 'complete' } } }],
+                agentState: null, metadata: null, reducerState: null });
+        });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(String(captured.markdownProps.at(-1)?.markdown)).toBe('Hello');
     });
 
     it('suppresses the iOS native copy menu for active plain streaming transcript text', async () => {

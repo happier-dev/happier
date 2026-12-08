@@ -16,7 +16,7 @@ describe('retained Automation Session custody', () => {
     const seed = deriveAccountMachineKeyFromRecoverySecret(secret);
     const encryption = credentialType === 'legacy' ? { type: 'legacy' as const, secret }
       : { type: 'dataKey' as const, machineKey: seed, publicKey: deriveBoxPublicKeyFromSeed(seed) };
-    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: new Uint8Array(32).fill(3),
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: new Uint8Array(32).fill(3),
       recipientPublicKey: deriveBoxPublicKeyFromSeed(seed), randomBytes: (length) => new Uint8Array(length).fill(1) }), 'base64');
     network.fetchSession.mockResolvedValue({ id: 'session-old', encryptionMode: 'e2ee', dataEncryptionKey, effectiveAccess: { role: 'owner' } });
     const retainedSession = await resolveAutomationTemplateRetainedSession({ sessionId: 'session-old',

@@ -1,13 +1,31 @@
+import {
+    readHardwareKeyboardShortcutDelivery,
+    subscribeToHardwareKeyboardPresence,
+} from '@/components/sessions/agentInput/subscribeToIosHardwareShiftEnter';
+import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { WorkspaceKeyboardShortcuts } from '@/components/appShell/workspace/useWorkspaceKeyboardShortcuts';
+import { WorkspaceRecentPlacesBridge } from '@/components/appShell/workspace/WorkspaceRecentPlaces';
+import { CommandPalettePluginActionProjectionDemand, useCommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
+import { KeyboardCommandPaletteBridge } from './KeyboardCommandPaletteBridge';
+import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
+import { buildSessionCommands, setSessionCommandPalettePresented, type SessionCommandDemand } from './sessionCommands';
+import type { KeyboardCommandControls } from './buildCommandPaletteCommands';
+export { useCommandPalettePluginActionPresentation, type CommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
+import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import React, { useCallback, useMemo } from 'react';
+import {
+    loadSettingsPagePresentation,
+    readSettingsPagePresentation,
+    subscribeSettingsPagePresentation,
+} from '@/components/settings/catalog/loadSettingsPagePresentation';
 import { useToggleThemeMode } from '@/components/settings/appearance/useApplyThemeSelection';
 import { Platform } from 'react-native';
-import { useGlobalSearchParams, useSegments } from 'expo-router';
+import { useCurrentRouteParamsSelector, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { COMMAND_SURFACE_WEB_PLACEMENT } from '@/modal/components/card/commandSurfaceCard';
-import { UniversalSearchModal, type UniversalSearchModalProps } from '@/components/appShell/search/UniversalSearchModal';
+import type { UniversalSearchModalProps } from '@/components/appShell/search/UniversalSearchModal';
 import {
     UniversalSearchRuntimeProvider,
     resolveUniversalSearchInvocationScope,
@@ -15,15 +33,15 @@ import {
     type UniversalSearchOpenOptions,
     type UniversalSearchScopeSeed,
 } from '@/components/appShell/search/UniversalSearchRuntimeContext';
-import { storage } from '@/sync/domains/state/storage';
-import { useShallow } from 'zustand/react/shallow';
+import { storage, useSetting } from '@/sync/domains/state/storage';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
-import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
-import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
-import { DESKTOP_SETTINGS } from '@/components/settings/desktop/desktopSettings';
+import { PETS_SETTINGS } from '@/components/settings/pets/petsSettings';
 import { requestCodexPetRefresh } from '@/components/settings/pets/petSettingsCommandEvents';
 import {
     SEARCH_DESTINATION_ID,
@@ -33,51 +51,70 @@ import {
 import {
     useAppShellPluginUiProjection,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import {
-    createPluginUiProjectedActionResolver,
-} from '@/sync/domains/plugins/ui/projection';
-import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import {
-    createPluginContributedActionController,
-    type PluginContributedActionController,
-    type PluginContributedActionCurrentSnapshot,
-} from '@/components/plugins/actions/pluginContributedActionController';
-import {
-    usePluginUiClientExecutableRegistrationRevision,
-} from '@/components/plugins/reactNative/clientExecutableContributions';
-import { useSessionMachineControlTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
-import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getChangelogEntries } from '@/changelog';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
 import { useApplyLocalSettings, useApplySettings } from '@/sync/store/settingsWriters';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
-import { buildCommandPaletteCommands, type FileViewCommandControls, type PetCommandControls } from './buildCommandPaletteCommands';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { buildCommandPaletteCommands, selectCommandPaletteRecentSessions, type FileViewCommandControls, type PetCommandControls } from './buildCommandPaletteCommands';
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { useWorkflowAgentAuthoring } from '@/components/workflows/authoring/useWorkflowAgentAuthoring';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
-import { registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
+import { executeCommandPaletteKeyboardCommand, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
+import { useSavedWorkflowCommands } from '@/components/workflows/run/useSavedWorkflowCommands';
+import { hasBoundPluginActionKeyboardShortcut, resolveKeyboardCommands } from '@/keyboard/commands';
 import { KeyboardShortcutProvider, buildKeyboardShortcutLabels, resolveKeyboardPlatform, type KeyboardShortcutHandlers } from '@/keyboard';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { useDesktopAppWindowCommands } from '@/desktop/window/useDesktopAppWindowCommands';
 import { readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
-import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { projectParameterFreeRoute } from '@/track/parameterFreeRouteProjection';
-import { useResolveNewSessionOrdinaryEntryRoute } from '@/components/sessions/new/navigation/newSessionOrdinaryEntryRoute';
+import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import { UNIVERSAL_SEARCH_ROUTE } from '@/components/appShell/search/universalSearchRoutePresentation';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { TERMINAL_JUMP_ROUTE_PARAM } from '@/components/sessions/terminal/jump/terminalJumpTarget';
 import { NextPendingNavigationHost } from '@/components/sessions/pendingNavigation/NextPendingNavigationHost';
 import { t } from '@/text';
-import { usePaneArrangement } from '@/components/appShell/panes/arrangement/usePaneArrangement';
+import { usePaneArrangement, usePaneArrangementAvailable } from '@/components/appShell/panes/arrangement/usePaneArrangement';
 import { readActiveFileViewActionOwner, readShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
+import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, readTranscriptMessageCursorActions } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { focusPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
 import { useAskHappierStarter } from '@/components/sessions/bots/useAskHappierOffer';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
+import { readSessionComposerActionChipOffer, readSessionComposerModelFavorites, requestRegisteredSessionComposerActionChip, subscribeSessionComposerModelFavorites } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { SESSION_MODEL_PICKER_CHIP_KEY } from '@/components/sessions/presentation/useSessionModelPickerEntry';
+import { readFocusedSessionActionTargetSource } from '@/components/sessions/actions/focusedSessionActionTargets';
+import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+
+function readScriptCheckout(sessionId: string | null, requestedScope?: UniversalSearchScopeSeed): WorkspaceAddressV1 | null {
+    const projectScope = !requestedScope ? readShellColumnActionOwner('main')?.searchScope : null;
+    const machine = sessionId ? readMachineControlTargetForSession(sessionId) : null;
+    const session = sessionId ? storage.getState().sessions[sessionId] : null;
+    const scope = requestedScope ?? projectScope ?? (machine && session?.serverId ? {
+        serverId: session.serverId, machineId: machine.machineId, rootPath: machine.basePath,
+    } : null);
+    if (!scope?.serverId || !scope.machineId || !scope.rootPath || ('workspace' in scope && scope.workspace)) return null;
+    if ('accountId' in scope && scope.accountId && scope.accountId !== storage.getState().profileScope?.accountId) return null;
+    const ref = findWorkspaceRefByScope(readProjectWorkspaceRefs(storage.getState()), {
+        serverId: scope.serverId, machineId: scope.machineId, rootPath: scope.rootPath,
+    });
+    if (!ref) return null;
+    const address = workspaceAddressFromRefV2(ref);
+    return address.kind === 'managed' ? null : address;
+}
+
+async function openScripts(workspace: WorkspaceAddressV1, runLastScript = false) {
+    const { openProjectScriptPicker } = await import('@/components/projects/projectSetup/ProjectScriptPicker');
+    openProjectScriptPicker(workspace, runLastScript);
+}
 
 export function readActiveSessionIdFromRoute(
     segments: readonly string[],
@@ -90,162 +127,38 @@ export function readActiveSessionIdFromRoute(
     return sessionId;
 }
 
-/**
- * The root palette has an exact machine only when either the current Session
- * supplies one or the app scope has a single eligible machine. A Session route
- * never falls back to an unrelated app-scoped machine; doing so would turn a
- * contextual Action into a second execution target selector.
- */
-export type CommandPalettePluginActionPresentation = Readonly<{
-    controller: PluginContributedActionController;
-    scope: 'global' | 'session';
-    signal: AbortSignal;
-}>;
-
-export function useCommandPalettePluginActionPresentation(activeSessionId: string | null): CommandPalettePluginActionPresentation | undefined {
-    const appShellProjection = useAppShellPluginUiProjection();
-    const currentUiContextReader = useOptionalCurrentUiContextReader();
-    const destinationNavigation = usePluginSurfaceDestinationNavigationBinding();
-    const clientExecutableRegistrationRevision = usePluginUiClientExecutableRegistrationRevision();
-    const sessionMachineTarget = useSessionMachineControlTarget(activeSessionId ?? '');
-    const scope = activeSessionId ? 'session' as const : 'global' as const;
-    const machineId = activeSessionId
-        ? sessionMachineTarget?.machineId ?? null
-        : appShellProjection.machineId;
-    const serverId = activeSessionId
-        ? resolvePreferredServerIdForSessionId(activeSessionId) ?? null
-        : appShellProjection.serverId;
-    const routedBindings = useServerCredentialAccountScopeBindings(serverId ? [serverId] : []);
-    const accountLifetime = serverId
-        ? routedBindings.values().next().value ?? null
-        : captureActiveServerAccountScopeLifetime();
-    const projection = useDaemonMergedProjectionInputs({
-        accountLifetime,
-        machineId,
-        serverId,
-        enabled: machineId !== null,
-        staleMs: 60_000,
-    });
-    const appShellProjectionRef = React.useRef(appShellProjection);
-    appShellProjectionRef.current = appShellProjection;
-    const snapshotRef = React.useRef<PluginContributedActionCurrentSnapshot | null>(null);
-    // This scope follows authority identity, not catalog metadata. The shared
-    // controller re-resolves metadata/availability at open time, while a
-    // target or Account transition retires any live form/action.
-    const actionScope = React.useMemo(() => new AbortController(), [
-        activeSessionId,
-        accountLifetime,
-        machineId,
-        projection.phase,
-        serverId,
-    ]);
-    React.useEffect(() => () => actionScope.abort(), [actionScope]);
-    const snapshot = React.useMemo<PluginContributedActionCurrentSnapshot | null>(() => {
-        const inputs = projection.inputs;
-        const generation = inputs?.pluginProjectionV2?.generation;
-        if (
-            machineId === null
-            || projection.phase !== 'ready'
-            || !inputs
-            || generation === null
-            || generation === undefined
-        ) {
-            return null;
-        }
-        const resolveContributedAction = createPluginUiProjectedActionResolver(inputs.pluginUiProjection?.actionsById);
-        const current: PluginContributedActionCurrentSnapshot = {
-            pluginProjectionById: inputs.pluginProjectionById,
-            pluginUiProjection: inputs.pluginUiProjection,
-            resolveContributedAction,
-            host: {
-                machineId,
-                serverId,
-                ...(activeSessionId ? { sessionId: activeSessionId } : {}),
-                signal: actionScope.signal,
-                accountLifetime,
-                ...(destinationNavigation ? { openSurface: destinationNavigation.openSurface } : {}),
-                ...(currentUiContextReader
-                    ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }
-                    : {}),
-                isCurrent: () => (
-                    snapshotRef.current?.host.signal === actionScope.signal
-                    && actionScope.signal.aborted === false
-                    && accountLifetime?.isCurrent() !== false
-                ),
-                // The app palette consumes an Action only from its selected
-                // app-scope origin. A Session palette already has its exact
-                // Session machine/currentness owner and must not acquire a
-                // second app-scope selection gate.
-                isActionCurrent: (identity: Readonly<{ pluginId: string; localId: string }>) => {
-                    const action = resolveContributedAction(identity);
-                    if (!action || snapshotRef.current?.resolveContributedAction?.(identity) !== action) return false;
-                    if (activeSessionId) return true;
-                    const projectedAction = appShellProjectionRef.current.pluginUiProjection?.actionsById[
-                        buildQualifiedPluginContributionKey(identity)
-                    ];
-                    const origin = readPluginUiContributionOrigin(projectedAction);
-                    const exactRef = origin?.executionOrigin ? getPluginMachineExecutionOriginRef(origin.executionOrigin) : null;
-                    return origin?.machineId === machineId && origin.serverId === serverId
-                        && origin.interactionEnabled === true && origin.phase === 'current'
-                        && exactRef?.pluginId === identity.pluginId && exactRef.machineId === machineId;
-                },
-            },
-        };
-        return current;
-    }, [
-        accountLifetime,
-        actionScope,
-        activeSessionId,
-        currentUiContextReader,
-        destinationNavigation,
-        machineId,
-        projection.inputs,
-        projection.phase,
-        serverId,
-    ]);
-    snapshotRef.current = snapshot;
-    const controller = React.useMemo(() => createPluginContributedActionController({
-        resolveCurrent: () => snapshotRef.current,
-    }), [clientExecutableRegistrationRevision]);
-
-    return React.useMemo(() => (
-        snapshot
-            ? { controller, scope, signal: actionScope.signal }
-            : undefined
-    ), [actionScope.signal, controller, scope, snapshot]);
-}
-
 export function CommandPaletteProvider({ children }: { children: React.ReactNode }) {
-    return <WebCommandPaletteProvider>{children}</WebCommandPaletteProvider>;
+    return <CommandPaletteRuntime>{children}</CommandPaletteRuntime>;
 }
 
-function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) {
+/** The route facts the palette's context reads; a pane's own params (`right=`, `q=`) do not render it. */
+const selectPaletteRouteParams = (params: Readonly<Record<string, string | string[] | undefined>>) => ({
+    id: params.id, sessionId: params.sessionId, serverId: params.serverId,
+});
+
+function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
+    const inputPending = useOptionalWorkspaceNavigation(state => state?.inputPending === true);
+    const keyboardDeliveryAvailable = React.useSyncExternalStore(
+        subscribeToHardwareKeyboardPresence,
+        readHardwareKeyboardShortcutDelivery,
+        readHardwareKeyboardShortcutDelivery,
+    );
     const router = useRouter();
     const { open: openWorkspaceFile } = useWorkspaceFileOpener();
     const { toggle: togglePaneArrangement } = usePaneArrangement();
+    // Registered only where the focused page follows an arrangement, so a phone is never offered the switch.
+    const paneArrangementAvailable = usePaneArrangementAvailable();
     const currentUiContextReader = useOptionalCurrentUiContextReader();
-    const resolveNewSessionOrdinaryEntryRoute = useResolveNewSessionOrdinaryEntryRoute();
+    const openNewSession = useOpenNewSession();
     // Sessions are read when commands are built (`buildCommands`) and followed only while the palette
     // is open (below). This provider is always mounted around the whole app shell: subscribing it to
     // every session update re-created its runtime context on each one and re-rendered every consumer.
-    const {
-        commandPaletteEnabled,
-        keyboardSingleKeyShortcutsEnabled,
-        keyboardShortcutDisabledCommandIdsV1,
-        keyboardShortcutOverridesV1,
-    } = storage(useShallow((state) => ({
-        commandPaletteEnabled: state.settings.commandPaletteEnabled,
-        keyboardSingleKeyShortcutsEnabled: state.settings.keyboardSingleKeyShortcutsEnabled,
-        keyboardShortcutDisabledCommandIdsV1: state.settings.keyboardShortcutDisabledCommandIdsV1,
-        keyboardShortcutOverridesV1: state.settings.keyboardShortcutOverridesV1,
-    })));
+    const keyboardSingleKeyShortcutsEnabled = useSetting('keyboardSingleKeyShortcutsEnabled');
+    const keyboardShortcutDisabledCommandIdsV1 = useSetting('keyboardShortcutDisabledCommandIdsV1');
+    const keyboardShortcutOverridesV1 = useSetting('keyboardShortcutOverridesV1');
     const navigateToSession = useNavigateToSession();
-    const segments = useSegments();
-    const routeParams = useGlobalSearchParams<{
-        id?: string | string[];
-        sessionId?: string | string[];
-        serverId?: string | string[];
-    }>();
+    const segments = useCurrentRouteSegments();
+    const routeParams = useCurrentRouteParamsSelector(selectPaletteRouteParams);
     const activeSessionId = useMemo(
         () => readActiveSessionIdFromRoute(segments, routeParams.id),
         [routeParams.id, segments],
@@ -266,11 +179,33 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             routeSymbolsRef.current = undefined;
         }
     }, [universalSearchRouteActive]);
-    const pluginActionPresentation = useCommandPalettePluginActionPresentation(commandContextSessionId);
+    const [paletteOpen, setPaletteOpen] = React.useState(false);
+    const [savedWorkflowsDemanded, setSavedWorkflowsDemanded] = React.useState(false);
+    React.useEffect(() => {
+        if (!paletteOpen && !universalSearchRouteActive) {
+            setSavedWorkflowsDemanded(false);
+        }
+    }, [paletteOpen, universalSearchRouteActive]);
+    const demandSavedWorkflows = useEventCallback(() => {
+        setSavedWorkflowsDemanded(true);
+    });
+    const keyboardCommandsRef = React.useRef<KeyboardCommandControls | null>(null);
+    // A bound plugin Action shortcut runs through the closed palette's catalog, so it keeps the presentation demanded.
+    const pluginActionShortcutBound = useMemo(() => hasBoundPluginActionKeyboardShortcut(keyboardShortcutOverridesV1 ?? {}),
+        [keyboardShortcutOverridesV1]);
+    const pluginActionPresentation = useCommandPalettePluginActionPresentation(commandContextSessionId,
+        paletteOpen || universalSearchRouteActive, paletteOpen || universalSearchRouteActive || pluginActionShortcutBound);
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
     const voiceEnabled = useFeatureEnabled('voice');
     const petsCompanionEnabled = useFeatureEnabled('pets.companion');
     const { available: workflowsEnabled } = useWorkflowsAvailability();
+    const configuredWorkflowIds = React.useMemo(() => Object.keys(keyboardShortcutOverridesV1 ?? {}).filter(id => id.startsWith('workflow:')),
+        [keyboardShortcutOverridesV1]);
+    const savedWorkflows = useSavedWorkflowCommands(
+        workflowsEnabled && (paletteOpen || universalSearchRouteActive),
+        configuredWorkflowIds,
+        { demanded: savedWorkflowsDemanded },
+    );
     const openWorkflowAgentDraft = useWorkflowAgentAuthoring();
     const { start: startAskHappier } = useAskHappierStarter();
     const openNewWorkflow = useCallback(() => { router.push('/workflows/new' as never); }, [router]);
@@ -284,12 +219,28 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
         [compactAppDestinations],
     );
     const activateCompactAppDestination = useActivateAppDestination();
+    const destinationKeyboardHandlers = useMemo<KeyboardShortcutHandlers>(() => Object.fromEntries(
+        compactAppDestinations.flatMap(destination => destination.availability === 'available' && destination.shortcut?.startsWith('app.destination:')
+            ? [[destination.shortcut, () => activateCompactAppDestination(destination)]] : []),
+    ), [compactAppDestinations, activateCompactAppDestination]);
     const applySettings = useApplySettings();
     const applyLocalSettings = useApplyLocalSettings();
-    const writeSetting = useSettingActionWriter();
     const keyboardPlatform = useMemo(resolveKeyboardPlatform, []);
+    const derivedKeyboardCommands = useMemo(
+        () => resolveKeyboardCommands(keyboardShortcutOverridesV1 ?? {})
+            .filter(({ id }) => id.startsWith('action:') || id.startsWith('session.action:') || (workflowsEnabled && id.startsWith('workflow:'))),
+        [keyboardShortcutOverridesV1, workflowsEnabled],
+    );
     const labelHandlers = useMemo<KeyboardShortcutHandlers>(
         () => ({
+            ...destinationKeyboardHandlers,
+            ...Object.fromEntries(sessionPanelKeyboardCommands.map(command => [command.id, () => undefined])),
+            'sessionList.source.toggle': () => undefined,
+            'permission.open': () => undefined,
+            'composer.attachFile': () => undefined,
+            'mode.cycle': () => undefined,
+            'permission.cycle': () => undefined,
+            ...Object.fromEntries(derivedKeyboardCommands.map(command => [command.id, () => undefined])),
             'shell.column.toggle': () => undefined,
             'panes.main.toggle': () => undefined,
             'panes.side.toggle': () => undefined,
@@ -297,16 +248,18 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             'panes.region.next': () => undefined,
             'panes.region.previous': () => undefined,
             'session.new': () => undefined,
+            'shortcutsHelp.open': () => undefined,
             ...(workflowsEnabled ? { 'workflow.new': () => undefined, 'workflow.createWithAgent': () => undefined } : {}),
             'settings.open': () => undefined,
             'search.textInFiles': () => undefined,
             'search.replaceInFiles': () => undefined,
             'file.blame.toggle': () => undefined,
+            ...Object.fromEntries(Object.values(TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS).map(id => [id, () => undefined])),
             'search.files': () => undefined,
             'search.symbols': () => undefined,
-            ...(commandPaletteEnabled ? { 'commandPalette.open': () => undefined } : {}),
+            'commandPalette.open': () => undefined,
         }),
-        [commandPaletteEnabled, workflowsEnabled],
+        [workflowsEnabled, derivedKeyboardCommands, destinationKeyboardHandlers],
     );
     const shortcutLabels = useMemo(
         () => buildKeyboardShortcutLabels(keyboardPlatform, Platform.OS === 'web' ? 'web' : 'native', {
@@ -327,18 +280,33 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             labelHandlers,
         ],
     );
-    const actionExecutor = useMemo(
-        () => createDefaultActionExecutor({
+    const actionExecutor = useMemo(() => ({
+        execute: createFrontDoorActionExecute(undefined, {
             resolveServerIdForSessionId: (sessionId) => resolvePreferredServerIdForSessionId(sessionId) ?? null,
-            openSession: (sessionId, options) => {
-                router.push(buildScopedSessionRouteHref({
-                    sessionId,
-                    serverId: options?.serverId,
-                }) as any);
-            },
+            openSession: navigateToSession,
         }),
-        [router],
-    );
+    }), [navigateToSession]);
+    const loadThemeCommands = useCallback(async () => {
+        const [{ buildThemeCommands }, { getSyncSingleton }, { readThemeProfileReferenceSelection },
+            { readSystemTheme, resolveThemeRuntimeVisualTheme }] = await Promise.all([
+            import('./themeCommands'), import('@/sync/runtime/getSyncSingleton'),
+            import('@/theme/profiles/themeProfilePersistence'), import('@/theme/profiles/themeProfileRuntime'),
+        ]);
+        const state = storage.getState();
+        return getSyncSingleton().withThemeProfileLibrary(async library => buildThemeCommands({
+            entries: await library.list(), undoHandle: library.lastUndo(),
+            customCssEnabled: state.settings.customThemeCss.enabled,
+            mode: resolveThemeRuntimeVisualTheme(state.localSettings.themePreference, readSystemTheme()),
+            selection: readThemeProfileReferenceSelection(state.localSettings.themeProfileSelection),
+            execute: async (id: ActionId, input) => requireActionSuccess(await actionExecutor.execute(id, input, { surface: 'ui' })),
+            push: path => router.push(path as never),
+        }));
+    }, [actionExecutor, router]);
+    const openDesktopWindow = React.useCallback(async (input: import('@happier-dev/protocol/actions/actionSpecs').DesktopWindowsOpenInput) => {
+        const result = await actionExecutor.execute('desktop.windows.open', input, { surface: 'ui' });
+        return result.ok;
+    }, [actionExecutor]);
+    const desktopWindowCommands = useDesktopAppWindowCommands(openDesktopWindow);
     // One path for the palette row and a user-bound shortcut: the active File page's `file.view.set`.
     const fileViewControls = useMemo<FileViewCommandControls>(() => ({
         readActive: readActiveFileViewActionOwner,
@@ -373,9 +341,11 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             },
             resetPosition: desktop
                 ? () => {
-                    fireAndForget(writeSetting(DESKTOP_SETTINGS.settings.placementMode, 'anchored'), {
-                        tag: 'CommandPaletteProvider.resetDesktopActivityOverlayPosition',
+                    const operation = actionExecutor.execute('settings.invoke', { anchor: PETS_SETTINGS.settings.desktopOverlayResetPosition.anchor }, { surface: 'ui' }).then(() => {});
+                    fireAndForget(operation, {
+                        tag: 'CommandPaletteProvider.resetDesktopPetOverlayPosition',
                     });
+                    return operation;
                 }
                 : undefined,
             refreshCodexPets: () => {
@@ -383,44 +353,82 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                 requestCodexPetRefresh();
             },
         };
-    }, [applyLocalSettings, applySettings, router, writeSetting]);
+    }, [actionExecutor, applyLocalSettings, applySettings, router]);
 
-    const openNewSession = useCallback(() => {
-        const { draftId, draftOrigin } = resolveNewSessionOrdinaryEntryRoute();
-        router.push({ pathname: '/new', params: { draftId, draftOrigin } });
-    }, [resolveNewSessionOrdinaryEntryRoute, router]);
-
+    const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
     const textSearchOpener = React.useRef<(scope?: UniversalSearchScopeSeed, replace?: boolean) => void>(() => undefined);
     const fileSearchOpener = React.useRef<(source: 'files' | 'symbols', scope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols']) => void>(() => undefined);
-    const buildCommands = useCallback((requestedActiveSessionId: string | null = commandContextSessionId, requestedScope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols']) => {
+    const isExactSessionContext = useCallback((requestedActiveSessionId: string | null, requestedScope?: UniversalSearchScopeSeed) => {
+        if (requestedActiveSessionId !== commandContextSessionId) return false;
+        const ambientSession = requestedActiveSessionId
+            ? storage.getState().sessions[requestedActiveSessionId]
+            : null;
+        const accountScope = captureActiveServerAccountScopeLifetime()?.scope;
+        return !requestedScope || !requestedActiveSessionId || (
+            resolveServerProfileScopeIdForIdentifier(ambientSession?.serverId ?? null)
+                === resolveServerProfileScopeIdForIdentifier(requestedScope.serverId)
+            && (requestedScope.accountId === null || accountScope?.accountId === requestedScope.accountId)
+        );
+    }, [commandContextSessionId]);
+    const resolveModelPickerServerId = useCallback((sessionId: string | null, serverId: string | null | undefined) => (
+        serverId ?? (sessionId === commandContextSessionId ? commandContextServerId : null)
+    ), [commandContextServerId, commandContextSessionId]);
+    const subscribeModelFavorites = React.useCallback((sessionId: string | null, serverId: string | null | undefined, listener: () => void) => {
+        const address = normalizeSessionAddress(resolveModelPickerServerId(sessionId, serverId), sessionId);
+        return address ? subscribeSessionComposerModelFavorites(address, listener) : undefined;
+    }, [resolveModelPickerServerId]);
+    const buildCommands = useCallback((requestedActiveSessionId: string | null = commandContextSessionId, requestedScope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols'], keyboardCommandId?: import('@/keyboard/types').KeyboardCommandId) => {
         // The contributed Action presentation is captured for the rendered
         // route's exact Session. An imperative opener may target another Home
         // or Session, so never attach the ambient Session's Actions to that
         // command inventory. The Search provider catalog still supplies
         // exact-target plugin entities for the requested scope.
-        const ambientSession = requestedActiveSessionId
-            ? (storage.getState().sessions as Record<string, { serverId?: string; accountId?: string } | undefined>)[requestedActiveSessionId]
-            : null;
-        const exactSessionContext = requestedScope && requestedActiveSessionId
-            ? resolveServerProfileScopeIdForIdentifier(ambientSession?.serverId ?? null)
-                === resolveServerProfileScopeIdForIdentifier(requestedScope.serverId)
-                && (requestedScope.accountId === null || ambientSession?.accountId === requestedScope.accountId)
-            : requestedActiveSessionId === commandContextSessionId;
+        const exactSessionContext = isExactSessionContext(requestedActiveSessionId, requestedScope);
         const scopedPluginActionPresentation = exactSessionContext
             ? pluginActionPresentation
             : null;
         const askHappierLifetime = captureActiveServerAccountScopeLifetime();
+        const modelPickerServerId = resolveModelPickerServerId(requestedActiveSessionId, requestedScope?.serverId);
+        const modelPickerAddress = normalizeSessionAddress(modelPickerServerId, requestedActiveSessionId);
+        const sessionModelPicker = modelPickerAddress
+            && readSessionComposerActionChipOffer(modelPickerAddress, SESSION_MODEL_PICKER_CHIP_KEY) === 'offered'
+            ? { open: () => { requestRegisteredSessionComposerActionChip(modelPickerAddress, SESSION_MODEL_PICKER_CHIP_KEY); } }
+            : undefined;
+        const sessionModelFavorites = modelPickerAddress ? readSessionComposerModelFavorites(modelPickerAddress) : [];
         const askHappierCurrentContext = readCurrentUiContextActionReader({ surface: 'ui' })?.readCurrentUiContext() ?? null;
+        const focusedSessionTargets = exactSessionContext ? readFocusedSessionActionTargetSource() : null;
+        const sessionActionTargets = focusedSessionTargets ?? [];
+        const listTarget = sessionActionTargets[0];
+        const scriptCheckout = readScriptCheckout(requestedActiveSessionId, requestedScope);
         return buildCommandPaletteCommands({
             sessionsById: storage.getState().sessions,
             isDev: __DEV__ === true,
-            activeSessionId: requestedActiveSessionId,
-            activeSessionServerId: requestedScope?.serverId
+            activeSessionId: focusedSessionTargets !== null ? listTarget?.sessionId ?? null : requestedActiveSessionId,
+            sessionActionTargets,
+            selectedActionTargets: exactSessionContext ? currentUiContextReader?.readSelectedActionTargets?.() : undefined,
+            activeSessionServerId: focusedSessionTargets !== null ? listTarget?.serverId ?? null : requestedScope?.serverId
                 ?? (requestedActiveSessionId === commandContextSessionId ? commandContextServerId : null),
             features: { executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled },
+            savedWorkflowCommands: exactSessionContext && workflowsEnabled ? savedWorkflows.build(requestedActiveSessionId && askHappierLifetime
+                ? { serverId: requestedScope?.serverId ?? commandContextServerId ?? askHappierLifetime.scope.serverId, sessionId: requestedActiveSessionId }
+                : undefined) : [],
+            ...(scriptCheckout ? { projectScripts: {
+                open: () => openScripts(scriptCheckout), runLast: () => openScripts(scriptCheckout, true),
+            } } : {}),
             shortcutLabels,
+            keyboardCommandId,
+            ...(keyboardCommandsRef.current ? { keyboardCommands: keyboardCommandsRef.current } : {}),
+            sessionCommands: exactSessionContext ? buildSessionCommands({ reader: currentUiContextReader, shortcutLabels,
+                navigateToSession,
+                targetCommandIds: !requestedActiveSessionId ? derivedKeyboardCommands.filter(command => command.id.startsWith('session.action:')).map(command => command.id) : [],
+                pickerContext: { sessionId: requestedActiveSessionId, serverId: modelPickerServerId },
+                execute: (actionId, input) => actionExecutor.execute(actionId, input, { surface: 'ui' }) }) : [],
             petControls,
             fileViewControls,
+            focusedMessageActions: readTranscriptMessageCursorActions(),
+            themeCommands: loadThemeCommands,
+            ...(sessionModelPicker ? { sessionModelPicker } : {}),
+            ...(sessionModelFavorites.length > 0 ? { sessionModelFavorites } : {}),
             paneControls: {
                 readColumn: readShellColumnActionOwner,
                 focusRegion: direction => { focusPaneRegion(direction); },
@@ -437,6 +445,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             nav: {
                 push: (path) => router.push(path as any),
                 openNewSession,
+                ...(desktopWindowCommands.available ? { openNewWindow: desktopWindowCommands.open } : {}),
                 openNewWorkflow,
                 openWorkflowAgentAuthoring,
                 openAskHappier: async (context) => {
@@ -451,6 +460,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                     showHomePairingModal('phone');
                 },
                 navigateToSession,
+                openExecutionRunDraft,
             },
             actions: {
                 execute: (actionId, parameters, ctx) => actionExecutor.execute(actionId as any, parameters, ctx),
@@ -459,11 +469,22 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                 await Modal.alertAsync(title, message);
             },
         });
-    }, [commandContextSessionId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, navigateToSession, actionExecutor, fileViewControls, startAskHappier, togglePaneArrangement]);
+    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, resolveModelPickerServerId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
 
     const actionCommandBuilder = React.useRef(buildCommands);
     actionCommandBuilder.current = buildCommands;
-    React.useEffect(() => registerCommandPaletteActionCatalog(() => actionCommandBuilder.current()), []);
+    const prepareSessionCommands = useEventCallback((modalId?: string | null,
+        requestedSessionId: string | null = commandContextSessionId, requestedScope?: UniversalSearchScopeSeed) => setSessionCommandPalettePresented({
+        reader: isExactSessionContext(requestedSessionId, requestedScope) ? currentUiContextReader : null, presented: true, modalId,
+        execute: (actionId, input) => actionExecutor.execute(actionId, input, { surface: 'ui' }),
+    }));
+    const prepareSettingsCommands = useCallback(() => voiceEnabled && !readSettingsPagePresentation()
+        ? loadSettingsPagePresentation() : undefined, [voiceEnabled]);
+    React.useEffect(() => registerCommandPaletteActionCatalog(
+        commandId => actionCommandBuilder.current(undefined, undefined, undefined, commandId), prepareSettingsCommands,
+    ), [prepareSettingsCommands]);
+    const sessionCommandDemandRelease = React.useRef<SessionCommandDemand | null>(null);
+    React.useEffect(() => () => sessionCommandDemandRelease.current?.(), []);
 
     const openUniversalSearchModalRef = React.useRef<Readonly<{
         id: string;
@@ -471,34 +492,79 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
         scope: UniversalSearchScopeSeed;
         symbols?: UniversalSearchOpenOptions['symbols'];
     }> | null>(null);
-    const [paletteOpen, setPaletteOpen] = React.useState(false);
+    const pendingPaletteOpen = React.useRef<object | null>(null);
+    const pendingPaletteFocus = React.useRef<ReturnType<typeof readDocumentFocusReturnTarget>>(null);
+    // Only a pending open holds Escape; an idle palette must not sit above every page's own keys.
+    const [palettePending, setPalettePending] = React.useState(false);
+    React.useEffect(() => () => { pendingPaletteOpen.current = null; }, []);
+    useEscapeLayer({
+        enabled: Platform.OS === 'web' && palettePending,
+        priority: ESCAPE_LAYER_PRIORITIES.commandPalette,
+        allowEditableTarget: true,
+        focusReturnRef: pendingPaletteFocus,
+        onEscape: () => {
+            if (!pendingPaletteOpen.current) return false;
+            pendingPaletteOpen.current = null;
+            setPalettePending(false);
+            return true;
+        },
+    });
+    // The Session facts the open palette's commands read: the listed recent Sessions, and the
+    // requested Session's Home and metadata (its run drafts default to that Session's agent).
+    // Other Session changes (streaming activity, Sessions outside the list) change no command,
+    // so they publish nothing.
+    const openPaletteSessionFacts = React.useRef<readonly unknown[] | null>(null);
+    const readOpenPaletteSessionFacts = (activeSessionId: string | null): readonly unknown[] => {
+        const sessions = storage.getState().sessions as Record<string, (Partial<Pick<Session, 'serverId' | 'metadata' | 'ownerMetadataView'>> & { accountId?: string }) | undefined>;
+        const active = activeSessionId ? sessions[activeSessionId] : undefined;
+        return [active?.serverId ?? null, active?.accountId ?? null, active?.metadata ?? null, active?.ownerMetadataView ?? null,
+            ...selectCommandPaletteRecentSessions(sessions)
+            .flatMap((row) => [row.sessionId, row.serverId, row.title, row.subtitle])];
+    };
     const refreshOpenPaletteCommands = React.useCallback(() => {
         const openModal = openUniversalSearchModalRef.current;
         if (!openModal) return;
+        openPaletteSessionFacts.current = readOpenPaletteSessionFacts(openModal.activeSessionId);
         Modal.update<UniversalSearchModalProps>(openModal.id, {
             commands: buildCommands(openModal.activeSessionId, openModal.scope, openModal.symbols),
             openWorkspaceFile,
         });
     }, [buildCommands, openWorkspaceFile]);
+    // Only an open palette follows Session commands and the addressed composer's favorites.
     React.useEffect(() => {
-        refreshOpenPaletteCommands();
-    }, [refreshOpenPaletteCommands]);
-    // The open palette lists sessions, so it follows them while open, and only while open.
-    React.useEffect(() => {
-        if (!paletteOpen) return;
-        let sessions = storage.getState().sessions;
-        return storage.subscribe((state) => {
-            if (state.sessions === sessions) return;
-            sessions = state.sessions;
+        const openModal = openUniversalSearchModalRef.current;
+        if (!paletteOpen || !openModal) return;
+        const unsubscribeFavorites = subscribeModelFavorites(openModal.activeSessionId, openModal.scope.serverId, refreshOpenPaletteCommands);
+        const unsubscribeContext = currentUiContextReader?.subscribe(refreshOpenPaletteCommands);
+        const unsubscribeSettingsPresentation = subscribeSettingsPagePresentation(refreshOpenPaletteCommands);
+        const unsubscribeSessions = storage.subscribe(() => {
+            const openModal = openUniversalSearchModalRef.current;
+            const previous = openPaletteSessionFacts.current;
+            if (openModal && previous) {
+                const next = readOpenPaletteSessionFacts(openModal.activeSessionId);
+                if (next.length === previous.length && next.every((fact, index) => fact === previous[index])) return;
+            }
             refreshOpenPaletteCommands();
-        });
-    }, [paletteOpen, refreshOpenPaletteCommands]);
+        }, { sessions: true });
+        refreshOpenPaletteCommands();
+        return () => {
+            unsubscribeFavorites?.();
+            unsubscribeContext?.();
+            unsubscribeSettingsPresentation();
+            unsubscribeSessions();
+        };
+    }, [currentUiContextReader, paletteOpen, refreshOpenPaletteCommands, subscribeModelFavorites]);
 
-    const showCommandPalette = useCallback((initialQuery?: string, requestedScope?: UniversalSearchScopeSeed, options?: UniversalSearchOpenOptions) => {
+    // Opening reads the latest route and Account facts when invoked; its identity must not follow them,
+    // because the Search runtime and the shortcut handlers are retained by always-mounted consumers.
+    const showCommandPalette = useEventCallback((initialQuery?: string, requestedScope?: UniversalSearchScopeSeed, options?: UniversalSearchOpenOptions) => {
+        if (inputPending) return;
         const activeAccountScope = captureActiveServerAccountScopeLifetime()?.scope;
         // The presented pane owns file Search, even when focus is in shell chrome.
         // Explicit callers and terminal Jump keep their addressed scope.
         const presentedFile = !requestedScope && !options?.terminals ? readActiveFileViewActionOwner()?.search : undefined;
+        const presentedProject = !requestedScope && !options?.terminals
+            ? readShellColumnActionOwner('main')?.searchScope : undefined;
         const symbols = options?.symbols ?? presentedFile?.symbols;
         // A Jump is about the session it was opened from, which need not be the route's session (a
         // split workspace shows several); its pane scope names that session exactly.
@@ -509,7 +575,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             : null;
         const activeMachineTarget = ambientSessionId ? readMachineControlTargetForSession(ambientSessionId) : null;
         const invocationScope = resolveUniversalSearchInvocationScope({
-            requestedScope: requestedScope ?? presentedFile?.scope,
+            requestedScope: requestedScope ?? presentedFile?.scope ?? presentedProject,
             ambientScope: {
                 accountId: activeAccountScope?.accountId ?? null,
                 serverId: terminalSession?.address?.serverId ?? activeSession?.serverId ?? activeAccountScope?.serverId ?? null,
@@ -522,7 +588,9 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             if (universalSearchRouteActive || universalSearchRouteOpenRequestedRef.current) return;
             universalSearchRouteOpenRequestedRef.current = true;
             routeSymbolsRef.current = symbols;
-            router.push({
+            const pushSearchRoute = (release: SessionCommandDemand) => {
+                sessionCommandDemandRelease.current = release;
+                router.push({
                 pathname: UNIVERSAL_SEARCH_ROUTE,
                 params: {
                     ...(initialQuery ? { q: initialQuery } : {}),
@@ -533,63 +601,135 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                     ...(invocationScope.serverId ? { serverId: invocationScope.serverId } : {}),
                     ...(invocationScope.machineId ? { machineId: invocationScope.machineId } : {}),
                     ...(invocationScope.rootPath ? { rootPath: invocationScope.rootPath } : {}),
+                    ...(invocationScope.workspace ? { workspace: JSON.stringify(invocationScope.workspace) } : {}),
                     ...(options?.terminals ? { [TERMINAL_JUMP_ROUTE_PARAM]: options.terminals.scopeId } : {}),
                 },
-            } as never);
+                } as never);
+            };
+            const demand = prepareSessionCommands(null, invocationScope.sessionId, invocationScope);
+            const settingsCommands = prepareSettingsCommands();
+            if (settingsCommands) {
+                fireAndForget(settingsCommands, { tag: 'CommandPaletteProvider.openNativeSettingsPresentation' });
+            }
+            pushSearchRoute(demand);
             return;
         }
-        if (openUniversalSearchModalRef.current) return;
-        let modalId = '';
-        const clearOpenPalette = () => {
-            if (openUniversalSearchModalRef.current?.id === modalId) {
-                openUniversalSearchModalRef.current = null;
-                setPaletteOpen(false);
+        if (openUniversalSearchModalRef.current || pendingPaletteOpen.current) return;
+        const pending = {};
+        pendingPaletteOpen.current = pending;
+        setPalettePending(true);
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const focusReturnRef = { current: typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document) };
+        pendingPaletteFocus.current = focusReturnRef.current;
+        const releaseSessionCommands = prepareSessionCommands(undefined, invocationScope.sessionId, invocationScope);
+        sessionCommandDemandRelease.current = releaseSessionCommands;
+        const settingsCommands = prepareSettingsCommands();
+        if (settingsCommands) {
+            fireAndForget(settingsCommands, { tag: 'CommandPaletteProvider.openWebSettingsPresentation' });
+        }
+        const opening = (async () => {
+            let UniversalSearchModal: typeof import('@/components/appShell/search/UniversalSearchModal').UniversalSearchModal;
+            try {
+                ({ UniversalSearchModal } = await import('@/components/appShell/search/UniversalSearchModal'));
+            } catch (error) {
+                releaseSessionCommands();
+                if (sessionCommandDemandRelease.current === releaseSessionCommands) sessionCommandDemandRelease.current = null;
+                throw error;
             }
-        };
-        modalId = Modal.show({
-            component: UniversalSearchModal,
-            webPlacement: COMMAND_SURFACE_WEB_PLACEMENT,
-            onRequestClose: clearOpenPalette,
-            onHostUnmount: clearOpenPalette,
-            props: {
-                commands: buildCommands(invocationScope.sessionId, invocationScope, symbols),
-                openWorkspaceFile,
+            if (pendingPaletteOpen.current !== pending || (lifetime && !lifetime.isCurrent())) {
+                releaseSessionCommands();
+                if (sessionCommandDemandRelease.current === releaseSessionCommands) sessionCommandDemandRelease.current = null;
+                return;
+            }
+            let modalId = '';
+            const clearOpenPalette = () => {
+                if (openUniversalSearchModalRef.current?.id === modalId) {
+                    openUniversalSearchModalRef.current = null;
+                    setPaletteOpen(false);
+                    releaseSessionCommands();
+                    if (sessionCommandDemandRelease.current === releaseSessionCommands) sessionCommandDemandRelease.current = null;
+                }
+            };
+            openPaletteSessionFacts.current = readOpenPaletteSessionFacts(invocationScope.sessionId);
+            modalId = Modal.show({
+                component: UniversalSearchModal,
+                focusReturnRef,
+                webPlacement: COMMAND_SURFACE_WEB_PLACEMENT,
+                onRequestClose: clearOpenPalette,
+                onHostUnmount: () => {
+                    clearOpenPalette();
+                    releaseSessionCommands();
+                    if (sessionCommandDemandRelease.current === releaseSessionCommands) sessionCommandDemandRelease.current = null;
+                },
+                props: {
+                    commands: actionCommandBuilder.current(invocationScope.sessionId, invocationScope, symbols),
+                    openWorkspaceFile,
+                    ...(symbols ? { symbols } : {}),
+                    ...(initialQuery ? { initialQuery } : {}),
+                    ...(options?.source ? { initialSource: options.source } : {}),
+                    ...(options?.replace ? { initialReplace: true } : {}),
+                    ...(invocationScope.sessionId ? { activeSessionId: invocationScope.sessionId } : {}),
+                    initialScope: invocationScope,
+                    ...(!options?.source ? { sessionDiscoveryScope: 'allHomes' as const } : {}),
+                    ...(options?.terminals ? { terminalJump: options.terminals } : {}),
+                    onDemandSavedWorkflows: demandSavedWorkflows,
+                },
+            });
+            releaseSessionCommands.setModalId(modalId);
+            openUniversalSearchModalRef.current = {
+                id: modalId,
+                activeSessionId: invocationScope.sessionId,
+                scope: invocationScope,
                 ...(symbols ? { symbols } : {}),
-                ...(initialQuery ? { initialQuery } : {}),
-                ...(options?.source ? { initialSource: options.source } : {}),
-                ...(options?.replace ? { initialReplace: true } : {}),
-                ...(invocationScope.sessionId ? { activeSessionId: invocationScope.sessionId } : {}),
-                initialScope: invocationScope,
-                ...(options?.terminals ? { terminalJump: options.terminals } : {}),
-            },
+            };
+            setPaletteOpen(true);
+        })().finally(() => {
+            if (pendingPaletteOpen.current === pending) {
+                pendingPaletteOpen.current = null;
+                setPalettePending(false);
+            }
         });
-        openUniversalSearchModalRef.current = {
-            id: modalId,
-            activeSessionId: invocationScope.sessionId,
-            scope: invocationScope,
-            ...(symbols ? { symbols } : {}),
-        };
-        setPaletteOpen(true);
-    }, [activeSessionId, buildCommands, openWorkspaceFile, router, universalSearchRouteActive]);
+        fireAndForget(opening, { tag: 'CommandPaletteProvider.open' });
+        return opening;
+    });
 
+    const buildRuntimeCommands = useEventCallback(buildCommands);
+    const subscribeRuntimeModelFavorites = useEventCallback(subscribeModelFavorites);
     const universalSearchRuntime = useMemo<UniversalSearchRuntime>(() => ({
         open: showCommandPalette,
-        buildCommands,
+        buildCommands: buildRuntimeCommands,
+        subscribeModelFavorites: subscribeRuntimeModelFavorites,
         get routeSymbols() { return routeSymbolsRef.current; },
-    }), [buildCommands, showCommandPalette]);
+        releaseSessionCommands: () => { sessionCommandDemandRelease.current?.(); sessionCommandDemandRelease.current = null; },
+        demandSavedWorkflows,
+    }), [buildRuntimeCommands, demandSavedWorkflows, showCommandPalette, subscribeRuntimeModelFavorites]);
     textSearchOpener.current = (requestedScope, replace) => showCommandPalette(undefined, requestedScope, { source: 'fileContent', ...(replace ? { replace } : {}) });
     fileSearchOpener.current = (source, requestedScope, symbols) => showCommandPalette(undefined, requestedScope, { source, ...(symbols ? { symbols } : {}) });
 
     const toggleTheme = useToggleThemeMode();
     const keyboardHandlers = useMemo<KeyboardShortcutHandlers>(
         () => ({
-            ...(commandPaletteEnabled ? { 'commandPalette.open': showCommandPalette } : {}),
+            ...destinationKeyboardHandlers,
+            ...Object.fromEntries(derivedKeyboardCommands.map(command => [command.id, (invocation?: import('@/keyboard/runtime').KeyboardActionInvocation) => executeCommandPaletteKeyboardCommand(command.id, invocation)])),
+            'commandPalette.open': showCommandPalette,
+            'project.script.pick': () => {
+                const checkout = readScriptCheckout(commandContextSessionId);
+                if (!checkout) return 'pass';
+                fireAndForget(openScripts(checkout), { tag: 'project.script.pick' });
+                return 'handled';
+            },
+            'project.script.runLast': () => {
+                const checkout = readScriptCheckout(commandContextSessionId);
+                if (!checkout) return 'pass';
+                fireAndForget(openScripts(checkout, true), { tag: 'project.script.runLast' });
+                return 'handled';
+            },
             'appearance.theme.toggle': toggleTheme,
-            'panes.arrangement.toggle': () => {
+            ...(paneArrangementAvailable ? { 'panes.arrangement.toggle': () => {
                 if (!readShellColumnActionOwner('main')?.arrangementAvailable) return 'pass';
                 togglePaneArrangement();
                 return 'handled';
-            },
+            } } satisfies KeyboardShortcutHandlers : {}),
             'session.new': openNewSession,
             ...(workflowsEnabled ? { 'workflow.new': openNewWorkflow, 'workflow.createWithAgent': openWorkflowAgentAuthoring } : {}),
             'search.textInFiles': () => showCommandPalette(undefined, undefined, { source: 'fileContent' }),
@@ -605,19 +745,20 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                 router.push('/settings' as any);
             },
         }),
-        [commandPaletteEnabled, workflowsEnabled, fileViewControls, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, router, showCommandPalette, toggleTheme, togglePaneArrangement],
-    );
-    const keyboardEnabledWhenDisabledCommandIds = useMemo(
-        () => commandPaletteEnabled ? ['commandPalette.open'] as const : [],
-        [commandPaletteEnabled],
+        [commandContextSessionId, workflowsEnabled, derivedKeyboardCommands, destinationKeyboardHandlers, fileViewControls, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, paneArrangementAvailable, router, showCommandPalette, toggleTheme, togglePaneArrangement],
     );
     return (
         <UniversalSearchRuntimeProvider value={universalSearchRuntime}>
             <KeyboardShortcutProvider
                 handlers={keyboardHandlers}
-                enabledWhenDisabledCommandIds={keyboardEnabledWhenDisabledCommandIds}
+                nativeDeliveryAvailable={keyboardDeliveryAvailable}
+                enabled={!inputPending}
             >
+                {keyboardDeliveryAvailable ? <><WorkspaceKeyboardShortcuts /><WorkspaceRecentPlacesBridge /></> : null}
+                <KeyboardCommandPaletteBridge target={keyboardCommandsRef} />
                 <NextPendingNavigationHost />
+                {!commandContextSessionId && (paletteOpen || universalSearchRouteActive)
+                    ? <CommandPalettePluginActionProjectionDemand /> : null}
                 {children}
             </KeyboardShortcutProvider>
         </UniversalSearchRuntimeProvider>

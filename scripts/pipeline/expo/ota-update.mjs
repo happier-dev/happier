@@ -11,15 +11,18 @@ import { withEasGitCaseSensitiveEnv } from './eas-git-case-sensitive-env.mjs';
 import { applyExpoNodeHeapEnv } from '../../expo/expoNodeHeapEnv.mjs';
 import { normalizeInteractiveOverride, resolveExpoInteractivity } from './resolve-expo-interactivity.mjs';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
-import { createCanonicalFingerprintFromExpoFingerprint } from './canonical-fingerprint.mjs';
-import { parseExpoFingerprintFromCommandOutput } from './parse-json-from-command-output.mjs';
+import { generateProjectFingerprintHash } from './project-fingerprint.mjs';
 import {
   MOBILE_RELEASE_PROFILES,
   MOBILE_RELEASE_ENVIRONMENT_CHOICES,
   formatMobileReleaseEnvironment,
   normalizeMobileReleaseEnvironment,
+  assertMobileReleaseEnvironmentActive,
   resolveMobileBuildNodeEnvironment,
   resolveMobileAppEnvironmentConfig,
+  resolveMobileRuntimeVersion,
+  resolveMobileOtaRuntimeVersions,
+  usesMobileFingerprintRuntime,
 } from './mobile-release-environments.mjs';
 
 const OTA_IDENTITY_ENV_KEYS = Object.freeze([
@@ -71,7 +74,7 @@ function run(opts, cmd, args, extra) {
 function resolvePreviewMessage(environment, rawMessage, opts) {
   const explicit = String(rawMessage ?? '').trim();
   if (explicit) return explicit;
-  if (environment !== 'internaldev' && environment !== 'internalpreview' && environment !== 'publicdev' && environment !== 'preview') return '';
+  if (environment !== 'internaldev' && environment !== 'internalpreview' && environment !== 'publicdev' && environment !== 'preview' && environment !== 'alpha') return '';
 
   const sha = String(process.env.GITHUB_SHA ?? '').trim() || run(opts, 'git', ['rev-parse', 'HEAD'], { stdio: 'pipe' }).trim();
   const runId = String(process.env.GITHUB_RUN_ID ?? '').trim();
@@ -139,7 +142,7 @@ function writePreparedUpdateMetadata({ inputDir, sourceSha, environment, platfor
   return metadata;
 }
 
-function validatePreparedUpdateMetadata({ inputDir, expectedSourceSha, environment, platform, runtimeVersion, updateLane, easCliVersion }) {
+function validatePreparedUpdateMetadata({ inputDir, expectedSourceSha, environment, platform, requestedRuntimeVersion, updateLane, easCliVersion }) {
   const metadataPath = path.join(inputDir, PREPARED_UPDATE_METADATA);
   const stat = fs.lstatSync(metadataPath);
   if (!stat.isFile() || stat.isSymbolicLink()) fail(`Prepared OTA metadata must be a regular file: ${metadataPath}`);
@@ -148,7 +151,20 @@ function validatePreparedUpdateMetadata({ inputDir, expectedSourceSha, environme
   if (metadata.sourceSha !== expectedSourceSha) fail('Prepared OTA source SHA does not match the authorized candidate.');
   if (metadata.environment !== environment) fail('Prepared OTA environment does not match the requested promotion environment.');
   if (metadata.platform !== platform) fail('Prepared OTA platform does not match the requested promotion platform.');
-  if (metadata.runtimeVersion !== runtimeVersion) fail('Prepared OTA runtime version does not match the requested promotion runtime.');
+  // Preparation binds the runtime; the trusted publisher's reduced install must not recompute it.
+  if (typeof metadata.runtimeVersion !== 'string') fail('Prepared OTA runtime version must be a string.');
+  if (requestedRuntimeVersion && metadata.runtimeVersion !== requestedRuntimeVersion) {
+    fail('Prepared OTA runtime version does not match the explicit requested promotion runtime.');
+  }
+  if (!requestedRuntimeVersion) {
+    if (usesMobileFingerprintRuntime(environment) && platform !== 'all') {
+      if (!/^[0-9a-f]{40}$/.test(metadata.runtimeVersion)) {
+        fail('Prepared development OTA runtime version must be a canonical fingerprint hash.');
+      }
+    } else if (metadata.runtimeVersion !== resolveMobileRuntimeVersion(environment)) {
+      fail('Prepared OTA runtime version does not match trusted release policy.');
+    }
+  }
   if (metadata.updateLane !== updateLane) fail('Prepared OTA update channel does not match trusted release policy.');
   if (metadata.easCliVersion !== easCliVersion) fail('Prepared OTA EAS CLI version does not match trusted release policy.');
   const actualFiles = listPreparedUpdateFiles(inputDir);
@@ -173,38 +189,17 @@ function resolveOtaFingerprintProfile(environment, platform) {
  * @param {{
  *   opts: { dryRun: boolean };
  *   uiDir: string;
- *   easCliVersion: string;
  *   platform: 'ios' | 'android';
  *   profile: string;
  *   env: Record<string, string>;
  * }} params
- * @returns {string}
+ * @returns {Promise<string>}
  */
-function generateCanonicalOtaFingerprintHash({ opts, uiDir, easCliVersion, platform, profile, env }) {
-  const fpJson = run(
-    opts,
-    'npx',
-    [
-      '--yes',
-      `eas-cli@${easCliVersion}`,
-      'fingerprint:generate',
-      '--platform',
-      platform,
-      '--build-profile',
-      profile,
-      '--json',
-      '--non-interactive',
-    ],
-    { cwd: uiDir, env, stdio: 'pipe' },
-  ).trim();
-  if (!fpJson) return '';
-  const parsed = parseExpoFingerprintFromCommandOutput(fpJson, `eas fingerprint:generate (${platform})`);
-  const canonical = createCanonicalFingerprintFromExpoFingerprint(parsed);
-  const rawHash = String(parsed?.hash ?? parsed?.fingerprintHash ?? '').trim();
-  if (canonical.hash && rawHash && canonical.hash !== rawHash) {
-    console.log(`[pipeline] expo ota fingerprint: platform=${platform} raw=${rawHash} canonical=${canonical.hash}`);
-  }
-  return String(canonical.hash || rawHash).trim();
+async function generateCanonicalOtaFingerprintHash({ opts, uiDir, platform, profile, env }) {
+  return generateProjectFingerprintHash({
+    uiDir, platform, profile, env,
+    capture: (command, args, extra) => run(opts, command, args, { ...extra, stdio: 'pipe' }),
+  });
 }
 
 /**
@@ -247,7 +242,7 @@ function resolveOtaFingerprintEnv(uiDir, environment) {
   return resolved;
 }
 
-function main() {
+async function main() {
   const repoRoot = path.resolve(process.cwd());
   const { values } = parseArgs({
     options: {
@@ -272,6 +267,7 @@ function main() {
     fail(`--environment must be ${JSON.stringify(MOBILE_RELEASE_ENVIRONMENT_CHOICES)} (got: ${environment || '<empty>'})`);
   }
 
+  assertMobileReleaseEnvironmentActive(normalizedEnvironment);
   const dryRun = values['dry-run'] === true;
   const opts = { dryRun };
   const phase = String(values.phase ?? '').trim() || 'all';
@@ -310,6 +306,10 @@ function main() {
   const nodeEnvironment = resolveMobileBuildNodeEnvironment(normalizedEnvironment);
   const otaFingerprintEnv = resolveOtaFingerprintEnv(uiDir, normalizedEnvironment);
   const explicitRuntimeVersion = String(values['runtime-version'] ?? '').trim();
+  const isAlpha = normalizedEnvironment === 'alpha';
+  if (isAlpha && explicitRuntimeVersion && explicitRuntimeVersion !== resolveMobileRuntimeVersion(normalizedEnvironment)) {
+    fail('Alpha OTA must use the alpha runtime version from the app config.');
+  }
   if (explicitRuntimeVersion && platform === 'all') {
     fail('--runtime-version requires --platform ios or --platform android so the override targets one runtime.');
   }
@@ -330,30 +330,27 @@ function main() {
   const easCommandEnv = withEasGitCaseSensitiveEnv(
     applyExpoNodeHeapEnv({
       ...process.env,
-      APP_ENV: process.env.APP_ENV ?? appEnvironment,
+      APP_ENV: isAlpha ? appEnvironment : process.env.APP_ENV ?? appEnvironment,
       NODE_ENV: process.env.NODE_ENV ?? nodeEnvironment,
-      EXPO_UPDATES_CHANNEL: process.env.EXPO_UPDATES_CHANNEL ?? updateLane,
+      EXPO_UPDATES_CHANNEL: isAlpha ? updateLane : process.env.EXPO_UPDATES_CHANNEL ?? updateLane,
       ...injectedEnv,
       EXPO_UNSTABLE_WEB_MODAL: '1',
     }, {
       envKey: 'HAPPIER_PIPELINE_EXPO_MAX_OLD_SPACE_SIZE_MB',
     }),
   );
-  const runtimeVersion =
-    explicitRuntimeVersion ||
-    (normalizedEnvironment === 'publicdev' && platform !== 'all'
-      ? generateCanonicalOtaFingerprintHash({
-          opts,
-          uiDir,
-          easCliVersion,
-          platform,
+  let runtimeVersion = explicitRuntimeVersion || resolveMobileRuntimeVersion(
+    normalizedEnvironment,
+    phase !== 'publish' && usesMobileFingerprintRuntime(normalizedEnvironment) && platform !== 'all'
+      ? await generateCanonicalOtaFingerprintHash({
+          opts, uiDir, platform,
           profile: resolveOtaFingerprintProfile(normalizedEnvironment, platform),
           env: easCommandEnv,
         })
-      : '');
-  if (runtimeVersion) {
-    easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = runtimeVersion;
-  }
+      : '',
+  );
+  if (!usesMobileFingerprintRuntime(normalizedEnvironment)) easCommandEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = '';
+  if (runtimeVersion) easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = runtimeVersion;
 
   const sourceShaInput = String(values['source-sha'] ?? '').trim();
   const expectedSourceShaInput = String(values['expected-source-sha'] ?? '').trim();
@@ -373,7 +370,10 @@ function main() {
     const candidateEnv = { ...easCommandEnv, EXPO_TOKEN: '' };
     run(opts, 'pnpm', ['exec', 'tsx', 'sources/scripts/parseChangelog.ts'], { cwd: uiDir, env: candidateEnv });
     run(opts, 'pnpm', ['exec', 'tsx', 'sources/scripts/parseReleaseNotes.ts'], { cwd: uiDir, env: candidateEnv });
-    run(opts, 'pnpm', ['run', 'typecheck'], { cwd: uiDir, env: candidateEnv });
+    if (process.env.HAPPIER_RELEASE_SOURCE_CI_RESULT !== 'success') {
+      run(opts, 'pnpm', ['run', 'typecheck'], { cwd: uiDir, env: candidateEnv });
+    }
+    run(opts, 'pnpm', ['run', 'build:browser-bundles'], { cwd: uiDir, env: candidateEnv });
     run(opts, 'pnpm', ['exec', 'expo', 'export', '--platform', platform, '--output-dir', inputDir], {
       cwd: uiDir,
       env: candidateEnv,
@@ -396,15 +396,17 @@ function main() {
     ? readFullGitSha(expectedSourceShaInput, '--expected-source-sha')
     : preparedSourceSha;
   if (!dryRun && phase === 'publish') {
-    validatePreparedUpdateMetadata({
+    const prepared = validatePreparedUpdateMetadata({
       inputDir,
       expectedSourceSha,
       environment: normalizedEnvironment,
       platform,
-      runtimeVersion,
+      requestedRuntimeVersion: explicitRuntimeVersion,
       updateLane,
       easCliVersion,
     });
+    runtimeVersion = prepared.runtimeVersion;
+    if (runtimeVersion) easCommandEnv.HAPPIER_EXPO_RUNTIME_VERSION = runtimeVersion;
   }
 
   const message = resolvePreviewMessage(normalizedEnvironment, values.message, opts);
@@ -425,19 +427,24 @@ function main() {
     inputDir,
   ];
 
-  try {
-    const stdout = run(opts, 'npx', updateArgs, {
-      cwd: uiDir,
-      env: easCommandEnv,
-      stdio: interactivity.nonInteractive ? 'pipe' : 'inherit',
-    });
-    if (interactivity.nonInteractive && stdout) {
-      // Preserve useful CLI output when we run with stdio=pipe.
-      process.stdout.write(stdout);
+  const runtimeVersions = resolveMobileOtaRuntimeVersions(normalizedEnvironment, platform, explicitRuntimeVersion);
+  for (const targetRuntime of runtimeVersions) {
+    const targetEnv = { ...easCommandEnv, HAPPIER_EXPO_RUNTIME_VERSION: targetRuntime || runtimeVersion };
+    console.log(`[pipeline] publishing OTA runtime=${targetRuntime || runtimeVersion}`);
+    try {
+      const stdout = run(opts, 'npx', updateArgs, {
+        cwd: uiDir,
+        env: targetEnv,
+        stdio: interactivity.nonInteractive ? 'pipe' : 'inherit',
+      });
+      if (interactivity.nonInteractive && stdout) {
+        // Preserve useful CLI output when we run with stdio=pipe.
+        process.stdout.write(stdout);
+      }
+    } catch (error) {
+      console.error('[pipeline] eas update failed; publication outcome unknown. Check EAS before resuming the release.');
+      throw error;
     }
-  } catch (error) {
-    console.error('[pipeline] eas update failed; publication outcome unknown. Check EAS before resuming the release.');
-    throw error;
   }
 
   const upload = maybeUploadSentryExpoSourceMaps({
@@ -458,4 +465,4 @@ function main() {
   }
 }
 
-main();
+main().catch((error) => { console.error(error); process.exitCode = 1; });

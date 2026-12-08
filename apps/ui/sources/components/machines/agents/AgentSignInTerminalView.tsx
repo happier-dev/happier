@@ -1,21 +1,25 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import type { MachineAgentSignInSession } from '@/agents/machineAgents/machineAgentTypes';
+import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
+import { resolveTerminalErrorCopy } from '@/components/sessions/terminal/terminalErrorCopy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { t } from '@/text';
 
 export type AgentSignInTerminalHandlers = Readonly<{
     onOpenUrl: (url: string) => void;
     onCheckAgain: () => void;
+    onCopyDeviceCode?: () => void;
     onStartSession?: () => void;
     onClose: () => void;
 }>;
@@ -27,6 +31,8 @@ export type AgentSignInTerminalViewProps = Readonly<{
     session: MachineAgentSignInSession;
     /** Signed in: the account the agent's own probe reported, when it names one. */
     accountLabel: string | null;
+    sharedUserWarning?: string | null;
+    deviceCode?: string | null;
     /** The live machine terminal running the agent's own login (the container mounts it). */
     terminal: React.ReactNode;
     /** `pane`: the bottom pane beside the terminal (wide). `sheet`: a phone sheet, the link first and the terminal behind a disclosure. */
@@ -82,22 +88,23 @@ function SidePanel(props: AgentSignInTerminalViewProps) {
                 {props.mark}
                 <Text style={styles.title}>{t('machineAgents.signInTitle', { agent: props.agentTitle })}</Text>
             </View>
-            <Text style={styles.lead}>{t('machineAgents.panelLead')}</Text>
+            {/* A failed start opened no browser; a failed check after one did. */}
+            {session.phase !== 'failed' || session.authUrl ? <Text style={styles.lead}>{t('machineAgents.panelLead')}</Text> : null}
+            <SharedUserWarning warning={props.sharedUserWarning} testID={testID} />
+            <DeviceCode value={props.deviceCode} onCopy={handlers.onCopyDeviceCode} testID={testID} />
             {session.authUrl ? <AuthUrl url={session.authUrl} onOpen={handlers.onOpenUrl} testID={testID} /> : null}
             {session.phase === 'failed' ? (
-                <AttentionBanner
-                    testID={`${testID}.failure`}
-                    title={session.failure ?? t('machineAgents.unknown')}
-                    action={{ label: t('machineAgents.checkAgain'), onPress: handlers.onCheckAgain }}
-                />
+                <SignInFailureLine agentTitle={props.agentTitle} failure={session.failure} onCheckAgain={handlers.onCheckAgain} testID={testID} />
             ) : (
-                <WaitingLine startedAtMs={session.startedAtMs} />
+                <>
+                    <WaitingLine startedAtMs={session.startedAtMs} />
+                    <View style={styles.grow} />
+                    <View style={styles.actions}>
+                        <Text style={styles.quiet}>{t('machineAgents.signedInAlready')}</Text>
+                        <RoundButton testID={`${testID}.checkAgain`} size="small" display="inverted" title={t('machineAgents.checkAgain')} onPress={handlers.onCheckAgain} />
+                    </View>
+                </>
             )}
-            <View style={styles.grow} />
-            <View style={styles.actions}>
-                <Text style={styles.quiet}>{t('machineAgents.signedInAlready')}</Text>
-                <RoundButton testID={`${testID}.checkAgain`} size="small" display="inverted" title={t('machineAgents.checkAgain')} onPress={handlers.onCheckAgain} />
-            </View>
         </>
     );
 }
@@ -127,17 +134,15 @@ function SignInSheet(props: AgentSignInTerminalViewProps) {
                 </>
             ) : (
                 <>
-                    <Text style={styles.sheetLead}>{t('machineAgents.phoneLead', { agent: props.agentTitle, machine: props.machineName })}</Text>
+                    {session.phase !== 'failed' || session.authUrl ? <Text style={styles.sheetLead}>{t('machineAgents.phoneLead', { agent: props.agentTitle, machine: props.machineName })}</Text> : null}
+                    <SharedUserWarning warning={props.sharedUserWarning} testID={testID} />
+                    <DeviceCode value={props.deviceCode} onCopy={handlers.onCopyDeviceCode} testID={testID} />
                     {session.authUrl ? (
                         <RoundButton testID={`${testID}.openUrl`} title={t('machineAgents.openSignInPage')} onPress={() => handlers.onOpenUrl(session.authUrl!)} />
                     ) : null}
-                    {session.phase === 'failed' ? (
-                        <AttentionBanner
-                            testID={`${testID}.failure`}
-                            title={session.failure ?? t('machineAgents.unknown')}
-                            action={{ label: t('machineAgents.checkAgain'), onPress: handlers.onCheckAgain }}
-                        />
-                    ) : <WaitingLine startedAtMs={session.startedAtMs} />}
+                    {session.phase === 'failed'
+                        ? <SignInFailureLine agentTitle={props.agentTitle} failure={session.failure} onCheckAgain={handlers.onCheckAgain} testID={testID} />
+                        : <WaitingLine startedAtMs={session.startedAtMs} />}
                 </>
             )}
             <ExpandableItem
@@ -155,6 +160,47 @@ function SignInSheet(props: AgentSignInTerminalViewProps) {
     );
 }
 
+/** One cause, one line, one next step, on the panel's own text edge. */
+function SignInFailureLine(props: Readonly<{ agentTitle: string; failure: string | null | undefined; onCheckAgain: () => void; testID: string }>) {
+    const message = (() => {
+        const decision = props.failure ? formatApprovalDecisionFailureLabel(props.failure) : null;
+        if (decision) return decision;
+        const terminalFailure = resolveTerminalErrorCopy(props.failure ?? null);
+        if (terminalFailure) return t(terminalFailure.bodyKey);
+        switch (props.failure) {
+            case 'action_disabled': return t('common.disabled');
+            case 'agent_login_unsupported': return t('machineAgents.noNativeLogin', { agent: props.agentTitle });
+            case 'connected_service_unsupported': return t('machineAgents.signInServiceUnsupported');
+            case 'sign_in_cancelled': return t('machineAgents.signInCancelled');
+            case 'sign_in_terminal_changed': return t('machineAgents.signInChanged');
+            case 'sign_in_unavailable':
+            case 'sign_in_status_unavailable': return t('machineAgents.signInUnavailable');
+            case 'agent_login_not_confirmed': return t('machineAgents.needsSignIn');
+            default: return props.failure ?? t('machineAgents.unknown');
+        }
+    })();
+    return (
+        <HappierBodyEdgeContext.Provider value>
+            <SurfaceStateCard
+                testID={`${props.testID}.failure`}
+                size="line"
+                kind="error"
+                title={message}
+                action={{ label: t('machineAgents.checkAgain'), onPress: props.onCheckAgain, testID: `${props.testID}.checkAgain` }}
+            />
+        </HappierBodyEdgeContext.Provider>
+    );
+}
+
+function SharedUserWarning(props: Readonly<{ warning?: string | null; testID: string }>) {
+    if (!props.warning) return null;
+    return (
+        <HappierBodyEdgeContext.Provider value>
+            <SurfaceStateCard testID={`${props.testID}.sharedUserWarning`} size="line" kind="warning" title={props.warning} />
+        </HappierBodyEdgeContext.Provider>
+    );
+}
+
 function AuthUrl(props: Readonly<{ url: string; onOpen: (url: string) => void; testID: string }>) {
     const { theme } = useUnistyles();
     return (
@@ -166,22 +212,26 @@ function AuthUrl(props: Readonly<{ url: string; onOpen: (url: string) => void; t
     );
 }
 
+function DeviceCode(props: Readonly<{ value?: string | null; onCopy?: () => void; testID: string }>) {
+    if (!props.value || !props.onCopy) return null;
+    return (
+        <View style={styles.url}>
+            <Text style={styles.urlText} selectable>{props.value}</Text>
+            <RoundButton testID={`${props.testID}.copyCode`} size="small" display="secondary" title={t('common.copy')} onPress={props.onCopy} />
+        </View>
+    );
+}
+
 /** "Waiting for sign-in… 0:37" — the clock ticks in this leaf only. */
 function WaitingLine(props: Readonly<{ startedAtMs: number | null }>) {
     const { theme } = useUnistyles();
-    const [now, setNow] = React.useState(() => Date.now());
-    React.useEffect(() => {
-        if (props.startedAtMs === null) return;
-        const timer = setInterval(() => setNow(Date.now()), 1_000);
-        return () => clearInterval(timer);
-    }, [props.startedAtMs]);
-    const elapsed = props.startedAtMs === null ? null : Math.max(0, Math.floor((now - props.startedAtMs) / 1000));
+    const elapsed = useElapsedTime(props.startedAtMs);
     return (
         <View style={styles.waiting}>
             <View style={[styles.pulse, { backgroundColor: theme.colors.accent.blue }]} />
             <Text style={styles.waitingText}>{t('machineAgents.waitingEllipsis')}</Text>
             <View style={styles.grow} />
-            {elapsed !== null ? <Text style={styles.elapsed}>{`${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`}</Text> : null}
+            {props.startedAtMs !== null ? <Text style={styles.elapsed}>{`${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`}</Text> : null}
         </View>
     );
 }

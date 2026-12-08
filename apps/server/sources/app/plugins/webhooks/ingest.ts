@@ -1,12 +1,17 @@
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { PluginWebhookDeliveryContentV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { randomUUID } from 'node:crypto';
+import { PluginWebhookDeliveryContentV1Schema, PluginWebhookSelectedHeaderV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
 import { db } from "@/storage/db";
 
+import { recordPluginWebhookHeartbeatReceiptV1 } from "./heartbeat";
 import { readPluginWebhookVerificationCredentialsV1 } from "./credentialStore";
 import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
 import { createPluginWebhookDeliveryIdentityDigestV1 } from "./deliveryIdentity";
+import { releaseVerifiedPluginWebhookInstallationV1 } from "./endpointStore";
 import { extractVerifiedGitHubInstallationIdV1 } from "./githubInstallationRouting";
+import { publishHostedTelegramStatusNotice } from "./hostedTelegramStatusNotice";
+import { PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1 } from "./policy";
 import {
     findActivePluginWebhookRouteV1,
     resolveActivePluginWebhookEndpointV1,
@@ -17,12 +22,12 @@ import {
     createPluginWebhookStoredEnvelopeV1,
     type PluginWebhookStoredEnvelopeReadyV1,
 } from "./storedEnvelope";
-import { createGitHubWebhookHmacSha256V1Verifier } from "./verifiers/githubHmacSha256";
-import { requiresProviderInstallationIdV1 } from "./routingKind";
+import { readPluginWebhookSignedVerifierV1, type VerifiedBodyInstallationV1, type VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { isPluginWebhookSenderAllowedV1, requiresProviderInstallationIdV1 } from "./routingKind";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
 
-const GITHUB_DELIVERY_ID_PATTERN_V1 = /^[A-Za-z0-9._:-]{1,128}$/u;
-const GITHUB_EVENT_PATTERN_V1 = /^[A-Za-z0-9._-]{1,128}$/u;
+const PROVIDER_DELIVERY_ID_PATTERN_V1 = /^[A-Za-z0-9._:-]{1,128}$/u;
 const CONTENT_TYPE_PATTERN_V1 = /^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/u;
 
 type AccountEnvelopeRowV1 = Readonly<{
@@ -40,7 +45,7 @@ export type PluginWebhookIngestDependenciesV1 = Readonly<{
         credentialVersionId: string;
         secret: string;
     }>>>;
-    parseInstallationId: (rawBody: Uint8Array) => string | null;
+    parseInstallationId: (rawBody: Uint8Array) => Readonly<{ installationId: string; uninstall?: true }> | null;
     resolveEndpoint: (params: Readonly<{
         routeId: string;
         routingKind: "accountEndpoint" | "providerInstallation";
@@ -51,12 +56,13 @@ export type PluginWebhookIngestDependenciesV1 = Readonly<{
         endpointId: string;
         expectedEndpointRevision: number;
         routeId: string;
-        verifierKind: "github_hmac_sha256_v1";
-        credentialVersionId: string;
+        verifierKind: PluginWebhookVerifierV1['kind'];
+        credentialVersionId?: string;
         deliveryIdentityDigest: string;
         stored: PluginWebhookStoredEnvelopeReadyV1;
         now?: Date;
         deadlineAtMs?: number;
+        signal?: AbortSignal;
         onCommittedWake?: (wake: PluginWebhookCommittedDeliveryWakeV1) => void;
     }>) => Promise<AdmissionResultV1>;
 }>;
@@ -66,7 +72,7 @@ const DEFAULT_DEPENDENCIES: PluginWebhookIngestDependenciesV1 = {
     readCredentials: readPluginWebhookVerificationCredentialsV1,
     parseInstallationId(rawBody) {
         const parsed = extractVerifiedGitHubInstallationIdV1(rawBody);
-        return parsed.ok ? parsed.installationId : null;
+        return parsed.ok ? parsed : null;
     },
     resolveEndpoint: resolveActivePluginWebhookEndpointV1,
     async readAccount(accountId) {
@@ -95,30 +101,36 @@ function normalizeContentType(value: string | null): string | null {
 }
 
 export type PluginWebhookIngestResultV1 =
-    | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean }>
-    | Readonly<{ kind: "rejected"; statusCode: 401 | 404 | 503; code: "unauthorized" | "not_found" | "unavailable" }>;
+    | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean; hostedStatusNotice?: Promise<void> }>
+    | Readonly<{ kind: "challenge"; challenge: string }>
+    | Readonly<{ kind: "receiptAccepted" }>
+    | Readonly<{ kind: "rejected"; statusCode: 401 | 404 | 405 | 503; code: "unauthorized" | "not_found" | "method_not_allowed" | "unavailable" }>;
 
 export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     route: ActivePluginWebhookRouteV1;
     providerDeliveryId: string;
-    credentialVersionId: string;
+    credentialVersionId?: string;
+    installation?: VerifiedBodyInstallationV1;
+    sender?: VerifiedPluginWebhookSenderV1;
+    telegramStatusNoticeChatId?: string;
 }>;
 
 export type PreparedPluginWebhookSignatureVerifierV1 = Readonly<{
     verifier: Readonly<{
         route: ActivePluginWebhookRouteV1;
-        providerDeliveryId: string;
         update(chunk: Uint8Array): void;
-        verify(): VerifiedPluginWebhookSignatureV1 | null;
+        verify(rawBody: Uint8Array): VerifiedPluginWebhookSignatureV1 | Extract<PluginWebhookIngestResultV1, { kind: "challenge" }> | null;
     }>;
 }>;
 
 export type PluginWebhookSignaturePreparationResultV1 =
+    | Readonly<{ kind: "recordReceiptOnly"; route: ActivePluginWebhookRouteV1 }>
     | (Readonly<{ kind: "ready" }> & PreparedPluginWebhookSignatureVerifierV1)
     | Extract<PluginWebhookIngestResultV1, { kind: "rejected" }>;
 
 export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
     opaqueRouteId: string;
+    method?: string;
     headers: Readonly<Record<string, unknown>>;
     signal?: AbortSignal;
     now?: Date;
@@ -138,9 +150,27 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
     if (afterRoute) return afterRoute;
     if (!route) return { kind: "rejected", statusCode: 404, code: "not_found" };
 
-    const providerDeliveryId = readSingleHeader(params.headers, "x-github-delivery");
-    const signatureHeader = readSingleHeader(params.headers, "x-hub-signature-256");
-    if (!providerDeliveryId || !GITHUB_DELIVERY_ID_PATTERN_V1.test(providerDeliveryId)) {
+    if (route.verifierKind === "capabilityUrl_v1") {
+        if (route.capabilityDelivery !== "handler") return { kind: "recordReceiptOnly", route };
+        if (params.method === "GET") return { kind: "rejected", statusCode: 405, code: "method_not_allowed" };
+        // The opaque URL authenticates this delivery. Named monitors provide no
+        // universal delivery id; status/replay dedupe belongs to their observer.
+        const providerDeliveryId = randomUUID();
+        let finalized = false;
+        return { kind: "ready", verifier: { route, update() {}, verify() {
+            if (finalized) return null;
+            finalized = true;
+            return { route, providerDeliveryId };
+        } } };
+    }
+    if (params.method === "GET") return { kind: "rejected", statusCode: 405, code: "method_not_allowed" };
+    const signed = readPluginWebhookSignedVerifierV1(route.verifierKind);
+    if (!signed) return { kind: "rejected", statusCode: 401, code: "unauthorized" };
+    const headerDeliveryId = signed.deliveryIdHeader
+        ? readSingleHeader(params.headers, signed.deliveryIdHeader)
+        : undefined;
+    const signatureHeader = readSingleHeader(params.headers, signed.signatureHeader);
+    if (signed.deliveryIdHeader && (!headerDeliveryId || !PROVIDER_DELIVERY_ID_PATTERN_V1.test(headerDeliveryId))) {
         return { kind: "rejected", statusCode: 401, code: "unauthorized" };
     }
     const credentials = await dependencies.readCredentials({ routeId: route.routeId, now });
@@ -148,27 +178,37 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
     if (afterCredentials) return afterCredentials;
     const verifiers = credentials.map((credential) => ({
         credentialVersionId: credential.credentialVersionId,
-        verifier: createGitHubWebhookHmacSha256V1Verifier(credential.secret),
+        verifier: signed.createVerifier(credential.secret, { headers: params.headers, now }),
     }));
     let finalized = false;
     return {
         kind: "ready",
         verifier: {
             route,
-            providerDeliveryId,
             update(chunk) {
                 if (finalized) throw new Error("Webhook signature verifier has already been finalized");
                 for (const candidate of verifiers) candidate.verifier.update(chunk);
             },
-            verify() {
+            verify(rawBody) {
                 if (finalized) return null;
                 finalized = true;
                 for (const candidate of verifiers) {
                     if (candidate.verifier.verify(signatureHeader)) {
+                        const body = signed.readVerifiedBody?.(rawBody, now) ?? null;
+                        if (signed.readVerifiedBody && body === null) return null;
+                        if (body !== null) {
+                            if ('challenge' in body) return { kind: "challenge", challenge: body.challenge };
+                            if (!PROVIDER_DELIVERY_ID_PATTERN_V1.test(body.providerDeliveryId)) return null;
+                        }
+                        const providerDeliveryId = body?.providerDeliveryId ?? headerDeliveryId;
+                        if (!providerDeliveryId) return null;
                         return {
                             route,
                             providerDeliveryId,
                             credentialVersionId: candidate.credentialVersionId,
+                            ...(body?.installation ? { installation: body.installation } : {}),
+                            ...(body?.sender ? { sender: body.sender } : {}),
+                            ...(body?.telegramStatusNoticeChatId ? { telegramStatusNoticeChatId: body.telegramStatusNoticeChatId } : {}),
                         };
                     }
                 }
@@ -201,14 +241,35 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     const beforeRoute = unavailableIfAborted();
     if (beforeRoute) return beforeRoute;
     const route = params.verification.route;
+    const signed = readPluginWebhookSignedVerifierV1(route.verifierKind);
+    // Gateway proofs enter this post-verification path in-process. Public
+    // ingress never resolves a Gateway route in findActivePluginWebhookRouteV1.
+    if (!signed && route.verifierKind !== "capabilityUrl_v1" && route.verifierKind !== DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1) {
+        return { kind: "rejected", statusCode: 404, code: "not_found" };
+    }
     const providerDeliveryId = params.verification.providerDeliveryId;
     const credentialVersionId = params.verification.credentialVersionId;
 
-    const providerInstallationId = requiresProviderInstallationIdV1(route.routingKind)
-        ? dependencies.parseInstallationId(params.rawBody)
+    const installation = requiresProviderInstallationIdV1(route.routingKind)
+        ? (route.verifierKind === "github_hmac_sha256_v1"
+            ? dependencies.parseInstallationId(params.rawBody)
+            : params.verification.installation ?? null)
         : undefined;
-    if (requiresProviderInstallationIdV1(route.routingKind) && !providerInstallationId) {
+    if (installation === null) {
         return { kind: "rejected", statusCode: 404, code: "not_found" };
+    }
+    const providerInstallationId = installation?.installationId;
+    const githubUninstalled = installation && "uninstall" in installation && installation.uninstall
+        && readSingleHeader(params.headers, "x-github-event") === "installation";
+    const slackUninstalledAt = installation && "uninstallOccurredAt" in installation ? installation.uninstallOccurredAt : undefined;
+    if (installation && (githubUninstalled || slackUninstalledAt)) {
+        await releaseVerifiedPluginWebhookInstallationV1({
+            routeId: route.routeId,
+            providerInstallationId: installation.installationId,
+            now,
+            ...(slackUninstalledAt ? { occurredAt: slackUninstalledAt } : {}),
+        });
+        return { kind: "receiptAccepted" };
     }
     const endpoint = await dependencies.resolveEndpoint({
         routeId: route.routeId,
@@ -218,6 +279,10 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     const afterEndpoint = unavailableIfAborted();
     if (afterEndpoint) return afterEndpoint;
     if (!endpoint) return { kind: "rejected", statusCode: 404, code: "not_found" };
+
+    if (!isPluginWebhookSenderAllowedV1(route.verifierKind, endpoint.routingPolicy, params.verification.sender)) {
+        return { kind: "rejected", statusCode: 401, code: "unauthorized" };
+    }
 
     const resolvedReservation = params.reserveResolvedEndpoint
         ? await params.reserveResolvedEndpoint(endpoint)
@@ -233,31 +298,39 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
         const afterAccount = unavailableIfAborted();
         if (afterAccount) return afterAccount;
         if (!account) return { kind: "rejected", statusCode: 503, code: "unavailable" };
-        const eventHeader = readSingleHeader(params.headers, "x-github-event");
-        const eventType = eventHeader && GITHUB_EVENT_PATTERN_V1.test(eventHeader) ? eventHeader : undefined;
+        const eventHeader = signed?.eventHeader ? PluginWebhookSelectedHeaderV1Schema.safeParse({
+            name: signed.eventHeader, value: readSingleHeader(params.headers, signed.eventHeader),
+        }) : null;
+        const selectedEventHeader = eventHeader?.success ? eventHeader.data : undefined;
+        const eventType = selectedEventHeader?.value;
         const content = PluginWebhookDeliveryContentV1Schema.parse({
             v: 1,
             receivedAtMs: now.getTime(),
             contentType: normalizeContentType(readSingleHeader(params.headers, "content-type")),
-            headers: eventType ? [{ name: "x-github-event", value: eventType }] : [],
+            headers: selectedEventHeader ? [selectedEventHeader] : [],
             rawBodyBytes: params.rawBody.byteLength,
             rawBodyBase64: encodeBase64(params.rawBody, "base64"),
             verified: {
-                verifier: "github_hmac_sha256_v1",
+                verifier: route.verifierKind,
                 providerDeliveryId,
                 ...(eventType ? { eventType } : {}),
-                credentialVersionId,
+                ...(credentialVersionId ? { credentialVersionId } : {}),
             },
         });
         const stored = createPluginWebhookStoredEnvelopeV1({ account, content });
         if (!stored.ok) return { kind: "rejected", statusCode: 503, code: "unavailable" };
 
+        // The verifier authenticates the body; this header correlates that verified
+        // delivery with the hook this endpoint previously created.
+        const githubHookId = route.verifierKind === "github_hmac_sha256_v1"
+            ? readSingleHeader(params.headers, "x-github-hook-id") : undefined;
         const admitted = await dependencies.admitDelivery({
+            ...(githubHookId && /^[1-9][0-9]*$/u.test(githubHookId) ? { githubHookId } : {}),
             endpointId: endpoint.endpointId,
             expectedEndpointRevision: endpoint.revision,
             routeId: route.routeId,
             verifierKind: route.verifierKind,
-            credentialVersionId,
+            ...(credentialVersionId ? { credentialVersionId } : {}),
             deliveryIdentityDigest: createPluginWebhookDeliveryIdentityDigestV1({
                 verifierKind: route.verifierKind,
                 routeId: route.routeId,
@@ -266,15 +339,23 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             stored,
             now,
             ...(params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs }),
+            ...(params.signal ? { signal: params.signal } : {}),
             ...(params.onCommittedWake ? { onCommittedWake: params.onCommittedWake } : {}),
         });
         const afterAdmission = unavailableIfAborted();
         if (afterAdmission) return afterAdmission;
         if (admitted.kind === "admitted" || admitted.kind === "duplicate") {
+            const chatId = params.verification.telegramStatusNoticeChatId;
+            const notice = admitted.kind === "admitted" && admitted.hostedStatusNotice && chatId
+                ? publishHostedTelegramStatusNotice(admitted.hostedStatusNotice, chatId, {
+                    expiresAt: new Date(params.deadlineAtMs ?? now.getTime() + PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1),
+                    signal: params.signal,
+                }) : undefined;
             return {
                 kind: "accepted",
                 deliveryId: admitted.deliveryId,
                 duplicate: admitted.kind === "duplicate",
+                ...(notice ? { hostedStatusNotice: notice } : {}),
             };
         }
         return admitted.kind === "endpointUnavailable"
@@ -306,10 +387,17 @@ export async function ingestPluginWebhookV1(params: Readonly<{
         ...(params.now ? { now: params.now } : {}),
         dependencies,
     });
+    if (prepared.kind === "recordReceiptOnly") {
+        const accepted = await recordPluginWebhookHeartbeatReceiptV1({ routeId: prepared.route.routeId,
+            ...(params.now ? { now: params.now } : {}), ...(params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs }),
+            ...(params.signal ? { signal: params.signal } : {}) });
+        return accepted ? { kind: "receiptAccepted" } : { kind: "rejected", statusCode: 404, code: "not_found" };
+    }
     if (prepared.kind !== "ready") return prepared;
     prepared.verifier.update(params.rawBody);
-    const verification = prepared.verifier.verify();
+    const verification = prepared.verifier.verify(params.rawBody);
     if (!verification) return { kind: "rejected", statusCode: 401, code: "unauthorized" };
+    if ('challenge' in verification) return verification;
     return await admitVerifiedPluginWebhookV1({
         verification,
         rawBody: params.rawBody,

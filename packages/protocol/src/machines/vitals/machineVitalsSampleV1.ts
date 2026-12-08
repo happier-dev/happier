@@ -1,8 +1,9 @@
-import * as z from 'zod/mini';
+import * as z from '../../zodRuntimePolicy.js';
 
 import { lazyDefinition } from '../../lazyZodSchema.js';
 
 const nonnegative = () => z.number().check(z.gte(0));
+const nonnegativeInt = () => z.number().check(z.int(), z.gte(0));
 const percent = () => z.number().check(z.gte(0), z.lte(100));
 const rate = () => z.nullable(nonnegative());
 const unavailable = () => z.strictObject({ reported: z.literal(false), reason: z.enum(['platform', 'container', 'unavailable']) });
@@ -13,7 +14,7 @@ export type MachineMemoryPressureSourceV1 = z.infer<typeof MachineMemoryPressure
 export const MachineVitalsHostFactsV1Schema = lazyDefinition(() => z.strictObject({
     logicalCores: nonnegative(), effectiveCores: z.optional(nonnegative()),
     performanceCores: z.optional(nonnegative()), efficiencyCores: z.optional(nonnegative()), sockets: z.optional(nonnegative()),
-    memoryTotalBytes: nonnegative(), bootedAt: nonnegative(),
+    memoryTotalBytes: nonnegative(), diskTotalBytes: z.optional(nonnegativeInt()), bootedAt: nonnegative(),
 }));
 export type MachineVitalsHostFactsV1 = z.infer<typeof MachineVitalsHostFactsV1Schema>;
 

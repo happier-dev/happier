@@ -9,11 +9,14 @@ import { createPrivateProviderBrokerStreamLifetime } from './daemonProviderBroke
 import {
   createProviderBrokerRouteGrantSigningInputV1,
   encodeProviderBrokerAuthorityV1,
-  type ProviderBrokerRouteGrantPayloadV1,
-  type SignedProviderBrokerRouteGrantV1,
+  ProviderConnectionIdSchema,
+  ProviderConnectionSecurityFingerprintV1Schema,
+  ProviderContributionV1Schema,
+  type ProviderBrokerModelRouteGrantPayloadV1,
+  type SignedProviderBrokerModelRouteGrantV1,
 } from '@happier-dev/protocol';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
-import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1, TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_ENVELOPE_MAX_BYTES_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
+import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -27,13 +30,18 @@ import {
   writeProviderBrokerApplicationFailure,
 } from './providerBrokerApplicationServer';
 import { createProviderBrokerRequestHandler } from './providerBrokerRequestHandler';
-import { mapProviderBrokerApplicationFailure } from '../../../../server/sources/app/api/routes/providers/externalProviderBrokerDispatcher';
 import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH } from './providerBrokerPrivateProtocol';
 import { logger } from '@/ui/logger';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { requestThroughApplicationTarget } from './providerBroker.testkit';
+import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
+import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/openrouter/src/provider/contribution';
+import { VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/vercel-ai-gateway/src/provider/contribution';
 
 const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
-const payload: ProviderBrokerRouteGrantPayloadV1 = {
+const payload: ProviderBrokerModelRouteGrantPayloadV1 = {
   v: 1,
   grantId: 'grant-1',
   aud: 'happier-provider-broker-route-v1',
@@ -74,8 +82,8 @@ const expectedBinding = {
   application: payload.application,
 } as const;
 
-function signedAuthority(grantId = payload.grantId): SignedProviderBrokerRouteGrantV1 {
-  const signedPayload = { ...payload, grantId };
+function signedAuthority(grantId = payload.grantId, base = payload): SignedProviderBrokerModelRouteGrantV1 {
+  const signedPayload = { ...base, grantId };
   return {
     payload: signedPayload,
     signature: {
@@ -89,50 +97,10 @@ function signedAuthority(grantId = payload.grantId): SignedProviderBrokerRouteGr
   };
 }
 
-async function requestThroughApplicationTarget(input: Readonly<{
-  port: number;
-  localCapability: string;
-  /** An Agent-supplied bearer. The target must never treat it as authority. */
-  authority?: SignedProviderBrokerRouteGrantV1;
-  /** Overrides the default small JSON body; used to probe the ingress limit. */
-  body?: string;
-  onData?: (chunk: Buffer) => void;
-}>): Promise<string> {
-  const body = input.body ?? JSON.stringify({ model: 'gpt-5', messages: [{ role: 'user', content: 'hello' }] });
-  const request = [
-    'POST /v1/chat/completions HTTP/1.1',
-    'Host: 127.0.0.1',
-    ...(input.authority ? [`Authorization: Bearer ${encodeProviderBrokerAuthorityV1(input.authority)}`] : []),
-    'X-Provider-Request: retained',
-    'Connection: close',
-    'Content-Type: application/json',
-    `Content-Length: ${Buffer.byteLength(body)}`,
-    '',
-    body,
-  ].join('\r\n');
-
-  return await new Promise<string>((resolve, reject) => {
-    const socket = connect({ host: '127.0.0.1', port: input.port });
-    const chunks: Buffer[] = [];
-    socket.once('connect', () => {
-      socket.write(input.localCapability, 'ascii');
-      // Keep the response half open. The client requested `Connection: close`,
-      // so the application owns closing only after the streamed result lands.
-      socket.write(request, 'utf8');
-    });
-    socket.on('data', (chunk: Buffer) => {
-      chunks.push(chunk);
-      input.onData?.(chunk);
-    });
-    socket.once('error', reject);
-    socket.once('close', () => resolve(Buffer.concat(chunks).toString('utf8')));
-  });
-}
-
 async function closeApplicationTarget(input: Readonly<{
   port: number;
   localCapability: string;
-  authority: SignedProviderBrokerRouteGrantV1;
+  authority: SignedProviderBrokerModelRouteGrantV1;
   requestId?: string;
 }>): Promise<string> {
   const request = [
@@ -158,33 +126,80 @@ async function closeApplicationTarget(input: Readonly<{
 }
 
 describe('Provider broker target application integration', () => {
-  it('rewrites a gateway request-auth refusal through the canonical broker body writer', async () => {
+  it('refuses the quota path on an authenticated inference stream', async () => {
+    const server = await startProviderBrokerApplicationServer({
+      handler: async () => { throw new Error('Inference must not handle the quota route'); },
+    });
+    try {
+      const target = await server.createStreamTarget({ authority: signedAuthority(),
+        authenticatedRemoteEndpointId: payload.initiator.endpointId,
+        expected: expectedBinding,
+      });
+      const response = await requestThroughApplicationTarget({ ...target,
+        path: '/v1/_happier/provider-broker/quota' });
+      expect(response).toContain('HTTP/1.1 403');
+      expect(response).toContain('resource_forbidden');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('retains a typed execution cause over the finite Action carrier', async () => {
+    const actionInput = { region: 'eu' };
+    const failureCause = { phase: 'provider.credential_resolution', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
     const server = await startProviderBrokerApplicationServer({
       handler: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
-      localConsumer: { authorize: () => true, request: async () => ({ ok: true,
-        response: { ok: false, status: 503, statusText: 'Service Unavailable',
-          headers: { [PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER]: 'broker_unavailable' },
-          body: new Response('vendor-specific refusal body').body } }) },
+    });
+    try {
+      const target = await server.createActionStreamTarget({ kind: 'action_operation', authority: {
+        payload: { v: 3, grantId: 'action-grant', aud: 'happier-provider-broker-action-v3',
+          issuedAt: 100, expiresAt: 200, teamId: payload.teamId, resourceId: payload.resourceId,
+          source: { v: 1, kind: 'provider_connection', connectionId: ProviderConnectionIdSchema.parse('pc_source'),
+            connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:source'), credentialSlotId: 'apiKey' },
+          consumer: { kind: 'action_operation', operationId: 'operation', actionId: 'example.cloud/actions/options',
+            pluginVersion: '1.0.0', purpose: { consumer: { pluginId: 'example.cloud', localId: 'options' }, purpose: 'cloud-api' } },
+          inputDigest: computeActionInputApprovalDigestV1('example.cloud/actions/options', actionInput),
+          declaration: { version: '1.0.0', manifestDigestSha256: `sha256:${'a'.repeat(64)}` },
+          initiator: payload.initiator, target: payload.target,
+        }, signature: signedAuthority().signature,
+      }, execute: async () => { throw Object.assign(new Error('private source detail'), { failureCause }); } });
+      const response = await requestThroughApplicationTarget({ ...target,
+        path: PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3, body: JSON.stringify({ input: actionInput }),
+      });
+      expect(response).toContain('HTTP/1.1 503');
+      expect(JSON.parse(response.slice(response.indexOf('\r\n\r\n') + 4))).toMatchObject({
+        ok: false, reasonCode: 'broker_unavailable', failureCause,
+      });
+      expect(response).not.toContain('private source detail');
+    } finally { await server.close(); }
+  });
+
+  it('writes a typed local access refusal through the canonical broker body writer', async () => {
+    const server = await startProviderBrokerApplicationServer({
+      handler: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
+      localConsumer: { authorize: () => true, request: async () => {
+        throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'broker_unavailable' });
+      } },
     });
     try {
       const response = await server.app.inject({ method: 'GET', url: '/v1/models' });
       expect(response.statusCode).toBe(503);
       expect(response.json()).toMatchObject({ type: 'error', error: { type: 'permission_error', code: 'broker_unavailable' } });
-      expect(response.body).not.toContain('vendor-specific');
     } finally { await server.close(); }
   });
   it('preserves a typed refusal thrown by local managed access at the HTTP writer', async () => {
+    const failureCause = { phase: 'provider.source_read', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
     const server = await startProviderBrokerApplicationServer({
       handler: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
       localConsumer: { authorize: () => true, request: async () => {
-        throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'source_unavailable' });
+        throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'source_unavailable', failureCause });
       } },
     });
     try {
       const response = await server.app.inject({ method: 'GET', url: '/v1/models' });
       expect(response.statusCode).toBe(403);
       expect(response.headers[PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER]).toBe('source_unavailable');
-      expect(response.json().error).toMatchObject({ type: 'permission_error', code: 'source_unavailable' });
+      expect(response.json().error).toMatchObject({ type: 'permission_error', code: 'source_unavailable', failureCause });
     } finally { await server.close(); }
   });
   it('writes a typed source refusal from managed access through the handler and HTTP failure owner', async () => {
@@ -193,8 +208,6 @@ describe('Provider broker target application integration', () => {
     const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
       connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' });
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [{ keyId: 'home-1', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
-      nowMs: () => 200,
       resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
         application: payload.application, source, policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
@@ -224,6 +237,190 @@ describe('Provider broker target application integration', () => {
     }
   });
 
+  it.each<{
+    contribution: typeof OPENROUTER_PROVIDER_CONTRIBUTION | typeof VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION;
+    status: number;
+    headers: Record<string, string>;
+    visibleError: Record<string, unknown>;
+    hiddenError: Record<string, unknown>;
+  }>([
+    {
+      contribution: OPENROUTER_PROVIDER_CONTRIBUTION,
+      status: 429,
+      headers: { 'X-RateLimit-Limit': '20', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1792444980000' },
+      visibleError: { code: 429, message: 'Daily free-model limit reached. Add 10 credits to unlock 1000 requests.',
+        metadata: { limit_source: 'openrouter_free_tier_daily',
+          headers: { 'X-RateLimit-Limit': '20', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1792444980000' },
+          previous_errors: [{ code: 429, message: 'Daily free-model limit reached', metadata: { headers: { 'X-RateLimit-Limit': '20' } } }],
+        } },
+      hiddenError: { code: 429, metadata: { limit_source: 'openrouter_free_tier_daily' } },
+    },
+    {
+      contribution: OPENROUTER_PROVIDER_CONTRIBUTION,
+      status: 402,
+      headers: { 'Retry-After': '8' },
+      visibleError: { code: 402, message: 'You requested 900000 tokens but can only afford 664657.',
+        metadata: { limit_source: 'openrouter_key_limit' } },
+      hiddenError: { code: 402, metadata: { limit_source: 'openrouter_key_limit' } },
+    },
+    {
+      contribution: VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION,
+      status: 402,
+      headers: { 'Retry-After': '8' },
+      visibleError: { type: 'quota_for_entity_exceeded', message: 'Current spend: $173.00, limit: $172.00' },
+      hiddenError: { type: 'quota_for_entity_exceeded' },
+    },
+  ])('applies quota visibility to $contribution.id HTTP $status refusals', async ({ contribution, status, headers, visibleError, hiddenError }) => {
+    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
+      connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' });
+    const definition = ProviderContributionV1Schema.parse(contribution);
+    const endpoint = definition.endpointTemplates.find(template => template.protocol === 'openai-chat')!;
+    const providerPayload = { ...payload, application: { ...payload.application, endpointTemplateId: endpoint.id,
+      implementationIdentity: { pluginId: `happier.provider.${definition.id}`, localId: definition.id } } };
+    const requestPolicy = { resourceRevision: 7, sourceRevision: providerPayload.sourceRevision,
+      application: providerPayload.application, source, policy: null,
+      modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id: string) => id } };
+    let quotaVisible = true;
+    const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
+      resolveRequestPolicy: async () => requestPolicy,
+      createRequestId: () => 'broker-quota-visibility',
+      admit: async () => ({ ok: true, quotaVisible, access: {
+        endpointUrl: () => 'http://127.0.0.1:43120/v1',
+        quotaTelemetry: definition.quotaTelemetry,
+        request: async () => ({ ok: false, status, statusText: 'Provider refusal',
+          headers: { ...headers, 'x-request-id': 'upstream-request', 'content-type': 'application/json' },
+          body: new Response(JSON.stringify({ error: visibleError })).body }),
+      } }),
+    }) });
+    try {
+      const authority = signedAuthority(providerPayload.grantId, providerPayload);
+      const send = async () => await requestThroughApplicationTarget(await server.createStreamTarget({
+        authenticatedRemoteEndpointId: providerPayload.initiator.endpointId,
+        authority, expected: { ...expectedBinding, application: providerPayload.application },
+      }));
+      const visible = await send();
+      expect(visible).toContain(`HTTP/1.1 ${status}`);
+      expect(visible).toContain(JSON.stringify({ error: visibleError }));
+      quotaVisible = false;
+      const hidden = await send();
+      for (const [name, value] of Object.entries(headers)) {
+        expect(visible.toLowerCase()).toContain(`${name.toLowerCase()}: ${value}`);
+        expect(hidden.toLowerCase()).not.toContain(`${name.toLowerCase()}:`);
+      }
+      expect(hidden).toContain(`HTTP/1.1 ${status}`);
+      expect(hidden).toContain('x-request-id: upstream-request');
+      expect(hidden).toContain(JSON.stringify({ error: hiddenError }));
+    } finally { await server.close(); }
+  });
+
+  it.each(['private', 'external'] as const)('applies quota visibility to each %s inference response', async (carrier) => {
+    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
+      connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' });
+    let quotaVisible = true;
+    let responseKind: 'completed' | 'stream_quota_error' | 'http_quota_error' = 'completed';
+    const quotaError = { type: 'usage_limit_reached', code: 'rate_limit_exceeded', message: 'Usage limit reached',
+      resets_at: 1893456000, resets_in_seconds: 3333, plan_type: 'private-plan',
+      headers: { 'x-codex-primary-used-percent': '73456' } };
+    let upstreamRequests = 0;
+    const requestPolicy = { resourceRevision: 7, sourceRevision: payload.sourceRevision,
+      application: payload.application, source, policy: null,
+      modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id: string) => id } };
+    const admit = async () => ({ ok: true as const, quotaVisible, access: {
+      endpointUrl: () => 'http://127.0.0.1:43120/v1',
+      quotaTelemetry: ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION).quotaTelemetry,
+      request: async () => {
+        upstreamRequests += 1;
+        if (responseKind === 'http_quota_error') return {
+          ok: false, status: 429, statusText: 'Too Many Requests',
+          headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify({ error: quotaError })).body,
+        };
+        const terminal = responseKind === 'stream_quota_error'
+          ? JSON.stringify({ type: 'response.failed', response: { status: 'failed', error: quotaError } })
+          : '{"type":"response.completed"}';
+        return {
+          ok: true, status: 200, statusText: 'OK',
+          headers: { 'X-RateLimit-Remaining': '733', 'x-gpt-reserve-primary-used-percent': '82',
+            'x-codex-turn-state': 'turn-state', 'content-type': 'text/event-stream' },
+          body: new ReadableStream({ start(controller) {
+            controller.enqueue(Buffer.from('event: message\r\ndata: {"type":"codex.rate_limits",\r'));
+            controller.enqueue(Buffer.from('\ndata: "remaining":7894321}\r\n\r'));
+            controller.enqueue(Buffer.from(`\ndata: ${terminal}\n\n`));
+            controller.close();
+          } }),
+        };
+      },
+    } });
+    const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
+      resolveRequestPolicy: async () => requestPolicy,
+      resolveExternalRequestPolicy: async () => ({ kind: 'application', ...requestPolicy }),
+      createRequestId: () => 'broker-quota-visibility',
+      admit,
+      admitExternal: admit,
+    }) });
+    try {
+      const send = async () => {
+        if (carrier === 'private') return requestThroughApplicationTarget(await server.createStreamTarget({
+          authenticatedRemoteEndpointId: payload.initiator.endpointId,
+          authority: signedAuthority(), expected: expectedBinding,
+        }));
+        const binding = { v: 1, kind: 'external_api_key', teamId: payload.teamId, resourceId: payload.resourceId,
+          requestId: 'external-request', brokerPlacementFingerprint: payload.brokerPlacementFingerprint,
+          externalApiKeyId: '550e8400-e29b-41d4-a716-446655440000',
+          operationId: '550e8400-e29b-41d4-a716-446655440001',
+          assignedAccountId: payload.initiator.accountId, assignedTeamMembershipId: 'recipient-membership' } as const;
+        const target = await server.createStreamTarget({ kind: 'external', binding });
+        return requestThroughApplicationTarget({ ...target,
+          path: TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1,
+          body: JSON.stringify({ v: binding.v, requestId: binding.requestId, teamId: binding.teamId, resourceId: binding.resourceId,
+            caller: { kind: binding.kind, keyId: binding.externalApiKeyId, assignedAccountId: binding.assignedAccountId,
+              assignedTeamMembershipId: binding.assignedTeamMembershipId },
+            route: 'chat_completions', method: 'POST', pathAndQuery: '/v1/chat/completions',
+            headers: { 'content-type': 'application/json' },
+            bodyBase64: Buffer.from(JSON.stringify({ model: 'gpt-5', messages: [] })).toString('base64') }),
+        });
+      };
+      const visible = await send();
+      expect(visible).toContain('HTTP/1.1 200');
+      expect(visible).toContain('response.completed');
+      expect(visible).toContain('codex.rate_limits');
+      expect(visible).toContain('7894321');
+      expect(visible.toLowerCase()).toContain('x-ratelimit-remaining: 733');
+      expect(visible).toContain('x-gpt-reserve-primary-used-percent: 82');
+
+      quotaVisible = false;
+      const hidden = await send();
+      expect(hidden).toContain('HTTP/1.1 200');
+      expect(hidden).toContain('response.completed');
+      expect(hidden).not.toContain('codex.rate_limits');
+      expect(hidden).not.toContain('7894321');
+      expect(hidden).toContain('x-codex-turn-state: turn-state');
+      expect(hidden.toLowerCase()).not.toContain('x-ratelimit-remaining');
+      expect(hidden).not.toContain('x-gpt-reserve-primary-used-percent');
+      if (carrier === 'private') {
+        responseKind = 'http_quota_error';
+        const failed = await send();
+        expect(failed).toContain('HTTP/1.1 429');
+        expect(failed).toContain('rate_limit_exceeded');
+        expect(failed).not.toContain('resets_in_seconds');
+        expect(failed).not.toContain('1893456000');
+        expect(failed).not.toContain('private-plan');
+        expect(failed).not.toContain('73456');
+
+        responseKind = 'stream_quota_error';
+        const failedStream = await send();
+        expect(failedStream).toContain('HTTP/1.1 200');
+        expect(failedStream).toContain('response.failed');
+        expect(failedStream).toContain('rate_limit_exceeded');
+        expect(failedStream).not.toContain('resets_in_seconds');
+        expect(failedStream).not.toContain('1893456000');
+        expect(failedStream).not.toContain('private-plan');
+        expect(failedStream).not.toContain('73456');
+      }
+      expect(upstreamRequests).toBe(carrier === 'private' ? 4 : 2);
+    } finally { await server.close(); }
+  });
+
   it.each(['completed', 'failed'] as const)('records only response-body failure after upstream %s without replaying the request', async outcome => {
     const diagnostics = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const warnings = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
@@ -242,8 +439,6 @@ describe('Provider broker target application integration', () => {
     if (!address || typeof address === 'string') throw new Error('upstream did not listen');
     const upstreamUrl = `http://127.0.0.1:${address.port}`;
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [{ keyId: 'home-1', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
-      nowMs: () => 200,
       resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
         application: payload.application,
         source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
@@ -297,8 +492,6 @@ describe('Provider broker target application integration', () => {
     // The Home policy/admission and Provider HTTP boundary are external systems;
     // keep the broker's real policy, signature verification and HTTP wiring.
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [{ keyId: 'home-1', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
-      nowMs: () => 200,
       resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
         application: payload.application, source, policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
@@ -347,8 +540,7 @@ describe('Provider broker target application integration', () => {
       openProviderConnectionSource: async () => null,
     });
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [{ keyId: 'home-1', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
-      nowMs: () => 200, resolveRequestPolicy: async () => null, createRequestId: () => 'broker-request',
+      resolveRequestPolicy: async () => null, createRequestId: () => 'broker-request',
       admit: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
     }) });
     try {
@@ -402,10 +594,8 @@ describe('Provider broker target application integration', () => {
       } });
       expect(response.statusCode).toBe(503);
       expect(response.headers[PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER]).toBe('broker_unavailable');
-      expect(mapProviderBrokerApplicationFailure(response.statusCode, {
-        [PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER]: String(response.headers[PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER]),
-      })).toEqual({ error: 'broker_unavailable' });
       expect(response.json().error.code).toBe('broker_unavailable');
+      if (code === 'ECONNRESET') expect(response.json().error.message).toContain('ECONNRESET');
       expect(diagnostics).toHaveBeenCalledWith('[provider-broker-application]', {
         stage: 'handler', code: 'exception', phase: 'handler', applicationRequestId: expect.any(String), ...expected,
       });
@@ -416,22 +606,18 @@ describe('Provider broker target application integration', () => {
       diagnostics.mockRestore();
     }
   });
-  it('keeps the separate external carrier envelope boundary and reports a typed size refusal', async () => {
+  it('parses complete external carrier envelopes above retired local caps before enforcing carrier admission', async () => {
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [], nowMs: () => 0, resolveRequestPolicy: async () => null,
+      resolveRequestPolicy: async () => null,
       createRequestId: () => 'unused', admit: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
     }) });
     try {
-      const limit = TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_ENVELOPE_MAX_BYTES_V1;
-      for (const bytes of [limit - 1, limit, limit + 1]) {
+      for (const bytes of [1024 * 1024 + 1, 8 * 1024 * 1024]) {
         const response = await server.app.inject({ method: 'POST',
           url: TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1,
           headers: { 'content-type': 'application/json' }, payload: `{}` + ' '.repeat(bytes - 2),
         });
-        // Under/at the parser boundary, the absent authenticated carrier is
-        // refused by admission; only an oversized envelope is a size error.
-        expect(response.statusCode).toBe(bytes <= limit ? 403 : 413);
-        if (bytes > limit) expect(response.json().code).toBe('FST_ERR_CTP_BODY_TOO_LARGE');
+        expect(response.statusCode).toBe(403);
       }
     } finally {
       await server.close();
@@ -619,8 +805,6 @@ describe('Provider broker target application integration', () => {
       },
     };
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [{ keyId: 'home-1', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
-      nowMs: () => 200,
       resolveRequestPolicy: async () => ({
         resourceRevision: 7, sourceRevision: payload.sourceRevision, application: payload.application,
         source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
@@ -715,16 +899,20 @@ describe('Provider broker target application integration', () => {
     expect(JSON.stringify(send.mock.calls)).not.toMatch(/limitId|member|maximum/iu);
   });
 
-  it('describes a plain refusal in its body and omits usage facts it does not have', () => {
+  it.each([
+    ['model_not_allowed', 403, 'permission_error'],
+    ['request_too_large', 413, 'invalid_request_error'],
+  ] as const)('writes %s with its provider-compatible HTTP error shape', (reasonCode, status, errorType) => {
     const send = vi.fn();
     const reply = { header: vi.fn(), code: vi.fn(() => ({ send })), send };
 
-    writeProviderBrokerApplicationFailure(reply, { ok: false, reasonCode: 'model_not_allowed' });
+    writeProviderBrokerApplicationFailure(reply, { ok: false, reasonCode });
 
     expect(send).toHaveBeenCalledWith({
       type: 'error',
-      error: { type: 'permission_error', code: 'model_not_allowed', message: expect.stringContaining('model_not_allowed') },
+      error: { type: errorType, code: reasonCode, message: expect.stringContaining(reasonCode) },
     });
+    expect(reply.code).toHaveBeenCalledWith(status);
   });
 
   it('names the selected resource so the recipient Session can attribute the refusal', () => {
@@ -762,11 +950,6 @@ describe('Provider broker target application integration', () => {
       retire,
     };
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [{
-        keyId: 'home-1',
-        publicKey: Buffer.from(signingKey.publicKey).toString('base64url'),
-      }],
-      nowMs: () => 200,
       resolveRequestPolicy: vi.fn(async () => null),
       createRequestId: () => 'request-1',
       admit: vi.fn(async () => ({ ok: false as const, reasonCode: 'resource_unavailable' as const })),
@@ -845,11 +1028,6 @@ describe('Provider broker target application integration', () => {
     };
     const admit = vi.fn(async () => ({ ok: true as const, access }));
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [{
-        keyId: 'home-1',
-        publicKey: Buffer.from(signingKey.publicKey).toString('base64url'),
-      }],
-      nowMs: () => 200,
       resolveRequestPolicy: async () => ({
         resourceRevision: 7,
         sourceRevision: 'source-revision-7',
@@ -901,6 +1079,39 @@ describe('Provider broker target application integration', () => {
     }
   });
 
+  it('refuses the next admitted Responses request after Home withdraws the share', async () => {
+    const application = { ...payload.application, protocol: 'openai-responses', endpointTemplateId: 'cliproxyapi-openai-responses' } as const;
+    const authority = signedAuthority(payload.grantId, { ...payload, application });
+    let accessRemoved = false;
+    const upstreamRequest = vi.fn(async () => ({ status: 204, ok: true, statusText: '', headers: {}, body: null }));
+    const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
+      resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision, application,
+        source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId: 'pc_source',
+          connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' }),
+        policy: null, modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id },
+      }),
+      createRequestId: () => 'request-1',
+      admit: async () => accessRemoved ? { ok: false, reasonCode: 'access_removed' }
+        : { ok: true, access: { endpointUrl: () => 'http://127.0.0.1:1', request: upstreamRequest } },
+    }) });
+    const send = async () => requestThroughApplicationTarget({
+      ...await server.createStreamTarget({ authenticatedRemoteEndpointId: payload.initiator.endpointId,
+        authority, expected: { ...expectedBinding, application } }),
+      path: '/v1/responses', body: JSON.stringify({ model: 'gpt-5', input: 'hello' }),
+    });
+    try {
+      expect(await send()).toContain('HTTP/1.1 204');
+      accessRemoved = true;
+      const refusal = await send();
+      expect(refusal).toContain('HTTP/1.1 400');
+      expect(refusal).toContain(`${PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER}: access_removed`);
+      expect(JSON.parse(refusal.slice(refusal.indexOf('\r\n\r\n') + 4)).error).toMatchObject({
+        code: 'access_removed', resourceId: payload.resourceId,
+      });
+      expect(upstreamRequest).toHaveBeenCalledTimes(1);
+    } finally { await server.close(); }
+  });
+
   it('admits an Agent request by the stream-admitted authority and never by a bearer the Agent supplies', async () => {
     const access: ManagedProviderEndpointHttpAccess = {
       endpointUrl: () => 'http://127.0.0.1:1',
@@ -908,11 +1119,6 @@ describe('Provider broker target application integration', () => {
     };
     const admit = vi.fn(async () => ({ ok: true as const, access }));
     const handler = createProviderBrokerRequestHandler({
-      resolveTrustRoots: () => [{
-        keyId: 'home-1',
-        publicKey: Buffer.from(signingKey.publicKey).toString('base64url'),
-      }],
-      nowMs: () => 200,
       resolveRequestPolicy: async () => ({
         resourceRevision: 7,
         sourceRevision: 'source-revision-7',

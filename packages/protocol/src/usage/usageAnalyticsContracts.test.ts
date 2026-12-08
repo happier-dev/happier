@@ -1,5 +1,5 @@
 import * as z from 'zod/mini';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import * as protocol from '../index.js';
 import {
@@ -9,9 +9,45 @@ import {
   UsageAnalyticsQueryResponseSchema,
   UsageEventIngestRequestSchema,
   UsageRequestAttributionSchema,
+  readUsageRequestAttribution,
 } from './usageAnalyticsContracts.js';
 
 describe('usageAnalyticsContracts', () => {
+  it('retains unknown token and cost measurements as null without inventing zeros', () => {
+    const request = {
+      sessionId: 'host-session', observedAt: 1, agentId: 'muse', source: 'muse-native-accounting',
+      scope: 'session_cumulative', isCumulative: true,
+      tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+      cost: { reportedUsd: null, estimatedUsd: null, invoiceUsd: null, currency: 'USD' },
+      metadata: { usageAccounting: { path: 'runtime', status: 'partial', nativeSessionId: 'child-native' } },
+    };
+    expect(UsageEventIngestRequestSchema.parse(request)).toEqual(request);
+    const measuredZero = { ...request, tokens: { ...request.tokens, total: 0 },
+      cost: { ...request.cost, reportedUsd: 0 } };
+    expect(UsageEventIngestRequestSchema.parse(measuredZero)).toEqual(measuredZero);
+  });
+
+  it('validates witnessed attribution without constructing errors for absent historical attribution', () => {
+    const validation = vi.spyOn(UsageRequestAttributionSchema, 'safeParse');
+    try {
+      let unknown = 0;
+      for (let index = 0; index < 74_212; index++) {
+        if (readUsageRequestAttribution({ usageAccounting: { path: 'runtime' } }) === null) unknown++;
+      }
+      expect(unknown).toBe(74_212);
+      expect(validation.mock.calls.length, 'absent optional attribution requires no schema evaluation').toBe(0);
+      const attribution = { v: 1, turnId: 'turn', source: { kind: 'native', connectedAccount: null } };
+      expect(readUsageRequestAttribution({ usageAttribution: attribution })).toEqual(attribution);
+      expect(readUsageRequestAttribution({ usageAttribution: { ...attribution, v: 2 } })).toBeNull();
+      expect(validation.mock.calls.length).toBe(2);
+    } finally { validation.mockRestore(); }
+  });
+  it('admits each current breakdown once and rejects repeated dimensions', () => {
+    const dimensions = Object.values(UsageAnalyticsBreakdownDimensionSchema._zod.def.entries);
+    expect(UsageAnalyticsQueryRequestSchema.parse({ breakdowns: dimensions }).breakdowns).toEqual(dimensions);
+    expect(UsageAnalyticsQueryRequestSchema.safeParse({ breakdowns: ['agent', 'agent'] }).success).toBe(false);
+  });
+
   it.each(['personal', 'workspace'] as const)('retains prospective native %s scope only on a matching runtime delta', (accountScope) => {
     const attribution = { v: 1, turnId: 'turn-1', source: {
       kind: 'native', connectedAccount: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'account-1' }, accountScope,
@@ -150,7 +186,7 @@ describe('usageAnalyticsContracts', () => {
       includeModelTimeline: true,
       includeMessageStats: true,
       activityResolution: 'both',
-      topLimit: 10,
+      topLimit: 101,
     });
 
     expect(request.breakdowns).toEqual([
@@ -158,6 +194,8 @@ describe('usageAnalyticsContracts', () => {
       UsageAnalyticsBreakdownDimensionSchema._zod.def.entries.model,
     ]);
     expect(request.filters?.machineIds).toEqual(['machine-1']);
+    expect(request.topLimit).toBe(101);
+    expect(UsageAnalyticsQueryRequestSchema.safeParse({ topLimit: 0 }).success).toBe(false);
     expect(UsageAnalyticsQueryRequestSchema.safeParse({ filters: { machineIds: [' '] } }).success).toBe(false);
     expect(UsageAnalyticsQueryRequestSchema.safeParse({ filters: { unknownFilter: ['machine-1'] } }).success).toBe(false);
 

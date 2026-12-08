@@ -1,3 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { readScmHostingBearerToken, readScmHostingBasicCredentials } from '@happier-dev/plugin-sdk/scm/hosting';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { resolveRegistryConnectedAccountActionPurposeAuthorizations } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { ConnectedAccountHttpHeadersRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -6,39 +12,47 @@ import type {
 } from '@happier-dev/plugin-sdk/scm/hosting';
 import { z } from 'zod/mini';
 import {
-    createScmHostingProviderRegistry,
     type ResolvedScmHostingProviderRegistry,
     type ScmHostingProviderConfiguredDeployments,
-    type ScmHostingProviderDescriptor,
-    type ScmHostingProviderRuntimeBinding,
 } from './registry';
+import { createHostScmHostingProviderRegistry } from './hostRegistry';
 import { createDaemonSpawnToolResolutionContext } from '@/daemon/spawnHooks';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createStableManagedExecutableResolver } from '@/plugins/runtime/invocation/services/managedExecutableResolver';
+import {
+    readHostedSessionScope,
+    sessionProcessEnvironment,
+} from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { StablePluginManagedDependenciesHost } from '@/plugins/runtime/invocation/services/managedDependencies';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 import {
     deriveScmHostingProviderConnectedAccountPurposeAuthorization,
 } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
-import {
-    CONNECTED_ACCOUNT_METADATA_LIST_MAX_LIMIT,
-    type StablePluginConnectedAccountsOwner,
-} from '@/plugins/runtime/invocation/services/connectedAccounts';
+import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import type {
     ResolvedConnectedAccountDescriptorContribution,
     ResolvedScmHostingProviderContribution,
 } from '@/plugins/projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { clonePluginPlainData } from '@/plugins/runtime/plainData';
-import { readHostingProviderExecutionAuthority } from './executionAuthority';
+import { readHostingProviderExecutionAuthority, readScmHostingActionExecutor } from './executionAuthority';
 import { normalizeConnectedAccountConfiguredBase } from '@/plugins/runtime/connectedAccounts/configuredOrigins';
+import { readScmRequesterCredentials } from '../accountScope';
+
+const githubAppCloneToken = new AsyncLocalStorage<Readonly<{ providerId: string; host: string; token: string }>>();
+
+/** One controller-side clone only; the existing Git transport still owns target execution. */
+export function runWithGitHubAppCloneToken<T>(input: Readonly<{ providerId: string; host: string; token: string }>, run: () => T): T {
+    return githubAppCloneToken.run(input, run);
+}
 
 type ScmHostingProviderRuntimeRegistryInput = Readonly<{
     contributes: Readonly<{
         scmHostingProviders?: readonly ResolvedScmHostingProviderContribution[];
         connectedAccountDescriptors?: readonly ResolvedConnectedAccountDescriptorContribution[];
         systemTools?: ResolvedExecutablePluginRuntimeRegistry['contributes']['systemTools'];
+        actionsById?: ResolvedExecutablePluginRuntimeRegistry['contributes']['actionsById'];
     }>;
     scmHostingProvidersById: ResolvedExecutablePluginRuntimeRegistry['scmHostingProvidersById'];
     envAllowedNamesByPluginId?: ResolvedExecutablePluginRuntimeRegistry['envAllowedNamesByPluginId'];
@@ -48,6 +62,7 @@ type ScmHostingProviderRuntimeRegistryInput = Readonly<{
         // Optional: a host that cannot list accounts recognizes no configured deployment, which
         // is exactly what an absent projection should mean.
         & Partial<Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts'>>
+        & Partial<Pick<ConnectedAccountPurposeBindingOwner, 'resolveCurrentSessionPurposeBindingSnapshot'>>
     ) | null;
 }>;
 
@@ -141,24 +156,8 @@ function assertHostingOperationCurrent(signal?: AbortSignal): void {
     if (signal?.aborted) throw new Error('SCM hosting operation was aborted');
 }
 
-function normalizeUrlSafety(
-    provider: Readonly<{
-        urlSafety?: Readonly<{
-            allowedSchemes?: readonly string[];
-            allowedBaseUrls?: readonly string[];
-            allowedOrigins?: readonly string[];
-        }>;
-    }>,
-): NonNullable<ScmHostingProviderDescriptor['urlSafety']> {
-    return {
-        allowedSchemes: provider.urlSafety?.allowedSchemes ?? ['https:'],
-        allowedBaseUrls: provider.urlSafety?.allowedBaseUrls ?? [],
-        allowedOrigins: provider.urlSafety?.allowedOrigins ?? [],
-    };
-}
-
-function resolveProviderPurposeAuthorization(
-    input: ScmHostingProviderRuntimeRegistryInput,
+export function resolveProviderPurposeAuthorization(
+    input: Pick<ScmHostingProviderRuntimeRegistryInput, 'contributes'>,
     providerId: string,
 ): ReturnType<typeof deriveScmHostingProviderConnectedAccountPurposeAuthorization> {
     const provider = (input.contributes.scmHostingProviders ?? []).find((candidate) => (
@@ -206,39 +205,15 @@ function resolveHttpsOrigin(host: string): string | null {
 function createScmConnectedAccountMaterializationRequest(origin: string) {
     return ConnectedAccountHttpHeadersRequestSchema.parse({
         kind: 'httpHeaders',
-        origin,
+        origin: origin,
         headerNames: ['authorization'],
     });
 }
 
-function readHttpHeader(
-    headers: Readonly<Record<string, string>>,
-    name: string,
-): string | null {
-    const entry = Object.entries(headers).find(
-        ([candidate]) => candidate.toLowerCase() === name.toLowerCase(),
-    );
-    return entry?.[1]?.trim() || null;
-}
-
-function readBearerToken(headers: Readonly<Record<string, string>>): string | null {
-    const authorization = readHttpHeader(headers, 'authorization');
-    const match = authorization?.match(/^Bearer\s+(.+)$/i);
-    return match?.[1]?.trim() || null;
-}
-
-function readBasicCredentials(
-    headers: Readonly<Record<string, string>>,
-): Readonly<{ username: string; password: string }> | null {
-    const authorization = readHttpHeader(headers, 'authorization');
-    const match = authorization?.match(/^Basic\s+([A-Za-z0-9+/]+={0,2})$/i);
-    if (!match?.[1]) return null;
-    const decoded = Buffer.from(match[1], 'base64').toString('utf8');
-    const separator = decoded.indexOf(':');
-    if (separator <= 0) return null;
-    const username = decoded.slice(0, separator).trim();
-    const password = decoded.slice(separator + 1);
-    return username && password ? { username, password } : null;
+/** Another person's request reads only their own connected accounts (decided once at the SCM ingress). */
+function resolveHostingConnectedAccountsOwner(input: ScmHostingProviderRuntimeRegistryInput) {
+    const requester = readScmRequesterCredentials();
+    return requester ? requester.connectedAccounts : input.resolveConnectedAccountPurposeBindingOwner?.() ?? null;
 }
 
 /**
@@ -261,7 +236,8 @@ async function resolveScmHostingConfiguredDeployments(
 ): Promise<ReadonlyMap<string, ScmHostingProviderConfiguredDeployments>> {
     signal.throwIfAborted();
     const deploymentsByProviderId = new Map<string, ScmHostingProviderConfiguredDeployments>();
-    const owner = input.resolveConnectedAccountPurposeBindingOwner?.() ?? null;
+    const owner = resolveHostingConnectedAccountsOwner(input);
+    const sessionId = readHostedSessionScope()?.sessionId;
     if (!owner?.listAccounts) return deploymentsByProviderId;
     const listAccounts = owner.listAccounts.bind(owner);
     // Each provider has its own authorized metadata read. Waiting for an unrelated
@@ -275,7 +251,7 @@ async function resolveScmHostingConfiguredDeployments(
         try {
             const listed = await listAccounts({
                 ...authorization,
-                limit: CONNECTED_ACCOUNT_METADATA_LIST_MAX_LIMIT,
+                ...(sessionId ? { sessionId } : {}),
                 signal,
             });
             signal.throwIfAborted();
@@ -298,31 +274,50 @@ async function resolveScmHostingConfiguredDeployments(
     return deploymentsByProviderId;
 }
 
-function createHostScmHostingProviderRegistry(
+function createHostScmHostingProviderOperationRegistry(
     input: ScmHostingProviderRuntimeRegistryInput,
-    configuredDeploymentsByProviderId?: ReadonlyMap<string, ScmHostingProviderConfiguredDeployments>,
+    configuredDeploymentsByProviderId: ReadonlyMap<string, ScmHostingProviderConfiguredDeployments> | undefined,
+    signal: AbortSignal,
+    runtimeServices: ScmHostingProviderRuntimeServices,
 ): ResolvedScmHostingProviderRegistry {
-    const providers: ScmHostingProviderDescriptor[] = (input.contributes.scmHostingProviders ?? [])
-        .flatMap((provider) => {
-            const { title, ...definition } = provider.definition;
-            return [Object.freeze({
-                ...definition,
-                displayName: typeof title === 'string' ? title : title.fallback,
-                pluginId: provider.pluginId,
-                urlSafety: normalizeUrlSafety({}),
-            })];
-        });
-    const runtimeRegistrations: ScmHostingProviderRuntimeBinding[] = [
-        ...input.scmHostingProvidersById.values(),
-    ].map((entry) => ({
-        pluginId: entry.pluginId,
-        occurrenceId: entry.occurrenceId,
-        registration: entry.registration,
-    }));
-
-    return createScmHostingProviderRegistry({
-        providers,
-        runtimeRegistrations,
+    return createHostScmHostingProviderRegistry(input, {
+        runtimeServices,
+        async prepareHostingProviderOperation({ action, input: actionInput }) {
+            const execute = readScmHostingActionExecutor();
+            const providerId = readRecord(readRecord(actionInput).provider).id;
+            const authorization = typeof providerId === 'string' ? resolveProviderPurposeAuthorization(input, providerId) : null;
+            const owner = readScmRequesterCredentials() ? undefined : input.resolveConnectedAccountPurposeBindingOwner?.();
+            const snapshot = authorization && owner?.resolveCurrentSessionPurposeBindingSnapshot
+                ? await owner.resolveCurrentSessionPurposeBindingSnapshot({ authorizedPurposes: [authorization], signal }) : null;
+            if (!action || !execute) {
+                if (snapshot?.teamResourceSelections.length) {
+                    throw new PluginError({ code: 'plugin_connected_account_team_resource_unavailable',
+                        message: 'This SCM hosting operation has no admitted Team credential Action',
+                        details: { reason: 'scm_hosting_operation_action_unavailable' } });
+                }
+                return undefined;
+            }
+            const actionPurposes = resolveRegistryConnectedAccountActionPurposeAuthorizations({
+                registry: input.contributes, qualifiedActionId: buildQualifiedPluginContributionKey(action),
+            });
+            const matching = authorization && actionPurposes?.filter(candidate =>
+                candidate.serviceRefs.length === authorization.serviceRefs.length
+                && candidate.serviceRefs.every(service => authorization.serviceRefs.some(declared =>
+                    service.pluginId === declared.pluginId && service.localId === declared.localId)));
+            if (!authorization || !snapshot || !matching || matching.length !== 1) {
+                throw new PluginError({ code: 'plugin_connected_account_team_resource_unavailable',
+                    message: 'SCM hosting Action credential selection is unavailable' });
+            }
+            const purpose = matching[0]!.purpose;
+            const teamResourceSelections = snapshot.teamResourceSelections.map(selection => ({
+                purpose, teamId: selection.teamId, selection: selection.selection,
+            }));
+            // Team selection owns its subsequent Action admission; its legacy disclosed
+            // account projection must not turn into an unrelated personal binding.
+            const bindings = teamResourceSelections.length ? [] : snapshot.bindings.map(binding => ({ ...binding, purpose }));
+            return async () => await execute(action, actionInput, { purposes: [purpose], purposeBindings: { v: 1, bindings,
+                ...(teamResourceSelections.length ? { teamResourceSelections } : {}) } });
+        },
         ...(configuredDeploymentsByProviderId
             ? { configuredDeploymentsByProviderId }
             : {}),
@@ -336,9 +331,11 @@ export function createHostScmHostingProviderRuntimeServices(
         options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<ResolvedScmHostingProviderRegistry> => {
         const signal = options?.signal ?? new AbortController().signal;
-        return createHostScmHostingProviderRegistry(
+        return createHostScmHostingProviderOperationRegistry(
             input,
             await resolveScmHostingConfiguredDeployments(input, signal),
+            signal,
+            services,
         );
     };
     const captureHostingAuthAuthority = (providerId: string) => {
@@ -369,6 +366,7 @@ export function createHostScmHostingProviderRuntimeServices(
         origin: string,
         authority: ReturnType<typeof captureHostingAuthAuthority>,
         signal: AbortSignal,
+        sessionId: string | undefined,
     ) {
         if (!owner.getBinding || !owner.listAccounts) return null;
         let deployment: ReturnType<typeof normalizeConnectedAccountConfiguredBase>;
@@ -376,11 +374,15 @@ export function createHostScmHostingProviderRuntimeServices(
             deployment = normalizeConnectedAccountConfiguredBase(request.provider.baseUrl);
         } catch { return null; }
         if (deployment.origin !== origin) return null;
-        const binding = await owner.getBinding({ ...authorization, signal });
+        // Two independent reads of the same request's owner, in parallel; the inventory's
+        // own failure matters only once a binding exists, as it did when it was read second.
+        const ownerRequest = { ...authorization, ...(sessionId ? { sessionId } : {}), signal };
+        const [binding, listing] = await Promise.all([owner.getBinding(ownerRequest),
+            owner.listAccounts(ownerRequest).then(listed => ({ listed }), (error: unknown) => ({ error }))]);
         assertHostingAuthCurrent(authority, signal);
         if (!binding) return { kind: 'unbound' as const };
-        const listed = await owner.listAccounts({ ...authorization, limit: CONNECTED_ACCOUNT_METADATA_LIST_MAX_LIMIT, signal });
-        assertHostingAuthCurrent(authority, signal);
+        if ('error' in listing) throw listing.error;
+        const { listed } = listing;
         const selected = listed.accounts.find((account) => sameQualifiedConnectedAccountRef(account.account, binding.account));
         if (!selected) return null;
         if (selected.connectedAccountBases.length > 0) {
@@ -397,34 +399,6 @@ export function createHostScmHostingProviderRuntimeServices(
         // validates origin, and expectedAccount pins its exact selected identity.
         return { kind: 'account' as const, account: binding.account };
     }
-    const systemToolContext = createDaemonSpawnToolResolutionContext({ processEnv: process.env });
-    const executableResolver = createStableManagedExecutableResolver({
-        systemTools: input.contributes.systemTools ?? [],
-        managedDependencies: input.managedDependencies ?? {
-            async resolveExecutable() {
-                throw new PluginError({
-                    code: 'plugin_managed_dependency_unavailable',
-                    message: 'Managed dependency execution is unavailable in the SCM hosting host',
-                });
-            },
-        },
-        async resolveSystemTool(request) {
-            const resolved = await systemToolContext.resolveSystemTool({
-                toolId: request.toolId,
-                lookupNames: request.executableNames,
-                reason: 'Execute the declared SCM hosting-provider command',
-            });
-            if (!resolved.ok) {
-                throw new PluginError({ code: 'plugin_system_tool_unavailable', message: 'System tool is unavailable' });
-            }
-            return {
-                toolId: request.toolId,
-                command: resolved.command,
-                args: resolved.args,
-            };
-        },
-    });
-
     const services: ScmHostingProviderRuntimeServices = {
         async resolveScmHostingTokenMaterialization(
             request: ScmHostingProviderRuntimeTokenMaterializationRequest,
@@ -446,14 +420,30 @@ export function createHostScmHostingProviderRuntimeServices(
             if (requestSnapshot.profileId?.trim()) {
                 return { kind: 'missing', reason: 'credential_unavailable' };
             }
-            const owner =
-                input.resolveConnectedAccountPurposeBindingOwner?.() ?? null;
+            const appClone = githubAppCloneToken.getStore();
+            if (appClone && requestSnapshot.provider.kind === 'github'
+                && requestSnapshot.providerId === appClone.providerId && requestSnapshot.host === appClone.host
+                && requestSnapshot.boundAccountOnly === true) {
+                return { kind: 'available', token: appClone.token };
+            }
+            const owner = resolveHostingConnectedAccountsOwner(input);
             if (!owner) return { kind: 'missing', reason: 'credential_unavailable' };
             const signal = options?.signal ?? new AbortController().signal;
-            const target = await resolveBoundHostingAccount(owner, authorization, requestSnapshot, origin, authority, signal);
+            const sessionId = readHostedSessionScope()?.sessionId;
+            const target = await resolveBoundHostingAccount(
+                owner,
+                authorization,
+                requestSnapshot,
+                origin,
+                authority,
+                signal,
+                sessionId,
+            );
             if (!target) return { kind: 'missing', reason: 'credential_unavailable' };
-            if (target.kind === 'unbound' && requestSnapshot.kind === 'scm_hosting_token'
-                && requestSnapshot.boundAccountOnly) return { kind: 'missing', reason: 'account_unbound' };
+            // The executing OS user's native login is never another person's credential.
+            if (target.kind === 'unbound' && (('boundAccountOnly' in requestSnapshot && requestSnapshot.boundAccountOnly) || readScmRequesterCredentials())) {
+                return { kind: 'missing', reason: 'account_unbound' };
+            }
             const nativeService = target.kind === 'unbound'
                 ? authorization.serviceRefs.find((service) => (
                     (input.contributes.connectedAccountDescriptors ?? []).some((descriptor) => (
@@ -464,10 +454,11 @@ export function createHostScmHostingProviderRuntimeServices(
                 ))
                 : undefined;
             if (target.kind === 'unbound' && !nativeService) {
-                return { kind: 'missing', reason: 'credential_unavailable' };
+                return { kind: 'missing', reason: 'account_unbound' };
             }
             const result = await owner.materialize({
                 ...authorization,
+                ...(sessionId ? { sessionId } : {}),
                 ...(target.kind === 'account' ? { expectedAccount: target.account } : { nativeService }),
                 request: createScmConnectedAccountMaterializationRequest(origin),
                 signal,
@@ -482,8 +473,8 @@ export function createHostScmHostingProviderRuntimeServices(
             if (!resultSnapshot) {
                 return { kind: 'missing', reason: 'unsupported_materialization' };
             }
-            const token = readBearerToken(resultSnapshot.headers);
-            if (!token) return { kind: 'missing', reason: 'credential_unavailable' };
+            const token = readScmHostingBearerToken(resultSnapshot.headers);
+            if (!token) return { kind: 'missing', reason: target.kind === 'unbound' ? 'account_unbound' : 'credential_unavailable' };
             return {
                 kind: 'available',
                 token,
@@ -510,14 +501,23 @@ export function createHostScmHostingProviderRuntimeServices(
             if (requestSnapshot.profileId?.trim()) {
                 return { kind: 'missing', reason: 'credential_unavailable' };
             }
-            const owner =
-                input.resolveConnectedAccountPurposeBindingOwner?.() ?? null;
+            const owner = resolveHostingConnectedAccountsOwner(input);
             if (!owner) return { kind: 'missing', reason: 'credential_unavailable' };
             const signal = options?.signal ?? new AbortController().signal;
-            const target = await resolveBoundHostingAccount(owner, authorization, requestSnapshot, origin, authority, signal);
+            const sessionId = readHostedSessionScope()?.sessionId;
+            const target = await resolveBoundHostingAccount(
+                owner,
+                authorization,
+                requestSnapshot,
+                origin,
+                authority,
+                signal,
+                sessionId,
+            );
             if (target?.kind !== 'account') return { kind: 'missing', reason: 'credential_unavailable' };
             const result = await owner.materialize({
                 ...authorization,
+                ...(sessionId ? { sessionId } : {}),
                 expectedAccount: target.account,
                 request: createScmConnectedAccountMaterializationRequest(origin),
                 signal,
@@ -532,7 +532,7 @@ export function createHostScmHostingProviderRuntimeServices(
             if (!resultSnapshot) {
                 return { kind: 'missing', reason: 'unsupported_materialization' };
             }
-            const credentials = readBasicCredentials(resultSnapshot.headers);
+            const credentials = readScmHostingBasicCredentials(resultSnapshot.headers);
             if (!credentials) {
                 return { kind: 'missing', reason: 'credential_unavailable' };
             }
@@ -555,10 +555,37 @@ export function createHostScmHostingProviderRuntimeServices(
                 if (options?.signal?.aborted) {
                     throw new Error('SCM hosting command execution was aborted');
                 }
+                // A provider CLI runs under the executing OS user's own login, never another person's account.
+                if (readScmRequesterCredentials()) {
+                    throw new PluginError({ code: 'credential_unavailable', message: 'Connect a hosting account to use this provider here' });
+                }
                 const signal = options?.signal ?? new AbortController().signal;
+                const inheritedEnvironment = sessionProcessEnvironment();
+                const systemToolContext = createDaemonSpawnToolResolutionContext({ processEnv: inheritedEnvironment, signal });
+                const executableResolver = createStableManagedExecutableResolver({
+                    systemTools: input.contributes.systemTools ?? [],
+                    managedDependencies: input.managedDependencies ?? {
+                        async resolveExecutable() {
+                            throw new PluginError({
+                                code: 'plugin_managed_dependency_unavailable',
+                                message: 'Managed dependency execution is unavailable in the SCM hosting host',
+                            });
+                        },
+                    },
+                    async resolveSystemTool(request) {
+                        const resolved = await systemToolContext.resolveSystemTool({
+                            toolId: request.toolId,
+                            lookupNames: request.executableNames,
+                            reason: 'Execute the declared SCM hosting-provider command',
+                        });
+                        if (!resolved.ok) {
+                            throw new PluginError({ code: 'plugin_system_tool_unavailable', message: 'System tool is unavailable' });
+                        }
+                        return { toolId: request.toolId, command: resolved.command, args: resolved.args };
+                    },
+                });
                 const service = createStablePluginExecService({
-                    allowedExecutables: [request.executable],
-                    allowedEnvKeys: [...(input.envAllowedNamesByPluginId?.get(authority.pluginId) ?? [])],
+                    inheritedEnvironment,
                     signal,
                     isOccurrenceCurrent: () => {
                         const latest = input.scmHostingProvidersById.get(qualifiedId);

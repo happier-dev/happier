@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import {
@@ -62,6 +62,11 @@ export function readAppliedSessionCapabilitySelectionFromMetadataV1(metadata: un
   const skills = SessionSkillSelectionRestartRequiredV1Schema.safeParse(record.skillSelectionRestartRequiredV1);
   return { mcp: mcp.success ? mcp.data.appliedSelection : desired.mcp,
     skills: skills.success ? skills.data.appliedSelection : desired.skills };
+}
+
+/** Built-in tool delivery follows the applied Session-start MCP policy. */
+export function isSessionHappierToolsEnabled(metadata: unknown): boolean {
+  return readAppliedSessionCapabilitySelectionFromMetadataV1(metadata).mcp.happierToolsEnabled !== false;
 }
 
 export function readPendingCapabilityApplyV1(metadata: unknown): Readonly<{ mcp: boolean; skills: boolean }> {

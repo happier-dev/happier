@@ -35,12 +35,7 @@ function createSnapshot(overrides: Partial<LiveActivitySnapshot> = {}): LiveActi
         overflowCount: 0,
         totalAttentionCount: 1,
         allowActionButtons: true,
-        labels: {
-            title: 'Happier Focus',
-            openLabel: 'Open',
-            inboxLabel: 'Inbox',
-            attentionLabel: 'Attention',
-        },
+        titleKey: 'liveActivity.state',
         ...overrides,
     };
 }

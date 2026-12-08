@@ -1,5 +1,5 @@
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type LoggerService } from '@happier-dev/plugin-sdk';
 import type {
   ExecService,
   PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
@@ -51,9 +51,11 @@ export function createClaudeNativeSdkQueryContext(
   exec: ExecService,
   reportArtifactCleanupFailure?: (message: string) => void,
   nativeLaunch?: AgentNativeLaunchQualifier,
+  logger?: Pick<LoggerService, 'debug'>,
 ): ClaudeSdkQueryContext {
   return Object.freeze({
     reportArtifactCleanupFailure,
+    logger,
     async spawnClient(spec, options): Promise<ClaudeSdkExecClientHandle> {
       if (spec.launch.kind !== 'agent-cli' || spec.launch.agentId !== 'claude') {
         throw new Error('Claude native SDK execution requires the declared claude agent CLI.');
@@ -69,10 +71,14 @@ export function createClaudeNativeSdkQueryContext(
         launch: {
           executable: resolvedExecutable.executable,
           args: spec.launch.args,
+          ...(spec.launch.requiredFiles?.length ? { requiredFiles: spec.launch.requiredFiles } : {}),
           cwd: { root: 'workspace', relativePath: '' },
           ...(spec.launch.env ? { env: spec.launch.env } : {}),
         },
         maxFrameBytes: CLAUDE_SDK_MAX_FRAME_BYTES,
+        // The Session runtime surfaces a held Agent's in-flight turn
+        // (`startHeldAgentAdoption` in `runtime/remote/sdk/session.ts`).
+        adoptsHeldAgentTurns: 'streamJsonControl',
       }, options?.signal || nativeLaunch ? {
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(nativeLaunch ? { nativeLaunch } : {}),
@@ -84,6 +90,7 @@ export function createClaudeNativeSdkQueryContext(
       });
       const client: ClaudeSdkJsonStreamClient = {
         closed: exit.then(() => undefined),
+        ...(handle.client.heldAgentTurn ? { heldAgentTurn: handle.client.heldAgentTurn } : {}),
         subscribe(listener) {
           const subscription = handle.client.subscribe(listener);
           return () => subscription.dispose();

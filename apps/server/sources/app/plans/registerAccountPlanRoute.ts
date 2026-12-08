@@ -1,0 +1,77 @@
+import { AccountPlanResponseV1Schema, readServerEnabledBit } from "@happier-dev/protocol";
+import { PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import { z } from "zod/mini";
+
+import type { Fastify } from "@/app/api/types";
+import { resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+
+import { readAccountPlanInTx } from "./readAccountPlan";
+import { redeemUsageResetTokenInTx } from './usageGrants';
+
+/**
+ * `GET /v1/account/plan`: the session's plan, limits, usage, supporter facts and offers.
+ * 404 unless the `plans` or `supporter` bit is on, so a server that hides both answers nothing.
+ * Read on page open and on the plan change hint only; never at boot, never polled.
+ */
+export function registerAccountPlanRoute(app: Fastify): void {
+    app.get("/v1/account/plan", {
+        preHandler: app.authenticate,
+        schema: {
+            querystring: z.object({ includeQuota: z.optional(z.literal('1')) }),
+            response: {
+                200: AccountPlanResponseV1Schema,
+                404: z.object({ error: z.literal("not_found") }),
+            },
+        },
+    }, async (request, reply) => {
+        const env = await readRequestHomeEnv(request);
+        const features = resolveServerFeaturesForGating(env);
+        const bits = {
+            plans: readServerEnabledBit(features, "plans") === true,
+            supporter: readServerEnabledBit(features, "supporter") === true,
+        };
+        if (!bits.plans && !bits.supporter) return reply.code(404).send({ error: "not_found" });
+        const authentication = readSessionAccessAuthenticationFromRequest(request);
+        const response = await inReadSnapshot(tx => readAccountPlanInTx(tx, {
+            accountId: request.userId, env, bits, authentication,
+            includeQuota: request.query.includeQuota === '1',
+        }));
+        if (!response) return reply.code(404).send({ error: "not_found" });
+        return reply.send(response);
+    });
+
+    app.post('/v1/account/plan/resets/redeem', {
+        preHandler: app.authenticate,
+        schema: {
+            body: z.union([
+                z.strictObject({ token: z.string().check(z.minLength(1)) }),
+                PlanResetRedeemByGrantInputV1Schema,
+            ]),
+            response: {
+                200: PlanResetRedeemResultV1Schema,
+                404: z.object({ error: z.literal('reset_token_not_found') }),
+                410: z.object({ error: z.literal('reset_token_expired') }),
+                503: z.object({ error: z.literal('plan_config_unavailable') }),
+            },
+        },
+    }, async (request, reply) => {
+        const env = await readRequestHomeEnv(request);
+        const features = resolveServerFeaturesForGating(env);
+        if (readServerEnabledBit(features, 'plans') !== true) {
+            return reply.code(404).send({ error: 'reset_token_not_found' });
+        }
+        const result = await inTx(tx => redeemUsageResetTokenInTx(tx, {
+            accountId: request.userId, ...request.body, env, now: new Date(),
+        }));
+        if (!result.ok) {
+            if (result.error === 'plan_config_unavailable') return reply.code(503).send({ error: result.error });
+            if (result.error === 'reset_token_expired') return reply.code(410).send({ error: result.error });
+            return reply.code(404).send({ error: result.error });
+        }
+        return reply.send({ amount: result.amount, meter: result.meter,
+            period: result.period, expiresAt: result.expiresAt.toISOString() });
+    });
+}

@@ -10,6 +10,7 @@ vi.mock('@elevenlabs/client', () => ({
 
 import { createElevenLabsConversationHandle } from './conversationHandle.js';
 import { createElevenLabsSdkConnection } from './sdkConnection.js';
+import { createElevenLabsEventMapper } from './eventMapper.js';
 import { VoiceRealtimeToolCallV1Schema, type VoiceRealtimeConnection } from '@happier-dev/plugin-sdk/voice/client';
 
 const createHandle = () => createElevenLabsConversationHandle({
@@ -28,6 +29,50 @@ type TestConversation = Readonly<{
 
 describe('createElevenLabsConversationHandle event surface', () => {
   beforeEach(() => startSession.mockReset());
+
+  it('keeps native tentative, reasoning and tool events out of transcript and output controls through the real SDK', async () => {
+    const { TextConversation } = await vi.importActual<typeof import('@elevenlabs/client')>('@elevenlabs/client');
+    let incoming!: (event: unknown) => Promise<void>;
+    const network = {
+      conversationId: 'internal-event-hunt',
+      onMessage(callback: typeof incoming) { incoming = callback; },
+      onDisconnect() {}, onModeChange() {}, onOutgoingMessage() {},
+      sendMessage() {}, close() {},
+    };
+    // Only network startup is replaced. SDK 1.18.0 dispatches these synthetic
+    // native-schema vectors; no live capture or media playback is claimed.
+    startSession.mockImplementation(async (options) => Reflect.construct(TextConversation, [options, network]));
+    const handle = createHandle();
+    const controls: unknown[] = [];
+    let driver!: Parameters<Parameters<typeof createElevenLabsSdkConnection>[0]['createSdkHandleConnection']>[0]['driver'];
+    createElevenLabsSdkConnection({
+      handle, startConfig: { textOnly: true }, duckGain: 0.18,
+      createSdkHandleConnection(input) { driver = input.driver; return {} as VoiceRealtimeConnection; },
+    });
+    await driver.open({ signal: new AbortController().signal,
+      onControl(event) { controls.push(event); }, onTransport() {}, onRemoteClose() {},
+    });
+    try {
+      for (const event of [
+        { type: 'internal_tentative_agent_response', tentative_agent_response_internal_event: { tentative_agent_response: 'private tentative text' } },
+        { type: 'agent_reasoning_response_part', reasoning_response_part: { type: 'delta', text: 'private reasoning', event_id: 'reasoning' } },
+        { type: 'agent_tool_request', agent_tool_request: { tool_name: 'readSession', parameters: { text: 'private tool arguments' } } },
+        { type: 'agent_tool_response', agent_tool_response: { tool_name: 'readSession', result: 'private tool result' } },
+      ]) await incoming(event);
+      // Internal events create neither transcript messages nor speech/output
+      // controls at the host connection boundary.
+      expect(controls).toEqual([]);
+      await incoming({ type: 'agent_response', agent_response_event: { event_id: 1, agent_response: 'The task is complete.' } });
+      const mapper = createElevenLabsEventMapper();
+      mapper.beginConversation();
+      expect(controls.map(event => mapper.map(event))).toEqual([
+        expect.objectContaining({ type: 'voice.transcript.final', role: 'assistant', text: 'The task is complete.' }),
+      ]);
+    } finally {
+      await driver.close();
+      handle.dispose();
+    }
+  });
 
   it('publishes typed provider events to current subscribers and unsubscribe is terminal', async () => {
     const conversation = {
@@ -105,7 +150,8 @@ describe('createElevenLabsConversationHandle event surface', () => {
     expect(events).toHaveLength(1);
   });
 
-  it('returns real SDK tool errors without closing and accepts the following user turn', async () => {
+  it.each([undefined, { phase: 'redaction', causeCode: 'redaction_policy_unavailable' }])(
+    'returns real SDK tool errors with their safe details without closing and accepts the following user turn (%j)', async (errorDetails) => {
     const { TextConversation } = await vi.importActual<typeof import('@elevenlabs/client')>('@elevenlabs/client');
     let incoming!: (event: unknown) => Promise<void>;
     const sent: unknown[] = [];
@@ -138,6 +184,7 @@ describe('createElevenLabsConversationHandle event surface', () => {
         void driver.sendControl({ type: 'voice.tool_result', result: {
           v: 1, responseId: call.responseId, callId: call.callId,
           toolName: call.toolName, order: call.order, status: 'denied', errorCode: 'voice_action_unavailable',
+          ...(errorDetails === undefined ? {} : { errorDetails }),
         } });
       }, onTransport() {},
       onRemoteClose(reason) { remoteClose(reason); void driver.close(); },
@@ -147,6 +194,8 @@ describe('createElevenLabsConversationHandle event surface', () => {
     } });
     expect(sent).toEqual([expect.objectContaining({
       type: 'client_tool_result', tool_call_id: 'provider-failed-read', is_error: true,
+      result: `Client tool execution failed: ${errorDetails === undefined ? 'voice_action_unavailable'
+        : JSON.stringify({ ok: false, errorCode: 'voice_action_unavailable', details: errorDetails })}`,
     })]);
     expect(remoteClose).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
@@ -156,7 +205,40 @@ describe('createElevenLabsConversationHandle event surface', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it('requires actual provider custody, settles matching deliveries individually and revokes late callbacks', async () => {
+  it('routes out-of-order results to each delivery of the same provider call', async () => {
+    startSession.mockResolvedValue({ getId: () => 'delivery-routing', endSession: async () => {} });
+    const handle = createElevenLabsConversationHandle({
+      tools: [{ name: 'effect' }], loadConversationSdk: () => import('@elevenlabs/client'),
+    });
+    const calls: import('@happier-dev/plugin-sdk/voice/client').VoiceRealtimeToolCall[] = [];
+    handle.subscribe(event => { if (event.type === 'tool_call') calls.push(event.call); });
+    await handle.startSession({});
+    const options = startSession.mock.calls[0]![0];
+    const deliver = (message: string) => {
+      const parameters = { message };
+      options.onIncomingEvent({ type: 'client_tool_call', client_tool_call: {
+        tool_call_id: 'same-call', tool_name: 'effect', parameters,
+      } });
+      return options.clientTools.effect(parameters);
+    };
+    try {
+      const first = deliver('approved effect');
+      for (const message of ['conflict one', 'conflict two']) {
+        const conflict = deliver(message);
+        const rejected = expect(conflict).rejects.toThrow('tool_call_identity_conflict');
+        const { arguments: _arguments, ...identity } = calls.at(-1)!;
+        handle.settleToolResult({ ...identity, status: 'error', errorCode: 'tool_call_identity_conflict' });
+        await rejected;
+      }
+      const { arguments: _arguments, ...identity } = calls[0]!;
+      handle.settleToolResult({ ...identity, status: 'success', output: { approved: true } });
+      await expect(first).resolves.toEqual({ approved: true });
+    } finally {
+      await handle.endSession();
+    }
+  });
+
+  it('correlates real provider call IDs, settles deliveries individually and revokes late callbacks', async () => {
     startSession.mockResolvedValue({ getId: () => 'custody', endSession: async () => {} });
     const execute = vi.fn(async () => ({ unsafe: true }));
     const tools = [{ name: 'effect', execute }];
@@ -165,18 +247,17 @@ describe('createElevenLabsConversationHandle event surface', () => {
     handle.subscribe((event) => events.push(event));
     await handle.startSession({});
     const options = startSession.mock.calls[0]![0];
-    const parameters = { message: 'first' };
+    const parameters = { arguments_json: JSON.stringify({ message: 'first' }) };
     options.onIncomingEvent?.({ type: 'client_tool_call', client_tool_call: {
       tool_call_id: 'provider-call', tool_name: 'effect', parameters,
     } });
     const delivery = options.clientTools.effect(parameters);
-    const call = { v: 1, responseId: 'provider-call', callId: 'provider-call', toolName: 'effect', order: 0, arguments: parameters };
+    const call = { v: 1, responseId: 'provider-call', callId: 'provider-call', toolName: 'effect', order: 0, arguments: { message: 'first' } };
     const resultIdentity = { v: 1 as const, responseId: call.responseId, callId: call.callId, toolName: call.toolName, order: call.order };
     expect(events).toEqual([{ type: 'tool_call', call }]);
     expect(execute).not.toHaveBeenCalled();
     handle.settleToolResult({ ...resultIdentity, status: 'success', output: { allowed: true } });
     await expect(delivery).resolves.toEqual({ allowed: true });
-    await expect(options.clientTools.effect({})).rejects.toThrow('voice_effect_call_custody_unavailable');
     const pendingParameters = { message: 'pending' };
     options.onIncomingEvent?.({ type: 'client_tool_call', client_tool_call: {
       tool_call_id: 'pending-call', tool_name: 'effect', parameters: pendingParameters,

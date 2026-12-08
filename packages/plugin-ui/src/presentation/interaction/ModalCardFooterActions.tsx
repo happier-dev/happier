@@ -1,0 +1,56 @@
+import { useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
+import * as React from 'react';
+import { StyleSheet, View } from 'react-native';
+
+export type HappierModalCardFooterActionsProps = Readonly<{
+  cancel?: React.ReactNode;
+  note?: React.ReactNode;
+  phoneSheet?: boolean;
+  gap: number;
+  children?: React.ReactNode;
+}>;
+
+/**
+ * The footer's note: one line, or two short lines that stack (a cost over "Cancel any time"). Lines are each a whole
+ * fact; a phone keeps them on one line, joined, so its actions keep their room.
+ */
+export type HappierModalCardFooterNote = string | readonly [string, string];
+
+/** The note's drawn lines: a wide footer stacks a two-line note; a phone joins it into one line. */
+export function resolveHappierModalCardFooterNoteLines(
+  note: HappierModalCardFooterNote | null | undefined,
+  compact: boolean,
+): readonly string[] {
+  if (note === null || note === undefined || note === '') return [];
+  if (typeof note === 'string') return [note];
+  const lines = note.filter((line) => line !== '');
+  return compact && lines.length > 1 ? [lines.join(' · ')] : lines;
+}
+
+/** One short-form footer: quiet dismissal first, primary last; phone sheets keep only full-width actions. */
+export function HappierModalCardFooterActions(props: HappierModalCardFooterActionsProps) {
+  const surfaceBinding = useThemeSurfaceBinding({ surface: 'dialog', part: 'footer' });
+  if (props.phoneSheet) {
+    const actions = React.Children.toArray(props.children);
+    // Callers declare the primary last for wide footers; a phone pair stacks primary first.
+    const stacked = actions.length > 1;
+    if (actions.length === 2) actions.reverse();
+    return <View {...{ dataSet: surfaceBinding.dataSet }} style={[stacked ? styles.phoneStack : styles.phoneRow, { gap: props.gap }, surfaceBinding.style]}>
+      {actions.map((child, index) => <View key={index}
+        style={stacked ? null : styles.phoneAction}>{child}</View>)}
+    </View>;
+  }
+  return <View {...{ dataSet: surfaceBinding.dataSet }} style={[styles.row, { gap: props.gap }, surfaceBinding.style]}>
+    <View style={styles.lead}>{props.note}</View>
+    {props.cancel}
+    {props.children}
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center' },
+  lead: { flex: 1, minWidth: 0 },
+  phoneRow: { flexDirection: 'row' },
+  phoneStack: { flexDirection: 'column', alignItems: 'stretch' },
+  phoneAction: { flex: 1 },
+});

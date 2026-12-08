@@ -1,7 +1,12 @@
-import type { z } from 'zod/mini';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { TeamUsageResponseV1Schema } from '../../plans/accountPlanV1.js';
+import { TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
+import type { z } from '../../zodRuntimePolicy.js';
+import { PrivateLabelStoredV1Schema } from '../../crypto/privateLabelSchemaV1.js';
 
-import type { TeamIdentityActionIdV1 } from '../../teams/actionsV1.js';
-import type { TeamDirectoryActionIdV1 } from '../../teams/directory/v1.js';
+import { TEAM_IDENTITY_ACTION_IDS_V1, type TeamIdentityActionIdV1 } from '../../teams/identity/actionIds.js';
+import { TEAM_DIRECTORY_ACTION_IDS_V1, type TeamDirectoryActionIdV1 } from '../../teams/directory/actionIds.js';
 import type { TeamExternalGroupBindingActionIdV1 } from '../../teams/externalGroupBindings/v1.js';
 import {
   TEAM_EXTERNAL_GROUP_BINDING_ACTION_INPUT_SCHEMAS_V1,
@@ -20,7 +25,7 @@ import {
   TEAM_IDENTITY_ACTION_PATHS_V1,
 } from './teamsIdentity.js';
 import {
-  TeamGroupCreateInputV1Schema,
+  TeamGroupCreateActionInputV1Schema, TeamGroupCreateInputV1Schema,
   TeamGroupMemberAddInputV1Schema,
   TeamGroupMemberMutationResultV1Schema,
   TeamGroupMemberRemoveInputV1Schema,
@@ -28,6 +33,7 @@ import {
   TeamGroupMembersPageV1Schema,
   TeamGroupRefInputV1Schema,
   TeamGroupUpdateInputV1Schema,
+  TeamGroupUpdateActionInputV1Schema,
   TeamGroupV1Schema,
   TeamGroupsListInputV1Schema,
   TeamGroupsPageV1Schema,
@@ -51,6 +57,14 @@ import {
 } from '../../teams/invitation.js';
 import { TeamLogoSetInputV1Schema } from '../../teams/logo.js';
 import {
+  TEAM_POLICY_SET_ACTION_ID_V1,
+  TEAM_SETUP_RUN_ACTION_ID_V1,
+  TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1,
+} from '../../teams/actionIdsV1.js';
+import { TeamSetupBatchInputV1Schema, TeamSetupBatchResultV1Schema } from '../../teams/setupBatchV1.js';
+import { resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/publicTypes.js';
+import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '../../teams/teamShareableResourceKindV1.js';
+import {
   TeamMemberAddInputV1Schema,
   TeamMemberManagementSetInputV1Schema,
   TeamMemberRefInputV1Schema,
@@ -58,6 +72,7 @@ import {
   TeamMemberRoleSetInputV1Schema,
   TeamMembersListInputV1Schema,
   TeamMembersPageV1Schema,
+  TeamMemberMutationResultV1Schema,
   TeamMembershipV1Schema,
 } from '../../teams/membership.js';
 import {
@@ -74,28 +89,74 @@ import {
 import {
   TEAM_CREDENTIAL_ACTION_IDS_V1,
   TEAM_CREDENTIAL_HOME_ACTION_IDS_V1,
-  TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1,
+  TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1, TEAM_CREDENTIAL_ACTION_WIRE_INPUT_SCHEMAS_V1,
   TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1,
   TEAM_CREDENTIAL_ACTION_PATHS_V1,
   TEAM_CREDENTIAL_ACTION_METHODS_V1,
   type TeamCredentialHomeActionIdV1,
 } from '../../teams/credentials/actionsV1.js';
-import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import {
+  TEAM_CREDENTIAL_CREATE_ACTION_ID_V1,
+  TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1,
+  isTeamCredentialDeferredApprovalActionIdV1,
+  isTeamCredentialDirectConfirmationActionIdV1,
+  isTeamCredentialNativeDisclosureActionIdV1,
+} from '../../teams/credentials/actionIdsV1.js';
+import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
+import {
+  homeAccountApprovalReferenceForField,
   homeDomainActionRow,
   homeDomainApprovalField as approvalField,
   type HomeDomainActionRow,
 } from './homeDomainRow.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { teamCredentialMutationRequiresUiConfirmation, teamCredentialNativeDisclosureApprovalSummary } from './teamCredentialApproval.js';
+import { formatGovernanceApprovalSummary, type ApprovalPresentationContext } from './definition.js';
+import { readDefaultsPlacementApprovalReference } from './governanceDefaultsApproval.js';
 import { TeamMembershipHistoryInputV1Schema, TeamMembershipHistoryReadinessV1Schema,
   TeamMembershipHistoryPreparationResultV1Schema } from '../../teams/membershipHistoryPreparationV1.js';
 
+const TEAM_MEMBER_ADD_TITLE = 'Add Team member';
 const TEAM_ID_FIELD = approvalField('teamId', 'Team ID', { required: true });
+const TEAM_POLICY_INPUT_HINTS = { fields: [
+  TEAM_ID_FIELD,
+  approvalField('sessionCreationPolicy', 'Session creation policy'),
+  approvalField('reviewCreationPolicy', 'Review creation policy'),
+  approvalField('externalSharingPolicy', 'External sharing policy'),
+  approvalField('defaultSessionHistoryAccess', 'Default history access'),
+  approvalField('admissionMode', 'Admission mode'),
+  approvalField('authenticationPolicy.mode', 'Authentication policy'),
+  approvalField('authenticationPolicy.accepted', 'Accepted sign-in methods', { widget: 'json' }),
+  approvalField('managedDefaults', 'Team member defaults', { widget: 'json' }),
+  approvalField('managedGroupDefaults', 'Group member defaults', { widget: 'json' }),
+] };
+const TEAM_ARCHIVE_INPUT_HINTS = {
+  description: 'Waiting invitations are permanently revoked. Restoring the Team does not restore them.',
+  fields: [TEAM_ID_FIELD],
+};
 const MEMBERSHIP_ID_FIELD = approvalField('membershipId', 'Membership ID', { required: true });
 const GROUP_ID_FIELD = approvalField('groupId', 'Group ID', { required: true });
+const TEAM_GROUP_CREATE_FIELDS = [
+  TEAM_ID_FIELD,
+  approvalField('name', 'Group name', { required: true }),
+  approvalField('description', 'Description', { widget: 'textarea' }),
+];
 const ACCOUNT_ID_FIELD = approvalField('accountId', 'Account ID', { required: true });
 const INVITATION_ID_FIELD = approvalField('invitationId', 'Invitation ID', { required: true });
+// Input grammar may name the bearer, but never offer a value/default/example.
+// Observation custody below still drops it before plugins or durable approval.
+const INVITATION_TOKEN_FIELD = approvalField('token', 'Invitation token', { widget: 'secret' });
+
+const invitationApprovalReference: NonNullable<PreNormalizedActionSpec['approvalPresentation']> = {
+  summary: () => null,
+  referenceForField: (path, value, input) => {
+    const { teamId } = readRecord(input);
+    if (path === 'invitationId' && typeof value === 'string' && typeof teamId === 'string') {
+      return { kind: 'teamInvitation', id: value, teamId };
+    }
+  },
+};
 
 function projectTeamInvitationCreateObservation(output: unknown): unknown {
   const parsed = TeamInvitationCreateResultV1Schema.safeParse(output);
@@ -136,7 +197,31 @@ type TeamProvisioningActionRowInput = Readonly<{
   projectObservationInput?: PreNormalizedActionSpec['projectObservationInput'];
   projectObservationOutput?: PreNormalizedActionSpec['projectObservationOutput'];
   approvalResultCustody?: PreNormalizedActionSpec['approvalResultCustody'];
+  approvalPresentation?: PreNormalizedActionSpec['approvalPresentation'];
 }>;
+
+const identityApprovalPresentation: NonNullable<PreNormalizedActionSpec['approvalPresentation']> = {
+  referenceForField: (path, value, input) => {
+    if (typeof value !== 'string' || !value.trim()) return undefined;
+    const kind = path === 'connectionId' ? 'signInConnection'
+      : path === 'providerInstanceId' ? 'signInProvider' : undefined;
+    if (!kind) return undefined;
+    const { teamId } = readRecord(input);
+    return { kind, id: value, teamId: typeof teamId === 'string' ? teamId : null };
+  },
+  technicalInputPaths: ['workosConnectionId', 'externalReference.organizationId', 'externalReference.connectionId',
+    'externalReference.installationId'],
+};
+
+const directoryApprovalPresentation: NonNullable<PreNormalizedActionSpec['approvalPresentation']> = {
+  referenceForField: (path, value, input) => {
+    const { teamId } = readRecord(input);
+    if (typeof value !== 'string' || typeof teamId !== 'string') return undefined;
+    if (path === 'sourceId') return { kind: 'teamDirectorySource', id: value, teamId };
+    if (path === 'teamIdentityConnectionId') return { kind: 'signInConnection', id: value, teamId };
+  },
+  technicalInputPaths: ['cursor'],
+};
 
 type TeamProvisioningActionAuthority<
   TPresentUser extends boolean | undefined,
@@ -146,7 +231,7 @@ type TeamProvisioningActionAuthority<
   : TPresentUser extends true ? 'present_user' : 'account_automation';
 
 // Preserve each row's declared authority in the schema projection, including
-// explicit automation mutations whose Agent surface is independently disabled.
+// explicit automation mutations. Agent/MCP requests retain that same authority.
 function teamProvisioningActionRow<const TInput extends TeamProvisioningActionRowInput>(
   input: TInput,
 ): HomeDomainActionRow<
@@ -161,13 +246,17 @@ function teamProvisioningActionRow<const TInput extends TeamProvisioningActionRo
 function teamProvisioningActionRow<const TInput extends TeamProvisioningActionRowInput>(
   input: TInput,
 ): HomeDomainActionRow<TInput['id'], TInput['inputSchema'], TInput['outputSchema'], 'account_automation' | 'present_user'> {
-  const row = homeDomainActionRow(input);
+  const approvalPresentation = input.approvalPresentation ?? (
+    TEAM_IDENTITY_ACTION_IDS_V1.some(id => id === input.id) ? identityApprovalPresentation
+      : TEAM_DIRECTORY_ACTION_IDS_V1.some(id => id === input.id) ? directoryApprovalPresentation : undefined
+  );
+  const row = homeDomainActionRow({ ...input, agent: true, mcp: true, approvalPresentation });
   const presentUser = input.presentUser ?? input.sideEffectClass !== 'read';
   if (!presentUser) return row;
   return {
     ...row,
     requiredAuthority: 'present_user' as const,
-    surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: true, rpc: false } as const,
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false } as const,
   };
 }
 
@@ -188,8 +277,80 @@ function teamExternalGroupBindingActionRow<
   approval: PreNormalizedActionSpec['approval'];
   path: string;
   approvalPolicy?: PreNormalizedActionSpec['approvalPolicy'];
+  approvalPresentation?: PreNormalizedActionSpec['approvalPresentation'];
 }>): HomeDomainActionRow<TActionId, TInputSchema, TOutputSchema> {
   return homeDomainActionRow(input);
+}
+
+const membershipHistoryApprovalPresentation: NonNullable<PreNormalizedActionSpec['approvalPresentation']> = {
+  referenceForField: (path, value, input) => {
+    const teamId = readRecord(input).teamId;
+    if (typeof value !== 'string' || typeof teamId !== 'string') return;
+    if (path === 'target.teamMembershipId') return { kind: 'teamMembership', id: value, teamId };
+    if (path === 'target.teamGroupId') return { kind: 'group', id: value, teamId };
+  },
+  technicalInputPaths: ['clientId'],
+};
+
+function teamCredentialApprovalReferences(actionId: TeamCredentialHomeActionIdV1 | 'teams.credentials.usage.export'):
+  NonNullable<PreNormalizedActionSpec['approvalPresentation']> {
+  const createsResource = actionId === TEAM_CREDENTIAL_CREATE_ACTION_ID_V1;
+  return {
+    referenceForField: (path, value, input, parent) => {
+      if (typeof value !== 'string' || !value.trim()) return;
+      if ((path === 'resourceId' && !createsResource) || path === 'query.resourceId') {
+        return { kind: 'teamCredentialResource', id: value, unavailableWithoutName: true };
+      }
+      if (path === 'keyId' && actionId !== TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1) {
+        const { resourceId } = readRecord(input);
+        if (typeof resourceId === 'string') return { kind: 'teamCredentialExternalKey', id: value, resourceId };
+      }
+      if (path === 'limitId') {
+        const { resourceId, expectedRevision } = readRecord(input);
+        if (typeof resourceId === 'string' && typeof expectedRevision === 'number') {
+          return { kind: 'teamCredentialLimit', id: value, resourceId, resourceRevision: expectedRevision };
+        }
+      }
+      if (path === 'source.connectionId' || path === 'replacement.custodian.source.connectionId') {
+        return { kind: 'providerConnection', id: value };
+      }
+      if (path === 'executionMachineId' || path === 'brokerPlacement.machineId' || path === 'replacement.custodian.brokerPlacement.machineId') {
+        return { kind: 'machine', id: value, unavailableWithoutName: true };
+      }
+      if (path === 'brokerPlacement.poolId' || path === 'replacement.custodian.brokerPlacement.poolId') return { kind: 'machinePool', id: value };
+      if (path === 'limit.subjectId' || path === 'replacement.usageLimitDelta.upserts.[].subjectId') {
+        const { limit, resourceId } = readRecord(input);
+        const { subjectKind } = readRecord(path === 'limit.subjectId' ? limit : parent);
+        if (subjectKind === 'team_member') return { kind: 'account', id: value };
+        if (subjectKind === 'team_group' && typeof resourceId === 'string') {
+          return { kind: 'teamCredentialAudience', id: value, resourceId, audience: 'group' };
+        }
+      }
+      const operand = path.split('.').at(-1);
+      const audience = operand === 'teamGroupId' ? 'group' : operand === 'teamMembershipId' ? 'teamMembership' : null;
+      if (!audience) return;
+      const { teamId, resourceId } = readRecord(input);
+      if (createsResource && typeof teamId === 'string') {
+        return audience === 'group' ? { kind: 'group', id: value, teamId } : { kind: 'teamMembership', id: value, teamId };
+      }
+      if (typeof resourceId === 'string') return { kind: 'teamCredentialAudience', id: value, resourceId, audience };
+    },
+    clearInputPaths: createsResource ? [] : [
+      'allMembersAllowedRoutes', 'requestPolicy', 'brokerPlacement',
+      'requestPolicy.allowedProtocolKinds', 'requestPolicy.allowedModelIds', 'requestPolicy.reasoningEffort',
+      'replacement.allMembersAllowedRoutes', 'replacement.requestPolicy', 'replacement.custodian.brokerPlacement',
+      'replacement.requestPolicy.allowedProtocolKinds', 'replacement.requestPolicy.allowedModelIds', 'replacement.requestPolicy.reasoningEffort',
+    ],
+    technicalInputPaths: ['cursor', 'query.cursor', 'limit.id', 'replacement.usageLimitDelta.upserts.[].id',
+      ...(createsResource ? ['resourceId'] : []),
+      ...(actionId === TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1 ? ['keyId'] : [])],
+  };
+}
+
+function approvalChoiceField(
+  path: string, title: string, options: NonNullable<ActionInputFieldHint['options']>,
+): ActionInputFieldHint {
+  return { path, title, widget: 'select', options };
 }
 
 function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>(input: Readonly<{
@@ -202,22 +363,31 @@ function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>
   sideEffectClass: 'read' | 'write' | 'external' | 'danger';
   cliPath: readonly string[];
   path: string;
+  approvalFields?: readonly ActionInputFieldHint[];
 }>) {
+  const { approvalFields, ...action } = input;
   const row = homeDomainActionRow({
-    ...input,
+    ...action,
     ...(input.id === 'teams.credentials.externalKeys.revoke' || input.id === 'teams.credentials.externalKeys.revokeAll'
       ? { confirmVerb: { key: 'files.reviewComments.durable.directWriteGrant.revoke', fallback: 'Revoke' }, irreversible: true as const }
       : input.id === 'teams.credentials.delete' ? { confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true as const } : {}),
-    ...(['teams.credentials.limits.upsert', 'teams.credentials.limits.delete', 'teams.credentials.test',
-      'teams.credentials.externalKeys.authorize'].includes(input.id)
+    ...(isTeamCredentialDirectConfirmationActionIdV1(input.id)
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
-    ...(['teams.credentials.create', 'teams.credentials.update', 'teams.credentials.audience.set'].includes(input.id) ? { approvalPolicy: {
+    approvalPresentation: {
+      ...teamCredentialApprovalReferences(input.id),
+      ...(approvalFields ? { inputHints: { fields: approvalFields } } : {}),
+      ...(isTeamCredentialNativeDisclosureActionIdV1(input.id) ? {
+        summary: (value: unknown, context?: ApprovalPresentationContext) =>
+          teamCredentialNativeDisclosureApprovalSummary(input.id, value, context),
+      } : {}),
+    },
+    ...(isTeamCredentialNativeDisclosureActionIdV1(input.id) ? {
+      approvalPolicy: {
       uiConfirmation: 'direct' as const,
-      // Audience and broker policy remain reversible. The credential editor
-      // owns the designed review before drafting actual material disclosure.
-      uiConfirmationForInput: (value: unknown) => !TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1[input.id].safeParse(value).success,
+      uiConfirmationForInput: (value: unknown) => teamCredentialMutationRequiresUiConfirmation(input.id, value),
     } } : {}),
     inputSchema: TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1[input.id],
+    wireInputSchema: TEAM_CREDENTIAL_ACTION_WIRE_INPUT_SCHEMAS_V1[input.id],
     outputSchema: TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1[input.id],
     method: TEAM_CREDENTIAL_ACTION_METHODS_V1[input.id],
   });
@@ -232,6 +402,96 @@ function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>
   return row;
 }
 
+type ActionSpec<
+  Id extends PreNormalizedActionSpec['id'],
+  Input extends z.ZodMiniType,
+  Output extends z.ZodMiniType,
+  Placement extends NonNullable<PreNormalizedActionSpec['executionPlacement']> = 'account',
+  RequiredAuthority extends NonNullable<PreNormalizedActionSpec['requiredAuthority']> = 'account_automation',
+> = Omit<PreNormalizedActionSpec, 'id' | 'inputSchema' | 'outputSchema' | 'surfaceBindings' | 'requiredAuthority'> & Readonly<{
+  id: Id;
+  inputSchema: Input;
+  outputSchema: Output;
+  requiredAuthority: RequiredAuthority;
+  executionPlacement: Placement;
+}>;
+
+// Keep per-id schema correlations without serializing every schema's implementation
+// into the inferred factory declaration, matching the Execution Run spec boundary.
+export type TeamActionSpecs = readonly [
+  ActionSpec<typeof TEAM_SETUP_RUN_ACTION_ID_V1, typeof TeamSetupBatchInputV1Schema, typeof TeamSetupBatchResultV1Schema, 'client'>,
+  ActionSpec<'teams.credentials.usage.export', typeof TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1['teams.credentials.usage.export'], typeof TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1['teams.credentials.usage.export'], 'client'>,
+  ActionSpec<'teams.members.history.preparation.get', typeof TeamMembershipHistoryInputV1Schema, typeof TeamMembershipHistoryReadinessV1Schema, 'client'>,
+  ActionSpec<'teams.members.history.prepare', typeof TeamMembershipHistoryInputV1Schema, typeof TeamMembershipHistoryPreparationResultV1Schema, 'client', 'present_user'>,
+  ...ReturnType<typeof teamCredentialActionRow>[],
+  ActionSpec<'teams.list', typeof TeamsListInputV1Schema, typeof TeamsPageV1Schema>,
+  ActionSpec<'teams.get', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<typeof TEAM_SEATS_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamSeatsV1Schema>,
+  ActionSpec<typeof TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, typeof TeamSeatRequestDecisionInputV1Schema, typeof TeamSeatRequestDecisionResultV1Schema>,
+  ActionSpec<typeof TEAM_USAGE_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamUsageResponseV1Schema>,
+  ActionSpec<typeof TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, typeof TeamSharedResourcesSummaryInputV1Schema, typeof TeamSharedResourcesSummaryV1Schema>,
+  ActionSpec<'teams.create', typeof TeamCreateInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<'teams.update', typeof TeamUpdateInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<'teams.logo.set', typeof TeamLogoSetInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<'teams.logo.remove', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<typeof TEAM_POLICY_SET_ACTION_ID_V1, typeof TeamPolicySetInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<'teams.archive', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<'teams.restore', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<'teams.members.list', typeof TeamMembersListInputV1Schema, typeof TeamMembersPageV1Schema>,
+  ActionSpec<'teams.members.get', typeof TeamMemberRefInputV1Schema, typeof TeamMembershipV1Schema>,
+  ActionSpec<'teams.members.add', typeof TeamMemberAddInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
+  ActionSpec<'teams.members.role.set', typeof TeamMemberRoleSetInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
+  ActionSpec<'teams.members.suspend', typeof TeamMemberRefInputV1Schema, typeof TeamMembershipV1Schema>,
+  ActionSpec<'teams.members.reactivate', typeof TeamMemberRefInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
+  ActionSpec<'teams.members.remove', typeof TeamMemberRefInputV1Schema, typeof TeamMemberRemoveResultV1Schema>,
+  ActionSpec<'teams.members.leave', typeof TeamRefInputV1Schema, typeof TeamMemberRemoveResultV1Schema>,
+  ActionSpec<'teams.members.management.set', typeof TeamMemberManagementSetInputV1Schema, typeof TeamMembershipV1Schema>,
+  ActionSpec<'teams.members.groups.list', typeof TeamMemberGroupsListInputV1Schema, typeof TeamGroupsPageV1Schema>,
+  ActionSpec<'teams.groups.list', typeof TeamGroupsListInputV1Schema, typeof TeamGroupsPageV1Schema>,
+  ActionSpec<'teams.groups.get', typeof TeamGroupRefInputV1Schema, typeof TeamGroupV1Schema>,
+  ActionSpec<'teams.groups.create', typeof TeamGroupCreateActionInputV1Schema, typeof TeamGroupV1Schema>,
+  ActionSpec<'teams.groups.update', typeof TeamGroupUpdateActionInputV1Schema, typeof TeamGroupV1Schema>,
+  ActionSpec<'teams.groups.archive', typeof TeamGroupRefInputV1Schema, typeof TeamGroupV1Schema>,
+  ActionSpec<'teams.groups.restore', typeof TeamGroupRefInputV1Schema, typeof TeamGroupV1Schema>,
+  ActionSpec<'teams.groups.members.list', typeof TeamGroupMembersListInputV1Schema, typeof TeamGroupMembersPageV1Schema>,
+  ActionSpec<'teams.groups.members.add', typeof TeamGroupMemberAddInputV1Schema, typeof TeamGroupMemberMutationResultV1Schema>,
+  ActionSpec<'teams.groups.members.remove', typeof TeamGroupMemberRemoveInputV1Schema, typeof TeamGroupMemberMutationResultV1Schema>,
+  ActionSpec<'teams.invitations.list', typeof TeamInvitationListInputV1Schema, typeof TeamInvitationsPageV1Schema>,
+  ActionSpec<'teams.invitations.create', typeof TeamInvitationCreateInputV1Schema, typeof TeamInvitationCreateResultV1Schema, 'account', 'present_user'>,
+  ActionSpec<'teams.invitations.revoke', typeof TeamInvitationRevokeInputV1Schema, typeof TeamInvitationRevokeResultV1Schema>,
+  ActionSpec<'teams.invitations.reissue', typeof TeamInvitationReissueInputV1Schema, typeof TeamInvitationReissueResultV1Schema, 'account', 'present_user'>,
+  ActionSpec<'teams.invitations.preview', typeof TeamInvitationPreviewInputV1Schema, typeof TeamInvitationPreviewResultV1Schema>,
+  ActionSpec<'teams.invitations.accept.prepareApproval', typeof TeamInvitationAcceptApprovalPrepareInputV1Schema, typeof TeamInvitationAcceptApprovalPrepareResultV1Schema>,
+  ActionSpec<'teams.invitations.accept', typeof TeamInvitationAcceptInputV1Schema, typeof TeamInvitationAcceptResultV1Schema>,
+  ActionSpec<'teams.identity.connections.list', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.connections.list'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.list']>,
+  ActionSpec<'teams.identity.connections.create', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.connections.create'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.create'], 'account', 'present_user'>,
+  ActionSpec<'teams.identity.connections.settings.update', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.connections.settings.update'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.settings.update'], 'account', 'present_user'>,
+  ActionSpec<'teams.identity.connections.enable', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.connections.enable'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.enable'], 'account', 'present_user'>,
+  ActionSpec<'teams.identity.connections.disable', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.connections.disable'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.disable'], 'account', 'present_user'>,
+  ActionSpec<'teams.identity.connections.remove.preview', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.connections.remove.preview'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.remove.preview']>,
+  ActionSpec<'teams.identity.connections.remove', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.connections.remove'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.remove'], 'account', 'present_user'>,
+  ActionSpec<'teams.identity.connections.test.start', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.connections.test.start'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.test.start']>,
+  ActionSpec<'teams.identity.connections.test.consume', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.connections.test.consume'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.connections.test.consume']>,
+  ActionSpec<'teams.identity.workos.connection.create', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.workos.connection.create'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.workos.connection.create'], 'account', 'present_user'>,
+  ActionSpec<'teams.identity.workos.adminPortalLink.create', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.workos.adminPortalLink.create'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.workos.adminPortalLink.create']>,
+  ActionSpec<'teams.identity.workos.reconcile', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.workos.reconcile'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.workos.reconcile'], 'account', 'present_user'>,
+  ActionSpec<'teams.identity.workos.connection.set', typeof TEAM_IDENTITY_ACTION_INPUT_SCHEMAS_V1['teams.identity.workos.connection.set'], typeof TEAM_IDENTITY_ACTION_OUTPUT_SCHEMAS_V1['teams.identity.workos.connection.set'], 'account', 'present_user'>,
+  ActionSpec<'teams.externalGroupBindings.list', typeof TEAM_EXTERNAL_GROUP_BINDING_ACTION_INPUT_SCHEMAS_V1['teams.externalGroupBindings.list'], typeof TEAM_EXTERNAL_GROUP_BINDING_ACTION_OUTPUT_SCHEMAS_V1['teams.externalGroupBindings.list']>,
+  ActionSpec<'teams.externalGroupBindings.set', typeof TEAM_EXTERNAL_GROUP_BINDING_ACTION_INPUT_SCHEMAS_V1['teams.externalGroupBindings.set'], typeof TEAM_EXTERNAL_GROUP_BINDING_ACTION_OUTPUT_SCHEMAS_V1['teams.externalGroupBindings.set']>,
+  ActionSpec<'teams.externalGroupBindings.remove', typeof TEAM_EXTERNAL_GROUP_BINDING_ACTION_INPUT_SCHEMAS_V1['teams.externalGroupBindings.remove'], typeof TEAM_EXTERNAL_GROUP_BINDING_ACTION_OUTPUT_SCHEMAS_V1['teams.externalGroupBindings.remove']>,
+  ActionSpec<'teams.directory.sourceSetup.list', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.sourceSetup.list'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sourceSetup.list']>,
+  ActionSpec<'teams.directory.sources.list', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.sources.list'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.list']>,
+  ActionSpec<'teams.directory.sources.get', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.sources.get'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.get']>,
+  ActionSpec<'teams.directory.people.list', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.people.list'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.people.list']>,
+  ActionSpec<'teams.directory.groups.list', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.groups.list'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.groups.list']>,
+  ActionSpec<'teams.directory.sources.create', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.sources.create'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.create'], 'account', 'present_user'>,
+  ActionSpec<'teams.directory.sources.sync', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.sources.sync'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.sync'], 'account', 'present_user'>,
+  ActionSpec<'teams.directory.sources.pause', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.sources.pause'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.pause'], 'account', 'present_user'>,
+  ActionSpec<'teams.directory.sources.resume', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.sources.resume'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.resume'], 'account', 'present_user'>,
+  ActionSpec<'teams.directory.sources.remove.preview', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.sources.remove.preview'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.remove.preview']>,
+  ActionSpec<'teams.directory.sources.remove', typeof TEAM_DIRECTORY_ACTION_INPUT_SCHEMAS_V1['teams.directory.sources.remove'], typeof TEAM_DIRECTORY_ACTION_OUTPUT_SCHEMAS_V1['teams.directory.sources.remove']>,
+];
+
 /**
  * Team rows. Every one of them is served behind the single `teams` feature gate
  * at its Home route; the row itself declares intent, transport and codecs and
@@ -245,18 +505,142 @@ function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>
  * Invitation preview and accept live under the public `/v1/team-invitations`
  * prefix because preview is the pre-authentication transport of the same owner.
  */
-export const TEAM_ACTION_SPECS = Object.freeze([
+function createTeamActionSpecs(): TeamActionSpecs {
+  const credentialSessionUseOptions = [
+    { value: 'personal_allowed', label: 'Personal sessions allowed', labelKey: 'teams.credentials.usePolicy.personalAllowed' },
+    { value: 'team_context_required', label: 'Team context required', labelKey: 'teams.credentials.usePolicy.teamContextRequired' },
+    { value: 'team_visibility_required', label: 'Team visibility required', labelKey: 'teams.credentials.usePolicy.teamVisibilityRequired' },
+  ];
+  const credentialProtocolOptions = [
+    { value: 'openai_responses', label: 'OpenAI Responses', labelKey: 'teams.credentials.requestPolicy.protocol.openaiResponses' },
+    { value: 'openai_chat_completions', label: 'OpenAI Chat Completions', labelKey: 'teams.credentials.requestPolicy.protocol.openaiChatCompletions' },
+    { value: 'anthropic_messages', label: 'Anthropic Messages', labelKey: 'teams.credentials.requestPolicy.protocol.anthropicMessages' },
+  ];
+  const credentialLimitAudienceOptions = [
+    { value: 'resource', label: 'Resource', labelKey: 'teams.credentials.limits.subject.resource' },
+    { value: 'each_member', label: 'Each member', labelKey: 'teams.credentials.limits.subject.eachMember' },
+    { value: 'team_group', label: 'Group', labelKey: 'teams.credentials.limits.subject.group' },
+    { value: 'team_member', label: 'Member', labelKey: 'teams.credentials.limits.subject.member' },
+  ];
+  const credentialLimitPeriodOptions = [
+    { value: 'day', label: 'Day', labelKey: 'teams.credentials.limits.period.day' },
+    { value: 'week', label: 'Week', labelKey: 'teams.credentials.limits.period.week' },
+    { value: 'month', label: 'Month', labelKey: 'teams.credentials.limits.period.month' },
+  ];
+  const credentialLimitMetricOptions = [
+    { value: 'inference_requests', label: 'Requests', labelKey: 'teams.credentials.limits.metric.requests' },
+    { value: 'total_tokens', label: 'Tokens', labelKey: 'teams.credentials.limits.metric.tokens' },
+    { value: 'cost_usd', label: 'Cost', labelKey: 'teams.credentials.limits.metric.cost' },
+  ];
+  const credentialApprovalFields: Partial<Record<TeamCredentialHomeActionIdV1, readonly ActionInputFieldHint[]>> = {
+    'teams.credentials.create': [
+      TEAM_ID_FIELD,
+      approvalField('resourceId', 'Resource ID', { required: true }),
+      approvalField('displayName', 'Name', { widget: 'json', required: true }),
+      approvalField('source', 'Credential source', { widget: 'json', required: true }),
+      approvalField('deliveryPolicy', 'Delivery policy', { widget: 'json' }),
+      approvalChoiceField('sessionUsePolicy', 'Session use policy', credentialSessionUseOptions),
+      approvalField('brokerPlacement', 'Broker placement', { widget: 'json' }),
+      approvalField('requestPolicy', 'Request policy', { widget: 'json' }),
+      approvalField('allMembersAllowedRoutes', 'Routes for all members', { widget: 'json' }),
+      approvalField('groupGrants', 'Group grants', { widget: 'json' }),
+      approvalField('memberGrants', 'Member grants', { widget: 'json' }),
+      approvalField('usageLimits', 'Usage limits', { widget: 'json' }),
+    ],
+    'teams.credentials.update': [
+      approvalField('resourceId', 'Resource', { required: true }),
+      approvalField('expectedRevision', 'Expected revision', { required: true }),
+      approvalField('enabled', 'Enabled'),
+      approvalField('displayName', 'Name', { widget: 'json' }),
+      approvalField('deliveryPolicy', 'Delivery policy', { widget: 'json' }),
+      approvalChoiceField('sessionUsePolicy', 'Session use policy', credentialSessionUseOptions),
+      approvalField('brokerPlacement', 'Broker placement', { widget: 'json' }),
+      approvalField('requestPolicy', 'Request policy', { widget: 'json' }),
+      { path: 'requestPolicy.allowedProtocolKinds', title: 'Allowed protocols', widget: 'multiselect', options: credentialProtocolOptions },
+      approvalField('replacement', 'Changes', { widget: 'json' }),
+      approvalChoiceField('replacement.sessionUsePolicy', 'Session use policy', credentialSessionUseOptions),
+      { path: 'replacement.requestPolicy.allowedProtocolKinds', title: 'Allowed protocols', widget: 'multiselect', options: credentialProtocolOptions },
+      approvalChoiceField('replacement.usageLimitDelta.upserts.[].subjectKind', 'Audience', credentialLimitAudienceOptions),
+      approvalChoiceField('replacement.usageLimitDelta.upserts.[].period', 'Period', credentialLimitPeriodOptions),
+      approvalChoiceField('replacement.usageLimitDelta.upserts.[].metric', 'Usage measure', credentialLimitMetricOptions),
+    ],
+    'teams.credentials.list': [
+      TEAM_ID_FIELD,
+      approvalField('scope', 'Scope'),
+      approvalChoiceField('filter', 'Filter', [
+        { value: 'all', label: 'All', labelKey: 'common.all' },
+        { value: 'needs_attention', label: 'Needs attention', labelKey: 'teams.credentials.state.needsAttention' },
+        { value: 'brokered', label: 'Brokered', labelKey: 'teams.credentials.delivery.brokered' },
+        { value: 'direct', label: 'Direct', labelKey: 'teams.credentials.delivery.direct' },
+        { value: 'external_api', label: 'External API', labelKey: 'teams.credentials.externalApi.title' },
+      ]),
+      approvalField('limit', 'Limit'),
+      approvalField('cursor', 'Cursor'),
+    ],
+    'teams.credentials.limits.upsert': [
+      approvalField('resourceId', 'Resource', { required: true }),
+      approvalField('expectedRevision', 'Expected revision', { required: true }),
+      approvalField('limit.id', 'Limit ID'),
+      approvalChoiceField('limit.subjectKind', 'Audience', credentialLimitAudienceOptions),
+      approvalField('limit.subjectId', 'Audience target'),
+      approvalChoiceField('limit.period', 'Period', credentialLimitPeriodOptions),
+      approvalChoiceField('limit.metric', 'Usage measure', credentialLimitMetricOptions),
+      approvalField('limit.maximum', 'Maximum', { required: true }),
+      approvalField('limit.enabled', 'Enabled', { required: true }),
+    ],
+  };
+  return Object.freeze<TeamActionSpecs>([
+  {
+    id: TEAM_SETUP_RUN_ACTION_ID_V1, title: 'Set up Team projects',
+    description: 'Ask the requester to review the selected Machine setup and checkouts on their App, then run them in order.',
+    executionPlacement: 'client', requiredAuthority: 'account_automation', safety: 'danger', sideEffectClass: 'write',
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false }, placements: [],
+    cli: { commands: [], acceptsServerId: true, requiresServerId: true },
+    inputSchema: TeamSetupBatchInputV1Schema, outputSchema: TeamSetupBatchResultV1Schema,
+    approval: { flow: 'blocking', result: 'required' }, approvalPolicy: { uiConfirmation: 'policy', requesterAppReview: true },
+    approvalPresentation: { summary: (value, context) => {
+      const setup = TeamSetupBatchInputV1Schema.parse(value);
+      const { machineId, homeId, machine, repositories } = setup;
+      return formatGovernanceApprovalSummary(context, { kind: 'teamSetup', setup }, () => [
+        `Machine ${machineId} on Home ${homeId}`,
+        ...(machine ? machine.targets.flatMap(target => [
+          `Apply ${target.preset?.id ?? 'Machine setup'} (revision ${target.preset?.revision ?? target.desiredRevision})`,
+          ...target.recipePlans.flatMap(({ plan }) => plan.steps.map(step =>
+            `${step.kind}: ${step.review ? resolvePluginLocalizedStringV2Text(step.review.title) : step.id}`)),
+          ...(target.removeItemKeys ?? []).map(id => `Remove ${id}`),
+          ...(target.appChildren ?? []).map(child => child.actionId),
+        ]) : []),
+        ...repositories.map(({ input }) => {
+          const checkoutPath = input.source.kind === 'source' ? input.source.checkoutPath ?? input.source.checkout?.rootPath : undefined;
+          const source = input.source.kind === 'folder' ? input.source.path
+            : input.source.kind === 'workspace' ? input.source.checkout?.rootPath ?? `Workspace ${input.source.workspaceId}`
+            : `${input.source.selector.repository.nameWithOwner} on ${input.source.selector.provider.baseUrl}`
+              + (checkoutPath ? ` at ${checkoutPath}` : '');
+          const checkout = input.materialization;
+          const destination = checkout.kind === 'clone'
+            ? ` → ${checkout.destinationParentPath}/${checkout.destinationDirectoryName}`
+            : checkout.kind === 'sync' ? ` → ${checkout.targetPath}`
+              : checkout.kind === 'worktree' ? ` → ${checkout.targetPath ?? checkout.checkout.displayName}` : '';
+          const authentication = checkout.kind === 'clone'
+            ? ` using ${checkout.gitAccount ? `Connected Account ${checkout.gitAccount.accountId}` : checkout.authentication}` : '';
+          const ref = input.ref ?? (input.source.kind === 'source' ? input.source.defaultRef : undefined);
+          return `${checkout.kind} ${source}${ref ? ` @ ${ref}` : ''}${authentication}${destination}`;
+        }),
+      ].join('\n'));
+    } },
+    bindings: { mcpToolName: 'teams_setup_run' },
+  } as const satisfies PreNormalizedActionSpec,
   {
     id: 'teams.credentials.usage.export', approval: {result: 'required'}, title: 'Export Team credential usage',
-    description: 'Return CSV file bytes from the authorized Team credential usage query, preserving the selected ranked-row scope and measurement coverage. Saving and sharing remain explicit client operations.',
-    safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account',
-    placements: [], surfaces: { ui: true, voice: false, agent: true, mcp: false, cli: true, rpc: false },
+    description: 'Build CSV file bytes on the keyholding client from the authorized Team credential usage projection, preserving the selected ranked-row scope and measurement coverage. Saving and sharing remain explicit client operations.',
+    safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'client',
+    placements: [], surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     cli: { commands: [{ path: ['teams', 'credentials', 'usage', 'export'], visibility: 'canonical' }], acceptsServerId: true, requiresServerId: true },
     bindings: { mcpToolName: 'teams_credentials_usage_export' },
     inputSchema: TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1['teams.credentials.usage.export'],
     outputSchema: TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1['teams.credentials.usage.export'],
+    approvalPresentation: teamCredentialApprovalReferences('teams.credentials.usage.export'),
     inputHints: { fields: [approvalField('query', 'Usage query', { widget: 'json', required: true }),
-      approvalField('resourceName', 'Resource display name', { required: true }),
       approvalField('breakdownRowCount', 'Selected ranked rows', { widget: 'number' })] },
   } as const satisfies PreNormalizedActionSpec,
   {
@@ -265,6 +649,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     executionPlacement: 'client', requiredAuthority: 'account_automation', safety: 'safe', sideEffectClass: 'read',
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: false, rpc: false }, placements: [],
     inputSchema: TeamMembershipHistoryInputV1Schema, outputSchema: TeamMembershipHistoryReadinessV1Schema,
+    approvalPresentation: membershipHistoryApprovalPresentation,
     approval: { flow: 'blocking', result: 'required' },
     inputHints: { fields: [TEAM_ID_FIELD, approvalField('target', 'Membership', { widget: 'json', required: true }),
       approvalField('recipientAccountId', 'Recipient Account', { required: true })] },
@@ -277,20 +662,16 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     executionPlacement: 'client', requiredAuthority: 'present_user', safety: 'danger', sideEffectClass: 'write',
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: false, rpc: false }, placements: [],
     inputSchema: TeamMembershipHistoryInputV1Schema, outputSchema: TeamMembershipHistoryPreparationResultV1Schema,
+    approvalPresentation: membershipHistoryApprovalPresentation,
     approval: { flow: 'blocking', result: 'required' },
     inputHints: { fields: [TEAM_ID_FIELD, approvalField('target', 'Membership', { widget: 'json', required: true }),
       approvalField('recipientAccountId', 'Recipient Account', { required: true })] },
     bindings: { mcpToolName: 'teams_members_history_prepare' },
   },
   ...TEAM_CREDENTIAL_HOME_ACTION_IDS_V1.map((id) => teamCredentialActionRow({
-    mcp: id === 'teams.credentials.preparation.get' || id === 'teams.credentials.create'
-      || id === 'teams.credentials.entitled.list' || id === 'teams.credentials.delete'
-      || id === 'teams.credentials.limits.delete' || id === 'teams.credentials.externalKeys.revoke'
-      || id === 'teams.credentials.externalKeys.revokeAll' || id === 'teams.credentials.update'
-      || id === 'teams.credentials.audience.set' || id === 'teams.credentials.test'
-      || id === 'teams.credentials.limits.upsert' || id === 'teams.credentials.externalKeys.create'
-      || id === 'teams.credentials.externalKeys.authorize',
-    id, approval: ['teams.credentials.create', 'teams.credentials.update', 'teams.credentials.audience.set', 'teams.credentials.delete', 'teams.credentials.limits.upsert', 'teams.credentials.limits.delete', 'teams.credentials.externalKeys.revoke', 'teams.credentials.externalKeys.revokeAll'].includes(id) ? { result: 'required', flow: 'deferred' } : { result: 'required' },
+    mcp: true,
+    id, approval: isTeamCredentialDeferredApprovalActionIdV1(id) ? { result: 'required', flow: 'deferred' } : { result: 'required' },
+    approvalFields: credentialApprovalFields[id],
     title: {
       'teams.credentials.list': 'List Team credentials',
       'teams.credentials.sources.list': 'List offerable credential sources',
@@ -368,6 +749,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
   })),
   homeDomainActionRow({
     id: 'teams.list', approval: {result: 'required'},
+    mcp: true,
     title: 'List Teams',
     description: 'List visible Team names and IDs in this Home for the authenticated Account; resolve a Team by name before listing or changing its Groups.',
     safety: 'safe',
@@ -383,6 +765,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
   }),
   homeDomainActionRow({
     id: 'teams.get', approval: {result: 'required'},
+    mcp: true,
     title: 'Get Team',
     description: 'Read one Team as the authenticated Account sees it.',
     safety: 'safe',
@@ -394,10 +777,66 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     inputHints: { fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
+    id: TEAM_SEATS_GET_ACTION_ID_V1, approval: { result: 'required' },
+    mcp: true,
+    title: 'Get Team seats',
+    description: 'Read Team seats and billing as a Team owner.',
+    safety: 'safe',
+    sideEffectClass: 'read',
+    cliPath: ['teams', 'seats', 'get'],
+    path: '/v1/teams/billing/seats',
+    inputSchema: TeamRefInputV1Schema,
+    outputSchema: TeamSeatsV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1,
+    approval: { result: 'required', flow: 'deferred' },
+    approvalPolicy: { uiConfirmation: 'direct' },
+    mcp: true,
+    title: 'Decide Team seat request',
+    description: 'Approve or reject one queued Team seat request as the Team billing owner.',
+    safety: 'danger',
+    sideEffectClass: 'danger',
+    cliPath: ['teams', 'seats', 'requests', 'decide'],
+    path: '/v1/teams/seats/requests/decide',
+    inputSchema: TeamSeatRequestDecisionInputV1Schema,
+    outputSchema: TeamSeatRequestDecisionResultV1Schema,
+    inputHints: { fields: [
+      TEAM_ID_FIELD,
+      approvalField('requestId', 'Seat request ID', { required: true }),
+      approvalField('decision', 'Decision', { required: true }),
+    ] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_USAGE_GET_ACTION_ID_V1, approval: { result: 'required' },
+    mcp: true,
+    title: 'Get Team usage',
+    description: 'Read the Team plan use this month, pooled and by member, as a Team admin.',
+    safety: 'safe',
+    sideEffectClass: 'read',
+    cliPath: ['teams', 'usage', 'get'],
+    path: '/v1/teams/usage',
+    inputSchema: TeamRefInputV1Schema,
+    outputSchema: TeamUsageResponseV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, approval: { result: 'required' },
+    mcp: true,
+    title: 'Summarize Team shared resources',
+    description: 'Read per-kind counts of resources shared with this Team and admitted for the authenticated Account.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['teams', 'shared-resources', 'summary'], path: '/v1/teams/shared-resources/summary',
+    inputSchema: TeamSharedResourcesSummaryInputV1Schema, outputSchema: TeamSharedResourcesSummaryV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD] },
+  }),
+  homeDomainActionRow({
     id: 'teams.create', approval: {result: 'required'},
+    approvalPresentation: { referenceForField: homeAccountApprovalReferenceForField('initialOwnerAccountId') },
     mcp: true,
     title: 'Create Team',
-    description: 'Create a Team in this Home. A repeated request key returns the same Team rather than a second one.',
+    description: 'Create a Team in this Home. initialOwnerAccountId is required when Team creation is managed-only. A repeated request key returns the same Team rather than a second one.',
     safety: 'safe',
     sideEffectClass: 'write',
     cliPath: ['teams', 'create'],
@@ -454,8 +893,41 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     inputHints: { fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.policy.set', approval: {result: 'required',flow: 'deferred'},
+    id: TEAM_POLICY_SET_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
+    mcp: true,
+    voiceClientToolName: 'teams_policy_set',
     approvalPolicy: { uiConfirmation: 'direct' },
+    approvalPresentation: {
+      inputHints: TEAM_POLICY_INPUT_HINTS,
+      referenceForField: (path, value, input, parent) => {
+        if (path === 'managedDefaults.team.approvalProfileId' || path === 'managedGroupDefaults.defaults.approvalProfileId'
+          || path === 'managedDefaults.groups.[].defaults.approvalProfileId') {
+          if (value === null || (typeof value === 'string' && value.trim())) return { kind: 'approvalProfile', id: value };
+          return undefined;
+        }
+        if (typeof value !== 'string' || !value.trim()) return undefined;
+        if (path === 'managedGroupDefaults.teamGroupId' || path === 'managedDefaults.groups.[].teamGroupId') {
+          const teamId = readRecord(input).teamId;
+          if (typeof teamId === 'string' && teamId.trim()) return { kind: 'group', id: value, teamId };
+        }
+        return readDefaultsPlacementApprovalReference(path, value, parent);
+      },
+      summary: (input, context) => {
+        const change = readRecord(input);
+        const groupChange = readRecord(change?.managedGroupDefaults);
+        const signIn = change.authenticationPolicy === null
+          ? change.previousAuthenticationPolicy === null ? 'inherit' : 'inheritMayExpand' : null;
+        const clearTeamDefaults = change.managedDefaults === null;
+        const clearGroupDefaults = groupChange.defaults === null;
+        if (!signIn && !clearTeamDefaults && !clearGroupDefaults) return null;
+        return formatGovernanceApprovalSummary(context, { kind: 'teamPolicy', signIn, clearTeamDefaults, clearGroupDefaults }, () => [
+          signIn === 'inherit' ? 'Use the Home’s sign-in policy'
+            : signIn === 'inheritMayExpand' ? 'Use the Home’s sign-in policy (may allow more sign-in methods)' : null,
+          clearTeamDefaults ? 'Clear Team member defaults and all Group overrides' : null,
+          clearGroupDefaults ? 'Clear Group member defaults' : null,
+        ].filter(Boolean).join('. '));
+      },
+    },
     title: 'Set Team policy',
     description: 'Change a Team\'s Session, sharing, history and admission policy. These decide who may reach Team work.',
     safety: 'danger',
@@ -464,18 +936,12 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     path: '/v1/teams/policy/set',
     inputSchema: TeamPolicySetInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
-    inputHints: { fields: [
-      TEAM_ID_FIELD,
-      approvalField('sessionCreationPolicy', 'Session creation policy'),
-      approvalField('externalSharingPolicy', 'External sharing policy'),
-      approvalField('defaultSessionHistoryAccess', 'Default history access'),
-      approvalField('admissionMode', 'Admission mode'),
-      approvalField('authenticationPolicy.mode', 'Authentication policy'),
-    ] },
+    inputHints: TEAM_POLICY_INPUT_HINTS,
   }),
   homeDomainActionRow({
     id: 'teams.archive', approval: {result: 'required',flow: 'deferred'},
-    irreversible: true,
+    // A manager restores an archived Team, so it confirms by default without "This can't be undone."
+    approvalPolicy: { uiConfirmation: 'policy' },
     mcp: true,
     title: 'Archive Team',
     description: 'Archive a Team, ending ordinary member access until it is restored. Waiting invitations are permanently revoked.',
@@ -485,7 +951,9 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     path: '/v1/teams/archive',
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
-    inputHints: { description: 'Waiting invitations are permanently revoked. Restoring the Team does not restore them.', fields: [TEAM_ID_FIELD] },
+    approvalPresentation: { summary: (_value, context) =>
+      formatGovernanceApprovalSummary(context, { kind: 'teamArchive' }, () => TEAM_ARCHIVE_INPUT_HINTS.description), inputHints: TEAM_ARCHIVE_INPUT_HINTS },
+    inputHints: TEAM_ARCHIVE_INPUT_HINTS,
   }),
   homeDomainActionRow({
     id: 'teams.restore', approval: {result: 'required',flow: 'deferred'},
@@ -511,6 +979,20 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     path: '/v1/teams/members/list',
     inputSchema: TeamMembersListInputV1Schema,
     outputSchema: TeamMembersPageV1Schema,
+    approvalPresentation: {
+      technicalInputPaths: ['cursor'],
+      inputHints: { fields: [
+        TEAM_ID_FIELD,
+        approvalChoiceField('filter', 'Member filter', [
+          { value: 'all', label: 'All members', labelKey: 'teams.members.filterAll' },
+          { value: 'owners_admins', label: 'Owners and admins', labelKey: 'teams.members.filterOwnersAndAdmins' },
+          { value: 'members', label: 'Members', labelKey: 'teams.members.filterMembers' },
+          { value: 'guests', label: 'Guests', labelKey: 'teams.members.filterGuests' },
+          { value: 'suspended', label: 'Suspended', labelKey: 'teams.members.filterSuspended' },
+        ]),
+        approvalField('query', 'Search'), approvalField('limit', 'Limit'), approvalField('cursor', 'Cursor'),
+      ] },
+    },
     inputHints: { fields: [
       TEAM_ID_FIELD,
       approvalField('filter', 'Member filter', { required: true }),
@@ -532,14 +1014,19 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     id: 'teams.members.add', approval: {result: 'required',flow: 'deferred'},
     mcp: true,
     approvalPolicy: { uiConfirmation: 'direct' },
-    title: 'Add Team member',
+    title: TEAM_MEMBER_ADD_TITLE,
+    approvalPresentation: {
+      summary: (_input, context) => context?.teamMemberPresentation
+        ? `${TEAM_MEMBER_ADD_TITLE} · ${context.teamMemberPresentation.accountName} · ${context.teamMemberPresentation.teamName}` : null,
+      referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path),
+    },
     description: 'Admit an existing Home Account to a Team with an explicit role and history horizon.',
     safety: 'danger',
     sideEffectClass: 'danger',
     cliPath: ['teams', 'members', 'add'],
     path: '/v1/teams/members/add',
     inputSchema: TeamMemberAddInputV1Schema,
-    outputSchema: TeamMembershipV1Schema,
+    outputSchema: TeamMemberMutationResultV1Schema,
     inputHints: { fields: [
       TEAM_ID_FIELD,
       ACCOUNT_ID_FIELD,
@@ -557,7 +1044,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     cliPath: ['teams', 'members', 'role', 'set'],
     path: '/v1/teams/members/role/set',
     inputSchema: TeamMemberRoleSetInputV1Schema,
-    outputSchema: TeamMembershipV1Schema,
+    outputSchema: TeamMemberMutationResultV1Schema,
     inputHints: { fields: [
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
@@ -587,7 +1074,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     cliPath: ['teams', 'members', 'reactivate'],
     path: '/v1/teams/members/reactivate',
     inputSchema: TeamMemberRefInputV1Schema,
-    outputSchema: TeamMembershipV1Schema,
+    outputSchema: TeamMemberMutationResultV1Schema,
     inputHints: { fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({
@@ -627,6 +1114,22 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     path: '/v1/teams/members/management/set',
     inputSchema: TeamMemberManagementSetInputV1Schema,
     outputSchema: TeamMembershipV1Schema,
+    approvalPresentation: {
+      referenceForField: (path, value, input) => {
+        const { teamId } = readRecord(input);
+        if (path === 'management.directorySourceId' && typeof teamId === 'string' && typeof value === 'string') {
+          return { kind: 'teamDirectorySource', id: value, teamId };
+        }
+      },
+      inputHints: { fields: [
+        TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD,
+        approvalChoiceField('management.kind', 'Management owner', [
+          { value: 'native', label: 'Manually managed', labelKey: 'teams.members.managementNative' },
+          { value: 'directory_source', label: 'Directory sync', labelKey: 'teams.authentication.directory.title' },
+        ]),
+        approvalField('management.directorySourceId', 'Directory source'),
+      ] },
+    },
     inputHints: { description: 'Choose whether a Team member is managed by hand or by your directory. Their role and access stay the same.', fields: [
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
@@ -676,28 +1179,36 @@ export const TEAM_ACTION_SPECS = Object.freeze([
   homeDomainActionRow({
     id: 'teams.groups.create', approval: {result: 'required'},
     title: 'Create Team Group',
-    description: 'Create a Group in a Team. A repeated request key returns the same Group.',
+    description: 'Create a Group in a Team. The Account client seals authored labels before the Home mutation.',
     safety: 'safe',
     sideEffectClass: 'write',
     cliPath: ['teams', 'groups', 'create'],
     path: '/v1/teams/groups/create',
-    inputSchema: TeamGroupCreateInputV1Schema,
+    inputSchema: TeamGroupCreateActionInputV1Schema,
+    wireInputSchema: TeamGroupCreateInputV1Schema,
     outputSchema: TeamGroupV1Schema,
-    inputHints: { fields: [
-      TEAM_ID_FIELD,
-      approvalField('name', 'Group name', { required: true }),
-      approvalField('description', 'Description', { widget: 'textarea' }),
-    ] },
+    approvalPresentation: {
+      inputHints: { fields: [...TEAM_GROUP_CREATE_FIELDS, approvalField('groupId', 'Group ID')] },
+      technicalInputPaths: ['groupId'],
+      referenceForField: (field, value, input) => {
+        const { groupId } = readRecord(input);
+        if ((field !== 'name' && field !== 'description') || typeof groupId !== 'string') return undefined;
+        const stored = PrivateLabelStoredV1Schema.safeParse(value);
+        return stored.success ? { kind: 'privateLabel', id: groupId, field, stored: stored.data, owner: 'teamGroup' } : undefined;
+      },
+    },
+    inputHints: { fields: TEAM_GROUP_CREATE_FIELDS },
   }),
   homeDomainActionRow({
     id: 'teams.groups.update', approval: {result: 'required'},
     title: 'Update Team Group',
-    description: 'Change a Group\'s name or description.',
+    description: 'Change a Group\'s name or description using authored text. The captured Account client seals labels before the Home mutation.',
     safety: 'safe',
     sideEffectClass: 'write',
     cliPath: ['teams', 'groups', 'update'],
     path: '/v1/teams/groups/update',
-    inputSchema: TeamGroupUpdateInputV1Schema,
+    inputSchema: TeamGroupUpdateActionInputV1Schema,
+    wireInputSchema: TeamGroupUpdateInputV1Schema,
     outputSchema: TeamGroupV1Schema,
     inputHints: { fields: [
       TEAM_ID_FIELD,
@@ -764,7 +1275,8 @@ export const TEAM_ACTION_SPECS = Object.freeze([
   }),
   homeDomainActionRow({
     id: 'teams.groups.members.remove', approval: {result: 'required',flow: 'deferred'},
-    approvalPolicy: { uiConfirmation: 'direct' },
+    approvalPolicy: { uiConfirmation: 'policy' },
+    confirmVerb: { key: 'common.remove', fallback: 'Remove' },
     title: 'Remove Team Group member',
     description: 'Clear the native Group contribution. A surviving directory contribution is reported truthfully.',
     safety: 'danger',
@@ -823,6 +1335,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     path: '/v1/teams/invitations/revoke',
     inputSchema: TeamInvitationRevokeInputV1Schema,
     outputSchema: TeamInvitationRevokeResultV1Schema,
+    approvalPresentation: invitationApprovalReference,
     inputHints: { fields: [TEAM_ID_FIELD, INVITATION_ID_FIELD] },
   }),
   { ...homeDomainActionRow({
@@ -836,6 +1349,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     path: '/v1/teams/invitations/reissue',
     inputSchema: TeamInvitationReissueInputV1Schema,
     outputSchema: TeamInvitationReissueResultV1Schema,
+    approvalPresentation: invitationApprovalReference,
     inputHints: { fields: [
       TEAM_ID_FIELD,
       INVITATION_ID_FIELD,
@@ -846,6 +1360,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
   }), requiredAuthority: 'present_user' as const },
   homeDomainActionRow({
     id: 'teams.invitations.preview', approval: {result: 'required'},
+    mcp: true,
     title: 'Preview Team invitation',
     description: 'Read the bounded public preview for an invitation bearer.',
     safety: 'safe',
@@ -854,6 +1369,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     path: '/v1/team-invitations/preview',
     inputSchema: TeamInvitationPreviewInputV1Schema,
     outputSchema: TeamInvitationPreviewResultV1Schema,
+    inputHints: { fields: [{ ...INVITATION_TOKEN_FIELD, required: true }] },
     projectObservationInput: redactObservationInputPaths('token'),
   }),
   {
@@ -866,7 +1382,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     placements: [],
     surfaces: { ui: false, voice: false, agent: false, mcp: false, cli: false, rpc: false },
     sideEffectClass: 'write',
-    inputHints: { fields: [] },
+    inputHints: { fields: [{ ...INVITATION_TOKEN_FIELD, required: true }] },
     inputSchema: TeamInvitationAcceptApprovalPrepareInputV1Schema,
     outputSchema: TeamInvitationAcceptApprovalPrepareResultV1Schema,
     projectObservationInput: redactObservationInputPaths('token'),
@@ -874,6 +1390,7 @@ export const TEAM_ACTION_SPECS = Object.freeze([
   },
   homeDomainActionRow({
     id: 'teams.invitations.accept', approval: {result: 'required',flow: 'deferred'},
+    mcp: true,
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Accept Team invitation',
     description: 'Redeem an invitation bearer and join the Team as the authenticated Account.',
@@ -884,6 +1401,8 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     inputSchema: TeamInvitationAcceptInputV1Schema,
     outputSchema: TeamInvitationAcceptResultV1Schema,
     inputHints: { fields: [
+      INVITATION_TOKEN_FIELD,
+      approvalField('continuation.reference', 'Invitation continuation', { widget: 'secret' }),
       approvalField('homeServerId', 'Home ID'),
       approvalField('continuation.teamId', 'Team ID', { required: true }),
       approvalField('teamName', 'Team name'),
@@ -1075,6 +1594,27 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'external-group-bindings', 'list'],
+    approvalPresentation: {
+      inputHints: { fields: [
+        TEAM_ID_FIELD,
+        approvalChoiceField('ownerKind', 'Source', [
+          { value: 'directory_source', label: 'Directory', labelKey: 'teams.authentication.directory.section' },
+          { value: 'identity_connection', label: 'Sign-in connections', labelKey: 'teams.authentication.connectionsSection' },
+        ]),
+        approvalField('directorySourceId', 'Directory'),
+        approvalField('teamIdentityConnectionId', 'Sign-in connection'),
+        approvalField('limit', 'Limit', { widget: 'integer' }),
+        approvalField('cursor', 'Cursor'),
+      ] },
+      technicalInputPaths: ['cursor'],
+      referenceForField: (path, value, args) => {
+        const { teamId } = readRecord(args);
+        if (typeof value !== 'string' || typeof teamId !== 'string') return undefined;
+        if (path === 'directorySourceId') return { kind: 'teamDirectorySource', id: value, teamId };
+        if (path === 'teamIdentityConnectionId') return { kind: 'signInConnection', id: value, teamId };
+        return undefined;
+      },
+    },
   }),
   teamExternalGroupBindingActionRow({
     id: 'teams.externalGroupBindings.set', approval: {result: 'required',flow: 'deferred'},
@@ -1088,6 +1628,35 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     safety: 'danger',
     sideEffectClass: 'danger',
     cliPath: ['teams', 'external-group-bindings', 'set'],
+    approvalPresentation: {
+      inputHints: { fields: [
+        TEAM_ID_FIELD,
+        approvalChoiceField('owner.kind', 'Source', [
+          { value: 'directory_source', label: 'Directory', labelKey: 'teams.authentication.directory.section' },
+          { value: 'identity_connection', label: 'Sign-in connections', labelKey: 'teams.authentication.connectionsSection' },
+        ]),
+        approvalField('owner.directorySourceId', 'Directory'),
+        approvalField('owner.teamIdentityConnectionId', 'Sign-in connection'),
+        approvalField('externalGroupId', 'External Group'),
+        approvalChoiceField('target.kind', 'Mapping', [
+          { value: 'directory_created', label: 'Create and manage a Team Group', labelKey: 'identityAdministration.mapCreate' },
+          { value: 'native_target', label: 'Map to an existing Team Group', labelKey: 'identityAdministration.mapExisting' },
+        ]),
+        approvalField('target.teamGroupId', 'Team Group'),
+      ] },
+      referenceForField: (path, value, input) => {
+        const { teamId, owner } = readRecord(input);
+        if (typeof value !== 'string' || typeof teamId !== 'string') return;
+        if (path === 'owner.directorySourceId') return { kind: 'teamDirectorySource', id: value, teamId };
+        if (path === 'owner.teamIdentityConnectionId') return { kind: 'signInConnection', id: value, teamId };
+        if (path === 'target.teamGroupId') return { kind: 'group', id: value, teamId };
+        if (path === 'externalGroupId') {
+          const { kind, directorySourceId } = readRecord(owner);
+          return { kind: 'teamDirectoryGroup', id: value, teamId,
+            ...(kind === 'directory_source' && typeof directorySourceId === 'string' ? { sourceId: directorySourceId } : {}) };
+        }
+      },
+    },
   }),
   teamExternalGroupBindingActionRow({
     id: 'teams.externalGroupBindings.remove', approval: {result: 'required',flow: 'deferred'},
@@ -1101,6 +1670,15 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     safety: 'danger',
     sideEffectClass: 'danger',
     cliPath: ['teams', 'external-group-bindings', 'remove'],
+    approvalPresentation: {
+      inputHints: { fields: [TEAM_ID_FIELD, approvalField('bindingId', 'Group mapping')] },
+      referenceForField: (path, value, input) => {
+        const { teamId } = readRecord(input);
+        if (path === 'bindingId' && typeof value === 'string' && typeof teamId === 'string') {
+          return { kind: 'teamExternalGroupBinding', id: value, teamId };
+        }
+      },
+    },
   }),
   teamProvisioningActionRow({
     id: 'teams.directory.sourceSetup.list', approval: {result: 'required'},
@@ -1174,6 +1752,21 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     safety: 'danger',
     sideEffectClass: 'danger',
     cliPath: ['teams', 'directory', 'sources', 'create'],
+    approvalPresentation: {
+      ...directoryApprovalPresentation,
+      inputHints: { fields: [
+        TEAM_ID_FIELD,
+        approvalChoiceField('kind', 'Source', [
+          { value: 'workos_directory', label: 'WorkOS', labelKey: 'teams.authentication.directory.kind.workos' },
+          { value: 'github_organization', label: 'GitHub', labelKey: 'teams.authentication.directory.kind.github' },
+        ]),
+        approvalField('displayName', 'Name'),
+        approvalField('teamIdentityConnectionId', 'Sign-in connection'),
+        approvalField('githubAppInstallationId', 'GitHub installation ID'),
+        approvalField('workosDirectoryId', 'WorkOS directory ID'),
+      ] },
+      technicalInputPaths: ['githubAppInstallationId', 'workosDirectoryId'],
+    },
   }),
   teamProvisioningActionRow({
     id: 'teams.directory.sources.sync', approval: {result: 'required',flow: 'deferred'},
@@ -1249,3 +1842,6 @@ export const TEAM_ACTION_SPECS = Object.freeze([
     sdkMethod: 'teams.directory.sources.remove.execute',
   }),
 ]) satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const TEAM_ACTION_SPECS: TeamActionSpecs = lazyActionSpecArray(createTeamActionSpecs);

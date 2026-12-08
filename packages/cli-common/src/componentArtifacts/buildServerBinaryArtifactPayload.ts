@@ -1,5 +1,8 @@
-import { cp, mkdir, rm, stat } from 'node:fs/promises';
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+
+import { copyFile, cp, mkdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { SERVER_BINARY_TARGETS, resolveCurrentBinaryTarget, resolveExecutableName, type BinaryTarget } from './targets.js';
@@ -8,7 +11,7 @@ import { finalizeRuntimeArtifactPayload } from './finalizeRuntimeArtifactPayload
 import { compilePrismaMigrateBinary } from './compilePrismaMigrateBinary.js';
 import { stageIrohNativeReleaseEvidence } from './stageIrohNativeReleaseEvidence.js';
 import { writePersonalHomeServerArtifactCapability } from '../firstPartyRuntime/personalHome/artifactContract.js';
-import { resolveServerRuntimePrismaEngineFileName } from '../firstPartyRuntime/serverRuntimeArtifactLayout.js';
+import { SERVER_PRISMA_CLIENT_QUERY_COMPILER_FILE } from '../firstPartyRuntime/serverRuntimeArtifactLayout.js';
 import {
   isServerRuntimeSupportPayloadPath,
   resolveRequestedServerDbProviders,
@@ -21,6 +24,17 @@ import {
 
 export const SERVER_BINARY_DEFAULT_EXTERNALS = Object.freeze(['redis']);
 
+export type PublicProfileAssetFile = Readonly<{ filename: string; sourcePath: string }>;
+
+/** The server owns the face list; the esbuild and source runtimes stage from the same module. */
+async function readServerPublicProfileAssetFiles(repoRoot: string): Promise<readonly PublicProfileAssetFile[]> {
+  const owner = pathToFileURL(join(repoRoot, 'apps', 'server', 'scripts', 'publicProfileAssetFiles.mjs')).href;
+  const { readPublicProfileAssetFiles } = await import(owner) as {
+    readPublicProfileAssetFiles: (input: { projectDir: string }) => Promise<readonly PublicProfileAssetFile[]>;
+  };
+  return await readPublicProfileAssetFiles({ projectDir: join(repoRoot, 'apps', 'server') });
+}
+
 async function ensureFile(path: string, message: string): Promise<void> {
   const info = await stat(path).catch(() => null);
   if (!info?.isFile()) {
@@ -28,29 +42,25 @@ async function ensureFile(path: string, message: string): Promise<void> {
   }
 }
 
-async function validateServerPrismaEnginesForTarget({
+/**
+ * Prisma 7 clients carry their query compiler as embedded WASM (no per-target engine
+ * library), so a staged client is complete when that compiler is present beside it.
+ */
+async function validateServerPrismaClients({
   payloadDir,
-  target,
   buildDbProviders,
 }: {
   payloadDir: string;
-  target: BinaryTarget;
   buildDbProviders: string;
 }): Promise<void> {
-  const targetKey = `${target.os}-${target.arch}`;
-  const engineFileName = resolveServerRuntimePrismaEngineFileName({
-    platform: target.os,
-    arch: target.arch,
-  });
   await ensureFile(
-    join(payloadDir, 'node_modules', '.prisma', 'client', engineFileName),
-    `[component-artifacts] missing postgres Prisma query engine for ${targetKey}: node_modules/.prisma/client/${engineFileName}`,
+    join(payloadDir, 'node_modules', '.prisma', 'client', SERVER_PRISMA_CLIENT_QUERY_COMPILER_FILE),
+    `[component-artifacts] missing postgres Prisma query compiler: node_modules/.prisma/client/${SERVER_PRISMA_CLIENT_QUERY_COMPILER_FILE}`,
   );
-
   for (const provider of resolveRequestedServerDbProviders(buildDbProviders)) {
     await ensureFile(
-      join(payloadDir, 'generated', `${provider}-client`, engineFileName),
-      `[component-artifacts] missing ${provider} Prisma query engine for ${targetKey}: generated/${provider}-client/${engineFileName}`,
+      join(payloadDir, 'generated', `${provider}-client`, SERVER_PRISMA_CLIENT_QUERY_COMPILER_FILE),
+      `[component-artifacts] missing ${provider} Prisma query compiler: generated/${provider}-client/${SERVER_PRISMA_CLIENT_QUERY_COMPILER_FILE}`,
     );
   }
 }
@@ -58,13 +68,11 @@ async function validateServerPrismaEnginesForTarget({
 export async function copyServerRuntimeSupportEntries({
   payloadDir,
   entries,
-  target,
   buildDbProviders,
   copyPath = defaultCopyPath,
 }: {
   payloadDir: string;
   entries: readonly StageEntry[];
-  target: BinaryTarget;
   buildDbProviders: string;
   copyPath?: (entry: { sourcePath: string; destPath: string; recursive: boolean }, fallbackCopyPath: typeof defaultCopyPath) => Promise<void>;
 }): Promise<void> {
@@ -77,11 +85,7 @@ export async function copyServerRuntimeSupportEntries({
       copyPath,
     });
   }
-  await validateServerPrismaEnginesForTarget({
-    payloadDir,
-    target,
-    buildDbProviders,
-  });
+  await validateServerPrismaClients({ payloadDir, buildDbProviders });
 }
 
 export async function buildServerRuntimeSupportPayload({
@@ -114,7 +118,6 @@ export async function buildServerRuntimeSupportPayload({
   await copyServerRuntimeSupportEntries({
     payloadDir,
     entries,
-    target,
     buildDbProviders,
     copyPath,
   });
@@ -138,6 +141,7 @@ export async function buildServerRuntimeSupportPayload({
 }
 
 export async function buildServerBinaryArtifactPayload({
+  releaseChannel = 'publicdev',
   repoRoot,
   payloadDir,
   uiWebDistPath,
@@ -154,7 +158,9 @@ export async function buildServerBinaryArtifactPayload({
   compilePrismaBinary = compilePrismaMigrateBinary,
   copyPath = defaultCopyPath,
   includeIrohNativeReleaseEvidence = false,
+  readPublicProfileAssetFiles = readServerPublicProfileAssetFiles,
 }: {
+  releaseChannel?: PublicReleaseRingId;
   repoRoot: string;
   payloadDir: string;
   uiWebDistPath?: string;
@@ -171,6 +177,7 @@ export async function buildServerBinaryArtifactPayload({
   compilePrismaBinary?: typeof compilePrismaMigrateBinary;
   copyPath?: (entry: { sourcePath: string; destPath: string; recursive: boolean }, fallbackCopyPath: typeof defaultCopyPath) => Promise<void>;
   includeIrohNativeReleaseEvidence?: boolean;
+  readPublicProfileAssetFiles?: (repoRoot: string) => Promise<readonly PublicProfileAssetFile[]>;
 }): Promise<{ executableName: string; entrypoint: string; migrationEntrypoint?: string }> {
   const bunCommand = resolveBunCommand({ commandProbe, processEnv: env });
   if (!bunCommand) {
@@ -214,7 +221,16 @@ export async function buildServerBinaryArtifactPayload({
     bunCommand,
     runCommand,
     buildRunnerEntrypoint: join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildServerBunBinary.mjs'),
+    defines: { __HAPPIER_GUEST_CLI_CHANNEL__: JSON.stringify(releaseChannel) },
   });
+
+  // The compiled executable's import.meta.url is Bun's virtual /$bunfs root, so the server
+  // reads public-profile faces beside the executable (publicProfileFonts.ts).
+  const publicProfileAssetsDir = join(payloadDir, 'assets', 'public-profile');
+  await mkdir(publicProfileAssetsDir, { recursive: true });
+  for (const { filename, sourcePath } of await readPublicProfileAssetFiles(repoRoot)) {
+    await copyFile(sourcePath, join(publicProfileAssetsDir, filename));
+  }
 
   let migrationEntrypoint: string | undefined;
   if (serverRuntimeSupportNeedsPackagedMigration(effectiveBuildDbProviders)) {
@@ -249,7 +265,6 @@ export async function buildServerBinaryArtifactPayload({
     await copyServerRuntimeSupportEntries({
       payloadDir,
       entries: sidecarEntries,
-      target,
       buildDbProviders: effectiveBuildDbProviders,
       copyPath,
     });

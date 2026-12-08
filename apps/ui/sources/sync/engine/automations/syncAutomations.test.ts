@@ -2,17 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     AutomationDefinitionListItemSchema,
     AutomationV3RunListItemSchema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { createSocketAccountEncryptionObservation } from '@/sync/api/account/apiAccountEncryptionMode';
+import { bindAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { storage } from '@/sync/domains/state/storage';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { AutomationRequestContext } from '@/sync/api/automations/apiAutomations';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
+import { readPluginEventAutomationPrivateDetail } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 
 import { fetchAndApplyAutomationRuns, fetchAndApplyAutomations } from './syncAutomations';
 
@@ -120,6 +125,9 @@ beforeEach(async () => {
         network.setHttpResponder(async (input) => {
             const url = new URL(String(input));
             if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            if (url.pathname === '/v1/account/encryption/currentness') return Response.json({
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+            });
             if (url.pathname === '/v3/automations') return Response.json(await listAutomationDefinitionsMock());
             if (/^\/v3\/automations\/[^/]+\/runs$/u.test(url.pathname)) return Response.json(await listAutomationDefinitionRunsMock());
             return null;
@@ -135,6 +143,67 @@ afterEach(async () => {
 
 describe('fetchAndApplyAutomations', () => {
 
+    it('acquires one private definition page instead of summaries for presented saved Checks, including never-observed sources', async () => {
+        const trigger = eventSummary.triggers[0];
+        if (!trigger || trigger.kind !== 'pluginEvent') throw new Error('Expected Event fixture');
+        const eventRef = { pluginId: 'happier.machine.services', localId: 'health-check-failed' };
+        const sourceConfig = { v: 1, subject: { kind: 'environment', environmentId: 'shop' }, checks: [{
+            checkId: 'site', kind: { pluginId: eventRef.pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
+            config: { endpoint: 'https://shop.example/ready', expectStatus: 200 }, periodMs: 300_000, consecutiveFailuresBeforeAlerting: 1,
+        }] };
+        const detail = { ...eventSummary, targetType: null, existingSessionId: null,
+            observationOnly: { kind: 'observationOnly', templateVersion: eventSummary.templateVersion },
+            triggers: [{ ...trigger, eventRef, triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, automationId: eventSummary.id, triggerId: trigger.id,
+                    triggerRevision: trigger.revision, triggerKind: 'pluginEvent', eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
+                definition: { v: 1, sourceInstanceId: 'health:shop', sourceConfig, displayLabel: 'Shop availability',
+                    automationDisplay: { name: 'Shop availability', description: 'Public readiness route' },
+                    filter: null, maximumObservationAgeMs: null },
+            })) }] };
+        const cursors: unknown[] = [];
+        network.setHttpResponder(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/encryption/currentness') return Response.json({
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+            });
+            if (path === '/v3/automations/query') {
+                const query = JSON.parse(String(init?.body));
+                cursors.push(query.cursor ?? null);
+                const second = { ...detail, id: 'event-second', triggers: [{ ...detail.triggers[0]!,
+                    triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                        mode: 'plain', binding: { v: 1, automationId: 'event-second', triggerId: trigger.id,
+                            triggerRevision: trigger.revision, triggerKind: 'pluginEvent', eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
+                        definition: { v: 1, sourceInstanceId: 'health:second', sourceConfig, displayLabel: 'Second readiness',
+                            filter: null, maximumObservationAgeMs: null },
+                    })),
+                }] };
+                return Response.json({ automations: [query.cursor ? second : detail], nextCursor: query.cursor ? null : 'following-page' });
+            }
+            if (path === '/v3/automations') return Response.json(await listAutomationDefinitionsMock());
+            return null;
+        });
+        const applyAutomations = vi.fn<ApplyAutomations>((...args) => storage.getState().applyAutomations(...args));
+        const request = { credentials, requestContext, applyAutomations, includePrivateDefinitions: true };
+        const first = await fetchAndApplyAutomations(request);
+        const row = storage.getState().automations[eventSummary.id]!;
+        expect(row.detail.kind).toBe('available');
+        expect(row.name).toBe('Shop availability');
+        expect(readPluginEventAutomationPrivateDetail(row, trigger.id, { mode: 'plain' })?.storedDefinition.sourceConfig)
+            .toEqual(sourceConfig);
+        expect(row.lastRunAt).toBeNull();
+        expect(first.nextCursor).toBe('following-page');
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname.startsWith('/v3/automations'))
+            .map(({ method, url }) => [method, new URL(url).pathname])).toEqual([['POST', '/v3/automations/query']]);
+        await fetchAndApplyAutomations({ ...request, cursor: 'following-page', traversalToken: first.traversalToken!,
+            appendAutomations: storage.getState().appendAutomations });
+        expect(cursors).toEqual([null, 'following-page']);
+        expect(storage.getState().automations[eventSummary.id]?.detail.kind).toBe('available');
+        expect(storage.getState().automations['event-second']?.detail.kind).toBe('available');
+        expect(storage.getState().automationDefinitionNextCursor).toBeNull();
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v3/automations')).toEqual([]);
+    });
+
     it('applies content-free summaries and refreshes already-loaded Event runs through the current API', async () => {
         const applyAutomations = vi.fn<ApplyAutomations>((...args) => storage.getState().applyAutomations(...args));
         const refreshAutomationRunsWindow = vi.fn(storage.getState().refreshAutomationRunsWindow);
@@ -142,7 +211,7 @@ describe('fetchAndApplyAutomations', () => {
         await fetchAndApplyAutomations({
             credentials, requestContext,
             applyAutomations,
-            loadedAutomationRunIds: ['event-1'],
+            getDemandedAutomationRunIds: () => ['event-1'],
             refreshAutomationRunsWindow,
         });
 
@@ -159,6 +228,7 @@ describe('fetchAndApplyAutomations', () => {
         expect(appliedSummary).not.toHaveProperty('templateCiphertext');
         expect(appliedSummary).not.toHaveProperty('executionRecipe');
         expect(network.httpRequests).toEqual(expect.arrayContaining([{
+            method: 'GET',
             url: 'https://automations-sync.example.test/v3/automations/event-1/runs?limit=20',
             token: `Bearer ${credentials.token}`,
         }]));
@@ -183,6 +253,130 @@ describe('fetchAndApplyAutomations', () => {
         });
     });
 
+    it('opens one current Workflow display carrier for the list without a detail fanout', async () => {
+        const privateSummary = AutomationDefinitionListItemSchema.parse({
+            ...eventSummary, id: 'private-workflow', name: 'Automation', description: null,
+            targetType: null, existingSessionId: null,
+            executionRecipe: { v: 2, templateVersion: 3, triggerEvidence: null,
+                workflow: { t: 'plain', v: {
+                    workspace: { directory: '/workspace/project' }, executionTarget: { kind: 'session' },
+                    display: { name: 'Nightly release review', description: 'Review the release branch every night' },
+                } } },
+        });
+        listAutomationDefinitionsMock.mockResolvedValue({ automations: [privateSummary], nextCursor: null });
+        const applyAutomations = vi.fn<ApplyAutomations>((...args) => storage.getState().applyAutomations(...args));
+
+        await fetchAndApplyAutomations({ credentials, requestContext, applyAutomations });
+
+        expect(applyAutomations).toHaveBeenCalledWith([expect.objectContaining({
+            id: 'private-workflow', name: 'Nightly release review',
+            description: 'Review the release branch every night',
+        })], null);
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname.startsWith('/v3/automations'))
+            .map(({ url }) => new URL(url).pathname)).toEqual(['/v3/automations']);
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(1);
+    });
+
+    it('opens list displays from the held Account observation: repeated syncs add no currentness reads', async () => {
+        const privateSummary = AutomationDefinitionListItemSchema.parse({
+            ...eventSummary, id: 'private-workflow', name: 'Automation', description: null,
+            targetType: null, existingSessionId: null,
+            executionRecipe: { v: 2, templateVersion: 3, triggerEvidence: null,
+                workflow: { t: 'plain', v: {
+                    workspace: { directory: '/workspace/project' }, executionTarget: { kind: 'session' },
+                    display: { name: 'Nightly release review', description: 'Review the release branch every night' },
+                } } },
+        });
+        listAutomationDefinitionsMock.mockResolvedValue({ automations: [privateSummary], nextCursor: null });
+        // The real socket observation owner; only HTTP is the boundary.
+        const observation = createSocketAccountEncryptionObservation({
+            credentials, serverId: requestContext.serverId, endpointUrl: 'https://automations-sync.example.test',
+            runtimeOrigin: 'https://automations-sync.example.test', homeCarrierEndpointId: null,
+            request: requestContext.request, isCurrent: () => true,
+        });
+        const held = { ...requestContext, request: bindAccountEncryptionObservation(requestContext.request, observation.binding) };
+        const currentnessReads = () => network.httpRequests
+            .filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness').length;
+        try {
+            observation.connected();
+            const applyAutomations = vi.fn<ApplyAutomations>((...args) => storage.getState().applyAutomations(...args));
+            for (let sync = 0; sync < 3; sync += 1) {
+                await fetchAndApplyAutomations({ credentials, requestContext: held, applyAutomations });
+            }
+            expect(applyAutomations).toHaveBeenLastCalledWith([expect.objectContaining({
+                id: 'private-workflow', name: 'Nightly release review',
+            })], null);
+            // One read when the observation connects; three list syncs borrow it.
+            expect(currentnessReads()).toBe(1);
+        } finally {
+            observation.dispose('transport-withdrawal');
+        }
+    });
+
+    it('opens one current Action display carrier for the list without a detail fanout', async () => {
+        const privateSummary = AutomationDefinitionListItemSchema.parse({
+            ...eventSummary, id: 'private-action', name: 'Automation', description: null,
+            targetType: null, existingSessionId: null,
+            executionRecipe: { v: 1, templateVersion: 3, triggerEvidence: null,
+                template: { t: 'plain', v: { v: 1, prompt: '',
+                    actionInput: { kind: 'literal', value: { incident: 'INC-42' } },
+                    display: { name: 'Refresh incident index', description: 'Run the incident action' },
+                } },
+                target: { kind: 'contributedAction', action: { pluginId: 'com.example.incidents', localId: 'refresh' } },
+            },
+        });
+        listAutomationDefinitionsMock.mockResolvedValue({ automations: [privateSummary], nextCursor: null });
+        const applyAutomations = vi.fn<ApplyAutomations>((...args) => storage.getState().applyAutomations(...args));
+
+        await fetchAndApplyAutomations({ credentials, requestContext, applyAutomations });
+
+        expect(applyAutomations).toHaveBeenCalledWith([expect.objectContaining({
+            id: 'private-action', name: 'Refresh incident index',
+            description: 'Run the incident action',
+        })], null);
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname.startsWith('/v3/automations'))
+            .map(({ url }) => new URL(url).pathname)).toEqual(['/v3/automations']);
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(1);
+    });
+
+    it('opens one current observation-only Event display carrier for the list without a detail fanout', async () => {
+        const trigger = eventSummary.triggers[0];
+        if (!trigger || trigger.kind !== 'pluginEvent') throw new Error('Expected plugin Event trigger fixture');
+        const privateSummary = AutomationDefinitionListItemSchema.parse({
+            ...eventSummary, id: 'private-event', name: 'Automation', description: null,
+            targetType: null, existingSessionId: null,
+            observationOnly: { kind: 'observationOnly', templateVersion: 3 },
+            triggers: [{
+                ...trigger,
+                triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                    mode: 'plain',
+                    binding: {
+                        v: 1, automationId: 'private-event', triggerId: trigger.id,
+                        triggerRevision: trigger.revision, triggerKind: 'pluginEvent',
+                        eventRef: trigger.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId),
+                    },
+                    definition: {
+                        v: 1, sourceInstanceId: 'github:repository:1234',
+                        sourceConfig: { repository: 'happier-dev/happier' },
+                        displayLabel: 'happier-dev/happier', filter: null, maximumObservationAgeMs: null,
+                        automationDisplay: { name: 'Repository alerts', description: 'Notify on repository changes' },
+                    },
+                })),
+            }],
+        });
+        listAutomationDefinitionsMock.mockResolvedValue({ automations: [privateSummary], nextCursor: null });
+        const applyAutomations = vi.fn<ApplyAutomations>((...args) => storage.getState().applyAutomations(...args));
+
+        await fetchAndApplyAutomations({ credentials, requestContext, applyAutomations });
+
+        expect(applyAutomations).toHaveBeenCalledWith([expect.objectContaining({
+            id: 'private-event', name: 'Repository alerts', description: 'Notify on repository changes',
+        })], null);
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname.startsWith('/v3/automations'))
+            .map(({ url }) => new URL(url).pathname)).toEqual(['/v3/automations']);
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(1);
+    });
+
     it('refreshes already-loaded run lists through the shared request-concurrency owner', async () => {
         const applyAutomations = vi.fn<ApplyAutomations>((...args) => storage.getState().applyAutomations(...args));
         const refreshAutomationRunsWindow = vi.fn(storage.getState().refreshAutomationRunsWindow);
@@ -204,7 +398,7 @@ describe('fetchAndApplyAutomations', () => {
         await fetchAndApplyAutomations({
             credentials, requestContext,
             applyAutomations,
-            loadedAutomationRunIds,
+            getDemandedAutomationRunIds: () => loadedAutomationRunIds,
             refreshAutomationRunsWindow,
         });
 
@@ -224,7 +418,7 @@ describe('fetchAndApplyAutomations', () => {
         await fetchAndApplyAutomations({
             credentials, requestContext,
             applyAutomations,
-            loadedAutomationRunIds: ['event-1'],
+            getDemandedAutomationRunIds: () => ['event-1'],
             refreshAutomationRunsWindow,
             shouldContinue: () => false,
         });
@@ -317,6 +511,7 @@ describe('fetchAndApplyAutomationRuns', () => {
         });
 
         expect(network.httpRequests).toEqual(expect.arrayContaining([{
+            method: 'GET',
             url: 'https://automations-sync.example.test/v3/automations/event-1/runs?limit=20&cursor=opaque-root-page',
             token: `Bearer ${credentials.token}`,
         }]));

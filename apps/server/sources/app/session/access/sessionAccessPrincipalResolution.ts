@@ -1,15 +1,14 @@
 import type { ResolveSessionAccessPrincipalsResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { projectAccountDisplayProfileV1, ACCOUNT_DISPLAY_PROFILE_SELECT } from "@/app/account/profile/accountDisplayProfile";
-import { buildSessionAccessCollaborationAccountWhere } from "./sessionAccessGrantEligibility";
+import { buildShareEligibleAccountWhere } from "@/app/teams/shareEligibility";
 import { resolveGrantableTeamsForActorInTx } from "@/app/teams/queries";
-import { resolveGrantableTeamGroupsForActorInTx } from "@/app/teams/groups/groupService";
-import {
-    qualifyTeamProjectionReadAuthenticationsInTx,
-    resolveTeamActorContextsInTx,
-} from "@/app/teams/actorContext";
-import type { SessionAccessAuthentication } from "./sessionAccessAuthentication";
+import { resolveGrantableTeamGroupsForActorInTx } from "@/app/teams/groups/grantableGroups";
+import { projectTeamGroupNameForRecipient } from "@/app/teams/groups/privateLabels";
+import { resolveTeamActorContextsInTx } from "@/app/teams/actorContext";
+import { qualifySessionTeamAuthenticationsInTx, type SessionAccessAuthentication } from "./sessionAccessAuthentication";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { projectTeamCreationPolicy } from "@/app/teams/creationPolicy";
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionAccessCandidatesInspectResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { assertSessionAccessManageAccessInTx } from './sessionAccessGrantService';
@@ -61,7 +60,7 @@ export async function resolveSessionAccessPrincipalsInTx(input: Readonly<{
         .map((subject) => subject.accountId);
     // Nine collaboration bindings plus Prisma's unbounded-findMany OFFSET binding.
     const accounts = (await Promise.all(portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 10 }).map(ids => input.tx.account.findMany({
-        where: { AND: [{ id: { in: [...ids] } }, buildSessionAccessCollaborationAccountWhere(input.actorAccountId)] },
+        where: { AND: [{ id: { in: [...ids] } }, buildShareEligibleAccountWhere(input.actorAccountId)] },
         select: ACCOUNT_DISPLAY_PROFILE_SELECT,
     })))).flat();
     const accountsById = new Map(accounts.map((account) => [account.id, account]));
@@ -74,23 +73,32 @@ export async function resolveSessionAccessPrincipalsInTx(input: Readonly<{
         ...(input.creationTeamId ? [input.creationTeamId] : []),
     ])];
     const contexts = await resolveTeamActorContextsInTx(input.tx, { teamIds, actorAccountId: input.actorAccountId });
-    const qualifications = await qualifyTeamProjectionReadAuthenticationsInTx(input.tx, {
-        contexts: [...contexts.values()],
-        ...(input.authentication ? {
-            env: input.authentication.env,
-            authenticationEvidence: input.authentication.authenticationEvidence,
-            authenticationAuthority: input.authentication.authority,
-        } : {}),
+    const memberTeamIds = await resolveGrantableTeamsForActorInTx(input.tx, {
+        actorAccountId: input.actorAccountId, teamIds: [...contexts.keys()], actorContexts: contexts,
     });
-    const qualifiedTeamIds = teamIds.filter(teamId => qualifications.get(teamId)?.ok);
-    const grantableTeamIds = await resolveGrantableTeamsForActorInTx(input.tx, {
-        actorAccountId: input.actorAccountId, teamIds: qualifiedTeamIds, actorContexts: contexts,
+    const memberTeams = [...contexts.values()].filter(context => memberTeamIds.has(context.team.id));
+    // This read previews Session admission. The Team settings exception for
+    // repairing a malformed policy does not qualify a Session attachment.
+    const qualifications = await qualifySessionTeamAuthenticationsInTx(input.tx, {
+        accountId: input.actorAccountId,
+        teams: memberTeams.map(context => context.team),
+        authentication: input.authentication ?? { env: process.env, authority: "present_user", authenticationEvidence: undefined },
     });
+    const grantableTeamIds = new Set([...qualifications].filter(([, qualification]) => qualification.status === "satisfied")
+        .map(([teamId]) => teamId));
     const grantableGroups = await resolveGrantableTeamGroupsForActorInTx(input.tx, {
         actorAccountId: input.actorAccountId,
         groups: groupSubjects.filter(subject => grantableTeamIds.has(subject.teamId)),
         grantableTeamIds,
     });
+    // Grantability remains the membership owner's identity-only answer. Display
+    // bytes are read separately at this output boundary and projected only to
+    // the admitted requester.
+    const grantableGroupLabels = grantableGroups.size === 0 ? [] : await input.tx.teamGroup.findMany({
+        where: { id: { in: [...grantableGroups.keys()] } },
+        select: { id: true, name: true },
+    });
+    const groupLabelsById = new Map(grantableGroupLabels.map((group) => [group.id, group.name]));
     const result: ResolveSessionAccessPrincipalsResponseV1["principals"] = [];
     for (const subject of subjects) {
         if (subject.kind === "account") {
@@ -99,38 +107,50 @@ export async function resolveSessionAccessPrincipalsInTx(input: Readonly<{
             continue;
         }
         const context = contexts.get(subject.teamId);
-        if (!context || !qualifications.get(subject.teamId)?.ok) continue;
+        if (!context || !grantableTeamIds.has(subject.teamId)) continue;
         if (subject.kind === "team") {
-            if (grantableTeamIds.has(subject.teamId)) {
-                result.push({ kind: "team", teamId: context.team.id, name: context.team.name });
-            }
+            result.push({ kind: "team", teamId: context.team.id, name: context.team.name });
             continue;
         }
         const group = grantableGroups.get(subject.groupId);
-        if (group?.teamId === subject.teamId) {
-            result.push({ kind: "group", teamId: group.teamId, groupId: group.groupId, name: group.name, teamName: context.team.name });
+        const serializedName = groupLabelsById.get(subject.groupId);
+        if (group?.teamId === subject.teamId && serializedName !== undefined) {
+            result.push({ kind: "group", teamId: group.teamId, groupId: group.groupId,
+                name: projectTeamGroupNameForRecipient({ serialized: serializedName, recipientAccountId: input.actorAccountId }),
+                teamName: context.team.name });
         }
     }
     let creationDecision: ResolveSessionAccessPrincipalsResponseV1["creationDecision"] = null;
+    let creationRefusal: ResolveSessionAccessPrincipalsResponseV1["creationRefusal"];
     if (input.creationTeamId) {
         const context = contexts.get(input.creationTeamId);
         const qualification = qualifications.get(input.creationTeamId);
-        if (context && qualification?.ok && grantableTeamIds.has(input.creationTeamId)) {
-            const policy = context.team.sessionCreationPolicy;
+        // A member whose current sign-in this Team does not accept is told so: the same
+        // qualification decides the Session write, which refuses with the same code.
+        // Anyone else learns nothing about the Team.
+        if (context && qualification && qualification.status !== "satisfied") {
+            creationRefusal = {
+                v: 1,
+                teamId: context.team.id,
+                teamName: context.team.name,
+                code: qualification.status === "authentication_required"
+                    ? "session_access_authentication_required"
+                    : "session_access_authentication_unavailable",
+                accepted: qualification.status === "authentication_required" ? [...qualification.accepted] : [],
+            };
+        }
+        if (context && qualification?.status === "satisfied") {
             creationDecision = {
                 v: 1,
                 teamId: context.team.id,
                 teamName: context.team.name,
-                requiredByPolicy: policy === "team_required",
-                defaultGrant: policy === "private_default" ? null : {
-                    accessLevel: "edit",
-                    canApprovePermissions: false,
-                },
+                ...projectTeamCreationPolicy(context.team.sessionCreationPolicy),
                 externalSharingPolicy: context.team.externalSharingPolicy,
             };
         }
     }
-    return { v: 1, principals: result, ...(input.creationTeamId !== undefined ? { creationDecision } : {}) };
+    return { v: 1, principals: result, ...(input.creationTeamId !== undefined ? { creationDecision } : {}),
+        ...(creationRefusal ? { creationRefusal } : {}) };
 }
 
 function principalKey(subject: PrincipalRefV1): string {

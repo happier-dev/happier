@@ -1,0 +1,388 @@
+import { useEffect, useRef, useState } from 'react';
+import { DISCORD_INVITE_URL } from '../../data/community';
+
+/*
+ * The one "Join 0.3 Alpha" dialog. Every entry point opens it through R11Nav (the header CTA, the phone sheet and any
+ * [data-open-waitlist] button). Two independent ways in, neither required:
+ *   - email: POST /api/alpha/email on this origin; the Worker adds the address to Kit, and Kit sends the confirmation.
+ *   - Discord: /api/alpha/discord starts Discord's consent; the Worker's callback adds the alpha role and sends the
+ *     person back to /?alpha=discord-<result>#alpha, which R11Nav reads once on load.
+ * The page itself talks only to happier.dev; nothing is kept in the browser.
+ */
+
+const EMAIL_ROUTE = '/api/alpha/email';
+export const ALPHA_DISCORD_ROUTE = '/api/alpha/discord';
+
+// The Worker's typed email refusals (worker/alpha.ts), plus `offline` when the request never reached it.
+type EmailError = 'invalid_email' | 'rate_limited' | 'unavailable' | 'offline';
+const EMAIL_ERROR_COPY: Record<EmailError, string> = {
+  invalid_email: 'Enter a valid email address.',
+  rate_limited: 'Too many tries from your network. Try again in a minute.',
+  unavailable:
+    'Email sign-up isn’t working right now. Try again later, or join with Discord.',
+  offline: 'Couldn’t reach happier.dev. Check your connection and try again.',
+};
+
+// The Worker's Discord callback results (worker/alpha.ts). Anything else it might send reads as `unavailable`.
+type DiscordError = 'access_denied' | 'invalid_state' | 'unavailable';
+export type DiscordReturn = 'joined' | DiscordError;
+const DISCORD_ERROR_COPY: Record<DiscordError, string> = {
+  access_denied: 'Discord sign-in was cancelled, so nothing changed.',
+  invalid_state: 'That Discord sign-in expired. Start it again from here.',
+  unavailable:
+    'Joining through Discord isn’t working right now. Try again later, or join by email.',
+};
+
+type EmailState =
+  | { kind: 'idle' }
+  | { kind: 'sending' }
+  | { kind: 'sent'; email: string }
+  | { kind: 'error'; error: EmailError };
+
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+async function postAlphaEmail(
+  email: string,
+  website: string,
+): Promise<EmailState> {
+  let response: Response;
+  try {
+    response = await fetch(EMAIL_ROUTE, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, website }),
+    });
+  } catch {
+    return { kind: 'error', error: 'offline' };
+  }
+  const body = (await response.json().catch(() => null)) as {
+    state?: unknown;
+    error?: unknown;
+  } | null;
+  if (response.ok && body?.state === 'confirm_sent')
+    return { kind: 'sent', email };
+  const error = body?.error;
+  if (error === 'invalid_email' || error === 'rate_limited')
+    return { kind: 'error', error };
+  return { kind: 'error', error: 'unavailable' };
+}
+
+/**
+ * Reads the Discord callback's result from the address bar once, then removes it (and the #alpha it lands on) so a
+ * reload or a shared link never replays it. Returns null when the page was not opened by the callback.
+ */
+export function takeDiscordReturn(): DiscordReturn | null {
+  const url = new URL(window.location.href);
+  const raw = url.searchParams.get('alpha');
+  if (!raw?.startsWith('discord-')) return null;
+  url.searchParams.delete('alpha');
+  if (url.hash === '#alpha') url.hash = '';
+  window.history.replaceState(
+    window.history.state,
+    '',
+    `${url.pathname}${url.search}${url.hash}`,
+  );
+  const result = raw.slice('discord-'.length);
+  return result === 'joined' ||
+    result === 'access_denied' ||
+    result === 'invalid_state'
+    ? result
+    : 'unavailable';
+}
+
+// Discord's mark (simple-icons, CC0), in the text colour.
+const DISCORD_SVG = (
+  <svg
+    className="wl-discord__mark"
+    viewBox="0 0 24 24"
+    width="18"
+    height="18"
+    aria-hidden="true"
+  >
+    <path
+      fill="currentColor"
+      d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"
+    />
+  </svg>
+);
+
+const CLOSE_SVG = (
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    aria-hidden="true"
+  >
+    <path d="M6 6l12 12M18 6 6 18" />
+  </svg>
+);
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]):not([tabindex="-1"])';
+
+export type R11AlphaDialogProps = {
+  discord: DiscordReturn | null;
+  downloadLink: { href: string; hrefLang?: string };
+  onClose: () => void;
+};
+
+export function R11AlphaDialog({
+  discord,
+  downloadLink,
+  onClose,
+}: R11AlphaDialogProps) {
+  const [email, setEmail] = useState('');
+  const [emailState, setEmailState] = useState<EmailState>({ kind: 'idle' });
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const honeypotRef = useRef<HTMLInputElement>(null);
+
+  const sent = emailState.kind === 'sent' ? emailState.email : null;
+  const joined = discord === 'joined';
+  const discordError = discord && discord !== 'joined' ? discord : null;
+  const emailError = emailState.kind === 'error' ? emailState.error : null;
+  const sending = emailState.kind === 'sending';
+
+  // Focus moves into the dialog on open, stays inside while it is open, and returns to the trigger on close.
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    dialog
+      ?.querySelector<HTMLElement>(
+        joined
+          ? '.wl-primary'
+          : discordError
+            ? '.wl-discord'
+            : 'input[type="email"]',
+      )
+      ?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !dialog) return;
+      const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (
+        e.shiftKey &&
+        (document.activeElement === first ||
+          !dialog.contains(document.activeElement))
+      ) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      opener?.focus?.();
+    };
+    // Runs once per opening; the initial target depends only on how the dialog was opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (sending) return;
+    const trimmed = email.trim();
+    if (!EMAIL_SHAPE.test(trimmed)) {
+      setEmailState({ kind: 'error', error: 'invalid_email' });
+      return;
+    }
+    setEmailState({ kind: 'sending' });
+    const next = await postAlphaEmail(
+      trimmed,
+      honeypotRef.current?.value ?? '',
+    );
+    setEmailState(next);
+    if (next.kind === 'sent') headingRef.current?.focus();
+  };
+
+  const heading = joined
+    ? 'You’re in.'
+    : sent
+      ? 'Check your inbox.'
+      : 'Be first to try 0.3.';
+  const confirmLine = sent ? (
+    <>
+      Open the link we sent to <b>{sent}</b> to confirm your email.
+    </>
+  ) : null;
+  const sub = joined ? (
+    <>
+      You have the 0.3 Alpha role on the Happier Discord.
+      {confirmLine ? <> {confirmLine}</> : null}
+    </>
+  ) : sent ? (
+    confirmLine
+  ) : (
+    'Get an email when the alpha opens, or join our Discord with the 0.3 Alpha role.'
+  );
+
+  const emailForm = sent ? null : (
+    <form className="wl-form" onSubmit={submit} noValidate aria-busy={sending}>
+      <label className="sr" htmlFor="wl-email">
+        Email address
+      </label>
+      <input
+        id="wl-email"
+        name="email"
+        type="email"
+        autoComplete="email"
+        placeholder="you@company.dev"
+        value={email}
+        readOnly={sending}
+        aria-invalid={emailError === 'invalid_email' || undefined}
+        aria-describedby={emailError ? 'wl-email-err' : undefined}
+        onChange={(e) => {
+          setEmail(e.target.value);
+          if (emailError) setEmailState({ kind: 'idle' });
+        }}
+        required
+      />
+      {/* Honeypot: people never see or reach it; form-filling bots do, and the Worker then does nothing. */}
+      <div className="wl-hp" aria-hidden="true">
+        <label htmlFor="wl-website">Website</label>
+        <input
+          id="wl-website"
+          ref={honeypotRef}
+          name="website"
+          type="text"
+          tabIndex={-1}
+          autoComplete="off"
+          defaultValue=""
+        />
+      </div>
+      <button type="submit" className="btn btn--solid" disabled={sending}>
+        {/* Both labels share one cell so the button keeps its width while sending. */}
+                <span className="wl-swap">
+                    <span aria-hidden={sending}>Join by email</span>
+                    <span aria-hidden={!sending}>Sending…</span>
+                </span>
+      </button>
+      {emailError ? (
+        <p className="wl-err" id="wl-email-err" role="alert">
+          {EMAIL_ERROR_COPY[emailError]}
+        </p>
+      ) : null}
+    </form>
+  );
+
+  const discordJoin = joined ? null : (
+    <div className="wl-path">
+      {discordError ? (
+        <p className="wl-err" role="alert">
+          {DISCORD_ERROR_COPY[discordError]}
+        </p>
+      ) : null}
+      <a className="btn btn--ghost wl-discord" href={ALPHA_DISCORD_ROUTE}>
+        {DISCORD_SVG}
+        {discordError ? 'Try Discord again' : 'Join with Discord'}
+      </a>
+    </div>
+  );
+
+  return (
+    <div
+      className="wl-backdrop is-open"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className="wl-dialog glass glass--strong"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="wl-title"
+        aria-describedby="wl-sub"
+      >
+        <div className="wl-top">
+          <span className="alpha-pill">
+            <i aria-hidden="true" />
+            Happier 0.3 Alpha
+          </span>
+          <button
+            type="button"
+            className="wl-close"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            {CLOSE_SVG}
+          </button>
+        </div>
+
+        <div aria-live="polite">
+          <h2 id="wl-title" ref={headingRef} tabIndex={-1}>
+            {heading}
+          </h2>
+          <p className="wl-sub" id="wl-sub">
+            {sub}
+          </p>
+        </div>
+
+        {joined ? (
+          <>
+            <div className="wl-acts">
+              <a
+                className="btn btn--solid wl-primary"
+                href={DISCORD_INVITE_URL}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {DISCORD_SVG}
+                Open Discord
+              </a>
+            </div>
+            {emailForm ? (
+              <>
+                <p className="wl-or">
+                  <span>Also by email</span>
+                </p>
+                {emailForm}
+              </>
+            ) : null}
+          </>
+        ) : sent ? (
+          <div className="wl-acts">{discordJoin}</div>
+        ) : (
+          <>
+            {emailForm}
+            <p className="wl-or">
+              <span>or</span>
+            </p>
+            {discordJoin}
+          </>
+        )}
+
+        <p className="wl-foot">
+          {sent ? (
+            <button
+              type="button"
+              className="wl-reset"
+              onClick={() => {
+                setEmailState({ kind: 'idle' });
+                window.requestAnimationFrame(() =>
+                  dialogRef.current
+                    ?.querySelector<HTMLInputElement>('#wl-email')
+                    ?.focus(),
+                );
+              }}
+            >
+              Use a different email
+            </button>
+          ) : null}
+          <span>
+            Want Happier now? <a {...downloadLink}>Use 0.2 today</a>
+          </span>
+        </p>
+      </div>
+    </div>
+  );
+}

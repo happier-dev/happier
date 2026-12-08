@@ -113,6 +113,27 @@ describe('WidgetGlanceRow', () => {
     row.unmount();
   });
 
+  it('continues the label as one wrapping sentence when the tag says more about it', () => {
+    const row = mount(<WidgetGlanceRow testID="row" title="5 files not committed" tag="3 included" tagSentence />);
+    const texts = [...row.container.querySelectorAll('[data-testid="row"] [dir="auto"]')] as HTMLElement[];
+    const line = texts.find(text => text.textContent?.includes('5 files not committed')) as HTMLElement;
+    expect(line.textContent).toBe('5 files not committed · 3 included');
+    // Room or not, the label is never cut short by its tag: the line wraps instead of clamping to one.
+    expect(getComputedStyle(line).whiteSpace).not.toBe('nowrap');
+    row.unmount();
+  });
+
+  it('wraps a state row\'s title and fact instead of cutting them short, as the state lines beside it do', () => {
+    const row = mount(<WidgetGlanceRow testID="row" variant="state" title="No Environments in this Project"
+      fact="Add one to deploy and run checks here" />);
+    const texts = [...row.container.querySelectorAll('[data-testid="row"] [dir="auto"]')] as HTMLElement[];
+    for (const sentence of ['No Environments in this Project', 'Add one to deploy and run checks here']) {
+      const line = texts.find(text => text.textContent === sentence) as HTMLElement;
+      expect(getComputedStyle(line).whiteSpace).not.toBe('nowrap');
+    }
+    row.unmount();
+  });
+
   it('stays a static row without a press, and speaks only when the fact needs the person', () => {
     const row = mount(
       <WidgetGlanceRow

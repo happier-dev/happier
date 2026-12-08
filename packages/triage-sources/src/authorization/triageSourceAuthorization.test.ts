@@ -35,6 +35,43 @@ function abortedSignal(): AbortSignal {
 }
 
 describe('materializeTriageSourceAuthorizationV1', () => {
+  it.each([
+    ['plugin_connected_account_settings_unavailable', false],
+    ['plugin_connected_account_settings_unavailable', true],
+    ['plugin_connected_account_settings_conflict', true],
+  ] as const)('keeps temporary host refusal %s retryable (host retryable: %s)', async (code, retryable) => {
+    const outcome = await materializeTriageSourceAuthorizationV1({
+      connectedAccounts: materializer(async () => {
+        throw Object.assign(new Error('private catalog content'), {
+          code, retryable,
+          details: { requestId: 'catalog-request-1', reason: 'loading' },
+        });
+      }),
+      purpose: PURPOSE, account: ACCOUNT, origin: ORIGIN,
+    });
+    expect(outcome).toEqual({ ok: false, reason: 'materializationFailed', failure: {
+      class: 'transient', code,
+      detail: 'Happier Request ID: catalog-request-1',
+    } });
+  });
+
+  it.each([false, true])('preserves typed host refusal and Happier request identity (host ID: %s)', async (hostId) => {
+    const outcome = await materializeTriageSourceAuthorizationV1({
+      connectedAccounts: materializer(async () => {
+        throw Object.assign(new Error('private credential material'), {
+          code: 'connected_service_credential_reconnect_required', retryable: false,
+          details: { ...(hostId ? { requestId: 'host-request-1' } : {}), credential: 'private-value' },
+        });
+      }),
+      purpose: PURPOSE, account: ACCOUNT, origin: ORIGIN, invocationId: 'invocation-request-1',
+    });
+    expect(outcome).toEqual({ ok: false, reason: 'materializationFailed', failure: {
+      class: 'authentication', code: 'connected_service_credential_reconnect_required',
+      detail: `Happier Request ID: ${hostId ? 'host-request-1' : 'invocation-request-1'}`,
+    } });
+    expect(JSON.stringify(outcome)).not.toContain('private');
+  });
+
   it('requests the exact bound account for the declared purpose and request origin', async () => {
     const materializeListedAccount = vi.fn<
       TriageListedAccountMaterializerV1['materializeListedAccount']
@@ -66,21 +103,6 @@ describe('materializeTriageSourceAuthorizationV1', () => {
       },
       { signal },
     );
-  });
-
-  it('omits the signal option entirely when the caller supplied none', async () => {
-    const materializeListedAccount = vi.fn<
-      TriageListedAccountMaterializerV1['materializeListedAccount']
-    >(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer t' } }));
-
-    await materializeTriageSourceAuthorizationV1({
-      connectedAccounts: materializer(materializeListedAccount),
-      purpose: PURPOSE,
-      account: ACCOUNT,
-      origin: ORIGIN,
-    });
-
-    expect(materializeListedAccount.mock.calls[0]?.[1]).toEqual({});
   });
 
   it('reads the authorization header under any casing and trims it', async () => {

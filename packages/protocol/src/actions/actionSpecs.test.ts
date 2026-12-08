@@ -1,4 +1,6 @@
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from './actionIds.js';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { SessionSpawnNewInputV2Schema as preObservationSpawnInput } from '../sessions/creation/testFixtures/sessionSpawnInputBeforeCommitObservation.js';
 import { z } from 'zod/mini';
 
 import * as protocol from '../index.js';
@@ -14,19 +16,23 @@ import {
   ExecutionRunTurnStreamReadResponseSchema,
   ExecutionRunTurnStreamStartResponseSchema,
 } from '../execution/runs/index.js';
-import { actionSpecToActionDefinitionV1, listActionSpecsForCatalogSurface, serializeActionSpec } from './actionCatalog.js';
+import { actionSpecToActionDefinitionV1, getActionDefinitionForCatalogSurface, listActionSpecsForCatalogSurface, resolveActionCatalogSurfaceProjection, searchSerializedActionSpecsForSurface, serializeActionSpec } from './actionCatalog.js';
+import { decodeVoiceAssistantActions } from '../voice/actions.js';
+import { PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 } from './specs/pluginSessionHooks.js';
 import { listVoiceToolActionSpecs } from './actionSpecs.js';
 import { resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import { ActionInputHintsSchema, ActionSpecSchema, PUBLIC_ACTION_IDS, PUBLIC_ACTION_INPUT_SCHEMAS, PUBLIC_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SIGNED_ROOT_ACTION_IDS, SignedRootActionIdSchema, SESSION_TRANSCRIPT_GET_MAX_LIMIT, ActionSurfaceSchema, PLUGIN_ACTION_INPUT_SCHEMAS, PLUGIN_ACTION_OUTPUT_SCHEMAS, PLUGIN_INVOCABLE_ACTION_IDS, PluginInvocableActionIdSchema, SessionTranscriptGetExternalShareableInputV1Schema, getActionContextualDefaults, getActionSpec, isActionSpecSurfacedOn, isHumanSecretApiExcludedActionId, isInternalActionId, isPluginProvenanceOnlyActionId, isPluginSurfaceExcludedActionId, isVoicePromptHotPathSpec, isVoiceSdkSafeActionSpec, listActionSpecs, listActionSpecsForSurface, listVoicePromptHotPathSpecs, projectSessionSpawnNewApiRequest, resolveRuntimeActionHostEffectClass } from './actionSpecs.js';
 import { HOME_GOVERNANCE_ACTION_IDS_V1 } from '../home/governance/actionsV1.js';
 import { TEAM_ACTION_IDS_V1 } from '../teams/actionsV1.js';
+import { TEAM_SETUP_RUN_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import { SHARED_SAVED_SECRET_ACTION_IDS_V1 } from '../account/settings/savedSecretResourceActionsV1.js';
+import { isSharedSavedSecretClientReadActionIdV1 } from '../account/settings/savedSecretResourceActionIdsV1.js';
 import { MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1 } from '../identity/providers.js';
 import { WORKFLOW_ACTION_IDS_V1 } from '../workflows/actionsV1.js';
 import { ROLE_ACTION_IDS_V1 } from '../prompts/roles/roleActionIdsV1.js';
 import { MEMORY_DOCUMENT_ACTION_IDS_V1 } from '../prompts/library/memoryActionsV1.js';
 import { MANAGED_GITHUB_APP_ACTION_IDS_V1 } from '../identity/githubApps.js';
-import { resolveRuntimeActionSurfaces } from './surfaces.js';
+import { isRuntimeActionExecutorReal, resolveRuntimeActionSurfaces } from './surfaces.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { resolveMachineRpcGovernance } from '../machines/peer/mediation/rpc/governanceV1.js';
@@ -39,9 +45,34 @@ import {
   ACTION_IDS,
   PLUGIN_DEV_LOOP_ACTION_IDS_V1,
   RuntimeActionIdV1Schema,
+  isRuntimeActionIdV1,
   type ActionId,
   type RuntimeActionIdV1,
 } from './actionIds.js';
+
+it('routes a cold prepared preview Create through its canonical Machine approval owner', () => {
+  const spec = getActionSpec('deployments.environments.create');
+  const input = spec.inputSchema.parse({ serverId: 'home', projectSourceId: 'source', requestKey: 'preview-head-a',
+    protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers', controllerMachineId: 'controller',
+    buildMachineId: 'builder', contentArtifactId: 'exact-head-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+    preview: { templateEnvironmentId: 'template', expectedTemplateRevision: 1, runtimeTargetLinkId: 'template-runtime', pullRequestId: '17' },
+    firstTargetLink: { contentArtifactId: 'runtime-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+      machines: [{ machineId: 'runtime', installationId: 'installation-runtime' }] } });
+  expect(resolveActionExecutionPlacementForInput(spec, input, undefined, 'ui')).toBe('machine');
+});
+
+it.each([
+  { actionId: 'machines.list' as const, input: { limit: 201 } },
+  { actionId: 'servers.list' as const, input: { limit: 201 } },
+  { actionId: 'paths.list_recent' as const, input: { limit: 201 } },
+  { actionId: 'agents.backends.list' as const, input: { limit: 201 } },
+  { actionId: 'agents.models.list' as const, input: { agentId: 'claude', limit: 201 } },
+])('admits a deliberate 201-row discovery projection through $actionId', ({ actionId, input }) => {
+  const schema = getActionSpec(actionId).inputSchema;
+  expect(schema.safeParse(input).success).toBe(true);
+  expect(schema.safeParse({ ...input, limit: 0 }).success).toBe(false);
+  expect(schema.safeParse({ ...input, limit: 1.5 }).success).toBe(false);
+});
 
 it('classifies Machine RPC reads from Action effects and exact internal read facts, not route or safe labels', async () => {
   const owner = await import('./actionSpecs.js');
@@ -70,6 +101,34 @@ it('classifies Machine RPC reads from Action effects and exact internal read fac
   }
   expect(resolveMachineRpcGovernance(RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT).rpcClassification).toBe('internal_only');
   expect(resolveMachineRpcGovernance(RPC_METHODS.DAEMON_SESSION_GOAL_GET).rpcClassification).toBe('advisory_unclassified');
+});
+
+it.each([
+  ['session.continue_with_replay', 'write'],
+  ['session.rollback', 'danger'],
+  ['session.checkpoint_code_rollback', 'danger'],
+  ['session.checkpoint', 'write'],
+  ['session.restore', 'danger'],
+  ['session.handoff.prepare_target', 'write'],
+  ['session.handoff.prepare_target.resume', 'write'],
+  ['session.handoff.commit', 'write'],
+  ['session.handoff.abort', 'write'],
+  ['session.title.set', 'write'],
+  ['session.permission_mode.set', 'write'],
+  ['session.model.set', 'write'],
+  ['session.archive', 'write'],
+  ['session.unarchive', 'write'],
+  ['session.goal.set', 'write'],
+  ['session.goal.clear', 'write'],
+  ['session.usageLimit.waitResume.enable', 'write'],
+  ['session.usageLimit.waitResume.cancel', 'write'],
+  ['session.usageLimit.checkNow', 'write'],
+  ['session.usageLimit.consumeResetCredit', 'external'],
+  ['agents.acp.backends.upsert', 'write'],
+  ['agents.acp.backends.delete', 'write'],
+  ['scm.diffSummary.commitPlan.recover', 'write'],
+] as const)('publishes the effect of %s in Action discovery', (actionId, effect) => {
+  expect(serializeActionSpec(getActionSpec(actionId))).toMatchObject({ id: actionId, sideEffectClass: effect });
 });
 
 it('publishes receiver mute and autonomous exchange controls to the Voice catalog', () => {
@@ -159,13 +218,13 @@ describe('Profile entity operation parity', () => {
 });
 
 describe('Composer state mutation Actions', () => {
-  it('shares the reversible config-option mutation through its answering client', () => {
-    expect(getActionSpec('session.config_option.set')).toMatchObject({
+  it('shares the reversible config-option mutation through its Session owner', () => {
+    expect(getActionSpec(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1)).toMatchObject({
       sideEffectClass: 'write',
       safety: 'safe',
-      executionPlacement: 'client',
+      executionPlacement: 'session',
       placements: [],
-      surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: false, rpc: false },
+      surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     });
   });
   it('uses one Session capability Action on the UI and automation surfaces', () => {
@@ -181,9 +240,10 @@ describe('Composer state mutation Actions', () => {
     expect(getActionSpec('session.connected_services_auth.set')).toMatchObject({
       sideEffectClass: 'write',
       safety: 'danger',
-      executionPlacement: 'client',
+      // e7e3e2cdcfb2 routes both picker and Agent choices through the Session owner.
+      executionPlacement: 'session',
       placements: [],
-      surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: false, rpc: false },
+      surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     });
   });
 });
@@ -302,11 +362,6 @@ const RUNTIME_ACTION_IDS = [
   'browser.context.captureConsoleSummary',
   'browser.context.annotation.start',
   'browser.context.annotation.cancel',
-  'browser.context.annotation.captureRegion',
-  'browser.context.annotation.captureElement',
-  'browser.context.annotation.attachComment',
-  'browser.context.annotation.attachStroke',
-  'browser.context.annotation.attachStyleIntent',
   'browser.context.annotation.attachDraft',
   'browser.context.attachToComposer',
   'browser.context.attachToAgentTurn',
@@ -385,6 +440,7 @@ const RUNTIME_ACTION_IDS = [
 ] as const;
 
 const TEAM_NON_REFRESHABLE_DANGER_ACTION_ID_SET = new Set<ActionId>([
+  TEAM_SETUP_RUN_ACTION_ID_V1,
   // Preparation returns partial outcomes from the answering app's captured encryption owner.
   'teams.members.history.prepare',
   'teams.credentials.test',
@@ -404,6 +460,8 @@ const TEAM_DEFERRED_APPROVAL_REPLAY_SAFE_ACTION_ID_SET = new Set(
 );
 const WORKFLOW_READ_ACTION_ID_SET = new Set([
   'workflow.validate',
+  'workflow.subjects.list',
+  'workflow.activity.list',
   'workflow.definition.list',
   'workflow.definition.get',
   'workflow.definition.import',
@@ -416,7 +474,6 @@ const WORKFLOW_READ_ACTION_ID_SET = new Set([
   'workflow.run.invocations.list',
   'workflow.run.invocations.get',
   'workflow.trigger.list',
-  'session.trigger.list',
 ] as const);
 
 const HOME_PUBLIC_PROFILE_DEFERRED_ACTION_IDS = [
@@ -453,13 +510,11 @@ const RESULT_REQUIRED_BLOCKING_ACTION_IDS = [
   'account.encryption.automationTemplates.recover',
   'account.encryption.historicalKey.forget',
   'account.security.get',
-  'account.security.terminalPresentUser.set',
   'account.password.enroll',
   'account.password.change',
   'account.password.remove',
   'account.email.change.request',
   'account.apiTokens.create',
-  'account.apiTokens.list',
   'account.apiTokens.update',
   'account.apiTokens.revoke',
   'account.apiTokens.revokeAll',
@@ -578,10 +633,13 @@ const RESULT_REQUIRED_DEFERRED_ACTION_IDS = [
   'session.rollback',
   'session.checkpoint_code_rollback',
   'workspace.sync.relationship.create',
-  ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter((id) => id !== 'secrets.shared.list'),
+  ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter((id) => id !== 'secrets.shared.list' && id !== 'secrets.shared.reveal'
+    && !isSharedSavedSecretClientReadActionIdV1(id)),
 ];
 
 const RESULT_NONE_DEFERRED_ACTION_IDS = [
+  // Read-only token inventory with a strict summary output (3102423a692).
+  'account.apiTokens.list',
   // Session-access reads, now that their declared family is projected into the
   // canonical id list. Their classification is the Session-access owner's.
   'session.access.grants.list',
@@ -650,6 +708,9 @@ const RESULT_NONE_DEFERRED_ACTION_IDS = [
 ] as const;
 
 const RESULT_OPTIONAL_DEFERRED_ACTION_IDS = [
+  // P42-5 Reveal returns a value-free display outcome; an Agent/MCP request is
+  // an ordinary default Ask whose Allow displays only in the approving app.
+  'secrets.shared.reveal',
   'ui.pet.choose',
   'prompt_registry.install',
   'plugins.permissions.grants.revoke',
@@ -718,7 +779,7 @@ const RESULT_OPTIONAL_DEFERRED_ACTION_IDS = [
   'session.permission.respond',
   'session.user_action.answer',
   'session.mode.set',
-  'session.config_option.set',
+  SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
   'session.connected_services_auth.set',
   'session.target.primary.set',
   'session.target.tracked.set',
@@ -774,6 +835,23 @@ function resolveExpectedApprovalFlow(approval: { flow?: 'blocking' | 'deferred';
 }
 
 describe('Action Spec Registry', () => {
+  it('declares origin daemon admission without broadening neighboring Machine Actions or public discovery', () => {
+    for (const actionId of [...PLUGIN_DEV_LOOP_ACTION_IDS_V1, 'machines.services.logs.read', 'machines.services.adopt'] as const) {
+      expect(getActionSpec(actionId).originalExecution?.daemonIngressSurfaces, actionId).toEqual(['cli', 'ui']);
+    }
+    expect(getActionSpec('machines.services.exec').originalExecution?.daemonIngressSurfaces).toEqual(['ui']);
+    expect(getActionSpec('localServices.actions.restartManaged').originalExecution?.daemonIngressSurfaces).toEqual(['ui']);
+    expect(getActionSpec('machines.reboot').originalExecution?.daemonIngressSurfaces).toEqual(['ui']);
+    const terminal = getActionSpec('machines.terminal.list');
+    expect(terminal.originalExecution?.daemonIngressSurfaces).toEqual(['cli']);
+    const neighbor = getActionSpec('machines.storage.summary.get');
+    expect(neighbor.executionPlacement).toBe('machine');
+    expect(neighbor.originalExecution?.daemonIngressSurfaces).toBeUndefined();
+    expect(serializeActionSpec(terminal)).not.toHaveProperty('originalExecution');
+    expect(serializeActionSpec(terminal)).not.toHaveProperty('invocationServerIdForInput');
+    expect(actionSpecToActionDefinitionV1(terminal)).not.toHaveProperty('invocationServerIdForInput');
+  });
+
   it('keeps the receipt-bearing workspace conflict RPC private to the daemon Action adapter', () => {
     const spec = getActionSpec('workspace.sync.conflict.resolve');
     expect(spec.surfaces.rpc).toBe(false);
@@ -784,6 +862,7 @@ describe('Action Spec Registry', () => {
     const expectations = [
       ['plugins.scaffold', 'danger'],
       ['plugins.install', 'danger'],
+      ['plugins.git.preview', 'safe'],
       ['plugins.uninstall', 'danger'],
       ['plugins.enable', 'danger'],
       ['plugins.disable', 'danger'],
@@ -796,11 +875,16 @@ describe('Action Spec Registry', () => {
       ['plugins.dev.typecheck', 'danger'],
       ['plugins.dev.build', 'danger'],
       ['plugins.dev.test', 'danger'],
+      ['plugins.dev.publication.inspect', 'safe'],
+      ['plugins.dev.publication.prepare', 'safe'],
+      ['plugins.dev.publish', 'danger'],
+      ['plugins.dev.publication.status', 'safe'],
       ['plugins.doctor', 'danger'],
       ['plugins.pack', 'danger'],
       ['plugins.reload', 'danger'],
       ['plugins.list', 'safe'],
       ['plugins.change.status', 'safe'],
+      ['plugins.logs.read', 'safe'],
     ] as const;
 
     for (const [actionId, safety] of expectations) {
@@ -933,7 +1017,11 @@ describe('Action Spec Registry', () => {
     expect(install.approvalPolicy).toMatchObject({ uiConfirmation: 'policy' });
     for (const surface of ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const) {
       const context = { surface, authority: surface === 'ui' || surface === 'cli' ? 'present_user' as const : 'account_automation' as const };
-      expect(resolveActionApprovalRouting({ actionId: install.id, spec: install, context }).required).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId: install.id, spec: install, context }).required).toBe(surface !== 'ui');
+      if (surface === 'ui') {
+        expect(resolveActionApprovalRouting({ actionId: install.id, spec: install, context }))
+          .toMatchObject({ required: false, uiConfirmationRequired: true });
+      }
       expect(resolveActionApprovalRouting({ actionId: install.id, spec: install, context,
         settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [install.id]: [surface] } }),
       }).required).toBe(false);
@@ -1146,38 +1234,12 @@ describe('Action Spec Registry', () => {
       ...base,
       pluginCallerPolicy: { kind: 'exact_plugin', pluginId: 'happier.channels' },
     }).success).toBe(false);
+    // No policy names a plugin identity: the retired reload allowlist shape is refused.
     expect(ActionSpecSchema.safeParse({
       ...base,
       pluginCallerPolicy: {
         kind: 'self_or_inspector_admin',
         targetPluginIdField: 'pluginId',
-        administrativeCallers: [{ pluginId: 'happier.inspector', contributionLocalId: 'inspector-app' }],
-      },
-    }).success).toBe(true);
-    // The administrative surface is exact: a bare plugin id with no contribution
-    // surface, and an empty administrator list, are both refused.
-    expect(ActionSpecSchema.safeParse({
-      ...base,
-      pluginCallerPolicy: {
-        kind: 'self_or_inspector_admin',
-        targetPluginIdField: 'pluginId',
-        administrativeCallers: [{ pluginId: 'happier.inspector' }],
-      },
-    }).success).toBe(false);
-    expect(ActionSpecSchema.safeParse({
-      ...base,
-      pluginCallerPolicy: {
-        kind: 'self_or_inspector_admin',
-        targetPluginIdField: 'pluginId',
-        administrativeCallers: [],
-      },
-    }).success).toBe(false);
-    // Only the canonical target field may be named.
-    expect(ActionSpecSchema.safeParse({
-      ...base,
-      pluginCallerPolicy: {
-        kind: 'self_or_inspector_admin',
-        targetPluginIdField: 'targetPluginId',
         administrativeCallers: [{ pluginId: 'happier.inspector', contributionLocalId: 'inspector-app' }],
       },
     }).success).toBe(false);
@@ -1261,11 +1323,11 @@ describe('Action Spec Registry', () => {
 
   it('exposes user Account mutations as human-decided requests and keeps live secret inputs on their host', () => {
     for (const actionId of ['account.sessions.signOutEverywhere', 'account.apiTokens.create', 'account.apiTokens.update',
-      'account.apiTokens.revoke', 'account.apiTokens.revokeAll', 'account.security.terminalPresentUser.set'] as const) {
+      'account.apiTokens.revoke', 'account.apiTokens.revokeAll'] as const) {
       const spec = getActionSpec(actionId);
       expect(spec.requiredAuthority, actionId).toBe('present_user');
-      expect(spec.surfaces.agent, actionId).toBe(true);
-      expect(spec.surfaces.mcp, actionId).toBe(true);
+      expect(spec.surfaces.agent, actionId).toBe(actionId !== 'account.apiTokens.create');
+      expect(spec.surfaces.mcp, actionId).toBe(actionId !== 'account.apiTokens.create');
       expect(spec.surfaces.plugin, actionId).toBe(true);
       expect(PluginInvocableActionIdSchema.safeParse(actionId).success, actionId).toBe(true);
     }
@@ -1281,14 +1343,13 @@ describe('Action Spec Registry', () => {
       ['account.apiTokens.update', 'account_api_tokens_update'],
       ['account.apiTokens.revoke', 'account_api_tokens_revoke'],
       ['account.apiTokens.revokeAll', 'account_api_tokens_revoke_all'],
-      ['account.security.terminalPresentUser.set', 'account_security_terminal_present_user_set'],
       ['account.apiTokens.list', 'account_api_tokens_list'],
       ['account.security.get', 'account_security_get'],
     ] as const) {
       const spec = getActionSpec(actionId);
       expect(spec.bindings?.mcpToolName, actionId).toBe(toolName);
-      expect(spec.surfaces.agent, actionId).toBe(true);
-      expect(spec.surfaces.mcp, actionId).toBe(true);
+      expect(spec.surfaces.agent, actionId).toBe(actionId !== 'account.apiTokens.create');
+      expect(spec.surfaces.mcp, actionId).toBe(actionId !== 'account.apiTokens.create');
       expect(ActionSpecSchema.safeParse(spec).success, actionId).toBe(true);
     }
   });
@@ -1441,17 +1502,21 @@ describe('Action Spec Registry', () => {
       expect(typeof spec.surfaces.api).toBe('boolean');
       expect(spec.surfaces.api, spec.id).toBe(
         !isInternalActionId(spec.id)
+          && !PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1.some(hook => hook.id === spec.id && hook.sideEffectClass !== 'read')
           && !isPluginProvenanceOnlyActionId(spec.id)
           && !isHumanSecretApiExcludedActionId(spec.id)
-          && !['plugins.settings.secret.bind', 'plugins.settings.secret.unbind', 'plugins.settings.secret.delete',
-            'plugin.webhook.delivery.movePending', 'account.apiTokens.list', 'plugins.install'].includes(spec.id)
+          && (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
+          && !['computer.secret.fill', 'plugins.settings.secret.bind', 'plugins.settings.secret.unbind', 'plugins.settings.secret.delete',
+            'plugin.webhook.delivery.movePending', 'account.apiTokens.list', 'account.signIns.list', 'account.signIns.revoke',
+            'account.signIns.revokeLegacy', 'plugins.install'].includes(spec.id)
           && (spec.requiredAuthority === 'account_automation'
             || ['approval.request.decide', 'session.permission.respond', 'session.user_action.answer'].includes(spec.id)),
       );
       expect(Object.prototype.hasOwnProperty.call(spec.surfaces, 'plugin')).toBe(true);
       expect(typeof spec.surfaces.plugin).toBe('boolean');
       expect(spec.surfaces.plugin, spec.id).toBe(
-        !isPluginSurfaceExcludedActionId(spec.id),
+        (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
+          && !isPluginSurfaceExcludedActionId(spec.id),
       );
       expect(PublicActionIdSchema.safeParse(spec.id).success, spec.id).toBe(spec.surfaces.api);
       expect(PluginInvocableActionIdSchema.safeParse(spec.id).success, spec.id).toBe(spec.surfaces.plugin);
@@ -1548,15 +1613,6 @@ describe('Action Spec Registry', () => {
       expect(spec.surfaces.rpc, spec.id).toBe(true);
       expect(spec.surfaces.api, spec.id).toBe(spec.id !== 'sessions.external.takeover');
     }
-    for (const actionId of [
-      'plugins.sessionHooks.status.get',
-      'plugins.sessionHooks.install',
-      'plugins.sessionHooks.disable',
-      'plugins.sessionHooks.enable',
-      'plugins.sessionHooks.uninstall',
-    ] as const) {
-      expect(getActionSpec(actionId).surfaces.plugin, actionId).toBe(true);
-    }
     expect(getActionSpec('voice_agent.start').surfaces.plugin).toBe(true);
     for (const spec of listActionSpecs()) {
       if (spec.id.startsWith('approval.request.')) {
@@ -1565,6 +1621,14 @@ describe('Action Spec Registry', () => {
     }
     expect(getActionSpec('session.permission.respond').surfaces.plugin).toBe(true);
     expect(getActionSpec('session.user_action.answer').surfaces.plugin).toBe(true);
+  });
+
+  it('keeps Agent hook mutations off PAT while preserving signed and plugin access', () => {
+    for (const { id, sideEffectClass } of PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1) {
+      expect(PublicActionIdSchema.safeParse(id).success, id).toBe(sideEffectClass === 'read');
+      expect(SignedRootActionIdSchema.safeParse(id).success, id).toBe(true);
+      expect(PluginInvocableActionIdSchema.safeParse(id).success, id).toBe(true);
+    }
   });
 
   it('exposes ORC-19 profile publication and Settle to agents with canonical approval metadata', () => {
@@ -1632,7 +1696,7 @@ describe('Action Spec Registry', () => {
       rpc: true,
       agent: true,
       mcp: true,
-      voice: false,
+      voice: true,
       api: true,
       plugin: true,
     });
@@ -1687,7 +1751,7 @@ describe('Action Spec Registry', () => {
       plugin: true,
       ui: false,
       cli: false,
-      rpc: false,
+      rpc: true,
       agent: false,
       mcp: false,
       voice: false,
@@ -1696,7 +1760,7 @@ describe('Action Spec Registry', () => {
       plugin: true,
       ui: false,
       cli: false,
-      rpc: false,
+      rpc: true,
       agent: false,
       mcp: false,
       voice: false,
@@ -1857,24 +1921,15 @@ describe('Action Spec Registry', () => {
     }
   });
 
-  it('classifies every non-safe Plugin Action and reserves plugin-targeted administration for reload', () => {
+  it('classifies every non-safe Plugin Action under the host-stamped caller policy', () => {
     const nonSafePluginActions = listActionSpecsForSurface('plugin').filter(
       (spec) => spec.safety !== 'safe',
     );
 
-    const callerPolicyActions = nonSafePluginActions.filter(
-      (spec) => spec.pluginCallerPolicy?.kind === 'caller',
-    );
-    const pluginTargetedAdministrationActions = nonSafePluginActions.filter(
-      (spec) => spec.pluginCallerPolicy?.kind === 'self_or_inspector_admin',
-    );
-    expect(pluginTargetedAdministrationActions.map((spec) => spec.id)).toEqual(['plugins.reload']);
-    expect(callerPolicyActions).toHaveLength(
-      nonSafePluginActions.length - pluginTargetedAdministrationActions.length,
-    );
+    expect(nonSafePluginActions).not.toHaveLength(0);
     expect(nonSafePluginActions.filter(
-      (spec) => spec.pluginCallerPolicy === undefined,
-    )).toHaveLength(0);
+      (spec) => spec.pluginCallerPolicy?.kind !== 'caller',
+    ).map((spec) => spec.id)).toEqual([]);
   });
 
   it('separates closed public targeted text from trusted plugin input', () => {
@@ -1882,22 +1937,29 @@ describe('Action Spec Registry', () => {
     expect(getActionSpec('session.message.send').inputHints?.fields).toContainEqual(
       expect.objectContaining({ path: 'recipient', widget: 'json' }),
     );
-    // The same `wait` flag serves the main send and a targeted run send, so its
-    // hint must never claim parent-Session idle semantics (Lane 05 L05-A19).
     expect(getActionSpec('session.message.send').inputHints?.fields).toContainEqual(
-      expect.objectContaining({ path: 'wait', title: 'Wait for message completion (optional)' }),
+      expect.objectContaining({ path: 'reply', widget: 'select', options: expect.arrayContaining([
+        expect.objectContaining({ value: 'wait' }),
+      ]) }),
     );
     const publicInput = PUBLIC_ACTION_INPUT_SCHEMAS['session.message.send'];
     expect(publicInput.parse(input)).toEqual(input);
+    const recovery = { ...input, requestedAction: { v: 2, kind: 'recover_execution_run' } };
+    expect(publicInput.parse(recovery)).toEqual(recovery);
+    for (const schema of [publicInput, getActionSpec('session.message.send').inputSchema]) {
+      expect(schema.safeParse({ ...recovery, recipient: undefined }).success).toBe(false);
+      expect(schema.safeParse({ ...recovery, recipient: { kind: 'session' } }).success).toBe(false);
+    }
     const structuredInput = { v: 1, mentions: [{ kind: 'happier.session', ref: 'session:s1', token: '@session' }] };
     expect(publicInput.parse({ ...input, message: '@session Continue', structuredInput }))
       .toEqual({ ...input, message: '@session Continue', structuredInput });
+    // 27141215f5a admits authored metadata through the canonical Send schema.
+    expect(publicInput.parse({ ...input, messageMeta: {} })).toEqual({ ...input, messageMeta: {} });
     for (const extra of [
       { source: { sourceRef: 'private-source' } },
       { attachments: [] },
       { idempotencyKey: 'plugin-owned-identity' },
       { authority: 'present_user' },
-      { messageMeta: {} },
     ]) expect(publicInput.safeParse({ ...input, ...extra }).success).toBe(false);
     expect(publicInput.safeParse({ ...input, recipient: { ...input.recipient, label: 'Display only' } }).success).toBe(false);
     expect(getActionSpec('session.message.send').inputSchema.safeParse({ ...input, unknown: true }).success).toBe(false);
@@ -1938,8 +2000,9 @@ describe('Action Spec Registry', () => {
     }).success).toBe(false);
   });
 
-  it('admits one canonical reply mode while refusing mixed legacy wait intent', () => {
+  it('admits explicit reply modes and refuses the predecessor boolean', () => {
     for (const [schema, input] of [
+      [getActionSpec('session.message.send').inputSchema, { sessionId: 's1', message: 'Which revision?' }],
       [PUBLIC_ACTION_INPUT_SCHEMAS['session.message.send'], { sessionId: 's1', message: 'Which revision?' }],
       [PLUGIN_ACTION_INPUT_SCHEMAS['session.message.send'], { sessionId: 's1', message: 'Which revision?', idempotencyKey: 'ask-one' }],
     ] as const) {
@@ -1949,7 +2012,7 @@ describe('Action Spec Registry', () => {
       }
       expect(schema.safeParse({ ...input, reply: 'eventually' }).success).toBe(false);
       expect(schema.safeParse({ ...input, reply: 'wait', timeoutSeconds: 0 }).success).toBe(false);
-      expect(schema.safeParse({ ...input, wait: true }).success).toBe(true);
+      for (const wait of [false, true]) expect(schema.safeParse({ ...input, wait }).success).toBe(false);
     }
   });
 
@@ -2137,9 +2200,9 @@ describe('Action Spec Registry', () => {
       enabled: true,
     })).toEqual({ sessionId: 'session-1', enabled: true });
 
-    for (const actionId of [
-      'sessions.external.status.get',
-      'sessions.external.backgroundFollow.set',
+    for (const { actionId, acceptsRetryable } of [
+      { actionId: 'sessions.external.status.get', acceptsRetryable: false },
+      { actionId: 'sessions.external.backgroundFollow.set', acceptsRetryable: true },
     ] as const) {
       const spec = getActionSpec(actionId);
       const projectedFailure = await spec.surfaceBindings?.plugin?.projectOutput?.({
@@ -2158,6 +2221,7 @@ describe('Action Spec Registry', () => {
         ok: false,
         errorCode: 'agent_unavailable',
         error: 'agent_unavailable',
+        ...(acceptsRetryable ? { retryable: true } : {}),
       });
       expect(await spec.surfaceBindings?.plugin?.projectOutput?.({
         ok: false,
@@ -2182,7 +2246,7 @@ describe('Action Spec Registry', () => {
         errorCode: 'agent_unavailable',
         error: 'agent_unavailable',
         retryable: true,
-      }).success, actionId).toBe(false);
+      }).success, actionId).toBe(acceptsRetryable);
       expect(spec.outputSchema?.safeParse({
         ok: false,
         errorCode: 'agent_unavailable',
@@ -3095,8 +3159,8 @@ describe('Action Spec Registry', () => {
         ...resolveRuntimeActionSurfaces(id as RuntimeActionIdV1),
         // The family now declares actual native-control ingress separately
         // from the generic runtime UI/Agent backing default.
-        ...(serviceFrontDoor ? { rpc: !answeringClient, cli: !answeringClient, voice: !answeringClient } : {}),
-        ...(domainRpc ? { cli: true, voice: true } : {}),
+        ...(serviceFrontDoor ? { rpc: true, cli: true, voice: !answeringClient } : {}),
+        ...(domainRpc ? { cli: true, voice: !answeringClient, ...(answeringClient ? { rpc: false } : {}) } : {}),
         ...(id === 'projects.service.relocate' ? { cli: true } : {}),
         ...(domainRpc || (serviceFrontDoor && !answeringClient) ? { mcp: true } : {}),
         ...(publicProjection && spec.requiredAuthority === 'present_user' ? { agent: true, mcp: true } : {}),
@@ -3132,8 +3196,6 @@ describe('Action Spec Registry', () => {
     for (const id of [
       'browser.context.capturePage',
       'browser.context.captureScreenshot',
-      'browser.context.annotation.captureRegion',
-      'browser.context.annotation.captureElement',
       'browser.recording.start',
       // browser.diagnostics INTERACTION verbs — now backed by the live sidecar CDP interaction
       // transport (DIAG-INTERACTION) and surfaced. `eval` stays danger-floored for consent.
@@ -3179,8 +3241,8 @@ describe('Action Spec Registry', () => {
     const spec = getActionSpec('browser.diagnostics.eval');
     const input = spec.inputSchema.parse({ v: 1, browserSessionId: 'browser_session_1', viewId: 'view_1', navigationGeneration: 0,
       tier: 'injectedPage', evalRequestId: 'eval_1', expression: 'document.title', objectGroupId: 'group_1', diagnosticsInteractionEnabled: true });
-    expect(resolveActionExecutionPlacementForInput(spec, input)).toBe('client');
-    expect(resolveActionExecutionPlacementForInput(spec, { ...input, tier: 'cdp' })).toBe('machine');
+    expect(resolveActionExecutionPlacementForInput(spec, input, undefined, 'ui')).toBe('client');
+    expect(resolveActionExecutionPlacementForInput(spec, { ...input, tier: 'cdp' }, undefined, 'ui')).toBe('machine');
     expect(spec.executionPlacements).toEqual(['client', 'machine']);
   });
 
@@ -3773,15 +3835,13 @@ describe('Action Spec Registry', () => {
         contentConfidence: 'exact',
         attributionScope: 'unknown',
       },
-      truncation: {
-        reason: 'diffBytes',
-        droppedFiles: 2,
-      },
+      requestedOutputs: ['summary'],
+      outputs: { summary: { state: 'partial', value: { summaryMarkdown: 'Changed one file.' } } },
     })).toMatchObject({
       success: true,
       summaryMarkdown: 'Changed one file.',
       sourceKey: 'checkpoint:checkpoint.diff_computed',
-      truncation: { reason: 'diffBytes', droppedFiles: 2 },
+      outputs: { summary: { state: 'partial', value: { summaryMarkdown: 'Changed one file.' } } },
     });
   });
 
@@ -3799,7 +3859,7 @@ describe('Action Spec Registry', () => {
       ...getActionSpec('sessions.external.operation.discard').surfaces,
       plugin: false,
     });
-    expect(spec.surfaces).toMatchObject({ rpc: true, api: true, mcp: true, voice: false, cli: false, agent: true });
+    expect(spec.surfaces).toMatchObject({ rpc: true, api: true, mcp: true, voice: false, cli: true, agent: true });
     // Host-synthesized Agent session lifecycle is deliberately outside the
     // External Sessions plugin contribution, which owns discovery and
     // transcripts only.
@@ -3838,7 +3898,7 @@ describe('Action Spec Registry', () => {
       expect(spec.bindings?.sdkMethod ?? null).toBe(sdkMethod);
       expect(spec.surfaces.rpc).toBe(true);
       expect(spec.surfaces.api).toBe(api);
-      const automated = ['sessions.external.candidates.list', 'sessions.external.candidate.delete', 'sessions.external.link.ensure', 'sessions.external.transcript.page'].includes(id);
+      const automated = ['sessions.external.candidates.list', 'sessions.external.candidate.delete', 'sessions.external.link.ensure', 'sessions.external.transcript.page', 'sessions.external.transcript.readAfter', 'sessions.external.status.get'].includes(id);
       expect(spec.surfaces.mcp).toBe(automated);
       expect(spec.surfaces.agent).toBe(automated);
       expect(spec.surfaces.voice).toBe(false);
@@ -3885,8 +3945,15 @@ describe('Action Spec Registry', () => {
     }
 
     const takeoverStart = getActionSpec('sessions.external.takeover.start');
-    expect(takeoverStart.surfaceBindings?.rpc?.inputSchema).toBe(takeoverStart.inputSchema);
-    expect(takeoverStart.surfaceBindings?.rpc?.outputSchema).toBe(takeoverStart.outputSchema);
+    const intent = { request: { v: 1, idempotencyKey: 'takeover-1', sessionId: 'session-1', plan: 'takeover',
+      targetStorageMode: 'persisted', targetDirectory: '/workspace', targetRuntimeMode: 'terminal' } };
+    const source = { machineId: 'machine-1', remoteSessionId: 'remote-1', linkGeneration: '7',
+      qualifiedIdentity: { v: 1, agent: { pluginId: 'example.agent', localId: 'example' },
+        source: { kind: 'jsonl', contractVersion: 1 } } };
+    expect(takeoverStart.inputSchema.safeParse(intent).success).toBe(true);
+    expect(takeoverStart.inputSchema.safeParse({ request: { ...intent.request, source } }).success).toBe(false);
+    expect(takeoverStart.surfaceBindings?.rpc?.inputSchema.safeParse({ request: { ...intent.request, source } }).success).toBe(true);
+    expect(takeoverStart.outputSchema.safeParse({ ok: true, progress: {} }).success).toBe(false);
     expect(takeoverStart.surfaceBindings?.rpc?.decodeInput).toBeDefined();
     expect(takeoverStart.surfaceBindings?.rpc?.encodeOutput).toBeDefined();
 
@@ -4261,7 +4328,7 @@ describe('Action Spec Registry', () => {
     creationKey: 'manual:attempt-7',
     executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
     directory: { kind: 'path', path: '/tmp/project' },
-    organizationPlacement: { folderId: null, tagIds: [] },
+    organizationPlacement: { sectionId: null, tagIds: [] },
     agentTarget: {
       kind: 'agent',
       identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
@@ -4280,8 +4347,9 @@ describe('Action Spec Registry', () => {
     expect(projection).toEqual({
       input: {
         creationKey: 'manual:attempt-7',
+        executionTarget: canonicalSessionSpawnInput.executionTarget,
         directory: { kind: 'path', path: '/tmp/project' },
-        organizationPlacement: { folderId: null, tagIds: [] },
+        organizationPlacement: { sectionId: null, tagIds: [] },
         agentTarget: {
           kind: 'agent',
           identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
@@ -4290,7 +4358,25 @@ describe('Action Spec Registry', () => {
       target: { kind: 'machine', machineId: 'machine-1' },
     });
     expect(PUBLIC_ACTION_INPUT_SCHEMAS['session.spawn_new'].safeParse(projection.input).success).toBe(true);
-    expect(Object.hasOwn(projection.input, 'executionTarget')).toBe(false);
+    expect(getActionSpec('session.spawn_new').inputSchema.safeParse(projection.input).success).toBe(true);
+    const bound = getActionSpec('session.spawn_new').surfaceBindings?.api?.bindInput?.({
+      ...projection.input, executionTarget: { serverId: 'other-home', machineId: 'other-machine' },
+    }, { actionId: 'session.spawn_new', surface: 'api', caller: { kind: 'host' },
+      serverId: canonicalSessionSpawnInput.executionTarget.serverId, externalActionTarget: projection.target });
+    expect(bound).toEqual(canonicalSessionSpawnInput);
+  });
+  it('keeps generic API creation terminal before its strict predecessor daemon reader', () => {
+    // The generic API sender has no selected-target capability observation.
+    // Its shared projection, used by UI and CLI API transports, owns withholding
+    // the ordinary transport's optional observation preference.
+    const { organizationPlacement: _placement, ...input } = canonicalSessionSpawnInput;
+    const observed = { ...input, observeSessionCommit: true };
+    expect(getActionSpec('session.spawn_new').inputSchema.parse(observed)).toMatchObject({ observeSessionCommit: true });
+    const projection = projectSessionSpawnNewApiRequest(observed);
+    expect(projection.input).not.toHaveProperty('observeSessionCommit');
+    expect(preObservationSpawnInput.parse({ ...projection.input, executionTarget: input.executionTarget })).toEqual(input);
+    expect(PUBLIC_ACTION_INPUT_SCHEMAS['session.spawn_new'].safeParse({ ...projection.input, observeSessionCommit: true }).success)
+      .toBe(false);
   });
 
   it('accepts a structured provider-bound model selection without flat model carriers', () => {
@@ -4325,14 +4411,18 @@ describe('Action Spec Registry', () => {
     expect(spec.inputSchema.safeParse({ ...canonicalSessionSpawnInput, ...legacyField }).success).toBe(false);
   });
 
+  it('requires a canonical directory for Session creation', () => {
+    expect(getActionSpec('session.spawn_new').inputSchema.safeParse({
+      ...canonicalSessionSpawnInput, directory: undefined,
+    }).success).toBe(false);
+  });
+
   it.each([
     ['execution target', { ...canonicalSessionSpawnInput, executionTarget: undefined }],
-    ['directory', { ...canonicalSessionSpawnInput, directory: undefined }],
     ['Agent target', { ...canonicalSessionSpawnInput, agentTarget: undefined }],
-  ] as const)('requires canonical %s for Session creation', (_label, input) => {
-    const spec = getActionSpec('session.spawn_new');
-
-    expect(spec.inputSchema.safeParse(input).success).toBe(false);
+  ] as const)('preserves an omitted %s for creation-default resolution', (_label, input) => {
+    const parsed = getActionSpec('session.spawn_new').inputSchema.parse(input);
+    expect(parsed).toEqual(input);
   });
 
   it('advertises dynamic option sources for rich session.spawn_new fields', () => {
@@ -4479,6 +4569,9 @@ describe('Action Spec Registry', () => {
     expect(restore.bindings?.rpcMethod).toBe('session.restore');
     expect(checkpoint.surfaces.ui).toBe(true);
     expect(restore.surfaces.ui).toBe(true);
+    expect(restore.surfaces.agent).toBe(false);
+    expect(restore.surfaces.mcp).toBe(false);
+    expect(restore.irreversible).toBe(true);
     expect(checkpoint.surfaces.rpc).toBe(true);
     expect(restore.surfaces.rpc).toBe(true);
     expect(checkpoint.placements).toEqual([]);
@@ -4698,20 +4791,20 @@ describe('Action Spec Registry', () => {
   });
 
   it('binds daemon administrative RPC methods to ActionSpec rows', () => {
-    const expectedBindings = new Map([
-      ['daemon.filesystem.listRoots', RPC_METHODS.DAEMON_FILESYSTEM_LIST_ROOTS],
-      ['daemon.filesystem.browseDirectory', RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY],
-      ['bugreport.collectDiagnostics', RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS],
-      ['bugreport.getLogTail', RPC_METHODS.BUGREPORT_GET_LOG_TAIL],
-      ['bugreport.uploadArtifact', RPC_METHODS.BUGREPORT_UPLOAD_ARTIFACT],
-    ]);
+    const expectedBindings = [
+      ['daemon.filesystem.listRoots', RPC_METHODS.DAEMON_FILESYSTEM_LIST_ROOTS, true],
+      ['daemon.filesystem.browseDirectory', RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY, true],
+      ['bugreport.collectDiagnostics', RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS, false],
+      ['bugreport.getLogTail', RPC_METHODS.BUGREPORT_GET_LOG_TAIL, false],
+      ['bugreport.uploadArtifact', RPC_METHODS.BUGREPORT_UPLOAD_ARTIFACT, false],
+    ] as const;
 
-    for (const [actionId, rpcMethod] of expectedBindings) {
+    for (const [actionId, rpcMethod, mcp] of expectedBindings) {
       const spec = getActionSpec(actionId as ActionId);
 
       expect(spec.surfaces.rpc).toBe(true);
       expect(spec.bindings?.rpcMethod).toBe(rpcMethod);
-      expect(spec.surfaces.mcp).toBe(false);
+      expect(spec.surfaces.mcp).toBe(mcp);
       expect(spec.surfaces.api).toBe(true);
     }
   });
@@ -5079,22 +5172,23 @@ describe('Action Spec Registry', () => {
     if (pluginParsed.success) expect(pluginParsed.data.permissionMode).toBe('workspace_write');
   });
 
-  it('advertises current session permission intent names while accepting compatible aliases', () => {
+  it('advertises current session permission intent names while accepting compatible aliases', async () => {
     const spec = getActionSpec('session.permission_mode.set');
     expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: true });
     expect(spec.requiredAuthority).toBe('account_automation');
     expect(spec.inputSchema.parse({ sessionId: 's1', permissionMode: 'default', applyTiming: 'immediate' }))
       .toMatchObject({ applyTiming: 'immediate' });
-    expect(spec.inputSchema.safeParse({ sessionId: 's1', permissionMode: 'default', applyTiming: 'next_prompt' }).success).toBe(false);
+    expect(spec.inputSchema.safeParse({ sessionId: 's1', permissionMode: 'default', applyTiming: 'next_prompt' }).success).toBe(true);
     expect(spec.inputHints?.fields.find((field) => field.path === 'applyTiming')?.options?.map((option) => option.value))
-      .toEqual(['immediate']);
+      .toEqual(['immediate', 'next_prompt']);
     const cliInput = spec.cli?.inputSchema?.safeParse({ sessionId: 's1', permissionMode: 'read_only', applyTiming: 'immediate' });
     expect(cliInput?.success).toBe(true);
-    if (cliInput?.success) expect(spec.cli?.bindInput?.(cliInput.data, { actionId: spec.id, invocationId: 'timing-test' }))
+    if (cliInput?.success) expect(await spec.cli?.bindInput?.(cliInput.data, { actionId: spec.id, invocationId: 'timing-test' }))
       .toMatchObject({ applyTiming: 'immediate' });
-    const cliDelayed = spec.cli?.inputSchema?.safeParse({ sessionId: 's1', permissionMode: 'read_only', applyTiming: 'next_prompt' });
-    expect(cliDelayed?.success).toBe(false);
-    if (cliDelayed && !cliDelayed.success) expect(cliDelayed.error.issues[0]?.message).toContain('session.message.send');
+    const cliDelayed = spec.cli?.inputSchema?.safeParse({ sessionId: 's1', permissionMode: 'read_only', applyTiming: 'next_prompt', clientId: 'client-a' });
+    expect(cliDelayed?.success).toBe(true);
+    if (cliDelayed?.success) expect(await spec.cli?.bindInput?.(cliDelayed.data, { actionId: spec.id, invocationId: 'timing-test' }))
+      .toMatchObject({ applyTiming: 'next_prompt', clientId: 'client-a' });
     expect(spec.inputSchema.safeParse({ sessionId: 's1', permissionMode: 'default', applyTiming: 'eventually' }).success).toBe(false);
 
     expect(spec.description).toContain('read_only/default/auto/yolo');
@@ -5172,8 +5266,7 @@ describe('Action Spec Registry', () => {
 
     expect(hotPathIds).toContain('action.spec.search');
     expect(hotPathIds).toContain('session.mode.set');
-    expect(hotPathIds).toContain('subagents.plan.start');
-    expect(hotPathIds).toContain('subagents.delegate.start');
+    expect(hotPathIds).toContain('session.status.get');
     expect(hotPathIds).not.toContain('memory.get_window');
   });
 
@@ -5238,10 +5331,12 @@ describe('Action Spec Registry', () => {
     expect(isVoicePromptHotPathSpec({ prompting: { voiceHotPath: false } })).toBe(false);
   });
 
-  it('keeps large launch and option schemas discoverable without publishing them on the Voice hot path', () => {
+  it('keeps specialist launches and option schemas discoverable outside the Voice hot path', () => {
     const discoverableIds = new Set(listVoiceToolActionSpecs().map((spec) => spec.id));
     for (const id of [
-      'session.spawn_new',
+      'subagents.plan.start',
+      'subagents.delegate.start',
+      'review.start',
       'action.options.resolve',
       'agents.models.list',
       'agents.config_options.list',
@@ -5251,6 +5346,24 @@ describe('Action Spec Registry', () => {
       expect(isVoicePromptHotPathSpec(spec)).toBe(false);
       expect(discoverableIds.has(id)).toBe(true);
     }
+  });
+
+  it.each([
+    'subagents.plan.start', 'subagents.delegate.start', 'review.start',
+  ] as const)('discovers the full Voice launch contract and decodes its executable binding for %s', (id) => {
+    const found = searchSerializedActionSpecsForSurface({ surface: 'voice', query: id });
+    expect(found.some(spec => spec.id === id)).toBe(true);
+    const definition = getActionDefinitionForCatalogSurface({ surface: 'voice', id });
+    expect(definition).not.toBeNull();
+    const toolName = definition?.bindings?.voiceClientToolName;
+    const example = definition?.examples?.voice?.argsExample;
+    if (!toolName || !example) throw new Error(`Missing discoverable Voice launch contract: ${id}`);
+    expect(definition?.inputSchema).toHaveProperty('properties');
+    const action = { t: toolName, args: JSON.parse(example) };
+    const inputSchema = resolveActionCatalogSurfaceProjection(getActionSpec(id), 'voice').inputSchema;
+    expect(decodeVoiceAssistantActions([action]).actions).toEqual([{ t: toolName, args: inputSchema.parse(action.args) }]);
+    expect(resolveActionCatalogSurfaceProjection(getActionSpec(id), 'voice').inputSchema.safeParse(action.args).success)
+      .toBe(true);
   });
 
   // Public discovery permits absent examples; validate authored examples without inventing invocation facts.
@@ -5266,6 +5379,6 @@ describe('Action Spec Registry', () => {
     }
 
     const parsedJson = JSON.parse(exampleText);
-    expect(spec.inputSchema.safeParse(parsedJson).success).toBe(true);
+    expect(resolveActionCatalogSurfaceProjection(spec, 'voice').inputSchema.safeParse(parsedJson).success).toBe(true);
   });
 });

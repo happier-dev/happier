@@ -21,7 +21,7 @@ import { writeRuntimeDescriptorSessionState } from './bindings/runtimeDescriptor
  *   another machine, so its work state, commands, capabilities and intents are
  *   still true after the move.
  * - `clear` drops them so the incoming Agent republishes its own. Session-global
- *   facts — identity, workspace, permission intent, history, cursors, terminal —
+ *   facts — identity, workspace, permission and capability selection, history, cursors, terminal —
  *   are carried in both modes.
  */
 export type CurrentAgentSessionViewStatePolicyV1 = 'carry' | 'clear';
@@ -56,7 +56,8 @@ const AGENT_SCOPED_CURRENT_METADATA_KEYS: readonly string[] = Object.freeze([
   'tools',
   'agentRuntimeCapabilitiesV1',
   'agentRuntimeFacetsV1',
-  'mcpSelectionV1',
+  // The Session's MCP selection is deliberate intent and survives. Only the
+  // departing runtime's applied-selection marker must be republished.
   'mcpSelectionRestartRequiredV1',
   // Mode/model/config catalogs and applied values belonging to the source Agent.
   'acpSessionModesV1',
@@ -95,6 +96,7 @@ const AGENT_SCOPED_CURRENT_METADATA_KEYS: readonly string[] = Object.freeze([
  */
 const AGENT_SCOPED_CURRENT_STATE_FIELDS = [
   'runtime.workState',
+  'runtime.turnProgress',
   'runtime.activity',
   'runtime.externalAgent',
   'runtime.usageLimitRecovery',
@@ -129,7 +131,7 @@ export function projectCurrentAgentSessionView<TMetadata extends SessionMetadata
   // catalog-declared native session-log path, so the target's key below is the
   // only one that can remain.
   let next = clearSessionStateFieldFromMetadata(
-    { ...metadata, flavor: params.agentId } as SessionMetadata,
+    { ...metadata, flavor: params.agentId, agentPresentation: { agentId: params.agentId } } as SessionMetadata,
     'identity.providerSessionId',
   ) as Record<string, unknown>;
 

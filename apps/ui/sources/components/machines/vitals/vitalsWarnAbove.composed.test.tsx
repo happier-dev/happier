@@ -4,6 +4,7 @@ import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { parseNvidiaVitalsGpu } from '../../../../../cli/src/daemon/vitals/readers/extras/gpu';
 import { parseDarwinThermal } from '../../../../../cli/src/daemon/vitals/readers/darwinParsers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { composeMachineResourceAttentionV1, deriveMachineVitalsAttentionV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAttentionV1';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -44,6 +45,7 @@ const { DiskTile } = await import('./DiskTile');
 const { MemoryTile } = await import('./MemoryTile');
 const { VitalsHistoryChart } = await import('./VitalsHistoryChart');
 const { VitalsMeterRow } = await import('./VitalsMeterRow');
+const { MachinePressureIndicator } = await import('@/components/machines/summary/MachinePressureIndicator');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { ScrubLens } =
   await import('@/components/settings/usage/UsageScrubLens');
@@ -82,6 +84,24 @@ const sample = (sampledAt: number): MachineVitalsSampleV1 =>
     },
     network: { reported: true, rxBps: 12, txBps: 3 },
   }) as MachineVitalsSampleV1;
+
+it('shows elevated pressure on the Overview memory tile when swap is effectively full', async () => {
+  const reading = sample(120_000);
+  if (!reading.memory.reported) throw new Error('Memory must be reported in this fixture');
+  const current = {
+    ...reading,
+    memory: {
+      ...reading.memory,
+      swap: { kind: 'swap' as const, usedBytes: Math.round(7.99 * 1024 ** 3), totalBytes: 8 * 1024 ** 3, swapping: false },
+    },
+  };
+  const reasons = deriveMachineVitalsAttentionV1({ recent: [current], previous: [], nearlyFull: null });
+  const screen = await renderScreen(
+    <MemoryTile sample={current} attention={composeMachineResourceAttentionV1([reasons])}
+      timeline={null} axis={['1 h ago', 'now']} freshness="live" live nowMs={current.sampledAt} />,
+  );
+  expect(screen.findByType(MachinePressureIndicator).props).toMatchObject({ level: 'elevated', tone: 'warn' });
+});
 
 describe('a Metric widget’s “Warn above” on the Overview tiles (plan 60 rw SE)', () => {
   const now = Date.now();
@@ -419,9 +439,9 @@ describe('retained vitals readings', () => {
     const zero = buildMachineMoreFromFacts({
       gpu: parseNvidiaVitalsGpu('GPU, 42, 0, 8192'),
     });
-    expect(unknown[0]?.detail).toContain('machineVitals.unmeasured / 8 GB');
+    expect(unknown[0]?.detail).toContain('machineVitals.unmeasured / 8 GiB');
     expect(unknown[0]?.detail).not.toContain('0 B');
-    expect(zero[0]?.detail).toContain('0 B / 8 GB');
+    expect(zero[0]?.detail).toContain('0 B / 8 GiB');
     expect(
       buildMachineMoreFromFacts({
         gpu: parseNvidiaVitalsGpu('GPU, 42, 0, N/A'),
@@ -541,4 +561,28 @@ describe('retained vitals readings', () => {
       ).toBe('Open files 46,688 · no limit, Terminals 5 of 4,096');
     },
   );
+});
+
+describe('held vitals of a machine that is not running', () => {
+  const now = Date.now();
+  const timeline = buildMachineVitalsTimeline({ range: '1h', history: null, samples: [sample(now - 60_000), sample(now)] });
+  const chart = { timeline, axis: ['1 h ago', 'now'] as const, freshness: 'offline' as const, live: false };
+  const tiles = (held: boolean) => (
+    <VitalsSheet held={held}>
+      <MemoryTile sample={sample(now)} attention={null} {...chart} nowMs={now} />
+      <NetworkTile sample={sample(now)} today={null} {...chart} />
+    </VitalsSheet>
+  );
+
+  it('says no transfer rate and no memory pressure word, which only a running machine has', async () => {
+    const live = await renderScreen(tiles(false));
+    expect(live.getTextContent()).toContain('machineVitals.network.perSecondUnit');
+    expect(live.findAllByType(MachinePressureIndicator)).not.toHaveLength(0);
+    standardCleanup();
+    const held = await renderScreen(tiles(true));
+    expect(held.getTextContent()).not.toContain('machineVitals.network.perSecondUnit');
+    expect(held.findAllByType(MachinePressureIndicator)).toHaveLength(0);
+    // History stays: the hour it reported is still its own.
+    expect(held.findAllByType(VitalsHistoryChart)).toHaveLength(2);
+  });
 });

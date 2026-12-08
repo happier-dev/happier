@@ -1,3 +1,5 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -220,12 +222,17 @@ const spec = Object.freeze({
     healthCheck: Object.freeze({ kind: 'none' as const }),
 }) satisfies ManagedServiceSpec;
 
+// Supervision fixtures author only the members they exercise; workload
+// observation stays the canonical unavailable owner.
 function supervisionAdmission(
-    services: ManagedServices,
+    services: Omit<ManagedServices, 'observeWorkload'> & Partial<Pick<ManagedServices, 'observeWorkload'>>,
     revision = 0,
 ) {
     return Object.freeze({
-        services,
+        services: Object.freeze({
+            observeWorkload: createUnavailableManagedServices().observeWorkload,
+            ...services,
+        }),
         providerPluginHardRevocationRevisionAtAdmission: revision,
     });
 }
@@ -283,6 +290,43 @@ describe('runner managed-services Provider custody', () => {
         });
     });
 
+    it.each([4, 16])('admits %i MiB canonical stdin through the custody producer', mib => {
+        const spec = encodeRunnerManagedServiceSpecWireV1({
+            id: 'worker', mode: { kind: 'spawn', endpoint: { kind: 'none' },
+                launch: { executable: { kind: 'systemTool', id: 'gateway' }, stdin: Buffer.alloc(mib * 1024 * 1024, 97) } },
+        });
+        const request = { v: 1, kind: 'supervise', scope: providerScope('session-worker-wire', 'provider-p'), spec };
+        expect(RunnerManagedServicesCustodyRequestV1Schema.safeParse(request).success).toBe(true);
+        const withStdin = (base64: string) => ({ ...request, spec: { ...spec,
+            mode: { ...spec.mode, launch: { executable: { kind: 'systemTool', id: 'gateway' }, stdin: { t: 'bytes', base64 } } } } });
+        expect(RunnerManagedServicesCustodyRequestV1Schema.safeParse(withStdin('AB==')).success).toBe(false);
+        expect(RunnerManagedServicesCustodyRequestV1Schema.safeParse(withStdin('AA==')).success).toBe(true);
+    });
+
+    it.each(['environment', 'files'] as const)('round-trips authored %s credential destinations without name ceilings', kind => {
+        const scope = providerScope('session-credential-wire', 'provider-p');
+        const keys = Array.from({ length: 257 }, (_, index) => `TOKEN_${index}_${'X'.repeat(256)}`);
+        const request = kind === 'environment'
+            ? { kind, keys } as const
+            : { kind, fileIds: keys } as const;
+        const injection = kind === 'environment'
+            ? { kind, targetEnvironmentKeysByMaterializedKey: Object.fromEntries(keys.map(key => [key, key])) } as const
+            : { kind, pathsByFileId: Object.fromEntries(keys.map(key => [key, { environmentKey: key }])) } as const;
+        const authored: ManagedServiceSpec = {
+            id: 'credential-wire',
+            mode: { kind: 'spawn', launch: { executable: { kind: 'systemTool', id: 'gateway' } }, endpoint: { kind: 'none' } },
+            credentialBindings: [{ purpose: 'provider.inference', request, injection }],
+        };
+        const wire = RunnerManagedServicesCustodyRequestV1Schema.safeParse({
+            v: 1, kind: 'supervise', scope, spec: encodeRunnerManagedServiceSpecWireV1(authored),
+        });
+        expect(wire.success, wire.success ? undefined : JSON.stringify(wire.error.issues.map(issue => ({
+            code: issue.code, path: issue.path,
+            ...(issue.code === 'invalid_union' ? { branches: issue.errors.map(errors => [...new Set(errors.map(error => `${error.code}:${error.path.slice(0, 4).join('.')}`))]) } : {}),
+        })))).toBe(true);
+        if (wire.success) expect(wire.data).toMatchObject({ spec: { credentialBindings: authored.credentialBindings } });
+    });
+
     it('round-trips endpoint-free running snapshots through its custody wire', () => {
         const scope = providerScope('session-worker-wire', 'provider-p');
         const running: ManagedServiceSnapshot = {
@@ -330,6 +374,17 @@ describe('runner managed-services Provider custody', () => {
             custodyScope: scope,
             snapshot: snapshot('gateway'),
         });
+    });
+
+    it('carries every managed-service handle stop status across the result wire', () => {
+        const statuses = ['stopped', 'detached', 'accepted', 'unsupported', 'termination_incomplete'] as const;
+        const accepted = statuses.filter(status => RunnerManagedServicesCustodyResultV1Schema.safeParse({
+            v: 1,
+            kind: 'stop',
+            result: { status },
+            snapshot: snapshot('gateway'),
+        }).success);
+        expect(accepted).toEqual(statuses);
     });
 
     it('routes requests only to the exact custody handle and aborts them when currentness is fenced', async () => {
@@ -491,6 +546,8 @@ describe('runner managed-services Provider custody', () => {
             'provider-p',
         );
         const nextCountByRequest = new Map<string, number>();
+        let failureAt: 'open' | 'next' | null = null;
+        const failureCause = projectActionFailureCauseV1({ code: 'EIO' }, 'managed_service.endpoint_read');
         const cancel = vi.fn(async () => undefined);
         const endpointReadRpc = Object.freeze({
             async call(input: Readonly<{
@@ -501,7 +558,12 @@ describe('runner managed-services Provider custody', () => {
                 const request = input.request as {
                     requestId: string;
                     route: unknown;
+                    pathAndQuery?: string;
+                    interactive?: true;
                 };
+                if ((failureAt === 'open' && input.method === MANAGED_SERVICE_ENDPOINT_READ_RPC_METHODS.OPEN)
+                    || (failureAt === 'next' && input.method === MANAGED_SERVICE_ENDPOINT_READ_RPC_METHODS.NEXT))
+                    return { v: 1, requestId: request.requestId, status: 'unavailable', failureCause };
                 if (
                     input.method
                         === MANAGED_SERVICE_ENDPOINT_READ_RPC_METHODS.OPEN
@@ -511,6 +573,7 @@ describe('runner managed-services Provider custody', () => {
                         claim: providerClaim(scope),
                         serviceId: spec.id,
                     });
+                    if (request.pathAndQuery === '/events') expect(request.interactive).toBe(true);
                     return {
                         v: 1,
                         requestId: request.requestId,
@@ -594,6 +657,16 @@ describe('runner managed-services Provider custody', () => {
         });
         const service = await client.adopt(spec.id);
 
+        failureAt = 'open';
+        const openFailure = await service.request({ pathAndQuery: '/failure' }).catch((error: unknown) => error);
+        expect(projectActionFailureCauseV1(openFailure)).toMatchObject({ errorCode: 'EIO' });
+        failureAt = 'next';
+        const failedStream = await service.request({ pathAndQuery: '/failure' });
+        const nextFailure = await failedStream.body!.getReader().read().catch((error: unknown) => error);
+        expect(projectActionFailureCauseV1(nextFailure)).toMatchObject({ errorCode: 'EIO' });
+        failureAt = null;
+        cancel.mockClear();
+
         await expect(service.request({ pathAndQuery: '/oversized', method: 'POST',
             body: new Uint8Array(16 * 1024 * 1024 + 1) }))
             .rejects.toMatchObject({ code: 'plugin_managed_service_request_too_large',
@@ -601,6 +674,7 @@ describe('runner managed-services Provider custody', () => {
 
         const streamed = await service.request({
             pathAndQuery: '/events',
+            interactive: true,
         });
         const streamedReader = streamed.body!.getReader();
         expect(new TextDecoder().decode(
@@ -1292,6 +1366,7 @@ describe('runner managed-services Provider custody', () => {
             async () => ++superviseCount === 1 ? pChild : qChild,
         );
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise,
         }) satisfies ManagedServices;
@@ -1372,6 +1447,7 @@ describe('runner managed-services Provider custody', () => {
         const pDispose = vi.fn(async () => {});
         let establishmentSignal: AbortSignal | undefined;
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async (
                 _requested: ManagedServiceSpec,
@@ -1420,6 +1496,7 @@ describe('runner managed-services Provider custody', () => {
         const pDispose = vi.fn(async () => {});
         const lateDispose = vi.fn(async () => {});
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async (requested: ManagedServiceSpec) =>
                 requested.id === spec.id
@@ -1586,6 +1663,7 @@ describe('runner managed-services Provider custody', () => {
             return await reusedHandle.promise;
         });
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise,
         }) satisfies ManagedServices;
@@ -1665,6 +1743,7 @@ describe('runner managed-services Provider custody', () => {
             return await reusedHandle.promise;
         });
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise,
         }) satisfies ManagedServices;
@@ -1778,6 +1857,7 @@ describe('runner managed-services Provider custody', () => {
             throw new Error('supervision entered after exact disposal');
         });
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise,
         }) satisfies ManagedServices;
@@ -1874,6 +1954,7 @@ describe('runner managed-services Provider custody', () => {
             throw new Error('supervision entered after exact disposal');
         });
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise,
         }) satisfies ManagedServices;
@@ -1972,6 +2053,7 @@ describe('runner managed-services Provider custody', () => {
             return await reusedHandle.promise;
         });
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise,
         }) satisfies ManagedServices;
@@ -2071,6 +2153,7 @@ describe('runner managed-services Provider custody', () => {
             return await reusedHandle.promise;
         });
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise,
         }) satisfies ManagedServices;
@@ -2675,6 +2758,7 @@ describe('runner managed-services Provider custody', () => {
         const retainAdoptedProviderAuthority = vi.fn(async () => true);
         const releaseAdoptedProviderAuthority = vi.fn(async () => true);
         const runnerServices = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: Object.freeze({
                 status: vi.fn(),
                 ensure: vi.fn(),
@@ -2881,6 +2965,7 @@ describe('runner managed-services Provider custody', () => {
         let desiredQCurrent = true;
         const childDispose = vi.fn(async () => {});
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => Object.freeze({
                 ...handle(spec.id),
@@ -2981,6 +3066,7 @@ describe('runner managed-services Provider custody', () => {
     it('settles through the exact adopted public outcome when the runner commit response is lost', async () => {
         const childDispose = vi.fn(async () => {});
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => Object.freeze({
                 ...handle(spec.id),
@@ -3083,6 +3169,7 @@ describe('runner managed-services Provider custody', () => {
     it('cleans a proven pre-commit failure without adopting the Provider service', async () => {
         const childDispose = vi.fn(async () => {});
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => Object.freeze({
                 ...handle(spec.id),
@@ -3164,9 +3251,10 @@ describe('runner managed-services Provider custody', () => {
             launchResourceScope: createProviderLaunchResourceScope(),
         });
 
-        expect(result).toEqual({
+        expect(result).toMatchObject({
             ok: false,
             code: 'managed_provider_custody_adoption_failed',
+            startupFailure: { failureCause: { errorCode: 'plugin_managed_service_unavailable' } },
         });
         expect(readAdoptedPublicOutcome).toHaveBeenCalledOnce();
         await expect(client.readAdoptedPublicOutcome()).resolves.toBeNull();
@@ -3178,6 +3266,7 @@ describe('runner managed-services Provider custody', () => {
     it('admits only one exact managed Provider adoption across distinct services and scopes', async () => {
         const disposeByServiceId = new Map<string, ReturnType<typeof vi.fn>>();
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async (requested: ManagedServiceSpec) => {
                 const dispose = vi.fn(async () => {});
@@ -3292,6 +3381,7 @@ describe('runner managed-services Provider custody', () => {
             }),
         ));
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async (requested: ManagedServiceSpec) =>
                 handle(requested.id)),
@@ -3359,6 +3449,7 @@ describe('runner managed-services Provider custody', () => {
 
     it('linearizes concurrent adoption claims that share one retained authority tuple', async () => {
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async (requested: ManagedServiceSpec) =>
                 handle(requested.id)),
@@ -3464,6 +3555,7 @@ describe('runner managed-services Provider custody', () => {
         });
         const releaseAdoptedProviderAuthority = vi.fn(async () => true);
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => handle(spec.id)),
         }) satisfies ManagedServices;
@@ -3602,6 +3694,7 @@ describe('runner managed-services Provider custody', () => {
             ['provider-three', successfulDispose],
         ]);
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async (requested: ManagedServiceSpec) =>
                 Object.freeze({
@@ -3654,6 +3747,7 @@ describe('runner managed-services Provider custody', () => {
             dispose,
         }) satisfies ManagedServiceHandle;
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => ownedHandle),
         }) satisfies ManagedServices;
@@ -3695,6 +3789,7 @@ describe('runner managed-services Provider custody', () => {
 
     it('checks retained Provider generation integrity under its exact manifest authority', async () => {
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async (requested: ManagedServiceSpec) =>
                 handle(requested.id)),
@@ -3784,6 +3879,7 @@ describe('runner managed-services Provider custody', () => {
             dispose: childDispose,
         }) satisfies ManagedServiceHandle;
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => ownedHandle),
         }) satisfies ManagedServices;
@@ -3867,6 +3963,7 @@ describe('runner managed-services Provider custody', () => {
             dispose: childDispose,
         }) satisfies ManagedServiceHandle;
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => ownedHandle),
         }) satisfies ManagedServices;
@@ -3936,6 +4033,7 @@ describe('runner managed-services Provider custody', () => {
             dispose: childDispose,
         }) satisfies ManagedServiceHandle;
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => ownedHandle),
         }) satisfies ManagedServices;
@@ -4006,6 +4104,7 @@ describe('runner managed-services Provider custody', () => {
         const disposeG1 = vi.fn(async () => {});
         const disposeG2 = vi.fn(async () => {});
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async (requestedSpec) => Object.freeze({
                 ...handle(requestedSpec.id),
@@ -4092,6 +4191,7 @@ describe('runner managed-services Provider custody', () => {
             ['hard-revoked-three', successfulDispose],
         ]);
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async (requested: ManagedServiceSpec) =>
                 Object.freeze({
@@ -4148,6 +4248,7 @@ describe('runner managed-services Provider custody', () => {
             dispose: childDispose,
         }) satisfies ManagedServiceHandle;
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => ownedHandle),
         }) satisfies ManagedServices;
@@ -4206,6 +4307,7 @@ describe('runner managed-services Provider custody', () => {
             dispose,
         }) satisfies ManagedServiceHandle;
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => ownedHandle),
         }) satisfies ManagedServices;
@@ -4280,6 +4382,7 @@ describe('runner managed-services Provider custody', () => {
             if (dispose.mock.calls.length === 1) throw cleanupFailure;
         });
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => Object.freeze({
                 ...handle(spec.id),
@@ -4361,6 +4464,7 @@ describe('runner managed-services Provider custody', () => {
             .mockResolvedValueOnce(undefined);
         let superviseCount = 0;
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => Object.freeze({
                 ...handle(spec.id),
@@ -4442,6 +4546,7 @@ describe('runner managed-services Provider custody', () => {
             if (dispose.mock.calls.length === 1) throw cleanupFailure;
         });
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise: vi.fn(async () => Object.freeze({
                 ...handle(spec.id),
@@ -4538,6 +4643,7 @@ describe('runner managed-services Provider custody', () => {
             });
         });
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise,
         }) satisfies ManagedServices;
@@ -4598,6 +4704,7 @@ describe('runner managed-services Provider custody', () => {
         const supervise = vi.fn(async () =>
             await establishment.promise);
         const services = Object.freeze({
+            ...createUnavailableManagedServices(),
             dependencies: {} as ManagedDependenciesService,
             supervise,
         }) satisfies ManagedServices;

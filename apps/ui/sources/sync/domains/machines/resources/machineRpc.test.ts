@@ -14,6 +14,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes); installDisconnectedServerSocketBoundary();
+// Initialize storage through Sync before resource RPC imports its daemon read target.
+await loadSyncSingletonForTests();
 const { machineRpcWithPeerMediationRoute } = await import('@/sync/domains/machines/peer/mediation/rpc/client');
 const { fetchMachineVitalsHistoryViaMachineRpc, fetchMachineVitalsViaMachineRpc, watchMachineVitalsViaMachineRpc } = await import('./machineRpc');
 
@@ -23,6 +25,15 @@ beforeEach(async () => {
     key.serverId = await homes.addHome({ name: 'Vitals', serverUrl: 'https://vitals-read.test', accountId: 'owner', currentAccount: true });
 });
 afterEach(async () => { vi.useRealTimers(); await homes.reset(); });
+
+it('carries service history selection through real Action admission to the daemon', async () => {
+    const history = { range: '1h', bucketMs: 60_000, points: [], today: { rxBytes: 1, txBytes: 2 },
+        service: { serviceId: 'web', points: [{ t: 60_000, cpuPercent: 150, cpuMaxPercent: 170, memoryBytes: 1024, memoryMaxBytes: 2048 }] } };
+    network.execute.mockResolvedValue(history);
+    const result = await fetchMachineVitalsHistoryViaMachineRpc({ ...key, range: '1h', serviceId: 'web' });
+    expect(result).toEqual({ ok: true, value: history });
+    expect(network.execute.mock.calls[0]?.[0]).toMatchObject({ payload: { machineId: key.machineId, range: '1h', serviceId: 'web' } });
+});
 
 it.each([true, false])('recovers demanded Vitals after consecutive transport deadlines and a renderer stall (changed=%s)', async changed => {
     vi.useFakeTimers();
@@ -43,7 +54,8 @@ it.each([true, false])('recovers demanded Vitals after consecutive transport dea
         return new Promise<unknown>((resolve, reject) => {
             request.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
             pending.push({ payload: request.payload, signal: request.signal, reply: resolve,
-                fail: () => reject(new RpcError('Transport deadline elapsed', MACHINE_RPC_TIMEOUT_ERROR_CODE)) });
+                fail: () => reject(new RpcError('Transport deadline elapsed', MACHINE_RPC_TIMEOUT_ERROR_CODE,
+                    { phase: 'dispatch', errorClass: 'RpcError', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE, httpStatus: null })) });
             request.onDispatched?.();
         });
     });
@@ -61,7 +73,8 @@ it.each([true, false])('recovers demanded Vitals after consecutive transport dea
             pending[attempt]!.fail();
             await vi.waitFor(() => expect(pending).toHaveLength(attempt + 2));
             expect(store.getState(input)).toMatchObject({ status: attempt === 0 ? 'slow' : 'error',
-                errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE, stale: true, snapshot: held.snapshot, summary: held.summary });
+                errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE, stale: true, snapshot: held.snapshot, summary: held.summary,
+                failure: { errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE, failureCause: { phase: 'dispatch' } } });
             expect(pending.at(-1)?.payload).toMatchObject({ sinceSampledAt: 60_000 });
             expect(vi.getTimerCount()).toBe(0); // One outstanding request, no client polling/deadline timer.
         }
@@ -89,21 +102,21 @@ it('distinguishes unavailable transport from missing predecessor vitals operatio
     for (const code of [RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_FOUND]) {
         network.execute.mockRejectedValue(new RpcError('Unavailable operation', code));
         const expected = code === RPC_ERROR_CODES.METHOD_NOT_FOUND
-            ? { ok: false, reason: 'older_happier' }
+            ? { ok: false, reason: 'older_happier', errorCode: code }
             : { ok: false, reason: 'request_failed', errorCode: code };
-        expect.soft(await fetchMachineVitalsViaMachineRpc(key)).toEqual(expected);
-        expect.soft(await fetchMachineVitalsHistoryViaMachineRpc({ ...key, range: '1h' })).toEqual(expected);
-        expect.soft(await watchMachineVitalsViaMachineRpc(key)).toEqual(expected);
+        expect.soft(await fetchMachineVitalsViaMachineRpc(key)).toMatchObject(expected);
+        expect.soft(await fetchMachineVitalsHistoryViaMachineRpc({ ...key, range: '1h' })).toMatchObject(expected);
+        expect.soft(await watchMachineVitalsViaMachineRpc(key)).toMatchObject(expected);
     }
 });
 
 it('keeps denied access, transport failure, and invalid payloads distinct from older Happier', async () => {
     network.execute.mockRejectedValue(new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN));
-    expect(await fetchMachineVitalsViaMachineRpc(key)).toEqual({ ok: false, reason: 'request_failed', errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(await fetchMachineVitalsViaMachineRpc(key)).toMatchObject({ ok: false, reason: 'request_failed', errorCode: RPC_ERROR_CODES.FORBIDDEN });
     network.execute.mockRejectedValue(new Error('Socket not connected'));
-    expect(await fetchMachineVitalsViaMachineRpc(key)).toEqual({ ok: false, reason: 'request_failed', errorCode: 'action_failed' });
+    expect(await fetchMachineVitalsViaMachineRpc(key)).toMatchObject({ ok: false, reason: 'request_failed', errorCode: 'action_failed' });
     network.execute.mockResolvedValue({ state: 'reporting' });
-    expect(await fetchMachineVitalsViaMachineRpc(key)).toEqual({ ok: false, reason: 'invalid_response', errorCode: 'invalid_action_output' });
+    expect(await fetchMachineVitalsViaMachineRpc(key)).toMatchObject({ ok: false, reason: 'invalid_response', errorCode: 'invalid_action_output' });
 });
 
 it('preserves the direct handler failure as a typed uncertain outcome through the Vitals Action', async () => {
@@ -114,7 +127,7 @@ it('preserves the direct handler failure as a typed uncertain outcome through th
         endpoint: { url: 'http://127.0.0.1:3000', endpointFingerprint: 'endpoint_1' },
         grant: { payload: { v: 2 as const, grantId: 'grant_1', accountId: 'owner', machineId: key.machineId,
             flowKind: 'machine_rpc' as const, routeKind: 'loopback_direct' as const,
-            scope: { kind: 'machine_rpc' as const, rpcScopeId: 'scope_1', allowedMethods: [method], maxCalls: 1, maxIdleMs: 10_000 },
+            scope: { kind: 'machine_rpc' as const, rpcScopeId: 'scope_1', allowedMethods: [method], maxIdleMs: 10_000 },
             iat: 1_000, exp: 601_000, aud: 'happier-daemon-route-grant' as const, endpointFingerprint: 'endpoint_1',
             proofKind: 'ephemeral_ed25519' as const, ephemeralPublicKeyBase64Url: publicKey },
             signature: { keyId: 'key_1', alg: 'Ed25519' as const, valueBase64Url: signature } },
@@ -131,7 +144,8 @@ it('preserves the direct handler failure as a typed uncertain outcome through th
                 receipt: 'peer.rpc.fell_back_to_server' as const, requestId: 'request_1', method,
                 reasonCode: 'handler_unavailable' as const }), serverFallback }));
     expect(await fetchMachineVitalsViaMachineRpc(key))
-        .toEqual({ ok: false, reason: 'request_failed', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+        .toMatchObject({ ok: false, reason: 'request_failed', errorCode: 'outcome_unknown',
+            failureCause: { errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN } });
     expect(serverFallback).not.toHaveBeenCalled();
 });
 

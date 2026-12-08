@@ -1,14 +1,13 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
-import { useMachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
-import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
-import { SelectionList, resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList';
+import { SelectionList, resolvePopoverSelectionListHeightBehavior, type SelectionListStep } from '@/components/ui/selectionList';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
+import type { ManagedSessionPlacementV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import type { MachineIsolationWorkKind } from '@/components/machines/security/isolation/machineIsolationChoices';
 
 import type { ServerScopedMachineGroup } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import {
@@ -21,7 +20,19 @@ import {
     type TemporaryComputerSelection,
 } from './machineSelection/useMachineSelectionListModel';
 import type { MachinePoolSelectionStatus } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
-import type { ManagedMachineDestinationProjection, ManagedMachineSelectionDraft, ManagedMachineSelectionOffer } from './machineSelection/managedMachineSelection';
+import type { ManagedMachineDestinationProjection, ManagedMachineSelectionDraft, ManagedMachineSelectionOffer, ManagedMachineUse } from './machineSelection/managedMachineSelection';
+import type { PresentManagedMachineConfiguration } from './machineSelection/ManagedMachineSelectionOffers';
+import {
+    MACHINE_PICKER_KINDS,
+    NO_MACHINE_PICKER_KIND_FILTER,
+    machinePickerKindAdapter,
+    machinePickerKindLabel,
+    type MachinePickerKindFacts,
+    type MachinePickerKindFilter,
+} from './machineSelection/machinePickerKind';
+import { useCollectionConditionHeader } from '@/components/ui/lists/collection/useCollectionConditionHeader';
+import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 const ManagedMachineSelectionOffers = retryableLazy<React.ComponentProps<
     typeof import('./machineSelection/ManagedMachineSelectionOffers').ManagedMachineSelectionOffers
@@ -43,19 +54,29 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     favoriteMachines: ReadonlyArray<TMachine>;
     onSelectMachine: (machine: TMachine) => void;
     onSelectScopedMachine: (machine: ScopedSelectionMachine<TMachine>) => void;
+    onRequestClose?: () => void;
     resolveMachineAvailability?: (machine: TMachine, serverId: string) => MachineSelectionAvailability;
     resolveMachinePresentation?: (machine: TMachine) => MachineSelectionPresentation;
     onSelectPool?: (selection: ServerScopedMachinePoolSelection) => void;
     temporaryComputers?: readonly TemporaryComputerSelection[];
     managedMachines?: readonly ManagedMachineSelectionOffer[];
+    /** With host-supplied `managedMachines`: the presets read failed, said in one row inside Presets with Retry. */
+    managedMachinesFailure?: Readonly<{ onRetry: () => void }> | null;
     selectedManagedMachine?: ManagedMachineSelectionDraft | null;
-    onSelectManagedMachine?: (draft: ManagedMachineSelectionDraft) => void;
+    managedPlacementPreset?: Extract<ManagedSessionPlacementV1, { kind: 'preset' }> | null;
+    managedPlacementSourceLabel?: string | null;
+    onSelectManagedMachine?: ManagedMachineUse;
+    /** The composer holds a drafted prompt, read as the configurator opens: its receipt then creates and starts the session. */
+    managedMachineStartsSession?: () => boolean;
+    allowManagedMachinePrewarm?: boolean;
     /** Opens the Machines presets from the managed group's header. */
     onOpenManagedPresets?: () => void;
     /** Opens the Add a machine flow from the list's last row ("Connect a computer…"). */
     onConnectMachine?: () => void;
     /** Called as a preset's or a one-off's configurator opens; a popover host closes itself here. */
     onConfigureManagedMachine?: () => void;
+    /** A host sheet presents the "New machine" review in place of its own body instead of a second dialog. */
+    presentManagedMachineConfiguration?: PresentManagedMachineConfiguration;
     onManagedMachineProjection?: (serverId: string, projection: ManagedMachineDestinationProjection) => void;
     poolSelectionStatus?: MachinePoolSelectionStatus;
     onRefreshMachines?: () => void;
@@ -71,6 +92,7 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     showSearch?: boolean;
     searchPlacement?: 'header' | 'favorites' | 'all';
     testIdPrefix?: string;
+    rootRef?: React.Ref<View>;
     /** Test id of the list itself. */
     testID?: string;
     showCliGlyphs?: boolean;
@@ -84,13 +106,36 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     presentation?: 'inline';
     /** Content after the last machine that scrolls with the list, so a long list cannot clip it (see `SelectionList` `bodyFooter`). */
     bodyFooter?: React.ReactNode;
+    /** Exposes the list to an agent's UI commands under this scope, as `MachineSelector` does. */
+    currentUiContextCommandScope?: string;
+    /** Opt-in only where the selection callbacks set local drafts. */
+    currentUiContextDraftCommandScope?: string;
+    currentUiContextForegroundOverlay?: boolean;
+    /**
+     * A host's choice that is no particular Machine ("Your usual Machine", "Auto"), listed first and
+     * marked while it holds, as the folder picker's "No folder".
+     */
+    defaultOption?: MachineSelectionDefaultOption;
+    leadingOptions?: Readonly<{
+        options: readonly Readonly<{ id: string; label: string; subtitle?: string; testID: string; onSelect: () => void }>[];
+        selectedId: string | undefined;
+    }>;
+    /** The work a Session started from this list is; each reachable row then says what it does there (lab scene 2). */
+    isolationWorkKind?: MachineIsolationWorkKind;
 }>;
+
+export type MachineSelectionDefaultOption = Readonly<{
+    title: string;
+    subtitle?: string;
+    selected: boolean;
+    onSelect: () => void;
+}>;
+
+const DEFAULT_OPTION_ID = 'machine-default';
 
 export function NewSessionMachineSelectionContent<TMachine extends MachineDisplayRenderable = Machine>(
     props: NewSessionMachineSelectionContentProps<TMachine>,
 ) {
-    const reachabilityRevision = useMachineReachabilityRevision();
-    const bindings = useServerCredentialAccountScopeBindings(props.groups.map(group => group.serverId));
     const [loadedOffers, setLoadedOffers] = React.useState<Readonly<{
         serverId: string; offers: readonly ManagedMachineSelectionOffer[];
     }> | null>(null);
@@ -101,11 +146,10 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         projectionHandler.current?.(serverId, projection);
     }, []);
     const managedMachines = props.managedMachines ?? (loadedOffers?.serverId === props.selectedServerId ? loadedOffers.offers : undefined);
-    // The open picker is a surface that shows each machine's memory fact: one batched live demand while it is open (MPG-35).
-    const demandKeys = React.useMemo(() => props.groups.flatMap(group => group.machines
-        .filter(machine => isMachineReachable(bindings.get(resolveServerProfileScopeIdForIdentifier(group.serverId))?.isCurrent() ? bindings.get(resolveServerProfileScopeIdForIdentifier(group.serverId))?.scope : null, machine))
-        .map(machine => ({ serverId: group.serverId, machineId: machine.id }))), [props.groups, reachabilityRevision, bindings]);
-    useMachineResourceLiveDemand(demandKeys, { detail: 'summary' });
+    const [presetsFailure, setPresetsFailure] = React.useState<Readonly<{ onRetry: () => void }> | null>(null);
+    // The session list's filter, Filter → Kind (machine-pick-1204 p-menu / p-filter): a funnel ending the search field
+    // and, while a kind is on, the token line under it.
+    const [kindFilter, setKindFilter] = React.useState<MachinePickerKindFilter>(NO_MACHINE_PICKER_KIND_FILTER);
     const listModel = useMachineSelectionListModel<TMachine>({
         purpose: 'session',
         groups: props.groups,
@@ -121,7 +165,10 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         onSelectPool: props.onSelectPool,
         temporaryComputers: props.temporaryComputers,
         managedMachines,
+        managedMachinesFailure: (props.managedMachines !== undefined ? props.managedMachinesFailure : presetsFailure) ?? undefined,
         selectedManagedMachine: props.selectedManagedMachine,
+        managedPlacementPreset: props.managedPlacementPreset,
+        managedPlacementSourceLabel: props.managedPlacementSourceLabel,
         onSelectManagedMachine: props.onSelectManagedMachine,
         onOpenManagedPresets: props.onOpenManagedPresets,
         onConnectMachine: props.onConnectMachine,
@@ -136,11 +183,38 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         showRecent: props.showRecent ?? true,
         disableOfflineMachines: props.disableOfflineMachines,
         showSearch: props.showSearch ?? true,
-        showCliGlyphs: props.showCliGlyphs ?? true,
+        // A picker row says its status and nothing more at rest (lab m-pick); the agents live on the machine's page.
+        showCliGlyphs: props.showCliGlyphs ?? false,
         autoDetectCliGlyphs: props.autoDetectCliGlyphs ?? true,
         favoriteGroupPlacement: 'afterRecent',
         testIdPrefix: props.testIdPrefix,
+        isolationWorkKind: props.isolationWorkKind,
+        kindFilter,
     });
+    const kindHeader = useMachinePickerKindHeader({
+        testIDPrefix: props.testIdPrefix ?? 'new-session-machine',
+        facts: listModel.kindFacts,
+        filter: kindFilter,
+        setFilter: setKindFilter,
+    });
+    const showKindFilter = (props.showSearch ?? true) && listModel.kindFacts.length > 0;
+
+    const defaultOption = props.defaultOption;
+    const leadingOptions = props.leadingOptions;
+    const rootStep = React.useMemo((): SelectionListStep => {
+        const options = leadingOptions?.options ?? (defaultOption ? [{
+            id: DEFAULT_OPTION_ID,
+            label: defaultOption.title,
+            ...(defaultOption.subtitle === undefined ? {} : { subtitle: defaultOption.subtitle }),
+            ...(props.testIdPrefix ? { testID: `${props.testIdPrefix}-option:default` } : {}),
+            onSelect: defaultOption.onSelect,
+        }] : []);
+        return options.length ? { ...listModel.rootStep,
+            sections: [{ kind: 'static', id: DEFAULT_OPTION_ID, options }, ...listModel.rootStep.sections],
+        } : listModel.rootStep;
+    }, [defaultOption, leadingOptions, listModel.rootStep, props.testIdPrefix]);
+    const selectedOptionId = leadingOptions?.selectedId
+        ?? (defaultOption?.selected ? DEFAULT_OPTION_ID : listModel.selectedOptionId);
 
     const inline = props.presentation === 'inline';
     const maxHeight = inline ? undefined : props.maxHeight;
@@ -148,26 +222,72 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         <>
         {props.managedMachines === undefined && props.selectedServerId && props.onSelectManagedMachine ?
             <React.Suspense fallback={null}><ManagedMachineSelectionOffers key={props.selectedServerId} serverId={props.selectedServerId}
-                onOffers={receiveOffers} onUse={props.onSelectManagedMachine}
-                onConfigure={props.onConfigureManagedMachine} /></React.Suspense> : null}
+                currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
+                onOffers={receiveOffers} onFailure={setPresetsFailure} onUse={props.onSelectManagedMachine} startsSession={props.managedMachineStartsSession}
+                allowPrewarm={props.allowManagedMachinePrewarm ?? props.managedMachineStartsSession !== undefined}
+                onConfigure={props.onConfigureManagedMachine} presentConfiguration={props.presentManagedMachineConfiguration} /></React.Suspense> : null}
         <SelectionList
+            rootRef={props.rootRef}
             testID={props.testID ?? 'new-session-machine-list'}
-            rootStep={listModel.rootStep}
-            selectedOptionId={listModel.selectedOptionId}
+            currentUiContextCommandScope={props.currentUiContextDraftCommandScope ?? props.currentUiContextCommandScope}
+            currentUiContextPresentationOptionIds={props.currentUiContextDraftCommandScope ? listModel.presentationOptionIds : undefined}
+            currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
+            rootStep={rootStep}
+            selectedOptionId={selectedOptionId}
             onSelect={() => {}}
-            onRequestClose={() => {}}
+            onRequestClose={props.onRequestClose ?? (() => {})}
             autoFocusInputOnWeb={!inline}
             // In a popover the picker is a transient menu: the shared menu rows (inset, rounded,
             // menu height), as the composer's other pickers draw theirs. The picker page keeps list rows.
             optionPresentation={maxHeight === undefined ? undefined : 'menu'}
             maxHeight={maxHeight}
+            // A roster of machines: one hairline parts each group and the columns align (machine-pick-1204 p-cols).
+            roster
+            inputSuffix={showKindFilter ? <View style={styles.filterSlot}>{kindHeader.filterButton}</View> : undefined}
+            inputAccessoryRow={showKindFilter && kindHeader.tokenRow ? <View style={styles.tokenRow}>{kindHeader.tokenRow}</View> : undefined}
             bodyFooter={props.bodyFooter}
+            // Narrowing by Kind or by search changes the rows, not the popover: it keeps its size and its anchored place.
             heightBehavior={
                 maxHeight === undefined
                     ? undefined
-                    : resolvePopoverSelectionListHeightBehavior()
+                    : resolvePopoverSelectionListHeightBehavior('heldContentHeight')
             }
         />
         </>
     );
 }
+
+/** Filter → Kind over the kinds this list holds, counted from its held rows when the menu asks. */
+function useMachinePickerKindHeader(input: Readonly<{
+    testIDPrefix: string;
+    facts: readonly MachinePickerKindFacts[];
+    filter: MachinePickerKindFilter;
+    setFilter: (filter: MachinePickerKindFilter) => void;
+}>) {
+    const language = usePreferredLanguage();
+    const { facts } = input;
+    const presentKinds = React.useMemo(() => {
+        const held = new Set(facts.flatMap(fact => fact.fields.kind ?? []));
+        return MACHINE_PICKER_KINDS.filter(kind => held.has(kind));
+    }, [facts]);
+    const bindings = React.useMemo(() => ({ fields: {
+        kind: { label: t('storeInstalled.groupKind'), icon: 'grid' as const,
+            valueOptions: presentKinds.map(value => ({ value, label: machinePickerKindLabel(value) })) },
+    } }), [presentKinds, language]);
+    const readHeldFacts = React.useCallback(() => facts, [facts]);
+    return useCollectionConditionHeader({ testIDPrefix: input.testIDPrefix, registry: machinePickerKindAdapter.registry,
+        bindings, filters: input.filter, setFilters: input.setFilter, baseFilter: NO_MACHINE_PICKER_KIND_FILTER, readHeldFacts });
+}
+
+const styles = StyleSheet.create((theme) => ({
+    // The funnel overhangs the field's line instead of growing the search row (machine-pick-1204 p-cols: 38 px).
+    filterSlot: {
+        marginVertical: -theme.space.s4,
+    },
+    // The token line stands on the search field's edge, a rhythm step above the hairline that closes the header
+    // (machine-pick-1204 p-filter); the tokens keep their own vertical padding.
+    tokenRow: {
+        paddingHorizontal: theme.space.s12,
+        paddingTop: theme.space.s4,
+    },
+}));

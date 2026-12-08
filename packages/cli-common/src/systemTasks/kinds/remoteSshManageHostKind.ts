@@ -3,13 +3,17 @@ import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHo
 import type { HomeConnectionDescriptorV1, SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import { basename, resolve } from 'node:path';
-import { normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { redactSensitiveSystemTaskJsonValue, type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
-import { parseSystemTaskSshConfig, type SystemTaskSshConnectionConfig } from './relayRuntimeKinds.js';
-import type { RemoteHostTrustResolution } from './remoteSshBootstrapMachineKind.js';
-import { preflightRemoteBackgroundServiceReplacement } from './remoteSshBootstrapMachineKind.js';
+import { parseSystemTaskSshConfig, readRelayRuntimeTaskChannel, type SystemTaskSshConnectionConfig } from './relayRuntimeKinds.js';
+import {
+  preflightRemoteBackgroundServiceReplacement,
+  readRemoteSshTaskChannel,
+  type RemoteHostTrustResolution,
+  type RemoteSshTaskChannel,
+} from './remoteSshBootstrapMachineKind.js';
 import { materializeSshIdentityPrivateKeyToTempFile } from '../ssh/materializeSshIdentityPrivateKeyToTempFile.js';
 import {
   PersonalHomeRelocationTransferCleanupError,
@@ -28,8 +32,8 @@ import {
  */
 export function releaseChannelSwitchDeclinedMessage(
   params: Readonly<{
-    currentDefaultReleaseChannel: 'stable' | 'preview' | 'dev';
-    targetReleaseChannel: 'stable' | 'preview' | 'dev';
+    currentDefaultReleaseChannel: PublicReleaseRingLabel;
+    targetReleaseChannel: RemoteSshTaskChannel;
   }>,
 ): string {
   return `The remote default release channel stayed ${params.currentDefaultReleaseChannel}, so the ${params.targetReleaseChannel} Home was not created. Start again and choose to switch the channel.`;
@@ -77,7 +81,8 @@ export type RemoteSshManageHostDeps = Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     auth: RemoteSshAuth;
     knownHostsMode: 'app' | 'system';
-    channel: 'stable' | 'preview' | 'dev';
+    channel: RemoteSshTaskChannel;
+    purpose?: 'personal-home';
     signal?: AbortSignal;
   }>) => Promise<void>;
   runDaemonServiceCommand: (params: Readonly<{
@@ -86,7 +91,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     knownHostsMode: 'app' | 'system';
     action: 'installOrUpdate' | 'start' | 'stop' | 'restart';
     serviceMode: 'user' | 'none';
-    channel: 'stable' | 'preview' | 'dev';
+    channel: RemoteSshTaskChannel;
     signal?: AbortSignal;
   }>) => Promise<void>;
   runRelayRuntimeCommand: (params: Readonly<{
@@ -94,7 +99,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     auth: RemoteSshAuth;
     knownHostsMode: 'app' | 'system';
     action: 'status' | 'installOrUpdate' | 'start' | 'stop' | 'restart';
-    channel: 'stable' | 'preview' | 'dev';
+    channel: RemoteSshTaskChannel;
     mode: 'user' | 'system';
     signal?: AbortSignal;
   }>) => Promise<SystemTaskJsonObject | null | void>;
@@ -102,7 +107,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     auth: RemoteSshAuth;
     knownHostsMode: 'app' | 'system';
-    channel: 'stable' | 'preview' | 'dev';
+    channel: RemoteSshTaskChannel;
     mode: 'user' | 'system';
     args: readonly string[];
     input?: string;
@@ -124,7 +129,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     auth: RemoteSshAuth;
     knownHostsMode: 'app' | 'system';
-    channel: 'stable' | 'preview' | 'dev';
+    channel: RemoteSshTaskChannel;
     mode: 'user' | 'system';
     homeServerIdentityId: string;
     args: readonly string[];
@@ -138,7 +143,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     auth: RemoteSshAuth;
     knownHostsMode: 'app' | 'system';
-    channel: 'stable' | 'preview' | 'dev';
+    channel: RemoteSshTaskChannel;
     descriptor: HomeConnectionDescriptorV1;
     signal?: AbortSignal;
   }>) => Promise<Readonly<{ kind: 'enrolled' | 'failed' }>>;
@@ -146,7 +151,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     auth: RemoteSshAuth;
     knownHostsMode: 'app' | 'system';
-    channel: 'stable' | 'preview' | 'dev';
+    channel: RemoteSshTaskChannel;
     mode: 'user' | 'system';
     destinationMachineId: string;
     operationId: string;
@@ -194,7 +199,7 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
   ssh: SystemTaskSshConnectionConfig;
   auth: RemoteSshAuth;
   knownHostsMode: 'app' | 'system';
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RemoteSshTaskChannel;
   mode: 'user' | 'system';
   runPersonalHomeCommand: NonNullable<RemoteSshManageHostDeps['runPersonalHomeCommand']>;
   transferPersonalHomeArchive: NonNullable<RemoteSshManageHostDeps['transferPersonalHomeArchive']>;
@@ -467,7 +472,7 @@ export function createRemoteSshManageHostTaskKind(
           const runtimeChannel = parsed.relayRuntime.channel ?? 'stable';
           const runtimeMode = parsed.relayRuntime.mode ?? 'user';
           ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
-          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const personalHome = await deps.runPersonalHomeRelocation({
             ssh: parsed.ssh,
             auth,
@@ -510,7 +515,7 @@ export function createRemoteSshManageHostTaskKind(
           const runtimeChannel = parsed.relayRuntime.channel ?? 'stable';
           const runtimeMode = parsed.relayRuntime.mode ?? 'user';
           ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
-          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const replaceServices = parsed.replaceServices || await preflightRemoteBackgroundServiceReplacement({
             ctx,
             listServices: async () => unwrapRemoteCliJsonData(await deps.runPersonalHomeCommand!({
@@ -529,7 +534,7 @@ export function createRemoteSshManageHostTaskKind(
           });
           let switchChannel = parsed.switchChannel;
           if (!switchChannel) {
-            let currentDefaultReleaseChannel: 'stable' | 'preview' | 'dev' | null = null;
+            let currentDefaultReleaseChannel: PublicReleaseRingLabel | null = null;
             let managedReleaseChannels: SystemTaskJsonValue[] = [];
             try {
               const releaseStatus = unwrapRemoteCliJsonData(await deps.runPersonalHomeCommand({
@@ -713,7 +718,7 @@ export function createRemoteSshManageHostTaskKind(
           };
 
           ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
-          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', ...(ctx.signal ? { signal: ctx.signal } : {}) });
 
           if (parsed.action === 'personalHome.status') {
             return { action: parsed.action, personalHome: (await inspect()).data } satisfies SystemTaskJsonObject;
@@ -791,7 +796,7 @@ export function createRemoteSshManageHostTaskKind(
           const runtimeChannel = parsed.relayRuntime.channel ?? 'stable';
           const runtimeMode = parsed.relayRuntime.mode ?? 'user';
           ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
-          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const inspection = parseRemotePersonalHomeInspection(await deps.runPersonalHomeCommand({
             ssh: parsed.ssh,
             auth,
@@ -1024,13 +1029,13 @@ async function resolveRemoteSshAuth(params: Readonly<{
 
 type RemoteSshManageHostParams = Readonly<{
   action: RemoteSshManageHostAction;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RemoteSshTaskChannel;
   ssh: SystemTaskSshConnectionConfig;
   identityPrivateKey?: string;
   knownHostsMode: 'app' | 'system';
   serviceMode: 'user' | 'none';
   relayRuntime?: Readonly<{
-    channel?: 'stable' | 'preview' | 'dev';
+    channel?: RemoteSshTaskChannel;
     mode?: 'user' | 'system';
   }>;
   personalHomeRelocation?: Readonly<{
@@ -1064,7 +1069,7 @@ function parseRemoteSshManageHostParams(params: unknown): RemoteSshManageHostPar
   const identityPrivateKey = sshRecord && typeof sshRecord.identityPrivateKey === 'string'
     ? sshRecord.identityPrivateKey.trim()
     : '';
-  const channel = normalizePublicReleaseRingLabel(record.channel) || 'stable';
+  const channel = readRemoteSshTaskChannel(record.channel);
   const knownHostsMode = record.knownHostsMode === 'system' ? 'system' : 'app';
   const serviceMode = record.serviceMode === 'none' ? 'none' : 'user';
   if (record.pairDevice !== undefined && typeof record.pairDevice !== 'boolean') {
@@ -1084,7 +1089,7 @@ function parseRemoteSshManageHostParams(params: unknown): RemoteSshManageHostPar
     : null;
   if (action.startsWith('personalHome.') && (
     !relayRuntimeRecord
-    || !normalizePublicReleaseRingLabel(relayRuntimeRecord.channel)
+    || !readRelayRuntimeTaskChannel(relayRuntimeRecord.channel)
     || (relayRuntimeRecord.mode !== 'user' && relayRuntimeRecord.mode !== 'system')
   )) {
     throw new SystemTaskExecutionError(
@@ -1172,13 +1177,13 @@ function parsePersonalHomeOperationOptions(
 
 function parseRemotePersonalHomeCreateResult(
   value: SystemTaskJsonObject,
-  expected: Readonly<{ channel: 'stable' | 'preview' | 'dev'; mode: 'user' | 'system' }>,
+  expected: Readonly<{ channel: RemoteSshTaskChannel; mode: 'user' | 'system' }>,
 ): Readonly<{
   status: 'complete';
   homeServerIdentityId: string;
   canonicalServerUrl: string;
   accountCreated: boolean;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RemoteSshTaskChannel;
   mode: 'user' | 'system';
   descriptor: HomeConnectionDescriptorV1;
 }> {
@@ -1475,7 +1480,7 @@ function unwrapRemoteCliJsonData(value: SystemTaskJsonObject): SystemTaskJsonObj
 }
 
 function parseRelayRuntimeOptions(value: Record<string, unknown>): NonNullable<RemoteSshManageHostParams['relayRuntime']> {
-  const channel = normalizePublicReleaseRingLabel(value.channel) || 'stable';
+  const channel = readRelayRuntimeTaskChannel(value.channel) || 'stable';
   const mode = value.mode === 'system' ? 'system' : 'user';
   return {
     channel,

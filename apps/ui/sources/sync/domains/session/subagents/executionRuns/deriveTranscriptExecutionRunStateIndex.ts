@@ -1,9 +1,10 @@
-import { createStoredReadSchema } from '@happier-dev/protocol';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ExecutionRunLaunchOriginSchema, type ExecutionRunLaunchOrigin } from '@happier-dev/protocol/execution/runs/index';
+import { isSideQuestionTranscriptCallId, SIDE_QUESTION_TRANSCRIPT_META_KEY, SideQuestionTranscriptRefV1Schema } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 
 import { resolveToolTranscriptSidechainId } from '@/components/tools/shell/views/resolveToolTranscriptSidechainId';
-import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
+import { sortTranscriptMessagesOldestFirst, type Message, type ToolCall } from "@happier-dev/session-core/messages";
 import { readExecutionRunIdFromToolPayload } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
 
 import type { SessionSubagentStatus } from '../types';
@@ -27,6 +28,9 @@ export type TranscriptExecutionRunState = {
     backendTarget?: BackendTargetRefV1 | null;
     backendId?: string | null;
     intent?: string | null;
+    promoted?: boolean;
+    askerAccountId?: string;
+    question?: string;
     permissionMode?: string | null;
     retentionPolicy?: string | null;
     runClass?: string | null;
@@ -36,23 +40,6 @@ export type TranscriptExecutionRunState = {
     updatedAtMs?: number;
     finishedAtMs?: number;
 };
-
-function sortMessagesChronologically(messages: readonly Message[]): readonly Message[] {
-    return [...messages]
-        .map((message, index) => ({ message, index }))
-        .sort((left, right) => {
-            const leftSeq = typeof (left.message as any)?.seq === 'number' ? Number((left.message as any).seq) : null;
-            const rightSeq = typeof (right.message as any)?.seq === 'number' ? Number((right.message as any).seq) : null;
-            if (leftSeq != null && rightSeq != null && leftSeq !== rightSeq) return leftSeq - rightSeq;
-
-            const leftCreatedAt = typeof (left.message as any)?.createdAt === 'number' ? Number((left.message as any).createdAt) : null;
-            const rightCreatedAt = typeof (right.message as any)?.createdAt === 'number' ? Number((right.message as any).createdAt) : null;
-            if (leftCreatedAt != null && rightCreatedAt != null && leftCreatedAt !== rightCreatedAt) return leftCreatedAt - rightCreatedAt;
-
-            return left.index - right.index;
-        })
-        .map((entry) => entry.message);
-}
 
 export function readOptionalString(record: Record<string, unknown>, key: string): string | null {
     const value = record[key];
@@ -76,24 +63,28 @@ function readLaunchOrigin(value: unknown): ExecutionRunLaunchOrigin | null {
     return parsed.success ? parsed.data : null;
 }
 
-function readTranscriptBackendTarget(params: Readonly<{
-    inputRecord: Record<string, unknown>;
-    resultRecord: Record<string, unknown>;
-    current?: TranscriptExecutionRunState | undefined;
-}>): BackendTargetRefV1 | null {
-    return (
-        readBackendTargetRef(params.inputRecord.backendTarget)
-        ?? readBackendTargetRef(params.resultRecord.backendTarget)
-        ?? params.current?.backendTarget
-        ?? (() => {
-            const legacyBackendId =
-                readOptionalString(params.inputRecord, 'backendId')
-                ?? readOptionalString(params.resultRecord, 'backendId')
-                ?? params.current?.backendId
-                ?? null;
-            return legacyBackendId ? { kind: 'builtInAgent', agentId: legacyBackendId } satisfies BackendTargetRefV1 : null;
-        })()
-    );
+/** Per-call facts only: previous observations and legacy backend fallback belong to the index. */
+export function readTranscriptExecutionRunToolFields(tool: ToolCall) {
+    const inputRecord = tool.input && typeof tool.input === 'object'
+        ? (tool.input as Record<string, unknown>)
+        : {};
+    const resultRecord = tool.result && typeof tool.result === 'object' && !Array.isArray(tool.result)
+        ? (tool.result as Record<string, unknown>)
+        : {};
+    return {
+        runId: readExecutionRunIdFromToolPayload(tool),
+        displayLabel: readOptionalString(inputRecord, 'label') ?? readOptionalString(resultRecord, 'label'),
+        sidechainId: resolveToolTranscriptSidechainId({ tool, normalizedToolName: 'SubAgentRun' }),
+        backendTarget: readBackendTargetRef(inputRecord.backendTarget) ?? readBackendTargetRef(resultRecord.backendTarget),
+        backendId: readOptionalString(inputRecord, 'backendId') ?? readOptionalString(resultRecord, 'backendId'),
+        promoted: isPromotedTranscriptExecutionRun(tool),
+        intent: readOptionalString(inputRecord, 'intent') ?? readOptionalString(resultRecord, 'intent'),
+        permissionMode: readOptionalString(inputRecord, 'permissionMode') ?? readOptionalString(resultRecord, 'permissionMode'),
+        retentionPolicy: readOptionalString(inputRecord, 'retentionPolicy') ?? readOptionalString(resultRecord, 'retentionPolicy'),
+        runClass: readOptionalString(inputRecord, 'runClass') ?? readOptionalString(resultRecord, 'runClass'),
+        ioMode: readOptionalString(inputRecord, 'ioMode') ?? readOptionalString(resultRecord, 'ioMode'),
+        launchOrigin: readLaunchOrigin(inputRecord.launchOrigin) ?? readLaunchOrigin(resultRecord.launchOrigin),
+    };
 }
 
 export function resolveTranscriptBackendLabel(state: TranscriptExecutionRunState): string | null {
@@ -102,35 +93,60 @@ export function resolveTranscriptBackendLabel(state: TranscriptExecutionRunState
     return state.backendId ?? null;
 }
 
-export function deriveTranscriptExecutionRunStateIndex(messages: readonly Message[]): Readonly<{
+export function* readTranscriptSideQuestionRefs(sidechains?: ReadonlyMap<string, readonly Readonly<{ meta?: unknown }>[]>) {
+    for (const [sidechainId, rows] of sidechains ?? []) {
+        if (!isSideQuestionTranscriptCallId(sidechainId)) continue;
+        for (const row of rows) {
+            if (!row.meta || typeof row.meta !== 'object' || !(SIDE_QUESTION_TRANSCRIPT_META_KEY in row.meta)) continue;
+            const ref = SideQuestionTranscriptRefV1Schema.safeParse(row.meta[SIDE_QUESTION_TRANSCRIPT_META_KEY]);
+            if (!ref.success) continue;
+            yield { ...ref.data, sidechainId };
+            break;
+        }
+    }
+}
+
+/** A promotion is monotonic across transcript observations. */
+function isPromotedTranscriptExecutionRun(tool: ToolCall): boolean {
+    return tool.name === 'SubAgentRun' && (
+        (tool.input as { promoted?: unknown } | null)?.promoted === true
+        || (tool.result as { promoted?: unknown } | null)?.promoted === true
+    );
+}
+
+export function readPromotedTranscriptExecutionRunId(tool: ToolCall): string | null {
+    return isPromotedTranscriptExecutionRun(tool) ? readExecutionRunIdFromToolPayload(tool) : null;
+}
+
+export function deriveTranscriptExecutionRunStateIndex(
+    messages: readonly Message[],
+    sidechains?: ReadonlyMap<string, readonly Readonly<{ meta?: unknown }>[]>,
+): Readonly<{
     byRunId: Map<string, TranscriptExecutionRunState>;
     explicitlyStoppedRunIds: ReadonlySet<string>;
     orderedMessages: readonly Message[];
 }> {
     const byRunId = new Map<string, TranscriptExecutionRunState>();
-    const orderedMessages = sortMessagesChronologically(messages);
+    const orderedMessages = sortTranscriptMessagesOldestFirst(messages);
     const explicitlyStoppedRunIds = deriveExplicitlyStoppedExecutionRunIds(messages);
+
+    for (const ref of readTranscriptSideQuestionRefs(sidechains)) {
+        byRunId.set(ref.runId, { ...ref, intent: 'side_question', status: 'unknown' });
+    }
 
     for (const message of orderedMessages) {
         if (!message || message.kind !== 'tool-call') continue;
-        const toolMessage = message as ToolCallMessage;
+        const toolMessage = message;
         if (toolMessage.tool?.name !== 'SubAgentRun') continue;
 
-        const runId = readExecutionRunIdFromToolPayload(toolMessage.tool);
+        const fields = readTranscriptExecutionRunToolFields(toolMessage.tool);
+        const runId = fields.runId;
         if (!runId) continue;
-
-        const inputRecord = toolMessage.tool.input && typeof toolMessage.tool.input === 'object'
-            ? (toolMessage.tool.input as Record<string, unknown>)
-            : {};
-        const resultRecord = toolMessage.tool.result && typeof toolMessage.tool.result === 'object' && !Array.isArray(toolMessage.tool.result)
-            ? (toolMessage.tool.result as Record<string, unknown>)
-            : {};
         const status = deriveTranscriptExecutionRunStatus(toolMessage.tool);
         const current = byRunId.get(runId);
-        const sidechainId = resolveToolTranscriptSidechainId({ tool: toolMessage.tool, normalizedToolName: 'SubAgentRun' }) ?? current?.sidechainId;
-        const displayLabel = readOptionalString(inputRecord, 'label')
-            ?? readOptionalString(resultRecord, 'label')
-            ?? current?.displayLabel;
+        const sidechainId = fields.sidechainId ?? current?.sidechainId;
+        const displayLabel = fields.displayLabel ?? current?.displayLabel;
+        const backendId = fields.backendId ?? current?.backendId ?? null;
 
         const nextStatus =
             status === 'unknown' && current?.status === 'running'
@@ -143,15 +159,19 @@ export function deriveTranscriptExecutionRunStateIndex(messages: readonly Messag
             toolMessageRouteId: message.id,
             toolId: typeof toolMessage.tool.id === 'string' ? toolMessage.tool.id.trim() : current?.toolId,
             sidechainId: sidechainId ?? undefined,
-            backendTarget: readTranscriptBackendTarget({ inputRecord, resultRecord, current }),
-            backendId: readOptionalString(inputRecord, 'backendId') ?? readOptionalString(resultRecord, 'backendId') ?? current?.backendId ?? null,
-            intent: readOptionalString(inputRecord, 'intent') ?? readOptionalString(resultRecord, 'intent') ?? current?.intent ?? null,
-            permissionMode: readOptionalString(inputRecord, 'permissionMode') ?? readOptionalString(resultRecord, 'permissionMode') ?? current?.permissionMode ?? null,
-            retentionPolicy: readOptionalString(inputRecord, 'retentionPolicy') ?? readOptionalString(resultRecord, 'retentionPolicy') ?? current?.retentionPolicy ?? null,
-            runClass: readOptionalString(inputRecord, 'runClass') ?? readOptionalString(resultRecord, 'runClass') ?? current?.runClass ?? null,
-            ioMode: readOptionalString(inputRecord, 'ioMode') ?? readOptionalString(resultRecord, 'ioMode') ?? current?.ioMode ?? null,
-            launchOrigin: readLaunchOrigin(inputRecord.launchOrigin) ?? readLaunchOrigin(resultRecord.launchOrigin) ?? current?.launchOrigin ?? null,
-            startedAtMs: typeof toolMessage.createdAt === 'number' ? toolMessage.createdAt : current?.startedAtMs,
+            backendTarget: fields.backendTarget ?? current?.backendTarget
+                ?? (backendId ? { kind: 'builtInAgent', agentId: backendId } : null),
+            backendId,
+            intent: fields.intent ?? current?.intent ?? null,
+            ...(fields.promoted || current?.promoted ? { promoted: true } : {}),
+            askerAccountId: current?.askerAccountId,
+            question: current?.question,
+            permissionMode: fields.permissionMode ?? current?.permissionMode ?? null,
+            retentionPolicy: fields.retentionPolicy ?? current?.retentionPolicy ?? null,
+            runClass: fields.runClass ?? current?.runClass ?? null,
+            ioMode: fields.ioMode ?? current?.ioMode ?? null,
+            launchOrigin: fields.launchOrigin ?? current?.launchOrigin ?? null,
+            startedAtMs: current?.startedAtMs ?? toolMessage.createdAt,
             updatedAtMs: typeof toolMessage.createdAt === 'number' ? toolMessage.createdAt : current?.updatedAtMs,
             finishedAtMs: nextStatus === 'running' ? undefined : (typeof toolMessage.createdAt === 'number' ? toolMessage.createdAt : current?.finishedAtMs),
         });

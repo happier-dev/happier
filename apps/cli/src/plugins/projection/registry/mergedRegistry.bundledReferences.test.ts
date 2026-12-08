@@ -10,6 +10,15 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { resolveMergedContributionRegistry } from './createResolvedContributionRegistry';
 
 describe('resolveMergedContributionRegistry bundled reference universe', () => {
+  it('projects only the requested plugin declarations, including an empty runtime scope', async () => {
+    const empty = await resolveMergedContributionRegistry({ pluginIds: [] });
+    expect(empty.pluginDeclarations).toHaveLength(0);
+    expect(empty.agents).toHaveLength(0);
+    const selected = await resolveMergedContributionRegistry({ pluginIds: ['happier.agent.muse'] });
+    expect(selected.pluginDeclarations?.map(entry => entry.pluginId)).toEqual(['happier.agent.muse']);
+    expect(selected.agents.map(agent => agent.id)).toEqual(['muse']);
+    expect(selected.systemTools?.some(tool => tool.pluginId === 'happier.agent.muse')).toBe(true);
+  });
   it('accepts an installed external HostAccess reference to bundled Claude without duplicating its projection or activation', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-merged-bundled-ref-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-bundled-ref-'));
@@ -29,7 +38,7 @@ describe('resolveMergedContributionRegistry bundled reference universe', () => {
         id: pluginId,
         version: '1.0.0',
         displayName: 'Claude consumer',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.js' },
         hostAccess: {
@@ -48,6 +57,8 @@ describe('resolveMergedContributionRegistry bundled reference universe', () => {
           optional: [],
         },
         contributes: {
+          agents: [{ id: 'assistant', title: 'Assistant', runtime: { kind: 'custom' }, primary: 'sessions',
+            capabilities: { surfaces: ['terminal'], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
           actions: [{
             id: 'run',
             title: 'Run',
@@ -93,7 +104,19 @@ describe('resolveMergedContributionRegistry bundled reference universe', () => {
       },
     });
 
+    const scoped = await resolveMergedContributionRegistry({ happyHomeDir, pluginIds: [pluginId] });
+    expect(scoped.agents.map(agent => agent.id)).toEqual([`${pluginId}/assistant`]);
+    expect(scoped.pluginDeclarations?.map(entry => entry.pluginId)).toEqual([pluginId]);
     const registry = await resolveMergedContributionRegistry({ happyHomeDir });
+    const selected = await resolveMergedContributionRegistry({ happyHomeDir,
+      agentIdentity: { pluginId, localId: 'assistant' },
+    });
+    expect(selected.agentDefinitionsById.get(`${pluginId}/assistant`)).toMatchObject({
+      identity: { pluginId, localId: 'assistant' },
+      hostAccess: { required: [expect.objectContaining({ capability: 'connectedAccounts' })] },
+    });
+    expect([...selected.agentDefinitionsById.keys()]).toEqual([`${pluginId}/assistant`]);
+    expect(selected.actions).toEqual([]);
 
     expect(registry.actions).toEqual(expect.arrayContaining([
       expect.objectContaining({

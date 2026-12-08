@@ -5,12 +5,12 @@ import { StyleSheet } from 'react-native-unistyles';
 import { EditorAccessoryBar, EditorAccessoryChip } from '@/components/ui/code/editor/chrome/EditorAccessoryBar';
 import { hapticsLight } from '@/components/ui/theme/haptics';
 import { t } from '@/text';
-import type { IconName } from '@/components/ui/icons/Icon';
 import type {
     MarkdownEditorCommand,
     MarkdownEditorController,
     MarkdownSelectionState,
 } from '@/components/ui/markdown/editor/markdownEditorTypes';
+import { buildMarkdownFormattingCommands, MARKDOWN_IDLE_SELECTION_STATE, type MarkdownFormattingCommand } from './markdownFormattingCommands';
 
 /**
  * Phase-1 formatting toolbar for the rich markdown editor (Lane C / C2).
@@ -47,135 +47,11 @@ export type MarkdownEditorToolbarProps = Readonly<{
     testID?: string;
 }>;
 
-type OcticonName = IconName;
-
-const DEFAULT_SELECTION_STATE: MarkdownSelectionState = {
-    marks: { bold: false, italic: false, strike: false, code: false },
-    blockType: 'paragraph',
-    isLinkActive: false,
-    canUndo: false,
-    canRedo: false,
-};
-
-/**
- * Static descriptor for each always-present formatting chip. `isActive` reads
- * the live selection so the chip can reflect the mark/block currently under the
- * cursor; `command` is dispatched on press.
- */
-type ToolbarChipSpec = Readonly<{
-    id: string;
-    icon: OcticonName;
-    label: string;
-    command: MarkdownEditorCommand;
-    isActive: (state: MarkdownSelectionState) => boolean;
-    /** Optional numeric badge (used to disambiguate H1/H2/H3 which share a glyph). */
-    badge?: string;
-}>;
-
-function buildChipSpecs(): ToolbarChipSpec[] {
-    return [
-        {
-            id: 'heading1',
-            icon: 'text-h',
-            label: t('markdownEditorToolbar.heading1'),
-            command: { kind: 'setHeading', level: 1 },
-            isActive: (s) => s.blockType === 'heading1',
-            badge: '1',
-        },
-        {
-            id: 'heading2',
-            icon: 'text-h',
-            label: t('markdownEditorToolbar.heading2'),
-            command: { kind: 'setHeading', level: 2 },
-            isActive: (s) => s.blockType === 'heading2',
-            badge: '2',
-        },
-        {
-            id: 'heading3',
-            icon: 'text-h',
-            label: t('markdownEditorToolbar.heading3'),
-            command: { kind: 'setHeading', level: 3 },
-            isActive: (s) => s.blockType === 'heading3',
-            badge: '3',
-        },
-        {
-            id: 'bold',
-            icon: 'text-b',
-            label: t('markdownEditorToolbar.bold'),
-            command: { kind: 'toggleBold' },
-            isActive: (s) => s.marks.bold,
-        },
-        {
-            id: 'italic',
-            icon: 'text-italic',
-            label: t('markdownEditorToolbar.italic'),
-            command: { kind: 'toggleItalic' },
-            isActive: (s) => s.marks.italic,
-        },
-        {
-            id: 'strike',
-            icon: 'text-strikethrough',
-            label: t('markdownEditorToolbar.strikethrough'),
-            command: { kind: 'toggleStrike' },
-            isActive: (s) => s.marks.strike,
-        },
-        {
-            id: 'code',
-            icon: 'code',
-            label: t('markdownEditorToolbar.code'),
-            command: { kind: 'toggleCode' },
-            isActive: (s) => s.marks.code,
-        },
-        {
-            id: 'bulletList',
-            icon: 'list-bullets',
-            label: t('markdownEditorToolbar.bulletList'),
-            command: { kind: 'toggleBulletList' },
-            isActive: (s) => s.blockType === 'bulletList',
-        },
-        {
-            id: 'orderedList',
-            icon: 'list-numbers',
-            label: t('markdownEditorToolbar.orderedList'),
-            command: { kind: 'toggleOrderedList' },
-            isActive: (s) => s.blockType === 'orderedList',
-        },
-        {
-            id: 'taskList',
-            icon: 'list-checks',
-            label: t('markdownEditorToolbar.taskList'),
-            command: { kind: 'toggleTaskList' },
-            isActive: (s) => s.blockType === 'taskList',
-        },
-        {
-            id: 'blockquote',
-            icon: 'quotes',
-            label: t('markdownEditorToolbar.blockquote'),
-            command: { kind: 'toggleBlockquote' },
-            isActive: (s) => s.blockType === 'blockquote',
-        },
-        {
-            id: 'codeBlock',
-            icon: 'file-code',
-            label: t('markdownEditorToolbar.codeBlock'),
-            command: { kind: 'toggleCodeBlock' },
-            isActive: (s) => s.blockType === 'codeBlock',
-        },
-        {
-            id: 'horizontalRule',
-            icon: 'minus',
-            label: t('markdownEditorToolbar.horizontalRule'),
-            command: { kind: 'setHorizontalRule' },
-            isActive: () => false,
-        },
-    ];
-}
-
 function MarkdownEditorToolbarInner(props: MarkdownEditorToolbarProps): React.ReactElement {
     const { controller, testID, variant = 'panel' } = props;
     const styles = stylesheet;
 
-    const [selectionState, setSelectionState] = React.useState<MarkdownSelectionState>(DEFAULT_SELECTION_STATE);
+    const [selectionState, setSelectionState] = React.useState<MarkdownSelectionState>(MARKDOWN_IDLE_SELECTION_STATE);
 
     React.useEffect(() => {
         const unsubscribe = controller.subscribeSelection(setSelectionState);
@@ -184,7 +60,7 @@ function MarkdownEditorToolbarInner(props: MarkdownEditorToolbarProps): React.Re
         };
     }, [controller]);
 
-    const chipSpecs = React.useMemo(() => buildChipSpecs(), []);
+    const chipSpecs = React.useMemo(() => buildMarkdownFormattingCommands(), []);
 
     const runCommand = React.useCallback(
         (command: MarkdownEditorCommand) => {
@@ -205,7 +81,7 @@ function MarkdownEditorToolbarInner(props: MarkdownEditorToolbarProps): React.Re
         runCommand({ kind: 'unlink' });
     }, [runCommand]);
 
-    const renderChip = (spec: ToolbarChipSpec) => {
+    const renderChip = (spec: MarkdownFormattingCommand) => {
         const active = spec.isActive(selectionState);
         return (
             <EditorAccessoryChip

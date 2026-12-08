@@ -1,15 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-const mockPrismaMetrics = vi.fn();
 const mockQueryRaw = vi.fn();
 const mockRegisterMetrics = vi.fn();
 const mockDbReadinessChecksInc = vi.fn();
 
 vi.mock("@/storage/db", () => ({
-    db: {
-        $metrics: { prometheus: mockPrismaMetrics },
-        $queryRaw: mockQueryRaw,
-    },
+    probeDbReadiness: () => mockQueryRaw(),
 }));
 
 vi.mock("@/app/monitoring/metrics/index", () => ({

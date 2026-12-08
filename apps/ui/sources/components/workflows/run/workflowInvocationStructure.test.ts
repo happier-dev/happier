@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
-import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { summarizeWorkflowInvocationCoverage } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 
-import { projectWorkflowInvocationStructure, projectWorkflowFlowRunStates, resolveWorkflowInvocationBlock } from './workflowInvocationStructure';
+import { formatWorkflowOccurrenceLabel, projectWorkflowInvocationStructure, projectWorkflowFlowRunStates, resolveWorkflowInvocationBlock, resolveWorkflowInvocationBlockContext } from './workflowInvocationStructure';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
+import { projectReviewRoundReviewers } from '@/components/reviews/reviewRoundReviewers';
+import { projectWorkflowReviewerStatuses } from './workflowRunReviewResult';
 
 /**
  * The public invocation index deliberately withholds authored block ids
@@ -38,6 +40,142 @@ function child(overrides: Readonly<{ id: string; parentRecordId: string; memberO
 }
 
 describe('projectWorkflowInvocationStructure', () => {
+    it('uses completed coverage even when invocation mechanics failed', () => {
+        const definition = definitionOf([step('step-1-reviewer-1')]);
+        const invocation = createWorkflowInvocationIndexFixture({ id: 'reviewer', parentRecordId: 'root',
+            memberOrdinal: '0', sequence: '1', lifecycle: 'failed' });
+        const invocations = [root, invocation];
+        const reviewers = projectReviewRoundReviewers({ state: 'completed', reviewerIds: ['step-1-reviewer-1'], runs: [],
+            reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'completed' }],
+        }, undefined);
+        const structure = projectWorkflowInvocationStructure({ definition, invocations });
+        const state = projectWorkflowFlowRunStates({ invocations, structure, reviewerStatuses: projectWorkflowReviewerStatuses(reviewers) }).get('step-1-reviewer-1')?.[0];
+        expect(state).toMatchObject({ lifecycle: 'failed', statusPresentation: {
+            variant: 'neutral', marker: { kind: 'icon', icon: 'check-circle' },
+        } });
+    });
+    it('projects the settled typed reviewer cause instead of mechanical invocation success', async () => {
+        const definition = definitionOf([step('step-1-reviewer-1')]);
+        const invocation = createWorkflowInvocationIndexFixture({ id: 'reviewer', parentRecordId: 'root',
+            memberOrdinal: '0', sequence: '1', lifecycle: 'completed' });
+        const invocations = [root, invocation];
+        const reviewers = projectReviewRoundReviewers({ state: 'partial', reviewerIds: ['step-1-reviewer-1'], runs: [],
+            reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'failed',
+                reason: { run: 'launch_failed', errorCode: 'provider_model_not_found' } }],
+        }, undefined);
+        const structure = projectWorkflowInvocationStructure({ definition, invocations });
+        const state = projectWorkflowFlowRunStates({ invocations, structure, reviewerStatuses: projectWorkflowReviewerStatuses(reviewers) }).get('step-1-reviewer-1')?.[0];
+        const { t } = await import('@/text');
+        expect(state).toMatchObject({ lifecycle: 'completed', statusPresentation: {
+            label: t('settingsProviders.errors.modelNotFoundTitle'),
+            variant: 'warning', marker: { kind: 'icon', icon: 'warning-circle' },
+        } });
+    });
+    it('names a recorded Agent target on the Map through the catalog', () => {
+        const agentTargetKey = 'agent:happier.agent.muse/muse';
+        const definition = definitionOf([{ kind: 'loop', id: 'agents', repetition: { kind: 'items',
+            items: { kind: 'literal', value: [agentTargetKey] }, execution: 'parallel', failurePolicy: 'collect_outcomes' },
+            body: [step('inspect')] }]);
+        const loop = child({ id: 'loop', parentRecordId: root.id, memberOrdinal: '0', sequence: '1' });
+        const frame = child({ id: 'frame', parentRecordId: loop.id, memberOrdinal: '0', sequence: '2' });
+        const leaf = child({ id: 'leaf', parentRecordId: frame.id, memberOrdinal: '0', sequence: '3' });
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'loop', attempt: '0',
+            logicalInvocationRecordId: frame.id, invocationPath: { blockId: 'agents', scope: [{ kind: 'iteration', blockId: 'agents', index: 0 }] },
+            frame: { ownerBlockId: 'agents', source: { kind: 'item', index: '0', displayLabel: agentTargetKey } } };
+        const invocations = [root, loop, frame, leaf];
+        const projection = projectWorkflowFlow(definition);
+        const structure = projectWorkflowInvocationStructure({ definition, invocations,
+            progressByInvocationId: new Map([[frame.id, progress]]),
+            invocationEvidenceById: new Map([[frame.id, { progress, index: frame }]]),
+            resolveAgentLabel: (key: string) => key === agentTargetKey ? 'Muse' : null,
+        });
+        const state = projectWorkflowFlowRunStates({ invocations, structure, projection,
+            formatOccurrence: occurrence => formatWorkflowOccurrenceLabel(occurrence, projection) }).get('inspect')?.[0];
+        expect(state?.occurrenceLabel).toBe('Muse');
+        expect(state?.repetitions?.[0]?.label).toBe('Muse');
+    });
+
+    it('names cold item participants from accepted inputs without opening invocation bodies', () => {
+        const definition = definitionOf([{ kind: 'loop', id: 'panel', repetition: { kind: 'items',
+            items: { kind: 'input', name: 'participants' }, execution: 'parallel', failurePolicy: 'collect_outcomes' },
+            body: [{ ...step('review'), execution: { participant: { kind: 'item', field: 'value' } } }] }]);
+        const loop = child({ id: 'panel-row', parentRecordId: root.id, memberOrdinal: '0', sequence: '1' });
+        const frame = child({ id: 'frame', parentRecordId: loop.id, memberOrdinal: '1', sequence: '2' });
+        const leaf = child({ id: 'review-row', parentRecordId: frame.id, memberOrdinal: '0', sequence: '3' });
+        const inputs = { participants: [
+            { kind: 'session', session: { serverId: 'home', sessionId: 'alex' } },
+            { kind: 'session', session: { serverId: 'home', sessionId: 'bea' } },
+        ] };
+        const project = (serverId: string) => projectWorkflowInvocationStructure({ definition,
+            invocations: [root, loop, frame, leaf], inputs, serverId,
+            sessionDisplayLabelsById: new Map([['alex', 'Alex'], ['bea', 'Bea']]) });
+        expect(project('home').get(leaf.id)?.occurrence).toEqual([
+            { kind: 'item', blockId: 'panel', index: 1, displayLabel: 'Bea' },
+        ]);
+        expect(project('another-home').get(leaf.id)?.occurrence).toEqual([
+            { kind: 'item', blockId: 'panel', index: 1 },
+        ]);
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: leaf.attempt,
+            logicalInvocationRecordId: leaf.id, invocationPath: { blockId: 'review', scope: [{ kind: 'iteration', blockId: 'panel', index: 1 }] },
+            execution: { kind: 'session', sessionId: 'spawned-reviewer', localInputId: 'review-input' } };
+        const model = { kind: 'model', launch: { title: 'Bea', executionTarget: { serverId: 'home', machineId: 'machine' },
+            directory: { kind: 'path', path: '/repo' }, agentTarget: { kind: 'agent', identity: { pluginId: 'external.agent', localId: 'reviewer' } } } };
+        expect(projectWorkflowInvocationStructure({ definition, invocations: [root, loop, frame, leaf],
+            inputs: { participants: [model, model] }, serverId: 'home', progressByInvocationId: new Map([[leaf.id, progress]]),
+            invocationEvidenceById: new Map([[leaf.id, { index: leaf, progress }]]),
+            sessionDisplayLabelsById: new Map([['spawned-reviewer', 'Generated step Session title']]),
+        }).get(leaf.id)?.occurrence).toEqual([{ kind: 'item', blockId: 'panel', index: 1, displayLabel: 'Bea' }]);
+    });
+    it('names item-bound participants from the exact admitted Session and refuses stale or misbound names', () => {
+        const definition = definitionOf([{ kind: 'loop', id: 'panel', repetition: { kind: 'items',
+            items: { kind: 'input', name: 'participants' }, execution: 'parallel', failurePolicy: 'collect_outcomes' },
+            body: [{ ...step('review'), execution: { participant: { kind: 'item', field: 'value' } } }] }]);
+        const loop = child({ id: 'panel-row', parentRecordId: root.id, memberOrdinal: '0', sequence: '1' });
+        const frame = child({ id: 'frame', parentRecordId: loop.id, memberOrdinal: '0', sequence: '2' });
+        const leaf = child({ id: 'review-row', parentRecordId: frame.id, memberOrdinal: '0', sequence: '3' });
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+            logicalInvocationRecordId: leaf.id, invocationPath: { blockId: 'review', scope: [{ kind: 'iteration', blockId: 'panel', index: 0 }] },
+            execution: { kind: 'session', sessionId: 'external-reviewer', localInputId: 'review-input' } };
+        const frameProgress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'loop', attempt: frame.attempt,
+            logicalInvocationRecordId: frame.id, invocationPath: { blockId: 'panel', scope: progress.invocationPath.scope },
+            frame: { ownerBlockId: 'panel', source: { kind: 'item', index: '0', displayLabel: 'session' } } };
+        const project = (contentRevision = leaf.contentRevision, sessionId = 'external-reviewer', frameLabel = 'session', participantPath?: string[]) => {
+            const namedFrame: WorkflowProgressEnvelopeV1 = { ...frameProgress,
+                frame: { ownerBlockId: 'panel', source: { kind: 'item', index: '0', displayLabel: frameLabel } } };
+            const loopBlock = definition.blocks[0];
+            if (loopBlock?.kind !== 'loop') throw new Error('Expected the panel loop');
+            const scopedDefinition = participantPath === undefined ? definition : definitionOf([{ ...loopBlock,
+                body: [{ ...step('review'), execution: { participant: { kind: 'item', field: 'value', path: participantPath } } }] }]);
+            const structure = projectWorkflowInvocationStructure({ definition: scopedDefinition, invocations: [root, loop, frame, leaf],
+                progressByInvocationId: new Map([[frame.id, namedFrame], [leaf.id, progress]]),
+                invocationEvidenceById: new Map([[frame.id, { index: frame, progress: namedFrame }],
+                    [leaf.id, { index: { ...leaf, contentRevision }, progress }]]),
+                sessionDisplayLabelsById: new Map([[sessionId, 'Release reviewer']]) });
+            return projectWorkflowFlowRunStates({ invocations: [root, loop, frame, leaf], structure,
+                formatOccurrence: occurrence => formatWorkflowOccurrenceLabel(occurrence, projectWorkflowFlow(definition)) }).get('review')?.[0]?.occurrenceLabel;
+        };
+        expect(project()).toBe('Release reviewer');
+        const unnamed = formatWorkflowOccurrenceLabel([{ kind: 'item', blockId: 'panel', index: 0 }], projectWorkflowFlow(definition));
+        expect(project('stale')).toBe(unnamed);
+        expect(project(leaf.contentRevision, 'another-session')).toBe(unnamed);
+        expect(project(leaf.contentRevision, 'unloaded-session', 'External reviewer')).toBe('External reviewer');
+        expect(project(leaf.contentRevision, 'external-reviewer', 'Issue #1482', ['assignee'])).toBe('Issue #1482');
+    });
+    it('states which loop items an occurrence sits in, for the Map item selector', () => {
+        const definition = definitionOf([{ kind: 'loop', id: 'files', repetition: { kind: 'items',
+            items: { kind: 'literal', value: [] }, execution: 'parallel', failurePolicy: 'collect_outcomes' }, body: [step('inspect')] }]);
+        const loop = child({ id: 'loop', parentRecordId: root.id, memberOrdinal: '0', sequence: '1' });
+        const frame = child({ id: 'frame', parentRecordId: loop.id, memberOrdinal: '1', sequence: '2' });
+        const leaf = child({ id: 'leaf', parentRecordId: frame.id, memberOrdinal: '0', sequence: '3' });
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'loop', attempt: '0',
+            logicalInvocationRecordId: frame.id, invocationPath: { blockId: 'files', scope: [{ kind: 'iteration', blockId: 'files', index: 1 }] },
+            frame: { ownerBlockId: 'files', source: { kind: 'item', index: '1', displayLabel: '#1482' } } };
+        const projection = projectWorkflowFlow(definition);
+        const structure = projectWorkflowInvocationStructure({ definition, invocations: [root, loop, frame, leaf],
+            progressByInvocationId: new Map([[frame.id, progress]]), invocationEvidenceById: new Map([[frame.id, { progress, index: frame }]]) });
+        const runStates = projectWorkflowFlowRunStates({ invocations: [root, loop, frame, leaf], structure, projection });
+        expect(runStates.get('inspect')?.[0]?.repetitions).toEqual([{ loopNodeId: 'files', index: 1, label: '#1482' }]);
+    });
     it('names leaf occurrences from their exact opened item frame and drops stale frame labels', () => {
         const definition = definitionOf([{ kind: 'loop', id: 'files', repetition: { kind: 'items',
             items: { kind: 'literal', value: [] }, execution: 'parallel', failurePolicy: 'collect_outcomes' }, body: [step('inspect')] }]);
@@ -122,6 +260,9 @@ describe('projectWorkflowInvocationStructure', () => {
         const projection = projectWorkflowFlow(definition, frozenChildren);
         expect(resolveWorkflowInvocationBlock({ definition, frozenChildren, invocationPath: openedWait.invocationPath }))
             .toBe(frozenChildren['builtin:plan'].blocks[0]);
+        expect(resolveWorkflowInvocationBlockContext({ definition, frozenChildren, sourceRef: 'saved:parent',
+            invocationPath: openedWait.invocationPath })).toEqual({ block: frozenChildren['builtin:plan'].blocks[0],
+            definition: frozenChildren['builtin:plan'], sourceRef: 'builtin:plan' });
         // Opened and unopened ancestry must make the same join even with colliding ids.
         for (const progressByInvocationId of [undefined, new Map([['loop', openedLoop]]),
             new Map([['wait-1', openedWait]]), new Map([['inner-1', openedInner]])]) {

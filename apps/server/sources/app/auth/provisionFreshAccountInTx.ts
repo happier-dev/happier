@@ -21,6 +21,9 @@ import type { ProviderReference } from "@/app/auth/providers/providerReference";
 import type { TeamOAuthAdmissionSource } from "@/app/teams/memberships/teamOAuthAdmissionSource";
 import { acceptTeamInvitationAdmissionReferenceInTx } from "@/app/teams/invitations/accept";
 import { changeUsernameInTx, type UsernameChange } from "@/app/social/usernameUpdate";
+import { acquireTeamMutationAccountAdmissionInTx } from "@/app/teams/memberships/sessionAccessEffects";
+import { HAPPIER_CLOUD_TERMS_VERSION, type HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { recordTermsAcceptanceInTx, requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 
 export type FreshAccountInsertSemantics =
     | Readonly<{ kind: "must_create"; accountId: string }>
@@ -46,6 +49,7 @@ export interface PreparedFreshAccount {
     /** Required for must-create keyed admission; idempotent admission owns its verified key in the semantic. */
     publicKey?: string | null;
     encryptionMode: "plain" | "e2ee";
+    termsAcceptance?: HostedTermsAcceptance;
     usernameChange?: Extract<UsernameChange, { kind: "manual_set" | "identity_fill" }>;
     usernamePolicyEnv?: NodeJS.ProcessEnv;
     contentKeyBinding?: VerifiedAccountContentKeyBinding | null;
@@ -54,6 +58,8 @@ export interface PreparedFreshAccount {
     verifiedMailbox?: NormalizedVerifiedEmail;
     /** Only deliberate Directory-purpose authentication supplies this effect. */
     directoryPreparation?: SameServiceHomeEntryPreparation | null;
+    /** Qualified invitation audience; the caller still consumes the invitation in this transaction. */
+    teamInvitationTeamId?: string;
     teamOAuthAdmission?: Readonly<{
         env: NodeJS.ProcessEnv;
         provider: ProviderReference | null | undefined;
@@ -68,6 +74,7 @@ export interface PreparedFreshAccount {
  * finalizer issues its credential only after the transaction has committed.
  */
 export async function provisionFreshAccountInTx(tx: Tx, prepared: PreparedFreshAccount) {
+    const hostedTermsRequired = requiresHappierCloudTerms(process.env);
     const publicKey = prepared.insertSemantics.kind === "idempotent_verified_signing_identity"
         ? prepared.insertSemantics.publicKey
         : prepared.publicKey ?? null;
@@ -84,13 +91,22 @@ export async function provisionFreshAccountInTx(tx: Tx, prepared: PreparedFreshA
     };
     const existing = prepared.insertSemantics.kind === "idempotent_verified_signing_identity"
         ? await tx.account.findUnique({ where: { publicKey: prepared.insertSemantics.publicKey }, select: { id: true } }) : null;
-    const recheckAdmission = await acquireTeamOAuthAdmissionAccountsInTx(tx, {
-        accountIds: [existing?.id ?? data.id],
-        provider: prepared.teamOAuthAdmission?.provider,
-        connection: prepared.teamOAuthAdmission?.connection,
-        admission: prepared.teamOAuthAdmission?.source,
-        intent: "exclusive",
-    });
+    if (!existing && hostedTermsRequired && prepared.termsAcceptance?.version !== HAPPIER_CLOUD_TERMS_VERSION) {
+        abortFreshAccountProvision('terms_acceptance_required');
+    }
+    const accountIds = [existing?.id ?? data.id];
+    const recheckAdmission = prepared.teamInvitationTeamId
+        ? await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: prepared.teamInvitationTeamId, accountIds, affectedAccountIds: accountIds,
+            membershipChange: { kind: "teamMembership", teamId: prepared.teamInvitationTeamId }, intent: "exclusive",
+        })
+        : await acquireTeamOAuthAdmissionAccountsInTx(tx, {
+            accountIds,
+            provider: prepared.teamOAuthAdmission?.provider,
+            connection: prepared.teamOAuthAdmission?.connection,
+            admission: prepared.teamOAuthAdmission?.source,
+            intent: "exclusive",
+        });
     // Only the already-verified Key Challenge retry contract may select this
     // idempotent arm. Native/OAuth/mTLS/JIT/directory admission must explicitly
     // create a new Account even when a submitted signing key already exists.
@@ -101,6 +117,14 @@ export async function provisionFreshAccountInTx(tx: Tx, prepared: PreparedFreshA
             create: data,
         })
         : await tx.account.create({ data });
+    if (!existing && hostedTermsRequired) {
+        await recordTermsAcceptanceInTx(tx, {
+            accountId: account.id,
+            version: HAPPIER_CLOUD_TERMS_VERSION,
+            context: 'signup',
+            acceptedAt: new Date(),
+        });
+    }
     await acquireAccountSessionOwnerMetadataFenceInTx(tx, account.id, "exclusive");
     await recheckAdmission();
     if (prepared.usernameChange) {

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 
 import { extractAcpMediaContentBlocks } from '../../media/extractAcpMediaContentBlocks';
@@ -14,19 +16,25 @@ export class LegacyAcpSessionMediaPublisher {
             originSource: source,
             toolCallId: result.toolCallId,
         });
-        const fingerprint = `${result.localId}\0${JSON.stringify(extracted.media)}`;
-        if (extracted.media.length > 0 && !this.publishedFingerprints.has(fingerprint)) {
-            this.publishedFingerprints.add(fingerprint);
-            this.emit({
-                type: 'event',
-                name: 'session_media',
-                payload: {
-                    localId: `acp-media-${result.localId}`,
-                    role: 'output',
-                    category: 'tool-artifact',
-                    media: extracted.media,
-                },
-            });
+        if (extracted.media.length > 0) {
+            const fingerprint = createHash('sha256')
+                .update(result.localId)
+                .update('\0')
+                .update(JSON.stringify(extracted.media))
+                .digest('hex');
+            if (!this.publishedFingerprints.has(fingerprint)) {
+                this.publishedFingerprints.add(fingerprint);
+                this.emit({
+                    type: 'event',
+                    name: 'session_media',
+                    payload: {
+                        localId: `acp-media-${result.localId}`,
+                        role: 'output',
+                        category: 'tool-artifact',
+                        media: extracted.media,
+                    },
+                });
+            }
         }
         if (extracted.diagnostics.length > 0) {
             this.emit({

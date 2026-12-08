@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { executeWaitActionV1 } from './waitAction.js';
 import { WaitActionInputV1Schema } from '../specs/wait.js';
@@ -97,8 +97,11 @@ describe('generic wait observation', () => {
     running = false;
   });
   it('cancels only this observation', async () => {
+    const nativeStatic = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    Reflect.deleteProperty(AbortSignal, 'any');
+    onTestFinished(() => { if (nativeStatic) Object.defineProperty(AbortSignal, 'any', nativeStatic); });
     const abort = new AbortController();
-    const waiting = executeWaitActionV1({ target, condition: { kind: 'terminal' } }, {
+    const waiting = executeWaitActionV1({ target, condition: { kind: 'terminal' }, timeout: { durationMs: 1000 } }, {
       execution: async (_target, options) => waitForExecutionRunTerminal({
         runId: target.runId, timeoutMs: null, signal: options.signal,
         readRun: async () => ({ ok: true, data: { run: run('running') } }),
@@ -115,6 +118,7 @@ describe('generic wait observation', () => {
       const { createWorkflowAccountRunActionOwner } = await import('./workflowRunActions.js');
       const runId = '11111111-1111-4111-8111-111111111111';
       const summary = WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'account', visibleTeamId: null,
+        failureUnseen: false, invocationAttentionRequired: observation === 'needs_attention', attentionSeenFailureAt: null, finishedAt: null,
         id: runId, origin: { kind: 'direct' }, state: observation === 'terminal' ? 'succeeded' : observation === 'paused' ? 'paused' : 'running',
         attentionRequired: observation === 'needs_attention', revision: 0, machineId: 'machine', workflowCustodyState: 'pending',
         originDeliveryAckRevision: null, availability: { pause: true, resumeBoundary: false, restoreWorkspace: false,
@@ -149,6 +153,7 @@ describe('generic wait observation', () => {
     const { createWorkflowAccountRunActionOwner } = await import('./workflowRunActions.js');
     const runId = '11111111-1111-4111-8111-111111111111';
     const summary = WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'account', visibleTeamId: null,
+      failureUnseen: false, invocationAttentionRequired: true, attentionSeenFailureAt: null, finishedAt: null,
       id: runId, origin: { kind: 'direct' }, state: 'running', attentionRequired: true,
       revision: 1, machineId: 'machine', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
       availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true,
@@ -157,7 +162,7 @@ describe('generic wait observation', () => {
     const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => 'account',
       storage: { execute: async (request) => {
         expect(request).toMatchObject({ conditions: [...conditions] });
-        return kind === 'terminal' ? { run: { ...summary, state: 'succeeded', attentionRequired: false }, observation: 'terminal', matchedCondition: 'terminal' }
+        return kind === 'terminal' ? { run: { ...summary, state: 'succeeded', attentionRequired: false, invocationAttentionRequired: false }, observation: 'terminal', matchedCondition: 'terminal' }
           : { run: summary, observation: 'needs_attention', matchedCondition: 'attention' };
       } }, definitions: { get: async () => { throw new Error('wait_requires_no_definition'); } },
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),

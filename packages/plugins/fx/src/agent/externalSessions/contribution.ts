@@ -1,15 +1,20 @@
 import { createHash } from 'node:crypto';
+import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation, AgentExternalSessionsResult,
   AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { listFxCandidates } from './candidates.js';
-import { fxFailureCode, fxResultFiles, fxSessionDir, fxSessionsRoot, FxSourceError, isFxRecord as isRecord, listFxSessionIds, readFxMetadata } from './source.js';
-import { fxPrefix, readFxTranscript } from './transcript.js';
+import { FX_IO_CONCURRENCY, fxFailureCode, fxSidecarFiles, fxSessionDir, fxSessionsRoot, FxSourceError, isFxRecord as isRecord, listFxSessionIds, mapWithConcurrency, readFxMetadata } from './source.js';
+import { fxPrefix, readFxTranscript, readFxTranscriptIncremental } from './transcript.js';
 
-type Cursor = Readonly<{ v: 1; root: string; id: string; identity: string; count: number; position: number; prefix: string }>;
+type Cursor = Readonly<{
+  v: 1; root: string; id: string; identity: string; count: number; position: number; prefix: string;
+  eventsSize?: number; eventsMtimeNs?: string; eventsCtimeNs?: string;
+  throughSeq?: number; checkpointCoverage?: number; lastTurnEndOffset?: number;
+  tailWitness?: string; sidecarWitness?: string; partial?: boolean;
+}>;
 const encode = (cursor: Cursor) => Buffer.from(JSON.stringify(cursor)).toString('base64url');
 function decode(raw: string): Cursor {
   let value: unknown;
@@ -20,8 +25,29 @@ function decode(raw: string): Cursor {
     || typeof value.position !== 'number' || !Number.isSafeInteger(value.position) || value.position < 0 || value.position > value.count) {
     throw new FxSourceError('invalid_request');
   }
-  return { v: 1, root: value.root, id: value.id, identity: value.identity,
-    count: value.count, position: value.position, prefix: value.prefix };
+  const optionalValid = (value.eventsSize === undefined || (typeof value.eventsSize === 'number' && Number.isSafeInteger(value.eventsSize) && value.eventsSize >= 0))
+    && (value.eventsMtimeNs === undefined || typeof value.eventsMtimeNs === 'string')
+    && (value.eventsCtimeNs === undefined || typeof value.eventsCtimeNs === 'string')
+    && (value.throughSeq === undefined || (typeof value.throughSeq === 'number' && Number.isSafeInteger(value.throughSeq) && value.throughSeq >= 0))
+    && (value.checkpointCoverage === undefined || (typeof value.checkpointCoverage === 'number' && Number.isSafeInteger(value.checkpointCoverage) && value.checkpointCoverage >= 0))
+    && (value.lastTurnEndOffset === undefined || (typeof value.lastTurnEndOffset === 'number' && Number.isSafeInteger(value.lastTurnEndOffset) && value.lastTurnEndOffset >= 0))
+    && (value.tailWitness === undefined || typeof value.tailWitness === 'string')
+    && (value.sidecarWitness === undefined || typeof value.sidecarWitness === 'string')
+    && (value.partial === undefined || typeof value.partial === 'boolean');
+  if (!optionalValid) throw new FxSourceError('invalid_request');
+  return {
+    v: 1, root: value.root, id: value.id, identity: value.identity,
+    count: value.count, position: value.position, prefix: value.prefix,
+    ...(typeof value.eventsSize === 'number' ? { eventsSize: value.eventsSize } : {}),
+    ...(typeof value.eventsMtimeNs === 'string' ? { eventsMtimeNs: value.eventsMtimeNs } : {}),
+    ...(typeof value.eventsCtimeNs === 'string' ? { eventsCtimeNs: value.eventsCtimeNs } : {}),
+    ...(typeof value.throughSeq === 'number' ? { throughSeq: value.throughSeq } : {}),
+    ...(typeof value.checkpointCoverage === 'number' ? { checkpointCoverage: value.checkpointCoverage } : {}),
+    ...(typeof value.lastTurnEndOffset === 'number' ? { lastTurnEndOffset: value.lastTurnEndOffset } : {}),
+    ...(typeof value.tailWitness === 'string' ? { tailWitness: value.tailWitness } : {}),
+    ...(typeof value.sidecarWitness === 'string' ? { sidecarWitness: value.sidecarWitness } : {}),
+    ...(typeof value.partial === 'boolean' ? { partial: value.partial } : {}),
+  };
 }
 
 async function guarded<T>(request: AgentExternalSessionsInvocation, operation: () => Promise<T>): Promise<AgentExternalSessionsResult<T>> {
@@ -50,17 +76,36 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       const root = fxSessionsRoot(request.source, env());
       const source = { kind: 'fxHome' };
       if (request.includeAccountingSource === false) return { source };
-      const inventory = await discoverAgentAccountingJsonlSource([root], request.signal);
-      if (!inventory.available) throw new FxSourceError('source_unreachable');
-      const files = new Set(inventory.files);
-      const directories = new Set(inventory.topologyDirectories);
-      for (const id of (await listFxSessionIds(root, request.signal)).ids) {
-        const dir = await fxSessionDir(root, id);
-        files.add(join(dir, 'session.json'));
-        const results = await fxResultFiles(dir);
+      const canonicalRoot = await realpath(root).catch((error: unknown) => {
+        if (isRecord(error) && error.code === 'ENOENT') throw new FxSourceError('source_unreachable');
+        throw error;
+      });
+      const files = new Set<string>();
+      const directories = new Set<string>([root, canonicalRoot]);
+      const { ids } = await listFxSessionIds(canonicalRoot, request.signal);
+      const observed = await mapWithConcurrency(ids, FX_IO_CONCURRENCY, async id => {
         request.signal.throwIfAborted();
-        directories.add(results.directory);
-        for (const path of results.files) files.add(path);
+        const dir = await fxSessionDir(root, id, canonicalRoot);
+        const eventsPath = join(dir, 'events.jsonl');
+        const [eventsInfo, toolSidecars, imageSidecars] = await Promise.all([
+          lstat(eventsPath).catch((error: unknown) => {
+            if (isRecord(error) && error.code === 'ENOENT') return null;
+            throw error;
+          }),
+          fxSidecarFiles(dir, 'tool-results'),
+          fxSidecarFiles(dir, 'images'),
+        ]);
+        request.signal.throwIfAborted();
+        return { dir, eventsPath: eventsInfo?.isFile() && !eventsInfo.isSymbolicLink() ? eventsPath : null, toolSidecars, imageSidecars };
+      });
+      for (const entry of observed) {
+        directories.add(entry.dir);
+        files.add(join(entry.dir, 'session.json'));
+        if (entry.eventsPath) files.add(entry.eventsPath);
+        directories.add(entry.toolSidecars.directory);
+        for (const path of entry.toolSidecars.files) files.add(path);
+        directories.add(entry.imageSidecars.directory);
+        for (const path of entry.imageSidecars.files) files.add(path);
       }
       return { source, accountingSource: { rootPath: root,
         resourceKey: `fx:transcripts:${createHash('sha256').update(root).digest('base64url')}`,
@@ -79,34 +124,157 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       const projection = await readFxTranscript(root, request.remoteSessionId, request.signal);
       const prior = request.cursor ? decode(request.cursor) : null;
       if (prior && (prior.root !== root || prior.id !== request.remoteSessionId || prior.identity !== projection.identity
-        || prior.count > projection.items.length || prior.prefix !== fxPrefix(projection.items, prior.count))) throw new FxSourceError('source_invalid');
+        || prior.count > projection.items.length || prior.prefix !== fxPrefix(projection.items, prior.count, projection.sidecarWitness))) throw new FxSourceError('source_invalid');
       const count = prior?.count ?? projection.items.length;
       const bound = prior?.position ?? (request.direction === 'older' ? count : 0);
-      const base: Cursor = { v: 1, root, id: request.remoteSessionId, identity: projection.identity,
-        count, position: count, prefix: fxPrefix(projection.items, count) };
+      const prefix = prior ? prior.prefix : fxPrefix(projection.items, count, projection.sidecarWitness);
+      const base: Cursor = {
+        v: 1, root, id: request.remoteSessionId, identity: projection.identity,
+        count, position: count, prefix,
+        ...(count === projection.items.length ? {
+          eventsSize: projection.eventsSize,
+          eventsMtimeNs: projection.eventsMtimeNs,
+          eventsCtimeNs: projection.eventsCtimeNs,
+          throughSeq: projection.throughSeq,
+          checkpointCoverage: projection.checkpointCoverage,
+          lastTurnEndOffset: projection.lastTurnEndOffset,
+          tailWitness: projection.tailWitness,
+          sidecarWitness: projection.sidecarWitness,
+          partial: projection.partial,
+        } : {}),
+      };
+      const diagnostics = projection.diagnostics ? { diagnostics: projection.diagnostics } : {};
+      const tailCursor = encode(base);
+      const maxNextCursorLen = Buffer.byteLength(encode({ ...base, position: count }));
+      const envelopeBytes = Buffer.byteLength(JSON.stringify({ ok: true as const, value: { items: [],
+        nextCursor: 'A'.repeat(maxNextCursorLen), tailCursor, hasMore: true, truncated: true, ...diagnostics } }));
       const items: AgentExternalSessionsTranscriptPage['items'][number][] = [];
+      let itemsBytes = 0;
       let position = bound;
-      while (items.length < request.maxItems && (request.direction === 'older' ? position > 0 : position < count)) {
-        const index = request.direction === 'older' ? position - 1 : position;
-        const nextItems = request.direction === 'older' ? [projection.items[index]!.item, ...items] : [...items, projection.items[index]!.item];
-        const nextPosition = position + (request.direction === 'older' ? -1 : 1);
-        const trial = { ok: true as const, value: { items: nextItems,
-          nextCursor: encode({ ...base, position: nextPosition }), tailCursor: encode(base), hasMore: true, truncated: projection.partial } };
-        if (!isAgentExternalSessionsResultWithinByteBudget(trial, request.maxSerializedBytes)) {
+      let truncated = projection.partial;
+      const older = request.direction === 'older';
+      while (items.length < request.maxItems && (older ? position > 0 : position < count)) {
+        const index = older ? position - 1 : position;
+        const row = await projection.hydrateRow(projection.items[index]!);
+        truncated ||= row.partial === true;
+        const nextPosition = position + (older ? -1 : 1);
+        let candidateItem: AgentExternalSessionsTranscriptPage['items'][number] = row.item;
+        let itemBytes = Buffer.byteLength(JSON.stringify(candidateItem));
+        const commaBytes = items.length > 0 ? 1 : 0;
+        let fits = envelopeBytes + itemsBytes + commaBytes + itemBytes <= request.maxSerializedBytes;
+        if (!fits) {
+          // Exact check when near/over budget, plus imageUnavailableItem fallback for first item.
+          const trialItems = older ? [candidateItem, ...[...items].reverse()] : [...items, candidateItem];
+          const trial = (list: typeof trialItems, trunc: boolean) => ({ ok: true as const, value: { items: list,
+            nextCursor: encode({ ...base, position: nextPosition }), tailCursor, hasMore: true, truncated: trunc, ...diagnostics } });
+          fits = isAgentExternalSessionsResultWithinByteBudget(trial(trialItems, truncated), request.maxSerializedBytes);
+          if (!fits && !items.length && row.imageUnavailableItem) {
+            candidateItem = row.imageUnavailableItem;
+            truncated = true;
+            itemBytes = Buffer.byteLength(JSON.stringify(candidateItem));
+            fits = isAgentExternalSessionsResultWithinByteBudget(trial([candidateItem], true), request.maxSerializedBytes);
+          }
+        }
+        if (!fits) {
           if (!items.length) throw new FxSourceError('agent_error');
           break;
         }
-        items.splice(0, items.length, ...nextItems);
+        items.push(candidateItem);
+        itemsBytes += commaBytes + itemBytes;
         position = nextPosition;
       }
-      const hasMore = request.direction === 'older' ? position > 0 : position < count;
-      return { items, nextCursor: hasMore ? encode({ ...base, position }) : null,
-        tailCursor: encode(base), hasMore, truncated: projection.partial };
+      if (older) items.reverse();
+      let hasMore = older ? position > 0 : position < count;
+      let nextCursor = hasMore ? encode({ ...base, position }) : null;
+      // If incremental estimate slightly underestimated due to cursor length/escape variance, trim from boundary.
+      while (items.length > 1 && !isAgentExternalSessionsResultWithinByteBudget({ ok: true as const, value: {
+        items, nextCursor, tailCursor, hasMore, truncated, ...diagnostics,
+      } }, request.maxSerializedBytes)) {
+        if (older) { items.shift(); position += 1; } else { items.pop(); position -= 1; }
+        hasMore = older ? position > 0 : position < count;
+        nextCursor = hasMore ? encode({ ...base, position }) : null;
+      }
+      return { items, nextCursor, tailCursor, hasMore, truncated, ...diagnostics };
     }),
     readAfterTranscript: request => guarded(request, async () => {
       const root = fxSessionsRoot(request.source, env());
       const prior = decode(request.cursor);
       if (prior.root !== root || prior.id !== request.remoteSessionId) throw new FxSourceError('invalid_request');
+
+      if (prior.eventsSize !== undefined && prior.eventsMtimeNs !== undefined && prior.eventsCtimeNs !== undefined
+        && prior.throughSeq !== undefined && prior.checkpointCoverage !== undefined && prior.lastTurnEndOffset !== undefined
+        && prior.tailWitness !== undefined && prior.sidecarWitness !== undefined && prior.position === prior.count) {
+        let incremental: Awaited<ReturnType<typeof readFxTranscriptIncremental>>;
+        try {
+          incremental = await readFxTranscriptIncremental(root, request.remoteSessionId, request.signal, {
+            identity: prior.identity,
+            eventsSize: prior.eventsSize,
+            eventsMtimeNs: prior.eventsMtimeNs,
+            eventsCtimeNs: prior.eventsCtimeNs,
+            throughSeq: prior.throughSeq,
+            checkpointCoverage: prior.checkpointCoverage,
+            lastTurnEndOffset: prior.lastTurnEndOffset,
+            tailWitness: prior.tailWitness,
+            sidecarWitness: prior.sidecarWitness,
+            partial: prior.partial === true,
+          });
+        } catch (error) {
+          if (fxFailureCode(error) === 'candidate_not_found') return { outcome: 'source_unavailable' as const };
+          throw error;
+        }
+        if (incremental.kind === 'already_current') return { outcome: 'already_current' as const };
+        if (incremental.kind === 'source_replaced') return { outcome: 'source_replaced' as const };
+        if (incremental.kind === 'gap_or_cursor_expired') return { outcome: 'gap_or_cursor_expired' as const };
+        if (incremental.kind === 'read_failed') {
+          return incremental.diagnostics?.length
+            ? { outcome: 'read_failed' as const, diagnostics: incremental.diagnostics }
+            : { outcome: 'read_failed' as const };
+        }
+        if (incremental.kind === 'advanced_rows' && incremental.items.length <= request.maxItems) {
+          const nextCount = prior.count + incremental.items.length;
+          const nextCursorObj: Cursor = {
+            v: 1, root, id: request.remoteSessionId, identity: incremental.identity,
+            count: nextCount, position: nextCount, prefix: '',
+            eventsSize: incremental.eventsSize,
+            eventsMtimeNs: incremental.eventsMtimeNs,
+            eventsCtimeNs: incremental.eventsCtimeNs,
+            throughSeq: incremental.throughSeq,
+            checkpointCoverage: incremental.checkpointCoverage,
+            lastTurnEndOffset: incremental.lastTurnEndOffset,
+            tailWitness: incremental.tailWitness,
+            sidecarWitness: incremental.sidecarWitness,
+            partial: false,
+          };
+          const nextCursor = encode(nextCursorObj);
+          const envelopeBytes = Buffer.byteLength(JSON.stringify({ ok: true as const, value: { outcome: 'advanced', items: [],
+            nextCursor, boundary: incremental.identity, hasMore: false } }));
+          const items: AgentExternalSessionsTranscriptPage['items'][number][] = [];
+          let itemsBytes = 0;
+          let allFit = true;
+          for (const rawRow of incremental.items) {
+            const row = await incremental.hydrateRow(rawRow);
+            if (row.partial) return { outcome: 'read_failed' as const };
+            const itemBytes = Buffer.byteLength(JSON.stringify(row.item));
+            const commaBytes = items.length > 0 ? 1 : 0;
+            if (envelopeBytes + itemsBytes + commaBytes + itemBytes > request.maxSerializedBytes) {
+              if (!items.length && row.imageUnavailableItem) return { outcome: 'read_failed' as const };
+              if (!items.length) throw new FxSourceError('agent_error');
+              allFit = false;
+              break;
+            }
+            items.push(row.item);
+            itemsBytes += commaBytes + itemBytes;
+          }
+          if (allFit) {
+            const result = { outcome: 'advanced' as const, items, nextCursor, boundary: incremental.identity, hasMore: false };
+            if (isAgentExternalSessionsResultWithinByteBudget({ ok: true as const, value: result }, request.maxSerializedBytes)) {
+              return result;
+            }
+            if (items.length === 1) throw new FxSourceError('agent_error');
+          }
+        }
+      }
+
       let projection: Awaited<ReturnType<typeof readFxTranscript>>;
       try { projection = await readFxTranscript(root, request.remoteSessionId, request.signal); }
       catch (error) {
@@ -114,26 +282,73 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
         throw error;
       }
       if (prior.identity !== projection.identity) return { outcome: 'source_replaced' as const };
-      if (prior.count > projection.items.length || prior.prefix !== fxPrefix(projection.items, prior.count)) {
+      if (prior.count > projection.items.length
+        || (prior.prefix !== '' && prior.prefix !== fxPrefix(projection.items, prior.count, projection.sidecarWitness))) {
         return { outcome: 'gap_or_cursor_expired' as const };
       }
+      const diagnostics = projection.diagnostics;
+      if (diagnostics?.length) return { outcome: 'read_failed' as const, diagnostics };
       if (projection.partial) return { outcome: 'read_failed' as const };
       if (prior.count === projection.items.length) return { outcome: 'already_current' as const };
+
+      const sampleCursorLen = Buffer.byteLength(encode({
+        v: 1, root, id: request.remoteSessionId, identity: projection.identity,
+        count: projection.items.length, position: projection.items.length, prefix: 'A'.repeat(43),
+        eventsSize: projection.eventsSize, eventsMtimeNs: projection.eventsMtimeNs, eventsCtimeNs: projection.eventsCtimeNs,
+        throughSeq: projection.throughSeq, checkpointCoverage: projection.checkpointCoverage,
+        lastTurnEndOffset: projection.lastTurnEndOffset, tailWitness: projection.tailWitness,
+        sidecarWitness: projection.sidecarWitness, partial: false,
+      }));
+      const envelopeBytes = Buffer.byteLength(JSON.stringify({ ok: true as const, value: { outcome: 'advanced', items: [],
+        nextCursor: 'A'.repeat(sampleCursorLen), boundary: projection.identity, hasMore: true } }));
+
       let count = prior.count;
       const items: AgentExternalSessionsTranscriptPage['items'][number][] = [];
+      let itemsBytes = 0;
       while (count < projection.items.length && items.length < request.maxItems) {
-        const nextItems = [...items, projection.items[count]!.item];
-        const nextCursor = encode({ ...prior, count: count + 1, position: count + 1, prefix: fxPrefix(projection.items, count + 1) });
-        if (!isAgentExternalSessionsResultWithinByteBudget({ ok: true, value: { outcome: 'advanced', items: nextItems,
-          nextCursor, boundary: projection.identity, hasMore: true } }, request.maxSerializedBytes)) {
+        const row = await projection.hydrateRow(projection.items[count]!);
+        if (row.partial) return { outcome: 'read_failed' as const };
+        const itemBytes = Buffer.byteLength(JSON.stringify(row.item));
+        const commaBytes = items.length > 0 ? 1 : 0;
+        if (envelopeBytes + itemsBytes + commaBytes + itemBytes > request.maxSerializedBytes) {
+          if (!items.length && row.imageUnavailableItem) return { outcome: 'read_failed' as const };
           if (!items.length) throw new FxSourceError('agent_error');
           break;
         }
-        items.push(projection.items[count]!.item);
+        items.push(row.item);
+        itemsBytes += commaBytes + itemBytes;
         count++;
       }
-      return { outcome: 'advanced' as const, items, nextCursor: encode({ ...prior, count, position: count,
-        prefix: fxPrefix(projection.items, count) }), boundary: projection.identity, hasMore: count < projection.items.length };
+      const atEnd = count === projection.items.length;
+      const makeNextCursor = (c: number) => encode({
+        v: 1, root, id: request.remoteSessionId, identity: projection.identity,
+        count: c, position: c, prefix: fxPrefix(projection.items, c, projection.sidecarWitness),
+        ...(c === projection.items.length ? {
+          eventsSize: projection.eventsSize,
+          eventsMtimeNs: projection.eventsMtimeNs,
+          eventsCtimeNs: projection.eventsCtimeNs,
+          throughSeq: projection.throughSeq,
+          checkpointCoverage: projection.checkpointCoverage,
+          lastTurnEndOffset: projection.lastTurnEndOffset,
+          tailWitness: projection.tailWitness,
+          sidecarWitness: projection.sidecarWitness,
+          partial: false,
+        } : {}),
+      });
+      let nextCursor = makeNextCursor(count);
+      while (items.length > 1 && !isAgentExternalSessionsResultWithinByteBudget({ ok: true as const, value: {
+        outcome: 'advanced', items, nextCursor, boundary: projection.identity, hasMore: count < projection.items.length,
+      } }, request.maxSerializedBytes)) {
+        items.pop();
+        count--;
+        nextCursor = makeNextCursor(count);
+      }
+      if (items.length === 1 && !isAgentExternalSessionsResultWithinByteBudget({ ok: true as const, value: {
+        outcome: 'advanced', items, nextCursor, boundary: projection.identity, hasMore: count < projection.items.length,
+      } }, request.maxSerializedBytes)) {
+        throw new FxSourceError('agent_error');
+      }
+      return { outcome: 'advanced' as const, items, nextCursor, boundary: projection.identity, hasMore: !atEnd || count < projection.items.length };
     }),
   };
 }

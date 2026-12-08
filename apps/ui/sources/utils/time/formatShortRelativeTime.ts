@@ -1,5 +1,32 @@
 import { t } from '@/text';
 
+/** Locale-aware relative label with an absolute-date fallback for Hermes builds without RelativeTimeFormat. */
+export function formatRelativeTimeOrAbsolute(
+    atMs: number,
+    value: number,
+    unit: Intl.RelativeTimeFormatUnit,
+    locales?: Intl.LocalesArgument,
+): string {
+    try {
+        return new Intl.RelativeTimeFormat(locales, { numeric: value === 1 || value === -1 ? 'auto' : 'always' }).format(value, unit);
+    } catch {
+        return new Intl.DateTimeFormat(locales, { dateStyle: 'medium' }).format(new Date(atMs));
+    }
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+
+/**
+ * Minute and hour labels change on the shared wall-clock minute, not on each timestamp's own offset, so every label due
+ * on a tick changes at the same instant (one shared-clock wake, one commit) instead of one commit per row spread across
+ * the minute, and no label is more than 59 s late. Each row still wakes only for its own boundary, so a label that does
+ * not change on a tick does not render. Day and longer labels keep their exact boundary.
+ */
+function alignedBoundaryMs(exactAtMs: number, granularityMs: number): number {
+    return Math.ceil(exactAtMs / granularityMs) * granularityMs;
+}
+
 function relativeTimeUnits(timestamp: number, nowMs: number) {
     const deltaMs = nowMs - timestamp;
     return {
@@ -23,9 +50,9 @@ export function formatRelativeTimeShort(atMs: number, nowMs: number): string {
 export function readRelativeTimeShortRefreshAtMs(atMs: number, nowMs: number): number | null {
     if (!Number.isFinite(atMs) || !Number.isFinite(nowMs)) return null;
     const { minutes, hours, days } = relativeTimeUnits(atMs, nowMs);
-    if (minutes < 1) return atMs + 60_000;
-    if (minutes < 60) return atMs + (minutes + 1) * 60_000;
-    if (hours < 24) return atMs + (hours + 1) * 3_600_000;
+    if (minutes < 1) return alignedBoundaryMs(atMs + MINUTE_MS, MINUTE_MS);
+    if (minutes < 60) return alignedBoundaryMs(atMs + (minutes + 1) * MINUTE_MS, MINUTE_MS);
+    if (hours < 24) return alignedBoundaryMs(atMs + (hours + 1) * HOUR_MS, MINUTE_MS);
     return atMs + (days + 1) * 86_400_000;
 }
 
@@ -50,7 +77,7 @@ export function formatShortRelativeTimeAt(timestamp: number, nowMs: number): str
     return shortRelativeTimeDisplay(timestamp, nowMs).label;
 }
 
-/** Exact boundary of the same label, so an old row does not tick every minute. */
+/** Next change of the same label (on the wall-clock minute for minute and hour labels), so an old row does not tick every minute. */
 export function readShortRelativeTimeRefreshAtMs(timestamp: number, nowMs: number): number | null {
     return shortRelativeTimeDisplay(timestamp, nowMs).nextAtMs;
 }
@@ -61,21 +88,23 @@ function shortRelativeTimeDisplay(timestamp: number, nowMs: number): Readonly<{ 
     if (diff < 0) return { label: '', nextAtMs: timestamp };
 
     const seconds = Math.floor(diff / 1000);
-    if (seconds < 60) return { label: 'now', nextAtMs: timestamp + 60_000 };
+    if (seconds < 60) return { label: t('time.nowShort'), nextAtMs: alignedBoundaryMs(timestamp + MINUTE_MS, MINUTE_MS) };
 
-    if (minutes < 60) return { label: `${minutes}m`, nextAtMs: timestamp + (minutes + 1) * 60_000 };
+    if (minutes < 60) {
+        return { label: t('time.compactAge.minutes', { count: minutes }), nextAtMs: alignedBoundaryMs(timestamp + (minutes + 1) * MINUTE_MS, MINUTE_MS) };
+    }
 
-    if (hours < 24) return { label: `${hours}h`, nextAtMs: timestamp + (hours + 1) * 3_600_000 };
+    if (hours < 24) return { label: t('time.compactAge.hours', { count: hours }), nextAtMs: alignedBoundaryMs(timestamp + (hours + 1) * HOUR_MS, MINUTE_MS) };
 
-    if (days < 7) return { label: `${days}d`, nextAtMs: timestamp + (days + 1) * 86_400_000 };
+    if (days < 7) return { label: t('time.compactAge.days', { count: days }), nextAtMs: timestamp + (days + 1) * 86_400_000 };
 
     const weeks = Math.floor(days / 7);
-    if (weeks < 5) return { label: `${weeks}w`, nextAtMs: timestamp + (weeks + 1) * 7 * 86_400_000 };
+    if (weeks < 5) return { label: t('time.compactAge.weeks', { count: weeks }), nextAtMs: timestamp + (weeks + 1) * 7 * 86_400_000 };
 
     const months = Math.floor(days / 30);
-    if (months < 12) return { label: `${months}mo`, nextAtMs: timestamp + (months + 1) * 30 * 86_400_000 };
+    if (months < 12) return { label: t('time.compactAge.months', { count: months }), nextAtMs: timestamp + (months + 1) * 30 * 86_400_000 };
 
     // Twelve 30-day months end at 360 days, before the first 365-day year.
     const years = Math.max(1, Math.floor(days / 365));
-    return { label: `${years}y`, nextAtMs: timestamp + (years + 1) * 365 * 86_400_000 };
+    return { label: t('time.compactAge.years', { count: years }), nextAtMs: timestamp + (years + 1) * 365 * 86_400_000 };
 }

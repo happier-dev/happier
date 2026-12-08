@@ -1,7 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import axios from 'axios';
-import { readFile } from 'node:fs/promises';
-import { accountSettingsParse, FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
+import type { BackendRuntimeOwnerResolution, ResolvedCliEngineRegistry } from '../engineRegistryTypes';
+import type { HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocation/services/exec';
+import { accountSettingsParse, ActionsSettingsV1Schema, createActionExecutor, FeaturesResponseSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -13,6 +21,7 @@ import type {
   AgentRuntime,
   AgentSessionRuntime,
   AgentSessionRuntimeContext,
+  AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   ResolvedAgentContribution,
@@ -30,12 +39,19 @@ import { resolveBackendRuntimeCore, resolveSessionOwnedRunToolPolicy } from './r
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
+import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
+import { qualifyMcpExecutionSourceForHost, readMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
+import { readRequesterSessionCredentialsForChild, requesterSessionCredentialPath, REQUESTER_SESSION_ID_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createManifestAgentCatalogEntry } from '@/plugins/projection/registry/agentCliMetadata';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveContributedAgentRoutingId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createClaudeNativeAgentSdkContext } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeServices';
 import { createClaudeUnifiedResumeChoiceStartupHandler } from '../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/resumeChoice/startup';
@@ -49,6 +65,15 @@ import { decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetInMemoryAccountSettingsContextForTests(); });
+
+import { ScmDiffSummaryGenerateOutputSchema, ExecutionRunSendRequestSchema, resolveExecutionRunInteractionAffordances } from '@happier-dev/protocol';
+import { executeScmDiffSummaryResultAction } from '@/scm/actions/executeScmDiffSummaryResultAction';
+import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
+import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import type { AgentExecutionRunConversationEventV1, AgentSessionExecutionRunRuntimeFactoryV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/plugin-sdk/sessions';
 
 const AGENT_ID = 'acme.session-agent';
 
@@ -64,38 +89,48 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-function createContributions() {
+function createContributions(delivery: AgentSessionCapabilities['delivery'] = ['newTurn'], policy?: Readonly<{
+  primary: 'sessions' | 'executionRuns';
+  workspaceWrites?: 'deny';
+  localId?: string;
+}>) {
+  const identity = { pluginId: AGENT_ID, localId: policy?.localId ?? AGENT_ID };
+  const agentId = policy?.localId ? resolveContributedAgentRoutingId({ ...identity, provenance: 'external' }) : AGENT_ID;
   const backend = {
-    id: AGENT_ID,
-    agentId: AGENT_ID,
+    id: agentId,
+    agentId,
     provenance: 'external',
     source: { kind: 'path' },
-    definition: { kindVersion: 1, id: AGENT_ID, agentId: AGENT_ID },
+    definition: { kindVersion: 1, id: agentId, agentId },
     pluginId: AGENT_ID,
   } as unknown as ResolvedAgentRuntimeContribution;
   const agent = {
-    id: AGENT_ID,
-    identity: { pluginId: AGENT_ID, localId: AGENT_ID },
+    id: agentId,
+    identity,
     provenance: 'external',
     source: { kind: 'path' },
-    definition: { kindVersion: 1, id: AGENT_ID, ownedBackendIds: [AGENT_ID] },
+    definition: { kindVersion: 1, id: agentId, ownedBackendIds: [agentId] },
     richDefinition: {
       provenance: 'external',
       definition: {
-        id: AGENT_ID,
+        id: identity.localId,
         title: { key: 'agents.acme.title', fallback: 'Acme' },
         description: { key: 'agents.acme.description', fallback: 'Acme' },
         runtime: { kind: 'custom' },
-        primary: 'sessions',
+        primary: policy?.primary ?? 'sessions',
         capabilities: {
           tools: { delivery: 'native_mcp' },
-          sessions: {
+          ...(policy?.primary === 'executionRuns' ? { executionRuns: {
+            open: ['create'], checkpoint: false, stop: true,
+            ...(policy.workspaceWrites ? { workspaceWrites: policy.workspaceWrites } : {}),
+          } } : { sessions: {
             open: ['create', 'resume'],
-            delivery: ['newTurn'],
+            delivery,
             cancel: true,
             executionRunContext: { versions: [1] },
             workStateSources: [{ id: 'tasks', itemKinds: ['task'] }],
-          },
+            ...(policy?.workspaceWrites ? { workspaceWrites: policy.workspaceWrites } : {}),
+          } }),
         },
       },
     },
@@ -103,14 +138,540 @@ function createContributions() {
   } as unknown as ResolvedAgentContribution;
   if (agent.richDefinition?.provenance !== 'external') throw new Error('Expected external Agent fixture');
   const catalogEntry = createManifestAgentCatalogEntry({
-    agentId: AGENT_ID, pluginId: AGENT_ID, definition: agent.richDefinition.definition,
+    agentId, pluginId: AGENT_ID, definition: agent.richDefinition.definition,
     cli: null, provenance: 'external',
   });
-  const contributes = createResolvedContributionRegistry({ agents: [{ ...agent, catalogEntry }] });
-  return { backend, agent, contributes };
+  const projectedAgent = { ...agent, catalogEntry };
+  const contributes = createResolvedContributionRegistry({ agents: [projectedAgent] });
+  return { backend, agent: projectedAgent, contributes, identity };
 }
 
 describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
+
+  it('binds detached Project preparation to the Run signal through Start and Stop', async () => {
+    const { agent, backend, contributes, identity } = createContributions(['newTurn'], { primary: 'executionRuns', localId: 'agent' });
+    const agentId = agent.id;
+    const startRequest = new AbortController();
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture', binding: {
+      accountId: 'runner', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'plain', serverIdentityId: 'fixture-home', machineId: 'machine', installationId: 'installation',
+      actionId: 'execution.run.start', admittedMachineRole: 'use', requestId: 'start',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+    } });
+    const opened = Promise.withResolvers<void>();
+    const preparation = Promise.withResolvers<{ signal: AbortSignal; prepare: HostAgentNativeLaunchPreparation }>();
+    const executionSurfaces = createEmptyBackendExecutionSurfaces();
+    const runtimeOwner: BackendRuntimeOwnerResolution = { backendId: agentId,
+      selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] };
+    const engineAdapter = await resolveBackendRuntimeCore({
+      backend, agent, executionSurfaces, runtimeOwner,
+      nativeAgentRuntime: { executionRuns: { open: async () => {
+        opened.resolve();
+        return {
+          async send() { return { status: 'admitted' }; },
+          async stop() { return { status: 'requested' }; },
+          watch: () => ({ dispose() {} }),
+          async dispose() {},
+        };
+      } } },
+      nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId,
+        localAgentId: identity.localId, occurrenceId: 'detached-project', isCurrent: () => true },
+      createNativeAgentInvocationServices: async ({ signal, prepareAgentNativeLaunch }) => {
+        if (!prepareAgentNativeLaunch) throw new Error('Expected the host Project service');
+        preparation.resolve({ signal, prepare: prepareAgentNativeLaunch });
+        return createUnavailablePluginServices();
+      },
+    });
+    if (!engineAdapter) throw new Error('Expected a native Run adapter');
+    const profileCatalog = buildExecutionRunProfileCatalog();
+    const resolution = { backendId: agentId, agentId, provenance: 'external' as const,
+      runtimeOwner, backend, agent, engineAdapter, executionSurfaces, diagnostics: [] };
+    const engineRegistry: ResolvedCliEngineRegistry = {
+      contributions: contributes,
+      resolveExecutionRunProfileCatalog: async () => profileCatalog,
+      resolveForBackendId: async () => resolution,
+      resolveForAgentTarget: async () => resolution,
+      resolveExecutionSurfaces: async () => executionSurfaces,
+    };
+    const directory = await mkdtemp(join(tmpdir(), 'happier-run-project-lifetime-'));
+    const read = async () => null;
+    const bridge = new ExecutionRunHostBridge({ parentProvider: agentId, cwd: directory, happyHomeDir: directory,
+      machineId: 'machine', sendAcp: async () => {},
+      resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }),
+      resolveAccountSettingsSnapshot: Object.assign(read, {
+        captureForDetachedRun: async () => ({ read, authorization, release: async () => {} }),
+      }),
+    });
+    const resolveRuntime = vi.fn(async (_ingress: { signal: AbortSignal }) => null);
+    try {
+      const started = await bridge.start({ sessionId: null, cwd: directory, intent: 'agent',
+        backendTarget: { kind: 'agent', identity },
+        signal: startRequest.signal, modelSelection: null, instructions: 'Inspect the Project.',
+        permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+        projectLaunchContext: { ingress: { signal: startRequest.signal }, isCurrent: () => true, resolveRuntime },
+      });
+      const [{ signal, prepare }] = await Promise.race([
+        Promise.all([preparation.promise, opened.promise]),
+        bridge.waitForTerminal(started.runId).then(() => { throw new Error('Run ended before Project preparation was bound'); }),
+      ]);
+      await expect(prepare(startRequest.signal, directory, {})).rejects.toMatchObject({ code: 'project_finite_execution_unavailable' });
+      expect(resolveRuntime.mock.calls[0]?.[0].signal).toBe(signal);
+      expect(signal).not.toBe(startRequest.signal);
+      await expect(bridge.stop(started.runId)).resolves.toMatchObject({ ok: true });
+      expect(signal.aborted).toBe(true);
+      expect(startRequest.signal.aborted).toBe(false);
+      await expect(prepare(startRequest.signal, directory, {})).rejects.toBe(signal.reason);
+      expect(resolveRuntime).toHaveBeenCalledTimes(1);
+    } finally {
+      await bridge.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { primary: 'executionRuns', supported: true, configured: true },
+    { primary: 'executionRuns', supported: true, configured: false },
+    { primary: 'executionRuns', supported: false, configured: true },
+    { primary: 'sessions', supported: true, configured: true },
+    { primary: 'sessions', supported: false, configured: true },
+  ] as const)('enforces workspace denial through the selected $primary surface (declared=$supported, configured=$configured)', async ({ primary, supported, configured }) => {
+    const { backend, agent } = createContributions(['newTurn'], {
+      primary, ...(supported ? { workspaceWrites: 'deny' } : {}),
+    });
+    // Native Agent factories are the external boundary; capability admission,
+    // adapter selection and Run configuration remain production owners.
+    const open = vi.fn(async (_request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunRuntime> => ({
+      async send() { return { status: 'admitted' }; },
+      async stop() { return { status: 'requested' }; },
+      watch() { return { dispose() {} }; },
+      async dispose() {},
+    }));
+    const runtime: AgentRuntime = primary === 'executionRuns'
+      ? { executionRuns: { open } }
+      : { sessions: { async open() { throw new Error('Session provisioning is outside this admission case'); } } };
+    // Parent Session persistence is a boundary; no parent writes occur at Run admission.
+    const parentSession = { sessionId: 'readonly-parent',
+      getMetadataSnapshot: () => createTestMetadata({ path: '/repo', machineId: 'machine-a' }),
+    } as unknown as ApiSessionClient;
+    const adapter = await resolveBackendRuntimeCore({
+      backend, agent, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      runtimeOwner: { backendId: AGENT_ID,
+        selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
+      nativeAgentRuntime: runtime,
+      nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId: AGENT_ID,
+        localAgentId: 'default', occurrenceId: 'write-policy-occurrence', isCurrent: () => true },
+    });
+    const create = () => adapter!.runtimeCore.createExecutionRunBackend({
+      scope: primary === 'sessions' ? 'session_owned' : 'detached', cwd: '/repo', runId: 'readonly-run',
+      controllerOccurrenceId: 'readonly-controller', backendId: AGENT_ID, permissionMode: 'read_only', workspaceWrites: 'deny',
+      ...(configured ? { configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: 'read-only' as const, updatedAtMs: 0 }, options: {} } } : {}),
+      ...(primary === 'sessions' ? { sessionInteractionHost: { session: parentSession, machineId: 'machine-a',
+        permissionHandler: createExecutionRunPermissionHandler({ permissionMode: 'read_only', workspaceWrites: 'deny' }),
+      } } : {}),
+      start: { intent: 'review', profileId: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral' },
+    });
+    if (!supported) {
+      expect(create).toThrow(expect.objectContaining({ executionRunErrorCode: 'role_policy_unenforceable' }));
+      expect(open).not.toHaveBeenCalled();
+      return;
+    }
+    const host = create();
+    if (!host) throw new Error('Expected an admitted read-only Run');
+    try {
+      if (primary === 'executionRuns') {
+        await expect(host.provisionRuntime()).resolves.toEqual({ runtimeId: 'readonly-run' });
+        await expect(host.deliverInput('readonly-run', { text: 'Review without changing the workspace.' }))
+          .resolves.toMatchObject({ status: 'admitted' });
+        expect(open.mock.calls[0]?.[0].configuration).toMatchObject({ workspaceWrites: 'deny' });
+      }
+    } finally { await host.dispose(); }
+  });
+
+  it('fails a Session-derived finite helper when a native question cannot be presented', async () => {
+    // Without declared multi-turn delivery the Session adapter is finite;
+    // bounded Session-owned Agents that declare newTurn retain their repair turn.
+    const { backend, agent } = createContributions([]);
+    let state: AgentState = { requests: {}, completedRequests: {} };
+    const parent = { sessionId: 'finite-parent',
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'finite-parent', encryptionMode: 'plain', logger: () => {} }),
+      getMetadataSnapshot: () => createTestMetadata({ path: '/parent', machineId: 'machine-a' }),
+      getAgentStateSnapshot: () => state, updateMetadata: async () => undefined,
+      updateAgentState: async (update: (previous: AgentState) => AgentState) => { state = update(state); },
+      enqueueAgentMessageCommitted: async () => undefined, setExecutionRunWorkerUpdateSource() {},
+    };
+    const permissions = new ProviderEnforcedPermissionHandler(parent as unknown as ApiSessionClient, { logPrefix: '[FiniteQuestion]' });
+    const adapter = await resolveBackendRuntimeCore({
+      backend, agent, runtimeRegistry: null, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      runtimeOwner: { backendId: AGENT_ID,
+        selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
+      // The native Agent and parent persistence are the only external boundaries.
+      nativeAgentRuntime: { sessions: { open: async (request, context) => {
+        let publish: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        return {
+          watch(listener) { publish = listener; return { dispose() {} }; },
+          async send(input) {
+            publish?.({ kind: 'input-accepted', sessionId: request.sessionId, sequence: 1, emittedAtMs: 1,
+              inputIds: input.inputIds, delivery: input.delivery });
+            publish?.({ kind: 'turn-start', sessionId: request.sessionId, sequence: 2, emittedAtMs: 2,
+              turnId: input.delivery.turnId, startedBy: 'host' });
+            await context.services.interactions.askQuestions({ kind: 'questions', title: 'Choose scope',
+              questions: [{ id: 'scope', prompt: 'Which scope?', type: 'text', required: true }],
+            });
+            publish?.({ kind: 'turn-complete', sessionId: request.sessionId, sequence: 3, emittedAtMs: 3,
+              turnId: input.delivery.turnId });
+            return { status: 'admitted' };
+          },
+          async cancel() { return { status: 'notRunning' }; },
+          async dispose() {},
+        };
+      } } },
+      nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId: AGENT_ID,
+        localAgentId: 'default', occurrenceId: 'finite-occurrence', isCurrent: () => true },
+      createNativeAgentInvocationServices: async ({ session, signal, isOccurrenceCurrent }) => ({
+        ...createUnavailablePluginServices(),
+        interactions: createPluginInteractionsService({ currentSession: session?.current ?? null, signal, isOccurrenceCurrent }),
+      }),
+    });
+    const observeToolSource = vi.fn();
+    const runtime = adapter!.runtimeCore.createExecutionRunBackend({
+      scope: 'session_owned', cwd: '/parent', runId: 'finite-child', controllerOccurrenceId: 'finite-child-occurrence',
+      backendId: AGENT_ID, permissionMode: 'read_only',
+      onToolNormalizationSource: observeToolSource,
+      start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response' },
+      sessionInteractionHost: { session: parent as unknown as ApiSessionClient, machineId: 'machine-a', permissionHandler: permissions },
+    });
+    if (!runtime) throw new Error('Expected a Session-derived finite helper');
+    try {
+      await runtime.provisionRuntime({ initialPrompt: 'Review the change' });
+      expect(observeToolSource).toHaveBeenCalledWith({ protocol: 'native', agent: { pluginId: AGENT_ID, localId: 'default' } });
+      await expect(runtime.waitForTurnCompletion?.()).rejects.toMatchObject({ executionRunErrorCode: 'execution_run_interaction_unavailable' });
+      expect(state.requests).toEqual({});
+    } finally { await runtime.dispose(); await permissions.abortPendingRequestsAndFlush('test cleanup'); }
+  });
+
+  it.each(['approved', 'denied', 'canceled', 'agent-denied'] as const)(
+    'settles a retained child Run approval as %s through the parent request store',
+    async (decision) => {
+      const { backend, agent } = createContributions();
+      let state: AgentState = { requests: {}, completedRequests: {} };
+      const rpc = new ServerBoundPermissionRpcHandlerManager('approval-parent');
+      const parentTurn = new AbortController();
+      const parent = { sessionId: 'approval-parent',
+        rpcHandlerManager: rpc,
+        getMetadataSnapshot: () => createTestMetadata({ path: '/parent', machineId: 'machine-a' }),
+        getAgentStateSnapshot: () => state, updateMetadata: async () => undefined,
+        updateAgentState: async (update: (previous: AgentState) => AgentState) => { state = update(state); },
+        updateAgentStateRequestSettlement: async (update: (previous: AgentState) => AgentState) => { state = update(state); },
+        enqueueAgentMessageCommitted: async () => undefined,
+      };
+      const permissionHandler = new ProviderEnforcedPermissionHandler(parent as unknown as ApiSessionClient, {
+        logPrefix: '[ChildApproval]', getWorkspaceWrites: () => 'allow',
+        onAbortRequested: () => parentTurn.abort(),
+      });
+      const offer = { requirementId: 'muse-requirement', source: 'muse', choices: [
+        { id: 'allow_once', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true } },
+        { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
+      ] } as const;
+      const source = NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE;
+      const approvalId = '01a20d9b-cbfb-77e3-bf3c-ef0629c1aa99';
+      const stageOffer = (sourceIndex: number) => ({
+        ...offer, requirementId: JSON.stringify({ approvalId, sourceIndex }),
+        choices: [offer.choices[0], { id: 'abort', label: 'Reject', decision: 'abort', scope: 'once', response: { approved: false } }],
+      } as const);
+      let presentStage: ((sourceIndex: number) => Promise<unknown>) | undefined;
+      let finishTurn: (() => void) | undefined;
+      let settleFromProvider: (() => Promise<boolean>) | undefined;
+      let requestFromProvider: (() => void) | undefined;
+      let permissionResult: unknown;
+      const adapter = await resolveBackendRuntimeCore({
+        backend, agent, runtimeRegistry: null, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+        runtimeOwner: { backendId: AGENT_ID,
+          selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
+        nativeAgentRuntime: { sessions: { open: async (request, context) => {
+          let publish: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+          const permissions = context.services.sessions.current!.permissions;
+          return {
+            watch(listener) { publish = listener; return { dispose() {} }; },
+            async send(input) {
+              publish?.({ kind: 'input-accepted', sessionId: request.sessionId, sequence: 1, emittedAtMs: 1,
+                inputIds: input.inputIds, delivery: input.delivery });
+              publish?.({ kind: 'turn-start', sessionId: request.sessionId, sequence: 2, emittedAtMs: 2,
+                turnId: input.delivery.turnId, startedBy: 'host' });
+              requestFromProvider = () => {
+                void permissions.requestDecision({ requestId: 'muse:approval', toolName: 'Bash', source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+                  input: { command: 'printf child' }, nativeChoices: offer }).then(
+                  result => { permissionResult = result; },
+                  error => { permissionResult = String(error); },
+                );
+              };
+              presentStage = (sourceIndex) => {
+                const nativeChoices = stageOffer(sourceIndex);
+                const requestId = `muse:${nativeChoices.requirementId}`;
+                return permissions.requestDecision({
+                  requestId, toolName: 'Bash', source, nativeChoices,
+                  input: { command: "printf 'ONE\\n' && printf 'TWO\\n'" },
+                }, { async acknowledgeDecisionApplication(result) {
+                  // MSP notifies approval/resolved while approval/decide awaits its ACK.
+                  void permissions.settleObservedDecision!({
+                    requestId, source, decision: result.nativeChoice?.choiceId === 'abort' ? 'abort' : 'approved',
+                  });
+                } });
+              };
+              if (decision === 'approved' || decision === 'denied') {
+                settleFromProvider = () => permissions.settleObservedDecision!({
+                  requestId: 'muse:approval', source, decision,
+                });
+              }
+              finishTurn = () => publish?.({ ...(decision === 'canceled'
+                ? { kind: 'turn-cancelled' as const, cause: 'user' as const } : { kind: 'turn-complete' as const }),
+                sessionId: request.sessionId, sequence: 3, emittedAtMs: 3, turnId: input.delivery.turnId });
+              return { status: 'admitted' };
+            },
+            async cancel({ turnId }) { finishTurn?.(); return { status: 'requested', turnId }; },
+            async dispose() {},
+          };
+        } } },
+        nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId: AGENT_ID,
+          localAgentId: 'default', occurrenceId: 'approval-agent-occurrence', isCurrent: () => true,
+          sourceCustody: { kind: 'managed', immutableGenerationId: 'child-approval-generation', installSource: 'npm' } },
+      });
+      const runtime = adapter!.runtimeCore.createExecutionRunBackend({
+        scope: 'session_owned', cwd: '/parent', runId: 'approval-child', controllerOccurrenceId: 'approval-occurrence',
+        backendId: AGENT_ID, permissionMode: 'default',
+        start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming' },
+        sessionInteractionHost: { session: parent as unknown as ApiSessionClient, machineId: 'machine-a', permissionHandler,
+          readOwnerAccountCredentials: async () => ({ token: 'fixture-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } }),
+        },
+      });
+      if (!runtime) throw new Error('Expected a retained child Run');
+      try {
+        const { runtimeId } = await runtime.provisionRuntime();
+        await runtime.deliverInput(runtimeId, { text: 'Request child consent' }, {
+          localId: 'approval-child-input',
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+          effectiveCallerPermissionMode: 'default',
+        });
+        if (decision === 'agent-denied') {
+          const executor = createActionExecutor({
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({
+              v: 1, approvalWaivedSurfaces: { 'session.permission.respond': ['agent'] },
+            }),
+            // The Home boundary normally transports the Action answer and stamps the daemon RPC.
+            async sessionPermissionRespond({ requestId, nativeChoice, turnId }) {
+              const received = await rpc.handlers.get('session.permission.respond')!(buildSessionPermissionRespondRpcParamsV1({
+                id: requestId!, nativeChoice, ...(turnId ? { turnId } : {}),
+              }));
+              return received ?? { ok: true };
+            },
+          });
+          for (const [sourceIndex, choiceId, selectedDecision] of [[0, 'allow_once', 'approved'], [1, 'abort', 'abort']] as const) {
+            const nativeChoices = stageOffer(sourceIndex);
+            const requestId = `execution-run:approval-child:approval-occurrence:${encodeURIComponent(`muse:${nativeChoices.requirementId}`)}`;
+            const pending = presentStage!(sourceIndex);
+            void pending.catch(() => undefined);
+            await vi.waitFor(() => expect(state.requests?.[requestId]?.nativeChoices).toEqual(nativeChoices));
+            const turnId = state.requests?.[requestId]?.turnId;
+            const receipt = await executor.execute('session.permission.respond', {
+              sessionId: parent.sessionId, requestId, turnId,
+              nativeChoice: { requirementId: nativeChoices.requirementId, choiceId },
+            }, {
+              surface: 'agent', authority: 'account_automation', serverId: 'home-a', defaultSessionId: parent.sessionId,
+              machineId: 'machine-a', actionRequestId: `approval-stage-${sourceIndex}`, signal: parentTurn.signal,
+              actionCaller: { kind: 'session', sessionId: parent.sessionId, starterDepth: 0, turnDepth: 0 },
+            });
+            expect(receipt, JSON.stringify({ sourceIndex, receipt })).toMatchObject({ ok: true, result: { ok: true } });
+            expect(state.requests?.[requestId]).toBeUndefined();
+            await expect(pending).resolves.toMatchObject({ decision: selectedDecision });
+            parentTurn.signal.throwIfAborted();
+          }
+          finishTurn!();
+          await runtime.waitForTurnCompletion?.();
+          expect(parentTurn.signal.aborted).toBe(false);
+          return;
+        }
+        requestFromProvider!();
+        const requestId = 'execution-run:approval-child:approval-occurrence:muse%3Aapproval';
+        await vi.waitFor(() => expect(state.requests?.[requestId],
+          JSON.stringify({ published: Object.keys(state.requests ?? {}), permissionResult })).toMatchObject({ nativeChoices: offer }));
+        const pendingAtTerminal: boolean[] = [];
+        runtime.subscribeRuntimeEvents?.(event => {
+          if (event.kind === 'turn-complete' || event.kind === 'turn-cancelled') {
+            pendingAtTerminal.push(state.requests?.[requestId] !== undefined);
+          }
+        });
+        if (decision === 'canceled') {
+          await runtime.cancel(runtimeId);
+          await runtime.waitForTurnCompletion?.();
+        } else {
+          await expect(settleFromProvider!()).resolves.toBe(true);
+          finishTurn!();
+          await runtime.waitForTurnCompletion?.();
+        }
+        expect(pendingAtTerminal).toEqual([false]);
+        expect(state.requests?.[requestId]).toBeUndefined();
+        expect(state.completedRequests?.[requestId]).toMatchObject({ status: decision });
+      } finally {
+        await runtime.dispose();
+        await permissionHandler.abortPendingRequestsAndFlush('test cleanup');
+      }
+    },
+  );
+
+  it('binds native consent to the configured backend of a detached Run', async () => {
+    const { backend, agent } = createContributions(['newTurn', 'steer', 'followUp']);
+    let state: AgentState = {};
+    const store = new AgentStateRequestStore({ logPrefix: '[DetachedConsent]', target: {
+      scopeId: 'detached-consent', readState: () => state,
+      async updateState(update) { state = update(state); },
+    } });
+    const backendTarget = { kind: 'configuredAcpBackend', backendId: 'qa-inbox-1120-ready294-native' } as const;
+    const offer = { requirementId: 'native-consent', source: 'acp', choices: [
+      { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true } },
+      { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
+    ] } as const;
+    // The Agent is the only runtime substitution. The retained adapter, native
+    // interaction service, scoped response target and request store are real.
+    const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
+      async open() { throw new Error('Expected the retained conversation'); },
+      async openConversation(_request, context) {
+        let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+        return {
+          watch(listener) { publish = listener; return { dispose() { publish = undefined; } }; },
+          async send(input) {
+            publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            publish?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+            const permissions = context.executionRun.services.permissions;
+            if (!permissions) throw new Error('Expected the detached permissions service');
+            await permissions.requestDecision({ requestId: 'acp-consent', toolName: 'Bash', source: 'acp',
+              input: { command: 'echo detached-consent' }, nativeChoices: offer });
+            publish?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+            return { status: 'admitted' };
+          },
+          async dispose() {},
+        };
+      },
+    };
+    const adapter = await resolveBackendRuntimeCore({
+      backend, agent, runtimeRegistry: null, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      runtimeOwner: { backendId: AGENT_ID,
+        selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
+      nativeAgentRuntime: { sessions: {
+        async open() { throw new Error('Detached Run cannot open a Session'); }, executionRunContextV1: factory,
+      } },
+      nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId: AGENT_ID,
+        localAgentId: AGENT_ID, occurrenceId: 'detached-consent-lease', isCurrent: () => true },
+    });
+    const runtime = adapter?.runtimeCore.createExecutionRunBackend({ scope: 'detached', cwd: '/repo',
+      runId: 'detached-consent', controllerOccurrenceId: 'detached-controller', callId: 'detached-call', sidechainId: 'detached-sidechain',
+      backendTarget, backendId: AGENT_ID, permissionMode: 'default', getPermissionRequestStore: () => store,
+      start: { intent: 'agent', runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming' },
+    });
+    if (!runtime) throw new Error('Expected a native Run adapter');
+    try {
+      await runtime.provisionRuntime();
+      const delivery = runtime.deliverInput('detached-consent', { text: 'Request consent' }, {
+        localId: 'detached-input',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        effectiveCallerPermissionMode: 'default',
+      });
+      void delivery.catch(() => undefined);
+      await vi.waitFor(() => expect(store.listOutstandingRequests()).toEqual([expect.objectContaining({
+        nativeChoices: offer,
+        responseTarget: expect.objectContaining({ sessionId: null, runId: 'detached-consent',
+          controllerOccurrenceId: 'detached-controller', backendId: backendTarget.backendId }),
+      })]));
+    } finally { await runtime.dispose(); }
+  });
+
+  it('continues Discuss on the same current detached summary Run after refinement', async () => {
+    const { backend, agent, contributes } = createContributions(['newTurn', 'steer', 'followUp']);
+    const inputs: Array<{ text: string; inputIds: readonly string[] }> = [];
+    let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+    // Only the external native Agent is substituted; adapter selection, public
+    // projection, saved-result admission and input delivery are production owners.
+    const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
+      async open() { throw new Error('Expected the retained conversation facet'); },
+      async openConversation() { return {
+        watch(listener) { publish = listener; return { dispose() {} }; },
+        async send(input) {
+          inputs.push({ text: input.input.text, inputIds: input.inputIds });
+          publish!({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+          publish!({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+          publish!({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant',
+            text: inputs.length === 1 ? '{"summaryMarkdown":"Refined summary"}' : 'The line changed to document the feature.' });
+          publish!({ kind: 'turn-complete', turnId: input.delivery.turnId });
+          return { status: 'admitted' };
+        },
+        async dispose() {},
+      }; },
+    };
+    const adapter = await resolveBackendRuntimeCore({
+      backend, agent, runtimeRegistry: { contributes }, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      runtimeOwner: { backendId: AGENT_ID,
+        selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
+      nativeAgentRuntime: { sessions: { async open() { throw new Error('Detached Run cannot open a Session'); },
+        executionRunContextV1: factory } },
+      nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId: AGENT_ID,
+        generation: 'summary-generation', isCurrent: () => true },
+    } as never);
+    const cwd = '/run/detached-summary';
+    const runtime = adapter!.runtimeCore.createExecutionRunBackend({ scope: 'detached', cwd,
+      runId: 'refined-summary', controllerOccurrenceId: 'refined-occurrence', callId: 'call', sidechainId: 'sidechain',
+      backendId: AGENT_ID, permissionMode: 'read_only',
+      start: { intent: 'scm_diff_summary', runClass: 'long_lived', retentionPolicy: 'resumable' },
+    } as never);
+    if (!runtime) throw new Error('Expected the native summary adapter');
+    let saved: Awaited<ReturnType<typeof scmDiffSummaryResultStore.create>> | undefined;
+    try {
+      const { runtimeId } = await runtime.provisionRuntime({ initialPrompt: 'Refine the captured summary.' });
+      await runtime.waitForTurnCompletion?.();
+      const state: ExecutionRunState = { runId: 'refined-summary', callId: 'call', sidechainId: 'sidechain',
+        sessionId: null, depth: 0, intent: 'scm_diff_summary', backendTarget: { kind: 'builtInAgent', agentId: AGENT_ID },
+        backendId: AGENT_ID, instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1 };
+      // This current controller fixture models the remote Run read boundary.
+      const controller = { kind: 'backend', backend: runtime, cancelled: false, runtimeId, turnInFlight: false } as unknown as
+        Extract<ExecutionRunController, { kind: 'backend' }>;
+      const publicRun = projectExecutionRunPublicState(state, controller);
+      expect(publicRun.lifecycle?.state).toBe('current');
+      expect(resolveExecutionRunInteractionAffordances(publicRun)).toMatchObject({
+        canSend: true, canSteer: false, canFollowUp: false,
+      });
+      saved = await scmDiffSummaryResultStore.create({ cwd, output: ScmDiffSummaryGenerateOutputSchema.parse({
+        success: true, sourceKey: 'comparison', runId: state.runId, requestedOutputs: ['summary'],
+        metadata: { source: { kind: 'workingTree' }, sourceKey: 'comparison' },
+        comparison: { id: 'comparison', source: { kind: 'workingTree' }, repository: { rootPath: cwd }, endpoints: {},
+          inventory: { state: 'complete', files: [], reasons: [] } },
+        outputs: { summary: { state: 'complete', value: { summaryMarkdown: 'Refined summary' } } },
+        analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
+      }) });
+      const discussion = await executeScmDiffSummaryResultAction({ actionId: 'scm.diffSummary.discuss', cwd,
+        input: { cwd, resultId: saved.resultId, expectedRevision: saved.revision, message: 'Why did the line change?' },
+        actionContext: { surface: 'cli', executionRunTargetMachineId: 'machine-a' },
+        executeCanonicalAction: async (actionId, input) => {
+          if (actionId === 'execution.run.get') return { ok: true, result: { run: publicRun } };
+          if (actionId !== 'execution.run.send') throw new Error(`Unexpected child Action ${actionId}`);
+          const request = ExecutionRunSendRequestSchema.parse(input);
+          expect(request.runId).toBe(state.runId);
+          const accepted = await runtime.deliverInput(runtimeId, { text: request.message }, { localId: request.localInputId! });
+          expect(accepted.status).toBe('admitted');
+          return { ok: true, result: { ok: true } };
+        },
+      });
+      expect(discussion, JSON.stringify(discussion)).toMatchObject({ success: true, runId: state.runId, inputId: expect.any(String) });
+      await runtime.waitForTurnCompletion?.();
+      expect(inputs).toHaveLength(2);
+      expect(inputs[1]?.text).toContain('Why did the line change?');
+      expect(discussion).toMatchObject({ inputId: inputs[1]?.inputIds[0] });
+      expect((await scmDiffSummaryResultStore.read({ cwd, resultId: saved.resultId })))
+        .toMatchObject({ success: true, result: { revision: saved.revision } });
+    } finally {
+      await runtime.dispose();
+      if (saved) await scmDiffSummaryResultStore.delete({ cwd, resultId: saved.resultId, expectedRevision: saved.revision });
+    }
+  });
+
   it('publishes a terminal child workspace trust question through the real child context', async () => {
     const { backend, agent } = createContributions();
     setActiveAccountSettingsSnapshot({ scopeKey: 'child-trust', source: 'network', settingsVersion: 1,
@@ -124,16 +685,16 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       getMetadataSnapshot: () => ({ path: '/parent', machineId: 'machine-a' }),
       getAgentStateSnapshot: () => state, updateMetadata: async () => undefined,
       updateAgentState: async (update: (previous: AgentState) => AgentState) => { state = update(state); },
+      updateAgentStateRequestSettlement: async (update: (previous: AgentState) => AgentState) => { state = update(state); },
       enqueueAgentMessageCommitted: async () => undefined,
       setExecutionRunWorkerUpdateSource: () => {},
     };
-    const permissions = new ProviderEnforcedPermissionHandler(parent as unknown as ApiSessionClient, { logPrefix: '[ChildTrust]' });
     const token = `${Buffer.from('{"alg":"none"}').toString('base64url')}.${Buffer.from('{"sub":"trust-owner"}').toString('base64url')}.`;
     const metadata = createTestMetadata({ path: '/parent', machineId: 'machine-a' });
     const controls: SessionRuntimeControls = {};
     applySessionRuntimeControls(controls, { readPermissionHandler: () => permissions });
-    // Compose the actual Session RPC registrar with the existing runtime permission owner.
-    // Registration must not create a competing responder that settles only AgentState.
+    // Session RPC registration precedes runtime installation. Its generic
+    // routes are replaced by the live native permission owner below.
     const registration = registerSessionClientRuntimeHandlers({
       rpcHandlerManager, token, serverId: 'trust-home', serverUrl: 'http://127.0.0.1:1',
       readOwnerAccountCredentials: async () => ({ token, encryption: null }),
@@ -148,6 +709,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
       persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
     });
+    const permissions = new ProviderEnforcedPermissionHandler(parent as unknown as ApiSessionClient, { logPrefix: '[ChildTrust]' });
     const trust = 'Accessing workspace:\n/tmp/new-child\nQuick safety check: Is this a project you created or one you trust?\n❯ No, exit\n  Yes, I trust this folder\nEnter to confirm · Esc to cancel';
     const focusedTrust = trust.replace('❯ No, exit', '  No, exit').replace('  Yes, I trust this folder', '❯ Yes, I trust this folder');
     const port = createFakeControlPort({ captures: [trust, focusedTrust, '──────────────────────────────\n❯ \n──────────────────────────────'] });
@@ -186,10 +748,11 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       expect(requestId).toContain('execution-run:trust-child:trust-child-occurrence:');
       expect(request).toMatchObject({ tool: 'AskUserQuestion', arguments: { happierDialog: { dialogId: 'trust_folder' } } });
       expect(port.sentLiteral).toEqual([]);
-      await rpcHandlerManager.handleRequest({ method: `${parent.sessionId}:session.user_action.answer`,
+      const answer = await rpcHandlerManager.handleRequest({ method: `${parent.sessionId}:session.user_action.answer`,
         params: { id: requestId, approved: true, answers: { claudeUnifiedTerminalTrustFolder: ['trust_once'] } },
         callerAuthority: 'present_user',
       });
+      expect(answer, JSON.stringify(answer)).toBeUndefined();
       await vi.waitFor(() => expect(state.requests?.[requestId]).toBeUndefined());
       expect(port.sentKeys).toEqual(['ArrowDown', 'Enter']);
       expect(state.completedRequests?.[requestId]).toMatchObject({ status: 'approved' });
@@ -487,32 +1050,48 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     };
 
     const ownerToken = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-    const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true, credentialResources: { enabled: true } } }, capabilities: {} });
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(features)));
-    // Home transport is replaced; the detached Run consumes the actual Machine
-    // snapshot resolver, shared-resource admission and MCP materializer.
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
-      const target = new URL(String(url));
-      expect(target.origin).toBe('https://detached-run-owner.test');
-      if (target.pathname === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
-      if (target.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
-        mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-      } };
-      if (target.pathname === '/v1/account/entity-rows/mcp' && snapshot.mcpServerCatalog?.status === 'ready') return {
-        status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: snapshot.mcpServerCatalog.catalog } },
-      };
-      if (target.pathname === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [{
+    if (snapshot.mcpServerCatalog?.status !== 'ready') throw new Error('Expected the fixture MCP catalog');
+    // Home transport is replaced; actual Account/Session birth and Machine
+    // custody qualify the source before the detached Run materializes MCP.
+    const sourceFixture = await createProjectSessionRuntimeFixture({
+      accountId: 'owner', serverId: 'detached-run-owner', serverUrl: 'https://detached-run-owner.test',
+      homeServerIdentityId: 'srv_detached_run_owner', boundSessionId: 'detached-source-parent',
+      credentials: { token: ownerToken, encryption: null }, mcpCatalog: snapshot.mcpServerCatalog.catalog,
+      readAdditionalHttpResponse: async url => {
+        if (new URL(url).pathname !== '/v1/account/saved-secrets/resources/materials') return undefined;
+        return { status: 200, data: { resources: [{
         resourceId: 'wilson-token', encryptionMode: 'plain', recipientEnvelope: null,
         storedContent: snapshot.savedSecretResources?.[0]?.storedContent,
         entry: { ref: 'happier:shared-secret:v1:wilson-token', source: 'shared_resource', relationship: 'owner',
           ownerAccountId: 'owner', name: 'Test token', kind: 'token', revision: 1, materialStatus: 'ready',
           capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-      }] } };
-      return { status: 404, data: {} };
+        }] } };
+      },
     });
-    const resolveOwnerSnapshot = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine-a',
+    const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true, credentialResources: { enabled: true } } }, capabilities: {} });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(features)));
+    const childEnvironment = createEnvKeyScope([REQUESTER_SESSION_ID_ENV]);
+    childEnvironment.patch({ [REQUESTER_SESSION_ID_ENV]: 'detached-source-parent' });
+    onTestFinished(() => childEnvironment.restore());
+    const sourceCredentials = await readRequesterSessionCredentialsForChild(requesterSessionCredentialPath({
+      happyHomeDir: sourceFixture.directory, sessionId: 'detached-source-parent', attribution: sourceFixture.bootstrap.attribution,
+    }));
+    if (!sourceCredentials) throw new Error('Expected the actual admitted child credential custody');
+    const ownerSnapshot = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine',
       serverHttpBaseUrl: 'https://detached-run-owner.test', readCredentials: async () => ({ token: ownerToken, encryption: null }),
       isOwnerCurrent: () => true, onSettings: () => {} });
+    let qualifiedSource: ReturnType<typeof readMcpExecutionSource> | undefined;
+    const resolveOwnerSnapshot = Object.assign(ownerSnapshot, {
+      readAgentExecutionContext: vi.fn(async (signal?: AbortSignal) => {
+        qualifiedSource ??= readMcpExecutionSource({ credentials: sourceCredentials,
+          sessionId: 'detached-source-parent', machineId: 'machine', serverHttpBaseUrl: 'https://detached-run-owner.test',
+          signal: sourceFixture.signal }).then(source => qualifyMcpExecutionSourceForHost(source, sourceFixture.signal));
+        const source = await qualifiedSource;
+        signal?.throwIfAborted();
+        if (source.kind !== 'requester' || source.identity.kind === 'owner_person') throw new Error('Expected admitted Agent source custody');
+        return { requesterIdentity: source.identity, isolationEnabled: false };
+      }),
+    });
 
     const runtime = adapter?.runtimeCore.createExecutionRunBackend({
       scope: 'detached',
@@ -529,10 +1108,11 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         capabilitySelection: { mcp: {
         v: 1, managedServersEnabled: false, forceIncludeServerIds: ['wilson-brief'], forceExcludeServerIds: [],
       } } },
-      machineId: 'machine-a', resolveAccountSettingsSnapshot: resolveOwnerSnapshot,
+      machineId: 'machine', resolveAccountSettingsSnapshot: resolveOwnerSnapshot,
     } as never);
     const messages: import('@/agent/core/AgentMessage').AgentMessage[] = [];
     runtime?.subscribeMessages(message => messages.push(message));
+    expect(runtime?.interaction).toBeUndefined();
     await expect(runtime?.provisionRuntime({ initialPrompt: 'Run independently' })).resolves.toEqual({
       runtimeId: 'run-detached',
     });
@@ -540,6 +1120,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     try {
       expect(sessionOpen).not.toHaveBeenCalled();
       expect(executionRunOpen).toHaveBeenCalledOnce();
+      expect(resolveOwnerSnapshot.readAgentExecutionContext).toHaveBeenCalledOnce();
       await expect(runtime?.waitForTurnCompletion?.()).resolves.toBeUndefined();
       const output = messages.filter(message => message.type === 'model-output').map(message => message.textDelta ?? message.fullText ?? '').join('');
       const openedRun = executionRunOpen.mock.calls[0]?.[0];
@@ -548,8 +1129,8 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         .toEqual({ ok: true, value: { verdict: 'done' } });
       expect(executionRunOpen.mock.calls[0]?.[0]).toMatchObject({ localInputId: 'judge-input', resultContract: { kind: 'json' } });
       const mcpServers = executionRunOpen.mock.calls[0]?.[0].mcpServers;
-      expect(Object.keys(mcpServers ?? {})).toEqual(['wilson-brief']);
-      const server = mcpServers?.['wilson-brief'];
+      expect(Object.keys(mcpServers ?? {})).toEqual(['wilson_brief']);
+      const server = mcpServers?.wilson_brief;
       expect(server?.env).not.toHaveProperty('WILSON_TOKEN');
       const configPath = server?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
       if (!configPath) throw new Error('Expected owned secure MCP launcher configuration');
@@ -567,10 +1148,11 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       expect(observedContext.executionRun.services).not.toHaveProperty('transcripts');
     } finally {
       await runtime?.dispose();
+      await resolveOwnerSnapshot.dispose();
     }
   });
 
-  it('opens with the Run-bound tool profile and projects host transcript writes into the Run sidechain', async () => {
+  it('opens with the Run-bound tool profile and materializes terminal images after committing to the Run sidechain', async () => {
     const { backend, agent } = createContributions();
     const runtimeLifetime = new AbortController();
     const witness: AgentInvocationTurnAdmissionWitness = {
@@ -593,14 +1175,19 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     });
 
     const enqueued: { provider: string; body: Record<string, unknown> }[] = [];
+    const publicationOrder: string[] = [];
+    type MediaRequest = Parameters<NonNullable<NonNullable<Parameters<typeof resolveBackendRuntimeCore>[0]['executionSurfaces']['externalSession']>['materializeTranscriptMedia']>>[0];
+    const materialized: MediaRequest[] = [];
     const parentSession = {
       sessionId: 'session-a',
       getMetadataSnapshot: () => ({ path: '/parent', machineId: 'machine-a' }),
       updateMetadata: async () => undefined,
       updateAgentState: async () => undefined,
+      fetchCommittedTranscriptLocalIdBaseline: async () => ({ localIds: new Set<string>(), complete: true }),
       enqueueAgentMessageCommitted: async (provider: string, body: Record<string, unknown>) => {
         enqueued.push({ provider, body });
-        return { persisted: true } as never;
+        publicationOrder.push('commit');
+        return { persisted: true, delivered: true };
       },
     };
     // The parent's durable writer must never receive a Session-owned Run event.
@@ -628,13 +1215,50 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       openedSkills = request.skills;
       openedContext = context;
       await context.session.services.transcripts.publishSessionEvent({ type: 'switch', mode: 'local' });
+      await context.session.services.transcripts.followSource!({ providerSessionId: 'native-run-a', replay: 'fresh' });
       throw new Error('stop-after-open-request');
     });
 
+    // Native Agent source transport and durable transcript persistence are the boundaries;
+    // Run composition, terminal follow, and transcript projection remain real.
+    const externalSessionHostOperations: NonNullable<Parameters<typeof resolveBackendRuntimeCore>[0]['externalSessionHostOperations']> = {
+      bindSession: () => ({
+        executeFollow: async () => ({ status: 'unavailable', code: 'not-configured' }),
+        executeProviderSessionFollow: async ({ listener }) => {
+          await listener({
+            kind: 'data', providerSessionId: 'native-run-a', source: { kind: 'claudeConfig', projectId: 'project' },
+            fromCursor: null, nextCursor: 'image-cursor',
+            items: [{ id: 'image-item', timestampMs: 10, kind: 'event',
+              toolResultMedia: { sourceMessageId: 'image-source-message', toolCallId: 'read-image' },
+              data: { role: 'agent', content: { type: 'acp', agentId: AGENT_ID, data: {
+                type: 'tool-result', callId: 'read-image', output: [{ type: 'image' }],
+              } } },
+            }],
+          });
+          return { status: 'following', startingCursor: null, subscription: { dispose: async () => undefined } };
+        },
+        retire: async () => undefined,
+      }),
+    };
+    const executionSurfaces: Parameters<typeof resolveBackendRuntimeCore>[0]['executionSurfaces'] = {
+      ...createEmptyBackendExecutionSurfaces(),
+      externalSession: {
+        validateSource: ({ source }) => ({ ok: true, source }),
+        listCandidates: async () => ({ candidates: [], nextCursor: null }),
+        pageTranscript: async () => { throw new Error('Follow supplies the source page'); },
+        readAfterTranscript: async () => ({ outcome: 'already_current' }),
+        materializeTranscriptMedia: async request => {
+          request.signal?.throwIfAborted();
+          materialized.push(request);
+          publicationOrder.push('media');
+        },
+      },
+    };
     const adapter = await resolveBackendRuntimeCore({
       backend,
       agent,
-      executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      executionSurfaces,
+      externalSessionHostOperations,
       runtimeOwner: {
         backendId: AGENT_ID,
         selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID },
@@ -689,7 +1313,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     } as never);
     expect(runtime, 'retained Session-owned Run runtime').toBeTruthy();
 
-    await expect(runtime!.provisionRuntime()).rejects.toThrow('stop-after-open-request');
+    const openFailure = await runtime!.provisionRuntime().catch((error: unknown) => error);
 
     // The Run's own tool profile reached the provider open request.
     expect(openedMcpServers).toEqual({ happier: { command: 'happier-mcp', args: ['--run', 'run-a'] } });
@@ -704,8 +1328,16 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     expect(toolBindingRequest!.isCurrent()).toBe(true);
     // Host-service transcript publication landed in the Run sidechain, not the main transcript.
     expect(openedContext).toBeTruthy();
-    expect(parentEnqueue).toHaveBeenCalledTimes(1);
+    expect(parentEnqueue).toHaveBeenCalledTimes(2);
     expect(enqueued[0]?.body).toMatchObject({ sidechainId: 'sidechain-a', type: 'event' });
+    expect(enqueued[1]?.body).toMatchObject({ sidechainId: 'sidechain-a', type: 'tool-result', callId: 'read-image' });
+    expect(publicationOrder).toEqual(['commit', 'commit', 'media']);
+    expect(materialized).toEqual([expect.objectContaining({
+      source: { kind: 'claudeConfig', projectId: 'project' }, remoteSessionId: 'native-run-a',
+      itemId: 'image-item', sourceMessageId: 'image-source-message', toolCallId: 'read-image', cursor: 'image-cursor',
+      signal: expect.any(AbortSignal),
+    })]);
+    expect(openFailure).toMatchObject({ message: 'stop-after-open-request' });
 
     // A failed open releases the Run-specific tool binding, never the parent's.
     expect(disposeRunToolBinding).toHaveBeenCalledTimes(1);

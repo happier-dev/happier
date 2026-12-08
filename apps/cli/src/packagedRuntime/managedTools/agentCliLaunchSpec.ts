@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/cli-common/agents/resolution';
 import { resolveDirectJavaScriptRuntimeCommand } from '@happier-dev/cli-common/agents/managedJavaScriptRuntime';
 import { isWindowsShellShimPath } from '@happier-dev/cli-common/process';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 import { resolveCliRuntimeAssetPath } from '../assets/resolveCliRuntimeAssetPath';
 import { isBun } from '../../utils/runtime';
@@ -18,6 +19,8 @@ export type AgentCliLaunchSpec = Readonly<{
   args: readonly string[];
   /** The builder launches the provider in this process rather than a shell-shim child. */
   providerExitOwnership?: 'direct';
+  /** GitHub CLI selected inside the admitted member's OS process. */
+  memberGithubCliExecutable?: string;
 }>;
 
 /**
@@ -41,6 +44,7 @@ export function bindAgentCliLaunchSpec(params: Readonly<{
       resolvedPath: params.spec.resolvedPath,
       command: params.spec.command,
       args: Object.freeze([...params.spec.args]),
+      ...(params.spec.memberGithubCliExecutable ? { memberGithubCliExecutable: params.spec.memberGithubCliExecutable } : {}),
       ...(params.spec.providerExitOwnership ? { providerExitOwnership: params.spec.providerExitOwnership } : {}),
     }),
   });
@@ -48,16 +52,18 @@ export function bindAgentCliLaunchSpec(params: Readonly<{
 
 export function resolveAgentCliLaunchSpecForRuntime(
   runtimeSpec: AgentCliRuntimeDescriptor,
-  opts: Readonly<{ processEnv?: NodeJS.ProcessEnv; platform?: NodeJS.Platform }> = {},
+  opts: Readonly<{ processEnv?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; cwd?: string }> = {},
 ): AgentCliLaunchSpec | null {
-  const processEnv = opts.processEnv ?? process.env;
+  const processEnv = opts.processEnv ?? sessionProcessEnvironment();
+  const cwd = opts.cwd ?? sessionWorkingDirectory();
   const resolved = resolveAgentCliCommandForRuntime(runtimeSpec, {
     processEnv,
+    cwd,
     isBunRuntime: isBun(),
     currentExecPath: process.execPath,
   });
   if (!resolved) return null;
-  return buildAgentCliLaunchSpecFromResolution(resolved, { processEnv, platform: opts.platform });
+  return buildAgentCliLaunchSpecFromResolution(resolved, { processEnv, platform: opts.platform, cwd });
 }
 
 /**
@@ -71,9 +77,9 @@ export function resolveAgentCliLaunchSpecForRuntime(
  */
 export function buildAgentCliLaunchSpecFromResolution(
   resolved: AgentCliCommandResolution,
-  opts: Readonly<{ processEnv?: NodeJS.ProcessEnv; platform?: NodeJS.Platform }> = {},
+  opts: Readonly<{ processEnv?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; cwd?: string }> = {},
 ): AgentCliLaunchSpec | null {
-  const processEnv = opts.processEnv ?? process.env;
+  const processEnv = opts.processEnv ?? sessionProcessEnvironment();
   const platform = opts.platform ?? process.platform;
 
   if (platform === 'win32' && isWindowsShellShimPath(resolved.command)) {
@@ -96,6 +102,7 @@ export function buildAgentCliLaunchSpecFromResolution(
   }
 
   const runtimeCommand = resolveAgentCliJavaScriptRuntimeCommand(resolved.command, processEnv, {
+    cwd: opts.cwd ?? sessionWorkingDirectory(),
     isBunRuntime: isBun(),
     currentExecPath: process.execPath,
   });

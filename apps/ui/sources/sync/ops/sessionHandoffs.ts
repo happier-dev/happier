@@ -1,21 +1,29 @@
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionHandoffStartResponseSchema, SessionHandoffActionResultV1Schema, SessionHandoffStatusSchema, type SessionHandoffStartResponse, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { HandoffTargetReplacementPreflightResultV1Schema, type HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import type { SessionHandoffStorageMode } from '@happier-dev/protocol/sessions/control/handoff/handoffTypes';
+import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
 import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { projectExternalActionHandoffAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { v4 as uuidv4 } from 'uuid';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
-import { readMachineControlTargetForSession } from './sessionMachineTarget';
+import { storage } from '@/sync/domains/state/storage';
+import {
+    readSessionTargetOwnerMetadataFromState,
+    resolveMachineControlTargetForSessionFromState,
+} from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { captureLazyActionAccountContext } from './actions/actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 
 /** UI-side request/status adapter. The daemon owns all handoff phases, retries and recovery. */
-type HandoffErrorResult = Readonly<{ ok: false; errorCode: string; errorMessage: string; handoffId?: string; status?: SessionHandoffStatus; recovery?: unknown }>;
+type HandoffErrorResult = Readonly<Omit<ActionExecuteFailure, 'error'> & { errorMessage: string; handoffId?: string; status?: SessionHandoffStatus; recovery?: unknown }>;
 
 /**
  * Source transcript storage is deliberately absent: the source daemon derives it
@@ -45,6 +53,7 @@ export type PreflightWorkspaceDestinationReplacementOptions = Readonly<{
     activatesExactMirror?: boolean;
     /** Present for direct Project linking, which has no Session and no handoff workspace action. */
     destinationIntent?: 'use_existing' | 'materialize_from_source_workspace';
+    replaceRelationshipId?: string;
     signal?: AbortSignal;
 }>;
 
@@ -57,25 +66,16 @@ function normalizeId(value: unknown): string { return typeof value === 'string' 
 function readError(raw: unknown): HandoffErrorResult | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const record = raw as Record<string, unknown>;
-    if (raw instanceof Error) {
-        const errorCode = readRpcErrorCode(raw);
-        if (errorCode) return { ok: false, errorCode, errorMessage: raw.message };
-    }
-    if (record.ok !== false && typeof record.error !== 'string') return null;
+    if (!(raw instanceof Error && readRpcErrorCode(raw)) && record.ok !== false && typeof record.error !== 'string') return null;
     const status = SessionHandoffStatusSchema.safeParse(record.status);
     const handoffId = normalizeId(record.handoffId) || (status.success ? status.data.handoffId : '');
-    const errorCode = normalizeId(record.errorCode)
+    const errorCode = (raw instanceof Error ? readRpcErrorCode(raw) : null) || normalizeId(record.errorCode)
         || normalizeId(record.code)
         || (normalizeId(record.error).includes('workspace_sync_update_required') ? 'workspace_sync_update_required' : '')
         || 'UNEXPECTED';
-    return { ok: false, errorCode, errorMessage: normalizeId(record.error) || normalizeId(record.errorMessage) || errorCode, ...(handoffId ? { handoffId } : {}), ...(status.success ? { status: status.data } : {}), ...(record.recovery !== undefined ? { recovery: record.recovery } : {}) };
-}
-
-function resolveSourceMachineId(options: Pick<StartSessionHandoffOptions, 'sessionId' | 'sourceMachineId' | 'serverId'>): string | null {
-    const serverId = normalizeId(options.serverId);
-    return normalizeId(options.sourceMachineId) || normalizeId(readMachineControlTargetForSession(serverId
-        ? { sessionId: options.sessionId, serverId }
-        : options.sessionId)?.machineId) || null;
+    const { error, ...failure } = readActionFailureEnvelope({ ...record, ok: false, errorCode,
+        error: raw instanceof Error ? raw.message : normalizeId(record.error) || normalizeId(record.errorMessage) || errorCode })!;
+    return { ...failure, errorMessage: error, ...(handoffId ? { handoffId } : {}), ...(status.success ? { status: status.data } : {}), ...(record.recovery !== undefined ? { recovery: record.recovery } : {}) };
 }
 
 function unwrap(raw: unknown): unknown {
@@ -85,8 +85,15 @@ function unwrap(raw: unknown): unknown {
 }
 
 async function requestCoordinator(options: StartSessionHandoffOptions): Promise<unknown> {
-    const machineId = resolveSourceMachineId(options);
+    const serverId = normalizeId(options.serverId);
+    const target = serverId ? { sessionId: options.sessionId, serverId } : options.sessionId;
+    const state = storage.getState();
+    const source = resolveSessionHandoffSourceMachine(readSessionTargetOwnerMetadataFromState(state, target), () =>
+        normalizeId(options.sourceMachineId) || resolveMachineControlTargetForSessionFromState(state, target)?.machineId || null);
+    if (!source.ok) return { ok: false, errorCode: source.error, error: `${source.error}:${source.reason}` };
+    const machineId = source.sourceMachineId;
     if (!machineId) return { ok: false, errorCode: 'machine_not_found', error: 'No reachable source machine target found for session handoff' };
+    const requestId = normalizeId(options.actionRequestId) || uuidv4();
     try {
         const payload = {
             sessionId: options.sessionId,
@@ -108,15 +115,15 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
         const account = await captureLazyActionAccountContext(normalizeId(options.serverId) || getActiveServerSnapshot().serverId, options.signal);
         try {
             const requesterResult = await executeOriginalAccountMachineAction({ account,
-                actionId: 'session.handoff', machineId, requestId: normalizeId(options.actionRequestId) || uuidv4(),
-                input: payload, handoffAdmission: { sessionId: options.sessionId,
-                    sourceMachineId: machineId, targetMachineId: normalizeId(options.targetMachineId) },
+                actionId: 'session.handoff', machineId, requestId,
+                input: payload, handoffAdmission: projectExternalActionHandoffAdmissionV1({
+                    actionId: 'session.handoff', input: payload, sourceMachineId: machineId }),
                 foreignTargetOnly: true, ...(options.signal ? { signal: options.signal } : {}),
             });
             if (requesterResult) return requesterResult;
         } finally { account.dispose(); }
         return await machineRpcWithServerScope<unknown, unknown>({
-            machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload,
+            machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload, requestId,
             serverId: normalizeId(options.serverId) || null,
             ...(options.signal ? { signal: options.signal } : {}),
         });
@@ -137,7 +144,7 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
                 error: 'Workspace sync requires a newer daemon',
             };
         }
-        return readError(error) ?? { ok: false, errorCode: 'UNEXPECTED', error: error instanceof Error ? error.message : 'Failed to start session handoff' };
+        throw error;
     }
 }
 
@@ -182,11 +189,15 @@ export async function preflightWorkspaceDestinationReplacement(
                     ? { activatesExactMirror: true }
                     : {}),
                 ...(options.destinationIntent ? { destinationIntent: options.destinationIntent } : {}),
+                ...(options.replaceRelationshipId ? { replaceRelationshipId: options.replaceRelationshipId } : {}),
             },
             ...(options.signal ? { signal: options.signal } : {}),
         });
         const refusal = readError(raw);
-        if (refusal) return { type: 'error', result: { ok: false, errorCode: refusal.errorCode, error: refusal.errorMessage } };
+        if (refusal) return { type: 'error', result: { ok: false, errorCode: refusal.errorCode, error: refusal.errorMessage,
+            ...(refusal.failureCause === undefined ? {} : { failureCause: refusal.failureCause }),
+            ...(refusal.requestId === undefined ? {} : { requestId: refusal.requestId }),
+            ...(refusal.effectAttempted === undefined ? {} : { effectAttempted: refusal.effectAttempted }) } };
         const parsed = HandoffTargetReplacementPreflightResultV1Schema.safeParse(raw);
         return parsed.success ? parsed.data : { type: 'error', result: { ok: false,
             errorCode: 'invalid_response', error: 'Workspace target returned an invalid preflight response' } };
@@ -196,13 +207,23 @@ export async function preflightWorkspaceDestinationReplacement(
             return { type: 'error', result: { ok: false, errorCode: 'workspace_sync_update_required',
                 error: 'Workspace target preflight requires a newer daemon' } };
         }
-        const errorCode = readRpcErrorCode(error) ?? 'target_unavailable';
-        return { type: 'error', result: { ok: false, errorCode, error: error instanceof Error ? error.message : errorCode } };
+        const refusal = readError(error);
+        const errorCode = refusal?.errorCode ?? readRpcErrorCode(error) ?? 'target_unavailable';
+        return { type: 'error', result: { ok: false, errorCode, error: refusal?.errorMessage ?? (error instanceof Error ? error.message : errorCode),
+            ...(refusal?.failureCause === undefined ? {} : { failureCause: refusal.failureCause }),
+            ...(refusal?.requestId === undefined ? {} : { requestId: refusal.requestId }),
+            ...(refusal?.effectAttempted === undefined ? {} : { effectAttempted: refusal.effectAttempted }) } };
     }
 }
 
 export async function startSessionHandoff(options: StartSessionHandoffOptions): Promise<StartSessionHandoffResult> {
-    const raw = unwrap(await requestCoordinator(options));
+    let response: unknown;
+    try {
+        response = await requestCoordinator(options);
+    } catch (error) {
+        return readError(error) ?? { ok: false, errorCode: 'UNEXPECTED', errorMessage: error instanceof Error ? error.message : 'Failed to start session handoff' };
+    }
+    const raw = unwrap(response);
     const error = readError(raw); if (error) return error;
     const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
     const status = SessionHandoffStatusSchema.safeParse(record?.status);

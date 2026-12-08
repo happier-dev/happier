@@ -16,6 +16,8 @@ function readyCandidate() {
   const session = createSessionFixture({
     id: 'ready',
     serverId: 'home-a',
+    active: true,
+    activeAt: 1000,
     latestTurnStatus: 'completed',
     metadata: {
       path: '/home/alice/repo',
@@ -54,13 +56,43 @@ function readyCandidate() {
 }
 
 describe('Inbox session row line', () => {
+  it('names the projected current work in the Inbox row beside its workspace', () => {
+    const ready = readyCandidate();
+    const session = {
+      ...ready.session,
+      metadata: {
+        ...ready.session.metadata!,
+        work: { statusReason: 'Waiting on the staging deploy' },
+      },
+    };
+    const candidate = { ...buildSessionActivityAttention({ session, nowMs: 1000 }), context: ready.context };
+    const line = buildInboxSessionContextLine(candidate, { showHome: false, showNeed: false });
+    expect(line).toContain('Waiting on the staging deploy');
+    expect(line).toContain('0.3');
+  });
+
+  it('reads the running count from the candidate awareness projection', () => {
+    const ready = readyCandidate();
+    const session = {
+      ...ready.session,
+      runtimeActivityState: 'active' as const,
+      runtimeActivityActiveCount: 4,
+      runtimeActivityObservedAt: 1000,
+      runtimeActivityRevision: 1,
+    };
+    const candidate = buildSessionActivityAttention({ session, nowMs: 1000 });
+    expect(buildInboxSessionContextLine(candidate))
+      .toContain(t('sessionWork.strip.stillWorking', { count: 4 }));
+  });
+
   it.each([
     { total: 2, working: 0, needsYou: 0, stalled: 2, finished: 0, attentionPrimary: 'disconnected' as const },
     { total: 2, working: 0, needsYou: 2, stalled: 0, finished: 0, attentionPrimary: 'permission_required' as const },
     { total: 6, working: 2, needsYou: 1, stalled: 3, finished: 0, attentionPrimary: 'permission_required' as const },
   ])('labels only server-bucketed working reports as still working: %j', (reports) => {
     const candidate = readyCandidate();
-    const line = buildInboxSessionContextLine({ ...candidate, session: { ...candidate.session, managedSessions: reports } }) ?? '';
+    const session = { ...candidate.session, managedSessions: reports };
+    const line = buildInboxSessionContextLine(buildSessionActivityAttention({ session, nowMs: 1000 })) ?? '';
     if (reports.working === 0) {
       expect(line).not.toContain(t('sessionWork.strip.stillWorking', { count: reports.total }));
     } else {
@@ -131,5 +163,14 @@ describe('Inbox session row line', () => {
       expect(line).not.toContain(offlineWords);
       expect(line).toContain('0.3');
     }
+  });
+
+  it('says whom a worker reports to and its latest update instead of the place every report shares (lab inbox-I1)', () => {
+    const candidate = readyCandidate();
+    const line = buildInboxSessionContextLine(candidate, { showHome: true, showNeed: false,
+      worker: { leadTitle: 'Payments v2 rollout', headline: 'Runbook drafted' } }) ?? '';
+    expect(line).toBe(`Runbook drafted ·\u00A0${t('inbox.work.rows.reportsTo', { lead: 'Payments v2 rollout' })}`);
+    // An unreadable lead has no title to show: the row keeps saying where it runs.
+    expect(buildInboxSessionContextLine(candidate, { showHome: false, showNeed: false, worker: { leadTitle: null } })).toContain('0.3');
   });
 });

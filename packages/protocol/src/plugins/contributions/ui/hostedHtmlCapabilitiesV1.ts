@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 
 import { ActionIdSchema } from '../../../actions/actionIds.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
@@ -130,6 +130,16 @@ export type UiSurfaceNetworkPolicyV1 = Readonly<{
   network: z.infer<typeof UiSurfaceNetworkPolicyV1Schema>['network'];
   networkOrigins: readonly UiSurfaceNetworkOriginV1[];
 }>;
+
+/** Compare declared or normalized guest egress without re-parsing admitted data. */
+export function uiSurfaceNetworkAccessWidensV1(
+  next: UiSurfaceNetworkRequestV1 | UiSurfaceNetworkPolicyV1,
+  previous: UiSurfaceNetworkRequestV1 | UiSurfaceNetworkPolicyV1,
+): boolean {
+  if (next.network === 'none' || next.network !== 'open' && !next.networkOrigins?.length) return false;
+  return previous.network !== 'open' && (next.network === 'open'
+    || next.networkOrigins?.some(origin => !previous.networkOrigins?.includes(origin)) === true);
+}
 
 /** Installed renderers and instance overrides can only narrow an admitted ceiling. */
 export function intersectUiSurfaceNetworkPoliciesV1(

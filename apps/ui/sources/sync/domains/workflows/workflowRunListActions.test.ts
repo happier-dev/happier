@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
@@ -14,13 +14,13 @@ import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentat
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
-beforeAll(loadSyncSingletonForTests);
+await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-const { buildWorkflowRunListFilter, listWorkflowRuns } = await import('./workflowRunListActions');
+const { buildWorkflowRunListFilter, listWorkflowRuns, readWorkflowRunRolePrefill } = await import('./workflowRunListActions');
 const { WorkflowActionError } = await import('./workflowActionError');
-const { workflowRunStoreKey } = await import('@/sync/store/domains/workflowRuns');
+const { workflowRunStoreKey, workflowRunListWindowStoreKey } = await import('@/sync/store/domains/workflowRuns');
 const route = '/v3/automations/runs/workflow-storage';
 const accountId = 'run-list-owner';
 const run = createWorkflowRunSummaryFixture({ id: 'run-1', ownerAccountId: accountId });
@@ -67,6 +67,51 @@ function requests() {
     return home.requestsFor(route).map(({ input }) => input && typeof input === 'object' && 'request' in input ? input.request : null);
 }
 
+it.each([false, true])('prefills with one starter-scoped page despite newer teammate history (own Run: %s)', async hasOwnRun => {
+    const sourceArtifactId = 'shared-definition';
+    const own = createWorkflowRunSummaryFixture({ ...run, sourceArtifactId, origin: { kind: 'direct' } });
+    const teammate = createWorkflowRunSummaryFixture({ id: 'newer-teammate', ownerAccountId: 'teammate', sourceArtifactId, origin: { kind: 'direct' } });
+    const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait',
+        document: { text: 'Continue', references: [], attachments: [] } }] });
+    const roleOverrides = [{ roleId: 'reviewer', workspaceWrites: 'deny' as const }];
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({
+        definition, roleOverrides, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+        context: { source: { kind: 'inline', sourceArtifactId }, inputs: {}, machineId: own.machineId,
+            executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: own.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: own.id }, acceptedSnapshot: materialized.snapshot }));
+    const ownPage = await createWorkflowRunListStorageFixture({ runs: [own], definition });
+    const teammatePage = await createWorkflowRunListStorageFixture({ runs: [teammate], definition });
+    home.answer(serverId, route, { select: input => {
+        if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected storage operation');
+        if (input.operation === 'list' && 'request' in input && input.request && typeof input.request === 'object') {
+            // Model several teammate pages ahead of the starter's retained Run.
+            const request = input.request;
+            if ('starter' in request && request.starter === 'current_account') return { body: hasOwnRun ? ownPage
+                : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
+            if (!('cursor' in request)) return { body: { ...teammatePage, nextCursor: 'teammate-page-2' } };
+            if (request.cursor === 'teammate-page-2') return { body: { ...teammatePage, nextCursor: 'own-page' } };
+            return { body: hasOwnRun ? ownPage : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
+        }
+        if (input.operation === 'get') {
+            if (!('runId' in input) || input.runId !== own.id) throw new Error('Prefill requested teammate detail');
+            return { body: { run: own, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null,
+                keyCensus: ownPage.keyCensusByRunId[own.id] } };
+        }
+        if (input.operation === 'invocations.list') return { body: { invocations: [], parentRevision: own.revision,
+            keyCensus: ownPage.keyCensusByRunId[own.id], progressEnvelopesByInvocationId: {} } };
+        throw new Error(`Unexpected storage operation:${input.operation}`);
+    } });
+    const overrides = await readWorkflowRunRolePrefill({ sourceArtifactId, signal: new AbortController().signal });
+    const listRequests = requests().filter(request => request !== null);
+    expect(listRequests).toHaveLength(1);
+    expect(overrides).toEqual(hasOwnRun ? roleOverrides : undefined);
+    expect(listRequests).toEqual([{ sourceArtifactId, starter: 'current_account', limit: 1 }]);
+});
+
 describe('workflow Run list Action client through the Account storage transport', () => {
     it.each(['exhausted burst', 'non-exhausted burst', 'active removal'] as const)(
         'authoritatively refreshes the loaded full-window frontier: %s', async (scenario) => {
@@ -76,6 +121,7 @@ describe('workflow Run list Action client through the Account storage transport'
             const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1200, height: 2 * HAPPIER_COLLECTION_ROW_METRICS.height.compact, scale: 1, fontScale: 1 });
             storage.setState({ workflowRunsById: {}, workflowRunListWindows: {} });
             const windowId = scenario === 'active removal' ? 'active' : 'all';
+            const storeId = workflowRunListWindowStoreKey(windowId, { serverId, accountId });
             try {
                 const original = Array.from({ length: scenario === 'non-exhausted burst' ? 9 : 5 }, (_, index) => createWorkflowRunSummaryFixture({
                     id: `frontier-${index}`, ownerAccountId: accountId, origin: { kind: 'direct' }, state: 'running',
@@ -105,17 +151,17 @@ describe('workflow Run list Action client through the Account storage transport'
                 await refreshRunWindow(windowId);
                 await loadMoreRunWindow(windowId);
                 if (scenario !== 'non-exhausted burst') {
-                    while (storage.getState().workflowRunListWindows[windowId]?.nextCursor) await loadMoreRunWindow(windowId);
+                    while (storage.getState().workflowRunListWindows[storeId]?.nextCursor) await loadMoreRunWindow(windowId);
                 }
-                expect(storage.getState().workflowRunListWindows[windowId]?.runIds).toEqual(
+                expect(storage.getState().workflowRunListWindows[storeId]?.runIds).toEqual(
                     (scenario === 'non-exhausted burst' ? original.slice(0, 4) : original).map(row => row.id));
                 current = scenario === 'active removal' ? original.filter(row => row.id !== 'frontier-3') : [...additions, ...original];
                 await refreshRunWindow(windowId, true);
-                const refreshed = storage.getState().workflowRunListWindows[windowId]!;
+                const refreshed = storage.getState().workflowRunListWindows[storeId]!;
                 expect(refreshed.runIds).toEqual((scenario === 'non-exhausted burst' ? current.slice(0, 8) : current).map(row => row.id));
                 expect(refreshed.nextCursor !== null).toBe(scenario === 'non-exhausted burst');
-                while (storage.getState().workflowRunListWindows[windowId]?.nextCursor) await loadMoreRunWindow(windowId);
-                expect(storage.getState().workflowRunListWindows[windowId]?.runIds).toEqual(current.map(row => row.id));
+                while (storage.getState().workflowRunListWindows[storeId]?.nextCursor) await loadMoreRunWindow(windowId);
+                expect(storage.getState().workflowRunListWindows[storeId]?.runIds).toEqual(current.map(row => row.id));
                 for (const row of current) {
                     expect(storage.getState().workflowRunsById[workflowRunStoreKey(row.id)]).toMatchObject({
                         metadata: { kind: 'available', value: { title: 'Private frontier title' } },
@@ -162,6 +208,8 @@ describe('workflow Run list Action client through the Account storage transport'
                 return { body };
             } });
             let page = await readRunWindowPage('all');
+            console.info('Workflow full-row page transfer', { height, unpagedRows: runs.length,
+                unpagedBytes: Buffer.byteLength(JSON.stringify(corpus)), initial: transfers[0] });
             expect(page.runs).toHaveLength(expectedPages[0]!);
             const received = [...page.runs];
             const metadata = { ...page.metadataByRunId };
@@ -198,11 +246,11 @@ describe('workflow Run list Action client through the Account storage transport'
         expect(page.nextCursor).toBe('cursor-2');
     });
 
-    it('projects readable authored metadata and leaves unnamed opened content readable', async () => {
+    it('projects authored metadata and derives an opened Run name from its frozen prompt', async () => {
         home.answer(serverId, route, { body: await runPage({ title: 'Review 500 files' }) });
         expect((await listWorkflowRuns()).metadataByRunId).toEqual({ [run.id]: { kind: 'available', value: { title: 'Review 500 files' } } });
         home.answer(serverId, route, { body: await runPage() });
-        expect((await listWorkflowRuns()).metadataByRunId).toEqual({ [run.id]: null });
+        expect((await listWorkflowRuns()).metadataByRunId).toEqual({ [run.id]: { kind: 'available', value: { title: 'Continue' } } });
     });
 
     it('keeps unopened accepted content unavailable with a typed reason', async () => {
@@ -234,7 +282,8 @@ describe('workflow Run list Action client through the Account storage transport'
         home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { actionsSettingsV1 } }, version: 1 } });
         const failure = await listWorkflowRuns().then(() => null, (error: unknown) => error);
         expect(failure).toBeInstanceOf(WorkflowActionError);
-        expect((failure as InstanceType<typeof WorkflowActionError>).code).toBeNull();
+        expect((failure as InstanceType<typeof WorkflowActionError>).code).toBe('action_disabled');
+        expect((failure as InstanceType<typeof WorkflowActionError>).failure).toBeNull();
         expect((failure as InstanceType<typeof WorkflowActionError>).rawCode).toBe('action_disabled');
         expect(home.requestsFor(route)).toEqual([]);
     });

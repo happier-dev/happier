@@ -78,12 +78,18 @@ export function createRestrictedRunnerLocalServicesRoutes(input: Readonly<{
     watchSnapshot: async (request) => {
       const result = await input.runtime.inventoryRoutes.watchSnapshot(request);
       return result.changed
-        ? { changed: true, snapshot: scopeInventorySnapshot(result.snapshot, input.workingDirectory) }
+        ? { changed: true, snapshot: scopeInventorySnapshot(result.snapshot, input.workingDirectory),
+          ...(result.base ? { base: scopeInventorySnapshot(result.base, input.workingDirectory) } : {}) }
         : result;
     },
   };
 
   const previewRoutes: NonNullable<DaemonLocalServicesMachineRpcRoutes['localServicesPreview']> = {
+    resolveApplication: async binding => {
+      if (binding.machineId !== input.machineId || binding.sessionId !== input.sessionId
+        || binding.owner.kind !== 'session' || binding.owner.id !== input.sessionId) scopeMismatch();
+      return await input.runtime.previewRoutes.resolveApplication(binding);
+    },
     acquireNativeApplication: async () => {
       throw new PluginError({
         code: PLUGIN_SERVICE_UNAVAILABLE_CODE,

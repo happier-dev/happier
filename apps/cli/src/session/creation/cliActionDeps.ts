@@ -1,85 +1,104 @@
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
+import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
+import { applyMachineSetupBeforeAgent } from '@/machines/setup/applyMachineSetupBeforeAgent';
+import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
+import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
+import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import { prepareSessionAgentReadiness } from './prepareSessionAgentReadiness';
+import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
+import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { prepareSessionProjectFilesSource } from './prepareEnrolledSessionProjectFiles';
 import { incompatibleSessionSpawnTarget, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
 import { SessionSpawnNewIncompatibleTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { createReviewedSecondOpinionSessionCreationAuthorization } from '@/api/externalActionExecutionAuthorization';
-import type { readManagedMachine } from '@/machines/managed/readManagedMachine';
-import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { createPrepareSessionCreationAuthorization, createReviewedSecondOpinionSessionCreationAuthorization } from '@/api/externalActionExecutionAuthorization';
 import type { resolveCliPromptStackSystemAppendBlocks } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { AgentStartRefusalV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorDeps, ActionExecutorContext, SessionSpawnNewResultV1, SessionCreationTargetPreparationRequestV1, SessionCreationTargetPreparationResultV1 } from '@happier-dev/protocol';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
-import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
 import type { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
-import { SessionCreationTargetPreparationResultV1Schema, SessionCreationDirectoryApprovalV1Schema, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
-import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, SessionCreationDirectoryApprovalV1Schema, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SessionAuthoringTerminalV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
-import { normalizeSpawnSessionErrorDetail, SPAWN_SESSION_ERROR_DETAIL_KINDS, isSessionCreationCorrespondenceConflictSpawnErrorDetail, isSessionCreationOrganizationInvalidSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { projectSessionAuthoringTerminalForSpawn } from '@/terminal/runtime/terminalConfig';
+import { normalizeSpawnSessionErrorDetail, SessionCreationTerminalSpawnErrorDetailSchema, SPAWN_SESSION_ERROR_DETAIL_KINDS, isSessionCreationCorrespondenceConflictSpawnErrorDetail, isSessionCreationOrganizationInvalidSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import type { SpawnSessionTerminalSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import type { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import type { createStableSpawnNonce } from '@/session/shared/spawnNonce';
-import type { parsePermissionIntentAlias } from '@happier-dev/agents';
 import { configuration } from '@/configuration';
 import type { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
-import type { isAuthenticationError } from '@/api/client/httpStatusError';
+import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import type { readMachineOperationProtocolCapabilitiesV1 } from '@/api/machine/machineOperationProtocolCapabilities';
 import { SessionInitialAccessUpdateRequiredError } from '@/api/session/sessionCreationInitialAccess';
 import type { createCliWorkflowTriggerActions } from '../actions/workflowTriggers';
-import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { applyBotMemoryUpkeepDefaultV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { type RoleSourceReader } from '@/session/roles/roleSources';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import type { StoredCredentials } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, readStoredCredentials } from '@/persistence';
 import type { createSpawnedSession, ReplaySeededSessionCreationV1 } from '@/session/services/createSpawnedSession';
 import type { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplaySeededSpawnRecipe';
 import type { resolveReplaySourceContextAuthority } from '@/session/replay/resolveReplaySourceContextAuthority';
-import type { ResolveSpawnConnectedServicesTeamResourceCatalog, mergeSessionTeamCredentialBindingIntents, resolveSessionSpawnConnectedServicesDefaultsPayload } from '@/session/services/spawnConnectedServicesDefaults';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { measureSessionLaunchPhase } from './sessionLaunchTiming';
+import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
 import type { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
-import type { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import type { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import type { dispatchRequesterSessionSpawnNewRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import type { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { buildHostOnboardingInput } from './hostOnboardingInput';
+import { createTemplateHostOnboardingAdmissionTransport } from '@/api/session/templateHostOnboardingAdmission';
+import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader,
+  readSessionCreationAccountSettingsContext, readSessionCreationPoolAuthoring } from './cliManagedSessionDefaultsContext';
+import type { ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
+import { resolveConnectedServicesLaunchAuth } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
+import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connectedServiceBindings';
+import { readSessionSpawnConfigurationSource, readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchRoute } from './resolveSessionSpawnMultiProviderPool';
+import type { MultiProviderPoolLaunchAccountAdmission } from './admitMultiProviderPoolLaunchRoute';
+import type { SessionSpawnIsolationDecision } from './resolveSessionSpawnManagedDefaults';
 
+type SpawnActionDeps = Pick<ActionExecutorDeps, 'sessionSpawnNewDirectoryApprovalPreflight' | 'prepareSessionSpawnNewInput'>
+  & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'prepareSessionSpawnProjectFilesReview'>>;
 
-async function resolveSpawnConnectedServicesDefaultPayload(params: Readonly<{
-  backendTarget: NonNullable<ReturnType<typeof readBackendTargetRefV2>>;
-  credentials: StoredCredentials;
-  signal?: AbortSignal;
-  operationContext?: SavedSecretOperationContextV1;
-  resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
-}>): Promise<Awaited<ReturnType<typeof resolveSessionSpawnConnectedServicesDefaultsPayload>>> {
-  if (params.backendTarget.sourceKind !== 'built_in') return null;
-  // ONE defaulting owner (QA2-F02): session spawn and execution-run start resolve defaults
-  // through the same fresh-bootstrap owner; no local settings-snapshot path.
-  const { resolveSessionSpawnConnectedServicesDefaultsPayload } = await import("@/session/services/spawnConnectedServicesDefaults");
-  return await resolveSessionSpawnConnectedServicesDefaultsPayload({
-    agentId: params.backendTarget.backendId,
-    credentials: params.credentials,
-    signal: params.signal,
-    ...(params.operationContext ? { operationContext: params.operationContext } : {}),
-    ...(params.resolveTeamCredentialResourceCatalog
-      ? { resolveTeamCredentialResourceCatalog: params.resolveTeamCredentialResourceCatalog }
-      : {}),
-  });
+function captureSpawnIsolation(resolve: () => SessionSpawnIsolationDecision | null) {
+  try { return { ok: true as const, value: resolve() }; }
+  catch (error) { return { ok: false as const, error }; }
 }
-type SpawnActionDeps = Pick<ActionExecutorDeps, 'sessionSpawnNewDirectoryApprovalPreflight' | 'sessionSpawnNew'>;
+
+const admittedSpawnIsolation = Symbol('admittedSpawnIsolation');
+type SpawnIsolationContext = ActionExecutorContext & Readonly<{
+  [admittedSpawnIsolation]?: Readonly<{ metadata: unknown; decision: ReturnType<typeof captureSpawnIsolation> }>;
+}>;
 
 export function createCliSpawnActionDeps(
   params: CliActionDepsParams,
-  { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, workflowTriggers }: Readonly<{
+  { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readMachineAgentProjection, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList, workflowTriggers }: Readonly<{
     callMachineAction: CliMachineActionCall;
     isSameActionHomeId: (serverId: string) => boolean;
     machineReferenceServerUrl: string;
@@ -94,10 +113,12 @@ export function createCliSpawnActionDeps(
   }>) => Promise<SessionFollowSourceKeyPreparationResultV1>;
     projectHomeId: string;
     readAccountRoleOverrides: () => AccountRoleOverridesReadV1 | Readonly<{ status: 'unavailable'; reason: string }>;
+    readMachineAgentProjection: ReadMachineAgentProjection;
     readRecord: (value: unknown) => Record<string, unknown>;
     readRoleSources: RoleSourceReader;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     roleSettingsProvider: RuntimeActionSettingsProvider;
+    spawnConnectedServicesList: NonNullable<ActionExecutorDeps['spawnConnectedServicesList']>;
     workflowTriggers: ReturnType<typeof createCliWorkflowTriggerActions> | null;
   }>,
 ): SpawnActionDeps {
@@ -105,6 +126,22 @@ export function createCliSpawnActionDeps(
 function hasPossiblyAcceptedSpawnNonce(error: unknown): boolean {
   const details = readRecord(readRecord(error).details);
   return typeof details.spawnNonce === 'string' && details.spawnNonce.trim().length > 0;
+}
+
+function readSessionCreationTargetRpcCause(error: unknown): Readonly<{
+  code: string;
+  message: string;
+  rpcErrorCode?: typeof MACHINE_RPC_TIMEOUT_ERROR_CODE | typeof RPC_ERROR_CODES.OUTCOME_UNKNOWN | typeof RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE;
+}> | null {
+  const code = isMachineRpcTimeoutError(error) ? MACHINE_RPC_TIMEOUT_ERROR_CODE : readRpcErrorCode(error);
+  if (!code) return null;
+  const rpcErrorCode = code === MACHINE_RPC_TIMEOUT_ERROR_CODE || code === RPC_ERROR_CODES.OUTCOME_UNKNOWN
+    || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE ? code : undefined;
+  const message = rpcErrorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE ? 'Target Machine RPC timed out.'
+    : rpcErrorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN ? 'Target Machine RPC outcome is unknown.'
+      : rpcErrorCode === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE ? 'Target Machine transport is unavailable.'
+        : 'Session target preparation was refused.';
+  return rpcErrorCode ? { code, message, rpcErrorCode } : { code, message };
 }
 
 /**
@@ -152,10 +189,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
    * the Action input and approval artifact instead of comparing it to that
    * profile-local value.
    */
-  const isCurrentSessionSpawnExecutionTarget = (executionTarget: Readonly<{
-    serverId: string;
-    machineId: string;
-  }>): boolean => {
+  const isCurrentSessionSpawnExecutionTarget = (executionTarget: SessionExecutionTargetV1,
+    selectedTarget?: SessionExecutionTargetV1): boolean => {
+    if (selectedTarget && (selectedTarget.machineId !== executionTarget.machineId
+      || !isSameActionHomeId(selectedTarget.serverId))) return false;
     const directTargetTransport = params.sessionSpawnDirectTargetTransport;
     if (directTargetTransport?.machineId === executionTarget.machineId) {
       return true;
@@ -192,20 +229,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       };
     }
 
-    const directTargetTransport = params.sessionSpawnDirectTargetTransport;
-    if (
-      directTargetTransport
-      && directTargetTransport.machineId !== input.executionTarget.machineId
-    ) {
-      return {
-        ok: false,
-        result: { type: 'error', code: 'target_unavailable', retryable: false },
-      };
-    }
+    const directTargetTransport = params.sessionSpawnDirectTargetTransport?.machineId === input.executionTarget.machineId
+      ? params.sessionSpawnDirectTargetTransport : undefined;
 
     let rawPreparedTarget: unknown;
     try {
-      rawPreparedTarget = directTargetTransport
+      rawPreparedTarget = directTargetTransport && !needsSessionCreationDirectoryApprovalPreflightV1(input)
         ? await directTargetTransport.prepare(
           {
             directory: input.directory,
@@ -224,6 +253,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
               ? RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT : RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE,
             request: {
               directory: input.directory,
+              ...(needsSessionCreationDirectoryApprovalPreflightV1(input) ? { prepareAgentIsolationMember: true as const } : {}),
               ...(input.sessionCreationTag ? { sessionCreationTag: input.sessionCreationTag } : {}),
               ...(input.checkoutCreationDraft !== undefined
                 ? { checkoutCreationDraft: input.checkoutCreationDraft }
@@ -238,53 +268,78 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           result: { type: 'error', code: 'cancelled', retryable: true },
         };
       }
+      const refusal = projectSessionCreationTargetPreparationRpcFailureV1(error);
+      if (refusal) return { ok: false, result: refusal };
       if (isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error)) {
         return {
           ok: false,
           result: incompatibleSessionSpawnTarget('target_preparation_rpc_unavailable'),
         };
       }
-      const { isAuthenticationError } = await import("@/api/client/httpStatusError");
-      if (isAuthenticationError(error) || readRpcErrorCode(error) === RPC_ERROR_CODES.FORBIDDEN) {
-        return {
-          ok: false,
-          result: { type: 'error', code: 'permission_denied', retryable: false },
-        };
-      }
+      const [{ MachineRpcTargetNotCurrentError }, { projectSessionSpawnFailure }] = await Promise.all([
+        import('@/session/transport/rpc/machineRpc'), import('./projectSessionSpawnFailure'),
+      ]);
+      const targetRefusal = error instanceof MachineRpcTargetNotCurrentError ? error : null;
+      const targetRpcCause = readSessionCreationTargetRpcCause(error);
+      const failure = projectSessionSpawnFailure({
+        errorCode: targetRefusal?.code ?? targetRpcCause?.code ?? 'SPAWN_FAILED',
+        errorMessage: targetRefusal?.reason ?? targetRpcCause?.message ?? 'Session target preparation failed',
+        ...(targetRpcCause ? { errorDetail: {
+          kind: 'launch_error', code: targetRpcCause.code, message: targetRpcCause.message,
+          ...(targetRpcCause.rpcErrorCode ? { rpcErrorCode: targetRpcCause.rpcErrorCode } : {}),
+        } } : {}),
+      });
       return {
         ok: false,
-        result: { type: 'error', code: 'spawn_failed', retryable: true },
+        // The strict update-required refusal carries no lower-layer cause.
+        result: failure.code === 'update_required' ? failure
+          : { ...failure, failureCause: projectActionFailureCauseV1(error, 'session.target_preparation') },
       };
     }
 
-    const preparedTarget = SessionCreationTargetPreparationResultV1Schema.safeParse(rawPreparedTarget);
-    if (!preparedTarget.success) {
-      return {
-        ok: false,
-        result: incompatibleSessionSpawnTarget('target_preparation_invalid_result'),
-      };
-    }
-    if (!preparedTarget.data.ok) {
-      if (preparedTarget.data.code === 'invalid_directory') {
-        return {
-          ok: false,
-          result: { type: 'error', code: 'invalid_input', retryable: false },
-        };
-      }
-      if (preparedTarget.data.code === 'checkout_unavailable') {
-        return {
-          ok: false,
-          result: incompatibleSessionSpawnTarget('checkout_unavailable'),
-        };
-      }
-      return {
-        ok: false,
-        result: { type: 'error', code: 'spawn_failed', retryable: true },
-      };
-    }
-    return { ok: true, preparedTarget: preparedTarget.data };
+    return readSessionCreationTargetPreparationResultV1(rawPreparedTarget);
+  };
+  const readPreparedPresetPlacement = async (context?: ActionExecutorContext) => {
+    if (context?.sessionCreationPresetPlacement) return context.sessionCreationPresetPlacement;
+    const binding = context?.externalActionExecutionAuthorization?.binding;
+    const acquisition = context?.sessionCreationDefaults?.managedPresetAcquisition;
+    if (binding?.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !binding.sessionPresetAcquisition?.admission
+      || !acquisition || !isManagedPresetAcquireInputV1(acquisition)) return undefined;
+    return await params.acquireSessionIsolationSandbox?.preparePresetPlacement?.({
+      acquisition, binding, ...(context?.signal ? { signal: context.signal } : {}),
+    });
   };
   return {
+    prepareSessionSpawnProjectFilesReview: async (input, context) => {
+      const birthPlacement = params.sessionSpawnBirthContext?.sessionPlacement;
+      const sessionPlacement = birthPlacement ?? input.sessionPlacement;
+      const projectFiles = params.sessionSpawnBirthContext?.projectFiles;
+      const executionTarget = input.executionTarget;
+      const files = { sessionPlacement, projectFiles, executionTarget };
+      const openChildren = () => ({ children: sessionProjectFilesOpenChildrenV1(files) });
+      const { projectFilesSource } = readSessionPlacementProjectFilesV1(sessionPlacement, projectFiles);
+      const transport = params.sessionSpawnDirectTargetTransport;
+      if (!projectFilesSource || needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement, projectFiles, executionTarget })
+        || context.sessionCreationDefaults?.managedPresetAcquisition || input.isolationOverride
+        || transport?.machineId !== executionTarget.machineId) return openChildren();
+      const retained = readSessionSpawnConfigurationSource(input) === 'retained';
+      const snapshot = retained ? undefined : transport.readMachineMetadataSnapshot?.();
+      // Only the receiving daemon's opened metadata can establish folder reuse.
+      if (!retained && snapshot?.status !== 'ready') return openChildren();
+      const metadata = snapshot?.status === 'ready' ? snapshot.metadata : undefined;
+      const { resolveSessionSpawnIsolation } = await import('./resolveSessionSpawnManagedDefaults');
+      const decision = captureSpawnIsolation(() => resolveSessionSpawnIsolation(input, metadata, context, birthPlacement));
+      const placementReview = decision.ok && decision.value?.choice.kind !== 'sandbox' ? { children: [] } : openChildren();
+      return { ...placementReview, prepareExecutionContext: async (execution): Promise<SpawnIsolationContext> => ({
+        ...execution, [admittedSpawnIsolation]: { metadata, decision },
+      }) };
+    },
+    prepareSessionSpawnNewInput: async (...args) => {
+      const { createPrepareSessionSpawnInput } = await import('./prepareSessionSpawnInput');
+      return createPrepareSessionSpawnInput(params, {
+        serverId: projectHomeId, serverHttpBaseUrl: machineReferenceServerUrl,
+      }, { spawnConnectedServicesList, readMachineAgentProjection })(...args);
+    },
     sessionSpawnNewDirectoryApprovalPreflight: async ({ input, context, signal }) => {
       if (!params.credentials) {
         return {
@@ -304,10 +359,16 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           result: { type: 'error' as const, code: 'target_unavailable' as const, retryable: false },
         };
       }
-      if (!needsSessionCreationDirectoryApprovalPreflightV1(input)) {
-        // A worktree is materialized by the SCM owner, not by the raw
-        // directory-creation authorization path.
-        return { type: 'not_required' as const };
+      const placement = params.sessionSpawnBirthContext?.sessionPlacement ?? input.sessionPlacement;
+      const presetPlacement = await readPreparedPresetPlacement(context);
+      if (presetPlacement?.placement.kind === 'remote') return { type: 'not_required' as const, presetPlacement };
+      if (placement?.kind === 'in_place' || needsEnrolledSessionProjectFilesOpenV1({
+        placement,
+        projectFiles: params.sessionSpawnBirthContext?.projectFiles, executionTarget: input.executionTarget,
+      })
+        || !needsSessionCreationDirectoryApprovalPreflightV1(input)) {
+        // The managed target or Project files owner supplies the execution directory.
+        return { type: 'not_required' as const, presetPlacement };
       }
 
       const preparation = await prepareSessionSpawnTarget({
@@ -320,11 +381,21 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         return { type: 'error' as const, result: preparation.result };
       }
       const approval = projectSessionCreationDirectoryApprovalV1(input.executionTarget, preparation.preparedTarget);
-      return approval ? { type: 'approval_required' as const, approval } : { type: 'not_required' as const };
+      const preparedTarget = preparation.preparedTarget;
+      return approval ? { type: 'approval_required' as const, approval, preparedTarget, presetPlacement }
+        : { type: 'not_required' as const, preparedTarget, presetPlacement };
     },
-    sessionSpawnNew: async (input) => {
+    sessionSpawnNew: async (input, continuation) => {
+      const [{ resolveSessionSpawnManagedDefaults }, { createAccountServerActionDeps },
+        { requireSessionSpawnConnectedServicesPurposeCatalog },
+        { readSessionCreationAgentTarget }] = await Promise.all([
+        import('./resolveSessionSpawnManagedDefaults'), import('@/api/accountServerActionDeps'),
+        import('@/session/services/spawnConnectedServicesDefaults'), import('./resolveSessionCreationAgentTarget'),
+      ]);
+      const poolAuthoring = readSessionCreationPoolAuthoring(input.context?.sessionCreationDefaults);
       const reviewedOpinionSpawn = input.context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start';
-      if (input.admittedInput && params.credentials && params.credentials.credentialProvenance !== 'api_token'
+      if (!continuation && input.admittedInput && params.credentials
+        && params.credentials.credentialProvenance !== 'api_token'
         && isSameActionHomeId(input.admittedInput.executionTarget.serverId)
         && (reviewedOpinionSpawn || params.sessionSpawnDirectTargetTransport?.machineId !== input.executionTarget.machineId)) {
         const { resolveLiveDaemonControlTargetForServer } = await import("@/daemon/multiDaemon");
@@ -338,19 +409,38 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: params.credentials, input: input.admittedInput,
               context: input.context, serverId: input.admittedInput.executionTarget.serverId, serverUrl: machineReferenceServerUrl,
               serverIdentityId: params.serverIdentityId ?? input.context?.serverIdentityId,
+              ...(poolAuthoring && !input.context?.externalActionExecutionAuthorization
+                ? { poolAuthoring: { ...poolAuthoring, executionTarget: input.executionTarget, creationKey: input.creationKey } } : {}),
               ...(params.externalActionMachineInstallationId
                 ? { externalActionMachineInstallationId: params.externalActionMachineInstallationId } : {}),
               ...(params.externalActionMachineRequestPrivateKey
                 ? { externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey } : {}),
-              ...(params.onRequesterSessionCredentialDisclosure
-                ? { onRequesterSessionCredentialDisclosure: params.onRequesterSessionCredentialDisclosure } : {}),
             });
             if (dispatched) return dispatched.ok ? dispatched.result : dispatched;
-          } catch {
+          } catch (error) {
             const errorCode = input.signal?.aborted ? 'cancelled' : 'target_unavailable';
-            return { ok: false, errorCode, error: errorCode };
+            return { ok: false, errorCode, error: errorCode,
+              failureCause: projectActionFailureCauseV1(error, 'session.requester_dispatch') };
           }
         }
+      }
+      const preparedPreset = await readPreparedPresetPlacement(input.context);
+      if (preparedPreset?.placement.kind === 'remote') {
+        const context = input.context;
+        const acquisition = context?.sessionCreationDefaults?.managedPresetAcquisition;
+        if (!context || !acquisition || !isManagedPresetAcquireInputV1(acquisition) || !input.admittedInput
+          || !input.executeSessionIsolationAcquire || !params.acquireSessionIsolationSandbox) {
+          return { type: 'error', code: 'target_unavailable', retryable: false };
+        }
+        const started = await params.acquireSessionIsolationSandbox({
+          acquisition, executeSessionIsolationAcquire: input.executeSessionIsolationAcquire,
+          parent: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: input.admittedInput },
+          enrolledSession: { input: { ...input.admittedInput, creationKey: input.creationKey }, tag: input.sessionCreationTag },
+          context: { ...context, sessionCreationPresetPlacement: preparedPreset },
+          ...(input.signal ? { signal: input.signal } : {}),
+        });
+        if (!started.sessionResult) return { type: 'error', code: 'target_unavailable', retryable: false };
+        return started.sessionResult.ok ? started.sessionResult.result : started.sessionResult;
       }
       const {
       context,
@@ -366,18 +456,22 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       primaryTeamId,
       teamCredentialBindings,
       organizationPlacement,
+      projectContext,
       placementOrigin,
+      managedTargetPlacement: authoredManagedTargetPlacement,
+      isolationOverride,
       authoringOrigin,
-      agentTarget,
-      modelSelection,
+      agentTarget: originalAgentTarget,
+      multiProviderPoolId,
+      modelSelection: requestedModelSelection,
       profileId,
       secretReferenceOverlay,
-      permissionMode,
+      permissionMode: requestedPermissionMode,
       allowedTools,
       unlistedTools,
       agentModeId,
-      configuration: configurationSnapshot,
-      connectedServices,
+      configuration: requestedConfigurationSnapshot,
+      connectedServices: requestedConnectedServices,
       capabilitySelection,
       transcriptStorage,
       terminal,
@@ -386,14 +480,15 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       identity,
       attestedContext,
       memoryEnabled,
+      approvalProfileId,
       promptStack,
-      managedCreation,
+      managedCreation: authoredManagedCreation,
       discussionParticipant,
       discussionParticipantLaunch: admittedDiscussionLaunch,
-      initialInput,
+      initialInput: authoredInitialInput,
       agentSessionStartupInstructionsV1,
       environmentVariables,
-      sessionCreationTag,
+      sessionCreationTag: requestedSessionCreationTag,
       sourceContext,
       legacyMetadataLabel,
       actionCaller,
@@ -407,16 +502,39 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       originRunId,
       signal,
       } = input;
-      const creationAuthorization = context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start'
+      let managedTargetPlacement = authoredManagedTargetPlacement;
+      const managedCreation = authoredManagedCreation;
+      const onboardingInput = continuation?.hostOnboarding
+        ? buildHostOnboardingInput(continuation.hostOnboarding) : null;
+      const initialInput = onboardingInput?.initialInput ?? authoredInitialInput;
+      const prepareSpawn = context?.externalActionExecutionAuthorization?.binding.actionId === 'deployments.prepare';
+      const prepareAuthorization = prepareSpawn && input.admittedInput
+        && params.externalActionMachineInstallationId && params.externalActionMachineRequestPrivateKey
+        ? createPrepareSessionCreationAuthorization({ context: context!, publicInput: input.admittedInput,
+          installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey })
+        : null;
+      const creationAuthorization = prepareSpawn
+        ? prepareAuthorization?.ok ? prepareAuthorization.authorization : null
+        : context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start'
         ? input.admittedInput && params.externalActionMachineInstallationId && params.externalActionMachineRequestPrivateKey
           ? createReviewedSecondOpinionSessionCreationAuthorization({ context, publicInput: input.admittedInput,
             installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey })
           : null
         : admittedCreationAuthorization;
-      if (context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start' && !creationAuthorization) {
-        return { type: 'error', code: 'permission_denied', retryable: false };
+      if ((prepareSpawn || context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start') && !creationAuthorization) {
+        return { ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false,
+          ...(prepareAuthorization?.ok === false ? { details: { reason: prepareAuthorization.reason } } : {}),
+          failureCause: readActionFailureCauseV1({ phase: 'session.creation.authorization', errorClass: 'Error', errorCode: 'permission_denied', httpStatus: null }) };
       }
-      let initialSessionRolesV1 = requestedInitialSessionRolesV1;
+      const birthContext = params.sessionSpawnBirthContext;
+      const sessionPlacement = birthContext?.sessionPlacement ?? input.sessionPlacement;
+      const { projectFiles: effectiveProjectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(
+        sessionPlacement, birthContext?.projectFiles,
+      );
+      const inPlaceWorkspace = sessionPlacement?.kind === 'in_place' ? sessionPlacement.workspace : undefined;
+      const sessionCreationTag = birthContext?.sessionCreationTag ?? requestedSessionCreationTag;
+      let initialSessionRolesV1 = birthContext?.initialSessionRolesV1 ?? requestedInitialSessionRolesV1;
+      let configurationSnapshot = requestedConfigurationSnapshot;
       const discussionParticipantLaunch = discussionParticipant
         ? admittedDiscussionLaunch ?? projectDiscussionModelParticipantLaunchV1(input)
         : undefined;
@@ -425,33 +543,71 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (!params.credentials) {
         return { type: 'error', code: 'permission_denied', retryable: false };
       }
+      const requesterHttpAuthorization = onboardingInput && context?.externalActionCredential
+        && context.externalActionExecutionAuthorization?.binding.actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
+        ? (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
+            const headers = resolveServerRequestHeaders(context, BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, request);
+            if (!headers) throw Object.assign(new Error('Requester HTTP authorization unavailable'), { code: 'permission_denied' });
+            return headers;
+          }
+        : undefined;
+      const requesterAccountId = context?.externalActionExecutionAuthorization?.binding.accountId
+        ?? context?.externalActionCredential?.accountId;
+      const requesterCurrentnessCredentials = requesterAccountId !== readAccountIdFromToken(params.credentials.token)
+        ? { ...params.credentials, encryption: null }
+        : params.credentials;
+      const requesterCredentials = requesterHttpAuthorization ? requesterCurrentnessCredentials : params.credentials;
+      const templateOnboardingAdmission = onboardingInput
+        ? createTemplateHostOnboardingAdmissionTransport({ credentials: params.credentials,
+          ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
+          ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}) })
+        : undefined;
+      const machineAdmissionTransport = templateOnboardingAdmission ?? params.machineAdmissionTransport;
       if (signal?.aborted) {
         return { type: 'error', code: 'cancelled', retryable: true };
       }
       if ((initialInput?.attachments?.length ?? 0) > 0 && actionCaller.kind !== 'plugin') {
         return { type: 'error', code: 'invalid_input', retryable: false };
       }
-      if (initialInput && !params.machineAdmissionTransport) {
-        const externalRequest = context?.externalActionCredential !== undefined
-          || context?.externalActionExecutionAuthorization !== undefined;
-        const authorizationHeaders = externalRequest
-          ? resolveServerRequestHeaders(context, 'session.spawn_new', {
-              method: 'GET', path: '/v1/account/encryption/currentness',
-            })
-          : null;
-        if (externalRequest && !authorizationHeaders) {
+      const externalRequest = context?.externalActionCredential !== undefined
+        || context?.externalActionExecutionAuthorization !== undefined;
+      const launchOperationId = context?.operationAcceptance?.operationId;
+      const readSpawnAccountCurrentness = (request: Parameters<typeof fetchAccountEncryptionCurrentness>[0]) =>
+        measureSessionLaunchPhase('spawn_requester_account_currentness_preflight', { operationId: launchOperationId },
+          () => fetchAccountEncryptionCurrentness(request));
+      let accountEncryptionCurrentness = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization)
+        ?.accountEncryptionCurrentness;
+      if (externalRequest && !accountEncryptionCurrentness) {
+        const authorizationHeaders = requesterHttpAuthorization
+          ? requesterHttpAuthorization({ method: 'GET', path: '/v1/account/encryption/currentness' })
+          : onboardingInput ? { Authorization: `Bearer ${params.credentials.token}` }
+          : resolveServerRequestHeaders(context, 'session.spawn_new', {
+          method: 'GET', path: '/v1/account/encryption/currentness',
+        });
+        if (!authorizationHeaders) {
           return { type: 'error', code: 'permission_denied', retryable: false };
         }
-        // New Sessions use persisted Account mode, never the parent's mode or
-        // credential key presence. Existing Session sends read their own mode.
-        const [{ fetchAccountEncryptionCurrentness }, { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput }] = await Promise.all([import("@/api/client/connectedServiceCredentialApi"), import("@/session/services/sessionInputAdmissionIdentity")]);
-        const currentness = await fetchAccountEncryptionCurrentness({
+        accountEncryptionCurrentness = await readSpawnAccountCurrentness({
+          // A signed requester read cannot borrow the installed custodian's
+          // custody. Prepared requester material is already admitted above.
+          credentials: requesterCurrentnessCredentials,
           token: params.credentials.token,
           ...(params.serverHttpBaseUrl ? { serverBaseUrl: params.serverHttpBaseUrl } : {}),
-          ...(authorizationHeaders ? { authorizationHeaders } : {}),
+          authorizationHeaders,
           ...(signal ? { signal } : {}),
         });
-        const { inputAdmission } = buildSessionSpawnInitialInputAdmissionForLocalIdV1({
+      }
+      if (initialInput && !machineAdmissionTransport) {
+        // New Sessions use persisted Account mode, never the parent's mode or
+        // credential key presence. Existing Session sends read their own mode.
+        const { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } = await import("@/session/services/sessionInputAdmissionIdentity");
+        accountEncryptionCurrentness ??= await readSpawnAccountCurrentness({
+          credentials: params.credentials, token: params.credentials.token,
+          ...(params.serverHttpBaseUrl ? { serverBaseUrl: params.serverHttpBaseUrl } : {}),
+          ...(signal ? { signal } : {}),
+        });
+        const { inputAdmission } = onboardingInput?.buildInitialInputHandoff?.(sessionCreationTag)
+          ?? buildSessionSpawnInitialInputAdmissionForLocalIdV1({
           actionCaller,
           callerSurface,
           callerAuthority: context?.authority,
@@ -462,7 +618,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         });
         if (requiresMachineAdmissionForSessionInput({
           request: inputAdmission.request,
-          mode: currentness.mode,
+          mode: accountEncryptionCurrentness.mode,
           ...(context?.externalActionExecutionAuthorization
             ? { callerInputAuthorization: context.externalActionExecutionAuthorization }
             : {}),
@@ -470,68 +626,97 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           const [{ MachineAdmissionTransportUnavailableError }, { SPAWN_SESSION_ERROR_CODES }] = await Promise.all([import("@/daemon/machineAdmissionTransport"), import("@/session/shared/spawnSessionContract")]);
           const cause = new MachineAdmissionTransportUnavailableError();
           // Refuse unadmittable protected input before a Session exists.
-          throw Object.assign(new Error(cause.message, { cause }), {
-            code: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-          });
+          throw Object.assign(createActionExecuteFailureError({
+            ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE, error: cause.message,
+          }), { cause });
         }
       }
 
-      if (!isCurrentSessionSpawnExecutionTarget(executionTarget)) {
+      if (!isCurrentSessionSpawnExecutionTarget(executionTarget,
+        birthContext?.sessionPlacement?.kind === 'machine' ? birthContext.sessionPlacement.target : undefined)) {
         return { type: 'error', code: 'target_unavailable', retryable: false };
       }
+      if (inPlaceWorkspace) {
+        const authorization = context?.externalActionExecutionAuthorization;
+        const installationId = context?.machineAdmission?.installationId ?? params.externalActionMachineInstallationId;
+        if (!isSameActionHomeId(inPlaceWorkspace.serverId) || inPlaceWorkspace.controller.machineId !== executionTarget.machineId
+          || inPlaceWorkspace.controller.installationId !== installationId) {
+          return { type: 'error', code: 'target_unavailable', retryable: false };
+        }
+        const requester = readRequesterAccountActionContext(authorization);
+        if (externalRequest && !requester) {
+          return { type: 'error', code: 'target_unavailable', retryable: false };
+        }
+        const runtime = requester ? {
+          credentials: requester.credentials, serverId: inPlaceWorkspace.serverId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
+          sessionCustody: { serverId: inPlaceWorkspace.serverId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
+            accountId: requester.authorization.binding.accountId, isCurrent: () => requester.isCurrent() },
+        } : { credentials: params.credentials, serverId: inPlaceWorkspace.serverId, serverHttpBaseUrl: machineReferenceServerUrl };
+        const { readAcceptedManagedWorkspaceRef } = await import('@/workspaces/acceptedManagedWorkspace');
+        const accepted = await readAcceptedManagedWorkspaceRef(runtime, inPlaceWorkspace, signal ?? new AbortController().signal)
+          .catch(() => null);
+        if (signal?.aborted) return { type: 'error', code: 'cancelled', retryable: true };
+        if (!accepted) return { type: 'error', code: 'target_unavailable', retryable: false };
+        managedTargetPlacement = { managedId: accepted.ref.managedId, workspaceRoot: accepted.ref.rootPath };
+      }
       if (managedCreation) {
+        // The retained resource is a private preset fact. A public read may
+        // establish placement but cannot prove this Session may use it.
+        if (!params.credentials) {
+          return { type: 'error', code: 'target_unavailable', retryable: false };
+        }
         try {
-          const { readManagedMachine } = await import("@/machines/managed/readManagedMachine");
-          const retained = await readManagedMachine({ credentials: params.credentials,
+          const { readManagedMachineFull } = await import("@/machines/managed/readManagedMachine");
+          const retained = await readManagedMachineFull({ credentials: params.credentials,
             serverHttpBaseUrl: machineReferenceServerUrl, homeId: managedCreation.homeId,
             managedId: managedCreation.managedId, signal,
             ...(context?.externalActionExecutionAuthorization
               ? { authorization: context.externalActionExecutionAuthorization } : {}),
           });
           if (retained.homeId !== managedCreation.homeId || retained.id !== managedCreation.managedId
-            || retained.controller.machineId !== managedCreation.controller.machineId
-            || retained.controller.installationId !== managedCreation.controller.installationId
+            || !sameStrictJsonValue(retained.controller, managedCreation.controller)
             || retained.creationState !== 'active' || retained.archivedAt !== undefined
             || retained.allocation !== 'bound' || !retained.resource
-            || retained.enrolledMachineId !== executionTarget.machineId) {
+            || (retained.enrolledMachineId !== executionTarget.machineId
+              && !(retained.acquisitionMode === 'resource-bound'
+                && retained.controller?.machineId === executionTarget.machineId
+                && retained.custodianAccountId === (context?.externalActionExecutionAuthorization?.binding.accountId
+                  ?? readAccountIdFromToken(params.credentials.token))))) {
             return { type: 'error', code: 'invalid_input', retryable: false };
           }
         } catch (error) {
-          const { isAuthenticationError } = await import("@/api/client/httpStatusError");
+          const failureCause = projectActionFailureCauseV1(error, 'session.managed_target');
           return isAuthenticationError(error)
-            ? { type: 'error', code: 'permission_denied', retryable: false }
-            : { type: 'error', code: 'spawn_failed', retryable: true };
+            ? { type: 'error', code: 'permission_denied', retryable: false, failureCause }
+            : { type: 'error', code: 'spawn_failed', retryable: true, failureCause };
         }
       }
       const normalizedActionRequestId = normalizeStringValue(actionRequestId);
       if (resumeActionRequest === true && !normalizedActionRequestId) {
         return { type: 'error', code: 'invalid_input', retryable: false };
       }
-      const [{ createStableSpawnNonce }, { mergeSessionTeamCredentialBindingIntents }, { SpawnSessionTerminalSchema }, { buildSessionCreationCorrespondence }] = await Promise.all([import("@/session/shared/spawnNonce"), import("@/session/services/spawnConnectedServicesDefaults"), import("@/rpc/handlers/spawnSessionOptionsContract"), import("@/session/shared/sessionCreationCorrespondence")]);
-      const spawnNonce = normalizedActionRequestId
+      const [{ createStableSpawnNonce }, { buildSessionCreationCorrespondence }] = await Promise.all([import("@/session/shared/spawnNonce"), import("@/session/shared/sessionCreationCorrespondence")]);
+      const spawnNonce = birthContext?.spawnNonce ?? (normalizedActionRequestId
         ? createStableSpawnNonce('session.spawn_new.action', { actionRequestId: normalizedActionRequestId })
-        : undefined;
+        : undefined);
 
-      const directTargetTransport = params.sessionSpawnDirectTargetTransport;
+      const directTargetTransport = params.sessionSpawnDirectTargetTransport?.machineId === executionTarget.machineId
+        ? params.sessionSpawnDirectTargetTransport : undefined;
       let placementOriginSupported = Boolean(directTargetTransport);
       let authoringOriginSupported = Boolean(directTargetTransport);
       let secretReferenceOverlaySupported = Boolean(directTargetTransport);
-      if (
-        directTargetTransport
-        && directTargetTransport.machineId !== executionTarget.machineId
-      ) {
-        return { type: 'error', code: 'target_unavailable', retryable: false };
-      }
-      if (!directTargetTransport) {
+      if (onboardingInput || !directTargetTransport) {
         let targetCapabilityProjection: Awaited<ReturnType<typeof readMachineOperationProtocolCapabilitiesV1>>;
         try {
           const { readMachineOperationProtocolCapabilitiesV1 } = await import("@/api/machine/machineOperationProtocolCapabilities");
           targetCapabilityProjection = await readMachineOperationProtocolCapabilitiesV1({
             credentials: params.credentials,
             machineId: executionTarget.machineId,
+            ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}),
             ...(signal ? { signal } : {}),
           });
         } catch (error) {
+          const failureCause = projectActionFailureCauseV1(error, 'session.target_capabilities');
           const spawnMayHaveBeenAccepted = hasPossiblyAcceptedSpawnNonce(error);
           if (signal?.aborted) {
             if (spawnMayHaveBeenAccepted) {
@@ -541,13 +726,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
                 outcome: 'unknown',
               };
             }
-            return { type: 'error', code: 'cancelled', retryable: true };
+            return { type: 'error', code: 'cancelled', retryable: true, failureCause };
           }
-          const { isAuthenticationError } = await import("@/api/client/httpStatusError");
           if (isAuthenticationError(error)) {
-            return { type: 'error', code: 'permission_denied', retryable: false };
+            return { type: 'error', code: 'permission_denied', retryable: false, failureCause };
           }
-          return { type: 'error', code: 'machine_offline', retryable: true };
+          return { type: 'error', code: 'machine_offline', retryable: true, failureCause };
         }
         if (
           !targetCapabilityProjection
@@ -605,12 +789,266 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         };
       }
 
-      const [{ parsePermissionIntentAlias }, { resolveSessionCreationAgentTarget }] = await Promise.all([import("@happier-dev/agents"), import("@/session/creation/resolveSessionCreationAgentTarget")]);
-      const resolvedAgentTarget = resolveSessionCreationAgentTarget(agentTarget);
-      if (!resolvedAgentTarget) {
-        return { type: 'error', code: 'target_unavailable', retryable: false };
+      // The receiving daemon resolves unset facets once. UI preview values
+      // already sent by New Session are explicit choices; file policy locks
+      // still win at this canonical effect owner.
+      const admittedRequester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
+      // A signed no-box request has public defaults authority, but no private
+      // Account reader. Never borrow the installed custodian's preferences.
+      const retainedDefaults = sourceContext !== undefined || configurationSnapshot?.providerSessionResume !== undefined;
+      const defaultsCustody = !retainedDefaults && canReadPrivateSessionDefaults(params.credentials, context)
+        ? resolveRequesterSavedSecretActionCustody({
+          authorization: context?.externalActionExecutionAuthorization, credentials: params.credentials,
+          operationContext: params.savedSecretOperationContext,
+        }) : null;
+      const defaultsCredentials = defaultsCustody?.credentials ?? params.credentials;
+      const defaultsOperation = defaultsCustody?.operation;
+      const retainedSettings = defaultsOperation?.readSnapshot();
+      if (defaultsOperation && !retainedSettings) {
+        return { type: 'error', code: 'permission_denied', retryable: false };
       }
+      const defaultsContext = defaultsCustody ? retainedSettings ?? readSessionCreationAccountSettingsContext(context?.sessionCreationDefaults)
+        ?? await runWithServerHttpBaseUrl(machineReferenceServerUrl,
+        () => bootstrapAccountSettingsContext({ credentials: defaultsCredentials, mode: 'blocking', publication: 'invocation',
+          deps: { applySideEffects: () => undefined }, ...(signal ? { signal } : {}) })) : null;
+      const operation = defaultsContext ? defaultsOperation ?? createInvocationSavedSecretOperationContextV1({
+        credentials: defaultsCredentials, snapshot: defaultsContext, serverHttpBaseUrl: machineReferenceServerUrl,
+        isCurrent: async () => admittedRequester ? admittedRequester.isCurrent()
+          : params.isCredentialCurrent ? params.isCredentialCurrent()
+          : (await readStoredCredentials())?.token === defaultsCredentials.token,
+      }) : null;
+      const poolSettings = defaultsContext?.settings ?? accountSettingsParse({});
+      const poolRefusal = (errorCode: string): SessionSpawnNewResultV1 => ({
+        type: 'error', code: 'target_unavailable', retryable: false,
+        failureCause: readActionFailureCauseV1({ phase: 'session.multi_provider_pool', errorClass: 'Error', errorCode, httpStatus: null }),
+      });
+      const authoredModel = readSessionSpawnModelChoice(poolAuthoring ?? {
+        modelSelection: requestedModelSelection, configuration: configurationSnapshot, teamCredentialBindings,
+      }, originalAgentTarget);
+      const authIntent = poolAuthoring?.connectedServicesAuthIntent;
+      const intentBindings = authIntent?.kind === 'connected' && authIntent.serviceId && authIntent.selection
+        ? resolveConnectedServicesLaunchAuth({ intent: authIntent, inventory: null,
+          supportedServiceIds: [readBuiltInLegacyConnectedAccountServiceKeyIngress(authIntent.serviceId) ?? authIntent.serviceId] })
+        : authIntent?.kind === 'native' ? null : undefined;
+      const poolSelection = resolveSessionSpawnMultiProviderPool({
+        settings: poolSettings,
+        poolSnapshot: context?.sessionCreationDefaults?.multiProviderPool,
+        poolId: retainedDefaults ? null : multiProviderPoolId,
+        authoredAgent: context?.sessionCreationDefaults
+          ? context.sessionCreationDefaults.authoredChoices.agentTarget : originalAgentTarget,
+        authoredModelId: poolAuthoring?.modelSelectionInput?.modelId ?? authoredModel?.ref.modelId,
+        authoredOptions: configurationSnapshot?.options,
+        authoredBindings: intentBindings !== undefined ? intentBindings
+          : birthContext?.connectedServices === null ? null : poolAuthoring ? poolAuthoring.connectedServices : requestedConnectedServices,
+        authoredProviderBinding: (authoredModel ? 'source' in authoredModel.ref
+          ? authoredModel.ref.source !== 'native' : authoredModel.ref.providerConnectionId !== null : false)
+          || poolAuthoring?.modelSelectionInput?.providerConnectionId != null
+          || authIntent?.kind === 'connected' && intentBindings === undefined
+          || teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' || binding.slot.kind === 'connected_service_purpose') === true,
+      });
+      if (poolSelection.kind === 'refused') return poolRefusal(poolSelection.errorCode);
+      if (poolSelection.kind === 'pool' && !directTargetTransport) {
+        if (!input.admittedInput || !poolAuthoring || !defaultsCustody || context?.externalActionExecutionAuthorization) {
+          return poolRefusal('multi_provider_pool_launch_admission_unavailable');
+        }
+        try {
+          const { dispatchRequesterSessionSpawnNewRpc } = await import('@/session/transport/rpc/machineRpc');
+          const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: defaultsCredentials,
+            input: input.admittedInput, context, serverId: executionTarget.serverId, serverUrl: machineReferenceServerUrl,
+            serverIdentityId: params.serverIdentityId ?? context?.serverIdentityId,
+            poolAuthoring: { ...poolAuthoring, executionTarget, creationKey: input.creationKey,
+              multiProviderPoolId: poolSelection.pool.id },
+          });
+          if (dispatched) return dispatched.ok ? dispatched.result : dispatched;
+        } catch (error) {
+          signal?.throwIfAborted();
+          return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+            failureCause: projectActionFailureCauseV1(error, 'session.requester_dispatch') };
+        }
+        return poolRefusal('multi_provider_pool_launch_admission_unavailable');
+      }
+      const homeActions = createAccountServerActionDeps({ token: defaultsCredentials.token, credentials: defaultsCredentials,
+        serverId: executionTarget.serverId, serverHttpBaseUrl: machineReferenceServerUrl,
+        serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+        externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey });
+      const contextLoader = createCliManagedSessionDefaultsContextLoader({ credentials: defaultsCredentials,
+        serverId: executionTarget.serverId, serverHttpBaseUrl: machineReferenceServerUrl, context,
+        serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+        externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
+        ...(signal ? { signal } : {}) });
+      const { createSpawnConnectedServicesTeamResourceCatalogResolver } = await import('@/session/services/spawnConnectedServicesDefaults');
+      const reviewedIsolation = (context as SpawnIsolationContext | undefined)?.[admittedSpawnIsolation];
+      let openedMachineMetadata = reviewedIsolation?.metadata;
+      if (!reviewedIsolation && !sourceContext && !configurationSnapshot?.providerSessionResume) {
+        if (directTargetTransport?.readMachineMetadataSnapshot) {
+          const snapshot = directTargetTransport.readMachineMetadataSnapshot();
+          if (snapshot.status !== 'ready') return { type: 'error', code: 'target_unavailable', retryable: true };
+          openedMachineMetadata = snapshot.metadata;
+        } else {
+          try {
+            const { ApiClient } = await import('@/api/api');
+            const api = await ApiClient.create(defaultsCredentials);
+            const machine = await runWithServerHttpBaseUrl(machineReferenceServerUrl,
+              () => api.getMachine(executionTarget.machineId, {
+                ...(context?.externalActionExecutionAuthorization ? { authorization: context.externalActionExecutionAuthorization } : {}),
+                effectActionId: 'session.spawn_new', ...(signal ? { signal } : {}),
+              }));
+            if (!machine) return { type: 'error', code: 'target_unavailable', retryable: true };
+            openedMachineMetadata = machine.metadata;
+            if (!openedMachineMetadata || typeof openedMachineMetadata !== 'object' || Array.isArray(openedMachineMetadata)) {
+              return { type: 'error', code: 'target_unavailable', retryable: true };
+            }
+          } catch {
+            signal?.throwIfAborted();
+            return { type: 'error', code: 'target_unavailable', retryable: true };
+          }
+        }
+      }
+      const machineIsolation = readMachineIsolationV1(openedMachineMetadata);
+      const signedActionBinding = context?.externalActionExecutionAuthorization?.binding;
+      const prepareLaunchRoute = async (pool: MultiProviderPoolLaunchRoute | undefined) => {
+        const agentTarget = pool?.model.agentTarget ?? originalAgentTarget;
+        let candidateConfiguration = configurationSnapshot;
+        let resolvedAgentTarget: Awaited<ReturnType<typeof readSessionCreationAgentTarget>>;
+        try {
+          resolvedAgentTarget = await readSessionCreationAgentTarget({ agentTarget, executionTarget, context: context ?? {},
+            localMachineId: params.sessionSpawnDirectTargetTransport?.machineId ?? params.machineActionDirectTargetTransport?.machineId,
+            readMachineAgentProjection,
+          });
+        } catch (error) {
+          const { projectAccountPluginCensusLaunchError } = await import('@/plugins/projection/registry/builtIn/enablement');
+          const launchError = projectAccountPluginCensusLaunchError(error);
+          if (!launchError) throw error;
+          const { projectSessionSpawnFailure } = await import('./projectSessionSpawnFailure');
+          return { ok: false as const, result: projectSessionSpawnFailure({ errorCode: 'spawn_failed', errorMessage: launchError.message, errorDetail: launchError }) };
+        }
+        if (!resolvedAgentTarget) {
+          return { ok: false as const, result: { type: 'error' as const, code: 'target_unavailable' as const, retryable: false,
+            failureCause: readActionFailureCauseV1({ phase: 'session.agent_target', errorClass: 'Error', errorCode: 'agent_contribution_unavailable', httpStatus: null }) } };
+        }
+        if (pool && !resolvedAgentTarget.connectedAccountServiceIds.includes(pool.serviceId)) {
+          return { ok: false as const, result: poolRefusal('multi_provider_pool_selection_incompatible') };
+        }
+        const poolBindings = pool ? resolveConnectedServicesLaunchAuth({
+          intent: { kind: 'connected', serviceId: pool.serviceId, selection: 'group', id: pool.groupId },
+          supportedServiceIds: [pool.serviceId], inventory: null,
+        }) : null;
+        const poolModelSelection = pool ? {
+          v: 1 as const,
+          ref: { agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: pool.model.modelId },
+          updatedAt: requestedModelSelection?.updatedAt ?? candidateConfiguration?.model.updatedAtMs ?? 0,
+        } : undefined;
+        if (poolModelSelection && pool?.model.effort) {
+          const { optionId, valueId } = pool.model.effort;
+          const updatedAtMs = poolModelSelection.updatedAt;
+          candidateConfiguration = {
+            ...candidateConfiguration,
+            mode: candidateConfiguration?.mode ?? { value: null, updatedAtMs },
+            model: { value: poolModelSelection.ref.modelId, updatedAtMs, selectionSource: 'explicit' },
+            permissionIntent: candidateConfiguration?.permissionIntent ?? { value: null, updatedAtMs },
+            options: { ...candidateConfiguration?.options, [optionId]: { value: valueId, updatedAtMs } },
+          };
+        }
+        const defaultsSnapshot = operation?.readSnapshot();
+        let defaultsSettings = pool ? poolSettings : defaultsSnapshot?.settings ?? poolSettings;
+        const defaults = await resolveSessionSpawnManagedDefaults({ executionTarget, agentTarget, projectContext,
+          approvalProfileId, primaryTeamId, initialAccess, teamCredentialBindings,
+          permissionMode: requestedPermissionMode, modelSelection: poolModelSelection ?? requestedModelSelection,
+          configuration: candidateConfiguration,
+          connectedServices: poolBindings ?? (birthContext?.connectedServices === null ? null : requestedConnectedServices),
+          identity, attestedContext, isolationOverride, sourceContext,
+          ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}) }, {
+          agentId: resolvedAgentTarget.agentId, get accountSettings() { return defaultsSettings; },
+          openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
+          ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
+            authoredChoices: context.sessionCreationDefaults.authoredChoices,
+            unavailableDefaults: context.sessionCreationDefaults.unavailableDefaults } : {}),
+          ...(birthContext?.sessionPlacement ? { admittedWorkflowPlacement: birthContext.sessionPlacement } : {}),
+          nativeSandboxAvailable: resolvedAgentTarget.nativeSandboxAvailable, machineIsolation,
+          purposeCatalog: defaultsSnapshot?.connectedPurposeCatalog,
+          ...(operation ? { readPurposeCatalog: async () => {
+            const catalog = await requireSessionSpawnConnectedServicesPurposeCatalog({
+              credentials: defaultsCredentials, operationContext: operation, signal,
+            });
+            // First activation may publish settings while retiring a legacy purpose source.
+            if (!pool) defaultsSettings = operation.readSnapshot()?.settings ?? poolSettings;
+            return catalog;
+          } } : {}),
+          organizationPolicy: configuration.organizationPolicy,
+          ...contextLoader,
+          resolveTeamCredentialResourceCatalog: createSpawnConnectedServicesTeamResourceCatalogResolver({
+            homeDomainAction: request => homeActions.homeDomainAction!({ ...request, context: context ?? request.context }),
+            serverId: executionTarget.serverId,
+            accountId: readAccountIdFromToken(defaultsCredentials.token) ?? '',
+            ...(signedActionBinding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+              ? { executionMachineId: signedActionBinding.machineId } : {}),
+          }),
+          ...(signal ? { signal } : {}),
+        });
+        // The receiving daemon was admitted once; organization placement can refuse it.
+        if (defaults.placement.lock && !context?.managedContinuationSessionCreationTag && (defaults.placement.value?.kind === 'machine'
+          ? !sameStrictJsonValue(defaults.placement.value.target, executionTarget)
+          : !context?.sessionCreationDefaults?.managedPresetAcquisition)) {
+          return { ok: false as const, result: { type: 'error' as const, code: 'permission_denied' as const, retryable: false } };
+        }
+        const { modelSelection, connectedServices } = defaults;
+        if (pool && poolModelSelection) {
+          const binding = connectedServices?.bindingsByServiceId[pool.serviceId];
+          if (!sameStrictJsonValue(modelSelection?.ref ?? null, poolModelSelection.ref)
+            || binding?.source !== 'connected' || binding.selection !== 'group' || binding.groupId !== pool.groupId) {
+            return { ok: false as const, result: poolRefusal('multi_provider_pool_selection_incompatible') };
+          }
+        }
+        let poolLaunchAccountAdmission: MultiProviderPoolLaunchAccountAdmission | undefined;
+        const admitPoolRoute = directTargetTransport?.admitMultiProviderPoolLaunchRoute;
+        if (pool) {
+          const requesterAccountId = readAccountIdFromToken(defaultsCredentials.token);
+          if (!requesterAccountId || !connectedServices || !admitPoolRoute) {
+            return { ok: false as const, result: poolRefusal('multi_provider_pool_launch_admission_unavailable') };
+          }
+          try {
+            const admitted = await admitPoolRoute({ requesterAccountId, agentId: resolvedAgentTarget.agentId,
+              modelId: pool.model.modelId, bindings: connectedServices, teamCredentialBindings: defaults.teamCredentialBindings,
+              creationTag: sessionCreationTag, ...(signal ? { signal } : {}) }, params.requesterSessionBootstrap);
+            if (admitted.kind === 'exhausted') return { ok: false as const, exhausted: true as const };
+            poolLaunchAccountAdmission = admitted.launchAccountAdmission;
+          } catch (error) {
+            signal?.throwIfAborted();
+            const { buildConnectedServiceCredentialSpawnErrorResult } =
+              await import('@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult');
+            const detail = buildConnectedServiceCredentialSpawnErrorResult({ agentId: resolvedAgentTarget.agentId, error });
+            if (!detail) return { ok: false as const, result: poolRefusal('multi_provider_pool_launch_admission_unavailable') };
+            const { projectSessionSpawnFailure } = await import('./projectSessionSpawnFailure');
+            return { ok: false as const, result: projectSessionSpawnFailure(detail) };
+          }
+        }
+        return { ok: true as const, pool, resolvedAgentTarget, agentTarget, defaults, defaultsSettings,
+          configuration: candidateConfiguration, poolLaunchAccountAdmission };
+      };
+
+      let launchRoute: Extract<Awaited<ReturnType<typeof prepareLaunchRoute>>, { ok: true }> | undefined;
+      for (const candidate of poolSelection.kind === 'pool' ? poolSelection.routes : [undefined]) {
+        const plannedRoute = await prepareLaunchRoute(candidate);
+        if (!plannedRoute.ok) {
+          if ('exhausted' in plannedRoute) continue;
+          return plannedRoute.result;
+        }
+        launchRoute = plannedRoute;
+        break;
+      }
+      if (!launchRoute) return poolRefusal('multi_provider_pool_no_eligible_leg');
+      const { pool, resolvedAgentTarget, agentTarget, defaults, defaultsSettings, poolLaunchAccountAdmission } = launchRoute;
       const { backendTarget } = resolvedAgentTarget;
+      const { permissionMode, modelSelection, connectedServices } = defaults;
+      configurationSnapshot = launchRoute.configuration;
+      const retainsConfiguration = sourceContext !== undefined || configurationSnapshot?.providerSessionResume !== undefined;
+      const selectedApprovalProfileId = retainsConfiguration ? approvalProfileId : defaults.approvalProfileId;
+      const selectedApprovalProfileTeamOrGroupDerived = defaults.approvalProfileTeamOrGroupDerived;
+      // An absent managed default must not author a Team choice for a private birth.
+      const selectedPrimaryTeamId = defaults.primaryTeamId === null ? primaryTeamId : primaryTeamId ?? defaults.primaryTeamId;
+      const configurationWithNativeSandbox = (nativeSandbox: typeof defaults.nativeSandbox) =>
+        withSessionNativeSandbox(configurationSnapshot, nativeSandbox);
+      configurationSnapshot = configurationWithNativeSandbox(defaults.nativeSandbox);
       // Root starts have no lead snapshot. Bind the selected Account role at
       // the native spawn owner before the launch contract drops Action roleId.
       if (roleId && initialSessionRolesV1 === undefined) {
@@ -626,29 +1064,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (!roles[roleId]) return { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable' };
         initialSessionRolesV1 = { roleId, overrides: {}, sessionRoles: roles, notes: '' };
       }
-      const connectedServicesDefaults = connectedServices === undefined
-        ? await resolveSpawnConnectedServicesDefaultPayload({
-            credentials: params.credentials,
-            backendTarget,
-            signal,
-            ...(params.savedSecretOperationContext ? { operationContext: params.savedSecretOperationContext } : {}),
-            ...(params.resolveTeamCredentialResourceCatalog
-              ? { resolveTeamCredentialResourceCatalog: params.resolveTeamCredentialResourceCatalog }
-              : {}),
-          })
-        : null;
       if (signal?.aborted) {
         return { type: 'error', code: 'cancelled', retryable: true };
       }
-      const resolvedConnectedServices = connectedServices
-        ?? connectedServicesDefaults?.connectedServices;
-      const resolvedConnectedServicesUpdatedAt = connectedServicesDefaults?.connectedServicesUpdatedAt;
-      // Defaulted Team targets reach the Session only through its own Team
-      // slot bindings; an explicit slot choice wins.
-      const resolvedTeamCredentialBindings = mergeSessionTeamCredentialBindingIntents({
-        explicit: teamCredentialBindings,
-        admitted: connectedServicesDefaults?.teamCredentialBindings ?? null,
-      });
+      const resolvedConnectedServices = connectedServices;
+      const resolvedConnectedServicesUpdatedAt = defaults.connectedServicesUpdatedAt;
+      const resolvedTeamCredentialBindings = defaults.teamCredentialBindings;
       const normalizedPlacement =
         normalizeSessionCreationOrganizationPlacementV1(organizationPlacement);
       const normalizedTerminal = terminal === undefined
@@ -657,12 +1078,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (normalizedTerminal !== undefined && !normalizedTerminal.success) {
         return { type: 'error', code: 'invalid_input', retryable: false };
       }
-      const spawnTerminal = normalizedTerminal === undefined
-        ? undefined
-        : SpawnSessionTerminalSchema.safeParse(normalizedTerminal.data);
-      if (spawnTerminal !== undefined && !spawnTerminal.success) {
-        return { type: 'error', code: 'invalid_input', retryable: false };
-      }
+      const spawnTerminal = projectSessionAuthoringTerminalForSpawn(normalizedTerminal?.data);
       const windowsTerminal = normalizedTerminal?.data.windows;
       const normalizedConfigurationOverrides = configurationSnapshot
         ? buildAcpConfigOptionOverridesV1({
@@ -680,27 +1096,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             ),
           })
         : undefined;
-      const resolvedModelSelection = modelSelection
-        ?? (configurationSnapshot?.model.value
-          ? SessionModelSelectionV1Schema.parse({
-              v: 1,
-              updatedAt: configurationSnapshot.model.updatedAtMs,
-              ref: {
-                agentTargetKey: buildBackendTargetKeyV2(backendTarget),
-                providerConnectionId: null,
-                modelId: configurationSnapshot.model.value,
-              },
-            })
-          : undefined);
-      const requestedPermissionMode = permissionMode
-        ?? configurationSnapshot?.permissionIntent.value
-        ?? undefined;
-      const resolvedPermissionMode = requestedPermissionMode
-        ? parsePermissionIntentAlias(requestedPermissionMode)
-        : undefined;
-      if (requestedPermissionMode && !resolvedPermissionMode) {
-        return { type: 'error', code: 'invalid_input', retryable: false };
-      }
+      const resolvedModelSelection = modelSelection;
+      const resolvedPermissionMode = permissionMode;
       const resolvedAgentModeId = agentModeId
         ?? configurationSnapshot?.mode.value
         ?? undefined;
@@ -711,13 +1108,24 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             revision: agentSessionStartupInstructionsV1.revision,
           }
         : null;
-      const targetPreparation = await prepareSessionSpawnTarget({
-        executionTarget,
-        directory,
-        sessionCreationTag,
-        ...(checkoutCreationDraft !== undefined ? { checkoutCreationDraft } : {}),
-        ...(signal ? { signal } : {}),
-      });
+      // Resolve policy once. A retained Session may rejoin despite a later policy
+      // refusal, so the fresh-only callback consumes the captured outcome.
+      const isolationDecision = reviewedIsolation?.decision ?? captureSpawnIsolation(defaults.resolveIsolation);
+      const prepareProjectFiles = needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement,
+        projectFiles: effectiveProjectFiles, executionTarget });
+      // The captured source path belongs to its Machine. Only the target owner
+      // selects the new execution root, including a policy-selected sandbox.
+      const targetDirectoryIntent = inPlaceWorkspace || prepareProjectFiles ? { kind: 'managed' as const } : directory;
+      const targetPreparation: SessionSpawnTargetPreparation = !inPlaceWorkspace && context?.sessionCreationPreparedTarget
+        ? { ok: true, preparedTarget: context.sessionCreationPreparedTarget }
+        : await prepareSessionSpawnTarget({
+          executionTarget,
+          directory: targetDirectoryIntent,
+          sessionCreationTag,
+          ...(context ? { context } : {}),
+          ...(checkoutCreationDraft !== undefined ? { checkoutCreationDraft } : {}),
+          ...(signal ? { signal } : {}),
+        });
       if (!targetPreparation.ok) return targetPreparation.result;
       const preparedTarget = targetPreparation.preparedTarget;
       // A created receipt is not current exclusive custody. Pre-spawn failures
@@ -740,33 +1148,56 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         return { type: 'error', code: 'permission_denied', retryable: false };
       }
       const normalizedDirectory = preparedTarget.directory;
+      if (input.machineSetupPlanInput) {
+        const children = SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1;
+        const planInput = { ...input.machineSetupPlanInput, mode: 'effects' as const };
+        const setupFailure = await applyMachineSetupBeforeAgent({
+          planInput,
+          plan: () => context!.hostReviewedChild!.invoke({ ...children.plan,
+            input: projectNativeJsonValueForTransport(planInput) }),
+          apply: operand => context!.hostReviewedChild!.invoke({ ...children.apply,
+            input: projectNativeJsonValueForTransport(operand) }),
+          observe: request => params.machineActionDirectTargetTransport!.invoke(ACTION_OPERATION_RPC_METHODS_V2.get, request,
+            { ...(signal ? { signal } : {}), rpcContext: context }),
+        });
+        if (setupFailure) return setupFailure;
+      }
+      const agentReadiness = await prepareSessionAgentReadiness({
+        machineId: executionTarget.machineId, serverId: executionTarget.serverId, agentId: resolvedAgentTarget.agentId,
+        ...(agentTarget.definitionId === undefined ? {} : { definitionId: agentTarget.definitionId }),
+        ...(input.agentInstallConsent === undefined ? {} : { consent: input.agentInstallConsent }),
+        ...(normalizedActionRequestId ? { requestId: normalizedActionRequestId } : {}),
+        invoke: input.invokeAgentReadinessAction, ...(signal ? { signal } : {}),
+      });
+      if (agentReadiness && 'result' in agentReadiness) return agentReadiness.result;
       const initialTriggerPreparationState: { failure?: unknown } = {};
+      let cleanupInitialTriggerCustody: (() => Promise<void>) | undefined;
       const prepareInitialTriggers: Parameters<typeof createSpawnedSession>[0]['prepareInitialTriggers'] =
-        !discussionParticipant && (identity?.bot?.kind === 'bot' || (initialTriggers && initialTriggers.length > 0)) ? async () => {
+        !discussionParticipant && (identity?.bot?.kind === 'bot' || (initialTriggers && initialTriggers.length > 0)) ? async (preparedFinalSessionId) => {
           try {
-            const preparedDrafts = [...(initialTriggers ?? [])];
+            let preparedDrafts = [...(initialTriggers ?? [])];
             if (identity?.bot?.kind === 'bot') {
               const settings = roleSettingsProvider.getAccountSettings?.();
               if (!settings) throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
-              if (settings.memoryUpkeepInNewBots) {
-                const upkeep = getWorkflowStarterExamplesV1().find((example) => example.key === 'memory-upkeep-in-session');
-                if (upkeep?.triggerSeed?.kind !== 'schedule') throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-                preparedDrafts.push({ target: { kind: 'inline', definition: upkeep.definition },
-                  executionTarget: { kind: 'session' }, trigger: upkeep.triggerSeed });
-              }
+              preparedDrafts = applyBotMemoryUpkeepDefaultV1(preparedDrafts, settings.memoryUpkeepInNewBots);
             }
             if (preparedDrafts.length === 0) return [];
             if (!workflowTriggers) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-            return await workflowTriggers.prepareSessionInitialTriggers({
+            const prepared = await workflowTriggers.prepareSessionInitialTriggers({
+              preparedFinalSessionId,
               project: { machineId: executionTarget.machineId, directory: normalizedDirectory },
               initialTriggers: preparedDrafts,
               caller: {
                 ...context,
+                approvalProfileId: resolveInheritedApprovalProfileIdV1(selectedApprovalProfileId, context?.approvalProfileId),
                 ...(actionCaller ? { actionCaller } : {}),
                 ...(callerSurface ? { surface: callerSurface } : {}),
                 ...(signal ? { signal } : {}),
               },
             });
+            const retained = await params.workflowRequesterCustody?.retainInitialTriggers?.(prepared);
+            cleanupInitialTriggerCustody = retained?.cleanupOnFailure;
+            return prepared;
           } catch (error) {
             initialTriggerPreparationState.failure = error;
             throw error;
@@ -781,12 +1212,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             ...(preparedTarget.checkout.branchName !== undefined ? { branchName: preparedTarget.checkout.branchName } : {}),
           }
         : null;
-      const correspondence = buildSessionCreationCorrespondence({
+      const baseCorrespondence = buildSessionCreationCorrespondence({
         identity: { sessionCreationTag },
         recipe: {
           execution: {
             machineId: executionTarget.machineId,
-            directory: directory.kind === 'managed' ? directory : { kind: 'path', path: normalizedDirectory },
+            directory: targetDirectoryIntent.kind === 'managed' ? targetDirectoryIntent : { kind: 'path', path: normalizedDirectory },
           },
           organization: normalizedPlacement,
           agentTarget,
@@ -794,10 +1225,16 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           profileId: profileId ?? null,
           ...(identity !== undefined ? { identity } : {}),
           ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
+          ...(selectedApprovalProfileId !== undefined ? { approvalProfileId: selectedApprovalProfileId,
+            approvalProfileTeamOrGroupDerived: selectedApprovalProfileTeamOrGroupDerived ?? false } : {}),
           ...(promptStack !== undefined ? { promptStack } : {}),
           ...(managedCreation ? { managedCreation } : {}),
+          ...(inPlaceWorkspace ? { inPlaceWorkspace } : {}),
+          ...(effectiveProjectFiles && isResolvedSessionProjectFilesV1(effectiveProjectFiles) ? { projectFiles: effectiveProjectFiles } : {}),
+          ...(projectFilesSource ? { projectFilesSource } : {}),
           ...(discussionParticipant ? { discussionParticipant } : {}),
           ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
+          ...(onboardingInput && checkoutCreationDraft ? { checkoutCreationDraft } : {}),
           requestedPermissionMode: resolvedPermissionMode ?? null,
           ...(sessionAllowedTools !== undefined ? { allowedTools: sessionAllowedTools } : {}),
           ...(sessionUnlistedTools !== undefined ? { unlistedTools: sessionUnlistedTools } : {}),
@@ -808,9 +1245,113 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           transcriptStorage: transcriptStorage ?? null,
           terminal: normalizedTerminal?.data ?? null,
           agentSessionStartupInstructionsMarkerV1: startupInstructionsMarker,
+          ...(input.initialVoiceConversation ? { initialVoiceConversation: input.initialVoiceConversation } : {}),
+          ...(input.admittedInput?.sideChatUiRouteV1 ? { sideChatUiRouteV1: input.admittedInput.sideChatUiRouteV1 } : {}),
           checkout: immutableCheckout,
         },
       });
+      const correspondence = signedActionBinding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        ? { ...baseCorrespondence, externalActionRequestDigest: signedActionBinding.requestEnvelopeDigest }
+        : baseCorrespondence;
+      const prepareSessionIsolation: Parameters<typeof createSpawnedSession>[0]['prepareSessionIsolation'] = async () => {
+        if (!isolationDecision.ok) throw isolationDecision.error;
+        const isolation = isolationDecision.value;
+        const sandboxChoice = isolation?.choice.kind === 'sandbox' ? isolation.choice : undefined;
+        const presetAcquisition = context?.sessionCreationDefaults?.managedPresetAcquisition;
+        const projectFiles = !sandboxChoice && !presetAcquisition && prepareProjectFiles
+          ? await prepareEnrolledSessionProjectFiles({ placement: sessionPlacement,
+            projectFiles: effectiveProjectFiles, executionTarget,
+            targetDirectory: normalizedDirectory, invokeReviewedChild: context?.hostReviewedChild?.invoke, signal }) : undefined;
+        if (projectFiles && !projectFiles.ok) throw projectFiles;
+        const resolveNativeSandbox = (sandboxTypeSupportsNativeSandbox?: boolean) => {
+          const agentSandbox = resolveManagedAgentSandbox({
+            machineIsolation: sandboxChoice && isolation?.configuredSandbox ? { environment: 'managed-guest',
+              provisionerId: buildQualifiedPluginContributionKey(isolation.configuredSandbox.provisioner) } : machineIsolation,
+            machineIsolationPolicy: isolation?.policy,
+            sandboxTypeSupportsNativeSandbox,
+            nativeSandboxAvailable: resolvedAgentTarget.nativeSandboxAvailable,
+            explicitAgentSandbox: requestedConfigurationSnapshot?.nativeSandbox,
+            retainedNativeProfile: requestedConfigurationSnapshot?.providerSessionResume !== undefined,
+          });
+          if (agentSandbox.availability?.status === 'unavailable') {
+            const failure = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+              failureCause: { phase: 'session.spawn_new', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
+                nativeErrorReason: agentSandbox.availability.reason } } satisfies ActionExecuteFailure;
+            throw Object.assign(new Error('Agent native sandbox is unavailable', { cause: failure }), {
+              code: failure.errorCode, failureCause: failure.failureCause,
+            });
+          }
+          return agentSandbox.value;
+        };
+        let acquired: Extract<Awaited<ReturnType<NonNullable<typeof params.acquireSessionIsolationSandbox>>>,
+          { managedCreation: unknown }> | undefined;
+        if (presetAcquisition) {
+          if (!isManagedPresetAcquireInputV1(presetAcquisition) || !context || !params.acquireSessionIsolationSandbox
+            || !input.admittedInput || !input.executeSessionIsolationAcquire) {
+            throw Object.assign(new Error('Selected preset acquisition is unavailable'), { code: 'target_unavailable' });
+          }
+          const result = await params.acquireSessionIsolationSandbox({ acquisition: presetAcquisition,
+            executeSessionIsolationAcquire: input.executeSessionIsolationAcquire,
+            parent: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: input.admittedInput },
+            ...(effectiveProjectFiles ? { projectFiles: effectiveProjectFiles } : {}),
+            resolveNativeSandbox, context: { ...context, sessionCreationPresetPlacement: preparedPreset }, ...(signal ? { signal } : {}),
+          });
+          if ('managedCreation' in result) acquired = result;
+        } else if (sandboxChoice) {
+          if (authoredManagedCreation) {
+            throw Object.assign(new Error('Authored managed placement conflicts with Machine sandbox policy'),
+              { code: 'target_unavailable' });
+          }
+          if (!isolation?.configuredSandbox || !context || !params.acquireSessionIsolationSandbox
+            || !input.admittedInput || !input.executeSessionIsolationAcquire) {
+            throw Object.assign(new Error('Machine sandbox acquisition is unavailable'), { code: 'target_unavailable' });
+          }
+          const result = await params.acquireSessionIsolationSandbox({
+            executeSessionIsolationAcquire: input.executeSessionIsolationAcquire,
+            parent: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: input.admittedInput },
+            configuredSandbox: isolation.configuredSandbox, lifecycle: sandboxChoice.lifecycle,
+            ...(effectiveProjectFiles ? { projectFiles: effectiveProjectFiles } : {}),
+            resolveNativeSandbox,
+            context, ...(signal ? { signal } : {}),
+          });
+          if ('managedCreation' in result) acquired = result;
+        }
+        const projectFilesChoice = acquired?.projectFiles ?? projectFiles?.projectFiles ?? effectiveProjectFiles
+          ?? (acquired ? { kind: 'copy_once' as const } : undefined);
+        const resolvedProjectFiles = projectFilesChoice ? await resolveSessionProjectFiles({
+          projectFiles: projectFilesChoice, placement: sessionPlacement,
+          invokeReviewedChild: context?.hostReviewedChild?.invoke, ...(signal ? { signal } : {}),
+        }) : undefined;
+        if (resolvedProjectFiles && !resolvedProjectFiles.ok) throw createActionExecuteFailureError(resolvedProjectFiles);
+        const concreteProjectFiles = resolvedProjectFiles?.projectFiles;
+        const openedSource = acquired && sessionPlacement && projectFilesSource && concreteProjectFiles?.kind !== 'git_clone'
+          ? await prepareSessionProjectFilesSource({ placement: sessionPlacement,
+              invokeReviewedChild: context?.hostReviewedChild?.invoke, ...(signal ? { signal } : {}) })
+          : undefined;
+        if (openedSource && !openedSource.ok) throw createActionExecuteFailureError(openedSource);
+        const nativeSandbox = acquired ? acquired.nativeSandbox : resolveNativeSandbox();
+        return {
+          ...(projectFiles ? { directory: projectFiles.directory,
+            directoryKind: projectFiles.directory === preparedTarget.directory ? preparedTarget.directoryKind : 'path' as const } : {}),
+          sessionCreationCorrespondence: { ...correspondence, recipe: { ...correspondence.recipe,
+            ...(projectFiles?.projectFilesOrigin ? { projectFilesOrigin: projectFiles.projectFilesOrigin } : {}),
+            ...(projectFiles?.managedGitCheckout ? { managedGitCheckout: projectFiles.managedGitCheckout } : {}),
+            ...(acquired ? { managedCreation: acquired.managedCreation,
+              managedCreationOrigin: presetAcquisition ? 'session_defaults' as const : 'machine_policy' as const } : {}),
+            ...(concreteProjectFiles ? { projectFiles: concreteProjectFiles } : {}),
+            ...(nativeSandbox !== undefined && requestedConfigurationSnapshot?.nativeSandbox === undefined
+              && (acquired || machineIsolation) ? {
+                nativeSandboxOrigin: presetAcquisition ? 'session_defaults' as const : 'machine_policy' as const } : {}),
+            configuration: configurationWithNativeSandbox(nativeSandbox) ?? null,
+          } },
+          ...(acquired ? { managedTargetPlacement: {
+            managedId: acquired.managedCreation.managedId, workspaceRoot: normalizedDirectory,
+            ...(projectFilesSource ? { projectFilesSource } : {}),
+            ...(openedSource?.ok ? { projectFilesSourceWorkspace: openedSource.sourceWorkspace } : {}),
+            ...(concreteProjectFiles ? { projectFiles: concreteProjectFiles } : {}) } } : {}),
+          ...(nativeSandbox !== undefined ? { nativeSandbox } : {}),
+        };
+      };
       // A source recipe is required semantics, not a hint: it is resolved to an
       // exact cutoff before any Session row exists, and a failure creates no
       // child so the authoring draft and its chip stay intact.
@@ -825,10 +1366,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             sourceSessionId: sourceContext.sourceSessionId,
           });
         } catch (error) {
-          const { isAuthenticationError } = await import("@/api/client/httpStatusError");
+          const failureCause = projectActionFailureCauseV1(error, 'session.source_authority');
           return isAuthenticationError(error)
-            ? { type: 'error', code: 'permission_denied', retryable: false }
-            : { type: 'error', code: 'spawn_failed', retryable: true };
+            ? { type: 'error', code: 'permission_denied', retryable: false, failureCause }
+            : { type: 'error', code: 'spawn_failed', retryable: true, failureCause };
         }
         if (sourceAuthority.status !== 'owned') {
           return sourceAuthority.status === 'not_owned'
@@ -853,6 +1394,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           source: {
             sourceSessionId: sourceContext.sourceSessionId,
             forkPoint: sourceContext.forkPoint,
+            ...(sourceContext.continuation ? { continuation: sourceContext.continuation } : {}),
           },
           agentHintAgentId: resolvedAgentTarget.agentId,
           // Source-local media survives only when the source and selected child
@@ -880,7 +1422,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
                 ? recipeResult.recipe.metadata.forkV1 : {}),
               filesNotCopied,
             } } : {}),
-            sessionCreationCorrespondenceV1: correspondence,
           },
           sourceRecipe: {
             sourceSessionId: sourceContext.sourceSessionId,
@@ -896,10 +1437,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             ? { previousSessionCreationFailure: context.operationAcceptance.previousSessionCreationFailure } : {}),
           ...(creationAuthorization ? { creationAuthorization } : {}),
           ...(callerInputConstraints ? { callerInputConstraints } : {}),
-          credentials: params.credentials,
+          credentials: requesterCredentials,
+          ...(admittedRequester ? { admittedAccount: admittedRequester } : {}),
+          ...(launchOperationId ? { launchOperationId } : {}),
+          ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}),
+          ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
           serverId: executionTarget.serverId,
-          ...(params.actionsSettingsProvider?.getAccountSettings
-            ? { accountSettings: params.actionsSettingsProvider.getAccountSettings() ?? undefined } : {}),
+          serverIdentityId: context?.serverIdentityId ?? params.serverIdentityId,
+          accountSettings: defaultsSettings,
           ...(workDepth !== undefined ? { workDepth } : {}),
           ...(discussionParticipant ? { originKind: 'discussion' as const, discussionParticipant, discussionParticipantLaunch }
             : originKind !== undefined ? { originKind, originSessionId, originRunId } : {}),
@@ -916,20 +1461,33 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           } } : {}),
           ...(initialSessionRolesV1 !== undefined ? { initialSessionRolesV1 } : {}),
           ...(manager !== undefined ? { manager } : {}),
-          ...(primaryTeamId !== undefined ? { primaryTeamId } : {}),
+          ...(selectedPrimaryTeamId !== undefined ? { primaryTeamId: selectedPrimaryTeamId } : {}),
           ...(resolvedTeamCredentialBindings !== undefined
             ? { teamCredentialBindings: resolvedTeamCredentialBindings }
             : {}),
           machineId: executionTarget.machineId,
           backendTarget,
+          ...(pool && poolLaunchAccountAdmission
+            ? { multiProviderPoolLaunchAdmission: { pin: {
+                ...pool.pin,
+                ...(context?.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
+                ...(callerInputConstraints ? { credentialInputConstraints: callerInputConstraints } : {}),
+              }, account: poolLaunchAccountAdmission } } : {}),
+          ...(input.agentArgs !== undefined ? { agentArgs: input.agentArgs } : {}),
+          ...(birthContext?.runtimeDescriptorV1 ? { runtimeDescriptorV1: birthContext.runtimeDescriptorV1 } : {}),
           sessionCreationTag,
           ...(replaySeededCreation ? { replaySeededCreation } : {}),
           ...(sourceContext ? { sourceContext } : {}),
           approvedNewDirectoryCreation: preparedTarget.directoryCreationRequired,
           ...(legacyMetadataLabel ? { legacyMetadataLabel } : {}),
           sessionCreationCorrespondence: correspondence,
+          ...(effectiveProjectFiles ? { authoredProjectFiles: effectiveProjectFiles } : {}),
+          ...(requestedConfigurationSnapshot?.nativeSandbox !== undefined
+            ? { authoredNativeSandbox: requestedConfigurationSnapshot.nativeSandbox } : {}),
+          prepareSessionIsolation,
           organizationPlacement: normalizedPlacement,
           ...(placementOrigin && placementOriginSupported ? { placementOrigin } : {}),
+          ...(managedTargetPlacement ? { managedTargetPlacement } : {}),
           ...(authoringOrigin !== undefined ? { authoringOrigin } : {}),
           ...(resolvedModelSelection ? { modelSelection: resolvedModelSelection } : {}),
           ...(profileId ? { profileId } : {}),
@@ -942,6 +1500,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(sessionAllowedTools !== undefined ? { allowedTools: sessionAllowedTools } : {}),
           ...(sessionUnlistedTools !== undefined ? { unlistedTools: sessionUnlistedTools } : {}),
           ...(configurationSnapshot?.workspaceWrites !== undefined ? { workspaceWrites: configurationSnapshot.workspaceWrites } : {}),
+          ...(defaults.nativeSandbox !== undefined ? { nativeSandbox: defaults.nativeSandbox } : {}),
           ...(resolvedAgentModeId ? { agentModeId: resolvedAgentModeId } : {}),
           ...(normalizedConfigurationOverrides
             ? { sessionConfigOptionOverrides: normalizedConfigurationOverrides }
@@ -952,7 +1511,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             : {}),
           ...(capabilitySelection ? { capabilitySelection } : {}),
           ...(transcriptStorage ? { transcriptStorage } : {}),
-          ...(spawnTerminal?.data ? { terminal: spawnTerminal.data } : {}),
+          ...(spawnTerminal ? { terminal: spawnTerminal } : {}),
           ...(windowsTerminal?.launchMode
             ? { windowsRemoteSessionLaunchMode: windowsTerminal.launchMode }
             : {}),
@@ -966,14 +1525,18 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             ? { resume: configurationSnapshot.providerSessionResume.providerSessionId }
             : {}),
           ...(title ? { initialTitle: title } : {}),
+          ...(selectedApprovalProfileId !== undefined ? { approvalProfileId: selectedApprovalProfileId,
+            approvalProfileTeamOrGroupDerived: selectedApprovalProfileTeamOrGroupDerived ?? false } : {}),
           ...(identity !== undefined ? { identity } : {}),
           ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
           ...(promptStack !== undefined ? { promptStack } : {}),
           ...(initialInput ? { initialInput } : {}),
+          ...(continuation ? { beforeLaunch: continuation.beforeLaunch } : {}),
           ...(attestedContext !== undefined ? { attestedContext } : {}),
           ...(initialInput
             ? {
                 buildInitialInputHandoff: (localId: string) => {
+                  if (onboardingInput?.buildInitialInputHandoff) return onboardingInput.buildInitialInputHandoff(localId);
                   const admission = buildSessionSpawnInitialInputAdmissionForLocalIdV1({
                     actionCaller,
                     callerSurface,
@@ -1011,26 +1574,37 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
                 },
               }
             : {}),
-          ...(params.machineAdmissionTransport
-            ? { machineAdmissionTransport: params.machineAdmissionTransport }
+          ...(machineAdmissionTransport
+            ? { machineAdmissionTransport }
             : {}),
           ...(directTargetTransport
             ? { directTransport: { ...directTargetTransport.spawnedSession,
                 spawn: (request, options) => directTargetTransport.spawnedSession.spawn(request, {
-                  ...options, ...(context ? { localActionContext: context } : {}),
+                  ...options, ...(context ? { localActionContext: { ...context,
+                    ...(input.admittedInput ? { setupAutostart: {
+                      parent: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: input.admittedInput }, context,
+                    } } : {}),
+                  } } : {}),
                 }),
               } }
             : {}),
-          ...(params.machineActionDirectTargetTransport?.machineId === executionTarget.machineId
-            ? {
-                machineActionTransport: params.machineActionDirectTargetTransport.invoke,
-              }
-            : {}),
+          machineActionTransport: (method, request, options) => callMachineAction({
+            machineId: executionTarget.machineId,
+            exactMachine: true,
+            serverId: executionTarget.serverId,
+            method,
+            request,
+            ...(context ? { context, effectActionId: 'session.spawn_new' } : {}),
+            timeoutMs: DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS,
+            ...(options?.signal ? { signal: options.signal } : {}),
+          }),
           ...(agentSessionStartupInstructionsV1
             ? { agentSessionStartupInstructionsV1 }
             : {}),
+          ...(context?.operationAcceptance?.actionId === 'session.spawn_new'
+            ? { observeSessionBirth: context.operationAcceptance.observeSessionBirth } : {}),
           ...(spawnNonce ? { spawnNonce } : {}),
-          ...(resumeActionRequest === true ? { resumeOnly: true } : {}),
+          ...(resumeActionRequest === true || birthContext?.resumeOnly === true ? { resumeOnly: true } : {}),
           ...(signal ? { signal } : {}),
         });
         const committed: Extract<SessionSpawnNewResultV1, { type: 'success' }> = {
@@ -1040,6 +1614,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           executionTarget,
           organizationPlacement: created.organizationPlacement,
           initialInput: created.initialInput,
+          ...(agentReadiness ? { agentUpdate: agentReadiness.agentUpdate } : {}),
           ...(created.attestedContext ? { attestedContext: created.attestedContext } : {}),
           ...(created.filesNotCopied ? { filesNotCopied: created.filesNotCopied } : {}),
         };
@@ -1052,6 +1627,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // into an error that invites another spawn.
         return { ...committed, sourceKeyPreparation: preparation };
       } catch (error) {
+        if (isActionExecuteFailure(error)) throw error;
+        if (birthContext?.projectCreationFailure) return birthContext.projectCreationFailure(error);
         // A proven pre-persistence failure creates no Session, but does not
         // establish that the checkout still has no other consumer.
         if (error instanceof PromptStackPreparationError) throw error;
@@ -1060,7 +1637,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           if (signal?.aborted || code === 'cancelled') {
             return { type: 'error', code: 'cancelled', retryable: true };
           }
-          const [{ isAuthenticationError }, { projectSessionSpawnFailure }] = await Promise.all([import("@/api/client/httpStatusError"), import("@/session/creation/projectSessionSpawnFailure")]);
+          const { projectSessionSpawnFailure } = await import("@/session/creation/projectSessionSpawnFailure");
           if (isAuthenticationError(error) || code === 'permission_denied' || code === 'run_access_denied'
             || code === 'visible_team_not_granted') {
             return { type: 'error', code: 'permission_denied', retryable: false };
@@ -1081,9 +1658,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             errorMessage: readRecord(error).message });
         }
         const details = readRecord(readRecord(error).details);
-        const [{ readSessionCreationTerminalSpawnErrorDetail }, { isAuthenticationError }, { SPAWN_SESSION_ERROR_CODES }, { readMachineRpcRequestDisposition }, { projectSessionSpawnFailure }] = await Promise.all([import("@/api/session/sessionCreationTerminalSpawnErrorDetail"), import("@/api/client/httpStatusError"), import("@/session/shared/spawnSessionContract"), import("@/session/transport/rpc/machineRpc"), import("@/session/creation/projectSessionSpawnFailure")]);
-        const spawnErrorDetails = [readSessionCreationTerminalSpawnErrorDetail(error), details, details.errorDetail, readRecord(details.spawnResponse).errorDetail]
+        const spawnResponse = readRecord(details.spawnResponse);
+        const sessionId = details.sessionId ?? spawnResponse.sessionId;
+        const [{ readSessionCreationTerminalSpawnErrorDetail }, { SPAWN_SESSION_ERROR_CODES }, { readMachineRpcRequestDisposition }, { projectSessionSpawnFailure }] = await Promise.all([import("@/api/session/sessionCreationTerminalSpawnErrorDetail"), import("@/session/shared/spawnSessionContract"), import("@/session/transport/rpc/machineRpc"), import("@/session/creation/projectSessionSpawnFailure")]);
+        const spawnErrorDetails = [readSessionCreationTerminalSpawnErrorDetail(error), details, details.errorDetail, spawnResponse.errorDetail]
           .map(normalizeSpawnSessionErrorDetail);
+        if (spawnErrorDetails.some(detail => SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).success)) {
+          await cleanupInitialTriggerCustody?.();
+        }
         const initialTriggerRefusal = spawnErrorDetails.find(
           (detail) => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,
         );
@@ -1092,12 +1674,25 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (initialTriggerRefusal?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED) {
           return { type: 'error', code: initialTriggerRefusal.code === 'feature_disabled' ? 'target_unavailable' : initialTriggerRefusal.code, retryable: false };
         }
+        const busy = spawnErrorDetails.find(detail => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY);
+        if (busy) {
+          return projectSessionSpawnFailure({ errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+            errorMessage: readRecord(error).message, errorDetail: busy });
+        }
         const initialAccessFailure = projectSessionInitialAccessEnvelopeHostErrorResult(error);
         if (initialAccessFailure) return initialAccessFailure;
         const code = error && typeof error === 'object'
           && typeof (error as { code?: unknown }).code === 'string'
           ? (error as { code: string }).code
           : '';
+        const accessRefusal = spawnErrorDetails.find(detail => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED);
+        if (accessRefusal) {
+          return projectSessionSpawnFailure({ errorCode: code, errorMessage: readRecord(error).message, errorDetail: accessRefusal });
+        }
+        if (code === 'target_unavailable') {
+          return { type: 'error', code: 'target_unavailable', retryable: false,
+            failureCause: projectActionFailureCauseV1(error, 'session.spawn_new') };
+        }
         if (code === 'session_input_invalid') {
           return { type: 'error', code: 'invalid_input', retryable: false };
         }
@@ -1110,7 +1705,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (hasSessionCreationOrganizationInvalidDetail(error)) {
           return { type: 'error', code: 'organization_invalid', retryable: false };
         }
-        if (code === SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST) {
+        if (code === SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST
+          && !spawnErrorDetails.some(detail => detail?.kind === 'launch_error')) {
           return { type: 'error', code: 'invalid_input', retryable: false };
         }
         if (code === 'creation_conflict' || hasSessionCreationCorrespondenceConflictDetail(error)) {
@@ -1145,24 +1741,19 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.TERMINAL_HOST_UNAVAILABLE) {
             return { ...incompatibleSessionSpawnTarget('terminal_host_unavailable'), terminalHostError: detail };
           }
-          if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED) {
-            return { type: 'error', code: detail.code, retryable: false };
-          }
           if (detail?.kind === 'update_required') {
             return { type: 'error', code: 'update_required', retryable: false, details: detail };
           }
           if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR) {
-            return {
-              type: 'error', code: 'spawn_failed',
-              retryable: detail.providerError.retryable,
-              providerError: detail.providerError,
-            };
+            return projectSessionSpawnFailure({ errorCode: code, errorMessage: detail.providerError.code, errorDetail: detail, sessionId });
           }
         }
         return projectSessionSpawnFailure({
           errorCode: code, errorMessage: readRecord(error).message,
-          agentId: details.agentId ?? readRecord(details.spawnResponse).agentId,
+          agentId: details.agentId ?? spawnResponse.agentId,
+          sessionId,
           errorDetail: spawnErrorDetails.find(detail => detail?.kind === 'launch_error'
+            || detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED
             || detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_CURRENTNESS_UNAVAILABLE
             || detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.CONNECTED_SERVICE_UX_DIAGNOSTIC),
         });

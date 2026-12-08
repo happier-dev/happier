@@ -152,6 +152,13 @@ export function gethstackRegistry() {
       description: 'Build UI bundle',
     },
     {
+      name: 'perf',
+      kind: 'node',
+      scriptRelPath: 'scripts/perf/perf.mjs',
+      rootUsage: 'hstack perf run --suite <requests|bytes|ademark|timing|all|core> [--flow NAME] [--compare REF]',
+      description: 'Capture named QA journeys and compare performance observations',
+    },
+    {
       name: 'review',
       kind: 'node',
       scriptRelPath: 'scripts/review.mjs',

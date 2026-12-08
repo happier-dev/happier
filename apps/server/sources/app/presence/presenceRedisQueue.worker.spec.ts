@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createEnvPatcher } from "@/testkit/env";
-import { createDbMocks, installDbModuleMock } from "../api/testkit/dbMocks";
+import { createDbMocks, createDbTransactionMock, installDbModuleMock } from "../api/testkit/dbMocks";
 
-let shutdownController: AbortController;
+let shutdownController = new AbortController();
 
 // Mocks
 const xgroup = vi.fn(async () => "OK");
@@ -11,21 +11,42 @@ const xreadgroup: any = vi.fn(async () => null);
 const xack = vi.fn(async () => 1);
 const xautoclaim: any = vi.fn(async () => ["0-0", []]);
 const xpending = vi.fn(async () => [0, null, null, []]);
+let finishEnrollmentRead: (() => void) | undefined;
+const enrollmentRedis = {
+    xrevrange: vi.fn(async () => []),
+    xread: vi.fn(() => new Promise<null>(resolve => { finishEnrollmentRead = () => resolve(null); })),
+    disconnect: vi.fn(() => finishEnrollmentRead?.()),
+};
 
-const getRedisClient = vi.fn(() => ({ xgroup, xreadgroup, xack, xautoclaim, xpending }));
+const sharedRead = vi.fn((...args: unknown[]) => xreadgroup(...args));
+const duplicate = vi.fn(() => ({ ...enrollmentRedis,
+    xreadgroup: vi.fn((...args: unknown[]) => xreadgroup(...args)),
+    disconnect: vi.fn(() => finishEnrollmentRead?.()),
+}));
+const getRedisClient = vi.fn(() => ({ xgroup, xreadgroup: sharedRead, xack, xautoclaim, xpending,
+    duplicate }));
 vi.mock("@/storage/redis/redis", () => ({ getRedisClient }));
 
 const dbMocks = createDbMocks({
-    session: ["updateMany"],
-    machine: ["updateMany"],
+    session: ["updateMany", "findUnique"],
+    machine: ["findUnique"],
 } as const);
-installDbModuleMock({ db: dbMocks.db });
-
-vi.mock("@/utils/runtime/forever", () => ({
-    forever: (_name: string, fn: () => Promise<void>) => {
-        void fn();
+const executeRaw = vi.fn(async (_query: TemplateStringsArray, ..._values: unknown[]) => 1);
+// Only the persistent transaction/driver boundary is replaced. Admission,
+// monotonic persistence, deadline enrollment and flush custody stay real.
+const database = { ...dbMocks.db, $executeRaw: executeRaw,
+    $queryRaw: async (query: TemplateStringsArray, ...values: unknown[]) => {
+        const sql = query.join('');
+        if (sql.startsWith('SHOW')) return [{ statement_timeout: '0' }];
+        // PostgreSQL admission now obtains its Machine row through a locking
+        // read; preserve the same database fixture used by the SQLite delegate.
+        if (sql.includes('FOR UPDATE')) return [await dbMocks.db.machine.findUnique({ where: { id: values[0] } })];
+        return [];
     },
-}));
+    $executeRawUnsafe: async () => 0,
+};
+const transactions = createDbTransactionMock(() => ({ ...database }));
+installDbModuleMock({ db: transactions.wrapDb(database) });
 
 vi.mock("@/utils/process/shutdown", async () => {
     const actual = await vi.importActual<any>("@/utils/process/shutdown");
@@ -37,89 +58,75 @@ vi.mock("@/utils/process/shutdown", async () => {
     };
 });
 
-vi.mock("@/utils/logging/log", () => ({ log: vi.fn() }));
+vi.mock("@/utils/logging/log", () => ({ log: vi.fn(), debug: vi.fn(), warn: vi.fn() }));
+
+// Load the real owner graph with a real clock during collection, not inside
+// the first timed fake-clock contract case. It took 36 s on the loaded worker.
+await import('./presenceRedisQueue');
 
 describe("presenceRedisQueue worker", () => {
     const env = createEnvPatcher(["HAPPY_INSTANCE_ID"]);
+    let activeWorker: { stop: () => Promise<void> } | undefined;
 
     beforeEach(() => {
         vi.clearAllMocks();
+        xreadgroup.mockReset().mockResolvedValue(null);
+        xautoclaim.mockReset().mockResolvedValue(["0-0", []]);
+        xack.mockReset().mockResolvedValue(1);
+        activeWorker = undefined;
         shutdownController = new AbortController();
-        vi.resetModules();
         env.restore();
         dbMocks.reset();
         dbMocks.db.session.updateMany.mockResolvedValue({ count: 1 });
-        dbMocks.db.machine.updateMany.mockResolvedValue({ count: 1 });
+        dbMocks.db.session.findUnique.mockResolvedValue(null);
+        dbMocks.db.machine.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+            id: where.id, accountId: 'u1', active: true, kind: 'machine', installationId: null,
+            lastActiveAt: new Date(0), revokedAt: null, replacedByMachineId: null,
+        }));
+        executeRaw.mockReset().mockResolvedValue(1);
     });
 
-    afterEach(() => {
+    afterEach(async () => {
+        shutdownController.abort();
+        await activeWorker?.stop();
+        const { stopLocalMachinePresenceTimeout } = await import('./timeout');
+        await stopLocalMachinePresenceTimeout();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
         env.restore();
     });
 
-    it("uses HAPPY_INSTANCE_ID as consumer name and ACKs only after flush/stop", async () => {
-        env.set("HAPPY_INSTANCE_ID", "inst-1");
-
-        // Return one entry then abort.
-        xreadgroup.mockImplementationOnce(async (...args: any[]) => {
-            shutdownController.abort();
-            return [["presence:alive:v1", [["1-0", ["kind", "session", "id", "s1", "ts", "10", "accountId", "u1"]]]]];
-        });
-
+    it("keeps its blocking enrollment read off the shared command connection and closes it on stop", async () => {
         const { startPresenceRedisWorker } = await import("./presenceRedisQueue");
-        const worker = startPresenceRedisWorker({ flushIntervalMs: 60_000, readBlockMs: 1, readCount: 1 });
+        activeWorker = startPresenceRedisWorker();
+        await activeWorker.ready;
 
-        await vi.waitFor(() => {
-            expect(xautoclaim).toHaveBeenCalled();
-        });
-
-        // Not ACKed yet (we only ACK after a successful flush).
-        expect(xack).not.toHaveBeenCalled();
-
-        await worker.stop();
-
-        // Consumer name derived from instance id
-        expect((xreadgroup as any).mock.calls[0]?.[2]).toBe("inst-1");
-
-        // Supported predecessor session entries are consumed, but only the exact socket publisher owner may write reachability.
-        expect(dbMocks.db.session.updateMany).not.toHaveBeenCalled();
-        expect(xpending).toHaveBeenCalled();
-        expect(xack).toHaveBeenCalled();
+        expect(duplicate).toHaveReturnedTimes(1);
+        const [reader] = duplicate.mock.results.map(result => result.value);
+        expect(reader.xread).toHaveBeenCalledOnce();
+        await activeWorker.stop();
+        expect(reader.disconnect).toHaveBeenCalled();
+        expect(sharedRead).not.toHaveBeenCalled();
     });
 
-    it("flushes machine presence updates without concurrent DB fan-out by default", async () => {
-        let maxConcurrentWrites = 0;
-        let activeWrites = 0;
-
-        dbMocks.db.machine.updateMany.mockImplementation(async () => {
-            activeWrites += 1;
-            maxConcurrentWrites = Math.max(maxConcurrentWrites, activeWrites);
-            await Promise.resolve();
-            activeWrites -= 1;
-            return { count: 1 };
+    it("costs no consumer-group Redis command and no SQL write over an idle minute", async () => {
+        // Redis BLOCK semantics at the boundary: an empty read returns after its block window.
+        xreadgroup.mockImplementation((...args: unknown[]) => {
+            const blockMs = Number(args[args.indexOf("BLOCK") + 1]);
+            return new Promise(resolve => setTimeout(() => resolve(null), blockMs));
         });
-
-        xreadgroup.mockImplementationOnce(async () => {
-            shutdownController.abort();
-            return [[
-                "presence:alive:v1",
-                [
-                    ["1-0", ["kind", "machine", "id", "m1", "ts", "10", "accountId", "u1"]],
-                    ["2-0", ["kind", "machine", "id", "m2", "ts", "11", "accountId", "u1"]],
-                    ["3-0", ["kind", "machine", "id", "m3", "ts", "12", "accountId", "u1"]],
-                ],
-            ]];
-        });
-
         const { startPresenceRedisWorker } = await import("./presenceRedisQueue");
-        const worker = startPresenceRedisWorker({ flushIntervalMs: 60_000, readBlockMs: 1, readCount: 3 });
+        vi.useFakeTimers();
+        activeWorker = startPresenceRedisWorker();
+        await activeWorker.ready;
 
-        await vi.waitFor(() => {
-            expect(xreadgroup).toHaveBeenCalled();
-        });
+        await vi.advanceTimersByTimeAsync(60_000);
 
-        await worker.stop();
-
-        expect(dbMocks.db.machine.updateMany).toHaveBeenCalledTimes(3);
-        expect(maxConcurrentWrites).toBe(1);
+        const groupCommands = xgroup.mock.calls.length + xreadgroup.mock.calls.length
+            + xautoclaim.mock.calls.length + xpending.mock.calls.length + xack.mock.calls.length;
+        expect(groupCommands).toBe(0);
+        expect(executeRaw).not.toHaveBeenCalled();
+        // The broadcast enrollment reader is the worker's only stream read.
+        expect(enrollmentRedis.xrevrange).toHaveBeenCalledOnce();
     });
 });

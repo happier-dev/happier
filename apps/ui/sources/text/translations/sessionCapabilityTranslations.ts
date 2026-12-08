@@ -1,11 +1,11 @@
 type ApplyParams = Readonly<{ item: string; machine: string }>;
 type ApplyWords = readonly [string, string, string, string, string, string, string, string, string, string, string, string];
-function copy(words: ApplyWords, appliedNow: string, always: string, alwaysFor: string, wants: string, sheet: readonly [string, string, string, string, string, string]) {
+function copy(words: ApplyWords, appliedNow: string, always: string, alwaysFor: string, wants: string, sheet: readonly [string, string, string, string, string, string, string]) {
     const format = (text: string) => ({ item, machine }: ApplyParams) => text.replace('{item}', () => item).replace('{machine}', () => machine);
     return {
         thisSession: sheet[0], loadedWhenUsed: sheet[1], mcpServers: sheet[2], toolsEveryTurn: sheet[3], costUnknown: sheet[4],
         counts: ({ skills, mcp }: Readonly<{ skills: number; mcp: number }>) =>
-            [skills || !mcp ? `${skills} ${sheet[5]}` : '', mcp ? `${mcp} MCP` : ''].filter(Boolean).join(' · '),
+            [skills || !mcp ? `${skills} ${skills === 1 ? sheet[6] : sheet[5]}` : '', mcp ? `${mcp} MCP` : ''].filter(Boolean).join(' · '),
         apply: { addedNow: format(words[0]), removedNow: format(words[1]), appliedNow: format(appliedNow), joinsNextTurn: format(words[2]), leavesNextTurn: format(words[3]),
             pendingNextTurn: format(words[4]), newSessionsOnly: format(words[5]), offline: format(words[6]), restart: format(words[7]),
             restartTerminal: format(words[8]), cannotResume: format(words[9]), nextStart: format(words[10]), saved: format(words[11]) },
@@ -19,60 +19,60 @@ const base = {
         'Changes apply at the next turn', 'Applies to new sessions', 'Applies when {machine} is back', 'Restart to apply',
         'Restart to apply · restart it from its terminal', "Couldn't apply · this session can't resume", 'Applies on the next start', 'Change saved'],
         'Changes applied now', 'Always in {place}', 'Always for {agent} in {place}', '{agent} wants {item} for this session',
-        ['This session', 'Loaded when used', 'MCP servers', 'Tools · tokens every turn', 'Cost unknown', 'skills']),
+        ['This session', 'Loaded when used', 'MCP servers', 'Tools · tokens every turn', 'Cost unknown', 'skills', 'skill']),
     ca: copy(['{item} afegit · aplicat ara', '{item} desactivat · aplicat ara', '{item} s’afegeix al torn següent', '{item} es treu al torn següent',
         'Els canvis s’apliquen al torn següent', 'S’aplica a sessions noves', 'S’aplica quan {machine} torni', 'Reinicia per aplicar',
         'Reinicia per aplicar · reinicia des del terminal', 'No s’ha pogut aplicar · la sessió no es pot reprendre', 'S’aplica al pròxim inici', 'Canvi desat'],
         'Canvis aplicats ara', 'Sempre a {place}', 'Sempre per a {agent} a {place}', '{agent} vol {item} per a aquesta sessió',
-        ['Aquesta sessió', 'Es carreguen quan s’utilitzen', 'Servidors MCP', 'Eines · tokens cada torn', 'Cost desconegut', 'habilitats']),
+        ['Aquesta sessió', 'Es carreguen quan s’utilitzen', 'Servidors MCP', 'Eines · tokens cada torn', 'Cost desconegut', 'habilitats', 'habilitat']),
     de: copy(['{item} hinzugefügt · jetzt angewendet', '{item} ausgeschaltet · jetzt angewendet', '{item} kommt im nächsten Zug hinzu', '{item} entfällt im nächsten Zug',
         'Änderungen gelten ab dem nächsten Zug', 'Gilt für neue Sitzungen', 'Gilt, sobald {machine} wieder da ist', 'Zum Anwenden neu starten',
         'Zum Anwenden neu starten · im Terminal neu starten', 'Anwenden fehlgeschlagen · diese Sitzung kann nicht fortgesetzt werden', 'Gilt beim nächsten Start', 'Änderung gespeichert'],
         'Änderungen jetzt angewendet', 'Immer in {place}', 'Immer für {agent} in {place}', '{agent} möchte {item} für diese Sitzung',
-        ['Diese Sitzung', 'Bei Bedarf geladen', 'MCP-Server', 'Tools · Tokens pro Zug', 'Kosten unbekannt', 'Skills']),
+        ['Diese Sitzung', 'Bei Bedarf geladen', 'MCP-Server', 'Tools · Tokens pro Zug', 'Kosten unbekannt', 'Skills', 'Skill']),
     es: copy(['{item} añadido · aplicado ahora', '{item} desactivado · aplicado ahora', '{item} se añade en el siguiente turno', '{item} se quita en el siguiente turno',
         'Los cambios se aplican en el siguiente turno', 'Se aplica a sesiones nuevas', 'Se aplica cuando {machine} vuelva', 'Reinicia para aplicar',
         'Reinicia para aplicar · reinicia desde su terminal', 'No se pudo aplicar · esta sesión no puede reanudarse', 'Se aplica en el siguiente inicio', 'Cambio guardado'],
         'Cambios aplicados ahora', 'Siempre en {place}', 'Siempre para {agent} en {place}', '{agent} quiere {item} para esta sesión',
-        ['Esta sesión', 'Se cargan al usarse', 'Servidores MCP', 'Herramientas · tokens cada turno', 'Coste desconocido', 'habilidades']),
+        ['Esta sesión', 'Se cargan al usarse', 'Servidores MCP', 'Herramientas · tokens cada turno', 'Coste desconocido', 'habilidades', 'habilidad']),
     fr: copy(['{item} ajouté · appliqué maintenant', '{item} désactivé · appliqué maintenant', '{item} rejoint au prochain tour', '{item} est retiré au prochain tour',
         'Les modifications s’appliquent au prochain tour', 'S’applique aux nouvelles sessions', 'S’applique au retour de {machine}', 'Redémarrer pour appliquer',
         'Redémarrer pour appliquer · depuis son terminal', 'Application impossible · cette session ne peut pas reprendre', 'S’applique au prochain démarrage', 'Modification enregistrée'],
         'Modifications appliquées maintenant', 'Toujours dans {place}', 'Toujours pour {agent} dans {place}', '{agent} souhaite {item} pour cette session',
-        ['Cette session', 'Chargées à l’utilisation', 'Serveurs MCP', 'Outils · tokens à chaque tour', 'Coût inconnu', 'compétences']),
+        ['Cette session', 'Chargées à l’utilisation', 'Serveurs MCP', 'Outils · tokens à chaque tour', 'Coût inconnu', 'compétences', 'compétence']),
     it: copy(['{item} aggiunto · applicato ora', '{item} disattivato · applicato ora', '{item} si aggiunge al prossimo turno', '{item} viene rimosso al prossimo turno',
         'Le modifiche si applicano al prossimo turno', 'Si applica alle nuove sessioni', 'Si applica quando {machine} torna', 'Riavvia per applicare',
         'Riavvia per applicare · dal suo terminale', 'Impossibile applicare · questa sessione non può riprendere', 'Si applica al prossimo avvio', 'Modifica salvata'],
         'Modifiche applicate ora', 'Sempre in {place}', 'Sempre per {agent} in {place}', '{agent} vuole {item} per questa sessione',
-        ['Questa sessione', 'Caricate quando usate', 'Server MCP', 'Strumenti · token a ogni turno', 'Costo sconosciuto', 'abilità']),
+        ['Questa sessione', 'Caricate quando usate', 'Server MCP', 'Strumenti · token a ogni turno', 'Costo sconosciuto', 'abilità', 'abilità']),
     ja: copy(['{item} を追加 · 適用済み', '{item} をオフ · 適用済み', '{item} は次のターンで追加されます', '{item} は次のターンで外れます',
         '変更は次のターンで適用されます', '新しいセッションに適用', '{machine} が戻ると適用', '再起動して適用',
         '再起動して適用 · ターミナルから再起動してください', '適用できません · このセッションは再開できません', '次の起動時に適用', '変更を保存しました'],
         '変更を適用しました', '{place} で常に許可', '{place} で {agent} に常に許可', '{agent} がこのセッションで {item} を使いたいと要求しています',
-        ['このセッション', '使用時に読み込み', 'MCP サーバー', 'ツール · 毎ターンのトークン', 'コスト不明', 'スキル']),
+        ['このセッション', '使用時に読み込み', 'MCP サーバー', 'ツール · 毎ターンのトークン', 'コスト不明', 'スキル', 'スキル']),
     pl: copy(['{item} dodano · zastosowano', '{item} wyłączono · zastosowano', '{item} zostanie dodane w następnej turze', '{item} zostanie usunięte w następnej turze',
         'Zmiany zostaną zastosowane w następnej turze', 'Dotyczy nowych sesji', 'Zostanie zastosowane, gdy {machine} wróci', 'Uruchom ponownie, aby zastosować',
         'Uruchom ponownie, aby zastosować · ze swojego terminala', 'Nie można zastosować · tej sesji nie można wznowić', 'Dotyczy następnego uruchomienia', 'Zmiana zapisana'],
         'Zmiany zastosowane', 'Zawsze w {place}', 'Zawsze dla {agent} w {place}', '{agent} chce {item} w tej sesji',
-        ['Ta sesja', 'Ładowane przy użyciu', 'Serwery MCP', 'Narzędzia · tokeny w każdej turze', 'Koszt nieznany', 'umiejętności']),
+        ['Ta sesja', 'Ładowane przy użyciu', 'Serwery MCP', 'Narzędzia · tokeny w każdej turze', 'Koszt nieznany', 'umiejętności', 'umiejętność']),
     pt: copy(['{item} adicionado · aplicado agora', '{item} desativado · aplicado agora', '{item} entra no próximo turno', '{item} sai no próximo turno',
         'As alterações aplicam-se no próximo turno', 'Aplica-se a novas sessões', 'Aplica-se quando {machine} voltar', 'Reinicie para aplicar',
         'Reinicie para aplicar · a partir do terminal', 'Não foi possível aplicar · esta sessão não pode ser retomada', 'Aplica-se na próxima inicialização', 'Alteração salva'],
         'Alterações aplicadas agora', 'Sempre em {place}', 'Sempre para {agent} em {place}', '{agent} quer {item} para esta sessão',
-        ['Esta sessão', 'Carregadas quando usadas', 'Servidores MCP', 'Ferramentas · tokens a cada turno', 'Custo desconhecido', 'habilidades']),
+        ['Esta sessão', 'Carregadas quando usadas', 'Servidores MCP', 'Ferramentas · tokens a cada turno', 'Custo desconhecido', 'habilidades', 'habilidade']),
     ru: copy(['{item} добавлено · применено', '{item} отключено · применено', '{item} добавится на следующем ходе', '{item} отключится на следующем ходе',
         'Изменения применятся на следующем ходе', 'Применяется к новым сессиям', 'Применится, когда {machine} вернётся', 'Перезапустите для применения',
         'Перезапустите для применения · из терминала сессии', 'Не удалось применить · эту сессию нельзя возобновить', 'Применится при следующем запуске', 'Изменение сохранено'],
         'Изменения применены', 'Всегда в {place}', 'Всегда для {agent} в {place}', '{agent} хочет использовать {item} в этой сессии',
-        ['Эта сессия', 'Загружаются при использовании', 'Серверы MCP', 'Инструменты · токены на каждом ходе', 'Стоимость неизвестна', 'навыков']),
+        ['Эта сессия', 'Загружаются при использовании', 'Серверы MCP', 'Инструменты · токены на каждом ходе', 'Стоимость неизвестна', 'навыков', 'навык']),
     zhHans: copy(['已添加 {item} · 已立即应用', '已关闭 {item} · 已立即应用', '{item} 将在下一轮加入', '{item} 将在下一轮移除',
         '更改将在下一轮应用', '应用于新会话', '{machine} 恢复后应用', '重启以应用', '重启以应用 · 请从会话终端重启', '无法应用 · 此会话无法恢复', '下次启动时应用', '更改已保存'],
         '更改已立即应用', '在 {place} 中始终允许', '在 {place} 中始终允许 {agent}', '{agent} 希望在此会话中使用 {item}',
-        ['此会话', '使用时加载', 'MCP 服务器', '工具 · 每轮 token', '费用未知', '技能']),
+        ['此会话', '使用时加载', 'MCP 服务器', '工具 · 每轮 token', '费用未知', '技能', '技能']),
     zhHant: copy(['已新增 {item} · 已立即套用', '已關閉 {item} · 已立即套用', '{item} 將在下一輪加入', '{item} 將在下一輪移除',
         '變更將在下一輪套用', '套用於新工作階段', '{machine} 恢復後套用', '重新啟動以套用', '重新啟動以套用 · 請從工作階段終端重新啟動', '無法套用 · 此工作階段無法繼續', '下次啟動時套用', '變更已儲存'],
         '變更已立即套用', '在 {place} 中永遠允許', '在 {place} 中永遠允許 {agent}', '{agent} 希望在此工作階段中使用 {item}',
-        ['此工作階段', '使用時載入', 'MCP 伺服器', '工具 · 每輪 token', '費用未知', '技能']),
+        ['此工作階段', '使用時載入', 'MCP 伺服器', '工具 · 每輪 token', '費用未知', '技能', '技能']),
 } as const;
 
 type SheetWords = readonly [string, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string];
@@ -120,24 +120,35 @@ const askWords = {
     zhHant: ask(["暫不", "在此工作階段中允許", "{item} 在 {place} 中已關閉。", "{item} 在此工作階段中已關閉。", "{always} 會在 {place} 的每個工作階段、每台機器上開啟它。", "{always} 會在 {place} 的每個工作階段中為 {agent} 開啟它。", "本輪之後加入", "已就緒", "下次啟動時生效", "已在此工作階段中允許 {item}", "{item} 已在 {place} 中開啟", "適用於那裡的每個工作階段", "正在儲存…", "無法儲存「一律」", "{agent} 將在沒有 {item} 的情況下繼續", "已在其他裝置上回答", "無法開啟 {item}", "登入 {item}", "重試", "復原", "已連線", "{always} 會在 {place} 上的每個工作階段中開啟它。"]),
 } as const;
 /** MCP tool approval's Always allow (P8 U8.5, lab xa A): the decision and its settled line. */
-function toolAsk(w: readonly [string, string, string, string, string]) {
+function toolAsk(w: readonly [string, string, string, string, string, string, string, string, string, string, string, string, string, string]) {
     const fill = (text: string, params: Readonly<Record<string, string>>) => text.replace(/\{(\w+)\}/g, (_, key: string) => params[key] ?? '');
     return { alwaysAllow: w[0], alwaysAllowed: (p: Readonly<{ tool: string }>) => fill(w[1], p),
-        savedIn: (p: Readonly<{ server: string }>) => fill(w[2], p), couldntSave: w[3], toolSettings: w[4] };
+        savedIn: (p: Readonly<{ server: string }>) => fill(w[2], p), couldntSave: w[3], toolSettings: w[4],
+        // Offered native choices (lab mb B): what a scope means, a withheld lasting choice, a subagent's request.
+        untilSessionEnds: w[5], savedForLater: w[6],
+        ownerRequired: (p: Readonly<{ owner?: string }> = {}) => p.owner ? fill(w[9], { owner: p.owner }) : w[7],
+        fromSubagent: (p: Readonly<{ subtitle: string; subagent?: string }>) => fill(p.subagent ? w[10] : w[8],
+            { subtitle: p.subtitle, subagent: p.subagent ?? '' }),
+        // The field an offered choice that accepts feedback opens before it is sent.
+        feedbackPlaceholder: w[11],
+        // The one trigger the lasting choices fold behind on the decision row.
+        alwaysMenu: w[12],
+        // The heading over the folded lasting choices, in their menu and on a phone's sheet.
+        alwaysHeading: w[13] };
 }
 const toolAskWords = {
-    en: toolAsk(["Always allow", "Always allowed {tool}", "saved in {server}’s tool settings", "Couldn’t save", "Tool settings"]),
-    ca: toolAsk(["Permet sempre", "{tool} sempre permès", "desat a la configuració d’eines de {server}", "No s’ha pogut desar", "Configuració d’eines"]),
-    de: toolAsk(["Immer erlauben", "{tool} immer erlaubt", "in den Tool-Einstellungen von {server} gespeichert", "Speichern fehlgeschlagen", "Tool-Einstellungen"]),
-    es: toolAsk(["Permitir siempre", "{tool} permitido siempre", "guardado en los ajustes de herramientas de {server}", "No se pudo guardar", "Ajustes de herramientas"]),
-    fr: toolAsk(["Toujours autoriser", "{tool} toujours autorisé", "enregistré dans les réglages d’outils de {server}", "Enregistrement impossible", "Réglages des outils"]),
-    it: toolAsk(["Consenti sempre", "{tool} consentito sempre", "salvato nelle impostazioni strumenti di {server}", "Impossibile salvare", "Impostazioni strumenti"]),
-    ja: toolAsk(["常に許可", "{tool} を常に許可しました", "{server} のツール設定に保存しました", "保存できませんでした", "ツール設定"]),
-    pl: toolAsk(["Zawsze zezwalaj", "{tool} zawsze dozwolone", "zapisano w ustawieniach narzędzi {server}", "Nie udało się zapisać", "Ustawienia narzędzi"]),
-    pt: toolAsk(["Permitir sempre", "{tool} permitido sempre", "guardado nas definições de ferramentas de {server}", "Não foi possível guardar", "Definições de ferramentas"]),
-    ru: toolAsk(["Всегда разрешать", "{tool} всегда разрешено", "сохранено в настройках инструментов {server}", "Не удалось сохранить", "Настройки инструментов"]),
-    zhHans: toolAsk(["始终允许", "已始终允许 {tool}", "已保存到 {server} 的工具设置", "无法保存", "工具设置"]),
-    zhHant: toolAsk(["一律允許", "已一律允許 {tool}", "已儲存到 {server} 的工具設定", "無法儲存", "工具設定"]),
+    en: toolAsk(["Always allow", "Always allowed {tool}", "saved in {server}’s tool settings", "Couldn’t save", "Tool settings", "Until this session ends", "Saved for later sessions", "Only the session owner can save a lasting rule. Once and this session still work.", "From a subagent · {subtitle}", "Only {owner} can save a lasting rule. Once and this session still work.", "From {subagent} · {subtitle}", "Add a note for the agent (optional)", "Always…", "Allow now, and don’t ask again"]),
+    ca: toolAsk(["Permet sempre", "{tool} sempre permès", "desat a la configuració d’eines de {server}", "No s’ha pogut desar", "Configuració d’eines", "Fins que acabi aquesta sessió", "Desat per a sessions futures", "Només el propietari de la sessió pot desar una regla permanent. Una vegada i aquesta sessió encara funcionen.", "D’un subagent · {subtitle}", "Només {owner} pot desar una regla permanent. Una vegada i aquesta sessió encara funcionen.", "De {subagent} · {subtitle}", "Afegeix una nota per a l’agent (opcional)", "Sempre…", "Permet ara i no ho tornis a preguntar"]),
+    de: toolAsk(["Immer erlauben", "{tool} immer erlaubt", "in den Tool-Einstellungen von {server} gespeichert", "Speichern fehlgeschlagen", "Tool-Einstellungen", "Bis diese Sitzung endet", "Für spätere Sitzungen gespeichert", "Nur der Sitzungsinhaber kann eine dauerhafte Regel speichern. Einmal und diese Sitzung funktionieren weiterhin.", "Von einem Subagenten · {subtitle}", "Nur {owner} kann eine dauerhafte Regel speichern. Einmal und diese Sitzung funktionieren weiterhin.", "Von {subagent} · {subtitle}", "Notiz für den Agenten hinzufügen (optional)", "Immer…", "Jetzt erlauben und nicht mehr fragen"]),
+    es: toolAsk(["Permitir siempre", "{tool} permitido siempre", "guardado en los ajustes de herramientas de {server}", "No se pudo guardar", "Ajustes de herramientas", "Hasta que termine esta sesión", "Guardado para próximas sesiones", "Solo el propietario de la sesión puede guardar una regla permanente. Una vez y esta sesión siguen funcionando.", "De un subagente · {subtitle}", "Solo {owner} puede guardar una regla permanente. Una vez y esta sesión siguen funcionando.", "De {subagent} · {subtitle}", "Añade una nota para el agente (opcional)", "Siempre…", "Permitir ahora y no volver a preguntar"]),
+    fr: toolAsk(["Toujours autoriser", "{tool} toujours autorisé", "enregistré dans les réglages d’outils de {server}", "Enregistrement impossible", "Réglages des outils", "Jusqu’à la fin de cette session", "Enregistré pour les prochaines sessions", "Seul le propriétaire de la session peut enregistrer une règle durable. Une fois et cette session fonctionnent toujours.", "D’un sous-agent · {subtitle}", "Seul {owner} peut enregistrer une règle durable. Une fois et cette session fonctionnent toujours.", "De {subagent} · {subtitle}", "Ajouter une note pour l’agent (facultatif)", "Toujours…", "Autoriser maintenant et ne plus demander"]),
+    it: toolAsk(["Consenti sempre", "{tool} consentito sempre", "salvato nelle impostazioni strumenti di {server}", "Impossibile salvare", "Impostazioni strumenti", "Fino alla fine di questa sessione", "Salvato per le prossime sessioni", "Solo il proprietario della sessione può salvare una regola permanente. Una volta e questa sessione funzionano ancora.", "Da un subagente · {subtitle}", "Solo {owner} può salvare una regola permanente. Una volta e questa sessione funzionano ancora.", "Da {subagent} · {subtitle}", "Aggiungi una nota per l’agente (facoltativo)", "Sempre…", "Consenti ora e non chiedere più"]),
+    ja: toolAsk(["常に許可", "{tool} を常に許可しました", "{server} のツール設定に保存しました", "保存できませんでした", "ツール設定", "このセッションが終わるまで", "今後のセッション用に保存", "永続的なルールを保存できるのはセッションの所有者だけです。1回だけ・このセッションのみは引き続き使えます。", "サブエージェントから · {subtitle}", "永続的なルールを保存できるのは {owner} だけです。1回だけ・このセッションのみは引き続き使えます。", "{subagent} から · {subtitle}", "エージェントへのメモを追加（任意）", "常に…", "今回は許可し、今後は確認しない"]),
+    pl: toolAsk(["Zawsze zezwalaj", "{tool} zawsze dozwolone", "zapisano w ustawieniach narzędzi {server}", "Nie udało się zapisać", "Ustawienia narzędzi", "Do końca tej sesji", "Zapisane na kolejne sesje", "Tylko właściciel sesji może zapisać trwałą regułę. Jednorazowo i w tej sesji nadal działa.", "Od podagenta · {subtitle}", "Tylko {owner} może zapisać trwałą regułę. Jednorazowo i w tej sesji nadal działa.", "Od {subagent} · {subtitle}", "Dodaj notatkę dla agenta (opcjonalnie)", "Zawsze…", "Zezwól teraz i nie pytaj ponownie"]),
+    pt: toolAsk(["Permitir sempre", "{tool} permitido sempre", "guardado nas definições de ferramentas de {server}", "Não foi possível guardar", "Definições de ferramentas", "Até esta sessão terminar", "Guardado para sessões futuras", "Só o proprietário da sessão pode guardar uma regra permanente. Uma vez e esta sessão continuam a funcionar.", "De um subagente · {subtitle}", "Só {owner} pode guardar uma regra permanente. Uma vez e esta sessão continuam a funcionar.", "De {subagent} · {subtitle}", "Adicionar uma nota para o agente (opcional)", "Sempre…", "Permitir agora e não perguntar novamente"]),
+    ru: toolAsk(["Всегда разрешать", "{tool} всегда разрешено", "сохранено в настройках инструментов {server}", "Не удалось сохранить", "Настройки инструментов", "До конца этой сессии", "Сохранено для следующих сессий", "Только владелец сессии может сохранить постоянное правило. «Один раз» и «эта сессия» по-прежнему работают.", "От субагента · {subtitle}", "Только {owner} может сохранить постоянное правило. «Один раз» и «эта сессия» по-прежнему работают.", "От {subagent} · {subtitle}", "Добавьте заметку для агента (необязательно)", "Всегда…", "Разрешить сейчас и больше не спрашивать"]),
+    zhHans: toolAsk(["始终允许", "已始终允许 {tool}", "已保存到 {server} 的工具设置", "无法保存", "工具设置", "直到此会话结束", "已为以后的会话保存", "只有会话所有者可以保存长期规则。“仅一次”和“此会话”仍然可用。", "来自子代理 · {subtitle}", "只有 {owner} 可以保存长期规则。“仅一次”和“此会话”仍然可用。", "来自 {subagent} · {subtitle}", "给代理添加备注（可选）", "始终…", "现在允许，且不再询问"]),
+    zhHant: toolAsk(["一律允許", "已一律允許 {tool}", "已儲存到 {server} 的工具設定", "無法儲存", "工具設定", "直到此工作階段結束", "已為之後的工作階段儲存", "只有工作階段擁有者可以儲存長期規則。「僅一次」和「此工作階段」仍然可用。", "來自子代理 · {subtitle}", "只有 {owner} 可以儲存長期規則。「僅一次」和「此工作階段」仍然可用。", "來自 {subagent} · {subtitle}", "給代理新增備註（選填）", "一律…", "現在允許，且不再詢問"]),
 } as const;
 /** The composer `$` picker's group titles (P6 U6.8): the Session's own skills, the library, a Machine's Found skills. */
 function picker(w: readonly [string, string, string]) {

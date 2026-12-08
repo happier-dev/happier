@@ -1,31 +1,39 @@
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import * as React from 'react';
 
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage } from '@/sync/domains/state/storageStore';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 
-/**
- * The few machine facts a tab body reads besides its own data: whether the person only uses this
- * machine (sync proves custody with `isShared === false`; anyone else sees totals and rules only), its
- * home folder (so paths read `~/…`), its platform and when it was last seen.
- */
-export function useMachineTabFacts(serverId: string, machineId: string): Readonly<{
+export type MachineTabFacts = Readonly<{
     recipient: boolean;
     homeDir: string | undefined;
     platform: string | undefined;
-    /** When the machine was last seen (an offline machine's "as of"). */
-    lastSeenAt: number | null;
-}> {
-    const recipient = storage(React.useCallback((state: ReturnType<typeof storage.getState>) => {
-        const machine = resolveServerScopedMachine(state, serverId, machineId);
-        return machine ? machine.isShared !== false : false;
-    }, [machineId, serverId]));
-    const homeDir = storage(React.useCallback((state: ReturnType<typeof storage.getState>) =>
-        resolveServerScopedMachine(state, serverId, machineId)?.metadata?.homeDir || undefined, [machineId, serverId]));
-    const platform = storage(React.useCallback((state: ReturnType<typeof storage.getState>) =>
-        resolveServerScopedMachine(state, serverId, machineId)?.metadata?.platform || undefined, [machineId, serverId]));
-    const lastSeenAt = storage(React.useCallback((state: ReturnType<typeof storage.getState>) => {
-        const activeAt = resolveServerScopedMachine(state, serverId, machineId)?.activeAt;
-        return typeof activeAt === 'number' && activeAt > 0 ? activeAt : null;
-    }, [machineId, serverId]));
-    return React.useMemo(() => ({ recipient, homeDir, platform, lastSeenAt }), [homeDir, lastSeenAt, platform, recipient]);
+}>;
+
+const EMPTY_TAB_FACTS: MachineTabFacts = Object.freeze({
+    recipient: false,
+    homeDir: undefined,
+    platform: undefined,
+});
+
+/**
+ * The few machine facts a tab body reads besides its own data: whether the person only uses this
+ * machine (Use sees totals and rules; Manage controls the Machine), its
+ * home folder (so paths read `~/…`) and its platform.
+ */
+export function useMachineTabFacts(serverId: string, machineId: string): MachineTabFacts {
+    const selectFacts = React.useMemo(() => {
+        let last: MachineTabFacts = EMPTY_TAB_FACTS;
+        return (machine: Machine | null): MachineTabFacts => {
+            const recipient = machine ? !canManageMachine(machine) : false;
+            const homeDir = machine?.metadata?.homeDir || undefined;
+            const platform = machine?.metadata?.platform || undefined;
+            if (last.recipient === recipient && last.homeDir === homeDir && last.platform === platform) {
+                return last;
+            }
+            last = { recipient, homeDir, platform };
+            return last;
+        };
+    }, []);
+    return useServerScopedMachine(serverId, machineId, selectFacts);
 }

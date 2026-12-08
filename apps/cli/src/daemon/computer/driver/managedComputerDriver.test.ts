@@ -5,6 +5,7 @@ import { createManagedComputerDriver } from './managedComputerDriver';
 import { createComputerCaptureSource } from '../source';
 import { createComputerRoutes } from '../routes';
 import { createMachineLiveStreamCaptureRegistry } from '../../peer/mediation/stream/captureRegistry';
+import { createDaemonMachineLiveStreamCaptureAdapter } from '../../peer/mediation/stream/captureAdapter';
 import { startMachineLiveStreamFramePump } from '../../peer/mediation/stream/framePump';
 import { createMachineLiveStreamRelayTerminator } from '../../peer/mediation/stream/relay';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -12,9 +13,72 @@ import { createDaemonRuntimeActionExecutor } from '../../runtimeActionExecutor';
 import type { MachineLiveStreamFrameV1, MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema, FeaturesResponseSchema, decideApprovalRequestTransition, type ApprovalRequest } from '@happier-dev/protocol';
 import { ComputerSelectedTargetResponseV1Schema } from '@happier-dev/protocol/computer/v1';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 
 describe('native primary-display and macOS contract', () => {
+  it('transfers text clipboard without capturing or retaining clipboard content in observations', async () => {
+    let clipboard: string | null = 'remote 日本';
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'clipboard_read') return { structuredContent: { supported: true, types: ['text/plain'], text: clipboard } };
+      if (name === 'clipboard_write') { clipboard = String(args.text); return { structuredContent: { supported: true, written_type: 'text' } }; }
+      throw new Error('Clipboard must not capture or inject input');
+    });
+    const driver = await createManagedComputerDriver({ displayId: ':73', executablePath: '/managed/native-driver' });
+    try {
+      expect(await driver.clipboard?.(target, { kind: 'read' })).toEqual({ ok: true, text: 'remote 日本' });
+      expect(await driver.clipboard?.(target, { kind: 'write', text: 'local 👋' })).toEqual({ ok: true });
+      expect(clipboard).toBe('local 👋');
+      expect(native.tools).toEqual([{ name: 'clipboard_read', arguments: { include_text: true } },
+        { name: 'clipboard_write', arguments: { text: 'local 👋' } }]);
+      clipboard = null;
+      expect(await driver.clipboard?.(target, { kind: 'read' })).toEqual({ ok: false, code: 'clipboard_text_unavailable' });
+    } finally { await driver.close(); }
+  });
+  it('refuses modified clicks when the pinned native click contract cannot represent modifiers', async () => {
+    native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? captureResult()
+      : name === 'check_permissions' ? { structuredContent: { x11: true, xsend_event: true } }
+        : { structuredContent: { effect: 'unverifiable' } });
+    const driver = await createManagedComputerDriver({ displayId: ':73', executablePath: '/managed/native-driver' });
+    try {
+      const capture = await driver.capture(target);
+      expect(await driver.input(target, capture.captureId, { kind: 'click', x: 10, y: 20, modifiers: ['control'] }))
+        .toEqual({ status: 'failed', code: 'input_not_supported' });
+      expect(native.tools.some(tool => tool.name === 'click')).toBe(false);
+    } finally { await driver.close(); }
+  });
+  it('admits X11 input permissions once per connection and leaves later refusals to the native operation', async () => {
+    const display = { kind: 'display', displayId: ':73' } as const;
+    native.call.mockImplementation(async ({ name }) => name === 'check_permissions'
+      ? { structuredContent: { x11: true, xsend_event: true } }
+      : { structuredContent: { effect: 'unverifiable' } });
+    const driver = await createManagedComputerDriver({ displayId: ':73', executablePath: '/managed/native-driver' });
+    try {
+      expect(await driver.input(display, null, { kind: 'press', key: 'a' })).toEqual({ status: 'dispatched' });
+      expect(await driver.input(display, null, { kind: 'type', text: 'hello' })).toEqual({ status: 'dispatched' });
+      expect(native.tools.filter(tool => tool.name === 'check_permissions')).toHaveLength(1);
+      expect(native.tools.filter(tool => tool.name === 'press_key' || tool.name === 'type_text')).toHaveLength(2);
+    } finally { await driver.close(); }
+  });
+  it('consumes admitted agent authority without a second present-user floor at the Computer route', async () => {
+    native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: {
+      windows: [{ pid: target.pid, window_id: target.windowId, title: 'Fixture' }],
+    } } : name === 'get_window_state' ? captureResult() : { structuredContent: {} });
+    const registry = createMachineLiveStreamCaptureRegistry();
+    const routes = createComputerRoutes({ machineId: 'machine', registry,
+      executablePath: '/managed/native-driver', defaultDisplayId: target.displayId });
+    const context = { authority: 'account_automation' as const, defaultSessionId: 'session' };
+    try {
+      expect(await routes.dispatch('computer.targets.list', { machineId: 'machine', displayId: target.displayId }, context))
+        .toMatchObject({ targets: [{ target, title: 'Fixture' }] });
+      expect(await routes.dispatch('computer.targets.list', { machineId: 'another-machine' }, context))
+        .toMatchObject({ ok: false, errorCode: 'computer_machine_mismatch' });
+      expect(await routes.dispatch('computer.targets.list', { machineId: 'machine' }, { authority: 'account_automation' }))
+        .toMatchObject({ ok: false, errorCode: 'computer_session_required' });
+    } finally { await routes.dispose(); }
+  });
+
   function desktopResult(platform: 'linux' | 'macos' = 'linux') {
     return { content: [{ type: 'image', mimeType: 'image/png', data: png }], structuredContent: {
       platform, display: 'primary', capture_id: 'desktop-capture', screenshot_width: 200, screenshot_height: 100,
@@ -22,6 +86,51 @@ describe('native primary-display and macOS contract', () => {
       ...(platform === 'macos' ? { scale_factor: 2 } : { frame_scale: 1 }),
     } };
   }
+
+  it('delivers display hover through the real relay and native driver without pressing a button', async () => {
+    const display = { kind: 'display', displayId: ':73' } as const;
+    native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: { windows: [] } }
+      : name === 'get_desktop_state' ? desktopResult()
+      : name === 'get_screen_size' ? { structuredContent: { width: 200, height: 100, scale_factor: 1 } }
+        : name === 'check_permissions' ? { structuredContent: { x11: true, xsend_event: true } }
+          : { structuredContent: { effect: 'unverifiable' } });
+    const registry = createMachineLiveStreamCaptureRegistry();
+    const routes = createComputerRoutes({ machineId: 'machine', registry, defaultDisplayId: display.displayId,
+      executablePath: '/managed/native-driver' });
+    const selection = ComputerSelectedTargetResponseV1Schema.parse(await routes.dispatch('computer.target.select',
+      { machineId: 'machine', target: display }, { authority: 'present_user', defaultSessionId: 'hover', bypassApprovals: true }));
+    const registered = registry.resolve({ sourceId: selection.sourceId });
+    if (!registered.ok || !registered.source.computer) throw new Error('Missing selected Computer source');
+    const source = registered.source.computer;
+    const now = Date.now();
+    const relay = createMachineLiveStreamRelayTerminator({ machineId: 'machine', captureAdapter: createDaemonMachineLiveStreamCaptureAdapter(registry),
+      nowMs: Date.now, emitEnvelope: () => {} });
+    try {
+      expect(await relay.start({ v: 1, streamId: 'hover', streamFamily: 'screen', sourceId: source.sourceId,
+        routeKind: 'server_relay', sourceMachineId: 'machine', targetMachineId: 'machine', codecId: 'image.frame.v1',
+        authorization: { payload: { v: 1, grantId: 'hover-grant', accountId: 'account', sourceMachineId: 'machine',
+          targetMachineId: 'machine', flowKind: 'live_stream', routeKind: 'server_relay', streamId: 'hover',
+          streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1', iat: now, exp: now + 60_000,
+          aud: 'happier-live-stream-relay-authorization' }, signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' } },
+      }, 'present_user')).toEqual({ ok: true, streamId: 'hover' });
+      await vi.waitFor(() => expect(native.tools.some(tool => tool.name === 'get_desktop_state')).toBe(true));
+      const before = source.status();
+      expect(relay.applyControl({ v: 1, sourceMachineId: 'machine', targetMachineId: 'machine', message: {
+        kind: 'sideband_control', control: { v: 1, streamId: 'hover', sourceId: source.sourceId,
+          eventId: 'hover-denied', kind: 'move', x: 0.25, y: 0.75 },
+      } })).toMatchObject({ ok: false });
+      expect(source.status()).toEqual(before);
+      expect(native.tools.some(tool => tool.name === 'move_cursor')).toBe(false);
+      await source.interrupt();
+      expect(relay.applyControl({ v: 1, sourceMachineId: 'machine', targetMachineId: 'machine', message: {
+        kind: 'sideband_control', control: { v: 1, streamId: 'hover', sourceId: source.sourceId,
+          eventId: 'hover-1', kind: 'move', x: 0.25, y: 0.75 },
+      } })).toEqual({ ok: true });
+      await vi.waitFor(() => expect(native.tools.find(tool => tool.name === 'move_cursor')?.arguments)
+        .toEqual({ x: 50, y: 75, scope: 'desktop', ...(process.platform === 'darwin' ? { delivery_mode: 'foreground' } : {}) }));
+      expect(native.tools.some(tool => ['click', 'drag', 'press_key'].includes(tool.name))).toBe(false);
+    } finally { await relay.dispose(); await routes.dispose(); }
+  });
 
   it('carries the enumerated primary-display label through selection and subsequent target reads', async () => {
     native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: { windows: [] } }
@@ -159,7 +268,7 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
       expect(await driver.input(target, null, { kind: 'press', key: 'Return' })).toEqual({ status: 'dispatched' });
       expect(await driver.input(target, null, { kind: 'click', x: 1, y: 1 })).toEqual({ status: 'failed', code: 'stale_capture' });
       expect(await driver.input(target, capture.captureId, { kind: 'click', x: 1, y: 1 })).toEqual({ status: 'dispatched' });
-      expect(native.tools.filter(tool => tool.name === 'get_window_state' && tool.arguments.include_screenshot === true)).toHaveLength(1);
+      expect(native.tools.filter(tool => tool.name === 'get_window_state' && tool.arguments.display_only !== true)).toHaveLength(1);
     } finally { await driver.close(); }
   });
 
@@ -283,7 +392,7 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
       const capture = await driver.capture(target);
       await driver.input(target, capture.captureId, { kind: 'click', x: 1, y: 1 });
       const treeReads = native.tools.filter(tool => tool.name === 'get_window_state' && tool.arguments.include_accessibility_tree === true);
-      expect(treeReads).toHaveLength(2);
+      expect(treeReads).toHaveLength(1);
       // Newer drivers default to a trimmed markdown tree; the structured elements and walk limits need full_output.
       for (const read of treeReads) expect(read.arguments).toMatchObject({ full_output: true });
     } finally { await driver.close(); }
@@ -331,7 +440,7 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
     let finishCapture: ((value: unknown) => void) | undefined;
     let finishInput: ((value: unknown) => void) | undefined;
     native.call.mockImplementation(({ name, arguments: args }) => name === 'get_window_state'
-      ? args.include_screenshot === false ? Promise.resolve(captureResult()) : new Promise(resolve => { finishCapture = resolve; })
+      ? args.display_only === true ? Promise.resolve(captureResult()) : new Promise(resolve => { finishCapture = resolve; })
         : new Promise(resolve => { finishInput = resolve; }));
     const source = createComputerCaptureSource({ sessionId: 'session', target, executablePath: '/managed/native-driver' });
     let observing: ReturnType<typeof source.observe> | undefined;
@@ -413,7 +522,11 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
     const routes = createComputerRoutes({ machineId: 'machine', machineDisplayName: 'Workstation',
       registry: createMachineLiveStreamCaptureRegistry(), executablePath: '/managed/native-driver', defaultDisplayId: ':73' });
     let stored: ApprovalRequest | undefined;
-    const harness = createCliActionExecutorHarness({ token: 'token', sessionId: 'session', mode: 'plain', ctx: null }, {
+    const harness = createCliActionExecutorHarness({ token: 'token', sessionId: 'session', mode: 'plain', ctx: null,
+      // 62e7ae8da3fa / 2d29685e1f47: admission reads the bound Session approval profile.
+      rawSession: createSessionRecordFixture({ id: 'session', encryptionMode: 'plain',
+        metadata: JSON.stringify(createTestMetadata({ machineId: 'machine' })) }),
+    }, {
       runtimeActionExecute: createDaemonRuntimeActionExecutor({ env: {}, resolveRouteOwners: () => ({ computer: routes }),
         resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({}) }) }),
       approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'explicit-approval' }; },
@@ -434,7 +547,7 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
     { name: 'with an edited window', windowId: 456, access: 'use' as const },
     { name: 'with downgraded access', windowId: 123, access: 'see' as const },
     { name: 'outside the user-side target list', windowId: 999, access: 'use' as const },
-  ])('stores the human selection $name from the blocking approval, preserving the agent origin and suggestion', async ({ windowId, access }) => {
+  ])('stores the human selection $name from the deferred approval, preserving the agent origin and suggestion', async ({ windowId, access }) => {
     const chosen = { ...target, windowId };
     native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: {
       windows: [{ pid: target.pid, window_id: target.windowId, title: 'Requested app' },
@@ -445,12 +558,15 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
       executablePath: '/managed/native-driver', defaultDisplayId: ':73' });
     let stored: ApprovalRequest | undefined;
     const updates: ApprovalRequest[] = [];
-    let created!: () => void;
-    const requestCreated = new Promise<void>(resolve => { created = resolve; });
-    const harness = createCliActionExecutorHarness({ token: 'token', sessionId: 'session', mode: 'plain', ctx: null }, {
+
+    const harness = createCliActionExecutorHarness({ token: 'token', sessionId: 'session', mode: 'plain', ctx: null,
+      // 62e7ae8da3fa / 2d29685e1f47: admission reads the bound Session approval profile.
+      rawSession: createSessionRecordFixture({ id: 'session', encryptionMode: 'plain',
+        metadata: JSON.stringify(createTestMetadata({ machineId: 'machine' })) }),
+    }, {
       runtimeActionExecute: createDaemonRuntimeActionExecutor({ env: {}, resolveRouteOwners: () => ({ computer: routes }),
         resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({}) }) }),
-      approvalsCreate: async ({ request }) => { stored = request; created(); return { artifactId: 'selection-approval' }; },
+      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'selection-approval' }; },
       approvalsGet: async () => stored ?? null,
       approvalsUpdate: async ({ request }) => {
         if (!stored) throw new Error('Missing persisted approval');
@@ -469,9 +585,10 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
       machineId: 'machine', target, access: 'use', requestedTarget: 'Requested app',
     }, context);
     try {
-      await Promise.race([requestCreated, selecting.then(result => {
-        throw new Error(`Selection returned without requesting approval: ${JSON.stringify(result)}`);
-      })]);
+      // 651bc122d9e7: the durable Agent request returns before the person's deferred choice.
+      expect(await selecting).toMatchObject({ ok: true, result: {
+        kind: 'approval_request_created', artifactId: 'selection-approval', actionId: 'computer.target.select',
+      } });
       expect(stored).toMatchObject({ actionArgs: { requestedTarget: 'Requested app' },
         preview: { computerApprovalDisplay: { machineDisplayName: 'Workstation', requiresTargetSelection: true } } });
       expect(await harness.executor.execute('approval.request.decide', {
@@ -492,10 +609,10 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
         expect(registry.list()).toHaveLength(0);
         return;
       }
-      expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
-      expect(await selecting).toMatchObject({ ok: true, result: { selectedTarget: chosen, consentGranted: false, access } });
+      expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(registry.list()[0]?.computer?.target).toEqual(chosen);
       expect(registry.list()[0]?.computer?.access).toBe(access);
+      expect(registry.list()[0]?.computer?.consentGranted()).toBe(false);
       expect(stored).toMatchObject({ executionOriginV1: { authority: 'account_automation' } });
       expect(updates).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'approved',
         actionArgs: expect.objectContaining({ target, access: 'use', requestedTarget: 'Requested app' }),
@@ -519,14 +636,22 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
         executablePath: '/managed/native-driver', defaultDisplayId: ':73' });
       const runtimeActionExecute = createDaemonRuntimeActionExecutor({ env: {}, resolveRouteOwners: () => ({ computer: routes }),
         resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({}) }) });
-      let decision: 'approve' | 'reject' = 'reject';
       let requested: ApprovalRequest | undefined;
-      const harness = createCliActionExecutorHarness({ token: 'token', sessionId: 'session', mode: 'plain', ctx: null }, {
+      const harness = createCliActionExecutorHarness({ token: 'token', sessionId: 'session', mode: 'plain', ctx: null,
+        // 62e7ae8da3fa / 2d29685e1f47: admission reads the bound Session approval profile.
+        rawSession: createSessionRecordFixture({ id: 'session', encryptionMode: 'plain',
+          metadata: JSON.stringify(createTestMetadata({ machineId: 'machine' })) }),
+      }, {
         runtimeActionExecute,
         approvalsCreate: async ({ request }) => { requested = request; return { artifactId: 'approval' }; },
-        approvalsGet: async () => null,
-        approvalsWaitForDecision: async ({ request }) => ({ decision, request }),
-        approvalsUpdate: async () => ({ ok: true }),
+        approvalsGet: async () => requested ?? null,
+        approvalsUpdate: async ({ request }) => {
+          if (!requested) throw new Error('Missing persisted Computer approval');
+          const transition = decideApprovalRequestTransition(requested, request);
+          if (!transition.ok) return transition;
+          requested = request;
+          return { ok: true };
+        },
         isApprovalExecutionOriginCurrent: async () => true,
       });
       const context = { authority: 'account_automation' as const, surface: 'agent' as const,
@@ -534,20 +659,34 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) };
       const args = actionId === 'computer.target.select' ? { machineId: 'machine', requestedTarget: 'Fixture' }
         : actionId === 'computer.targets.list' ? { machineId: 'machine', displayId: ':73' } : { machineId: 'machine' };
+      const decide = (decision: 'approve' | 'reject') => harness.executor.execute('approval.request.decide', {
+        artifactId: 'approval', decision,
+      }, { ...context, authority: 'present_user', surface: 'ui' });
+      const ask = async () => {
+        // 651bc122d9e7: durable Agent requests return an Artifact; only a retained host invocation blocks.
+        const result = await harness.executor.execute(actionId, args, context);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval' } });
+        expect(requested).toMatchObject({ status: 'open' });
+      };
       try {
         if (actionId === 'computer.control.interrupt' || actionId === 'computer.control.handBack') {
           await routes.dispatch('computer.target.select', { machineId: 'machine', target }, { authority: 'present_user', defaultSessionId: 'session' });
         }
         const before = registry.list()[0]?.computer?.status();
         const listedBefore = native.tools.filter(tool => tool.name === 'list_windows').length;
-        expect(await harness.executor.execute(actionId, args, context)).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+        await ask();
+        expect(native.tools.filter(tool => tool.name === 'list_windows')).toHaveLength(listedBefore);
+        expect(registry.list()[0]?.computer?.status()).toEqual(before);
+        expect(await decide('reject')).toMatchObject({ ok: true, result: { status: 'rejected' } });
+        expect(requested).toMatchObject({ status: 'rejected' });
         expect(native.tools.filter(tool => tool.name === 'list_windows')).toHaveLength(listedBefore);
         expect(registry.list()[0]?.computer?.status()).toEqual(before);
         expect(requested).toMatchObject({ actionId, executionOriginV1: { authority: 'account_automation' } });
-        decision = 'approve';
-        const result = await harness.executor.execute(actionId, args, context);
-        expect(result).toMatchObject({ ok: true });
-        if (actionId === 'computer.targets.list') expect(result).toMatchObject({ result: { targets: [{ target, title: 'Fixture' }] } });
+        await ask();
+        const approved = await decide('approve');
+        expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(requested).toMatchObject({ status: 'executed' });
+        if (actionId === 'computer.targets.list') expect(native.tools.filter(tool => tool.name === 'list_windows').length).toBeGreaterThan(listedBefore);
         if (actionId === 'computer.target.select') expect(registry.list()[0]?.computer?.target).toEqual(target);
         if (actionId === 'computer.control.interrupt') expect(registry.list()[0]?.computer?.status().controller).toBe('human');
         if (actionId === 'computer.control.handBack') {
@@ -555,13 +694,16 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
           if (!source) throw new Error('Missing target');
           const observed = await source.observe();
           await source.interrupt();
-          expect(await harness.executor.execute(actionId, args, context)).toMatchObject({ ok: true, result: { status: 'dispatched' } });
+          await ask();
+          expect(await decide('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
           expect(await source.input(observed.captureId, { kind: 'press', key: 'Return' }, 'agent')).toMatchObject({ status: 'failed', code: 'observation_required' });
         }
         requested = undefined;
-        expect(await harness.executor.execute(actionId, args, { ...context,
+        const waived = await harness.executor.execute(actionId, args, { ...context,
           actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
-        })).toMatchObject({ ok: true });
+        });
+        expect(waived).toMatchObject({ ok: true });
+        if (actionId === 'computer.targets.list') expect(waived).toMatchObject({ result: { targets: [{ target, title: 'Fixture' }] } });
         expect(requested).toBeUndefined();
         if (actionId !== 'computer.targets.list') expect(registry.list()[0]?.computer?.consentGranted()).toBe(false);
       } finally { await routes.dispose(); }
@@ -582,21 +724,21 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
       { authority: 'present_user', defaultSessionId: sessionId });
     try {
       const results = await Promise.all([select('session-a'), select('session-b')]);
-      expect(results).toEqual(expect.arrayContaining([
+      expect(results, JSON.stringify({ transports: native.instances.map(instance => instance.parameters), tools: native.tools })).toEqual(expect.arrayContaining([
         expect.objectContaining({ selectedTarget: target, consentGranted: false }),
         expect.objectContaining({ ok: false, errorCode: 'computer_target_in_use' }),
       ]));
       expect(registry.list()).toHaveLength(1);
       const owner = registry.list()[0]?.computer;
-      if (!owner) throw new Error('Missing selected target owner');
-      const otherSession = owner.sessionId === 'session-a' ? 'session-b' : 'session-a';
+      if (!owner || owner.sourceIdentity.kind !== 'session') throw new Error('Missing selected Session target owner');
+      const otherSession = owner.sourceIdentity.sessionId === 'session-a' ? 'session-b' : 'session-a';
       expect(await routes.dispatch('computer.target.get', { machineId: 'machine' },
         { authority: 'account_automation', defaultSessionId: otherSession }))
         .toMatchObject({ consentGranted: false, approvalDisplay: { requiresTargetSelection: true } });
       const observation = await owner.observe();
       const pendingInput = owner.input(observation.captureId, { kind: 'click', x: 1, y: 1 }, 'agent');
       await vi.waitFor(() => expect(releaseInput).toBeDefined());
-      closing = routes.closeSession(owner.sessionId);
+      closing = routes.closeSession(owner.sourceIdentity.sessionId);
       expect(await select(otherSession)).toMatchObject({ ok: false, errorCode: 'computer_target_in_use' });
       releaseInput?.();
       await pendingInput;

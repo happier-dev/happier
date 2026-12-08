@@ -41,6 +41,73 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         getStorage().getState().clearSessionOrganizationForServer('server-a');
     });
 
+    it('does not treat a missing-route compatibility snapshot as complete assignment evidence', async () => {
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
+        const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
+        getStorage().getState().applySessionFolderAssignments('server-a', [{ sessionId: 'retained', folderId: 'prior' }]);
+        mocks.serverFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Not found' }), {
+            status: 404, headers: { 'Content-Type': 'application/json' },
+        }));
+        await fetchAndApplySessionOrganizationSnapshot({ credentials: { token: 'token-a', secret: 'secret-a' },
+            serverId: 'server-a', request: { includeAllFolderAssignments: true, assignmentSessionIds: ['retained', 'unknown'] } });
+        expect(getStorage().getState().sessionOrganizationFolderAssignmentsCompleteByServerId['server-a']).not.toBe(true);
+        expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[
+            buildSessionOrganizationSessionKey('server-a', 'retained')]).toEqual({ sessionId: 'retained', folderId: 'prior' });
+        expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[
+            buildSessionOrganizationSessionKey('server-a', 'unknown')]).toBeUndefined();
+        mocks.serverFetch.mockResolvedValueOnce(jsonResponse({ snapshot: {
+            schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], tags: [],
+            tagAssignments: [], orderEntries: [], labels: [],
+        } }));
+        await fetchAndApplySessionOrganizationSnapshot({ credentials: { token: 'token-a', secret: 'secret-a' },
+            serverId: 'server-a', request: { includeAllFolderAssignments: true } });
+        expect(getStorage().getState().sessionOrganizationFolderAssignmentsCompleteByServerId['server-a']).toBe(true);
+    });
+
+    it('reads one snapshot for concurrent boot callers of the same Account request, and again after a Home wake', async () => {
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
+        const { invalidateHomeAccountReadJoins } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const snapshot = { schemaVersion: 1, version: 3, pins: [], folders: [], folderAssignments: [], tags: [],
+            tagAssignments: [], orderEntries: [], labels: [] };
+        mocks.serverFetch.mockImplementation(async () => jsonResponse({ snapshot }));
+        const credentials = { token: 'token-a', secret: 'secret-a' };
+        const request = { includeAllFolderAssignments: true };
+        const received: string[] = [];
+        const [sync, reminders] = await Promise.all(['sync', 'reminders'].map(caller => fetchAndApplySessionOrganizationSnapshot({
+            credentials, serverId: 'server-a', request, onSnapshotReceived: () => received.push(caller) })));
+        expect({ reads: mocks.serverFetch.mock.calls.length, sync: sync?.version, reminders: reminders?.version, received })
+            .toEqual({ reads: 1, sync: 3, reminders: 3, received: ['sync', 'reminders'] });
+        // A Home wake separates later demand from the incumbent read.
+        const first = fetchAndApplySessionOrganizationSnapshot({ credentials, serverId: 'server-a', request });
+        invalidateHomeAccountReadJoins('server-a');
+        await Promise.all([first, fetchAndApplySessionOrganizationSnapshot({ credentials, serverId: 'server-a', request })]);
+        expect(mocks.serverFetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('publishes the store only for snapshot content, not around each fetch', async () => {
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const { countStoreNotifications } = await import('@/dev/testkit/performance/counts');
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
+        const snapshot = { schemaVersion: 1, version: 7, pins: [], folders: [], folderAssignments: [], tags: [],
+            tagAssignments: [], orderEntries: [], labels: [] };
+        const credentials = { token: 'token-a', secret: 'secret-a' };
+        mocks.serverFetch.mockResolvedValueOnce(jsonResponse({ snapshot }));
+        await fetchAndApplySessionOrganizationSnapshot({ credentials, serverId: 'server-a' });
+        const notifications = countStoreNotifications(getStorage());
+        try {
+            mocks.serverFetch.mockResolvedValueOnce(jsonResponse({ snapshot }));
+            await fetchAndApplySessionOrganizationSnapshot({ credentials, serverId: 'server-a' });
+            mocks.serverFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'boom' }), {
+                status: 500, headers: { 'Content-Type': 'application/json' },
+            }));
+            await expect(fetchAndApplySessionOrganizationSnapshot({ credentials, serverId: 'server-a' })).rejects.toThrow();
+            expect(notifications.read()).toEqual([]);
+        } finally {
+            notifications.stop();
+        }
+    });
+
     it('opens encrypted display envelopes before applying snapshots', async () => {
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         const { prepareSessionOrganizationDisplayEnvelope } = await import('./sessionOrganizationDisplayEnvelope');
@@ -141,7 +208,6 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
     it.each([
         { blockedKind: 'session', tail: 'short' },
         { blockedKind: 'future-kind', tail: 'short' },
-        { blockedKind: 'future-kind', tail: 'budget' },
         { blockedKind: 'future-kind', tail: 'cursor-gone' },
     ] as const)(
         'refreshes later pin changes past a blocked $blockedKind page with a $tail tail without checkpointing over the gap',
@@ -200,8 +266,6 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
             try {
                 const result = await runSocketReconnectCatchUpViaChanges({
                     credentials, accountId: 'account-a', afterCursor: '0', changesPageLimit: 2,
-                    maxChangesPagesPerResume: tail === 'budget' ? 1 : undefined,
-                    forceSnapshotRefresh: false,
                     planContext: { isSessionListMember: () => true },
                     fetchChanges: params => fetchChanges({ ...params, request }),
                     fetchCurrentCursor: params => fetchCurrentChangesCursor({ ...params, request }),
@@ -247,7 +311,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
                 expect(pins[buildSessionOrganizationSessionKey('server-a', 'garden')]).toMatchObject({
                     sortKey: 'b', listPinned: false, railPinned: true,
                 });
-                expect(pageCursors).toEqual(tail === 'budget' ? ['0'] : ['0', '2']);
+                expect(pageCursors).toEqual(['0', '2']);
                 expect(checkpoints).toEqual(['1']);
                 expect(result).toEqual({ status: 'ok', nextCursor: '1', shouldPersistCursor: false });
             } finally {

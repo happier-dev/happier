@@ -1,16 +1,34 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
-import type { ApprovalRequest } from '@happier-dev/protocol';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ApprovalRequestV2Schema, type ApprovalExecutionOriginV1, type ApprovalRequestCreatedBy } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import {
     describeApprovalOrigin,
     describeUnnamedApprovalSession,
+    isHappierGuardApproval,
     readApprovalRequesterSurface,
     resolveApprovalHomeSentenceName,
 } from './approvalRequesterLabels';
 import { t } from '@/text';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
 
 const created: string[] = [];
 afterEach(async () => { for (const id of created.splice(0)) await removeServerProfile(id); });
+
+const sessionId = 'session-1';
+const sessionCaller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+const titleChange = { sessionId, title: 'Release cleanup' };
+
+function requestFrom(actionId: ActionId, args: unknown, createdBy: ApprovalRequestCreatedBy,
+    surface: ApprovalExecutionOriginV1['surface'], caller: ApprovalExecutionOriginV1['caller']) {
+    return ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy, requestedSurface: surface, actionId, actionArgs: getActionSpec(actionId).inputSchema.parse(args),
+        summary: getActionSpec(actionId).title,
+        executionOriginV1: { v: 1, authority: 'account_automation', serverId: 'home', accountId: 'account',
+            actionId, requestId: 'request', surface, caller, sessionId: createdBy.sessionId } });
+}
 
 describe('the Home a requesting session is said to live on', () => {
     it('names a Home by its own name, else as this Home when this device has it but never named it', async () => {
@@ -33,17 +51,58 @@ describe('the Home a requesting session is said to live on', () => {
 describe('how a built-in request says who asked', () => {
     // The host stamps surface 'agent' on every Workflow Run Action; the caller is what tells a person
     // that no agent was involved.
-    const requestFrom = (surface: string, caller: Readonly<{ kind: string }>) =>
-        ({ v: 2, executionOriginV1: { surface, caller } }) as unknown as ApprovalRequest;
-
     it('reads a Workflow Run caller as the Run, not as the agent surface the host stamped', () => {
-        const surface = readApprovalRequesterSurface(requestFrom('agent', { kind: 'workflowRun' }), true);
+        const request = requestFrom('session.title.set', titleChange, { surface: 'agent' }, 'agent', {
+            kind: 'workflowRun', runId: 'run',
+            authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+            authenticatedStarterV1: { requestRef: 'start', requester: { accountId: 'account', serverId: 'home' } },
+        });
+        const surface = readApprovalRequesterSurface(request, true);
         expect(describeApprovalOrigin(surface)).toBe(t('detailPages.approval.origin.workflowRun'));
         expect(describeApprovalOrigin(surface)).not.toBe(t('detailPages.approval.origin.agent'));
     });
 
     it('keeps the stamped surface for a session agent caller', () => {
-        const surface = readApprovalRequesterSurface(requestFrom('agent', { kind: 'session' }), true);
+        const surface = readApprovalRequesterSurface(
+            requestFrom('session.title.set', titleChange, { surface: 'agent', sessionId }, 'agent', sessionCaller), true);
         expect(describeApprovalOrigin(surface)).toBe(t('detailPages.approval.origin.agent'));
+    });
+});
+
+describe('how a contributed Action request says who asked', () => {
+    // R21-D2: a Workflow dispatching a plugin Action records its Run as the caller; the creator surface says agent.
+    it('reads a Workflow Run caller as the Run, never as "Asked by an agent"', () => {
+        const approval = createWorkflowPublicationApprovalArtifact({ id: 'target', runId: 'run-1',
+            scope: { serverId: 'home', accountId: 'account' }, requestKind: 'external' });
+        const request = TargetActionApprovalRequestV1Schema.parse(JSON.parse(approval.body));
+        const surface = readApprovalRequesterSurface({ ...request, createdBy: { surface: 'agent' } }, false);
+        expect(describeApprovalOrigin(surface)).toBe(t('detailPages.approval.origin.workflowRun'));
+    });
+
+    it('keeps the creator surface when the request carries no Workflow caller', () => {
+        expect(readApprovalRequesterSurface({ createdBy: { surface: 'agent' } }, false)).toBe('agent');
+    });
+});
+
+describe('which requests Happier Guard asked', () => {
+    const cleanupAction = 'machines.processes.leftBehind.cleanUp';
+    const cleanup = { serverId: 'home', machineId: 'machine', refs: ['exact-ref'] };
+    const request = (surface: ApprovalRequestCreatedBy['surface'], caller: ApprovalExecutionOriginV1['caller'],
+        actionId: typeof cleanupAction | 'session.title.set' = cleanupAction) =>
+        requestFrom(actionId, actionId === cleanupAction ? cleanup : titleChange, { surface, sessionId }, 'rpc', caller);
+
+    it('is the daemon host\'s Left behind Ask on the system surface, even when it names the Session whose work it concerns', () => {
+        expect(isHappierGuardApproval(request('system', { kind: 'host' }), true)).toBe(true);
+        expect(isHappierGuardApproval(request('agent', { kind: 'host' }), true)).toBe(false);
+        expect(isHappierGuardApproval(request('system', sessionCaller), true)).toBe(false);
+        expect(isHappierGuardApproval(request('system', { kind: 'host' }, 'session.title.set'), true)).toBe(false);
+        const pluginId = 'example.observer';
+        const plugin = requestFrom(cleanupAction, cleanup, { surface: 'system', pluginId, sessionId }, 'plugin', {
+            kind: 'plugin', pluginId, contributionLocalId: 'observer',
+            sourceCustody: { kind: 'development', registeredRootId: 'observer-root' },
+        });
+        expect(isHappierGuardApproval(plugin, true)).toBe(false);
+        expect(isHappierGuardApproval(request('system', { kind: 'host' }), false)).toBe(false);
+        expect(isHappierGuardApproval(null, true)).toBe(false);
     });
 });

@@ -39,6 +39,14 @@ export type WebThemePreferenceChoreography = {
 
 let registeredNativeController: NativeThemePreferenceTransitionController | null = null;
 let registeredWebChoreography: WebThemePreferenceChoreography | null = null;
+let activeWebThemeTransition: ViewTransition | null = null;
+
+/** Release the captured page when navigation replaces it. The browser still runs the theme update. */
+export function skipWebThemePreferenceTransition(): void {
+    const transition = activeWebThemeTransition;
+    activeWebThemeTransition = null;
+    transition?.skipTransition();
+}
 
 export function registerWebThemePreferenceChoreography(choreography: WebThemePreferenceChoreography): () => void {
     registeredWebChoreography = choreography;
@@ -86,7 +94,8 @@ export async function runThemePreferenceChange(input: ThemePreferenceChangeInput
         const documentLike = input.document ?? (typeof document === 'undefined' ? null : document);
         const startViewTransition = documentLike?.startViewTransition;
         const animate = documentLike?.documentElement?.animate;
-        if (!documentLike || typeof startViewTransition !== 'function' || typeof animate !== 'function') {
+        if (!documentLike || documentLike.visibilityState === 'hidden'
+            || typeof startViewTransition !== 'function' || typeof animate !== 'function') {
             input.mutation();
             return;
         }
@@ -95,12 +104,23 @@ export async function runThemePreferenceChange(input: ThemePreferenceChangeInput
         const direction = resolveVisualTheme(input.nextPreference, input.systemTheme) === 'light' ? 'sunrise' : 'night';
         const play = registeredWebChoreography?.prepare(documentLike, direction) ?? null;
         const transition = startViewTransition.call(documentLike, () => commitMutation(input.mutation));
+        activeWebThemeTransition = transition;
+        const clear = () => {
+            if (activeWebThemeTransition === transition) activeWebThemeTransition = null;
+        };
+        void transition.finished.then(clear, clear);
         if (play) {
             play(transition);
+        }
+        try {
             await transition.ready;
+        } catch {
+            // Hidden/superseded transitions skip their reveal, but still run the update once.
+            // Keep mutation failures observable without replaying an already-applied change.
+            await transition.updateCallbackDone;
             return;
         }
-        await transition.ready;
+        if (play) return;
         animate.call(
             documentLike.documentElement,
             { clipPath: ['inset(0 0 100% 0)', 'inset(0)'] },

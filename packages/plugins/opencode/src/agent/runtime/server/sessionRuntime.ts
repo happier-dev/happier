@@ -25,7 +25,7 @@ import {
 } from './promptParts.js';
 import { projectOpenCodeSessionConfiguration } from './promptConfig.js';
 import { OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
-import { projectOpenCodeTurnCancellationCause, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
+import { createOpenCodeRuntimeDiagnostic as diagnostic, projectOpenCodeTurnCancellationCause, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
 import type { OpenCodeActiveSkillsReaderRegistrar } from '../controls.js';
 import { OPEN_CODE_TURN_COMPLETION_FALLBACK_INTERVAL_MS } from './timeoutPolicy.js';
 
@@ -41,13 +41,6 @@ type OpenCodeNativeSessionRuntime = AgentSessionRuntime & Readonly<{
   waitForTurnCompletion(): Promise<void>;
 }>;
 
-function diagnostic(code: string, message?: string | null) {
-  return {
-    code,
-    severity: 'error' as const,
-    ...(message ? { message } : {}),
-  };
-}
 
 function toRuntimeJson(value: unknown) {
   const parsed = AgentRuntimeJsonValueSchema.safeParse(value);
@@ -66,6 +59,9 @@ function mapRuntimeEvent(
   }
   if (event.kind === 'turn-start') {
     return { kind: 'turn-start', turnId: event.turnId, startedBy: event.startedBy ?? 'host' };
+  }
+  if (event.kind === 'turn-progress') {
+    return { kind: 'turn-progress', turnId: event.turnId, ...(event.retry ? { retry: event.retry } : {}) };
   }
   if (event.kind === 'message-delta') {
     return { kind: 'message-delta', turnId: event.turnId, channel: event.channel, text: event.text,
@@ -215,6 +211,8 @@ function waitForCompletionEventOrFallback(
 
 export function createOpenCodeSessionRuntime(params: Readonly<{
   operations: OpenCodeRuntimeTurnOperations;
+  providerModelId?: string;
+  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
   request: AgentSessionOpenRequest;
   disposeOperations(): Promise<void>;
   models?: AgentSessionRuntimeContext['session']['services']['models'];
@@ -225,6 +223,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   prepareTerminalPresentation?: NonNullable<AgentSessionRuntime['prepareTerminalPresentation']>;
 }>): OpenCodeNativeSessionRuntime {
   const launchPermissionIntent = params.request.configuration?.permissionIntent.value ?? null;
+  const launchWorkspaceWrites = params.request.configuration?.workspaceWrites ?? 'allow';
   const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
   const terminalWaiters = new Set<() => void>();
   let sequence = 0;
@@ -233,7 +232,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   let activeTurnId: string | null = null;
   let latestCompletedTurnId: string | null = null;
   let providerSessionId: string | null = null;
-  let effectiveModelId: string | null = null;
   let availableCommands: Array<Readonly<{ name: string; description?: string }>> | null = null;
   const canonicalProviderBindingModelId = params.request.providerBinding
     ? params.request.providerBinding.model.id.trim()
@@ -241,14 +239,22 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   const modelListeners = new Set<(snapshot: AgentSessionModelsSnapshot) => void>();
   const readModels = () => {
     const catalog = params.operations.readModelCatalog();
-    // A configured Provider owns its public membership; OpenCode's private dispatch carrier does not.
+    const nativeModelId = catalog.currentModelId ?? null;
+    const effectiveModelId = params.request.providerBinding && nativeModelId === params.providerModelId
+      ? canonicalProviderBindingModelId : nativeModelId;
+    // Private dispatch configuration does not observe Account model membership.
+    // The shared publication owner consumes this provenance and keeps native controls.
     return {
-      ...(!params.request.providerBinding && catalog.models !== null
+      ...(catalog.models !== null
         ? catalog
         : {
             observedAt: 0,
             models: effectiveModelId ? [{ id: effectiveModelId, name: effectiveModelId }] : [],
           }),
+      ...(catalog.catalogConfidence === undefined ? {} : { catalogConfidence: catalog.catalogConfidence }),
+      ...(params.request.providerBinding
+        ? { catalogConfidence: 'account_unverified' as const }
+        : params.catalogConfidence === undefined ? {} : { catalogConfidence: params.catalogConfidence }),
       currentModelId: effectiveModelId,
     };
   };
@@ -269,15 +275,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       return { dispose: () => { modeListeners.delete(listener); } };
     },
   });
-  const publishEffectiveModel = (dispatchedModelId: string | null | undefined): void => {
-    const modelId = params.request.providerBinding
-      ? canonicalProviderBindingModelId
-      : dispatchedModelId;
-    if (!modelId || modelId === effectiveModelId) return;
-    effectiveModelId = modelId;
-    const snapshot = readModels();
-    for (const listener of Array.from(modelListeners)) listener(snapshot);
-  };
   type PendingSend = {
     request: AgentSessionSendRequest;
     custody: 'pending' | 'accepted' | 'unknown' | 'rejected';
@@ -315,6 +312,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     custody: 'accepted' | 'unknown' | 'rejected',
     code: string,
     message?: string | null,
+    error?: unknown,
   ): void => {
     if (pendingSend !== pending || pending.custody !== 'pending') return;
     pending.custody = custody;
@@ -335,14 +333,14 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       publish({
         kind: 'input-custody-unknown',
         inputIds: pending.request.inputIds,
-        issue: diagnostic(code, message),
+        issue: diagnostic(code, message, error),
       });
       return;
     }
     publish({
       kind: 'input-rejected',
       inputIds: pending.request.inputIds,
-      diagnostic: diagnostic(code, message),
+      diagnostic: diagnostic(code, message, error),
       retryable: true,
     });
   };
@@ -390,6 +388,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
             'unknown',
             'opencode_input_custody_unknown',
             event.issue.sanitizedPreview,
+            event.issue,
           );
         }
       } else if (event.issue.code === 'opencode_runtime_startup_failed' || event.issue.code === 'opencode_prompt_rejected') {
@@ -399,6 +398,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
             'rejected',
             'opencode_input_rejected',
             event.issue.sanitizedPreview,
+            event.issue,
           );
         }
       }
@@ -514,11 +514,10 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         promptParts,
       };
       let providerUserMessageId: string | null;
-      let effectivePromptModelId: string | null | undefined;
       let priorCompletedTurnId: string | null = null;
       if (request.delivery.kind === 'steer') {
         ownedPendingSend.providerInvocationStarted = true;
-        ({ providerUserMessageId, effectiveModelId: effectivePromptModelId } =
+        ({ providerUserMessageId } =
           await params.operations.steerInFlightTurn(request.input.text, meta));
       } else {
         priorCompletedTurnId = latestCompletedTurnId;
@@ -534,7 +533,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           };
         }
         ownedPendingSend.providerInvocationStarted = true;
-        ({ providerUserMessageId, effectiveModelId: effectivePromptModelId } =
+        ({ providerUserMessageId } =
           await params.operations.sendTurnPrompt(request.input.text, meta));
         if (priorCompletedTurnId && providerUserMessageId) {
           publish({
@@ -564,7 +563,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           retryable: false,
         };
       }
-      publishEffectiveModel(effectivePromptModelId);
       publishProviderIdentity();
       if (disposed) {
         return {
@@ -620,6 +618,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           identityUnproven ? 'unknown' : 'rejected',
           identityUnproven ? 'opencode_input_custody_unknown' : 'opencode_input_rejected',
           error instanceof Error ? error.message : String(error),
+          error,
         );
       }
       const custody = ownedPendingSend?.custody;
@@ -632,6 +631,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
               ? error.code
               : 'opencode_input_rejected',
           error instanceof Error ? error.message : String(error),
+          error,
         ),
         retryable: error instanceof OpenCodePromptProjectionError
           ? false
@@ -666,11 +666,18 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           diagnostic: diagnostic(
             'opencode_cancellation_unavailable',
             error instanceof Error ? error.message : String(error),
+            error,
           ),
         };
       }
     },
     async updateConfiguration(request) {
+      if ((request.workspaceWrites ?? 'allow') !== launchWorkspaceWrites) {
+        return { status: 'unsupported', diagnostic: diagnostic(
+          'opencode_workspace_writes_update_requires_provider_restart',
+          'OpenCode server mode applies workspace-write policy when its process is launched.',
+        ) };
+      }
       if (request.permissionIntent.value !== launchPermissionIntent) {
         return {
           status: 'unsupported',
@@ -686,7 +693,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         for (const update of projection.updates) {
           if (await params.operations.updateSessionRuntimeConfig(update) === 'deferred') deferred = true;
         }
-        if (!deferred) publishEffectiveModel(request.model.value);
         return {
           status: deferred ? 'deferred' : 'applied',
           changed: projection.changed,
@@ -697,6 +703,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           diagnostic: diagnostic(
             'opencode_configuration_rejected',
             error instanceof Error ? error.message : String(error),
+            error,
           ),
         };
       }
@@ -712,6 +719,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       try {
         await params.operations.compactContext({
           compactionId: request.compactionId,
+          trigger: request.trigger,
         });
         return { status: 'admitted' };
       } catch (error) {
@@ -720,6 +728,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           diagnostic: diagnostic(
             'opencode_compaction_unavailable',
             error instanceof Error ? error.message : String(error),
+            error,
           ),
           retryable: true,
         };
@@ -752,20 +761,24 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           'OpenCode runtime was disposed while provider input custody was unresolved.',
         );
       }
-      activeSkillsReaderBinding?.dispose();
-      unsubscribeOperations();
-      listeners.clear();
-      for (const wake of Array.from(terminalWaiters)) wake();
-      terminalWaiters.clear();
-      modelListeners.clear();
-      modelsBinding?.dispose();
-      modesBinding?.dispose();
-      modeListeners.clear();
-      active = false;
-      activeTurnId = null;
-      disposingPendingSend?.deferredRuntimeEvents.dispose();
-      if (pendingSend === disposingPendingSend) pendingSend = null;
-      await params.disposeOperations();
+      try {
+        // Operation disposal settles pending compaction through the public watcher.
+        await params.disposeOperations();
+      } finally {
+        activeSkillsReaderBinding?.dispose();
+        unsubscribeOperations();
+        listeners.clear();
+        for (const wake of Array.from(terminalWaiters)) wake();
+        terminalWaiters.clear();
+        modelListeners.clear();
+        modelsBinding?.dispose();
+        modesBinding?.dispose();
+        modeListeners.clear();
+        active = false;
+        activeTurnId = null;
+        disposingPendingSend?.deferredRuntimeEvents.dispose();
+        if (pendingSend === disposingPendingSend) pendingSend = null;
+      }
     },
   };
 }

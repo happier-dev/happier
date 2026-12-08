@@ -142,7 +142,7 @@ test('build-ui-mobile-local defers and can resume exact TestFlight distribution 
 
   const retryJob = src.slice(src.indexOf('  retry_testflight_distribution:'), src.indexOf('  ota_update:'));
   assert.match(retryJob, /if:.*inputs\.action == 'retry_testflight_distribution'/);
-  assert.match(retryJob, /runs-on: ubuntu-latest/);
+  assert.match(retryJob, /runs-on: ubuntu-24.04/);
   assert.match(retryJob, /--eas-build-id "\$RETRY_TESTFLIGHT_EAS_BUILD_ID"/);
   assert.match(retryJob, /--build-number "\$RETRY_TESTFLIGHT_BUILD_NUMBER"/);
   assert.match(retryJob, /--app-version "\$RETRY_TESTFLIGHT_APP_VERSION"/);
@@ -169,7 +169,7 @@ test('production APK publishing reuses an existing exact-source immutable releas
   const promoteExisting = workflow.jobs?.promote_existing_apk;
 
   assert.ok(resolveExisting);
-  assert.deepEqual(resolveExisting.needs, ['release_actor_guard']);
+  assert.deepEqual(resolveExisting.needs, ['release_actor_guard', 'trusted_ref_guard']);
   assert.equal(resolveExisting.permissions?.contents, 'read');
   assert.equal(resolveExisting.outputs?.retry_version, '${{ steps.existing.outputs.retry_version }}');
 
@@ -194,7 +194,7 @@ test('production APK publishing reuses an existing exact-source immutable releas
 
   assert.ok(build.needs.includes('resolve_existing_apk'));
   assert.match(build.if, /needs\.resolve_existing_apk\.outputs\.retry_version == ''/);
-  assert.deepEqual(promoteExisting.needs, ['release_actor_guard', 'resolve_existing_apk']);
+  assert.deepEqual(promoteExisting.needs, ['release_actor_guard', 'resolve_existing_apk', 'trusted_ref_guard']);
   assert.match(promoteExisting.if, /needs\.resolve_existing_apk\.outputs\.retry_version != ''/);
   assert.ok(
     promoteExisting.steps
@@ -211,7 +211,7 @@ test('build-ui-mobile-local passes approved release notes and projects exact ret
   );
   assert.match(src, /release_message:/);
   assert.match(src, /RELEASE_MESSAGE:\s*\$\{\{\s*inputs\.release_message\s*\}\}/);
-  assert.match(src, /--release-message\s+"\$RELEASE_MESSAGE"/);
+  assert.match(src, /--release-message(?:=|\s+)"\$RELEASE_MESSAGE"/);
   assert.match(src, /Project approved release notes from exact immutable candidate/);
   assert.match(src, /release-notes\.md/);
   assert.match(src, /ref: \$\{\{ steps\.source\.outputs\.authorized_sha \}\}[\s\S]*?path: candidate/);
@@ -233,4 +233,12 @@ test('immutable APK recovery installs the release verifier runtime before promot
   assert.equal(install?.env?.HAPPIER_INSTALL_SCOPE, 'release-runtime');
   assert.ok(publish.steps.findIndex((step) => step.uses === './.github/actions/install-pnpm-dependencies')
     < publish.steps.findIndex((step) => step.name === 'Recover rolling APK projection from immutable bytes'));
+});
+
+test('optional store arguments expand safely under macOS bash 3.2 set -u', () => {
+  // bash 3.2 treats "${empty[@]}" as unbound under set -u, so the empty non-production array failed preview iOS builds.
+  const source = fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8');
+  const expansions = [...source.matchAll(/\S*"\$\{store_args\[@\]\}"\S*/g)].map(([text]) => text);
+  assert.ok(expansions.length > 0);
+  for (const text of expansions) assert.equal(text, '${store_args[@]+"${store_args[@]}"}');
 });

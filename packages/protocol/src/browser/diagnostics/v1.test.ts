@@ -1,6 +1,33 @@
 import { describe, expect, it } from 'vitest';
 
 describe('browser diagnostics protocol contracts', () => {
+  it('preserves complete injected batches and owner snapshots without a second collection budget', async () => {
+    const { BrowserDiagnosticEventBatchV1Schema, BrowserDiagnosticsSnapshotV1Schema } = await import('./v1.js');
+    const collector = { collectorId: 'collector', nonce: 'nonce', version: '1' };
+    const event = {
+      v: 1, eventId: 'event', browserSessionId: 'browser', viewId: 'view', navigationGeneration: 1,
+      capturedAtMs: 1, family: 'console', kind: 'console.entry', fidelity: 'injectedPage',
+      trusted: false, collector, data: { level: 'log', argCount: 0, textAvailable: false },
+      redaction: { level: 'metadataOnly', queryRedacted: true, headersRedacted: true, truncated: false },
+    };
+    const events = Array.from({ length: 5_001 }, (_, index) => ({ ...event, eventId: `event-${index}` }));
+    const batch = { v: 1, kind: 'browser.diagnostics.events', browserSessionId: 'browser', viewId: 'view',
+      navigationGeneration: 1, collector, events: events.slice(0, 201) };
+    expect.soft(BrowserDiagnosticEventBatchV1Schema.safeParse(batch)).toEqual({ success: true, data: batch });
+    expect(BrowserDiagnosticEventBatchV1Schema.safeParse({ ...batch,
+      events: [...batch.events, { ...event, viewId: 'another-view' }],
+    }).success).toBe(false);
+    const snapshot = { v: 1, machineId: 'machine', generatedAt: 1, refreshState: 'idle', events, diagnostics: [] };
+    expect(BrowserDiagnosticsSnapshotV1Schema.parse(snapshot)).toEqual(snapshot);
+  });
+
+  it('preserves opaque CDP object handles beyond the former generic identity width', async () => {
+    const { BrowserDiagnosticsGetPropertiesRequestV1Schema } = await import('./v1.js');
+    const request = { v: 1, propertyRequestId: 'request', viewId: 'view', navigationGeneration: 1,
+      tier: 'cdp', objectId: 'opaque-object-handle-'.repeat(40), objectGroupId: 'group',
+      diagnosticsInteractionEnabled: true };
+    expect(BrowserDiagnosticsGetPropertiesRequestV1Schema.parse(request)).toEqual(request);
+  });
   it('parses daemon browser diagnostics snapshot RPC payloads', async () => {
     const mod = await import('./v1.js').catch(() => null);
 
@@ -90,7 +117,7 @@ describe('browser diagnostics protocol contracts', () => {
     expect(parsed.collector?.nonce).toBe('nonce_1');
   });
 
-  it('accepts an injected console.entry carrying length-capped owner text', async () => {
+  it('accepts an injected console.entry carrying owner text', async () => {
     const mod = await import('./v1.js').catch(() => null);
     expect(mod).not.toBeNull();
     if (!mod) return;
@@ -119,12 +146,11 @@ describe('browser diagnostics protocol contracts', () => {
     expect(parsed.data.text).toBe('hello from the page console');
   });
 
-  it('rejects an injected console.entry whose text exceeds the owner cap', async () => {
+  it('accepts complete injected owner console text beyond the former guessed cap', async () => {
     const mod = await import('./v1.js').catch(() => null);
-    const egress = await import('./egress/index.js').catch(() => null);
+    const { redactBrowserDiagnosticDataForDestination } = await import('./egress/classifier.js');
     expect(mod).not.toBeNull();
-    expect(egress).not.toBeNull();
-    if (!mod || !egress) return;
+    if (!mod) return;
 
     const result = mod.BrowserDiagnosticEventV1Schema.safeParse({
       v: 1,
@@ -142,12 +168,17 @@ describe('browser diagnostics protocol contracts', () => {
         level: 'log',
         argCount: 1,
         textAvailable: true,
-        text: 'x'.repeat(egress.INJECTED_CONSOLE_TEXT_MAX_LENGTH + 1),
+        text: 'x'.repeat(5_000),
       },
       redaction: { level: 'none', truncated: true },
     });
 
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(redactBrowserDiagnosticDataForDestination(result.data, 'localOwner').text).toBe('x'.repeat(5_000));
+      expect(redactBrowserDiagnosticDataForDestination(result.data, 'agentContext').text).toBeUndefined();
+      expect(redactBrowserDiagnosticDataForDestination(result.data, 'remoteSnapshot').text).toBeUndefined();
+    }
   });
 
   it('parses injected sendBeacon metadata (url + queued byte count only)', async () => {
@@ -318,7 +349,7 @@ describe('browser diagnostics protocol contracts', () => {
     ]);
   });
 
-  it('rejects over-cap injected storage values', async () => {
+  it('accepts complete injected storage values beyond the former guessed cap', async () => {
     const mod = await import('./v1.js').catch(() => null);
 
     expect(mod).not.toBeNull();
@@ -326,7 +357,7 @@ describe('browser diagnostics protocol contracts', () => {
 
     const result = mod.BrowserDiagnosticEventV1Schema.safeParse({
       v: 1,
-      eventId: 'evt_storage_keys_unsafe',
+      eventId: 'evt_storage_keys_complete',
       browserSessionId: 'bs_1',
       viewId: 'view_1',
       navigationGeneration: 1,
@@ -340,12 +371,15 @@ describe('browser diagnostics protocol contracts', () => {
         storageType: 'localStorage',
         keyCount: 1,
         keys: ['theme'],
-        entries: [{ key: 'theme', value: 'x'.repeat(4097), valueTruncated: true }],
+        entries: [{ key: 'theme', value: 'x'.repeat(5000), valueTruncated: false }],
       },
-      redaction: { level: 'none', truncated: true },
+      redaction: { level: 'none', truncated: false },
     });
 
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.data.entries).toEqual([{ key: 'theme', value: 'x'.repeat(5000), valueTruncated: false }]);
+    }
   });
 
   it('parses injected DOM-snapshot structural counts (no text/attribute values)', async () => {
@@ -542,6 +576,14 @@ describe('browser diagnostics protocol contracts', () => {
     expect(result.success).toBe(false);
   });
 
+  it('admits full expressions without a default deadline and the matching cancellation command', async () => {
+    const { BrowserDiagnosticsEvalRequestV1Schema } = await import('./v1');
+    const request = { v: 1, evalRequestId: 'held', viewId: 'view', navigationGeneration: 0,
+      tier: 'cdp', expression: 'a'.repeat(5_000), objectGroupId: 'group', diagnosticsInteractionEnabled: true };
+    expect(BrowserDiagnosticsEvalRequestV1Schema.parse(request)).not.toHaveProperty('timeoutMs');
+    expect(BrowserDiagnosticsEvalRequestV1Schema.parse({ ...request, action: 'cancel' })).toMatchObject({ action: 'cancel' });
+  });
+
   it('parses gated eval results as remote-object references', async () => {
     const mod = await import('./v1.js').catch(() => null);
 
@@ -649,7 +691,7 @@ describe('browser diagnostics protocol contracts', () => {
       navigationGeneration: 7,
       tier: 'injectedPage',
       expression: '({ ok: true })',
-      timeoutMs: 2000,
+
       objectGroupId: 'group_1',
       diagnosticsInteractionEnabled: true,
     };
@@ -1206,6 +1248,29 @@ describe('browser diagnostics egress classifier + header SSOT', () => {
     expect(out).toEqual({ 'content-type': 'application/json', 'x-request-id': 'req_1' });
     expect(JSON.stringify(out)).not.toContain('secret-token');
     expect(JSON.stringify(out)).not.toContain('bearer');
+  });
+
+  it('reports only actual clipping of allowed header values', async () => {
+    const { redactDiagnosticsHeadersWithResult } = await import('./egress/headers.js');
+    const value = 'a'.repeat(257);
+
+    expect(redactDiagnosticsHeadersWithResult({ Accept: value })).toEqual({
+      headers: { accept: value },
+      truncated: false,
+    });
+    expect(redactDiagnosticsHeadersWithResult({ Accept: 'a'.repeat(256), Authorization: value })).toEqual({
+      headers: { accept: 'a'.repeat(256) },
+      truncated: false,
+    });
+    expect(redactDiagnosticsHeadersWithResult({ Accept: ['ab', 'cd'] }, { valueLimit: 5 })).toEqual({
+      headers: { accept: 'ab...' },
+      truncated: true,
+    });
+    expect(redactDiagnosticsHeadersWithResult(undefined)).toEqual({ headers: {}, truncated: false });
+    expect(redactDiagnosticsHeadersWithResult({ Accept: value, Authorization: value }, { valueLimit: null })).toEqual({
+      headers: { accept: value },
+      truncated: false,
+    });
   });
 
   it('redactDiagnosticsUrl surfaces only safe query-param NAMES, never token values', async () => {

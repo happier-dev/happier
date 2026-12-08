@@ -26,10 +26,11 @@ import {
   type TriageDetailSurfaceInputV1,
 } from '@happier-dev/triage-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
-import { useTriageDetailPanelOpener } from '@happier-dev/triage-sources/ui';
+import { TriageChangedFilesList, TriageDetailPanel, TriageEvidenceDisclosureProvider, useTriageDetailFilesCount, useTriageDetailPanelOpener, useTriageDetailFixPullRequestNavigation, useTriageEvidenceDisclosure, type TriageDetailFixPullRequestNavigationV1, type TriageEvidenceDisclosureV1 } from '@happier-dev/triage-sources/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { TriageDetailTabbedBody } from './body.js';
+import { GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../../scm-github/src/triage/contribution.js';
+import { TriageDetailPageLeadProvider, TriageDetailTabbedBody } from './body.js';
 import { TriageAgentStep } from './storyRail.js';
 import { planTriageDetailTabsV1, type TriageDetailTabV1 } from './tabs.js';
 
@@ -79,7 +80,7 @@ const SURFACE = Object.freeze({
 });
 
 /** The published detail input schema, narrowed to require `panel: 'files'`. */
-function panelInputSchema(panel = 'files') {
+function panelInputSchema(panel = 'files', scrollOwner?: 'list') {
   const base = TriageDetailSurfaceInputV1JsonSchema as Readonly<
     Record<string, unknown>
   > & {
@@ -89,8 +90,9 @@ function panelInputSchema(panel = 'files') {
   return {
     ...base,
     // A bare `const` is the canonical projection of a protocol literal.
-    properties: { ...base.properties, panel: { const: panel } },
-    required: [...base.required, 'panel'],
+    properties: { ...base.properties, panel: { const: panel },
+      ...(scrollOwner === undefined ? {} : { panelScrollOwner: { const: scrollOwner } }) },
+    required: [...base.required, 'panel', ...(scrollOwner === undefined ? [] : ['panelScrollOwner'])],
   };
 }
 
@@ -174,14 +176,23 @@ const LIVE_SESSION = {
 
 let tabs: readonly TriageDetailTabV1[] = [];
 let session: React.ReactNode;
+let fixNavigation: TriageDetailFixPullRequestNavigationV1 | undefined;
+let pushed = false;
+let pageLead: React.ReactNode = null;
+let fixMount: React.ComponentProps<typeof TriageDetailTabbedBody>['fixPullRequest'] = null;
+let disclosure: TriageEvidenceDisclosureV1 | null = null;
+let renderAdmitted: ((launchInput: unknown) => React.ReactNode) | null = null;
 const renderBody = defineUiSurface(function Body(
   _context: RenderContext,
 ): React.ReactElement {
-  return (
+  const body = (
+    <TriageDetailPageLeadProvider lead={pageLead}>
     <TriageDetailTabbedBody
       tabs={tabs}
       entry={{ surface: SURFACE, input: INPUT, instanceKey: 'entry-a' }}
-      fixPullRequest={null}
+      fixPullRequest={fixMount}
+      fixPullRequestNavigation={fixNavigation}
+      pushed={pushed}
       session={session}
       overviewTail={
         <TriageAgentStep
@@ -195,12 +206,18 @@ const renderBody = defineUiSurface(function Body(
       }
       fallback={<EmptyState title={FALLBACK} />}
     />
+    </TriageDetailPageLeadProvider>
   );
+  return disclosure === null ? body
+    : <TriageEvidenceDisclosureProvider disclosure={disclosure}>{body}</TriageEvidenceDisclosureProvider>;
 });
 
 const mounted: PluginUiTestkit[] = [];
 afterEach(async () => {
   for (const fixture of mounted.splice(0)) await fixture.dispose();
+  fixMount = null;
+  disclosure = null;
+  renderAdmitted = null;
 });
 
 async function mountBody(
@@ -208,9 +225,12 @@ async function mountBody(
   probe?: React.ReactNode,
   nextSession?: React.ReactNode,
   requiredPanel?: string,
+  navigation?: TriageDetailFixPullRequestNavigationV1,
+  requiredScrollOwner?: 'list',
 ) {
   tabs = nextTabs;
   session = nextSession;
+  fixNavigation = navigation;
   const fixture = await createPluginUiTestkit({
     identity: {
       instanceId: 'fixture-instance-detail-body',
@@ -223,13 +243,14 @@ async function mountBody(
       targetedSurfaces: {
         readCurrentMounts: () => [
           requiredPanel !== undefined
-            ? { ...MOUNT, inputSchema: panelInputSchema(requiredPanel) }
+            ? { ...MOUNT, inputSchema: panelInputSchema(requiredPanel, requiredScrollOwner) }
             : probe === undefined
               ? MOUNT
               : { ...MOUNT, inputSchema: TriageDetailSurfaceInputV1JsonSchema },
         ],
         readContributorManifest: () => MANIFEST,
-        ...(probe === undefined ? {} : { renderAdmittedContent: () => probe }),
+        ...(renderAdmitted !== null ? { renderAdmittedContent: ({ launchInput }: { launchInput: unknown }) => renderAdmitted?.(launchInput) }
+          : probe === undefined ? {} : { renderAdmittedContent: () => probe }),
       },
     }),
     handlers: {
@@ -246,13 +267,73 @@ const PR_TABS = planTriageDetailTabsV1({
   entryTabs: [
     { kind: 'shared', id: 'overview' },
     { kind: 'shared', id: 'activity' },
-    { kind: 'shared', id: 'files' },
+    { kind: 'shared', id: 'files', scrollOwner: 'list' },
     { kind: 'shared', id: 'checks' },
   ],
   fixPullRequest: null,
 });
 
 describe('the tabbed detail body (r0.42)', () => {
+  it('draws the source file count from its existing completed read', async () => {
+    function Source() {
+      useTriageDetailFilesCount({ kind: 'ready', rows: ['a', 'b'], omittedRowCount: 0,
+        canLoadMore: false, incomplete: null, failure: null });
+      return <Text value="files" />;
+    }
+    if (PR_TABS.kind !== 'tabs') throw new Error('Expected tabs');
+    const body = await mountBody(PR_TABS.tabs, <Source />);
+    expect(document.querySelector('[role="tablist"]')?.textContent).toContain('Files2');
+    await body.dispose();
+  });
+  it('uses the source’s visible panels and falls back without retiring its retained detail', async () => {
+    let mounts = 0;
+    let retires = 0;
+    function Source() {
+      const [trace, setTrace] = React.useState(true);
+      React.useEffect(() => { mounts++; return () => { retires++; }; }, []);
+      return <TriageDetailPanel panel="overview" ariaLabel="Source sections"
+        visiblePanels={trace ? ['overview', 'activity', 'stack-trace'] : ['overview', 'activity']}
+        panels={{ overview: <Button title={trace ? 'Remove trace' : 'Restore trace'} onPress={() => setTrace(!trace)} />,
+          activity: <Text value="Event activity" />,
+          'stack-trace': <Text value="Trace frames" /> }} />;
+    }
+    const plan = planTriageDetailTabsV1({ workflowSubject: 'errorIssue',
+      // Keep the page strip visible after withdrawal: Tabs hides a one-page strip.
+      entryTabs: [{ kind: 'shared', id: 'overview' }, { kind: 'shared', id: 'activity' },
+        { kind: 'source', id: 'stack-trace', title: 'Stack trace' }],
+      fixPullRequest: null });
+    if (plan.kind !== 'tabs') throw new Error('Expected tabs');
+    const body = await mountBody(plan.tabs, <Source />);
+    await act(async () => { await body.press(await body.getByRole('tab', { name: 'Stack trace' })); });
+    await act(async () => { await body.press(await body.getByRole('button', { name: 'Remove trace' })); });
+    await expect(body.queryByRole('tab', { name: 'Stack trace' })).resolves.toBeUndefined();
+    await expect(body.getByRole('tab', { name: 'Overview', state: { selected: true } })).resolves.toBeDefined();
+    expect({ mounts, retires }).toEqual({ mounts: 1, retires: 0 });
+    await act(async () => { await body.press(await body.getByRole('button', { name: 'Restore trace' })); });
+    await expect(body.getByRole('tab', { name: 'Stack trace' })).resolves.toBeDefined();
+    expect({ mounts, retires }).toEqual({ mounts: 1, retires: 0 });
+  });
+  it('offers no fix navigation when the frame has no admitted primary', async () => {
+    if (PR_TABS.kind !== 'tabs') throw new Error('Expected tab composition');
+    function Probe() { return <Text value={useTriageDetailFixPullRequestNavigation() === null ? 'No fix navigation' : 'Unexpected navigation'} />; }
+    const mounted = await mountBody(PR_TABS.tabs, <Probe />);
+    await expect(mounted.getByText('No fix navigation')).resolves.toBeDefined();
+  });
+  it('offers the resolved fix navigation to the admitted source through its existing panel context', async () => {
+    if (PR_TABS.kind !== 'tabs') throw new Error('Expected tab composition');
+    const entryRef = { ...INPUT.observation.entryRef, entryId: 'off-page-fix' };
+    let opens = 0;
+    const navigation: TriageDetailFixPullRequestNavigationV1 = { entryRef, title: 'Resolved off-page fix', url: null,
+      open: async () => { opens++; return { kind: 'opened' }; }, openExternal: async () => {} };
+    function Probe() {
+      const fix = useTriageDetailFixPullRequestNavigation();
+      return fix === null ? <Text value="No fix binding" />
+        : <Button title={fix.title} onPress={() => { void fix.open(); }} />;
+    }
+    const mounted = await mountBody(PR_TABS.tabs, <Probe />, undefined, undefined, navigation);
+    await act(async () => { await mounted.press(await mounted.getByRole('button', { name: 'Resolved off-page fix' })); });
+    expect(opens).toBe(1);
+  });
   it.each([false, true])(
     'mounts an admitted source session panel independently of a linked Session (%s)',
     async (linked) => {
@@ -405,6 +486,18 @@ describe('the tabbed detail body (r0.42)', () => {
     await expect(
       body.getByText(`Selected ${secondUuid}, pages 2`),
     ).resolves.toBeDefined();
+    await act(async () => {
+      await body.press(await body.getByRole('tab', { name: 'Files' }));
+    });
+    await expect(
+      body.getByText(`Selected ${secondUuid}, pages 2`),
+    ).resolves.toBeDefined();
+    await act(async () => {
+      await body.press(await body.getByRole('tab', { name: 'Overview' }));
+    });
+    await expect(
+      body.getByText(`Selected ${secondUuid}, pages 2`),
+    ).resolves.toBeDefined();
     const sourceInterval = intervals.at(-1)!;
     await act(async () => {
       await body.press(await body.getByRole('tab', { name: 'Session' }));
@@ -492,7 +585,7 @@ describe('the tabbed detail body (r0.42)', () => {
       entryTabs: [{ kind: 'shared', id: 'overview' }],
       fixPullRequest: {
         detailTabs: [
-          { kind: 'shared', id: 'files' },
+          { kind: 'shared', id: 'files', scrollOwner: 'list' },
           { kind: 'shared', id: 'checks' },
         ],
       },
@@ -502,6 +595,37 @@ describe('the tabbed detail body (r0.42)', () => {
       await body.press(await body.getByRole('tab', { name: 'Files' }));
     });
     await expect(body.getByText(FALLBACK)).resolves.toBeDefined();
+  });
+  it("keeps a linked fix PR's write and status out of the issue's header: the fix is drawn once, in its own step", async () => {
+    const plan = planTriageDetailTabsV1({
+      workflowSubject: 'issue',
+      entryTabs: [{ kind: 'shared', id: 'overview' }],
+      fixPullRequest: { detailTabs: [{ kind: 'shared', id: 'files', scrollOwner: 'list' }] },
+    });
+    const fixInput = { ...INPUT, observation: { ...INPUT.observation,
+      entryRef: { ...INPUT.observation.entryRef, entryId: 'fix-pr-7' } } } as TriageDetailSurfaceInputV1;
+    fixMount = { surface: SURFACE, input: fixInput, instanceKey: 'fix-a' };
+    const offered: string[] = [];
+    disclosure = { available: false, disclose: async () => ({ kind: 'inert' }),
+      primaryWrite: { offer: (write) => { if (write !== null) offered.push('write'); },
+        offerStatus: (status) => { if (status !== null) offered.push('status'); } } };
+    function Publisher(props: Readonly<{ entryId: string }>) {
+      const host = useTriageEvidenceDisclosure().primaryWrite;
+      React.useLayoutEffect(() => {
+        if (props.entryId !== 'fix-pr-7') return;
+        host?.offerStatus?.({ kind: 'unavailable', failure: { code: 'unavailable' } } as never);
+        host?.offer({ title: 'Merge' } as never);
+      }, [host, props.entryId]);
+      return <Text value={`${props.entryId} ${host === undefined ? 'publishes nothing' : 'publishes to the header'}`} />;
+    }
+    renderAdmitted = (launchInput) => <Publisher
+      entryId={(launchInput as TriageDetailSurfaceInputV1).observation.entryRef.entryId} />;
+    const body = await mountBody(plan.kind === 'tabs' ? plan.tabs : [], <Text value="unused" />, undefined, 'files', undefined, 'list');
+    await act(async () => {
+      await body.press(await body.getByRole('tab', { name: 'Files' }));
+    });
+    expect(offered).toEqual([]);
+    await expect(body.getByText('fix-pr-7 publishes nothing')).resolves.toBeDefined();
   });
   it("opens on Overview with the story rail's agent step, and names the tabs in Triage's order", async () => {
     const body = await mountBody(PR_TABS.kind === 'tabs' ? PR_TABS.tabs : []);
@@ -513,28 +637,30 @@ describe('the tabbed detail body (r0.42)', () => {
       document.querySelector('[data-testid="triage-story-agent"]')?.textContent,
     ).toContain('Fix rounding');
     await expect(
-      body.getByRole('button', { name: 'Fix rounding' }),
+      body.getByRole('button', { name: 'Open Fix rounding' }),
     ).resolves.toBeDefined();
     // Overview asked for the overview panel, which this fixture refuses.
     await expect(body.getByText(FALLBACK)).resolves.toBeDefined();
   });
 
   it("names a tab's count beside its title when the source summarized it", async () => {
+    // An issue's Checks come from its linked fix, which its header has no cell for: the tab says their outcome.
     const plan = planTriageDetailTabsV1({
-      workflowSubject: 'pullRequest',
-      entryTabs: [
-        { kind: 'shared', id: 'overview' },
-        { kind: 'shared', id: 'files' },
-        { kind: 'shared', id: 'checks', summaryFact: 'example/checks' },
-      ],
-      entryFacts: [
-        {
-          id: 'example/checks',
-          importance: 'primary',
-          value: { kind: 'status', value: '2 failing', tone: 'danger' },
-        },
-      ],
-      fixPullRequest: null,
+      workflowSubject: 'issue',
+      entryTabs: [{ kind: 'shared', id: 'overview' }],
+      fixPullRequest: {
+        detailTabs: [
+          { kind: 'shared', id: 'files', scrollOwner: 'list' },
+          { kind: 'shared', id: 'checks', summaryFact: 'example/checks' },
+        ],
+        facts: [
+          {
+            id: 'example/checks',
+            importance: 'primary',
+            value: { kind: 'status', value: '2 failing', tone: 'danger' },
+          },
+        ],
+      },
     });
     const body = await mountBody(plan.kind === 'tabs' ? plan.tabs : []);
     const strip = document.querySelector('[role="tablist"]')?.textContent ?? '';
@@ -544,23 +670,130 @@ describe('the tabbed detail body (r0.42)', () => {
     await body.dispose();
   });
 
-  it("scrolls every tab's panel, not only Overview: the detail surface is content the frame bounds and scrolls", async () => {
+  it('honors an arbitrary source panel declaring its List as the sole scroller', async () => {
+    const source = createTriageSourceV1Fixture().descriptor;
+    const admitted = admitTriageSourceDescriptorV1({
+      ...source,
+      kinds: [{ ...source.kinds[0], detailTabs: [
+        { kind: 'shared', id: 'overview' },
+        { kind: 'source', id: 'events', title: 'Events', scrollOwner: 'list' },
+      ] }],
+    });
+    if (!admitted.ok) throw new Error(`Public descriptor refused: ${admitted.reason}`);
+    const plan = planTriageDetailTabsV1({ workflowSubject: null,
+      entryTabs: admitted.descriptor.kinds[0]!.detailTabs, fixPullRequest: null });
+    const body = await mountBody(plan.kind === 'tabs' ? plan.tabs : [], undefined, undefined, 'events', undefined, 'list');
+    await act(async () => { await body.press(await body.getByRole('tab', { name: 'Events' })); });
+    await expect(body.getByText(PANEL_BODY)).resolves.toBeDefined();
+    const leaf = [...document.querySelectorAll('*')].find(node => node.textContent === PANEL_BODY && node.children.length === 0);
+    let ancestor = leaf?.parentElement ?? null;
+    while (ancestor !== null) {
+      expect(['auto', 'scroll']).not.toContain(getComputedStyle(ancestor).overflowY);
+      ancestor = ancestor.parentElement;
+    }
+  });
+
+  it("scrolls content panels while source-declared Lists own their scroller (QB-55/81)", async () => {
     // Live 2026-10-23: Activity on a long PR rendered 33 000 px of timeline inside a pane that could not scroll.
+    // Live 2026-11-06 (QB-81): Files nested the source's virtualized diff inside this frame scroller.
+    const scrollAncestor = (text: string): Element | null => {
+      const leaf = [...document.querySelectorAll('*')].find(
+        (node) => node.textContent === text && node.children.length === 0,
+      );
+      let scroller: Element | null = leaf?.parentElement ?? null;
+      while (scroller !== null && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) {
+        scroller = scroller.parentElement;
+      }
+      return scroller;
+    };
     const body = await mountBody(PR_TABS.kind === 'tabs' ? PR_TABS.tabs : []);
     await act(async () => {
       await body.press(await body.getByRole('tab', { name: 'Files' }));
     });
     await expect(body.getByText(PANEL_BODY)).resolves.toBeDefined();
-    const panel = [...document.querySelectorAll('*')].find(
-      (node) => node.textContent === PANEL_BODY && node.children.length === 0,
-    );
-    let scroller: Element | null = panel?.parentElement ?? null;
-    while (
-      scroller !== null &&
-      !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)
-    )
-      scroller = scroller.parentElement;
-    expect(scroller).not.toBeNull();
+    expect(scrollAncestor(PANEL_BODY)).toBeNull();
+
+    await act(async () => {
+      await body.press(await body.getByRole('tab', { name: 'Activity' }));
+    });
+    await expect(body.getByText(FALLBACK)).resolves.toBeDefined();
+    expect(scrollAncestor(FALLBACK)).not.toBeNull();
+  });
+
+  it('keeps the Files viewport across pane → compact page → pane handoff', async () => {
+    const label = 'Changed files in fixture';
+    const findScroller = () => {
+      let node = document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+      while (node !== null && !['auto', 'scroll'].includes(getComputedStyle(node).overflowY)) {
+        node = node.parentElement;
+      }
+      if (node === null) throw new Error('Expected the Files scroller');
+      return node;
+    };
+    const plan = planTriageDetailTabsV1({ workflowSubject: 'pullRequest',
+      entryTabs: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.kinds.find(kind => kind.workflowSubject === 'pullRequest')?.detailTabs,
+      fixPullRequest: null });
+    if (plan.kind !== 'tabs') throw new Error('Expected tabs');
+    const body = await mountBody(plan.tabs, <TriageChangedFilesList
+      accessibilityLabel={label}
+      accessibilityLabelKey="example.files"
+      sections={[]}
+      focusPath={null}
+      onFocusPath={() => {}}
+      active
+      viewed={null}
+      renderBody={() => null}
+      header={<Text value="Files progress" />}
+    />, undefined, 'files');
+    await act(async () => { await body.press(await body.getByRole('tab', { name: 'Files' })); });
+    const paneScroller = findScroller();
+    paneScroller.scrollTo = (options) => {
+      paneScroller.scrollTop = typeof options === 'object' ? options.top ?? 0 : 0;
+    };
+    await act(async () => {
+      paneScroller.scrollTop = 140;
+      paneScroller.dispatchEvent(new Event('scroll'));
+    });
+    try {
+      for (const compact of [true, false]) {
+        pushed = compact;
+        pageLead = compact ? <EmptyState title="Entry title and facts" /> : null;
+        await act(async () => { await body.updateSurface(context); });
+        expect(findScroller()).toBe(paneScroller);
+        expect(findScroller().scrollTop).toBe(140);
+      }
+    } finally { pushed = false; pageLead = null; }
+  });
+
+  it('scrolls a source List panel with the whole phone detail page, as in the lab (D21)', async () => {
+    // Live 2026-11-07 (390×701): a bounded Occurrences List kept 38 px of rows under its fixed selected-event header.
+    const leafScroller = (text: string): Element | null => {
+      const leaf = [...document.querySelectorAll('*')].find(
+        (node) => node.textContent === text && node.children.length === 0,
+      );
+      let scroller: Element | null = leaf?.parentElement ?? null;
+      while (scroller !== null && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) {
+        scroller = scroller.parentElement;
+      }
+      return scroller;
+    };
+    pushed = true;
+    pageLead = <EmptyState title="Entry title and facts" />;
+    try {
+      const body = await mountBody(PR_TABS.kind === 'tabs' ? PR_TABS.tabs : []);
+      await act(async () => {
+        await body.press(await body.getByRole('tab', { name: 'Files' }));
+      });
+      await expect(body.getByText(PANEL_BODY)).resolves.toBeDefined();
+      expect(leafScroller(PANEL_BODY)).not.toBeNull();
+      // The title and facts lead the page above its tab row (lab merged-detail-pr phone), in the story's one scroll:
+      // they scroll away while the row stays pinned (Tabs `lead`).
+      const title = [...document.querySelectorAll('*')].find((node) => node.textContent === 'Entry title and facts' && node.children.length === 0)!;
+      const tablist = document.querySelector('[role="tablist"]')!;
+      expect(title.compareDocumentPosition(tablist) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(leafScroller('Entry title and facts')).toBe(leafScroller(PANEL_BODY));
+      expect(leafScroller(PANEL_BODY)!.contains(tablist)).toBe(true);
+    } finally { pushed = false; pageLead = null; }
   });
 
   it('mounts the source asking for exactly the tab it shows', async () => {

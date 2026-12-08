@@ -7,10 +7,13 @@ import {
     type AccountErasureResponseV1,
     type AccountErasureRequestV1,
 } from '@happier-dev/protocol/auth/accountErasure';
+import { projectAccountErasureDeploymentActionDetailsV1 } from '@happier-dev/protocol/home/governance';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
+import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 
 export class AccountErasureManagedResourcesReviewRequiredError extends HappyError {
     readonly resources: readonly ManagedResourceDependencyV1[];
@@ -22,11 +25,13 @@ export class AccountErasureManagedResourcesReviewRequiredError extends HappyErro
 }
 export type DeleteCurrentAccountOptions = Readonly<{
     managedResourceDispositions?: AccountErasureRequestV1['managedResourceDispositions'];
+    storeCancellationAcknowledged?: true;
     signal?: AbortSignal;
     request?: ServerFetch;
 }>;
 export async function deleteCurrentAccount(credentials: Pick<AuthCredentials, 'token'>, options?: DeleteCurrentAccountOptions): Promise<AccountErasureResponseV1> {
     const input = AccountErasureRequestV1Schema.parse({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1,
+        ...(options?.storeCancellationAcknowledged ? { storeCancellationAcknowledged: true } : {}),
         ...(options?.managedResourceDispositions ? { managedResourceDispositions: options.managedResourceDispositions } : {}) });
     const response = await (options?.request ?? serverFetch)(
         ACCOUNT_ERASURE_HTTP_PATH_V1,
@@ -47,11 +52,22 @@ export async function deleteCurrentAccount(credentials: Pick<AuthCredentials, 't
         if (response.status === 409 && parsed.success && parsed.data.error === 'account_erasure_managed_resources_review_required') {
             throw new AccountErasureManagedResourcesReviewRequiredError(parsed.data.resources);
         }
-        const code = parsed.success ? parsed.data.error : 'account_delete_failed';
+        const transient = readTransientAvailabilityFailure(payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined);
+        const deploymentConflict = response.status === 409
+            && payload && typeof payload === 'object' && Reflect.get(payload, 'error') === 'account_erasure_deployment_cleanup_required';
+        const code = parsed.success ? parsed.data.error : deploymentConflict
+            ? 'account_erasure_deployment_cleanup_required' : transient?.code ?? 'account_delete_failed';
+        if (parsed.success && parsed.data.error === 'account_erasure_deployment_cleanup_required' && 'blocker' in parsed.data) {
+            throw Object.assign(createActionExecuteFailureError({
+                ok: false, error: code, errorCode: code, effectAttempted: false,
+                details: projectAccountErasureDeploymentActionDetailsV1(parsed.data.blocker),
+            }), { status: response.status });
+        }
         throw new HappyError(code, true, {
             status: response.status,
             kind: response.status === 403 ? 'auth' : 'server',
             code,
+            ...(parsed.success ? { details: parsed.data } : {}),
         });
     }
     const parsed = AccountErasureResponseV1Schema.safeParse(payload);

@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
@@ -9,6 +9,8 @@ import { SessionTargetV1Schema } from '../../actions/sessionTargetV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionMessageReplyReadResultV1Schema } from './sessionMessageReplyV1.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from './sessionInputAdmissionRejectionV1.js';
+import { FollowDeliveryProjectionV1Schema } from '../follow/sessionFollowDeliveryProjectionV1.js';
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 
 export const SessionInputUsageV1Schema = lazyZodSchema(() => z.strictObject({
     inputTokens: z.optional(z.number()), outputTokens: z.optional(z.number()), costUsd: z.optional(z.number()),
@@ -37,13 +39,14 @@ export const SessionInputResultGetInputV1Schema = lazyZodSchema(() => z.strictOb
 export const SessionInputResultGetResultV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ ok: z.literal(true), sessionId: asProtocolZod(SessionIdSchema), localId: PendingLocalIdSchema,
         acceptedTurnId: z.optional(TurnIdSchema), turnStartWitnessId: z.optional(TurnIdSchema),
-        turnStatus: z.optional(SessionTurnLifecycleStatusV1Schema), result: SessionInputResultV1Schema }),
+        turnStatus: z.optional(SessionTurnLifecycleStatusV1Schema),
+        followDeliveryProjection: z.optional(FollowDeliveryProjectionV1Schema), result: SessionInputResultV1Schema }),
     z.strictObject({ ok: z.literal(true), sessionId: asProtocolZod(SessionIdSchema), localId: PendingLocalIdSchema,
         projection: z.literal('reply'), reply: SessionMessageReplyReadResultV1Schema }),
     z.strictObject({ ok: z.literal(false), code: z.union([
         z.enum(['session_not_found', 'session_id_ambiguous', 'session_lookup_timeout',
             'unsupported', 'encryption_material_unavailable', 'invalid_local_id', 'cancelled', 'result_read_failed']),
         SessionInputAdmissionRejectionCodeV1Schema,
-    ]), candidates: z.optional(z.array(z.string())) }),
+    ]), candidates: z.optional(z.array(z.string())), failureCause: z.optional(ActionFailureCauseV1Schema) }),
 ]));
 export type SessionInputResultGetResultV1 = z.infer<typeof SessionInputResultGetResultV1Schema>;

@@ -2,32 +2,40 @@ import {
     WORKFLOW_OPERATION_ERROR_CODES_V1,
     type WorkflowOperationErrorCodeV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 /**
- * A workflow operation that failed at its canonical owner.
+ * An owner-reported failure from the shared Action front door.
  *
  * One owner for every workflow Action caller — definitions, Run now, the Run
  * list and Run detail — so a surface can branch on `run_access_denied` or
  * `currentness_conflict` without matching prose, and so there is a single place
  * that decides what counts as a workflow error code.
  *
- * `code` is the closed Protocol vocabulary when the owner returned one. An
- * unrecognized transport failure keeps `code: null` and preserves the original
- * string in `rawCode`, rather than being coerced into a workflow code the owner
- * never reported.
+ * The shared Action front door also carries plugin and policy failures.
+ * `code` preserves the owner's code; workflow presentation narrows it through
+ * isWorkflowOperationErrorCode without inventing a workflow meaning.
  */
 export class WorkflowActionError extends Error {
-    readonly code: WorkflowOperationErrorCodeV1 | null;
+    readonly code: string | null;
     readonly rawCode: string | null;
     readonly failure: WorkflowActionFailureV1 | null;
+    readonly requestId: string | undefined;
+    readonly approval: ActionApprovalRequestCreatedResult | undefined;
+    /** The owner's opaque failure details, for callers that read a code's documented details (an options dependency). */
+    readonly rawDetails: unknown;
 
-    constructor(params: Readonly<{ message: string; rawCode: string | null; failure?: WorkflowActionFailureV1 }>) {
-        super(params.message);
+    constructor(params: Readonly<{ message: string; rawCode: string | null; failure?: WorkflowActionFailureV1; rawDetails?: unknown; requestId?: string; approval?: ActionApprovalRequestCreatedResult }>) {
+        // The Workflow presenter supplies the copy for closed Workflow codes.
+        super(isWorkflowOperationErrorCode(params.rawCode) ? params.rawCode : params.message);
         this.name = 'WorkflowActionError';
         this.rawCode = params.rawCode;
         this.failure = params.failure ?? null;
-        this.code = isWorkflowOperationErrorCode(params.rawCode) ? params.rawCode : null;
+        this.requestId = params.requestId;
+        this.approval = params.approval;
+        this.rawDetails = params.rawDetails;
+        this.code = params.rawCode;
     }
 }
 

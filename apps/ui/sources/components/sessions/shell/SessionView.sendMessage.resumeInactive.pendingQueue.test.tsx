@@ -5,12 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
 import {
     DaemonContributionRegistryProjectionDescribeResponseSchema,
-    SessionPendingMessageComposerAdmissionPrepareRequestV1Schema,
-    MachineAgentInventoryItemSchema,
     PluginProjectionV2Schema,
     type PluginProjectedComposerAttachmentEntryV1,
     type PluginProjectionV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { SessionPendingMessageComposerAdmissionPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
+import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { RPC_METHODS, SESSION_RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -25,12 +25,20 @@ import type { Session, PendingMessage } from '@/sync/domains/state/storageTypes'
 import type { ResumeSessionResult } from '@/sync/ops/sessions';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installLegacyNativeMmkvBoundaryForTest } from '@/dev/testkit/harness/persistentUiState';
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
+import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { replayApprovedAsDaemon } from '@/dev/testkit/harness/approvalInbox';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { PendingResetStartBindingV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec, SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionMessageSendResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import sodium from 'libsodium-wrappers';
@@ -39,6 +47,8 @@ import type { AgentInputStatusBadge } from '@/components/sessions/agentInput/age
 import type { SessionViewPresentation } from './embedded/embeddedSessionPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readComposerText } from '@/dev/testkit/readComposerText';
+import { getSessionDraftDocumentFieldValue } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 
 // The shell statically imports Sync before the pane harness can bind its Socket.
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -101,6 +111,8 @@ vi.mock('@expo/vector-icons', () => ({
 vi.mock('react-native-safe-area-context', () => ({
     initialWindowMetrics: null,
     useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    // No provider here: the optional-insets owner falls back to its own zero context.
+    SafeAreaInsetsContext: undefined,
 }));
 vi.mock('@react-navigation/native', () => ({
     ...createReactNavigationNativeMock(),
@@ -171,9 +183,13 @@ installSessionShellCommonModuleMocks({
             },
         }).module;
     },
-    text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
-        translate: (key: string) => key,
-    }),
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        const translateWithParams = createTextModuleMock().t;
+        return createTextModuleMock({
+            translate: (key, params) => key === 'sessionDirectoryRecovery.title' ? translateWithParams(key, params) : key,
+        });
+    },
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         const modalMock = createModalModuleMock({ confirmResult: true });
@@ -191,8 +207,8 @@ vi.doUnmock('@/agents/registry/registryUiBehavior');
 vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
     AgentContentView: (props: any) => React.createElement('AgentContentView', props, props.input ?? null),
 }));
-vi.mock('@/components/sessions/transcript/ChatHeaderView', () => ({
-    ChatHeaderView: () => null,
+vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
+    SessionPaneHeader: () => null,
 }));
 vi.mock('@/components/sessions/transcript/ChatList', () => ({
     ChatList: () => null,
@@ -206,9 +222,7 @@ vi.mock('@/components/ui/forms/Deferred', () => ({
 vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({
     SessionHeaderActionMenu: () => null,
 }));
-vi.mock('@/components/voice/surface/VoiceSurface', () => ({
-    VoiceSurface: () => null,
-}));
+
 vi.mock('@/components/sessions/agentInput', () => ({
     AgentInput: (props: any) => React.createElement('AgentInput', props),
 }));
@@ -226,9 +240,25 @@ vi.mock('@/utils/timing/runAfterInteractionsWithFallback', () => ({
 type HttpWrite = Readonly<{ url: URL; method: string; body: Record<string, unknown>; authorization: string | null }>;
 type RpcCall = Readonly<{ targetId: string; method: string; payload: unknown; token: unknown }>;
 const httpWrites: HttpWrite[] = [];
+const pendingReads: string[] = [];
 const rpcCalls: RpcCall[] = [];
 let enqueueResponse: (write: HttpWrite) => Promise<Response>;
+type ComposerSendInput = Extract<SessionMessageSendAuthoredInput, { message: string }>;
+const homeSends: Array<Readonly<{ input: ComposerSendInput; localId: string; machineId: string }>> = [];
+const homeOrigin = 'https://session-pane.test';
+let sendHome: ExternalActionAccountHttpBoundary | undefined;
+let descriptorHome: ExternalActionAccountHttpBoundary | undefined;
+const offlineHomeSendRefusal = {
+    errorCode: 'target_unavailable',
+    error: 'target_unavailable',
+    details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+};
+type HomeSendResult = SessionMessageSendResultV1 | typeof offlineHomeSendRefusal;
+let homeSendResult: (localId: string) => HomeSendResult | Promise<HomeSendResult>;
 let resumeResponse: (call: RpcCall) => Promise<ResumeSessionResult>;
+let guestResumeHttp: Readonly<{ machine: ReturnType<typeof createPlainMachineRowFixture>;
+    request: (input: Parameters<import('@/utils/system/runtimeFetch').RuntimeFetch>[0],
+        init: Parameters<import('@/utils/system/runtimeFetch').RuntimeFetch>[1]) => Promise<Response | null> }> | null = null;
 let sessionOpenDisabled = false;
 let sessionOpenAskFirst = false;
 let resetStartAskFirst = false;
@@ -237,6 +267,7 @@ let resetQuotaSnapshot: ProviderAccountUsageSnapshotV1 | null = null;
 let heldResetQuotaRead: Readonly<{ entered(): void; release: Promise<void> }> | null = null;
 let managedInspectAskFirst = false;
 let managedWakeMachine: ManagedMachineV1 | null = null;
+let managedRecoveryCreatesAsk = false;
 let pendingReadOverride: (() => Response | Promise<Response>) | null = null;
 let inventoryReadOverride: (() => Promise<Response>) | null = null;
 let managedReadGate: Promise<void> | null = null;
@@ -289,11 +320,19 @@ function configureSocket(socket: Socket) {
     });
 }
 
+const { readActionFailureDetails } = await import('@/dev/testkit/fixtures/actionFailureDetails');
 const { configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionPaneRuntimeTestHarness');
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { clearSessionDraftValuesForSession, readSessionDraftValue, writeSessionDraftValue } = await import('@/dev/testkit/sessionDraftRepositoryTestkit');
+function ownerMachineRow(id: string) {
+    return {
+        ...(id === sendHome?.machine.id ? sendHome.machine : createPlainMachineRowFixture({ id, accountId: 'account-a' })),
+        operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+        operationProtocolCapabilitiesRevision: 1 };
+}
+
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionSeq: 0,
     configureSocket,
@@ -307,17 +346,22 @@ const runtime = installSessionPaneRuntimeTestHarness({
     request: async (input, init) => {
         const url = new URL(String(input));
         const method = init?.method ?? 'GET';
+        const guestResponse = await guestResumeHttp?.request(input, init);
+        if (guestResponse) return guestResponse;
         if (url.pathname === '/v1/machines/read-batch' && method === 'POST') {
             return createMachineReadBatchResponseFixture(init?.body, id => id === 'm-target'
-                ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
+                ? guestResumeHttp?.machine ?? ownerMachineRow(id) : null);
         }
-        if (method === 'GET' && url.pathname === '/v2/sessions/s1/pending' && pendingReadOverride) return pendingReadOverride();
+        if (method === 'GET' && url.pathname === '/v2/sessions/s1/pending') {
+            pendingReads.push(url.pathname);
+            if (pendingReadOverride) return pendingReadOverride();
+        }
         if (method === 'GET' && url.pathname === '/v1/machines') {
             if (inventoryReadOverride) return inventoryReadOverride();
             const state = storage.getState();
             const machines = state.profileScope ? state.machineListByServerId[state.profileScope.serverId] ?? [] : [];
             return Response.json(machines.map(machine => ({
-                ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' }),
+                ...ownerMachineRow(machine.id),
                 active: machine.active, activeAt: machine.activeAt,
                 metadata: encodePlainMachineStoredContent(machine.metadata), metadataVersion: machine.metadataVersion,
                 daemonState: machine.daemonState ? encodePlainMachineStoredContent(machine.daemonState) : null,
@@ -357,8 +401,12 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const artifactResponse = approvalArtifacts.handle(url.pathname, init);
         if (artifactResponse) return artifactResponse;
         if (url.pathname === '/v1/machines/m-target') return Response.json({
-            machine: createPlainMachineRowFixture({ id: 'm-target', accountId: 'account-a' }),
+            machine: guestResumeHttp?.machine ?? ownerMachineRow('m-target'),
         });
+        if (method === 'POST' && url.pathname.startsWith('/v1/actions/')) {
+            const actionResponse = await sendHome?.handle(url, init) ?? await descriptorHome?.handle(url, init);
+            if (actionResponse) return actionResponse;
+        }
         if (method === 'POST' || method === 'PATCH') {
             const body: unknown = JSON.parse(String(init?.body ?? '{}'));
             if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Malformed HTTP write fixture');
@@ -380,6 +428,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
                     let artifactId: string;
                     try {
                         const controller = managedWakeMachine.controller;
+                        if (!controller) throw new Error('The native managed-inspection fixture requires its installed controller.');
                         const authorization = { v: 1 as const, token: 'native-inspect-authorization', binding: {
                             accountId: 'account-a', authentication: readOriginalAccountActionAuthentication(account.credentials.token),
                             serverIdentityId: managedWakeMachine.homeId, machineId: controller.machineId,
@@ -408,6 +457,12 @@ const runtime = installSessionPaneRuntimeTestHarness({
             if (url.pathname === '/v2/sessions/s1/pending/wake-message/withdraw') return Response.json({ ok: true, outcome: 'removed' });
             if (url.pathname === '/v2/sessions/s1/pending' && method === 'POST') return enqueueResponse(write);
             if (url.pathname.startsWith('/v2/sessions/s1/pending/') && method === 'PATCH') {
+                // The controller is outside this UI process. Its new Ask uses
+                // the real Artifact writer and replay owner below; native
+                // policy admission is exercised in managedMachineActionAdapter.test.ts.
+                if (managedRecoveryCreatesAsk && write.body.resumeWhenAvailable === true) {
+                    await createManagedStartAsk('fresh-wake-request');
+                }
                 // The route acknowledges the stored action it accepted, as the canonical result schema requires.
                 return Response.json({ ok: true, didUpdate: true, requestedAction: write.body.requestedAction });
             }
@@ -415,14 +470,15 @@ const runtime = installSessionPaneRuntimeTestHarness({
         return null;
     },
 });
-const { SessionView } = await import('./SessionView');
-const { SessionDraftHydrationBoundary } = await import('@/components/sessions/drafts/SessionDraftHydrationBoundary');
+const { SessionView } = await import('@/components/sessions/shell/SessionView');
+const { SessionChatFooter } = await import('@/components/sessions/transcript/ChatFooter');
+const { useSessionDestinationAccountBinding } = await import('@/components/sessions/viewer/SessionViewerDestinationScope');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { emitSessionResumeRequest } = await import('@/components/sessions/model/sessionResumeRequests');
 const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjection');
 const { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { patchAgentInputLocalUiState, readAgentInputLocalUiState, clearAgentInputLocalUiState } = await import('@/sync/domains/input/draftValues/agentInputLocalUiStateStore');
-const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { getSessionDraftSnapshot, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { loadPendingOutboxForSession, removePendingOutboxMessage } = await import('@/sync/domains/state/pendingOutboxPersistence');
 
 function scope() { return { serverId: runtime.serverId, accountId: 'account-a' }; }
@@ -439,6 +495,23 @@ function setMachineOnline(online: boolean) {
 }
 function pendingWrites() { return httpWrites.filter(write => write.url.pathname === '/v2/sessions/s1/pending' && write.method === 'POST'); }
 function actionWrites() { return httpWrites.filter(write => write.url.pathname.startsWith('/v2/sessions/s1/pending/') && write.method === 'PATCH'); }
+
+async function createManagedStartAsk(requestId: string): Promise<string> {
+    if (!managedWakeMachine?.controller) throw new Error('Missing managed wake controller fixture');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const actionId = 'machines.managed.power.set';
+    const request = StoredApprovalRequestSchema.parse({ v: 2, status: 'open', createdAtMs: Date.now(), updatedAtMs: Date.now(),
+        createdBy: { surface: 'system' }, requestedSurface: 'cli', approval: { flow: 'blocking', result: 'required' }, actionId,
+        actionArgs: { homeId: managedWakeMachine.homeId, managedId: managedWakeMachine.id, intent: 'start', when: 'now', expectedRevision: 1 },
+        summary: 'Start Build box', executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+            serverId: runtime.serverId, serverIdentityId: managedWakeMachine.homeId, accountId: 'account-a',
+            machineId: managedWakeMachine.controller.machineId, target: { kind: 'machine', machineId: managedWakeMachine.controller.machineId },
+            actionId, requestId },
+    });
+    const account = await captureLazyActionAccountContext(runtime.serverId);
+    try { return await account.createArtifact(buildApprovalRequestArtifactHeaderV1(request), JSON.stringify(request)); }
+    finally { account.dispose(); }
+}
 function resumeCalls() { return rpcCalls.filter(call => call.method === RPC_METHODS.SPAWN_HAPPY_SESSION || call.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE); }
 function acceptedEnqueue(write: HttpWrite, didWrite = true) {
     return Response.json({ didWrite, requestedAction: write.body.requestedAction, pending: { localId: write.body.localId } });
@@ -484,8 +557,8 @@ async function setComposerAttachmentProjection(entriesById: Readonly<Record<stri
     projection = PluginProjectionV2Schema.parse({ v: 2, generation, familiesById: {
         composerAttachments: { family: 'composerAttachments', entriesById },
     } });
-    publishMachineContributionRegistryProjectionInvalidation({ machineId: 'm-target', serverId: runtime.serverId });
-    await loadDaemonMergedProjectionCacheEntry({ machineId: 'm-target', serverId: runtime.serverId });
+    publishMachineContributionRegistryProjectionInvalidation({ machineId: 'm-target', serverId: runtime.serverId }, 'authority');
+    await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: 'm-target', serverId: runtime.serverId });
     await flushHookEffects();
 }
 function durablePendingRow(localId: string, action: 'send_now' | 'enqueue' = 'send_now'): PendingMessage {
@@ -503,13 +576,19 @@ async function publishDurablePendingState(row: PendingMessage, authorization: Se
 }
 
 describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
-    function sessionViewFrame(props: { routeServerId?: string; presentation?: SessionViewPresentation; presentationKey?: string } = {}) {
+    function sessionViewFrame(props: Readonly<{
+        routeServerId?: string;
+        presentation?: SessionViewPresentation;
+        presentationKey?: string;
+        children?: React.ReactNode;
+    }> = {}) {
         return (
             <DestinationInstanceHost tabId="queue-session" ref={{ kind: 'session', params: {
                 id: 's1', ...(props.routeServerId ? { serverId: props.routeServerId } : {}),
             } }} pathname="/session/s1" focused visible navigation={{
                 push: routerPushSpy, pushRetainingCurrent: routerPushSpy, replace: vi.fn(), back: vi.fn(),
             }}>
+                {props.children}
                 <SessionView key={props.presentationKey} id="s1" routeServerId={props.routeServerId} presentation={props.presentation} />
             </DestinationInstanceHost>
         );
@@ -545,12 +624,49 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await vi.waitFor(() => expect(findAgentInput(screen).props.isSending).toBe(false));
         await flushHookEffects();
     }
-    beforeEach(async () => {
+    async function expectHomeSend(expected: Partial<ComposerSendInput>) {
+        await vi.waitFor(() => expect(homeSends.at(-1)).toMatchObject({
+            machineId: 'm-target',
+            input: { sessionId: 's1', ...expected },
+        }));
+        return homeSends.at(-1)!.localId;
+    }
 
+    beforeEach(async () => {
+        // The mounted composer is iOS. Use native MMKV for its attachment receipt keys.
+        await installLegacyNativeMmkvBoundaryForTest();
+        const home = {
+            serverUrl: homeOrigin, serverIdentityId: runtime.serverIdentityId, accountId: 'account-a',
+            machineId: 'm-target', installationId: 'owner-installation', tokenEpoch: 0,
+        };
+        [sendHome, descriptorHome] = await Promise.all([
+            createExternalActionAccountHttpBoundary({
+                ...home, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                failure: result => result === offlineHomeSendRefusal ? offlineHomeSendRefusal : null,
+                execute: async (authoredInput, { target, requestId }) => {
+                    const input = SessionSendMessageInputSchema.parse(authoredInput);
+                    if (!('message' in input) || !requestId) throw new Error('Expected a composer Send request');
+                    // Home assigns a message identity when the authored input omits one.
+                    const localId = input.localId ?? requestId;
+                    homeSends.push({ input, localId, machineId: target.machineId });
+                    const result = await homeSendResult(localId);
+                    return result === offlineHomeSendRefusal ? result : SessionMessageSendResultV1Schema.parse(result);
+                },
+            }),
+            createExternalActionAccountHttpBoundary({
+                ...home, actionId: 'action.spec.get',
+                execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
+                    surface: 'ui', includeOutputSchema: false,
+                }) }),
+            }),
+        ]);
+        homeSends.length = 0;
+        homeSendResult = localId => ({ status: 'accepted', localId });
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();
         (globalThis as { __DEV__?: boolean }).__DEV__ = false;
         httpWrites.length = 0;
+        pendingReads.length = 0;
         rpcCalls.length = 0;
         sessionOpenDisabled = false;
         sessionOpenAskFirst = false;
@@ -560,6 +676,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         heldResetQuotaRead = null;
         managedInspectAskFirst = false;
         managedWakeMachine = null;
+        managedRecoveryCreatesAsk = false;
         pendingReadOverride = null;
         inventoryReadOverride = null;
         managedReadGate = null;
@@ -568,6 +685,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         clearDaemonMergedProjectionCacheForTests();
         enqueueResponse = async write => acceptedEnqueue(write);
         resumeResponse = async () => ({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'Daemon RPC is not available' });
+        guestResumeHttp = null;
         storage.setState({ settings: { ...storage.getState().settings,
             actionsSettingsV1: { v: 1, actions: {} },
             experiments: true, featureToggles: {}, sessionMessageSendMode: 'server_pending',
@@ -587,6 +705,9 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         modalMockState.current?.spies.confirm.mockResolvedValue(true);
     });
     afterEach(async () => {
+        sendHome = undefined;
+        descriptorHome = undefined;
+        guestResumeHttp = null;
         sessionOpenDisabled = false;
         sessionOpenAskFirst = false;
         resetStartAskFirst = false;
@@ -595,6 +716,56 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         clearSessionDraftValuesForSession(scope(), 's1', { reason: 'composerClear' });
         clearAgentInputLocalUiState(scope(), draftOwner);
         (globalThis as { __DEV__?: boolean }).__DEV__ = previousDev;
+    });
+
+    it('opens a new Session draft instead of retrying a non-retryable continuation refusal', async () => {
+        updateSession({ activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 301,
+            code: 'codex_continuation_unreachable',
+            failureCause: { phase: 'thread_open', failureReason: 'unclassified_provider_error', retryable: false },
+        } });
+        storage.getState().applyPendingSnapshot('s1', { messages: [{ ...durablePendingRow('refused'),
+            pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+        }], discarded: [] });
+        const screen = await renderSessionView();
+        try {
+            expect(queueLine(screen)?.text).toBe('workflows.problem.conversationUnavailable');
+            await pressQueueLineAction(screen, 'sessionInfo.newSessionSameSetup');
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
+                pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }),
+            })));
+            const route = routerPushSpy.mock.calls.at(-1)?.[0] as { params: { draftId: string } };
+            const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            expect(readNewSessionDraftFromRepository({ scope: scope(), draftId: route.params.draftId }))
+                .toMatchObject({ selectedMachineId: 'm-target', input: '' });
+            expect(resumeCalls()).toHaveLength(0);
+            expect(pendingWrites()).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps the owner app composer unavailable when owner facts prove context cannot be restored', async () => {
+        updateSession({ metadata: { ...currentSession().metadata!, codexSessionId: '', forkV1: {
+            v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 7,
+            createdAtMs: 1000, strategy: 'replay', agentHint: { agentId: 'codex' },
+        } } });
+        const screen = await renderSessionView();
+        try {
+            expect(readSessionOwnerMetadataView(currentSession())).not.toBeNull();
+            expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(0);
+            const noticeSeat = screen.findByTestId('session-notice-seat');
+            const [notices] = React.Children.toArray(noticeSeat?.props.children);
+            const noticeChildren = React.isValidElement<{ children: React.ReactNode }>(notices)
+                ? notices.props.children : null;
+            expect(React.Children.toArray(noticeChildren)).toContainEqual(expect.objectContaining({
+                type: SessionChatFooter,
+                props: expect.objectContaining({ bottomNotice: {
+                    title: 'session.inactiveNotResumableNoticeTitle',
+                    body: expect.stringContaining('session.inactiveNotResumableNoticeBody'),
+                } }),
+            }));
+            expect(resumeCalls()).toHaveLength(0);
+            expect(screen.findByTestId('session-start-failure-retry')).toBeNull();
+        } finally { await screen.unmount(); }
     });
 
     it.each(['managed_power_required', null, 'initial-pending-failure'] as const)(
@@ -606,7 +777,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             resource: { contributionRef: { pluginId: 'custom.native', localId: 'vm' }, schemaVersion: 1, value: {} },
             controller, enrolledMachineId: 'm-target', creationState: 'active', allocation: 'bound',
             desired: 'stop', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
-            observation: { observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained', daemon: 'disconnected' },
+            observation: { observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained' },
         });
         const inventory = deferred<void>();
         const observation = deferred<void>();
@@ -652,14 +823,17 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 expect(storage.getState().sessionPending.s1?.isLoaded ?? false).toBe(false);
                 pendingReadOverride = pendingResponse;
                 await act(async () => { await getSyncSingleton().fetchPendingMessages('s1'); });
-                await vi.waitFor(() => expect(badge()?.testID).toBe('session.managedWake.agentStartFailed.badge'));
+                await vi.waitFor(() => expect(queueLine(screen)?.action?.label).toBe('session.pendingActivation.actions.process_when_online'));
                 const retained = storage.getState().sessionPending.s1!.messages;
                 pendingReadOverride = () => { throw new Error('Pending refresh unavailable'); };
                 await act(async () => {
                     await expect(getSyncSingleton().fetchPendingMessages('s1')).rejects.toThrow('Pending refresh unavailable');
                 });
                 expect(storage.getState().sessionPending.s1!.messages).toBe(retained);
-                expect(badge()?.testID).toBe('session.managedWake.agentStartFailed.badge');
+                // A failed transport read can make Machine reachability
+                // unknown; keep the retained queued state without promising
+                // a currently admissible power action.
+                expect(queueLine(screen)?.text).toMatch(/^session\.pendingActivation\.queued(?:_offline)?\.title$/);
                 expect(pendingWrites()).toHaveLength(0);
                 expect(actionWrites()).toHaveLength(0);
                 expect(resumeCalls()).toHaveLength(0);
@@ -686,7 +860,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 expect(storage.getState().machineListStatusByServerId[runtime.serverId]).not.toBe('idle');
                 expect(badge()?.testID).toBe('session.managedWake.loading.badge');
                 await act(async () => { inventory.resolve(); await inventoryRead; });
-                await vi.waitFor(() => expect(badge()?.testID).toBe('session.managedWake.agentStartFailed.badge'));
+                await vi.waitFor(() => expect(queueLine(screen)?.action?.label).toBe('session.pendingActivation.actions.process_when_online'));
             }
             expect(pendingWrites()).toHaveLength(0);
             expect(actionWrites()).toHaveLength(0);
@@ -706,13 +880,12 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             resource: { contributionRef: { pluginId: 'custom.native', localId: 'vm' }, schemaVersion: 1, value: {} },
             controller, enrolledMachineId: 'm-target', creationState: 'active', allocation: 'bound',
             desired: 'start', desiredWhen: 'now', intentRevision: 1,
-            retention: { kind: 'unused', afterMs: 3600000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+            retention: { kind: 'unused', afterMs: 3600000, effect: 'stop' }, wakeOnAcceptedMessage: kind !== 'waiting',
             ...(kind === 'unknown' ? {} : { observation: { observedAt: 10,
                 availability: kind === 'resourceAbsent' ? 'absent' as const : kind === 'unavailable' ? 'unavailable' as const : 'present' as const,
                 power: kind === 'resourceAbsent' || kind === 'unavailable' ? 'unknown' as const
                     : kind === 'waiting' || kind === 'starting' ? 'stopped' as const : 'running' as const,
-                storage: kind === 'storageLost' ? 'lost' as const : 'retained' as const,
-                daemon: kind === 'resuming' || kind === 'agentStartFailed' ? 'connected' as const : 'disconnected' as const } }),
+                storage: kind === 'storageLost' ? 'lost' as const : 'retained' as const } }),
             ...(kind === 'starting' ? { submittedNativeEffect: { intent: 'start', intentRevision: 1, requestId: 'start-a', controller } } : {}) });
         setMachineOnline(kind === 'resuming' || kind === 'agentStartFailed');
         storage.getState().applyMachines([createMachineFixture({ id: 'controller', active: false, activeAt: 0,
@@ -758,7 +931,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                     nativeRequest: httpWrites.find(write => write.url.pathname === '/v1/actions/machines.managed.inspect')?.body })
                     .toMatchObject({ failures: [], nativeRequest: { v: 1, target: { kind: 'machine', machineId: 'controller' },
                         input: { homeId: runtime.serverIdentityId, managedId: 'managed-guest' } } }));
-                expect(findAgentInput(screen).props.value).toBe('Another unsent draft');
+                expect(readComposerText(findAgentInput(screen))).toBe('Another unsent draft');
                 expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId: 'wake-message', pendingDeliveryStatus: 'server_queued' }]);
                 expect(pendingWrites()).toHaveLength(0);
                 expect(actionWrites()).toHaveLength(0);
@@ -787,7 +960,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 });
                 expect(httpWrites.filter(write => write.url.pathname === '/v1/actions/machines.managed.inspect')).toHaveLength(2);
                 expect(modalMockState.current?.spies.alert.mock.calls).toEqual([]);
-                expect(findAgentInput(screen).props.value).toBe('Another unsent draft');
+                expect(readComposerText(findAgentInput(screen))).toBe('Another unsent draft');
                 expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId: 'wake-message', pendingDeliveryStatus: 'server_queued' }]);
             }
             if (kind === 'agentStartFailed') {
@@ -803,7 +976,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             }
             if (kind === 'storageLost') {
                 await act(async () => { content.props.onWithdraw?.(); });
-                await vi.waitFor(() => expect(findAgentInput(screen).props.value).toBe('Original typed wake request'));
+                await vi.waitFor(() => expect(readComposerText(findAgentInput(screen))).toBe('Original typed wake request'));
                 expect(storage.getState().sessionPending.s1.messages).toEqual([]);
                 expect(httpWrites.find(write => write.url.pathname === '/v2/sessions/s1/pending/wake-message/withdraw')?.body).toEqual({});
                 expect(pendingWrites()).toHaveLength(0);
@@ -828,30 +1001,24 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await screen.unmount();
     });
 
-    it('holds reset-start composer input behind Action approval without enqueueing, resuming, or clearing its draft', async () => {
+    it('lets a present person submit reset-start under the saved Ask policy', async () => {
         resetStartAskFirst = true;
         await enableResetStartProtocol();
         storage.setState({ settings: { ...storage.getState().settings,
             actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.pending.resetStart.set': { approvalRequiredSurfaces: ['ui'] } } }),
         } });
         const screen = await renderSessionView();
-        await changeText(screen, 'Wait for capacity');
-        const reset = configureResetQuota();
         try {
-            await send(screen, { resetStart: reset });
-            await vi.waitFor(() => expect(approvalArtifacts.list().length + pendingWrites().length).toBeGreaterThan(0));
-            expect(pendingWrites()).toHaveLength(0);
-            expect(resumeCalls()).toHaveLength(0);
-            expect(approvalArtifacts.list()).toHaveLength(1);
-            const body = approvalArtifacts.readPlainBody(approvalArtifacts.list()[0]!.id);
-            if (body === null) throw new Error('Missing durable reset approval');
-            expect(StoredApprovalRequestSchema.parse(JSON.parse(body))).toMatchObject({
-                status: 'open', actionId: 'session.pending.resetStart.set',
-                actionArgs: { sessionId: 's1', reset, localId: expect.any(String),
-                    initialInput: { content: { t: 'plain', v: { content: { text: 'Wait for capacity' } } } } },
-            });
+            await changeText(screen, 'Wait for capacity');
+            await send(screen, { resetStart: configureResetQuota() });
+            await vi.waitFor(() => expect(pendingWrites()[0]?.body).toMatchObject({
+                requestedAction: { v: 1, kind: 'reset_start' },
+                content: { t: 'plain', v: { content: { text: 'Wait for capacity' } } },
+            }));
             await waitForSubmittedDraft(screen);
-            expect(findAgentInput(screen).props.value).toBe('Wait for capacity');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(resumeCalls()).toEqual([]);
+            expect(approvalArtifacts.list()).toEqual([]);
         } finally { await screen.unmount(); }
     });
 
@@ -876,7 +1043,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                         permissionMode: 'default', model: 'restricted-model', modelSelectionV1: { ref: allowedModel } } } },
             });
             await waitForSubmittedDraft(screen);
-            expect(findAgentInput(screen).props.value).toBe('');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(readSessionDraftValue(scope(), 's1', 'structuredInput.composerAttachments') ?? []).toEqual([]);
             expect(resumeCalls()).toHaveLength(0);
             expect(actionWrites()).toHaveLength(0);
@@ -902,7 +1069,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await vi.waitFor(() => expect(modalMockState.current?.spies.alert).toHaveBeenCalled());
             expect(modalMockState.current?.spies.alert).toHaveBeenCalledWith('common.error', 'usage.board.plans.resetStartStale');
             await waitForSubmittedDraft(screen);
-            expect(findAgentInput(screen).props.value).toBe('Keep this stale draft');
+            expect(readComposerText(findAgentInput(screen))).toBe('Keep this stale draft');
             expect(pendingWrites()).toHaveLength(0);
             expect(actionWrites()).toHaveLength(0);
             expect(resumeCalls()).toHaveLength(0);
@@ -936,26 +1103,19 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { release.resolve(); await screen.unmount(); }
     });
 
-    it('submits an attachment-only contentless composer draft through the structured-input envelope', async () => {
+    it('submits an attachment-only composer draft to Home as structured input', async () => {
         await setComposerAttachmentProjection({ [issueAttachmentCatalogEntry.id]: issueAttachmentCatalogEntry });
         writeSessionDraftValue(scope(), 's1', 'structuredInput.composerAttachments', composerAttachments);
         const screen = await renderSessionView();
         try {
             expect(findAgentInput(screen).props.hasSendableAttachments).toBe(true);
             await send(screen);
-            await vi.waitFor(() => {
-                expect(modalMockState.current?.spies.alert.mock.calls).toEqual([]);
-                expect(pendingWrites()).toHaveLength(1);
-            });
+            await expectHomeSend({ structuredInput: { v: 1, composerAttachments } });
             await waitForSubmittedDraft(screen);
-            expect(pendingWrites()[0]?.body).toMatchObject({
-                content: { t: 'plain', v: { meta: { happierStructuredInputV1: { v: 1, composerAttachments } } } },
-            });
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
             expect(readSessionDraftValue(scope(), 's1', 'structuredInput.composerAttachments') ?? []).toEqual([]);
             expect(findAgentInput(screen).props.hasSendableAttachments).toBe(false);
-        } finally {
-
-             await screen.unmount(); }
+        } finally { await screen.unmount(); }
     });
 
     it('keeps an uninstalled or incompatible persisted attachment visible, refuses its text send, and retains the draft until the exact current generation returns', async () => {
@@ -973,7 +1133,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect(pendingWrites()).toHaveLength(0);
         expect(httpWrites.filter(write => write.url.pathname.includes('/messages'))).toHaveLength(0);
         expect(modalMockState.current?.spies.alert).toHaveBeenCalledWith('common.error', 'common.unavailable');
-        expect(findAgentInput(screen).props.value).toBe('Keep this unavailable Session draft');
+        expect(readComposerText(findAgentInput(screen))).toBe('Keep this unavailable Session draft');
         expect(readSessionDraftValue(scope(), 's1', 'structuredInput.composerAttachments')).toEqual(composerAttachments);
         const reinstalled = { ...issueAttachmentCatalogEntry, occurrenceId: 'issues-generation-2' };
         await act(async () => { await setComposerAttachmentProjection({ [reinstalled.id]: reinstalled }, 3); });
@@ -992,7 +1152,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await waitForSubmittedDraft(screen);
         expect(pendingWrites()).toHaveLength(0);
         expect(modalMockState.current?.spies.alert).toHaveBeenCalledWith('common.error', 'common.unavailable');
-        expect(findAgentInput(screen).props.value).toBe('Keep this invalid Session draft');
+        expect(readComposerText(findAgentInput(screen))).toBe('Keep this invalid Session draft');
         expect(readSessionDraftValue(scope(), 's1', 'structuredInput.composerAttachments')).toEqual(composerAttachments);
         await screen.unmount();
     });
@@ -1001,18 +1161,16 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         const screen = await renderSessionView();
         await changeText(screen, 'hello');
         await send(screen);
-        await vi.waitFor(() => expect(resumeCalls()).toHaveLength(1));
+        const localId = await expectHomeSend({ message: 'hello' });
         await waitForSubmittedDraft(screen);
-        expect(pendingWrites()).toHaveLength(1);
-        expect(pendingWrites()[0]?.body).toMatchObject({ content: { t: 'plain', v: { content: { text: 'hello' } } } });
-        expect(resumeCalls()[0]).toMatchObject({ targetId: 'm-target', payload: { directory: '/tmp/target', initialTranscriptAfterSeq: 0 } });
+        expect(readComposerText(findAgentInput(screen))).toBe('');
         expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
-        await publishDurablePendingState(durablePendingRow('pending-1', 'enqueue'), {
-            requestId: 'pending-1', requestedAt: 200, status: 'failed', failureCode: 'runtime_start_failed',
+        await publishDurablePendingState(durablePendingRow(localId, 'enqueue'), {
+            requestId: localId, requestedAt: 200, status: 'failed', failureCode: 'runtime_start_failed',
         });
         expect(storage.getState().profileScope).toEqual(scope());
         expect(currentSession().pendingActivationAuthorization).toMatchObject({
-            requestId: 'pending-1', status: 'failed', failureCode: 'runtime_start_failed',
+            requestId: localId, status: 'failed', failureCode: 'runtime_start_failed',
         });
         expect(currentSession().pendingActivationAuthorization!.requestedAt).toBeGreaterThan(currentSession().activeAt);
         expect(queueLine(screen)).toMatchObject({
@@ -1022,77 +1180,36 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect(screen.findAllByTestId('session-pendingActivation')).toHaveLength(0);
         resumeResponse = async () => ({ type: 'success', sessionId: 's1' });
         await pressQueueLineAction(screen, 'session.pendingActivation.actions.retry');
-        await vi.waitFor(() => expect(resumeCalls()).toHaveLength(2));
+        await vi.waitFor(() => expect(resumeCalls().at(-1)).toMatchObject({
+            targetId: 'm-target', payload: { sessionId: 's1' },
+        }));
         expect(actionWrites()).toHaveLength(0);
         expect(findAgentInput(screen).props.connectionStatus?.text).toBe('session.resuming');
         expect(screen.findAllByTestId('session-pendingActivation')).toHaveLength(0);
         await screen.unmount();
     });
 
-    it('renders the canonical resuming lifecycle through pending-queue wake acceptance', async () => {
-        updateSession({ metadata: { ...currentSession().metadata!, version: '0.1.0' }, presence: 'online', activeAt: Date.now() });
-        const wake = deferred<ResumeSessionResult>();
-        resumeResponse = async () => wake.promise;
-        let acceptedPendingLocalId: unknown;
-        enqueueResponse = async write => {
-            acceptedPendingLocalId = write.body.localId;
-            return acceptedEnqueue(write);
-        };
+    it('shows Home activation waiting until the runtime attaches', async () => {
         const screen = await renderSessionView();
         try {
-            expect(findAgentInput(screen).props.connectionStatus?.text).not.toBe('session.resuming');
             await changeText(screen, 'hello');
             await send(screen);
-            await vi.waitFor(() => expect(resumeCalls()).toHaveLength(1));
-            const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
-            const { isMachineOnline } = await import('@/utils/sessions/machineUtils');
-            expect(getActiveServerAccountScope()).toEqual(scope());
-            expect(storage.getState().profileScope).toEqual(scope());
-            expect(storage.getState().settingsScope).toEqual(scope());
-            expect(storage.getState().machines['m-target']?.storageMode).toBe('plain');
-            expect(isMachineOnline(storage.getState().machines['m-target']!)).toBe(true);
-            expect(pendingWrites()).toHaveLength(1);
-            expect(acceptedPendingLocalId).toEqual(expect.any(String));
-            expect(pendingWrites()[0]?.body.localId).toBe(acceptedPendingLocalId);
-            expect(pendingWrites()[0]?.authorization).toMatch(/^Bearer /);
-            expect(resumeCalls()[0]?.token).toEqual(expect.any(String));
-            expect(storage.getState().sessionPending.s1?.messages).toEqual(expect.arrayContaining([
-                expect.objectContaining({ localId: acceptedPendingLocalId, deliveryStatus: 'accepted', text: 'hello' }),
-            ]));
-            expect(await loadPendingOutboxForSession('s1', scope())).toEqual([]);
-            expect(findAgentInput(screen).props.value).toBe('');
-            expect(findAgentInput(screen).props.isSending).toBe(false);
-            const resumingAt = currentSession().resumingAt;
-            expect(resumingAt).toEqual(expect.any(Number));
-            expect(currentSession().active).toBe(false);
-            // Canonical awareness animates only a live runtime, not an inactive attach gap.
-            expect(findAgentInput(screen).props.connectionStatus).toMatchObject({ text: 'session.resuming', isPulsing: false });
-            expect(screen.findAllByTestId('session-pendingActivation')).toHaveLength(0);
-            await act(async () => { wake.resolve({ type: 'success', sessionId: 's1' }); });
-            await flushHookEffects();
-            // A daemon RPC acknowledgement is not authoritative provider attachment.
-            expect(currentSession().active).toBe(false);
-            expect(currentSession().resumingAt).toBe(resumingAt);
-            expect(findAgentInput(screen).props.connectionStatus).toMatchObject({ text: 'session.resuming', isPulsing: false });
-        } finally {
-            await act(async () => { wake.resolve({ type: 'success', sessionId: 's1' }); });
+            const localId = await expectHomeSend({ message: 'hello' });
             await waitForSubmittedDraft(screen);
-            await screen.unmount();
-        }
-    });
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(pendingWrites()).toEqual([]);
+            expect(resumeCalls()).toEqual([]);
 
-    it('wakes a server-pending inactive session through the cached owning server when the route server id is absent', async () => {
-        updateSession({ metadata: { ...currentSession().metadata!, version: '0.1.0' } });
-        const screen = await renderSessionView();
-        await changeText(screen, 'hello');
-        await send(screen);
-        await vi.waitFor(() => expect(resumeCalls()).toHaveLength(1));
-        expect(pendingWrites()).toHaveLength(1);
-        expect(pendingWrites()[0]?.url.origin).toBe('https://session-pane.test');
-        expect(resumeCalls()[0]).toMatchObject({ targetId: 'm-target', payload: { directory: '/tmp/target' } });
-        expect(typeof resumeCalls()[0]?.token).toBe('string');
-        expect(currentSession().serverId).toBe(runtime.serverId);
-        await screen.unmount();
+            await publishDurablePendingState(durablePendingRow(localId, 'enqueue'), {
+                requestId: localId, requestedAt: Date.now(), status: 'waiting',
+            });
+            expect(currentSession().active).toBe(false);
+            expect(queueLine(screen)?.text).toBe('session.pendingActivation.waiting.title');
+            await act(async () => {
+                updateSession({ active: true, activeAt: Date.now(), presence: 'online' });
+            });
+            expect(queueLine(screen)?.text).not.toBe('session.pendingActivation.waiting.title');
+        } finally { await screen.unmount(); }
     });
 
     it('does not project a focused runtime ensure onto a same-id Session from another Home', async () => {
@@ -1153,32 +1270,193 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
     });
 
-    it('wakes the same stopped Session for an ordinary next message with online-only resume', async () => {
-        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
-        setMachineOnline(true);
-        const ownerMetadataView = { ...readSessionOwnerMetadataView(currentSession())!, lifecycleState: 'stopped' as const };
-        const { projectSessionSharedMetadataV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
-        const { parseDecryptedSessionMetadata } = await import('@/sync/engine/sessions/parsePlainSessionPayload');
-        const metadata = parseDecryptedSessionMetadata(projectSessionSharedMetadataV1({ metadata: ownerMetadataView }), 1);
-        if (!metadata) throw new Error('Invalid stopped Session shared metadata fixture');
-        updateSession({ metadataLayoutVersion: 1, metadata, ownerMetadataView, active: false, presence: 0 });
-        const resumed = deferred<RpcCall>();
-        resumeResponse = async call => {
-            resumed.resolve(call);
-            return { type: 'success', sessionId: 's1' };
-        };
-        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+    it('sends the next message for the same stopped Session to its cached Home', async () => {
+        await stoppedSession();
+        const screen = await renderSessionView();
         try {
             await changeText(screen, 'Reply with the word awake.');
             await send(screen);
+            await expectHomeSend({ message: 'Reply with the word awake.' });
             await waitForSubmittedDraft(screen);
-            expect({ pending: pendingWrites().length, alerts: modalMockState.current?.spies.alert.mock.calls })
-                .toMatchObject({ pending: 1, alerts: [] });
-            const call = await resumed.promise;
+            expect(currentSession().serverId).toBe(runtime.serverId);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+            expect(pendingWrites()).toEqual([]);
+            expect(resumeCalls()).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { state: 'starting' as const },
+        { state: 'failed' as const, message: 'The selected account is used up.', draftId: 'launch-draft' },
+    ])('leaves a launch-owned $state first message to state its outcome without Online or Resume', async pendingLaunch => {
+        setMachineOnline(true);
+        updateSession({ active: false, presence: 0, ...(pendingLaunch.state === 'failed' ? { archivedAt: 1 } : {}) });
+        storage.getState().upsertPendingMessage('s1', {
+            id: 'launch-first-turn', localId: 'launch-first-turn', createdAt: 1, updatedAt: 1,
+            source: 'local_outbound', pendingLaunch, text: 'Start here', rawRecord: {},
+        });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            // The first message states the launch outcome; ordinary Online/Resume would contradict it.
+            await vi.waitFor(() => expect(findAgentInput(screen)).toBeTruthy());
+            expect(queueLine(screen)).toBeUndefined();
+            expect(resumeCalls()).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it('explains a person-held ordinary message on the existing status line with Resume', async () => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
+        setMachineOnline(true);
+        const { writeSessionExplicitStopV1ToMetadata } = await import('@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1');
+        const { SessionGuardStateV1Schema } = await import('@happier-dev/protocol/machines/guard/sessionGuardStateV1');
+        const ownerMetadataView = writeSessionExplicitStopV1ToMetadata({ ...readSessionOwnerMetadataView(currentSession())!,
+            sessionGuardStateV1: SessionGuardStateV1Schema.parse({ v: 1, kind: 'stopped', at: 5, rule: 'idle_sessions', freedBytes: 1 }) },
+            { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 100 });
+        updateSession({ metadataLayoutVersion: 1, ownerMetadataView, active: false, presence: 0 });
+        homeSendResult = localId => ({ status: 'held', localId, code: 'session_input_target_unavailable',
+            failureCause: projectActionFailureCauseV1({ code: 'held_by_person' }, 'session.message.send', { allowUnknownErrorCode: true }) });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'Keep this until I resume.');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            const localId = await expectHomeSend({ message: 'Keep this until I resume.' });
+            await publishDurablePendingState(durablePendingRow(localId, 'enqueue'));
+            expect(resumeCalls()).toEqual([]);
+            expect(pendingWrites()).toEqual([]);
+            expect(queueLine(screen)).toMatchObject({ text: 'session.pendingActivation.held.machineBackTitle',
+                detail: 'session.pendingActivation.held.body', action: { label: 'session.pendingActivation.actions.resume' } });
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId, pendingDeliveryStatus: 'server_queued' }]);
+            expect(readSessionOwnerMetadataView(currentSession())?.sessionExplicitStopV1).toEqual(ownerMetadataView.sessionExplicitStopV1);
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
+    async function stoppedSession() {
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
+        setMachineOnline(true);
+        const { writeSessionExplicitStopV1ToMetadata } = await import('@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1');
+        const ownerMetadataView = writeSessionExplicitStopV1ToMetadata({ ...readSessionOwnerMetadataView(currentSession())! },
+            { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 100 });
+        updateSession({ metadataLayoutVersion: 1, ownerMetadataView, active: false, presence: 0 });
+    }
+
+    it.each(['admission', 'issued'] as const)(
+        'keeps a guest Resume in flight when its mounted Session becomes active (%s)', async stage => {
+        await stoppedSession();
+        await sodium.ready;
+        const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema }
+            = await import('@happier-dev/protocol/actions/externalActionApi');
+        const key = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(23));
+        const machine = createMachineFixture({ id: 'm-target', storageMode: 'plain', active: true, activeAt: Date.now(),
+            installationId: 'guest-resume-installation', installationPublicKey: sodium.to_base64(key.publicKey, sodium.base64_variants.ORIGINAL),
+            access: { custodian: { accountId: 'custodian', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+        storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
+        const reached = deferred<void>();
+        const response = deferred<void>();
+        let requestSignal: AbortSignal | null | undefined;
+        let issued = 0;
+        guestResumeHttp = { machine: createPlainMachineRowFixture({ id: machine.id, accountId: 'custodian', machine }),
+            request: async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/actions/session.open/execution-authorization') {
+                    const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                    if (stage === 'admission') {
+                        requestSignal = init?.signal;
+                        reached.resolve();
+                        await response.promise;
+                    }
+                    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-resume-proof', binding: {
+                        serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 },
+                        machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'custodian',
+                        accountEncryptionMode: 'plain', admittedMachineRole: 'use', actionId: 'session.open',
+                        requestId: envelope.requestId, target: envelope.target,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    } }));
+                }
+                if (path !== '/v1/actions/session.open') return null;
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                expect(request.envelope).toMatchObject({ input: { sessionId: 's1', intent: 'resume' } });
+                expect(request.executionAuthorization?.requesterAccountContext).toBeDefined();
+                issued += 1;
+                if (stage === 'issued') {
+                    requestSignal = init?.signal;
+                    reached.resolve();
+                    await response.promise;
+                }
+                return Response.json({ v: 1, actionId: 'session.open', requestId: request.envelope.requestId,
+                    execution: { ok: true, result: { status: 'opened', sessionId: 's1' } } });
+            } };
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        let press: Promise<unknown> | undefined;
+        try {
+            const initiatingComposer = findAgentInput(screen);
+            const action = queueLine(screen)?.action;
+            expect(action?.label).toBe('session.pendingActivation.actions.resume');
+            await act(async () => { press = Promise.resolve(action!.onPress()); });
+            await reached.promise;
+            expect(requestSignal).toBeDefined();
+            expect(requestSignal?.aborted).toBe(false);
+            await act(async () => { updateSession({ active: true, activeAt: Date.now(), presence: 'online' }); });
+            await flushHookEffects();
+            expect(currentSession().active).toBe(true);
+            expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(1);
+            expect(findAgentInput(screen)).toBe(initiatingComposer);
+            expect(requestSignal?.aborted).toBe(false);
+            await act(async () => { response.resolve(); await press; });
+            await flushHookEffects();
+            await vi.waitFor(() => expect(issued).toBe(1));
+            expect(resumeCalls()).toHaveLength(0);
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        } finally {
+            response.resolve();
+            await press;
+            await screen.unmount();
+        }
+    });
+
+    it('resumes a stopped session for the held original through the composer Resume, carrying its exact id once', async () => {
+        await stoppedSession();
+        resumeResponse = async () => ({ type: 'success', sessionId: 's1' });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await publishDurablePendingState(durablePendingRow('held-input', 'enqueue'));
+            await act(async () => {
+                await expect(emitSessionResumeRequest('s1', runtime.serverId, undefined, { heldOriginalLocalId: 'held-input' })).resolves.toBe(true);
+            });
             expect(resumeCalls()).toHaveLength(1);
-            expect(pendingWrites()).toHaveLength(1);
-            expect(call.payload).toMatchObject({ sessionId: 's1', directory: '/tmp/target', resume: 'codex-session-1' });
-            expect(findAgentInput(screen).props.value).toBe('');
+            expect(resumeCalls()[0]?.payload).toMatchObject({ sessionId: 's1',
+                executionAuthorization: { provenance: 'user_request', requestId: 'held-input' } });
+            expect(pendingWrites()).toHaveLength(0);
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([undefined, 'server_pending'] as const)('queues busy input on an armed model without restarting the runner (intent %s)', async deliveryIntent => {
+        const now = Date.now();
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const selection = { agentTargetKey, providerConnectionId: null, modelId: 'next-model' };
+        updateSession({ active: true, activeAt: now, presence: 'online', thinking: true, thinkingAt: now,
+            latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+            metadata: { path: '/repo', host: 'host', ...currentSession().metadata, modelSelectionIntentV1: { v: 1, updatedAt: now, selection },
+                sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: now - 1,
+                    currentModelId: 'old-model', availableModels: [{ id: 'old-model', name: 'Old' }, { id: 'next-model', name: 'Next' }],
+                    activeSelectionV1: { v: 1, source: 'runtime_readback', selection: { ...selection, modelId: 'old-model' },
+                        runner: { pid: 42, processStartTimeMs: 10 } } } },
+        });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'Deliver after the busy turn');
+            expect(findAgentInput(screen).props.armedRouteContinuation).toMatchObject({ modelLabel: expect.any(String) });
+            await send(screen, deliveryIntent ? { deliveryIntent } : undefined);
+            await expectHomeSend({ message: 'Deliver after the busy turn', requestedAction: { v: 1, kind: 'enqueue' } });
+            expect(findAgentInput(screen).props.sendMenuModes).toContain('server_pending');
+            await waitForSubmittedDraft(screen);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(resumeCalls()).toHaveLength(0);
+            expect(rpcCalls.some(call => call.method === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION)).toBe(false);
         } finally { await screen.unmount(); }
     });
 
@@ -1200,10 +1478,9 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         try {
             await changeText(screen, 'chosen delivery');
             await send(screen, { deliveryIntent: mode });
-            await vi.waitFor(() => expect(pendingWrites()).toHaveLength(1));
-            expect(pendingWrites()[0]?.body).toMatchObject({ requestedAction: { v: 1, kind: action } });
+            await expectHomeSend({ message: 'chosen delivery', requestedAction: { v: 1, kind: action } });
             await waitForSubmittedDraft(screen);
-            expect(findAgentInput(screen).props.value).toBe('');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
         } finally { await screen.unmount(); }
     });
 
@@ -1232,114 +1509,187 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(actionWrites()[0]?.url.pathname).toContain('/pending/queue-head/');
             expect(actionWrites()[0]?.body).toMatchObject({ requestedAction: { v: 1, kind: action } });
             expect(pendingWrites()).toHaveLength(0);
-            expect(findAgentInput(screen).props.value).toBe('');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(storage.getState().sessionPending.s1.messages.map(message => message.localId)).toEqual(['queue-head', 'second-row']);
         } finally { await screen.unmount(); }
     });
 
-    it('persists a send_now Pending action when the send action is forced immediate', async () => {
-        storage.getState().applyMachines([createMachineFixture({ id: 'm-target', storageMode: 'plain',
-            active: true, activeAt: Date.now(), daemonStateVersion: 1,
-            daemonState: { daemonPendingSessionActivationSupported: true },
-        })], true, { sourceServerId: runtime.serverId });
-        updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1, metadata: { ...currentSession().metadata!, version: '0.1.0' } });
-        const handoff = deferred<Response>();
-        enqueueResponse = async () => handoff.promise;
+    it('keeps composer text and scroll until Home accepts a forced immediate send', async () => {
+        updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
+        const handoff = deferred<void>();
+        homeSendResult = async localId => {
+            await handoff.promise;
+            return { status: 'accepted', localId };
+        };
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
-        await changeText(screen, 'hello now');
-        patchAgentInputLocalUiState(scope(), draftOwner, { scrollY: 12, textLength: 9, fontScale: 1 });
-        await send(screen, { forceImmediate: true });
-        await vi.waitFor(() => expect(pendingWrites()).toHaveLength(1));
-        expect(findAgentInput(screen).props.value).toBe('hello now');
-        expect(readAgentInputLocalUiState(scope(), draftOwner)?.scrollY).toBe(12);
-        // The real durable outbox creates its local projection before HTTP handoff.
-        expect(await loadPendingOutboxForSession('s1', scope())).toEqual(expect.arrayContaining([expect.objectContaining({ localId: pendingWrites()[0]?.body.localId })]));
-        expect(pendingWrites()[0]?.body).toMatchObject({
-            requestedAction: { v: 1, kind: 'send_now' },
-            content: { t: 'plain', v: { meta: { happierDeliveryIntentV1: 'explicit_immediate' } } },
-        });
-        await act(async () => { handoff.resolve(acceptedEnqueue(pendingWrites()[0]!)); });
-        await waitForSubmittedDraft(screen);
-        expect(findAgentInput(screen).props.value).toBe('');
-        expect(readAgentInputLocalUiState(scope(), draftOwner)?.scrollY).toBeUndefined();
-        expect(resumeCalls()).toHaveLength(0);
-        expect(httpWrites.filter(write => write.url.pathname.includes('/messages'))).toHaveLength(0);
-        await screen.unmount();
+        try {
+            await changeText(screen, 'hello now');
+            patchAgentInputLocalUiState(scope(), draftOwner, { scrollY: 12, textLength: 9, fontScale: 1 });
+            await send(screen, { forceImmediate: true });
+            await expectHomeSend({ message: 'hello now', requestedAction: { v: 1, kind: 'send_now' },
+                messageMeta: { happierDeliveryIntentV1: 'explicit_immediate' } });
+            expect(readComposerText(findAgentInput(screen))).toBe('hello now');
+            expect(readAgentInputLocalUiState(scope(), draftOwner)?.scrollY).toBe(12);
+            await act(async () => { handoff.resolve(); });
+            await waitForSubmittedDraft(screen);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(readAgentInputLocalUiState(scope(), draftOwner)?.scrollY).toBeUndefined();
+            expect(pendingWrites()).toEqual([]);
+        } finally {
+            handoff.resolve();
+            await screen.unmount();
+        }
     });
 
-    it('does not alert from a Pending send that completes after its Session view unmounts', async () => {
+    it.each([false, true])('clears its accepted durable draft without alerting after its Session view unmounts (reset-start: %s)', async resetStart => {
+        if (resetStart) await enableResetStartProtocol();
         updateSession({ active: true, presence: 'online', agentStateVersion: 1 });
-        const handoff = deferred<Response>();
-        enqueueResponse = async () => handoff.promise;
+        const handoff = deferred<void>();
+        homeSendResult = async localId => {
+            await handoff.promise;
+            return { status: 'accepted', localId };
+        };
+        const resetAccepted = deferred<string>();
+        enqueueResponse = async write => {
+            await handoff.promise;
+            const localId = write.body.localId;
+            if (typeof localId !== 'string') throw new Error('Expected a durable Pending identity');
+            resetAccepted.resolve(localId);
+            return acceptedEnqueue(write);
+        };
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
-        await changeText(screen, 'Send before leaving this Session');
-        await send(screen);
-        await vi.waitFor(() => expect(pendingWrites()).toHaveLength(1));
-        await screen.unmount();
-
-        await act(async () => { handoff.resolve(acceptedEnqueue(pendingWrites()[0]!)); });
-        await flushHookEffects();
-
-        expect(modalMockState.current?.spies.alert.mock.calls).toEqual([]);
-        expect(pendingWrites()).toHaveLength(1);
-        expect(resumeCalls()).toHaveLength(0);
+        try {
+            await changeText(screen, 'Send before leaving this Session');
+            await send(screen, resetStart ? { resetStart: configureResetQuota() } : undefined);
+            if (resetStart) await vi.waitFor(() => expect(pendingWrites()[0]?.body).toMatchObject({
+                requestedAction: { kind: 'reset_start' },
+            }));
+            else await expectHomeSend({ message: 'Send before leaving this Session' });
+        } finally {
+            await screen.unmount();
+            await act(async () => { handoff.resolve(); });
+        }
+        if (resetStart) await expect(resetAccepted.promise).resolves.toEqual(expect.any(String));
+        await vi.waitFor(() => expect(getSessionDraftDocumentFieldValue(getSessionDraftSnapshot(scope(), draftOwner)?.document,
+            { kind: 'composer', field: 'text' }) ?? '').toBe(''));
+        expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        expect(resumeCalls()).toEqual([]);
     });
 
-    it('keeps admitting a Pending send when the same destination replaces its responsive Session shell', async () => {
-        const handoff = deferred<Response>();
-        enqueueResponse = async () => handoff.promise;
-        resumeResponse = async () => ({ type: 'success', sessionId: 's1' });
-        const screen = await renderSessionView({ routeServerId: runtime.serverId, presentationKey: 'classic' });
-        const lifetime = screen.root.findByType(SessionDraftHydrationBoundary).props.lifetime as ServerAccountScopeLifetime;
+    it('keeps admitting a Home Send when the same destination replaces its responsive Session shell', async () => {
+        const handoff = deferred<void>();
+        homeSendResult = async localId => {
+            await handoff.promise;
+            return { status: 'accepted', localId };
+        };
+        let observedLifetime: ServerAccountScopeLifetime | null | undefined;
+        function DestinationLifetimeProbe() {
+            observedLifetime = useSessionDestinationAccountBinding('s1', runtime.serverId);
+            return null;
+        }
+        const frame = { routeServerId: runtime.serverId, children: <DestinationLifetimeProbe /> };
+        const screen = await renderSessionView({ ...frame, presentationKey: 'classic' });
+        const lifetime = observedLifetime;
+        expect(lifetime?.isCurrent()).toBe(true);
         try {
             await changeText(screen, 'Continue through the phone layout');
             await send(screen);
-            await vi.waitFor(() => expect(pendingWrites()).toHaveLength(1));
-            // The classic/cockpit experience owner replaces the presentation,
-            // while DestinationInstanceHost keeps the same Session destination.
-            await screen.update(sessionViewFrame({ routeServerId: runtime.serverId, presentationKey: 'cockpit' }));
-            expect(lifetime.isCurrent()).toBe(true);
-            expect(screen.root.findByType(SessionDraftHydrationBoundary).props.lifetime).toBe(lifetime);
-
-            await act(async () => { handoff.resolve(acceptedEnqueue(pendingWrites()[0]!)); });
-            await vi.waitFor(() => expect(resumeCalls()).toHaveLength(1));
-            expect(pendingWrites()).toHaveLength(1);
-            expect(modalMockState.current?.spies.alert.mock.calls).toEqual([]);
+            const localId = await expectHomeSend({ message: 'Continue through the phone layout' });
+            await screen.update(sessionViewFrame({ ...frame, presentationKey: 'cockpit' }));
+            expect(observedLifetime).toBe(lifetime);
+            expect(lifetime?.isCurrent()).toBe(true);
+            await act(async () => { handoff.resolve(); });
+            await vi.waitFor(() => expect(readComposerText(findAgentInput(screen))).toBe(''));
+            expect(homeSends.map(send => send.localId)).toEqual([localId]);
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
         } finally {
-            handoff.resolve(acceptedEnqueue(pendingWrites()[0]!));
+            handoff.resolve();
             await screen.unmount();
         }
-        expect(lifetime.isCurrent()).toBe(false);
+        expect(lifetime?.isCurrent()).toBe(false);
     });
 
-    it('keeps the submitted draft clear while an ambiguous enqueue retains Pending custody', async () => {
+    it.each(['outcomeUnknown', 'rejected'] as const)('keeps the composer draft on Home Send %s', async status => {
         updateSession({ active: true, presence: 'online', agentStateVersion: 1 });
-        enqueueResponse = async () => { throw new TypeError('Failed to fetch after issuing the Pending handoff'); };
+        homeSendResult = localId => status === 'outcomeUnknown'
+            ? { status, localId, code: 'account_admission_outcome_unknown' }
+            : { status, code: 'session_input_target_unavailable', effectAttempted: false };
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
-        await changeText(screen, 'owned by pending');
-        patchAgentInputLocalUiState(scope(), draftOwner, { scrollY: 12, textLength: 16, fontScale: 1 });
-        await send(screen, { forceImmediate: true });
-        await vi.waitFor(() => expect(pendingWrites()).toHaveLength(1));
-        await waitForSubmittedDraft(screen);
-        expect(findAgentInput(screen).props.value).toBe('');
-        expect(readAgentInputLocalUiState(scope(), draftOwner)?.scrollY).toBeUndefined();
-        expect(await loadPendingOutboxForSession('s1', scope())).toEqual(expect.arrayContaining([expect.objectContaining({ localId: pendingWrites()[0]?.body.localId })]));
-        await screen.unmount();
+        try {
+            await changeText(screen, 'retry me');
+            patchAgentInputLocalUiState(scope(), draftOwner, { scrollY: 12, textLength: 8, fontScale: 1 });
+            await send(screen, { forceImmediate: true });
+            await expectHomeSend({ message: 'retry me' });
+            await waitForSubmittedDraft(screen);
+            expect(readComposerText(findAgentInput(screen))).toBe('retry me');
+            expect(readAgentInputLocalUiState(scope(), draftOwner)?.scrollY).toBe(12);
+            expect(modalMockState.current?.spies.alert).toHaveBeenCalled();
+            expect(pendingWrites()).toEqual([]);
+        } finally { await screen.unmount(); }
     });
 
-    it('keeps the submitted draft when send_now enqueue fails before durable acceptance', async () => {
-        updateSession({ active: true, presence: 'online', agentStateVersion: 1 });
-        enqueueResponse = async () => Response.json({ error: 'enqueue rejected' }, { status: 403 });
+    it.each(['online_only', 'when_available'] as const)('holds ordinary Send in Home Pending while the Machine is offline (%s)', async (policy) => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: policy } });
+        setMachineOnline(false);
+        homeSendResult = () => offlineHomeSendRefusal;
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
-        await changeText(screen, 'retry me');
-        patchAgentInputLocalUiState(scope(), draftOwner, { scrollY: 12, textLength: 8, fontScale: 1 });
-        await send(screen, { forceImmediate: true });
-        await vi.waitFor(() => expect(pendingWrites()).toHaveLength(1));
-        await waitForSubmittedDraft(screen);
-        expect(findAgentInput(screen).props.value).toBe('retry me');
-        expect(readAgentInputLocalUiState(scope(), draftOwner)?.scrollY).toBe(12);
-        expect(httpWrites.filter(write => write.url.pathname.includes('/messages'))).toHaveLength(0);
-        await screen.unmount();
+        try {
+            await changeText(screen, 'Keep this queued draft');
+            const pendingReadsBeforeSend = pendingReads.length;
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            expect(pendingWrites()).toHaveLength(1);
+            expect(pendingWrites()[0]?.body).toMatchObject({
+                requestedAction: { v: 1, kind: 'enqueue' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep this queued draft' } } },
+            });
+            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(policy === 'when_available' ? true : undefined);
+            expect(pendingReads).toHaveLength(pendingReadsBeforeSend);
+            expect(homeSends).toHaveLength(0);
+            expect(resumeCalls()).toHaveLength(0);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            const localId = String(pendingWrites()[0]?.body.localId);
+            expect(storage.getState().sessionPending.s1.messages).toMatchObject([
+                { localId, deliveryStatus: 'accepted' },
+            ]);
+            const authorization = policy === 'when_available'
+                ? { requestId: localId, requestedAt: 300, status: 'waiting' } as const
+                : null;
+            await publishDurablePendingState(durablePendingRow(localId, 'enqueue'), authorization);
+            expect(storage.getState().sessionPending.s1.messages).toMatchObject([
+                { localId, pendingDeliveryStatus: 'server_queued' },
+            ]);
+            const notice = policy === 'when_available' ? 'waiting_offline' : 'queued_offline';
+            expect(queueLine(screen)).toMatchObject({ text: `session.pendingActivation.${notice}.title`,
+                detail: `session.pendingActivation.${notice}.body` });
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
+    it('explains an offline Machine Send now refusal before admission and keeps the unqueued draft', async () => {
+        await stoppedSession();
+        setMachineOnline(false);
+        homeSendResult = () => offlineHomeSendRefusal;
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'Keep this unsent draft');
+            await send(screen, { forceImmediate: true });
+            await expectHomeSend({ message: 'Keep this unsent draft', requestedAction: { v: 1, kind: 'send_now' } });
+            await waitForSubmittedDraft(screen);
+            await vi.waitFor(() => expect(modalMockState.current?.spies.alert).toHaveBeenCalled());
+            expect(readComposerText(findAgentInput(screen))).toBe('Keep this unsent draft');
+            expect(pendingWrites()).toEqual([]);
+            expect(storage.getState().sessionPending.s1.messages).toEqual([]);
+            expect(await loadPendingOutboxForSession('s1', scope())).toEqual([]);
+            const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
+            expect(alert?.slice(0, 2)).toEqual(['common.error', 'errors.machineNotAnswering']);
+            const technical = alert?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+            expect(technical?.onPress).toBeTypeOf('function');
+            await act(async () => { technical?.onPress?.(); });
+            expect(readActionFailureDetails(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[1])).toMatchObject({
+                code: 'target_unavailable', reason: 'machine_offline',
+            });
+        } finally { await screen.unmount(); }
     });
 
     it('enqueues signed-in locally attached input when the send action explicitly requests the server pending queue', async () => {
@@ -1363,10 +1713,10 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             try {
                 await changeText(screen, 'queue me');
                 await send(screen, { deliveryIntent: 'server_pending' });
-                await vi.waitFor(() => expect(pendingWrites()).toHaveLength(1));
+                await expectHomeSend({ message: 'queue me', requestedAction: { v: 1, kind: 'enqueue' } });
                 await waitForSubmittedDraft(screen);
-                expect(pendingWrites()[0]?.body).toMatchObject({ content: { t: 'plain', v: { content: { text: 'queue me' } } } });
-                expect(rpcCalls.filter(call => call.targetId === 's1' && call.method !== SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1)).toHaveLength(0);
+                expect(readComposerText(findAgentInput(screen))).toBe('');
+                expect(pendingWrites()).toEqual([]);
                 expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
             } finally { await screen.unmount(); }
         } finally {
@@ -1388,7 +1738,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await screen.unmount();
     });
 
-    it.each(['resume', 'process_when_online', 'refused'] as const)(
+    it.each(['resume', 'process_when_online', 'refused', 'stale-start'] as const)(
         'recovers a failed stopped managed wake through the ordinary pending owner (%s)', async entry => {
         const controller = { machineId: 'controller', installationId: 'controller-installation' };
         managedWakeMachine = ManagedMachineV1Schema.parse({ id: 'managed-guest', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
@@ -1397,11 +1747,11 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             controller, enrolledMachineId: 'm-target', creationState: 'active', allocation: 'bound',
             desired: 'stop', desiredWhen: 'now', intentRevision: 1,
             retention: { kind: 'unused', afterMs: 3600000, effect: 'stop' }, wakeOnAcceptedMessage: true,
-            observation: { observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained', daemon: 'disconnected' },
+            observation: { observedAt: 10, availability: 'present', power: 'stopped', storage: 'retained' },
         });
         setMachineOnline(false);
         const row = { ...durablePendingRow('wake-message', 'enqueue'),
-            ...(entry === 'resume' ? {} : { pendingActivationHoldReason: entry === 'refused'
+            ...(entry === 'resume' || entry === 'stale-start' ? {} : { pendingActivationHoldReason: entry === 'refused'
                 ? 'managed_power_required' as const : 'resume_not_requested' as const }),
         };
         // The Home read must retain its admitted row when PATCH invalidates the
@@ -1412,11 +1762,25 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             ...(row.pendingActivationHoldReason ? { activationHoldReason: row.pendingActivationHoldReason } : {}),
         }] });
         await publishDurablePendingState(row, { requestId: row.localId!, requestedAt: 200,
-            status: 'failed', failureCode: 'managed_start_denied',
+            ...(entry === 'stale-start'
+                ? { status: 'waiting' as const }
+                : { status: 'failed' as const, failureCode: 'managed_start_denied' as const }),
             managedWakeTargetV1: { homeId: runtime.serverIdentityId, managedId: 'managed-guest', enrolledMachineId: 'm-target', expectedIntentRevision: 1, controller,
                 reason: 'admitted-work', origin: { kind: 'session-input', session: { homeId: runtime.serverIdentityId, sessionId: 's1' },
                     pendingRequestId: row.localId!, requestedAt: 200 } },
         });
+        const staleStart = entry === 'stale-start';
+        if (staleStart) {
+            const artifactId = await createManagedStartAsk('lost-live-invocation');
+            await replayApprovedAsDaemon({ serverId: runtime.serverId, machineId: controller.machineId, artifactId, decision: 'approve' });
+            await replayApprovedAsDaemon({ serverId: runtime.serverId, machineId: controller.machineId, artifactId });
+            const body = approvalArtifacts.readPlainBody(artifactId);
+            expect(body).not.toBeNull();
+            expect(StoredApprovalRequestSchema.parse(JSON.parse(body!))).toMatchObject({ status: 'failed',
+                execution: { ok: false, errorCode: 'approval_origin_unavailable', effectAttempted: false,
+                    details: { reason: 'live_invocation_unavailable' } } });
+            managedRecoveryCreatesAsk = true;
+        }
         writeExistingSessionDraft({ scope: scope(), sessionId: 's1', patch: { text: 'Keep my other draft' } });
         const screen = await renderSessionView();
         try {
@@ -1424,7 +1788,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await vi.waitFor(() => expect((findAgentInput(screen).props.statusBadges as AgentInputStatusBadge[])
                 .some(badge => badge.testID === 'session.managedWake.agentStartFailed.badge') || queueLine(screen)?.text === 'managedWake.refused'
                 || queueLine(screen)?.action?.label === 'session.pendingActivation.actions.process_when_online').toBe(true));
-            if (entry === 'process_when_online') await pressQueueLineAction(screen, 'session.pendingActivation.actions.process_when_online');
+            if (entry === 'process_when_online' || entry === 'stale-start') await pressQueueLineAction(screen, 'session.pendingActivation.actions.process_when_online');
             else await act(async () => { await emitSessionResumeRequest('s1'); });
             if (entry === 'refused') {
                 expect(queueLine(screen)?.text).toBe('managedWake.refused');
@@ -1439,9 +1803,20 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(resumeCalls()).toHaveLength(0);
             expect(pendingWrites()).toHaveLength(0);
             expect(httpWrites.filter(write => write.url.pathname.includes('power.set'))).toHaveLength(0);
-            expect(findAgentInput(screen).props.value).toBe('Keep my other draft');
+            expect(readComposerText(findAgentInput(screen))).toBe('Keep my other draft');
             expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId: 'wake-message', pendingDeliveryStatus: 'server_queued' }]);
             expect(readSessionOwnerMetadataView(currentSession())?.codexSessionId).toBe('codex-session-1');
+            if (staleStart) {
+                // HTTP dispatch is recorded before the controller's Artifact write settles.
+                await vi.waitFor(() => expect(approvalArtifacts.list()).toHaveLength(2));
+                const fresh = approvalArtifacts.list().find(artifact => {
+                    const body = approvalArtifacts.readPlainBody(artifact.id);
+                    return body && StoredApprovalRequestSchema.parse(JSON.parse(body)).status === 'open';
+                });
+                expect(fresh).toBeDefined();
+                expect(StoredApprovalRequestSchema.parse(JSON.parse(approvalArtifacts.readPlainBody(fresh!.id)!)))
+                    .toMatchObject({ actionId: 'machines.managed.power.set', actionArgs: { managedId: 'managed-guest', intent: 'start', expectedRevision: 1 } });
+            }
         } finally { await screen.unmount(); }
     });
 
@@ -1471,6 +1846,69 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect(actionWrites()[0]?.url.pathname).toContain('waiting-row');
         expect(actionWrites()[0]?.body).toMatchObject({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false });
         await screen.unmount();
+    });
+
+    it.each(['conversation-gone', 'conversation-gone-replay-off', 'transient'] as const)(
+        'offers Continue from the transcript only when Resume finds the native conversation gone (%s)', async variant => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionReplayEnabled: variant !== 'conversation-gone-replay-off' } });
+        await stoppedSession();
+        // The daemon's typed session.open refusal, as captured live on build #137 (RESUME-CONTINUE-1121 open-1.json).
+        const code = variant === 'transient' ? 'SESSION_WEBHOOK_TIMEOUT' : 'codex_continuation_unreachable';
+        resumeResponse = async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Agent native Session construction failed',
+            errorDetail: { kind: 'launch_error', code, message: 'Agent native Session construction failed',
+                ...(variant === 'transient' ? {} : { failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error',
+                    providerErrorCode: code } }) } });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await act(async () => { await emitSessionResumeRequest('s1'); });
+            await vi.waitFor(() => expect(resumeCalls()).toHaveLength(1));
+            await vi.waitFor(() => expect(modalMockState.current?.spies.alert).toHaveBeenCalledOnce());
+            const [title, body, buttons = []] = modalMockState.current!.spies.alert.mock.calls[0]!;
+            const labels = buttons.map(button => button.text);
+            if (variant === 'transient') {
+                expect(labels).not.toContain('common.continue');
+                // Resume stays the next step for a failure a retry can recover.
+                expect(findAgentInput(screen).props.connectionStatus?.action).toMatchObject({ label: 'session.pendingActivation.actions.resume' });
+                return;
+            }
+            expect([title, body]).toEqual(['session.resumeFailed', 'session.resumeConversationUnavailable']);
+            if (variant === 'conversation-gone-replay-off') {
+                expect(labels).toEqual(['approvals.technicalDetails', 'common.ok']);
+                return;
+            }
+            expect(labels).toEqual(['common.continue', 'approvals.technicalDetails', 'common.ok']);
+            await act(async () => { buttons.find(button => button.text === 'approvals.technicalDetails')?.onPress?.(); });
+            expect(readActionFailureDetails((modalMockState.current!.spies.alert.mock.calls.at(-1)?.[1])))
+                .toMatchObject({ code, phase: 'session.open', reasonCode: code });
+            await act(async () => { buttons.find(button => button.text === 'common.continue')?.onPress?.(); });
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
+                pathname: '/new', params: expect.objectContaining({ continuation: '1', dataId: expect.any(String) }),
+            })));
+            expect(resumeCalls()).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['resource_unavailable', 'retained_reauthorization'] as const)(
+        'shows the retained Resume explanation and exact Technical details for %s', async code => {
+        await stoppedSession();
+        const message = 'Retained managed Provider authority could not be reauthorized';
+        const actionCause = { phase: 'plugin_services.retained_reauthorization', errorClass: 'Error',
+            errorCode: code, httpStatus: null };
+        resumeResponse = async () => ({ type: 'error', errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK', errorMessage: message,
+            errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', message,
+                failureCause: { phase: 'client_start', failureReason: 'unknown', actionCause } } });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await act(async () => { await emitSessionResumeRequest('s1'); });
+            await vi.waitFor(() => expect(resumeCalls()).toHaveLength(1));
+            const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
+            expect(alert?.[1]).toBe(code === 'resource_unavailable' ? 'errors.errorWithCode' : message);
+            const details = alert?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+            expect(details?.onPress).toBeTypeOf('function');
+            await act(async () => { details?.onPress?.(); });
+            expect(readActionFailureDetails(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[1]))
+                .toMatchObject({ code, causeCode: code, phase: actionCause.phase });
+        } finally { await screen.unmount(); }
     });
 
     it('authors a replay continuation through New Session with source context instead of the legacy creator', async () => {
@@ -1524,7 +1962,40 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
     });
 
-    it('parks a mounted manual resume behind the owning Home Ask-first approval before launching a process', async () => {
+    it('keeps an agent Resume command behind session.open policy across the exact-Home composer event', async () => {
+        const { useCurrentUiContextLocalCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+        type Invocation = import('@/components/appShell/currentUiContext/CurrentUiContextCommands').CurrentUiContextCommandInvocation;
+        type CommandPort = ReturnType<typeof useCurrentUiContextLocalCommands>;
+        let port: CommandPort | undefined;
+        const emit: (id: string, home: string, invocation: Invocation) => Promise<boolean> = emitSessionResumeRequest;
+        function ResumeCommand() {
+            port = useCurrentUiContextLocalCommands(React.useMemo(() => [{ key: 'composer-resume', title: 'Resume',
+                invoke: (_input: unknown, _context: unknown, invocation: Invocation) => emit('s1', runtime.serverId, invocation),
+            }], []), { unbound: 'local' });
+            return null;
+        }
+        storage.setState({ settings: { ...storage.getState().settings,
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.open': {
+                disabledSurfaces: ['agent'], approvalRequiredSurfaces: [],
+            } } }),
+        } });
+        resumeResponse = async () => ({ type: 'success', sessionId: 's1' });
+        if (!storage.getState().machines['m-target']) setMachineOnline(true);
+        const screen = await renderScreen(<><ResumeCommand />{sessionViewFrame()}</>, { wrapper: runtime.Wrapper });
+        await flushHookEffects();
+        try {
+            await act(async () => { await port!.invoke('composer-resume', undefined, {
+                serverId: runtime.serverId, surface: 'agent', authority: 'account_automation', defaultSessionId: 's1',
+                actionCaller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 },
+            }); });
+            expect.soft(resumeCalls()).toHaveLength(0);
+            expect.soft(currentSession().resumingAt ?? null).toBeNull();
+            await act(async () => { await port!.invoke('composer-resume'); });
+            expect(resumeCalls()).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
+    it('lets a mounted manual Resume proceed under the owning Home Ask policy', async () => {
         sessionOpenAskFirst = true;
         storage.setState({ settings: { ...storage.getState().settings,
             actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.open': { approvalRequiredSurfaces: ['ui'] } } }),
@@ -1532,22 +2003,13 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         resumeResponse = async () => ({ type: 'success', sessionId: 's1' });
         const screen = await renderSessionView();
         try {
-            // A request dispatch is not deferred approval settlement. Observe the actual
-            // outward phase, distinguishing the current premature RPC from a durable request.
-            await act(async () => { void emitSessionResumeRequest('s1'); });
-            await vi.waitFor(() => expect(resumeCalls().length + approvalArtifacts.list().length).toBeGreaterThan(0));
-            expect(resumeCalls()).toHaveLength(0);
-            expect(currentSession().resumingAt ?? null).toBeNull();
-            expect(approvalArtifacts.list()).toHaveLength(1);
-            const body = approvalArtifacts.readPlainBody(approvalArtifacts.list()[0]!.id);
-            if (body === null) throw new Error('Missing durable resume approval');
-            expect(StoredApprovalRequestSchema.parse(JSON.parse(body))).toMatchObject({
-                status: 'open', actionId: 'session.open',
-                actionArgs: { sessionId: 's1', serverId: runtime.serverId, intent: 'resume' },
-            });
-        } finally {
-            await screen.unmount();
-        }
+            await act(async () => { await emitSessionResumeRequest('s1'); });
+            await vi.waitFor(() => expect(resumeCalls().at(-1)).toMatchObject({
+                targetId: 'm-target', payload: { sessionId: 's1' },
+            }));
+            expect(queueLine(screen)?.text).toBe('session.resuming');
+            expect(approvalArtifacts.list()).toEqual([]);
+        } finally { await screen.unmount(); }
     });
 
     it('keeps ordinary public session.open navigation independent from process resume', async () => {
@@ -1566,22 +2028,100 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
     });
 
-    it('keeps the queued message accepted while exposing missing-folder recovery after an automatic wake', async () => {
-        updateSession({ metadata: { ...currentSession().metadata!, sessionDirectoryV1: { v: 1, kind: 'managed' } } });
-        resumeResponse = async () => ({ type: 'error', errorCode: 'SESSION_DIRECTORY_MISSING', errorMessage: 'missing' });
-        const screen = await renderSessionView();
-        await changeText(screen, 'keep this prompt');
-        await send(screen);
-        await vi.waitFor(() => expect(screen.findByTestId('session-directory-missing')).toBeTruthy());
-        expect(pendingWrites()).toHaveLength(1);
-        expect(findAgentInput(screen).props.value).toBe('');
-        expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
-        expect(actionWrites()).toHaveLength(0);
-        await screen.unmount();
+    it('keeps accepted input and exposes the pool cause when its direct wake fails', async () => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
+        setMachineOnline(true);
+        homeSendResult = localId => ({ status: 'failed', code: 'resume_failed', localId,
+            admissionResult: { status: 'accepted', localId },
+            errorDetail: { kind: 'launch_error', code: 'no_eligible_member', message: 'Private launch diagnostic',
+                connectedAccountPool: { serviceId: 'happier.agent.codex/openai-codex', excluded: [
+                    { profileId: 'private-profile', reason: 'auth_invalid' },
+                ] } } });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'Keep this input for recovery');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            await expectHomeSend({ message: 'Keep this input for recovery' });
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
+            expect(alert).toBeDefined();
+            expect(alert?.[1]).not.toContain('Private launch diagnostic');
+            expect(alert?.[1]).not.toContain('private-profile');
+            const recovery = alert?.[2]?.find(button => button.text === 'connectedServices.title');
+            expect(recovery?.onPress).toBeTypeOf('function');
+            await act(async () => { recovery?.onPress?.(); });
+            expect(routerPushSpy).toHaveBeenCalledWith('/(app)/settings/connected-services');
+            const technical = alert?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+            expect(technical?.onPress).toBeTypeOf('function');
+            await act(async () => { technical?.onPress?.(); });
+            expect(readActionFailureDetails((modalMockState.current?.spies.alert.mock.calls.at(-1)?.[1]))).toMatchObject({
+                code: 'SPAWN_VALIDATION_FAILED', phase: 'session.open', reasonCode: 'no_eligible_member',
+            });
+        } finally { await screen.unmount(); }
     });
 
-    it('offers fresh-folder recovery inline and requests recreation only after explicit consent', async () => {
+    it('keeps accepted input while showing Machine reload recovery after a refused wake', async () => {
+        const code = 'SOURCE_RUNTIME_RELOAD_REQUIRED';
+        const { t } = await import('@/text');
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
+        setMachineOnline(true);
+        homeSendResult = localId => ({ status: 'failed', code: 'resume_failed', localId,
+            admissionResult: { status: 'accepted', localId },
+            errorDetail: { kind: 'launch_error', code, message: 'Private launch diagnostic' } });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'Keep this input for recovery');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            await expectHomeSend({ message: 'Keep this input for recovery' });
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
+            expect(alert).toBeDefined();
+            const cause = t('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED');
+            expect(alert?.[1]).toContain(cause);
+            expect(alert?.[1]).toContain(t('workflows.recovery.reloadSourceRuntime'));
+            // The text boundary returns keys; only the localized cause may contain its code key.
+            expect(alert?.[1]?.replace(cause, '')).not.toContain(code);
+            expect(alert?.[1]).not.toContain('Private launch diagnostic');
+            const technical = alert?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+            expect(technical?.onPress).toBeTypeOf('function');
+            await act(async () => { technical?.onPress?.(); });
+            expect(readActionFailureDetails((modalMockState.current?.spies.alert.mock.calls.at(-1)?.[1]))).toMatchObject({
+                code, phase: 'session.open',
+            });
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps the queued message accepted while exposing missing-folder recovery after an automatic wake', async () => {
         updateSession({ metadata: { ...currentSession().metadata!, sessionDirectoryV1: { v: 1, kind: 'managed' } } });
+        homeSendResult = localId => ({ status: 'failed', localId, code: 'resume_failed',
+            admissionResult: { status: 'accepted', localId },
+            errorDetail: { kind: 'launch_error', code: 'SESSION_DIRECTORY_MISSING', message: 'missing' },
+        });
+        const screen = await renderSessionView();
+        try {
+            await changeText(screen, 'keep this prompt');
+            await send(screen);
+            await expectHomeSend({ message: 'keep this prompt' });
+            await vi.waitFor(() => expect(screen.findByTestId('session-directory-missing')).toBeTruthy());
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+            expect(actionWrites()).toHaveLength(0);
+            await screen.pressByTestIdAsync('session-directory-missing-details');
+            const details = modalMockState.current?.spies.alert.mock.calls.at(-1);
+            expect(details?.[0]).toBe('approvals.technicalDetails');
+            expect(readActionFailureDetails((details?.[1]))).toMatchObject({ code: 'SESSION_DIRECTORY_MISSING', phase: 'session.open' });
+            expect(resumeCalls()).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
+    it('names the target Machine in fresh-folder recovery and requests recreation only after explicit consent', async () => {
+        updateSession({ metadata: { ...currentSession().metadata!, host: 'Controller Mac', sessionDirectoryV1: { v: 1, kind: 'managed' } } });
+        storage.getState().applyMachines([createMachineFixture({ id: 'm-target', storageMode: 'plain', active: true, activeAt: Date.now(),
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Worker Mac', host: 'worker.local' },
+        })], true, { sourceServerId: runtime.serverId });
+        observeMachinePresenceForTest(scope(), ['m-target']);
         resumeResponse = async () => resumeCalls().length === 1
             ? { type: 'error', errorCode: 'SESSION_DIRECTORY_MISSING', errorMessage: 'Session folder is missing' }
             : { type: 'success', sessionId: 's1' };
@@ -1590,10 +2130,12 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect(resumeCalls()).toHaveLength(1);
         expect(resumeCalls()[0]?.payload).not.toMatchObject({ approvedNewDirectoryCreation: true });
         expect(screen.findByTestId('session-directory-missing')).toBeTruthy();
+        expect(screen.tree.findAll(node => typeof node.type === 'string'
+            && node.props.children === 'sessionDirectoryRecovery.title(machine=Worker Mac)')).not.toHaveLength(0);
         expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('session-directory-missing-continue');
-        expect({ resumes: resumeCalls().length, alerts: modalMockState.current?.spies.alert.mock.calls })
-            .toMatchObject({ resumes: 2, alerts: [] });
+        await vi.waitFor(() => expect({ resumes: resumeCalls().length, alerts: modalMockState.current?.spies.alert.mock.calls })
+            .toMatchObject({ resumes: 2, alerts: [] }));
         expect(resumeCalls()[1]?.payload).toMatchObject({ approvedNewDirectoryCreation: true });
         await screen.unmount();
     });
@@ -1612,16 +2154,37 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await waitForSubmittedDraft(screen);
             expect(modalMockState.current?.spies.alert.mock.calls).toEqual([]);
             expect(pendingWrites()).toHaveLength(1);
-            expect(findAgentInput(screen).props.value).toBe('');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(resumeCalls()).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
 
-    it('keeps requester history mounted after authoritative machine removal and authors continuation through the ordinary composer', async () => {
+    it('keeps the composer mounted when the owner Machine leaves and returns to the settled inventory', async () => {
         setMachineOnline(true);
         const screen = await renderSessionView();
         try {
-            await act(async () => { storage.setState({ machineListByServerId: { [runtime.serverId]: [] }, machineListStatusByServerId: { [runtime.serverId]: 'idle' } }); });
+            for (const present of [false, true]) {
+                await act(async () => {
+                    storage.getState().applyMachines(present ? [createMachineFixture({ id: 'm-target', active: true })] : [],
+                        true, { sourceServerId: runtime.serverId });
+                    storage.getState().markMachineListSettled(runtime.serverId);
+                });
+                expect(screen.tree.findAll(node => node.props.testID === 'session-requester-access-removed')).toHaveLength(0);
+                expect(findAgentInput(screen)).toBeDefined();
+            }
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps requester history mounted after typed access withdrawal and authors continuation through the ordinary composer', async () => {
+        setMachineOnline(true);
+        const screen = await renderSessionView();
+        try {
+            await act(async () => {
+                storage.getState().applyMachines([], true, { sourceServerId: runtime.serverId });
+                storage.getState().markMachineListSettled(runtime.serverId);
+                updateSession({ active: false, metadata: { ...currentSession().metadata!, lifecycleState: 'stopped',
+                    lifecycleStateReason: 'machine_access_withdrawn' } });
+            });
             expect(storage.getState().machineListByServerId[runtime.serverId]).toEqual([]);
             expect(screen.findByTestId('session-requester-access-removed')).toBeTruthy();
             expect(readSessionOwnerMetadataView(currentSession())?.codexSessionId).toBe('codex-session-1');
@@ -1635,6 +2198,25 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 .toMatchObject({ selectedMachineId: null, executionTarget: null });
             expect(readSessionOwnerMetadataView(currentSession())?.codexSessionId).toBe('codex-session-1');
             expect(resumeCalls()).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('offers Continue for recovered historical content without submitting to the old Session', async () => {
+        const screen = await renderSessionView();
+        try {
+            await act(async () => { updateSession({ historicalContentReadOnly: true }); });
+            expect(currentSession().historicalContentReadOnly).toBe(true);
+            await vi.waitFor(() => expect(screen.findByTestId('session-recovered-history')).toBeTruthy());
+            expect(screen.tree.findAllByType('AgentInput' as any)).toHaveLength(0);
+            await act(async () => { await emitSessionResumeRequest('s1'); });
+            expect(resumeCalls()).toHaveLength(0);
+            await screen.pressByTestIdAsync('session-recovered-history-continue');
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
+                pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }),
+            })));
+            expect(pendingWrites()).toHaveLength(0);
         } finally {
             await screen.unmount();
         }

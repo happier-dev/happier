@@ -36,6 +36,55 @@ const OTHER_MATERIAL: AccountScopedCryptoMaterial = {
 };
 
 describe('canonical confidential structural indexes', () => {
+  it('refuses mismatched anchor kind, edit history, transition history and tombstone before disclosure', () => {
+    const split = splitReviewCommentV1(comment({ edits: [{ editId: 'edit', editedAt: 1, editedBy: comment().author,
+      previousBody: 'Before', nextBody: 'After' }], tombstone: { deletedAt: 1, deletedBy: comment().author, redacted: true } }));
+    const envelope = sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'plain' });
+    const variants = [
+      { ...split.structural, anchorIndex: { kind: 'file' as const } },
+      { ...split.structural, editHistory: [] },
+      { ...split.structural, editHistory: split.structural.editHistory.map(item => ({ ...item, editId: 'unbound-edit' })) },
+      { ...split.structural, editHistory: split.structural.editHistory.map(item => ({ ...item, editedAt: item.editedAt + 1 })) },
+      { ...split.structural, editHistory: split.structural.editHistory.map(item => ({ ...item, editedBy: { kind: 'user' as const, userId: 'another' } })) },
+      { ...split.structural, transitionHistory: [] },
+      { ...split.structural, transitionHistory: split.structural.transitionHistory.map(item => ({ ...item, transitionedAt: item.transitionedAt + 1 })) },
+      { ...split.structural, transitionHistory: split.structural.transitionHistory.map(item => ({ ...item, transitionedBy: { kind: 'user' as const, userId: 'another' } })) },
+      { ...split.structural, transitionHistory: split.structural.transitionHistory.map(item => ({ ...item, toState: 'dismissed' as const })) },
+      { ...split.structural, tombstone: undefined },
+      { ...split.structural, tombstone: { deletedAt: 1, deletedBy: { kind: 'user' as const, userId: 'another' }, redacted: true } },
+    ];
+    for (const structural of variants) {
+      expect(openReviewCommentSensitiveEnvelopeV1({ structural, envelope, mode: 'plain' }))
+        .toMatchObject({ status: 'locked', reason: 'content_binding_mismatch' });
+    }
+  });
+  it.each(['plain', 'e2ee'] as const)('retains the complete typed finding in sealed %s content without a recursive comment reference', mode => {
+    const finding = { id: 'finding-1', title: 'Unsafe input', summary: 'Input reaches the query',
+      severity: 'high' as const, category: 'security' as const, filePath: 'src/private.ts', startLine: 3,
+      whyItMatters: 'A caller can change the query', evidence: 'query(input)', suggestion: 'Bind the input',
+      patch: '- query(input)\n+ query({ value: input })', confidence: 0.9,
+      scopeAttribution: 'pre_existing' as const, extensions: { 'acme.reviewer': { evidence: 'Private evidence' } } };
+    const withBackref = { ...finding, comment: { id: 'previous-comment', state: 'open', serverRevision: 1, projectId: 'project-1' } };
+    const split = splitReviewCommentV1({ ...comment(), finding: withBackref });
+    expect(split.structural).not.toHaveProperty('finding');
+    const envelope = sealReviewCommentSensitiveEnvelopeV1({ ...split, mode,
+      ...(mode === 'e2ee' ? { material: MATERIAL, randomBytes: (size: number) => new Uint8Array(size).fill(2) } : {}) });
+    const opened = openReviewCommentSensitiveEnvelopeV1({ structural: split.structural, envelope, mode,
+      ...(mode === 'e2ee' ? { material: MATERIAL } : {}) });
+    expect(opened).toMatchObject({ status: 'available', comment: { finding } });
+    if (opened.status === 'available') expect(opened.comment.finding).not.toHaveProperty('comment');
+  });
+  it('retains host finding attribution and plugin evidence only inside sealed content', () => {
+    const finding = { ...comment(), scopeAttribution: 'pre_existing' as const,
+      extensions: { 'acme.reviewer': { evidence: 'Private plugin evidence' } } };
+    const split = splitReviewCommentV1(finding);
+    expect(split.structural).not.toHaveProperty('scopeAttribution');
+    expect(split.structural).not.toHaveProperty('extensions');
+    const envelope = sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'e2ee', material: MATERIAL,
+      randomBytes: size => new Uint8Array(size).fill(2) });
+    const opened = openReviewCommentSensitiveEnvelopeV1({ structural: split.structural, envelope, mode: 'e2ee', material: MATERIAL });
+    expect(opened).toMatchObject({ status: 'available', comment: { scopeAttribution: finding.scopeAttribution, extensions: finding.extensions } });
+  });
   it('keeps raw paths and message hashes within sensitive content', () => {
     const split = splitReviewCommentV1(comment());
     expect(split.structural.anchorIndex).toEqual({ kind: 'line' });
@@ -122,7 +171,6 @@ function comment(overrides: Partial<ReviewCommentV1> = {}): ReviewCommentV1 {
       replacementText: 'const secret = false;',
     },
     metadata: {
-      reviewGroupIds: ['panel-1', 'panel-2'],
       severity: 'error',
       taxonomyIds: ['security.secret'],
       tags: ['private'],
@@ -203,7 +251,7 @@ describe('Review Comment structural/sensitive content', () => {
     const extended = { ...payload, future: true, content: { ...payload.content, future: true,
       anchor: { ...payload.content.anchor, future: true } } };
     const envelope = mode === 'plain' ? { t: 'plain' as const, v: extended }
-      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'review_comment_sensitive', material: MATERIAL, payload: extended,
+      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'review_comment_sensitive', material: MATERIAL, payload: extended,
         randomBytes: (length) => new Uint8Array(length).fill(14) }) };
     expect(openReviewCommentSensitiveEnvelopeV1({ structural: split.structural, envelope, mode, material: mode === 'e2ee' ? MATERIAL : undefined }))
       .toEqual({ status: 'available', comment: source });
@@ -538,6 +586,7 @@ describe('Review Comment event-sensitive binding', () => {
     expect(JSON.parse(createCanonicalJsonSigningInput(requestBinding)))
       .toEqual(requestBinding);
     const sensitive = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'review_comment_event_sensitive', material: MATERIAL,
       payload: { v: 1, requestBinding, details: source.event, future: true },
       randomBytes: (length) => new Uint8Array(length).fill(14),

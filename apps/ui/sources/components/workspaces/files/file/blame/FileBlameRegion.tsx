@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import * as Clipboard from 'expo-clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -49,6 +49,18 @@ const RECENCY_BAR_PX = 2;
 const RECENT_RUN_OPACITY = 0.45;
 
 type BlameLine = Readonly<{ run: FileBlameRun; start: boolean; index: number }>;
+
+function findBlameLine(runs: readonly FileBlameRun[], line: number | null): BlameLine | null {
+  if (line === null) return null;
+  // Capture ranges normally do not overlap. A later run keeps precedence if they do.
+  for (let index = runs.length - 1; index >= 0; index--) {
+    const run = runs[index]!;
+    if (line >= run.startLine && line < run.startLine + run.lineCount) {
+      return { run, start: line === run.startLine, index };
+    }
+  }
+  return null;
+}
 
 function runAge(run: FileBlameRun, nowMs: number): string | null {
   return run.ageMs === undefined
@@ -141,6 +153,7 @@ export function BlameCard({
   onClose: () => void;
 }>) {
   const { theme } = useUnistyles();
+  const writeClipboard = useClipboardWrite();
   const meta = [
     Typography.variant('meta'),
     { color: theme.colors.text.secondary },
@@ -251,7 +264,7 @@ export function BlameCard({
               size="meta"
               label={t('files.blame.copySha')}
               onPress={() => {
-                void Clipboard.setStringAsync(commit.sha);
+                void writeClipboard(commit.sha);
               }}
             />
           </>,
@@ -337,13 +350,38 @@ export function BlameCard({
   );
 }
 
-function BlameCell({
+type OpenRunStore = Readonly<{
+  get: () => string | null;
+  subscribe: (listener: () => void) => () => void;
+  set: (next: string | null) => void;
+}>;
+
+function createOpenRunStore(): OpenRunStore {
+  let current: string | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set: (next) => {
+      if (next === current) return;
+      current = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const BlameCell = React.memo(function BlameCell({
   line,
   width,
   compact,
   agentId,
   recency,
-  active,
+  openRunStore,
   nowMs,
   onPress,
   registerAnchor,
@@ -353,12 +391,18 @@ function BlameCell({
   compact: boolean;
   agentId: string | null;
   recency: number;
-  active: boolean;
+  openRunStore: OpenRunStore;
   nowMs: number;
   onPress: (run: FileBlameRun) => void;
   registerAnchor: (runId: string, node: View | null) => void;
 }>) {
   const { theme } = useUnistyles();
+  const runId = line?.run.id ?? null;
+  const active = React.useSyncExternalStore(
+    openRunStore.subscribe,
+    () => runId !== null && openRunStore.get() === runId,
+    () => false,
+  );
   const frame = { width, flex: 1, flexDirection: 'row' as const };
   if (!line) return <View style={frame} />;
   const { run, start } = line;
@@ -440,7 +484,7 @@ function BlameCell({
       />
     </View>
   );
-}
+});
 
 export type FileBlameRegionInput = Readonly<{
   scope: FileBlameScope | null;
@@ -479,18 +523,19 @@ export function useFileBlameRegion(
   input: FileBlameRegionInput,
 ): FileBlameRegion {
   const { theme } = useUnistyles();
-  const sessionId = input.sessionAddress?.sessionId ?? '';
-  const serverId = input.sessionAddress?.serverId;
-  // Narrow reads: each selector returns a primitive or the stored reference, so unrelated Session
-  // updates do not re-render the code view.
+  const blameSessionActive = input.enabled && input.readBlame && input.active !== false;
+  const sessionId = blameSessionActive ? (input.sessionAddress?.sessionId ?? '') : '';
+  const serverId = blameSessionActive ? input.sessionAddress?.serverId : undefined;
+  // Narrow reads: each selector returns a primitive or the stored reference, and stays unsubscribed
+  // while blame is inactive, so Session turn updates do not re-render the code view when Blame is OFF.
   const turns = useSessionSelector(sessionId, serverId, selectSessionTurns);
   const agentId = useSessionSelector(sessionId, serverId, selectSessionAgentId);
   const sessionTitle = useSessionSelector(sessionId, serverId, React.useCallback((session: Session | null) => session ? getSessionName(session, serverId) : '', [serverId]));
   const authorship = useSessionMessageAuthorshipScope(sessionId, serverId);
-  const session = React.useMemo<FileBlameSession | null>(() => input.sessionAddress ? {
+  const session = React.useMemo<FileBlameSession | null>(() => blameSessionActive && input.sessionAddress ? {
     address: input.sessionAddress, agentLabel: agentId ? resolveAgentCatalogTitle(agentId) : t('files.blame.agentFallback'),
     title: sessionTitle, authorship,
-  } : null, [agentId, authorship, input.sessionAddress, sessionTitle]);
+  } : null, [agentId, authorship, blameSessionActive, input.sessionAddress, sessionTitle]);
   const turnLabel = React.useCallback(
     (turnId: string) => {
       const number = resolveSessionTurnNumber(turns, turnId);
@@ -518,6 +563,10 @@ export function useFileBlameRegion(
   });
   const [nowMs] = React.useState(() => Date.now());
   const [openRunId, setOpenRunId] = React.useState<string | null>(null);
+  const [openRunStore] = React.useState(createOpenRunStore);
+  React.useLayoutEffect(() => {
+    openRunStore.set(openRunId);
+  }, [openRunId, openRunStore]);
   const anchors = React.useRef(new Map<string, View>());
   const anchorRef = React.useRef<View | null>(null);
   const registerAnchor = React.useCallback(
@@ -527,14 +576,6 @@ export function useFileBlameRegion(
     },
     [],
   );
-  const linesByNumber = React.useMemo(() => {
-    const map = new Map<number, BlameLine>();
-    blame.runs.forEach((run, index) => {
-      for (let offset = 0; offset < run.lineCount; offset++)
-        map.set(run.startLine + offset, { run, start: offset === 0, index });
-    });
-    return map;
-  }, [blame.runs]);
   const ages = React.useMemo(
     () =>
       [
@@ -595,9 +636,7 @@ export function useFileBlameRegion(
     () =>
       active
         ? (line: CodeLine) => {
-            const entry = line.newLine
-              ? (linesByNumber.get(line.newLine) ?? null)
-              : null;
+            const entry = findBlameLine(blame.runs, line.newLine);
             return (
               <BlameCell
                 line={entry}
@@ -606,7 +645,7 @@ export function useFileBlameRegion(
                 agentId={agentId}
                 nowMs={nowMs}
                 recency={entry ? recencyOpacity(entry.run, ages) : 0}
-                active={entry?.run.id === openRunId}
+                openRunStore={openRunStore}
                 onPress={openRun}
                 registerAnchor={registerAnchor}
               />
@@ -618,10 +657,10 @@ export function useFileBlameRegion(
       agentId,
       ages,
       input.compact,
-      linesByNumber,
+      blame.runs,
       nowMs,
       openRun,
-      openRunId,
+      openRunStore,
       registerAnchor,
       width,
     ],
@@ -661,7 +700,7 @@ export function useFileBlameRegion(
       }}
     >
       {({ maxHeight, presentation }) => (
-        <FloatingOverlay role="panel" maxHeight={maxHeight}>
+        <FloatingOverlay maxHeight={maxHeight}>
           <BlameCard
             run={open}
             inSession={input.sessionAddress !== null}

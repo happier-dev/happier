@@ -1,0 +1,13 @@
+{
+  "id": "publicPlansFixtureResponse",
+  "intent": "Billing fixture-response mode. Request the disposable Home's configured public plan catalogue and require the specific seeded plan. The Home serves its local configured response without checkout or billing-provider I/O. Bind the plan ID in a per-run copy.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["eval", "(() => { if ('REPLACE_WITH_PLAN_ID'.startsWith('REPLACE_' + 'WITH_')) throw new Error('Bind the plan seeded on this disposable Home'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["eval", "(async () => { const home = new URL(location.href).searchParams.get('server'); if (!home) throw new Error('Missing fixture Home'); const response = await fetch(new URL('/v1/plans', home), { cache: 'no-store', credentials: 'omit' }); if (!response.ok) throw new Error('Fixture plan catalogue refused: ' + response.status); const value = await response.json(); if (value.v !== 1 || !Array.isArray(value.plans) || !value.plans.some(plan => plan.id === 'REPLACE_WITH_PLAN_ID' && Array.isArray(plan.prices))) throw new Error('Seeded fixture plan absent'); window.__perfPublicPlansFixtureSeen = true; return true; })()"] },
+    { "op": "browser", "args": ["wait", "--fn", "window.__perfPublicPlansFixtureSeen === true"] }
+  ]
+}

@@ -1,14 +1,17 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Tx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { applyPendingSessionStateChange } from "./applyPendingSessionStateChange";
 import { createAccountCursorRawQueryTransactionModel, createEmptySessionFollowEdgeTransactionModel } from "@/app/api/testkit/txHarness";
 
-vi.mock("@/storage/inTx", async (importOriginal) => ({
-    ...await importOriginal<typeof import("@/storage/inTx")>(),
-    // This focused transaction-boundary fake calls the owner with an in-memory Tx.
-    afterTx: (_tx: Tx, callback: () => void) => callback(),
-}));
+const transaction = vi.hoisted(() => vi.fn());
+// Only the persistent transaction transport is substituted; publication stays real.
+vi.mock("@/storage/db", () => ({ db: { $transaction: transaction } }));
+
+async function applyPendingInTransaction(params: Parameters<typeof applyPendingSessionStateChange>[0]) {
+    transaction.mockImplementationOnce(async (operation: (tx: Tx) => Promise<unknown>) => operation(params.tx));
+    return inTx(tx => applyPendingSessionStateChange({ ...params, tx }));
+}
 
 type SessionState = {
     pendingCount: number;
@@ -38,131 +41,13 @@ function applySessionMutation(state: SessionState, data: SessionMutationData): v
     }
 }
 
-function createConcurrentDecrementTx() {
+function createSessionTx(initialPendingCount: number) {
     const state: SessionState = {
-        pendingCount: 1,
+        pendingCount: initialPendingCount,
         pendingBlockedCount: 0,
         pendingVersion: 5,
         accountSeq: 0,
     };
-    const initialMutationWaiters: Array<() => void> = [];
-    let initialMutationArrivals = 0;
-
-    const waitForInitialMutationRace = async () => {
-        initialMutationArrivals += 1;
-        if (initialMutationArrivals < 2) {
-            await new Promise<void>((resolve) => {
-                initialMutationWaiters.push(resolve);
-            });
-            return;
-        }
-
-        if (initialMutationArrivals === 2) {
-            for (const resolve of initialMutationWaiters.splice(0)) {
-                resolve();
-            }
-        }
-    };
-
-    const tx = {
-        session: {
-            findMany: vi.fn(async () => [{
-                id: "s1",
-                accountId: "owner",
-                seq: 0,
-                currentStorageState: "hosted",
-                acceptedThroughServerSeq: null,
-                materializationPublicationId: null,
-                materializedThroughSourceAt: null,
-                publishedThroughServerSeq: null,
-                account: { status: "active" },
-            }]),
-            findUniqueOrThrow: vi.fn(async () => ({
-                seq: 0,
-                pendingCount: state.pendingCount,
-                pendingBlockedCount: state.pendingBlockedCount,
-                pendingVersion: state.pendingVersion,
-                lastViewedSessionSeq: 0,
-                pendingPermissionRequestCount: 0,
-                pendingUserActionRequestCount: 0,
-                active: true,
-                archivedAt: null,
-            })),
-            update: vi.fn(async (args: { data: SessionMutationData }) => {
-                await waitForInitialMutationRace();
-                applySessionMutation(state, args.data);
-                return {
-                    pendingCount: state.pendingCount,
-                    pendingBlockedCount: state.pendingBlockedCount,
-                    pendingVersion: state.pendingVersion,
-                };
-            }),
-            updateMany: vi.fn(async (args: {
-                where: { pendingCount?: number; pendingBlockedCount?: number; pendingVersion?: number };
-                data: SessionMutationData;
-            }) => {
-                await waitForInitialMutationRace();
-                if (
-                    (typeof args.where.pendingCount === "number" && state.pendingCount !== args.where.pendingCount)
-                    || (typeof args.where.pendingBlockedCount === "number" && state.pendingBlockedCount !== args.where.pendingBlockedCount)
-                    || (typeof args.where.pendingVersion === "number" && state.pendingVersion !== args.where.pendingVersion)
-                ) {
-                    return { count: 0 };
-                }
-
-                applySessionMutation(state, args.data);
-                return { count: 1 };
-            }),
-            findUnique: vi.fn(async () => ({
-                accountId: "owner",
-                shares: [],
-            })),
-        },
-        sessionShare: { findMany: vi.fn(async () => []) },
-        sessionTeamGrant: { findMany: vi.fn(async () => []) },
-        sessionGroupGrant: { findMany: vi.fn(async () => []) },
-        sessionFollowEdge: { findMany: vi.fn(async () => []) },
-        account: {
-            update: vi.fn(async () => {
-                state.accountSeq += 1;
-                return { seq: state.accountSeq };
-            }),
-        },
-        accountChange: {
-            upsert: vi.fn(async () => ({})),
-        },
-    };
-
-    return {
-        // Test boundary fake implements the Tx methods this helper reaches.
-        tx: {
-            ...tx,
-            sessionFollowEdge: createEmptySessionFollowEdgeTransactionModel(),
-            $queryRawUnsafe: createAccountCursorRawQueryTransactionModel(tx),
-        } as unknown as Tx,
-        readState: () => ({
-            pendingCount: state.pendingCount,
-            pendingVersion: state.pendingVersion,
-        }),
-    };
-}
-
-function createConcurrentEnqueueAfterFailedDecrementTx() {
-    const state: SessionState = {
-        pendingCount: 0,
-        pendingBlockedCount: 0,
-        pendingVersion: 5,
-        accountSeq: 0,
-    };
-    let didConcurrentEnqueue = false;
-
-    const applyConcurrentEnqueue = () => {
-        if (didConcurrentEnqueue) return;
-        didConcurrentEnqueue = true;
-        state.pendingCount += 1;
-        state.pendingVersion += 1;
-    };
-
     const accountChangeUpsert = vi.fn(async () => ({}));
     const tx = {
         session: {
@@ -178,6 +63,10 @@ function createConcurrentEnqueueAfterFailedDecrementTx() {
                 account: { status: "active" },
             }]),
             findUniqueOrThrow: vi.fn(async () => ({
+                id: "s1",
+                accountId: "owner",
+                currentStorageState: "hosted",
+                account: { status: "active" },
                 seq: 0,
                 pendingCount: state.pendingCount,
                 pendingBlockedCount: state.pendingBlockedCount,
@@ -189,7 +78,6 @@ function createConcurrentEnqueueAfterFailedDecrementTx() {
                 archivedAt: null,
             })),
             update: vi.fn(async (args: { data: SessionMutationData }) => {
-                applyConcurrentEnqueue();
                 applySessionMutation(state, args.data);
                 return {
                     pendingCount: state.pendingCount,
@@ -197,33 +85,14 @@ function createConcurrentEnqueueAfterFailedDecrementTx() {
                     pendingVersion: state.pendingVersion,
                 };
             }),
-            updateMany: vi.fn(async (args: {
-                where: { pendingCount?: number; pendingBlockedCount?: number; pendingVersion?: number };
-                data: SessionMutationData;
-            }) => {
-                if (!didConcurrentEnqueue && args.where.pendingCount === 0) {
-                    applyConcurrentEnqueue();
-                }
-
-                if (
-                    (typeof args.where.pendingCount === "number" && state.pendingCount !== args.where.pendingCount)
-                    || (typeof args.where.pendingBlockedCount === "number" && state.pendingBlockedCount !== args.where.pendingBlockedCount)
-                    || (typeof args.where.pendingVersion === "number" && state.pendingVersion !== args.where.pendingVersion)
-                ) {
-                    return { count: 0 };
-                }
-
-                applySessionMutation(state, args.data);
-                return { count: 1 };
-            }),
             findUnique: vi.fn(async () => ({
                 accountId: "owner",
-                shares: [],
+                grants: [],
             })),
         },
-        sessionShare: { findMany: vi.fn(async () => []) },
-        sessionTeamGrant: { findMany: vi.fn(async () => []) },
-        sessionGroupGrant: { findMany: vi.fn(async () => []) },
+        sessionGrant: { findMany: vi.fn(async () => []) },
+        
+        
         sessionFollowEdge: { findMany: vi.fn(async () => []) },
         account: {
             update: vi.fn(async () => {
@@ -232,6 +101,7 @@ function createConcurrentEnqueueAfterFailedDecrementTx() {
             }),
         },
         accountChange: {
+            findUnique: vi.fn(async () => null),
             upsert: accountChangeUpsert,
         },
     };
@@ -242,6 +112,8 @@ function createConcurrentEnqueueAfterFailedDecrementTx() {
             ...tx,
             sessionFollowEdge: createEmptySessionFollowEdgeTransactionModel(),
             $queryRawUnsafe: createAccountCursorRawQueryTransactionModel(tx),
+            // The Account publication fence's per-Account row touch (one affected row each).
+            $executeRawUnsafe: vi.fn(async () => 1),
         } as unknown as Tx,
         accountChangeUpsert,
         readState: () => ({
@@ -252,11 +124,13 @@ function createConcurrentEnqueueAfterFailedDecrementTx() {
 }
 
 describe("applyPendingSessionStateChange", () => {
+    beforeEach(() => vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite"));
+    afterEach(() => vi.unstubAllEnvs());
     it("includes exact meaningful activity in pending change hints", async () => {
-        const { tx, accountChangeUpsert } = createConcurrentEnqueueAfterFailedDecrementTx();
+        const { tx, accountChangeUpsert } = createSessionTx(1);
         const meaningfulActivityAt = new Date(1_234);
 
-        const result = await applyPendingSessionStateChange({
+        const result = await applyPendingInTransaction({
             tx,
             sessionId: "s1",
             pendingCountDelta: 1,
@@ -276,26 +150,12 @@ describe("applyPendingSessionStateChange", () => {
         );
     });
 
-    it("uses an atomic decrement so concurrent stale reads cannot drive pendingCount below 0", async () => {
-        const { tx, readState } = createConcurrentDecrementTx();
+    it("writes the counters from its locked read in one update and never drives pendingCount below 0", async () => {
+        const { tx, readState } = createSessionTx(0);
 
-        const [first, second] = await Promise.all([
-            applyPendingSessionStateChange({ tx, sessionId: "s1", pendingCountDelta: -1 }),
-            applyPendingSessionStateChange({ tx, sessionId: "s1", pendingCountDelta: -1 }),
-        ]);
+        const result = await applyPendingInTransaction({ tx, sessionId: "s1", pendingCountDelta: -1 });
 
-        expect(first.pendingCount).toBeGreaterThanOrEqual(0);
-        expect(second.pendingCount).toBeGreaterThanOrEqual(0);
-        expect(readState()).toEqual({ pendingCount: 0, pendingVersion: 7 });
-    });
-
-    it("does not clobber a concurrent enqueue after a failed decrement", async () => {
-        const { tx, readState } = createConcurrentEnqueueAfterFailedDecrementTx();
-
-        const result = await applyPendingSessionStateChange({ tx, sessionId: "s1", pendingCountDelta: -1 });
-
-        expect(result.pendingCount).toBe(1);
-        expect(result.pendingVersion).toBe(7);
-        expect(readState()).toEqual({ pendingCount: 1, pendingVersion: 7 });
+        expect(result).toMatchObject({ pendingCount: 0, pendingVersion: 6 });
+        expect(readState()).toEqual({ pendingCount: 0, pendingVersion: 6 });
     });
 });

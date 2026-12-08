@@ -37,15 +37,25 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
   let gapTarget: number | null = null;
   const controller = new AbortController();
   const messages = new Map<number, SessionMessageV1>();
-  const revisions: SessionMessageV1[] = [];
-  const otherEvents: Array<Readonly<{ kind: 'session'; update: SessionUpdateBody }> | Readonly<{ kind: 'stream'; segment: TranscriptStreamSegmentEphemeralMessage | TranscriptStreamSegmentDeltaEphemeralMessage }>> = [];
+  let revisions: SessionMessageV1[] = [];
+  let revisionsHead = 0;
+  let revisionsDirty = false;
+  let otherEvents: Array<Readonly<{ kind: 'session'; update: SessionUpdateBody }> | Readonly<{ kind: 'stream'; segment: TranscriptStreamSegmentEphemeralMessage | TranscriptStreamSegmentDeltaEphemeralMessage }>> = [];
+  let otherEventsHead = 0;
+  let lastOpenedAgentState: Readonly<{ version: number; value: string | null; opened: OpenSessionStoredContentResult }> | null = null;
   const detach: Array<() => void> = [];
   const stop = () => {
     if (!alive) return;
     alive = false;
     controller.abort();
     for (const dispose of detach.splice(0)) dispose();
-    messages.clear(); revisions.length = 0; otherEvents.length = 0;
+    messages.clear();
+    revisions = [];
+    revisionsHead = 0;
+    revisionsDirty = false;
+    otherEvents = [];
+    otherEventsHead = 0;
+    lastOpenedAgentState = null;
     params.signal.removeEventListener('abort', stop);
   };
   const fail = (error: unknown) => {
@@ -95,20 +105,60 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
           emit({ kind: 'messages', messages: [row], source: 'live' });
           continue;
         }
-        if (revisions.length) {
-          revisions.sort((left, right) => left.seq - right.seq);
-          const message = revisions.shift()!;
+        if (revisionsHead < revisions.length) {
+          if (revisionsDirty) {
+            if (revisionsHead > 0) {
+              revisions = revisions.slice(revisionsHead);
+              revisionsHead = 0;
+            }
+            revisions.sort((left, right) => left.seq - right.seq);
+            revisionsDirty = false;
+          }
+          const message = revisions[revisionsHead++]!;
+          if (revisionsHead === revisions.length) {
+            revisions.length = 0;
+            revisionsHead = 0;
+          } else if (revisionsHead > 64 && revisionsHead * 2 >= revisions.length) {
+            revisions = revisions.slice(revisionsHead);
+            revisionsHead = 0;
+          }
           const row = await opened(message);
           throwIfAborted(controller.signal);
           emit({ kind: 'message-updated', message: row });
           continue;
         }
-        const event = otherEvents.shift();
-        if (event) {
+        if (otherEventsHead < otherEvents.length) {
+          const event = otherEvents[otherEventsHead++]!;
+          if (otherEventsHead === otherEvents.length) {
+            otherEvents.length = 0;
+            otherEventsHead = 0;
+          } else if (otherEventsHead > 64 && otherEventsHead * 2 >= otherEvents.length) {
+            otherEvents = otherEvents.slice(otherEventsHead);
+            otherEventsHead = 0;
+          }
           if (event.kind === 'stream') emit({ kind: 'stream-segment', segment: event.segment });
           else {
-            const agentState = event.update.agentState ? await openSessionStateValue(params.content, event.update.agentState.value) : undefined;
-            throwIfAborted(controller.signal);
+            const incomingAgentState = event.update.agentState;
+            let agentState: OpenSessionStoredContentResult | undefined;
+            if (incomingAgentState) {
+              if (
+                lastOpenedAgentState
+                && lastOpenedAgentState.version === incomingAgentState.version
+                && lastOpenedAgentState.value === incomingAgentState.value
+              ) {
+                agentState = lastOpenedAgentState.opened;
+              } else {
+                agentState = await openSessionStateValue(params.content, incomingAgentState.value);
+                throwIfAborted(controller.signal);
+                if (agentState.status === 'ready') {
+                  lastOpenedAgentState = {
+                    version: incomingAgentState.version,
+                    value: incomingAgentState.value,
+                    opened: agentState,
+                  };
+                }
+              }
+            }
             emit({ kind: 'session-updated', update: event.update, ...(agentState ? { agentState } : {}) });
           }
           continue;
@@ -138,7 +188,12 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
         if (body.sid !== params.sessionId) return;
         if (body.delivery !== 'full') { fail(new Error('Session follower requires full message delivery')); return; }
         if (body.message.seq > lastSeq && !messages.has(body.message.seq)) messages.set(body.message.seq, body.message);
-        if (body.t === 'message-updated') revisions.push(body.message);
+        if (body.t === 'message-updated') {
+          if (revisionsHead < revisions.length && revisions[revisions.length - 1]!.seq > body.message.seq) {
+            revisionsDirty = true;
+          }
+          revisions.push(body.message);
+        }
       } else if (body.t === 'update-session' && body.id === params.sessionId) otherEvents.push({ kind: 'session', update: body });
       wake();
     }));

@@ -1,4 +1,4 @@
-import { commitMessageAgentStorage, scmGitRoutingStorage, scmBackendDefaultDiffStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
+import { scmGitRoutingStorage, scmBackendDefaultDiffStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { defineSettingsPage, settingsHosts } from '@/components/settings/catalog/settingDeclarations';
 import { scmDiffSummarySettingBinding, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@/settings/scmDiffSummary/settings';
 
@@ -8,23 +8,32 @@ import { remoteConfirmationStorage } from '@happier-dev/protocol/actions/setting
 export const SOURCE_CONTROL_SETTINGS = defineSettingsPage({
     pageId: 'sourceControl',
     sections: {
+        aiSuggestions: {
+            titleKey: 'files.editing.aiSuggestions.title',
+            settings: {
+                aiSuggestionsEnabled: {}, aiSuggestionsProvider: {}, aiSuggestionsModel: {}, aiSuggestionsNextEdit: {}, aiSuggestionsNextEditModel: {},
+                aiSuggestionsMode: {}, aiSuggestionsDelay: {}, aiSuggestionsExcluded: {},
+                aiSuggestionsDisabledLanguages: {}, aiSuggestionsUsage: {},
+            },
+        },
         walkthroughs: {
             titleKey: 'walkthroughSettings.title',
             settings: {
                 explainChanges: {},
-                summaryModel: { storage: scmDiffSummarySettingBinding(SCM_DIFF_SUMMARY_SETTING_KEYS.modelProfileOverride),  },
+                summaryModel: { storage: scmDiffSummarySettingBinding(SCM_DIFF_SUMMARY_SETTING_KEYS.runner),  },
                 outputLanguage: { storage: scmDiffSummarySettingBinding(SCM_DIFF_SUMMARY_SETTING_KEYS.outputLanguage) },
                 prepareAfterTurn: { storage: scmDiffSummarySettingBinding(SCM_DIFF_SUMMARY_SETTING_KEYS.prefetch),  },
                 investigateSurroundingFiles: { storage: scmDiffSummarySettingBinding(SCM_DIFF_SUMMARY_SETTING_KEYS.investigateSurroundingFiles) },
                 savedWalkthroughs: {},
+                reviewQualityAggregation: {},
             },
         },
         commits: {
             titleKey: 'settingsSourceControl.page.commits.title',
             settings: {
+                gitIdentity: {},
                 commitStrategy: {},
                 commitMessageGenerator: {},
-                commitMessageAgent: { storage: commitMessageAgentStorage },
                 commitMessageInstructions: {},
                 includeCoAuthoredBy: {},
             },
@@ -36,6 +45,7 @@ export const SOURCE_CONTROL_SETTINGS = defineSettingsPage({
                 confirmBeforePushing: { storage: remoteConfirmationStorage('push'),  },
                 pushRejection: {},
                 pullRequestPlacement: {},
+                resourceOpenLocation: {},
             },
         },
         routing: {
@@ -76,6 +86,9 @@ export const SOURCE_CONTROL_SETTINGS = defineSettingsPage({
             titleKey: 'settingsSourceControl.editor',
             settings: {
                 editorAutoSave: {},
+                editorFormatOnSave: {},
+                editorInlayHints: {},
+                editorSemanticHighlighting: {},
             },
         },
         // The same Editor section on the page; this row renders only with the rich Markdown editor.

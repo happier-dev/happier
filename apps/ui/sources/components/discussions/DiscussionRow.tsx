@@ -3,26 +3,45 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 
-import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol';
-import { readDiscussionMessagePreview } from './discussionTimelineProjection';
+import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
+import { readDiscussionMessagePreview, resolveDiscussionMessageSpeakerLabel } from './discussionTimelineProjection';
+import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import type { DiscussionListAttention } from '@/activity/attention/buildDiscussionListAttention';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
+import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
+import { CollectionRequestPeek } from '@/components/ui/lists/collection/CollectionRequestPeek';
+import type { CollectionRequestRef } from '@/components/ui/lists/collection/collectionRequestRef';
 
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { AvatarStack } from '@/components/ui/avatar/AvatarStack';
+import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { Item } from '@/components/ui/lists/Item';
-import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
-import { resolveHappierCollectionListRowPadding } from '@happier-dev/plugin-ui/presentation';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { collectionListStyles, useCollectionRowSelectedOnPlaneFill } from '@/components/ui/lists/collection/CollectionList';
+import { HAPPIER_COLLECTION_ROW_METRICS, resolveHappierCollectionListRowPadding } from '@happier-dev/plugin-ui/presentation';
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 import { ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { useSessionDisplayNameProjections } from '@/sync/store/hooks';
+import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
+import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
+import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
 
 /** The protocol supplies at most three recent authors. */
 const AUTHOR_AVATAR_PX = 20;
+/**
+ * A column row's leading mark: the shared compact row's identity slot, as a Sessions row's, so a glyph stands on the
+ * section label's edge and the title on the column's one text edge (owner, 2026-11-11).
+ */
+const COLUMN_MARK_PX = HAPPIER_COLLECTION_ROW_METRICS.identity.compact.slotSize;
 
 const styles = StyleSheet.create((theme) => ({
     title: {
@@ -36,10 +55,7 @@ const styles = StyleSheet.create((theme) => ({
         ...ITEM_SUBTITLE_TEXT_METRICS.compact,
         color: theme.colors.text.secondary,
     },
-    // What needs the viewer, in the attention tone (lab T2-A "needs approval" line).
-    subtitleAttention: { color: theme.colors.state.warning.foreground },
     trailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, flexShrink: 0 },
-    badge: { position: 'relative', top: 0, right: 0 },
     time: {
         ...Typography.default(),
         ...ITEM_SUBTITLE_TEXT_METRICS.tight,
@@ -54,7 +70,34 @@ type RowLabels = Readonly<{
     messages: (count: number) => string;
     unread: (count: number) => string;
     mentions: (count: number) => string;
+    onDoc: string;
+    openComments: (count: number) => string;
+    freshOpinions: (count: number) => string;
+    freshOpinionsSynthesis: (count: number) => string;
+    answerReviewSettled: string;
 }>;
+
+/**
+ * What the Discussion is, as the server's content-free summary facts say it (lab T2-L): a settled or
+ * answered round, or how many comments a Doc conversation holds. Null when no fact applies, so the row
+ * keeps the conversation itself; a pending round (no answers yet), an unknown fact and a Doc with nothing
+ * open are not summaries.
+ */
+export function resolveDiscussionRowSummary(
+    discussion: Pick<DiscussionOpenedSummaryV1, 'anchor' | 'roundOutcomeV1' | 'openCommentCount'>,
+    labels: Pick<RowLabels, 'onDoc' | 'openComments' | 'freshOpinions' | 'freshOpinionsSynthesis' | 'answerReviewSettled'>,
+): string | null {
+    const outcome = discussion.roundOutcomeV1;
+    if (outcome?.pattern === 'fresh_opinions' && outcome.answerCount > 0) {
+        return outcome.synthesized ? labels.freshOpinionsSynthesis(outcome.answerCount) : labels.freshOpinions(outcome.answerCount);
+    }
+    if (outcome?.pattern === 'answer_and_review' && outcome.settled) return labels.answerReviewSettled;
+    const open = discussion.openCommentCount;
+    if (discussion.anchor?.kind === 'doc' && typeof open === 'number' && open > 0) {
+        return `${labels.onDoc} · ${labels.openComments(open)}`;
+    }
+    return null;
+}
 
 /**
  * The row's second line: who wrote last, then how long the conversation is. Unread and mention
@@ -93,42 +136,95 @@ export function buildDiscussionRowAccessibilityLabel(input: Readonly<{
     return `${input.title}. ${facts.join(', ')}`;
 }
 
-function readLatestAuthorName(discussion: DiscussionOpenedSummaryV1): string | null {
-    const actor = discussion.latestMessage.accountActor;
-    if (!actor) return null;
-    if (actor.profile === null) return t('message.accountActorFormerMember');
-    return formatAccountDisplayName(actor.profile) ?? t('message.accountActorUnnamedMember');
+function readLatestSpeakerName(discussion: DiscussionOpenedSummaryV1): string {
+    return resolveDiscussionMessageSpeakerLabel(discussion.latestMessage, {
+        session: () => null,
+        workflowRun: () => null,
+    });
 }
 
-function readAuthorImage(discussion: DiscussionOpenedSummaryV1, accountId: string): string | null {
-    const actor = discussion.latestMessage.accountActor;
-    return actor?.accountId === accountId ? actor.profile?.avatarUrl ?? null : null;
+export function readDiscussionRowAccountAvatar(
+    actor: DiscussionOpenedSummaryV1['latestMessage']['accountActor'],
+    accountId: string,
+    viewerScope: ServerAccountScope,
+) {
+    return resolveAccountActorAvatar({ serverId: viewerScope.serverId, accountId },
+        actor?.accountId === accountId ? { ...actor, serverId: viewerScope.serverId } : null, viewerScope);
+}
+
+/** The Sessions the last message mentions, so the row can name them through the participant name owner. */
+function readLatestMentionedSessionIds(discussion: DiscussionOpenedSummaryV1): string[] {
+    const content = discussion.latestMessage.content;
+    if (!content) return [];
+    const ids = new Set<string>();
+    readDiscussionMessagePreview(content, { session: (sessionId) => { ids.add(sessionId); return null; } });
+    return [...ids];
 }
 
 /** The last message as one quiet line, "Mei: let's ask the bot…" (lab T2-A); null when it can't be opened. */
-function readLatestPreview(discussion: DiscussionOpenedSummaryV1, viewerAccountId: string): string | null {
+function readLatestPreview(discussion: DiscussionOpenedSummaryV1, viewerAccountId: string,
+    sessionName?: (sessionId: string) => string | null): string | null {
     const content = discussion.latestMessage.content;
     if (!content) return null;
     const accountName = (accountId: string) => {
         const actor = discussion.participantAccounts?.find(candidate => candidate.accountId === accountId)
             ?? (discussion.latestMessage.accountActor?.accountId === accountId ? discussion.latestMessage.accountActor : null);
-        return actor?.profile ? formatAccountDisplayName(actor.profile) : null;
+        return actor ? resolveAccountActorName(actor, actor.accountId === viewerAccountId) : null;
     };
-    const text = readDiscussionMessagePreview(content, { account: accountName });
+    const text = readDiscussionMessagePreview(content, { account: accountName, session: sessionName });
     if (text === null) return null;
-    const author = discussion.latestMessage.authorAccountId === viewerAccountId
+    const author = discussion.latestMessage.producerV1 === null
+        && discussion.latestMessage.authorAccountId === viewerAccountId
         ? rowLabels.you
-        : readLatestAuthorName(discussion);
+        : readLatestSpeakerName(discussion);
     return author ? `${author}: ${text}` : text;
 }
 
-function attentionLabel(reason: DiscussionListAttention['attentionReason']): string | null {
-    switch (reason) {
-        case 'draft_waiting': return t('session.collaboration.discussion.home.draftWaiting');
-        case 'approval_pending': return t('session.collaboration.discussion.home.approvalPending');
-        case 'mentioned': return t('session.collaboration.discussion.mentioned');
-        default: return null;
-    }
+function readConversationLine(discussion: DiscussionOpenedSummaryV1, conversation: string): string {
+    return discussion.anchor?.kind === 'doc' ? [rowLabels.onDoc, conversation].filter(Boolean).join(' · ') : conversation;
+}
+
+/** Only a visible subtitle that names a Session needs the Session name and privacy subscriptions. */
+function DiscussionSessionMentionPreview(props: Readonly<{
+    discussion: DiscussionOpenedSummaryV1;
+    viewerAccountId: string;
+    fallback: string;
+    addresses: ReadonlyArray<Readonly<{ sessionId: string; serverId: string }>>;
+}>): string {
+    const names = useSessionDisplayNameProjections(props.addresses, useDiscussionSessionLabelProjection());
+    const preview = readLatestPreview(props.discussion, props.viewerAccountId, (sessionId) => {
+        const index = props.addresses.findIndex((address) => address.sessionId === sessionId);
+        return names[index] ?? null;
+    });
+    return readConversationLine(props.discussion, preview ?? props.fallback);
+}
+
+function renderDiscussionPreview(discussion: DiscussionOpenedSummaryV1, viewerAccountId: string, serverId: string, fallback: string): React.ReactNode {
+    // A mentioned agent reads by its name, as the thread names it, never as "Session participant" (R2-5).
+    const sessionIds = readLatestMentionedSessionIds(discussion);
+    if (sessionIds.length > 0) return <DiscussionSessionMentionPreview
+        discussion={discussion}
+        viewerAccountId={viewerAccountId}
+        addresses={sessionIds.map((sessionId) => ({ sessionId, serverId }))}
+        fallback={fallback}
+    />;
+    return readConversationLine(discussion, readLatestPreview(discussion, viewerAccountId) ?? fallback);
+}
+
+/**
+ * A Discussion with nobody else in it (a second opinion, a talk with agents about a Doc) is marked by what it
+ * is about, not by the viewer's own face (lab T2-L). Null keeps the faces, including when who is in it is
+ * unknown.
+ */
+export function resolveDiscussionRowGlyph(
+    discussion: Pick<DiscussionOpenedSummaryV1, 'anchor' | 'participantAccounts'>,
+    viewerAccountId: string,
+): IconName | null {
+    const accounts = discussion.participantAccounts;
+    if (!accounts || accounts.some(actor => actor.accountId !== viewerAccountId)) return null;
+    if (discussion.anchor?.kind === 'session' && discussion.anchor.messageId) return 'scales';
+    if (discussion.anchor?.kind === 'doc') return 'file-text';
+    return 'robot';
 }
 
 const rowLabels: RowLabels = {
@@ -137,6 +233,11 @@ const rowLabels: RowLabels = {
     messages: (count) => t('session.collaboration.discussion.messageCount', { count }),
     unread: (count) => t('session.collaboration.discussion.unreadCount', { count }),
     mentions: (count) => t('session.collaboration.discussion.unreadMentionCount', { count }),
+    get onDoc() { return t('session.collaboration.discussion.rowOnDoc'); },
+    openComments: (count) => t('session.collaboration.discussion.rowOpenComments', { count }),
+    freshOpinions: (count) => t('session.collaboration.discussion.rowFreshOpinions', { count }),
+    freshOpinionsSynthesis: (count) => t('session.collaboration.discussion.rowFreshOpinionsSynthesis', { count }),
+    get answerReviewSettled() { return t('session.collaboration.discussion.rowAnswerReviewSettled'); },
 };
 
 /**
@@ -148,28 +249,47 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
     discussion: DiscussionOpenedSummaryV1;
     /** The viewing Account, so its own last message reads "You". */
     viewerAccountId: string;
-    onPress: () => void;
+    onOpenDiscussion: (discussionId: string, title?: string | null) => void;
     selected?: boolean;
+    multiSelection?: ListMultiSelectionStore;
     /** `column`: a row of the Discussions column, on the list anatomy's gutter and selected chip. */
     geometry?: 'pane' | 'column';
     /** What needs the viewer here, from the list's attention projection. */
-    attentionReason?: DiscussionListAttention['attentionReason'];
+    attentionReason: DiscussionListAttention['attentionReason'];
+    attentionType: DiscussionListAttention['attentionType'];
+    word?: DiscussionListAttention['word'];
+    agentName?: string | null;
+    /** Qualified by the list's existing scoped approval join; the row never loads an inventory. */
+    serverId: string;
+    approvalArtifactId?: string;
+    statusWords?: boolean;
+    presented?: boolean;
 }>): React.ReactElement {
     const { discussion } = props;
+    const selection = useCollectionRowSelection(props.multiSelection, discussion.id);
+    const workStatus = resolveWorkStatusTone({ kind: 'discussion', facts: props });
+    const { theme } = useUnistyles();
+    const selectedFill = useCollectionRowSelectedOnPlaneFill();
+    const requestRef = React.useMemo<CollectionRequestRef | null>(() => props.serverId && props.approvalArtifactId
+        ? { kind: 'approval', serverId: props.serverId, artifactId: props.approvalArtifactId } : null,
+    [props.approvalArtifactId, props.serverId]);
     const title = discussion.title ?? t('session.collaboration.discussion.encryptedTitle');
     const unread = discussion.unreadCount > 0;
     const mentioned = unread && discussion.unreadMentionCount > 0;
     const relativeTime = formatShortRelativeTime(discussion.latestMessage.createdAt);
     const subtitle = buildDiscussionRowSubtitle({
-        latestAuthor: readLatestAuthorName(discussion),
-        latestIsViewer: discussion.latestMessage.authorAccountId === props.viewerAccountId,
+        latestAuthor: readLatestSpeakerName(discussion),
+        latestIsViewer: discussion.latestMessage.producerV1 === null
+            && discussion.latestMessage.authorAccountId === props.viewerAccountId,
         producedByAgent: discussion.latestMessage.producerV1?.kind === 'agent',
         messageCount: discussion.messageSeq,
         labels: rowLabels,
     });
     const column = props.geometry === 'column';
-    // The column's leading cluster holds two faces (lab T2-A) so titles keep the column's text rhythm.
-    const authorSlots = column ? 2 : 3;
+    // The column shows up to two faces in one leading slot, so a row with nobody else in it reserves nothing extra
+    // and every title keeps one edge (owner 2026-11-05). In a pane the row leads with one mark, its latest author, in
+    // the pane's icon column, so the title shares the text edge of every other row there; the second line says who wrote.
+    const authorSlots = column ? 2 : 1;
     // The column's faces are who is in it (owner and invited people, others first), not who wrote last.
     const participants = column && discussion.participantAccounts?.length
         ? [...discussion.participantAccounts.filter(actor => actor.accountId !== props.viewerAccountId),
@@ -178,45 +298,96 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
     const authors = participants
         ? participants.slice(0, authorSlots).map(actor => actor.accountId)
         : discussion.recentAuthorAccountIds.slice(0, authorSlots);
-    const faceImage = (accountId: string) => participants?.find(actor => actor.accountId === accountId)?.profile?.avatarUrl
-        ?? readAuthorImage(discussion, accountId);
-    const selected = props.selected ?? false;
-    // In the column, what needs you replaces the second line (lab T2-A); the pane keeps its dot badge.
-    const attentionLine = column
-        ? attentionLabel(props.attentionReason !== undefined ? props.attentionReason : mentioned ? 'mentioned' : null)
-        : null;
-    const preview = column && !attentionLine ? readLatestPreview(discussion, props.viewerAccountId) : null;
+    const glyph = column ? resolveDiscussionRowGlyph(discussion, props.viewerAccountId) : null;
+    const faceAvatar = (accountId: string) => readDiscussionRowAccountAvatar(
+        participants?.find(candidate => candidate.accountId === accountId) ?? discussion.latestMessage.accountActor,
+        accountId,
+        { serverId: props.serverId, accountId: props.viewerAccountId },
+    );
+    const selected = selection.isSelectionMode ? selection.isSelected : props.selected ?? false;
+    // The amber dot alone says it needs the viewer (ruling 2026-11-01): the "Needs you" heading carries the meaning,
+    // and the word sits beside the dot only with status words on; the dot is also the request's peek.
+    const statusGlyph = (column || requestRef !== null) && resolveWorkStatusRowMark(workStatus) !== 'none'
+        && workStatus.state !== 'unread' ? workStatus : null;
+    // The second line is what the Discussion is, from the list's summary facts (round outcome, open comments); a Doc
+    // conversation without one says so before its latest message (lab T2-L "On a doc").
+    const summaryLine = resolveDiscussionRowSummary(discussion, rowLabels);
+    const fallback = subtitle.join(' · ');
+    const secondLine = summaryLine ?? renderDiscussionPreview(discussion, props.viewerAccountId, props.serverId, fallback);
+    const statusContent = statusGlyph ? <View style={styles.trailing}>
+        {props.statusWords && statusGlyph.word ? <Text testID={`session-discussion-row-status-word-${discussion.id}`}
+            variant="meta" numberOfLines={1} style={workStatusWordStyle(statusGlyph.tone)}>{statusGlyph.word}</Text> : null}
+        <WorkStatusRowMark status={statusGlyph} testIDSuffix={`discussion-${discussion.id}`} animationEnabled={props.presented !== false} />
+    </View> : null;
+    const statusControl = statusContent && requestRef ? <CollectionRequestPeek request={requestRef}
+        description={title} presented={props.presented} testID={`discussion-request-peek:${discussion.id}`}>
+        {statusContent}
+    </CollectionRequestPeek> : statusContent;
+    const mark = column ? <AvatarStack
+                testID={`session-discussion-row-recent-authors-${discussion.id}`}
+                size={COLUMN_MARK_PX}
+                slot
+                entries={glyph ? [{ key: 'glyph', avatar: false, testID: `session-discussion-row-glyph-${discussion.id}`,
+                    content: <Icon name={glyph} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }]
+                    : authors.map((accountId) => {
+                    const avatar = faceAvatar(accountId);
+                    return {
+                        key: accountId,
+                        testID: `session-discussion-row-recent-author-${discussion.id}-${accountId}`,
+                        content: <Avatar id={avatar.id} imageUrl={avatar.imageUrl} size={COLUMN_MARK_PX} />,
+                    };
+                })}
+            /> : null;
+    const trailing = <View style={styles.trailing} accessible={false} importantForAccessibility={requestRef ? 'auto' : 'no-hide-descendants'}>
+                {mentioned && !column ? (
+                    <TabBadge testID={`session-discussion-row-mention-${discussion.id}`} variant="dot" inline tone={workStatus.tone === 'neutral' ? 'neutral' : 'attention'} />
+                ) : null}
+                {unread ? (
+                    <TabBadge testID={`session-discussion-row-unread-${discussion.id}`} variant="count" inline value={discussion.unreadCount} tone="neutral" />
+                ) : null}
+                {/* One status slot: the state's glyph, or how long ago it last spoke. */}
+                {statusControl ? statusControl
+                    : relativeTime ? <Text style={styles.time}>{relativeTime}</Text> : null}
+            </View>;
     return (
         <Item
+            rowRole="item"
             testID={`session-discussion-row-${discussion.id}`}
-            accessibilityRole="button"
+            accessibilityRole={selection.isSelectionMode ? 'checkbox' : 'button'}
+            accessibilityChecked={selection.isSelectionMode ? selection.isSelected : undefined}
             accessibilityLabel={buildDiscussionRowAccessibilityLabel({
                 title,
-                subtitle,
+                // The glyph's state is spoken first, as its word.
+                subtitle: [...(statusGlyph?.word ? [statusGlyph.word] : []), ...(summaryLine ? [summaryLine] : []), ...subtitle],
                 unreadCount: discussion.unreadCount,
                 unreadMentionCount: mentioned ? discussion.unreadMentionCount : 0,
                 relativeTime,
                 labels: rowLabels,
             })}
             selected={selected}
-            onPress={props.onPress}
+            rightElementOutsidePressable={requestRef !== null}
+            onPress={event => { if (!selection.selectOnPress(event)) props.onOpenDiscussion(discussion.id, discussion.title); }}
+            onLongPress={selection.onLongPress}
+            pressableRef={props.multiSelection ? selection.pressableRef : undefined}
+            onFocus={selection.onFocus}
+            onKeyDown={props.multiSelection ? selection.onKeyDown : undefined}
             {...(column ? {
-                pressableStyle: selected ? [collectionListStyles.row, collectionListStyles.rowSelectedOnPlane] : collectionListStyles.row,
+                pressableStyle: selected ? [collectionListStyles.row, selectedFill] : collectionListStyles.row,
                 style: resolveHappierCollectionListRowPadding(0),
+                iconBoxSize: COLUMN_MARK_PX,
             } : {})}
             density="compact"
             showChevron={false}
             showDivider={false}
-            leftElement={<AvatarStack
-                testID={`session-discussion-row-recent-authors-${discussion.id}`}
-                size={AUTHOR_AVATAR_PX}
-                reservedCount={authorSlots}
-                entries={authors.map((accountId) => ({
-                    key: accountId,
-                    testID: `session-discussion-row-recent-author-${discussion.id}-${accountId}`,
-                    content: <Avatar id={accountId} imageUrl={faceImage(accountId)} size={AUTHOR_AVATAR_PX} />,
-                }))}
-            />}
+            {...(selection.isSelectionMode ? { leftElement: <ListSelectionMark selected={selection.isSelected} /> } : column ? { leftElement: mark } : {
+                // A pane row's one face takes the pane's icon slot itself, so its title starts on the same
+                // text edge as Followers and Following beneath it.
+                icon: authors[0] ? <View testID={`session-discussion-row-recent-authors-${discussion.id}`}>
+                    <View testID={`session-discussion-row-recent-author-${discussion.id}-${authors[0]}`}>
+                        <Avatar id={faceAvatar(authors[0]).id} imageUrl={faceAvatar(authors[0]).imageUrl} size={AUTHOR_AVATAR_PX} />
+                    </View>
+                </View> : undefined,
+            })}
             title={<Text
                     testID={`session-discussion-row-title-${discussion.id}`}
                     style={[styles.title, unread ? styles.titleUnread : null, column && selected ? collectionListStyles.rowTitleSelectedOnPlane : null]}
@@ -224,18 +395,8 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
                 >
                     {title}
                 </Text>}
-            subtitle={attentionLine
-                ? <Text style={[styles.subtitle, styles.subtitleAttention]} numberOfLines={1}>{attentionLine}</Text>
-                : <Text style={styles.subtitle} numberOfLines={1}>{preview ?? subtitle.join(' · ')}</Text>}
-            rightElement={<View style={styles.trailing} accessible={false} importantForAccessibility="no-hide-descendants">
-                {mentioned && !column ? (
-                    <TabBadge testID={`session-discussion-row-mention-${discussion.id}`} variant="dot" tone="attention" style={styles.badge} />
-                ) : null}
-                {unread ? (
-                    <TabBadge testID={`session-discussion-row-unread-${discussion.id}`} variant="count" value={discussion.unreadCount} tone="neutral" style={styles.badge} />
-                ) : null}
-                {relativeTime ? <Text style={styles.time}>{relativeTime}</Text> : null}
-            </View>}
+            subtitle={<Text testID={`session-discussion-row-subtitle-${discussion.id}`} style={styles.subtitle} numberOfLines={1}>{secondLine}</Text>}
+            rightElement={trailing}
         />
     );
 });
@@ -246,18 +407,22 @@ const SKELETON_TITLE_WIDTHS = ['62%', '78%', '54%'] as const;
  * A conversation row's reserved shape while the first page is read: the author mark, the title and
  * the second line, at the row's own geometry so the list does not move when the rows arrive.
  */
-export function DiscussionRowSkeleton(props: Readonly<{ index: number; testID?: string }>): React.ReactElement {
+export function DiscussionRowSkeleton(props: Readonly<{ index: number; column?: boolean; testID?: string }>): React.ReactElement {
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
     const color = theme.colors.surface.skeleton;
     return (
         <View testID={props.testID} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
             <Item
+                rowRole="item"
                 mode="info" density="compact" showChevron={false} showDivider={false}
-                leftElement={<AvatarStack size={AUTHOR_AVATAR_PX} reservedCount={3} entries={[{
+                {...(props.column ? { pressableStyle: collectionListStyles.row, style: resolveHappierCollectionListRowPadding(0), iconBoxSize: COLUMN_MARK_PX, leftElement: <AvatarStack size={COLUMN_MARK_PX} slot entries={[{
                     key: 'author', avatar: false,
-                    content: <HappierSkeletonBlock color={color} width={AUTHOR_AVATAR_PX} height={AUTHOR_AVATAR_PX} radius={AUTHOR_AVATAR_PX / 2} reducedMotion={reducedMotion} />,
-                }]} />}
+                    content: <HappierSkeletonBlock color={color} width={COLUMN_MARK_PX} height={COLUMN_MARK_PX} radius={COLUMN_MARK_PX / 2} reducedMotion={reducedMotion} />,
+                }]} /> } : {
+                    // The row's face slot, where its one author arrives.
+                    icon: <HappierSkeletonBlock color={color} width={AUTHOR_AVATAR_PX} height={AUTHOR_AVATAR_PX} radius={AUTHOR_AVATAR_PX / 2} reducedMotion={reducedMotion} />,
+                })}
                 title={<HappierSkeletonBlock color={color} width={SKELETON_TITLE_WIDTHS[props.index % SKELETON_TITLE_WIDTHS.length]} height={10} reducedMotion={reducedMotion} />}
                 subtitle={<HappierSkeletonBlock color={color} width="36%" height={8} reducedMotion={reducedMotion} />}
             />

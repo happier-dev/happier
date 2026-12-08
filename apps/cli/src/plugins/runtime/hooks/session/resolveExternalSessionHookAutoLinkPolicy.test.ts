@@ -25,17 +25,46 @@ const qualifiedIdentity = {
         contractVersion: 1,
     },
 } as const;
+const canonicalSource = { kind: 'fixture.source', root: '/private/redacted' } as const;
+const sameSourceKeyOwner = () => ({
+    sourceKey: 'fixture.source:canonical',
+    resolveSourceKey: () => 'fixture.source:canonical',
+});
 
 afterEach(() => {
     resetActiveAccountSettingsSnapshotForTests();
 });
 
 describe('resolveExternalSessionHookAutoLinkPolicy', () => {
+    it('admits source consent for an exact linked identity enriched by the Agent', async () => {
+        const source = { kind: 'fixture.source', root: '/fixture' };
+        const linkedSource = { ...source, project: 'project-1' };
+        const rootKey = 'fixture.source:root';
+        const linkedKey = 'fixture.source:root:project-1';
+        const machineId = 'machine-1';
+        const sourcePolicyId = deriveExternalSessionsAutoLinkSourcePolicyIdV1({
+            machineId, qualifiedIdentity, canonicalResolvedSourceKey: rootKey,
+        });
+        const input = { machineId, agentId: 'fixture', qualifiedIdentity, source: linkedSource, admittedSource: source };
+        await expect(resolveExternalSessionHookAutoLinkPolicy(input, {
+            readAccountScopeKey: () => 'requester-account',
+            readAccountSettings: () => ({
+                externalSessionsSettingsV1: {
+                    v: 1,
+                    keepPassivelyFollowingAfterRestart: false,
+                    autoLinkSourcePolicies: [{ machineId, qualifiedIdentity, sourcePolicyId, enabledAtMs: 1 }],
+                },
+            }) as unknown as AccountSettings,
+            resolveSourceKeyOwner: async (_agentId, candidate) => ({
+                sourceKey: 'project' in candidate ? linkedKey : rootKey,
+                resolveSourceKey: (candidate) => 'project' in candidate ? linkedKey : rootKey,
+            }),
+        })).resolves.toMatchObject({ accountScopeKey: 'requester-account', sourcePolicyId, canonicalResolvedSourceKey: linkedKey });
+    });
+
     it('fails closed unless the canonical source-derived policy is explicitly enabled', async () => {
         const readAccountScopeKey = () => 'account-scope-test';
-        const resolveSourceKeyOwner = vi.fn(async () => ({
-            sourceKey: 'fixture.source:canonical',
-        }));
+        const resolveSourceKeyOwner = vi.fn(async () => sameSourceKeyOwner());
         const readAccountSettings = vi.fn<() => AccountSettings | null>(
             () => ({}) as AccountSettings,
         );
@@ -43,7 +72,8 @@ describe('resolveExternalSessionHookAutoLinkPolicy', () => {
             machineId: 'machine-1',
             agentId: 'fixture',
             qualifiedIdentity,
-            source: { kind: 'fixture.source', root: '/private/redacted' },
+            source: canonicalSource,
+            admittedSource: canonicalSource,
         } as const;
 
         await expect(resolveExternalSessionHookAutoLinkPolicy(input, {
@@ -97,15 +127,14 @@ describe('resolveExternalSessionHookAutoLinkPolicy', () => {
     });
 
     it('rejects malformed sources and mismatched qualified policy scopes', async () => {
-        const resolveSourceKeyOwner = vi.fn(async () => ({
-            sourceKey: 'fixture.source:canonical',
-        }));
+        const resolveSourceKeyOwner = vi.fn(async () => sameSourceKeyOwner());
 
         await expect(resolveExternalSessionHookAutoLinkPolicy({
             machineId: 'machine-1',
             agentId: 'fixture',
             qualifiedIdentity,
             source: { kind: '' },
+            admittedSource: canonicalSource,
         }, {
             readAccountSettings: () => null,
             resolveSourceKeyOwner,
@@ -197,11 +226,10 @@ describe('resolveExternalSessionHookAutoLinkPolicy', () => {
             machineId: 'machine-1',
             agentId: 'fixture',
             qualifiedIdentity,
-            source: { kind: 'fixture.source', root: '/private/redacted' },
+            source: canonicalSource,
+            admittedSource: canonicalSource,
         }, {
-            resolveSourceKeyOwner: async () => ({
-                sourceKey: 'fixture.source:canonical',
-            }),
+            resolveSourceKeyOwner: async () => sameSourceKeyOwner(),
         });
         expect(resolved).toEqual({
             accountScopeKey: 'account-scope-a',

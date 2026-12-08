@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 
 import type { TriageAdministerSavedViewInputV1 } from '../../actions/savedViewsProtocol.js';
+import { TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 } from '../../settings/savedViews.js';
 import type { CorpusSavedViewsReadV1 } from '../../settings/savedViews.js';
 import { useTriageDurableAccount } from '../durable/accountDurableState.js';
 import {
-  createActionTriageSavedViewsTransport,
-  createDirectTriageSavedViewsTransport,
+  createTriageSavedViewsTransport,
   readTriageSavedViewsProjectionV1,
-  type TriageSavedViewsTransportV1,
 } from './savedViewsCommand.js';
 
 /**
@@ -52,8 +51,10 @@ export type TriageMountedSavedViewsV1 = Readonly<{
   unavailableReason: string | null;
   /** Retry the authoritative Account-KV read after a transient failure. */
   retry(): void;
+  /** Read the current catalog for an explicit selection; refusals never return the retained set. */
+  refresh(signal: AbortSignal): Promise<CorpusSavedViewsReadV1 | null>;
   /**
-   * Run one explicit create/rename/update/delete/select.
+   * Run one explicit create/rename/update/delete.
    *
    * It resolves to the authoritative projection when the owner applied the
    * write, and to `null` for every settled refusal — so a caller can make the
@@ -70,50 +71,60 @@ const UNAVAILABLE_REASON = 'Happier cannot reach your account right now, so save
 
 export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
   const hostApi = usePluginHostApi();
+  const { active } = usePluginSurfaceActivity();
   const durable = useTriageDurableAccount();
-  const readiness = usePluginHostReadiness(durable.savedViews === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
+  const dataClient = usePluginUiDataClientOrNull();
+  const readiness = usePluginHostReadiness(active && durable.savedViews === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const text = usePluginTranslation();
-  // One owner, two transports. Direct Account KV when this mount can
-  // reach the Account — which is what keeps saved views readable and writable
-  // while no daemon is — and the published Actions otherwise.
-  const transport = useMemo<TriageSavedViewsTransportV1>(
-    () => durable.savedViews
-      ? createDirectTriageSavedViewsTransport(durable.savedViews, hostApi)
-      : createActionTriageSavedViewsTransport(hostApi),
+  const transport = useMemo(
+    () => createTriageSavedViewsTransport(hostApi, durable.savedViews),
     [durable.savedViews, hostApi],
   );
   const [saved, setSaved] = useState<CorpusSavedViewsReadV1 | null>(null);
   const [revision, setRevision] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<TriageSavedViewsNoticeV1 | null>(null);
-  const [unavailableReason, setUnavailableReason] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
   // Reads settle out of order; only the newest one may publish.
   const generation = useRef(0);
 
-  const read = useCallback(async (signal: AbortSignal): Promise<void> => {
-    if (readiness.pending || readiness.ready === false) return;
+  const read = useCallback(async (signal: AbortSignal, fresh?: true): Promise<CorpusSavedViewsReadV1 | null> => {
+    if (readiness.pending || readiness.ready === false || signal.aborted) return null;
     generation.current += 1;
     const current = generation.current;
     try {
-      const projection = await transport.read({ signal });
-      if (signal.aborted || current !== generation.current) return;
-      setSaved(readTriageSavedViewsProjectionV1(projection));
+      const projection = await transport.read({ signal, fresh });
+      if (signal.aborted || current !== generation.current) return null;
+      const saved = readTriageSavedViewsProjectionV1(projection);
+      setSaved(saved);
       setRevision(projection.revision);
-      setUnavailableReason(null);
+      setUnavailable(false);
+      return saved;
     } catch {
-      if (signal.aborted || current !== generation.current) return;
+      if (signal.aborted || current !== generation.current) return null;
       // The retained set stays on screen: it is the last thing the Account
       // actually said, and blanking it would read as "you saved no views".
-      setUnavailableReason(text('plugins.triage.surface.views.unavailable', UNAVAILABLE_REASON));
+      setUnavailable(true);
+      return null;
     }
-  }, [text, transport, readiness.pending, readiness.ready]);
+  }, [transport, readiness.pending, readiness.ready]);
 
   useEffect(() => {
-    if (readiness.pending || readiness.ready === false) return;
+    if (!active || readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
+    let watch: Readonly<{ dispose(): void }> | undefined;
     void read(controller.signal);
-    return () => { controller.abort(); };
-  }, [read, readiness.pending, readiness.ready, readiness.revision]);
+    if (dataClient) {
+      void dataClient.watchAccountData({ kind: 'kv', key: TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 },
+        () => { void read(controller.signal); }, { signal: controller.signal }).then(opened => {
+          if (controller.signal.aborted) { opened.dispose(); return; }
+          watch = opened;
+        }).catch(() => {
+          if (!controller.signal.aborted) setUnavailable(true);
+        });
+    }
+    return () => { controller.abort(); watch?.dispose(); };
+  }, [active, dataClient, read, readiness.pending, readiness.ready, readiness.revision]);
 
   const retry = useCallback(() => {
     if (readiness.pending || readiness.ready === false) return;
@@ -121,7 +132,7 @@ export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
     // Keep the unavailable state visible until the Account actually answers;
     // clearing it at press time would enable stale-view writes while this read
     // is still unresolved.
-    void read(controller.signal);
+    void read(controller.signal, true);
   }, [read, readiness.pending, readiness.ready]);
 
   const administer = useCallback(async (
@@ -131,22 +142,20 @@ export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
     viewId: string | null;
     revision: string;
   }> | null> => {
-    if (busy || unavailableReason !== null || revision === null) return null;
+    if (busy || unavailable || revision === null) return null;
     const controller = new AbortController();
     setBusy(true);
     setNotice(null);
     try {
       const result = await transport.administer(input, { signal: controller.signal });
-      if (result === null) return null;
       if (result.status === 'applied') {
         const projection = readTriageSavedViewsProjectionV1({
           availability: 'parsed',
           views: result.views ?? [],
-          selectedViewId: result.selectedViewId ?? null,
         });
         setSaved(projection);
         if (result.revision === undefined || result.viewId === undefined) {
-          setUnavailableReason(text('plugins.triage.surface.views.unavailable', UNAVAILABLE_REASON));
+          setUnavailable(true);
           return null;
         }
         setRevision(result.revision);
@@ -171,12 +180,13 @@ export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
         setNotice({ tone: 'warning', message: text('happier.plugin-ui.action.error.denied', 'This isn’t allowed here.') });
         return null;
       }
-      setUnavailableReason(text('plugins.triage.surface.views.unavailable', UNAVAILABLE_REASON));
+      setUnavailable(true);
       return null;
     } finally {
       setBusy(false);
     }
-  }, [busy, read, revision, text, transport, unavailableReason]);
+  }, [busy, read, revision, text, transport, unavailable]);
+  const unavailableReason = unavailable ? text('plugins.triage.surface.views.unavailable', UNAVAILABLE_REASON) : null;
 
   return useMemo(() => Object.freeze({
     saved,
@@ -185,8 +195,9 @@ export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
     notice,
     unavailableReason: readiness.pending ? null : unavailableReason,
     retry,
+    refresh: read,
     administer,
-  }), [administer, busy, notice, retry, revision, saved, unavailableReason, readiness.pending]);
+  }), [administer, busy, notice, read, retry, revision, saved, unavailableReason, readiness.pending]);
 }
 
 /**

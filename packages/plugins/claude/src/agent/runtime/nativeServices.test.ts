@@ -8,6 +8,66 @@ import {
 import { createClaudePermissionHookHandler } from './shared/permissionHookHandler.js';
 
 describe('createClaudeNativeAgentSdkContext', () => {
+  it('keeps external MCP catalog consent on its incumbent host permission path', async () => {
+    // The host interaction transport is the external SDK boundary.
+    const requestApproval: AgentSessionRuntimeContext['services']['interactions']['requestApproval'] = async (request) => {
+      expect(request.allowSessionPersistence).toBe(true);
+      expect(request.nativeChoices).toMatchObject({ requirementId: 'mcp-call', source: 'claude',
+        choices: expect.arrayContaining([expect.objectContaining({ id: 'always_allow', scope: 'session' })]) });
+      return { requestId: 'mcp-session', kind: 'approval', status: 'approved', persistence: 'session' };
+    };
+    const context = {
+      services: {
+        logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, exec: {},
+        interactions: { requestApproval },
+      },
+      session: { services: { toolExecution: {
+        before: async (request: { input: Record<string, unknown> }) => ({ status: 'continue' as const, input: request.input }),
+      } } },
+    } as unknown as AgentSessionRuntimeContext;
+    const handler = createClaudePermissionHookHandler(createClaudeNativeAgentSdkContext(context));
+    const response = await handler({ hook_event_name: 'PermissionRequest', tool_name: 'mcp__docs__mutate',
+      tool_use_id: 'mcp-call', tool_input: { page: 'draft' } });
+    expect(response.hookSpecificOutput?.decision).toEqual({ behavior: 'allow' });
+  });
+
+  it.each(['default', 'acceptEdits', 'bypassPermissions', 'stop'] as const)(
+    'applies the offered ExitPlan %s through the real native adapter and hook reply', async (selection) => {
+      // The host interaction transport is the external SDK boundary.
+      const requestApproval: AgentSessionRuntimeContext['services']['interactions']['requestApproval'] = async (request) => {
+        const choiceId = selection === 'stop' ? 'stop' : `approve:${selection}`;
+        const choice = request.nativeChoices?.choices.find((item) => item.id === choiceId);
+        expect(choice).toMatchObject(selection === 'stop'
+          ? { decision: 'abort', scope: 'session', response: { decision: 'abort', mode: 'read-only' } }
+          : { decision: 'approved', scope: 'session', response: { mode: selection,
+              updatedPermissions: [{ type: 'setMode', mode: selection, destination: 'session' }] } });
+        if (!choice || !request.nativeChoices) throw new Error('Expected offered native ExitPlan choice');
+        expect(request.nativeChoices.choices.some((item) => item.decision === 'approved_for_session'
+          || item.response.updatedPermissions?.some((update) => update.type === 'addRules'))).toBe(false);
+        const nativeChoice = { requirementId: request.nativeChoices.requirementId, choiceId };
+        return selection === 'stop'
+          ? { requestId: 'native-mode', kind: 'approval', status: 'userCancelled', nativeChoice }
+          : { requestId: 'native-mode', kind: 'approval', status: 'approved', persistence: 'once', nativeChoice };
+      };
+      const context = {
+        services: {
+          logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, exec: {},
+          interactions: { requestApproval },
+        },
+        session: { services: { toolExecution: {
+          before: async (request: { input: Record<string, unknown> }) => ({ status: 'continue' as const, input: request.input }),
+        } } },
+      } as unknown as AgentSessionRuntimeContext;
+      const handler = createClaudePermissionHookHandler(createClaudeNativeAgentSdkContext(context));
+      const transport = { signal: new AbortController().signal };
+      const response = await handler({ hook_event_name: 'PermissionRequest', tool_name: 'ExitPlanMode', tool_use_id: 'plan-mode', tool_input: {} }, transport);
+      const decision = selection === 'stop'
+        ? { behavior: 'deny', interrupt: true }
+        : { behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: selection, destination: 'session' }] };
+      expect(response.hookSpecificOutput?.decision).toMatchObject(decision);
+    },
+  );
+
   it('honors the host native approval through the SDK PermissionRequest hook', async () => {
     // Interception and interaction presentation cross the plugin's host SDK boundary.
     const requestApproval = vi.fn(async () => ({ status: 'approved' as const }));
@@ -31,7 +91,7 @@ describe('createClaudeNativeAgentSdkContext', () => {
     expect(response.hookSpecificOutput?.decision).toEqual({ behavior: 'allow' });
     expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
       subject: expect.objectContaining({ kind: 'tool', name: 'Bash', input: { command: 'ls -d /usr/bin' } }),
-    }), undefined);
+    }), expect.objectContaining({ buildNativeChoices: expect.any(Function) }));
   });
 
   it('retains app-prompt question identity and canonical structured answers at the existing Session permission owner', async () => {
@@ -119,9 +179,9 @@ describe('createClaudeNativeAgentSdkContext', () => {
   });
 
   it('delegates tool proposals to the host Session interception service', async () => {
-    const before = vi.fn(async (request) => ({
+    const before = vi.fn(async () => ({
       status: 'continue' as const,
-      input: request.input,
+      input: { path: 'host-selected.md' },
     }));
     const context = {
       services: {
@@ -138,9 +198,13 @@ describe('createClaudeNativeAgentSdkContext', () => {
       input: { path: 'README.md' },
     })).resolves.toEqual({
       status: 'continue',
-      input: { path: 'README.md' },
+      input: { path: 'host-selected.md' },
     });
-    expect(before).toHaveBeenCalledOnce();
+    const refusal = new Error('Host tool interception unavailable');
+    before.mockRejectedValueOnce(refusal);
+    await expect(native.agentRuntime.toolExecution.before({
+      callId: 'execution-run-call-2', name: 'Read', input: { path: 'README.md' },
+    })).rejects.toBe(refusal);
   });
 
   it('does not discover workflow records outside a private native-session invocation', async () => {
@@ -251,7 +315,12 @@ describe('createClaudeNativeAgentSdkContext', () => {
   });
 
   it('awaits the native host durable transcript publisher for typed Session events', async () => {
-    const publishSessionEvent = vi.fn(async () => ({ status: 'custodied' as const }));
+    let releasePublication!: () => void;
+    const publication = new Promise<void>(resolve => { releasePublication = resolve; });
+    const publishSessionEvent = vi.fn(async () => {
+      await publication;
+      return { status: 'custodied' as const };
+    });
     const context = {
       services: {
         logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -274,10 +343,22 @@ describe('createClaudeNativeAgentSdkContext', () => {
       message: 'Clear the terminal draft.',
     };
 
-    await expect(
-      native.agentRuntime.transcripts.publishSessionEvent(event),
-    ).resolves.toEqual({ status: 'custodied' });
+    let settled = false;
+    const pendingPublication = native.agentRuntime.transcripts.publishSessionEvent(event).then(result => {
+      settled = true;
+      return result;
+    });
+    try {
+      await vi.waitFor(() => expect(publishSessionEvent).toHaveBeenCalledWith(event));
+      expect(settled).toBe(false);
+    } finally {
+      releasePublication();
+    }
+    await expect(pendingPublication).resolves.toEqual({ status: 'custodied' });
     expect(publishSessionEvent).toHaveBeenCalledWith(event);
+    const refusal = new Error('Host transcript custody unavailable');
+    publishSessionEvent.mockRejectedValueOnce(refusal);
+    await expect(native.agentRuntime.transcripts.publishSessionEvent(event)).rejects.toBe(refusal);
   });
 
   it('uses the bound public SessionHandle for host-owned workflow records', async () => {
@@ -366,6 +447,9 @@ describe('createClaudeNativeAgentSdkContext', () => {
         updatedAt: 1,
       },
     });
-    expect(publishHeadline).toHaveBeenCalledOnce();
+    expect(publishHeadline).toHaveBeenCalledWith({
+      workflow: { v: 1, backendId: 'claude', activeRuns: [], updatedAt: 1 },
+      agentActivity: { v: 1, backendId: 'claude', activeEntries: [], updatedAt: 1 },
+    });
   });
 });

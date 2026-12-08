@@ -1,0 +1,106 @@
+{
+  "basis": "Signed-in solo author creates one small Workflow and reads its saved revision. Byte targets reserve 4 KiB for the definition and 1 KiB for receipt metadata on each leg.",
+  "operations": [
+    {
+      "id": "save-definition",
+      "consumer": "Workflow editor and revision history",
+      "reason": "feature",
+      "why": "Validate the authored graph at the mutation boundary and atomically persist the definition and initial revision.",
+      "http": [
+        {
+          "endpoint": "POST /v1/artifacts",
+          "count": 1,
+          "bytes": 9216
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "POST /v1/artifacts",
+          "verb": "INSERT",
+          "table": "Artifact",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/artifacts",
+          "verb": "INSERT",
+          "table": "ArtifactRevision",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/artifacts",
+          "verb": "BEGIN",
+          "table": null,
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/artifacts",
+          "verb": "COMMIT",
+          "table": null,
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "check-author",
+      "consumer": "Workflow write and read boundaries",
+      "reason": "security",
+      "why": "Check caller and storage policy with the Account decision needed on each independent request.",
+      "sql": [
+        {
+          "endpoint": "POST /v1/artifacts",
+          "verb": "SELECT",
+          "table": "Account",
+          "count": 1
+        },
+        {
+          "endpoint": "GET /v1/artifacts/:id",
+          "verb": "SELECT",
+          "table": "Account",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "publish-index",
+      "consumer": "Workflow list and other connected clients",
+      "reason": "correctness",
+      "why": "Advance the durable Account change cursor with the mutation, then notify active readers from the committed change.",
+      "sql": [
+        {
+          "endpoint": "POST /v1/artifacts",
+          "verb": "UPDATE",
+          "table": "Account",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v1/artifacts",
+          "verb": "INSERT",
+          "table": "AccountChange",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "saved-readback",
+      "consumer": "Workflow author",
+      "reason": "feature",
+      "why": "Read back the committed definition and revision in one authorized snapshot.",
+      "http": [
+        {
+          "endpoint": "GET /v1/artifacts/:id",
+          "count": 1,
+          "bytes": 5120
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "GET /v1/artifacts/:id",
+          "verb": "SELECT",
+          "table": "Artifact",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "responseBytes": "responseBodyWireBytes"
+}

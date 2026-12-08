@@ -1,17 +1,24 @@
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
+import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
+import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import type {
   BundledRealtimeProviderRuntimeHost,
 } from '@/voice/registry/bundledConversationRuntimeContract';
 import {
-  buildQualifiedPluginContributionKey,
-  createPluginContributionIdentity,
-  PluginProjectionV2Schema,
+  buildQualifiedPluginContributionKey} from '@happier-dev/protocol/plugins/contribution-key';
+import {
+  createPluginContributionIdentity} from '@happier-dev/protocol/plugins/contribution-identity';
+import {
+  PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
   FeaturesResponseSchema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { BundledVoiceRuntimeContribution } from '@/voice/session/types';
 import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -173,7 +180,8 @@ async function activateCodexEntry(input: Readonly<{
       }),
     }),
   });
-  entry.activate(scope.api as Parameters<typeof entry.activate>[0]);
+  const { loadBundledVoiceRuntimeActivate } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+  (await loadBundledVoiceRuntimeActivate(entry))(scope.api);
   await scope.commit();
   const registration = getExternalVoiceProviderRegistration(providerId);
   if (!registration?.adapter) {
@@ -291,6 +299,7 @@ describe('realtime_codex normal web composed gate', () => {
     });
     activeServerId = globalCreationAccount.home.id;
     transportHomes.set(globalCreationAccount.home.serverUrl, { serverId: activeServerId, token: globalCreationAccount.credentials.token });
+    await sync.awaitBootstrapForegroundAcquisition();
     await sync.refreshProfile();
     expect(storage.getState().profileScope).toMatchObject({
       serverId: activeServerId, accountId: 'codex-composed-account',
@@ -313,6 +322,7 @@ describe('realtime_codex normal web composed gate', () => {
   };
 
   beforeEach(async () => {
+    await selectActiveTestHomeForTests();
     const activeServer = getActiveServerSnapshot();
     if (!activeServer.serverId) throw new Error('Codex composed test requires an active server');
     activeServerId = activeServer.serverId;
@@ -472,7 +482,7 @@ describe('realtime_codex normal web composed gate', () => {
     }
   });
 
-  it('composes public activation, exact direct binding, bound V3 authority, host WebRTC, finals, and reverse terminal cleanup', async () => {
+  it('composes public activation, exact direct binding, bound V3 authority, host WebRTC, finals, reverse terminal cleanup, and honest unphased live presentation', async () => {
     const consoleError = vi.spyOn(console, 'error');
     const watchResolvers: Array<(value: unknown) => void> = [];
     let resolveFirstStop!: (value: unknown) => void;
@@ -567,8 +577,16 @@ describe('realtime_codex normal web composed gate', () => {
       adapterId: 'happier.agent.codex/realtime-codex',
       sessionId: 'codex-direct-session',
       status: 'connected',
+      mode: 'idle',
       preparedInstructionsFor: { serverId: activeServerId, sessionId: 'codex-direct-session' },
     });
+    const readPhaseLabel = () => resolveVoiceSurfaceStatusPresentation(
+      resolveVoiceSurfaceState(runtime.adapter.getSnapshot()),
+    ).labelKey;
+    // Codex declares outputLevelMeter: 'unavailable' and has no native audio
+    // phase edge. The announcer shares this canonical connected/live fallback;
+    // neither an open microphone nor transcript text proves Listening/Speaking.
+    expect(readPhaseLabel()).toBe('voiceAssistant.connected');
     expect(browser.peer.setRemoteDescription).toHaveBeenCalledWith({
       type: 'answer',
       sdp: 'v=0\r\na=test-answer\r\n',
@@ -620,6 +638,10 @@ describe('realtime_codex normal web composed gate', () => {
       },
     };
     browser.peer.channel.message(JSON.stringify({
+      type: 'output_transcript.added',
+      item: { text: 'Reply in progress.' },
+    }));
+    browser.peer.channel.message(JSON.stringify({
       type: 'turn.done',
       turn: {
         id: 'turn-\uD800',
@@ -636,6 +658,8 @@ describe('realtime_codex normal web composed gate', () => {
       }),
     );
     expect(runtime.adapter.getSnapshot().status).toBe('connected');
+    expect(runtime.adapter.getSnapshot().mode).toBe('idle');
+    expect(readPhaseLabel()).toBe('voiceAssistant.connected');
     expect(readCanonicalVoiceTranscriptSnapshot('codex-direct-session')).toEqual([]);
 
     await installTranscriptPersistenceBoundary();
@@ -674,6 +698,8 @@ describe('realtime_codex normal web composed gate', () => {
       }),
     ]));
     expect(transcriptPostCount()).toBe(1);
+    expect(runtime.adapter.getSnapshot().mode).toBe('idle');
+    expect(readPhaseLabel()).toBe('voiceAssistant.connected');
     persistenceCleanup?.();
     const secondBrowser = installVoiceWebRtcBrowserBoundary();
     browser.peer.channel.close();
@@ -1439,6 +1465,7 @@ describe('realtime_codex normal web composed gate', () => {
       if (input.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) return createExistingSessionDirectoryPreflightResult(input.payload);
       const sessionId = spawnedSessionIds[events.filter(event => event.startsWith('spawn:')).length];
       if (!sessionId) throw new Error('unexpected trusted Global spawn');
+      const directory = SessionSpawnNewInputV2Schema.parse(input.payload).directory;
       events.push(`spawn:${sessionId}`);
       daemonSessions[sessionId] = createSessionFixture({
         id: sessionId,
@@ -1447,7 +1474,7 @@ describe('realtime_codex normal web composed gate', () => {
         encryptionMode: 'plain',
         metadata: {
           machineId: input.machineId,
-          path: input.payload.directory.path,
+          path: directory.kind === 'path' ? directory.path : '/daemon/managed/carrier',
           host: 'global.test.local',
           flavor: 'codex',
           connectedServices,
@@ -1465,7 +1492,8 @@ describe('realtime_codex normal web composed gate', () => {
         initialInput: { status: 'notRequested' as const },
       };
     });
-    sessionHttp.rejectNextPatch('hidden-global-failed');
+    sessionHttp.rejectNextPatch('hidden-global-failed', patch => patch.mode === 'owner'
+      && patch.ownerMetadata.t === 'plain' && patch.ownerMetadata.v.system?.voiceConversationScopeV1?.kind === 'voice_home');
 
     let resolveWatch!: (value: unknown) => void;
     const assertFinalizedHiddenSession = (sessionId: string): void => {

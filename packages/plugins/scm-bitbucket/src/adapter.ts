@@ -16,6 +16,14 @@ export const BITBUCKET_URL_SAFETY = Object.freeze({
   allowedOrigins: Object.freeze(['https://bitbucket.org']),
 });
 
+function createBitbucketUrlSafety() {
+  return {
+    allowedSchemes: [...BITBUCKET_URL_SAFETY.allowedSchemes],
+    allowedBaseUrls: [...BITBUCKET_URL_SAFETY.allowedBaseUrls],
+    allowedOrigins: [...BITBUCKET_URL_SAFETY.allowedOrigins],
+  };
+}
+
 export type ScmHostingProviderDetectionInput = Readonly<{
   remoteName: string | null;
   remoteUrl: string;
@@ -28,6 +36,7 @@ export type ScmHostingProviderCompareUrlInput = Readonly<{
 }>;
 
 export type BitbucketScmHostingProviderAdapter = Readonly<{
+  listDeployments(): readonly ScmHostingProviderRef[];
   detectRemote(input: ScmHostingProviderDetectionInput): ScmHostingProviderRef | null;
   buildCompareUrl(input: ScmHostingProviderCompareUrlInput): string | null;
 }>;
@@ -60,6 +69,15 @@ function readTrustedBaseUrl(provider: ScmHostingProviderRef): string | null {
 }
 
 export const bitbucketHostingProviderAdapter: BitbucketScmHostingProviderAdapter = Object.freeze({
+  listDeployments() {
+    return [{
+      id: BITBUCKET_SCM_HOSTING_PROVIDER_ID,
+      kind: 'bitbucket' as const,
+      displayName: 'Bitbucket',
+      baseUrl: 'https://bitbucket.org',
+      urlSafety: createBitbucketUrlSafety(),
+    }];
+  },
   detectRemote(input) {
     const parsed = parseScmRemoteUrl(input.remoteUrl);
     if (!parsed || parsed.host !== 'bitbucket.org') return null;
@@ -75,11 +93,7 @@ export const bitbucketHostingProviderAdapter: BitbucketScmHostingProviderAdapter
       nameWithOwner,
       repositoryWebUrl: `https://bitbucket.org/${nameWithOwner}`,
       remoteName: input.remoteName ?? undefined,
-      urlSafety: {
-        allowedSchemes: ['https:'],
-        allowedBaseUrls: ['https://bitbucket.org'],
-        allowedOrigins: ['https://bitbucket.org'],
-      },
+      urlSafety: createBitbucketUrlSafety(),
     };
   },
   buildCompareUrl(input) {

@@ -1,8 +1,24 @@
+import * as React from 'react';
 import { Modal } from '@/modal';
+import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
+import type { PopoverAnchor } from '@/components/ui/popover';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
-import { ActionInputFormModal } from './ActionInputFormModal';
+import type { ActionInputFormHeading, ActionInputFormModalProps, ReadSubmittedActionOption, ValidateActionInput } from './ActionInputFormModal';
 import type { ActionInputForm, ActionInputFormSubmissionResult } from './actionInputForm';
 import type { InputTypePickerHostContext } from '@/components/sessions/actions/InputTypePickerHostProvider';
+
+const LazyActionInputFormModalInner = retryableLazy(async () => ({
+    default: (await import('./ActionInputFormModal')).ActionInputFormModal,
+}));
+
+function LazyActionInputFormModal(props: ActionInputFormModalProps): React.ReactElement {
+    return React.createElement(
+        React.Suspense,
+        { fallback: null },
+        React.createElement(LazyActionInputFormModalInner, props),
+    );
+}
 
 type AnyActionInputForm = ActionInputForm<
     ActionInputFormSubmissionResult,
@@ -13,9 +29,14 @@ type AnyActionInputForm = ActionInputForm<
 /** Presents one transient normalized form; dispatch and persistence stay with its submit owner. */
 export function presentActionInputForm(params: Readonly<{
     form: AnyActionInputForm;
+    validateInput?: ValidateActionInput;
     signal?: AbortSignal;
     pickerContext?: InputTypePickerHostContext;
     actionId?: string;
+    anchor?: PopoverAnchor;
+    onSubmitOptions?: (readOption: ReadSubmittedActionOption) => void;
+    /** The host's own name for this form, in place of the Action's title and description. */
+    heading?: ActionInputFormHeading;
 }>): void {
     let modalId = '';
     let retired = false;
@@ -42,16 +63,26 @@ export function presentActionInputForm(params: Readonly<{
     }
     params.signal?.addEventListener('abort', onAbort, { once: true });
     modalId = Modal.show({
-        component: ActionInputFormModal,
+        component: LazyActionInputFormModal,
         props: {
             form: params.form,
+            validateInput: params.validateInput,
             pickerContext: params.pickerContext,
             actionId: params.actionId,
+            anchor: params.anchor,
             onRetire: retire,
+            onSubmitOptions: params.onSubmitOptions,
+            heading: params.heading,
         },
         onRequestClose: cancel,
         onHostUnmount: retire,
         closeOnBackdrop: true,
+        chrome: createAnchoredSheetChrome({
+            title: params.heading?.title ?? params.form.presentation.inputHints.title ?? params.form.presentation.title,
+            subtitle: (params.heading ? params.heading.description
+                : params.form.presentation.inputHints.description ?? params.form.presentation.description) ?? undefined,
+            anchor: params.anchor,
+        }),
     });
     const unsubscribeFormRetirement = params.form.subscribe(() => {
         if (params.form.isRetired()) retire();

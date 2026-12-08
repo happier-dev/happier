@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
-import { getActionSpec, SearchConversationsResultV1Schema } from './actionSpecs.js';
+import { createActionExecuteFailureError } from './actionExecutionResult.js';
+import { getActionSpec, PLUGIN_ACTION_INPUT_SCHEMAS, SearchConversationsResultV1Schema } from './actionSpecs.js';
 import { MemorySettingsV1Schema } from '../memory/memorySettings.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { MemorySearchQueryV1Schema, MemorySearchResultV1Schema, negotiateMemorySearchV1 } from '../memory/memorySearch.js';
@@ -85,16 +86,20 @@ describe('createActionExecutor (memory)', () => {
   });
   it('reads and saves per-machine Search settings through the canonical settings dependency', async () => {
     const settings = MemorySettingsV1Schema.parse({ v: 1, conversationSearch: { standardSearch: { enabled: false } } });
+    const replacement = { machineId: 'm1', settings };
+    const patch = { machineId: 'm1', patch: { hints: { summarizerRunner: 'inherit' } } };
+    expect(PLUGIN_ACTION_INPUT_SCHEMAS['search.settings.set'].safeParse(replacement).success).toBe(true);
+    expect(PLUGIN_ACTION_INPUT_SCHEMAS['search.settings.set'].safeParse(patch).success).toBe(false);
     const deps = createDeps();
     let persisted = MemorySettingsV1Schema.parse({ v: 1 });
     deps.daemonMemorySettingsGet = async () => persisted;
-    deps.daemonMemorySettingsSet = async ({ settings: next }) => { persisted = next; return persisted; };
+    deps.daemonMemorySettingsSet = async ({ request }) => { persisted = MemorySettingsV1Schema.parse(request); return persisted; };
     const executor = createActionExecutor(deps);
     const context = { surface: 'ui', authority: 'present_user', serverId: 'home-1' } as const;
     expect(await executor.execute('search.settings.get', { machineId: 'm1' }, context)).toMatchObject({
       ok: true, result: { conversationSearch: { standardSearch: { enabled: true } } },
     });
-    expect(await executor.execute('search.settings.set', { machineId: 'm1', settings }, context)).toEqual({ ok: true, result: settings });
+    expect(await executor.execute('search.settings.set', replacement, context)).toEqual({ ok: true, result: settings });
     expect(await executor.execute('search.settings.get', { machineId: 'm1' }, context)).toEqual({ ok: true, result: settings });
   });
 
@@ -184,6 +189,33 @@ describe('createActionExecutor (memory)', () => {
     expect(res).toEqual({ ok: true, result: { ...legacy, documents: { state: 'unavailable' } } });
     if (!res.ok) throw new Error('Expected legacy Session search');
     expect(MemorySearchResultV1Schema.parse(res.result)).toEqual({ ...legacy, documents: { state: 'unavailable' } });
+  });
+
+  it('keeps an arbitrary cancellation code private when the Action signal is active', async () => {
+    const deps = createDeps();
+    const controller = new AbortController();
+    deps.daemonMemorySearch = async ({ signal }) => {
+      expect(signal).toBe(controller.signal);
+      throw Object.assign(new Error('private transport failure'), { code: 'cancelled' });
+    };
+    const result = await createActionExecutor(deps).execute('memory.search', {
+      machineId: 'm1', query: { v: 1, query: 'openclaw', scope: { type: 'global' }, mode: 'hints' },
+    }, { surface: 'agent', signal: controller.signal });
+    expect(result).toMatchObject({ ok: false, errorCode: 'action_failed' });
+  });
+
+  it('preserves a typed unknown effect outcome when cancellation arrives after dispatch', async () => {
+    const deps = createDeps();
+    const controller = new AbortController();
+    const failureCause = { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: 'outcome_unknown', httpStatus: 503 } as const;
+    deps.daemonMemorySearch = async () => {
+      controller.abort();
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', failureCause });
+    };
+    const result = await createActionExecutor(deps).execute('memory.search', {
+      machineId: 'm1', query: { v: 1, query: 'openclaw', scope: { type: 'global' }, mode: 'hints' },
+    }, { surface: 'agent', signal: controller.signal });
+    expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown', failureCause });
   });
 
   it('threads Action cancellation into the authorized memory-search dependency', async () => {

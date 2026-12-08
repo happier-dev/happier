@@ -1,14 +1,16 @@
-import * as z from 'zod/mini';
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 } from '../actionIds.js';
+import * as z from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 export { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 export type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { admitAgentStartV1, AgentStartSessionCallerV1Schema, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
+import { admitAgentStartV1, isAgentMachineReachUnrestrictedV1, readAgentMachineReachV1, readAgentMachineReachRefusalV1, AgentStartSessionCallerV1Schema, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
-import { BackendTargetKeyV2Schema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { AgentStartBaselineSelectionErrorV1, resolveAgentStartBaselineSelectionV1 } from './agentStartBaselineSelectionV1.js';
 export { resolveAgentStartBaselineSelectionV1 } from './agentStartBaselineSelectionV1.js';
-import { ProviderBoundModelRefSchema, type ProviderBoundModelRef } from '../../providers/selection/v1.js';
+import { createPersonalSessionModelSelection, PersonalSessionModelRefSchema, projectSessionModelRefToExecutionModelSelection, projectSessionModelSelectionV2ToV1, SessionModelSelectionSchema, type SessionModelSelection } from '../../providers/selection/v2.js';
 import { parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../../sessions/metadata/metadataOverridesV1.js';
 import { SessionSpawnNewInputV2BaseSchema, SessionSpawnNewInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
@@ -17,18 +19,116 @@ import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import { findSpawnConfigOptionAliasConflicts, mergeSpawnConfigOptionAliases } from '../sessionSpawnConfigOptions.js';
 import { SpawnConfigOptionValueSchema } from '../sessionSpawnConfigOptions.js';
+import { projectCapturedSessionSpawnModel } from './sessionSpawn.js';
 import { resolveExecutionBackendTargetSelectionForValue } from '../resolveActionBackendTargetSelection.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
+import { findAssignedProviderModelCredentialBinding, readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
 import { ExecutionRunIntentSchema } from '../../execution/runs/runPrimitives.js';
+import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
-import type { WorkflowResolvedStepSelectionV1 } from '../../workflows/workflowStepSelectionV1.js';
-import type { RoleEngineV1 } from '../../prompts/roles/roleArtifactV1.js';
+import { resolveWorkflowStepSelectionV1, type WorkflowResolvedStepSelectionV1 } from '../../workflows/workflowStepSelectionV1.js';
+import { readRoleEngineSessionModelSelectionV1, type RoleEngineV1 } from '../../prompts/roles/roleArtifactV1.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { ManagedAcquireAgentStartV1Schema } from '../../machines/managed/agentStartV1.js';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1, parseProfileActionRequestV1 } from '../../profiles/profileActionsV1.js';
 import { SessionCapabilitySelectionAuthoringV1Schema, SessionSkillSelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
-import { actionInputIssueFailure, ActionInputIssueSchema } from './actionInputValidation.js';
+import { actionInputIssueFailure } from './actionInputValidation.js';
+import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
+import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1, hasAgentMachineDriveActionV1 } from '../agentStartActions.js';
+export { isAgentStartActionV1 } from '../agentStartActions.js';
+import { decodeLegacyReviewStartInput, ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
+import { resolveSessionControlTarget } from './sessionScope.js';
+
+/** Resolve only the placement facts the effective policy needs, through the Session owner. */
+export async function resolveActionAgentMachineReachTargetV1(
+    deps: ActionExecutorDeps, context: ActionExecutorContext, caller: AgentStartContextV1,
+    target: Readonly<{ machineId: string }> | Readonly<{ sessionId: string }>,
+    requirePlacement = false,
+) {
+    const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
+    if (!policy.success) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'spawn_policy_invalid');
+    if (!requirePlacement && readAgentMachineReachV1(policy.data, caller).kind === 'any') return { ok: true as const, policy: policy.data, machineId: 'machineId' in target ? target.machineId : context.expectedSessionMachineId };
+    if ('machineId' in target) return { ok: true as const, policy: policy.data, machineId: target.machineId };
+    // The admitted caller baseline already locates its own Session. Other
+    // Sessions need their own placement, and an exact target witness takes precedence.
+    const targetContext = !context.expectedSessionMachineId
+        && caller.caller.kind === 'session' && caller.caller.sessionId === target.sessionId
+        ? { ...context, expectedSessionMachineId: caller.baseline.machineId } : context;
+    const resolved = await resolveSessionControlTarget(deps, targetContext, target.sessionId);
+    if (!resolved.ok) return resolved;
+    return { ok: true as const, policy: policy.data, machineId: resolved.machineId };
+}
+
+/** Send and handoff drive existing work without passing through new-Agent start admission. */
+export async function admitActionAgentMachineReachV1(
+    deps: ActionExecutorDeps, context: ActionExecutorContext,
+    target: Readonly<{ machineId: string }> | Readonly<{ sessionId: string }>,
+) {
+    // Driving the caller's own Session is not new reach.
+    if ('sessionId' in target && context.actionCaller?.kind === 'session' && context.actionCaller.sessionId === target.sessionId) {
+        return { ok: true as const, machineId: context.expectedSessionMachineId };
+    }
+    // Unrestricted reach cannot refuse, so it needs no caller context.
+    const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
+    if (policy.success && isAgentMachineReachUnrestrictedV1(policy.data)) {
+        return { ok: true as const, machineId: 'machineId' in target ? target.machineId : context.expectedSessionMachineId };
+    }
+    const caller = await resolveActionAgentStartContextV1(deps, context, undefined, { purpose: 'session_scope' });
+    if (caller && 'ok' in caller) return caller;
+    if (!caller) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
+    const resolved = await resolveActionAgentMachineReachTargetV1(deps, context, caller, target);
+    if (!resolved.ok) return resolved;
+    const refusal = readAgentMachineReachRefusalV1(resolved.policy, resolved.machineId, caller);
+    return refusal ? { ok: false as const, errorCode: refusal.code, error: refusal.code, details: refusal }
+        : { ok: true as const, machineId: resolved.machineId };
+}
+
+/**
+ * Agent starts admitted once upstream retain that stamp instead of admitting again:
+ * - native Workflow leaves keep the depth stamped by materialization;
+ * - a Session-origin root keeps the admission its source host decided with the
+ *   requester's policy before Home signed the origin. The stamp counts only for
+ *   the signed Action and the exact Session caller the origin names.
+ */
+export function readAdmittedAgentStartV1(actionId: string, context: ActionExecutorContext,
+    input: Readonly<Record<string, unknown>>): Readonly<{ workDepth: number; workspaceWrites?: 'allow' | 'deny' }> | undefined {
+    if (isAgentStartActionV1(actionId) && context.actionCaller?.kind === 'workflowRun'
+        && context.executionRunWorkflowRunId === context.actionCaller.runId) {
+        return context.agentStartWorkDepth === undefined ? undefined : { workDepth: context.agentStartWorkDepth };
+    }
+    return context.externalActionExecutionAuthorization?.binding.actionId === actionId
+        && isAgentStartActionInvocationV1(actionId, input) ? readSessionOriginAgentStartAdmissionV1(context) : undefined;
+}
+
+/**
+ * The source host's signed Agent-start admission for the exact Session caller
+ * its Home-signed origin names. Hosts continuing that admitted root (the
+ * controller's Session start and child dispatch) consume it instead of the
+ * requester's own credentials.
+ */
+export function readSessionOriginAgentStartAdmissionV1(context: ActionExecutorContext | undefined):
+    Readonly<{ workDepth: number; workspaceWrites?: 'allow' | 'deny' }> | undefined {
+    const binding = context?.externalActionExecutionAuthorization?.binding;
+    const origin = binding && 'authentication' in binding ? binding.sessionActionOrigin : undefined;
+    return origin?.agentStartAdmission && context?.actionCaller?.kind === 'session'
+        && sameStrictJsonValue(context.actionCaller, origin.caller) ? origin.agentStartAdmission : undefined;
+}
+
+/**
+ * A Session-origin root that its source Machine forwarded to this receiver: the
+ * source host decided the Agent's Machine reach once, before Home signed the
+ * root, for this exact Action and Session caller. The receiver consumes that
+ * decision; it cannot rebuild the source Session caller to decide again.
+ */
+export function isSourceAdmittedForwardedRootV1(actionId: string, context: ActionExecutorContext): boolean {
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    if (!binding || !('authentication' in binding) || binding.actionId !== actionId) return false;
+    const origin = binding.sessionActionOrigin;
+    const source = binding.sessionActionSource;
+    return Boolean(origin && source && source.machineId !== binding.machineId
+        && context.actionCaller?.kind === 'session' && sameStrictJsonValue(context.actionCaller, origin.caller));
+}
 
 /** Only fresh Session creation admits a Profile; resume keeps its stored session selection. */
 export async function resolveProfileSkillSeedsAtAdmissionV1(input: Readonly<Record<string, unknown>>,
@@ -61,42 +161,54 @@ const unresolved = { kind: 'unresolved' } as const;
 const RunStartConfigOptionsSchema = z.record(z.string(), SpawnConfigOptionValueSchema);
 // Admission needs authoritative selection facts, not a dynamically bound task
 // body. The native Session owner still validates the complete effective input.
-const spawnPolicyFields = z.object(z.pick(SessionSpawnNewInputV2BaseSchema, {
+const spawnPolicyFields = lazyZodSchema(() => z.object(z.pick(SessionSpawnNewInputV2BaseSchema, {
     executionTarget: true, directory: true, agentTarget: true, roleId: true,
-    modelSelection: true, permissionMode: true, agentModeId: true, configuration: true,
+    modelSelection: true, teamCredentialBindings: true, permissionMode: true, agentModeId: true, configuration: true,
     profileId: true, environmentVariables: true, connectedServices: true, capabilitySelection: true, transcriptStorage: true,
-}).shape);
+}).shape));
 type SpawnStartFactsInput = {
     [Key in keyof z.infer<typeof spawnPolicyFields>]?: z.infer<typeof spawnPolicyFields>[Key] | Unresolved;
 };
 function isUnresolvedStartFact(value: unknown): value is Unresolved {
     return value !== null && typeof value === 'object' && 'kind' in value && value.kind === 'unresolved';
 }
-export function isAgentStartActionV1(actionId: string): boolean {
-    return actionId === 'session.spawn_new' || actionId === 'execution.run.start'
-        || actionId === 'review.start' || actionId === 'subagents.plan.start'
-        || actionId === 'subagents.delegate.start' || actionId === 'voice_agent.start';
-}
 /** Acquisition admits Agent work only when it carries ordinary Session authoring. */
 export function isAgentStartActionInvocationV1(actionId: string, input: Readonly<Record<string, unknown>>): boolean {
+    if (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1) return !input.runId && input.start !== undefined;
+    if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) return true;
+    if (actionId === 'review.start') {
+        // The Actions front door supplies parsed input; human requests admit no Agent work.
+        const review = input as Pick<ReviewStartInput, 'reviewers' | 'steps'>;
+        return review.reviewers === undefined
+            || review.reviewers.some(reviewer => reviewer.kind !== 'person')
+            || review.steps?.some(step => step.reviewers.some(reviewer => reviewer.kind !== 'person')) === true;
+    }
     return isAgentStartActionV1(actionId)
         || (actionId === 'session.goal.set' && typeof input.objective === 'string' && input.resumeInactiveWithInitialGoal !== false)
         || (actionId === 'machines.managed.acquire' && input.agentStart !== undefined);
 }
 /** Action policies that may admit new Agent work, unlike observation and own-Session controls. */
 export function requiresActionAgentStartDepthV1(actionId: string): boolean {
-    return isAgentStartActionV1(actionId) || actionId === 'workflow.run.start' || actionId === 'workflow.trigger.run_now'
+    return isAgentStartActionV1(actionId) || actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
+        || actionId === 'workflow.run.start' || actionId === 'workflow.trigger.run_now'
         || actionId === 'workflow.definition.create' || actionId === 'workflow.definition.update'
         || actionId === 'workflow.definition.edit'
-        || actionId === 'workflow.trigger.add' || actionId === 'workflow.trigger.update'
-        || actionId === 'session.trigger.add' || actionId === 'session.trigger.update';
+        || actionId === 'workflow.trigger.add' || actionId === 'workflow.trigger.update';
+}
+/** Policy hydration also covers driving work in an existing Session or moving it to a Machine. */
+export function requiresActionAgentWorkPolicyV1(actionId: string): boolean {
+    return requiresActionAgentStartDepthV1(actionId) || hasAgentMachineDriveActionV1(actionId);
 }
 /** Native target input supplied by Workflow Agent selection. */
-export function readActionWorkflowTargetInputFieldV1(actionId: string): 'agentTarget' | 'backendTarget' | 'engineIds' | 'backendTargetKeys' | null {
+export function readActionWorkflowTargetInputFieldV1(actionId: string): 'agentTarget' | 'backendTarget' | 'reviewers' | 'backendTargetKeys' | null {
     if (!isAgentStartActionV1(actionId)) return null;
     return actionId === 'session.spawn_new' ? 'agentTarget'
         : actionId === 'execution.run.start' ? 'backendTarget'
-            : actionId === 'review.start' ? 'engineIds' : 'backendTargetKeys';
+            : actionId === 'review.start' ? 'reviewers' : 'backendTargetKeys';
+}
+/** Session creation represents native credentials as empty bindings; Runs retain their native null choice. */
+function projectStartConnectedServicesV1<Connected>(value: Connected, kind: 'spawn_new' | 'execution_run') {
+    return kind === 'spawn_new' && value === null ? { v: 2 as const, bindingsByServiceId: {} } : value;
 }
 /** Workflow selection fields shared by static validation and native admission. */
 export function projectActionWorkflowSelectionInputV1(
@@ -104,15 +216,22 @@ export function projectActionWorkflowSelectionInputV1(
     input: Readonly<Record<string, unknown>>,
     selected: WorkflowResolvedStepSelectionV1 | undefined,
 ): Record<string, unknown> {
-    const projected = { ...input };
+    // Historical Workflow inputs pass through this projection before the Actions front door.
+    // Decode with the Review owner before an inherited target can fill the roster.
+    const projected = { ...(actionId === 'review.start'
+        ? decodeLegacyReviewStartInput(input) as Readonly<Record<string, unknown>> : input) };
     if (!selected || !isAgentStartActionV1(actionId)) return projected;
     const targetField = readActionWorkflowTargetInputFieldV1(actionId);
     if (selected.agentTarget && targetField) {
         if (projected[targetField] === undefined) projected[targetField] = targetField === 'agentTarget' || targetField === 'backendTarget'
-            ? selected.agentTarget : [buildBackendTargetKeyV2(selected.agentTarget)];
+            ? selected.agentTarget : targetField === 'reviewers'
+                ? [{ kind: 'engine', engineId: buildBackendTargetKeyV2(selected.agentTarget) }]
+                : [buildBackendTargetKeyV2(selected.agentTarget)];
     }
     for (const key of ['permissionMode', 'allowedTools', 'unlistedTools', 'connectedServices', 'capabilitySelection', 'transcriptStorage'] as const) {
-        if (projected[key] === undefined && selected[key] !== undefined) projected[key] = selected[key];
+        if (projected[key] === undefined && selected[key] !== undefined) projected[key] = key === 'connectedServices'
+            ? projectStartConnectedServicesV1(selected.connectedServices, actionId === 'session.spawn_new' ? 'spawn_new' : 'execution_run')
+            : selected[key];
     }
     const profileField = actionId === 'session.spawn_new' ? 'profileId' : 'launchProfileId';
     if (projected[profileField] === undefined && selected.profileId !== undefined
@@ -120,12 +239,23 @@ export function projectActionWorkflowSelectionInputV1(
         projected[profileField] = selected.profileId;
     if (projected.agentModeId === undefined && projected.acpSessionModeId === undefined && selected.acpSessionModeId !== undefined)
         projected.agentModeId = selected.acpSessionModeId;
-    if (projected.modelSelection === undefined && projected.modelId === undefined && projected.teamCredentialModel === undefined
-        && selected.modelSelection !== undefined) {
-        projected.modelSelection = actionId === 'session.spawn_new' || selected.modelSelection === null
-            ? selected.modelSelection : selected.modelSelection.ref;
+    // Review inherits model references per reviewer; a native reset applies to every target.
+    if (projected.modelSelection === undefined && projected.modelId === undefined && projected.teamCredentialModel === undefined) {
+        const model = readAuthoredSessionModelSelection(selected);
+        if (actionId === 'session.spawn_new') {
+            const binding = selected.modelSelection?.v !== 2 && model?.v === 2
+                ? findAssignedProviderModelCredentialBinding(selected.teamCredentialBindings) : null;
+            if (!binding && model !== undefined) projected.modelSelection = model;
+            if (binding && model && projected.teamCredentialBindings === undefined) {
+                const target = readAgentStartTargetV1(projected.agentTarget);
+                if (target && buildBackendTargetKeyV2(target) === model.ref.agentTargetKey) {
+                    projected.teamCredentialBindings = [binding];
+                }
+            }
+        } else if (model === null) projected.modelSelection = null;
+        else if (model && actionId !== 'review.start') Object.assign(projected, projectSessionModelRefToExecutionModelSelection(model.ref));
     }
-    if (actionId !== 'session.spawn_new' && projected.sessionConfigOptionOverrides === undefined && projected.configOptions === undefined
+    if (actionId !== 'session.spawn_new' && actionId !== 'review.start' && projected.sessionConfigOptionOverrides === undefined && projected.configOptions === undefined
         && selected.sessionConfigOptionOverrides !== undefined) projected.sessionConfigOptionOverrides = selected.sessionConfigOptionOverrides;
     return projected;
 }
@@ -172,6 +302,21 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     knownRequests?: readonly AgentStartRequestV1[];
 }> {
     const { actionId, input: request, context, baseline } = params;
+    if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1) {
+        if (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && request.runId) return { ok: true, requests: [], effectiveInput: request };
+        const field = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation' : 'start';
+        const nested = request[field];
+        if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return { ok: false, errorCode: 'invalid_parameters' };
+        const resolved = resolveActionAgentStartRequestsV1({ ...params,
+            actionId: field === 'creation' ? 'session.spawn_new' : 'execution.run.start',
+            input: field === 'creation' ? nested as Readonly<Record<string, unknown>>
+                : { ...nested, sessionId: request.sessionId },
+        });
+        if (!resolved.ok) return resolved;
+        const effectiveInput = { ...resolved.effectiveInput };
+        if (field === 'start') delete effectiveInput.sessionId;
+        return { ...resolved, effectiveInput: { ...request, [field]: effectiveInput } };
+    }
     if (actionId === 'session.goal.set' || actionId === 'session.goal.clear') {
         return { ok: true, effectiveInput: request,
             requests: [{ kind: 'session_target', targetSessionId: String(request.sessionId) }] };
@@ -189,7 +334,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     const overrideEngine = params.effectiveSelection?.overrideEngine === true;
     let inheritWorkflowModel = true;
     const selectedModelForTarget = (target: AgentStartFactsV1['agentTarget']) => {
-        const model = selected?.modelSelection;
+        const model = selected && readAuthoredSessionModelSelection(selected);
         if (model === undefined || model === null)
             return model;
         if (!target || target.kind === 'unresolved')
@@ -202,13 +347,15 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             const identity = parseQualifiedPluginContributionKey(model.ref.agentTargetKey);
             modelTarget = identity ? { kind: 'agent', identity } : null;
         }
-        return modelTarget && buildBackendTargetKeyV2(modelTarget) === buildBackendTargetKeyV2(target) ? model.ref : undefined;
+        return modelTarget && buildBackendTargetKeyV2(modelTarget) === buildBackendTargetKeyV2(target) ? model.v === 1 ? model.ref : model : undefined;
     };
     const selectedFacts = (facts: AgentStartFactsV1): AgentStartFactsV1 => {
         if (!selected)
             return facts;
-        const options = selected.sessionConfigOptionOverrides;
         const target = overrideEngine ? selected.agentTarget ?? unresolved : facts.agentTarget ?? selected.agentTarget ?? undefined;
+        const options = target?.kind === 'agent'
+            ? resolveWorkflowStepSelectionV1({ defaults: selected, step: { agentTarget: target }, purpose: 'authoring' })
+                .selection.sessionConfigOptionOverrides : selected.sessionConfigOptionOverrides;
         const selectedModel = inheritWorkflowModel ? selectedModelForTarget(target) : undefined;
         return {
             ...facts,
@@ -225,9 +372,10 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             transcriptStorage: facts.transcriptStorage ?? selection(SessionSpawnNewInputV2Schema.shape.transcriptStorage._zod.def.innerType, selected.transcriptStorage),
         };
     };
-    if (!isAgentStartActionV1(actionId))
+    const action = readAgentStartActionV1(actionId);
+    if (!action)
         return { ok: true, requests: [], effectiveInput: request };
-    const selectedInput = projectActionWorkflowSelectionInputV1(actionId, request, selected);
+    let selectedInput = projectActionWorkflowSelectionInputV1(actionId, request, selected);
     const projectSelectedEngine = (input: Readonly<Record<string, unknown>>, kind: 'spawn_new' | 'execution_run') => {
         if (!overrideEngine || !selected?.agentTarget)
             return input;
@@ -235,7 +383,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         const projected = projectAgentStartSelectionV1(input, { engine: { agentTargetKey: buildBackendTargetKeyV2(selected.agentTarget),
                 ...(selected.modelSelection ? { modelId: selected.modelSelection.ref.modelId } : {}), ...(typeof effort === 'string' ? { effort } : {}) },
             ...(kind === 'spawn_new' && selected.profileId ? { profileId: selected.profileId } : {}),
-        }, kind, baseline, selected.modelSelection?.ref);
+        }, kind, baseline, selected.modelSelection);
         // A native Execution Action profile is plugin-owned execution policy, not
         // the portable Launch Profile used to materialize Workflow Agent settings.
         return kind === 'spawn_new' ? projected : { ...projected,
@@ -243,7 +391,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             ...(input.profileSourceCustody === undefined ? {} : { profileSourceCustody: input.profileSourceCustody }),
         };
     };
-    if (actionId === 'session.spawn_new') {
+    if (action.kind === 'spawn_new') {
         const target = overrideEngine ? selected?.agentTarget : readAgentStartTargetV1(request.agentTarget) ?? selected?.agentTarget;
         if (!overrideEngine && request.modelSelection === undefined && selected?.modelSelection !== undefined
             && selectedModelForTarget(target ?? undefined) === undefined)
@@ -279,16 +427,95 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         }
         return { ok: false, errorCode: 'invalid_parameters' };
     }
-    const targetValues = actionId === 'review.start' ? request.engineIds : request.backendTargetKeys;
-    const projectedTargetValues = actionId === 'review.start' ? selectedInput.engineIds : selectedInput.backendTargetKeys;
+    if (action.kind === 'review') {
+        if (isUnresolvedStartFact(selectedInput.reviewers)) return { ok: false, errorCode: 'target_unavailable',
+            knownFacts: selectedFacts(executionRunStartFactsV1(selectedInput, unresolved, context, baseline)) };
+        const roster = z.array(z.unknown()).safeParse(selectedInput.reviewers);
+        if (!roster.success) return { ok: false, errorCode: 'invalid_parameters' };
+        const requests: AgentStartRequestV1[] = [];
+        const reviewers: ReviewReviewerSelectionInputV1[] = [];
+        let deferredTarget: Extract<ReturnType<typeof resolveActionAgentStartRequestsV1>, { ok: false }> | undefined;
+        for (const value of roster.data) {
+            // Accepted historical loops defer their item-bound engine until execution.
+            // Preserve concrete siblings for static admission, as native fan-out does.
+            if (value && typeof value === 'object' && 'kind' in value && value.kind === 'engine'
+                && 'engineId' in value && isUnresolvedStartFact(value.engineId)) {
+                const { engineId: _engineId, ...known } = value;
+                const selection = z.omit(z.strictObject(ReviewEngineReviewerSelectionV1Schema.shape), { engineId: true }).safeParse(known);
+                if (!selection.success) return { ok: false, errorCode: 'invalid_parameters' };
+                const resolved = resolveActionAgentStartRequestsV1({ actionId: 'execution.run.start',
+                    input: { ...request, ...selection.data, backendTarget: unresolved, intent: 'review' },
+                    context, baseline, effectiveSelection: selected ? { selection: selected } : undefined });
+                if (!resolved.ok) deferredTarget = resolved;
+                continue;
+            }
+            const parsedReviewer = ReviewReviewerSelectionV1Schema.safeParse(value);
+            if (!parsedReviewer.success) return { ok: false, errorCode: 'invalid_parameters' };
+            const reviewer = parsedReviewer.data;
+            if (reviewer.kind === 'person') {
+                reviewers.push(reviewer);
+                continue;
+            }
+            if (reviewer.kind === 'session') {
+                requests.push({ kind: 'session_target', targetSessionId: reviewer.session.sessionId });
+                reviewers.push(reviewer);
+                continue;
+            }
+            let nativeInput: Record<string, unknown>;
+            if (reviewer.kind === 'model') {
+                nativeInput = reviewer.launch;
+            } else {
+                const { kind: _kind, engineId, options: _options, ...selection } = reviewer;
+                nativeInput = { ...request };
+                // A reviewer's explicit model source replaces the inherited source as a unit.
+                if (selection.modelId !== undefined || selection.modelSelection !== undefined || selection.teamCredentialModel !== undefined) {
+                    delete nativeInput.modelId;
+                    delete nativeInput.modelSelection;
+                    delete nativeInput.teamCredentialModel;
+                    delete nativeInput.teamCredentialSessionBindingConsent;
+                }
+                Object.assign(nativeInput, selection, {
+                    backendTarget: readExecutionRunStartTargetV1(engineId), intent: 'review',
+                });
+            }
+            const reviewerTarget = reviewer.kind === 'engine' ? readExecutionRunStartTargetV1(reviewer.engineId) : null;
+            const preservesReviewerModel = reviewer.kind === 'engine' && reviewerTarget && selected?.agentTarget
+                && buildBackendTargetKeyV2(reviewerTarget) === buildBackendTargetKeyV2(selected.agentTarget)
+                && (reviewer.modelId !== undefined || reviewer.modelSelection !== undefined || reviewer.teamCredentialModel !== undefined);
+            const nativeSelection = selected ? { ...params.effectiveSelection, selection: {
+                ...selected,
+                ...(reviewer.kind === 'engine' && typeof nativeInput.launchProfileId === 'string'
+                    ? { profileId: nativeInput.launchProfileId } : {}),
+            }, overrideEngine: preservesReviewerModel ? false : overrideEngine } : undefined;
+            const resolved = resolveActionAgentStartRequestsV1({
+                actionId: reviewer.kind === 'model' ? 'session.spawn_new' : 'execution.run.start',
+                input: nativeInput, context, baseline, effectiveSelection: nativeSelection,
+            });
+            const reviewRequests = (values: readonly AgentStartRequestV1[]) => values.map(value => value.kind === 'execution_run'
+                ? { ...value, source: 'review' as const, intent: 'review' as const } : value);
+            if (!resolved.ok) return { ...resolved, knownRequests: [...requests, ...reviewRequests(resolved.knownRequests ?? [])] };
+            requests.push(...reviewRequests(resolved.requests));
+            if (reviewer.kind === 'model') {
+                reviewers.push({ ...reviewer, launch: { ...reviewer.launch, ...resolved.effectiveInput } });
+            } else {
+                const effectiveSelection = Object.fromEntries(Object.keys(ReviewEngineReviewerSelectionV1Schema.shape)
+                    .filter(key => resolved.effectiveInput[key] !== undefined)
+                    .map(key => [key, resolved.effectiveInput[key]]));
+                const target = readAgentStartTargetV1(resolved.effectiveInput.backendTarget);
+                reviewers.push({ ...effectiveSelection, kind: 'engine',
+                    engineId: target ? buildBackendTargetKeyV2(target) : reviewer.engineId,
+                    ...(reviewer.options === undefined ? {} : { options: reviewer.options }) });
+            }
+        }
+        if (deferredTarget) return { ...deferredTarget, knownRequests: requests };
+        const effectiveInput: Record<string, unknown> = { ...projectSelectedEngine(selectedInput, 'execution_run'), reviewers };
+        delete effectiveInput.backendTarget;
+        return { ok: true, requests, effectiveInput };
+    }
+    const targetValues = request.backendTargetKeys;
+    const projectedTargetValues = selectedInput.backendTargetKeys;
     let targets = actionId === 'execution.run.start' ? [readAgentStartTargetV1(selectedInput.backendTarget)]
-        : (Array.isArray(projectedTargetValues) ? projectedTargetValues : []).map((value) => {
-            if (typeof value !== 'string')
-                return null;
-            const canonical = BackendTargetKeyV2Schema.safeParse(value);
-            return canonical.success ? parseBackendTargetKeyV2(canonical.data)
-                : resolveExecutionBackendTargetSelectionForValue(value)?.canonicalBackendTarget ?? null;
-        });
+        : (Array.isArray(projectedTargetValues) ? projectedTargetValues : []).map(readExecutionRunStartTargetV1);
     if (overrideEngine && selected?.agentTarget)
         targets = (targets.length ? targets : [selected.agentTarget]).map(() => selected.agentTarget!);
     const runOptions = resolveRunStartModelAndConfig(request);
@@ -300,6 +527,13 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             knownFacts: selectedFacts(executionRunStartFactsV1(startInput, unresolved, context, baseline)),
         };
     inheritWorkflowModel = targets.every((target) => !target || selected?.modelSelection === undefined || selectedModelForTarget(target) !== undefined);
+    if (selected) {
+        // The Workflow selection owner drops inherited model/effort when any concrete engine replaces it.
+        const compatible = targets.reduce((selection, target) => target?.kind === 'agent'
+            ? resolveWorkflowStepSelectionV1({ defaults: selection, step: { agentTarget: target }, purpose: 'authoring' }).selection
+            : selection, selected);
+        selectedInput = projectActionWorkflowSelectionInputV1(actionId, request, compatible);
+    }
     if (!inheritWorkflowModel && request.modelSelection === undefined && request.modelId === undefined && request.teamCredentialModel === undefined)
         delete selectedInput.modelSelection;
     const perTargetConnectedServices = request.connectedServicesByBackendTargetKey;
@@ -315,10 +549,9 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             ...(connected !== undefined ? { connectedServices: connected } : {}),
         };
         requests.push({ kind: 'execution_run',
-            source: actionId === 'review.start' ? 'review' : actionId === 'subagents.plan.start' ? 'subagents_plan'
-                : actionId === 'subagents.delegate.start' ? 'subagents_delegate' : actionId === 'voice_agent.start' ? 'voice_agent' : 'execution_run',
-            intent: intent?.success ? intent.data : actionId === 'review.start' ? 'review'
-                : actionId === 'subagents.plan.start' ? 'plan' : actionId === 'subagents.delegate.start' ? 'delegate' : 'voice_agent',
+            source: action.source,
+            intent: intent?.success ? intent.data
+                : action.intent ?? 'voice_agent',
             ...(typeof request.roleId === 'string' ? { roleId: request.roleId } : {}),
             facts: selectedFacts(executionRunStartFactsV1(effective, target, context, baseline)), backendTargets: [target],
         });
@@ -362,11 +595,17 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         effectiveInput.backendTarget = targets[0];
     if (actionId !== 'execution.run.start' && (overrideEngine || targetValues === undefined)) {
         delete effectiveInput.backendTarget;
-        effectiveInput[actionId === 'review.start' ? 'engineIds' : 'backendTargetKeys'] = targets.map((target) => buildBackendTargetKeyV2(target!));
+        effectiveInput.backendTargetKeys = targets.map((target) => buildBackendTargetKeyV2(target!));
     }
     if (projectedConnectedServices)
         effectiveInput.connectedServicesByBackendTargetKey = projectedConnectedServices;
     return { ok: true, requests, effectiveInput };
+}
+function readExecutionRunStartTargetV1(value: unknown): PersistedBackendTargetRefV2 | null {
+    if (typeof value !== 'string') return null;
+    const canonical = BackendTargetKeyV2InputSchema.safeParse(value);
+    const key = canonical.success ? canonical.data : resolveExecutionBackendTargetSelectionForValue(value)?.backendTargetKey;
+    return key ? parseBackendTargetKeyV2(key) : null;
 }
 function selection<Value>(schema: z.core.$ZodType<Value>, value: unknown) {
     if (value === undefined)
@@ -374,12 +613,20 @@ function selection<Value>(schema: z.core.$ZodType<Value>, value: unknown) {
     const parsed = z.safeParse(schema, value);
     return parsed.success ? parsed.data : unresolved;
 }
+
+function readExecutionRunPersonalModelSelection(value: unknown): SessionModelSelection | null | Unresolved {
+    if (value === null) return null;
+    const parsed = PersonalSessionModelRefSchema.safeParse(value);
+    return parsed.success ? createPersonalSessionModelSelection(parsed.data, 0) : unresolved;
+}
 /** Selection translation only. All policy, role and depth decisions stay in admitAgentStartV1. */
 export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>>, target: PersistedBackendTargetRefV2 | Unresolved, context: ActionExecutorContext, baseline: AgentStartContextV1['baseline']): AgentStartFactsV1 {
+    const modelTarget = input.runnerAgentTarget === undefined ? target
+        : selection(AgentExecutionTargetV1Schema, input.runnerAgentTarget) ?? unresolved;
     const modelSelection = input.modelSelection !== undefined
-        ? selection(ProviderBoundModelRefSchema, input.modelSelection)
+        ? readExecutionRunPersonalModelSelection(input.modelSelection)
         : typeof input.modelId === 'string'
-            ? target.kind === 'unresolved' ? unresolved : { agentTargetKey: buildBackendTargetKeyV2(target), providerConnectionId: null, modelId: input.modelId }
+            ? modelTarget.kind === 'unresolved' ? unresolved : { agentTargetKey: buildBackendTargetKeyV2(modelTarget), providerConnectionId: null, modelId: input.modelId }
             : undefined;
     const overrides = AcpConfigOptionOverridesV1Schema.safeParse(input.sessionConfigOptionOverrides);
     const shorthand = input.configOptions;
@@ -392,10 +639,14 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
             ? Object.fromEntries(Object.entries(shorthandOptions.data).map(([key, value]) => [key, { value, updatedAtMs: baseline.configuration?.configOptions?.[key]?.updatedAtMs ?? 0 }]))
             : unresolved : undefined;
     const connected = input.connectedServices === undefined ? undefined : normalizeConnectedServiceSelectionInput(input.connectedServices);
+    const runMachineId = context.executionRunTargetMachineId
+        ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined);
     return {
         agentTarget: target,
         ...(input.cwd !== undefined ? { directory: selection(z.string().check(z.minLength(1)), input.cwd) } : {}),
-        ...(context.executionRunTargetMachineId ? { machineId: context.executionRunTargetMachineId } : {}),
+        // Reach is decided on the Machine the Run is routed to: the attached Session's
+        // Machine, else the external target the signed root addresses.
+        ...(runMachineId ? { machineId: runMachineId } : {}),
         ...(modelSelection !== undefined ? { modelSelection } : {}),
         ...(input.permissionMode !== undefined ? { permissionMode: typeof input.permissionMode === 'string' ? parseAgentPermissionIntentV1Alias(input.permissionMode) ?? unresolved : unresolved } : {}),
         ...(input.agentModeId !== undefined || input.acpSessionModeId !== undefined ? { agentModeId: selection(z.string().check(z.minLength(1)), input.agentModeId ?? input.acpSessionModeId) } : {}),
@@ -410,13 +661,20 @@ export function spawnStartFactsV1(input: Readonly<SpawnStartFactsInput>): AgentS
     const configuration = isUnresolvedStartFact(input.configuration) ? undefined : input.configuration;
     const configurationUnresolved = isUnresolvedStartFact(input.configuration);
     const target = input.agentTarget ?? unresolved;
+    const modelSelection = isUnresolvedStartFact(input.modelSelection) || isUnresolvedStartFact(input.teamCredentialBindings)
+        ? unresolved
+        : readAuthoredSessionModelSelection({
+            agentTarget: target.kind === 'unresolved' ? undefined : target,
+            modelSelection: input.modelSelection,
+            teamCredentialBindings: input.teamCredentialBindings,
+        });
     return {
         machineId: input.executionTarget && !isUnresolvedStartFact(input.executionTarget) ? input.executionTarget.machineId : unresolved,
         directory: input.directory && !isUnresolvedStartFact(input.directory)
             ? input.directory.kind === 'path' ? input.directory.path : input.directory
             : unresolved,
         agentTarget: target,
-        modelSelection: input.modelSelection ?? (configurationUnresolved ? unresolved : configuration?.model.value ? target.kind === 'unresolved' ? unresolved : {
+        modelSelection: modelSelection ?? (configurationUnresolved ? unresolved : configuration?.model.value ? target.kind === 'unresolved' ? unresolved : {
             agentTargetKey: buildBackendTargetKeyV2(target), providerConnectionId: null, modelId: configuration.model.value,
         } : undefined),
         permissionMode: input.permissionMode ?? (configurationUnresolved ? unresolved : configuration?.permissionIntent.value ?? undefined),
@@ -427,45 +685,49 @@ export function spawnStartFactsV1(input: Readonly<SpawnStartFactsInput>): AgentS
         capabilitySelection: input.capabilitySelection, transcriptStorage: input.transcriptStorage,
     };
 }
-export async function resolveActionAgentStartContextV1(deps: Pick<ActionExecutorDeps, 'resolveAgentStartContext'> & Partial<Pick<ActionExecutorDeps, 'sessionList'>>, context: ActionExecutorContext, targetSessionId?: string,
-    options?: Readonly<{ purpose: 'session_scope' }>) {
-    let resolved = context.agentStartContext ?? await measureActionStartPhaseV1(context, 'agent_start_context',
+export async function resolveActionAgentStartContextV1(deps: Pick<ActionExecutorDeps, 'resolveAgentStartContext'> & Partial<Pick<ActionExecutorDeps, 'sessionList' | 'sessionRead'>>, context: ActionExecutorContext, targetSessionId?: string | readonly string[],
+    options?: Parameters<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>[1]): Promise<Awaited<ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>>> {
+    let resolved = context.agentStartContext
+      ?? (options?.purpose === 'workflow_scope' ? context.workflowAgentStartScope : undefined)
+      ?? await measureActionStartPhaseV1(context, 'agent_start_context',
       async () => await deps.resolveAgentStartContext?.(context, options) ?? null);
+    if (resolved && 'ok' in resolved) return resolved;
     if (context.actionCaller?.kind === 'session') {
         const caller = context.actionCaller;
         if (!resolved || resolved.caller.kind !== 'session' || resolved.caller.sessionId !== caller.sessionId) {
-            if (resolved) context.recordActionStartDiagnostic?.({ phase: 'agent_start_context', refusalReason: 'caller_witness_invalid' });
-            return null;
+            return resolved ? actionStartTargetUnavailableV1(context, 'agent_start_context', 'caller_witness_invalid') : null;
         }
         const original = AgentStartSessionCallerV1Schema.safeParse(caller);
         if (!original.success) {
-            context.recordActionStartDiagnostic?.({ phase: 'agent_start_context', refusalReason: 'caller_witness_invalid' });
-            return null;
+            return actionStartTargetUnavailableV1(context, 'agent_start_context', 'caller_witness_invalid');
         }
         resolved = { ...resolved, caller: original.data };
     }
     if (!resolved || targetSessionId === undefined)
         return resolved;
-    const origin = resolved.caller.kind === 'session' ? resolved.caller.sessionId : resolved.caller.runOriginSessionId;
-    if (!origin || targetSessionId === origin)
+    const origin = resolved.caller.kind === 'session' ? resolved.caller.sessionId
+      : resolved.caller.kind === 'originless' ? resolved.caller.runOriginSessionId : undefined;
+    const targets = (typeof targetSessionId === 'string' ? [targetSessionId] : targetSessionId).filter(id => id !== origin);
+    if (!origin || targets.length === 0)
         return resolved;
     // Captured start facts preserve caller identity and depth, not a continuing
     // grant to a Session that has since been detached or revoked.
     // Readable led Sessions do not widen an explicitly current-Session-only
     // start corpus, including when captured caller facts named them earlier.
-    const ids = context.sessionListAccess !== 'current_session' && deps.sessionList
-        ? await readActionCallerLedSubtreeSessionIds({ sessionList: deps.sessionList }, { ...context, defaultSessionId: origin }) : null;
+    const ids = context.sessionListAccess !== 'current_session' && deps.sessionRead
+        ? await readActionCallerLedSubtreeSessionIds({ sessionRead: deps.sessionRead },
+          { ...context, defaultSessionId: origin }, undefined, targets) : null;
     return { ...resolved, ledSubtreeSessionIds: !context.signal?.aborted && ids ? [...ids] : [] };
 }
-export function admitActionAgentStartV1(context: ActionExecutorContext, request: AgentStartRequestV1, resolved: AgentStartContextV1 | null) {
+export function admitActionAgentStartV1(context: ActionExecutorContext, request: AgentStartRequestV1,
+    resolved: Awaited<ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>>) {
+    if (resolved && 'ok' in resolved) return { ok: false as const, refusal: resolved.details, error: resolved };
     const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
     if (!resolved || !policy.success) {
         const reason = !resolved ? 'agent_start_context_unavailable' as const : 'spawn_policy_invalid' as const;
         const error = actionStartTargetUnavailableV1(context, 'agent_start_context', reason);
         return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason },
-            error: { ...error, details: { ...error.details,
-                issues: [ActionInputIssueSchema.parse({ code: 'unavailable', path: ['host'] })],
-            } } };
+            error };
     }
     const admission = admitAgentStartV1(policy.data, request, resolved);
     if (!admission.ok && admission.refusal.code === 'target_unavailable' && admission.refusal.reason)
@@ -480,33 +742,46 @@ export function readAgentStartTargetV1(value: unknown) {
 }
 export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknown>>, stamped: Extract<ReturnType<typeof admitAgentStartV1>, {
     ok: true;
-}>['stamped'], kind: 'spawn_new' | 'execution_run', context: AgentStartContextV1) {
+}>['stamped'], kind: 'spawn_new' | 'execution_run', context: AgentStartContextV1): Record<string, unknown> {
     const baseline = context.caller.kind === 'session' ? context.baseline : { machineId: context.baseline.machineId, directory: context.baseline.directory };
-    const selected = stamped.roleId && stamped.engine
+    const roleSelection = stamped.roleId && stamped.engine
         ? projectAgentStartSelectionV1(input, { ...stamped, engine: stamped.engine }, kind, baseline)
         : input;
-    const target = readAgentStartTargetV1(kind === 'spawn_new' ? selected.agentTarget : selected.backendTarget);
+    const selected = kind === 'spawn_new' ? projectCapturedSessionSpawnModel(roleSelection, context) : roleSelection;
+    const target = readAgentStartTargetV1(kind === 'spawn_new' ? selected.agentTarget : selected.runnerAgentTarget ?? selected.backendTarget);
     const profileField = kind === 'spawn_new' ? 'profileId' : 'launchProfileId';
     const machineId = kind === 'spawn_new' && selected.executionTarget && typeof selected.executionTarget === 'object'
         && 'machineId' in selected.executionTarget ? selected.executionTarget.machineId : selected.machineId;
+    const authoredModel = kind === 'spawn_new' ? readAuthoredSessionModelSelection({
+        agentTarget: target,
+        modelSelection: spawnPolicyFields.shape.modelSelection.safeParse(selected.modelSelection).data,
+        teamCredentialBindings: spawnPolicyFields.shape.teamCredentialBindings.safeParse(selected.teamCredentialBindings).data,
+    }) : undefined;
     try {
         const inherited = resolveAgentStartBaselineSelectionV1({
             targetKey: target ? buildBackendTargetKeyV2(target) : undefined,
             profileId: selected[profileField], connectedServices: selected.connectedServices,
             connectedServicesDefaultServiceIds: selected.connectedServicesDefaultServiceIds,
-            modelSelection: selected.modelSelection, teamCredentialModel: selected.teamCredentialModel, childSelection: selected.childSelection,
-        }, machineId !== undefined && machineId !== baseline.machineId ? undefined : baseline.configuration);
+            modelSelection: authoredModel ?? selected.modelSelection,
+            teamCredentialModel: selected.teamCredentialModel, childSelection: selected.childSelection,
+        }, machineId !== undefined && machineId !== baseline.machineId ? undefined
+            : baseline.directParentCustody ? { directParentCustody: true } : baseline.configuration);
         return { ...selected,
             ...(inherited.profileId !== undefined ? { [profileField]: inherited.profileId } : {}),
-            ...(inherited.connectedServices !== undefined ? { connectedServices: inherited.connectedServices } : {}),
+            ...(inherited.connectedServices !== undefined ? { connectedServices: projectStartConnectedServicesV1(inherited.connectedServices, kind) } : {}),
         };
     } catch (error) {
         if (error instanceof AgentStartBaselineSelectionErrorV1 && target) {
             const parentModel = baseline.configuration?.modelSelection;
-            Object.assign(error, { details: withExecutionRunStartFailureDetails({ childChoice: projectExecutionRunChildChoiceV1({
+            const details = withExecutionRunStartFailureDetails({ childChoice: projectExecutionRunChildChoiceV1({
                 agentTargetKey: buildBackendTargetKeyV2(target), parentRouteCompatibility: 'incompatible',
-                parentModelSelection: parentModel && 'ref' in parentModel ? parentModel.ref : parentModel ?? null,
-            }) }, 'noRunCreated') });
+                parentModelSelection: parentModel && 'ref' in parentModel
+                    ? (parentModel.v === 1 ? parentModel : projectSessionModelSelectionV2ToV1(parentModel))?.ref ?? null
+                    : parentModel ?? null,
+            }) }, 'noRunCreated');
+            Object.assign(error, { details, cause: {
+                ok: false, errorCode: error.code, error: error.message, details,
+            } satisfies ActionExecuteFailure });
         }
         throw error;
     }
@@ -517,7 +792,7 @@ export function projectAgentStartSelectionV1(input: Readonly<Record<string, unkn
     intent?: Extract<ReturnType<typeof admitAgentStartV1>, {
         ok: true;
     }>['stamped']['intent'];
-}>, kind: 'spawn_new' | 'execution_run', baseline: AgentStartContextV1['baseline'], modelSelection?: ProviderBoundModelRef) {
+}>, kind: 'spawn_new' | 'execution_run', baseline: AgentStartContextV1['baseline'], modelSelection?: SessionModelSelection | null) {
     const stamped = selection;
     const target = parseBackendTargetKeyV2(stamped.engine.agentTargetKey);
     const result: Record<string, unknown> = { ...input, ...(kind === 'spawn_new' ? { agentTarget: target } : { backendTarget: target }) };
@@ -541,19 +816,29 @@ export function projectAgentStartSelectionV1(input: Readonly<Record<string, unkn
             };
     }
     if (stamped.engine.modelId) {
-        const baselineModel = baseline.configuration?.modelSelection;
-        const inheritedModel = baselineModel && 'ref' in baselineModel ? baselineModel.ref : baselineModel;
-        const ref = modelSelection ?? { agentTargetKey: stamped.engine.agentTargetKey,
-            providerConnectionId: inheritedModel?.agentTargetKey === stamped.engine.agentTargetKey ? inheritedModel.providerConnectionId : null,
-            modelId: stamped.engine.modelId,
-        };
+        const inputSelection = kind === 'execution_run' ? readExecutionRunPersonalModelSelection(input.modelSelection)
+            : SessionModelSelectionSchema.safeParse(input.modelSelection).data;
+        const inputTeam = TeamCredentialProviderModelSelectionV1Schema.safeParse(input.teamCredentialModel);
+        let explicitTeam: SessionModelSelection | undefined;
+        if (inputTeam.success) {
+            const { kind: _kind, ...ref } = inputTeam.data;
+            explicitTeam = { v: 2, updatedAt: 0, ref: { source: 'team_resource', ...ref } };
+        }
+        const inherited = modelSelection ?? (inputSelection && 'ref' in inputSelection
+            ? inputSelection : explicitTeam ?? baseline.configuration?.modelSelection);
+        const modelEngine = kind === 'execution_run' && input.runnerAgentTarget !== undefined
+            ? { ...stamped.engine,
+                agentTargetKey: buildBackendTargetKeyV2(AgentExecutionTargetV1Schema.parse(input.runnerAgentTarget)) }
+            : stamped.engine;
+        const selected = readRoleEngineSessionModelSelectionV1(modelEngine, inherited)!;
         if (kind === 'spawn_new')
-            result.modelSelection = { v: 1, ref, updatedAt: 0 };
+            result.modelSelection = selected;
         else {
             result.modelId = stamped.engine.modelId;
-            result.modelSelection = ref;
+            Object.assign(result, projectSessionModelRefToExecutionModelSelection(selected.ref));
         }
     }
+    else if (modelSelection === null || input.modelSelection === null) result.modelSelection = null;
     if (stamped.profileId)
         result[kind === 'spawn_new' ? 'profileId' : 'launchProfileId'] = stamped.profileId;
     if (stamped.intent && kind === 'execution_run')

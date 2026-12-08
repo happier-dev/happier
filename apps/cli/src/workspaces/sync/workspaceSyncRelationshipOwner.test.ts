@@ -2,12 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
+import { assertIndexedProjectAccountSnapshotTransition, parseIndexedProjectAccountSnapshotV1, parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { createWorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 import { createWorkspaceSyncTargetAuthority } from './workspaceSyncTargetAuthority';
 import { computeWorkspaceSyncRootFingerprint } from './workspaceSyncTargetBootstrap';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 
 import {
   computeWorkspaceSyncPolicyDigest,
@@ -17,6 +18,7 @@ import type { ProjectAccountSnapshotMutationResult } from '@/workspaces/projectA
 
 import {
   createWorkspaceSyncRelationshipOwner,
+  WorkspaceSyncPreparationRefusal,
   type ProjectAccountSnapshotMutation,
   type WorkspaceSyncRelationshipOwnerOptions,
 } from './workspaceSyncRelationshipOwner';
@@ -52,7 +54,7 @@ function status(id: string): WorkspaceSyncStatusV1 {
 }
 
 function createHarness(
-  retirement: Pick<WorkspaceSyncRelationshipOwnerOptions, 'inspectCommittedRelationshipTarget' | 'removeCommittedRelationshipTarget'> = {},
+  retirement: Pick<WorkspaceSyncRelationshipOwnerOptions, 'removeCommittedRelationshipTarget' | 'prepareRequesterTarget'> = {},
   initialSnapshot: Readonly<Record<string, unknown>> = { workspaceRefs: [], relationships: [] },
 ) {
   let settings: Readonly<Record<string, unknown>> = initialSnapshot;
@@ -69,7 +71,10 @@ function createHarness(
       settings = beforeNextMutation(settings);
       beforeNextMutation = undefined;
     }
-    settings = await mutate(settings as never);
+    const basis = parseIndexedProjectAccountSnapshotV1(settings);
+    const proposal = parseIndexedProjectAccountSnapshotV1(await mutate(basis.snapshot));
+    assertIndexedProjectAccountSnapshotTransition(basis, proposal);
+    settings = proposal.snapshot;
     if (returnOutcomeUnknownAfterApplying) {
       returnOutcomeUnknownAfterApplying = false;
       return { status: 'outcomeUnknown', lastKnownVersion: 1 } satisfies ProjectAccountSnapshotMutationResult;
@@ -99,10 +104,10 @@ function createHarness(
     terminateRelationshipRuntime,
     commitRelationshipTarget,
     waitForProjectReconciliation,
-    readRelationshipDependencies: async (relationship) => admission.dependencies().filter((dependency) => (
+    readRelationshipDependencies: async (relationship) => ({ dependencies: admission.dependencies().filter((dependency) => (
       dependency.relationshipId === relationship.relationshipId
       || dependency.workspaceRefId === relationship.alphaWorkspaceRefId || dependency.workspaceRefId === relationship.betaWorkspaceRefId
-    )),
+    )) }),
     createId: (() => {
       const values = ['source_ref', 'target_ref'];
       return () => values.shift() ?? 'unexpected_id';
@@ -158,6 +163,49 @@ function workerCopySnapshot(sourceRootPath = '/source', targetRootPath = '/targe
 }
 
 describe('WorkspaceSyncRelationshipOwner', () => {
+  it.each([undefined, 'project_files'] as const)('persists and reopens one native endpoint with %s purpose without collapsing it into the host root', async purpose => {
+    const harness = createHarness({}, { workspaceRefs: [{ id: 'source_ref', projectKey: 'accepted-project', serverId: 'server_a',
+      machineId: 'machine_source', rootPath: '/source', createdAtMs: 1 }], relationships: [] });
+    const { targetMachineId: _targetMachineId, ...hostInput } = createInput;
+    const input = { ...hostInput, targetRootPath: createInput.sourceRootPath,
+      sourceWorkspaceRefId: 'source_ref', targetWorkspaceRefId: 'target_ref', ...(purpose ? { purpose } : {}),
+      targetManaged: { managedId: 'guest', controller: { machineId: 'machine_source', installationId: 'install' } } };
+    const first = await harness.owner.prepareCreate(input);
+    await first.commit();
+    const snapshot = parseProjectAccountSnapshotV1(harness.read());
+    expect(snapshot.workspaceRefs).toHaveLength(2);
+    expect(snapshot.workspaceRefs.find(ref => ref.id === first.relationship.betaWorkspaceRefId)).toMatchObject({
+      v: 2, kind: 'managed', managedId: 'guest', controller: input.targetManaged.controller,
+      projectKey: purpose === 'project_files' ? 'accepted-project' : 'target_ref',
+    });
+    expect(first.relationship).not.toHaveProperty('provenance');
+    const reopened = createHarness({}, harness.read());
+    const reused = await reopened.owner.prepareCreate(input);
+    expect(reused.reused).toBe(true);
+    expect(reused.relationship).toEqual(first.relationship);
+    expect(parseProjectAccountSnapshotV1(reopened.read()).workspaceRefs).toHaveLength(2);
+    await reused.commit();
+  });
+  it('persists the endpoint identities already prepared by an admitted native Open', async () => {
+    const harness = createHarness();
+    const prepared = await harness.owner.prepareCreate({
+      operationId: 'handoff_1', serverId: 'server', sourceMachineId: 'machine_source', sourceRootPath: '/source',
+      targetMachineId: 'machine_target', targetRootPath: '/target', sourceWorkspaceRefId: 'native-source',
+      targetWorkspaceRefId: 'native-target', mode: 'keep_synced', contentPolicy: policy,
+      targetBootstrap: 'materialize_from_source_workspace', flushBeforeCommit: true,
+    });
+    expect(prepared.relationship).toMatchObject({ alphaWorkspaceRefId: 'native-source', betaWorkspaceRefId: 'native-target' });
+  });
+
+  it('refuses a prepared endpoint identity when its root already names another Workspace', async () => {
+    const harness = createHarness({}, { workspaceRefs: [
+      { id: 'source-ref', serverId: 'server', machineId: 'machine_source', rootPath: '/source', createdAtMs: 1 },
+      { id: 'existing-target', serverId: 'server', machineId: 'machine_target', rootPath: '/target', createdAtMs: 1 },
+    ], relationships: [] });
+    await expect(harness.owner.materializeEndpoints({ serverId: 'server', sourceMachineId: 'machine_source', sourceRootPath: '/source',
+      targetMachineId: 'machine_target', targetRootPath: '/target', sourceWorkspaceRefId: 'source-ref', targetWorkspaceRefId: 'native-target' }))
+      .rejects.toMatchObject({ code: 'workspace_ref_not_ready' });
+  });
   it('keeps ordinary Sync termination but refuses worker retirement of the same unproven relationship', async () => {
     const harness = createHarness();
     const prepared = await harness.owner.prepareCreate(createInput);
@@ -170,7 +218,7 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     expect(parseProjectAccountSnapshotV1(harness.read()).relationships).toEqual([]);
   });
 
-  it.each(['preserve', 'remove', 'replaced_before_stop', 'replaced_after_stop'] as const)('uses canonical stop with real target custody: %s', async (scenario) => {
+  it.each(['preserve', 'remove', 'teardown_failed', 'replaced_before_stop', 'replaced_after_stop'] as const)('uses canonical stop with real target custody: %s', async (scenario) => {
     const removeBytes = scenario !== 'preserve';
     const fixture = await realpath(await mkdtemp(join(tmpdir(), 'workspace-relationship-retirement-')));
     const source = join(fixture, 'source');
@@ -179,13 +227,13 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     await mkdir(source);
     await mkdir(materializationDirectory);
     const harness = createHarness({
-      inspectCommittedRelationshipTarget: async (_expectedRelationship, _removal, _signal, approval) => {
-        if (!approval) throw new Error('Missing host receipt carrier');
-        await authority.inspectCommittedCopyHere(approval);
-      },
-      removeCommittedRelationshipTarget: async (_expectedRelationship, _removal, _signal, approval) => {
-        if (!approval) throw new Error('Missing host receipt carrier');
-        await authority.removeCommittedCopyHere(approval);
+      removeCommittedRelationshipTarget: async (_expectedRelationship, approval, retirePreparedWorkspaceCopy) => {
+        if (scenario === 'teardown_failed') {
+          // The target's native cleanup can refuse without moving physical bytes.
+          throw Object.assign(new Error('Native teardown failed'), { code: 'project_setup_step_failed' });
+        }
+        await authority.removeCommittedCopyHere(approval, { signal: new AbortController().signal,
+          localActionContext: { retirePreparedWorkspaceCopy } });
       },
     }, workerCopySnapshot(source, target, false));
     const authority = createWorkspaceSyncTargetAuthority({
@@ -241,6 +289,14 @@ describe('WorkspaceSyncRelationshipOwner', () => {
           workspace: { serverId: 'server_a', refId: 'source_ref' }, machineId: 'machine_source', expectedRelationship, removeTargetCopy,
         } } } : {}),
       });
+      if (scenario === 'teardown_failed') {
+        const failure = await stopped.catch((error: unknown) => error);
+        expect(failure).toMatchObject({ code: 'project_setup_step_failed' });
+        expect(failure).not.toHaveProperty('definitionRetired');
+        expect(harness.read().relationships).toEqual([expectedRelationship]);
+        await expect(readFile(join(target, 'copy.txt'), 'utf8')).resolves.toBe('committed copy');
+        return;
+      }
       if (scenario === 'replaced_before_stop' || scenario === 'replaced_after_stop') {
         const failure = await stopped.catch((error: unknown) => error);
         expect(failure).toMatchObject({ code: 'workspace_target_materialization_manual_recovery' });
@@ -324,6 +380,31 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     });
   });
 
+  it.each(['endpoint reconciliation', 'replacement selection', 'requester preflight', 'intent publication'] as const)(
+    'withdraws an invocation-created target after refusal during %s', async phase => {
+      const code = phase === 'replacement selection' ? 'relationship_not_ready' : 'workspace_root_in_use';
+      const refusal = Object.assign(new Error('Target could not be prepared'), { code,
+        failureCause: { phase: 'workspace_sync.target.preflight.qualification', errorClass: 'Error', errorCode: code, httpStatus: null } });
+      const harness = createHarness(phase === 'requester preflight' ? {
+        prepareRequesterTarget: async () => { throw refusal; },
+      } : {});
+      if (phase === 'endpoint reconciliation') harness.waitForProjectReconciliation.mockRejectedValueOnce(refusal);
+      if (phase === 'intent publication') harness.waitForProjectReconciliation.mockImplementationOnce(async () => {
+        vi.mocked(harness.mutateProjectSnapshot).mockRejectedValueOnce(refusal);
+      });
+      const input = { ...createInput,
+        ...(phase === 'replacement selection' ? { replaceRelationshipId: 'unavailable' } : {}),
+        ...(phase === 'requester preflight' ? { requesterContext: { signal: new AbortController().signal } } : {}) };
+      const failure = await harness.owner.prepareCreate(input).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(WorkspaceSyncPreparationRefusal);
+      expect(failure).toMatchObject({ code });
+      expect(parseProjectAccountSnapshotV1(harness.read())).toMatchObject({
+        relationships: [], workspaceRefs: [expect.objectContaining({ id: 'source_ref' })],
+      });
+      if (phase === 'requester preflight') expect(failure).toMatchObject({ failureCause: refusal.failureCause });
+    },
+  );
+
   it('persists and reconciles disabled intent before target preparation, then enables only after READY commit', async () => {
     const harness = createHarness();
     let relationshipAtEnsure: unknown;
@@ -363,7 +444,7 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     expect(harness.commitRelationshipTarget).toHaveBeenCalledWith(expect.objectContaining({ relationshipId: 'relationship_1' }));
   });
 
-  it('keeps the durable relationship disabled until target READY commit succeeds', async () => {
+  it('keeps intent disabled until target READY and removes it when commit refuses', async () => {
     const harness = createHarness();
     const crashAtTargetCommit = new Error('injected process loss before target READY');
     let relationshipAtTargetCommit: unknown;
@@ -378,9 +459,39 @@ describe('WorkspaceSyncRelationshipOwner', () => {
       relationshipId: 'relationship_1',
       enabled: false,
     }));
-    expect(harness.read().relationships).toEqual([
-      expect.objectContaining({ relationshipId: 'relationship_1', enabled: false }),
-    ]);
+    expect(harness.read().relationships).toEqual([]);
+  });
+
+  it('withdraws the staged link when a retained Copy holds its source root', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'workspace-sync-stage-'));
+    try {
+      const sourceRootPath = await realpath(directory);
+      const ownership = createWorkspaceRootOwnershipManager({ lockDirectory: join(directory, 'locks') });
+      const retainedCopy = await ownership.tryAcquire({ ownerId: 'retained_copy', canonicalRoot: sourceRootPath, operation: 'handoff' });
+      if ('kind' in retainedCopy) throw new Error('Expected the retained Copy to own the source');
+      const source = { id: 'existing_source', serverId: 'server_a', machineId: 'machine_source', rootPath: sourceRootPath, createdAtMs: 1 };
+      const harness = createHarness({}, { workspaceRefs: [source], relationships: [] });
+      const refusal = Object.assign(new Error('Workspace root is already in use'), { code: 'workspace_root_in_use' });
+      harness.waitForProjectReconciliation.mockImplementation(async () => {
+        if (!parseProjectAccountSnapshotV1(harness.read()).relationships.length) return;
+        const result = await ownership.tryAcquire({ ownerId: source.id, canonicalRoot: sourceRootPath, operation: 'sync' });
+        if ('kind' in result) throw refusal;
+        await result.release();
+      });
+
+      try {
+        const prepared = harness.owner.prepareCreate({
+          ...createInput, sourceRootPath, sourceWorkspaceRefId: source.id, targetBootstrap: 'materialize_from_source_workspace',
+        });
+        await expect(prepared).rejects.toMatchObject({ code: 'workspace_root_in_use' });
+        expect(parseProjectAccountSnapshotV1(harness.read())).toMatchObject({ workspaceRefs: [source], relationships: [] });
+        await expect(prepared).rejects.toBeInstanceOf(WorkspaceSyncPreparationRefusal);
+      } finally {
+        await retainedCopy.release();
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('reuses only the exact Action-derived relationship and requires replacement for an occupied endpoint pair', async () => {
@@ -397,6 +508,25 @@ describe('WorkspaceSyncRelationshipOwner', () => {
       .rejects.toMatchObject({ code: 'relationship_definition_conflict' });
     await expect(harness.owner.prepareCreate({ ...createInput, mode: 'mirror_exactly', operationId: 'handoff_3' }))
       .rejects.toMatchObject({ code: 'relationship_replacement_required' });
+  });
+
+  it('refuses a Replace whose selected link changed after review and leaves that link as it now is', async () => {
+    const harness = createHarness();
+    const first = await harness.owner.prepareCreate(createInput);
+    await first.commit();
+    // Another writer pauses the link after this Replace read it, before its graph write.
+    harness.waitForProjectReconciliation.mockImplementationOnce(async () => {
+      harness.beforeNextSettingsMutation(current => {
+        const snapshot = parseProjectAccountSnapshotV1(current);
+        return { ...snapshot, relationships: snapshot.relationships.map(value => ({ ...value, enabled: false, updatedAtMs: 200 })) };
+      });
+    });
+    harness.terminateRelationshipRuntime.mockClear();
+    await expect(harness.owner.prepareCreate({ ...createInput, operationId: 'handoff_2', replaceRelationshipId: 'relationship_1' }))
+      .rejects.toMatchObject({ code: 'relationship_definition_conflict' });
+    expect(parseProjectAccountSnapshotV1(harness.read()).relationships).toEqual([
+      expect.objectContaining({ relationshipId: 'relationship_1', enabled: false, updatedAtMs: 200 })]);
+    expect(harness.terminateRelationshipRuntime).not.toHaveBeenCalled();
   });
 
   it('re-admits the same relationship against a fresh row census after a proven CAS conflict', async () => {
@@ -597,6 +727,18 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     }
   });
 
+  it('reports a committed resume as done after a native target reconciliation refusal', async () => {
+    const harness = createHarness();
+    const prepared = await harness.owner.prepareCreate(createInput);
+    await prepared.commit();
+    await harness.owner.setEnabled('relationship_1', false);
+    harness.waitForProjectReconciliation.mockRejectedValueOnce(createRpcCallError({
+      error: 'Target still reconciling', errorCode: 'peer_unavailable',
+    }));
+    await expect(harness.owner.setEnabled('relationship_1', true)).resolves.toBeUndefined();
+    expect(harness.read().relationships).toEqual([expect.objectContaining({ relationshipId: 'relationship_1', enabled: true })]);
+  });
+
   it('keeps a settled stop intent when runtime reconciliation fails', async () => {
     const harness = createHarness();
     const prepared = await harness.owner.prepareCreate(createInput);
@@ -678,6 +820,101 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     expect(retry.relationship.relationshipId).toBe('relationship_1');
   });
 
+  it.each(['refused', 'aborted', 'committed', 'already listed'] as const)(
+    'settles the Fresh copy target listing when creation is %s',
+    async (outcome) => {
+      const harness = createHarness({}, {
+        workspaceRefs: workerCopySnapshot().workspaceRefs
+          .filter(ref => outcome === 'already listed' || ref.id === 'source_ref')
+          .map(ref => ({ ...ref, projectKey: 'source_ref' })),
+        relationships: [],
+      });
+      const input = { ...createInput, purpose: 'worker_clean_copy' as const,
+        targetBootstrap: 'materialize_from_source_workspace' as const, targetWorkspaceRefId: 'target_ref' };
+      if (outcome === 'refused' || outcome === 'already listed') {
+        harness.ensureRelationship.mockRejectedValueOnce(Object.assign(new Error('machine carrier unavailable'), { code: 'machine_carrier_unavailable' }));
+        await expect(harness.owner.prepareCreate(input)).rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
+      } else {
+        const prepared = await harness.owner.prepareCreate(input);
+        if (outcome === 'aborted') {
+          harness.terminateRelationshipRuntime.mockImplementationOnce(async () => {
+            expect(parseProjectAccountSnapshotV1(harness.read()).workspaceRefs.map(ref => ref.id))
+              .toContain('target_ref');
+          });
+          await prepared.abort();
+        } else {
+          await prepared.commit();
+        }
+      }
+
+      const snapshot = parseProjectAccountSnapshotV1(harness.read());
+      expect(snapshot.relationships).toEqual(outcome === 'committed'
+        ? [expect.objectContaining({ relationshipId: 'relationship_1', enabled: true, committedAtMs: 100 })]
+        : []);
+      expect(snapshot.workspaceRefs.map(ref => ref.id)).toEqual(outcome === 'committed' || outcome === 'already listed'
+        ? ['source_ref', 'target_ref']
+        : ['source_ref']);
+    },
+  );
+
+  // L12 READY218 (op 646eedbb): Home refused the target bootstrap before it ran, then refused its release
+  // the same way. Both carry Home's own effectAttempted:false; the creation settles as that typed refusal.
+  it('settles a target refused before its first effect as a typed refusal, but keeps a later refusal pending', async () => {
+    const homeRefusal = () => Object.assign(createRpcCallError({ error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', effectAttempted: false,
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 } }), { requestId: 'target-admission' });
+    const refused = createHarness();
+    refused.ensureRelationship.mockRejectedValueOnce(homeRefusal());
+    refused.terminateRelationshipRuntime.mockRejectedValueOnce(homeRefusal());
+    const failure = await refused.owner.prepareCreate(createInput).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(WorkspaceSyncPreparationRefusal);
+    expect(failure).toMatchObject({ code: 'RPC_FORBIDDEN', cause: { failureCause: { phase: 'rpc.admission.machine', errorCode: 'custodian_only' } } });
+    expect(refused.read().relationships).toEqual([]);
+
+    // A refusal after the runtime was ensured may leave a prepared target: its refused release stays pending.
+    const later = createHarness();
+    later.flushRelationship.mockRejectedValueOnce(homeRefusal());
+    later.terminateRelationshipRuntime.mockRejectedValueOnce(homeRefusal());
+    const pending = await later.owner.prepareCreate(createInput).catch((error: unknown) => error);
+    expect(pending).toBeInstanceOf(AggregateError);
+    expect(pending).not.toBeInstanceOf(WorkspaceSyncPreparationRefusal);
+
+    // A release that failed after it ran is never treated as harmless.
+    const released = createHarness();
+    released.ensureRelationship.mockRejectedValueOnce(homeRefusal());
+    released.terminateRelationshipRuntime.mockRejectedValueOnce(new Error('release lost'));
+    await expect(released.owner.prepareCreate(createInput)).rejects.toMatchObject({
+      rpcErrorCode: 'RPC_FORBIDDEN', effectAttempted: false, requestId: 'target-admission',
+      failureCause: { phase: 'rpc.admission.machine', errorCode: 'custodian_only' },
+    });
+  });
+
+  // Design A: one admitted requester TARGET path per creation, held in its transaction and passed
+  // to the prepare and to whichever release ends it; without a requester nothing is acquired.
+  it.each(['committed', 'refused', 'no requester'] as const)('holds one requester TARGET path for the whole creation (%s)', async settlement => {
+    const context = { signal: new AbortController().signal, callerAuthority: 'present_user' as const };
+    const requesterTarget = { context, admittedTarget: { machineId: 'machine_target', rootPath: '/target' },
+      physicalEndpoint: { machineId: 'machine_target', installationId: 'target-installation', installationPublicKey: 'target-key' },
+      cleanupContext: { signal: new AbortController().signal, callerAuthority: 'present_user' as const } };
+    const prepareRequesterTarget = vi.fn(async () => requesterTarget);
+    const harness = createHarness({ prepareRequesterTarget });
+    if (settlement === 'refused') {
+      harness.ensureRelationship.mockRejectedValueOnce(Object.assign(new Error('The TARGET refused'), { code: 'target_prepare_refused' }));
+    }
+    const prepared = harness.owner.prepareCreate({ ...createInput,
+      ...(settlement === 'no requester' ? {} : { requesterContext: context }) });
+    const held = settlement === 'no requester' ? undefined : requesterTarget;
+    if (settlement === 'refused') {
+      await expect(prepared).rejects.toMatchObject({ code: 'target_prepare_refused' });
+      expect(harness.terminateRelationshipRuntime).toHaveBeenCalledWith(expect.objectContaining({ relationshipId: 'relationship_1' }), ...(held ? [held] : []));
+    } else {
+      await (await prepared).commit();
+      expect(harness.commitRelationshipTarget).toHaveBeenCalledWith(expect.objectContaining({ relationshipId: 'relationship_1' }), ...(held ? [held] : []));
+    }
+    expect(prepareRequesterTarget).toHaveBeenCalledTimes(held ? 1 : 0);
+    expect(harness.ensureRelationship).toHaveBeenCalledWith(expect.objectContaining({ relationshipId: 'relationship_1' }), undefined,
+      held ? expect.objectContaining({ requesterTarget: held }) : expect.not.objectContaining({ requesterTarget: expect.anything() }));
+  });
+
   it('rejects malformed relationship settings without rewriting them as an empty desired set', async () => {
     const harness = createHarness();
     const prepared = await harness.owner.prepareCreate(createInput);
@@ -687,7 +924,7 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     harness.waitForProjectReconciliation.mockClear();
 
     await expect(harness.owner.setEnabled('relationship_1', false))
-      .rejects.toMatchObject({ code: 'workspace_sync_settings_invalid' });
+      .rejects.toMatchObject({ issues: expect.arrayContaining([expect.objectContaining({ path: ['relationships', 0, 'relationshipId'] })]) });
     expect(current.relationships).toEqual([{ malformed: true }]);
     expect(harness.waitForProjectReconciliation).not.toHaveBeenCalled();
   });
@@ -706,3 +943,39 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     expect(harness.terminateRelationshipRuntime).toHaveBeenCalledWith(expect.objectContaining({ relationshipId: 'relationship_1' }));
   });
 });
+
+
+it.each(['project_workspace_changed', 'relationship_provenance_conflict', 'workspace_copy_not_worker', 'workspace_unavailable'] as const)(
+  'carries the real relationship owner refusal through the RPC mapping (%s)', async code => {
+    const { projectWorkspaceSyncRpcError } = await import('@/api/machine/workspaceSyncRpcErrors');
+    const { readRpcErrorCode } = await import('@happier-dev/protocol/rpcErrors');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    let failure: Promise<unknown>;
+    if (code === 'project_workspace_changed') {
+      const harness = createHarness({}, { workspaceRefs: [
+        { id: 'source_ref', projectKey: 'source-project', serverId: 'server_a', machineId: 'machine_source', rootPath: '/source', createdAtMs: 1 },
+        { id: 'target_ref', projectKey: 'another-project', serverId: 'server_a', machineId: 'machine_target', rootPath: '/target', createdAtMs: 1 },
+      ], relationships: [] });
+      failure = harness.owner.prepareCreate({ ...createInput, sourceWorkspaceRefId: 'source_ref',
+        targetWorkspaceRefId: 'target_ref', purpose: 'worker_clean_copy' });
+    } else if (code === 'relationship_provenance_conflict') {
+      const harness = createHarness({}, workerCopySnapshot());
+      failure = harness.owner.prepareCreate(createInput);
+    } else if (code === 'workspace_copy_not_worker') {
+      const harness = createHarness();
+      const prepared = await harness.owner.prepareCreate(createInput);
+      const expectedRelationship = await prepared.commit();
+      failure = harness.owner.stop(expectedRelationship.relationshipId, undefined, { expectedRelationship });
+    } else {
+      const initial = workerCopySnapshot();
+      const harness = createHarness({}, initial);
+      const expectedRelationship = initial.relationships[0]!;
+      failure = harness.owner.stop(expectedRelationship.relationshipId, undefined, { expectedRelationship,
+        removeTargetCopy: { workspaceRefId: 'source_ref', rootFingerprint: 'a'.repeat(64) } });
+    }
+    await expect(failure).rejects.toMatchObject({ code });
+    const projected: unknown = await failure.catch(error =>
+      projectWorkspaceSyncRpcError(error, RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE));
+    expect(readRpcErrorCode(projected)).toBe(code);
+    expect(projected).toMatchObject({ failureCause: { errorCode: code } });
+  });

@@ -4,10 +4,12 @@ import type { TrackedSession } from '../types';
 import type { ExactTrackedRunnerStopWitness, StopSessionOptions } from './stopSession';
 import type { StopSessionResult } from './stopSessionContract';
 import type { ProcessActionExecution } from '../processes/actions/processActionExecutor';
+import { readSessionStopRequestSource } from './stopSessionDiagnostics';
+import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 type ExactTarget = Readonly<{ pid: number; start: ProcessStartIdentity }>;
-type VerifyCurrent = () => boolean | Promise<boolean>;
-type Execution = Readonly<{ signal?: AbortSignal; verifyCurrent?: VerifyCurrent;
+type Execution = Readonly<{ signal?: AbortSignal;
   actionContext?: ProcessActionExecution['actionContext']; rpcContext?: ProcessActionExecution['rpcContext'];
   physicalStopEffect?: ProcessActionExecution['physicalStopEffect'] }>;
 type BoundRunner = ExactTrackedRunnerStopWitness & Readonly<{
@@ -22,14 +24,13 @@ export type SessionProcessActionLifecycle = Readonly<{
 
 /** Action intent lives on the existing tracked generation and stop/respawn owners. */
 export function createSessionProcessActionLifecycle(params: Readonly<{
-  pidToTrackedSession: Map<number, TrackedSession>;
+  trackedSessionsByKey: TrackedSessionMap;
   markStopRequested: SessionRunnerRespawnManager['markStopRequested'];
-  recordExplicitStopIntent(sessionId: string, execution: Execution): Promise<void>;
+  prepareStopIntent(sessionId: string, execution: Execution, stopIntent: SessionStopIntent): Promise<void>;
   registerPhysicalStopEffect(sessionId: string, completion: Promise<void>): void;
   stopSession(sessionId: string, options?: StopSessionOptions, physicalEffect?: Promise<void>): Promise<StopSessionResult>;
 }>): SessionProcessActionLifecycle {
-  const executionCurrent = async (input: Execution) => !input.signal?.aborted
-    && (!input.verifyCurrent || await input.verifyCurrent()) && !input.signal?.aborted;
+  const executionCurrent = async (input: Execution) => !input.signal?.aborted;
   const isAutomaticHostCleanup = (input: Execution) => input.actionContext?.authority === 'account_automation'
     && input.actionContext.actionCaller?.kind !== 'session';
   const isCleanup = (input: Execution, witness: BoundRunner) => {
@@ -42,18 +43,23 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
       && admission.machineId === target.machineId && admission.installationId === target.installationId
       && admission.actorAccountId !== target.accountId;
   };
-  function bind(target: ExactTarget): BoundRunner | null | undefined {
-    const tracked = [...params.pidToTrackedSession.values()].find(row => row.pid === target.pid || row.sessionRunnerPid === target.pid);
-    if (!tracked) return undefined;
-    const start = tracked.pid === target.pid ? tracked.processStartTimeMs : tracked.runnerProcessIdentity?.processStartTimeMs;
-    if (start === undefined || start !== target.start.startTimeMs) return null;
-    return { tracked, trackedPid: tracked.pid, sessionId: tracked.happySessionId, runnerIdentity: tracked.runnerProcessIdentity,
-      sessionRunnerPid: tracked.sessionRunnerPid, processStartTimeMs: tracked.processStartTimeMs,
-      processCommandHash: tracked.processCommandHash };
+  function bind(target: ExactTarget, sessionId?: string): BoundRunner[] | null {
+    const matches = [...params.trackedSessionsByKey.values()].filter(row =>
+      (row.pid === target.pid || row.sessionRunnerPid === target.pid)
+      && (sessionId === undefined || row.happySessionId === sessionId));
+    const witnesses: BoundRunner[] = [];
+    for (const tracked of matches) {
+      const start = tracked.pid === target.pid ? tracked.processStartTimeMs : tracked.runnerProcessIdentity?.processStartTimeMs;
+      if (start === undefined || start !== target.start.startTimeMs) return null;
+      witnesses.push({ tracked, trackedPid: tracked.pid, sessionId: tracked.happySessionId, runnerIdentity: tracked.runnerProcessIdentity,
+        sessionRunnerPid: tracked.sessionRunnerPid, processStartTimeMs: tracked.processStartTimeMs,
+        processCommandHash: tracked.processCommandHash });
+    }
+    return witnesses;
   }
   function current(witness: BoundRunner): boolean {
     const row = witness.tracked;
-    return row.pid === witness.trackedPid && params.pidToTrackedSession.get(witness.trackedPid) === row
+    return row.pid === witness.trackedPid && isCurrentTrackedSession(params.trackedSessionsByKey, row)
       && row.happySessionId === witness.sessionId
       && row.runnerProcessIdentity === witness.runnerIdentity
       && row.sessionRunnerPid === witness.sessionRunnerPid
@@ -65,19 +71,23 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
       let stamped = false;
       const witnesses: BoundRunner[] = [];
       for (const target of input.targets) {
-        const witness = bind(target);
-        if (witness === null) return null;
-        if (witness && !witnesses.some(row => row.tracked === witness.tracked)) witnesses.push(witness);
+        const bound = bind(target);
+        if (bound === null) return null;
+        for (const witness of bound) {
+          if (!witnesses.some(row => row.tracked === witness.tracked)) witnesses.push(witness);
+        }
       }
       const retiredWithoutReplacement = (witness: BoundRunner) => stamped
-        && ![...params.pidToTrackedSession.values()].some(row => row === witness.tracked
-          || row.pid === witness.trackedPid || row.sessionRunnerPid === witness.sessionRunnerPid && witness.sessionRunnerPid !== undefined
-          || witness.sessionId !== undefined && row.happySessionId === witness.sessionId);
+        && ![...params.trackedSessionsByKey.values()].some(row =>
+          !witnesses.some(admitted => admitted.tracked === row && current(admitted))
+          && (row === witness.tracked || row.pid === witness.trackedPid
+            || row.sessionRunnerPid === witness.sessionRunnerPid && witness.sessionRunnerPid !== undefined
+            || witness.sessionId !== undefined && row.happySessionId === witness.sessionId));
       const authorized = async () => await executionCurrent(input)
         && witnesses.every(row => current(row) || retiredWithoutReplacement(row))
         && input.targets.every(target => {
           const now = bind(target);
-          return now === undefined || (now !== null && witnesses.some(row => row.tracked === now.tracked));
+          return now !== null && now.every(bound => witnesses.some(row => row.tracked === bound.tracked));
         });
       if (!await authorized()) return null;
       if (input.physicalStopEffect) for (const witness of witnesses) {
@@ -90,7 +100,7 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
           if (!current(witness) || !witness.sessionId || isCleanup(input, witness)) continue;
           try {
             if (!recorded.has(witness.sessionId)) {
-              await params.recordExplicitStopIntent(witness.sessionId, input);
+              await params.prepareStopIntent(witness.sessionId, input, 'explicit_stop');
               recorded.add(witness.sessionId);
             }
           } catch {
@@ -111,20 +121,22 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
       };
     },
     async stopExactSession(input) {
-      const witness = bind(input);
-      if (!witness || witness.tracked.happySessionId !== input.sessionId
+      const matches = bind(input, input.sessionId);
+      const witness = matches?.length === 1 ? matches[0] : undefined;
+      if (!witness
         || !await executionCurrent(input) || !current(witness)) {
         return { status: 'incomplete', reason: 'runner_signal_incomplete' };
       }
       if (input.physicalStopEffect) params.registerPhysicalStopEffect(input.sessionId, input.physicalStopEffect.completion);
       const recorded = input.physicalStopEffect?.recordedSessionIds ?? new Set<string>();
       return await params.stopSession(input.sessionId, {
+        source: readSessionStopRequestSource(input.actionContext), transport: 'process_action',
         expectedTrackedRunner: witness,
         beforeSignalExactTrackedRunner: async () => {
           if (!await executionCurrent(input) || !current(witness)) return false;
           try {
             if (!isCleanup(input, witness) && !recorded.has(input.sessionId)) {
-              await params.recordExplicitStopIntent(input.sessionId, input);
+              await params.prepareStopIntent(input.sessionId, input, 'lifecycle_control');
               recorded.add(input.sessionId);
             }
           } catch {

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { I18nManager, Image, Platform, Pressable, ScrollView, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import { I18nManager, Image, Platform, Pressable, ScrollView, View, type LayoutChangeEvent, type ViewStyle, type ViewToken } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -13,7 +13,8 @@ import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { Icon } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { StatusDot } from '@/components/ui/status/StatusDot';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierFocusRingStyle, isHappierFocusVisible, resolveHappierTabKeySelection, useHappierHitArea, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierFocusRingStyle, isHappierFocusVisible, resolveHappierTabKeySelection, useHappierHitArea, useHappierMaterialColorResolver, happierHoverPaintTransitionStyle } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import type { EntityDragItemV1, EntityDragKindV1, EntityDragScopeV1, EntityDropAdmissionV1, EntityDropEffectV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { measureWindowBounds, readWindowBounds, useEntityDragSource, useEntityDropTarget, useEntityDropTargetState, type EntityDragDropRuntime, type EntityDragInput, type WindowBounds } from '@/components/ui/treeDragDrop';
@@ -21,11 +22,12 @@ import { isSecondaryEntityRowControl, useEntityDragDomBinding, useEntityDropDomB
 import { TreeDropIndicatorLine } from '@/components/ui/treeDragDrop/ui/TreeDropIndicatorLine';
 import Animated, { useAnimatedStyle, useSharedValue, withSequence, withTiming } from 'react-native-reanimated';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { createEntityDragGestureAdapter, ENTITY_DRAG_ACTIVATION_DISTANCE_PX } from '@/components/ui/treeDragDrop/entityDragGestureAdapter';
 import { resolveTreeDropAutoscrollTarget } from '@/components/ui/treeDragDrop/autoscroll/useTreeDropAutoscroll';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
+import { VirtualizedList, type VirtualizedListRef, type VirtualizedListRenderItemInfo } from '@/components/ui/lists/virtualized';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { resolveHorizontalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 
@@ -77,6 +79,8 @@ export type DocumentTabPresentation = Readonly<{
      * pinned marks keep a small status overlay. The label is read with the tab's name.
      */
     status?: DocumentTabStatus | null;
+    /** The instance's own identity mark (a Bot's face), drawn in place of the destination glyph. */
+    mark?: React.ReactNode;
 }>;
 
 /**
@@ -113,6 +117,8 @@ export type DocumentTabItem = Readonly<{
     key: string;
     title: string;
     titleSource?: DocumentTabTitleSource;
+    /** The focused host's active-tab close command; inactive tabs never advertise it. */
+    closeShortcutCommandId?: import('@/keyboard/types').KeyboardCommandId;
     subtitle?: string | null;
     isPreview: boolean;
     isPinned: boolean;
@@ -134,7 +140,7 @@ export type DocumentTabStripProps<T extends DocumentTabItem> = Readonly<{
     wrapTab?: (tab: T, content: React.ReactNode) => React.ReactNode;
     resolveTabPresentation?: ((tab: T) => DocumentTabPresentation | null | undefined) | null;
     tabNativeId: (key: string) => string;
-    panelNativeId: (key: string) => string;
+    panelNativeId?: (key: string) => string;
     unsavedTabKeys?: ReadonlySet<string>;
     testIds?: DocumentTabStripTestIds;
     /**
@@ -172,6 +178,12 @@ export type DocumentTabStripProps<T extends DocumentTabItem> = Readonly<{
     dropRingTabKey?: string | null;
     /** `bar` only: the surface under the strip, which its edge fades blend into. */
     barFadeColor?: string;
+    /**
+     * `bar` and `rail`: the keys of the tabs the strip has mounted (the bar's pinned marks plus its window near
+     * the viewport; the rail's virtualized window), reported when that set changes, so an owner can demand
+     * per-tab content for those tabs only.
+     */
+    onMountedTabKeysChange?: (keys: readonly string[]) => void;
 }>;
 
 /** The bar variant's measures (workspace lab T: 30 tall in the title strip, 28 in a pane strip). */
@@ -187,24 +199,41 @@ export const DOCUMENT_TAB_BAR_METRICS = Object.freeze({
     trailingSlotPx: 18,
     trailingRadiusPx: 5,
     stripGapPx: 2,
+    /**
+     * Between unrelated control groups in the strip (the tab actions and Voice): one step past `stripGapPx`, the
+     * gap between related controls (+, the tab list, split), so groups read apart without drifting (owner 1334 #08).
+     */
+    groupBreakPx: 4,
 });
 const B = DOCUMENT_TAB_BAR_METRICS;
+/**
+ * The bar close takes back from its own tab only what the 24 px pointer floor needs past the tab's end
+ * padding (WCAG 2.5.8): one pixel at these metrics, never the neighbour's side of the strip gap.
+ */
+const BAR_CLOSE_LEADING_REACH_PX = Math.max(0, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE - B.trailingSlotPx - B.tabPaddingEndPx);
+/**
+ * The phone rail is touched, never pointed at: every tab is at least a finger wide (a pinned mark sits
+ * centred in that slot), and the scroll viewport keeps room above and below the 30 pt pill so the tab's
+ * hit area reaches the full finger height without leaving the clip. Neighbours never share a slot: the
+ * reach is vertical only, the width is the tab's own.
+ */
+const RAIL_TOUCH_PX = HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE;
+const RAIL_TAB_REACH_PX = (RAIL_TOUCH_PX - B.tabHeightPx) / 2;
+/** A rail pill is as wide as its glyph and name, up to this. */
+const RAIL_TAB_MAX_WIDTH_PX = 168;
+/** The open rail tab's close takes a finger's width from its own tab (already open, so nothing is lost). */
+const RAIL_CLOSE_LEADING_REACH_PX = Math.max(0, RAIL_TOUCH_PX - B.trailingSlotPx - B.tabPaddingEndPx);
 /**
  * Room above and below the bar's tabs, inside its scroll clip, for a tab's keyboard focus ring (drawn
  * outside the tab at the shared ring's width and gap). The open tab is a flat fill, so nothing else
  * paints past a tab's box.
  */
 const BAR_SCROLL_BLEED_PX = HAPPIER_FOCUS_RING_V1.widthPx + HAPPIER_FOCUS_RING_V1.gapPx;
-/** Web only: a closed tab's hover fill eases in and out; the open tab's fill applies at once. */
-const BAR_TAB_HOVER_PAINT = Platform.OS === 'web' ? {
-    transitionProperty: 'background-color',
-    transitionDuration: `${motionTokens.durationMs.hover}ms`,
-    transitionTimingFunction: motionTokens.easingCss.standard,
-// react-native-web transition style keys; React Native's ViewStyle does not declare them.
-} as unknown as ViewStyle : null;
 
 // Details lab 2 (`dl-strip`): tabs sit borderless on the strip; the open one takes the selection
-// fill, a preview tab reads in italics, a pinned tab shows its pin and an edited one its dot.
+// fill and primary ink (no weight change, so opening a tab never reflows the strip), a pinned tab
+// shows its pin and an edited one its dot. A preview tab needs no type cue: its hover pin control
+// already says it can be kept, and italics on the open tab read as shouting.
 const stylesheet = StyleSheet.create((theme) => ({
     tabsScroll: {
         flex: 1,
@@ -243,10 +272,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     tabLabelActive: {
         color: theme.colors.text.primary,
-        ...Typography.default('semiBold'),
-    },
-    tabLabelPreview: {
-        fontStyle: 'italic',
     },
     tabCopy: {
         flexShrink: 1,
@@ -406,19 +431,61 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingRight: B.tabPaddingEndPx,
         paddingLeft: theme.space.s2,
     },
+    // The pills scroll; the rail's trailing fact (Synced) keeps its own place at the end and never scrolls away.
     railViewport: {
-        position: 'relative',
-    },
-    railContent: {
+        flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s6,
+    },
+    railScrollFrame: {
+        position: 'relative',
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: 0,
+        minWidth: 0,
+    },
+    railTrailing: {
+        flexShrink: 0,
+        paddingRight: theme.space.s12,
+    },
+    /**
+     * The virtualized rail places each pill absolutely along its axis, so neither the list nor its content
+     * takes a height from the pills: both are a finger tall, and each cell centres its pill in that height
+     * (the reach above and below the 30 pt pill stays inside the clip).
+     */
+    railScroll: {
+        // The list's own fill style is `flex: 1` (a zero basis), which would override this height.
+        flexGrow: 0,
+        flexBasis: 'auto',
+        height: RAIL_TOUCH_PX,
+    },
+    railListContent: {
+        height: RAIL_TOUCH_PX,
+        columnGap: theme.space.s6,
         paddingHorizontal: theme.space.s12,
+    },
+    railCell: {
+        height: RAIL_TOUCH_PX,
+        justifyContent: 'center',
     },
     railTab: {
         borderRadius: B.tabHeightPx / 2,
         borderColor: theme.colors.border.default,
-        maxWidth: 168,
+        minWidth: RAIL_TOUCH_PX,
+        maxWidth: RAIL_TAB_MAX_WIDTH_PX,
         flexShrink: 0,
+    },
+    /**
+     * A rail pill has no width of its own: it is as wide as its glyph and name (up to its max), and the
+     * rail scrolls rather than squeezing pills. The bar's `flex: 1` keeps a zero basis on native Yoga
+     * even under a later `flexBasis: 'auto'` (auto applies only while `flex` is not positive), so the
+     * press collapsed to its padding and the pill to its touch minimum (device-measured: pill 44,
+     * press 10, label 0). `flex: 0` lets the press take its content's width; it still shrinks under
+     * the pill's max so a long name truncates.
+     */
+    railTabPress: {
+        flex: 0,
+        flexShrink: 1,
+        flexBasis: 'auto',
     },
     railTabOpen: {
         borderColor: 'transparent',
@@ -449,10 +516,11 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 type DocumentTabRowProps<T extends DocumentTabItem> = Readonly<{
     tab: T;
-    index: number;
+    first: boolean;
     active: boolean;
     unsaved: boolean;
     faviconUrl: string | null;
+    mark: React.ReactNode;
     isLoading: boolean;
     statusTone: DocumentTabStatus['tone'] | null;
     statusLabel: string;
@@ -465,7 +533,7 @@ type DocumentTabRowProps<T extends DocumentTabItem> = Readonly<{
     unsavedTestID?: string;
     statusTestID?: string;
     tabNativeID: string;
-    panelNativeID: string;
+    panelNativeID?: string;
     renderLeadingIcon: DocumentTabStripProps<T>['renderLeadingIcon'];
     wrapTab: DocumentTabStripProps<T>['wrapTab'];
     onActivate: (key: string) => void;
@@ -474,7 +542,7 @@ type DocumentTabRowProps<T extends DocumentTabItem> = Readonly<{
     onClose: (key: string) => void;
     onTabMenu: DocumentTabStripProps<T>['onTabMenu'];
     onDismissTabMenu: DocumentTabStripProps<T>['onDismissTabMenu'];
-    onKeyDown: (event: React.KeyboardEvent<HTMLElement>, currentIndex: number) => void;
+    onKeyDown: (event: React.KeyboardEvent<HTMLElement>, currentKey: string) => void;
     registerFocusTarget: (key: string, target: { focus?: () => void } | null) => void;
     entitySource: DocumentTabEntityDragSource | undefined;
     entityDrop: DocumentTabEntityDragDrop | undefined;
@@ -540,14 +608,23 @@ function useDocumentTabEntityBindings(source: DocumentTabEntityDragSource | unde
 export function DocumentTabStrip<T extends DocumentTabItem>(props: DocumentTabStripProps<T>) {
     // Keep theme-driven container styles live as well as each row's material.
     useUnistyles();
+    // Order is shared by bar projection and keyboard events, not a changing render prop on every row.
+    const tabIndexes = React.useMemo(() => new Map(props.tabs.map((tab, index) => [tab.key, index])), [props.tabs]);
     const bindings = useDocumentTabEntityBindings(props.entityDragDrop ?? props.entityDragSource, props.entityDragDrop);
     const refreshDropMeasurements = React.useCallback(() => {
         void props.entityDragDrop?.runtime.refreshMeasurements();
     }, [props.entityDragDrop?.runtime]);
     const tabFocusTargetsRef = React.useRef(new Map<string, { focus?: () => void }>());
+    // A tab the bar has not mounted yet (Home/End across a long strip) takes focus as it mounts.
+    const pendingFocusKeyRef = React.useRef<string | null>(null);
     const registerFocusTarget = React.useCallback((key: string, target: { focus?: () => void } | null) => {
-        if (target) tabFocusTargetsRef.current.set(key, target);
-        else tabFocusTargetsRef.current.delete(key);
+        if (target) {
+            tabFocusTargetsRef.current.set(key, target);
+            if (pendingFocusKeyRef.current === key) {
+                pendingFocusKeyRef.current = null;
+                target.focus?.();
+            }
+        } else tabFocusTargetsRef.current.delete(key);
     }, []);
     const onActivate = useEventCallback(props.onActivate);
     const onPin = useEventCallback(props.onPin);
@@ -555,7 +632,9 @@ export function DocumentTabStrip<T extends DocumentTabItem>(props: DocumentTabSt
     const onClose = useEventCallback(props.onClose);
     const onTabMenu = useEventCallback((key: string, event: unknown) => props.onTabMenu?.(key, event));
     const onDismissTabMenu = useEventCallback((key: string) => props.onDismissTabMenu?.(key));
-    const handleKeyDown = useEventCallback((event: React.KeyboardEvent<HTMLElement>, currentIndex: number) => {
+    const handleKeyDown = useEventCallback((event: React.KeyboardEvent<HTMLElement>, currentKey: string) => {
+        const currentIndex = tabIndexes.get(currentKey);
+        if (currentIndex === undefined) return;
         const nextIndex = resolveHappierTabKeySelection({
             tabs: props.tabs, key: event.key, currentIndex, rtl: I18nManager.isRTL,
         });
@@ -564,7 +643,10 @@ export function DocumentTabStrip<T extends DocumentTabItem>(props: DocumentTabSt
         const nextTab = props.tabs[nextIndex];
         if (!nextTab) return;
         props.onActivate(nextTab.key);
-        if (nextIndex !== currentIndex) tabFocusTargetsRef.current.get(nextTab.key)?.focus?.();
+        if (nextIndex === currentIndex) return;
+        const nextTarget = tabFocusTargetsRef.current.get(nextTab.key);
+        if (nextTarget) nextTarget.focus?.();
+        else pendingFocusKeyRef.current = nextTab.key;
     });
     // Project render facts here; event-only closures never invalidate every row.
     // Icon/wrapper renderers remain real visual inputs rather than latest refs.
@@ -572,9 +654,9 @@ export function DocumentTabStrip<T extends DocumentTabItem>(props: DocumentTabSt
         const safeKey = toTestIdSafeValue(tab.key);
         const presentation = props.resolveTabPresentation?.(tab);
         return {
-            tab, index, active: props.activeTabKey ? tab.key === props.activeTabKey : false,
+            tab, first: index === 0, active: props.activeTabKey ? tab.key === props.activeTabKey : false,
             unsaved: props.unsavedTabKeys?.has(tab.key) === true,
-            faviconUrl: presentation?.faviconUrl ?? null, isLoading: presentation?.isLoading === true,
+            faviconUrl: presentation?.faviconUrl ?? null, mark: presentation?.mark ?? null, isLoading: presentation?.isLoading === true,
             statusTone: presentation?.status?.tone ?? null, statusLabel: presentation?.status?.label ?? '',
             tabTestID: props.testIds?.tab?.(safeKey) ?? undefined,
             pinTestID: props.testIds?.tabPin?.(safeKey) ?? undefined,
@@ -584,7 +666,7 @@ export function DocumentTabStrip<T extends DocumentTabItem>(props: DocumentTabSt
             spinnerTestID: props.testIds?.tabSpinner?.(safeKey) ?? undefined,
             unsavedTestID: props.testIds?.tabUnsaved?.(safeKey) ?? undefined,
             statusTestID: props.testIds?.tabStatus?.(safeKey) ?? undefined,
-            tabNativeID: props.tabNativeId(tab.key), panelNativeID: props.panelNativeId(tab.key),
+            tabNativeID: props.tabNativeId(tab.key), panelNativeID: props.panelNativeId?.(tab.key),
             renderLeadingIcon: props.renderLeadingIcon, wrapTab: props.wrapTab,
             onActivate, onPin, onUnpin, onClose,
             onTabMenu: props.onTabMenu ? onTabMenu : undefined,
@@ -595,15 +677,31 @@ export function DocumentTabStrip<T extends DocumentTabItem>(props: DocumentTabSt
         };
     };
     if (props.variant === 'rail') return <DocumentRail strip={props} rowProps={rowProps} />;
-    if (props.variant === 'bar') return <DocumentBar strip={props} rowProps={rowProps} />;
+    if (props.variant === 'bar') return <DocumentBar strip={props} rowProps={rowProps} tabIndexes={tabIndexes} />;
     return (
         <ScrollView horizontal style={stylesheet.tabsScroll} contentContainerStyle={stylesheet.tabsContent}
-            showsHorizontalScrollIndicator={false} accessibilityRole="tablist" accessibilityLabel={props.accessibilityLabel}
+            showsHorizontalScrollIndicator={false} accessibilityRole="tablist" role={Platform.OS === 'web' ? 'presentation' : undefined}
+            accessibilityLabel={Platform.OS === 'web' ? undefined : props.accessibilityLabel}
             onLayout={refreshDropMeasurements} onScroll={refreshDropMeasurements}>
+            <DocumentTabAccessibilityList label={props.accessibilityLabel} tabIds={props.tabs.map(tab => props.tabNativeId(tab.key))} />
             {props.tabs.map((tab, index) => <DocumentDetailsTab key={tab.key} {...rowProps(tab, index)} />)}
         </ScrollView>
     );
 }
+
+/** Close and Pin are separate controls, so only the tabs belong to the web tablist. */
+function DocumentTabAccessibilityList(props: Readonly<{ label: string; tabIds: readonly string[] }>) {
+    return Platform.OS === 'web' ? <View role="tablist" accessibilityLabel={props.label}
+        aria-owns={props.tabIds.join(' ')} pointerEvents="none" style={{ position: 'absolute', inset: 0 }} /> : null;
+}
+
+/**
+ * The Details tab's pin and close sit flush after the tab's own press area and after each other (gap 0), and
+ * the close ends at the tab's end padding. A control reaches nothing into a facing neighbour, so a finger
+ * on one never lands on the other or on the tab.
+ */
+const DETAILS_TAB_PIN_EDGES_PX = { leading: 0, trailing: 0 } as const;
+const DETAILS_TAB_CLOSE_EDGES_PX = { leading: 0, trailing: M.tabPaddingEndPx } as const;
 
 function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps<T>) {
     const { theme } = useUnistyles();
@@ -613,7 +711,7 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
     const { active: isActive, unsaved: isUnsaved } = props;
     // The tab keeps its designed height under every pointer; a finger reaches past it through the hit area.
     const tabHitArea = useHappierHitArea({ restingStyle: () => stylesheet.tabContent, hitReach: { left: 0, right: 0 } });
-    const presentation = { isLoading: props.isLoading, faviconUrl: props.faviconUrl,
+    const presentation = { isLoading: props.isLoading, faviconUrl: props.faviconUrl, mark: props.mark,
         status: props.statusTone ? { tone: props.statusTone, label: props.statusLabel } : null };
     const content = (
         <View
@@ -625,7 +723,7 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
                 onPress={() => props.onActivate(tab.key)}
                 onAuxClick={Platform.OS === 'web' ? (event) => closeTabOnMiddleClick(event, tab.key, props.onClose) : undefined}
                 onKeyDown={Platform.OS === 'web'
-                    ? (event) => props.onKeyDown(event, props.index)
+                    ? (event) => props.onKeyDown(event, tab.key)
                     : undefined}
                 testID={props.tabTestID}
                 hitSlop={tabHitArea.hitSlop}
@@ -654,13 +752,12 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
                         style={styles.favicon}
                         testID={props.faviconTestID}
                     />
-                ) : props.renderLeadingIcon(tab, isActive)}
+                ) : presentation?.mark ?? props.renderLeadingIcon(tab, isActive)}
                 <View style={styles.tabCopy}>
                     <Text
                         style={[
                             styles.tabLabel,
                             isActive ? styles.tabLabelActive : null,
-                            tab.isPreview ? styles.tabLabelPreview : null,
                         ]}
                         numberOfLines={1}
                     >
@@ -695,6 +792,7 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
                         tooltip={`${t('session.detailsPanel.pinTabA11y')}: ${tab.title}`}
                         variant="plain"
                         size={M.tabActionTargetPx}
+                        interactiveTargetEdgesPx={DETAILS_TAB_PIN_EDGES_PX}
                         iconSize={12}
                         icon={<PinIcon size={12} color={theme.colors.text.tertiary} />}
                     />
@@ -711,6 +809,7 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
                         tooltip={`${t('session.detailsPanel.unpinTabA11y')}: ${tab.title}`}
                         variant="plain"
                         size={M.tabActionTargetPx}
+                        interactiveTargetEdgesPx={DETAILS_TAB_PIN_EDGES_PX}
                         iconSize={12}
                         icon={<PinIcon size={12} color={theme.colors.text.secondary} />}
                     />
@@ -723,6 +822,7 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
                         props.onClose(tab.key);
                     }}
                     testID={props.closeTestID}
+                    shortcutCommandId={props.active ? tab.closeShortcutCommandId : undefined}
                     accessibilityLabel={`${isUnsaved
                         ? t('detailsSurface.chrome.closeUnsavedTabA11y')
                         : t('session.detailsPanel.closeTabA11y')}: ${tab.title}`}
@@ -731,6 +831,7 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
                         : t('session.detailsPanel.closeTabA11y')}: ${tab.title}`}
                     variant="plain"
                     size={M.tabActionTargetPx}
+                    interactiveTargetEdgesPx={DETAILS_TAB_CLOSE_EDGES_PX}
                     iconSize={M.tabCloseGlyphPx}
                     icon={isUnsaved ? (
                         <View
@@ -747,7 +848,7 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
     const wrapped = props.wrapTab ? props.wrapTab(tab, content) : content;
     return props.entitySource
         ? <DocumentEntityTab tab={tab} binding={props.entitySource} dropBinding={props.entityDrop}
-            enabled={props.dragEnabled} gapPx={M.tabGapPx} first={props.index === 0}>{wrapped}</DocumentEntityTab>
+            enabled={props.dragEnabled} gapPx={M.tabGapPx} first={props.first}>{wrapped}</DocumentEntityTab>
         : wrapped;
 }
 const DocumentDetailsTab = React.memo(DocumentDetailsTabRow) as typeof DocumentDetailsTabRow;
@@ -805,6 +906,29 @@ const DocumentBarScrollContext = React.createContext<DocumentBarScroll | null>(n
 
 type WheelLikeEvent = Readonly<{ deltaX?: number; deltaY?: number; nativeEvent?: Readonly<{ deltaX?: number; deltaY?: number }> }>;
 
+/** One tab's slot in a crowded strip: every tab sits at its minimum width then, plus the gap. */
+const BAR_TAB_PITCH_PX = B.tabMinWidthPx + B.stripGapPx;
+/** Tabs kept mounted beyond each edge of the viewport, so a scroll never shows an empty slot. */
+const BAR_WINDOW_OVERSCAN_TABS = 6;
+/** Before the strip is measured: enough to fill any ordinary width, never the whole restored set. */
+export const DOCUMENT_BAR_INITIAL_WINDOW_TABS = 24;
+
+/** The tab being carried from this strip: its source must stay registered while the strip autoscrolls. */
+function useCarriedTabKey(source: DocumentTabEntityDragSource | undefined): string | null {
+    const runtime = source?.runtime;
+    const bindingId = source?.id;
+    const read = React.useCallback(() => {
+        const snapshot = runtime?.getSnapshot();
+        if (!snapshot || snapshot.phase !== 'carrying' || !snapshot.sourceId) return null;
+        try {
+            const parsed: unknown = JSON.parse(snapshot.sourceId);
+            return Array.isArray(parsed) && parsed[0] === 'document-tab' && parsed[1] === bindingId
+                && typeof parsed[2] === 'string' ? parsed[2] : null;
+        } catch { return null; }
+    }, [runtime, bindingId]);
+    return React.useSyncExternalStore(runtime?.subscribe ?? subscribeStaticTabTitle, read, () => null);
+}
+
 /**
  * The workspace bar (workspace lab T): pinned tabs stay at the leading edge as their marks; every
  * other tab sits in one strip that scrolls sideways. Tabs keep their natural width while they fit,
@@ -814,6 +938,7 @@ type WheelLikeEvent = Readonly<{ deltaX?: number; deltaY?: number; nativeEvent?:
 function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
     strip: DocumentTabStripProps<T>;
     rowProps: (tab: T, index: number) => DocumentTabRowProps<T>;
+    tabIndexes: ReadonlyMap<string, number>;
 }>) {
     const styles = stylesheet;
     const { strip } = props;
@@ -826,6 +951,17 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
     const pinned = strip.tabs.filter(tab => tab.isPinned);
     const unpinned = strip.tabs.filter(tab => !tab.isPinned);
     const refresh = strip.entityDragDrop?.runtime;
+    // A strip that scrolls holds every tab at its minimum width, so a tab's place along it is its index:
+    // only the tabs near the viewport mount, and one spacer stands for each run left out.
+    const [windowRange, setWindowRange] = React.useState({ first: 0, last: DOCUMENT_BAR_INITIAL_WINDOW_TABS });
+    const syncWindow = React.useCallback((x: number, width: number) => {
+        const first = Math.max(0, Math.floor(x / BAR_TAB_PITCH_PX) - BAR_WINDOW_OVERSCAN_TABS);
+        const last = Math.ceil((x + width) / BAR_TAB_PITCH_PX) + BAR_WINDOW_OVERSCAN_TABS;
+        setWindowRange(current => current.first === first && current.last === last ? current : { first, last });
+    }, []);
+    const contentWidth = React.useRef(0);
+    const carriedTabKey = useCarriedTabKey(strip.entityDragDrop ?? strip.entityDragSource);
+    const openTabAt = unpinned.findIndex(tab => tab.key === strip.activeTabKey);
     const measureViewport = React.useCallback(async () => {
         const node = viewportHost.current;
         const bounds = await measureWindowBounds(node);
@@ -834,7 +970,7 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
     const autoscroll = React.useCallback((pointer: Readonly<{ x: number; y: number }>) => {
         const bounds = readWindowBounds(viewportHost.current) ?? viewportBounds.current;
         if (!bounds) return;
-        const content = Array.from(frames.current.values()).reduce((end, frame) => Math.max(end, frame.x + frame.width), 0);
+        const content = Array.from(frames.current.values()).reduce((end, frame) => Math.max(end, frame.x + frame.width), contentWidth.current);
         const next = resolveTreeDropAutoscrollTarget({ pointerY: pointer.x, viewportTopY: bounds.x,
             viewportHeight: bounds.width, scrollOffsetY: readViewport().x, contentHeight: content });
         if (next !== readViewport().x) scrollRef.current?.scrollTo({ x: next, animated: false });
@@ -845,11 +981,12 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
     }, []);
     const scrollBinding = React.useMemo(() => ({ containsPointer, autoscroll, measure: measureViewport }), [autoscroll, containsPointer, measureViewport]);
     const tabProps = (tab: T) => {
-        const row = props.rowProps(tab, strip.tabs.indexOf(tab));
+        const index = props.tabIndexes.get(tab.key)!;
+        const row = props.rowProps(tab, index);
         return { ...row, emphasis: row.active ? strip.activeEmphasis ?? 'focused' : 'unfocused',
             heightPx,
             dropRing: strip.dropRingTabKey === tab.key,
-            endMark: strip.dropSlot === true && row.index === strip.tabs.length - 1 } as const;
+            endMark: strip.dropSlot === true && index === strip.tabs.length - 1 } as const;
     };
     const onWheel = React.useCallback((event: WheelLikeEvent) => {
         const deltaX = event.deltaX ?? event.nativeEvent?.deltaX ?? 0;
@@ -858,9 +995,48 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
         if (Math.abs(deltaY) <= Math.abs(deltaX)) return;
         scrollRef.current?.scrollTo({ x: Math.max(0, readViewport().x + deltaY), animated: false });
     }, [readViewport, scrollRef]);
+    const barChildren: React.ReactNode[] = [];
+    const mountedTabIds = pinned.map(tab => strip.tabNativeId(tab.key));
+    const mountedTabKeys = pinned.map(tab => tab.key);
+    let leftOut = 0;
+    const flushLeftOut = (before: number) => {
+        if (leftOut === 0) return;
+        barChildren.push(<View key={`left-out-${before - leftOut}`}
+            style={{ width: leftOut * B.tabMinWidthPx + (leftOut - 1) * B.stripGapPx, flexShrink: 0 }} />);
+        leftOut = 0;
+    };
+    unpinned.forEach((tab, index) => {
+        const mounted = (index >= windowRange.first && index <= windowRange.last)
+            || tab.key === strip.activeTabKey || tab.key === strip.dropRingTabKey || tab.key === carriedTabKey
+            || (openTabAt >= 0 && Math.abs(index - openTabAt) <= 1);
+        if (!mounted) { leftOut += 1; return; }
+        mountedTabIds.push(strip.tabNativeId(tab.key));
+        mountedTabKeys.push(tab.key);
+        flushLeftOut(index);
+        barChildren.push(
+            <View key={tab.key} testID={`document-tab-frame-${toTestIdSafeValue(tab.key)}`}
+                ref={(node) => registerFrameNode(tab.key, node)}
+                style={[styles.barFrame, tab.key === strip.activeTabKey ? styles.barFrameOpen : null]}
+                onLayout={(event) => {
+                    const { x, width } = event.nativeEvent.layout;
+                    frames.current.set(tab.key, { x, width });
+                    if (tab.key === strip.activeTabKey) reveal(tab.key, false);
+                }}>
+                <DocumentBarTab {...tabProps(tab)} />
+            </View>,
+        );
+    });
+    flushLeftOut(unpinned.length);
+    const mountedTabKeySignature = mountedTabKeys.join('\u0000');
+    const onMountedTabKeysChange = strip.onMountedTabKeysChange;
+    React.useEffect(() => {
+        onMountedTabKeysChange?.(mountedTabKeySignature ? mountedTabKeySignature.split('\u0000') : []);
+    }, [mountedTabKeySignature, onMountedTabKeysChange]);
     return (
-        <View style={styles.bar} accessibilityRole="tablist" accessibilityLabel={strip.accessibilityLabel}
+        <View style={styles.bar} accessibilityRole="tablist" role={Platform.OS === 'web' ? 'presentation' : undefined}
+            accessibilityLabel={Platform.OS === 'web' ? undefined : strip.accessibilityLabel}
             onLayout={() => { void refresh?.refreshMeasurements(); }}>
+            <DocumentTabAccessibilityList label={strip.accessibilityLabel} tabIds={mountedTabIds} />
             {pinned.map(tab => <DocumentBarTab key={tab.key} {...tabProps(tab)} />)}
             {pinned.length > 0 && unpinned.length > 0 ? <View style={styles.barPinSeparator} /> : null}
             <View ref={(node) => { viewportHost.current = node; }} testID="document-tab-viewport" style={styles.barViewport} onLayout={() => { void measureViewport(); }}>
@@ -877,11 +1053,13 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
                         onLayout={(event) => {
                             viewport.current = { ...viewport.current, width: event.nativeEvent.layout.width };
                             fades.onViewportLayout(event);
+                            syncWindow(viewport.current.x, viewport.current.width);
                             reveal(strip.activeTabKey, false);
                             void measureViewport();
                             void refresh?.refreshMeasurements();
                         }}
                         onContentSizeChange={(width, height) => {
+                            contentWidth.current = width;
                             fades.onContentSizeChange(width, height);
                             // A tab that just opened at the end widens the strip after its own layout.
                             reveal(strip.activeTabKey, false);
@@ -889,22 +1067,12 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
                         onScroll={(event) => {
                             viewport.current = { ...viewport.current, x: event.nativeEvent.contentOffset.x };
                             fades.onScroll(event);
+                            syncWindow(viewport.current.x, viewport.current.width);
                             void refresh?.refreshMeasurements();
                         }}
                         {...(Platform.OS === 'web' ? { onWheel } : null)}
                     >
-                        {unpinned.map(tab => (
-                            <View key={tab.key} testID={`document-tab-frame-${toTestIdSafeValue(tab.key)}`}
-                                ref={(node) => registerFrameNode(tab.key, node)}
-                                style={[styles.barFrame, tab.key === strip.activeTabKey ? styles.barFrameOpen : null]}
-                                onLayout={(event) => {
-                                    const { x, width } = event.nativeEvent.layout;
-                                    frames.current.set(tab.key, { x, width });
-                                    if (tab.key === strip.activeTabKey) reveal(tab.key, false);
-                                }}>
-                                <DocumentBarTab {...tabProps(tab)} />
-                            </View>
-                        ))}
+                        {barChildren}
                     </ScrollView>
                 </DocumentBarScrollContext.Provider>
                 <ScrollEdgeFades color={strip.barFadeColor ?? theme.colors.background.canvas} size={20} edges={fades.visibility} />
@@ -915,68 +1083,125 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
 
 /** The rail's scrolled-edge fade: the bar's 20. */
 const RAIL_EDGE_FADE_PX = 20;
+const RAIL_TAB_HIT_REACH = Object.freeze({ top: RAIL_TAB_REACH_PX, bottom: RAIL_TAB_REACH_PX, left: 0, right: 0 });
+/** The room the rail keeps between a revealed open tab and the screen edge. */
+const RAIL_REVEAL_INSET_PX = 12;
+const RAIL_VIEWABILITY = Object.freeze({ itemVisiblePercentThreshold: 100 });
+const NO_MOUNTED_RAIL_TABS: ReadonlySet<string> = new Set();
+
+/** One mounted rail tab: it tells the rail while it is mounted, so the rail can name its window. */
+function DocumentRailCell(props: Readonly<{ tabKey: string; onMounted: (key: string, mounted: boolean) => void; children: React.ReactNode }>) {
+    const { tabKey, onMounted } = props;
+    React.useLayoutEffect(() => {
+        onMounted(tabKey, true);
+        return () => onMounted(tabKey, false);
+    }, [tabKey, onMounted]);
+    return <>{props.children}</>;
+}
 
 /**
- * The phone's open-tabs rail: the bar's tabs as scrolling pills. The open tab is kept in view when it
- * changes (a tab opened from elsewhere, a preview replaced), without animating on arrival.
+ * The phone's open-tabs rail: the bar's tabs as scrolling pills. A person can keep hundreds of tabs open, so
+ * the rail mounts only the pills near its viewport through the canonical virtualized list, and reports
+ * them so per-tab content is demanded for those alone. The open tab is kept in view when it changes (a tab
+ * opened from elsewhere, a preview replaced), without animating on arrival.
  */
 function DocumentRail<T extends DocumentTabItem>(props: Readonly<{
     strip: DocumentTabStripProps<T>;
     rowProps: (tab: T, index: number) => DocumentTabRowProps<T>;
 }>) {
     const styles = stylesheet;
-    const { strip } = props;
+    const { strip, rowProps } = props;
     const { theme } = useUnistyles();
-    const { scrollRef, frames, viewport, reveal, registerFrameNode } = useRevealedActiveTab(strip.activeTabKey);
+    const listRef = React.useRef<VirtualizedListRef | null>(null);
     // A scrolled edge fades out, as the bar's does, instead of cutting a pill hard at the screen edge.
     const fades = useScrollEdgeFades({ enabledEdges: { left: true, right: true }, overflowThreshold: 2, edgeThreshold: 2 });
     const webEdgeMask = React.useMemo(() => (Platform.OS === 'web'
         ? resolveHorizontalScrollEdgeMaskStyle(fades.visibility, { fadeSize: RAIL_EDGE_FADE_PX }) : null), [fades.visibility]);
+    const mountedKeysRef = React.useRef(new Set<string>());
+    const [mountedKeys, setMountedKeys] = React.useState<ReadonlySet<string>>(NO_MOUNTED_RAIL_TABS);
+    const onMounted = React.useCallback((key: string, mounted: boolean) => {
+        const keys = mountedKeysRef.current;
+        if (mounted) keys.add(key); else keys.delete(key);
+        setMountedKeys(current => current.size === keys.size && [...keys].every(each => current.has(each)) ? current : new Set(keys));
+    }, []);
+    const mountedTabs = strip.tabs.filter(tab => mountedKeys.has(tab.key));
+    const mountedTabKeySignature = mountedTabs.map(tab => tab.key).join('\u0000');
+    const onMountedTabKeysChange = strip.onMountedTabKeysChange;
+    React.useEffect(() => {
+        onMountedTabKeysChange?.(mountedTabKeySignature ? mountedTabKeySignature.split('\u0000') : []);
+    }, [mountedTabKeySignature, onMountedTabKeysChange]);
+    // The open tab is revealed only when it is not already wholly in view: from the side it lies on,
+    // with the rail's inset, and only once the list has said what is in view.
+    const latest = React.useRef({ tabs: strip.tabs, activeTabKey: strip.activeTabKey });
+    latest.current = { tabs: strip.tabs, activeTabKey: strip.activeTabKey };
+    const inView = React.useRef<Readonly<{ keys: ReadonlySet<string>; first: number }> | null>(null);
+    const reveal = React.useCallback(() => {
+        const { tabs, activeTabKey } = latest.current;
+        const seen = inView.current;
+        if (!seen || activeTabKey === null || seen.keys.has(activeTabKey)) return;
+        const index = tabs.findIndex(tab => tab.key === activeTabKey);
+        if (index < 0) return;
+        const before = index < seen.first;
+        void listRef.current?.scrollToIndex({ index, animated: false, viewPosition: before ? 0 : 1,
+            viewOffset: before ? RAIL_REVEAL_INSET_PX : -RAIL_REVEAL_INSET_PX });
+    }, []);
+    // A tab arriving or leaving beside the open one moves it too. The list's pixel extent is no signal:
+    // it changes whenever a pill is first measured, including while the person scrolls away.
+    React.useEffect(() => { reveal(); }, [reveal, strip.activeTabKey, strip.tabs.length]);
+    const onViewableItemsChanged = React.useCallback((info: Readonly<{ viewableItems: readonly ViewToken[] }>) => {
+        const indexes = info.viewableItems.flatMap(item => typeof item.index === 'number' ? [item.index] : []);
+        const wasKnown = inView.current !== null;
+        inView.current = indexes.length === 0 ? null : {
+            keys: new Set(info.viewableItems.map(item => item.key)), first: Math.min(...indexes),
+        };
+        if (!wasKnown) reveal();
+    }, [reveal]);
+    const renderItem = React.useCallback(({ item, index }: VirtualizedListRenderItemInfo<T>) => (
+        <DocumentRailCell key={item.key} tabKey={item.key} onMounted={onMounted}>
+            <View testID={`document-tab-frame-${toTestIdSafeValue(item.key)}`} style={stylesheet.railCell}>
+                <DocumentBarTab {...rowProps(item, index)} rail emphasis="unfocused"
+                    heightPx={B.tabHeightPx} dropRing={false} endMark={false} />
+            </View>
+        </DocumentRailCell>
+    ), [onMounted, rowProps]);
     return (
-        <View style={styles.railViewport}>
-        <ScrollView
-            ref={scrollRef}
-            horizontal
-            // Web fades the pills themselves (the header may be translucent); native paints the header's colour.
-            style={webEdgeMask}
-            contentContainerStyle={styles.railContent}
-            showsHorizontalScrollIndicator={false}
-            onLayout={(event) => {
-                viewport.current = { ...viewport.current, width: event.nativeEvent.layout.width };
-                fades.onViewportLayout(event);
-                reveal(strip.activeTabKey, false);
-                void strip.entityDragDrop?.runtime.refreshMeasurements();
-            }}
-            onContentSizeChange={(width, height) => {
-                fades.onContentSizeChange(width, height);
-                // Tabs arriving or leaving beside the open one move it without a layout event of its own.
-                reveal(strip.activeTabKey, false);
-            }}
-            onScroll={(event) => {
-                viewport.current = { ...viewport.current, x: event.nativeEvent.contentOffset.x };
-                fades.onScroll(event);
-                void strip.entityDragDrop?.runtime.refreshMeasurements();
-            }}
-            scrollEventThrottle={32}
-            accessibilityRole="tablist"
-            accessibilityLabel={strip.accessibilityLabel}
-        >
-            {strip.tabs.map((tab, tabIndex) => (
-                <View key={tab.key} testID={`document-tab-frame-${toTestIdSafeValue(tab.key)}`} ref={(node) => registerFrameNode(tab.key, node)} onLayout={(event) => {
-                    const { x, width } = event.nativeEvent.layout;
-                    frames.current.set(tab.key, { x, width });
-                    if (tab.key === strip.activeTabKey) reveal(tab.key, false);
-                }}>
-                    <DocumentBarTab {...props.rowProps(tab, tabIndex)} rail emphasis="unfocused"
-                        heightPx={B.tabHeightPx} dropRing={false} endMark={false} />
-                </View>
-            ))}
-            {strip.railTrailing ?? null}
-        </ScrollView>
-        {Platform.OS === 'web' ? null : <ScrollEdgeFades color={theme.colors.chrome.header.background} size={RAIL_EDGE_FADE_PX} edges={fades.visibility} />}
+        <View style={styles.railViewport} accessibilityRole="tablist" role={Platform.OS === 'web' ? 'presentation' : undefined}
+            accessibilityLabel={Platform.OS === 'web' ? undefined : strip.accessibilityLabel}>
+            <DocumentTabAccessibilityList label={strip.accessibilityLabel} tabIds={mountedTabs.map(tab => strip.tabNativeId(tab.key))} />
+            <View style={styles.railScrollFrame}>
+            <VirtualizedList
+                ref={listRef}
+                horizontal
+                data={strip.tabs}
+                keyExtractor={railTabKey}
+                renderItem={renderItem}
+                extraData={strip.activeTabKey}
+                estimatedItemSize={RAIL_TAB_MAX_WIDTH_PX}
+                // Web fades the pills themselves (the header may be translucent); native paints the header's colour.
+                style={[styles.railScroll, webEdgeMask]}
+                contentContainerStyle={styles.railListContent}
+                showsHorizontalScrollIndicator={false}
+                viewabilityConfig={RAIL_VIEWABILITY}
+                onViewableItemsChanged={onViewableItemsChanged}
+                onLayout={(event) => {
+                    fades.onViewportLayout(event);
+                    void strip.entityDragDrop?.runtime.refreshMeasurements();
+                }}
+                onContentSizeChange={fades.onContentSizeChange}
+                onScroll={(event) => {
+                    fades.onScroll(event);
+                    void strip.entityDragDrop?.runtime.refreshMeasurements();
+                }}
+                scrollEventThrottle={32}
+            />
+            {Platform.OS === 'web' ? null : <ScrollEdgeFades color={theme.colors.chrome.header.background} size={RAIL_EDGE_FADE_PX} edges={fades.visibility} />}
+            </View>
+            {strip.railTrailing ? <View style={styles.railTrailing}>{strip.railTrailing}</View> : null}
         </View>
     );
 }
+
+function railTabKey(tab: DocumentTabItem): string { return tab.key; }
 
 function stopPropagation(event: unknown) {
     if (event && typeof (event as ScrollPropagationEvent).stopPropagation === 'function') {
@@ -1037,7 +1262,7 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
             }
         });
     }, [runtime, sourceId, tab.key]);
-    const presentation = { isLoading: props.isLoading, faviconUrl: props.faviconUrl,
+    const presentation = { isLoading: props.isLoading, faviconUrl: props.faviconUrl, mark: props.mark,
         status: props.statusTone ? { tone: props.statusTone, label: props.statusLabel } : null };
     const pinned = tab.isPinned;
     const status = presentation?.status ?? null;
@@ -1051,11 +1276,12 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
     const closeLabel = `${props.unsaved
         ? t('detailsSurface.chrome.closeUnsavedTabA11y')
         : t('session.detailsPanel.closeTabA11y')}: ${tab.title}`;
-    // The tab keeps its designed height under every pointer; a finger reaches past it through the hit area
-    // (the tabs sit flush, so it reaches sideways nowhere).
+    // The tab keeps its designed height under every pointer. The tabs sit flush and the scroll viewport
+    // that holds them is exactly one tab tall, which clips any reach past it: the hit area is the tab.
+    // The rail's viewport keeps a finger's room above and below its pills, so a rail tab reaches into it.
     const tabHitArea = useHappierHitArea({
         restingStyle: () => [stylesheet.barTabPress, { height: props.heightPx }],
-        hitReach: { left: 0, right: 0 },
+        hitReach: props.rail ? RAIL_TAB_HIT_REACH : 0,
     });
     const content = (
         <View
@@ -1063,11 +1289,12 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
             style={[
                 styles.barTab,
                 { height: props.heightPx },
-                pinned ? [styles.barTabPinned, { width: props.heightPx }] : null,
+                pinned ? [styles.barTabPinned, { width: props.rail ? RAIL_TOUCH_PX : props.heightPx }] : null,
                 props.active ? styles.barTabOpen : null,
                 hovered && !props.active ? styles.barTabHovered : null,
-                // Hover paints in and out on the hover curve; selecting a tab fills it at once.
-                !props.active ? BAR_TAB_HOVER_PAINT : null,
+                // A closed tab's hover takes the shared hover timing (in at once, out over the fade); selecting
+                // a tab fills it at once.
+                !props.active ? happierHoverPaintTransitionStyle(hovered, readReducedMotionPreference()) as ViewStyle | undefined : null,
                 props.active && !props.rail ? (props.emphasis === 'focused' ? styles.barTabOpenFocused : styles.barTabOpenUnfocused) : null,
                 props.rail ? [styles.railTab, props.active ? styles.railTabOpen : null] : null,
                 happierFocusRingStyle({ visible: focusVisible, color: theme.colors.border.focus }),
@@ -1089,10 +1316,10 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                 onLayout={tabHitArea.onLayout}
                 {...(Platform.OS === 'web' && openMenu ? { onContextMenu: openMenu } : null)}
                 onKeyDown={Platform.OS === 'web'
-                    ? (event) => props.onKeyDown(event, props.index)
+                    ? (event) => props.onKeyDown(event, tab.key)
                     : undefined}
                 testID={props.tabTestID}
-                style={[styles.barTabPress, pinned ? styles.barTabPressPinned : null, { height: props.heightPx }, HAPPIER_FOCUS_RING_DELEGATED_STYLE]}
+                style={[styles.barTabPress, pinned ? styles.barTabPressPinned : props.rail ? styles.railTabPress : null, { height: props.heightPx }, HAPPIER_FOCUS_RING_DELEGATED_STYLE]}
                 accessibilityRole="tab"
                 accessibilityLabel={status
                     ? `${t('session.detailsPanel.openTabA11y', { title: tab.title })}, ${status.label}`
@@ -1117,7 +1344,7 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                             style={styles.favicon}
                             testID={props.faviconTestID}
                         />
-                    ) : props.renderLeadingIcon(tab, props.active || hovered)}
+                    ) : presentation?.mark ?? props.renderLeadingIcon(tab, props.active || hovered)}
                     {pinned && status ? (
                         <View style={styles.pinnedStatus}>
                             <DocumentTabStatusMark status={status} compact testID={props.statusTestID} />
@@ -1131,7 +1358,6 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                             // A pane that is not focused keeps its open tab's name in secondary ink.
                             (props.active && (props.rail || props.emphasis === 'focused')) || hovered ? { color: theme.colors.text.primary } : null,
                             props.active ? styles.tabLabelActive : null,
-                            tab.isPreview ? styles.tabLabelPreview : null,
                             tab.isUnavailable ? styles.tabLabelUnavailable : null,
                             { flexShrink: 1 },
                         ]}
@@ -1162,13 +1388,20 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                                 testID={props.closeTestID}
                                 accessibilityLabel={closeLabel}
                                 tooltip={closeLabel}
+                                shortcutCommandId={props.active ? tab.closeShortcutCommandId : undefined}
                                 tooltipPlacement="bottom"
                                 variant="plain"
                                 size={B.trailingSlotPx}
                                 // The close sits at its tab's end: the tab's own press area abuts it (no reach leading),
                                 // and its hit area stays inside the tab's end padding, so the control after the strip
-                                // (+ New tab) keeps its own side of the gap.
-                                interactiveTargetEdgesPx={{ leading: 0, trailing: B.tabPaddingEndPx }}
+                                // (+ New tab) keeps its own side of the gap. Above and below it stops at the tab
+                                // edge, where the scroll viewport clips.
+                                interactiveTargetEdgesPx={{
+                                    leading: props.rail ? RAIL_CLOSE_LEADING_REACH_PX : BAR_CLOSE_LEADING_REACH_PX,
+                                    trailing: B.tabPaddingEndPx,
+                                    top: (props.heightPx - B.trailingSlotPx) / 2 + (props.rail ? RAIL_TAB_REACH_PX : 0),
+                                    bottom: (props.heightPx - B.trailingSlotPx) / 2 + (props.rail ? RAIL_TAB_REACH_PX : 0),
+                                }}
                                 iconSize={M.tabCloseGlyphPx}
                                 icon={props.unsaved && !hovered ? (
                                     <View
@@ -1187,8 +1420,9 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
         </View>
     );
     return entitySource
-        ? <DocumentEntityTab tab={tab} binding={entitySource} dropBinding={props.entityDrop} enabled={props.dragEnabled} gapPx={B.stripGapPx} first={props.index === 0}
-            fixed={pinned && !props.rail}
+        ? <DocumentEntityTab tab={tab} binding={entitySource} dropBinding={props.entityDrop} enabled={props.dragEnabled} gapPx={B.stripGapPx} first={props.first}
+            // A rail scrolls, so every rail tab keeps its own width; a bar crushes all but its pinned marks.
+            fixed={pinned || Boolean(props.rail)}
             endMark={props.endMark}>{content}</DocumentEntityTab>
         : content;
 }

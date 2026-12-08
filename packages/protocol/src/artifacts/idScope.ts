@@ -1,4 +1,7 @@
-import { z } from 'zod/mini';
+import { hmac } from '@noble/hashes/hmac';
+import { sha1 } from '@noble/hashes/legacy';
+import { sha256 } from '@noble/hashes/sha2';
+import { z } from '../zodRuntimePolicy.js';
 import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDigest.js';
 
 /** Public non-content identity, never an approval body or a credential. */
@@ -14,6 +17,20 @@ export function deriveAccountScopedArtifactIdV1(accountId: string, sourceId: str
     return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 }
 
+/** A stable source identity. Plain Accounts supply null and have no client content key. */
+export function derivePrivateArtifactSourceIdV1(occurrence: string, accountContentKey: Uint8Array | null): string {
+    const bytes = (accountContentKey === null ? sha1(occurrence) : hmac(sha256, accountContentKey, occurrence)).subarray(0, 16);
+    bytes[6] = (bytes[6]! & 0x0f) | 0x50;
+    bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function deriveAccountPrivateArtifactCreateIdentityV1(accountId: string, occurrence: string, accountContentKey: Uint8Array | null) {
+    const sourceId = derivePrivateArtifactSourceIdV1(JSON.stringify([accountId, occurrence]), accountContentKey);
+    return { artifactId: deriveAccountScopedArtifactIdV1(accountId, sourceId), idScope: { v: 1, sourceId } satisfies ArtifactIdScopeV1 };
+}
+
 /** Check every new Artifact, regardless of its claimed or encrypted kind. */
 export function artifactIdScopeMatchesAccountV1(input: Readonly<{
     artifactId: string; accountId: string; idScope?: unknown;
@@ -27,12 +44,24 @@ export function artifactIdScopeMatchesAccountV1(input: Readonly<{
 /** One exact-lookup owner for new identities and retained owner consent. */
 export async function resolveAccountScopedArtifactIdV1<Artifact extends { access?: string }>(input: Readonly<{
     accountId: string; sourceId: string; read: (artifactId: string) => Promise<Artifact | null>;
+    /** Exact results in input order. Missing rows are fulfilled with null. */
+    readMany?: (artifactIds: readonly string[]) => Promise<readonly PromiseSettledResult<Artifact | null>[]>;
 }>): Promise<Readonly<{ artifactId: string; idScope: ArtifactIdScopeV1 | undefined; artifact: Artifact | null }>> {
     const artifactId = deriveAccountScopedArtifactIdV1(input.accountId, input.sourceId);
-    const artifact = await input.read(artifactId);
     const idScope: ArtifactIdScopeV1 = { v: 1, sourceId: input.sourceId };
-    if (artifact) return { artifactId, idScope, artifact };
-    const legacy = await input.read(input.sourceId);
+    if (artifactId === input.sourceId) {
+        const artifact = await input.read(artifactId);
+        return { artifactId, idScope, artifact };
+    }
+    // Issue the canonical scoped lookup and legacy fallback lookup concurrently
+    // while retaining canonical-first precedence for both results and errors.
+    const [scopedOutcome, legacyOutcome] = await (input.readMany
+        ? input.readMany([artifactId, input.sourceId])
+        : Promise.allSettled([input.read(artifactId), input.read(input.sourceId)]));
+    if (scopedOutcome.status === 'rejected') throw scopedOutcome.reason;
+    if (scopedOutcome.value) return { artifactId, idScope, artifact: scopedOutcome.value };
+    if (legacyOutcome.status === 'rejected') throw legacyOutcome.reason;
+    const legacy = legacyOutcome.value;
     return legacy?.access === 'owner'
         ? { artifactId: input.sourceId, idScope: undefined, artifact: legacy }
         : { artifactId, idScope, artifact: null };

@@ -1,8 +1,18 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows';
+import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { Modal } from '@/modal';
+import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { WorkflowRunComposer, type WorkflowRunComposerProps } from './WorkflowRunComposer';
+import { createWorkflowStartPlacementChips } from './workflowStartPlacementChips';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -23,7 +33,89 @@ function mount(values: WorkflowRunComposerProps['values'] = {}) {
 }
 
 describe('workflow composer accessibility', () => {
-    afterEach(standardCleanup);
+    let restorePopoverGlobals: () => void;
+    beforeEach(() => {
+        restorePopoverGlobals = withPopoverWebGlobals();
+    });
+    afterEach(async () => {
+        await standardCleanup();
+        vi.restoreAllMocks();
+        restorePopoverGlobals();
+    });
+    it('preserves runner, model and Account when composing a repository Hunt through the shared picker', async () => {
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('repository-review')!;
+        const input = ReviewStartInputSchema.parse({ target: { kind: 'detached' }, scope: 'repository', cwd: '/tmp/u9-adapters-eval-pmjign5d/fixture',
+            instructions: 'Find hidden defects', reviewers: [{ kind: 'engine', engineId: 'clawpatch',
+                runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                modelSelection: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }), providerConnectionId: null, modelId: 'gpt-6.2-sol' },
+                connectedServices: ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+                    'happier.agent.codex/openai-codex': { source: 'connected', profileId: 'work' },
+                } }) }] });
+        // Native modal presentation is the boundary; the workflow and the shared presenter remain real.
+        const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+            const resolve = config.props?.onResolve;
+            if (typeof resolve !== 'function') throw new Error('Expected the composition presenter settlement');
+            queueMicrotask(() => resolve({ kind: 'reviewComposition', input }));
+            return 'hunt-picker';
+        });
+        const onRun = vi.fn();
+        let selected!: () => void;
+        const selectionApplied = new Promise<void>(resolve => { selected = resolve; });
+        function Hunt() {
+            const [directory, onChangeDirectory] = React.useState('/authored-repo');
+            const [values, onChangeValues] = React.useState<WorkflowRunComposerProps['values']>({ cwd: '/repo', instructions: 'Find hidden defects' });
+            const [rawTextValues, onChangeRawTextValues] = React.useState<Readonly<Record<string, string>>>({ cwd: '/authored-repo', instructions: 'An earlier focus' });
+            return <WorkflowRunComposer definition={definition} inputs={definition.inputs}
+                machineId="hunt-machine" directory={directory} onChangeDirectory={onChangeDirectory} serverId="server-a"
+                extraActionChips={createWorkflowStartPlacementChips({ target: { machineId: 'hunt-machine', directory },
+                    machineName: 'Hunt machine', onChange: target => { if ('directory' in target) onChangeDirectory(target.directory); },
+                    testID: 'hunt-where', testIDPrefix: 'hunt-where' })}
+                values={values} onChangeValues={next => { onChangeValues(next); selected(); }}
+                rawTextValues={rawTextValues} onChangeRawTextValues={onChangeRawTextValues}
+                onRun={onRun} onCancel={() => {}} />;
+        }
+        const screen = await renderScreen(<Hunt />);
+        expect(screen.findByTestId('workflow-run-inputs-review-composition')).not.toBeNull();
+        await act(async () => {
+            await screen.pressByTestIdAsync('workflow-run-inputs-review-composition');
+            await selectionApplied;
+        });
+        expect(show).toHaveBeenCalledOnce();
+        expect(show.mock.calls[0]?.[0].props).toMatchObject({ projection: 'composition',
+            draft: { scope: 'repository', cwd: '/authored-repo', instructions: 'An earlier focus' },
+            workspace: { machineId: 'hunt-machine', cwd: '/authored-repo' } });
+        expect(screen.findByTestId('new-session-composer-input')?.props.value).toBe(input.cwd);
+        expect(screen.getTextContent()).toContain(input.cwd);
+        expect(screen.root.findByType(WorkflowRunComposer).props.directory).toBe(input.cwd);
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        expect(screen.findByTestId('workflow-run-inputs-reviewers')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ cwd: input.cwd, reviewers: input.reviewers, instructions: input.instructions }), [], undefined, input.cwd);
+    });
+    it('renders a contributed Workflow’s declared input title, placeholder and choice label', async () => {
+        const { definition } = normalizePluginWorkflowContributionV1({
+            id: 'publish',
+            title: 'Publish',
+            definition: {
+                ...createWorkflowDefinitionFixture({
+                    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                }),
+                inputs: [
+                    { name: 'message', valueType: 'string', required: true,
+                        presentation: { title: 'Release message', placeholder: 'Describe this release' } },
+                    { name: 'mode', valueType: 'string', required: true, enum: ['dry-run', 'publish'],
+                        presentation: { optionLabels: { 'dry-run': 'Preview only' } } },
+                ],
+            },
+        }, 'com.example.releases');
+        const screen = await renderScreen(<WorkflowRunComposer inputs={definition.inputs}
+            values={{ mode: 'dry-run' }} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+        const input = screen.findByTestId('new-session-composer-input');
+        expect(input?.props.accessibilityLabel).toBe('Release message');
+        expect(input?.props.placeholder).toBe('Describe this release');
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        expect(screen.getTextContent()).toContain('Preview only');
+    });
     it.each([false, true])('focuses a defaulted caller input once when ready (initially blocked: %s)', async (initiallyBlocked) => {
         const focus = vi.fn();
         const props: WorkflowRunComposerProps = {
@@ -43,14 +135,23 @@ describe('workflow composer accessibility', () => {
         await screen.update(<WorkflowRunComposer {...props} autoFocusComposer values={{ qa_note: 'Edited' }} />);
         expect(focus).toHaveBeenCalledTimes(1);
     });
-    it('keeps admission status inside a permanent footer, separate from the editable chip row', async () => {
+    it('keeps admission status in the footer while Start stays with the composer', async () => {
         const props: WorkflowRunComposerProps = { inputs: [], values: {}, onChangeValues: () => {}, onRun: () => {}, onCancel: () => {} };
         const screen = await renderScreen(<WorkflowRunComposer {...props} />);
         expect(screen.findByTestId('workflow-run-inputs-status')).not.toBeNull();
-        expect(screen.findByTestId('workflow-run-inputs-footer')?.findAllByProps({ testID: 'workflow-run-inputs-run' }).length).toBeGreaterThan(0);
+        expect(screen.findByTestId('workflow-run-inputs-preview')?.findAllByProps({ testID: 'workflow-run-inputs-run' }).length).toBeGreaterThan(0);
         await screen.update(<WorkflowRunComposer {...props} pending reconciling />);
         expect(screen.findByTestId('workflow-run-inputs-status')?.findAllByProps({ testID: 'workflow-run-inputs-reconciling' }).length).toBeGreaterThan(0);
-        expect(screen.findByTestId('workflow-run-inputs-preview')?.findAllByProps({ testID: 'workflow-run-inputs-run' })).toHaveLength(0);
+        expect(screen.findByTestId('workflow-run-inputs-footer')?.findAllByProps({ testID: 'workflow-run-inputs-run' })).toHaveLength(0);
+    });
+    it('shows a status badge handed to it in the composer\'s own status row', async () => {
+        const props: WorkflowRunComposerProps = { inputs: [], values: {}, onChangeValues: () => {}, onRun: () => {}, onCancel: () => {} };
+        const screen = await renderScreen(<WorkflowRunComposer {...props}
+            statusBadges={[{ key: 'managed-machine-progress', label: 'Installing Happier on mac-vm-2', testID: 'managed-machine-progress-badge',
+                accessibilityLabel: 'Installing Happier on mac-vm-2', tone: 'neutral' }]} />);
+        expect(screen.findByTestId('managed-machine-progress-badge')).not.toBeNull();
+        await screen.update(<WorkflowRunComposer {...props} />);
+        expect(screen.findByTestId('managed-machine-progress-badge')).toBeNull();
     });
     it('associates the required repair with the actual main input without an untouched alert', async () => {
         const screen = await mount();
@@ -62,12 +163,27 @@ describe('workflow composer accessibility', () => {
         expect(screen.findByTestId('new-session-composer-input')?.props.accessibilityHint).toBeTruthy();
     });
     it('names a built-in input by its presentation, never by its raw key', async () => {
-        const screen = await renderScreen(<WorkflowRunComposer inputs={[{ name: 'request', valueType: 'string', required: true }]}
-            inputPresentation={{ request: { title: 'What should the panel plan?' } }}
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('plan-with-a-panel')!;
+        const screen = await renderScreen(<WorkflowRunComposer inputs={definition.inputs}
             values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
         const input = screen.findByTestId('new-session-composer-input');
         expect(input?.props.placeholder).toBe('What should the panel plan?');
-        expect(input?.props.accessibilityLabel).toBe('What should the panel plan?');
+        expect(input?.props.accessibilityLabel).toBe('Request');
+    });
+    it('names Review changes’ After the review choices by their labels and says a default only where the field cannot show it (M3, P3)', async () => {
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('review-and-converge')!;
+        const then = definition.inputs.find(input => input.name === 'then')!;
+        const screen = await renderScreen(<WorkflowRunComposer
+            inputs={[then, { name: 'limit', valueType: 'number', required: false, default: 3 }]}
+            values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        const text = screen.getTextContent();
+        expect(text).toContain('After the review');
+        // The control shows its selected default by its label, never the raw value.
+        expect(text).toContain('Report findings');
+        expect(text).not.toMatch(/\breport\b/);
+        // The choice shows its default selected; only the number field, which can't, says its default.
+        expect(text.split('workflows.start.defaultValue').length - 1).toBe(1);
     });
     it('closes through its presenter rather than a separate Cancel row', async () => {
         const screen = await mount();
@@ -85,5 +201,39 @@ describe('workflow composer accessibility', () => {
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.accessibilityHint).toBeUndefined();
         expect(screen.findByTestId('workflow-run-inputs-reason')).toBeNull();
+    });
+    it('puts what Start needs directly under the composer, before the facts about the Run (FIN-DESIGN-ACCEPT-10 P6)', async () => {
+        const screen = await renderScreen(<WorkflowRunComposer inputs={[{ name: 'release', valueType: 'string', required: true }]}
+            values={{}} includesUnsavedEdits onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+        const order = screen.findByTestId('workflow-run-inputs-status')!.findAll((node) => typeof node.type === 'string'
+            && (node.props.testID === 'workflow-run-inputs-reason' || node.props.testID === 'workflow-run-inputs-unsaved'))
+            .map((node) => node.props.testID as string);
+        expect(order).toEqual(['workflow-run-inputs-reason', 'workflow-run-inputs-unsaved']);
+    });
+    it('says a missing Request once, in the readiness row, not again on the Inputs chip (FIN-DESIGN-ACCEPT-9 X3)', async () => {
+        const screen = await renderScreen(<WorkflowRunComposer inputs={[{ name: 'release', valueType: 'string', required: true },
+            { name: 'notes', valueType: 'number', required: false }]}
+            values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+        expect(screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('workflows.start.addToStart');
+        expect(screen.findByTestId('workflow-run-inputs-inputs-chip')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('workflows.start.neededNamed');
+    });
+    it('keeps a structured input it cannot present off the form, unless Start needs it (FIN-DESIGN-ACCEPT-9 X2)', async () => {
+        const onRun = vi.fn();
+        const reviewers = [{ kind: 'engine', engineId: 'claude' }];
+        const screen = await renderScreen(<WorkflowRunComposer
+            inputs={[{ name: 'reviewers', valueType: 'json', required: true, default: reviewers },
+                { name: 'steps', valueType: 'json', required: false }]}
+            values={{}} onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+        // Neither is asked; the required one starts with its declared default.
+        expect(screen.findByTestId('workflow-run-inputs-inputs-chip')).toBeNull();
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        expect(onRun.mock.lastCall?.[0]).toEqual({ reviewers });
+        // Required with no default: shown, so the form says what Start needs.
+        const needed = await renderScreen(<WorkflowRunComposer inputs={[{ name: 'reviewers', valueType: 'json', required: true }]}
+            values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+        expect(needed.findByTestId('workflow-run-inputs-inputs-chip')).not.toBeNull();
+        expect(needed.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
     });
 });

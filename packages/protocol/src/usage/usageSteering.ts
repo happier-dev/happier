@@ -1,6 +1,6 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { resolveUsageBucketBounds, resolveUsageCalendarInstant } from './usageCalendar.js';
+import { createUsageFixedBucketResolver, resolveUsageCalendarInstant } from './usageCalendar.js';
 import { mergeUsageWorkIntervalSegments, type UsageClosedTurnFact, type UsageWorkIntervalFact,
     type UsageWorkIntervalsProjection, type UsageWorkPermissionFact } from './usageWorkIntervals.js';
 import type { UsageAcceptedInputFact } from './resolveUsageHowYouWork.js';
@@ -25,19 +25,57 @@ export const UsageSteeringSummarySchema = lazyZodSchema(() => z.strictObject({
 export type UsageSteeringSummary = z.infer<typeof UsageSteeringSummarySchema>;
 type Measures = z.infer<typeof Measures>;
 
-/** Selected input/permission populations are supplied by the existing Human-loop reducer. */
-export function projectUsageSteering(input: Readonly<{
-    period: Readonly<{ startMs: number; endMs: number }>;
-    timeZoneOffsetMinutes: number;
-    coverage: UsageSteeringSummary['coverage'];
-    acceptedInputs?: readonly UsageAcceptedInputFact[];
+type SteeringInput = Readonly<{
+    period: Readonly<{ startMs: number; endMs: number }>; timeZoneOffsetMinutes: number;
+    coverage: UsageSteeringSummary['coverage']; acceptedInputs?: readonly UsageAcceptedInputFact[];
     permissions?: Readonly<{ requests: readonly UsageWorkPermissionFact[]; paired: readonly UsageWorkPermissionFact[] }>;
-    facts?: readonly UsageWorkIntervalFact[];
-    closedTurns?: readonly UsageClosedTurnFact[];
+    facts?: readonly UsageWorkIntervalFact[]; closedTurns?: readonly UsageClosedTurnFact[];
     intervals: UsageWorkIntervalsProjection | null;
-}>): UsageSteeringSummary {
+}>;
+export type UsageSteeringHour = Pick<ReturnType<typeof resolveUsageCalendarInstant>, 'date' | 'weekday' | 'hour'> & { bucketStartMs: number };
+export type PreparedUsageSteeringEvidence = Readonly<{
+    identities: readonly Readonly<{ source: UsageWorkIntervalFact | UsageClosedTurnFact; workId: string; agentId: string | null }>[];
+    hours: ReadonlyMap<number, UsageSteeringHour>;
+}>;
+export function createUsageSteeringHourResolver(period: SteeringInput['period'], timeZoneOffsetMinutes: number) {
+    const boundsAt = createUsageFixedBucketResolver('hour', period.startMs, timeZoneOffsetMinutes);
+    const hours = new Map<number, UsageSteeringHour>();
+    return (instant: number): UsageSteeringHour => {
+        const bucketStartMs = boundsAt(instant).bucketStartMs;
+        let value = hours.get(bucketStartMs);
+        if (!value) {
+            const { date, weekday, hour } = resolveUsageCalendarInstant(bucketStartMs, timeZoneOffsetMinutes);
+            value = { bucketStartMs, date, weekday, hour };
+            hours.set(bucketStartMs, value);
+        }
+        return value;
+    };
+}
+/** Calendar placement and work attribution inputs are prepared once per opened source. */
+export function prepareUsageSteeringEvidence(input: Pick<SteeringInput, 'facts' | 'closedTurns' | 'acceptedInputs' | 'permissions'>,
+    hourAt: (instant: number) => UsageSteeringHour): PreparedUsageSteeringEvidence {
+    const identities = [...(input.facts ?? []).filter(row => row.kind === 'busy'), ...input.closedTurns ?? []]
+        .map(source => ({ source, workId: source.workId, agentId: source.agentId }));
+    const hours = new Map<number, UsageSteeringHour>();
+    for (const fact of input.acceptedInputs ?? []) hours.set(fact.acceptedAtMs, hourAt(fact.acceptedAtMs));
+    for (const fact of input.permissions?.requests ?? []) {
+        if (fact.decidedAtMs !== null) hours.set(fact.decidedAtMs, hourAt(fact.decidedAtMs));
+    }
+    return { identities, hours };
+}
+
+/** Selected input/permission populations are supplied by the existing Human-loop reducer. */
+export function projectUsageSteering(input: SteeringInput): UsageSteeringSummary {
+    const hourAt = createUsageSteeringHourResolver(input.period, input.timeZoneOffsetMinutes);
+    // Requests without an in-period answer never produce an intervention cell.
+    const requests = input.permissions?.requests.filter(fact => fact.decidedAtMs !== null
+        && Number.isSafeInteger(fact.decidedAtMs) && fact.decidedAtMs >= input.period.startMs && fact.decidedAtMs < input.period.endMs);
+    return projectPreparedUsageSteering(input, prepareUsageSteeringEvidence({ ...input,
+        permissions: input.permissions ? { ...input.permissions, requests: requests! } : undefined }, hourAt));
+}
+export function projectPreparedUsageSteering(input: SteeringInput, prepared: PreparedUsageSteeringEvidence): UsageSteeringSummary {
     const identities = new Map<string, string | null>();
-    for (const fact of [...(input.facts ?? []).filter(row => row.kind === 'busy'), ...input.closedTurns ?? []]) {
+    for (const fact of prepared.identities) {
         identities.set(fact.workId, identities.has(fact.workId) && identities.get(fact.workId) !== fact.agentId ? null : fact.agentId);
     }
     const empty = (): Measures => ({ steeringCount: input.acceptedInputs === undefined ? null : 0,
@@ -47,16 +85,23 @@ export function projectUsageSteering(input: Readonly<{
         byAnsweringClient: { ios: 0, android: 0, web: 0, desktop: 0, unknown: 0 } });
     const agents = new Map<string | null, UsageSteeringSummary['byAgent'][number]>();
     const hours = new Map<string, UsageSteeringSummary['hourly'][number]>();
+    const hourBoundsAt = createUsageFixedBucketResolver('hour', input.period.startMs, input.timeZoneOffsetMinutes);
+    const resolveHour = createUsageSteeringHourResolver(input.period, input.timeZoneOffsetMinutes);
     const agent = (agentId: string | null) => {
         let row = agents.get(agentId);
         if (!row) { row = { agentId, ...empty() }; agents.set(agentId, row); }
         return row;
     };
     const hour = (agentId: string | null, instant: number) => {
-        const { date, weekday, hour } = resolveUsageCalendarInstant(instant, input.timeZoneOffsetMinutes);
-        const key = JSON.stringify([agentId, date, hour]);
+        const calendar = prepared.hours.get(instant) ?? resolveHour(instant);
+        const { bucketStartMs } = calendar;
+        const key = JSON.stringify([agentId, bucketStartMs]);
         let row = hours.get(key);
-        if (!row) { row = { agentId, date, weekday, hour, ...empty() }; hours.set(key, row); }
+        if (!row) {
+            const { date, weekday, hour } = calendar;
+            row = { agentId, date, weekday, hour, ...empty() };
+            hours.set(key, row);
+        }
         return row;
     };
     const inPeriod = (time: number) => Number.isSafeInteger(time) && time >= input.period.startMs && time < input.period.endMs;
@@ -85,13 +130,13 @@ export function projectUsageSteering(input: Readonly<{
             const row = agent(agentId);
             row[field] = (row[field] ?? 0) + spans.reduce((sum, span) => sum + span.endMs - span.startMs, 0);
             for (const span of spans) for (let cursor = span.startMs; cursor < span.endMs;) {
-                const end = Math.min(span.endMs, resolveUsageBucketBounds('hour', cursor, input.timeZoneOffsetMinutes).bucketEndMs);
+                const end = Math.min(span.endMs, hourBoundsAt(cursor).bucketEndMs);
                 const cell = hour(agentId, cursor);
                 cell[field] = (cell[field] ?? 0) + end - cursor;
                 cursor = end;
             }
         };
-        durations(lane.busy, 'busyMs');
+        if (lane.busy.length > 0) durations(lane.busy, 'busyMs');
         durations(mergeUsageWorkIntervalSegments(lane.waits.filter(wait => pairedIds.has(JSON.stringify([lane.workId, wait.evidenceId])))), 'observedWaitMs');
     }
     const compare = (a: { agentId: string | null }, b: { agentId: string | null }) => (a.agentId ?? '').localeCompare(b.agentId ?? '');

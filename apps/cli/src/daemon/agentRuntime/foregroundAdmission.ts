@@ -31,6 +31,7 @@ import { runnerPinnedBundledCustodyCanSupersedeBootstrap } from '@/plugins/runti
 import type { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import type { ConnectedServiceRuntimeTargetInput } from '@/daemon/connectedServices/runtimeRegistry/target';
 import type { ConnectedServiceMaterializedStateObservationBinding } from '../connectedServices/materialization/materializer';
+import { nativeRealtimeInputAdmissionV1Equal, type NativeRealtimeInputAdmissionV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 
 type Cleanup = () => void | Promise<void>;
 
@@ -42,6 +43,8 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   reservedEnvironmentVariableNames: readonly string[];
   profileSecretRequirementNamesMissingBinding: readonly string[];
+  permissionMode?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['permissionMode'];
+  permissionModeUpdatedAt?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['permissionModeUpdatedAt'];
   nativeHomeSourceEnvironmentKey?: string;
   retirementSignal: AbortSignal;
   isCurrent(): boolean;
@@ -57,9 +60,11 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
     | Readonly<{
         ok: true;
         environment: Readonly<Record<string, string>>;
+        agentLaunchMaterials?: import('../agentIsolation/agentLaunchMaterials').AgentLaunchMaterialization;
         sessionConnectedAccounts?: readonly AgentSessionConnectedAccountSelection[];
         unsetEnvironmentVariableNames: readonly string[];
         sensitiveEnvironmentVariableNames: readonly string[];
+        transcriptSecretValues?: readonly string[];
         invocationContext: RunnerAgentInvocationContext;
         materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
         connectedServiceRuntimeTarget?: Pick<ConnectedServiceRuntimeTargetInput,
@@ -117,6 +122,7 @@ type Admission = {
     capabilityDigest: string;
     invocationContext: RunnerAgentInvocationContext;
     admission: ForegroundDaemonServiceAdmission | null;
+    nativeRealtimeAdmission: NativeRealtimeInputAdmissionV1 | null;
   } | null;
 };
 
@@ -133,6 +139,9 @@ export type ForegroundDaemonServiceSubject = Readonly<{
   capabilityDigest: string;
   invocationContext: RunnerAgentInvocationContext;
   readAdmission(): ForegroundDaemonServiceAdmission | null;
+  readNativeRealtimeAdmission(): NativeRealtimeInputAdmissionV1 | null;
+  admitNativeRealtimeInput(admission: NativeRealtimeInputAdmissionV1): boolean;
+  retireNativeRealtimeInput(admission: NativeRealtimeInputAdmissionV1): void;
   recordAdmission(
     admission: ForegroundDaemonServiceAdmission,
   ): Promise<boolean>;
@@ -175,7 +184,8 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
   const pendingByAttemptId = new Map<string, PendingAdmission>();
   const reservedAttemptIds = new Set<string>();
   let disposed = false;
-  let livenessTimer: ReturnType<typeof setInterval> | null = null;
+  const isForegroundOwnerAlive = (admission: Admission) =>
+    (dependencies.isProcessAlive ?? isPidPresent)(admission.request.foregroundPid);
 
   const readCurrentDaemonServiceAdmission = (sessionId: string) => {
     const attemptId = attemptIdBySessionId.get(sessionId);
@@ -212,12 +222,6 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
     }
   };
 
-  const stopLivenessTimerIfIdle = () => {
-    if (byAttemptId.size > 0 || !livenessTimer) return;
-    clearInterval(livenessTimer);
-    livenessTimer = null;
-  };
-
   const releaseAdmission = async (admission: Admission): Promise<void> => {
     if (admission.releasePromise) {
       await admission.releasePromise;
@@ -225,6 +229,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
     }
     if (admission.released) return;
     admission.released = true;
+    if (admission.daemonServiceAuthority) admission.daemonServiceAuthority.nativeRealtimeAdmission = null;
     admission.cancellation.abort();
     admission.detachRetirementListener();
     const targetPid = admission.connectedServiceRuntimeTargetPid;
@@ -239,7 +244,6 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
     }
     byAttemptId.delete(admission.request.attemptId);
     releaseReservation(admission.request, admission.runtimeSessionId);
-    stopLivenessTimerIfIdle();
     const claimPromise = admission.claimPromise;
     admission.releasePromise = (async () => {
       await claimPromise?.catch(() => undefined);
@@ -257,6 +261,11 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
           'Foreground Agent runtime admission owner is disposed',
         );
       }
+      // A crashed owner's admission blocks its Session until the next heartbeat; the new
+      // attempt for that Session is the moment it matters, so release it here.
+      const heldAttemptId = attemptIdBySessionId.get(request.sessionId);
+      const held = heldAttemptId ? byAttemptId.get(heldAttemptId) : undefined;
+      if (held && !isForegroundOwnerAlive(held)) await releaseAdmission(held);
       if (
         reservedAttemptIds.has(request.attemptId)
         || attemptIdBySessionId.has(request.sessionId)
@@ -354,19 +363,6 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
         };
         byAttemptId.set(request.attemptId, admission);
         promoted = true;
-        if (!livenessTimer) {
-          livenessTimer = setInterval(() => {
-            for (const active of byAttemptId.values()) {
-              const alive = (dependencies.isProcessAlive ?? isPidPresent)(
-                active.request.foregroundPid,
-              );
-              if (!alive) {
-                void releaseAdmission(active).catch(() => undefined);
-              }
-            }
-          }, 1_000);
-          livenessTimer.unref?.();
-        }
         return {
           ok: true,
           capability: {
@@ -383,6 +379,8 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
             ? { sessionCreation: { teamCredentialBindings: [...prepared.teamCredentialBindings] } }
             : {}),
           launchPolicy: {
+            ...(prepared.permissionMode === undefined ? {} : { permissionMode: prepared.permissionMode }),
+            ...(prepared.permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt: prepared.permissionModeUpdatedAt }),
             reservedEnvironmentVariableNames:
               [...admission.reservedEnvironmentVariableNames],
             profileSecretRequirementNamesMissingBinding:
@@ -545,6 +543,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
             // account/HostAccess authority per operation and must never retain
             // raw launch-time secret bytes as reusable service authority.
             environment: Object.freeze({}),
+            commandSecretCustody: claimed.invocationContext.commandSecretCustody,
             ...(claimed.invocationContext.profileId
               ? { profileId: claimed.invocationContext.profileId }
               : {}),
@@ -622,6 +621,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
             capabilityDigest: claimed.authority.capabilityDigest,
             invocationContext,
             admission: null,
+            nativeRealtimeAdmission: null,
           };
         }
         if (admission.released || admission.retirementSignal.aborted || !admission.isCurrent()) {
@@ -629,10 +629,13 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
         }
         const connectedServiceRuntimeRegistry = admission.requesterSessionRuntimeContext?.connectedServiceRuntimeRegistry
           ?? dependencies.connectedServiceRuntimeRegistry;
-        if (claimed.connectedServiceRuntimeTarget && connectedServiceRuntimeRegistry) {
+        if ((claimed.connectedServiceRuntimeTarget || claimed.agentLaunchMaterials) && connectedServiceRuntimeRegistry) {
           admission.connectedServiceRuntimeTargetPid = claimRequest.foregroundPid;
           connectedServiceRuntimeRegistry.registerTarget({
+            materializationKey: admission.request.sessionId,
+            sessionDirectory: admission.request.directory,
             ...claimed.connectedServiceRuntimeTarget,
+            ...(claimed.agentLaunchMaterials ? { agentLaunchMaterials: claimed.agentLaunchMaterials } : {}),
             pid: claimRequest.foregroundPid,
             sessionId: claimRequest.canonicalSessionId,
             agentId: retainedAgent.agentId,
@@ -650,6 +653,8 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
           sensitiveEnvironmentVariableNames: [
             ...claimed.sensitiveEnvironmentVariableNames,
           ],
+          ...(claimed.transcriptSecretValues?.length
+            ? { transcriptSecretValues: [...claimed.transcriptSecretValues] } : {}),
         };
       } catch (error) {
         admission.claimPromise = null;
@@ -682,6 +687,16 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
         capabilityDigest: authority.capabilityDigest,
         invocationContext: authority.invocationContext,
         readAdmission: () => authority.admission,
+        readNativeRealtimeAdmission: () => authority.nativeRealtimeAdmission,
+        admitNativeRealtimeInput: (next) => {
+          if (readCurrentDaemonServiceAdmission(input.request.context.sessionId)?.authority !== authority) return false;
+          if (authority.nativeRealtimeAdmission) return nativeRealtimeInputAdmissionV1Equal(authority.nativeRealtimeAdmission, next);
+          authority.nativeRealtimeAdmission = Object.freeze({ ...next });
+          return true;
+        },
+        retireNativeRealtimeInput: (previous) => {
+          if (nativeRealtimeInputAdmissionV1Equal(authority.nativeRealtimeAdmission, previous)) authority.nativeRealtimeAdmission = null;
+        },
         recordAdmission: async (next) => {
           if (
             admission.released
@@ -728,12 +743,19 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       const admission = byAttemptId.get(attemptId);
       if (admission) await releaseAdmission(admission);
     },
+    /**
+     * A terminal-started foreground owner is not a daemon child, so its crash has no exit event.
+     * The daemon heartbeat, which already observes such processes, calls this once per tick.
+     */
+    async releaseExitedForegroundOwners(): Promise<void> {
+      const released = await Promise.allSettled([...byAttemptId.values()]
+        .filter(admission => !isForegroundOwnerAlive(admission))
+        .map(admission => releaseAdmission(admission)));
+      const failed = released.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+      if (failed) throw new Error('foreground_admission_release_failed', { cause: failed.reason });
+    },
     async dispose(): Promise<void> {
       disposed = true;
-      if (livenessTimer) {
-        clearInterval(livenessTimer);
-        livenessTimer = null;
-      }
       const pending = [...pendingByAttemptId.values()];
       for (const admission of pending) admission.cancellation.abort();
       await Promise.allSettled(

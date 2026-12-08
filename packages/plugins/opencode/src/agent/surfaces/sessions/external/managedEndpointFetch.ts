@@ -3,7 +3,7 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { normalizeString } from '../../../runtime/server/openCodeParsing.js';
-import type { OpenCodeNativeFetch } from '../../../runtime/server/transport.js';
+import { toNativeResponse, type OpenCodeNativeFetch } from '../../../runtime/server/transport.js';
 
 /**
  * The synthetic origin a managed-endpoint request is expressed against. The
@@ -84,10 +84,6 @@ export function createManagedEndpointFetch(
       }),
       init.signal,
     );
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    });
+    return toNativeResponse(response);
   };
 }

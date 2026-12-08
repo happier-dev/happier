@@ -128,7 +128,7 @@ private final class HostedWebArtifactSchemeHandler: NSObject, WKURLSchemeHandler
  launch identity, or Session identity. The selected native registry owns bytes
  and currentness; this view only provides the verified local surface primitive.
  */
-final class HostedWebArtifactView: UIView, WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate {
+final class HostedWebArtifactView: ExpoView, WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate {
   let onMessage = EventDispatcher()
   let onLoadStart = EventDispatcher()
   let onLoadEnd = EventDispatcher()
@@ -157,14 +157,8 @@ final class HostedWebArtifactView: UIView, WKNavigationDelegate, WKScriptMessage
   private var activeInlineDocument = false
   private var disposed = false
 
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    backgroundColor = .clear
-    clipsToBounds = true
-  }
-
-  required init?(coder: NSCoder) {
-    super.init(coder: coder)
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
     backgroundColor = .clear
     clipsToBounds = true
   }

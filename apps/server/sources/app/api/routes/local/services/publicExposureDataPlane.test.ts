@@ -20,7 +20,8 @@ afterEach(() => { accessFixture.sessionOwnerId = 'user_1'; });
 // Database boundary only; Machine and Session authorization execute their real owners.
 vi.mock("@/storage/db", async () => {
     const { createDbMocks, createDbTransactionMock, inTxPostgresControlStatementMock } = await import("@/app/api/testkit/dbMocks");
-    const storage = createDbMocks({ machine: ["findFirst", "findMany"], session: ['findUnique'] });
+    const storage = createDbMocks({ machine: ["findFirst", "findMany"], session: ['findUnique'], teamMembership: ['findFirst'] });
+    storage.db.teamMembership.findFirst.mockResolvedValue(null);
     storage.db.machine.findFirst.mockImplementation(async (query: { where: { id: string; accountId: string } }) => (
         query.where.id === "machine_1" && query.where.accountId === "user_1" ? { id: "machine_1" } : null
     ));
@@ -31,12 +32,12 @@ vi.mock("@/storage/db", async () => {
             metadata: encodePlainMachineStoredContent({}), daemonState: null,
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: 'installation_1', active: true, revokedAt: null, replacedByMachineId: null,
-            accountGrants: [], teamGrants: [], groupGrants: [],
+            grants: [],
         }] : []
     ));
     storage.db.session.findUnique.mockImplementation(async (query: { where: { id: string } }) => ({
         id: query.where.id, accountId: accessFixture.sessionOwnerId, account: { status: 'active' },
-        currentStorageState: 'hosted', shares: [], teamGrants: [], groupGrants: [],
+        currentStorageState: 'hosted', grants: [],
     }));
     const state = { ...storage.db, ...inTxPostgresControlStatementMock };
     return { db: createDbTransactionMock(() => state).wrapDb(state) };
@@ -77,7 +78,7 @@ function publicPreviewEnv(): NodeJS.ProcessEnv {
         ...peerMediationGrantSigningEnv(),
         NODE_ENV: "test",
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-        HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+        HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
@@ -259,7 +260,7 @@ describe("public local-service exposure data plane (composed Fastify)", () => {
             const origin = new URL(body.exposure.publicUrl).origin;
 
             expect(origin).not.toBe("https://app.example.test");
-            expect(origin).toMatch(/^https:\/\/[a-z0-9-]+\.preview\.example\.test$/u);
+            expect(origin).toMatch(/^https:\/\/[a-z0-9-]+\.preview\.other\.test$/u);
             expect(origin).toContain(
                 body.exposure.exposureId.toLowerCase().replace(/[^a-z0-9-]+/gu, "-").slice(0, 63),
             );

@@ -26,11 +26,38 @@ export function loadXtermWebLinksAddon(
     }));
 }
 
-export function tryLoadXtermWebglAddon(term: Terminal): boolean {
+export type XtermWebglAttachment = Readonly<{
+    dispose: () => void;
+}>;
+
+export function tryLoadXtermWebglAddon(term: Terminal): XtermWebglAttachment | null {
     try {
-        term.loadAddon(new WebglAddon());
-        return true;
+        const addon = new WebglAddon();
+        let disposed = false;
+        let contextLossDisposable: { dispose: () => void } | null = null;
+        const dispose = () => {
+            if (disposed) return;
+            disposed = true;
+            try {
+                contextLossDisposable?.dispose();
+            } catch {
+                // ignore
+            }
+            contextLossDisposable = null;
+            try {
+                addon.dispose();
+            } catch {
+                // ignore
+            }
+        };
+        if (typeof addon.onContextLoss === 'function') {
+            contextLossDisposable = addon.onContextLoss(() => {
+                dispose();
+            });
+        }
+        term.loadAddon(addon);
+        return { dispose };
     } catch {
-        return false;
+        return null;
     }
 }

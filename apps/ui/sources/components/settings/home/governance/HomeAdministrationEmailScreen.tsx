@@ -26,7 +26,6 @@ import { useHomeEmailSettings } from '@/hooks/home/useHomeEmailSettings';
 import { Modal } from '@/modal';
 import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/homeActionOutcome';
 import {
-    readHomeSettingsInvalidFailure,
     sendHomeTestEmail,
     setHomeSettings,
 } from '@/sync/ops/home/homeGovernanceOperations';
@@ -50,7 +49,7 @@ import {
     type HomeEmailFieldError,
     type HomeEmailTextField,
 } from './homeEmailSettingsForm';
-import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
+import { homeGovernanceFailureNotice, homeSettingsFieldFailure } from './homeGovernanceLabels';
 import { isHomeSettingWritable } from './homeSettingDeclaration';
 import { HomeDeploymentFixedNote } from './HomeDeploymentFixedNote';
 import { HomeSecretSettingRow, type HomeSecretDraft } from './HomeSecretSettingRow';
@@ -264,12 +263,14 @@ const EmailStatusSection = React.memo(function EmailStatusSection(props: Readonl
     host: string;
     /** Where a missing link target is fixed: the Home's addresses (Reach). */
     onOpenReach: () => void;
+    /** The page's "Email isn't set up" notice already says mail can't be sent; the row would repeat it. */
+    sendingStatedAbove: boolean;
 }>) {
     const { readiness } = props;
     const linkHost = originHost(readiness.linkOrigin);
     return (
         <ItemGroup title={t('homeGovernance.email.status')}>
-            <Item
+            {props.sendingStatedAbove ? null : <Item
                 testID="home-email-status-sending"
                 title={t('homeGovernance.email.sendingMail')}
                 subtitle={readiness.transportConfigured
@@ -277,7 +278,7 @@ const EmailStatusSection = React.memo(function EmailStatusSection(props: Readonl
                     : t('homeGovernance.email.sendingNotSetUp')}
                 mode="info"
                 showChevron={false}
-            />
+            />}
             <Item
                 testID="home-email-status-links"
                 title={t('homeGovernance.email.links')}
@@ -305,6 +306,8 @@ const EmailTestSection = React.memo(function EmailTestSection(props: Readonly<{
     const [invalid, setInvalid] = React.useState(false);
     const sending = state.kind === 'sending';
     const disabled = props.unsaved || !context.mutationsAvailable || sending;
+    const refusedNotice = state.kind === 'refused' ? homeGovernanceFailureNotice(state.failure) : null;
+    const deliveryUnconfirmed = state.kind === 'refused' && state.failure.kind === 'outcome_unknown';
 
     const send = React.useCallback(async () => {
         const parsed = HomeMailDeliveryTestInputV1Schema.safeParse({ to });
@@ -383,14 +386,14 @@ const EmailTestSection = React.memo(function EmailTestSection(props: Readonly<{
                     reason={testFailureLabel(state.result.reason)}
                 />
             ) : null}
-            {state.kind === 'refused' ? (
+            {refusedNotice ? (
                 <SurfaceStateCard
                     testID="home-email-test-refused"
                     size="line"
                     kind="error"
                     accessibilitySemantics="alert"
-                    title={t('homeGovernance.email.testFailed')}
-                    reason={homeGovernanceFailureNotice(state.failure).body}
+                    title={deliveryUnconfirmed ? refusedNotice.title : t('homeGovernance.email.testFailed')}
+                    reason={deliveryUnconfirmed ? t('homeGovernance.email.testSentDetail') : refusedNotice.body}
                 />
             ) : null}
         </ItemGroup>
@@ -482,7 +485,7 @@ const EmailPage = React.memo(function EmailPage(props: Readonly<{ context: HomeA
                 mail.reload();
                 return;
             }
-            const invalid = readHomeSettingsInvalidFailure(outcome.failure);
+            const invalid = homeSettingsFieldFailure(outcome.failure);
             const field = invalid ? homeEmailFieldForKey(invalid.key) : null;
             if (field) {
                 setErrors({ [field]: homeEmailFieldError(field) });
@@ -512,7 +515,7 @@ const EmailPage = React.memo(function EmailPage(props: Readonly<{ context: HomeA
                     kind="error"
                     title={t('homeGovernance.email.loadFailed')}
                     reason={homeGovernanceFailureNotice(mail.failure, { effect: 'read' }).body}
-                    action={{ testID: 'home-email-retry', label: t('homeGovernance.retry'), onPress: mail.reload }}
+                    action={mail.failure.retryable ? { testID: 'home-email-retry', label: t('homeGovernance.retry'), onPress: mail.reload } : undefined}
                 />
             );
         }
@@ -527,6 +530,16 @@ const EmailPage = React.memo(function EmailPage(props: Readonly<{ context: HomeA
     const readOnly = !isOwner;
     const anyEditable = !readOnly && Object.values(entries).some((entry) => isHomeSettingWritable(entry));
     const readiness = mail.readiness;
+    const settingsFailure = mail.failure;
+    const readinessFailure = mail.readinessFailure;
+    const settingsReason = settingsFailure ? homeGovernanceFailureNotice(settingsFailure, { effect: 'read' }).body : null;
+    const readinessReason = readinessFailure ? homeGovernanceFailureNotice(readinessFailure, { effect: 'read' }).body : null;
+    const repeatsSettingsFailure = settingsFailure && readinessFailure
+        && settingsFailure.kind === readinessFailure.kind && settingsFailure.code === readinessFailure.code
+        && settingsReason === readinessReason;
+    // Both observations use the same reload. Keep distinct causes visible with a single recovery action.
+    const retrySettings = settingsFailure?.retryable === true;
+    const retryReadiness = readinessFailure?.retryable === true && !retrySettings;
     const textRow = (field: HomeEmailTextField, setting: SettingRef, title: string, keyboardType?: 'email-address') => (
         <EmailTextRow
             field={field}
@@ -544,33 +557,35 @@ const EmailPage = React.memo(function EmailPage(props: Readonly<{ context: HomeA
 
     return (
         <>
-            {mail.failure ? (
+            {settingsReason ? (
                 <SurfaceFreshnessLine
                     testID="home-email-refresh-error"
                     tone="warning"
                     busy={mail.loading}
-                    reason={homeGovernanceFailureNotice(mail.failure, { effect: 'read' }).body}
-                    action={{ label: t('homeGovernance.retry'), onPress: mail.reload }}
+                    reason={settingsReason}
+                    action={retrySettings ? { testID: 'home-email-refresh-retry', label: t('homeGovernance.retry'), onPress: mail.reload } : undefined}
                 />
             ) : null}
-            {mail.readinessFailure && mail.readiness ? (
-                <SurfaceFreshnessLine
-                    testID="home-email-readiness-error"
-                    tone="warning"
-                    busy={mail.readinessLoading}
-                    reason={homeGovernanceFailureNotice(mail.readinessFailure, { effect: 'read' }).body}
-                    action={{ label: t('homeGovernance.retry'), onPress: mail.reload }}
-                />
-            ) : mail.readinessFailure ? (
-                <SurfaceStateCard
-                    testID="home-email-readiness-error"
-                    kind="error"
-                    size="line"
-                    title={t('homeGovernance.email.loadFailed')}
-                    reason={homeGovernanceFailureNotice(mail.readinessFailure, { effect: 'read' }).body}
-                    action={{ testID: 'home-email-readiness-retry', label: t('homeGovernance.retry'), onPress: mail.reload }}
-                />
-            ) : !mail.readiness && mail.readinessLoading ? (
+            {readinessReason && !repeatsSettingsFailure ? (
+                mail.readiness ? (
+                    <SurfaceFreshnessLine
+                        testID="home-email-readiness-error"
+                        tone="warning"
+                        busy={mail.readinessLoading}
+                        reason={readinessReason}
+                        action={retryReadiness ? { testID: 'home-email-readiness-retry', label: t('homeGovernance.retry'), onPress: mail.reload } : undefined}
+                    />
+                ) : (
+                    <SurfaceStateCard
+                        testID="home-email-readiness-error"
+                        kind="error"
+                        size="line"
+                        title={t('homeGovernance.email.loadFailed')}
+                        reason={readinessReason}
+                        action={retryReadiness ? { testID: 'home-email-readiness-retry', label: t('homeGovernance.retry'), onPress: mail.reload } : undefined}
+                    />
+                )
+            ) : !readinessFailure && !mail.readiness && mail.readinessLoading ? (
                 <SurfaceStateCard testID="home-email-readiness-loading" kind="loading" size="line" title={t('homeGovernance.loading')} />
             ) : null}
             {readOnly ? (
@@ -601,6 +616,7 @@ const EmailPage = React.memo(function EmailPage(props: Readonly<{ context: HomeA
                     readiness={readiness}
                     host={homeSettingText(entries.host)}
                     onOpenReach={openReach}
+                    sendingStatedAbove={!readOnly && !readiness.transportConfigured}
                 />
             ) : null}
 

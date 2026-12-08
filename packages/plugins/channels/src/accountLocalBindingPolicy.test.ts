@@ -1,13 +1,17 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { describe, expect, it, vi } from 'vitest';
-import { isConversationPendingEndpointRetarget } from './connectionLifecycle.js';
 import { PLUGIN_COLLECTION_REVISION_MAX } from '@happier-dev/plugin-sdk/collections';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 
 import {
   asChannelStateRow,
   readConversationConnectionManagementRows,
+  readConversationBindingManagementRows,
   readConversationConnectionUpdateRow,
   readConversationIngressAttentionPage,
+  readConversationSessionBindingDeliveryTargets,
+  readConversationBindingUpdateRow,
+  withConversationBindingPolicy,
   updateConversationBindingPolicyInAccountCollection,
   updateConversationConnectionInAccountCollection,
   withConversationConnectionLifecycle,
@@ -17,10 +21,10 @@ import {
 import {
   CHANNEL_STATE_INDEX_ID,
   CHANNEL_STATE_RECORD_KIND,
+  CHANNEL_STATE_COLLECTION,
 } from './collections.js';
 import {
   createCurrentConversationConnectionFixture,
-  createCurrentConversationPendingOldTransportStopFixture,
   type ConversationConnectionFixtureAuthority,
 } from './testkit/currentConnectionFixture.js';
 
@@ -56,19 +60,7 @@ const replacementAuthority = {
   authorityEpoch: 8,
 } as const satisfies ConversationConnectionFixtureAuthority;
 
-const oldAuthority = {
-  ...replacementAuthority,
-  providerContributionSelection: {
-    contributionId: 'old-contribution',
-  },
-  transportOrigin: {
-    serverIdentityId: 'srv_old',
-    machineId: 'machine-old',
-  },
-} as const satisfies ConversationConnectionFixtureAuthority;
-
 function connectionRow(
-  pendingOldTransportStop: JsonValue,
   payloadOverrides: Readonly<Record<string, JsonValue>> = {},
 ): ChannelStateRow {
   const connection = createCurrentConversationConnectionFixture({
@@ -87,69 +79,63 @@ function connectionRow(
         ...connection.payload,
         configurationRevision: 4,
         ...payloadOverrides,
-        pendingOldTransportStop,
       },
     },
   };
 }
 
-function frozenOldStop(overrides: Readonly<Record<string, JsonValue>> = {}): JsonValue {
-  return {
-    ...createCurrentConversationPendingOldTransportStopFixture({
-      connectionId: CONNECTION_ID,
-      authority: oldAuthority,
-      predecessorCheckpointedPollInvocation: {
-        connectionRevision: 3,
-        authorityEpoch: 7,
-        transportOrigin: oldAuthority.transportOrigin,
-      },
-      authorityEpoch: 8,
-      reason: 'transfer',
-      predecessorTransportKind: 'socket',
-      overlapSafety: 'destructive',
-    }),
-    ...overrides,
-  };
-}
-
 describe('connection configuration revision', () => {
+  it('ignores retired message-age fields in retained rows and exposes no age policy', async () => {
+    // Owner ruling 2026-10-29 replaces per-connection age with provider-derived dedupe.
+    const row = connectionRow({ maximumObservationAgeMs: 60_000,
+      observationAgeExpansionFloorOccurredAt: 10_000 });
+    const current = readConversationConnectionUpdateRow({ row, connectionId: CONNECTION_ID });
+    expect(current.lifecycle).not.toHaveProperty('maximumObservationAgeMs');
+    expect(current.lifecycle).not.toHaveProperty('observationAgeExpansionFloorOccurredAt');
+    const collection = new MemoryCollection<Record<string, JsonValue>>();
+    collection.rows.set(row.rowId, row);
+    const projection = await readConversationConnectionManagementRows({
+      collection: collection as unknown as ChannelStateBindingCollection });
+    expect(projection.connections[0]).not.toHaveProperty('maximumObservationAgeMs');
+  });
+
   it('reads and edits Account-local configuration with the logical revision while CAS uses the latest physical row', async () => {
     const collection = new MemoryCollection<Record<string, JsonValue>>();
     // The persistence boundary fixture requires the explicit limit these owners supply.
     const accountCollection = collection as unknown as ChannelStateBindingCollection;
-    const row = connectionRow(null, { configurationRevision: 2, maximumObservationAgeMs: 60_000 });
+    const row = connectionRow({ configurationRevision: 2, });
     collection.rows.set(row.rowId, row);
     const projection = await readConversationConnectionManagementRows({ collection: accountCollection });
     expect(projection.connections[0]?.revision).toBe(2);
     const result = await updateConversationConnectionInAccountCollection({
       collection: accountCollection, connectionId: CONNECTION_ID, expectedRevision: 2,
-      enabled: true, maximumObservationAgeMs: 120_000, now: () => 100,
+      enabled: false, now: () => 100,
     });
     expect(result).toMatchObject({ kind: 'updated', revision: 3 });
     expect(await collection.get(CONNECTION_ID)).toMatchObject({
-      revision: row.revision + 1, value: { payload: { configurationRevision: 3, maximumObservationAgeMs: 120_000 } },
+      revision: row.revision + 1, value: { payload: { configurationRevision: 3, enabled: false } },
     });
     await expect(updateConversationConnectionInAccountCollection({
       collection: accountCollection, connectionId: CONNECTION_ID, expectedRevision: 2,
-      enabled: false, maximumObservationAgeMs: 120_000,
+      enabled: false,
     })).rejects.toMatchObject({ code: 'channels_connection_update_conflict' });
   });
 
   it('retains exact physical compare-and-swap conflict refusal for Account-local edits', async () => {
     const collection = new MemoryCollection<Record<string, JsonValue>>({ conflictNextBatch: true });
     const accountCollection = collection as unknown as ChannelStateBindingCollection;
-    const row = connectionRow(null, { configurationRevision: 2, maximumObservationAgeMs: 60_000 });
+    const row = connectionRow({ configurationRevision: 2, });
     collection.rows.set(row.rowId, row);
     await expect(updateConversationConnectionInAccountCollection({
       collection: accountCollection, connectionId: CONNECTION_ID, expectedRevision: 2,
-      enabled: true, maximumObservationAgeMs: 120_000,
+      enabled: false,
     })).rejects.toMatchObject({ code: 'channels_connection_update_conflict' });
     expect(await collection.get(CONNECTION_ID)).toEqual(row);
   });
 
   it('preserves the migrated configuration revision through later status writes', () => {
     // V8→V9 migration captures the physical basis before this owner runs.
-    const retained = connectionRow(null, { configurationRevision: 4 });
+    const retained = connectionRow({ configurationRevision: 4 });
     const current = readConversationConnectionUpdateRow({ row: retained, connectionId: CONNECTION_ID });
     const first = withConversationConnectionLifecycle({
       row: retained, current,
@@ -167,13 +153,13 @@ describe('connection configuration revision', () => {
   });
 
   it.each([null, 0, 1.5, PLUGIN_COLLECTION_REVISION_MAX + 1])('fails closed for invalid retained configuration revision %j', (configurationRevision) => {
-    const row = connectionRow(null, { configurationRevision });
+    const row = connectionRow({ configurationRevision });
     expect(() => readConversationConnectionUpdateRow({ row, connectionId: CONNECTION_ID }))
       .toThrow(expect.objectContaining({ code: 'channels_connection_update_corrupt' }));
   });
 
   it('refuses an unmigrated row rather than capturing a first-write revision', () => {
-    const row = connectionRow(null);
+    const row = connectionRow();
     const { configurationRevision: _revision, ...payload } = row.value.payload as Record<string, JsonValue>;
     expect(() => readConversationConnectionUpdateRow({ row: { ...row, value: { ...row.value, payload } }, connectionId: CONNECTION_ID }))
       .toThrow(expect.objectContaining({ code: 'channels_connection_update_corrupt' }));
@@ -202,21 +188,6 @@ describe('readConversationConnectionUpdateRow frozen provider selection', () => 
     expect(result.connections.map(row => row.connectionId)).toEqual(rows.map(row => row.rowId));
   });
 
-  it.each(['current', 'retired'] as const)('reads closed placement in the %s transport slot', (slot) => {
-    const sourceOrigin = {
-      serverIdentityId: 'srv_example',
-      machineId: 'machine-example',
-    } as const;
-    const row = slot === 'current'
-      ? connectionRow(frozenOldStop(), { transportOrigin: sourceOrigin })
-      : connectionRow(frozenOldStop({ transportOrigin: sourceOrigin }));
-
-    const current = readConversationConnectionUpdateRow({ row, connectionId: CONNECTION_ID });
-    const pending = current.lifecycle.pendingOldTransportStop;
-    expect(slot === 'current' ? current.transportOrigin : pending !== null && !isConversationPendingEndpointRetarget(pending) ? pending.transportOrigin : null)
-      .toEqual(sourceOrigin);
-  });
-
   const malformedTransportOrigins: readonly JsonValue[] = [
     { serverIdentityId: 'srv_example', sourceRef: { pluginId: 'happier.channel.example', machineId: 'machine-example', sourceCustody: { kind: 'development' } } },
     { serverIdentityId: 'srv_example', sourceRef: { pluginId: 'happier.channel.example', machineId: 'machine-example', sourceCustody: { kind: 'development', registeredRootId: 'provider-root', claimedAuthority: true } } },
@@ -224,72 +195,7 @@ describe('readConversationConnectionUpdateRow frozen provider selection', () => 
   ];
   it.each(malformedTransportOrigins)('refuses malformed or mixed execution custody before provider selection: %j', (transportOrigin) => {
     expect(() => readConversationConnectionUpdateRow({
-      row: connectionRow(frozenOldStop(), { transportOrigin }), connectionId: CONNECTION_ID,
-    })).toThrow(expect.objectContaining({ code: 'channels_connection_update_corrupt' }));
-  });
-
-  it('retains the old slot selection independently from the replacement row selection', () => {
-    const current = readConversationConnectionUpdateRow({
-      row: connectionRow(frozenOldStop()),
-      connectionId: CONNECTION_ID,
-    });
-
-    expect(current.providerContributionSelection).toEqual({
-      contributionId: 'replacement-contribution',
-    });
-    const pending = current.lifecycle.pendingOldTransportStop;
-    if (pending === null || isConversationPendingEndpointRetarget(pending)) throw new Error('Expected frozen provider stop.');
-    expect(pending.providerContributionSelection).toEqual({
-      contributionId: 'old-contribution',
-    });
-    expect(pending.predecessorCheckpointedPollInvocation).toEqual({
-      connectionRevision: 3,
-      authorityEpoch: 7,
-      transportOrigin: oldAuthority.transportOrigin,
-    });
-  });
-
-  it('fails closed when a retained old-stop slot has no exact predecessor checkpointed-poll invocation', () => {
-    const { predecessorCheckpointedPollInvocation: _omitted, ...withoutPredecessor } = (
-      frozenOldStop() as Record<string, JsonValue>
-    );
-
-    expect(() => readConversationConnectionUpdateRow({
-      row: connectionRow(withoutPredecessor),
-      connectionId: CONNECTION_ID,
-    })).toThrow(expect.objectContaining({ code: 'channels_connection_update_corrupt' }));
-  });
-
-  it('fails closed when a retained old-stop slot has a malformed predecessor checkpointed-poll invocation', () => {
-    expect(() => readConversationConnectionUpdateRow({
-      row: connectionRow(frozenOldStop({
-        predecessorCheckpointedPollInvocation: {
-          connectionRevision: 0,
-          authorityEpoch: 7,
-          transportOrigin: oldAuthority.transportOrigin,
-        },
-      })),
-      connectionId: CONNECTION_ID,
-    })).toThrow(expect.objectContaining({ code: 'channels_connection_update_corrupt' }));
-  });
-
-  it('fails closed when a retained old-stop slot has no exact contribution selection', () => {
-    const { providerContributionSelection: _omitted, ...withoutSelection } = frozenOldStop() as Record<string, JsonValue>;
-
-    expect(() => readConversationConnectionUpdateRow({
-      row: connectionRow(withoutSelection),
-      connectionId: CONNECTION_ID,
-    })).toThrow(expect.objectContaining({ code: 'channels_connection_update_corrupt' }));
-  });
-
-  it('fails closed when a retained old-stop slot has malformed contribution selection', () => {
-    expect(() => readConversationConnectionUpdateRow({
-      row: connectionRow(frozenOldStop({
-        providerContributionSelection: {
-          contributionId: 7,
-        },
-      })),
-      connectionId: CONNECTION_ID,
+      row: connectionRow({ transportOrigin }), connectionId: CONNECTION_ID,
     })).toThrow(expect.objectContaining({ code: 'channels_connection_update_corrupt' }));
   });
 
@@ -301,14 +207,14 @@ describe('readConversationConnectionUpdateRow frozen provider selection', () => 
       evidence: { kind: 'provider', reason: 'network' },
     } as const;
     expect(readConversationConnectionUpdateRow({
-      row: connectionRow(frozenOldStop(), { pollFailure }),
+      row: connectionRow({ pollFailure }),
       connectionId: CONNECTION_ID,
     }).lifecycle.pollFailure).toEqual(pollFailure);
   });
 
   it('rejects a poll failure with an unsafe numeric attempt count', () => {
     expect(() => readConversationConnectionUpdateRow({
-      row: connectionRow(frozenOldStop(), {
+      row: connectionRow({
         pollFailure: {
           phase: 'retryDue',
           attemptCount: Number.MAX_SAFE_INTEGER + 1,
@@ -340,7 +246,7 @@ describe('Channels ingress conflict Account projections', () => {
   }
 
   function conflictProjectionCollection() {
-    const connection = connectionRow(null);
+    const connection = connectionRow();
     const conflict = conflictCensusRow();
     const queries: Array<Readonly<{ index: string; prefix?: readonly unknown[] }>> = [];
     return {
@@ -368,7 +274,7 @@ describe('Channels ingress conflict Account projections', () => {
     };
   }
 
-  it('derives one redacted ingress conflict from each connection’s exact V2 census prefix', async () => {
+  it('ignores retained conflict latches without reading reverse ingress indexes', async () => {
     const fixture = conflictProjectionCollection();
 
     const projected = await readConversationConnectionManagementRows({
@@ -378,21 +284,14 @@ describe('Channels ingress conflict Account projections', () => {
     expect(projected.connections).toEqual([expect.objectContaining({
       connectionId: CONNECTION_ID,
       attention: expect.objectContaining({
-        ingressConflict: { kind: 'occurrenceEvidenceMismatch' },
+        ingressConflict: null,
       }),
     })]);
-    expect(fixture.queries).toContainEqual({
-      index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
-      prefix: [
-        CONNECTION_ID,
-        null,
-        CHANNEL_STATE_RECORD_KIND.ingressCensus,
-        true,
-      ],
-    });
+    expect(fixture.queries).toEqual([{ index: CHANNEL_STATE_INDEX_ID.byKind,
+      prefix: [CHANNEL_STATE_RECORD_KIND.connection] }]);
   });
 
-  it('projects an occurrence conflict into the shared attention union without evidence or retry data', async () => {
+  it('omits retained occurrence conflict rows from active ingress attention', async () => {
     const fixture = conflictProjectionCollection();
 
     const attention = await readConversationIngressAttentionPage({
@@ -400,13 +299,7 @@ describe('Channels ingress conflict Account projections', () => {
     });
 
     expect(attention).toEqual({
-      obligations: [{
-        kind: 'occurrenceConflict',
-        censusId: 'census-conflict',
-        revision: 6,
-        connectionId: CONNECTION_ID,
-        recommendedRecovery: { action: { pluginId: 'happier.channels', localId: 'connection/list-v1' }, input: {}, reason: 'occurrenceEvidenceMismatch' },
-      }],
+      obligations: [],
     });
   });
 
@@ -541,6 +434,23 @@ describe('updateConversationBindingPolicyInAccountCollection Account-resolvable 
     } as unknown as ChannelStateRow;
   }
 
+  it('reports an unknown binding target as typed unavailable rather than a corrupt known target', async () => {
+    const current = bindingRow();
+    const payload = current.value.payload;
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Expected binding payload');
+    const withTarget = (target: JsonValue): ChannelStateRow => ({ ...current,
+      value: { ...current.value, payload: { ...payload, target } } });
+    expect(() => readConversationBindingUpdateRow({ row: withTarget({ kind: 'future-target' }), bindingId: BINDING_ID }))
+      .toThrowError(expect.objectContaining({ code: 'channels_binding_target_unavailable', retryable: false }));
+    expect(() => readConversationBindingUpdateRow({ row: withTarget({ kind: 'session' }), bindingId: BINDING_ID }))
+      .toThrowError(expect.objectContaining({ code: 'channels_binding_set_enabled_corrupt' }));
+    const collection = new MemoryCollection<Record<string, JsonValue>>();
+    collection.rows.set(BINDING_ID, withTarget({ kind: 'future-target' }));
+    // Only the persistent Collection boundary is substituted; the management decoder stays real.
+    await expect(readConversationBindingManagementRows({ collection: collection as unknown as ChannelStateBindingCollection }))
+      .rejects.toMatchObject({ code: 'channels_binding_target_unavailable', retryable: false });
+  });
+
   function ownerConnectionRow(): ChannelStateRow {
     const connection = createCurrentConversationConnectionFixture({
       connectionId: BINDING_CONNECTION_ID,
@@ -597,6 +507,54 @@ describe('updateConversationBindingPolicyInAccountCollection Account-resolvable 
       },
     };
   }
+
+  it('reads only the selected Session binding bodies independently of unrelated Account scale', async () => {
+    const collection = new MemoryCollection<Record<string, JsonValue>>();
+    const makeRow = (id: string, sessionId: string) => {
+      const source = bindingRow();
+      const current = readConversationBindingUpdateRow({ row: source, bindingId: source.rowId });
+      return {
+        ...withConversationBindingPolicy({
+          row: source, current,
+          binding: { ...current.binding, target: { ...sessionTarget, sessionId } }, updatedAt: 1_000,
+        }),
+        id, 'binding-id': id,
+      };
+    };
+    const target = makeRow('selected-binding', 'selected-session');
+    expect(isValidPluginJsonSchemaValue(compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema), target)).toBe(true);
+    collection.rows.set('selected-binding', { rowId: 'selected-binding', revision: 1, value: target });
+    const query = vi.spyOn(collection, 'query');
+    const read = () => readConversationSessionBindingDeliveryTargets({
+      collection: collection as unknown as ChannelStateBindingCollection, sessionId: 'selected-session',
+    });
+    expect(await read()).toEqual([{ bindingId: 'selected-binding', connectionId: BINDING_CONNECTION_ID }]);
+    const smallPages = query.mock.results.length;
+    query.mockClear();
+    for (let index = 0; index < 2_000; index += 1) {
+      const id = `unrelated-binding-${index}`;
+      collection.rows.set(id, { rowId: id, revision: 1, value: makeRow(id, `unrelated-session-${index}`) });
+    }
+    expect(await read()).toEqual([{ bindingId: 'selected-binding', connectionId: BINDING_CONNECTION_ID }]);
+    const pages = await Promise.all(query.mock.results.map(result => result.value));
+    expect(pages.flatMap(page => page.rows).map(row => row.rowId)).toEqual(['selected-binding']);
+    expect(query).toHaveBeenCalledTimes(smallPages);
+    const retained = await collection.get('selected-binding');
+    if (retained === null) throw new Error('Missing seeded binding');
+    const current = readConversationBindingUpdateRow({ row: retained, bindingId: retained.rowId });
+    await collection.put(withConversationBindingPolicy({ row: retained, current,
+      binding: { ...current.binding, target: { ...sessionTarget, sessionId: 'retargeted-session' } },
+      updatedAt: 2_000,
+    }), { expectedRevision: retained.revision });
+    expect(await read()).toEqual([]);
+    expect(await readConversationSessionBindingDeliveryTargets({
+      collection: collection as unknown as ChannelStateBindingCollection, sessionId: 'retargeted-session',
+    })).toEqual([{ bindingId: 'selected-binding', connectionId: BINDING_CONNECTION_ID }]);
+    const corrupt = await collection.get('selected-binding');
+    if (corrupt === null) throw new Error('Missing retargeted binding');
+    collection.rows.set(corrupt.rowId, { ...corrupt, value: { ...corrupt.value, 'session-id': 'selected-session' } });
+    await expect(read()).rejects.toMatchObject({ code: 'channels_binding_session_target_row_invalid' });
+  });
 
   it('persists a Session target policy change offline through the one binding transition and CAS owner', async () => {
     const collection = accountCollection();

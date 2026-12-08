@@ -7,6 +7,7 @@ import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryMutationRequestV1Schema } fro
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { accountSettingsParse } from '@happier-dev/protocol';
 import { createCliActionDeps } from './createCliActionDeps';
 import { reloadConfiguration } from '@/configuration';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -14,6 +15,8 @@ import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
   'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
@@ -154,6 +157,52 @@ describe('CLI Profile entity Action front door', () => {
     expect(post.mock.calls.at(-1)?.[1]).toMatchObject({ expectedVersion: 5, content: { t: 'plain', v: {
       favoriteProfiles: ['private', 'kept'], profileEnabledById: { kept: false }, futurePreference: { keep: true },
     } } });
+  });
+  it('cancels the captured Profile Settings refresh after Home acknowledges the built-in preference', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const serverHttpBaseUrl = 'https://profile-home.test';
+    const initial = { favoriteProfiles: ['kept'] };
+    const transferControl = { status: 'absent' };
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
+      snapshot: { source: 'network', rawSettings: initial, settings: accountSettingsParse(initial),
+        settingsVersion: 5, loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] },
+      isCurrent: async () => true });
+    const cancellation = new AbortController();
+    let acknowledged = false;
+    let settingsReadSignal: Pick<AbortSignal, 'aborted'> | undefined;
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const home = new URL(String(url));
+      expect(home.origin).toBe(serverHttpBaseUrl);
+      if (home.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (home.pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        contentKeyFingerprint: null, signingKeyFingerprint: null, updatedAt: 0 } };
+      if (home.pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 4 } };
+      if (home.pathname === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: transferControl };
+      if (home.pathname === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,
+        complete: true, diagnostics: [], referenceGuardRevision: 4, transferControl } };
+      if (home.pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
+      expect(home.pathname).toBe('/v2/account/settings');
+      if (!acknowledged) return { status: 200, data: { version: 5, content: { t: 'plain', v: initial } } };
+      settingsReadSignal = config?.signal;
+      cancellation.abort();
+      return { status: 200, data: { version: 6,
+        content: { t: 'plain', v: { ...initial, profileEnabledById: { 'azure-openai': false } } } } };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async url => {
+      expect(String(url)).toBe(`${serverHttpBaseUrl}/v2/account/settings`);
+      acknowledged = true;
+      return { status: 200, data: { success: true, version: 6 } };
+    });
+    const executor = createActionExecutor(createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      serverId: 'profile-home', serverHttpBaseUrl, savedSecretOperationContext: operation }));
+    const result = await executor.execute('launch_profiles.enabled.set',
+      { subject: { kind: 'builtin', id: 'azure-openai' }, enabled: false, expectedSettingsVersion: 5 },
+      { serverId: 'profile-home', surface: 'cli', bypassApprovals: true, signal: cancellation.signal });
+    expect(acknowledged, JSON.stringify({ result, requests: get.mock.calls.map(([url]) => url) })).toBe(true);
+    expect(settingsReadSignal?.aborted).toBe(true);
+    expect(operation.readSnapshot()?.settingsVersion).toBe(5);
+    expect(result).toMatchObject({ ok: true, result: { status: 'preference-updated', settingsVersion: 6 } });
   });
   it('uses the captured Home row and binds a SavedSecret revision in the same CAS', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;

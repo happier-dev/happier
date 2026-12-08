@@ -1,9 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
-import { sessionModelSelectionKey } from './sessionModelSelectionKey';
+import { sessionModelSelectionKey, sessionModelPickerValueFromRef } from './sessionModelSelectionKey';
 
 describe('sessionModelSelectionKey', () => {
+    it('retains the qualified source when projecting a canonical Team ref into the picker', () => {
+        const ref = { source: 'team_resource' as const, teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 7,
+            deliveryMode: 'brokered' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'same' };
+        const value = sessionModelPickerValueFromRef(ref);
+        expect(value).toEqual({ kind: 'team_credential_provider_model', teamId: 'team-a', resourceId: 'resource-a',
+            expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey: ref.agentTargetKey, modelId: 'same' });
+        expect(sessionModelSelectionKey(value)).not.toBe(sessionModelSelectionKey({ agentTargetKey: ref.agentTargetKey,
+            providerConnectionId: null, modelId: 'same' }));
+        expect(sessionModelSelectionKey(value)).not.toBe(sessionModelSelectionKey(sessionModelPickerValueFromRef({ ...ref, teamId: 'team-b' })));
+    });
+
+    it('keeps native Automatic distinct from inheritance and exact Provider and Team defaults', () => {
+        const native = { agentTargetKey: 'agent:happier.agent.grok/grok', providerConnectionId: null, modelId: 'default' };
+        expect(sessionModelSelectionKey(native)).not.toBe(sessionModelSelectionKey(null));
+        expect(sessionModelSelectionKey({ ...native, providerConnectionId: ProviderConnectionIdSchema.parse('pc_a') }))
+            .not.toBe(sessionModelSelectionKey(null));
+        expect(sessionModelSelectionKey({ kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'resource',
+            expectedResourceRevision: 1, deliveryMode: 'vendor-native', agentTargetKey: native.agentTargetKey, modelId: 'default' }))
+            .not.toBe(sessionModelSelectionKey(null));
+    });
     it('is collision-safe across automatic, native, and Provider-bound selections', () => {
         const connectionA = ProviderConnectionIdSchema.parse('pc_a');
         const connectionB = ProviderConnectionIdSchema.parse('pc_b');

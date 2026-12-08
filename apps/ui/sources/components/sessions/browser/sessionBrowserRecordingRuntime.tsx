@@ -1,10 +1,11 @@
 import type {
     BrowserCapabilities,
+    BrowserRecordingCapabilities} from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
+import type {
     BrowserRecordingCaptureSourceV1,
-    BrowserRecordingCapabilities,
     DaemonBrowserRecordingUnavailableReasonV1,
     BrowserRecordingSessionV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/browser/recording/v1';
 import { DEFAULT_BROWSER_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { simulatorCaptureStreamFamilyV1 } from '@happier-dev/protocol/devices/simulator/v1';
@@ -12,17 +13,21 @@ import {
     DaemonBrowserRecordingStartResultV1Schema,
     DaemonBrowserRecordingStopResultV1Schema,
     DaemonBrowserRecordingTerminalResultV1Schema,
+    DaemonBrowserRecordingListResponseV1Schema,
 } from '@happier-dev/protocol/browser/recording/v1';
 import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 
 import type { BrowserShellRecordingState } from '@/components/browser/BrowserShell';
 import type { BrowserRecordingStartControlRequest } from '@/components/browser/recording';
+import { presentBrowserRecordingActionFailure, presentRecordingStartRefusal, presentRecordingStopOutcome } from '@/components/browser/recording/recordingActions';
+import { randomUUID } from '@/platform/randomUUID';
 import {
     applyBrowserRecordingSessionSnapshot,
+    replaceBrowserRecordingViewSnapshot,
     createBrowserRecordingState,
-    startBrowserRecordingSession,
     type BrowserRecordingState,
     type BrowserRecordingUnavailableReason,
 } from '@/sync/domains/browser/recording';
@@ -31,8 +36,6 @@ import {
     useDesktopBrowserRecordingReverseCaptureHandler,
 } from '@/sync/domains/browser/recording/reverseCaptureAvailability';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
-import { Modal } from '@/modal';
-import { t } from '@/text';
 
 const DEFAULT_RECORDING_CAPABILITIES = DEFAULT_BROWSER_CAPABILITIES.recording;
 
@@ -51,15 +54,6 @@ export type SessionBrowserRecordingRuntimeInput = Readonly<{
     nowMs?: () => number;
     onUnavailable?: BrowserShellRecordingState['onUnavailable'];
 }>;
-
-function sanitizeMessageLocalIdSegment(value: string): string {
-    const sanitized = value.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
-    return sanitized.length > 0 ? sanitized.slice(0, 80) : 'view';
-}
-
-function buildRecordingMessageLocalId(viewId: string, atMs: number): string {
-    return `browser-recording-${sanitizeMessageLocalIdSegment(viewId)}-${atMs}`;
-}
 
 function readRecordingCapabilitiesFromSnapshot(
     snapshotCapabilities: BrowserCapabilities | null,
@@ -94,29 +88,6 @@ function resolveCaptureSource(
     return undefined;
 }
 
-function requestCanUseNativeViewCapture(
-    request: BrowserRecordingStartControlRequest,
-): boolean {
-    return request.targetKind === 'externalUrl'
-        && request.adapterKind === 'externalUrl'
-        && request.renderEngineKind === 'desktopWebView';
-}
-
-function resolveRequestCaptureSourceAvailable(input: Readonly<{
-    request: BrowserRecordingStartControlRequest;
-    captureSource: BrowserRecordingCaptureSourceV1 | undefined;
-    nativeViewCaptureHandlerRegistered: boolean;
-}>): boolean {
-    if (input.request.captureKind === 'streamFrameCapture') {
-        return input.captureSource !== undefined;
-    }
-    if (input.request.captureKind === 'nativeViewCapture') {
-        return input.nativeViewCaptureHandlerRegistered
-            && requestCanUseNativeViewCapture(input.request);
-    }
-    return true;
-}
-
 function readRecordingFromDaemonResult(result: unknown): BrowserRecordingSessionV1 | null {
     if (!result || typeof result !== 'object' || !('recording' in result)) return null;
     const recording = (result as { recording?: unknown }).recording;
@@ -140,7 +111,7 @@ function mapDaemonUnavailableReasonToUi(
         || reason.code === 'browser_recording_permission_denied'
     ) {
         return {
-            reasonCode: 'browser_recording_permission_denied',
+            reasonCode: 'browser_recording_policy_denied',
             policyState: 'permissionDenied',
             message: reason.message,
         };
@@ -151,6 +122,8 @@ function mapDaemonUnavailableReasonToUi(
             case 'browser_recording_capture_unavailable':
             case 'browser_recording_mime_unavailable':
             case 'browser_recording_capability_unavailable':
+            case 'encoder_unavailable':
+            case 'encoder_failed':
                 return reason.code;
             default:
                 return 'browser_recording_capture_unavailable';
@@ -164,17 +137,15 @@ function mapDaemonUnavailableReasonToUi(
 }
 
 /**
- * One visible outcome for a stop or discard that did not happen (H-UX F-4, plan §437). A transport
+ * One visible outcome for a recording operation that did not happen (H-UX F-4, plan §437). A transport
  * failure, a daemon refusal and a finalization that failed are the same product event: the clip is
  * not where the user asked it to be. Success says nothing here (the recording state changing is the
  * evidence), and the daemon's technical reason message is never shown raw.
  */
-function presentBrowserRecordingActionFailure(action: 'stop' | 'discard'): void {
-    if (action === 'stop') {
-        Modal.alert(t('browserRecording.failure.stopTitle'), t('browserRecording.failure.stopBody'));
-        return;
-    }
-    Modal.alert(t('browserRecording.failure.discardTitle'), t('browserRecording.failure.discardBody'));
+function presentBrowserRecordingUnavailable(
+    reason: Parameters<NonNullable<BrowserShellRecordingState['onUnavailable']>>[0],
+): void {
+    presentRecordingStartRefusal(reason.reasonCode);
 }
 
 export function useSessionBrowserRecordingRuntime(
@@ -193,7 +164,7 @@ export function useSessionBrowserRecordingRuntime(
     }, [params.scopeKey, params.sessionId, params.machineId, params.serverId]);
 
     React.useEffect(() => {
-        if (!params.enabled || !presented) return;
+        if (!params.enabled) return;
         const controller = new AbortController();
         requestScope.current = controller;
         startInFlightByViewIdRef.current = new Set();
@@ -201,22 +172,39 @@ export function useSessionBrowserRecordingRuntime(
             controller.abort();
             if (requestScope.current === controller) requestScope.current = null;
         };
-    }, [params.scopeKey, params.sessionId, params.machineId, params.serverId, params.enabled, presented]);
+    }, [params.scopeKey, params.sessionId, params.machineId, params.serverId, params.enabled]);
 
     const sessionId = params.sessionId;
-    const onUnavailable = params.onUnavailable;
+    const onUnavailable = params.onUnavailable ?? presentBrowserRecordingUnavailable;
     const machineId = typeof params.machineId === 'string' && params.machineId.trim().length > 0
         ? params.machineId.trim()
         : null;
     const serverId = typeof params.serverId === 'string' && params.serverId.trim().length > 0
         ? params.serverId.trim()
         : null;
-    const { execute, isCurrent, ready } = useMountedActionExecution(serverId, { openOnRequest: true, retainInvocation: true });
+    const { execute, isCurrent, ready, approval } = useMountedActionExecution(params.enabled ? serverId : null, { retainInvocation: true });
+    const approvalReview = useInPlaceApprovalReview(approval);
     const enabled = params.enabled && machineId != null && presented && ready;
     const nowMs = params.nowMs ?? Date.now;
     const recordingCapabilities = params.recordingCapabilities
         ?? readRecordingCapabilitiesFromSnapshot(snapshot.status === 'ready' ? snapshot.features.capabilities.browser : null);
-    const nativeViewCaptureHandlerRegistered = useDesktopBrowserRecordingReverseCaptureHandler(machineId);
+    const nativeViewCaptureHandlerRegistered = useDesktopBrowserRecordingReverseCaptureHandler(params.enabled ? machineId : null);
+
+    const onViewAttached = React.useCallback((view: Pick<BrowserRecordingSessionV1, 'browserSessionId' | 'viewId'>) => {
+        if (!enabled || !machineId) return;
+        const controller = new AbortController();
+        void (async () => {
+            try {
+                const result = await execute('browser.recording.listForView', view, {
+                    signal: controller.signal, defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId },
+                });
+                if (controller.signal.aborted || !isCurrent() || !result.ok) return;
+                const parsed = DaemonBrowserRecordingListResponseV1Schema.safeParse({ protocolVersion: 1, recordings: result.result });
+                if (parsed.success) setState(current => replaceBrowserRecordingViewSnapshot(current, view, parsed.data.recordings));
+            } catch { /* Discovery resumes through the next view attach or presentation. */ }
+        })();
+        return () => controller.abort();
+    }, [enabled, execute, isCurrent, machineId, sessionId]);
 
     const isCaptureSourceAvailable = React.useCallback<NonNullable<BrowserShellRecordingState['isCaptureSourceAvailable']>>((input) => {
         if (!machineId) return false;
@@ -250,41 +238,15 @@ export function useSessionBrowserRecordingRuntime(
         const signal = requestScope.current?.signal;
         if (!signal || signal.aborted) return;
         const pending = startInFlightByViewIdRef.current;
-        if (pending.has(request.viewId)) return;
+        if (pending.has(request.viewId)) {
+            approvalReview.reopen();
+            return;
+        }
         pending.add(request.viewId);
         const startedAtMs = nowMs();
         const captureSource = resolveCaptureSource(request, machineId);
-        const captureSourceAvailable = resolveRequestCaptureSourceAvailable({
-            request,
-            captureSource,
-            nativeViewCaptureHandlerRegistered,
-        });
 
         try {
-            const local = startBrowserRecordingSession({
-                state,
-                browserRecordingEnabled: true,
-                recordingCapabilities,
-                browserSessionId: request.browserSessionId,
-                viewId: request.viewId,
-                profileId: request.profileId,
-                targetKind: request.targetKind,
-                adapterKind: request.adapterKind,
-                renderEngineKind: request.renderEngineKind,
-                captureKind: request.captureKind,
-                fidelity: request.fidelity,
-                navigationGeneration: request.navigationGeneration,
-                mimeType: request.mimeType,
-                retentionClass: request.retentionClass,
-                policyState: request.policyState,
-                captureSourceAvailable,
-                startedAtMs,
-            });
-            if (local.status === 'unavailable') {
-                onUnavailable?.(local.reason);
-                return;
-            }
-
             const result = await execute('browser.recording.start', {
                 browserSessionId: request.browserSessionId,
                 viewId: request.viewId,
@@ -299,10 +261,9 @@ export function useSessionBrowserRecordingRuntime(
                 retentionClass: request.retentionClass,
                 policyState: request.policyState,
                 startedAtMs,
-                recordingId: local.recordingId,
                 mediaTarget: {
                     sessionId,
-                    messageLocalId: buildRecordingMessageLocalId(request.viewId, startedAtMs),
+                    messageLocalId: randomUUID(),
                 },
                 captureSource,
             }, {
@@ -311,32 +272,37 @@ export function useSessionBrowserRecordingRuntime(
                 externalActionTarget: { kind: 'machine', machineId },
             });
             if (signal.aborted || !isCurrent()) return;
-            const parsed = result.ok ? DaemonBrowserRecordingStartResultV1Schema.safeParse(result.result) : null;
-            if (!parsed?.success) return;
+            if (!result.ok) {
+                presentBrowserRecordingActionFailure('start', result);
+                return;
+            }
+            const parsed = DaemonBrowserRecordingStartResultV1Schema.safeParse(result.result);
+            if (!parsed.success) {
+                presentBrowserRecordingActionFailure('start');
+                return;
+            }
             const recording = readRecordingFromDaemonResult(parsed.data);
             if (parsed.data.status === 'unavailable') {
-                onUnavailable?.(mapDaemonUnavailableReasonToUi(parsed.data.reason));
+                onUnavailable(mapDaemonUnavailableReasonToUi(parsed.data.reason));
                 return;
             }
             if (recording) {
                 setState((current) => applyBrowserRecordingSessionSnapshot(current, recording));
             }
-        } catch {
-            // A refused or unavailable start never creates a local active recording.
+        } catch (error) {
+            if (!signal.aborted && isCurrent()) presentBrowserRecordingActionFailure('start', error);
         } finally {
             pending.delete(request.viewId);
         }
     }, [
+        approvalReview.reopen,
         enabled,
         execute,
         isCurrent,
         machineId,
-        nativeViewCaptureHandlerRegistered,
         nowMs,
         onUnavailable,
-        recordingCapabilities,
         sessionId,
-        state,
     ]);
 
     const onStopRecording = React.useCallback(async (recording: BrowserRecordingSessionV1) => {
@@ -350,16 +316,18 @@ export function useSessionBrowserRecordingRuntime(
                 stoppedAtMs: nowMs(),
             }, { signal, defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId } });
             if (signal.aborted || !isCurrent()) return;
-            const parsed = result.ok ? DaemonBrowserRecordingStopResultV1Schema.safeParse(result.result) : null;
+            if (!result.ok) {
+                presentBrowserRecordingActionFailure('stop', result);
+                return;
+            }
+            const parsed = DaemonBrowserRecordingStopResultV1Schema.safeParse(result.result);
             const updated = parsed?.success ? readRecordingFromDaemonResult(parsed.data) : null;
             if (updated) {
                 setState((current) => applyBrowserRecordingSessionSnapshot(current, updated));
             }
-            if (!parsed?.success || parsed.data.status === 'unavailable' || parsed.data.status === 'failed') {
-                presentBrowserRecordingActionFailure('stop');
-            }
-        } catch {
-            if (!signal.aborted && isCurrent()) presentBrowserRecordingActionFailure('stop');
+            presentRecordingStopOutcome(parsed?.success ? parsed.data : null);
+        } catch (error) {
+            if (!signal.aborted && isCurrent()) presentBrowserRecordingActionFailure('stop', error);
         }
     }, [enabled, execute, isCurrent, machineId, nowMs, sessionId]);
 
@@ -374,7 +342,11 @@ export function useSessionBrowserRecordingRuntime(
                 reason: 'user_canceled',
             }, { signal, defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId } });
             if (signal.aborted || !isCurrent()) return;
-            const parsed = result.ok ? DaemonBrowserRecordingTerminalResultV1Schema.safeParse(result.result) : null;
+            if (!result.ok) {
+                presentBrowserRecordingActionFailure('discard', result);
+                return;
+            }
+            const parsed = DaemonBrowserRecordingTerminalResultV1Schema.safeParse(result.result);
             const updated = parsed?.success ? readRecordingFromDaemonResult(parsed.data) : null;
             if (updated) {
                 setState((current) => applyBrowserRecordingSessionSnapshot(current, updated));
@@ -382,8 +354,8 @@ export function useSessionBrowserRecordingRuntime(
             if (!parsed?.success || parsed.data.status === 'unavailable' || parsed.data.status === 'failed') {
                 presentBrowserRecordingActionFailure('discard');
             }
-        } catch {
-            if (!signal.aborted && isCurrent()) presentBrowserRecordingActionFailure('discard');
+        } catch (error) {
+            if (!signal.aborted && isCurrent()) presentBrowserRecordingActionFailure('discard', error);
         }
     }, [enabled, execute, isCurrent, machineId, nowMs, sessionId]);
 
@@ -400,6 +372,7 @@ export function useSessionBrowserRecordingRuntime(
                 onStartRecording,
                 onStopRecording,
                 onCancelRecording,
+                onViewAttached,
                 onUnavailable,
                 isCaptureSourceAvailable,
             },
@@ -412,6 +385,7 @@ export function useSessionBrowserRecordingRuntime(
         onStartRecording,
         onStopRecording,
         onUnavailable,
+        onViewAttached,
         recordingCapabilities,
         state,
     ]);

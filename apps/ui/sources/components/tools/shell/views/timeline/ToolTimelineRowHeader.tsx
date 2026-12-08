@@ -1,12 +1,15 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { resolveToolRowPaint } from '../toolRowPaint';
 import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
-import { readCoarsePrimaryPointer, useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
+import { RowActionDeferredIcon, RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
+import { useCoarsePrimaryPointer, useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
 import {
     shouldShowTranscriptRowActions,
     shouldShowTranscriptRowPinAction,
@@ -14,6 +17,8 @@ import {
 import { ToolTimelineIconFrame } from './ToolTimelineIconFrame';
 import { ICON_SIZE, Icon, type IconName } from '@/components/ui/icons/Icon';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
+import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
+import { TRANSCRIPT_FOLD_GUTTER_PX } from '@/components/sessions/transcript/fold/TranscriptFoldHeader';
 import type { TranscriptFindRowSnapshot } from '@/components/sessions/transcript/find/transcriptFindRowStore';
 
 export const TOOL_TIMELINE_ROW_REVEAL_SLOT_TEST_ID = 'tool-timeline-row-reveal-slot';
@@ -80,9 +85,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
     const trackHoverState = hoverEnabled || (Platform.OS === 'web' && (Boolean(props.onPress) || hasRevealSlot));
     // The hover host is the whole header, not the row's pressable: the reveal slots sit beside the
     // pressable, so a pressable-only host hid the open action again as the pointer crossed toward it.
-    const { isHovered, hoverProps } = useRowActionHoverHost();
-    const handleHoverIn = hoverProps.onPointerEnter;
-    const handleHoverOut = hoverProps.onPointerLeave;
+    const { isHovered, hoverIn: handleHoverIn, hoverOut: handleHoverOut, hoverProps } = useRowActionHoverHost();
     const handleOpenPress = React.useCallback((event?: { stopPropagation?: () => void }) => {
         event?.stopPropagation?.();
         props.onOpen?.();
@@ -91,8 +94,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
     const rowActionVisibility = {
         platformOS: Platform.OS,
         isRowHovered: isHovered,
-        isActionHovered: false,
-        coarsePrimaryPointer: readCoarsePrimaryPointer(),
+        coarsePrimaryPointer: useCoarsePrimaryPointer(),
     } as const;
     // A pinned row keeps its pin visible; the open-details icon still waits for
     // hover, so pinning a row does not permanently add chrome to it.
@@ -110,21 +112,24 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
         <>
         <View
             testID={TOOL_TIMELINE_ROW_HOVER_HOST_TEST_ID}
-            style={styles.container}
-            onPointerEnter={trackHoverState ? handleHoverIn : undefined}
-            onPointerLeave={trackHoverState ? handleHoverOut : undefined}
+            {...{ dataSet: themeSurfaceDataSet('tool-row', 'root', 'default') }}
+            style={[styles.container, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'root', state: 'default' })]}
+            onPointerEnter={trackHoverState ? hoverProps.onPointerEnter : undefined}
+            onPointerMove={trackHoverState ? hoverProps.onPointerMove : undefined}
+            onPointerLeave={trackHoverState ? hoverProps.onPointerLeave : undefined}
         >
+            {/* The title and its reveal slots stay one line; only the outcome after them moves beneath. */}
+            <View style={styles.titleLine}>
             <Pressable
                 testID={props.testID}
                 onPress={props.onPress ?? undefined}
                 disabled={!props.onPress}
                 style={({ pressed }) => [
                     styles.row,
-                    props.density === 'compact' ? styles.rowCompact : null,
                     pressed && styles.rowPressed,
                 ]}
             >
-                <View style={styles.icon}>
+                <View {...{ dataSet: themeSurfaceDataSet('tool-row', 'icon', 'default') }} style={[styles.icon, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'icon', state: 'default' })]}>
                     {disclosure?.behavior === 'persistent' && disclosureChevronName ? (
                         <Icon name={disclosureChevronName} size={chevronSize} color={theme.colors.text.secondary} />
                     ) : hoverEnabled && disclosureChevronName ? (
@@ -157,18 +162,19 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
                 </View>
                 <View style={[styles.text, props.subtitleWraps ? styles.textWrapping : null]}>
                     <Text
-                        style={[styles.title, props.density === 'compact' ? styles.titleCompact : null]}
+                        {...{ dataSet: themeSurfaceDataSet('tool-row', 'title', 'default') }}
+                        style={[styles.title, showSubtitleInline || showStatusInline ? styles.titleBesideDetail : null, props.density === 'compact' ? styles.titleCompact : null, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'title', state: 'default' })]}
                         numberOfLines={props.findRevealBlockId === 'tool-title' ? undefined : 1}
                     >
                         {findRanges('tool-title')?.length ? <FindHighlightedText text={props.title} ranges={findRanges('tool-title')} /> : props.title}
                     </Text>
                     {showSubtitleInline ? (
-                        <Text style={styles.subtitleInline} numberOfLines={props.findRevealBlockId === 'tool-subtitle' ? undefined : props.subtitleWraps ? 3 : 1}>
+                        <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.subtitleInline, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]} numberOfLines={props.findRevealBlockId === 'tool-subtitle' ? undefined : props.subtitleWraps ? 3 : 1}>
                             {findRanges('tool-subtitle')?.length ? <FindHighlightedText text={props.subtitle!} ranges={findRanges('tool-subtitle')} /> : props.subtitle}
                         </Text>
                     ) : null}
                     {showStatusInline ? (
-                        <Text style={styles.statusInline} numberOfLines={props.findRevealBlockId === 'tool-status' ? undefined : 1}>
+                        <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.statusInline, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]} numberOfLines={props.findRevealBlockId === 'tool-status' ? undefined : 1}>
                             {' · '}{findRanges('tool-status')?.length ? <FindHighlightedText text={props.statusText!} ranges={findRanges('tool-status')} /> : props.statusText}
                         </Text>
                     ) : null}
@@ -205,12 +211,15 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
                                 accessibilityLabel={t('toolView.open')}
                                 style={({ pressed }) => [styles.open, pressed && styles.openPressed]}
                             >
-                                <Icon name="arrow-square-out" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+                                <RowActionDeferredIcon size={ICON_SIZE.xs}>
+                                    <Icon name="arrow-square-out" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+                                </RowActionDeferredIcon>
                             </Pressable>
                         </RowActionRevealSlot>
                     ) : null}
                 </View>
             ) : null}
+            </View>
             {props.terminalStatus ? (
                 <Pressable
                     testID="tool-timeline-row-status-slot"
@@ -229,13 +238,27 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
     );
 });
 
-const styles = StyleSheet.create((theme, _runtime) => ({
+const styles = StyleSheet.create((theme, rt) => ({
     container: {
+        flexDirection: 'row',
+        // Phones recompose: when the title and how the call ended do not share one line, the outcome moves
+        // beneath (still at the trailing edge) so the tool title stays whole instead of ending in an ellipsis (C10b).
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s6,
+        rowGap: theme.space.s2,
+    },
+    titleLine: {
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: 'auto',
+        minWidth: 0,
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s6,
     },
     terminalStatusSlot: {
+        marginLeft: 'auto',
         // The title and its subtitle keep priority on a narrow row: the status shrinks (and ellipsizes) after
         // taking at most half of it, instead of leaving the title a few characters.
         flexShrink: 1,
@@ -250,11 +273,15 @@ const styles = StyleSheet.create((theme, _runtime) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
         // Under the title: the icon column and its gap, so the cause reads as part of the row.
-        paddingLeft: 18 + theme.space.s6,
+        paddingLeft: TRANSCRIPT_FOLD_GUTTER_PX + theme.space.s6,
         paddingBottom: theme.space.s4,
     },
     row: {
-        flex: 1,
+        // Sized from its content (not a zero basis) so a narrow row shares the shortfall with the terminal status
+        // instead of handing the status its whole half first and leaving the title a few characters.
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: 'auto',
         minWidth: 0,
         flexDirection: 'row',
         alignItems: 'center',
@@ -262,17 +289,16 @@ const styles = StyleSheet.create((theme, _runtime) => ({
         paddingVertical: 0,
         gap: theme.space.s6,
         borderRadius: 10,
-        minHeight: 30,
-    },
-    rowCompact: {
-        minHeight: 28,
+        // A run row: the transcript's one run pitch at every density, with no vertical padding
+        // (`messageActionNeighbourGap.ts`). Density sizes the glyph and title, not the row.
+        minHeight: resolveTranscriptRunPitchPx(resolveTranscriptRhythmLayout(rt.breakpoint)),
     },
     rowPressed: {
         backgroundColor: theme.colors.surface.pressedOverlay,
     },
     icon: {
-        width: 18,
-        height: 18,
+        width: TRANSCRIPT_FOLD_GUTTER_PX,
+        height: TRANSCRIPT_FOLD_GUTTER_PX,
         alignItems: 'center',
         justifyContent: 'center',
     },
@@ -313,10 +339,14 @@ const styles = StyleSheet.create((theme, _runtime) => ({
     },
     title: {
         ...Typography.variant('body', 'semiBold'),
-        color: theme.colors.text.primary,
-        // The title keeps its width and the subtitle gives way first, but a long title still ends in an
-        // ellipsis on a narrow row instead of pushing the row past its edge (lab `.l12-tl .tt`).
+        color: resolveToolRowPaint(theme, 'title').foreground.color,
+        // The title keeps its width and the subtitle gives way first. Alone on its line it may use the whole line
+        // and ends in an ellipsis only when that is full, so the row never pushes past its edge (C10b).
         flexShrink: 0,
+        maxWidth: '100%',
+    },
+    titleBesideDetail: {
+        // With a subtitle or status beside it, the title leaves that detail some room (lab `.l12-tl .tt`).
         maxWidth: '70%',
     },
     titleCompact: {
@@ -324,14 +354,16 @@ const styles = StyleSheet.create((theme, _runtime) => ({
         lineHeight: 18,
     },
     subtitleInline: {
+        // Counts and durations change while a call runs; equal-width digits keep the line still.
+        fontVariant: ['tabular-nums'],
         ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
+        color: resolveToolRowPaint(theme, 'detail').foreground.color,
         minWidth: 0,
         flexShrink: 1,
     },
     statusInline: {
         ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
+        color: resolveToolRowPaint(theme, 'detail').foreground.color,
         minWidth: 0,
         flexShrink: 1,
     },

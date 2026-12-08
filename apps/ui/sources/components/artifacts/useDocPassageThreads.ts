@@ -4,9 +4,9 @@ import type {
   DiscussionOpenedSummaryV1,
 } from '@happier-dev/protocol/discussions/actions';
 
-import { useSessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
+import { useSessionCollaborationAvailabilityState, type SessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { useDiscussionDocSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
@@ -29,6 +29,18 @@ const UNAVAILABLE: DocPassageThreadsRead = Object.freeze({
   threads: Object.freeze([]),
 });
 
+export function resolveDocPassageThreadsAdmission(input: Readonly<{
+  artifactId: string;
+  credential: 'resolving' | 'bound' | 'unknown_home' | 'unavailable' | 'signed_out';
+  collaboration: SessionCollaborationAvailabilityState;
+}>): 'loading' | 'ready' | 'unavailable' {
+  if (!input.artifactId) return 'unavailable';
+  if (input.credential === 'unknown_home' || input.credential === 'unavailable' || input.credential === 'signed_out'
+    || input.collaboration === 'unavailable') return 'unavailable';
+  if (input.credential === 'resolving' || input.collaboration === 'loading') return 'loading';
+  return 'ready';
+}
+
 /**
  * The passage threads of one Doc in its Home: C3's Doc-scoped list (`discussion.list` with
  * `anchorDocArtifactId`, which carries each opened passage root) and each thread's messages through
@@ -36,13 +48,14 @@ const UNAVAILABLE: DocPassageThreadsRead = Object.freeze({
  * same messages, dispositions and optimistic posts.
  */
 export function useDocPassageThreads(
-  input: Readonly<{ serverId: string; artifactId: string; refreshKey: string }>,
+  input: Readonly<{ serverId: string; artifactId: string }>,
 ): DocPassageThreadsRead {
-  const serverIds = React.useMemo(() => [input.serverId], [input.serverId]);
-  const bindings = useServerCredentialAccountScopeBindings(serverIds);
-  const binding = [...bindings.values()][0] ?? null;
-  const availability = useSessionCollaborationAvailability(input.serverId);
-  const usable = input.artifactId !== '' && binding?.isCurrent() === true && availability === 'available';
+  const credential = useServerCredentialAccountScopeBinding(input.serverId);
+  const binding = credential.binding;
+  const availability = useSessionCollaborationAvailabilityState(input.serverId);
+  const admission = resolveDocPassageThreadsAdmission({ artifactId: input.artifactId,
+    credential: binding?.isCurrent() === true ? 'bound' : credential.resolution.kind, collaboration: availability });
+  const usable = admission === 'ready';
   const client = React.useMemo(
     () =>
       usable && binding
@@ -66,41 +79,70 @@ export function useDocPassageThreads(
     [binding, client],
   );
   const snapshot = useDiscussionDocSnapshot(repository, input.artifactId);
+  const snapshotRef = React.useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const previousThreadsRef = React.useRef<ReadonlyMap<string, DocPassageThreadsRead['threads'][number]>>(new Map());
   React.useEffect(() => {
     if (!repository) return;
     const controller = new AbortController();
     const release = repository.mount({ anchorDocArtifactId: input.artifactId });
-    void repository.refreshDocList(input.artifactId, controller.signal);
+    // The repository publishes settled failures; effect retirement is expected cancellation.
+    void repository.refreshDocList(input.artifactId, controller.signal).catch(() => {});
     return () => { controller.abort(); release(); };
-  }, [input.artifactId, input.refreshKey, repository]);
+  }, [input.artifactId, repository]);
 
   const mountThread = React.useCallback((discussionId: string) => {
     if (!repository) return () => {};
     const release = repository.mount({ discussionId });
+    const live = repository.getSnapshot();
+    const thread = live.threads[discussionId];
+    const summary = thread?.summary ?? snapshotRef.current?.query?.items.find(item => item.id === discussionId) ?? null;
+    if (summary && thread?.status !== 'revoked') {
+      // Reuse the admitted summary from refreshDocList so mounting a card skips redundant GET /v1/discussions/:id.
+      void repository.refreshDiscussion(discussionId, undefined, { initialSummary: summary });
+      return release;
+    }
     void repository.refreshDiscussion(discussionId);
     return release;
   }, [repository]);
 
   return React.useMemo(() => {
+    if (admission === 'loading') return { status: 'loading', threads: [], membership: null, mountThread };
     if (!usable) return UNAVAILABLE;
     const query = snapshot?.query;
     if (!query || query.status === 'idle' || query.status === 'loading')
       return { status: 'loading', threads: [], membership: null, mountThread };
     if (query.status !== 'ready' || query.incomplete || query.nextCursor !== null) return UNAVAILABLE;
+    const previous = previousThreadsRef.current;
+    const nextById = new Map<string, DocPassageThreadsRead['threads'][number]>();
     const threads: DocPassageThreadsRead['threads'][number][] = [];
     for (const summary of query.items) {
       const discussionId = summary.id;
       const thread = snapshot?.threads[discussionId];
-      if (!thread?.summary || thread.revoked
-        || !thread.messages.find(message => message.seq === 1)?.content) return UNAVAILABLE;
-      if (thread.summary.archivedAt !== null) continue;
-      threads.push({ discussionId, summary: thread.summary, messages: thread.messages });
+      if (thread?.revoked) return UNAVAILABLE;
+      if (summary.firstMessage === null) continue;
+      if (!summary.firstMessage?.content) return UNAVAILABLE;
+      const hasThreadRoot = Boolean(thread?.messages.find(message => message.seq === 1)?.content);
+      const currentSummary = thread?.summary ?? summary;
+      if (currentSummary.archivedAt !== null) continue;
+      const prior = previous.get(discussionId);
+      const messages = hasThreadRoot
+        ? thread!.messages
+        : (prior && prior.messages.length === 1 && prior.messages[0] === summary.firstMessage
+          ? prior.messages
+          : [summary.firstMessage]);
+      const entry = prior && prior.summary === currentSummary && prior.messages === messages
+        ? prior
+        : { discussionId, summary: currentSummary, messages };
+      nextById.set(discussionId, entry);
+      threads.push(entry);
     }
+    previousThreadsRef.current = nextById;
     return {
       status: 'ready',
       threads,
       membership: query.items,
       mountThread,
     };
-  }, [input.artifactId, mountThread, repository, snapshot, usable]);
+  }, [admission, mountThread, snapshot, usable]);
 }

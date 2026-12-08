@@ -2,16 +2,18 @@ import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { AccountSettings } from '@happier-dev/protocol';
+import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { Icon } from '@/components/ui/icons/Icon';
 
 import { Text } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Switch } from '@/components/ui/forms/Switch';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { TranscriptTemplateSetting } from './TranscriptTemplateSetting';
+import { ChatLinkOpenLocationSetting } from './ChatLinkOpenLocationSetting';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Typography } from '@/constants/Typography';
@@ -35,13 +37,18 @@ import {
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingRow, SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { TRANSCRIPT_SETTINGS } from '@/components/settings/session/transcriptSettings';
-import { ThinkingDisplayPreview, ToolStylePreview, TranscriptLayoutPreview } from '@/components/settings/session/SessionSettingPreviews';
+import { ThinkingDisplayPreview, ToolStylePreview, TranscriptDensityPreview, TranscriptLayoutPreview } from '@/components/settings/session/SessionSettingPreviews';
+import { transcriptDensityChoiceLabel, useTranscriptDensityChoice } from '@/components/sessions/transcript/density/transcriptDensityChoice';
+import type { TranscriptDensityPreference } from '@/sync/domains/settings/transcriptDensity';
 import {
     resolveThinkingDisplayChoice, type ThinkingDisplayChoice,
 } from '@/components/settings/session/thinkingDisplayChoice';
+import {
+    normalizeTranscriptTurnToolCallsGroupStrategy,
+    type TranscriptTurnToolCallsGroupStrategy,
+} from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 
 type TranscriptGroupingMode = 'linear' | 'turns';
-type ToolCallsGroupStrategy = 'consecutive_tools' | 'all_tools_in_turn';
 type ToolTapAction = 'expand' | 'open';
 type TranscriptBulkCopyFormat = 'markdown_labeled' | 'plain';
 type TranscriptMessageTimestampDisplayMode = AccountSettings['transcriptMessageTimestampDisplayMode'];
@@ -60,11 +67,15 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
     const [transcriptShowToolCalls, setTranscriptShowToolCalls] = useSettingMutable('transcriptShowToolCalls');
     const agentHtmlNetworkPolicy = useSetting('agentHtmlNetworkPolicy');
     const { setSetting } = useSettingActionFeedback();
+    const densityChoice = useTranscriptDensityChoice();
     const [transcriptGroupToolCalls, setTranscriptGroupToolCalls] = useSettingMutable('transcriptGroupToolCalls');
     const [transcriptTurnToolCallsGroupStrategy, setTranscriptTurnToolCallsGroupStrategy] = useSettingMutable('transcriptTurnToolCallsGroupStrategy');
     const [transcriptToolCallsCollapsedPreviewCount, setTranscriptToolCallsCollapsedPreviewCount] = useSettingMutable('transcriptToolCallsCollapsedPreviewCount');
     const [transcriptToolCallsGroupShowBackground, setTranscriptToolCallsGroupShowBackground] = useSettingMutable('transcriptToolCallsGroupShowBackground');
     const [transcriptMessageTimestampDisplayMode, setTranscriptMessageTimestampDisplayMode] = useSettingMutable('transcriptMessageTimestampDisplayMode');
+    const transcriptShowTurnDuration = useSetting('transcriptShowTurnDuration');
+    const [transcriptLinkAgentNames, setTranscriptLinkAgentNames] = useSettingMutable('transcriptLinkAgentNames');
+    const [transcriptHideSuggestedRepliesAfterReply, setTranscriptHideSuggestedRepliesAfterReply] = useSettingMutable('transcriptHideSuggestedRepliesAfterReply');
     const [transcriptMessageSelectionEnabled, setTranscriptMessageSelectionEnabled] = useSettingMutable('transcriptMessageSelectionEnabled');
     const [transcriptMessageCopyActionEnabled, setTranscriptMessageCopyActionEnabled] = useSettingMutable('transcriptMessageCopyActionEnabled');
     const [transcriptMessageForkActionEnabled, setTranscriptMessageForkActionEnabled] = useSettingMutable('transcriptMessageForkActionEnabled');
@@ -74,7 +85,6 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
     const [transcriptMessageMakeRepeatableActionEnabled, setTranscriptMessageMakeRepeatableActionEnabled] = useSettingMutable('transcriptMessageMakeRepeatableActionEnabled');
     const [transcriptMessagePluginActionsEnabled, setTranscriptMessagePluginActionsEnabled] = useSettingMutable('transcriptMessagePluginActionsEnabled');
     const [transcriptMessageSendToSessionEnabled, setTranscriptMessageSendToSessionEnabled] = useSettingMutable('transcriptMessageSendToSessionEnabled');
-    const [transcriptMessageSendToSessionTemplate, setTranscriptMessageSendToSessionTemplate] = useSettingMutable('transcriptMessageSendToSessionTemplate');
     const [transcriptBulkCopyFormat, setTranscriptBulkCopyFormat] = useSettingMutable('transcriptBulkCopyFormat');
 
     const [sessionThinkingDisplayMode] = useSettingMutable('sessionThinkingDisplayMode');
@@ -119,8 +129,7 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
             ? toolViewExpandedDetailLevelDefault
             : 'default';
 
-    const normalizedStrategy: ToolCallsGroupStrategy =
-        transcriptTurnToolCallsGroupStrategy === 'all_tools_in_turn' ? 'all_tools_in_turn' : 'consecutive_tools';
+    const normalizedStrategy = normalizeTranscriptTurnToolCallsGroupStrategy(transcriptTurnToolCallsGroupStrategy);
 
     const normalizedTimestampDisplayMode: TranscriptMessageTimestampDisplayMode =
         transcriptMessageTimestampDisplayMode === 'hover_web_always_mobile' ||
@@ -209,14 +218,39 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
     const selectedThinkingDescription = thinkingDisplayOptions.find((option) => option.id === normalizedThinkingSelectedId)?.subtitle;
 
     const tToolDetail = t as (key: any) => string;
-    const templateValue = typeof transcriptMessageSendToSessionTemplate === 'string' ? transcriptMessageSendToSessionTemplate : '{{MESSAGES}}';
-    const templateMissingPlaceholder = typeof transcriptMessageSendToSessionTemplate === 'string'
-        && !transcriptMessageSendToSessionTemplate.includes('{{MESSAGES}}');
 
     return (
         <ItemList ref={popoverBoundaryRef} style={{ paddingTop: 0 }}>
             <SettingsPageHeader description={t('settingsSessionPages.transcript.pageDescription')} />
+            <SettingSection section={TRANSCRIPT_SETTINGS.sectionRefs.density}>
+                <ItemGroup title={t('session.transcriptDensity.title')} description={t('session.transcriptDensity.description')}>
+                    <SettingAnchor setting={TRANSCRIPT_SETTINGS.settings.density}>
+                        {/* The section names the choice; the tiles draw it (no row title repeating "Density"). */}
+                        <SectionContentRow testID="settings-session-transcript-density">
+                            <SelectionTiles<TranscriptDensityPreference>
+                                variant="visual"
+                                accessibilityLabel={t(TRANSCRIPT_SETTINGS.settings.density.titleKey)}
+                                testIdPrefix="settings-session-transcript-density"
+                                value={densityChoice.preference}
+                                onChange={(next) => { if (next) densityChoice.setPreference(next); }}
+                                options={[
+                                    { id: 'compact', title: transcriptDensityChoiceLabel('compact'), subtitle: t('session.transcriptDensity.compactCaption'),
+                                        preview: <TranscriptDensityPreview density="compact" /> },
+                                    { id: 'auto', title: transcriptDensityChoiceLabel('auto'),
+                                        subtitle: densityChoice.autoDensity === 'compact'
+                                            ? t('session.transcriptDensity.autoCaptionCompact')
+                                            : t('session.transcriptDensity.autoCaptionFull'),
+                                        preview: <TranscriptDensityPreview density={densityChoice.autoDensity} /> },
+                                    { id: 'full', title: transcriptDensityChoiceLabel('full'), subtitle: t('session.transcriptDensity.fullCaption'),
+                                        preview: <TranscriptDensityPreview density="full" /> },
+                                ]}
+                            />
+                        </SectionContentRow>
+                    </SettingAnchor>
+                </ItemGroup>
+            </SettingSection>
             <ItemGroup title={t('settingsSession.transcript.layoutTitle')} description={t('settingsSession.transcript.layoutFooter')}>
+                <ChatLinkOpenLocationSetting />
                 <SettingAnchor setting={TRANSCRIPT_SETTINGS.settings.layoutPicker}>
                     <Item
                         testID="settings-session-transcript-layout-picker"
@@ -265,6 +299,33 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
                         }}
                     />
                 </SettingAnchor>
+
+                <SettingRow
+                    setting={TRANSCRIPT_SETTINGS.settings.showTurnDuration}
+                    testID="settings-session-transcript-show-turn-duration"
+                    rightElement={
+                        <Switch
+                            value={transcriptShowTurnDuration !== false}
+                            onValueChange={(v) => { void setSetting(TRANSCRIPT_SETTINGS.settings.showTurnDuration, Boolean(v)); }}
+                        />
+                    }
+                    showChevron={false}
+                    onPress={() => { void setSetting(TRANSCRIPT_SETTINGS.settings.showTurnDuration, transcriptShowTurnDuration === false); }}
+                />
+                <SettingRow
+                    setting={TRANSCRIPT_SETTINGS.settings.linkAgentNames}
+                    testID="settings-session-transcript-link-agent-names"
+                    rightElement={<Switch value={transcriptLinkAgentNames} onValueChange={setTranscriptLinkAgentNames} />}
+                    showChevron={false}
+                    onPress={() => setTranscriptLinkAgentNames(!transcriptLinkAgentNames)}
+                />
+                <SettingRow
+                    setting={TRANSCRIPT_SETTINGS.settings.hideSuggestedReplies}
+                    testID="settings-session-transcript-hide-suggested-replies"
+                    rightElement={<Switch value={transcriptHideSuggestedRepliesAfterReply !== false} onValueChange={setTranscriptHideSuggestedRepliesAfterReply} />}
+                    showChevron={false}
+                    onPress={() => setTranscriptHideSuggestedRepliesAfterReply(transcriptHideSuggestedRepliesAfterReply === false)}
+                />
             </ItemGroup>
 
             <SettingSection section={TRANSCRIPT_SETTINGS.sectionRefs.thinking}>
@@ -311,7 +372,7 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
             </SettingSection>
 
             <SettingSection section={TRANSCRIPT_SETTINGS.sectionRefs.toolRendering}>
-                <ItemGroup title={t('settingsSessionPages.transcript.toolsSection')} description={t('settingsSession.toolRendering.footer')}>
+                <ItemGroup title={t('settingsSessionPages.transcript.toolsSection')} description={`${t('settingsSession.toolRendering.footer')} ${t('session.transcriptDensity.toolsApplyInFull')}`}>
                     {/* The Account default for Sessions without their own choice; Bots hide tool calls unless chosen (60s4). */}
                     <SettingRow
                         setting={TRANSCRIPT_SETTINGS.settings.showToolCalls}
@@ -368,7 +429,7 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
 
                     {normalizedToolChromeMode === 'activity_feed' && transcriptGroupToolCalls === true && normalizedGroupingMode === 'turns' ? (
                         <SettingAnchor setting={TRANSCRIPT_SETTINGS.settings.toolCallsStrategy}>
-                            <SegmentedChoiceItem<ToolCallsGroupStrategy>
+                            <SegmentedChoiceItem<TranscriptTurnToolCallsGroupStrategy>
                                 subtitleLines={0}
                                 testID="settings-session-transcript-tool-calls-strategy"
                                 testIDPrefix="settings-session-transcript-tool-calls-strategy"
@@ -376,6 +437,7 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
                                 options={[
                                     { id: 'consecutive_tools', label: t('settingsSessionPages.transcript.strategyConsecutive'), description: t('settingsSession.transcript.advanced.toolCallsStrategy.consecutiveSubtitle') },
                                     { id: 'all_tools_in_turn', label: t('settingsSessionPages.transcript.strategyWholeTurn'), description: t('settingsSession.transcript.advanced.toolCallsStrategy.allToolsSubtitle') },
+                                    { id: 'by_plan_step', label: t('settingsSessionPages.transcript.strategyPlanSteps'), description: t('settingsSession.transcript.advanced.toolCallsStrategy.planStepsSubtitle') },
                                 ]}
                                 value={normalizedStrategy}
                                 onChange={(next) => setTranscriptTurnToolCallsGroupStrategy(next as any)}
@@ -576,32 +638,7 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
                     showChevron={false}
                     onPress={() => setTranscriptMessageSendToSessionEnabled(!(transcriptMessageSendToSessionEnabled === true))}
                 />
-                <SettingRow
-                    testID="settings-session-transcript-message-send-template-field"
-                    setting={TRANSCRIPT_SETTINGS.settings.sendToSessionTemplate}
-                    subtitle={t('settingsSession.transcript.messageActions.template.subtitle')}
-                    subtitleLines={0}
-                    accessoryLayout="stacked"
-                    showChevron={false}
-                    rightElement={(
-                        <View style={{ gap: theme.space.s6 }}>
-                            <FieldTextInput
-                                testID="settings-session-transcript-message-send-template-input"
-                                accessibilityLabel={t('settingsSession.transcript.messageActions.template.title')}
-                                value={templateValue}
-                                onChangeText={setTranscriptMessageSendToSessionTemplate}
-                                placeholder={t('settingsSession.transcript.messageActions.template.placeholder')}
-                                multiline
-                                monospace
-                            />
-                            {templateMissingPlaceholder ? (
-                                <Text style={[styles.templateTip, { color: theme.colors.state.warning.foreground }]}>
-                                    {t('settingsSession.transcript.messageActions.template.warningMissingPlaceholder')}
-                                </Text>
-                            ) : null}
-                        </View>
-                    )}
-                />
+                <TranscriptTemplateSetting tipStyle={styles.templateTip} />
                 <SettingAnchor setting={TRANSCRIPT_SETTINGS.settings.bulkCopyFormat}>
                     <SegmentedChoiceItem<TranscriptBulkCopyFormat>
                         subtitleLines={0}

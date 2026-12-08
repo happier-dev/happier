@@ -1,15 +1,13 @@
 import * as React from 'react';
 
 import { t } from '@/text';
-import {
-    connectHomeAtAddress,
-    type ConnectHomeAtAddressResult,
-} from '@/sync/ops/home/connectHomeAtAddress';
+import type { ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 import {
     confirmCanonicalHomeUrl,
     confirmInsecureHomeHttp,
     homeConnectFailureMessage,
 } from '@/components/homes/add/homeConnectPresentation';
+import { useHomeAddressConnection } from '@/components/homes/add/useHomeAddressConnection';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 type RouteHomeConnectionState = Readonly<{
@@ -25,6 +23,7 @@ export function useServerAutoAddFromRoute(params: Readonly<{
     confirmInsecureHttp?: () => Promise<boolean>;
     confirmCanonicalUrl?: () => Promise<boolean>;
 }>): RouteHomeConnectionState {
+    const { connect, ready } = useHomeAddressConnection();
     const handledRef = React.useRef(false);
     const controllerRef = React.useRef<AbortController | null>(null);
     const mountedRef = React.useRef(true);
@@ -43,7 +42,7 @@ export function useServerAutoAddFromRoute(params: Readonly<{
     }, []);
 
     React.useEffect(() => {
-        if (!params.enabled || !params.address || handledRef.current) return;
+        if (!ready || !params.enabled || !params.address || handledRef.current) return;
         handledRef.current = true;
         const address = params.address;
         const controller = new AbortController();
@@ -53,7 +52,7 @@ export function useServerAutoAddFromRoute(params: Readonly<{
         fireAndForget((async () => {
             let result: ConnectHomeAtAddressResult;
             try {
-                result = await connectHomeAtAddress({
+                result = await connect({
                     serverUrl: address,
                     source: params.source,
                     signal: controller.signal,
@@ -78,7 +77,7 @@ export function useServerAutoAddFromRoute(params: Readonly<{
                 setState({ isConnecting: false, result: null, error: message });
             },
         });
-    }, [params]);
+    }, [connect, params, ready]);
 
     return state;
 }

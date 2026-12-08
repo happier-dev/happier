@@ -1,0 +1,260 @@
+import { Session } from 'node:inspector/promises';
+import { describe, expect, it, vi } from 'vitest';
+import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
+import { localCaptureBackground } from './background.js';
+import { captureMigrations } from './store/capture.js';
+import { createCaptureSqliteFixture } from './testing/sqlite.js';
+import type { NormalizedMetricPoint } from './otlp/types.js';
+import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
+
+const oldLabel = { kind: 'repository', sha: 'a'.repeat(40) } as const;
+const liveLabel = { kind: 'repository', sha: 'b'.repeat(40) } as const;
+
+describe('retained regression Actions', () => {
+    it('schedules from the admitted input without parsing it again in the handler', async () => {
+        const execute = vi.fn(async () => ({ ok: true, deployment: {
+            environmentId: 'env', state: 'succeeded', settledAtMs: 2000,
+        } }));
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { actions: { execute } as unknown as PluginServices['actions'] } });
+        const input = { serverId: 'home', environmentId: 'env', deploymentId: 'live', observationDelayMs: 60_000 };
+        const profiler = new Session();
+        profiler.connect();
+        try {
+            const invoke = (observationDelayMs: number) =>
+                host.invokeAction('capture/regressions/schedule', { ...input, observationDelayMs });
+            await expect(invoke(-1)).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+            expect(execute).not.toHaveBeenCalled();
+            await profiler.post('Profiler.enable');
+            await profiler.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+            expect(await invoke(input.observationDelayMs)).toMatchObject({ schedule: { kind: 'once', scheduledAt: 62_000 } });
+            const { result } = await profiler.post('Profiler.takePreciseCoverage');
+            const schemaFunctions = result.filter(file => file.url.endsWith('/protocolComposableSchema.ts'))
+                .flatMap(file => file.functions);
+            expect(schemaFunctions.some(fn => fn.functionName === 'safeParse' && fn.ranges[0]?.count)).toBe(true);
+            expect(schemaFunctions.filter(fn => fn.functionName === 'parse').map(fn => fn.ranges[0]?.count ?? 0)
+                .reduce((sum, count) => sum + count, 0)).toBe(0);
+            expect(execute).toHaveBeenCalledExactlyOnceWith('deployments.receipts.get',
+                { serverId: 'home', deploymentId: 'live' }, expect.anything());
+        } finally { profiler.disconnect(); await host.dispose(); }
+    });
+
+    it('compares cost-only retained windows with one invoking viewer pricing context and preserves its evidence', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const calls: string[] = [];
+        const detailIds: (string | undefined)[] = [];
+        let releaseLive!: () => void;
+        const pendingLive = new Promise<void>(resolve => { releaseLive = resolve; });
+        const catalog: UsageModelPriceCatalog = { v: 1, models: { reference: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } },
+            provenance: { source: 'litellm', origin: 'fetched', asOfMs: 1, revision: 'regression-cost-fixture', fetchStatus: 'ready' } };
+        // Only the authenticated host Action and daemon SQLite adapters are substituted.
+        // Retained operands, viewer overrides, Usage pricing and the comparator stay real.
+        const actions = { execute: async (id: string, input: { deploymentId?: string }) => {
+            calls.push(id);
+            if (id === 'deployments.receipts.list') return { ok: true, items: [
+                { id: 'live', state: 'succeeded', operation: 'deploy', settledAtMs: 2000 },
+                { id: 'old', state: 'succeeded', operation: 'deploy', settledAtMs: 500 },
+            ], nextCursor: null };
+            if (id === 'deployments.receipts.get') {
+                detailIds.push(input.deploymentId);
+                if (input.deploymentId === 'live') await pendingLive;
+                return { ok: true, investigation: {
+                sourceLabel: input.deploymentId === 'old' ? oldLabel : liveLabel,
+                } };
+            }
+            if (id === 'settings.get') return { anchor: 'usage.modelPrices', value: { 'private-model': { kind: 'map', modelId: 'reference' } } };
+            if (id === 'usage.prices.get') return catalog;
+            throw new Error(`Unexpected host Action ${id}`);
+        } } as unknown as PluginServices['actions'];
+        let admissions = 0;
+        let appLlmCost = true;
+        const deploymentDatabases = { admitTelemetryRead: async (address: { environmentId: string }) => {
+            admissions++;
+            if (address.environmentId !== 'env') throw new PluginError({ code: 'source_access_denied' });
+            return { environment: { serverId: 'home', environmentId: 'env', revision: 1 }, collectorMachineId: 'collector',
+                capabilities: { queries: true, traces: true, metrics: false, appLlmCost } };
+        } } as unknown as PluginServices['deploymentDatabases'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, actions, deploymentDatabases } });
+        vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(3000);
+        try {
+            const tokens = { input: 1_000_000, output: 500_000, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: null };
+            const doubled = { ...tokens, input: 2_000_000, output: 1_000_000 };
+            const genAi = { provider: 'openai', modelId: 'private-model', requestedModel: 'private-model', operation: 'chat',
+                tokens, tokenCategories: tokens, reportedCost: { amount: 99, currency: 'EUR' } };
+            await lease.runtime.store.write([
+                { id: 'cost-before', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 1500, serviceName: 'checkout', genAi },
+                { id: 'cost-after', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 2500, serviceName: 'checkout',
+                    genAi: { ...genAi, tokens: doubled, tokenCategories: doubled } },
+            ]);
+            const compare = (environmentId = 'env') => host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId,
+                serviceName: 'checkout', windowMs: 1000, measure: { kind: 'spend', costMode: 'api_equivalent' } });
+            await expect(compare('')).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+            expect(admissions).toBe(0);
+            const comparison = compare();
+            try { await vi.waitFor(() => expect(detailIds).toEqual(['live', 'old']), { timeout: 300 }); }
+            finally { releaseLive(); await comparison; }
+            const result = await comparison;
+            expect(result).toMatchObject({ status: 'comparable', change: 4, changePercent: 100,
+                before: { measurements: { measure: 'spend', unit: 'USD', basis: 'catalog_estimate', value: 4 } },
+                after: { measurements: { measure: 'spend', unit: 'USD', basis: 'catalog_estimate', value: 8 } } });
+            for (const window of ['before', 'after'] as const) {
+                expect(result).toHaveProperty(`${window}.evidence.items`, expect.arrayContaining([
+                    expect.objectContaining({ text: expect.stringContaining('regression-cost-fixture') }),
+                ]));
+            }
+            expect(admissions).toBe(1);
+            expect(calls).toEqual(['deployments.receipts.list', 'deployments.receipts.get', 'deployments.receipts.get',
+                'settings.get', 'usage.prices.get']);
+            calls.length = 0;
+            await expect(compare('other-account-environment')).rejects.toMatchObject({ code: 'source_access_denied' });
+            expect(admissions).toBe(2);
+            expect(calls).toEqual([]);
+            appLlmCost = false; calls.length = 0;
+            expect(await compare()).toEqual({ status: 'inconclusive', reasons: ['app_llm_cost_disabled'] });
+            expect(calls).toEqual([]);
+        } finally { vi.useRealTimers(); await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('uses current paged deployment history and retained windows, without writing a baseline or scheduling from compare', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        // These are the daemon database and host Action transport boundaries;
+        // the published plugin, SQL reads, analysis and P4 comparator are real.
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const calls: string[] = [];
+        const historyPages: (string | undefined)[] = [];
+        let liveFinish = 2000;
+        let repeatFinish: number | null = null;
+        let repeatHasLabel = true;
+        let fixedFinish: number | null = null;
+        let metricsEnabled = true;
+        let windowMs = 1000;
+        const actions = { execute: async (id: string, input: { cursor?: string; orderBy?: string; deploymentId?: string; projection?: string }) => {
+            calls.push(id);
+            if (id === 'deployments.receipts.get') {
+                expect(input.projection).toBe('investigation');
+                const sourceLabel = input.deploymentId === 'old' ? oldLabel
+                    : input.deploymentId === 'fixed' ? { kind: 'repository', sha: 'c'.repeat(40) }
+                    : input.deploymentId === 'repeat' && !repeatHasLabel ? null : liveLabel;
+                return { ok: true, investigation: { sourceLabel } };
+            }
+            if (id !== 'deployments.receipts.list') throw new Error(`Unexpected effect: ${id}`);
+            historyPages.push(input.cursor);
+            const releases = [
+                ...(fixedFinish === null ? [] : [{ id: 'fixed', requestedAtMs: 3000, settledAtMs: fixedFinish }]),
+                ...(repeatFinish === null ? [] : [{ id: 'repeat', requestedAtMs: 700, settledAtMs: repeatFinish }]),
+                { id: 'live', requestedAtMs: 900, settledAtMs: liveFinish },
+                { id: 'old', requestedAtMs: 200, settledAtMs: 500 },
+                { id: 'ancient', requestedAtMs: 10, settledAtMs: 100 },
+            ].sort((a, b) => input.orderBy === 'settledAt' ? b.settledAtMs - a.settledAtMs : b.requestedAtMs - a.requestedAtMs);
+            const pages = [releases.slice(0, -2), releases.slice(-2, -1), releases.slice(-1)];
+            const page = input.cursor === undefined ? 0 : Number(input.cursor);
+            return { ok: true, items: pages[page]!.map(receipt => ({ ...receipt, state: 'succeeded', operation: 'deploy' })),
+                nextCursor: page < pages.length - 1 ? String(page + 1) : null };
+        } } as unknown as PluginServices['actions'];
+        const deploymentDatabases = { admitTelemetryRead: async () => ({
+            environment: { serverId: 'home', environmentId: 'env', revision: 1 }, collectorMachineId: 'collector',
+            capabilities: { queries: true, traces: true, metrics: metricsEnabled },
+        }) } as unknown as PluginServices['deploymentDatabases'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, actions, deploymentDatabases } });
+        vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(3000);
+        try {
+            const histogram = (start: number, finish: number, version: string, counts: string[]): NormalizedMetricPoint => ({
+                metricType: 'histogram', name: 'http.server.request.duration', unit: 's', temporality: 'delta',
+                serviceName: 'checkout', serviceVersion: version, serviceInstanceId: 'one',
+                startTimeUnixNano: String(start * 1000000), timeUnixNano: String(finish * 1000000), count: '1',
+                bucketCounts: counts, explicitBounds: [0.01, 0.1],
+                dimensions: { 'http.request.method': 'POST', 'http.route': '/checkout', 'http.response.status_code': 200 },
+            });
+            await lease.runtime.store.write([
+                { worktree: 'environment:env', kind: 'metric', metric: histogram(1000, 2000, 'old', ['1', '0', '0']) },
+                { worktree: 'environment:env', kind: 'metric', metric: histogram(2000, 3000, 'live', ['0', '1', '0']) },
+                { worktree: 'environment:env', kind: 'metric', metric: histogram(3000, 4000, 'live', ['1', '0', '0']) },
+            ]);
+            fixture.statements.length = 0;
+            const compare = () => host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId: 'env',
+                serviceName: 'checkout', windowMs,
+                measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' } });
+            expect(await compare()).toMatchObject({ status: 'comparable', liveDeploymentId: 'live', previousDeploymentId: 'old',
+                before: { measurements: { window: { since: 1000, until: 2000 }, value: expect.closeTo(9.5) } },
+                after: { measurements: { window: { since: 2000, until: 3000 }, value: expect.closeTo(95.5) } },
+                changePercent: expect.closeTo(905.2631579) });
+            expect(historyPages.splice(0)).toEqual([undefined, '1']);
+            expect(calls.splice(0)).toEqual(['deployments.receipts.list', 'deployments.receipts.list',
+                'deployments.receipts.get', 'deployments.receipts.get']);
+            repeatFinish = 2700;
+            expect(await compare()).toMatchObject({ status: 'comparable', liveDeploymentId: 'repeat', previousDeploymentId: 'old',
+                before: { measurements: { window: { since: 1000, until: 2000 }, value: expect.closeTo(9.5) } },
+                after: { measurements: { window: { since: 2000, until: 3000 }, value: expect.closeTo(95.5) } } });
+            expect(historyPages.splice(0)).toEqual([undefined, '1']);
+            repeatHasLabel = false;
+            expect(await compare()).toMatchObject({ status: 'inconclusive', reasons: ['deployment_source_unavailable'] });
+            repeatFinish = null;
+            expect(fixture.statements.every(sql => !/^\s*(INSERT|UPDATE|DELETE)/i.test(sql))).toBe(true);
+            windowMs = 1200; vi.setSystemTime(3200);
+            expect(await compare()).toMatchObject({ status: 'comparable', changePercent: expect.closeTo(905.2631579),
+                before: { measurements: { completeness: 'partial', reasons: ['boundary_gap'], observedWindow: { since: 1000, until: 2000 } } },
+                after: { measurements: { completeness: 'partial', reasons: ['boundary_gap'], observedWindow: { since: 2000, until: 3000 } } } });
+            windowMs = 1000; vi.setSystemTime(4000);
+            expect(await compare()).toMatchObject({ status: 'comparable', changePercent: 0,
+                before: { measurements: { window: { since: 1000, until: 2000 } } },
+                after: { measurements: { window: { since: 3000, until: 4000 }, value: expect.closeTo(9.5) } } });
+
+            // Advance the storage boundary past the old interval while preserving deployment history and current traffic.
+            await fixture.db.transaction(async tx => {
+                await tx.execute('DELETE FROM metricBuckets WHERE at < ?', [3000]);
+                await tx.execute('DELETE FROM metricPoints WHERE at < ?', [3000]);
+            });
+            const expired = await compare();
+            expect(expired).toMatchObject({ status: 'inconclusive', reasons: ['no_traffic'],
+                liveDeploymentId: 'live', previousDeploymentId: 'old',
+                before: { measurements: { window: { since: 1000, until: 2000 }, reasons: ['no_traffic'] } },
+                after: { measurements: { window: { since: 3000, until: 4000 }, value: expect.closeTo(9.5) } } });
+            expect(expired).not.toHaveProperty('change');
+
+            fixedFinish = 4000;
+            vi.setSystemTime(5000);
+            await lease.runtime.store.write([
+                { worktree: 'environment:env', kind: 'metric',
+                    metric: histogram(4000, 5000, 'fixed', ['0', '1', '0']) },
+            ]);
+            expect(await compare()).toMatchObject({ status: 'comparable', liveDeploymentId: 'fixed', previousDeploymentId: 'live',
+                before: { measurements: { window: { since: 3000, until: 4000 }, value: expect.closeTo(9.5) } },
+                after: { measurements: { window: { since: 4000, until: 5000 }, value: expect.closeTo(95.5) } } });
+            fixedFinish = null;
+            vi.setSystemTime(3000);
+            // A deploy between arming and firing changes the windows at firing.
+            liveFinish = 3000;
+            expect(await compare()).toMatchObject({ status: 'inconclusive', reasons: ['observation_window_empty'] });
+            metricsEnabled = false;
+            calls.length = 0;
+            expect(await compare()).toEqual({ status: 'inconclusive', reasons: ['metrics_disabled'] });
+            expect(calls).toEqual([]);
+        } finally { vi.useRealTimers(); await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('returns the receipt-derived once trigger for the Workflow without writing its trigger set', async () => {
+        let receiptState = 'succeeded';
+        const actions = { execute: async (id: string) => {
+            if (id !== 'deployments.receipts.get') throw new Error(`Unexpected effect: ${id}`);
+            return { ok: true, deployment: { id: 'deploy', environmentId: 'env', state: receiptState, settledAtMs: 2000 } };
+        } } as unknown as PluginServices['actions'];
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN, services: { actions } });
+        const input = { serverId: 'home', environmentId: 'env', deploymentId: 'deploy', observationDelayMs: 1000 };
+        try {
+            expect(await host.invokeAction('capture/regressions/schedule', input))
+                .toEqual({ kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 3000 } });
+            receiptState = 'failed';
+            await expect(host.invokeAction('capture/regressions/schedule', input))
+                .rejects.toMatchObject({ code: 'deployment_unavailable' });
+        } finally { await host.dispose(); }
+    });
+});

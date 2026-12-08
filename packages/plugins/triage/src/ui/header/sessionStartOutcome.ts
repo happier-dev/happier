@@ -1,13 +1,18 @@
+import { defineProtocolJsonValue, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
+import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
+
 import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
-import type { TriageEntrySessionStartPhaseV1 } from './useEntrySessionStart.js';
+import type { TriageEntrySessionStartPhaseV1 } from '../../sessions/entrySessionStartController.js';
+import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
 
 /**
- * A Session id or canonical pending creation answers for the logical start.
+ * A Session id or a resumable creation answers for the logical start.
  * An early refusal only answers for its dispatch, not an earlier lost reply.
  * Both single and bulk controllers use this before releasing unknown custody.
  */
 export function resolvesTriageUnknownSessionStartV1(result: TriageStartEntrySessionResultV1): boolean {
   return result.type === 'creationPending'
+    || (result.type === 'creationFailed' && result.preparedReviewWorkspace !== undefined)
     || result.type === 'linkPending'
     || result.type === 'openPending'
     || result.type === 'linked'
@@ -36,17 +41,49 @@ export function resolvesTriageUnknownSessionStartV1(result: TriageStartEntrySess
  */
 
 export type TriageEntrySessionNoticeV1 = Readonly<{
-  tone: 'muted' | 'warning' | 'danger';
+  tone: 'muted' | 'warning' | 'danger' | 'attention';
   labelKey: string;
   label: string;
+  /** Values the translated `labelKey` takes (the Session a send names); `label` already carries them in English. */
+  labelParams?: Readonly<Record<string, string>>;
+  failureCode?: string;
+  failureDetails?: ProtocolJsonValue;
+  failure?: TriageNewSessionFailureV1;
 }>;
+
+/** Who a send went to, so its notice can name the Session (N13); the caller resolves the name from it. */
+export type TriageEntrySessionNoticeContextV1 = Readonly<{ sessionName?: string }>;
+
+const SELECTED_SESSION_NAME_V1 = 'the selected Session';
+
+/** A notice about one existing Session, named by the caller's resolved title or "the selected Session". */
+function sessionNotice(
+  tone: TriageEntrySessionNoticeV1['tone'],
+  labelKey: string,
+  label: string,
+  context: TriageEntrySessionNoticeContextV1 | undefined,
+  failure?: TriageNewSessionFailureV1,
+): TriageEntrySessionNoticeV1 {
+  const session = context?.sessionName ?? SELECTED_SESSION_NAME_V1;
+  return Object.freeze({ ...notice(tone, labelKey, label.replace('{session}', session), failure), labelParams: { session } });
+}
+
+/** The existing Session a phase sends to, when it names one: the caller reads its title for the notice. */
+export function readTriageEntrySessionNoticeSessionV1(
+  phase: TriageEntrySessionStartPhaseV1,
+): Readonly<{ serverId: string; sessionId: string }> | undefined {
+  if (phase.kind !== 'handoffSettled') return undefined;
+  const handoff = phase.result.handoff;
+  return handoff.kind === 'sendResult' ? handoff.session : undefined;
+}
 
 function notice(
   tone: TriageEntrySessionNoticeV1['tone'],
   labelKey: string,
   label: string,
+  failure?: TriageNewSessionFailureV1,
 ): TriageEntrySessionNoticeV1 {
-  return Object.freeze({ tone, labelKey, label });
+  return Object.freeze({ tone, labelKey, label, ...(failure === undefined ? {} : { failure }) });
 }
 
 const REJECTION_NOTICE_V1: Readonly<Record<
@@ -87,6 +124,7 @@ const REJECTION_NOTICE_V1: Readonly<Record<
 
 function settledNotice(
   result: TriageStartEntrySessionResultV1,
+  reviewLinkPending: boolean,
 ): TriageEntrySessionNoticeV1 | null {
   switch (result.type) {
     case 'opened':
@@ -98,10 +136,17 @@ function settledNotice(
         'The session was created and linked, but it was not opened.',
       );
     case 'linkPending':
+      if (reviewLinkPending) return notice(
+        'warning',
+        'plugins.triage.surface.session.reviewLinkPending',
+        'The pull request link is not attached yet. Press the Review action again to attach it.',
+        result.failure,
+      );
       return notice(
         'warning',
         'plugins.triage.surface.session.linkPending',
-        'The session was created, but this entry is not linked to it yet.',
+        'The session was created, but this entry is not linked to it yet. Press the same action again to finish linking.',
+        result.failure,
       );
     case 'openPending':
       return notice(
@@ -123,12 +168,24 @@ function settledNotice(
           'plugins.triage.surface.session.creationUnknown',
           'Happier could not confirm whether this session was created. Pressing again resumes the same one rather than starting a second.',
         );
-    case 'creationFailed':
-      return notice(
+    case 'creationFailed': {
+      const codes = [result.failureCode, result.failureCause?.errorCode, result.failureCause?.nativeErrorCode]
+        .filter((code): code is string => typeof code === 'string');
+      const failure = notice(
         'danger',
         'plugins.triage.surface.session.creationFailed',
         'This session could not be created.',
+        codes.length === 0 ? undefined : { codes },
       );
+      return {
+        ...failure,
+        failureCode: result.failureCode,
+        failureDetails: defineProtocolJsonValue().parse({
+          ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }),
+          ...(result.spawnFailure === undefined ? {} : { details: result.spawnFailure }),
+        }),
+      };
+    }
     case 'workspacePreparationFailed':
       // `retryable` asks one question: could this same request, repeated
       // unchanged, succeed later? Saying so is the difference between offering
@@ -138,153 +195,262 @@ function settledNotice(
           'warning',
           'plugins.triage.surface.session.workspaceUnavailable',
           'The review workspace could not be prepared just now. Nothing was created.',
+          result.failure,
         )
         : notice(
           'warning',
           'plugins.triage.surface.session.workspaceRefused',
           'A review workspace could not be prepared for this entry, so nothing was created.',
+          result.failure,
         );
     case 'rejected':
       return REJECTION_NOTICE_V1[result.reason];
   }
 }
 
+type FailedHandoffSend = Extract<
+  Extract<TriageSessionHandoffResultV1, { kind: 'sendResult' }>['result'],
+  { status: 'failed' }
+>;
+
+function describeFailedHandoffSend(result: FailedHandoffSend, context: TriageEntrySessionNoticeContextV1 | undefined): TriageEntrySessionNoticeV1 {
+  switch (result.code) {
+    case 'resume_failed': {
+      const detail = result.errorDetail;
+      const diagnostics = detail === undefined ? [] : [
+        'code' in detail ? detail.code : detail.kind,
+        'reason' in detail && typeof detail.reason === 'string' ? detail.reason : undefined,
+        'uxDiagnostic' in detail ? detail.uxDiagnostic?.code : undefined,
+        detail.kind === 'spawn_failure' ? detail.errno : undefined,
+        ...(detail.kind === 'launch_error' ? [
+          detail.subtype, detail.rpcErrorCode, detail.failureCause?.code, detail.failureCause?.reason, detail.failureCause?.failureReason,
+          detail.spawnFailure?.reason, detail.spawnFailure?.errno, detail.profileRefusal?.reason,
+          detail.agentIsolationRefusal?.reason, detail.currentnessFailure?.reason,
+        ] : []),
+        ...(detail.kind === 'provider_error' ? [detail.providerError.code, detail.providerError.reason,
+          detail.providerError.savedSecretReason] : []),
+      ];
+      const failure = { codes: [result.code, ...diagnostics].filter((code): code is string => typeof code === 'string') };
+      if (diagnostics.includes('held_by_person')) {
+        return describePersonStoppedSend(context, failure);
+      }
+      return sessionNotice(
+        'warning',
+        'plugins.triage.surface.session.resumeFailedIn',
+        'Couldn’t deliver to {session}: it could not resume. Send it again once it’s running.',
+        context,
+        failure,
+      );
+    }
+    case 'session_input_turn_failed': {
+      const issue = result.runtimeIssueV1;
+      return sessionNotice(
+        'warning',
+        'plugins.triage.surface.session.turnFailedIn',
+        'The turn failed in {session}. Check it before sending again.',
+        context,
+        { codes: [result.code, issue?.code, issue?.failureCause?.code, issue?.failureCause?.reason, issue?.failureCause?.failureReason]
+          .filter((code): code is string => typeof code === 'string') },
+      );
+    }
+  }
+}
+
+function describePersonStoppedSend(context: TriageEntrySessionNoticeContextV1 | undefined,
+  failure: TriageNewSessionFailureV1): TriageEntrySessionNoticeV1 {
+  return sessionNotice('attention', 'plugins.triage.surface.session.stoppedByPerson',
+    '{session} is stopped by a person.', context, failure);
+}
+
 export function describeTriageEntrySessionPhaseV1(
   phase: TriageEntrySessionStartPhaseV1,
+  context?: TriageEntrySessionNoticeContextV1,
 ): TriageEntrySessionNoticeV1 | null {
   switch (phase.kind) {
     case 'idle':
     case 'choosing':
-      return null;
     case 'resolving':
-      return notice(
-        'muted',
-        'plugins.triage.surface.session.resolving',
-        'Resolving this action\u2019s profile, prompt and working directory\u2026',
-      );
     case 'starting':
-      return notice(
-        'muted',
-        'plugins.triage.surface.session.starting',
-        'Starting a session for this entry…',
-      );
+      return null;
+    case 'handoffSettled': {
+      const result = phase.result.handoff;
+      switch (result.kind) {
+        case 'cancelled': return null;
+        case 'composed':
+          return notice('muted', 'plugins.triage.surface.session.handoffComposed', 'Added this entry to the Session draft.');
+        case 'sendResult': {
+          const send = result.result;
+          if (typeof send !== 'object' || send === null || 'kind' in send || !('status' in send)) {
+            return notice('warning', 'plugins.triage.surface.session.handoffReceipt', 'Check the selected Session for this action’s delivery result.');
+          }
+          switch (send.status) {
+            case 'rejected':
+              return Object.freeze({
+                ...notice('warning', 'plugins.triage.surface.session.handoffRefused', 'The selected Session could not accept this action’s input.'),
+                ...(typeof send.code === 'string' ? { failureCode: send.code } : {}),
+              });
+            case 'failed':
+              return describeFailedHandoffSend(send, context);
+            case 'cancelled':
+              return notice('warning', 'plugins.triage.surface.session.handoffRefused', 'The selected Session could not accept this action’s input.');
+            case 'held': {
+              const reason = send.failureCause?.errorCode;
+              if (reason === 'held_by_person') return describePersonStoppedSend(context, { codes: [reason] });
+              return sessionNotice('muted', 'plugins.triage.surface.session.heldIn',
+                'Waiting in {session} until it can take your message.', context,
+                typeof reason === 'string' ? { codes: [reason] } : undefined);
+            }
+            default:
+              return sessionNotice('muted', 'plugins.triage.surface.session.sentTo', 'Sent to {session}.', context);
+          }
+        }
+        case 'uncertain':
+          return notice('warning', 'plugins.triage.surface.session.handoffUncertain',
+            result.phase === 'link' ? 'The Session link could not be confirmed. Press again to resume the same request.'
+              : 'Happier could not confirm this action’s input. Press again to resume the same request.');
+        case 'unavailable': {
+          const labels: Record<typeof result.reason, string> = {
+            configuredActionUnavailable: 'This configured action is no longer available.',
+            evidenceInvalid: 'The entry could not be read for this action.',
+            repositoryMismatch: 'The selected Session belongs to a different repository.',
+            scopeMismatch: 'This action does not match the selected Session’s scope.',
+            sessionUnavailable: 'The selected Session is unavailable.',
+            agentMismatch: 'The selected Session uses a different Agent than this action requires.',
+            composerUnavailable: 'The selected Session’s draft is unavailable.',
+            targetUnavailable: 'The selected Session’s workspace cannot run this action.',
+          };
+          return notice('warning', `plugins.triage.surface.session.handoffUnavailable.${result.reason}`, labels[result.reason]);
+        }
+        case 'selectionRequired':
+        case 'placement_choice_required':
+          return notice('warning', 'plugins.triage.surface.session.handoffSelection', 'This action needs another Session or workspace choice.');
+        case 'entryExecution': {
+          const native = phase.result;
+          if (native.status === 'seeded' || native.status === 'cancelled') return null;
+          if (native.status === 'unavailable') return unavailableNotice(native.reason ?? 'dispatch', native.failure);
+          if (native.result !== undefined) return describeTriageEntrySessionPhaseV1({ kind: 'settled', result: native.result });
+          return notice('warning', 'plugins.triage.surface.session.handoffUnavailable', 'This action could not be completed.');
+        }
+      }
+    }
     case 'settled': {
       // The start's own verdict comes first: whether the Session exists is a
       // bigger fact than what happened to the prompt afterwards. A delivery
       // that failed is only reported once the start itself settled cleanly,
       // because telling a reader their prompt did not land is useless while
       // they are being told nothing was created.
-      const settled = settledNotice(phase.result);
+      const settled = settledNotice(phase.result, phase.reviewLinkPending === true);
       if (phase.result.type !== 'opened') return settled;
-      switch (phase.delivery?.kind) {
-        case 'send':
-          // The canonical send verdict, told as itself. A refusal and an
-          // unknown outcome used to arrive here as success, because the send was
-          // awaited and its value discarded — telling somebody their work has
-          // started when it has not is the worst thing this surface can say.
-          switch (phase.delivery.status) {
-            case 'rejected':
-            case 'failed':
-            case 'cancelled':
-              return notice(
-                'warning',
-                'plugins.triage.surface.session.deliveryFailed',
-                'The session opened, but this action\u2019s prompt could not be placed in it.',
-              );
-            case 'outcomeUnknown':
-              return notice(
-                'warning',
-                'plugins.triage.surface.session.deliveryUnknown',
-                'The session opened, but Happier could not confirm whether this action\u2019s prompt was sent. Pressing again resends the same one rather than a second.',
-              );
-            case 'notRequested':
-            case 'none':
-            case 'accepted':
-            case 'alreadyAccepted':
-            case 'held':
-            case 'replied':
-              return settled;
-          }
+      // The native start result owns delivery for both imperative and host-controlled runs.
+      switch (phase.result.delivery) {
+        case 'rejected':
+        case 'failed':
+        case 'cancelled':
+          return notice('warning', 'plugins.triage.surface.session.deliveryFailed',
+            'The session opened, but this action\u2019s prompt could not be placed in it.');
+        case 'outcomeUnknown':
+          return notice('warning', 'plugins.triage.surface.session.deliveryUnknown',
+            'The session opened, but Happier could not confirm whether this action\u2019s prompt was sent. Pressing again resends the same one rather than a second.');
         default:
           return settled;
       }
     }
-    case 'unavailable':
-      switch (phase.reason) {
-        case 'newSessionUnsupported':
-          return notice(
-            'warning',
-            'plugins.triage.surface.session.newSessionUnsupported',
-            'This screen cannot open the New Session surface, so nothing was started.',
-          );
-        case 'newSessionUnavailable':
-          return notice(
-            'warning',
-            'plugins.triage.surface.session.newSessionUnavailable',
-            'The New Session surface did not settle on something a session can be started from.',
-          );
-        case 'preparedWorkspaceUnsupported':
-          return notice(
-            'warning',
-            'plugins.triage.surface.session.preparationUnsupported',
-            'This source cannot prepare a review workspace, so actions that need one cannot start here.',
-          );
-        // The four reference refusals. Each says which catalog, and each says
-        // whether the fix is to repair the configuration or to try again —
-        // because nothing was created, and the reader is the one who decides.
-        case 'profileMissing':
-          return notice(
-            'warning',
-            'plugins.triage.surface.session.profileMissing',
-            'This action\u2019s launch profile no longer exists, so nothing was started. Pick another one in Configure actions.',
-          );
-        case 'profileUnavailable':
-          return notice(
-            'warning',
-            'plugins.triage.surface.session.profileUnavailable',
-            'Happier could not read your launch profiles, so nothing was started. Try again in a moment.',
-          );
-        case 'promptMissing':
-          return notice(
-            'warning',
-            'plugins.triage.surface.session.promptMissing',
-            'This action\u2019s prompt no longer exists in your Prompt Library, so nothing was started. Pick another one in Configure actions.',
-          );
-        case 'promptInvalid':
-          return notice(
-            'warning',
-            'plugins.triage.surface.session.promptInvalid',
-            'This action\u2019s prompt resolved to no content, so nothing was started. Edit the prompt before trying again.',
-          );
-        case 'instructionMissing':
-          return notice(
-            'warning',
-            'plugins.triage.surface.session.instructionMissing',
-            'This action needs an instruction before it can start work. Choose a Prompt Library entry in Configure actions.',
-          );
-        case 'promptUnavailable':
-          return notice(
-            'warning',
-            'plugins.triage.surface.session.promptUnavailable',
-            'Happier could not read this action\u2019s prompt, so nothing was started. Try again in a moment.',
-          );
-        case 'dispatch':
-          return notice(
-            'danger',
-            'plugins.triage.surface.session.dispatchFailed',
-            'Nothing was started: this screen could not reach the session it asked for.',
-          );
-        // The request left and its answer did not come back, so "nothing was
-        // started" is not something this screen knows. It is the same fact the
-        // orchestrator's own unknown creation reports, and the same sentence,
-        // because the reader's next move is identical: press again, and the
-        // retained identity resumes the one request rather than making a second.
-        case 'startOutcomeUnknown':
-          return notice(
-            'warning',
-            'plugins.triage.surface.session.creationUnknown',
-            'Happier could not confirm whether this session was created. Pressing again resumes the same one rather than starting a second.',
-          );
+    case 'unavailable': {
+      const described = unavailableNotice(phase.reason, phase.failure);
+      return phase.failure === undefined ? described : Object.freeze({ ...described, failure: phase.failure });
+    }
+  }
+}
+
+function unavailableNotice(reason: string, failure?: Extract<TriageEntrySessionStartPhaseV1, { kind: 'unavailable' }>['failure']): TriageEntrySessionNoticeV1 {
+  switch (reason) {
+    case 'handoffOutcomeUnknown':
+      return notice('warning', 'plugins.triage.surface.session.handoffOutcomeUnknown',
+        'Happier could not confirm this action’s outcome. Check your Sessions for any work already started.');
+    case 'newSessionUnsupported':
+      return notice(
+        'warning',
+        'plugins.triage.surface.session.newSessionUnsupported',
+        'This screen cannot open the New Session surface, so nothing was started.',
+      );
+    case 'newSessionUnavailable': {
+      if (failure?.codes.includes('workspaceMismatch')) {
+        return notice(
+          'warning',
+          'plugins.triage.surface.session.workspaceMismatch',
+          'This project cannot prepare the source’s checkout. Choose a project on the source’s Machine with a matching repository.',
+        );
       }
+      const fallback = notice(
+        'warning',
+        'plugins.triage.surface.session.newSessionUnavailable',
+        'The New Session surface did not settle on something a session can be started from.',
+      );
+      const failureCode = failure?.codes[0];
+      return failureCode === undefined ? fallback : Object.freeze({ ...fallback, failureCode });
+    }
+    case 'preparedWorkspaceUnsupported':
+      return notice(
+        'warning',
+        'plugins.triage.surface.session.preparationUnsupported',
+        'This source cannot prepare a review workspace, so actions that need one cannot start here.',
+      );
+    // The four reference refusals. Each says which catalog, and each says
+    // whether the fix is to repair the configuration or to try again —
+    // because nothing was created, and the reader is the one who decides.
+    case 'profileMissing':
+      return notice(
+        'warning',
+        'plugins.triage.surface.session.profileMissing',
+        'This action\u2019s launch profile no longer exists, so nothing was started. Pick another one in Configure actions.',
+      );
+    case 'profileUnavailable':
+      return notice(
+        'warning',
+        'plugins.triage.surface.session.profileUnavailable',
+        'Happier could not read your launch profiles, so nothing was started. Try again in a moment.',
+      );
+    case 'promptMissing':
+      return notice(
+        'warning',
+        'plugins.triage.surface.session.promptMissing',
+        'This action\u2019s prompt no longer exists in your Prompt Library, so nothing was started. Pick another one in Configure actions.',
+      );
+    case 'promptInvalid':
+      return notice(
+        'warning',
+        'plugins.triage.surface.session.promptInvalid',
+        'This action\u2019s prompt resolved to no content, so nothing was started. Edit the prompt before trying again.',
+      );
+    case 'instructionMissing':
+      return notice(
+        'warning',
+        'plugins.triage.surface.session.instructionMissing',
+        'This action needs an instruction before it can start work. Choose a Prompt Library entry in Configure actions.',
+      );
+    case 'promptUnavailable':
+      return notice(
+        'warning',
+        'plugins.triage.surface.session.promptUnavailable',
+        'Happier could not read this action\u2019s prompt, so nothing was started. Try again in a moment.',
+      );
+    case 'dispatch':
+      return notice(
+        'danger',
+        'plugins.triage.surface.session.dispatchFailed',
+        'Nothing was started: this screen could not reach the session it asked for.',
+      );
+    // The request left and its answer did not come back, so "nothing was
+    // started" is not something this screen knows. It is the same fact the
+    // orchestrator's own unknown creation reports, and the same sentence,
+    // because the reader's next move is identical: press again, and the
+    // retained identity resumes the one request rather than making a second.
+    case 'startOutcomeUnknown':
+      return notice(
+        'warning',
+        'plugins.triage.surface.session.creationUnknown',
+        'Happier could not confirm whether this session was created. Pressing again resumes the same one rather than starting a second.',
+      );
+    default: return notice('warning', 'plugins.triage.surface.session.handoffUnavailable', 'This action could not be completed.');
   }
 }

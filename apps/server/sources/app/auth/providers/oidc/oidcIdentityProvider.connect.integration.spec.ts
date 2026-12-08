@@ -1,3 +1,4 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
@@ -74,7 +75,7 @@ describe("oidcIdentityProvider.connect (integration)", () => {
         expect(identity?.providerUserId).toBe("sub-1");
         expect(identity?.providerLogin).toBe("alice2");
         const change = await db.accountChange.findUnique({
-            where: { accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "self" } },
+            where: { accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "linked-identities" } },
         });
         expect(change?.hint).toEqual({ linkedProviders: true });
     });
@@ -224,7 +225,7 @@ describe("oidcIdentityProvider.connect (integration)", () => {
             },
         });
         const group = await db.teamGroup.create({
-            data: { teamId: team.id, name: "Engineering", nameKey: "engineering" },
+            data: { teamId: team.id, name: storedPlainPrivateLabel("Engineering") },
         });
         const binding = await db.teamExternalGroupBinding.create({
             data: {

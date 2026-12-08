@@ -6,14 +6,23 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleLogAndMuteStdout, captureConsoleText } from '@/testkit/logger/captureOutput';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 
-function pendingRelay() {
+function pendingRelay({
+    expiresAt,
+    onStatusPoll,
+}: Readonly<{ expiresAt?: number; onStatusPoll?: () => void }> = {}) {
     const app = fastify({ logger: false });
     app.get('/v1/features', async (_req, reply) => reply.send({
         features: {},
         capabilities: { serverIdentity: { serverIdentityId: 'srv_auth_bounded_wait' } },
     }));
-    app.post('/v1/auth/request', async (_req, reply) => reply.send({ state: 'requested' }));
-    app.get('/v1/auth/request/status', async (_req, reply) => reply.send({ status: 'pending', supportsV2: true }));
+    app.post('/v1/auth/request', async (_req, reply) => reply.send({
+        state: 'requested',
+        ...(expiresAt === undefined ? {} : { expiresAt }),
+    }));
+    app.get('/v1/auth/request/status', async (_req, reply) => {
+        onStatusPoll?.();
+        return reply.send({ status: 'pending', supportsV2: true });
+    });
     return app;
 }
 
@@ -71,10 +80,11 @@ describe('terminal auth wait bound', () => {
         await removeTempDir(homeDir);
     });
 
-    it('stops waiting once the caller-set bound elapses and names the way back in', async () => {
+    it('shows the terminal wait and the relay expiry and offers recovery when the wait ends', async () => {
         envScope.patch({ HAPPIER_AUTH_WAIT_TIMEOUT_MS: '200' });
 
-        const app = pendingRelay();
+        const expiresAt = Date.now() + 120_000;
+        const app = pendingRelay({ expiresAt });
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         envScope.patch({ HAPPIER_SERVER_URL: origin });
         vi.resetModules();
@@ -90,6 +100,8 @@ describe('terminal auth wait bound', () => {
             expect(elapsedMs).toBeLessThan(2_000);
             const logs = output.text().toLowerCase();
             expect(logs).not.toContain('\r');
+            expect(logs).toContain(`approval link expires at ${new Date(expiresAt).toISOString().toLowerCase()}`);
+            expect(logs).toMatch(/approval wait timeout.*0\.2 seconds/u);
             expect(logs).toContain('happier auth login');
             expect(logs).toContain('create a new sign-in request');
             expect(logs).not.toContain('approve it on your phone');
@@ -133,18 +145,17 @@ describe('terminal auth wait bound', () => {
     }, 60_000);
 
     it('stops an in-flight terminal wait when the caller cancels', async () => {
-        const app = pendingRelay();
+        const controller = new AbortController();
+        const app = pendingRelay({ onStatusPoll: () => controller.abort() });
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         envScope.patch({ HAPPIER_SERVER_URL: origin });
         vi.resetModules();
         const { AuthenticationCancelledError, doAuth } = await import('./auth');
-        const controller = new AbortController();
 
         const output = captureConsoleLogAndMuteStdout();
         try {
-            const pending = doAuth({ callerIntent: 'setup-managed', signal: controller.signal });
-            setTimeout(() => controller.abort(), 50);
-            await expect(pending).rejects.toBeInstanceOf(AuthenticationCancelledError);
+            await expect(doAuth({ callerIntent: 'setup-managed', signal: controller.signal }))
+                .rejects.toBeInstanceOf(AuthenticationCancelledError);
         } finally {
             output.restore();
             await app.close().catch(() => {});

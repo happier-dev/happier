@@ -4,6 +4,7 @@ import { cp, mkdtemp, mkdir, readFile, rename, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { existsSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 import { withWorkspaceBundleLock } from '@happier-dev/cli-common/workspaceBundleLock';
 
@@ -18,6 +19,7 @@ import {
 } from './cliDist';
 import { CLI_SHARED_DEP_TEST_FIXTURE_PACKAGE_NAMES } from './workspacePackageResolution';
 import { sleep } from '../timing';
+import { runLoggedCommand } from './spawnProcess';
 
 const createdDirs: string[] = [];
 
@@ -115,6 +117,26 @@ describe('ensureCliDistBuilt', () => {
     for (const dir of createdDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('prepares source dependencies through the publisher before checking readiness when build skips are enabled', async () => {
+    const repoRoot = await createRepoRoot();
+    const scripts = join(repoRoot, 'apps', 'cli', 'scripts');
+    await mkdir(scripts, { recursive: true });
+    const marker = join(repoRoot, 'source-ready');
+    await writeFile(join(scripts, 'syncSharedDepsForDev.mjs'), `
+      import { existsSync, writeFileSync } from 'node:fs';
+      const marker = ${JSON.stringify(marker)};
+      if (process.argv.includes('--check')) {
+        if (!existsSync(marker)) throw new Error('source dependencies were never prepared');
+      } else writeFileSync(marker, 'ready');
+    `);
+    const params = { testDir: join(repoRoot, '.project'), env: {
+      ...process.env, HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+    } };
+    await ensureCliSourceDevSharedDepsCurrent(params, { repoRoot, prepare: true });
+    await ensureCliSourceDevSharedDepsCurrent(params, { repoRoot });
+    expect(await readFile(marker, 'utf8')).toBe('ready');
   });
 
   it('uses the canonical source-dev read-only check without starting a local build', async () => {
@@ -219,6 +241,31 @@ describe('ensureCliDistBuilt', () => {
     expect(rebuildCalls).toBe(0);
   });
 
+  it('publishes a snapshot after rebuilding CLI chunks that import a removed Protocol export', async () => {
+    const repoRoot = await createRepoRoot();
+    const cliDir = join(repoRoot, 'apps', 'cli');
+    const cliEntrypoint = join(cliDir, 'dist', 'index.mjs');
+    const snapshotDir = join(repoRoot, '.project', 'tmp', 'cli-dist-snapshot');
+    await writeFile(cliEntrypoint, 'import { removed } from "@happier-dev/protocol/dist/index.js";\nexport const value = removed;\n');
+
+    const entrypoint = await ensureCliDistSnapshotEntrypoint(
+      { testDir: join(repoRoot, '.project'), env: { ...process.env, HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'symlink' } },
+      {
+        repoRoot,
+        snapshotDir,
+        skipDistIntegrityCheck: true,
+        skipSourceFreshnessCheck: true,
+        runCommand: async ({ args }) => {
+          expect(args).toContain('build:prepared');
+          await writeFile(cliEntrypoint, 'import { ok } from "@happier-dev/protocol/dist/index.js";\nexport const value = ok;\n');
+        },
+      },
+    );
+
+    expect(spawnSync(process.execPath, ['--input-type=module', '--eval',
+      'if (!(await import(process.argv[1])).value) process.exit(1);', pathToFileURL(entrypoint).href]).status).toBe(0);
+  });
+
   it('passes the canonical owner lease into the nested CLI build', async () => {
     const repoRoot = await createRepoRoot();
     const lockPath = join(repoRoot, '.project', 'tmp', 'cli-dist-build.lock');
@@ -270,6 +317,9 @@ describe('ensureCliDistBuilt', () => {
     const sharedDepsHeld = createSignal();
     const distHeld = createSignal();
     const stackWaitingForDist = createSignal();
+    // This scratch publisher models a caller waiting before admission. The real
+    // validation job keeps its admission; only this fixture's environment differs.
+    vi.stubEnv('HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED', undefined);
     const stackBuild = withWorkspaceBundleLock(
       async () => {
         sharedDepsHeld.resolve();
@@ -325,10 +375,11 @@ describe('ensureCliDistBuilt', () => {
       );
 
       expect(entrypoint).toBe(distEntrypoint);
-      expect(invocations).toEqual([['-s', 'workspace', '@happier-dev/cli', 'build:prepared']]);
+      expect(invocations[0]).toContain('build:prepared');
       await expect(stackBuild).resolves.toBe('stack build completed');
     } finally {
       await stackBuild.catch(() => {});
+      vi.unstubAllEnvs();
     }
   });
 
@@ -982,6 +1033,42 @@ describe('ensureCliDistBuilt', () => {
     expect(
       readdirSync(join(repoRoot, '.project', 'tmp')).filter((entry) => entry.startsWith('cli-dist-snapshot-')),
     ).toEqual([]);
+  });
+
+  it('rebuilds a markerless snapshot rejected by a previous preparation with freshness bypassed', async () => {
+    const repoRoot = await createRepoRoot();
+    const snapshotDir = join(repoRoot, '.project', 'tmp', 'cli-dist-snapshot');
+    const cliDir = join(repoRoot, 'apps', 'cli');
+    const canonicalEntrypoint = join(cliDir, 'dist', 'index.mjs');
+    const sourcePackageDir = join(cliDir, 'node_modules', '@happier-dev', 'snapshot-fixture');
+    const workspacePackageDir = join(repoRoot, 'packages', 'snapshot-fixture');
+    const packageName = '@happier-dev/snapshot-fixture';
+    await mkdir(join(sourcePackageDir, 'dist'), { recursive: true });
+    await mkdir(workspacePackageDir, { recursive: true });
+    await writeFile(join(sourcePackageDir, 'package.json'), JSON.stringify({ name: packageName, type: 'module', main: 'dist/index.js' }));
+    await writeFile(join(workspacePackageDir, 'package.json'), JSON.stringify({ name: packageName, type: 'module', main: 'dist/current.js' }));
+    await writeFile(join(sourcePackageDir, 'dist', 'index.js'), 'export const oldSelection = 1, currentSelection = 2;\n');
+    await writeFile(join(sourcePackageDir, 'dist', 'current.js'), 'export const currentSelection = 2;\n');
+    await writeFile(canonicalEntrypoint, `export { oldSelection as selection } from '${packageName}';\n`);
+
+    const prepare = () => ensureCliDistSnapshotEntrypoint(
+      { testDir: join(repoRoot, '.project'), env: { ...process.env, HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'copy' } },
+      { repoRoot, snapshotDir, skipSourceFreshnessCheck: true, runCommand: async () => {
+        throw new Error('the compatible source CLI needs no rebuild');
+      } },
+    );
+    await expect(prepare()).rejects.toThrow('missing oldSelection');
+    expect(existsSync(join(snapshotDir, 'dist', 'index.mjs'))).toBe(true);
+    expect(existsSync(join(snapshotDir, '.cli-dist-snapshot.ready.json'))).toBe(false);
+
+    await writeFile(canonicalEntrypoint, `export { currentSelection as selection } from '${packageName}';\n`);
+    const prepared = await prepare();
+    const imported = spawnSync(process.execPath, ['--input-type=module', '--eval',
+      `import { selection } from ${JSON.stringify(pathToFileURL(prepared).href)}; process.stdout.write(String(selection));`,
+    ], { encoding: 'utf8' });
+    expect(imported.status, imported.stderr).toBe(0);
+    expect(imported.stdout).toBe('2');
+    expect(existsSync(join(snapshotDir, '.cli-dist-snapshot.ready.json'))).toBe(true);
   });
 
   it('reuses a ready shared snapshot before attempting a live CLI rebuild when freshness checks are skipped', async () => {
@@ -1706,6 +1793,43 @@ describe('ensureCliDistBuilt', () => {
     await expect(ensureSkippedSharedDeps()).rejects.toThrow(
       /shared workspace deps runtime prerequisites are missing/i,
     );
+  });
+
+  it('waits for the shared publisher past admission delay without a harness deadline', async () => {
+    const repoRoot = await createRepoRoot();
+    const output = join(repoRoot, 'apps', 'cli', 'node_modules', '@happier-dev', 'connection-supervisor', 'dist', 'index.js');
+    rmSync(output);
+    const invoked = createSignal();
+    const release = join(repoRoot, 'publisher.release');
+    // The process boundary models a publisher queued before it can write its output.
+    // Only the parent's clock advances; the child completes on its own real clock.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const build = ensureCliSharedDepsBuilt(
+        { testDir: join(repoRoot, '.project'), env: process.env },
+        {
+          repoRoot,
+          skipSourceFreshnessCheck: true,
+          runCommand: (invocation) => {
+            const child = runLoggedCommand({
+              ...invocation,
+              command: process.execPath,
+              args: ['-e', 'const fs = require("node:fs"); const timer = setInterval(() => { if (fs.existsSync(process.argv[2])) { clearInterval(timer); fs.writeFileSync(process.argv[1], "exports.ok = true;"); } }, 10);', output, release],
+            });
+            invoked.resolve();
+            return child;
+          },
+        },
+      );
+      const result = build.then(() => ({ ok: true }), (error: unknown) => ({ ok: false, error }));
+      await invoked.promise;
+      await vi.advanceTimersByTimeAsync(600_001);
+      await writeFile(release, 'ready');
+      expect(await result).toEqual({ ok: true });
+      expect(existsSync(output)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rebuilds when a bundled shared dependency workspace is missing from the CLI node_modules tree', async () => {

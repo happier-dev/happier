@@ -1,0 +1,277 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DesignWorkV1Schema,
+  editDesignWorkLayers,
+  type DesignWorkV1,
+} from '../../artifacts/designWorkV1.js';
+import { serializeDesignMarkup } from '../../artifacts/designCode.js';
+import { DESIGN_CODE_EXPORT_FORMATS, exportDesignCode } from '../../artifacts/designExport.js';
+import { compileDesignRenderDocument, compileDesignRenderSvg } from '../../render/compileDesignRenderDocument.js';
+import { createDesignPackageAssetV1 } from '../../artifacts/designPackageV1.js';
+import {
+  designLayerMask,
+  releaseDesignLayerMask,
+  setDesignMaskMode,
+  useDesignLayerAsMask,
+} from './designLayerCommands.js';
+
+function heroArt(): DesignWorkV1 {
+  return DesignWorkV1Schema.parse({
+    v: 1,
+    kind: 'design_work.v1',
+    roots: ['card'],
+    nodes: { card: { kind: 'frame', title: 'Card', children: [] } },
+    frames: {
+      card: {
+        frameId: 'card',
+        frameRevision: 1,
+        stylesheet: '',
+        styles: {},
+        layerTree: {
+          roots: ['art', 'title'],
+          nodes: {
+            art: {
+              kind: 'element',
+              namespace: 'svg',
+              tag: 'svg',
+              attributes: { viewBox: '0 0 100 100', 'data-name': 'Hero art' },
+              styles: {},
+              children: ['blob', 'shapes'],
+            },
+            blob: {
+              kind: 'element',
+              namespace: 'svg',
+              tag: 'circle',
+              attributes: {
+                cx: '50',
+                cy: '50',
+                r: '40',
+                fill: 'white',
+                'data-name': 'Blob',
+              },
+              styles: {},
+              children: [],
+            },
+            shapes: {
+              kind: 'element',
+              namespace: 'svg',
+              tag: 'g',
+              attributes: { 'data-name': 'Brand shapes' },
+              styles: {},
+              children: ['square'],
+            },
+            square: {
+              kind: 'element',
+              namespace: 'svg',
+              tag: 'rect',
+              attributes: { width: '100', height: '100', fill: 'tomato' },
+              styles: {},
+              children: [],
+            },
+            title: {
+              kind: 'element',
+              namespace: 'html',
+              tag: 'h1',
+              attributes: {},
+              styles: {},
+              children: [],
+            },
+          },
+        },
+      },
+    },
+    viewports: [],
+    themeModes: [],
+    assets: [],
+  });
+}
+
+describe('Use as mask / Release mask (one atomic layers/edit each)', () => {
+  it('makes a shape mask its sibling through a same-document <defs><mask>, then releases it exactly', () => {
+    const work = heroArt();
+    const before = work.frames.card!.layerTree;
+    const operations = useDesignLayerAsMask(
+      before,
+      'blob',
+      'alpha',
+      () => 'm1',
+    )!;
+    expect(operations).toBeDefined();
+    const masked = editDesignWorkLayers(work, 'card', operations, 2);
+    const tree = masked.work.frames.card!.layerTree;
+
+    expect(designLayerMask(tree, 'blob')).toEqual({
+      maskLayerId: 'm1',
+      targetId: 'shapes',
+      mode: 'alpha',
+    });
+    expect(tree.nodes.art).toMatchObject({
+      children: [expect.any(String), 'shapes'],
+    });
+    expect(tree.nodes.shapes).toMatchObject({
+      attributes: { mask: 'url(#mask-m1)' },
+    });
+    expect(tree.nodes.m1).toMatchObject({
+      tag: 'mask',
+      attributes: { id: 'mask-m1' },
+      styles: { 'mask-type': 'alpha' },
+      children: ['blob'],
+    });
+
+    // The served markup carries one scoped <mask> and the reference points at it.
+    const markup = serializeDesignMarkup(tree, { referenceScope: 'card' });
+    const id = /<mask id="([^"]+)"/u.exec(markup)?.[1];
+    expect(id).toMatch(/^sc-card-/u);
+    expect(markup).toContain(`mask="url(#${id})"`);
+
+    const luminance = editDesignWorkLayers(
+      masked.work,
+      'card',
+      setDesignMaskMode(tree, 'blob', 'luminance')!,
+      3,
+    );
+    expect(
+      designLayerMask(luminance.work.frames.card!.layerTree, 'blob')?.mode,
+    ).toBe('luminance');
+
+    const released = editDesignWorkLayers(
+      masked.work,
+      'card',
+      releaseDesignLayerMask(tree, 'blob')!,
+      3,
+    );
+    expect(released.work.frames.card!.layerTree).toEqual(before);
+    expect(
+      designLayerMask(released.work.frames.card!.layerTree, 'blob'),
+    ).toBeUndefined();
+
+    // One Undo restores the unmasked tree from the single batch's inverse.
+    expect(
+      editDesignWorkLayers(masked.work, 'card', masked.inverse, 3).work.frames
+        .card!.layerTree,
+    ).toEqual(before);
+  });
+
+  it('offers nothing for a last sibling or an unrelated layer to release', () => {
+    const tree = heroArt().frames.card!.layerTree;
+    expect(useDesignLayerAsMask(tree, 'title', 'alpha')).toBeUndefined();
+    expect(useDesignLayerAsMask(tree, 'shapes', 'alpha')).toBeUndefined();
+    expect(releaseDesignLayerMask(tree, 'blob')).toBeUndefined();
+  });
+
+  it.each(['div', 'h1', 'img', 'svg'])('uses a top-level %s element as a sibling mask and releases it exactly', tag => {
+    const work = heroArt();
+    const frame = work.frames.card!;
+    const before = frame.layerTree;
+    const id = tag === 'svg' ? 'art' : 'title';
+    const target = id === 'art' ? 'title' : 'art';
+    before.roots = [id, target];
+    const source = before.nodes[id]!;
+    if (source.kind === 'element') {
+      source.tag = tag;
+      source.styles = { width: '100px', height: '100px' };
+      if (tag === 'h1') {
+        source.children = ['glyphs'];
+        before.nodes.glyphs = { kind: 'text', text: 'Masked' };
+      }
+    }
+    const assets = new Map<string, ReturnType<typeof createDesignPackageAssetV1>>();
+    if (tag === 'img' && source.kind === 'element') {
+      const asset = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+      source.assetId = asset.assetId;
+      work.assets.push(asset.assetId);
+      assets.set(asset.assetId, asset);
+    }
+    const operations = useDesignLayerAsMask(before, id, 'alpha', () => 'm2');
+    expect(operations).toBeDefined();
+    const masked = editDesignWorkLayers(work, 'card', operations!, 2);
+    const tree = masked.work.frames.card!.layerTree;
+    expect(designLayerMask(tree, id)).toMatchObject({ targetId: target, mode: 'alpha' });
+    const markup = serializeDesignMarkup(tree, { referenceScope: 'card', assets });
+    const definition = /<mask id="([^"]+)"/u.exec(markup)?.[1];
+    expect(definition).toBeDefined();
+    expect(markup).toContain(`url(#${definition})`);
+    if (tag === 'div') expect(markup).toMatch(/<mask[^>]+><rect/u);
+    if (tag === 'h1') expect(markup).toMatch(/<mask[^>]+><text[^>]+>Masked<\/text>/u);
+    if (tag === 'img') expect(markup).toMatch(/<mask[^>]+><image[^>]+href="data:image\/png;base64,/u);
+    expect(DesignWorkV1Schema.safeParse(masked.work).success).toBe(true);
+    expect(editDesignWorkLayers(masked.work, 'card', releaseDesignLayerMask(tree, id)!, 3).work.frames.card!.layerTree).toEqual(before);
+  });
+
+  it('projects authored selectors and stylesheet fragments through exports and the render compiler', () => {
+    const work = heroArt();
+    const original = work.frames.card!;
+    const frame = editDesignWorkLayers(work, 'card', useDesignLayerAsMask(original.layerTree, 'blob', 'alpha', () => 'm1')!, 2)
+      .work.frames.card!;
+    frame.stylesheet = '#mask-m1 { opacity: 0.6 } .masked { mask: url("#mask-m1") }';
+    const title = frame.layerTree.nodes.title!;
+    if (title.kind === 'element') title.attributes.class = 'masked';
+    const input = { frame, viewport: { width: 100, height: 100 }, tokens: {} };
+    for (const format of DESIGN_CODE_EXPORT_FORMATS) {
+      const { code } = exportDesignCode(format, input);
+      expect(code).not.toContain('#mask-m1');
+      expect(code).toContain('#sc-card-m1');
+      expect(code).toContain('0.6');
+    }
+    const document = compileDesignRenderDocument(input);
+    expect(document).not.toContain('#mask-m1');
+    expect(document).toContain('.masked { mask: url("#sc-card-m1") }');
+    expect(document).toMatch(/#sc-card-m1[^{}]*\{ opacity: 0\.6 \}/u);
+    expect(compileDesignRenderSvg(input)).not.toContain('#mask-m1');
+  });
+
+  it('uses paint from an authored CSS class when projecting an HTML shape into a mask', () => {
+    const work = heroArt();
+    const original = work.frames.card!;
+    const source = original.layerTree.nodes.title!;
+    if (source.kind !== 'element') throw new Error('Expected mask source');
+    source.styles = { width: '100px', height: '100px' };
+    source.attributes.class = 'mask-paint';
+    original.layerTree.roots = ['title', 'art'];
+    original.stylesheet = '.mask-paint { background-color: #676767 }';
+    const masked = editDesignWorkLayers(work, 'card', useDesignLayerAsMask(original.layerTree, 'title', 'luminance', () => 'm2')!, 2);
+    const frame = masked.work.frames.card!;
+    const markup = compileDesignRenderDocument({ frame, viewport: { width: 100, height: 100 }, tokens: {} });
+    expect(markup).toMatch(/<rect[^>]+style="[^"]*fill:#676767/u);
+  });
+
+  it('two copies of the masked art each resolve to their own mask', () => {
+    const work = heroArt();
+    const once = editDesignWorkLayers(
+      work,
+      'card',
+      useDesignLayerAsMask(
+        work.frames.card!.layerTree,
+        'blob',
+        'alpha',
+        () => 'm1',
+      )!,
+      2,
+    ).work;
+    const tree = once.frames.card!.layerTree;
+    // A duplicated copy keeps the authored mask id, as Duplicate and block inserts do.
+    const copy = Object.fromEntries(
+      Object.entries(tree.nodes)
+        .filter(([id]) => id !== 'title')
+        .map(([id, node]) => [
+          `${id}-2`,
+          node.kind === 'element'
+            ? { ...node, children: node.children.map((child) => `${child}-2`) }
+            : node,
+        ]),
+    );
+    const doubled = {
+      roots: ['art', 'art-2'],
+      nodes: { ...tree.nodes, ...copy },
+    };
+    const markup = serializeDesignMarkup(doubled, { referenceScope: 'card' });
+    const ids = [...markup.matchAll(/<mask id="([^"]+)"/gu)].map(
+      (match) => match[1],
+    );
+    const refs = [...markup.matchAll(/mask="url\(#([^)]+)\)"/gu)].map(
+      (match) => match[1],
+    );
+    expect(new Set(ids).size).toBe(2);
+    expect(refs).toEqual(ids);
+  });
+});

@@ -1,3 +1,4 @@
+import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { stubIssuedFetch } from '@/testkit/http/stubIssuedFetch';
 
@@ -16,6 +17,11 @@ const calls = [
   (options: DaemonControlRequestOptions) => controlDaemonPluginDevelopment({ kind: 'status' }, options),
   (options: DaemonControlRequestOptions) => requestDaemonPluginActionExecution({ actionId: 'acme.plugin/run', input: {}, surface: 'cli' }, options),
 ];
+
+function abortReason(signal: RequestInit['signal']): unknown {
+  if (signal?.aborted && 'reason' in signal) return signal.reason;
+  return new DOMException('Request cancelled', 'AbortError');
+}
 
 function installClock() {
   vi.useFakeTimers();
@@ -38,9 +44,15 @@ describe('plugin control operation lifetime', () => {
         : String(url).endsWith('/request') || String(url).endsWith('/decide') ? { kind: 'cancelled' }
         : { kind: 'status', status: { roots: [], plugins: [] }, matched: true, result: { ok: true } };
       const timer = setTimeout(() => resolve(Response.json(body)), 301_000);
-      options.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(options.signal?.reason); }, { once: true });
+      options.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(abortReason(options.signal)); }, { once: true });
     }), calls.length);
-    const pending = calls.map((call) => call({ target, ...(timeoutMs === undefined ? {} : { timeoutMs }) }));
+    const pending = [];
+    for (const call of calls) {
+      pending.push(call({ target, ...(timeoutMs === undefined ? {} : { timeoutMs }) }));
+      // Vitest's manual-mock loader cannot resolve concurrent dynamic imports.
+      // Finish module issuance while leaving every HTTP response pending.
+      await vi.dynamicImportSettled();
+    }
     await issued;
     await vi.advanceTimersByTimeAsync(301_000);
     const results = await Promise.all(pending);
@@ -56,9 +68,9 @@ describe('plugin control operation lifetime', () => {
     const controller = new AbortController();
     controller.abort();
     const fetch = vi.fn((_url: unknown, options: RequestInit) => new Promise<Response>((_resolve, reject) => {
-      options.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+      options.signal?.addEventListener('abort', () => reject(abortReason(options.signal)), { once: true });
     }));
-    vi.stubGlobal('fetch', fetch);
+    stubUndiciFetch(fetch);
     const action = (options: DaemonControlRequestOptions) => requestDaemonPluginActionExecution({ actionId: 'acme.plugin/run', input: {}, surface: 'cli' }, options);
     await expect(action({ target, signal: controller.signal })).resolves.toMatchObject({ result: { errorCode: 'cancelled' } });
     expect(fetch).not.toHaveBeenCalled();
@@ -71,7 +83,7 @@ describe('plugin control operation lifetime', () => {
   });
 
   it('keeps real daemon refusals', async () => {
-    vi.stubGlobal('fetch', async () => Response.json({ errorCode: 'plugin_not_found', error: 'missing' }, { status: 404 }));
+    stubUndiciFetch(async () => Response.json({ errorCode: 'plugin_not_found', error: 'missing' }, { status: 404 }));
     await expect(requestDaemonPluginChange({ kind: 'installPath', locator: '/plugin', development: false }, { target }))
       .resolves.toEqual({ kind: 'unavailable', code: 'plugin_not_found' });
   });
@@ -82,9 +94,9 @@ describe('plugin control operation lifetime', () => {
     { name: 'development change', call: (options: DaemonControlRequestOptions) => controlDaemonPluginDevelopment({ kind: 'reload', rootPath: '/plugin' }, options), expected: { kind: 'failed', code: 'outcome_unknown' } },
   ])('keeps $name uncertain after issuance and cancellation', async ({ call, expected }) => {
     const fetch = vi.fn((_url: unknown, options: RequestInit) => new Promise<Response>((_resolve, reject) => {
-      options.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+      options.signal?.addEventListener('abort', () => reject(abortReason(options.signal)), { once: true });
     }));
-    vi.stubGlobal('fetch', fetch);
+    stubUndiciFetch(fetch);
     const controller = new AbortController();
     const pending = call({ target, signal: controller.signal });
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
@@ -97,7 +109,7 @@ describe('plugin control operation lifetime', () => {
     installClock();
     const issued = stubIssuedFetch((_url: unknown, options: RequestInit) => new Promise<Response>((resolve, reject) => {
       const timer = setTimeout(() => resolve(Response.json({ changes: [{ kind: 'applying', pendingChangeId: 'change-1' }] })), 2000);
-      options.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(options.signal?.reason); }, { once: true });
+      options.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(abortReason(options.signal)); }, { once: true });
     }), 2);
     const deadline = listDaemonPluginChanges({ target, timeoutMs: 1000 });
     const retained = listDaemonPluginChanges({ target });

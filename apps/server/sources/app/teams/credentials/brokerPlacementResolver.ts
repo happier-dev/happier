@@ -1,11 +1,13 @@
+import { supportsMachineProviderBrokerProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { createHash } from "node:crypto";
 import { TeamCredentialBrokerPlacementV1Schema, type TeamCredentialBrokerPlacementV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
-import { inTx, type Tx } from "@/storage/inTx";
+import type { Tx } from "@/storage/inTx";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
 import {
+    getMachinePoolCandidateSnapshot,
     getMachinePoolCandidateSnapshotInTx,
     type MachinePoolCandidateSnapshot,
 } from "@/app/machines/pools/machinePoolService";
@@ -17,6 +19,7 @@ import {
     resolveTeamCredentialBrokerMachinePresentInTx,
     resolveTeamCredentialBrokerMachineForSaveInTx,
     type TeamCredentialBrokerMachineEligibilityError,
+    type TeamCredentialBrokerMachineProjection,
     type TeamCredentialBrokerMachineRefusal,
 } from "./brokerMachineEligibility";
 
@@ -29,6 +32,18 @@ export interface TeamCredentialBrokerPlacementRow {
 export interface TeamCredentialBrokerPlacementResource extends TeamCredentialBrokerPlacementRow {
     readonly id: string;
     readonly custodianAccountId: string;
+}
+
+/** Group equivalent placements in first-resource order. */
+export function groupTeamCredentialBrokerPlacementResources(resources: readonly TeamCredentialBrokerPlacementResource[]) {
+    const groups = new Map<string, TeamCredentialBrokerPlacementResource[]>();
+    for (const resource of resources) {
+        const key = JSON.stringify([resource.custodianAccountId, resource.brokerMachineId, resource.brokerPoolId]);
+        const group = groups.get(key) ?? [];
+        group.push(resource);
+        groups.set(key, group);
+    }
+    return [...groups.values()].map(group => ({ resource: group[0]!, group }));
 }
 
 export type TeamCredentialBrokerPlacementRead =
@@ -60,10 +75,10 @@ export async function readTeamCredentialBrokerPresenceDemand(input: Readonly<{
     if (input.pinnedMachineId) return [input.pinnedMachineId];
     if (read.placement.kind === 'machine') return [read.placement.machineId];
     const poolId = read.placement.poolId;
-    const snapshot = await inTx(tx => getMachinePoolCandidateSnapshotInTx(tx, {
+    const snapshot = await getMachinePoolCandidateSnapshot({
         accountId: input.resource.custodianAccountId, poolId,
         presence: { state: 'unavailable' },
-    }));
+    });
     return snapshot.ok ? snapshot.value.members.filter(member => member.enabled).map(member => member.machineId) : [];
 }
 
@@ -78,6 +93,17 @@ export function resolveTeamCredentialBrokerPlacementFingerprint(
         resource.id,
         placement.kind,
         placement.kind === "machine" ? placement.machineId : placement.poolId,
+    ])).digest("hex");
+}
+
+/** The signed V1 broker job binds its admitted resource revision as well as its location. */
+export function resolveTeamCredentialBrokerJobFingerprint(
+    placementFingerprint: string | null,
+    resourceRevision: number,
+): string | null {
+    if (placementFingerprint === null) return null;
+    return createHash("sha256").update(JSON.stringify([
+        "team-credential-broker-job-v1", placementFingerprint, resourceRevision,
     ])).digest("hex");
 }
 
@@ -309,6 +335,21 @@ export type TeamCredentialBrokerPlacementResolution =
     }>
     | TeamCredentialBrokerPlacementFailure;
 
+export function selectTeamCredentialBrokerPoolMachine(input: Readonly<{
+    snapshot: MachinePoolCandidateSnapshot;
+    candidateMachineIds: readonly string[];
+    sourceEligibleMachineIds?: ReadonlySet<string>;
+    requestKey: string;
+}>): string | null {
+    return selectMachinePoolCandidate({
+        purpose: "session",
+        members: input.snapshot.members,
+        availableMachineIds: new Set(input.candidateMachineIds.filter(machineId =>
+            input.sourceEligibleMachineIds?.has(machineId) ?? true)),
+        requestKey: input.requestKey,
+    })?.machineId ?? null;
+}
+
 /**
  * Canonical exact-placement resolver for a new credential-broker open.
  * Pool selection ends here: consumers receive one exact Machine, while the
@@ -325,11 +366,16 @@ export async function resolveTeamCredentialBrokerPlacementInTx(
         resource: TeamCredentialBrokerPlacementResource;
         presence: MachineDaemonPresenceInventory;
         requestKey: string;
+        requiredProtocolVersion?: 1 | 2 | 3 | 4;
         pinnedMachineId?: string | null;
         /** Private peer opens filter before source RPC; relay consumers omit it. */
         poolInitiator?: Readonly<{ machineId: string; endpointId: string }>;
         poolEligibleMachineIds?: ReadonlySet<string>;
         expectedPoolMachineId?: string;
+        /** Read projections reuse their already acquired canonical Pool snapshot. Launch admission omits this. */
+        poolSnapshotForProjection?: MachinePoolCandidateSnapshot;
+        /** Read projections reuse their batch-loaded Machine row. Launch admission omits this. */
+        prefetchedBrokerMachine?: (TeamCredentialBrokerMachineProjection & Readonly<{ id: string }>) | null;
     }>,
 ): Promise<TeamCredentialBrokerPlacementResolution> {
     const read = readTeamCredentialBrokerPlacement(input.resource);
@@ -348,7 +394,9 @@ export async function resolveTeamCredentialBrokerPlacementInTx(
         }
         selectedMachineId = placement.machineId;
     } else if (pinnedMachineId === null) {
-        const snapshot = await getMachinePoolCandidateSnapshotInTx(tx, {
+        const snapshot = input.poolSnapshotForProjection
+            ? { ok: true as const, value: input.poolSnapshotForProjection }
+            : await getMachinePoolCandidateSnapshotInTx(tx, {
             accountId: input.resource.custodianAccountId,
             poolId: placement.poolId,
             presence: input.presence,
@@ -373,18 +421,22 @@ export async function resolveTeamCredentialBrokerPlacementInTx(
             }
             candidateMachineIds = topologyCandidates;
         }
-        if (input.poolEligibleMachineIds === undefined) {
+        if (input.requiredProtocolVersion !== undefined) {
+            const required = input.requiredProtocolVersion;
+            const compatible = candidateMachineIds.filter(machineId => supportsMachineProviderBrokerProtocolVersion(
+                snapshot.value.machineOperationProtocolCapabilities?.get(machineId), required));
+            if (candidateMachineIds.length > 0 && compatible.length === 0) return { ok: false, error: 'update_required' };
+            candidateMachineIds = compatible;
+        }
+        if (input.poolEligibleMachineIds === undefined && input.requiredProtocolVersion === undefined) {
             return { ok: true, broker: null, poolSnapshot, candidateMachineIds };
         }
-        const availableMachineIds = new Set(candidateMachineIds.filter((machineId) => (
-            input.poolEligibleMachineIds!.has(machineId)
-        )));
-        selectedMachineId = selectMachinePoolCandidate({
-            purpose: "session",
-            members: snapshot.value.members,
-            availableMachineIds,
+        selectedMachineId = selectTeamCredentialBrokerPoolMachine({
+            snapshot: snapshot.value,
+            candidateMachineIds,
+            ...(input.poolEligibleMachineIds ? { sourceEligibleMachineIds: input.poolEligibleMachineIds } : {}),
             requestKey: input.requestKey,
-        })?.machineId ?? null;
+        });
         if (selectedMachineId === null) return { ok: false, error: "broker_unavailable", refusalReason: "no_pool_candidates" };
         if (input.expectedPoolMachineId !== undefined && selectedMachineId !== input.expectedPoolMachineId) {
             return { ok: false, error: "broker_unavailable", refusalReason: "pool_selection_changed" };
@@ -396,6 +448,8 @@ export async function resolveTeamCredentialBrokerPlacementInTx(
         custodianAccountId: input.resource.custodianAccountId,
         brokerMachineId: selectedMachineId,
         presence: input.presence,
+        ...(input.requiredProtocolVersion === undefined ? {} : { requiredProtocolVersion: input.requiredProtocolVersion }),
+        ...(input.prefetchedBrokerMachine !== undefined ? { prefetchedMachine: input.prefetchedBrokerMachine } : {}),
     });
     if (!broker.ok) return broker;
     return {

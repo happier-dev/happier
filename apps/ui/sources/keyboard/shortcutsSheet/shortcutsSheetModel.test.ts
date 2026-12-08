@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultKeyboardCommands } from '../commands';
+import { resolveKeyboardCommands } from '../commands';
 import { buildShortcutsSheetModel } from './shortcutsSheetModel';
 
 describe('shortcut sheet model', () => {
@@ -14,8 +14,8 @@ describe('shortcut sheet model', () => {
   it('groups every catalog command once and resolves browser bindings with the canonical resolver', () => {
     const model = buildShortcutsSheetModel({ platform: 'macos', host: 'browser', singleKeyShortcutsEnabled: true });
     const rows = model.groups.flatMap(group => group.rows);
-    expect(new Set(rows.map(row => row.commandId)).size).toBe(defaultKeyboardCommands.length);
-    expect(rows).toHaveLength(defaultKeyboardCommands.length);
+    expect(rows.map(row => row.commandId).sort()).toEqual(resolveKeyboardCommands().map(command => command.id).sort());
+    expect(new Set(rows.map(row => row.commandId)).size).toBe(rows.length);
     expect(model.host).toBe('browser');
     expect(model.groups.find(group => group.id === 'panes')?.rows.find(row => row.commandId === 'shell.column.toggle')?.label).toBe('Option+B');
     expect(buildShortcutsSheetModel({ platform: 'macos', host: 'desktop', singleKeyShortcutsEnabled: true }).groups

@@ -4,6 +4,10 @@
 import * as React from 'react';
 import type { AppStateStatus, StatusBarProps } from 'react-native';
 
+// Match native ARGB normalization at the OS color boundary instead of passing
+// authored strings through to consumers that receive packed colors on device.
+export { processColor } from 'react-native-web';
+
 // Provide basic host components so tests that rely on `react-test-renderer` can render trees
 // without having to mock `react-native` in every file.
 export const View = 'View' as any;
@@ -102,6 +106,7 @@ export const InteractionManager = {
 } as const;
 export const Keyboard = {
     addListener: () => ({ remove: () => {} }),
+    dismiss: () => {},
 } as const;
 export const BackHandler = {
     addEventListener: (_eventName: 'hardwareBackPress', _handler: () => boolean) => ({ remove: () => {} }),
@@ -138,9 +143,23 @@ export const registerCallableModule = () => {};
 
 class AnimatedValue {
     // Minimal stub for tests. Consumers generally call `interpolate` and pass the object through.
+    private listeners = new Map<string, (state: { value: number }) => void>();
+    private nextListenerId = 0;
     constructor(public _value: number) { }
     setValue(value: number) {
         this._value = value;
+        for (const listener of this.listeners.values()) listener({ value });
+    }
+    addListener(listener: (state: { value: number }) => void) {
+        const id = String(this.nextListenerId++);
+        this.listeners.set(id, listener);
+        return id;
+    }
+    removeListener(id: string) {
+        this.listeners.delete(id);
+    }
+    removeAllListeners() {
+        this.listeners.clear();
     }
     stopAnimation(callback?: (value: number) => void) {
         // Stub animations complete synchronously; RN reports their current value on stop.
@@ -238,7 +257,3 @@ export function useWindowDimensions() {
 }
 
 export const findNodeHandle = () => null;
-
-export function processColor(value: any) {
-    return value as any;
-}

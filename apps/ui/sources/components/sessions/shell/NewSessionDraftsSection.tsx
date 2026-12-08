@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { Platform, Pressable, useWindowDimensions, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 
 import {
     buildNewSessionDraftRowPresentation,
@@ -57,9 +56,11 @@ import {
 import { homeDisplayName } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionListViewContext } from './search/sessionListViewFilters';
-import { resolveSessionListGroupRowGeometry, SessionListGroup, SessionListGroupMoreRow } from './SessionListGroup';
+import { resolveSessionListGroupRowGeometry, SESSION_LIST_GROUP_ROW_PROPS, SessionListGroup, SessionListGroupMoreRow } from './SessionListGroup';
 import { runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { deleteNewSessionDraft } from '@/components/sessions/drafts/deleteNewSessionDraft';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 export { buildNewSessionDraftContinueRoute } from '@/components/sessions/drafts/newSessionDraftNavigation';
 
 export { buildNewSessionDraftRowPresentation } from '@/components/sessions/drafts/newSessionDraftPresentation';
@@ -206,11 +207,12 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
             titleLines={minimal ? 1 : 2}
             subtitleLines={1}
             density={itemDensity}
-            style={{
+            pressableStyle={SESSION_LIST_GROUP_ROW_PROPS.pressableStyle}
+            style={[SESSION_LIST_GROUP_ROW_PROPS.style, {
                 height: densityViewState.rowHeight,
                 minHeight: densityViewState.rowHeight,
                 paddingVertical: 0,
-            }}
+            }]}
             titleStyle={titleTextMetrics}
             subtitleStyle={subtitleTextMetrics}
             leftElement={minimal ? (
@@ -237,25 +239,23 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
                         deleteShown ? stylesheet.actionSlotShown : stylesheet.actionSlotHidden,
                     ]}
                 >
-                    <Pressable
+                    <HappierPressable
                         testID={`session-draft-delete:new-session:${draftId}`}
                         style={[
                             stylesheet.deleteButton,
                             props.deleteDisabled ? stylesheet.deleteButtonDisabled : null,
                         ]}
                         disabled={props.deleteDisabled}
+                        // Stacked rows share their edges: the 24 drawn control is the target, it reaches into neither row.
+                        hitReach={0}
                         accessibilityRole="button"
                         accessibilityLabel={t('sessionDrafts.delete.action')}
-                        accessibilityState={{ disabled: props.deleteDisabled }}
-                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                        onHoverIn={() => setDeleteHovered(true)}
-                        onHoverOut={() => setDeleteHovered(false)}
+                        onHoverChange={setDeleteHovered}
                         onPressIn={() => setDeletePressed(true)}
                         onPressOut={() => setDeletePressed(false)}
-                        onFocus={() => setDeleteFocused(true)}
-                        onBlur={() => setDeleteFocused(false)}
+                        onFocusChange={setDeleteFocused}
                         onPress={(event) => {
-                            event.stopPropagation();
+                            (event as { stopPropagation?: () => void } | undefined)?.stopPropagation?.();
                             fireAndForget(
                                 props.rowScope
                                     ? props.onDelete(draftId, props.rowScope)
@@ -270,7 +270,7 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
                             color={deleteGlyphColor}
                             style={stylesheet.deleteIcon}
                         />
-                    </Pressable>
+                    </HappierPressable>
                 </View>
             )}
             rightElementOutsidePressable
@@ -311,7 +311,7 @@ export const NewSessionDraftsSectionView = React.memo(function NewSessionDraftsS
     React.useLayoutEffect(() => {
         deletionPropsRef.current = props;
     }, [props]);
-    const handleDelete = React.useCallback(async (draftId: string) => {
+    const handleDelete = React.useCallback(async (draftId: string, rowScope?: ServerAccountScope) => {
         const current = deletionPropsRef.current;
         const deletedIndex = current.drafts.findIndex((draft) => draft.draftId === draftId);
         const candidateDraftIds = current.drafts
@@ -319,8 +319,8 @@ export const NewSessionDraftsSectionView = React.memo(function NewSessionDraftsS
             .filter((candidate) => candidate.draftId !== draftId)
             .sort((left, right) => left.distance - right.distance || right.index - left.index)
             .map((candidate) => candidate.draftId);
-        const deleted = current.rowScope
-            ? await current.onDelete(draftId, current.rowScope)
+        const deleted = rowScope
+            ? await current.onDelete(draftId, rowScope)
             : await current.onDelete(draftId);
         if (deleted) setPendingFocusRestore({ deletedDraftId: draftId, candidateDraftIds });
         return deleted;
@@ -487,6 +487,7 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
             operation: ({ scope, runtime, isCurrent }) => ensureSessionDraftRepositoryHydratedWithScopedRuntime({
                 scope,
                 runtime,
+                addressKind: 'newSession',
                 isCurrent: () => active
                     && mountedRef.current
                     && isCurrent(),
@@ -515,15 +516,13 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
         }));
     }, [activeRequest, props.scope]);
     const handleDelete = React.useCallback(async (draftId: string, scope?: ServerAccountScope) => {
-        if (!scope || scope.serverId !== props.scope.serverId || scope.accountId !== props.scope.accountId) {
-            return false;
-        }
         // The Action owner rechecks launch custody after its configurable review,
         // then the canonical tombstone closes any pending Runner activation.
-        const outcome = await action.execute('session.draft.delete', { draftId });
-        if (!outcome.ok) return false;
-        const parsed = AppShellActionOutputSchemas['session.draft.delete'].safeParse(outcome.result);
-        return parsed.success && parsed.data.status === 'deleted';
+        return deleteNewSessionDraft({
+            execute: scope?.serverId === props.scope.serverId && scope.accountId === props.scope.accountId
+                ? action.execute : null,
+            draftId,
+        });
     }, [action.execute, props.scope]);
 
     return (

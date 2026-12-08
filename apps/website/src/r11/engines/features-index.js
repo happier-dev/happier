@@ -1,0 +1,73 @@
+// Every feature page's identity: its catalog entry (group, name, short line, icon) from navigation.ts FEATURE_GROUPS,
+// plus the page's art (palette, sky), its brief and its related doors. The home map, the short home and every feature page
+// read this file. A page's body lives in data/<slug>.js; a slug without one renders a short page from this entry alone.
+//
+// palette: a bot colour from engines/face.js (daybreak lagoon orchid aurora indigo glacier moss sand), used for the
+// plate art. sky: a mood from engines/moods.js (dawn blue warm rose calm ember), used for the page's sky.
+import { FEATURE_GROUPS, featureHrefFor } from '../navigation';
+
+// The groups, their membership and each page's name, short line and icon come from the catalog owner, navigation.ts
+// FEATURE_GROUPS. GROUPS is its slug view: { id, label, say, lead, items: [slug] }.
+export const GROUPS = FEATURE_GROUPS.map(({ id, label, say, lead, items }) => ({ id, label, say, lead, items: items.map((item) => item.slug) }));
+const ITEM = Object.fromEntries(FEATURE_GROUPS.flatMap((g) => g.items.map(({ slug, label, hint, icon }) => [slug, { label, hint, icon }])));
+
+/** The two larger doors beside the groups. */
+export const FEATURED = ['software-factory', 'why'];
+
+const A = 'lanes/features-a-people-agents.md', B = 'lanes/features-b-machines-infra.md', C = 'lanes/features-c-ship-operate.md', D = 'lanes/features-d-hands-on.md';
+
+const PAGES = {
+  agents:              { palette: 'aurora', sky: 'warm', brief: 'r9 page-data.js chapter "together"', related: ['sessions', 'bots', 'workflows'] },
+  sessions:            { palette: 'glacier', sky: 'warm', brief: 'R11 Sessions', related: ['agents', 'actions', 'boards'] },
+  actions:             { palette: 'daybreak', sky: 'warm', brief: 'R11 Actions & Approvals', related: ['workflows', 'cli-sdk', 'teams'] },
+  bots:                { palette: 'daybreak', sky: 'warm', brief: `${A} § Bots`, related: ['discussions', 'channels', 'workflows'] },
+  workflows:           { palette: 'glacier', sky: 'blue', brief: `${A} § Workflows and automations`, related: ['software-factory', 'reviews', 'bots'] },
+  reviews:             { palette: 'indigo', sky: 'blue', brief: `${C} § 6. Reviews`, related: ['issues', 'workflows', 'files'] },
+  issues:              { palette: 'sand', sky: 'ember', brief: `${C} cross-cutting + docs code/prs-and-issues.mdx`, related: ['reviews', 'monitoring', 'software-factory'] },
+  design:              { palette: 'sand', sky: 'warm', brief: 'R19 copy deck § 1 (.project/plans/2026-12-01-happier-design)', related: ['artifacts', 'browser', 'agents'] },
+  discussions:         { palette: 'daybreak', sky: 'warm', brief: `${A} § Discussions`, related: ['bots', 'channels', 'teams'] },
+  boards:              { palette: 'daybreak', sky: 'warm', brief: 'R11 Boards & widgets', related: ['artifacts', 'sessions', 'software-factory'] },
+  artifacts:           { palette: 'glacier', sky: 'calm', brief: 'R12 Artifacts', related: ['boards', 'files', 'teams'] },
+  channels:            { palette: 'lagoon', sky: 'dawn', brief: `${A} § Channels`, related: ['discussions', 'bots', 'workflows'] },
+  teams:               { palette: 'indigo', sky: 'warm', brief: `${A} § Teams and sharing`, related: ['secrets', 'machines', 'discussions'] },
+  voice:               { palette: 'lagoon', sky: 'dawn', brief: `${A} § Voice`, related: ['discussions', 'computer-use', 'bots'] },
+  'computer-use':      { palette: 'lagoon', sky: 'dawn', brief: `${D} § 1 (+ § 6 Screen capture)`, related: ['desktop', 'browser', 'terminal'] },
+  desktop:             { palette: 'daybreak', sky: 'warm', brief: 'R11 Desktop Companion', related: ['mobile', 'computer-use', 'voice'] },
+  mobile:              { palette: 'lagoon', sky: 'dawn', brief: 'R11 Mobile Companion', related: ['desktop', 'voice', 'terminal'] },
+  browser:             { palette: 'aurora', sky: 'blue', brief: `${D} § 2 (+ § 4 Browser extensions)`, related: ['computer-use', 'files', 'deployments'] },
+  terminal:            { palette: 'moss', sky: 'calm', brief: `${D} § 3`, related: ['files', 'computer-use', 'machines'] },
+  files:               { palette: 'glacier', sky: 'calm', brief: `${D} § 7`, related: ['reviews', 'terminal', 'browser'] },
+  search:              { palette: 'glacier', sky: 'calm', brief: 'R11 Search', related: ['files', 'terminal', 'agents'] },
+  machines:            { palette: 'moss', sky: 'blue', brief: `${B} § 1`, related: ['remote-workspaces', 'servers', 'computer-use'] },
+  'always-on':         { palette: 'indigo', sky: 'calm', brief: 'R19 copy deck § 5 (.project/plans/2026-12-02-always-on-vertical-slice)', related: ['channels', 'workflows', 'monitoring'] },
+  'remote-workspaces': { palette: 'glacier', sky: 'dawn', brief: `${B} § 2`, related: ['machines', 'files', 'terminal'] },
+  providers:           { palette: 'aurora', sky: 'warm', brief: `${B} § 4`, related: ['usage', 'agents', 'secrets'] },
+  usage:               { palette: 'sand', sky: 'warm', brief: `${B} § 5`, related: ['providers', 'teams', 'agents'] },
+  secrets:             { palette: 'indigo', sky: 'calm', brief: `${D} § 5`, related: ['teams', 'providers', 'usage'] },
+  plugins:             { palette: 'orchid', sky: 'dawn', brief: 'R11 Plugins & Store', related: ['extensibility', 'cli-sdk', 'agents'] },
+  extensibility:       { palette: 'orchid', sky: 'dawn', brief: 'R11 Extensibility', related: ['plugins', 'cli-sdk', 'boards'] },
+  'cli-sdk':           { palette: 'aurora', sky: 'calm', brief: 'R11 CLI & SDK', related: ['plugins', 'workflows', 'agents'] },
+  profiles:            { palette: 'sand', sky: 'warm', brief: 'R11 Public Profiles', related: ['usage', 'boards', 'teams'] },
+  deployments:         { palette: 'sand', sky: 'ember', brief: `${C} § 1 (+ § 3 App installation)`, related: ['servers', 'databases', 'monitoring'] },
+  servers:             { palette: 'moss', sky: 'blue', brief: `${C} § 2 + ${B} § 3`, related: ['machines', 'deployments', 'monitoring'] },
+  databases:           { palette: 'lagoon', sky: 'calm', brief: `${C} § 4`, related: ['deployments', 'monitoring', 'secrets'] },
+  monitoring:          { palette: 'daybreak', sky: 'ember', brief: `${C} § 5`, related: ['issues', 'telemetry', 'servers'] },
+  insights:            { palette: 'indigo', sky: 'blue', brief: 'R19 copy deck § 3 (.project/plans/2026-12-02-native-analytics)', related: ['telemetry', 'deployments', 'monitoring'] },
+  growth:              { palette: 'moss', sky: 'warm', brief: 'R19 copy deck § 4 (.project/plans/2026-12-02-growth-pack)', related: ['deployments', 'insights', 'monitoring'] },
+  telemetry:           { palette: 'lagoon', sky: 'calm', brief: 'R13 Telemetry (packages/plugins/telemetry)', related: ['monitoring', 'databases', 'deployments'] },
+  'self-hosting':      { palette: 'moss', sky: 'calm', brief: 'R11 Self-hosting', related: ['servers', 'teams', 'secrets'] },
+  // Featured doors
+  'software-factory':  { label: 'Software factory', hint: 'From an issue to production, with a say at every step', icon: 'factory', palette: 'daybreak', sky: 'dawn', brief: `${A} § Software factory`, related: ['issues', 'workflows', 'reviews', 'deployments'] },
+  why:                 { label: 'Why Happier', hint: 'Ten reasons people switch, and stay', icon: 'heart', palette: 'sand', sky: 'warm', href: '/why' },
+};
+
+/** Every page's identity: its catalog entry (label, hint, icon) plus its art and briefs. Featured doors carry their own. */
+export const FEATURES = Object.fromEntries(Object.entries(PAGES).map(([slug, page]) => [slug, { ...ITEM[slug], ...page }]));
+
+/** One mid tone per palette, for small tints only (a door's glow, a card's dot); plate art uses the real stops from face.js. */
+export const TINT = { daybreak: '#f2a35a', lagoon: '#3fb8c4', orchid: '#c46ee6', aurora: '#58c99a', indigo: '#7a7cf0', glacier: '#7ab8f0', moss: '#93b85a', sand: '#d9a46c' };
+
+/** Where a feature lives: the live route from the canonical navigation owner (the lab's feature.html is not a site route). */
+export const featureHref = (slug) => FEATURES[slug]?.href || featureHrefFor(slug);
+/** The group a feature belongs to (featured doors have none). */
+export const groupOf = (slug) => GROUPS.find((g) => g.items.includes(slug)) || null;

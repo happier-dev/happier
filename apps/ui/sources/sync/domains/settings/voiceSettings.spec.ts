@@ -4,6 +4,7 @@ import {
   VoiceProviderIdSchema,
   VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS,
   readLocalConversationVoiceSettings,
+  writeLocalConversationVoiceSettings,
   readLocalDirectVoiceSettings,
   readVoiceProviderSettingsConfig,
   voiceSettingsDefaults,
@@ -12,22 +13,42 @@ import {
 import { DEFAULT_ELEVENLABS_VOICE_ID } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
 import { settingsParse } from './settings';
 import { resolveVoiceTurnStreamReadConfig } from '@/voice/agent/resolveVoiceTurnStreamReadConfig';
-import { getDefaultModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 
 describe('voiceSettings', () => {
+  it('round-trips a Local Voice connected account or pool without changing absent defaults', () => {
+    const connectedServices = { v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'voice-pool' },
+    } };
+    const parsed = settingsParse({ voice: { providers: { local_conversation: { schemaVersion: 1,
+      config: { agent: { connectedServices } } } } } });
+    expect(readLocalConversationVoiceSettings(parsed.voice).agent).toHaveProperty('connectedServices', connectedServices);
+    expect(readLocalConversationVoiceSettings(settingsParse({}).voice).agent).not.toHaveProperty('connectedServices');
+  });
+  it('drops future Local Voice binding fields on stored read so unrelated settings remain writable', () => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const binding = { source: 'connected', selection: 'group', groupId: 'voice-pool' };
+    const parsed = settingsParse({ voice: { providers: { local_conversation: { schemaVersion: 1,
+      config: { agent: { connectedServices: { v: 2, future: true,
+        bindingsByServiceId: { [serviceId]: { ...binding, future: true } } } } } } } } });
+    const config = readLocalConversationVoiceSettings(parsed.voice);
+    expect(config.agent.connectedServices).toEqual({ v: 2, bindingsByServiceId: { [serviceId]: binding } });
+    expect(() => writeLocalConversationVoiceSettings(parsed.voice, { ...config, networkTimeoutMs: 20_000 })).not.toThrow();
+  });
   it('preserves configured Voice retention, replay, segmentation and stream preferences without local ceilings', () => {
-    const agent = { maxWarmRoots: 12, idleTtlSeconds: 28_800, bootstrapTimeoutMs: 600_000,
+    const agent = { idleTtlSeconds: 28_800, bootstrapTimeoutMs: 600_000,
       replay: { strategy: 'recent_messages' as const, recentMessagesCount: 150 } };
     const streaming = { ttsChunkChars: 4_000, turnReadPollIntervalMs: 1_000,
       turnReadMaxEvents: 512, turnStreamTimeoutMs: 7_200_000 };
     const parsed = voiceSettingsParse({ providers: { local_conversation: { schemaVersion: 1,
-      config: { agent, streaming, networkTimeoutMs: 500 } } } });
+      config: { agent: { ...agent, maxWarmRoots: 12 }, streaming, networkTimeoutMs: 500 } } } });
     const config = readLocalConversationVoiceSettings(parsed);
     expect(config.agent).toMatchObject(agent);
+    expect(config.agent).not.toHaveProperty('maxWarmRoots');
     expect(config.streaming).toMatchObject(streaming);
     expect(config.networkTimeoutMs).toBe(500);
     expect(resolveVoiceTurnStreamReadConfig(config)).toEqual({
-      pollIntervalMs: 1_000, maxEvents: 512, streamTimeoutMs: 7_200_000,
+      pollIntervalMs: 1_000, maxEvents: 512,
     });
   });
 
@@ -920,8 +941,8 @@ describe('voiceSettings', () => {
     expect(voiceSettingsDefaults.executionMachine.machineId).toBe(null);
     expect(agent?.stayInVoiceHome).toBe(false);
     expect(agent?.teleportEnabled).toBe(true);
-    expect(agent?.rootSessionPolicy).toBe('single');
-    expect(agent?.maxWarmRoots).toBeTypeOf('number');
+    expect(agent?.rootSessionPolicy).toBe('continue');
+    expect(agent).not.toHaveProperty('maxWarmRoots');
     expect(agent?.voiceHomeSubdirName).toBeTypeOf('string');
   });
 

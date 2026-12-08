@@ -78,14 +78,15 @@ export function createClaudeSessionSkillCatalog() {
       const signal = options?.signal ?? context.signal;
       try {
         signal?.throwIfAborted();
-        const env = resolveClaudeNativeBaseLaunchEnvironment({ launchEnvironment: launch.launchEnvironment, processEnv: process.env });
+        const env = resolveClaudeNativeBaseLaunchEnvironment({ launchEnvironment: launch.launchEnvironment, exec: context.services.exec });
         const values = (await context.services.settings.forScope({ kind: 'account' }).snapshot()).values;
         const command = CLAUDE_NATIVE_CATALOG_COMMAND;
         const resolved = await context.services.exec.systemTools.resolve({ toolId: command.toolId, purpose: 'Read Claude Session skill catalog', cwd: launch.cwd, signal });
         const prepared = command.prepareCommand({ accountSettings: null, environment: {}, pluginSettings: { account: values } });
         const args = resolveClaudeLaunchSettingsOverlayArgs({
           args: [...prepared.args, ...buildClaudePluginDirArgs({ skills: launch.skills })],
-          interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {},
+          interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {}, launchEnv: env,
+          cwd: launch.cwd,
           skillOverrides: Object.fromEntries((launch.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const])),
         });
         const result = await context.services.exec.run({ executable: resolved.executable,

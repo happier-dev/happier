@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<!-- srcdoc loads without an outward document request; all later network frame navigations are blocked. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' data: https:; style-src 'unsafe-inline' data: https:; img-src data: https:; font-src data: https:; media-src data: https:; connect-src https:; frame-src 'none'; object-src 'none'; form-action 'none'; worker-src 'none'; base-uri 'none'">
+<style>html,body,iframe{border:0;display:block;height:100%;margin:0;width:100%}body{overflow:hidden}</style>
+</head>
+<body>
+<script>
+(() => {
+    const host = window.parent;
+    const hostOrigin = new URLSearchParams(location.hash.slice(1)).get('hostOrigin');
+    if (host === window || !hostOrigin) return;
+    let origin;
+    try { origin = new URL(hostOrigin); } catch { return; }
+    if (origin.origin !== hostOrigin || origin.origin === location.origin) return;
+    let view;
+    let retired = false;
+    const reserved = 'ui/notifications/sandbox-';
+    const notice = (name) => host.postMessage({ jsonrpc: '2.0', method: reserved + name, params: {} }, hostOrigin);
+
+    function load({ html, _meta }) {
+        if (typeof html !== 'string' || typeof _meta?.contentSecurityPolicy !== 'string') return;
+        const csp = document.createElement('meta');
+        csp.httpEquiv = 'Content-Security-Policy';
+        csp.content = _meta.contentSecurityPolicy;
+        const frame = document.createElement('iframe');
+        frame.title = 'MCP App';
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.referrerPolicy = 'no-referrer';
+        // The markup stays serialized here. Its scripts execute only in the opaque view.
+        frame.srcdoc = '<!doctype html><meta charset="utf-8">' + csp.outerHTML + html;
+        let loaded = false;
+        frame.onload = () => {
+            if (loaded) {
+                retired = true;
+                frame.remove();
+                notice('document-retired');
+            }
+            loaded = true;
+        };
+        view = frame;
+        document.body.append(frame);
+    }
+
+    window.addEventListener('message', ({ source, origin, data }) => {
+        if (retired || !data || typeof data !== 'object' || data.jsonrpc !== '2.0') return;
+        const method = typeof data.method === 'string' ? data.method : '';
+        if (source === host && origin === hostOrigin) {
+            if (!view && method === reserved + 'resource-ready' && data.params) load(data.params);
+            else if (!method.startsWith(reserved)) view?.contentWindow?.postMessage(data, '*');
+        } else if (view && source === view.contentWindow && origin === 'null' && !method.startsWith(reserved)) {
+            host.postMessage(data, hostOrigin);
+        }
+    });
+    notice('proxy-ready');
+})();
+</script>
+</body>
+</html>

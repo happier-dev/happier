@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile, chmod, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, chmod, readFile, utimes, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { ensureDevExpoServer } from './expo_dev.mjs';
+import { ensureDevExpoServer, resolveMetroConfigFingerprint } from './expo_dev.mjs';
 import { getExpoStatePaths, writePidState } from '../expo/expo.mjs';
-import { inspectDependencyRefresh, withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
+import { inspectDependencyRefresh, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
 import { beginPendingSourceStart } from '../../runtime/shared/pending_source_start.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
@@ -92,7 +92,8 @@ async function createExpoWorkspaceFixture({ workspaceBuildFails = false } = {}) 
   // The external installer produces metadata after the real dependency owner
   // clears an unadmitted worker tree, then that owner publishes admission.
   await withDependencyRefresh({
-    installDir: tmp, componentDir: uiDir, env: createExpoBaseEnv(tmp),
+    installDir: tmp, componentDir: uiDir,
+    env: { ...createExpoBaseEnv(tmp), HAPPIER_STACK_SKIP_REFRESH_DEPS: '0' },
   }, async () => {
     await mkdir(join(tmp, 'node_modules'), { recursive: true });
     await writeFile(join(tmp, 'node_modules', '.modules.yaml'),
@@ -112,7 +113,7 @@ function createExpoBaseEnv(tmp) {
   };
 }
 
-async function startFixtureExpo({ tmp, uiDir, spawnOptions = undefined, ...overrides }) {
+async function startFixtureExpo({ tmp, uiDir, spawnOptions = undefined, waitForExit = true, ...overrides }) {
   const result = await ensureDevExpoServer({
     startUi: true,
     startMobile: false,
@@ -131,7 +132,7 @@ async function startFixtureExpo({ tmp, uiDir, spawnOptions = undefined, ...overr
     ...overrides,
   });
   // The fixture Expo exits on its own; settle it before removing its executable.
-  await result.proc?.completion;
+  if (waitForExit) await result.proc?.completion;
   return result;
 }
 
@@ -146,7 +147,7 @@ test('ensureDevExpoServer rejects a fresh workspace build failure before startin
   }
 });
 
-for (const ownStart of [false, true]) test(`Expo dependency refresh waits only for a foreign pending start (ownStart=${ownStart})`, { timeout: 20_000 }, async t => {
+for (const ownStart of [false, true]) test(`Expo dependency refresh proceeds during a pending start (ownStart=${ownStart})`, { timeout: 20_000 }, async t => {
   const fixture = await createExpoWorkspaceFixture();
   let pending;
   let startup;
@@ -185,33 +186,10 @@ for (const ownStart of [false, true]) test(`Expo dependency refresh waits only f
     await writeFile(join(fixture.tmp, 'pnpm-lock.yaml'), '# changed dependency inputs\n');
     const admissionPath = join(fixture.tmp, 'node_modules', '.happier-stack-dependencies-ready');
     const before = await readFile(admissionPath, 'utf8');
-    let notice;
-    const waiting = new Promise(resolve => { notice = resolve; });
-    const stderr = t.mock.method(process.stderr, 'write', chunk => {
-      if (String(chunk).includes('Stack qa-starting readiness before dependency refresh')) notice();
-      return true;
-    });
     startup = startFixtureExpo({ ...fixture, baseEnv: env });
-    void startup.catch(() => {});
-    if (ownStart) {
-      await assert.rejects(startup, { code: 'HAPPIER_DEPENDENCY_STACK_START_IN_PROGRESS' });
-      assert.equal(await readFile(admissionPath, 'utf8'), before);
-      await assert.rejects(readFile(installMarker), { code: 'ENOENT' });
-      await assert.rejects(readFile(fixture.expoStartedMarker), { code: 'ENOENT' });
-      return;
-    }
-    await Promise.race([waiting, startup.then(() => assert.fail('Expo started before foreign readiness'))]);
-    stderr.mock.restore();
-    assert.equal(await readFile(admissionPath, 'utf8'), before, 'waiting must preserve admitted bytes');
-    await assert.rejects(readFile(installMarker), { code: 'ENOENT' });
-    await assert.rejects(readFile(fixture.expoStartedMarker), { code: 'ENOENT' });
-    // A non-waiting reader proves both custody and writer priority were
-    // released. That start can still read its tree to reach readiness.
-    await withDependencyConsumption({ installDir: fixture.tmp, env, wait: false, signal: t.signal }, async () => {
-      await pending.publish(async () => {});
-    });
     const result = await startup;
     assert.equal(result.ok, true);
+    assert.notEqual(await readFile(admissionPath, 'utf8'), before);
     assert.equal(await readFile(installMarker, 'utf8'), 'installed\n');
     assert.equal(await readFile(fixture.expoStartedMarker, 'utf8'), 'started\n');
     assert.equal((await inspectDependencyRefresh({ installDir: fixture.tmp, componentDir: fixture.uiDir, env })).required, false);
@@ -419,9 +397,6 @@ test('Expo recovers from retained output while canonical source preparation is p
     await writeFile(releasePath, 'go\n').catch(() => {});
     await result?.close?.();
     await Promise.all(preparations);
-    // children is populated before PID publication finishes. Join that real
-    // admission boundary before removing files its callback still writes.
-    await withDependencyRefreshLock({ installDir: fixture.tmp, env: createExpoBaseEnv(fixture.tmp) }, async () => {});
     for (const child of children) child.kill('SIGTERM');
     await Promise.all(children.map(child => child.completion));
     await rm(fixture.tmp, { recursive: true, force: true });
@@ -548,7 +523,7 @@ test('ensureDevExpoServer adopts an existing Expo process while canonical refres
       devClientEnabled: false,
       host: 'lan',
       apiServerUrl: 'http://127.0.0.1:1',
-      metroConfigFingerprint: 'missing',
+      metroConfigFingerprint: await resolveMetroConfigFingerprint({ projectDir: fixture.uiDir, env: createExpoBaseEnv(fixture.tmp) }),
     });
 
     startPromise = ensureDevExpoServer({
@@ -588,6 +563,92 @@ test('ensureDevExpoServer adopts an existing Expo process while canonical refres
     try {
       if (existingExpo?.pid) process.kill(-existingExpo.pid, 'SIGKILL');
     } catch {}
+    await rm(fixture.tmp, { recursive: true, force: true });
+  }
+});
+
+// Real retirement owner and filesystem; only the process census is an OS fixture.
+test('Expo spawns with zero deletions from an accumulated plugin artifact backlog', async t => {
+  const fixture = await createExpoWorkspaceFixture();
+  const fs = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const originalReaddir = fs.default.readdirSync;
+  t.mock.method(fs.default, 'readdirSync', (path, ...args) => path === '/proc' ? [] : originalReaddir(path, ...args));
+  syncBuiltinESMExports();
+  let result;
+  try {
+    const pluginRoot = join(getExpoStatePaths({ baseDir: fixture.tmp, kind: 'expo-dev', projectDir: fixture.uiDir }).stateDir, 'plugin-ui');
+    const inventoryPath = join(pluginRoot, 'inventory.js');
+    const stages = [];
+    const historical = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    for (let index = 0; index < 32; index++) {
+      const stage = join(pluginRoot, 'artifacts/fixture', `.happier-plugin-ui-stage-${index}`);
+      await mkdir(stage, { recursive: true });
+      await utimes(stage, historical, historical);
+      stages.push(stage);
+    }
+    await writeFile(inventoryPath, 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = {};');
+    const owner = new URL('../../../../ui/scripts/generateBundledPluginUiArtifacts.mjs', import.meta.url).href;
+    await mkdir(join(fixture.uiDir, 'scripts'), { recursive: true });
+    await writeFile(join(fixture.uiDir, 'scripts/ensureWorkspacePackagesBuilt.mjs'),
+      `export { reapBundledPluginUiArtifactStore } from ${JSON.stringify(owner)};\nexport async function ensureUiWorkspacePackagesBuilt() { return { outputPath: ${JSON.stringify(inventoryPath)} }; }\n`);
+    result = await startFixtureExpo(fixture);
+    assert.equal(result.ok, true);
+    assert.equal((await Promise.all(stages.map(path => stat(path).then(() => 1, () => 0)))).reduce((a, b) => a + b, 0),
+      stages.length, 'N retired generations cause zero deletions before Expo spawn settles');
+  } finally {
+    await result?.close?.();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    await rm(fixture.tmp, { recursive: true, force: true });
+  }
+});
+
+test('Expo is serving before plugin retirement runs and cleanup settles after readiness', async t => {
+  const fixture = await createExpoWorkspaceFixture();
+  const fs = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const originalReaddir = fs.default.readdirSync;
+  t.mock.method(fs.default, 'readdirSync', (path, ...args) => path === '/proc' ? [] : originalReaddir(path, ...args));
+  syncBuiltinESMExports();
+  let result;
+  const releasePath = join(fixture.tmp, 'release-serving');
+  try {
+    const pluginRoot = join(getExpoStatePaths({ baseDir: fixture.tmp, kind: 'expo-dev', projectDir: fixture.uiDir }).stateDir, 'plugin-ui');
+    const inventoryPath = join(pluginRoot, 'inventory.js');
+    const stage = join(pluginRoot, 'artifacts/fixture/.happier-plugin-ui-stage-ready');
+    await mkdir(stage, { recursive: true });
+    const historical = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(stage, historical, historical);
+    await writeFile(inventoryPath, 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = {};');
+    const owner = new URL('../../../../ui/scripts/generateBundledPluginUiArtifacts.mjs', import.meta.url).href;
+    await mkdir(join(fixture.uiDir, 'scripts'), { recursive: true });
+    await writeFile(join(fixture.uiDir, 'scripts/ensureWorkspacePackagesBuilt.mjs'),
+      `export { reapBundledPluginUiArtifactStore } from ${JSON.stringify(owner)};\nexport async function ensureUiWorkspacePackagesBuilt() { return { outputPath: ${JSON.stringify(inventoryPath)} }; }\n`);
+    await writeFile(join(fixture.uiDir, 'node_modules/.bin/expo'), [
+      '#!/usr/bin/env node',
+      "const fs = require('node:fs');",
+      `const releasePath = ${JSON.stringify(releasePath)};`,
+      "const interval = setInterval(() => {",
+      "  if (!fs.existsSync(releasePath)) return;",
+      "  clearInterval(interval);",
+      "  const server = require('node:http').createServer((req, res) => res.end('packager-status:running'));",
+      "  server.listen(Number(process.argv[process.argv.indexOf('--port') + 1]), '127.0.0.1');",
+      "  setTimeout(() => server.close(), 2000);",
+      "}, 10);",
+    ].join('\n'));
+    result = await startFixtureExpo({ ...fixture, waitForExit: false });
+    await stat(stage);
+    await writeFile(releasePath, 'serve');
+    await result.proc.completion;
+    await assert.rejects(stat(stage), { code: 'ENOENT' },
+      'once Metro serves, canonical maintenance reclaims the unpublished stage');
+  } finally {
+    await writeFile(releasePath, 'serve');
+    await result?.proc?.completion;
+    await result?.close?.();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
     await rm(fixture.tmp, { recursive: true, force: true });
   }
 });

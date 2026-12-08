@@ -1,4 +1,5 @@
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import {
     credentialApprovalFailureMessage,
@@ -6,6 +7,9 @@ import {
     limitMetricLabel,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { t } from '@/text';
+import { teamCredentialOwnerHandoffLabel, teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
+
+import { presentSessionTeamCredentialBindingRejection } from './sessionRuntimeIssuePresentation';
 
 export type SessionTeamCredentialDenialPresentation = Readonly<{
     kind: 'team-credential-denied';
@@ -29,9 +33,8 @@ export type SessionTeamCredentialDenialPresentation = Readonly<{
  * No copy is invented here. The admission code reads in the same words the
  * credential surfaces already use (`credentialApprovalFailureMessage`), and an
  * exhausted ceiling names its measure and reset through the same two helpers the
- * model picker renders — so one refusal never acquires two vocabularies. A
- * refusal relayed by a custodian too old to name its resource still reaches the
- * member as a Team-credential refusal; only the attribution detail is missing.
+ * model picker renders. A refusal without resource attribution can carry its
+ * closed reason in the Session issue's failure cause.
  */
 export function presentSessionTeamCredentialDenial(input: Readonly<{
     issue: SessionRuntimeIssueV1 | null | undefined;
@@ -43,18 +46,26 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
     const denial = issue.teamCredential ?? null;
     const resourceId = denial?.resourceId ?? null;
     const usageLimit = denial?.usageLimit ?? null;
+    const reason = denial?.reasonCode
+        ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(issue.failureCause?.code).data;
+    const reconnect = teamCredentialReconnectPresentation(reason);
     const details = [
         resourceId === null ? null : input.resolveResourceDisplayName(resourceId),
-        denial === null ? null : credentialApprovalFailureMessage(denial.reasonCode),
+        // A reconnect refusal is its title; the body adds only who can reconnect it.
+        reason === 'access_removed' ? presentSessionTeamCredentialBindingRejection(reason)
+            : reason === undefined ? null : reconnect ? teamCredentialOwnerHandoffLabel() : credentialApprovalFailureMessage(reason) ?? reason,
         usageLimit === null ? null : limitMetricLabel(usageLimit.metric),
+        usageLimit === null ? null : t('teams.credentials.limits.remaining', { remaining: usageLimit.remaining }),
         usageLimit === null ? null : formatLimitResetUtc(usageLimit.resetsAtUtc),
     ].filter((part): part is string => Boolean(part));
     return {
         kind: 'team-credential-denied',
         action: 'choose-model',
         resourceId,
-        title: t('teams.credentials.sessionDeniedTitle'),
+        title: reconnect?.title ?? t('teams.credentials.sessionDeniedTitle'),
         ...(details.length > 0 ? { body: details.join(' · ') } : {}),
-        actionLabel: t('teams.credentials.recovery.chooseAnother'),
+        actionLabel: reason === 'model_not_allowed'
+            ? t('session.providerBinding.chooseModelAction')
+            : t('teams.credentials.recovery.chooseAnother'),
     };
 }

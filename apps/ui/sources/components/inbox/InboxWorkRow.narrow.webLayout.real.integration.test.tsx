@@ -1,0 +1,105 @@
+// @vitest-environment jsdom
+
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { View } from 'react-native';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
+import '@/components/sessions/transcript/structured/structuredMessageRegistry';
+import { createHappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
+import { CollectionNavigationRow } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { InboxRowSelectionScope } from './InboxSelection';
+import { InboxWorkRow } from './InboxWorkRow';
+
+vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+
+installWebLayoutBridge();
+
+let root: Root | null = null;
+let host: HTMLElement | null = null;
+
+afterEach(async () => {
+    await act(async () => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+});
+
+const NAME = 'NLDW4-5-40-40 is short on memory';
+
+/**
+ * A narrow Inbox row in a phone sheet at a large text size (FIN-QA-LARGETEXT F9): beside its mark and ⋯ the
+ * title had 42 px, so a Machine name broke inside the word and stopped at two lines.
+ */
+it.each([[161, true], [420, false]] as const)('gives a %spx row\'s title its readable width (stacked: %s)', async (width, stacked) => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(
+        <View testID="sheet" style={{ width }}>
+            <InboxWorkRow testID="row" title={NAME} facts={['Memory']} narrow onPress={() => {}}
+                mark={<View testID="mark" style={{ width: 18, height: 18 }} />}
+                trailingAccessory={<View testID="more" style={{ width: 28, height: 28 }} />} />
+        </View>,
+    ));
+    const layout = await measureWebLayout(host, { viewport: { width: 480, height: 400 }, settle: replay => act(replay) });
+    const sheet = layout.rect('sheet');
+    const title = layout.rect('row.summary:title');
+    const more = layout.rect('more');
+    expect(title.clipped ?? false).toBe(false);
+    expect(more.right).toBeLessThanOrEqual(sheet.right + 0.5);
+    if (stacked) {
+        // The name runs under the mark at the row's width, and the ⋯ closes the mark's line above it.
+        expect(title.top).toBeGreaterThanOrEqual(layout.rect('mark').bottom - 0.5);
+        expect(title.width).toBeGreaterThan(width / 2);
+        expect(more.bottom).toBeLessThanOrEqual(title.top + 0.5);
+    } else {
+        // A row with room keeps the mark, the name and the ⋯ on one line.
+        expect(title.left).toBeGreaterThanOrEqual(layout.rect('mark').right);
+        expect(title.right).toBeLessThanOrEqual(more.left);
+    }
+});
+
+it('keeps the focused Inbox row reachable when x changes its role before extending the selection', async () => {
+    const store = createHappierListMultiSelectionStore({ scopeKey: 'inbox', visibleOrderedKeys: ['a', 'b'] });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(<CollectionRowSelectionScope store={store}>
+        {['a', 'b'].map(key => <InboxRowSelectionScope key={key} item={{ key } as Parameters<typeof InboxRowSelectionScope>[0]['item']} store={store}>
+            <InboxWorkRow testID={`row-${key}`} title={key} onPress={() => {}} />
+        </InboxRowSelectionScope>)}
+    </CollectionRowSelectionScope>));
+    await act(async () => host!.querySelector<HTMLElement>('[data-testid="row-a"]')!.focus());
+    const key = async (value: string, shiftKey = false) => act(async () => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: value, shiftKey, bubbles: true, cancelable: true }));
+    });
+    await key('x');
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="row-a"]'));
+    expect(store.getSnapshot().selectedKeys).toEqual(new Set(['a']));
+    await key('ArrowDown', true);
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="row-b"]'));
+    expect(store.getSnapshot().selectedKeys).toEqual(new Set(['a', 'b']));
+});
+
+it('keeps a Collection column row focused when selection changes its native role', async () => {
+    const store = createHappierListMultiSelectionStore({ scopeKey: 'column', visibleOrderedKeys: ['a', 'b'] });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(<CollectionRowSelectionScope store={store}>
+        {['a', 'b'].map(key => <CollectionNavigationRow key={key} testID={`column-${key}`} title={key}
+            multiSelection={{ store, key }} onPress={() => {}} />)}
+    </CollectionRowSelectionScope>));
+    await act(async () => host!.querySelector<HTMLElement>('[data-testid="column-a"]')!.focus());
+    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })));
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="column-a"]'));
+    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true, cancelable: true })));
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="column-b"]'));
+    expect(store.getSnapshot().selectedKeys).toEqual(new Set(['a', 'b']));
+});

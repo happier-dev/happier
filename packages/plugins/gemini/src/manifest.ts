@@ -1,16 +1,20 @@
+import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
-import { GEMINI_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/catalogs.js';
+import { GEMINI_ACP_COMMAND, GEMINI_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/catalogs.js';
 import { geminiConnectedServiceStateSharingDescriptor } from './agent/connectedServices/descriptor.js';
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from './agent/connectedServices/runtimeAuthAdapter.js';
 import { resolveGeminiDaemonSpawnPrerequisites } from './agent/lifecycle/spawnHooks.js';
 import { createGeminiAgentRuntime } from './agent/runtime/factory.js';
-import { geminiConnectedAccountRuntime } from './connectedAccounts/runtime.js';
-import { GEMINI_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
+import { GEMINI_SERVICE_ACCOUNT_SECRET_CREDENTIAL_KEYS, geminiConnectedAccountRuntime } from './connectedAccounts/runtime.js';
+import { GEMINI_CONNECTED_ACCOUNT_SERVICE } from './connectedAccounts/service.js';
+import { geminiPortableAuthentication } from './connectedAccounts/portableAuthentication.js';
+import { GEMINI_PROVIDER_BINDING_ADAPTER_V1, GEMINI_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
+
 import { geminiExternalSessionsContribution } from './agent/surfaces/sessions/external/contribution.js';
 
 const resolveGeminiDaemonSpawnPrerequisitesHook: HookHandler =
@@ -18,11 +22,10 @@ const resolveGeminiDaemonSpawnPrerequisitesHook: HookHandler =
     resolveGeminiDaemonSpawnPrerequisites(event, context);
 
 export const GEMINI_PLUGIN = definePlugin({
-  id: 'happier.agent.gemini',
+  id: GEMINI_CONNECTED_ACCOUNT_SERVICE.pluginId,
   version: '0.0.0',
   displayName: 'Gemini',
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'gemini-native-history', capability: 'filesystem', reason: 'Read native Gemini conversation history.',
@@ -33,32 +36,29 @@ export const GEMINI_PLUGIN = definePlugin({
       reason: 'Run the declared Gemini CLI executable.',
       scope: {
         executables: [{ kind: 'systemTool', id: 'gemini-cli' }],
-        envKeys: [
-          'GEMINI_API_KEY',
-          'GOOGLE_API_KEY',
-          'GOOGLE_GENAI_USE_VERTEXAI',
-          'GOOGLE_CLOUD_PROJECT',
-          'GOOGLE_CLOUD_LOCATION',
-          'GOOGLE_APPLICATION_CREDENTIALS',
-          'HAPPIER_GEMINI_ACP_AUTH_METHOD',
-          'HAPPIER_GEMINI_ACP_AUTH_META',
-          'GEMINI_CLI_HOME',
-          'HOME',
-          'XDG_CONFIG_HOME',
-        ],
+        envKeys: [...GEMINI_PROVIDER_OWNED_ENV_KEYS, 'GEMINI_CLI_HOME', 'HOME', 'XDG_CONFIG_HOME'],
       },
     }],
     optional: [],
   },
   connectedAccountDescriptors: {
-    'gemini-account': {
+    [GEMINI_CONNECTED_ACCOUNT_SERVICE.localId]: {
       declaration: {
         title: 'Gemini',
+        ui: { iconResourceId: 'agent-mark', setup: { order: 2, firstRun: true, catalogDescription: { key: 'connectedServicesSettings.catalogGemini', fallback: 'API key or a Google Cloud service account.' } } },
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'api-key',
           modes: [{
             id: 'api-key',
             kind: 'manual',
+            apiKey: true,
+            setup: {
+              url: 'https://aistudio.google.com/apikey',
+              checklist: ['Create a Gemini API key in [Google AI Studio] for the project you want to use.', 'Copy the key and paste it here.'],
+              createKeyTitle: 'Open Google AI Studio API keys',
+            },
+            accountDirectSave: { fieldKeys: { token: 'apiKey' } },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             outcomeReconciliation: 'none',
             fields: [{
@@ -70,12 +70,19 @@ export const GEMINI_PLUGIN = definePlugin({
           }, {
             id: 'service-account',
             kind: 'manual',
+            setup: {
+              url: 'https://console.cloud.google.com/iam-admin/serviceaccounts',
+              checklist: ['Select your Google Cloud project and a [service account] with the Vertex AI access you need.', 'Open its Keys tab, choose Add key > Create new key, and select JSON.', 'Paste the full downloaded JSON file here.'],
+              createKeyTitle: 'Open Google Cloud service accounts',
+            },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             title: 'Google service account',
             outcomeReconciliation: 'none',
+            secretCredentialKeys: [...GEMINI_SERVICE_ACCOUNT_SECRET_CREDENTIAL_KEYS],
             fields: [{
               id: 'credentialsJson',
               title: 'Service-account JSON',
+              presentation: { control: 'textarea', placeholder: 'Paste the JSON, or drop the file here' },
               schema: { type: 'string', minLength: 1 },
               secret: true,
             }],
@@ -83,6 +90,7 @@ export const GEMINI_PLUGIN = definePlugin({
         },
       },
       runtime: geminiConnectedAccountRuntime,
+      accountRuntime: geminiPortableAuthentication,
     },
   },
   agents: {
@@ -90,6 +98,14 @@ export const GEMINI_PLUGIN = definePlugin({
       declaration: {
         title: 'Gemini',
         runtime: { kind: 'custom' },
+        providerRequirements: {
+          acceptsProtocols: ['gemini'],
+          required: { streaming: true, toolRoundTrips: true },
+          credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{ protocol: 'gemini',
+            destination: { kind: 'httpHeader', names: ['x-goog-api-key'], formats: ['raw'] } }] },
+          authIsolation: { suppressConnectedServiceIds: ['gemini'], ownedEnvKeys: [...GEMINI_PROVIDER_OWNED_ENV_KEYS] },
+          materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
+        },
         cli: {
           displayName: 'Google Gemini CLI',
           executable: {
@@ -120,14 +136,16 @@ export const GEMINI_PLUGIN = definePlugin({
             loginLaunches: [],
           },
         },
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
         catalog: {
+          agentCliSystemTool: { toolId: 'gemini-cli' },
           acpRegistryIds: [...AGENT_DEFINITION.acpRegistryIds],
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
         },
         connectedAccounts: [{
           purpose: 'model_upstream',
-          service: 'gemini-account',
+          service: GEMINI_CONNECTED_ACCOUNT_SERVICE.localId,
           required: false,
           materializationKinds: ['files', 'environment'],
           credentialKinds: ['token'],
@@ -158,12 +176,14 @@ export const GEMINI_PLUGIN = definePlugin({
             open: ['create', 'resume'],
             delivery: ['newTurn', 'followUp'],
             cancel: true,
+            configuration: true,
             executionRunContext: { versions: [1] },
           },
         }),
       },
       externalSessions: geminiExternalSessionsContribution,
       factory: createGeminiAgentRuntime,
+      providerBinding: GEMINI_PROVIDER_BINDING_ADAPTER_V1,
       preflightSessionControls: GEMINI_PREFLIGHT_SESSION_CONTROLS,
       connectedAccountLaunch: {
         switchContinuity: {
@@ -186,6 +206,10 @@ export const GEMINI_PLUGIN = definePlugin({
         continuity: {
           generationApplicationScope: 'per_session_runtime',
           runtimeAuthAdapter: createGeminiConnectedServiceRuntimeAuthAdapter(),
+          verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(GEMINI_ACP_COMMAND, {
+            inspectionUnavailable: 'gemini_resume_inspection_unavailable',
+            unreachable: 'gemini_resume_unreachable',
+          }),
         },
       },
       cliSessionCommand: {
@@ -207,17 +231,41 @@ export const GEMINI_PLUGIN = definePlugin({
     'resolve-prerequisites': {
       declaration: {
         on: 'agent.resolvePrerequisites',
-        hookApiVersion: 1,
-        category: 'decision',
-        scope: 'agent',
         filters: { agentId: 'gemini' },
-        executionKind: 'decide',
       },
       handler: resolveGeminiDaemonSpawnPrerequisitesHook,
     },
   },
   ui: {
-    translations: GEMINI_UI_TRANSLATION_BUNDLES,
+    translations: [
+      { locale: "en", resourceId: "i18n-en" },
+      { locale: "de", resourceId: "i18n-de" },
+      { locale: "ru", resourceId: "i18n-ru" },
+      { locale: "pl", resourceId: "i18n-pl" },
+      { locale: "es", resourceId: "i18n-es" },
+      { locale: "fr", resourceId: "i18n-fr" },
+      { locale: "it", resourceId: "i18n-it" },
+      { locale: "pt", resourceId: "i18n-pt" },
+      { locale: "ca", resourceId: "i18n-ca" },
+      { locale: "zh-Hans", resourceId: "i18n-zh-hans" },
+      { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
+      { locale: "ja", resourceId: "i18n-ja" },
+    ],
+  },
+  resources: {
+    'agent-mark': { kind: 'asset', path: 'assets/agent-mark.svg', contentType: 'image/svg+xml' },
+    "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
+    "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
+    "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
+    "i18n-pl": { kind: 'asset', path: "assets/i18n/pl.json", contentType: 'application/json' },
+    "i18n-es": { kind: 'asset', path: "assets/i18n/es.json", contentType: 'application/json' },
+    "i18n-fr": { kind: 'asset', path: "assets/i18n/fr.json", contentType: 'application/json' },
+    "i18n-it": { kind: 'asset', path: "assets/i18n/it.json", contentType: 'application/json' },
+    "i18n-pt": { kind: 'asset', path: "assets/i18n/pt.json", contentType: 'application/json' },
+    "i18n-ca": { kind: 'asset', path: "assets/i18n/ca.json", contentType: 'application/json' },
+    "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
+    "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
+    "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
 });
 

@@ -1,10 +1,14 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
+import type { InboxPluginSessionRow } from '@/components/inbox/inboxItemProjection';
+import { InboxPluginSessionLines } from '@/components/inbox/InboxPluginSessionLines';
+import type { InboxPluginSessionControlInvoker } from '@/hooks/inbox/useInboxPluginSessionControls';
 
 import type { InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
 import type { InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { InboxSessionAttentionGroupCard } from '@/components/inbox/sessionAttention/InboxSessionAttentionGroupCard';
+import { InboxManagedWakeSessionRow, hasInboxSessionRecovery } from '@/components/inbox/sessionAttention/InboxManagedWakeSessionRow';
 import {
     SessionListIdentity,
     type SessionListIdentityDisplay,
@@ -12,11 +16,8 @@ import {
 import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { formatSessionAttentionReminderDateTime } from '@/components/sessions/shell/row/actionMenu/sessionAttentionReminderAction';
 import { describeWorkflowRunState, isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
-import {
-    formatWorkflowRunDisplayName,
-    resolveWorkflowRunDisplayName,
-} from '@/components/workflows/presentation/workflowRunDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
@@ -28,25 +29,27 @@ import { resolveWorkflowProblemPresentation } from '@/components/workflows/prese
 import { Modal } from '@/modal';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import type { SessionPresentationRecord, SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { getSessionStatus } from '@/utils/sessions/sessionUtils';
 import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { readInboxSessionTitle } from '@/components/inbox/sessionAttention/inboxSessionPrivacy';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { ApprovalInboxCard } from '@/components/inbox/cards/ApprovalInboxCard';
-import { formatAutomationRunCauseLabel, formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
-import { useAutomation } from '@/sync/domains/state/storage';
+import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
 import { readInboxApprovalServerId, resolveInboxItemPageRoute } from '../inboxItemFocus';
+import type { InboxItem } from '../inboxItems';
 
 import type { InboxItemFocus } from '../inboxItemFocus';
 import { InboxSessionRowMenu } from './InboxSessionRowMenu';
 import { buildInboxSessionContextLine } from './inboxSessionContextLine';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
-import { presentInboxWorkflowRun } from '../inboxWorkflowRunPresentation';
+import { buildInboxWorkflowReasonFacts, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
+import { useOpenResource } from '@/utils/url/openResource';
+import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
+import { type SessionListPresentationSource, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 
 export function requiresInboxPromptCard(entry: InboxSessionAttentionEntry): boolean {
     return entry.candidate.personalAttention.reasons.some(
@@ -55,7 +58,8 @@ export function requiresInboxPromptCard(entry: InboxSessionAttentionEntry): bool
 }
 
 /** A Session's state word and tone, from the shared work-status owner (INT §5.3); never an Inbox rule. */
-export function presentInboxSessionStatus(session: SessionPresentationRecord, nowMs: number, source?: SessionListPresentationSource): WorkStatusPresentation {
+export function presentInboxSessionStatus(session: SessionPresentationRecord, nowMs: number,
+    source?: SessionListPresentationSource): WorkStatusPresentation {
     return resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, nowMs, source) });
 }
 
@@ -81,12 +85,20 @@ function InboxWorkflowRunRow(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const { item, serverId } = props;
+    const held = item.row.summary?.heldStep;
+    const permissionSessionId = held?.kind === 'child_session_permission' ? held.sessionId : null;
     const pending = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => { pending.current?.abort(); pending.current = null; }, [item.runId, serverId]);
     const open = async () => {
         if (pending.current !== null) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime || !selectActiveServerAccountScopeForServer(lifetime.scope, serverId)) return;
+        if (permissionSessionId !== null) {
+            const focus: InboxItemFocus = { kind: 'session', id: permissionSessionId, serverId: lifetime.scope.serverId };
+            if (props.onSelectItem) props.onSelectItem(focus);
+            else props.navigate(resolveInboxItemPageRoute(focus));
+            return;
+        }
         const controller = new AbortController();
         pending.current = controller;
         const retirement = lifetime.onRetire(() => controller.abort());
@@ -111,7 +123,7 @@ function InboxWorkflowRunRow(props: Readonly<{
         }
     };
     const summary = item.row.summary;
-    const { status } = presentInboxWorkflowRun(summary);
+    const status = summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }) : null;
     // Only a Run that still waits is reviewed; a stopped or finished one is opened, and says which by its
     // own state mark (the same ended glyph the Run page draws), never the hold's hand (DESIGN-14 D8).
     const settled = summary !== undefined && summary !== null && isTerminalWorkflowRunState(summary.state);
@@ -121,50 +133,59 @@ function InboxWorkflowRunRow(props: Readonly<{
     // `inbox-I2`) keeps the kind on its line beneath, with its age.
     // A held Run names what waits and where (lab `inbox-I1`, DESIGN-15 R5): "Write changelog is
     // waiting for you · Changelog", the same sentence the Run page's Needs-you rows use.
-    const heldStep = !settled && item.heldStepLabel ? item.heldStepLabel : null;
-    // Several holds read as the first and how many more (DESIGN-17 R4), from the server's held count.
-    const moreHeld = Math.max(0, (summary?.heldCount ?? 1) - 1);
-    const facts = heldStep !== null
-        ? [moreHeld > 0
-            ? t('workflows.run.attentionWaitRowMore', { step: heldStep, count: moreHeld })
-            : t('workflows.run.attentionWaitRow', { step: heldStep }), ...(item.heldStepLaneLabel ? [item.heldStepLaneLabel] : [])]
+    const holdFacts = buildInboxWorkflowReasonFacts(item);
+    const facts = holdFacts.length > 0
+        ? holdFacts
         // Under the "Workflow runs" header the kind is already said; a narrow row says its state instead.
         : props.statusColumn ? [] : props.kindInHeader === true ? status ? [status.word] : [] : [t('inbox.work.rows.workflowRun')];
     return <InboxWorkRow testID={`inbox.run.${item.runId}`} selected={props.focused === true} showDivider={props.showDivider}
-        title={formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(item.row.metadata))}
+        title={readInboxWorkflowRunTitle(item.row)}
         facts={facts}
         // A held line already says it waits for you, so the state column does not say it again (DESIGN-16 D8).
-        time={<InboxRelativeTime timestamp={item.row.updatedAt} />} status={heldStep !== null ? null : status} narrow={!props.statusColumn}
-        // A failed run says so by its mark, like a failed session; a hold keeps the hand.
+        time={<InboxRelativeTime timestamp={item.row.updatedAt} />} status={holdFacts.length > 0 ? null : status} narrow={!props.statusColumn}
+        // A failed run says so by the calm rose dot, like a failed session (owner ruling 2026-11-01); a hold keeps the hand.
         mark={status?.tone === 'danger'
-            ? <Icon name="warning" size={18} color={theme.colors.status.error} />
+            ? <WorkStatusRowMark status={status} testIDSuffix={`inbox.run.${item.runId}`} />
             : settledMarker?.kind === 'icon'
                 ? <Icon name={settledMarker.icon} size={18} color={theme.colors.text.secondary} />
                 : <Icon name="hand" size={18} color={theme.colors.text.secondary} />}
         trailingAccessory={props.showReview ? <RoundButton testID={`inbox.run.${item.runId}.review`}
-            size="small" display="secondary" title={settled ? t('inbox.work.groups.openRun') : t('inbox.work.rows.review')} action={open} /> : undefined}
+            size="small" display="secondary" title={settled ? t('inbox.work.groups.openRun') : permissionSessionId !== null ? t('runs.openSession') : t('inbox.work.rows.review')} action={open} /> : undefined}
         onPress={() => { void open(); }} />;
+}
+
+function InboxRunUpdateRow(props: Pick<React.ComponentProps<typeof InboxWorkRow>,
+    'testID' | 'selected' | 'showDivider' | 'title' | 'facts' | 'onPress'> & Readonly<{ timestamp: number }>) {
+    const { timestamp, ...row } = props;
+    return <InboxWorkRow {...row} time={<InboxRelativeTime timestamp={timestamp} />}
+        mark={<Icon name="timer" size={16} />} />;
 }
 
 function InboxAutomationRunRow(props: Readonly<{
     item: Extract<InboxWorkItem, { kind: 'automation_run' }>;
     navigate: RowProps['navigate'];
+    presentation?: InboxItem;
+    markItemOpened?: InboxModel['markItemOpened'];
     focused?: boolean;
     showDivider?: boolean;
     serverId?: string | null;
     onSelectItem?: (focus: InboxItemFocus) => void;
 }>) {
     const run = props.item.row.automation!;
-    const automation = useAutomation(run.automationId, { serverId: props.serverId });
-    const state = formatAutomationRunStateLabel(run.state);
-    const cause = formatAutomationRunCauseLabel(run.cause);
-    return <InboxWorkRow testID={`inbox.automation_run.${run.id}`} selected={props.focused === true} showDivider={props.showDivider}
-        title={automation?.name ?? state} facts={automation?.name ? [state, cause] : [cause]}
-        time={<InboxRelativeTime timestamp={run.finishedAt ?? run.startedAt ?? run.createdAt} />}
-        mark={<Icon name="timer" size={16} />}
-        onPress={() => props.onSelectItem && props.serverId
-            ? props.onSelectItem({ kind: 'automation_run', id: run.id, automationId: run.automationId, serverId: props.serverId })
-            : props.navigate(createWorkflowRunRoute({ kind: 'occurrence', automationId: run.automationId, runId: run.id }, props.serverId))} />;
+    const state = formatAutomationRunStateLabel(run);
+    const presentation = props.presentation;
+    const title = presentation?.source.displayName;
+    const open = () => {
+        if (props.onSelectItem && props.serverId) {
+            props.onSelectItem({ kind: 'automation_run', id: run.id, automationId: run.automationId, serverId: props.serverId });
+            return;
+        }
+        if (presentation?.source.onceDeliveries?.length) void props.markItemOpened?.(presentation);
+        props.navigate(createWorkflowRunRoute({ kind: 'occurrence', automationId: run.automationId, runId: run.id }, props.serverId));
+    };
+    return <InboxRunUpdateRow testID={`inbox.automation_run.${run.id}`} selected={props.focused === true} showDivider={props.showDivider}
+        title={title ?? state} facts={[title ? state : null, presentation?.context]}
+        timestamp={run.finishedAt ?? run.startedAt ?? run.createdAt} onPress={open} />;
 }
 
 type RowProps = Readonly<{
@@ -172,6 +193,8 @@ type RowProps = Readonly<{
     spansHomes: boolean;
     workflowServerId: string | null;
     automationServerId?: string | null;
+    automationItem?: InboxItem;
+    markItemOpened?: InboxModel['markItemOpened'];
     settle: InboxModel['settle'];
     setReminder: InboxModel['setReminder'];
     identityDisplay: SessionListIdentityDisplay;
@@ -186,7 +209,19 @@ type RowProps = Readonly<{
     showDivider?: boolean;
     /** The group header already names this row's kind ("Workflow runs"). */
     kindInHeader?: boolean;
+    /** What plugins say about this Session (a watched PR) and their declared controls, under its line. */
+    pluginSessionRows?: readonly InboxPluginSessionRow[];
+    invokePluginSessionControl?: InboxPluginSessionControlInvoker;
+    /** The lead this row's Session reports to (null: it does, but its title is not readable) and its latest update (the item's `reportsTo`, `workerUpdateHeadline`). */
+    reportsToTitle?: string | null;
+    workerUpdateHeadline?: string;
 }>;
+
+const NO_WAKE = Object.freeze({ sentence: null, retry: null });
+
+function readRowWorker(props: Pick<RowProps, 'reportsToTitle' | 'workerUpdateHeadline'>) {
+    return props.reportsToTitle === undefined ? undefined : { leadTitle: props.reportsToTitle, headline: props.workerUpdateHeadline };
+}
 
 /**
  * One row of a work group (lab `inbox-I1`). Permission and question requests keep the canonical
@@ -196,6 +231,10 @@ type RowProps = Readonly<{
 export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowProps) {
     const { theme } = useUnistyles();
     const { item } = props;
+    const { openResourceUrl } = useOpenResource(item.kind === 'landing' ? {
+        sessionId: item.session.id,
+        serverId: sessionServerId(item.session) ?? undefined,
+    } : undefined);
     // The Session this row shows is demanded like a visible list row: an undecided one is not "locked".
     const demanded = item.kind === 'session'
         ? { sessionId: item.entry.candidate.session?.id, serverId: item.entry.candidate.address?.serverId ?? item.entry.candidate.serverId }
@@ -229,29 +268,34 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
             const candidate = entry.candidate;
             const serverId = candidate.address?.serverId ?? candidate.serverId ?? null;
             const source = candidate.presentationSource;
-            const connected = getSessionStatus(candidate.session, nowMs, { workingTextMode: 'static', presentationSource: source }).isConnected;
+            const connected = getSessionStatus(candidate.session, nowMs, { presentationSource: source }).isConnected;
             const status = presentInboxSessionStatus(candidate.session, nowMs, source);
             const time = <InboxRelativeTime timestamp={candidate.meaningfulActivityAt ?? resolveSessionListRenderableMeaningfulActivityAt(candidate.session)} />;
             const menu = page ? <InboxSessionRowMenu session={candidate.session} presentationSource={source} settle={props.settle} setReminder={props.setReminder} /> : undefined;
             if (requiresInboxPromptCard(entry)) {
                 return (
                     <InboxSessionAttentionGroupCard
-                        session={candidate.session} presentationSource={source}
+                        session={candidate.session}
+                        presentationSource={source}
                         serverId={serverId}
                         identityDisplay={props.identityDisplay}
                         connected={connected}
-                        // The request is the need; the line says where the session runs, as its sheet-mates do.
-                        contextLine={buildInboxSessionContextLine(candidate, { showHome: props.spansHomes, showNeed: false }) ?? null}
+                        // The request is the need; the line says whom the session reports to, else where it runs.
+                        contextLine={buildInboxSessionContextLine(candidate, { showHome: props.spansHomes, showNeed: false,
+                            // A request's card is about what it asks now; an older update would only mislead.
+                            worker: props.reportsToTitle === undefined ? undefined : { leadTitle: props.reportsToTitle } }) ?? null}
                         permissionRequests={entry.pendingPermissions}
                         userActionRequests={entry.pendingUserActions}
                         showDivider={props.showDivider}
                         onBeforeNavigate={props.onBeforeNavigate}
+                        selected={props.focused === true}
+                        onSelect={props.onSelectItem && serverId ? () => openItem(sessionFocus(candidate.sessionId, serverId), null) : undefined}
                         row={{ status, time, narrow: !statusColumn, trailingAccessory: menu }}
                     />
                 );
             }
             const failed = status.tone === 'danger';
-            return (
+            const renderRow = (wake: Readonly<{ sentence: string | null; retry: React.ReactNode }>) => (
                 <InboxWorkRow
                     testID={`inbox.session.${candidate.sessionId}`}
                     selected={props.focused === true}
@@ -259,16 +303,18 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                     title={candidate.title}
                     facts={[
                         item.foldedUnderRunId ? t('inbox.work.rows.step') : null,
-                        buildInboxSessionContextLine(candidate, { showHome: props.spansHomes }),
+                        // A failed wake says why in the wake owner's words instead of where the session runs.
+                        wake.sentence ?? buildInboxSessionContextLine(candidate, { showHome: props.spansHomes, worker: readRowWorker(props) }),
                     ]}
                     time={time}
                     status={status}
                     narrow={!statusColumn}
                     mark={failed
-                        ? glyph('warning', theme.colors.status.error)
+                        ? <WorkStatusRowMark status={status} testIDSuffix={`inbox.session.${candidate.sessionId}`} />
                         : props.identityDisplay !== 'none' ? (
                             <SessionListIdentity
-                                session={candidate.session} presentationSource={source}
+                                session={candidate.session}
+                                presentationSource={source}
                                 display={props.identityDisplay}
                                 serverId={serverId}
                                 color={theme.colors.text.primary}
@@ -279,11 +325,28 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                             />
                         ) : undefined}
                     trailingAccessory={menu}
+                    belowAccessory={wake.retry ?? (props.pluginSessionRows?.length && props.invokePluginSessionControl ? (
+                        <InboxPluginSessionLines rows={props.pluginSessionRows} invoke={props.invokePluginSessionControl}
+                            testID={`inbox.session.${candidate.sessionId}.plugin_rows`} />
+                    ) : undefined)}
                     onPress={() => openItem(sessionFocus(candidate.sessionId, serverId), candidate.route ?? null)}
                 />
             );
+            return serverId && hasInboxSessionRecovery(candidate.session)
+                ? <InboxManagedWakeSessionRow session={candidate.session} serverId={serverId} render={renderRow} />
+                : renderRow(NO_WAKE);
         }
         case 'workflow_run': {
+            const summary = item.row.summary;
+            if (summary?.state === 'failed') {
+                const serverId = props.workflowServerId;
+                const focus: InboxItemFocus | null = serverId ? { kind: 'workflow_run', serverId, id: item.runId } : null;
+                return <InboxRunUpdateRow testID={`inbox.run.${item.runId}`} selected={props.focused === true} showDivider={props.showDivider}
+                    title={readInboxWorkflowRunTitle(item.row)}
+                    facts={[resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }).word]}
+                    timestamp={item.row.updatedAt}
+                    onPress={() => openItem(focus, createWorkflowRunRoute({ kind: 'managed', runId: item.runId }, serverId))} />;
+            }
             return <InboxWorkflowRunRow item={item} serverId={props.workflowServerId}
                 // The open item needs no Review: it is already beside the list (lab `inbox-I1`).
                 statusColumn={statusColumn} showReview={(!page || wide) && props.focused !== true}
@@ -292,7 +355,8 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
         }
         case 'automation_run':
             return <InboxAutomationRunRow item={item} navigate={props.navigate} focused={props.focused} showDivider={props.showDivider}
-                serverId={props.automationServerId} onSelectItem={props.onSelectItem} />;
+                serverId={props.automationServerId} presentation={props.automationItem} markItemOpened={props.markItemOpened}
+                onSelectItem={props.onSelectItem} />;
         case 'approval': {
             const serverId = readInboxApprovalServerId(item.artifact.header as Readonly<Record<string, unknown>> | undefined);
             const open = () => props.onSelectItem
@@ -338,15 +402,17 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                     facts={[t('inbox.work.rows.landing'), ...(!statusColumn ? [stateWord] : []), readInboxSessionTitle(session, sessionServerId(session))]}
                     mark={glyph('git-pull-request')}
                     trailingAccessory={(
-                        <RoundButton
-                            testID={`inbox.landing.${session.id}.settle`}
-                            size="small"
-                            display="secondary"
-                            title={t('inbox.work.rows.settle')}
-                            action={() => props.settle(session)}
-                        />
+                        <Tooltip label={t('inbox.work.rows.settle')} shortcutCommandId="inbox.item.settle">
+                            <RoundButton
+                                testID={`inbox.landing.${session.id}.settle`}
+                                size="small"
+                                display="secondary"
+                                title={t('inbox.work.rows.settle')}
+                                action={() => props.settle(session)}
+                            />
+                        </Tooltip>
                     )}
-                    onPress={() => { props.onBeforeNavigate?.(); void openExternalUrl(link.url); }}
+                    onPress={() => { props.onBeforeNavigate?.(); void openResourceUrl(link.url); }}
                 />
             );
         }

@@ -8,7 +8,7 @@ import type {
     ComposerSnapshotV1,
     ComposerTransactionV1,
 } from '@happier-dev/plugin-sdk/ui';
-import type { TriageEvidenceCandidateV1 } from '@happier-dev/triage-sources/ui';
+import type { TriageEvidenceCandidateV1 } from '@happier-dev/triage-sources/runtime';
 import type {
     TriageEntryLocatorV1,
     TriageEntryRefV1,
@@ -22,6 +22,15 @@ import {
     parseTriageComposerEntryAttachmentValue,
 } from './attachmentValue.js';
 import { boundTriageDisplayText } from '../ui/window/boundDisplayText.js';
+import { buildSessionInputForgeEvidenceAttachmentValueV1, type SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
+
+/** The existing attachment envelope carries selected data without an entry identity. */
+export function buildTriageForgeEvidenceAttachmentDraftV1(evidence: SessionInputForgeEvidenceV1): TriageEntryAttachmentDraftV1 {
+    return {
+        attachmentLocalId: TRIAGE_ENTRY_ATTACHMENT_LOCAL_ID_V1,
+        value: buildSessionInputForgeEvidenceAttachmentValueV1(evidence),
+    };
+}
 
 /**
  * The exact content of one Triage attach or remove (`core/COMPOSER.md` §3).
@@ -43,11 +52,11 @@ export type TriageEntryAttachmentPlanV1 =
 /**
  * The disclosure-approved candidate shape is declared once, by the shared
  * source bridge both halves of this seam consume
- * (`@happier-dev/triage-sources/ui`): a source discloses it and this planner
+ * (`@happier-dev/triage-sources/runtime`): a source discloses it and this planner
  * turns it into the one transaction. A Triage-local copy would be a second
  * declaration of one wire between two packages that already share it.
  */
-export type { TriageEvidenceCandidateV1 } from '@happier-dev/triage-sources/ui';
+export type { TriageEvidenceCandidateV1 } from '@happier-dev/triage-sources/runtime';
 
 export type TriageTierBEvidenceInsertionPlanV1 =
     | Readonly<{ status: 'transaction'; transaction: ComposerTransactionV1 }>

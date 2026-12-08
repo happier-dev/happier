@@ -3,27 +3,45 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit/render/renderScreen';
+import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
+import type { PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { t } from '@/text';
-import {
-    getPendingMessageVisualState,
-    resolvePendingMessageHeightBearingChrome,
-    type PendingMessageHeightBearingChrome,
-} from './pendingMessageVisualState';
+import { resolvePendingMessagesPresentationByRecipient } from './pendingMessageVisualState';
 import { installPendingMessagesCommonModuleMocks } from './pendingMessagesTestHelpers';
-import { resolvePendingQueueHeadMaxHeightPx } from './pendingQueueContentClipping';
+import { PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX, resolvePendingQueueHeadMaxHeightPx } from './pendingQueueContentClipping';
+import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { TRANSCRIPT_MARKDOWN_TEXT_STYLES } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { SessionManagedRunContext, type SessionManagedRunPresentation } from './ManagedRunTranscriptSurface';
 
-/** `transcriptMarkdownTextStyle.lineHeight` in the test theme. */
-const LINE_PX = 24;
+/** The transcript body line height here: the test host's primary pointer is precise (no touch), as on desktop web. */
+const LINE_PX = TRANSCRIPT_MARKDOWN_TEXT_STYLES.precise.lineHeight;
 /** The head stays fully visible; the collapsed backlog scrolls in the compact strip beneath it. */
-const QUEUE_CAP_PX = resolvePendingQueueHeadMaxHeightPx(LINE_PX) + 80;
+// Web paints the head's status and action strip, which the head bound holds with its lines.
+const QUEUE_CAP_PX = resolvePendingQueueHeadMaxHeightPx(LINE_PX, PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX) + 80;
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 async function loadPendingMessagesTranscriptBlock() {
-    return PendingMessagesTranscriptBlockComponent;
+    return PendingMessagesTranscriptBlockAtHome;
+}
+
+/** Every product host renders the block at its Session's exact Home; unnamed renders use the active one. */
+function PendingMessagesTranscriptBlockAtHome(props: React.ComponentProps<typeof PendingMessagesTranscriptBlockComponent>) {
+    return React.createElement(PendingMessagesTranscriptBlockComponent, { serverId: 'home-a', ...props });
+}
+
+/**
+ * A send/steer press asks the one retained-input Action for the viewer's exact Home. What happens to
+ * the row after the delivery settles belongs to that Action (`sync/ops/actions/pendingSendNow.test.ts`).
+ */
+function expectSendNowAction(input: Readonly<Record<string, unknown>>, sessionId = 's1', serverId = 'home-a') {
+    expect(executeDefaultAction).toHaveBeenCalledWith('session.pending.sendNow',
+        expect.objectContaining({ sessionId, serverId, ...input }),
+        expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId }));
 }
 
 vi.mock('./PendingMessagesDragReorderList', () => ({
@@ -38,7 +56,8 @@ vi.mock('./PendingMessagesDragReorderList', () => ({
                 }),
             )
             : null;
-        return React.createElement('PendingMessagesDragReorderList', props, children);
+        return React.createElement('PendingMessagesDragReorderList', props,
+            React.createElement('ScrollView', { ...props.scroll, testID: 'pendingMessages.scroll' }, children, props.footer));
     },
 }));
 
@@ -58,7 +77,9 @@ const executeDefaultAction = vi.fn();
 const resolvePreferredServerIdForSessionId = vi.fn();
 const resolvePendingDeliveryLabelKeyForSession = vi.hoisted(() => vi.fn());
 const resolvePendingDeliveryTransientActionForSession = vi.hoisted(() => vi.fn());
-const setClipboardStringSafe = vi.hoisted(() => vi.fn(async (_value: string) => true));
+const writeClipboardText = vi.fn(async (_value: string) => {});
+// The window size the device-type owner reads (Dimensions is the platform boundary); a phone is 390 wide.
+const windowSize = vi.hoisted(() => ({ width: 1280, height: 900 }));
 const serverFeaturesSnapshotState = vi.hoisted(() => ({
     current: { status: 'loading' } as any,
 }));
@@ -99,6 +120,10 @@ installPendingMessagesCommonModuleMocks({
                     OS: 'web',
                     select: (value: any) => value?.web ?? value?.default,
                 },
+                Dimensions: {
+                    get: () => ({ ...windowSize, scale: 1, fontScale: 1 }),
+                    addEventListener: () => ({ remove: () => {} }),
+                },
             }
         );
     },
@@ -136,6 +161,7 @@ installPendingMessagesCommonModuleMocks({
 
 // Install the suite's boundary fixtures before import, and charge cold transforms to collection.
 const { PendingMessagesTranscriptBlock: PendingMessagesTranscriptBlockComponent } = await import('./PendingMessagesTranscriptBlock');
+const { useSessionResumeRequestListener } = await import('@/components/sessions/model/sessionResumeRequests');
 
 vi.mock('@/sync/sync', () => ({
     sync: {
@@ -169,10 +195,6 @@ vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId', () => ({
     resolvePreferredServerIdForSessionId: (...args: unknown[]) => resolvePreferredServerIdForSessionId(...args),
-}));
-
-vi.mock('@/utils/ui/clipboard', () => ({
-    setClipboardStringSafe: (value: string) => setClipboardStringSafe(value),
 }));
 
 vi.mock('@/components/markdown/MarkdownView', () => ({
@@ -241,7 +263,7 @@ vi.mock('@/components/ui/layout/layout', () => ({
 }));
 
 describe('PendingMessagesTranscriptBlock', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         sendPendingMessageNow.mockReset();
         sendPendingMessageNow.mockResolvedValue({ type: 'committed', persistence: 'provider_direct' });
         deletePendingMessage.mockReset();
@@ -259,12 +281,16 @@ describe('PendingMessagesTranscriptBlock', () => {
         executeDefaultAction.mockResolvedValue({ ok: true, result: { ok: true, status: 'cleared', sessionId: 's1' } });
         resolvePreferredServerIdForSessionId.mockReset();
         resolvePreferredServerIdForSessionId.mockReturnValue('home-a');
+        // The row actions act for the viewer's exact Account; the real store owns the active scope.
+        (await import('@/sync/domains/state/storageStore')).storage.getState()
+            .activateProfileScope({ serverId: 'home-a', accountId: 'account-a' });
         resolvePendingDeliveryLabelKeyForSession.mockReset();
         resolvePendingDeliveryLabelKeyForSession.mockReturnValue(null);
         resolvePendingDeliveryTransientActionForSession.mockReset();
         resolvePendingDeliveryTransientActionForSession.mockReturnValue(null);
-        setClipboardStringSafe.mockReset();
-        setClipboardStringSafe.mockResolvedValue(true);
+        writeClipboardText.mockReset();
+        writeClipboardText.mockResolvedValue(undefined);
+        installBrowserClipboardBoundary(writeClipboardText);
         serverFeaturesSnapshotState.current = { status: 'loading' };
         sessionValue = null;
         settingValues = {};
@@ -323,6 +349,88 @@ describe('PendingMessagesTranscriptBlock', () => {
         return list.props.messages.map((message: PendingMessage) => message.id);
     }
 
+    it('presents a retained resume refusal as failed with its own cause', async () => {
+        const errorDetail: PendingDeliveryFailureCauseV1 = { kind: 'connected_service_resume_unreachable', uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', source: 'spawn_resume', retryable: false, suggestedActions: ['start_fresh_under_selected_account', 'resume_current_account', 'open_connected_accounts'] } };
+        const message = { ...queuedMessage('resume', 1), discardedAt: 2, discardedReason: 'resume_failed' as const, pendingFailure: { code: 'resume_failed' as const, errorDetail } };
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(Component, { sessionId: 's1', pendingMessages: [], discardedMessages: [message] }));
+        const renderedText = screen.findByTestId('pendingMessages.discarded.message:resume')?.findAll(node => String(node.type) === 'Text').flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
+        expect(renderedText).toContain(t('session.pendingMessages.errors.sendFailed'));
+        expect(renderedText).not.toContain(t('session.pendingMessages.discarded.label'));
+        expect(renderedText).toContain(t('connectedServices.diagnostics.body.provider_session_state_unavailable_for_resume'));
+    });
+
+    it.each([
+        ['permission_mode_not_granted', 'session.pendingMessages.admissionRejected.permissionModeNotGranted'],
+        ['attachment_unavailable', 'files.transfers.failureReasons.sourceUnavailable'],
+    ] as const)('presents %s on the undelivered input', async (discardedReason, label) => {
+        const message = { ...queuedMessage('refused', 1), discardedAt: 2, discardedReason };
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(Component, { sessionId: 's1', pendingMessages: [], discardedMessages: [message] }));
+        const renderedText = screen.findByTestId('pendingMessages.discarded.message:refused')?.findAll(node => String(node.type) === 'Text').flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
+        expect(renderedText).toContain(t(label));
+    });
+
+    it('offers one next step for a message refused by a reset Team binding, without repeating the cause', async () => {
+        sessionValue = { active: true, presence: 'online', thinking: false,
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'team_credential_binding_not_current',
+                source: 'dependency_failure', occurredAt: 1 } };
+        const message = { ...queuedMessage('reset', 1), discardedAt: 2, discardedReason: 'team_credential_binding_not_current' as const };
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(Component, { sessionId: 's1', pendingMessages: [], discardedMessages: [message] }));
+        const allText = screen.root.findAll(node => String(node.type) === 'Text')
+            .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
+        // The transcript's runtime row says the cause once; the section says what happened to the message.
+        expect(allText).toContain(t('session.pendingMessages.discarded.failedTitle'));
+        expect(allText).not.toContain(t('session.pendingMessages.discarded.title'));
+        expect(allText).not.toContain(t('session.startFailure.cause.team_credential_binding_not_current'));
+        // "Not sent" is said once: the section header, not again as a label under it.
+        expect(allText.split(t('session.pendingMessages.discarded.failedTitle')).length - 1).toBe(1);
+
+        await hoverDiscardedMessageRow(screen, 'reset');
+        expect(screen.findByTestId('pendingMessages.discarded.sendAgain:reset')).toBeNull();
+        expect(screen.findByTestId('pendingMessages.discarded.sendNow:reset')).toBeNull();
+        expect(screen.findByTestId('pendingMessages.discarded.remove:reset')).toBeTruthy();
+        await screen.pressByTestIdAsync('pendingMessages.discarded.requeue:reset');
+        expect(executeDefaultAction).toHaveBeenCalledExactlyOnceWith('session.pending.requeue',
+            expect.objectContaining({ localId: 'reset' }), expect.anything());
+    });
+
+    it('calls a message the failed start never took "Queued", the word its banner and footer use', async () => {
+        sessionValue = { active: false, presence: 'offline', thinking: false,
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'team_credential_binding_not_current',
+                source: 'dependency_failure', occurredAt: 1 } };
+        const message = { ...queuedMessage('held', 1), pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance' } as PendingMessage;
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(Component, { sessionId: 's1', pendingMessages: [message], discardedMessages: [] }));
+        const label = screen.findByTestId('pendingMessages.pendingAffordanceLabel:held');
+        expect(label?.props.children).toBe(t('session.pendingMessages.badgeLabel', { count: 0 }));
+    });
+
+    it('names a reset Team binding in words on a refused message whose cause the Session does not already say', async () => {
+        sessionValue = { active: false, presence: 'offline', thinking: false };
+        const message = { ...queuedMessage('reset', 1), discardedAt: 2, discardedReason: 'team_credential_binding_not_current' as const };
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(Component, { sessionId: 's1', pendingMessages: [], discardedMessages: [message] }));
+        const renderedText = screen.findByTestId('pendingMessages.discarded.message:reset')?.findAll(node => String(node.type) === 'Text').flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
+        expect(renderedText).toContain(t('session.startFailure.cause.team_credential_binding_not_current'));
+        expect(renderedText).not.toContain('startFailure.cause.');
+    });
+
+    it('presents a retained launch refusal from its typed cause alone', async () => {
+        const pendingFailure = { code: 'resume_failed' as const, errorDetail: { kind: 'launch_error' as const,
+            code: 'agent_startup_model_reconciliation_failed', childExit: { code: 1, signal: null },
+            failureCause: { code: 'agent_startup_model_reconciliation_failed' as const, phase: 'client_start' as const,
+                failureReason: 'model_selection_required' as const, retryable: false } } };
+        const message = { ...queuedMessage('launch', 1), discardedAt: 2, discardedReason: 'resume_failed' as const, pendingFailure };
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(Component, { sessionId: 's1', pendingMessages: [], discardedMessages: [message] }));
+        const renderedText = screen.findByTestId('pendingMessages.discarded.message:launch')?.findAll(node => String(node.type) === 'Text').flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
+        expect(renderedText).toContain(t('session.pendingMessages.errors.sendFailed'));
+        expect(renderedText).toContain(t('session.startFailure.modelSelectionRequired'));
+    });
+
     it.each([undefined, { kind: 'execution_run' as const, runId: 'run-a' }])('keeps main Pending presentation isolated from a Run row for recipient %j', async (recipient) => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
@@ -338,11 +446,9 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findAllByTestId('pendingMessages.row:run')).toHaveLength(recipient ? 1 : 0);
     });
 
-    it('delegates send-now interrupt intent and deletes after commit', async () => {
+    it('delegates send-now interrupt intent to the retained-input Action', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValueOnce(true);
-        sendPendingMessageNow.mockResolvedValueOnce({ type: 'committed', persistence: 'provider_direct' });
-        deletePendingMessage.mockResolvedValueOnce(undefined);
         const message = { id: 'storage-p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'canonical-local-p1', rawRecord: {} };
 
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
@@ -360,17 +466,11 @@ describe('PendingMessagesTranscriptBlock', () => {
         await screen.pressByTestIdAsync('pendingMessages.sendNow:storage-p1');
 
         expect(sessionAbort).toHaveBeenCalledTimes(0);
-        expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
-        expect(sendPendingMessageNow).toHaveBeenCalledWith('s1', expect.objectContaining({
-            localId: 'canonical-local-p1',
-            deliveryIntent: 'interrupt_and_send',
-        }));
-        expect(deletePendingMessage).toHaveBeenCalledTimes(1);
-
-        const sendOrder = sendPendingMessageNow.mock.invocationCallOrder[0]!;
-        const deleteOrder = deletePendingMessage.mock.invocationCallOrder[0]!;
-
-        expect(sendOrder).toBeLessThan(deleteOrder);
+        expect(executeDefaultAction).toHaveBeenCalledTimes(1);
+        expectSendNowAction({ localId: 'canonical-local-p1', deliveryIntent: 'interrupt_and_send' });
+        // The press never writes the queue itself; the Action owns the row after the commit.
+        expect(sendPendingMessageNow).not.toHaveBeenCalled();
+        expect(deletePendingMessage).not.toHaveBeenCalled();
     });
 
     it('describes resuming an inactive session without claiming that a turn will be stopped', async () => {
@@ -397,6 +497,182 @@ describe('PendingMessagesTranscriptBlock', () => {
             { confirmText: t('session.pendingMessages.actions.sendNow') },
         );
         expect(sendPendingMessageNow).not.toHaveBeenCalled();
+    });
+
+    it('sends at once, without a turn warning, when the running session has no turn to stop', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = { active: true, presence: undefined, thinking: false };
+
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
+            discardedMessages: [],
+        }));
+
+        await hoverPendingMessageRow(screen, 'p1');
+        await screen.pressByTestIdAsync('pendingMessages.sendNow:p1');
+
+        // Nothing runs, so nothing is interrupted: no dialog speaks of a current turn.
+        expect(modalConfirm).not.toHaveBeenCalled();
+        expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
+    });
+
+    it('leaves inactive managed held input to the existing wake recovery control', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = { active: false, presence: 'offline', thinking: false };
+        const message = { ...queuedMessage('held', 0), source: 'server_pending' as const,
+            pendingDeliveryStatus: 'server_queued' as const, pendingActivationHoldReason: 'resume_not_requested' as const };
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [message], discardedMessages: [],
+        }));
+        await hoverPendingMessageRow(screen, 'held');
+        expect(screen.findByTestId('pendingMessages.sendNow:held')).toBeNull();
+        expect(sendPendingMessageNow).not.toHaveBeenCalled();
+        sessionValue = { active: true, presence: 'online', thinking: false };
+        await screen.update(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [message], discardedMessages: [],
+        }));
+        await hoverPendingMessageRow(screen, 'held');
+        expect(screen.findByTestId('pendingMessages.sendNow:held')).toBeTruthy();
+    });
+
+    describe('held original on a person-stopped Session', () => {
+        const heldOriginal = { id: 'pending-held', localId: 'held-original', text: 'Pick this back up', createdAt: 0, updatedAt: 0,
+            source: 'server_pending' as const, pendingDeliveryStatus: 'server_queued' as const, rawRecord: {} };
+        function personStoppedSession(access: ReturnType<typeof createSessionAccessFixture>) {
+            return { active: false, presence: 'offline', thinking: false, access,
+                metadata: writeSessionExplicitStopV1ToMetadata({ path: '/repo' },
+                    { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 }) };
+        }
+        async function renderHeld(resume: (...args: unknown[]) => Promise<boolean>) {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            function ComposerResumeOwner() {
+                useSessionResumeRequestListener('s1', resume as never, 'home-a');
+                return null;
+            }
+            return await renderScreen(React.createElement(React.Fragment, null,
+                React.createElement(ComposerResumeOwner),
+                React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1', pendingMessages: [heldOriginal], discardedMessages: [] })));
+        }
+
+        it.each([
+            { who: 'the owner', access: createSessionAccessFixture('owner') },
+            { who: 'a guest with send access', access: createSessionAccessFixture('edit') },
+        ])('offers Deliver and resume to $who and asks the resume owner once for the exact original', async ({ access }) => {
+            sessionValue = personStoppedSession(access);
+            const resume = vi.fn(async () => true);
+            const screen = await renderHeld(resume);
+            await hoverPendingMessageRow(screen, 'pending-held');
+            expect(screen.findByTestId('pendingMessages.sendNow:pending-held')).toBeNull();
+            await screen.pressByTestIdAsync('pendingMessages.deliverAndResume:pending-held');
+            expect(resume).toHaveBeenCalledOnce();
+            expect(resume).toHaveBeenCalledWith(undefined, { heldOriginalLocalId: 'held-original' });
+            expect(executeDefaultAction).not.toHaveBeenCalled();
+            expect(sendPendingMessageNow).not.toHaveBeenCalled();
+            await screen.unmount();
+        });
+
+        it('lists the way forward first in the message menu and Remove last', async () => {
+            sessionValue = personStoppedSession(createSessionAccessFixture('owner'));
+            const screen = await renderHeld(vi.fn(async () => true));
+            await screen.pressByTestIdAsync('pendingMessages.message:pending-held');
+            const menuIds = screen.findAllByType('DropdownMenuItem').map(item => String(item.props.testID ?? item.props.accessibilityLabel));
+            expect(menuIds[0]).toBe('pendingMessages.menu.copy:pending-held');
+            expect(menuIds[1]).toBe('pendingMessages.menu.deliverAndResume:pending-held');
+            expect(menuIds[menuIds.length - 1]).toBe(t('common.remove'));
+            await screen.unmount();
+        });
+
+        it('draws the row\'s inline actions in the menu\'s order, Remove last and in ink', async () => {
+            sessionValue = personStoppedSession(createSessionAccessFixture('owner'));
+            const screen = await renderHeld(vi.fn(async () => true));
+            await hoverPendingMessageRow(screen, 'pending-held');
+            const overlay = screen.findByTestId('pendingMessages.actionsOverlay:pending-held')!;
+            const strip = overlay.findAll(node => typeof node.props.tooltip === 'string' && typeof node.props.onPress === 'function')
+                .map(node => node.props.accessibilityLabel as string)
+                .filter((label, index, all) => all.indexOf(label) === index);
+            await screen.pressByTestIdAsync('pendingMessages.message:pending-held');
+            const menu = screen.findAllByType('DropdownMenuItem').map(item => String(item.props.accessibilityLabel));
+            expect(strip).toEqual(menu);
+            const remove = overlay.findAll(node => node.props.testID === 'pendingMessages.remove:pending-held'
+                && typeof node.props.tone === 'string')[0];
+            expect(remove?.props.tone).not.toBe('danger');
+            await screen.unmount();
+        });
+
+        it('offers no delivery control to a viewer without send access', async () => {
+            sessionValue = personStoppedSession(createSessionAccessFixture('view'));
+            const resume = vi.fn(async () => true);
+            const screen = await renderHeld(resume);
+            await hoverPendingMessageRow(screen, 'pending-held');
+            expect(screen.findByTestId('pendingMessages.deliverAndResume:pending-held')).toBeNull();
+            expect(screen.findByTestId('pendingMessages.sendNow:pending-held')).toBeNull();
+            expect(resume).not.toHaveBeenCalled();
+            await screen.unmount();
+        });
+
+        it('says why when no resume owner can take the request', async () => {
+            sessionValue = personStoppedSession(createSessionAccessFixture('edit'));
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1', pendingMessages: [heldOriginal], discardedMessages: [] }));
+            await hoverPendingMessageRow(screen, 'pending-held');
+            await screen.pressByTestIdAsync('pendingMessages.deliverAndResume:pending-held');
+            expect(modalAlert).toHaveBeenCalledOnce();
+            await screen.unmount();
+        });
+    });
+
+    describe('queued message after the person\'s Machine access was withdrawn', () => {
+        const queued = { id: 'pending-withdrawn', localId: 'withdrawn-local', text: 'Check the logs again', createdAt: 0, updatedAt: 0,
+            source: 'server_pending' as const, pendingDeliveryStatus: 'server_queued' as const, rawRecord: {} };
+        async function renderQueued() {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1', pendingMessages: [queued], discardedMessages: [] }));
+            await hoverPendingMessageRow(screen, 'pending-withdrawn');
+            return screen;
+        }
+
+        it('says it is held and why, keeps Edit, and offers no way to send it', async () => {
+            sessionValue = { active: false, presence: 'offline', thinking: false, access: createSessionAccessFixture('edit'),
+                metadata: { path: '/repo', lifecycleStateReason: 'machine_access_withdrawn' } };
+            const screen = await renderQueued();
+            expect(screen.getTextContent()).toContain(t('session.pendingMessages.deliveryStatus.held'));
+            expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:pending-withdrawn')).toBeTruthy();
+            expect(screen.getTextContent()).toContain(t('session.accessWithdrawn'));
+            expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.badgeLabel', { count: 0 }));
+            expect(screen.findByTestId('pendingMessages.edit:pending-withdrawn')).toBeTruthy();
+            expect(screen.findByTestId('pendingMessages.sendNow:pending-withdrawn')).toBeNull();
+            expect(screen.findByTestId('pendingMessages.deliverAndResume:pending-withdrawn')).toBeNull();
+            expect(screen.findByTestId('pendingMessages.markDeliveryHandled:pending-withdrawn')).toBeNull();
+            await screen.unmount();
+        });
+
+        it('names the withdrawal on a row the Machine check already refused, and offers no way to send it', async () => {
+            sessionValue = { active: false, presence: 'offline', thinking: false, access: createSessionAccessFixture('edit'),
+                metadata: { path: '/repo', lifecycleStateReason: 'machine_access_withdrawn' } };
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1', discardedMessages: [], pendingMessages: [{ ...queued, pendingDeliveryStatus: 'blocked' as const,
+                    pendingDeliveryBlockedReason: 'session_input_target_unavailable' as const }] }));
+            await hoverPendingMessageRow(screen, 'pending-withdrawn');
+            expect(screen.getTextContent()).toContain(t('session.accessWithdrawn'));
+            expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.deliveryBlockedReasons.targetUnavailable'));
+            expect(screen.findByTestId('pendingMessages.sendNow:pending-withdrawn')).toBeNull();
+            expect(screen.findByTestId('pendingMessages.remove:pending-withdrawn')).toBeTruthy();
+            await screen.unmount();
+        });
+
+        it('reads as queued again once the Session no longer carries the withdrawal', async () => {
+            sessionValue = { active: false, presence: 'offline', thinking: false, access: createSessionAccessFixture('edit'),
+                metadata: { path: '/repo' } };
+            const screen = await renderQueued();
+            expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.deliveryStatus.held'));
+            expect(screen.getTextContent()).not.toContain(t('session.accessWithdrawn'));
+            expect(screen.findByTestId('pendingMessages.sendNow:pending-withdrawn')).toBeTruthy();
+            await screen.unmount();
+        });
     });
 
     it('keeps the interruption warning for send-now during an active turn', async () => {
@@ -455,49 +731,8 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(sendPendingMessageNow).not.toHaveBeenCalled();
     });
 
-    it('keeps the pending row after provider-direct send-now while provider acceptance is pending', async () => {
-        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        modalConfirm.mockResolvedValueOnce(true);
-        sendPendingMessageNow.mockResolvedValueOnce({
-            type: 'committed',
-            persistence: 'provider_direct',
-            providerAcceptancePending: true,
-        });
-
-        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
-                sessionId: 's1',
-                pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
-                discardedMessages: [],
-            }));
-
-        await hoverPendingMessageRow(screen, 'p1');
-        await screen.pressByTestIdAsync('pendingMessages.sendNow:p1');
-
-        expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
-        expect(deletePendingMessage).not.toHaveBeenCalled();
-    });
-
-    it('keeps the pending row after send-now transcript-only commit', async () => {
-        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        modalConfirm.mockResolvedValueOnce(true);
-        sendPendingMessageNow.mockResolvedValueOnce({ type: 'committed', persistence: 'transcript_committed' });
-
-        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
-                sessionId: 's1',
-                pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
-                discardedMessages: [],
-            }));
-
-        await hoverPendingMessageRow(screen, 'p1');
-        await screen.pressByTestIdAsync('pendingMessages.sendNow:p1');
-
-        expect(sendPendingMessageNow).toHaveBeenCalledWith('s1', expect.objectContaining({
-            localId: 'p1',
-            deliveryIntent: 'interrupt_and_send',
-        }));
-        expect(deletePendingMessage).not.toHaveBeenCalled();
-        expect(discardPendingMessage).not.toHaveBeenCalled();
-    });
+    // Provider-acceptance-pending, transcript-only and retry outcomes keep the row at the Action owner:
+    // `sync/ops/actions/pendingSendNow.test.ts` ("keeps the row when …").
 
     it('renders a per-message pending affordance label', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
@@ -567,17 +802,15 @@ describe('PendingMessagesTranscriptBlock', () => {
             }));
 
         const markdownView = screen.findByType('MarkdownView' as any);
-        expect(markdownView.props.textStyle).toMatchObject({
-            fontSize: 16,
-            lineHeight: 24,
-        });
+        // A precise pointer (this host, desktop web) reads the transcript at the `reading` role; touch keeps 16/24.
+        expect(markdownView.props.textStyle).toEqual(TRANSCRIPT_MARKDOWN_TEXT_STYLES.precise);
         const message = screen.findByTestId('pendingMessages.message:p1');
         expect(flattenStyle(message!.props.style({ pressed: false }))).toMatchObject({
             textAlign: 'left',
         });
     });
 
-    it('paints no header over the queue: its size and waiting state belong to the composer line', async () => {
+    it('titles the queue with its count, so queued messages never read as delivered ones (owner 11-10)', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
                 sessionId: 's1',
@@ -588,9 +821,82 @@ describe('PendingMessagesTranscriptBlock', () => {
                 discardedMessages: [],
             }));
 
-        expect(screen.findByTestId('pendingMessages.headerLabel')).toBeNull();
+        const label = screen.findByTestId('pendingMessages.headerLabel');
+        expect(label).toBeTruthy();
+        expect(screen.getTextContent()).toContain('(2)');
+        // A queue that fits its bound has nothing to expand.
         expect(screen.findByTestId('pendingMessages.headerToggle')).toBeNull();
-        expect(screen.getTextContent()).not.toContain('Pending messages');
+    });
+
+    it('lets a lone queued row say it is queued without a counted head over it (design ruling 2026-11-25)', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1',
+                pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
+                discardedMessages: [],
+            }));
+
+        expect(screen.findByTestId('pendingMessages.headerLabel')).toBeNull();
+        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:p1')?.props.children).toBe('Queued');
+    });
+
+    describe('the Session machine run (machine-pick-1204 group G)', () => {
+        const queued = (id: string) => ({ id, text: 'Fix the flaky checkout test', displayText: undefined, createdAt: 0, updatedAt: 0, localId: id, rawRecord: {} });
+        const steps = [
+            { id: 'create', label: 'Create machine', state: 'succeeded' as const, durationMs: 6_000 },
+            { id: 'install', label: 'Install Happier', state: 'running' as const, durationMs: 9_000 },
+            { id: 'setup', label: 'Set up', state: 'pending' as const },
+            { id: 'ready', label: 'Ready', state: 'pending' as const },
+        ];
+        async function renderWithRun(run: SessionManagedRunPresentation, rows: readonly string[]) {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            return renderScreen(React.createElement(SessionManagedRunContext.Provider, { value: run },
+                React.createElement(PendingMessagesTranscriptBlock, {
+                    sessionId: 's1', pendingMessages: rows.map(queued), discardedMessages: [],
+                })));
+        }
+
+        it('stands the run directly above the queued message it waits for, and nowhere else', async () => {
+            const run: SessionManagedRunPresentation = { kind: 'run', rowId: 'p1', title: 'Starting vercel-node22-7f3a', mark: null,
+                steps, activeStepStartedAtMs: null, failure: null, busy: false, onCancel: vi.fn() };
+            const owning = await renderWithRun(run, ['p1']);
+            expect(owning.findByTestId('pendingMessages.managedRun.title')?.props.children).toBe('Starting vercel-node22-7f3a');
+            await owning.unmount();
+            // Another recipient's block (a run's own queue) never draws the Session's machine run.
+            const other = await renderWithRun(run, ['p2']);
+            expect(other.findByTestId('pendingMessages.managedRun')).toBeNull();
+            await other.unmount();
+        });
+
+        it('offers Cancel while it runs, and the cause with Retry once it failed', async () => {
+            const onCancel = vi.fn();
+            const running = await renderWithRun({ kind: 'run', rowId: 'p1', title: 'Starting vercel-node22-7f3a', mark: null,
+                steps, activeStepStartedAtMs: null, failure: null, busy: false, onCancel }, ['p1']);
+            await act(async () => { invokeTestInstanceHandler(running.findByTestId('pendingMessages.managedRun.cancel')!, 'onPress'); });
+            expect(onCancel).toHaveBeenCalledTimes(1);
+            await running.unmount();
+            const onRetry = vi.fn();
+            const failed = await renderWithRun({ kind: 'run', rowId: 'p1', title: 'Couldn’t start vercel-node22-7f3a', mark: null,
+                steps: [{ id: 'create', label: 'Create machine', state: 'failed', durationMs: 4_000 }], activeStepStartedAtMs: null,
+                // A Session's failed start offers no Cancel: the Session exists, so its ways forward are Retry or another machine.
+                failure: { cause: 'Vercel refused (Error managed_start_refused)' }, busy: false, onRetry }, ['p1']);
+            expect(failed.findByTestId('pendingMessages.managedRun.cause')).not.toBeNull();
+            expect(failed.findByTestId('pendingMessages.managedRun.cancel')).toBeNull();
+            expect(failed.findByTestId('pendingMessages.managedRun.editSettings')).toBeNull();
+            await act(async () => { invokeTestInstanceHandler(failed.findByTestId('pendingMessages.managedRun.retry')!, 'onPress'); });
+            expect(onRetry).toHaveBeenCalledTimes(1);
+            await failed.unmount();
+        });
+
+        it('says one-stage work (a wake) as one status line whose Cancel withdraws the message', async () => {
+            const onCancel = vi.fn();
+            const screen = await renderWithRun({ kind: 'line', rowId: 'p1', label: 'Starting gpu-box', startedAtMs: null, busy: false, onCancel }, ['p1']);
+            expect(screen.findByTestId('pendingMessages.managedRun.line')).not.toBeNull();
+            expect(screen.findByTestId('pendingMessages.managedRun')).toBeNull();
+            await act(async () => { invokeTestInstanceHandler(screen.findByTestId('pendingMessages.managedRun.cancel')!, 'onPress'); });
+            expect(onCancel).toHaveBeenCalledTimes(1);
+            await screen.unmount();
+        });
     });
 
     it('passes the main Session queue to the shared semantic reorder binding', async () => {
@@ -610,10 +916,11 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(list.props.onReorderIds).toBeUndefined();
     });
 
-    it('keeps pending delete and send-now on the mounted exact Home', async () => {
+    it('keeps pending remove and send-now on the mounted exact Home', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValue(true);
-        sendPendingMessageNow.mockResolvedValueOnce({ type: 'retry_scheduled' });
+        (await import('@/sync/domains/state/storageStore')).storage.getState()
+            .activateProfileScope({ serverId: 'home-b', accountId: 'account-b' });
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             serverId: 'home-b',
             sessionId: 'same-session',
@@ -627,16 +934,22 @@ describe('PendingMessagesTranscriptBlock', () => {
         await screen.pressByTestIdAsync('pendingMessages.remove:p1');
         await screen.pressByTestIdAsync('pendingMessages.sendNow:p2');
 
-        expect(deletePendingMessage).toHaveBeenCalledWith(
-            'same-session',
-            'p1',
-            { serverId: 'home-b' },
-        );
-        expect(sendPendingMessageNow).toHaveBeenCalledWith(
-            'same-session',
-            expect.objectContaining({ localId: 'p2', deliveryIntent: 'interrupt_and_send' }),
-            { serverId: 'home-b' },
-        );
+        expect(executeDefaultAction).toHaveBeenCalledWith('session.pending.withdraw',
+            expect.objectContaining({ sessionId: 'same-session', localId: 'p1', serverId: 'home-b' }),
+            expect.objectContaining({ serverId: 'home-b', expectedAccountId: 'account-b' }));
+        expectSendNowAction({ localId: 'p2', deliveryIntent: 'interrupt_and_send' }, 'same-session', 'home-b');
+    });
+
+    it('draws no scroll track for a one-row queue whose rows fit its bound', async () => {
+        // The last row's action targets keep their 24 px floor and reach a little under it; that is not queue to scroll.
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
+            discardedMessages: [] }));
+        const scroll = screen.findAll(node => node.props.testID === 'pendingMessages.scroll'
+            && 'showsVerticalScrollIndicator' in node.props)[0];
+        expect(scroll?.props.showsVerticalScrollIndicator).toBe(false);
+        await screen.unmount();
     });
 
     it('keeps a queued row\'s actions in their band and reveals them on hover, like a committed message', async () => {
@@ -647,7 +960,11 @@ describe('PendingMessagesTranscriptBlock', () => {
                 discardedMessages: [],
             }));
 
-        const overlayPointerEvents = () => flattenStyle(screen.findHostByTestId('pendingMessages.actionsOverlay:p1')!.props.style).pointerEvents;
+        // A hidden slot is not clickable: the shared reveal says so through the prop or, on web, its style.
+        const overlayPointerEvents = () => {
+            const overlay = screen.findHostByTestId('pendingMessages.actionsOverlay:p1')!;
+            return overlay.props.pointerEvents ?? flattenStyle(overlay.props.style).pointerEvents;
+        };
         expect(overlayPointerEvents()).toBe('none');
         expect(screen.findByTestId('pendingMessages.copy:p1')).toBeTruthy();
         await act(async () => {
@@ -657,10 +974,11 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         const remove = screen.findByTestId('pendingMessages.remove:p1');
         expect(remove).toBeTruthy();
-        const removeStyle = typeof remove!.props.style === 'function'
-            ? remove!.props.style({ pressed: false })
-            : remove!.props.style;
-        expect(flattenStyle(removeStyle).pointerEvents).toBe('auto');
+        expect(remove!.props.disabled).not.toBe(true);
+        await act(async () => {
+            screen.findHostByTestId('pendingMessages.row:p1')!.props.onPointerLeave();
+        });
+        expect(overlayPointerEvents()).toBe('none');
     });
 
     it('copies the visible pending-message text', async () => {
@@ -673,11 +991,11 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         await screen.pressByTestIdAsync('pendingMessages.copy:p1');
 
-        expect(setClipboardStringSafe).toHaveBeenCalledWith('visible text');
+        expect(writeClipboardText).toHaveBeenCalledWith('visible text');
     });
 
     it('reports clipboard failures', async () => {
-        setClipboardStringSafe.mockResolvedValueOnce(false);
+        writeClipboardText.mockRejectedValueOnce(new DOMException('', 'NotAllowedError'));
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
@@ -716,15 +1034,42 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(menu?.props.matchTriggerWidth).toBe(false);
 
         await screen.pressByTestIdAsync('pendingMessages.menu.copy:p1');
-        expect(setClipboardStringSafe).toHaveBeenCalledWith('x'.repeat(600));
+        expect(writeClipboardText).toHaveBeenCalledWith('x'.repeat(600));
+    });
+
+    it('on a phone, hangs a pending-message menu from the bubble it acts on instead of covering it', async () => {
+        windowSize.width = 390;
+        windowSize.height = 844;
+        vi.stubGlobal('navigator', { ...globalThis.navigator, userAgent: 'iPhone', maxTouchPoints: 5 });
+        try {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1',
+                pendingMessages: [{ id: 'p1', text: 'Reply only when this Session can run again.', displayText: undefined,
+                    createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
+                discardedMessages: [],
+            }));
+            const bubble = { getBoundingClientRect: () => ({ left: 80, top: 600, width: 294, height: 72 }) };
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId('pendingMessages.message:p1')!, 'onPress',
+                    { nativeEvent: { pageX: 200, pageY: 620 }, currentTarget: bubble });
+            });
+            const menu = screen.findByType('DropdownMenu' as any);
+            expect(menu?.props.open).toBe(true);
+            // Placed above or below the bubble's edge by the menu's auto-vertical placement, never at the press point.
+            expect(menu?.props.popoverAnchor).toEqual({ kind: 'view', ref: { current: bubble } });
+            expect(menu?.props.placement).toBe('auto-vertical');
+        } finally {
+            windowSize.width = 1280;
+            windowSize.height = 900;
+            vi.unstubAllGlobals();
+        }
     });
 
     it('sends steer-now directly while a steer-capable session is thinking and does not abort the turn', async () => {
 	        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
 	        sessionValue = createFreshSteerCapableSession();
 
-        sendPendingMessageNow.mockResolvedValueOnce({ type: 'committed', persistence: 'provider_direct' });
-        deletePendingMessage.mockResolvedValueOnce(undefined);
         const message = { id: 'storage-p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'canonical-local-p1', rawRecord: {} };
 
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
@@ -742,13 +1087,9 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(sessionAbort).toHaveBeenCalledTimes(0);
         expect(modalConfirm).toHaveBeenCalledTimes(0);
-        expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
-	        expect(sendPendingMessageNow).toHaveBeenCalledWith('s1', expect.objectContaining({
-	            localId: 'canonical-local-p1',
-	            deliveryIntent: 'steer_now',
-	        }));
-	        expect(deletePendingMessage).toHaveBeenCalledTimes(1);
-	    });
+        expect(executeDefaultAction).toHaveBeenCalledTimes(1);
+        expectSendNowAction({ localId: 'canonical-local-p1', deliveryIntent: 'steer_now' });
+    });
 
     it('dispatches a later exact steer target without mutating durable FIFO order', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
@@ -769,14 +1110,7 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(renderedPendingOrder(screen)).toEqual(['a', 'b', 'c']);
         expect(reorderPendingMessages).not.toHaveBeenCalled();
-        expect(sendPendingMessageNow).toHaveBeenCalledWith('s1', {
-            localId: 'c',
-            createdAt: 2,
-            rawRecord: { command: 'command-c' },
-            text: 'command-c',
-            displayText: undefined,
-            deliveryIntent: 'steer_now',
-        });
+        expectSendNowAction({ localId: 'c', deliveryIntent: 'steer_now' });
     });
 
     it('does not reprioritize when steer-now targets the head message', async () => {
@@ -797,17 +1131,13 @@ describe('PendingMessagesTranscriptBlock', () => {
         await screen.pressByTestIdAsync('pendingMessages.steerNow:a');
 
         expect(reorderPendingMessages).not.toHaveBeenCalled();
-        expect(sendPendingMessageNow).toHaveBeenCalledWith('s1', expect.objectContaining({
-            localId: 'a',
-            deliveryIntent: 'steer_now',
-        }));
+        expectSendNowAction({ localId: 'a', deliveryIntent: 'steer_now' });
     });
 
     it('dispatches a later exact send-now target without mutating durable FIFO order', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = createFreshSteerCapableSession();
         modalConfirm.mockResolvedValueOnce(true);
-        sendPendingMessageNow.mockResolvedValueOnce({ type: 'committed', persistence: 'transcript_committed' });
 
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
@@ -824,21 +1154,14 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(renderedPendingOrder(screen)).toEqual(['a', 'b', 'c']);
         expect(reorderPendingMessages).not.toHaveBeenCalled();
-        expect(sendPendingMessageNow).toHaveBeenCalledWith('s1', {
-            localId: 'c',
-            createdAt: 2,
-            rawRecord: { command: 'command-c' },
-            text: 'command-c',
-            displayText: undefined,
-            deliveryIntent: 'interrupt_and_send',
-        });
+        expectSendNowAction({ localId: 'c', deliveryIntent: 'interrupt_and_send' });
     });
 
     it('preserves durable FIFO order when the send-now action fails', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = createFreshSteerCapableSession();
         modalConfirm.mockResolvedValueOnce(true);
-        sendPendingMessageNow.mockRejectedValueOnce(new Error('send-now action failed'));
+        executeDefaultAction.mockResolvedValueOnce({ ok: false, errorCode: 'send_failed', error: 'send-now action failed' });
 
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
@@ -855,25 +1178,15 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(renderedPendingOrder(screen)).toEqual(['a', 'b', 'c']);
         expect(reorderPendingMessages).not.toHaveBeenCalled();
-        expect(sendPendingMessageNow).toHaveBeenCalledWith('s1', {
-            localId: 'c',
-            createdAt: 2,
-            rawRecord: { command: 'command-c' },
-            text: 'command-c',
-            displayText: undefined,
-            deliveryIntent: 'interrupt_and_send',
-        });
+        expectSendNowAction({ localId: 'c', deliveryIntent: 'interrupt_and_send' });
         expect(deletePendingMessage).not.toHaveBeenCalled();
         expect(discardPendingMessage).not.toHaveBeenCalled();
         expect(modalAlert).toHaveBeenCalledTimes(1);
     });
 
-    it('sends discarded steer-now directly without confirmation', async () => {
+    it('offers Re-queue as the only recovery for a manual discard even on a steerable Session', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = createFreshSteerCapableSession();
-        sendPendingMessageNow.mockResolvedValueOnce({ type: 'committed', persistence: 'provider_direct' });
-        deleteDiscardedPendingMessage.mockResolvedValueOnce(undefined);
-
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
             pendingMessages: [],
@@ -884,18 +1197,12 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         await hoverDiscardedMessageRow(screen, 'discarded-projection-d1');
 
-        const steerNow = screen.findByTestId('pendingMessages.discarded.steerNow:discarded-projection-d1');
-        expect(steerNow).toBeTruthy();
+        expect(screen.findByTestId('pendingMessages.discarded.steerNow:discarded-projection-d1')).toBeNull();
+        expect(screen.findByTestId('pendingMessages.discarded.sendNow:discarded-projection-d1')).toBeNull();
 
-        await screen.pressByTestIdAsync('pendingMessages.discarded.steerNow:discarded-projection-d1');
-
-        expect(sessionAbort).toHaveBeenCalledTimes(0);
-        expect(modalConfirm).toHaveBeenCalledTimes(0);
-        expect(sendPendingMessageNow).toHaveBeenCalledWith('s1', expect.objectContaining({
-            localId: 'canonical-local-d1',
-            deliveryIntent: 'steer_now',
-        }));
-        expect(deleteDiscardedPendingMessage).toHaveBeenCalledWith('s1', 'discarded-projection-d1');
+        await screen.pressByTestIdAsync('pendingMessages.discarded.requeue:discarded-projection-d1');
+        expect(executeDefaultAction).toHaveBeenCalledExactlyOnceWith('session.pending.requeue',
+            expect.objectContaining({ localId: 'canonical-local-d1' }), expect.anything());
     });
 
     it.each(['dismissed_uncertain', 'resent_as_new'] as const)(
@@ -928,7 +1235,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                 );
             });
             await screen.pressByTestIdAsync('pendingMessages.discarded.menu.copy:d1');
-            expect(setClipboardStringSafe).toHaveBeenCalledWith('archived uncertainty');
+            expect(writeClipboardText).toHaveBeenCalledWith('archived uncertainty');
         },
     );
 
@@ -980,7 +1287,8 @@ describe('PendingMessagesTranscriptBlock', () => {
                 discardedMessages: [],
             }));
 
-            expect(screen.findByTestId('pendingMessages.nonSteerableNotice')).toBeTruthy();
+            // An inactive runtime is not running, so it offers no in-flight steering to explain.
+            expect(screen.findByTestId('pendingMessages.nonSteerableNotice')).toBeNull();
 
             await hoverPendingMessageRow(screen, 'p1');
 
@@ -1034,12 +1342,10 @@ describe('PendingMessagesTranscriptBlock', () => {
 
 
     /**
-     * F-P2 (2026-08-10): `resolvePendingMessageHeightBearingChrome` is what the transcript
-     * measurement layer keys the pending row's SIZE VERSION on, and it is only sound while it names
-     * the same in-flow notice this block actually paints. Asserted from BOTH ends here: the
-     * descriptor's answer, and the notice that appears in the tree.
+     * CALM-1110: a blocked row states its reason as one line of meta in its own status row ("Blocked ·
+     * reason"), never as a separate bordered notice, so no delivery state can change the row's height.
      */
-    it('paints exactly the in-flow notice its height-bearing chrome descriptor names', async () => {
+    it('states a blocked reason inside the status row, in one line, and paints no separate notice', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const row = (overrides: Partial<PendingMessage>): PendingMessage => ({
             id: 'p1',
@@ -1053,36 +1359,74 @@ describe('PendingMessagesTranscriptBlock', () => {
             ...overrides,
         } as PendingMessage);
 
-        const cases: readonly Readonly<{
-            chrome: PendingMessageHeightBearingChrome;
-            message: PendingMessage;
-        }>[] = [
-            { chrome: 'none', message: row({ pendingDeliveryStatus: 'server_queued' }) },
-            { chrome: 'none', message: row({ pendingDeliveryStatus: 'server_delivering' }) },
-            { chrome: 'none', message: row({ source: 'local_outbound' }) },
-            // The state the sibling repository paints a notice for, and this one does not.
-            { chrome: 'none', message: row({ source: 'local_outbound', sendState: 'failed' }) },
-            {
-                chrome: 'blocked-notice',
-                message: row({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'payload_too_large' }),
-            },
+        const cases: readonly Readonly<{ blocked: boolean; message: PendingMessage }>[] = [
+            { blocked: false, message: row({ pendingDeliveryStatus: 'server_queued' }) },
+            { blocked: false, message: row({ pendingDeliveryStatus: 'server_delivering' }) },
+            { blocked: false, message: row({ source: 'local_outbound' }) },
+            { blocked: false, message: row({ source: 'local_outbound', sendState: 'failed' }) },
+            { blocked: true, message: row({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance' }) },
         ];
 
-        for (const { chrome, message } of cases) {
-            expect(resolvePendingMessageHeightBearingChrome(getPendingMessageVisualState(message)), JSON.stringify(message.pendingDeliveryStatus ?? message.sendState ?? message.source))
-                .toBe(chrome);
-
+        for (const { blocked, message } of cases) {
             const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
                 sessionId: 's1',
                 pendingMessages: [message],
                 discardedMessages: [],
             }));
-
-            expect(
-                screen.findByTestId('pendingMessages.blockedDeliveryNotice:p1') !== null,
-                `blocked notice painted for ${chrome}`,
-            ).toBe(chrome === 'blocked-notice');
+            const label = JSON.stringify(message.pendingDeliveryStatus ?? message.sendState ?? message.source);
+            expect(screen.findByTestId('pendingMessages.blockedDeliveryNotice:p1'), label).toBeNull();
+            const reason = screen.findByTestId('pendingMessages.blockedDeliveryReason:p1');
+            expect(reason !== null, label).toBe(blocked);
+            if (!reason) continue;
+            const affordance = screen.findByTestId('pendingMessages.pendingAffordance:p1')!;
+            expect(affordance.findAll(node => node === reason)).toHaveLength(1);
+            expect(reason.props.numberOfLines).toBe(1);
+            const reasonText = t('session.pendingMessages.deliveryBlockedReasons.providerUnavailableBeforeAcceptance');
+            expect(String(affordance.props.accessibilityLabel)).toContain(reasonText);
         }
+    });
+
+    it('gives a launch-owned first message no second writer and settles a refusal on the row with its draft', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const { t } = await import('@/text');
+        const launchRow = (pendingLaunch: PendingMessage['pendingLaunch']): PendingMessage => ({
+            id: 'first-turn', localId: 'first-turn', text: 'Start here', createdAt: 0, updatedAt: 0, rawRecord: {},
+            source: 'local_outbound', pendingLaunch,
+        });
+        const menuIds = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllByType('DropdownMenuItem')
+            .map(item => String(item.props.testID ?? item.props.title));
+
+        const starting = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', serverId: 'home-a', pendingMessages: [launchRow({ state: 'starting' })], discardedMessages: [],
+        }));
+        expect(starting.findByTestId('pendingMessages.startingIndicator:first-turn')).toBeTruthy();
+        expect(starting.findByTestId('pendingMessages.pendingAffordanceLabel:first-turn')?.props.children).toBe(t('newSession.startingSession'));
+        await hoverPendingMessageRow(starting, 'first-turn');
+        for (const control of ['retrySend', 'remove', 'sendNow', 'reorder', 'openDraft']) {
+            expect(starting.findByTestId(`pendingMessages.${control}:first-turn`), control).toBeNull();
+        }
+        await starting.pressByTestIdAsync('pendingMessages.message:first-turn');
+        expect(menuIds(starting)).toEqual(['pendingMessages.menu.copy:first-turn']);
+
+        const failed = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', serverId: 'home-a', discardedMessages: [],
+            pendingMessages: [launchRow({ state: 'failed', message: 'The selected model is unavailable.', draftId: 'draft-1' })],
+        }));
+        expect(failed.findByTestId('pendingMessages.pendingAffordanceLabel:first-turn')?.props.children)
+            .toBe(t('session.pendingMessages.deliveryStatus.notStarted'));
+        expect(failed.findByTestId('pendingMessages.blockedDeliveryReason:first-turn')?.props.children)
+            .toBe('The selected model is unavailable.');
+        expect(failed.findByTestId('pendingMessages.openDraft:first-turn')).toBeTruthy();
+        expect(failed.findByTestId('pendingMessages.retrySend:first-turn')).toBeNull();
+        await failed.pressByTestIdAsync('pendingMessages.message:first-turn');
+        expect(menuIds(failed)).toEqual(['pendingMessages.menu.copy:first-turn', 'pendingMessages.menu.openDraft:first-turn']);
+        // Open draft is the public `session.draft.open` Action agents reach too, never a private route push.
+        await failed.pressByTestIdAsync('pendingMessages.openDraft:first-turn');
+        await vi.waitFor(() => expect(executeDefaultAction).toHaveBeenCalledWith('session.draft.open', { draftId: 'draft-1' },
+            expect.objectContaining({ surface: 'ui', serverId: 'home-a' })));
+        expect(sendPendingMessageNow).not.toHaveBeenCalled();
+        expect(deletePendingMessage).not.toHaveBeenCalled();
+        expect(discardPendingMessage).not.toHaveBeenCalled();
     });
 
     it('keeps direct send and steer actions available without a provider reissue action for blocked pending delivery rows', async () => {
@@ -1112,7 +1456,7 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         await hoverPendingMessageRow(screen, 'p1');
 
-        expect(screen.findByTestId('pendingMessages.blockedDeliveryNotice:p1')).toBeTruthy();
+        expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:p1')).toBeTruthy();
         expect(screen.findByTestId('pendingMessages.retryDelivery:p1')).toBeNull();
         expect(screen.findByTestId('pendingMessages.markDeliveryHandled:p1')).toBeTruthy();
         expect(screen.findByTestId('pendingMessages.steerNow:p1')).toBeTruthy();
@@ -1126,6 +1470,38 @@ describe('PendingMessagesTranscriptBlock', () => {
             expect.objectContaining({ sessionId: 's1', localId: 'p1' }),
             expect.objectContaining({ surface: 'ui', expectedAccountId: 'account-a' }));
         expect(markPendingDeliveryHandled).not.toHaveBeenCalled();
+    });
+
+    it('splits the action row gap between neighbouring touch targets, so Mark handled never lands on Remove', async () => {
+        const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
+        const { layoutHitArea, hitAreaOverlap } = await import('@/dev/testkit/harness/hitFrameReach');
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = createFreshSteerCapableSession();
+        const pendingMessage = {
+            id: 'p1', localId: 'p1', text: 'blocked delivery', displayText: undefined, createdAt: 0, updatedAt: 0,
+            rawRecord: {}, source: 'server_pending', pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
+        } as PendingMessage;
+        const screen = await renderScreen(
+            <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
+                <PendingMessagesTranscriptBlock sessionId="s1" serverId="home-a" pendingMessages={[pendingMessage]} discardedMessages={[]} />
+            </HappierUiPlatformProvider>,
+        );
+        await hoverPendingMessageRow(screen, 'p1');
+        const row = flattenStyle(screen.findHostByTestId('pendingMessages.actionsOverlay:p1')!.props.style);
+        const drawn = { width: 18, height: 18 };
+        const markHandled = await layoutHitArea(() => screen.findHostByTestId('pendingMessages.markDeliveryHandled:p1'), drawn);
+        const remove = await layoutHitArea(() => screen.findHostByTestId('pendingMessages.remove:p1'), drawn);
+        // Neighbours meet halfway across the row's real gap; the destructive Remove never takes Mark handled's side.
+        expect(hitAreaOverlap(markHandled, remove, { axis: 'horizontal', gap: Number(row.gap) })).toBe(0);
+        // Above the row is the message's own press target: each action reaches only half the gap to it.
+        expect(markHandled.insets.top).toBeLessThanOrEqual(Number(row.marginTop) / 2);
+        expect(remove.insets.top).toBeLessThanOrEqual(Number(row.marginTop) / 2);
+        // The band leaves enough room that each small action still meets the 24 px pointer floor (WCAG 2.5.8).
+        for (const area of [markHandled, remove]) {
+            expect(drawn.width + area.insets.left + area.insets.right).toBeGreaterThanOrEqual(24);
+            expect(drawn.height + area.insets.top + area.insets.bottom).toBeGreaterThanOrEqual(24);
+        }
     });
 
     it.each([
@@ -1481,7 +1857,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         }));
 
         expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:server-p-delivering')?.props.children)
-            .toBe('Queued in Claude');
+            .toBe('Queued in Claude · sends after the current step');
         expect(resolvePreferredServerIdForSessionId).not.toHaveBeenCalled();
 
         modalConfirm.mockResolvedValueOnce(true);
@@ -1603,8 +1979,9 @@ describe('PendingMessagesTranscriptBlock', () => {
             await Promise.resolve();
         });
 
-        expect(deletePendingMessage).toHaveBeenCalledTimes(1);
-        expect(deletePendingMessage).toHaveBeenCalledWith('s1', 'p-delivering');
+        expect(executeDefaultAction).toHaveBeenCalledTimes(1);
+        expect(executeDefaultAction).toHaveBeenCalledWith('session.pending.withdraw',
+            expect.objectContaining({ sessionId: 's1', localId: 'p-delivering', serverId: 'home-a' }), expect.anything());
         expect(discardPendingMessage).not.toHaveBeenCalled();
     });
 
@@ -1666,6 +2043,7 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(screen.findByTestId('pendingMessages.nonSteerableNotice')).toBeTruthy();
         expect(screen.findByTestId('pendingMessages.steerBlockedTerminalDraftNotice')).toBeTruthy();
+        expect(screen.findByTestId('pendingMessages.clearTerminalComposer')).toBeFalsy();
     });
 
     it('offers to clear the terminal composer for active-turn terminal draft blockage', async () => {
@@ -1918,7 +2296,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValueOnce(true);
         sessionAbort.mockResolvedValueOnce(undefined);
-        sendPendingMessageNow.mockRejectedValueOnce(new Error('send failed'));
+        executeDefaultAction.mockResolvedValueOnce({ ok: false, errorCode: 'send_failed', error: 'send failed' });
 
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
                 sessionId: 's1',
@@ -1941,7 +2319,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValueOnce(true);
         sessionAbort.mockResolvedValueOnce(undefined);
-        sendPendingMessageNow.mockResolvedValueOnce({ type: 'retry_scheduled' });
+        executeDefaultAction.mockResolvedValueOnce({ ok: true, result: { type: 'retry_scheduled' } });
 
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
                 sessionId: 's1',
@@ -1952,7 +2330,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         await hoverPendingMessageRow(screen, 'p1');
         await screen.pressByTestIdAsync('pendingMessages.sendNow:p1');
 
-        expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
+        expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
         expect(deletePendingMessage).toHaveBeenCalledTimes(0);
         expect(discardPendingMessage).toHaveBeenCalledTimes(0);
         expect(modalAlert).toHaveBeenCalledTimes(0);
@@ -1981,7 +2359,7 @@ describe('PendingMessagesTranscriptBlock', () => {
             }));
 
             const scroll = screen.findByTestId('pendingMessages.scroll');
-            expect(scroll!.props.style?.maxHeight).toBe(resolvePendingQueueHeadMaxHeightPx(LINE_PX));
+            expect(scroll!.props.style?.maxHeight).toBe(resolvePendingQueueHeadMaxHeightPx(LINE_PX, PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX));
             expect(scroll!.props.style?.maxHeight).toBeGreaterThan(80);
             expect(screen.findByType('MarkdownView' as any)).toBeTruthy();
             expect(screen.findByTestId('pendingMessages.viewMore:p1')).toBeNull();
@@ -2010,12 +2388,12 @@ describe('PendingMessagesTranscriptBlock', () => {
             expect(screen.findByTestId('pendingMessages.scroll')!.props.style?.maxHeight).toBe(QUEUE_CAP_PX);
             // p1 is the head: never clamped, so it has no "View more". p2 is backlog: clamped.
             expect(screen.findByTestId('pendingMessages.viewMore:p1')).toBeNull();
-            expect(screen.findByTestId('pendingMessages.viewMore:p2')!.props.accessibilityRole).toBe('button');
-            expect(screen.findByTestId('pendingMessages.viewMore:p2')!.props.accessibilityState).toEqual({ expanded: false });
+            expect(screen.findByTestId('pendingMessages.viewMore:p2')!.props.role ?? screen.findByTestId('pendingMessages.viewMore:p2')!.props.accessibilityRole).toBe('button');
+            expect(screen.findByTestId('pendingMessages.viewMore:p2')!.props['aria-expanded']).toBe(false);
 
             await screen.pressByTestIdAsync('pendingMessages.viewMore:p2');
 
-            expect(screen.findByTestId('pendingMessages.viewMore:p2')!.props.accessibilityState).toEqual({ expanded: true });
+            expect(screen.findByTestId('pendingMessages.viewMore:p2')!.props['aria-expanded']).toBe(true);
         });
 
         // On the web a button role renders a <button>; a toggle inside the message's press target
@@ -2158,9 +2536,36 @@ describe('PendingMessagesTranscriptBlock', () => {
             scroll!.props.onContentSizeChange(0, QUEUE_CAP_PX + 40);
         });
 
-        expect(screen.findByTestId('pendingMessages.headerToggle')).toBeNull();
         expect(screen.findByType('ScrollView').props.style?.maxHeight).toBe(QUEUE_CAP_PX);
         expect(screen.findByType('ScrollView').props.style?.height).toBe(QUEUE_CAP_PX);
+    });
+
+    it('expands an overflowing queue from its header and collapses it back to the compact bound', async () => {
+        settingValues = {
+            transcriptPendingQueueMaxHeightPx: 80,
+            transcriptPendingQueueExpandedMaxHeightPx: 520,
+            transcriptPendingQueueReorderRowHeightPx: 24,
+        };
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1',
+                pendingMessages: queuedPendingMessages(),
+                discardedMessages: [],
+            }));
+
+        await act(async () => {
+            screen.findByTestId('pendingMessages.scroll')!.props.onContentSizeChange(0, 400);
+        });
+        expect(screen.findByType('ScrollView').props.style?.maxHeight).toBe(QUEUE_CAP_PX);
+
+        const toggle = screen.findByTestId('pendingMessages.headerToggle');
+        expect(toggle).toBeTruthy();
+        await act(async () => { toggle!.props.onPress(); });
+        expect(screen.findByType('ScrollView').props.style?.maxHeight).toBe(520);
+        expect(screen.findByType('ScrollView').props.style?.height).toBe(400);
+
+        await act(async () => { screen.findByTestId('pendingMessages.headerToggle')!.props.onPress(); });
+        expect(screen.findByType('ScrollView').props.style?.maxHeight).toBe(QUEUE_CAP_PX);
     });
 
     it('does not show a header toggle when pending content fits the compact height', async () => {
@@ -2262,12 +2667,12 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:head')?.props.children).toBe('Queued');
         expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:later')?.props.children).toBe('Queued');
         expect(screen.findByTestId('pendingMessages.pendingAffordance:head')?.props.accessibilityLabel)
-            .toBe('Queued. Waiting for runtime activity to finish');
+            .toBe('Queued. Waiting for the current work to finish');
         expect(screen.findByTestId('pendingMessages.pendingAffordance:later')?.props.accessibilityLabel)
             .toBe('Queued. Waiting for an earlier message');
     });
 
-    it('says a waiting message is held behind a blocked one and names that message for assistive tech', async () => {
+    it.each([false, true])('keeps queue-wide blocked context for assistive tech (split transcript rows: %s)', async (splitRows) => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = { active: true, presence: 'online', runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 };
         const blocked: PendingMessage = {
@@ -2277,9 +2682,11 @@ describe('PendingMessagesTranscriptBlock', () => {
             pendingDeliveryStatus: 'blocked',
             pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
         };
+        const queue = [queuedMessage('ahead', 0), blocked, queuedMessage('held', 2)];
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
-            pendingMessages: [queuedMessage('ahead', 0), blocked, queuedMessage('held', 2)],
+            pendingMessages: splitRows ? [queue[2]!] : queue,
+            ...(splitRows ? { pendingQueueContexts: resolvePendingMessagesPresentationByRecipient(queue) } : {}),
             discardedMessages: [],
         }));
 
@@ -2287,7 +2694,26 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.pendingAffordance:held')?.props.accessibilityLabel)
             .toBe('Behind a blocked message. Waiting for “Continue the retry cap review”');
         // A row ahead of the blocked one is not held by it.
-        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:ahead')?.props.children).toBe('Queued');
+        if (splitRows) {
+            expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:ahead')).toBeNull();
+            expect(screen.findByTestId('pendingMessages.reorder:held')).not.toBeNull();
+        } else {
+            expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:ahead')?.props.children).toBe('Queued');
+        }
+    });
+
+    it.each([undefined, { kind: 'execution_run' as const, runId: 'run-1' }])('selects exact recipient context from a mixed queue (%j)', async (recipient) => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = { active: true, presence: 'online', runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 };
+        const run = { ...queuedMessage('run', 0), recipient: { kind: 'execution_run' as const, runId: 'run-1' } };
+        const main = queuedMessage('main', 1);
+        const queue = [run, main];
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', recipient, pendingMessages: queue,
+            pendingQueueContexts: resolvePendingMessagesPresentationByRecipient(queue), discardedMessages: [],
+        }));
+        expect(screen.findByTestId(`pendingMessages.row:${recipient ? 'run' : 'main'}`)).not.toBeNull();
+        expect(screen.findByTestId(`pendingMessages.row:${recipient ? 'main' : 'run'}`)).toBeNull();
     });
 
     it('delegates pending edit to the composer owner without opening a prompt', async () => {
@@ -2350,7 +2776,7 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         await screen.pressByTestIdAsync('pendingMessages.discarded.copy:d1');
 
-        expect(setClipboardStringSafe).toHaveBeenCalledWith('discarded visible');
+        expect(writeClipboardText).toHaveBeenCalledWith('discarded visible');
     });
 
     it('anchors a discarded-message menu to the visible press point', async () => {
@@ -2381,7 +2807,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(menu?.props.matchTriggerWidth).toBe(false);
 
         await screen.pressByTestIdAsync('pendingMessages.discarded.menu.copy:d1');
-        expect(setClipboardStringSafe).toHaveBeenCalledWith('x'.repeat(600));
+        expect(writeClipboardText).toHaveBeenCalledWith('x'.repeat(600));
     });
 
     it('keeps pending status chips visible while hovering another message on web', async () => {

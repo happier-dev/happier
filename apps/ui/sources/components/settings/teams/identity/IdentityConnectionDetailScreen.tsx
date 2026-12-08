@@ -1,8 +1,7 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
-import { AppState } from 'react-native';
-import type { IdentityConnectionTestDiagnosticsV1 } from '@happier-dev/protocol';
+import type { IdentityConnectionTestDiagnosticsV1 } from '@happier-dev/protocol/identity/testDiagnostics';
 import type { IdentityConnectionV1, TeamPolicyV1 } from '@happier-dev/protocol/teams';
 
 import { runTeamIdentityProviderTestReturn } from '@/components/settings/home/identity/identityProviderTestReturn';
@@ -44,6 +43,7 @@ import {
     identityConnectionMode,
     identityProviderKindLabel,
     identityProviderKindMark,
+    useIdentityConnectionReadFailure,
     workosConnectionStatusLabel,
     workosConnectionStrategyLabel,
     workosSetupSteps,
@@ -62,6 +62,7 @@ import {
 } from '@/components/settings/identity/revisionedSettingsDraft';
 import { Icon } from '@/components/ui/icons/Icon';
 import { homeAdministrationIdentityConnectionPath, homeAdministrationPoliciesPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 const TEAM_IDENTITY_CONNECTION_SETTINGS = TEAM_CONNECTION_SETTINGS;
 
 const TeamManagedProviderEditItem = React.memo(function TeamManagedProviderEditItem(props: Readonly<{
@@ -158,7 +159,11 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
         ? homeAdministrationIdentityConnectionPath(props.scope.serverId, props.connectionId)
         : teamIdentityConnectionPath({ serverId: props.scope.serverId, teamId: props.teamId }, props.connectionId),
     [props.scope.serverId, props.teamId, props.connectionId]);
-    const { state, refresh } = useIdentityAdministration(props.scope, props.teamId, props.requestApproval);
+    const { state, refresh } = useIdentityAdministration(props.scope, props.teamId, props.requestApproval, props.connectionId);
+    const presentReadFailure = useIdentityConnectionReadFailure(
+        props.teamId === null ? undefined : { serverId: props.scope.serverId, teamId: props.teamId },
+        refresh, 'identity-connection',
+    );
     const client = React.useMemo(
         () => createIdentityAdministrationClient(props.scope, {
             onApprovalPending: props.requestApproval,
@@ -290,13 +295,13 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             setWorkosReturn('portal');
             refresh();
         };
-        const appStateSubscription = AppState.addEventListener('change', (nextState) => {
+        const appStateSubscription = subscribeAppStateChange((nextState) => {
             if (nextState === 'active') reconcileOnReturn();
         });
         const webWindow = typeof globalThis.window === 'undefined' ? null : globalThis.window;
         webWindow?.addEventListener?.('focus', reconcileOnReturn);
         return () => {
-            appStateSubscription.remove();
+            appStateSubscription();
             webWindow?.removeEventListener?.('focus', reconcileOnReturn);
         };
     }, [portalReturnController, refresh]);
@@ -378,7 +383,11 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
         ] : undefined}
     />;
     if (state.kind === 'loading') return <>{header}{props.conditionBanners}<ItemGroup><SurfaceStateCard testID="identity-connection-loading" kind="loading" size="line" title={t('common.loading')} accessibilitySemantics="status" /></ItemGroup></>;
-    if (state.kind === 'unavailable') return <>{header}{props.conditionBanners}<ItemGroup><SurfaceStateCard testID="identity-connection-unavailable" kind="error" size="line" title={identityAdministrationFailureMessage(state.failure.code)} diagnosticCode={state.failure.code} action={state.failure.retryable ? { label: t('common.retry'), onPress: refresh, testID: 'identity-connection-retry' } : undefined} accessibilitySemantics="alert" /></ItemGroup></>;
+    if (state.kind === 'unavailable') {
+        const { title, diagnosticCode, action } = presentReadFailure(state.failure);
+        return <>{header}{props.conditionBanners}<ItemGroup><SurfaceStateCard testID="identity-connection-unavailable" kind="error" size="line" title={title} diagnosticCode={diagnosticCode} action={action} accessibilitySemantics="alert" /></ItemGroup></>;
+    }
+    const readFailure = state.failure ? presentReadFailure(state.failure) : null;
     if (!connection) return <>{header}{props.conditionBanners}<ItemGroup><SurfaceStateCard testID="identity-connection-not-found" kind="unavailable" size="line" title={t('teams.errors.notFound')} /></ItemGroup></>;
 
     const mode = identityConnectionMode(connection) === 'sign_in_time_groups' ? t('teams.authentication.mode.signInTimeGroups') : t('teams.authentication.mode.signInOnly');
@@ -541,7 +550,14 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                 return;
             }
             if (signal.aborted) return;
-            const finishRemoval = () => router.back();
+            const finishRemoval = async (value: TeamIdentityActionOutput<'teams.identity.connections.remove'>) => {
+                if (value.outcome === 'disabled_pending_completion') {
+                    refresh();
+                    await Modal.alertAsync(t('identityAdministration.disabled'), t('identityAdministration.removalPending'));
+                    return;
+                }
+                router.back();
+            };
             const result = await client.execute(
                 'teams.identity.connections.remove',
                 { v: 1, teamId: props.teamId, connectionId: connection.id, expectedRevision: preflight.value.connection.revision },
@@ -551,7 +567,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             if (!result.ok) {
                 if ('approvalPending' in result) return;
                 reportActionFailure(result.failure.code);
-            } else finishRemoval();
+            } else await finishRemoval(result.value);
         } finally { if (!signal.aborted) setPending(null); }
     };
 
@@ -681,7 +697,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
     return <>
         {header}
         {props.conditionBanners}
-        {state.stale ? <AttentionBanner testID="identity-connection-stale" title={t('teams.unavailable.offline')} description={t('teams.stale.label')} accessibilityLiveRegion="polite" action={{ label: t('common.retry'), onPress: refresh }} /> : null}
+        {readFailure ? <AttentionBanner testID="identity-connection-stale" title={readFailure.title} description={readFailure.unreachable ? t('teams.stale.label') : undefined} accessibilityLiveRegion="polite" action={readFailure.action} /> : null}
         {workosReturnRefreshing ? <ItemGroup><SurfaceStateCard testID="identity-workos-return-checking" kind="loading" size="line" title={t('identityAdministration.workosCheckSetup')} accessibilitySemantics="status" /></ItemGroup> : null}
         {isWorkos ? null : <SettingSection section={TEAM_IDENTITY_CONNECTION_SETTINGS.sectionRefs.configuration} answersFor={[TEAM_CONNECTION_SETTINGS.sectionRefs.groupMappings]}><ItemGroup title={connection.provider.displayName}>
             <Item testID="identity-connection-status" title={t('teams.authentication.detail.status')} detail={connectionStateLabel(connection.state)} showChevron={false} />
@@ -753,7 +769,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                 /> : null}
             </ItemGroup></SettingAnchor>
         ) : null}
-        {testDiagnostics ? <IdentityTestDiagnosticsGroup diagnostics={testDiagnostics} groupMappings={props.teamId !== null} /> : null}
+        {testDiagnostics ? <IdentityTestDiagnosticsGroup diagnostics={testDiagnostics} groupMappings={props.teamId !== null} scope={props.scope} /> : null}
         {props.teamId === null && isWorkos ? <ItemGroup description={t('identityAdministration.homeWorkosOffboarding')}>
             <Item title={t('homeGovernance.signInTitle')} subtitle={t('identityAdministration.homeWorkosEnableDetail')} onPress={() => router.push(homeAdministrationPoliciesPath(props.scope.serverId))} />
         </ItemGroup> : null}

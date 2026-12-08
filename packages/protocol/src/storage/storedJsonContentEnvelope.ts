@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 // Canonical envelope for JSON-like content that may be plaintext or opaque ciphertext.
 //
@@ -14,10 +14,21 @@ export const StoredJsonContentEnvelopeSchema = lazyZodSchema(() => z.discriminat
   z.object({
     t: z.literal('encrypted'),
     c: z.string().check(z.minLength(1)),
+    // A resource key purpose must never disappear into Account ciphertext.
+    k: z.optional(z.never()),
   }),
 ]));
 
 export type StoredJsonContentEnvelope = z.infer<typeof StoredJsonContentEnvelopeSchema>;
+
+/** Task ciphertext is sealed with its own resource key, never the Account key. */
+export const TaskResourceStoredJsonContentEnvelopeSchema = lazyZodSchema(() => z.strictObject({
+  t: z.literal('encrypted'),
+  k: z.literal('task'),
+  c: z.string().check(z.minLength(1)),
+}));
+
+export type TaskResourceStoredJsonContentEnvelope = z.infer<typeof TaskResourceStoredJsonContentEnvelopeSchema>;
 
 /**
  * The single Account-mode/envelope agreement rule. Persisted `Account.encryptionMode`

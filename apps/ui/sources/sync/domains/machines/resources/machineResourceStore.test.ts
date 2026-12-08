@@ -13,6 +13,7 @@ import {
   MachineResourceSummaryV1Schema,
   projectMachineResourceSummaryV1,
 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { MachineVitalsSampleV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import type {
   MachineResourceRpcResult,
   MachineVitalsWatchInput,
@@ -112,6 +113,249 @@ describe('machine resources subscription owner', () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    { view: 'summary' as const, intervalMs: 15_000 },
+    { view: 'overview' as const, intervalMs: 2_000 },
+  ])('opens one live watch for a visible minute in $view', async ({ view, intervalMs }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(60_000);
+    const h = harness(() => Date.now());
+    const input = { ...key, view };
+    const held: { deliver?: (point: MachineVitalsSampleV1) => void } = {};
+    const open = vi.fn(async (request: Parameters<NonNullable<import('./machineResourceStore').MachineResourceClients['streamClient']>>[0]) => {
+      request.onDispatched();
+      held.deliver = point => request.onUpdate({ v: 1, kind: 'sample', sample: point });
+      await new Promise<void>(resolve => request.signal?.addEventListener('abort', () => resolve(), { once: true }));
+      return { kind: 'closed' as const, reasonCode: 'viewer_closed' };
+    });
+    const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
+    const release = store.demand(input);
+    try {
+      await settle();
+      const until = Date.now() + 60_000;
+      while (Date.now() < until) {
+        await vi.advanceTimersByTimeAsync(intervalMs);
+        held.deliver?.({ ...sample(Date.now()), intervalMs });
+      }
+      expect(store.getState(input).snapshot?.sample?.sampledAt).toBe(until);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(h.watchClient).not.toHaveBeenCalled();
+      release();
+      await Promise.resolve();
+      expect(open.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      held.deliver?.(sample(Date.now()));
+      expect(store.getState(input).snapshot?.sample?.sampledAt).toBe(until);
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally { release(); store.reset(); }
+  });
+
+  it.each([
+    { kind: 'unsupported' as const, reasonCode: 'capture_source_unavailable', legacy: true },
+    { kind: 'closed' as const, reasonCode: 'capture_source_denied', legacy: false },
+  ])('uses the old watch only when live streaming is unsupported ($reasonCode)', async ({ kind, reasonCode, legacy }) => {
+    const h = harness();
+    const open = vi.fn(async () => ({ kind, reasonCode }));
+    const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
+    const input = { ...key, view: 'overview' as const };
+    const release = store.demand(input);
+    try {
+      await settle();
+      if (legacy) {
+        expect(h.watchClient).toHaveBeenCalledTimes(1);
+        h.watches[0]?.answer.resolve({ ok: true, value: { changed: true, samples: [sample(62_000)] } });
+        await settle();
+        expect(h.watchClient).toHaveBeenCalledTimes(2);
+        expect(open).toHaveBeenCalledTimes(1);
+      } else {
+        expect(h.watchClient).not.toHaveBeenCalled();
+        expect(store.getState(input).errorCode).toBe(reasonCode);
+      }
+    } finally { release(); store.reset(); }
+  });
+
+  it('rearms only for delivered samples and does no work for retained or withdrawn Machines', async () => {
+    vi.useFakeTimers();
+    const h = harness(() => Date.now());
+    const retained = Array.from({ length: 128 }, (_, index) => ({ ...key, machineId: `machine-${index}` }));
+    for (const input of retained) h.store.getState(input);
+    const visible = retained.slice(0, 2);
+    const releases = visible.flatMap(input => [h.store.demand(input), h.store.demand(input)]);
+    try {
+      await settle();
+      expect(h.snapshotClient).toHaveBeenCalledTimes(2);
+      expect(h.watchClient).toHaveBeenCalledTimes(2);
+      // The daemon owns cadence. The client starts no timer to re-read or re-arm a parked watch.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.snapshotClient).toHaveBeenCalledTimes(2);
+      expect(h.watchClient).toHaveBeenCalledTimes(2);
+      for (const watch of h.watches.slice()) {
+        watch.answer.resolve({ ok: true, value: { changed: true, samples: [sample(75_000)] } });
+      }
+      await settle();
+      expect(h.watchClient).toHaveBeenCalledTimes(4);
+      for (const release of releases) release();
+      await settle();
+      expect(h.watches.slice(-2).every(watch => watch.input.signal?.aborted)).toBe(true);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(h.snapshotClient).toHaveBeenCalledTimes(2);
+      expect(h.watchClient).toHaveBeenCalledTimes(4);
+    } finally { for (const release of releases) release(); h.store.reset(); }
+  });
+
+  it('shares one active transport per Machine across summary and Overview without restarting another Machine', async () => {
+    const h = harness();
+    const overview = { ...key, view: 'overview' as const };
+    const other = { ...key, machineId: 'machine-b' };
+    const summaryOff = h.store.demand(key);
+    const overviewOff = h.store.demand(overview);
+    const otherOff = h.store.demand(other);
+    const active = (machineId: string) => h.watches.filter(watch => watch.input.machineId === machineId && !watch.input.signal?.aborted);
+    try {
+      await Promise.all([h.store.read(key), h.store.read(overview), h.store.read(other)]);
+      await settle();
+      expect(active('machine-a')).toHaveLength(1);
+      expect(active('machine-a')[0]!.input.view).toBe('overview');
+      expect(active('machine-b')).toHaveLength(1);
+      const otherWatch = active('machine-b')[0];
+      overviewOff(); await settle();
+      expect(active('machine-a')).toHaveLength(1);
+      expect(active('machine-a')[0]!.input.view).toBe('summary');
+      expect(active('machine-b')).toEqual([otherWatch]);
+      summaryOff(); await settle();
+      expect(active('machine-a')).toEqual([]);
+      expect(active('machine-b')).toEqual([otherWatch]);
+    } finally { overviewOff(); summaryOff(); otherOff(); h.store.reset(); }
+  });
+
+  it('adopts delivered samples and a later snapshot when the Machine wall clock steps backwards', async () => {
+    const h = harness();
+    const overview = { ...key, view: 'overview' as const };
+    const stop = h.store.demand(overview);
+    try {
+      await h.store.read(overview);
+      await settle();
+      expect(h.watches).toHaveLength(1);
+      h.watches[0]!.answer.resolve({ ok: true, value: { changed: true, samples: [
+        { ...sample(45_000), cpu: { reported: true, busyPct: 45 } },
+        { ...sample(30_000), cpu: { reported: true, busyPct: 70 } },
+      ] } });
+      await settle();
+      expect(h.store.getState(overview).snapshot?.sample).toMatchObject({ sampledAt: 30_000, cpu: { busyPct: 70 } });
+      expect(h.store.getState(overview).samples.map(point => point.sampledAt)).toEqual([60_000, 45_000, 30_000]);
+      expect(h.watches.at(-1)!.input.sinceSampledAt).toBe(30_000);
+      h.snapshotClient.mockResolvedValue({ ok: true, value: { ...snapshot(15_000),
+        sample: { ...sample(15_000), cpu: { reported: true, busyPct: 80 } } } });
+      await h.store.read(overview);
+      expect(h.store.getState(overview).snapshot?.sample).toMatchObject({ sampledAt: 15_000, cpu: { busyPct: 80 } });
+    } finally { stop(); h.store.reset(); }
+  });
+
+  it('projects equivalent snapshot and streamed samples across a missing minute with the same gaps and availability', async () => {
+    const h = harness(() => 180_000);
+    const stop = h.store.demand(key);
+    try {
+      await h.store.read(key);
+      await settle();
+      const incoming = sample(180_000);
+      incoming.memory = { reported: false, reason: 'unavailable' };
+      h.watches[0]!.answer.resolve({ ok: true, value: { changed: true, samples: [incoming] } });
+      await settle();
+      const complete: MachineVitalsSnapshotV1 = {
+        state: 'reporting', sample: incoming,
+        series5m: {
+          cpu: [{ t: 60_000, y: 20 }, { t: 75_000, y: null }, { t: 180_000, y: 20 }],
+          memory: [{ t: 60_000, y: 80 }, { t: 75_000, y: null }, { t: 180_000, y: null }],
+          networkRx: [{ t: 60_000, y: 12 }, { t: 75_000, y: null }, { t: 180_000, y: 12 }],
+          networkTx: [{ t: 60_000, y: 3 }, { t: 75_000, y: null }, { t: 180_000, y: 3 }],
+        },
+      };
+      // Compare the public projection as well as a reopened client: the daemon
+      // snapshot and the streaming consumer must not define competing slots.
+      expect(h.store.getState(key).summary).toEqual(projectMachineResourceSummaryV1(complete));
+      expect(h.store.getState(key).summary?.cpu.series.slice(1, -1).every(point => point.y === null)).toBe(true);
+      expect(h.store.getState(key).summary?.memory.availableBytes).toBeNull();
+      const reopened = harness(() => 180_000);
+      reopened.snapshotClient.mockResolvedValueOnce({ ok: true, value: complete });
+      await reopened.store.read(key);
+      expect(reopened.store.getState(key).summary).toEqual(h.store.getState(key).summary);
+      reopened.store.reset();
+    } finally { stop(); h.store.reset(); }
+  });
+
+  it('does not let a parked snapshot overwrite a delivered backward-clock observation', async () => {
+    const h = harness();
+    const stop = h.store.demand(key);
+    try {
+      await h.store.read(key);
+      await settle();
+      const parked = createDeferred<MachineResourceRpcResult<MachineVitalsSnapshotV1>>();
+      h.snapshotClient.mockReturnValueOnce(parked.promise);
+      const read = h.store.read(key);
+      h.watches[0]!.answer.resolve({ ok: true, value: { changed: true, samples: [
+        { ...sample(30_000), cpu: { reported: true, busyPct: 70 } },
+      ] } });
+      await settle();
+      parked.resolve({ ok: true, value: snapshot() });
+      await read;
+      expect(h.store.getState(key).snapshot?.sample).toMatchObject({ sampledAt: 30_000, cpu: { busyPct: 70 } });
+    } finally { stop(); h.store.reset(); }
+  });
+
+  it('adopts both delivered observations when a clock step repeats a wall label in a summary batch', async () => {
+    const h = harness();
+    const stop = h.store.demand(key);
+    try {
+      await h.store.read(key);
+      await settle();
+      h.watches[0]!.answer.resolve({ ok: true, value: { changed: true, samples: [
+        { ...sample(45_000), cpu: { reported: true, busyPct: 45 } },
+        { ...sample(45_000), cpu: { reported: true, busyPct: 70 } },
+      ] } });
+      await settle();
+      expect(h.store.getState(key).summary?.cpu.busyPct).toBe(70);
+      expect(h.store.getState(key).samples.map(point => point.cpu.reported ? point.cpu.busyPct : null)).toEqual([20, 45, 70]);
+      expect(h.store.getState(key).snapshot?.series5m.cpu).toEqual([{ t: 45_000, y: 45 }]);
+    } finally { stop(); h.store.reset(); }
+  });
+
+  it('retains the CPU summary identity across sub-display load changes and delivers a readable change', async () => {
+    const h = harness();
+    const response = (load1: number): MachineVitalsSnapshotV1 => ({
+      ...snapshot(),
+      sample: MachineVitalsSampleV1Schema.parse({ ...sample(60_000),
+        cpu: { reported: true, busyPct: 20, load1 } }),
+    });
+    h.snapshotClient.mockResolvedValue({ ok: true, value: response(2.314) });
+    await h.store.read(key);
+    h.store.setPublishedHost(key, { logicalCores: 8, effectiveCores: 0.5, memoryTotalBytes: 100, bootedAt: 0 });
+    const cpu = h.store.getState(key).summary?.cpu;
+    expect(cpu).toMatchObject({ load1: 2.31, logicalCores: 8, effectiveCores: 0.5 });
+    let publications = 0;
+    const stop = h.store.observe(key, () => { publications++; });
+    try {
+      for (let refresh = 0; refresh < 12; refresh++) {
+        h.store.setPublishedHost(key, { logicalCores: 8, effectiveCores: 0.5, memoryTotalBytes: 100, bootedAt: 0 });
+      }
+      expect(publications).toBe(0);
+      for (let sample = 0; sample < 12; sample++) {
+        h.snapshotClient.mockResolvedValue({ ok: true, value: response(2.3101 + sample * 0.0001) });
+        await h.store.read(key);
+        expect(h.store.getState(key).summary?.cpu).toBe(cpu);
+      }
+      h.snapshotClient.mockResolvedValue({ ok: true, value: response(2.326) });
+      await h.store.read(key);
+      expect(h.store.getState(key).summary?.cpu).not.toBe(cpu);
+      expect(h.store.getState(key).summary?.cpu).toMatchObject({ load1: 2.33 });
+      h.store.setPublishedHost(key, { logicalCores: 8, effectiveCores: 0.25, memoryTotalBytes: 100, bootedAt: 0 });
+      expect(h.store.getState(key).summary?.cpu).toMatchObject({ load1: 2.33, effectiveCores: 0.25 });
+      expect(publications).toBeGreaterThan(0);
+      await h.store.read({ ...key, view: 'overview' });
+      expect(h.store.getState({ ...key, view: 'overview' }).summary?.cpu)
+        .toMatchObject({ load1: 2.33, logicalCores: 8, effectiveCores: 0.25 });
+    } finally { stop(); h.store.reset(); }
+  });
+
   it('reads a fresh sample on its Home reconnect without waiting for the held watch or looping on request success', async () => {
     const h = harness(() => 75_000);
     const release = h.store.demand(key);
@@ -202,6 +446,27 @@ describe('machine resources subscription owner', () => {
     release();
     h.store.reset();
   }, 120_000);
+
+  it('isolates service histories from the Machine and other services, sharing only identical demand', async () => {
+    const h = harness();
+    const machine = { ...key, range: '1h' as const };
+    const a = { ...machine, serviceId: 'a' };
+    const b = { ...machine, serviceId: 'b' };
+    h.historyClient.mockImplementation(async input => ({ ok: true, value: {
+      range: input.range, bucketMs: 60_000, points: [],
+      today: { rxBytes: input.serviceId === 'a' ? 1 : input.serviceId === 'b' ? 2 : 3, txBytes: 0 },
+      ...(input.serviceId ? { service: { serviceId: input.serviceId, points: [] } } : {}),
+    } }));
+    await Promise.all([h.store.readHistory(a), h.store.readHistory(a), h.store.readHistory(b), h.store.readHistory(machine)]);
+    expect(h.historyClient).toHaveBeenCalledTimes(3);
+    expect([a, b, machine].map(input => h.store.getHistory(input).history?.today.rxBytes)).toEqual([1, 2, 3]);
+    expect([a, b, machine].map(input => h.store.getHistory(input).history?.service?.serviceId)).toEqual(['a', 'b', undefined]);
+    h.historyClient.mockResolvedValueOnce({ ok: false, reason: 'request_failed' });
+    await h.store.retryHistory(a);
+    expect(h.store.getHistory(a).status).toBe('error');
+    expect(h.store.getHistory(b).status).toBe('ready');
+    expect(h.store.getHistory(machine).status).toBe('ready');
+  });
 
   it('retains unchanged history points and totals when a range answer changes one point', async () => {
     const h = harness();
@@ -373,14 +638,15 @@ describe('machine resources subscription owner', () => {
       18,
       19,
     ]);
-    // Each slot keeps the time of the observation that covers it; nothing is invented between them.
-    expect(cpu[1]).toEqual({ t: 60_000, y: 10 });
+    // The canonical projection timestamps covered 15-second buckets at their boundary;
+    // the source minute value covers each bucket until its 60-second expiry.
+    expect(cpu[1]).toEqual({ t: 75_000, y: 10 });
 
     // The tick slowing from the Overview's 2 s to the list's 15 s is a cadence change, not a skipped sample.
     const slower = { ...sample(372_000), intervalMs: 15_000 };
     h.watches[0]!.answer.resolve({ ok: true, value: { changed: true, samples: [{ ...sample(358_000), intervalMs: 2_000 }, slower] } });
     await settle();
-    expect(h.store.getState(key).snapshot?.series5m.cpu.at(-1)).toEqual({ t: 372_000, y: 20 });
+    expect(h.store.getState(key).snapshot?.series5m.cpu.at(-1)).toEqual({ t: 360_000, y: 20 });
     expect(h.store.getState(key).snapshot?.series5m.cpu.some(point => point.y === null && point.t > 300_000)).toBe(false);
     release();
     h.store.reset();
@@ -634,6 +900,7 @@ describe('machine resources subscription owner', () => {
     releaseA();
     expect(h.watches.at(-1)?.input.signal?.aborted).toBe(false);
     releaseB();
+    await Promise.resolve();
     expect(h.watches.at(-1)?.input.signal?.aborted).toBe(true);
     expect(h.store.getState(key)).toBe(after);
     h.store.reset();
@@ -798,7 +1065,7 @@ describe('machine resources subscription owner', () => {
     h.store.reset();
   });
 
-  it('appends raw one-hour live data and refreshes only demanded daemon history at the minute frontier', async () => {
+  it.each([undefined, 'web'])('appends raw one-hour live data and refreshes only demanded daemon history at the minute frontier (service=%s)', async serviceId => {
     const h = harness();
     let rxBytes = 0;
     h.historyClient.mockImplementation(async (input) => ({
@@ -811,7 +1078,7 @@ describe('machine resources subscription owner', () => {
       },
     }));
     const overviewKey = { ...key, view: 'overview' as const };
-    const historyKey = { ...key, range: '24h' as const };
+    const historyKey = { ...key, range: '24h' as const, serviceId };
     const releaseHistory = h.store.demandHistory(historyKey);
     const release = h.store.demand(overviewKey);
     await settle();
@@ -845,12 +1112,14 @@ describe('machine resources subscription owner', () => {
 
   it('remembers method-not-found across views and retry until daemon state changes', async () => {
     const h = harness();
-    h.snapshotClient.mockResolvedValueOnce({
+    const failure = {
       ok: false,
       reason: 'older_happier',
-    });
+      errorCode: 'METHOD_NOT_FOUND',
+    } as const;
+    h.snapshotClient.mockResolvedValueOnce(failure);
     await h.store.read(key);
-    expect(h.store.getState(key).status).toBe('not_reported');
+    expect(h.store.getState(key)).toMatchObject({ status: 'not_reported', failure });
     const release = h.store.demand({ ...key, view: 'overview' });
     h.store.retry(key);
     await settle();
@@ -859,6 +1128,18 @@ describe('machine resources subscription owner', () => {
     h.store.daemonStateChanged(key, 2);
     await settle();
     expect(h.store.getState({ ...key, view: 'overview' }).status).toBe('ready');
+    release();
+    h.store.reset();
+  });
+
+  it('retains the unsupported watch diagnostics while hiding the unavailable samples', async () => {
+    const h = harness();
+    const release = h.store.demand(key);
+    await settle();
+    const failure = { ok: false, reason: 'older_happier', errorCode: 'METHOD_NOT_FOUND' } as const;
+    h.watches[0]!.answer.resolve(failure);
+    await settle();
+    expect(h.store.getState(key)).toMatchObject({ status: 'not_reported', snapshot: null, failure });
     release();
     h.store.reset();
   });
@@ -892,7 +1173,7 @@ describe('machine resources subscription owner', () => {
   });
 
   it.each(['summary', 'overview'] as const)(
-    'fresh %s answers replace sibling memory as a whole, retaining only independent extras',
+    'fresh %s answers keep one coherent memory observation and only retain extras outside the selected view',
     async (view) => {
       let now = 60_000;
       const h = harness(() => now);
@@ -919,16 +1200,22 @@ describe('machine resources subscription owner', () => {
         },
       };
       h.snapshotClient.mockResolvedValueOnce({ ok: true, value: held });
-      await h.store.read(sibling);
+      await h.store.read({ ...key, view: 'overview' });
+      const { thermal: _thermal, ...summarySample } = held.sample;
       h.snapshotClient.mockResolvedValueOnce({
         ok: true,
         value: {
           ...held,
-          sample: { ...held.sample, thermal: { state: 'fair' as const } },
+          // Mirror the real daemon's summary projection: it omits independent
+          // Overview extras instead of supplying an alternate thermal reading.
+          sample: view === 'summary' ? summarySample : { ...held.sample, thermal: { state: 'fair' as const } },
         },
       });
       const release = h.store.demand(source);
       await settle();
+      expect(h.store.getState(source).snapshot?.sample?.thermal).toEqual(
+        view === 'summary' ? held.sample.thermal : { state: 'fair' },
+      );
       now = 120_000;
       expect(isMachineResourceStateStale(h.store.getState(sibling), now)).toBe(
         true,
@@ -943,12 +1230,10 @@ describe('machine resources subscription owner', () => {
       await settle();
       const fresh = h.store.getState(sibling);
       expect(fresh.snapshot?.sample?.sampledAt).toBe(now);
-      expect(fresh.snapshot?.sample?.thermal).toEqual(held.sample.thermal);
+      expect(fresh.snapshot?.sample?.thermal).toEqual(view === 'summary' ? held.sample.thermal : undefined);
       expect(fresh.snapshot?.sample?.memory).toEqual(incoming.memory);
       expect(fresh.snapshot?.sample?.memory).not.toHaveProperty('composition');
-      expect(
-        h.store.getState(source).snapshot?.sample?.thermal,
-      ).toBeUndefined();
+      expect(h.store.getState(source)).toBe(fresh);
       expect(fresh.status).toBe('ready');
       expect(isMachineResourceStateStale(fresh, now)).toBe(false);
       expect(h.store.getState(sibling)).toBe(fresh);
@@ -962,7 +1247,7 @@ describe('machine resources subscription owner', () => {
       await h.store.read(source);
       expect(h.store.getState(sibling).snapshot?.sample?.sampledAt).toBe(now);
       expect(h.store.getState(sibling).snapshot?.sample?.thermal).toEqual(
-        held.sample.thermal,
+        view === 'summary' ? held.sample.thermal : undefined,
       );
       release();
       h.store.reset();
@@ -977,7 +1262,12 @@ describe('machine resources subscription owner', () => {
     await settle();
     h.snapshotClient.mockResolvedValueOnce({
       ok: true,
-      value: snapshot(75_000),
+      value: { ...snapshot(75_000), series5m: {
+        cpu: [...snapshot().series5m.cpu, ...snapshot(75_000).series5m.cpu],
+        memory: [...snapshot().series5m.memory, ...snapshot(75_000).series5m.memory],
+        networkRx: [...snapshot().series5m.networkRx, ...snapshot(75_000).series5m.networkRx],
+        networkTx: [...snapshot().series5m.networkTx, ...snapshot(75_000).series5m.networkTx],
+      } },
     });
     await h.store.read(key);
     const detailed = sample(75_000);
@@ -1131,7 +1421,7 @@ describe('machine resources subscription owner', () => {
     h.store.reset();
   });
 
-  it('recovers a failed sibling from an authorized answer at the same sample frontier without duplicating chart points', async () => {
+  it('recovers the shared observation at an equal frontier or after a clock step without duplicating chart points', async () => {
     const h = harness();
     const overview = { ...key, view: 'overview' as const };
     await h.store.read(overview);
@@ -1159,7 +1449,10 @@ describe('machine resources subscription owner', () => {
       value: snapshot(59_000),
     });
     await h.store.read(key);
-    expect(h.store.getState(overview).status).toBe('error');
+    // A lower wall label alone is not proof of an old answer. The separate
+    // in-flight-read tests retain the real superseding-observation contract.
+    expect(h.store.getState(overview)).toMatchObject({ status: 'ready', snapshot: { sample: { sampledAt: 59_000 } } });
+    expect(h.store.getState(overview)).toBe(h.store.getState(key));
     h.store.reset();
   });
 

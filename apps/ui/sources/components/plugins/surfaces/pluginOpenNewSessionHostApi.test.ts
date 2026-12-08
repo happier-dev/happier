@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { TriagePrepareReviewWorkspaceResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import type {
     PluginUiHostApiRequestEnvelopeV1,
     PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
 
-import { createPluginOpenNewSessionHostApiHandler } from './pluginOpenNewSessionHostApi';
+import { createPluginOpenNewSessionHostApiHandler, createPluginOpenSideChatHostApiHandler } from './pluginOpenNewSessionHostApi';
+
+const triageCaller = { pluginId: 'happier.triage', contributionLocalId: 'triage-app' } as const;
 
 const accountLifetime = Object.freeze({
     scope: Object.freeze({ serverId: 'server-a', accountId: 'account-a' }),
@@ -72,10 +75,44 @@ const executeSelectedOperation = vi.fn(async () => ({
 } as const));
 
 describe('openNewSession Host API producer', () => {
-    it('attributes the exact plugin and Account scope and settles with JSON null', async () => {
+    it.each([
+        { kind: 'unavailable', reason: 'account' },
+        { kind: 'unavailable', reason: 'scmResolver' },
+        { kind: 'refused', reason: 'observedHeadMoved' },
+    ] as const)('retains the preparation owner $kind/$reason diagnostics without navigating', async (result) => {
         const openNewSession = vi.fn(async () => ({ kind: 'opened' as const, dataId: 'handoff-1', draftId: 'draft-1' }));
         const handler = createPluginOpenNewSessionHostApiHandler({
-            pluginId: 'happier.triage',
+            ...triageCaller, accountLifetime, isCurrent: () => true,
+            executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+            // Preserve the real contribution result contract at the transport boundary.
+            executeSelectedOperation: async () => TriagePrepareReviewWorkspaceResultV1Schema.parse(result),
+            openNewSession,
+        });
+
+        await expect(handler(request({ checkoutIntent: 'preparedReviewWorkspace' }), {
+            targetedOperation: operation, selectedActionInput: selected,
+        })).resolves.toEqual({ code: 'unavailable', diagnostics: [result.kind, result.reason] });
+        expect(openNewSession).not.toHaveBeenCalled();
+    });
+
+    it('retains the preparation owner workspaceRequired reason without navigating', async () => {
+        const openNewSession = vi.fn(async () => ({ kind: 'opened' as const, dataId: 'handoff-1', draftId: 'draft-1' }));
+        const handler = createPluginOpenNewSessionHostApiHandler({
+            ...triageCaller, accountLifetime, isCurrent: () => true,
+            executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+            // The selected operation is a transport boundary; its typed refusal is not a navigation failure.
+            executeSelectedOperation: async () => ({ kind: 'workspaceRequired' }),
+            openNewSession,
+        });
+        await expect(handler(request({ checkoutIntent: 'preparedReviewWorkspace' }), {
+            targetedOperation: operation, selectedActionInput: selected,
+        })).resolves.toEqual({ code: 'unavailable', diagnostics: ['workspaceRequired'] });
+        expect(openNewSession).not.toHaveBeenCalled();
+    });
+    it('attributes the bound plugin contribution and Account scope and settles with JSON null', async () => {
+        const openNewSession = vi.fn(async () => ({ kind: 'opened' as const, dataId: 'handoff-1', draftId: 'draft-1' }));
+        const handler = createPluginOpenNewSessionHostApiHandler({
+            ...triageCaller,
             accountLifetime,
             isCurrent: () => true,
             executeSelectedOperation,
@@ -85,7 +122,7 @@ describe('openNewSession Host API producer', () => {
         await expect(handler(request({ prompt: 'Repair CI' }))).resolves.toBeNull();
         expect(openNewSession).toHaveBeenCalledWith(expect.objectContaining({
             seed: { prompt: 'Repair CI' },
-            pluginId: 'happier.triage',
+            ...triageCaller,
             scope: accountLifetime.scope,
         }));
     });
@@ -93,7 +130,7 @@ describe('openNewSession Host API producer', () => {
     it('materializes the exact selected operation before opening on its exact machine', async () => {
         const openNewSession = vi.fn(async () => ({ kind: 'opened' as const, dataId: 'handoff-1', draftId: 'draft-1' }));
         const handler = createPluginOpenNewSessionHostApiHandler({
-            pluginId: 'happier.triage',
+            ...triageCaller,
             accountLifetime,
             isCurrent: () => true,
             executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
@@ -132,7 +169,7 @@ describe('openNewSession Host API producer', () => {
     it('refuses retired, malformed, stale-target, failed and cancelled preparation before navigation', async () => {
         const openNewSession = vi.fn(async () => ({ kind: 'opened' as const, dataId: 'handoff-1', draftId: 'draft-1' }));
         const stale = createPluginOpenNewSessionHostApiHandler({
-            pluginId: 'happier.triage',
+            ...triageCaller,
             accountLifetime: { ...accountLifetime, isCurrent: () => false },
             isCurrent: () => true,
             executeSelectedOperation,
@@ -144,7 +181,7 @@ describe('openNewSession Host API producer', () => {
         });
 
         const handler = createPluginOpenNewSessionHostApiHandler({
-            pluginId: 'happier.triage',
+            ...triageCaller,
             accountLifetime,
             isCurrent: () => true,
             executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
@@ -163,13 +200,13 @@ describe('openNewSession Host API producer', () => {
                 machineId: 'machine-b',
             },
         }), { targetedOperation: operation, selectedActionInput: selected })).resolves.toEqual({
-            code: 'invalid_payload',
-            diagnostics: ['prepared_review_workspace_selection_invalid'],
+            code: 'unavailable',
+            diagnostics: ['workspaceMismatch'],
         });
         expect(openNewSession).not.toHaveBeenCalled();
 
         const failed = createPluginOpenNewSessionHostApiHandler({
-            pluginId: 'happier.triage',
+            ...triageCaller,
             accountLifetime,
             isCurrent: () => true,
             executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
@@ -181,13 +218,13 @@ describe('openNewSession Host API producer', () => {
             { targetedOperation: operation, selectedActionInput: selected },
         )).resolves.toEqual({
             code: 'unavailable',
-            diagnostics: ['prepared_review_workspace_unavailable'],
+            diagnostics: ['workspaceMismatch'],
         });
         expect(openNewSession).not.toHaveBeenCalled();
 
         const controller = new AbortController();
         const cancelled = createPluginOpenNewSessionHostApiHandler({
-            pluginId: 'happier.triage',
+            ...triageCaller,
             accountLifetime,
             isCurrent: () => true,
             executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
@@ -206,4 +243,16 @@ describe('openNewSession Host API producer', () => {
         });
         expect(openNewSession).not.toHaveBeenCalled();
     });
+});
+
+it('waits for the exact Side Chat result and carries its refusal to the plugin', async () => {
+    const pending = Promise.withResolvers<{ status: 'unavailable'; reason: 'route_claim_refused' }>();
+    const handler = createPluginOpenSideChatHostApiHandler({
+        ...triageCaller, accountLifetime, isCurrent: () => true, readRecordRef: () => undefined,
+        sideChat: { serverId: accountLifetime.scope.serverId, open: () => pending.promise,
+            openDraft: () => false, toggleSwitcher() {} },
+    });
+    const result = handler({ ...request({ kind: 'existing', serverId: 'server-a', sessionId: 'exact' }), method: 'openSideChat' });
+    pending.resolve({ status: 'unavailable', reason: 'route_claim_refused' });
+    expect(await result).toMatchObject({ code: 'unavailable', diagnostics: ['route_claim_refused'] });
 });

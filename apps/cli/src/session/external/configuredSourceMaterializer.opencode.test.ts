@@ -41,14 +41,14 @@ describe('OpenCode configured external-session source materialization', () => {
 
   it('admits the user-configured server as an attach source bound to the active server', () => {
     const contribution = readOpenCodeContribution();
-    const materialize = (agentSettings: Readonly<Record<string, unknown>>) =>
+    const materialize = (settings: Readonly<Record<string, unknown>>) =>
       materializeConfiguredExternalSessionSourceCandidates({
         agents: [{
           id: 'opencode',
           richDefinition: { provenance: 'first_party', definition: contribution },
         }],
         account: { connectedServicesV2: [] },
-        agentSettings,
+        configuredSettings: new Map([['opencode', settings]]),
         activeServerId: 'cloud',
       });
     const managed = {
@@ -64,7 +64,7 @@ describe('OpenCode configured external-session source materialization', () => {
       opencodeServerBaseUrl: 'http://127.0.0.1:9999',
       opencodeServerBaseUrlByServerIdV1: { cloud: 'http://127.0.0.1:4096' },
     })).toEqual([
-      { agentId: 'opencode', source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096/' } },
+      { agentId: 'opencode', accountScopeKey: null, source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096/' } },
     ]);
     expect(materialize({ opencodeServerBaseUrlByServerIdV1: { other: 'http://127.0.0.1:4096' } })).toEqual([managed]);
     // Plain HTTP is loopback-only; an off-box endpoint stays inert and cannot
@@ -74,7 +74,7 @@ describe('OpenCode configured external-session source materialization', () => {
     ]);
     // HTTPS is transport-authenticated and may address the user's remote host.
     expect(materialize({ opencodeServerBaseUrl: 'https://10.0.0.7:4096' })).toEqual([
-      { agentId: 'opencode', source: { kind: 'opencodeServer', baseUrl: 'https://10.0.0.7:4096/' } },
+      { agentId: 'opencode', accountScopeKey: null, source: { kind: 'opencodeServer', baseUrl: 'https://10.0.0.7:4096/' } },
     ]);
     // A reverse-proxy prefix is routing authority. Query and fragment are not:
     // the managed-service owner later binds any password to the endpoint origin.
@@ -83,6 +83,7 @@ describe('OpenCode configured external-session source materialization', () => {
     })).toEqual([
       {
         agentId: 'opencode',
+        accountScopeKey: null,
         source: { kind: 'opencodeServer', baseUrl: 'https://opencode.example.test/reverse/proxy' },
       },
     ]);

@@ -1,4 +1,5 @@
-import type { SessionInitialPromptV1 } from '@/sync/domains/sessionInitialPrompt/sessionInitialPromptV1';
+import type { SessionDraftTextAppend } from '@/components/sessions/composer/sessionDraftAppendAction';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 import { applySendToSessionTemplate } from './applySendToSessionTemplate';
 import { formatSelectedMessagesForClipboard } from './formatSelectedMessagesForClipboard';
@@ -9,6 +10,8 @@ export type SendTranscriptSelectionChooseDestinationInput = Readonly<{
     sourceSessionId: string;
     sourceServerId: string;
     previewText: string;
+    /** How many messages travel, for the picker's "these N messages" sentence. */
+    selectedCount: number;
 }>;
 
 export type SendTranscriptSelectionDestination =
@@ -19,13 +22,12 @@ export type SendTranscriptSelectionDestination =
     }>
     | Readonly<{
         kind: 'newSession';
+    }>
+    /** Several Sessions chosen with Select: one bulk composer owns sending to them. */
+    | Readonly<{
+        kind: 'bulk';
+        targets: readonly SessionAddress[];
     }>;
-
-export type SendTranscriptSelectionWriteInitialPromptInput = Readonly<{
-    destinationSessionId: string;
-    serverId: string;
-    prompt: SessionInitialPromptV1;
-}>;
 
 export type SendTranscriptSelectionOpenNewSessionInput = Readonly<{
     promptText: string;
@@ -46,11 +48,12 @@ export async function sendTranscriptSelectionToSession(params: Readonly<{
     bulkCopyFormat: TranscriptBulkCopyFormat;
     template: string;
     roleLabels: Readonly<{ user: string; assistant: string }>;
-    nowMs: () => number;
     chooseDestinationSessionId: (input: SendTranscriptSelectionChooseDestinationInput) => Promise<SendTranscriptSelectionDestination | null>;
-    writeInitialPrompt: (input: SendTranscriptSelectionWriteInitialPromptInput) => Promise<void>;
+    appendToDraft: (input: SessionDraftTextAppend) => Promise<void>;
     /** Opens New Session through its canonical seed/hydration owner. */
     openNewSession: (input: SendTranscriptSelectionOpenNewSessionInput) => Promise<boolean>;
+    /** Opens the bulk composer aimed at the chosen Sessions with the formatted text as its message. */
+    openBulkComposer: (input: Readonly<{ targets: readonly SessionAddress[]; text: string }>) => void;
     navigateToSession: (input: Readonly<{ sessionId: string; serverId: string }>) => void;
 }>): Promise<boolean> {
     if (params.selectedMessages.length === 0) return false;
@@ -70,17 +73,15 @@ export async function sendTranscriptSelectionToSession(params: Readonly<{
         sourceSessionId: params.sourceSessionId,
         sourceServerId: params.sourceServerId,
         previewText: promptText,
+        selectedCount: params.selectedMessages.length,
     });
     if (!destination) return false;
 
-    const prompt: SessionInitialPromptV1 = {
-        v: 1,
-        text: promptText,
-        mode: 'append',
-        createdAtMs: params.nowMs(),
-        sourceMessageIds: params.selectedMessages.map((message) => message.id),
-        sourceSessionId: params.sourceSessionId,
-    };
+    if (destination.kind === 'bulk') {
+        if (destination.targets.length === 0) return false;
+        params.openBulkComposer({ targets: destination.targets, text: promptText });
+        return true;
+    }
 
     if (destination.kind === 'newSession') {
         return params.openNewSession({
@@ -98,10 +99,11 @@ export async function sendTranscriptSelectionToSession(params: Readonly<{
         });
     }
 
-    await params.writeInitialPrompt({
-        destinationSessionId: destination.sessionId,
+    await params.appendToDraft({
+        sessionId: destination.sessionId,
         serverId: destination.serverId,
-        prompt,
+        text: promptText,
+        sourceSessionId: params.sourceSessionId,
     });
     params.navigateToSession({ sessionId: destination.sessionId, serverId: destination.serverId });
     return true;

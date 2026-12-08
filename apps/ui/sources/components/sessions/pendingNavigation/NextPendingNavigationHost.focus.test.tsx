@@ -19,7 +19,10 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+const { buildSessionMessagesPath } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
+const { sync } = await import('@/sync/sync');
 const { AgentStateSchema } = await import('@happier-dev/session-core/state');
 const { SessionActionConfirmationRequestV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1');
 const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
@@ -33,13 +36,21 @@ const { SessionPendingPromptCards } = await import('@/components/tools/shell/per
 const { invokeNextPendingRequest, usePendingNavigationLanding } = await import('@/activity/source/pendingNavigationRuntime');
 const { NextPendingNavigationHost } = await import('./NextPendingNavigationHost');
 const { PendingNavigationPill } = await import('./PendingNavigationPill');
+const { PendingNavigationSettledNotice } = await import('./PendingNavigationSettledNotice');
 const initialState = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let answerRpc: Parameters<typeof installSessionActionRpcBoundary>[0] = () => { throw new Error('Unexpected Session RPC'); };
 // Install before restoring the Account: its persistent Socket must use this same external responder.
 const responses = installSessionActionRpcBoundary((request, context) => answerRpc(request, context));
 
-beforeEach(() => { vi.stubGlobal('window', new EventTarget()); });
+function AccountBoundary({ children }: React.PropsWithChildren) {
+    return <InjectedAuthProvider credentials={connection?.credentials ?? null}>{children}</InjectedAuthProvider>;
+}
+
+beforeEach(() => {
+    vi.stubGlobal('window', new EventTarget());
+    storage.setState({ artifactsLoaded: true });
+});
 afterEach(async () => {
     standardCleanup();
     vi.unstubAllGlobals();
@@ -52,8 +63,91 @@ afterEach(async () => {
 });
 
 describe('Next focus across workspace navigation updates', () => {
+    it('uses one admitted snapshot and lets the destination show a request answered elsewhere on the way', async () => {
+        const serverUrl = 'https://next-settled.test';
+        const accountId = 'next-owner';
+        const serverId = await homes.addHome({ name: 'Next settled', serverUrl, accountId });
+        await homes.selectHomes([serverId]);
+        connection = await restoreServerAccountForTest({ serverUrl, accountId, request: createSessionReadBatchFetchBoundary(homes.request) });
+        const now = Date.now();
+        let session = createSessionFixture({ id: 'answered-on-way', serverId, active: true, activeAt: now,
+            metadata: { path: '/tmp', host: 'test', flavor: 'claude' },
+            pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 0, pendingRequestObservedAt: now,
+            agentState: AgentStateSchema.parse({ requests: { question: {
+                tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: now - 10,
+            } } }), viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full' } }),
+        });
+        function publish() {
+            const wire = SessionCurrentProjectionRecordV1Schema.parse({ ...session, metadataLayoutVersion: 0,
+                metadata: JSON.stringify(session.metadata), agentState: JSON.stringify(session.agentState), dataEncryptionKey: null, share: null,
+                effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: session.access!.capabilities },
+                responsibleAccountId: null, responsibleAccount: null });
+            homes.answer(serverId, `/v2/sessions/${session.id}`, { body: { session: wire } });
+            homes.answer(serverId, '/v2/sessions/active', { body: { sessions: [wire], hasNext: false, nextCursor: null } });
+            storage.setState({ isDataReady: true, profileScope: { serverId, accountId }, sessions: { [session.id]: session },
+                sessionListRowsByServerId: { [serverId]: { [session.id]: buildSessionListRenderableFromSession(session) } },
+                ordinarySessionListMembershipByServerId: { [serverId]: [session.id] } });
+        }
+        publish();
+        const address = { serverId, sessionId: session.id };
+        let bindingReady = false;
+        let destinationMounted = false;
+        let landing: ReturnType<typeof usePendingNavigationLanding> = null;
+        const routes: string[] = [];
+        function Destination() {
+            bindingReady = useServerCredentialAccountScopeBindings([serverId]).get(serverId)?.isCurrent() === true;
+            landing = usePendingNavigationLanding(address);
+            return destinationMounted ? <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
+                <PendingNavigationSettledNotice address={address} />
+            </AppSessionTranscriptSourceProvider> : null;
+        }
+        // The app-shell registration outlives the keyed destination's mount.
+        const tree = () => <DestinationInstanceHost tabId="next-settled-shell" ref={{ kind: 'newSession', params: {} }}
+            pathname="/new" focused visible
+            navigation={{ push: href => { routes.push(String(href)); }, replace: () => {}, back: () => {} }}>
+            <AppPaneProvider><KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost />
+                {destinationMounted ? <DestinationInstanceHost tabId="next-settled"
+                    ref={{ kind: 'session', params: { id: session.id, serverId } }} pathname={`/session/${session.id}`} focused visible
+                    navigation={{ push: href => { routes.push(String(href)); }, replace: () => {}, back: () => {} }}>
+                    <Destination />
+                </DestinationInstanceHost> : <Destination />}
+            </KeyboardShortcutProvider></AppPaneProvider>
+        </DestinationInstanceHost>;
+        const screen = await renderScreen(tree(), { wrapper: AccountBoundary });
+        await waitForHomeGovernance(() => expect(bindingReady).toBe(true));
+        // Account bootstrap may complete while the mounted credential binding resolves.
+        await React.act(async () => publish());
+        const snapshotReads = () => homes.requests.filter(request => new URL(request.path, serverUrl).pathname === `/v2/sessions/${session.id}`).length;
+        const readsBeforeNext = snapshotReads();
+        let next!: ReturnType<typeof invokeNextPendingRequest>;
+        await React.act(async () => { next = invokeNextPendingRequest({ excluding: null }); });
+        await React.act(async () => expect(await next).toEqual({ status: 'opened' }));
+        expect(routes).toEqual([`/session/${session.id}?serverId=${encodeURIComponent(serverId)}`]);
+        expect(snapshotReads() - readsBeforeNext).toBe(1);
+        expect(landing).toMatchObject({ requestId: 'question', state: 'pending' });
+        await React.act(async () => {
+            session = { ...session, agentState: AgentStateSchema.parse({ requests: {} }), pendingUserActionRequestCount: 0,
+                viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }) };
+            publish();
+            homes.answer(serverId, new URL(buildSessionMessagesPath({ sessionId: session.id, scope: 'main' }), serverUrl).pathname, {
+                select: (_input, request) => {
+                    expect(new URL(request.url).searchParams.get('scope')).toBe('main');
+                    return { body: { messages: [], hasMore: false, nextBeforeSeq: null } };
+                },
+            });
+            expect(await sync.ensureSessionVisibleForMessageRoute(session.id, { serverId, forceRefresh: true,
+                awaitMessageHydration: true })).toMatchObject({ kind: 'available' });
+            storage.getState().setSocketStatus('connected');
+            destinationMounted = true;
+        });
+        await screen.update(tree());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('pending-navigation-settled')).not.toBeNull());
+        expect(landing).toMatchObject({ address, requestId: 'question', state: 'settled' });
+        expect(responses).toHaveLength(0);
+    });
     it.each(['question', 'permission', 'action'] as const)(
-        'keeps the landing through hydration, offers Next after answering, and focuses the next %s', async (kind) => {
+        'keeps the landing through hydration and focuses the next %s after answering', async (kind) => {
             const serverUrl = 'https://next-focus.test';
             const serverId = await homes.addHome({ name: 'Next focus', serverUrl, accountId: 'focus-owner' });
             await homes.selectHomes([serverId]);
@@ -135,26 +229,34 @@ describe('Next focus across workspace navigation updates', () => {
             }
             // The workspace replaces its navigation value as the active destination changes.
             // Keep the real host/router and registration lifecycle; only platform navigation is supplied.
-            const tree = () => <DestinationInstanceHost tabId="next-focus" ref={{ kind: 'session', params: { id: currentId, serverId } }}
-                pathname={`/session/${currentId}`} focused visible navigation={{
+            // The app-shell navigation owner outlives each Session's keyed Board scope.
+            const tree = () => {
+                const navigation: NonNullable<React.ComponentProps<typeof DestinationInstanceHost>['navigation']> = {
                     push: href => { routes.push(String(href)); }, replace: () => {}, back: () => {},
-                }}>
+                };
+                return <DestinationInstanceHost tabId="next-focus" ref={{ kind: 'inbox', params: {} }}
+                pathname="/inbox" focused visible navigation={navigation}>
                 <AppPaneProvider><KeyboardShortcutProvider handlers={{}}>
                     <NextPendingNavigationHost />
+                    <DestinationInstanceHost tabId="next-session" ref={{ kind: 'session', params: { id: currentId, serverId } }}
+                        pathname={`/session/${currentId}`} focused visible navigation={navigation}>
                     <AppSessionTranscriptSourceProvider sessionId={currentId} serverId={serverId}>
                         <Destination />
                     </AppSessionTranscriptSourceProvider>
+                    </DestinationInstanceHost>
                 </KeyboardShortcutProvider></AppPaneProvider>
             </DestinationInstanceHost>;
-            const screen = await renderScreen(tree(), { createNodeMock: element => {
+            };
+            const screen = await renderScreen(tree(), { wrapper: AccountBoundary, createNodeMock: element => {
                 const id = element.props.testID;
                 if (!['ask-user-question.freeform:0', 'permission-footer.allow', 'action-confirmation-approve'].includes(String(id))) return null;
                 return { focus: () => { focusedControl = String(id); focusCount++; } };
             } });
             await waitForHomeGovernance(() => expect(bindingReady).toBe(true));
-            await React.act(async () => {
-                expect(await invokeNextPendingRequest({ excluding: null })).toEqual({ status: 'opened' });
-            });
+            let next!: ReturnType<typeof invokeNextPendingRequest>;
+            // The first landing exercises the question; Next subsequently follows Inbox order.
+            await React.act(async () => { next = invokeNextPendingRequest({ excluding: { serverId, sessionId: 'second' } }); });
+            await React.act(async () => expect(await next).toEqual({ status: 'opened' }));
             expect(routes.at(-1)).toBe(`/session/first?serverId=${encodeURIComponent(serverId)}`);
             // Route commit precedes the mounted answer. Rebinding must not consume its landing.
             await screen.update(tree());
@@ -170,18 +272,15 @@ describe('Next focus across workspace navigation updates', () => {
             await React.act(async () => { screen.changeTextByTestId('ask-user-question.freeform:0', 'River'); });
             expect(screen.findHostByTestId('ask-user-question.submit')?.props.disabled).toBe(false);
             await screen.pressByTestIdAsync('ask-user-question.submit');
-            await waitForHomeGovernance(() => expect(screen.findHostByTestId('pending-navigation-composer')).not.toBeNull());
             expect(responses).toHaveLength(1);
-            // A subsequent workspace render must retain the post-answer offer too.
+            // Successful answers use the same Inbox queue without requiring a second Next press.
             await screen.update(tree());
-            expect(screen.findHostByTestId('pending-navigation-composer')).not.toBeNull();
-            await screen.pressByTestIdAsync('pending-navigation-composer');
-            expect(routes.at(-1)).toBe(`/session/second?serverId=${encodeURIComponent(serverId)}`);
+            await waitForHomeGovernance(() => expect(routes.at(-1)).toBe(`/session/second?serverId=${encodeURIComponent(serverId)}`));
             currentId = 'second';
             focusedControl = 'app-rail:search';
             await screen.update(tree());
-            expect(focusedControl).toBe(kind === 'question' ? 'ask-user-question.freeform:0'
-                : kind === 'permission' ? 'permission-footer.allow' : 'action-confirmation-approve');
+            await waitForHomeGovernance(() => expect(focusedControl).toBe(kind === 'question' ? 'ask-user-question.freeform:0'
+                : kind === 'permission' ? 'permission-footer.allow' : 'action-confirmation-approve'));
             expect(focusCount).toBe(2);
             expect(responses).toHaveLength(1);
         },

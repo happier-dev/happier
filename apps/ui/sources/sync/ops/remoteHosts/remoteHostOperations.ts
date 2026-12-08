@@ -1,10 +1,13 @@
 import { router } from 'expo-router';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { duplicateRemoteHostForActionV1, changeRemoteHostCredentialForActionV1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
+import { duplicateRemoteHostForActionV1, changeRemoteHostCredentialForActionV1, ConfiguredSshHostsV1Schema, REMOTE_HOST_SSH_DISCOVER_ACTION_ID_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
+import type { SystemTaskRunner } from '@/components/systemTasks/types';
+import { buildConfiguredSshHostsSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildConfiguredSshHostsSystemTaskSpec';
 import type { RemoteHostRecordV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { getDefaultSystemTaskRunner } from '@/components/systemTasks';
 import { REMOTE_HOSTS_NEW_ROUTE, remoteHostHref } from '@/components/settings/remoteHosts/collection/remoteHostsRoutes';
+import { homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { startRemoteHostMaintenanceTask, startRemoteHostSetupTask, connectRemoteHostFromDevice,
     startAdmittedRemoteHostSystemTask, resolveRemoteHostRelayAccess, type RemoteHostMaintenanceTaskAction } from '@/components/settings/remoteHosts/remoteHostTaskOperations';
 import { buildRelayAccessStatusSystemTaskSpec, buildRelayAccessDisableSystemTaskSpec, buildRelayAccessExecutionSystemTaskSpec } from '@/components/systemTasks/specs/relayAccess/buildRelayAccessSystemTaskSpec';
@@ -109,7 +112,8 @@ export async function runRemoteHostRelayAccessTask<T>(input: Readonly<{
 }
 /** Typed automation and menus consume the same catalog and existing admitted SSH task owner. */
 export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountContext,
-    openRoute: (route: string) => void | Promise<void> = route => router.push(route as never)): NonNullable<ActionExecutorDeps['remoteHostActionExecute']> {
+    openRoute: (route: string) => void | Promise<void> = route => router.push(route as never),
+    taskRunner?: SystemTaskRunner): NonNullable<ActionExecutorDeps['remoteHostActionExecute']> {
     return async (request, context) => {
         const scope = account.accountLifetime.scope;
         const assertCurrent = () => { context.signal?.throwIfAborted(); account.assertCurrent(); };
@@ -128,6 +132,16 @@ export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountCont
             : { status: 'unavailable' as const, reason: result.reason };
         try {
             assertCurrent();
+            if (request.actionId === REMOTE_HOST_SSH_DISCOVER_ACTION_ID_V1) {
+                const runner = taskRunner ?? getDefaultSystemTaskRunner();
+                if (runner.mode !== 'tauri') throw new RemoteHostOperationError('desktop_host_required');
+                const taskId = await runner.start(buildConfiguredSshHostsSystemTaskSpec());
+                const settled = await settleClientSystemTaskAction(runner,
+                    { status: 'task_started', taskId }, context, account.assertAccountCurrent);
+                if (settled.status !== 'completed') return { ok: true, result: settled };
+                if (!settled.result.ok) throw new RemoteHostOperationError(settled.result.error.code);
+                return { ok: true, result: { status: 'listed', hosts: ConfiguredSshHostsV1Schema.parse(settled.result.data) } };
+            }
             if (request.actionId === 'remote_hosts.tunnel.list') {
                 const runner = getDefaultSystemTaskRunner();
                 if (runner.mode === 'native') return { ok: true, result: { status: 'listed', native: getNativeSshTunnelRuntime().listTunnels() } };
@@ -213,8 +227,8 @@ export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountCont
                 }, context.signal)) };
             }
             if (request.actionId === 'remote_hosts.edit' || request.actionId === 'remote_hosts.relay.use') {
-                const route = remoteHostHref(host.id) + (request.actionId === 'remote_hosts.edit' ? ''
-                    : `?remoteHostIntent=relay&expectedRevision=${encodeURIComponent(String(request.input.expectedRevision))}`);
+                const route = request.actionId === 'remote_hosts.edit'
+                    ? remoteHostHref(host.id) : homeAdministrationReachPath(account.serverId);
                 await openEditorRoute(route);
                 return { ok: true, result: { status: 'opened', route, hostId: host.id } };
             }
@@ -234,7 +248,7 @@ export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountCont
                     const spec = operation.kind === 'disable'
                         ? buildRelayAccessDisableSystemTaskSpec({ target: relay.target })
                         : buildRelayAccessExecutionSystemTaskSpec({ target: relay.target,
-                            providerId: operation.config.providerId, config: operation.config, upstreamUrl: relay.upstreamUrl });
+                            config: operation.config, upstreamUrl: relay.upstreamUrl });
                     return startAdmittedRemoteHostSystemTask(admission, spec);
                 }
                 if (request.actionId === 'remote_hosts.connect') {
@@ -246,7 +260,7 @@ export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountCont
                 if (request.actionId === 'remote_hosts.setup_as_machine') {
                     if (!resolveSetupSurfacePolicy().machine.allowRemoteSshMachineSetup
                         || runner.mode === 'native' && getFeatureBuildPolicyDecision('setup.ssh.nativeTransport') === 'deny') {
-                        throw new RemoteHostOperationError('machine_setup_unavailable');
+                        throw new RemoteHostOperationError('machine_enroll_unavailable');
                     }
                     return startRemoteHostSetupTask({ ...admission, scope, host, expectedRevision: request.input.expectedRevision,
                         remoteHostId: host.id, homeTarget: await account.resolveHomeTarget(), shareableServerUrl: account.shareableServerUrl });

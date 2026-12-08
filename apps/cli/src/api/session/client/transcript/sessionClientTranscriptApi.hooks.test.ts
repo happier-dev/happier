@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { logger } from '@/ui/logger';
 import { withToolTraceFile } from '@/testkit/logger/toolTraceFile';
 import { createSessionClientTranscriptApi } from './sessionClientTranscriptApi';
+import { buildDurableOutboundSessionMessagePayload } from '../transport/outboundSessionMessagePayload';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { createTurnAssistantTextSnapshotStore } from '../../turns/assistantTextSnapshotStore';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -21,10 +22,10 @@ function createTranscriptApi(params?: Readonly<{
         status: 'in_progress' | 'completed' | 'failed' | 'cancelled';
         observedAt: number;
     }> | null;
-    getActiveLocalTurnProgressAt?: () => number | null;
     onPresence?: (presence: Readonly<{ thinking: boolean; mode: 'local' | 'remote' }>) => void;
     findPersistedSessionUserMessageAdmission?: Parameters<typeof createSessionClientTranscriptApi>[0]['findPersistedSessionUserMessageAdmission'];
     enqueueCommittedTranscriptMessage?: Parameters<typeof createSessionClientTranscriptApi>[0]['enqueueCommittedTranscriptMessage'];
+    splitToolOutput?: true;
     turnAssistantTextSnapshotStore?: Parameters<typeof createSessionClientTranscriptApi>[0]['turnAssistantTextSnapshotStore'];
     updateAgentState?: Parameters<typeof createSessionClientTranscriptApi>[0]['updateAgentState'];
     getAgentStateRequestStore?: () => AgentStateRequestStore | null;
@@ -52,7 +53,6 @@ function createTranscriptApi(params?: Readonly<{
                 : {}),
         }),
         getLatestTurnSnapshot: params?.getLatestTurnSnapshot ?? (() => null),
-        getActiveLocalTurnProgressAt: params?.getActiveLocalTurnProgressAt ?? (() => null),
         onPresence: params?.onPresence,
         getSessionConnectionSupervisor: () => null,
         getMetadataSnapshot: () => null,
@@ -64,6 +64,10 @@ function createTranscriptApi(params?: Readonly<{
         enqueueCommittedVoiceAgentTranscriptTurn: vi.fn(async () => ({ persisted: true, delivered: true })),
         usageObservationPublisher,
         buildOutboundSessionMessagePayload: (content) => ({ t: 'plain', v: content }),
+        ...(params?.splitToolOutput ? {
+            buildDurableOutboundSessionMessagePayload: (input: Parameters<typeof buildDurableOutboundSessionMessagePayload>[1]) =>
+                buildDurableOutboundSessionMessagePayload({ mode: 'plain', ctx: null }, input),
+        } : {}),
         toolCallCanonicalNameByProviderAndId: new Map(),
         permissionToolCallRawInputByProviderAndId: new Map(),
         toolCallInputByProviderAndId: new Map(),
@@ -90,6 +94,27 @@ function createTranscriptApi(params?: Readonly<{
 }
 
 describe('createSessionClientTranscriptApi hook dispatch', () => {
+    it('queues a normalized shell result with its detached output in the same durable message', async () => {
+        const { api, enqueueCommittedTranscriptMessage } = createTranscriptApi({ splitToolOutput: true });
+        const toolNormalizationSource = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'fixture' } } as const;
+        await api.enqueueAgentMessageCommitted('codex', {
+            type: 'tool-call', id: 'call-1', name: 'Bash', callId: 'terminal-1', input: { command: 'echo fixture' },
+        }, { localId: 'call-1', toolNormalizationSource, provenance: { kind: 'non_dependent', source: 'background' } });
+        await api.enqueueAgentMessageCommitted('codex', {
+            type: 'tool-result', id: 'result-1', callId: 'terminal-1', output: { stdout: 'synthetic terminal output', exitCode: 0 },
+        }, { localId: 'result-1', toolNormalizationSource, provenance: { kind: 'non_dependent', source: 'background' } });
+        const result = enqueueCommittedTranscriptMessage.mock.calls.at(-1)?.[0];
+        expect(result?.message).toMatchObject({ t: 'plain', v: {
+            content: { data: { type: 'tool-result', callId: 'terminal-1', output: { exitCode: 0 } } },
+            meta: { happierToolOutputV1: { v: 1, digest: expect.any(String) } },
+        } });
+        expect(JSON.stringify(result?.message)).not.toContain('synthetic terminal output');
+        expect(result).toMatchObject({
+            localId: 'result-1',
+            toolOutputPart: { t: 'plain', v: { fields: { stdout: 'synthetic terminal output' } } },
+        });
+    });
+
     it.each(['absent', 'pending', 'completed', 'history', 'sidechain'] as const)('joins the canonical live permission publisher without replacing a %s original', async prior => {
         let state: AgentState = { requests: {}, completedRequests: {} };
         const notifications: Readonly<{ requestId: string; createdAt: number; turnId?: string; evidence: SessionFollowRuleSourceEvidenceV1 }>[] = [];
@@ -326,6 +351,18 @@ describe('createSessionClientTranscriptApi hook dispatch', () => {
         }));
     });
 
+    it('preserves the user role and history provenance for replayed image input, including unavailable media', async () => {
+        const { api, enqueueCommittedTranscriptMessage } = createTranscriptApi();
+        await api.sendAgentSessionMediaCommitted('opencode', {
+            localId: 'imported-user-image', role: 'input', category: 'attachment', messageText: '',
+            provenanceSource: 'history',
+            media: [{ source: { kind: 'base64', data: 'aGVsbG8=', mimeType: 'image/png' }, origin: { source: 'acp-content' } }],
+        });
+        expect(enqueueCommittedTranscriptMessage).toHaveBeenCalledWith(expect.objectContaining({
+            messageRole: 'user', localId: 'imported-user-image', provenance: { kind: 'non_dependent', source: 'history' },
+        }));
+    });
+
     it('replays the latest turn status and observation time on session presence', () => {
         const { api, socketEmit } = createTranscriptApi({
             connected: true,
@@ -398,67 +435,28 @@ describe('createSessionClientTranscriptApi hook dispatch', () => {
         expect(socketVolatileEmit).not.toHaveBeenCalled();
     });
 
-    it('self-heals terminal thinking after 15 seconds when the active local turn has no recent progress', () => {
-        vi.useFakeTimers();
-        try {
-            vi.setSystemTime(0);
-            const { api, socketEmit } = createTranscriptApi({
-                connected: true,
-                getLatestTurnSnapshot: () => ({ status: 'completed', observedAt: 1 }),
-                getActiveLocalTurnProgressAt: () => 0,
-            });
-
-            api.keepAlive(true, 'remote');
-            vi.setSystemTime(15_001);
-            api.keepAlive(true, 'remote');
-
-            expect(socketEmit).toHaveBeenLastCalledWith('session-alive', expect.objectContaining({ thinking: false }));
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('exposes the guarded local presence used by other terminal projections', () => {
+    it.each(['completed', 'failed', 'cancelled'] as const)('preserves host activity over a stale %s turn snapshot until the host settles it', (status) => {
         vi.useFakeTimers();
         try {
             vi.setSystemTime(0);
             const onPresence = vi.fn();
-            const { api } = createTranscriptApi({
+            const { api, socketEmit } = createTranscriptApi({
+                connected: true,
                 onPresence,
-                getLatestTurnSnapshot: () => ({ status: 'completed', observedAt: 1 }),
-                getActiveLocalTurnProgressAt: () => 0,
+                getLatestTurnSnapshot: () => ({ status, observedAt: 1 }),
             });
+
             api.keepAlive(true, 'remote');
             vi.setSystemTime(15_001);
             api.keepAlive(true, 'remote');
-            expect(onPresence).toHaveBeenLastCalledWith({ thinking: false, mode: 'remote' });
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('extends the terminal thinking guard from the latest local turn progress', () => {
-        vi.useFakeTimers();
-        try {
-            let progressAt = 0;
-            vi.setSystemTime(0);
-            const { api, socketEmit } = createTranscriptApi({
-                connected: true,
-                getLatestTurnSnapshot: () => ({ status: 'completed', observedAt: 1 }),
-                getActiveLocalTurnProgressAt: () => progressAt,
-            });
-
-            api.keepAlive(true, 'remote');
-            progressAt = 10_000;
-            vi.setSystemTime(10_000);
-            api.keepAlive(true, 'remote');
-            vi.setSystemTime(24_999);
-            api.keepAlive(true, 'remote');
             expect(socketEmit).toHaveBeenLastCalledWith('session-alive', expect.objectContaining({ thinking: true }));
+            expect(onPresence).toHaveBeenLastCalledWith({ thinking: true, mode: 'remote' });
 
-            vi.setSystemTime(25_000);
-            api.keepAlive(true, 'remote');
+            api.replayLatestPresence();
+            expect(socketEmit).toHaveBeenLastCalledWith('session-alive', expect.objectContaining({ thinking: true }));
+            api.keepAlive(false, 'remote');
             expect(socketEmit).toHaveBeenLastCalledWith('session-alive', expect.objectContaining({ thinking: false }));
+            expect(onPresence).toHaveBeenLastCalledWith({ thinking: false, mode: 'remote' });
         } finally {
             vi.useRealTimers();
         }

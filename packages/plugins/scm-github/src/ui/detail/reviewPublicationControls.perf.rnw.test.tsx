@@ -1,0 +1,202 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import * as reviewsSdk from '@happier-dev/plugin-sdk/reviews';
+import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { Action, defineUiSurface, Tabs } from '@happier-dev/plugin-ui';
+import type { ReviewCommentProposalReadV1 } from '@happier-dev/plugin-ui';
+import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
+import { PullRequestReviewPublicationWrite } from './reviewPublicationControls.js';
+import { useGithubWrite } from './useGithubWrite.js';
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const BASE = '1'.repeat(40);
+const HEAD = '2'.repeat(40);
+
+const INPUT = {
+  v: 1,
+  instance: {
+    v: 1,
+    instance: {
+      source: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-forge' },
+      sourceInstanceId: '9d2a6b1e-6c1a-4b7d-9f31-1d4a6c8b2e70',
+    },
+    binding: {
+      purpose: 'github-account',
+      account: {
+        service: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-account' },
+        accountId: 'account-1',
+      },
+    },
+    localInstanceKey: 'github-com',
+    configuration: { v: 1, token: 'configuration-token' },
+  },
+  observation: {
+    entryRef: {
+      source: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-forge' },
+      kindId: 'pull-request',
+      collisionScope: 'github.com:octo/repo',
+      entryId: '42',
+    },
+    observedAtMs: 1,
+    locator: {
+      v: 1,
+      webUrl: 'https://github.com/octo/repo/pull/42',
+      displayPath: 'octo/repo #42',
+      routingToken: 'octo/repo',
+    },
+    snapshot: {
+      v: 1,
+      title: 'Keep publication fast',
+      scopeLabel: 'octo/repo',
+      state: { presentation: 'active', nativeLabel: 'open' },
+      facts: [],
+      reviewRevision: { baseSha: BASE, headSha: HEAD, nativeRevision: HEAD },
+    },
+    viewer: { involvement: ['reviewRequested'] },
+    nativeRevision: HEAD,
+  },
+  admittedReview: { reviewId: 'review-1', roundOrdinal: 1 },
+  linkedSessions: [{ sessionId: 'review-session', displayTitle: 'Review this pull request' }],
+} as unknown as TriageDetailSurfaceInputV1;
+
+const PROPOSALS: ReviewCommentProposalReadV1 = {
+  status: 'ready',
+  proposals: Array.from({ length: 20 }, (_, index) => ({
+    id: `review-comment-${index + 1}`,
+    body: `Finding body ${index + 1}`,
+    serverRevision: 1,
+    anchor: { kind: 'line' as const, filePath: `src/file-${index + 1}.ts`, line: index + 1, side: 'after' as const },
+    snapshot: {
+      kind: 'text' as const,
+      selectedLines: ['return canonical;'],
+      beforeContext: [],
+      afterContext: [],
+      selectedLinesHash: 'selected-hash',
+      contextWindowHash: 'context-hash',
+      capturedAt: 1,
+      fileLength: 20,
+      source: 'committed' as const,
+      commitSha: HEAD,
+      isUncommitted: false,
+      isUntracked: false,
+      truncated: false,
+      hasBidiControls: false,
+      likelyMinified: false,
+      diffContext: { side: 'after' as const, baseSha: BASE, headSha: HEAD, startSha: BASE },
+    },
+  })),
+};
+
+describe('GitHub PullRequestReviewPublicationWrite performance contracts', () => {
+  let page: PluginUiTestkit | undefined;
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await act(async () => { await page?.dispose(); });
+    page = undefined;
+  });
+
+  it('demands zero evidence/plans while closed and zero Zod/entry rebuilds per Summary keystroke', async () => {
+    const buildEntrySpy = vi.spyOn(reviewsSdk, 'buildReviewCommentPublicationEntryV1');
+    const parsePlanSpy = vi.spyOn(reviewsSdk, 'parseReviewCommentPublicationPlanV1');
+    const serializeSummarySpy = vi.spyOn(reviewsSdk, 'serializeReviewPublicationSummaryForForgeV1');
+
+    const reviewGetCalls: unknown[] = [];
+    const submittedInputs: unknown[] = [];
+    const actionHost = createPluginUiActionControlTestHost(async ({ input }) => {
+      submittedInputs.push(input);
+      return { ok: true, result: { kind: 'rejected', reason: 'provider-rejected' } };
+    });
+
+    function TestWriteControl({ localId, payload, title, parseResult, onObserved }: any) {
+      const write = useGithubWrite(localId, parseResult, onObserved);
+      return <Action.Control action={write.action} controller={write.controllerFor(payload)} title={title} disabled={payload === null || write.pending} />;
+    }
+
+    let setOpenRef!: (next: boolean) => void;
+    await act(async () => {
+      page = await createPluginUiTestkit({
+        identity: { instanceId: 'gh-perf-1', mountNonce: 'gh-perf-nonce-1' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(() => {
+          const [open, setOpen] = React.useState(false);
+          setOpenRef = setOpen;
+          return (
+            <Tabs value="reviews" onValueChange={() => {}} ariaLabel="Pull request">
+              <Tabs.Item value="reviews" title="Reviews">
+                <PullRequestReviewPublicationWrite
+                  input={INPUT}
+                  WriteControl={TestWriteControl}
+                  onObserved={() => {}}
+                  publicationProposals={PROPOSALS}
+                  capabilities={{ kind: 'ready', value: { operations: { pullRequestSubmitReview: { supported: true, allowed: true } } } as any }}
+                  open={open}
+                  onOpenChange={setOpen}
+                />
+              </Tabs.Item>
+            </Tabs>
+          );
+        }),
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: {
+          actionControl: actionHost.handler,
+          readResource: async ({ resource }) => {
+            if ('hostRead' in resource && resource.hostRead === 'review.get') reviewGetCalls.push(resource);
+            return {
+              contentType: 'application/json',
+              digest: `sha256:${'1'.repeat(64)}`,
+              bytes: new TextEncoder().encode(JSON.stringify({
+                roundQuality: { roundOrdinal: 1, aggregation: 'median', score: 4, reviewers: [{ displayName: 'Claude', score: 4 }] },
+              })),
+            };
+          },
+        },
+      });
+    });
+
+    // (a) Closed: zero evidence demand, zero entry/plan/serialization work
+    expect(reviewGetCalls).toHaveLength(0);
+    expect(buildEntrySpy).toHaveBeenCalledTimes(0);
+    expect(parsePlanSpy).toHaveBeenCalledTimes(0);
+    expect(serializeSummarySpy).toHaveBeenCalledTimes(0);
+
+    // (b) Open sheet: evidence read happens once
+    await act(async () => { setOpenRef(true); });
+    expect(reviewGetCalls.length).toBeGreaterThanOrEqual(1);
+
+    buildEntrySpy.mockClear();
+    parsePlanSpy.mockClear();
+    serializeSummarySpy.mockClear();
+
+    // Type 10 characters into Summary
+    const box = [...document.querySelectorAll('textarea')].find((area) => area.getAttribute('aria-label') === 'Summary');
+    expect(box).toBeDefined();
+    let text = '';
+    for (const ch of 'Looks good') {
+      text += ch;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, text);
+        box!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
+
+    expect(buildEntrySpy).toHaveBeenCalledTimes(0);
+    expect(parsePlanSpy).toHaveBeenCalledTimes(0);
+    expect(serializeSummarySpy).toHaveBeenCalledTimes(0);
+
+    // (c) Submit: builds and validates exact wire payload once
+    await act(async () => { await actionHost.press('Publish 20 comments'); });
+    expect(parsePlanSpy).toHaveBeenCalledTimes(1);
+    expect(serializeSummarySpy).toHaveBeenCalledTimes(1);
+    expect(submittedInputs).toHaveLength(1);
+    expect(JSON.stringify(submittedInputs[0])).toContain('Looks good');
+  });
+});

@@ -2,287 +2,43 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { PluginJsonValueV2 } from '../../identity.js';
+import type { ActionDtoShape_0b407b549a3822d0, ActionDtoShape_13e7d8a94035c036, ActionDtoShape_27b2f7d3619e116c, ActionDtoShape_2fc6475cae02a67b, ActionDtoShape_3cb81a16e86d58a5, ActionDtoShape_5228407ad52f3d2a, ActionDtoShape_57e2be8e9f18bb9f, ActionDtoShape_60633d46da5389b1, ActionDtoShape_704d4b90b8d35bae, ActionDtoShape_901c8b63664846f2, ActionDtoShape_b0ff97e09b112702, ActionDtoShape_e0f1aade99028fea, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_efd0bc42bd921845 } from './pluginActionDtoShapes.generated.js';
 
 export type ComposerIngressActionInputById = {
     readonly "composer.transaction.apply": {
         transaction: {
             expectedRevision: number;
             operations: ({
-                kind: 'text.set';
-                text: string;
-            } | {
-                kind: 'text.insert';
-                position: {
-                    offset: number;
-                };
-                text: string;
-            } | {
-                kind: 'text.replaceRange';
-                range: {
-                    start: number;
-                    end: number;
-                };
-                text: string;
-            } | {
-                kind: 'text.clear';
-            } | {
-                kind: 'reference.insert';
-                reference: {
-                    kind: string;
-                    ref: string;
-                    token: string;
-                    start: number;
-                    end: number;
-                    label?: string | undefined;
-                    composerReference?: {
-                        pluginId: string;
-                        localId: string;
-                    } | undefined;
-                    composerReferenceTrigger?: '@' | '$' | '/' | undefined;
-                };
-            } | {
-                kind: 'reference.remove';
-                reference: {
-                    ref: string;
-                    start: number;
-                    end: number;
-                };
-            } | {
-                kind: 'reviewComment.add';
-                comment: {
-                    id: string;
-                    filePath: string;
-                    source: 'file' | 'diff';
-                    anchor: {
-                        kind: 'fileLine';
-                        startLine: number;
-                        lineHash?: `lh1:${string}` | undefined;
-                    } | {
-                        kind: 'diffLine';
-                        startLine: number;
-                        side: 'before' | 'after';
-                        oldLine: number | null;
-                        newLine: number | null;
-                        lineHash?: `lh1:${string}` | undefined;
-                    } | {
-                        kind: 'line';
-                        filePath: string;
-                        line: number;
-                        side?: 'before' | 'after' | undefined;
-                        lineHash?: `lh1:${string}` | undefined;
-                    } | {
-                        kind: 'range';
-                        filePath: string;
-                        startLine: number;
-                        endLine: number;
-                        side?: 'before' | 'after' | undefined;
-                        startLineHash?: `lh1:${string}` | undefined;
-                        endLineHash?: `lh1:${string}` | undefined;
-                        selectedTextHash?: `lh1:${string}` | undefined;
-                    };
-                    snapshot: {
-                        selectedLines: string[];
-                        beforeContext: string[];
-                        afterContext: string[];
-                    };
-                    body: string;
-                    createdAt: number;
-                    anchorResolution?: {
-                        filePath: string;
-                        originalAnchor: {
-                            kind: 'fileLine';
-                            startLine: number;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'diffLine';
-                            startLine: number;
-                            side: 'before' | 'after';
-                            oldLine: number | null;
-                            newLine: number | null;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'line';
-                            filePath: string;
-                            line: number;
-                            side?: 'before' | 'after' | undefined;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'range';
-                            filePath: string;
-                            startLine: number;
-                            endLine: number;
-                            side?: 'before' | 'after' | undefined;
-                            startLineHash?: `lh1:${string}` | undefined;
-                            endLineHash?: `lh1:${string}` | undefined;
-                            selectedTextHash?: `lh1:${string}` | undefined;
-                        };
-                        status: 'exact' | 'hash' | 'context' | 'ambiguous' | 'stale' | 'missing' | 'unsupported';
-                        confidence: number;
-                        id?: string | undefined;
-                        resolvedAnchor?: {
-                            kind: 'fileLine';
-                            startLine: number;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'diffLine';
-                            startLine: number;
-                            side: 'before' | 'after';
-                            oldLine: number | null;
-                            newLine: number | null;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'line';
-                            filePath: string;
-                            line: number;
-                            side?: 'before' | 'after' | undefined;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'range';
-                            filePath: string;
-                            startLine: number;
-                            endLine: number;
-                            side?: 'before' | 'after' | undefined;
-                            startLineHash?: `lh1:${string}` | undefined;
-                            endLineHash?: `lh1:${string}` | undefined;
-                            selectedTextHash?: `lh1:${string}` | undefined;
-                        } | undefined;
-                        reason?: string | undefined;
-                        preview?: {
-                            selectedLines: string[];
-                            beforeContext: string[];
-                            afterContext: string[];
-                        } | undefined;
-                    } | undefined;
-                    includeInPrompt?: boolean | undefined;
-                };
-            } | {
                 kind: 'attachment.add';
                 attachmentLocalId: string;
-                value: {
-                    key: string;
-                    value: unknown;
-                    presentation: {
-                        label: string;
-                        description?: string | undefined;
-                        icon?: 'file' | 'error' | 'check' | 'preview' | 'action' | 'browser' | 'copy' | 'globe' | 'info' | 'refresh' | 'settings' | 'terminal' | 'warning' | 'add' | 'back' | 'close' | 'external' | 'forward' | 'more' | 'search' | 'change-open' | 'change-complete' | 'issue' | 'bug' | 'pin' | 'conversations' | 'waveform' | 'desktop' | 'pause' | 'failure' | 'unavailable' | 'denied' | 'review' | 'attention' | 'escalating' | 'merge-ready' | 'mention' | 'assigned' | 'new' | 'waiting' | 'list' | 'board' | 'filter' | 'watch' | 'link' | 'tag' | 'asset' | 'branch' | 'commit' | 'download' | 'locked' | 'run' | 'stop' | 'send' | 'generate' | 'workflow' | 'neutral' | undefined;
-                        tone?: 'success' | 'info' | 'warning' | 'neutral' | 'danger' | undefined;
-                    };
-                };
-                content?: {
-                    kind: 'stagedMedia';
-                    handle: {
-                        v: 1;
-                        id: string;
-                        executionTarget: {
-                            serverId: string;
-                            machineId: string;
-                        };
-                        owner: {
-                            pluginId: string;
-                            localId: string;
-                        };
-                        mediaKind: 'image' | 'video';
-                        mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | 'video/webm';
-                        name: string;
-                        sizeBytes: number;
-                        sha256: string;
-                    };
-                } | undefined;
-                mentionAt?: {
-                    start: number;
-                    end: number;
-                } | undefined;
-            } | {
+                value: ActionDtoShape_60633d46da5389b1;
+                content?: ActionDtoShape_5228407ad52f3d2a;
+                mentionAt?: ActionDtoShape_b0ff97e09b112702;
+            } | ActionDtoShape_efd0bc42bd921845 | {
                 kind: 'attachment.update';
                 instanceId: string;
                 update: {
                     value: unknown;
-                    presentation?: {
-                        label: string;
-                        description?: string | undefined;
-                        icon?: 'file' | 'error' | 'check' | 'preview' | 'action' | 'browser' | 'copy' | 'globe' | 'info' | 'refresh' | 'settings' | 'terminal' | 'warning' | 'add' | 'back' | 'close' | 'external' | 'forward' | 'more' | 'search' | 'change-open' | 'change-complete' | 'issue' | 'bug' | 'pin' | 'conversations' | 'waveform' | 'desktop' | 'pause' | 'failure' | 'unavailable' | 'denied' | 'review' | 'attention' | 'escalating' | 'merge-ready' | 'mention' | 'assigned' | 'new' | 'waiting' | 'list' | 'board' | 'filter' | 'watch' | 'link' | 'tag' | 'asset' | 'branch' | 'commit' | 'download' | 'locked' | 'run' | 'stop' | 'send' | 'generate' | 'workflow' | 'neutral' | undefined;
-                        tone?: 'success' | 'info' | 'warning' | 'neutral' | 'danger' | undefined;
-                    } | undefined;
+                    presentation?: ActionDtoShape_13e7d8a94035c036;
                 };
-            } | {
-                kind: 'attachment.remove';
-                instanceId: string;
-            })[];
+            } | ActionDtoShape_3cb81a16e86d58a5 | ActionDtoShape_57e2be8e9f18bb9f | ActionDtoShape_901c8b63664846f2 | {
+                kind: 'text.clear';
+            } | ActionDtoShape_704d4b90b8d35bae | ActionDtoShape_e0f1aade99028fea | ActionDtoShape_2fc6475cae02a67b)[];
         };
-        scope: {
-            serverId: string;
-            accountId: string;
-        };
-        ref: {
-            kind: 'session';
-            sessionId: string;
-        } | {
-            kind: 'discussion';
-            discussionId: string;
-        } | {
-            kind: 'newSession';
-            instanceId: string;
-        } | {
-            kind: 'pendingMessage';
-            sessionId: string;
-            localId: string;
-        } | {
-            kind: 'participantMessage';
-            sessionId: string;
-            instanceId: string;
-        } | {
-            kind: 'automationAuthoring';
-            sessionId: string;
-            instanceId: string;
-        } | {
-            kind: 'workflowAuthoring';
-            draftId: string;
-            blockId: string;
-            instanceId: string;
-        };
-        attachmentContributor?: {
-            pluginId: string;
-            localId: string;
-        } | undefined;
+        scope: ActionDtoShape_e1f335a6ed747447;
+        ref: ActionDtoShape_27b2f7d3619e116c;
+        attachmentContributor?: ActionDtoShape_0b407b549a3822d0;
+    } & {
+        clientId?: string | undefined;
     };
     readonly "composer.attachments.pick": {
-        scope: {
-            serverId: string;
-            accountId: string;
-        };
-        ref: {
-            kind: 'session';
-            sessionId: string;
-        } | {
-            kind: 'discussion';
-            discussionId: string;
-        } | {
-            kind: 'newSession';
-            instanceId: string;
-        } | {
-            kind: 'pendingMessage';
-            sessionId: string;
-            localId: string;
-        } | {
-            kind: 'participantMessage';
-            sessionId: string;
-            instanceId: string;
-        } | {
-            kind: 'automationAuthoring';
-            sessionId: string;
-            instanceId: string;
-        } | {
-            kind: 'workflowAuthoring';
-            draftId: string;
-            blockId: string;
-            instanceId: string;
-        };
+        scope: ActionDtoShape_e1f335a6ed747447;
+        ref: ActionDtoShape_27b2f7d3619e116c;
+    } & {
+        clientId?: string | undefined;
     };
     readonly "repository.upload.pick": {
-        scope: {
-            serverId: string;
-            accountId: string;
-        };
+        scope: ActionDtoShape_e1f335a6ed747447;
         workspace: {
             serverId: string;
             machineId: string;
@@ -290,6 +46,8 @@ export type ComposerIngressActionInputById = {
         };
         destinationDir: string;
         kind: 'files' | 'folder';
+    } & {
+        clientId?: string | undefined;
     };
 };
 export type ComposerIngressActionResultById = {
@@ -298,12 +56,10 @@ export type ComposerIngressActionResultById = {
         revision: number;
         attachmentInstanceIds?: string[] | undefined;
     } | {
-        status: 'conflict';
-        currentRevision: number;
-    } | {
         status: 'composerUnavailable';
     } | {
-        status: 'notEditable';
+        status: 'conflict';
+        currentRevision: number;
     } | {
         status: 'invalidOperation';
         operationIndex: number;
@@ -314,12 +70,14 @@ export type ComposerIngressActionResultById = {
         limit: string;
         maximum: number;
         actual: number;
+    } | {
+        status: 'notEditable';
     };
     readonly "composer.attachments.pick": {
-        status: 'unavailable' | 'notEditable' | 'opened';
+        status: 'notEditable' | 'opened' | 'unavailable';
     };
     readonly "repository.upload.pick": {
-        status: 'unavailable' | 'requested' | 'cancelled';
+        status: 'cancelled' | 'requested' | 'unavailable';
     } | {
         status: 'refused';
         reason: string;

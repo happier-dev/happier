@@ -40,7 +40,7 @@ afterEach(() => {
  */
 async function renderPanel(
   fit: 'shrink' | 'shift' | undefined,
-  over: Readonly<{ placement?: 'top' | 'bottom'; anchorTop?: number; flip?: boolean; contentHeight?: number; cap?: number | 'default' }> = {},
+  over: Readonly<{ placement?: 'top' | 'bottom' | 'auto-vertical'; anchorTop?: number; flip?: boolean; contentHeight?: number; cap?: number | 'default'; minSpace?: number }> = {},
 ) {
   const { Popover } = await import('./Popover');
   const { OverlayPortalProvider, OverlayPortalHost } =
@@ -73,6 +73,7 @@ async function renderPanel(
           {...(over.cap === 'default' ? {} : { maxHeightCap: over.cap ?? 600 })}
           maxWidthCap={900}
           {...(fit ? { fit } : {})}
+          {...(over.minSpace === undefined ? {} : { placementMinSpace: over.minSpace })}
         >
           {({ maxHeight }) => {
             seen.push(maxHeight);
@@ -89,16 +90,23 @@ async function renderPanel(
   // The content reports its laid-out size (the measurement boundary), as a mounted surface does.
   const contentView = findPopoverContentView(screen, 'AddPanel');
   expect(contentView).toBeTruthy();
+  // A native portal box carries the shadow outset above and below the surface; its layout includes both.
+  const outset = Number(flattenStyle(contentView?.props?.style).paddingTop ?? 0);
   await act(async () => {
     contentView?.props?.onLayout?.({
-      nativeEvent: { layout: { x: 0, y: 0, width: 900, height: over.contentHeight ?? seen.at(-1) ?? 600 } },
+      nativeEvent: { layout: { x: 0, y: 0, width: 900, height: (over.contentHeight ?? seen.at(-1) ?? 600) + outset * 2 } },
     });
     await flushHookEffects({ cycles: 1, turns: 6, frames: 1 });
   });
   const style = flattenStyle(
     findPopoverContentView(screen, 'AddPanel')?.props?.style,
   );
-  return { maxHeight: seen.at(-1), style };
+  // The entrance motion's side: the popover's motion frame carries the side it enters from.
+  const motion = screen.root.findAll((node) => node.props?.kind === 'popover' && typeof node.props?.direction === 'string');
+  const panelTop = style.top !== undefined
+    ? Number(style.top) + Number(style.paddingTop ?? 0)
+    : 800 - Number(style.bottom) - Number(style.paddingBottom ?? 0) - (over.contentHeight ?? 600);
+  return { maxHeight: seen.at(-1), style, panelTop, direction: motion[0]?.props?.direction as string | undefined };
 }
 
 describe('Popover: a designed panel keeps its size when neither side of its trigger holds it', { timeout: 180_000 }, () => {
@@ -110,11 +118,59 @@ describe('Popover: a designed panel keeps its size when neither side of its trig
     expect(style.bottom).toBeUndefined();
   });
 
+  it('opens a panel above its trigger when it does not fit below but fits above, instead of covering the trigger', async () => {
+    // A "+" low in a rail (lab: Credentials Secrets): 800 - 532 - 8 = 260 below, 500 - 8 = 492 above, panel 400.
+    const { panelTop, direction } = await renderPanel('shift', { anchorTop: 500, contentHeight: 400 });
+    // It ends a gap above the trigger, whole, with its actions inside the window.
+    expect(panelTop).toBe(500 - 8 - 400);
+    // It enters from its trigger's side, as any popover placed above does.
+    expect(direction).toBe('top');
+  });
+
+  it('keeps a panel that fits below its trigger below it', async () => {
+    const { panelTop, direction } = await renderPanel('shift', { anchorTop: 100, contentHeight: 400 });
+    expect(panelTop).toBe(100 + 32 + 8);
+    expect(direction).toBe('bottom');
+  });
+
   it('never lets a panel hung above its trigger start above the window while its size is out of date', async () => {
     // The trigger has scrolled up to 100 while the panel still stands 500 tall (measured when there was room):
     // pinned to the trigger it would start 400 above the window, so its bottom edge is held down instead.
     const { style } = await renderPanel(undefined, { placement: 'top', flip: false, anchorTop: 100, contentHeight: 500 });
     expect(800 - Number(style.bottom) - 500).toBeGreaterThanOrEqual(0);
+  });
+
+  it('opens a short dropdown below its field when it fits there, instead of covering the help line above it', async () => {
+    // A Connected Account field low in a setup popover: 800 - 532 - 8 = 260 below, under the 320 a window-bounded
+    // dropdown usually wants, so the side heuristic picks above. Its one row (48) fits below, so it hangs below.
+    const { panelTop, direction } = await renderPanel(undefined, { anchorTop: 500, contentHeight: 48, cap: 'default', minSpace: 320 });
+    expect(panelTop).toBe(500 + 32 + 8);
+    expect(direction).toBe('bottom');
+  });
+
+  it('still opens a dropdown above its field when its measured content does not fit below', async () => {
+    const { direction } = await renderPanel(undefined, { anchorTop: 500, contentHeight: 300, cap: 'default', minSpace: 320 });
+    expect(direction).toBe('top');
+  });
+
+  it('opens an auto-placed menu below its trigger when its measured content fits there, whatever room a menu usually wants', async () => {
+    // The Restarts field low in the Deploy sheet: 260 below, under the 320 a menu prefers, and more room above. Its two
+    // rows (80) fit below, so it hangs below instead of rising over the field above and its own label.
+    const { panelTop, direction } = await renderPanel(undefined, { placement: 'auto-vertical', anchorTop: 500, contentHeight: 80, cap: 'default', minSpace: 320 });
+    expect(panelTop).toBe(500 + 32 + 8);
+    expect(direction).toBe('bottom');
+  });
+
+  it('keeps an auto-placed menu below its trigger, where it always opened, when the room a menu prefers is free there', async () => {
+    // 800 - 132 - 8 = 660 below: the side heuristic already picks below, and the measured content changes nothing.
+    const { panelTop, direction } = await renderPanel(undefined, { placement: 'auto-vertical', anchorTop: 100, contentHeight: 80, cap: 'default', minSpace: 320 });
+    expect(panelTop).toBe(100 + 32 + 8);
+    expect(direction).toBe('bottom');
+  });
+
+  it('still opens an auto-placed menu above its trigger when its measured content does not fit below', async () => {
+    const { direction } = await renderPanel(undefined, { placement: 'auto-vertical', anchorTop: 500, contentHeight: 300, cap: 'default', minSpace: 320 });
+    expect(direction).toBe('top');
   });
 
   it('keeps shrinking menus to the larger side by default', async () => {

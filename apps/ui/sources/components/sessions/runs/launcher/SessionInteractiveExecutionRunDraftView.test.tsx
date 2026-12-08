@@ -1,33 +1,72 @@
+import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
+import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
+import { setWorkflowBlockName } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import * as React from 'react';
+import { writeFile } from 'node:fs/promises';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { activate as activateDeepSec, PLUGIN_MANIFEST as DEEPSEC_MANIFEST } from '../../../../../../../packages/plugins/review-deepsec/src/index';
+import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AIBackendProfileSchema, buildBackendTargetKeyV2, DaemonContributionRegistryProjectionDescribeResponseSchema, ExecutionRunPublicStateSchema, FeaturesResponseSchema, PluginProjectionV2Schema, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
+import { AIBackendProfileSchema} from '@happier-dev/protocol/profiles/backendProfileSchema';
+import { buildBackendTargetKeyV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { ExecutionRunPublicStateSchema} from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionMessagesPageV1Schema, SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
+import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ReviewWalkthroughResponseSchema } from '@happier-dev/protocol/reviews/reviewNarration';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec, SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ComposerSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
 import type { RoleOverrideRecordV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { NativeComposerInputHandle } from '@/components/ui/forms/nativeComposerInput';
 
 import { changeTextTestInstance, createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema, ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
+import { REVIEW_ARTIFACT_KIND_V1, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewHumanStateV1Schema, ReviewReviewersSetInputV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
+import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { projectManager } from '@/sync/runtime/orchestration/projectManager';
+import { EMPTY_SCM_CAPABILITIES } from '@/scm/core/snapshotMappers';
+import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
-import { configureSessionDraftRepository, createSessionDraftRepository, ensureSessionDraftAddressesHydrated, ensureSessionDraftRepositoryHydrated, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests, writeExistingSessionDraft, type SessionDraftRepositoryCipher, type SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { configureSessionDraftRepository, createSessionDraftRepository, ensureSessionDraftAddressesHydrated, ensureSessionDraftRepositoryHydrated, executionRunLauncherDraftFieldPath, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests, writeExistingSessionDraft, type SessionDraftRepositoryCipher, type SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 import { createSessionDraftPrivatePayloadV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRowsListResponseV1Schema, ProfileReferenceGuardReadResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -40,6 +79,9 @@ import { t } from '@/text';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { restoreConnectionToActiveServer, disconnectActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createMountedCurrentUiContextWrapper } from '@/dev/testkit/harness/mountedCurrentUiContext';
+import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { applyProfileCatalogSnapshot, getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
 import { resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
 import { resolveReviewEngineTarget } from '@/sync/domains/reviews/reviewEngineCatalog';
@@ -52,22 +94,25 @@ import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTarget
 import { beginAcpCatalogLoad } from '@/sync/store/settings/acpCatalogSnapshot';
 import { readComposerPresentationSnapshot } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { AgentInput } from '@/components/sessions/agentInput';
-import { AgentInputChipPickerPanel } from '@/components/sessions/agentInput/components/AgentInputChipPickerPanel';
+import { SelectionList, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { MachineSelector } from '@/components/sessions/new/components/MachineSelector';
+import { PathSelectionList } from '@/components/ui/pathPicker/PathSelectionList';
 import { SessionParticipantComposer } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
-import { StartReviewDialog } from '@/components/sessions/reviews/walkthrough/StartReviewDialog';
+import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import { ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { askSelectionQuote, type AskSelectionTargetContext } from '@/components/ui/code/selection/askSelectionTarget';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams';
-import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamCredentialDisplayNameFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { resetTeamsDirectoryEngineForTests } from '@/sync/engine/teams/teamsDirectoryEngine';
 import { resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENTS_CORE, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
 // Platform, credentials, local persistence, HTTP and RPC are the boundaries. The composer,
 // capture/coordinator, draft repository, launcher options, role catalog, capability/feature
@@ -75,9 +120,26 @@ import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENT_DECLARAT
 // The common AgentInput installer deliberately supplies a small fake store. This journey needs
 // the whole real store, so install its canonical platform factories without that store override.
 const windowState = vi.hoisted(() => ({ width: 1024 }));
+const formBoundary = vi.hoisted(() => ({ commits: 0 }));
+const reviewRouterPush = vi.hoisted(() => vi.fn());
+const capturedWorkingComparisonId = 'a'.repeat(64);
+const capturedBranchComparisonId = 'b'.repeat(64);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    router: { push: reviewRouterPush },
+}).module);
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ useWindowDimensions: () => ({ width: windowState.width, height: 800 }) });
+    const React = await import('react');
+    const native = await createReactNativeWebMock({ useWindowDimensions: () => ({ width: windowState.width, height: 800 }) });
+    // The platform host observes reconciliation of R's own header. A Profiler around
+    // the whole form would also count commits confined to the composer text leaf.
+    const View = React.forwardRef<unknown, Record<string, unknown> & { children?: React.ReactNode }>((props, ref) => {
+        React.useLayoutEffect(() => {
+            if (props.testID === 'execution-run-start-lead') formBoundary.commits += 1;
+        });
+        return React.createElement(native.View, { ...props, ref });
+    });
+    return { ...native, View };
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -93,7 +155,7 @@ vi.mock('@/text', async () => {
 });
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { alert: modal.alert, show: modal.show, update: modal.update } }).module;
+    return createModalModuleMock({ renderCustomModals: true }).module;
 });
 vi.mock('expo-image', () => ({ Image: (props: Record<string, unknown>) => React.createElement('Image', props) }));
 vi.mock('@/sync/domains/state/browserRecordStorage', async () => {
@@ -107,6 +169,9 @@ vi.mock('socket.io-client', async () => {
     return { io: (url: string) => {
         const { socket } = createSocketIoBoundaryStub();
         socket.emitWithAck.mockImplementation(async (event, raw) => {
+            if (event === SESSION_CONSUMPTION_REPLACE_EVENT) {
+                return SessionConsumptionReplaceAckV1Schema.parse({ ok: true, ...SessionConsumptionReplaceV1Schema.parse(raw) });
+            }
             if (event !== 'rpc-call') return { v: 1, ok: true, admittedSessionIds: ['session_1'] };
             if (!raw || typeof raw !== 'object' || !('method' in raw) || typeof raw.method !== 'string' || !('params' in raw)) {
                 throw new Error('Malformed Socket RPC boundary request');
@@ -129,7 +194,8 @@ vi.mock('socket.io-client', async () => {
         return socket;
     } };
 });
-const modal = vi.hoisted(() => ({ alert: vi.fn(), show: vi.fn(), update: vi.fn() }));
+const { Modal, ModalProvider } = await import('@/modal');
+const modal = vi.mocked(Modal);
 const platform = vi.hoisted(() => ({ focus: vi.fn() }));
 const random = vi.hoisted(() => ({ next: 0 }));
 vi.mock('@/platform/randomUUID', () => ({ randomUUID: () => `00000000-0000-4000-8000-${(++random.next).toString(16).padStart(12, '0')}` }));
@@ -150,9 +216,15 @@ let serverId = '';
 let sequence = 0;
 let screen: Screen;
 let backends: Record<string, { available: boolean; intents: string[] }>;
+let reviewCostConsent: ReturnType<typeof ReviewEngineListItemSchema.parse>['costConsent'];
+let reviewCostEngineId = 'claude';
+let uninstalledAgentId: string | null = null;
+let omittedMachineAgentId: string | null = null;
+let reviewProfileIds: Readonly<Record<string, string>> = {};
+let reviewRunners: Readonly<Record<string, Pick<ReturnType<typeof ReviewEngineListItemSchema.parse>, 'runnerAgents' | 'runnerSelection'>>> = {};
+let executionRunProfiles: readonly unknown[] = [];
 let protocolSupported = true;
 let detachedScopeSupported = true;
-let detachedSendFailure = false;
 let admissionFailure = false;
 let admissionGate: Promise<void> | null = null;
 /** Holds the Machine's capability read, or fails it, so a test can stand in the unanswered window. */
@@ -165,7 +237,18 @@ let startRelayFailure: Readonly<{ error: string; errorCode: string }> | null = n
 let listedRuns: Run[];
 let listResult: Promise<unknown> | null;
 let emittedStarts: Array<Record<string, unknown>>;
-let outbound: ServedHomeRequest[];
+let externalStartBoundary: ((input: unknown) => Promise<unknown>) | undefined;
+let transcriptMessagesBoundary: ((request: ServedHomeRequest) => Response) | undefined;
+let reviewTranscriptAvailable = false;
+/** Optional real producer behind the Review inventory HTTP boundary. */
+let reviewInventoryBoundary: ((request: ServedHomeRequest) => Promise<Response>) | undefined;
+let emittedWorkflowStarts: Array<ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>>;
+let emittedHumanReviewerRequests: Array<ReturnType<typeof ReviewReviewersSetInputV1Schema.parse>>;
+let refuseWorkflowStart = false;
+let answerReviewStart: ((input: ReviewStartInput, requestId: string | undefined) => unknown) | undefined;
+let artifactStore: ReturnType<typeof createArtifactStoreBoundary>;
+let detachedInputs: Array<{ input: Record<string, unknown>; machineId: string }>;
+let outbound: Array<{ input: Extract<SessionMessageSendAuthoredInput, { message: string }>; machineId: string }>;
 let pluginProjection = false;
 let secretAvailable = false;
 let publishedProfiles: Array<ReturnType<typeof AIBackendProfileSchema.parse>> = [];
@@ -175,7 +258,7 @@ const teamModel = { kind: 'team_credential_provider_model', teamId: 'team_run', 
     expectedResourceRevision: 3, deliveryMode: 'brokered', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.5' } as const;
 function teamResource(application?: unknown) {
     return TeamCredentialResourceCatalogEntryV1Schema.parse({ id: teamModel.resourceId, teamId: teamModel.teamId,
-        displayName: 'Shared coding pool', resourceRevision: 3, readiness: { kind: 'available' }, recoveryAction: null,
+        displayName: teamCredentialDisplayNameFixture('Shared coding pool'), resourceRevision: 3, readiness: { kind: 'available' }, recoveryAction: null,
         mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
         connectedServiceSelections: [{ source: 'team_resource', resourceId: teamModel.resourceId, deliveryMode: 'brokered' }],
         providerModels: application ? [{ selection: teamModel, descriptor: { id: teamModel.modelId, name: 'GPT-5.5' },
@@ -183,8 +266,10 @@ function teamResource(application?: unknown) {
         sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } } });
 }
 const secretRef = 'happier:shared-secret:v1:personal-secret';
-const reviewAgentProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {},
-    agentsById: Object.fromEntries((['claude', 'codex'] as const).map(agentId => [agentId, { id: agentId, title: agentId,
+function reviewAgentIds() { return ['claude', 'codex', ...(['coderabbit', 'deepsec'] as const).filter(id => id in backends)] as const; }
+function reviewAgentProjection() { return PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {},
+    agentsById: Object.fromEntries(reviewAgentIds().filter(agentId => agentId !== omittedMachineAgentId).map(agentId => [agentId, { id: agentId,
+        title: t(BUNDLED_CANONICAL_AGENTS_CORE[agentId]!.displayNameKey),
         identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId],
         providerRequirements: BUNDLED_CANONICAL_AGENT_DECLARATIONS[agentId]?.providerRequirements ?? undefined,
         capabilities: { surfaces: [], sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
@@ -198,10 +283,10 @@ const reviewAgentProjection = PluginProjectionV2Schema.parse({ v: 2, generation:
             return [declaration.contributionKey, { id: declaration.contributionKey, pluginId: identity.pluginId,
                 definition: declaration.definition, provenance: declaration.provenance, sourceKind: 'bundled' }];
         }),
-    ) } }, toolsById: {}, commandsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [] });
-function reviewAgentReadiness() { return Object.fromEntries(['claude', 'codex'].map(agentId => [`cli.${agentId}`, {
-    ok: true, checkedAt: Date.now(), data: MachineAgentInventoryItemSchema.parse({ agentId, title: agentId, installed: true,
-        version: '1', latestVersion: null, update: { supported: false, command: null },
+    ) } }, resourcesById: {}, settingsById: {}, diagnostics: [] }); }
+function reviewAgentReadiness() { return Object.fromEntries(reviewAgentIds().map(agentId => [`cli.${agentId}`, {
+    ok: true, checkedAt: Date.now(), data: MachineAgentInventoryItemSchema.parse({ agentId, title: agentId, installed: agentId !== uninstalledAgentId,
+        version: agentId === uninstalledAgentId ? null : '1', latestVersion: null, update: { supported: false, command: null },
         signIn: { status: 'signedIn', loginSupport: 'status_only' }, platform: { supported: true },
         install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
     }),
@@ -263,8 +348,8 @@ async function settle() {
 async function waitFor(assertion: () => void) {
     await vi.waitFor(async () => { await settle(); assertion(); });
 }
-async function mount(props: Partial<React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>> = {}) {
-    screen = await renderScreen(<SessionInteractiveExecutionRunDraftView sessionId="session_1" serverId={serverId} onRunStarted={vi.fn()} {...props} />, {
+async function mount(props: Partial<React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>> = {}, wrap: (content: React.ReactElement) => React.ReactElement = content => content) {
+    screen = await renderScreen(wrap(<SessionInteractiveExecutionRunDraftView sessionId="session_1" serverId={serverId} onRunStarted={vi.fn()} {...props} />), {
         createNodeMock: (element) => element.type === 'TextInput' || element.type === 'textarea' || element.type === 'HappierComposerInput'
             ? { focus: platform.focus, blur: vi.fn(), setNativeProps: vi.fn(), setSelection: vi.fn(), setTextAndSelection: vi.fn(),
                 setDropCaret: vi.fn(), offsetAtPoint: vi.fn(async () => null),
@@ -285,13 +370,26 @@ async function send(text = 'Inspect this', waitForCompletion = true) {
     await settle();
     if (waitForCompletion) await waitFor(() => expect(screen.findByTestId('execution-run-conversation-phase')).toBeNull());
 }
-// Chooses through the real engine popover panel, as a user does: a row that only takes focus
-// leaves the draft on its previous Agent, which a direct `engine.onSelect` call would hide.
+// Select through the shared list's real row, preserving its controlled selection.
+function whoList() { return screen.findAllByType(SelectionList).find(node => node.props.testID === 'contextual-start-who')!; }
+function agentRows(): readonly SelectionListOption[] {
+    return whoList().props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : [])
+        .filter((option: SelectionListOption) => option.testID?.startsWith('contextual-start-agent:'));
+}
+function selectedAgentIds(): readonly string[] {
+    const engines = new Set(agentRows().map(option => option.id));
+    return [...whoList().props.selection.selectedIds].filter(id => engines.has(id));
+}
+async function showAgentChoices() {
+    if (screen.findByTestId('contextual-start-change-who')) await screen.pressByTestIdAsync('contextual-start-change-who');
+    if (screen.findByTestId('second-opinion.reviewers-more')) await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+}
+function roleLabel() { return screen.root.findAll(node => node.props.testID === 'contextual-start-who-accessory'
+    && typeof node.props.accessibilityLabel === 'string')[0]?.props.accessibilityLabel; }
 async function selectEngine(id: string) {
-    const engine = composer().engine!;
-    const picker = await renderScreen(<AgentInputChipPickerPanel title={engine.title} options={engine.options}
-        selectedOptionId={engine.selectedOptionId} onSelect={engine.onSelect} onRequestClose={vi.fn()} />);
-    await picker.pressByTestIdAsync(`agent-input-chip-picker.option:${id}`);
+    await showAgentChoices();
+    const row = agentRows().find(option => option.id === id)!;
+    await screen.pressByTestIdAsync(row.testID!);
     await settle();
 }
 async function renderChipContent(key: string) {
@@ -301,23 +399,17 @@ async function renderChipContent(key: string) {
 async function renderChip(key: string) {
     return renderScreen(<>{chip(key).render({ chipStyle: () => ({}), showLabel: true, iconColor: '#000', textStyle: {}, countTextStyle: {}, popoverAnchorRef: React.createRef() })}</>);
 }
-async function reviewers() {
-    const choices = await renderChipContent('execution-run-start-reviewers-add');
-    // The current catalog includes every enabled bundled Agent. This journey chooses
-    // two reviewers; it must not silently select every unrelated catalog entry.
-    const prefix = 'execution-run-launcher-target:';
-    const available = [...new Set(choices.root.findAll(node => typeof node.props.testID === 'string'
-        && node.props.testID.startsWith(prefix)).map(node => String(node.props.testID)))];
-    const ids = ['claude', 'codex'].map(agentId => {
-        const id = available.find(candidate => canonicalTargetKey(candidate.slice(prefix.length)) === canonicalTargetKey(agentId));
-        if (!id) throw new Error('Expected selectable reviewer: ' + agentId);
-        return id;
+async function reviewers(agentIds: readonly string[] = ['claude', 'codex']) {
+    await showAgentChoices();
+    const ids = agentIds.map(agentId => {
+        const row = agentRows().find(option => canonicalTargetKey(option.id) === canonicalTargetKey(agentId));
+        if (!row) throw new Error('Expected selectable reviewer: ' + agentId);
+        return row.id;
     });
-    for (const id of ids) await choices.pressByTestIdAsync(id);
-    await settle();
+    for (const id of ids) await selectEngine(id);
     return ids;
 }
-function reviewerKeys() { return (composer().extraActionChips ?? []).map((item) => item.key).filter((key) => key.startsWith('execution-run-start-reviewer:')); }
+function reviewerKeys() { return selectedAgentIds(); }
 function draft(runId = 'run_1') {
     const snapshot = getSessionDraftSnapshot({ serverId, accountId: 'account_1' }, { kind: 'run', sessionId: 'session_1', runId });
     if (!snapshot) return null;
@@ -325,15 +417,19 @@ function draft(runId = 'run_1') {
     if (!('composer' in document)) throw new Error('Expected a Run composer draft');
     return { ...snapshot, document };
 }
-function admitted() { return record(outbound.at(-1)?.body); }
-function admittedRunId() { return outbound.at(-1)?.path.split('/execution-runs/')[1]?.split('/')[0]; }
+function admitted() { return record(outbound.at(-1)?.input); }
+function admittedRunId() {
+    const recipient = outbound.at(-1)?.input.recipient;
+    return recipient?.kind === 'execution_run' ? recipient.runId : undefined;
+}
 function outboundText() {
-    const content = record(admitted().content);
-    return JSON.stringify(content);
+    return JSON.stringify(admitted());
 }
 
 describe('SessionInteractiveExecutionRunDraftView — real composer and Action path', () => {
+    let restorePopoverGlobals: (() => void) | undefined;
     beforeEach(async () => {
+        restorePopoverGlobals = withPopoverWebGlobals();
         resetTeamsDirectoryEngineForTests();
         resetTeamsSnapshotsForTests();
         teamModelsEnabled = false;
@@ -346,7 +442,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         random.next = 0;
         protocolSupported = true;
         detachedScopeSupported = true;
-        detachedSendFailure = false;
         admissionFailure = false;
         admissionGate = null;
         capabilitiesGate = null;
@@ -356,17 +451,33 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         secretAvailable = false;
         publishedProfiles = [];
         roleOverrides = {};
+        reviewCostConsent = undefined;
+        reviewCostEngineId = 'claude';
+        uninstalledAgentId = null;
+        omittedMachineAgentId = null;
+        reviewProfileIds = {};
+        reviewRunners = {};
+        executionRunProfiles = [];
         backends = { claude: { available: true, intents: ['delegate', 'review', 'plan'] }, codex: { available: true, intents: ['delegate', 'review', 'plan'] } };
         startResults = [];
+        reviewRouterPush.mockClear();
         startRelayFailure = null;
         listedRuns = [];
         listResult = null;
         emittedStarts = [];
+        externalStartBoundary = undefined;
+        transcriptMessagesBoundary = undefined;
+        reviewTranscriptAvailable = false;
+        reviewInventoryBoundary = undefined;
+        emittedWorkflowStarts = [];
+        emittedHumanReviewerRequests = [];
+        refuseWorkflowStart = false;
+        answerReviewStart = undefined;
+        detachedInputs = [];
         outbound = [];
         modal.alert.mockClear();
+        modal.hideAll();
         modal.show.mockClear();
-        modal.show.mockReturnValue('launcher-modal');
-        modal.update.mockClear();
         platform.focus.mockClear();
         resetSessionDraftRepositoryForTests();
         retireActiveServerAccountScopeLifetime();
@@ -374,6 +485,44 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         clearDaemonMergedProjectionCacheForTests();
         transport.call.mockReset();
         transport.call.mockImplementation(async (request) => {
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return ScmStatusSnapshotResponseSchema.parse({
+                success: true, snapshot: { projectKey: `${serverId}:machine_1:/repo`, fetchedAt: 1,
+                    repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' }, capabilities: EMPTY_SCM_CAPABILITIES,
+                    branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false },
+                    stashCount: 0, hasConflicts: false, entries: [], totals: { includedFiles: 0, pendingFiles: 0,
+                        untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 } },
+            });
+            if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) {
+                const input = ScmComparisonCaptureInputSchema.parse(request.payload);
+                const comparison = {
+                    id: input.comparisonId ?? capturedWorkingComparisonId, source: input.source ?? (input.comparisonId === capturedBranchComparisonId
+                        ? { kind: 'branch' as const, base: 'main', head: 'HEAD' }
+                        : { kind: 'workingTree' as const, area: 'both' as const }),
+                    repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] },
+                };
+                return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison,
+                    metadata: { source: comparison.source, sourceKey: comparison.id } });
+            }
+            const runProtocol = { ...EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE.capabilities[0]!.protocol,
+                features: { ...EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE.capabilities[0]!.protocol.features,
+                    detachedScope: detachedScopeSupported, runScopedAgentBindings: protocolSupported, secretReferenceOverlay: protocolSupported } };
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return {
+                ...EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE,
+                capabilities: EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE.capabilities.map(descriptor => ({ ...descriptor, protocol: runProtocol })),
+            };
+            if (teamModelsEnabled && request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
+                const projection = DaemonProviderModelProjectionRequestV1Schema.parse(request.payload);
+                // This Machine RPC boundary supplies the broker route's model list;
+                // Home discovery alone is not an Agent's selectable model catalog.
+                return DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success',
+                    agentTargetKey: projection.agentTargetKey, groups: [],
+                    teamCredentialResources: projection.teamCredentialResources?.map(resource => ({ ...resource,
+                        providerModels: resource.providerModels
+                            .filter(model => model.selection.agentTargetKey === projection.agentTargetKey)
+                            .map(model => ({ ...model, descriptor: { ...model.descriptor, name: 'Broker source GPT-5.5' } })),
+                    })),
+                });
+            }
             if (request.method === RPC_METHODS.CAPABILITIES_INVOKE) return { ok: true, result: {
                 availableModels: [{ id: 'gpt-6.1-luna', name: '6.1 Luna' }], supportsFreeform: false,
                 source: 'dynamic', observedAt: Date.now(),
@@ -385,8 +534,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return {
                 protocolVersion: 1,
                 results: { ...reviewAgentReadiness(), 'tool.executionRuns': { ok: true, checkedAt: Date.now(), data: {
-                    available: true, backends, protocolVersion: 2,
-                    features: { detachedScope: detachedScopeSupported, startAndWait: true, exactInputResults: true, runScopedAgentBindings: protocolSupported, secretReferenceOverlay: protocolSupported },
+                    available: runProtocol.available, backends, protocolVersion: runProtocol.version,
+                    features: runProtocol.features,
+                    executionRunProfiles,
                 } } },
             };
             if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
@@ -401,12 +551,19 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 return { type: 'success', sessionId: 'session_1' };
             }
             if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) return await (listResult ?? { runs: listedRuns });
-            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND) return detachedSendFailure
-                ? { ok: false, error: 'Machine did not accept input' } : { ok: true };
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION && record(request.payload).actionId === 'review.walkthrough') {
+                const input = record(record(request.payload).input);
+                return { ok: true, result: ReviewWalkthroughResponseSchema.parse({
+                    ...started('comparison-narrator'), mode: 'seeded_narrator', state: 'collecting',
+                    comparisonId: input.comparisonId, reviewRunIds: input.reviewRunIds,
+                    comparison: { id: input.comparisonId, source: { kind: 'branch', base: 'main', head: 'HEAD' },
+                        repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
+                }) };
+            }
             if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
                 protocolVersion: 1,
                 projection: pluginProjection ? { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE,
-                    agentsById: { ...reviewAgentProjection.agentsById, ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.agentsById } } : reviewAgentProjection,
+                    agentsById: { ...reviewAgentProjection().agentsById, ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.agentsById } } : reviewAgentProjection(),
             });
             return { errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, error: 'Method not found' };
         });
@@ -422,8 +579,51 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 expect(context.invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
                 expect(context.invocation.defaultSessionId).toBeUndefined();
                 emittedStarts.push(record(input));
+                if (externalStartBoundary) return await externalStartBoundary(input);
                 return await (startResults.shift() ?? started());
             },
+        });
+        const detachedSend = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
+            accountId: 'account_1', machineId: 'machine_1', actionId: 'execution.run.send', tokenEpoch: 0,
+            execute: (input, context) => {
+                detachedInputs.push({ input: record(input), machineId: context.target.machineId });
+                return { ok: true };
+            },
+        });
+        artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account_1', encryptionMode: 'plain' });
+        const workflowStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
+            accountId: 'account_1', machineId: 'machine_1', actionId: 'workflow.run.start', tokenEpoch: 0,
+            failure: readActionFailureEnvelope,
+            execute: (raw) => {
+                const input = WorkflowRunStartRequestV1Schema.parse(raw);
+                emittedWorkflowStarts.push(input);
+                if (refuseWorkflowStart) return { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' };
+                return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: input.runId,
+                    machineId: 'machine_1', ownerAccountId: 'account_1', origin: { kind: 'direct' } }) };
+            },
+        });
+        const reviewStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
+            accountId: 'account_1', machineId: 'machine_1', actionId: 'review.start', tokenEpoch: 0,
+            failure: readActionFailureEnvelope,
+            execute: (input, context) => answerReviewStart?.(ReviewStartInputSchema.parse(input), context.requestId),
+        });
+        const messageSend = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
+            accountId: 'account_1', machineId: 'machine_1', actionId: 'session.message.send', tokenEpoch: 0,
+            execute: async (raw, { target }) => {
+                const input = SessionSendMessageInputSchema.parse(raw);
+                if (!('message' in input) || !input.localId) throw new Error('Expected a launcher message with its captured identity');
+                outbound.push({ input, machineId: target.machineId });
+                await admissionGate;
+                return SessionMessageSendResultV1Schema.parse(admissionFailure
+                    ? { status: 'rejected', code: 'session_input_unauthorized' }
+                    : { status: 'accepted', localId: input.localId });
+            },
+        });
+        const messageDescriptor = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
+            accountId: 'account_1', machineId: 'machine_1', actionId: 'action.spec.get', tokenEpoch: 0,
+            execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), {
+                surface: 'ui', includeOutputSchema: false,
+            }) }),
         });
         home = await serveActionHomes({
             homes: [{ key: 'home', serverUrl, serverIdentityId,
@@ -443,22 +643,65 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
                 if (detachedResponse) return detachedResponse;
+                const detachedSendResponse = await detachedSend.handle(request.url, { method: request.method,
+                    headers: request.headers, signal: request.signal,
+                    ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
+                if (detachedSendResponse) return detachedSendResponse;
+                const workflowResponse = await workflowStart.handle(request.url, { method: request.method,
+                    headers: request.headers, signal: request.signal,
+                    ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
+                if (workflowResponse) return workflowResponse;
+                if (answerReviewStart) {
+                    const reviewResponse = await reviewStart.handle(request.url, { method: request.method,
+                        headers: request.headers, signal: request.signal,
+                        ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
+                    if (reviewResponse) return reviewResponse;
+                }
+                for (const boundary of [messageSend, messageDescriptor]) {
+                    const response = await boundary.handle(request.url, { method: request.method,
+                        headers: request.headers, signal: request.signal,
+                        ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
+                    if (response) return response;
+                }
+                const artifactUrl = new URL(request.url);
+                const artifactResponse = artifactStore.handle(artifactUrl.pathname + artifactUrl.search, { method: request.method,
+                    headers: request.headers, signal: request.signal,
+                    ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
+                if (artifactResponse) return artifactResponse;
+                if (request.path === '/v1/actions/review.engines.list' && reviewInventoryBoundary) return await reviewInventoryBoundary(request);
                 if (request.path === '/v1/actions/review.engines.list') return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
                     v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId,
                     execution: { ok: true, result: { items: Object.keys(backends).map((engineId) => ReviewEngineListItemSchema.parse({
-                        engineId, value: engineId, label: engineId, enabled: backends[engineId]!.available,
-                        capabilities: { structuredNarration: true },
+                        engineId, value: engineId === 'coderabbit' || engineId === 'deepsec'
+                            ? buildBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[engineId] }) : engineId,
+                        label: engineId, enabled: backends[engineId]!.available,
+                        ...(!backends[engineId]!.available ? { available: false, unavailableCode: 'notInstalled', readiness: 'notInstalled' } : {}),
+                        capabilities: { structuredNarration: true, sessionTranscript: reviewTranscriptAvailable },
+                        ...(reviewProfileIds[engineId] ? { profileId: reviewProfileIds[engineId] } : {}),
+                        ...reviewRunners[engineId],
+                        ...(engineId === reviewCostEngineId && reviewCostConsent ? { costConsent: reviewCostConsent } : {}),
                     })) } },
                 }));
                 if (request.path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({
-                    features: { execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
+                    features: { workflows: { enabled: true }, execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
                     capabilities: { session: { pendingInput: { protocolVersion: 3 } }, accountStoredContentCompatibility: { v: 1, currentProtocolVersion: 3, minimumProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } },
                 }));
                 if (request.path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: 'machine_1', accountId: 'account_1' })]);
+                if (request.path === '/v1/machines/managed/actions/list') return Response.json(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse({ machines: [] }));
                 if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(request.body,
                     id => id === 'machine_1' ? createPlainMachineRowFixture({ id, accountId: 'account_1' }) : null);
                 if (request.path === '/v1/machines/machine_1') return Response.json({ machine: createPlainMachineRowFixture({ id: 'machine_1', accountId: 'account_1' }) });
                 if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (request.path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
+                if (request.method === 'POST' && /^\/v1\/reviews\/[^/]+\/reviewers$/.test(request.path)) {
+                    const input = ReviewReviewersSetInputV1Schema.parse({ ...record(request.body), reviewId: request.path.split('/')[3] });
+                    emittedHumanReviewerRequests.push(input);
+                    return Response.json(ReviewHumanStateV1Schema.parse({ reviewId: input.reviewId, roundOrdinal: input.roundOrdinal,
+                        requests: input.reviewers.map((reviewer, index) => ({ ...reviewer, id: `request-${index}`,
+                            roundOrdinal: input.roundOrdinal, needsAccess: false })), verdicts: [],
+                        needsYou: { reviewId: input.reviewId, roundOrdinal: input.roundOrdinal, reason: 'review_needs_you',
+                            requestedVerdict: false, pendingDecisions: false, needsYou: false, canSubmitVerdict: false } }));
+                }
                 if (request.path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({ status: 'absent' }));
                 if (request.path === PROFILE_ROWS_ROUTE_V1 || request.path === PROFILE_TRANSFER_ROUTE_V1 || request.path === PROFILE_REFERENCE_GUARD_ROUTE_V1) {
                     const transferControl = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
@@ -474,34 +717,22 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 if (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) await rolesGate;
                 if (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return Response.json(PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
                     content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: roleOverrides } } } }] }));
-                if (request.path === '/v1/account/saved-secrets/resources/materials') return Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: secretAvailable ? [{
-                    resourceId: 'personal-secret', encryptionMode: 'plain', recipientEnvelope: null,
-                    storedContent: { t: 'plain', v: { v: 1, name: 'Personal secret', kind: 'token', value: 'sealed-secret' } },
-                    entry: { ref: secretRef, source: 'shared_resource', relationship: 'owner', name: 'Personal secret', kind: 'token', revision: 1,
-                        materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-                }] : [] }));
+                if (request.path === '/v1/account/saved-secrets/resources/materials' || request.path === '/v1/account/saved-secrets/resources') {
+                    const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: secretAvailable ? [{
+                        resourceId: 'personal-secret', encryptionMode: 'plain', recipientEnvelope: null,
+                        storedContent: { t: 'plain', v: { v: 1, name: 'Personal secret', kind: 'token', value: 'sealed-secret' } },
+                        entry: { ref: secretRef, source: 'shared_resource', relationship: 'owner', name: 'Personal secret', kind: 'token', revision: 1,
+                            materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                    }] : [] });
+                    return Response.json(request.path.endsWith('/materials') ? materials : { resources: materials.resources.map(resource => resource.entry) });
+                }
                 if (request.path === '/v2/sessions/session_1') {
                     const session = getStorage().getState().sessions.session_1!;
                     return Response.json(V2SessionByIdResponseSchema.parse({ session: createPlainSessionCurrentProjectionRecordFixture({
                         id: session.id, active: session.active, seq: session.seq, metadata: session.metadata,
                     }) }));
                 }
-                if (request.path.includes('/execution-runs/') && request.path.endsWith('/pending')) {
-                    if (request.method === 'GET') return Response.json({ pending: [], discarded: [], pendingVersion: 1, pendingCount: 0 });
-                    outbound.push(request);
-                    await admissionGate;
-                    if (admissionFailure) return Response.json({ error: 'execution_run_not_allowed' }, { status: 409 });
-                    const body = record(request.body);
-                    const recipient = { kind: 'execution_run', runId: request.path.split('/execution-runs/')[1]!.split('/')[0] };
-                    return Response.json({ didWrite: true, recipient, requestedAction: body.requestedAction,
-                        pending: { ...body, recipient, status: 'queued', position: 1, createdAt: 1, updatedAt: 1 }, pendingVersion: 1, pendingCount: 1 });
-                }
-                if (request.path === '/v1/artifacts') {
-                    // Kind-filtered inventory reads (Role catalog) answer the canonical filtered envelope.
-                    const params = new URL(request.url).searchParams;
-                    const filtered = params.has('kind') || params.has('kinds') || params.has('unclassified');
-                    return Response.json(filtered ? { items: [], hasUnclassified: false } : []);
-                }
+                if (request.path === '/v1/sessions/session_1/messages' && transcriptMessagesBoundary) return transcriptMessagesBoundary(request);
                 return undefined;
             }).handle,
         });
@@ -520,7 +751,623 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             settingsScope: { serverId, accountId: 'account_1' }, profileScope: { serverId, accountId: 'account_1' } });
         await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'account_1' });
     });
-    afterEach(async () => { await disconnectActiveServerConnection(); await standardCleanup(); await home?.dispose(); });
+    afterEach(async () => { await disconnectActiveServerConnection(); await standardCleanup(); await home?.dispose(); restorePopoverGlobals?.(); });
+
+    it('saves the mounted Review as an editable Hunt through the agent Action executor without starting it', async () => {
+        const reviewers = [
+            { kind: 'engine', engineId: 'claude', modelId: 'first-model', options: { feature: 'auth' }, includeSessionTranscript: true,
+                runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'first-model' },
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
+                } } },
+            { kind: 'engine', engineId: 'claude', modelId: 'second-model', options: { feature: 'storage' },
+                runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'second-model' },
+                connectedServices: null },
+            { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true },
+        ];
+        const steps = [
+            { kind: 'review', reviewers, instructions: 'Check security' },
+            { kind: 'verify', reviewers: [{ kind: 'session', session: { serverId, sessionId: 'session_1' } }], instructions: '' },
+        ];
+        const CurrentUi = await createMountedCurrentUiContextWrapper();
+        await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' },
+            initialActionInput: { reviewers, steps, then: 'fix', outputs: ['walkthrough'],
+                secretReferenceOverlay: { v: 1, bindings: { API_KEY: { ref: secretRef, revision: 1 } } } } }, content => <CurrentUi>{content}</CurrentUi>);
+        await type('Inspect the current changes');
+        const requestsBeforeSave = home.requests.length;
+        const executor = createDefaultActionExecutor();
+        const currentUi = await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[0], {}, { surface: 'agent' });
+        if (!currentUi.ok) throw new Error('Expected the mounted Review context');
+        const command = CurrentUiContextSnapshotV1Schema.parse(currentUi.result).commands
+            .find(command => command.description?.startsWith('review.start.save_as_workflow'));
+        expect(command, 'The mounted Review must advertise its Save as Hunt command').toBeDefined();
+        await act(async () => {
+            expect(await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1], {
+                commandId: command!.id,
+            }, { surface: 'agent' })).toMatchObject({ ok: true });
+        });
+        const entry = reviewRouterPush.mock.calls.at(-1)?.[0];
+        expect(entry, screen.getTextContent()).toMatchObject({ pathname: '/workflows/new', params: { serverId } });
+        const seed = readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account_1' });
+        expect(seed).toMatchObject({ project: { machineId: 'machine_1', directory: '/repo' }, executionTarget: 'session' });
+        if (!seed?.draft) throw new Error('Expected an unsaved editable workflow draft');
+        const validation = validateWorkflowEditorDraft(seed.draft);
+        expect(validation.valid, JSON.stringify(validation.issues)).toBe(true);
+        const block = validation.normalizedDefinition?.blocks[0];
+        if (block?.kind !== 'action') throw new Error('Expected the ordinary Review start Action');
+        expect(block.actionId).toBe('review.start');
+        const savedInput = Object.fromEntries(Object.entries(block.input).map(([key, binding]) => {
+            if (binding.kind === 'input') return [key, seed.inputValues?.[binding.name]];
+            if (binding.kind !== 'literal') throw new Error('Expected retained Review input');
+            return [key, binding.value];
+        }));
+        expect(savedInput).toMatchObject({ reviewers, steps: [steps[0], { ...steps[1], instructions: 'Inspect the current changes' }],
+            instructions: 'Inspect the current changes', then: 'fix', outputs: ['walkthrough'],
+            sourceSession: { serverId, sessionId: 'session_1' },
+            secretReferenceOverlay: { v: 1, bindings: { API_KEY: { ref: secretRef, revision: 1 } } } });
+        expect(savedInput).not.toHaveProperty('reviewRound');
+        expect(savedInput).not.toHaveProperty('reviewReviewerId');
+        expect(setWorkflowBlockName(seed.draft, block.id, 'Edited Review').blocks[0]?.name).toBe('Edited Review');
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+        expect(home.requests.slice(requestsBeforeSave).filter(request => request.method !== 'GET'
+            && !(request.method === 'POST' && request.path === '/v1/plugins/availability/materializations/read'))).toEqual([]);
+        expect(input().props.value).toBe('Inspect the current changes');
+    });
+    it('reports a failed mounted Hunt save to the agent and keeps the visible draft error', async () => {
+        const CurrentUi = await createMountedCurrentUiContextWrapper();
+        await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' },
+            initialActionInput: { reviewers: [], steps: [{ kind: 'review', reviewers: [], instructions: '' }] } },
+        content => <CurrentUi>{content}</CurrentUi>);
+        await type('Inspect the current changes');
+        const executor = createDefaultActionExecutor();
+        const currentUi = await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[0], {}, { surface: 'agent' });
+        if (!currentUi.ok) throw new Error('Expected the mounted Review context');
+        const command = CurrentUiContextSnapshotV1Schema.parse(currentUi.result).commands
+            .find(command => command.description?.startsWith('review.start.save_as_workflow'));
+        expect(command).toBeDefined();
+        await act(async () => {
+            expect(await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1], {
+                commandId: command!.id,
+            }, { surface: 'agent' })).toMatchObject({ ok: false, error: 'internal_error' });
+        });
+        expect(screen.findByTestId('execution-run-conversation-error')).not.toBeNull();
+        expect(reviewRouterPush).not.toHaveBeenCalled();
+        expect(input().props.value).toBe('Inspect the current changes');
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+    });
+    it('saves an ordinary detached Review with its selected project and no invented Session', async () => {
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await type('Inspect this project');
+        await screen.pressByTestIdAsync('review-start-advanced:header');
+        const requestsBeforeSave = home.requests.length;
+        await screen.pressByTestIdAsync('review-start-save-as-workflow');
+        const entry = reviewRouterPush.mock.calls.at(-1)?.[0];
+        expect(entry, screen.getTextContent()).toMatchObject({ pathname: '/workflows/new', params: { serverId } });
+        const seed = readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account_1' });
+        expect(seed).toMatchObject({ project: { machineId: 'machine_1', directory: '/repo' }, executionTarget: 'detached_run' });
+        const block = seed?.draft?.blocks[0];
+        if (block?.kind !== 'action') throw new Error('Expected the ordinary Review Action');
+        expect(block.input).toMatchObject({ target: { kind: 'literal', value: { kind: 'detached' } },
+            cwd: { kind: 'literal', value: '/repo' }, instructions: { kind: 'literal', value: 'Inspect this project' } });
+        expect(block.input).not.toHaveProperty('sessionId');
+        expect(block.input).not.toHaveProperty('sourceSession');
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+        expect(home.requests.slice(requestsBeforeSave).filter(request => request.method !== 'GET')).toEqual([]);
+    });
+    it.each([
+        { name: 'detached Agent', sessionId: null, active: false, reviewers: [{ kind: 'engine' as const, engineId: 'claude' }] },
+        { name: 'active Session Agent', sessionId: 'session_1', active: true, reviewers: [{ kind: 'engine' as const, engineId: 'claude' }] },
+        { name: 'stopped Session Agent', sessionId: 'session_1', active: false, reviewers: [{ kind: 'engine' as const, engineId: 'claude' }] },
+        { name: 'active Session person-only', sessionId: 'session_1', active: true, reviewers: [
+            { kind: 'person' as const, principal: { kind: 'account' as const, accountId: 'alice' }, required: true },
+        ] },
+        { name: 'stopped Session person-only', sessionId: 'session_1', active: false, reviewers: [
+            { kind: 'person' as const, principal: { kind: 'account' as const, accountId: 'alice' }, required: true },
+        ] },
+    ])('returns a sheet-hosted Review selection through its footer without starting a Review ($name)', async ({ sessionId, active, reviewers }) => {
+        if (sessionId !== null) getStorage().setState(state => ({ sessions: { session_1: {
+            ...state.sessions.session_1!, active,
+        } } }));
+        let footer: React.ReactNode = null;
+        const onLaunchSelection = vi.fn();
+        await mount({ intent: 'review', sessionId, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            reviewSelectionProjection: 'composition', onLaunchSelection,
+            sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            initialActionInput: { cwd: '/earlier-folder', reviewers } });
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        const footerScreen = await renderScreen(<>{footer}</>);
+        expect(footerScreen.findByTestId('review-start-footer-start')).toBeNull();
+        // A folder the person chooses leads the body, as on a phone; the footer holds only a fixed place.
+        if (sessionId === null) {
+            expect(footerScreen.findByTestId('run-start-where-chips')).toBeNull();
+            expect(screen.findByTestId('run-start-machine-row')).not.toBeNull();
+        }
+        await footerScreen.pressByTestIdAsync('review-start-footer-use-selection');
+        await waitFor(() => expect(onLaunchSelection).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'reviewComposition', input: expect.objectContaining({ reviewers,
+                ...(sessionId === null ? { cwd: '/repo', target: { kind: 'detached' } } : { cwd: '/earlier-folder', sessionId }) }),
+        })));
+        if (sessionId !== null) expect(onLaunchSelection.mock.calls[0]?.[0].input).not.toHaveProperty('target');
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+        expect(emittedHumanReviewerRequests).toEqual([]);
+        expect(outbound).toEqual([]);
+    });
+
+    it('keeps an actual Review start unavailable on a stopped Session without resumable state', async () => {
+        getStorage().setState(state => ({ sessions: { session_1: { ...state.sessions.session_1!, active: false } } }));
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await settle();
+        expect(composer().isSendDisabled).toBe(true);
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+        expect(outbound).toEqual([]);
+    });
+
+    it('adds an independently configured panel member through the shared runner model picker', async () => {
+        backends.roborev = { available: true, intents: ['review'] };
+        const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        reviewRunners = { roborev: { runnerSelection: 'perMember', runnerAgents: [{ agentTarget: runnerAgentTarget, providerProtocols: ['openai-responses'] }] } };
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'roborev' }] } });
+        const engine = agentRows().find(option => option.testID === 'contextual-start-agent:roborev');
+        if (!engine) throw new Error('Expected the panel reviewer');
+        await screen.pressByTestIdAsync(`contextual-start-change:${engine.id}`);
+        await waitFor(() => expect(screen.findByTestId('review-runner-add-member')).not.toBeNull());
+        const ref = { agentTargetKey: canonicalTargetKey('codex'), providerConnectionId: null, modelId: 'gpt-6.1-luna' };
+        const modelId = `model-picker-overlay-option:${JSON.stringify([ref.agentTargetKey, null, ref.modelId])}`;
+        await waitFor(() => expect(screen.findByTestId(modelId)).not.toBeNull());
+        await screen.pressByTestIdAsync(modelId);
+        await screen.pressByTestIdAsync('review-runner-add-member');
+        const draftKey = composer().launcherDraftKey;
+        await waitFor(() => expect(getSessionDraftDocumentField(getSessionDraftSnapshot(
+            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+            executionRunLauncherDraftFieldPath(draftKey!, 'selection'))?.value).toMatchObject({ actionInput: { reviewers: [
+                { kind: 'engine', engineId: 'roborev', runnerAgentTarget, modelSelection: ref, connectedServices: null },
+                { kind: 'engine', engineId: 'roborev', runnerAgentTarget, modelSelection: ref, connectedServices: null },
+            ] } }));
+        await screen.pressByTestIdAsync(`contextual-start-change:${reviewReviewerIdForSelectionV1(1)}`);
+        expect(screen.findByTestId('review-runner-member-title')?.props.children).toBe('roborev 2');
+    });
+
+    it('edits only declared profile options of the opened reviewer while retaining the mixed roster and consent', async () => {
+        backends.deepsec = { available: true, intents: ['review'] };
+        reviewProfileIds = { deepsec: 'happier.review.deepsec/review' };
+        executionRunProfiles = [{ id: reviewProfileIds.deepsec, intent: 'review', title: 'DeepSec Review',
+            compatibleAgents: ['deepsec'], sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' }, available: true,
+            defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
+            optionsSchema: { type: 'object', additionalProperties: false, properties: {
+                thinkingLevel: { type: 'string', enum: ['low', 'high'] },
+                executablePath: { type: 'string', title: 'Internal executable' },
+                confirmedCostWarning: { type: 'boolean', title: 'Internal cost flag' },
+            } },
+            optionsInputHints: { fields: [{ path: 'thinkingLevel', title: 'Reasoning effort', widget: 'select',
+                options: [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }] }] },
+        }];
+        const reviewers = [
+            { kind: 'engine', engineId: 'deepsec', options: { thinkingLevel: 'low', executablePath: '/kept', confirmedCostWarning: true } },
+            { kind: 'engine', engineId: 'claude', options: { thinkingLevel: 'low', selectedFeature: 'storage' } },
+        ];
+        await mount({ intent: 'review', initialActionInput: { reviewers } });
+        const engine = agentRows().find(option => option.testID === 'contextual-start-agent:deepsec');
+        if (!engine) throw new Error('Expected the chosen DeepSec engine');
+        await screen.pressByTestIdAsync(`contextual-start-change:${engine.id}`);
+        await waitFor(() => expect(screen.getTextContent()).toContain('Reasoning effort'));
+        expect(screen.getTextContent()).not.toContain('Internal executable');
+        expect(screen.getTextContent()).not.toContain('Internal cost flag');
+        const high = screen.root.findAll(node => typeof node.type === 'string'
+            && node.props.role === 'radio' && node.props.accessibilityLabel === 'High'
+            && typeof node.props.onPress === 'function')[0];
+        if (!high) throw new Error('Expected the declared High effort choice');
+        await act(async () => high.props.onPress());
+        const draftKey = composer().launcherDraftKey;
+        if (!draftKey) throw new Error('Expected the retained Review draft');
+        await waitFor(() => expect(getSessionDraftDocumentField(getSessionDraftSnapshot(
+            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toMatchObject({ actionInput: { reviewers: [
+                { ...reviewers[0], options: { ...reviewers[0]!.options, thinkingLevel: 'high' } }, reviewers[1],
+            ] } }));
+        expect(emittedStarts).toEqual([]);
+    });
+
+    it('retains sequential option patches from the same opened profile detail', async () => {
+        reviewProfileIds = { claude: 'fixture.claude/review' };
+        executionRunProfiles = [{ id: reviewProfileIds.claude, intent: 'review', title: 'Review',
+            compatibleAgents: ['claude'], sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
+            available: true, defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
+            optionsSchema: { type: 'object', additionalProperties: false, properties: {
+                effort: { type: 'string' }, focus: { type: 'string' },
+            } },
+            optionsInputHints: { fields: [
+                { path: 'effort', title: 'Effort', widget: 'text' },
+                { path: 'focus', title: 'Focus', widget: 'text' },
+            ] },
+        }];
+        const reviewers = [
+            { kind: 'engine', engineId: 'claude', options: { effort: 'low', focus: 'correctness' } },
+            { kind: 'engine', engineId: 'codex', options: { effort: 'unchanged' } },
+        ];
+        await mount({ intent: 'review', initialActionInput: { reviewers } });
+        const engine = agentRows().find(option => option.testID === 'contextual-start-agent:claude');
+        if (!engine) throw new Error('Expected the selected reviewer');
+        await screen.pressByTestIdAsync(`contextual-start-change:${engine.id}`);
+        await waitFor(() => expect(screen.getTextContent()).toContain('Effort'));
+        const fields = screen.findAllByType(ActionInputFields).find(node => node.props.fields.some(
+            (field: { path: string }) => field.path === 'effort'));
+        if (!fields) throw new Error('Expected the opened profile fields');
+        const patch = fields.props.onPatch;
+        await act(async () => { patch({ effort: 'high' }); patch({ focus: 'security' }); });
+        const draftKey = composer().launcherDraftKey;
+        if (!draftKey) throw new Error('Expected the retained Review draft');
+        await waitFor(() => expect(getSessionDraftDocumentField(getSessionDraftSnapshot(
+            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toMatchObject({ actionInput: { reviewers: [
+                { ...reviewers[0], options: { effort: 'high', focus: 'security' } }, reviewers[1],
+            ] } }));
+    });
+
+    it('activates contributed options only for the opened selected review engine', async () => {
+        const { buildQualifiedPluginContributionKey, createPluginContributionIdentity } = await import('@happier-dev/protocol/plugins/contribution-identity');
+        const { normalizePluginUiInlineSurfaceBindingV1 } = await import('@happier-dev/protocol/plugins/ui');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        type PluginUiInlineSurfacePlacementProjection = import('@/sync/domains/plugins/ui/projection').PluginUiInlineSurfacePlacementProjection;
+        const { createPluginDeclarativeModelFixture } = await import('@/dev/testkit/fixtures/pluginDeclarativeModelFixture');
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const placements = ['claude', 'codex'].map(engineId => {
+            const pluginId = `fixture.${engineId}`;
+            reviewProfileIds = { ...reviewProfileIds, [engineId]: buildQualifiedPluginContributionKey(
+                createPluginContributionIdentity({ pluginId, localId: 'review' })) };
+            const binding = normalizePluginUiInlineSurfaceBindingV1({ pluginId, surfaceId: 'options', rendererId: 'options',
+                role: 'reviewEngineOptions', target: { kind: 'app' } });
+            if (!binding) throw new Error('Expected the Review options binding');
+            return { id: `surfacePlacement:${pluginId}:options`, pluginId, occurrenceId: `${pluginId}#1`,
+                contributionKind: 'surfacePlacement', descriptorId: 'options', binding, target: binding.target,
+                renderer: { kind: 'declarative', contributionId: 'options', model: createPluginDeclarativeModelFixture({
+                    pluginId, localId: 'options', occurrenceId: `${pluginId}#1`,
+                    document: { version: 1, root: { kind: 'text', text: `${engineId} contributed options` } },
+                }) }, display: {}, availability: { state: 'available', reason: 'available', diagnostics: [] },
+                headerActions: [] } satisfies PluginUiInlineSurfacePlacementProjection;
+        });
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
+            surfacePlacementsById: Object.fromEntries(placements.map(placement => [placement.id, placement])) };
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        await mount({ intent: 'review', initialActionInput: { reviewers: [
+            { kind: 'engine', engineId: 'claude', options: { selectedFeature: 'auth' } },
+            { kind: 'engine', engineId: 'codex', options: { selectedFeature: 'storage' } },
+        ] } }, content => <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection,
+            pluginBrowserProjection: null, phase: 'current', interactionEnabled: true, machineId: 'machine_1',
+            serverId, platform: 'web', accountLifetime: lifetime, reloadConnectedAccountProjection: () => {},
+            clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} }}>
+            {content}
+        </AppShellPluginUiProjectionValueProvider>);
+        expect(screen.getTextContent()).not.toContain('contributed options');
+        const claude = agentRows().find(option => option.testID === 'contextual-start-agent:claude');
+        if (!claude) throw new Error('Expected the chosen Claude engine');
+        await screen.pressByTestIdAsync(`contextual-start-change:${claude.id}`);
+        await waitFor(() => expect(screen.getTextContent()).toContain('claude contributed options'));
+        expect(screen.getTextContent()).not.toContain('codex contributed options');
+        await screen.pressByTestIdAsync(`contextual-start-change:${claude.id}`);
+        expect(screen.getTextContent()).not.toContain('contributed options');
+        expect(emittedStarts).toEqual([]);
+    });
+    it.each([[1, 'claude'], [2, 'claude'], [1, 'deepsec']] as const)('acknowledges each of %i engine costs for this start while retaining the mixed roster (%s)', async (engineCount, engineId) => {
+        reviewCostEngineId = engineId;
+        if (engineId === 'deepsec') backends.deepsec = { available: true, intents: ['review'] };
+        reviewCostConsent = engineId === 'deepsec'
+            ? { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.' }
+            : { optionKey: 'confirmedCostWarning', title: 'Paid analysis', description: 'Charged by the engine' };
+        const reviewers = [
+            { kind: 'engine', engineId, modelId: 'chosen-model', options: { existing: 'retained' } },
+            ...(engineCount === 2 ? [{ kind: 'engine', engineId: 'claude', modelId: 'second-model', options: { existing: 'second' } }] : []),
+            { kind: 'session', session: { serverId, sessionId: 'session_1' } },
+            { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true },
+        ];
+        await mount({ intent: 'review', initialActionInput: { reviewers } });
+        await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(reviewCostConsent.title);
+        const settings = getStorage().getState().settings;
+        await screen.pressByTestIdAsync('review-start-cost-consent');
+        const draftKey = composer().launcherDraftKey;
+        if (!draftKey) throw new Error('Expected a retained Review draft');
+        const selection = () => getSessionDraftDocumentField(getSessionDraftSnapshot(
+            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value;
+        await waitFor(() => expect(selection()).toMatchObject({ actionInput: { reviewers: [
+            { ...reviewers[0], options: { existing: 'retained', confirmedCostWarning: true } }, ...reviewers.slice(1),
+        ] } }));
+        if (engineCount === 2) {
+            const second = screen.findHostByTestId('review-start-cost-consent:0:1');
+            expect(second?.props.accessibilityState?.checked ?? second?.props['aria-checked']).toBe(false);
+            await screen.pressByTestIdAsync('review-start-cost-consent:0:1');
+            await waitFor(() => expect(selection()).toMatchObject({ actionInput: { reviewers: [
+                { ...reviewers[0], options: { existing: 'retained', confirmedCostWarning: true } },
+                { ...reviewers[1], options: { existing: 'second', confirmedCostWarning: true } },
+                ...reviewers.slice(2),
+            ] } }));
+        }
+        expect(getStorage().getState().settings).toBe(settings);
+        expect(emittedStarts).toEqual([]);
+        await screen.unmount();
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            initialActionInput: { reviewers } });
+        await waitFor(() => {
+            const host = screen.findHostByTestId('review-start-cost-consent');
+            expect(host?.props.accessibilityState?.checked ?? host?.props['aria-checked']).toBe(false);
+        });
+    });
+
+    it('carries the mounted DeepSec estimate consent through the Review Action to its registered native adapter for this start only', async () => {
+        backends.deepsec = { available: true, intents: ['review'] };
+        reviewCostEngineId = 'deepsec';
+        reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec estimate', description: 'Paid model access for this start' };
+        const reviewers = [{ kind: 'engine', engineId: 'deepsec', options: { mode: 'repository_security_audit' } }];
+        const nativeRequests: Parameters<PluginServices['exec']['run']>[0][] = [];
+        const events: AgentExecutionRunEvent[] = [];
+        const unexpected = (): never => { throw new Error('Unexpected host service in paid Review'); };
+        const run: PluginServices['exec']['run'] = async request => {
+            nativeRequests.push(request);
+            if (request.args?.[0] === 'export') {
+                const destination = request.args[request.args.indexOf('--out') + 1];
+                if (!destination) throw new Error('Missing native DeepSec export destination');
+                await writeFile(destination, '[]', 'utf8');
+            }
+            return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+                stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
+        };
+        // This host boundary supplies only process/readiness services; every other service fails visibly.
+        const services: PluginServices = { availability: () => ({ status: 'available' }), exec: {
+            run, agentCli: { checkReadiness: async () => ({ launchable: [{ agentId: 'codex' }] }) },
+            systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'deepsec-cli' }, executablePath: '/native/deepsec' }) },
+            prepareNativeSocketDirectory: unexpected, withSpawnAdmission: unexpected, spawn: unexpected,
+            get clients(): never { return unexpected(); },
+        },
+            actions: { execute: unexpected, observe: unexpected, executeAdmittedTargetedOperation: unexpected,
+                observeAdmittedTargetedOperation: unexpected, executeWithExecutionOrigin: unexpected,
+                executeAdmittedTargetedOperationWithExecutionOrigin: unexpected },
+            get logger(): never { return unexpected(); },
+            get backgroundServices(): never { return unexpected(); },
+            get storage(): never { return unexpected(); },
+            get settings(): never { return unexpected(); },
+            get secrets(): never { return unexpected(); },
+            get events(): never { return unexpected(); },
+            get http(): never { return unexpected(); },
+            get healthChecks(): never { return unexpected(); },
+            get fs(): never { return unexpected(); },
+            get providers(): never { return unexpected(); },
+            get managedServices(): never { return unexpected(); },
+            get machineProvisioners(): never { return unexpected(); },
+            get deploymentSource(): never { return unexpected(); },
+            get deploymentExecEnv(): never { return unexpected(); },
+            get deploymentTelemetry(): never { return unexpected(); },
+            get sessions(): never { return unexpected(); },
+            get resources(): never { return unexpected(); },
+            get mcp(): never { return unexpected(); },
+            get notifications(): never { return unexpected(); },
+            get connectedAccounts(): never { return unexpected(); },
+            get targetedContributions(): never { return unexpected(); },
+            get interactions(): never { return unexpected(); },
+            get composerContent(): never { return unexpected(); },
+        };
+        const signal = new AbortController().signal;
+        const context: AgentExecutionRunRuntimeContextV1 = { plugin: { id: DEEPSEC_MANIFEST.id, version: DEEPSEC_MANIFEST.version },
+            contribution: { id: 'deepsec', qualifiedId: `${DEEPSEC_MANIFEST.id}/agents/deepsec` },
+            surface: 'agent', invokedAtMs: 1, signal, services, agent: { id: 'deepsec' },
+            protocols: { acp: { open: unexpected, openExecutionRunV1: unexpected } },
+            scope: { kind: 'execution_run', executionRunId: 'paid-review' },
+            executionRun: { id: 'paid-review', services: {
+                get features(): never { return unexpected(); },
+                get hooks(): never { return unexpected(); },
+                get fileFollow(): never { return unexpected(); },
+                get mcp(): never { return unexpected(); },
+                get toolExecution(): never { return unexpected(); },
+            } },
+        };
+        const plugin = await createPluginTestkit({ manifest: DEEPSEC_MANIFEST, module: { activate: activateDeepSec } });
+        try {
+            const factory = plugin.registration('agents', 'deepsec')?.factory;
+            if (!factory) throw new Error('Registered DeepSec Agent missing');
+            const agent = await factory({ plugin: context.plugin, agent: context.agent, signal });
+            externalStartBoundary = async raw => {
+                const start = ExecutionRunStartRequestSchema.parse(raw);
+                expect(start.intentInput).toMatchObject({ reviewers: [{ options: { confirmedCostWarning: true } }] });
+                // The host envelope carries the actual Protocol dispatch operand unchanged.
+                const request = { kind: 'create', runId: 'paid-review', cwd: '/repo',
+                    profile: { pluginId: DEEPSEC_MANIFEST.id, localId: 'review' },
+                    input: { text: start.instructions ?? '', structuredInput: StrictJsonValueSchema.parse(start.intentInput) },
+                } satisfies AgentExecutionRunOpenRequest;
+                const runtime = await agent.executionRuns?.open(request, context);
+                if (!runtime) throw new Error('Registered DeepSec execution runtime missing');
+                try {
+                    await new Promise<void>(resolve => runtime.watch(event => {
+                        events.push(event);
+                        if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve();
+                    }));
+                } finally { await runtime.dispose(); }
+                expect(events.at(-1), JSON.stringify(events)).toMatchObject({ kind: 'run-complete' });
+                return started('paid-review');
+            };
+            const launch = { intent: 'review' as const, sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+                initialActionInput: { scope: 'repository', reviewers } };
+            await mount(launch);
+            await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
+            const settings = getStorage().getState().settings;
+            expect(nativeRequests).toEqual([]);
+            await screen.pressByTestIdAsync('review-start-cost-consent');
+            await send('Review the repository');
+            expect(emittedStarts).toHaveLength(1);
+            expect(nativeRequests.map(request => request.args?.[0]), JSON.stringify({ starts: emittedStarts, events,
+                visible: screen.getTextContent() })).toEqual(['scan', 'process', 'export']);
+            expect(getStorage().getState().settings).toBe(settings);
+            await screen.unmount();
+            await mount(launch);
+            await waitFor(() => {
+                const checkbox = screen.findHostByTestId('review-start-cost-consent');
+                expect(checkbox?.props.accessibilityState?.checked ?? checkbox?.props['aria-checked']).toBe(false);
+            });
+            expect(emittedStarts).toHaveLength(1);
+            expect(getStorage().getState().settings).toBe(settings);
+        } finally { await plugin.dispose(); }
+    });
+    it.each([false, true])('summarizes the reviewed working changes from the scoped SCM source (detached=%s)', async detached => {
+        const snapshot: ScmWorkingSnapshot = {
+            projectKey: `${serverId}:machine_1:/repo`, fetchedAt: 1,
+            repo: { isRepo: true, rootPath: '/repo' }, capabilities: EMPTY_SCM_CAPABILITIES,
+            branch: { head: 'release-review-source', upstream: null, ahead: 0, behind: 0, detached: false },
+            stashCount: 0, hasConflicts: false,
+            entries: [{ path: 'release.ts', previousPath: null, kind: 'modified', includeStatus: '', pendingStatus: 'M',
+                hasIncludedDelta: false, hasPendingDelta: true,
+                stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 7, pendingRemoved: 2, isBinary: false } }],
+            totals: { includedFiles: 0, pendingFiles: 1, untrackedFiles: 0,
+                includedAdded: 0, includedRemoved: 0, pendingAdded: 7, pendingRemoved: 2 },
+        };
+        projectManager.updateWorkspaceScmSnapshot({ serverId, machineId: 'machine_1', rootPath: '/repo' }, snapshot);
+        await mount({ intent: 'review', initialActionInput: { changeType: 'uncommitted' },
+            ...(detached ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
+        await waitFor(() => {
+            const summary = screen.findByTestId('execution-run-review-source');
+            expect(summary).not.toBeNull();
+            expect(screen.getTextContent()).toContain('release-review-source');
+            expect(screen.getTextContent()).toContain(t('files.repositoryChangedFiles', { count: 1 }));
+        });
+    });
+
+    it.each([false, true])('A2: shares intent-appropriate Who and retains the rich question (detached=%s)', async detached => {
+        const otherMachine = createMachineFixture({ id: 'other_machine', activeAt: Date.now(), storageMode: 'plain' });
+        getStorage().setState(state => ({ machineListByServerId: { ...state.machineListByServerId,
+            [serverId]: [...(state.machineListByServerId[serverId] ?? []), otherMachine] },
+            sessions: { ...state.sessions, existing_other: createSessionFixture({ id: 'existing_other', serverId,
+                metadata: { machineId: otherMachine.id, path: '/elsewhere', host: 'other' } }) } }));
+        await mount({ intent: detached ? undefined : 'review', initialActionInput: detached ? undefined : { reviewers: [{ kind: 'engine', engineId: 'claude' }] },
+            ...(detached ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
+        await waitFor(() => expect(screen.findByTestId('contextual-start-who')).not.toBeNull());
+        await showAgentChoices();
+        const agentRows = [...new Set(screen.root.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('contextual-start-agent:')).map(node => node.props.testID))];
+        expect(agentRows.some(id => id.includes('claude'))).toBe(true);
+        expect(agentRows.some(id => id.includes('codex'))).toBe(true);
+        const participantRows = screen.root.findAll(node => typeof node.props.testID === 'string'
+            && /discussion-invite-(session|model)|share-principal/.test(node.props.testID));
+        // Reviews use the mixed roster (approved Reviews plan 04, Start anatomy); generic Runs choose a new Agent.
+        if (detached) expect(participantRows).toEqual([]);
+        else expect(participantRows.length).toBeGreaterThan(0);
+        expect(screen.findByTestId('run-start-machine-selector')).toBeNull();
+        expect(screen.findAllByType(MachineSelector)).toHaveLength(0);
+        if (detached) {
+            // A detached Run chooses its folder on New Session's chip; its Machine stays fixed (owner 2026-11-12).
+            expect(screen.findByTestId('agent-input-machine-chip')).not.toBeNull();
+            expect(screen.findByTestId('agent-input-path-chip')).not.toBeNull();
+        } else expect(composer().sessionId).toBe('session_1');
+        expect(screen.findByTestId('second-opinion.question')).toBeNull();
+        expect(composer().engine).toBeUndefined();
+        expect(composer().extraActionChips?.some(chip => chip.key.startsWith('execution-run-start-reviewer'))).toBe(false);
+        await type('Keep this rich question');
+        expect(input().props.value).toBe('Keep this rich question');
+        expect(emittedStarts).toEqual([]);
+        if (detached) {
+            await screen.pressByTestIdAsync('agent-input-path-chip');
+            const picker = screen.findByType(PathSelectionList);
+            expect(picker.props.machineId).toBe('machine_1');
+            await act(async () => picker.props.onCommit('/chosen-folder'));
+            await waitFor(() => expect(composer().workspace).toEqual({ machineId: 'machine_1', cwd: '/chosen-folder' }));
+            expect(screen.findAllByType(MachineSelector)).toHaveLength(0);
+            expect(input().props.value).toBe('Keep this rich question');
+            await send('Keep this rich question');
+            expect(emittedStarts[0]).toMatchObject({ cwd: '/chosen-folder' });
+        }
+    });
+
+    it('authors a global Review by choosing its Machine and folder through the shared placement control', async () => {
+        const accepted = vi.fn();
+        await mount({ sessionId: null, intent: 'review', onStartAccepted: accepted, initialActionInput: {
+            target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }],
+        } });
+        await waitFor(() => expect(screen.findByTestId('agent-input-machine-chip')).not.toBeNull());
+        expect(screen.findAllHostsByTestId('agent-input-machine-chip')).toHaveLength(1);
+        expect(emittedStarts).toEqual([]);
+        expect(accepted).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
+        await screen.pressByTestIdAsync('run-start-machine-option:machine_1');
+        await waitFor(() => expect(composer().workspace?.machineId).toBe('machine_1'));
+        expect(screen.findAllHostsByTestId('agent-input-machine-chip')).toHaveLength(1);
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        const picker = screen.findByType(PathSelectionList);
+        await act(async () => picker.props.onCommit('/chosen-review-folder'));
+        await waitFor(() => expect(composer().workspace).toEqual({ machineId: 'machine_1', cwd: '/chosen-review-folder' }));
+        await type('Review this folder');
+        await send('Review this folder');
+        expect(emittedStarts[0]).toMatchObject({ cwd: '/chosen-review-folder' });
+        expect(accepted).toHaveBeenCalledOnce();
+        expect(home.requests.filter(request => request.path.includes('/session_1/resume'))).toEqual([]);
+    });
+
+    it('A2: retains comparison-bound placement on a detached Start', async () => {
+        let footer: React.ReactNode = null;
+        const onFooterChange = vi.fn((next: React.ReactNode) => { footer = next; });
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/captured-folder' }, intent: 'review',
+            sheet: { onFooterChange, onCancel: vi.fn() },
+            comparisonReview: { cwd: '/captured-folder', comparison: { kind: 'workingTree' }, comparisonId: 'captured-a2',
+                scopeLabel: 'Pending changes', defaultWalkthrough: false, preselectedEngineIds: ['claude'] } });
+        await waitFor(() => expect(screen.findByTestId('contextual-start-who')).not.toBeNull());
+        const footerScreen = await renderScreen(<>{footer}</>);
+        expect(screen.findByTestId('agent-input-path-chip')).toBeNull();
+        // Fixed placement is the sheet footer's one chip (fa432215cd4, refined by 452765270c8).
+        const placement = footerScreen.findByTestId('run-start-where-chip');
+        expect(placement).not.toBeNull();
+        expect(placement?.props.accessibilityState.disabled).toBe(true);
+        expect(footerScreen.getTextContent()).toContain('/captured-folder');
+        expect(composer().workspace).toEqual({ machineId: 'machine_1', cwd: '/captured-folder' });
+        expect(screen.findAllByType(MachineSelector)).toHaveLength(0);
+        expect(emittedStarts).toEqual([]);
+        const publications = onFooterChange.mock.calls.length;
+        await act(async () => screen.changeTextByTestId('review-start-step:0:focus', 'Review only this changed focus'));
+        expect(onFooterChange).toHaveBeenCalledTimes(publications);
+        await footerScreen.unmount();
+    });
+
+    it('A2: shared Who consumes existing Run choices without a second inventory or admission', async () => {
+        await mount();
+        await waitFor(() => expect(composer().canSendMessages).toBe(true));
+        expect(screen.findByTestId('contextual-start-who')).not.toBeNull();
+        const readCounts = () => ({
+            capabilities: transport.call.mock.calls.filter(([request]) => [RPC_METHODS.CAPABILITIES_DETECT,
+                RPC_METHODS.CAPABILITIES_DESCRIBE, RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE].some(method => method === request.method)).length,
+            sessionLists: home.requests.filter(request => /^\/v[12]\/sessions(?:\/query)?$/.test(request.path)).length,
+            accountMemory: home.requests.filter(request => request.path.includes('authoring-memory')).length,
+        });
+        const before = readCounts();
+        await showAgentChoices();
+        console.info('flows.F.A2 owner observations', JSON.stringify({ before,
+            listPaths: home.requests.filter(request => /^\/v[12]\/sessions(?:\/query)?$/.test(request.path)).map(request => request.url),
+            memoryPaths: home.requests.filter(request => request.path.includes('authoring-memory')).map(request => request.path) }));
+        // Canonical Run startup already detects its exact target and reads its merged catalog
+        // (the G1 baseline), while Sync bootstraps authoring memory once. Shared fields must not
+        // activate Opinion's separate participant discovery or another authoring-memory owner.
+        expect(before.capabilities).toBe(5);
+        expect(before.accountMemory).toBe(1);
+        const codex = [...new Set(screen.root.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('contextual-start-agent:') && node.props.testID.includes('codex')).map(node => node.props.testID))][0];
+        expect(codex).toBeDefined();
+        await screen.pressByTestIdAsync(codex!);
+        await type('Use the chosen Agent');
+        expect(readCounts()).toEqual(before);
+        expect(emittedStarts).toEqual([]);
+        let release!: () => void;
+        admissionGate = new Promise(resolve => { release = resolve; });
+        await act(async () => { await sendButton().props.onPress(); });
+        await waitFor(() => expect(emittedStarts).toHaveLength(1));
+        await waitFor(() => expect(outbound).toHaveLength(1));
+        try {
+            expect(agentRows().every(row => row.disabled === true)).toBe(true);
+            expect(screen.findHostByTestId('contextual-start-who-accessory')?.props.accessibilityState?.disabled).toBe(true);
+            expect(emittedStarts[0]).toMatchObject({ backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+        } finally { await act(async () => release()); }
+    });
 
     it.each(['project', 'session'] as const)('starts a quote-seeded conversation from the %s pane with its owning context', async (pane) => {
         detachedScopeSupported = pane === 'project';
@@ -547,7 +1394,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             workspaceCacheKey: 'workspace_1', workspaceScope: scope, serverId, machineId: 'machine_1', rootPath: '/repo', activeRootPath: '/repo',
             presentation: 'panel', pinDetailsTab: vi.fn(), openFileTab: vi.fn(), renderWorkspaceInfo: () => null })
             : sessionRunSurfaces.createSessionDetailsSurfaceRenderers({
-                scopeId: 'session:session_1', sessionId: 'session_1', serverId, requestClose: vi.fn(), openFileTab: vi.fn(),
+                scopeId: 'session:session_1', sessionId: 'session_1', serverId, openFileTab: vi.fn(),
                 getStartEditingFileHandler: () => vi.fn(), sessionScreenTestIdsEnabled: false, closeDetailsTab: vi.fn(),
             });
         const renderer = renderers.find(candidate => candidate.canRender(surfaceInput));
@@ -557,20 +1404,21 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(input().props.value, JSON.stringify({ initialText: composer().initialText,
             sessionId: composer().sessionId, launcherDraftKey: composer().launcherDraftKey,
             draft: getSessionDraftSnapshot({ serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' }) })).toContain('selected code'));
+        const inputId = composer().initialLocalId;
         await act(async () => { await sendButton().props.onPress(); });
         await waitFor(() => expect(opened, JSON.stringify({ visible: screen.getTextContent(), emittedStarts })).toHaveBeenCalledWith(expect.objectContaining({ kind: 'executionRun', runId: 'run_1' })));
         if (pane === 'project') {
             expect(opened.mock.calls[0]![0]).toMatchObject({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } });
-            expect(emittedStarts).toEqual([expect.objectContaining({ sessionId: null, cwd: '/repo', runClass: 'long_lived' })]);
-            expect(JSON.stringify(transport.call.mock.calls.filter(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND))).toContain('selected code');
-            expect(transport.call.mock.calls.filter(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND)
-                .every(([request]) => request.machineId === 'machine_1')).toBe(true);
+            expect(emittedStarts).toEqual([expect.objectContaining({ sessionId: null, cwd: '/repo', intent: 'agent',
+                runClass: 'long_lived', instructions: expect.stringContaining('selected code'), localInputId: inputId })]);
+            expect(ExecutionRunStartRequestSchema.safeParse(emittedStarts[0]).success).toBe(true);
+            expect(detachedInputs).toEqual([]);
             expect(outbound).toEqual([]);
         } else {
             expect(opened.mock.calls[0]![0]).not.toHaveProperty('sessionId');
             expect(opened.mock.calls[0]![0]).not.toHaveProperty('workspace');
-            expect(emittedStarts).toEqual([expect.objectContaining({ launchOrigin: { kind: 'session', sessionId: 'session_1', draftCorrelationId: expect.any(String) } })]);
-            expect(outbound[0]).toMatchObject({ path: '/v2/sessions/session_1/execution-runs/run_1/pending' });
+            expect(emittedStarts).toEqual([expect.objectContaining({ intent: 'delegate', launchOrigin: { kind: 'session', sessionId: 'session_1', draftCorrelationId: expect.any(String) } })]);
+            expect(outbound[0]).toMatchObject({ machineId: 'machine_1', input: { sessionId: 'session_1', recipient: { kind: 'execution_run', runId: 'run_1' } } });
             expect(outboundText()).toContain('selected code');
         }
     });
@@ -629,19 +1477,22 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toEqual([]);
     });
 
-    it('starts a quote-seeded detached Run and keeps its unsent quote when the first input is refused', async () => {
-        detachedSendFailure = true;
+    it('keeps a detached quote editable when Start refuses the initial input, then retries it once', async () => {
+        startResults.push(noRun(), started());
         const opened = vi.fn();
         await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
             initialText: 'Selected code\nWhy is it here?', onRunStarted: opened });
         await waitFor(() => expect(composer().isSendDisabled).toBe(false));
         const inputId = composer().initialLocalId;
         await act(async () => { await sendButton().props.onPress(); });
-        await waitFor(() => expect(opened, JSON.stringify({ visible: screen.getTextContent(), emittedStarts })).toHaveBeenCalledWith('run_1', {
-            retryInputLocalId: inputId, initialText: 'Selected code\nWhy is it here?',
-        }, expect.anything()));
+        expect(opened).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Selected code\nWhy is it here?');
         expect(emittedStarts).toHaveLength(1);
+        await act(async () => { await sendButton().props.onPress(); });
+        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', undefined, expect.anything()));
+        expect(emittedStarts).toEqual([expect.objectContaining({ intent: 'agent', instructions: 'Selected code\nWhy is it here?', localInputId: inputId }),
+            expect.objectContaining({ intent: 'agent', instructions: 'Selected code\nWhy is it here?', localInputId: inputId })]);
+        expect(detachedInputs).toEqual([]);
         expect(outbound).toEqual([]);
     });
 
@@ -655,9 +1506,78 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send();
         expect(emittedStarts[0]).toMatchObject({ intent: 'delegate', runClass: 'long_lived', launchOrigin: { kind: 'session', sessionId: 'session_1', draftCorrelationId: expect.any(String) } });
         await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', undefined, { title: 'Inspect this' }));
-        expect(outbound[0]).toMatchObject({ home: 'home', accountId: 'account_1', path: '/v2/sessions/session_1/execution-runs/run_1/pending' });
-        expect(admitted()).toMatchObject({ localId: inputId, targetMachineId: 'machine_1' });
+        expect(outbound[0]).toMatchObject({ machineId: 'machine_1', input: { sessionId: 'session_1', recipient: { kind: 'execution_run', runId: 'run_1' } } });
+        expect(home.requests).toContainEqual(expect.objectContaining({ home: 'home', accountId: 'account_1', path: '/v1/actions/session.message.send' }));
+        expect(admitted()).toMatchObject({ localId: inputId });
         expect(outboundText()).toContain('Inspect this');
+    });
+
+    it('G1: opening and editing admit zero Runs; typing stays in the leaf and explicit Start admits once', async () => {
+        const opened = vi.fn();
+        await mount({ onRunStarted: opened });
+        await waitFor(() => expect(composer().canSendMessages).toBe(true));
+        const starts = () => transport.call.mock.calls.filter(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
+            || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1).length;
+        const optionReads = () => ({
+            capabilityDescriptions: transport.call.mock.calls.filter(([request]) => request.method === RPC_METHODS.CAPABILITIES_DESCRIBE).length,
+            capabilityDetections: transport.call.mock.calls.filter(([request]) => request.method === RPC_METHODS.CAPABILITIES_DETECT).length,
+            contributionProjections: transport.call.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE).length,
+            reviewEngineLists: home.requests.filter(request => request.path === '/v1/actions/review.engines.list').length,
+        });
+        expect(starts()).toBe(0);
+        const demandedOptions = optionReads();
+        formBoundary.commits = 0;
+        await type('Inspect');
+        const firstEditCommits = formBoundary.commits;
+        await type('Inspect this');
+        expect(input().props.value).toBe('Inspect this');
+        console.info('flows.F.G1 edit observations', JSON.stringify({ demandedOptions, firstEditCommits,
+            secondEditCommits: formBoundary.commits - firstEditCommits }));
+        expect(formBoundary.commits).toBe(0);
+        expect(optionReads()).toEqual(demandedOptions);
+        expect(starts()).toBe(0);
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        await act(async () => { await sendButton().props.onPress(); });
+        await waitFor(() => expect(opened, JSON.stringify({ visible: screen.getTextContent(),
+            starts: emittedStarts, requests: transport.call.mock.calls.map(([request]) => request.method) }))
+            .toHaveBeenCalledWith('run_1', undefined, { title: 'Inspect this' }));
+        expect(starts()).toBe(1);
+        expect(outbound).toHaveLength(1);
+        expect(outboundText()).toContain('Inspect this');
+        console.info('flows.F.G1 boundary counts', JSON.stringify({ demandedOptions, openAdmissions: 0,
+            editAdmissions: 0, typingFormCommits: 0, startAdmissions: starts(), firstMessageWrites: outbound.length }));
+    });
+
+    it('G1: 1,000 unrelated Session changes commit no form; a relevant target folder still reaches the form', async () => {
+        const unrelated = Array.from({ length: 1_000 }, (_, index) => createSessionFixture({ id: `unrelated_${index}`, serverId }));
+        getStorage().setState(state => ({ sessions: { ...state.sessions, ...Object.fromEntries(unrelated.map(session => [session.id, session])) } }));
+        await mount({ intent: 'review' });
+        await waitFor(() => expect(composer().canSendMessages).toBe(true));
+        formBoundary.commits = 0;
+        for (const session of unrelated) {
+            await act(async () => {
+                const metadata = session.metadata;
+                if (!metadata) throw new Error('The G1 fixture requires readable Session metadata');
+                getStorage().setState(state => ({ sessions: { ...state.sessions,
+                    [session.id]: createSessionFixture({ ...session, seq: session.seq + 1, metadataVersion: session.metadataVersion + 1,
+                        metadata: { ...metadata, path: `/changed/${session.id}` } }) } }));
+            });
+        }
+        expect(formBoundary.commits).toBe(0);
+        await act(async () => {
+            getStorage().setState(state => {
+                const session = state.sessions.session_1!;
+                const metadata = session.metadata;
+                if (!metadata) throw new Error('The G1 fixture requires readable Session metadata');
+                return { sessions: { ...state.sessions, session_1: createSessionFixture({ ...session,
+                    metadataVersion: session.metadataVersion + 1, metadata: { ...metadata, path: '/renamed-target' } }) } };
+            });
+        });
+        await waitFor(() => expect(screen.getTextContent()).toContain('renamed-target'));
+        expect(formBoundary.commits).toBeGreaterThan(0);
+        expect(emittedStarts).toEqual([]);
+        console.info('flows.F.G1 form counts', JSON.stringify({ unrelatedSessionChanges: unrelated.length,
+            unrelatedFormCommits: 0, relevantTargetCommits: formBoundary.commits }));
     });
     it('waits for the retained launcher draft before seeding host text', async () => {
         await mount();
@@ -672,7 +1592,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         };
         const producer = createSessionDraftRepository({ syncEnabled: false, cipher,
             randomUUID: () => '00000000-0000-4000-8000-000000000001',
-            storage: { getString: (key) => values.get(key), set: (key, value) => { values.set(key, value); }, delete: (key) => { values.delete(key); } } });
+            storage: { getString: (key) => values.get(key), getAllKeys: () => [...values.keys()], set: (key, value) => { values.set(key, value); }, delete: (key) => { values.delete(key); } } });
         producer.writeExistingSessionDraft({ scope, sessionId: 'session_1', patch: { executionRunLauncher: {
             key: 'conversation', patch: { text: 'Previously retained text' },
         } } });
@@ -731,10 +1651,33 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
     it('clears the accepted Run draft before navigation retires the Account binding', async () => {
         let atNavigation: unknown;
-        await mount({ onRunStarted: () => { atNavigation = draft()?.document.composer.text.value; retireActiveServerAccountScopeLifetime(); } });
+        await mount({ onRunStarted: () => { atNavigation = draft()?.document.composer.text.value ?? ''; retireActiveServerAccountScopeLifetime(); } });
         await send();
         await waitFor(() => expect(atNavigation).toBe(''));
         expect(input().props.value).toBe('');
+    });
+    it('settles an accepted launcher submission after navigating away before the pending acknowledgement', async () => {
+        let acknowledge!: () => void;
+        admissionGate = new Promise((resolve) => { acknowledge = resolve; });
+        await mount();
+        await type('Inspect after navigation');
+        await waitFor(() => expect(composer().canSendMessages).toBe(true));
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        // Native editor flush supplies the text at this platform callback boundary.
+        await act(async () => { screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Inspect after navigation' }); });
+        await waitFor(() => expect(outbound, JSON.stringify({ alerts: modal.alert.mock.calls,
+            http: home.requests.map(request => [request.method, request.path]), starts: emittedStarts,
+            text: input().props.value })).toHaveLength(1));
+        expect(draft()?.document.composer.text.value).toBe('Inspect after navigation');
+        await screen.unmount();
+        await act(async () => acknowledge());
+        await waitFor(() => expect(draft()?.document.composer.text.value ?? '').toBe(''));
+        const launcherDocument = getSessionDraftSnapshot({ serverId, accountId: 'account_1' },
+            { kind: 'session', sessionId: 'session_1' })?.document ?? null;
+        expect(getSessionDraftDocumentField(launcherDocument,
+            executionRunLauncherDraftFieldPath('conversation', 'selection'))?.value).toBeUndefined();
+        await mount();
+        await waitFor(() => expect(input().props.value).toBe(''));
     });
     it('preserves text authored after capture when admission hands off before navigation retires the binding', async () => {
         let acknowledge!: () => void;
@@ -752,7 +1695,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
     it('starts with the eligible Agent selected in the real launcher options', async () => {
         await mount();
-        const codex = composer().engine!.options.find((option) => option.id.includes('codex'))!;
+        await showAgentChoices();
+        const codex = agentRows().find((option) => option.id.includes('codex'))!;
         await selectEngine(codex.id);
         await send();
         expect(startedTargetKey(emittedStarts[0]!)).toBe(canonicalTargetKey(codex.id));
@@ -763,10 +1707,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(composer().canSendMessages).toBe(true));
         await type('Keep my child draft');
         await act(async () => beginAcpCatalogLoad({ serverId, accountId: 'account_1' }));
-        expect(composer().engine).not.toBeNull();
+        expect(screen.findByTestId('contextual-start-who')).not.toBeNull();
         expect(composer().canSendMessages).toBe(true);
         expect(input().props.value).toBe('Keep my child draft');
-        const codex = composer().engine!.options.find((option) => option.id.includes('codex'))!;
+        await showAgentChoices();
+        const codex = agentRows().find((option) => option.id.includes('codex'))!;
         await selectEngine(codex.id);
         startResults.push(childChoiceRefusal(canonicalTargetKey(codex.id)), started());
         await send('Keep my child draft');
@@ -777,14 +1722,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const ref = { agentTargetKey: canonicalTargetKey(codex.id), providerConnectionId: null, modelId: 'gpt-6.1-luna' };
         await act(async () => shown.props.onSelect(ref));
         await waitFor(() => expect(emittedStarts).toHaveLength(2));
-        expect(emittedStarts[1]).toMatchObject({ modelSelection: ref });
+        expect(emittedStarts[1]).toMatchObject({ modelSelection: ref, connectedServices: null });
         expect(outboundText()).toContain('Keep my child draft');
     });
     it('does not let an unavailable default Agent hide an eligible Agent', async () => {
         backends.claude = { available: false, intents: ['delegate'] };
         await mount();
-        expect(composer().engine!.options.some((option) => option.id.includes('codex'))).toBe(true);
-        const codex = composer().engine!.options.find((option) => option.id.includes('codex'))!;
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        expect(agentRows().some((option) => option.id.includes('codex'))).toBe(true);
+        await showAgentChoices();
+        const codex = agentRows().find((option) => option.id.includes('codex'))!;
+        expect(selectedAgentIds()[0]).toBe(codex.id);
         await send();
         expect(startedTargetKey(emittedStarts[0]!)).toBe(canonicalTargetKey(codex.id));
     });
@@ -865,10 +1813,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     it('preserves selected Agent and correlation across a known no-run retry', async () => {
         startResults.push(noRun(), started());
         await mount();
-        const codex = composer().engine!.options.find((option) => option.id.includes('codex'))!;
+        await showAgentChoices();
+        const codex = agentRows().find((option) => option.id.includes('codex'))!;
         await selectEngine(codex.id);
         await send();
-        expect(composer().engine!.selectedOptionId).toBe(codex.id);
+        expect(selectedAgentIds()[0]).toBe(codex.id);
         await send();
         const selected = canonicalTargetKey(codex.id);
         expect(emittedStarts.map(startedTargetKey)).toEqual([selected, selected]);
@@ -903,7 +1852,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     it('starts with the exact model picked in the chooser, and Cancel starts nothing', async () => {
         await mount();
         // The chooser asks about the Agent the start targeted, and the model it returns must belong to that Agent.
-        const agent = canonicalTargetKey(composer().engine!.selectedOptionId!);
+        const agent = canonicalTargetKey(selectedAgentIds()[0]!);
         startResults.push(childChoiceRefusal(agent), childChoiceRefusal(agent), started());
         await send();
         await screen.pressByTestIdAsync('execution-run-child-choice-learn-more');
@@ -933,69 +1882,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts[1]).toMatchObject({ intent, instructions: 'Inspect this', childSelection: 'agentDefault' });
         expect(screen.findByTestId('execution-run-child-choice')).toBeNull();
     });
-    it('resolves only the refused reviewer with the exact model and never replays the one that started', async () => {
-        startResults.push(started('run_claude'), childChoiceRefusal(), started('run_codex'));
-        const opened = vi.fn();
-        await mount({ intent: 'review', onRunStarted: opened });
-        await reviewers();
-        await send();
-        expect(screen.findByTestId('execution-run-child-choice')).not.toBeNull();
-        expect(opened).not.toHaveBeenCalled();
-        expect(input().props.value).toBe('Inspect this');
-        await screen.pressByTestIdAsync('execution-run-child-choice.model');
-        const shown = modal.show.mock.calls.at(-1)?.[0] as { props: { onSelect: (ref: unknown) => void } };
-        const ref = { agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'gpt-6.1-luna' };
-        await act(async () => shown.props.onSelect(ref));
-        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_codex', undefined, { title: 'Inspect this' }));
-        expect(emittedStarts).toHaveLength(3);
-        expect(startedTargetKey(emittedStarts[2]!)).toBe(startedTargetKey(emittedStarts[1]!));
-        expect(startedTargetKey(emittedStarts[2]!)).not.toBe(startedTargetKey(emittedStarts[0]!));
-        expect(emittedStarts[2]).toMatchObject({ modelSelection: ref });
-    });
-    it('asks each refused reviewer its own question in turn and gives every Agent only its own model', async () => {
-        startResults.push(childChoiceRefusal('agent:claude'), childChoiceRefusal('agent:codex'), started('run_claude'), started('run_codex'));
-        const opened = vi.fn();
-        await mount({ intent: 'review', onRunStarted: opened });
-        await reviewers();
-        await send();
-        expect(emittedStarts).toHaveLength(2);
-        const chooseModel = async (agentTargetKey: string) => {
-            await screen.pressByTestIdAsync('execution-run-child-choice.model');
-            const shown = modal.show.mock.calls.at(-1)?.[0] as { props: { onSelect: (ref: unknown) => void } };
-            const ref = { agentTargetKey, providerConnectionId: null, modelId: 'gpt-6.1-luna' };
-            await act(async () => shown.props.onSelect(ref));
-            return ref;
-        };
-        const claudeRef = await chooseModel('agent:claude');
-        await waitFor(() => expect(emittedStarts).toHaveLength(3));
-        // The second reviewer is not reduced to a generic alert: its own question follows.
-        expect(emittedStarts[2]).toMatchObject({ modelSelection: claudeRef });
-        expect(startedTargetKey(emittedStarts[2]!)).toBe(startedTargetKey(emittedStarts[0]!));
-        await waitFor(() => expect(screen.findByTestId('execution-run-child-choice')).not.toBeNull());
-        expect(opened).not.toHaveBeenCalled();
-        expect(modal.alert).not.toHaveBeenCalled();
-        const codexRef = await chooseModel('agent:codex');
-        await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
-        expect(emittedStarts).toHaveLength(4);
-        expect(emittedStarts[3]).toMatchObject({ modelSelection: codexRef });
-        expect(startedTargetKey(emittedStarts[3]!)).toBe(startedTargetKey(emittedStarts[1]!));
-        expect(modal.alert).not.toHaveBeenCalled();
-    });
-    it('does not treat an unknown-outcome reviewer as permission to start it again', async () => {
-        startResults.push(uncertain(), childChoiceRefusal(), started('run_codex'));
-        const opened = vi.fn();
-        await mount({ intent: 'review', onRunStarted: opened });
-        await reviewers();
-        await send();
-        expect(screen.findByTestId('execution-run-child-choice')).not.toBeNull();
-        await screen.pressByTestIdAsync('execution-run-child-choice.model');
-        const shown = modal.show.mock.calls.at(-1)?.[0] as { props: { onSelect: (ref: unknown) => void } };
-        await act(async () => shown.props.onSelect({ agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'gpt-6.1-luna' }));
-        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_codex', undefined, { title: 'Inspect this' }));
-        expect(emittedStarts).toHaveLength(3);
-        expect(startedTargetKey(emittedStarts[2]!)).toBe(startedTargetKey(emittedStarts[1]!));
-    });
     describe('choosing a model for this Run from the route chip', () => {
+        function mountWithModelDialog() {
+            return mount({}, content => <ModalProvider>{content}</ModalProvider>);
+        }
         async function mountTeamParent(browserShape = false) {
             teamModelsEnabled = true;
             getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!, metadata: {
@@ -1012,7 +1902,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     source: 'team_resource', resourceId: teamModel.resourceId, deliveryMode: 'brokered',
                 } } }) }),
             } } } }));
-            await mount();
+            await mountWithModelDialog();
         }
         it('names the inherited Team resource and Team on the Run draft', async () => {
             await mountTeamParent();
@@ -1050,30 +1940,25 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         });
         it.each(['Agent chip', 'route chip'] as const)('offers the Team model through the %s shared picker', async entry => {
             await mountTeamParent();
-            let picker: Screen;
             if (entry === 'Agent chip') {
-                const engine = composer().engine!;
-                picker = await renderScreen(<AgentInputChipPickerPanel title={engine.title} options={engine.options}
-                    selectedOptionId={engine.selectedOptionId} onSelect={engine.onSelect} onRequestClose={vi.fn()} />);
+                await screen.pressByTestIdAsync(`contextual-start-change:${selectedAgentIds()[0]}`);
             } else {
                 await chooseModelRow();
-                const shown = modal.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
-                await waitFor(() => expect((modal.update.mock.calls.at(-1)?.[1] ?? shown.props).teamCredentialResources).toEqual(expect.arrayContaining([expect.objectContaining({ id: teamModel.resourceId })])));
-                picker = await renderScreen(React.createElement(shown.component, { ...(modal.update.mock.calls.at(-1)?.[1] ?? shown.props), onClose: vi.fn() }));
             }
             const id = `model-picker-overlay-option:${sessionModelSelectionKey(teamModel)}`;
-            await waitFor(() => expect(picker.findByTestId(id)).not.toBeNull());
-            await waitFor(() => expect(picker.findByTestId(id)?.props.disabled).not.toBe(true));
-            expect(picker.getTextContent()).toContain('Shared coding pool');
-            expect(picker.getTextContent()).toContain('Engineering');
+            await waitFor(() => expect(screen.findByTestId(id)).not.toBeNull());
+            await waitFor(() => expect(screen.findByTestId(id)?.props.disabled).not.toBe(true));
+            expect(screen.getTextContent()).toContain('Broker source GPT-5.5');
+            expect(screen.getTextContent()).toContain('Shared coding pool');
+            expect(screen.getTextContent()).toContain('Engineering');
         });
-        it('renders the selected Agent model detail in the engine picker and submits its exact choice', async () => {
+        it('renders the selected Agent model detail in the shared Who and submits its exact choice', async () => {
             await mount();
-            const engine = composer().engine!;
-            const codex = engine.options.find((option) => option.id.includes('codex'))!;
-            const picker = await renderScreen(<AgentInputChipPickerPanel title={engine.title} options={engine.options}
-                selectedOptionId={engine.selectedOptionId} onSelect={engine.onSelect} onRequestClose={vi.fn()} />);
-            await picker.pressByTestIdAsync(`agent-input-chip-picker.option:${codex.id}`);
+            await showAgentChoices();
+            const codex = agentRows().find((option) => option.id.includes('codex'))!;
+            await selectEngine(codex.id);
+            await screen.pressByTestIdAsync(`contextual-start-change:${codex.id}`);
+            const picker = screen;
             const ref = { agentTargetKey: canonicalTargetKey(codex.id), providerConnectionId: null, modelId: 'gpt-6.1-luna' };
             const modelId = `model-picker-overlay-option:${JSON.stringify([ref.agentTargetKey, null, ref.modelId])}`;
             await waitFor(() => expect(picker.findByTestId(modelId)).not.toBeNull());
@@ -1090,41 +1975,31 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
         const claude = () => canonicalTargetKey('claude');
         it('opens the real native model rows from Choose for this run and submits the tapped exact choice', async () => {
-            await mount();
-            const codex = composer().engine!.options.find((option) => option.id.includes('codex'))!;
+            await mountWithModelDialog();
+            await showAgentChoices();
+            const codex = agentRows().find((option) => option.id.includes('codex'))!;
             await selectEngine(codex.id);
             await chooseModelRow();
-            const shown = modal.show.mock.calls.at(-1)?.[0] as {
-                component: React.ComponentType<Record<string, unknown>>;
-                props: { agentTargetKey: string; nativeModels: readonly { value: string }[] };
-            };
-            const latestProps = () => (modal.update.mock.calls.at(-1)?.[1] ?? shown.props) as typeof shown.props;
-            await waitFor(() => expect(latestProps().nativeModels).toEqual(expect.arrayContaining([
-                expect.objectContaining({ value: 'gpt-6.1-luna' }),
-            ])));
-            const live = latestProps();
-            const model = live.nativeModels.find((candidate) => candidate.value !== 'default')!;
-            const picker = await renderScreen(React.createElement(shown.component, { ...live, onClose: vi.fn() }));
-            const selected = { agentTargetKey: shown.props.agentTargetKey, providerConnectionId: null, modelId: model!.value };
-            await picker.pressByTestIdAsync(`model-picker-overlay-option:${JSON.stringify([selected.agentTargetKey, null, selected.modelId])}`);
+            const selected = { agentTargetKey: canonicalTargetKey(codex.id), providerConnectionId: null, modelId: 'gpt-6.1-luna' };
+            const modelOptionId = `model-picker-overlay-option:${sessionModelSelectionKey(selected)}`;
+            await waitFor(() => expect(screen.findByTestId(modelOptionId)).not.toBeNull());
+            await screen.pressByTestIdAsync(modelOptionId);
             await send();
             expect(emittedStarts[0]).toMatchObject({ modelSelection: selected });
             expect(startedTargetKey(emittedStarts[0]!)).toBe(canonicalTargetKey(codex.id));
         });
         it('restores unsent text and an explicit Agent/model after repository reload without changing the parent draft', async () => {
             writeExistingSessionDraft({ scope: { serverId, accountId: 'account_1' }, sessionId: 'session_1', patch: { text: 'Parent draft' } });
-            await mount();
-            const codex = composer().engine!.options.find((option) => option.id.includes('codex'))!;
-            const defaultTarget = composer().engine?.selectedOptionId;
+            await mountWithModelDialog();
+            await showAgentChoices();
+            const codex = agentRows().find((option) => option.id.includes('codex'))!;
+            const defaultTarget = selectedAgentIds()[0];
             await selectEngine(codex.id);
-            const picker = await chooseModelRow();
+            await chooseModelRow();
             const selected = { agentTargetKey: canonicalTargetKey(codex.id), providerConnectionId: null, modelId: 'gpt-6.1-luna' };
-            const modelLabel = () => ((modal.update.mock.calls.at(-1)?.[1] ?? picker.props) as {
-                nativeModels: readonly { value: string; label: string }[];
-            }).nativeModels.find((model) => model.value === selected.modelId)?.label;
-            await waitFor(() => expect(modelLabel()).toBeTruthy());
-            const chosenLabel = modelLabel()!;
-            await act(async () => picker.props.onSelect(selected));
+            const modelOptionId = `model-picker-overlay-option:${sessionModelSelectionKey(selected)}`;
+            await waitFor(() => expect(screen.findByTestId(modelOptionId)).not.toBeNull());
+            await screen.pressByTestIdAsync(modelOptionId);
             await type('Keep this unsent Run');
             const localId = composer().initialLocalId;
             await screen.unmount();
@@ -1132,9 +2007,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'account_1' });
             await mount();
             expect(input().props.value).toBe('Keep this unsent Run');
-            expect(composer().engine?.selectedOptionId).toBe(codex.id);
-            expect(composer().engine?.label).toBe(codex.label);
-            expect(screen.getTextContent()).toContain(chosenLabel);
+            expect(selectedAgentIds()[0]).toBe(codex.id);
+            expect(agentRows().find(option => option.id === selectedAgentIds()[0])?.label).toBe(codex.label);
+            expect(screen.getTextContent()).toContain('6.1 Luna');
             expect(screen.getTextContent()).not.toContain(t('agentInput.model.useCliSettings'));
             expect(composer().initialLocalId).toBe(localId);
             await send('Keep this unsent Run');
@@ -1146,7 +2021,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'account_1' });
             await mount();
             expect(input().props.value).toBe('');
-            expect(composer().engine?.selectedOptionId).toBe(defaultTarget);
+            expect(selectedAgentIds()[0]).toBe(defaultTarget);
         });
         it('starts on the exact source and model picked, telling same-name models of two sources apart', async () => {
             await mount();
@@ -1165,7 +2040,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             const native = { agentTargetKey: claude(), providerConnectionId: null, modelId: 'claude-native' };
             await act(async () => picker.props.onSelect(native));
             await send();
-            expect(emittedStarts[0]).toMatchObject({ modelSelection: native });
+            expect(emittedStarts[0]).toMatchObject({ modelSelection: native, connectedServices: null });
         });
         it('on a phone says what the Run follows beside when it starts, so a scrolled-away chip never hides it', async () => {
             windowState.width = 390;
@@ -1329,42 +2204,339 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send();
         expect(emittedStarts[0]).toMatchObject({ notifyParentOnCompletion: true });
     });
-    it('starts all selected reviewers through real review.start and accepts the typed instructions', async () => {
+    it.each(['unselected', 'selected', 'denied'] as const)('reads optional Review transcript through the mounted Action and Session authority (%s)', async mode => {
+        reviewTranscriptAvailable = true;
+        const pages: URL[] = [];
+        const sourceTexts = ['The build passed.', 'The integration command was skipped.'];
+        const rows = sourceTexts.map((text, index) => SessionMessageV1Schema.parse({
+            id: `transcript-${index + 1}`, seq: index + 1, localId: null, messageRole: 'agent', sidechainId: null,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text } } }, createdAt: index + 1,
+        }));
+        // Only the authenticated Home HTTP boundary is substituted. The Action, captured
+        // Account/Session authority, envelope reader and transcript pagination run for real.
+        transcriptMessagesBoundary = request => {
+            expect([request.home, request.accountId]).toEqual(['home', 'account_1']);
+            const url = new URL(request.url);
+            pages.push(url);
+            if (mode === 'denied') return Response.json({ error: 'forbidden' }, { status: 403 });
+            const second = url.searchParams.get('afterSeq') === '1';
+            return Response.json(SessionMessagesPageV1Schema.parse({ messages: [rows[second ? 1 : 0]],
+                hasMore: !second, nextBeforeSeq: null, nextAfterSeq: second ? null : 1 }));
+        };
+        await mount({ intent: 'review', initialActionInput: { scope: 'repository' } });
+        await reviewers(['claude']);
+        if (mode !== 'unselected') await screen.pressByTestIdAsync('review-start-step:0:transcript');
+        expect(pages).toEqual([]);
+        await send('Inspect the change');
+        if (mode === 'denied') {
+            expect(pages).toHaveLength(1);
+            expect(emittedStarts).toEqual([]);
+            expect(emittedWorkflowStarts).toEqual([]);
+            expect(reviewRouterPush).not.toHaveBeenCalled();
+            expect(input().props.value).toBe('Inspect the change');
+            expect(screen.findByTestId('execution-run-conversation-error')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
+        } else {
+            expect(emittedStarts).toHaveLength(1);
+            const instructions = emittedStarts[0]?.instructions;
+            expect(instructions).toContain('Inspect the change');
+            if (mode === 'selected') {
+                expect(pages.map(url => [url.searchParams.get('scope'), url.searchParams.get('afterSeq')]))
+                    .toEqual([['main', null], ['main', '1']]);
+                for (const text of sourceTexts) expect(instructions).toContain(text);
+                expect(instructions).toContain('Session transcript (complete coverage)');
+            } else {
+                expect(pages).toEqual([]);
+                for (const text of sourceTexts) expect(instructions).not.toContain(text);
+            }
+        }
+    });
+    it('opens the accepted person-only Review without starting an agent Run or retaining the draft', async () => {
+        const accepted = vi.fn();
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            onStartAccepted: accepted, initialActionInput: { scope: 'repository', reviewers: [
+                { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true },
+            ] } });
+        await send();
+        const reviews = artifactStore.list().filter(artifact => artifact.kindHint === REVIEW_ARTIFACT_KIND_V1);
+        expect(reviews).toHaveLength(1);
+        expect(emittedHumanReviewerRequests).toMatchObject([{ reviewId: reviews[0]!.id,
+            reviewers: [{ principal: { kind: 'account', accountId: 'alice' }, required: true }] }]);
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+        expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(reviews[0]!.id));
+        expect(accepted).toHaveBeenCalledOnce();
+        expect(input().props.value).toBe('');
+        expect(screen.findByTestId('execution-run-conversation-error')).toBeNull();
+    });
+    it('accepts a captured comparison person-only Review without requiring an agent Run', async () => {
+        await mount({ intent: 'review' });
+        const { startReviewOfComparison } = await import('@/sync/ops/reviews/reviewWalkthrough');
+        const { resolveReviewWalkthroughPlan } = await import('@/sync/domains/reviews/reviewWalkthroughPlan');
+        const reviewers = [{ kind: 'person' as const, principal: { kind: 'account' as const, accountId: 'alice' }, required: true }];
+        const outcome = await startReviewOfComparison({ sessionId: 'session_1', serverId, cwd: '/repo',
+            comparison: { kind: 'branch', base: 'main', head: 'HEAD' }, comparisonId: capturedBranchComparisonId,
+            instructions: 'Human review only', launchInput: { reviewers },
+            plan: resolveReviewWalkthroughPlan({ engines: [], reviewers, walkthrough: false, narratorEngineId: null }),
+            start: input => createDefaultActionExecutor().execute('review.start', input,
+                { defaultSessionId: 'session_1', serverId, expectedAccountId: 'account_1' }),
+        });
+        expect(emittedHumanReviewerRequests, JSON.stringify(outcome)).toHaveLength(1);
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+        expect(outcome).toEqual({ ok: true, comparisonId: capturedBranchComparisonId,
+            reviewRunIds: [], notStartedEngineIds: [], narrationError: null });
+    });
+    it('keeps a single native reviewer refusal and opens its Review after choosing the Agent default', async () => {
+        const reviewStarts: ReviewStartInput[] = [];
+        const acceptedRound = ReviewRoundBindingV1Schema.parse({ reviewId: 'review-retried', roundOrdinal: 1 });
+        answerReviewStart = request => {
+            reviewStarts.push(request);
+            const key = reviewReviewerIdForSelectionV1(0);
+            const first = reviewStarts.length === 1;
+            return { intent: 'review', sessionId: request.sessionId,
+                reviewRound: first ? { ...acceptedRound, reviewId: 'review-refused' } : acceptedRound,
+                results: [first ? { key, ...childChoiceRefusal('agent:claude') }
+                    : { key, ok: true, result: started('review-run') }] };
+        };
+        await mount({ intent: 'review', initialActionInput: { scope: 'repository', reviewers: [
+            { kind: 'engine', engineId: 'claude' },
+        ] } });
+        await send();
+        expect(reviewStarts).toMatchObject([{ sessionId: 'session_1', reviewers: [{ kind: 'engine', engineId: 'claude' }] }]);
+        expect(screen.findByTestId('execution-run-child-choice')).not.toBeNull();
+        expect(reviewRouterPush).not.toHaveBeenCalled();
+        expect(input().props.value).toBe('Inspect this');
+        await screen.pressByTestIdAsync('execution-run-child-choice.default');
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(artifactViewRoute(acceptedRound.reviewId)));
+        expect(reviewStarts).toHaveLength(2);
+        expect(reviewStarts[1]?.reviewers).toMatchObject([{ kind: 'engine', engineId: 'claude', childSelection: 'agentDefault' }]);
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+        expect(input().props.value).toBe('');
+    });
+    it.each([
+        { detached: false, comparison: false, walkthrough: false },
+        { detached: true, comparison: false, walkthrough: false },
+        { detached: false, comparison: true, walkthrough: false },
+        { detached: true, comparison: true, walkthrough: true },
+    ])('admits all selected reviewers as one Workflow and opens the accepted Review ($detached, $comparison, $walkthrough)', async ({ detached, comparison, walkthrough }) => {
         const opened = vi.fn();
-        startResults.push(started('run_claude'), started('run_codex'));
-        await mount({ intent: 'review', onRunStarted: opened });
+        await mount({ intent: 'review', onRunStarted: opened,
+            ...(detached ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}),
+            initialActionInput: comparison ? { cwd: '/repo', source: { kind: 'branch', base: 'main', head: 'HEAD' } } : { scope: 'repository' },
+            ...(comparison ? { comparisonReview: { cwd: '/repo', comparison: { kind: 'branch', base: 'main', head: 'HEAD' },
+                comparisonId: capturedBranchComparisonId, scopeLabel: 'main → HEAD', defaultWalkthrough: walkthrough } } : {}),
+        });
         expect(composer().isSendDisabled).toBe(true);
         expect(await reviewers()).toHaveLength(2);
         expect(reviewerKeys()).toHaveLength(2);
         await send();
-        expect(emittedStarts).toHaveLength(2);
-        expect(emittedStarts.map((value) => value.intent)).toEqual(['review', 'review']);
-        for (const start of emittedStarts) expect(start).toMatchObject({ instructions: 'Inspect this', notifyParentOnCompletion: true, retentionPolicy: 'resumable' });
-        expect(record(emittedStarts[0]?.display).groupId).toBe(record(emittedStarts[1]?.display).groupId);
+        expect(emittedWorkflowStarts, JSON.stringify({ visible: screen.getTextContent(),
+            http: home.requests.map(request => ({ method: request.method, path: request.path,
+                ...(/workflow|artifact/.test(request.path) ? { body: request.body } : {}) })),
+            rpc: transport.call.mock.calls.map(([request]) => request) })).toHaveLength(1);
+        const accepted = emittedWorkflowStarts[0]!;
+        expect(accepted.inputs?.reviewInput).toMatchObject({ instructions: 'Inspect this', reviewers: [
+            { kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'codex' },
+        ] });
+        expect(emittedStarts).toEqual([]);
+        if (comparison) expect(accepted.inputs?.reviewInput).toMatchObject({ comparisonId: capturedBranchComparisonId,
+            ...(walkthrough ? { outputs: ['walkthrough'] } : {}) });
         expect(input().props.value).toBe('');
-        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_claude', undefined, { title: 'Inspect this' }));
+        expect(opened).not.toHaveBeenCalled();
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(
+            ReviewRoundBindingV1Schema.parse(accepted.inputs?.reviewRound).reviewId)));
     });
-    it('removes one chosen reviewer from its real removable chip', async () => {
+    it('submits duplicate Agent models, a required person and independent step Focus through the Review Workflow compiler', async () => {
+        const firstReviewers = [
+            { kind: 'engine', engineId: 'claude', modelId: 'security-model' },
+            { kind: 'engine', engineId: 'claude', modelId: 'storage-model' },
+            { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true },
+        ];
+        const secondReviewers = [{ kind: 'engine', engineId: 'codex', modelId: 'verification-model' }];
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            initialActionInput: { scope: 'repository', reviewers: firstReviewers, steps: [
+                { kind: 'review', reviewers: firstReviewers, instructions: '' },
+                { kind: 'verify', reviewers: secondReviewers, instructions: '' },
+            ] } });
+        const focus = async (step: number, text: string) => {
+            const field = screen.root.findAll(node => node.props.testID === `review-start-step:${step}:focus`
+                && typeof node.props.onChangeText === 'function').at(-1);
+            if (!field) throw new Error(`Missing Focus for step ${step}`);
+            await act(async () => changeTextTestInstance(field, text));
+        };
+        await focus(0, 'Inspect authentication and storage');
+        await screen.pressByTestIdAsync('review-start-step:1:header');
+        await focus(1, 'Verify only the reported defects');
+        await send('Inspect this mixed roster');
+        expect(emittedWorkflowStarts, JSON.stringify({ visible: screen.getTextContent(),
+            alerts: modal.alert.mock.calls, starts: emittedStarts,
+            http: home.requests.map(request => ({ method: request.method, path: request.path,
+                ...(/workflow|artifact/.test(request.path) ? { body: request.body } : {}) })),
+        })).toHaveLength(1);
+        const accepted = emittedWorkflowStarts[0]!;
+        const review = ReviewStartInputSchema.parse(accepted.inputs?.reviewInput);
+        expect(emittedHumanReviewerRequests).toEqual([{ ...ReviewRoundBindingV1Schema.parse(accepted.inputs?.reviewRound),
+            reviewers: [{ principal: { kind: 'account', accountId: 'alice' }, required: true }] }]);
+        expect(review.steps).toEqual([
+            { kind: 'review', reviewers: firstReviewers, instructions: 'Inspect authentication and storage' },
+            { kind: 'verify', reviewers: secondReviewers, instructions: 'Verify only the reported defects' },
+        ]);
+        expect(accepted.source).toMatchObject({ kind: 'inline', definition: { blocks: [
+            expect.anything(),
+            expect.objectContaining({ kind: 'parallel', branches: [
+                expect.objectContaining({ blocks: [expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({
+                    reviewers: { kind: 'literal', value: [firstReviewers[0]] },
+                    instructions: expect.objectContaining({ document: expect.objectContaining({ text: expect.stringContaining('Inspect authentication and storage') }) }),
+                }) })] }),
+                expect.objectContaining({ blocks: [expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({
+                    reviewers: { kind: 'literal', value: [firstReviewers[1]] },
+                }) })] }),
+            ] }),
+            expect.anything(),
+            expect.objectContaining({ kind: 'parallel', branches: [expect.objectContaining({ blocks: [expect.objectContaining({
+                actionId: 'review.start', input: expect.objectContaining({
+                    reviewers: { kind: 'literal', value: secondReviewers },
+                    instructions: expect.objectContaining({ document: expect.objectContaining({ text: expect.stringContaining('Verify only the reported defects') }) }),
+                }),
+            })] })] }),
+            expect.anything(), expect.anything(),
+        ] } });
+        expect(emittedStarts).toEqual([]);
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(
+            ReviewRoundBindingV1Schema.parse(accepted.inputs?.reviewRound).reviewId)));
+    });
+    it('does not probe discarded model pickers when opening a Review draft', async () => {
+        teamModelsEnabled = true;
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await waitFor(() => expect(composer().canSendMessages).toBe(true));
+        await settle();
+        const modelReads = () => transport.call.mock.calls.filter(([request]) =>
+            request.method === RPC_METHODS.CAPABILITIES_INVOKE || request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION).length;
+        expect(modelReads()).toBe(0);
+        const reviewer = agentRows().find(option => canonicalTargetKey(option.id) === canonicalTargetKey('claude'));
+        if (!reviewer) throw new Error('Expected the selected reviewer');
+        await screen.pressByTestIdAsync(`contextual-start-change:${reviewer.id}`);
+        await waitFor(() => expect(modelReads()).toBeGreaterThan(0));
+        await waitFor(() => expect(screen.getTextContent()).toContain('6.1 Luna'));
+        expect(emittedStarts).toEqual([]);
+    });
+    it('removes one chosen reviewer from its shared Who row', async () => {
         await mount({ intent: 'review' });
         await reviewers();
         const first = reviewerKeys()[0]!;
-        const reviewer = await renderChip(first);
-        await reviewer.pressByTestIdAsync(`${first}:remove`);
+        await selectEngine(first);
         await send();
         expect(emittedStarts).toHaveLength(1);
+        const reviews = artifactStore.list().filter(artifact => artifact.kindHint === REVIEW_ARTIFACT_KIND_V1);
+        expect(reviews).toHaveLength(1);
+        expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(reviews[0]!.id));
     });
-    it('opens a partially started review and names the reviewer that failed', async () => {
-        startResults.push(started('run_claude'), { ok: false, error: 'review_engine_unavailable', errorCode: 'review_engine_unavailable' });
+    it('configures a captured comparison and narration in the shared Run draft before admission', async () => {
+        await mount({ intent: 'review', comparisonReview: { cwd: '/repo',
+            comparison: { kind: 'branch', base: 'main', head: 'HEAD' }, comparisonId: capturedBranchComparisonId,
+            scopeLabel: 'main → HEAD', defaultWalkthrough: true } });
+        expect(screen.findByTestId('start-review-changes')).not.toBeNull();
+        const walkthrough = await renderChipContent('execution-run-start-walkthrough');
+        expect(walkthrough.findByTestId('start-review-walkthrough')?.props.accessibilityState?.checked).toBe(true);
+        await walkthrough.pressByTestIdAsync('start-review-walkthrough');
+        await settle();
+        const after = await renderChipContent('execution-run-start-walkthrough');
+        expect(after.findByTestId('start-review-walkthrough')?.props.accessibilityState?.checked).toBe(false);
+        expect(emittedStarts).toHaveLength(0);
+    });
+    it('retains the Review draft when its composed Workflow admission is refused', async () => {
+        refuseWorkflowStart = true;
         const opened = vi.fn();
-        await mount({ intent: 'review', onRunStarted: opened });
+        await mount({ intent: 'review', onRunStarted: opened, initialActionInput: { scope: 'repository' } });
         await reviewers();
         await send();
-        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_claude', undefined, { title: 'Inspect this' }));
-        await waitFor(() => expect(modal.alert).toHaveBeenCalledWith(t('runPage.review.reviewersNotStarted', { count: 1 }), expect.any(String)));
-        const failureMessage = modal.alert.mock.calls.at(-1)![1];
-        expect(failureMessage).toContain('codex');
-        expect(failureMessage).not.toContain('claude');
-        expect(input().props.value).toBe('');
+        expect(emittedWorkflowStarts).toHaveLength(1);
+        expect(emittedStarts).toEqual([]);
+        expect(reviewRouterPush).not.toHaveBeenCalled();
+        expect(opened).not.toHaveBeenCalled();
+        expect(modal.alert).not.toHaveBeenCalled();
+        expect(input().props.value).toBe('Inspect this');
+    });
+    it('retains the typed Review refusal and request ID from the Home response', async () => {
+        let refusedReviewRequestId: string | undefined;
+        answerReviewStart = (_input, requestId) => {
+            refusedReviewRequestId = requestId;
+            return { ok: false, errorCode: 'permission_denied', error: 'Permission denied', requestId };
+        };
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            initialActionInput: { scope: 'repository' },
+        });
+        await reviewers();
+        await send('Keep this draft');
+        expect(refusedReviewRequestId).toEqual(expect.any(String));
+        expect(input().props.value).toBe('Keep this draft');
+        expect(reviewRouterPush).not.toHaveBeenCalled();
+        const failure = screen.root.findByType(SurfaceStateCard);
+        expect(failure.props.reason).toContain(t('errors.permissionDenied'));
+        expect(failure.props.diagnosticCode).toBe('permission_denied');
+        expect(failure.props.diagnosticDetail).toContain(refusedReviewRequestId);
+    });
+    it('rejects a retained comparison resource with a malformed originating pane', async () => {
+        const { createExecutionRunDetailsSurfaceRenderers } = await import('./executionRunDetailsSurfaceRenderers');
+        const { createComparisonReviewExecutionRunDraftDetailsTab } = await import('./executionRunLauncherModel');
+        const renderer = createExecutionRunDetailsSurfaceRenderers({ owner: 'session', sessionId: 'session_1', serverId })[0]!;
+        const tab = createComparisonReviewExecutionRunDraftDetailsTab({ cwd: '/repo', comparison: { kind: 'workingTree' },
+            scopeLabel: 'Pending changes', defaultWalkthrough: false });
+        const scope = { kind: 'session' as const, sessionId: 'session_1', serverId };
+        expect(renderer.canRender({ tab: { ...tab, isPinned: false, isPreview: true, resource: { ...record(tab.resource),
+            comparisonReview: { ...record(record(tab.resource).comparisonReview), origin: { scopeId: 42, tab: {} } },
+        } }, scope, region: 'details', active: true,
+            descriptor: { surfaceId: 'comparison-origin', resourceKey: tab.key, scope, region: 'details', status: 'available' },
+            callbacks: {} })).toBe(false);
+    });
+    it.each([false, true])('opens the accepted Review from the comparison originating pane (walkthrough %s)', async walkthrough => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { createSessionScmReviewDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
+        const { createComparisonReviewExecutionRunDraftDetailsTab } = await import('./executionRunLauncherModel');
+        const { createExecutionRunDetailsSurfaceRenderers } = await import('./executionRunDetailsSurfaceRenderers');
+        const scopeId = 'session:comparison-origin';
+        const comparison = { kind: 'branch' as const, base: 'main', head: 'HEAD' };
+        const originTab = createSessionScmReviewDetailsTab({ comparison, view: 'files', explain: true, evidenceSessionId: 'session_1' });
+        const context = { cwd: '/repo', comparison, comparisonId: capturedBranchComparisonId, scopeLabel: 'main → HEAD',
+            defaultWalkthrough: walkthrough, origin: { scopeId, tab: originTab } };
+        const draft = createComparisonReviewExecutionRunDraftDetailsTab(context);
+        let pane!: ReturnType<typeof useAppPaneScope>;
+        function Control() { pane = useAppPaneScope(scopeId); return null; }
+        const scope = { kind: 'session' as const, sessionId: 'session_1', serverId };
+        const surfaceInput = { tab: { ...draft, isPinned: false, isPreview: true }, scope, region: 'details' as const, active: true,
+            descriptor: { surfaceId: 'comparison-origin', resourceKey: draft.key, scope, region: 'details' as const, status: 'available' as const },
+            callbacks: { replaceTab: (key: string, tab: DetailsTab) => pane.replaceDetailsTab(key, tab) } };
+        const renderer = createExecutionRunDetailsSurfaceRenderers({ owner: 'session', sessionId: 'session_1', serverId })[0]!;
+        screen = await renderScreen(<AppPaneProvider><Control />{renderer.render(surfaceInput)}</AppPaneProvider>);
+        await act(async () => {
+            pane.openDetailsTab(originTab, { intent: 'pinned' });
+            pane.openDetailsTab(draft, { intent: 'preview', start: true });
+        });
+        if (!walkthrough) startResults.push(started('comparison-claude'));
+        await reviewers(walkthrough ? ['claude', 'codex'] : ['claude']);
+        if (walkthrough) {
+            const narrators = await renderChipContent('execution-run-start-walkthrough');
+            await waitFor(() => expect(narrators.findByTestId('start-review-narrator:codex')).not.toBeNull());
+            await narrators.pressByTestIdAsync('start-review-narrator:codex');
+            await settle();
+        }
+        await send();
+        const reviews = artifactStore.list().filter(artifact => artifact.kindHint === REVIEW_ARTIFACT_KIND_V1);
+        expect(reviews).toHaveLength(1);
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(reviews[0]!.id)));
+        if (walkthrough) {
+            expect(emittedWorkflowStarts).toHaveLength(1);
+            expect(emittedStarts).toEqual([]);
+            expect(emittedWorkflowStarts[0]?.inputs?.reviewInput).toMatchObject({
+                comparisonId: capturedBranchComparisonId, changeType: 'all', outputs: ['walkthrough'], narrator: { engineId: 'codex' },
+            });
+        } else {
+            expect(emittedStarts).toHaveLength(1);
+            expect(emittedStarts[0]?.intentInput).toMatchObject({ comparisonId: capturedBranchComparisonId, changeType: 'all' });
+        }
     });
     it('keeps the typed draft when the real plan Action refuses every start', async () => {
         startResults.push({ ok: false, error: 'backend_unavailable' });
@@ -1392,13 +2564,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         rolesGate = new Promise((resolve) => { release = resolve; });
         invalidateRoleCatalog();
         await mount({ intent: 'review' });
-        const roleChip = await renderChip('execution-run-start-role');
-        expect(roleChip.getTextContent()).toContain(t('common.loading'));
-        expect(roleChip.getTextContent()).not.toContain('reviewer');
+        expect(roleLabel()).toBe(t('common.loading'));
         release();
         await vi.waitFor(async () => {
             await settle();
-            expect((await renderChip('execution-run-start-role')).getTextContent()).toContain('Reviewer');
+            expect(roleLabel()).toBe('Reviewer');
         });
     });
     it('reads an unanswered Machine as checking, offers no Agent yet, and still names the Session\'s own Agent', async () => {
@@ -1407,11 +2577,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await mount();
         expect(screen.getTextContent()).toContain(t('runPage.launcher.checking'));
         expect(screen.getTextContent()).not.toContain(t('runPage.launcher.unavailableReason'));
-        expect(composer().engine?.agentType).toBe('claude');
-        expect(composer().engine!.options.slice(1).every((option) => option.muted === true)).toBe(true);
+        expect(screen.getTextContent()).toContain(t('agentInput.agent.claude'));
+        expect(agentRows().every((option) => option.disabled === true)).toBe(true);
         release();
         await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked')).toBeNull());
-        expect(composer().engine!.options.slice(1).some((option) => option.muted !== true)).toBe(true);
+        expect(agentRows().some((option) => option.disabled !== true)).toBe(true);
     });
     it('says the Machine could not be checked, not that it offers nothing, when its capability read fails', async () => {
         capabilitiesFailure = true;
@@ -1420,17 +2590,73 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.getTextContent()).not.toContain(t('runPage.launcher.unavailableReason'));
     });
 
-    async function chooseRole(roleId: string) {
-        const rail = composer().engine!.options[0]!;
-        expect(rail.id).toBe('roles');
-        const choices = await renderScreen(<>{rail.renderDetailContent?.({ onRequestClose: vi.fn() })}</>);
-        // A real popover receives the composer's current controlled props when
-        // the asynchronous catalog arrives. Keep this separately mounted leaf current too.
-        await vi.waitFor(async () => {
-            await choices.update(<>{composer().engine!.options[0]!.renderDetailContent?.({ onRequestClose: vi.fn() })}</>);
-            expect(choices.findByTestId(`roles-rail-option:${roleId}`), JSON.stringify({ text: choices.getTextContent(), http: home.requests.map((request) => request.path) })).not.toBeNull();
+    it.each(['codex', 'coderabbit', 'deepsec'] as const)('opens Machine setup from a not-ready Review engine without selecting or starting it (%s)', async engineId => {
+        uninstalledAgentId = engineId;
+        backends[engineId] = { available: false, intents: ['review'] };
+        await mount({ intent: 'review' });
+        await showAgentChoices();
+        await waitFor(() => expect(screen.findByTestId(`contextual-start-agent:${engineId}`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('machineAgents.notOnThisMachineYet'));
+        const selected = selectedAgentIds();
+        await screen.pressByTestIdAsync(`contextual-start-agent:${engineId}`);
+        await waitFor(() => expect(screen.findByTestId(`engine-setup-pane.${engineId}`)).not.toBeNull());
+        expect(selectedAgentIds()).toEqual(selected);
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+    });
+
+    it.each(['coderabbit', 'deepsec'] as const)('names the daemon Review refusal without a MachineAgent row and never selects a fallback (%s)', async engineId => {
+        // Captured public Q14 shape: qualified vendor target, enabled/available false,
+        // readiness and unavailableCode notInstalled. Its setup catalog can be absent.
+        omittedMachineAgentId = engineId;
+        backends[engineId] = { available: false, intents: ['review'] };
+        await mount({ intent: 'review' });
+        await showAgentChoices();
+        await waitFor(() => expect(agentRows().find(option => option.testID === `contextual-start-agent:${engineId}`)).toBeDefined());
+        const row = agentRows().find(option => option.testID === `contextual-start-agent:${engineId}`)!;
+        expect(row.disabled).toBe(true);
+        expect(selectedAgentIds()).toEqual([]);
+        await screen.pressByTestIdAsync(row.testID!);
+        expect(selectedAgentIds()).toEqual([]);
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+        expect(row.subtitle).toContain(t('machineAgents.notInstalled'));
+    });
+
+    it('removes a retained unavailable reviewer from its own step without changing another roster', async () => {
+        uninstalledAgentId = 'codex';
+        backends.codex!.available = false;
+        const first = { kind: 'review', reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Inspect' };
+        const person = { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true };
+        const second = { kind: 'verify', reviewers: [{ kind: 'engine', engineId: 'codex' }, person], instructions: 'Verify' };
+        await mount({ intent: 'review', initialActionInput: { reviewers: first.reviewers, steps: [first, second] } });
+        await screen.pressByTestIdAsync('review-start-step:1:header');
+        await waitFor(() => expect(screen.findByTestId('contextual-start-agent:codex')).not.toBeNull());
+        const codexIsSelected = () => screen.findAllByType(SelectionList).some(node => {
+            if (node.props.testID !== 'contextual-start-who') return false;
+            const row = node.props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) =>
+                section.kind === 'static' ? section.options : []).find((option: SelectionListOption) =>
+                option.testID === 'contextual-start-agent:codex');
+            return row !== undefined && node.props.selection.selectedIds.has(row.id);
         });
-        await choices.pressByTestIdAsync(`roles-rail-option:${roleId}`);
+        await waitFor(() => expect(codexIsSelected()).toBe(true));
+        await screen.pressByTestIdAsync('contextual-start-agent:codex');
+        const draftKey = composer().launcherDraftKey;
+        if (!draftKey) throw new Error('Expected a retained Review draft');
+        await waitFor(() => expect(codexIsSelected()).toBe(false));
+        await waitFor(() => expect(getSessionDraftDocumentField(getSessionDraftSnapshot(
+            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toMatchObject({ actionInput: {
+                steps: [first, { ...second, reviewers: [person] }],
+            } }));
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
+    });
+
+    async function chooseRole(roleId: string) {
+        await screen.pressByTestIdAsync('contextual-start-who-accessory');
+        await waitFor(() => expect(screen.findByTestId(`roles-rail-option:${roleId}`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`roles-rail-option:${roleId}`);
         await settle();
     }
     it('chooses Planner from the real Roles rail and carries roleId through plan admission', async () => {
@@ -1443,28 +2669,24 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const roles = await createDefaultActionExecutor().execute('roles.list', {}, { serverId, expectedAccountId: 'account_1' });
         expect(roles, JSON.stringify(roles)).toMatchObject({ ok: true });
         await mount({ intent: 'delegate' });
-        const codex = composer().engine!.options.find((option) => option.id.includes('codex'))!;
+        await showAgentChoices();
+        const codex = agentRows().find((option) => option.id.includes('codex'))!;
         roleOverrides = { scout: { roleId: 'scout', engine: { agentTargetKey: canonicalTargetKey(codex.id) } } };
         await refreshPromptLibraryCatalog({ serverId, accountId: 'account_1' });
         invalidateRoleCatalog();
         await settle();
         await chooseRole('scout');
-        expect(composer().engine!.selectedOptionId).toBe(codex.id);
+        expect(selectedAgentIds()[0]).toBe(codex.id);
     });
     it('names the implicit Reviewer role while leaving an unchosen roleId absent from the start', async () => {
         await mount({ intent: 'review' });
-        await act(async () => chip('execution-run-start-role').onIntent?.());
-        const role = await renderChipContent('execution-run-start-role');
-        // The actual open popover receives new controlled props when its demanded catalog arrives.
-        await vi.waitFor(async () => {
-            const renderContent = chip('execution-run-start-role').collapsedContentPopover?.renderContent;
-            await role.update(<>{typeof renderContent === 'function'
-                ? renderContent({ requestClose: vi.fn(), maxHeight: Dimensions.get('window').height }) : renderContent}</>);
-            expect(role.getTextContent()).toContain('Reviewer');
-        });
+        await waitFor(() => expect(roleLabel()).toBe('Reviewer'));
         await reviewers();
         await send();
-        expect(emittedStarts[0]).not.toHaveProperty('roleId');
+        expect(emittedWorkflowStarts).toHaveLength(1);
+        const accepted = ReviewStartInputSchema.parse(emittedWorkflowStarts[0]?.inputs?.reviewInput);
+        expect(accepted).not.toHaveProperty('roleId');
+        for (const reviewer of accepted.reviewers) expect(reviewer).not.toHaveProperty('roleId');
     });
     it('names the review for what it is on the tab and in its heading, and says where it looks instead of which machine', async () => {
         await mount({ intent: 'review', roleId: 'second_opinion', heading: 'Second opinion' });
@@ -1472,6 +2694,49 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(text).toContain('Second opinion');
         expect(text).not.toContain('runPage.launcher.titles.review');
         expect(text).toContain('runPage.launcher.descriptions.review');
+    });
+    it('authors independent review steps in the live launcher and retains them when folded', async () => {
+        await mount({ intent: 'review' });
+        await reviewers(['claude']);
+        await screen.pressByTestIdAsync('review-start-add-step');
+        expect(screen.findByTestId('review-start-step:1:header')).not.toBeNull();
+        const lists = screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who');
+        expect(lists).toHaveLength(2);
+        const second = lists[1]!;
+        const rows: SelectionListOption[] = second.props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : []);
+        await act(async () => { rows.find(row => row.testID === 'contextual-start-agent:codex')!.onSelect?.(); });
+        expect(selectedAgentIds()).toHaveLength(1);
+        expect([...screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[1]!.props.selection.selectedIds]).toHaveLength(1);
+        await screen.pressByTestIdAsync('review-start-step:1:header');
+        await screen.pressByTestIdAsync('review-start-step:1:header');
+        expect([...screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[1]!.props.selection.selectedIds]).toHaveLength(1);
+        const accessories = screen.root.findAll(node => node.props.testID === 'contextual-start-who-accessory'
+            && typeof node.props.onPress === 'function');
+        await act(async () => { accessories.at(-1)!.props.onPress(); });
+        await waitFor(() => expect(screen.findByTestId('roles-rail-option:scout')).not.toBeNull());
+        await screen.pressByTestIdAsync('roles-rail-option:scout');
+        await settle();
+        const roleLabels = screen.findAllHostsByTestId('contextual-start-who-accessory')
+            .map(node => node.props.accessibilityLabel);
+        expect(roleLabels).toEqual(['Reviewer', 'Scout']);
+        expect(emittedStarts).toEqual([]);
+    });
+    it('edits a mixed review roster through the shared Who picker without dropping its Session or engine', async () => {
+        await mount({ intent: 'review', initialActionInput: { reviewers: [
+            { kind: 'engine', engineId: 'claude' },
+            { kind: 'session', session: { serverId, sessionId: 'session_1' } },
+            { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true },
+        ] } });
+        await waitFor(() => expect(screen.findByTestId('discussion-invite-person-alice')).not.toBeNull());
+        const selected = () => [...screen.findAllByType(SelectionList)
+            .find(node => node.props.testID === 'contextual-start-who')!.props.selection.selectedIds];
+        expect(selected()).toContain('account:alice');
+        expect(selected()).toHaveLength(3);
+        await screen.pressByTestIdAsync('discussion-invite-person-alice');
+        await waitFor(() => expect(selected()).not.toContain('account:alice'));
+        expect(selected()).toHaveLength(2);
+        expect(selectedAgentIds()).toHaveLength(1);
+        expect(emittedStarts).toEqual([]);
     });
     it('starts Second opinion through the real review Action with its explicit role', async () => {
         await mount({ intent: 'review', roleId: 'second_opinion' });
@@ -1482,16 +2747,16 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(input().props.placeholder).toBe(t('agentStart.placeholders.review'));
         await type('Inspect this');
         expect(sendButton().props.disabled).toBe(true);
-        expect(composer().extraActionChips?.find(chip => chip.key === 'execution-run-start-reviewers-add'))
-            .toMatchObject({ requirement: { code: 'reviewer_required', fieldPath: 'engineIds' } });
+        expect(selectedAgentIds()).toEqual([]);
         const snapshot = readComposerPresentationSnapshot(screen.root.findByType(Reflect.get(AgentInput, 'type')).props.composerRef);
         expect(ComposerSnapshotV1Schema.parse(snapshot).state).toMatchObject({ editable: true, submittable: false });
         await act(async () => { await sendButton().props.onPress(); });
         expect(emittedStarts).toEqual([]);
         await reviewers();
-        expect(composer().extraActionChips?.find(chip => chip.key === 'execution-run-start-reviewers-add')?.requirement).toBeNull();
+        expect(selectedAgentIds()).toHaveLength(2);
         await send();
-        expect(emittedStarts[0]).toMatchObject({ intent: 'review', roleId: 'second_opinion' });
+        expect(emittedWorkflowStarts).toHaveLength(1);
+        expect(emittedWorkflowStarts[0]?.inputs?.reviewInput).toMatchObject({ roleId: 'second_opinion' });
     });
     it('carries a chosen conversation role after the exact daemon confirms binding support', async () => {
         await mount();
@@ -1509,82 +2774,95 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await mount();
         await screen.pressByTestIdAsync('execution-run-secret-overlay-edit');
         const params = record(modal.show.mock.calls.at(-1)?.[0]);
-        const onResolve = record(params.props).onResolve as (value: unknown) => void;
-        await act(async () => onResolve({ action: 'selectSaved', envVarName: 'ANTHROPIC_API_KEY', secretId: secretRef }));
+        const onResult = record(params.props).onResult as (value: unknown) => void;
+        await act(async () => onResult({ kind: 'selected', secretRef }));
         await settle();
     }
-    it('admits a comparison dialog review through the same Saved Secret target checks as the launcher', async () => {
+    it('admits a comparison review through the same Saved Secret target checks as the launcher', async () => {
         protocolSupported = false;
         const profile = AIBackendProfileSchema.parse({ id: 'work', name: 'Work', envVarRequirements: [{ name: 'ANTHROPIC_API_KEY', required: true, kind: 'secret' }] });
         secretAvailable = true;
         publishProfile(profile);
         getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, metadata: { ...state.sessions.session_1!.metadata!, profileId: 'work' } } } }));
-        screen = await renderScreen(<StartReviewDialog sessionId="session_1" serverId={serverId} cwd="/repo"
-            comparison={{ kind: 'workingTree' }} comparisonId="captured-1" scopeLabel="Pending changes"
-            defaultWalkthrough={false} onClose={vi.fn()} onStarted={vi.fn()} />);
+        const secretReferenceOverlay = { v: 1, bindings: { ANTHROPIC_API_KEY: { ref: secretRef, revision: 1 } } };
+        const props = { intent: 'review' as const, onRunStarted: vi.fn(), comparisonReview: { cwd: '/repo',
+            comparison: { kind: 'workingTree' as const }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } };
+        await mount(props);
+        await reviewers(['claude']);
         await settle();
+        await screen.pressByTestIdAsync('review-start-advanced:header');
         await screen.pressByTestIdAsync('execution-run-secret-overlay-edit');
-        const onResolve = record(record(modal.show.mock.calls.at(-1)?.[0]).props).onResolve as (value: unknown) => void;
-        await act(async () => onResolve({ action: 'selectSaved', envVarName: 'ANTHROPIC_API_KEY', secretId: secretRef }));
+        const onResult = record(record(modal.show.mock.calls.at(-1)?.[0]).props).onResult as (value: unknown) => void;
+        await act(async () => onResult({ kind: 'selected', secretRef }));
         await settle();
-        await waitFor(() => expect(screen.findByTestId('start-review-start')?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync('start-review-start');
+        const draftKey = composer().launcherDraftKey;
+        if (!draftKey) throw new Error('Expected a retained Review draft');
+        await waitFor(() => expect(getSessionDraftDocumentField(getSessionDraftSnapshot(
+            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toMatchObject({ actionInput: { reviewers: [
+                { kind: 'engine', engineId: 'claude', secretReferenceOverlay },
+            ] } }));
+        await screen.unmount();
+        await mount(props);
+        await screen.pressByTestIdAsync('review-start-advanced:header');
+        await waitFor(() => expect(screen.getTextContent()).toContain('Personal secret'));
+        await send();
         await settle();
         expect(emittedStarts).toEqual([]);
         expect(screen.getTextContent()).toContain(t('sessionDrafts.executionRunStart.secretReferenceOverlayUpdateRequired'));
     });
     it('guides an unconfirmed comparison Start to Runs and Session resume without resending', async () => {
         const onStarted = vi.fn();
-        const onClose = vi.fn();
         startRelayFailure = { error: 'RPC target disconnected after request submission', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN };
-        screen = await renderScreen(<StartReviewDialog sessionId="session_1" serverId={serverId} cwd="/repo"
-            comparison={{ kind: 'workingTree' }} comparisonId="captured-1" scopeLabel="Pending changes"
-            defaultWalkthrough={false} onClose={onClose} onStarted={onStarted} />);
+        await mount({ intent: 'review', onRunStarted: onStarted, comparisonReview: { cwd: '/repo',
+            comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
+        await reviewers(['claude']);
         await settle();
-        await waitFor(() => expect(screen.findByTestId('start-review-start')?.props.disabled,
-            JSON.stringify({ text: screen.getTextContent(), rpc: transport.call.mock.calls.map(([request]) => request.method) })).toBe(false));
-        await act(async () => screen.changeTextByTestId('start-review-instructions', 'Keep this review request'));
-        await screen.pressByTestIdAsync('start-review-start');
+        await send('Keep this review request');
         await waitFor(() => expect(screen.getTextContent()).toContain('sessionDrafts.executionRunStart.submittedUnknown'));
         expect(screen.getTextContent()).not.toContain(startRelayFailure.error);
         expect(emittedStarts).toHaveLength(1);
         expect(outbound).toEqual([]);
         expect(onStarted).not.toHaveBeenCalled();
-        expect(onClose).not.toHaveBeenCalled();
-        expect(screen.findByTestId('start-review-instructions')?.props.value).toBe('Keep this review request');
+        expect(input().props.value).toBe('Keep this review request');
         await settle();
         expect(emittedStarts).toHaveLength(1);
     });
-    it('translates a structured-output model refusal through the actual comparison Start', async () => {
+    it.each([
+        { detached: false, findingsOnly: false },
+        { detached: true, findingsOnly: false },
+        { detached: false, findingsOnly: true },
+    ])('translates a structured-output model refusal through the actual comparison Start ($detached, $findingsOnly)', async ({ detached, findingsOnly }) => {
         const onStarted = vi.fn();
-        const onClose = vi.fn();
         const code = 'model_structured_output_unsupported';
         startResults.push({ ok: false, error: code, errorCode: code,
             details: withExecutionRunStartFailureDetails({ modelId: 'default', structuredOutput: 'unknown' }, 'noRunCreated') });
-        screen = await renderScreen(<StartReviewDialog sessionId="session_1" serverId={serverId} cwd="/repo"
-            comparison={{ kind: 'workingTree' }} comparisonId="captured-1" scopeLabel="Pending changes"
-            defaultWalkthrough={false} onClose={onClose} onStarted={onStarted} />);
+        await mount({ intent: 'review', onRunStarted: onStarted,
+            ...(detached ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}),
+            comparisonReview: { cwd: '/repo',
+            comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: findingsOnly } });
+        await reviewers(['claude']);
+        if (findingsOnly) {
+            const walkthrough = await renderChipContent('execution-run-start-walkthrough');
+            await walkthrough.pressByTestIdAsync('start-review-walkthrough');
+        }
         await settle();
-        await waitFor(() => expect(screen.findByTestId('start-review-start')?.props.disabled).toBe(false));
-        await act(async () => screen.changeTextByTestId('start-review-instructions', 'Keep this review request'));
-        await screen.pressByTestIdAsync('start-review-start');
+        await send('Keep this review request');
         await waitFor(() => expect(screen.getTextContent()).toContain(t('walkthrough.generationFailure.modelUnavailable')));
         expect(screen.getTextContent()).not.toContain(code);
         expect(emittedStarts).toHaveLength(1);
         expect(outbound).toEqual([]);
         expect(onStarted).not.toHaveBeenCalled();
-        expect(onClose).not.toHaveBeenCalled();
-        expect(screen.findByTestId('start-review-instructions')?.props.value).toBe('Keep this review request');
+        expect(input().props.value).toBe('Keep this review request');
     });
-    it('resumes the stopped host on its exact Home before the comparison dialog starts a review', async () => {
+    it('resumes the stopped host on its exact Home before the comparison starts a review', async () => {
         getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, active: false,
             metadata: { ...state.sessions.session_1!.metadata!, claudeSessionId: 'native-session-1' } } } }));
-        screen = await renderScreen(<StartReviewDialog sessionId="session_1" serverId={serverId} cwd="/repo"
-            comparison={{ kind: 'workingTree' }} comparisonId="captured-1" scopeLabel="Pending changes"
-            defaultWalkthrough={false} onClose={vi.fn()} onStarted={vi.fn()} />);
+        await mount({ intent: 'review', onRunStarted: vi.fn(), comparisonReview: { cwd: '/repo',
+            comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
+        await reviewers(['claude']);
         await settle();
-        await waitFor(() => expect(screen.findByTestId('start-review-start')?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync('start-review-start');
+        await send();
         await waitFor(() => expect(emittedStarts, JSON.stringify({ text: screen.getTextContent(), rpc: transport.call.mock.calls.map(([request]) => request), http: home.requests.map((request) => request.path) })).toHaveLength(1));
         const resume = transport.call.mock.calls.findIndex(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
         const review = transport.call.mock.calls.findIndex(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
@@ -1593,7 +2871,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(resume).toBeLessThan(review);
         expect(transport.call.mock.calls[resume]?.[0]).toMatchObject({ machineId: 'machine_1', serverId,
             payload: { sessionId: 'session_1', spawnNonce: expect.stringMatching(/^execution-run-host-/) } });
-        expect(emittedStarts[0]).toMatchObject({ intent: 'review', intentInput: { comparisonId: 'captured-1' } });
+        expect(emittedStarts[0]).toMatchObject({ intent: 'review', intentInput: { comparisonId: capturedWorkingComparisonId } });
     });
     it('preflights a selected Saved Secret and creates no Run when the daemon lacks support', async () => {
         protocolSupported = false;
@@ -1623,4 +2901,123 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toEqual([]);
         expect(input().props.value).toBe('Keep this secret-bound draft');
     });
+    it.each([
+        ['signedIn', true, 'ready', true],
+        ['signedOut', false, 'needsSignIn', true],
+        ['probe_failed', 'true', 'unknown', true],
+        ['notInstalled', false, 'notInstalled', false],
+    ] as const)('presents the registered CodeRabbit native probe through the real Review inventory without private identity (%s)', async (_label, authenticated, expectedReadiness, installed) => {
+        const [{ join }, { createTempDir, removeTempDir }, { writeExecutableShim },
+            { createAdmittedPluginRuntimeFixture }, { pluginReloadController },
+            { detectCliSnapshotOnDaemonPath }, { buildCliCapabilityData },
+            { buildReviewEngineInventory }, { resolveCliEngineRegistry },
+            { buildPluginProjectionV2 }, { projectMachineAgentsDetectResponse },
+            { readAgentTargetReadinessV1 }, { parseBackendTargetKeyV2 },
+            { resolveSpawnConnectedServicesDefaultDisposition }] = await Promise.all([
+            import('node:path'),
+            import('../../../../../../cli/src/testkit/fs/tempDir'),
+            import('../../../../../../cli/src/testkit/fs/executableShim'),
+            import('../../../../../../cli/src/plugins/testkit/admittedRuntime'),
+            import('../../../../../../cli/src/plugins/runtime/reload/singleton'),
+            import('../../../../../../cli/src/capabilities/snapshots/cliSnapshot'),
+            import('../../../../../../cli/src/capabilities/probes/cliBase'),
+            import('../../../../../../cli/src/session/actions/inventory/buildReviewEngineInventoryItems'),
+            import('../../../../../../cli/src/agent/runtime/registry/engineRegistry'),
+            import('../../../../../../cli/src/plugins/projection/registry/projection/v2'),
+            import('@happier-dev/protocol/capabilities/machineAgentInventory'),
+            import('@happier-dev/protocol/actions/executor/agents/agentBackendReadiness'),
+            import('@happier-dev/protocol/backends/targets/backendTargetRefV2'),
+            import('../../../../../../cli/src/session/services/spawnConnectedServicesDefaults'),
+        ]);
+        const directory = await createTempDir('review-native-probe-picker-');
+        const runtime = await createAdmittedPluginRuntimeFixture({
+            controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.review.coderabbit'] },
+        });
+        try {
+            const authSentinel = 'PRIVATE_NATIVE_AUTH_TOKEN_SENTINEL';
+            const custodianSentinel = 'PRIVATE_CUSTODIAN_IDENTITY_SENTINEL';
+            const payload = { type: 'status', phase: 'auth', authenticated,
+                user: { email: `${custodianSentinel}@example.invalid` }, organization: custodianSentinel,
+                access_token: authSentinel };
+            const script = join(directory, 'native-probe.cjs');
+            // This executable is the vendor process boundary. The registered
+            // CodeRabbit contribution, detector and projections all remain real.
+            await writeFile(script, `if (process.argv.slice(2).join(' ') === 'auth status --agent') process.stdout.write(${JSON.stringify(JSON.stringify(payload))}); else process.stdout.write('1.0.0');`);
+            if (installed) await writeExecutableShim({ dir: directory, fileName: process.platform === 'win32' ? 'coderabbit.cmd' : 'coderabbit',
+                contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+                    : `#!/bin/sh\nexec '${process.execPath.replace(/'/g, `'\\''`)}' '${script.replace(/'/g, `'\\''`)}' "$@"\n`,
+            });
+            const agent = [...runtime.registry.contributes.agentDefinitionsById.values()]
+                .find(candidate => candidate.identity?.localId === 'coderabbit');
+            if (!agent?.identity) throw new Error('The admitted CodeRabbit Agent must exist');
+            const snapshot = await detectCliSnapshotOnDaemonPath({ requestedCliNames: [agent.id], includeLoginStatus: true,
+                includeVersion: false, requestedTools: [], bypassCache: true }, undefined,
+            { ...process.env, PATH: directory, HOME: directory, USERPROFILE: directory,
+                HAPPIER_HOME_DIR: runtime.happyHomeDir, CODERABBIT_API_KEY: '' }, directory);
+            expect(snapshot.clis[agent.id]).toMatchObject({ installed });
+            if (installed) expect(snapshot.clis[agent.id]).toMatchObject({
+                authStatus: { state: authenticated === true ? 'logged_in' : authenticated === false ? 'logged_out' : 'unknown',
+                    ...(authenticated === 'true' ? { reason: 'probe_failed' } : {}) } });
+            const nativeResult = { ok: true, checkedAt: Date.now(), data: buildCliCapabilityData({
+                request: { id: `cli.${agent.id}`, params: { includeLoginStatus: true } }, entry: snapshot.clis[agent.id],
+            }) };
+            const machineInventory = projectMachineAgentsDetectResponse({ agents: [{ agentId: agent.id, title: 'CodeRabbit' }],
+                response: { protocolVersion: 1, results: { [`cli.${agent.id}`]: nativeResult } } });
+            expect(JSON.stringify(machineInventory)).not.toContain(authSentinel);
+            expect(JSON.stringify(machineInventory)).not.toContain(custodianSentinel);
+            const inventory = await buildReviewEngineInventory({ includeDisabled: true, engineIds: [agent.id],
+                registrySnapshot: runtime.registry.contributes,
+                profileCatalog: await (await resolveCliEngineRegistry({ runtimeRegistry: runtime.registry })).resolveExecutionRunProfileCatalog(),
+                acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } },
+                readReadiness: targets => readAgentTargetReadinessV1({ machinesAgentsList: async () => machineInventory,
+                    agentsConnectedDefaultRoutesRead: async ({ agentIds }) => Object.fromEntries(agentIds.map(agentId => [agentId,
+                        resolveSpawnConnectedServicesDefaultDisposition({ agentId, accountSettings: settingsDefaults,
+                            purposeCatalog: { status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } } },
+                        }).kind])) },
+                'machine_1', targets.map(parseBackendTargetKeyV2), {}),
+            });
+            expect(inventory.items).toHaveLength(1);
+            expect(inventory.items[0]).toMatchObject({ engineId: agent.id, enabled: installed, available: installed, readiness: expectedReadiness,
+                ...(!installed ? { unavailableCode: 'notInstalled' } : {}) });
+            reviewInventoryBoundary = async request => Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId, execution: { ok: true, result: inventory },
+            }));
+            const projection = buildPluginProjectionV2({ registry: runtime.registry.contributes, generation: runtime.registry.generation });
+            const originalTransport = transport.call.getMockImplementation()!;
+            transport.call.mockImplementation(async request => {
+                if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                    return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection });
+                }
+                const response = await originalTransport(request);
+                if (request.method !== RPC_METHODS.CAPABILITIES_DETECT) return response;
+                return { ...record(response), results: { ...record(record(response).results), [`cli.${agent.id}`]: nativeResult } };
+            });
+            backends[agent.id] = { available: true, intents: ['review'] };
+            await mount({ intent: 'review' });
+            await showAgentChoices();
+            await waitFor(() => expect(agentRows().find(row => row.testID === `contextual-start-agent:${agent.id}`)).toBeDefined());
+            await waitFor(() => expect(agentRows().find(candidate => candidate.testID === `contextual-start-agent:${agent.id}`)?.disabled,
+                screen.getTextContent()).not.toBe(true));
+            const row = agentRows().find(candidate => candidate.testID === `contextual-start-agent:${agent.id}`)!;
+            expect(row.disabled).not.toBe(true);
+            const beforeSelection = selectedAgentIds();
+            if (!installed) expect(row.subtitle).toContain(t('machineAgents.notOnThisMachineYet'));
+            await screen.pressByTestIdAsync(row.testID!);
+            if (installed) await waitFor(() => expect(screen.getTextContent()).toContain(t('connectedServices.authModal.nativeAuthTitle')));
+            else {
+                await waitFor(() => expect(screen.findByTestId(`engine-setup-pane.${agent.id}`)).not.toBeNull());
+                expect(selectedAgentIds()).toEqual(beforeSelection);
+            }
+            expect(screen.getTextContent()).not.toContain(authSentinel);
+            expect(screen.getTextContent()).not.toContain(custodianSentinel);
+            expect(JSON.stringify(inventory)).not.toContain(authSentinel);
+            expect(JSON.stringify(inventory)).not.toContain(custodianSentinel);
+            expect(emittedStarts).toEqual([]);
+            expect(emittedWorkflowStarts).toEqual([]);
+        } finally {
+            await runtime.dispose();
+            await removeTempDir(directory);
+        }
+    });
+
 });

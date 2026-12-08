@@ -2,21 +2,61 @@ import { describe, expect, it } from 'vitest';
 
 import { createDaemonPluginActionExecutor, createPluginActionExecutor, type PluginActionExecutionRequestOwner } from './createDaemonPluginActionExecutor';
 import { createActionExecutor, type ActionCaller, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
+import { serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 describe('createDaemonPluginActionExecutor', () => {
-  it('retains an opaque committed message reference through canonical CLI Action admission and daemon transport', async () => {
+  it('retains a deliberately complete catalog when merging local and daemon discovery', async () => {
+    const local = createActionExecutor(createUnavailableActionTransportDeps());
+    const base = serializeActionSpec(getActionSpec('action.spec.search'), { includeOutputSchema: false });
+    const remote = Array.from({ length: 201 }, (_, index) => ({
+      ...base, id: `test.complete/actions/choice-${index}`, title: `Choice ${index}`,
+    }));
+    const executor = createDaemonPluginActionExecutor({
+      base: local,
+      executeInCurrentProcess: async (actionId, input, context) => ({ matched: true,
+        result: await local.execute(actionId as Parameters<typeof local.execute>[0], input, context) }),
+      // The daemon IPC boundary supplies its schema-valid external contribution catalog.
+      requestPluginActionExecution: async () => ({ matched: true,
+        result: { ok: true, result: { actionSpecs: remote } } }),
+    });
+    const result = await executor.execute('action.spec.search', { query: 'test.complete', limit: null }, { surface: 'cli' });
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) return;
+    expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(result.result).actionSpecs.map(row => row.id).sort())
+      .toEqual(remote.map(row => row.id).sort());
+  });
+
+  it('refuses a plugin call without a bound local owner instead of reconstructing CLI authority', async () => {
+    let transportRequests = 0;
+    const executor = createDaemonPluginActionExecutor({
+      base: { execute: async () => { throw new Error('Unexpected fallback'); } },
+      requestPluginActionExecution: async () => {
+        transportRequests++;
+        return { matched: true, result: { ok: true, result: 'executed as a CLI caller' } };
+      },
+    });
+    await expect(executor.execute('action.invoke', { action: { pluginId: 'acme.target', localId: 'read' }, input: {} }, {
+      surface: 'plugin', authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: 'acme.caller' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_execution_placement_unavailable' });
+    expect(transportRequests).toBe(0);
+  });
+
+  it('retains the invocation and opaque message identities through CLI Action admission and daemon transport', async () => {
     const messageActionReference = { v: 1 as const, sessionId: 'session', messageId: 'message', observedRevision: 'revision' };
     const action = { pluginId: 'acme.source', localId: 'draft' };
+    const actionRequestId = 'reverse-client-request';
     const transport = createDaemonPluginActionExecutor({
       base: { execute: async () => { throw new Error('Unexpected fallback'); } },
       requestPluginActionExecution: async request => {
         expect(request).toMatchObject({ actionId: 'action.invoke', surface: 'cli', input: { action, input: {}, messageActionReference } });
-        return { matched: true, result: { ok: true, result: 'accepted' } };
+        return { matched: true, result: { ok: true, result: { requestId: request.actionRequestId ?? null } } };
       },
     });
     const executor = createActionExecutor({ invokeContributedAction: transport.invokeContributedAction } as unknown as ActionExecutorDeps);
-    expect(await executor.execute('action.invoke', { action, input: {}, messageActionReference }, { surface: 'cli' }))
-      .toEqual({ ok: true, result: 'accepted' });
+    expect(await executor.execute('action.invoke', { action, input: {}, messageActionReference }, { surface: 'cli', actionRequestId }))
+      .toEqual({ ok: true, result: { requestId: actionRequestId } });
   });
   it('retains the host read-only constraint across the private daemon transport', async () => {
     const transport = createDaemonPluginActionExecutor({

@@ -1,4 +1,6 @@
 import type { AuthCredentialLifecycleResult, HomeCredentialTarget } from '@/auth/context/AuthContext';
+import type { CreatedAccountHome } from '@/auth/flows/enrollCreatedAccountPq';
+import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import { TokenStorage, type AuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
 import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
 import { Modal } from '@/modal';
@@ -6,6 +8,8 @@ import { HappyError } from '@/utils/errors/errors';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 
 import type { EmailPasswordAuthOutcome } from './EmailPasswordAuthPanel';
+
+const EMAIL_PASSWORD_METHOD_ID = 'email_password';
 
 export type EmailPasswordAuthenticationCompletion = 'completed' | 'retired';
 
@@ -82,10 +86,11 @@ export async function completeEmailPasswordAuthentication(params: Readonly<{
      * an account service names that service, so the Home's own reminder is never touched.
      */
     reminderTarget?: RecoveryKeyReminderTarget;
+    pqEnrollmentHome?: CreatedAccountHome;
     signal?: AbortSignal;
     loginWithCredentials: (
         credentials: AuthCredentials,
-        options: Readonly<{ target: HomeCredentialTarget }>,
+        options: Readonly<{ target: HomeCredentialTarget; signInMethodId: string }>,
     ) => Promise<AuthCredentialLifecycleResult>;
     onCompleted: () => void | Promise<void>;
 }>): Promise<EmailPasswordAuthenticationCompletion> {
@@ -94,6 +99,7 @@ export async function completeEmailPasswordAuthentication(params: Readonly<{
     try {
         persistence = await params.loginWithCredentials(params.outcome.credentials, {
             target: params.target,
+            signInMethodId: EMAIL_PASSWORD_METHOD_ID,
         });
     } catch (cause) {
         params.outcome.recoverySecret?.fill(0);
@@ -113,7 +119,7 @@ export async function completeEmailPasswordAuthentication(params: Readonly<{
                         return pending;
                     }
                     if (params.signal?.aborted) return { kind: 'recovery_failed' };
-                    return await params.loginWithCredentials(params.outcome.credentials, { target: params.target });
+                    return await params.loginWithCredentials(params.outcome.credentials, { target: params.target, signInMethodId: EMAIL_PASSWORD_METHOD_ID });
                 },
                 onCompleted: () => { adopted = true; },
             }).catch((cause: unknown) => {
@@ -144,6 +150,9 @@ export async function completeEmailPasswordAuthentication(params: Readonly<{
     }
 
     if (params.outcome.recoverySecret) {
+        if (params.pqEnrollmentHome) {
+            scheduleCreatedAccountPqEnrollment(params.pqEnrollmentHome, params.outcome.credentials.token);
+        }
         // Once native provision returned a recovery key, the Account already
         // exists. A host transition caused by publishing its credentials must
         // not cancel the one canonical disclosure. Only Save/Later completes

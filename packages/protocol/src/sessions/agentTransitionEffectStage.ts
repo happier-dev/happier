@@ -4,6 +4,7 @@ import type {
   SessionAgentTransitionResultV1,
   SessionAgentTransitionSourceStoppedCodeV1,
 } from './agentTransition.js';
+import type { SessionSpawnLaunchErrorV1 } from './creation/sessionSpawnLaunchErrorV1.js';
 
 /* ------------------------------------------------------------------------- *
  * The single construction site for every `session.agentTransition` result arm
@@ -69,7 +70,7 @@ export type SessionAgentTransitionSourceUntouched = Readonly<{
    * The source is provably untouched and still running. Safe actions for the
    * client: Keep editing, or retry after revalidation.
    */
-  rejected: (code: SessionAgentTransitionRejectedCodeV1) => SessionAgentTransitionResultV1;
+  rejected: (code: SessionAgentTransitionRejectedCodeV1, errorDetail?: SessionSpawnLaunchErrorV1) => SessionAgentTransitionResultV1;
   /** Nothing can be established. Claims no depth, so it is always truthful. */
   outcomeUnknown: () => SessionAgentTransitionResultV1;
   /**
@@ -142,17 +143,19 @@ export type SessionAgentTransitionSourceStopped = Readonly<{
  */
 export type SessionAgentTransitionCurrentViewCommitted = Readonly<{
   /**
-   * The exact `localId` received canonical message admission. This does not
+   * Cutover and divider committed; any supplied input received canonical
+   * message admission. Settings-only cutover admits no message. This does not
    * claim provider acceptance.
    */
   accepted: () => SessionAgentTransitionResultV1;
-  committed: (code: SessionAgentTransitionCurrentViewCommittedCodeV1) => SessionAgentTransitionResultV1;
+  committed: (code: SessionAgentTransitionCurrentViewCommittedCodeV1, errorDetail?: SessionSpawnLaunchErrorV1) => SessionAgentTransitionResultV1;
 }>;
 
 function buildCurrentViewCommitted(localId: string): SessionAgentTransitionCurrentViewCommitted {
   return Object.freeze({
     accepted: () => ({ type: 'accepted', localId }),
-    committed: (code) => ({ type: 'partially_applied', localId, applied: 'current_view_committed', code }),
+    committed: (code, errorDetail) => ({ type: 'partially_applied', localId, applied: 'current_view_committed', code,
+      ...(errorDetail ? { errorDetail } : {}) }),
   } satisfies SessionAgentTransitionCurrentViewCommitted);
 }
 
@@ -191,7 +194,7 @@ export function beginSessionAgentTransitionEffects(
 ): SessionAgentTransitionSourceUntouched {
   const { localId } = params;
   return Object.freeze({
-    rejected: (code) => ({ type: 'rejected', code, sourceEffect: 'none' }),
+    rejected: (code, errorDetail) => ({ type: 'rejected', code, sourceEffect: 'none', ...(errorDetail ? { errorDetail } : {}) }),
     outcomeUnknown: () => ({ type: 'outcome_unknown', localId }),
     withInputFence: (reopen) => buildSourceFenced(localId, reopen),
     stopConfirmed: () => buildSourceStopped(localId),

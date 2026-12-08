@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CORPUS_USER_MARKS_COLLECTION } from '../../corpus/collections/definitions.js';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
-import { isPluginError } from '@happier-dev/plugin-sdk';
-import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk';
+import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 
 import type { TriageListLoadMoreV1 } from '../../projection/listWindowStore.js';
 import type { TriageListDisplayRowV1 } from './pinnedRows.js';
 import { useTriageDurableAccount } from '../durable/accountDurableState.js';
+import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import {
   createActionTriageMarksTransport,
   createDirectTriageMarksTransport,
@@ -57,11 +59,17 @@ export type TriageMountedPinsV1 = Readonly<{
   loadMorePins: () => void;
   /** The row whose write has not settled, by list key. */
   busyKey: string | null;
+  /** Narrow per-row busy subscription so pinning 1 row re-renders only that row. */
+  subscribeBusyKey: (listener: () => void) => () => void;
+  getBusyKey: () => string | null;
   /** Why Pin/Unpin is unavailable, in words, or `null` when it works. */
   unavailableReason: string | null;
+  readFailure: PluginError | null;
   /** One restrained confirmation of the last settled write. */
   notice: TriagePinNoticeV1 | null;
   setPinned: (row: TriageListDisplayRowV1) => void;
+  /** Uses the same per-entry writer; returns only the keys whose intent landed. */
+  setSelectedPinned: (rows: readonly TriageListDisplayRowV1[], pinned: boolean) => Promise<readonly string[]>;
   /** Read the pins again at the depth already loaded, after an unreachable Account. */
   retry: () => void;
 }>;
@@ -80,8 +88,8 @@ type TriagePinsDemandV1 = Readonly<{ pages: number; appending: boolean; nonce: n
 const FIRST_PAGE_V1: TriagePinsDemandV1 = Object.freeze({ pages: 1, appending: false, nonce: 0 });
 
 /** Pin names what it pinned; Unpin names only the entry. */
-function intentFor(row: TriageListDisplayRowV1): TriagePinIntentV1 {
-  return row.pinned
+function intentFor(row: TriageListDisplayRowV1, pinned = !row.pinned): TriagePinIntentV1 {
+  return !pinned
     ? { pinned: false, entryRef: row.entryRef }
     : {
         pinned: true,
@@ -111,10 +119,15 @@ function noticeFor(
   };
 }
 
+const BULK_PIN_WRITE_CONCURRENCY = 8;
+const BULK_PIN_BUSY_SENTINEL = '__triage_bulk_pin_busy__';
+
 export function useTriagePinnedEntries(): TriageMountedPinsV1 {
   const hostApi = usePluginHostApi();
+  const { active } = usePluginSurfaceActivity();
+  const dataClient = usePluginUiDataClientOrNull();
   const durable = useTriageDurableAccount();
-  const readiness = usePluginHostReadiness(durable.collections === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
+  const readiness = usePluginHostReadiness(active && durable.collections === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const text = usePluginTranslation();
   // One owner, two transports. Direct Account Collections when this mount can
   // reach the Account — which is what keeps Pin working while no daemon is —
@@ -128,8 +141,22 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
   );
   const [pins, setPins] = useState<readonly TriagePinnedEntryV1[]>([]);
   const [more, setMore] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyKey, setBusyKeyState] = useState<string | null>(null);
+  const busyKeyRef = useRef<string | null>(null);
+  const busyKeyListenersRef = useRef(new Set<() => void>());
+  const setBusyKey = useCallback((next: string | null) => {
+    if (busyKeyRef.current === next) return;
+    busyKeyRef.current = next;
+    setBusyKeyState(next);
+    for (const listener of busyKeyListenersRef.current) listener();
+  }, []);
+  const subscribeBusyKey = useCallback((listener: () => void) => {
+    busyKeyListenersRef.current.add(listener);
+    return () => { busyKeyListenersRef.current.delete(listener); };
+  }, []);
+  const getBusyKey = useCallback(() => busyKeyRef.current, []);
   const [unavailableReason, setUnavailableReason] = useState<string | null>(null);
+  const [readFailure, setReadFailure] = useState<PluginError | null>(null);
   const [notice, setNotice] = useState<TriagePinNoticeV1 | null>(null);
   const [demand, setDemand] = useState<TriagePinsDemandV1>(FIRST_PAGE_V1);
   /** Whether a read is running; the demand says whether it is an append. */
@@ -137,18 +164,25 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
   /** Whether the last append ended without delivering the page it asked for. */
   const [appendFailed, setAppendFailed] = useState(false);
   const generation = useRef(0);
+  const writingRef = useRef(false);
+  const watchDirtyDuringWriteRef = useRef(false);
+  const settledWalkRef = useRef<Readonly<{
+    transport: TriageMarksTransportV1;
+    readinessRevision: number;
+    pages: number;
+    pins: readonly TriagePinnedEntryV1[];
+    nextCursor: string | undefined;
+    seenCursors: ReadonlySet<string>;
+  }> | null>(null);
 
   /**
    * Walk this mount's pages from the newest one, in order.
    *
-   * The cursor exists only inside this walk: it is read from the page that
-   * produced it and handed to the next, and it is gone when the function
-   * returns. Nothing is checkpointed, so a lost mount starts at the newest page.
-   *
-   * A page that fails keeps every page that answered. That is the same rule the
-   * window store's passes follow and for the same reason — an unanswered page
-   * says nothing about the ones that answered — and it is what leaves the pins
-   * already on screen untouched by an append that could not be delivered.
+   * On an explicit `loadMorePins` append (`request.appending === true`) directly
+   * extending the last settled walk on the same transport & readiness revision,
+   * continue from the retained `nextCursor` in O(1) page instead of re-walking
+   * pages `0..P-1`. Every full refresh (initial, watch, retry, post-write) walks
+   * cleanly from page 0.
    */
   const read = useCallback(async (
     signal: AbortSignal,
@@ -160,11 +194,20 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
     /** Reads settle out of order; only the newest one may publish. */
     const superseded = (): boolean => signal.aborted || current !== generation.current;
     setReading(true);
-    const collected: TriagePinnedEntryV1[] = [];
+    const retained = request.appending
+      && settledWalkRef.current !== null
+      && settledWalkRef.current.transport === transport
+      && settledWalkRef.current.readinessRevision === readiness.revision
+      && settledWalkRef.current.nextCursor !== undefined
+      && request.pages === settledWalkRef.current.pages + 1
+      ? settledWalkRef.current
+      : null;
+    const collected: TriagePinnedEntryV1[] = retained ? [...retained.pins] : [];
     /** Every provider position this bounded walk has already been handed. */
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-    for (let page = 0; page < request.pages; page += 1) {
+    const seenCursors = new Set<string>(retained ? retained.seenCursors : undefined);
+    let cursor: string | undefined = retained ? retained.nextCursor : undefined;
+    const startPage = retained ? retained.pages : 0;
+    for (let page = startPage; page < request.pages; page += 1) {
       try {
         const answered = await transport.read(cursor, { signal });
         if (superseded()) return;
@@ -176,16 +219,19 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
           // already held, so settle this append through the ordinary retry
           // state instead of offering an endless Load More that can only replay
           // the same cursor cycle.
+          settledWalkRef.current = null;
           setPins(Object.freeze(collected));
           setMore(true);
           setUnavailableReason(null);
+          setReadFailure(null);
           setAppendFailed(request.appending);
           setReading(false);
           return;
         }
         if (cursor !== undefined) seenCursors.add(cursor);
-      } catch {
+      } catch (error) {
         if (superseded()) return;
+        settledWalkRef.current = null;
         if (page === 0) {
           // Nothing was read at all. The retained pins stay on screen: they are
           // the last thing the Account actually said, and blanking them would
@@ -200,25 +246,67 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
           setMore(true);
           setUnavailableReason(null);
         }
+        const failure = isPluginError(error) ? error : null;
+        setReadFailure(page === 0 ? failure : null);
         setAppendFailed(request.appending);
         setReading(false);
+        for (const diagnostic of failure?.diagnostics ?? [{ code: 'triage_pin_read_failed', severity: 'error' as const }]) {
+          hostApi.diagnostic(diagnostic);
+        }
         return;
       }
       if (cursor === undefined) break;
     }
-    setPins(Object.freeze(collected));
+    const frozenCollected = Object.freeze(collected);
+    settledWalkRef.current = {
+      transport,
+      readinessRevision: readiness.revision,
+      pages: request.pages,
+      pins: frozenCollected,
+      nextCursor: cursor,
+      seenCursors,
+    };
+    setPins(frozenCollected);
     setMore(cursor !== undefined);
     setUnavailableReason(null);
+    setReadFailure(null);
     setAppendFailed(false);
     setReading(false);
-  }, [text, transport, readiness.pending, readiness.ready]);
+  }, [hostApi, text, transport, readiness.pending, readiness.ready, readiness.revision]);
 
+  const readRequestedPins = useEffectEvent(read);
   useEffect(() => {
-    if (readiness.pending || readiness.ready === false) return;
+    if (!active || readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
-    void read(controller.signal, demand);
+    void readRequestedPins(controller.signal, demand);
     return () => { controller.abort(); };
-  }, [demand, read, readiness.pending, readiness.ready, readiness.revision]);
+  }, [active, demand, transport, readiness.pending, readiness.ready, readiness.revision]);
+
+  const reportWatchFailure = useEffectEvent(async (error: unknown) => {
+    setUnavailableReason(text('plugins.triage.surface.pins.unavailable', UNAVAILABLE_REASON));
+    await presentTriageMountedUiActionFailure(hostApi, error, text);
+  });
+  useEffect(() => {
+    if (!active || !dataClient || readiness.pending || readiness.ready === false) return;
+    const controller = new AbortController();
+    void dataClient.watchAccountData({ kind: 'collection', collectionId: CORPUS_USER_MARKS_COLLECTION.id }, () => {
+      if (controller.signal.aborted) return;
+      // Coalesce watch notifications triggered by our own in-flight bulk writes;
+      // `writeRows` performs one authoritative post-write read once all writes settle.
+      if (writingRef.current) {
+        watchDirtyDuringWriteRef.current = true;
+        return;
+      }
+      setDemand(current => ({ ...current, appending: false, nonce: current.nonce + 1 }));
+    }, { signal: controller.signal }).then(watch => {
+      if (controller.signal.aborted) watch.dispose();
+      else controller.signal.addEventListener('abort', () => watch.dispose(), { once: true });
+    }).catch(async (error: unknown) => {
+      if (controller.signal.aborted) return;
+      await reportWatchFailure(error);
+    });
+    return () => controller.abort();
+  }, [active, dataClient, readiness.pending, readiness.ready, readiness.revision]);
 
   const loadMorePins = useCallback((): void => {
     if (reading || readiness.pending || readiness.ready === false) return;
@@ -237,31 +325,70 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
     setDemand((current) => ({ ...current, appending: false, nonce: current.nonce + 1 }));
   }, [reading, readiness.pending, readiness.ready]);
 
-  const setPinned = useCallback((row: TriageListDisplayRowV1): void => {
-    if (busyKey !== null || unavailableReason !== null) return;
+  const writeRows = useCallback(async (rows: readonly TriageListDisplayRowV1[], pinned?: boolean): Promise<readonly string[]> => {
+    if (busyKeyRef.current !== null || unavailableReason !== null || rows.length === 0) return [];
     const controller = new AbortController();
-    setBusyKey(row.key);
     setNotice(null);
-    void (async () => {
-      try {
-        const result = await transport.write(intentFor(row), { signal: controller.signal });
-        if (result === null) return;
-        setNotice(noticeFor(result.status, text));
-        // Re-read at the depth the reader has already loaded, not the newest
-        // page alone: unpinning from a deeper page must not fold the section
-        // back to its first one.
-        await read(controller.signal, { ...demand, appending: false });
-      } catch (error) {
-        if (isPluginError(error) && error.code === 'denied') {
-          setNotice({ tone: 'warning', message: text('happier.plugin-ui.action.error.denied', 'This isn’t allowed here.') });
-          return;
+    const appliedByIndex: Array<string | undefined> = new Array(rows.length);
+    let changed = false;
+    writingRef.current = true;
+    watchDirtyDuringWriteRef.current = false;
+    const isBulk = pinned !== undefined && rows.length > 1;
+    try {
+      if (isBulk) {
+        setBusyKey(BULK_PIN_BUSY_SENTINEL);
+        let nextIndex = 0;
+        const workerCount = Math.min(BULK_PIN_WRITE_CONCURRENCY, rows.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          while (nextIndex < rows.length) {
+            const currentIndex = nextIndex;
+            nextIndex += 1;
+            const row = rows[currentIndex]!;
+            try {
+              const result = await transport.write(intentFor(row, pinned), { signal: controller.signal });
+              if (result === null) continue;
+              changed = true;
+              const notice = noticeFor(result.status, text);
+              if (notice !== null) await hostApi.notify(`${row.title}\n${notice.message}`, { severity: 'warning' });
+              if (result.status !== 'conflict') appliedByIndex[currentIndex] = row.key;
+            } catch (error) {
+              await presentTriageMountedUiActionFailure(hostApi, error, text, row.title);
+            }
+          }
+        }));
+      } else {
+        for (let index = 0; index < rows.length; index += 1) {
+          const row = rows[index]!;
+          setBusyKey(row.key);
+          try {
+            const result = await transport.write(intentFor(row, pinned), { signal: controller.signal });
+            if (result === null) continue;
+            changed = true;
+            const notice = noticeFor(result.status, text);
+            if (pinned === undefined) setNotice(notice);
+            else if (notice !== null) await hostApi.notify(`${row.title}\n${notice.message}`, { severity: 'warning' });
+            if (result.status !== 'conflict') appliedByIndex[index] = row.key;
+          } catch (error) {
+            await presentTriageMountedUiActionFailure(hostApi, error, text, pinned === undefined ? undefined : row.title);
+            if (pinned !== undefined) continue;
+            if (isPluginError(error) && error.code === 'denied') {
+              setNotice({ tone: 'warning', message: text('happier.plugin-ui.action.error.denied', 'This isn’t allowed here.') });
+            } else setUnavailableReason(text('plugins.triage.surface.pin.unavailable', UNAVAILABLE_REASON));
+          }
         }
-        setUnavailableReason(text('plugins.triage.surface.pin.unavailable', UNAVAILABLE_REASON));
-      } finally {
-        setBusyKey(null);
       }
-    })();
-  }, [busyKey, demand, read, text, transport, unavailableReason]);
+      // One read at the reader's existing depth after the selected per-row writes.
+      if (changed || watchDirtyDuringWriteRef.current) {
+        await read(controller.signal, { ...demand, appending: false });
+      }
+      return appliedByIndex.filter((key): key is string => key !== undefined);
+    } finally {
+      writingRef.current = false;
+      watchDirtyDuringWriteRef.current = false;
+      setBusyKey(null);
+    }
+  }, [demand, hostApi, read, setBusyKey, text, transport, unavailableReason]);
+  const setPinned = useCallback((row: TriageListDisplayRowV1): void => { void writeRows([row]); }, [writeRows]);
 
   /**
    * The same override order the window store publishes: a running read outranks
@@ -289,9 +416,13 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
     loadMore,
     loadMorePins,
     busyKey,
+    subscribeBusyKey,
+    getBusyKey,
     unavailableReason: readiness.pending ? null : unavailableReason,
+    readFailure: readiness.pending ? null : readFailure,
     notice,
     setPinned,
+    setSelectedPinned: writeRows,
     retry,
-  }), [busyKey, loadMore, loadMorePins, more, notice, pins, retry, setPinned, unavailableReason, readiness.pending]);
+  }), [busyKey, getBusyKey, loadMore, loadMorePins, more, notice, pins, readFailure, retry, setPinned, subscribeBusyKey, writeRows, unavailableReason, readiness.pending]);
 }

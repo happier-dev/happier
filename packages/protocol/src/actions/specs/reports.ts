@@ -1,0 +1,26 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { ReportsBoardDigestInputV1Schema, ReportsBoardDigestResultV1Schema, REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../../reports/reportDigestActionV1.js';
+import type { PreNormalizedActionSpec } from './definition.js';
+
+export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
+  {
+    id: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+    title: 'Send board digest',
+    description: 'Freeze the current machine-readable declarative Widgets on a Board, render one report Artifact, and deliver it to the selected notification channels.',
+    sideEffectClass: 'write',
+    safety: 'safe',
+    requiredAuthority: 'account_automation',
+    executionPlacement: 'machine',
+    approval: { result: 'required' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    inputHints: { title: 'Send board digest', fields: [
+      { path: 'boardId', title: 'Board id', widget: 'text', required: true },
+      { path: 'channels', title: 'Send to', unsetLabel: 'Your delivery default', widget: 'multiselect', optionsSourceId: 'notifications.channels.available' },
+      { path: 'discloseSnapshotToHomeForRender', title: 'Allow one-time Home rendering', widget: 'boolean',
+        description: 'Home sees the frozen report snapshot plaintext in transit for this one render. It is not stored, and the persisted report Artifact stays encrypted.' },
+    ] },
+    inputSchema: ReportsBoardDigestInputV1Schema,
+    outputSchema: ReportsBoardDigestResultV1Schema,
+  } satisfies PreNormalizedActionSpec,
+] as const));

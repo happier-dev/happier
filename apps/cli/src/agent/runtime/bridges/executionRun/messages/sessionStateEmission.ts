@@ -1,3 +1,4 @@
+import type { NotifyExecutionRunPublicStateUpdate } from '../publicState';
 import { randomUUID } from 'node:crypto';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -6,7 +7,7 @@ import type { AgentMessageHandler, SessionId } from '@/agent/core/AgentMessage';
 import type { ExecutionRunParentSessionPermissionRequestEnvelope } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
-import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import { projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import type { ExecutionRunState } from '../executionRunTypes';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -21,6 +22,8 @@ import type { ExecutionRunPermissionCapability } from '../executionRunHostRuntim
 import { createExecutionRunCodedError } from '../errors';
 import { EXECUTION_RUN_TASK_RESULT_MAX_CODE_UNITS } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { createExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
+import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
+import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
 
 /**
  * One writer signature, parameterized over its owner's option/result contract.
@@ -158,7 +161,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   runId: string;
   sidechainId: string;
   ioMode: ExecutionRunState['ioMode'];
-  computeSidechainStreamText: (fullText: string) => string | null;
+  computeSidechainStreamText: (fullText: string, appendedFrom?: number) => string | null;
   sendAcp: ExecutionRunTranscriptPublisher;
   parentProvider: ACPProvider;
   runs: Map<string, ExecutionRunState>;
@@ -166,14 +169,17 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean }>) => Promise<void>;
   getNowMs: () => number;
   getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider | null;
-  onPublicStateUpdated?: (runId: string) => void;
+  onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   onModelOutput?: () => void;
 }>): AgentMessageHandler {
-  const publishTranscriptFact = (provider: ACPProvider, body: ACPMessageData, opts?: { meta?: Record<string, unknown> }): void => {
+  const sideQuestionMeta = projectSideQuestionTranscriptMeta(args.runs.get(args.runId));
+  const publishTranscriptFact = (provider: ACPProvider, body: ACPMessageData, opts?: Parameters<ExecutionRunTranscriptPublisher>[2]): void => {
+    const source = args.ctrl.backend.toolNormalizationSource;
+    const publicationOptions = source ? { ...opts, toolNormalizationSource: source } : opts;
     args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
       args.ctrl,
-      () => args.sendAcp(provider, body, opts),
-      () => args.onPublicStateUpdated?.(args.runId),
+      () => args.sendAcp(provider, body, publicationOptions),
+      () => args.onPublicStateUpdated?.(args.runId, { transcriptSettled: args.ctrl }),
     );
   };
   const forwarder = createAcpAgentMessageForwarder({
@@ -187,7 +193,9 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   let currentMessageId: string | null = null;
   let hasAnonymousDraft = false;
   let completedAssistantPrefix = '';
+  let currentAssistantText = '';
   let completedStreamPrefix = '';
+  let streamedSourceLength: number | undefined;
 
   function createFailClosedPermissionRequestError(
     reason: FailClosedPermissionReason,
@@ -277,7 +285,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     }
   }
 
-  const publishMessage: AgentMessageHandler = (msg) => {
+  const publishMessage = (msg: Parameters<AgentMessageHandler>[0], inputTurn: ExecutionRunBackendController['currentInputTurn']): void => {
     if (msg.type === 'event' && msg.name === 'runtime.descriptor') {
       // The provider-owned descriptor stays opaque to the generic run bridge.
       forwarder.forward(msg);
@@ -346,8 +354,15 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       // Parent-prompt routing needs a stable host identity, not a provider
       // backend mode. `backendId` is already the canonical run-owned target.
       const runtimeKind = readNonEmptyString(run.backendId);
-      const requestStore = args.getPermissionRequestStore?.() ?? null;
+      const requestStore = parentSessionId === null
+        ? args.ctrl.currentInputPermissionRequestStore?.store ?? null
+        : args.getPermissionRequestStore?.() ?? null;
       const mode = resolveExecutionRunPermissionInteractionMode({
+        requestKind: !providerMetadata?.nativeChoices && isAgentStructuredQuestionRequest({
+          toolName,
+          kind: readNonEmptyString(providerMetadata?.kind) ?? undefined,
+          source: readNonEmptyString(providerMetadata?.source),
+        }) ? 'question' : 'permission',
         intent: run.intent,
         runClass: run.runClass,
         ioMode: run.ioMode,
@@ -453,17 +468,21 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       currentMessageId = null;
       hasAnonymousDraft = false;
       completedAssistantPrefix = '';
+      currentAssistantText = '';
       completedStreamPrefix = '';
+      streamedSourceLength = undefined;
     }
     // Some native codecs learn the stable message id only at commit. That
     // commit replaces the current anonymous draft; it does not start a row.
     const startsMessage = Boolean(msg.messageId && msg.messageId !== currentMessageId && !hasAnonymousDraft)
       || (!msg.messageId && typeof msg.fullText !== 'string' && currentMessageId !== null);
-    const prefix = startsMessage ? args.ctrl.buffer : completedAssistantPrefix;
+    const prefix = startsMessage ? completedAssistantPrefix + currentAssistantText : completedAssistantPrefix;
     const nextFullText = typeof msg.fullText === 'string'
-      ? (msg.messageId ? prefix + msg.fullText : msg.fullText)
-      : args.ctrl.buffer + (msg.textDelta ?? '');
-    if (exceedsExecutionResultOutputLimit(nextFullText)) {
+      ? msg.fullText
+      : (startsMessage ? '' : currentAssistantText) + (msg.textDelta ?? '');
+    const transcriptText = typeof msg.fullText === 'string' && !msg.messageId
+      ? nextFullText : prefix + nextFullText;
+    if (exceedsExecutionResultOutputLimit(transcriptText)) {
       terminalizeExecutionResultOutputLimit();
       return;
     }
@@ -484,7 +503,11 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       currentMessageId = null;
       hasAnonymousDraft = true;
     }
-    args.ctrl.buffer = nextFullText;
+    currentAssistantText = nextFullText;
+    // Plain-text results retain all artifacts. A structured contract applies
+    // only to the final assistant message, while the transcript keeps both.
+    const contract = args.ctrl.turnResultContract;
+    args.ctrl.buffer = contract && contract.kind !== 'text' ? nextFullText : transcriptText;
 
     // Streaming: emit best-effort sidechain transcript updates.
     const streamWriter = args.ctrl.streamWriter;
@@ -494,15 +517,26 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
         args.ctrl.sidechainStreamKey = streamKey;
         args.ctrl.sidechainStreamBuffer = '';
         completedStreamPrefix = '';
+        streamedSourceLength = undefined;
       }
 
-      const nextStreamText = args.computeSidechainStreamText(args.ctrl.buffer);
-      if (typeof nextStreamText === 'string') {
+      const nextStreamText = args.computeSidechainStreamText(transcriptText,
+        typeof msg.fullText === 'string' ? undefined : streamedSourceLength);
+      streamedSourceLength = transcriptText.length;
+      if (typeof nextStreamText === 'string' && nextStreamText !== args.ctrl.sidechainStreamBuffer) {
         const prevStreamText = args.ctrl.sidechainStreamBuffer;
 
         if (nextStreamText.startsWith(prevStreamText)) {
           const delta = nextStreamText.slice(prevStreamText.length);
-          if (delta.length > 0) streamWriter.appendAssistantDelta(delta, { sidechainId: args.sidechainId });
+          if (delta.length > 0) {
+            streamWriter.appendAssistantDelta(delta, { sidechainId: args.sidechainId,
+              ...(sideQuestionMeta || inputTurn ? { meta: {
+                ...sideQuestionMeta,
+                ...(inputTurn ? { runtimeTurnId: inputTurn.turnId,
+                  happierExecutionRunInputTurnV1: projectExecutionRunInputTurn(inputTurn) } : {}),
+              } } : {}),
+            });
+          }
         } else {
           streamWriter.overrideAssistantText(nextStreamText.slice(completedStreamPrefix.length), { sidechainId: args.sidechainId });
         }
@@ -514,15 +548,16 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   };
   return (message) => {
     if (args.ctrl.delegatedTurn) return;
+    const inputTurn = args.ctrl.currentInputTurn;
     const acceptance = args.ctrl.pendingInputAcceptance;
     if (!acceptance) {
-      publishMessage(message);
+      publishMessage(message, inputTurn);
       return;
     }
     args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
       args.ctrl,
       async () => {
-        if (await acceptance === 'accepted') publishMessage(message);
+        if (await acceptance === 'accepted') publishMessage(message, inputTurn);
       },
       () => args.onPublicStateUpdated?.(args.runId),
     );

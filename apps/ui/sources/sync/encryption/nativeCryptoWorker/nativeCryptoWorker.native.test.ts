@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import xWingVectors from '../../../../../../packages/protocol/src/crypto/fixtures/xWingDraft11Vectors.json';
 
 import {
     NATIVE_CRYPTO_WORKER_OPERATION,
@@ -65,34 +66,59 @@ describe('createNativeCryptoWorker native', () => {
             nativeVersion: 1,
             warmupMs: expect.any(Number),
             supportedOperations: [
-                NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1,
                 NATIVE_CRYPTO_WORKER_OPERATION.decryptSecretboxJson,
             ],
         });
     });
 
     it('routes data-key envelope batches to the native module', async () => {
-        const decryptDataKeyEnvelopeV1Batch = vi.fn(async () => ['opened-key', null]);
+        const decryptDataKeyEnvelopeV1SharedMaterialBatch = vi.fn(async () => ['opened-key', null]);
         nativeModuleMock.requireNativeModule.mockReturnValueOnce({
-            getCapabilities: async () => ({ moduleVersion: 1, supportedOperations: ['decryptDataKeyEnvelopeV1'], platform: 'android' }),
+            getCapabilities: async () => ({ moduleVersion: 2, supportedOperations: ['decryptDataKeyEnvelopeV1'], platform: 'android' }),
             echoBatchForDiagnostics: async (values: readonly string[]) => values,
-            decryptDataKeyEnvelopeV1Batch,
+            decryptDataKeyEnvelopeV1SharedMaterialBatch,
         });
         const { createNativeCryptoWorker } = await import('./nativeCryptoWorker.native');
 
         const request = {
             scope: { accountId: 'account', serverId: 'server', generation: 1 },
             items: [
-                { envelopeBase64: 'envelope-1', recipientSecretKeyOrSeedBase64: 'secret-1' },
-                { envelopeBase64: 'envelope-2', recipientSecretKeyOrSeedBase64: 'secret-2' },
+                { envelopeBase64: 'envelope-1' },
+                { envelopeBase64: 'envelope-2' },
             ],
+            material: { recipientSecretKeyOrSeedBase64: 'legacy', selfWrappingKeyBase64: 'self' },
         };
         await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1(request)).resolves.toEqual({
             status: 'ok',
             source: 'native',
             items: ['opened-key', null],
         });
-        expect(decryptDataKeyEnvelopeV1Batch).toHaveBeenCalledWith(request.items);
+        expect(decryptDataKeyEnvelopeV1SharedMaterialBatch).toHaveBeenCalledWith(['envelope-1', 'envelope-2'], request.material);
+    });
+
+    it('passes only Protocol-admitted OTHER bodies to the native batch', async () => {
+        const { ct, seed } = xWingVectors.kem[0];
+        const { secretbox, dataKey } = xWingVectors.fixedEnvelopes[0];
+        const body = ct + secretbox;
+        const toBase64 = (hex: string) => Buffer.from(hex, 'hex').toString('base64');
+        const opened = toBase64(dataKey);
+        const decryptOtherDataKeyEnvelopeV1Batch = vi.fn(async () => [opened, null, null]);
+        nativeModuleMock.requireNativeModule.mockReturnValueOnce({ decryptOtherDataKeyEnvelopeV1Batch });
+        const { createNativeCryptoWorker } = await import('./nativeCryptoWorker.native');
+        const recipientSeedBase64 = toBase64(seed);
+
+        const result = await createNativeCryptoWorker().decryptDataKeyEnvelopeV1({
+            scope: { accountId: 'account', serverId: 'server', generation: 1 },
+            items: [`02${body}`, `01${body}`, `02${body.slice(2)}`]
+                .map(hex => ({ envelopeBase64: toBase64(hex) })),
+            material: {},
+            other: { recipientSeedBase64, purpose: 'machine' },
+        });
+
+        expect(result).toEqual({ status: 'ok', source: 'native', items: [opened, null, null] });
+        expect(decryptOtherDataKeyEnvelopeV1Batch).toHaveBeenCalledWith(
+            [toBase64(body), '', ''], { otherRecipientSeedBase64: recipientSeedBase64, otherPurpose: 'machine' },
+        );
     });
 
     it('routes secretbox JSON batches to the native module and parses per-item results', async () => {

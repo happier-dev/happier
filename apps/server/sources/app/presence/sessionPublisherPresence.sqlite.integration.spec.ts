@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { loadSessionViewerProjection } from '@/app/session/personal/projection';
+import { setAccountSessionFollow } from '@/app/session/follow/accountFollowService';
+import { parsePersistedPersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { readSessionFollowReceiverAvailabilityChangedV1, readSessionFollowSourceChangedV1, readSessionUsageAccountingChangedV1 } from '@happier-dev/protocol/changes';
 import type { Server, Socket } from "socket.io";
 import {
     UpdateBodySchema,
@@ -11,13 +15,17 @@ import { machineUpdateHandler } from "@/app/api/socket/machineUpdateHandler";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { eventRouter } from "@/app/events/eventRouter";
+import type { ClientConnection } from '@/app/events/eventPayloadTypes';
 import { publishSessionPublisherClose } from "./publishSessionPublisherClose";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import {
     applySessionTurnMutation,
     updateSessionMetadataEnvelopeTuple,
+    updateSessionRuntimeActivityProjection,
 } from "@/app/session/sessionWriteService";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { holdSqliteWriteLock } from "@/testkit/sqliteWriteLock";
@@ -27,7 +35,9 @@ import { resolveCurrentSessionPublisherFromServer } from "@/app/api/socket/exter
 import { blockPendingDelivery, enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery } from "@/app/session/pending/pendingMessageService";
 import { logger } from '@/utils/logging/log';
 import { withWebLatencyTrace } from '@/utils/webLatencyTrace';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { hasExactCurrentPublisherAuthorityInTx } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
+import { preparePresenceTimeouts } from './timeout';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -40,6 +50,7 @@ describe("session publisher presence on SQLite", () => {
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
+            env: { HAPPIER_SQL_TELEMETRY: '1' },
         });
     });
     beforeEach(() => harness.resetEnv());
@@ -70,11 +81,11 @@ describe("session publisher presence on SQLite", () => {
         await db.accessKey.create({
             data: { accountId: owner.id, machineId, sessionId: session.id, data: "encrypted" },
         });
-        await db.sessionShare.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 sessionId: session.id,
-                sharedByUserId: owner.id,
-                sharedWithUserId: participant.id,
+                createdByAccountId: owner.id,
+                accountId: participant.id,
                 accessLevel: "view",
             },
         });
@@ -85,6 +96,94 @@ describe("session publisher presence on SQLite", () => {
         };
     }
 
+    it('expires Session presence at 120 seconds after restart while renewals preserve content clocks', async () => {
+        const seeded = await seed();
+        const base = Date.now();
+        let clock = new Date(base);
+        const presence = createSessionPublisherPresence({ now: () => clock });
+        const socket = {};
+        await presence.registerPublisher({ socket, binding: seeded.binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        const read = () => db.session.findUniqueOrThrow({ where: { id: seeded.binding.sessionId }, select: {
+            active: true, lastActiveAt: true, updatedAt: true, metadataVersion: true,
+            agentStateVersion: true, runtimeActivityRevision: true, seq: true,
+        } });
+        const registered = await read();
+        const reader = createFakeSocket({ data: { clientType: 'user-scoped' } });
+        const connection: ClientConnection = { userId: seeded.binding.accountId, connectionType: 'user-scoped',
+            socket: reader as unknown as Socket };
+        eventRouter.addConnection(connection.userId, connection);
+        const offline = () => reader.emit.mock.calls.filter(([event, value]) => event === 'ephemeral'
+            && value?.type === 'activity' && value.id === seeded.binding.sessionId);
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(base);
+        let deadlines = preparePresenceTimeouts();
+        try {
+            await deadlines.start();
+            await vi.advanceTimersByTimeAsync(60_000);
+            clock = new Date(Date.now());
+            expect(await presence.touchPublisher({ socket, observedAt: clock })).toMatchObject({ status: 'touched' });
+            expect.soft(await read()).toEqual({ ...registered, lastActiveAt: clock });
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect((await read()).active).toBe(true);
+            await deadlines.stop();
+            deadlines = preparePresenceTimeouts();
+            await deadlines.start();
+            await vi.advanceTimersByTimeAsync(59_999);
+            expect((await read()).active).toBe(true);
+            await vi.advanceTimersByTimeAsync(1);
+            await vi.waitFor(async () => expect(await read()).toEqual({ ...registered, active: false, lastActiveAt: clock }));
+            await vi.waitFor(() => expect(offline().map(([, value]) => value)).toEqual([
+                expect.objectContaining({ id: seeded.binding.sessionId, active: false, activeAt: clock.getTime() }),
+            ]));
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(offline()).toHaveLength(1);
+        } finally {
+            eventRouter.removeConnection(connection.userId, connection);
+            await deadlines.stop();
+            vi.useRealTimers();
+        }
+    });
+
+    it("settles an idle publisher's reported wake independently of its activity count", async () => {
+        const seeded = await seed();
+        const presence = createSessionPublisherPresence({ now: () => seeded.fence });
+        const socket = {};
+        const idle = { state: "idle", activeCount: 0 } as const;
+        const publish = (completeSnapshot: unknown) => presence.publishSnapshot({
+            socket, binding: seeded.binding, completeSnapshot,
+        });
+        expect(await publish(idle)).toMatchObject({ status: "applied" });
+        const scheduledWake = { pendingUntil: null };
+        expect(await publish({ ...idle, scheduledWake })).toMatchObject({ status: "applied",
+            projection: { runtimeActivityState: "idle", runtimeActivityActiveCount: 0,
+                runtimeActivityScheduledWake: scheduledWake } });
+        expect(await publish({ ...idle, scheduledWake })).toMatchObject({ status: "unchanged" });
+        const cleared = await publish(idle);
+        expect(cleared).toMatchObject({ status: "applied" });
+        if (cleared.status !== "applied") throw new Error("expected withdrawal to apply");
+        expect(cleared.projection).not.toHaveProperty("runtimeActivityScheduledWake");
+    });
+
+    it("rejects Activity from a replaced publisher without overwriting its successor", async () => {
+        const seeded = await seed();
+        const presence = createSessionPublisherPresence({ now: () => seeded.fence });
+        const registered = await presence.registerPublisher({ socket: {}, binding: seeded.binding,
+            completeActivitySnapshot: { state: "idle", activeCount: 0 } });
+        if (registered.status !== "registered") throw new Error("Expected a registered publisher");
+        const request = { ...seeded.binding, boundCommittedFence: registered.committedFence,
+            state: "active", activeCount: 1 };
+        expect(await updateSessionRuntimeActivityProjection(request)).toMatchObject({ status: "applied",
+            projection: { runtimeActivityState: "active", runtimeActivityActiveCount: 1 } });
+        expect(await presence.registerPublisher({ socket: {}, binding: seeded.binding,
+            completeActivitySnapshot: { state: "active", activeCount: 1 } })).toMatchObject({ status: "registered" });
+        expect(await updateSessionRuntimeActivityProjection({ ...request, state: "idle", activeCount: 0 }))
+            .toMatchObject({ status: "rejected", reason: "superseded" });
+        expect(await db.session.findUniqueOrThrow({ where: { id: seeded.binding.sessionId },
+            select: { runtimeActivityState: true, runtimeActivityActiveCount: true } }))
+            .toEqual({ runtimeActivityState: "active", runtimeActivityActiveCount: 1 });
+    });
+
     it("observes publisher queue admission separately from the active operation for each request", async () => {
         const seeded = await seed();
         const presence = createSessionPublisherPresence({ now: () => seeded.fence });
@@ -93,6 +192,8 @@ describe("session publisher presence on SQLite", () => {
             completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
         if (registered.status !== 'registered') throw new Error('expected registration');
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+        const previousLogLevel = logger.level;
+        logger.level = 'debug';
         const sink = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
         const firstId = '23b2ed82-2ef7-4e4e-af0f-f64d599a08c6';
         const secondId = '33b2ed82-2ef7-4e4e-af0f-f64d599a08c6';
@@ -115,7 +216,7 @@ describe("session publisher presence on SQLite", () => {
                     expect(sink).toHaveBeenCalledWith(expect.objectContaining({ phase, requestId, elapsedMs: expect.any(Number) }), '[web-latency]');
                 }
             }
-        } finally { release(); await Promise.all([first, second]); sink.mockRestore(); vi.unstubAllEnvs(); }
+        } finally { release(); await Promise.all([first, second]); sink.mockRestore(); logger.level = previousLogLevel; vi.unstubAllEnvs(); }
     });
 
     it("does not replace a newer snapshot registration fence with a delayed heartbeat observation", async () => {
@@ -164,7 +265,7 @@ describe("session publisher presence on SQLite", () => {
             await writer.release();
             await read;
         }
-        await db.machine.update({ where: { id: seeded.binding.machineId }, data: { revokedAt: new Date() } });
+        await presence.closePublisher({ socket });
         await expect(presence.readCurrentPublisherPrecondition({ socket })).resolves.toBeNull();
     });
 
@@ -761,10 +862,10 @@ describe("session publisher presence on SQLite", () => {
             socket,
             binding: seeded.binding,
             completeSnapshot: { state: "active", activeCount: 1 },
-        })).resolves.toEqual({ status: "rejected", reason: "unauthorized" });
+        })).resolves.toEqual({ status: "rejected", reason: "superseded" });
         await expect(presence.publishSnapshot({ socket, binding: seeded.binding,
             completeSnapshot: { state: "idle", activeCount: 0 },
-        })).resolves.toEqual({ status: "rejected", reason: "unauthorized" });
+        })).resolves.toEqual({ status: "rejected", reason: "superseded" });
     });
 
     it("projects unknown on an exact current disconnect without clearing reachability or a successor baseline", async () => {
@@ -781,6 +882,12 @@ describe("session publisher presence on SQLite", () => {
 
         const disconnected = await presence.forgetDisconnectedPublisher({ socket: predecessor });
         expect(disconnected.status).toBe("applied");
+        const disconnectChanges = await db.accountChange.findMany({
+            where: { kind: "session", entityId: seeded.binding.sessionId },
+            select: { kind: true, cursor: true, hint: true },
+        });
+        expect(disconnectChanges.map(change => readSessionUsageAccountingChangedV1(change, change.cursor - 1)))
+            .toEqual([false, false]);
         await expect(db.session.findUniqueOrThrow({
             where: { id: seeded.binding.sessionId },
             select: { active: true, lastActiveAt: true, runtimeActivityState: true, runtimeActivityRevision: true },
@@ -808,6 +915,137 @@ describe("session publisher presence on SQLite", () => {
             lastActiveAt: successor.committedFence,
             runtimeActivityState: "idle",
         });
+    });
+
+    it.each([
+        ['stopped', 'cancelled', 'everything', 'after'],
+        ['failed', 'failed', 'everything', 'before'],
+        ['stopped', 'cancelled', 'important', 'after'],
+        ['failed', 'failed', 'important', 'after'],
+    ] as const)("publishes %s (%s) once at %s when the provider exits with a wake %s turn completion", async (outcome, event, preset, ordering) => {
+        vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
+        const { binding } = await seed();
+        const { accountId, sessionId } = binding;
+        const now = Date.now();
+        const presence = createSessionPublisherPresence({ now: () => new Date(now + 10) });
+        const socket = {};
+        const pendingUntil = now + 120_000;
+        expect(await presence.registerPublisher({ socket, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0, scheduledWake: { pendingUntil } },
+        })).toMatchObject({ status: 'registered' });
+        const turn = { v: 1 as const, sessionId, turnId: 'wake-turn' };
+        await db.session.update({ where: { id: sessionId }, data: { seq: 5 } });
+        await db.accountSessionReadState.create({ data: { accountId, sessionId, lastViewedSessionSeq: 1 } });
+        expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
+            mutation: { ...turn, action: 'begin', observedAt: now, mutationId: randomUUID() },
+        })).toMatchObject({ ok: true, didApply: true });
+        await setAccountSessionFollow({ accountId, sessionId, authentication,
+            preferences: { policy: { preset }, ...(preset === 'everything'
+                ? { once: { kind: 'turn_finished', sourceTurnId: turn.turnId } } : {}) },
+        });
+        const readOnce = async () => parsePersistedPersonalFollowOnceV1(
+            (await db.accountSessionFollow.findUniqueOrThrow({ where: { accountId_sessionId: { accountId, sessionId } } })).notifyOnce);
+        const terminalBroadcast = vi.spyOn(eventRouter, 'emitSessionBroadcast');
+        const personalEvent = vi.spyOn(eventRouter, 'emitEphemeral');
+        try {
+            const finish = async () => expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
+                mutation: { ...turn, action: 'complete', observedAt: now + 1, mutationId: randomUUID() },
+            })).toMatchObject({ ok: true, didApply: true });
+            if (ordering === 'after') await finish();
+            if (preset === 'everything') expect(await readOnce()).toMatchObject({ state: 'armed' });
+
+            const idle = { state: 'idle' as const, activeCount: 0 };
+            const snapshot = { ...idle, scheduledWake: { pendingUntil, outcome } };
+            expect(await presence.publishSnapshot({ socket, binding, completeSnapshot: snapshot }))
+                .toMatchObject({ status: 'applied' });
+            if (ordering === 'before') {
+                expect(await readOnce()).toMatchObject({ state: 'armed' });
+                await finish();
+            }
+            if (preset === 'everything') {
+                expect(await readOnce()).toMatchObject({ state: 'fulfilled', occurrence: { event, turnId: turn.turnId, wakeExit: true } });
+            }
+            const viewer = await loadSessionViewerProjection({ sessionId, accountId, authentication });
+            expect(viewer?.attention.reasons).toContain('failed');
+            await expect(presence.publishSnapshot({ socket, binding, completeSnapshot: snapshot }))
+                .resolves.toMatchObject({ status: 'unchanged' });
+            await expect(presence.publishSnapshot({ socket, binding, completeSnapshot: idle }))
+                .resolves.toMatchObject({ status: 'unchanged', projection: { runtimeActivityScheduledWake: snapshot.scheduledWake } });
+            await expect(presence.closePublisher({ socket })).resolves.toMatchObject({ status: 'closed' });
+            expect(personalEvent.mock.calls.filter(([publication]) => publication.userId === accountId
+                && publication.payload.type === 'session-personal-event' && publication.payload.sessionId === sessionId
+                && publication.payload.event === event)).toHaveLength(1);
+            const finished = () => terminalBroadcast.mock.calls.filter(([publication]) =>
+                publication.sessionId === sessionId && publication.payload.body.t === 'session-finished');
+            expect(finished()).toHaveLength(0);
+
+            const successor = {};
+            expect(await presence.registerPublisher({ socket: successor, binding, completeActivitySnapshot: idle }))
+                .toMatchObject({ status: 'registered' });
+            const nextTurn = { ...turn, turnId: 'next-turn' };
+            expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
+                mutation: { ...nextTurn, action: 'begin', observedAt: now + 2, mutationId: randomUUID() },
+            })).toMatchObject({ ok: true, didApply: true });
+            expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
+                mutation: { ...nextTurn, action: 'complete', observedAt: now + 3, mutationId: randomUUID() },
+            })).toMatchObject({ ok: true, didApply: true });
+            expect(finished()).toHaveLength(1);
+            expect(finished()[0]?.[0].payload.body).toMatchObject({ turnId: nextTurn.turnId });
+        } finally {
+            personalEvent.mockRestore();
+            terminalBroadcast.mockRestore();
+        }
+    });
+
+    it.each(['pending', 'elapsed', 'presence-expired'] as const)("publishes Stopped once on explicit publisher exit with an unconsumed %s wake", async (wake) => {
+        vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
+        const { binding } = await seed();
+        const { accountId, sessionId } = binding;
+        const now = Date.now();
+        let clock = new Date(now);
+        const presence = createSessionPublisherPresence({ now: () => clock });
+        const socket = {};
+        const pendingUntil = now + 120_000;
+        expect(await presence.registerPublisher({ socket, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0, scheduledWake: { pendingUntil } },
+        })).toMatchObject({ status: 'registered' });
+        const turn = { v: 1 as const, sessionId, turnId: 'wake-turn' };
+        expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
+            mutation: { ...turn, action: 'begin', observedAt: now, mutationId: randomUUID() },
+        })).toMatchObject({ ok: true, didApply: true });
+        await setAccountSessionFollow({ accountId, sessionId, authentication,
+            preferences: { policy: { preset: 'everything' }, once: { kind: 'turn_finished', sourceTurnId: turn.turnId } },
+        });
+        const readOnce = async () => parsePersistedPersonalFollowOnceV1(
+            (await db.accountSessionFollow.findUniqueOrThrow({ where: { accountId_sessionId: { accountId, sessionId } } })).notifyOnce);
+        const terminalBroadcast = vi.spyOn(eventRouter, 'emitSessionBroadcast');
+        const personalEvent = vi.spyOn(eventRouter, 'emitEphemeral');
+        try {
+            expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
+                mutation: { ...turn, action: 'complete', observedAt: now + 1, mutationId: randomUUID() },
+            })).toMatchObject({ ok: true, didApply: true });
+            expect(await readOnce()).toMatchObject({ state: 'armed' });
+            if (wake === 'elapsed') clock = new Date(pendingUntil + 1);
+            if (wake === 'presence-expired') {
+                const { lastActiveAt: observedFence } = await db.session.findUniqueOrThrow({
+                    where: { id: sessionId }, select: { lastActiveAt: true },
+                });
+                expect(await expireSessionPublisherCandidates({ candidates: [{ sessionId, observedFence }] }))
+                    .toMatchObject([{ status: 'expired' }]);
+                expect(await readOnce()).toMatchObject({ state: 'armed' });
+            }
+            await expect(presence.closePublisher({ socket })).resolves.toMatchObject({ status: 'closed' });
+            expect(await readOnce()).toMatchObject({ state: 'fulfilled', occurrence: { event: 'cancelled', turnId: turn.turnId } });
+            await expect(presence.closePublisher({ socket })).resolves.toMatchObject({ status: 'closed_replay' });
+            expect(personalEvent.mock.calls.filter(([publication]) => publication.userId === accountId
+                && publication.payload.type === 'session-personal-event' && publication.payload.sessionId === sessionId
+                && publication.payload.event === 'cancelled')).toHaveLength(1);
+            expect(terminalBroadcast.mock.calls.filter(([publication]) =>
+                publication.sessionId === sessionId && publication.payload.body.t === 'session-finished')).toHaveLength(0);
+        } finally {
+            personalEvent.mockRestore();
+            terminalBroadcast.mockRestore();
+        }
     });
 
     it("does not report badge attention changes for reachability-only register and close transactions", async () => {
@@ -861,6 +1099,38 @@ describe("session publisher presence on SQLite", () => {
         });
     });
 
+    it("batches timeout eligibility, liveness writes and audiences while retaining per-Session publications", async () => {
+        const measure = async (count: number) => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const observedFence = new Date('2026-07-15T10:00:00.000Z');
+            const updatedAt = new Date('2026-07-14T10:00:00.000Z');
+            const sessions = await db.session.createManyAndReturn({ data: Array.from({ length: count }, () => ({
+                accountId: owner.id, tag: randomUUID(), active: true, lastActiveAt: observedFence, updatedAt,
+                encryptionMode: 'plain', metadata: '{}',
+            })), select: { id: true } });
+            const candidates = sessions.map(session => ({ sessionId: session.id, observedFence }));
+            const staleCandidate = { sessionId: sessions[0].id, observedFence: new Date(0) };
+            const { result, summary } = await captureSqlTelemetry(() =>
+                expireSessionPublisherCandidates({ candidates: [staleCandidate, ...candidates, candidates[0]] }));
+            expect(result).toEqual([
+                { status: 'stale', sessionId: sessions[0].id },
+                ...sessions.map(session => expect.objectContaining({ status: 'expired', sessionId: session.id,
+                    recipientCursors: [{ accountId: owner.id, cursor: expect.any(Number) }] })),
+                { status: 'stale', sessionId: sessions[0].id },
+            ]);
+            expect(await db.session.count({ where: { accountId: owner.id, active: false, updatedAt, lastActiveAt: observedFence } })).toBe(count);
+            return summary!;
+        };
+        const single = await measure(1);
+        const batch = await measure(10);
+        console.info('publisher expiry SQL', [single, batch]);
+        expect(single.sqlCount).toBeGreaterThan(0);
+        // The real projection publisher still emits each Session's change in
+        // order. Candidate reads, writes and audience reads add no per-row SQL.
+        expect(batch.ormCount - single.ormCount).toBeLessThanOrEqual(5 * (10 - 1));
+        expect(batch.sqlCount).toBeLessThanOrEqual(60);
+    });
+
     it("expires an exact fence with full cursors and no badge change while leaving Activity byte-identical", async () => {
         const seeded = await seed();
         await db.session.update({
@@ -910,6 +1180,84 @@ describe("session publisher presence on SQLite", () => {
         await expect(expireSessionPublisherCandidates({
             candidates: [{ sessionId: seeded.binding.sessionId, observedFence: registered.committedFence }],
         })).resolves.toEqual([{ status: "stale", sessionId: seeded.binding.sessionId }]);
+    });
+
+    it("persists heartbeat liveness without durable publication and publishes availability recovery", async () => {
+        const seeded = await seed();
+        let clock = seeded.fence;
+        const presence = createSessionPublisherPresence({ now: () => clock });
+        const socket = {};
+        const registered = await presence.registerPublisher({ socket, binding: seeded.binding,
+            completeActivitySnapshot: { state: "active", activeCount: 1 } });
+        if (registered.status !== "registered") throw new Error("expected registration");
+        const readAccounts = () => db.account.findMany({ where: { id: { in: seeded.participantIds } },
+            orderBy: { id: "asc" }, select: { id: true, seq: true } });
+        const readChanges = () => db.accountChange.findMany({
+            where: { kind: "session", entityId: seeded.binding.sessionId },
+            orderBy: { accountId: "asc" }, select: { accountId: true, cursor: true, kind: true, hint: true } });
+        const accountsBefore = await readAccounts();
+        const expectAccountingUnchanged = async () => {
+            expect((await readChanges()).map((change, index) =>
+                readSessionUsageAccountingChangedV1(change, accountsBefore[index]!.seq - 1)))
+                .toEqual([false, false]);
+        };
+        await expectAccountingUnchanged();
+        expect((await readChanges()).map((change, index) =>
+            readSessionFollowReceiverAvailabilityChangedV1(change, accountsBefore[index]!.seq - 1))).toEqual([true, true]);
+        const changesBefore = await readChanges();
+        let fence = registered.committedFence;
+        const touches: Extract<Awaited<ReturnType<typeof presence.touchPublisher>>, { status: "touched" }>[] = [];
+        // An active publisher's heartbeat extends only its liveness fence: no
+        // audience, Account cursor, AccountChange row or catch-up read follows.
+        for (let heartbeat = 0; heartbeat < 5; heartbeat += 1) {
+            clock = new Date(fence.getTime() + 60_000);
+            const touched = await presence.touchPublisher({ socket });
+            if (touched.status !== "touched") throw new Error("expected heartbeat touch");
+            touches.push(touched);
+            expect(touched.committedFence.getTime()).toBeGreaterThan(fence.getTime());
+            fence = touched.committedFence;
+        }
+        expect(await readAccounts()).toEqual(accountsBefore);
+        expect(touches.map(touched => touched.recipientCursors.length)).toEqual([0, 0, 0, 0, 0]);
+        expect(await readChanges()).toEqual(changesBefore);
+        await expect(db.session.findUniqueOrThrow({ where: { id: seeded.binding.sessionId }, select: {
+            active: true, lastActiveAt: true, publisherGeneration: true, publisherGenerationLastActiveAt: true,
+        } })).resolves.toEqual({ active: true, lastActiveAt: fence,
+            publisherGeneration: registered.publisherGeneration, publisherGenerationLastActiveAt: fence });
+        const [expired] = await expireSessionPublisherCandidates({
+            candidates: [{ sessionId: seeded.binding.sessionId, observedFence: fence }],
+        });
+        expect(expired?.status).toBe("expired");
+        const accountsExpired = await readAccounts();
+        await expectAccountingUnchanged();
+        expect((await readChanges()).map((change, index) =>
+            readSessionFollowReceiverAvailabilityChangedV1(change, accountsExpired[index]!.seq - 1))).toEqual([true, true]);
+        clock = new Date(fence.getTime() + 60_000);
+        const recovered = await presence.touchPublisher({ socket });
+        if (recovered.status !== "touched") throw new Error("expected recovery");
+        // Inactive → active is a transition: it keeps its durable publication.
+        expect(recovered.recipientCursors.map(({ accountId }) => accountId).sort()).toEqual(seeded.participantIds);
+        expect(await readAccounts()).toEqual(accountsExpired.map(account => ({ ...account, seq: account.seq + 1 })));
+        const recoveryChanges = await readChanges();
+        await expectAccountingUnchanged();
+        expect(recoveryChanges.map(({ accountId, cursor }) => ({ accountId, cursor }))).toEqual(recovered.recipientCursors);
+        expect(recoveryChanges.map((change, index) =>
+            readSessionFollowSourceChangedV1(change, accountsExpired[index]!.seq))).toEqual([true, true]);
+        expect(recoveryChanges.map((change, index) =>
+            readSessionFollowReceiverAvailabilityChangedV1(change, accountsExpired[index]!.seq))).toEqual([true, true]);
+        const recoveredAccounts = await readAccounts();
+        clock = new Date(recovered.committedFence.getTime() + 60_000);
+        const touchedAfterRecovery = await presence.touchPublisher({ socket });
+        if (touchedAfterRecovery.status !== "touched") throw new Error("expected heartbeat after recovery");
+        expect(touchedAfterRecovery.recipientCursors).toHaveLength(0);
+        expect(await readAccounts()).toEqual(recoveredAccounts);
+        expect(await readChanges()).toEqual(recoveryChanges);
+        const accountsBeforeClose = await readAccounts();
+        const closed = await presence.closePublisher({ socket });
+        expect(closed.status).toBe("closed");
+        await expectAccountingUnchanged();
+        expect((await readChanges()).map((change, index) =>
+            readSessionFollowReceiverAvailabilityChangedV1(change, accountsBeforeClose[index]!.seq))).toEqual([true, true]);
     });
 
     it("recovers the same still-open publisher after timeout without changing Activity or reviving a replaced socket", async () => {
@@ -1077,6 +1425,77 @@ describe("session publisher presence on SQLite", () => {
             lastActiveAt: registered.committedFence,
             runtimeActivityState: "unknown",
             runtimeActivityActiveCount: 0,
+        });
+    });
+
+    it.each(["explicit Stop", "publisher close"] as const)("settles %s across archive", async (kind) => {
+        const seeded = await seed();
+        const archivedAt = new Date(seeded.fence.getTime() + 20);
+        const socket = {};
+        const presence = createSessionPublisherPresence({ now: () => new Date(seeded.fence.getTime() + 10) });
+        const registered = await presence.registerPublisher({
+            socket,
+            binding: seeded.binding,
+            completeActivitySnapshot: { state: "active", activeCount: 1 },
+        });
+        expect(registered.status).toBe("registered");
+
+        const { session: archived } = await inTx(tx => transitionSessionArchiveStateInTx({
+            tx, sessionId: seeded.binding.sessionId, wasArchived: false, archivedAt,
+        }));
+        expect(archived).toMatchObject({ active: true, archivedAt });
+
+        if (kind === "explicit Stop") {
+            const captured = await presence.captureExplicitMachineStop({ binding: seeded.binding });
+            expect.soft(captured.status).toBe("captured");
+            if (captured.status === "captured") {
+                await expect.soft(presence.finalizeExplicitMachineStop({ target: captured.target }))
+                    .resolves.toMatchObject({ status: "closed" });
+            }
+        } else {
+            await expect.soft(presence.closePublisher({ socket })).resolves.toMatchObject({ status: "closed" });
+        }
+
+        await expect.soft(db.session.findUniqueOrThrow({
+            where: { id: seeded.binding.sessionId }, select: { active: true, archivedAt: true },
+        })).resolves.toEqual({ active: false, archivedAt });
+        const { session: unarchived } = await inTx(tx => transitionSessionArchiveStateInTx({
+            tx, sessionId: seeded.binding.sessionId, wasArchived: true, archivedAt: null,
+        }));
+        expect(unarchived).toMatchObject({ active: false, archivedAt: null });
+    });
+
+    it("settles archived terminal capture through the machine wire without reactivating the Session", async () => {
+        const seeded = await seed();
+        const archivedAt = new Date(seeded.fence.getTime() + 10);
+        await db.session.update({ where: { id: seeded.binding.sessionId }, data: { archivedAt } });
+        const presence = createSessionPublisherPresence();
+        const socket = createFakeSocket({ data: {
+            clientType: "machine-scoped", machineId: seeded.binding.machineId,
+        } });
+        machineUpdateHandler(seeded.binding.accountId, socket as unknown as Socket, {
+            operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
+            sessionPublisherPresence: presence,
+        });
+        const callback = vi.fn();
+        await getSocketHandler(socket, MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1)(
+            { v: 1, sessionId: seeded.binding.sessionId }, callback,
+        );
+        expect(MachineSessionTerminalCaptureResponseV1Schema.parse(callback.mock.calls[0]?.[0])).toEqual({
+            v: 1, status: "already_inactive", sessionId: seeded.binding.sessionId,
+        });
+        await expect(db.session.findUniqueOrThrow({
+            where: { id: seeded.binding.sessionId }, select: { active: true, archivedAt: true },
+        })).resolves.toEqual({ active: false, archivedAt });
+        await db.accessKey.deleteMany({ where: {
+            accountId: seeded.binding.accountId, machineId: seeded.binding.machineId, sessionId: seeded.binding.sessionId,
+        } });
+        callback.mockClear();
+        await getSocketHandler(socket, MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1)(
+            { v: 1, sessionId: seeded.binding.sessionId }, callback,
+        );
+        expect(MachineSessionTerminalCaptureResponseV1Schema.parse(callback.mock.calls[0]?.[0])).toEqual({
+            v: 1, status: "rejected", sessionId: seeded.binding.sessionId, reason: "unauthorized",
         });
     });
 
@@ -1767,13 +2186,12 @@ describe("session publisher presence on SQLite", () => {
             expectedAccountId: seeded.binding.accountId,
             expectedSessionId: seeded.binding.sessionId,
             initialProjection,
-            readLatestProjection: async () => predecessor.data.sessionPublisherAuthority,
             operation,
         })).resolves.toEqual({ status: "unavailable" });
         expect(operation).not.toHaveBeenCalled();
     });
 
-    it("suppresses a guarded result when a successor publisher wins during the effect", async () => {
+    it("returns the applied result without rediscovery when a successor publisher wins during the effect", async () => {
         const seeded = await seed();
         let now = new Date(seeded.fence.getTime() + 10);
         const presence = createSessionPublisherPresence({ now: () => now });
@@ -1801,9 +2219,8 @@ describe("session publisher presence on SQLite", () => {
             expectedAccountId: seeded.binding.accountId,
             expectedSessionId: seeded.binding.sessionId,
             initialProjection,
-            readLatestProjection: async () => predecessor.data.sessionPublisherAuthority,
             operation: effect,
-        })).resolves.toEqual({ status: "unavailable" });
+        })).resolves.toEqual({ status: "current", value: { ok: true, status: "applied" } });
         expect(effect).toHaveBeenCalledTimes(1);
     });
 
@@ -1829,7 +2246,6 @@ describe("session publisher presence on SQLite", () => {
             expectedAccountId: seeded.binding.accountId,
             expectedSessionId: seeded.binding.sessionId,
             initialProjection,
-            readLatestProjection: async () => socket.data.sessionPublisherAuthority,
             operation: async () => {
                 now = new Date(registered.committedFence.getTime() + 10);
                 const touched = await presence.touchPublisher({ socket });

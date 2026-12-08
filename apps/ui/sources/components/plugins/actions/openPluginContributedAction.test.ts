@@ -1,3 +1,4 @@
+import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginContributedActionController } from './pluginContributedActionController';
 
@@ -102,7 +103,10 @@ describe('openPluginContributedAction', () => {
         expect(actionForm.retire).toHaveBeenCalledTimes(1);
     });
 
-    it('preserves a failed dispatch outcome and presents failure rather than startup feedback', async () => {
+    it.each([
+        ['unavailable', 'pluginRuntime.actionFailed'],
+        ['machine_unavailable', 'errors.daemonUnavailableBody'],
+    ] as const)('preserves a failed %s dispatch and uses its existing failure explanation', async (code, copyKey) => {
         const descriptor = { ...action(), inputHints: null, kind: 'direct' as const };
         const controller = {
             list: () => [],
@@ -110,7 +114,7 @@ describe('openPluginContributedAction', () => {
             open: vi.fn().mockResolvedValue({
                 kind: 'direct',
                 action: descriptor,
-                outcome: { ok: false, code: 'unavailable', reason: 'do-not-present-this' },
+                outcome: { ok: false, code, reason: 'do-not-present-this' },
             }),
             isReferenceAvailable: () => false,
             isSessionReferenceAvailable: () => false,
@@ -122,17 +126,79 @@ describe('openPluginContributedAction', () => {
 
         await openPluginContributedAction({ controller, action: descriptor });
 
-        expect(controller.open).toHaveBeenCalledWith(descriptor);
+        expect(controller.open).toHaveBeenCalledWith(descriptor, undefined);
         expect(Modal.show).not.toHaveBeenCalled();
         expect(Modal.alert).toHaveBeenCalledWith(
             t('common.error'),
-            t('pluginRuntime.actionFailed'),
+            t(copyKey),
+            expect.any(Array),
         );
+    });
+
+    it.each([
+        ['account', 'pluginRuntime.accountActivationRefused'],
+        ['daemon', 'pluginSurfaces.originReason.activation_refused'],
+    ] as const)('says a direct %s Action that could not start by its execution realm', async (executionTarget, copyKey) => {
+        const descriptor = { ...action(), inputHints: null, kind: 'direct' as const, executionTarget };
+        const controller = {
+            list: () => [],
+            listSlashCommands: () => [],
+            open: vi.fn().mockResolvedValue({
+                kind: 'direct',
+                action: descriptor,
+                outcome: { ok: false, code: 'activation_failed', reason: 'activation_failed', layer: 'registration' },
+            }),
+            isReferenceAvailable: () => false,
+            isSessionReferenceAvailable: () => false,
+            invokeReference: async () => ({ kind: 'stale' as const, reason: 'action_retired' as const }),
+            openSessionReference: async () => ({ kind: 'stale' as const, reason: 'action_retired' as const }),
+        } satisfies PluginContributedActionController;
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+
+        await openPluginContributedAction({ controller, action: descriptor });
+
+        expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toBe(t(copyKey));
+    });
+
+    it('keeps a settled plugin refusal code and issued request ID in shared technical details', async () => {
+        const descriptor = { ...action(), inputHints: null, kind: 'direct' as const };
+        const requestId = 'message-action-refusal';
+        const controller = {
+            list: () => [],
+            listSlashCommands: () => [],
+            open: vi.fn().mockResolvedValue({
+                kind: 'direct',
+                action: descriptor,
+                outcome: { ok: false, code: 'credential_scope_denied', reason: 'credential_scope_denied',
+                    message: 'Choose another credential', remediation: { kind: 'retry' }, requestId, effectAttempted: false,
+                    failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null },
+                    details: { requestId } },
+            }),
+            isReferenceAvailable: () => false,
+            isSessionReferenceAvailable: () => false,
+            invokeReference: async () => ({ kind: 'stale' as const, reason: 'action_retired' as const }),
+            openSessionReference: async () => ({ kind: 'stale' as const, reason: 'action_retired' as const }),
+        } satisfies PluginContributedActionController;
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+
+        await openPluginContributedAction({ controller, action: descriptor });
+
+        expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toContain('Choose another credential');
+        const buttons = vi.mocked(Modal.alert).mock.calls[0]?.[2];
+        const technical = buttons?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(technical).toBeDefined();
+        technical?.onPress?.();
+        expect(readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1])).toEqual({
+            code: 'credential_scope_denied', requestId, effectAttempted: 'false', causePhase: 'execution_authorization', errorClass: 'Error',
+        });
     });
 
     it.each([
         ['stale', { kind: 'stale' as const, reason: 'action_retired' as const }, 'pluginRuntime.actionStale'],
         ['unavailable', { kind: 'unavailable' as const, reason: 'host_unavailable' as const }, 'pluginRuntime.actionUnavailable'],
+        ['not loaded', { kind: 'unavailable' as const, reason: 'action_not_loaded' as const }, 'pluginRuntime.actionUnavailable'],
     ] as const)('returns and surfaces a controller-owned %s outcome instead of silently dropping a picker selection', async (_kind, expected, copyKey) => {
         const descriptor = { ...action(), inputHints: null, kind: 'direct' as const };
         const controller = {
@@ -151,7 +217,12 @@ describe('openPluginContributedAction', () => {
         expect(Modal.alert).toHaveBeenCalledWith(
             t('common.error'),
             t(copyKey),
+            expect.any(Array),
         );
+        const technical = vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(technical).toBeDefined();
+        technical?.onPress?.();
+        expect(readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1])).toMatchObject({ code: expected.reason });
     });
 
     it('presents an unexpected native presentation failure without exposing its raw error or claiming startup is pending', async () => {
@@ -294,7 +365,7 @@ describe('openPluginContributedAction', () => {
             action: reference,
         })).resolves.toMatchObject({ kind: 'form', action: descriptor });
 
-        expect(controller.openSessionReference).toHaveBeenCalledWith(reference, undefined);
+        expect(controller.openSessionReference).toHaveBeenCalledWith(reference, undefined, undefined);
         expect(Modal.show).toHaveBeenCalledTimes(1);
     });
 

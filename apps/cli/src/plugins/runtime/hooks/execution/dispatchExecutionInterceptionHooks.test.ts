@@ -5,6 +5,7 @@ import type { ResolvedActivatedHookRegistration } from '@/plugins/projection/reg
 import type { ResolvedPluginHookHandler } from '@/plugins/runtime/types';
 
 import { dispatchPluginHookEvent } from './dispatchPluginHookEvent';
+import { observeActionExecutionThroughRuntimeRegistry } from './dispatchExecutionInterceptionHooks';
 
 function resolvedHook(params: Readonly<{
   pluginId: string;
@@ -27,7 +28,6 @@ function resolvedHook(params: Readonly<{
       installPolicy: 'link',
     },
     definition: {
-      hookApiVersion: 1,
       id: params.hookId,
       category: before ? 'augmentation' : 'lifecycle',
       scope: 'tool',
@@ -57,7 +57,7 @@ function runtimeRegistry(
   };
 }
 
-function actionBeforeEvent(input: unknown) {
+function actionBeforeEvent(input: Record<string, string>) {
   return {
     hookVersion: 1 as const,
     eventId: 'action.execute.before' as const,
@@ -66,12 +66,12 @@ function actionBeforeEvent(input: unknown) {
     happySessionId: 'session-1',
     timestampMs: 1,
     payload: {
-      actionId: 'session.title.set',
+      actionId: 'session.title.set' as const,
       input,
       invocation: {
-        surface: 'plugin',
+        surface: 'plugin' as const,
         sessionId: 'session-1',
-        caller: { kind: 'plugin', pluginId: 'caller.plugin' },
+        caller: { kind: 'plugin' as const, pluginId: 'caller.plugin' },
       },
       timestampMs: 1,
     },
@@ -175,6 +175,106 @@ describe('execution interception through the canonical plugin hook dispatcher', 
       expect.objectContaining({ status: 'rejected', error: 'plugin_hook_handler_cancelled' }),
     ]);
     expect(result.interception).toBeUndefined();
+  });
+
+  it('lets an Action After hook finish its provider read beyond the Before hook deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const observed: string[] = [];
+      const handler = resolvedHook({
+        pluginId: 'observer.plugin',
+        hookId: 'action.execute.after',
+        priority: 0,
+        registrationIndex: 0,
+        async handler(_event, context) {
+          const signal = (context as { signal?: AbortSignal } | undefined)?.signal;
+          await new Promise<void>(resolve => setTimeout(resolve, 2_001));
+          signal?.throwIfAborted();
+          observed.push('review-associated');
+        },
+      });
+      const dispatched = observeActionExecutionThroughRuntimeRegistry({
+        runtimeRegistry: runtimeRegistry('action.execute.after', [handler]),
+        payload: {
+          ...actionBeforeEvent({ sessionId: 'session-1', title: 'start' }).payload,
+          outcome: { status: 'succeeded', result: { updated: true } },
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(2_001);
+      await dispatched;
+      expect(observed).toEqual(['review-associated']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases an in-flight Action After dispatch when the caller cancels', async () => {
+    const controller = new AbortController();
+    let resolveEntered!: (value: unknown) => void;
+    const enteredPromise = new Promise<unknown>((resolve) => { resolveEntered = resolve; });
+    let resolvePending!: () => void;
+    const pendingPromise = new Promise<void>((resolve) => { resolvePending = resolve; });
+    const handler = resolvedHook({
+      pluginId: 'observer.plugin',
+      hookId: 'action.execute.after',
+      priority: 0,
+      registrationIndex: 0,
+      handler: async (_event, context) => {
+        resolveEntered(context);
+        await pendingPromise;
+      },
+    });
+    const request = {
+      runtimeRegistry: runtimeRegistry('action.execute.after', [handler]),
+      payload: {
+        ...actionBeforeEvent({ sessionId: 'session-1', title: 'start' }).payload,
+        outcome: { status: 'succeeded' as const, result: { updated: true } },
+      },
+      signal: controller.signal,
+    };
+
+    const dispatch = observeActionExecutionThroughRuntimeRegistry(request);
+    let settled = false;
+    void dispatch.then(() => { settled = true; });
+    try {
+      const context = await enteredPromise;
+      controller.abort();
+      expect(context).toMatchObject({ signal: controller.signal });
+      await vi.waitFor(() => expect(settled).toBe(true));
+    } finally {
+      resolvePending();
+      await dispatch;
+    }
+  });
+
+  it('settles an already cancelled After dispatch even if the handler rejects on abort', async () => {
+    const signal = AbortSignal.abort();
+    const handler = resolvedHook({
+      pluginId: 'observer.plugin',
+      hookId: 'action.execute.after',
+      priority: 0,
+      registrationIndex: 0,
+      handler: async (_event, context) => {
+        (context as { signal: AbortSignal }).signal.throwIfAborted();
+      },
+    });
+    const result = await dispatchPluginHookEvent({
+      runtimeRegistry: runtimeRegistry('action.execute.after', [handler]),
+      event: {
+        ...actionBeforeEvent({ sessionId: 'session-1', title: 'start' }),
+        eventId: 'action.execute.after',
+        category: 'lifecycle',
+        payload: {
+          ...actionBeforeEvent({ sessionId: 'session-1', title: 'start' }).payload,
+          outcome: { status: 'succeeded', result: { updated: true } },
+        },
+      },
+      context: { signal },
+    });
+    expect(result.outcomes).toEqual([
+      expect.objectContaining({ status: 'rejected', error: 'plugin_hook_handler_cancelled' }),
+    ]);
   });
 
   it('keeps after hooks observational and failure-isolated', async () => {

@@ -5,7 +5,6 @@ import { normalizeSessionHandoffWorkspaceRootPath } from '@happier-dev/protocol/
 import { processGenerationProvesReuse } from '@happier-dev/cli-common/processInstance';
 import { probeProcessLiveness } from '@happier-dev/cli-common/process';
 
-import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
 import { reclaimJsonOwnerFileLockSnapshot, withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
@@ -16,10 +15,11 @@ export type WorkspaceRootOwnershipRequest = Readonly<{
   ownerId: string;
   canonicalRoot: string;
   operation: 'sync' | 'bootstrap' | 'handoff';
+  signal?: AbortSignal;
   /** Bootstrap recovery may replace the current object while this reservation is held. */
   deferRootIdentityBinding?: true;
 }>;
-export type WorkspaceRootOwnership = WorkspaceRootOwnershipRequest & Readonly<{ rootFingerprint: string | null }>;
+export type WorkspaceRootOwnership = Omit<WorkspaceRootOwnershipRequest, 'signal'> & Readonly<{ rootFingerprint: string | null }>;
 export type WorkspaceRootOwnershipHandle = Readonly<{
   owner: WorkspaceRootOwnership;
   bindCurrentRootIdentity: () => Promise<void>;
@@ -118,7 +118,7 @@ async function inspectProcessOwner(pid: number): Promise<ProcessOwnerObservation
   const liveness = probeProcessLiveness(pid);
   if (liveness === 'absent') return { kind: 'dead' };
   if (liveness === 'access_denied') return { kind: 'alive', processStartedAtMs: null };
-  const identity = await readProcessIdentityByPid(pid);
+  const identity = await (await import('@/daemon/processIdentity')).readProcessIdentityByPid(pid);
   return {
     kind: 'alive',
     processStartedAtMs: Number.isSafeInteger(identity?.processStartTimeMs) ? identity?.processStartTimeMs ?? null : null,
@@ -187,19 +187,28 @@ export function createWorkspaceRootOwnershipManager(options: Readonly<{
     try { return await action(); } finally { release(); }
   };
 
-  const withInventoryLock = async <T>(action: () => Promise<T>): Promise<T> => {
+  const withInventoryLock = async <T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
     await mkdir(lockDirectory, { recursive: true, mode: 0o700 });
     if (process.platform !== 'win32') await chmod(lockDirectory, 0o700);
     return await withJsonOwnerFileLock({
       lockPath: inventoryLockPath,
-      timeoutMs: 5_000,
+      timeoutMs: Infinity,
+      signal,
       staleAfterMs: 30_000,
       errorCode: 'workspace_root_ownership_busy',
       readProcessStartedAtMs: async (pid) => {
-        const identity = await readProcessIdentityByPid(pid);
+        const identity = await (await import('@/daemon/processIdentity')).readProcessIdentityByPid(pid);
         return Number.isSafeInteger(identity?.processStartTimeMs) ? identity?.processStartTimeMs ?? null : null;
       },
-    }, action);
+    }, async () => {
+      signal?.throwIfAborted();
+      return await action();
+    }).catch((error: unknown) => {
+      if (signal?.aborted && (error === signal.reason || (error instanceof Error && error.name === 'AbortError'))) {
+        throw Object.assign(new Error('Workspace sync operation cancelled', { cause: error }), { name: 'AbortError', code: 'cancelled' });
+      }
+      throw error;
+    });
   };
 
   const removeExactRecord = async (path: string, raw: string): Promise<boolean> => {
@@ -264,7 +273,7 @@ export function createWorkspaceRootOwnershipManager(options: Readonly<{
   };
 
   return {
-    tryAcquire: async (input) => await exclusive(async () => {
+    tryAcquire: async (input) => {
       const ownerId = input.ownerId.trim();
       if (!ownerId) throw new Error('workspace root ownership ownerId must be non-empty');
       const canonicalRoot = await resolveCanonicalRoot(input.canonicalRoot);
@@ -308,7 +317,7 @@ export function createWorkspaceRootOwnershipManager(options: Readonly<{
         const path = recordPath(lockDirectory, canonicalRoot);
         await writeJsonAtomic(path, { v: 2, ...owner, processOwner } satisfies OwnershipRecordV2);
         return createHandle({ owner, path, processOwner, lost: false });
-      });
-    }),
+      }, input.signal);
+    },
   };
 }

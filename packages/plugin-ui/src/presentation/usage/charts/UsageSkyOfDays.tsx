@@ -1,5 +1,6 @@
 import { useId, useMemo } from 'react';
 import { View } from 'react-native';
+import { useOptionalHappierUiLocalization } from '../../../environment/context.js';
 import {
   Circle,
   Defs,
@@ -7,13 +8,16 @@ import {
   Path,
   RadialGradient,
   Stop,
-  Svg,
 } from 'react-native-svg';
 
 import { HappierText } from '../../text/Text.js';
+import { happierSvgGradientStop } from '../../layout/svgGradientStop.js';
+import { ChartDrawing, ChartPlotHitTarget, findTopChartMark } from '../../data/ChartDatum.js';
+import { formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
+import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
 
 import {
-  UsageChartCaption,
+  UsageDecorativeSvg as Svg,
   UsageChartColumn,
   UsageChartKey,
   UsageChartValues,
@@ -30,6 +34,11 @@ import {
   type UsageChartValuesLabels,
 } from './chartKit.js';
 
+/** The room one month label needs: months closer than this to the last one, or to the edge, are not drawn there. */
+const MONTH_LABEL_GAP_PX = 36;
+/** The least room between two streak labels sharing the line above the sky. */
+const LABEL_GAP_PX = 8;
+
 /** Who led a day on the selected metric. `null` = the model has no per-day attribution (public, or not derived). */
 export type UsageSkyLeader =
   | Readonly<{ kind: 'agent'; agentId: string }>
@@ -45,6 +54,13 @@ export type UsageSkyDay = Readonly<{
   /** Ordinal level 1–4 for an active day on an ordinal model. */
   level?: 1 | 2 | 3 | 4 | null;
   leader?: UsageSkyLeader | null;
+  /**
+   * The day is still running (today): its star is drawn open, and it joins no run line and no average band, so a
+   * morning's small amount never reads as a collapse after the days before it.
+   */
+  partial?: boolean;
+  /** Historical amount observed from incomplete coverage. */
+  incomplete?: true;
 }>;
 
 export type UsageSkyRun = Readonly<{ days: number }> &
@@ -65,6 +81,7 @@ export type UsageSkyModel = Readonly<{
 
 export type UsageSkyLabels = Readonly<{
   formatValue: (value: number) => string;
+  incomplete?: string;
   /** "Jul", at the first day of a month. */
   month: (date: string) => string;
   /** "Tue 18 Aug", for exact values. */
@@ -86,9 +103,13 @@ export type UsageSkyLabels = Readonly<{
     notRecorded: string;
     quieter: string;
     busier: string;
+    /** The faint lines joining runs of five days or more, keyed only when drawn. */
+    runs: string;
+    /** The soft band of the 7-day average, keyed only when drawn. */
+    average: string;
   }>;
-  /** How to read the sky; the faint run lines and the 7-day band are explained only when they are drawn. */
-  caption: (drawn: Readonly<{ runs: boolean; band: boolean }>) => string;
+  /** How to read the sky, in one sentence (review 82 #8); the key carries the rest. */
+  caption: string;
   values: UsageChartValuesLabels &
     Readonly<{
       dateColumn: string;
@@ -123,6 +144,7 @@ type Star = Readonly<{
   level: 1 | 2 | 3 | 4;
   key: string;
   leader: UsageSkyLeader | null;
+  open: boolean;
 }>;
 
 /**
@@ -132,6 +154,7 @@ type Star = Readonly<{
  * more join into faint constellations; best and current runs are named above the field.
  */
 export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
+  const localization = useOptionalHappierUiLocalization();
   const [width, onLayout] = useUsageChartWidth(props.width);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
@@ -208,8 +231,9 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
           swatch: { kind: 'dot', color: agent.color },
         });
     }
+    // A key names a class some day is in: one with a count of 0 never shows (design clarity 1203 #28).
     const tieColors = props.agents.slice(0, 2).map((agent) => agent.color);
-    keyItems.push({
+    if (ties) keyItems.push({
       id: 'tie',
       label: labels.key.tie,
       value: String(ties),
@@ -218,7 +242,7 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
         colors: [tieColors[0] ?? ink.neutral, tieColors[1] ?? ink.neutral],
       },
     });
-    keyItems.push({
+    if (unknown) keyItems.push({
       id: 'unknown',
       label: labels.key.notAttributed,
       value: String(unknown),
@@ -234,7 +258,7 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
       labels.levels.busy,
       labels.levels.busiest,
     ];
-    names.forEach((name, index) =>
+    names.forEach((name, index) => counts[index + 1] &&
       keyItems.push({
         id: `level-${index + 1}`,
         label: name,
@@ -268,7 +292,7 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
   const notRecorded = model.days.filter(
     (day) => day.state === 'unknown',
   ).length;
-  keyItems.push({
+  if (inactive) keyItems.push({
     id: 'none',
     label: labels.key.noActivity,
     value: String(inactive),
@@ -281,6 +305,18 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
       value: String(notRecorded),
       swatch: { kind: 'ring', color: ink.neutral },
     });
+  // The two line marks are keyed beside the day classes, so the one-sentence caption need not explain them (82 #8).
+  if (geometry?.runs.length) keyItems.push({
+    id: 'runs',
+    label: labels.key.runs,
+    swatch: { kind: 'line', color: usageChartMix(ink.text, props.paint.paper, 0.3) },
+  });
+  if (geometry?.milkyWay) keyItems.push({
+    id: 'average',
+    label: labels.key.average,
+    swatch: { kind: 'mark', node: <View style={{ width: 22, height: 8, borderRadius: 4,
+      backgroundColor: usageChartMix(ink.text, props.paint.paper, props.paint.dark ? 0.16 : 0.1) }} /> },
+  });
 
   const undatedBest = model.best && !model.best.startDate ? model.best : null;
   const undatedCurrent =
@@ -307,31 +343,16 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
     labels.levels.busy,
     labels.levels.busiest,
   ];
-  const rows = model.days.map(
-    (day) =>
-      [
-        labels.day(day.date),
-        day.state === 'unknown'
-          ? labels.values.notRecorded
-          : day.state === 'inactive'
-            ? labels.values.noActivity
-            : ordinal
-              ? (levelNames[day.level ?? 0] ?? '')
-              : day.value == null
-                ? '—'
-                : labels.formatValue(day.value),
-        ...(byAgent
-          ? [day.state === 'active' ? leaderName(day.leader) : '']
-          : []),
-      ] as const,
-  );
+  const readingDay = (day: UsageSkyDay) => {
+    let label = labels.day(day.date);
+    if (day.partial) label = `${label} · ${localization?.translate('happier.plugin-ui.usage.soFar', 'so far') ?? 'so far'}`;
+    return day.incomplete && labels.incomplete ? `${label} · ${labels.incomplete}` : label;
+  };
 
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
-      <View
+      <ChartDrawing
         style={scaled && width !== null ? { width: '100%', maxWidth: width, aspectRatio: width / height } : { height }}
-        accessible
-        accessibilityRole="image"
         accessibilityLabel={props.label}
       >
         {geometry && width !== null ? (
@@ -349,34 +370,32 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
                   >
                     <Stop
                       offset="0"
-                      stopColor={usageChartMix(
+                      {...happierSvgGradientStop(usageChartMix(
                         color,
                         '#ffffff',
                         props.paint.dark ? 0.48 : 0.62,
-                      )}
+                      ))}
                     />
-                    <Stop offset="0.5" stopColor={color} />
+                    <Stop offset="0.5" {...happierSvgGradientStop(color)} />
                     <Stop
                       offset="1"
-                      stopColor={usageChartMix(
+                      {...happierSvgGradientStop(usageChartMix(
                         color,
                         '#000000',
                         props.paint.dark ? 0.78 : 0.86,
-                      )}
+                      ))}
                     />
                   </RadialGradient>,
                   <RadialGradient key={`h-${key}`} id={`${gradientId}-halo-${key}`}>
                     <Stop
                       offset="0"
-                      stopColor={color}
-                      stopOpacity={glowStrength}
+                      {...happierSvgGradientStop(color, glowStrength)}
                     />
                     <Stop
                       offset="0.45"
-                      stopColor={color}
-                      stopOpacity={glowStrength * 0.35}
+                      {...happierSvgGradientStop(color, glowStrength * 0.35)}
                     />
-                    <Stop offset="1" stopColor={color} stopOpacity={0} />
+                    <Stop offset="1" {...happierSvgGradientStop(color, 0)} />
                   </RadialGradient>,
                 ];
               })}
@@ -397,15 +416,16 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
                 ? null
                 : svgText.draw(
                     {
-                      x: small ? 0 : width,
-                      y: small ? guide.y - 4 : guide.y + 4,
+                      // The guide labels hold the right-hand gutter at every width, as Daily usage does (USAGE-ACCEPT 1121
+                      // #23: on a phone they moved inside the plot and the first star sat on "$3.88").
+                      x: width,
+                      y: guide.y + 4,
                       text: ordinal
                         ? guide.label === 4
                           ? labels.levels.busiest
                           : labels.levels.quiet
                         : labels.formatValue(guide.label),
-                      anchor: small ? 'start' : 'end',
-                      halo: small ? props.paint.paper : undefined,
+                      anchor: 'end',
                     },
                     `gl${index}`,
                   ),
@@ -461,6 +481,19 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
             {geometry.stars.map((star) => {
               const radius = starRadius(star.level, small, geometry.scale);
               const rare = !ordinal;
+              const openKey = byAgent && star.leader?.kind === 'agent' ? star.leader.agentId : 'accent';
+              if (star.open)
+                return (
+                  <Circle
+                    key={`s${star.index}`}
+                    cx={r1(star.x)}
+                    cy={r1(star.y)}
+                    r={r1(radius - 0.5)}
+                    fill={props.paint.paper}
+                    stroke={colourOf(openKey)}
+                    strokeWidth={1.2}
+                  />
+                );
               if (byAgent && star.leader?.kind === 'unknown')
                 return (
                   <Circle
@@ -535,46 +568,84 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
                 ) : null,
               ];
             })}
-            {geometry.brackets.map((bracket, index) => [
-              <Path
-                key={`b${index}`}
-                d={`M${r1(bracket.from)},${bracket.y + 5}V${bracket.y}H${r1(bracket.to)}V${bracket.y + 5}`}
-                fill="none"
-                stroke={ink.text}
-                strokeOpacity={0.3}
-              />,
+            {geometry.brackets.map((bracket, index) => {
+              const text = small
+                ? labels.streakShort(
+                    bracket.run.days,
+                    bracket.kind !== 'now',
+                  )
+                : bracket.kind === 'ongoing'
+                  ? labels.streakBestOngoing(bracket.run.days)
+                  : bracket.kind === 'best'
+                    ? labels.streakBest(bracket.run.days)
+                    : labels.streakNow(bracket.run.days);
+              const textWidth = text.length * (svgText.styles.body.fontSize ?? 13) * HAPPIER_DATA_METRICS.averageCharacterEm;
+              // A label ending at its run reads right to left only when it still fits inside the plot's left edge.
+              const anchorEnd = bracket.anchorEnd && bracket.to - textWidth >= 0;
+              return { bracket, text, anchorEnd,
+                from: anchorEnd ? bracket.to - textWidth : bracket.from, to: anchorEnd ? bracket.to : bracket.from + textWidth };
+            }).map(({ bracket, text, anchorEnd }, index, placed) => {
+              // Two runs close together share the label line: a later label that would overprint an earlier one is
+              // left to its bracket and the tooltip, so the line never reads as one run-together word (finding 2).
+              const collides = placed.slice(0, index).some(earlier =>
+                placed[index]!.from < earlier.to + LABEL_GAP_PX && earlier.from < placed[index]!.to + LABEL_GAP_PX);
+              return [
+                <Path
+                  key={`b${index}`}
+                  d={`M${r1(bracket.from)},${bracket.y + 5}V${bracket.y}H${r1(bracket.to)}V${bracket.y + 5}`}
+                  fill="none"
+                  stroke={ink.text}
+                  strokeOpacity={0.3}
+                />,
+                collides ? null : svgText.draw(
+                  {
+                    x: anchorEnd ? bracket.to : bracket.from,
+                    y: bracket.y - 5,
+                    anchor: anchorEnd ? 'end' : 'start',
+                    tone: 'secondary',
+                    size: 'body',
+                    text,
+                  },
+                  `bl${index}`,
+                ),
+              ];
+            })}
+            {geometry.months.map((month, index) =>
               svgText.draw(
-                {
-                  x: bracket.anchorEnd ? bracket.to : bracket.from,
-                  y: bracket.y - 5,
-                  anchor: bracket.anchorEnd ? 'end' : 'start',
-                  tone: 'secondary',
-                  size: 'body',
-                  text: small
-                    ? labels.streakShort(
-                        bracket.run.days,
-                        bracket.kind !== 'now',
-                      )
-                    : bracket.kind === 'ongoing'
-                      ? labels.streakBestOngoing(bracket.run.days)
-                      : bracket.kind === 'best'
-                        ? labels.streakBest(bracket.run.days)
-                        : labels.streakNow(bracket.run.days),
-                },
-                `bl${index}`,
-              ),
-            ])}
-            {geometry.months.map((month) =>
-              svgText.draw(
-                geometry.dayLabels
+                geometry.edgeDays
+                  ? index === 0
+                    ? { x: Math.max(0, month.x - 8), y: height - 4, text: labels.day(month.date) }
+                    : { x: geometry.right, y: height - 4, anchor: 'end', text: labels.day(month.date) }
+                  : geometry.dayLabels
                   ? { x: month.x, y: height - 4, anchor: 'middle', text: labels.day(month.date) }
-                  : { x: month.x, y: height - 4, text: labels.month(month.date) },
+                  // A month starting in the period's last days would run off the drawing: it ends at the edge.
+                  : month.x > geometry.right - MONTH_LABEL_GAP_PX
+                    ? { x: geometry.right, y: height - 4, anchor: 'end', text: labels.month(month.date) }
+                    : { x: month.x, y: height - 4, text: labels.month(month.date) },
                 `m${month.date}`,
               ),
             )}
           </Svg>
         ) : null}
-      </View>
+        {geometry && width !== null ? (() => {
+          const point = (index: number, x: number, y: number, radius: number) => ({ index,
+            bounds: { x: x - radius, y: y - Math.max(3, radius), width: radius * 2, height: Math.max(6, radius * 2) } });
+          // The floor marks were drawn last in the interaction layer, so they win an overlapping hit.
+          const points = [...geometry.stars.map(star => point(star.index, star.x, star.y, starRadius(star.level, small, geometry.scale))),
+            ...geometry.floor.map(floor => point(floor.index, floor.x, geometry.bottom, 2))];
+          return <ChartPlotHitTarget width={width} height={height} scaled={scaled} testID={props.testID ? `${props.testID}.plot` : undefined}
+            hitAt={(x, y) => {
+              const picked = findTopChartMark(points, x, y);
+              if (!picked) return undefined;
+              const day = model.days[picked.index]!;
+              const value = day.state === 'unknown' ? labels.values.notRecorded : day.state === 'inactive' ? labels.values.noActivity
+                : ordinal ? levelNames[day.level ?? 0] ?? labels.values.notRecorded : day.value == null ? labels.values.notRecorded : labels.formatValue(day.value);
+              return { key: day.date, bounds: picked.bounds, datum: { keyboard: false, label: `${props.label} · ${readingDay(day)}`, value,
+                subtitle: byAgent ? leaderName(day.leader) : undefined,
+                color: day.leader?.kind === 'agent' ? colourOf(day.leader.agentId) : props.paint.accent } };
+            }} />;
+        })() : null}
+      </ChartDrawing>
       {/* A streak shared as a count only (no dates) is said in words; the body never invents its position. */}
       {streakWords ? (
         <HappierText
@@ -584,27 +655,43 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
           {streakWords}
         </HappierText>
       ) : null}
-      <UsageChartKey
+      {/* The key ends with the values toggle; how colour reads is said when the values open (82E). */}
+      <UsageChartValues lead={<UsageChartKey
         theme={props.theme}
         items={keyItems}
         testID={props.testID ? `${props.testID}-key` : undefined}
-      />
-      <UsageChartCaption theme={props.theme}>
-        {labels.caption({ runs: (geometry?.runs.length ?? 0) > 0, band: geometry?.milkyWay != null })}
-      </UsageChartCaption>
-      <UsageChartValues
+      />}
+        reading={labels.caption}
         theme={props.theme}
         label={props.label}
         labels={labels.values}
         testID={props.testID}
-        table={{
+        hasRows={model.days.length > 0}
+        table={() => ({
           columns: [
             { label: labels.values.dateColumn },
             { label: labels.values.valueColumn },
             ...(byAgent ? [{ label: labels.values.leaderColumn }] : []),
           ],
-          rows,
-        }}
+          rows: model.days.map(
+            (day) =>
+              [
+                readingDay(day),
+                day.state === 'unknown'
+                  ? labels.values.notRecorded
+                  : day.state === 'inactive'
+                    ? labels.values.noActivity
+                    : ordinal
+                      ? (levelNames[day.level ?? 0] ?? '')
+                      : day.value == null
+                        ? labels.values.notRecorded
+                        : formatHappierDataValueWithPrecision(formatHappierDataValue(day.value), labels.formatValue(day.value)),
+                ...(byAgent
+                  ? [day.state === 'active' ? leaderName(day.leader) : '']
+                  : []),
+              ] as const,
+          ),
+        })}
       />
     </UsageChartColumn>
   );
@@ -631,9 +718,11 @@ function layoutSky(
   const days = model.days;
   const count = Math.max(2, days.length);
   const ordinal = model.encoding === 'ordinal';
-  const top = small ? 26 : 38;
+  const top = 38;
   const bottom = height - 20;
-  const right = width - (small ? 6 : ordinal ? 64 : 78);
+  // The guide labels' gutter: level words need more room than an amount; a phone's amounts take the narrower gutter
+  // Daily usage gives them at that width.
+  const right = width - (ordinal ? 64 : small ? 44 : 78);
   // A short period (a day, a week, a fortnight) gives each day its own column with the star at its centre and a larger
   // star, so a few days read as days rather than marks stranded at the edges of a long field.
   const sparse = days.length <= SPARSE_MAX_DAYS;
@@ -669,7 +758,9 @@ function layoutSky(
     const value = values[index];
     if (value !== null && value !== undefined && value > 0 && max > 0) {
       const point = [x(index), y(value, index)] as const;
-      positions[index] = point;
+      // Historical coverage can be incomplete even when the admitted readings identify a leader.
+      const attributed = model.colourBy === 'leadingAgent' && (day.leader?.kind === 'agent' || day.leader?.kind === 'tie');
+      if (!day.partial && !day.incomplete) positions[index] = point;
       stars.push({
         index,
         x: point[0],
@@ -677,6 +768,7 @@ function layoutSky(
         level: level(value),
         key: day.date,
         leader: day.leader ?? null,
+        open: day.partial === true || (day.incomplete === true && !attributed),
       });
     } else floor.push({ index, x: x(index), unknown: day.state === 'unknown' });
   });
@@ -711,10 +803,12 @@ function layoutSky(
   }
   const indexOf = (date: string | undefined) =>
     date === undefined ? -1 : days.findIndex((day) => day.date === date);
+  // A named run that ends on the running day is drawn up to the day before it.
   const isNamed = (start: number, end: number) =>
     [model.best, model.current].some(
       (run) =>
-        run && indexOf(run.startDate) === start && indexOf(run.endDate) === end,
+        run && indexOf(run.startDate) === start
+          && (indexOf(run.endDate) === end || (indexOf(run.endDate) === end + 1 && days[end + 1]?.partial === true)),
     );
   const runs: { path: string; named: boolean }[] = [];
   let start = -1;
@@ -758,7 +852,7 @@ function layoutSky(
     brackets.push({
       from,
       to,
-      y: top - (small ? 12 : 18),
+      y: top - (small ? 22 : 18),
       anchorEnd: small || from > width - 280,
       run,
       kind,
@@ -777,7 +871,10 @@ function layoutSky(
   }
   // Each day of a short period is named under its own column when the column fits the name; otherwise months.
   const dayLabels = sparse && column >= DAY_LABEL_MIN_PX;
-  const months = days
+  // A short period too narrow for a name per column (a phone week) names its first and last day: one month label
+  // ("Nov") under a week says nothing about which days these are.
+  const edgeDays = sparse && !dayLabels && days.length > 1;
+  const months = edgeDays ? [{ date: days[0]!.date, x: x(0) }, { date: days[days.length - 1]!.date, x: x(days.length - 1) }] : days
     .flatMap((day, index) =>
       dayLabels || index === 0 || day.date.endsWith('-01')
         ? [{ date: day.date, x: x(index) }]
@@ -785,10 +882,11 @@ function layoutSky(
     )
     .filter(
       (month, index, all) =>
-        dayLabels || index === 0 || month.x - all[index - 1]!.x > 36,
+        dayLabels || index === 0 || month.x - all[index - 1]!.x > MONTH_LABEL_GAP_PX,
     );
   return {
     dayLabels,
+    edgeDays,
     scale,
     stars,
     floor,

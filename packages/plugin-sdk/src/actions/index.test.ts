@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 import { build } from 'vite';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { createWorkspacePackageSourcesPlugin } from '../../../../scripts/testing/vitestWorkspacePackageResolution.js';
 
 import { getActionSpec as canonicalGetActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import {
@@ -60,8 +61,8 @@ import type {
     ExecutionRunStopResponse,
     ExecutionRunWaitResult,
     SessionSpawnNewInputV2,
-    SessionSpawnNewResultV1,
 } from '@happier-dev/protocol';
+import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { getActionSpec } from './service.js';
 import { PluginMachineExecutionOriginV1Schema } from './index.js';
@@ -103,6 +104,7 @@ import {
 import type {
     ContributedActionExecutionWithOriginOptions as PublicContributedActionExecutionWithOriginOptions,
     ContributedActionExecutionWithOriginResult as PublicContributedActionExecutionWithOriginResult,
+    ContributedActionReadObservationOptions as PublicContributedActionReadObservationOptions,
 } from './index.js';
 import type { ActionHandler as ActivationActionHandler } from '../activation.js';
 import type { PluginContributionRef } from '../identity.js';
@@ -112,26 +114,17 @@ import type {
 
 async function bundleGetActionSpecProjection(): Promise<readonly string[]> {
     const source = fileURLToPath(new URL('./service.ts', import.meta.url));
-    const protocolActionSpecsSource = fileURLToPath(
-        new URL('../../../protocol/src/actions/actionSpecs.ts', import.meta.url),
-    );
-    const protocolActionInputHintsRuntimeSource = fileURLToPath(
-        new URL('../../../protocol/src/actions/actionInputHintsRuntime.ts', import.meta.url),
-    );
     const moduleGraph = new Map<string, readonly string[]>();
     await build({
         configFile: false,
         logLevel: 'silent',
-        plugins: [{
+        plugins: [createWorkspacePackageSourcesPlugin([{
+            packageName: '@happier-dev/protocol',
+            packageSourceRoot: fileURLToPath(new URL('../../../protocol/src', import.meta.url)),
+        }]), {
             name: 'actions-portable-value-projection',
             enforce: 'pre',
             resolveId(id) {
-                if (id === '@happier-dev/protocol/actions/actionSpecs') {
-                    return protocolActionSpecsSource;
-                }
-                if (id === '@happier-dev/protocol/actions/actionInputHintsRuntime') {
-                    return protocolActionInputHintsRuntimeSource;
-                }
                 return id === 'virtual:actions-portable-value-projection' ? `\0${id}` : null;
             },
             load(id) {
@@ -268,27 +261,27 @@ describe('ActionsService source contract', () => {
         // do not flow back into canonical parser-output types.
         // The producer refines only the recursive validator's erased inline
         // definition. Preserve each containing request and every other Action.
-        type TriggerActionId = 'workflow.trigger.add' | 'workflow.trigger.update'
-            | 'session.trigger.add' | 'session.trigger.update';
+        type TriggerActionId = 'workflow.trigger.add' | 'workflow.trigger.update';
         type RefineInlineDefinition<T> = T extends { kind: 'inline'; definition: unknown }
             ? Omit<T, 'definition'> & { definition: CanonicalWorkflowDefinitionV1 } : T;
         type RefineTarget<T> = {
             [K in keyof T]: K extends 'target' ? RefineInlineDefinition<T[K]> : T[K];
         };
+        // A homomorphic mapping preserves the executable/observation-only
+        // request union instead of combining its mutually exclusive fields.
+        type RefineTriggerInput<T> = {
+            [K in keyof T]: K extends 'patch' ? RefineTarget<T[K]>
+                : K extends 'target' ? RefineInlineDefinition<T[K]> : T[K];
+        };
         type CanonicalAuthorInputs = {
-            [Id in keyof CanonicalPluginActionInputById]: Id extends TriggerActionId ? {
-                [K in keyof CanonicalPluginActionInputById[Id]]: K extends 'patch'
-                    ? RefineTarget<CanonicalPluginActionInputById[Id][K]>
-                    : K extends 'target' ? RefineInlineDefinition<CanonicalPluginActionInputById[Id][K]>
-                        : CanonicalPluginActionInputById[Id][K];
-            } : CanonicalPluginActionInputById[Id];
+            [Id in keyof CanonicalPluginActionInputById]: Id extends TriggerActionId
+                ? RefineTriggerInput<CanonicalPluginActionInputById[Id]>
+                : CanonicalPluginActionInputById[Id];
         };
         type InlineDefinition<T> = Extract<NonNullable<T>, { kind: 'inline' }> extends { definition: infer D } ? D : never;
         type PublicTriggerDefinitions = {
             'workflow.trigger.add': InlineDefinition<PluginActionInputById['workflow.trigger.add']['target']>;
             'workflow.trigger.update': InlineDefinition<PluginActionInputById['workflow.trigger.update']['patch']['target']>;
-            'session.trigger.add': InlineDefinition<PluginActionInputById['session.trigger.add']['target']>;
-            'session.trigger.update': InlineDefinition<PluginActionInputById['session.trigger.update']['patch']['target']>;
         };
         type CanonicalTriggerDefinitions = { [Id in TriggerActionId]: CanonicalWorkflowDefinitionV1 };
         const canonicalInputsFitPublic = (
@@ -491,6 +484,11 @@ describe('ActionsService source contract', () => {
         expectTypeOf<ActionsService['execute']>().toBeFunction();
 
         const compileContract = (service: ActionsService) => {
+            expectTypeOf<Parameters<ActionsService['observe']>[0]>().toEqualTypeOf<PluginContributionRef>();
+            expectTypeOf<Parameters<ActionsService['observe']>[3]>()
+                .toEqualTypeOf<PublicContributedActionReadObservationOptions | undefined>();
+            // @ts-expect-error Host Actions have no contributed read observation overload.
+            void service.observe('session.transcript.get', { sessionId: 'session-1' }, () => undefined);
             void service.execute('agents.acp.backends.upsert', {
                 backend: {
                     id: 'configured-review', name: 'configured-review', title: 'Configured review',
@@ -551,19 +549,15 @@ describe('ActionsService source contract', () => {
             } satisfies SessionSpawnNewInputV2;
             const sessionSpawnResult = service.execute('session.spawn_new', sessionSpawnInput);
             type ProjectedSessionSpawnResult = Awaited<typeof sessionSpawnResult>;
-            type CanonicalSpawnError = Exclude<
-                Extract<SessionSpawnNewResultV1, { type: 'error' }>,
-                { code: 'update_required' }
-            >;
-            type CanonicalProviderError = NonNullable<CanonicalSpawnError['providerError']>;
-            type PublicSpawnResult =
-                | (Omit<Extract<SessionSpawnNewResultV1, { type: 'success' }>, 'sessionId'> & { sessionId: string })
-                | Extract<SessionSpawnNewResultV1, { type: 'pending' }>
-                | (Omit<CanonicalSpawnError, 'providerError'> & {
-                    providerError?: Omit<CanonicalProviderError, 'connectionId'> & { connectionId?: string };
-                })
-                | Extract<SessionSpawnNewResultV1, { type: 'error'; code: 'update_required' }>
-                | ActionApprovalRequestCreatedResult;
+            type ProjectSpawnResult<Result> =
+                Result extends { type: 'success' }
+                    ? Omit<Result, 'sessionId'> & { sessionId: string }
+                    : Result extends { providerError?: infer ProviderError }
+                        ? Omit<Result, 'providerError'> & {
+                            providerError?: Omit<ProviderError, 'connectionId'> & { connectionId?: string };
+                        }
+                        : Result;
+            type PublicSpawnResult = ProjectSpawnResult<SessionSpawnNewActionResultV1> | ActionApprovalRequestCreatedResult;
             const projectedToPublic = (value: ProjectedSessionSpawnResult): PublicSpawnResult => value;
             const publicToProjected = (value: PublicSpawnResult): ProjectedSessionSpawnResult => value;
             void projectedToPublic;

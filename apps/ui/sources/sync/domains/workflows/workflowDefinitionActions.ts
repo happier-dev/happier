@@ -1,9 +1,12 @@
 import { WorkflowDefinitionCreateRequestV1Schema, WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionDeleteRequestV1Schema, WorkflowDefinitionDeleteResultV1Schema, WorkflowDefinitionGetRequestV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListRequestV1Schema, WorkflowDefinitionListResultV1Schema, WorkflowDefinitionUpdateRequestV1Schema, WorkflowDefinitionUpdateResultV1Schema, type WorkflowDefinitionCreateResultV1, type WorkflowDefinitionDeleteResultV1, type WorkflowDefinitionGetResultV1, type WorkflowDefinitionListResultV1, type WorkflowDefinitionUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { WorkflowArtifactRevisionV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowDefinitionArtifactHeaderV1ReadSchema, type WorkflowArtifactRevisionV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
+import { HappyError } from '@/utils/errors/errors';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { callWorkflowAction, type WorkflowActionCallerContext } from './callWorkflowAction';
+import { callWorkflowAction, type WorkflowActionCallerContext, type WorkflowActionOperation } from './callWorkflowAction';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { WorkflowDefinitionExportResultV1Schema, type WorkflowDefinitionExportResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -22,10 +25,10 @@ export async function captureWorkflowDefinition(params: WorkflowDefinitionCaptur
 }
 
 /** Export reads the saved Artifact once at the canonical document owner. The platform owns delivery. */
-export async function exportSavedWorkflowDocument(params: Readonly<{ definitionId: string; signal?: AbortSignal }>): Promise<WorkflowDefinitionExportResultV1> {
+export async function exportSavedWorkflowDocument(params: Readonly<{ definitionId: string; signal?: AbortSignal }>): Promise<Extract<WorkflowDefinitionExportResultV1, { definitionId: string }>> {
     return callDefinitionAction({ actionId: 'workflow.definition.export',
         input: WorkflowDefinitionGetRequestV1Schema.parse({ definitionId: params.definitionId }),
-        parseResult: (value) => WorkflowDefinitionExportResultV1Schema.parse(value), ...signalOption(params.signal) });
+        parseResult: (value) => WorkflowDefinitionExportResultV1Schema.def.options[0].parse(value), ...signalOption(params.signal) });
 }
 
 /**
@@ -53,21 +56,25 @@ async function callDefinitionAction<TResult>(params: Readonly<{
     actionId: ActionId;
     input: unknown;
     parseResult: (value: unknown) => TResult;
-    signal?: AbortSignal;
     deletedArtifactId?: string;
+    deletedArtifactTitle?: string;
     context?: WorkflowActionCallerContext;
     accountLifetime?: ServerAccountScopeLifetime | null;
-}>): Promise<TResult> {
+}> & WorkflowActionOperation): Promise<TResult> {
     const lifetime = params.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : params.accountLifetime;
     const result = await callWorkflowAction({
         ...params,
         fallbackMessage: 'Workflow definition request failed',
     });
-    if (lifetime?.isCurrent() && (params.actionId === 'workflow.definition.create'
-        || params.actionId === 'workflow.definition.update' || params.actionId === 'workflow.definition.delete')) {
-        // Local writes consume the same content-free wake as writes from another client.
+    if (lifetime?.isCurrent() && params.actionId === 'workflow.definition.delete') {
+        // Deletion retains its landing receipt. The feed publishes content changes
+        // once for every client, including the client that saved them.
         publishHomeAccountChange(lifetime.scope.serverId, undefined,
-            params.deletedArtifactId === undefined ? undefined : { deletedArtifactIds: [params.deletedArtifactId] });
+            { workflowDefinitionsAffect: false,
+                ...(params.deletedArtifactId === undefined ? {} : { deletedWorkflowDefinitionIds: [params.deletedArtifactId],
+                    ...(params.deletedArtifactTitle === undefined ? {} : {
+                        deletedArtifactTitles: { [params.deletedArtifactId]: params.deletedArtifactTitle },
+                    }) }) });
     }
     return result;
 }
@@ -80,12 +87,18 @@ function signalOption(signal: AbortSignal | undefined): Readonly<{ signal?: Abor
 export async function listWorkflowDefinitions(params: Readonly<{
     cursor?: string;
     limit?: number;
+    workflow?: string;
+    definitionId?: string;
+    definitionIds?: readonly string[];
     signal?: AbortSignal;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }> = {}): Promise<WorkflowDefinitionListResultV1> {
     const input = WorkflowDefinitionListRequestV1Schema.parse({
         ...(params.cursor === undefined ? {} : { cursor: params.cursor }),
         ...(params.limit === undefined ? {} : { limit: params.limit }),
+        ...(params.workflow === undefined ? {} : { workflow: params.workflow }),
+        ...(params.definitionId === undefined ? {} : { definitionId: params.definitionId }),
+        ...(params.definitionIds === undefined ? {} : { definitionIds: params.definitionIds }),
     });
     return callDefinitionAction({
         actionId: 'workflow.definition.list',
@@ -115,6 +128,34 @@ export async function getWorkflowDefinition(params: Readonly<{
     });
 }
 
+/** An accepted editor can revalidate its Artifact revision and access without opening its body. */
+export async function readWorkflowDefinitionRevision(params: Readonly<{
+    definitionId: string;
+    accountLifetime: ServerAccountScopeLifetime;
+    signal: AbortSignal;
+}>): Promise<Pick<WorkflowDefinitionGetResultV1, 'definitionId' | 'revision' | 'access'> | null> {
+    const { definitionId, accountLifetime, signal } = params;
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal, undefined, accountLifetime.scope);
+    try {
+        const artifact = await account.readArtifactHeader(definitionId, { signal, fresh: true });
+        account.assertCurrent();
+        if (!artifact?.isDecrypted || !artifact.access || artifact.id !== definitionId) return null;
+        const header = WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(artifact.rawHeader);
+        if (!header.success || header.data.definitionId !== definitionId
+            || header.data.revision.headerVersion !== artifact.headerVersion
+            || header.data.revision.bodyVersion !== artifact.bodyVersion) return null;
+        return { definitionId, revision: header.data.revision, access: artifact.access };
+    } catch (error) {
+        throwIfAborted(signal);
+        // Older Homes without the header projection retain the exact read.
+        if (error instanceof HappyError && (error.status === 400 || error.status === 404 || error.status === 405)) return null;
+        throw error;
+    } finally {
+        account.dispose();
+    }
+}
+
 /**
  * Store a reusable definition. `definition` is the authored candidate in the
  * canonical ingress dialect; the request schema and the Action owner normalize
@@ -124,14 +165,15 @@ export async function createWorkflowDefinition(params: Readonly<{
     definitionId: string;
     definition: unknown;
     metadata: WorkflowDefinitionMetadataV1;
-    signal?: AbortSignal;
+    intendedTriggers?: readonly WorkflowIntendedTriggerV1[];
     context?: WorkflowActionCallerContext;
     accountLifetime?: ServerAccountScopeLifetime | null;
-}>): Promise<WorkflowDefinitionCreateResultV1> {
+}> & WorkflowActionOperation): Promise<WorkflowDefinitionCreateResultV1> {
     const input = WorkflowDefinitionCreateRequestV1Schema.parse({
         definitionId: params.definitionId,
         definition: params.definition,
         metadata: params.metadata,
+        ...(params.intendedTriggers === undefined ? {} : { intendedTriggers: params.intendedTriggers }),
     });
     return callDefinitionAction({
         actionId: 'workflow.definition.create',
@@ -140,6 +182,7 @@ export async function createWorkflowDefinition(params: Readonly<{
         ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
         ...(params.context === undefined ? {} : { context: params.context }),
         ...signalOption(params.signal),
+        ...(params.operationProgress === undefined ? {} : { operationProgress: params.operationProgress }),
     });
 }
 
@@ -155,15 +198,16 @@ export async function updateWorkflowDefinition(params: Readonly<{
     expectedRevision: WorkflowArtifactRevisionV1;
     definition: unknown;
     metadata: WorkflowDefinitionMetadataV1;
-    signal?: AbortSignal;
+    intendedTriggers?: readonly WorkflowIntendedTriggerV1[];
     context?: WorkflowActionCallerContext;
     accountLifetime?: ServerAccountScopeLifetime | null;
-}>): Promise<WorkflowDefinitionUpdateResultV1> {
+}> & WorkflowActionOperation): Promise<WorkflowDefinitionUpdateResultV1> {
     const input = WorkflowDefinitionUpdateRequestV1Schema.parse({
         definitionId: params.definitionId,
         expectedRevision: params.expectedRevision,
         definition: params.definition,
         metadata: params.metadata,
+        ...(params.intendedTriggers === undefined ? {} : { intendedTriggers: params.intendedTriggers }),
     });
     return callDefinitionAction({
         actionId: 'workflow.definition.update',
@@ -172,6 +216,7 @@ export async function updateWorkflowDefinition(params: Readonly<{
         ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
         ...(params.context === undefined ? {} : { context: params.context }),
         ...signalOption(params.signal),
+        ...(params.operationProgress === undefined ? {} : { operationProgress: params.operationProgress }),
     });
 }
 
@@ -181,6 +226,8 @@ export async function updateWorkflowDefinition(params: Readonly<{
  */
 export async function deleteWorkflowDefinition(params: Readonly<{
     definitionId: string;
+    /** The saved title the caller already read, for local landing feedback after the row disappears. */
+    title?: string;
     signal?: AbortSignal;
     onTransportIssued?: () => void;
     accountLifetime?: ServerAccountScopeLifetime | null;
@@ -190,6 +237,7 @@ export async function deleteWorkflowDefinition(params: Readonly<{
         actionId: 'workflow.definition.delete',
         input,
         deletedArtifactId: input.definitionId,
+        ...(params.title === undefined ? {} : { deletedArtifactTitle: params.title }),
         parseResult: (value) => WorkflowDefinitionDeleteResultV1Schema.parse(value),
         ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
         ...signalOption(params.signal),

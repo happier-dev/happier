@@ -64,6 +64,8 @@ export type MaterializeNextPendingOptions = {
   reconcileWhenEmpty?: 'force' | 'throttled' | 'skip';
   deliveryTiming?: PendingMaterializationDeliveryTiming;
   expectedRuntimeActivityRevision?: number;
+  /** Locally held Follow wakes whose source Home uses to constrain the next claim. */
+  retainedFollowWakeLocalIds?: readonly string[];
   onDiagnosticPhase?: (phase: PendingMaterializationDiagnosticPhase) => void;
 };
 
@@ -87,6 +89,8 @@ export interface SessionClientPort {
   readQuestionSessionSnapshot?(sessionId: string): Promise<QuestionSessionSnapshot | null>;
   yieldQuestionTurn?(sourceTurnId: string): Promise<boolean>;
   readQuestionWaitTurnId?(): string | null;
+  /** Re-evaluates one completed-turn candidate on Home publication or reconnect. */
+  observeFinishedTurn?(turnId: string, onFinished: () => void): () => void;
   clearQuestionWaitTurn?(sourceTurnIds?: readonly string[]): void | Promise<void>;
 
   enqueueSessionEventCommitted?(
@@ -159,6 +163,7 @@ export interface SessionClientPort {
   keepAlive(thinking: boolean, mode: 'local' | 'remote'): void;
 
   getMetadataSnapshot(): Metadata | null;
+  getPendingMessageEditHoldIds?(): readonly string[] | null;
   getCommittedUserMessageSeq?(localId: string): number | null;
   subscribeCommittedUserMessageSeq?(listener: CommittedUserMessageSeqListener): () => void;
   subscribePendingProviderInputRetirement?(listener: (localId: string) => void): () => void;

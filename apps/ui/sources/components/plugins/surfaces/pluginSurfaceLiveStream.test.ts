@@ -1,6 +1,12 @@
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createActionExecutor, isApprovalRequiredByActionsSettings, normalizeActionsSettingsV1,
-    type ActionExecutorDeps, type ApprovalRequest } from '@happier-dev/protocol';
+import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+
+import { normalizeActionsSettingsV1} from '@happier-dev/protocol/actions/actionSettings';
+import {
+    type ActionExecutorDeps} from '@happier-dev/protocol/actions/executor/types';
+import { type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { PluginUiHostApiRequestEnvelopeV1, PluginUiSurfaceContextV1, PluginLiveStreamReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 import { createPluginSurfaceActionHostApi } from './pluginSurfaceActionDispatch';
 import { createPluginSurfaceLiveStreamOwner } from './pluginSurfaceLiveStream';
@@ -15,16 +21,20 @@ const surface: PluginUiSurfaceContextV1 = { pluginId: 'acme.viewer', contributio
 function request(reference: PluginLiveStreamReferenceV1, subscriptionId = 'view-1'): PluginUiHostApiRequestEnvelopeV1 {
     return { version: 1, requestId: subscriptionId, surface, method: 'watchLiveStream', payload: { reference, subscriptionId } };
 }
-function owner(decision: 'approve' | 'reject' = 'reject', pendingDecision?: Promise<'approve' | 'reject'>) {
+function owner(decision: 'approve' | 'reject' = 'reject', pendingDecision?: Promise<'approve' | 'reject'>,
+    /** Rewrites the stored record after the real decision, to prove the consumer's own refusals. */
+    alterSettled?: (settled: ApprovalRequest) => ApprovalRequest) {
     let approval: ApprovalRequest | undefined;
     const requests: ApprovalRequest[] = [];
     const admissions: unknown[] = [];
+    const decided = new Map<string, Promise<unknown>>();
     const deps = {
         approvalsCreate: async (input) => { approval = input.request; requests.push(approval); return { artifactId: `approval-${requests.length}` }; },
+        approvalsGet: async () => approval ?? null,
         approvalsUpdate: async (input) => { approval = input.request; return { ok: true as const }; },
         approvalsWaitForDecision: async () => ({ decision: pendingDecision ? await pendingDecision : decision, request: approval! }),
         isApprovalExecutionOriginCurrent: async () => true,
-        isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, normalizeActionsSettingsV1({ v: 1 }), context),
+        readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
     } satisfies Partial<ActionExecutorDeps>;
     // Boundary fixture supplies only approval storage/decision ports; unrelated Session ports are not exercised.
     const executor = createActionExecutor(deps as unknown as ActionExecutorDeps);
@@ -39,6 +49,19 @@ function owner(decision: 'approve' | 'reject' = 'reject', pendingDecision?: Prom
     const lifetime = new AbortController();
     const viewing = createPluginSurfaceLiveStreamOwner({ pluginId: surface.pluginId, occurrenceId: 'viewer-1',
         machineId: 'machine-1', serverId: 'home-1', lifetimeSignal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted,
+        scope: { serverId: 'home-1', accountId: 'account-1' },
+        fetchArtifact: async (artifactId: string): Promise<DecryptedArtifact | null> => {
+            if (!approval) return null;
+            // The person decides through the real Action owner; the viewer then
+            // reads exactly the record that owner persisted.
+            if (!decided.has(artifactId)) decided.set(artifactId, (async () => executor.execute('approval.request.decide', {
+                artifactId, decision: pendingDecision ? await pendingDecision : decision,
+            }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home-1', runtimeAccountId: 'account-1' }))());
+            await decided.get(artifactId);
+            const settled = alterSettled ? alterSettled(approval) : approval;
+            return { id: artifactId, title: null, header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2, isDecrypted: true };
+        },
         executeAction: async (request, options) => {
             const admission = await actionHost.handleRequest(request, options);
             admissions.push(admission);
@@ -48,20 +71,23 @@ function owner(decision: 'approve' | 'reject' = 'reject', pendingDecision?: Prom
 }
 beforeEach(() => { rpc.mockReset().mockResolvedValue({ ok: true, source }); });
 describe('mounted live stream viewing', () => {
-    it('does not admit a viewing when its mount retires while Action approval is pending', async () => {
+    it.each(['mount', 'resource'] as const)('does not admit a viewing when its %s retires while Action approval is pending', async mode => {
         let answer: ((decision: 'approve' | 'reject') => void) | undefined;
         const { viewing, lifetime, requests } = owner('approve', new Promise(resolve => { answer = resolve; }));
         const pending = viewing.watchLiveStream(request({ kind: 'host', sourceId: source.sourceId }));
         await vi.waitFor(() => expect(requests).toHaveLength(1));
-        lifetime.abort();
+        if (mode === 'mount') lifetime.abort();
+        else viewing.disposeHostResource({ ...request({ kind: 'host', sourceId: source.sourceId }), method: 'disposeHostResource', payload: { subscriptionId: 'view-1' } });
         answer?.('approve');
         expect(await pending).toMatchObject({ code: 'unavailable' });
         expect(viewing.readViewing('view-1')).toBeNull();
     });
-    it('refuses foreign plugin sources and refused host viewing before a private descriptor becomes usable', async () => {
+    it('resolves another plugin producer without host approval and refuses rejected host viewing', async () => {
         const { viewing, requests } = owner();
-        expect(await viewing.watchLiveStream(request({ kind: 'plugin', source: { pluginId: 'acme.foreign', localId: 'screen' } }))).toMatchObject({ code: 'unavailable' });
-        expect(rpc).not.toHaveBeenCalled();
+        rpc.mockResolvedValueOnce({ ok: true, source: { ...source, requiresApproval: false } });
+        expect(await viewing.watchLiveStream(request({ kind: 'plugin', source: { pluginId: 'acme.foreign', localId: 'screen' } }, 'foreign'))).toEqual({ kind: 'ready', subscriptionId: 'foreign' });
+        expect(viewing.readViewing('foreign')).toMatchObject({ sourceId: source.sourceId });
+        expect(requests).toHaveLength(0);
         expect(await viewing.watchLiveStream(request({ kind: 'host', sourceId: source.sourceId }))).toMatchObject({ code: 'unavailable' });
         expect(viewing.readViewing('view-1')).toBeNull();
         expect(requests).toHaveLength(1);
@@ -79,6 +105,18 @@ describe('mounted live stream viewing', () => {
         expect(requests).toHaveLength(2);
         viewing.disposeHostResource({ ...request({ kind: 'host', sourceId: source.sourceId }), method: 'disposeHostResource', payload: { subscriptionId: 'view-1' } });
         expect(viewing.readViewing('view-1')).toBeNull();
+        viewing.dispose();
+    });
+    it.each([
+        ['another source occurrence', (settled: ApprovalRequest) => settled.execution?.ok ? { ...settled,
+            execution: { ...settled.execution, result: { admitted: true, sourceId: source.sourceId, sourceOccurrenceId: 'screen-2' } } } : settled],
+        ['another invocation', (settled: ApprovalRequest) => settled.v === 2 ? { ...settled,
+            executionOriginV1: { ...settled.executionOriginV1, requestId: 'foreign-request' } } : settled],
+    ] as const)('refuses an approved record for %s', async (_case, alterSettled) => {
+        const { viewing, requests } = owner('approve', undefined, alterSettled);
+        expect(await viewing.watchLiveStream(request({ kind: 'host', sourceId: source.sourceId }))).toMatchObject({ code: 'unavailable' });
+        expect(viewing.readViewing('view-1')).toBeNull();
+        expect(requests).toHaveLength(1);
         viewing.dispose();
     });
     it('cancels pending descriptor disclosure on resource disposal and mount retirement', async () => {

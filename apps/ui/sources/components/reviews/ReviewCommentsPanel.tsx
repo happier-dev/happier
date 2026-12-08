@@ -1,8 +1,8 @@
 import React from 'react';
-import { ScrollView, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { ReviewCommentStateV1, ReviewCommentV1 } from '@happier-dev/protocol';
+import { ReviewCommentStateV1Schema, type ReviewCommentStateV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { reviewCommentTransitionAllowedV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -29,6 +29,7 @@ export type ReviewCommentBulkTransitionResult = Readonly<{
 
 export type ReviewCommentsPanelProps = Readonly<{
     comments: readonly ReviewCommentV1[];
+    serverId?: string;
     labels: ReviewCommentLabels & Readonly<{ filtersTitle: string }>;
     selectedStates?: readonly ReviewCommentStateV1[];
     stateOptions?: readonly ReviewCommentStateV1[];
@@ -37,17 +38,22 @@ export type ReviewCommentsPanelProps = Readonly<{
     onReply?: (input: Readonly<{ parentCommentId: string }>) => void;
     onBulkTransition?: (input: ReviewCommentBulkTransitionInput) => void;
     bulkTransitionResult?: ReviewCommentBulkTransitionResult | null;
+    listFooter?: React.ReactElement | null;
     testID?: string;
 }>;
 
-export function ReviewCommentsPanel(props: ReviewCommentsPanelProps) {
-    const stateOptions = props.stateOptions ?? ['proposed', 'open', 'delegated', 'pending_review', 'resolved', 'dismissed'];
-    const eligibleIds = (toState: ReviewCommentStateV1) => props.comments
-        .filter((comment) => !comment.flags.redacted && !comment.tombstone
-            && reviewCommentTransitionAllowedV1(comment.state, toState))
-        .map((comment) => comment.id);
-    const resolvableIds = eligibleIds('resolved');
-    const dismissibleIds = eligibleIds('dismissed');
+export const ReviewCommentsPanel = React.memo(function ReviewCommentsPanel(props: ReviewCommentsPanelProps) {
+    const stateOptions = props.stateOptions ?? ReviewCommentStateV1Schema.options;
+    const { resolvableIds, dismissibleIds } = React.useMemo(() => {
+        const resolvableIds: string[] = [];
+        const dismissibleIds: string[] = [];
+        for (const comment of props.comments) {
+            if (comment.flags.redacted || comment.tombstone || (comment.reviewId && comment.finding)) continue;
+            if (reviewCommentTransitionAllowedV1(comment.state, 'resolved')) resolvableIds.push(comment.id);
+            if (reviewCommentTransitionAllowedV1(comment.state, 'dismissed')) dismissibleIds.push(comment.id);
+        }
+        return { resolvableIds, dismissibleIds };
+    }, [props.comments]);
     const canBulkTransition = props.onBulkTransition && (resolvableIds.length > 0 || dismissibleIds.length > 0);
     return (
         <View testID={props.testID} style={styles.panel}>
@@ -90,22 +96,21 @@ export function ReviewCommentsPanel(props: ReviewCommentsPanelProps) {
                 </View>
             ) : null}
             {/* The toolbar stays put; only the comments scroll within the room the host gives them. */}
-            <ScrollView style={styles.list} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-                <ReviewCommentsList
-                    comments={props.comments}
-                    labels={props.labels}
-                    cardActions={props.cardActions}
-                    onReply={props.onReply}
-                    testID={props.testID ? `${props.testID}-list` : undefined}
-                />
-            </ScrollView>
+            <ReviewCommentsList
+                comments={props.comments}
+                serverId={props.serverId}
+                labels={props.labels}
+                cardActions={props.cardActions}
+                onReply={props.onReply}
+                listFooter={props.listFooter}
+                testID={props.testID ? `${props.testID}-list` : undefined}
+            />
         </View>
     );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
-    panel: { gap: theme.space.s8, flexShrink: 1, minHeight: 0 },
-    list: { flexShrink: 1, minHeight: 0 },
+    panel: { gap: theme.space.s8, flex: 1, minHeight: 0 },
     toolbar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: theme.space.s16, rowGap: theme.space.s6 },
     filters: { flexShrink: 1, minWidth: 0 },
     bulk: { flexDirection: 'row', alignItems: 'center', columnGap: theme.space.s16 },

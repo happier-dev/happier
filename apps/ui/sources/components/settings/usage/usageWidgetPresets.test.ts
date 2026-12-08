@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createWidgetSurfaceArtifactPortV1,
     flattenWidgetLayoutWidgetsV1, resolveConfiguredWidgetInputs, readBuiltinWidgetDescriptorV1,
     WidgetAreaPresetV1Schema, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
-import { createUsageWidgetPresets, USAGE_WIDGET_PRESET_IDS } from './usageWidgetPresets';
+import { createUsageSessionWidgetPresets, createUsageWidgetPresets, USAGE_WIDGET_PRESET_IDS } from './usageWidgetPresets';
 import { buildWidgetCandidateSetup } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { selectBuiltinWidgetCandidates } from '@/components/widgets/widgetCatalog';
 import { resolveWidgetGroupCells } from '@happier-dev/plugin-ui/components';
@@ -26,6 +26,13 @@ describe('Usage host fragment presets', () => {
             expect(row.instance.bindings.period).toEqual({ kind: 'context', slot: 'period' });
             expect(row.instance.bindings.metric).toBeUndefined();
         }
+    });
+    it('gives one Session its own view: the autopsy and what shaped it, nothing about the Account', () => {
+        const presets = createUsageSessionWidgetPresets('Session').map(preset => WidgetAreaPresetV1Schema.parse(preset));
+        expect(presets.map(preset => preset.id)).toEqual(['session']);
+        const widgets = flattenWidgetLayoutWidgetsV1(presets[0]!.items).map(row => row.instance.definition);
+        // Efficiency's ratios (per merged PR, kept change) are per period: one Session has none (acceptance 11-21 #15).
+        expect(widgets).toEqual([{ kind: 'builtin', id: 'usage_session_value' }, { kind: 'builtin', id: 'usage_breakdowns' }]);
     });
     it('initializes legacy Overview presentation without overwriting other host presets', () => {
         const presets = createUsageWidgetPresets(names, { initialMetric: 'cost' }).map(preset => WidgetAreaPresetV1Schema.parse(preset));
@@ -59,14 +66,14 @@ describe('Usage host fragment presets', () => {
         const read = await owner.readState();
         expect(read.kind).toBe('missing');
         expect(read.layout.items).toEqual(presets[0]!.items);
-        // One Card · Lines group: the period's figures lead as one band, then the tall daily bars beside capacity.
+        // One Card · Lines group whose top band is the daily bars on the left half and, on the right half, the
+        // period's figures over Capacity (lab d2top-A, PLAN U5).
         const first = read.layout.items[0]!;
         expect(first).toMatchObject({ kind: 'group', width: 'full' });
         expect(first.kind === 'group' ? first.children.slice(0, 3) : []).toMatchObject([
-            { size: 'full', instance: { definition: { id: 'usage_period_summary' } } },
             { size: 'tall', instance: { definition: { id: 'usage_daily' } } },
+            { size: 'medium', instance: { definition: { id: 'usage_period_summary' } } },
             { size: 'medium', instance: { definition: { id: 'usage_capacity' } } }]);
-        // Overview: the Projections list beside Efficiency over Rhythm, so neither column ends in a half-empty cell.
         // Costs: the daily cost bars beside Breakdowns over Efficiency, so the chart gets a real plot height (lab d2views-COST 2-up).
         const bandsOf = (presetId: string) => {
             const group = presets.find(preset => preset.id === presetId)!.items[0]!;
@@ -78,25 +85,35 @@ describe('Usage host fragment presets', () => {
             return packWidgetGroupBands(resolveWidgetGroupCells('corePage', kids.map(child => ({ id: child.instance.id, size: child.size }))), 2)
                 .map(band => band.kind === 'row' ? [[nameOf(band.cell.id)]] : band.kind === 'columns' ? band.columns.map(column => column.map(cell => nameOf(cell.id))) : []);
         };
-        // Overview: Daily shares its band with Capacity alone (lab d2views-OV), so the chart's cell is not
-        // held open by a two-widget column beside it.
-        expect(bandsOf('overview').slice(0, 2)).toEqual([[['usage_period_summary']], [['usage_daily'], ['usage_capacity']]]);
-        expect(bandsOf('overview').slice(-1)).toEqual([[['usage_projections'], ['usage_efficiency', 'usage_rhythm']]]);
-        expect(bandsOf('costs')).toEqual([[['usage_cost_facts']], [['usage_daily'], ['usage_breakdowns', 'usage_efficiency']],
+        // Overview's top band: the chart's half beside the figures and Capacity (lab d2top-A). Efficiency pairs
+        // with Rhythm (both fill from sessions), so on a first run both are empty together.
+        expect(bandsOf('overview')).toEqual([[['usage_daily'], ['usage_period_summary', 'usage_capacity']],
+            [['usage_projections']], [['usage_coach']], [['usage_efficiency'], ['usage_rhythm']]]);
+        // Costs: the daily cost bars beside the agents' costs, both tall lists of the same rows, then Efficiency as its own
+        // band as on Usage, so neither column of the 2-up runs ~300 px past the other (R4 leftover).
+        expect(bandsOf('costs')).toEqual([[['usage_cost_facts']], [['usage_daily'], ['usage_breakdowns']], [['usage_efficiency']],
             [['usage_plan_fit']], [['usage_outcomes']]]);
-        // Plans: Capacity, then Projections and Plan fit stack beside the longer Resets list instead of leaving a column empty.
-        expect(bandsOf('plans')).toEqual([[['usage_capacity']], [['usage_projections', 'usage_plan_fit'], ['usage_resets']]]);
+        // How you work: per-agent rows pair with per-agent rows and summaries with summaries, so no column holds a gap.
+        expect(bandsOf('how-you-work')).toEqual([[['usage_rhythm']], [['usage_human_loop']],
+            [['usage_parallel', 'usage_planet', 'usage_rhythm'], ['usage_run_length', 'usage_recap', 'usage_rhythm']]]);
+        // Plans (lab p2sheet-D, a two-column sheet): Limits leads, where each live window lands beside what each plan is
+        // worth (two short lists), then the reset planner across the days as its own band (acceptance 11-21 #3).
+        expect(bandsOf('plans')).toEqual([[['usage_capacity']], [['usage_projections'], ['usage_plan_fit']], [['usage_resets']]]);
+        // Recap (lab urecap-M, PLAN §4.7 urecap monthly/year) is one report: the sentence and its one fact row, then the
+        // period's chart second, then night work. Period summary would repeat the fact row, so it is not mounted (77B V12/V14).
+        // The period by Agent is drawn inside the report, second, before its highlights (acceptance 78 N4).
+        expect(bandsOf('recap')).toEqual([[['usage_recap']], [['usage_night_shift']]]);
     });
 
     it('uses declared Usage inputs for every definition; Home owns values and Project follows only projects', () => {
         const presets = createUsageWidgetPresets(names).map(preset => WidgetAreaPresetV1Schema.parse(preset));
-        expect(presets.length).toBe(9);
+        expect(presets.length).toBe(10);
         const ids = new Set(presets.flatMap(preset => flattenWidgetLayoutWidgetsV1(preset.items).map(row => row.instance.definition.kind === 'builtin' ? row.instance.definition.id : '')));
         expect([...ids].sort()).toEqual(['usage_daily', 'usage_period_summary', 'usage_cost_facts', 'usage_flow', 'usage_efficiency',
             'usage_breakdowns', 'usage_capacity', 'usage_projections', 'usage_resets', 'usage_plan_fit', 'usage_project_ledger', 'usage_session_value',
             'usage_outcomes', 'usage_coach', 'usage_rhythm', 'usage_parallel', 'usage_human_loop', 'usage_recap', 'usage_sources',
             'usage_score', 'usage_orbit', 'usage_constellation', 'usage_planet', 'usage_run_length',
-            'usage_source_coverage', 'usage_unpriced'].sort());
+            'usage_source_coverage', 'usage_unpriced', 'usage_night_shift'].sort());
         for (const preset of presets) for (const row of flattenWidgetLayoutWidgetsV1(preset.items)) {
             const descriptor = readBuiltinWidgetDescriptorV1(row.instance.definition)!;
             expect(descriptor).not.toBeNull();

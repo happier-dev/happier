@@ -16,11 +16,13 @@ export function buildStackFixtureEnv({
   const isolatedRunnerEnv = stripStackEnv ? sanitizeStackTestRunnerEnv(baseEnv) : {};
   const isolatedRoot = isolatedRunnerEnv.HAPPIER_STACK_TEST_ISOLATED_ROOT;
   const seed = stripStackEnv
-    ? Object.fromEntries(Object.entries(baseEnv ?? {}).filter(([key]) => !key.startsWith('HAPPIER_STACK_')))
+    ? Object.fromEntries(Object.entries(isolatedRunnerEnv).filter(([key]) => !key.startsWith('HAPPIER_STACK_')))
     : { ...(baseEnv ?? {}) };
 
   return sanitizeDefinedEnv({
     ...seed,
+    // Ordinary fixtures must never provision or retire a real host relay.
+    HAPPIER_IROH_RELAY_POLICY: 'disabled',
     ...(homeDir ? { HAPPIER_STACK_HOME_DIR: homeDir } : {}),
     ...(storageDir ? { HAPPIER_STACK_STORAGE_DIR: storageDir } : {}),
     ...(workspaceDir ? { HAPPIER_STACK_WORKSPACE_DIR: workspaceDir } : {}),
@@ -30,6 +32,7 @@ export function buildStackFixtureEnv({
     ...(stripStackEnv ? {
       HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
       ...(isolatedRoot ? {
+        HAPPIER_STACK_TEST_ISOLATED_ROOT: isolatedRoot,
         HAPPIER_STACK_CANONICAL_HOME_DIR: isolatedRunnerEnv.HAPPIER_STACK_CANONICAL_HOME_DIR,
       } : {}),
     } : {}),

@@ -9,6 +9,13 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createSessionClientExecutionRunService } from '@/api/session/client/executionRuns/createSessionClientExecutionRunService';
 import { createPluginSessionHandleCapabilitiesFactory } from '@/session/services/pluginSessionHandleCapabilities';
+import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import { SessionPermissionMediationRecordStoredSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import type { SessionPermissionMediationRecordStored } from '@happier-dev/protocol';
 import type {
     HostSessionApprovalRequest,
     HostSessionConfirmationRequest,
@@ -28,7 +35,8 @@ vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc }));
 
 function createFixture(
     overrides: Partial<Omit<NativeAgentSessionInteractionParams, 'permissionHandler' | 'sessionId'>> = {},
-    options: Readonly<{ mode?: 'default' | 'yolo'; presentationAvailable?: boolean }> = {},
+    options: Readonly<{ mode?: 'default' | 'yolo'; presentationAvailable?: boolean; mcpToolContext?: McpToolPolicyContext;
+        sessionOverrides?: Partial<ApiSessionClient> }> = {},
 ) {
     // Only Session state and the authenticated server RPC transport are replaced.
     // The existing transport testkit stamps the account actor required by permission replies.
@@ -36,12 +44,14 @@ function createFixture(
     const session = createMutableApiSessionClientFixture({
         sessionId: 'session-1',
         overrides: {
+            ...options.sessionOverrides,
             // The transport testkit intentionally implements only registration/delivery.
             rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'],
         },
     });
     const handler = new ProviderEnforcedPermissionHandler(session, {
         logPrefix: '[Native interaction test]', getWorkspaceWrites: () => 'allow',
+        getMcpToolContext: () => options.mcpToolContext ?? null,
     });
     handler.setPermissionMode(options.mode ?? 'default');
     const lifetime = new AbortController();
@@ -78,10 +88,13 @@ function createFixture(
             const [id, request] = Object.entries(session.__getAgentState().requests ?? {})[0]!;
             return { id, request };
         },
-        async respond(input: unknown, kind: 'user_action' | 'permission' = 'user_action') {
+        async respond(input: unknown, kind: 'user_action' | 'permission' = 'user_action', relationship?: 'sharedApprover') {
             const respond = rpc.handlers.get(kind === 'user_action' ? 'session.user_action.answer' : 'session.permission.respond');
             if (!respond) throw new Error('Expected registered Session response RPC');
-            return await respond(input);
+            return await respond(input, relationship ? { signal: new AbortController().signal, authorization: {
+                kind: 'session.permission.respond', sessionId: session.sessionId,
+                actor: { kind: 'accountUser', accountId: 'shared-account', relationship },
+            } } : undefined);
         },
     });
 }
@@ -113,6 +126,307 @@ const questionsRequest: HostSessionQuestionsRequest = {
 };
 
 describe('native Agent current-session interactions', () => {
+    it('projects and remotely settles native tool IDs across a completed turn and its follow-up', async () => {
+        const sourceAuthority = { kind: 'mediatedExternal', mediatorPluginId: 'happier.channels',
+            sourceRef: 'channels:binding:router-child', sourceRevisionOrEpoch: '1:1',
+            admittedPermissionCeiling: 'default', remoteApprovalMaxScope: 'request' } as const;
+        type Witness = ReturnType<NonNullable<NativeAgentSessionInteractionParams['readActiveTurnAdmissionWitness']>>;
+        let witness: Witness = null;
+        const records = new Map<string, SessionPermissionMediationRecordStored>();
+        const key = (identity: Readonly<{ turnId: string; requestId: string }>) => JSON.stringify([identity.turnId, identity.requestId]);
+        const fixture = createFixture({ interactionDeadlineMs: undefined, readActiveTurnAdmissionWitness: () => witness }, {
+            // Replace only the durable Session transport. The public interaction,
+            // causal carrier, permission coordinator, and mediation codec stay real.
+            sessionOverrides: {
+                getStoredContentEncryptionContext: () => ({ mode: 'plain', ctx: null }),
+                readPermissionMediationRecord: async ({ identity }) => records.get(key(identity)) ?? null,
+                writePermissionMediationRecord: async ({ identity, request }) => {
+                    const previous = records.get(key(identity));
+                    if ((previous?.revision ?? null) !== request.expectedRevision) {
+                        throw Object.assign(new Error('conflict'), { code: 'permission_mediation_record_conflict' });
+                    }
+                    const stored = SessionPermissionMediationRecordStoredSchema.parse({ ...identity, kind: request.kind,
+                        content: request.content, revision: 'ssr1.AAAACnJlY29yZC1vbmUAAAAB' });
+                    records.set(key(identity), stored);
+                    return stored;
+                },
+                listPermissionMediationRecords: async () => ({ records: [...records.values()], nextCursor: null, hasNext: false }),
+                prunePermissionMediationRecord: async ({ identity }) => { records.delete(key(identity)); },
+            },
+        });
+        const source = { mediatorPluginId: sourceAuthority.mediatorPluginId, sourceRef: sourceAuthority.sourceRef,
+            sourceRevisionOrEpoch: sourceAuthority.sourceRevisionOrEpoch };
+        for (const [ordinal, decision, status] of [[1, 'allow', 'approved'], [2, 'deny', 'declined']] as const) {
+            const turnId = `native-turn-${ordinal}`;
+            const toolCallId = `provider-item-${ordinal}`;
+            // Install the admitted input before publishing the provider request;
+            // the preceding turn has already settled when the follow-up arrives.
+            witness = { inputId: `input-${ordinal}`, turnId, userMessageSeq: ordinal, userMessageSeqs: [ordinal],
+                causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default', sourceAuthority } };
+            const pending = fixture.public.requestApproval({ ...approvalRequest,
+                subject: { ...approvalRequest.subject, toolCallId } });
+            const published = await fixture.publishedRequest();
+            expect(published.id).toBe(toolCallId);
+            const projection = fixture.handler.listMediatedPendingRequests(source);
+            expect(projection).toMatchObject({ truncated: false, requests: [{ requestId: toolCallId, turnId }] });
+            expect(projection.requests).toHaveLength(1);
+            await expect(fixture.handler.respondToMediatedPendingPermission({ sessionId: fixture.session.sessionId,
+                turnId, requestId: projection.requests[0]!.requestId, sourceRef: source.sourceRef,
+                sourceRevisionOrEpoch: source.sourceRevisionOrEpoch, idempotencyKey: `chat-control-${ordinal}`,
+                actor: { namespace: 'discord', principalId: 'owner' }, decision, scope: 'request',
+                mediator: { pluginId: 'happier.channels', contributionLocalId: 'provider/observation-ingest-v1' },
+            })).resolves.toMatchObject({ status: 'applied' });
+            const result = await pending;
+            expect(result).toMatchObject({ kind: 'approval', status });
+            expect(result.requestId).not.toBe(toolCallId);
+            witness = null;
+            expect(fixture.handler.listMediatedPendingRequests(source).requests).toEqual([]);
+            expect(fixture.session.__getAgentState().completedRequests?.[toolCallId]).toMatchObject({
+                decision: decision === 'allow' ? 'approved' : 'denied', turnId,
+            });
+        }
+    });
+
+    it.each([
+        ['option_1', 'approved', false, undefined, 'tool'],
+        ['option_4', 'denied', false, undefined, 'tool'],
+        ['option_4', 'denied', true, undefined, 'tool'],
+        ['option_1', 'approved', false, 'sharedApprover', 'tool'],
+        ['option_3', 'approved', false, 'sharedApprover', 'tool'],
+        ['option_3', 'approved', false, undefined, 'tool'],
+        ['option_3', 'denied', false, undefined, 'plan'],
+    ] as const)('applies the exact Claude terminal native selection %s (%s, failure=%s, actor=%s, %s) before settlement', async (choiceId, decision, failSend, relationship, kind) => {
+        const { readFileSync } = await import('node:fs');
+        const { createClaudeNativeAgentSdkContext } = await import('../../../../../../../packages/plugins/claude/src/agent/runtime/nativeServices');
+        const { createClaudeUnifiedResumeChoiceStartupHandler } = await import('../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/resumeChoice/startup');
+        const { createFakeControlPort } = await import('../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/fakeControlPort');
+        const { parseClaudeScreenState } = await import('../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/screenState');
+        const fixture = createFixture({ interactionDeadlineMs: undefined,
+            credentials: { token: 'fixture-account-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        });
+        const nativeScreen = readFileSync(new URL('../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.309-permission-no-focused.txt', import.meta.url), 'utf8');
+        const planScreen = kind === 'plan' ? readFileSync(new URL('../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.304-plan-exit.txt', import.meta.url), 'utf8') : '';
+        const screen = kind === 'plan' ? planScreen.replace('   ❯ 1.', '     1.').replace('     3.', '   ❯ 3.')
+            : choiceId === 'option_1' ? nativeScreen.replace('   1. Yes', ' ❯ 1. Yes').replace(' ❯ 4. No', '   4. No')
+            : choiceId === 'option_3' ? nativeScreen.replace('   3. Yes', ' ❯ 3. Yes').replace(' ❯ 4. No', '   4. No') : nativeScreen;
+        const feedback = 'Keep this harmless probe; do not execute the plan.';
+        const port = createFakeControlPort({ captures: [screen,
+            ...(kind === 'plan' ? [screen.replace('Tell Claude what to change', feedback)] : []),
+            '──────────────────\n❯ \n──────────────────'],
+            ...(failSend ? { failSendKeys: ['Enter'] } : {}) });
+        const context = {
+            services: { logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, exec: {},
+                sessions: fixture.sessions, interactions: fixture.public },
+            session: { services: {} },
+        } as unknown as AgentSessionRuntimeContext;
+        const handler = createClaudeUnifiedResumeChoiceStartupHandler({ ctx: createClaudeNativeAgentSdkContext(context),
+            sessionId: 'session-1', port, settleMs: 0, wait: async () => {} });
+        onTestFinished(() => handler.dispose());
+        await handler.observeSessionHook({ hook_event_name: 'ClaudeNativePrompt', session_id: 'native',
+            tool_use_id: 'terminal-permission', tool_name: kind === 'plan' ? 'ExitPlanMode' : 'Bash',
+            tool_input: kind === 'plan' ? { plan: 'Review the change' } : { command: 'ruby -e "puts 1"' },
+            happierResponseLocation: 'app_and_terminal' });
+        await handler.handle(parseClaudeScreenState(screen));
+        const { id, request } = await fixture.publishedRequest();
+        expect(request).toMatchObject({ kind: 'permission', tool: kind === 'plan' ? 'ExitPlanMode' : 'Bash', nativeChoices: {
+            choices: kind === 'plan' ? [
+                { id: 'option_1', label: 'Yes, and use auto mode', scope: 'session',
+                    response: { updatedPermissions: [{ type: 'setMode', mode: 'auto', destination: 'session' }] } },
+                { id: 'option_2', label: 'Yes, manually approve edits', scope: 'session' },
+                { id: 'option_3', label: 'Tell Claude what to change', decision: 'denied', allowsFeedback: true },
+            ] : [
+                { id: 'option_1', label: 'Yes', decision: 'approved', scope: 'once' },
+                { id: 'option_2', label: 'Yes, and don’t ask again for: ruby *', scope: 'localPersistent' },
+                { id: 'option_3', label: 'Yes, and switch to auto mode · auto mode handles these prompts for you', scope: 'session' },
+                { id: 'option_4', label: 'No', decision: 'denied', scope: 'once' },
+            ],
+        } });
+        const reply = fixture.respond({ id, nativeChoice: { requirementId: request.nativeChoices!.requirementId, choiceId,
+            ...(kind === 'plan' ? { feedback } : {}),
+        } }, 'permission', relationship);
+        if (relationship && choiceId === 'option_3') {
+            await expect(reply).resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+            expect(port.sentKeys).toEqual([]);
+            expect(fixture.session.__getAgentState().requests?.[id]).toBeDefined();
+            expect(fixture.session.__getAgentState().completedRequests?.[id]).toBeUndefined();
+            return;
+        }
+        if (failSend) {
+            await expect(reply).rejects.toThrow();
+            expect(fixture.session.__getAgentState().requests?.[id]).toBeDefined();
+            expect(fixture.session.__getAgentState().completedRequests?.[id]).toBeUndefined();
+        } else {
+            await expect(reply).resolves.toBeUndefined();
+            expect(fixture.session.__getAgentState().completedRequests?.[id]).toMatchObject({ decision, nativeChoice: { choiceId } });
+        }
+        expect(port.sentKeys).toEqual(['Enter']);
+        if (kind === 'plan') {
+            expect(port.sentRaw).toHaveLength(1);
+            expect(port.sentRaw[0]).toContain(feedback);
+            expect(fixture.session.__getAgentState().completedRequests?.[id]).toMatchObject({ nativeChoice: { feedback } });
+        }
+    });
+
+    it('authors Claude catalog consent from the admitted MCP identity and applies the selected native payload', async () => {
+        const { createClaudeNativePermissionEngine } = await import('../../../../../../../packages/plugins/claude/src/agent/permissions/nativePermissionEngine');
+        const fixture = createFixture({ interactionDeadlineMs: undefined }, { mode: 'default', mcpToolContext: {
+            mcpServerIdentities: { 'docs.team': { serverId: 'catalog-docs', serverTitle: 'Docs' } },
+            catalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, bindings: [], servers: [{
+                id: 'catalog-docs', name: 'docs', transport: 'stdio', stdio: { command: 'docs-mcp', args: [] },
+                env: {}, createdAt: 1, updatedAt: 1, tools: { default: 'ask', overrides: {} },
+            }] } },
+        } });
+        let builderCalls = 0;
+        const engine = createClaudeNativePermissionEngine({ services: { interactions: {
+            ...fixture.public,
+            requestApproval: (request: Parameters<typeof fixture.public.requestApproval>[0], options?: Parameters<typeof fixture.public.requestApproval>[1]) => fixture.public.requestApproval(request, { ...options,
+                buildNativeChoices: facts => {
+                    builderCalls += 1;
+                    expect(facts.mcpTool).toMatchObject({ server: 'docs.team', tool: 'mutate', item: { serverId: 'catalog-docs' } });
+                    if (!options?.buildNativeChoices) throw new Error('Claude did not author the admission factory');
+                    return NativePermissionChoicesV1Schema.parse(JSON.parse(JSON.stringify(options.buildNativeChoices(facts))));
+                },
+            }),
+        } } } as unknown as AgentSessionRuntimeContext);
+        const pending = engine.canCallTool('mcp__docs.team__mutate', { page: 'draft' }, { requestId: 'catalog-occurrence' });
+        const { id, request } = await fixture.publishedRequest();
+        expect(builderCalls).toBe(1);
+        const consent = request.nativeChoices?.choices.find(choice => choice.id === 'mcp_always_allow');
+        expect(consent).toMatchObject({ scope: 'localPersistent', response: { approved: true, allowedTools: ['mcp__docs.team__mutate'] },
+            followUp: { actionId: 'mcp.servers.tools.set', input: { serverId: 'catalog-docs', tools: { mutate: 'allow' } } } });
+        await fixture.respond({ id, nativeChoice: { requirementId: 'catalog-occurrence', choiceId: 'mcp_always_allow' } }, 'permission');
+        await expect(pending).resolves.toMatchObject({ behavior: 'allow', updatedPermissions: [{
+            type: 'addRules', rules: [{ toolName: 'mcp__docs.team__mutate' }], behavior: 'allow', destination: 'session',
+        }] });
+    });
+    it('applies only the durable ExitPlan mode offered through the real Claude producer and permission ingress', async () => {
+        // Test-only composition of the real plugin producer with its host; no new runtime dependency.
+        const { createClaudeNativeAgentSdkContext } = await import('../../../../../../../packages/plugins/claude/src/agent/runtime/nativeServices');
+        const { createClaudePermissionHookHandler } = await import('../../../../../../../packages/plugins/claude/src/agent/runtime/shared/permissionHookHandler');
+        const fixture = createFixture({ interactionDeadlineMs: undefined,
+            applyPermissionModeIntent: async permissionMode => {
+                fixture.session.updateMetadata(metadata => metadata
+                    ? applyPermissionModeIntentSessionMetadata(metadata, { permissionMode, updatedAt: 42 }) : metadata);
+            },
+        });
+        fixture.session.__setMetadata(createTestMetadata({ permissionMode: 'plan' }));
+        const context = {
+            services: { logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, exec: {},
+                sessions: fixture.sessions, interactions: fixture.public },
+            session: { services: { toolExecution: {
+                before: async (request: { input: Record<string, unknown> }) => ({ status: 'continue' as const, input: request.input }),
+            } } },
+        } as unknown as AgentSessionRuntimeContext;
+        const handler = createClaudePermissionHookHandler(createClaudeNativeAgentSdkContext(context));
+        const pending = handler({ hook_event_name: 'PermissionRequest', tool_name: 'ExitPlanMode',
+            tool_use_id: 'plan-native', tool_input: { plan: 'Apply the reviewed change' } });
+        const { id, request } = await fixture.publishedRequest();
+        const implicit = request.nativeChoices?.choices.filter(choice => choice.response.approved && choice.scope === 'once');
+        const selected = request.nativeChoices?.choices.find(choice => choice.id === 'approve:default');
+        expect(selected).toMatchObject({ scope: 'session', response: { mode: 'default',
+            updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }] } });
+        await fixture.respond({ id, nativeChoice: { requirementId: 'plan-native', choiceId: 'approve:default' } }, 'permission');
+        const response = await pending;
+        expect(response.hookSpecificOutput?.decision).toMatchObject({ behavior: 'allow',
+            updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }] });
+        expect(fixture.session.__getMetadata()).toMatchObject({ permissionMode: 'default' });
+        expect(implicit).toEqual([]);
+    });
+
+    it('requires an offered native selection even inside a reviewed parent operation', async () => {
+        const fixture = createFixture({ interactionDeadlineMs: undefined });
+        const interactions = createPluginInteractionsService({
+            currentSession: { interactions: fixture.current },
+            reviewedParent: { actionId: 'deployments.deploy', input: {} },
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+        });
+        await expect(interactions.requestApproval(approvalRequest)).resolves.toMatchObject({ status: 'approved' });
+        const nativeChoices = { requirementId: 'reviewed-native', source: 'test-agent', choices: [{
+            id: 'opaque:stop', label: 'Stop', decision: 'abort' as const, scope: 'once' as const,
+            response: { approved: false, decision: 'abort' as const },
+        }] };
+        const pending = interactions.requestApproval({ ...approvalRequest, nativeChoices });
+        const { id, request } = await fixture.publishedRequest();
+        expect(request.nativeChoices).toEqual(nativeChoices);
+        const nativeChoice = { requirementId: 'reviewed-native', choiceId: 'opaque:stop' };
+        await fixture.respond({ id, nativeChoice }, 'permission');
+        await expect(pending).resolves.toMatchObject({ status: 'userCancelled', nativeChoice });
+    });
+    it('applies an offered read-only stop through the current Session mode owner', async () => {
+        const fixture = createFixture({ interactionDeadlineMs: undefined,
+            applyPermissionModeIntent: async permissionMode => {
+                fixture.session.updateMetadata(metadata => metadata
+                    ? applyPermissionModeIntentSessionMetadata(metadata, { permissionMode, updatedAt: 42 }) : metadata);
+            },
+        });
+        fixture.session.__setMetadata(createTestMetadata({ permissionMode: 'default' }));
+        const pending = fixture.current.request({ ...approvalRequest, nativeChoices: {
+            requirementId: 'mode-stop', source: 'native-test', choices: [{
+                id: 'opaque:stop', label: 'Stop', decision: 'abort', scope: 'once',
+                response: { approved: false, decision: 'abort', mode: 'read-only' },
+            }],
+        } });
+        const { id } = await fixture.publishedRequest();
+        await fixture.respond({ id, nativeChoice: { requirementId: 'mode-stop', choiceId: 'opaque:stop' } }, 'permission');
+        await expect(pending).resolves.toMatchObject({ status: 'userCancelled' });
+        expect(fixture.session.__getMetadata()).toMatchObject({ permissionMode: 'read-only' });
+    });
+    it('keeps custom text equal to a choice label distinct and preserves the answer note', async () => {
+        const fixture = createFixture({ interactionDeadlineMs: undefined });
+        const pending = fixture.current.request({
+            kind: 'questions', title: 'Choose', questions: [{
+                id: 'selection', prompt: 'Choose', type: 'multipleChoice', allowCustom: true,
+                minSelections: 1, maxSelections: 2, allowNote: true,
+                choices: [{ id: 'selected', label: 'Selected' }, { id: 'other', label: 'Custom text' }],
+            }],
+        });
+        const { id, request } = await fixture.publishedRequest();
+        expect(request.arguments).toMatchObject({ questions: [{ minSelections: 1, maxSelections: 2, allowNote: true }] });
+        await fixture.respond({ id, approved: true, answers: { selection: ['selected'] },
+            answerDetails: { selection: { freeText: 'Custom text', note: 'Additional context' } } });
+        await expect(pending).resolves.toMatchObject({ kind: 'questions', status: 'answered', answers: {
+            selection: { kind: 'multipleChoice', answers: [
+                { kind: 'choice', choiceId: 'selected' }, { kind: 'custom', value: 'Custom text' },
+            ], note: 'Additional context' },
+        } });
+    });
+
+    it('accepts a note without selections when the question explicitly permits zero', async () => {
+        const fixture = createFixture({ interactionDeadlineMs: undefined });
+        const pending = fixture.current.request({ kind: 'questions', questions: [{
+            id: 'selection', prompt: 'Choose', type: 'multipleChoice', minSelections: 0,
+            allowNote: true, choices: [{ id: 'selected', label: 'Selected' }],
+        }] });
+        const { id } = await fixture.publishedRequest();
+        await fixture.respond({ id, approved: true, answers: { selection: [] },
+            answerDetails: { selection: { note: 'None apply' } } });
+        await expect(pending).resolves.toMatchObject({ kind: 'questions', status: 'answered', answers: {
+            selection: { kind: 'multipleChoice', answers: [], note: 'None apply' },
+        } });
+    });
+
+    it.each([
+        { decision: 'abort', status: 'userCancelled' },
+        { decision: 'denied', status: 'declined' },
+        { decision: 'approved', status: 'approved' },
+        { decision: 'approved_execpolicy_amendment', status: 'approved' },
+    ] as const)('preserves an offered native choice through canonical permission settlement ($decision)', async ({ decision, status }) => {
+        const fixture = createFixture({ interactionDeadlineMs: undefined });
+        const nativeChoices = { requirementId: 'native-occurrence', source: 'test-agent', choices: [{
+            id: 'opaque:selection', label: 'Native selection', decision,
+            scope: decision === 'approved_execpolicy_amendment' ? 'localPersistent' as const : 'once' as const,
+            response: { approved: decision === 'approved' || decision === 'approved_execpolicy_amendment', decision,
+                ...(decision === 'approved_execpolicy_amendment' ? { execPolicyAmendment: { command: ['git', 'fetch'] } } : {}),
+            },
+        }] };
+        const pending = fixture.current.request({ ...approvalRequest, nativeChoices });
+        const { id, request } = await fixture.publishedRequest();
+        expect(request.nativeChoices).toEqual(nativeChoices);
+        const nativeChoice = { requirementId: 'native-occurrence', choiceId: 'opaque:selection' };
+        await fixture.respond({ id, nativeChoice }, 'permission');
+        await expect(pending).resolves.toMatchObject({ kind: 'approval', status, nativeChoice });
+    });
     it('escalates a public permission request containing a Date mutated during the reviewer wait', async () => {
         const fixture = createFixture({ interactionDeadlineMs: undefined });
         fixture.session.__setMetadata(createTestMetadata({ approvalReviewerEnabled: true }));
@@ -264,6 +578,19 @@ describe('native Agent current-session interactions', () => {
         expect(fixture.session.__getAgentState().requests ?? {}).toEqual({});
     });
 
+    it('carries the host refusal code through an ordinary native denial', async () => {
+        const fixture = createFixture();
+        const nativeChoices = { requirementId: 'tool-denied', source: 'test-agent', choices: [{
+            id: 'deny', label: 'Deny', decision: 'denied' as const, scope: 'once' as const,
+            response: { approved: false, decision: 'denied' as const },
+        }] };
+        await expect(fixture.current.request({ ...approvalRequest, nativeChoices }, {
+            permissionContext: { turnId: 'turn-1', causalPermissionAuthority: null },
+        })).resolves.toMatchObject({
+            kind: 'approval', status: 'declined', reasonCode: 'causal_permission_authority_invalid',
+        });
+    });
+
     it('maps real approval RPC outcomes into the strict result vocabulary and session ceiling', async () => {
         for (const [decision, status, persistence] of [
             ['approved', 'approved', 'once'], ['denied', 'declined', undefined],
@@ -294,6 +621,22 @@ describe('native Agent current-session interactions', () => {
         await expect(pending).resolves.toMatchObject({ kind: 'approval', status: 'approved', persistence: 'once' });
     });
 
+    it('waits for a provider-required answer even in a full-access Session', async () => {
+        const fixture = createFixture({}, { mode: 'yolo' });
+        const request = {
+            ...approvalRequest,
+            allowSessionPersistence: false,
+            subject: { ...approvalRequest.subject, toolCallId: 'provider-required-sdk-tool' },
+        };
+        const options = { signal: new AbortController().signal, requireExplicitApproval: true } as const;
+        const pending = fixture.public.requestApproval(request, options);
+        const { id, request: published } = await fixture.publishedRequest();
+        expect(id).toBe('provider-required-sdk-tool');
+        expect(published).toMatchObject({ source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE });
+        await expect(fixture.respond({ id, approved: false, decision: 'denied' }, 'permission')).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ kind: 'approval', status: 'declined' });
+    });
+
     it('projects questions and maps exact real RPC answers without splitting comma-bearing values', async () => {
         const fixture = createFixture();
         const pending = fixture.public.askQuestions(questionsRequest);
@@ -322,6 +665,17 @@ describe('native Agent current-session interactions', () => {
                 ] },
             },
         });
+    });
+
+    it('settles a dismissed question without answers or a pending user action', async () => {
+        const fixture = createFixture();
+        const pending = fixture.public.askQuestions(questionsRequest);
+        const { id } = await fixture.publishedRequest();
+
+        await expect(fixture.respond({ id, approved: false, decision: 'denied' })).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ kind: 'questions', status: 'userCancelled' });
+        expect(fixture.session.__getAgentState().requests?.[id]).toBeUndefined();
+        expect(fixture.session.__getAgentState().completedRequests?.[id]).toMatchObject({ status: 'denied' });
     });
 
     it('rejects missing required or unknown real question answers without consuming the request', async () => {
@@ -552,7 +906,8 @@ it('settles a runtime-native question through the guarded public Session handle'
     expect(id).toBe('native-question-A');
     expect(request).toMatchObject({ source, lifetime: 'occurrence', kind: 'user_action' });
     const answers = { 'Continue?': ['No'] };
-    await expect(permissions.settleObservedDecision({ requestId: id, source, decision: 'approved', answers })).resolves.toBe(true);
-    await expect(pending).resolves.toEqual({ decision: 'approved', answers });
-    expect(fixture.session.__getAgentState().completedRequests?.[id]).toMatchObject({ status: 'approved', structuredAnswersV1: answers });
+    const answerDetails = { 'Continue?': { note: 'Answered in the native terminal' } };
+    await expect(permissions.settleObservedDecision({ requestId: id, source, decision: 'approved', answers, answerDetails })).resolves.toBe(true);
+    await expect(pending).resolves.toEqual({ decision: 'approved', answers, answerDetails });
+    expect(fixture.session.__getAgentState().completedRequests?.[id]).toMatchObject({ status: 'approved', structuredAnswersV1: answers, answerDetails });
 });

@@ -16,11 +16,11 @@ import {
   SettingRow,
   SettingSection,
 } from '@/components/settings/shell/SettingRow';
-import { APPEARANCE_SETTINGS } from '@/components/settings/appearance/appearanceSettings';
-import { MachineSummaryAppearanceSection } from '@/components/machines/summary/MachineSummaryAppearanceSection';
+import { formatMachineDuration } from '@/components/machines/durationWords';
+import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
+import { formatPolicyDurationInput, parsePolicyDuration } from '@/components/machines/policy/policyDuration';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
-import { useDeclaredSettingsWrite } from '@/components/settings/shell/useDeclaredSettingsWrite';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -33,6 +33,7 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { t } from '@/text';
+import { Modal } from '@/modal';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -78,8 +79,7 @@ function categoryHref(category: MachineRetentionCategoryV1): string {
 export const MachineDefaultsView = React.memo(function MachineDefaultsView() {
   const activeHome = useActiveServerSnapshot();
   const router = useRouter();
-  const execution = useMountedActionExecution(activeHome.serverId);
-  const writeSetting = useDeclaredSettingsWrite(execution);
+  const { setSetting: writeSetting, ready, approval } = useSettingActionFeedback();
   const { localized } = useManagedProvisionerPresentation({ serverId: activeHome.serverId });
   const providerNames = React.useMemo(() => projectManagedRetentionProviders(
     Object.values(BUNDLED_MACHINE_PROVISIONER_DECLARATIONS), localized), [localized]);
@@ -89,6 +89,7 @@ export const MachineDefaultsView = React.memo(function MachineDefaultsView() {
   const defaults = useSetting(
     'machineRetentionDefaultsV1',
   );
+  const reminderLeadTimeMs = useSetting('managedMachineDeletionReminderLeadTimeMs');
   const categories = React.useMemo(
     () =>
       readMachineRetentionDefaultsModel({
@@ -114,8 +115,8 @@ export const MachineDefaultsView = React.memo(function MachineDefaultsView() {
   const focusedModel = focused
     ? (categories.find((entry) => entry.category === focused) ?? null)
     : null;
-  const disabled = !execution.ready || execution.approval.approvalPending;
-  const approvalId = execution.approval.approvalId;
+  const disabled = !ready || approval.approvalPending;
+  const approvalId = approval.approvalId;
   const approvalNotice = approvalId ? <AttentionBanner
     testID="settings.machineDefaults.approval" tone="neutral"
     title={t('approvals.title')} description={t('approvals.status.open')}
@@ -162,7 +163,7 @@ export const MachineDefaultsView = React.memo(function MachineDefaultsView() {
       >
         {categories.map((model) =>
           compact ? (
-            <CategoryPushRow key={model.category} model={model} providers={providerList(providerNames[model.category])} />
+            <CategoryPushRow key={model.category} model={model} />
           ) : (
             <CategoryDisclosure
               key={model.category}
@@ -174,6 +175,41 @@ export const MachineDefaultsView = React.memo(function MachineDefaultsView() {
           ),
         )}
       </ItemGroup>
+      <SettingSection section={MACHINES_DEFAULTS_SETTINGS.sectionRefs.reminders}>
+        <ItemGroup title={t('managedRetention.deletionRemindersTitle')}>
+        <SettingRow
+          testID="settings.machineDefaults.deletionReminderLeadTime"
+          setting={MACHINES_DEFAULTS_SETTINGS.settings.deletionReminderLeadTime}
+          accessoryLayout="adaptive"
+          rightElement={<PolicyValueSelect
+            testID="settings.machineDefaults.deletionReminderLeadTime.select"
+            label={t('managedRetention.deletionReminderLeadTime')}
+            value={describeReminderLeadTime(reminderLeadTimeMs)}
+            choices={DELETION_REMINDER_PRESETS_MS.map(value => ({ id: String(value), title: describeReminderLeadTime(value) }))}
+            selectedId={DELETION_REMINDER_PRESETS_MS.includes(reminderLeadTimeMs) ? String(reminderLeadTimeMs) : null}
+            disabled={disabled}
+            onSelect={id => {
+              const value = DELETION_REMINDER_PRESETS_MS.find(candidate => String(candidate) === id);
+              if (value !== undefined) fireAndForget(writeSetting(MACHINES_DEFAULTS_SETTINGS.settings.deletionReminderLeadTime, value),
+                { tag: 'MachineDefaultsView.reminder' });
+            }}
+            onCustom={() => fireAndForget((async () => {
+              const title = t('managedRetention.deletionReminderLeadTime');
+              const raw = await Modal.prompt(title, t('managedRetention.deletionReminderCustomBody'), {
+                defaultValue: formatPolicyDurationInput(reminderLeadTimeMs), confirmText: t('common.save'),
+              });
+              if (raw === null) return;
+              const value = parsePolicyDuration(raw, { unit: 'ms', minimum: 0 });
+              if (value === null) {
+                Modal.alert(title, t('managedRetention.deletionReminderCustomInvalid'));
+                return;
+              }
+              await writeSetting(MACHINES_DEFAULTS_SETTINGS.settings.deletionReminderLeadTime, value);
+            })(), { tag: 'MachineDefaultsView.reminder.custom' })}
+          />}
+        />
+        </ItemGroup>
+      </SettingSection>
       {/* A rare, consequential switch: after the policies people tune (lab m-defaults). */}
       <ItemGroup title={t('managedMachines.creation.sectionTitle')}>
         <SettingRow
@@ -191,18 +227,20 @@ export const MachineDefaultsView = React.memo(function MachineDefaultsView() {
           }
         />
       </ItemGroup>
-      {/* How every machine is summarized on this device (found from Appearance too): a
-          device-local display preference, after the Account's policies (lab m-defaults ends on Creating machines). */}
-      <SettingSection section={APPEARANCE_SETTINGS.sectionRefs.machineSummary}>
-        <MachineSummaryAppearanceSection phone={compact} />
-      </SettingSection>
     </ItemList>
   );
 });
 
+const DELETION_REMINDER_PRESETS_MS: readonly number[] = [0, 3_600_000, 86_400_000, 172_800_000, 604_800_000];
+
+function describeReminderLeadTime(ms: number): string {
+  if (ms === 0) return t('managedRetention.deletionReminderAtDeletion');
+  return ms % 60_000 === 0 ? formatMachineDuration(ms) : t('machineGuard.tools.milliseconds', { milliseconds: ms });
+}
+
 const CategoryPushRow = React.memo(function CategoryPushRow(
   // `showDivider` comes from the group (its last row draws none).
-  props: Readonly<{ model: CategoryModel; providers: string | undefined; showDivider?: boolean }>,
+  props: Readonly<{ model: CategoryModel; showDivider?: boolean }>,
 ) {
   const router = useRouter();
   return (
@@ -210,7 +248,8 @@ const CategoryPushRow = React.memo(function CategoryPushRow(
       testID={`settings.machineDefaults.${props.model.category}`}
       setting={props.model.setting}
       showDivider={props.showDivider}
-      subtitle={[props.providers?.trim(), describeRetentionPolicy(props.model.policy)].filter(Boolean).join(' · ')}
+      // A phone row says its value (lab m-defaults Ap); the category's own page names the services it covers.
+      subtitle={describeRetentionPolicy(props.model.policy)}
       onPress={() => {
         const result = runGuardedNavigation(() =>
           router.push(categoryHref(props.model.category) as never),

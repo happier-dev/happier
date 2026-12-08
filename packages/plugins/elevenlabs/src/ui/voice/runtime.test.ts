@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createElevenLabsByoCredentials } from '../../../test/voiceByoCredentials.js';
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 import type {
@@ -258,12 +259,16 @@ describe('ElevenLabs public Voice provider leaf', () => {
           tool_config: expect.objectContaining({
             name: 'hostListMachines',
             description: 'Host-normalized machine inventory',
-            parameters: {
+            parameters: expect.objectContaining({
               type: 'object',
-              additionalProperties: false,
-              properties: { limit: { type: 'integer', minimum: 1, maximum: 10 } },
-              required: ['limit'],
-            },
+              properties: { arguments_json: expect.objectContaining({
+                type: 'string', description: expect.stringContaining(JSON.stringify({
+                  type: 'object', additionalProperties: false,
+                  properties: { limit: { type: 'integer', minimum: 1, maximum: 10 } }, required: ['limit'],
+                })),
+              }) },
+              required: ['arguments_json'],
+            }),
           }),
         },
       },
@@ -608,7 +613,7 @@ describe('ElevenLabs public Voice provider leaf', () => {
     await runtime.dispose?.();
   });
 
-  it('keeps auth bounded, delegates SDK media, and closes hosted bookkeeping with the connection', async () => {
+  it('keeps BYO auth bounded, delegates SDK media, and closes the connection', async () => {
     sdk.startSession.mockResolvedValueOnce({
       endSession: sdk.endSession,
       setMicMuted: sdk.setMicMuted,
@@ -619,6 +624,7 @@ describe('ElevenLabs public Voice provider leaf', () => {
     });
     const runtime = createElevenLabsVoiceProviderRuntime();
     const signal = new AbortController().signal;
+    const agentId = 'agent-1';
     const prepared = await runtime.protocol.prepare({
       controlSessionId: 'control-1', attemptId: 1, reason: 'initial', request: {},
       attemptPolicy: {
@@ -629,35 +635,13 @@ describe('ElevenLabs public Voice provider leaf', () => {
       platform: 'web', providerConfig: {
         ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
         billingMode: 'byo',
-        agentId: 'agent-1',
+        agentId,
         tts: {
           ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS.tts,
           voiceId: 'voice_id_persisted_fixture',
         },
       },
-      credentials: {
-        phase: 'prepare',
-        raw: null,
-        mediated: { request: vi.fn(async (request: Readonly<{ operationId: string }>) => ({
-          status: 200,
-          finalUrl: request.operationId === 'agent'
-            ? 'https://api.elevenlabs.io/v1/convai/agents/agent-1'
-            : 'https://api.elevenlabs.io/v1/convai/conversation/token?agent_id=agent-1',
-          headers: { 'content-type': 'application/json' },
-          body: new TextEncoder().encode(JSON.stringify(request.operationId === 'agent' ? {
-            agent_id: 'agent-1',
-            tags: ['happier_voice_config_v1'],
-            platform_settings: {
-              auth: { enable_auth: true },
-              overrides: { conversation_config_override: {
-                agent: { first_message: true, language: true, prompt: { prompt: true } },
-                conversation: { text_only: true },
-                tts: { voice_id: true },
-              } },
-            },
-          } : { token: 'short-lived-token' })),
-        })) },
-      },
+      credentials: createElevenLabsByoCredentials(agentId, { token: 'short-lived-token' }),
       providerConversation: null,
       hostedConversation: null,
       signal,
@@ -699,6 +683,7 @@ describe('ElevenLabs public Voice provider leaf', () => {
     expect(publicSdkHandleConnection).toHaveBeenCalledTimes(1);
     await connection.connect(new AbortController().signal);
     expect(sdk.startSession).toHaveBeenCalledWith(expect.objectContaining({
+      conversationToken: 'short-lived-token',
       overrides: expect.objectContaining({
         agent: expect.objectContaining({ firstMessage: 'Bonjour, je vous écoute.', language: 'fr' }),
       }),
@@ -714,7 +699,7 @@ describe('ElevenLabs public Voice provider leaf', () => {
     const delivery = startOptions.clientTools?.readSession?.(parameters);
     const control = await connection.controlEvents(signal)[Symbol.asyncIterator]().next();
     const decoded = runtime.protocol.decodeControl(control.value);
-    expect(decoded).toMatchObject([{ type: 'tool_calls', responseId: 'provider-read' }]);
+    expect(decoded).toMatchObject([{ type: 'tool_calls', calls: [{ callId: 'provider-read', toolName: 'readSession' }] }]);
     for (const event of runtime.encodeToolResults([{
       v: 1, responseId: 'provider-read', callId: 'provider-read', toolName: 'readSession', order: 0,
       status: 'success', output: { status: 'ok', path: '[redacted]' },
@@ -731,11 +716,7 @@ describe('ElevenLabs public Voice provider leaf', () => {
     await runtime.dispose?.();
   });
 
-  it('keeps an unresolved hosted settlement retryable after public runtime disposal fails', async () => {
-    sdk.startSession.mockResolvedValueOnce({
-      endSession: async () => {}, setMicMuted: () => {}, setVolume: () => {},
-      sendUserMessage: () => {}, sendContextualUpdate: () => {}, getId: () => 'conversation-retry',
-    });
+  it('keeps an unresolved legacy hosted settlement retryable after public runtime disposal fails', async () => {
     const complete = vi.fn().mockRejectedValueOnce(new Error('processing'))
       .mockRejectedValueOnce(new Error('processing')).mockResolvedValue(undefined);
     const abort = vi.fn();
@@ -743,7 +724,7 @@ describe('ElevenLabs public Voice provider leaf', () => {
     const signal = new AbortController().signal;
     const prepared = await runtime.protocol.prepare({
       controlSessionId: 'control-retry', attemptId: 1, reason: 'initial', request: {},
-      platform: 'web', providerConfig: ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
+      platform: 'web', providerConfig: { ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, billingMode: 'happier' },
       credentials: { phase: 'prepare', mediated: null, raw: null }, providerConversation: null,
       hostedConversation: {
         start: async () => ({ allowed: true, token: 'token', leaseId: 'lease-retry', bindingNonce: 'nonce', expiresAtMs: null }),
@@ -759,6 +740,10 @@ describe('ElevenLabs public Voice provider leaf', () => {
       tools: [], ui: {} as never, signal, execution: { kind: 'direct_media' },
       credentials: { phase: 'connection', mediated: null, raw: null },
     });
+    sdk.startSession.mockResolvedValueOnce({
+      endSession: async () => {}, setMicMuted: () => {}, setVolume: () => {},
+      sendUserMessage: () => {}, sendContextualUpdate: () => {}, getId: () => 'conversation-retry',
+    });
     await connection.connect(signal);
     await expect(runtime.dispose?.()).rejects.toThrow('processing');
     await runtime.dispose?.();
@@ -770,7 +755,7 @@ describe('ElevenLabs public Voice provider leaf', () => {
     expect(abort).not.toHaveBeenCalled();
   });
 
-  it('aborts hosted bookkeeping and suppresses late SDK publication after End Voice', async () => {
+  it.each(['byo', 'happier'] as const)('suppresses late SDK publication after End Voice (%s)', async (billingMode) => {
     let resolveSdkStart!: (conversation: Readonly<{
       endSession: () => Promise<void>;
       setMicMuted: (muted: boolean) => void;
@@ -782,7 +767,6 @@ describe('ElevenLabs public Voice provider leaf', () => {
     const pendingSdkStart = new Promise<Parameters<typeof resolveSdkStart>[0]>((resolve) => {
       resolveSdkStart = resolve;
     });
-    sdk.startSession.mockImplementationOnce(async () => await pendingSdkStart);
     const lateConversation = {
       endSession: vi.fn(async () => undefined),
       setMicMuted: vi.fn(),
@@ -804,6 +788,8 @@ describe('ElevenLabs public Voice provider leaf', () => {
     };
     const runtime = createElevenLabsVoiceProviderRuntime();
     const attempt = new AbortController();
+    const agentId = 'agent-late';
+    const legacyHosted = billingMode === 'happier';
     const prepared = await runtime.protocol.prepare({
       controlSessionId: 'control-late',
       attemptId: 2,
@@ -812,11 +798,13 @@ describe('ElevenLabs public Voice provider leaf', () => {
       platform: 'web',
       providerConfig: {
         ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
-        billingMode: 'happier',
+        billingMode,
+        agentId,
       },
-      credentials: { phase: 'prepare', mediated: null, raw: null },
+      credentials: legacyHosted ? { phase: 'prepare', mediated: null, raw: null }
+        : createElevenLabsByoCredentials(agentId, { token: 'byo-late-token' }),
       providerConversation: null,
-      hostedConversation,
+      hostedConversation: legacyHosted ? hostedConversation : null,
       signal: attempt.signal,
     });
     if (prepared.kind !== 'prepared') throw new Error('expected_prepared');
@@ -848,6 +836,7 @@ describe('ElevenLabs public Voice provider leaf', () => {
       execution: { kind: 'direct_media' },
       credentials: { phase: 'connection', mediated: null, raw: null },
     });
+    sdk.startSession.mockImplementationOnce(async () => await pendingSdkStart);
     const startCallsBeforeConnect = sdk.startSession.mock.calls.length;
     const connecting = connection.connect(attempt.signal);
     await vi.waitFor(() => {
@@ -872,10 +861,10 @@ describe('ElevenLabs public Voice provider leaf', () => {
     expect(controls).toEqual([]);
     expect(identities).toEqual([]);
     expect(hostedConversation.complete).not.toHaveBeenCalled();
-    expect(hostedConversation.abort).toHaveBeenCalledTimes(1);
+    expect(hostedConversation.abort).toHaveBeenCalledTimes(legacyHosted ? 1 : 0);
     expect(lateConversation.setMicMuted).not.toHaveBeenCalled();
     await runtime.dispose?.();
     expect(lateConversation.endSession).toHaveBeenCalledTimes(1);
-    expect(hostedConversation.abort).toHaveBeenCalledTimes(1);
+    expect(hostedConversation.abort).toHaveBeenCalledTimes(legacyHosted ? 1 : 0);
   });
 });

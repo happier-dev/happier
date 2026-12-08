@@ -2,17 +2,20 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { isHappierTempRootForUid, readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
+import { getHappierTempRootForUid, isHappierTempRootForUid, readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
+import { readSourceRevisionUploadCommandPaths } from './source_revision_upload_paths.mjs';
 
 // Approved historical sweep: legitimate builds run <=3h and watchers <=2h.
 // A full day is the explicit margin, not an admission or execution deadline.
 const historicalAgeMs = 24 * 60 * 60 * 1000;
+export { historicalAgeMs as HISTORICAL_TEMP_RETENTION_MS };
 const knownRoot = /^(?:happier-|hstack-|docs-check-|yarn--)/;
 const identity = info => `${info.dev}:${info.ino}`;
 
-function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid()) {
+function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(), device) {
   const info = lstatSync(path);
+  if (device !== undefined && device !== info.dev) throw new Error('temporary root spans filesystems');
   let newestMtimeMs = info.mtimeMs;
   const key = identity(info);
   let bytes = countedInodes.has(key) ? 0 : info.blocks * 512;
@@ -25,7 +28,7 @@ function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(
       ownedRootActive = !owner || readHappierTempDirOwnerLiveness(owner) !== 'gone';
     }
     for (const name of readdirSync(path)) {
-      const child = inspectTree(join(path, name), countedInodes, ownerUid);
+      const child = inspectTree(join(path, name), countedInodes, ownerUid, device);
       newestMtimeMs = Math.max(newestMtimeMs, child.newestMtimeMs);
       bytes += child.bytes;
       for (const key of child.identities) identities.add(key);
@@ -36,22 +39,57 @@ function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(
   return { info, newestMtimeMs, bytes, identities, ownedRootActive };
 }
 
+function processUids(status) {
+  return /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]*$/m.exec(status)?.slice(1).map(Number);
+}
+
+function isSystemdUserManager(processRoot, status, comm) {
+  return /^systemd\n?$/.test(comm)
+    && readFileSync(join(processRoot, 'cmdline'), 'utf8').split('\0')[1] === '--user'
+    && /^PPid:[ \t]+1[ \t]*$/m.test(status)
+    && processUids(readFileSync(join(dirname(processRoot), '1', 'status'), 'utf8'))?.[0] === 0;
+}
+
+function isSystemProcessSupervisor(processRoot, status, ownerUid) {
+  const isSsh = comm => /^(?:sshd|sshd-session)\n?$/.test(comm);
+  try {
+    const comm = readFileSync(join(processRoot, 'comm'), 'utf8');
+    if (isSystemdUserManager(processRoot, status, comm)) return true;
+    const isPam = /^\(sd-pam\)\n?$/.test(comm);
+    if (!isSsh(comm) && !isPam) return false;
+    const parentPid = /^PPid:[ \t]+([1-9]\d*)[ \t]*$/m.exec(status)?.[1];
+    if (!parentPid) return false;
+    const parent = join(dirname(processRoot), parentPid);
+    const parentStatus = readFileSync(join(parent, 'status'), 'utf8');
+    const parentUids = processUids(parentStatus);
+    if (isPam) return parentUids?.includes(ownerUid) === true
+      && isSystemdUserManager(parent, parentStatus, readFileSync(join(parent, 'comm'), 'utf8'));
+    return parentUids?.[0] === 0 && isSsh(readFileSync(join(parent, 'comm'), 'utf8'));
+  } catch { return false; }
+}
+
 function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, processIds } = {}) {
   const paths = [], identities = new Set();
+  // One census reads every same-UID process; most map the same runtime libraries many times. A path's
+  // identity is observed once per census (descriptor links below still identify each opened inode).
+  const observedPaths = new Set();
   for (const pid of processIds ?? readdirSync(procRoot).filter(name => /^\d+$/.test(name))) {
     const processRoot = join(procRoot, pid);
     let matchingOwnerUid = false;
+    let status;
     try {
-      const status = readFileSync(join(processRoot, 'status'), 'utf8');
+      status = readFileSync(join(processRoot, 'status'), 'utf8');
       // Procfs inode ownership changes with dumpability; status owns actual
       // process UIDs. Skip only known foreign users, not unknown visibility.
-      const uids = /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]*$/m.exec(status);
-      matchingOwnerUid = uids?.slice(1).some(uid => Number(uid) === ownerUid) === true;
-      if (uids && !uids.slice(1).some(uid => Number(uid) === ownerUid)) continue;
+      const uids = processUids(status);
+      matchingOwnerUid = uids?.includes(ownerUid) === true;
+      if (uids && !matchingOwnerUid) continue;
       if (/^State:\s+Z/m.test(status) || /^Kthread:\s+1/m.test(status)) continue;
       const addPath = path => {
         paths.push(path.replace(/ \(deleted\)$/, ''));
-        if (bindingsOnly) return;
+        // Sockets, pipes and anon inodes (`socket:[n]`) are kernel objects, never files in a temp root.
+        if (bindingsOnly || !path.startsWith('/') || observedPaths.has(path)) return;
+        observedPaths.add(path);
         try { identities.add(identity(statSync(path))); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
       };
@@ -68,7 +106,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
       // without keeping descriptors open. Observe explicit non-secret paths,
       // never emit their environment or inventory contents.
       for (const binding of readFileSync(join(processRoot, 'environ'), 'utf8').split('\0')) {
-        for (const name of ['TMPDIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY']) {
+        for (const name of ['TMPDIR', 'HAPPIER_REMOTE_EXEC_COMMAND_TEMP', 'HAPPIER_STACK_REPO_DIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY', 'HAPPIER_QA_BROWSER_PROFILE']) {
           if (binding.startsWith(`${name}=/`)) addBinding(binding.slice(name.length + 1));
         }
         if (binding.startsWith('HAPPIER_TEST_TEMP_ROOTS=')) {
@@ -78,10 +116,12 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
         }
       }
       if (bindingsOnly) continue;
+      for (const path of readSourceRevisionUploadCommandPaths(readFileSync(join(processRoot, 'cmdline'), 'utf8').split('\0'))) addBinding(path);
       for (const link of [join(processRoot, 'cwd'), ...readdirSync(join(processRoot, 'fd')).map(fd => join(processRoot, 'fd', fd))]) {
         try {
-          addPath(readlinkSync(link));
-          identities.add(identity(statSync(link)));
+          const target = readlinkSync(link);
+          addPath(target);
+          if (target.startsWith('/')) identities.add(identity(statSync(link)));
         } catch (error) {
           // A descriptor may close during inspection. Missing cwd for a live
           // userspace process is unknown, not proof that it owns no root.
@@ -96,6 +136,11 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
       // Exiting tasks can retain /proc entries after losing their address
       // space/descriptors. ESRCH is an exited observation, not unreadable use.
       if (error.code === 'ESRCH' || !existsSync(processRoot)) continue;
+      // SSH sessions, systemd user managers and their PAM helpers can be nondumpable. Their
+      // children own command/temp references and are censused independently
+      // (Systemic rulings 2026-12-07); every other unreadable task stays closed.
+      if (matchingOwnerUid && ['EACCES', 'EPERM'].includes(error.code)
+        && isSystemProcessSupervisor(processRoot, status, ownerUid)) continue;
       const unavailable = new Error(`live process ${pid} references unavailable (${error.code ?? error.message})`);
       unavailable.canRetryPrivilegedReferences = matchingOwnerUid && ['EACCES', 'EPERM'].includes(error.code);
       throw unavailable;
@@ -130,6 +175,9 @@ function processReferences(procRoot, ownerUid, { bindingsOnly = false, processId
   }
 }
 
+// Reuse the same host observation for regenerable upload files as for scratch roots.
+export { processReferences as observeHistoricalTempProcessReferences };
+
 function hasUser(directory, tree, references) {
   return references.paths.some(path => path === directory || path.startsWith(directory + sep))
     || [...tree.identities].some(key => references.identities.has(key));
@@ -143,34 +191,40 @@ export function isHistoricalTempPathReferenced(path, references) {
 }
 
 export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
-  candidateNames, ownerUid = process.getuid(), minimumAgeMs = historicalAgeMs, dryRun = false, retainCandidate, processIds,
+  candidateNames, ownerUid = process.getuid(), minimumAgeMs = historicalAgeMs, dryRun = false, retainCandidate, processIds, singleDevice = false,
+  registeredDirectories, removeCandidate = directory => removeOwnedDirectorySync(directory, { force: false }),
 } = {}) {
   const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null,
-    reclaimableBytes: 0, reclaimableRoots: 0, reclaimedNames: [] };
+    reclaimableBytes: 0, reclaimableRoots: 0, reclaimedNames: [], reclaimedDirectories: [] };
   const parent = realpathSync(tempParent);
-  const cutoff = Date.now() - minimumAgeMs;
+  const device = singleDevice ? lstatSync(parent).dev : undefined;
+  const cutoff = minimumAgeMs === null ? Infinity : Date.now() - minimumAgeMs;
   const candidates = [];
   const isChildName = name => typeof name === 'string' && name && name !== '.' && name !== '..' && !/[\\/\0]/.test(name);
-  const names = candidateNames ?? readdirSync(parent).filter(name => {
+  const names = candidateNames ?? (registeredDirectories ? [] : readdirSync(parent).filter(name => {
     if (!knownRoot.test(name)) return false;
     if (isChildName(name)) return true;
     result.retainedRoots++;
     return false;
-  });
+  }));
   // Lifecycle owners may nominate exact regenerable staging children. Never
   // let a nominated name escape its owning parent or become a broad root.
   if (names.some(name => !isChildName(name))) {
     throw new Error('historical cleanup candidate must be a direct child name');
   }
-  for (const name of names) {
-    const directory = join(parent, name);
+  const directories = registeredDirectories ?? names.map(name => join(parent, name));
+  const namespace = registeredDirectories && getHappierTempRootForUid(parent, ownerUid);
+  for (const directory of directories) {
+    if (!isChildName(basename(directory)) || ![parent, namespace].includes(dirname(directory))) {
+      throw new Error('historical cleanup candidate must be a child of its owning parent or scratch namespace');
+    }
     try {
       // A shared SDK namespace is never a historical job root. Its creators'
       // markers own lifetime, including live JS-only publication references.
       if (isHappierTempRootForUid(directory, ownerUid)) { result.retainedRoots++; continue; }
       const info = lstatSync(directory);
       if (!info.isDirectory() || info.uid !== ownerUid || info.mtimeMs >= cutoff) continue;
-      const tree = inspectTree(directory, new Set(), ownerUid);
+      const tree = inspectTree(directory, new Set(), ownerUid, device);
       if (tree.ownedRootActive) { result.retainedRoots++; continue; }
       if (tree.newestMtimeMs < cutoff) candidates.push({ directory, tree });
     } catch (error) {
@@ -194,7 +248,7 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
       if (hasUser(directory, tree, references)) { result.retainedRoots++; continue; }
       // Qualify every tree before the final shared process census, so none
       // of the potentially expensive tree walks delay the deletion pass.
-      const current = inspectTree(directory, new Set(), ownerUid);
+      const current = inspectTree(directory, new Set(), ownerUid, device);
       if (identity(current.info) !== identity(tree.info) || current.info.uid !== ownerUid
         || current.newestMtimeMs >= cutoff || current.ownedRootActive) {
         result.retainedRoots++;
@@ -235,8 +289,9 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
       result.reclaimableRoots++;
       result.reclaimableBytes += current.bytes;
       if (dryRun) continue;
-      removeOwnedDirectorySync(directory, { force: false });
+      removeCandidate(directory);
       result.reclaimedRoots++;
+      result.reclaimedDirectories.push(directory);
       result.reclaimedNames.push(basename(directory));
       result.reclaimedBytes += current.bytes;
       console.error(`[preferred-execution] reclaimed historical temporary root ${directory} (${current.bytes} allocated bytes)`);
@@ -259,13 +314,22 @@ function readProcessCensus() {
   return processIds;
 }
 
+export function reapCompletedCommandTempRoot(directory) {
+  // Custody supplies the lifetime boundary. Build artifacts can preserve
+  // future timestamps, so only historical discovery applies an age cutoff.
+  if (!knownRoot.test(basename(directory))) throw new Error('Owned temporary root required');
+  return reapHistoricalTempRoots(dirname(directory), '/proc', {
+    candidateNames: [basename(directory)], minimumAgeMs: null, processIds: readProcessCensus(),
+  });
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv[2] === '--test-temp-users') {
     try {
       // Reuse the native custody census. The observer is born after this
       // snapshot and never becomes a consumer merely by inheriting bindings.
       const processIds = process.argv.includes('--census') ? readProcessCensus() : undefined;
-      const references = processReferences('/proc', process.getuid(), { bindingsOnly: true, processIds });
+      const references = processReferences('/proc', process.getuid(), { bindingsOnly: !process.argv.includes('--references'), processIds });
       const users = new Set();
       for (const path of references.paths) {
         // Native cleanup consumers match exact roots; a binding below a root
@@ -280,14 +344,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.error(`[preferred-execution] temporary custody observation unavailable: ${error.message}`);
       process.exitCode = 2;
     }
-  } else if (process.argv[2] === '--reap-command-temp-root') {
-    // The command owns lifetime, not an age deadline. Reuse historical tree,
-    // inode and complete live-reference qualification before removing it.
-    const directory = process.argv[3];
-    if (process.argv.length !== 4 || !knownRoot.test(basename(directory))) throw new Error('Owned temporary root required');
-    reapHistoricalTempRoots(dirname(directory), '/proc', {
-      candidateNames: [basename(directory)], minimumAgeMs: 0, processIds: readProcessCensus(),
-    });
   } else if (process.argv[2] === '--remove-owned-temp-root') {
     // Native custody already proved creator/group and inherited-binding
     // teardown. Keep that lifetime authority there; share only filesystem removal.

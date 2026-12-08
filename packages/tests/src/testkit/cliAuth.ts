@@ -1,16 +1,19 @@
+import { resolveMachineRegistrationPath, type MachineRegistration } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { encodeBase64 } from './messageCrypto';
-import {
-  createServerUrlComparableKey,
-  type HomeConnectionDescriptorV1,
-  type MachineReplacementReason,
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import type {
+  HomeConnectionDescriptorV1,
+  MachineReplacementReason,
 } from '@happier-dev/protocol';
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import tweetnacl from 'tweetnacl';
 
-import type { TestAuth } from './auth';
+import { createTestTerminalAuth, type TestAuth } from './auth';
 
 const CLI_HOME_DIR_MODE = 0o700;
 const CLI_HOME_FILE_MODE = 0o600;
@@ -39,37 +42,27 @@ function deriveServerIdFromUrl(url: string): string {
   return `env_${(h >>> 0).toString(16)}`;
 }
 
-function readAccountIdFromToken(token: string): string | null {
+function decodeTokenPayload(token: string): unknown {
   const [, payload] = token.split('.');
   if (!payload) return null;
   try {
-    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as unknown;
-    if (!decoded || typeof decoded !== 'object' || !('sub' in decoded)) return null;
-    const sub = decoded.sub;
-    return typeof sub === 'string' && sub.trim() ? sub.trim() : null;
+    return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as unknown;
   } catch {
     return null;
   }
 }
 
-function buildMachineReplacementCandidates(
-  params: Readonly<{
-    serverId: string;
-    token: string;
-    replacementCandidate?: SeedReplacementCandidate;
-  }>,
-): Record<string, Record<string, { machineId: string; replacementReason: MachineReplacementReason; createdAt: number }>> {
-  const accountId = readAccountIdFromToken(params.token);
-  if (!accountId || !params.replacementCandidate?.machineId) return {};
-  return {
-    [params.serverId]: {
-      [accountId]: {
-        machineId: params.replacementCandidate.machineId,
-        replacementReason: params.replacementCandidate.replacementReason,
-        createdAt: 0,
-      },
-    },
-  };
+function readAccountIdFromToken(token: string): string | null {
+  const decoded = decodeTokenPayload(token);
+  if (!decoded || typeof decoded !== 'object' || !('sub' in decoded)) return null;
+  const sub = decoded.sub;
+  return typeof sub === 'string' && sub.trim() ? sub.trim() : null;
+}
+
+/** The CLI refuses a stored Account bearer (`cli_relogin_required`); it reads the same unsigned marker. */
+function isAccountBearer(token: string): boolean {
+  const payload = decodeTokenPayload(token);
+  return readAuthTokenProvenance(payload, { allowLegacyHome: true })?.provenance.kind === 'account';
 }
 
 async function seedCliCredentialsForServer(params: {
@@ -91,13 +84,17 @@ async function seedCliCredentialsForServer(params: {
   await writeFile(join(params.cliHome, 'access.key'), credentials, { encoding: 'utf8', mode: CLI_HOME_FILE_MODE });
   await writeFile(join(perServerDir, 'access.key'), credentials, { encoding: 'utf8', mode: CLI_HOME_FILE_MODE });
 
-  // Seed settings.json with an active server profile + machine id to keep daemon startup non-interactive.
-  // This avoids races where the detached daemon reads settings before the foreground CLI finishes creating them.
-  const machineReplacementCandidatesByServerIdByAccountId = buildMachineReplacementCandidates({
-    serverId,
-    token: params.token,
-    replacementCandidate: params.replacementCandidate,
-  });
+  const accountId = readAccountIdFromToken(params.token);
+  const candidate = params.replacementCandidate;
+  const registration: MachineRegistration = {
+    machineId,
+    ...(accountId ? { accountId } : {}),
+    ...(accountId && candidate ? { replacementCandidates: { [accountId]: { ...candidate, createdAt: 0 } } } : {}),
+  };
+  await writeFile(resolveMachineRegistrationPath(join(params.cliHome, 'servers'), serverId),
+    JSON.stringify(registration), { encoding: 'utf8', mode: CLI_HOME_FILE_MODE });
+
+  // Seed the active profile before starting the detached daemon.
   const seededSettings = {
     schemaVersion: 5,
     onboardingCompleted: true,
@@ -114,17 +111,10 @@ async function seedCliCredentialsForServer(params: {
         // Mirrors what the CLI login owner persists after the same Home
         // identity authorizes the credential (apps/cli/src/ui/auth.ts).
         ...(params.homeConnectionDescriptor
-          ? { homeConnectionDescriptor: params.homeConnectionDescriptor }
+          ? { homeConnectionDescriptor: params.homeConnectionDescriptor, homeConnectionDescriptorAuthority: 'exact' }
           : null),
       },
     },
-    machineIdByServerId: {
-      [serverId]: machineId,
-    },
-    ...(Object.keys(machineReplacementCandidatesByServerIdByAccountId).length
-      ? { machineReplacementCandidatesByServerIdByAccountId }
-      : null),
-    machineIdConfirmedByServerByServerId: {},
     lastChangesCursorByServerIdByAccountId: {},
   };
   await writeFile(join(params.cliHome, 'settings.json'), JSON.stringify(seededSettings, null, 2) + '\n', {
@@ -202,6 +192,7 @@ export type TestAccountCliAuthCredentials =
       encryption: Readonly<{
         publicKey: string;
         machineKey: string;
+        contentRoot: string;
       }>;
     }>
   | Readonly<{
@@ -228,6 +219,7 @@ export function buildTestAccountCliAuthCredentials(params: Readonly<{
       encryption: {
         publicKey: encodeBase64(publicKey),
         machineKey: encodeBase64(params.auth.accountMachineKey),
+        contentRoot: encodeBase64(deriveAccountContentRootV2(params.auth.accountSigningSeed)),
       },
     };
   }
@@ -241,16 +233,32 @@ export async function seedCliAuthForTestAccount(params: {
   auth: TestAuth;
   mode: TestAccountCliAuthMode;
   replacementCandidate?: SeedReplacementCandidate;
-  homeConnectionDescriptor?: HomeConnectionDescriptorV1;
-}): Promise<{ serverId: string; machineId: string }> {
-  return seedCliCredentialsForServer({
+  expectedHomeServerIdentityId?: string;
+}): Promise<{ serverId: string; machineId: string; token: string }> {
+  // A CLI signs in with a terminal credential. Exchange an Account bearer for one
+  // through the real key-challenge sign-in, as `happier auth login` does.
+  const auth = isAccountBearer(params.auth.token)
+    ? await createTestTerminalAuth(params.serverUrl, params.auth)
+    : params.auth;
+  let homeConnectionDescriptor: HomeConnectionDescriptorV1 | undefined;
+  if (params.expectedHomeServerIdentityId !== undefined) {
+    // Only native fixtures that need a bound profile request an exact observation.
+    const { observeServerFeaturesSnapshot } = await import('../../../../apps/cli/src/features/serverFeaturesClient');
+    const features = await observeServerFeaturesSnapshot({ serverUrl: params.serverUrl, token: auth.token });
+    if (features.status === 'ready' && features.provenance === 'authenticated') {
+      homeConnectionDescriptor = features.features.homeConnectionDescriptor;
+    }
+    if (homeConnectionDescriptor?.homeServerIdentityId !== params.expectedHomeServerIdentityId) {
+      throw new Error('Fixture terminal credential did not resolve its authenticated Home descriptor');
+    }
+  }
+  const seeded = await seedCliCredentialsForServer({
     cliHome: params.cliHome,
     serverUrl: params.serverUrl,
-    token: params.auth.token,
-    credentials: buildTestAccountCliAuthCredentials({ auth: params.auth, mode: params.mode }),
+    token: auth.token,
+    credentials: buildTestAccountCliAuthCredentials({ auth, mode: params.mode }),
     replacementCandidate: params.replacementCandidate,
-    ...(params.homeConnectionDescriptor
-      ? { homeConnectionDescriptor: params.homeConnectionDescriptor }
-      : {}),
+    homeConnectionDescriptor,
   });
+  return { ...seeded, token: auth.token };
 }

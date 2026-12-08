@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -13,7 +14,7 @@ import { addWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActi
 import { t } from '@/text';
 import { TriggerPopover } from './TriggerPopover';
 import { TriggerRunsOnRow } from './TriggerRunsOnRow';
-import { buildTriggerExecutionTarget } from './sessionTriggerForm';
+import { buildTriggerExecutionTarget, type SessionLifecycleWhen } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 
@@ -33,29 +34,51 @@ function TriggerFromActivityEventContent(props: Readonly<{ evidence: AutomationR
             <Item testID="automation-run-event-create-trigger" title={t('workflows.triggers.activity.create')}
                 onPress={() => setOpened(props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime)} showChevron={false} />
         </View>
-        {opened === null ? null : <ActivityEventTriggerPopover evidence={props.evidence} lifetime={opened}
+        {opened === null ? null : <ActivityEventTriggerPopover source={{ kind: 'plugin', evidence: props.evidence }} lifetime={opened}
             anchorRef={anchorRef} onRequestClose={() => setOpened(null)} />}
     </>;
 }
 
-function ActivityEventTriggerPopover(props: Readonly<{
-    evidence: AutomationRunPluginEventTriggerEvidenceV1;
+/**
+ * A trigger from an observed event, written to a saved workflow through `workflow.trigger.add`: a retained plugin
+ * Event from its Run detail, or an Events-tab Session start ("Add to a workflow…", which starts on Run a workflow).
+ * The When is the event's; the person picks the workflow and where it runs.
+ */
+export function ActivityEventTriggerPopover(props: Readonly<{
+    source: Readonly<{ kind: 'plugin'; evidence: AutomationRunPluginEventTriggerEvidenceV1 }>
+        | Readonly<{ kind: 'when'; when: SessionLifecycleWhen }>
+        | Readonly<{ kind: 'eventSeed'; seed: PluginUiOpenAutomationEventRequestV1 }>;
     lifetime: ActiveServerAccountScopeLifetime;
     anchorRef: React.RefObject<View | null>;
     onRequestClose: () => void;
+    testID?: string;
+    newTitle?: string;
 }>) {
     const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
     const thenOptions = useTriggerThenOptions({ accountLifetime: props.lifetime });
-    return <TriggerPopover testID="activity-event-trigger" anchorRef={props.anchorRef}
-            onRequestClose={props.onRequestClose} whenKinds={['pluginEvent']} sessionId={null} initial={null}
-            initialWhen={{ kind: 'pluginEvent', value: null, eventRef: props.evidence.eventRef }}
-            activityEvent={props.evidence} workflowOptions={thenOptions.workflowOptions}
+    const { source } = props;
+    const testID = props.testID ?? 'activity-event-trigger';
+    return <TriggerPopover testID={testID} anchorRef={props.anchorRef}
+            onRequestClose={props.onRequestClose} sessionId={null} initial={null}
+            {...(source.kind === 'when'
+                ? { whenKinds: [source.when.kind], initialWhen: source.when, initialThenKind: 'runWorkflow' as const }
+                : { whenKinds: ['pluginEvent'] as const,
+                    initialWhen: { kind: 'pluginEvent', value: null,
+                        eventRef: source.kind === 'plugin' ? source.evidence.eventRef : source.seed.eventRef } as const,
+                    ...(source.kind === 'plugin' ? { activityEvent: source.evidence }
+                        : { initialEventSeed: source.seed, initialThenKind: 'runWorkflow' as const }) })}
+            {...(props.newTitle === undefined ? {} : { newTitle: props.newTitle })}
+            workflowOptions={thenOptions.workflowOptions}
             accountLifetime={props.lifetime}
             machineId={project?.machineId ?? null} serverId={props.lifetime.scope.serverId} hostComplete={project !== null}
-            setRows={<TriggerRunsOnRow testID="activity-event-trigger-runs-on" target={project} onChange={setProject} accountLifetime={props.lifetime}
+            setRows={<TriggerRunsOnRow testID={`${testID}-runs-on`} target={project} onChange={setProject} accountLifetime={props.lifetime}
                 description={t('workflows.triggers.editor.runsOnAccountDescription')} />}
             onSubmit={async (value, write) => {
                 if (!props.lifetime.isCurrent()) throw new Error('action_account_scope_changed');
+                if (write.observationOnly && write.trigger !== null) {
+                    await addWorkflowTrigger({ trigger: write.trigger, observationOnly: write.observationOnly }, { accountLifetime: props.lifetime });
+                    return;
+                }
                 if (project === null || write.trigger === null || write.target === null) return;
                 await addWorkflowTrigger({ trigger: write.trigger, target: write.target, project,
                     inputs: write.inputs, executionTarget: buildTriggerExecutionTarget(value.then) }, { accountLifetime: props.lifetime });

@@ -1,8 +1,10 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { randomUUID } from 'node:crypto';
 
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type {
     AgentCliAuthContributionV1,
+    AgentAccountSettingsContributionV1,
     AgentCliSessionCommandDeclarationV1,
     AgentConnectedAccountLaunchContributionV1,
     AgentDaemonSpawnHooks,
@@ -44,17 +46,21 @@ import {
     type AgentExternalSessionTakeoverResolveLaunchResult,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { ExternalAgentObservationLinkEvidenceBatchV1Schema, ExternalAgentObservationLinkKeyV1Schema, ExternalAgentObservationReconcileRequestV1Schema, ExternalAgentObservationReconcileResultV1Schema, ExternalAgentObservationResourceGroupingV1Schema, ExternalAgentObservationResourceKeyV1Schema } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
-import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { declaresHostSynthesizedAgentResumeOnlyExternalSources } from '@happier-dev/protocol/plugins/contributions/agent-resume-only-sources';
 import { logExternalSessionsInternalError } from '@/session/actions/externalSessions/responseErrors';
+import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
-import { readValidatedAgentSessionRunnerFactory } from '../../api/registrationRightsHost';
+import type { ValidatedAgentSessionRunnerFactoryFactV1 } from '../../activationSources';
 import { readRetainedBundledAgentFactory } from '../../retainedBundledAgentFactory';
 import {
+    ActivatedExecutionRunFactoryBindingV1Schema,
     createAgentSessionRunnerFactoryBinding,
     createHostDeclarativeAcpRunnerBinding,
+    type ActivatedExecutionRunFactoryBindingV1,
     type AgentSessionRunnerBindingV1,
 } from '../../runner/agentSessionRunnerFactoryBinding';
+import { isMachinePluginSourceCustody } from '../../sourceAuthority';
 import {
     createHostDeclarativeAcpAgentRuntimeFactory,
 } from '../../runner/createHostDeclarativeAcpAgentRuntimeFactory';
@@ -94,7 +100,8 @@ import {
 import type { AgentExternalSessionsManagedEndpointReadHost } from '../../../../session/external/agentExternalSessionsInvocation';
 import type { BoundedAgentExternalSessionsContribution } from '../../../../session/external/agentExternalSessionsInvocation';
 import {
-    createContributionOwnedManagedServiceEndpointReadHost,
+    resolveContributionOwnedManagedServiceEndpointReadHost,
+    type ContributionOwnedManagedServiceEndpointReadHostCache,
 } from '../../../../session/external/contributionOwnedManagedServiceEndpointRead';
 import { createPluginInvocationPresentation } from '../../invocation/services/interactions';
 import { createUnavailablePluginServices } from '../../invocation/services/unavailable';
@@ -104,6 +111,7 @@ type TargetRegistration = Readonly<{
     pluginId: string;
     occurrenceId: string;
     registration: ContributionRuntimeRegistration;
+    agentSessionRunnerFactory?: ValidatedAgentSessionRunnerFactoryFactV1;
 }>;
 
 type OccurrenceBoundExternalSessionHooks = Readonly<{
@@ -113,6 +121,7 @@ type OccurrenceBoundExternalSessionHooks = Readonly<{
         request: Parameters<
             AgentExternalSessionHooksContribution['resolveInstallation']
         >[0],
+        approvalContext?: ActionExecutorContext,
     ): Promise<Awaited<ReturnType<
         AgentExternalSessionHooksContribution['resolveInstallation']
     >>>;
@@ -127,10 +136,9 @@ type OccurrenceBoundExternalSessionHooks = Readonly<{
 
 export type OccurrenceBoundExternalSessionCandidateLifecycle = Readonly<{
     /**
-     * Runs one candidate-listing request and reports the delete support the
-     * connection that served *that* request negotiated, under this generation.
-     * The capability is request-local and generation-local: it never survives
-     * the request that proved it, and a retired generation reports `false`.
+     * Reports this generation's deletion support for the candidate-listing
+     * request. ACP uses the connection that served those rows. Native history
+     * uses the occurrence's admitted managed Session deletion.
      */
     runListingRequest<T>(run: () => Promise<T>): Promise<Readonly<{
         value: T;
@@ -207,6 +215,7 @@ type AgentRuntimeRegistrationLeaseBase = Readonly<{
     cliSessionCommand?: AgentCliSessionCommandDeclarationV1;
     cliAuth?: AgentCliAuthContributionV1;
     connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
+    accountSettings?: AgentAccountSettingsContributionV1;
     preflightSessionControls?: AgentPreflightSessionControlsContributionV1;
     terminalPromptSubmitVerification?: AgentTerminalPromptSubmitVerificationPolicyV1;
     sessionStartup?: AgentSessionStartupContributionV1;
@@ -225,14 +234,20 @@ export type AgentRuntimeRegistrationLease =
         hasPrimaryRuntime: true;
         providerBinding?: AgentProviderBindingAdapter;
         sessionRunnerFactoryBinding?: AgentSessionRunnerBindingV1;
+        activatedExecutionRunFactoryBinding?: ActivatedExecutionRunFactoryBindingV1;
         createRuntime(params: Readonly<{ signal: AbortSignal }>): Promise<AgentRuntime>;
     }>)
     | (AgentRuntimeRegistrationLeaseBase & Readonly<{
         hasPrimaryRuntime: false;
         providerBinding?: undefined;
         sessionRunnerFactoryBinding?: undefined;
+        activatedExecutionRunFactoryBinding?: undefined;
         createRuntime?: undefined;
     }>);
+
+export function readExecutionRunFactoryBinding(registration: AgentRuntimeRegistrationLease | null | undefined) {
+    return registration?.activatedExecutionRunFactoryBinding ?? registration?.sessionRunnerFactoryBinding;
+}
 
 export type AgentRuntimeOwnerDuplicate = Readonly<{
     agentId: string;
@@ -405,7 +420,7 @@ function createOccurrenceBoundAgentDaemonSpawnHooks(params: Readonly<{
                 signal: bound.signal,
             });
             if (unavailableBefore) {
-                throw new Error(unavailableBefore.errorMessage);
+                throw new PluginError({ code: unavailableBefore.reasonCode, message: unavailableBefore.errorMessage });
             }
             let rawEnvironment: unknown;
             try {
@@ -419,7 +434,7 @@ function createOccurrenceBoundAgentDaemonSpawnHooks(params: Readonly<{
                 signal: bound.signal,
             });
             if (unavailableAfter) {
-                throw new Error(unavailableAfter.errorMessage);
+                throw new PluginError({ code: unavailableAfter.reasonCode, message: unavailableAfter.errorMessage });
             }
             const environment = readDaemonSpawnHookEnvironment(rawEnvironment);
             if (!environment) {
@@ -442,7 +457,7 @@ function isAgentRegistration(
     return registration.family === 'agents';
 }
 
-function assertValidAgentRuntime(
+export function assertValidAgentRuntime(
     value: AgentRuntime,
     declaredPrimary: 'sessions' | 'executionRuns' | null,
     declaresExecutionRunContextV1: boolean,
@@ -906,6 +921,7 @@ function createOccurrenceBoundExternalSessionHooks(params: Readonly<{
     contribution: AgentExternalSessionHooksContribution;
     createInvocationContext(
         signal: AbortSignal,
+        approvalContext?: ActionExecutorContext,
     ): Promise<PluginInvocationContext>;
     assertCurrent(): void;
     isOccurrenceCurrent(): boolean;
@@ -1034,6 +1050,7 @@ function createOccurrenceBoundExternalSessionHooks(params: Readonly<{
         installationVariants: params.contribution.installationVariants,
         resolveInstallation: async (
             request: AgentExternalSessionHookResolveInstallationRequest,
+            approvalContext?: ActionExecutorContext,
         ) => await invoke({
             callbackName: 'resolveInstallation',
             request,
@@ -1044,6 +1061,7 @@ function createOccurrenceBoundExternalSessionHooks(params: Readonly<{
                     boundedRequest,
                     await params.createInvocationContext(
                         boundedRequest.signal,
+                        approvalContext,
                     ),
                 ),
         }),
@@ -1206,6 +1224,44 @@ function createOccurrenceBoundExternalSessionTakeover(params: Readonly<{
     });
 }
 
+const MAX_CACHED_LAUNCH_ENVS = 16;
+const cachedNativeAgentLaunchEnvValues = new Map<string, Readonly<Record<string, string>>>();
+
+function resolveCachedNativeAgentLaunchEnvironmentValues(
+    processEnv: Readonly<NodeJS.ProcessEnv>,
+): Readonly<Record<string, string>> {
+    // On POSIX, resolveNativeAgentLaunchEnvironment with default options reads
+    // only these exact four keys; memoize by their exact values to avoid walking
+    // all process.env entries and re-running Zod parse on every external-tail poll.
+    if (process.platform === 'win32') {
+        return resolveNativeAgentLaunchEnvironment({ processEnv }).values;
+    }
+    const key = JSON.stringify([
+        process.platform,
+        processEnv.HOME ?? null,
+        processEnv.PATH ?? null,
+        processEnv.NODE_EXTRA_CA_CERTS ?? null,
+        processEnv.AGENT_BROWSER_IDLE_TIMEOUT_MS ?? null,
+    ]);
+    const cached = cachedNativeAgentLaunchEnvValues.get(key);
+    if (cached) return cached;
+    const values = Object.freeze({
+        ...resolveNativeAgentLaunchEnvironment({ processEnv }).values,
+    });
+    if (cachedNativeAgentLaunchEnvValues.size >= MAX_CACHED_LAUNCH_ENVS) {
+        const oldestKey = cachedNativeAgentLaunchEnvValues.keys().next().value;
+        if (oldestKey !== undefined) cachedNativeAgentLaunchEnvValues.delete(oldestKey);
+    }
+    cachedNativeAgentLaunchEnvValues.set(key, values);
+    return values;
+}
+
+type ReadAgentAccountSettings = (request: Readonly<{
+    pluginId: string;
+    localAgentId: string;
+    signal: AbortSignal;
+}>) => Promise<Readonly<Record<string, unknown>> | null>;
+
 function createLease(params: Readonly<{
     pluginId: string;
     pluginVersion: string;
@@ -1219,6 +1275,7 @@ function createLease(params: Readonly<{
     declaresExecutionRunContextV1?: boolean;
     startupInstructionsVersions?: readonly [1];
     registration: AgentContributionRuntimeRegistration;
+    agentSessionRunnerFactory?: ValidatedAgentSessionRunnerFactoryFactV1;
     runnerBinding?: AgentSessionRunnerBindingV1;
     isOccurrenceCurrent(): boolean;
     retirementSignal: AbortSignal;
@@ -1229,7 +1286,9 @@ function createLease(params: Readonly<{
     boundedExternalSessionTakeover?: OccurrenceBoundExternalSessionTakeover;
     boundedDaemonSpawnHooks?: AgentDaemonSpawnHooks;
     createAgentInvocationServices?: CreateAgentInvocationServices;
+    readAgentAccountSettings?: ReadAgentAccountSettings;
     managedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
+    contributionOwnedManagedEndpointReads?: ContributionOwnedManagedServiceEndpointReadHostCache;
 }>): AgentRuntimeRegistrationLease {
     const assertCurrent = (): void => {
         if (!params.isOccurrenceCurrent()) {
@@ -1241,6 +1300,8 @@ function createLease(params: Readonly<{
     const createInvocationServices = async (
         signal: AbortSignal,
         cwd = process.cwd(),
+        auxiliaryNativeOperation?: Parameters<CreateAgentInvocationServices>[0]['auxiliaryNativeOperation'],
+        approvalContext?: ActionExecutorContext,
     ) => (
         await params.createAgentInvocationServices?.({
             pluginId: params.pluginId,
@@ -1249,6 +1310,9 @@ function createLease(params: Readonly<{
             occurrenceId: params.occurrenceId,
             correlationId: randomUUID(),
             cwd,
+            environment: resolveCachedNativeAgentLaunchEnvironmentValues(sessionProcessEnvironment()),
+            ...(auxiliaryNativeOperation ? { auxiliaryNativeOperation } : {}),
+            ...(approvalContext ? { approvalContext } : {}),
             providerBindingActive:
                 params.registration.providerBinding !== undefined,
             signal,
@@ -1260,6 +1324,7 @@ function createLease(params: Readonly<{
         signal: AbortSignal;
         cwd: string;
         happierSessionId?: string;
+        approvalContext?: ActionExecutorContext;
     }>): Promise<PluginInvocationContext> => {
         const invokedAtMs = Date.now();
         assertCurrent();
@@ -1279,7 +1344,7 @@ function createLease(params: Readonly<{
                 localId: params.localAgentId,
             }),
         });
-        const services = await createInvocationServices(input.signal, input.cwd);
+        const services = await createInvocationServices(input.signal, input.cwd, undefined, input.approvalContext);
         assertCurrent();
         return Object.freeze({
             plugin,
@@ -1306,7 +1371,7 @@ function createLease(params: Readonly<{
      */
     const contributionOwnedManagedEndpointRead =
         params.registration.externalSessions && params.createAgentInvocationServices
-            ? createContributionOwnedManagedServiceEndpointReadHost({
+            ? resolveContributionOwnedManagedServiceEndpointReadHost(params.contributionOwnedManagedEndpointReads, {
                 contribution: params.registration.externalSessions,
                 identity: {
                     pluginId: params.pluginId,
@@ -1339,9 +1404,14 @@ function createLease(params: Readonly<{
                 },
                 isCurrent: params.isOccurrenceCurrent,
                 retirementSignal: params.retirementSignal,
-                createInvocationExec: async (signal) => (
-                    (await createInvocationServices(signal)).exec
+                createInvocationExec: async (signal, retainCleanup) => (
+                    (await createInvocationServices(signal, process.cwd(), { retainCleanup })).exec
                 ),
+                ...(params.readAgentAccountSettings && {
+                    readAccountSettings: signal => params.readAgentAccountSettings!({
+                        pluginId: params.pluginId, localAgentId: params.localAgentId, signal,
+                    }),
+                }),
                 ...(managedEndpointRead
                     ? { managedEndpointRead }
                     : {}),
@@ -1369,9 +1439,9 @@ function createLease(params: Readonly<{
             )
             : params.managedEndpointRead;
     /**
-     * Bound to this generation exactly like the External Sessions contribution
-     * beside it: a retired generation can neither advertise nor perform a
-     * destructive Agent-side deletion.
+     * ACP candidates can negotiate a lifecycle with their Agent. A native
+     * database plugin can only browse because its host cannot establish that
+     * another instance has released the session.
      */
     const externalSessionCandidateLifecycle: OccurrenceBoundExternalSessionCandidateLifecycle | undefined =
         params.acpSessionListingOwner
@@ -1439,10 +1509,11 @@ function createLease(params: Readonly<{
         ?? (params.registration.externalSessionHooks
             ? createOccurrenceBoundExternalSessionHooks({
                 contribution: params.registration.externalSessionHooks,
-                async createInvocationContext(signal) {
+                async createInvocationContext(signal, approvalContext) {
                     return await createInvocationContext({
                         signal,
                         cwd: process.cwd(),
+                        ...(approvalContext ? { approvalContext } : {}),
                     });
                 },
                 assertCurrent,
@@ -1521,6 +1592,9 @@ function createLease(params: Readonly<{
         ...(params.registration.connectedAccountLaunch
             ? { connectedAccountLaunch: params.registration.connectedAccountLaunch }
             : {}),
+        ...(params.registration.accountSettings
+            ? { accountSettings: params.registration.accountSettings }
+            : {}),
         ...(params.registration.preflightSessionControls
             ? { preflightSessionControls: params.registration.preflightSessionControls }
             : {}),
@@ -1556,19 +1630,15 @@ function createLease(params: Readonly<{
         });
     }
     const factory = params.registration.factory;
-    const validatedSessionRunnerFactory = readValidatedAgentSessionRunnerFactory(
-        params.registration,
-    );
-    if (params.registration.sessionRunnerFactory && !validatedSessionRunnerFactory) {
-        throw new Error(
-            `Agent runtime '${params.agentId}' has an unvalidated session runner factory locator`,
-        );
-    }
-    if (params.runnerBinding && validatedSessionRunnerFactory) {
-        throw new Error(
-            `Agent runtime '${params.agentId}' has competing runner binding owners`,
-        );
-    }
+    const activatedExecutionRunFactoryBinding = params.declaredPrimary === 'executionRuns'
+        && isMachinePluginSourceCustody(params.sourceCustody)
+        ? Object.freeze(ActivatedExecutionRunFactoryBindingV1Schema.parse({
+            kind: 'activated_execution_run_factory_v1', v: 1,
+            pluginId: params.pluginId, pluginVersion: params.pluginVersion,
+            agentId: params.agentId, localAgentId: params.localAgentId, sourceCustody: params.sourceCustody,
+        }))
+        : undefined;
+    const validatedSessionRunnerFactory = params.agentSessionRunnerFactory;
     const publishedFactory = params.sourceCustody.kind === 'bundled_first_party'
         && validatedSessionRunnerFactory
         ? readRetainedBundledAgentFactory(params.manifest, params.localAgentId)
@@ -1622,6 +1692,7 @@ function createLease(params: Readonly<{
         ...(sessionRunnerFactoryBinding
             ? { sessionRunnerFactoryBinding }
             : {}),
+        ...(activatedExecutionRunFactoryBinding ? { activatedExecutionRunFactoryBinding } : {}),
         async createRuntime({ signal }) {
             assertCurrent();
             runtimePromise ??= (async () => {
@@ -1657,7 +1728,10 @@ export function createTargetAgentRuntimeRegistry(params: Readonly<{
     readPluginSourceCustody(pluginId: string): PluginSourceCustodyV1 | null;
     isOccurrenceCurrent(): boolean;
     createAgentInvocationServices?: CreateAgentInvocationServices;
+    readAgentAccountSettings?: ReadAgentAccountSettings;
     managedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
+    /** Registry-lifetime memo so a lease rebuild reuses an unchanged occurrence's managed server. */
+    contributionOwnedManagedEndpointReads?: ContributionOwnedManagedServiceEndpointReadHostCache;
     onDuplicate(duplicate: AgentRuntimeOwnerDuplicate): void;
 }> & AgentRuntimeRetirementOwner): ReadonlyMap<string, AgentRuntimeRegistrationLease> {
     const targetsByPluginId = new Map(
@@ -1758,6 +1832,9 @@ export function createTargetAgentRuntimeRegistry(params: Readonly<{
                 ? { startupInstructionsVersions }
                 : {}),
             registration: candidate.registration.value,
+            ...(candidate.agentSessionRunnerFactory
+                ? { agentSessionRunnerFactory: candidate.agentSessionRunnerFactory }
+                : {}),
             isOccurrenceCurrent: lifecycle?.isCurrent ?? params.isOccurrenceCurrent,
             retirementSignal: requireAgentRuntimeRetirementSignal({
                 agentId,
@@ -1774,8 +1851,12 @@ export function createTargetAgentRuntimeRegistry(params: Readonly<{
                         params.createAgentInvocationServices,
                 }
                 : {}),
+            readAgentAccountSettings: params.readAgentAccountSettings,
             ...(params.managedEndpointRead
                 ? { managedEndpointRead: params.managedEndpointRead }
+                : {}),
+            ...(params.contributionOwnedManagedEndpointReads
+                ? { contributionOwnedManagedEndpointReads: params.contributionOwnedManagedEndpointReads }
                 : {}),
         }));
     }
@@ -1793,6 +1874,7 @@ const AGENT_AUXILIARY_RUNTIME_REGISTRATION_KEYS = Object.freeze([
     'cliSessionCommand',
     'cliAuth',
     'connectedAccountLaunch',
+    'accountSettings',
     'preflightSessionControls',
     'terminalPromptSubmitVerification',
     'sessionStartup',

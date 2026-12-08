@@ -1,4 +1,5 @@
-import { lstat, readlink } from 'node:fs/promises';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import type { WorkspaceManifest } from '@happier-dev/protocol';
 
@@ -60,7 +61,7 @@ async function buildWorkspaceExportManifestEntryWithSourcePath(params: Readonly<
 }> | null> {
     let stats;
     try {
-        stats = await lstat(params.entry.sourcePath);
+        stats = await currentWorkspaceSource().lstat(params.entry.sourcePath);
     } catch (error) {
         if (params.shouldIgnoreAccessError?.(error) === true) {
             return null;
@@ -71,7 +72,7 @@ async function buildWorkspaceExportManifestEntryWithSourcePath(params: Readonly<
     if (stats.isSymbolicLink()) {
         let target: string;
         try {
-            target = await readlink(params.entry.sourcePath);
+            target = await currentWorkspaceSource().readlink(params.entry.sourcePath);
         } catch (error) {
             if (params.shouldIgnoreAccessError?.(error) === true) {
                 return null;
@@ -124,11 +125,16 @@ export async function buildWorkspaceExportArtifactsWithSourcePathBlobProviderFro
     const blobSourceDisposersByDigest = new Map<string, () => Promise<void> | void>();
     const disposedDigests = new Set<string>();
 
-    for (const entry of params.entries) {
-        const manifestEntryWithSourcePath = await buildWorkspaceExportManifestEntryWithSourcePath({
+    const builtEntries = await mapWithConcurrency(
+        params.entries,
+        16,
+        async (entry) => await buildWorkspaceExportManifestEntryWithSourcePath({
             entry,
             shouldIgnoreAccessError: params.shouldIgnoreAccessError,
-        });
+        }),
+    );
+
+    for (const manifestEntryWithSourcePath of builtEntries) {
         if (!manifestEntryWithSourcePath) {
             continue;
         }

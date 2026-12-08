@@ -320,6 +320,88 @@ async fn home_tunnel_moves_bytes_through_real_acceptor_over_one_reused_connectio
     _target.abort();
 }
 
+/// A closed QUIC connection must not retire a still-owned local listener.
+/// The next local TCP accept reacquires the same Home through a fresh QUIC
+/// connection without asking the caller to replace its tunnel lease.
+#[tokio::test]
+async fn home_tunnel_reacquires_closed_quic_on_next_local_connection() {
+    let (target_addr, target, _target_accepted) = spawn_echo_target().await;
+    let server = IrohEndpoint::bind(&direct_endpoint_config()).await.unwrap();
+    let client = IrohEndpoint::bind(&direct_endpoint_config()).await.unwrap();
+    let server_id = server.id().to_string();
+    let direct_addr = server
+        .endpoint()
+        .addr()
+        .ip_addrs()
+        .next()
+        .copied()
+        .expect("server endpoint publishes a direct address");
+    let acceptor = HomeAcceptor::start(
+        &server,
+        HomeAcceptorConfig { target: target_addr },
+    )
+    .unwrap();
+    let tunnel = HomeTunnel::start(
+        &client,
+        home_tunnel_config(server_id.clone(), direct_addr),
+    )
+    .await
+    .unwrap();
+    let origin = tunnel.local_origin().unwrap();
+    echo_over_tunnel(&origin, b"before-quic-close").await;
+    assert_eq!(acceptor.status().connections_accepted, 1);
+
+    // Retire only the remote acceptor's connection custody. Both authenticated
+    // endpoints and the client tunnel lease remain alive.
+    acceptor.stop_and_wait().await;
+    let closed = wait_for(Duration::from_secs(5), || {
+        !tunnel.status().connection_active
+    })
+    .await;
+    if !closed {
+        tunnel.stop_and_wait().await;
+        client.shutdown().await;
+        server.shutdown().await;
+        target.abort();
+        panic!("fixture remote retirement must close QUIC before the next local connect");
+    }
+    let replacement_acceptor = HomeAcceptor::start(
+        &server,
+        HomeAcceptorConfig { target: target_addr },
+    )
+    .expect("same Home endpoint can resume accepting connections");
+
+    // No new HomeTunnel::start: the caller keeps its already-published origin.
+    let payload = b"after-quic-close";
+    let recovered: std::io::Result<Vec<u8>> = async {
+        let mut socket = TcpStream::connect(loopback_target_of_origin(&origin)).await?;
+        socket.write_all(payload).await?;
+        let mut response = vec![0; payload.len()];
+        socket.read_exact(&mut response).await?;
+        Ok(response)
+    }
+    .await;
+    let status = tunnel.status();
+    let accepted = replacement_acceptor.status().connections_accepted;
+    let remote_endpoint_id = tunnel.remote_endpoint_id().to_string();
+    let retained_origin = tunnel.local_origin().unwrap();
+
+    tunnel.stop_and_wait().await;
+    replacement_acceptor.stop_and_wait().await;
+    client.shutdown().await;
+    server.shutdown().await;
+    target.abort();
+
+    assert_eq!(
+        recovered.expect("next local TCP connection must reacquire QUIC and return the Home response"),
+        payload,
+    );
+    assert_eq!(accepted, 1, "next local accept must establish a fresh QUIC connection");
+    assert!(status.connection_active);
+    assert_eq!(remote_endpoint_id, server_id);
+    assert_eq!(retained_origin, origin);
+}
+
 /// Directional EOF from the QUIC initiator must shut down the fixed target's
 /// TCP write half immediately. Waiting for the reverse direction would
 /// deadlock targets that reply only after request EOF.
@@ -996,18 +1078,19 @@ async fn unregistered_and_unknown_alpns_get_no_application_access() {
     _target.abort();
 }
 
-/// A real TLS no_application_protocol alert must remain a protocol refusal,
-/// not ordinary reachability failure eligible for another Home carrier.
+/// Incompatible ALPNs must never publish a Home tunnel. With a fragmented
+/// ClientHello, noq #892 can silence the close until the dial's idle timeout.
 #[tokio::test]
-async fn home_tunnel_preserves_incompatible_alpn_negotiation_failure() {
+async fn home_tunnel_rejects_incompatible_alpn() {
     let server = IrohEndpoint::bind(&direct_endpoint_config()).await.unwrap();
     server
         .endpoint()
         .set_alpns(vec![b"happier/other/9".to_vec()]);
     let direct_addr = server.endpoint().addr().ip_addrs().next().copied().unwrap();
     let client = IrohEndpoint::bind(&direct_endpoint_config()).await.unwrap();
+    // The test deadline allows Iroh’s documented 30-second idle timeout to settle.
     let result = tokio::time::timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(40),
         HomeTunnel::start(
             &client,
             home_tunnel_config(server.id().to_string(), direct_addr),
@@ -1020,7 +1103,10 @@ async fn home_tunnel_preserves_incompatible_alpn_negotiation_failure() {
         .expect("incompatible ALPN cannot publish a Home tunnel");
     client.shutdown().await;
     server.shutdown().await;
-    assert_eq!(failure, IrohError::UnsupportedAlpn);
+    assert!(matches!(
+        failure,
+        IrohError::UnsupportedAlpn | IrohError::TransportTimeout
+    ));
 }
 
 /// Pre-application custody at the endpoint: connections the dispatcher has
@@ -1292,9 +1378,9 @@ async fn duplicate_registration_fails_typed_and_stop_releases_for_restart() {
 ///    before the dial, bounded so an unreachable relay fails with a stable
 ///    diagnostic instead of hanging the binary.
 /// 3. Tunnel connect, each byte exchange, and shutdown are individually
-///    bounded: iroh imposes no connect timeout and the home_interactive cap
-///    profile has no transport idle timeout, so an unbounded await here can
-///    stall forever exactly when the relay path regresses.
+///    bounded so a relay-path regression identifies the fixture phase that
+///    stalled. The transport profiles retain upstream keepalive and idle
+///    detection; those do not measure completion of an application exchange.
 #[cfg(all(test, feature = "test-relay-fixture"))]
 mod relay_fixture {
     use super::*;
@@ -1406,8 +1492,8 @@ mod relay_fixture {
         })
         .expect("tunnel connects through the forced-relay topology");
 
-        // Each exchange is bounded: with no transport idle timeout a dead
-        // relayed connection would otherwise hang the response read forever.
+        // Bound each application exchange separately from transport liveness
+        // so a stalled relay echo has a phase-specific fixture failure.
         for payload in [b"over-relay".as_slice(), b"second-relay-stream".as_slice()] {
             tokio::time::timeout(
                 ECHO_EXCHANGE_TIMEOUT,

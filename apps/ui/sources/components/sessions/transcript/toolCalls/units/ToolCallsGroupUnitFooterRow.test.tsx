@@ -36,7 +36,7 @@ async function renderFooterRow(props: Record<string, unknown>) {
 }
 
 describe('ToolCallsGroupUnitFooterRow', () => {
-    it('renders the cards bottom cap with bottom radii, background, and the group bottom margin', async () => {
+    it('renders the cards bottom cap with bottom radii and background, leaving the space after the group to the list', async () => {
         const screen = await renderFooterRow({
             ...createTranscriptSessionCommonPropsFixture({
                 toolChromeCommon: { toolViewTimelineChromeMode: 'cards' },
@@ -46,19 +46,20 @@ describe('ToolCallsGroupUnitFooterRow', () => {
         const container = screen.findByTestId('transcript-tool-calls-unit-footer') as any;
         const style = flattenStyleProp(container?.props.style);
         expect(style.marginHorizontal).toBe(16);
-        expect(style.marginBottom).toBe(22);
+        expect(style.marginBottom).toBeUndefined();
         expect(style.borderBottomLeftRadius).toBe(37);
         expect(style.borderBottomRightRadius).toBe(37);
         expect(style.borderTopLeftRadius).toBeUndefined();
         expect(style.backgroundColor).toBeTruthy();
     });
 
-    it('renders a transparent feed bottom cap that still carries the group bottom margin', async () => {
+    it('renders a transparent feed bottom cap with no space of its own: the group ends as a run row', async () => {
         const screen = await renderFooterRow({});
 
         const container = screen.findByTestId('transcript-tool-calls-unit-footer') as any;
         const style = flattenStyleProp(container?.props.style);
-        expect(style.marginBottom).toBe(8);
+        expect(style.marginBottom).toBeUndefined();
+        expect(style.paddingBottom).toBeUndefined();
         expect(style.borderBottomLeftRadius).toBeUndefined();
         expect(style.backgroundColor ?? 'transparent').toBe('transparent');
     });
@@ -78,6 +79,27 @@ describe('ToolCallsGroupUnitFooterRow', () => {
         expect(style.borderBottomLeftRadius).toBe(37);
         expect(style.borderTopLeftRadius).toBeUndefined();
         expect(style.backgroundColor).toBeTruthy();
+    });
+
+    it('closes a collapsed header-only card with the expanded card bottom cap and gap, without an empty body', async () => {
+        // Owner 11-11 (item 10): the collapsed card lost its bottom corners and gap, so the next text touched it.
+        const frameOf = (screen: Awaited<ReturnType<typeof renderFooterRow>>) => {
+            const frame = screen.findAllHostsByTestId('transcript-tool-calls-unit-footer')[0]!;
+            const body = frame.findAll((node) => typeof node.type === 'string' && node !== frame)[0]!;
+            return { frame: flattenStyleProp(frame.props.style), bodyHeight: flattenStyleProp(body.props.style).height };
+        };
+        for (const toolChromeCommon of [{ transcriptToolCallsGroupShowBackground: true }, { toolViewTimelineChromeMode: 'cards' }] as const) {
+            const chrome = createTranscriptSessionCommonPropsFixture({ toolChromeCommon });
+            const collapsed = frameOf(await renderFooterRow({ ...chrome, hasVisibleTools: false }));
+            const expanded = frameOf(await renderFooterRow({ ...chrome, hasVisibleTools: true }));
+
+            expect(collapsed.frame.borderBottomLeftRadius).toBe(37);
+            expect(collapsed.frame.borderBottomRightRadius).toBe(37);
+            expect(collapsed.frame.marginBottom).toBe(expanded.frame.marginBottom);
+            expect(collapsed.frame.paddingBottom).toBe(expanded.frame.paddingBottom);
+            expect(collapsed.bodyHeight).toBe(0);
+            expect(expanded.bodyHeight).toBeGreaterThan(0);
+        }
     });
 
     it('does not render a gutter-line segment so the line terminates at the footer boundary', async () => {

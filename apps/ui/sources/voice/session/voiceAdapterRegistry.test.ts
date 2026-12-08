@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { VoiceAdapterContextChannel, VoiceAdapterController } from './types';
 
 afterEach(async () => {
-    const { resetVoiceSessionRuntimeStateForTests } = await import('./voiceSessionStore');
-    await resetVoiceSessionRuntimeStateForTests();
+    const { resetVoiceAdapterRegistryForTests } = await import('./voiceAdapterRegistry');
+    resetVoiceAdapterRegistryForTests();
 });
 
 describe('voiceAdapterRegistry', () => {
@@ -33,6 +33,8 @@ describe('voiceAdapterRegistry', () => {
     registerVoiceAdapters([adapter]);
 
     const registry = getVoiceAdapterRegistry();
+    expect(getVoiceAdapterRegistry()).toBe(registry);
+    expect(registry.list()).toBe(registry.list());
     expect(registry.list()).toHaveLength(1);
     expect(registry.list()[0]?.id).toBe('adapter_b');
     expect(registry.get('adapter_b')).toBe(registry.list()[0] ?? null);

@@ -7,7 +7,7 @@ import { resolveModelPackManifestUrl } from '@/voice/modelPacks/manifests';
 import { formatModelPackBuildLabel } from '@/voice/modelPacks/formatBuildLabel';
 import { prepareKokoroTts } from '@/voice/kokoro/runtime/synthesizeKokoroWav';
 import { isKokoroRuntimeSupported } from '@/voice/kokoro/runtime/kokoroSupport';
-import { getModelPackCatalogEntry, isPublishedModelPackCatalogEntry } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getModelPackCatalogEntry, isPublishedModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 import { confirmDiscardPartialDownload, readPartialDownloadBytes } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
 import type { VoiceDeviceModelPackOperationInput } from './voiceDeviceModelPackOperation';
 

@@ -1,12 +1,14 @@
 import { resolveHappierRovingSelection, type HappierRovingEntry } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 
-import type { SelectionListVirtualizedOptionSource } from './_types';
+import type { SelectionListQuickActionShortcut, SelectionListVirtualizedOptionSource } from './_types';
+export type { SelectionListQuickActionShortcut } from './_types';
 
 export type SelectionListKeyboardEvent = Readonly<{
     key: string;
     metaKey?: boolean;
     ctrlKey?: boolean;
+    altKey?: boolean;
     shiftKey?: boolean;
     preventDefault?: () => void;
     stopPropagation?: () => void;
@@ -26,6 +28,8 @@ export type SelectionListKeyboardNavApi = Readonly<{
     setFocusedIndex: (i: number) => void;
     /** Returns true if the key event was consumed (caller should preventDefault on web). */
     handleKey: (event: SelectionListKeyboardEvent) => boolean;
+    /** Activates registered quick actions when focus is outside the search field. */
+    handleQuickAction: (event: SelectionListKeyboardEvent) => boolean;
     /**
      * Returns the local Escape outcome:
      *   - 'pop-step'    : a step was popped
@@ -33,11 +37,6 @@ export type SelectionListKeyboardNavApi = Readonly<{
      *   - 'close'       : nothing local; caller should close the popover
      */
     handleEscape: () => SelectionListEscapeOutcome;
-}>;
-
-export type SelectionListQuickActionShortcut = Readonly<{
-    shortcut: 'cmd+n';
-    optionId: string;
 }>;
 
 export type SelectionListInputMode = 'search' | 'value';
@@ -99,6 +98,8 @@ export type SelectionListKeyboardNavParams = SelectionListRovingFocusParams & Re
     onActivate: (optionId: string) => void;
     /** Cmd/Ctrl+Enter on the focused row; absent: it activates like Enter. */
     onCommandActivate?: (optionId: string) => void;
+    /** Alt+Enter on the focused row; absent: it activates like Enter. */
+    onAlternateActivate?: (optionId: string) => void;
     canPopStep: boolean;
     onPopStep: () => void;
     onClearInput: () => void;
@@ -153,13 +154,24 @@ export type SelectionListKeyboardNavParams = SelectionListRovingFocusParams & Re
     resolveArrowTarget?: (index: number, key: SelectionListArrowKey) => number | null;
 }>;
 
+/** Modified Enter has the same meaning after IME composition and during ordinary navigation. */
+export function activateSelectionListKeyboardRow(
+    event: SelectionListKeyboardEvent,
+    optionId: string,
+    handlers: Pick<SelectionListKeyboardNavParams, 'onActivate' | 'onCommandActivate' | 'onAlternateActivate'>,
+): void {
+    if (handlers.onCommandActivate && isCmdOrCtrl(event)) handlers.onCommandActivate(optionId);
+    else if (handlers.onAlternateActivate && event.altKey) handlers.onAlternateActivate(optionId);
+    else handlers.onActivate(optionId);
+}
+
 function consume(event: SelectionListKeyboardEvent): true {
     event.preventDefault?.();
     event.stopPropagation?.();
     return true;
 }
 
-function isCmdOrCtrl(event: SelectionListKeyboardEvent): boolean {
+export function isCmdOrCtrl(event: Pick<SelectionListKeyboardEvent, 'metaKey' | 'ctrlKey'>): boolean {
     return Boolean(event.metaKey) || Boolean(event.ctrlKey);
 }
 
@@ -506,7 +518,7 @@ function resolveFocusableOptionId(
  *    invoke `onWalkUp()`. If it returns true the event is consumed; false falls
  *    through to native delete.
  *  - **Escape**: routes via `handleEscape()` → 'pop-step' | 'clear-input' | 'close'.
- *  - **Cmd/Ctrl + N**: triggers the `quickActionShortcuts` 'cmd+n' binding.
+ *  - **Cmd/Ctrl + N or digit**: activates a matching opt-in from `quickActionShortcuts`.
  */
 export function useSelectionListKeyboardNav(
     params: SelectionListKeyboardNavParams,
@@ -517,6 +529,7 @@ export function useSelectionListKeyboardNav(
         focus,
         onActivate,
         onCommandActivate,
+        onAlternateActivate,
         canPopStep,
         onPopStep,
         inputValue,
@@ -554,6 +567,16 @@ export function useSelectionListKeyboardNav(
         }
         return 'close';
     }, [canPopStep, onPopStep, inputValue, onClearInput]);
+
+    const handleQuickAction = React.useCallback<SelectionListKeyboardNavApi['handleQuickAction']>((event) => {
+        if (!quickActionShortcuts || isComposing || !isCmdOrCtrl(event)) return false;
+        const key = `cmd+${event.key.toLowerCase()}`;
+        const shortcut = quickActionShortcuts.find((binding) => binding.shortcut === key);
+        if (!shortcut) return false;
+        if ('optionId' in shortcut) onActivate(shortcut.optionId);
+        else shortcut.onActivate();
+        return consume(event);
+    }, [isComposing, onActivate, quickActionShortcuts]);
 
     const handleKey = React.useCallback<SelectionListKeyboardNavApi['handleKey']>((event) => {
         // Ask the layout where this arrow lands. Returns false when there is no
@@ -725,8 +748,7 @@ export function useSelectionListKeyboardNav(
                     optionId !== undefined
                     && (inputMode !== 'value' || hasExplicitRowFocus)
                 ) {
-                    if (onCommandActivate && isCmdOrCtrl(event)) onCommandActivate(optionId);
-                    else onActivate(optionId);
+                    activateSelectionListKeyboardRow(event, optionId, { onActivate, onCommandActivate, onAlternateActivate });
                     return consume(event);
                 }
                 if (inputMode === 'value' && onCommitInputValue) {
@@ -757,24 +779,16 @@ export function useSelectionListKeyboardNav(
                 break;
         }
 
-        // Cmd/Ctrl+N quick action shortcut.
-        if ((event.key === 'n' || event.key === 'N') && isCmdOrCtrl(event)) {
-            const shortcut = quickActionShortcuts?.find((s) => s.shortcut === 'cmd+n');
-            if (shortcut) {
-                onActivate(shortcut.optionId);
-                return consume(event);
-            }
-        }
-
-        return false;
+        return handleQuickAction(event);
     }, [
         flatVisibleOptionIds,
         virtualizedOptionSource,
         focusedIndex,
         onActivate,
         onCommandActivate,
+        onAlternateActivate,
         handleEscape,
-        quickActionShortcuts,
+        handleQuickAction,
         isComposing,
         ghostSuffixPresent,
         inputCaretAtEnd,
@@ -794,7 +808,7 @@ export function useSelectionListKeyboardNav(
     ]);
 
     return React.useMemo(
-        () => ({ focusedIndex, focusedOptionId, setFocusedIndex, handleKey, handleEscape }),
-        [focusedIndex, focusedOptionId, setFocusedIndex, handleKey, handleEscape],
+        () => ({ focusedIndex, focusedOptionId, setFocusedIndex, handleKey, handleEscape, handleQuickAction }),
+        [focusedIndex, focusedOptionId, setFocusedIndex, handleKey, handleEscape, handleQuickAction],
     );
 }

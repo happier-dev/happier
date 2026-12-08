@@ -1,6 +1,12 @@
-import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, readBackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { isMachineAgentExecutionStateBlockingV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { t } from '@/text';
+import { formatMachineAgentExecutionState } from '@/components/machines/agents/machineAgentCopy';
+import { REVIEW_ENGINE_SCOPE_UNSUPPORTED, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 
 import {
     getResolvedBackendCatalogEntries,
@@ -12,24 +18,46 @@ import type {
 import {
     LEGACY_COMPAT_PRIMARY_AGENT_ID,
 } from '@/agents/backendCatalog/legacyCompatAgents';
-import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { buildAvailableReviewEngineOptions, resolveReviewEngineTarget, type ExecutionRunsBackendSnapshotEntry } from '@/sync/domains/reviews/reviewEngineCatalog';
+import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { resolveReviewEngineTarget, type ExecutionRunsBackendSnapshotEntry } from '@/sync/domains/reviews/reviewEngineCatalog';
 import { resolveExecutionRunAvailableBackends } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
 import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
-import { resolveMachineAgentPickerPlacement } from '@/components/machines/agents/machineAgentPresentation';
+import { resolveMachineAgentSetupRow, type MachineAgentSetupRow } from '@/components/sessions/agentPicker/machineAgentSetupRow';
+import { resolveAgentCatalogProjection, type ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 
 export type ExecutionRunLauncherBackendChoice = Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
     targetKey: string;
     backendId: string;
+    /** Exact id admitted by the review inventory; configured engines retain their Agent target. */
+    reviewEngineId?: string;
+    reviewInventoryItem?: ReviewEngineListItem;
+    /** Engine-declared runners use catalog presentation, independent of standalone reviewer readiness. */
+    reviewRunnerChoices?: readonly ExecutionRunLauncherReviewRunnerChoice[];
     /** Operational Agent identity that owns this selected backend. */
     agentId: string;
+    /** The Agent owner's native Account purposes and exact identity. */
+    agentCatalogEntry?: ResolvedAgentCatalogEntry;
     title: string;
     disabled: boolean;
-    /** Where the Machine's own inventory says this Agent is, when it is not ready to run there. */
-    unavailable?: 'notOnMachine' | 'cantRun';
+    /** The daemon inventory's prerequisite reason, even without a MachineAgent setup descriptor. */
+    unavailableReason?: string;
+    /**
+     * The Machine's own inventory says this Agent is not ready there: the shared Agent-picker rule
+     * presents it placed and opening setup. It is never a fresh choice, but a saved one stays chosen.
+     */
+    setup?: MachineAgentSetupRow;
 }>;
+
+type ExecutionRunLauncherReviewRunnerChoice = NonNullable<ReviewEngineListItem['runnerAgents']>[number] & Readonly<{
+    choice: ExecutionRunLauncherBackendChoice;
+}>;
+
+/** A choice a person (or a default) may newly pick: run-capable here and ready on the Machine. */
+export function isFreshExecutionRunBackendChoice(choice: ExecutionRunLauncherBackendChoice): boolean {
+    return choice.disabled !== true && choice.setup === undefined;
+}
 
 export function resolveInitialExecutionRunBackendTargetKey(
     initialTarget: PersistedBackendTargetRefV2 | null,
@@ -38,7 +66,7 @@ export function resolveInitialExecutionRunBackendTargetKey(
     if (!initialTarget) return null;
     const canonicalTargetKey = buildBackendTargetKeyV2(initialTarget);
     return choices.find((choice) => (
-        choice.disabled !== true
+        isFreshExecutionRunBackendChoice(choice)
         && buildBackendTargetKeyV2(choice.backendTarget) === canonicalTargetKey
     ))?.targetKey ?? null;
 }
@@ -85,27 +113,10 @@ function hasLegacyCompatExecutionRunAvailabilityCarrier(
     return Array.from(availableBackendIds).some((backendId) => readLegacyConfiguredAcpBackendId(backendId) === configuredBackendId);
 }
 
-function resolveReviewBackendLabel(params: Readonly<{
-    backendId: string;
-    executionRunBackend?: ExecutionRunsBackendSnapshotEntry | null;
-    mergedBackendProjectionById?: Readonly<Record<string, MergedBackendProjectionEntry>> | null;
-    /** The Agent catalog's own title, so an Agent the machine has not described yet never shows its raw id. */
-    catalogTitle?: string | null;
-}>): string {
-    const projectedTitle = params.mergedBackendProjectionById?.[params.backendId]?.title;
-    if (typeof projectedTitle === 'string' && projectedTitle.trim().length > 0) {
-        return projectedTitle;
-    }
-    return params.executionRunBackend?.title
-        ?? params.executionRunBackend?.label
-        ?? params.executionRunBackend?.displayName
-        ?? params.catalogTitle
-        ?? params.backendId;
-}
-
 type ResolveBackendChoicesParams = Readonly<{
     enabledAgentIds: readonly string[];
     executionRunsBackends: Readonly<Record<string, ExecutionRunsBackendSnapshotEntry>> | null | undefined;
+    reviewEngines?: readonly ReviewEngineListItem[];
     acpCatalogSnapshot?: AcpCatalogSnapshotV1;
     intent: string;
     mergedBackendProjectionById?: Readonly<Record<string, MergedBackendProjectionEntry>> | null;
@@ -116,8 +127,8 @@ type ResolveBackendChoicesParams = Readonly<{
 
 /**
  * A choice is not offered while the Machine has not told us what it offers (an unread Machine says
- * neither yes nor no), nor for an Agent its inventory places off the Machine; that placement is the
- * New Session picker's, so both surfaces name the same Agents the same way.
+ * neither yes nor no). An Agent its inventory says is not ready there follows the one Agent-picker
+ * rule (`resolveMachineAgentSetupRow`), so every picker names the same Agents the same way.
  */
 function applyMachineFacts(
     choices: readonly ExecutionRunLauncherBackendChoice[],
@@ -125,18 +136,69 @@ function applyMachineFacts(
 ): readonly ExecutionRunLauncherBackendChoice[] {
     const unread = params.executionRunsBackends == null;
     return choices.map((choice) => {
-        const agent = findMachineAgentForBackendTargetKey(params.machineAgents ?? [], choice.targetKey);
-        const group = resolveMachineAgentPickerPlacement(agent).group;
-        const unavailable = group === 'onMachine' ? undefined : group;
+        const setup = resolveMachineAgentSetupRow(findMachineAgentForBackendTargetKey(params.machineAgents ?? [], choice.targetKey));
         return {
             ...choice,
-            disabled: choice.disabled || unread || unavailable !== undefined,
-            ...(unavailable ? { unavailable } : {}),
+            disabled: choice.disabled || unread,
+            ...(setup ? { setup } : {}),
         };
     });
 }
 
 export function resolveExecutionRunLauncherBackendChoices(params: ResolveBackendChoicesParams): readonly ExecutionRunLauncherBackendChoice[] {
+    if (params.intent === 'review') {
+        return (params.reviewEngines ?? []).map((item) => {
+            const backendTarget = resolveReviewEngineTarget(item.value ?? item.engineId);
+            const targetKey = resolveBackendTargetKeyV2(backendTarget);
+            const canonicalTarget = parseBackendTargetKeyV2(targetKey);
+            const backendId = item.backendId ?? (backendTarget.kind === 'backend'
+                ? backendTarget.backendId : backendTarget.definitionId ?? item.engineId);
+            const agentId = canonicalTarget.kind === 'agent'
+                ? resolveBundledAgentIdFromContributionIdentity(canonicalTarget.identity) ?? buildQualifiedPluginContributionKey(canonicalTarget.identity)
+                : params.mergedBackendProjectionById?.[backendId]?.agentId ?? backendId;
+            // Setup supplies the shared picker action. The daemon Review inventory owns availability.
+            const setup = item.enabled || item.unavailableCode === REVIEW_ENGINE_SCOPE_UNSUPPORTED ? undefined : resolveMachineAgentSetupRow(
+                findMachineAgentForBackendTargetKey(params.machineAgents ?? [], targetKey),
+            );
+            return {
+                reviewEngineId: item.engineId,
+                reviewInventoryItem: item,
+                ...(item.runnerAgents ? { reviewRunnerChoices: item.runnerAgents.map(runner => {
+                    const runnerAgentId = resolveBundledAgentIdFromContributionIdentity(runner.agentTarget.identity)
+                        ?? buildQualifiedPluginContributionKey(runner.agentTarget.identity);
+                    const catalog = resolveAgentCatalogProjection(runnerAgentId, params);
+                    return { ...runner, choice: {
+                        backendTarget: runner.agentTarget,
+                        targetKey: buildBackendTargetKeyV2(runner.agentTarget),
+                        backendId: runnerAgentId,
+                        agentId: runnerAgentId,
+                        agentCatalogEntry: catalog,
+                        title: catalog.title,
+                        disabled: !item.enabled,
+                    } };
+                }) } : {}),
+                backendTarget,
+                targetKey,
+                backendId,
+                agentId,
+                agentCatalogEntry: resolveAgentCatalogProjection(agentId, {
+                    enabledAgentIds: params.enabledAgentIds,
+                    acpCatalogSnapshot: params.acpCatalogSnapshot,
+                    mergedBackendProjectionById: params.mergedBackendProjectionById,
+                    mergedProviderProjectionById: params.mergedProviderProjectionById,
+                }),
+                title: item.label,
+                disabled: !item.enabled,
+                ...(item.unavailableCode === REVIEW_ENGINE_SCOPE_UNSUPPORTED
+                    // The engine's declared scopes say where it can be chosen instead (U8 R9 P4).
+                    ? { unavailableReason: item.reviewScopes?.includes('repository') && item.reviewScopes.every(scope => scope === 'repository')
+                        ? t('reviewWalkthrough.start.scopeRepositoryOnly') : t('reviewWalkthrough.start.scopeChangesOnly') }
+                    : !item.enabled && item.readiness && isMachineAgentExecutionStateBlockingV1(item.readiness)
+                        ? { unavailableReason: formatMachineAgentExecutionState(item.readiness) } : {}),
+                ...(setup ? { setup } : {}),
+            };
+        });
+    }
     return applyMachineFacts(resolveCatalogBackendChoices(params), params);
 }
 
@@ -160,42 +222,6 @@ function resolveCatalogBackendChoices(params: ResolveBackendChoicesParams): read
         mergedProviderProjectionById: params.mergedProviderProjectionById ?? null,
     });
 
-    if (params.intent === 'review') {
-        return buildAvailableReviewEngineOptions({
-            enabledAgentIds: [...params.enabledAgentIds],
-            executionRunsBackends: params.executionRunsBackends,
-            resolveAgentLabel: (id) => resolveReviewBackendLabel({
-                backendId: id,
-                executionRunBackend: params.executionRunsBackends?.[id] ?? null,
-                mergedBackendProjectionById: params.mergedBackendProjectionById ?? null,
-                catalogTitle: catalogEntries.find((entry) => entry.backendId === id || entry.agentId === id)?.title ?? null,
-            }),
-        }).flatMap((option) => {
-            const target = resolveReviewEngineTarget(option.id);
-            const catalogEntry = catalogEntries.find((entry) => backendTargetKeysMatch(entry.backendTarget, target));
-            const isConfigured = target.kind === 'agent'
-                ? Boolean(target.definitionId && readBackendTargetRefV2(target).configuredBackendId)
-                : Boolean(target.configuredBackendId);
-            if (isConfigured && catalogEntry?.kind !== 'configuredBackend') {
-                return [];
-            }
-            const backendId = catalogEntry?.backendId ?? (target.kind === 'backend' ? target.backendId : option.id);
-            const projectedAgentId = catalogEntry?.agentId ?? (isConfigured
-                ? LEGACY_COMPAT_PRIMARY_AGENT_ID
-                : params.mergedBackendProjectionById?.[backendId]?.agentId?.trim()
-                    || params.mergedProviderProjectionById?.[backendId]?.agentId?.trim()
-                    || backendId);
-            return [{
-                backendTarget: target,
-                targetKey: resolveBackendTargetKeyV2(target),
-                backendId,
-                agentId: projectedAgentId,
-                title: option.label,
-                disabled: option.disabled === true,
-            }];
-        });
-    }
-
     return collapseConfiguredAcpBackendCollisions(catalogEntries).map((entry) => {
         const backendId = entry.backendId;
         const catalogAgentId = entry.catalogAgentId;
@@ -210,6 +236,7 @@ function resolveCatalogBackendChoices(params: ResolveBackendChoicesParams): read
             targetKey: entry.backendTargetKey,
             backendId,
             agentId: entry.agentId,
+            agentCatalogEntry: entry.agentCatalogEntry,
             title: entry.title,
             disabled: !isAvailable,
         };

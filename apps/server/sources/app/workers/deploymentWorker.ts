@@ -1,0 +1,199 @@
+import { DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
+    type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
+import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
+import { db } from '@/storage/db';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { getActivePrismaRuntime } from '@/storage/prisma';
+import { warn } from '@/utils/logging/log';
+
+import { runHostedApiDeployment } from './hostedWorkerExecution';
+import { subscribeHomeWorkerWake } from './homeWorkerWake';
+import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
+
+const queryScope = { transactionClass: 'hosted-deployment' };
+const defaultStaleRunningAfterMs = 5 * 60_000;
+const defaultExecutionTimeoutMs = 4 * 60_000;
+/** Bounded stale-recovery page size so recovery wakes never scan every live running deployment. */
+export const HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE = 100;
+
+function hostedOperationScope() {
+    return { acceptedControllerMachineId: null, acceptedHostedOperation: { not: getActivePrismaRuntime().DbNull } } as const;
+}
+
+async function runClaimedDeployment(job: HostedDeploymentExecution, signal: AbortSignal, executionTimeoutMs: number,
+    fetchProvider?: typeof fetch,
+) {
+    const deadline = AbortSignal.timeout(executionTimeoutMs);
+    let outcome: Parameters<typeof settleHostedDeploymentInTx>[2];
+    let state: Parameters<typeof settleHostedDeploymentInTx>[3];
+    try {
+        const run = await runHostedApiDeployment(job, AbortSignal.any([signal, deadline]), fetchProvider);
+        deadline.throwIfAborted();
+        if (!run.ok) {
+            outcome = { error: run.error };
+            state = 'failed';
+        } else {
+            const result = DeploymentTargetRoleResultV1Schema.parse(run.value);
+            outcome = { result };
+            state = result.state === 'queued' || result.state === 'running' ? 'running_unverified' : result.state;
+        }
+    } catch (error) {
+        outcome = { error: deadline.aborted ? 'provider_outcome_unknown'
+            : signal.aborted ? 'cancelled' : error instanceof PluginError ? error.code : 'provider_outcome_unknown' };
+        state = 'outcome_unknown';
+    }
+    await inTx(tx => settleHostedDeploymentInTx(tx, job, outcome, state), {
+        ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
+    });
+}
+
+/** Drain reviewed receipts after a commit or reconnect. Idle queues have no timer. */
+export function startDeploymentWorker(options: Readonly<{
+    redisEnabled?: boolean;
+    fetchProvider?: typeof fetch;
+    staleRunningAfterMs?: number;
+    executionTimeoutMs?: number;
+}> = {}) {
+    const staleRunningAfterMs = options.staleRunningAfterMs ?? defaultStaleRunningAfterMs;
+    const executionTimeoutMs = Math.min(options.executionTimeoutMs ?? defaultExecutionTimeoutMs, staleRunningAfterMs - 1);
+    if (!Number.isSafeInteger(executionTimeoutMs) || executionTimeoutMs < 1) {
+        throw new RangeError('Hosted deployment execution timeout must be a positive integer below the stale receipt threshold');
+    }
+    let stopped = false;
+    let dirty = false;
+    let active: Promise<void> | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let consecutiveFailures = 0;
+    let executing: Readonly<{ job: HostedDeploymentExecution; controller: AbortController }> | null = null;
+
+    async function consume() {
+        let afterId: string | undefined;
+        while (!stopped) {
+            const queued = await db.deployment.findFirst({
+                where: { state: 'queued', ...hostedOperationScope(),
+                    ...(afterId ? { id: { gt: afterId } } : {}) },
+                orderBy: { id: 'asc' }, select: { id: true, environmentId: true },
+            });
+            if (!queued || stopped) return;
+            afterId = queued.id;
+            const job = await inTx(tx => claimHostedDeploymentInTx(tx, {
+                deploymentId: queued.id, environmentId: queued.environmentId,
+            }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
+            if (!job) continue;
+            const controller = new AbortController();
+            executing = { job, controller };
+            if (stopped) controller.abort();
+            try {
+                await runClaimedDeployment(job, controller.signal, executionTimeoutMs, options.fetchProvider);
+            } finally {
+                executing = null;
+            }
+        }
+    }
+
+    async function recoverRunning() {
+        // Read after draining so a receipt claimed by another worker during the
+        // queue scan still gets a recovery deadline if that worker disappears.
+        const now = Date.now();
+        const startedAtOrBefore = new Date(now - staleRunningAfterMs);
+        let cursor: Readonly<{ startedAt: Date; id: string }> | undefined;
+        while (!stopped) {
+            const stale = await db.deployment.findMany({
+                where: {
+                    state: 'running',
+                    ...hostedOperationScope(),
+                    startedAt: { lte: startedAtOrBefore },
+                    ...(cursor
+                        ? {
+                            OR: [
+                                { startedAt: { gt: cursor.startedAt } },
+                                { startedAt: cursor.startedAt, id: { gt: cursor.id } },
+                            ],
+                        }
+                        : {}),
+                },
+                orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
+                take: HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE,
+                select: { id: true, environmentId: true, startedAt: true },
+            });
+            for (const row of stale) {
+                if (stopped) return Infinity;
+                await inTx(tx => recoverStaleHostedDeploymentInTx(tx, {
+                    deploymentId: row.id, environmentId: row.environmentId, startedAtOrBefore,
+                }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
+            }
+            if (stale.length < HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE) break;
+            const last = stale[stale.length - 1]!;
+            if (!last.startedAt) break;
+            cursor = { startedAt: last.startedAt, id: last.id };
+        }
+        if (stopped) return Infinity;
+        const nextRunning = await db.deployment.findFirst({
+            where: {
+                state: 'running',
+                ...hostedOperationScope(),
+                startedAt: { gt: startedAtOrBefore },
+            },
+            orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
+            select: { startedAt: true },
+        });
+        return nextRunning?.startedAt ? nextRunning.startedAt.getTime() + staleRunningAfterMs : Infinity;
+    }
+
+    function scheduleWake(delayMs: number) {
+        if (stopped) return;
+        timer = setTimeout(() => {
+            timer = undefined;
+            wake();
+        }, delayMs);
+        timer.unref();
+    }
+
+    function wake(): void {
+        if (stopped) return;
+        dirty = true;
+        if (executing) {
+            const { job, controller } = executing;
+            void inReadSnapshot(tx => isHostedDeploymentExecutionActiveInTx(tx, job), {
+                ...queryScope, singleStatementRead: true,
+            }).then(allowed => { if (!allowed) controller.abort(); }, () => {});
+        }
+        if (active || (timer && consecutiveFailures > 0)) return;
+        clearTimeout(timer);
+        timer = undefined;
+        active = Promise.resolve().then(async () => {
+            let nextDeadline = Infinity;
+            while (dirty && !stopped) {
+                dirty = false;
+                await consume();
+                if (!stopped) nextDeadline = await recoverRunning();
+            }
+            consecutiveFailures = 0;
+            if (Number.isFinite(nextDeadline)) scheduleWake(Math.max(0, nextDeadline - Date.now()));
+        }).catch(() => {
+            if (stopped) return;
+            warn({ module: 'deployment_worker' }, 'Could not process hosted deployment receipt');
+            scheduleWake(resolveEqualJitterRetryDelayMs({ attempt: ++consecutiveFailures, baseCapMs: 5_000, maxCapMs: 60_000 }));
+        }).finally(() => {
+            active = null;
+            if (dirty && !timer) wake();
+        });
+    }
+
+    const unsubscribe = subscribeHomeWorkerWake('deployment', wake, options.redisEnabled ?? false);
+    wake();
+    return {
+        async settled() {
+            while (active) await active;
+        },
+        async stop() {
+            stopped = true;
+            clearTimeout(timer);
+            unsubscribe();
+            executing?.controller.abort();
+            await active;
+        },
+    };
+}

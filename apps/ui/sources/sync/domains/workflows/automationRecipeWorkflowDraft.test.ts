@@ -9,9 +9,9 @@ vi.mock('react-native-unistyles', async () => {
 
 import {
     AutomationRunExecutionTargetV1Schema,
-    SessionServerStartSpawnDraftV1Schema,
-    type AutomationRunExecutionTargetV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import {
+    SessionServerStartSpawnDraftV1Schema} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import {
     projectLegacyAutomationRecipeToEditorDraft,
@@ -23,8 +23,8 @@ const AGENT_TARGET = {
     identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
 };
 
-function spawnTarget(overrides?: Record<string, unknown>): AutomationRunExecutionTargetV1 {
-    return AutomationRunExecutionTargetV1Schema.parse({
+function spawnTarget(overrides?: Record<string, unknown>) {
+    const target = AutomationRunExecutionTargetV1Schema.parse({
         kind: 'newSession',
         spawn: SessionServerStartSpawnDraftV1Schema.parse({
             executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
@@ -47,9 +47,11 @@ function spawnTarget(overrides?: Record<string, unknown>): AutomationRunExecutio
             ...overrides,
         }),
     });
+    if (target.kind !== 'newSession') throw new Error('Expected a new Session target fixture');
+    return target;
 }
 
-function legacyDraft(target: AutomationRunExecutionTargetV1, machineId: string | null = 'machine-1') {
+function legacyDraft(target: Parameters<typeof projectLegacyAutomationRecipeToEditorDraft>[0]['target'], machineId: string | null = 'machine-1') {
     return projectLegacyAutomationRecipeToEditorDraft({
         draftId: 'draft-1',
         name: 'Nightly check',
@@ -60,6 +62,12 @@ function legacyDraft(target: AutomationRunExecutionTargetV1, machineId: string |
 }
 
 describe('legacy Automation recipe → shared Workflow draft', () => {
+    it('retains explicit Project files placement when opening a Session recipe in workflows', () => {
+        const sessionPlacement = { kind: 'machine' as const, target: { serverId: 'server-1', machineId: 'machine-1' },
+            projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const } };
+        expect(legacyDraft(spawnTarget({ sessionPlacement })).project)
+            .toMatchObject({ machineId: 'machine-1', directory: '/repo', sessionPlacement });
+    });
     it('retains a managed directory without fabricating a project path', () => {
         expect(legacyDraft(spawnTarget({ directory: { kind: 'managed' } })).project)
             .toEqual({ machineId: 'machine-1', directory: { kind: 'managed' } });
@@ -109,33 +117,5 @@ describe('legacy Automation recipe → shared Workflow draft', () => {
 
         expect(projection.draft.defaults.conversation).toBeUndefined();
         expect(projection.project).toBeNull();
-    });
-});
-
-describe('detached legacy Automation editing', () => {
-    it('projects a bundled runtime target through the canonical Agent identity owner', () => {
-        const target = AutomationRunExecutionTargetV1Schema.parse({ kind: 'executionRun', request: {
-            intent: 'task', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-        } });
-        expect(legacyDraft(target).draft.defaults.agentTarget).toEqual(AGENT_TARGET);
-    });
-    it('preserves detached settings through the shared read projection', () => {
-        const target = AutomationRunExecutionTargetV1Schema.parse({
-            kind: 'executionRun',
-            request: {
-                intent: 'task', backendTarget: AGENT_TARGET, permissionMode: 'read_only',
-                retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-                cwd: '/detached-repo', modelId: 'review-model',
-                sessionConfigOptionOverrides: { v: 1, updatedAt: 10, overrides: { reasoning_effort: { value: 'high', updatedAt: 10 } } },
-            },
-        });
-        const projection = legacyDraft(target);
-        expect(projection.project).toEqual({ machineId: 'machine-1', directory: '/detached-repo' });
-        expect(projection.draft.defaults).toMatchObject({
-            agentTarget: AGENT_TARGET, permissionMode: 'read-only', conversation: { kind: 'fresh' },
-            modelSelection: { ref: { modelId: 'review-model', providerConnectionId: null } },
-            sessionConfigOptionOverrides: { v: 1, updatedAt: 10, overrides: { reasoning_effort: { value: 'high', updatedAt: 10 } } },
-        });
     });
 });

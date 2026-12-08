@@ -5,6 +5,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { createTempFixture } from './testkit/core/temp_fixture.mjs';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
+
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = dirname(dirname(dirname(scriptsDir)));
 const entrypoints = [
@@ -28,24 +31,17 @@ function listenHealthFixture({ status, respond = true }) {
   });
 }
 
-function runStartup(entrypoint, port, extraArgs = []) {
+async function runStartup(t, entrypoint, port, extraArgs = []) {
+  const temp = await createTempFixture(t, { prefix: 'hstack-stackless-topology-' });
   return new Promise((resolve, reject) => {
-    const env = { ...process.env };
-    for (const key of [
-      'HAPPIER_STACK_STACK',
-      'HAPPIER_STACK_ENV_FILE',
-      'HAPPIER_STACK_RUNTIME_STATE_PATH',
-      'HAPPIER_STACK_STORAGE_DIR',
-      'HAPPIER_STACK_REPO_DIR',
-    ]) delete env[key];
-    Object.assign(env, {
+    const env = {
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: temp.root }),
       CI: '1',
-      HAPPIER_STACK_HOME_DIR: join('/tmp', `hstack-stackless-topology-${process.pid}`),
       HAPPIER_STACK_DISABLE_STACK_ENV_AUTOLOAD: '1',
       HAPPIER_STACK_SERVER_PORT: String(port),
       HAPPIER_STACK_TAILSCALE_SERVE: '0',
       HAPPIER_STACK_NO_BROWSER: '1',
-    });
+    };
     const child = spawn(process.execPath, [entrypoint.script, ...entrypoint.args, ...extraArgs], {
       cwd: repoRoot,
       env,
@@ -69,7 +65,7 @@ for (const entrypoint of entrypoints) {
     const fixture = await listenHealthFixture({ status: 200 });
     t.after(() => fixture.server.close());
 
-    const result = await runStartup(entrypoint, fixture.port);
+    const result = await runStartup(t, entrypoint, fixture.port);
 
     assert.equal(result.code, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
     assert.equal(fixture.server.listening, true);
@@ -80,7 +76,7 @@ for (const entrypoint of entrypoints) {
     const fixture = await listenHealthFixture({ status: 200 });
     t.after(() => fixture.server.close());
 
-    const result = await runStartup(entrypoint, fixture.port, ['--restart']);
+    const result = await runStartup(t, entrypoint, fixture.port, ['--restart']);
 
     assert.notEqual(result.code, 0);
     assert.equal(fixture.server.listening, true);
@@ -91,7 +87,7 @@ for (const entrypoint of entrypoints) {
     const fixture = await listenHealthFixture({ status: 503 });
     t.after(() => fixture.server.close());
 
-    const result = await runStartup(entrypoint, fixture.port);
+    const result = await runStartup(t, entrypoint, fixture.port);
 
     assert.notEqual(result.code, 0);
     assert.equal(fixture.server.listening, true);
@@ -102,7 +98,7 @@ for (const entrypoint of entrypoints) {
     const fixture = await listenHealthFixture({ status: 200, respond: false });
     t.after(() => fixture.server.close());
 
-    const result = await runStartup(entrypoint, fixture.port);
+    const result = await runStartup(t, entrypoint, fixture.port);
 
     assert.notEqual(result.code, 0);
     assert.equal(fixture.server.listening, true);

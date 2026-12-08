@@ -1,4 +1,4 @@
-import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol';
+import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 
 import {
     areServerProfileIdentifiersEquivalent,
@@ -9,11 +9,14 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 
 type MachineLike = Readonly<{
+    id?: string;
     revokedAt?: number | null;
 }>;
 
 type MachineWithId = MachineLike & Readonly<{
     id: string;
+    historicalContentOmitted?: true;
+    offlineDaemonStateOmitted?: true;
     availability?: Readonly<{ kind: string }>;
     metadata?: unknown;
     metadataVersion?: number;
@@ -27,33 +30,49 @@ const rowReadiness = new WeakMap<MachineWithId, Readonly<{
     availabilityKind: string | undefined;
     metadataVersion: number | undefined;
     daemonStateVersion: number | undefined;
+    offlineDaemonStateOmitted: true | undefined;
     keyBasis: MachineWithId['keyBasis'];
     keyMetadataVersion: number | undefined;
     keyDaemonStateVersion: number | undefined;
     readiness: MachineInventoryRowReadiness;
 }>>();
 
+export function hasCurrentMachineMetadata(machine: MachineWithId): boolean {
+    return machine.metadata != null && (!machine.keyBasis || (machine.metadataVersion ?? 0) >= machine.keyBasis.metadataVersion);
+}
+
 /** A newer published hint must be opened before its content can authorize execution. */
 export function hasCurrentMachineContent(machine: MachineWithId): boolean {
-    return machine.metadata != null && (!machine.keyBasis
-        || ((machine.metadataVersion ?? 0) >= machine.keyBasis.metadataVersion
-            && (machine.daemonStateVersion ?? 0) >= machine.keyBasis.daemonStateVersion));
+    return !machine.offlineDaemonStateOmitted && hasCurrentMachineMetadata(machine)
+        && (!machine.keyBasis || (machine.daemonStateVersion ?? 0) >= machine.keyBasis.daemonStateVersion);
+}
+
+/**
+ * The newest daemon-state revision this row has observed: the revision it holds opened, or, before
+ * anything opened (locked views, placeholders, shells), its published `keyBasis` hint. A compact
+ * offline row preserves the observed revision and marks its body as omitted.
+ */
+export function readObservedMachineDaemonStateVersion(machine: MachineWithId): number {
+    return machine.daemonStateVersion || machine.keyBasis?.daemonStateVersion || 0;
 }
 
 /** Content admission is independent of list settlement and presence. */
 export function readMachineInventoryRowReadiness(machine: MachineWithId): MachineInventoryRowReadiness {
-    const { metadata, metadataVersion, daemonStateVersion, keyBasis } = machine;
+    // A retired identity settles inventory even when its historical display has no demand.
+    if (machine.historicalContentOmitted) return 'unavailable';
+    const { metadata, metadataVersion, daemonStateVersion, offlineDaemonStateOmitted, keyBasis } = machine;
     const availabilityKind = machine.availability?.kind;
     const keyMetadataVersion = keyBasis?.metadataVersion;
     const keyDaemonStateVersion = keyBasis?.daemonStateVersion;
     const previous = rowReadiness.get(machine);
     if (previous && previous.metadata === metadata && previous.availabilityKind === availabilityKind
         && previous.metadataVersion === metadataVersion && previous.daemonStateVersion === daemonStateVersion
+        && previous.offlineDaemonStateOmitted === offlineDaemonStateOmitted
         && previous.keyBasis === keyBasis && previous.keyMetadataVersion === keyMetadataVersion
         && previous.keyDaemonStateVersion === keyDaemonStateVersion) return previous.readiness;
     const readiness = availabilityKind === 'locked' || (availabilityKind === 'available' && metadata == null)
         ? 'unavailable' : availabilityKind === 'available' && hasCurrentMachineContent(machine) ? 'available' : 'pending';
-    rowReadiness.set(machine, { metadata, availabilityKind, metadataVersion, daemonStateVersion,
+    rowReadiness.set(machine, { metadata, availabilityKind, metadataVersion, daemonStateVersion, offlineDaemonStateOmitted,
         keyBasis, keyMetadataVersion, keyDaemonStateVersion, readiness });
     return readiness;
 }
@@ -99,11 +118,7 @@ export type PortableMachineAdministrationTargetResolution<T extends MachineWithI
     }>;
 
 /** Raw scoped membership shared by presentation and fresh invocation admission. */
-export function readLiveMachineInventoryRows<T extends MachineWithId>(params: Readonly<{
-    activeServerId: string;
-    activeMachines: readonly T[];
-    machineListByServerId: Readonly<Record<string, readonly T[] | null | undefined>>;
-    machineListStatusByServerId: Readonly<Record<string, 'idle' | 'loading' | 'signedOut' | 'error' | undefined>>;
+export function readLiveMachineInventoryRows<T extends MachineWithId>(params: MachineInventoryState<T> & Readonly<{
     profile: ServerProfile;
     serverIdentityId: string;
     /** Presentation may retain opened content while a newer hint is pending; never grants fresh invocation authority. */
@@ -126,6 +141,10 @@ export function readLiveMachineInventoryRows<T extends MachineWithId>(params: Re
     const machines = inventory.machines;
     if (!machines) return EMPTY_LIVE_MACHINE_ROWS;
     const retainOpenedContent = params.retainOpenedContent === true;
+    if (params.machineId) {
+        const machine = machines[0];
+        return machine && isLiveMachineInventoryRow(machine, retainOpenedContent) ? new Set([machine]) : EMPTY_LIVE_MACHINE_ROWS;
+    }
     const mode = retainOpenedContent ? 'opened' : 'current';
     const cached = liveRowsByInventory.get(machines);
     const previous = cached?.[mode];
@@ -171,17 +190,29 @@ export function resolveServerScopedMachineInventoryKeys(params: Readonly<{
     ])].filter(Boolean);
 }
 
-export function resolveServerScopedMachineInventory<T extends MachineLike>(params: Readonly<{
-    serverId: string;
+type MachineInventoryStatus = 'idle' | 'loading' | 'signedOut' | 'error' | undefined;
+export type MachineInventoryState<T extends MachineLike> = Readonly<{
     activeServerId: string;
-    serverIdAliases?: readonly string[];
-    activeMachines: ReadonlyArray<T>;
+    activeMachines?: readonly T[];
+    /** Read the addressed row through the store's index when one is available. */
+    activeMachineRecords?: Readonly<Record<string, T | undefined>>;
+    machineRecordsByServerId?: Readonly<Record<string, Readonly<Record<string, T | undefined>> | undefined>>;
     machineListByServerId: Readonly<Record<string, ReadonlyArray<T> | null | undefined>>;
-    machineListStatusByServerId?: Readonly<Record<string, 'idle' | 'loading' | 'signedOut' | 'error' | undefined>>;
-}>, resolveScopeId: ProfileScopeResolver = captureServerProfileScopeResolver()): Readonly<{
-    machines: ReadonlyArray<T> | null;
-    status: 'idle' | 'loading' | 'signedOut' | 'error' | undefined;
-}> {
+    machineListStatusByServerId?: Readonly<Record<string, MachineInventoryStatus>>;
+    machineId?: string;
+}>;
+type MachineInventoryInput<T extends MachineLike> = MachineInventoryState<T> & Readonly<{
+    serverId: string;
+    serverIdAliases?: readonly string[];
+}>;
+
+/** Ordered and exact readers consume one source decision, including the loading fallback. */
+function resolveMachineInventorySource(
+    params: Omit<MachineInventoryInput<MachineLike>, 'activeMachines'>,
+    hasActiveMachines: () => boolean,
+    resolveScopeId: ProfileScopeResolver,
+): Readonly<{ kind: 'active'; status: MachineInventoryStatus }>
+    | Readonly<{ kind: 'scoped'; serverId: string | undefined; status: MachineInventoryStatus }> {
     const activeServerId = String(params.activeServerId ?? '').trim();
     const serverIds = resolveServerScopedMachineInventoryKeys(params, resolveScopeId);
     const statusServerId = serverIds.find((serverId) => params.machineListStatusByServerId?.[serverId] !== undefined);
@@ -189,17 +220,47 @@ export function resolveServerScopedMachineInventory<T extends MachineLike>(param
     // A refresh does not surrender the canonical Home's retained answer to an
     // older profile-alias snapshot. Rows and readiness resolve the same ordered keys.
     const scopedServerId = serverIds.find((serverId) => Array.isArray(params.machineListByServerId[serverId]));
-    const scopedMachines = scopedServerId ? params.machineListByServerId[scopedServerId] : null;
-    if (scopedServerId && params.machineListStatusByServerId?.[scopedServerId] === 'idle') {
-        return { machines: scopedMachines ?? null, status };
+    if (scopedServerId && (params.machineListStatusByServerId?.[scopedServerId] === 'idle'
+        || params.machineListStatusByServerId?.[scopedServerId] === 'error')) {
+        return { kind: 'scoped', serverId: scopedServerId, status };
     }
     const targetsActiveServer = activeServerId.length > 0
         && serverIds.some((serverId) => areServerProfileIdentifiersEquivalent(serverId, activeServerId, resolveScopeId));
-    if (targetsActiveServer && (params.activeMachines.length > 0 || status === 'idle')) {
-        return { machines: params.activeMachines, status };
+    if (targetsActiveServer && (status === 'idle' || hasActiveMachines())) {
+        return { kind: 'active', status };
     }
 
-    return { machines: scopedMachines ?? null, status };
+    return { kind: 'scoped', serverId: scopedServerId, status };
+}
+
+export function resolveServerScopedMachineInventory<T extends MachineLike>(params: MachineInventoryInput<T>,
+    resolveScopeId: ProfileScopeResolver = captureServerProfileScopeResolver()): Readonly<{
+    machines: ReadonlyArray<T> | null;
+    status: MachineInventoryStatus;
+}> {
+    const { activeMachineRecords, machineId } = params;
+    let activeRows: readonly T[] | undefined;
+    const readActiveRows = () => activeRows ??= params.activeMachines
+        ?? Object.values(activeMachineRecords ?? {}).filter((row): row is T => row !== undefined);
+    const source = resolveMachineInventorySource(params, () => {
+        if (!machineId || !activeMachineRecords) return readActiveRows().length > 0;
+        if (Object.hasOwn(activeMachineRecords, machineId) && activeMachineRecords[machineId]) return true;
+        for (const id in activeMachineRecords) if (activeMachineRecords[id]) return true;
+        return false;
+    }, resolveScopeId);
+    const { status } = source;
+    if (source.kind === 'scoped' && !source.serverId) return { machines: null, status };
+    const scopedServerId = source.kind === 'scoped' ? source.serverId : undefined;
+    const records = scopedServerId ? params.machineRecordsByServerId?.[scopedServerId] : activeMachineRecords;
+    const readRows = () => scopedServerId ? params.machineListByServerId[scopedServerId] : readActiveRows();
+    if (machineId) {
+        const machine = records
+            ? Object.hasOwn(records, machineId) ? records[machineId] : undefined
+            : readRows()?.find(row => row.id === machineId);
+        // An observed list without the requested Machine still answers the inventory read.
+        return { machines: machine ? [machine] : [], status };
+    }
+    return { machines: readRows() ?? null, status };
 }
 
 export function resolveServerScopedMachines<T extends MachineLike>(params: Parameters<typeof resolveServerScopedMachineInventory<T>>[0], resolveScopeId?: ProfileScopeResolver): ReadonlyArray<T> | null {
@@ -223,20 +284,21 @@ export function selectMachineInventoryRowsById<T extends Readonly<{ id: string }
  * Looks up one requested machine after server scope resolution. It deliberately
  * does not choose another machine when the requested id is absent.
  */
-export function resolveExactServerScopedMachine<T extends MachineWithId>(params: Readonly<{
+export function resolveExactServerScopedMachine<T extends MachineWithId>(params: MachineInventoryInput<T> & Readonly<{
     machineId: string;
-    serverId: string;
-    activeServerId: string;
-    serverIdAliases?: readonly string[];
-    activeMachines: ReadonlyArray<T>;
-    machineListByServerId: Readonly<Record<string, ReadonlyArray<T> | null | undefined>>;
-    machineListStatusByServerId?: Readonly<Record<string, 'idle' | 'loading' | 'signedOut' | 'error' | undefined>>;
 }>): T | null {
     const machineId = String(params.machineId ?? '').trim();
     if (!machineId) return null;
 
-    const machines = resolveServerScopedMachines<T>(params);
-    return machines?.find((machine) => machine.id === machineId) ?? null;
+    return resolveServerScopedMachineInventory({
+        serverId: params.serverId, serverIdAliases: params.serverIdAliases, activeServerId: params.activeServerId,
+        get activeMachines() { return params.activeMachines; },
+        activeMachineRecords: params.activeMachineRecords,
+        machineListByServerId: params.machineListByServerId,
+        machineRecordsByServerId: params.machineRecordsByServerId,
+        machineListStatusByServerId: params.machineListStatusByServerId,
+        machineId,
+    }).machines?.[0] ?? null;
 }
 
 /**

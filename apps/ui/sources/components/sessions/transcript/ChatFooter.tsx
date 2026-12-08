@@ -5,10 +5,14 @@ import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/Compose
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
 import type { ExternalSessionRuntimePresentation } from '@/components/sessions/presentation/externalSessionRuntimePresentation';
 import type { SessionLocalControlState } from '@/sync/domains/session/control/sessionLocalControl';
+import { useSessionChatFooterState } from '@/sync/domains/state/storage';
+import { resolveChatFooterExternalControlActions } from './chatFooterExternalControlActions';
 
 export type ChatFooterExternalAgentPresentation = Readonly<{
     state: ExternalSessionRuntimePresentation['externalAgent']['state'];
     labelKey: ExternalSessionRuntimePresentation['externalAgent']['labelKey'];
+    /** Decided by the external-Agent presentation owner: only these states tint the footer. */
+    needsAttention: boolean;
     agentLabel: string | null;
     machineLabel: string | null;
 }>;
@@ -26,6 +30,15 @@ export type ChatFooterExternalControlState = Readonly<{
     takeoverInFlight: 'direct' | 'persisted' | null;
     onRequestTakeoverPreflight?: () => void | Promise<void>;
     materialize: Readonly<{
+        requestEnabled: boolean;
+        inFlight: boolean;
+        onRequest: () => void | Promise<void>;
+    }> | null;
+    /**
+     * Offered only where takeover is a dead end (decided by the footer resolver): import when needed,
+     * then the replay fork flow. Takes the primary seat; Import into Happier stays secondary.
+     */
+    continueInNewSession?: Readonly<{
         requestEnabled: boolean;
         inFlight: boolean;
         onRequest: () => void | Promise<void>;
@@ -50,7 +63,19 @@ interface ChatFooterProps {
 
 function resolveExternalAgentStatusBody(
     presentation: ChatFooterExternalAgentPresentation,
+    offersTakeover: boolean,
 ): string {
+    if (presentation.state === 'unknown') {
+        // An Agent that reports no status is not a problem: say where the session runs and,
+        // when Take over is offered, what it does.
+        const where = presentation.agentLabel && presentation.machineLabel
+            ? t('externalSessions.externalAgentRunsOnMachine', {
+                agent: presentation.agentLabel,
+                machine: presentation.machineLabel,
+            })
+            : t('externalSessions.externalAgentRunsOutsideHappier');
+        return offersTakeover ? `${where} ${t('externalSessions.externalAgentTakeOverHint')}` : where;
+    }
     const status = t(presentation.labelKey);
     if (!presentation.agentLabel || !presentation.machineLabel) {
         return status;
@@ -136,87 +161,113 @@ export const ChatFooter = React.memo((props: ChatFooterProps) => {
         props.permissionsInUiWhileLocal,
     ]);
 
-    const materializeBanner = React.useMemo(() => {
-        if (!props.externalControl?.materialize) return null;
-        const materialize = props.externalControl.materialize;
-        const textKey = materialize.inFlight
-            ? 'externalSessions.operationComposerImporting'
-            : 'externalSessions.operationMaterializeAvailable';
-        const disabled = !materialize.requestEnabled || materialize.inFlight;
-
-        return (
-            <ComposerAuxiliaryFrame>
-                <WarningActionBanner
-                    testID="session-chatFooter-materialize"
-                    tone="neutral"
-                    iconName="cloud-arrow-up"
-                    body={t(textKey)}
-                    actionTestID="session-chatFooter-importIntoHappier"
-                    actionLabel={t('externalSessions.operationTitleMaterialize')}
-                    actionAccessibilityLabel={t('externalSessions.operationTitleMaterialize')}
-                    actionBusy={materialize.inFlight}
-                    disabled={disabled}
-                    onActionPress={materialize.onRequest}
-                />
-            </ComposerAuxiliaryFrame>
-        );
-    }, [props.externalControl]);
-
-    const directModeBanner = React.useMemo(() => {
+    // An external session gets one footer row and one primary: Take over (or Re-check) when offered, else
+    // Continue in a new session where takeover is a dead end, with Import into Happier as the secondary
+    // beside either; Import leads only when it is the sole action.
+    const externalControlBanner = React.useMemo(() => {
         if (!props.externalControl) return null;
+        const externalControl = props.externalControl;
 
-        const switchingToDirect = props.externalControl.takeoverInFlight === 'direct';
-        const switchingToPersisted = props.externalControl.takeoverInFlight === 'persisted';
-        const preflightInFlight = props.externalControl.takeoverPreflightInFlight;
-        const hasTakeoverMode =
-            props.externalControl.canTakeOverDirect
-            || props.externalControl.canTakeOverPersist;
-        const showTakeoverAction =
-            !switchingToDirect
-            && !switchingToPersisted
-            && (
-                !props.externalControl.statusKnown
-                || props.externalControl.runnerActive
-                || hasTakeoverMode
-            )
-            && typeof props.externalControl.onRequestTakeoverPreflight === 'function';
+        const {
+            switchingToDirect,
+            switchingToPersisted,
+            preflightInFlight,
+            showTakeoverAction,
+            materialize,
+            continueInNewSession,
+            importIsPrimary,
+            operationInFlight,
+        } = resolveChatFooterExternalControlActions(externalControl);
+        const importLabel = t('externalSessions.operationTitleMaterialize');
+        const importDisabled = materialize !== null && (!materialize.requestEnabled || materialize.inFlight);
         const externalAgentStatusBody = resolveExternalAgentStatusBody(
-            props.externalControl.externalAgentPresentation,
+            externalControl.externalAgentPresentation,
+            showTakeoverAction && !externalControl.runnerActive,
         );
 
         const body = (() => {
             if (switchingToPersisted) return t('chatFooter.switchingToPersistedTakeover');
             if (switchingToDirect) return t('chatFooter.switchingToDirectTakeover');
             if (preflightInFlight) return t('chatFooter.checkingExternalSessionTakeover');
-            if (props.externalControl.runnerActive) {
+            // Continue in flight is waiting for its own import, so it reads as importing too.
+            if (materialize?.inFlight || continueInNewSession?.inFlight) {
+                return t('externalSessions.operationComposerImporting');
+            }
+            if (showTakeoverAction && externalControl.runnerActive) {
                 const guidance = t('chatFooter.externalSessionTakeoverBlocked');
-                const safetyGuidance = props.externalControl.trustedPid === null
+                const safetyGuidance = externalControl.trustedPid === null
                     ? guidance
                     : `${guidance} ${t('runs.detail.pid', {
-                        pid: props.externalControl.trustedPid,
+                        pid: externalControl.trustedPid,
                     })}`;
                 return `${externalAgentStatusBody} ${safetyGuidance}`;
             }
+            if (continueInNewSession) {
+                return `${externalAgentStatusBody} ${t('externalSessions.operationContinueInNewSessionAvailable')}`;
+            }
+            if (importIsPrimary) {
+                return `${externalAgentStatusBody} ${t('externalSessions.operationMaterializeAvailable')}`;
+            }
             return externalAgentStatusBody;
         })();
-        const actionLabel = props.externalControl.runnerActive
+        const takeoverLabel = externalControl.runnerActive
             ? t('chatFooter.externalSessionRecheck')
             : t('chatFooter.takeOverDirect');
+        const primary = showTakeoverAction
+            ? {
+                testID: 'session-chatFooter-takeOverDirect',
+                label: takeoverLabel,
+                busy: preflightInFlight,
+                disabled: preflightInFlight,
+                onPress: externalControl.onRequestTakeoverPreflight,
+            }
+            : continueInNewSession
+                ? {
+                    testID: 'session-chatFooter-continueInNewSession',
+                    label: t('externalSessions.operationTitleContinueInNewSession'),
+                    busy: continueInNewSession.inFlight,
+                    disabled: !continueInNewSession.requestEnabled || continueInNewSession.inFlight,
+                    onPress: continueInNewSession.onRequest,
+                }
+                : importIsPrimary && materialize
+                    ? {
+                        testID: 'session-chatFooter-importIntoHappier',
+                        label: importLabel,
+                        busy: materialize.inFlight,
+                        disabled: importDisabled,
+                        onPress: materialize.onRequest,
+                    }
+                    : null;
+        const secondaryActions = materialize && !importIsPrimary
+            ? [{
+                key: 'import-into-happier',
+                testID: 'session-chatFooter-importIntoHappier',
+                label: importLabel,
+                accessibilityLabel: importLabel,
+                disabled: importDisabled,
+                variant: 'secondary' as const,
+                onPress: materialize.onRequest,
+            }]
+            : undefined;
 
+        const externalAttention = externalControl.externalAgentPresentation.needsAttention && !operationInFlight;
         return (
             <ComposerAuxiliaryFrame>
                 <WarningActionBanner
                     testID="session-chatFooter-externalControl"
+                    tone={externalAttention ? 'warning' : 'neutral'}
+                    // Where the external Agent runs is information, not a problem: a plain line on the composer's
+                    // content edge. Only a state that needs the reader keeps the tinted card (owner 2026-11-11).
+                    chrome={externalAttention ? 'card' : 'none'}
                     iconName="info"
                     body={body}
-                    actionTestID={showTakeoverAction ? 'session-chatFooter-takeOverDirect' : undefined}
-                    actionLabel={showTakeoverAction ? actionLabel : undefined}
-                    actionAccessibilityLabel={showTakeoverAction ? actionLabel : undefined}
-                    actionBusy={preflightInFlight}
-                    disabled={preflightInFlight}
-                    onActionPress={showTakeoverAction
-                        ? props.externalControl.onRequestTakeoverPreflight
-                        : undefined}
+                    actionTestID={primary?.testID}
+                    actionLabel={primary?.label}
+                    actionAccessibilityLabel={primary?.label}
+                    actionBusy={primary?.busy}
+                    disabled={primary?.disabled}
+                    onActionPress={primary?.onPress}
+                    secondaryActions={secondaryActions}
                 />
             </ComposerAuxiliaryFrame>
         );
@@ -224,8 +275,7 @@ export const ChatFooter = React.memo((props: ChatFooterProps) => {
 
     return (
         <View style={containerStyle}>
-            {materializeBanner}
-            {directModeBanner}
+            {externalControlBanner}
             {localControlBanner}
             {props.notice ? (
                 <ComposerAuxiliaryFrame>
@@ -241,3 +291,34 @@ export const ChatFooter = React.memo((props: ChatFooterProps) => {
         </View>
     );
 });
+
+/**
+ * The Session's control and notice banner (local control, an external Agent's runner, a bottom notice), from the
+ * Session's footer state. It stands in the composer's banner seat with the Session's other notices (owner
+ * 2026-11-11), never in the transcript.
+ */
+export const SessionChatFooter = React.memo((props: {
+    sessionId: string;
+    bottomNotice?: Readonly<{ title: string; body: string }> | null;
+    controlledByUserOverride?: boolean;
+    controlSwitchTo?: 'remote' | null;
+    onRequestSwitchToRemote?: () => void;
+    externalControl?: ChatFooterExternalControlState;
+}) => {
+    const footerState = useSessionChatFooterState(props.sessionId);
+    if (!footerState) {
+        return null;
+    }
+    return (
+        <ChatFooter
+            controlledByUser={props.controlledByUserOverride ?? footerState.controlledByUser}
+            localControl={footerState.localControl}
+            permissionsInUiWhileLocal={footerState.permissionsInUiWhileLocal}
+            notice={props.bottomNotice ?? null}
+            controlSwitchTo={props.controlSwitchTo ?? null}
+            onRequestSwitchToRemote={props.onRequestSwitchToRemote}
+            externalControl={props.externalControl ?? null}
+        />
+    );
+});
+

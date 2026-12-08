@@ -1,13 +1,12 @@
 import axios from '@/api/client/credentialAxios';
 import { ListSessionFollowRulesResponseV1Schema, SESSION_FOLLOW_RULES_ROUTE_V1, type ListSessionFollowRulesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { createAutomationAccountEncryptionMaterialSnapshotV1, isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { createSessionFollowRuleCache, type SessionFollowRuleInvalidation } from './sessionFollowRuleCache';
 import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
 import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
-import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { acquireRequesterAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { logger } from '@/ui/logger';
 import type { OpenedSessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import { createSessionFollowOriginalWork } from './sessionFollowOriginalWork';
@@ -22,7 +21,7 @@ export type SessionFollowReceiverSourceRangesRead = Readonly<{ status: 'availabl
 /** Own-Account transport captured by the daemon; restricted Session credentials never enter this reader. */
 export function createAccountSessionFollowRuleCache(input: Readonly<{
   accountId: string; credentials: StoredCredentials; serverHttpBaseUrl: string; signal: AbortSignal;
-  isCurrent: () => boolean | Promise<boolean>; subscribeInvalidation: (listener: (change?: SessionFollowRuleInvalidation) => void) => () => void;
+  isCurrent?: () => boolean | Promise<boolean>; subscribeInvalidation: (listener: (change?: SessionFollowRuleInvalidation) => void) => () => void;
   subscribeSourceInvalidation?: (listener: (sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) => void) => () => void;
 }>) {
   if (readAccountIdFromToken(input.credentials.token) !== input.accountId) throw new Error('follow_rule_account_mismatch');
@@ -84,7 +83,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
   };
   const current = async () => {
     if (retired || input.signal.aborted) return false;
-    const accountCurrent = await input.isCurrent();
+    const accountCurrent = await input.isCurrent?.() ?? true;
     if (!accountCurrent || retired || input.signal.aborted) return false;
     if (encryptionIdentity && observation) {
       const observed = await observation.read(input.signal, { requireLiveObservation: true });
@@ -105,14 +104,17 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
       if (!await current()) return null;
       let identity: AccountEncryptionIdentity | null = null;
       const encryption = await resolveValidatedAutomationAccountEncryptionV1({ signal: input.signal,
+        // A read: borrow the held observation for this credential and Home (ours
+        // after the first read); read fresh only when none is held.
         resolveAccountEncryptionCurrentness: async signal => {
-          const fact = await fetchAccountEncryptionCurrentness({ token: input.credentials.token,
+          const fact = await readAccountEncryptionCurrentnessForRead({ credentials: input.credentials, token: input.credentials.token,
             serverBaseUrl: input.serverHttpBaseUrl, signal });
           identity = projectAccountEncryptionIdentity(fact);
           return fact;
         },
         resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(input.credentials),
       });
+      if (encryption.kind === 'retry') return { status: 'unavailable', reason: 'encryption-material-unavailable' };
       if (encryption.kind !== 'available' || !identity || !await current()) return null;
       // The installed credential fence does not observe Account mode/key
       // transitions. Retain this read's witness through the same shared channel

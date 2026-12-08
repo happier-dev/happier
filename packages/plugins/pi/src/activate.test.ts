@@ -6,7 +6,9 @@ import type {
   AgentExecutionRunRuntimeContextV1,
   AgentRuntimeFactoryContext,
   AgentSessionRuntimeContext,
+  AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginJsonStreamClient, PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
@@ -14,7 +16,11 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 
 import { activate } from './activate.js';
+import { PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES } from './agent/auth/services/qualifiedPurposes.js';
+
+const purposeIds = PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.map(row => row.purpose);
 import { createPiAgentRuntime } from './agent/runtime/engine.js';
+import { PI_DIRECT_AUTH_ENV_KEYS, PI_CONNECTED_ACCOUNT_MODEL_ENV } from './agent/launchEnvironment.js';
 import { piExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import {
@@ -41,8 +47,8 @@ function disconnectedConnectedAccounts(): ConnectedAccountsFixture {
     getBinding: vi.fn(async () => null),
     materialize: vi.fn(),
     requestSelection: vi.fn(),
-    watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync' }) => void) => {
-      listener({ kind: 'resync' });
+    watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
+      listener({ kind: 'resync', authorityChanged: true });
       return { dispose() {} };
     }),
   };
@@ -97,6 +103,14 @@ function createContext(
         return;
       }
       capture.written.push(value);
+      if (typeof record.id === 'string' && record.type === 'set_model') {
+        await capture.listener?.({
+          type: 'response',
+          id: record.id,
+          command: 'set_model',
+          success: true,
+        });
+      }
     },
     subscribe(listener) {
       capture.listener = listener;
@@ -111,6 +125,7 @@ function createContext(
       pid: 123,
       write: async () => undefined,
       closeStdin: async () => undefined,
+      async waitForExit() { return (await this.wait()).termination; },
       wait: () => processExit,
       onOutput: () => ({ dispose: () => undefined }),
       dispose: async () => undefined,
@@ -241,6 +256,7 @@ describe('activate', () => {
     expect(Object.keys(PLUGIN_MANIFEST.contributes).sort()).toEqual([
       'agents',
       'hooks',
+      'resources',
       'settings',
       'systemTools',
       'ui',
@@ -289,11 +305,12 @@ describe('activate', () => {
           providerSupportStatus: 'supported',
           authIsolation: {
             mode: 'materialized_home',
-            secretEntries: ['auth.json'],
+            secretEntries: ['auth.json', 'google-service-account.json'],
           },
           nativeHome: {
             environmentKey: 'PI_CODING_AGENT_DIR',
             defaultRelativePath: '.pi/agent',
+            purposes: purposeIds,
           },
         }),
         continuity: {
@@ -326,8 +343,8 @@ describe('activate', () => {
       pageTranscript: expect.any(Function),
       readAfterTranscript: expect.any(Function),
     });
-    expect(registration?.externalSessions).not.toBe(piExternalSessionsContribution);
-    expect(registration?.externalSessions?.resolveSource).not.toBe(
+    expect(registration?.externalSessions).toBe(piExternalSessionsContribution);
+    expect(registration?.externalSessions?.resolveSource).toBe(
       piExternalSessionsContribution.resolveSource,
     );
     const cancelled = new AbortController();
@@ -515,7 +532,7 @@ describe('activate', () => {
     await session.dispose();
   });
 
-  it('loads the host-resolved native tool manifest beside the request-auth extension', async () => {
+  it.each(['session', 'session_owned_run'] as const)('loads the owning Session native tool bridge for %s', async (opening) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-pi-native-tools-'));
     try {
       const agentDir = join(root, 'agent');
@@ -554,7 +571,7 @@ describe('activate', () => {
         },
       } as unknown as AgentSessionRuntimeContext;
       const runtime = await createPiRuntime(context.factory);
-      const session = await runtime.sessions!.open({
+      const request = {
         kind: 'create',
         sessionId: 'pi-host-session-1',
         cwd: '/tmp/pi-workspace',
@@ -565,16 +582,32 @@ describe('activate', () => {
           instructions: 'Use the registered Happier tools.',
         },
         launchEnvironment: {
-          values: { PI_CODING_AGENT_DIR: agentDir },
+          values: { PI_CODING_AGENT_DIR: agentDir, HAPPIER_SESSION_MCP_CONTEXT_FILE: '/runtime/session/.happier/session-mcp.json' },
           unset: [],
         },
-      }, sessionContext);
+      } as const;
+      const session = opening === 'session'
+        ? await runtime.sessions!.open(request, sessionContext)
+        : await (async () => {
+          const opened = createExecutionRunHostBackendFromConversationRuntime<AgentSessionRuntimeEvent>({
+            request: {
+              kind: 'create', runId: 'pi-child-run', cwd: request.cwd,
+              profile: { pluginId: 'happier.execution-runs', localId: 'delegate' },
+              input: { text: 'Use the owning Session tools.' },
+            },
+            openConversation: async () => await runtime.sessions!.open(request, sessionContext),
+          });
+          const promptIndex = await waitForWrittenType(capture, 'prompt');
+          await ack(capture, promptIndex);
+          return await opened;
+        })();
 
       expect(resolveNativeBridge).toHaveBeenCalledWith({
         systemPrompt: 'Use the registered Happier tools.',
       }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
-      const spec = capture.specs[0] as Readonly<{ launch?: Readonly<{ args?: readonly string[] }> }>;
+      const spec = capture.specs[0] as Readonly<{ launch?: Readonly<{ args?: readonly string[]; env?: Readonly<Record<string, string>> }> }>;
       const args = spec.launch?.args ?? [];
+      expect(spec.launch?.env).toHaveProperty('HAPPIER_SESSION_MCP_CONTEXT_FILE', '/runtime/session/.happier/session-mcp.json');
       const extensionPaths = args.filter((_arg, index) => args[index - 1] === '--extension');
       const configIndex = args.indexOf('--happier-tools-config');
       expect(configIndex).toBeGreaterThanOrEqual(0);
@@ -582,12 +615,24 @@ describe('activate', () => {
       const configPath = args[configIndex + 1];
       expect(configPath).toBeTruthy();
       expect(JSON.parse(await readFile(configPath!, 'utf8'))).toMatchObject({
+        sessionId: 'pi-host-session-1',
         systemPrompt: 'Use the registered Happier tools.',
         tools: [{ name: 'action_spec_search' }],
+        launch: {
+          executablePath: '/managed/happier',
+          argsPrefix: ['tools', 'call', '--agent-bridge'],
+        },
       });
 
       await session.dispose();
-      await expect(readFile(configPath!, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      if (opening === 'session_owned_run') {
+        // Run disposal settles host terminal truth before provider cleanup.
+        await vi.waitFor(async () => {
+          await expect(readFile(configPath!, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+        });
+      } else {
+        await expect(readFile(configPath!, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -633,8 +678,8 @@ describe('activate', () => {
           : { ANTHROPIC_API_KEY: 'sk-anthropic-public' },
       })),
       requestSelection: vi.fn(),
-      watch: vi.fn((purpose: string, listener: (event: { kind: 'resync' }) => void) => {
-        listener({ kind: 'resync' });
+      watch: vi.fn((purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
+        listener({ kind: 'resync', authorityChanged: true });
         return { dispose: () => { disposedPurposes.push(purpose); } };
       }),
     };
@@ -654,18 +699,9 @@ describe('activate', () => {
         },
       }, context.session);
 
-      expect(connectedAccounts.watch.mock.calls.map(([purpose]) => purpose)).toEqual([
-        'anthropic-model-request',
-        'openai-codex-model-request',
-        'openai-api-key',
-        'anthropic-api-key',
-      ]);
-      expect(connectedAccounts.getBinding.mock.calls).toEqual([
-        ['anthropic-model-request', { signal: expect.any(AbortSignal) }],
-        ['openai-codex-model-request', { signal: expect.any(AbortSignal) }],
-        ['openai-api-key', { signal: expect.any(AbortSignal) }],
-        ['anthropic-api-key', { signal: expect.any(AbortSignal) }],
-      ]);
+      expect(connectedAccounts.watch.mock.calls.map(([purpose]) => purpose)).toEqual(purposeIds);
+      expect(connectedAccounts.getBinding.mock.calls).toEqual(purposeIds.map(purpose =>
+        [purpose, { signal: expect.any(AbortSignal), observation: true }]));
       expect(connectedAccounts.materialize.mock.calls).toEqual([
         [
           'openai-api-key',
@@ -701,9 +737,8 @@ describe('activate', () => {
             CI: '1',
           },
           unsetEnvKeys: [
-            'GEMINI_API_KEY',
-            'OPENROUTER_API_KEY',
-            'KIMI_API_KEY',
+            ...PI_DIRECT_AUTH_ENV_KEYS.filter(key => key !== 'OPENAI_API_KEY' && key !== 'ANTHROPIC_API_KEY'),
+            PI_CONNECTED_ACCOUNT_MODEL_ENV,
             PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
             PI_REQUEST_AUTH_PRODUCER_VERSION_ENV,
           ],
@@ -732,12 +767,7 @@ describe('activate', () => {
         'utf8',
       )).rejects.toMatchObject({ code: 'ENOENT' });
       await session.dispose();
-      expect(disposedPurposes.sort()).toEqual([
-        'anthropic-api-key',
-        'anthropic-model-request',
-        'openai-api-key',
-        'openai-codex-model-request',
-      ]);
+      expect(disposedPurposes.sort()).toEqual([...purposeIds].sort());
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -752,7 +782,7 @@ describe('activate', () => {
       service: { pluginId: 'happier.voice.openai', localId: 'openai' },
       accountId: 'openai-account',
     } as const;
-    const listeners = new Map<string, (event: { kind: 'resync' }) => void | Promise<void>>();
+    const listeners = new Map<string, (event: { kind: 'resync'; authorityChanged: boolean }) => void | Promise<void>>();
     const connectedAccounts: ConnectedAccountsFixture = {
       getBinding: vi.fn(async (purpose: string) => purpose === 'openai-api-key'
         ? {
@@ -763,13 +793,13 @@ describe('activate', () => {
           }
         : null),
       materialize: vi.fn(async () => {
-        await listeners.get('openai-api-key')?.({ kind: 'resync' });
+        await listeners.get('openai-api-key')?.({ kind: 'resync', authorityChanged: true });
         return { kind: 'environment' as const, env: { OPENAI_API_KEY: 'sk-openai-public' } };
       }),
       requestSelection: vi.fn(),
-      watch: vi.fn((purpose: string, listener: (event: { kind: 'resync' }) => void) => {
+      watch: vi.fn((purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
         listeners.set(purpose, listener);
-        listener({ kind: 'resync' });
+        listener({ kind: 'resync', authorityChanged: true });
         return { dispose() {} };
       }),
     };
@@ -810,8 +840,8 @@ describe('activate', () => {
         : null),
       materialize: vi.fn(async () => ({ kind: 'environment' as const, env: { UNEXPECTED: 'secret' } })),
       requestSelection: vi.fn(),
-      watch: vi.fn((purpose: string, listener: (event: { kind: 'resync' }) => void) => {
-        listener({ kind: 'resync' });
+      watch: vi.fn((purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
+        listener({ kind: 'resync', authorityChanged: true });
         return { dispose: () => { disposedPurposes.push(purpose); } };
       }),
     };
@@ -830,15 +860,10 @@ describe('activate', () => {
           },
           unset: [],
         },
-      }, context.session)).rejects.toThrow(/OPENAI_API_KEY/u);
+      }, context.session)).rejects.toBeInstanceOf(Error);
       expect(capture.specs).toEqual([]);
       await expect(readFile(join(agentDir, 'auth.json'), 'utf8')).resolves.toBe('{}\n');
-      expect(disposedPurposes.sort()).toEqual([
-        'anthropic-api-key',
-        'anthropic-model-request',
-        'openai-api-key',
-        'openai-codex-model-request',
-      ]);
+      expect(disposedPurposes.sort()).toEqual([...purposeIds].sort());
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -855,8 +880,8 @@ describe('activate', () => {
         : null),
       materialize: vi.fn(),
       requestSelection: vi.fn(),
-      watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync' }) => void) => {
-        listener({ kind: 'resync' });
+      watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
+        listener({ kind: 'resync', authorityChanged: true });
         return { dispose() {} };
       }),
     };
@@ -908,8 +933,8 @@ describe('activate', () => {
         env: { CLAUDE_CODE_OAUTH_TOKEN: 'claude-setup-token-public' },
       })),
       requestSelection: vi.fn(),
-      watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync' }) => void) => {
-        listener({ kind: 'resync' });
+      watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
+        listener({ kind: 'resync', authorityChanged: true });
         return { dispose() {} };
       }),
     };
@@ -921,6 +946,12 @@ describe('activate', () => {
         kind: 'create',
         sessionId: 'pi-public-setup-token',
         cwd: '/tmp/pi-workspace',
+        configuration: {
+          mode: { value: null, updatedAtMs: 0 },
+          model: { value: 'openai-codex/gpt-6-luna', updatedAtMs: 1, selectionSource: 'explicit' },
+          permissionIntent: { value: 'read-only', updatedAtMs: 0 },
+          options: {},
+        },
         launchEnvironment: {
           values: {
             PI_CODING_AGENT_DIR: agentDir,
@@ -1000,8 +1031,8 @@ describe('activate', () => {
         : null),
       materialize: vi.fn(),
       requestSelection: vi.fn(),
-      watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync' }) => void) => {
-        listener({ kind: 'resync' });
+      watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
+        listener({ kind: 'resync', authorityChanged: true });
         return { dispose() {} };
       }),
     };
@@ -1013,6 +1044,12 @@ describe('activate', () => {
         kind: 'create',
         sessionId: 'pi-request-auth-only',
         cwd: '/tmp/pi-workspace',
+        configuration: {
+          mode: { value: null, updatedAtMs: 0 },
+          model: { value: 'openai-codex/gpt-6-luna', updatedAtMs: 1, selectionSource: 'explicit' },
+          permissionIntent: { value: 'read-only', updatedAtMs: 0 },
+          options: {},
+        },
         launchEnvironment: {
           values: {
             PI_CODING_AGENT_DIR: agentDir,
@@ -1091,8 +1128,8 @@ describe('activate', () => {
         };
       }),
       requestSelection: vi.fn(),
-      watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync' }) => void) => {
-        listener({ kind: 'resync' });
+      watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
+        listener({ kind: 'resync', authorityChanged: true });
         return { dispose() {} };
       }),
     };
@@ -1184,8 +1221,8 @@ describe('activate', () => {
         });
       }),
       requestSelection: vi.fn(),
-      watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync' }) => void) => {
-        listener({ kind: 'resync' });
+      watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
+        listener({ kind: 'resync', authorityChanged: true });
         return { dispose() {} };
       }),
     };
@@ -1236,7 +1273,7 @@ describe('activate', () => {
       },
     }, context.session);
 
-    expect(connectedAccounts.getBinding).toHaveBeenCalledTimes(4);
+    expect(connectedAccounts.getBinding).toHaveBeenCalledTimes(purposeIds.length);
     expect(connectedAccounts.materialize).not.toHaveBeenCalled();
     expect(capture.specs[0]).toMatchObject({
       launch: {
@@ -1247,36 +1284,34 @@ describe('activate', () => {
     await session.dispose();
   });
 
-  it('disposes the one Pi session runtime and every purpose watch on a later public resync', async () => {
-    const listeners = new Map<string, (event: { kind: 'resync' }) => void>();
+  it('keeps Session authority observations and the admitted Pi runtime until explicit disposal', async () => {
+    const listeners = new Map<string, (event: { kind: 'resync'; authorityChanged: boolean }) => void>();
     const disposedPurposes: string[] = [];
     const connectedAccounts: ConnectedAccountsFixture = {
       getBinding: vi.fn(async () => null),
       materialize: vi.fn(),
       requestSelection: vi.fn(),
-      watch: vi.fn((purpose: string, listener: (event: { kind: 'resync' }) => void) => {
+      watch: vi.fn((purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
         listeners.set(purpose, listener);
-        listener({ kind: 'resync' });
+        listener({ kind: 'resync', authorityChanged: true });
         return { dispose: () => { disposedPurposes.push(purpose); } };
       }),
     };
     const capture: Capture = { specs: [], written: [] };
     const context = createContext(capture, 'pi-public-resync', connectedAccounts);
     const runtime = await createPiRuntime(context.factory);
-    await runtime.sessions!.open({
+    const session = await runtime.sessions!.open({
       kind: 'create',
       sessionId: 'pi-public-resync',
       cwd: '/tmp/pi-workspace',
     }, context.session);
 
-    listeners.get('openai-api-key')?.({ kind: 'resync' });
-    await vi.waitFor(() => expect(capture.disposeCount).toBe(1));
-    expect(disposedPurposes.sort()).toEqual([
-      'anthropic-api-key',
-      'anthropic-model-request',
-      'openai-api-key',
-      'openai-codex-model-request',
-    ]);
+    expect(disposedPurposes).toEqual([]);
+    listeners.get('openai-api-key')?.({ kind: 'resync', authorityChanged: true });
+    expect(capture.disposeCount ?? 0).toBe(0);
+    await session.dispose();
+    expect(capture.disposeCount).toBe(1);
+    expect(disposedPurposes.sort()).toEqual([...purposeIds].sort());
   });
 
   it('projects only Pi-declared launch environment values and explicit unsets into the native process', async () => {

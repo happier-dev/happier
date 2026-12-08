@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, openSync, readSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, statSync, unlinkSync } from 'node:fs';
 import { access, chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { FilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions';
@@ -7,7 +7,7 @@ import type { FilesystemWriteGuardErrorCode } from '@happier-dev/protocol/action
 import { moveFileWithCrossDeviceFallback, type MoveFileOperations } from '@/utils/fs/moveFileWithCrossDeviceFallback';
 import { renameWithWindowsRetries, writeFileAtomically } from '@/utils/fs/writeJsonAtomic';
 
-type GuardedFileReplaceFailure = Readonly<{ success: false; error: string; errorCode: FilesystemWriteGuardErrorCode | 'file_replace_failed' }>;
+type GuardedFileReplaceFailure = Readonly<{ success: false; error: string; errorCode: FilesystemWriteGuardErrorCode | 'file_replace_failed' | 'filesystem_identity_custody_unavailable' }>;
 export type GuardedFileReplaceResult =
   | Readonly<{ success: true; hash: string }>
   | GuardedFileReplaceFailure;
@@ -17,6 +17,7 @@ type GuardedFileReplaceSource = Readonly<{ kind: 'bytes'; bytes: Uint8Array }> |
 type GuardedFileReplaceOptions = Readonly<{
   destPath: string;
   expectation?: string | null;
+  expectedOperandHashes?: Readonly<Record<string, string | null>>;
   /** Transfer authorization and OS-boundary adapters apply to staging, never replacement of the destination. */
   fileOperations?: MoveFileOperations;
   prepareCommit?: () => Promise<void>;
@@ -28,8 +29,9 @@ class FileWriteGuardError extends Error {
 
 /** Bounded-memory streaming read, synchronous so the final check and rename have no await between them. */
 function hashFile(path: string): string {
-  const descriptor = openSync(path, 'r');
+  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
+    if (!fstatSync(descriptor).isFile()) throw new FileWriteGuardError('hash_mismatch', 'File is no longer a regular file');
     const hash = createHash('sha256');
     const chunk = Buffer.allocUnsafe(64 * 1024);
     let length: number;
@@ -52,12 +54,20 @@ export function checkFileWriteExpectation(path: string, expectation: string | nu
   }
 }
 
+export type GuardedFileReplaceInput = GuardedFileReplaceOptions & Readonly<{ source: GuardedFileReplaceSource | Readonly<{ kind: 'absent' }> }>;
+
 /** The expectation owner for inline saves, uploaded saves, review reverts and text replacements. */
 export function commitGuardedFileReplace(input: GuardedFileReplaceOptions & Readonly<{ source: GuardedFileReplaceSource }>): Promise<GuardedFileReplaceResult>;
 export function commitGuardedFileReplace(input: GuardedFileReplaceOptions & Readonly<{ source: Readonly<{ kind: 'absent' }> }>): Promise<GuardedFileAbsenceResult>;
 export async function commitGuardedFileReplace(input: GuardedFileReplaceOptions & Readonly<{
   source: GuardedFileReplaceSource | Readonly<{ kind: 'absent' }>;
 }>): Promise<GuardedFileReplaceResult | GuardedFileAbsenceResult> {
+  const checkOperands = () => {
+    if (!input.expectedOperandHashes) return;
+    for (const [path, hash] of Object.entries(input.expectedOperandHashes)) {
+      checkFileWriteExpectation(path, hash);
+    }
+  };
   try {
     if (input.source.kind === 'move') {
       await mkdir(dirname(input.destPath), { recursive: true });
@@ -67,6 +77,7 @@ export async function commitGuardedFileReplace(input: GuardedFileReplaceOptions 
       await renameWithWindowsRetries(source.path, input.destPath, () => {
         checkFileWriteExpectation(source.path, source.expectedHash);
         checkFileWriteExpectation(input.destPath, null);
+        checkOperands();
       }, input.prepareCommit);
       return { success: true, hash: source.expectedHash };
     }
@@ -75,6 +86,7 @@ export async function commitGuardedFileReplace(input: GuardedFileReplaceOptions 
       // There is no staged content to publish: unlink is the atomic filesystem operation.
       if (input.prepareCommit) await input.prepareCommit();
       checkFileWriteExpectation(input.destPath, input.expectation);
+      checkOperands();
       unlinkSync(input.destPath);
       return { success: true, hash: null };
     }
@@ -99,12 +111,17 @@ export async function commitGuardedFileReplace(input: GuardedFileReplaceOptions 
           await moveFileWithCrossDeviceFallback(source.path, temporary, input.fileOperations);
         }
       },
-      beforeCommit: () => checkFileWriteExpectation(destPath, input.expectation),
+      beforeCommit: () => {
+        checkFileWriteExpectation(destPath, input.expectation);
+        checkOperands();
+      },
       prepareCommit: input.prepareCommit,
     });
     return { success: true, hash };
   } catch (error) {
-    return { success: false, errorCode: error instanceof FileWriteGuardError ? error.code : 'file_replace_failed',
+    return { success: false, errorCode: error instanceof FileWriteGuardError ? error.code
+      : error instanceof Error && 'code' in error && error.code === 'filesystem_identity_custody_unavailable'
+        ? error.code : 'file_replace_failed',
       error: error instanceof Error ? error.message : 'Failed to replace file' };
   }
 }

@@ -1,13 +1,20 @@
 import * as React from 'react';
+import { isConnectedAccountSignedOut } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import type {
-    ConnectedServiceId,
-    PluginConnectedAccountAuthenticationModeV2,
-    QualifiedConnectedAccountProfileV4,
+    ConnectedServiceId} from '@happier-dev/protocol/connect/connected-service-bindings';
+import {
+    isAccountDirectConnectedAccountModeV1,
+    type PluginConnectedAccountAuthenticationModeV2,
+} from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import type {
+    QualifiedConnectedAccountProfileV4} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type {
     QualifiedConnectedAccountRef,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
+import { buildCredentialsSecretRoute } from '../collection/connectedServicesCollectionRoutes';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -19,7 +26,10 @@ import {
     type QualifiedConnectedAccountTargetPresentation,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { QualifiedPoolDetail } from '../pools/QualifiedPoolDetail';
-import { QualifiedPoolDraft } from '../pools/QualifiedPoolDraftView';
+import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
+import { QualifiedPoolDraft, type QualifiedPoolDraftSubmission, type QualifiedPoolSharedCandidate } from '../pools/QualifiedPoolDraftView';
+import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
 import type { QualifiedPoolDetailMutations } from '../pools/QualifiedPoolDetailView';
 import type {
     UseQualifiedConnectedAccountGroupsResult,
@@ -38,13 +48,14 @@ import {
 } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { getPreferredLanguage, t } from '@/text';
 import { resolveConnectedAccountModeTitle } from '../model/resolveConnectedAccountModeTitle';
+import { resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
 import {
     isConnectedServiceRuntimeCooldownError,
     resolveConnectedServiceSettingsErrorMessage,
     resolveConnectedServiceRuntimeCooldownOverrideBody,
 } from '../connectedServiceSettingsErrors';
 import { resolveProjectedLocalizedText } from '@/components/plugins/surfaces/resolvePluginDisplayString';
-import { teamsDirectoryShareCredentialPath } from '@/components/settings/teams/teamsRoutes';
+import { ConnectedAccountKeySection } from './ConnectedAccountKeySection';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
 
 export type ConnectedAccountServiceProfile = QualifiedConnectedAccountProfileV4;
@@ -108,6 +119,8 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
     teamCredentialResourcesEnabled?: boolean;
     localize?: (value: Parameters<typeof resolveProjectedLocalizedText>[0]) => string;
     title: string;
+    /** The service's brand alone, for copy that says "account" itself. */
+    brand?: string;
     quotaResetSupported?: boolean;
     service: QualifiedConnectedAccountRef['service'];
     legacyServiceId?: ConnectedServiceId | null;
@@ -122,19 +135,26 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
     isControllerCurrent(): boolean;
     /** Explicit page execution admission; null keeps Account data readable without machine effects. */
     machineId?: string | null;
+    /** Test placement uses the selected Machine even when its optional Account augmentation is absent. */
+    testConnectionMachineId?: string;
     machineSetupSection?: React.ReactNode;
+    machineScopeLine?: React.ReactNode;
+    /** The selected account retains its page while this controller-owned sign-in runs. */
+    signInFlow?: React.ReactNode;
+    signInUnavailable?: React.ReactNode;
     /** The account detail's in-place rename (lab D2). */
     onRenameAccount?(account: QualifiedConnectedAccountRef, label: string): void | boolean | Promise<void | boolean>;
     onConfigureAccount?(account: QualifiedConnectedAccountRef): void;
     onConfigureService?(modeId: string): void;
     canReconnectAccount?(account: ConnectedAccountServiceProfile): boolean;
-    onBeginReconnect?(account: QualifiedConnectedAccountRef): void;
+    onBeginReconnect?(account: ConnectedAccountServiceProfile, intent: 'reconnect' | 'replaceCredential'): void;
     /** The presented profile binds credential revision before the shared Action approval. */
     onDisconnectAccount?(account: ConnectedAccountServiceProfile): Promise<boolean>;
 }>) {
     const locale = getPreferredLanguage();
     const router = useRouter();
     const groups = props.groups ?? EMPTY_GROUPS;
+    const { present } = useConnectedAccountIdentityPrivacy();
     const accountLabels = props.accountLabels ?? EMPTY_ACCOUNT_LABELS;
     const labelsByKey = props.labelsByKey ?? EMPTY_ACCOUNT_LABELS;
     const service = props.service;
@@ -166,9 +186,28 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
     const focusedGroup = focus?.kind === 'group'
         ? groups.groups.find((candidate) => candidate.ref.groupId === focus.groupId) ?? null
         : null;
+    const sharedCatalog = useHomeTeamCredentialModelCatalog({
+        serverId: props.serverId,
+        enabled: props.teamCredentialResourcesEnabled === true && poolsAvailable
+            && (focus?.kind === 'group' || focus?.kind === 'newPool'),
+    });
+    const sharedPoolCandidates = React.useMemo<readonly QualifiedPoolSharedCandidate[]>(() =>
+        sharedCatalog.resources.flatMap(resource => {
+            const source = resource.sourcePresentation;
+            if (source?.kind !== 'connected_service' || source.service.pluginId !== service.pluginId
+                || source.service.localId !== service.localId) return [];
+            const key = `${resource.teamId}:${resource.id}`;
+            return [{
+                teamCredential: { teamId: resource.teamId, resourceId: resource.id },
+                title: sharedCatalog.displayNames[resource.id] || t('teams.credentials.title'),
+                subtitle: sharedCatalog.teamNameById[resource.teamId],
+                eligible: resource.poolMemberEligible === true && sharedCatalog.resourceStatusByKey.get(key)?.kind === 'current',
+            }];
+        }), [service.localId, service.pluginId, sharedCatalog.displayNames, sharedCatalog.resourceStatusByKey, sharedCatalog.resources, sharedCatalog.teamNameById]);
     /** Drill into an account or a pool as a real stack entry. */
     const openFocus = React.useCallback((next: ConnectedAccountSettingsRouteFocus) => {
-        router.push(buildConnectedAccountSettingsRoute(service, next));
+        const route = buildConnectedAccountSettingsRoute(service, next);
+        if (route) router.push(route);
     }, [router, service]);
 
     /**
@@ -181,12 +220,13 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
             router.back();
             return;
         }
-        router.replace(buildConnectedAccountSettingsRoute(service));
+        const route = buildConnectedAccountSettingsRoute(service);
+        if (route) router.replace(route);
     }, [router, service]);
 
     const [creatingPool, setCreatingPool] = React.useState(false);
     /** Creates the drafted pool with its members (threading each returned group), then opens it. */
-    const createPoolFromDraft = React.useCallback(async (draft: Readonly<{ displayName: string; accountIds: readonly string[] }>) => {
+    const createPoolFromDraft = React.useCallback(async (draft: QualifiedPoolDraftSubmission) => {
         const groupId = deriveConnectedServiceAuthGroupIdFromName({
             name: draft.displayName,
             existingGroupIds: groups.groups.map((group) => group.ref.groupId),
@@ -202,14 +242,20 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
         try {
             let current = await groups.create({ groupId, displayName: draft.displayName });
             if (!current) return;
-            for (const accountId of draft.accountIds) {
-                const account = accounts.find((candidate) => candidate.ref.accountId === accountId);
-                if (!account) continue;
-                const next = await groups.addMember({ group: current, account: account.ref });
+            const requestedMembers = [
+                ...draft.accountIds.flatMap(accountId => {
+                    const account = accounts.find(candidate => candidate.ref.accountId === accountId);
+                    return account ? [{ account: account.ref }] : [];
+                }),
+                ...(draft.teamCredentials ?? []).map(teamCredential => ({ teamCredential })),
+            ];
+            for (const member of requestedMembers) {
+                const next = await groups.addMember({ group: current, ...member });
                 if (!next) break;
                 current = next;
             }
-            router.replace(buildConnectedAccountSettingsRoute(service, { kind: 'group', groupId: current.ref.groupId }));
+            const route = buildConnectedAccountSettingsRoute(service, { kind: 'group', groupId: current.ref.groupId });
+            if (route) router.replace(route);
         } finally {
             setCreatingPool(false);
         }
@@ -280,6 +326,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
         labelsByKey,
         accountLabelsByAccountId: accountLabels,
         serviceTitle: props.title,
+        presentIdentity: present,
     });
 
     /**
@@ -289,7 +336,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
     const canReconnect = (account: ConnectedAccountServiceProfile): boolean => Boolean(
         props.onBeginReconnect
         && account.revisionSemantics === 'revisioned'
-        && !(account.status === 'needs_reauth' && account.authenticationModeId === null)
+        && !(isConnectedAccountSignedOut(account.status) && account.authenticationModeId === null)
         && (
             !props.canReconnectAccount
             || props.canReconnectAccount(account)
@@ -314,6 +361,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 serviceLabel={props.title}
                 accounts={accounts}
                 accountLabels={accountLabels}
+                sharedCandidates={sharedPoolCandidates}
                 creating={creatingPool}
                 onCreate={(draft) => { void createPoolFromDraft(draft); }}
                 onDiscard={leaveFocusedScreen}
@@ -350,6 +398,10 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
             <QualifiedPoolDetail
                 group={group}
                 accounts={accounts}
+                sharedCandidates={sharedPoolCandidates}
+                onOpenSharedAccount={shareServerId ? (source) => router.push(teamCredentialDetailPath({
+                    serverId: shareServerId, teamId: source.teamId,
+                }, source.resourceId) as never) : undefined}
                 accountLabels={accountLabels}
                 labelsByKey={labelsByKey}
                 serviceLabel={props.title}
@@ -369,12 +421,12 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                         serverId={shareServerId}
                         source={{ v: 1, kind: 'connected_pool', target: { kind: 'group', service: group.ref.service, groupId: group.ref.groupId } }}
                     />,
-                    onShareWithTeam: () => router.push(teamsDirectoryShareCredentialPath({
+                    shareSource: {
                         kind: 'connected_pool',
                         serverId: shareServerId,
                         service: group.ref.service,
                         groupId: group.ref.groupId,
-                    })),
+                    },
                 } : {})}
             />
             </>
@@ -402,29 +454,45 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
         const accountIsRevisioned =
             account.revisionSemantics === 'revisioned';
         const authenticationMode = props.modes.find((mode) => mode.id === account.authenticationModeId) ?? null;
+        const reconnectAllowed = canReconnect(account);
+        const onReconnect = reconnectAllowed ? () => props.onBeginReconnect?.(account, 'reconnect') : undefined;
+        const usesVerifiedReplacement = authenticationMode?.kind === 'manual'
+            && !isAccountDirectConnectedAccountModeV1(authenticationMode);
+        const signInFlow = props.signInFlow ?? (usesVerifiedReplacement && onReconnect ? undefined : props.signInUnavailable);
+        let onReplace: ((ref: string) => void) | undefined;
+        if (usesVerifiedReplacement) {
+            if (reconnectAllowed && !props.busy && !signInFlow) {
+                onReplace = () => props.onBeginReconnect?.(account, 'replaceCredential');
+            }
+        } else if (authenticationMode) {
+            onReplace = ref => router.push(buildCredentialsSecretRoute({ ref }) as never);
+        }
         return (
             <QualifiedAccountDetail
+                key={JSON.stringify([props.serverId, account.ref.service.pluginId, account.ref.service.localId, account.ref.accountId])}
+                serverId={props.serverId}
+                testConnectionMachineId={props.testConnectionMachineId}
                 machineId={props.machineId}
                 machineSetupSection={props.machineSetupSection}
+                machineScopeLine={props.machineScopeLine}
+                signInFlow={signInFlow}
                 account={account.ref}
+                providerUsageProfile={accountIsRevisioned && account.kind && account.configurationReady ? account : undefined}
                 serviceLabel={props.title}
+                serviceBrand={props.brand}
                 legacyServiceId={props.legacyServiceId ?? null}
                 presentation={resolveAccountIdentity(account)}
                 labelsByKey={labelsByKey}
-                providerEmail={account.providerIdentity?.email ?? null}
-                providerAccountId={account.providerIdentity?.accountId ?? null}
+                identity={present({ email: account.providerIdentity?.email, accountId: account.providerIdentity?.accountId })}
                 // RAW status: the view owns the recognized-status gate.
                 status={account.status}
-                authenticationModeTitle={(() => {
-                    const mode = props.modes.find((candidate) => candidate.id === account.authenticationModeId);
-                    if (!mode) return null;
-                    return mode.kind === 'oauthDeviceCode'
-                        ? t('connectedServicesSettings.detailSignedInWithCode')
-                        : mode.kind === 'manual'
-                            ? t('connectedServicesSettings.detailAddedWithKey')
-                            : t('connectedServicesSettings.detailSignedInWithBrowser');
-                })()}
+                statusReason={account.statusReason}
+                accessMode={resolveConnectedAccountAccessMode(account)}
+                includedApiKey={account.includesApiKey ? { keySuffix: null } : null}
+                authenticationModeTitle={authenticationMode ? resolveConnectedAccountModeTitle(authenticationMode, props.localize) : null}
                 lastUsedAt={account.lastUsedAt ?? null}
+                authenticationProvenance={account.authenticationProvenance}
+                lastRefreshSuccessAt={account.lastRefreshSuccessAt}
                 configurationDisabled={props.busy}
                 {...(accountIsRevisioned && authenticationMode?.configuration?.scope === 'account' && props.onConfigureAccount ? {
                     onConfigureAccount: () => props.onConfigureAccount?.(account.ref),
@@ -434,12 +502,18 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                         serviceConfigurationStatusByModeId: props.serviceConfigurationStatusByModeId,
                     }),
                 } : {})}
-                serviceConfigurations={props.onConfigureService ? props.modes.filter((mode) => mode.configuration?.scope === 'service').map((mode) => ({
-                    modeId: mode.id,
-                    title: resolveConnectedAccountModeTitle(mode, props.localize),
-                    blocked: isConnectedAccountServiceConfigurationBlocked(props.serviceConfigurationStatusByModeId, mode.id),
-                    onConfigure: () => props.onConfigureService?.(mode.id),
-                })) : undefined}
+                serviceConfigurations={props.onConfigureService ? props.modes.filter((mode) => mode.configuration?.scope === 'service').map((mode) => {
+                    const observation = props.serviceConfigurationStatusByModeId?.[mode.id];
+                    return {
+                        modeId: mode.id,
+                        title: resolveConnectedAccountModeTitle(mode, props.localize),
+                        blocked: isConnectedAccountServiceConfigurationBlocked(props.serviceConfigurationStatusByModeId, mode.id),
+                        ...(typeof observation === 'object' ? {
+                            failureReason: resolveConnectedServiceSettingsErrorMessage(observation.failure, { phase: 'load', serviceName: props.title }),
+                        } : {}),
+                        onConfigure: () => props.onConfigureService?.(mode.id),
+                    };
+                }) : undefined}
                 // Pools apply only when this service has a pool source at all;
                 // an empty array still renders the section with its empty state.
                 {...(poolsAvailable ? {
@@ -457,15 +531,22 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                         serverId={shareServerId}
                         source={{ v: 1, kind: 'connected_account', target: { kind: 'account', account: account.ref } }}
                     />,
-                    onShareWithTeam: () => router.push(teamsDirectoryShareCredentialPath({
+                    shareSource: {
                         kind: 'connected_account',
                         serverId: shareServerId,
                         account: account.ref,
-                    })),
+                    },
                 } : {})}
-                {...(canReconnect(account) ? {
-                    onReconnect: () => props.onBeginReconnect?.(account.ref),
+                {...(shareServerId && account.savedSecretResourceIds?.length ? {
+                    keySection: <ConnectedAccountKeySection
+                        testID="qualified-account-detail:key"
+                        serverId={shareServerId}
+                        account={account.ref}
+                        savedSecretResourceIds={account.savedSecretResourceIds}
+                        onReplace={onReplace}
+                    />,
                 } : {})}
+                onReconnect={onReconnect}
                 {...(accountIsRevisioned && props.onDisconnectAccount ? {
                     onDisconnect: async () => {
                         // The account is gone once revoked; its detail screen is not.

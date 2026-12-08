@@ -1,3 +1,5 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { isLegacyEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import type { Prisma } from "@prisma/client";
 import { decodeBase64, encodeBase64 } from "privacy-kit";
 import { decodeMembershipSessionDataKeyEnvelopeCursorV1, encodeMembershipSessionDataKeyEnvelopeCursorV1, MembershipSessionDataKeyEnvelopeErrorCodeV1Schema, MembershipSessionDataKeyEnvelopeErrorV1Schema, PatchMembershipSessionDataKeyEnvelopesV1Schema, type MembershipSessionDataKeyEnvelopeExceptionsV1, type MembershipSessionDataKeyEnvelopeItemV1, type MembershipSessionDataKeyEnvelopeErrorCodeV1, type MembershipSessionDataKeyEnvelopePageQueryV1, type MembershipSessionDataKeyEnvelopePageV1 } from '@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes';
@@ -6,7 +8,7 @@ import {
     type TeamErrorCodeV1,
 } from "@happier-dev/protocol/teams";
 
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { deriveAccountRecipientEnvelopeReadinessFromRow, readClassicalRecipientForEnvelopeWriteInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { buildMembershipHistorySessionAccessWhereInTx } from "@/app/session/access/sessionAccessWhere";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -16,7 +18,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 
 import {
     isStructurallyValidSessionDataKeyEnvelope,
-    writeSessionDataKeyEnvelopeInTx,
+    writePredecessorSessionDataKeyEnvelopePageInTx,
 } from "./sessionDataKeyEnvelopePersistence";
 import {
     projectRecipientContentKey,
@@ -388,6 +390,21 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
             if (chunk.length < SESSION_SCAN_CHUNK) break;
         }
 
+        // Each item carries its Session's stored shared metadata and layout, so the client can
+        // prove the key it is about to reseal is this Session's (`readSessionKeyBoundSharedMetadataV1`).
+        // One read for the delivered page only; scanned rows that are not work never load it.
+        if (items.length > 0) {
+            const metadataRows = await tx.session.findMany({
+                where: { id: { in: items.map(item => item.sessionId) } },
+                select: withSessionContentSelect({ id: true, metadata: true, metadataLayoutVersion: true }),
+            }).then(decodeSessionStoredContent);
+            const metadataById = new Map(metadataRows.map(row => [row.id, row]));
+            for (const [index, item] of items.entries()) {
+                const row = metadataById.get(item.sessionId);
+                if (row) items[index] = { ...item, metadata: row.metadata, metadataLayoutVersion: row.metadataLayoutVersion };
+            }
+        }
+
         // Separate set-oriented exception aggregate over the whole authorized
         // eligible set. Missing-caller buckets are indexed COUNTs; present-but-
         // invalid caller envelopes are one filtered envelope fetch checked with
@@ -508,7 +525,7 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
     });
 }
 
-type ValidatedEntry = Readonly<{ sessionId: string; envelope: Uint8Array }>;
+type ValidatedEntry = Readonly<{ sessionId: string; encryptedDataKey: Uint8Array }>;
 
 /**
  * Parses the whole bounded request before the transaction opens.
@@ -534,8 +551,8 @@ function validateRequest(request: unknown): Readonly<{
         } catch {
             return null;
         }
-        if (!isStructurallyValid(envelope)) return null;
-        entries.push({ sessionId: entry.sessionId, envelope });
+        if (!isLegacyEncryptedDataKeyEnvelopeV1(envelope)) return null;
+        entries.push({ sessionId: entry.sessionId, encryptedDataKey: envelope });
     }
     return { recipientAccountId: parsed.data.recipientAccountId, entries };
 }
@@ -545,8 +562,8 @@ function validateRequest(request: unknown): Readonly<{
  *
  * Every recheck runs before the first write, so one lost membership, one
  * withdrawn Session or one malformed entry leaves the collection exactly as it
- * was rather than half prepared. A structurally valid current tuple may be
- * overwritten: `Prepare again` produces legitimately different ciphertext for
+ * was rather than half prepared. A structurally valid predecessor tuple may
+ * be overwritten: `Prepare again` produces legitimately different ciphertext for
  * the same data key, and last-write-wins is what makes repair work without a
  * revision, digest or receipt.
  */
@@ -578,18 +595,15 @@ export async function applyMembershipSessionDataKeyEnvelopes(input: Readonly<{
             return { ok: false, error: "recipient_changed" };
         }
 
-        const recipient = await tx.account.findUnique({
-            where: { id: subject.recipientAccountId },
-            select: RECIPIENT_READINESS_SELECT,
-        });
+        const recipient = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.recipientAccountId);
         if (!recipient) return { ok: false, error: "recipient_changed" };
-        if (deriveAccountRecipientEnvelopeReadinessFromRow(recipient).status !== "available") {
+        if (recipient.status !== "available") {
             return { ok: false, error: "recipient_key_unavailable" };
         }
 
         const authorized = await tx.session.findMany({
             where: { AND: [eligibleSessionWhere(subject.where, null), { id: { in: sessionIds } }] },
-            select: { id: true },
+            select: { id: true, accountId: true },
         });
         // Access loss and a Session that was never eligible are one answer: the
         // caller may not disclose this Session's key now, whichever it is.
@@ -611,16 +625,10 @@ export async function applyMembershipSessionDataKeyEnvelopes(input: Readonly<{
             }
         }
 
-        for (const entry of validated.entries) {
-            const written = await writeSessionDataKeyEnvelopeInTx(tx, {
-                sessionId: entry.sessionId,
-                recipientAccountId: subject.recipientAccountId,
-                encryptedDataKey: entry.envelope,
-                markRecipientChanged: true,
-            });
-            if (!written.ok) return { ok: false, error: "invalid_request" };
-        }
-
-        return { ok: true, appliedCount: validated.entries.length };
+        return await writePredecessorSessionDataKeyEnvelopePageInTx(tx, {
+            recipientAccountId: subject.recipientAccountId,
+            sessions: authorized,
+            entries: validated.entries,
+        });
     }, { isolationLevel: "ReadCommitted" });
 }

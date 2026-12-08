@@ -25,7 +25,7 @@ import {
 } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { useSessionSelector } from '@/sync/domains/state/storage';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { readSessionModelSelectionIntentFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
+import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { t } from '@/text';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -68,7 +68,7 @@ export function useSessionRoleDefaultEngine(sessionId: string, serverId?: string
     const agentTargetKey = useSessionAgentTargetKey(sessionId, serverId);
     const modelId = useSessionSelector(sessionId, serverId, session => {
         if (!session || !agentTargetKey) return null;
-        return readSessionModelSelectionIntentFromMetadata(readSessionOwnerMetadataView(session), agentTargetKey)?.selection?.modelId ?? null;
+        return readSessionModelSelectionFromMetadata(readSessionOwnerMetadataView(session), agentTargetKey)?.ref.modelId ?? null;
     });
     return React.useMemo(() => agentTargetKey
         ? { agentTargetKey, ...(modelId ? { modelId } : {}) }
@@ -238,7 +238,7 @@ export function SessionRolePopover(props: Readonly<{
             portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'end' }}
         >
             {({ maxHeight, maxWidth, presentation }) => (
-                <FloatingOverlay role="panel" maxHeight={maxHeight} scrollEnabled={false} surfaceChrome="theme">
+                <FloatingOverlay maxHeight={maxHeight} scrollEnabled={false} surfaceChrome="theme">
                     {/* A fixed frame, so the rail's grid scrolls inside it and its footer stays at the foot.
                         The Popover's bounds include its own edge padding, so the frame is that much smaller;
                         at the full bounds the right column and "Manage roles" were clipped at the edge. */}
@@ -307,7 +307,6 @@ export const SessionRoleValueRow = React.memo(function SessionRoleValueRow(props
                     title={t('roles.rail.title')}
                     icon={props.icon}
                     detail={value}
-                    density="compact"
                     accessibilityLabel={t('sessionWork.role.a11y', { role: value })}
                     onPress={openPopover}
                 />

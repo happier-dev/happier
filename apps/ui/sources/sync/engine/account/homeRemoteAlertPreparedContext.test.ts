@@ -1,7 +1,17 @@
+import { randomBytes } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
+
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 
 import {
     applyHomeRemoteAlertPreparedContextMutation,
+    buildHomeRemoteAlertPreparedCredential,
     parseHomeRemoteAlertPreparedContextEnvelope,
     type HomeRemoteAlertPreparedContextV1,
 } from './homeRemoteAlertPreparedContext';
@@ -95,5 +105,85 @@ describe('native remote-alert exact-Home prepared context', () => {
         }))?.homes[0]?.credential).toEqual({
             token: 'token', encryptionMode: 'legacy_e2ee', machineKey: 'legacy-seed',
         });
+    });
+
+    it('hands native the Account content key that opens Session data keys for both credential forms', () => {
+        const bytes = (length: number) => new Uint8Array(randomBytes(length));
+        const recoverySecret = bytes(32);
+        const dataKeyPair = tweetnacl.box.keyPair();
+        const cases = [
+            { credentials: { token: 'token', secret: encodeBase64(recoverySecret, 'base64url') },
+                contentPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey },
+            { credentials: { token: 'token', encryption: {
+                publicKey: encodeBase64(dataKeyPair.publicKey), machineKey: encodeBase64(dataKeyPair.secretKey) } },
+                contentPublicKey: dataKeyPair.publicKey },
+        ];
+        for (const { credentials, contentPublicKey } of cases) {
+            const sessionDataKey = bytes(32);
+            // The Home seals the viewer's Session data key to the Account content public key.
+            const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionDataKey, recipientPublicKey: contentPublicKey, randomBytes: bytes });
+            const credential = buildHomeRemoteAlertPreparedCredential(credentials, { mode: 'e2ee' });
+            if (!credential || credential.encryptionMode === 'plain' || !credential.machineKey) throw new Error('expected a legacy opener');
+            // Native opens with the canonical envelope codec from standard base64.
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: decodeBase64(credential.machineKey, 'base64') }))
+                .toEqual(sessionDataKey);
+        }
+    });
+
+    it('opens rotated own Session previews using only the current Session wrapping key', () => {
+        const previousSecret = new Uint8Array(32).fill(0x24);
+        const currentSecret = new Uint8Array(32).fill(0x25);
+        const legacyKey = deriveAccountMachineKeyFromRecoverySecret(previousSecret);
+        const credential = buildHomeRemoteAlertPreparedCredential({
+            token: 'token',
+            secret: encodeBase64(currentSecret, 'base64url'),
+            recoveryLocator: encodeBase64(tweetnacl.sign.keyPair.fromSeed(previousSecret).publicKey, 'base64url'),
+            legacyContentKey: encodeBase64(legacyKey, 'base64url'),
+        }, { mode: 'e2ee' });
+        expect(credential).toEqual({
+            token: 'token', encryptionMode: 'e2ee',
+            sessionSelfWrappingKey: expect.any(String),
+        });
+        if (!credential || credential.encryptionMode === 'plain' || !credential.sessionSelfWrappingKey) {
+            throw new Error('expected a prepared Session SELF wrapping key');
+        }
+
+        const dataKey = new Uint8Array(32).fill(0x14);
+        const wrap = (secret: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({
+            suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret), dataKey,
+            randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index),
+        });
+        expect(parseHomeRemoteAlertPreparedContextEnvelope({ v: 1, homes: [context({ credential })] })?.homes[0]?.credential)
+            .toEqual(credential);
+        const wrappingKey = decodeBase64(credential.sessionSelfWrappingKey);
+        const open = (envelope: Uint8Array) =>
+            tweetnacl.secretbox.open(envelope.subarray(25), envelope.subarray(1, 25), wrappingKey);
+        expect(open(wrap(currentSecret))).toEqual(dataKey);
+        expect(open(wrap(previousSecret))).toBeNull();
+    });
+
+    it('prepares only the Session SELF wrapping key for native preview and retains the legacy opener', () => {
+        const contentRoot = new Uint8Array(32).fill(0x24);
+        const dataKeyPair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(0x38));
+        const credential = buildHomeRemoteAlertPreparedCredential({ token: 'token', encryption: {
+            publicKey: encodeBase64(dataKeyPair.publicKey),
+            machineKey: encodeBase64(dataKeyPair.secretKey),
+            contentRoot: encodeBase64(contentRoot),
+        } }, { mode: 'e2ee' });
+        expect(credential).toMatchObject({ encryptionMode: 'e2ee', machineKey: encodeBase64(dataKeyPair.secretKey) });
+        if (!credential || !('sessionSelfWrappingKey' in credential) || typeof credential.sessionSelfWrappingKey !== 'string') {
+            throw new Error('expected a prepared Session SELF wrapping key');
+        }
+        const sessionDataKey = new Uint8Array(32).fill(0x14);
+        const envelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: 'self', purpose: 'session', contentRoot, dataKey: sessionDataKey,
+            randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index),
+        });
+        const wrappingKey = decodeBase64(credential.sessionSelfWrappingKey, 'base64');
+        expect(tweetnacl.secretbox.open(envelope.subarray(25), envelope.subarray(1, 25), wrappingKey)).toEqual(sessionDataKey);
+        const serialized = JSON.stringify({ v: 1, homes: [context({ credential })] });
+        expect(serialized).not.toContain(encodeBase64(contentRoot));
+        expect(parseHomeRemoteAlertPreparedContextEnvelope(serialized)?.homes[0]?.credential).toEqual(credential);
+        expect(parseHomeRemoteAlertPreparedContextEnvelope(serialized.replace(credential.sessionSelfWrappingKey, 'PA=='))).toBeNull();
     });
 });

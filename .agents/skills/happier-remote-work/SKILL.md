@@ -18,7 +18,7 @@ Remote compute is an execution transport over the repository's canonical Mutagen
 
 ### Shared live tooling changes
 
-Edits to typecheck, executor, dependency-refresh, stack or generator scripts are live for the whole fleet once saved. Develop them in a worktree outside the checkout (`/home/…/workspace/<name>` or `/tmp`), carrying the current relevant uncommitted inputs rather than assuming bare HEAD is the live basis. Land once by atomic rename, smoke immediately, and reverse only the landed tooling delta on the first fleet failure, preserving concurrent edits under root Git safety. Apply the same deletion test to tooling machinery as to product code: count the failure modes each guard added against the incidents it prevented. This is the narrow exception to `.claude/CLAUDE.md` "Delegation shape"; ordinary product lanes still share the primary checkout.
+Edits to typecheck, executor, dependency-refresh, stack or generator scripts are live for the whole fleet once saved. Develop them in a lightweight Git worktree outside the checkout with the relevant current inputs. Use the shared per-lockfile install through the executor. A private tree never gets a full `pnpm install`, a web export or a `/var/tmp` stack. At lane end, save the diff to `.project/tmp/parked/` before removing the worktree. The executor reclaims shared routed replicas (SYS-REPLICA-1205). Apply the complete diff in one step, commit immediately and smoke the result. On a fleet failure, reverse only the landed tooling delta, preserving concurrent edits under root Git safety. Apply the same deletion test to tooling machinery as to product code: count the failure modes each guard added against the incidents it prevented. This is the narrow exception to `.claude/CLAUDE.md` "Delegation shape"; ordinary product lanes still share the primary checkout.
 
 Basis worktrees must not link `node_modules` into the primary checkout for local runs; run heavy validation on workers through `hstack-exec --repo=<basis>`. Create the basis with `git worktree add --detach /home/…/workspace/<name> <sha>` and run either launcher from any cwd: a linked worktree's own `apps/stack/bin/hstack-exec --repo=<basis>` hands off to its primary checkout's executor, and a cwd outside the basis runs from the basis root. Sibling preparation creates the basis `.project` (avoiding the replica conflict) and runs its `packages/protocol` embedded feature-policy generator; the worker installs the basis lockfile frozen through the dependency refresh owner on first use.
 
@@ -59,6 +59,8 @@ For a suitable read-only or ignored-output command without a public entry point:
 ./apps/stack/bin/hstack-exec -- <command> [args...]
 ```
 
+For ad hoc development dist refreshes, use `HAPPIER_WORKSPACE_BUILD_MODE=source-dev ./apps/stack/bin/hstack-exec -- node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs <workspace-package>`; CI and publication retain strict checking.
+
 Default to these automatic forms whenever the command is eligible for remote execution. Pin
 `--target=...` only when the evidence requires a particular platform, host or machine-local state.
 Explicit targets retain the same Linux memory, PSI and class-reservation admission as automatic
@@ -87,7 +89,7 @@ are native shell operations. `--script` starts Yarn only on the selected host. W
 locally for this POSIX-only routing feature.
 
 The repository command policy chooses the least-loaded healthy configured target from short-lived
-cached probes, without a probe-coalescing lock or controller dispatch mutex. It excludes targets whose repository filesystem reports no free space or
+cached probes, without a probe-coalescing lock or controller dispatch mutex. It excludes targets whose repository filesystem cannot meet the command class's disk headroom or
 that cannot launch the requested top-level executable
 and adjusts cached load for commands dispatched there but not yet reflected by the next probe. Pass
 the executable directly when practical; `sh -lc` hides inner tool requirements from this preflight.
@@ -107,7 +109,7 @@ and retains its native resource-aware queue and cancellation without repeating s
 bootstrap. Busy workers do not justify local fallback. Pins retain their observable worker admission wait. Already-loaded launchers are
 not restarted or relocated by a source update.
 
-Use `./apps/stack/bin/hstack-exec --local -- <command> [args...]` only when that invocation must run
+Use `./apps/stack/bin/hstack-exec --local --local-reason=<reason> -- <command> [args...]` only when that invocation must run
 on the authoritative local machine even while healthy remote targets are available—for example, it
 reads machine-local runtime state or exercises the local launcher itself. Do not use `--local` as a
 remote-health workaround or routine optimization; doing so bypasses automatic load spreading and
@@ -140,7 +142,11 @@ only when the user asks with `dev-targets sync-service stop`.
 ### Worker disk headroom and lane scratch (0.3 development)
 
 Linux admission observes free bytes on the command's known write filesystems and refuses an
-already exhausted filesystem. Before a cold or failed sibling command-replica transition, the
+already exhausted filesystem. Validation classes additionally require more than
+1,931,718,656 free bytes, derived from the largest measured validation scratch root
+in the 2026-11-01 mac2-linux ENOSPC incident. Larger measured additional writes still
+govern; this is neither a guessed build peak nor a disk reservation.
+Before a cold or failed sibling command-replica transition, the
 source owner refreshes the executor through its existing causal synchronization barrier and
 measures source bytes using the synchronization owner's ignore rules. Admission also requires
 room for the positive difference from resident source bytes; replicas ready for the current
@@ -153,13 +159,13 @@ controller-owned synchronization session is inactive. Retirement needs separatel
 Unknown UID or same-UID process visibility retains data; processes whose status identifies
 only foreign UIDs do not block this user's reclamation. Explicit maintenance applies the same retention policy
 independently. Cold replicas lacking measured headroom are excluded before their source transition;
-ordinary AUTO excludes a still-exhausted worker, and pins fail with the disk diagnostic.
+ordinary AUTO excludes a worker below its class's measured headroom, and pins fail with the disk diagnostic.
 Status exposes free bytes. Future install/build writes and quotas are not guaranteed by admission.
 
 Lane scripts use a unique `happier-*`, `hstack-*` or `docs-check-*` scratch directory beneath the
 worker's temporary directory, for example `mktemp -d "$TMPDIR/happier-lane-disk-budget.XXXXXX"`.
-Routed POSIX commands default `TMPDIR` to `tmp` beneath the configured worker CLI home,
-on its disk-backed filesystem rather than RAM-backed `/tmp`. Explicit `TMPDIR` is preserved.
+Routed Linux commands default `TMPDIR` to a private disk-backed `/var/tmp/hstack-*` directory.
+Other POSIX targets default to `tmp` beneath the configured worker CLI home. Explicit `TMPDIR` is preserved.
 Keep scratch outside the source mirror. The existing historical custody reaper covers these names;
 24 hours since the newest descendant change and a successful same-UID cwd/fd/mapping check are
 required before reclamation. A failed holder query is unknown, never "no holder". If a worker's
@@ -196,20 +202,26 @@ Independent commands may run concurrently, but preserve the repository's existin
 
 ### Dedicated QA host (0.3 development)
 
-On nl3 (Ubuntu 24.04), Codex's bundled `codex-resources/bwrap` needs an AppArmor
-user-namespace exception. The owner-approved host setup in
-`/etc/apparmor.d/happier-codex-bwrap` attaches separate `flags=(unconfined)`
-profiles, granting `userns`, to the exact standalone and existing managed QA
-helper paths. Keep `kernel.apparmor_restrict_unprivileged_userns=1`; do not attach
-the exception to the Codex CLI or broaden other profiles. A different helper path
+On nl3 (Ubuntu 24.04), Codex needs a narrowly scoped AppArmor user-namespace
+exception. The owner-approved host setup in `/etc/apparmor.d/happier-codex-bwrap`
+uses `flags=(unconfined)` profiles granting `userns`. The 2026-10-30 repair covers
+only `bin/codex` and `codex-resources/bwrap` under
+`/home/happier/.local/share/codex-standalone/*-x86_64-unknown-linux-musl/` and
+`/home/happier/.happier/dev-targets/nl3/stack-state/*/cli/tools/providers/codex/current/`,
+alongside the retained exact helper attachments. Some installs invoke system
+bwrap, so their exception is inherited from the scoped Codex executable. Keep
+`kernel.apparmor_restrict_unprivileged_userns=1`; direct `/usr/bin/bwrap` and
+unrelated namespace commands remain restricted. A different executable layout
 needs its own narrowly scoped attachment and sandbox verification.
 
 Verify on the executing host with a disposable, empty `CODEX_HOME` and
 `codex sandbox -c 'permissions={}' -P :read-only -C <scratch-directory> -- /usr/bin/true`
 (observed with Codex 0.162.1). `bwrap: loopback: Failed RTM_NEWADDR` indicates the
-reproduced policy failure. A missing bundled helper is a separate install issue;
-its QA owner repairs the managed install through the normal Agent install Action.
-Host profile loading needs no QA stack restart. Yolo remains owner-approved on nl3.
+reproduced policy failure. Establish the live Agent's actual executable and
+AppArmor label rather than inferring them from its managed install directory.
+An explicit missing-helper startup error is a separate install issue; its QA
+owner repairs the install through the normal Agent install Action. Host profile
+loading needs no QA stack restart. Yolo remains owner-approved on nl3.
 
 The canonical QA browser launcher uses `--no-sandbox` under the approved QA-host policy for Happier's own QA app. Attach controller automation to that browser; do not introduce a separate per-lane launch policy. Retain a TTY-backed foreground tool handle and verify cleanup after SIGINT: cancelling a non-TTY checkout launcher can leave the actual command and forward running.
 

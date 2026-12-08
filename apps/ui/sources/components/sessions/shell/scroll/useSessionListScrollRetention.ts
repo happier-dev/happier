@@ -90,10 +90,6 @@ export function releaseSessionListScrollRetention(retentionKey: string): boolean
     return retainedScrollByKey.delete(retentionKey);
 }
 
-export function readSessionListScrollRetentionEntryCountForTests(): number {
-    return retainedScrollByKey.size;
-}
-
 export function resetSessionListScrollRetentionForTests(): void {
     retainedScrollByKey.clear();
 }
@@ -134,6 +130,16 @@ export function useSessionListScrollRetention(params: Readonly<{
         [params.retentionKey],
     );
 
+    // A remount (a Settings round trip swaps the column) starts its list at the reader's place. An imperative scroll
+    // here is lost on web: the list lays out behind its first-composition rows, and its first scroll call precedes
+    // its own initial layout (measured live: 1,412 px restored to 0). The list takes the offset as its starting point.
+    const initialScrollOffset = React.useMemo(
+        () => retentionEntry.restorePending && retentionEntry.lastVisibleOffsetY > 0 ? retentionEntry.lastVisibleOffsetY : undefined,
+        [retentionEntry],
+    );
+    React.useLayoutEffect(() => {
+        if (initialScrollOffset !== undefined) retentionEntry.restorePending = false;
+    }, [initialScrollOffset, retentionEntry]);
     const visibleViewportHeightRef = React.useRef(0);
     const contentHeightRef = React.useRef<number | null>(null);
     const pendingMembershipRestoreRef = React.useRef<Readonly<{
@@ -241,6 +247,12 @@ export function useSessionListScrollRetention(params: Readonly<{
         // Reissuing scrollToIndex here would move an already-correct viewport.
         if (previous.nodeIds.indexOf(anchor.nodeId) === targetIndex
             && previous.nodeIds.slice(0, targetIndex).every((nodeId, index) => nodeId === nextNodeIds[index])) return;
+        // A reader at the top stays at the top: groups landing above the first session (Scheduled, Drafts) and a
+        // layout switch show from the list's start, never pulled down to that session (owner 1250 #01).
+        if (retentionEntry.lastVisibleOffsetY <= SCROLL_OFFSET_TOLERANCE_PX) {
+            pendingMembershipRestoreRef.current = null;
+            return;
+        }
         pendingMembershipRestoreRef.current = {
             retentionKey: params.retentionKey,
             nodeId: anchor.nodeId,
@@ -323,5 +335,6 @@ export function useSessionListScrollRetention(params: Readonly<{
         handleScroll,
         handleScrollInteractionStart,
         handleViewableItemsChanged,
-    }), [handleLayout, handleScroll, handleScrollInteractionStart, handleViewableItemsChanged]);
+        initialScrollOffset,
+    }), [handleLayout, handleScroll, handleScrollInteractionStart, handleViewableItemsChanged, initialScrollOffset]);
 }

@@ -1,6 +1,5 @@
 import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
-import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderModelBindingSourceV1Schema, projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { getProviderExperimentalConfirmationCatalogSourceKeyV1 } from '@happier-dev/protocol/providers/settings/v1';
@@ -8,27 +7,31 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
-import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
+import { projectProviderModelLoadCapability, resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { readProviderModelNameCatalog } from '@/providers/registry/contributions';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
-import { assembleProviderConnectionCatalog, projectProviderCatalogForPicker, readProviderConnectionCatalogPresentation } from '@/providers/catalog';
+import { readProviderConnectionCatalogPresentation, projectProviderCatalogForPicker } from '@/providers/catalog';
 import { awaitWithinProviderOperation, type ProviderOperationLifetime } from '@/providers/operationLifetime';
 import { projectProviderCatalogContextRuntimeState, type RuntimeProviderServices, type RuntimeProviderOperationScope } from '@/providers/probe/runtimeServices';
 import { projectProviderBrokerApplication } from '@/providers/broker/applicationProjection';
-import { projectProviderConnectionBrokerApplication } from '@/providers/broker/providerConnectionCpxBridge';
+import { projectProviderConnectionBrokerApplication } from '@/providers/broker/providerConnectionBrokerApplication';
+import { selectProviderConnectionDirectEndpoint, supportsTeamProviderConnectionDeployment } from '@/providers/broker/providerConnectionSource';
+import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { createProviderSourceCatalogRevision, projectCurrentProviderSourceModelCatalogs, type ProviderSourceModelCatalog } from './sourceCatalog';
+import { projectProviderCatalogGatewaySlots } from '@/providers/catalog/assemble';
 
 type SourceInput = Readonly<{
   machineId: string;
   source: NonNullable<DaemonProviderModelProjectionRequestV1['providerConnection']>;
   snapshot: ActiveAccountSettingsSnapshot;
   registry: ProviderContributionRegistryView;
-  runtime: RuntimeProviderServices;
+  runtime: Pick<RuntimeProviderServices, 'resolvePresentationCatalogContext' | 'scheduleDemandRefresh' | 'probeInfrastructure' | 'runtimeStore'>;
   lifetime: ProviderOperationLifetime;
   resolveAddresses?: (hostname: string) => Promise<readonly string[]>;
   refreshPolicy?: 'current_only';
   forceRefresh?: boolean;
   accountScope?: Pick<RuntimeProviderOperationScope, 'getAccountSettingsSnapshot' | 'resolveManagedPurposeBindingIntent'
-    | 'isAccountCurrent' | 'savedSecretOperationContext' | 'managedRuntimeAccount'>;
+    | 'isAccountCurrent' | 'savedSecretOperationContext' | 'managedRuntimeAccount' | 'resolveContributedCatalogParsers'>;
 }>;
 
 /** The incumbent resolver and catalog merge own grants, DNS, observations and
@@ -45,16 +48,15 @@ export async function readProviderConnectionSourceCatalog(input: SourceInput) {
       settingsVersion: input.snapshot.settingsVersion, providerConnectionsCatalog: input.snapshot.providerConnectionsCatalog,
       accountSettings: input.snapshot.settings, settingsRead } } : {}),
   };
-  let context = await awaitWithinProviderOperation(input.runtime.resolvePresentationCatalogContext(identity,
-    await input.runtime.runtimeStore.read(), scope, { accountSettings: input.snapshot.settings, settingsRead,
+  let context = await awaitWithinProviderOperation(input.runtime.resolvePresentationCatalogContext({ ...identity,
+    expectedConnectionSecurityFingerprint: input.source.expectedConnectionSecurityFingerprint },
+    await input.runtime.runtimeStore.read(), scope, { snapshot: input.snapshot, settingsRead,
       resolveManagedPurposeBindingIntent: input.accountScope?.resolveManagedPurposeBindingIntent,
-      savedSecretResources: input.snapshot.savedSecretResources, modelNameCatalog: readProviderModelNameCatalog(input.registry) }), input.lifetime);
+      modelNameCatalog: readProviderModelNameCatalog(input.registry) }), input.lifetime);
   if (context.status === 'error') return context;
-  if (context.connection.connectionSecurityFingerprint !== input.source.expectedConnectionSecurityFingerprint) {
-    return { status: 'error' as const, error: createProviderErrorV1('provider_connection_changed', identity) };
-  }
+  const sourceFingerprints = context.sourceFingerprints!;
   if (!context.connection.authorization.authorized) {
-    return { status: 'success' as const, context, presentation: { rows: [], staleRows: [] } };
+    return { status: 'success' as const, context, sourceFingerprints, presentation: { rows: [], staleRows: [] } };
   }
   const present = () => {
     if (context.status !== 'success') throw new TypeError('Expected admitted source');
@@ -70,7 +72,7 @@ export async function readProviderConnectionSourceCatalog(input: SourceInput) {
     context = projectProviderCatalogContextRuntimeState(context, await input.runtime.runtimeStore.read());
     presentation = present();
   }
-  return { status: 'success' as const, context, presentation };
+  return { status: 'success' as const, context, sourceFingerprints, presentation };
 }
 
 /** Binds source declarations to an application label, never to an Agent
@@ -79,89 +81,124 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
   observation: Extract<Awaited<ReturnType<typeof readProviderConnectionSourceCatalog>>, { status: 'success' }>;
   registry: ProviderContributionRegistryView;
   request: DaemonProviderModelProjectionRequestV1;
-  delivery: 'direct' | 'brokered';
+  delivery: 'direct' | 'brokered' | 'vendor-native';
   localModelManagementEnabled: boolean;
 }>): DaemonProviderModelProjectionResponseV1 {
-  const { context, presentation } = input.observation;
+  const { context } = input.observation;
   const record = context.connection;
   const facts = resolveProviderSourceFacts(record);
-  const modelLoad = record.source.kind === 'contribution' ? record.source.definition.modelLoad : undefined;
+  const modelLoad = projectProviderModelLoadCapability(record, input.localModelManagementEnabled);
   const groupBase = { connectionId: record.connectionId,
     providerName: record.source.kind === 'contribution' ? record.source.definition.name : record.source.template.name,
     connectionName: record.displayName, connectionRole: record.connection.role, connectionDisplayNameMode: record.connection.displayNameMode,
     connectionRevision: record.connection.revision,
-    modelLoadAction: modelLoad
-      ? input.localModelManagementEnabled ? 'available' as const : 'feature_disabled' as const
-      : 'descriptor_absent' as const,
-    modelLoadPreflightPolicy: modelLoad?.preflightPolicy ?? null,
+    modelLoadAction: modelLoad.action,
+    modelLoadPreflightPolicy: modelLoad.preflightPolicy,
     manualModelPolicy: facts.catalog.manualModelPolicy, supportsFreeformModelIds: false, suppressedConnectedServiceIds: [] };
   if (!record.authorization.authorized) {
     return DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: input.request.agentTargetKey,
       groups: [{ ...groupBase, authorization: { authorized: false,
         error: createProviderErrorV1(record.authorization.errorCode, { machineId: input.request.machineId, connectionId: record.connectionId }) }, rows: [] }] });
   }
-  if (!input.request.application) {
-    const groups = [...new Set(facts.endpointTemplates.map(endpoint => endpoint.protocol))].flatMap(protocol => {
-      const application = input.delivery === 'brokered'
-        ? projectProviderConnectionBrokerApplication({ registry: input.registry, agentTargetKey: input.request.agentTargetKey, protocol })
-        : projectProviderBrokerApplication({ connection: record, agentTargetKey: input.request.agentTargetKey, protocol });
-      if (!application) return [];
-      const projection = projectProviderConnectionSourceCatalog({ ...input, request: { ...input.request, application } });
-      return projection.status === 'success' ? projection.groups : [];
-    });
-    return DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: input.request.agentTargetKey, groups });
-  }
-  const endpoints = facts.endpointTemplates.filter(endpoint => !input.request.application || endpoint.protocol === input.request.application.protocol);
-  const endpoint = endpoints[0];
-  if (!endpoint) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
-  const application = input.delivery === 'brokered'
-    ? projectProviderConnectionBrokerApplication({ registry: input.registry, agentTargetKey: input.request.agentTargetKey,
-      protocol: endpoint.protocol, expectedApplication: input.request.application })
-    : projectProviderBrokerApplication({ connection: record, agentTargetKey: input.request.agentTargetKey, protocol: endpoint.protocol });
-  if (!application || input.request.application && !pluginJsonValuesEqual(application, input.request.application)) {
+  const catalogs = projectProviderConnectionSourceModels({ ...input,
+    agentTargetKey: input.request.agentTargetKey, application: input.request.application,
+    includeDirectMaterialization: input.request.includeDirectMaterialization });
+  if (input.request.application && catalogs.length === 0) {
     return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
   }
-  const sourceFacts = ProviderModelBindingSourceV1Schema.parse({ endpoint: { id: endpoint.id, protocol: endpoint.protocol, capabilities: endpoint.capabilities },
-    ...(facts.credential ? { credential: facts.credential } : {}),
-    compatibilityOverrides: facts.compatibilityOverrides?.filter(override => override.agentTargetKey === input.request.agentTargetKey && override.protocol === endpoint.protocol),
-  });
-  const compatibilityByModelId = new Map([...presentation.rows, ...presentation.staleRows].map(row => [
-    row.row.descriptor.id, projectProviderModelSourceStateV1(sourceFacts, row.row.descriptor),
-  ]));
-  const catalog = assembleProviderConnectionCatalog({ agentTargetKey: input.request.agentTargetKey,
-    connection: record, providerSettings: context.providerSettings, runtimeState: context.runtimeState,
-    catalogRuntimeKey: context.catalogRuntimeKey, modelNameCatalog: context.modelNameCatalog, compatibilityByModelId });
-  // Only explicit presentation exceptions may retain absent source models.
-  // Broker/launch reads carry none and therefore still see current membership.
-  const rows = projectProviderCatalogForPicker({ catalogs: [catalog], modelVisibilityByRef: {}, mode: 'management',
-    currentSelection: input.request.currentSelection, favoriteSelections: input.request.favoriteSelections,
-  }).groups.flatMap(group => group.rows);
-  const states = rows.map(row => compatibilityByModelId.get(row.ref.modelId)!);
-  const sourceRevision = computeCanonicalDomainSeparatedDigest('happier.team-credential-provider-model-catalog.v1', [
-    record.connectionSecurityFingerprint, record.endpointSetFingerprint, String(record.connection.revision),
-    record.source.kind === 'contribution' ? input.registry.providerActivationOccurrenceIdsByPluginId?.get(record.source.pluginId) ?? 'no-provider-activation-occurrence' : 'custom-provider',
-    JSON.stringify(rows.map((row, index) => ({ descriptor: row.descriptor, catalog: row.presentation.catalog,
-      compatibilityFingerprint: states[index]!.compatibilityFingerprint, selectedProtocol: endpoint.protocol }))),
-  ]);
-  const transports = facts.credential?.transports.filter(transport => transport.protocols.includes(endpoint.protocol) && transport.uses.includes('runtime')) ?? [];
-  // A direct export witness needs one declared transport. Source observation
-  // cannot choose between transports using an Agent installed on the broker.
-  const directEndpoint = record.deployment.kind !== 'managedLocal' ? record.endpoints.find(candidate => candidate.endpointTemplateId === endpoint.id) : null;
   return DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: input.request.agentTargetKey,
-    groups: [{ ...groupBase,
-      ...(record.source.kind === 'contribution' ? { sourceAuthority: { provider: { identity: { pluginId: record.source.pluginId,
-        localId: record.source.definition.id }, definitionRevision: 1 }, connectionSecurityFingerprint: record.connectionSecurityFingerprint } } : {}),
-      sourceRevision, authorization: { authorized: true },
-      rows: rows.map((row, index) => ({ ref: row.ref,
-        descriptor: row.descriptor, sources: row.sources, confidence: row.confidence, application,
+    groups: catalogs.map(catalog => {
+      const bind = (row: ProviderSourceModelCatalog['rows'][number]) => ({
+        ref: { agentTargetKey: input.request.agentTargetKey, providerConnectionId: record.connectionId, modelId: row.descriptor.id },
+        descriptor: row.descriptor, sources: row.sources, confidence: row.confidence,
         ...(row.gatewaySlots ? { gatewaySlots: row.gatewaySlots } : {}),
-        sourceFacts: { ...sourceFacts, endpoint: { ...sourceFacts.endpoint, id: application.endpointTemplateId } },
-        confirmationSource: { connectionId: record.connectionId, catalogSourceKey: getProviderExperimentalConfirmationCatalogSourceKeyV1({ connectionId: record.connectionId }) },
-        compatibility: states[index], endpointHealth: 'not_checked', catalog: row.presentation.catalog, loadState: row.presentation.loadState, visibility: 'visible',
-        ...(input.request.includeDirectMaterialization && directEndpoint && transports.length === 1 ? { directMaterialization: {
-          endpoint: { endpointTemplateId: directEndpoint.endpointTemplateId, normalizedUrl: directEndpoint.normalizedUrl, protocol: directEndpoint.protocol, publicHeaders: directEndpoint.publicHeaders },
-          credentialTransport: transports[0],
-        } } : {}),
-      })),
-    }], currentSelectionRecovery: null });
+        presentation: { compatibility: row.compatibility, endpointHealth: null, catalog: row.catalog, loadState: row.loadState },
+      });
+      const visible = projectProviderCatalogForPicker({ catalogs: [{ ...groupBase,
+        agentTargetKey: input.request.agentTargetKey, authorization: { authorized: true },
+        sourceKind: record.source.kind === 'custom' ? 'custom' : record.source.definition.kind,
+        rows: catalog.rows.filter(row => !row.catalog.stale).map(bind), staleRows: catalog.rows.filter(row => row.catalog.stale).map(bind),
+      }], mode: 'management', modelVisibilityByRef: {}, currentSelection: input.request.currentSelection,
+        favoriteSelections: input.request.favoriteSelections }).groups.flatMap(group => group.rows);
+      const sourceRows = new Map(catalog.rows.map(row => [row.descriptor.id, row]));
+      return { ...groupBase,
+      sourceAuthority: {
+        connectionSecurityFingerprint: input.observation.sourceFingerprints.connectionSecurityFingerprint,
+        ...(record.source.kind === 'contribution' ? { provider: { identity: { pluginId: record.source.pluginId,
+          localId: record.source.definition.id }, definitionRevision: 1 } } : {}),
+      },
+      sourceRevision: catalog.sourceRevision, authorization: { authorized: true },
+      rows: visible.map(row => ({ ...sourceRows.get(row.descriptor.id)!, ref: row.ref })),
+    }; }), currentSelectionRecovery: null });
+}
+
+/** The one source model set, shared by worker projection and external routing. */
+export function projectProviderConnectionSourceModels(input: Readonly<{
+  observation: Extract<Awaited<ReturnType<typeof readProviderConnectionSourceCatalog>>, { status: 'success' }>;
+  registry: ProviderContributionRegistryView;
+  delivery: 'direct' | 'brokered' | 'vendor-native';
+  agentTargetKey?: string;
+  application?: ProviderBrokerSourceApplicationBindingV1;
+  includeDirectMaterialization?: true;
+}>): readonly ProviderSourceModelCatalog[] {
+  const { context, presentation } = input.observation;
+  const record = context.connection;
+  if (!record.authorization.authorized) return [];
+  const publishDirect = input.delivery === 'direct' && supportsTeamProviderConnectionDeployment(record.deployment);
+  const direct = publishDirect ? selectProviderConnectionDirectEndpoint(record) : undefined;
+  if (publishDirect && !direct) return [];
+  const facts = resolveProviderSourceFacts(record);
+  const protocols = direct ? [direct.endpoint.protocol] : [...new Set(facts.endpointTemplates.map(endpoint => endpoint.protocol))];
+  return protocols.flatMap(protocol => {
+    if (input.application && input.application.protocol !== protocol) return [];
+    const endpoint = facts.endpointTemplates.find(endpoint => endpoint.protocol === protocol
+      && (!direct || endpoint.id === direct.endpoint.endpointTemplateId));
+    if (!endpoint) return [];
+    const application = input.delivery === 'brokered'
+      ? projectProviderConnectionBrokerApplication({ registry: input.registry, agentTargetKey: input.agentTargetKey,
+        protocol, expectedApplication: input.application })
+      : projectProviderBrokerApplication({ connection: record, agentTargetKey: input.agentTargetKey,
+        protocol, expectedApplication: input.application, endpointTemplateId: direct?.endpoint.endpointTemplateId });
+    if (!application || input.application && !pluginJsonValuesEqual(application, input.application)) return [];
+    const sourceFacts = ProviderModelBindingSourceV1Schema.parse({ endpoint: { id: endpoint.id, protocol, capabilities: endpoint.capabilities,
+      ...(endpoint.modelIdPattern !== undefined ? { modelIdPattern: endpoint.modelIdPattern } : {}) },
+      ...(facts.credential ? { credential: facts.credential } : {}),
+      compatibilityOverrides: facts.compatibilityOverrides,
+    });
+    const transports = facts.credential?.transports.filter(transport => transport.protocols.includes(protocol) && transport.uses.includes('runtime')) ?? [];
+    const transport = direct?.credential.transport ?? (transports.length === 1 ? transports[0] : undefined);
+    const directEndpoint = direct?.endpoint ?? (record.deployment.kind !== 'managedLocal'
+      ? record.endpoints.find(candidate => candidate.endpointTemplateId === endpoint.id) : null);
+    const rows: ProviderSourceModelCatalog['rows'] = [...presentation.rows, ...presentation.staleRows].map(row => ({
+      descriptor: row.row.descriptor, sources: row.row.sources, confidence: row.row.confidence, application,
+      gatewaySlots: projectProviderCatalogGatewaySlots(record, row.row),
+      sourceFacts: { ...sourceFacts, endpoint: { ...sourceFacts.endpoint, id: application.endpointTemplateId } },
+      confirmationSource: { connectionId: record.connectionId, catalogSourceKey: getProviderExperimentalConfirmationCatalogSourceKeyV1({ connectionId: record.connectionId }) },
+      compatibility: projectProviderModelSourceStateV1(sourceFacts, row.row.descriptor),
+      endpointHealth: 'not_checked', catalog: row.catalog, loadState: row.loadState, visibility: 'visible',
+      ...(input.includeDirectMaterialization && directEndpoint && transport ? { directMaterialization: {
+        endpoint: { endpointTemplateId: directEndpoint.endpointTemplateId, normalizedUrl: directEndpoint.normalizedUrl, protocol: directEndpoint.protocol, publicHeaders: directEndpoint.publicHeaders },
+        credentialTransport: transport,
+      } } : {}),
+    }));
+    const sourceRevision = createProviderSourceCatalogRevision({
+      connectionSecurityFingerprint: input.observation.sourceFingerprints.connectionSecurityFingerprint,
+      endpointSetFingerprint: record.endpointSetFingerprint,
+      activationOccurrenceId: record.source.kind === 'contribution'
+        ? input.registry.providerActivationOccurrenceIdsByPluginId?.get(record.source.pluginId) ?? 'no-provider-activation-occurrence'
+        : 'custom-provider',
+      rows: rows.map(row => ({ descriptor: row.descriptor, catalog: row.catalog,
+        compatibilityFingerprint: row.compatibility.compatibilityFingerprint, selectedProtocol: protocol })),
+    });
+    return [{ application, sourceRevision, rows }];
+  });
+}
+
+/** The catalog used for both broker source readiness and exact model membership. */
+export function projectCurrentProviderConnectionBrokerCatalogs(input: Pick<
+  Parameters<typeof projectProviderConnectionSourceModels>[0], 'observation' | 'registry' | 'application'
+>) {
+  return projectCurrentProviderSourceModelCatalogs(projectProviderConnectionSourceModels({
+    ...input, delivery: 'brokered', agentTargetKey: input.application?.agentTargetKey, includeDirectMaterialization: true,
+  }));
 }

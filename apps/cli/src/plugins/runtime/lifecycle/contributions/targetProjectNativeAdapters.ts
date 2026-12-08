@@ -1,18 +1,26 @@
 import { ProjectDefinitionDetectionV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import {
     PluginProjectNativeCommandResultV1Schema,
-    PluginProjectNativeEnvironmentResultV1Schema,
+    PluginProjectNativeToolchainResultV1Schema,
     type PluginProjectNativeAdapterContributionV1,
     type ProjectNativeAdapterRoleV1,
 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { PluginProjectNativeAdapterRuntimeV1, PluginProjectNativeInspectionV1, PluginProjectNativeCommandRequestV1, PluginProjectNativeEnvironmentRequestV1, PluginProjectNativeCommandResultV1, PluginProjectNativeEnvironmentResultV1, PluginProjectNativeFailureV1 } from '@happier-dev/plugin-sdk';
+import type { PluginProjectNativeAdapterRuntimeV1, PluginProjectNativeInspectionV1, PluginProjectNativeCommandRequestV1, PluginProjectNativeToolchainRequestV1, PluginProjectNativeCommandResultV1, PluginProjectNativeToolchainResultV1, PluginProjectNativeFailureV1 } from '@happier-dev/plugin-sdk';
 import type { PluginCancellationOptions, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLifecycleV1 } from '@happier-dev/plugin-sdk/managed-services';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLifecycleV1, ManagedServiceNativeLogReadV1,
+    ManagedServiceNativeLogWatchV1, ManagedServiceNativeLogResultV1 } from '@happier-dev/plugin-sdk/managed-services';
+import type { Disposable } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActivatedPluginRuntimeRegistry } from '../manager';
-import type { ActivationTarget } from '../activation/targets';
-import { readPluginExecProcessCustodyForHost, type PluginExecProcessCustodyForHost } from '../../invocation/services/exec';
+import type { ResolvedActivationTarget } from '../../../projection/registry/types';
+import { authorizePluginExecLaunchForHost, readPluginExecProcessCustodyForHost, type HostAuthorizedPluginExecLaunch,
+    type PluginExecProcessCustodyForHost } from '../../invocation/services/exec';
+import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { isProjectNativeProcessUncertain } from '../../exec/errors';
+import { captureNativeComposeDefinition, type NativeComposeDefinitionCapture } from '@/daemon/local/services/launch/nativeComposeImport';
+
+export { isProjectNativeProcessUncertain };
 
 export type ProjectNativeAdapterLeaseV1 = Readonly<{
     declaration: PluginProjectNativeAdapterContributionV1;
@@ -20,15 +28,31 @@ export type ProjectNativeAdapterLeaseV1 = Readonly<{
     occurrenceId: string;
     runtime: Pick<PluginProjectNativeAdapterRuntimeV1, 'detect'>;
     /** Captured once by managed service admission; only its exact resource may settle after retirement. */
-    captureNativeServiceLifecycle(instance: ManagedServiceNativeInstanceV1, input: ProjectNativeAdapterProductionInputV1): ProjectNativeServiceLifecycleCaptureV1;
+    captureNativeServiceLifecycle(instance: ManagedServiceNativeInstanceV1 | null, input: ProjectNativeServiceLifecycleInputV1): ProjectNativeServiceLifecycleCaptureV1;
     /** Retained by host final-launch custody, never supplied by a plugin Action. */
     acquireProduction(input: ProjectNativeAdapterProductionInputV1): ProjectNativeAdapterProductionResultV1;
     isCurrent(): boolean;
 }>;
 export type ProjectNativeAdapterProductionInputV1 = Readonly<{
     root: string;
+    machine?: never;
     environment?: Readonly<Record<string, string>>;
     signal?: AbortSignal;
+    /** Host-issued only after person/requester/root admission; never an SDK operand. */
+    executionKind?: 'person_break_glass';
+    requesterIdentity?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostRequesterExecutionIdentity;
+    /** Reuses the containing operation's admission at the actual helper effect. */
+    assertLaunchCurrent?: (signal: AbortSignal) => Promise<void>;
+}>;
+export type ProjectNativeServiceLifecycleInputV1 = ProjectNativeAdapterProductionInputV1 | Readonly<{
+    /** Exact host-admitted Machine, without a Project or Workspace root. */
+    machine: Readonly<{ serverId: string; machineId: string }>;
+    root?: never;
+    environment?: Readonly<Record<string, string>>;
+    signal?: AbortSignal;
+    executionKind?: never;
+    requesterIdentity?: never;
+    assertLaunchCurrent?: (signal: AbortSignal) => Promise<void>;
 }>;
 export type ProjectNativeAdapterProductionV1 = Readonly<{
     /** Selected installed plugin provenance, not an installed native-tool version. */
@@ -37,7 +61,7 @@ export type ProjectNativeAdapterProductionV1 = Readonly<{
     /** Host-private capture; plugins receive this only as an admitted callback argument. */
     invocationContext: PluginInvocationContext;
     resolveCommand(request: PluginProjectNativeCommandRequestV1, options?: PluginCancellationOptions): Promise<PluginProjectNativeCommandResultV1>;
-    produceEnvironment(request: PluginProjectNativeEnvironmentRequestV1, options?: PluginCancellationOptions): Promise<PluginProjectNativeEnvironmentResultV1>;
+    prepareToolchain(request: PluginProjectNativeToolchainRequestV1, options?: PluginCancellationOptions): Promise<PluginProjectNativeToolchainResultV1>;
     isCurrent(): boolean;
     /** Operates only on resources already captured by this selected invocation. */
     requestStop(): Promise<void>;
@@ -49,15 +73,18 @@ export type ProjectNativeAdapterProductionV1 = Readonly<{
 export type ProjectNativeAdapterProductionResultV1 = Readonly<{
     kind: 'ready'; production: ProjectNativeAdapterProductionV1;
 }> | PluginProjectNativeFailureV1;
-export type ProjectNativeServiceLifecycleCaptureV1 = Readonly<{ kind: 'ready'; lifecycle: ManagedServiceNativeLifecycleV1; release(): Promise<void> }> | Readonly<{
+export type ProjectNativeServiceLifecycleCaptureV1 = Readonly<{ kind: 'ready'; lifecycle: ManagedServiceNativeLifecycleV1;
+    /** Explicit adoption, bound to this exact retained watch and invocation. */
+    captureComposeDefinition?(profiles: readonly string[], options?: PluginCancellationOptions): Promise<NativeComposeDefinitionCapture>;
+    /** The plugin's exec/shell launch for this exact retained resource, authorized by its own invocation Exec. */
+    launchServiceExec?(request: Parameters<NonNullable<ManagedServiceNativeLifecycleV1['serviceExec']>>[1],
+        options?: PluginCancellationOptions): Promise<HostAuthorizedPluginExecLaunch>;
+    release(): Promise<void> }> | Readonly<{
     kind: 'refused';
     code: 'native_adapter_retired' | 'native_adapter_unsupported' | 'native_adapter_reference_mismatch';
 }>;
-export type ProjectNativeAdapterInvocationContextFactoryV1 = (input: Readonly<{
+export type ProjectNativeAdapterInvocationContextFactoryV1 = (input: ProjectNativeServiceLifecycleInputV1 & Readonly<{
     occurrenceId: string;
-    root: string;
-    environment?: Readonly<Record<string, string>>;
-    signal?: AbortSignal;
     isCurrent(): boolean;
 }>) => Readonly<{ context: PluginInvocationContext; complete(): void }>;
 export type ProjectNativeAdapterResolutionV1 = Readonly<{ kind: 'ready'; lease: ProjectNativeAdapterLeaseV1 }> | Readonly<{
@@ -69,10 +96,6 @@ export class ProjectNativeAdapterInvocationError extends Error {
     constructor(readonly code: PluginProjectNativeFailureV1['code']) {
         super(code);
     }
-}
-
-export function isProjectNativeProcessUncertain(error: unknown): boolean {
-    return !!error && typeof error === 'object' && 'code' in error && error.code === 'plugin_exec_termination_incomplete';
 }
 
 export function preserveUnconfirmedNativeProcess(error: unknown): void {
@@ -87,7 +110,7 @@ export function preserveUnconfirmedNativeProcess(error: unknown): void {
 export async function resolveProjectNativeAdapter(params: Readonly<{
     reference: PluginContributionIdentityV1;
     role: ProjectNativeAdapterRoleV1;
-    targets: readonly ActivationTarget[];
+    targets: readonly ResolvedActivationTarget[];
     registry: Pick<ActivatedPluginRuntimeRegistry, 'activateContributionsOnDemand' | 'targetRegistrations' | 'readPluginOccurrenceId' | 'isPluginOccurrenceCurrent'>;
     isAdmitted?: () => boolean;
     createInvocationContext?: ProjectNativeAdapterInvocationContextFactoryV1;
@@ -130,7 +153,7 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
             const admitted = ProjectDefinitionDetectionV1Schema.safeParse(result);
             if (!admitted.success) throw new ProjectNativeAdapterInvocationError('native_adapter_result_invalid');
             const parsed = admitted.data;
-            const references = [...parsed.entries.map(entry => entry.source), ...parsed.environments];
+            const references = [...parsed.entries.map(entry => entry.source), ...parsed.toolchains];
             if (references.some(ref => ('adapter' in ref) && !matches(ref.adapter))) throw new ProjectNativeAdapterInvocationError('native_adapter_reference_mismatch');
             return parsed;
         } } : {}),
@@ -157,12 +180,12 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
             }
             return admitted.data;
         } } : {}),
-        ...(registered.produceEnvironment ? { async produceEnvironment(request: PluginProjectNativeEnvironmentRequestV1, context: PluginInvocationContext, options?: PluginCancellationOptions) {
+        ...(registered.prepareToolchain ? { async prepareToolchain(request: PluginProjectNativeToolchainRequestV1, context: PluginInvocationContext, options?: PluginCancellationOptions) {
             if (!current()) return { kind: 'unavailable' as const, code: 'native_adapter_retired' };
             if (context.signal.aborted || options?.signal?.aborted) return { kind: 'cancelled' as const, code: 'native_adapter_cancelled' };
             if (!matchesContext(context) || !matches(request.adapter) || !matches(request.selection.adapter)) return { kind: 'failed' as const, code: 'native_adapter_reference_mismatch' };
             let result: unknown;
-            try { result = await registered.produceEnvironment!(request, context, options); }
+            try { result = await registered.prepareToolchain!(request, context, options); }
             catch (error) {
                 preserveUnconfirmedNativeProcess(error);
                 if (!current()) return { kind: 'unavailable' as const, code: 'native_adapter_retired' };
@@ -172,19 +195,18 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
             }
             if (!current()) return { kind: 'unavailable' as const, code: 'native_adapter_retired' };
             if (context.signal.aborted || options?.signal?.aborted) return { kind: 'cancelled' as const, code: 'native_adapter_cancelled' };
-            const admitted = PluginProjectNativeEnvironmentResultV1Schema.safeParse(result);
+            const admitted = PluginProjectNativeToolchainResultV1Schema.safeParse(result);
             return admitted.success ? admitted.data : { kind: 'failed' as const, code: 'native_adapter_result_invalid' };
         } } : {}),
     });
-    const acquireProduction = (input: ProjectNativeAdapterProductionInputV1): ProjectNativeAdapterProductionResultV1 => {
+    const acquireInvocation = (input: ProjectNativeServiceLifecycleInputV1): ProjectNativeAdapterProductionResultV1 => {
         const root = input.root;
         if (!current()) return { kind: 'unavailable', code: 'native_adapter_retired' };
         if (input.signal?.aborted) return { kind: 'cancelled', code: 'native_adapter_cancelled' };
         if (!params.createInvocationContext) return { kind: 'unavailable', code: 'native_adapter_invocation_unavailable' };
         let invocation: ReturnType<ProjectNativeAdapterInvocationContextFactoryV1>;
         try {
-            invocation = params.createInvocationContext({ occurrenceId: occurrenceId!, root,
-                environment: input.environment, signal: input.signal, isCurrent: current });
+            invocation = params.createInvocationContext({ ...input, occurrenceId: occurrenceId!, isCurrent: current });
         } catch {
             return !current() ? { kind: 'unavailable', code: 'native_adapter_retired' }
                 : input.signal?.aborted ? { kind: 'cancelled', code: 'native_adapter_cancelled' }
@@ -205,7 +227,7 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
         let released = false;
         let stopRequested = false;
         let releasePromise: Promise<void> | undefined;
-        const invoke = async <Request extends PluginProjectNativeInspectionV1, Result extends PluginProjectNativeCommandResultV1 | PluginProjectNativeEnvironmentResultV1>(
+        const invoke = async <Request extends PluginProjectNativeInspectionV1, Result extends PluginProjectNativeCommandResultV1 | PluginProjectNativeToolchainResultV1>(
             request: Request,
             handler: ((request: Request, context: PluginInvocationContext, options?: PluginCancellationOptions) => Promise<Result>) | undefined,
             options?: PluginCancellationOptions,
@@ -232,7 +254,7 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
             exec: invocation.context.services.exec,
             invocationContext: invocation.context,
             resolveCommand: (request: PluginProjectNativeCommandRequestV1, options?: PluginCancellationOptions) => invoke(request, runtime.resolveCommand, options),
-            produceEnvironment: (request: PluginProjectNativeEnvironmentRequestV1, options?: PluginCancellationOptions) => invoke(request, runtime.produceEnvironment, options),
+            prepareToolchain: (request: PluginProjectNativeToolchainRequestV1, options?: PluginCancellationOptions) => invoke(request, runtime.prepareToolchain, options),
             isCurrent: () => !released && !stopRequested && !invocation.context.signal.aborted && current(),
             requestStop() { stopRequested = true; return custody.requestStop(); },
             waitForSettlement: custody.waitForSettlement,
@@ -256,45 +278,139 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
             },
         }) };
     };
+    const acquireProduction = (input: ProjectNativeAdapterProductionInputV1) => acquireInvocation(input);
     const passiveRuntime = Object.freeze({ ...(runtime.detect ? { detect: runtime.detect } : {}) });
     return { kind: 'ready', lease: Object.freeze({ declaration, pluginVersion: target!.manifest.version, occurrenceId: occurrenceId!, runtime: passiveRuntime, isCurrent: current, acquireProduction,
-        captureNativeServiceLifecycle(instance: ManagedServiceNativeInstanceV1, input: ProjectNativeAdapterProductionInputV1): ProjectNativeServiceLifecycleCaptureV1 {
+        captureNativeServiceLifecycle(instance: ManagedServiceNativeInstanceV1 | null, input: ProjectNativeServiceLifecycleInputV1): ProjectNativeServiceLifecycleCaptureV1 {
             if (!current()) return { kind: 'refused', code: 'native_adapter_retired' };
-            if (!matches(instance.adapter)) return { kind: 'refused', code: 'native_adapter_reference_mismatch' };
-            const lifecycle = registered.nativeServiceLifecycle;
-            if (!lifecycle) return { kind: 'refused', code: 'native_adapter_unsupported' };
-            const retained = Object.freeze({ adapter: Object.freeze({ ...instance.adapter }), nativeResourceId: instance.nativeResourceId });
-            const matchesInstance = (candidate: ManagedServiceNativeInstanceV1) => matches(candidate.adapter) && candidate.nativeResourceId === retained.nativeResourceId;
+            if (instance ? !matches(instance.adapter) : !input.machine) return { kind: 'refused', code: 'native_adapter_reference_mismatch' };
+            const availableLifecycle = registered.nativeServiceLifecycle;
+            if (!availableLifecycle) return { kind: 'refused', code: 'native_adapter_unsupported' };
+            const lifecycle = availableLifecycle;
+            const retained = instance ? Object.freeze({ adapter: Object.freeze({ ...instance.adapter }), nativeResourceId: instance.nativeResourceId }) : null;
+            const admittedInput: ProjectNativeServiceLifecycleInputV1 = input.machine
+                ? { ...input, machine: Object.freeze({ ...input.machine }) } : input;
+            const machine = admittedInput.machine;
+            const matchesInstance = (candidate: ManagedServiceNativeInstanceV1) => retained !== null && matches(candidate.adapter) && candidate.nativeResourceId === retained.nativeResourceId;
             let production: ProjectNativeAdapterProductionV1 | undefined;
+            let released = false;
+            const assertAvailable = (options?: PluginCancellationOptions) => {
+                if (released || !current()) throw new ProjectNativeAdapterInvocationError('native_adapter_retired');
+                if (input.signal?.aborted || options?.signal?.aborted) throw new ProjectNativeAdapterInvocationError('native_adapter_cancelled');
+            };
             const context = () => {
                 if (!production) {
                     // The lifecycle role alone can acquire its own admitted services.
                     // Recovery never runs resolveCommand or the native starter again.
-                    const acquired = acquireProduction(input);
+                    const acquired = acquireInvocation(admittedInput);
                     if (acquired.kind !== 'ready') throw new PluginError({ code: acquired.code, details: { kind: acquired.kind } });
                     production = acquired.production;
                 }
                 return production.invocationContext;
             };
-            return { kind: 'ready', release: async () => { await production?.release(); }, lifecycle: Object.freeze({
-                ...(lifecycle.logs ? { async logs(candidate: ManagedServiceNativeInstanceV1, options: Parameters<NonNullable<ManagedServiceNativeLifecycleV1['logs']>>[1]) {
-                    if (!current()) throw new ProjectNativeAdapterInvocationError('native_adapter_retired');
-                    if (!matchesInstance(candidate)) throw new ProjectNativeAdapterInvocationError('native_adapter_reference_mismatch');
-                    const result = await lifecycle.logs!(retained, options, context());
-                    if (!current()) throw new ProjectNativeAdapterInvocationError('native_adapter_retired');
+            const exactInstance = (candidate: ManagedServiceNativeInstanceV1) => {
+                if (!matchesInstance(candidate)) throw new ProjectNativeAdapterInvocationError('native_adapter_reference_mismatch');
+                return retained!;
+            };
+            const captureControl = (control: NonNullable<ManagedServiceNativeLifecycleV1['start']>) =>
+                async (candidate: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions) => {
+                    assertAvailable(options);
+                    const selected = exactInstance(candidate);
+                    const result = await control.call(lifecycle, selected, options, context());
+                    return result;
+                };
+            function capturedLogs(candidate: ManagedServiceNativeInstanceV1, request: ManagedServiceNativeLogReadV1): Promise<ManagedServiceNativeLogResultV1>;
+            function capturedLogs(candidate: ManagedServiceNativeInstanceV1, request: ManagedServiceNativeLogWatchV1): Promise<Disposable>;
+            async function capturedLogs(candidate: ManagedServiceNativeInstanceV1,
+                request: ManagedServiceNativeLogReadV1 | ManagedServiceNativeLogWatchV1): Promise<ManagedServiceNativeLogResultV1 | Disposable> {
+                assertAvailable(request);
+                const selected = exactInstance(candidate);
+                if (request.kind === 'read') {
+                    const result = await lifecycle.logs!(selected, request, context());
+                    assertAvailable(request);
+                    return result;
+                }
+                const subscription = await lifecycle.logs!(selected, { ...request, emit(result) {
+                    if (!released && current() && !input.signal?.aborted && !request.signal?.aborted) request.emit(result);
+                } }, context());
+                try { assertAvailable(request); }
+                catch (error) { await subscription.dispose(); throw error; }
+                return subscription;
+            }
+            return { kind: 'ready', release: async () => { released = true; await production?.release(); },
+                ...(lifecycle.composeSource && retained ? { async captureComposeDefinition(profiles: readonly string[], options?: PluginCancellationOptions) {
+                    assertAvailable(options);
+                    const invocation = context();
+                    const captured = await lifecycle.composeSource!(retained, options, invocation);
+                    if (captured.kind !== 'ready') throw new PluginError({ code: captured.code });
+                    const result = await captureNativeComposeDefinition({ exec: invocation.services.exec, source: captured.source, profiles,
+                        options: { signal: options?.signal ? AbortSignal.any([invocation.signal, options.signal]) : invocation.signal } });
+                    assertAvailable(options);
                     return result;
                 } } : {}),
+                ...(lifecycle.serviceExec && retained ? { async launchServiceExec(request: Parameters<NonNullable<ManagedServiceNativeLifecycleV1['serviceExec']>>[1],
+                    options?: PluginCancellationOptions) {
+                    assertAvailable(options);
+                    const invocation = context();
+                    const result = await lifecycle.serviceExec!(retained, request, options, invocation);
+                    assertAvailable(options);
+                    if (result.kind !== 'ready') throw new PluginError({ code: result.code, details: { kind: result.kind } });
+                    // Machine watches have no Workspace root. Pin the native
+                    // client's inherited host cwd before authorization so PTY
+                    // consumers receive the same complete launch as commands.
+                    const launch = machine && !result.launch.cwd
+                        ? { ...result.launch, cwd: process.cwd() } : result.launch;
+                    const authorized = await authorizePluginExecLaunchForHost(invocation.services.exec, launch,
+                        { agentIsolation: null, ...(options?.signal ? { signal: options.signal } : {}) });
+                    if (authorized.secretRedactionLease) return authorized;
+                    // A watched resource Happier never deployed receives no service
+                    // secrets; keep the ordinary output pipeline and lease lifetime.
+                    const redaction = createProviderRedactionLease({ values: [] });
+                    return { ...authorized, secretRedactionLease: redaction, async release() {
+                        try { await authorized.release(); } finally { redaction.close(); }
+                    } };
+                } } : {}), lifecycle: Object.freeze({
+                ...(lifecycle.discover ? { async discover(candidate: Readonly<{ serverId: string; machineId: string }>, options?: PluginCancellationOptions) {
+                    assertAvailable(options);
+                    if (!machine || machine.serverId !== candidate.serverId || machine.machineId !== candidate.machineId) {
+                        throw new ProjectNativeAdapterInvocationError('native_adapter_reference_mismatch');
+                    }
+                    const result = await lifecycle.discover!(machine, options, context());
+                    assertAvailable(options);
+                    if ((result.kind === 'ready' || result.kind === 'partial') && result.candidates.some(candidate => !matches(candidate.instance.adapter))) {
+                        throw new ProjectNativeAdapterInvocationError('native_adapter_reference_mismatch');
+                    }
+                    return result;
+                } } : {}),
+                ...(lifecycle.controls ? { controls: (candidate: ManagedServiceNativeInstanceV1) => lifecycle.controls!(exactInstance(candidate)) } : {}),
+                ...(lifecycle.start ? { start: captureControl(lifecycle.start) } : {}),
+                ...(lifecycle.restart ? { restart: captureControl(lifecycle.restart) } : {}),
+                ...(lifecycle.accounting ? { async accounting(candidates: readonly ManagedServiceNativeInstanceV1[], options?: PluginCancellationOptions) {
+                    assertAvailable(options);
+                    if (candidates.some(candidate => retained ? !matchesInstance(candidate) : !matches(candidate.adapter))) {
+                        throw new ProjectNativeAdapterInvocationError('native_adapter_reference_mismatch');
+                    }
+                    const selected = candidates.map(candidate => retained ?? Object.freeze({ ...candidate, adapter: Object.freeze({ ...candidate.adapter }) }));
+                    const selectedIds = new Set(selected.map(candidate => candidate.nativeResourceId));
+                    const result = await lifecycle.accounting!(selected, options, context());
+                    assertAvailable(options);
+                    if (result.kind === 'sample' && result.samples.some(sample => !matches(sample.instance.adapter) || !selectedIds.has(sample.instance.nativeResourceId))) {
+                        throw new ProjectNativeAdapterInvocationError('native_adapter_reference_mismatch');
+                    }
+                    return result;
+                } } : {}),
+                ...(lifecycle.logs ? { logs: capturedLogs } : {}),
                 async inspect(candidate: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions) {
-                    if (!current()) throw new ProjectNativeAdapterInvocationError('native_adapter_retired');
-                    if (!matchesInstance(candidate)) throw new ProjectNativeAdapterInvocationError('native_adapter_reference_mismatch');
-                    const result = await lifecycle.inspect(retained, options, context());
-                    if (!current()) throw new ProjectNativeAdapterInvocationError('native_adapter_retired');
+                    assertAvailable(options);
+                    const result = await lifecycle.inspect(exactInstance(candidate), options, context());
+                    assertAvailable(options);
                     return result;
                 },
                 async stop(candidate: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions) {
-                    if (!matchesInstance(candidate)) return { status: 'unsupported' as const };
+                    if (released) throw new ProjectNativeAdapterInvocationError('native_adapter_retired');
+                    const selected = exactInstance(candidate);
                     // The incumbent service supervisor owns settlement, not adapter currentness.
-                    return await lifecycle.stop(retained, options, context());
+                    return await lifecycle.stop(selected, options, context());
                 },
             }) };
         },

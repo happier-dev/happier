@@ -8,12 +8,14 @@ import {
     resolveStructuralSessionAccessForSessionsInTx,
 } from "./sessionAccess";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from "./sessionRecipients";
 import type { SessionAccessAuthentication } from "./sessionAccessAuthentication";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { readRunnerActivationAuthenticationInTx } from "@/app/ephemeralRunner/activationAuthentication";
 import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts,
-    type ResourceGrantStorageAdapter, type ResourceGrantAccess } from '@/app/teams/resourceGrantAccess';
+    type ResourceGrantStorageAdapter, type ResourceGrantAccess, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 
 /** Structural audience and credential-qualified caller access have separate owners. */
 export interface ResourceContextStorageAdapter extends ResourceGrantStorageAdapter {
@@ -40,13 +42,32 @@ export async function mayInjectResourceContextInTx(tx: Tx, input: Readonly<{
         configurer: { accountId: input.configuringAccountId, authentication: input.authentication } });
 }
 
-/** Re-admit an existing binding after its caller has separately admitted the operation.
- * Like the Session-only transition entry point, this does not require fresh target control. */
-export async function evaluateCurrentResourceContextPairInTx(tx: Tx, input: Readonly<{
-    source: ContextDisclosureResource;
-    destination: ContextDisclosureResource;
+/** Re-admit disclosure over existing bindings in one transaction. The caller has already admitted the operation. */
+export async function evaluateCurrentResourceContextForSessionsInTx(tx: Tx, input: Readonly<{
+    source: Extract<ContextDisclosureResource, { kind: 'resource' }>;
+    destinationSessionIds: readonly string[];
 }>): Promise<ResourceContextInjectionDecision> {
-    return evaluateResourceContextInTx(tx, input);
+    const sessionIds = [...new Set(input.destinationSessionIds)];
+    if (!sessionIds.length) return { ok: true };
+    const source = await input.source.adapter.readAccessFactsInTx(tx, input.source.resourceId);
+    if (!source) return { ok: false, reason: 'unavailable' };
+
+    const destinations = [];
+    for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        destinations.push(...await tx.session.findMany({ where: { id: { in: [...ids] } },
+            select: withSessionContentSelect({ id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+                publicShare: { select: { expiresAt: true } }, account: { select: { status: true } } }),
+        }).then(decodeSessionStoredContent));
+    }
+    if (destinations.length !== sessionIds.length) return { ok: false, reason: 'unavailable' };
+
+    const audiences = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds, sessions: destinations });
+    for (const destination of destinations) {
+        const decision = evaluateResourceSourceDisclosure(source, audiences.get(destination.id) ?? [],
+            isPublicSessionShareActive(destination.publicShare), destination.accountId);
+        if (!decision.ok) return decision;
+    }
+    return { ok: true };
 }
 
 async function evaluateResourceContextInTx(tx: Tx, input: Readonly<{
@@ -104,20 +125,26 @@ async function evaluateResourceContextInTx(tx: Tx, input: Readonly<{
         : destinationSession ? (await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: [destinationSession.id] }))
             .get(destinationSession.id) ?? [] : [];
     const runtimeAccountId = destinationSession?.accountId;
-    const accounts = [...new Set([...audience, ...(runtimeAccountId ? [runtimeAccountId] : [])])];
-    const readableAccounts = sourceResource
-        ? new Set(accounts.filter(accountId => resolveResourceGrantAccessFromFacts(sourceResource, accountId) !== null))
-        : sourceSession ? new Set([...await resolveStructuralSessionAccessForAccountsInTx(tx, {
-            sessionId: sourceSession.id, accountIds: accounts,
-        })].filter(([, access]) => access?.capabilities.readTranscript === true).map(([accountId]) => accountId)) : new Set<string>();
     const destinationPublic = input.destination.kind === 'resource'
         ? await input.destination.adapter.hasPublicAudienceInTx?.(tx, input.destination.resourceId) ?? false
         : destinationSession !== undefined && isPublicSessionShareActive(destinationSession.publicShare);
+    if (sourceResource) return evaluateResourceSourceDisclosure(sourceResource, audience, destinationPublic, runtimeAccountId);
+    if (!sourceSession) return { ok: false, reason: 'unavailable' };
+    const accounts = [...new Set([...audience, ...(runtimeAccountId ? [runtimeAccountId] : [])])];
+    const sourceAccess = await resolveStructuralSessionAccessForAccountsInTx(tx, { sessionId: sourceSession.id, accountIds: accounts });
+    const canReadSource = (accountId: string) => sourceAccess.get(accountId)?.capabilities.readTranscript === true;
     return evaluateContextDisclosurePair({
-        runtimeMayReadSource: runtimeAccountId === undefined || readableAccounts.has(runtimeAccountId),
+        runtimeMayReadSource: runtimeAccountId === undefined || canReadSource(runtimeAccountId),
         destinationPublic,
-        audienceMayReadSource: audience.every(accountId => readableAccounts.has(accountId)),
+        audienceMayReadSource: audience.every(canReadSource),
     });
+}
+
+function evaluateResourceSourceDisclosure(source: ResourceGrantAccessFacts, audience: readonly string[],
+    destinationPublic: boolean, runtimeAccountId?: string): ResourceContextInjectionDecision {
+    const canReadSource = (accountId: string) => resolveResourceGrantAccessFromFacts(source, accountId) !== null;
+    return evaluateContextDisclosurePair({ runtimeMayReadSource: runtimeAccountId === undefined || canReadSource(runtimeAccountId),
+        destinationPublic, audienceMayReadSource: audience.every(canReadSource) });
 }
 
 export type SessionContextInjectionDecision =

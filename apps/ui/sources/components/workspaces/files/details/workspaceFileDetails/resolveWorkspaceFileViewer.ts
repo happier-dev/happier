@@ -3,10 +3,12 @@ import { compareOpenableContentViewerMatchesV1, matchOpenableContentViewerV1, no
 import type {
     OpenableContentMetadataV1,
     OpenableContentPreferenceSelectorV1,
-    OpenableContentViewerMatchV1,
-    PluginContributionIdentityV1,
+    OpenableContentViewerMatchV1} from '@happier-dev/protocol/plugins/openableContentViewerV1';
+import type {
+    PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import type {
     WorkspaceFileViewerPreferencesV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
 import {
     isPluginUiDestinationBindingAdmittedAtRuntimeV1,
     type PluginUiDestinationRuntimeFormFactorV1,
@@ -24,9 +26,11 @@ import type {
     PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import {
+    readPluginUiAccountExecutableOrigin,
     readPluginUiContributionOrigin,
+    readPluginUiContributionSupplies,
     type PluginUiContributionOriginV1,
-} from '@/sync/domains/plugins/ui/projectionUnion';
+} from '@/sync/domains/plugins/ui/projectionOrigins';
 import { selectPluginSurfacePlacementsByDestination } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 
@@ -34,6 +38,11 @@ export type WorkspaceFileViewerCandidate = Readonly<{
     entry: PluginUiOpenableContentViewerProjection;
     placement: PluginUiSurfacePlacementProjection;
 }>;
+
+export function isWorkspaceFileViewerExtensionDefault(candidate: WorkspaceFileViewerCandidate, extension: string | undefined): boolean {
+    const viewer = candidate.entry.viewer;
+    return extension !== undefined && viewer.defaultForExtensions === true && viewer.extensions?.includes(extension) === true;
+}
 
 export type WorkspaceFileViewerMatch = Readonly<{
     candidate: WorkspaceFileViewerCandidate;
@@ -147,12 +156,14 @@ export function resolveWorkspaceFileViewer(input: Readonly<{
 
 export function resolveWorkspaceFileViewerChoiceModel(input: Readonly<{
     metadata: OpenableContentMetadataV1;
+    metadataSource?: 'filename' | 'snapshot';
     preferences: WorkspaceFileViewerPreferencesV1;
     availablePluginViewers: readonly WorkspaceFileViewerCandidate[];
     builtinViewer?: 'default' | 'text';
 }>): WorkspaceFileViewerChoiceModel {
     const matchingCandidates = input.availablePluginViewers
         .flatMap<WorkspaceFileViewerMatch>((candidate) => {
+            if (input.metadataSource === 'filename' && !isWorkspaceFileViewerExtensionDefault(candidate, input.metadata.extension)) return [];
             const match = matchOpenableContentViewerV1({
                 id: candidate.entry.identity.localId,
                 destination: candidate.entry.destination.localId,
@@ -210,11 +221,10 @@ export function resolveWorkspaceFileViewerChoiceModel(input: Readonly<{
             );
     }
 
-    // A matching declaration makes a plugin a choice, not the default owner
-    // of file content. Only an explicit Settings-owned qualified preference
-    // may mount a plugin viewer; this keeps the built-in viewer recoverable
-    // across install order and temporary plugin availability changes.
-    return createModel({ kind: 'builtin' });
+    const defaultViewer = matchingCandidates.find(({ candidate }) => (
+        isWorkspaceFileViewerExtensionDefault(candidate, input.metadata.extension)
+    ));
+    return createModel(defaultViewer ? { kind: 'plugin', candidate: defaultViewer } : { kind: 'builtin' });
 }
 
 function buildWorkspaceFileViewerChoices(input: Readonly<{
@@ -254,6 +264,11 @@ function haveSameHostOrigin(
 ): boolean {
     const viewerOrigin = readPluginUiContributionOrigin(entry);
     const placementOrigin = readPluginUiContributionOrigin(placement);
+    // Account presentation keeps its own custody and carries the scoped Machine's supply.
+    if (readPluginUiAccountExecutableOrigin(placement)) {
+        return viewerOrigin?.executionOrigin != null && readPluginUiContributionSupplies(placement)
+            .some(supply => haveSameOrigin(viewerOrigin, supply));
+    }
     if (viewerOrigin === null && placementOrigin === null) return true;
     if (viewerOrigin === null || placementOrigin === null) return false;
     if (viewerOrigin.executionOrigin === null || placementOrigin.executionOrigin === null) return false;

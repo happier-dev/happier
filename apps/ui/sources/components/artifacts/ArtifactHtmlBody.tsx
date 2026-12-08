@@ -1,21 +1,19 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
-import { HappierHtmlSandboxFrame } from '@happier-dev/plugin-ui/presentation';
 
-import type { ArtifactBodyV1 } from '@happier-dev/protocol';
-import { normalizeUiSurfaceCapabilityRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
+import type { ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactHtmlPreview } from '@/sync/domains/artifacts/artifactTypes';
-import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost';
+import { HtmlDocumentFrame } from '@/components/ui/surfaces/framed/HtmlDocumentFrame';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 type Preview = Readonly<{ key: string; body: ArtifactBodyV1 | null | undefined }> & (
-    | Readonly<{ phase: 'loading' | 'failed' }>
+    | Readonly<{ phase: 'loading' }>
+    | Readonly<{ phase: 'failed'; failure?: unknown }>
     | (Readonly<{ phase: 'ready' }> & ArtifactHtmlPreview)
 );
 
-/** Sync owns authorization and isolated URL delivery; this view owns the opened frame's lifetime. */
+/** Sync owns authorized bundle delivery; this view owns the opaque frame's lifetime. */
 export function ArtifactHtmlBody(props: Readonly<{
     artifactId: string;
     headerVersion: number;
@@ -27,7 +25,6 @@ export function ArtifactHtmlBody(props: Readonly<{
     preview?: ArtifactHtmlPreview;
     onRetry?: () => void;
 }>) {
-    const { theme } = useUnistyles();
     const key = `${props.artifactId}:${props.headerVersion}:${props.bodyVersion ?? ''}`;
     const [preview, setPreview] = React.useState<Preview>({ key, body: props.body, phase: 'loading' });
     const [attempt, setAttempt] = React.useState(0);
@@ -37,54 +34,28 @@ export function ArtifactHtmlBody(props: Readonly<{
         setPreview({ key, body, phase: 'loading' });
         void (props.preview ? Promise.resolve(props.preview) : props.readPreview(props.artifactId, controller.signal)).then(value => {
             if (controller.signal.aborted) return;
-            const url = new URL(value.url);
-            if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.search
-                || (Platform.OS === 'web' && typeof window !== 'undefined' && url.origin === window.location.origin)) {
-                throw new Error('HTML preview must use an isolated origin');
-            }
-            setPreview({ key, body, phase: 'ready', url: url.toString(), bundle: value.bundle });
-        }).catch(() => {
-            if (!controller.signal.aborted) setPreview({ key, body, phase: 'failed' });
+            setPreview({ key, body, phase: 'ready', bundle: value.bundle });
+        }).catch(failure => {
+            if (!controller.signal.aborted) setPreview({ key, body, phase: 'failed', failure });
         });
         return () => controller.abort();
     }, [key, props.artifactId, props.body, props.readPreview, props.preview, attempt]);
 
     const current = preview.key === key && preview.body === props.body ? preview : null;
-    const requestedCapabilities = current?.phase === 'ready' ? current.bundle.requestedCapabilities : undefined;
-    const networkPolicy = React.useMemo(() => normalizeUiSurfaceCapabilityRequestV1(requestedCapabilities), [requestedCapabilities]);
     const fail = () => setPreview(value => value === current ? { key, body: props.body, phase: 'failed' } : value);
-    return <HappierHtmlSandboxFrame testID="artifact:htmlBody" title={props.name}
-        backgroundColor={theme.colors.surface.elevated}
+    return <HtmlDocumentFrame testID="artifact:htmlBody" frameTestID="artifact:htmlPreview" frameKey={key} title={props.name}
         state={current?.phase === 'ready' ? current : { phase: current?.phase ?? 'loading' }}
         onError={fail}
         failure={<SurfaceStateCard
             testID="artifact:htmlPreviewFailed"
             kind="error"
             title={t('artifacts.error')}
-            reason={t('artifacts.browser.loadFailedBody')}
+            reason={resolveActionExecutionErrorMessage(current?.phase === 'failed' ? current.failure : undefined,
+                t('artifacts.browser.loadFailedBody'), { safeToRetry: true })}
             action={{ label: t('common.retry'), testID: 'artifact:htmlPreviewRetry', onPress: props.onRetry ?? (() => setAttempt(value => value + 1)) }}
             accessibilitySemantics="alert"
         />}
         loading={<SurfaceStateCard
             testID="artifact:htmlPreviewLoading" kind="loading" title={t('common.loading')}
-        />}
-        host={{ renderFrame: ({ title, onError, nativeStyle }) => current?.phase === 'ready' ? <View style={nativeStyle}>
-            <HostedFrameHost
-                key={key}
-                title={title}
-                bundle={current.bundle}
-                network={networkPolicy?.network === 'origins' ? undefined : networkPolicy?.network ?? 'none'}
-                networkOrigins={networkPolicy?.networkOrigins}
-                testID="artifact:htmlPreview"
-                sandbox={{ scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false }}
-                security={{
-                    allowedNavigationOrigins: [], allowedCallbackOrigins: [], allowedConnectOrigins: [],
-                    csp: { connectSrc: 'none', allowDataUrls: true, allowBlobUrls: false, allowInlineStyles: true, allowEval: false },
-                    sourceMaps: 'disabled', mixedContent: 'deny',
-                }}
-                onError={onError}
-                onUnexpectedNavigation={onError}
-                onNativeHostedHtmlUnavailable={onError}
-            />
-        </View> : null }} />;
+        />} />;
 }

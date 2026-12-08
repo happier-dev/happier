@@ -1,7 +1,11 @@
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { waitForChange } from '@/utils/async/waitForChange';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { logger } from '@/ui/logger';
+import { createVoiceLatencyTrace } from '@/daemon/voiceDiagnostics/voiceLatencyTrace';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import {
@@ -9,21 +13,28 @@ import {
   resolveExecutionRunRuntimeBackendId,
 } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
+import { readExecutionRunErrorCode, readExecutionRunRuntimeIssue } from '@/agent/runtime/bridges/executionRun/errors';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
-import { extractVoiceActionsFromAssistantText } from '@happier-dev/protocol/voice/actions';
+import { decodeVoiceAssistantActions, getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
 import { listVoiceActionBlockSpecs } from '@happier-dev/protocol/actions/actionSpecs';
-import { canAppendVoiceAgentOutputEventsV1, createVoiceAgentOutputTurnV1, fitVoiceAgentOutputTextV1, ingestVoiceAgentOutputEventV1, VOICE_OUTPUT_INCOMPLETE_TEXT } from '@happier-dev/protocol/voice/outputEvents';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { VoiceLocalConversationSchema } from '@happier-dev/protocol/voice/settings/localConversation';
+import { ExecutionRunTurnStreamEventErrorSchema } from '@happier-dev/protocol/execution/runs/streaming';
+import { createVoiceAgentOutputTurnV1, fitVoiceAgentOutputTextV1, ingestVoiceAgentOutputEventV1, VOICE_HISTORY_CONTEXT_FIT_STATUS_TEXT, VOICE_OUTPUT_INCOMPLETE_TEXT } from '@happier-dev/protocol/voice/outputEvents';
+import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/speechText';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { BackendTargetRefV1, ProviderBoundModelRef, ExecutionRunResumeHandle, VoiceAssistantAction } from '@happier-dev/protocol';
+import type { BackendTargetRefV1, ExecutionRunResumeHandle } from '@happier-dev/protocol';
 
-import { appendVoiceAgentHistoryContext, appendVoiceAgentHistoryTurn } from './voiceAgentHistory';
+import { appendVoiceAgentHistoryContext, appendVoiceAgentHistoryTurn, fitVoiceAgentHistoryPrompt } from './voiceAgentHistory';
 import {
   buildVoiceAgentBootstrapPrompt,
   buildVoiceAgentCommitPrompt,
   buildVoiceAgentSeededUserTurnPrompt,
   buildVoiceAgentUserTurnPrompt,
 } from './voiceAgentPrompts';
-import { finalizeVoiceAgentStreamingSpeech, ingestVoiceAgentStreamingDelta } from './voiceAgentStreamingDeltas';
+import { finalizeVoiceAgentStreamingSpeech, ingestVoiceAgentStreamingDelta, publishVoiceAgentSpeechSegment } from './voiceAgentStreamingDeltas';
+import { listDisabledActionIdsForSurface } from '@/settings/actionsSettings';
 import { resolveCliMemoryRecallGuidanceEnabled } from '@/agent/prompts/library/resolveCliMemoryRecallGuidanceEnabled';
 import type {
   BackendFactory,
@@ -39,14 +50,17 @@ import type {
   VoiceAgentStartResult,
   VoiceAgentTurnStreamReadResult,
   VoiceAgentTurnStreamStartResult,
+  VoiceHistoryContextWindowReader,
 } from './voiceAgentTypes';
 import type { PermissionIntent } from '@happier-dev/agents';
 import { VoiceAgentError } from './voiceAgentTypes';
+import { toVoiceAgentStartError } from './voiceAgentStartError';
+import { normalizeVoiceAgentTurnError } from './voiceAgentTurnError';
+import { runVoiceAgentTurn } from './voiceAgentTurnRecovery';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { SessionFollowPreparedContext } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
 import { isSessionProviderInputOutcomeTerminal } from '@/agent/runtime/session/input/providerInputOutcome';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
-import { resolveHappierActionPermission } from '@/agent/permissions/happierActionPermission';
 
 export type {
   VoiceAgentCommitResult,
@@ -63,18 +77,18 @@ export type VoiceAgentRuntimeAuthorityV1 = Readonly<{
   activeTurnId: string | null;
 }>;
 
-function isVoiceAgentReadyHandshakeReply(text: string): boolean {
-  return text.trim().replace(/[\s.!"'`*]+$/u, '').replace(/^[\s"'`*]+/u, '').toUpperCase() === 'READY';
-}
-
 function areVoiceModelSelectionsEqual(
-  left: ProviderBoundModelRef | undefined,
-  right: ProviderBoundModelRef | undefined,
+  left: PersonalSessionModelRef | undefined,
+  right: PersonalSessionModelRef | undefined,
 ): boolean {
   if (!left || !right) return left === right;
-  return areExecutionRunBackendTargetsEqual(left.agentTargetKey, right.agentTargetKey)
-    && left.providerConnectionId === right.providerConnectionId
-    && left.modelId === right.modelId;
+  if (!areExecutionRunBackendTargetsEqual(left.agentTargetKey, right.agentTargetKey) || left.modelId !== right.modelId) return false;
+  if ('source' in left || 'source' in right) {
+    return 'source' in left && 'source' in right
+      && qualifiedPurposeKey(left.purpose) === qualifiedPurposeKey(right.purpose)
+      && left.endpointTemplateId === right.endpointTemplateId;
+  }
+  return left.providerConnectionId === right.providerConnectionId;
 }
 
 function readVoiceCommitConnectedServices(voiceAgent: VoiceAgentInstance) {
@@ -84,7 +98,7 @@ function readVoiceCommitConnectedServices(voiceAgent: VoiceAgentInstance) {
 }
 
 function assertVoiceModelSelectionMatches(
-  selection: ProviderBoundModelRef | undefined,
+  selection: PersonalSessionModelRef | undefined,
   input: Readonly<{ backendTarget: BackendTargetRefV1; modelId: string; role: 'chat' | 'commit' }>,
 ): void {
   if (!selection) return;
@@ -100,16 +114,12 @@ function assertVoiceModelSelectionMatches(
 }
 
 export class VoiceAgentManager {
-  private static readonly MAX_HISTORY_TURNS = 48;
-  private static readonly MAX_TURN_TEXT_CHARS = 4_000;
-  private static readonly DEFAULT_IDLE_TTL_SECONDS = 60;
   private readonly createRuntime: BackendFactory;
   private readonly resolvePromptPreparation: (args: ResolveVoicePromptPreparationArgs) => Promise<VoicePromptPreparation>;
-  private readonly responseTimeoutMs: number;
-  private readonly getNowMs: () => number;
+  private readonly responseTimeoutMs: number | null;
   private readonly onIdleReaped: ((voiceAgentId: string) => Promise<void>) | null;
   private readonly onTerminalFailure: ((voiceAgentId: string, reason: 'backend_replacement_failed') => Promise<void>) | null;
-  private readonly onActivityChanged: ((voiceAgentId: string) => void) | null;
+  private readonly onActivityChanged: ((voiceAgentId: string, cause?: 'start_completed') => void) | null;
   private readonly onResumeHandleChanged: ((voiceAgentId: string, handle: ExecutionRunResumeHandle | null) => void) | null;
   private readonly prepareFollowContext: ((input: Readonly<{
     executionRunId: string;
@@ -127,8 +137,6 @@ export class VoiceAgentManager {
   }>();
   private readonly retiringVoiceAgents = new Map<string, Promise<void>>();
   private readonly runtimeDisposals = new WeakMap<ExecutionRunHostRuntime, Promise<void>>();
-  private readonly reaperIntervalMs: number;
-  private reaper: NodeJS.Timeout | null = null;
   private disposed = false;
 
   isTurnInFlight(voiceAgentId: string): boolean {
@@ -140,9 +148,11 @@ export class VoiceAgentManager {
       || this.readCurrentRuntimeAuthority(voiceAgentId)?.runtimeState === 'active_turn';
   }
 
-  private notifyActivityChanged(voiceAgentId: string): void {
+  private notifyActivityChanged(voiceAgentId: string, cause?: 'start_completed'): void {
+    const voiceAgent = this.voiceAgents.get(voiceAgentId);
+    if (voiceAgent) this.updateIdleDeadline(voiceAgent);
     try {
-      this.onActivityChanged?.(voiceAgentId);
+      this.onActivityChanged?.(voiceAgentId, cause);
     } catch (error) {
       logger.infoFile('[VOICE AGENT] Failed to publish work activity', { voiceAgentId, error });
     }
@@ -167,9 +177,28 @@ export class VoiceAgentManager {
   }
 
   private subscribeToRuntimeActivity(voiceAgent: VoiceAgentInstance, backend: ExecutionRunHostRuntime): (() => void) | undefined {
+    let providerRetrying = false;
     return backend.subscribeRuntimeEvents?.((event) => {
       if (this.voiceAgents.get(voiceAgent.id) !== voiceAgent) return;
       if (voiceAgent.chatBackend !== backend && voiceAgent.commitBackend !== backend) return;
+      if (event.kind === 'turn-start') providerRetrying = false;
+      const stream = voiceAgent.activeTurnStream;
+      if (event.kind === 'turn-progress' && backend === voiceAgent.chatBackend
+        && stream && !stream.done && !stream.cancelled) {
+        // Native owns retry policy. Project only its transitions; ordinary
+        // progress must not publish a status for every provider delta.
+        const retrying = event.retry !== undefined;
+        if (retrying !== providerRetrying) {
+          providerRetrying = retrying;
+          const output = { v: 1, kind: 'display_status', turnId: stream.id, seq: stream.outputSeq,
+            statusId: `${stream.id}:provider:${stream.outputSeq}`,
+            text: retrying ? 'status.retryingExternally' : 'status.working' } as const;
+          stream.outputBudget = ingestVoiceAgentOutputEventV1(stream.outputBudget, output).state;
+          stream.events.push({ t: 'voice_output', output });
+          stream.outputSeq += 1;
+          stream.onEventsChanged();
+        }
+      }
       if (
         event.kind === 'turn-start' || event.kind === 'turn-complete'
         || event.kind === 'turn-failed' || event.kind === 'turn-cancelled'
@@ -261,6 +290,9 @@ export class VoiceAgentManager {
   private beginRetirement(voiceAgentId: string, cleanup: () => Promise<void>): Promise<void> {
     const existing = this.retiringVoiceAgents.get(voiceAgentId);
     if (existing) return existing;
+    const voiceAgent = this.voiceAgents.get(voiceAgentId);
+    voiceAgent?.cancelIdleDeadline?.();
+    if (voiceAgent) voiceAgent.cancelIdleDeadline = null;
 
     let retirement!: Promise<void>;
     retirement = Promise.resolve()
@@ -274,18 +306,54 @@ export class VoiceAgentManager {
     return retirement;
   }
 
-  private normalizeAssistantTextForActions(
-    assistantText: string,
-    actions: readonly VoiceAssistantAction[],
-  ): string {
-    const trimmed = assistantText.trim();
-    if (actions.some((action) => action?.t === 'sendSessionMessage')) {
-      return 'I sent that to the coding assistant and am waiting for its update.';
-    }
-    return trimmed;
+  private createActionFunctionTools(
+    readInstance: () => VoiceAgentInstance | null,
+    generation: number,
+  ): NonNullable<Parameters<BackendFactory>[0]['functionTools']> {
+    const tool = getVoiceActionFunctionTool();
+    return [{
+      ...tool,
+      call: async (input, context) => {
+        const instance = readInstance();
+        if (!instance || this.voiceAgents.get(instance.id) !== instance
+          || instance.chatGeneration !== generation || !instance.inFlight
+          || instance.activeTurnStream?.cancelled) {
+          throw new Error('This Voice turn is no longer accepting Actions.');
+        }
+        const trace = instance.activeTurnStream?.trace;
+        trace?.({ phase: 'native_tool_start', toolName: tool.name });
+        try {
+          const decoded = decodeVoiceAssistantActions([input]);
+          if (decoded.failure) {
+            instance.chatActionFailure = decoded.failure;
+            return projectNativeJsonValueForTransport(decoded.failure);
+          }
+          if (!context?.callId.trim()) {
+            return { ok: false, errorCode: 'tool_call_identity_required', error: 'tool_call_identity_required' };
+          }
+          instance.chatBuffer = '';
+          instance.chatActionFailure = undefined;
+          const action = decoded.actions[0]!;
+          const spec = listVoiceActionBlockSpecs().find(candidate => candidate.bindings?.voiceClientToolName === action.t)!;
+          const runtime = instance.chatBackend;
+          if (!runtime.executeAction) {
+            return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Native Action execution is unavailable.' };
+          }
+          return projectNativeJsonValueForTransport(await runtime.executeAction(spec.id, action.args, context.callId));
+        } finally {
+          trace?.({ phase: 'native_tool_end', toolName: tool.name });
+        }
+      },
+    }];
   }
 
-  private resolveResponseTimeoutMs(explicitTimeoutMs?: number | null): number {
+  private readChatOutput(instance: VoiceAgentInstance): ReturnType<typeof decodeVoiceAssistantActions> {
+    // A repaired native request clears the prior validation failure; otherwise
+    // the completed turn retains its plain refusal.
+    return decodeVoiceAssistantActions([], instance.chatBuffer, instance.chatActionFailure);
+  }
+
+  private resolveResponseTimeoutMs(explicitTimeoutMs?: number | null): number | null {
     if (typeof explicitTimeoutMs === 'number' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
       return Math.floor(explicitTimeoutMs);
     }
@@ -335,9 +403,78 @@ export class VoiceAgentManager {
       voiceAgent.systemAppendBlocks = [...blocks];
       voiceAgent.memoryRecallGuidanceEnabled = preparation.memoryRecallGuidanceEnabled;
       voiceAgent.disabledActionIds = disabledActionIds;
-      voiceAgent.chatSessionSeeded = false;
+      voiceAgent.chatInstructionsDirty = true;
     }
     return { ensureCurrent, preparedInstructionsFor: preparation.preparedInstructionsFor };
+  }
+
+  private async fitHistoryPrompt(
+    voiceAgent: VoiceAgentInstance,
+    history: readonly VoiceAgentTurn[],
+    render: (history: readonly VoiceAgentTurn[]) => string,
+    signal?: AbortSignal,
+  ) {
+    const runtime = voiceAgent.chatBackend;
+    const lifetime = runtime.getRuntimeLifetimeSignal();
+    const readSignal = signal ? AbortSignal.any([lifetime, signal]) : lifetime;
+    readSignal.throwIfAborted();
+    const contextWindowTokens = history.length ? await voiceAgent.readHistoryContextWindowTokens?.({
+      runtime, signal: readSignal,
+    }) : undefined;
+    readSignal.throwIfAborted();
+    return fitVoiceAgentHistoryPrompt({ history, contextWindowTokens, render });
+  }
+
+  private async buildChatTurnPrompt(voiceAgent: VoiceAgentInstance, userText: string, stream?: VoiceAgentTurnStreamState) {
+    if (voiceAgent.chatSessionSeeded && !voiceAgent.chatInstructionsDirty) {
+      return { prompt: buildVoiceAgentUserTurnPrompt({ userText }), omittedTurns: 0 };
+    }
+    const history = voiceAgent.chatSessionSeeded ? [] : voiceAgent.history;
+    const render = (history: readonly VoiceAgentTurn[]) => buildVoiceAgentSeededUserTurnPrompt({
+      actionTransport: voiceAgent.actionTransport,
+      verbosity: voiceAgent.verbosity,
+      initialContext: voiceAgent.chatSessionSeeded ? '' : voiceAgent.initialContext,
+      history,
+      voicePolicy: voiceAgent.voicePolicy,
+      welcomeAlreadyDelivered: voiceAgent.welcomed,
+      userText,
+      disabledActionIds: voiceAgent.disabledActionIds,
+      memoryRecallGuidanceEnabled: voiceAgent.memoryRecallGuidanceEnabled,
+      systemAppendBlocks: voiceAgent.systemAppendBlocks,
+    });
+    // Only a stream can publish the omission notice. Other callers replay all
+    // reference history and let the provider's typed refusal remain visible.
+    if (!stream) return { prompt: render(history), omittedTurns: 0 };
+    return await this.fitHistoryPrompt(voiceAgent, history, render, stream.preparationAbortController.signal);
+  }
+
+  private async prepareChatTurn(
+    voiceAgent: VoiceAgentInstance,
+    userText: string,
+    stream?: VoiceAgentTurnStreamState,
+    durableUserTranscriptLocalId?: string,
+    executionRunId?: string,
+  ) {
+    const prepareFollow = (prompt: string) => this.prepareFollowContextForPrompt(
+      voiceAgent.chatBackend, prompt, durableUserTranscriptLocalId, executionRunId,
+      stream ? AbortSignal.any([voiceAgent.chatBackend.getRuntimeLifetimeSignal(), stream.preparationAbortController.signal])
+        : voiceAgent.chatBackend.getRuntimeLifetimeSignal(),
+    );
+    if (voiceAgent.chatSessionSeeded && !voiceAgent.chatInstructionsDirty) {
+      const basePrompt = buildVoiceAgentUserTurnPrompt({ userText });
+      const [preparation, baseFollowContext] = await Promise.all([
+        this.prepareSystemAppendBlocks(voiceAgent, stream),
+        prepareFollow(basePrompt),
+      ]);
+      const turn = await this.buildChatTurnPrompt(voiceAgent, userText, stream);
+      // A changed instruction stack enlarges the prompt and changes Follow's
+      // available context allowance. Only that case requires another preparation.
+      const followContext = turn.prompt === basePrompt ? baseFollowContext : await prepareFollow(turn.prompt);
+      return { ...preparation, ...turn, followContext };
+    }
+    const preparation = await this.prepareSystemAppendBlocks(voiceAgent, stream);
+    const turn = await this.buildChatTurnPrompt(voiceAgent, userText, stream);
+    return { ...preparation, ...turn, followContext: await prepareFollow(turn.prompt) };
   }
 
   private async prepareFollowContextForPrompt(
@@ -350,7 +487,8 @@ export class VoiceAgentManager {
     // Follow settlement is defined only at the canonical provider-input outcome
     // boundary. A retained runtime without that boundary must not receive Follow
     // context that it can never acknowledge precisely.
-    if (!backend.subscribeProviderInputOutcomes || !durableUserTranscriptLocalId || !executionRunId) return null;
+    if ((!backend.subscribeProviderInputOutcomes && !backend.streamDirectVoiceTurn)
+      || !durableUserTranscriptLocalId || !executionRunId) return null;
     const followContext = await this.prepareFollowContext?.({
       executionRunId,
       requiredPrompt: prompt,
@@ -365,8 +503,6 @@ export class VoiceAgentManager {
         if (voiceAgent?.chatBackend !== backend || followContext.updates.length === 0) return;
         appendVoiceAgentHistoryContext(voiceAgent.history, {
           text: renderSessionInputContextPromptV1({ transformedUserText: '', sessionFollowUpdates: followContext.updates }),
-          maxTurns: VoiceAgentManager.MAX_HISTORY_TURNS,
-          maxTurnTextChars: VoiceAgentManager.MAX_TURN_TEXT_CHARS,
         });
       },
     };
@@ -446,22 +582,6 @@ export class VoiceAgentManager {
     );
   }
 
-  private assertActionBlockPermissions(
-    actions: readonly VoiceAssistantAction[],
-    authority: Extract<ReturnType<typeof resolveExecutionRunInputAuthority>, { ok: true }>,
-  ): void {
-    if (actions.length === 0) return;
-    const specs = listVoiceActionBlockSpecs();
-    for (const action of actions) {
-      const spec = specs.find(spec => spec.bindings?.voiceClientToolName === action.t);
-      // The original input's admitted mode follows blocks outside the native
-      // transport. MCP exposure and auto-approval do not define Action effects.
-      if (!spec || resolveHappierActionPermission({ spec, permissionMode: authority.effectiveCallerPermissionMode }) === 'denied') {
-        throw Object.assign(new Error('permission_denied'), { code: 'permission_denied' });
-      }
-    }
-  }
-
   private subscribeToChatBackend(
     voiceAgent: VoiceAgentInstance,
     backend: ExecutionRunHostRuntime,
@@ -473,27 +593,34 @@ export class VoiceAgentManager {
         this.notifyResumeHandleChanged(voiceAgent);
         return;
       }
-      if (msg.type !== 'model-output') return;
       const activeStream = voiceAgent.activeTurnStream;
       if (activeStream?.cancelled) return;
+      if (msg.type === 'tool-call') {
+        const tools = activeStream?.tracedTools;
+        // Hosted Voice Actions are timed at the actual function call above.
+        if (tools && msg.toolName !== getVoiceActionFunctionTool().name && !tools.has(msg.callId)) {
+          tools.set(msg.callId, msg.toolName);
+          activeStream?.trace?.({ phase: 'native_tool_start', toolName: msg.toolName });
+        }
+        // Text before a native tool describes work still to be done. The SDK
+        // publishes that message's snapshot before its tool-call boundary.
+        voiceAgent.chatBuffer = '';
+        return;
+      }
+      if (msg.type === 'tool-result' && activeStream?.tracedTools) {
+        const toolName = activeStream.tracedTools.get(msg.callId);
+        if (toolName !== undefined) {
+          activeStream.tracedTools.delete(msg.callId);
+          activeStream.trace?.({ phase: 'native_tool_end', toolName });
+        }
+      }
+      if (msg.type !== 'model-output') return;
+      if (activeStream?.traceFirstText && (msg.textDelta || msg.fullText)) {
+        activeStream.traceFirstText({ phase: 'agent_first_text', source: msg.textDelta ? 'delta' : 'snapshot' });
+        delete activeStream.traceFirstText;
+      }
       if (typeof msg.textDelta === 'string') {
         voiceAgent.chatBuffer += msg.textDelta;
-        if (activeStream && !activeStream.done) {
-          ingestVoiceAgentStreamingDelta(
-            activeStream,
-            (next) => {
-              if (typeof next.deltaHold === 'string') activeStream.deltaHold = next.deltaHold;
-              if (typeof next.outputSpeechBuffer === 'string') activeStream.outputSpeechBuffer = next.outputSpeechBuffer;
-              if (typeof next.outputSpeechText === 'string') activeStream.outputSpeechText = next.outputSpeechText;
-              if (next.outputBudget) activeStream.outputBudget = next.outputBudget;
-              if (typeof next.outputIncomplete === 'boolean') activeStream.outputIncomplete = next.outputIncomplete;
-              if (typeof next.suppressActionDeltas === 'boolean') activeStream.suppressActionDeltas = next.suppressActionDeltas;
-              if (typeof next.outputSeq === 'number') activeStream.outputSeq = next.outputSeq;
-              if (typeof next.outputSegmentIndex === 'number') activeStream.outputSegmentIndex = next.outputSegmentIndex;
-            },
-            msg.textDelta,
-          );
-        }
       }
       if (typeof msg.fullText === 'string') {
         voiceAgent.chatBuffer = msg.fullText;
@@ -512,12 +639,17 @@ export class VoiceAgentManager {
     const previousUnsubscribe = voiceAgent.unsubscribeChatMessages;
     let replacementBackend: ExecutionRunHostRuntime | null = null;
     let replacementUnsubscribe: (() => void) | null = null;
+    const replacementGeneration = voiceAgent.chatGeneration + 1;
     try {
       replacementBackend = voiceAgent.createRuntime({
+        ...(voiceAgent.actionTransport === 'native'
+          ? { functionTools: this.createActionFunctionTools(() => voiceAgent, replacementGeneration) } : {}),
         backendTarget: voiceAgent.backendTarget,
         backendId: voiceAgent.backendId,
         modelId: voiceAgent.chatModelId,
+        modelRole: 'chat',
         ...(voiceAgent.chatModelSelection ? { modelSelection: voiceAgent.chatModelSelection } : {}),
+        ...(voiceAgent.chatTeamCredentialModel ? { teamCredentialModel: voiceAgent.chatTeamCredentialModel } : {}),
         ...(voiceAgent.sessionConfigOptionOverrides
           ? { sessionConfigOptionOverrides: voiceAgent.sessionConfigOptionOverrides }
           : {}),
@@ -537,7 +669,6 @@ export class VoiceAgentManager {
         await this.disposeRuntimeOnce(replacementBackend);
         return;
       }
-      const replacementGeneration = voiceAgent.chatGeneration + 1;
       replacementUnsubscribe = this.subscribeToChatBackend(
         voiceAgent,
         replacementBackend,
@@ -562,7 +693,6 @@ export class VoiceAgentManager {
       }
       if (this.voiceAgents.get(voiceAgent.id) === voiceAgent) {
         this.voiceAgents.delete(voiceAgent.id);
-        this.updateReaper();
         this.notifyActivityChanged(voiceAgent.id);
       }
       voiceAgent.activeTurnStream = null;
@@ -581,12 +711,10 @@ export class VoiceAgentManager {
     createRuntime?: BackendFactory;
     createBackend?: BackendFactory;
     resolvePromptPreparation?: (args: ResolveVoicePromptPreparationArgs) => Promise<VoicePromptPreparation>;
-    responseTimeoutMs?: number;
-    getNowMs?: () => number;
-    reaperIntervalMs?: number;
+    responseTimeoutMs?: number | null;
     onIdleReaped?: (voiceAgentId: string) => Promise<void>;
     onTerminalFailure?: (voiceAgentId: string, reason: 'backend_replacement_failed') => Promise<void>;
-    onActivityChanged?: (voiceAgentId: string) => void;
+    onActivityChanged?: (voiceAgentId: string, cause?: 'start_completed') => void;
     onResumeHandleChanged?: (voiceAgentId: string, handle: ExecutionRunResumeHandle | null) => void;
     prepareFollowContext?: (input: Readonly<{
       executionRunId: string;
@@ -600,33 +728,40 @@ export class VoiceAgentManager {
     }
     this.createRuntime = createRuntime;
     this.resolvePromptPreparation = opts.resolvePromptPreparation ?? (async () => ({
-      systemAppendBlocks: [], disabledActionIds: [],
+      systemAppendBlocks: [], disabledActionIds: listDisabledActionIdsForSurface('voice'),
       memoryRecallGuidanceEnabled: await resolveCliMemoryRecallGuidanceEnabled({ surfaces: ['voice'] }),
     }));
     this.responseTimeoutMs =
       typeof opts.responseTimeoutMs === 'number' && Number.isFinite(opts.responseTimeoutMs) && opts.responseTimeoutMs > 0
         ? Math.floor(opts.responseTimeoutMs)
-        : 120_000;
-    this.getNowMs = opts.getNowMs ?? (() => Date.now());
+        : null;
     this.onIdleReaped = typeof opts.onIdleReaped === 'function' ? opts.onIdleReaped : null;
     this.onTerminalFailure = typeof opts.onTerminalFailure === 'function' ? opts.onTerminalFailure : null;
     this.onResumeHandleChanged = opts.onResumeHandleChanged ?? null;
     this.onActivityChanged = opts.onActivityChanged ?? null;
     this.prepareFollowContext = typeof opts.prepareFollowContext === 'function' ? opts.prepareFollowContext : null;
-    this.reaperIntervalMs = Math.max(5_000, Math.floor(opts.reaperIntervalMs ?? 30_000));
   }
 
-  private updateReaper(): void {
-    if (this.disposed || this.voiceAgents.size === 0) {
-      if (this.reaper !== null) clearInterval(this.reaper);
-      this.reaper = null;
+  private updateIdleDeadline(voiceAgent: VoiceAgentInstance): void {
+    if (this.disposed || this.retiringVoiceAgents.has(voiceAgent.id) || this.isTurnInFlight(voiceAgent.id)) {
+      voiceAgent.cancelIdleDeadline?.();
+      voiceAgent.cancelIdleDeadline = null;
       return;
     }
-    if (this.reaper !== null) return;
-    this.reaper = setInterval(() => {
-      void this.reapIdle();
-    }, this.reaperIntervalMs);
-    this.reaper.unref?.();
+    if (voiceAgent.cancelIdleDeadline) return;
+    voiceAgent.cancelIdleDeadline = armDeadlineTimer(Date.now() + voiceAgent.idleTtlMs, () => {
+      voiceAgent.cancelIdleDeadline = null;
+      if (this.voiceAgents.get(voiceAgent.id) !== voiceAgent || this.disposed || this.isTurnInFlight(voiceAgent.id)) return;
+      const retirement = this.beginRetirement(voiceAgent.id, async () => {
+        try {
+          await this.onIdleReaped?.(voiceAgent.id);
+        } finally {
+          if (this.voiceAgents.get(voiceAgent.id) === voiceAgent) this.voiceAgents.delete(voiceAgent.id);
+          await voiceAgent.dispose();
+        }
+      });
+      void this.trackWork(voiceAgent, 'lifecycleInFlight', retirement).catch(() => {});
+    }, { unref: true });
   }
 
   getResumeHandle(voiceAgentId: string): ExecutionRunResumeHandle | null {
@@ -679,7 +814,9 @@ export class VoiceAgentManager {
         backendTarget: voiceAgent.backendTarget,
         backendId: voiceAgent.backendId,
         modelId: voiceAgent.commitModelId,
+        modelRole: 'commit',
         ...(voiceAgent.commitModelSelection ? { modelSelection: voiceAgent.commitModelSelection } : {}),
+        ...(voiceAgent.commitTeamCredentialModel ? { teamCredentialModel: voiceAgent.commitTeamCredentialModel } : {}),
         ...(voiceAgent.sessionConfigOptionOverrides
           ? { sessionConfigOptionOverrides: voiceAgent.sessionConfigOptionOverrides }
           : {}),
@@ -722,13 +859,19 @@ export class VoiceAgentManager {
         voiceAgent.commitSessionId = null;
       }
       if (commitBackend) await this.disposeRuntimeOnce(commitBackend).catch(() => {});
-      throw new VoiceAgentError('VOICE_AGENT_START_FAILED', e instanceof Error ? e.message : 'commit backend unavailable');
+      throw toVoiceAgentStartError(e, resolveExecutionRunRuntimeBackendId(voiceAgent.backendTarget), 'commit backend unavailable');
     }
   }
 
   async start(
     params: VoiceAgentStartParams,
-    options?: Readonly<{ createRuntime?: BackendFactory; signal?: AbortSignal }>,
+    options?: Readonly<{
+      createRuntime?: BackendFactory;
+      /** Run admission selects transport from the authored Agent descriptor. */
+      actionTransport?: 'native' | 'mcp';
+      signal?: AbortSignal;
+      readHistoryContextWindowTokens?: VoiceHistoryContextWindowReader;
+    }>,
   ): Promise<VoiceAgentStartResult> {
     if (this.disposed) {
       throw new VoiceAgentError('VOICE_AGENT_START_FAILED', 'Manager is disposed');
@@ -749,7 +892,7 @@ export class VoiceAgentManager {
       : randomUUID();
     const rawTtlSeconds = Number.isFinite(params.idleTtlSeconds)
       ? Math.floor(params.idleTtlSeconds)
-      : VoiceAgentManager.DEFAULT_IDLE_TTL_SECONDS;
+      : VoiceLocalConversationSchema.parse({}).agent.idleTtlSeconds;
     const idleTtlMs =
       Math.max(1, rawTtlSeconds) * 1000;
     const verbosity: Verbosity = params.verbosity === 'balanced' ? 'balanced' : 'short';
@@ -796,6 +939,7 @@ export class VoiceAgentManager {
       }
     };
     const createRuntime = options?.createRuntime ?? this.createRuntime;
+    const actionTransport = options?.actionTransport ?? 'native';
     const backendId = resolveExecutionRunRuntimeBackendId(params.backendTarget);
 
     let chatBackendForCleanup: ExecutionRunHostRuntime | undefined;
@@ -806,10 +950,6 @@ export class VoiceAgentManager {
         profileId: params.profileId ?? null,
         sessionId: params.contextSessionId ?? null,
       };
-      const preparation = await this.resolvePromptPreparation({ ...systemAppendBlocksContext, signal: startSignal });
-      ensureCurrentStart();
-      const systemAppendBlocks = preparation.systemAppendBlocks;
-      const memoryRecallGuidanceEnabled = preparation.memoryRecallGuidanceEnabled;
       const resume = (() => {
         const handle = params.resumeHandle ?? null;
         if (!handle) return { chatSessionId: null as string | null, commitSessionId: null as string | null };
@@ -823,10 +963,14 @@ export class VoiceAgentManager {
       })();
 
       const chatBackend = (chatBackendForCleanup = createRuntime({
+        ...(actionTransport === 'native'
+          ? { functionTools: this.createActionFunctionTools(() => instanceForCleanup, 0) } : {}),
         backendTarget: params.backendTarget,
         backendId,
         modelId: params.chatModelId,
+        modelRole: 'chat',
         ...(params.chatModelSelection ? { modelSelection: params.chatModelSelection } : {}),
+        ...(params.chatTeamCredentialModel ? { teamCredentialModel: params.chatTeamCredentialModel } : {}),
         ...(params.sessionConfigOptionOverrides
           ? { sessionConfigOptionOverrides: params.sessionConfigOptionOverrides }
           : {}),
@@ -845,26 +989,24 @@ export class VoiceAgentManager {
       ensureCurrentStart();
 
       const clearChatBuffer = () => {
-        if (instanceForCleanup) instanceForCleanup.chatBuffer = '';
+        if (instanceForCleanup) {
+          instanceForCleanup.chatBuffer = '';
+          instanceForCleanup.chatActionFailure = undefined;
+        }
       };
       const clearCommitBuffer = () => {
         if (instanceForCleanup) instanceForCleanup.commitBuffer = '';
       };
-      // Execution-run provisioning follows the native runtime's lifetime and
-      // transport budgets. A model-response deadline cannot bound preparation.
-      const { runtimeId: chatSessionId } = await chatBackend.provisionRuntime(
-        resume.chatSessionId ? { resumeRuntimeId: resume.chatSessionId } : undefined,
-      );
-      ensureCurrentStart();
-
       const instance: VoiceAgentInstance = {
+        actionTransport,
         id: voiceAgentId,
         backendTarget: params.backendTarget,
         backendId,
         createRuntime,
+        readHistoryContextWindowTokens: options?.readHistoryContextWindowTokens,
         chatBackend,
         replacementChatBackend: null,
-        chatSessionId,
+        chatSessionId: '',
         commitIsolation: params.commitIsolation === true,
         commitBackend: null,
         commitSessionId: null,
@@ -875,6 +1017,8 @@ export class VoiceAgentManager {
         commitModelId: params.commitModelId,
         ...(params.chatModelSelection ? { chatModelSelection: params.chatModelSelection } : {}),
         ...(params.commitModelSelection ? { commitModelSelection: params.commitModelSelection } : {}),
+        ...(params.chatTeamCredentialModel ? { chatTeamCredentialModel: params.chatTeamCredentialModel } : {}),
+        ...(params.commitTeamCredentialModel ? { commitTeamCredentialModel: params.commitTeamCredentialModel } : {}),
         ...(params.sessionConfigOptionOverrides
           ? { sessionConfigOptionOverrides: params.sessionConfigOptionOverrides }
           : {}),
@@ -886,14 +1030,15 @@ export class VoiceAgentManager {
         ...(params.connectedServices !== undefined ? { connectedServices: params.connectedServices } : {}),
         ...(params.commitConnectedServices !== undefined ? { commitConnectedServices: params.commitConnectedServices } : {}),
         requestedDisabledActionIds: disabledActionIds,
-        disabledActionIds: [...new Set([...disabledActionIds, ...preparation.disabledActionIds])],
-        memoryRecallGuidanceEnabled,
+        disabledActionIds: [...disabledActionIds],
+        memoryRecallGuidanceEnabled: false,
         systemAppendBlocksContext,
-        systemAppendBlocks: [...systemAppendBlocks],
+        systemAppendBlocks: [],
         chatSessionSeeded: false,
+        chatInstructionsDirty: false,
         welcomed: Boolean(resume.chatSessionId),
         history: [] as VoiceAgentTurn[],
-        lastUsedAt: this.getNowMs(),
+        cancelIdleDeadline: null,
         idleTtlMs,
         inFlight: null,
         lifecycleInFlight: null,
@@ -909,6 +1054,8 @@ export class VoiceAgentManager {
           return () => {
             if (disposeInFlight) return disposeInFlight;
             disposeInFlight = (async () => {
+              instance.cancelIdleDeadline?.();
+              instance.cancelIdleDeadline = null;
               this.closeTurnStream(instance.activeTurnStream);
               this.unsubscribeBestEffort(instance.unsubscribeChatMessages);
               const disposals: Promise<unknown>[] = [this.disposeRuntimeOnce(instance.chatBackend)];
@@ -927,17 +1074,28 @@ export class VoiceAgentManager {
       instanceForCleanup = instance;
       instance.unsubscribeChatMessages = this.subscribeToChatBackend(instance, chatBackend, instance.chatGeneration);
 
-      if (resume.commitSessionId) {
-        await this.ensureCommitBackendSession(instance);
-        ensureCurrentStart();
-      }
+      // All provisional runtimes are owned by the unpublished instance before any
+      // preparation awaits. Stop and startup failure share its idempotent disposer.
+      const [preparation, chatRuntime] = await Promise.all([
+        this.resolvePromptPreparation({ ...systemAppendBlocksContext, signal: startSignal }),
+        chatBackend.provisionRuntime(resume.chatSessionId ? { resumeRuntimeId: resume.chatSessionId } : undefined),
+        resume.commitSessionId ? this.ensureCommitBackendSession(instance) : Promise.resolve(),
+      ]);
+      ensureCurrentStart();
+      instance.chatSessionId = chatRuntime.runtimeId;
+      instance.systemAppendBlocks = [...preparation.systemAppendBlocks];
+      instance.memoryRecallGuidanceEnabled = preparation.memoryRecallGuidanceEnabled;
+      instance.disabledActionIds = [...new Set([...disabledActionIds, ...preparation.disabledActionIds])];
 
+      const direct = !!instance.chatBackend.streamDirectVoiceTurn;
+      if (direct) instance.actionTransport = 'native';
       const bootstrapMode = params.bootstrapMode ?? 'none';
       let preparedInstructionsFor: VoicePromptPreparation['preparedInstructionsFor'];
-      if (!resume.chatSessionId && bootstrapMode === 'ready_handshake') {
+      if (!direct && !resume.chatSessionId && bootstrapMode === 'ready_handshake') {
         const shouldDeferInitialContextUntilFirstTurn = params.initialContextMode === 'first_turn';
         instance.clearChatBuffer();
         const prompt = buildVoiceAgentBootstrapPrompt({
+          actionTransport: instance.actionTransport,
           verbosity: instance.verbosity,
           initialContext: shouldDeferInitialContextUntilFirstTurn ? '' : instance.initialContext,
           mode: 'ready_handshake',
@@ -952,9 +1110,6 @@ export class VoiceAgentManager {
           await instance.chatBackend.waitForTurnCompletion(this.resolveResponseTimeoutMs(params.bootstrapTimeoutMs));
           ensureCurrentStart();
         }
-        if (!isVoiceAgentReadyHandshakeReply(instance.chatBuffer)) {
-          throw new VoiceAgentError('VOICE_AGENT_START_FAILED', 'Bootstrap failed');
-        }
         instance.clearChatBuffer();
         instance.chatSessionSeeded = !shouldDeferInitialContextUntilFirstTurn;
         // A readiness handshake is not a greeting to the user.
@@ -965,8 +1120,7 @@ export class VoiceAgentManager {
       ensureCurrentStart();
       this.startingVoiceAgents.delete(voiceAgentId);
       this.voiceAgents.set(voiceAgentId, instance);
-      this.updateReaper();
-      this.notifyActivityChanged(voiceAgentId);
+      this.notifyActivityChanged(voiceAgentId, 'start_completed');
 
       return {
         voiceAgentId,
@@ -982,7 +1136,6 @@ export class VoiceAgentManager {
       const registeredVoiceAgent = this.voiceAgents.get(voiceAgentId) ?? null;
       if (registeredVoiceAgent && registeredVoiceAgent === instanceForCleanup) {
         this.voiceAgents.delete(voiceAgentId);
-        this.updateReaper();
         this.notifyActivityChanged(voiceAgentId);
         disposals.push(registeredVoiceAgent.dispose());
       } else if (instanceForCleanup) {
@@ -991,10 +1144,7 @@ export class VoiceAgentManager {
         disposals.push(this.disposeRuntimeOnce(chatBackendForCleanup));
       }
       await Promise.allSettled(disposals);
-      if (e instanceof VoiceAgentError) {
-        throw e;
-      }
-      throw new VoiceAgentError('VOICE_AGENT_START_FAILED', e instanceof Error ? e.message : 'start failed');
+      throw toVoiceAgentStartError(e, resolveExecutionRunRuntimeBackendId(params.backendTarget), 'start failed');
     } finally {
       startSignal.removeEventListener('abort', cancelStart);
       if (this.startingVoiceAgents.get(voiceAgentId) === startOccurrence) {
@@ -1008,7 +1158,6 @@ export class VoiceAgentManager {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    this.updateReaper();
 
     const startingIds = [...this.startingVoiceAgents.keys()];
     for (const occurrence of this.startingVoiceAgents.values()) {
@@ -1040,47 +1189,31 @@ export class VoiceAgentManager {
     if (!voiceAgent) throw new VoiceAgentError('VOICE_AGENT_NOT_FOUND', 'Voice agent not found');
     if (voiceAgent.lifecycleInFlight || voiceAgent.inFlight) throw new VoiceAgentError('VOICE_AGENT_BUSY', 'Voice agent busy');
 
-    voiceAgent.lastUsedAt = this.getNowMs();
-		    const run = (async () => {
-		      const { ensureCurrent } = await this.prepareSystemAppendBlocks(voiceAgent);
-		      voiceAgent.clearChatBuffer();
-          const prompt = voiceAgent.chatSessionSeeded
-            ? buildVoiceAgentUserTurnPrompt({ userText: params.userText })
-            : buildVoiceAgentSeededUserTurnPrompt({
-                verbosity: voiceAgent.verbosity,
-                initialContext: voiceAgent.initialContext,
-                history: voiceAgent.history,
-                voicePolicy: voiceAgent.voicePolicy,
-                welcomeAlreadyDelivered: voiceAgent.welcomed,
-                userText: params.userText,
-                disabledActionIds: voiceAgent.disabledActionIds,
-                memoryRecallGuidanceEnabled: voiceAgent.memoryRecallGuidanceEnabled,
-                systemAppendBlocks: voiceAgent.systemAppendBlocks,
-              });
-          const followContext = await this.prepareFollowContextForPrompt(
-            voiceAgent.chatBackend,
-            prompt,
-          );
-          ensureCurrent();
-		      const authority = await this.deliverPrompt(voiceAgent, voiceAgent.chatBackend, voiceAgent.chatSessionId, prompt, undefined, followContext);
-		      if (voiceAgent.chatBackend.waitForTurnCompletion) {
-		        await voiceAgent.chatBackend.waitForTurnCompletion(this.resolveResponseTimeoutMs());
-		      }
-          voiceAgent.chatSessionSeeded = true;
-          voiceAgent.welcomed = true;
-		      const extracted = extractVoiceActionsFromAssistantText(voiceAgent.chatBuffer);
-		      this.assertActionBlockPermissions(extracted.actions, authority);
-		      const assistantText = this.normalizeAssistantTextForActions(extracted.assistantText, extracted.actions);
-		      appendVoiceAgentHistoryTurn(voiceAgent.history, {
-		        userText: params.userText,
-		        assistantText,
-		        maxTurns: VoiceAgentManager.MAX_HISTORY_TURNS,
-		        maxTurnTextChars: VoiceAgentManager.MAX_TURN_TEXT_CHARS,
-		      });
-		      return extracted.actions.length > 0 ? { assistantText, actions: extracted.actions } : { assistantText };
-		    })();
+    const run = (async () => {
+      const { ensureCurrent, prompt, followContext } = await this.prepareChatTurn(voiceAgent, params.userText);
+      voiceAgent.clearChatBuffer();
+      ensureCurrent();
+      const direct = await voiceAgent.chatBackend.streamDirectVoiceTurn?.({
+        userText: params.userText, prompt, signal: voiceAgent.chatBackend.getRuntimeLifetimeSignal(),
+      });
+      if (!direct) await runVoiceAgentTurn(voiceAgent.chatBackend,
+        () => this.deliverPrompt(voiceAgent, voiceAgent.chatBackend, voiceAgent.chatSessionId, prompt, undefined, followContext),
+        this.resolveResponseTimeoutMs());
+      if (!direct?.actions.length) {
+        voiceAgent.chatSessionSeeded = true;
+        if (!direct || direct.sentPreparedPrompt) voiceAgent.chatInstructionsDirty = false;
+      }
+      voiceAgent.welcomed = true;
+      const assistantText = direct?.text ?? this.readChatOutput(voiceAgent).assistantText;
+      appendVoiceAgentHistoryTurn(voiceAgent.history, { userText: params.userText, assistantText });
+      return { assistantText, ...(direct?.actions.length ? { actions: direct.actions } : {}) };
+    })();
 
-    return await this.trackWork(voiceAgent, 'inFlight', run);
+    try {
+      return await this.trackWork(voiceAgent, 'inFlight', run);
+    } catch (error) {
+      throw normalizeVoiceAgentTurnError(error);
+    }
   }
 
   async welcome(params: Readonly<{
@@ -1097,11 +1230,11 @@ export class VoiceAgentManager {
     // Idempotent across backend replacement: a second welcome would pollute conversation memory.
     if (voiceAgent.welcomed) return { assistantText: '' };
 
-    voiceAgent.lastUsedAt = this.getNowMs();
     const run = (async () => {
       const { ensureCurrent, preparedInstructionsFor } = await this.prepareSystemAppendBlocks(voiceAgent);
       voiceAgent.clearChatBuffer();
       const prompt = buildVoiceAgentBootstrapPrompt({
+        actionTransport: voiceAgent.actionTransport,
         verbosity: voiceAgent.verbosity,
         initialContext: voiceAgent.initialContext,
         mode: 'welcome',
@@ -1112,22 +1245,21 @@ export class VoiceAgentManager {
         systemAppendBlocks: voiceAgent.systemAppendBlocks,
       });
       ensureCurrent();
-      await this.deliverPrompt(
-        voiceAgent,
-        voiceAgent.chatBackend,
-        voiceAgent.chatSessionId,
-        prompt,
-        params.causalPermissionAuthority
-          ? { causalPermissionAuthority: params.causalPermissionAuthority }
-          : undefined,
-      );
-      if (voiceAgent.chatBackend.waitForTurnCompletion) {
-        await voiceAgent.chatBackend.waitForTurnCompletion(this.resolveResponseTimeoutMs());
-      }
+      await runVoiceAgentTurn(voiceAgent.chatBackend,
+        () => this.deliverPrompt(
+          voiceAgent,
+          voiceAgent.chatBackend,
+          voiceAgent.chatSessionId,
+          prompt,
+          params.causalPermissionAuthority
+            ? { causalPermissionAuthority: params.causalPermissionAuthority }
+            : undefined,
+        ), this.resolveResponseTimeoutMs());
       ensureCurrent();
-      const assistantText = extractVoiceActionsFromAssistantText(voiceAgent.chatBuffer).assistantText;
+      const assistantText = this.readChatOutput(voiceAgent).assistantText;
       voiceAgent.clearChatBuffer();
-      voiceAgent.chatSessionSeeded = true;
+      voiceAgent.chatSessionSeeded = !voiceAgent.chatBackend.streamDirectVoiceTurn;
+      voiceAgent.chatInstructionsDirty = false;
       voiceAgent.welcomed = true;
       return { assistantText, ...(preparedInstructionsFor ? { preparedInstructionsFor } : {}) };
     })();
@@ -1149,12 +1281,13 @@ export class VoiceAgentManager {
       throw new VoiceAgentError('VOICE_AGENT_BUSY', 'Voice agent busy');
     }
 
-    voiceAgent.lastUsedAt = this.getNowMs();
     voiceAgent.clearChatBuffer();
     const streamId = randomUUID();
+    const trace = createVoiceLatencyTrace({ streamId });
     const eventWaiters = new Set<() => void>();
     const stream: VoiceAgentTurnStreamState = {
       id: streamId,
+      ...(trace ? { trace, traceFirstText: trace, tracedTools: new Map() } : {}),
       userText: params.userText,
       events: [],
       done: false,
@@ -1162,12 +1295,10 @@ export class VoiceAgentManager {
       completedHistory: false,
       cancelled: false,
       preparationAbortController: new AbortController(),
-      deltaHold: '',
       outputSpeechBuffer: '',
       outputSpeechText: '',
       outputBudget: createVoiceAgentOutputTurnV1(streamId),
       outputIncomplete: false,
-      suppressActionDeltas: false,
       outputSeq: 0,
       outputSegmentIndex: 0,
       targetChars: params.speechSegmentTargetChars,
@@ -1180,9 +1311,7 @@ export class VoiceAgentManager {
       if (!stream.cancelled) {
         return false;
       }
-      stream.deltaHold = '';
       stream.outputSpeechBuffer = '';
-      stream.suppressActionDeltas = true;
       voiceAgent.clearChatBuffer();
       if (!stream.events.some((event) => event.t === 'voice_output' && event.output.kind === 'turn_cancelled')) {
         stream.events.push({
@@ -1198,26 +1327,8 @@ export class VoiceAgentManager {
 
     const run = (async () => {
       try {
-        const { ensureCurrent, preparedInstructionsFor } = await this.prepareSystemAppendBlocks(voiceAgent, stream);
-        const prompt = voiceAgent.chatSessionSeeded
-          ? buildVoiceAgentUserTurnPrompt({ userText: params.userText })
-          : buildVoiceAgentSeededUserTurnPrompt({
-              verbosity: voiceAgent.verbosity,
-              initialContext: voiceAgent.initialContext,
-              history: voiceAgent.history,
-              voicePolicy: voiceAgent.voicePolicy,
-              welcomeAlreadyDelivered: voiceAgent.welcomed,
-              userText: params.userText,
-              disabledActionIds: voiceAgent.disabledActionIds,
-              memoryRecallGuidanceEnabled: voiceAgent.memoryRecallGuidanceEnabled,
-              systemAppendBlocks: voiceAgent.systemAppendBlocks,
-            });
-        const followContext = await this.prepareFollowContextForPrompt(
-          voiceAgent.chatBackend,
-          prompt,
-          params.durableUserTranscriptLocalId,
-          params.voiceAgentId,
-          AbortSignal.any([voiceAgent.chatBackend.getRuntimeLifetimeSignal(), stream.preparationAbortController.signal]),
+        const { ensureCurrent, preparedInstructionsFor, prompt, omittedTurns, followContext } = await this.prepareChatTurn(
+          voiceAgent, params.userText, stream, params.durableUserTranscriptLocalId, params.voiceAgentId,
         );
         // Follow hydration is an awaited network read, so a barge-in or explicit
         // cancel can land while it is pending. Delivery is the provider effect
@@ -1226,50 +1337,111 @@ export class VoiceAgentManager {
         // Follow frontier for content nothing ever consumed.
         if (settleCancelled()) return;
         ensureCurrent();
-        const authority = await this.deliverPrompt(
-          voiceAgent,
-          voiceAgent.chatBackend,
-          voiceAgent.chatSessionId,
-          prompt,
-          params.causalPermissionAuthority
-            ? { causalPermissionAuthority: params.causalPermissionAuthority }
-            : undefined,
-          followContext,
-          params.durableUserTranscriptLocalId,
-        );
-        if (settleCancelled()) return;
-        ensureCurrent();
-        if (preparedInstructionsFor) {
-          stream.preparedInstructionsFor = preparedInstructionsFor;
+        if (omittedTurns > 0) {
+          const output = { v: 1, kind: 'display_status', turnId: stream.id, seq: stream.outputSeq,
+            statusId: `${stream.id}:context-fit`, text: VOICE_HISTORY_CONTEXT_FIT_STATUS_TEXT } as const;
+          stream.outputBudget = ingestVoiceAgentOutputEventV1(stream.outputBudget, output).state;
+          stream.events.push({ t: 'voice_output', output });
+          stream.outputSeq += 1;
           stream.onEventsChanged();
         }
-        if (voiceAgent.chatBackend.waitForTurnCompletion) {
-          await voiceAgent.chatBackend.waitForTurnCompletion(this.resolveResponseTimeoutMs());
+        const patchSpeech: Parameters<typeof ingestVoiceAgentStreamingDelta>[1] = (next) => {
+          Object.assign(stream, next);
+        };
+        const directTurn = voiceAgent.chatBackend.streamDirectVoiceTurn;
+        let direct: Awaited<ReturnType<NonNullable<typeof directTurn>>> | undefined;
+        try {
+          if (directTurn) {
+            const authority = resolveExecutionRunInputAuthority({
+              permissionMode: voiceAgent.permissionIntent,
+              ...(params.causalPermissionAuthority ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
+            });
+            if (!authority.ok) throw Object.assign(new Error(authority.error), { code: authority.errorCode });
+            const chunker = createStreamingSpeechTextChunker({ targetChars: stream.targetChars });
+            const publishChunks = (chunks: readonly string[]) => {
+              for (const chunk of chunks) publishVoiceAgentSpeechSegment(stream, patchSpeech, chunk, ' ');
+            };
+            trace?.({ phase: 'agent_dispatch' });
+            direct = await directTurn({
+              userText: params.userText,
+              prompt: renderSessionInputContextPromptV1({
+                transformedUserText: prompt,
+                ...(followContext ? { sessionFollowUpdates: followContext.updates } : {}),
+              }),
+              signal: stream.preparationAbortController.signal,
+              onTextDelta: (delta) => {
+                if (stream.cancelled) return;
+                stream.traceFirstText?.({ phase: 'agent_first_text', source: 'delta' });
+                delete stream.traceFirstText;
+                publishChunks(chunker.push(delta));
+              },
+            });
+            if (settleCancelled()) return;
+            ensureCurrent();
+            publishChunks(chunker.flush());
+            if (direct.sentPreparedPrompt) {
+              if (params.durableUserTranscriptLocalId) followContext?.acknowledgeAccepted({
+                kind: 'admitted_input', localInputId: params.durableUserTranscriptLocalId, userMessageSeq: null,
+              });
+              if (preparedInstructionsFor) stream.preparedInstructionsFor = preparedInstructionsFor;
+            }
+          } else await runVoiceAgentTurn(voiceAgent.chatBackend, async () => {
+            trace?.({ phase: 'agent_dispatch' });
+            await this.deliverPrompt(
+              voiceAgent,
+              voiceAgent.chatBackend,
+              voiceAgent.chatSessionId,
+              prompt,
+              params.causalPermissionAuthority
+                ? { causalPermissionAuthority: params.causalPermissionAuthority }
+                : undefined,
+              followContext,
+              params.durableUserTranscriptLocalId,
+            );
+            if (settleCancelled()) return;
+            ensureCurrent();
+            if (preparedInstructionsFor) {
+              stream.preparedInstructionsFor = preparedInstructionsFor;
+              stream.onEventsChanged();
+            }
+          }, this.resolveResponseTimeoutMs());
+        } finally {
+          trace?.({ phase: 'agent_settled' });
+          if (trace) {
+            delete stream.traceFirstText;
+            delete stream.tracedTools;
+          }
         }
         if (settleCancelled()) return;
-        voiceAgent.chatSessionSeeded = true;
+        if (!direct?.actions.length) {
+          // A barge-in can abandon a proposed tool round before its results
+          // commit the Broker history. Keep pending instructions available.
+          voiceAgent.chatSessionSeeded = true;
+          // Tool results commit the thread without sending any refreshed prompt.
+          if (!direct || direct.sentPreparedPrompt) voiceAgent.chatInstructionsDirty = false;
+        }
         voiceAgent.welcomed = true;
         if (settleCancelled()) return;
 
-        // Flush any held chars that were buffered for action-tag detection.
-        if (settleCancelled()) return;
-        finalizeVoiceAgentStreamingSpeech(stream, (next) => {
-          if (typeof next.deltaHold === 'string') stream.deltaHold = next.deltaHold;
-          if (typeof next.outputSpeechBuffer === 'string') stream.outputSpeechBuffer = next.outputSpeechBuffer;
-          if (typeof next.outputSpeechText === 'string') stream.outputSpeechText = next.outputSpeechText;
-          if (next.outputBudget) stream.outputBudget = next.outputBudget;
-          if (typeof next.outputIncomplete === 'boolean') stream.outputIncomplete = next.outputIncomplete;
-          if (typeof next.outputSeq === 'number') stream.outputSeq = next.outputSeq;
-          if (typeof next.outputSegmentIndex === 'number') stream.outputSegmentIndex = next.outputSegmentIndex;
-        });
+        const extracted = direct ? undefined : this.readChatOutput(voiceAgent);
+        if (extracted) {
+          // Native tool boundaries discard procedural narration. Admit only the
+          // settled answer from native transports, which have no final-answer flag.
+          if (extracted.invalidActionBlock) stream.outputSpeechBuffer = extracted.assistantText;
+          else ingestVoiceAgentStreamingDelta(stream, patchSpeech, voiceAgent.chatBuffer);
+          finalizeVoiceAgentStreamingSpeech(stream, patchSpeech);
+        }
 
         if (settleCancelled()) return;
-        const assistantText = voiceAgent.chatBuffer.trim();
-        const extracted = extractVoiceActionsFromAssistantText(assistantText);
-        this.assertActionBlockPermissions(extracted.actions, authority);
-        const desiredText = this.normalizeAssistantTextForActions(extracted.assistantText, extracted.actions);
-        const finalCandidate = { v: 1, kind: 'turn_final', turnId: stream.id, seq: stream.outputSeq, text: desiredText } as const;
-        let cleanText = fitVoiceAgentOutputTextV1(stream.outputBudget, finalCandidate, '', VOICE_OUTPUT_INCOMPLETE_TEXT);
+        const sideEffects = direct?.actions.map((action, index) => {
+          const seq = stream.outputSeq + index;
+          return { v: 1, kind: 'side_effect', turnId: stream.id, seq, effectId: `${stream.id}:tool:${index}`, action } as const;
+        }) ?? [];
+        // Validate the action batch before publishing any part of it.
+        const outputBudget = sideEffects.reduce((budget, output) => ingestVoiceAgentOutputEventV1(budget, output).state, stream.outputBudget);
+        const desiredText = (direct?.text ?? extracted?.assistantText ?? '').trim();
+        const finalCandidate = { v: 1, kind: 'turn_final', turnId: stream.id, seq: outputBudget.nextSeq, text: desiredText } as const;
+        let cleanText = fitVoiceAgentOutputTextV1(outputBudget, finalCandidate, '', VOICE_OUTPUT_INCOMPLETE_TEXT);
         if (cleanText.length < desiredText.length) {
           stream.outputIncomplete = true;
         }
@@ -1280,67 +1452,38 @@ export class VoiceAgentManager {
             cleanText = stream.outputSpeechText.trimEnd();
           }
         }
-        const admittedActions: VoiceAssistantAction[] = [];
-        const actionEvents: VoiceAgentTurnStreamState['events'] = [];
-        let plannedBudget = stream.outputBudget;
-        let plannedSeq = stream.outputSeq;
-        for (const [actionIndex, action] of extracted.actions.entries()) {
-          const output = {
-            v: 1, kind: 'side_effect', turnId: stream.id, seq: plannedSeq,
-            effectId: `${stream.id}:effect:${actionIndex}`, action,
-          } as const;
-          if (!canAppendVoiceAgentOutputEventsV1(plannedBudget, [
-            output, { ...finalCandidate, seq: plannedSeq + 1, text: `${cleanText}${VOICE_OUTPUT_INCOMPLETE_TEXT}` },
-          ]) || !canAppendVoiceAgentOutputEventsV1(plannedBudget, [
-            output, { ...finalCandidate, seq: plannedSeq + 1, text: `${stream.outputSpeechText.trimEnd()}${VOICE_OUTPUT_INCOMPLETE_TEXT}` },
-          ])) {
-            stream.outputIncomplete = true;
-            break;
-          }
-          admittedActions.push(action);
-          actionEvents.push({ t: 'voice_output', output });
-          plannedBudget = ingestVoiceAgentOutputEventV1(plannedBudget, output).state;
-          plannedSeq += 1;
-        }
-        if (admittedActions.length !== extracted.actions.length) {
-          cleanText = fitVoiceAgentOutputTextV1(plannedBudget, {
-            ...finalCandidate, seq: plannedSeq,
-            text: this.normalizeAssistantTextForActions(extracted.assistantText, admittedActions),
-          }, '', VOICE_OUTPUT_INCOMPLETE_TEXT);
-          if (stream.outputSpeechText && !cleanText.startsWith(stream.outputSpeechText.trimEnd())) {
-            cleanText = stream.outputSpeechText.trimEnd();
-          }
-        }
         if (stream.outputIncomplete) cleanText += VOICE_OUTPUT_INCOMPLETE_TEXT;
         if (settleCancelled()) return;
         appendVoiceAgentHistoryTurn(voiceAgent.history, {
           userText: params.userText,
           assistantText: cleanText,
-          maxTurns: VoiceAgentManager.MAX_HISTORY_TURNS,
-          maxTurnTextChars: VoiceAgentManager.MAX_TURN_TEXT_CHARS,
         });
         if (settleCancelled()) return;
         stream.completedHistory = true;
         if (settleCancelled()) return;
         await params.onTurnFinal?.(cleanText);
         if (settleCancelled()) return;
-        stream.events.push(...actionEvents);
-        stream.outputBudget = plannedBudget;
-        stream.outputSeq = plannedSeq;
+        for (const output of sideEffects) stream.events.push({ t: 'voice_output', output });
         stream.events.push({
           t: 'voice_output',
-          output: { v: 1, kind: 'turn_final', turnId: stream.id, seq: stream.outputSeq, text: cleanText },
+          output: { ...finalCandidate, text: redactTranscriptSecrets(cleanText) },
         });
-        stream.outputSeq += 1;
+        stream.outputSeq = finalCandidate.seq + 1;
       } catch (error: unknown) {
         stream.preparedInstructionsFor = undefined;
         if (settleCancelled()) return;
-        const message = error instanceof Error ? error.message : 'stream_failed';
-        const code =
-          error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
-            ? ((error as { code: string }).code)
-            : undefined;
-        stream.events.push({ t: 'error', error: message, ...(code ? { errorCode: code } : {}) });
+        const failure = normalizeVoiceAgentTurnError(error);
+        const message = failure instanceof Error ? failure.message : 'stream_failed';
+        const code = readExecutionRunErrorCode(failure);
+        const runtimeIssueV1 = readExecutionRunRuntimeIssue(failure);
+        stream.events.push(ExecutionRunTurnStreamEventErrorSchema.parse({
+          t: 'error', error: redactTranscriptSecrets(message), ...(code ? { errorCode: code } : {}),
+          ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}),
+          ...(failure && typeof failure === 'object' && 'usageLimitRecovery' in failure
+            ? { usageLimitRecovery: failure.usageLimitRecovery } : {}),
+          ...(failure && typeof failure === 'object' && 'usageLimitResetAtMs' in failure
+            ? { usageLimitResetAtMs: failure.usageLimitResetAtMs } : {}),
+        }));
       } finally {
         stream.done = true;
         stream.onEventsChanged();
@@ -1431,10 +1574,10 @@ export class VoiceAgentManager {
     if (!voiceAgent) throw new VoiceAgentError('VOICE_AGENT_NOT_FOUND', 'Voice agent not found');
     if (voiceAgent.lifecycleInFlight || voiceAgent.inFlight) throw new VoiceAgentError('VOICE_AGENT_BUSY', 'Voice agent busy');
 
-    voiceAgent.lastUsedAt = this.getNowMs();
 		    const run = (async () => {
           const canReuseChatBackend = voiceAgent.commitIsolation !== true
             && voiceAgent.commitModelId === voiceAgent.chatModelId
+            && isDeepStrictEqual(voiceAgent.chatTeamCredentialModel, voiceAgent.commitTeamCredentialModel)
             && isDeepStrictEqual(voiceAgent.connectedServices, readVoiceCommitConnectedServices(voiceAgent))
             && areVoiceModelSelectionsEqual(
               voiceAgent.chatModelSelection,
@@ -1443,24 +1586,22 @@ export class VoiceAgentManager {
           if (canReuseChatBackend) {
             voiceAgent.clearChatBuffer();
             const effectiveMaxChars =
-              typeof params.maxChars === 'number' && Number.isFinite(params.maxChars) && params.maxChars > 0 ? Math.floor(params.maxChars) : 4000;
+              typeof params.maxChars === 'number' && Number.isFinite(params.maxChars) && params.maxChars > 0 ? Math.floor(params.maxChars) : undefined;
             const prompt = buildVoiceAgentCommitPrompt({
               initialContext: voiceAgent.initialContext,
               history: voiceAgent.history,
               maxChars: effectiveMaxChars,
             });
-            await this.deliverPrompt(
-              voiceAgent,
-              voiceAgent.chatBackend,
-              voiceAgent.chatSessionId,
-              prompt,
-              params.causalPermissionAuthority
-                ? { causalPermissionAuthority: params.causalPermissionAuthority }
-                : undefined,
-            );
-            if (voiceAgent.chatBackend.waitForTurnCompletion) {
-              await voiceAgent.chatBackend.waitForTurnCompletion(this.resolveResponseTimeoutMs());
-            }
+            await runVoiceAgentTurn(voiceAgent.chatBackend,
+              () => this.deliverPrompt(
+                voiceAgent,
+                voiceAgent.chatBackend,
+                voiceAgent.chatSessionId,
+                prompt,
+                params.causalPermissionAuthority
+                  ? { causalPermissionAuthority: params.causalPermissionAuthority }
+                  : undefined,
+              ), this.resolveResponseTimeoutMs());
             const commitText = voiceAgent.chatBuffer.trim();
             voiceAgent.clearChatBuffer();
             return { commitText };
@@ -1470,24 +1611,22 @@ export class VoiceAgentManager {
 
 		      voiceAgent.clearCommitBuffer();
 		      const effectiveMaxChars =
-		        typeof params.maxChars === 'number' && Number.isFinite(params.maxChars) && params.maxChars > 0 ? Math.floor(params.maxChars) : 4000;
+		        typeof params.maxChars === 'number' && Number.isFinite(params.maxChars) && params.maxChars > 0 ? Math.floor(params.maxChars) : undefined;
 		      const prompt = buildVoiceAgentCommitPrompt({
 		        initialContext: voiceAgent.initialContext,
 		        history: voiceAgent.history,
 		        maxChars: effectiveMaxChars,
 		      });
-		      await this.deliverPrompt(
-            voiceAgent,
-            voiceAgent.commitBackend!,
-            voiceAgent.commitSessionId!,
-            prompt,
-            params.causalPermissionAuthority
-              ? { causalPermissionAuthority: params.causalPermissionAuthority }
-              : undefined,
-          );
-		      if (voiceAgent.commitBackend!.waitForTurnCompletion) {
-		        await voiceAgent.commitBackend!.waitForTurnCompletion(this.resolveResponseTimeoutMs());
-		      }
+		      await runVoiceAgentTurn(voiceAgent.commitBackend!,
+            () => this.deliverPrompt(
+              voiceAgent,
+              voiceAgent.commitBackend!,
+              voiceAgent.commitSessionId!,
+              prompt,
+              params.causalPermissionAuthority
+                ? { causalPermissionAuthority: params.causalPermissionAuthority }
+                : undefined,
+            ), this.resolveResponseTimeoutMs());
       const commitText = voiceAgent.commitBuffer.trim();
       return { commitText };
     })();
@@ -1545,36 +1684,11 @@ export class VoiceAgentManager {
     // terminal truth may settle immediately, while same-id resume must still
     // wait for this exact Voice cleanup to finish.
     this.voiceAgents.delete(params.voiceAgentId);
-    this.updateReaper();
     this.notifyActivityChanged(params.voiceAgentId);
 
     await retirement;
 		    return { ok: true };
 		  }
-
-  private async reapIdle(): Promise<void> {
-    const now = this.getNowMs();
-    const reaping: Promise<void>[] = [];
-    for (const voiceAgent of this.voiceAgents.values()) {
-      if (voiceAgent.lifecycleInFlight || voiceAgent.inFlight) continue;
-      if (now - voiceAgent.lastUsedAt <= voiceAgent.idleTtlMs) continue;
-
-      const lifecycle = this.trackWork(voiceAgent, 'lifecycleInFlight', this.beginRetirement(voiceAgent.id, async () => {
-        try {
-          await this.onIdleReaped?.(voiceAgent.id);
-        } finally {
-          if (this.voiceAgents.get(voiceAgent.id) === voiceAgent) {
-            this.voiceAgents.delete(voiceAgent.id);
-            this.updateReaper();
-          }
-          await voiceAgent.dispose();
-        }
-      }));
-      reaping.push(lifecycle);
-    }
-    if (reaping.length === 0) return;
-    await Promise.allSettled(reaping);
-  }
 
   private async cancelActiveTurnStream(
     voiceAgent: VoiceAgentInstance,
@@ -1593,9 +1707,7 @@ export class VoiceAgentManager {
     // Prompt and Follow reads belong to this turn, not the retained native
     // Session. Cancel must release them before joining the turn's settlement.
     stream.preparationAbortController.abort();
-    stream.deltaHold = '';
     stream.outputSpeechBuffer = '';
-    stream.suppressActionDeltas = true;
     voiceAgent.clearChatBuffer();
     if (!stream.events.some((event) => event.t === 'voice_output' && event.output.kind === 'turn_cancelled')) {
       stream.events.push({

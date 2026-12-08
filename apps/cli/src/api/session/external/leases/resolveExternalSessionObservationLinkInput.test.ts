@@ -27,6 +27,7 @@ vi.mock('@/plugins/runtime/reload/runtimeLease', () => ({
     acquireAuthoritativePluginRuntimeRegistryLease: mocks.acquireRuntimeRegistryLease,
 }));
 
+import { createExternalSessionObservationReconciler } from './createExternalSessionObservationReconciler';
 import {
     resolveExternalSessionObservationLinkInput,
     type ExternalSessionObservationLinkedSession,
@@ -114,6 +115,7 @@ const connectedLinked = {
 
 function installRuntime(options: Readonly<{
     current?: boolean;
+    retirementSignal?: AbortSignal;
     externalSessions?: AgentExternalSessionsContribution;
     pluginId?: string;
 }> = {}): void {
@@ -160,6 +162,7 @@ function installRuntime(options: Readonly<{
                     agentId: 'opencode',
                     generation: 'plugin-generation-1',
                     isCurrent: () => options.current ?? true,
+                    retirementSignal: options.retirementSignal,
                     externalSessions: options.externalSessions ?? {
                         resolveLinkedIdentity: mocks.resolveLinkedIdentity,
                         pageTranscript: mocks.pageTranscript,
@@ -494,9 +497,8 @@ describe('resolveExternalSessionObservationLinkInput', () => {
         expect(mocks.release).toHaveBeenCalledOnce();
     });
 
-    it('releases registry custody before plugin work and rejects a late retired result', async () => {
+    it('releases registry custody before identity resolution and carries retirement to live observation admission', async () => {
         const order: string[] = [];
-        let active = true;
         const retirement = new AbortController();
         let settleResolve!: (
             result: Awaited<ReturnType<AgentExternalSessionsContribution['resolveLinkedIdentity']>>,
@@ -534,11 +536,11 @@ describe('resolveExternalSessionObservationLinkInput', () => {
                     installSource: 'localPath',
                 },
             },
-            isCurrent: () => active,
+            isCurrent: () => !retirement.signal.aborted,
             retirementSignal: retirement.signal,
             createInvocationExec: async () => unavailableInvocationExec,
         });
-        installRuntime({ externalSessions: bounded });
+        installRuntime({ externalSessions: bounded, retirementSignal: retirement.signal });
         mocks.release.mockImplementationOnce(async () => {
             order.push('release');
         });
@@ -550,7 +552,6 @@ describe('resolveExternalSessionObservationLinkInput', () => {
         await vi.waitFor(() => {
             expect(resolveLinkedIdentity).toHaveBeenCalledOnce();
         });
-        active = false;
         retirement.abort();
         settleResolve({
             ok: true,
@@ -561,9 +562,24 @@ describe('resolveExternalSessionObservationLinkInput', () => {
             },
         });
 
-        await expect(resolving).resolves.toBeNull();
+        const observation = await resolving;
         expect(order).toEqual(['release', 'resolve-start']);
-        expect(mocks.describeResource).not.toHaveBeenCalled();
+        expect(observation?.resource.retirementSignal).toBe(retirement.signal);
+        if (!observation) throw new Error('Expected the admitted identity to resolve');
+
+        const acquireObserver = vi.fn(async () => ({ dispose: async () => {} }));
+        const reconciler = createExternalSessionObservationReconciler({ acquireObserver });
+        try {
+            await expect(reconciler.reconcileLink({
+                resource: observation.resource,
+                link: observation.link,
+                demand: { passiveEvent: true, persistedPolicy: false, fallbackDemand: false },
+                onFacts: vi.fn(),
+            })).resolves.toEqual({ state: 'superseded' });
+            expect(acquireObserver).not.toHaveBeenCalled();
+        } finally {
+            await reconciler.dispose();
+        }
     });
 });
 

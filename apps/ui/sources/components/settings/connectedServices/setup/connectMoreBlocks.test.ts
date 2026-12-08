@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { projectConnectedServiceRegistryEntries } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 
-import { resolveConnectMoreBlockForRequest, selectConnectMoreOffer, CONNECT_MORE_BROWSE_ID, readConnectedServiceSetupResult } from './connectMoreBlocks';
+import { selectConnectMoreOffer, readConnectedServiceSetupResult } from './connectMoreBlocks';
 
 type Entry = Parameters<typeof selectConnectMoreOffer>[0]['catalog'][number];
 
@@ -34,14 +37,17 @@ describe('selectConnectMoreOffer', () => {
     const keyed = entry('anthropic', { connectedCount: 1 });
     const github = entry('github', { section: 'tools', usedBy: [], usedByAgentIds: [] });
 
-    it('offers, on the page, the agents’ services nobody connected and nobody set aside, and browses the rest', () => {
+    it('keeps connected agent services available for another account with their count, respecting dismissals and availability', () => {
+        const unavailable = entry('unavailable', { canAdd: false, connectedCount: 2 });
         const offer = selectConnectMoreOffer({
             layout: 'section',
-            catalog: [claude, gemini, keyed, github],
-            connectableKeys: new Set(['claude', 'gemini']),
+            catalog: [claude, gemini, keyed, github, unavailable],
             hidden: new Set(['connect:gemini']),
         });
-        expect(offer.offered.map((candidate) => candidate.serviceKey)).toEqual(['claude']);
+        expect(offer.offered.map(({ serviceKey, connectedCount }) => ({ serviceKey, connectedCount }))).toEqual([
+            { serviceKey: 'claude', connectedCount: 0 },
+            { serviceKey: 'anthropic', connectedCount: 1 },
+        ]);
         expect(offer.browse).toBe(true);
     });
 
@@ -56,35 +62,47 @@ describe('selectConnectMoreOffer', () => {
         const offer = selectConnectMoreOffer({
             layout: 'firstRun',
             catalog: [...featured, openai, anthropic, github],
-            connectableKeys: new Set(['claude', 'chatgpt', 'gemini', 'openai', 'anthropic']),
             hidden: new Set(),
         });
         expect(offer.offered.map((candidate) => candidate.serviceKey)).toEqual(['claude', 'chatgpt', 'gemini']);
         expect(offer.browse).toBe(true);
     });
 
+    it('features a dynamic service from its declared setup facts without a built-in alias', () => {
+        const service = { pluginId: 'acme.portable-auth', localId: 'acme' };
+        const descriptor = projectConnectedAccountDescriptorV1({
+            descriptor: {
+                id: service.localId,
+                title: 'Acme account',
+                authentication: {
+                    defaultModeId: 'device',
+                    account: { artifactId: 'account-auth', exportName: 'activate' },
+                    modes: [{ id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none' }],
+                },
+                ui: { setup: { order: 2, firstRun: true, catalogDescription: 'Acme account' } },
+            },
+            serviceId: service.localId,
+            pluginId: service.pluginId,
+            provenance: 'external',
+            sourceKind: 'account_release',
+            availability: { state: 'available', reason: 'account_declaration' },
+            diagnostics: [],
+        });
+        const registryEntry = projectConnectedServiceRegistryEntries({
+            scopeKey: 'account-cloud', status: 'ready', descriptors: [descriptor], conflicts: [], errorReason: null,
+        }).find((candidate) => candidate.service?.pluginId === service.pluginId && candidate.service.localId === service.localId);
+        if (!registryEntry) throw new Error('Expected the projected Acme service');
+        const dynamic = entry(buildQualifiedPluginContributionKey(service), { service, entry: registryEntry });
+        expect(selectConnectMoreOffer({ layout: 'firstRun', catalog: [github, dynamic], hidden: new Set() }).offered).toEqual([dynamic]);
+    });
+
     it('does not browse when every addable service is already a block', () => {
         const offer = selectConnectMoreOffer({
             layout: 'section',
             catalog: [claude],
-            connectableKeys: new Set(['claude']),
             hidden: new Set(),
         });
+        expect(offer.offered).toEqual([claude]);
         expect(offer.browse).toBe(false);
-    });
-});
-
-describe('resolveConnectMoreBlockForRequest', () => {
-    const offered = [entry('gemini')];
-
-    it('opens a requested service from its own block when it has one, else from browse', () => {
-        expect(resolveConnectMoreBlockForRequest({ request: { kind: 'service', serviceKey: 'gemini' }, offered, browse: true, openId: null })).toBe('gemini');
-        expect(resolveConnectMoreBlockForRequest({ request: { kind: 'service', serviceKey: 'claude' }, offered, browse: true, openId: null })).toBe(CONNECT_MORE_BROWSE_ID);
-        expect(resolveConnectMoreBlockForRequest({ request: { kind: 'reconnect', serviceKey: 'gemini', accountId: 'a' }, offered, browse: true, openId: null })).toBe(CONNECT_MORE_BROWSE_ID);
-        expect(resolveConnectMoreBlockForRequest({ request: { kind: 'catalog' }, offered, browse: true, openId: null })).toBe(CONNECT_MORE_BROWSE_ID);
-    });
-
-    it('keeps an open panel where it is (the panel follows the new target)', () => {
-        expect(resolveConnectMoreBlockForRequest({ request: { kind: 'catalog' }, offered, browse: true, openId: 'gemini' })).toBe('gemini');
     });
 });

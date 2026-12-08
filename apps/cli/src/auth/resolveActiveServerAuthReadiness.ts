@@ -12,14 +12,16 @@
  */
 
 import {
-  readSettings,
+  CliReloginRequiredError,
   readStoredCredentials,
   type StoredCredentials,
 } from '@/persistence';
+import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 
 import {
   validateStoredAuthTokenAgainstActiveServer,
   type ActiveServerStoredTokenValidationResult,
+  type StoredTokenValidationReason,
 } from './validateStoredAuthTokenAgainstActiveServer';
 
 export type ActiveServerAuthUnusableReason = 'no-credentials' | 'credentials-rejected';
@@ -31,6 +33,8 @@ export type ActiveServerAuthReadiness = Readonly<{
   credentialState: CredentialReadinessState;
   authenticated: boolean;
   unusableReason: ActiveServerAuthUnusableReason | null;
+  /** Closed, content-free reason when the credential is missing-by-refusal or not valid (for example `identity_mismatch`). */
+  credentialReason: StoredTokenValidationReason | CliReloginRequiredError['code'] | null;
   /** Readable label of the account the relay validated (from the same profile read); null when unknown. */
   accountLabel: string | null;
   machineId: string | null;
@@ -40,7 +44,7 @@ export type ActiveServerAuthReadiness = Readonly<{
 
 type ActiveServerAuthReadinessDeps = Readonly<{
   readCredentialsFn?: typeof readStoredCredentials;
-  readSettingsFn?: typeof readSettings;
+  readMachineRegistrationFn?: typeof readMachineRegistration;
   validateTokenFn?: (token: string, signal?: AbortSignal) => Promise<ActiveServerStoredTokenValidationResult>;
   signal?: AbortSignal;
 }>;
@@ -50,24 +54,28 @@ export async function resolveActiveServerAuthReadiness(
 ): Promise<ActiveServerAuthReadiness> {
   deps.signal?.throwIfAborted();
   const readCredentialsFn = deps.readCredentialsFn ?? readStoredCredentials;
-  const readSettingsFn = deps.readSettingsFn ?? readSettings;
+  const readMachineRegistrationFn = deps.readMachineRegistrationFn ?? readMachineRegistration;
   const validateTokenFn = deps.validateTokenFn ?? validateStoredAuthTokenAgainstActiveServer;
-  const [credentials, settings] = await Promise.all([
-    readCredentialsFn(),
-    readSettingsFn(),
+  // An obsolete stored bearer reads as signed out with its typed reason, so
+  // status reports it and login proceeds to replace the file.
+  let credentialReadReason: CliReloginRequiredError['code'] | null = null;
+  const [credentials, registration] = await Promise.all([
+    readCredentialsFn().catch((error: unknown) => {
+      if (!(error instanceof CliReloginRequiredError)) throw error;
+      credentialReadReason = error.code;
+      return null;
+    }),
+    readMachineRegistrationFn(),
   ]);
   deps.signal?.throwIfAborted();
 
-  const machineIdRaw = settings?.machineId;
-  const machineId = typeof machineIdRaw === 'string' && machineIdRaw.trim().length > 0
-    ? machineIdRaw.trim()
-    : null;
+  const machineId = resolveRegisteredMachineId(registration);
   // `machineId` is only a locally allocated identity. The scoped confirmation
   // bit is written by the canonical registration owner after the Home accepts
   // that identity, and is cleared when credentials/account identity changes.
   const machineRegistrationState: MachineRegistrationState = machineId === null
     ? 'no-local-id'
-    : settings?.machineIdConfirmedByServer === true
+    : registration.confirmedByServer === true
       ? 'server-confirmed'
       : 'local-only';
   const machineRegistered = machineRegistrationState === 'server-confirmed';
@@ -78,6 +86,7 @@ export async function resolveActiveServerAuthReadiness(
       credentialState: 'missing',
       authenticated: false,
       unusableReason: 'no-credentials',
+      credentialReason: credentialReadReason,
       accountLabel: null,
       machineId,
       machineRegistrationState,
@@ -95,7 +104,7 @@ export async function resolveActiveServerAuthReadiness(
   ) {
     const { fetchAccountEncryptionCurrentness } = await import('@/api/client/connectedServiceCredentialApi');
     await fetchAccountEncryptionCurrentness({
-      token: credentials.token,
+      credentials: credentials, token: credentials.token,
       ...(deps.signal ? { signal: deps.signal } : {}),
     }).catch(() => {
       deps.signal?.throwIfAborted();
@@ -108,6 +117,7 @@ export async function resolveActiveServerAuthReadiness(
     credentialState,
     authenticated: credentialState === 'valid',
     unusableReason: rejected ? 'credentials-rejected' : null,
+    credentialReason: validation.state === 'valid' ? null : validation.reasonCode,
     accountLabel: validation.state === 'valid' ? validation.accountLabel ?? null : null,
     machineId,
     machineRegistrationState,

@@ -3,18 +3,10 @@ import { Dirent } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
+import type { ConfiguredSshHostV1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
 
-export type DiscoveredSshHostSource = 'ssh-config' | 'known-hosts';
-
-export type DiscoveredSshHost = Readonly<{
-  id: string;
-  alias: string;
-  hostname: string;
-  port: number | null;
-  username: string | null;
-  source: DiscoveredSshHostSource;
-  sourcePath: string | null;
-}>;
+export type DiscoveredSshHost = Readonly<ConfiguredSshHostV1>;
+export type DiscoveredSshHostSource = DiscoveredSshHost['source'];
 
 export type DiscoverConfiguredSshHostsFs = Readonly<{
   readFile: (path: string, encoding: BufferEncoding) => Promise<string> | string;
@@ -388,18 +380,13 @@ function buildHost(params: Readonly<{
 }
 
 function buildTargetKey(host: DiscoveredSshHost): string {
-  return [
-    host.source === 'ssh-config' ? host.alias.toLowerCase() : '',
-    host.hostname.toLowerCase(),
-    String(host.port ?? ''),
-    host.username?.toLowerCase() ?? '',
-  ].join('\0');
+  return [buildHostPortKey(host), host.username ?? ''].join('\0');
 }
 
 function buildHostPortKey(host: DiscoveredSshHost): string {
   return [
     host.hostname.toLowerCase(),
-    String(host.port ?? ''),
+    String(host.port ?? 22),
   ].join('\0');
 }
 
@@ -440,8 +427,9 @@ function resolveTildePath(path: string, homeDir: string, baseDir: string): strin
 async function readTextIfPresent(fs: DiscoverConfiguredSshHostsFs, path: string): Promise<string | null> {
   try {
     return await fs.readFile(path, 'utf8');
-  } catch {
-    return null;
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return null;
+    throw error;
   }
 }
 
@@ -449,8 +437,9 @@ async function readDirIfPresent(fs: DiscoverConfiguredSshHostsFs, path: string):
   if (!fs.readdir) return [];
   try {
     return await fs.readdir(path, { withFileTypes: true });
-  } catch {
-    return [];
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
+    throw error;
   }
 }
 

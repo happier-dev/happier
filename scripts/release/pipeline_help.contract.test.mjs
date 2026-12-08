@@ -154,7 +154,7 @@ test('pipeline CLI help reflects expanded Expo environment support', async () =>
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 30_000,
   });
-  assert.match(downloadHelp, /internaldev\|internalpreview\|dev\|preview\|production/);
+  assert.match(downloadHelp, /internaldev\|internalpreview\|dev\|preview\|alpha\|production/);
 
   const publishHelp = execFileSync(process.execPath, [pipelineCli, 'help', 'expo-publish-apk-release'], {
     cwd: repoRoot,
@@ -163,7 +163,7 @@ test('pipeline CLI help reflects expanded Expo environment support', async () =>
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 30_000,
   });
-  assert.match(publishHelp, /internaldev\|internalpreview\|dev\|preview\|production/);
+  assert.match(publishHelp, /internaldev\|internalpreview\|dev\|preview\|alpha\|production/);
 
   const submitHelp = execFileSync(process.execPath, [pipelineCli, 'help', 'expo-submit'], {
     cwd: repoRoot,
@@ -185,7 +185,7 @@ test('pipeline CLI help reflects expanded Tauri environment support', async () =
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 30_000,
     });
-    assert.match(help, /dev\|preview\|production/);
+    assert.match(help, /dev\|preview\|alpha\|production/);
   }
 });
 
@@ -274,6 +274,7 @@ test('pipeline help covers every supported subcommand', async () => {
   for (const name of allowlist) {
     if (!unique.includes(name)) unique.push(name);
   }
+  assert.ok(unique.length > 0, 'expected the supported-subcommand inventory to be nonempty');
 
   const style = createAnsiStyle({ enabled: false });
   for (const cmd of unique) {

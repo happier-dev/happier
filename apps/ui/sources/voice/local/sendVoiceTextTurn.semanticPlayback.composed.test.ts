@@ -4,7 +4,7 @@ import {
   ingestVoiceAgentOutputEventV1,
   VoiceAgentOutputEventV1Schema,
   type VoiceAgentOutputEventV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/voice/outputEvents';
 import {
   finalizeVoiceAgentStreamingSpeech,
   ingestVoiceAgentStreamingDelta,
@@ -69,8 +69,6 @@ describe('accepted semantic speech playback', () => {
       const playbackController = createVoicePlaybackController();
       const stream = {
         done: false,
-        suppressActionDeltas: false,
-        deltaHold: '',
         outputSpeechBuffer: '',
         outputSpeechText: '',
         outputBudget: createVoiceAgentOutputTurnV1('semantic-turn'),

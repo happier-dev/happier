@@ -1,9 +1,15 @@
-import type { ActionExecutorContext, BackendTargetRefV2, ExternalActionTargetV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ExternalActionTargetV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import type { ResolveSessionTransportContextResult } from '@/session/services/resolveSessionTransportContext';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { ExecutionRunAppliedParentSelection } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
+import type { CliSessionActionTransport } from '../transport/cliActionTransport';
+import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
+import { SessionOwnerWorkspaceV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataPresentationSchemasV1';
 
 type SessionMetadataReaderInput = Parameters<typeof readSessionLegacyMetadata>[0];
 
@@ -37,14 +43,14 @@ export function createCliBoundSessionMetadataReader(params: SessionMetadataReade
           accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession });
         return currentSessionMetadata;
       }
-      const rawSession = await fetchSessionById({ token: params.token, sessionId, ...(signal ? { signal } : {}) });
+      const rawSession = await fetchSessionById({ reason: 'requester-binding', token: params.token, sessionId, ...(signal ? { signal } : {}) });
       // A Session bearer cannot open Account-private owner metadata.
       if (!rawSession || rawSession.id !== sessionId) return null;
       const mode = resolveSessionStoredContentEncryptionMode(rawSession);
       if (mode === 'e2ee' && params.mode !== 'e2ee') return null;
       currentSessionMetadata = mode === 'plain'
         ? readSessionLegacyMetadata({ mode, ctx: null, rawSession })
-        : params.mode === 'e2ee' ? readSessionLegacyMetadata({ mode, ctx: params.ctx, rawSession }) : null;
+        : params.mode === 'e2ee' && params.ctx ? readSessionLegacyMetadata({ mode, ctx: params.ctx, rawSession }) : null;
       return currentSessionMetadata;
     } catch {
       currentSessionMetadata = null;
@@ -56,17 +62,38 @@ export function createCliBoundSessionMetadataReader(params: SessionMetadataReade
 type CallerSessionFacts = Readonly<{
   metadata: Readonly<Record<string, unknown>> | null;
   workDepth: unknown;
-  backendTarget: BackendTargetRefV2 | null | undefined;
+  botPausedAt?: number | null;
+  backendTarget: PersistedBackendTargetRefV2 | null | undefined;
   machineId: string | null;
   directory: string | null;
+  readAppliedChildSelection?: () => Promise<ExecutionRunAppliedParentSelection>;
 }>;
 
-/** One caller-identity owner shared by Agent admission and Workflow ingress. */
+export function projectCliRawSessionCallerFacts(
+  rawSession: RawSessionRecord,
+  metadata: Readonly<Record<string, unknown>>,
+): Pick<CallerSessionFacts, 'metadata' | 'workDepth' | 'botPausedAt' | 'machineId' | 'directory'> {
+  const readString = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null;
+  const machineId = readString(rawSession.machineId) ?? readString(metadata.machineId);
+  const candidatePath = readString(metadata.path) ?? readString(rawSession.path) ?? '';
+  return {
+    metadata,
+    workDepth: rawSession.workDepth,
+    botPausedAt: rawSession.botPausedAt,
+    machineId,
+    directory: machineId ? resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath }).machinePath || null
+      : candidatePath || null,
+  };
+}
+
+/** Resolves Session caller facts, including the approved Session selector for Artifact publication. */
 export async function resolveCliActionCallerSession(params: Readonly<{
   context: ActionExecutorContext;
   credentials?: StoredCredentials;
   boundSessionId?: string;
-  readBoundSession?: () => Promise<CallerSessionFacts>;
+  reviewedWorkspaceSessionId?: string;
+  readBoundSession?: () => Promise<CallerSessionFacts | null>;
+  callSessionRpcForTransport?: CliSessionActionTransport['callSessionRpcForTransport'];
   resolveTransportForSession: (sessionId: string, signal?: AbortSignal) => Promise<Extract<ResolveSessionTransportContextResult, { ok: true }> | Readonly<{ ok: false }>>;
 }>): Promise<(CallerSessionFacts & Readonly<{ sessionId: string }>) | null> {
   const callerSessionId = params.context.actionCaller?.kind === 'session'
@@ -74,21 +101,50 @@ export async function resolveCliActionCallerSession(params: Readonly<{
   const sessionId = typeof callerSessionId === 'string' ? callerSessionId.trim() : '';
   if (!sessionId || (params.context.actionCaller?.kind === 'session'
     && params.context.defaultSessionId !== sessionId)) return null;
-  if (sessionId === params.boundSessionId) return params.readBoundSession
-    ? { sessionId, ...await params.readBoundSession() } : null;
-  // A selector is not authenticated Session identity.
-  if (params.context.actionCaller?.kind !== 'session') return null;
+  const isBoundSession = sessionId === params.boundSessionId;
+  if (isBoundSession && params.readBoundSession) {
+    const session = await params.readBoundSession();
+    if (!session) return null;
+    return { sessionId, ...session, directory: session.machineId ? resolveSessionWorkspaceRootForMachine({
+      metadata: session.metadata, machineId: session.machineId, candidatePath: session.directory ?? '',
+    }).machinePath || null : session.directory };
+  }
+  // A host may select a workspace through an approved publication from its own Session.
+  const usesReviewedWorkspace = params.context.actionCaller?.kind === 'host'
+    && sessionId === params.reviewedWorkspaceSessionId;
+  if (params.context.actionCaller?.kind !== 'session' && !isBoundSession && !usesReviewedWorkspace) return null;
   const transport = await params.resolveTransportForSession(sessionId, params.context.signal);
   if (!transport.ok || transport.sessionId !== sessionId || transport.rawSession.id !== sessionId || !params.credentials) return null;
+  if (usesReviewedWorkspace && transport.rawSession.effectiveAccess?.level !== 'owner') return null;
   const metadata = tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
     accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession });
   if (!metadata) return null;
-  const readString = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null;
   const { resolveBackendTargetFromSessionMetadata } = await import('@/session/backendTargets/resolveBackendTargetFromSessionMetadata');
-  return { sessionId, metadata, workDepth: transport.rawSession.workDepth,
-    backendTarget: resolveBackendTargetFromSessionMetadata(metadata),
-    machineId: readString(transport.rawSession.machineId) ?? readString(metadata?.machineId),
-    directory: readString(metadata?.path) ?? readString(transport.rawSession.path) };
+  const backendTarget = resolveBackendTargetFromSessionMetadata(metadata);
+  const source = params.context.sessionInputSource;
+  const turnId = source && typeof source === 'object' && 'sourceTurnId' in source
+    && typeof source.sourceTurnId === 'string' ? source.sourceTurnId : undefined;
+  const readAppliedChildSelection = async (): Promise<ExecutionRunAppliedParentSelection> => {
+    params.context.signal?.throwIfAborted();
+    if (!turnId || !backendTarget || !params.callSessionRpcForTransport) return { status: 'unavailable' };
+    try {
+      const response = await params.callSessionRpcForTransport(transport,
+        SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1, { turnId }, params.context.signal, null);
+      params.context.signal?.throwIfAborted();
+      const { SessionAgentStartSelectionResponseV1Schema } = await import('./agentStartSelectionRpc');
+      const parsed = SessionAgentStartSelectionResponseV1Schema.safeParse(response);
+      if (!parsed.success || parsed.data.sessionId !== sessionId || parsed.data.turnId !== turnId) {
+        return { status: 'unavailable' };
+      }
+      if (parsed.data.selection.status === 'applied'
+        && buildBackendTargetKeyV2(parsed.data.selection.backendTarget) !== buildBackendTargetKeyV2(backendTarget)) {
+        return { status: 'unavailable' };
+      }
+      return parsed.data.selection;
+    } catch { params.context.signal?.throwIfAborted(); return { status: 'unavailable' }; }
+  };
+  return { sessionId, ...projectCliRawSessionCallerFacts(transport.rawSession, metadata),
+    backendTarget, ...(!isBoundSession && params.context.actionCaller?.kind === 'session' ? { readAppliedChildSelection } : {}) };
 }
 
 /** The caller's workspace is resolved before signing, never from the relay host. */
@@ -97,8 +153,17 @@ export async function resolveCliActionCallerWorkflowTarget(params: Parameters<ty
 }>): Promise<Extract<ExternalActionTargetV1, { kind: 'machine' }> | null> {
   if (params.target && params.target.kind !== 'machine') return null;
   const session = await resolveCliActionCallerSession(params);
+  return projectCliSessionWorkflowTarget(session, params.target);
+}
+
+export function projectCliSessionWorkflowTarget(
+  session: Pick<CallerSessionFacts, 'machineId' | 'directory' | 'metadata'> | null,
+  target?: Extract<ExternalActionTargetV1, { kind: 'machine' }>,
+): Extract<ExternalActionTargetV1, { kind: 'machine' }> | null {
   if (!session?.machineId || !session.directory
-    || params.target && params.target.machineId !== session.machineId) return null;
-  return params.target?.project ? params.target : { kind: 'machine', machineId: session.machineId,
-    project: { machineId: session.machineId, directory: session.directory } };
+    || target && target.machineId !== session.machineId) return null;
+  const workspaceId = SessionOwnerWorkspaceV1Schema.shape.workspaceId.safeParse(session.metadata?.workspaceId);
+  return target?.project ? target : { kind: 'machine', machineId: session.machineId,
+    project: { machineId: session.machineId, directory: session.directory,
+      ...(workspaceId.success && workspaceId.data ? { workspaceRefId: workspaceId.data } : {}) } };
 }

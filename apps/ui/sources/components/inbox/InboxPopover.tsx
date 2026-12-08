@@ -1,14 +1,20 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InboxModelBoundary, useInboxModel } from '@/hooks/inbox/useInboxModel';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { InboxContent } from './InboxContent';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import type { FloatingOverlayScrollProps } from '@/components/ui/overlays/FloatingOverlay';
+
+const LazyInboxContentList = retryableLazy<React.ComponentProps<typeof import('./InboxContent')['InboxContentList']>>(
+    () => import('./InboxContent').then((module) => ({ default: module.InboxContentList })),
+);
 import { countInbox } from './inboxCounts';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 /**
  * The Inbox as the rail's popover (lab `inbox-I2`): it names itself and its count, "Open Inbox" is its
@@ -19,6 +25,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 export const InboxPopoverContent = React.memo(function InboxPopoverContent(props: Readonly<{
     close: () => void;
     onOpenInbox: () => void;
+    scrollProps?: FloatingOverlayScrollProps;
 }>) {
     return (
         <InboxModelBoundary>
@@ -30,26 +37,30 @@ export const InboxPopoverContent = React.memo(function InboxPopoverContent(props
 const OpenInboxPopoverContent = React.memo(function OpenInboxPopoverContent(props: Readonly<{
     close: () => void;
     onOpenInbox: () => void;
+    scrollProps?: FloatingOverlayScrollProps;
 }>) {
     const { theme } = useUnistyles();
     const model = useInboxModel();
     const { close, onOpenInbox } = props;
     const openInbox = React.useCallback(() => { close(); onOpenInbox(); }, [close, onOpenInbox]);
     // The number the rail badge that opened this shows: everything in the Inbox.
-    const inboxCount = countInbox(model);
+    const inboxCount = model.artifactSource.phase === 'current' ? countInbox(model) : null;
+    const header = (
+        <View style={styles.header}>
+            <Text accessibilityRole="header" style={styles.title}>{t('tabs.inbox')}</Text>
+            {inboxCount !== null && inboxCount > 0 ? <Text testID="inbox.popover.count" style={styles.count}>{String(inboxCount)}</Text> : null}
+            <View style={styles.grow} />
+            <HappierPressable testID="inbox.popover.open" accessibilityRole="button" accessibilityLabel={t('inbox.openInbox')} onPress={openInbox} style={({ pressed }) => [styles.openAction, pressed ? styles.openActionPressed : null]}>
+                <Text style={styles.openLabel}>{t('inbox.openInbox')}</Text>
+                <Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />
+            </HappierPressable>
+        </View>
+    );
     return (
-        <>
-            <View style={styles.header}>
-                <Text accessibilityRole="header" style={styles.title}>{t('tabs.inbox')}</Text>
-                {inboxCount > 0 ? <Text testID="inbox.popover.count" style={styles.count}>{String(inboxCount)}</Text> : null}
-                <View style={styles.grow} />
-                <Pressable testID="inbox.popover.open" accessibilityRole="button" accessibilityLabel={t('inbox.openInbox')} onPress={openInbox} hitSlop={8} style={({ pressed }) => [styles.openAction, pressed ? styles.openActionPressed : null]}>
-                    <Text style={styles.openLabel}>{t('inbox.openInbox')}</Text>
-                    <Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />
-                </Pressable>
-            </View>
-            <InboxContent model={model} onBeforeNavigate={close} onOpenInbox={openInbox} presentation="popover" />
-        </>
+        <React.Suspense fallback={header}>
+            <LazyInboxContentList model={model} onBeforeNavigate={close} onOpenInbox={openInbox} presentation="popover"
+                testID="inbox.popover.list" scrollProps={props.scrollProps} header={header} />
+        </React.Suspense>
     );
 });
 

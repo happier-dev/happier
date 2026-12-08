@@ -1,5 +1,5 @@
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 
@@ -20,6 +20,28 @@ afterEach(() => {
 });
 
 describe('useSessionMetadata', () => {
+    it('does zero title projection work for unrelated session keys and updates its own title', async () => {
+        const previous = storage.getState();
+        const own = createSessionFixture({ id: 'own', serverId: 'home-a', metadata: { name: 'Initial', host: 'host', path: '/own' } });
+        const project = vi.fn(readableSessionDisplayTitle);
+        let renders = 0;
+        try {
+            storage.setState({ sessions: { own }, sessionListRowsByServerId: {} });
+            const hook = await renderHook(() => {
+                renders++;
+                return useSessionDisplayNameProjections([{ sessionId: 'own', serverId: 'home-a' }], project);
+            });
+            const before = renders;
+            project.mockClear();
+            await act(async () => storage.setState(state => ({ sessions: { ...state.sessions, other: createSessionFixture({ id: 'other' }) } })));
+            expect(project).toHaveBeenCalledTimes(0);
+            expect(renders).toBe(before);
+            await act(async () => storage.setState({ sessions: { own: { ...own, metadata: { ...own.metadata!, name: 'Changed' } } } }));
+            expect(hook.getCurrent()).toEqual(['Changed']);
+            expect(renders).toBe(before + 1);
+            await hook.unmount();
+        } finally { storage.setState(previous); }
+    });
     it('does not disclose a same-id live record from another Home', async () => {
         const previousState = storage.getState();
         try {

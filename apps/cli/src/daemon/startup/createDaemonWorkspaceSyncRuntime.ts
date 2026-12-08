@@ -1,7 +1,7 @@
+import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSyncNativeRuntime';
 import {
   assertMutagenEngineArtifactPayload,
   ensureInstalledFirstPartyComponent,
-  MUTAGEN_ENGINE_VERSION,
   resolveInstalledFirstPartyComponentPaths,
   resolveMutagenEngineArtifactPaths,
   resolveMutagenEngineArtifactTarget,
@@ -29,7 +29,6 @@ import {
   type WorkspaceSyncTargetFileRead,
   type WorkspaceSyncTargetEntryObserve,
 } from '@/workspaces/sync/workspaceSyncController';
-import type { WorkspaceSyncMachineTunnelOpen } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import {
   createWorkspaceSyncHandoffAdapter,
   type PrepareWorkspaceSyncHandoffInput,
@@ -50,7 +49,7 @@ import {
   type SpawnWorkspaceSyncSidecar,
   type WorkspaceSyncSidecarLifecycleDependencies,
 } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';
-import type { ManagedWorkspaceSync, WorkspaceSyncRelationshipPreparation } from '@/workspaces/sync/workspaceSyncTypes';
+import type { ManagedWorkspaceSync } from '@/workspaces/sync/workspaceSyncTypes';
 import type { WorkspaceSyncRelationshipOwner } from '@/workspaces/sync/workspaceSyncRelationshipOwner';
 import type { Duplex } from 'node:stream';
 import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHappierProcessRoots';
@@ -76,9 +75,7 @@ export type DaemonWorkspaceSyncRuntimeDependencies = Readonly<{
   releaseChannel: PublicReleaseRingId;
   resolveWorkspaceRef(id: string, copyOperationId?: string): WorkspaceSyncResolvedRef | null | Promise<WorkspaceSyncResolvedRef | null>;
   rootOwnershipManager: WorkspaceRootOwnershipManager;
-  prepareRelationshipTarget(definition: WorkspaceSyncRelationshipV1, signal?: AbortSignal, preparation?: WorkspaceSyncRelationshipPreparation): Promise<Readonly<{
-    ownershipHandles?: readonly WorkspaceRootOwnershipHandle[];
-  }> | void>;
+  prepareRelationshipTarget: NonNullable<WorkspaceSyncControllerOptions['prepareRelationshipTarget']>;
   recoverCopyOnceTarget?(operation: WorkspaceSyncCopyOnceV1): Promise<Readonly<{
     release(reason: 'abort' | 'commit'): Promise<void>;
   }>>;
@@ -87,12 +84,18 @@ export type DaemonWorkspaceSyncRuntimeDependencies = Readonly<{
   createBroker: WorkspaceSyncSidecarLifecycleDependencies['createBroker'];
   spawnSidecar: SpawnWorkspaceSyncSidecar;
   launchLocalAgent: LaunchWorkspaceSyncLocalAgent;
+  openPrivateLocalWorkspaceAgentStream?: WorkspaceSyncControllerOptions['openPrivateLocalWorkspaceAgentStream'];
+  openManagedWorkspaceAgentStream?: WorkspaceSyncControllerOptions['openManagedWorkspaceAgentStream'];
+  admitRelationshipTransfer?: WorkspaceSyncControllerOptions['admitRelationshipTransfer'];
+  resolvePrivateWorkspaceRoot?: WorkspaceSyncControllerOptions['resolvePrivateWorkspaceRoot'];
   stopRetainedNativeProcesses?: () => Promise<void>;
-  openMachineCarrierTunnel?: WorkspaceSyncMachineTunnelOpen;
-  handoffRelationshipController?: Pick<ManagedWorkspaceSync, 'flush'>;
+  openMachineCarrierTunnel?: WorkspaceSyncControllerOptions['openMachineCarrierTunnel'];
+  handoffRelationshipController?: WorkspaceSyncHandoffAdapterDeps['relationshipController'];
   handoffPrepareBetween?: WorkspaceSyncHandoffAdapterDeps['prepareBetween'];
   resolveHandoffExecutionInput?: WorkspaceSyncHandoffAdapterDeps['resolveExecutionInput'];
   relationshipOwner?: Pick<WorkspaceSyncRelationshipOwner, 'materializeEndpoints' | 'prepareCreate'>;
+  preparePrivateExecution?: WorkspaceSyncHandoffAdapterDeps['preparePrivateExecution'];
+  resolveHandoffRelationshipOwner?: WorkspaceSyncHandoffAdapterDeps['resolveRelationshipOwner'];
   stageConflictResolutionAtTarget?: NonNullable<WorkspaceSyncControllerOptions['stageConflictResolutionAtTarget']>;
   applyStagedConflictResolutionAtTarget?: NonNullable<WorkspaceSyncControllerOptions['applyStagedConflictResolutionAtTarget']>;
   discardStagedConflictResolutionAtTarget?: NonNullable<WorkspaceSyncControllerOptions['discardStagedConflictResolutionAtTarget']>;
@@ -114,12 +117,6 @@ export type DaemonWorkspaceSyncRuntimeDependencies = Readonly<{
   ensurePrivateDirectory?: (path: string) => Promise<void>;
   randomBytes?: (length: number) => Uint8Array;
   randomId?: () => string;
-  /**
-   * Retired legacy-state availability assertion derived by the production
-   * composition from its one startup inspection; enforced by the controller
-   * before every state-touching entry point.
-   */
-  assertLegacyStateAvailable?: () => void;
   onStatusPublished?: (status: WorkspaceSyncStatusV1) => void;
   onEngineReadinessPublished?: (readiness: WorkspaceSyncRuntimeReadinessV1['engine']) => void;
 }>;
@@ -129,6 +126,8 @@ export type DaemonWorkspaceSyncRuntime = Readonly<{
   managedWorkspaceSync: ManagedWorkspaceSync;
   openExternalStream(input: Readonly<{ endpointId: string; signal?: AbortSignal }>): Promise<Duplex>;
   openRootedAgent: WorkspaceSyncLocalAgentStreamOpen;
+  resolveNativeAgent(): Promise<Readonly<{ executablePath: string; sha256?: string }>>;
+  reconcilePrivateRelationships(): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
   readProcessRoots(): readonly HappierProcessRootSource[];
@@ -172,29 +171,9 @@ export function createDaemonWorkspaceSyncRuntime(
   const resolveRuntime = () => {
     if (verifiedRuntime) return verifiedRuntime;
     const pending = Promise.resolve().then(async () => {
-      const targetTriple = resolveTarget();
-      const validatePayload = (payloadRoot: string) => assertPayload({
-        payloadRoot,
-        targetTriple,
-        engineVersion: MUTAGEN_ENGINE_VERSION,
-      });
-      let installed: InstalledPaths;
-      let manifest: ArtifactManifest;
-      try {
-        installed = resolveInstalled({ componentId: 'mutagen-engine', channel: dependencies.releaseChannel });
-        manifest = await validatePayload(installed.resolvedCurrentPath ?? installed.currentPath);
-      } catch {
-        installed = await ensureInstalled({
-          componentId: 'mutagen-engine',
-          channel: dependencies.releaseChannel,
-          versionId: MUTAGEN_ENGINE_VERSION,
-          validatePayload,
-        });
-        manifest = await validatePayload(installed.resolvedCurrentPath ?? installed.currentPath);
-      }
-      const payloadRoot = installed.resolvedCurrentPath ?? installed.currentPath;
-      const paths = resolvePaths(payloadRoot, targetTriple);
-      return { managerPath: paths.managerPath, agentPath: paths.agentPath, dataDir: layout.dataDir, brokerDir: layout.brokerDir, manifest };
+      const native = await resolveWorkspaceSyncNativeRuntime({ releaseChannel: dependencies.releaseChannel,
+        resolveInstalled, ensureInstalled, resolvePaths, assertPayload, resolveTarget });
+      return { ...native, dataDir: layout.dataDir, brokerDir: layout.brokerDir };
     });
     verifiedRuntime = pending;
     void pending.finally(() => {
@@ -233,7 +212,9 @@ export function createDaemonWorkspaceSyncRuntime(
   });
   const adapter = createWorkspaceSyncMutagenAdapter({
     send: async (command, signal, operationId) => await lifecycle.command(command, signal, operationId),
-    resolveWorkspaceRef: dependencies.resolveWorkspaceRef,
+    resolveWorkspaceRef: (id, operationId) => controller
+      ? controller.resolveWorkspaceRef(id, operationId)
+      : dependencies.resolveWorkspaceRef(id, operationId),
   });
   const openRootedAgent: WorkspaceSyncLocalAgentStreamOpen = async (input) => {
     const runtime = await resolveRuntime();
@@ -252,19 +233,25 @@ export function createDaemonWorkspaceSyncRuntime(
     resolveWorkspaceRef: dependencies.resolveWorkspaceRef,
     rootOwnershipManager: dependencies.rootOwnershipManager,
     resolveRelationshipDefinition: (relationshipId) => {
-      const matches = acceptedRelationships.filter((candidate) => (
+      const matches = (resolveRelationships(acceptedRelationships) ?? []).filter((candidate) => (
         candidate.relationshipId === relationshipId
         && candidate.enabled
         && candidate.controllerMachineId === dependencies.localMachineId
       ));
-      return matches.length === 1 ? matches[0]! : null;
+      return matches.length > 0 && matches.every(candidate => isDeepStrictEqual(candidate, matches[0])) ? matches[0]! : null;
     },
-    resolveAllRelationshipDefinitions: () => getSnapshot()?.relationships ?? null,
+    resolveAllRelationshipDefinitions: () => {
+      return resolveRelationships(getSnapshot()?.relationships ?? null);
+    },
     prepareRelationshipTarget: dependencies.prepareRelationshipTarget,
     ...(dependencies.recoverCopyOnceTarget ? { recoverCopyOnceTarget: dependencies.recoverCopyOnceTarget } : {}),
     ...(dependencies.borrowLinkedSourceRoot ? { borrowLinkedSourceRoot: dependencies.borrowLinkedSourceRoot } : {}),
     ...(dependencies.openMachineCarrierTunnel ? { openMachineCarrierTunnel: dependencies.openMachineCarrierTunnel } : {}),
     openLocalWorkspaceAgentStream: openRootedAgent,
+    openPrivateLocalWorkspaceAgentStream: dependencies.openPrivateLocalWorkspaceAgentStream,
+    openManagedWorkspaceAgentStream: dependencies.openManagedWorkspaceAgentStream,
+    admitRelationshipTransfer: dependencies.admitRelationshipTransfer,
+    resolvePrivateWorkspaceRoot: dependencies.resolvePrivateWorkspaceRoot,
     ...(dependencies.stageConflictResolutionAtTarget ? { stageConflictResolutionAtTarget: dependencies.stageConflictResolutionAtTarget } : {}),
     ...(dependencies.applyStagedConflictResolutionAtTarget ? { applyStagedConflictResolutionAtTarget: dependencies.applyStagedConflictResolutionAtTarget } : {}),
     ...(dependencies.discardStagedConflictResolutionAtTarget ? { discardStagedConflictResolutionAtTarget: dependencies.discardStagedConflictResolutionAtTarget } : {}),
@@ -273,7 +260,6 @@ export function createDaemonWorkspaceSyncRuntime(
     ...(dependencies.readFileAtTarget ? { readFileAtTarget: dependencies.readFileAtTarget } : {}),
     ...(dependencies.observeEntryAtTarget ? { observeEntryAtTarget: dependencies.observeEntryAtTarget } : {}),
     ...(dependencies.assertConflictResolutionAuthorized ? { assertConflictResolutionAuthorized: dependencies.assertConflictResolutionAuthorized } : {}),
-    ...(dependencies.assertLegacyStateAvailable ? { assertLegacyStateAvailable: dependencies.assertLegacyStateAvailable } : {}),
     ...(dependencies.onStatusPublished ? { onStatusPublished: dependencies.onStatusPublished } : {}),
   });
   const handoffAdapter = createWorkspaceSyncHandoffAdapter({
@@ -285,6 +271,8 @@ export function createDaemonWorkspaceSyncRuntime(
     ...(dependencies.handoffPrepareBetween ? { prepareBetween: dependencies.handoffPrepareBetween } : {}),
     ...(dependencies.resolveHandoffExecutionInput ? { resolveExecutionInput: dependencies.resolveHandoffExecutionInput } : {}),
     ...(dependencies.relationshipOwner ? { relationshipOwner: dependencies.relationshipOwner } : {}),
+    ...(dependencies.preparePrivateExecution ? { preparePrivateExecution: dependencies.preparePrivateExecution } : {}),
+    ...(dependencies.resolveHandoffRelationshipOwner ? { resolveRelationshipOwner: dependencies.resolveHandoffRelationshipOwner } : {}),
     bootstrap: dependencies.bootstrap,
   });
 
@@ -299,11 +287,26 @@ export function createDaemonWorkspaceSyncRuntime(
   let started = false;
   let stopped = false;
 
-  const readRelationships = (snapshot: ActiveProjectAccountRowsSnapshot | null): readonly WorkspaceSyncRelationshipV1[] => {
-    if (!snapshot) {
-      throw Object.assign(new Error('Project rows are unavailable'), { code: 'project_account_rows_unavailable' });
+  function resolveRelationships(installed: readonly WorkspaceSyncRelationshipV1[] | null): readonly WorkspaceSyncRelationshipV1[] | null {
+    const privateSnapshots = handoffAdapter.listPrivateExecutions?.().flatMap(retained => {
+      const snapshot = retained.execution.getSnapshot?.();
+      return snapshot && retained.relationshipId ? [{ snapshot, relationshipId: retained.relationshipId }] : [];
+    }) ?? [];
+    if (!installed && !privateSnapshots.length) return null;
+    const relationships = new Map((installed ?? []).map(relationship => [relationship.relationshipId, relationship]));
+    for (const { snapshot, relationshipId } of privateSnapshots) {
+      // The retained Account snapshot owns this relationship, including its
+      // removal; an older installed projection must not resurrect it.
+      relationships.delete(relationshipId);
+      const relationship = snapshot.relationships.find(candidate => candidate.relationshipId === relationshipId);
+      if (relationship) relationships.set(relationshipId, relationship);
     }
-    return snapshot.relationships;
+    return [...relationships.values()];
+  }
+  const readRelationships = (snapshot: ActiveProjectAccountRowsSnapshot | null): readonly WorkspaceSyncRelationshipV1[] => {
+    const relationships = resolveRelationships(snapshot?.relationships ?? null);
+    if (!relationships) throw Object.assign(new Error('Project rows are unavailable'), { code: 'project_account_rows_unavailable' });
+    return relationships;
   };
 
   const applySnapshot = (snapshot: ActiveProjectAccountRowsSnapshot | null, force = false): Promise<void> => {
@@ -450,6 +453,14 @@ export function createDaemonWorkspaceSyncRuntime(
     managedWorkspaceSync: controller,
     openExternalStream: async (input) => await controller.openExternalStream(input),
     openRootedAgent,
+    resolveNativeAgent: async () => {
+      const resolved = await resolveRuntime();
+      const sha256 = 'agentSha256' in resolved.manifest && typeof resolved.manifest.agentSha256 === 'string'
+        ? resolved.manifest.agentSha256
+        : undefined;
+      return { executablePath: resolved.agentPath, ...(sha256 ? { sha256 } : {}) };
+    },
+    reconcilePrivateRelationships: async () => await applySnapshot(getSnapshot(), true),
     readProcessRoots: () => lifecycle.readProcessRoots(),
     start,
     stop,

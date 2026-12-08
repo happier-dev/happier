@@ -43,10 +43,16 @@ export type PopoverPortalOptions = Readonly<{
      */
     matchAnchorWidth?: boolean;
     /**
-     * Horizontal alignment relative to the anchor for top/bottom placements.
-     * Defaults to 'start' to preserve historical behavior.
+     * With `matchAnchorWidth`, the narrowest the popover opens: a narrow field still hangs a picker wide enough
+     * for its rows from its own edge (within the max-width cap and the boundary). Omitted: exactly the anchor's width.
      */
-    anchorAlign?: 'start' | 'center' | 'end';
+    anchoredMinWidth?: number;
+    /**
+     * Horizontal alignment relative to the anchor for top/bottom placements.
+     * Defaults to 'start' to preserve historical behavior. `auto` hangs from the edge facing the larger
+     * side of the boundary (start for a trigger on the left, end for one on the right).
+     */
+    anchorAlign?: 'start' | 'center' | 'end' | 'auto';
     /**
      * Vertical alignment relative to the anchor for left/right placements.
      * Defaults to 'center' for menus/tooltips.
@@ -88,11 +94,6 @@ export type PopoverBackdropOptions = Readonly<{
     /** Optional visual effect for the backdrop layer. */
     effect?: PopoverBackdropEffect;
     /**
-     * Web-only options for `effect="blur"` (CSS `backdrop-filter`).
-     * This does not affect native: iOS uses `expo-blur`, while Android uses the dim fallback.
-     */
-    blurOnWeb?: Readonly<{ px?: number; tintColor?: string }>;
-    /**
      * When enabled (and when `effect` is `dim|blur`), keeps the anchor area visually “uncovered”
      * by the effect so the trigger stays crisp/visible.
      *
@@ -120,8 +121,16 @@ export type PopoverRenderProps = Readonly<{
     maxHeight: number;
     maxWidth: number;
     placement: ResolvedPopoverPlacement;
-    /** Sheet chrome owns the title/close action; callers may omit their anchored title band. */
+    /**
+     * `sheet`: phone chrome names the content (a sheet's band, or the Back row of a view pushed inside a phone
+     * popover) and owns its way out; callers omit their own title band and hover-only affordances.
+     */
     presentation?: 'anchored' | 'sheet';
+    /**
+     * A submenu or row picker opened inside replaces this content in place, with a Back (a phone's popovers
+     * and sheets). The content then drops hover intent: nothing hangs beside it to hover toward.
+     */
+    pushesSubmenus?: boolean;
     /**
      * Dismiss through the incumbent Popover lifecycle. Selection, Escape, and
      * Android Back restore the configured trigger; outside dismissal does not.

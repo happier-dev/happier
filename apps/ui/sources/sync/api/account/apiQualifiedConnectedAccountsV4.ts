@@ -1,5 +1,5 @@
-import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupDeleteV4Schema, QualifiedConnectedAccountGroupListResponseV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountQuotaResponseV4Schema, type QualifiedConnectedAccountConfigurationSnapshotV4, type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountListResponseV4Schema, type QualifiedConnectedAccountListResponseV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupDeleteV4Schema, QualifiedConnectedAccountGroupListResponseV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountQuotaResponseV4Schema, type QualifiedConnectedAccountConfigurationSnapshotV4, type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountGroupRequestsV4';
@@ -24,25 +24,33 @@ function headers(credentials: AuthCredentials): HeadersInit {
   };
 }
 
+export type QualifiedConnectedAccountReadOptions = Readonly<{
+  request?: ServerFetch;
+  signal?: AbortSignal;
+  requestPurpose?: 'connected-accounts:qualification' | 'connected-accounts:quota-qualification' | 'connected-accounts:persistence';
+  retry?: 'none';
+}>;
+
 async function readQualifiedSnapshot<T>(params: Readonly<{
   credentials: AuthCredentials;
   path: string;
   parse(value: unknown): T;
-  requestPurpose?: 'connected-accounts:qualification' | 'connected-accounts:quota-qualification';
   expectedActiveServer?: ExpectedActiveServerFetchBasis;
-  request?: ServerFetch;
-}>): Promise<T> {
+}> & QualifiedConnectedAccountReadOptions): Promise<T> {
   const request = params.request ?? createServerFetchForActiveServer(params.expectedActiveServer);
-  return await backoff(async () => {
+  const read = async () => {
+    params.signal?.throwIfAborted();
     const response = await request(
       params.path,
       {
         method: 'GET',
+        ...(params.signal ? { signal: params.signal } : {}),
         headers: { ...headers(params.credentials),
           ...(params.requestPurpose ? { 'X-Happier-Request-Purpose': params.requestPurpose } : {}) },
       },
       {
         includeAuth: false,
+        ...(params.retry ? { retry: params.retry } : {}),
         ...(params.expectedActiveServer
           ? { expectedActiveServer: params.expectedActiveServer }
           : {}),
@@ -61,7 +69,8 @@ async function readQualifiedSnapshot<T>(params: Readonly<{
         { status: response.status, kind: 'server' },
       );
     }
-  });
+  };
+  return params.retry === 'none' ? read() : backoff(read, { signal: params.signal });
 }
 
 async function mutateQualifiedSnapshot<T>(params: Readonly<{
@@ -117,7 +126,7 @@ function structuredQuery<T>(
 export async function getQualifiedConnectedAccountCredentialV4(
   credentials: AuthCredentials,
   ref: QualifiedConnectedAccountRef,
-  opts?: Readonly<{ request?: ServerFetch }>,
+  opts?: QualifiedConnectedAccountReadOptions,
 ): Promise<QualifiedConnectedAccountCredentialSnapshotV4> {
   const encoded = encodeURIComponent(
     encodeQualifiedConnectedAccountV4StructuredQueryValue(
@@ -128,26 +137,41 @@ export async function getQualifiedConnectedAccountCredentialV4(
   return await readQualifiedSnapshot({
     credentials,
     path: `/v4/connect/qualified/credential?ref=${encoded}`,
-    requestPurpose: 'connected-accounts:qualification',
+    requestPurpose: opts?.requestPurpose ?? 'connected-accounts:qualification',
     parse: (value) =>
       QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(value),
-    ...(opts?.request ? { request: opts.request } : {}),
+    ...opts,
+  });
+}
+
+export async function listQualifiedConnectedAccountsV4(
+  credentials: AuthCredentials,
+  params: Readonly<{ service: QualifiedConnectedAccountServiceRef }> & QualifiedConnectedAccountReadOptions,
+): Promise<QualifiedConnectedAccountListResponseV4> {
+  const { service, ...options } = params;
+  return await readQualifiedSnapshot({
+    credentials,
+    path: `/v4/connect/qualified/accounts?${structuredQuery('service', QualifiedConnectedAccountServiceRefSchema, service)}`,
+    parse: value => QualifiedConnectedAccountListResponseV4Schema.parse(value),
+    ...options,
   });
 }
 
 export async function listQualifiedConnectedAccountGroupsV4(
   credentials: AuthCredentials,
-  params: Readonly<{ service: QualifiedConnectedAccountServiceRef }>,
+  params: Readonly<{ service: QualifiedConnectedAccountServiceRef }> & QualifiedConnectedAccountReadOptions,
 ): Promise<{ groups: QualifiedConnectedAccountGroupV4[] }> {
+  const { service, ...options } = params;
   return await readQualifiedSnapshot({
     credentials,
     path: `/v4/connect/qualified/groups?${structuredQuery(
       'service',
       QualifiedConnectedAccountServiceRefSchema,
-      params.service,
+      service,
     )}`,
     parse: (value) =>
       QualifiedConnectedAccountGroupListResponseV4Schema.parse(value),
+    ...options,
   });
 }
 
@@ -156,21 +180,21 @@ export async function getQualifiedConnectedAccountGroupV4(
   params: Readonly<{
     group: QualifiedConnectedAccountGroupRef;
     expectedRuntimeStateRevision?: number;
-    request?: ServerFetch;
-  }>,
+  }> & QualifiedConnectedAccountReadOptions,
 ): Promise<{ group: QualifiedConnectedAccountGroupV4 }> {
+  const { group, expectedRuntimeStateRevision, ...options } = params;
   const query = new URLSearchParams();
   query.set(
     'group',
     encodeQualifiedConnectedAccountV4StructuredQueryValue(
       QualifiedConnectedAccountGroupRefSchema,
-      params.group,
+      group,
     ),
   );
-  if (params.expectedRuntimeStateRevision !== undefined) {
+  if (expectedRuntimeStateRevision !== undefined) {
     query.set(
       'expectedRuntimeStateRevision',
-      String(params.expectedRuntimeStateRevision),
+      String(expectedRuntimeStateRevision),
     );
   }
   return await readQualifiedSnapshot({
@@ -178,7 +202,7 @@ export async function getQualifiedConnectedAccountGroupV4(
     path: `/v4/connect/qualified/group?${query.toString()}`,
     parse: (value) =>
       QualifiedConnectedAccountGroupResponseV4Schema.parse(value),
-    ...(params.request ? { request: params.request } : {}),
+    ...options,
   });
 }
 
@@ -269,24 +293,6 @@ export async function removeQualifiedConnectedAccountGroupMemberV4(
   });
 }
 
-export async function setQualifiedConnectedAccountGroupActiveAccountV4(
-  credentials: AuthCredentials,
-  params: z.input<
-    typeof QualifiedConnectedAccountGroupActiveAccountV4Schema
-  >,
-): Promise<{ group: QualifiedConnectedAccountGroupV4 }> {
-  const body =
-    QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(params);
-  return await mutateQualifiedSnapshot({
-    credentials,
-    path: '/v4/connect/qualified/group/active-account',
-    method: 'POST',
-    body,
-    parse: (value) =>
-      QualifiedConnectedAccountGroupResponseV4Schema.parse(value),
-  });
-}
-
 export async function getQualifiedConnectedAccountQuotaV4(
   credentials: AuthCredentials,
   ref: QualifiedConnectedAccountRef,
@@ -313,7 +319,8 @@ export async function getQualifiedConnectedAccountQuotaV4(
     if (
       error
       && typeof error === 'object'
-      && (error as { code?: unknown }).code === 'connect_quotas_not_found'
+      && ((error as { code?: unknown }).code === 'connect_quotas_not_found'
+        || (error as { code?: unknown }).code === 'no_usage_observed')
     ) {
       return null;
     }
@@ -324,7 +331,7 @@ export async function getQualifiedConnectedAccountQuotaV4(
 export async function getQualifiedConnectedAccountConfigurationV4(
   credentials: AuthCredentials,
   ref: QualifiedConnectedAccountRef,
-  opts?: Readonly<{ request?: ServerFetch }>,
+  opts?: QualifiedConnectedAccountReadOptions,
 ): Promise<QualifiedConnectedAccountConfigurationSnapshotV4> {
   const target = { kind: 'account' as const, ref };
   const encoded = encodeURIComponent(
@@ -336,11 +343,11 @@ export async function getQualifiedConnectedAccountConfigurationV4(
   return await readQualifiedSnapshot({
     credentials,
     path: `/v4/connect/qualified/configuration?target=${encoded}`,
-    requestPurpose: 'connected-accounts:qualification',
+    requestPurpose: opts?.requestPurpose ?? 'connected-accounts:qualification',
     parse: (value) =>
       QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse(
         value,
       ),
-    ...(opts?.request ? { request: opts.request } : {}),
+    ...opts,
   });
 }

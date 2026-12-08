@@ -1,11 +1,12 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
-import { ApprovalRequestSchema } from '@happier-dev/protocol';
+import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -13,6 +14,7 @@ import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machin
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { applyDictationToComposer } from '@/components/sessions/agentInput/applyDictationToComposer';
 
 const recording = vi.hoisted(() => ({ starts: 0, stops: 0 }));
 const machineRpc = vi.hoisted(() => vi.fn());
@@ -50,6 +52,7 @@ const recordingModule = await loadVitestModuleForNodeRequire(
 afterAll(() => recordingModule.dispose());
 const { storage } = await import('@/sync/domains/state/storage');
 const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
 const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -57,7 +60,8 @@ const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domain
 const { resolveRuntimeFeatureDecision } = await import('@/sync/domains/features/featureDecisionInputs');
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
-const { CurrentUiContextProvider, useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+const { CurrentUiContextProvider, useOptionalCurrentUiContextReader, usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
 const { registerCurrentUiContextActionPort } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -66,6 +70,7 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { useTextInputDictation } = await import('./useTextInputDictation');
 const { voiceDictationController } = await import('./useVoiceDictation');
+const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 let unregister: (() => void) | undefined;
 let restoredConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restorePopoverGlobals: (() => void) | undefined;
@@ -92,7 +97,8 @@ afterEach(async () => {
 });
 
 describe('mounted field Dictation Actions', () => {
-    it('captures only after approval, inserts editable words without Send, and refuses an unmounted field', async () => {
+    it('captures only after approval, retries the same recording into editable text without Send, and refuses an unmounted field', async () => {
+        const dictatedWords = `editable words ${'😀'.repeat(8_001)}`;
         restorePopoverGlobals = withPopoverWebGlobals();
         await home.reset();
         const serverUrl = 'https://dictation-action.test';
@@ -121,11 +127,16 @@ describe('mounted field Dictation Actions', () => {
         storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, experiments: true,
             featureToggles: { ...storage.getState().settings.featureToggles, voice: true, 'voice.agent': true,
                 'execution.runs': true, 'voice.daemonInference': true },
-            voice: voiceSettingsParse({ providerId: 'off', executionMachine: { mode: 'fixed', machineId: 'speech-machine' },
-                dictation: { sttBinding: 'explicit', stt: { provider: 'local_neural', localNeural: { execution: 'daemon' } } } }),
+            ...normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({ providerId: 'off', executionMachine: { mode: 'fixed', machineId: 'speech-machine' },
+                dictation: { sttBinding: 'explicit', stt: { provider: 'local_neural', localNeural: { execution: 'daemon' } } } }) }, storage.getState().settings),
         }, 1);
-        const speechMachine = createMachineFixture({ id: 'speech-machine', active: true, activeAt: Date.now() });
+        // Account refreshes must serve the same configured STT as the mounted field.
+        home.answer(serverId, '/v2/account/settings', { body: {
+            content: { t: 'plain', v: storage.getState().settings }, version: 1,
+        } });
+        const speechMachine = createMachineFixture({ id: 'speech-machine', storageMode: 'plain', active: true, activeAt: Date.now() });
         const speechMachineRow = createPlainMachineRowFixture({ id: speechMachine.id, accountId: 'alice' });
+        speechMachine.access = speechMachineRow.access;
         storage.setState({ machines: { [speechMachine.id]: speechMachine },
             machineListByServerId: { [serverId]: [speechMachine] } });
         home.answer(serverId, '/v1/machines', { body: [speechMachineRow] });
@@ -141,25 +152,52 @@ describe('mounted field Dictation Actions', () => {
         setRuntimeFetch(async (url, init) => String(url) === 'blob:dictation-action'
             ? new Response(blob) : home.request(url, init));
         let permission: 'prompt' | 'granted' = 'prompt';
+        let microphoneRefused = false;
         vi.stubGlobal('navigator', { permissions: { query: async () => ({ state: permission }) },
-            mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
+            mediaDevices: { getUserMedia: async () => {
+                if (microphoneRefused) throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' });
+                return { getTracks: () => [{ stop() {} }] };
+            } } });
         const recipient = createTransferRecipientKeyPair();
+        let transcriptionFails = true;
         machineRpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method.endsWith('upload.init')) return { success: true, uploadId: 'dictation-upload', chunkSizeBytes: 65536, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
             if (method.endsWith('upload.chunk') || method.endsWith('upload.abort')) return { success: true };
             if (method.endsWith('upload.finalize')) return { success: true, uploadId: 'dictation-upload', path: '/tmp/dictation.webm', sizeBytes: blob.size, sha256: 'abc' };
-            if (method.endsWith('stt.transcribe')) return { ok: true, requestId: 'dictation-request', text: 'editable words', language: 'en', modelPackId: null };
+            if (method.endsWith('stt.transcribe')) {
+                if (transcriptionFails) throw new Error('speech service unavailable');
+                return { ok: true, requestId: 'dictation-request', text: dictatedWords, language: 'en', modelPackId: null };
+            }
             throw new Error(`Unexpected Dictation RPC: ${method}`);
         });
         const credentials = (await TokenStorage.getCredentialsForServerUrl(serverUrl))!;
+        const pageEntity = { kind: 'workflow', label: 'Mounted Workflow', reference: { scope, draftId: 'mounted-workflow' } };
+        function PageContext() {
+            const enrichment = React.useMemo(() => ({ entity: pageEntity }), []);
+            usePublishCurrentUiContext(enrichment);
+            return null;
+        }
         const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
-            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider><ActionPort />{children}</CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider><ActionPort />
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <PageContext />{children}
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>;
         // The AppShell modal host outlives the individual field registration.
-        await renderScreen(<ModalProvider>{null}</ModalProvider>);
+        const modalScreen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
         let words = 'draft';
-        const field = await renderHook(() => useTextInputDictation({ controlId: 'mounted-field', enabled: true,
-            presented: true, editable: true, transcriptionSessionId: null, onTranscription: text => { words += ` ${text}`; } }), { wrapper });
+        const field = await renderHook(() => {
+            const [enabled, setEnabled] = React.useState(true);
+            const [presented, setPresented] = React.useState(true);
+            const other = useTextInputDictation({ controlId: 'other-mounted-field', enabled: true,
+                presented: true, editable: true, transcriptionSessionId: null, onTranscription: () => {} });
+            return { ...useTextInputDictation({ controlId: 'mounted-field', enabled,
+            presented, editable: true, transcriptionSessionId: null, onTranscription: text => {
+                words = applyDictationToComposer({ input: null,
+                    state: { text: words, selection: { start: words.length, end: words.length } }, text }).text;
+            } }), other, setEnabled, setPresented };
+        }, { wrapper });
         let focused: Promise<boolean> | undefined;
         await act(async () => { focused = field.getCurrent().onFocus(); });
         expect(await focused).toBe(true);
@@ -174,18 +212,44 @@ describe('mounted field Dictation Actions', () => {
         const ui = { surface: 'ui' as const, authority: 'present_user' as const, serverId, expectedAccountId: 'alice' };
         const agent = { ...ui, surface: 'agent' as const, authority: 'account_automation' as const,
             actionRequestId: 'dictation-start-request', defaultSessionMachineId: 'speech-machine' } satisfies ActionExecutorContext;
+        const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
+        const initial = await execute('ui.current_context.read', {}, ui);
+        if (!initial.ok) throw new Error('Mounted page context unavailable');
+        expect(CurrentUiContextSnapshotV1Schema.parse(initial.result).entity).toEqual(pageEntity);
+        const previousStart = CurrentUiContextSnapshotV1Schema.parse(initial.result).commands[0]!.id;
+        await act(async () => { focused = field.getCurrent().other.onFocus(); });
+        expect(await focused).toBe(true);
+        expect(await execute('ui.voice_global.dictation.start', { commandId: previousStart }, ui))
+            .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'dictation_field_unmounted' } });
+        const otherContext = await execute('ui.current_context.read', {}, ui);
+        await act(async () => { field.getCurrent().setEnabled(false); });
+        expect(await execute('ui.current_context.read', {}, ui)).toEqual(otherContext);
+        await act(async () => { field.getCurrent().setEnabled(true); });
+        // Returning to an already-known field must rejoin the one command owner.
+        await act(async () => { focused = field.getCurrent().onFocus(); });
+        expect(await focused).toBe(true);
         const read = await execute('ui.current_context.read', {}, ui);
+        expect(read).toMatchObject({ ok: true, result: { entity: pageEntity } });
         expect(read).toMatchObject({ ok: true, result: { commands: expect.arrayContaining([expect.objectContaining({ title: expect.any(String) })]) } });
         if (!read.ok || !read.result || typeof read.result !== 'object' || !('commands' in read.result)) throw new Error('Dictation commands absent');
         const commands = read.result.commands as readonly { id: string; title: string }[];
-        expect(commands).toHaveLength(4);
+        expect(commands).toHaveLength(5);
         const start = commands[0]!.id;
         const finish = commands[1]!.id;
-        const cancel = commands[2]!.id;
+        const retry = commands[4]!.id;
         const consent = await execute('ui.voice_global.dictation.start', { commandId: start }, ui);
         expect(consent, JSON.stringify(consent))
             .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'dictation_consent_required' } });
         expect(recording.starts).toBe(0);
+        // A refused microphone is the field's own recovery line with its one action, never a dialog.
+        microphoneRefused = true;
+        await act(async () => { await field.getCurrent().onPress(); });
+        expect(field.getCurrent().notice).toMatchObject({ kind: 'microphone' });
+        expect(field.getCurrent().notice?.action).toBeTruthy();
+        expect(modalScreen.findByTestId('web-modal-button-0')).toBeNull();
+        await act(async () => { field.getCurrent().onDismissNotice(); });
+        expect(field.getCurrent().notice).toBeNull();
+        microphoneRefused = false;
         permission = 'granted';
         const approvalWait = new AbortController();
         const requested = executor.execute('ui.current_context.command.invoke', { commandId: start }, { ...agent, signal: approvalWait.signal });
@@ -204,30 +268,75 @@ describe('mounted field Dictation Actions', () => {
             expect(recording.starts).toBe(0);
             const decided = await execute('approval.request.decide', { artifactId: approval.id, decision: 'approve' }, ui);
             expect(decided, JSON.stringify(decided))
-                .toMatchObject({ ok: true, result: { status: 'approved' } });
+                .toMatchObject({ ok: true, result: { status: 'executed', execution: {
+                    ok: true, executedAtMs: expect.any(Number),
+                    result: { status: 'completed', dictationStatus: 'listening', inserted: false },
+                } } });
             const admitted = await requested;
-            expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, result: { status: 'completed', dictationStatus: 'listening' } });
+            expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, result: {
+                kind: 'approval_request_created', artifactId: approval.id,
+                actionId: 'ui.voice_global.dictation.start',
+            } });
         } finally {
             approvalWait.abort();
             await requested;
         }
         expect(voiceDictationController.getSnapshot()).toMatchObject({ sessionId: 'mounted-field', status: 'listening' });
         expect(recording.starts).toBe(1);
+        const enabledActions = storage.getState().settings.actionsSettingsV1;
+        await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'ui.voice_global.dictation.finish': { disabledSurfaces: ['ui'] } } }) }); });
+        expect(await execute('ui.voice_global.dictation.finish', { commandId: finish }, ui)).toMatchObject({ ok: false });
+        await act(async () => { await field.getCurrent().onPress(); });
+        expect(voiceDictationController.getSnapshot().status).toBe('listening');
+        await modalScreen.pressByTestIdAsync('web-modal-button-0');
+        await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: enabledActions }); });
+        expect(await execute('ui.voice_global.dictation.retry', { commandId: retry }, agent))
+            .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'dictation_cancelled' } });
+        expect(voiceDictationController.getSnapshot().status).toBe('listening');
+        expect(recording.stops).toBe(0);
+        expect(await execute('ui.current_context.command.invoke', { commandId: finish }, agent))
+            .toMatchObject({ ok: true, result: { value: { status: 'unavailable', code: 'dictation_cancelled' } } });
+        expect(words).toBe('draft');
+        expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { canRetry: true } });
+        expect(await execute('ui.voice_global.dictation.retry', { commandId: retry }, agent))
+            .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'dictation_cancelled' } });
+        expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { canRetry: true } });
+        transcriptionFails = false;
         const observations: unknown[] = [];
         const unsubscribe = voiceDictationController.subscribe(() => observations.push(voiceDictationController.getSnapshot()));
-        const finished = await execute('ui.current_context.command.invoke', { commandId: finish }, agent);
+        let finished: Awaited<ReturnType<typeof execute>> | undefined;
+        await act(async () => { finished = await field.getCurrent().onRetry(); });
         unsubscribe();
         expect(finished, JSON.stringify({ finished, snapshot: voiceDictationController.getSnapshot(),
             recording, observations,
             methods: machineRpc.mock.calls.map(([request]) => request.method) }))
             .toMatchObject({ ok: true, result: { status: 'completed', dictationStatus: 'idle', inserted: true } });
-        expect(words).toBe('draft editable words');
+        expect(words === `draft ${dictatedWords}`).toBe(true);
+        expect(recording.starts).toBe(1);
         expect(home.requests.some(request => request.path.includes('/pending') || request.path.includes('/messages'))).toBe(false);
-        expect(await execute('ui.voice_global.dictation.start', { commandId: start }, ui))
-            .toMatchObject({ ok: true, result: { status: 'completed', dictationStatus: 'listening' } });
-        expect(await execute('ui.current_context.command.invoke', { commandId: cancel }, agent))
+        await act(async () => { await field.getCurrent().onPress(); });
+        expect(voiceDictationController.getSnapshot().status).toBe('listening');
+        transcriptionFails = true;
+        await execute('ui.current_context.command.invoke', { commandId: finish }, agent);
+        expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { canRetry: true } });
+        let discarded: Awaited<ReturnType<typeof execute>> | undefined;
+        await act(async () => { discarded = await field.getCurrent().onDiscard(); });
+        expect(discarded)
             .toMatchObject({ ok: true, result: { status: 'completed', dictationStatus: 'idle', inserted: false } });
-        expect(words).toBe('draft editable words');
+        expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
+        expect(words === `draft ${dictatedWords}`).toBe(true);
+        await act(async () => { await field.getCurrent().onPress(); });
+        expect(voiceDictationController.getSnapshot()).toMatchObject({ sessionId: 'mounted-field', status: 'listening' });
+        const stopsBeforeHide = recording.stops;
+        await act(async () => { field.getCurrent().setPresented(false); });
+        await waitForHomeGovernance(() => {
+            expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
+            expect(recording.stops).toBe(stopsBeforeHide + 1);
+        });
+        expect(words === `draft ${dictatedWords}`).toBe(true);
+        await act(async () => { field.getCurrent().setEnabled(false); });
+        expect(await execute('ui.current_context.read', {}, ui)).toMatchObject({ ok: true, result: { entity: pageEntity } });
         // Removing the production AppShell registration must disconnect the
         // Action even while the same focused field/controller are still mounted.
         unregister?.(); unregister = undefined;
@@ -240,5 +349,32 @@ describe('mounted field Dictation Actions', () => {
         expect(await execute('ui.voice_global.dictation.start', { commandId: start }, ui))
             .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'dictation_field_unmounted' } });
         expect(home.requests.some(request => request.path.includes('/pending') || request.path.includes('/messages'))).toBe(false);
+        // The same incumbent retirement signal used by Account reset must
+        // dispose a failed recording even while its field stays mounted.
+        const accountField = await renderHook(() => useTextInputDictation({ controlId: 'account-retirement-field', enabled: true,
+            presented: true, editable: true, transcriptionSessionId: null, onTranscription: text => { words += ` ${text}`; } }), { wrapper });
+        // Activation settles at the mounted React commit, as for the first field above.
+        let accountFocused: Promise<boolean> | undefined;
+        await act(async () => { accountFocused = accountField.getCurrent().onFocus(); });
+        expect(await accountFocused).toBe(true);
+        await act(async () => {
+            await accountField.getCurrent().onPress();
+        });
+        expect(voiceDictationController.getSnapshot()).toMatchObject({ status: 'listening' });
+        await act(async () => { await accountField.getCurrent().onPress(); });
+        expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { sessionId: 'account-retirement-field', canRetry: true } });
+        // The kept recording's line is the one recovery: no second dialog for the same failure.
+        expect(modalScreen.findByTestId('web-modal-button-0')).toBeNull();
+        expect(accountField.getCurrent().notice).toBeNull();
+        const revoke = vi.spyOn(URL, 'revokeObjectURL');
+        try {
+            await act(async () => { retireActiveServerAccountScopeLifetime(); });
+            await waitForHomeGovernance(() => { expect(revoke).toHaveBeenCalledWith('blob:dictation-action'); });
+            expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
+            expect(words === `draft ${dictatedWords}`).toBe(true);
+        } finally {
+            revoke.mockRestore();
+            await accountField.unmount();
+        }
     });
 });

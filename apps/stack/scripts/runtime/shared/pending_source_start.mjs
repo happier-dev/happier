@@ -1,18 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { watch } from 'node:fs';
+import { existsSync, watch } from 'node:fs';
 import { mkdir, unlink } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 
 import { readJsonIfExists, writeJsonAtomic } from '../../utils/fs/json.mjs';
-import { readJsonOwnerLockRaw, withJsonOwnerFileLock } from '../../utils/proc/jsonOwnerFileLock.mjs';
-import { createWorkspaceBuildWaitNotifier } from '../../utils/proc/workspaceBuildWaitNotifier.mjs';
+import { withJsonOwnerFileLock } from '../../utils/proc/jsonOwnerFileLock.mjs';
 import { isPidAlive, observePidLiveness } from '../../utils/proc/pids.mjs';
-import { resolveDependencyInstallRoot, withDependencyConsumption } from '../../utils/proc/dependency_refresh.mjs';
+import { resolveDependencyInstallRoot, waitForDependencyRefreshWriter } from '../../utils/proc/dependency_refresh.mjs';
 import { getRepoDir } from '../../utils/paths/paths.mjs';
+import { settleSourceSelectionRollback } from './source_selection_rollback.mjs';
 
-const preparationPhases = new Set(['preparing', 'queued', 'building', 'prepared', 'checking']);
+const pendingPreparationPhases = new Set(['preparing', 'queued', 'building', 'prepared', 'checking']);
+const preparationPhases = new Set([...pendingPreparationPhases, 'failed']);
 const phaseEventPrefix = 'HSTACK_SOURCE_PREPARATION_PHASE=';
 export const SOURCE_START_SUPERSEDED_MARKER = 'HSTACK_SOURCE_START_SUPERSEDED';
 
@@ -44,34 +44,19 @@ export async function readPendingSourcePreparation({ stackBaseDir }) {
   const current = await readJsonIfExists(join(stackBaseDir, 'source-runtime/start.pending.json'));
   const phase = readSourcePreparationPhase(current);
   if (!phase || !isPidAlive(current.pid)) return null;
-  const targets = Object.fromEntries(Object.entries(current.targets ?? {})
-    .map(([target, value]) => [target, readSourcePreparationPhase(value)]).filter(([, value]) => value));
-  return { ...phase, ...(Object.keys(targets).length ? { targets } : {}) };
-}
-
-/** Await existing readiness/failure cleanup without blocking the dependency
- * readers that this already-pending start still needs in order to finish. */
-export async function waitForPendingSourcePreparation({ stackBaseDir, env = process.env, signal }) {
-  const directory = join(stackBaseDir, 'source-runtime');
-  const markerPath = join(directory, 'start.pending.json');
-  const readSnapshot = () => readJsonOwnerLockRaw(markerPath);
-  const observer = createFileChangeObserver([directory], {
-    isRelevant: (_directory, filename) => filename == null || String(filename) === 'start.pending.json',
-  });
-  const onWait = createWorkspaceBuildWaitNotifier({ env,
-    label: `Stack ${basename(stackBaseDir)} readiness before dependency refresh` });
-  const startedAt = Date.now();
-  try {
-    for (;;) {
-      signal?.throwIfAborted();
-      const snapshot = observer.capture(readSnapshot);
-      if (!await readPendingSourcePreparation({ stackBaseDir })) return;
-      onWait({ waitedMs: Date.now() - startedAt });
-      await observer.wait({ snapshot, readSnapshot, signal, maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
-    }
-  } finally {
-    observer.close();
-  }
+  const targetPhases = Object.entries(current.targets ?? {})
+    .map(([target, value]) => [target, readSourcePreparationPhase(value)]).filter(([, value]) => value);
+  const targets = Object.fromEntries(targetPhases.filter(([, value]) => pendingPreparationPhases.has(value.phase)));
+  // A controller's component-free initial phase is an aggregate once workers
+  // report. Failed workers retain their request/watcher, not active work.
+  const localPending = pendingPreparationPhases.has(phase.phase)
+    && (phase.phase !== 'preparing' || phase.component != null || targetPhases.length === 0);
+  const participating = [...targetPhases.map(([, value]) => value),
+    ...(localPending || phase.phase === 'failed' ? [phase] : [])];
+  if (participating.some(value => value.phase === 'failed')
+    && !participating.some(value => pendingPreparationPhases.has(value.phase) && value.phase !== 'prepared')) return null;
+  if (!localPending && Object.keys(targets).length === 0) return null;
+  return { ...(localPending ? phase : { phase: 'preparing' }), ...(Object.keys(targets).length ? { targets } : {}) };
 }
 
 /** The admitted producer updates only its caller's existing pending request. */
@@ -83,14 +68,55 @@ export async function updatePendingSourcePreparationPhase({ stackBaseDir, reques
     signal?.throwIfAborted();
     const current = await readJsonIfExists(markerPath);
     if (current?.requestId !== requestId) throw supersededError();
-    await writeJsonAtomic(markerPath, target
-      ? { ...current, targets: { ...current.targets, [target]: preparation } }
-      : { ...current, component: null, ...preparation });
+    if (target) {
+      await writeJsonAtomic(markerPath, { ...current, targets: { ...current.targets, [target]: preparation } });
+    } else if (component) {
+      // Parallel producers share this request. Completed immutable output is
+      // not ongoing work when a sibling is waiting on failed source inputs.
+      const components = { ...current.components, [component]: preparation };
+      const phases = Object.values(components).map(readSourcePreparationPhase).filter(Boolean);
+      const active = phases.filter(value => value.phase !== 'prepared' && value.phase !== 'failed');
+      const aggregate = active.find(value => value.component === component) ?? active.at(-1)
+        ?? phases.find(value => value.phase === 'failed') ?? preparation;
+      await writeJsonAtomic(markerPath, { ...current, components, component: null, ...aggregate });
+    } else {
+      await writeJsonAtomic(markerPath, { ...current, components: {}, component: null, ...preparation });
+    }
   }, { lockPath: `${markerPath}.lock`, signal });
 }
 
-export function supersededError() {
-  const error = new Error('Source Stack start superseded by a newer start for this stack');
+/** A reload's activation selected replacement bytes its Stack has not launched
+ * yet: a `--restart` stops the incumbent first, and on an execution host the
+ * selecting worker has exited by then. The request stays as this pid-less
+ * marker until the next start takes it over or a terminal stop clears it, so
+ * retention keeps the selection pinned in between (owner ruling 2026-11-15). */
+export function pendingSourceSelectionAwaitsActivation(marker) {
+  return marker?.phase === 'selected';
+}
+
+/** A terminal stop revokes the request and settles its rollback pin. */
+export async function releasePendingSourceSelection({ stackBaseDir }) {
+  const sourceRoot = join(stackBaseDir, 'source-runtime');
+  const markerPath = join(sourceRoot, 'start.pending.json');
+  const observed = await readJsonIfExists(markerPath);
+  if (!observed && !existsSync(sourceRoot)) return;
+  await withJsonOwnerFileLock(async () => {
+    const current = await readJsonIfExists(markerPath);
+    if (current && current.requestId !== observed?.requestId) return;
+    if (current) await unlink(markerPath);
+    // A failed or interrupted reload can leave only its rollback record.
+    await settleSourceSelectionRollback({ stackBaseDir });
+  }, { lockPath: `${markerPath}.lock` });
+}
+
+function activationInProgressError(pid) {
+  return Object.assign(new Error(`[reload] the previous reload's replacement is still activating (pid=${pid ?? 'unknown'}); `
+    + 'its incumbent is already retired, so this preparation leaves it running. Retry once it settles, or stop the Stack.'),
+  { code: 'ESOURCEACTIVATIONINPROGRESS', pid: pid ?? null });
+}
+
+export function supersededError(message = 'Source Stack start superseded by a newer start for this stack') {
+  const error = new Error(message);
   error.name = 'AbortError';
   error.code = 'ESOURCESTARTSUPERSEDED';
   return error;
@@ -115,9 +141,12 @@ export async function retainPendingSourcePreparation({ stackBaseDir, requestId, 
 /** Only pending source preparation is replaceable. Publication and replacement
  * share the existing file-lock primitive so an old start cannot publish after a
  * successor claims this stack. No process is signalled by this owner.
+ * `activation`: this start launches a reload's already-selected replacement after
+ * its restart owner retired the incumbent, so it is the Stack's runtime. A newer
+ * preparation is refused while it lives; only a newer activation replaces it.
  */
 export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId: inheritedRequestId, replacePending = !inheritedRequestId,
-  env = process.env, repoDir = getRepoDir(fileURLToPath(new URL('../../../../../', import.meta.url)), env) }) {
+  activation = false, env = process.env, repoDir = getRepoDir(fileURLToPath(new URL('../../../../../', import.meta.url)), env) }) {
   const directory = join(stackBaseDir, 'source-runtime');
   const markerPath = join(directory, 'start.pending.json');
   const lockPath = `${markerPath}.lock`;
@@ -125,7 +154,8 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
   const controller = new AbortController();
   let ownsMarker = false;
   await mkdir(directory, { recursive: true });
-  await withDependencyConsumption({ installDir: resolveDependencyInstallRoot(repoDir), env }, () => withJsonOwnerFileLock(async () => {
+  await waitForDependencyRefreshWriter({ installDir: resolveDependencyInstallRoot(repoDir), env });
+  await withJsonOwnerFileLock(async () => {
     const current = await readJsonIfExists(markerPath);
     const sameRequest = inheritedRequestId && current?.requestId === requestId;
     const ownerStatus = current ? observePidLiveness(current.pid).status : 'dead';
@@ -134,10 +164,14 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
     if (sameRequest && ownerStatus === 'alive') return;
     if (inheritedRequestId && current && !replacePending
       && ownerStatus !== 'dead') throw supersededError();
+    if (!activation && !sameRequest && current?.activation === true && ownerStatus !== 'dead') {
+      throw activationInProgressError(current.pid);
+    }
     // A dead worker's retry takes custody of the same request and its pins.
-    await writeJsonAtomic(markerPath, { ...(sameRequest ? current : {}), requestId, pid: process.pid, phase: 'preparing' });
+    await writeJsonAtomic(markerPath, { ...(sameRequest ? current : {}), requestId, pid: process.pid, phase: 'preparing',
+      ...(activation ? { activation: true } : {}) });
     ownsMarker = true;
-  }, { lockPath }));
+  }, { lockPath });
   let closed = false;
   let backgroundController;
   const backgroundPreparations = new Set();
@@ -145,7 +179,9 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
   const checkCurrent = async () => {
     if (closed || controller.signal.aborted) return;
     const current = await readJsonIfExists(markerPath);
-    if (!closed && current?.requestId !== requestId) controller.abort(supersededError());
+    if (!closed && current?.requestId !== requestId) {
+      controller.abort(supersededError(current ? undefined : 'Source Stack start cancelled because its request was released'));
+    }
     if (!closed && current?.requestId === requestId && onPhase) {
       const phase = readSourcePreparationPhase(current);
       const serialized = JSON.stringify(phase);
@@ -196,6 +232,16 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
         const result = await fn();
         close();
         await removeOwnMarker();
+        return result;
+      });
+    },
+    // A reload selection hands this request to the Stack's next start.
+    async publishSelection(fn) {
+      return await publishCurrent(async () => {
+        const result = await fn();
+        close();
+        await writeJsonAtomic(markerPath, { requestId, phase: 'selected' });
+        ownsMarker = false;
         return result;
       });
     },

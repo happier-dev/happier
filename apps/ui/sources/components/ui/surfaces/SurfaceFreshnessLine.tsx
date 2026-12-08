@@ -1,3 +1,4 @@
+import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { HAPPIER_FRESHNESS_LINE_METRICS, HappierFreshnessClauses, HappierFreshnessLine, HappierPressable, resolveHappierFreshnessText } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -17,6 +18,11 @@ import type { SurfaceStateAction } from './SurfaceStateCard';
 export type SurfaceFreshnessAction = SurfaceStateAction & Readonly<{ emphasis?: 'primary' }>;
 
 const SurfaceFreshnessOnSheetContext = React.createContext(false);
+
+/** Whether this subtree's host already sits on a sheet; a retained body carries its shell's answer. */
+export function useSurfaceFreshnessOnSheet(): boolean {
+    return React.useContext(SurfaceFreshnessOnSheetContext);
+}
 
 /**
  * Hosts whose body already sits on a sheet or card (a widget body, a popover, a dialog) render the line plain
@@ -60,7 +66,8 @@ export function SurfaceFreshnessLine(props: Readonly<{
      * "● Live", "Paused", "As of 10:42 · Checking…", "As of 10:42 · Retry". Its glyph is the `signal` dot
      * while nothing is behind, the ring while `busy`, else the clock of held content.
      */
-    presentation?: 'line' | 'chip';
+    /** `inline`: a page header's facts line, as tall as its words, its recovery right after the sentence (R139). */
+    presentation?: 'line' | 'chip' | 'inline';
     /** Chip only: the steady state's dot, `live` (sampling) or `quiet` (paused, offline). */
     signal?: 'live' | 'quiet';
     /** Chip only: a quiet clause before the glyph ("Sampled only while you're looking"). */
@@ -69,6 +76,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
     const { theme } = useUnistyles();
     const onSheet = React.useContext(SurfaceFreshnessOnSheetContext);
     const chip = props.presentation === 'chip';
+    const inline = props.presentation === 'inline';
     const actions = props.actions ?? (props.action ? [props.action] : []);
     const parts = resolveHappierFreshnessText({
         asOf: props.asOf,
@@ -78,7 +86,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
         parts: true,
     });
     const text = parts.text;
-    return (
+    const line = (
         <HappierFreshnessLine
             testID={props.testID}
             busy={props.busy}
@@ -86,7 +94,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
             // The tint carries the warning; its edges stay ink hairlines (an amber rule read heavier than the words).
             colors={{ background: props.tone === 'warning' ? theme.colors.state.warning.background : theme.colors.surface.inset,
                 border: theme.colors.border.default }}
-            presentation={chip ? 'chip' : 'line'}
+            presentation={props.presentation ?? 'line'}
             lead={chip && props.lead ? (
                 <Text testID={props.testID ? `${props.testID}-lead` : undefined} style={[stylesheet.text, stylesheet.lead]} numberOfLines={1}>{props.lead}</Text>
             ) : undefined}
@@ -105,7 +113,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
                 />
             ) : (
                 <Icon
-                    name={props.glyph ?? (props.tone === 'warning' ? 'warning' : chip ? 'clock' : 'arrow-clockwise')}
+                    name={props.glyph ?? (props.tone === 'warning' ? 'warning' : chip || inline ? 'clock' : 'arrow-clockwise')}
                     size={HAPPIER_FRESHNESS_LINE_METRICS.glyphPx}
                     color={props.tone === 'warning' ? theme.colors.state.warning.foreground : theme.colors.text.tertiary}
                 />
@@ -113,20 +121,19 @@ export function SurfaceFreshnessLine(props: Readonly<{
             action={actions.length > 0 ? (
                 <View style={stylesheet.actions}>
                 {/* A chip reads as one phrase, "As of 10:42 · Retry" (lab `.rs-live`); the strip ends with its link instead. */}
-                {chip && text ? <Text style={stylesheet.text} aria-hidden accessibilityElementsHidden importantForAccessibility="no">·</Text> : null}
+                {(chip || inline) && text ? <Text style={stylesheet.text} aria-hidden accessibilityElementsHidden importantForAccessibility="no">·</Text> : null}
                 {actions.map((action, index) => (
                     <HappierPressable
                         key={action.testID ?? action.label}
                         testID={action.testID ?? (props.testID ? `${props.testID}-action${index === 0 ? '' : `-${index}`}` : undefined)}
                         accessibilityRole="button"
                         accessibilityLabel={action.label}
-                        // The link's finger reach stays inside the line's own block padding (a chip has none): past
-                        // it lies the next row, whose own target it would take taps from.
-                        hitReach={{ top: chip ? 0 : HAPPIER_FRESHNESS_LINE_METRICS.paddingVerticalPx, bottom: chip ? 0 : HAPPIER_FRESHNESS_LINE_METRICS.paddingVerticalPx }}
+                        hitTarget={HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE}
+                        hitReach={{ left: 0, right: 0 }}
                         disabled={action.disabled}
                         busy={action.busy}
                         onPress={action.onPress}
-                        style={({ focused }) => [stylesheet.link, chip ? stylesheet.chipLink : null, focusRingStyle({ focused, color: theme.colors.border.focus })]}
+                        style={({ focused }) => [inline ? stylesheet.inlineLink : stylesheet.link, chip ? stylesheet.chipLink : null, focusRingStyle({ focused, color: theme.colors.border.focus })]}
                     >
                         <Text style={[stylesheet.linkLabel, action.emphasis === 'primary' ? stylesheet.primaryLabel : null,
                             action.disabled ? stylesheet.disabledLabel : null]}>{action.label}</Text>
@@ -135,8 +142,13 @@ export function SurfaceFreshnessLine(props: Readonly<{
                 </View>
             ) : null}
         >
-            {chip || parts.asOf === null ? (
-                <Text testID={props.testID ? `${props.testID}-text` : undefined} style={stylesheet.text} numberOfLines={chip ? 1 : 2}>
+            {/* A line's reason is its whole sentence: it wraps (and its recoveries move beneath it when they no
+                longer fit), never cut to an ellipsis. The chip and a page header's facts line (`inline`, R139/D23) keep
+                one line, so a reason that changes while reads land never re-flows the header; the whole sentence
+                stays its accessible name. */}
+            {chip || inline || parts.asOf === null ? (
+                <Text testID={props.testID ? `${props.testID}-text` : undefined} style={stylesheet.text}
+                    numberOfLines={chip || inline ? 1 : undefined} accessibilityLabel={inline ? text : undefined}>
                     {renderEmphasis(text, props.emphasis)}
                 </Text>
             ) : (
@@ -144,7 +156,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
                 <View testID={props.testID ? `${props.testID}-text` : undefined} accessible accessibilityLabel={text}>
                     <HappierFreshnessClauses
                         asOf={<Text style={stylesheet.text} numberOfLines={1}>{parts.asOf}</Text>}
-                        reason={parts.reason ? <Text style={stylesheet.text} numberOfLines={2}>{renderEmphasis(parts.reason, props.emphasis)}</Text> : null}
+                        reason={parts.reason ? <Text style={[stylesheet.text, stylesheet.reasonText]}>{renderEmphasis(parts.reason, props.emphasis)}</Text> : null}
                         separator={(hidden) => (
                             <Text style={[stylesheet.text, hidden ? stylesheet.hiddenSeparator : null]} aria-hidden
                                 accessibilityElementsHidden importantForAccessibility="no">{' · '}</Text>
@@ -154,6 +166,8 @@ export function SurfaceFreshnessLine(props: Readonly<{
             )}
         </HappierFreshnessLine>
     );
+    // The strip's placement (a page section's row inset, else the list's box edge) is the shared line's.
+    return line;
 }
 
 function renderEmphasis(text: string, emphasis: string | undefined): React.ReactNode {
@@ -186,6 +200,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         fontVariant: ['tabular-nums'],
     },
+    // Tabular figures keep a changing time from jittering; a reason is prose ("NLDW6-3-11-20 is offline"), set in
+    // proportional figures so a name with digits never reads as an id.
+    reasonText: {
+        fontVariant: ['proportional-nums'],
+    },
     // Hidden, not removed: the dot keeps its width so the clauses never re-flow when it goes.
     hiddenSeparator: {
         opacity: 0,
@@ -195,6 +214,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: HAPPIER_FRESHNESS_LINE_METRICS.chip.minHeightPx,
         justifyContent: 'center',
         paddingHorizontal: theme.space.s4,
+    },
+    // Drawn at its words' height; the finger reaches it through the hit area, so the line keeps its height.
+    inlineLink: {
+        paddingHorizontal: theme.space.s2,
+        borderRadius: theme.space.s4,
     },
     // The tab's clause stands apart from the status it qualifies (lab `rp` H: clause, then "● Live").
     lead: {

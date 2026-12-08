@@ -1,8 +1,12 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 
 import { StoredJsonContentEnvelopeSchema } from '../../storage/storedJsonContentEnvelope.js';
-import { ReviewFindingSeveritySchema } from '../reviewFindingClassification.js';
+import { ScmCommitOidSchema } from '../../scm/commitPublication.js';
+import { ReviewFindingSeveritySchema, ReviewFindingScopeAttributionSchema } from '../reviewFindingClassification.js';
+import { ReviewFindingExtensionsSchema } from '../findingExtensions.js';
+import { ReviewFindingContentSchema } from '../ReviewFinding.js';
 import { ReviewFindingIdentityV1Schema } from './findingIdentity.js';
 import { ReviewTriageStatusSchema } from '../reviewTriageStatus.js';
 
@@ -13,20 +17,25 @@ export const ReviewCommentWorkspaceV1Schema = lazyZodSchema(() => z.strictObject
 export type ReviewCommentWorkspaceV1 = z.infer<typeof ReviewCommentWorkspaceV1Schema>;
 
 export const ReviewCommentScopeV1Schema = lazyZodSchema(() => z.strictObject({
+  reviewId: z.optional(z.string().check(z.minLength(1))),
   projectId: z.optional(z.string().check(z.minLength(1))),
   workspace: z.optional(ReviewCommentWorkspaceV1Schema),
 }));
 export type ReviewCommentScopeV1 = z.infer<typeof ReviewCommentScopeV1Schema>;
 
 export function validateReviewCommentScopeV1(
-  value: { projectId?: string; workspace?: ReviewCommentWorkspaceV1 },
+  value: { reviewId?: string; roundOrdinal?: number; projectId?: string; workspace?: ReviewCommentWorkspaceV1 },
   ctx: z.core.$RefinementCtx,
 ): void {
-  if (!value.projectId && !value.workspace) {
+  if (!value.reviewId && !value.projectId && !value.workspace) {
     ctx.addIssue({ code: "custom", path: ['workspace'], message: 'A Project or machine workspace is required' });
+  }
+  if (value.roundOrdinal !== undefined && !value.reviewId) {
+    ctx.addIssue({ code: 'custom', path: ['roundOrdinal'], message: 'A round attachment requires its Review' });
   }
 }
 
+/** Legacy stored grant identifier; review comments do not require this grant. */
 export const REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1 = 'reviews.comments.write.direct' as const;
 
 export const ReviewCommentStateV1Schema = lazyZodSchema(() => z.enum([
@@ -61,8 +70,16 @@ export const ReviewCommentActorRefV1Schema = lazyZodSchema(() => z.union([
     sessionId: z.string().check(z.minLength(1)),
   }),
   z.strictObject({ kind: z.literal('workflow'), runId: z.string().check(z.minLength(1)) }),
+  z.strictObject({
+    kind: z.literal('executionRun'),
+    agentId: z.string().check(z.minLength(1)),
+    runId: z.string().check(z.minLength(1)),
+  }),
 ]));
 export type ReviewCommentActorRefV1 = z.infer<typeof ReviewCommentActorRefV1Schema>;
+export const ReviewCommentActorKindV1Schema = lazyZodSchema(() => z.union(
+  ReviewCommentActorRefV1Schema._zod.def.options.map(actor => actor.shape.kind),
+));
 
 const ReviewCommentAnchorSideV1Schema = lazyZodSchema(() => z.enum(['before', 'after']));
 
@@ -134,7 +151,8 @@ export const ReviewCommentSnapshotV1Schema = lazyZodSchema(() => z.union([
     selectedLinesHash: z.string().check(z.minLength(1)),
     contextWindowHash: z.string().check(z.minLength(1)),
     capturedAt: z.number().check(z.int(), z.nonnegative()),
-    fileLength: z.number().check(z.int(), z.nonnegative()),
+    // Hosted patch excerpts do not establish the complete file length.
+    fileLength: z.optional(z.number().check(z.int(), z.nonnegative())),
     source: ReviewCommentSnapshotSourceV1Schema,
     commitSha: z.optional(z.string().check(z.minLength(1))),
     isUncommitted: z.boolean(),
@@ -212,6 +230,8 @@ export const ReviewCommentEvidenceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('reasoning'), message: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('external'), url: z.string().check(z.url()), label: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('agentMessage'), sessionId: z.string().check(z.minLength(1)), messageId: z.string().check(z.minLength(1)) }),
+  /** The full commit that fixed the finding, written when its fix resolves the comment. */
+  z.strictObject({ kind: z.literal('commit'), sha: ScmCommitOidSchema }),
 ]));
 export type ReviewCommentEvidenceV1 = z.infer<typeof ReviewCommentEvidenceV1Schema>;
 
@@ -253,7 +273,6 @@ export const ReviewCommentTransitionV1Schema = lazyZodSchema(() => z.strictObjec
   fromState: z.optional(ReviewCommentStateV1Schema),
   toState: ReviewCommentStateV1Schema,
   reviewTriageStatus: z.optional(ReviewTriageStatusSchema),
-  reviewGroupId: z.optional(z.string().check(z.minLength(1))),
   transitionedAt: z.number().check(z.int(), z.nonnegative()),
   transitionedBy: ReviewCommentActorRefV1Schema,
   reason: z.optional(z.string().check(z.minLength(1))),
@@ -318,13 +337,59 @@ export const ReviewCommentSuggestedFixV1Schema = lazyZodSchema(() => z.strictObj
 export type ReviewCommentSuggestedFixV1 = z.infer<typeof ReviewCommentSuggestedFixV1Schema>;
 
 export const ReviewCommentMetadataV1Schema = lazyZodSchema(() => z.strictObject({
-  /** Panels that materialized this semantic finding, including later deduplicated rounds. */
-  reviewGroupIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   severity: z.optional(z.enum(['info', 'warning', 'error', 'critical'])),
   taxonomyIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   tags: z.optional(z.array(z.string().check(z.minLength(1)))),
 }));
 export type ReviewCommentMetadataV1 = z.infer<typeof ReviewCommentMetadataV1Schema>;
+
+/** Actual producing run and reviewer; location is provenance, never a finding partition. */
+export const ReviewCommentAppearanceInputV1Schema = lazyZodSchema(() => z.strictObject({
+  roundOrdinal: z.number().check(z.int(), z.positive()),
+  runId: z.string().check(z.minLength(1)),
+  reviewerId: z.string().check(z.minLength(1)),
+  machineId: z.optional(z.string().check(z.minLength(1))),
+  sessionId: z.optional(z.string().check(z.minLength(1))),
+}));
+export type ReviewCommentAppearanceInputV1 = z.infer<typeof ReviewCommentAppearanceInputV1Schema>;
+export const ReviewCommentAppearanceV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ReviewCommentAppearanceInputV1Schema.shape,
+  reviewId: z.string().check(z.minLength(1)),
+  commentId: z.string().check(z.minLength(1)),
+}));
+export type ReviewCommentAppearanceV1 = z.infer<typeof ReviewCommentAppearanceV1Schema>;
+
+/** Content-free changes carried by the owning Review Artifact's AccountChange. */
+export const ReviewCommentChangesHintV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), changes: z.array(z.strictObject({
+    commentId: z.string().check(z.minLength(1)),
+    serverRevision: z.number().check(z.int(), z.positive()),
+    state: ReviewCommentStateV1Schema,
+    reviewTriageStatus: z.optional(ReviewTriageStatusSchema),
+    /** New corroborating evidence does not advance the finding's decision revision. */
+    appearanceCount: z.optional(z.number().check(z.int(), z.positive())),
+  })),
+}));
+export type ReviewCommentChangesHintV1 = z.infer<typeof ReviewCommentChangesHintV1Schema>;
+
+export function readReviewCommentChangesHintV1(hint: unknown): ReviewCommentChangesHintV1 | undefined {
+  if (!hint || typeof hint !== 'object' || !('reviewComments' in hint)) return undefined;
+  const parsed = ReviewCommentChangesHintV1Schema.safeParse(hint.reviewComments);
+  return parsed.success ? parsed.data : undefined;
+}
+
+export function mergeReviewCommentChangesHintV1(previous: unknown, next: unknown): ReviewCommentChangesHintV1 | undefined {
+  const retained = readReviewCommentChangesHintV1(previous);
+  const incoming = readReviewCommentChangesHintV1(next);
+  if (!retained) return incoming;
+  if (!incoming) return retained;
+  const changes = new Map(retained.changes.map(change => [change.commentId, change]));
+  for (const change of incoming.changes) {
+    const before = changes.get(change.commentId);
+    if (!before || change.serverRevision >= before.serverRevision) changes.set(change.commentId, change);
+  }
+  return { v: 1, changes: [...changes.values()] };
+}
 
 function validateThreadIdentity(value: { id: string; threadId: string; parentCommentId?: string }, ctx: z.core.$RefinementCtx): void {
   if (!value.parentCommentId && value.threadId !== value.id) {
@@ -348,6 +413,13 @@ export const ReviewCommentV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)),
   accountId: z.string().check(z.minLength(1)),
   ...ReviewCommentScopeV1Schema.shape,
+  /** Direct authored attachment; producing engine findings use their real appearances. */
+  roundOrdinal: z.optional(z.number().check(z.int(), z.positive())),
+  /** Read projection of the canonical appearance relation, never client-authored content. */
+  appearances: z.optional(z.array(ReviewCommentAppearanceInputV1Schema)),
+  scopeAttribution: z.optional(ReviewFindingScopeAttributionSchema),
+  extensions: z.optional(ReviewFindingExtensionsSchema),
+  finding: z.optional(ReviewFindingContentSchema),
   workspaceId: z.optional(z.string().check(z.minLength(1))),
   sessionId: z.optional(z.string().check(z.minLength(1))),
   runId: z.optional(z.string().check(z.minLength(1))),
@@ -389,6 +461,11 @@ export type ReviewCommentV1 = z.infer<typeof ReviewCommentV1Schema>;
 
 export const ReviewCommentCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...ReviewCommentScopeV1Schema.shape,
+  roundOrdinal: ReviewCommentV1Schema.shape.roundOrdinal,
+  appearance: z.optional(ReviewCommentAppearanceInputV1Schema),
+  scopeAttribution: z.optional(ReviewFindingScopeAttributionSchema),
+  extensions: z.optional(ReviewFindingExtensionsSchema),
+  finding: ReviewCommentV1Schema.shape.finding,
   workspaceId: z.optional(z.string().check(z.minLength(1))),
   sessionId: z.optional(z.string().check(z.minLength(1))),
   runId: z.optional(z.string().check(z.minLength(1))),
@@ -418,7 +495,6 @@ export const ReviewCommentTransitionRequestV1Schema = lazyZodSchema(() => z.stri
   ...ReviewCommentScopeV1Schema.shape,
   toState: ReviewCommentStateV1Schema,
   reviewTriageStatus: z.optional(ReviewTriageStatusSchema),
-  reviewGroupId: z.optional(z.string().check(z.minLength(1))),
   reason: z.optional(z.string().check(z.minLength(1))),
   evidence: z.optional(z.array(ReviewCommentEvidenceV1Schema)),
   expectedState: ReviewCommentStateV1Schema,
@@ -429,7 +505,7 @@ export const ReviewCommentTransitionRequestV1Schema = lazyZodSchema(() => z.stri
   eventEnvelope: z.optional(StoredJsonContentEnvelopeSchema),
 }).check(z.superRefine(validateReviewCommentScopeV1), z.superRefine((value, ctx) => {
   if (reviewCommentStateTransitionRequiresEvidenceV1(value.toState)
-    && !(value.toState === value.expectedState && (value.reviewTriageStatus !== undefined || value.reviewGroupId !== undefined))
+    && !(value.toState === value.expectedState && value.reviewTriageStatus !== undefined)
     && !value.reason
     && (!value.evidence || value.evidence.length === 0)) {
     ctx.addIssue({
@@ -516,6 +592,8 @@ export const ReviewCommentEventKindV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type ReviewCommentEventKindV1 = z.infer<typeof ReviewCommentEventKindV1Schema>;
 
+export const ReviewCommentEventPayloadV1Schema = lazyZodSchema(() => z.record(z.string(), StrictJsonValueSchema));
+
 export const ReviewCommentEventV1Schema = lazyZodSchema(() => z.strictObject({
   eventId: z.string().check(z.minLength(1)),
   commentId: z.string().check(z.minLength(1)),
@@ -528,6 +606,6 @@ export const ReviewCommentEventV1Schema = lazyZodSchema(() => z.strictObject({
   bulkActionId: z.optional(z.string().check(z.minLength(1))),
   authorDeviceId: z.optional(z.string().check(z.minLength(1))),
   clientLamport: z.optional(z.number().check(z.int(), z.nonnegative())),
-  event: z.record(z.string(), z.unknown()),
+  event: ReviewCommentEventPayloadV1Schema,
 }).check(z.superRefine(validateReviewCommentScopeV1)));
 export type ReviewCommentEventV1 = z.infer<typeof ReviewCommentEventV1Schema>;

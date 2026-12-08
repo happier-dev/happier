@@ -3,14 +3,37 @@ import { Session } from 'node:inspector/promises';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod/mini';
 
-import { getActionRequiredServerFeatureId } from './actionRequiredServerFeature.js';
+import { getActionNewWorkFeatureId, getActionRequiredServerFeatureId } from './actionRequiredServerFeature.js';
 
 describe('getActionRequiredServerFeatureId', () => {
+  it('gates new optional work while retaining existing-resource access and cleanup', () => {
+    expect(getActionNewWorkFeatureId('browser.view.open')).toBe('browser');
+    expect(getActionNewWorkFeatureId('browser.profile.select')).toBe('browser');
+    expect(getActionNewWorkFeatureId('devices.simulator.lease.acquire')).toBe('devices');
+    expect(getActionNewWorkFeatureId('discussion.create')).toBe('sessions.conversations');
+    expect(getActionNewWorkFeatureId('discussion.second_opinion.start')).toBe('sessions.conversations');
+    for (const [actionId, featureId] of [
+      ['workflow.run.start', 'workflows'], ['workflow.definition.create', 'workflows'],
+      ['review.start', 'execution.runs'], ['execution.run.start', 'execution.runs'],
+      ['voice_agent.start', 'voice.agent'], ['session.terminals.open', 'terminal.embeddedPty'],
+      ['memory.search', 'memory.search'], ['sessions.external.link.ensure', 'sessions.direct'],
+      ['scm.commit.create', 'scm.writeOperations'],
+    ] as const) expect(getActionNewWorkFeatureId(actionId)).toBe(featureId);
+    for (const actionId of ['discussion.get', 'discussion.read', 'discussion.reply', 'discussion.leave',
+      'browser.view.close', 'devices.simulator.lease.release', 'follow.list', 'follow.remove', 'teams.get', 'teams.members.leave',
+      'workflow.run.get', 'workflow.run.cancel', 'workflow.definition.get', 'execution.run.get', 'execution.run.stop',
+      'session.terminals.close', 'sessions.external.unfollow', 'scm.status.snapshot', 'scm.branch.operation.abort', 'scm.worktree.remove']) {
+      expect(getActionNewWorkFeatureId(actionId), actionId).toBeNull();
+    }
+  });
   it('keeps device-local SSH trust and exact tunnel cleanup available without the Home management service', () => {
     for (const actionId of ['remote_hosts.trusted_keys.list', 'remote_hosts.trusted_keys.remove', 'remote_hosts.trusted_keys.clear', 'remote_hosts.tunnel.stop']) {
       expect(getActionRequiredServerFeatureId(actionId)).toBeNull();
     }
     expect(getActionRequiredServerFeatureId('remote_hosts.connect')).toBe('remoteHosts.management');
+  });
+  it.each(['remote_hosts.ssh.discover', 'remote_hosts.tunnel.list'])('keeps device-local read %s independent of the Home management service', actionId => {
+    expect(getActionRequiredServerFeatureId(actionId)).toBeNull();
   });
   it('classifies ordinary catalog misses without allocating validation errors', async () => {
     const inspector = new Session();
@@ -71,6 +94,7 @@ describe('getActionRequiredServerFeatureId', () => {
     expect(getActionRequiredServerFeatureId('workflow.run.start')).toBe('workflows');
     expect(getActionRequiredServerFeatureId('workflow.definition.get')).toBe('workflows');
     expect(getActionRequiredServerFeatureId('workflow.unknown')).toBeNull();
+    expect(getActionRequiredServerFeatureId('discussion.create')).toBe('sessions.conversations');
     expect(getActionRequiredServerFeatureId('discussion.list')).toBe('sessions.conversations');
     expect(getActionRequiredServerFeatureId('discussion.post')).toBe('sessions.conversations');
     expect(getActionRequiredServerFeatureId('session.board.get')).toBeNull();
@@ -90,7 +114,9 @@ describe('getActionRequiredServerFeatureId', () => {
     expect(getActionRequiredServerFeatureId('session.access.grant.set')).toBe('sharing.session');
     expect(getActionRequiredServerFeatureId('session.responsibility.set')).toBe('sharing.session');
     expect(getActionRequiredServerFeatureId('session.public_link.create')).toBe('sharing.public');
-    expect(getActionRequiredServerFeatureId('artifact.public_link.create')).toBe('sharing.public');
+    expect(getActionRequiredServerFeatureId('artifact.public_link.create', undefined, {})).toBe('sharing.public');
+    expect(getActionRequiredServerFeatureId('artifact.public_link.create', undefined, { audience: 'signed_in' })).toBeNull();
+    expect(getActionRequiredServerFeatureId('artifact.public_link.join')).toBeNull();
     expect(getActionRequiredServerFeatureId('machines.pools.create')).toBe('machines.pools');
     for (const actionId of ['remote_hosts.list', 'remote_hosts.credential.change', 'remote_hosts.daemon.start']) {
       expect(getActionRequiredServerFeatureId(actionId)).toBe('remoteHosts.management');

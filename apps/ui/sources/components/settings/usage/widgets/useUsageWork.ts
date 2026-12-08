@@ -1,24 +1,27 @@
 import * as React from 'react';
+import { formatHappierDataValue, type HappierChartDatum } from '@happier-dev/plugin-ui/presentation';
 import { UsageAccountingMetricSchema, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import type { UsageWorkContribution } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useSessionListRowsByServerId } from '@/sync/store/hooks';
-import { useAllMachines } from '@/sync/domains/state/storage';
-import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { useMachineDisplayById } from '@/sync/store/hooks';
+import { getSessionMachineLabel, isMachineDisplayNamePending, resolveMachineDisplayNames, type MachineNameSource } from '@/utils/sessions/machineDisplayNames';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import {
   summarizeUsageWork,
   type UsageWorkSummary,
   type UsageWorkMoneyBasis,
+  type UsageWorkSessionIdentity,
 } from './usageWorkPresentation';
-import { useUsageAnalyticsView, useUsageProjectLabels } from './usageBodyKit';
-import { readUsageWidgetPageScope, readUsageWidgetQueryOverrides } from '../usageWidgetPageContext';
+import { useUsageAnalyticsView, useUsageProjectAnchorOf, useUsageProjectNames, usageMachinePlace, useUsageSessionRows } from './usageBodyKit';
 import { buildUsageRouteParams } from '../usageRouteParams';
 import { usageCostKindPhrase } from '../usageCostPresentation';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 function countLabels(labels: readonly string[]): Map<string, number> {
   const counts = new Map<string, number>();
@@ -26,7 +29,12 @@ function countLabels(labels: readonly string[]): Map<string, number> {
   return counts;
 }
 
-const summaries = new WeakMap<object, Map<string, UsageWorkSummary>>();
+const summaries = new WeakMap<object, {
+  contributions: readonly UsageWorkContribution[];
+  byKey: Map<string, UsageWorkSummary>;
+}>();
+const EMPTY_SESSION_IDENTITIES: readonly UsageWorkSessionIdentity[] = Object.freeze([]);
+const EMPTY_MACHINE_IDS: readonly string[] = Object.freeze([]);
 
 /** The Work bodies' shared reading of one slice: U7's allocation grouped once, labels and drill. */
 export function useUsageWork(
@@ -34,41 +42,36 @@ export function useUsageWork(
   query: UsageQuery,
   serverId: string,
 ) {
-  const metric = UsageAccountingMetricSchema.parse(query.metric);
   const work = slice.work;
+  const contributions = slice.accounting?.contributions;
   const view = useUsageAnalyticsView(slice, query);
-  const protectedProjectLabels = useUsageProjectLabels(serverId);
-  const projectLabels = React.useMemo(() => new Map([
-    ...(view?.breakdowns.projects ?? []).flatMap(row => row.label ? [[row.key, row.label] as const] : []),
-    ...protectedProjectLabels,
-  ].flatMap(([key, label]) => {
-    const display = label.trim();
-    // Protected rows can retain an opaque identity as their label too.
-    // Apply one display policy to every source before classifying named work.
-    return display && display !== key && !/^[a-f\d]{32,}$/i.test(display) ? [[key, display] as const] : [];
-  })), [view?.breakdowns.projects, protectedProjectLabels]);
+  const projectNames = useUsageProjectNames(serverId, view?.breakdowns.projects);
+  const projectLabels = projectNames.labels;
   const namedProjectKeys = React.useMemo(() => new Set(projectLabels.keys()), [projectLabels]);
+  // Usage stamped by a checkout before it joined a Project counts under that Project (owner 11-08).
+  const anchorOf = useUsageProjectAnchorOf(serverId);
   const namesKey = JSON.stringify([...namedProjectKeys].sort());
   const summary = React.useMemo(() => {
-    if (!work) return null;
-    const key = `${query.metric}\u0000${query.costBasis}\u0000${namesKey}`;
-    let byKey = summaries.get(work);
-    if (!byKey) {
-      byKey = new Map();
-      summaries.set(work, byKey);
+    if (!work || !contributions) return null;
+    const key = `${query.metric}\u0000${query.costBasis}\u0000${namesKey}\u0000${anchorOf.joinedKey}`;
+    let cachedInput = summaries.get(work);
+    if (cachedInput?.contributions !== contributions) {
+      cachedInput = { contributions, byKey: new Map() };
+      summaries.set(work, cachedInput);
     }
-    const cached = byKey.get(key);
+    const cached = cachedInput.byKey.get(key);
     if (cached) return cached;
-    const built = summarizeUsageWork(work, {
+    const built = summarizeUsageWork(work, contributions, {
       metric: query.metric,
       costBasis: query.costBasis,
-    }, namedProjectKeys);
-    byKey.set(key, built);
+    }, namedProjectKeys, anchorOf.resolve);
+    cachedInput.byKey.set(key, built);
     return built;
-  }, [work, query.metric, query.costBasis, namesKey, namedProjectKeys]);
+  }, [work, contributions, query.metric, query.costBasis, namesKey, namedProjectKeys, anchorOf]);
   const format = React.useCallback(
     (value: number | null, moneyBasis: UsageWorkMoneyBasis | null = summary?.moneyBasis ?? null) =>
-      value === null ? t('usage.board.recap.money_unpriced') : query.metric === 'cost'
+      // An unknown amount is unpriced money, or a token count not measured: never "no API price" for tokens.
+      value === null ? t(query.metric === 'cost' ? 'usage.board.recap.money_unpriced' : 'usage.board.page.notMeasuredYet') : query.metric === 'cost'
         ? moneyBasis ? `${formatUsageCost(value, moneyBasis.currency)} ${usageCostKindPhrase(moneyBasis.kind)}`
           : t('usage.board.recap.money_unpriced')
         : formatTokenCount(value),
@@ -78,54 +81,113 @@ export function useUsageWork(
     query.metric !== 'cost' || moneyBasis !== null && summary?.moneyBasis?.kind === moneyBasis.kind
       && summary.moneyBasis.currency === moneyBasis.currency ? value ?? format(null) : format(value, moneyBasis),
     [format, query.metric, summary?.moneyBasis]);
+  // A mixed whole has no numeric column formatter; retain each admitted row's own exact amount and basis.
+  const datum = React.useCallback((
+    label: string,
+    value: number | null,
+    moneyBasis: UsageWorkMoneyBasis | null = summary?.moneyBasis ?? null,
+    qualifier?: string,
+  ): HappierChartDatum | null => {
+    if (value === null || query.metric === 'cost' && moneyBasis === null) return null;
+    const exact = formatHappierDataValue(value, getPreferredLanguage());
+    const visible = format(value, moneyBasis);
+    if (!qualifier && visible.includes(exact)) return null;
+    const exactAmount = query.metric === 'cost' ? `${moneyBasis!.currency} ${exact}` : `${exact} ${t('usage.board.page.tokensUnit')}`;
+    return {
+      label,
+      value: exactAmount,
+      subtitle: qualifier ? `${visible} · ${qualifier}` : visible,
+      ...(qualifier ? { accessibilityLabel: `${label}: ${exactAmount} · ${qualifier}` } : {}),
+    };
+  }, [format, query.metric, summary?.moneyBasis]);
   const basisLabel = React.useCallback((moneyBasis: UsageWorkMoneyBasis | null) => moneyBasis
     ? `${usageCostKindPhrase(moneyBasis.kind)} · ${moneyBasis.currency}` : undefined, []);
-  const machines = useAllMachines();
-  const machineNames = React.useMemo(() => resolveMachineDisplayNames([...machines,
-    ...(summary?.projects ?? []).flatMap(row => row.machineIds).concat((summary?.sessions ?? []).flatMap(row => row.machineIds))
-      .filter(id => !machines.some(machine => machine.id === id)).map(id => ({ id, absence: 'unlisted' as const }))]), [machines, summary]);
-  const machineWords = React.useCallback((ids: readonly string[]) => ids.map(id => machineNames.get(id) ?? id).join(', '), [machineNames]);
-  // Two rows never read alike: a Project name several share keeps its name whole; where it ran is a separate fact the
-  // row carries on its own line, so a narrow screen never truncates the part that tells the rows apart.
-  const projectName = React.useCallback((projectKey: string | null) => projectKey === null
-    ? t('usage.board.work.unknownProject') : projectLabels.get(projectKey) ?? t('usage.board.work.unknownProject'), [projectLabels]);
-  const projectPlaces = React.useMemo(() => {
-    const counts = countLabels((summary?.projects ?? []).map(row => projectName(row.projectKey)));
-    return new Map((summary?.projects ?? []).map(row => [row.projectKey, counts.get(projectName(row.projectKey))! > 1
-      ? machineWords(row.machineIds) : ''] as const));
-  }, [summary, projectName, machineWords]);
+  // An amount under `basisLabel`'s caption is bare: the caption names its basis once (acceptance r224 #47, r227 #70).
+  const captioned = React.useCallback((value: number, moneyBasis: UsageWorkMoneyBasis | null) =>
+    query.metric === 'cost' && moneyBasis ? formatUsageCost(value, moneyBasis.currency) : format(value, moneyBasis),
+    [format, query.metric]);
+  const projectMachineIds = React.useMemo(() => summary?.projects.flatMap(row => row.machineIds) ?? EMPTY_MACHINE_IDS, [summary]);
+  const { machineNames, machinePlace, sessionLabel, navigateSession } = useUsageWorkSessionNavigation(
+    summary?.sessions ?? EMPTY_SESSION_IDENTITIES, query, serverId, projectMachineIds,
+  );
+  const projectName = projectNames.label;
+  // The title's generated qualifier can speak for one Machine; the row still says where else work ran.
+  const qualifiedMachineIds = projectNames.qualifiedMachineIds;
+  const projectPlaces = React.useMemo(() => new Map<string | null, string>((summary?.projects ?? []).map(row => {
+    if (row.projectKey === null) return [null, ''] as const;
+    const qualifiedMachineId = qualifiedMachineIds.get(row.projectKey);
+    const ids = qualifiedMachineId === undefined ? row.machineIds : row.machineIds.filter(id => id !== qualifiedMachineId);
+    return [row.projectKey, machinePlace(ids)] as const;
+  })), [summary, machinePlace, qualifiedMachineIds]);
   const projectPlace = React.useCallback((projectKey: string | null) => projectPlaces.get(projectKey) ?? '', [projectPlaces]);
-  const sessionHomes = React.useMemo(() => [serverId], [serverId]);
-  const renderablesByHome = useSessionListRowsByServerId(sessionHomes);
-  const renderables = renderablesByHome[serverId];
+  return { summary, format, cell, datum, basisLabel, captioned, projectLabel: projectName, projectPlace, sessionLabel, navigateSession, machineNames };
+}
+
+/** Session controls need identity and labels even when an empty body consumes no Work amounts. */
+export function useUsageWorkSessionNavigation(
+  sessions: readonly UsageWorkSessionIdentity[],
+  query: UsageQuery,
+  serverId: string,
+  machineIds: readonly string[] = EMPTY_MACHINE_IDS,
+) {
+  const metric = UsageAccountingMetricSchema.parse(query.metric);
+  const sessionIds = React.useMemo(() => sessions.map(row => row.sessionId), [sessions]);
+  const renderables = useUsageSessionRows(serverId, sessionIds);
+  // The display owner retains opened names through an unavailable inventory.
+  // A cold read can still name the exact Machine from its retained Session host.
+  const selectedMachineNames = useMachineDisplayById(React.useCallback(displays => {
+    const referenced = new Set([...machineIds, ...sessions.flatMap(row => row.machineIds)]);
+    const sessionMachines = new Map(sessions.flatMap(row => {
+      const metadata = renderables?.[row.sessionId]?.metadata;
+      return metadata?.machineId && metadata.host?.trim() ? [[metadata.machineId, metadata] as const] : [];
+    }));
+    const candidates = new Map<string, MachineNameSource>(Object.entries(displays));
+    for (const id of referenced) {
+      const display = displays[id];
+      if (display && !isMachineDisplayNamePending(display)) continue;
+      const session = sessionMachines.get(id);
+      if (session) {
+        candidates.set(id, { id, metadata: { displayName: getSessionMachineLabel({ machineId: id, machine: null, session }) } });
+      } else if (display) {
+        // A Work fact line can omit the place while its name is unknown.
+        candidates.delete(id);
+      } else {
+        candidates.set(id, { id, absence: 'unlisted' });
+      }
+    }
+    return Object.fromEntries([...resolveMachineDisplayNames([...candidates.values()])].filter(([id]) => referenced.has(id)));
+  }, [sessions, machineIds, renderables]));
+  // Fact lines retain the Machine owner's distinction between same-named registrations.
+  const machinePlace = React.useCallback((ids: readonly string[]) =>
+    usageMachinePlace(ids, selectedMachineNames), [selectedMachineNames]);
+  const isSessionVisible = useSessionRecordingVisibility();
   const displaySessionLabels = React.useMemo(() => {
     const base = (sessionId: string) => {
+      if (!isSessionVisible({ sessionId, serverId })) return t('session.untitled');
       const renderable = renderables?.[sessionId];
       return renderable ? getSessionName(renderable, serverId) : t('session.untitled');
     };
-    const rows = summary?.sessions ?? [];
-    const counts = countLabels(rows.map(row => base(row.sessionId)));
-    return new Map(rows.map(row => {
+    const counts = countLabels(sessions.map(row => base(row.sessionId)));
+    return new Map(sessions.map(row => {
       const label = base(row.sessionId);
-      if (counts.get(label)! < 2) return [row.sessionId, label] as const;
+      if (!isSessionVisible({ sessionId: row.sessionId, serverId }) || counts.get(label)! < 2) return [row.sessionId, label] as const;
       const when = row.lastObservedAtMs > 0 ? formatUsageCalendarDate(row.lastObservedAtMs, query.timeZoneOffsetMinutes ?? 0,
         { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
-      return [row.sessionId, [label, when, machineWords(row.machineIds)].filter(Boolean).join(' · ')] as const;
+      return [row.sessionId, [label, when, machinePlace(row.machineIds)].filter(Boolean).join(' · ')] as const;
     }));
-  }, [summary, renderables, serverId, machineWords, query.timeZoneOffsetMinutes]);
+  }, [sessions, renderables, serverId, machinePlace, query.timeZoneOffsetMinutes, isSessionVisible]);
   const sessionLabel = React.useCallback(
-    (sessionId: string) => displaySessionLabels.get(sessionId)
-      ?? (renderables?.[sessionId] ? getSessionName(renderables[sessionId]!, serverId) : t('session.untitled')),
-    [displaySessionLabels, renderables, serverId],
+    (sessionId: string) => !isSessionVisible({ sessionId, serverId }) ? t('session.untitled')
+      : displaySessionLabels.get(sessionId) ?? t('session.untitled'),
+    [displaySessionLabels, serverId, isSessionVisible],
   );
   const router = useRouter();
-  const openSession = React.useCallback(
+  const navigateSession = React.useCallback(
     (sessionId: string) => {
       router.push(
         buildScopedSessionRouteHref({ sessionId, serverId, suffix: '/usage', query: buildUsageRouteParams({
-          scope: { ...readUsageWidgetPageScope(query), session: sessionId }, metric,
-          queryOverrides: readUsageWidgetQueryOverrides(query),
-          costMode: query.costBasis === 'estimated' ? 'estimated' : query.costBasis === 'reported' ? 'reported' : 'auto', layoutId: 'work',
+          metric,
+          costMode: query.costBasis,
         }) }) as Parameters<
           typeof router.push
         >[0],
@@ -133,5 +195,18 @@ export function useUsageWork(
     },
     [router, serverId, query, metric],
   );
-  return { summary, format, cell, basisLabel, projectLabel: projectName, projectPlace, sessionLabel, openSession };
+  return { sessionLabel, navigateSession, machinePlace, machineNames: selectedMachineNames };
+}
+
+export function useUsageWorkSessionCommands(
+  sessions: readonly Readonly<{ sessionId: string }>[],
+  sessionLabel: (sessionId: string) => string,
+  navigateSession: (sessionId: string) => void,
+) {
+  const { invoke } = useCurrentUiContextLocalCommands(sessions.map(({ sessionId }) => ({
+    key: sessionId,
+    title: `${t('common.open')}: ${sessionLabel(sessionId)}`,
+    invoke: () => navigateSession(sessionId),
+  })));
+  return React.useCallback((sessionId: string) => { void invoke(sessionId); }, [invoke]);
 }

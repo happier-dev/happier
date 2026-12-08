@@ -1,14 +1,21 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { evaluateServerFeatureDecisions } from '@happier-dev/protocol/features/featureDecisionEngine';
+import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1, TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import {
     TeamCredentialResourceActivityPageV1Schema,
     TeamCredentialResourceEntitledPageV1Schema,
     TeamCredentialResourceDiscoveryPageV1Schema,
     type TeamCredentialResourceDiscoveryPageV1,
+    type TeamCredentialResourceCatalogEntryV1,
+    TeamsPageV1Schema,
+    type TeamsPageV1,
     TeamCredentialResourceMutationResultV1Schema,
     TeamCredentialResourcePageV1Schema,
     TeamCredentialResourceSummaryV1Schema,
-    type TeamCredentialDeliveryModeV1,
+    type TeamCredentialRouteV1,
     type TeamCredentialBrokerPlacementV1,
-    type TeamCredentialDisclosureCeilingV1,
+    type TeamCredentialDeliveryPolicyV1,
     type TeamCredentialResourceActivityPageV1,
     type TeamCredentialResourceEntitledPageV1,
     type TeamCredentialResourceAudienceGrantV1,
@@ -19,7 +26,7 @@ import {
     type TeamCredentialSessionUsePolicyV1,
     type TeamCredentialRequestPolicyV1,
     type TeamCredentialResourceCreateInputV1,
-    type TeamCredentialResourceReplacementV1,
+    type TeamCredentialResourceUpdateInputV1,
     TeamCredentialSourceResourceListOutputV1Schema,
     type TeamCredentialSourceLocatorV1,
     type TeamCredentialSourceResourceListOutputV1,
@@ -54,8 +61,11 @@ import {
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { invalidateTeamCredentialResources } from '@/sync/store/teams/teamsSnapshots';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 import { runTeamAction, type HomeDomainFailure } from './teamActionClient';
 
@@ -134,7 +144,6 @@ export function listTeamCredentialResources(params: Readonly<{
     address: TeamAddress;
     cursor?: string | null;
     limit?: number;
-    search?: string;
     filter?: 'all' | 'needs_attention' | 'brokered' | 'direct' | 'external_api';
     signal?: AbortSignal;
 }>): Promise<TeamCredentialOutcome<TeamCredentialResourcePageV1>> {
@@ -145,7 +154,6 @@ export function listTeamCredentialResources(params: Readonly<{
             teamId: params.address.teamId,
             ...(params.cursor ? { cursor: params.cursor } : {}),
             ...(params.limit === undefined ? {} : { limit: params.limit }),
-            ...(params.search === undefined ? {} : { search: params.search }),
             ...(params.filter === undefined ? {} : { filter: params.filter }),
         },
         parse: (value) => TeamCredentialResourcePageV1Schema.parse(value),
@@ -172,14 +180,18 @@ export function getTeamCredentialResource(params: Readonly<{
 export function listEntitledTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
+    resourceId?: string;
     application?: ProviderBrokerApplicationBindingV1;
+    executionMachineId?: string;
     signal?: AbortSignal;
     cursor?: string | null;
 }>): Promise<TeamCredentialOutcome<TeamCredentialResourceEntitledPageV1>> {
     return runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.entitled.list',
-        input: { teamId: params.address.teamId, ...(params.application ? { application: params.application } : {}),
+        input: { teamId: params.address.teamId, ...(params.resourceId ? { resourceId: params.resourceId } : {}),
+            ...(params.application ? { application: params.application } : {}),
+            ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
             ...(params.cursor ? { cursor: params.cursor } : {}) },
         parse: value => TeamCredentialResourceEntitledPageV1Schema.parse(value),
         ...(params.signal ? { signal: params.signal } : {}),
@@ -190,20 +202,85 @@ export function listEntitledTeamCredentialResources(params: Readonly<{
 export function discoverEntitledTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope;
     teamIds: readonly string[];
+    resourceIds?: readonly string[];
     application?: ProviderBrokerApplicationBindingV1;
+    applications?: readonly ProviderBrokerApplicationBindingV1[];
+    executionMachineId?: string;
     cursor?: string;
     shouldContinue: () => boolean;
+    actionContext?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller'>;
     signal?: AbortSignal;
 }>): Promise<TeamCredentialOutcome<TeamCredentialResourceDiscoveryPageV1>> {
     return runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.entitled.list',
-        input: { teamIds: params.teamIds, ...(params.application ? { application: params.application } : {}),
+        input: { teamIds: params.teamIds, ...(params.resourceIds ? { resourceIds: params.resourceIds } : {}),
+            ...(params.application ? { application: params.application } : {}),
+            ...(params.applications ? { applications: params.applications } : {}),
+            ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
             ...(params.cursor ? { cursor: params.cursor } : {}) },
         parse: value => TeamCredentialResourceDiscoveryPageV1Schema.parse(value),
         executorOptions: { homeDomainReadCurrentness: params.shouldContinue },
+        actionContext: params.actionContext,
         signal: params.signal,
     });
+}
+
+function readOptionalCredentialCatalogPage<T>(actionId: string, outcome: TeamCredentialOutcome<T>): T | null {
+    if (outcome.kind === 'succeeded') return outcome.value;
+    const failure = homeDomainActionFailureFromDomainFailure(actionId, outcome.failure);
+    if (failure.errorCode === 'teams_unavailable' || failure.errorCode === 'feature_disabled'
+        || failure.errorCode === 'unsupported_action') return null;
+    throw createActionExecuteFailureError(failure);
+}
+
+/** Finite, Account-scoped credential discovery uses the same recipient catalog as other Team reads. */
+export async function readEntitledTeamCredentialCatalog(params: Readonly<{
+    scope: ServerAccountScope;
+    actionContext?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller'>;
+    signal: AbortSignal;
+    shouldContinue: () => boolean;
+    assertCurrent: () => void;
+}>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
+    const { scope, actionContext, signal, assertCurrent } = params;
+    signal.throwIfAborted();
+    assertCurrent();
+    const snapshot = await getServerFeaturesSnapshot({ serverId: scope.serverId, signal });
+    signal.throwIfAborted();
+    assertCurrent();
+    const featureId = 'teams.credentialResources';
+    if (snapshot.status !== 'ready' || evaluateServerFeatureDecisions({
+        serverPayload: snapshot.features,
+        featureIds: [featureId],
+    }).get(featureId)?.state !== 'enabled') return [];
+    const teamIds: string[] = [];
+    let cursor: string | null = null;
+    do {
+        const outcome: TeamCredentialOutcome<TeamsPageV1> = await runTeamAction({
+            scope, actionContext, signal, actionId: TEAM_LIST_ACTION_ID_V1,
+            input: { v: 1, scope: 'member', archived: 'active', cursor },
+            outputSchema: TeamsPageV1Schema,
+            executorOptions: { homeDomainReadCurrentness: params.shouldContinue },
+        });
+        signal.throwIfAborted();
+        assertCurrent();
+        const page = readOptionalCredentialCatalogPage(TEAM_LIST_ACTION_ID_V1, outcome);
+        if (!page) return [];
+        for (const team of page.items) teamIds.push(team.id);
+        cursor = page.nextCursor;
+    } while (cursor);
+    if (!teamIds.length) return [];
+    const resources: TeamCredentialResourceCatalogEntryV1[] = [];
+    do {
+        const outcome = await discoverEntitledTeamCredentialResources({ ...params, teamIds, cursor: cursor ?? undefined });
+        signal.throwIfAborted();
+        assertCurrent();
+        const page = readOptionalCredentialCatalogPage('teams.credentials.entitled.list', outcome);
+        if (!page) return [];
+        for (const resource of page.resources) resources.push(resource);
+        cursor = page.nextCursor;
+    } while (cursor);
+    return resources;
 }
 
 export async function listTeamCredentialActivity(params: Readonly<{
@@ -367,26 +444,28 @@ async function resourceMutation<TValue>(params: Readonly<{
 export function createTeamCredentialResource(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
+    confirmedByPresentUser?: true;
     handlers?: TeamCredentialApprovalHandlers<TeamCredentialResourceSummaryV1>;
 }> & Omit<TeamCredentialResourceCreateInputV1, 'teamId'>): Promise<TeamCredentialOutcome<TeamCredentialResourceSummaryV1>> {
     return resourceMutation({
         scope: params.scope,
         ...(params.address ? { address: params.address } : {}),
         actionId: 'teams.credentials.create',
+        ...(params.confirmedByPresentUser ? { approval: 'surface_confirmed' } : {}),
         resourceId: params.resourceId,
         parse: (value) => TeamCredentialResourceSummaryV1Schema.parse(value),
         ...(params.handlers ? { handlers: params.handlers } : {}),
         input: { teamId: params.address.teamId, resourceId: params.resourceId, displayName: params.displayName,
-            source: params.source, disclosureCeiling: params.disclosureCeiling, sessionUsePolicy: params.sessionUsePolicy,
+            source: params.source, deliveryPolicy: params.deliveryPolicy, sessionUsePolicy: params.sessionUsePolicy,
             brokerPlacement: params.brokerPlacement, requestPolicy: params.requestPolicy,
-            allMembersDeliveryMode: params.allMembersDeliveryMode, groupGrants: params.groupGrants,
+            allMembersAllowedRoutes: params.allMembersAllowedRoutes, groupGrants: params.groupGrants,
             memberGrants: params.memberGrants, usageLimits: params.usageLimits },
     });
 }
 
 /**
  * Sends either a legacy bounded patch or the route-owned editor's one complete
- * replacement. The Home rejects mixing both shapes and fences either form on
+ * replacement with omitted fields retained by the Home. The Home rejects mixing both shapes and fences either form on
  * the exact revision supplied by the caller.
  */
 export function updateTeamCredentialResource(params: Readonly<{
@@ -395,12 +474,13 @@ export function updateTeamCredentialResource(params: Readonly<{
     resourceId: string;
     expectedRevision: number;
     enabled?: boolean;
+    quotaVisible?: boolean;
     displayName?: string;
-    disclosureCeiling?: TeamCredentialDisclosureCeilingV1;
+    deliveryPolicy?: TeamCredentialDeliveryPolicyV1;
     sessionUsePolicy?: TeamCredentialSessionUsePolicyV1;
     brokerPlacement?: TeamCredentialBrokerPlacementV1 | null;
     requestPolicy?: TeamCredentialRequestPolicyV1 | null;
-    replacement?: TeamCredentialResourceReplacementV1;
+    replacement?: TeamCredentialResourceUpdateInputV1['replacement'];
     confirmedByPresentUser?: true;
     signal?: AbortSignal;
     handlers?: TeamCredentialApprovalHandlers<TeamCredentialResourceMutationResultV1>;
@@ -416,8 +496,9 @@ export function updateTeamCredentialResource(params: Readonly<{
             resourceId: params.resourceId,
             expectedRevision: params.expectedRevision,
             ...(params.enabled === undefined ? {} : { enabled: params.enabled }),
+            ...(params.quotaVisible === undefined ? {} : { quotaVisible: params.quotaVisible }),
             ...(params.displayName === undefined ? {} : { displayName: params.displayName }),
-            ...(params.disclosureCeiling === undefined ? {} : { disclosureCeiling: params.disclosureCeiling }),
+            ...(params.deliveryPolicy === undefined ? {} : { deliveryPolicy: params.deliveryPolicy }),
             ...(params.sessionUsePolicy === undefined ? {} : { sessionUsePolicy: params.sessionUsePolicy }),
             ...(params.brokerPlacement === undefined ? {} : { brokerPlacement: params.brokerPlacement }),
             ...(params.requestPolicy === undefined ? {} : { requestPolicy: params.requestPolicy }),
@@ -439,7 +520,7 @@ export function setTeamCredentialAudience(params: Readonly<{
     address: TeamAddress;
     resourceId: string;
     expectedRevision: number;
-    allMembersDeliveryMode: TeamCredentialDeliveryModeV1 | null;
+    allMembersAllowedRoutes: readonly TeamCredentialRouteV1[] | null;
     groupGrants: readonly TeamCredentialResourceAudienceGrantV1[];
     memberGrants: readonly TeamCredentialResourceMemberGrantV1[];
     handlers?: TeamCredentialApprovalHandlers<TeamCredentialResourceMutationResultV1>;
@@ -454,7 +535,7 @@ export function setTeamCredentialAudience(params: Readonly<{
         input: {
             resourceId: params.resourceId,
             expectedRevision: params.expectedRevision,
-            allMembersDeliveryMode: params.allMembersDeliveryMode,
+            allMembersAllowedRoutes: params.allMembersAllowedRoutes,
             groupGrants: [...params.groupGrants],
             memberGrants: [...params.memberGrants],
         },
@@ -565,13 +646,15 @@ export function queryTeamCredentialUsage(params: Readonly<{
     scope: ServerAccountScope;
     input: TeamCredentialUsageQueryInputV1;
     signal?: AbortSignal;
+    executeRead?: Parameters<typeof runTeamAction>[0]['executeRead'];
 }>): Promise<TeamCredentialOutcome<TeamCredentialUsageQueryResultV1>> {
     return runTeamAction({
         scope: params.scope,
-        actionId: 'teams.credentials.usage.query',
+        actionId: TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1,
         signal: params.signal,
         input: params.input,
-        parse: (value) => TeamCredentialUsageQueryResultV1Schema.parse(value),
+        executeRead: params.executeRead,
+        outputSchema: TeamCredentialUsageQueryResultV1Schema,
     });
 }
 
@@ -611,7 +694,8 @@ export function createTeamCredentialExternalApiKey(params: Readonly<{
     scope: ServerAccountScope;
     resourceId: string;
     teamMembershipId: string;
-    label: string;
+    keyId: string;
+    label: PrivateLabelStoredV1;
     expiresAt?: string | null;
     handlers?: TeamCredentialApprovalHandlers<TeamCredentialExternalApiKeyCreateOutputV1>;
 }>): Promise<TeamCredentialOutcome<TeamCredentialExternalApiKeyCreateOutputV1>> {
@@ -621,6 +705,7 @@ export function createTeamCredentialExternalApiKey(params: Readonly<{
         input: {
             resourceId: params.resourceId,
             teamMembershipId: params.teamMembershipId,
+            keyId: params.keyId,
             label: params.label,
             expiresAt: params.expiresAt ?? null,
         },

@@ -1,10 +1,10 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
-import { type WorkBoardWidgetIntentV1, type WorkBoardWidgetPlacementV1 } from '@happier-dev/protocol';
+import { type WorkBoardWidgetIntentV1, type WorkBoardWidgetPlacementV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { resolveWidgetSizeChoicesV1, type WidgetInputBindingsV1, type WidgetSizeV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 
-import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
@@ -14,10 +14,12 @@ import { useWidgetFrameSurfaceDefault } from '@/components/widgets/frame/useWidg
 import { buildWidgetDefinitionActions, buildWidgetFrameStyleActions, buildWidgetInstanceActions, buildWidgetMoveActions, buildWidgetSizeActions, orderWidgetMenu, WIDGET_MENU_MAX_HEIGHT_PX } from '@/components/widgets/frame/widgetFrameMenu';
 import { renderWidgetSizeMenuSection, stepWidgetSizeControl, type WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
+import { widgetGroupSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
 import { useWidgetInstanceBindingLabel } from '@/components/widgets/surface/useWidgetInstanceBindingLabel';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
-import { readWidgetSourcePluginName, resolveWidgetInstanceTitle, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { readWidgetSourcePluginName, resolveWidgetInstanceTitle, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -40,8 +42,12 @@ const ALWAYS_OVERFLOW = Number.POSITIVE_INFINITY;
 export type BoardWidgetCardProps = Readonly<{
     boardId: string;
     placement: WorkBoardWidgetPlacementV1;
+    boardContext?: WidgetInputBindingsV1;
     /** Runtime routing from the Board's current binding, never its retained placement label. */
     scope: WidgetSurfaceRefV1 | null;
+    admittedViewer?: ServerAccountScope;
+    /** From the Board's own read: someone besides its owner can see or write it. Unknown counts as shared. */
+    othersCanWrite?: boolean;
     /** The parent's current header projection, shared with Canvas sizing. */
     descriptor: WidgetCandidate | null;
     size: WidgetSizeV1;
@@ -66,9 +72,9 @@ export type BoardWidgetCardProps = Readonly<{
  * through the Board's one WorkBoard intent owner.
  */
 export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardWidgetCardProps) {
-    const { placement, boardId, dispatch } = props;
+    const { placement, boardId, dispatch, admittedViewer, othersCanWrite } = props;
     const { instance } = placement;
-    const appRuntime = useAppShellPluginUiProjection();
+    const appRuntime = useAppShellPluginUiProjectionCurrentness();
     const scope = props.scope;
     const mention = useEntityComposerMention();
     const candidate = props.descriptor;
@@ -80,10 +86,12 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
         if (outcome.status === 'pending') return { ok: true as const, approvalPending: true as const };
         return outcome.status === 'applied' ? { ok: true as const } : { ok: false as const, message: t('widgetAdd.saveFailed') };
     }, [edit]);
+    const surfaceContext = React.useMemo(() => widgetGroupSurfaceContext(NO_CONTEXT, props.boardContext, undefined, scope?.owner),
+        [props.boardContext, scope?.owner]);
     const inputs = useWidgetInputsEditor({
-        instance, candidate, scope, context: NO_CONTEXT, audience: 'personal', setInputs, testID: props.testID,
+        instance, candidate, scope, context: surfaceContext, audience: 'personal', setInputs, testID: props.testID,
     });
-    const definition = useWidgetDefinitionFlows({ instance, scope, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs, testID: props.testID });
+    const definition = useWidgetDefinitionFlows({ instance, scope, admittedViewer, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs, testID: props.testID });
     const title = resolveWidgetInstanceTitle(instance, candidate);
     const { title: frameTitle, onDefinitionRead } = useWidgetFrameTitle(instance, candidate);
     const rename = useWidgetFrameRename({
@@ -139,10 +147,13 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
         children: props.active && scope ? (
             <View onLayout={onBodyLayout}><WidgetSurface
                 scope={scope}
+                admittedViewer={admittedViewer}
+                othersCanWrite={othersCanWrite !== false}
                 instance={instance}
                 descriptor={candidate}
                 providedContext={NO_CONTEXT}
-                recordRevision={stableJsonStringify(instance)}
+                groupBindings={props.boardContext}
+                recordRevision={stableJsonStringify({ instance, context: props.boardContext })}
                 presentation="content"
                 size={size}
                 appRuntime={appRuntime}
@@ -151,7 +162,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                 testID={`${props.testID}.widget`}
             /></View>
         ) : <View testID={`${props.testID}.deferred`} style={{ minHeight: bodyHeight }} />,
-    }), [appRuntime, bodyHeight, candidate, inputs.onRepairInputs, instance, onBodyLayout, onDefinitionRead, props.active, props.testID, scope, size]);
+    }), [admittedViewer, othersCanWrite, appRuntime, bodyHeight, candidate, inputs.onRepairInputs, instance, onBodyLayout, onDefinitionRead, props.active, props.testID, scope, size, props.boardContext]);
 
     return (
         <>
@@ -163,6 +174,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                 mark={candidate?.icon ?? 'squares-four'}
                 title={rename.field ?? frameTitle}
                 source={bindingLabel ?? readWidgetSourcePluginName(appRuntime.pluginUiProjection, candidate)}
+                livePicture={widgetCandidateHoldsHtml(candidate)}
                 menu={(
                     <View ref={inputs.anchorRef} collapsable={false}>
                         <ItemRowActions

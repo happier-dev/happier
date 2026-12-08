@@ -1,19 +1,204 @@
 import * as nodeModule from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { initialize, resolve } from './sourceRuntimeEntries.mjs';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { dirname, join, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as workers from 'node:worker_threads';
 
-// Source-tool controllers are long-lived and numerous. tsx indexes the entire
-// shared disk cache in each process (and loader thread), retaining every entry.
-// Keep transforms cached within the process without importing that global index.
-process.env.TSX_DISABLE_CACHE = '1';
-await import('tsx');
+function registerTsxWorkerTransforms(overrides) {
+  // Repository source runtimes select synchronous Node hooks. Keep the
+  // existing registration path on Node versions without those hooks.
+  if (!nodeModule.registerHooks || !workers.postMessageToThread) return;
+  const tsxEntry = pathToFileURL(nodeModule.createRequire(import.meta.url).resolve('tsx/esm/api')).href;
+  const tsxRequire = nodeModule.createRequire(tsxEntry);
+  const esbuildPath = tsxRequire.resolve('esbuild');
+  const service = `happier.source-runtime.transform:${esbuildPath}`;
+  if (workers.isMainThread) {
+    if (workers.getEnvironmentData(service)) return;
+    workers.setEnvironmentData(service, true);
+    process.on('workerMessage', (message) => {
+      if (message?.service !== service || !(message.port instanceof workers.MessagePort)) return;
+      const port = message.port;
+      port.on('message', async ({ source, options, reply, completion }) => {
+        try {
+          const result = await tsxRequire(esbuildPath).transform(source, options);
+          reply.postMessage({ result });
+        } catch (error) {
+          reply.postMessage({ error, errors: error?.errors, warnings: error?.warnings });
+        } finally {
+          if (completion) {
+            Atomics.store(completion, 0, 1);
+            Atomics.notify(completion, 0);
+          }
+          reply.close();
+        }
+      });
+      port.unref();
+    });
+    return;
+  }
+
+  if (!workers.getEnvironmentData(service)) {
+    // A Worker can explicitly preload this loader under a non-Happier parent.
+    // esbuild's one-shot synchronous path waits for its subprocess itself.
+    overrides.set('ESBUILD_WORKER_THREADS', '0');
+    return;
+  }
+
+  const transformKey = Symbol.for(service);
+  if (globalThis[transformKey]) return;
+  let connection;
+  function connect() {
+    if (!connection) {
+      const { port1: port, port2: owner } = new workers.MessageChannel();
+      // tsx's own esbuild Worker inherits this preload while its parent is
+      // blocked in transformSync. Connect only when a Worker needs a source
+      // transform. Messages sent before the parent attaches are queued.
+      const registered = workers.postMessageToThread(0, { service, port: owner }, [owner]);
+      port.unref();
+      connection = { port, registered };
+    }
+    return connection;
+  }
+  function unwrapTransform({ result, error, errors, warnings }) {
+    if (error) throw Object.assign(error, { errors, warnings });
+    return result;
+  }
+  globalThis[transformKey] = {
+    version: tsxRequire(esbuildPath).version,
+    transformSync(source, options) {
+      const { port } = connect();
+      const { port1: result, port2: reply } = new workers.MessageChannel();
+      try {
+        const completion = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+        port.postMessage({ source, options, reply, completion }, [reply]);
+        // The source runtime starts and joins application Workers asynchronously,
+        // so its main thread can serve this synchronous loader hook.
+        Atomics.wait(completion, 0, 0);
+        return unwrapTransform(workers.receiveMessageOnPort(result).message);
+      } finally {
+        result.close();
+      }
+    },
+    async transform(source, options) {
+      const { port, registered } = connect();
+      await registered;
+      const { port1: result, port2: reply } = new workers.MessageChannel();
+      try {
+        const response = once(result, 'message');
+        port.postMessage({ source, options, reply }, [reply]);
+        return unwrapTransform((await response)[0]);
+      } finally {
+        result.close();
+      }
+    },
+  };
+
+  // Redirect only tsx's transform calls. Its native helper would otherwise
+  // belong to this Worker and outlive its event loop when the Worker closes.
+  const tsxDist = new URL('../../', tsxEntry).href;
+  const shim = new URL('./tsx-esbuild-proxy.cjs', import.meta.url).href;
+  nodeModule.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'esbuild' && context.parentURL?.startsWith(tsxDist)) {
+        return { url: shim, format: 'commonjs', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url !== shim) return nextLoad(url, context);
+      return { format: 'commonjs', shortCircuit: true, source: `
+const transforms = globalThis[Symbol.for(${JSON.stringify(service)})];
+exports.version = transforms.version;
+exports.transform = transforms.transform;
+exports.transformSync = transforms.transformSync;
+` };
+    },
+  });
+}
+
+const repoDir = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
+// Install the existing tooling pin before any workspace graph or TypeScript
+// loader. This registration can be an inherited preload that runs before the
+// Stack bootstrap; a later pin cannot replace syntax tsx already rejected.
+let toolingPin;
+const toolingPinOwner = new URL('../../apps/stack/bin/localToolingPackagePin.mjs', import.meta.url);
+if (existsSync(toolingPinOwner)) {
+  const { registerStackToolingPackagePin } = await import(toolingPinOwner.href);
+  toolingPin = registerStackToolingPackagePin({ repoDir });
+}
+const { initialize, resolve } = await import('./sourceRuntimeEntries.mjs');
+const entrypoint = process.argv[1] && existsSync(process.argv[1]) ? realpathSync(process.argv[1]) : null;
+const cliDir = join(repoDir, 'apps', 'cli');
+const isCliEntrypoint = ['src/index.ts', 'src/index.mjs', 'bin/happier.mjs', 'bin/happier-dev.mjs']
+  .some(entry => entrypoint === join(cliDir, entry));
+const isRevisionCli = isCliEntrypoint && existsSync(join(repoDir, '.happier-revision-tree-ref.json'));
+const isDaemonHostedCli = isCliEntrypoint && !isRevisionCli && (await import(
+  new URL('../../apps/cli/src/cli/readStartedByArg.mjs', import.meta.url)
+)).isDaemonHostedCliInvocation(process.argv.slice(2));
+// Scope the index for long-lived hosts. Revision trees already own their
+// cache directory and retirement, and mutable checkouts use ignored state.
+const useScopedCache = isRevisionCli || isDaemonHostedCli;
+let scopedCacheRoot;
+if (useScopedCache) {
+  const cacheRoot = isRevisionCli ? join(repoDir, '.happier-tsx-cache') : join(repoDir, '.happier', 'tsx-cache');
+  try {
+    mkdirSync(cacheRoot, { mode: 0o700, recursive: true });
+    scopedCacheRoot = cacheRoot;
+  } catch (error) {
+    console.error(`[source-runtime] scoped tsx cache unavailable (${error?.code ?? 'mkdir_failed'})`);
+  }
+}
+const cacheTransforms = useScopedCache ? scopedCacheRoot !== undefined : isCliEntrypoint;
+if (cacheTransforms) delete process.env.TSX_DISABLE_CACHE;
+else process.env.TSX_DISABLE_CACHE = '1';
+let tsconfig = process.env.TSX_TSCONFIG_PATH || undefined;
+if (!tsconfig && process.argv[1] && existsSync(process.argv[1])) {
+  // Source entries belong to their package even when Stack or a test prebuild
+  // launches them from another cwd. tsx remains the sole paths resolver.
+  let directory = dirname(realpathSync(process.argv[1]));
+  while (directory === repoDir || directory.startsWith(repoDir + sep)) {
+    tsconfig = ['tsconfig.runtime.json', 'tsconfig.json'].map(name => join(directory, name)).find(existsSync);
+    if (tsconfig) break;
+    directory = dirname(directory);
+  }
+}
+// tsx snapshots its config and os.tmpdir() when the hooks load. Limit the
+// temporary directory override to that registration, keeping app temp IO local.
+const overrides = new Map();
+if (tsconfig) overrides.set('TSX_TSCONFIG_PATH', tsconfig);
+if (scopedCacheRoot) {
+  for (const key of ['TMPDIR', 'TMP', 'TEMP']) overrides.set(key, scopedCacheRoot);
+  // Reuse disk transforms without retaining completed payloads in the host.
+  overrides.set('HAPPIER_TSX_FILE_CACHE_RELEASE_TRANSFORMS', '1');
+}
+registerTsxWorkerTransforms(overrides);
+const inheritedEnvironment = new Map();
+try {
+  for (const [key, value] of overrides) {
+    inheritedEnvironment.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+  // A capture can share its installed tsx with an inherited checkout preload.
+  // Register explicitly: a cached side-effect import would leave this tree's
+  // newly installed content pin above tsx, replacing transformed JS with TS.
+  const { register: registerEsm } = await import('tsx/esm/api');
+  registerEsm({ tsconfig });
+  const { register: registerCjs } = await import('tsx/cjs/api');
+  registerCjs();
+} finally {
+  for (const [key, value] of inheritedEnvironment) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
 
 // Synchronous hooks run before asynchronous loaders. Register after tsx so
 // workspace exports also win over its tsconfig paths and require(esm) graphs.
-const repoDir = fileURLToPath(new URL('../../', import.meta.url));
 if (typeof nodeModule.registerHooks === 'function') {
   await initialize(repoDir);
   nodeModule.registerHooks({ resolve });
 } else {
   nodeModule.register('./sourceRuntimeEntries.mjs', import.meta.url, { data: repoDir });
 }
+toolingPin?.registerResolution();

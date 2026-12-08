@@ -6,6 +6,13 @@ import { tmpdir } from 'node:os';
 import { createRecoveryIntentFileStore } from './recoveryIntentFileStore';
 import type { DurableBackoffRecoveryStore } from './DurableBackoffRecoveryScheduler';
 
+// The scheduler uses Node timers directly. Forward that OS boundary to the test clock.
+vi.mock('node:timers', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:timers')>(),
+  setTimeout: (callback: () => void, delay: number) => globalThis.setTimeout(callback, delay),
+  clearTimeout: (timer: ReturnType<typeof globalThis.setTimeout>) => globalThis.clearTimeout(timer),
+}));
+
 type TestStatus = 'waiting' | 'checking' | 'cancelled' | 'exhausted';
 
 type TestIntent = Readonly<{
@@ -192,15 +199,42 @@ function strategy(overrides: {
 const MAX_SAFE_TIMER_DELAY_MS = 2_147_483_647;
 
 describe('DurableBackoffRecoveryScheduler', () => {
+  it('carries the pre-write basis across asynchronous pruning so a late transition cannot replace cancellation', async () => {
+    const { DurableBackoffRecoveryScheduler } = await loadModule();
+    const previous = intent();
+    const cancelled = intent({ status: 'cancelled', nextRetryAtMs: null });
+    let stored = previous;
+    let reads = 0;
+    const store = {
+      read: () => stored,
+      readAuthoritative: () => { reads += 1; return stored; },
+      write: (_sessionId: string, next: TestIntent, expectedCurrent?: TestIntent | null) => {
+        if (expectedCurrent === undefined || stored === expectedCurrent) stored = next;
+      },
+    };
+    const scheduler = new DurableBackoffRecoveryScheduler<TestIntent>(strategy({ store }));
+    try {
+      const writing = scheduler.transact({ sessionId: 'causal-base', transaction: () => ({
+        intent: intent({ nextRetryAtMs: null }), result: null,
+      }) });
+      stored = cancelled;
+      await writing;
+      expect(stored).toBe(cancelled);
+      expect(reads).toBe(1);
+    } finally { scheduler.dispose(); }
+  });
+
   it('refuses a replaced intent at authoritative wake admission without touching its recovery state', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-exact-wake-'));
     const { DurableBackoffRecoveryScheduler } = await loadModule();
     const fileStore = createRecoveryIntentFileStore<TestIntent>(join(dir, 'intents.json'));
     const replacement = intent({ lastError: 'replacement-attempt', nextRetryAtMs: 60_000 });
     const recover = vi.fn(async () => ({ status: 'success' as const }));
+    const readAuthoritative = vi.fn(fileStore.readAuthoritative!);
     // An external store writer replaces the attempt between the cached read and durable claim.
     const store: DurableBackoffRecoveryStore<TestIntent> = {
       ...fileStore,
+      readAuthoritative,
       transact: async (sessionId, transaction) => {
         await fileStore.write(sessionId, replacement);
         return await fileStore.transact!(sessionId, transaction);
@@ -213,6 +247,7 @@ describe('DurableBackoffRecoveryScheduler', () => {
         expectedCurrent: current => current.lastError === 'original-attempt',
       })).resolves.toEqual({ status: 'inactive' });
       expect(recover).not.toHaveBeenCalled();
+      expect(readAuthoritative).toHaveBeenCalledTimes(1);
       expect(fileStore.read('exact-wake')).toMatchObject(replacement);
       expect(scheduler.read('exact-wake')).toMatchObject(replacement);
     } finally {
@@ -248,6 +283,7 @@ describe('DurableBackoffRecoveryScheduler', () => {
       expect(recover).toHaveBeenCalledWith(expect.objectContaining({ status: 'checking' }), {
         sessionId: 'sess_1',
         reason: 'timer',
+        signal: expect.any(AbortSignal),
       });
       expect(onSuccess).toHaveBeenCalledOnce();
       expect(stored.get('sess_1')).toMatchObject({ status: 'cancelled', nextRetryAtMs: null });
@@ -513,13 +549,98 @@ describe('DurableBackoffRecoveryScheduler', () => {
     }
   });
 
-  it('does not overwrite a cancellation when in-flight recovery later succeeds', async () => {
+  it('releases its completed claim after a different scheduler publishes newer work', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-recovery-replacement-'));
+    const file = join(directory, 'intents.json');
+    const { DurableBackoffRecoveryScheduler } = await loadModule();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const earlier = new DurableBackoffRecoveryScheduler<TestIntent>(strategy({
+      store: createRecoveryIntentFileStore<TestIntent>(file),
+      recover: async () => {
+        started.resolve();
+        await release.promise;
+        return { status: 'success' };
+      },
+    }));
+    const later = new DurableBackoffRecoveryScheduler<TestIntent>(strategy({
+      store: createRecoveryIntentFileStore<TestIntent>(file), recover: async () => ({ status: 'success' }),
+    }));
+    const sessionId = 'sess_replaced';
+    await earlier.upsert({ sessionId, intent: intent({ nextRetryAtMs: 60_000 }) });
+    const wake = earlier.wake({ sessionId, reason: 'manual' });
+    try {
+      await started.promise;
+      const newer = intent({ nextRetryAtMs: 90_000, lastError: 'newer_observation' });
+      await later.upsert({ sessionId, intent: newer });
+      await expect(later.wake({ sessionId, reason: 'manual' })).resolves.toEqual({ status: 'checking' });
+      release.resolve();
+      await expect(wake).resolves.toEqual({ status: 'inactive' });
+      expect(later.read(sessionId)).toEqual(newer);
+      await expect(later.wake({ sessionId, reason: 'manual' })).resolves.toEqual({ status: 'succeeded' });
+    } finally {
+      release.resolve();
+      await wake;
+      earlier.dispose();
+      later.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves the newer scheduler claim held when cancelled work completes late', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-recovery-claim-transfer-'));
+    const file = join(directory, 'intents.json');
+    const { DurableBackoffRecoveryScheduler } = await loadModule();
+    const holdRecovery = () => {
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const scheduler = new DurableBackoffRecoveryScheduler<TestIntent>(strategy({
+        store: createRecoveryIntentFileStore<TestIntent>(file),
+        recover: async () => {
+          started.resolve();
+          await release.promise;
+          return { status: 'success' };
+        },
+      }));
+      return { started, release, scheduler };
+    };
+    const earlier = holdRecovery();
+    const later = holdRecovery();
+    const sessionId = 'sess_replaced';
+    await earlier.scheduler.upsert({ sessionId, intent: intent({ nextRetryAtMs: 60_000 }) });
+    const wake = earlier.scheduler.wake({ sessionId, reason: 'manual' });
+    let nextWake: Promise<{ status: string }> | undefined;
+    try {
+      await earlier.started.promise;
+      await later.scheduler.cancel({ sessionId });
+      await later.scheduler.upsert({ sessionId, intent: intent({ nextRetryAtMs: 90_000 }) });
+      nextWake = later.scheduler.wake({ sessionId, reason: 'manual' });
+      await later.started.promise;
+      earlier.release.resolve();
+      await expect(wake).resolves.toEqual({ status: 'inactive' });
+      await expect(earlier.scheduler.wake({ sessionId, reason: 'manual' })).resolves.toEqual({ status: 'checking' });
+      later.release.resolve();
+      await expect(nextWake).resolves.toEqual({ status: 'succeeded' });
+    } finally {
+      earlier.release.resolve();
+      later.release.resolve();
+      await Promise.all([wake, nextWake]);
+      earlier.scheduler.dispose();
+      later.scheduler.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels the admitted in-flight attempt before its blocked preflight proceeds', async () => {
     const { DurableBackoffRecoveryScheduler } = await loadModule();
     let releaseRecovery!: () => void;
-    const recover = vi.fn(async () => {
+    const stop = vi.fn();
+    const recover = vi.fn(async (_intent: TestIntent, context: { signal?: AbortSignal }) => {
       await new Promise<void>((resolve) => {
         releaseRecovery = resolve;
       });
+      context.signal?.throwIfAborted();
+      stop();
       return { status: 'success' as const };
     });
     const stored = new Map<string, unknown>();
@@ -542,6 +663,7 @@ describe('DurableBackoffRecoveryScheduler', () => {
 
     await expect(wake).resolves.toEqual({ status: 'inactive' });
     expect(stored.get('sess_1')).toMatchObject({ status: 'cancelled' });
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it('does not fence an in-flight recovery for a transaction that returns the exact current intent', async () => {

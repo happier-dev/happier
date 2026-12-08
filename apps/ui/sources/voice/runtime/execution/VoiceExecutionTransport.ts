@@ -1,11 +1,23 @@
 import { DaemonVoiceAgentClient } from '@/voice/agent/daemonVoiceAgentClient';
 import { initializeVoiceAgentHandle } from '@/voice/agent/initializeVoiceAgentHandle';
 import type { VoiceAgentHandle, VoiceAgentSendTurnOptions } from '@/voice/agent/types';
-import type { VoiceAssistantAction } from '@happier-dev/protocol';
+import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { clearRetainedLocalVoiceEffectOutcomes } from '@/voice/tools/localVoiceEffectOutcomeCustody';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
+import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
+import { convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
+import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
+import { resolveBoundConversationSessionId, resolveBoundTargetSessionAddress } from '@/voice/agent/voiceAgentRunState';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+import { requireVoiceSessionAgentSelection, resolveVoiceSessionAgentSelection } from '@/voice/agent/resolveVoiceSessionAgentSelection';
+import { resolveVoiceConversationBackendTarget } from '@/voice/persistence/voiceConversationSession';
+import { isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
+import { resolveVoiceConfiguredAgentTarget } from '@/voice/agent/resolveVoiceConfiguredAgentTarget';
 
 import { createVoiceRunRecovery } from './voiceRunRecovery';
 import { VoiceRunStopUnconfirmedError } from './voiceRunStopReconciliation';
@@ -13,12 +25,14 @@ import { createVoiceTurnStreaming } from './voiceTurnStreaming';
 import { createVoiceWelcomePolicy } from './voiceWelcomePolicy';
 
 export type VoiceExecutionTransport = Readonly<{
-    /** Explicit context scoped to the current Voice attempt (QA/manual injection only). */
+    readVoiceAgentHandle: (sessionId: string) => VoiceAgentHandle | undefined;
+    /** Explicit host context scoped to the current Voice attempt. */
     appendAttemptContextUpdate: (sessionId: string, update: string) => void;
     appendAutomaticUiContextUpdate: (sessionId: string, update: string) => void;
     commitUserTranscript: (sessionId: string, text: string, localId: string) => Promise<void>;
     commit: (sessionId: string) => Promise<string>;
     ensureRunning: (sessionId: string) => Promise<void>;
+    prepareAgentSelection: (sessionId: string, signal: AbortSignal) => Promise<void>;
     ensureRunningAndMaybeWelcome: (sessionId: string) => Promise<string | null>;
     isActive: (sessionId: string) => boolean;
     sendInterruptingTextUpdate: (
@@ -44,7 +58,7 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
     const voiceAttemptExplicitContextBySessionId = new Map<string, string[]>();
     // A null entry records that this attempt has already admitted its deferred
     // target context, so a recovered handle cannot queue it for the next turn.
-    const deferredTargetSessionContextBySessionId = new Map<string, string | null>();
+    const deferredTargetSessionContextBySessionId = new Map<string, (() => string) | null>();
     const latestAutomaticUiContextBySessionId = new Map<string, string>();
     const voiceAgentActiveTurnSettlementsBySessionId = new Map<string, Set<Promise<void>>>();
     const voiceAgentTurnAbortControllerBySessionId = new Map<string, AbortController>();
@@ -55,16 +69,108 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
         signal: AbortSignal | undefined;
     }>();
     const voiceAgentLifetimeBySessionId = new Map<string, AbortController>();
+    const admittedSessionAgents = new Map<string, Readonly<{
+        backendTarget: BackendTargetRefV1;
+        agentSource: 'session' | 'agent';
+        carrierSessionId: string | null;
+        dispose(): void;
+    }>>();
 
-    const trackActiveTurn = async <T>(sessionId: string, task: () => Promise<T>): Promise<T> => {
+    const publishAgentRuntime = (sessionId: string, handle: VoiceAgentHandle | undefined): void => {
+        const backendTarget = handle?.agentBackendTarget ?? admittedSessionAgents.get(sessionId)?.backendTarget;
+        const account = handle?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
+        const target = handle ? { serverId: handle.accountLifetime.scope.serverId, sessionId: handle.rpcSessionId }
+            : resolveBoundTargetSessionAddress(sessionId) ?? (account ? {
+                serverId: account.scope.serverId, sessionId: resolveBoundConversationSessionId(sessionId) ?? sessionId,
+            } : null);
+        const metadata = target ? readVoiceSessionOwnerMetadataFromState(storage.getState(), target) : null;
+        voiceConversationRuntimeMachine.setAgentRuntime({ controlSessionId: sessionId,
+            agentRuntime: account?.isCurrent() && !handle?.signal?.aborted && backendTarget ? {
+                serverId: account.scope.serverId, machineId: metadata?.machineId ?? null,
+                backendTarget, ready: handle !== undefined,
+            } : null });
+    };
+
+    const clearAgentSelection = (sessionId: string): void => {
+        admittedSessionAgents.get(sessionId)?.dispose();
+        admittedSessionAgents.delete(sessionId);
+        voiceConversationRuntimeMachine.setAgentRuntime({ controlSessionId: sessionId, agentRuntime: null });
+    };
+
+    const prepareAgentSelection = async (sessionId: string, signal: AbortSignal): Promise<void> => {
+        signal.throwIfAborted();
+        const isGlobalTarget = sessionId === VOICE_AGENT_GLOBAL_SESSION_ID;
+        const boundConversationSessionId = resolveBoundConversationSessionId(sessionId);
+        const carrierSessionId = isGlobalTarget ? boundConversationSessionId : null;
+        const previousCarrierId = voiceAgentBySessionId.get(sessionId)?.rpcSessionId
+            ?? admittedSessionAgents.get(sessionId)?.carrierSessionId;
+        if (carrierSessionId && previousCarrierId && carrierSessionId !== previousCarrierId) {
+            // A failed call can leave its native Run available to its original
+            // conversation. Drop this client's local handle before admitting a new carrier.
+            retireAgentLifetime(sessionId);
+            recovery.releaseCachedState(sessionId);
+        }
+        if (admittedSessionAgents.has(sessionId)) {
+            publishAgentRuntime(sessionId, voiceAgentBySessionId.get(sessionId));
+            return;
+        }
+        const agent = readLocalConversationSettingsFromAccountSettings(storage.getState().settings).agent;
+        const account = captureActiveServerAccountScopeLifetime();
+        if (!account) throw new Error('voice_agent_account_scope_unavailable');
+        const target = resolveBoundTargetSessionAddress(sessionId) ?? {
+            serverId: account.scope.serverId,
+            sessionId: boundConversationSessionId ?? sessionId,
+        };
+        if (!readVoiceSessionOwnerMetadataFromState(storage.getState(), target)) {
+            await sync.ensureSessionVisibleForMessageRoute(target.sessionId, {
+                serverId: target.serverId, forceRefresh: true,
+            }).catch(() => {});
+        }
+        signal.throwIfAborted();
+        if (!account.isCurrent()) throw new Error('voice_agent_account_scope_retired');
+        const targetMetadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), target);
+        const isGlobalCarrier = isGlobalTarget && isVoiceConversationSystemSessionMetadata(targetMetadata);
+        const globalCarrierMachineId = isGlobalCarrier ? targetMetadata?.machineId : null;
+        if (isGlobalCarrier && !globalCarrierMachineId) {
+            throw Object.assign(new Error('voice_agent_selection_unavailable'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
+        }
+        const configured = agent.agentSource === 'agent' || agent.providerChat?.status === 'configured'
+            ? await resolveVoiceConfiguredAgentTarget({ machineId: targetMetadata?.machineId,
+                accountScope: account.scope, signal, selection: agent }) : null;
+        if (configured && !configured.ok) {
+            throw Object.assign(new Error('voice_agent_selection_unavailable'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
+        }
+        const backendTarget = configured?.ok ? convertBackendTargetRefV2ToV1(configured.backendTarget)
+            : globalCarrierMachineId
+            ? convertBackendTargetRefV2ToV1(await resolveVoiceConversationBackendTarget(
+                storage.getState(),
+                globalCarrierMachineId,
+                signal,
+            ))
+            : requireVoiceSessionAgentSelection(resolveVoiceSessionAgentSelection(targetMetadata));
+        // Capture and Send are separate gestures. Keep this admitted choice for
+        // their shared attempt, including handle recovery, without starting a model.
+        const retirement = account.onRetire(() => clearAgentSelection(sessionId));
+        admittedSessionAgents.set(sessionId, { backendTarget,
+            agentSource: configured ? 'agent' : 'session', carrierSessionId, dispose: () => retirement.dispose() });
+        publishAgentRuntime(sessionId, undefined);
+    };
+
+    const trackActiveTurn = async <T>(
+        sessionId: string,
+        task: (preceding: Promise<void> | undefined) => Promise<T>,
+    ): Promise<T> => {
+        const activeTurns = voiceAgentActiveTurnSettlementsBySessionId.get(sessionId) ?? new Set<Promise<void>>();
+        // Snapshot the admitted work before registering this turn, so a first
+        // user turn can follow the greeting on the same Run.
+        const preceding = activeTurns.size > 0 ? waitForActiveTurns(sessionId) : undefined;
         let turn: Promise<T>;
         try {
-            turn = task();
+            turn = task(preceding);
         } catch (error) {
             turn = Promise.reject(error);
         }
         const settlement = turn.then(() => undefined, () => undefined);
-        const activeTurns = voiceAgentActiveTurnSettlementsBySessionId.get(sessionId) ?? new Set<Promise<void>>();
         activeTurns.add(settlement);
         voiceAgentActiveTurnSettlementsBySessionId.set(sessionId, activeTurns);
         try {
@@ -114,17 +220,17 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
                 return await initializeVoiceAgentHandle({
                     sessionId,
                     signal: lifetime.signal,
+                    admittedSessionAgentTarget: admittedSessionAgents.get(sessionId)?.backendTarget,
+                    admittedAgentSource: admittedSessionAgents.get(sessionId)?.agentSource,
                     getDaemonVoiceAgentClient: (scope) => new DaemonVoiceAgentClient(scope, lifetime.signal),
                     getCleanupSignal: () => voiceAgentStopPromiseBySessionId.get(sessionId)?.signal,
                     onPreparedInstructionsFor: preparedInstructionsFor => {
                         if (lifetime.signal.aborted || voiceAgentLifetimeBySessionId.get(sessionId) !== lifetime) return;
                         voiceConversationRuntimeMachine.setPreparedInstructionsFor({ controlSessionId: sessionId, preparedInstructionsFor });
                     },
-                    setDeferredTargetSessionContext: (pendingSessionId, update) => {
-                        const text = update.trim();
-                        if (!text) return;
+                    setDeferredTargetSessionContext: (pendingSessionId, project) => {
                         if (deferredTargetSessionContextBySessionId.get(pendingSessionId) === null) return;
-                        deferredTargetSessionContextBySessionId.set(pendingSessionId, text);
+                        deferredTargetSessionContextBySessionId.set(pendingSessionId, project);
                     },
                 });
             } catch (error) {
@@ -138,6 +244,7 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
         voiceAttemptExplicitContextBySessionId,
         deferredTargetSessionContextBySessionId,
         latestAutomaticUiContextBySessionId,
+        onHandleChanged: publishAgentRuntime,
     });
 
     const welcomePolicy = createVoiceWelcomePolicy({
@@ -192,10 +299,15 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
         return stopPromise;
     };
 
-    const stop = (sessionId: string, reason?: 'continued_elsewhere', signal?: AbortSignal): Promise<void> => {
+    const retireAgentLifetime = (sessionId: string): void => {
+        clearAgentSelection(sessionId);
         interruptActiveTurn(sessionId);
         voiceAgentLifetimeBySessionId.get(sessionId)?.abort();
         voiceAgentLifetimeBySessionId.delete(sessionId);
+    };
+
+    const stop = (sessionId: string, reason?: 'continued_elsewhere', signal?: AbortSignal): Promise<void> => {
+        retireAgentLifetime(sessionId);
         return runStop(sessionId, reason, signal);
     };
 
@@ -213,12 +325,15 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
     };
 
     return {
+        readVoiceAgentHandle: sessionId => voiceAgentBySessionId.get(sessionId),
         appendAttemptContextUpdate: recovery.appendAttemptContextUpdate,
         appendAutomaticUiContextUpdate: recovery.appendAutomaticUiContextUpdate,
         commitUserTranscript,
         commit: recovery.commit,
         ensureRunning: recovery.ensureRunning,
-        ensureRunningAndMaybeWelcome: welcomePolicy.ensureRunningAndMaybeWelcome,
+        prepareAgentSelection,
+        ensureRunningAndMaybeWelcome: sessionId =>
+            trackActiveTurn(sessionId, () => welcomePolicy.ensureRunningAndMaybeWelcome(sessionId)),
         isActive: recovery.isActive,
         sendInterruptingTextUpdate: turnStreaming.sendInterruptingTextUpdate,
         sendTextUpdate: turnStreaming.sendTextUpdate,

@@ -1,4 +1,8 @@
+import type { ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import type { DirectDeliveryDisclosure } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
+import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import * as React from 'react';
+import type { PopoverAnchor } from '@/components/ui/popover';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -8,11 +12,10 @@ import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol
 
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
-import { ConnectedServiceQuotaBadgesView } from '@/components/settings/connectedServices/ConnectedServiceQuotaBadgesView';
-import { useConnectedServiceQuotaBadges } from '@/hooks/server/connectedServices/useConnectedServiceQuotaBadges';
+import { useConnectedServiceQuotaBadgeState } from '@/hooks/server/connectedServices/useConnectedServiceQuotaBadges';
+import type { ConnectedServiceQuotaProfileRefInput } from '@/sync/domains/connectedServices/connectedServiceQuotaProfileRefs';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
-import { StatusPill } from '@/components/ui/selectionList/accessories/StatusPill';
-import { SelectionList, resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList';
+import { SelectionList, resolvePopoverSelectionListHeightBehavior, type SelectionListHeightBehavior } from '@/components/ui/selectionList';
 import { resolvePopoverHeightStyle } from '@/components/ui/popover';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { t } from '@/text';
@@ -24,40 +27,51 @@ import type {
 import { isConnectedServiceProfileOptionSelectable } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import {
     buildNewSessionConnectedServicesSelectionListModel,
+    foldUnavailableSelectionRows,
     type ConnectedServicesSelectionIconVariant,
     type ConnectedServicesSelectionRowKind,
+    type ConnectedServicesSelectionOptionAvailability,
 } from './buildNewSessionConnectedServicesSelectionListModel';
 import { RouteSourceChevron, useSessionRouteSourceSections, type SessionRouteSources } from './useSessionRouteSourceSections';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { PoolUsageFreshness } from '@/components/settings/connectedServices/pools/PoolUsageFreshness';
 import { SessionModelSourceBrowseHandoffContext } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import type { SessionRoute } from '@/providers/session/resolveSessionRoutePresentation';
+import { useNewSessionConnectedServiceOptions, type NewSessionConnectedServiceOptionsInput } from '../modules/useNewSessionConnectedServiceOptions';
 
 export type NewSessionConnectedServicesSelectionContentProps = Readonly<{
     supportedServiceIds: ReadonlyArray<ConnectedAccountServiceKey>;
     profileOptionsByServiceId: ConnectedServicesProfileOptionsByServiceId;
     groupOptionsByServiceId: ConnectedServicesAccountGroupOptionsByServiceId;
+    /** Present only when this mounted picker owns its Account inventory demand. */
+    inventoryInput?: NewSessionConnectedServiceOptionsInput;
     bindingsByServiceId: Readonly<Record<string, ConnectedServicesServiceBinding | undefined>>;
     bindingsKnown?: boolean;
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
-    teamCredentialResourceCurrentKeys?: ReadonlySet<string>;
+    teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
+    declarationContext?: ProviderDeclarationContext;
+    teamCredentialResourceStatusByKey?: TeamCredentialResourceStatusByKey;
     teamNameById?: Readonly<Record<string, string>>;
+    /** Where agents run on the selected target now, for the Direct delivery disclosure. */
+    directDelivery?: DirectDeliveryDisclosure;
     onRecoverTeamCredentialResource?: (resource: TeamCredentialResourceCatalogEntryV1) => void;
     setBindingForService: (serviceId: string, binding: ConnectedServicesServiceBinding) => void;
     defaultProfileIdByServiceId?: Readonly<Record<string, string | undefined>>;
     includeNativeAuthOption?: boolean;
+    unavailableNativeSignInServiceIds?: readonly string[];
     allowDefaultProfileFallback?: boolean;
     resolveOptionAvailability?: (params: Readonly<{
         serviceId: string;
         optionId: string;
         binding: ConnectedServicesServiceBinding;
-    }>) => Readonly<{ disabled?: boolean; subtitle?: string }>;
-    onReconnectProfile?: (serviceId: string, profileId: string) => void;
+    }>) => ConnectedServicesSelectionOptionAvailability;
+    onReconnectProfile?: (serviceId: string, profileId: string, anchor?: PopoverAnchor) => void;
     // Widened to carry the service: the builder already invokes it with the
     // serviceId, and modal hosts (default-auth picker) route per service.
     // Existing `() => void` callers stay assignable.
-    onOpenSettings: (serviceId: string) => void;
+    onOpenSettings: (serviceId: string, anchor?: PopoverAnchor) => void;
     /**
      * Leads the list while a route or model change is armed for the running session's next message
      * (D15); the list keeps the height left over.
@@ -65,6 +79,8 @@ export type NewSessionConnectedServicesSelectionContentProps = Readonly<{
     armedNote?: string | null;
     /** The "Runs through" popover also names the Agent's Gateways and Providers; other hosts omit it. */
     routeSources?: SessionRouteSources;
+    /** Replaces the account rows while their Session-specific options are unresolved. */
+    accountOptionsNotice?: React.ReactNode;
     /** Exact selected Agent, also available when Provider browsing is disabled. */
     nativeAgentTargetKey?: string;
     /** Applied route from the canonical presentation owner, separate from pending intent. */
@@ -72,6 +88,8 @@ export type NewSessionConnectedServicesSelectionContentProps = Readonly<{
     /** Close the hosting surface (popover/modal) — e.g. Escape inside the list. */
     requestClose?: () => void;
     maxHeight: number;
+    /** A card-modal host keeps the card to its rows (`resolveSelectionListModalHeightBehavior`); popovers keep theirs. */
+    heightBehavior?: SelectionListHeightBehavior;
 }>;
 
 const ROW_KIND_ICON = {
@@ -102,18 +120,13 @@ function SettingsActionIcon() {
 
 export function NewSessionConnectedServicesSelectionContent(props: NewSessionConnectedServicesSelectionContentProps) {
     const styles = stylesheet;
+    const inventory = useNewSessionConnectedServiceOptions(props.inventoryInput ?? null);
+    const profileOptionsByServiceId = props.inventoryInput ? inventory.profileOptionsByServiceId : props.profileOptionsByServiceId;
+    const groupOptionsByServiceId = props.inventoryInput ? inventory.groupOptionsByServiceId : props.groupOptionsByServiceId;
     const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
     const sourceBrowse = React.useContext(SessionModelSourceBrowseHandoffContext)?.browse;
     const nativeAgentTargetKey = props.nativeAgentTargetKey ?? props.routeSources?.agentTargetKey;
-    const nativeRoute = React.useMemo(() => nativeAgentTargetKey ? {
-        agentTargetKey: nativeAgentTargetKey,
-        active: props.appliedRoute?.kind === 'native',
-        onBrowse: sourceBrowse ? () => sourceBrowse(nativeAgentTargetKey, {
-            connectionId: null,
-            label: t('connectedServices.authModal.nativeAuthTitle'),
-        }) : undefined,
-    } : undefined, [nativeAgentTargetKey, props.appliedRoute?.kind, props.bindingsByServiceId, sourceBrowse]);
-
+    const accountOptionsUnresolved = props.accountOptionsNotice != null;
     const appliedTeamRoute = React.useMemo(() => props.appliedRoute?.kind === 'team'
         ? { teamId: props.appliedRoute.teamId, resourceId: props.appliedRoute.resourceId, deliveryMode: props.appliedRoute.deliveryMode }
         : undefined, [props.appliedRoute]);
@@ -127,20 +140,21 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
     }, [connectedServicesRegistry]);
 
     const requestedProfiles = React.useMemo(() => {
-        const next: Array<{ serviceId: string; profileId: string }> = [];
+        const next: ConnectedServiceQuotaProfileRefInput[] = [];
         for (const serviceId of props.supportedServiceIds) {
-            const options = props.profileOptionsByServiceId[serviceId] ?? [];
+            const service = parseQualifiedPluginContributionKey(serviceId);
+            const options = profileOptionsByServiceId[serviceId] ?? [];
             for (const option of options) {
                 if (!isConnectedServiceProfileOptionSelectable(option)) continue;
                 const profileId = option.profileId.trim();
                 if (!profileId) continue;
-                next.push({ serviceId, profileId });
+                next.push(service ? { ref: { service, accountId: profileId } } : { serviceId, profileId });
             }
         }
         return next;
-    }, [props.profileOptionsByServiceId, props.supportedServiceIds]);
+    }, [profileOptionsByServiceId, props.supportedServiceIds]);
 
-    const quotaBadgesByKey = useConnectedServiceQuotaBadges(requestedProfiles, { fetchPolicy: 'cache_only' });
+    const { snapshotsByKey: quotaSnapshotsByKey, errorsByKey: quotaErrorsByKey } = useConnectedServiceQuotaBadgeState(requestedProfiles, { fetchPolicy: 'cache_only' });
 
     // The row handlers are BEHAVIOUR, not data, so they are held in a ref and
     // invoked through stable wrappers instead of being memo dependencies.
@@ -153,8 +167,8 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
     // per-invocation `requestClose` — so with the raw handlers in the dependency
     // list, every one of those passes rebuilt the whole step tree: each option
     // object plus its `icon` and `rightAccessory` elements. React then lost
-    // element identity for every row and re-rendered each row's icon, quota
-    // badges and reauth pill instead of skipping them. Only the DATA inputs
+    // element identity for every row and re-rendered each row's icon
+    // instead of skipping them. Only the DATA inputs
     // below may invalidate the model; a replaced handler is picked up through
     // the ref on the next activation.
     const handlersRef = React.useRef({
@@ -173,11 +187,21 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
     const setBindingForService = React.useCallback((serviceId: string, binding: ConnectedServicesServiceBinding) => {
         handlersRef.current.setBindingForService(serviceId, binding);
     }, []);
-    const openSettings = React.useCallback((serviceId: string) => {
-        handlersRef.current.onOpenSettings(serviceId);
+    const nativeRoute = React.useMemo(() => nativeAgentTargetKey ? {
+        agentTargetKey: nativeAgentTargetKey,
+        active: props.appliedRoute?.kind === 'native',
+        onBrowse: sourceBrowse ? () => sourceBrowse(nativeAgentTargetKey, {
+            connectionId: null,
+            label: t('connectedServices.authModal.nativeAuthTitle'),
+        }, () => {
+            for (const serviceId of props.supportedServiceIds) setBindingForService(serviceId, { source: 'native' });
+        }) : undefined,
+    } : undefined, [nativeAgentTargetKey, props.appliedRoute?.kind, props.bindingsByServiceId, props.supportedServiceIds, setBindingForService, sourceBrowse]);
+    const openSettings = React.useCallback((serviceId: string, anchor?: PopoverAnchor) => {
+        handlersRef.current.onOpenSettings(serviceId, anchor);
     }, []);
-    const reconnectProfileHandler = React.useCallback((serviceId: string, profileId: string) => {
-        handlersRef.current.onReconnectProfile?.(serviceId, profileId);
+    const reconnectProfileHandler = React.useCallback((serviceId: string, profileId: string, anchor?: PopoverAnchor) => {
+        handlersRef.current.onReconnectProfile?.(serviceId, profileId, anchor);
     }, []);
     // Presence (not identity) of the reconnect handler is a real render input:
     // without one the builder routes the reauth row to the settings action.
@@ -193,21 +217,30 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
 
     const listModel = React.useMemo(() => {
         return buildNewSessionConnectedServicesSelectionListModel({
-            supportedServiceIds: props.supportedServiceIds,
-            profileOptionsByServiceId: props.profileOptionsByServiceId,
-            groupOptionsByServiceId: props.groupOptionsByServiceId,
+            supportedServiceIds: accountOptionsUnresolved ? [] : props.supportedServiceIds,
+            profileOptionsByServiceId,
+            groupOptionsByServiceId,
             bindingsByServiceId: props.bindingsByServiceId,
             bindingsKnown: props.bindingsKnown,
             teamCredentialResources: props.teamCredentialResources,
-            teamCredentialResourceCurrentKeys: props.teamCredentialResourceCurrentKeys,
+            teamCredentialDisplayNames: props.teamCredentialDisplayNames,
+            declarationContext: props.declarationContext,
+            teamCredentialResourceStatusByKey: props.teamCredentialResourceStatusByKey,
             teamNameById: props.teamNameById,
+            directDelivery: props.directDelivery,
             onRecoverTeamCredentialResource: recoverTeamCredentialResource,
             defaultProfileIdByServiceId: props.defaultProfileIdByServiceId,
-            includeNativeAuthOption: props.includeNativeAuthOption,
+            includeNativeAuthOption: accountOptionsUnresolved ? false : props.includeNativeAuthOption,
+            unavailableNativeSignInServiceIds: props.unavailableNativeSignInServiceIds,
             nativeRoute,
             appliedTeamRoute,
             allowDefaultProfileFallback: props.allowDefaultProfileFallback,
-            quotaBadgesByKey,
+            quotaSnapshotsByKey,
+            quotaErrorsByKey,
+            renderPoolFreshness: (freshness, subtitle, serviceTitle) => <View>
+                <Text style={styles.poolSubtitle}>{subtitle}</Text>
+                <PoolUsageFreshness freshness={freshness} serviceTitle={serviceTitle} />
+            </View>,
             setBindingForService,
             onOpenSettings: openSettings,
             translate: t,
@@ -215,18 +248,11 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
             renderRowIcon: ({ kind, variant }) => <RowKindIcon kind={kind} variant={variant} />,
             renderBrowseMark: () => <RouteSourceChevron />,
             renderSettingsIcon: () => <SettingsActionIcon />,
-            renderQuotaBadges: (badges) => <ConnectedServiceQuotaBadgesView badges={badges} />,
-            renderNeedsReauthPill: () => (
-                <StatusPill
-                    variant="stale"
-                    label={t('connectedServices.list.needsReauth')}
-                    hideDot
-                />
-            ),
             onReconnectProfile: reconnectProfile,
             resolveOptionAvailability: props.resolveOptionAvailability,
         });
     }, [
+        accountOptionsUnresolved,
         props.bindingsByServiceId,
         props.bindingsKnown,
         nativeRoute,
@@ -235,10 +261,15 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
         props.allowDefaultProfileFallback,
         props.defaultProfileIdByServiceId,
         props.includeNativeAuthOption,
-        props.profileOptionsByServiceId,
+        props.unavailableNativeSignInServiceIds,
+        profileOptionsByServiceId,
+        groupOptionsByServiceId,
         props.teamCredentialResources,
-        props.teamCredentialResourceCurrentKeys,
+        props.teamCredentialDisplayNames,
+        props.declarationContext,
+        props.teamCredentialResourceStatusByKey,
         props.teamNameById,
+        props.directDelivery,
         // Kept as a dependency on purpose: unlike the handlers above, these two
         // are INVOKED during the build and their results are baked into every
         // option's `disabled` / `subtitle` / icon variant / section title, so a
@@ -246,7 +277,8 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
         // as a memoised callback.
         props.resolveOptionAvailability,
         props.supportedServiceIds,
-        quotaBadgesByKey,
+        quotaSnapshotsByKey,
+        quotaErrorsByKey,
         reconnectProfile,
         recoverTeamCredentialResource,
         resolveServiceTitle,
@@ -254,10 +286,15 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
     ]);
 
     const routeSourceSections = useSessionRouteSourceSections(props.routeSources, props.appliedRoute);
-    const rootStep = React.useMemo(() => routeSourceSections.length === 0 ? listModel.rootStep : {
+    // What can run reads first; everything that can't, from accounts to sources, sits in one group last.
+    const rootStep = React.useMemo(() => ({
         ...listModel.rootStep,
-        sections: [...listModel.rootStep.sections, ...routeSourceSections],
-    }, [listModel.rootStep, routeSourceSections]);
+        sections: foldUnavailableSelectionRows(
+            [...listModel.rootStep.sections, ...routeSourceSections],
+            listModel.optionAvailabilityById,
+            t('common.unavailable'),
+        ),
+    }), [listModel.rootStep, listModel.optionAvailabilityById, routeSourceSections]);
 
     const [topContentHeight, setTopContentHeight] = React.useState(0);
     const hasTopContent = Boolean(props.armedNote);
@@ -281,8 +318,10 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
                 rootStep={rootStep}
                 selectedOptionId={listModel.selectedOptionId}
                 optionPresentation="menu"
+                contentState={routeSourceSections.length === 0 ? props.accountOptionsNotice : undefined}
+                bodyHeader={routeSourceSections.length > 0 ? props.accountOptionsNotice : undefined}
                 maxHeight={listMaxHeight}
-                heightBehavior={resolvePopoverSelectionListHeightBehavior()}
+                heightBehavior={props.heightBehavior ?? resolvePopoverSelectionListHeightBehavior()}
                 keyboardHintsEnabled={false}
                 onRequestClose={props.requestClose ?? (() => {})}
                 onSelect={() => {}}
@@ -292,9 +331,9 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
+    // No fill of its own: the popover or sheet around it draws the shared floating material.
     container: {
         width: '100%',
-        backgroundColor: theme.colors.background.canvas,
         flexShrink: 1,
     },
     topContent: {
@@ -303,6 +342,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingTop: theme.space.s8,
     },
     armedNote: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+    },
+    poolSubtitle: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },

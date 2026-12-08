@@ -1,16 +1,16 @@
 {
   "/": {
-    "title": "Happier — open-source app for Claude Code, Codex & 11 more",
-    "description": "Run Claude Code, Codex and 11 more agents from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable. Your own subscriptions.",
+    "title": "Happier — open-source app for Claude Code, Codex & 18 more",
+    "description": "Run Claude Code, Codex and 18 more agents from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable. Your own subscriptions.",
     "ogTitle": "Happier — One client for every AI coding agent.",
-    "ogDescription": "Claude Code, Codex, OpenCode, Cursor and 9 more — in one end-to-end encrypted app, on every device, on your own subscriptions. Open-source and self-hostable.",
-    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent. Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot and 7 more."
+    "ogDescription": "Claude Code, Codex, OpenCode, Cursor and 16 more — in one end-to-end encrypted app, on every device, on your own subscriptions. Open-source and self-hostable.",
+    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent. Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot."
   },
   "/agents": {
-    "title": "Every AI coding agent Happier runs — 13 and counting",
-    "description": "One open-source app for 13 command-line coding agents — Claude Code, Codex, OpenCode, Pi and nine more — on your own computers, with your own accounts.",
+    "title": "Every AI coding agent Happier runs — 20 and counting",
+    "description": "One open-source app for 20 command-line coding agents, including Claude Code, Codex, OpenCode and Pi. Run them on your own computers and accounts.",
     "ogTitle": "Every AI coding agent Happier runs",
-    "ogDescription": "Thirteen command-line coding agents, one app on your phone, browser and desktop. Each runs on your own computer, under your own subscription or API key.",
+    "ogDescription": "20 command-line coding agents, one app on your phone, browser and desktop. Each runs on your own computer, under your own subscription or API key.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/agents/claude-code": {
@@ -41,13 +41,6 @@
     "ogDescription": "Cursor ships a headless agent that does not need the editor window. Happier runs it on your computer and puts the conversation on your phone.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
-  "/agents/gemini": {
-    "title": "Gemini CLI on every device — Happier",
-    "description": "Google’s open-source terminal agent runs in your own environment, including your own Cloud project. Happier carries the session to your phone, encrypted.",
-    "ogTitle": "Gemini CLI on every device you use",
-    "ogDescription": "Google’s open-source terminal agent, running against your own Google Cloud project if that is how your organisation works, readable from a phone.",
-    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
-  },
   "/agents/github-copilot": {
     "title": "GitHub Copilot CLI from your phone — Happier",
     "description": "Run the Copilot command-line agent on your computer or build box and drive it from anywhere. Independent open-source client, not a GitHub product.",
@@ -71,7 +64,7 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI on your phone, laptop and browser",
-    "description": "One open-source app for Kilo CLI and twelve other command-line coding agents, on your own computers with your own accounts. No seats, no feature gate.",
+    "description": "One open-source app for Kilo CLI and 19 other command-line coding agents, on your own computers with your own accounts. No seats, no feature gate.",
     "ogTitle": "Kilo CLI on your phone, laptop and browser",
     "ogDescription": "One open-source app for Kilo and the twelve other command-line coding agents you might have installed.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."

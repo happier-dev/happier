@@ -5,6 +5,7 @@ import {
   buildManagedUvAgentEnvironment, installManagedUvAgent, resolveManagedUvAgentCommand, type ManagedUvAgentSpec,
 } from '@happier-dev/cli-common/agents';
 import type { AccountSettings, InstallableDependencyDescriptor } from '@happier-dev/protocol';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { InstallableDependencyDescriptorSchema } from '@happier-dev/protocol/installables';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { resolveAcpPlatformFitV1, type AcpPlatformFitV1 } from '@happier-dev/protocol/acp/catalog/registry/acpPlatformFitV1';
@@ -25,6 +26,7 @@ export type AcpLaunchParams = Readonly<{
   accountId?: string;
   definition: AcpLaunchDefinition; platform: string | null; arch: string | null; env: ProcessEnvInput;
   launchEnv?: Readonly<Record<string, string>>;
+  cwd?: string;
 }>;
 
 export function getAcpManagedInstallId(definition: Pick<AcpLaunchDefinition, 'id' | 'launch'>, accountId: string): string {
@@ -80,9 +82,9 @@ export async function resolveAcpLaunch(params: AcpLaunchParams): Promise<AcpLaun
   const launch = params.definition.launch;
   if (launch.kind === 'command') {
     if (isPackageRunnerCommand(launch.command)) {
-      const normalized = await normalizePackageRunnerInvocation({ command: launch.command, args: launch.args, processEnv: params.env, launchEnv: params.launchEnv });
-      if (!normalized) throw new Error('Managed runtime unavailable for configured ACP package-runner command');
-      return { kind: 'ready', command: normalized.command, args: normalized.args, env: {}, runtimeEnv: normalized.env };
+      const normalized = await normalizePackageRunnerInvocation({ command: launch.command, args: launch.args, processEnv: params.env, launchEnv: params.launchEnv, cwd: params.cwd });
+      if (!normalized) throw new Error(`Configured ACP command ${launch.command} was not found or is not executable. Install it on this machine or update the command and PATH.`);
+      return { kind: 'ready', command: normalized.command, args: normalized.args, env: {} };
     }
     return { kind: 'ready', command: launch.command, args: launch.args, env: {} };
   }
@@ -115,7 +117,7 @@ export type AcpLaunchInstallParams = AcpLaunchParams & Readonly<{
   signal?: AbortSignal; onProgress?: Parameters<typeof installAgentCliForRuntime>[0]['onProgress']; intent?: 'install' | 'update'; force?: boolean;
 }>;
 export type AcpLaunchInstallResult = Readonly<{ ok: true; checksum?: 'verified' | 'not_published' }>
-  | Readonly<{ ok: false; errorMessage: string; errorCode?: string; logPath: string | null }>;
+  | Readonly<{ ok: false; errorMessage: string; errorCode?: string; failureCause?: ActionFailureCauseV1; logPath: string | null }>;
 
 export async function installAcpLaunch(params: AcpLaunchInstallParams,
   deps: Readonly<{ installerDeps?: Parameters<typeof installAgentCliForRuntime>[0]['deps'] }> = {},
@@ -176,7 +178,12 @@ export async function ensureAcpLaunchForSession(params: AcpLaunchParams & Readon
         managedAcpDefinition: { definitionId: params.definition.id, title: params.definition.title },
       })
       : await installAcpLaunch(params, deps);
-    if (!result.ok) throw new Error(result.errorMessage);
+    if (!result.ok) {
+      throw Object.assign(new Error(result.errorMessage), {
+        ...(result.errorCode ? { code: result.errorCode } : {}),
+        ...('failureCause' in result && result.failureCause ? { failureCause: result.failureCause } : {}),
+      });
+    }
     resolution = await resolveAcpLaunch(params);
   }
   if (resolution.kind !== 'ready') throw new Error('Configured ACP launch cannot run on this machine');

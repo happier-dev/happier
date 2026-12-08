@@ -1,5 +1,5 @@
 import { ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { ExternalSessionTranscriptRefreshReadAfterRequestV1Schema, ExternalSessionTranscriptRefreshReadAfterResponseV1Schema, externalSessionTranscriptRefreshBindingsEqualV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
+import { ExternalSessionRefreshReadDiagnosticsV1Schema, ExternalSessionTranscriptRefreshReadAfterRequestV1Schema, ExternalSessionTranscriptRefreshReadAfterResponseV1Schema, externalSessionTranscriptRefreshBindingsEqualV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { ExternalSessionTranscriptPageResponse, ExternalSessionTranscriptReadAfterResponse, ExternalSessionTranscriptRefreshReadAfterResponseV1 } from '@happier-dev/protocol';
 
@@ -21,11 +21,12 @@ import {
     logExternalSessionTranscriptPageFailure,
 } from './responseErrors';
 import { resolveExternalSessionTranscriptRefreshCurrentness } from '@/api/session/external/secureRefresh/resolveExternalSessionTranscriptRefreshBinding';
-import { loadLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
-import { readStoredCredentials } from '@/persistence';
 import type { ExternalSessionTranscriptReadAfter } from '@/session/external/providerOps';
 
 function logReadAfterDiscontinuity(result: ExternalSessionTranscriptReadAfter, cursor: string): void {
+    if (result.outcome === 'read_failed' && result.diagnostics?.length) {
+        logExternalSessionSourceDiscontinuity(result.diagnostics);
+    }
     if (result.outcome === 'advanced') {
         if (result.nextCursor === cursor) {
             logExternalSessionSourceDiscontinuity([{ code: 'external_sessions_frontier_anchor' }]);
@@ -86,6 +87,7 @@ export async function executeExternalSessionTranscriptPageAction(
         const res = await providerOps.pageTranscript({
             source,
             remoteSessionId,
+            ...(parsed.data.sourceItemId === undefined ? {} : { sourceItemId: parsed.data.sourceItemId }),
             direction,
             cursor,
             maxBytes,
@@ -104,6 +106,12 @@ export async function executeExternalSessionTranscriptPageAction(
             tailCursor: res.tailCursor,
             hasMore: res.hasMore,
             truncated: res.truncated,
+            ...(res.diagnostics
+                ? { diagnostics: res.diagnostics.map((diagnostic) => ({
+                    ...diagnostic,
+                    positions: [...diagnostic.positions],
+                })) }
+                : {}),
             transientMediaReadFiles,
         } satisfies ExternalSessionTranscriptPageResponse;
     } catch (error) {
@@ -146,31 +154,24 @@ export async function executeExternalSessionTranscriptReadAfterAction(
             });
         }
         if (!externalSessionTranscriptRefreshBindingsEqualV1(request.binding, current.binding)) {
+            // A wake can race the viewer applying its previous read. A stale
+            // cursor commitment allows bounded recovery through the same link.
+            const sameSource = externalSessionTranscriptRefreshBindingsEqualV1(request.binding, {
+                ...current.binding,
+                cursorIdentity: request.binding.cursorIdentity,
+            });
             return ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse({
                 v: 1,
                 binding: request.binding,
-                result: { outcome: 'source_replaced' },
+                result: { outcome: sameSource ? 'gap_or_cursor_expired' : 'source_replaced' },
             });
         }
-        const credentials = await readStoredCredentials().catch(() => null);
-        const loaded = credentials
-            ? await loadLinkedExternalSession({
-                credentials,
-                sessionId: request.binding.sessionId,
-                machineId: request.binding.machineId,
-            }).catch(() => null)
-            : null;
-        if (!loaded?.ok) {
-            return ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse({
-                v: 1,
-                binding: request.binding,
-                result: { outcome: 'source_unavailable' },
-            });
-        }
+        // Bounded reads retain the admitted source and response binding.
+        const linked = current.linked;
         try {
             const resolvedSurface = await resolveOccurrenceBoundExternalSessionFollowSurface(
-                loaded.session.agentId,
-                loaded.session.linkGeneration,
+                linked.agentId,
+                linked.linkGeneration,
             );
             const providerOps = resolvedSurface.providerOps;
             if (
@@ -194,43 +195,13 @@ export async function executeExternalSessionTranscriptReadAfterAction(
                 });
             }
             const res = await providerOps.readAfterTranscript({
-                source: loaded.session.source,
-                remoteSessionId: loaded.session.remoteSessionId,
+                source: linked.source,
+                remoteSessionId: linked.remoteSessionId,
                 cursor: request.cursor,
                 maxBytes: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxSerializedBytes,
                 maxItems: EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems,
             });
             logReadAfterDiscontinuity(res, request.cursor);
-            const currentAfterRead = await resolveExternalSessionTranscriptRefreshCurrentness({
-                sessionId: request.binding.sessionId,
-                cursor: request.cursor,
-                ...(context?.deviceLocalSecretStorage
-                    ? {
-                        deviceLocalSecretStorage:
-                            context.deviceLocalSecretStorage,
-                    }
-                    : {}),
-            }).catch(() => null);
-            if (!currentAfterRead) {
-                return ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse({
-                    v: 1,
-                    binding: request.binding,
-                    result: { outcome: 'source_unavailable' },
-                });
-            }
-            if (
-                currentAfterRead.occurrenceId !== resolvedSurface.occurrenceId
-                || !externalSessionTranscriptRefreshBindingsEqualV1(
-                    request.binding,
-                    currentAfterRead.binding,
-                )
-            ) {
-                return ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse({
-                    v: 1,
-                    binding: request.binding,
-                    result: { outcome: 'source_replaced' },
-                });
-            }
             if (res.outcome === 'advanced' && res.nextCursor === request.cursor) {
                 return ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse({
                     v: 1,
@@ -303,7 +274,12 @@ export async function executeExternalSessionTranscriptReadAfterAction(
             return externalSessionsError('agent_unavailable', 'transcript_source_unavailable') satisfies ExternalSessionTranscriptReadAfterResponse;
         }
         if (res.outcome === 'read_failed') {
-            return externalSessionsError('agent_unavailable', 'transcript_read_failed') satisfies ExternalSessionTranscriptReadAfterResponse;
+            return {
+                ...externalSessionsError('agent_error', 'transcript_read_failed'),
+                ...(res.diagnostics ? {
+                    diagnostics: ExternalSessionRefreshReadDiagnosticsV1Schema.parse(res.diagnostics),
+                } : {}),
+            } satisfies ExternalSessionTranscriptReadAfterResponse;
         }
         if (res.outcome === 'advanced') {
           if (res.nextCursor === cursor) {

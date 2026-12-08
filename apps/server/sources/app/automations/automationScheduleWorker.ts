@@ -3,37 +3,37 @@ import { db } from "@/storage/db";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { warn } from "@/utils/logging/log";
+import { withWebLatencyProducerTrace } from "@/utils/webLatencyTrace";
+import { armDeadlineTimer } from "@happier-dev/protocol/common/deadlineTimer";
 
 import { rejoinAutomationOccurrenceInsertRace } from "./automationOccurrencePersistence";
-import { admitDueAutomationScheduleTriggerTx } from "./automationRunQueueService";
+import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueService";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import { subscribeAutomationScheduleWake } from "./automationScheduleWake";
+import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 
-/** Durable indexed restart recovery for missed process-local wake hints. */
-export const DEFAULT_AUTOMATION_SCHEDULE_IDLE_POLL_MS = 10_000;
-/** Node clamps larger timeout delays to 1ms, so long cron horizons need a bounded wake. */
-export const MAX_AUTOMATION_SCHEDULE_TIMER_DELAY_MS = 2_147_483_647;
+/** Retain the existing database-failure recovery cadence; healthy idle has no timer. */
+const AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS = 10_000;
 /** Private query-memory budget; it does not cap due work in one pass. */
 const AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE = 128;
 
-async function findNextScheduleTrigger() {
-    return await db.automationTrigger.findFirst({
-        where: {
-            kind: "schedule",
-            enabled: true,
-            deletedAt: null,
-            nextRunAt: { not: null },
-            automation: { enabled: true, deletedAt: null },
-        },
-        orderBy: [{ nextRunAt: "asc" }, { id: "asc" }],
-        select: { id: true, revision: true, nextRunAt: true, automation: { select: { accountId: true } } },
-    });
+type ScheduleDeadlineFilter = { lte: Date } | { gt: Date };
+
+async function findNextScheduleTrigger(after: Date) {
+    let scanCursor: AutomationScheduleScanCursor | null = null;
+    do {
+        const page = await findEligibleScheduleTriggerPage({ nextRunAt: { gt: after }, scanCursor });
+        if (page.eligible[0]) return page.eligible[0];
+        scanCursor = page.continuationCursor;
+    } while (scanCursor !== null);
+    return null;
 }
 
 export type AutomationScheduleScanCursor = Readonly<{ nextRunAt: Date; id: string }>;
 
-async function findDueScheduleTriggers(
-    now: Date,
+async function findScheduleTriggerCandidates(
+    nextRunAt: ScheduleDeadlineFilter,
     cursor: AutomationScheduleScanCursor | null,
 ) {
     return await db.automationTrigger.findMany({
@@ -41,7 +41,7 @@ async function findDueScheduleTriggers(
             kind: "schedule",
             enabled: true,
             deletedAt: null,
-            nextRunAt: { lte: now },
+            nextRunAt,
             automation: { enabled: true, deletedAt: null },
             ...(cursor === null
                 ? {}
@@ -54,7 +54,7 @@ async function findDueScheduleTriggers(
         },
         orderBy: [{ nextRunAt: "asc" }, { id: "asc" }],
         take: AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE,
-        select: { id: true, revision: true, nextRunAt: true, automation: { select: { accountId: true } } },
+        select: { id: true, revision: true, nextRunAt: true, automation: { select: { id: true, accountId: true } } },
     });
 }
 
@@ -65,14 +65,14 @@ async function findDueScheduleTriggers(
  * Runs are then removed in memory. A full page returns an ephemeral cursor so
  * the process-local worker can yield before continuing.
  */
-async function findEligibleDueScheduleTriggerPage(params: Readonly<{
-    now: Date;
+async function findEligibleScheduleTriggerPage(params: Readonly<{
+    nextRunAt: ScheduleDeadlineFilter;
     scanCursor?: AutomationScheduleScanCursor | null;
     shouldStop?: () => boolean;
 }>) {
     if (params.shouldStop?.()) return { eligible: [], continuationCursor: null };
-    const candidates = await findDueScheduleTriggers(
-        params.now,
+    const candidates = await findScheduleTriggerCandidates(
+        params.nextRunAt,
         params.scanCursor ?? null,
     );
     if (candidates.length === 0 || params.shouldStop?.()) {
@@ -84,6 +84,8 @@ async function findEligibleDueScheduleTriggerPage(params: Readonly<{
             causeKind: "trigger",
             causeTriggerKind: "schedule",
             state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+            // Scoped firings belong to the canonical latest-pending coalescer.
+            automation: { scopeSessionId: null },
         },
         select: { triggerId: true },
         distinct: ["triggerId"],
@@ -103,127 +105,186 @@ async function findEligibleDueScheduleTriggerPage(params: Readonly<{
 
 export async function runAutomationScheduleWorkerPass(params: Readonly<{
     now: Date;
+    io?: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
     scanCursor?: AutomationScheduleScanCursor | null;
     shouldStop?: () => boolean;
 }>): Promise<Readonly<{
     progressed: boolean;
+    failed: boolean;
     nextDueAt: Date | null;
     continuationCursor: AutomationScheduleScanCursor | null;
 }>> {
     let progressed = false;
-    const page = await findEligibleDueScheduleTriggerPage(params);
+    let failed = false;
+    const page = await findEligibleScheduleTriggerPage({
+        nextRunAt: { lte: params.now },
+        scanCursor: params.scanCursor,
+        shouldStop: params.shouldStop,
+    });
+    type DueScheduleCandidate = Readonly<{ id: string; automationId: string; revision: number; nextRunAt: Date }>;
+    const candidatesByAccount = new Map<string, DueScheduleCandidate[]>();
     for (const candidate of page.eligible) {
-        if (params.shouldStop?.()) break;
         if (!candidate.nextRunAt) continue;
-        const expectedNextRunAt = candidate.nextRunAt;
-        try {
-            const admitted = await rejoinAutomationOccurrenceInsertRace(async () => await inTx(async (tx) => {
-                await acquireWorkflowPublicationLocksInTx(tx, { accountId: candidate.automation.accountId, triggerIds: [candidate.id] });
-                const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
-                    tx,
-                    candidate.automation.accountId, "content",
-                );
-                if (accountFence.status !== "ready") return null;
-                return await admitDueAutomationScheduleTriggerTx({
-                    tx,
+        const accountId = candidate.automation.accountId;
+        const entry: DueScheduleCandidate = {
+            id: candidate.id,
+            automationId: candidate.automation.id,
+            revision: candidate.revision,
+            nextRunAt: candidate.nextRunAt,
+        };
+        const group = candidatesByAccount.get(accountId);
+        if (group) group.push(entry);
+        else candidatesByAccount.set(accountId, [entry]);
+    }
+    const admitCandidatesInTx = async (
+        accountId: string,
+        candidates: readonly DueScheduleCandidate[],
+    ): Promise<boolean> => {
+        const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+            accountId, io: params.io, forwardRpcForUser: params.forwardRpcForUser, requests: candidates.map(candidate => ({
+                automationId: candidate.automationId,
+                requestKey: `${candidate.id}:${candidate.nextRunAt.getTime()}`,
+            })),
+        }) : undefined;
+        const admitted = await rejoinAutomationOccurrenceInsertRace(async () => await inTx(async (tx) => {
+            await acquireWorkflowPublicationLocksInTx(tx, {
+                accountId,
+                triggerIds: candidates.map((candidate) => candidate.id),
+            }, { intent: "exclusive" });
+            const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive");
+            if (accountFence.status !== "ready") return [];
+            return await admitDueAutomationScheduleTriggersTx({
+                tx,
+                accountId,
+                candidates: candidates.map((candidate) => ({
                     triggerId: candidate.id,
                     expectedRevision: candidate.revision,
-                    expectedNextRunAt,
-                    now: params.now,
-                });
-            }, { transactionClass: "automation-schedule-admit" }));
-            // A rejoined open occurrence intentionally leaves the cursor parked.
-            // It is durable progress only after its canonical terminal transition.
-            progressed ||= admitted?.kind === "admitted";
+                    expectedNextRunAt: candidate.nextRunAt,
+                })),
+                now: params.now,
+                ...(presetPoolSelections ? { presetPoolSelections } : {}),
+                shouldStop: params.shouldStop,
+            });
+        }, { transactionClass: "automation-schedule-admit" }));
+        // A rejoined open occurrence intentionally leaves the cursor parked.
+        // It is durable progress only after its canonical terminal transition.
+        return admitted.some((result) => result.kind === "admitted");
+    };
+    for (const [accountId, candidates] of candidatesByAccount) {
+        if (params.shouldStop?.()) break;
+        try {
+            if (await admitCandidatesInTx(accountId, candidates)) progressed = true;
         } catch {
+            if (candidates.length === 1) {
+                failed = true;
+                warn(
+                    { module: "automation-schedule-worker", triggerId: candidates[0]!.id },
+                    "Automation schedule occurrence admission failed",
+                );
+                continue;
+            }
             warn(
-                { module: "automation-schedule-worker", triggerId: candidate.id },
-                "Automation schedule occurrence admission failed",
+                { module: "automation-schedule-worker", accountId, candidateCount: candidates.length },
+                "Automation schedule batch admission failed; retrying candidates individually",
             );
+            // Isolate per-candidate persistence or collision failures so one
+            // failing trigger never blocks or rolls back valid siblings.
+            for (const candidate of candidates) {
+                if (params.shouldStop?.()) break;
+                try {
+                    if (await admitCandidatesInTx(accountId, [candidate])) progressed = true;
+                } catch {
+                    failed = true;
+                    warn(
+                        { module: "automation-schedule-worker", triggerId: candidate.id },
+                        "Automation schedule occurrence admission failed",
+                    );
+                }
+            }
         }
     }
-    const next = await findNextScheduleTrigger();
+    // An occurrence refused during this pass can retain its due row. Arm the
+    // next future deadline after finishing the due scan, including any continuation.
+    const next = page.continuationCursor === null ? await findNextScheduleTrigger(params.now) : null;
     return {
         progressed,
+        failed,
         nextDueAt: next?.nextRunAt ?? null,
         continuationCursor: page.continuationCursor,
     };
 }
 
-export function startAutomationScheduleWorker(params: Readonly<{
-    idlePollMs?: number;
-}> = {}): Readonly<{ stop: () => Promise<void> }> {
-    const idlePollMs = Number.isSafeInteger(params.idlePollMs) && params.idlePollMs! > 0
-        ? params.idlePollMs!
-        : DEFAULT_AUTOMATION_SCHEDULE_IDLE_POLL_MS;
+export function startAutomationScheduleWorker(io?: MachineDaemonPresenceSocketServer,
+    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser']): Readonly<{ stop: () => Promise<void> }> {
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelTimer: (() => void) | null = null;
     let active: Promise<void> | null = null;
+    let wakePending = false;
     let scanCursor: AutomationScheduleScanCursor | null = null;
+    let scanFailed = false;
 
-    const schedule = async (lastPass: Readonly<{
-        progressed: boolean;
-        continuationCursor: AutomationScheduleScanCursor | null;
-    }>): Promise<void> => {
+    const schedule = async (lastPass: Awaited<ReturnType<typeof runAutomationScheduleWorkerPass>>): Promise<void> => {
         if (stopped) return;
+        scanFailed ||= lastPass.failed;
         if (lastPass.continuationCursor !== null) {
             scanCursor = lastPass.continuationCursor;
-            timer = setTimeout(() => {
-                timer = null;
+            cancelTimer = armDeadlineTimer(Date.now(), () => {
+                cancelTimer = null;
                 void trigger();
-            }, 0);
-            timer.unref?.();
+            }, { unref: true });
             return;
         }
         scanCursor = null;
-        let nextDueAt: Date | null = null;
-        try {
-            nextDueAt = (await findNextScheduleTrigger())?.nextRunAt ?? null;
-        } catch {
-            warn({ module: "automation-schedule-worker" }, "Automation schedule due scan failed");
-        }
+        const failed = scanFailed;
+        scanFailed = false;
+        const nextDueAt = lastPass.nextDueAt;
         if (stopped) return;
-        const now = Date.now();
-        const unboundedDelay = nextDueAt === null
-            ? idlePollMs
-            : nextDueAt.getTime() <= now && !lastPass.progressed
-                ? idlePollMs
-                : Math.max(0, nextDueAt.getTime() - now);
-        // Local wakes accelerate edits; durable polling still discovers an
-        // earlier cursor committed by another API while this worker sleeps.
-        const delay = Math.min(unboundedDelay, idlePollMs, MAX_AUTOMATION_SCHEDULE_TIMER_DELAY_MS);
-        timer = setTimeout(() => {
-            timer = null;
+        const deadline = failed ? Date.now() + AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS : nextDueAt?.getTime();
+        if (deadline === undefined) return;
+        cancelTimer = armDeadlineTimer(deadline, () => {
+            cancelTimer = null;
             void trigger();
-        }, delay);
-        timer.unref?.();
+        }, { unref: true });
     };
 
     const trigger = async (): Promise<void> => {
-        if (stopped || active) return;
-        active = (async () => {
-            let pass = { progressed: false, continuationCursor: null as AutomationScheduleScanCursor | null };
+        if (stopped) return;
+        if (active) { wakePending = true; return; }
+        cancelTimer?.();
+        cancelTimer = null;
+        active = withWebLatencyProducerTrace('producer.automation-schedule', async () => {
+            let pass = { progressed: false, failed: false, nextDueAt: null as Date | null,
+                continuationCursor: null as AutomationScheduleScanCursor | null };
             try {
                 pass = await runAutomationScheduleWorkerPass({
                     now: new Date(),
+                    ...(io ? { io } : {}),
+                    ...(forwardRpcForUser ? { forwardRpcForUser } : {}),
                     scanCursor,
                     shouldStop: () => stopped,
                 });
             } catch {
+                pass.failed = true;
                 warn({ module: "automation-schedule-worker" }, "Automation schedule worker pass failed");
             } finally {
-                active = null;
                 await schedule(pass);
             }
-        })();
-        await active;
+        });
+        try {
+            await active;
+        } finally {
+            active = null;
+            if (wakePending && !stopped) { wakePending = false; scanCursor = null; scanFailed = false; void trigger(); }
+        }
     };
 
     const unsubscribeWake = subscribeAutomationScheduleWake(() => {
-        if (stopped || active) return;
-        if (timer) clearTimeout(timer);
-        timer = null;
+        if (stopped) return;
+        cancelTimer?.();
+        cancelTimer = null;
         scanCursor = null;
+        scanFailed = false;
         void trigger();
     });
 
@@ -233,8 +294,8 @@ export function startAutomationScheduleWorker(params: Readonly<{
             if (stopped) return;
             stopped = true;
             unsubscribeWake();
-            if (timer) clearTimeout(timer);
-            timer = null;
+            cancelTimer?.();
+            cancelTimer = null;
             await active;
         },
     };

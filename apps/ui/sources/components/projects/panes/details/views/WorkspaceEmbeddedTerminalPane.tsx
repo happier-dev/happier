@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
@@ -12,25 +12,33 @@ import { useSessionTerminalActionExecute } from '@/components/sessions/terminal/
 
 export type WorkspaceEmbeddedTerminalPaneProps = Readonly<{
     scopeId: string;
+    presentationId?: string;
     workspaceRefId?: string;
     machineId: string;
     rootPath: string | null;
     serverId: string;
     terminalInstanceId?: string;
     attachedTerminalId?: string | null;
+    readOnly?: boolean;
     operationStopPending?: boolean;
     toolbarActionsStart?: React.ReactNode;
     closeOnUnmount?: boolean;
-    workspace?: WorkspaceAddressV1;
+    workspace?: WorkspaceAddressV2;
     terminalKey: string;
     title?: string;
     focused?: boolean;
     chrome?: 'toolbar' | 'none';
     ownerStatesExit?: boolean;
+    /** Replaces a borrowed terminal after its byte stream finishes without emitting output. */
+    emptyOutput?: React.ReactNode;
     sizing?: 'fill' | 'content';
 }>;
 
 export const WorkspaceEmbeddedTerminalPane = React.memo(function WorkspaceEmbeddedTerminalPane(props: WorkspaceEmbeddedTerminalPaneProps) {
+    return <WorkspaceEmbeddedTerminalPaneContent key={props.terminalKey} {...props} />;
+});
+
+const WorkspaceEmbeddedTerminalPaneContent = React.memo(function WorkspaceEmbeddedTerminalPaneContent(props: WorkspaceEmbeddedTerminalPaneProps) {
     const terminalRendererRef = React.useRef<EmbeddedTerminalRendererHandle | null>(null);
     const machine = useMachinePresenceSummary(props.serverId, props.machineId);
     const machineReachable = machine.reachability === 'unknown' ? null : machine.reachability === 'reachable';
@@ -40,7 +48,8 @@ export const WorkspaceEmbeddedTerminalPane = React.memo(function WorkspaceEmbedd
     const controller = useMachineTerminalSession({
         machineId: props.machineId,
         serverId: props.serverId,
-        ...(props.attachedTerminalId === undefined ? {} : { attachedTerminalId: props.attachedTerminalId, readOnly: true }),
+        ...(props.attachedTerminalId === undefined ? {} : { attachedTerminalId: props.attachedTerminalId,
+            readOnly: props.readOnly ?? true }),
         cwd: props.rootPath,
         machineReachable,
         machineRpcTargetAvailable: true,
@@ -52,6 +61,7 @@ export const WorkspaceEmbeddedTerminalPane = React.memo(function WorkspaceEmbedd
         memberId: props.terminalInstanceId,
     });
     const presentation = useEmbeddedTerminalPresentation({ scopeId: props.scopeId, terminalKey,
+        presentationId: props.presentationId,
         terminalId: props.terminalInstanceId ?? null, available: true, focused: props.focused,
         controller, terminalRef: terminalRendererRef });
     const execute = useSessionTerminalActionExecute(props.scopeId);
@@ -61,10 +71,15 @@ export const WorkspaceEmbeddedTerminalPane = React.memo(function WorkspaceEmbedd
     const surfaceController = React.useMemo(() => ({ ...controller, operationStopPending: props.operationStopPending,
         requestRestart: restart, onOpenApproval: presentation.onOpenApproval }), [controller, props.operationStopPending, restart, presentation.onOpenApproval]);
     // No Session here: Ask goes where the Account's "Ask without a session" setting says (D-3).
-    const askSelection = React.useMemo(() => props.rootPath
+    const managedWorkspace = Boolean(props.workspace && isManagedWorkspaceRefV2(props.workspace));
+    const askSelection = React.useMemo(() => props.rootPath && !managedWorkspace
         ? { scopeId: props.scopeId, sessionId: null,
             workspaceScope: { serverId: props.serverId, machineId: props.machineId, rootPath: props.rootPath } }
-        : null, [props.machineId, props.rootPath, props.scopeId, props.serverId]);
+        : null, [managedWorkspace, props.machineId, props.rootPath, props.scopeId, props.serverId]);
+
+    if (props.emptyOutput != null && controller.status === 'exited' && controller.outputRetention?.empty === true) {
+        return props.emptyOutput;
+    }
 
     return (
         <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>

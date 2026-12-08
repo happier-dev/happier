@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
+import { ConversationEndpointIdentityV1Schema } from './resolution.js';
 import * as provider from './index.js';
 
 describe('Channels V1 provider barrel', () => {
+    it('loads endpoint resolution before provider descriptors without an initialization cycle', () => {
+        const endpoint = { kind: 'direct', audience: 'direct', id: 'mailbox' };
+        expect(ConversationEndpointIdentityV1Schema.parse(endpoint)).toEqual(endpoint);
+    });
+
     it('publishes the one complete operation vocabulary without relative-only composition parsers', () => {
         expect(Object.keys(provider).sort()).toEqual([
+            'CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_REF_V1',
             'ConversationAttachmentFetchInputV1JsonSchema',
             'ConversationAttachmentFetchInputV1Schema',
             'ConversationAttachmentFetchResultV1JsonSchema',
@@ -33,6 +40,9 @@ describe('Channels V1 provider barrel', () => {
             'ConversationEndpointResolveResultV1Schema',
             'ConversationMessageAttachmentV1JsonSchema',
             'ConversationMessageAttachmentV1Schema',
+            'ConversationNotificationDestinationSetupInputV1Schema',
+            'ConversationNotificationDestinationSetupResultV1Schema',
+            'ConversationNotificationDestinationV1Schema',
             'ConversationOutboundTextLimitV1JsonSchema',
             'ConversationOutboundTextLimitV1Schema',
             'ConversationPollInputV1JsonSchema',
@@ -59,6 +69,8 @@ describe('Channels V1 provider barrel', () => {
             'ConversationProviderConnectionStopInputV1Schema',
             'ConversationProviderConnectionStopResultV1JsonSchema',
             'ConversationProviderConnectionStopResultV1Schema',
+            'ConversationProviderConnectionsInvalidatedV1JsonSchema',
+            'ConversationProviderConnectionsInvalidatedV1Schema',
             'ConversationProviderConnectionsListInputV1JsonSchema',
             'ConversationProviderConnectionsListInputV1Schema',
             'ConversationProviderConnectionsListResultV1JsonSchema',
@@ -67,6 +79,8 @@ describe('Channels V1 provider barrel', () => {
             'ConversationProviderConnectionsSnapshotV1Schema',
             'ConversationProviderDescriptorV1JsonSchema',
             'ConversationProviderDescriptorV1Schema',
+            'ConversationProviderMessageObservationSourcesInputV1Schema',
+            'ConversationProviderMessageObservationSourcesResultV1Schema',
             'ConversationProviderSetupOutcomeV1JsonSchema',
             'ConversationProviderSetupOutcomeV1Schema',
             'ConversationProviderSetupRemediationResultV1JsonSchema',
@@ -81,15 +95,21 @@ describe('Channels V1 provider barrel', () => {
             'ConversationResolvedEndpointV1Schema',
             'ConversationResolvedPrincipalV1JsonSchema',
             'ConversationResolvedPrincipalV1Schema',
+            'ConversationSessionStatusInputV1JsonSchema',
+            'ConversationSessionStatusInputV1Schema',
+            'NOTIFICATION_DESTINATION_INPUT_TYPE_V1',
+            'NotificationDestinationSelectionV1Schema',
             'areConversationEndpointIdentitiesEqual',
             'assertConversationChannelsCoreCallerV1',
             'classifyConversationProviderMaterializationFailureV1',
             'compareCanonicalConversationResolutionCandidatesV1',
             'createConversationAttachmentIdV1',
             'encodeConversationAttachmentBytesV1',
+            'formatConversationPullRequestUrlV1',
             'getConversationAttachmentIdRepresentationsV1',
             'hasCanonicalConversationResolutionCandidateOrderV1',
             'hasCurrentConversationProviderConnectionV1',
+            'parseConversationProviderAutomationEventObservationV1',
             'readConversationAttachmentIdV1',
             'rethrowConversationProviderLifecycleFailureV1',
         ]);

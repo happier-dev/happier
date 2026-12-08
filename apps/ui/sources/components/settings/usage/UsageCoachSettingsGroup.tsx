@@ -10,6 +10,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { USAGE_SETTINGS } from './usageSettings';
+import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 const MODEL_MODES = ['off', 'suggest_with_estimates', 'complete_only'] as const;
 
@@ -18,31 +19,49 @@ export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; test
     const preferences = useSetting('usageCoachPreferencesV1');
     const { setSetting, isCurrent } = useSettingActionFeedback({ serverId: props.serverId });
     const [modelOpen, setModelOpen] = React.useState(false);
-    const write = (next: UsageCoachPreferencesV1) => {
-        if (isCurrent()) void setSetting(USAGE_SETTINGS.settings.coachPreferences, next);
+    const write = (next: UsageCoachPreferencesV1, invocation: CurrentUiContextCommandInvocation) => {
+        if (!isCurrent()) return false;
+        return setSetting(USAGE_SETTINGS.settings.coachPreferences, {
+            v: next.v, disabledChecks: next.disabledChecks, modelSuggestion: next.modelSuggestion,
+        }, { invocation });
     };
     const modelMode = preferences.disabledChecks.includes('model_misfit') ? 'off' : preferences.modelSuggestion;
+    const checks = USAGE_COACH_DETECTOR_IDS.filter(id => id !== 'model_misfit');
+    const commands = useCurrentUiContextLocalCommands([
+        ...checks.map<CurrentUiContextLocalCommand>(id => ({ key: `check:${id}`, title: t(`usage.board.coach.detector_${id}`),
+            invoke: (input, _context, invocation) => {
+                const enabled = !preferences.disabledChecks.includes(id);
+                const next = typeof input === 'boolean' ? input : !enabled;
+                return write({ ...preferences, disabledChecks: next ? preferences.disabledChecks.filter(check => check !== id)
+                    : [...preferences.disabledChecks.filter(check => check !== id), id] }, invocation);
+            } })),
+        { key: 'model-menu', title: t('usage.board.coach.detector_model_misfit'),
+            invoke: (input) => setModelOpen(typeof input === 'boolean' ? input : !modelOpen) },
+        ...(modelOpen ? MODEL_MODES.map<CurrentUiContextLocalCommand>(modelSuggestion => ({ key: `model:${modelSuggestion}`,
+            title: `${t('usage.board.coach.detector_model_misfit')}: ${t(`usage.board.coach.modelMode_${modelSuggestion}`)}`,
+            invoke: async (_input, _context, invocation) => {
+                const result = await write({ ...preferences, disabledChecks: preferences.disabledChecks.filter(id => id !== 'model_misfit'), modelSuggestion }, invocation);
+                setModelOpen(false);
+                return result;
+            } })) : []),
+    ]);
     return <SettingAnchor setting={USAGE_SETTINGS.settings.coachPreferences}>
         <ItemGroup title={t('usage.board.coach.configure')} description={t('usage.board.coach.checksDescription')}>
-            {USAGE_COACH_DETECTOR_IDS.filter(id => id !== 'model_misfit').map(id => {
+            {checks.map(id => {
                 const enabled = !preferences.disabledChecks.includes(id);
-                const choose = (value: boolean) => write({ ...preferences,
-                    disabledChecks: value ? preferences.disabledChecks.filter(check => check !== id)
-                        : [...preferences.disabledChecks.filter(check => check !== id), id] });
+                const choose = (value: boolean) => { void commands.invoke(`check:${id}`, value); };
                 return <Item key={id} testID={`${props.testID}.check.${id}`} title={t(`usage.board.coach.detector_${id}`)}
                     showChevron={false} onPress={() => choose(!enabled)}
                     rightElement={<Switch value={enabled} onValueChange={choose} testID={`${props.testID}.check.${id}.toggle`} />} />;
             })}
-            <DropdownMenu testID={`${props.testID}.model`} open={modelOpen} onOpenChange={setModelOpen}
+            <DropdownMenu testID={`${props.testID}.model`} open={modelOpen} closeOnSelect={false} onOpenChange={open => { void commands.invoke('model-menu', open); }}
                 selectedId={modelMode} itemTrigger={{ title: t('usage.board.coach.detector_model_misfit'),
                     subtitle: t('usage.board.coach.modelEvidenceDescription'), showSelectedSubtitle: false }}
                 items={MODEL_MODES.map(id => ({ id, title: t(`usage.board.coach.modelMode_${id}`) }))}
                 onSelect={choice => {
                     const modelSuggestion = MODEL_MODES.find(mode => mode === choice);
                     if (!modelSuggestion) return;
-                    setModelOpen(false);
-                    write({ ...preferences, disabledChecks: preferences.disabledChecks.filter(id => id !== 'model_misfit'),
-                        modelSuggestion });
+                    void commands.invoke(`model:${modelSuggestion}`);
                 }} />
         </ItemGroup>
     </SettingAnchor>;

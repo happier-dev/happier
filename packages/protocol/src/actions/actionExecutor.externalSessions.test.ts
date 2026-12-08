@@ -1,6 +1,9 @@
+import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { getActionSpec, isPluginProvenanceOnlyActionId, listActionSpecsForSurface, PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS } from './actionSpecs.js';
+import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import type {
   HostExternalSessionActionId,
   PluginExternalSessionActionId,
@@ -37,12 +40,74 @@ function createDeps(
     sessionRecentMessagesGet: vi.fn(async () => ({})),
     resetGlobalVoiceAgent: vi.fn(),
     externalSessionAction,
-    // External-session routing has dedicated authority tests below; approval is orthogonal.
-    isActionApprovalRequired: () => false,
+    readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'sessions.external.takeover.start': ['agent', 'mcp', 'cli'], 'sessions.external.backgroundFollow.set': ['ui', 'agent', 'mcp', 'cli', 'plugin'], 'sessions.external.materialize.start': ['ui', 'agent', 'mcp', 'plugin'], 'sessions.external.operation.cancel': ['plugin'], 'sessions.external.operation.resume': ['plugin'], 'sessions.external.operation.retry': ['plugin'], 'sessions.external.operation.discard': ['plugin'], 'sessions.external.follow': ['api'], 'sessions.external.unfollow': ['api'] } }),
+
   };
 }
 
 describe('createActionExecutor (public External Session actions)', () => {
+  it('offers CLI external operations only when their caller provenance is available', () => {
+    for (const spec of listActionSpecsForSurface('agent').filter(spec => spec.id.startsWith('sessions.external.'))) {
+      expect(spec.surfaces.cli, spec.id).toBe(!isPluginProvenanceOnlyActionId(spec.id));
+    }
+    expect(listActionSpecsForSurface('cli').some(spec => spec.id === 'sessions.external.follow')).toBe(false);
+    expect(listActionSpecsForSurface('cli').some(spec => spec.id === 'sessions.external.unfollow')).toBe(false);
+  });
+  it('keeps every plugin-provenance-only Action off standalone CLI discovery', () => {
+    const cliIds = new Set(listActionSpecsForSurface('cli').map(spec => spec.id));
+    for (const id of PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS) {
+      const spec = getActionSpec(id);
+      expect(spec.surfaces.cli, id).toBe(false);
+      expect(spec.cli, id).toBeUndefined();
+      expect(cliIds.has(id), id).toBe(false);
+      expect(spec.surfaces.plugin, id).toBe(true);
+    }
+    expect(cliIds.has('machines.list')).toBe(true);
+  });
+  it('offers semantic history reads and takeover to agents, MCP and CLI with ordinary Ask defaults', async () => {
+    const takeover = { request: { v: 1, idempotencyKey: 'takeover-1', sessionId: 'session-1',
+      plan: 'takeover', targetStorageMode: 'persisted', targetDirectory: '/workspace', targetRuntimeMode: 'terminal' } };
+    const readAfter = { machineId: 'machine-1', agentId: 'codex', remoteSessionId: 'remote-1',
+      source: { kind: 'codexHome', home: 'user' }, cursor: 'native-cursor' };
+    const unavailable = { ok: false, errorCode: 'agent_unavailable', error: 'agent_unavailable' };
+    const operation = { ok: false, error: { code: 'source_unavailable', message: 'Source is unavailable' } };
+    for (const surface of ['agent', 'mcp', 'cli'] as const) {
+      const catalog = listActionSpecsForSurface(surface);
+      for (const actionId of ['sessions.external.status.get', 'sessions.external.transcript.readAfter', 'sessions.external.takeover.start'] as const) {
+        expect(catalog.some(spec => spec.id === actionId), `${surface}:${actionId}`).toBe(true);
+        const spec = getActionSpec(actionId);
+        expect(resolveActionApprovalRouting({ actionId, spec, context: { surface } }).required)
+          .toBe(actionId === 'sessions.external.takeover.start');
+      }
+      const plugin = vi.fn();
+      const executor = createActionExecutor({ ...createDeps(plugin), hostExternalSessionAction: async ({ actionId }) =>
+        ({ ok: true, result: actionId === 'sessions.external.takeover.start' ? operation : unavailable }) });
+      for (const [actionId, input, result] of [
+        ['sessions.external.status.get', { sessionId: 'session-1' }, unavailable],
+        ['sessions.external.transcript.readAfter', readAfter, unavailable],
+        ['sessions.external.takeover.start', takeover, operation],
+      ] as const) {
+        await expect(executor.execute(actionId, input, { surface, authority: 'account_automation',
+          ...(surface === 'agent' ? { defaultSessionId: 'session-1' } : {}) }))
+          .resolves.toEqual({ ok: true, result });
+      }
+      expect(plugin).not.toHaveBeenCalled();
+    }
+    expect(getActionSpec('sessions.external.follow').surfaces.agent).toBe(false);
+    expect(getActionSpec('sessions.external.unfollow').surfaces.mcp).toBe(false);
+    expect(getActionSpec('sessions.external.takeover').surfaces.agent).toBe(false);
+  });
+  it.each(['ui', 'agent', 'mcp', 'cli'] as const)('routes %s background-follow intent through the host owner without plugin provenance', async (surface) => {
+    const externalSessionAction = vi.fn();
+    const response = { ok: true as const, enabled: true, leaseActive: true, updatedAtMs: 42 };
+    const executor = createActionExecutor({ ...createDeps(externalSessionAction),
+      hostExternalSessionAction: async () => ({ ok: true, result: response }) });
+    await expect(executor.execute('sessions.external.backgroundFollow.set', {
+      sessionId: 'session-1', enabled: true,
+    }, { surface, authority: 'account_automation',
+      ...(surface === 'agent' ? { defaultSessionId: 'session-1' } : {}) })).resolves.toEqual({ ok: true, result: response });
+    expect(externalSessionAction).not.toHaveBeenCalled();
+  });
   it.each(['ui', 'agent', 'mcp'] as const)('routes %s import through the existing host operation without plugin identity', async (surface) => {
     const externalSessionAction = vi.fn();
     const result = { ok: false as const, error: { code: 'upgrade_required', message: 'Newer daemon required' } };
@@ -269,12 +334,12 @@ describe('createActionExecutor (public External Session actions)', () => {
     expect(hostExternalSessionAction).toHaveBeenCalledWith({
       actionId: 'sessions.external.status.get',
       input: { sessionId: 'session-1' },
-      context: {
+      context: expect.objectContaining({
         surface: 'api',
         authority: 'account_automation',
         actionCaller: { kind: 'host' },
         signal,
-      },
+      }),
       signal,
     });
     expect(pluginExternalSessionAction).not.toHaveBeenCalled();
@@ -314,11 +379,11 @@ describe('createActionExecutor (public External Session actions)', () => {
         agentId: 'codex',
         source: { kind: 'codexHome', home: 'user' },
       },
-      context: {
+      context: expect.objectContaining({
         surface: 'api',
         authority: 'account_automation',
         actionCaller: { kind: 'host' },
-      },
+      }),
     });
     expect(pluginExternalSessionAction).not.toHaveBeenCalled();
   });

@@ -1,0 +1,149 @@
+import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happier-dev/protocol";
+import { SERVER_MONITOR_ADD_ON_PACK_SIZE } from "@happier-dev/protocol/plans/accountPlanV1";
+
+import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
+import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
+import { readBillingConfig } from "@/app/billing/readBillingConfig";
+import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
+import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
+import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import type { Tx } from "@/storage/inTx";
+import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
+
+import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
+import { defaultSupporterOffer } from "./plansConfig";
+import { readAccountQuotaSnapshotInTx } from './planQuotaSnapshot';
+import { readScheduledPlanLowering } from './planEditor';
+
+export type PlanDisplayBits = Readonly<{ plans: boolean; supporter: boolean }>;
+
+function withoutStorePrice({ storeProductId: _product, storeOfferingId: _offering, ...price }: PlanPriceV1): PlanPriceV1 {
+    return price;
+}
+
+function withoutStoreSupporter({ storeOfferingId: _offering, ...offer }: SupporterOfferV1): SupporterOfferV1 {
+    return offer;
+}
+
+/**
+ * Builds `GET /v1/account/plan` for one Account: 1 Account read, 1 pin count, 1 supporter-record
+ * read. Offers follow the display bits: plan offers only with `plans`, the Supporter offer only with
+ * `supporter` (falling back to public defaults on a server with no configured offer).
+ */
+export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    env: NodeJS.ProcessEnv;
+    bits: PlanDisplayBits;
+    authentication: SessionAccessAuthentication;
+    now?: Date;
+    includeQuota?: boolean;
+}>): Promise<AccountPlanResponseV1 | null> {
+    const now = params.now ?? new Date();
+    const table = resolveLimitTable(params.env);
+    const [entitlement, pinnedSessions, record] = await Promise.all([
+        readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: params.includeQuota === true && params.bits.plans }),
+        countAccountPinsInTx(tx, params.accountId, params.authentication),
+        tx.supporterRecord.findUnique({
+            where: { accountId: params.accountId },
+            select: { number: true, grantedAt: true, revokedAt: true, recurringSince: true },
+        }),
+    ]);
+    if (!entitlement) return null;
+    const { account, resolved, team } = entitlement;
+    const endsAt = (team ? team.planEndsAt : account.planEndsAt)?.getTime() ?? null;
+    const renews = !team && account.planRenews;
+    const artifactUsage = resolved.limits.artifactStorageBytes === null
+        ? null : await readArtifactStorageUsageInTx(tx, params.accountId, { env: params.env, entitlement });
+    const alwaysOnCapacity = table.ok && (table.plans.size === 0 || table.config?.alwaysOn)
+        ? await readAlwaysOnCapacityInTx(tx, params.accountId, table, resolved) : null;
+    const showAlwaysOnOffer = alwaysOnCapacity && (alwaysOnCapacity.selfHosted || params.bits.plans);
+    // Both usage and the offer read the same active Machine enrollments.
+    const enrolledMachines = showAlwaysOnOffer
+        ? await readAccountManagedServerEnrollmentsInTx(tx, params.accountId) : undefined;
+    const managedServers = enrolledMachines?.length ?? (params.bits.plans && table.ok && table.plans.size > 0
+        ? await countAccountManagedServersInTx(tx, params.accountId) : undefined);
+    const serverMonitors = showAlwaysOnOffer ? await countAccountServerMonitorsInTx(tx, params.accountId) : undefined;
+    const supporterActive = isActiveSupporterRecord(record);
+    const config = table.ok ? table.config : null;
+    const { billingReference, revenueCat } = readBillingConfig(params.env);
+    const plans = params.bits.plans ? config?.plans ?? [] : [];
+    const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
+    const quota = params.includeQuota && params.bits.plans
+        ? await readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now,
+            ...(table.ok && { entitlement: resolveHostedAccountLimits(table, entitlement,
+                table.config?.alwaysOn ? alwaysOnCapacity : null) }),
+            ...(alwaysOnCapacity && { extraAlwaysOnServers: alwaysOnCapacity.status === 'active'
+                ? alwaysOnCapacity.managedServers.addOnUnits : 0 }) })
+        : null;
+
+    return {
+        plan: resolved.plan
+            ? {
+                id: resolved.plan.id,
+                name: resolved.plan.name,
+                via: team ? "team" : "account",
+                source: team ? "team"
+                    : account.planSource === "app_store_sandbox" ? "app_store"
+                    : account.planSource === "play_sandbox" ? "play" : account.planSource,
+                endsAt,
+                renews,
+                graceEndsAt: resolved.graceEndsAt?.getTime() ?? null,
+                overdue: renews && endsAt !== null && endsAt < now.getTime(),
+            }
+            : null,
+        limits: table.ok ? {
+            ...withAlwaysOnLimits(resolved.limits, alwaysOnCapacity),
+            artifactStorageBytes: artifactUsage?.limitBytes ?? null,
+        } : UNLIMITED_ACCOUNT_LIMITS,
+        usage: { pinnedSessions, artifactStorageBytes: artifactUsage?.usedBytes ?? null,
+            ...(managedServers !== undefined && { managedServers }),
+            ...(serverMonitors !== undefined && { serverMonitors }) },
+        ...(quota && { quota }),
+        ...(params.bits.plans && { upcomingChange: readScheduledPlanLowering(params.env, now, resolved.plan?.id ?? null) ?? undefined }),
+        supporter: {
+            active: supporterActive,
+            since: supporterActive ? record.grantedAt?.getTime() ?? null : null,
+            number: supporterActive ? record.number : null,
+            recurringSince: supporterActive ? record.recurringSince?.getTime() ?? null : null,
+        },
+        supporterRing: account.supporterRing,
+        offers: {
+            baseLimits: params.bits.plans && table.ok ? table.base : null,
+            graceDays: table.ok ? table.graceDays : 0,
+            plans: plans.map((plan) => {
+                const monthly = plan.prices.filter((price) => price.interval === "month");
+                const publicPrices = monthly.map(({ polarProductId: _productId, ...price }) => price);
+                return { ...plan, prices: revenueCat ? publicPrices : publicPrices.map(withoutStorePrice) };
+            }),
+            teams: params.bits.plans && config?.teams
+                ? { freeSeats: config.teams.freeSeats, seatPrices: config.teams.seatPrices.filter((price) => price.interval === "month").map(withoutStorePrice) } : null,
+            supporter: supporter && (revenueCat ? supporter : withoutStoreSupporter(supporter)),
+            portalUrl: config?.portalUrl ?? null,
+            billingReference,
+            ...(showAlwaysOnOffer && enrolledMachines !== undefined && serverMonitors !== undefined && { alwaysOn: {
+                homeKind: alwaysOnCapacity.selfHosted ? "self_hosted" as const : "cloud" as const,
+                homeName: resolvePublishedHomeDisplayName(params.env),
+                alwaysOn: {
+                    status: alwaysOnCapacity.status,
+                    ...(alwaysOnCapacity.monthlyOffer ? { planId: alwaysOnCapacity.monthlyOffer.plan.id } : {}),
+                    monthlyPriceCents: alwaysOnCapacity.monthlyOffer?.price.amountMinor ?? null,
+                    currency: alwaysOnCapacity.monthlyOffer?.price.currency ?? null,
+                },
+                managedServers: {
+                    active: enrolledMachines.length,
+                    enrolledMachines,
+                    included: alwaysOnCapacity.managedServers.included,
+                    addOnUnits: alwaysOnCapacity.managedServers.addOnUnits,
+                    unitPriceCents: alwaysOnCapacity.monthlyOffer?.addOns.managedServers.amountMinor ?? null,
+                },
+                serverMonitors: {
+                    active: serverMonitors,
+                    included: alwaysOnCapacity.serverMonitors.included,
+                    addOnPackSize: SERVER_MONITOR_ADD_ON_PACK_SIZE,
+                    addOnUnits: alwaysOnCapacity.serverMonitors.addOnUnits,
+                    packPriceCents: alwaysOnCapacity.monthlyOffer?.addOns.serverMonitors.amountMinor ?? null,
+                },
+            } }),
+        },
+    };
+}

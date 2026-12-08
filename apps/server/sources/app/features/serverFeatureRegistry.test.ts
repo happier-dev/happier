@@ -1,3 +1,4 @@
+import { hostedVoiceBridgeTestEnv } from "@/app/api/routes/voice/hostedVoiceBridge.testkit";
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -5,6 +6,7 @@ import {
     FEATURE_IDS,
     getFeatureRepresentation,
     readServerEnabledBit,
+    resolveServerEnabledBitPath,
     type FeatureId,
 } from '@happier-dev/protocol';
 import type { FeaturesPayloadDelta } from './types';
@@ -21,18 +23,42 @@ import {
 } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
 
 function readProducedEnabledBit(delta: FeaturesPayloadDelta, featureId: FeatureId): boolean | undefined {
-    let current: unknown = delta.features;
-    for (const segment of featureId.split('.')) {
+    let current: unknown = delta;
+    for (const segment of resolveServerEnabledBitPath(featureId)) {
         if (!current || typeof current !== 'object' || Array.isArray(current)) return undefined;
         current = (current as Record<string, unknown>)[segment];
     }
-    if (!current || typeof current !== 'object' || Array.isArray(current)) return undefined;
-    const enabled = (current as Record<string, unknown>).enabled;
-    return typeof enabled === 'boolean' ? enabled : undefined;
+    return typeof current === 'boolean' ? current : undefined;
 }
 
 describe('features/serverFeatureRegistry', () => {
     afterEach(() => resetSessionSystemRecordsProtocolV1ActivationForTests());
+
+    it('advertises Home acceptance of SCM viewport paging capability publications', () => {
+        expect(resolveServerFeaturePayload({}, serverFeatureRegistry).capabilities.machines)
+            .toMatchObject({ scmComparisonIndexPaging: { protocolVersions: [1] }, scmStatusSnapshotPaging: { protocolVersions: [1] } });
+    });
+
+    it('advertises Home acceptance of the Connected Account operation capability leaf', () => {
+        expect(resolveServerFeaturePayload({}, serverFeatureRegistry).capabilities.machines)
+            .toMatchObject({ connectedAccountAuthentication: { protocolVersions: [1] } });
+    });
+
+    it('publishes Home requester-isolation admission support independently of product decisions', () => {
+        for (const env of [{}, { HAPPIER_BUILD_FEATURES_DENY: 'machines.rpc.directPeer' }]) {
+            expect(resolveServerFeaturePayload(env, serverFeatureRegistry).capabilities.machines)
+                .toMatchObject({ requesterExecutionIsolation: { protocolVersions: [1] } });
+        }
+    });
+
+    it('publishes committed observation and asleep birth through Home session-spawn protocol support', () => {
+        const payload = resolveServerFeaturePayload({}, serverFeatureRegistry);
+
+        expect(payload.capabilities.machines).toMatchObject({
+            sessionSpawn: { protocolVersions: [1, 2, 3, 4] },
+        });
+        expect(featuresSchema.safeParse(payload).success).toBe(true);
+    });
 
     it('assigns every server-represented catalog feature to exactly one registry or fixed-policy resolver', () => {
         const featureProducers = [
@@ -196,8 +222,7 @@ describe('features/serverFeatureRegistry', () => {
         const res = resolveServerFeaturePayload({
             HAPPIER_FEATURE_VOICE__ENABLED: '1',
             HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION: '0',
-            ELEVENLABS_API_KEY: 'el_key',
-            ELEVENLABS_AGENT_ID: 'agent_dev',
+            ...hostedVoiceBridgeTestEnv,
         } as NodeJS.ProcessEnv, serverFeatureRegistry);
 
         expect(isResolvedServerFeatureEnabledForGating(res, 'voice.happierVoice')).toBe(true);

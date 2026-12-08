@@ -1,6 +1,15 @@
 import * as React from 'react';
+import { resolveHref } from 'expo-router/build/link/href';
+
+import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
+import { useAppUpdateStatus } from '@/updates/useAppUpdateStatus';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -14,11 +23,12 @@ import {
 } from '@/sync/runtime/orchestration/connectionManager';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
+import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
 import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorScope';
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 
-import { resolveHomeConnectionSummary } from './resolveHomeConnectionSummary';
+import { resolveHomeAdmissionConnectionSummary, resolveHomeConnectionSummary, type HomeConnectionSummary } from './resolveHomeConnectionSummary';
 import { resolveConnectionHealth } from './resolveConnectionHealth';
 
 function subscribeApplied(listener: () => void): () => void {
@@ -26,9 +36,12 @@ function subscribeApplied(listener: () => void): () => void {
 }
 
 /** The Home whose health the connection summary reports: the applied one, else the requested one. */
-function useReportedHomeServerId(): string | null {
-    const requestedServerId = useActiveServerSnapshot().serverId;
-    const appliedServerId = React.useSyncExternalStore(subscribeApplied, getAppliedActiveServerId, getAppliedActiveServerId);
+const subscribeNoHome = () => () => {};
+const readNoHome = () => null;
+export function useReportedHomeServerId(enabled = true): string | null {
+    const requestedServerId = useActiveServerSnapshot(enabled).serverId;
+    const readAppliedServerId = enabled ? getAppliedActiveServerId : readNoHome;
+    const appliedServerId = React.useSyncExternalStore(enabled ? subscribeApplied : subscribeNoHome, readAppliedServerId, readAppliedServerId);
     return appliedServerId || requestedServerId || null;
 }
 
@@ -40,6 +53,12 @@ export function useActiveHomeUnavailable(): boolean {
 
 function readAppliedHomeUnavailable(): boolean {
     return readAppliedHomeSummaryKind() === 'unavailable';
+}
+
+/** Whether the page already says this Home can't be reached: the applied Home, read once from the same summary. */
+export function readHomeShownUnavailable(serverId: string | null | undefined): boolean {
+    if (!readAppliedHomeUnavailable()) return false;
+    return !serverId || areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId);
 }
 
 /** The canonical connection summary of the applied Home, read without subscribing to its machines. */
@@ -61,10 +80,32 @@ function readAppliedHomeSummaryKind() {
 }
 
 function subscribeAppliedHomeSummary(listener: () => void): () => void {
-    const unsubscribe = storage.subscribe(listener);
+    const unsubscribe = storage.subscribe(listener, {
+        syncError: true, machineListStatusByServerId: true, socketStatus: true, endpointStatus: true, endpointReason: true,
+    });
     const unsubscribeApplied = subscribeAppliedActiveServer(listener);
     const unsubscribeAvailability = subscribeAppliedActiveServerRuntimeAvailability(listener);
     return () => { unsubscribe(); unsubscribeApplied(); unsubscribeAvailability(); };
+}
+
+/** The applied transport's verdict, before the Home summary adds socket and inventory failures. */
+export function useScopedHomeEndpointStatus(serverId: string | null | undefined) {
+    const read = React.useCallback(() => {
+        if (!serverId || !areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId)) {
+            return null;
+        }
+        if (!isAppliedActiveServerRuntimeAvailable()) return 'connecting';
+        const { endpointStatus, endpointReason } = storage.getState();
+        return endpointStatus === 'offline' && endpointReason === 'server_restarting' ? 'connecting' : endpointStatus;
+    }, [serverId]);
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!serverId) return () => {};
+        const unsubscribe = storage.subscribe(listener, { endpointStatus: true, endpointReason: true });
+        const unsubscribeApplied = subscribeAppliedActiveServer(listener);
+        const unsubscribeAvailability = subscribeAppliedActiveServerRuntimeAvailability(listener);
+        return () => { unsubscribe(); unsubscribeApplied(); unsubscribeAvailability(); };
+    }, [serverId]);
+    return React.useSyncExternalStore(subscribe, read, read);
 }
 
 /**
@@ -100,7 +141,7 @@ export function useFailureExplainedByUnreachableHome(homeServerIds: readonly str
     const readUnavailable = React.useCallback(() => enabled && readAppliedHomeSummaryKind() === 'unavailable', [enabled]);
     const subscribeUnavailable = React.useCallback((listener: () => void) => enabled ? subscribeAppliedHomeSummary(listener) : () => {}, [enabled]);
     const unavailable = React.useSyncExternalStore(subscribeUnavailable, readUnavailable, readUnavailable);
-    const reportedServerId = useReportedHomeServerId();
+    const reportedServerId = useReportedHomeServerId(enabled);
     return unavailable
         && reportedServerId !== null
         && homeServerIds.length > 0
@@ -111,8 +152,11 @@ export function useFailureExplainedByUnreachableHome(homeServerIds: readonly str
  * Wraps a surface's quiet loading state (the home pane, the session list's skeleton rows). While the
  * Home is still being reached it shows that loading state; once the canonical connection summary
  * says the Home is unavailable (the same fact the footer's status shows), it says so by name and
- * offers Retry instead of loading forever. A list can also keep this gate mounted beside retained
- * rows, so the same Home fact and Retry remain visible while its last-known rows are shown.
+ * offers Retry instead of loading forever. A list or page can also keep this gate mounted beside
+ * retained rows or waiting widgets (with no children), so the same Home fact and Retry stay visible:
+ * the app's one offline line, one quiet state line with its Retry beside the sentence (a column states its
+ * condition in one line, never a bordered strip; WAVE-ACCEPT-1117C). A page header's notice slot keeps the
+ * inline freshness line, which carries when its kept content was read.
  */
 export function HomeReachabilityGate(props: Readonly<{
     /** `pane`: a whole pane (glyph, title, one line, Retry). `line`: one quiet line in a list. */
@@ -120,6 +164,11 @@ export function HomeReachabilityGate(props: Readonly<{
     children: React.ReactNode;
     /** For multi-Home lists, only report this Home when it is part of the visible query. */
     relevantServerIds?: readonly string[];
+    onUnavailable?: () => void;
+    accountRestoring?: Readonly<{ returnTo: string }>;
+    /** `line` only: drawn inline in a page header's notice slot, with the time the kept content was read. */
+    presentation?: 'inline';
+    asOf?: number | null;
 }>) {
     const unavailable = useActiveHomeUnavailable();
     // Name the Home whose health this reports: the applied one (during a switch the requested Home
@@ -127,8 +176,18 @@ export function HomeReachabilityGate(props: Readonly<{
     const serverId = useReportedHomeServerId();
     const relevant = props.relevantServerIds === undefined
         || (serverId !== null && props.relevantServerIds.some((id) => areServerProfileIdentifiersEquivalent(id, serverId)));
+    const { accountRestoring, onUnavailable } = props;
+    const requested = useActiveServerSnapshot();
+    // A signed-out runtime can be applied after a 401; the first Account still
+    // has not admitted, and the exact refusal is the reason this shell is here.
+    const cold = useStorage(state => accountRestoring ? selectHomeAdmission(state.homeAdmission, requested) : null);
+    const summary = cold ? resolveHomeAdmissionConnectionSummary(cold.verdict) : null;
+    const showAdmission = summary !== null;
+    React.useLayoutEffect(() => {
+        if ((unavailable || showAdmission) && relevant) onUnavailable?.();
+    }, [onUnavailable, relevant, unavailable, showAdmission]);
     const home = React.useMemo(
-        () => resolveHomeDisplayLabel(serverId ? getServerProfileById(serverId) : null, t('settingsAccount.thisHome')),
+        () => resolveHomeDisplayLabel(serverId ? getServerProfileById(serverId) : null, serverId ?? '', serverId ?? undefined),
         [serverId],
     );
     const retry = React.useMemo(() => ({
@@ -139,14 +198,33 @@ export function HomeReachabilityGate(props: Readonly<{
         },
     }), []);
 
+    if (relevant && summary && accountRestoring && cold) {
+        const requestedHome = resolveHomeDisplayLabel(getServerProfileById(requested.serverId),
+            requested.serverId, requested.serverId);
+        return <HomeAdmissionRecoveryCard admission={cold} summary={summary} returnTo={accountRestoring.returnTo} home={requestedHome} retry={retry} />;
+    }
     if (!unavailable || !relevant) return <>{props.children}</>;
+    if (props.variant === 'line' && props.presentation === 'inline') {
+        return (
+            <SurfaceFreshnessLine
+                testID="home-unreachable"
+                glyph="cloud-slash"
+                reason={t('sidebarFooter.homeUnreachableLine', { home })}
+                action={retry}
+                presentation="inline"
+                {...(props.asOf !== undefined ? { asOf: props.asOf } : {})}
+            />
+        );
+    }
     if (props.variant === 'line') {
         return (
-            <EmptyState
-                layout="line"
+            <SurfaceStateCard
                 testID="home-unreachable"
+                size="line"
+                kind="unavailable"
+                iconName="cloud-slash"
                 title={t('sidebarFooter.homeUnreachableLine', { home })}
-                primaryAction={retry}
+                action={retry}
             />
         );
     }
@@ -160,4 +238,74 @@ export function HomeReachabilityGate(props: Readonly<{
             primaryAction={retry}
         />
     );
+}
+
+
+function HomeAdmissionRecoveryCard(props: Readonly<{
+    admission: HomeAdmissionSnapshot;
+    summary: HomeConnectionSummary;
+    returnTo: string;
+    home: string;
+    retry: Readonly<{ label: string; testID: string; onPress: () => void }>;
+}>) {
+    const { target, verdict } = props.admission;
+    if (!('retryable' in verdict)) return null;
+    switch (verdict.kind) {
+        case 'auth_failed': {
+            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
+                title={t('server.homes.signInAgainTitle', { name: props.home })}
+                reason={t('server.homes.signInAgainDescription')} diagnosticCode={verdict.code}
+                action={props.summary.action === 'restore' ? {
+                    testID: 'home-admission-restore', label: t('connect.restoreAccount'),
+                    onPress: () => {
+                        // The cold shell has not mounted its navigator. Enter the
+                        // existing public Home recovery route in this document's tab.
+                        const href = resolveHref(buildHomeRecoveryHref({
+                            profileRef: target.serverId, returnTo: props.returnTo,
+                        }));
+                        const result = runGuardedNavigation(() => window.location.assign(href));
+                        if (result !== true) fireAndForget(result, { tag: 'HomeAdmissionRecovery.restore' });
+                    },
+                } : undefined} />;
+        }
+        case 'update_required': {
+            const requirement = verdict.requirement;
+            const component = 'component' in requirement ? requirement.component : 'client';
+            const code = 'error' in requirement ? requirement.error : requirement.kind;
+            if (component === 'client') return <HomeAdmissionClientUpdateCard diagnosticCode={code} />;
+            // The external-link Action runs on this client before the Home admits the Account.
+            const guide = component === 'server' ? 'server--self-host-updates' : 'cli-updates-binary-vs-npm';
+            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
+                title={t('updates.summary.required')} diagnosticCode={code} diagnosticDetail={component}
+                action={props.summary.action === 'update' ? { testID: 'home-admission-update', label: t('updates.action.openUpdates'),
+                    onPress: () => requestOpenExternalUrl('https://docs.happier.dev/releases/updates#' + guide) } : undefined} />;
+        }
+        case 'offline':
+        case 'unavailable':
+        case 'transient':
+            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
+                title={t('sidebarFooter.homeUnreachableTitle', { home: props.home })}
+                reason={t('sidebarFooter.homeUnreachableBody')} diagnosticCode={verdict.code}
+                diagnosticDetail={verdict.kind === 'transient' && verdict.status ? `HTTP ${verdict.status}` : undefined}
+                detail={verdict.kind === 'unavailable' && verdict.carrier === 'iroh' ? t('systemStatus.transport.irohCurrent') : undefined}
+                action={props.summary.action === 'retry' ? props.retry : undefined} />;
+        case 'fail_closed':
+        case 'refused':
+            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
+                title={t('connectionStatus.summary.unavailable')} diagnosticCode={verdict.code} />;
+    }
+}
+
+function HomeAdmissionClientUpdateCard({ diagnosticCode }: Readonly<{ diagnosticCode: string }>) {
+    const update = useAppUpdateStatus();
+    const available = update.model.item.action.kind === 'run';
+    return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
+        title={t('updates.summary.required')} diagnosticCode={diagnosticCode}
+        action={{
+            testID: 'home-admission-update',
+            label: available ? t('updates.action.update') : t('updates.action.checkNow'),
+            onPress: () => {
+                fireAndForget(available ? update.run() : update.checkNow(), { tag: 'HomeAdmissionRecovery.update' });
+            },
+        }} />;
 }

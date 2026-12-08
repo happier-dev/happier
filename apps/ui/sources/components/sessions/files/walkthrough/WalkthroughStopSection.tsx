@@ -5,13 +5,15 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { MarkdownView, type MarkdownInlineReferences } from '@/components/markdown/MarkdownView';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
+import { useMeasuredNearViewport, type NearViewportTracker } from '@/components/widgets/nearViewport';
+import { LazyMountOnScreen } from '@/components/ui/performance/LazyMountOnScreen';
 import { CODE_LINE_BASE_HEIGHT } from '@/components/ui/code/view/CodeLineRow';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
 import { HAPPIER_UI_FONT_SCALE_CSS_VAR } from '@/components/ui/text/webUnistylesFontOverrides';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
-import { KeyHint } from '@/components/ui/keyboard/KeyHint';
+import { KeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import { FileIcon } from '@/components/ui/media/FileIcon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -19,19 +21,22 @@ import { t } from '@/text';
 import { WalkthroughReviewExplanation } from '@/components/sessions/reviews/walkthrough/ReviewWalkthroughParts';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
-import { WalkthroughStopNumber } from './WalkthroughAtoms';
+import { RAIL_STOP_NUMBER_PX, WalkthroughStopNumber } from './WalkthroughAtoms';
+import { WalkthroughStopExchangeList } from './WalkthroughStopExchanges';
 import { ScmChangeRow } from '@/components/workspaces/scm/changes/ScmChangeRow';
 import { scmFileStatusFromChange } from '@/scm/scmStatusFiles';
-import type { WalkthroughStop, WalkthroughStopFile } from './walkthroughReading';
+import type { WalkthroughLetteredCaption, WalkthroughStop, WalkthroughStopFile } from './walkthroughReading';
+import { WalkthroughCaptionLane, walkthroughStopCaptionFocusKey, type WalkthroughCaptionFocus, type WalkthroughCaptionLaneProps } from './WalkthroughCaptions';
 import type { ChangedFilesReviewFindModel } from '@/components/workspaces/scm/review/useChangedFilesReviewFind';
 import { ChangedFilesReviewFindCount } from '@/components/workspaces/scm/review/ChangedFilesReviewFind';
 import { walkthroughStopFindKey } from './walkthroughFind';
+import type { WalkthroughReviewedSource } from './walkthroughReviewedProjection';
+import { useWalkthroughReviewedStop } from './useWalkthroughReviewed';
 
 /** Find over the reading: the review Find model, whether it is open, and the place its current match is in. */
 export type WalkthroughFindProps = Readonly<{
     model: ChangedFilesReviewFindModel;
     active: boolean;
-    target: Readonly<{ filePath: string; lineId: string }> | null;
     /** Native: lands a find target's window offset in the reading's one scroll owner. */
     onScrollToLine?: (windowY: number) => void;
 }>;
@@ -45,6 +50,28 @@ class HunkEvidenceBoundary extends React.Component<Readonly<{ children: React.Re
     state = { failed: false };
     static getDerivedStateFromError() { return { failed: true }; }
     render() { return this.state.failed ? this.props.fallback : this.props.children; }
+}
+
+/** The stream's physical viewport admits reads for its deferred cards. */
+export const WalkthroughEvidencePresentation = React.createContext<Readonly<{
+    present: (path: string) => void;
+    nativeViewport: NearViewportTracker | null;
+}> | null>(null);
+
+function PresentEvidence(props: Readonly<{ path: string; present: (path: string) => void }>) {
+    React.useEffect(() => { props.present(props.path); }, [props.present, props.path]);
+    return null;
+}
+
+function NativeEvidenceFrame(props: React.PropsWithChildren<Readonly<{
+    path: string; present: (path: string) => void; viewport: NearViewportTracker;
+}>>) {
+    const ref = React.useRef<View>(null);
+    const { near, measure } = useMeasuredNearViewport(props.viewport, ref, true, props.path);
+    return <View ref={ref} collapsable={false} onLayout={measure}>
+        {props.children}
+        {near ? <PresentEvidence path={props.path} present={props.present} /> : null}
+    </View>;
 }
 
 /** The reading hint beside a stop's title: where to read, never a verdict (lab WT1-A). */
@@ -69,18 +96,37 @@ function reservedDiffRows(unifiedDiff: string): number {
     return rows;
 }
 
+/** A stop card's captions: the stop's located captions in that file and the reading's caption pairing. */
+export type WalkthroughCardCaptions = Readonly<{
+    captions: readonly WalkthroughLetteredCaption[];
+    focus: WalkthroughCaptionFocus;
+    /** One file can be drawn by several stops: each card pairs its own captions. */
+    focusKey: string;
+}>;
+
+/** A card with captions draws its code through their lane (the same renderer Files' Explain uses); others draw it alone. */
+function renderWithCaptions(captions: WalkthroughCardCaptions | null | undefined, file: Pick<WalkthroughStopFile, 'path' | 'unifiedDiff'>,
+    renderDiff: (lane: WalkthroughCaptionLaneProps | null) => React.ReactNode) {
+    if (!captions || captions.captions.length === 0) return renderDiff(null);
+    return <WalkthroughCaptionLane path={file.path} focusKey={captions.focusKey} captions={captions.captions} focus={captions.focus}
+        unifiedDiff={file.unifiedDiff}>{renderDiff}</WalkthroughCaptionLane>;
+}
+
 /** One file's exact hunks for a stop, as a quiet card: path, range, counts and the shared diff renderer. */
 export const WalkthroughHunkCard = React.memo(function WalkthroughHunkCard(props: Readonly<{
-    file: Pick<WalkthroughStopFile, 'path' | 'changeKind' | 'unifiedDiff' | 'rangeLabel' | 'added' | 'removed' | 'unavailableReason'> & Partial<Pick<WalkthroughStopFile, 'previousPath'>>;
+    file: Pick<WalkthroughStopFile, 'path' | 'changeKind' | 'unifiedDiff' | 'rangeLabel' | 'added' | 'removed' | 'unavailableReason'> & Partial<Pick<WalkthroughStopFile, 'previousPath' | 'deferred' | 'reservedRows'>>;
     phone?: boolean;
     onOpenFile?: (path: string) => void;
     /** This card's Find key and the reading's Find state; absent draws the code without Find. */
     findKey?: string;
     find?: WalkthroughFindProps | null;
+    /** The stop's located captions in this file (lettered as in Files' Explain), drawn in the code's leading lane. */
+    captions?: WalkthroughCardCaptions | null;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
     const file = props.file;
+    const presentation = React.useContext(WalkthroughEvidencePresentation);
     const find = props.find && props.findKey ? props.find : null;
     const findKey = props.findKey ?? '';
     const findModel = find?.model;
@@ -90,8 +136,8 @@ export const WalkthroughHunkCard = React.memo(function WalkthroughHunkCard(props
     );
     const registerFindRefold = React.useCallback((refold: Parameters<ChangedFilesReviewFindModel['registerRefold']>[1]) =>
         findModel?.registerRefold(findKey, refold), [findModel, findKey]);
-    const findTargetLineId = find?.target?.filePath === findKey ? find.target.lineId : undefined;
-    const rows = React.useMemo(() => file.unifiedDiff ? reservedDiffRows(file.unifiedDiff) : 0, [file.unifiedDiff]);
+    const findTargetLineId = findSnapshot?.targetLineId;
+    const rows = React.useMemo(() => file.unifiedDiff ? file.reservedRows ?? reservedDiffRows(file.unifiedDiff) : 0, [file.reservedRows, file.unifiedDiff]);
     const reservedHeight = rows * CODE_LINE_BASE_HEIGHT;
     // Web code typography follows the canonical font-scale variable; native rows use the same base metric.
     const bodyStyle = Platform.OS === 'web'
@@ -130,39 +176,59 @@ export const WalkthroughHunkCard = React.memo(function WalkthroughHunkCard(props
                 </>) : null} />
             {file.unifiedDiff ? (
                 <View style={bodyStyle}>
+                    {/* A reading can hold hundreds of cards: code is drawn as its reserved body nears the viewport, or at once
+                        when Find lands on it. Find, counts and the contents read the captured evidence, never the drawn rows. */}
+                    <LazyMountOnScreen initiallyVisible={findTargetLineId !== undefined} style={{ minHeight: 'inherit' }}>
                     <HunkEvidenceBoundary key={file.unifiedDiff} fallback={evidence('render_failed')}>
-                        <DiffViewer
-                            mode="unified"
-                            unifiedDiff={file.unifiedDiff}
-                            filePath={file.path}
-                            showLineNumbers
-                            showPrefix
-                            wrapLines={props.phone === true}
-                            presentationStyleOverride="unified"
-                            lineInfoSeparators
-                            errorFallback={evidence('render_failed')}
-                            findActive={find?.active}
-                            precomputedLines={find?.active ? findSnapshot?.lines : undefined}
-                            registerFindRefold={find ? registerFindRefold : undefined}
-                            findRangesByLineId={findSnapshot?.ranges}
-                            scrollToLineId={findTargetLineId}
-                            highlightLineId={findTargetLineId}
-                            onScrollToLine={findTargetLineId ? find?.onScrollToLine : undefined}
-                        />
+                        {renderWithCaptions(props.captions, file, (lane) => (
+                            <DiffViewer
+                                renderLeadingLane={lane?.renderLeadingLane}
+                                highlightLineIds={lane?.highlightLineIds}
+                                mode="unified"
+                                unifiedDiff={file.unifiedDiff}
+                                filePath={file.path}
+                                showLineNumbers
+                                showPrefix
+                                wrapLines={props.phone === true}
+                                presentationStyleOverride="unified"
+                                lineInfoSeparators
+                                errorFallback={evidence('render_failed')}
+                                findActive={find?.active}
+                                precomputedLines={find?.active ? findSnapshot?.lines : undefined}
+                                interactionLines={lane?.interactionLines}
+                                registerFindRefold={find ? registerFindRefold : undefined}
+                                findRangesByLineId={findSnapshot?.ranges}
+                                scrollToLineId={lane?.scrollToLineId ?? findTargetLineId}
+                                scrollToLineRequestId={lane?.scrollToLineId ? lane.scrollToLineRequestId : undefined}
+                                highlightLineId={findTargetLineId}
+                                onScrollToLine={findTargetLineId ? find?.onScrollToLine : undefined}
+                            />
+                        ))}
                     </HunkEvidenceBoundary>
+                    </LazyMountOnScreen>
                 </View>
-            ) : (
-                evidence(file.unavailableReason)
-            )}
+            ) : file.deferred && presentation ? (
+                presentation.nativeViewport
+                    ? <NativeEvidenceFrame path={file.path} present={presentation.present} viewport={presentation.nativeViewport}>
+                        {evidence(file.unavailableReason)}
+                    </NativeEvidenceFrame>
+                    : <LazyMountOnScreen rootMargin="0px" placeholder={evidence(file.unavailableReason)}>
+                        {evidence(file.unavailableReason)}
+                        <PresentEvidence path={file.path} present={presentation.present} />
+                    </LazyMountOnScreen>
+            ) : evidence(file.unavailableReason)}
         </View>
     );
 });
 
 export type WalkthroughStopSectionProps = Readonly<{
     stop: WalkthroughStop;
+    reviewedSource?: WalkthroughReviewedSource;
     current?: boolean;
     phone?: boolean;
-    /** The R key hint beside Mark reviewed, on the stop the keyboard acts on (web). */
+    /** Inside a page that has its own title (a Review's Changes): the stop heads a section there, not the page. */
+    hosted?: boolean;
+    /** The Mark reviewed key, as bound here, on the stop the keyboard acts on; drawn only where that key runs. */
     showKeys?: boolean;
     /** Marking needs the exact code and the person's account; absent hides the control. */
     onToggleReviewed?: (stop: WalkthroughStop) => void;
@@ -181,14 +247,25 @@ export type WalkthroughStopSectionProps = Readonly<{
     explanation?: React.ReactNode;
     /** Find over the whole reading, painted into this stop's code. */
     find?: WalkthroughFindProps | null;
+    /** The reading's lettered captions by file and its caption pairing; a stop's cards draw their own. */
+    captions?: Readonly<{ byPath: ReadonlyMap<string, readonly WalkthroughLetteredCaption[]>; focus: WalkthroughCaptionFocus }> | null;
 }>;
 
 /** A stop: number, title and reading hint, the prose, then exactly its hunks, then the person's controls. */
 export const WalkthroughStopSection = React.memo(function WalkthroughStopSection(props: WalkthroughStopSectionProps) {
     const { theme } = useUnistyles();
-    const stop = props.stop;
+    const stop = useWalkthroughReviewedStop(props.reviewedSource, props.stop);
     const importance = props.phone ? null : resolveWalkthroughImportanceLabel(stop);
     const phone = props.phone === true;
+    const captionsByFile = React.useMemo(() => {
+        const out = new Map<string, WalkthroughCardCaptions>();
+        if (!props.captions) return out;
+        for (const file of props.stop.files) {
+            const own = props.captions.byPath.get(file.path)?.filter((caption) => caption.stopId === props.stop.id) ?? [];
+            if (own.length > 0) out.set(file.path, { captions: own, focus: props.captions.focus, focusKey: walkthroughStopCaptionFocusKey(props.stop.id, file.path) });
+        }
+        return out;
+    }, [props.captions, props.stop.files, props.stop.id]);
     return (
         <View
             testID={`walkthrough-stop-${stop.id}`}
@@ -196,9 +273,11 @@ export const WalkthroughStopSection = React.memo(function WalkthroughStopSection
             style={[styles.stop, phone ? styles.stopPhone : null]}
         >
             <View style={styles.stopHeader}>
-                <View style={styles.numberSlot}><WalkthroughStopNumber number={stop.number} reviewed={stop.reviewed} current={props.current} /></View>
-                <Text accessibilityRole="header" style={styles.stopTitle}>{stop.title}</Text>
-                {importance ? <Text style={styles.importance}>{importance}</Text> : null}
+                <View style={props.hosted ? styles.numberSlotSection : styles.numberSlot}>
+                    <WalkthroughStopNumber number={stop.number} reviewed={stop.reviewed} current={props.current} size={props.hosted ? 'rail' : 'stream'} />
+                </View>
+                <Text accessibilityRole="header" style={props.hosted ? styles.stopTitleSection : styles.stopTitle}>{stop.title}</Text>
+                {importance ? <Text style={[styles.importance, props.hosted ? styles.importanceSection : null]}>{importance}</Text> : null}
             </View>
             {stop.provenance && (stop.provenance.titleEdited || stop.provenance.changedAtRevision !== undefined || stop.provenance.movedAtRevision !== undefined) ? (
                 <Text testID={`walkthrough-provenance-${stop.id}`} style={styles.importance}>
@@ -210,7 +289,7 @@ export const WalkthroughStopSection = React.memo(function WalkthroughStopSection
             <View style={[styles.indent, phone ? styles.indentPhone : null]}>
                 <MarkdownView
                     markdown={stop.explanationMarkdown}
-                    textStyle={[styles.prose, phone ? styles.prosePhone : null]}
+                    textStyle={props.hosted ? styles.proseSection : [styles.prose, phone ? styles.prosePhone : null]}
                     renderCacheKey={`walkthrough-stop:${stop.id}`}
                     inlineReferences={props.proseReferences}
                 />
@@ -235,10 +314,11 @@ export const WalkthroughStopSection = React.memo(function WalkthroughStopSection
                             </View>
                         ) : null}
                         <WalkthroughHunkCard file={file} phone={phone} onOpenFile={props.onOpenFile}
-                            findKey={walkthroughStopFindKey(stop.id, file.path)} find={props.find} />
+                            findKey={walkthroughStopFindKey(stop.id, file.path)} find={props.find} captions={captionsByFile.get(file.path)} />
                     </React.Fragment>
                 ))}
                 {props.findingCards}
+                <WalkthroughStopExchangeList stopId={stop.id} />
                 {!phone && (props.onToggleReviewed || props.onAsk) ? (
                     <View style={styles.footer}>
                         {props.onToggleReviewed ? (
@@ -246,7 +326,7 @@ export const WalkthroughStopSection = React.memo(function WalkthroughStopSection
                                 testID={`walkthrough-mark-${stop.id}`}
                                 accessibilityRole="button"
                                 accessibilityLabel={stop.reviewed ? t('walkthrough.unmarkReviewedA11y') : t('walkthrough.markReviewedA11y')}
-                                checked={stop.reviewed}
+                                selected={stop.reviewed}
                                 disabled={Boolean(props.marksDisabledReason)}
                                 onPress={() => props.onToggleReviewed?.(stop)}
                                 style={(state) => [
@@ -265,7 +345,7 @@ export const WalkthroughStopSection = React.memo(function WalkthroughStopSection
                                 <Text style={[styles.actionText, stop.reviewed ? styles.actionTextMarked : styles.actionTextStrong]}>
                                     {stop.reviewed ? t('walkthrough.reviewed') : t('walkthrough.markReviewed')}
                                 </Text>
-                                {props.showKeys && !stop.reviewed ? <KeyHint label="R" /> : null}
+                                {props.showKeys && !stop.reviewed ? <KeyboardCommandHint testID={`walkthrough-mark-key-${stop.id}`} commandId="review.change.keep" /> : null}
                             </HappierPressable>
                         ) : null}
                         {props.onAsk ? (
@@ -323,12 +403,22 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.variant('title'),
         color: theme.colors.text.primary,
     },
+    // Hosted under a page title, a stop is a section: its title at section scale, its mark the rail's, centred on the line.
+    stopTitleSection: {
+        flex: 1,
+        ...Typography.variant('heading'),
+        color: theme.colors.text.primary,
+    },
+    numberSlotSection: { paddingTop: (Typography.variant('heading').lineHeight - RAIL_STOP_NUMBER_PX) / 2 },
     // Sits on the stop title's first line.
     importance: { ...Typography.variant('meta'), lineHeight: Typography.variant('title').lineHeight, color: theme.colors.text.tertiary },
+    importanceSection: { lineHeight: Typography.variant('heading').lineHeight },
     indent: { marginLeft: theme.space.s32, marginTop: theme.space.s6 },
     indentPhone: { marginLeft: 0 },
     prose: { fontSize: 15, lineHeight: 23, color: theme.colors.text.primary },
     prosePhone: { fontSize: 16, lineHeight: 24 },
+    // Under a section-scale title the prose reads at the page's reading size, a step below its heading.
+    proseSection: { ...Typography.variant('reading'), color: theme.colors.text.primary },
     card: {
         marginTop: theme.space.s10,
         marginBottom: theme.space.s2,
@@ -371,7 +461,7 @@ const styles = StyleSheet.create((theme) => ({
     actionDisabled: { opacity: 0.5 },
     actionText: { ...Typography.variant('body', 'medium'), color: theme.colors.text.secondary,  },
     actionTextStrong: { color: theme.colors.text.primary },
-    actionTextMarked: { color: theme.colors.state.success.foreground, ...Typography.default('semiBold') },
+    actionTextMarked: { color: theme.colors.state.success.textForeground, ...Typography.default('semiBold') },
     // Questions sit under the stop's Ask, in its rhythm: quiet ink-edged controls that wrap, never a second toolbar.
     questions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s6, marginTop: theme.space.s2, marginBottom: theme.space.s6 },
     questionsPhone: { marginTop: theme.space.s12 },

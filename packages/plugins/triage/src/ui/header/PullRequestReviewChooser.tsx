@@ -1,8 +1,10 @@
 import * as React from 'react';
-import { resolveReviewNarratorPolicy } from '@happier-dev/plugin-sdk/reviews';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
+import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import {
+  Action,
   Button,
-  Form,
   Heading,
   Row,
   Stack,
@@ -11,46 +13,24 @@ import {
   usePluginUiFocusTarget,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
+import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
+import { projectPluginActionControlExecutionV1 } from '@happier-dev/plugin-ui/hostApi';
 
-import { continueTriagePullRequestReviewV1 } from '../../sessions/pullRequestReviewContinuation.js';
-import { openLinkedSession } from '../../sessions/entrySessionOpen.js';
-import {
-  readAvailableEngineOptions,
-  type TriageReviewEngineOptionV1,
-} from '../../sessions/reviewEngineOptions.js';
+import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 } from '../../actions/entrySessionProtocol.js';
+import { prepareTriagePullRequestReviewContinuationV1, settleTriagePullRequestReviewContinuationV1, type TriagePullRequestReviewContinuationOutcomeV1 } from '../../sessions/pullRequestReviewContinuation.js';
+import { ActionFailureDetails } from '../ActionFailureDetails.js';
+import { useLinkedSessionOpen } from '../detail/useLinkedSessionOpen.js';
+import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import type { TriagePendingPullRequestReviewV1 } from './useEntrySessionStart.js';
 
-type ReviewChooserFailureV1 =
-  | 'engineList'
-  | 'reviewRefused'
-  /** Some chosen engines started and some did not; only the latter may repeat. */
-  | 'reviewPartial'
-  | 'reviewUnknown'
-  | 'open';
+type ReviewControlFailureV1 = Readonly<{
+  code: string; message?: string; details?: ProtocolJsonValue; diagnostics?: readonly string[];
+  requestId?: string; phase?: string; effectAttempted?: boolean;
+}>;
 
 type ReviewChooserPhaseV1 =
-  | Readonly<{ kind: 'idle' }>
-  | Readonly<{ kind: 'loadingEngines' }>
-  | Readonly<{
-      kind: 'choosing';
-      options: readonly TriageReviewEngineOptionV1[];
-      selected: readonly string[];
-    }>
-  | Readonly<{
-      kind: 'starting';
-      options: readonly TriageReviewEngineOptionV1[];
-      selected: readonly string[];
-    }>
-  | Readonly<{ kind: 'settled' }>
-  | Readonly<{
-      kind: 'failed';
-      failure: ReviewChooserFailureV1;
-      options: readonly TriageReviewEngineOptionV1[];
-      selected: readonly string[];
-    }>;
-
-const IDLE: ReviewChooserPhaseV1 = Object.freeze({ kind: 'idle' });
-const LOADING: ReviewChooserPhaseV1 = Object.freeze({ kind: 'loadingEngines' });
+  | Readonly<{ kind: 'choosing' | 'starting' | 'settled' }>
+  | Readonly<{ kind: 'failed'; failure: 'reviewRefused' | 'reviewUnknown' | 'open'; hostFailure?: ReviewControlFailureV1 }>;
 
 export type TriagePullRequestReviewChooserPropsV1 = Readonly<{
   pending: TriagePendingPullRequestReviewV1;
@@ -58,334 +38,133 @@ export type TriagePullRequestReviewChooserPropsV1 = Readonly<{
   onFinished: () => void;
 }>;
 
-/**
- * The one mounted consumer of a selected-PR review continuation.
- *
- * It owns only the human interaction between the already-linked Session and
- * the daemon-owned verification/start Action: current engine read, explicit
- * selection, phase-local retry, focus transfer and the final canonical open.
- * It owns no engine registry, source reread, SCM scope, review fan-out, Session
- * creation/link or navigation implementation.
- */
+/** The shared Review composer owns authoring; Triage retains selected-PR admission and Session recovery. */
 export function TriagePullRequestReviewChooser(
   props: TriagePullRequestReviewChooserPropsV1,
 ): React.ReactElement {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
-  const engineFocus = usePluginUiFocusTarget();
+  const linkedSession = useLinkedSessionOpen();
   const recoveryFocus = usePluginUiFocusTarget();
-  const [phase, setPhase] = React.useState<ReviewChooserPhaseV1>(IDLE);
-  const [walkthrough, setWalkthrough] = React.useState(true);
-  const [narratorEngineId, setNarratorEngineId] = React.useState<string | null>(null);
+  const [phase, setPhase] = React.useState<ReviewChooserPhaseV1>({ kind: 'choosing' });
+  const compositionDraft = React.useRef<ReviewStartInput | undefined>(undefined);
   const operation = React.useRef(0);
-
-  const loadEngines = React.useCallback(async (): Promise<void> => {
-    const currentOperation = operation.current + 1;
-    operation.current = currentOperation;
-    setPhase(LOADING);
-    try {
-      const raw = await host.executeAction('review.engines.list', {
-        sessionId: props.pending.sessionId,
-      });
-      if (operation.current !== currentOperation) return;
-      const options = readAvailableEngineOptions(raw, props.pending.sessionId);
-      if (options === null) {
-        setPhase({ kind: 'failed', failure: 'engineList', options: [], selected: [] });
-        return;
-      }
-      setPhase({ kind: 'choosing', options, selected: [] });
-    } catch {
-      if (operation.current === currentOperation) {
-        setPhase({ kind: 'failed', failure: 'engineList', options: [], selected: [] });
-      }
-    }
-  }, [host, props.pending.sessionId]);
-
+  React.useEffect(() => () => { operation.current += 1; }, []);
+  const failed = phase.kind === 'failed' ? phase : null;
+  const mustOnlyOpen = failed?.failure === 'reviewUnknown' || failed?.failure === 'open';
   React.useEffect(() => {
-    void loadEngines();
-    return () => { operation.current += 1; };
-  }, [loadEngines]);
-
-  const focusDestination = phase.kind === 'choosing'
-    ? phase.options.length > 0 ? 'engines' : 'recovery'
-    : phase.kind === 'failed' ? 'recovery' : null;
-  React.useEffect(() => {
-    if (focusDestination === 'engines') engineFocus.focus();
-    if (focusDestination === 'recovery') recoveryFocus.focus();
-  }, [engineFocus, focusDestination, recoveryFocus]);
+    if (mustOnlyOpen) recoveryFocus.focus();
+  }, [mustOnlyOpen, recoveryFocus]);
 
   const openSession = React.useCallback(async (): Promise<void> => {
     const currentOperation = operation.current + 1;
     operation.current = currentOperation;
     setPhase({ kind: 'settled' });
-    const result = await openLinkedSession({
-      execute: async (actionId, input, options) => await host.executeAction(actionId, input, options),
-      sessionId: props.pending.sessionId,
-    });
+    const result = await linkedSession.open(props.pending.sessionId);
     if (operation.current !== currentOperation) return;
-    if (result.status === 'opened') {
+    if (result?.status === 'opened') {
       props.onFinished();
       return;
     }
-    setPhase({ kind: 'failed', failure: 'open', options: [], selected: [] });
-  }, [host, props.onFinished, props.pending.sessionId]);
+    setPhase({ kind: 'failed', failure: 'open' });
+  }, [linkedSession.open, props.onFinished, props.pending.sessionId]);
 
-  const startReview = React.useCallback(async (
-    options: readonly TriageReviewEngineOptionV1[],
-    selected: readonly string[],
-    writeWalkthrough = walkthrough,
-  ): Promise<void> => {
-    if (selected.length === 0) return;
-    const policy = resolveReviewNarratorPolicy({ selectedEngineIds: selected, engines: options });
-    const candidates = options.filter((option) => option.capabilities.structuredNarration);
-    const narrator = candidates.find((option) => option.value === narratorEngineId)
-      ?? candidates.find((option) => option.value === policy.defaultNarratorEngineId)
-      ?? candidates[0];
-    if (writeWalkthrough && (props.pending.comparisonSource === undefined || narrator === undefined)) return;
-    const currentOperation = operation.current + 1;
-    operation.current = currentOperation;
-    setPhase({ kind: 'starting', options, selected });
-    const continuation = await continueTriagePullRequestReviewV1(host, props.pending, {
-      engineIds: [...selected],
-      ...(writeWalkthrough ? {
-        outputs: ['walkthrough'], comparisonSource: props.pending.comparisonSource,
-        ...(policy.requiresSeparateNarrator ? { narrator: { engineId: narrator!.value } } : {}),
-      } : {}),
-    }, { isCurrent: () => operation.current === currentOperation });
-    if (operation.current !== currentOperation) return;
-    if (continuation.kind === 'cancelled') {
-      setPhase({ kind: 'choosing', options, selected });
-      return;
-    }
-    if (continuation.kind === 'unknown') {
-      // This outward write may already have reached review.start. Repeating it
-      // would be a blind second mutation; only the idempotent Session open is
-      // offered from this state.
-      setPhase({ kind: 'failed', failure: 'reviewUnknown', options, selected });
-      return;
-    }
-    if (continuation.kind !== 'settled' || continuation.result.status !== 'started') {
-      setPhase({ kind: 'failed', failure: 'reviewRefused', options, selected });
-      return;
-    }
-    const result = continuation.result;
-    // The fan-out answers per engine. A run that never started must be visible
-    // and repeatable, and the runs that DID start must not be repeated with it,
-    // so the retry selection narrows to exactly the refused engines.
-    if (result.failedEngineIds.length > 0) {
-      setPhase({
-        kind: 'failed',
-        failure: 'reviewPartial',
-        options,
-        selected: [...result.failedEngineIds],
-      });
-      return;
-    }
-    await openSession();
-  }, [host, narratorEngineId, openSession, props.pending, walkthrough]);
-
-  const choosing = phase.kind === 'choosing' ? phase : null;
-  const failed = phase.kind === 'failed' ? phase : null;
-  const options = choosing?.options ?? failed?.options ?? [];
-  const selected = choosing?.selected ?? failed?.selected ?? [];
-  const canRetryReview = failed?.failure === 'reviewRefused' || failed?.failure === 'reviewPartial';
-  const mustOnlyOpen = failed?.failure === 'reviewUnknown' || failed?.failure === 'open';
-  const narratorPolicy = resolveReviewNarratorPolicy({ selectedEngineIds: selected, engines: options });
-  const narratorOptions = options.filter((option) => option.capabilities.structuredNarration);
-  const chosenNarrator = narratorOptions.find((option) => option.value === narratorEngineId)
-    ?? narratorOptions.find((option) => option.value === narratorPolicy.defaultNarratorEngineId)
-    ?? narratorOptions[0];
-  const canStart = selected.length > 0 && (!walkthrough
-    || (props.pending.comparisonSource !== undefined && chosenNarrator !== undefined));
+  const reviewController = (): PluginUiActionControlController => {
+    let currentOperation = operation.current;
+    const settleReview = async (continuation: TriagePullRequestReviewContinuationOutcomeV1, hostFailure?: ReviewControlFailureV1) => {
+      if (operation.current !== currentOperation) return;
+      if (continuation.kind === 'cancelled') { setPhase({ kind: 'choosing' }); return; }
+      const failure = continuation.kind === 'settled' ? continuation.result.failure : continuation.failure;
+      if (continuation.kind === 'settled' && continuation.result.status === 'refused') {
+        setPhase({ kind: 'failed', failure: 'reviewRefused', hostFailure: failure === undefined ? undefined : {
+          code: failure.codes[0] ?? 'unavailable', requestId: failure.requestId, diagnostics: failure.codes.slice(1),
+        } });
+        return;
+      }
+      if (failure !== undefined) void presentTriageMountedUiActionFailure(host, new PluginError({
+        code: failure.codes[0] ?? 'unavailable',
+        diagnostics: failure.codes.slice(1).map(code => ({ code, severity: 'error' })),
+        ...(failure.requestId === undefined ? {} : { details: { requestId: failure.requestId } }),
+      }), text, continuation.kind === 'settled' && continuation.result.status === 'accepted'
+        ? text('plugins.triage.review.relationNotRecorded', 'Review started. Relation not recorded.') : undefined);
+      if (continuation.kind === 'unknown') { setPhase({ kind: 'failed', failure: 'reviewUnknown', hostFailure }); return; }
+      if (continuation.kind !== 'settled') {
+        setPhase({ kind: 'failed', failure: 'reviewRefused', hostFailure }); return;
+      }
+      await openSession();
+    };
+    return {
+      async prepare({ signal }) {
+        currentOperation = operation.current + 1;
+        operation.current = currentOperation;
+        setPhase({ kind: 'starting' });
+        const continuation = await prepareTriagePullRequestReviewContinuationV1(host, props.pending, undefined,
+          { signal, draft: compositionDraft.current, isCurrent: () => operation.current === currentOperation });
+        if (continuation.draft !== undefined) compositionDraft.current = continuation.draft;
+        if (continuation.kind !== 'ready') { await settleReview(continuation); return null; }
+        return { input: continuation.input };
+      },
+      onSettled(execution) {
+        const projected = projectPluginActionControlExecutionV1(execution, text);
+        if (projected.status === 'success') {
+          void settleReview(settleTriagePullRequestReviewContinuationV1(projected.result));
+          return;
+        }
+        const hostFailure = !execution.ok && (projected.status === 'error' || projected.status === 'outcomeUnknown') ? {
+          code: execution.errorCode, message: execution.error, requestId: projected.requestId,
+          phase: execution.failureCause?.phase, effectAttempted: execution.effectAttempted,
+          details: projectNativeJsonValueForTransport({ details: projected.details,
+            failureCause: projected.failureCause, remediation: projected.remediation }),
+        } : undefined;
+        void settleReview({ kind: projected.status === 'outcomeUnknown' ? 'unknown' : 'unavailable' }, hostFailure);
+      },
+    };
+  };
+  const canRetryReview = failed?.failure === 'reviewRefused';
+  const notice = failed === null ? null : {
+    labelKey: failed.failure === 'reviewRefused' ? 'plugins.triage.surface.reviewChooser.refused'
+      : failed.failure === 'reviewUnknown' ? 'plugins.triage.surface.reviewChooser.unknown'
+        : 'plugins.triage.surface.reviewChooser.openFailed',
+    label: failed.failure === 'reviewRefused'
+      ? 'The pull request changed or the review could not be started. The linked session is still available.'
+      : failed.failure === 'reviewUnknown'
+        ? 'Happier could not confirm whether the review started. It will not be started a second time.'
+        : 'The linked session could not be opened.',
+  };
 
   return (
     <Stack gap="small">
-      <Heading
-        level={3}
-        value={text('plugins.triage.surface.reviewChooser.engines', 'Review engines')}
-      />
-
-      {phase.kind === 'loadingEngines' ? (
-        <Status
-          tone="muted"
-          labelKey="plugins.triage.surface.reviewChooser.loading"
-          label="Reading available review engines…"
-        />
-      ) : null}
-
-      {choosing !== null || (failed !== null && options.length > 0) ? (
-        <Form.Select
-          label={text('plugins.triage.surface.reviewChooser.engines', 'Review engines')}
-          options={options.map((option) => ({ ...option, accessibilityLabel: option.label, ...(!option.capabilities.structuredNarration ? {
-            description: text('plugins.triage.surface.reviewChooser.findingsOnly', 'Findings only'),
-          } : {}) }))}
-          value={selected}
-          multiple
-          required
-          disabled={phase.kind !== 'choosing'}
-          focusTarget={engineFocus}
-          onChange={(value) => {
-            if (phase.kind !== 'choosing') return;
-            setPhase({
-              ...phase,
-              selected: Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [],
-            });
-          }}
-        />
-      ) : null}
-
-      {choosing !== null && choosing.options.length > 0 ? (
-        <Form.Toggle
-          label={text('plugins.triage.surface.reviewChooser.walkthrough', 'Also write a walkthrough')}
-          value={walkthrough}
-          onChange={setWalkthrough}
-        />
-      ) : null}
-
-      {choosing !== null && walkthrough && selected.length > 0 && narratorPolicy.requiresSeparateNarrator ? (
-        <Form.Select
-          label={text('plugins.triage.surface.reviewChooser.narrator', 'Narrator')}
-          options={narratorOptions}
-          value={chosenNarrator?.value}
-          presentation={narratorOptions.length > 4 ? 'field' : 'inline'}
-          required
-          onChange={(value) => { if (typeof value === 'string') setNarratorEngineId(value); }}
-        />
-      ) : null}
-
-      {choosing !== null && walkthrough && selected.length > 0 && chosenNarrator === undefined ? (
-        <Status
-          tone="warning"
-          labelKey="plugins.triage.surface.reviewChooser.noNarrator"
-          label="No available engine can write a walkthrough. Choose findings only to start this review."
-        />
-      ) : null}
-
-      {choosing !== null && walkthrough && props.pending.comparisonSource === undefined ? (
-        <Status
-          tone="warning"
-          labelKey="plugins.triage.surface.comparisonUnavailable"
-          label="This source cannot open a comparison for this pull request."
-        />
-      ) : null}
-
-      {choosing !== null && choosing.options.length === 0 ? (
-        <Status
-          tone="muted"
-          labelKey="plugins.triage.surface.reviewChooser.empty"
-          label="No review engine is available for this session."
-        />
-      ) : null}
-
-      {choosing !== null && choosing.options.length > 0 && choosing.selected.length === 0 ? (
-        <Status
-          tone="muted"
-          labelKey="plugins.triage.surface.reviewChooser.required"
-          label="Choose at least one review engine before starting."
-        />
-      ) : null}
-
+      <Heading level={3} value={text('plugins.triage.surface.reviewChooser.start', 'Start review')} />
       {phase.kind === 'starting' ? (
-        <Status
-          tone="muted"
-          labelKey="plugins.triage.surface.reviewChooser.starting"
-          label="Starting the review…"
-        />
+        <Status tone="muted" labelKey="plugins.triage.surface.reviewChooser.starting" label="Starting the review…" />
       ) : null}
-
       {phase.kind === 'settled' ? (
-        <Status
-          tone="muted"
-          labelKey="plugins.triage.surface.reviewChooser.opening"
-          label="Opening the session…"
-        />
+        <Status tone="muted" labelKey="plugins.triage.surface.reviewChooser.opening" label="Opening the session…" />
       ) : null}
-
-      {failed !== null ? (
-        <Status
-          tone="warning"
-          labelKey={failed.failure === 'engineList'
-            ? 'plugins.triage.surface.reviewChooser.listFailed'
-            : failed.failure === 'reviewRefused'
-              ? 'plugins.triage.surface.reviewChooser.refused'
-              : failed.failure === 'reviewPartial'
-                ? 'plugins.triage.surface.reviewChooser.partial'
-                : failed.failure === 'reviewUnknown'
-                  ? 'plugins.triage.surface.reviewChooser.unknown'
-                  : 'plugins.triage.surface.reviewChooser.openFailed'}
-          label={failed.failure === 'engineList'
-            ? 'The available review engines could not be read.'
-            : failed.failure === 'reviewRefused'
-              ? 'The pull request changed or the review could not be started. The linked session is still available.'
-              : failed.failure === 'reviewPartial'
-                ? 'Some of the review engines you chose did not start. Trying again starts only those, and the reviews already running are left alone.'
-                : failed.failure === 'reviewUnknown'
-                  ? 'Happier could not confirm whether the review started. It will not be started a second time.'
-                  : 'The linked session could not be opened.'}
-        />
-      ) : null}
-
+      {notice === null ? null : failed?.hostFailure === undefined ? (
+        <Status tone="warning" {...notice} />
+      ) : (
+        <ActionFailureDetails {...failed.hostFailure} inline={{ fallback: text(notice.labelKey, notice.label), diagnostics: failed.hostFailure.diagnostics }} />
+      )}
       <Row gap="small" align="center" wrap>
-        {phase.kind === 'choosing' ? (
-          <Button
-            titleKey="plugins.triage.surface.reviewChooser.start"
-            title="Start review"
+        {phase.kind === 'choosing' || phase.kind === 'starting' || canRetryReview ? (
+          <Action.Control
+            action={{ pluginId: 'happier.triage', localId: TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 }}
+            titleKey={canRetryReview ? 'plugins.triage.surface.loadMore.retry' : 'plugins.triage.surface.reviewChooser.start'}
+            title={canRetryReview ? 'Try again' : 'Start review'}
             variant="primary"
-            disabled={!canStart}
-            onPress={() => { void startReview(phase.options, phase.selected); }}
-          />
-        ) : null}
-        {phase.kind === 'choosing' && phase.options.length === 0 ? (
-          <Button
-            titleKey="plugins.triage.surface.loadMore.retry"
-            title="Try again"
-            variant="primary"
-            focusTarget={recoveryFocus}
-            onPress={() => { void loadEngines(); }}
-          />
-        ) : null}
-        {failed?.failure === 'engineList' ? (
-          <Button
-            titleKey="plugins.triage.surface.loadMore.retry"
-            title="Try again"
-            variant="primary"
-            focusTarget={recoveryFocus}
-            onPress={() => { void loadEngines(); }}
-          />
-        ) : null}
-        {canRetryReview ? (
-          <Button
-            titleKey="plugins.triage.surface.loadMore.retry"
-            title="Try again"
-            variant="primary"
-            focusTarget={recoveryFocus}
-            // The original operation already admitted its one narrator. A
-            // partial retry starts only the refused reviewers, never another narrator.
-            onPress={() => { void startReview(options, selected, failed?.failure === 'reviewPartial' ? false : walkthrough); }}
+            disabled={phase.kind === 'starting'}
+            controller={reviewController()}
           />
         ) : null}
         {mustOnlyOpen ? (
-          <Button
-            titleKey="plugins.triage.surface.reviewChooser.open"
-            title="Open session"
-            variant="primary"
-            focusTarget={recoveryFocus}
-            onPress={() => { void openSession(); }}
-          />
-        ) : null}
-        {mustOnlyOpen ? null : (
-          <Button
-            titleKey="plugins.triage.surface.actions.cancel"
-            title="Cancel"
-            variant="secondary"
+          <Button titleKey="plugins.triage.surface.reviewChooser.open" title="Open session" variant="primary"
+            focusTarget={recoveryFocus} onPress={() => { void openSession(); }} />
+        ) : (
+          <Button titleKey="plugins.triage.surface.actions.cancel" title="Cancel" variant="secondary"
             disabled={phase.kind === 'starting' || phase.kind === 'settled'}
-            // Session creation and linking already settled before this chooser
-            // mounted. Cancel ends only the optional review continuation, then
-            // opens that stable Session so it cannot be stranded off-screen.
-            // Once opening is the only safe continuation, the primary control
-            // above owns it alone rather than presenting a duplicate Cancel.
-            onPress={() => { void openSession(); }}
-          />
+            // The Session is already linked; cancelling only ends the optional Review continuation.
+            onPress={() => { void openSession(); }} />
         )}
       </Row>
     </Stack>

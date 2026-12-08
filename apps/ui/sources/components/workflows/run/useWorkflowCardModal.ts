@@ -1,7 +1,8 @@
 import * as React from 'react';
 
-import { Modal, type CustomModalComponentType, type CustomModalInjectedProps } from '@/modal';
+import { Modal, type CustomModalComponentType, type CustomModalCallerProps } from '@/modal';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
+import type { CustomModalChromeCardConfig } from '@/modal/types';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 /**
@@ -22,7 +23,7 @@ export function useWorkflowCardModal<C extends CustomModalComponentType<any>>(pa
     open: boolean;
     component: C;
     /** Props, or `null` while the content they describe is unread; null closes the sheet. */
-    props: Omit<React.ComponentProps<C>, keyof CustomModalInjectedProps> | null;
+    props: CustomModalCallerProps<React.ComponentProps<C>> | null;
     identity?: string | null;
     title: string;
     /** The card's one-line purpose under its title (07 S22's Create with an agent). */
@@ -31,9 +32,12 @@ export function useWorkflowCardModal<C extends CustomModalComponentType<any>>(pa
     onRequestClose?: () => void;
     focusReturnRef?: FocusReturnRef;
     phonePresentation?: 'card' | 'sheet';
+    /** `bounded`: a long body scrolls inside the card under its header instead of the page scrolling the card. */
+    scrollHost?: 'overlay' | 'bounded';
     material?: 'glass' | 'solid';
+    chrome?: CustomModalChromeCardConfig;
 }>): void {
-    const { open, component, props, identity, title, subtitle, testID, onRequestClose, focusReturnRef, phonePresentation, material } = params;
+    const { open, component, props, identity, title, subtitle, testID, onRequestClose, focusReturnRef, phonePresentation, scrollHost, material } = params;
     const modalRef = React.useRef<Readonly<{ id: string; identity: string | null | undefined }> | null>(null);
     // The closing intent belongs to the latest render, but the sheet is shown
     // once: reading it through a ref keeps a stale callback out of the modal
@@ -61,19 +65,20 @@ export function useWorkflowCardModal<C extends CustomModalComponentType<any>>(pa
             onRequestClose: () => onRequestCloseRef.current?.(),
             closeOnBackdrop: true,
             ...(focusReturnRef === undefined ? {} : { focusReturnRef }),
-            chrome: {
+            chrome: params.chrome ?? {
                 kind: 'card',
                 ...(material === undefined ? {} : { material }),
                 title,
                 ...(subtitle === undefined ? {} : { subtitle }),
                 testID,
                 bodyScroll: 'auto',
+                ...(scrollHost === undefined ? {} : { scrollHost }),
                 ...(phonePresentation === undefined ? {} : { phonePresentation }),
                 dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.92, size: 'md' },
             },
         });
         modalRef.current = { id, identity };
-    }, [component, focusReturnRef, identity, material, open, phonePresentation, props, subtitle, testID, title]);
+    }, [component, focusReturnRef, identity, material, open, phonePresentation, props, scrollHost, subtitle, testID, title]);
 
     // A route change while the sheet is up must not leave it mounted.
     React.useEffect(() => () => {

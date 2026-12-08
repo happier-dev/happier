@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -54,7 +55,7 @@ test('stopStackWithEnv repo-local fallback sweeps legacy infra without stopping 
   // HAPPIER_STACK_ENV_FILE / HAPPIER_STACK_PROCESS_KIND while still advertising stack+repo.
   const legacyInfra = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_REPO_DIR: repoDir,
       HAPPIER_STACK_PROCESS_KIND: undefined,
@@ -69,7 +70,7 @@ test('stopStackWithEnv repo-local fallback sweeps legacy infra without stopping 
 
   const sessionLike = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_REPO_DIR: repoDir,
       HAPPIER_STACK_PROCESS_KIND: 'session',
@@ -87,7 +88,7 @@ test('stopStackWithEnv repo-local fallback sweeps legacy infra without stopping 
 
   const sessionWithLegacyServerMarkers = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,
       HAPPIER_STACK_REPO_DIR: repoDir,
@@ -108,7 +109,7 @@ test('stopStackWithEnv repo-local fallback sweeps legacy infra without stopping 
 
   const untaggedSessionLike = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_REPO_DIR: repoDir,
       HAPPIER_STACK_PROCESS_KIND: undefined,
@@ -126,7 +127,7 @@ test('stopStackWithEnv repo-local fallback sweeps legacy infra without stopping 
 
   const identityUnavailableInfra = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_REPO_DIR: repoDir,
       npm_lifecycle_event: 'dev:light',
@@ -143,7 +144,7 @@ test('stopStackWithEnv repo-local fallback sweeps legacy infra without stopping 
 
   const identityTimedOutInfra = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_REPO_DIR: repoDir,
       npm_lifecycle_event: 'dev:light',
@@ -160,7 +161,7 @@ test('stopStackWithEnv repo-local fallback sweeps legacy infra without stopping 
 
   const identityMismatchInfra = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_REPO_DIR: repoDir,
       npm_lifecycle_event: 'dev:light',
@@ -180,7 +181,7 @@ test('stopStackWithEnv repo-local fallback sweeps legacy infra without stopping 
     stackName,
     baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STORAGE_DIR: storageDir,
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,

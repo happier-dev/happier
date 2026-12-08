@@ -18,6 +18,7 @@ import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 
 import { machinesRoutes } from "./machinesRoutes";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 function createTestApp() {
     const app = Fastify({ logger: false });
@@ -64,7 +65,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
             { id: "persistent", accountId: account.id, metadata: "encrypted" },
             { id: "temporary", accountId: account.id, metadata: "encrypted", kind: "ephemeral_session_runner" },
         ] });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createTestApp();
         await app.ready();
         try {
@@ -89,7 +90,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
             { id: "batch-revoked", accountId: account.id, metadata: "encrypted", revokedAt: new Date(1234) },
             { id: "batch-foreign", accountId: other.id, metadata: "private" },
         ] });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createTestApp();
         await app.ready();
         try {
@@ -133,7 +134,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
         const pat = await auth.createApiToken({
             accountId: account.id,
             tokenId: crypto.randomUUID(),
-            label: "Machine discovery",
+            label: await preparePlainAccountApiTokenLabel(account.id, "Machine discovery"),
             grant: {
                 v: 1,
                 actions: { families: [], ids: ["session.spawn_new"] },
@@ -200,9 +201,13 @@ describe("machinesRoutes API-token admission (integration)", () => {
         });
         const recipientPublicKey = tweetnacl.box.keyPair().publicKey;
         const sealedEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: new Uint8Array(32).fill(7), recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const persistentEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: new Uint8Array(32).fill(3), recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const binding = {
@@ -300,7 +305,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
         const pat = await auth.createApiToken({
             accountId: account.id,
             tokenId: crypto.randomUUID(),
-            label: "Runner discovery",
+            label: await preparePlainAccountApiTokenLabel(account.id, "Runner discovery"),
         });
         const app = createTestApp();
         await app.ready();
@@ -361,7 +366,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
         const token = await auth.createToken(
             account.id,
             undefined,
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
         const app = createTestApp();
         await app.ready();

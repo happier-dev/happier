@@ -3,6 +3,7 @@ import type { TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol
 import {
   Button,
   List,
+  type IconName,
   Row,
   Select,
   Stack,
@@ -18,6 +19,8 @@ import {
   readTriageActionTitleKeyV1,
   type TriageActionV1,
 } from '../../settings/actions.js';
+import { ActionFailureDetails } from '../ActionFailureDetails.js';
+import type { TriageNewSessionFailureV1 } from '../header/newSessionSeedCommand.js';
 import type { TriageBulkSessionDestinationV1 } from './bulkSessionPlan.js';
 import { summarizeTriageBulkSettlementV1 } from './bulkSessionOutcome.js';
 import type {
@@ -39,6 +42,8 @@ import { canRetryTriageBulkSessionsForSelectionV1, isTriageBulkSessionsPhaseRunn
  * which is also what makes this bar appear at all: it renders only while a
  * selection is live, through the public `List.SelectionActionBar`, so the count
  * on screen and the keys a press acts on are one fact rather than two.
+ * Pin/Unpin consume that same set through the mounted marks owner, including
+ * when none of the configured Session actions apply.
  *
  * **The offered actions ARE filtered by workflow subject**, through the same
  * `planTriageOfferedActionsV1` owner the single-entry controls use. `appliesTo`
@@ -83,27 +88,36 @@ export type TriageBulkActionBarPropsV1 = Readonly<{
   onCancel: () => void;
   /** Clears the shared selection and retires any settled bulk result. */
   onDismiss: () => void;
+  pins: Readonly<{
+    busy: boolean;
+    unavailableReason: string | null;
+    onRun: (pinned: boolean, keys: readonly string[]) => void;
+  }>;
 }>;
 
 const DESTINATIONS: readonly Readonly<{
   destination: TriageBulkSessionDestinationV1;
   labelKey: string;
   fallback: string;
+  glyph: IconName;
 }>[] = Object.freeze([
   {
     destination: 'oneSessionForAllEntries',
     labelKey: 'plugins.triage.surface.bulk.oneSession',
     fallback: 'One session for all',
+    glyph: 'send',
   },
   {
     destination: 'oneSessionPerEntry',
     labelKey: 'plugins.triage.surface.bulk.sessionPerEntry',
     fallback: 'A session each',
+    glyph: 'send',
   },
   {
     destination: 'attachAllToNewSession',
     labelKey: 'plugins.triage.surface.bulk.newSession',
     fallback: 'Attach to New Session',
+    glyph: 'add',
   },
 ]);
 
@@ -112,14 +126,23 @@ function destinationOf(actionId: string): TriageBulkSessionDestinationV1 | null 
   return found?.destination ?? null;
 }
 
-/** No control exists to press, so no press can arrive. */
-const NO_DESTINATIONS: readonly [] = Object.freeze([]);
-const IGNORE_PRESS = (): void => undefined;
-
 /**
  * The configured actions a live selection is offered, in catalog order: the union across the selected subjects,
  * decided by the ONE offer owner. Both the toolbar's Action menu and the bar read it, so they never disagree.
  */
+export function planTriageBulkOfferedActionsV1(
+  actions: readonly TriageActionV1[],
+  subjects: readonly TriageSourceWorkflowSubjectV1[],
+): readonly TriageActionV1[] {
+  const offerable = planTriageOfferableActionsV1(actions);
+  if (subjects.length === 0) return offerable;
+  const applicable = new Set<TriageActionV1>();
+  for (const subject of subjects) {
+    for (const action of planTriageOfferedActionsV1(actions, subject)) applicable.add(action);
+  }
+  return offerable.filter((candidate) => applicable.has(candidate));
+}
+
 function useTriageBulkOfferedActions(
   actions: readonly TriageActionV1[],
   selectedWorkflowSubjects: TriageBulkActionBarPropsV1['selectedWorkflowSubjects'],
@@ -136,23 +159,13 @@ function useTriageBulkOfferedActions(
     () => selectedWorkflowSubjects(selectedKeys),
     [selectedKeys, selectedWorkflowSubjects],
   );
-  const offered = React.useMemo(() => {
-    const offerable = planTriageOfferableActionsV1(actions);
-    if (subjects.length === 0) return offerable;
-    // The union across the selected subjects, read back in configured catalog
-    // order — the order is a person's configuration, not something this bar reapplies.
-    const applicable = new Set<TriageActionV1>();
-    for (const subject of subjects) {
-      for (const action of planTriageOfferedActionsV1(actions, subject)) applicable.add(action);
-    }
-    return offerable.filter((candidate) => applicable.has(candidate));
-  }, [actions, subjects]);
+  const offered = React.useMemo(() => planTriageBulkOfferedActionsV1(actions, subjects), [actions, subjects]);
   return { offered, selectedKeys, isSelectionMode: snapshot.isSelectionMode };
 }
 
 /**
  * Which configured action a bulk press applies: one compact menu ("Action · Ask") in the list toolbar beside
- * "Done selecting". The selection keeps the list's space; the destinations stay in the floating bar.
+ * "Done". The selection keeps the list's space; the destinations stay in the floating bar.
  */
 export function TriageBulkActionPicker(props: Readonly<{
   actions: readonly TriageActionV1[];
@@ -211,39 +224,24 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
   if (!snapshot.isSelectionMode) return null;
   const busy = isTriageBulkSessionsPhaseRunningV1(props.phase);
 
-  if (action === undefined) {
-    // The count and the Clear control belong to the shared bar and stay: a
-    // reader who has selected rows must always be able to see how many and let
-    // them go, and disappearing on them is how the previous unfiltered offer
-    // would have had to hide a dead end.
-    return (
-      <Stack gap="small">
-        <List.SelectionActionBar
-          accessibilityLabel={text('plugins.triage.surface.bulk.label', 'Bulk actions')}
-          testID="triage-bulk-action-bar"
-          actions={NO_DESTINATIONS}
-          onAction={IGNORE_PRESS}
-        />
-        <Status
-          tone="warning"
-          labelKey="plugins.triage.surface.bulk.noApplicableActions"
-          label="None of your configured actions can run on the entries you selected."
-        />
-      </Stack>
-    );
-  }
-
   return (
     <Stack gap="small">
       <List.SelectionActionBar
         accessibilityLabel={text('plugins.triage.surface.bulk.label', 'Bulk actions')}
         testID="triage-bulk-action-bar"
-        actions={destinations.filter((candidate) => candidate.reason === null).map((candidate) => ({
+        actions={[
+          { id: 'pin', label: text('plugins.triage.surface.bulk.pin', 'Pin selected'), glyph: 'pin',
+            disabled: busy || props.pins.busy || props.pins.unavailableReason !== null },
+          { id: 'unpin', label: text('plugins.triage.surface.bulk.unpin', 'Unpin selected'), glyph: 'close',
+            disabled: busy || props.pins.busy || props.pins.unavailableReason !== null },
+          ...destinations.filter((candidate) => candidate.reason === null).map((candidate) => ({
           id: candidate.destination,
           label: text(candidate.labelKey, candidate.fallback),
-          disabled: busy,
+          glyph: candidate.glyph,
+          disabled: busy || props.pins.busy,
           testID: `triage-bulk-${candidate.destination}`,
-        }))}
+        }))]}
+        status={props.pins.busy ? text('plugins.triage.surface.bulk.updatingPins', 'Updating pins…') : props.pins.unavailableReason}
         // Dismiss may not make live work disappear. While work is active the
         // shared control truthfully says Stop, withdraws the work and leaves
         // the selection (and therefore progress/result reporting) mounted.
@@ -253,11 +251,18 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
           : undefined}
         onDismiss={busy ? props.onCancel : props.onDismiss}
         onAction={(actionId, keys) => {
+          if (actionId === 'pin' || actionId === 'unpin') {
+            props.pins.onRun(actionId === 'pin', keys);
+            return;
+          }
           const destination = destinationOf(actionId);
-          if (destination === null) return;
+          if (destination === null || action === undefined) return;
           props.onRun({ action, destination, keys });
         }}
       />
+      {action === undefined ? <Status tone="warning"
+        labelKey="plugins.triage.surface.bulk.noApplicableActions"
+        label="None of your configured actions can run on the entries you selected." /> : null}
       <Row gap="small" align="center">
         {props.phase.kind === 'idle' && unavailableDestinationReason !== null
           ? <TriageBulkUnavailableStatus reason={unavailableDestinationReason} />
@@ -345,30 +350,31 @@ function TriageBulkPhaseStatus(props: Readonly<{
       unavailableCount: phase.unavailableKeys.length,
       refusalCount: phase.refusals.length,
     });
-    return (
-      <Status
-        tone={unknown > 0 || left > 0 || notStarted > 0 ? 'warning' : 'secondary'}
-        label={text(
-          'plugins.triage.surface.bulk.settled',
-          '{opened} started, {unknown} unconfirmed, {notStarted} not started, {left} could not be used',
-          {
-            opened: String(opened),
-            unknown: String(unknown),
-            notStarted: String(notStarted),
-            left: String(left),
-          },
-        )}
-      />
+    const label = text(
+      'plugins.triage.surface.bulk.settled',
+      '{opened} started, {unknown} unconfirmed, {notStarted} not started, {left} could not be used',
+      { opened: String(opened), unknown: String(unknown), notStarted: String(notStarted), left: String(left) },
     );
+    return phase.failure === undefined
+      ? <Status tone={unknown > 0 || left > 0 || notStarted > 0 ? 'warning' : 'secondary'} label={label} />
+      : <TriageBulkFailureLine label={label} failure={phase.failure} />;
   }
-  return <TriageBulkUnavailableStatus reason={phase.reason} />;
+  return <TriageBulkUnavailableStatus reason={phase.reason} failure={phase.failure} />;
 }
 
 function TriageBulkUnavailableStatus(props: Readonly<{
   reason: TriageBulkUnavailableReasonV1;
+  failure?: TriageNewSessionFailureV1;
 }>): React.ReactElement {
+  const text = usePluginTranslation();
   const copy = UNAVAILABLE_COPY[props.reason];
-  return <Status tone="warning" labelKey={copy.key} label={copy.fallback} />;
+  return props.failure === undefined
+    ? <Status tone="warning" labelKey={copy.key} label={copy.fallback} />
+    : <TriageBulkFailureLine label={text(copy.key, copy.fallback)} failure={props.failure} />;
+}
+
+function TriageBulkFailureLine({ label, failure }: Readonly<{ label: string; failure: TriageNewSessionFailureV1 }>) {
+  return <ActionFailureDetails requestId={failure.requestId} inline={{ fallback: label, diagnostics: failure.codes }} />;
 }
 
 /**
@@ -383,6 +389,10 @@ const UNAVAILABLE_COPY: Readonly<Record<
   TriageBulkUnavailableReasonV1,
   Readonly<{ key: string; fallback: string }>
 >> = Object.freeze({
+  handoffOutcomeUnknown: {
+    key: 'plugins.triage.surface.session.handoffOutcomeUnknown',
+    fallback: 'Happier could not confirm this action’s outcome. Check your Sessions for any work already started.',
+  },
   newSessionUnsupported: {
     key: 'plugins.triage.surface.bulk.newSessionUnsupported',
     fallback: 'This screen cannot open the New Session surface, so nothing was started.',

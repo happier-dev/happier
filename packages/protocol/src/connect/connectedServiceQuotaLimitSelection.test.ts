@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { readComparableQuota } from './connectedServiceComparableQuota.js';
 import type { ConnectedServiceQuotaMeterV1 } from './connectedServiceSchemas.js';
 import {
   resolveConnectedServiceQuotaMeterLimitIdentity,
@@ -32,4 +33,13 @@ describe('selectConnectedServiceQuotaMetersForLimitSelection', () => {
       providerLimitIds: ['spark', 'legacy'],
     })).toEqual([meters[1], meters[2]]);
   });
+});
+
+
+it('keeps provider credit balances out of the remaining allowance projection', () => {
+  const meters = [
+    { meterId: 'credits', label: 'Credits', unit: 'credits', used: 0, limit: 100, utilizationPct: 0, resetsAt: null, status: 'ok' },
+    { meterId: 'weekly', label: 'Weekly', unit: 'requests', used: 25, limit: 100, utilizationPct: 25, resetsAt: null, status: 'ok' },
+  ] satisfies ConnectedServiceQuotaMeterV1[];
+  expect(readComparableQuota(meters, 0)).toEqual([expect.objectContaining({ meterId: 'weekly', remainingPct: 75 })]);
 });

@@ -61,11 +61,9 @@ async function menuIds(
     serverId: 'home-1',
     item,
     host: 'inlineTranscript',
-    primaryHost: null,
     density: 'compact',
     frame: 'reply',
     canEdit: false,
-    executableCurrentness: 'not_executable',
     testID: 'widget',
   } satisfies SessionWidgetHostProps;
   const screen = await renderScreen(<SessionWidgetHost {...props} />);
@@ -125,4 +123,11 @@ describe('a visual’s copies in its ⋯ menu', () => {
       expect.arrayContaining(['saveArtifact', 'shareVisual']),
     );
   });
+
+  it('copies any ready visual into another Session at its exact revision, and never one without a revision', async () => {
+    const note = itemOf({ kind: 'declarative', document: createSessionSurfaceNoteDocumentV1('Body') });
+    expect(await menuIds(note)).toContain('copyToSession');
+    expect(await menuIds({ ...note, revision: null })).not.toContain('copyToSession');
+  });
 });
+

@@ -112,6 +112,58 @@ async function renderControl(machine: ComputerMachineRpc) {
 }
 
 describe('useComputerSessionControl', () => {
+    it('keeps the open system settings refusal in the mounted screen permission state', async () => {
+        const { useComputerScreen } = await import('./useComputerScreen');
+        const base = createMachine();
+        const refusal = { ok: false, errorCode: 'action_forbidden', error: 'Private OS diagnostic',
+            requestId: 'computer-settings-refusal', effectAttempted: false,
+            failureCause: { phase: 'action.owner', errorClass: 'HttpStatusError', errorCode: 'forbidden', httpStatus: 403 },
+        } as const;
+        const executor = executorWith(request => request.actionId === 'computer.permissions.openSettings'
+            ? Promise.resolve(refusal) : base.machine(request));
+        const hook = await renderHook(() => useComputerScreen({
+            scope: { sessionId: 'session_1', machineId: 'machine_1' }, execute: executor.execute,
+        }));
+        try {
+            await act(async () => { hook.getCurrent().onOpenSettings?.('capture'); });
+            expect(hook.getCurrent()).toMatchObject({ openSettings: 'failed',
+                openSettingsFailure: { ...refusal, error: refusal.errorCode } });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('shows the Machine’s typed clipboard refusal without replacing the local clipboard', async () => {
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const { useComputerScreen } = await import('./useComputerScreen');
+        const base = createMachine();
+        const refusal = { ok: false, errorCode: 'action_forbidden', error: 'Private clipboard diagnostic',
+            requestId: 'computer-clipboard-refusal', effectAttempted: false,
+            failureCause: { phase: 'action.owner', errorClass: 'HttpStatusError', errorCode: 'forbidden', httpStatus: 403 },
+        } as const;
+        const executor = executorWith(request => request.actionId === 'computer.clipboard.read'
+            ? Promise.resolve(refusal) : base.machine(request));
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+        const hook = await renderHook(() => useComputerScreen({
+            scope: { sessionId: 'session_1', machineId: 'machine_1' }, execute: executor.execute,
+        }));
+        try {
+            expect(await hook.getCurrent().streamInput?.clipboardShortcut?.('copy'))
+                .toEqual({ ok: false, reason: refusal.errorCode });
+            expect(alert.mock.calls[0]?.[1]).toBe(t('errors.permissionDenied'));
+            const details = alert.mock.calls[0]?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+            expect(details).toBeDefined();
+            details?.onPress?.();
+            expect(alert.mock.calls[1]?.[1]).toContain(refusal.requestId);
+            expect(alert.mock.calls[1]?.[1]).not.toContain(refusal.error);
+        } finally {
+            await hook.unmount();
+            alert.mockRestore();
+        }
+    });
+
+
     it.each(['computer.target.get', 'computer.control.status'] as const)(
         'keeps a known share available for release after a failed %s read', async failedAction => {
             let failing = false;
@@ -148,8 +200,9 @@ describe('useComputerSessionControl', () => {
         let shared = true;
         const machine: ComputerMachineRpc = async ({ actionId }) => {
             if (actionId === 'computer.target.close') {
-                if (++closes === 2) shared = false;
-                return { ...identity, status: 'dispatched' };
+                if (++closes === 1) return { ...identity, targetLabel: 'Sign in to Lumen', status: 'interrupted', completion: 'unknown' };
+                shared = false;
+                return { ...identity, targetLabel: 'Sign in to Lumen', status: 'dispatched' };
             }
             if (actionId === 'computer.target.get') return shared ? selection : {
                 consentGranted: false, approvalDisplay: { machineDisplayName: 'Studio laptop', requiresTargetSelection: true },
@@ -174,16 +227,29 @@ describe('useComputerSessionControl', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('does not report release success when the canonical confirmation read is unavailable', async () => {
-        let closed = false;
-        const executor = executorWith(async ({ actionId }) => {
-            if (actionId === 'computer.target.close') { closed = true; return { ...identity, status: 'dispatched' }; }
-            if (actionId === 'computer.target.get') return closed
-                ? { ok: false, errorCode: 'MACHINE_RPC_TIMEOUT', error: 'MACHINE_RPC_TIMEOUT' } : selection;
+    it('retires the mounted source from the close answer with no follow-up target read', async () => {
+        let shared = true;
+        const calls: string[] = [];
+        const hook = await renderControl(async ({ actionId }) => {
+            calls.push(actionId);
+            if (actionId === 'computer.target.close') {
+                shared = false;
+                return { ...identity, targetLabel: 'Sign in to Lumen', status: 'dispatched' };
+            }
+            if (actionId === 'computer.target.get') return shared ? selection : {
+                consentGranted: false, approvalDisplay: { machineDisplayName: 'Studio laptop', requiresTargetSelection: true },
+            };
+            if (actionId === 'computer.control.status') return status('human');
             throw new Error(`Unexpected Computer RPC: ${actionId}`);
         });
-        const client = createComputerControlClient({ sessionId: 'release-confirmation', machineId: 'machine_1' }, executor.execute);
-        expect(await client.stopSharing()).toEqual({ ok: false, code: 'MACHINE_RPC_TIMEOUT' });
+        try {
+            calls.length = 0;
+            await act(async () => hook.getCurrent().stopSharing());
+            expect(calls).toEqual(['computer.target.close']);
+            expect(hook.getCurrent().selection).toMatchObject({ consentGranted: false, approvalDisplay: { requiresTargetSelection: true } });
+            expect(hook.getCurrent().failure).toBeNull();
+            expect(hook.getCurrent().busy).toBeNull();
+        } finally { await hook.unmount(); }
     });
 
     it('does not request picker thumbnails while refreshing control and waits for current grants before admitting the picture', async () => {
@@ -335,7 +401,7 @@ describe('useComputerSessionControl', () => {
         }
     });
 
-    it.each(['stale_capture', 'capture_expired', 'capture_generation_mismatch', 'capture_frame_mismatch', 'capture_coordinate_invalid', 'human_input_interruption_uncertain'] as const)('retains the exact source but blocks input after %s until capture is confirmed', async code => {
+    it.each(['stale_capture', 'capture_expired', 'capture_generation_mismatch', 'capture_frame_mismatch', 'capture_coordinate_invalid', 'human_input_interruption_uncertain', 'background_unavailable'] as const)('retains the exact source but blocks input after %s until capture is confirmed', async code => {
         const { machine, calls } = createMachine();
         const scope = { sessionId: 'input-refusal', machineId: 'machine_1' };
         const executor = executorWith(machine);
@@ -354,7 +420,7 @@ describe('useComputerSessionControl', () => {
         expect(hook.getCurrent().failure).toBeNull();
         expect(hook.getCurrent().canInput).toBe(true);
         expect(calls.filter(action => action === 'computer.capture')).toHaveLength(1);
-        expect(calls.filter(action => action === 'computer.target.select')).toHaveLength(code === 'human_input_interruption_uncertain' ? 1 : 0);
+        expect(calls.filter(action => action === 'computer.target.select')).toHaveLength(code === 'human_input_interruption_uncertain' || code === 'background_unavailable' ? 1 : 0);
         expect(calls).not.toContain('computer.input');
     });
     it('does not release the native quarantine when an explicit recapture still fails', async () => {

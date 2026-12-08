@@ -38,7 +38,7 @@ function createCliMemoryAccountContextReader(input: Readonly<{
   const scopeKey = resolveAccountSettingsScopeKey(credentials);
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   return async () => {
-    const catalog = await store.readPromptLibraryCatalog();
+    const catalog = await store.readPromptLibraryCatalog(undefined, { maintainSource: false });
     const absent = (catalog.status === 'ready' || catalog.status === 'partial')
       && !catalog.rows.some(row => row.record.key === 'coding')
       && !catalog.tombstones.some(row => row.key === 'coding')

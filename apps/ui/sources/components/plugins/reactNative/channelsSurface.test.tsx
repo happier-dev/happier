@@ -1,13 +1,14 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import * as React from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import {
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_ID_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_VERSION_V1,
-  DEFAULT_CONVERSATION_OBSERVATION_AGE_MS,
 } from '@happier-dev/channels-protocol/v1';
 import {
   PluginUiArtifactDigestV1Schema,
@@ -89,6 +90,7 @@ const CHANNELS_BINDINGS_RESOURCE = {
 } as const;
 
 type ChannelsHostMethod =
+  | 'admitAction'
   | 'executeAction'
   | 'readResource'
   | 'selectActionInput'
@@ -105,6 +107,13 @@ type ChannelDeliveriesValue = PluginAccountCollectionValue<typeof CHANNEL_DELIVE
 type ChannelDeliveriesRow = PluginCollectionRow<ChannelDeliveriesValue>;
 type ChannelDeliveriesCollection = PluginUiAccountCollectionForDefinition<typeof CHANNEL_DELIVERIES_COLLECTION>;
 type ChannelDeliveriesCollectionPage = Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
+
+const refuseSharing = async (): Promise<never> => {
+  throw new Error('Channels UI does not share Account Collection rows.');
+};
+/** Channels UI never reads or writes row sharing; every sharing member refuses. */
+const refusedSharing = Object.freeze({ setGrant: refuseSharing, listGrants: refuseSharing, revokeGrant: refuseSharing,
+  sharedWithMe: refuseSharing, get: refuseSharing, put: refuseSharing });
 
 function createChannelsSettingsSurfaceContextFixture(
   overrides: Omit<Partial<SurfaceContext>, 'mount' | 'target'> = {},
@@ -136,7 +145,6 @@ type ConnectionResourceRow = Readonly<{
   integrationPrincipalLabel?: string;
   enabled: boolean;
   deletionState: 'none' | 'pendingStopReconciliation' | 'finalizingDelete';
-  maximumObservationAgeMs: number;
   attention: Readonly<{
     historyGap: Readonly<{
       reportedAt: number;
@@ -216,11 +224,16 @@ function resourceDigest(digestCharacter: string): ResourceInvalidationDigest {
   return PluginUiArtifactDigestV1Schema.parse(`sha256:${digestCharacter.repeat(64)}`);
 }
 
-function connectionResourceContent(connections: readonly ConnectionResourceRow[], digestCharacter = 'c') {
+function connectionResourceContent(connections: readonly ConnectionResourceRow[], digestCharacter?: string) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ connections }));
   return {
     contentType: 'application/json',
-    digest: resourceDigest(digestCharacter),
-    bytes: new TextEncoder().encode(JSON.stringify({ connections })),
+    // Changed bytes must not impersonate the retained Resource's digest. An
+    // explicit digest remains available for tests controlling invalidation hints.
+    digest: digestCharacter === undefined
+      ? PluginUiArtifactDigestV1Schema.parse(`sha256:${createHash('sha256').update(bytes).digest('hex')}`)
+      : resourceDigest(digestCharacter),
+    bytes,
   };
 }
 
@@ -299,7 +312,6 @@ function connectionFixture(overrides: ConnectionResourceRowOverrides = {}): Conn
     integrationPrincipalLabel: 'Happier Relay',
     enabled: true,
     deletionState: 'none',
-    maximumObservationAgeMs: 120_000,
     attention: {
       historyGap: null,
       bestEffortBeforeDurableAdmission: false,
@@ -396,7 +408,6 @@ function offlineConnectionStateRow(overrides: Readonly<{
         pendingOldTransportStop: null,
         historyGap: null,
         pollFailure: null,
-        maximumObservationAgeMs: 60_000,
       },
     },
   };
@@ -628,7 +639,8 @@ function createOfflineChannelsDataClient(input: Readonly<{
   const deliveryQuery = vi.fn(async (
     request: Parameters<ChannelDeliveriesCollection['query']>[0],
   ): Promise<ChannelDeliveriesCollectionPage> => {
-    if (request.index !== CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention) {
+    if (request.index !== CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention
+      && request.index !== CHANNEL_DELIVERIES_INDEX_ID.byConnectionAttention) {
       throw new Error(`Unexpected direct delivery Collection index: ${request.index}.`);
     }
     if (request.limit !== undefined && request.limit > 200) {
@@ -711,6 +723,7 @@ function createOfflineChannelsDataClient(input: Readonly<{
     measureBatch: async () => {
       throw new Error('Channels offline policy does not size its direct state writes.');
     },
+    sharing: refusedSharing,
   } satisfies ChannelStateCollection;
   const deliveriesCollection = { query: deliveryQuery };
   const client: PluginUiDataClient = completePresentationPluginUiDataClient({
@@ -755,7 +768,6 @@ function deliveryResolutionRow(input: Readonly<{
       content: { text: 'Private delivery body that must not reach the management surface.' },
       deliveryKey: 'private-delivery-key',
       replyContext: null,
-      mentionPolicy: 'suppress',
       linkPreviewPolicy: 'suppress',
       state: input.state,
       attemptCount: 1,
@@ -839,6 +851,7 @@ function createDeliveryResolutionDataClient(input: Readonly<{
     measureBatch: async () => {
       throw new Error('Delivery-resolution UI does not size retained-custody writes.');
     },
+    sharing: refusedSharing,
   } satisfies ChannelDeliveriesCollection;
   const stateCollection = {
     identityTag: async () => {
@@ -864,6 +877,7 @@ function createDeliveryResolutionDataClient(input: Readonly<{
     measureBatch: async () => {
       throw new Error('Delivery-resolution UI does not size ingress-custody writes.');
     },
+    sharing: refusedSharing,
   } satisfies ChannelStateCollection;
   const client: PluginUiDataClient = completePresentationPluginUiDataClient({
     collection<TDefinition extends PluginAccountCollectionDefinition>(definition: TDefinition) {
@@ -910,8 +924,12 @@ function createChannelsHostApi(input: Readonly<{
     diagnostics: [],
   } satisfies PluginUiSurfaceContextV1;
   const handlers: PluginSurfaceHostApiHandlers = {};
-  // Only daemon transport is substituted. The mounted host admission, public
-  // SDK adapter, Resource subscription lifecycle and author hooks remain real.
+  // Supply the daemon and policy responses at the host boundary. The mounted
+  // transport, public SDK adapter, Resource subscription lifecycle and author hooks remain real.
+  if (methods.includes('admitAction')) handlers.admitAction = async (request) => {
+    PluginUiExecuteActionRequestV1Schema.parse(request.payload);
+    return { admitted: true };
+  };
   if (methods.includes('readResource')) handlers.readResource = async (request) => {
     const payload = request.payload;
     if (!isRecord(payload)) throw new Error('Expected a Resource read payload.');
@@ -958,7 +976,6 @@ function createChannelsHostApi(input: Readonly<{
   const adapter = createCanonicalPluginReactNativeHostApiAdapter({
     surface: createChannelsSettingsSurfaceContextFixture(),
     requestSurface,
-    requestIdPrefix: 'channels-settings',
     handleRequest: owner.handleRequest,
     installedMethods: owner.installedMethods,
   });
@@ -986,6 +1003,23 @@ function createChannelsHostApi(input: Readonly<{
 
 function findByTestId(node: ReactTestRenderer, testID: string) {
   return node.root.findAll((instance) => instance.props?.testID === testID);
+}
+
+/** Host decoding crosses an async import boundary; await the rendered contract, not a microtask count. */
+async function waitForChannelsSurface(
+  host: Pick<ReturnType<typeof createChannelsHostApi>, 'readResource'>,
+  assertion: () => void,
+): Promise<void> {
+  // Await the actual transport promises inside act so asynchronous decoding
+  // cannot publish between the assertion observer's attempts.
+  const reads = host.readResource.mock.results
+    .filter(result => result.type === 'return')
+    .map(result => result.value);
+  await act(async () => { await Promise.allSettled(reads); });
+  await vi.waitFor(async () => {
+    await flushHookEffects();
+    assertion();
+  });
 }
 
 function findPressableByTestId(node: ReactTestRenderer, testID: string) {
@@ -1347,9 +1381,12 @@ describe('Channels settings surface (real source, mounted)', () => {
       isMethodAvailable: (method) => method === 'context' || input.isDaemonReachable(),
     });
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({
-      surface: createChannelsPageSurfaceContextFixture(),
+      surface: createChannelsPageSurfaceContextFixture({
+        machineConnectionPending: false,
+        machineExecutionReady: input.isDaemonReachable(),
+        requesterExecutionReady: true,
+      }),
       requestSurface,
-      requestIdPrefix: 'channels-page',
       handleRequest: host.handleRequest,
       installedMethods: host.installedMethods,
       getInstalledMethods: () => host.installedMethods,
@@ -1369,6 +1406,32 @@ describe('Channels settings surface (real source, mounted)', () => {
       bytesBase64: Buffer.from(content.bytes).toString('base64'),
     };
   }
+
+  it.each(['app page', 'settings'] as const)('offers host Machine recovery from the Channels %s', async (entry) => {
+    const adapter = createRealMountChannelsHostApi({
+      isDaemonReachable: () => false,
+      readResource: vi.fn(),
+    });
+    const openMachineSetup = vi.fn();
+    const { presentationHost } = createChannelsBrandPresentationHost({});
+    const hostPresentation = { ...(presentationHost as object),
+      readMachineResourceRecovery: () => ({
+        description: 'Add a machine to continue.',
+        action: { label: 'Add a machine', onPress: openMachineSetup, testID: 'host-add-machine' },
+      }),
+    };
+    const surface = entry === 'app page' ? adapter.getSurfaceContext() : createChannelsSettingsSurfaceContextFixture({
+      machineConnectionPending: false, machineExecutionReady: false, requesterExecutionReady: true,
+    });
+    try {
+      renderer = await renderChannelsSurface(adapter.api as never, surface, hostPresentation, undefined, '');
+      expect(JSON.stringify(renderer.toJSON())).not.toContain('Resource execution is unavailable');
+      await act(async () => { findPressableByTestId(renderer!, 'host-add-machine').props.onPress(); });
+      expect(openMachineSetup).toHaveBeenCalledOnce();
+    } finally {
+      adapter.dispose();
+    }
+  });
 
   it('opens the Account-local policy editor during a real mounted daemon outage and returns online on reconnect', async () => {
     const connection = offlineConnectionStateRow();
@@ -1484,7 +1547,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     const targetedContributions = channelsProviderTargetedContributions();
     const data = createOfflineChannelsDataClient({ rows: [connection, binding] });
     const host = createChannelsHostApi({
-      methods: ['executeAction', 'selectActionInput', 'watchContext'],
+      methods: ['admitAction', 'executeAction', 'selectActionInput', 'watchContext'],
       readResource: async () => {
         throw Object.assign(new Error('Daemon Resource must not run in cold offline Account policy mode.'), {
           code: 'unavailable',
@@ -1579,7 +1642,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     const binding = offlineBindingStateRow();
     const data = createOfflineChannelsDataClient({ rows: [connection, binding] });
     const host = createChannelsHostApi({
-      methods: ['executeAction', 'watchContext'],
+      methods: ['admitAction', 'executeAction', 'watchContext'],
       readResource: async () => {
         throw new Error('Cold offline connection policy must not invoke a daemon Resource.');
       },
@@ -1612,7 +1675,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-connection-delete')).toHaveLength(0);
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
-      chooseFieldMenuOption(renderer!, 'channels-connection-observation-age', '5 minutes');
     });
     await act(async () => {
       await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
@@ -1631,12 +1693,63 @@ describe('Channels settings surface (real source, mounted)', () => {
           payload: expect.objectContaining({
             enabled: false,
             authorityEpoch: 3,
-            maximumObservationAgeMs: 5 * 60_000,
           }),
         }),
       }),
     ], expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(findByTestId(renderer, 'channels-binding-saved-pending-machine-reconciliation').length).toBeGreaterThan(0);
+  });
+
+  it('offers Reload when a newer Account policy wins before the offline Save', async () => {
+    const connection = offlineConnectionStateRow();
+    let queryFailure: Error | undefined;
+    const data = createOfflineChannelsDataClient({ rows: [connection], queryFailure: () => queryFailure });
+    const host = createChannelsHostApi({
+      methods: ['admitAction', 'executeAction', 'watchContext'],
+      readResource: async () => {
+        throw new Error('Offline Save uses the Account Collection.');
+      },
+    });
+
+    renderer = await renderChannelsSurface(host.hostApi, undefined, undefined, data.client);
+    await act(async () => {
+      findPressableByTestId(renderer!, 'channels-connection-connection-offline-1').props.onPress();
+    });
+    await act(async () => {
+      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
+    });
+    const newer = offlineConnectionStateRow({ revision: connection.revision + 1 });
+    data.rows.set(connection.rowId, newer);
+    // Keep the list on the revision the person edited, even during the
+    // post-Save refresh. The next get sees the concurrent writer's revision.
+    queryFailure = new Error('Temporary Collection query failure');
+
+    await act(async () => {
+      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+    });
+    await flushHookEffects();
+
+    expect(data.rows.get(connection.rowId)).toEqual(newer);
+    expect(data.batch).not.toHaveBeenCalled();
+    expect(findByTestId(renderer, 'channels-connection-source-changed').length).toBeGreaterThan(0);
+    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
+    expect(findByTestId(renderer, 'channels-save-error')).toHaveLength(0);
+
+    await act(async () => {
+      findPressableByTestId(renderer!, 'channels-connection-source-changed-reload').props.onPress();
+    });
+    await flushHookEffects();
+    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
+
+    queryFailure = undefined;
+    await act(async () => {
+      findPressableByTestId(renderer!, 'channels-connection-source-changed-reload').props.onPress();
+    });
+    await flushHookEffects();
+
+    expect(findByTestId(renderer, 'channels-connection-source-changed')).toHaveLength(0);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(true);
   });
 
   it('paginates the bounded 256-row Account-local binding index through the Data-owned 200-row page ceiling', async () => {
@@ -1909,7 +2022,7 @@ describe('Channels settings surface (real source, mounted)', () => {
       batchFailure: () => batchFailure,
     });
     const host = createChannelsHostApi({
-      methods: ['executeAction', 'watchContext'],
+      methods: ['admitAction', 'executeAction', 'watchContext'],
       readResource: async () => {
         throw new Error('A cold offline Account policy mutation must not reach the daemon Resource.');
       },
@@ -1968,7 +2081,7 @@ describe('Channels settings surface (real source, mounted)', () => {
       batchFailureAfterCommit: () => batchFailureAfterCommit,
     });
     const host = createChannelsHostApi({
-      methods: ['executeAction', 'watchContext'],
+      methods: ['admitAction', 'executeAction', 'watchContext'],
       readResource: async () => {
         throw new Error('A cold offline Account policy mutation must not reach the daemon Resource.');
       },
@@ -2024,7 +2137,7 @@ describe('Channels settings surface (real source, mounted)', () => {
       batchFailureAfterCommit: () => batchFailureAfterCommit,
     });
     const host = createChannelsHostApi({
-      methods: ['executeAction', 'watchContext'],
+      methods: ['admitAction', 'executeAction', 'watchContext'],
       readResource: async () => {
         throw new Error('A cold offline Account policy mutation must not reach the daemon Resource.');
       },
@@ -2042,7 +2155,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
-      chooseFieldMenuOption(renderer!, 'channels-connection-observation-age', '5 minutes');
     });
     await act(async () => {
       await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
@@ -2055,7 +2167,6 @@ describe('Channels settings surface (real source, mounted)', () => {
         payload: {
           enabled: false,
           authorityEpoch: 3,
-          maximumObservationAgeMs: 5 * 60_000,
         },
       },
     });
@@ -2073,7 +2184,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(data.query.mock.calls.length).toBeGreaterThan(readsBeforeExplicitReread);
     expect(findByTestId(renderer, 'channels-save-outcome-unknown')).toHaveLength(0);
     expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
-    expect(fieldMenuValue(renderer, 'channels-connection-observation-age')).toBe('5 minutes');
     expect(host.readResource).not.toHaveBeenCalled();
   });
 
@@ -2154,13 +2264,17 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     expect(host.readResource.mock.calls.length).toBeGreaterThan(readsBeforeExplicitRefresh);
     expect(resolveReconciliationRead).toBeDefined();
+    expect(findByTestId(renderer, 'channels-binding-outcome-unknown-reconcile-binding-1').length).toBeGreaterThan(0);
+    expect(findPressableByTestId(renderer, 'channels-binding-pause-binding-1').props.disabled).toBe(true);
     await act(async () => {
       resolveReconciliationRead?.(bindingResourceContent([binding]));
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-binding-outcome-unknown-reconcile-binding-1')).toHaveLength(0);
-    expect(findPressableByTestId(renderer, 'channels-binding-pause-binding-1').props.disabled).toBe(false);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-binding-outcome-unknown-reconcile-binding-1')).toHaveLength(0);
+      expect(findPressableByTestId(renderer!, 'channels-binding-pause-binding-1').props.disabled).toBe(false);
+    });
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-binding-pause-binding-1').props.onPress();
       await Promise.resolve();
@@ -2224,13 +2338,17 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
 
     expect(resolveReconciliationRead).toBeDefined();
+    expect(findByTestId(renderer, 'channels-binding-outcome-unknown-reconcile').length).toBeGreaterThan(0);
+    expect(findPressableByTestId(renderer, 'channels-binding-pause-binding-2').props.disabled).toBe(true);
     await act(async () => {
       resolveReconciliationRead?.(bindingResourceContent(bindings, bindingDigestCharacter));
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-binding-outcome-unknown-reconcile')).toHaveLength(0);
-    expect(findPressableByTestId(renderer, 'channels-binding-pause-binding-2').props.disabled).toBe(false);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-binding-outcome-unknown-reconcile')).toHaveLength(0);
+      expect(findPressableByTestId(renderer!, 'channels-binding-pause-binding-2').props.disabled).toBe(false);
+    });
   });
 
   it('keeps conversations joined to the exact bot when provider types differ', async () => {
@@ -2415,7 +2533,6 @@ describe('Channels settings surface (real source, mounted)', () => {
           connectionId: connection.connectionId,
           expectedRevision: connection.revision,
           enabled: false,
-          maximumObservationAgeMs: 5 * 60_000,
         });
         return {
           kind: 'updated',
@@ -2470,7 +2587,6 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
-      chooseFieldMenuOption(renderer!, 'channels-connection-observation-age', '5 minutes');
     });
     await act(async () => {
       await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
@@ -2541,7 +2657,7 @@ describe('Channels settings surface (real source, mounted)', () => {
         integrationPrincipalLabel: 'Alpha',
       }),
       connectionFixture({
-        connectionId: 'connection-warning-zinnia',
+        connectionId: 'connection-live-zinnia',
         integrationPrincipalLabel: 'Zinnia',
         attention: { bestEffortBeforeDurableAdmission: true },
       }),
@@ -2549,6 +2665,7 @@ describe('Channels settings surface (real source, mounted)', () => {
         connectionId: 'connection-danger-bravo',
         integrationPrincipalLabel: 'Bravo',
         attention: {
+          outwardDelivery: { retryDue: false, notDelivered: false, partial: true, outcomeUnknown: false },
           historyGap: {
             reportedAt: 1_700_000_000_000,
             reason: 'applicationAdmissionLost',
@@ -2558,7 +2675,10 @@ describe('Channels settings surface (real source, mounted)', () => {
       connectionFixture({
         connectionId: 'connection-warning-charlie',
         integrationPrincipalLabel: 'Charlie',
-        attention: { oldTransportStopUnconfirmed: true },
+        attention: { pollFailure: {
+          phase: 'blocked', attemptCount: 5, retryNotBeforeMs: null,
+          evidence: { kind: 'provider', reason: 'credentialInvalid' },
+        } },
       }),
     ];
     let digestCharacter = 'c';
@@ -2573,8 +2693,8 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(rowOrder).toEqual([
       'channels-connection-connection-danger-bravo',
       'channels-connection-connection-warning-charlie',
-      'channels-connection-connection-warning-zinnia',
       'channels-connection-connection-alpha',
+      'channels-connection-connection-live-zinnia',
       'channels-connection-connection-zulu',
     ]);
 
@@ -2587,6 +2707,7 @@ describe('Channels settings surface (real source, mounted)', () => {
         connectionId: 'connection-alpha',
         integrationPrincipalLabel: 'Alpha',
         attention: {
+          outwardDelivery: { retryDue: false, notDelivered: false, partial: true, outcomeUnknown: false },
           historyGap: {
             reportedAt: 1_700_000_000_000,
             reason: 'applicationAdmissionLost',
@@ -2594,7 +2715,7 @@ describe('Channels settings surface (real source, mounted)', () => {
         },
       }),
       connectionFixture({
-        connectionId: 'connection-warning-zinnia',
+        connectionId: 'connection-live-zinnia',
         integrationPrincipalLabel: 'Zinnia',
         attention: { bestEffortBeforeDurableAdmission: true },
       }),
@@ -2605,7 +2726,10 @@ describe('Channels settings surface (real source, mounted)', () => {
       connectionFixture({
         connectionId: 'connection-warning-charlie',
         integrationPrincipalLabel: 'Charlie',
-        attention: { oldTransportStopUnconfirmed: true },
+        attention: { pollFailure: {
+          phase: 'blocked', attemptCount: 5, retryNotBeforeMs: null,
+          evidence: { kind: 'provider', reason: 'credentialInvalid' },
+        } },
       }),
     ];
     digestCharacter = 'd';
@@ -2614,58 +2738,17 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
 
-    const refreshedRowOrder = [...new Set(renderedTestIds(renderer).filter(
-      (testID) => testID.startsWith('channels-connection-') && !testID.startsWith('channels-connection-status-'),
-    ))];
-    expect(refreshedRowOrder).toEqual([
-      'channels-connection-connection-alpha',
-      'channels-connection-connection-warning-charlie',
-      'channels-connection-connection-warning-zinnia',
-      'channels-connection-connection-danger-bravo',
-      'channels-connection-connection-zulu',
-    ]);
-  });
-
-  it('offers the bounded human observation-age presets through the update Action', async () => {
-    const connection = connectionFixture();
-    const host = createChannelsHostApi({
-      readResource: async () => connectionResourceContent([connection]),
-    });
-    renderer = await renderChannelsSurface(host.hostApi);
-
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-connection-1').props.onPress();
-    });
-    await flushHookEffects();
-
-    const save = () => findPressableByTestId(renderer!, 'channels-connection-save');
-
-    await act(async () => {
-      chooseFieldMenuOption(renderer!, 'channels-connection-observation-age', '1 minute');
-    });
-    await act(async () => {
-      await save().props.onPress();
-    });
-    await flushHookEffects();
-    expect(host.executeAction).toHaveBeenLastCalledWith('connection/update-v1', {
-      connectionId: connection.connectionId,
-      expectedRevision: connection.revision,
-      enabled: connection.enabled,
-      maximumObservationAgeMs: 60_000,
-    });
-
-    await act(async () => {
-      chooseFieldMenuOption(renderer!, 'channels-connection-observation-age', '30 days');
-    });
-    await act(async () => {
-      await save().props.onPress();
-    });
-    await flushHookEffects();
-    expect(host.executeAction).toHaveBeenLastCalledWith('connection/update-v1', {
-      connectionId: connection.connectionId,
-      expectedRevision: connection.revision,
-      enabled: connection.enabled,
-      maximumObservationAgeMs: 30 * 86_400_000,
+    await waitForChannelsSurface(host, () => {
+      const refreshedRowOrder = [...new Set(renderedTestIds(renderer!).filter(
+        (testID) => testID.startsWith('channels-connection-') && !testID.startsWith('channels-connection-status-'),
+      ))];
+      expect(refreshedRowOrder).toEqual([
+        'channels-connection-connection-alpha',
+        'channels-connection-connection-warning-charlie',
+        'channels-connection-connection-danger-bravo',
+        'channels-connection-connection-live-zinnia',
+        'channels-connection-connection-zulu',
+      ]);
     });
   });
 
@@ -2727,12 +2810,16 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(host.readResource.mock.calls.length).toBeGreaterThan(readsBeforeExplicitRefresh);
     expect(resolveReconciliationRead).toBeDefined();
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
+    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
     await act(async () => {
       resolveReconciliationRead?.(connectionResourceContent([connection]));
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-save-outcome-unknown')).toHaveLength(0);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-save-outcome-unknown')).toHaveLength(0);
+      expect(findPressableByTestId(renderer!, 'channels-connection-save').props.disabled).toBe(false);
+    });
     await act(async () => {
       await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
     });
@@ -2790,12 +2877,16 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
     expect(resolveReconciliationRead).toBeDefined();
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
+    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
     await act(async () => {
       resolveReconciliationRead?.(connectionResourceContent([connection]));
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-save-outcome-unknown')).toHaveLength(0);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-save-outcome-unknown')).toHaveLength(0);
+      expect(findPressableByTestId(renderer!, 'channels-connection-save').props.disabled).toBe(false);
+    });
   });
 
   it('keeps an unknown update locked across a live revision until the user requests a reread', async () => {
@@ -2831,7 +2922,7 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     connection = connectionFixture({
       revision: 5,
-      maximumObservationAgeMs: 240_000,
+      enabled: false,
     });
     digestCharacter = 'd';
     await act(async () => {
@@ -2841,8 +2932,9 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
     expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
-    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(true);
-    expect(fieldMenuValue(renderer, 'channels-connection-observation-age')).toBe('4 minutes');
+    await waitForChannelsSurface(host, () => {
+      expect(findPressableByTestId(renderer!, 'channels-connection-enabled').props.checked).toBe(false);
+    });
 
     deferReconciliationRead = true;
     await act(async () => {
@@ -2855,7 +2947,9 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-save-outcome-unknown')).toHaveLength(0);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-save-outcome-unknown')).toHaveLength(0);
+    });
   });
 
   it('preserves a connection policy draft when its row collapses and reopens', async () => {
@@ -2871,7 +2965,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
-      chooseFieldMenuOption(renderer!, 'channels-connection-observation-age', '5 minutes');
     });
 
     await act(async () => {
@@ -2884,7 +2977,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
 
     expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
-    expect(fieldMenuValue(renderer, 'channels-connection-observation-age')).toBe('5 minutes');
   });
 
   it('preserves an unsaved connection draft and blocks it from overwriting a newer revision', async () => {
@@ -2901,12 +2993,10 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
-      chooseFieldMenuOption(renderer!, 'channels-connection-observation-age', '5 minutes');
     });
 
     connection = connectionFixture({
       revision: 5,
-      maximumObservationAgeMs: 240_000,
     });
     digestCharacter = 'd';
     await act(async () => {
@@ -2915,9 +3005,10 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
 
     expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
-    expect(fieldMenuValue(renderer, 'channels-connection-observation-age')).toBe('5 minutes');
-    expect(findByTestId(renderer, 'channels-connection-source-changed').length).toBeGreaterThan(0);
-    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-connection-source-changed').length).toBeGreaterThan(0);
+      expect(findPressableByTestId(renderer!, 'channels-connection-save').props.disabled).toBe(true);
+    });
     await act(async () => {
       await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
     });
@@ -2970,7 +3061,10 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
 
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
-    expect(deferredReads).toHaveLength(1);
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(deferredReads).toHaveLength(1);
+    });
     const resolveRequestedRead = deferredReads.shift();
     if (!resolveRequestedRead) throw new Error('Expected the requested Resource reread.');
     await act(async () => {
@@ -2978,7 +3072,9 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-save-outcome-unknown')).toHaveLength(0);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-save-outcome-unknown')).toHaveLength(0);
+    });
   });
 
   it('retains a last-known-good list and offers a refresh after a Resource refresh error', async () => {
@@ -3054,6 +3150,7 @@ describe('Channels settings surface (real source, mounted)', () => {
   });
 
   it('keeps an empty Resource snapshot visible with its freshness notice after a refresh error', async () => {
+    const data = createOfflineChannelsDataClient({ rows: [] });
     let failRefresh = false;
     const host = createChannelsHostApi({
       readResource: async () => {
@@ -3065,9 +3162,11 @@ describe('Channels settings surface (real source, mounted)', () => {
         return connectionResourceContent([]);
       },
     });
-    renderer = await renderChannelsSurface(host.hostApi);
+    renderer = await renderChannelsSurface(host.hostApi, undefined, undefined, data.client);
+    const attentionReads = () => data.query.mock.calls.filter(([request]) => request.index === CHANNEL_STATE_INDEX_ID.byAttention);
 
     expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
+    expect(attentionReads()).toHaveLength(0);
     failRefresh = true;
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-resource-refresh').props.onPress();
@@ -3077,6 +3176,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
     expect(findByTestId(renderer, 'channels-resource-stale').length).toBeGreaterThan(0);
     expect(findByTestId(renderer, 'channels-resource-stale-action').length).toBeGreaterThan(0);
+    expect(attentionReads()).toHaveLength(1);
   });
 
   it('opens only the exact admitted Channels setup Action through the host-owned input selector', async () => {
@@ -3130,7 +3230,9 @@ describe('Channels settings surface (real source, mounted)', () => {
       expect.objectContaining({ signal: expect.anything() }),
     );
     expect(host.executeAction).not.toHaveBeenCalled();
-    expect(findByTestId(renderer, 'channels-provider-setup-selection-unavailable')).toHaveLength(0);
+    for (const state of ['stale', 'invalid', 'unavailable']) {
+      expect(findByTestId(renderer, `channels-provider-setup-selection-${state}`)).toHaveLength(0);
+    }
   });
 
   it.each([false, true])('prepares a submitted provider and presents its known failure (%s)', async (fails) => {
@@ -3295,7 +3397,9 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-provider-setup-outcome-unknown')).toHaveLength(0);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-provider-setup-outcome-unknown')).toHaveLength(0);
+    });
     expect(findPressableByTestId(
       renderer,
       'channels-provider-setup-example.channel.beta-provider',
@@ -3371,9 +3475,6 @@ describe('Channels settings surface (real source, mounted)', () => {
           providerSetupInput,
           credentialRef,
           selectedTransport: 'checkpointedPull',
-          // Setup seeds the Channels domain freshness default, not the smallest
-          // value an owner is allowed to configure.
-          maximumObservationAgeMs: DEFAULT_CONVERSATION_OBSERVATION_AGE_MS,
         });
         if (!isRecord(payload)) throw new Error('Expected a connection-create input object.');
         expect(payload.providerSelection).toEqual(selection);
@@ -3418,8 +3519,10 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     expect(host.executeAction).toHaveBeenCalledTimes(2);
     expect(host.readResource.mock.calls.length).toBeGreaterThan(readsBeforeCreate);
-    expect(findByTestId(renderer, 'channels-connection-connection-created')).not.toHaveLength(0);
-    expect(findByTestId(renderer, 'channels-connection-detail')).not.toHaveLength(0);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-connection-connection-created')).not.toHaveLength(0);
+      expect(findByTestId(renderer!, 'channels-connection-detail')).not.toHaveLength(0);
+    });
   });
 
   it('locks an ambiguous connection creation until an explicit fresh Resource reread completes', async () => {
@@ -3517,7 +3620,9 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-provider-setup-creation-outcome-unknown')).toHaveLength(0);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-provider-setup-creation-outcome-unknown')).toHaveLength(0);
+    });
     expect(findByTestId(renderer, 'channels-provider-setup-connection-form')).toHaveLength(0);
   });
 
@@ -3676,7 +3781,8 @@ describe('Channels settings surface (real source, mounted)', () => {
       methods: ['executeAction', 'readResource', 'selectActionInput', 'watchContext', 'watchResource'],
       readResource: async () => connectionResourceContent([]),
       selectActionInput: async () => {
-        throw Object.assign(new Error(diagnostic), { code: 'stale_surface' });
+        throw new PluginError({ code: 'stale_surface', message: diagnostic,
+          diagnostics: [{ code: 'action_retired', severity: 'error' }] });
       },
     });
 
@@ -3700,10 +3806,10 @@ describe('Channels settings surface (real source, mounted)', () => {
       expect.objectContaining({ signal: expect.anything() }),
     );
     expect(host.executeAction).not.toHaveBeenCalled();
-    const unavailable = findByTestId(renderer, 'channels-provider-setup-selection-unavailable');
-    expect(unavailable.some((instance) => (
+    expect(findByTestId(renderer, 'channels-provider-setup-selection-stale').length).toBeGreaterThan(0);
+    expect(renderer!.root.findAll((instance) => (
       instance.props?.role === 'alert' && instance.props?.accessibilityLiveRegion === 'assertive'
-    ))).toBe(true);
+    )).length).toBeGreaterThan(0);
     expect(JSON.stringify(renderer.toJSON())).not.toContain(diagnostic);
   });
 
@@ -3730,7 +3836,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-connections-retry').length).toBeGreaterThan(0);
   });
 
-  it('shows a pending stop-reconciliation fact without treating it as transport quiescence', async () => {
+  it('keeps a retained pending deletion visible as explicit cleanup recovery', async () => {
     const host = createChannelsHostApi({
       readResource: async () => connectionResourceContent([
         connectionFixture({ deletionState: 'pendingStopReconciliation' }),
@@ -3740,7 +3846,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     renderer = await renderChannelsSurface(host.hostApi);
 
     expect(findByTestId(renderer, 'channels-connection-status-connection-1').length).toBeGreaterThan(0);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Stop reconciliation pending');
+    expect(JSON.stringify(renderer.toJSON())).toContain('Delete again to finish cleanup');
   });
 
   it('discloses a scheduled poll retry without offering a duplicate manual retry', async () => {
@@ -3781,7 +3887,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(host.executeAction).not.toHaveBeenCalled();
   });
 
-  it('retries only the exact blocked poll state through the present-user Action and rereads the connection', async () => {
+  it('retries the blocked connection through the owner Action and rereads its current state', async () => {
     let connection = connectionFixture({
       revision: 8,
       authorityEpoch: 5,
@@ -3799,10 +3905,10 @@ describe('Channels settings surface (real source, mounted)', () => {
       readResource: async () => connectionResourceContent([connection], digestCharacter),
       executeAction: async (actionId, payload) => {
         expect(actionId).toBe(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPollRetry);
+        // The Action owner reads the current poll state; callers supply only
+        // its connection identity, never a competing revision/epoch check.
         expect(payload).toEqual({
           connectionId: 'connection-1',
-          expectedRevision: 8,
-          authorityEpoch: 5,
         });
         connection = connectionFixture({
           revision: 9,
@@ -3829,10 +3935,10 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(disclosure.some((instance) => (
       instance.props?.role === 'alert' && instance.props?.accessibilityLiveRegion === 'assertive'
     ))).toBe(true);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Conversation polling needs attention');
+    expect(JSON.stringify(renderer.toJSON())).toContain('Connection needs attention');
     expect(JSON.stringify(renderer.toJSON())).not.toContain('credentialInvalid');
     const retry = findPressableByTestId(renderer, 'channels-connection-poll-retry');
-    expect(retry.props.accessibilityLabel).toBe('Retry polling');
+    expect(retry.props.accessibilityLabel).toBe('Retry connection');
 
     const readsBeforeRetry = host.readResource.mock.calls.length;
     await act(async () => {
@@ -3842,8 +3948,10 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     expect(host.executeAction).toHaveBeenCalledTimes(1);
     expect(host.readResource.mock.calls.length).toBeGreaterThan(readsBeforeRetry);
-    expect(findByTestId(renderer, 'channels-poll-blocked-disclosure')).toHaveLength(0);
-    expect(findByTestId(renderer, 'channels-connection-poll-retry')).toHaveLength(0);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-poll-blocked-disclosure')).toHaveLength(0);
+      expect(findByTestId(renderer!, 'channels-connection-poll-retry')).toHaveLength(0);
+    });
   });
 
   it('deletes an active connection through its canonical Action and rereads current lifecycle state', async () => {
@@ -3888,8 +3996,13 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-connection-lifecycle-confirmation')).toHaveLength(0);
     expect(host.executeAction).toHaveBeenCalledTimes(1);
     expect(host.readResource.mock.calls.length).toBeGreaterThan(readsBeforeDelete);
-    expect(findByTestId(renderer, 'channels-connection-delete')).toHaveLength(0);
-    expect(findByTestId(renderer, 'channels-connection-accept-loss').length).toBeGreaterThan(0);
+    await waitForChannelsSurface(host, () => {
+      // Pending cleanup is recovered by Delete again, never an accept-loss journey.
+      expect(JSON.stringify(renderer!.toJSON())).toContain('Delete again to finish cleanup');
+      expect(findByTestId(renderer!, 'channels-connection-delete').length).toBeGreaterThan(0);
+      expect(findByTestId(renderer!, 'channels-connection-accept-loss')).toHaveLength(0);
+      expect(findPressableByTestId(renderer!, 'channels-connection-save').props.disabled).toBe(true);
+    });
   });
 
   it('announces deletion once only after the post-Action Resource reread omits the connection', async () => {
@@ -3929,7 +4042,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
   });
 
-  it('offers explicit accept-loss while pending deletion remains visibly and accessibly truthful', async () => {
+  it('recovers a retained pending deletion through explicit Delete without an accept-loss journey', async () => {
     let pendingConnection = connectionFixture({
       revision: 7,
       deletionState: 'pendingStopReconciliation',
@@ -3939,17 +4052,14 @@ describe('Channels settings surface (real source, mounted)', () => {
     const host = createChannelsHostApi({
       readResource: async () => connectionResourceContent([pendingConnection], digestCharacter),
       executeAction: async (actionId, payload) => {
-        expect(actionId).toBe(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionAbandon);
+        expect(actionId).toBe(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete);
         expect(payload).toEqual({ connectionId: 'connection-1', expectedRevision: 7 });
         pendingConnection = connectionFixture({
           revision: 8,
           authorityEpoch: 3,
           enabled: false,
           deletionState: 'finalizingDelete',
-          attention: {
-            oldTransportStopUnconfirmed: true,
-            acceptedPossibleLoss: true,
-          },
+          attention: {},
         });
         digestCharacter = 'd';
         return {
@@ -3957,7 +4067,7 @@ describe('Channels settings surface (real source, mounted)', () => {
           connectionId: 'connection-1',
           revision: 8,
           authorityEpoch: 3,
-          acceptedPossibleLoss: true,
+          acceptedPossibleLoss: false,
         };
       },
     });
@@ -3968,28 +4078,21 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-connection-delete')).toHaveLength(0);
-    const acceptLoss = findPressableByTestId(renderer!, 'channels-connection-accept-loss');
-    expect(findByTestId(renderer, 'channels-connection-update-unavailable').some((instance) => (
-      instance.props?.role === 'alert' && instance.props?.accessibilityLiveRegion === 'assertive'
-    ))).toBe(true);
-    expect(findByTestId(renderer, 'channels-old-transport-stop-unconfirmed').some((instance) => (
-      instance.props?.role === 'alert' && instance.props?.accessibilityLiveRegion === 'assertive'
-    ))).toBe(true);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Stop reconciliation pending');
-    expect(JSON.stringify(renderer.toJSON())).toContain('Previous transport may still be running');
+    const deleteConnection = findPressableByTestId(renderer!, 'channels-connection-delete');
+    expect(findByTestId(renderer, 'channels-connection-accept-loss')).toHaveLength(0);
+    expect(findByTestId(renderer, 'channels-old-transport-stop-unconfirmed')).toHaveLength(0);
 
     await act(async () => {
-      await acceptLoss.props.onPress();
+      await deleteConnection.props.onPress();
     });
     await flushHookEffects();
 
     expect(host.executeAction).toHaveBeenCalledTimes(1);
     expect(findByTestId(renderer, 'channels-connection-accept-loss')).toHaveLength(0);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Possible message loss was accepted');
+    expect(JSON.stringify(renderer.toJSON())).toContain('Deletion cleanup in progress');
   });
 
-  it('offers accept-loss for transfer custody and removes it after loss was accepted', async () => {
+  it('keeps retained transfer attention inert and presents only real deletion cleanup', async () => {
     const pendingTransfer = connectionFixture({
       revision: 7,
       attention: { oldTransportStopUnconfirmed: true },
@@ -4002,9 +4105,9 @@ describe('Channels settings surface (real source, mounted)', () => {
       findPressableByTestId(renderer!, 'channels-connection-connection-1').props.onPress();
     });
     await flushHookEffects();
-    expect(findByTestId(renderer, 'channels-connection-delete')).toHaveLength(0);
-    expect(findByTestId(renderer, 'channels-connection-accept-loss').length).toBeGreaterThan(0);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Previous transport may still be running');
+    expect(findByTestId(renderer, 'channels-connection-delete').length).toBeGreaterThan(0);
+    expect(findByTestId(renderer, 'channels-connection-accept-loss')).toHaveLength(0);
+    expect(findByTestId(renderer, 'channels-old-transport-stop-unconfirmed')).toHaveLength(0);
     expect(transferHost.executeAction).not.toHaveBeenCalled();
 
     act(() => renderer?.unmount());
@@ -4026,7 +4129,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-connection-delete')).toHaveLength(0);
     expect(findByTestId(renderer, 'channels-connection-accept-loss')).toHaveLength(0);
     expect(JSON.stringify(renderer.toJSON())).toContain('Deletion cleanup in progress');
-    expect(JSON.stringify(renderer.toJSON())).toContain('Possible message loss was accepted');
+    expect(findByTestId(renderer, 'channels-old-transport-stop-unconfirmed')).toHaveLength(0);
     expect(finalizingHost.executeAction).not.toHaveBeenCalled();
   });
 
@@ -4049,8 +4152,10 @@ describe('Channels settings surface (real source, mounted)', () => {
       host.invalidateResource(resourceDigest(digestCharacter));
     });
     await flushHookEffects();
-    expect(findByTestId(renderer, 'channels-connection-detail')).toHaveLength(0);
-    expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-connection-detail')).toHaveLength(0);
+      expect(findByTestId(renderer!, 'channels-connections-empty').length).toBeGreaterThan(0);
+    });
 
     connections = [connectionFixture({ connectionId: 'connection-new', revision: 1 })];
     digestCharacter = 'e';
@@ -4058,9 +4163,11 @@ describe('Channels settings surface (real source, mounted)', () => {
       host.invalidateResource(resourceDigest(digestCharacter));
     });
     await flushHookEffects();
-    expect(findByTestId(renderer, 'channels-connection-connection-new').length).toBeGreaterThan(0);
-    expect(findPressableByTestId(renderer, 'channels-connection-connection-new').props.accessibilityExpanded).toBe(false);
-    expect(findByTestId(renderer, 'channels-connection-detail')).toHaveLength(0);
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-connection-connection-new').length).toBeGreaterThan(0);
+      expect(findPressableByTestId(renderer!, 'channels-connection-connection-new').props.accessibilityExpanded).toBe(false);
+      expect(findByTestId(renderer!, 'channels-connection-detail')).toHaveLength(0);
+    });
   });
 
   it('keeps independent socket and history-gap continuity disclosures humanized and accessible', async () => {
@@ -4090,16 +4197,19 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(bestEffortDisclosure.length).toBeGreaterThan(0);
     expect(historyGapDisclosure.length).toBeGreaterThan(0);
     expect(bestEffortDisclosure.some((instance) => (
-      instance.props?.role === 'alert' && instance.props?.accessibilityLiveRegion === 'assertive'
+      instance.props?.role === 'status' && instance.props?.accessibilityLiveRegion === 'polite'
     ))).toBe(true);
+    // A reported historical gap is informational, not a new actionable failure.
+    expect(historyGapDisclosure.some((instance) => instance.props?.role === 'alert')).toBe(false);
     expect(historyGapDisclosure.some((instance) => (
-      instance.props?.role === 'alert' && instance.props?.accessibilityLiveRegion === 'assertive'
+      instance.props?.role === 'status' && instance.props?.accessibilityLiveRegion === 'polite'
     ))).toBe(true);
 
     const rendered = JSON.stringify(renderer.toJSON());
-    expect(rendered).toContain('Messages received through this live connection can be lost before Happier records their admission.');
-    expect(rendered).toContain('Happier could not confirm the admission of some received messages.');
-    expect(rendered).toContain(new Intl.DateTimeFormat(undefined, {
+    expect(rendered).toContain('Messages that arrive while the selected machine is offline or restarting may not reach Happier.');
+    // OWNER-RULINGS TRI-05: reportedAt is observation time, not an imported-history cutoff.
+    expect(rendered).toContain('Older messages may not have been imported');
+    expect(rendered).not.toContain(new Intl.DateTimeFormat(undefined, {
       dateStyle: 'medium',
       timeStyle: 'short',
     }).format(new Date(reportedAt)));
@@ -4527,7 +4637,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     ).props.disabled).toBe(false);
   });
 
-  it('discloses accepted old-transport loss custody without exposing transport details', async () => {
+  it('reads retained old-transport loss fields without projecting a stop journey or transport details', async () => {
     const host = createChannelsHostApi({
       readResource: async () => connectionResourceContent([connectionFixture({
         attention: {
@@ -4544,14 +4654,10 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
 
     const disclosure = findByTestId(renderer, 'channels-old-transport-stop-unconfirmed');
-    expect(disclosure.length).toBeGreaterThan(0);
-    expect(disclosure.some((instance) => (
-      instance.props?.role === 'alert' && instance.props?.accessibilityLiveRegion === 'assertive'
-    ))).toBe(true);
+    expect(disclosure).toHaveLength(0);
 
     const rendered = JSON.stringify(renderer.toJSON());
-    expect(rendered).toContain('Possible message loss was accepted');
-    expect(rendered).toContain('Happier has not claimed the old transport stopped.');
+    expect(findByTestId(renderer, 'channels-connection-accept-loss')).toHaveLength(0);
     expect(rendered).not.toContain('materializationId');
     expect(rendered).not.toContain('serverIdentityId');
   });
@@ -4615,8 +4721,13 @@ describe('Channels settings surface (real source, mounted)', () => {
     const settingsContent = findByTestId(renderer, 'channels-settings-content')[0];
     expect(settingsContent).toBeDefined();
     expect(hasRenderedAncestor(settingsContent!, 'ScrollView')).toBe(true);
-    const scrollers = renderer.root.findAll((instance) => hasRenderedHostType(instance, 'ScrollView'));
-    expect(scrollers.some((scroll) => StyleSheet.flatten(scroll.props.contentContainerStyle).padding === surface.theme.spacing.large)).toBe(true);
+    const screen = findByTestId(renderer, 'channels-surface').find(instance => hasRenderedHostType(instance, 'View'));
+    expect(StyleSheet.flatten(screen?.props.style)).toMatchObject({
+      paddingTop: safeAreaInsets.top,
+      paddingRight: safeAreaInsets.right,
+      paddingBottom: safeAreaInsets.bottom,
+      paddingLeft: safeAreaInsets.left,
+    });
     act(() => renderer?.unmount());
     renderer = await renderChannelsSurface(host.hostApi, createChannelsPageSurfaceContextFixture());
     expect(findByTestId(renderer, 'channels-page-row-binding-1').length).toBeGreaterThan(0);

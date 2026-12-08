@@ -57,7 +57,7 @@ describe('ephemeral Runner activation (SQLite integration)', () => {
                 },
             },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false });
         app.register(rateLimit, { global: false });
         app.setValidatorCompiler(validatorCompiler);

@@ -1,17 +1,22 @@
-import type { ToolCall, TranscriptAccountActor } from "@happier-dev/session-core/messages";
+import type { Message, ToolCall, TranscriptAccountActor } from "@happier-dev/session-core/messages";
 import type { Metadata } from '@happier-dev/session-core/state';
 import { SessionQuestionHandlerV1Schema, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 
 import { knownTools } from '@/components/tools/catalog';
 import { inferToolNameForRendering } from '@/components/tools/normalization/policy/toolNameInference';
-import { formatMCPTitle, formatMCPToolSubtitle } from '@/components/tools/renderers/system/MCPToolView';
+import { formatMCPTitle, formatMCPToolSubtitle } from '@/components/tools/renderers/system/mcpToolTitle';
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAskUserQuestionAnsweredByLabel } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { resolveToolDisplayTitle } from '@happier-dev/session-core/tools';
 import type { KnownToolDefinition } from '@/components/tools/catalog/_types';
+import { resolveToolWorkKind } from './toolWorkKind';
 
-const KNOWN_TOOL_KEYS = Object.keys(knownTools);
+let cachedKnownToolKeys: string[] | null = null;
+function readKnownToolKeys(): string[] {
+    cachedKnownToolKeys ??= Object.keys(knownTools);
+    return cachedKnownToolKeys;
+}
 
 export type ToolHeaderTextPresentation = Readonly<{
     normalizedToolName: string;
@@ -66,6 +71,12 @@ function compactSubAgentRunSubtitle(subtitle: string | null, normalizedToolName:
     return null;
 }
 
+function readToolCallPurpose(description: string | null | undefined, title: string): string | null {
+    const purpose = typeof description === 'string' ? description.trim() : '';
+    if (!/\s/.test(purpose) || purpose === title.trim()) return null;
+    return purpose.startsWith('{') || purpose.startsWith('[') ? null : purpose;
+}
+
 export function resolveToolHeaderTextPresentation(params: {
     tool: ToolCall;
     metadata: Metadata | null;
@@ -75,6 +86,13 @@ export function resolveToolHeaderTextPresentation(params: {
     viewerScope?: ServerAccountScope | null;
     /** Existing sanitized, authorized Account actor projection for this exact Home. */
     answeringAccountActor?: TranscriptAccountActor | null;
+    /** The call's child transcript messages, for a subtitle that counts them. */
+    messages?: readonly Message[];
+    /**
+     * Lead a work call with the agent's own purpose (`description`, #996). Default on. An approval passes
+     * `false`: the person decides on the call itself, never on the agent's account of it.
+     */
+    purposeLead?: boolean;
 }): ToolHeaderTextPresentation {
     const { tool, metadata } = params;
     const actor = tool.permission?.status === 'approved'
@@ -98,7 +116,7 @@ export function resolveToolHeaderTextPresentation(params: {
         toolName: tool.name,
         toolInput: tool.input,
         toolDescription: tool.description,
-        knownToolKeys: KNOWN_TOOL_KEYS,
+        knownToolKeys: readKnownToolKeys(),
     });
     const normalizedToolName = inferred.normalizedToolName;
     const usedInferenceFallback = inferred.source !== 'original' && inferred.normalizedToolName !== tool.name;
@@ -121,7 +139,7 @@ export function resolveToolHeaderTextPresentation(params: {
 
     let subtitle: string | null = null;
     if (knownTool && typeof knownTool.extractSubtitle === 'function') {
-        const extractedSubtitle = knownTool.extractSubtitle({ tool, metadata });
+        const extractedSubtitle = knownTool.extractSubtitle({ tool, metadata, messages: params.messages });
         if (typeof extractedSubtitle === 'string' && extractedSubtitle) {
             subtitle = extractedSubtitle;
         }
@@ -151,6 +169,21 @@ export function resolveToolHeaderTextPresentation(params: {
     }
 
     subtitle = compactSubAgentRunSubtitle(subtitle, normalizedToolName);
+
+    // A work call (read, edit, search, run, look up) leads with what the agent said it is for, when it said so in
+    // a phrase; what it touched (a path, the command) stays beside it. A bare word is a kind marker, not a purpose.
+    const purpose = params.purposeLead === false ? null : readToolCallPurpose(tool.description, title);
+    if (purpose && resolveToolWorkKind(normalizedToolName) !== 'other') {
+        return {
+            normalizedToolName,
+            usedInferenceFallback,
+            title: purpose,
+            subtitle: subtitle === purpose ? null : subtitle,
+            statusText,
+            answeredBy,
+            answeredByLabel,
+        };
+    }
 
     return {
         normalizedToolName,

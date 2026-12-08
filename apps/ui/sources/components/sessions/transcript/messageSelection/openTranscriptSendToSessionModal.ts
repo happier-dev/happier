@@ -5,16 +5,17 @@ import { t } from '@/text';
 
 import { TranscriptSendToSessionModal } from './TranscriptSendToSessionModal';
 import {
-    TRANSCRIPT_SEND_TO_SESSION_MODAL_DEFAULT_MAX_HEIGHT_RATIO,
-    TRANSCRIPT_SEND_TO_SESSION_MODAL_SIZE,
-    TRANSCRIPT_SEND_TO_SESSION_MODAL_WIDTH,
-} from './resolveTranscriptSendToSessionModalLayout';
+    SESSION_SELECTION_MODAL_DEFAULT_MAX_HEIGHT_RATIO,
+    SESSION_SELECTION_MODAL_SIZE,
+    SESSION_SELECTION_MODAL_WIDTH,
+} from '@/components/sessions/selection/resolveSessionSelectionModalLayout';
 import type { SendTranscriptSelectionDestination } from './sendTranscriptSelectionToSession';
 
 export async function openTranscriptSendToSessionModal(params: Readonly<{
     sourceSessionId: string;
     sourceServerId: string;
     previewText: string;
+    selectedCount?: number;
     webPortalTarget?: ModalPortalTarget | null;
 }>): Promise<SendTranscriptSelectionDestination | null> {
     const deferred = createDeferredOnce<SendTranscriptSelectionDestination | null>();
@@ -25,6 +26,7 @@ export async function openTranscriptSendToSessionModal(params: Readonly<{
             sourceSessionId: params.sourceSessionId,
             sourceServerId: params.sourceServerId,
             previewText: params.previewText,
+            ...(params.selectedCount === undefined ? {} : { selectedCount: params.selectedCount }),
             onResolve: deferred.resolve,
         },
         onRequestClose: () => deferred.resolve(null),
@@ -33,9 +35,9 @@ export async function openTranscriptSendToSessionModal(params: Readonly<{
             title: t('transcript.selection.sendTo.modalTitle'),
             testID: 'transcript-send-to-session-modal',
             dimensions: {
-                width: TRANSCRIPT_SEND_TO_SESSION_MODAL_WIDTH,
-                maxHeightRatio: TRANSCRIPT_SEND_TO_SESSION_MODAL_DEFAULT_MAX_HEIGHT_RATIO,
-                size: TRANSCRIPT_SEND_TO_SESSION_MODAL_SIZE,
+                width: SESSION_SELECTION_MODAL_WIDTH,
+                maxHeightRatio: SESSION_SELECTION_MODAL_DEFAULT_MAX_HEIGHT_RATIO,
+                size: SESSION_SELECTION_MODAL_SIZE,
             },
         },
         closeOnBackdrop: true,

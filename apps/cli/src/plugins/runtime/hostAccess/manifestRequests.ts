@@ -15,6 +15,7 @@ type ManifestHostAccessContributionFamily =
     | 'resources'
     | 'backgroundServices'
     | 'projectNativeAdapters'
+    | 'secretSources'
     | 'notificationChannels'
     | 'connectedAccountDescriptors'
     | 'composerReferences'
@@ -43,6 +44,11 @@ type ManifestHostAccessContributionPolicy = Readonly<{
  * contributions select the request ids their declaration names.
  */
 const MANIFEST_HOST_ACCESS_CONTRIBUTION_POLICIES: readonly ManifestHostAccessContributionPolicy[] = Object.freeze([
+    Object.freeze({
+        family: 'secretSources',
+        scope: 'manifest',
+        readDeclarations: (manifest: Pick<CanonicalPluginManifest, 'contributes'>) => manifest.contributes.secretSources,
+    }),
     Object.freeze({
         family: 'composerReferences',
         scope: 'manifest',
@@ -157,6 +163,15 @@ export function projectRequiredManifestWorkspaceFilesystemReadPaths(
     return Object.freeze([...paths].sort());
 }
 
+export function resolvePluginManifestHostAccessRequests(
+    manifest: Pick<CanonicalPluginManifest, 'hostAccess'>,
+): readonly ResolvedManifestHostAccessRequest[] {
+    return Object.freeze([
+        ...manifest.hostAccess.required.map((request) => Object.freeze({ request, required: true })),
+        ...manifest.hostAccess.optional.map((request) => Object.freeze({ request, required: false })),
+    ]);
+}
+
 export function resolveManifestHostAccessRequests(input: Readonly<{
     manifest: Pick<CanonicalPluginManifest, 'hostAccess'>;
     pluginId: string;
@@ -170,10 +185,7 @@ export function resolveManifestHostAccessRequests(input: Readonly<{
         (candidate) => candidate.family === input.contribution.family,
     );
     if (policy?.scope === 'manifest') {
-        return Object.freeze([
-            ...input.manifest.hostAccess.required.map((request) => Object.freeze({ request, required: true })),
-            ...input.manifest.hostAccess.optional.map((request) => Object.freeze({ request, required: false })),
-        ]);
+        return resolvePluginManifestHostAccessRequests(input.manifest);
     }
     return resolvePluginContributionHostAccessRequestsV2(input);
 }

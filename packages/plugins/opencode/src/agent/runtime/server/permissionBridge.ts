@@ -129,14 +129,22 @@ export function buildOpenCodePermissionApprovalRequest(
     subject: {
       kind: 'tool',
       name: toolName,
-      input: AgentRuntimeJsonValueSchema.parse({
-        providerSessionId: ask.providerSessionId,
-        permission: ask.permission,
-        patterns: ask.patterns,
-        ...(ask.metadata ? { metadata: ask.metadata } : {}),
-      }),
+      // The native permission envelope owns routing and reply identity. Host
+      // tool policy and presentation consume its operands, not that envelope.
+      input: AgentRuntimeJsonValueSchema.parse(ask.metadata ?? { patterns: ask.patterns }),
     },
     allowSessionPersistence: true,
+    nativeChoices: {
+      requirementId: ask.requestId,
+      source: 'opencode',
+      choices: [
+        { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+        { id: 'allow_session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
+          response: { approved: true, decision: 'approved_for_session', allowedTools: [toolName] } },
+        { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+        { id: 'stop', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
+      ],
+    },
   };
 }
 
@@ -151,7 +159,7 @@ export function mapOpenCodeApprovalResultToReply(
 }
 
 export function readOpenCodeApprovalReplyMessage(
-  _result: InteractionTransientApprovalResultV1,
+  result: InteractionTransientApprovalResultV1,
 ): string | null {
-  return null;
+  return result.status === 'declined' ? result.reasonCode ?? null : null;
 }

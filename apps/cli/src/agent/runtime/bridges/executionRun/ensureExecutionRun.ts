@@ -1,4 +1,7 @@
+import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
+import type { AgentStartupFailureDetails } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import type { ExecutionRunController, ExecutionRunVoiceAgentController } from '@/agent/executionRuns/controllers/types';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
@@ -8,7 +11,6 @@ import {
   type AcpConfigOptionOverridesV1,
   type BackendTargetRefV1,
   type ConnectedServiceBindingsV2,
-  type ProviderBoundModelRef,
   type SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
 import { createExecutionRunResumeMaterialization, resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from './resumeBackendController';
@@ -23,20 +25,24 @@ import { isExecutionRunControllerCurrent, settleExecutionRunController } from '.
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { resolveExecutionRunResumeBackendOptions, type ExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
+import { readExecutionRunErrorCode } from './errors';
+import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 export type ExecutionRunEnsureResult =
-  | Readonly<{ ok: true }>
+  | Readonly<{ ok: true; actionInvocation?: ExecutionRunState['actionInvocation'] }>
   | Readonly<{
       ok: false;
       errorCode: string;
       error: string;
+      details?: AgentStartupFailureDetails;
       resumeFailureKind: 'permanent' | 'indeterminate';
     }>;
 
 export async function ensureExecutionRun(args: Readonly<{
   runId: string;
   params: Readonly<{
-    resume?: boolean;
+    actionInvocation?: ExecutionRunState['actionInvocation'];
+    resume?: boolean | 'if_running';
     signal?: AbortSignal;
     /** Host-only: the caller will couple bounded recovery to an admitted input. */
     inputFollowsResume?: boolean;
@@ -56,10 +62,11 @@ export async function ensureExecutionRun(args: Readonly<{
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     modelId?: string;
-    modelSelection?: ProviderBoundModelRef;
+    modelSelection?: PersonalSessionModelRef;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     accountSettings?: Readonly<Record<string, unknown>> | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    functionTools?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['functionTools'];
     start?: ExecutionRunBackendStartContext;
   }) => ExecutionRunHostRuntime;
   sendAcp: ExecutionRunTranscriptPublisher;
@@ -68,8 +75,9 @@ export async function ensureExecutionRun(args: Readonly<{
   getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider | null;
   getNowMs: () => number;
   writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean; resumed?: boolean }>) => Promise<void>;
+  finishRun?: Parameters<typeof resumeBackendControllerForResumableRun>[0]['finishRun'];
   voiceAgentManager: VoiceAgentManager;
-  onPublicStateUpdated?: (runId: string) => void;
+  onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   readNativeOfferedModel?: ExecutionRunController['readNativeOfferedModel'];
   nativeModelRegistry?: ExecutionRunController['nativeModelRegistry'];
@@ -79,7 +87,8 @@ export async function ensureExecutionRun(args: Readonly<{
   let run = args.runs.get(args.runId);
   if (!run) return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found', resumeFailureKind: 'indeterminate' };
 
-  const wantsResume = args.params.resume === true;
+  const wantsResume = args.params.resume === true || args.params.resume === 'if_running';
+  const lifecycleOperation = args.params.resume === 'if_running' ? 'input' : 'observe';
   let ctrl = args.controllers.get(args.runId) ?? null;
   if (run.status !== 'running' && ctrl?.cancelled) {
     const retiringVoiceAgentId = ctrl.kind === 'voice_agent' ? ctrl.voiceAgentId : null;
@@ -91,15 +100,22 @@ export async function ensureExecutionRun(args: Readonly<{
     if (!run) return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found', resumeFailureKind: 'indeterminate' };
     ctrl = args.controllers.get(args.runId) ?? null;
   }
-  let lifecycle = resolveExecutionRunLifecycle(run, ctrl);
-  if (lifecycle.projection.state === 'current') return { ok: true };
+  let lifecycle = resolveExecutionRunLifecycle(run, ctrl, lifecycleOperation);
+  if (lifecycle.projection.state === 'current') return { ok: true, ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}) };
   if (lifecycle.projection.state === 'recovering') return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume already in progress', resumeFailureKind: 'indeterminate' };
 
   if (!wantsResume) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running', resumeFailureKind: 'indeterminate' };
   if (lifecycle.projection.state === 'recoverable_with_input' && args.params.inputFollowsResume !== true) {
-    return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume requires input', resumeFailureKind: 'permanent' };
+    return { ok: false, errorCode: 'execution_run_input_required',
+      error: run.sessionId === null
+        ? 'Use execution.run.send with sessionId=null, resume=true, a fresh localInputId and a message to resume this bounded Run'
+        : 'Use session.message.send with the Run recipient, requestedAction={v:2,kind:"recover_execution_run"}, a fresh localId and a message to recover this failed bounded Run',
+      resumeFailureKind: 'permanent' };
   }
   if (lifecycle.projection.state === 'unavailable') {
+    if (lifecycle.unavailableReason === 'explicit_resume_required') {
+      return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Explicit resume required', resumeFailureKind: 'permanent' };
+    }
     if (lifecycle.unavailableReason === 'provider_state_missing') {
       return {
         ok: false, errorCode: 'execution_run_provider_state_missing',
@@ -119,8 +135,8 @@ export async function ensureExecutionRun(args: Readonly<{
     run = args.runs.get(args.runId);
     if (!run) return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found', resumeFailureKind: 'indeterminate' };
     ctrl = args.controllers.get(args.runId) ?? null;
-    lifecycle = resolveExecutionRunLifecycle(run, ctrl);
-    if (lifecycle.projection.state === 'current') return { ok: true };
+    lifecycle = resolveExecutionRunLifecycle(run, ctrl, lifecycleOperation);
+    if (lifecycle.projection.state === 'current') return { ok: true, ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}) };
     if (lifecycle.projection.state === 'recovering') return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume already in progress', resumeFailureKind: 'indeterminate' };
     if (lifecycle.projection.state !== 'recoverable') {
       const error = lifecycle.unavailableReason === 'unsupported' ? 'Not supported' : 'Missing resume handle';
@@ -128,15 +144,17 @@ export async function ensureExecutionRun(args: Readonly<{
     }
     const config = run.voiceAgentConfig ?? null;
     if (!config) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Missing voice agent config', resumeFailureKind: 'permanent' };
+    if (!run.actionInvocation && args.params.actionInvocation) {
+      run = { ...run, actionInvocation: args.params.actionInvocation };
+      args.runs.set(args.runId, run);
+    }
     const resumeHandle = run.resumeHandle!;
 
     const voiceRun = run;
     const resumeBackendOptions = resolveExecutionRunResumeBackendOptions({ run });
 
     const needsBudget = Boolean(args.budgetRegistry && run.status !== 'running');
-    if (needsBudget && args.budgetRegistry && !args.budgetRegistry.tryAcquireExecutionRun(args.runId, run.intent, run.requesterWorkAttributionV1)) {
-      return { ok: false, errorCode: 'execution_run_budget_exceeded', error: 'Execution run budget exceeded', resumeFailureKind: 'indeterminate' };
-    }
+    if (needsBudget) args.budgetRegistry?.tryAcquireExecutionRun(args.runId, run.intent, run.requesterWorkAttributionV1);
 
     const controllerOccurrenceId = randomUUID();
     let resolveTerminal!: () => void;
@@ -170,6 +188,7 @@ export async function ensureExecutionRun(args: Readonly<{
       }),
     });
     materialization.publishProvisioning();
+    voiceCtrl.resumeMaterialization = materialization;
     const releaseOccurrence = args.registerRunOccurrence?.({ runId: args.runId, sidechainId: run.sidechainId, controller: voiceCtrl });
     if (releaseOccurrence) voiceCtrl.releaseSessionInputAttachment = async () => releaseOccurrence();
     const isCurrentResumeOccurrence = materialization.isCurrent;
@@ -205,6 +224,8 @@ export async function ensureExecutionRun(args: Readonly<{
         commitModelId: config.commitModelId,
         ...(config.chatModelSelection ? { chatModelSelection: config.chatModelSelection } : {}),
         ...(config.commitModelSelection ? { commitModelSelection: config.commitModelSelection } : {}),
+        ...(config.chatTeamCredentialModel ? { chatTeamCredentialModel: config.chatTeamCredentialModel } : {}),
+        ...(config.commitTeamCredentialModel ? { commitTeamCredentialModel: config.commitTeamCredentialModel } : {}),
         ...(config.commitConnectedServices !== undefined ? { commitConnectedServices: config.commitConnectedServices } : {}),
         ...(resumeBackendOptions.sessionConfigOptionOverrides
           ? { sessionConfigOptionOverrides: resumeBackendOptions.sessionConfigOptionOverrides }
@@ -223,27 +244,35 @@ export async function ensureExecutionRun(args: Readonly<{
         disabledActionIds: config.disabledActionIds,
         resumeHandle,
       }, {
+        // The authored native-function declaration covers fresh creation.
+        actionTransport: 'mcp',
         ...(args.params.signal ? { signal: args.params.signal } : {}),
         createRuntime: ({
           backendTarget,
           backendId,
           modelId,
           modelSelection,
+          teamCredentialModel,
+          modelRole,
           sessionConfigOptionOverrides,
           permissionIntent,
           start,
           connectedServices,
+          functionTools,
         }) =>
           args.createRuntime({
             ...resumeBackendOptions,
+            ...(functionTools ? { functionTools } : {}),
             runId: args.runId,
             controllerOccurrenceId,
             backendId,
             backendTarget,
             modelId,
+            modelSelectionSource: modelRole === 'chat' ? resumeBackendOptions.modelSelectionSource : 'inherited',
             // Voice owns separate chat/commit selections; never inherit the
             // admitted chat model selection into the commit role.
             modelSelection,
+            teamCredentialModel,
             ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
             permissionMode: permissionIntent,
             workspaceWrites: voiceRun.workspaceWrites,
@@ -293,12 +322,20 @@ export async function ensureExecutionRun(args: Readonly<{
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
       }
       args.onPublicStateUpdated?.(args.runId);
-      return { ok: true };
+      return { ok: true, ...(resumedRun.actionInvocation ? { actionInvocation: resumedRun.actionInvocation } : {}) };
     } catch (error: unknown) {
       if (!startedVoice) materialization.rollback();
       await retireVoiceResumeOccurrence();
       const message = error instanceof Error ? error.message : 'Resume failed';
-      return { ok: false, errorCode: 'execution_run_not_allowed', error: message, resumeFailureKind: 'indeterminate' };
+      const code = readExecutionRunErrorCode(error);
+      return {
+        ok: false,
+        errorCode: code === CONNECTED_SERVICE_BINDING_UNSUPPORTED ? code : 'execution_run_not_allowed',
+        error: message,
+        resumeFailureKind: 'indeterminate',
+      };
+    } finally {
+      delete voiceCtrl.resumeMaterialization;
     }
   }
 
@@ -308,6 +345,7 @@ export async function ensureExecutionRun(args: Readonly<{
     runs: args.runs,
     controllers: args.controllers,
     budgetRegistry: args.budgetRegistry,
+    finishRun: args.finishRun,
     createRuntime: ({ controllerOccurrenceId, backendId, backendTarget, permissionMode, causalPermissionAuthority, accountSettings, onConnectedServicesSelection, onConnectedServicesRegistration }) =>
       args.createRuntime({
         runId: args.runId,

@@ -197,7 +197,7 @@ async function installVoiceBrowserQaDaemonSttModel(params: Readonly<{
     const installed = DaemonVoiceInferenceModelsInstallResponseSchema.parse(
       unwrapDataKeyRpcResult(
         await machineRpc.call(
-          `${params.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL}`,
+          `${params.machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL}`,
           { packId: params.packId },
           180_000,
         ),
@@ -210,7 +210,7 @@ async function installVoiceBrowserQaDaemonSttModel(params: Readonly<{
     const warmed = DaemonVoiceInferenceModelsWarmResponseSchema.parse(
       unwrapDataKeyRpcResult(
         await machineRpc.call(
-          `${params.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM}`,
+          `${params.machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`,
           { packIds: [params.packId] },
           180_000,
         ),

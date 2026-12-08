@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getActionSpec, zodSchemaToJsonSchemaObject, type VoiceRealtimeJsonValue } from '@happier-dev/protocol';
-import { describeActionForVoiceTool } from '@happier-dev/plugin-sdk/voice/client';
+import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
+import { zodSchemaToJsonSchemaObject} from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { type VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
+import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
 import { createOpenAiToolSessionUpdate } from '../../../../../../packages/plugins/openai/src/ui/voice/protocol';
 import { TestVoiceWebRtcPeer as FakeWebRtcPeer, installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { createWebSocketPcmMedia, encodePcm16LeBase64 } from './WebSocketPcmMedia';
@@ -131,6 +133,43 @@ describe('VoiceRealtimeConnection implementations', () => {
     await expect(connection.sendControl({ value } as unknown as VoiceRealtimeJsonValue)).rejects.toThrow();
     expect(fixture.sendControl).not.toHaveBeenCalled();
     await connection.close({ code: 'user_stop' });
+  });
+
+  it('settles an occupied control stream with the remote hosted stop', async () => {
+    const fixture = createDriver();
+    const signal = new AbortController().signal;
+    const connection = createSdkHandleConnection({ driver: fixture.driver });
+    await connection.connect(signal);
+    const controls = connection.controlEvents(signal)[Symbol.asyncIterator]();
+    fixture.emitControl({ type: 'response.created' });
+    await expect(controls.next()).resolves.toMatchObject({ done: false });
+
+    const code = 'voice_provider_token_limit';
+    fixture.emitControl({ type: 'error', error: { code } });
+    fixture.emitRemoteClose(code);
+
+    await expect(controls.next()).rejects.toMatchObject({ code });
+    expect(connection.state()).toBe('closed');
+  });
+
+  it('reports the remote hosted stop when the transport closes during connect', async () => {
+    const fixture = createDriver();
+    const handshake = createDeferred<void>();
+    const connection = createSdkHandleConnection({ driver: {
+      ...fixture.driver,
+      async open(input) {
+        await fixture.driver.open(input);
+        await handshake.promise;
+      },
+    } });
+    const code = 'voice_context_limit';
+    const connecting = connection.connect(new AbortController().signal);
+    const rejected = expect(connecting).rejects.toMatchObject({ code });
+    fixture.emitRemoteClose(code);
+    handshake.resolve();
+
+    await rejected;
+    expect(connection.state()).toBe('closed');
   });
 
   it('sends generated session.spawn_new metadata through the initial WebRTC control barrier', async () => {
@@ -369,6 +408,8 @@ describe('VoiceRealtimeConnection implementations', () => {
 
     fixture.emitRemoteClose('ice_failed');
     expect(connection.state()).toBe('closed');
+    const controls = connection.controlEvents(new AbortController().signal)[Symbol.asyncIterator]();
+    await expect(controls.next()).resolves.toEqual({ done: true, value: undefined });
     await expect(connection.sendControl({ value: 'late' })).rejects.toThrow('voice_connection_not_open');
   });
 
@@ -899,7 +940,7 @@ describe('VoiceRealtimeConnection implementations', () => {
       releaseInitialControl = resolve;
     });
     const onOpen = vi.fn(async ({ sendJson }: Readonly<{
-      sendJson(value: import('@happier-dev/protocol').VoiceRealtimeJsonValue): Promise<void>;
+      sendJson(value: import('@happier-dev/protocol/voice/realtime/events').VoiceRealtimeJsonValue): Promise<void>;
     }>) => {
       await sendJson({ type: 'session.update', sequence: 1 });
       await initialControlGate;
@@ -956,7 +997,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     const initialSends: Promise<void>[] = [];
     const onOpenEntered = createDeferred<void>();
     const onOpen = vi.fn(({ sendJson }: Readonly<{
-      sendJson(value: import('@happier-dev/protocol').VoiceRealtimeJsonValue): Promise<void>;
+      sendJson(value: import('@happier-dev/protocol/voice/realtime/events').VoiceRealtimeJsonValue): Promise<void>;
     }>) => { onOpenEntered.resolve();
       initialSends.push(
         sendJson(firstInitialControl),
@@ -1006,7 +1047,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     const peer = new FakeWebRtcPeer();
     vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
     const onOpen = vi.fn(({ sendJson }: Readonly<{
-      sendJson(value: import('@happier-dev/protocol').VoiceRealtimeJsonValue): Promise<void>;
+      sendJson(value: import('@happier-dev/protocol/voice/realtime/events').VoiceRealtimeJsonValue): Promise<void>;
     }>) => {
       void sendJson(jsonObjectWithExactUtf8Bytes(
         VOICE_WEBRTC_LIMITS.outboundControlBytes + 1,
@@ -1043,7 +1084,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     const peer = new FakeWebRtcPeer();
     vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
     const initialSender: {
-      current: ((value: import('@happier-dev/protocol').VoiceRealtimeJsonValue) => Promise<void>)
+      current: ((value: import('@happier-dev/protocol/voice/realtime/events').VoiceRealtimeJsonValue) => Promise<void>)
         | null;
     } = { current: null };
     const connection = createWebRtcConnection({

@@ -10,21 +10,27 @@ import {
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type { WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol';
+import type { WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { VirtualizedList, type VirtualizedListRef } from '@/components/ui/lists/virtualized';
 
+import { WORKFLOW_ORDINAL_GAP_PX } from '@/components/workflows/editor/workflowEditorStyles';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import {
     describeWorkflowInvocationAttempt,
     describeWorkflowInvocationLifecycle,
+    workflowLifecycleAwaitsDecision,
     type WorkflowInvocationLifecycleContext,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { WorkflowActivityInvocation, type WorkflowActivityPresentation } from './WorkflowActivityInvocation';
 
 /**
  * The Run's invocation outline.
@@ -50,7 +56,7 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
     },
     list: {
-        gap: theme.space.s4,
+        gap: 0,
     },
     listHeader: {
         marginBottom: theme.space.s16,
@@ -58,29 +64,65 @@ const styles = StyleSheet.create((theme) => ({
     listFooter: {
         marginTop: theme.space.s16,
     },
+    /** Row rhythm carries the structure; the reserved border keeps the focus ring from moving layout. */
     row: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s8,
-        paddingVertical: theme.space.s8,
+        gap: theme.space.s12,
+        paddingVertical: theme.space.s6,
         minHeight: MINIMUM_TARGET_SIZE,
         borderWidth: 1,
         borderColor: 'transparent',
-        borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: theme.colors.border.default,
+        borderRadius: theme.borderRadius.md,
     },
     rowSelected: {
         backgroundColor: theme.colors.surface.selected,
     },
-    rail: {
-        width: StyleSheet.hairlineWidth,
+    /**
+     * The state glyph, in the page's ordinal column, so the name lands where a step's does. It spans
+     * the row's height, so the day's spine (lab round 1106 F1) runs from row edge to row edge through it.
+     */
+    marker: {
+        width: ICON_SIZE.lg,
+        marginRight: WORKFLOW_ORDINAL_GAP_PX - theme.space.s12,
+        alignItems: 'center',
+        justifyContent: 'center',
         alignSelf: 'stretch',
-        backgroundColor: theme.colors.border.default,
+        // Through the row's padding and its reserved focus border, to the row's edges.
+        marginVertical: -(theme.space.s6 + 1),
+    },
+    /** One half of the spine through a row's glyph: to the previous or next run of the same day. */
+    markerSpine: {
+        flex: 1,
+        width: 0,
+        borderLeftWidth: 1,
+        borderColor: theme.colors.border.strong,
+    },
+    markerSpineGap: {
+        flex: 1,
     },
     label: {
-        ...Typography.variant('label', 'regular'),
+        ...Typography.variant('label', 'medium'),
         color: theme.colors.text.primary,
         flexShrink: 1,
+    },
+    /** Finished work steps back, so what is still happening leads the list. */
+    labelFinished: {
+        ...Typography.default('regular'),
+        color: theme.colors.text.secondary,
+    },
+    word: {
+        ...Typography.variant('meta'),
+        flexShrink: 1,
+    },
+    wordSpeaking: {
+        ...Typography.default('semiBold'),
+    },
+    day: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        paddingTop: theme.space.s16,
+        paddingBottom: theme.space.s4,
     },
     identity: {
         flex: 1,
@@ -94,7 +136,7 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
     },
     ordinal: {
-        ...Typography.variant('micro'),
+        ...Typography.variant('meta'),
         ...Typography.tabular(),
         color: theme.colors.text.tertiary,
     },
@@ -114,10 +156,6 @@ const styles = StyleSheet.create((theme) => ({
         borderColor: 'transparent',
         justifyContent: 'center',
     },
-    footerError: {
-        alignItems: 'center',
-        gap: theme.space.s4,
-    },
     footerAction: {
         ...Typography.variant('label', 'semiBold'),
         color: theme.colors.button.secondary.tint,
@@ -132,6 +170,22 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s12,
     },
 }));
+
+function sameDay(a: number, b: number): boolean {
+    return new Date(a).toDateString() === new Date(b).toDateString();
+}
+
+/** The label over the first row of each day, so each row can say just its time. */
+function formatDayLabel(at: number): string {
+    if (sameDay(at, Date.now())) return t('sessionHistory.today');
+    return new Date(at).toLocaleDateString(getPreferredLanguage(), { month: 'short', day: 'numeric' });
+}
+
+type InvocationRowInset = Readonly<{
+    paddingLeft?: number;
+    paddingRight?: number;
+    paddingHorizontal?: number;
+}>;
 
 export type WorkflowInvocationListProps = Readonly<{
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
@@ -149,11 +203,11 @@ export type WorkflowInvocationListProps = Readonly<{
      */
     loadMoreFailed?: boolean;
     loaded: boolean;
-    resolveInvocationLabel?: (invocation: WorkflowRunInvocationIndexV1) => string | null;
-    /** The shared occurrence projection distinguishes repeated steps without opening their content. */
-    resolveInvocationOccurrenceLabel?: (invocation: WorkflowRunInvocationIndexV1) => string | null;
-    /** The authored block kind for a row, so a held Wait-for-you step reads its own word. */
-    resolveInvocationBlockKind?: (invocation: WorkflowRunInvocationIndexV1) => string | null;
+    presentation: WorkflowActivityPresentation;
+    /** Places the glyph on the page's gutter and the name on its text column. */
+    rowInsetStyle?: InvocationRowInset;
+    /** A phone: the state word moves under the name, which keeps the line. */
+    compact?: boolean;
     ListHeaderComponent?: React.ReactElement | null;
     ListFooterComponent?: React.ReactElement | null;
     contentContainerStyle?: StyleProp<ViewStyle>;
@@ -162,26 +216,105 @@ export type WorkflowInvocationListProps = Readonly<{
     testIDPrefix?: string;
 }>;
 
-export function WorkflowInvocationList(props: WorkflowInvocationListProps): React.ReactElement {
-    const { theme } = useUnistyles();
-    const testIDPrefix = props.testIDPrefix ?? 'workflow-invocations';
-    const keyExtractor = React.useCallback((invocation: WorkflowRunInvocationIndexV1) => invocation.id, []);
-    const extraData = React.useMemo(() => ({ selectedInvocationId: props.selectedInvocationId,
-        invocationStatusContext: props.invocationStatusContext,
-        resolveInvocationLabel: props.resolveInvocationLabel,
-        resolveInvocationBlockKind: props.resolveInvocationBlockKind,
-        resolveInvocationOccurrenceLabel: props.resolveInvocationOccurrenceLabel,
-    }), [props.selectedInvocationId, props.invocationStatusContext, props.resolveInvocationLabel,
-        props.resolveInvocationBlockKind, props.resolveInvocationOccurrenceLabel]);
-    const renderInvocation = React.useCallback(({ item: invocation }: { item: WorkflowRunInvocationIndexV1 }) => {
-        const selected = props.selectedInvocationId === invocation.id;
-        const blockKind = props.resolveInvocationBlockKind?.(invocation) ?? null;
-        const stateLabel = describeWorkflowInvocationLifecycle(invocation.lifecycle, { ...props.invocationStatusContext, blockKind }).label;
+export function WorkflowInvocationLoading({ testID, rowInsetStyle }: Readonly<{
+    testID: string;
+    rowInsetStyle?: InvocationRowInset;
+}>): React.ReactElement {
+    return <Text testID={testID} style={[styles.empty, rowInsetStyle]}>{t('common.loading')}</Text>;
+}
+
+type InvocationRowEntry = Readonly<{
+    invocation: WorkflowRunInvocationIndexV1;
+    day: string | null;
+    nextSameDay: boolean;
+}>;
+
+type InvocationSelectionStore = Readonly<{
+    isSelected: (id: string) => boolean;
+    subscribe: (id: string, listener: () => void) => () => void;
+    setSelected: (nextId: string | null) => void;
+}>;
+
+function createInvocationSelectionStore(initialId: string | null): InvocationSelectionStore {
+    let selectedId = initialId;
+    const listenersById = new Map<string, Set<() => void>>();
+    const notifyId = (id: string | null) => {
+        if (id === null) return;
+        const listeners = listenersById.get(id);
+        if (!listeners) return;
+        for (const listener of [...listeners]) listener();
+    };
+    return {
+        isSelected: (id) => selectedId === id,
+        subscribe: (id, listener) => {
+            let listeners = listenersById.get(id);
+            if (!listeners) {
+                listeners = new Set();
+                listenersById.set(id, listeners);
+            }
+            listeners.add(listener);
+            return () => {
+                const active = listenersById.get(id);
+                if (!active) return;
+                active.delete(listener);
+                if (active.size === 0) listenersById.delete(id);
+            };
+        },
+        setSelected: (nextId) => {
+            if (selectedId === nextId) return;
+            const previousId = selectedId;
+            selectedId = nextId;
+            notifyId(previousId);
+            notifyId(nextId);
+        },
+    };
+}
+
+function useIsInvocationSelected(store: InvocationSelectionStore, id: string): boolean {
+    const subscribe = React.useCallback((listener: () => void) => store.subscribe(id, listener), [store, id]);
+    const getSnapshot = React.useCallback(() => store.isSelected(id), [store, id]);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+const WorkflowInvocationRow = React.memo(function WorkflowInvocationRow(props: Readonly<{
+    entry: InvocationRowEntry;
+    selectedStore: InvocationSelectionStore;
+    presentation: WorkflowActivityPresentation;
+    invocationStatusContext?: WorkflowInvocationLifecycleContext;
+    onSelectInvocation: (invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void;
+    rowInsetStyle?: InvocationRowInset;
+    compact?: boolean;
+    testIDPrefix: string;
+    theme: ReturnType<typeof useUnistyles>['theme'];
+}>) {
+    const { entry, testIDPrefix, theme } = props;
+    const selected = useIsInvocationSelected(props.selectedStore, entry.invocation.id);
+    const { day, nextSameDay } = entry;
+    return <WorkflowActivityInvocation invocation={entry.invocation} presentation={props.presentation}>{row => {
+        const invocation = row.invocation;
+        const blockKind = row.blockKind;
+        const presentation = { ...describeWorkflowInvocationLifecycle(invocation.lifecycle, { ...props.invocationStatusContext, blockKind }), ...row.statusPresentation };
+        const stateLabel = presentation.label;
+        // Finished work is said by its glyph alone; only work that is not finished takes a word.
+        const finished = invocation.lifecycle === 'completed';
+        const speaks = presentation.variant !== 'neutral';
         const attempt = describeWorkflowInvocationAttempt(invocation.attempt);
-        const displayLabel = props.resolveInvocationLabel?.(invocation) ?? t('workflows.contentUnavailable');
-        const occurrenceLabel = props.resolveInvocationOccurrenceLabel?.(invocation) ?? null;
-        const recordedTime = formatAsOfTime(Date.parse(invocation.createdAt));
+        const displayLabel = row.label ?? t('workflows.contentUnavailable');
+        const occurrenceLabel = row.occurrence;
+        const recordedAt = Date.parse(invocation.createdAt);
+        const recordedTime = formatAsOfTime(recordedAt);
+        const elapsed = row.elapsed;
+        // A failed step is said by its rose glyph too: the Run's outcome already says "Failed", once per surface.
+        const word = row.statusPresentation?.variant === 'neutral'
+            || row.statusPresentation === undefined && (finished || invocation.lifecycle === 'failed' || workflowLifecycleAwaitsDecision(invocation.lifecycle)) ? null : (
+            <Text testID={`${testIDPrefix}-word-${invocation.id}`} numberOfLines={1} style={[styles.word, speaks ? styles.wordSpeaking : null,
+                { color: speaks ? theme.colors.state[presentation.variant].textForeground : theme.colors.text.secondary }]}>
+                {stateLabel}
+            </Text>
+        );
         return (
+            <>
+            {day === null ? null : <Text testID={`${testIDPrefix}-day-${invocation.id}`} style={[styles.day, props.rowInsetStyle]}>{day}</Text>}
             <HappierPressable
                 testID={`${testIDPrefix}-row-${invocation.id}`}
                 accessibilityRole="button"
@@ -192,15 +325,23 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
                     state: stateLabel,
                 })}
                 onPress={(event) => props.onSelectInvocation(invocation.id, event)}
-                style={(state) => [styles.row, selected ? styles.rowSelected : null, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
+                style={(state) => [styles.row, props.rowInsetStyle, selected ? styles.rowSelected : null, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
             >
-                <View
-                    accessibilityElementsHidden
-                    importantForAccessibility="no-hide-descendants"
-                    style={styles.rail}
-                />
+                <View style={styles.marker}>
+                    <View testID={day === null ? `${testIDPrefix}-spine-in-${invocation.id}` : undefined}
+                        style={day === null ? styles.markerSpine : styles.markerSpineGap} />
+                    <WorkflowLifecycleStatus
+                        testID={`${testIDPrefix}-state-${invocation.id}`}
+                        lifecycle={invocation.lifecycle}
+                        presentation={row.statusPresentation}
+                        blockKind={blockKind}
+                        context={props.invocationStatusContext}
+                        markerOnly
+                    />
+                    <View style={nextSameDay ? styles.markerSpine : styles.markerSpineGap} />
+                </View>
                 <View style={styles.identity}>
-                    <Text style={[styles.label, selected ? styles.labelSelected : null]} numberOfLines={1}>
+                    <Text style={[styles.label, finished ? styles.labelFinished : null, selected ? styles.labelSelected : null]} numberOfLines={1}>
                         {displayLabel}
                     </Text>
                     {occurrenceLabel === null ? null : (
@@ -208,49 +349,104 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
                             {occurrenceLabel}
                         </Text>
                     )}
+                    {props.compact === true ? word : null}
                 </View>
+                {props.compact === true ? null : word}
                 <View style={styles.trailing}>
-                    <Text testID={`${testIDPrefix}-time-${invocation.id}`} style={styles.ordinal}>
-                        {recordedTime}
-                    </Text>
                     {attempt.retried ? (
                         <Text testID={`${testIDPrefix}-attempt-${invocation.id}`} style={styles.ordinal}>
                             {attempt.label}
                         </Text>
                     ) : null}
-                    <WorkflowLifecycleStatus
-                        testID={`${testIDPrefix}-state-${invocation.id}`}
-                        lifecycle={invocation.lifecycle}
-                        blockKind={blockKind}
-                        context={props.invocationStatusContext}
-                    />
+                    {elapsed === null ? null : (
+                        <Text testID={`${testIDPrefix}-elapsed-${invocation.id}`} style={styles.ordinal}>{elapsed}</Text>
+                    )}
+                    <Text testID={`${testIDPrefix}-time-${invocation.id}`} style={styles.ordinal}>
+                        {formatAsOfTime(recordedAt, recordedAt)}
+                    </Text>
                 </View>
             </HappierPressable>
+            </>
         );
-    }, [props.invocationStatusContext, props.onSelectInvocation, props.resolveInvocationBlockKind, props.resolveInvocationLabel,
-        props.resolveInvocationOccurrenceLabel, props.selectedInvocationId, testIDPrefix, theme.colors.border.focus]);
+    }}</WorkflowActivityInvocation>;
+});
+
+export function WorkflowInvocationList(props: WorkflowInvocationListProps): React.ReactElement {
+    const { theme } = useUnistyles();
+    const testIDPrefix = props.testIDPrefix ?? 'workflow-invocations';
+    const onSelectInvocation = useEventCallback(props.onSelectInvocation);
+    const [selectedStore] = React.useState(() => createInvocationSelectionStore(props.selectedInvocationId));
+    React.useLayoutEffect(() => {
+        selectedStore.setSelected(props.selectedInvocationId);
+    }, [props.selectedInvocationId, selectedStore]);
+    const previousEntriesRef = React.useRef<readonly InvocationRowEntry[]>([]);
+    const previousEntriesByIdRef = React.useRef<ReadonlyMap<string, InvocationRowEntry>>(new Map());
+    const rowEntries = React.useMemo(() => {
+        const prevArray = previousEntriesRef.current;
+        const prevById = previousEntriesByIdRef.current;
+        let sameArray = prevArray.length === props.invocations.length;
+        const nextById = new Map<string, InvocationRowEntry>();
+        const nextEntries = props.invocations.map((invocation, index) => {
+            const recordedAt = Date.parse(invocation.createdAt);
+            const previous = index > 0 ? props.invocations[index - 1] : undefined;
+            const next = props.invocations[index + 1];
+            const day = previous !== undefined && sameDay(Date.parse(previous.createdAt), recordedAt) ? null : formatDayLabel(recordedAt);
+            const nextSameDay = next !== undefined && sameDay(Date.parse(next.createdAt), recordedAt);
+            const existing = prevById.get(invocation.id);
+            const entry = existing !== undefined
+                && existing.invocation === invocation
+                && existing.day === day
+                && existing.nextSameDay === nextSameDay
+                ? existing : { invocation, day, nextSameDay };
+            if (entry !== prevArray[index]) sameArray = false;
+            nextById.set(invocation.id, entry);
+            return entry;
+        });
+        const published = sameArray ? prevArray : nextEntries;
+        previousEntriesRef.current = published;
+        previousEntriesByIdRef.current = nextById;
+        return published;
+    }, [props.invocations]);
+    const keyExtractor = React.useCallback((entry: InvocationRowEntry) => entry.invocation.id, []);
+    const extraData = React.useMemo(() => ({
+        invocationStatusContext: props.invocationStatusContext,
+        presentation: props.presentation,
+        rowInsetStyle: props.rowInsetStyle,
+        compact: props.compact,
+        theme,
+    }), [props.invocationStatusContext, props.presentation, props.rowInsetStyle, props.compact, theme]);
+    const renderInvocation = React.useCallback(({ item: entry }: { item: InvocationRowEntry }) => (
+        <WorkflowInvocationRow
+            entry={entry}
+            selectedStore={selectedStore}
+            presentation={props.presentation}
+            invocationStatusContext={props.invocationStatusContext}
+            onSelectInvocation={onSelectInvocation}
+            rowInsetStyle={props.rowInsetStyle}
+            compact={props.compact}
+            testIDPrefix={testIDPrefix}
+            theme={theme}
+        />
+    ), [onSelectInvocation, props.compact, props.invocationStatusContext, props.presentation, props.rowInsetStyle, selectedStore, testIDPrefix, theme]);
 
     const pagingFooter = props.onLoadMore === undefined ? null : (
         <View style={styles.footer}>
             {props.loadMoreFailed === true ? (
-                // The rows above are unaffected; only this page is missing.
-                <View
+                // The rows above are unaffected; only this page is missing. The one shared inline notice
+                // (OWNER-UI-1115B A2), announced because it appears after the rows.
+                <SurfaceStateCard
                     testID={`${testIDPrefix}-load-more-error`}
-                    accessibilityRole="alert"
-                    style={styles.footerError}
-                >
-                    <Text style={styles.footerNote}>{t('workflows.loadFailedBody')}</Text>
-                    <HappierPressable
-                        testID={`${testIDPrefix}-load-more-retry`}
-                        accessibilityRole="button"
-                        accessibilityLabel={t('workflows.retry')}
-                        disabled={props.loadingMore === true}
-                        onPress={props.onLoadMore}
-                        style={(state) => [styles.footerTarget, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
-                    >
-                        <Text style={styles.footerAction}>{t('workflows.retry')}</Text>
-                    </HappierPressable>
-                </View>
+                    size="line"
+                    kind="error"
+                    title={t('workflows.loadFailedBody')}
+                    accessibilitySemantics="alert"
+                    action={{
+                        label: t('workflows.retry'),
+                        onPress: props.onLoadMore,
+                        disabled: props.loadingMore === true,
+                        testID: `${testIDPrefix}-load-more-retry`,
+                    }}
+                />
             ) : props.loadingMore === true ? (
                 <Text testID={`${testIDPrefix}-loading-more`} style={styles.footerNote}>
                     {t('common.loading')}
@@ -268,44 +464,59 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
         </View>
     );
 
+    const contentContainerStyle = React.useMemo(
+        () => [props.contentContainerStyle, styles.list],
+        [props.contentContainerStyle, styles.list],
+    );
+    const listHeader = React.useMemo(
+        () => (props.ListHeaderComponent === null || props.ListHeaderComponent === undefined
+            ? null
+            : <View style={styles.listHeader}>{props.ListHeaderComponent}</View>),
+        [props.ListHeaderComponent, styles.listHeader],
+    );
+    const listEmpty = React.useMemo(
+        () => (props.loaded ? (
+            <Text testID={`${testIDPrefix}-empty`} style={[styles.empty, props.rowInsetStyle]}>
+                {t('workflows.problem.executionNotStarted')}
+            </Text>
+        ) : (
+            <WorkflowInvocationLoading testID={`${testIDPrefix}-loading`} rowInsetStyle={props.rowInsetStyle} />
+        )),
+        [props.loaded, props.rowInsetStyle, styles.empty, testIDPrefix],
+    );
+    const listFooter = React.useMemo(
+        () => (pagingFooter === null && props.ListFooterComponent === null
+            ? null
+            : (
+                <>
+                    {pagingFooter}
+                    {props.ListFooterComponent === null || props.ListFooterComponent === undefined
+                        ? null
+                        : <View style={styles.listFooter}>{props.ListFooterComponent}</View>}
+                </>
+            )),
+        [pagingFooter, props.ListFooterComponent, styles.listFooter],
+    );
+
     return (
         <View accessibilityRole="list" style={styles.scroll}>
             <VirtualizedList
                 ref={props.listRef}
                 testID={testIDPrefix}
                 style={styles.scroll}
-                data={props.invocations}
+                data={rowEntries}
                 keyExtractor={keyExtractor}
                 renderItem={renderInvocation}
                 extraData={extraData}
-                contentContainerStyle={[styles.list, props.contentContainerStyle]}
+                contentContainerStyle={contentContainerStyle}
                 onScroll={props.onScroll}
                 scrollEventThrottle={32}
-                ListHeaderComponent={props.ListHeaderComponent === null || props.ListHeaderComponent === undefined
-                    ? null
-                    : <View style={styles.listHeader}>{props.ListHeaderComponent}</View>}
+                ListHeaderComponent={listHeader}
                 // A first page still in flight says so; it must not read as a
                 // Run with no history. Once loaded, no rows means nothing has
                 // started yet in this Run — not the collection's empty copy.
-                ListEmptyComponent={props.loaded ? (
-                    <Text testID={`${testIDPrefix}-empty`} style={styles.empty}>
-                        {t('workflows.run.notStarted')}
-                    </Text>
-                ) : (
-                    <Text testID={`${testIDPrefix}-loading`} style={styles.empty}>
-                        {t('common.loading')}
-                    </Text>
-                )}
-                ListFooterComponent={pagingFooter === null && props.ListFooterComponent === null
-                    ? null
-                    : (
-                        <>
-                            {pagingFooter}
-                            {props.ListFooterComponent === null || props.ListFooterComponent === undefined
-                                ? null
-                                : <View style={styles.listFooter}>{props.ListFooterComponent}</View>}
-                        </>
-                    )}
+                ListEmptyComponent={listEmpty}
+                ListFooterComponent={listFooter}
             />
         </View>
     );

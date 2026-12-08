@@ -2,7 +2,25 @@
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { classifyChangedPaths, deriveVersionedComponentChanges, versionedComponents } from './component-registry.mjs';
+import { pathToFileURL } from 'node:url';
+import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
+import { classifyChangedPaths, deriveVersionedComponentChanges, versionedComponents, publishablePlugins } from './component-registry.mjs';
+
+/** The release baseline owner selects the latest stable source for release planning and hotfix CI. */
+export function resolveLatestStableReleaseBaseline({ repositoryRoot, head, baseRef = '' }) {
+  const refs = resolveRemoteReleasePlanningRefs({ repoRoot: repositoryRoot, branchNames: ['main'],
+    objectIds: [head], tagPrefixes: Object.values(versionedComponents).map((component) => component.baselineTagPrefix) });
+  const remoteReachability = createRemoteReachabilityIndex(refs.branches.main, repositoryRoot);
+  const baselines = Object.values(versionedComponents).map((component) => resolveBaselineTag({
+    environment: 'production', head: refs.branches.main, prefix: component.baselineTagPrefix,
+    remoteTagRefs: refs.tags, remoteReachability,
+  })).filter(Boolean).sort((a, b) => a.distance - b.distance);
+  const latest = baselines[0];
+  if (!latest || (baseRef && refs.tags[baseRef] !== latest.ref)) {
+    throw new Error('HOTFIX_BASE_NOT_LATEST_STABLE: --hotfix-base-ref must resolve to the last stable release on main.');
+  }
+  return {sha: latest.ref, tag: latest.tag};
+}
 
 function fail(msg) {
   process.stderr.write(`[compute-versioned-component-changes] ${msg}\n`);
@@ -25,8 +43,9 @@ function parseArgs(argv) {
   return out;
 }
 
-function runGit(args) {
-  const result = spawnSync('git', args, { encoding: 'utf8' });
+function runGit(args, cwd = undefined) {
+  // The tracked path list of this repository exceeds spawnSync's 1 MiB default; read it whole.
+  const result = spawnSync('git', args, { encoding: 'utf8', maxBuffer: Infinity, cwd });
   if (result.error) throw result.error;
   if (result.status !== 0) {
     const err = String(result.stderr || result.stdout || '').trim();
@@ -59,9 +78,9 @@ function listMergedTags(head, prefix) {
     .filter(Boolean);
 }
 
-function createRemoteReachabilityIndex(head) {
+export function createRemoteReachabilityIndex(head, repositoryRoot = undefined) {
   const graph = new Map();
-  for (const line of runGit(['rev-list', '--parents', head]).split('\n')) {
+  for (const line of runGit(['rev-list', '--parents', head], repositoryRoot).split('\n')) {
     const [commit, ...parents] = line.trim().split(/\s+/);
     if (commit) graph.set(commit, parents);
   }
@@ -99,7 +118,7 @@ function listChangedPathsSince(baseRef, head) {
     .filter(Boolean);
 }
 
-function resolveBaselineTag({ environment, head, prefix, remoteTagRefs, remoteReachability }) {
+export function resolveBaselineTag({ environment, head, prefix, remoteTagRefs, remoteReachability }) {
   const allowedChannels = allowedChannelsForEnvironment(environment);
   const candidates = remoteTagRefs === null
     ? listMergedTags(head, prefix).map((tag) => ({ tag, ref: tag, distance: null }))
@@ -169,6 +188,8 @@ function main() {
     outputs[`${key}_baseline_tag`] = baseline?.tag ?? '';
   }
 
+  outputs.changed_plugins = JSON.stringify(publishablePlugins.filter(({ id }) => outputs[`changed_plugin:${id}`] === 'true').map(({ id }) => id));
+
   if (outPath) {
     const lines = Object.entries(outputs).map(([key, value]) => `${key}=${value}`);
     fs.appendFileSync(outPath, `${lines.join('\n')}\n`, 'utf8');
@@ -178,6 +199,6 @@ function main() {
   process.stdout.write(`${JSON.stringify(outputs)}\n`);
 }
 
-Promise.resolve()
-  .then(() => main())
-  .catch((err) => fail(err?.stack || String(err)));
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  Promise.resolve().then(() => main()).catch((err) => fail(err?.stack || String(err)));
+}

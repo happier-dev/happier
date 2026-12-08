@@ -1,7 +1,7 @@
 import type { Fastify } from '@/app/api/types';
-import { z } from 'zod/mini';
 import {
     PROJECT_ACCOUNT_ROWS_ROUTE_V1,
+    ProjectAccountRowInvalidParamsResponseV1Schema, ProjectAccountRowInternalErrorResponseV1Schema,
     ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema,
     ProjectAccountRowListRequestV1Schema, ProjectAccountRowListResponseV1Schema,
     ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowMutationResponseV1Schema,
@@ -16,7 +16,10 @@ import { recordProjectAccountRowAuthoringSession } from '@/app/projects/projectA
 /** All private rows use the authenticated Account, never a caller-supplied owner. */
 export function registerProjectAccountRowRoutes(app: Fastify): void {
     const config = { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'account.settings') };
-    const errors = { 400: z.strictObject({ error: z.literal('invalid-params') }), 500: z.strictObject({ error: z.literal('internal') }) };
+    const errors = {
+        400: asServerProtocolZod(ProjectAccountRowInvalidParamsResponseV1Schema),
+        500: asServerProtocolZod(ProjectAccountRowInternalErrorResponseV1Schema),
+    };
     app.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, {
         preHandler: app.authenticate, config,
         schema: { body: asServerProtocolZod(ProjectAccountRowReadRequestV1Schema), response: { 200: asServerProtocolZod(ProjectAccountRowReadResponseV1Schema), ...errors } },
@@ -28,8 +31,14 @@ export function registerProjectAccountRowRoutes(app: Fastify): void {
         preHandler: app.authenticate, config,
         schema: { body: asServerProtocolZod(ProjectAccountRowListRequestV1Schema), response: { 200: asServerProtocolZod(ProjectAccountRowListResponseV1Schema), ...errors } },
     }, async (request, reply) => {
-        try { return reply.send(await inReadSnapshot(tx => listProjectAccountRowsInTx(tx, { accountId: request.userId, ...request.body }))); }
-        catch { return reply.code(500).send({ error: 'internal' }); }
+        try {
+            const { validator, ...result } = await inReadSnapshot(tx => listProjectAccountRowsInTx(tx, {
+                accountId: request.userId, ...request.body,
+            }, true));
+            if (validator) reply.header('ETag', validator).header('Cache-Control', 'private, no-store');
+            if (result.status === 'not-modified') return reply.code(204).send();
+            return reply.send(result);
+        } catch { return reply.code(500).send({ error: 'internal' }); }
     });
     app.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`, {
         preHandler: app.authenticate, config,

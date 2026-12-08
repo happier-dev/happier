@@ -38,15 +38,19 @@ export type AgentDefinitionCapabilityFacts = Readonly<{
       checkNow: string;
     }>;
     usageReporting?: string;
+    compaction?: PluginAgentSessionCapabilitiesV2['compaction'] | null;
   }>;
   localControl?: AgentLocalControlDeclaration | null;
   tools?: Readonly<{
     delivery?: string;
+    noTools?: PluginAgentToolsCapabilityV2['noTools'];
     mcpToolControl?: Readonly<{ off: string; approval: string }>;
     mcpToolLoading?: string;
     mcpToolCallIdMetaKey?: string;
+    nativeCodeMode?: PluginAgentToolsCapabilityV2['nativeCodeMode'];
   }> | null;
   structuredOutput?: Readonly<{ formats: readonly string[] }>;
+  nativeSandbox?: PluginAgentCapabilitiesV2['nativeSandbox'];
 }>;
 
 /**
@@ -75,11 +79,11 @@ export type AuthoredAgentCapabilitySurfaceV2 = Exclude<PluginAgentCapabilitySurf
  *
  * The definition-owned facts are absent from this type on purpose: the
  * compiler, not a review convention, is what stops a manifest from stating
- * `'fork'`, `conversationRollback`, usage reporting/recovery, tool delivery or
+ * `'fork'`, `conversationRollback`, compaction, usage reporting/recovery, tool delivery or
  * the `'terminal'` surface a second time.
  */
 export type AuthoredAgentSessionCapabilitiesV2 =
-  & Omit<PluginAgentSessionCapabilitiesV2, 'open' | 'conversationRollback' | 'usageLimitRecovery' | 'usageReporting'>
+  & Omit<PluginAgentSessionCapabilitiesV2, 'open' | 'conversationRollback' | 'usageLimitRecovery' | 'usageReporting' | 'compaction'>
   & Readonly<{ open: readonly AuthoredAgentSessionOpenRouteV2[] }>;
 
 export type AuthoredAgentCapabilitiesV2 = Readonly<{ skills?: PluginAgentSkillsCapabilityV2 }> & (
@@ -157,9 +161,13 @@ function projectToolsCapability(
     ? { off: control.off, approval: control.approval } as const : undefined;
   const mcpToolLoading = facts.tools?.mcpToolLoading;
   const mcpToolCallIdMetaKey = facts.tools?.mcpToolCallIdMetaKey;
+  const noTools = facts.tools?.noTools;
+  const nativeCodeMode = facts.tools?.nativeCodeMode;
   return { delivery, ...(mcpToolControl ? { mcpToolControl } : {}),
+    ...(noTools === undefined ? {} : { noTools }),
     ...(mcpToolCallIdMetaKey ? { mcpToolCallIdMetaKey } : {}),
-    ...(mcpToolLoading === 'every_turn' || mcpToolLoading === 'on_demand' ? { mcpToolLoading } : {}) };
+    ...(mcpToolLoading === 'every_turn' || mcpToolLoading === 'on_demand' ? { mcpToolLoading } : {}),
+    ...(nativeCodeMode === true ? { nativeCodeMode: true } : {}) };
 }
 
 /**
@@ -198,6 +206,7 @@ export function projectAgentCapabilitiesV2FromDefinition(
       ],
       ...(declaresConversationRollback(facts) ? { conversationRollback: true as const } : {}),
       ...(facts.sessionCapabilities.usageReporting === 'supported' ? { usageReporting: true as const } : {}),
+      ...(facts.sessionCapabilities.compaction ? { compaction: facts.sessionCapabilities.compaction } : {}),
       ...(declaresUsageLimitRecoveryCheckNow(facts)
         ? {
           usageLimitRecovery: {
@@ -220,6 +229,7 @@ export function projectAgentCapabilitiesV2FromDefinition(
     ...(!sessions && authored.executionRuns ? { executionRuns: authored.executionRuns } : {}),
     ...(tools ? { tools } : {}),
     ...(structuredOutput ? { structuredOutput } : {}),
+    ...(facts.nativeSandbox ? { nativeSandbox: facts.nativeSandbox } : {}),
     ...(authored.skills ? { skills: authored.skills } : {}),
   };
 }

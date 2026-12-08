@@ -5,10 +5,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import type { IModal } from '@/modal/types';
 import { getStorage } from '@/sync/domains/state/storageStore';
 
 const boundary = vi.hoisted(() => ({
-    alertAsync: vi.fn(async () => undefined),
+    alertAsync: vi.fn<IModal['alertAsync']>(async () => undefined),
     back: vi.fn(),
 }));
 
@@ -55,6 +56,21 @@ describe('ScanAuthQrScreen recovery', () => {
         boundary.alertAsync.mockReset();
         boundary.alertAsync.mockResolvedValue(undefined);
         boundary.back.mockClear();
+    });
+
+    it('resumes live scanning when the person chooses Scan a new QR after a released V1 link', async () => {
+        boundary.alertAsync.mockImplementationOnce(async (_title, _body, buttons) => {
+            buttons?.[0]?.onPress?.();
+        });
+        const screen = await renderScanner();
+        await act(async () => {
+            await screen.findByTestId('auth-qr-camera')!.props.onBarcodeScanned({
+                data: 'happier-dev:///pair?v=1&pairId=pid123&secret=sec_abc&server=https%3A%2F%2Fstack.example.test',
+            });
+        });
+
+        expect(screen.findAllHostsByTestId('auth-qr-camera')).toHaveLength(1);
+        expect(screen.findByTestId('auth-qr-scan-again')).toBeNull();
     });
 
     it.each(['happier-dev:///account?abc123', 'not-a-pairing-link'])(
@@ -119,6 +135,16 @@ describe('ScanAuthQrScreen connection warning', () => {
             expect(screen.findByTestId('restore-pairing-link-input')!.props.value).toBe('unfinished-pairing-link');
         },
     );
+
+    it('does not warn while the socket is paused on purpose (hidden or backgrounded) and resuming', async () => {
+        getStorage().setState({ socketStatus: 'paused' });
+        const screen = await renderScanner({ token: 'test-token', secret: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' });
+        expect(screen.findAllHostsByTestId('auth-qr-connection-warning')).toHaveLength(0);
+        await act(async () => {
+            getStorage().setState({ socketStatus: 'error' });
+        });
+        expect(screen.findAllHostsByTestId('auth-qr-connection-warning')).not.toHaveLength(0);
+    });
 
     it('warns on endpoint loss even before the socket status changes', async () => {
         getStorage().setState({ endpointStatus: 'offline' });

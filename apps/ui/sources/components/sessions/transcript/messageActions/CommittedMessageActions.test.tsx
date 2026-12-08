@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
+import { findGestureByKind, type TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import type { RowActionHoverHost } from './rowActionRevealHost';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UserTextMessage, AgentTextMessage } from '@happier-dev/session-core/messages';
 import type { TranscriptForkCommon } from '../transcriptSessionCommon';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 const platformState = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'android' | 'web' }));
 vi.mock('react-native-gesture-handler', async () => (await import('@/dev/testkit/mocks/gestureHandler')).createGestureHandlerMock());
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
@@ -24,7 +25,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 // Load consumers after the canonical native and HTTP boundaries are configured.
 const { View } = await import('react-native');
-const { renderScreen, standardCleanup, createSessionFixture, createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit');
+const { renderScreen, standardCleanup, createSessionFixture, createTestSessionTranscriptSource, wrapWithSessionTranscriptSource, waitForTestEvent } = await import('@/dev/testkit');
 const { TranscriptMessageSelectionProvider } = await import('../messageSelection/TranscriptMessageSelectionContext');
 const { ContextMenu } = await import('@/components/ui/forms/dropdown/ContextMenu');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
@@ -32,21 +33,37 @@ const { getStorage } = await import('@/sync/domains/state/storageStore');
 const featuresClient = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
 const { CommittedMessageActions } = await import('./CommittedMessageActions');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { createPluginMessageActionHost, PluginMessageActionHostProvider } = await import('./PluginMessageActions');
 const { resolveSelectableMessageText } = await import('../messageSelection/resolveSelectableMessageText');
 const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
 const { createPluginUiTranslationRuntime, PluginUiTranslationRuntimeProvider } = await import('@/sync/domains/plugins/ui/i18n');
 const { commitPreferredLanguage, getPreferredLanguage } = await import('@/text/preferredLanguage');
 let serverId = '';
+let credentials: AuthCredentials | null = null;
+/** A coarse-pointer browser opens a message by tap; a fine pointer reveals it by hover (null). */
+let webTouchRevealKey: string | null = null;
 let activeFeatureSubscriptions = 0;
 let restoreFeatureSubscriptionObservation = () => {};
 beforeEach(async () => {
     platformState.os = 'ios';
+    webTouchRevealKey = null;
+    const { closeTranscriptRowTouchActions } = await import('./transcriptRowTouchReveal');
+    closeTranscriptRowTouchActions();
     bodyRenders = 0;
     await home.reset();
     serverId = await home.addHome({ serverUrl: 'https://committed-actions.test', name: 'Action test', accountId: 'account-a' });
+    credentials = await TokenStorage.getCredentialsForServerUrl('https://committed-actions.test');
     getStorage().setState({ profileScope: { serverId, accountId: 'account-a' }, settings: settingsDefaults });
-    getStorage().getState().applySettingsLocal({ experiments: true, featureToggles: { automations: true, workflows: true } });
+    const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+    getStorage().getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ experiments: true,
+        featureToggles: { automations: true, workflows: true, voice: true },
+        voice: { ...settingsDefaults.voice, providerId: 'local_conversation' },
+    }, settingsDefaults));
+    const features = createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } });
+    home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/features/authenticated', { body: features });
     await featuresClient.getServerFeaturesSnapshot({ serverId, force: true });
     activeFeatureSubscriptions = 0;
     const subscribe = featuresClient.subscribeServerFeaturesSnapshot;
@@ -69,17 +86,58 @@ const noop = () => {};
 let nextBodyId = 0;
 let bodyRenders = 0;
 
+let linkPresses = 0;
+
 function MessageBody(props: Readonly<{ row: React.ReactNode }>) {
     bodyRenders += 1;
     const [identity] = React.useState(() => String(++nextBodyId));
-    return <View accessibilityLabel={identity} testID="committed-message-body">{props.row}</View>;
+    return <View accessibilityLabel={identity} testID="committed-message-body">
+        <View testID="message-text" />
+        {/* A link, as React Native's pressable Text is: it claims the touch responder and presses on release. */}
+        <View testID="message-link" onStartShouldSetResponder={() => true} onResponderRelease={() => { linkPresses += 1; }} />
+        {props.row}
+    </View>;
+}
+
+type TestNode = { props: Record<string, any>; parent: TestNode | null; type: unknown };
+
+/**
+ * A finger tap as iOS/Android deliver it (the platform boundary): React Native's responder goes to the deepest
+ * view that claims it on touch start, bubbling up, and receives the release; every enabled gesture-handler Tap
+ * on a detector around the touched view also recognises the tap.
+ */
+async function nativeTap(target: TestNode) {
+    const asked = new Set<unknown>();
+    const path: TestNode[] = [];
+    for (let node: TestNode | null = target; node; node = node.parent) path.push(node);
+    await act(async () => {
+        // Capture runs from the root down before the bubble from the touched view up; either may claim.
+        let claimed = false;
+        for (const node of [...path].reverse()) {
+            const capture = node.props?.onStartShouldSetResponderCapture;
+            if (typeof capture !== 'function' || asked.has(capture)) continue;
+            asked.add(capture);
+            if (capture()) { node.props.onResponderGrant?.(); node.props.onResponderRelease?.(); claimed = true; break; }
+        }
+        for (let node: TestNode | null = claimed ? null : target; node; node = node.parent) {
+            const claim = node.props?.onStartShouldSetResponder;
+            if (typeof claim !== 'function' || asked.has(claim)) continue;
+            asked.add(claim);
+            if (claim()) { node.props.onResponderGrant?.(); node.props.onResponderRelease?.(); break; }
+        }
+        for (let node: TestNode | null = target; node; node = node.parent) {
+            if (node.type !== 'GestureDetector') continue;
+            const tap = findGestureByKind(node.props.gesture as TestGestureChain, 'tap');
+            if (tap?.__config.enabled !== false) tap?.__handlers.onEnd?.({}, true);
+        }
+    });
 }
 
 function element(kind: 'user-text' | 'agent-text', overrides: Partial<typeof settingsDefaults> = {}, structured = false, id = 'm1', pinned = false, text = 'Useful prompt', unsupported = false, thinking = false, hoverProps?: RowActionHoverHost['hoverProps'], openDiscussionSource?: React.ComponentProps<typeof CommittedMessageActions>['openDiscussionSource'], committedMessageId = id, showActions = true) {
     const message: UserTextMessage | AgentTextMessage = { kind, id, localId: id, text, createdAt: 1, seq: 5, transcriptBlockIndex: 0,
         ...(kind === 'agent-text' ? { isThinking: thinking } : {}),
         messageActionReference: { v: 1, sessionId: 's1', messageId: committedMessageId, observedRevision: 'r1' } };
-    return wrapWithSessionTranscriptSource(<TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={[id]}>
+    return wrapWithSessionTranscriptSource(<InjectedAuthProvider credentials={credentials}><TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={[id]}>
         <CommittedMessageActions message={message} sessionId="s1" serverId={serverId}
             selectableText={resolveSelectableMessageText({ message, isStructuredOnly: structured, hasAttachmentBlockToStrip: true })}
             copyText={message.text} isStructuredOnly={structured} hasUnsupportedContent={unsupported}
@@ -89,13 +147,159 @@ function element(kind: 'user-text' | 'agent-text', overrides: Partial<typeof set
             onToggleMessagePin={noop} messagePins={pinned ? [{ version: 1, sessionId: 's1', seq: 5, transcriptBlockIndex: 0,
                 routeMessageId: `local:${id}`, role: kind === 'user-text' ? 'user' : 'assistant', pinnedAtMs: 1, label: null }] : []}
             showActions={showActions} showPinAction timestampText={null} invertTimestampAndActions={false}
-            onActionsFocus={noop} onActionsBlur={noop} hoverProps={hoverProps} openDiscussionSource={openDiscussionSource}>
+            onActionsFocus={noop} onActionsBlur={noop} hoverProps={hoverProps} openDiscussionSource={openDiscussionSource}
+            touchRevealKey={platformState.os === 'web' ? webTouchRevealKey : id}>
             {(row) => <MessageBody row={row} />}
         </CommittedMessageActions>
-    </TranscriptMessageSelectionProvider>, createTestSessionTranscriptSource({ sessionId: 's1', serverId }));
+    </TranscriptMessageSelectionProvider></InjectedAuthProvider>, createTestSessionTranscriptSource({ sessionId: 's1', serverId }));
+}
+
+type Screen = Awaited<ReturnType<typeof renderScreen>>;
+type MenuItem = { id: string; testID?: string; disabled?: boolean; subtitle?: string };
+/** The row's ⋯ menu (closed or open): the host's overflow actions, then plugin Actions. */
+function overflow(screen: Screen) {
+    return screen.findAll((node) => node.props?.testID === 'plugin-message-actions-overflow-menu' && Array.isArray(node.props.items))[0] ?? null;
+}
+const overflowItems = (screen: Screen): MenuItem[] => overflow(screen)?.props.items ?? [];
+/** An action the revealed row offers: its row button, or its row under ⋯. */
+function offered(screen: Screen, testID: string) {
+    return screen.findHostByTestId(testID) ?? overflowItems(screen).find((item) => item.testID === testID) ?? null;
 }
 
 describe('Committed row and native menu availability', () => {
+    it('keeps the most-used actions in the row, one glyph control each, and the rest under one ⋯ (owner 04/05)', async () => {
+        const { MessageActionIconButton } = await import('./MessageActionIconButton');
+        const ownerMetadata = { ...createSessionFixture().metadata!, work: { memoryEnabled: true } };
+        const { projectSessionSharedMetadataV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+        const previousState = getStorage().getState();
+        getStorage().getState().applySessions([createSessionFixture({ id: 's1', serverId, metadataLayoutVersion: 1,
+            metadata: projectSessionSharedMetadataV1({ metadata: ownerMetadata }) as unknown as NonNullable<ReturnType<typeof createSessionFixture>['metadata']>,
+            ownerMetadataView: ownerMetadata })]);
+        const screen = await renderScreen(element('agent-text', { transcriptMessageSelectionEnabled: true }, false, 'answer', false,
+            'Quoted answer', false, false, undefined, vi.fn(), 'answer'));
+        try {
+            const rowIds = screen.findAllByType(MessageActionIconButton).map((button) => button.props.testID);
+            // The test voice runtime is ready, so Read aloud leads the row.
+            expect(rowIds).toEqual(['transcript-message-readAloud:answer', 'transcript-message-copy:answer', 'transcript-message-select:answer',
+                'transcript-message-rollback:answer', 'plugin-message-actions-overflow']);
+            expect(overflowItems(screen).map((item) => item.id)).toEqual(expect.arrayContaining([
+                'fork', 'pin', 'saveDecision', 'discuss', 'secondOpinion']));
+            // One menu lists them: no second ⋯ and no action both in the row and under it.
+            expect(overflowItems(screen).some((item) => ['readAloud', 'copy', 'select', 'rollback'].includes(item.id))).toBe(false);
+        } finally {
+            await screen.unmount();
+            getStorage().setState(previousState, true);
+        }
+    });
+
+
+    it.each(['unselected', 'opted-out'] as const)('retains disabled native and overflow setup entries for %s Voice', async scenario => {
+        const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+        const { VOICE_SETTINGS_PROVIDER_FOCUS_TARGET } = await import('@/voice/settings/voiceSettingsRouteFocus');
+        const { router } = await import('expo-router');
+        const settings = getStorage().getState().settings;
+        getStorage().getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
+            voice: { ...settings.voice, providerId: scenario === 'unselected' ? null : settings.voice.providerId },
+            featureToggles: { ...settings.featureToggles, voice: scenario !== 'opted-out' },
+        }, settings));
+        const screen = await renderScreen(element('agent-text'));
+        try {
+            expect(screen.findHostByTestId('transcript-message-readAloud:m1')).toBeNull();
+            const disabled = overflowItems(screen).find(item => item.id === 'readAloud');
+            expect(disabled).toMatchObject({ disabled: true, subtitle: expect.any(String) });
+            const menu = screen.findByType(ContextMenu);
+            expect(menu.props.items.find((item: MenuItem) => item.id === 'readAloud')).toMatchObject({
+                id: 'readAloud', disabled: true, subtitle: disabled!.subtitle,
+            });
+            const target = scenario === 'unselected' ? VOICE_SETTINGS_PROVIDER_FOCUS_TARGET : '/settings/features';
+            await act(async () => { await overflow(screen)!.props.onSelect('readAloud:recovery'); });
+            expect(router.push).toHaveBeenLastCalledWith(target);
+            await act(async () => { await menu.props.onSelect('readAloud:recovery'); });
+            expect(router.push).toHaveBeenLastCalledWith(target);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['machine', 'engine'] as const)('offers the canonical %s recovery from unavailable read-aloud', async (failure) => {
+        const { writeLocalConversationVoiceSettings, readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+        const { VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET, VOICE_SETTINGS_PROVIDER_FOCUS_TARGET } = await import('@/voice/settings/voiceSettingsRouteFocus');
+        const { router } = await import('expo-router');
+        const features = createRootLayoutFeaturesResponse({ features: {
+            voice: { enabled: true },
+        } });
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        await featuresClient.getServerFeaturesSnapshot({ serverId, force: true });
+        const voice = getStorage().getState().settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        getStorage().getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
+            experiments: true, featureToggles: { voice: true, 'execution.runs': true, 'voice.agent': true, 'voice.daemonInference': true },
+            voice: writeLocalConversationVoiceSettings({ ...voice, providerId: 'happier.voice.xai/realtime-grok',
+                executionMachine: { mode: 'fixed', machineId: 'unreachable-machine' },
+            }, { ...local, tts: { ...local.tts,
+                provider: failure === 'machine' ? 'local_neural' : 'acme.speech/missing',
+                localNeural: { ...local.tts.localNeural, model: 'kokoro', execution: 'daemon' },
+            } }),
+        }, getStorage().getState().settings));
+        const screen = await renderScreen(element('agent-text'));
+        // Speech that is not ready is no dead glyph in the row: it waits under ⋯ with its reason and recovery.
+        expect(screen.findHostByTestId('transcript-message-readAloud:m1')).toBeNull();
+        expect(overflowItems(screen).find((item) => item.id === 'readAloud')).toMatchObject({ disabled: true, subtitle: expect.any(String) });
+        const destination = failure === 'machine' ? VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET : VOICE_SETTINGS_PROVIDER_FOCUS_TARGET;
+        await act(async () => { await overflow(screen)!.props.onSelect('readAloud:recovery'); });
+        expect(router.push).toHaveBeenLastCalledWith(destination);
+        const menu = screen.findByType(ContextMenu);
+        const recovery = menu.props.items.find((item: { id: string }) => item.id === 'readAloud:recovery');
+        expect(recovery).toBeDefined();
+        await act(async () => { await menu.props.onSelect(recovery.id); });
+        expect(router.push).toHaveBeenLastCalledWith(destination);
+        await screen.unmount();
+    });
+
+    it('offers read-aloud only for readable assistant answers and explains unavailable speech in the menu', async () => {
+        const { writeLocalConversationVoiceSettings, readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+        const voice = getStorage().getState().settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        getStorage().getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: writeLocalConversationVoiceSettings({ ...voice, providerId: 'local_conversation' }, {
+            ...local, tts: { ...local.tts, provider: 'local_neural',
+                localNeural: { ...local.tts.localNeural, model: 'kokoro', execution: 'daemon' } },
+        }) }, getStorage().getState().settings));
+        home.answer(serverId, '/v2/account/settings', { body: {
+            content: { t: 'plain', v: getStorage().getState().settings }, version: 1,
+        } });
+        const screen = await renderScreen(element('agent-text'));
+        expect(readLocalConversationVoiceSettings(getStorage().getState().settings.voice).tts.provider).toBe('local_neural');
+        expect(screen.findHostByTestId('transcript-message-readAloud:m1')).toBeNull();
+        const action = overflowItems(screen).find((item) => item.id === 'readAloud');
+        expect(action).toMatchObject({ disabled: true, subtitle: expect.any(String) });
+        // The same descriptor feeds the native menu, including its unavailable reason.
+        const menu = screen.findByType(ContextMenu);
+        const item = menu.props.items.find((candidate: { id: string }) => candidate.id === 'readAloud');
+        expect(item).toMatchObject({ disabled: true, subtitle: action!.subtitle });
+        for (const [kind, structured, text, unsupported, thinking] of [
+            ['user-text', false, 'A person’s message', false, false],
+            ['agent-text', true, 'Structured output', false, false],
+            ['agent-text', false, 'Reasoning', false, true],
+            ['agent-text', false, 'Unsupported', true, false],
+            ['agent-text', false, '   ', false, false],
+        ] as const) {
+            await screen.update(element(kind, {}, structured, 'm1', false, text, unsupported, thinking));
+            expect(offered(screen, 'transcript-message-readAloud:m1')).toBeNull();
+        }
+    });
+
+    it('observes speech readiness only while an eligible row or native menu is revealed', async () => {
+        const screen = await renderScreen(element('agent-text', { transcriptMessageMakeRepeatableActionEnabled: false },
+            false, 'answer', false, 'A readable answer', false, false, undefined, undefined, 'answer', false));
+        expect(activeFeatureSubscriptions).toBe(0);
+        const hold = findGestureByKind(screen.findAllByType('GestureDetector')[0].props.gesture, 'longPress');
+        await act(async () => { hold?.__handlers.onStart?.(); });
+        expect(activeFeatureSubscriptions).toBeGreaterThan(0);
+        await act(async () => { screen.findByType(ContextMenu).props.onOpenChange(false); });
+        expect(activeFeatureSubscriptions).toBe(0);
+    });
+
     it('defers hidden row Action copy until native hold opens the menu without replacing the message body', async () => {
         const previousLanguage = getPreferredLanguage();
         commitPreferredLanguage('fr');
@@ -129,7 +333,7 @@ describe('Committed row and native menu availability', () => {
         try {
             const body = screen.findHostByTestId('committed-message-body');
             expect(reads).toEqual([]);
-            const hold = screen.findAllByType('GestureDetector')[0].props.gesture as TestGestureChain;
+            const hold = findGestureByKind(screen.findAllByType('GestureDetector')[0].props.gesture as TestGestureChain, 'longPress')!;
             await act(async () => { hold.__handlers.onStart(); });
             expect(reads).toEqual(['copy-en', 'copy-fr']);
             expect(screen.findAllByType(ContextMenu)[0]?.props.items).toEqual(expect.arrayContaining([
@@ -153,7 +357,7 @@ describe('Committed row and native menu availability', () => {
             screen = await renderScreen(element('agent-text', { transcriptMessageMakeRepeatableActionEnabled: false }));
             const menuHasDecision = () => screen!.findAllByType(ContextMenu)[0]?.props.items.some((item: { id: string }) => item.id === 'saveDecision');
             expect(menuHasDecision()).toBe(true);
-            expect(screen.findHostByTestId('transcript-message-save-decision:m1')).not.toBeNull();
+            expect(offered(screen, 'transcript-message-save-decision:m1')).not.toBeNull();
             const renders = bodyRenders;
             await act(async () => {
                 getStorage().getState().applySessions([createSessionFixture({ id: 'unrelated', serverId })]);
@@ -165,7 +369,7 @@ describe('Committed row and native menu availability', () => {
                     getStorage().setState(state => ({ sessions: { ...state.sessions, s1: { ...session, ownerMetadataView } } }));
                 });
                 const enabled = ownerMetadataView?.work.memoryEnabled === true;
-                expect(screen.findHostByTestId('transcript-message-save-decision:m1') !== null).toBe(enabled);
+                expect(offered(screen, 'transcript-message-save-decision:m1') !== null).toBe(enabled);
                 expect(menuHasDecision()).toBe(enabled);
             }
         } finally {
@@ -177,13 +381,12 @@ describe('Committed row and native menu availability', () => {
     it('opens the exact committed answer source through the shared row and native menu entry', async () => {
         const open = vi.fn();
         const screen = await renderScreen(element('agent-text', {}, false, 'answer', false, 'Quoted answer', false, false, undefined, open, 'committed-answer'));
-        const button = screen.findHostByTestId('transcript-message-secondOpinion:answer');
-        expect(button).not.toBeNull();
-        await act(async () => { await button!.props.onPress(); });
+        expect(offered(screen, 'transcript-message-secondOpinion:answer')).not.toBeNull();
+        await act(async () => { await overflow(screen)!.props.onSelect('secondOpinion'); });
         expect(open).toHaveBeenCalledWith({ kind: 'session', message: {
             kind: 'session', session: { serverId, sessionId: 's1' }, messageId: 'committed-answer',
         } }, 'second_opinion');
-        expect(screen.findHostByTestId('transcript-message-discuss:answer')).not.toBeNull();
+        expect(offered(screen, 'transcript-message-discuss:answer')).not.toBeNull();
         const menu = screen.findAllByType(ContextMenu)[0];
         expect(menu?.props.items.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining(['secondOpinion', 'discuss']));
         await act(async () => { await menu!.props.onSelect('discuss'); });
@@ -191,8 +394,28 @@ describe('Committed row and native menu availability', () => {
             kind: 'session', session: { serverId, sessionId: 's1' }, messageId: 'committed-answer',
         } }, 'discuss');
         await screen.update(element('agent-text', {}, false, 'thinking', false, 'Thinking', false, true, undefined, open));
-        expect(screen.findHostByTestId('transcript-message-secondOpinion:thinking')).toBeNull();
+        expect(offered(screen, 'transcript-message-secondOpinion:thinking')).toBeNull();
         expect(home.requestsFor('/v1/discussions/second-opinion/preview')).toHaveLength(0);
+    });
+
+    it('says a failed read-aloud in the app notice instead of a blocking dialog', async () => {
+        const { Modal } = await import('@/modal');
+        const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const { t } = await import('@/text');
+        retirePresentationNotice();
+        const screen = await renderScreen(element('agent-text', {}));
+        try {
+            vi.mocked(Modal.alert).mockClear();
+            const button = screen.findHostByTestId('transcript-message-readAloud:m1');
+            if (!button) throw new Error('Missing Read aloud');
+            // The test voice runtime is ready but has no speech engine behind it: the say Action refuses.
+            await act(async () => { await button.props.onPress(); });
+            expect(Modal.alert).not.toHaveBeenCalled();
+            expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: t('settingsVoice.local.machineErrors.tts_failed') });
+        } finally {
+            retirePresentationNotice();
+            await screen.unmount();
+        }
     });
 
     it('clears copied feedback after a refused retry and lets the message copy succeed again', async () => {
@@ -236,8 +459,7 @@ describe('Committed row and native menu availability', () => {
         }
         const detector = screen.findAllByType('GestureDetector')[0];
         expect(detector).toBeDefined();
-        const hold = detector.props.gesture as TestGestureChain;
-        expect(hold.__kind).toBe('longPress');
+        const hold = findGestureByKind(detector.props.gesture as TestGestureChain, 'longPress')!;
         expect(hold.__config.enabled).toBe(true);
         expect(screen.findAllByType(ContextMenu)[0]?.props.open).toBe(false);
         await act(async () => { hold.__handlers.onStart(); });
@@ -245,24 +467,32 @@ describe('Committed row and native menu availability', () => {
         const copy = screen.findHostByTestId('transcript-message-copy:m1');
         if (!copy) throw new Error('Missing child copy action');
         vi.mocked(Clipboard.setStringAsync).mockClear();
-        await act(async () => { await copy.props.onPress(); });
-        expect(Clipboard.setStringAsync).toHaveBeenCalledWith('Useful prompt');
+        // The native press returns void while its clipboard Action is still pending.
+        const copied = waitForTestEvent(screen.subscribe, () => {
+            expect(Clipboard.setStringAsync).toHaveBeenCalledWith('Useful prompt');
+        });
+        await act(async () => { copy.props.onPress(); });
+        await copied;
         const identity = body.props.accessibilityLabel;
+        // A structured-only recycled answer has no Read aloud entry either.
         await screen.update(element('agent-text', {
             transcriptMessageCopyActionEnabled: false, transcriptMessageForkActionEnabled: false,
             transcriptMessageRollbackActionEnabled: false, transcriptMessageSelectionEnabled: false,
             transcriptMessagePinActionEnabled: false, transcriptMessageSavePromptActionEnabled: false,
             transcriptMessageMakeRepeatableActionEnabled: false, transcriptMessagePluginActionsEnabled: false,
-        }));
-        expect((screen.findAllByType('GestureDetector')[0]?.props.gesture as TestGestureChain).__config.enabled).toBe(false);
+        }, true));
+        expect(findGestureByKind(screen.findAllByType('GestureDetector')[0]?.props.gesture as TestGestureChain, 'longPress')!.__config.enabled).toBe(false);
         expect(screen.findHostByTestId('committed-message-body')?.props.accessibilityLabel).toBe(identity);
     });
 
     it('keeps web message content passive while hover tracking and child copy stay usable', async () => {
         platformState.os = 'web';
+        const { installBrowserClipboardBoundary } = await import('@/dev/testkit/harness/browserClipboardBoundary');
+        const writeText = vi.fn(async () => {});
+        installBrowserClipboardBoundary(writeText);
         const onPointerEnter = vi.fn();
         const onPointerLeave = vi.fn();
-        const initial = element('agent-text', { transcriptMessageMakeRepeatableActionEnabled: false }, false, 'm1', false, 'Useful prompt', false, false, { onPointerEnter, onPointerLeave });
+        const initial = element('agent-text', { transcriptMessageMakeRepeatableActionEnabled: false }, false, 'm1', false, 'Useful prompt', false, false, { onPointerEnter, onPointerMove: vi.fn(), onPointerLeave });
         const screen = await renderScreen(initial);
         const body = screen.findHostByTestId('committed-message-body')!;
         for (let ancestor = body.parent; ancestor; ancestor = ancestor.parent) {
@@ -275,12 +505,66 @@ describe('Committed row and native menu availability', () => {
         expect(onPointerEnter).toHaveBeenCalledOnce();
         expect(onPointerLeave).toHaveBeenCalledOnce();
         expect(screen.findAllByType('GestureDetector')).toHaveLength(0);
-        const Clipboard = await import('expo-clipboard');
         const copy = screen.findHostByTestId('transcript-message-copy:m1');
         if (!copy) throw new Error('Missing child copy action');
-        vi.mocked(Clipboard.setStringAsync).mockClear();
         await act(async () => { await copy.props.onPress(); });
-        expect(Clipboard.setStringAsync).toHaveBeenCalledWith('Useful prompt');
+        expect(writeText).toHaveBeenCalledWith('Useful prompt');
+    });
+
+    it('opens a message by native tap, and offers a screen reader one action that opens the closed row', async () => {
+        const { renderHook } = await import('@/dev/testkit');
+        const { useTranscriptRowTouchOpened } = await import('./transcriptRowTouchReveal');
+        const opened = await renderHook(() => useTranscriptRowTouchOpened('m1'));
+        const screen = await renderScreen(element('agent-text', { transcriptMessageMakeRepeatableActionEnabled: false }, false, 'm1', false,
+            'Useful prompt', false, false, undefined, undefined, 'm1', false));
+        try {
+            const text = screen.findHostByTestId('message-text') as unknown as TestNode;
+            const opener = screen.findHostByTestId('transcript-message-actions-row:m1')!;
+            expect(opener.props.accessibilityRole).toBe('button');
+            await act(async () => { opener.props.onAccessibilityAction({ nativeEvent: { actionName: 'activate' } }); });
+            expect(opened.getCurrent()).toBe(true);
+            await nativeTap(text);
+            expect(opened.getCurrent()).toBe(false);
+            await nativeTap(text);
+            expect(opened.getCurrent()).toBe(true);
+        } finally { await screen.unmount(); }
+    });
+
+    it('opens a link tapped inside a message on native without toggling the message actions', async () => {
+        const { renderHook } = await import('@/dev/testkit');
+        const { useTranscriptRowTouchOpened } = await import('./transcriptRowTouchReveal');
+        const opened = await renderHook(() => useTranscriptRowTouchOpened('m1'));
+        const screen = await renderScreen(element('agent-text', { transcriptMessageMakeRepeatableActionEnabled: false }, false, 'm1', false,
+            'Useful prompt', false, false, undefined, undefined, 'm1', false));
+        try {
+            linkPresses = 0;
+            await nativeTap(screen.findHostByTestId('message-link') as unknown as TestNode);
+            expect(linkPresses).toBe(1);
+            expect(opened.getCurrent()).toBe(false);
+        } finally { await screen.unmount(); }
+    });
+
+    it('opens a message by tap or long-press on a coarse-pointer browser', async () => {
+        platformState.os = 'web';
+        webTouchRevealKey = 'm1';
+        const { renderHook } = await import('@/dev/testkit');
+        const { useTranscriptRowTouchOpened } = await import('./transcriptRowTouchReveal');
+        const opened = await renderHook(() => useTranscriptRowTouchOpened('m1'));
+        const screen = await renderScreen(element('agent-text', { transcriptMessageMakeRepeatableActionEnabled: false }, false, 'm1', false,
+            'Useful prompt', false, false, undefined, undefined, 'm1', false));
+        const body = screen.findHostByTestId('committed-message-body')!;
+        let host = body.parent;
+        while (host && !(typeof host.type === 'string' && typeof host.props.onClick === 'function')) host = host.parent;
+        if (!host) throw new Error('Missing touch host');
+        try {
+            // Which taps count as body taps (not a link or an action) is decided in transcriptRowTouchReveal.test.tsx.
+            await act(async () => { host.props.onClick({ target: null }); });
+            expect(opened.getCurrent()).toBe(true);
+            await act(async () => { host.props.onClick({ target: null }); });
+            expect(opened.getCurrent()).toBe(false);
+            await act(async () => { host.props.onContextMenu(); });
+            expect(opened.getCurrent()).toBe(true);
+        } finally { await screen.unmount(); }
     });
 
     it('does not republish an unavailable workflow capability into a second message-body render', async () => {
@@ -289,10 +573,23 @@ describe('Committed row and native menu availability', () => {
         home.answer(serverId, '/v1/features', { body: features });
         home.answer(serverId, '/v1/features/authenticated', { body: features });
         await featuresClient.getServerFeaturesSnapshot({ serverId, force: true });
-        const screen = await renderScreen(element('agent-text'));
-        expect(screen.findHostByTestId('transcript-message-repeatable:m1')).toBeNull();
+        const screen = await renderScreen(element('agent-text', {}, false, 'm1', false, 'Useful prompt', false, false,
+            undefined, undefined, 'm1', false));
+        expect(offered(screen, 'transcript-message-repeatable:m1')).toBeNull();
         expect(screen.findAllByType(ContextMenu)[0]?.props.items.some((item: { id: string }) => item.id === 'makeRepeatable')).toBe(false);
         expect(bodyRenders).toBe(1);
+    });
+
+    it('mounts no workflow availability subscription for a row whose actions are hidden, and opens it when they show', async () => {
+        const off = { transcriptMessageMakeRepeatableActionEnabled: false };
+        const baseline = await renderScreen(element('agent-text', off, false, 'm1', false, 'Useful prompt', false, false, undefined, undefined, undefined, false));
+        const speechSubscriptions = activeFeatureSubscriptions;
+        await baseline.unmount();
+        const screen = await renderScreen(element('agent-text', {}, false, 'm1', false, 'Useful prompt', false, false, undefined, undefined, undefined, false));
+        expect(activeFeatureSubscriptions).toBe(speechSubscriptions);
+        await screen.update(element('agent-text', {}, false, 'm1', false, 'Useful prompt', false, false, undefined, undefined, undefined, true));
+        expect(activeFeatureSubscriptions).toBeGreaterThan(speechSubscriptions);
+        expect(offered(screen, 'transcript-message-repeatable:m1')).not.toBeNull();
     });
 
     it('subscribes only while Make repeatable is eligible, preserving a view-only recycled body and row/menu parity', async () => {
@@ -300,20 +597,20 @@ describe('Committed row and native menu availability', () => {
         const screen = await renderScreen(element('agent-text', off));
         const bodyIdentity = screen.findHostByTestId('committed-message-body')?.props.accessibilityLabel;
         const menu = () => screen.findAllByType(ContextMenu)[0]?.props.items ?? [];
-        expect(activeFeatureSubscriptions).toBe(0);
-        expect(screen.findHostByTestId('transcript-message-repeatable:m1')).toBeNull();
+        const speechSubscriptions = activeFeatureSubscriptions;
+        expect(offered(screen, 'transcript-message-repeatable:m1')).toBeNull();
         await screen.update(element('agent-text'));
-        expect(screen.findHostByTestId('transcript-message-repeatable:m1')).not.toBeNull();
+        expect(offered(screen, 'transcript-message-repeatable:m1')).not.toBeNull();
         expect(menu().some((item: { id: string }) => item.id === 'makeRepeatable')).toBe(true);
-        expect(activeFeatureSubscriptions).toBeGreaterThan(0);
+        expect(activeFeatureSubscriptions).toBeGreaterThan(speechSubscriptions);
         await screen.update(element('agent-text', off));
-        expect(screen.findHostByTestId('transcript-message-repeatable:m1')).toBeNull();
+        expect(offered(screen, 'transcript-message-repeatable:m1')).toBeNull();
         expect(menu().some((item: { id: string }) => item.id === 'makeRepeatable')).toBe(false);
-        expect(activeFeatureSubscriptions).toBe(0);
+        expect(activeFeatureSubscriptions).toBe(speechSubscriptions);
         await screen.update(element('agent-text', off, false, 'recycled'));
-        expect(screen.findHostByTestId('transcript-message-repeatable:recycled')).toBeNull();
+        expect(offered(screen, 'transcript-message-repeatable:recycled')).toBeNull();
         await screen.update(element('agent-text', {}, false, 'recycled'));
-        expect(screen.findHostByTestId('transcript-message-repeatable:recycled')).not.toBeNull();
+        expect(offered(screen, 'transcript-message-repeatable:recycled')).not.toBeNull();
         for (const next of [
             element('agent-text', {}, false, 'thinking', false, 'Thinking', false, true),
             element('user-text', {}, false, 'user'),
@@ -327,15 +624,15 @@ describe('Committed row and native menu availability', () => {
         }
     });
 
-    it('leaves no committed actions when all switches are off, even with workflow eligibility', async () => {
+    it('retains Read aloud while all configurable message actions are off', async () => {
         const screen = await renderScreen(element('agent-text', {
             transcriptMessageCopyActionEnabled: false, transcriptMessageForkActionEnabled: false,
             transcriptMessageRollbackActionEnabled: false, transcriptMessageSelectionEnabled: false,
             transcriptMessagePinActionEnabled: false, transcriptMessageSavePromptActionEnabled: false,
             transcriptMessageMakeRepeatableActionEnabled: false, transcriptMessagePluginActionsEnabled: false,
         }));
-        expect(screen.findAllByType(ContextMenu)).toHaveLength(0);
-        expect(screen.findHostByTestId('transcript-message-repeatable:m1')).toBeNull();
+        expect(screen.findByType(ContextMenu).props.items.map((item: { id: string }) => item.id)).toEqual(['readAloud']);
+        expect(offered(screen, 'transcript-message-repeatable:m1')).toBeNull();
     });
 
     it.each([
@@ -347,13 +644,13 @@ describe('Committed row and native menu availability', () => {
         for (const [kind, structured] of [['user-text', false], ['user-text', true], ['agent-text', false]] as const) {
             if (id === 'savePrompt' && (structured || kind === 'agent-text')) continue;
             const screen = await renderScreen(element(kind, {}, structured));
-            expect(screen.findHostByTestId(`transcript-message-${testSuffix}:m1`) !== null).toBe(true);
+            expect(offered(screen, `transcript-message-${testSuffix}:m1`) !== null).toBe(true);
             expect(screen.findAllByType(ContextMenu)[0].props.items.some((item: { id: string }) => item.id === id)).toBe(true);
             await screen.update(element(kind, { [setting]: false }, structured));
-            expect(screen.findHostByTestId(`transcript-message-${testSuffix}:m1`) === null).toBe(true);
+            expect(offered(screen, `transcript-message-${testSuffix}:m1`) === null).toBe(true);
             expect(screen.findAllByType(ContextMenu)[0].props.items.some((item: { id: string }) => item.id === id)).toBe(false);
             await screen.update(element(kind, { [setting]: false }, structured, 'recycled'));
-            expect(screen.findHostByTestId(`transcript-message-${testSuffix}:recycled`) === null).toBe(true);
+            expect(offered(screen, `transcript-message-${testSuffix}:recycled`) === null).toBe(true);
             await screen.unmount();
         }
     });
@@ -366,19 +663,19 @@ describe('Committed row and native menu availability', () => {
 
     it('does not offer Save for assistant or structured-only text', async () => {
         const screen = await renderScreen(element('agent-text'));
-        expect(screen.findHostByTestId('transcript-message-save-prompt:m1') === null).toBe(true);
+        expect(offered(screen, 'transcript-message-save-prompt:m1') === null).toBe(true);
         await screen.update(element('user-text', {}, true));
-        expect(screen.findHostByTestId('transcript-message-save-prompt:m1') === null).toBe(true);
+        expect(offered(screen, 'transcript-message-save-prompt:m1') === null).toBe(true);
     });
 
     it.each(['   ', '[attachments]\nfile\n[/attachments]'])('does not offer Save for empty or attachment-only text', async (text) => {
         const screen = await renderScreen(element('user-text', {}, false, 'm1', false, text));
-        expect(screen.findHostByTestId('transcript-message-save-prompt:m1')).toBeNull();
+        expect(offered(screen, 'transcript-message-save-prompt:m1')).toBeNull();
     });
 
     it('does not save an unsupported-content placeholder as a prompt', async () => {
         const screen = await renderScreen(element('user-text', {}, false, 'm1', false, 'Useful prompt', true));
-        expect(screen.findHostByTestId('transcript-message-save-prompt:m1')).toBeNull();
+        expect(offered(screen, 'transcript-message-save-prompt:m1')).toBeNull();
     });
 
     it('removes plugin row and long-press actions on mounted and recycled rows', async () => {

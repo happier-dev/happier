@@ -26,7 +26,7 @@ import { readRemoteHostCatalogRowInTx, mutateRemoteHostCatalogRowInTx } from './
 
 async function resourcePacketFailureInTx(tx: Tx, accountId: string, mutation: RemoteHostCatalogRowMutationV1,
   error: SavedSecretResourceServiceError): Promise<RemoteHostCatalogRowMutationResponseV1> {
-  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
+  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content", { includeSettings: true });
   if (fence.status === 'account_not_found') return { status: 'account-not-found' };
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
   if (error === 'settings_conflict') return { status: 'settings-conflict', revision: fence.account.settingsVersion };
@@ -104,7 +104,7 @@ export function registerRemoteHostCatalogRoutes(app: Fastify): void {
   const config = { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'account.settings') };
   app.get(REMOTE_HOST_ROWS_ROUTE_V1, { preHandler: app.authenticate, config,
     schema: { response: { 200: asServerProtocolZod(RemoteHostCatalogRowReadResponseV1Schema) } },
-  }, async (request, reply) => reply.send(await inReadSnapshot(tx => readRemoteHostCatalogRowInTx(tx, { accountId: request.userId }))));
+  }, async (request, reply) => reply.send(await inReadSnapshot(tx => readRemoteHostCatalogRowInTx(tx, { accountId: request.userId }), { singleStatementRead: true })));
   app.post(REMOTE_HOST_ROWS_ROUTE_V1, { preHandler: [app.authenticate, async (request, reply) => {
     if (request.body.savedSecretResources?.length) return requirePresentUser(request, reply);
   }], config,

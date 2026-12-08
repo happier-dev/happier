@@ -1,14 +1,18 @@
 import * as React from 'react';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, registerStandardCleanupTarget, renderScreen, renderHook, standardCleanup, waitForTestEvent, type RenderScreenResult } from '@/dev/testkit';
 import { createDiagnosticsTestEvents } from './diagnosticsTestEvents';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { VoiceSpeechDiagnosticsConfigureRequestV1Schema, VoiceSpeechDiagnosticsRevokeCaptureRequestV1Schema, VoiceSpeechDiagnosticsSettingsV1Schema, VoiceSpeechDiagnosticsStatusResponseV1Schema,
   resolveVoiceSpeechDiagnosticsStoragePolicy, type VoiceSpeechDiagnosticsSettingsV1 } from '@happier-dev/protocol/voice/diagnostics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { tLoose } from '@/text';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -108,7 +112,7 @@ installSessionActionRpcBoundary(async (request, context) => {
 const { storage } = await import('@/sync/domains/state/storage');
 const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
 const { useMachineCliDetectionTarget } = await import('@/sync/store/hooks');
-const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+const { getVoiceSessionSnapshot, setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
 const { VoiceDiagnosticsSettingsSection: SettingsSection } = await import('./VoiceDiagnosticsSettingsSection');
 const { ModalProvider } = await import('@/modal');
 const { WebAlertModal } = await import('@/modal/components/WebAlertModal');
@@ -116,12 +120,14 @@ let modalScreen: RenderScreenResult;
 let home: Awaited<ReturnType<typeof serveAccountHomes>>;
 let disconnect: (() => Promise<void>) | undefined;
 function publishSettingsFixture(voice: unknown) {
-  const machines = ['m1', 'm2', 'former-machine'].map(id => createMachineFixture({ id, active: machineState.isOnline,
+  const machines = ['m1', 'm2', 'former-machine'].map(id => createMachineFixture({ id, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, active: machineState.isOnline,
     activeAt: machineState.isOnline ? Date.now() : 0, daemonStateVersion: machineState.daemonStateVersion }));
+  publishMachineActivityForTest(machines);
   storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
     machineListByServerId: { [home.homes.diagnostics!.id]: machines } });
   storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({ ...voiceSettingsParse(voice),
     executionMachine: { mode: 'fixed', machineId: machineState.machineId } }) }, storage.getState().settings));
+  home.replaceAccountSettings('diagnostics', { settings: storage.getState().settings, version: 1 });
   if (activeVoiceAttempt.sessionId) setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: activeVoiceAttempt.sessionId,
     status: 'connected', mode: 'listening', canStop: true });
 }
@@ -181,7 +187,9 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
   afterEach(async () => { standardCleanup(); diagnosticsEvents.clear(); await disconnect?.(); await home?.dispose(); vi.restoreAllMocks(); });
   beforeEach(async () => {
     home = await serveAccountHomes({ homes: [{ key: 'diagnostics', serverUrl: 'https://diagnostics-settings.test', accountId: 'account-a' }],
-      route: ({ path, method, body }) => createPlainMachineReadHttpResponseFixture(path,
+      route: ({ path, method, body }) => path === '/v1/machines'
+        ? Response.json(['m1', 'm2', 'former-machine'].map(id => createPlainMachineRowFixture({ id, accountId: 'account-a' })))
+        : createPlainMachineReadHttpResponseFixture(path,
         { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, 'account-a') ?? undefined });
     disconnect = await home.restoreActiveConnection();
     modalScreen = await renderScreen(React.createElement(ModalProvider, { children: null }));
@@ -211,13 +219,46 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     };
     fireAndForgetError.mockClear();
     const machine = createMachineFixture({ id: 'm1', activeAt: Date.now() });
-    storage.setState({ machines: { m1: machine }, machineListByServerId: { [home.homes.diagnostics!.id]: [machine] } });
+    await publishMachineInventoryForTest({ serverId: home.homes.diagnostics!.id, accountId: 'account-a' }, [machine]);
     storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({ diagnostics,
       executionMachine: { mode: 'fixed', machineId: 'm1' } }) }, storage.getState().settings));
     const readiness = await renderHook(() => useMachineCliDetectionTarget('m1'));
     await waitForTestEvent(readiness.subscribe, readiness.getCurrent, value => value.isOnline);
     expect(readiness.getCurrent().isOnline).toBe(true);
     await readiness.unmount();
+  });
+
+  it('does not enable diagnostics through a click when settings.invoke is disabled', async () => {
+    let tree!: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(createSettingsSection({ voice: voiceSettingsParse({ diagnostics: { ...diagnostics, enabled: false, consentVersion: null } }), setVoice: commitVoiceSettings }));
+      registerStandardCleanupTarget(tree);
+    });
+    storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+      actions: { 'settings.invoke': { disabledSurfaces: ['ui'] } } }) });
+    await act(async () => { tree.root.findByProps({ testID: 'settings-voice-diagnostics-enabled-switch' }).props.onValueChange(true); });
+    // Disabled admission must happen before the operation's consent confirmation.
+    expect(modalScreen.findAllByType(WebAlertModal).some(node => node.props.config.title === tLoose('settingsVoice.diagnostics.consentTitle'))).toBe(false);
+  });
+
+  it('reflects disabled settings Actions on export, cleanup and delete controls and restores availability', async () => {
+    testState.artifacts = [{ id: 'abcdef12-dead-beef', createdAtMs: 1, direction: 'stt_input', format: 'webm', durationMs: null, byteLength: 1236 }];
+    testState.health = { captureFailure: false, cleanup: { status: 'required', code: 'cleanup_failed', ownedEntryCount: 1 } };
+    const screen = await renderScreen(createSettingsSection({ voice: voiceSettingsParse({ diagnostics }), setVoice: commitVoiceSettings }));
+    await act(async () => { await diagnosticsEvents.waitFor(() => { expect(statusSignals.length).toBeGreaterThan(0); }); });
+    const artifact = () => screen.tree.root.findAllByProps({ testID: 'settings-voice-diagnostics-artifact-abcdef12-dead-beef' })[0];
+    expect(artifact()).toBeDefined();
+    const controls = () => [artifact(),
+      screen.tree.root.findAllByProps({ title: tLoose('settingsVoice.diagnostics.retryCleanup') })[0],
+      screen.tree.root.findByProps({ testID: 'settings-voice-diagnostics-delete-all' }),
+      screen.tree.root.findByProps({ testID: 'settings-voice-diagnostics-enabled-switch' })];
+    expect(controls().every(control => control?.props.disabled !== true)).toBe(true);
+    const settings = storage.getState().settings.actionsSettingsV1;
+    await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+      actions: { 'settings.invoke': { disabledSurfaces: ['ui'] } } }) }); });
+    expect(controls().every(control => control?.props.disabled === true)).toBe(true);
+    await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: settings }); });
+    expect(controls().every(control => control?.props.disabled !== true)).toBe(true);
   });
 
   it('gives every diagnostics switch a programmatic accessible name', async () => {
@@ -248,21 +289,25 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     await diagnosticsEvents.waitFor(() => expect(statusSignals.every(signal => signal.aborted)).toBe(true));
     const retry = await renderScreen(createSettingsSection({ voice: voiceSettingsParse({ diagnostics }), setVoice: commitVoiceSettings }));
     await waitForTestEvent(retry.subscribe, () => retry.tree.root.findAllByProps({ title: tLoose('settingsVoice.diagnostics.location') })[0]?.props.subtitle,
-      value => value === '/private/m1');
-    expect(retry.tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.location') }).props.subtitle).toBe('/private/m1');
+      value => typeof value === 'string');
+    // The machine is proved by the status read above; the row names it as a place, never a path.
+    expect(String(retry.tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.location') }).props.subtitle)).not.toContain('/private/');
     await retry.unmount();
   });
 
   it('rebinds diagnostics after the Account runtime retires without changing its machine', async () => {
     const screen = await renderScreen(createSettingsSection({ voice: voiceSettingsParse({ diagnostics }), setVoice: commitVoiceSettings }));
     const location = () => screen.tree.root.findAllByProps({ title: tLoose('settingsVoice.diagnostics.location') });
-    await waitForTestEvent(screen.subscribe, () => location()[0]?.props.subtitle, value => value === '/private/m1');
-    expect(location()[0]?.props.subtitle).toBe('/private/m1');
-    status.mockResolvedValueOnce({ ok: true, root: '/private/rebound', artifacts: [], health: testState.health });
+    const reboundArtifact = () => screen.tree.root.findAllByProps({ testID: 'settings-voice-diagnostics-artifact-rebound-1' });
+    await waitForTestEvent(screen.subscribe, () => location().length, count => count > 0);
+    // The location names the machine's private folder, never its path.
+    expect(String(location()[0]?.props.subtitle)).not.toContain('/private/');
+    expect(reboundArtifact()).toHaveLength(0);
+    status.mockResolvedValueOnce({ ok: true, root: '/private/rebound', health: testState.health,
+      artifacts: [{ id: 'rebound-1', createdAtMs: 1, direction: 'stt_input', format: 'webm', durationMs: null, byteLength: 1236 }] });
     const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     await act(async () => { retireActiveServerAccountScopeLifetime(); });
-    await waitForTestEvent(screen.subscribe, () => location()[0]?.props.subtitle, value => value === '/private/rebound');
-    expect(location()[0]?.props.subtitle).toBe('/private/rebound');
+    await waitForTestEvent(screen.subscribe, () => reboundArtifact().length, count => count > 0);
     await screen.unmount();
   });
 
@@ -291,14 +336,17 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
   });
 
   it('offers session opt-out in Voice Settings for the canonical active Voice attempt', async () => {
+    const attempts = await import('@/components/voice/attempt/useVoiceAttemptControl');
+    const controls = vi.spyOn(attempts, 'useVoiceAttemptControl');
     activeVoiceAttempt.sessionId = 'active-diagnostics-session';
     publishVoiceDiagnosticsRuntimeStatus({ machineId: 'm1', phase: 'active' });
+    let commits = 0;
     let tree!: renderer.ReactTestRenderer;
     await act(async () => {
-      tree = renderer.create(createSettingsSection( {
+      tree = renderer.create(<React.Profiler id="diagnostics-session-only" onRender={() => { commits += 1; }}>{createSettingsSection( {
         voice: voiceSettingsParse({ diagnostics }),
         setVoice: commitVoiceSettings,
-      })); registerStandardCleanupTarget(tree);
+      })}</React.Profiler>); registerStandardCleanupTarget(tree);
     });
     if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
 
@@ -307,6 +355,12 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     });
     expect(optOut.props.accessibilityRole).toBe('button');
     expect(optOut.props.disabled).toBe(false);
+    expect(controls).toHaveBeenCalledTimes(0);
+    commits = 0;
+    for (let index = 0; index < 5; index += 1) {
+      await act(async () => { setVoiceSessionSnapshot({ ...getVoiceSessionSnapshot(), mode: index % 2 === 0 ? 'speaking' : 'listening' }); });
+    }
+    expect(commits).toBe(0);
   });
 
   it('invalidates retained artifacts and reloads status from the newly selected machine', async () => {
@@ -317,7 +371,8 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
       tree = renderer.create(createSettingsSection( { voice: first, setVoice: commitVoiceSettings })); registerStandardCleanupTarget(tree);
     });
     if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
-    expect(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.location') }).props.subtitle).toBe('/private/m1');
+    // The machine is proved by the status read above; the row names it as a place, never a path.
+    expect(String(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.location') }).props.subtitle)).not.toContain('/private/');
 
     machineState.machineId = 'm2';
     await act(async () => {
@@ -327,7 +382,8 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
 
     expect(status.mock.calls.map(([machineId]) => machineId)).toEqual(['m1', 'm2']);
     expect(configure).not.toHaveBeenCalled();
-    expect(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.location') }).props.subtitle).toBe('/private/m2');
+    // The machine is proved by the status read above; the row names it as a place, never a path.
+    expect(String(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.location') }).props.subtitle)).not.toContain('/private/');
   });
 
   it('invalidates stale daemon status during restart reconciliation and reloads it after acknowledgement', async () => {
@@ -351,7 +407,8 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     });
     if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
     expect(status).toHaveBeenCalledTimes(2);
-    expect(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.location') }).props.subtitle).toBe('/private/m1');
+    // The machine is proved by the status read above; the row names it as a place, never a path.
+    expect(String(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.location') }).props.subtitle)).not.toContain('/private/');
   });
 
   it('does not let an older cleanup retry re-enable or republish a revoked former machine', async () => {
@@ -389,7 +446,11 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
 
     await act(async () => {
       releaseCleanup();
-      await diagnosticsEvents.waitFor(() => expect(testState.configureCompletions).toHaveLength(4));
+      await diagnosticsEvents.waitFor(() => {
+        expect(testState.configureCompletions.filter(([machineId]) => machineId === 'm1').at(-1))
+          .toEqual(['m1', false]);
+        expect(testState.policyByMachine.get('m1')).toBe(false);
+      });
     });
     if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
     expect(testState.configureCompletions.filter(([machineId]) => machineId === 'm1').at(-1))
@@ -410,6 +471,7 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     });
     if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
 
+    // Said as the outcome for the person, without the storage mechanism.
     expect(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.backupPolicy') }).props.subtitle)
       .toBe(tLoose('settingsVoice.diagnostics.backupPolicyBestEffort'));
   });
@@ -434,7 +496,7 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
 
     expect(tree.root.findByProps({ testID: 'settings-voice-diagnostics-artifact-abcdef12-dead-beef' }).props.subtitle)
-      .toBe('WEBM · 1.24 KB');
+      .toBe('WEBM · 1.24\u00A0KB');
 
     await act(async () => {
       tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.deleteAll') }).props.onPress();
@@ -468,14 +530,12 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
-
+    await waitForHomeGovernance(() => expect(modalScreen.findByTestId('web-modal-confirm')).not.toBeNull());
+    await modalScreen.pressByTestIdAsync('web-modal-confirm');
+    await waitForHomeGovernance(() => expect(storage.getState().settings.voice.diagnostics.enabled).toBe(true));
     expect(fireAndForgetError.mock.calls.filter(([message]) => (
       typeof message === 'string' && message.startsWith('[fireAndForget] VoiceDiagnosticsSettingsSection')
     ))).toEqual([]);
-    expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
-      diagnostics: expect.objectContaining({ enabled: true, consentVersion: 1 }),
-    }));
     expect(storage.getState().settings.voice.diagnostics).toMatchObject({ enabled: true, consentVersion: 1 });
     expect(configure).not.toHaveBeenCalled();
     expect(tree.root.findByProps({ testID: 'settings-voice-diagnostics-unavailable' })).toBeTruthy();
@@ -499,11 +559,9 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
-
-    expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
-      diagnostics: expect.objectContaining({ enabled: true, consentVersion: 1 }),
-    }));
+    await waitForHomeGovernance(() => expect(modalScreen.findByTestId('web-modal-confirm')).not.toBeNull());
+    await modalScreen.pressByTestIdAsync('web-modal-confirm');
+    await waitForHomeGovernance(() => expect(storage.getState().settings.voice.diagnostics.enabled).toBe(true));
     expect(storage.getState().settings.voice.diagnostics).toMatchObject({ enabled: true, consentVersion: 1 });
     expect(configure).not.toHaveBeenCalled();
   });
@@ -551,7 +609,6 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     expect(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.captureFailed') })).toBeTruthy();
     expect(tree.root.findAllByProps({ nativeID: `setting-${VOICE_PRIVACY_SETTINGS.settings.diagnosticsExport.anchor}` })).toHaveLength(0);
     expect(tree.root.findAllByProps({ title: tLoose('settingsVoice.diagnostics.cleanupRequired') })).toHaveLength(0);
-    expect(tree.root.findAllByProps({ title: tLoose('settingsVoice.diagnostics.retryCapture') })).toHaveLength(0);
     expect(tree.root.findAllByProps({ title: tLoose('settingsVoice.diagnostics.retryCleanup') })).toHaveLength(0);
     // Nothing is retained, so there is nothing to delete: the action is hidden, not a dead red row.
     expect(tree.root.findAllByProps({ title: tLoose('settingsVoice.diagnostics.deleteAll') })).toHaveLength(0);
@@ -600,6 +657,5 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     expect(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.cleanupRequired') })).toBeTruthy();
     expect(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.retryCleanup') })).toBeTruthy();
     expect(tree.root.findByProps({ title: tLoose('settingsVoice.diagnostics.deleteAll') }).props.disabled).toBe(false);
-    expect(tree.root.findAllByProps({ title: tLoose('settingsVoice.diagnostics.retryCapture') })).toHaveLength(0);
   });
 });

@@ -1,14 +1,18 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Modal, ModalProvider } from '@/modal';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
-import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SCM_OPERATION_ERROR_CODES, ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 
+import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
+import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 import { createMachineFixture, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { installSessionDetailsPanelNonRnModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelNonRnModuleMocks';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
@@ -21,37 +25,64 @@ import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPa
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
+import { HOME_WIDGET_BODY_ROWS } from '@/components/widgets/frame/WidgetFrame';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 
 let disposeActionLoader: (() => void) | undefined;
 let projectInspection: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>;
+let directoryBrowsing: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>;
+let fileReading: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>;
+const guestReadme = 'Guest workspace README marker';
 beforeAll(async () => {
     disposeActionLoader = await installRealActionExecutorModuleLoader();
     projectInspection = await createExternalActionAccountHttpBoundary({
         serverUrl: 'https://session-pane.test', serverIdentityId: 'srv_session_pane', accountId: 'account-a', machineId: 'm1',
-        actionId: 'projects.inspect', tokenEpoch: 0, requesterInvocation: 'none',
+        installationId: 'project-test-installation', actionId: 'projects.inspect', tokenEpoch: 0, requesterInvocation: 'none',
         execute: () => ({
             definition: boundary.manifestPresent ? { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument(
-                JSON.stringify({ version: 1, scripts: { build: { source: { kind: 'command', command: 'make build' } } } })) }
+                JSON.stringify({ version: 1, scripts: boundary.scriptsPresent ? { build: { source: { kind: 'command', command: 'make build' } } } : {} })) }
                 : { basis: { kind: 'absent' }, document: null },
             detection: { entries: [{ usage: 'script', source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'test' } }],
-                environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
+                toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
             importCandidates: [],
         }),
+    });
+    // The repository directory owner lists through the admitted daemon.filesystem.listDirectory Action.
+    directoryBrowsing = await createExternalActionAccountHttpBoundary({
+        serverUrl: 'https://session-pane.test', serverIdentityId: 'srv_session_pane', accountId: 'account-a', machineId: 'm1',
+        installationId: 'project-test-installation', actionId: 'daemon.filesystem.listDirectory', tokenEpoch: 0,
+        execute: input => {
+            boundary.directoryReads.push(input);
+            return { success: true, entries: boundary.rootReadme ? [{ name: 'readme.MD', type: 'file' }] : [] };
+        },
+    });
+    fileReading = await createExternalActionAccountHttpBoundary({
+        serverUrl: 'https://session-pane.test', serverIdentityId: 'srv_session_pane', accountId: 'account-a', machineId: 'm1',
+        installationId: 'project-test-installation', actionId: 'daemon.filesystem.readFile', tokenEpoch: 0,
+        execute: input => {
+            expect(input).toMatchObject({ path: '/home/coder/repo/readme.MD', workspace: { kind: 'managed', managedId: 'native-guest' } });
+            return { success: true, content: encodeBase64(new TextEncoder().encode(guestReadme), 'base64') };
+        },
     });
 });
 afterAll(() => disposeActionLoader?.());
 
 const boundary = vi.hoisted(() => ({ navigate: vi.fn(), denied: false, confirmDiscard: false, confirmPush: false, rootReadme: false,
-    manifestPresent: true,
-    pathname: '/', routeParams: {} as Record<string, string | string[] | undefined>, writes: [] as { method: string; params: unknown }[] }));
+    manifestPresent: true, scriptsPresent: true,
+    alerts: [] as unknown[][],
+    pathname: '/', routeParams: {} as Record<string, string | string[] | undefined>, writes: [] as { method: string; params: unknown }[],
+    snapshotReads: [] as unknown[], directoryReads: [] as unknown[] }));
 installSessionDetailsPanelNonRnModuleMocks({ router: () => createExpoRouterMock({ router: { push: boundary.navigate },
     pathname: () => boundary.pathname, params: () => boundary.routeParams }).module });
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    renderCustomModals: true,
     // Native confirmation is the boundary; SCM policy, lock, transport and store remain real.
-    spies: { confirm: async () => boundary.confirmDiscard || boundary.confirmPush },
+    spies: { confirm: async () => boundary.confirmDiscard || boundary.confirmPush,
+        alert: (...args) => { boundary.alerts.push(args); } },
 }).module);
 
 const { useWorkspaceScmCommitControls } = await import('@/components/projects/scm/useWorkspaceScmCommitControls');
@@ -59,15 +90,16 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { ScmChangeRow } = await import('@/components/workspaces/scm/changes/ScmChangeRow');
 const { ScmChangeOverflowMenu } = await import('@/components/workspaces/scm/changes/ScmChangeOverflowMenu');
 const { readProjectFileRouteTarget } = await import('@/components/projects/detail/projectRouteState');
-const { readProjectOpenRouteDraft } = await import('@/components/projects/activation/projectOpenRoute');
+const { readProjectOpenRouteDraft } = await import('@/components/projects/activation/projectOpenRoute.mjs');
 const { activeReviewFileKeyForWorkspace, publishActiveReviewFile, readActiveReviewFile, resetActiveReviewFilesForTests } = await import('@/components/workspaces/scm/review/activeReviewFile');
 const { parseSessionPaneUrlState } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
 const { ScmCommitComposerCard } = await import('@/components/workspaces/scm/commitComposer/ScmCommitComposerCard');
 const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+const { resolveNewSessionDraftRouteScope } = await import('@/components/sessions/new/navigation/newSessionDraftRouteIdentity');
 const { listNewSessionDraftProjections } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { useRepositoryTreeBrowserState } = await import('@/hooks/workspaces/files/repositoryTreeBrowserState');
-const { tryBuildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
+const { tryBuildWorkspaceCacheKey, workspaceScopeFromProject } = await import('@/sync/domains/workspaces/workspaceScope');
 const { clearCachedWorkspaceRepositoryDirectoryEntries, getCachedWorkspaceRepositoryDirectoryEntries } = await import('@/sync/domains/workspaces/files/workspaceRepositoryDirectory');
 const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
@@ -75,7 +107,9 @@ const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/
 const approvalArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let accountSettings: ReturnType<typeof storage.getState>['settings'] | null = null;
 let accountSettingsVersion = 0;
-afterEach(() => { vi.useRealTimers(); approvalArtifacts.clear(); accountSettings = null; accountSettingsVersion = 0; });
+const pendingWatchReplies: (() => void)[] = [];
+afterEach(() => { Modal.hideAll(); vi.useRealTimers(); approvalArtifacts.clear(); accountSettings = null; accountSettingsVersion = 0;
+    for (const reply of pendingWatchReplies.splice(0)) reply(); });
 
 function snapshot(paths: readonly string[]) {
     return ScmWorkingSnapshotSchema.parse({
@@ -99,6 +133,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const path = new URL(String(url)).pathname;
         const inspection = await projectInspection.handle(new URL(String(url)), init);
         if (inspection) return inspection;
+        const directory = await directoryBrowsing.handle(new URL(String(url)), init);
+        if (directory) return directory;
+        const file = await fileReading.handle(new URL(String(url)), init);
+        if (file) return file;
         // The real Account bootstrap and Action front door read these Home-owned baselines.
         if (path === AUTHORING_MEMORY_ROUTE_V1 && (init?.method ?? 'GET') === 'GET')
             return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
@@ -123,13 +161,24 @@ const runtime = installSessionPaneRuntimeTestHarness({
         vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload) => {
             if (event !== 'rpc-call') throw new Error(`Unexpected event: ${event}`);
             const request = z.looseObject({ method: z.string(), params: z.unknown() }).parse(payload);
-            if (request.method.endsWith(`:${RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY}`)) return { ok: true, result: {
-                ok: true, path: z.looseObject({ path: z.string() }).parse(request.params).path, truncated: false,
-                entries: boundary.rootReadme ? [{ name: 'readme.MD', path: '/repo/readme.MD', type: 'file' }] : [],
-            } };
-            if (request.method.endsWith(`:${RPC_METHODS.SCM_STATUS_SNAPSHOT}`)) return { ok: true, result: boundary.denied
+            if (request.method.endsWith(`:${RPC_METHODS.STAT_FILE}`)) {
+                // Only the guest holds the README. A local stat must not supply its metadata.
+                const stat = z.looseObject({ workspace: z.looseObject({ managedId: z.literal('native-guest') }),
+                    file: z.looseObject({ path: z.literal('/home/coder/repo/readme.MD') }) }).safeParse(request.params);
+                return { ok: true, result: stat.success ? { success: true, exists: true, sizeBytes: guestReadme.length }
+                    : { success: false, error: 'File not found on controller' } };
+            }
+            // 4505883b9e2 added native observation. These cases leave its external
+            // long poll pending, then release the transport handles at teardown.
+            if (request.method.endsWith(`:${RPC_METHODS.SCM_WORKSPACE_WATCH}`)) return new Promise(resolve => {
+                pendingWatchReplies.push(() => resolve({ ok: true, result: { status: 'cancelled' } }));
+            });
+            if (request.method.endsWith(`:${RPC_METHODS.SCM_STATUS_SNAPSHOT}`)) {
+                boundary.snapshotReads.push(request.params);
+                return { ok: true, result: boundary.denied
                 ? { success: false, errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE, error: 'Denied' }
                 : { success: true, snapshot: currentSnapshot } };
+            }
             if (request.method.endsWith(`:${RPC_METHODS.SCM_COMMIT_CREATE}`)) {
                 boundary.writes.push(request);
                 return { ok: true, result: { success: true, commitSha: 'created-commit' } };
@@ -168,42 +217,57 @@ beforeEach(async () => {
     boundary.confirmPush = false;
     boundary.rootReadme = false;
     boundary.manifestPresent = true;
+    boundary.scriptsPresent = true;
     boundary.pathname = '/';
     boundary.routeParams = {};
     resetActiveReviewFilesForTests();
     boundary.writes.length = 0;
+    boundary.snapshotReads.length = 0;
+    boundary.directoryReads.length = 0;
+    boundary.alerts.length = 0;
     currentSnapshot = snapshot(['src/a.ts', 'src/b.ts']);
     storage.setState({ sessions: {} });
     await prepareSessionDraftPersistenceStorage();
     // Seed accepted rows only after the connected Home's real initial census has settled.
     await vi.waitFor(() => expect(storage.getState().projectAccountRows?.status).toBe('ready'));
-    storage.getState().applyMachines([createMachineFixture({ id: 'm1', activeAt: Date.now() })], true, { sourceServerId: runtime.serverId });
+    storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', activeAt: Date.now() })], true, { sourceServerId: runtime.serverId });
     applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ id: 'wr_1', serverId: runtime.serverId,
         machineId: 'm1', rootPath: '/repo', projectKey: 'project', createdAtMs: 1 }] });
 });
-async function mount(rootPath = '/repo', id: 'project_changes' | 'project_checkouts' | 'project_scripts' | 'project_code' | 'project_readme' = 'project_changes') {
+/** A Home board widget its owner sized tall; the Overview column draws widgets without a size. */
+const TALL_PRESENTATION = { size: 'tall' as const, footprint: getWidgetSizeFootprintV1('home', 'tall')!, geometry: { width: 480, height: 640 } };
+
+async function mount(rootPath = '/repo', id: 'project_changes' | 'project_checkouts' | 'project_scripts' | 'project_code' | 'project_readme' = 'project_changes',
+    options: Readonly<{ tall?: boolean; checkout?: import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceRefV1 }> = {}) {
     const { ProjectBuiltinWidgetBody } = await import('./ProjectBuiltinWidgetBody');
+    const checkout = options.checkout ?? { serverId: runtime.serverId, id: 'wr_1', machineId: 'm1', rootPath, projectKey: 'project', createdAtMs: 1 };
+    const { workspaceAddressFromRefV2 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
     const routeParams = { workspaceRefId: 'wr_1', serverId: runtime.serverId, ...boundary.routeParams };
     const screen = await renderScreen(<runtime.Wrapper><DestinationInstanceHost tabId="project-local-changes"
         ref={{ kind: 'project', params: routeParams }} pathname={boundary.pathname} focused visible
         navigation={{ push: boundary.navigate, replace: boundary.navigate, back: () => {}, setParams: () => {} }}>
-        <ProjectBuiltinWidgetBody id={id}
-            checkout={{ serverId: runtime.serverId, id: 'wr_1', machineId: 'm1', rootPath, projectKey: 'project', createdAtMs: 1 }}
-            workspace={{ serverId: runtime.serverId, workspaceId: 'wr_1', machineId: 'm1', rootPath }} testID="local-changes" />
+        <SurfaceStateSizeProvider size="pane" actions="quiet">
+            <WidgetPresentationProvider value={options.tall ? TALL_PRESENTATION : undefined}>
+                <ProjectBuiltinWidgetBody id={id}
+                    checkout={checkout}
+                    workspace={workspaceAddressFromRefV2(checkout)} testID="local-changes" />
+            </WidgetPresentationProvider>
+        </SurfaceStateSizeProvider>
     </DestinationInstanceHost></runtime.Wrapper>);
     await vi.waitFor(async () => {
         await flushHookEffects();
         if (id === 'project_changes' || id === 'project_checkouts') {
-            const scope = { serverId: runtime.serverId, machineId: 'm1', rootPath };
+            const scope = workspaceScopeFromProject(checkout, rootPath);
             const error = storage.getState().getWorkspaceScmSnapshotError(scope);
             if (error && !boundary.denied) throw new Error(`Fixture SCM read failed: ${error.message}`);
             expect(storage.getState().getWorkspaceScmSnapshot(scope) ?? error).not.toBeNull();
         } else if (id === 'project_scripts') {
             const failure = screen.findAllByType(SurfaceStateCard).find(node => node.props.kind === 'unavailable');
             if (failure) throw new Error(`Fixture Scripts inspection failed: ${failure.props.diagnosticCode}`);
-            expect(screen.findHostByTestId(boundary.manifestPresent ? 'local-changes.script:build' : 'local-changes.setup')).not.toBeNull();
+            const mountedContent = !boundary.manifestPresent ? 'setup' : boundary.scriptsPresent ? 'script:build' : 'empty';
+            expect(screen.findHostByTestId(`local-changes.${mountedContent}`)).not.toBeNull();
         } else if (id === 'project_readme') {
-            const workspaceCacheKey = tryBuildWorkspaceCacheKey({ serverId: runtime.serverId, machineId: 'm1', rootPath });
+            const workspaceCacheKey = tryBuildWorkspaceCacheKey(workspaceScopeFromProject(checkout, rootPath));
             if (!workspaceCacheKey) throw new Error('Exact fixture scope missing');
             expect(getCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath: '' })).not.toBeNull();
         } else expect(screen.findHostByTestId('local-changes-footer-open')).not.toBeNull();
@@ -229,8 +293,10 @@ describe('Project Local Changes', () => {
         await flushHookEffects();
         const folder = screen.findHostByTestId('about.folder') ?? screen.findHostByTestId('about.inline');
         expect(folder).not.toBeNull();
-        const text = screen.root.findAll(node => typeof node.props.children === 'string' && node.props.children.includes('scratch'))
-            .map(node => node.props.children as string);
+        // 234cf7d5dd1 composes the glance title with an optional sentence tag.
+        // Query its rendered leaves, regardless of the React children array shape.
+        const text = screen.root.findAll(node => typeof node.type === 'string')
+            .flatMap(node => node.children.filter(child => typeof child === 'string'));
         expect(text).toContain('~/scratch');
         expect(text.some(value => value.includes('/Users/tester'))).toBe(false);
     });
@@ -249,7 +315,7 @@ describe('Project Local Changes', () => {
         expect(storage.getState().sessions).toEqual({});
         await screen.unmount();
     });
-    it.each(['header', 'comments'] as const)('ordinary Project authoring from %s defers the exact worktree draft until approval', async source => {
+    it.each(['header', 'comments'] as const)('ordinary Project authoring from %s defers exact worktree context until native confirmation and keeps it unlisted', async source => {
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
         accountSettings = { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
             v: 1, actions: { 'session.authoring.open': { approvalRequiredSurfaces: ['ui'] } },
@@ -272,34 +338,42 @@ describe('Project Local Changes', () => {
         const draftsBefore = listNewSessionDraftProjections(scope);
         const { ProjectShellHeaderHost } = await import('@/components/projects/shell/ProjectShellHeaderHost');
         const { WorkspaceDetailsPanel } = await import('@/components/projects/panes/WorkspaceDetailsPanel');
-        const screen = await renderScreen(<runtime.Wrapper><DestinationInstanceHost tabId="project-authoring"
+        const screen = await renderScreen(<runtime.Wrapper><ModalProvider><DestinationInstanceHost tabId="project-authoring"
             ref={{ kind: 'project', params: { workspaceRefId: checkout.id, serverId: runtime.serverId, ...boundary.routeParams } }}
             pathname={boundary.pathname} focused visible
             navigation={{ push: boundary.navigate, replace: boundary.navigate, back: () => {}, setParams: () => {} }}>
             {source === 'header'
             ? <ProjectShellHeaderHost workspaceRef={checkout} activeRootPath={workspaceScope.rootPath} onSelectRootPath={() => {}} page="overview" />
             : <WorkspaceDetailsPanel workspaceRef={checkout} activeRootPath={workspaceScope.rootPath} scopeId="project:wr_1" />
-        }</DestinationInstanceHost></runtime.Wrapper>);
+        }</DestinationInstanceHost></ModalProvider></runtime.Wrapper>);
         const trigger = source === 'header' ? 'project-shell-header.newSession' : 'workspace-details-open-review-comments-session';
-        await screen.pressByTestIdAsync(trigger);
-        await vi.waitFor(() => expect(screen.findHostByTestId('project-new-session-approval')).not.toBeNull());
+        await act(async () => { screen.pressByTestId(trigger); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
         expect(listNewSessionDraftProjections(scope)).toEqual(draftsBefore);
         expect(boundary.navigate).not.toHaveBeenCalled();
         expect(storage.getState().reviewCommentsDraftsByWorkspaceCacheKey[cacheKey]).toEqual(commentsBefore);
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const executor = createDefaultActionExecutor();
-        const firstId = approvalArtifacts.list()[0]?.id;
-        if (!firstId) throw new Error('Missing authoring approval Artifact');
-        await act(async () => { expect(await executor.execute('approval.request.decide', { artifactId: firstId, decision: 'reject' }, { surface: 'ui', serverId: runtime.serverId }))
-            .toMatchObject({ ok: true, result: { status: 'rejected' } }); });
+        // The person's own UI Ask is native consent, never an automation approval Artifact.
+        expect(approvalArtifacts.list()).toEqual([]);
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-reject');
+        await flushHookEffects();
         expect(listNewSessionDraftProjections(scope)).toEqual(draftsBefore);
-        await screen.pressByTestIdAsync(trigger);
-        await vi.waitFor(() => expect(approvalArtifacts.list()).toHaveLength(2));
-        await act(async () => { expect(await executor.execute('approval.request.decide', { artifactId: approvalArtifacts.list()[1]!.id, decision: 'approve' }, { surface: 'ui', serverId: runtime.serverId }))
-            .toMatchObject({ ok: true, result: { status: 'executed' } }); });
-        const newDraft = listNewSessionDraftProjections(scope).find(row => !draftsBefore.some(old => old.draftId === row.draftId));
-        if (!newDraft) throw new Error('Approved authoring did not retain a draft');
-        expect(readNewSessionDraftFromRepository({ scope, draftId: newDraft.draftId })).toMatchObject({ selectedMachineId: 'm1', selectedPath: workspaceScope.rootPath,
+        expect(boundary.navigate).not.toHaveBeenCalled();
+        expect(storage.getState().reviewCommentsDraftsByWorkspaceCacheKey[cacheKey]).toEqual(commentsBefore);
+        await act(async () => { screen.pressByTestId(trigger); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(listNewSessionDraftProjections(scope)).toEqual(draftsBefore);
+        expect(boundary.navigate).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        await vi.waitFor(() => expect(boundary.navigate).toHaveBeenCalledOnce());
+        expect(boundary.navigate).toHaveBeenCalledOnce();
+        const opened = boundary.navigate.mock.calls[0]?.[0];
+        expect(opened).toMatchObject({ pathname: '/new', params: { draftId: expect.any(String) } });
+        expect(resolveNewSessionDraftRouteScope({ activeScope: storage.getState().profileScope,
+            draftServerId: opened.params.draftServerId, draftAccountId: opened.params.draftAccountId,
+            requestedScopeResolution: { kind: 'unknown_home' } })).toEqual(scope);
+        // Placement and origin are opener context, readable by identity but not kept until authored.
+        expect(listNewSessionDraftProjections(scope)).toEqual(draftsBefore);
+        expect(readNewSessionDraftFromRepository({ scope, draftId: opened.params.draftId })).toMatchObject({ selectedMachineId: 'm1', selectedPath: workspaceScope.rootPath,
             authoringOrigin: { kind: 'project', purpose: 'session', accountId: scope.accountId, page: 'overview', layoutId: 'release-dashboard',
                 surface: 'tabs', resource: { kind: 'file', path: 'src/a.ts' }, workspace: {
                     serverId: runtime.serverId, workspaceId: selectedCheckout.id, machineId: 'm1', rootPath: workspaceScope.rootPath,
@@ -312,16 +386,66 @@ describe('Project Local Changes', () => {
             actions: { 'session.authoring.open': { disabledSurfaces: ['ui'] } } }) };
         storage.getState().applySettingsForScope(scope, accountSettings, ++accountSettingsVersion);
         await screen.pressByTestIdAsync(trigger);
-        expect(listNewSessionDraftProjections(scope)).toHaveLength(draftsBefore.length + 1);
+        expect(listNewSessionDraftProjections(scope)).toEqual(draftsBefore);
         expect(boundary.navigate).toHaveBeenCalledOnce();
-        expect(approvalArtifacts.list()).toHaveLength(2);
+        expect(approvalArtifacts.list()).toEqual([]);
         accountSettings = { ...accountSettings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }) };
         storage.getState().applySettingsForScope(scope, accountSettings, ++accountSettingsVersion);
         await screen.pressByTestIdAsync(trigger);
-        expect(listNewSessionDraftProjections(scope)).toHaveLength(draftsBefore.length + 2);
+        expect(listNewSessionDraftProjections(scope)).toEqual(draftsBefore);
         expect(boundary.navigate).toHaveBeenCalledTimes(2);
         expect(storage.getState().sessions).toEqual({});
         expect(storage.getState().reviewCommentsDraftsByWorkspaceCacheKey[cacheKey]).toEqual(commentsBefore);
+        await screen.unmount();
+    });
+    it('keeps pending native Project authoring confirmation visible when one tab’s header takes the Details controls', async () => {
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        accountSettings = { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+            v: 1, actions: { 'session.authoring.open': { approvalRequiredSurfaces: ['ui'] } },
+        }) };
+        storage.getState().applySettingsForScope(scope, accountSettings, ++accountSettingsVersion);
+        const checkout = { id: 'wr_1', serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo', projectKey: 'project', createdAtMs: 1 };
+        const workspaceScope = { serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo/worktree-a' };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout, { ...checkout, id: 'worktree-a', rootPath: workspaceScope.rootPath }] });
+        boundary.pathname = '/projects/wr_1/overview';
+        boundary.routeParams = {};
+        const cacheKey = tryBuildWorkspaceCacheKey(workspaceScope);
+        if (!cacheKey) throw new Error('Exact workspace scope missing');
+        storage.getState().upsertWorkspaceReviewCommentDraft(cacheKey, {
+            id: 'comment-a', filePath: 'src/a.ts', source: 'diff', body: 'Please verify this change.', createdAt: 1,
+            anchor: { kind: 'diffLine', startLine: 1, side: 'after', oldLine: 1, newLine: 1 },
+            snapshot: { selectedLines: ['+a'], beforeContext: ['-a'], afterContext: [] },
+        });
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { createWorkspaceFileDetailsTab } = await import('@/components/appShell/panes/details/fileDetailsTab');
+        const { WorkspaceDetailsPanel } = await import('@/components/projects/panes/WorkspaceDetailsPanel');
+        const observed: { pane: AppPaneScopeApi | null } = { pane: null };
+        function Probe() { observed.pane = useAppPaneScope('project:wr_1'); return null; }
+        const screen = await renderScreen(<runtime.Wrapper><ModalProvider><DestinationInstanceHost tabId="project-authoring"
+            ref={{ kind: 'project', params: { workspaceRefId: checkout.id, serverId: runtime.serverId } }}
+            pathname={boundary.pathname} focused visible
+            navigation={{ push: boundary.navigate, replace: boundary.navigate, back: () => {}, setParams: () => {} }}>
+            <Probe /><WorkspaceDetailsPanel workspaceRef={checkout} activeRootPath={workspaceScope.rootPath} scopeId="project:wr_1" />
+        </DestinationInstanceHost></ModalProvider></runtime.Wrapper>);
+        // Two files keep the strip (and its launcher); the selected one stays selected throughout.
+        await act(async () => { observed.pane?.openDetailsTab(createWorkspaceFileDetailsTab('src/b.ts'), { intent: 'pinned' }); });
+        await act(async () => { observed.pane?.openDetailsTab(createWorkspaceFileDetailsTab('src/a.ts'), { intent: 'pinned' }); });
+        await flushHookEffects();
+        await act(async () => { screen.pressByTestId('workspace-details-open-review-comments-session'); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        // Closing the other file leaves one with its own header: the strip and its launchers yield; the pending approval must not.
+        await act(async () => { observed.pane?.closeDetailsTab('file:src/b.ts'); });
+        await flushHookEffects();
+        await vi.waitFor(() => {
+            expect(screen.findAllHostsByTestId('file-details-header.root')).toHaveLength(1);
+            expect(screen.findAllHostsByTestId('workspace-details-open-review-comments-session')).toHaveLength(0);
+        }, { timeout: 10000 });
+        expect(screen.findHostByTestId('actions.confirmation-review.decision-approve')).not.toBeNull();
+        expect(boundary.navigate).not.toHaveBeenCalled();
+        expect(approvalArtifacts.list()).toEqual([]);
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-reject');
+        await flushHookEffects();
+        expect(boundary.navigate).not.toHaveBeenCalled();
         await screen.unmount();
     });
     it.each([false, true])('ordinary Project header retains its qualified selected plugin companion and instance across draft opening (closed %s)', async closed => {
@@ -351,9 +475,14 @@ describe('Project Local Changes', () => {
                 expect(boundary.routeParams.rightDestination).toBe(JSON.stringify(companion));
             }
             await screen.pressByTestIdAsync('project-shell-header.newSession');
-            const opened = listNewSessionDraftProjections(scope).find(row => !before.some(old => old.draftId === row.draftId));
-            expect(opened).toBeDefined();
-            const origin = readNewSessionDraftFromRepository({ scope, draftId: opened!.draftId })?.authoringOrigin;
+            expect(boundary.navigate).toHaveBeenCalledOnce();
+            const opened = boundary.navigate.mock.calls[0]?.[0];
+            expect(opened).toMatchObject({ pathname: '/new', params: { draftId: expect.any(String) } });
+            expect(resolveNewSessionDraftRouteScope({ activeScope: storage.getState().profileScope,
+                draftServerId: opened.params.draftServerId, draftAccountId: opened.params.draftAccountId,
+                requestedScopeResolution: { kind: 'unknown_home' } })).toEqual(scope);
+            expect(listNewSessionDraftProjections(scope)).toEqual(before);
+            const origin = readNewSessionDraftFromRepository({ scope, draftId: opened.params.draftId })?.authoringOrigin;
             expect(origin).toMatchObject({ page: 'overview', purpose: 'session' });
             expect(origin?.companion).toEqual(closed ? undefined : companion);
             expect(storage.getState().sessions).toEqual({});
@@ -384,6 +513,71 @@ describe('Project Local Changes', () => {
         expect(url.searchParams.get('initialFile')).toBe(relation === 'same-project' ? 'src/current.ts' : null);
         expect(url.searchParams.get('comparisonId')).toBe(relation === 'same-project' ? 'saved-comparison' : null);
     });
+    it('lists managed siblings beside a Machine checkout without interpreting their path on the controller', async () => {
+        const checkout = { id: 'wr_1', serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo', projectKey: 'project', createdAtMs: 1 };
+        const managed = { v: 2 as const, kind: 'managed' as const, id: 'managed-sibling', serverId: runtime.serverId,
+            managedId: 'guest', controller: { machineId: 'm1', installationId: 'project-test-installation' },
+            rootPath: '/repo', projectKey: 'project', createdAtMs: 1 };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout, managed] });
+        const screen = await mount('/repo', 'project_checkouts');
+        expect(screen.findHostByTestId('local-changes.checkout:managed-sibling')).not.toBeNull();
+    });
+    it('reads managed Local changes in the guest namespace even when the controller has the same root', async () => {
+        const checkout = { v: 2 as const, kind: 'managed' as const, id: 'managed-current', serverId: runtime.serverId,
+            managedId: 'guest', controller: { machineId: 'm1', installationId: 'project-test-installation' },
+            rootPath: '/widget-shared-repo', projectKey: 'project', createdAtMs: 1 };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout] });
+        const controllerScope = { serverId: runtime.serverId, machineId: 'm1', rootPath: checkout.rootPath };
+        const controllerSnapshot = snapshot(['controller-only.ts']);
+        storage.getState().updateWorkspaceScmSnapshot(controllerScope, controllerSnapshot);
+        const screen = await mount(checkout.rootPath, 'project_changes', { checkout });
+        expect(screen.findHostByTestId('local-changes')).not.toBeNull();
+        expect(storage.getState().getWorkspaceScmSnapshot(workspaceScopeFromProject(checkout, checkout.rootPath))).not.toBeNull();
+        expect(storage.getState().getWorkspaceScmSnapshot(controllerScope)?.entries.map(entry => entry.path)).toEqual(['controller-only.ts']);
+        const { workspaceAddressFromRefV2 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
+        expect(boundary.snapshotReads).toContainEqual(expect.objectContaining({ kind: 'targeted_action_rpc', target: workspaceAddressFromRefV2(checkout) }));
+    });
+    it('renders managed Scripts unavailable alongside Checkouts on Overview', async () => {
+        const { ProjectBuiltinWidgetBody } = await import('./ProjectBuiltinWidgetBody');
+        const { UnavailableInstalledWidget } = await import('@/components/widgets/InstalledWidgetSurface');
+        const { WidgetGlanceRow } = await import('@/components/widgets/glance/WidgetGlanceRow');
+        const { workspaceAddressFromRefV2 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
+        const checkout = { v: 2 as const, kind: 'managed' as const, id: 'managed-scripts', serverId: runtime.serverId,
+            managedId: 'guest', controller: { machineId: 'm1', installationId: 'project-test-installation' },
+            rootPath: '/repo', projectKey: 'project', createdAtMs: 1 };
+        const sibling = { ...checkout, id: 'managed-sibling', managedId: 'other-guest' };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout, sibling] });
+        const siblingSnapshot = snapshot([]);
+        storage.getState().updateWorkspaceScmSnapshot(workspaceScopeFromProject(sibling, sibling.rootPath),
+            { ...siblingSnapshot, branch: { ...siblingSnapshot.branch, head: 'guest-branch' } });
+        const routeParams = { workspaceRefId: checkout.id, serverId: checkout.serverId };
+        const workspace = workspaceAddressFromRefV2(checkout);
+        const screen = await renderScreen(<runtime.Wrapper><DestinationInstanceHost tabId="project-overview"
+            ref={{ kind: 'project', params: routeParams }} pathname={`/projects/${checkout.id}/overview`} focused visible
+            navigation={{ push: boundary.navigate, replace: boundary.navigate, back: boundary.navigate, setParams: () => {} }}>
+            <ProjectBuiltinWidgetBody id="project_scripts" checkout={checkout} workspace={workspace} testID="managed-scripts" />
+            <ProjectBuiltinWidgetBody id="project_checkouts" checkout={checkout} workspace={workspace} testID="managed-checkouts" />
+        </DestinationInstanceHost></runtime.Wrapper>);
+        expect(screen.findAllByType(UnavailableInstalledWidget).map(node => node.props.unresolved)).toContainEqual({
+            state: 'unavailable', reasonCode: 'widget_type_unavailable' });
+        expect(screen.findAllByType(WidgetGlanceRow).find(node => node.props.testID === 'managed-checkouts.checkout:managed-sibling')
+            ?.props.title).toBe('guest-branch');
+        expect(boundary.navigate).not.toHaveBeenCalled();
+    });
+    it('keeps Checkouts to three rows, the ones that need the person first, until the person asks for the rest', async () => {
+        const worktrees = ['one', 'two', 'three', 'four', 'five'].map(name => ({ id: name, path: `/repo/${name}`, branch: name, isCurrent: false }));
+        currentSnapshot = ScmWorkingSnapshotSchema.parse({ ...snapshot([]), repo: { ...snapshot([]).repo, worktrees } });
+        const screen = await mount('/repo', 'project_checkouts');
+        const rows = () => screen.root.findAll(node => typeof node.type === 'string'
+            && typeof node.props.testID === 'string' && node.props.testID.startsWith('local-changes.worktree:'))
+            .map(node => node.props.testID.slice('local-changes.worktree:'.length));
+        expect(screen.findHostByTestId('local-changes.here')).not.toBeNull();
+        expect(rows()).toEqual(['five', 'four']);
+        await screen.pressByTestIdAsync('local-changes.more');
+        expect(rows()).toEqual(['five', 'four', 'one', 'three', 'two']);
+        expect(screen.findHostByTestId('local-changes.more')).toBeNull();
+        expect(screen.findHostByTestId('local-changes.open-elsewhere')).not.toBeNull();
+    });
     it('names a checkout on a machine the Home does not list as unlisted, never by its raw machine id', async () => {
         const accountScope = storage.getState().profileScope;
         if (!accountScope) throw new Error('Connected fixture has no Account scope');
@@ -395,7 +589,7 @@ describe('Project Local Changes', () => {
         const screen = await mount('/repo', 'project_checkouts');
         const text = screen.getTextContent();
         expect(text).not.toContain('machine-not-in-inventory-4d2e');
-        expect(text).toMatch(/machine\.unlistedMachine|Unlisted machine/);
+        expect(text).toMatch(/machine\.unlistedMachine|Removed machine/);
     });
     it('publishes Clear only for atomic selection and clears the real shared checkout selection', async () => {
         const scope = { serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo' };
@@ -435,6 +629,19 @@ describe('Project Local Changes', () => {
         });
         expect(screen.findHostByTestId('local-changes')).not.toBeNull();
         expect(storage.getState().sessions).toEqual({});
+    });
+    it('renders the managed V2 README in Overview without an open file tab (RWS QA cut 38)', async () => {
+        const managed = { v: 2 as const, kind: 'managed' as const, id: 'wr_1', serverId: runtime.serverId, managedId: 'native-guest',
+            controller: { machineId: 'm1', installationId: 'project-test-installation' }, rootPath: '/home/coder/repo',
+            projectKey: 'project', createdAtMs: 1 };
+        boundary.rootReadme = true;
+        const screen = await mount(managed.rootPath, 'project_readme', { checkout: managed });
+        try {
+            expect(screen.findByType(WorkspaceFileDetailsView).props.filePath).toBe('readme.MD');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(guestReadme));
+        } finally {
+            await screen.unmount();
+        }
     });
     it('opens captured Explain into the real editable ordinary draft without sending or creating a Session', async () => {
         const { openWorkspaceScmAuthoringDraft } = await import('@/components/projects/scm/workspaceScmAuthoring');
@@ -482,14 +689,14 @@ describe('Project Local Changes', () => {
         boundary.confirmPush = true;
         await screen.pressByTestIdAsync('local-changes-push');
         await flushHookEffects({ cycles: 12 });
-        expect(boundary.writes).toEqual([expect.objectContaining({ method: `m1:${RPC_METHODS.SCM_REMOTE_PUSH}`,
-            params: expect.objectContaining({ cwd: '/repo', remote: 'origin', branch: 'main' }) })]);
+        await vi.waitFor(() => expect(boundary.writes, screen.getTextContent()).toEqual([expect.objectContaining({ method: `m1:${RPC_METHODS.SCM_REMOTE_PUSH}`,
+            params: expect.objectContaining({ cwd: '/repo', remote: 'origin', branch: 'main' }) })]));
         expect(screen.findHostByTestId('local-changes-ahead')).toBeNull();
         expect(screen.findHostByTestId('local-changes-clean')).not.toBeNull();
         expect(storage.getState().sessions).toEqual({});
     });
     it('does not navigate from a retired widget callback', async () => {
-        const screen = await mount();
+        const screen = await mount('/repo', 'project_changes', { tall: true });
         const openRetiredRow = screen.findAllByType(ScmChangeRow)[0].props.onPress;
         await act(async () => screen.unmount());
         await act(async () => openRetiredRow());
@@ -498,14 +705,14 @@ describe('Project Local Changes', () => {
     });
     it('retains actual files with freshness and no write affordances when the known machine is offline', async () => {
         storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'scm.writeOperations': true } });
-        const screen = await mount();
+        const screen = await mount('/repo', 'project_changes', { tall: true });
         const lastHeartbeat = Date.now();
         // An inactive heartbeat stays reachable during the presence owner's grace. Move only the
         // wall clock beyond any supported grace; keep real timers and the real presence selector.
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
             vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
-            await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'm1', active: false,
+            await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', active: false,
                 activeAt: lastHeartbeat, seq: 2, updatedAt: Date.now() })], true, { sourceServerId: runtime.serverId }));
             await flushHookEffects({ cycles: 12 });
             expect(screen.findHostByTestId('local-changes-offline')).not.toBeNull();
@@ -530,33 +737,33 @@ describe('Project Local Changes', () => {
         const ids = ['project_code', 'project_changes', 'project_scripts', 'project_readme', 'project_checkouts'] as const;
         const screen = await renderScreen(<runtime.Wrapper><CheckoutReachabilityScope scope={machine}>
             <CheckoutReachabilityLine scope={machine} />
+            {/* b75b072cb81 distinguishes framed widgets from standalone tab bodies. */}
+            <WidgetFrameBodyRowsContext.Provider value={HOME_WIDGET_BODY_ROWS}>
             {ids.map(id => <ProjectBuiltinWidgetBody key={id} id={id}
                 checkout={{ serverId: runtime.serverId, id: 'wr_1', machineId: 'm1', rootPath: '/repo', projectKey: 'project', createdAtMs: 1 }}
                 workspace={{ serverId: runtime.serverId, workspaceId: 'wr_1', machineId: 'm1', rootPath: '/repo' }} testID={id} />)}
+            </WidgetFrameBodyRowsContext.Provider>
         </CheckoutReachabilityScope></runtime.Wrapper>);
         await flushHookEffects({ cycles: 12 });
-        // The page says it once, with when the machine was last seen and the one Retry: no widget
-        // repeats the cause in a freshness line of its own.
+        // b080a380edb puts last-seen in the native lifecycle sentence. The page
+        // says it once with one Retry; no widget repeats the cause.
         const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
         const lines = screen.findAllByType(SurfaceFreshnessLine);
         expect(lines.map(line => line.props.testID)).toEqual(['checkout-reachability']);
-        expect(lines[0].props.asOf).toBeTypeOf('number');
+        const { formatLastSeen } = await import('@/utils/sessions/sessionUtils');
+        expect(lines[0].props.reason).toContain(formatLastSeen(lastHeartbeat));
         expect(lines[0].props.action).toBeDefined();
         // No widget fails on its own.
         const states = screen.findAllByType(SurfaceStateCard);
         expect(states.filter(state => state.props.kind === 'error').map(state => state.props.testID)).toEqual([]);
         expect(screen.findHostByTestId('repository-tree-root-error')).toBeNull();
         expect(screen.findHostByTestId('project_code-footer')).toBeNull();
-        // A widget with nothing last-known inherits one quiet wait (the never-listed folder here); one with
-        // last-known content keeps it. Either way nothing offers a second Retry or fails on its own.
-        // The wait names no cause: the page's line already did. It keeps the body's shape with still
-        // placeholders and tells assistive technology what it waits for.
-        expect(states.map(state => String(state.props.testID ?? '')).filter(id => id.endsWith('-unreachable'))).toEqual([]);
-        const quietWait = screen.findHostByTestId('repository-tree-unreachable');
-        expect(String(quietWait?.props.accessibilityLabel ?? '')).toMatch(/projects\.checkouts\.waiting|Waiting for/);
-        const texts = screen.root.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
-            .map(node => String(node.props.children));
-        expect(texts.filter(text => /^(projects\.checkouts\.waiting|Waiting for)/.test(text))).toEqual([]);
+        // A widget with nothing last-known says in one line when it shows (owner P1 11-15; the never-listed
+        // folder here); one with last-known content keeps it. Either way nothing offers a second Retry or
+        // fails on its own: the page still owns the cause and the only Retry.
+        const waits = states.filter(state => String(state.props.testID ?? '').endsWith('-unreachable'));
+        expect(waits.map(state => state.props.testID)).toContain('project_code-unreachable');
+        for (const wait of waits) expect(String(wait.props.title)).toMatch(/^projects\.checkouts\.shownWhenReachable/);
         expect(states.filter(state => state.props.kind === 'unavailable' && state.props.action !== undefined)
             .map(state => state.props.testID)).toEqual([]);
         expect(screen.findHostByTestId('project_changes-error')).toBeNull();
@@ -580,23 +787,54 @@ describe('Project Local Changes', () => {
         const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
         const machine = { serverId: runtime.serverId, machineId: 'm1' };
         // A side-area or stacked widget has a frame but no size presentation (lab p-overview HOME).
+        const card = (
+            <SurfaceStateSizeProvider size="pane" actions="quiet">
+                <WidgetFrameBodyRowsContext.Provider value={0}>
+                    <ProjectBuiltinWidgetBody id="project_code"
+                        checkout={{ serverId: runtime.serverId, id: 'wr_1', machineId: 'm1', rootPath: '/repo', projectKey: 'project', createdAtMs: 1 }}
+                        workspace={{ serverId: runtime.serverId, workspaceId: 'wr_1', machineId: 'm1', rootPath: '/repo' }} testID="project_code" />
+                </WidgetFrameBodyRowsContext.Provider>
+            </SurfaceStateSizeProvider>
+        );
         const screen = await renderScreen(<runtime.Wrapper><CheckoutReachabilityScope scope={machine}>
-            <WidgetFrameBodyRowsContext.Provider value={0}>
-                <ProjectBuiltinWidgetBody id="project_code"
-                    checkout={{ serverId: runtime.serverId, id: 'wr_1', machineId: 'm1', rootPath: '/repo', projectKey: 'project', createdAtMs: 1 }}
-                    workspace={{ serverId: runtime.serverId, workspaceId: 'wr_1', machineId: 'm1', rootPath: '/repo' }} testID="project_code" />
-            </WidgetFrameBodyRowsContext.Provider>
+            {card}
         </CheckoutReachabilityScope></runtime.Wrapper>);
         await flushHookEffects({ cycles: 12 });
         // Its page tools (filter, create, Project | All files) live on the Code page, not in the card.
         const ids = screen.root.findAll(node => typeof node.props.testID === 'string').map(node => String(node.props.testID));
         expect(ids.filter(id => /^(workspace-)?repository-tree-(visibility|all-files|toggle-details)/.test(id))).toEqual([]);
-        // The folder still waits quietly in the card's own shape.
-        expect(screen.findHostByTestId('repository-tree-unreachable')).not.toBeNull();
+        // A never-listed folder draws no empty sheet: the card says in one line when it shows (owner P1 11-15).
+        expect(screen.findHostByTestId('project_code-unreachable')).not.toBeNull();
+        expect(screen.findHostByTestId('project_code-unreachable-scene')).toBeNull();
+
+        // On a Board the card is the first surface to announce the offline checkout.
+        await screen.update(<runtime.Wrapper>{card}</runtime.Wrapper>);
+        await flushHookEffects({ cycles: 12 });
+        expect(screen.findHostByTestId('project_code-unreachable-scene')).not.toBeNull();
+        expect(screen.findHostByTestId('project_code-offline')).toBeNull();
+    });
+    it('summarizes Local changes in the Overview column: one files row, one push row and one commit box (lab p-overview HOME)', async () => {
+        storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'scm.writeOperations': true }, scmCommitStrategy: 'atomic' });
+        currentSnapshot = ScmWorkingSnapshotSchema.parse({ ...currentSnapshot,
+            capabilities: { ...currentSnapshot.capabilities, writeRemotePush: true },
+            repo: { ...currentSnapshot.repo, remotes: [{ name: 'origin', fetchUrl: 'git@example.com:repo.git', pushUrl: 'git@example.com:repo.git' }] },
+            branch: { ...currentSnapshot.branch, upstream: 'origin/main', ahead: 2 } });
+        const screen = await mount();
+        expect(screen.findHostByTestId('local-changes-files')).not.toBeNull();
+        expect(screen.findHostByTestId('local-changes-push')).not.toBeNull();
+        expect(screen.findAllByType(ScmCommitComposerCard)).toHaveLength(1);
+        // The files and choosing among them belong to Changes; Push belongs to its row, not the box.
+        expect(screen.findAllByType(ScmChangeRow)).toEqual([]);
+        expect(screen.findByType(ScmCommitComposerCard).props.commitSelectionAvailable).toBe(false);
+        expect(screen.findByType(ScmCommitComposerCard).props.pushShortcut).toBeUndefined();
+        expect(screen.getTextContent()).not.toContain('turnChanges.card.walkThrough');
+        await screen.pressByTestIdAsync('local-changes-files');
+        expect(boundary.navigate.mock.calls.at(-1)?.[0]).toContain('/projects/wr_1/changes');
+        expect(boundary.writes).toEqual([]);
     });
     it('requires explicit native confirmation before discarding the actual checkout path', async () => {
         storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'scm.writeOperations': true }, scmCommitStrategy: 'git_staging' });
-        const screen = await mount();
+        const screen = await mount('/repo', 'project_changes', { tall: true });
         await act(async () => screen.findByTestId('scm-change-row-container:src_a.ts')?.props.onFocus?.());
         await act(async () => screen.findAllByType(ScmChangeOverflowMenu)[0].props.onDiscard());
         await flushHookEffects({ cycles: 12 });
@@ -604,32 +842,39 @@ describe('Project Local Changes', () => {
         boundary.confirmDiscard = true;
         await act(async () => screen.findAllByType(ScmChangeOverflowMenu)[0].props.onDiscard());
         await flushHookEffects({ cycles: 12 });
-        expect(boundary.writes).toEqual([expect.objectContaining({ method: `m1:${RPC_METHODS.SCM_CHANGE_DISCARD}`,
-            params: expect.objectContaining({ cwd: '/repo', entries: [{ path: 'src/a.ts', kind: 'modified' }] }) })]);
+        await vi.waitFor(() => expect(boundary.writes, screen.getTextContent()).toEqual([expect.objectContaining({ method: `m1:${RPC_METHODS.SCM_CHANGE_DISCARD}`,
+            params: expect.objectContaining({ cwd: '/repo', entries: [{ path: 'src/a.ts', kind: 'modified' }] }) })]));
         expect(screen.findAllByType(ScmChangeRow).map(row => row.props.file.fullPath)).toEqual(['src/b.ts']);
         expect(storage.getState().sessions).toEqual({});
     });
     it('uses canonical include and exclude on the exact checkout for indexed staging', async () => {
         storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'scm.writeOperations': true }, scmCommitStrategy: 'git_staging' });
-        const screen = await mount();
+        const screen = await mount('/repo', 'project_changes', { tall: true });
         await act(async () => screen.findAllByType(ScmChangeRow)[0].props.onToggleSelection());
         await flushHookEffects({ cycles: 12 });
-        expect(boundary.writes[0]).toMatchObject({ method: `m1:${RPC_METHODS.SCM_CHANGE_INCLUDE}`, params: { cwd: '/repo', paths: ['src/a.ts'] } });
+        await vi.waitFor(() => expect(boundary.writes[0], JSON.stringify(boundary.alerts)).toMatchObject({ method: `m1:${RPC_METHODS.SCM_CHANGE_INCLUDE}`, params: { cwd: '/repo', paths: ['src/a.ts'] } }));
         expect(screen.findAllByType(ScmChangeRow)[0].props.file.isIncluded).toBe(true);
         await act(async () => screen.findAllByType(ScmChangeRow)[0].props.onToggleSelection());
         await flushHookEffects({ cycles: 12 });
-        expect(boundary.writes[1]).toMatchObject({ method: `m1:${RPC_METHODS.SCM_CHANGE_EXCLUDE}`, params: { cwd: '/repo', paths: ['src/a.ts'] } });
+        await vi.waitFor(() => expect(boundary.writes[1], screen.getTextContent()).toMatchObject({ method: `m1:${RPC_METHODS.SCM_CHANGE_EXCLUDE}`, params: { cwd: '/repo', paths: ['src/a.ts'] } }));
         expect(screen.findAllByType(ScmChangeRow)[0].props.file.isIncluded).toBe(false);
         expect(storage.getState().sessions).toEqual({});
     });
-    it('shows declared scripts and no-manifest detections through inspection without creating an execution Session', async () => {
+    it('shows declared scripts and a no-manifest summary through inspection without creating an execution Session', async () => {
         const screen = await mount('/repo', 'project_scripts');
         expect(screen.findHostByTestId('local-changes.script:build')).not.toBeNull();
         await screen.unmount();
         boundary.manifestPresent = false;
         const detected = await mount('/repo', 'project_scripts');
-        expect(detected.findHostByTestId('local-changes.detected:0')).not.toBeNull();
+        // Without a project file the widget summarizes what was found (lab p-overview HIDDEN), never the runnable rows.
+        expect(detected.findHostByTestId('local-changes.found')).not.toBeNull();
+        expect(detected.findHostByTestId('local-changes.detected:0')).toBeNull();
         expect(storage.getState().sessions).toEqual({});
+    });
+    it('shows a scene for an empty Scripts widget', async () => {
+        boundary.scriptsPresent = false;
+        const screen = await mount('/repo', 'project_scripts');
+        expect(screen.findHostByTestId('local-changes.empty-scene')).not.toBeNull();
     });
     it('opens ordinary editable setup authoring from Scripts without executing the scripts', async () => {
         boundary.manifestPresent = false;
@@ -669,7 +914,7 @@ describe('Project Local Changes', () => {
     it('shares real checkout selection with Changes and commits only through an explicit SCM action', async () => {
         storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'scm.writeOperations': true }, scmCommitStrategy: 'atomic' });
         const scope = { serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo' };
-        const screen = await mount();
+        const screen = await mount('/repo', 'project_changes', { tall: true });
         await screen.pressByTestIdAsync('local-changes-files');
         expect(boundary.navigate.mock.calls.at(-1)?.[0]).toContain('/projects/wr_1/changes');
         expect(boundary.writes).toEqual([]);
@@ -684,9 +929,9 @@ describe('Project Local Changes', () => {
         expect(boundary.writes).toEqual([]);
         await act(async () => screen.findByType(ScmCommitComposerCard).props.onCommitFromMessage('My explicit message'));
         await flushHookEffects({ cycles: 12 });
-        expect(boundary.writes).toContainEqual(expect.objectContaining({ params: expect.objectContaining({
+        await vi.waitFor(() => expect(boundary.writes, screen.getTextContent()).toContainEqual(expect.objectContaining({ params: expect.objectContaining({
             cwd: '/repo', message: 'My explicit message', scope: { kind: 'paths', include: ['src/b.ts'] },
-        }) }));
+        }) })));
         expect(storage.getState().sessions).toEqual({});
     });
     it('offers an accepted remote checkout of this Project without mixing another Home or Project', async () => {
@@ -720,7 +965,7 @@ describe('Project Local Changes', () => {
         boundary.routeParams = { workspaceRefId: 'wr_1', serverId: runtime.serverId, layoutId: 'named-dashboard',
             initialFile: 'old.ts', initialCommit: 'old-commit', details: 'file', path: 'old.ts',
             comparison: 'branch', head: 'old-head', base: 'old-base', comparisonId: 'old-comparison', anchor: 'range', startLine: '7' };
-        const screen = await mount();
+        const screen = await mount('/repo', 'project_changes', { tall: true });
         publishActiveReviewFile(activeReviewFileKeyForWorkspace({ serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo' }),
             { presented: true, activePath: 'src/a.ts' });
         await act(async () => screen.findAllByType(ScmChangeRow)[1].props.onPress());
@@ -790,7 +1035,7 @@ describe('Project Local Changes', () => {
         currentSnapshot = ScmWorkingSnapshotSchema.parse({ ...snapshot(['src/feature.ts']), repo: {
             ...snapshot([]).repo, rootPath, worktrees: [{ id: 'feature-checkout', path: '/repo/feature', branch: 'feature', isCurrent: rootPath !== '/repo' }],
         } });
-        const screen = await mount(rootPath);
+        const screen = await mount(rootPath, 'project_changes', { tall: true });
         const row = screen.findByType(ScmChangeRow);
         await act(async () => row.props.onPress());
         const query = Object.fromEntries(new URL(boundary.navigate.mock.calls.at(-1)?.[0], 'https://app.test').searchParams);
@@ -802,7 +1047,7 @@ describe('Project Local Changes', () => {
         expect(storage.getState().sessions).toEqual({});
     });
     it('promotes an actual changed path to Changes without creating or requiring a Session', async () => {
-        const screen = await mount();
+        const screen = await mount('/repo', 'project_changes', { tall: true });
         const rows = screen.findAllByType(ScmChangeRow);
         expect(rows.map(row => row.props.file.fullPath)).toEqual(['src/a.ts', 'src/b.ts']);
         await act(async () => rows[1].props.onPress());
@@ -829,6 +1074,7 @@ describe('Project Local Changes', () => {
         expect(denied.findHostByTestId('local-changes-clean')).toBeNull();
         expect(denied.findHostByTestId('local-changes-files')).toBeNull();
         expect(denied.findHostByTestId('local-changes-error')).not.toBeNull();
+        expect(denied.findHostByTestId('local-changes-error-scene')).not.toBeNull();
         expect(storage.getState().getWorkspaceScmSnapshotError(scope)).toMatchObject({
             errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE, message: 'Denied',
         });

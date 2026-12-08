@@ -11,7 +11,7 @@ import type {
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
-import { DetailsPane, DetailsPaneFooter } from './DetailsPane.js';
+import { DetailPage, DetailsPane, DetailsPaneFooter, PushedDetailHeader, useDetailPageLead } from './DetailsPane.js';
 import { PluginUiProviderInternal, usePluginTheme, usePluginTranslation, useSurfaceContext } from './PluginUiProvider.js';
 import { Text } from './Text.js';
 import { ScrollArea } from './Layout.js';
@@ -180,6 +180,62 @@ describe('DetailsPane (host details pane binding)', () => {
     view.unmount();
   });
 
+  it('hands its way back to the navigation band where one is drawn, so a pushed detail has one band above it', async () => {
+    const published: ((() => void) | null)[] = [];
+    const onClose = vi.fn();
+    const view = mountWithPane(
+      <>
+        <PushedDetailHeader onClose={onClose} testID="detail" />
+        <PushedDetailHeader title="Named" onClose={onClose} testID="named" />
+      </>,
+      null,
+      { host: { pageChrome: { publishBack: (press: (() => void) | null) => { published.push(press); } } as never } },
+    );
+    await flush();
+    expect(view.container.querySelector('[data-testid="detail:back"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="named:back"]')).toBeNull();
+    published.find((press) => press !== null)?.();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await flush();
+    expect(published.at(-1)).toBeNull();
+  });
+
+  it('keeps its published way back when publishing it makes the navigation show a Back (no publish loop)', async () => {
+    const published: ((() => void) | null)[] = [];
+    const view = mountWithPane(
+      <PushedDetailHeader onClose={vi.fn()} testID="detail" />,
+      null,
+      { host: { pageChrome: { navigationBackSpendsStep: true, publishBack: (press: (() => void) | null) => { published.push(press); } } as never } },
+    );
+    await flush();
+    expect(published).toHaveLength(1);
+    expect(published[0]).not.toBeNull();
+    view.unmount();
+  });
+
+  it('puts the host controls beside the local Back on a pushed phone page', async () => {
+    const onClose = vi.fn();
+    const view = mountWithPane(
+      <PushedDetailHeader backLabel="Tasks" onClose={onClose} testID="draft" placement="backOnly" />,
+      null,
+      { host: { pageChrome: {
+        largeTitle: true,
+        renderNavigationActions: (_actions, placement) => placement === 'page'
+          ? <button data-testid="execution-origin">Workstation</button> : null,
+      } } },
+    );
+    await flush();
+    const back = view.container.querySelector<HTMLElement>('[data-testid="draft:back"]')!;
+    const origin = view.container.querySelector('[data-testid="execution-origin"]');
+    expect(back.textContent).toBe('Tasks');
+    expect(origin).not.toBeNull();
+    expect(back.parentElement?.contains(origin)).toBe(true);
+    act(() => back.click());
+    expect(onClose).toHaveBeenCalledOnce();
+    view.unmount();
+  });
+
   it('keeps the identity mark beside the title and the mark leading the line when the detail is pushed', async () => {
     const view = mountWithPane(
       <DetailsPane
@@ -228,12 +284,12 @@ describe('DetailsPane (host details pane binding)', () => {
     pushed.unmount();
 
     // On a phone the host keeps it above the keyboard; its home-indicator inset tucks under the keyboard.
-    const sticky: Array<number> = [];
+    const sticky: Array<number | undefined> = [];
     const keyboardAware = mountWithPane(detail, null, {
       context,
       host: {
         renderKeyboardStickyFooter: (input) => {
-          sticky.push(input.openedOffset);
+          sticky.push(input.offset);
           return <div data-testid="keyboard-sticky">{input.children}</div>;
         },
       },
@@ -242,6 +298,15 @@ describe('DetailsPane (host details pane binding)', () => {
     expect(keyboardAware.container.querySelector('[data-testid="keyboard-sticky"] [data-testid="footer-primary"]')).not.toBeNull();
     expect(sticky.at(-1)).toBe(34 - HAPPIER_PAGE_METRICS.groupSeparatorGapPx);
     keyboardAware.unmount();
+
+    // A host's pinned bar owns the phone's bottom, so the shell's bar folds instead of stacking under this one.
+    const hostBar = mountWithPane(detail, null, {
+      context,
+      host: { renderPagePinnedBar: (input) => <div data-testid="page-pinned-bar">{input.children}</div> },
+    });
+    await flush();
+    expect(hostBar.container.querySelector('[data-testid="page-pinned-bar"] [data-testid="footer-primary"]')).not.toBeNull();
+    hostBar.unmount();
 
     // Beside the page the primary lives in the pane's header; the footer is not drawn.
     const pane = createPaneHost(true);
@@ -276,6 +341,106 @@ describe('DetailsPane (host details pane binding)', () => {
     await flush();
     expect(view.container.querySelector('[data-testid="entry-pane"]')).toBeNull();
     expect(view.container.querySelector('[data-testid="probe-facts"]')).toBeNull();
+    view.unmount();
+  });
+});
+
+describe('DetailPage (an item that is its own page)', () => {
+  function Story(props: Readonly<{ pushed: boolean; headerHosted: boolean }>) {
+    const lead = useDetailPageLead();
+    return (
+      <>
+        <RNText testID="context">{`${props.pushed}:${props.headerHosted}`}</RNText>
+        {lead === null ? null : <div data-testid="story-lead">{lead}</div>}
+      </>
+    );
+  }
+  const page = (onBack: () => void) => (
+    <DetailPage title="Move cart totals to server-side rounding" onBack={onBack} pushedBelowWidthPx={720} testID="entry-page">
+      {(context) => <Story {...context} />}
+    </DetailPage>
+  );
+  // Layout is a native boundary: deliver the page's measured width to its real handler.
+  function measure(view: ReturnType<typeof mountWithPane>, width: number) {
+    const root = view.container.querySelector('[data-testid="entry-page"]') as unknown as {
+      __reactLayoutHandler?: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void;
+    };
+    act(() => { root.__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } } }); });
+  }
+
+  it('is the pushed detail on a narrow page: its own way back, the title leading the story', async () => {
+    const onBack = vi.fn();
+    const view = mountWithPane(page(onBack), null);
+    await flush();
+    measure(view, 390);
+    expect(view.container.querySelector('[data-testid="context"]')?.textContent).toBe('true:true');
+    const headings = [...view.container.querySelectorAll('[role="heading"]')];
+    expect(headings.map((heading) => heading.textContent)).toEqual(['Move cart totals to server-side rounding']);
+    expect(view.container.querySelector('[data-testid="story-lead"] [role="heading"]')).not.toBeNull();
+    const back = view.container.querySelector<HTMLElement>('[data-testid="entry-page:back"]');
+    expect(back).not.toBeNull();
+    act(() => { back!.click(); });
+    expect(onBack).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it('hands its way back to a navigation band that shows the title, as a Collection\'s pushed detail does', async () => {
+    const published: ((() => void) | null)[] = [];
+    const onBack = vi.fn();
+    const view = mountWithPane(page(onBack), null,
+      { host: { pageChrome: { showsTitle: true, publishBack: (press: (() => void) | null) => { published.push(press); } } as never } });
+    await flush();
+    measure(view, 390);
+    expect(view.container.querySelector('[data-testid="entry-page:back"]')).toBeNull();
+    published.find((press) => press !== null)?.();
+    expect(onBack).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it('reads its way back as the page it returns to, in the page and in a navigation band', async () => {
+    const labelled = (onBack: () => void) => (
+      <DetailPage title="Move cart totals to server-side rounding" backLabel="PRs & Issues" onBack={onBack} pushedBelowWidthPx={720} testID="entry-page">
+        {(context) => <Story {...context} />}
+      </DetailPage>
+    );
+    const onBack = vi.fn();
+    const inPage = mountWithPane(labelled(onBack), null);
+    await flush();
+    measure(inPage, 390);
+    const back = inPage.container.querySelector<HTMLElement>('[data-testid="entry-page:back"]');
+    expect(back?.textContent).toContain('PRs & Issues');
+    act(() => { back!.querySelector<HTMLElement>('[role="button"]')?.click() ?? back!.click(); });
+    expect(onBack).toHaveBeenCalledTimes(1);
+    inPage.unmount();
+
+    const published: Array<Readonly<{ press: (() => void) | null; label: string | undefined }>> = [];
+    const banded = mountWithPane(labelled(vi.fn()), null, { host: { pageChrome: {
+      showsTitle: true, publishBack: (press: (() => void) | null, label?: string) => { published.push({ press, label }); },
+    } as never } });
+    await flush();
+    measure(banded, 390);
+    expect(published.find((entry) => entry.press !== null)?.label).toBe('PRs & Issues');
+    banded.unmount();
+  });
+
+  it('keeps the band to the way back while the story carries the one title (lab merged-detail-pr phone)', async () => {
+    const view = mountWithPane(page(vi.fn()), null);
+    await flush();
+    measure(view, 390);
+    expect(view.container.querySelector('[data-testid="story-lead"] [role="heading"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="entry-page:back"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="entry-page:band-title"]')).toBeNull();
+    expect(view.container.textContent?.split('Move cart totals to server-side rounding').length).toBe(2);
+    view.unmount();
+  });
+
+  it('is the plain page where its list page would split: the detail draws its own header', async () => {
+    const view = mountWithPane(page(vi.fn()), null);
+    await flush();
+    measure(view, 1440);
+    expect(view.container.querySelector('[data-testid="context"]')?.textContent).toBe('false:false');
+    expect(view.container.querySelector('[role="heading"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="entry-page:back"]')).toBeNull();
     view.unmount();
   });
 });

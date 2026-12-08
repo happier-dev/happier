@@ -1,47 +1,51 @@
+import { triageListSourceSchemasV1 } from './listSourceSchemaInstances.js';
 import {
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolString,
-    defineProtocolUnion,
-    TriageIdentifierV1ProtocolSchema,
-    TriageCollisionScopeV1ProtocolSchema,
+    TriageEntryRefV1Schema,
+    TriageSourceInstanceIdV1Schema,
+    MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
+    TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
 } from '@happier-dev/plugin-sdk/protocol';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 
 import {
-    MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1,
     MAX_TRIAGE_LOCATION_UTF8_BYTES_V1,
-    MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1,
     MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
     TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1,
+    TRIAGE_ACTION_SUBJECTS_V1,
 } from './bounds.js';
-import { defineTriageSingleLineStringV1 } from './strings.js';
+import { defineTriageStringUnionV1, defineTriageSingleLineStringV1 } from './strings.js';
 
 // Preserve the feature ABI while Protocol consumers use the dependency-safe
 // owner directly. The SDK facade publishes these exact parser instances.
 export {
+    INTERNAL_TASK_SOURCE_V1,
+    internalTaskLocalRefV1,
+    internalTaskOwnerAccountIdV1,
+    isInternalTaskReferenceV1,
     TriageEntryRefV1Schema,
     TriageEntryRefV1JsonSchema,
     TriageIdentifierV1ProtocolSchema,
     TriageCollisionScopeV1ProtocolSchema,
+    TriageSourceInstanceIdV1Schema,
+    TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1,
 } from '@happier-dev/plugin-sdk/protocol';
-export type { TriageEntryRefV1 } from '@happier-dev/plugin-sdk/protocol';
+export type { TriageEntryRefV1, TriageSourceInstanceIdV1 } from '@happier-dev/plugin-sdk/protocol';
 
-/** The target-minted stable configured-instance identity is a lowercase UUID. */
-export const TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1 =
-    '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
-
-/**
- * `CONTRACT.md` §3: the target mints this stable UUID inside the private
- * configured-instance payload. It is never a source-minted routing value, an
- * entry-identity component, or a Collection tag.
- */
-export const TriageSourceInstanceIdV1Schema = defineProtocolString({
-    minLength: 36,
-    maxLength: 36,
-    pattern: TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1,
+/** Stable identity in the configured triage.actions catalog. */
+export const TriageActionIdV1Schema = defineProtocolString({
+    minLength: 1,
+    maxLength: MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
+    pattern: TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
 });
-export type TriageSourceInstanceIdV1 = ReturnType<typeof TriageSourceInstanceIdV1Schema.parse>;
+
+/** The configured action label grammar; catalog normalization remains its writer's authority. */
+export const TriageActionLabelV1Schema = defineProtocolString({
+    minLength: 1,
+    pattern: TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
+});
 
 /** @internal Relative-only bounded one-line display text. */
 export const TriageTextV1ProtocolSchema = defineTriageSingleLineStringV1(
@@ -49,9 +53,7 @@ export const TriageTextV1ProtocolSchema = defineTriageSingleLineStringV1(
 );
 
 /** Selection and snapshot joins share one opaque source-native key, including retained repository paths. */
-export const TriageSourceScopeUnitIdV1Schema = defineTriageSingleLineStringV1(
-    MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1,
-);
+export const { TriageSourceScopeUnitIdV1Schema } = triageListSourceSchemasV1;
 export type TriageSourceScopeUnitIdV1 = ReturnType<typeof TriageSourceScopeUnitIdV1Schema.parse>;
 
 /**
@@ -67,26 +69,21 @@ export const TriageLocationV1ProtocolSchema = defineTriageSingleLineStringV1(
  * The source-neutral workflow subject of one declared kind. `CONTRACT.md` §5.3
  * admits optional review-workspace preparation only for `pullRequest`.
  */
-export const TriageSourceWorkflowSubjectV1Schema = defineProtocolUnion([
-    defineProtocolLiteral(TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1[0]),
-    defineProtocolLiteral(TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1[1]),
-    defineProtocolLiteral(TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1[2]),
-    defineProtocolLiteral(TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1[3]),
-]);
+export const TriageSourceWorkflowSubjectV1Schema = defineTriageStringUnionV1(TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1);
 export type TriageSourceWorkflowSubjectV1 = ReturnType<
     typeof TriageSourceWorkflowSubjectV1Schema.parse
 >;
+
+/** A configured action's `appliesTo` member: a source subject or a declared native subject. */
+export const TriageActionSubjectV1Schema = defineTriageStringUnionV1(TRIAGE_ACTION_SUBJECTS_V1);
+export type TriageActionSubjectV1 = (typeof TRIAGE_ACTION_SUBJECTS_V1)[number];
 
 /**
  * The source-local entry reference. `CONTRACT.md` §6 publishes only this
  * grammar: each source owns the native parser and the collision-scope
  * derivation, and the target validates the grammar plus the declared kind.
  */
-export const TriageSourceEntryLocalRefV1Schema = defineProtocolObject({
-    kindId: TriageIdentifierV1ProtocolSchema,
-    collisionScope: TriageCollisionScopeV1ProtocolSchema,
-    entryId: TriageIdentifierV1ProtocolSchema,
-}, { policy: 'closed' });
+export const { TriageSourceEntryLocalRefV1Schema } = triageListSourceSchemasV1;
 export type TriageSourceEntryLocalRefV1 = ReturnType<
     typeof TriageSourceEntryLocalRefV1Schema.parse
 >;
@@ -107,12 +104,13 @@ export type TriageSourceInstanceRefV1 = ReturnType<typeof TriageSourceInstanceRe
  * replaceable by a later observation without rekeying the entry, and
  * `routingToken` is a bounded source-private string the target never parses.
  */
-export const TriageEntryLocatorV1Schema = defineProtocolObject({
-    v: defineProtocolLiteral(1),
-    webUrl: TriageLocationV1ProtocolSchema.optional(),
-    displayPath: TriageTextV1ProtocolSchema.optional(),
-    routingToken: defineTriageSingleLineStringV1(
-        MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1,
-    ).optional(),
-}, { policy: 'closed' });
+export const { TriageEntryLocatorV1Schema } = triageListSourceSchemasV1;
 export type TriageEntryLocatorV1 = ReturnType<typeof TriageEntryLocatorV1Schema.parse>;
+
+/** Canonical value of a composed Triage entry, including its private dispatch hint. */
+export const TriageComposerEntryIdentityValueV1Schema = defineProtocolObject({
+    v: defineProtocolLiteral(1),
+    entryRef: TriageEntryRefV1Schema,
+    sourceInstance: TriageSourceInstanceRefV1Schema,
+    lastKnownLocator: TriageEntryLocatorV1Schema.optional(),
+}, { policy: 'closed' });

@@ -38,6 +38,21 @@ describe('SurfaceFreshnessLine content', () => {
         expect(retry).toHaveBeenCalledTimes(1);
     });
 
+    it('never cuts its reason short beside two recoveries, with or without a time', async () => {
+        const reason = 'Input delivery is uncertain. Copy your input and check the terminal before sending it again.';
+        for (const asOf of [undefined, Date.now() - 60_000]) {
+            const screen = await renderScreen(
+                <SurfaceFreshnessLine testID="uncertain" tone="warning" reason={reason} {...(asOf ? { asOf } : {})}
+                    actions={[{ label: 'Copy', onPress: () => {} }, { label: 'Discard', onPress: () => {} }]} />,
+            );
+            const clamped = screen.root.findAll((node) => typeof node.props.numberOfLines === 'number'
+                && JSON.stringify(node.props.children ?? '').includes('uncertain'));
+            expect(clamped).toHaveLength(0);
+            expect(screen.getTextContent()).toContain(reason);
+            await screen.unmount();
+        }
+    });
+
     it('shows a working ring on the line while it reconnects', async () => {
         const screen = await renderScreen(<SurfaceFreshnessLine testID="fresh" reason="Reconnecting to MacBook Pro…" busy />);
         expect(screen.findByTestId('fresh-spinner')).not.toBeNull();
@@ -71,22 +86,55 @@ describe('SurfaceFreshnessLine recovery', () => {
 });
 
 describe('SurfaceFreshnessLine placement', () => {
-    it('is a filled strip under a pane header, and a plain line on a sheet that already draws the surface', async () => {
+    it('is an inset rounded box under a pane header (never a full-bleed band), and a plain line on a sheet that already draws the surface', async () => {
         const strip = await renderScreen(<SurfaceFreshnessLine testID="line" reason="Still reading" />);
-        expect(flattenStyle(strip.findByTestId('line')!.props.style).backgroundColor).not.toBe('transparent');
-        expect(flattenStyle(strip.findByTestId('line')!.props.style).borderTopWidth).toBeGreaterThan(0);
+        const box = flattenStyle(strip.findByTestId('line')!.props.style);
+        expect(box.backgroundColor).not.toBe('transparent');
+        expect(box.borderWidth).toBeGreaterThan(0);
+        expect(box.borderRadius).toBeGreaterThan(0);
+        expect(box.marginHorizontal).toBeGreaterThan(0);
 
         const onSheet = await renderScreen(
             <SurfaceFreshnessOnSheetProvider><SurfaceFreshnessLine testID="line" reason="Still reading" /></SurfaceFreshnessOnSheetProvider>,
         );
         const style = flattenStyle(onSheet.findByTestId('line')!.props.style);
         expect(style.backgroundColor).toBe('transparent');
-        expect(style.borderTopWidth ?? 0).toBe(0);
-        expect(style.borderBottomWidth ?? 0).toBe(0);
+        expect(style.borderWidth ?? 0).toBe(0);
+        expect(style.marginHorizontal ?? 0).toBe(0);
         expect(style.paddingLeft).toBe(0);
     });
 });
 
+
+describe('SurfaceFreshnessLine inline', () => {
+    it('reads as a header facts line: no strip, no block height, its Retry right after the words with reach in its hit area (R139)', async () => {
+        const screen = await renderScreen(<SurfaceFreshnessLine testID="line" presentation="inline" asOf={Date.now()}
+            reason="Pull requests and branches aren't available right now." action={{ label: 'Retry', onPress: () => {}, testID: 'line-retry' }} />);
+        const style = flattenStyle(screen.findByTestId('line')!.props.style);
+        expect(style.backgroundColor).toBe('transparent');
+        expect(style.minHeight ?? 0).toBe(0);
+        expect(style.paddingTop ?? style.paddingVertical ?? 0).toBe(0);
+        const retry = screen.findByTestId('line-retry')!;
+        // Drawn at the words' height; the finger reaches past it through the hit area (SurfaceFreshnessLine.touch.test).
+        expect(flattenStyle(retry.props.style({ pressed: false, focused: false })).minHeight ?? 0).toBe(0);
+    });
+});
+
+describe('SurfaceFreshnessLine inline one line', () => {
+    it('keeps a page header\'s facts line one line tall whatever the reason, the whole sentence still spoken (R139, D23)', async () => {
+        const reason = 'Still reading pull requests and branches, activity, plans and quotas';
+        const screen = await renderScreen(<SurfaceFreshnessLine testID="line" presentation="inline" asOf={Date.now()} reason={reason} busy />);
+        const text = screen.findByTestId('line-text')!;
+        // One text run, clamped to a line: a reason that grows or shrinks while reads land never re-flows the header.
+        expect(text.props.numberOfLines).toBe(1);
+        // Its glyph, words and recovery share that one row: nothing wraps beneath (native measured the sentence at its
+        // full width and stacked glyph / words / Retry on three lines).
+        expect(flattenStyle(screen.findByTestId('line')!.props.style).flexWrap ?? 'nowrap').toBe('nowrap');
+        const spoken = screen.root.findAll(node => typeof node.props?.accessibilityLabel === 'string'
+            && node.props.accessibilityLabel.includes(reason));
+        expect(spoken.length).toBeGreaterThan(0);
+    });
+});
 
 describe('SurfaceFreshnessLine chip', () => {
     it('is an inline status (no strip) whose steady, checking and behind states share the line\'s recovery', async () => {

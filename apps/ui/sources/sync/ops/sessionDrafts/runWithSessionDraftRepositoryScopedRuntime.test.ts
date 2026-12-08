@@ -84,7 +84,9 @@ describe('runWithSessionDraftRepositoryScopedRuntime', () => {
             expect.any(Function),
         );
         expect(mocks.getServerFeaturesSnapshot).toHaveBeenCalledWith(expect.objectContaining({ serverId: 'home-b' }));
-        expect(mocks.fetchMode).toHaveBeenCalledWith(credentials, { request: expect.any(Function) });
+        expect(mocks.fetchMode).toHaveBeenCalledWith(credentials, {
+            usage: 'identity', request: expect.any(Function), readTransport: undefined,
+        });
         expect(mocks.createTransport).toHaveBeenCalledWith({ request: expect.any(Function) });
         expect(mocks.createCipher).toHaveBeenCalledWith(expect.objectContaining({
             accountMode: 'e2ee',
@@ -92,7 +94,7 @@ describe('runWithSessionDraftRepositoryScopedRuntime', () => {
         }));
         expect(operation).toHaveBeenCalledWith(expect.objectContaining({
             scope,
-            runtime: { transport: { kind: 'transport-b' }, cipher: { kind: 'cipher-b' } },
+            runtime: { transport: { kind: 'transport-b', mutate: expect.any(Function) }, cipher: { kind: 'cipher-b' } },
         }));
     });
 

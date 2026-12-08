@@ -1,0 +1,104 @@
+import { z } from '../zodRuntimePolicy.js';
+import { DeploymentConfiguredTelemetryDestinationsV1Schema } from '../plugins/contributions/deploymentTargetVariablesV1.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
+
+/** Deliberate enrichment choices. Older bindings omit these and remain off. */
+export const DeploymentTelemetryCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
+    metrics: z.optional(z.boolean()), appLlmCost: z.optional(z.boolean()), exceptions: z.optional(z.boolean()), events: z.optional(z.boolean()),
+}));
+export type DeploymentTelemetryCapabilitiesV1 = z.infer<typeof DeploymentTelemetryCapabilitiesV1Schema>;
+export function resolveDeploymentTelemetryCapabilitiesV1(value?: DeploymentTelemetryCapabilitiesV1) {
+    return { metrics: value?.metrics === true, appLlmCost: value?.appLlmCost === true, exceptions: value?.exceptions === true, events: value?.events === true };
+}
+
+export const DeploymentTelemetryFunnelStepV1Schema = lazyZodSchema(() => z.strictObject({
+    event: z.string().check(z.minLength(1)),
+    propertyFilter: z.optional(z.strictObject({ key: z.string().check(z.minLength(1)),
+        value: z.union([z.string(), z.number(), z.boolean()]) })),
+}));
+export const DeploymentTelemetryFunnelStepsV1Schema = lazyZodSchema(() =>
+    z.array(DeploymentTelemetryFunnelStepV1Schema).check(z.minLength(2)));
+export const DeploymentTelemetryNamedFunnelV1Schema = lazyZodSchema(() => z.strictObject({
+    id: z.string().check(z.minLength(1)),
+    name: z.string().check(z.minLength(1)),
+    steps: DeploymentTelemetryFunnelStepsV1Schema,
+}));
+export type DeploymentTelemetryNamedFunnelV1 = z.infer<typeof DeploymentTelemetryNamedFunnelV1Schema>;
+
+export const DeploymentTelemetryFunnelPatchV1Schema = lazyZodSchema(() => z.strictObject({
+    expectedRevision: z.number().check(z.int(), z.nonnegative()),
+    steps: DeploymentTelemetryFunnelStepsV1Schema,
+    funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
+}));
+export const DeploymentTelemetryFunnelV1Schema = lazyZodSchema(() => z.strictObject({
+    revision: DeploymentRevisionV1Schema,
+    steps: DeploymentTelemetryFunnelStepsV1Schema,
+    funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
+}));
+
+export function resolveDeploymentTelemetryFunnelsV1(
+    funnel: z.infer<typeof DeploymentTelemetryFunnelV1Schema> | null | undefined,
+): DeploymentTelemetryNamedFunnelV1[] {
+    if (!funnel) return [];
+    return funnel.funnels?.length ? funnel.funnels : [{ id: 'default', name: 'Conversion', steps: funnel.steps }];
+}
+
+/** Private Environment content: the selected collector and the fingerprint of its installation key at selection. */
+export const DeploymentTelemetryCollectorPinV1Schema = lazyZodSchema(() => z.strictObject({
+    machineId: DeploymentIdentifierV1Schema, installationKeyFingerprint: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+}));
+export type DeploymentTelemetryCollectorPinV1 = z.infer<typeof DeploymentTelemetryCollectorPinV1Schema>;
+
+/** An events-only credential that can be included in an app's client code. */
+export const DeploymentEventsPublicKeyV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^pub_[A-Za-z0-9_-]+$/u)));
+
+/** Host intent; placement and the owned bindings settle in the existing bindings CAS. */
+export const DeploymentEnvironmentTelemetrySetInputV1Schema = lazyZodSchema(() => z.strictObject({
+    serverId: DeploymentIdentifierV1Schema,
+    environmentId: DeploymentIdentifierV1Schema,
+    expectedRevision: DeploymentRevisionV1Schema,
+    collector: z.optional(z.nullable(z.strictObject({ machineId: DeploymentIdentifierV1Schema }))),
+    publicCollectorDomain: z.optional(z.strictObject({ environmentId: DeploymentIdentifierV1Schema,
+        targetLinkId: DeploymentIdentifierV1Schema, domainId: DeploymentIdentifierV1Schema })),
+    capabilities: z.optional(DeploymentTelemetryCapabilitiesV1Schema),
+    rotate: z.optional(z.literal(true)),
+    confirmDelete: z.optional(z.literal(true)),
+}));
+export type DeploymentEnvironmentTelemetrySetInputV1 = z.infer<typeof DeploymentEnvironmentTelemetrySetInputV1Schema>;
+const telemetrySetSuccess = {
+    ok: z.literal(true), environmentId: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema,
+    eventsPublicKey: z.optional(DeploymentEventsPublicKeyV1Schema),
+};
+export const DeploymentEnvironmentTelemetrySetSuccessV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
+    z.strictObject({ ...telemetrySetSuccess, state: z.literal('redeploy_required') }),
+    z.strictObject({ ...telemetrySetSuccess, state: z.literal('wrangler_required'),
+        destinations: DeploymentConfiguredTelemetryDestinationsV1Schema }),
+]));
+export type DeploymentEnvironmentTelemetrySetSuccessV1 = z.infer<typeof DeploymentEnvironmentTelemetrySetSuccessV1Schema>;
+/** Typed refusals the host Action raises before any bindings write; presenters recover from each in place. */
+export const DEPLOYMENT_TELEMETRY_SET_REFUSALS_V1 = ['telemetry_deletion_confirmation_required', 'collector_required',
+    'telemetry_role_inactive', 'machine_unavailable', 'collector_public_domain_required'] as const;
+export type DeploymentTelemetrySetRefusalV1 = (typeof DEPLOYMENT_TELEMETRY_SET_REFUSALS_V1)[number];
+export function isDeploymentTelemetrySetRefusalV1(code: unknown): code is DeploymentTelemetrySetRefusalV1 {
+    return typeof code === 'string' && (DEPLOYMENT_TELEMETRY_SET_REFUSALS_V1 as readonly string[]).includes(code);
+}
+
+export const DeploymentTelemetryTokenHashV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[a-f0-9]{64}$/u)));
+export const DeploymentTelemetryAssignmentsInputV1Schema = lazyZodSchema(() => z.strictObject({}));
+export const DeploymentTelemetryAssignmentsV1Schema = lazyZodSchema(() => z.strictObject({
+    ok: z.literal(true),
+    assignments: z.array(z.strictObject({
+        environmentId: DeploymentIdentifierV1Schema,
+        tokenHash: z.nullable(DeploymentTelemetryTokenHashV1Schema),
+        capabilities: z.optional(DeploymentTelemetryCapabilitiesV1Schema),
+        /** The Team owning the Environment's Project; the collector's native issue writer shares new issues with it (D34). */
+        teamId: z.optional(DeploymentIdentifierV1Schema),
+        eventsPublicKeyHash: z.optional(DeploymentTelemetryTokenHashV1Schema),
+        eventsAllowedOrigins: z.optional(z.array(z.string())),
+        /** Verified E2EE Domains. The collector opens these exact Artifact heads locally. */
+        eventsOriginDomains: z.optional(z.array(DeploymentArtifactContentReferenceV1Schema)),
+    })),
+}));
+export type DeploymentTelemetryAssignmentsV1 = z.infer<typeof DeploymentTelemetryAssignmentsV1Schema>;

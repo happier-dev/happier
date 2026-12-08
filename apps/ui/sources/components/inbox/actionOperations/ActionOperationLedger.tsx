@@ -3,8 +3,11 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { View, type GestureResponderEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { InboxWorkRow } from '../InboxWorkRow';
+import { InboxDismissRowMenu } from '../InboxRowMenu';
+import { InboxRelativeTime } from '../InboxRelativeTime';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import {
     ItemGroupRowPositionProvider,
@@ -21,31 +24,35 @@ import {
 } from '@/sync/domains/state/storage';
 import { useSessionListHomeObservations } from '@/sync/store/hooks';
 import { useAllActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
-import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
-import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { actionOperationStore, isActionOperationReviewHeld, canDismissActionOperation } from '@/sync/domains/actionOperations/actionOperationStore';
+import {
+    classifyActionOperationSection,
+    readActionOperationIntervention,
+    type ActionOperationProjection,
+    type ActionOperationSection,
+} from '@/sync/domains/actionOperations/actionOperationSelectors';
 import {
     actionOperationAddress,
     actionOperationAddressKey,
 } from '@/sync/domains/actionOperations/qualifiedActionOperation';
-import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areSessionAddressesEqual, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { SessionAudiencePresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
 
 import { openActionOperation } from './actionOperationPresentationRuntime';
 import {
-    classifyActionOperationSection,
     canRequestActionOperationStop,
     describeActionOperationStatusLabel,
     formatActionOperationAge,
     resolveActionOperationStatus,
-    type ActionOperationSection,
 } from './actionOperationPresentation';
 import { requestAcceptedActionOperationStop, type ActionOperationStopResponse, type ActionOperationStopContext, type ActionOperationStopTarget } from './requestActionOperationStop';
 import { useActionOperationStopControl } from './useActionOperationStopControl';
 import { projectActionOperationSourceContext } from './actionOperationSourceContext';
-import { readActionOperationOutputAttachment } from './actionOperationDetailPresentation';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { presentFailure, readActionOperationOutputAttachment } from './actionOperationDetailPresentation';
 import { useManagedMachineName } from '@/components/approvals/approvalReferenceReading';
 
 const SECTION_ORDER: readonly ActionOperationSection[] = ['inProgress', 'needsAttention', 'recent'];
@@ -61,13 +68,24 @@ function translateSection(section: ActionOperationSection): string {
 const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonly<{
     operation: ActionOperationProjection;
     presentation?: 'activity' | 'inbox';
-    audienceScopes: ReadonlyMap<string, ServerAccountScope>;
+    audience: SessionAudiencePresentation | null | undefined;
     onOpenOperation: (operation: ActionOperationProjection) => void;
     onCancelOperation?: (operation: ActionOperationProjection, context?: ActionOperationStopContext) => Promise<ActionOperationStopResponse | void> | void;
     onDismissOperation?: (operation: ActionOperationProjection) => void;
     showDivider?: boolean;
+    /** Inbox: this work item's failed attempts, newest first (`selectInbox`); the row stands for all of them. */
+    attempts?: readonly ActionOperationProjection[];
+    /** The Inbox's narrow row (phone, rail popover): no state column; InboxWorkRow owns what that means. */
+    narrow?: boolean;
+    /**
+     * The row heads a run card that says the run's state itself (the Setup tab's run, lab L7): the row stays
+     * neutral (a document mark, no status colour or age) and its second line is the host's line about where the
+     * run is, in place of the source title.
+     */
+    runCard?: Readonly<{ line: string | null; title?: string | null }>;
 }>) {
     const { theme } = useUnistyles();
+    const isRecordingVisible = useSessionRecordingVisibility();
     const { snapshot, observation } = props.operation;
     const sessionId = snapshot.scope.sessionId ?? null;
     const serverId = props.operation.serverId;
@@ -82,13 +100,14 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     const status = resolveActionOperationStatus(snapshot, observation);
     const statusLabel = describeActionOperationStatusLabel(status.label);
     const sourceContext = projectActionOperationSourceContext({
+        isRecordingVisible,
         serverId,
         snapshot,
         session,
         machine,
         managedMachineName,
         serverProfile: serverId ? getServerProfileById(serverId) : null,
-        audienceScope: serverId ? props.audienceScopes.get(serverId) : null,
+        audience: props.audience,
         homeObservation: serverId ? homeObservations[serverId] ?? null : null,
     });
     const sourceTitle = sourceContext.sessionTitle ?? sourceContext.machineTitle ?? snapshot.actionId;
@@ -99,10 +118,19 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
         })
         : null;
     const inboxPresentation = props.presentation === 'inbox';
-    const subtitleText = inboxPresentation
-        ? joinHappierFacts(props.operation.followUpAttention ?? statusLabel, sourceTitle)
-        : sourceTitle;
-    const detailText = joinHappierFacts(...(inboxPresentation
+    const runCard = props.runCard ?? null;
+    const intervention = readActionOperationIntervention(snapshot);
+    const canReview = !runCard && intervention !== null;
+    const heldSetup = canReview && snapshot.setupReview !== undefined;
+    const title = runCard?.title ?? (heldSetup
+        ? joinHappierFacts(t('projects.checkouts.settingUp'), statusLabel)
+        : snapshot.title);
+    const subtitleText = canReview && !heldSetup
+        ? joinHappierFacts(statusLabel, sourceTitle)
+        : runCard?.line ?? sourceTitle;
+    const openOperation = () => props.onOpenOperation(props.operation);
+    const failureReason = snapshot.state === 'failed' ? presentFailure(snapshot)?.reason : undefined;
+    const detailText = runCard ? '' : joinHappierFacts(...(inboxPresentation
         ? [determinateProgress, sourceContext.contextLine]
         : [
             props.operation.followUpAttention,
@@ -110,9 +138,14 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
             determinateProgress,
             sourceContext.contextLine,
         ]));
-    const active = snapshot.state === 'accepted' || snapshot.state === 'running';
-    const canDismiss = Boolean(props.onDismissOperation)
-        && (inboxPresentation || (active && props.operation.isUnavailableProjection));
+    const accessibleDetail = failureReason ? joinHappierFacts(failureReason, detailText) : detailText;
+    const attemptCount = props.attempts?.length ?? 1;
+    const stateWord = attemptCount > 1 ? t('inbox.actionOperations.status.failedTimes', { count: attemptCount }) : statusLabel;
+    const accessibilityLabel = `${snapshot.title}, ${props.operation.followUpAttention ?? stateWord}, ${accessibleDetail}${sourceContext.accessibilityContext ? `, ${sourceContext.accessibilityContext}` : ''}`;
+    const active = classifyActionOperationSection(snapshot, observation, props.operation.followUpAttention) === 'inProgress';
+    const canDismiss = Boolean(props.onDismissOperation) && canDismissActionOperation(
+        snapshot, props.operation.isUnavailableProjection, Boolean(props.operation.followUpAttention),
+    );
     const canStop = Boolean(serverId)
         && !inboxPresentation
         && !canDismiss
@@ -143,37 +176,50 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
         <Icon name="x" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
     </TactilePressable> : undefined;
     const workStatus = resolveWorkStatusTone({ kind: 'action_operation', facts: { state: snapshot.state, observation,
-        setupReview: snapshot.setupReview, word: props.operation.followUpAttention ?? statusLabel } });
+        setupReview: snapshot.setupReview, reviewRequired: isActionOperationReviewHeld(snapshot), word: props.operation.followUpAttention ?? statusLabel } });
 
     if (inboxPresentation) return <InboxWorkRow
-        testID={`inbox.action-operation.${snapshot.operationId}`} title={snapshot.title}
-        facts={[sourceTitle, determinateProgress, sourceContext.contextLine]}
+        testID={`inbox.action-operation.${snapshot.operationId}`} title={snapshot.title} narrow={props.narrow}
+        // A narrow row has no state column, so a folded row's count leads its line ("Failed 3× · Exit code 1 · 1m").
+        facts={[props.narrow === true && attemptCount > 1 ? stateWord : null, failureReason, sourceTitle, determinateProgress, sourceContext.contextLine]}
         phase={workStatus.bucket === 'working' ? 'live' : workStatus.bucket === 'needs_you' ? 'attention' : 'finished'}
-        status={workStatus}
+        // Repeated failures of one work item read as one row: "Failed 3×" at the latest failure's time.
+        status={attemptCount > 1 ? { ...workStatus, word: stateWord } : workStatus}
+        time={<InboxRelativeTime timestamp={snapshot.settledAt ?? snapshot.createdAt} />}
         accessibilityLiveRegion="polite"
-        accessibilityLabel={`${snapshot.title}, ${props.operation.followUpAttention ?? statusLabel}, ${detailText}${sourceContext.accessibilityContext ? `, ${sourceContext.accessibilityContext}` : ''}`}
+        accessibilityLabel={accessibilityLabel}
         mark={<Icon name={status.tone === 'success' ? 'check-circle' : status.tone === 'danger' ? 'warning-circle' : 'clock'} size={ICON_SIZE.md} color={iconColor} />}
-        trailingAccessory={dismissButton}
+        trailingAccessory={canDismiss && props.onDismissOperation
+            ? <InboxDismissRowMenu testID={`action-operation-dismiss.${snapshot.operationId}`} onDismiss={dismiss} /> : undefined}
         onPress={() => props.onOpenOperation(props.operation)}
     />;
 
     return (
         <Item
             testID={`inbox.action-operation.${snapshot.operationId}`}
-            title={snapshot.title}
-            subtitle={subtitleText}
+            title={title}
+            subtitle={stopControl.failureReason || failureReason ? `${subtitleText}\n${stopControl.failureReason ?? failureReason}` : subtitleText}
             detail={detailText || undefined}
-            accessibilityLabel={`${snapshot.title}, ${props.operation.followUpAttention ?? statusLabel}, ${detailText}${sourceContext.accessibilityContext ? `, ${sourceContext.accessibilityContext}` : ''}`}
+            accessibilityLabel={stopControl.failureReason ? joinHappierFacts(accessibilityLabel, stopControl.failureReason) : accessibilityLabel}
             accessibilityLiveRegion="polite"
             density="compact"
             leftElement={active && observation === 'available'
                 ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
+                : runCard ? <Icon name="file-text" size={ICON_SIZE.md} color={theme.colors.text.secondary} />
                 : <Icon
                     name={status.tone === 'success' ? 'check-circle' : status.tone === 'danger' ? 'warning-circle' : 'clock'}
                     size={ICON_SIZE.md}
                     color={iconColor}
                   />}
-            rightElement={canStop ? (
+            rightElement={canReview ? (
+                <RoundButton
+                    testID={`action-operation-review.${snapshot.operationId}`}
+                    size="mini"
+                    display="secondary"
+                    title={t('approvals.review')}
+                    onPress={openOperation}
+                />
+            ) : canStop ? (
                 <TactilePressable
                     testID={`action-operation-stop.${snapshot.operationId}`}
                     accessibilityLabel={t('inbox.actionOperations.cancel.stop')}
@@ -197,7 +243,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
             rightElementOutsidePressable={true}
             keepChevronWithRightElement={inboxPresentation && canDismiss}
             showDivider={props.showDivider}
-            onPress={() => props.onOpenOperation(props.operation)}
+            onPress={openOperation}
         />
     );
 });
@@ -214,6 +260,11 @@ export const ActionOperationRows = React.memo(function ActionOperationRows(props
     onDismissOperation?: (operation: ActionOperationProjection) => void;
     /** Supplied by ItemGroup when this row collection sits among sibling rows. */
     showDivider?: boolean;
+    narrow?: boolean;
+    /** Inbox: each row's folded failed attempts, newest first (`InboxActionOperationEntry.attempts`). */
+    attempts?: ReadonlyMap<ActionOperationProjection, readonly ActionOperationProjection[]>;
+    /** Rows heading a run card that says the run's state (see ActionOperationRow `runCard`). */
+    runCard?: (operation: ActionOperationProjection) => Readonly<{ line: string | null; title?: string | null }>;
 }>) {
     useServerProfilesGeneration();
     const sessionAddresses = React.useMemo(() => props.operations.flatMap((operation) => {
@@ -239,11 +290,18 @@ export const ActionOperationRows = React.memo(function ActionOperationRows(props
                 <ActionOperationRow
                     operation={operation}
                     presentation={props.presentation}
-                    audienceScopes={audienceContext.scopes}
+                    audience={operation.serverId && operation.snapshot.scope.sessionId
+                        ? audienceContext.presentationsBySessionKey.get(sessionAddressKey({
+                            serverId: operation.serverId,
+                            sessionId: operation.snapshot.scope.sessionId,
+                        })) : null}
                     onOpenOperation={props.onOpenOperation}
                     onCancelOperation={props.onCancelOperation}
                     onDismissOperation={props.onDismissOperation}
                     showDivider={isLast ? props.showDivider : true}
+                    narrow={props.narrow}
+                    attempts={props.attempts?.get(operation)}
+                    {...(props.runCard ? { runCard: props.runCard(operation) } : {})}
                 />
             </ItemGroupRowPositionProvider>
         );
@@ -271,9 +329,9 @@ export const ActionOperationLedgerView = React.memo(function ActionOperationLedg
             recent: [],
         };
         for (const operation of props.operations) {
-            grouped[operation.followUpAttention
-                ? 'needsAttention'
-                : classifyActionOperationSection(operation.snapshot, operation.observation)].push(operation);
+            grouped[classifyActionOperationSection(
+                operation.snapshot, operation.observation, operation.followUpAttention,
+            )].push(operation);
         }
         const preferredSessionAddress = props.preferredSessionAddress ?? null;
         if (preferredSessionAddress) {
@@ -315,7 +373,11 @@ export const ActionOperationLedgerView = React.memo(function ActionOperationLedg
                                 operation.snapshot.operationId,
                             ))}
                             operation={operation}
-                            audienceScopes={audienceContext.scopes}
+                            audience={operation.serverId && operation.snapshot.scope.sessionId
+                                ? audienceContext.presentationsBySessionKey.get(sessionAddressKey({
+                                    serverId: operation.serverId,
+                                    sessionId: operation.snapshot.scope.sessionId,
+                                })) : null}
                             onOpenOperation={props.onOpenOperation}
                             onCancelOperation={props.onCancelOperation}
                             onDismissOperation={props.onDismissOperation}
@@ -348,7 +410,7 @@ export const ActionOperationLedger = React.memo(function ActionOperationLedger(p
             preferredSessionAddress={props.preferredSessionAddress}
             onOpenOperation={openActionOperation}
             onCancelOperation={stopOperation}
-            onDismissOperation={(operation) => actionOperationStore.dismissUnavailable(
+            onDismissOperation={(operation) => actionOperationStore.dismissOperation(
                 actionOperationAddress(operation.serverId, operation.snapshot.operationId),
             )}
             onClearRecent={actionOperationStore.dismissRecentSucceeded}

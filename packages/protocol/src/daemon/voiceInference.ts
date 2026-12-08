@@ -1,20 +1,20 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 
 import { TransferSessionIdSchema } from '../transfers/sessions/transferSessionIds.js';
 import {
   ModelPackKindSchema,
   ModelPackRuntimeFamilySchema,
+  ModelPackTaskSchema,
+  modelPackTaskMatchesKind,
   ModelPackVoiceCatalogEntrySchema,
-} from '../voice/modelPacks/manifest.js';
-import { VoiceModelPackIdentityV1Schema } from '../voice/modelPacks/identityV1.js';
+} from '../modelPacks/manifest.js';
+import { VoiceModelPackIdentityV1Schema } from '../modelPacks/identityV1.js';
 import { VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT } from '../voice/runtimeConfig.js';
 import { VoiceSpeechDiagnosticsCaptureContextV1Schema } from '../voice/diagnostics.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
-import {
-  PeerApplicationEncryptionAuthorityBindingV1Schema,
-  PeerApplicationEncryptionStartResponseV1Schema,
-} from '../machines/peer/mediation/peerApplicationEncryptionV1.js';
+import { MachineStreamKeyBase64UrlV1Schema } from '../machines/peer/mediation/stream/payloadV1.js';
 import { DevelopmentPluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 
 export const LocalNeuralExecutionSchema = lazyZodSchema(() => z.enum(['auto', 'device', 'daemon']));
@@ -127,6 +127,7 @@ export const DaemonVoiceInferenceModelStatusSchema = lazyZodSchema(() => z.objec
   /** Null is the built-in/legacy namespace; non-null is a structured public-plugin identity. */
   pluginIdentity: z._default(z.nullable(VoiceModelPackIdentityV1Schema), null),
   kind: ModelPackKindSchema,
+  task: z.optional(ModelPackTaskSchema),
   model: z.string().check(z.minLength(1)),
   version: z._default(z.nullable(z.string().check(z.minLength(1))), null),
   executionSupport: z.array(LocalNeuralExecutionSchema).check(z.minLength(1)),
@@ -142,6 +143,8 @@ export const DaemonVoiceInferenceModelStatusSchema = lazyZodSchema(() => z.objec
   runtimeState: z.optional(DaemonVoiceInferenceModelRuntimeStateSchema),
   /** Declared bytes of the model-pack artifact whose runtime is currently loaded; not RSS. */
   loadedArtifactBytes: z.optional(z.number().check(z.int(), z.nonnegative())),
+  /** Active or queued inference/stream lease at observation time; omission means unknown. */
+  inUse: z.optional(z.boolean()),
   /** Exact external-pack consent binding. Absent for built-in packs and licenses without consent. */
   licenseReview: z.optional(z.nullable(DaemonVoiceModelPackLicenseReviewV1Schema)),
   /** TTS voices declared by this exact pack. Empty for packs without a catalog. */
@@ -149,6 +152,9 @@ export const DaemonVoiceInferenceModelStatusSchema = lazyZodSchema(() => z.objec
   /** Resolved explicit catalog default (or the first declared voice for legacy manifests). */
   defaultVoiceId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
 }).check(z.superRefine((status, ctx) => {
+  if (!modelPackTaskMatchesKind(status.kind, status.task)) {
+    ctx.addIssue({ code: 'custom', path: ['task'], message: 'Model-pack task must match its kind.' });
+  }
   if (status.pluginIdentity && buildQualifiedPluginContributionKey({
     pluginId: status.pluginIdentity.pluginId,
     localId: status.pluginIdentity.packId,
@@ -184,6 +190,7 @@ export const DaemonVoiceInferenceErrorCodeSchema = lazyZodSchema(() => z.enum([
   'cancelled',
   'stream_not_found',
   'invalid_stream_state',
+  'stream_capacity_exceeded',
   'internal_error',
 ]));
 export type DaemonVoiceInferenceErrorCode = z.infer<typeof DaemonVoiceInferenceErrorCodeSchema>;
@@ -206,6 +213,7 @@ export const DaemonVoiceInferenceErrorSchema = lazyZodSchema(() => z.object({
   error: z.string().check(z.minLength(1)),
   retryable: z.optional(z.boolean()),
   diagnostic: z.optional(DaemonVoiceInferenceSttAppendDiagnosticSchema),
+  failureCause: z.optional(ActionFailureCauseV1Schema),
 }));
 export type DaemonVoiceInferenceError = z.infer<typeof DaemonVoiceInferenceErrorSchema>;
 
@@ -289,8 +297,28 @@ export const DaemonVoiceInferenceModelsRemoveResponseSchema = lazyZodSchema(() =
 ]));
 export type DaemonVoiceInferenceModelsRemoveResponse = z.infer<typeof DaemonVoiceInferenceModelsRemoveResponseSchema>;
 
+const DaemonVoiceInferenceInstallObservationSchema = lazyZodSchema(() => z.strictObject({
+  packId: DaemonVoiceInferenceModelStatusSchema.shape.packId,
+  installState: DaemonVoiceInferenceModelInstallStateSchema,
+  progress: z.nullable(DaemonVoiceInferenceInstallProgressSchema),
+}));
+export type DaemonVoiceInferenceInstallObservation = z.infer<typeof DaemonVoiceInferenceInstallObservationSchema>;
+
+export function hasDaemonVoiceInferenceInstallChanged(
+  observed: DaemonVoiceInferenceInstallObservation,
+  current: DaemonVoiceInferenceInstallObservation,
+): boolean {
+  return observed.installState !== current.installState
+    || observed.progress?.phase !== current.progress?.phase
+    || observed.progress?.progress !== current.progress?.progress
+    || observed.progress?.bytesDownloaded !== current.progress?.bytesDownloaded
+    || observed.progress?.totalBytes !== current.progress?.totalBytes
+    || observed.progress?.message !== current.progress?.message;
+}
+
 export const DaemonVoiceInferenceModelsStatusRequestSchema = lazyZodSchema(() => z.strictObject({
   packIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  waitForInstallChange: z.optional(z.array(DaemonVoiceInferenceInstallObservationSchema).check(z.minLength(1))),
 }));
 export type DaemonVoiceInferenceModelsStatusRequest = z.infer<typeof DaemonVoiceInferenceModelsStatusRequestSchema>;
 
@@ -316,88 +344,6 @@ export const DaemonVoiceInferenceModelsWarmResponseSchema = lazyZodSchema(() => 
   DaemonVoiceInferenceErrorSchema,
 ]));
 export type DaemonVoiceInferenceModelsWarmResponse = z.infer<typeof DaemonVoiceInferenceModelsWarmResponseSchema>;
-
-export const DaemonVoiceInferenceTtsSynthesizeRequestSchema = lazyZodSchema(() => z.strictObject({
-  requestId: z.string().check(z.minLength(1), z.maxLength(DAEMON_VOICE_INFERENCE_REQUEST_ID_MAX_LENGTH)),
-  text: z.string().check(z.minLength(1), z.maxLength(200_000)),
-  packId: z._default(z.nullable(z.string().check(z.minLength(1))), null),
-  voiceId: z._default(z.nullable(z.string().check(z.minLength(1))), null),
-  speed: z._default(z.nullable(z.number().check(z.minimum(0.5), z.maximum(2))), null),
-  output: z._default(DaemonVoiceInferenceAudioOutputSchema, { codec: 'wav', mimeType: 'audio/wav' }),
-  diagnostics: z.optional(VoiceSpeechDiagnosticsCaptureContextV1Schema),
-}));
-export type DaemonVoiceInferenceTtsSynthesizeRequest = z.infer<typeof DaemonVoiceInferenceTtsSynthesizeRequestSchema>;
-
-export const DaemonVoiceInferenceTtsSynthesizeResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({
-    ok: z.literal(true),
-    requestId: z.string().check(z.minLength(1)),
-    output: DaemonVoiceInferenceAudioOutputSchema,
-    downloadId: TransferSessionIdSchema,
-    chunkSizeBytes: z.number().check(z.int(), z.positive()),
-    sizeBytes: z.number().check(z.int(), z.nonnegative()),
-    name: z.string().check(z.minLength(1)),
-  }),
-  DaemonVoiceInferenceErrorSchema,
-]));
-export type DaemonVoiceInferenceTtsSynthesizeResponse = z.infer<typeof DaemonVoiceInferenceTtsSynthesizeResponseSchema>;
-
-export const DaemonVoiceInferenceTtsChunkRequestSchema = lazyZodSchema(() => z.looseObject({
-  downloadId: TransferSessionIdSchema,
-  index: z.number().check(z.int(), z.minimum(0)),
-}));
-export type DaemonVoiceInferenceTtsChunkRequest = z.infer<typeof DaemonVoiceInferenceTtsChunkRequestSchema>;
-
-export const DaemonVoiceInferenceTtsChunkResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({
-    success: z.literal(true),
-    contentBase64: z.optional(z.string().check(z.minLength(1))),
-    payloadBase64: z.optional(z.string().check(z.minLength(1))),
-    encryptedDataKeyEnvelopeBase64: z.optional(z.string().check(z.minLength(1))),
-    isLast: z.boolean(),
-  }),
-  z.looseObject({
-    success: z.literal(false),
-    error: z.string().check(z.minLength(1)),
-    errorCode: z.optional(z.string().check(z.minLength(1))),
-  }),
-]));
-export type DaemonVoiceInferenceTtsChunkResponse = z.infer<typeof DaemonVoiceInferenceTtsChunkResponseSchema>;
-
-export const DaemonVoiceInferenceTtsFinalizeRequestSchema = lazyZodSchema(() => z.looseObject({
-  downloadId: TransferSessionIdSchema,
-}));
-export type DaemonVoiceInferenceTtsFinalizeRequest = z.infer<typeof DaemonVoiceInferenceTtsFinalizeRequestSchema>;
-
-export const DaemonVoiceInferenceTtsFinalizeResponseSchema = lazyZodSchema(() => z.looseObject({
-  success: z.boolean(),
-  error: z.optional(z.string().check(z.minLength(1))),
-  errorCode: z.optional(z.string().check(z.minLength(1))),
-}));
-export type DaemonVoiceInferenceTtsFinalizeResponse = z.infer<typeof DaemonVoiceInferenceTtsFinalizeResponseSchema>;
-
-export const DaemonVoiceInferenceTtsAbortRequestSchema = lazyZodSchema(() => z.looseObject({
-  downloadId: TransferSessionIdSchema,
-}));
-export type DaemonVoiceInferenceTtsAbortRequest = z.infer<typeof DaemonVoiceInferenceTtsAbortRequestSchema>;
-
-export const DaemonVoiceInferenceTtsAbortResponseSchema = lazyZodSchema(() => z.looseObject({
-  success: z.boolean(),
-  error: z.optional(z.string().check(z.minLength(1))),
-  errorCode: z.optional(z.string().check(z.minLength(1))),
-}));
-export type DaemonVoiceInferenceTtsAbortResponse = z.infer<typeof DaemonVoiceInferenceTtsAbortResponseSchema>;
-
-export const DaemonVoiceInferenceTtsCancelRequestSchema = lazyZodSchema(() => z.looseObject({
-  requestId: z.string().check(z.minLength(1), z.maxLength(DAEMON_VOICE_INFERENCE_REQUEST_ID_MAX_LENGTH)),
-}));
-export type DaemonVoiceInferenceTtsCancelRequest = z.infer<typeof DaemonVoiceInferenceTtsCancelRequestSchema>;
-
-export const DaemonVoiceInferenceTtsCancelResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({ ok: z.literal(true) }),
-  DaemonVoiceInferenceErrorSchema,
-]));
-export type DaemonVoiceInferenceTtsCancelResponse = z.infer<typeof DaemonVoiceInferenceTtsCancelResponseSchema>;
 
 export const DaemonVoiceInferenceTtsStreamStartRequestSchema = lazyZodSchema(() => z.strictObject({
   requestId: z.string().check(z.minLength(1), z.maxLength(DAEMON_VOICE_INFERENCE_REQUEST_ID_MAX_LENGTH)),
@@ -462,6 +408,7 @@ export const DaemonVoiceInferenceTtsStreamEventSchema = lazyZodSchema(() => z.di
     errorCode: DaemonVoiceInferenceErrorCodeSchema,
     error: z.string().check(z.minLength(1)),
     retryable: z._default(z.boolean(), false),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
   }),
 ]));
 export type DaemonVoiceInferenceTtsStreamEvent = z.infer<typeof DaemonVoiceInferenceTtsStreamEventSchema>;
@@ -530,27 +477,6 @@ export type DaemonVoiceInferenceTtsStreamCancelResponse = z.infer<typeof DaemonV
 
 export const DaemonVoiceInferenceTtsStreamStateSchema = lazyZodSchema(() => z.enum(['open', 'error', 'closed']));
 export type DaemonVoiceInferenceTtsStreamState = z.infer<typeof DaemonVoiceInferenceTtsStreamStateSchema>;
-
-export const DaemonVoiceInferenceTtsStreamStatusRequestSchema = lazyZodSchema(() => z.strictObject({
-  streamId: DaemonVoiceInferenceStreamIdSchema,
-  generation: z.optional(DaemonVoiceInferenceStreamGenerationSchema),
-}));
-export type DaemonVoiceInferenceTtsStreamStatusRequest = z.infer<typeof DaemonVoiceInferenceTtsStreamStatusRequestSchema>;
-
-export const DaemonVoiceInferenceTtsStreamStatusResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({
-    ok: z.literal(true),
-    streamId: DaemonVoiceInferenceStreamIdSchema,
-    generation: DaemonVoiceInferenceStreamGenerationSchema,
-    state: DaemonVoiceInferenceTtsStreamStateSchema,
-    segmentCount: DaemonVoiceInferenceSegmentCountSchema,
-    deliveredSegmentCount: z.number().check(z.int(), z.minimum(0)),
-    ackedSegmentCount: z.number().check(z.int(), z.minimum(0)),
-    outstandingSegmentCount: z.number().check(z.int(), z.minimum(0)),
-  }),
-  DaemonVoiceInferenceErrorSchema,
-]));
-export type DaemonVoiceInferenceTtsStreamStatusResponse = z.infer<typeof DaemonVoiceInferenceTtsStreamStatusResponseSchema>;
 
 export const DaemonVoiceInferenceSttUploadInitRequestSchema = lazyZodSchema(() => z.strictObject({
   requestId: z.string().check(z.minLength(1), z.maxLength(DAEMON_VOICE_INFERENCE_REQUEST_ID_MAX_LENGTH)),
@@ -662,7 +588,6 @@ export const DaemonVoiceInferenceSttStreamStartRequestSchema = lazyZodSchema(() 
   streamingMode: z.optional(z.enum(['runtime', 'upload_bridge'])),
   format: z._default(DaemonVoiceInferenceSttStreamPcmFormatSchema, DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT),
   diagnostics: z.optional(VoiceSpeechDiagnosticsCaptureContextV1Schema),
-  peerApplicationEncryption: z.optional(PeerApplicationEncryptionAuthorityBindingV1Schema),
 }));
 export type DaemonVoiceInferenceSttStreamStartRequest = z.infer<typeof DaemonVoiceInferenceSttStreamStartRequestSchema>;
 
@@ -674,11 +599,20 @@ export const DaemonVoiceInferenceSttStreamStartResponseSchema = lazyZodSchema(()
     generation: DaemonVoiceInferenceStreamGenerationSchema,
     ackSeq: DaemonVoiceInferenceStreamAckSeqSchema,
     format: DaemonVoiceInferenceSttStreamPcmFormatSchema,
-    peerApplicationEncryption: z.optional(PeerApplicationEncryptionStartResponseV1Schema),
+    /** Issued only inside an E2EE Machine RPC response; absent for plain Accounts. */
+    streamKeyBase64Url: z.optional(MachineStreamKeyBase64UrlV1Schema),
   }),
   DaemonVoiceInferenceErrorSchema,
 ]));
 export type DaemonVoiceInferenceSttStreamStartResponse = z.infer<typeof DaemonVoiceInferenceSttStreamStartResponseSchema>;
+
+/** Daemon observation clock; never substitute the receiving client's clock. */
+export const DaemonVoiceInferenceEndpointDecisionSchema = lazyZodSchema(() => z.strictObject({
+  endpointRule: z.enum(['unreported_by_recognizer', 'input_finished_by_client']),
+  monotonicMs: z.number().check(z.minimum(0)),
+  timeOriginMs: z.number().check(z.minimum(0)),
+}));
+export type DaemonVoiceInferenceEndpointDecision = z.infer<typeof DaemonVoiceInferenceEndpointDecisionSchema>;
 
 export const DaemonVoiceInferenceSttStreamEventSchema = lazyZodSchema(() => z.discriminatedUnion('type', [
   z.looseObject({
@@ -693,11 +627,13 @@ export const DaemonVoiceInferenceSttStreamEventSchema = lazyZodSchema(() => z.di
     seq: DaemonVoiceInferenceStreamSeqSchema,
     transcript: z._default(z.string(), ''),
     reason: z._default(z.enum(['vad', 'timeout', 'manual', 'eof']), 'vad'),
+    endpointDecision: z.optional(DaemonVoiceInferenceEndpointDecisionSchema),
   }),
   z.looseObject({
     type: z.literal('final'),
     seq: DaemonVoiceInferenceStreamSeqSchema,
     text: z.string(),
+    endpointDecision: z.optional(DaemonVoiceInferenceEndpointDecisionSchema),
     language: z._default(z.nullable(z.string().check(z.minLength(1))), null),
     modelPackId: z._default(z.nullable(z.string().check(z.minLength(1))), null),
   }),
@@ -765,20 +701,3 @@ export type DaemonVoiceInferenceSttStreamCancelResponse = z.infer<typeof DaemonV
 export const DaemonVoiceInferenceSttStreamStateSchema = lazyZodSchema(() => z.enum(['open', 'finishing', 'closed']));
 export type DaemonVoiceInferenceSttStreamState = z.infer<typeof DaemonVoiceInferenceSttStreamStateSchema>;
 
-export const DaemonVoiceInferenceSttStreamStatusRequestSchema = lazyZodSchema(() => z.strictObject({
-  streamId: DaemonVoiceInferenceStreamIdSchema,
-  generation: z.optional(DaemonVoiceInferenceStreamGenerationSchema),
-}));
-export type DaemonVoiceInferenceSttStreamStatusRequest = z.infer<typeof DaemonVoiceInferenceSttStreamStatusRequestSchema>;
-
-export const DaemonVoiceInferenceSttStreamStatusResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({
-    ok: z.literal(true),
-    streamId: DaemonVoiceInferenceStreamIdSchema,
-    generation: DaemonVoiceInferenceStreamGenerationSchema,
-    ackSeq: DaemonVoiceInferenceStreamAckSeqSchema,
-    state: DaemonVoiceInferenceSttStreamStateSchema,
-  }),
-  DaemonVoiceInferenceErrorSchema,
-]));
-export type DaemonVoiceInferenceSttStreamStatusResponse = z.infer<typeof DaemonVoiceInferenceSttStreamStatusResponseSchema>;

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
+import { plainPrivateLabel, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { inTx } from "@/storage/inTx";
 import { deleteTeamCredentialResourceInTx } from "@/app/teams/credentials/resourceDelete";
 import { updateTeamCredentialResourceInTx } from "@/app/teams/credentials/resourceUpdate";
@@ -27,6 +28,10 @@ const TEST_AUTHENTICATION = {
     authenticationAuthority: "present_user",
     authenticationEvidence: [],
 } as const;
+
+function projectedPlainPoolLabel(value: string) {
+    return { kind: 'available' as const, label: { content: { t: 'plain' as const, v: value }, recipientEnvelope: null } };
+}
 
 function createDeferred(): Readonly<{
     promise: Promise<void>;
@@ -74,7 +79,7 @@ describe("Machine Pool aggregate provider contract", () => {
     it(`keeps the large aggregate, CAS, and deletion semantics atomic on ${provider}`, async () => {
         const created = await createMachinePool({
             accountId,
-            input: { poolId, name: "Provider-scale aggregate", members },
+            input: { poolId, name: plainPrivateLabel("Provider-scale aggregate"), members },
             io: disconnectedPresence,
         });
         expect(created).toMatchObject({ ok: true, value: { pool: { revision: 0 } } });
@@ -89,7 +94,7 @@ describe("Machine Pool aggregate provider contract", () => {
             input: {
                 poolId,
                 expectedRevision: 0,
-                name: "Provider-scale aggregate updated",
+                name: plainPrivateLabel("Provider-scale aggregate updated"),
                 members: replacement,
             },
             io: disconnectedPresence,
@@ -105,7 +110,7 @@ describe("Machine Pool aggregate provider contract", () => {
             input: {
                 poolId,
                 expectedRevision: 0,
-                name: "Stale aggregate edit",
+                name: plainPrivateLabel("Stale aggregate edit"),
                 members: replacement.slice(1),
             },
             io: disconnectedPresence,
@@ -114,7 +119,7 @@ describe("Machine Pool aggregate provider contract", () => {
             ok: false,
             error: {
                 code: "pool_changed",
-                current: { pool: { revision: 1, name: "Provider-scale aggregate updated" } },
+                current: { pool: { revision: 1, name: projectedPlainPoolLabel("Provider-scale aggregate updated") } },
             },
         });
         expect(await db.machinePoolMember.count({ where: { poolId } })).toBe(1_001);
@@ -136,7 +141,7 @@ describe("Machine Pool aggregate provider contract", () => {
             accountId,
             input: { poolId, expectedRevision: 1 },
             io: disconnectedPresence,
-        })).resolves.toEqual({ ok: true, value: { poolId, deleted: true } });
+        })).resolves.toEqual({ ok: false, error: { code: 'pool_not_found' } });
     }, 120_000);
 
     it(`serializes resource attachment and Pool deletion through the parent-row fence on ${provider}`, async () => {
@@ -151,7 +156,7 @@ describe("Machine Pool aggregate provider contract", () => {
                 id: resourceId,
                 teamId,
                 custodianAccountId: accountId,
-                displayName: "Provider-contract resource",
+                displayName: storedPlainPrivateLabel("Provider-contract resource"),
                 disclosureCeiling: "brokered_only",
                 sessionUsePolicy: "personal_allowed",
                 sourceBindingJson: JSON.stringify({
@@ -165,7 +170,7 @@ describe("Machine Pool aggregate provider contract", () => {
         });
         await expect(createMachinePool({
             accountId,
-            input: { poolId: attachedPoolId, name: "Attached Pool", members: [] },
+            input: { poolId: attachedPoolId, name: plainPrivateLabel("Attached Pool"), members: [] },
             io: disconnectedPresence,
         })).resolves.toMatchObject({ ok: true, value: { pool: { revision: 0 } } });
 
@@ -217,7 +222,7 @@ describe("Machine Pool aggregate provider contract", () => {
             patch: {
                 resourceId,
                 expectedRevision: 1,
-                displayName: "Stale resource update",
+                displayName: plainPrivateLabel("Stale resource update"),
             },
         }))).resolves.toEqual({ ok: false, error: "resource_changed" });
         await expect(inTx((tx) => deleteTeamCredentialResourceInTx(tx, {
@@ -230,7 +235,7 @@ describe("Machine Pool aggregate provider contract", () => {
             where: { id: resourceId },
             select: { displayName: true, brokerPoolId: true, revision: true },
         })).resolves.toEqual({
-            displayName: "Provider-contract resource",
+            displayName: storedPlainPrivateLabel("Provider-contract resource"),
             brokerPoolId: null,
             revision: 2,
         });

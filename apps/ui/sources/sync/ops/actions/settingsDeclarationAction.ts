@@ -1,8 +1,15 @@
 import { z } from 'zod/mini';
 import { ActionPolicyInputSchemas, isActionPolicyActionId, readActionAudiencePolicy,
     applyActionPolicyMutation, type ActionPolicyActionId, type ActionPolicySetResult } from '@happier-dev/protocol/actions';
+import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import type { SessionApprovalConsentsStoreV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import type { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
+import { executeSessionApprovalConsentPolicyV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
+import type { ApprovalProfileArtifactChangeV1, executeApprovalProfileArtifactChangeV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1, SettingsDeclarationValueV1Schema, SettingsDeclarationMutationReversalV1Schema, SettingsDeclarationCapturedMutationV1Schema, type SettingsDeclarationActionIdV1, type SettingsDeclarationDescriptorV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { projectSettingsDeclarationDescriptorV1, projectSettingsDeclarationDiscoveryV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationDiscovery';
+import { readSettingsCatalogSearchText } from '@happier-dev/protocol/actions/settings/settingsCatalogSearch';
 import { AccountSettingMutationV1Schema, applyAccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { captureSettingMutationV1, restoreSettingMutationV1 } from '@happier-dev/protocol/actions/settings/settingMutationReversal';
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -11,16 +18,16 @@ import { executeAutomationSettingDeclaration } from '@happier-dev/protocol/actio
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isAccountSettingActionSurfaceAllowedV1 } from '@happier-dev/protocol/actions/accountSettingDeclarations';
 
-import { getSettingsPageDeclarations } from '@/components/settings/catalog/settingsPageDeclarations';
-import { buildSettingHref, readBuiltInAccountSettingUiRef, settingRendersOnHost, settingTargetKinds, SETTING_VALUE_UNAVAILABLE, type SettingRef, type SettingsHost, type SettingsMutationServices } from '@/components/settings/catalog/settingDeclarations';
-import { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } from '@/components/settings/catalog/pageCatalog';
+import { loadSettingsPagePresentation } from '@/components/settings/catalog/loadSettingsPagePresentation';
+import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
+import { buildSettingHref, findSettingDeclaration, readBuiltInSettingUiRef, settingRendersOnHost, settingTargetKinds, SETTING_VALUE_UNAVAILABLE, type SettingRef, type SettingsHost, type SettingsMutationServices } from '@/components/settings/catalog/settingDeclarations';
+import { createSettingsCatalogSearch, readSettingRowLabel, readSettingRowSearchText } from '@/components/settings/catalog/runtime/settingsCatalogSearch';
 import type { SettingsPageGate } from '@/components/settings/catalog/types';
 import { resolveSettingsPageGateUnavailableReason } from '@/components/settings/catalog/settingsPageGateAvailability';
-import { t } from '@/text';
 import { settingsParse, type Settings, type SettingsWriteDelta } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
+import { clearVoiceAutoTargetMachineChoice } from '@/voice/persistence/voiceAutoTargetMachineSettings';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import { LOCAL_SETTING_ARTIFACTS } from '@/sync/domains/settings/registry/local/localSettingDefinitions';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -29,16 +36,16 @@ import { executeHomeSettingDeclaration, homeSettingDeclarationUnavailable, readH
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { executeSessionAutoFollowSetting, executeTeamSettingDeclaration } from '@happier-dev/protocol/actions';
 import type { RawSettingsMutationOptions } from './actionAccountContext';
+import { reduceAccountSettingIntent } from './reduceAccountSettingIntent';
 import type { OneShotAccountSettingsMutationResult } from '@/sync/engine/settings/syncSettings';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineTerminalHostSettingKeySchema, MachineTerminalHostSettingChangeSchema,
     readMachineTerminalHostSetting, buildMachineTerminalHostSettingMutation } from '@happier-dev/protocol/actions/settings/machineTerminalHostSetting';
-import { MachineInstallablePolicyKeySchema, MachineInstallablePolicyChangeSchema,
-    readMachineInstallablePolicySetting, buildMachineInstallablePolicySettingMutation } from '@happier-dev/protocol/actions/settings/machineInstallablePolicySetting';
+import { readMachinePreferenceSettingBinding } from '@happier-dev/protocol/actions/settings/machinePreferenceSettingBindings';
 import { MachineOfflineAlertSettingKeySchema, MachineOfflineAlertSettingChangeSchema,
     readMachineOfflineAlertSetting, buildMachineOfflineAlertSettingMutation } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
 import { machineDirectConnectionStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
-import { BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, resolveBuiltInAccountSettingResetValueV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { acceptsSettingsFallbackKeyV1, BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, readSettingsDeclarationChoicesV1, resolveBuiltInAccountSettingResetValueV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { ProjectAtmosphereSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { normalizeProjectAtmosphere, readAtmospherePresentationSetting, editAtmospherePresentationSetting } from '@/components/atmosphere/atmosphereSettings';
@@ -46,6 +53,9 @@ import { readProjectAtmosphereSetting, mutateProjectAtmosphereSetting } from '@/
 import { atmospherePresentation, DEFAULT_HOME_ATMOSPHERE } from '@happier-dev/protocol/account/settings/accountSettings';
 import { MachineStorageViewSettingKeySchema, MachineStorageViewSettingChangeSchema,
     readMachineStorageViewSetting, buildMachineStorageViewSettingMutation } from '@/sync/domains/settings/registry/local/machineStorageViewSetting';
+import { MachineAdministrationSelectionKeyV1Schema, MachineAdministrationTargetV1Schema } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
+import { persistMachineAdministrationTargetSelection, readMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/selectionPreferences';
+import { invokeCurrentUiContextSettingCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 
 type SettingsDeclarationOwner = Readonly<{
     host: SettingsHost;
@@ -61,8 +71,14 @@ type SettingsDeclarationOwner = Readonly<{
     isCurrent?: () => boolean;
     mutationServices?: SettingsMutationServices;
     readAccountSettings: () => Promise<Settings>;
+    /** The Account Artifact transport for a Session's own approval rows ("allow for this Session"). */
+    sessionApprovalConsents?: SessionApprovalConsentsStoreV1;
+    approvalProfiles?: Readonly<{
+        list: () => Promise<readonly ReadableApprovalProfileV1[]>;
+        change: (change: ApprovalProfileArtifactChangeV1, signal?: AbortSignal) => ReturnType<typeof executeApprovalProfileArtifactChangeV1>;
+    }>;
     setClientEncryptionRequirement?: (enabled: boolean) => Promise<'updated' | 'needs_e2ee'>;
-    writeAccountSettings: (delta: SettingsWriteDelta) => Promise<void>;
+    writeAccountSettings: (delta: SettingsWriteDelta, actionRequestId?: string) => Promise<void>;
     mutateAccountSettings: (mutate: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown>, options?: RawSettingsMutationOptions)
         => Promise<void | OneShotAccountSettingsMutationResult<void>>;
     readAccountSettingsSnapshot?: () => Promise<Readonly<{ raw: Record<string, unknown>; version: number }>>;
@@ -79,17 +95,25 @@ function refuse(errorCode: string) {
     return { ok: false as const, errorCode, error: errorCode };
 }
 
-class RejectedSettingMutation extends Error {}
+class RejectedSettingMutation extends Error {
+    constructor(readonly errorCode = 'setting_not_bound') { super(errorCode); }
+}
 type SettingsDeclarationActionResult = z.output<(typeof SettingsDeclarationActionOutputSchemasV1)[SettingsDeclarationActionIdV1]>
     | ActionPolicySetResult
+    // The Session target's row listing (actions.policy.get { session }).
+    | z.output<typeof ActionPolicyOutputSchemas['actions.policy.get']>
+    | Readonly<{ profiles: readonly ReadableApprovalProfileV1[] }>
     | ReturnType<typeof refuse> | ActionApprovalRequestCreatedResult;
 class ConditionalSettingConflict extends Error {}
 
+/** The declared operation for an anchor across built-in and installed Settings pages. */
+export function readSettingsDeclarationOperation(anchor: string, _settings: Settings) {
+    return readVoiceSettingsDeclaration(anchor)?.operation;
+}
+
 /** The declaration is the operation's safety owner; unknown operations fail closed. */
-export function resolveSettingsDeclarationOperationApprovalPolicy(anchor: string, settings: Settings): ReturnType<typeof resolveSettingsDeclarationOperationApprovalPolicyV1> {
-    const ref = getSettingsPageDeclarations(undefined, settings).flatMap(page => Object.values(page.settings))
-        .find(candidate => candidate.anchor === anchor);
-    return resolveSettingsDeclarationOperationApprovalPolicyV1(ref?.operation);
+export function resolveSettingsDeclarationOperationApprovalPolicy(anchor: string, settings: Settings, input?: unknown): ReturnType<typeof resolveSettingsDeclarationOperationApprovalPolicyV1> {
+    return resolveSettingsDeclarationOperationApprovalPolicyV1(readSettingsDeclarationOperation(anchor, settings), input);
 }
 
 /** Only existing writable built-in device preferences admit a local UI interaction without an Account. */
@@ -114,6 +138,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
 }>) => Promise<SettingsDeclarationActionResult> {
     async function descriptor(pageId: string, ref: SettingRef, context?: ActionExecutorContext,
         readHome?: () => Promise<HomeSettingsDeclarationRead>): Promise<SettingsDeclarationDescriptorV1> {
+        const declaration = readBuiltInSettingDeclarationV1(ref.anchor);
         const sensitive = ref.sensitive === true || ref.storage?.access === 'sensitive';
         const homeBinding = ref.storage?.scope === 'home' && ref.storage.kind === 'homeSettings' ? ref.storage : null;
         const homeRead = homeBinding && !sensitive && readHome ? await readHome() : null;
@@ -134,10 +159,12 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             : pageUnavailableReason ? pageUnavailableReason
             : ref.featureId && !await owner.isFeatureEnabled(ref.featureId) ? 'feature_disabled'
             : ref.contribution && owner.canUseRuntimeContributions?.() !== true ? 'not_bound'
-            : readBuiltInSettingDeclarationV1(ref.anchor)?.storage?.prerequisite === 'ui_account_encryption_requirement'
+            : declaration?.storage?.prerequisite === 'ui_account_encryption_requirement'
                 && !owner.setClientEncryptionRequirement ? 'not_bound'
             : sensitive ? 'sensitive'
             : !ref.storage ? 'not_bound'
+            : ref.storage.scope === 'local' && 'kind' in ref.storage && ref.storage.kind === 'localOwner'
+                && ref.storage.requiresAccountScope && !owner.accountScope ? 'not_bound'
             : ref.storage.scope === 'local' && 'kind' in ref.storage && ref.storage.kind === 'atmospherePictureLibrary'
                 && !owner.mutationServices?.readAtmospherePictureLibrary ? 'unsupported_host'
             : !ownerSurfaceAllowed ? 'not_bound'
@@ -147,25 +174,18 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             : 'kind' in ref.storage && ref.storage.kind === 'automationSettings' && !owner.automationSettings ? 'not_bound'
             : ref.storage.access === 'read_only' ? 'read_only'
             : undefined;
-        const readable = unavailableReason === undefined || unavailableReason === 'read_only';
-        const surfaceAllowsMutation = isAccountSettingActionSurfaceAllowedV1('settings.set', { anchor: ref.anchor }, context?.surface);
-        return {
-            anchor: ref.anchor,
-            pageId,
-            title: ref.title ?? String(t(ref.titleKey)),
-            ...(ref.description ? { description: ref.description } : ref.descriptionKey ? { description: String(t(ref.descriptionKey)) } : {}),
-            sensitive,
-            readable,
-            writable: unavailableReason === undefined && surfaceAllowsMutation,
-            ...(ref.storage?.scope === 'account' || ref.storage?.scope === 'local' ? { storageScope: ref.storage.scope } : {}),
-            ...(settingTargetKinds(ref.storage, ref.anchor).length ? { targetKinds: [...settingTargetKinds(ref.storage, ref.anchor)], targetRequired: ref.storage?.scope === 'team' || ref.storage?.scope === 'project' } : {}),
-            ...(readable && ref.storage?.allowedValues ? { allowedValues: [...ref.storage.allowedValues] } : {}),
-            ...(unavailableReason ? { unavailableReason } : {}),
-            ...(surfaceAllowsMutation && ref.operation && (!ref.contribution || owner.canUseRuntimeContributions?.() === true)
-                && (unavailableReason === undefined || unavailableReason === 'sensitive' || unavailableReason === 'not_bound' || unavailableReason === 'read_only')
-                ? { operation: { actionId: 'settings.invoke' as const, requiresHumanInteraction: ref.operation.requiresHumanInteraction,
-                    ...(ref.operation.kind === 'invoke' ? { requiresApproval: ref.operation.requiresApproval !== false } : {}) } } : {}),
-        };
+        const { title, subtitle: description } = readSettingRowLabel(ref);
+        const operation = ref.operation && (!ref.contribution || owner.canUseRuntimeContributions?.() === true)
+            && (unavailableReason === undefined || unavailableReason === 'sensitive' || unavailableReason === 'not_bound' || unavailableReason === 'read_only')
+            ? ref.operation : undefined;
+        return projectSettingsDeclarationDescriptorV1({
+            anchor: ref.anchor, pageId, title, description, sensitive, storage: ref.storage,
+            targetKinds: settingTargetKinds(ref.storage, ref.anchor),
+            allowedValues: ref.storage?.allowedValues ?? (declaration ? readSettingsDeclarationChoicesV1(declaration) : undefined),
+            readUnavailable: unavailableReason === 'read_only' ? undefined : unavailableReason,
+            writeUnavailable: unavailableReason === 'read_only' ? unavailableReason : undefined,
+            operation,
+        });
     }
 
     return async ({ actionId, input, context }) => {
@@ -173,25 +193,56 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         const currentOwner = () => !context?.signal?.aborted && owner.isCurrent?.() !== false;
         if (isActionPolicyActionId(actionId)) {
             if (!currentOwner()) return refuse('setting_not_bound');
+            const policyRequest = ActionPolicyInputSchemas[actionId].parse(input);
+            if ('session' in policyRequest || 'sessionConsentsMove' in policyRequest) {
+                if (!owner.sessionApprovalConsents) return refuse('setting_not_bound');
+                const sessionPolicy = await executeSessionApprovalConsentPolicyV1(owner.sessionApprovalConsents, actionId,
+                    policyRequest, context?.signal);
+                return currentOwner() ? sessionPolicy ?? refuse('invalid_parameters') : refuse('setting_not_bound');
+            }
             if (actionId === 'actions.policy.get') {
                 const requested = ActionPolicyInputSchemas[actionId].parse(input);
+                if ('session' in requested) return refuse('invalid_parameters');
+                if ('profiles' in requested) {
+                    if (!owner.approvalProfiles) return refuse('setting_not_bound');
+                    const profiles = await owner.approvalProfiles.list();
+                    return currentOwner() ? { profiles } : refuse('setting_not_bound');
+                }
                 const current = await owner.readAccountSettings();
                 if (!currentOwner()) return refuse('setting_not_bound');
-                return readActionAudiencePolicy(current.actionsSettingsV1, requested.actionId, requested.audience);
+                return readActionAudiencePolicy(current.actionsSettingsV1, requested.actionId, requested.audience,
+                    'scope' in requested ? requested.scope : undefined);
             }
             const requested = actionId === 'actions.policy.set' ? ActionPolicyInputSchemas[actionId].parse(input)
                 : { ...ActionPolicyInputSchemas[actionId].parse(input), mode: 'default' as const };
+            if ('session' in requested || 'sessionConsentsMove' in requested) return refuse('invalid_parameters');
+            if ('profileChange' in requested && requested.profileChange.kind !== 'machine_default') {
+                if (!owner.approvalProfiles) return refuse('setting_not_bound');
+                const changed = await owner.approvalProfiles.change(requested.profileChange, context?.signal);
+                if (!changed.ok) return changed;
+                if (requested.profileChange.kind !== 'delete') return changed.result;
+                // The Artifact delete has committed. The existing Account CAS below
+                // clears only this person's Machine preferences that referred to it.
+            }
             let applied: ActionPolicySetResult | undefined;
             try {
-                await owner.mutateAccountSettings(raw => {
+                const result = await owner.mutateAccountSettings(raw => {
                     throwIfAborted(context?.signal);
                     if (!currentOwner()) throw new RejectedSettingMutation();
                     const mutation = applyActionPolicyMutation(normalizeActionsSettingsV1(raw.actionsSettingsV1), requested);
+                    const candidate = applyAccountSettingMutationV1(raw, { operations: [
+                        { op: 'set', key: 'actionsSettingsV1', value: mutation.settings },
+                    ] });
+                    if (candidate.status === 'invalid') throw new RejectedSettingMutation(candidate.reason === 'tooLarge'
+                        ? 'settings_too_large' : 'account_settings_mutation_invalid');
                     applied = mutation.result;
-                    return { ...raw, actionsSettingsV1: mutation.settings };
+                    return { ...candidate.raw };
                 }, { signal: context?.signal });
+                if (result && result.status !== 'applied') return refuse(result.status === 'invalid'
+                    ? 'account_settings_mutation_invalid' : result.status === 'conflict'
+                        ? 'account_settings_mutation_conflict' : 'account_settings_mutation_outcome_unknown');
             } catch (error) {
-                if (error instanceof RejectedSettingMutation) return refuse('setting_not_bound');
+                if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
                 throw error;
             }
             return applied ?? refuse('setting_not_bound');
@@ -203,46 +254,72 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         // Static device-local declarations do not acquire Account data or sign-in requirements.
         const localDeclaration = input && typeof input === 'object' && 'anchor' in input
             && readBuiltInSettingDeclarationV1(input.anchor)?.storage?.scope === 'local';
-        const declarations = getSettingsPageDeclarations(undefined, localDeclaration ? undefined : await owner.readAccountSettings());
+        const [{ getSettingsPageDeclarations }, settings] = await Promise.all([
+            loadSettingsPagePresentation(), localDeclaration ? undefined : owner.readAccountSettings(),
+        ]);
+        const declarations = getSettingsPageDeclarations(undefined, settings);
         if (actionId === 'settings.list') {
-            const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
+            const { query, ...parsed } = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
             const pageAnchors = new Set(declarations.flatMap(page => Object.values(page.settings).map(ref => ref.anchor)));
             const portablePreferences = BUILT_IN_SETTINGS_DECLARATIONS_V1.flatMap(declaration => {
                 if (pageAnchors.has(declaration.anchor) || parsed.pageId && declaration.pageId !== parsed.pageId) return [];
-                const ref = readBuiltInAccountSettingUiRef(declaration.anchor);
+                const ref = readBuiltInSettingUiRef(declaration.anchor);
                 return ref ? [{ pageId: declaration.pageId, ref }] : [];
             });
-            const items = await Promise.all(declarations
-                .filter((page) => !parsed.pageId || page.pageId === parsed.pageId)
-                .flatMap((page) => Object.values(page.settings).map((ref) => descriptor(page.pageId, ref, context, readHome)))
-                .concat(portablePreferences.map(({ pageId, ref }) => descriptor(pageId, ref, context, readHome))));
-            const connection = readBuiltInSettingDeclarationV1('machines.connection.direct');
-            if (connection && (!parsed.pageId || parsed.pageId === 'machines')) {
-                items.push({ anchor: connection.anchor, pageId: connection.pageId, title: connection.title,
-                    description: connection.description, readable: true, writable: true, sensitive: false,
-                    storageScope: 'account', allowedValues: [...machineDirectConnectionStorage.allowedValues] });
-            }
-            const machineHost = readBuiltInSettingDeclarationV1('machines.terminal.host');
-            if (machineHost && (!parsed.pageId || parsed.pageId === 'machines')) {
-                items.push({ anchor: machineHost.anchor, pageId: machineHost.pageId, title: machineHost.title,
-                    description: machineHost.description, readable: true, writable: true, sensitive: false,
-                    storageScope: 'account' });
-            }
-            const installablePolicy = readBuiltInSettingDeclarationV1('machines.installables.policy');
-            if (installablePolicy && (!parsed.pageId || parsed.pageId === 'machines')) {
-                items.push({ anchor: installablePolicy.anchor, pageId: installablePolicy.pageId, title: installablePolicy.title,
-                    description: installablePolicy.description, readable: true, writable: true, sensitive: false,
-                    storageScope: 'account' });
-            }
-            const storageView = readBuiltInSettingDeclarationV1('machines.storage.view');
-            if (storageView && (!parsed.pageId || parsed.pageId === 'machines')) {
-                items.push({ anchor: storageView.anchor, pageId: storageView.pageId, title: storageView.title,
-                    description: storageView.description, readable: true, writable: true, sensitive: false,
-                    storageScope: 'local' });
-            }
-            return { items };
+            const refs = [
+                ...declarations
+                    .filter(page => !parsed.pageId || page.pageId === parsed.pageId)
+                    .flatMap(page => Object.values(page.settings).map(ref => ({ pageId: page.pageId, ref }))),
+                ...portablePreferences,
+            ];
+            const dedicatedMachineBindings = parsed.pageId && parsed.pageId !== 'machines' ? [] : [
+                'machines.connection.direct', 'machines.terminal.host', 'machines.installables.policy',
+                'machines.storage.view', 'machines.administrationTarget',
+            ].flatMap(anchor => {
+                const declaration = readBuiltInSettingDeclarationV1(anchor);
+                return declaration ? [projectSettingsDeclarationDescriptorV1({
+                    ...declaration, allowedValues: readSettingsDeclarationChoicesV1(declaration),
+                    readUnavailable: anchor === 'machines.administrationTarget' && !owner.accountScope ? 'not_bound' : undefined,
+                })] : [];
+            });
+            const dedicatedAnchors = new Set(dedicatedMachineBindings.map(item => item.anchor));
+            const matchedAnchors = query ? new Set(createSettingsCatalogSearch([
+                ...refs.map(({ ref }) => ({
+                    anchor: ref.anchor, ...readSettingRowSearchText(ref),
+                })),
+                ...dedicatedMachineBindings.map(item => {
+                    const ref = readBuiltInSettingUiRef(item.anchor);
+                    return { anchor: item.anchor, ...(ref ? readSettingRowSearchText(ref)
+                        : readSettingsCatalogSearchText(item, () => undefined)) };
+                }),
+            ])(query).map(match => match.item.anchor)) : null;
+            const selected = await Promise.all(refs
+                .filter(({ ref }) => !dedicatedAnchors.has(ref.anchor) && (!matchedAnchors || matchedAnchors.has(ref.anchor)))
+                .map(({ pageId, ref }) => descriptor(pageId, ref, context, readHome)));
+            return projectSettingsDeclarationDiscoveryV1(
+                selected.concat(dedicatedMachineBindings.filter(item => !matchedAnchors || matchedAnchors.has(item.anchor))), parsed,
+            );
         }
         const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
+        if (parsed.anchor === 'machines.administrationTarget') {
+            if (actionId !== 'settings.get' && actionId !== 'settings.set') return refuse('setting_reset_unsupported');
+            if (!currentOwner() || !owner.accountScope) return refuse('setting_not_bound');
+            if ('target' in parsed && parsed.target) return refuse('setting_target_mismatch');
+            const key = MachineAdministrationSelectionKeyV1Schema.safeParse('key' in parsed ? parsed.key : undefined);
+            if (!key.success) return refuse('setting_key_required');
+            if (actionId === 'settings.get') {
+                if ('includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
+                const selected = readMachineAdministrationTargetSelection(owner.accountScope, key.data);
+                return selected.available ? { anchor: parsed.anchor, value: selected.target } : refuse('setting_not_bound');
+            }
+            const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
+            if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
+            const target = z.nullable(MachineAdministrationTargetV1Schema).safeParse(requested.value);
+            if (!target.success) return refuse('invalid_setting_value');
+            throwIfAborted(context?.signal);
+            return currentOwner() && persistMachineAdministrationTargetSelection({ selectionKey: key.data, target: target.data,
+                expectedSettingsScope: owner.accountScope }) ? { anchor: parsed.anchor, value: target.data } : refuse('setting_not_bound');
+        }
         if (parsed.anchor === 'machines.storage.view') {
             if (actionId !== 'settings.get' && actionId !== 'settings.set') return refuse('setting_reset_unsupported');
             if (!currentOwner()) return refuse('setting_not_bound');
@@ -346,25 +423,28 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             }
             return { anchor: parsed.anchor, value: change.data };
         }
-        if (parsed.anchor === 'machines.installables.policy') {
+        const machinePreference = readMachinePreferenceSettingBinding(parsed.anchor);
+        if (machinePreference) {
             if (actionId !== 'settings.get' && actionId !== 'settings.set') return refuse('setting_reset_unsupported');
-            const key = MachineInstallablePolicyKeySchema.safeParse('key' in parsed ? parsed.key : undefined);
+            if (!currentOwner()) return refuse('setting_not_bound');
+            if ('target' in parsed && parsed.target) return refuse('setting_target_mismatch');
+            const key = machinePreference.key.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
                 const settings = await owner.readAccountSettings();
                 const output = SettingsDeclarationActionOutputSchemasV1['settings.get'].safeParse({
-                    anchor: parsed.anchor, value: readMachineInstallablePolicySetting(settings, key.data),
+                    anchor: parsed.anchor, value: machinePreference.read(settings, key.data),
                 });
                 return output.success ? output.data : refuse('invalid_action_output');
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
-            const change = MachineInstallablePolicyChangeSchema.safeParse(requested.value);
+            const change = machinePreference.value.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
             try {
                 await owner.mutateAccountSettings(raw => {
                     throwIfAborted(context?.signal);
                     if (owner.isCurrent?.() === false) throw new RejectedSettingMutation();
-                    const patch = buildMachineInstallablePolicySettingMutation(settingsParse(raw), key.data, change.data);
+                    const patch = machinePreference.mutate(settingsParse(raw), key.data, change.data);
                     if (!patch) throw new RejectedSettingMutation();
                     return { ...raw, ...patch };
                 });
@@ -374,22 +454,23 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             }
             return { anchor: parsed.anchor, value: change.data };
         }
-        if ('key' in parsed && parsed.key !== undefined) return refuse('setting_key_unsupported');
-        const page = declarations.find((candidate) => Object.values(candidate.settings).some((ref) => ref.anchor === parsed.anchor));
+        if ('key' in parsed && parsed.key !== undefined
+            && !acceptsSettingsFallbackKeyV1(actionId, readBuiltInSettingDeclarationV1(parsed.anchor))) return refuse('setting_key_unsupported');
+        const declared = findSettingDeclaration(declarations, parsed.anchor);
         // A mounted compound editor is an invocation, not a searchable scalar control.
         // Its private binding is acquired only for the captured host intent after admission.
-        const mountedVoiceBinding = !page && owner.mutationServices?.voiceSettingsEdit
+        const mountedVoiceBinding = !declared && owner.mutationServices?.voiceSettingsEdit
             && readBuiltInSettingDeclarationV1(parsed.anchor)?.storage?.owner === 'voiceSettingsEditBinding'
             ? { owner: 'voiceSettingsEditBinding', storage: (await import('@/voice/settings/voiceSettingBinding')).voiceSettingsEditBinding }
             : undefined;
-        const ref = page ? Object.values(page.settings).find((candidate) => candidate.anchor === parsed.anchor)
-            : readBuiltInAccountSettingUiRef(parsed.anchor, mountedVoiceBinding);
-        const pageId = page?.pageId ?? readBuiltInSettingDeclarationV1(parsed.anchor)?.pageId;
+        const ref = declared ? declared.ref
+            : readBuiltInSettingUiRef(parsed.anchor, mountedVoiceBinding);
+        const pageId = declared?.pageId ?? readBuiltInSettingDeclarationV1(parsed.anchor)?.pageId;
         if (!pageId || !ref) return refuse('setting_not_found');
         const versionedRead = actionId === 'settings.get' && SettingsDeclarationActionInputSchemasV1['settings.get'].parse(input).includeVersion === true;
         const settingWrite = actionId === 'settings.set' ? SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input) : undefined;
         const resetRequest = actionId === 'settings.reset' ? SettingsDeclarationActionInputSchemasV1[actionId].parse(input) : undefined;
-        const { expected: resetExpected, ...resetInput } = resetRequest ?? {};
+        const { expected: resetExpected, key: resetKey, ...resetInput } = resetRequest ?? {};
         const conditionalWrite = resetExpected !== undefined || settingWrite?.expectedSettingsVersion !== undefined || settingWrite?.reversal !== undefined;
         if ((versionedRead || conditionalWrite) && (ref.storage?.scope !== 'account'
             || !('key' in ref.storage || 'kind' in ref.storage && ref.storage.kind === 'owner'))) {
@@ -447,10 +528,12 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                                 invertBoolean: binding.invertBoolean, allowedValues: binding.allowedValues },
                         } : readBuiltInSettingDeclarationV1(ref.anchor);
                         if (!declaration) return refuse('setting_reset_unsupported');
-                        const reset = resolveBuiltInAccountSettingResetValueV1(declaration);
+                        const reset = resolveBuiltInAccountSettingResetValueV1(declaration, resetKey);
                         if (!reset.success) return refuse('setting_reset_unsupported');
                         resetValue = reset.value;
                     }
+                } else if (binding.scope === 'local' && 'kind' in binding && binding.kind === 'localOwner' && binding.resetValue !== undefined) {
+                    resetValue = binding.resetValue;
                 } else if (binding.scope === 'local' && 'key' in binding) {
                     const storedValue = LOCAL_SETTING_ARTIFACTS.defaults[binding.key];
                     const reset = SettingsDeclarationValueV1Schema.safeParse(binding.invertBoolean && typeof storedValue === 'boolean' ? !storedValue : storedValue);
@@ -468,7 +551,10 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             if (!access.operation || !ref.operation) return refuse(`setting_${access.unavailableReason ?? 'operation_unavailable'}`);
             if (!isCurrent()) return refuse('setting_not_bound');
             if (ref.operation.kind === 'interaction') {
-                const route = page?.subpage?.route ?? flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).find((candidate) => candidate.id === pageId)?.route;
+                const route = declared?.page.subpage?.route ?? (await import('@/components/settings/catalog/pageCatalog').then(
+                    ({ flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG }) =>
+                        flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).find((candidate) => candidate.id === pageId)?.route,
+                ));
                 const href = route ? buildSettingHref(route, ref) : null;
                 if (!href || !owner.openHumanInteraction) return { anchor: ref.anchor, status: 'unavailable' as const, reason: 'human_interaction_unavailable' };
                 throwIfAborted(context?.signal);
@@ -479,8 +565,10 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                     ...(!opened ? { reason: 'human_interaction_unavailable' } : {}) };
             }
             const operationInput = SettingsDeclarationActionInputSchemasV1['settings.invoke'].parse(input);
-            const result = await ref.operation.invoke({ signal: context?.signal, input: operationInput.input, target, isCurrent,
+            const result = await ref.operation.invoke({ signal: context?.signal, actionContext: context, input: operationInput.input, target, isCurrent,
                 accountScope: owner.accountScope,
+                openMountedControl: anchor => invokeCurrentUiContextSettingCommand({ anchor, accountScope: owner.accountScope,
+                    context: context ?? { surface: 'ui' } }),
                 services: owner.mutationServices,
                 isFeatureEnabled: owner.isFeatureEnabled,
                 readSettings: owner.readAccountSettings,
@@ -490,7 +578,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                     if (!isCurrent()) throw new RejectedSettingMutation();
                     owner.writeLocalSettings(delta);
                 },
-                mutateSettings: async (mutate) => {
+                mutateSettings: async (mutate, options) => {
                     await owner.mutateAccountSettings((raw) => {
                         throwIfAborted(context?.signal);
                         if (!isCurrent()) throw new RejectedSettingMutation();
@@ -498,7 +586,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                         const delta = mutate(settings);
                         if (!delta) throw new RejectedSettingMutation();
                         return { ...raw, ...normalizeVoiceSettingsLocalDelta(delta, settings) };
-                    });
+                    }, options);
                 },
             });
             return { anchor: ref.anchor, ...result };
@@ -526,6 +614,11 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         }
         if (!access.readable || !ref.storage) return refuse(`setting_${access.unavailableReason ?? 'not_bound'}`);
         const binding = ref.storage;
+        const clearAutomaticVoiceMachine = (appliedValue: unknown) => {
+            if (appliedValue === 'auto' && readBuiltInSettingDeclarationV1(ref.anchor)?.storage?.owner === 'voiceExecutionMachineBinding') {
+                clearVoiceAutoTargetMachineChoice(owner.accountScope);
+            }
+        };
         if (binding.scope === 'local' && 'kind' in binding && binding.kind === 'atmospherePictureLibrary') {
             if (actionId !== 'settings.get') return refuse('setting_read_only');
             const read = owner.mutationServices?.readAtmospherePictureLibrary;
@@ -547,9 +640,14 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             }
             if (!admitted.success) return refuse('invalid_setting_value');
             const atmosphere = admitted.data === 'home' ? 'home' : normalizeProjectAtmosphere(admitted.data);
+            const intent = actionId === 'settings.set' ? owner.mutationServices?.projectAtmosphereEdit : undefined;
+            if (intent && (intent.target.serverId !== target.serverId || intent.target.projectKey !== target.projectKey)) {
+                return refuse('setting_not_bound');
+            }
             const result = await mutateProjectAtmosphereSetting({ ...projectContext,
                 readHome: async () => (await owner.readAccountSettings()).homeAtmosphere,
-                edit: atmosphere === 'home' ? 'home' : () => atmosphere });
+                shownHomePicture: intent?.shownHomePicture,
+                edit: intent?.edit ?? (atmosphere === 'home' ? 'home' : () => atmosphere) });
             return result.status === 'updated' ? { anchor: ref.anchor, value: result.value }
                 : refuse(result.status === 'unavailable' ? 'setting_not_bound' : 'project_account_mutation_conflict');
         }
@@ -595,12 +693,14 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 if (value && !value.success || ownerValue && !ownerValue.success) return refuse('invalid_setting_value');
                 const prepared = 'key' in binding ? undefined : binding.prepare
                     ? await binding.prepare(await owner.readAccountSettings(), ownerValue?.success ? ownerValue.value : storedValue,
-                        owner.mutationServices ?? {}, { signal: context?.signal, isCurrent })
+                        owner.mutationServices ?? {}, { signal: context?.signal, isCurrent, actionContext: context })
                     : (settings: Settings) => binding.mutate(settings, ownerValue?.success ? ownerValue.value : storedValue);
                 if (!('key' in binding) && !prepared) return refuse('setting_value_unavailable');
                 const mutationFor = (raw: Readonly<Record<string, unknown>>) => {
                     const settings = settingsParse(raw);
-                    const delta = 'key' in binding && value?.success ? { [binding.key]: value.data } : prepared?.(settings);
+                    const delta = 'key' in binding && value?.success ? { [binding.key]: value.data }
+                        : reduceAccountSettingIntent({ anchor: ref.anchor, raw, settings, value: storedValue,
+                            mutate: current => prepared?.(current) ?? null });
                     if (!delta) throw new RejectedSettingMutation();
                     return AccountSettingMutationV1Schema.parse({ operations: Object.entries(normalizeVoiceSettingsLocalDelta(delta, settings))
                         .map(([key, value]) => resetExpected !== undefined && 'key' in binding && binding.key === key
@@ -643,6 +743,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 if (!result) return refuse('setting_conditional_mutation_unsupported');
                 if (result.status === 'invalid') return refuse('account_settings_mutation_invalid');
                 if (result.status !== 'applied') return refuse(`account_settings_mutation_${result.status === 'conflict' ? 'conflict' : 'outcome_unknown'}`);
+                clearAutomaticVoiceMachine(projected);
                 const response = { anchor: ref.anchor, ...(projected === undefined ? { unset: true as const } : { value: SettingsDeclarationValueV1Schema.parse(projected) }),
                     settingsVersion: result.settingsVersion };
                 if (resetExpected !== undefined) {
@@ -674,28 +775,51 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 if (binding.kind === 'localOwner') {
                     throwIfAborted(context?.signal);
                     if (!isCurrent()) return refuse('setting_not_bound');
-                    if (binding.read(owner.readLocalSettings()) === SETTING_VALUE_UNAVAILABLE) return refuse('setting_value_unavailable');
-                    const committed = await binding.commit(owner.readLocalSettings(), parsedValue.value, owner.writeLocalSettings, {
+                    if (await binding.read(owner.readLocalSettings(), { accountScope: owner.accountScope, readSettings: owner.readAccountSettings, signal: context?.signal }) === SETTING_VALUE_UNAVAILABLE) return refuse('setting_value_unavailable');
+                    let committed: void | typeof SETTING_VALUE_UNAVAILABLE;
+                    try {
+                        committed = await binding.commit(owner.readLocalSettings(), parsedValue.value, owner.writeLocalSettings, {
                         signal: context?.signal, isCurrent, readLocalSettings: owner.readLocalSettings,
-                    });
+                        accountScope: owner.accountScope, readSettings: owner.readAccountSettings,
+                        mutateSettings: async mutate => {
+                            if (!owner.accountScope) throw new RejectedSettingMutation();
+                            const result = await owner.mutateAccountSettings(raw => {
+                                throwIfAborted(context?.signal);
+                                if (!isCurrent()) throw new RejectedSettingMutation();
+                                const settings = settingsParse(raw);
+                                const delta = mutate(settings);
+                                if (!delta) throw new RejectedSettingMutation('invalid_setting_value');
+                                return { ...raw, ...normalizeVoiceSettingsLocalDelta(delta, settings) };
+                            }, { signal: context?.signal });
+                            if (result && result.status !== 'applied') throw new RejectedSettingMutation(result.status === 'invalid'
+                                ? 'account_settings_mutation_invalid' : result.status === 'conflict'
+                                    ? 'account_settings_mutation_conflict' : 'account_settings_mutation_outcome_unknown');
+                        },
+                        });
+                    } catch (error) {
+                        if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
+                        throw error;
+                    }
                     throwIfAborted(context?.signal);
                     if (!isCurrent()) return refuse('setting_not_bound');
                     if (committed === SETTING_VALUE_UNAVAILABLE) return refuse('setting_value_unavailable');
                     return { anchor: ref.anchor, value: parsedValue.value };
                 }
                 const mutate = binding.prepare
-                    ? await binding.prepare(await owner.readAccountSettings(), parsedValue.value, owner.mutationServices ?? {}, { signal: context?.signal, isCurrent })
+                    ? await binding.prepare(await owner.readAccountSettings(), parsedValue.value, owner.mutationServices ?? {}, { signal: context?.signal, isCurrent, actionContext: context })
                     : (settings: Settings) => binding.mutate(settings, parsedValue.value);
                 throwIfAborted(context?.signal);
                 if (!mutate) return refuse('setting_value_unavailable');
                 try {
-                    await owner.mutateAccountSettings((raw) => {
+                    const result = await owner.mutateAccountSettings((raw) => {
                         throwIfAborted(context?.signal);
                         const settings = settingsParse(raw);
-                        const delta = mutate(settings);
+                        const delta = reduceAccountSettingIntent({ anchor: ref.anchor, raw, settings,
+                            value: parsedValue.value, mutate });
                         if (!delta) throw new RejectedSettingMutation();
                         return { ...raw, ...normalizeVoiceSettingsLocalDelta(delta, settings) };
                     });
+                    if (!result || result.status === 'applied') clearAutomaticVoiceMachine(parsedValue.value);
                 } catch (error) {
                     if (error instanceof RejectedSettingMutation) return refuse('invalid_setting_value');
                     throw error;
@@ -709,7 +833,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const scalarValue = SettingsDeclarationValueV1Schema.parse(value.data);
             if (binding.scope === 'account') {
                 // The key and scalar value were admitted by the typed declaration and its exact canonical schema.
-                await owner.writeAccountSettings({ [binding.key]: scalarValue } as SettingsWriteDelta);
+                await owner.writeAccountSettings({ [binding.key]: scalarValue } as SettingsWriteDelta, context?.actionRequestId);
             } else {
                 owner.writeLocalSettings({ [binding.key]: scalarValue } as Partial<LocalSettings>);
             }
@@ -730,7 +854,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             return output.success ? output.data : refuse('invalid_action_output');
         }
         const current = !('key' in binding)
-            ? binding.kind === 'localOwner' ? binding.read(owner.readLocalSettings()) : binding.read(await owner.readAccountSettings())
+            ? binding.kind === 'localOwner' ? await binding.read(owner.readLocalSettings(), { accountScope: owner.accountScope, readSettings: owner.readAccountSettings, signal: context?.signal }) : binding.read(await owner.readAccountSettings())
             : binding.scope === 'account'
             ? (await owner.readAccountSettings())[binding.key]
             : owner.readLocalSettings()[binding.key];

@@ -1,0 +1,170 @@
+import type { FrameRect } from '@happier-dev/plugin-ui/presentation';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import type { SideChatRouteClaimResult } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
+
+export type SideChatOpenResult =
+    | Readonly<{ status: 'applied' }>
+    | Readonly<{ status: 'unavailable'; reason: string }>;
+
+export function isSideChatBodyVisible(chat: SideChat, pageTookSeat: boolean): boolean {
+    return !chat.collapsed && !pageTookSeat;
+}
+
+/**
+ * Whether an expanded Side Chat window or the new-chat draft is on screen. Focus returns to what opened the overlay,
+ * so the shell takes a new opener only while this is false: a later open (a second window, a switch, a draft handed
+ * to its Session) starts inside the overlay and must not replace it.
+ */
+export function isSideChatOverlayPresented(chats: readonly SideChat[], draftPresented: boolean): boolean {
+    return draftPresented || chats.some(chat => !chat.collapsed);
+}
+
+export type SideChatPlacement = 'docked' | 'floating';
+export type SideChat = Readonly<{
+    address: SessionAddress;
+    recordRef?: CurrentUiContextRecordRef;
+    placement: SideChatPlacement;
+    collapsed: boolean;
+    rect?: FrameRect;
+    stagger: number;
+}>;
+
+export type SideChatDeviceState = Readonly<{
+    recents: readonly SessionAddress[];
+    placement: SideChatPlacement;
+    rects: Readonly<Record<string, FrameRect>>;
+    dockWidth?: number;
+}>;
+
+export const EMPTY_SIDE_CHAT_DEVICE: SideChatDeviceState = { recents: [], placement: 'docked', rects: {} };
+const EMPTY_CHATS: readonly SideChat[] = [];
+
+export function createSideChatPresentation(
+    serverId: string,
+    desktopInitially: boolean,
+    previousDevice: SideChatDeviceState = EMPTY_SIDE_CHAT_DEVICE,
+    save: (state: SideChatDeviceState) => void = () => {},
+) {
+    let desktop = desktopInitially;
+    let chats = EMPTY_CHATS;
+    let device = previousDevice;
+    let nextStagger = 0;
+    const listeners = new Set<() => void>();
+
+    function update(next: readonly SideChat[]) {
+        if (chats === next) return;
+        chats = next;
+        for (const listener of listeners) listener();
+    }
+
+    function remember(next: SideChatDeviceState) {
+        device = next;
+        save(device);
+    }
+
+    function show(chat: SideChat) {
+        const others = desktop ? chats.filter(entry => entry.address.sessionId !== chat.address.sessionId) : EMPTY_CHATS;
+        update([
+            ...others.map(entry => chat.placement === 'docked' && entry.placement === 'docked' && !entry.collapsed
+                ? { ...entry, collapsed: true } : entry),
+            chat,
+        ]);
+    }
+
+    const presentation = {
+        read: () => chats,
+        readDevice: () => device,
+        subscribe: (listener: () => void) => {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        setDesktop(next: boolean) {
+            if (desktop === next) return;
+            desktop = next;
+            if (!desktop && chats.length > 1) update(chats.slice(-1));
+        },
+        open(target: SessionAddress, recordRef?: CurrentUiContextRecordRef): boolean {
+            if (target.serverId !== serverId || !target.sessionId.trim()) return false;
+            const existing = chats.find(chat => chat.address.sessionId === target.sessionId);
+            const address = existing?.address ?? target;
+            const pin = recordRef ?? existing?.recordRef;
+            const repinned = recordRef && (existing?.recordRef?.kind !== recordRef.kind || existing.recordRef.id !== recordRef.id);
+            if (!existing || existing !== chats.at(-1) || existing.collapsed || repinned) {
+                show(existing
+                    ? { ...existing, collapsed: false, ...(pin ? { recordRef: pin } : {}) }
+                    : { address, placement: device.placement, collapsed: false,
+                        rect: Object.hasOwn(device.rects, address.sessionId) ? device.rects[address.sessionId] : undefined,
+                        stagger: nextStagger++,
+                        ...(pin ? { recordRef: pin } : {}) });
+            }
+            if (device.recents[0]?.sessionId !== address.sessionId) {
+                remember({ ...device, recents: [address, ...device.recents.filter(recent => recent.sessionId !== address.sessionId)] });
+            }
+            return true;
+        },
+        async openExisting(target: SessionAddress, recordRef: CurrentUiContextRecordRef | undefined, request: Readonly<{
+            isCurrent: () => boolean;
+            resolve: (target: SessionAddress) => Promise<string | null>;
+            claim: (target: SessionAddress, recordRef: CurrentUiContextRecordRef | undefined) => Promise<SideChatRouteClaimResult>;
+        }>): Promise<SideChatOpenResult> {
+            if (!request.isCurrent() || target.serverId !== serverId || !target.sessionId.trim()) {
+                return { status: 'unavailable', reason: 'side_chat_target_unavailable' };
+            }
+            const existing = chats.find(chat => chat.address.sessionId === target.sessionId);
+            if (!existing) {
+                const refusal = await request.resolve(target);
+                if (refusal !== null) return { status: 'unavailable', reason: refusal };
+            }
+            let claim: SideChatRouteClaimResult = 'claimed';
+            if (!existing || (recordRef && (existing.recordRef?.kind !== recordRef.kind || existing.recordRef.id !== recordRef.id))) {
+                if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
+                claim = await request.claim(target, recordRef);
+            }
+            if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
+            if (claim === 'unavailable') return { status: 'unavailable', reason: 'route_claim_unavailable' };
+            // A resolved transcript with an occupied route still offers explicit reclaim in its window.
+            presentation.open(target, recordRef);
+            return claim === 'claimed_elsewhere'
+                ? { status: 'unavailable', reason: 'route_claim_refused' }
+                : { status: 'applied' };
+        },
+        focus(sessionId: string) {
+            const existing = chats.find(entry => entry.address.sessionId === sessionId);
+            if (existing && existing !== chats.at(-1)) update([...chats.filter(entry => entry !== existing), existing]);
+        },
+        collapse(sessionId: string) {
+            if (!chats.some(entry => entry.address.sessionId === sessionId && !entry.collapsed)) return;
+            update(chats.map(entry => entry.address.sessionId === sessionId ? { ...entry, collapsed: true } : entry));
+        },
+        close(sessionId: string) {
+            if (!chats.some(entry => entry.address.sessionId === sessionId)) return;
+            update(chats.filter(entry => entry.address.sessionId !== sessionId));
+        },
+        place(sessionId: string, placement: SideChatPlacement) {
+            const existing = chats.find(chat => chat.address.sessionId === sessionId);
+            if (!existing || existing.placement === placement) return;
+            remember({ ...device, placement });
+            show({ ...existing, placement, collapsed: false });
+        },
+        commitGeometry(sessionId: string, rect: FrameRect) {
+            const existing = chats.find(entry => entry.address.sessionId === sessionId);
+            if (!existing) return;
+            const stored = device.rects[sessionId];
+            const sameRect = (candidate: FrameRect | undefined) => candidate !== undefined
+                && candidate.x === rect.x && candidate.y === rect.y
+                && candidate.width === rect.width && candidate.height === rect.height;
+            if (sameRect(existing.rect) && sameRect(stored)) return;
+            remember({ ...device, rects: { ...device.rects, [sessionId]: rect } });
+            update(chats.map(entry => entry.address.sessionId === sessionId ? { ...entry, rect } : entry));
+        },
+        commitDockWidth(dockWidth: number) {
+            if (dockWidth === device.dockWidth) return;
+            remember({ ...device, dockWidth });
+            update([...chats]);
+        },
+    };
+    return presentation;
+}
+
+export type SideChatPresentation = ReturnType<typeof createSideChatPresentation>;

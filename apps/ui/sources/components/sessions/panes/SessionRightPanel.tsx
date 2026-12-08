@@ -1,43 +1,56 @@
+import { DetailNavigationItemsContext, useDetailNavigationItems } from '@/components/appShell/rightSidebar/useDetailNavigationItems';
+import { isSessionRailCompanion, resolveSessionNavigationCustomizerProps, sessionPageDefaultPlacement } from './sessionNavigationCustomizer';
+import type { DetailPageNavigationItem } from '@/components/appShell/rightSidebar/detailNavigationItems';
+import { usePresentedDetailNavigation } from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
+import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { SessionTerminalRailBadge } from '@/components/sessions/terminal/strip/SessionTerminalRailBadge';
 import { SessionGitActionRailBadge, SessionGitActionRailTooltip } from './SessionGitActionRailBadge';
+import { SessionBoardRailBadge, SessionServicesRailBadge } from './SessionResourceRailBadge';
 import { SessionCollaborationRailBadge, useSessionConversationMentioned } from '@/components/sessions/collaboration/sessionConversationAttention';
 import { parseSessionPaneScopeId } from './sessionPaneScopeId';
-import { useSessionCollaborationDestinationAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
+import { useSessionCollaborationDestinationEntryAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import * as React from 'react';
+import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
+import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
+import { useRightSidebarKeyboardCommands } from '@/components/appShell/rightSidebar/useRightSidebarKeyboardCommands';
 import { Platform, View } from 'react-native';
 
 import { PopoverScope } from '@/components/ui/popover';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiDestinationReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import { readDetailsWorkspaceActiveTabKey } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
 import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
-import { useReportRightPanePlacement } from '@/components/appShell/panes/rightPanePlacement';
+import { useReportRightPanePlacement, type RightPaneSurface } from '@/components/appShell/panes/rightPanePlacement';
 import { usePaneActionRail, usePaneActionRailRightPaneHiddenByDetails } from '@/components/appShell/panes/PaneActionRailContext';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { resolveTouchTargetFloorPx } from '@/components/ui/interactiveTargetSize';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { RightSidebarActionRail, type RightSidebarRailAction } from '@/components/appShell/rightSidebar/RightSidebarActionRail';
-import { openRightSidebarBuiltinTab, toggleRightSidebarTab, usePublishRightSidebarActions } from '@/components/appShell/rightSidebar/rightSidebarActions';
+import { openRightSidebarBuiltinTab, usePublishRightSidebarActions } from '@/components/appShell/rightSidebar/rightSidebarActions';
 import { getRightSidebarTabLabel } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import { useSessionTerminalAction } from '@/components/sessions/terminal/useSessionTerminalAction';
-import { toggleSessionReview } from './sessionPaneActions';
-import { SESSION_DETAILS_SCM_REVIEW_TAB_KEY } from './details/sessionDetailsTabBuilders';
+import { openEmbeddedToolInDockLocation } from '@/components/sessions/terminal/embeddedTerminalDocking';
+import { isSessionReviewActive, toggleSessionReview } from './sessionPaneActions';
 import { RightSidebarIconTabBar } from '@/components/appShell/rightSidebar/RightSidebarIconTabBar';
 import { RightSidebarPaneHeader } from '@/components/appShell/rightSidebar/RightSidebarPaneHeader';
 import { usePaneCompanionActions } from '@/components/sessions/companion/glances/usePaneCompanionActions';
 import { PaneHeaderSlotProvider, PaneHeaderSlotScope } from '@/components/appShell/panes/paneHeaderSlot';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
 import { AppRightSidebarTabSurface, useAppRightSidebarTabInputs } from '@/components/appShell/rightSidebar/appRightSidebarTabs';
 import {
-    resolveSessionRightSidebarTabs,
     resolveRightSidebarTabSelection,
     resolveRightSidebarTabPlacement,
 } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
-import type { RightSidebarPluginTabDefinition } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import {
@@ -54,6 +67,7 @@ import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback'
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { SessionPaneErrorBoundary, SessionPaneLazyLoader } from './SessionPaneLazyLoader';
 import { SessionWorkView } from '@/components/sessions/work/SessionWorkView';
+import { SessionInfoBody } from '@/components/sessions/info/SessionInfoBody';
 import { useSessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { readWorkSummaryPresentation } from '@/components/sessions/work/workProjection';
 import { SessionBoardPane } from '@/components/sessions/board/SessionBoardPane';
@@ -82,16 +96,27 @@ import {
     type SessionPluginRuntimeState,
 } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { createSessionBoardDetailsTab } from './details/sessionDetailsTabBuilders';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useSessionSourceControlAvailability } from '@/hooks/session/sourceControl/sessionSourceControlAvailability';
-import type { SessionBoardPrimaryMountResolver } from '@/sync/domains/session/board';
 import { useMountedSessionBoardController } from '@/components/sessions/board/SessionBoardControllerProvider';
 import { CodeIntelligencePaneTab } from '@/components/workspaces/files/intelligence/CodeIntelligencePaneTab';
 import { useCodeIntelligencePaneProducer } from '@/components/workspaces/files/intelligence/codeIntelligencePaneStore';
+import { useRightSidebarContentFacts } from '@/components/appShell/rightSidebar/useRightSidebarContentFacts';
+import { useOpenSessionComputerScreen } from '@/components/computer/useOpenSessionComputerScreen';
+import { useSessionViewerMachineId } from '@/components/sessions/viewer/useSessionViewerMachine';
+import { useLocalServiceInventoryHasRunningServices } from '@/sync/domains/local/services/inventory/useLocalServiceInventoryRunningCount';
+import { useSessionBoardHasItems } from '@/sync/domains/sessionSystemRecords/useSessionSystemRecordBinding';
+import { usePluginSessionSurfaceTarget } from '@/components/plugins/surfaces/pluginSurfaceContext';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 
 const loadSessionCollaborationSurface = async () => (await import('@/components/sessions/collaboration/SessionCollaborationSurface')).SessionCollaborationSurface;
+const loadSessionSkillsPane = async () => (await import('@/components/sessions/capabilities/SessionSkillsPane')).SessionSkillsPane;
+const loadSessionAutomationsPane = async () => (await import('./SessionAutomationsPane')).SessionAutomationsPane;
+const loadSessionConnectionsPane = async () => (await import('./SessionConnectionsPane')).SessionConnectionsPane;
+// The one Companion body (the same screen the phone Cockpit shows), presented as this panel's Companion tab.
+const loadSessionCompanionPane = async () => (await import('@/components/sessions/companion/SessionCompanionScreen')).SessionCompanionScreen;
 
 export type SessionRightPanelProps = Readonly<{
     sessionId: string;
@@ -105,10 +130,8 @@ export type SessionRightPanelProps = Readonly<{
      */
     onRequestClose?: () => void;
     /** One executable-mount decision derived by the enclosing Session shell. */
-    resolveBoardPrimaryHost?: SessionBoardPrimaryMountResolver;
 }>;
 
-const NO_BOARD_PRIMARY_MOUNT: SessionBoardPrimaryMountResolver = () => null;
 
 type RightTabId = string;
 
@@ -120,7 +143,6 @@ const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.surface.base,
         minHeight: 0,
         minWidth: 0,
     },
@@ -130,7 +152,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: theme.space.s8,
         borderBottomWidth: Platform.select({ ios: 0.33, default: 1 }),
         borderBottomColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.inset,
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s10,
@@ -146,7 +167,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
+const SessionBodyTabContext = React.createContext<string | null>(null);
+
 function SessionRetainedPane({ tabId, ...props }: React.ComponentProps<typeof RetainedPanelSurface> & Readonly<{ tabId: string }>) {
+    const bodyTabId = React.useContext(SessionBodyTabContext);
+    if (bodyTabId !== null && bodyTabId !== tabId) return null;
     return (
         <RetainedPanelSurface {...props}>
             <SessionPaneErrorBoundary testID={props.testID ?? 'session-rightpanel-pane'}>
@@ -195,8 +220,25 @@ type SessionRightSidebarRuntimeProps = Readonly<{
 
 function SessionRightSidebarModelProvider(props: SessionRightPanelProps & SessionRightSidebarRuntimeProps & Readonly<{ children: React.ReactNode }>) {
     const model = useSessionRightSidebarModel(props);
-    // The columns follow the open tab's catalog placement (lab AR1 EFv): session context beside its composer.
-    useReportRightPanePlacement(model.scopeState?.right.isOpen ? model.activeTabPlacement : 'side');
+    // Each keyed body stays under one PaneColumn when its presentation moves. The pane reducer owns
+    // both selections; neither changing a companion nor adapting the layout replaces the main page.
+    const surfaces = React.useMemo<readonly RightPaneSurface[]>(() => model.bodyTabs.map(tab => {
+        const placement = tab.id === model.mainTabId ? 'main' as const
+            : model.scopeState?.right.isOpen && tab.id === model.activeTab ? 'side' as const : 'hidden' as const;
+        return { id: tab.id, placement, content: (
+            <RetainedPanelSurface isActive={placement !== 'hidden'}>
+                <SessionRightPanelContent sessionId={props.sessionId} scopeId={props.scopeId}
+                    paneSurfaceScope={props.paneSurfaceScope} bodyTabId={tab.id} surfacePlacement={placement} />
+            </RetainedPanelSurface>
+        ) };
+    }), [model.activeTab, model.bodyTabs, model.mainTabId, model.scopeState?.right.isOpen,
+        props.paneSurfaceScope, props.scopeId, props.sessionId]);
+    const presentation = React.useMemo(() => model.hasMainPages ? {
+        surfaces,
+        sideVisible: model.scopeState?.right.isOpen === true && model.activeTab !== model.mainTabId,
+        onCloseMainSurface: model.backToTranscript,
+    } : 'side' as const, [model.activeTab, model.backToTranscript, model.hasMainPages, model.mainTabId, model.scopeState?.right.isOpen, surfaces]);
+    useReportRightPanePlacement(presentation);
     return <SessionRightSidebarContext.Provider value={model}>{props.children}</SessionRightSidebarContext.Provider>;
 }
 
@@ -206,11 +248,28 @@ function useSessionRightSidebar() {
     return model;
 }
 
+/** A bundle of stable members keeps one identity until a member changes, so context consumers wake only for real changes. */
+function useRetainedShallow<T extends object>(value: T): T {
+    const ref = React.useRef<T | undefined>(undefined);
+    const retained = retainShallow(ref.current, value);
+    ref.current = retained;
+    return retained;
+}
+
+function selectRightSidebarPaneState(scope: PaneScopeState | null) {
+    return scope ? {
+        right: scope.right,
+        mainTabId: scope.mainTabId,
+        reviewActive: isSessionReviewActive({ isOpen: scope.details.isOpen, activeTabKey: readDetailsWorkspaceActiveTabKey(scope.details) }),
+    } : null;
+}
+
 function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRightSidebarRuntimeProps) {
     const deviceType = useDeviceType();
-    const pane = useAppPaneScope(props.scopeId);
+    const pane = useAppPaneScope(props.scopeId, selectRightSidebarPaneState);
     const layout = useOptionalAppPaneScopeLayout();
     const mainColumn = usePaneMainColumn();
+    const rightPaneHiddenByDetails = usePaneActionRailRightPaneHiddenByDetails();
     const placementContext = React.useMemo(() => ({
         scope: 'session' as const,
         arrangement: layout?.arrangement ?? 'session',
@@ -225,14 +284,25 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         ?? null;
     const boardFeatureEnabled = useSessionBoardFeatureEnabled(boardFeatureServerId);
     const { sessionAddress, pluginRuntime } = props;
-    const collaborationAddress = props.paneSurfaceScope
-        ? props.paneSurfaceScope.sessionId === props.sessionId
-            ? normalizeSessionAddress(props.paneSurfaceScope.serverId, props.sessionId)
+    const countMachineId = useSessionViewerMachineId(props.sessionId, sessionAddress?.serverId ?? null);
+    const hasRunningServices = useLocalServiceInventoryHasRunningServices({
+        sessionId: props.sessionId, serverId: sessionAddress?.serverId ?? '', machineId: countMachineId,
+        enabled: sessionAddress !== null,
+    });
+    const boardHasItems = useSessionBoardHasItems({
+        sessionId: props.sessionId, serverId: sessionAddress?.serverId ?? null,
+        enabled: boardFeatureEnabled && sessionAddress !== null,
+    });
+    const paneSurfaceScope = props.paneSurfaceScope;
+    const collaborationAddress = React.useMemo(() => paneSurfaceScope
+        ? paneSurfaceScope.sessionId === props.sessionId
+            ? normalizeSessionAddress(paneSurfaceScope.serverId, props.sessionId)
             : null
-        : sessionAddress;
+        : sessionAddress, [paneSurfaceScope?.serverId, paneSurfaceScope?.sessionId, paneSurfaceScope === undefined, props.sessionId, sessionAddress]);
     const mountedBoard = useMountedSessionBoardController(collaborationAddress);
-    const collaborationAdmitted = useSessionCollaborationDestinationAdmitted(collaborationAddress?.serverId ?? '');
+    const collaborationAdmitted = useSessionCollaborationDestinationEntryAdmitted(collaborationAddress?.serverId ?? '');
     const sessionSharingAvailable = collaborationAddress !== null && collaborationAdmitted;
+    const automations = useAutomationsSupport({ scopeKind: 'spawn', serverId: collaborationAddress?.serverId });
     const session = useSessionViewShellSession(props.sessionId, pluginRuntime.serverId);
     const runtimeAdmission = React.useMemo(() => Object.freeze({
         platform: pluginRuntime.platform,
@@ -244,63 +314,65 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
             : []
     ), [pluginRuntime.pluginUiProjection]);
     const pluginLocale = getPreferredLanguage();
-    const localizePluginText = React.useMemo(
-        () => createPluginLocalizedTextResolver({
+    const localizePluginText = usePluginLocalizedTextResolver({
             projection: pluginRuntime.pluginUiProjection,
             locale: pluginLocale,
-        }),
-        [pluginLocale, pluginRuntime.pluginUiProjection],
-    );
-    const appTabInputs = useAppRightSidebarTabInputs();
+    });
+    const appTabInputs = useAppRightSidebarTabInputs(sessionAddress?.serverId);
     const sourceControlTabAvailable = useSessionSourceControlAvailability(props.sessionId, pluginRuntime.serverId);
     // The Session's accepted Project checkout, when it works in one: Scripts beside the transcript (lab `s-agent` PANE).
     const projectCheckout = useSessionProjectCheckout(session, pluginRuntime.serverId);
+    const terminal = useSessionTerminalAction({ sessionId: props.sessionId, scopeId: props.scopeId, serverId: pluginRuntime.serverId });
+    const computer = useOpenSessionComputerScreen({ sessionId: props.sessionId, serverId: pluginRuntime.serverId });
     const codeIntelligenceAvailable = useCodeIntelligencePaneProducer(props.scopeId) !== null;
-    const rightPanelTabs = React.useMemo(() => resolveSessionRightSidebarTabs({
+    const enclosingNavigation = React.useContext(DetailNavigationItemsContext);
+    const detailInput = useRetainedShallow({
+        scope: 'session' as const,
         ...appTabInputs,
         codeIntelligenceAvailable,
         sessionSharingAvailable,
+        sessionAutomationsAvailable: collaborationAddress !== null && automations.enabled,
         sourceControlTabAvailable,
         sessionProjectCheckoutAvailable: projectCheckout !== null,
-        terminalTabAvailable,
+        terminalTabAvailable: placementContext.presentation === 'mobile' ? terminalTabAvailable : terminal.available,
+        computerAvailable: computer !== null,
+        computerDisabledReason: computer?.disabledReason ?? undefined,
+        arrangement: placementContext.arrangement,
         boardFeatureEnabled,
-        presentation: props.presentation === 'screen' ? 'mobile' : 'desktop',
+        presentation: placementContext.presentation,
         pluginPlacements: pluginRightSidebarPlacements,
         runtimeAdmission,
         localize: localizePluginText,
-    }), [
-        appTabInputs,
-        sessionSharingAvailable,
-        boardFeatureEnabled,
-        localizePluginText,
-        pluginRightSidebarPlacements,
-        props.presentation,
-        runtimeAdmission,
-        sourceControlTabAvailable,
-        projectCheckout,
-        terminalTabAvailable,
-        codeIntelligenceAvailable,
-    ]);
+    });
+    const rightPanelTabs = useDetailNavigationItems(detailInput, enclosingNavigation?.scopeId === props.scopeId ? enclosingNavigation : undefined);
+    // Page-only entries and external presenters never select this retained sidebar body.
+    const bodyTabs = React.useMemo(() => rightPanelTabs.filter(tab => tab.navigation.kind !== 'page'
+        && tab.id !== 'companion' && tab.id !== 'review' && tab.id !== 'computer'), [rightPanelTabs]);
+    // The Companion keeps its own entries (Session ⋯, the header control) and joins no tab strip, but once
+    // opened it is this panel's body: selection and the header's title also accept it, last, so the
+    // first-tab fallback is unchanged.
+    const presentableTabs = React.useMemo(() => {
+        const companionTab = rightPanelTabs.find(tab => tab.id === 'companion');
+        return companionTab ? [...bodyTabs, companionTab] : bodyTabs;
+    }, [bodyTabs, rightPanelTabs]);
     const rightTabSelection = React.useMemo(() => resolveRightSidebarTabSelection<RightTabId>({
         activeTabId: scopeState?.right.activeTabId,
         selectedDestination: scopeState?.right.selectedDestination,
-        tabs: rightPanelTabs,
+        tabs: presentableTabs,
         projectionPhase: pluginRuntime.phase,
     }), [
         pluginRuntime.phase,
-        rightPanelTabs,
+        presentableTabs,
         scopeState?.right.activeTabId,
         scopeState?.right.selectedDestination,
     ]);
     const activeTab = rightTabSelection.kind === 'available'
         ? rightTabSelection.tab.id
         : null;
-    const activeTabPlacement = rightTabSelection.kind === 'available'
-        ? resolveRightSidebarTabPlacement(rightTabSelection.tab, placementContext)
-        : 'side';
+    const hasMainPages = placementContext.presentation === 'desktop' && placementContext.arrangement === 'editor';
+    const mainTabId = hasMainPages ? scopeState?.mainTabId ?? null : null;
     const setMainHidden = mainColumn?.setHidden;
     const showMain = React.useCallback(() => setMainHidden?.(false), [setMainHidden]);
-    const resolveBoardPrimaryHost = props.resolveBoardPrimaryHost ?? NO_BOARD_PRIMARY_MOUNT;
     const callerHostedHtmlRuntime = mountedBoard?.callerHostedHtmlRuntime ?? null;
     const activePluginPlacement = rightTabSelection.kind === 'available'
         && rightTabSelection.tab.owner === 'plugin'
@@ -338,11 +410,23 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         ...(activeInstanceKey === undefined ? {} : { instanceKey: activeInstanceKey }),
     });
 
-    const setActiveTab = React.useCallback((tabId: RightTabId) => {
+    const setActiveTab = React.useCallback((tabId: RightTabId, column?: 'main' | 'side') => {
         const tab = rightPanelTabs.find((candidate) => candidate.id === tabId) ?? null;
         if (!tab || tab.disabledReason) {
             return;
         }
+        const placement = column ?? resolveRightSidebarTabPlacement(tab, placementContext);
+        if (placement === 'main') {
+            if (tab.id === 'chat') { pane.setMainTab(null); return; }
+            if (tab.navigation.kind !== 'companion' && tab.navigation.desktop !== 'none') {
+                if (tab.owner === 'builtin') openRightSidebarBuiltinTab(pane, tab, placementContext, showMain, placement);
+            }
+            return;
+        }
+        if (tab.id === 'review') { toggleSessionReview(pane, pane.scopeState?.reviewActive === true); return; }
+        if (tab.id === 'terminal') { terminal.onPress(); return; }
+        if (tab.id === 'browser') { openEmbeddedToolInDockLocation({ pane, tool: 'browser' }); return; }
+        if (tab.id === 'computer') { computer?.open(); return; }
         if (tab.owner === 'plugin') {
             pane.selectRightDestination({
                 kind: 'plugin',
@@ -351,9 +435,9 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
             paneLaunchStore.retire();
             return;
         }
-        openRightSidebarBuiltinTab(pane, tab, placementContext, showMain);
+        openRightSidebarBuiltinTab(pane, tab, placementContext, showMain, placement);
         paneLaunchStore.retire();
-    }, [pane, paneLaunchStore, placementContext, rightPanelTabs, showMain]);
+    }, [pane, paneLaunchStore, placementContext, rightPanelTabs, showMain, terminal.onPress, computer]);
 
     const openRightSidebarTab = React.useCallback((resolution: Parameters<typeof stagePluginSurfacePaneLaunch>[0]['resolution']) => {
         if (!stagePluginSurfacePaneLaunch({ store: paneLaunchStore, resolution })) {
@@ -371,6 +455,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         ? inheritedNavigationBinding
         : null;
     const fallbackNavigationBinding = usePluginSurfaceDestinationNavigationBindingForScope({
+        projection: pluginRuntime.pluginUiProjection,
         placements: pluginRuntime.pluginUiProjection
             ? selectPluginDestinationSurfacePlacements(pluginRuntime.pluginUiProjection)
             : [],
@@ -423,23 +508,86 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         sessionId: props.sessionId,
     });
 
-    return {
+    const navigationItems = React.useMemo<readonly DetailPageNavigationItem[]>(() => rightPanelTabs.map(tab => ({
+        id: tab.id, title: getRightSidebarTabLabel(tab), icon: tab.icon, disabledReason: tab.disabledReason ?? null,
+        navigation: tab.navigation, phonePlacement: tab.phonePlacement, phoneOrder: tab.phoneOrder,
+        defaultPlacement: sessionPageDefaultPlacement(tab), allowedPlacements: tab.allowedPlacements,
+    })), [rightPanelTabs]);
+    const companionItems = React.useMemo(() => navigationItems.filter(item => {
+        const tab = rightPanelTabs.find(tab => tab.id === item.id)!;
+        return isSessionRailCompanion(tab) && !tab.hiddenInLauncher;
+    }), [navigationItems, rightPanelTabs]);
+    const mainControls = React.useRef(mainColumn);
+    mainControls.current = mainColumn;
+    const navigationScope = useActiveServerAccountScope(sessionAddress?.serverId ?? null);
+    const chromeRevision = React.useMemo(() => ({ hidden: mainColumn?.hidden, mainTabId, activeTab,
+        rightOpen: scopeState?.right.isOpen, rightPaneHiddenByDetails }),
+    [mainColumn?.hidden, mainTabId, activeTab, scopeState?.right.isOpen, rightPaneHiddenByDetails]);
+    const navigation = useRetainedShallow(usePresentedDetailNavigation({ pageKind: 'session',
+        identity: sessionAddress ? sessionAddressKey(sessionAddress) : props.scopeId,
+        sessionId: props.sessionId, scope: navigationScope, title: t('navigationPlacement.contextSession'),
+        items: navigationItems, activeId: mainTabId ?? 'chat', phone: false,
+        presented: placementContext.presentation === 'desktop', mainControls, chromeRevision,
+        selectPage: id => setActiveTab(id, 'main'),
+        companion: { items: companionItems, activeId: activeTab,
+            select: id => {
+                if (rightPaneHiddenByDetails === true && id !== 'review' && id !== 'terminal' && id !== 'computer') pane.closeDetails();
+                setActiveTab(id, 'side');
+            }, close: () => pane.closeRight() },
+        columnState: column => column === 'main'
+            ? { visible: !mainColumn?.hidden, activeTab: mainTabId ?? 'chat', setVisible: visible => mainColumn?.setHidden(!visible) }
+            : { visible: scopeState?.right.isOpen === true && activeTab !== mainTabId,
+                activeTab: activeTab ?? undefined, setVisible: visible => { if (visible) pane.openRight(); else pane.closeRight(); } },
+        customizer: device => resolveSessionNavigationCustomizerProps({ device, detailInput,
+            arrangement: placementContext.arrangement, desktopItems: rightPanelTabs,
+            phonePageTabs: storage.getState().settings.mobileWorkspaceExperienceV1 !== 'classic' }),
+    }));
+
+    const executeNavigation = useMountedScopeActionCommand(navigationScope);
+    const selectTab = React.useCallback((tabId: RightTabId, column?: 'main' | 'side') => {
+        const tab = column ? null : rightPanelTabs.find(candidate => candidate.id === tabId);
+        const target = column ?? (tab ? resolveRightSidebarTabPlacement(tab, placementContext) : null);
+        if (!target) return;
+        void executeNavigation('shell.column.set', { column: target, visible: true, tab: tabId },
+            { kind: 'shell.column', column: target, read: () => navigation.readColumn(target) });
+    }, [executeNavigation, navigation.readColumn, placementContext, rightPanelTabs]);
+    const backToTranscript = React.useCallback(() => selectTab('chat', 'main'), [selectTab]);
+    const keyboardTabs = React.useMemo(() => [...navigation.pages, ...navigation.companions], [navigation.pages, navigation.companions]);
+    useRightSidebarKeyboardCommands(keyboardTabs, selectTab);
+    const closeRight = React.useCallback(() => {
+        void executeNavigation('shell.column.set', { column: 'side', visible: false },
+            { kind: 'shell.column', column: 'side', read: () => navigation.readColumn('side') });
+    }, [executeNavigation, navigation.readColumn]);
+
+    return useRetainedShallow({
         scopeId: props.scopeId,
         sessionId: props.sessionId,
         pane,
+        terminal,
+        computer,
         scopeState,
         rightPanelTabs,
+        /** Read when Customize opens: each device's list resolves through the same owner. */
+        detailInput,
+        bodyTabs,
+        presentableTabs,
         rightTabSelection,
         activeTab,
-        activeTabPlacement,
+        mainTabId,
+        hasMainPages,
+        backToTranscript,
         placementContext,
         collaborationAddress,
+        hasRunningServices,
+        boardHasItems,
+        countServerId: sessionAddress?.serverId ?? null,
+        countMachineId,
+        boardCountEnabled: boardFeatureEnabled && sessionAddress !== null,
         pluginRuntime,
         activePaneLaunch,
         activeInstanceKey,
         pluginBinding,
         availableTabIds,
-        resolveBoardPrimaryHost,
         callerHostedHtmlRuntime,
         session,
         projectCheckout,
@@ -448,22 +596,87 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         openServiceInBrowser,
         openFileInDetails,
         openFileInDetailsPinned,
-        setActiveTab,
-    };
+        selectTab,
+        closeRight,
+        executeNavigation,
+        navigation,
+    });
 }
 
 /** UI consumes the canonical selected tab; Back closes its presentation without replacing selection. */
 export function useSessionRightSidebarPresentation() {
     const model = useSessionRightSidebar();
     return {
-        placement: model.activeTabPlacement,
-        sessionColumnTab: model.scopeState?.right.isOpen && model.activeTabPlacement === 'main'
-            ? model.rightTabSelection.kind === 'available' ? model.rightTabSelection.tab : null
-            : null,
-        backToTranscript: model.pane.closeRight,
-        selectTab: model.setActiveTab,
+        placement: model.mainTabId ? 'main' as const : 'side' as const,
+        sessionColumnTab: model.rightPanelTabs.find(tab => tab.id === model.mainTabId) ?? null,
+        backToTranscript: model.backToTranscript,
+        selectTab: model.selectTab,
     };
 }
+
+/**
+ * The Session column's page tabs (desktop Editor first, plan T U1): Chat, then the pages kept on the
+ * strip. Null when Chat is the only page, so a single-view Session draws no strip.
+ */
+function useSessionPageStrip(model: ReturnType<typeof useSessionRightSidebarModel> | null) {
+    const placements = model?.navigation.desktop;
+    return React.useMemo(() => {
+        if (!model?.hasMainPages || !placements) return null;
+        const pinned = placements.pinned.filter(item => item.id !== 'chat');
+        const overflow = placements.overflow.filter(item => item.id !== 'chat');
+        return pinned.length + overflow.length > 0
+            ? { ...placements, pinned, overflow, ordered: placements.ordered.filter(item => item.id !== 'chat') } : null;
+    }, [model?.hasMainPages, placements]);
+}
+
+/** Desktop top tabs: they switch the Session column between Chat and its pages; the rail opens companions beside it. */
+export const SessionPageTabs = React.memo(function SessionPageTabs() {
+    const model = React.useContext(SessionRightSidebarContext);
+    const strip = useSessionPageStrip(model);
+    const { theme } = useUnistyles();
+    if (!model || !strip) return null;
+    const glyphColor = theme.colors.text.secondary;
+    const toTab = (tab: DetailPageNavigationItem) => ({
+        id: tab.id, label: tab.title, icon: <Icon name={tab.icon} size={ICON_SIZE.sm} color={glyphColor} />,
+        disabled: Boolean(tab.disabledReason), ...(tab.disabledReason ? { unavailableReason: tab.disabledReason } : {}),
+    });
+    const activeTabId = model.mainTabId ?? 'chat';
+    // A page opened from elsewhere (an Action, a link) while hidden from the strip still shows as the selected tab.
+    const activeHidden = model.mainTabId !== null && !strip.ordered.some(entry => entry.id === model.mainTabId && strip.effectivePlacements[entry.id] !== 'hidden')
+        ? model.navigation.model.items.find(tab => tab.id === model.mainTabId) ?? null : null;
+    const chat = { id: 'chat', label: t('phoneNav.rail.chatPane'), icon: <Icon name="chat-circle" size={ICON_SIZE.sm} color={glyphColor} /> };
+    const customize = () => { void model.navigation.openNavigationCustomizer(); };
+    return <View testID="session-page-tabs" style={[pageTabStyles.strip, { borderBottomColor: theme.colors.border.subtle }]}>
+        <SegmentedTabBar
+            presentation="plain"
+            iconPlacement="leading"
+            segmentSizing="content"
+            tabs={[chat, ...strip.pinned.filter(entry => entry.id !== 'chat').map(toTab)]}
+            overflow={{ label: t('common.more'), testID: 'session-page-tabs.more',
+                items: [...strip.overflow.filter(entry => entry.id !== 'chat'), ...(activeHidden ? [activeHidden] : [])].map(toTab),
+                orderedIds: ['chat', ...strip.ordered.map(tab => tab.id)],
+                actions: [{ id: 'customize', label: t('navigationPlacement.customizeTabs'),
+                    icon: <Icon name="sliders-horizontal" size={ICON_SIZE.sm} color={glyphColor} />,
+                    testID: 'session-page-tabs.more.customize', onPress: customize }] }}
+            activeTabId={activeTabId}
+            onSelectTab={id => model.selectTab(id, 'main')}
+            accessibilityLabel={t('navigationPlacement.topTabs')}
+            testIDPrefix="session-page-tabs"
+        />
+    </View>;
+});
+
+const pageTabStyles = StyleSheet.create(theme => ({
+    // The Session header's second row (as the Project header's two-row band): the tabs on the band's
+    // edge, one hairline under them where the page or the transcript begins.
+    strip: {
+        flexDirection: 'row',
+        minWidth: 0,
+        paddingHorizontal: theme.space.s12,
+        paddingBottom: theme.space.s4,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+    },
+}));
 
 export const SessionRightPanel = React.memo((props: SessionRightPanelProps) => (
     <SessionRightSidebarProvider {...props}>
@@ -471,9 +684,13 @@ export const SessionRightPanel = React.memo((props: SessionRightPanelProps) => (
     </SessionRightSidebarProvider>
 ));
 
-const SessionRightPanelContent = React.memo((props: SessionRightPanelProps) => {
+const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Readonly<{
+    bodyTabId?: string;
+    surfacePlacement?: RightPaneSurface['placement'];
+}>) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const materialColor = useHappierMaterialColorResolver();
     // The pane (header and body) is the boundary its menus and Add surfaces float inside.
     const paneBoundaryRef = React.useRef<View>(null);
     const insets = useChromeSafeAreaInsets();
@@ -484,13 +701,27 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps) => {
     const headerSafeAreaTop = closeButtonAtStart ? 0 : insets.top;
     const deviceType = useDeviceType();
     const stateSize = props.presentation === 'screen' && deviceType === 'phone' ? 'phone' : 'pane';
-    const { pane, scopeState, rightPanelTabs, rightTabSelection, activeTab, collaborationAddress, pluginRuntime, activePaneLaunch, activeInstanceKey, pluginBinding, availableTabIds, resolveBoardPrimaryHost, callerHostedHtmlRuntime, session, projectCheckout, openBoardItemInDetails, openBoardInDetails, openServiceInBrowser, openFileInDetails, openFileInDetailsPinned, setActiveTab } = useSessionRightSidebar();
-    const closeNavigationPane = props.onRequestClose ?? pane.closeRight;
+    const model = useSessionRightSidebar();
+    const { pane, scopeState, rightPanelTabs, bodyTabs, presentableTabs, collaborationAddress, pluginRuntime, activePaneLaunch, activeInstanceKey, pluginBinding, availableTabIds, callerHostedHtmlRuntime, session, projectCheckout, openBoardItemInDetails, openBoardInDetails, openServiceInBrowser, openFileInDetails, openFileInDetailsPinned } = model;
+    const bodyTab = props.bodyTabId ? bodyTabs.find(tab => tab.id === props.bodyTabId) : null;
+    const rightTabSelection = bodyTab ? { kind: 'available' as const, tab: bodyTab } : model.rightTabSelection;
+    const activeTab = props.bodyTabId ? props.surfacePlacement === 'hidden' ? null : props.bodyTabId : model.activeTab;
+    const inSessionColumn = props.surfacePlacement === 'main';
+    const closeNavigationPane = props.onRequestClose ?? (inSessionColumn ? model.backToTranscript : model.closeRight);
+    const selectTab = (tabId: string) => model.selectTab(tabId, inSessionColumn ? 'main' : 'side');
+    const openConnections = React.useCallback(() => model.selectTab('connections', inSessionColumn ? 'main' : 'side'), [model.selectTab, inSessionColumn]);
+    const openAutomations = React.useCallback(() => model.selectTab('automations', inSessionColumn ? 'main' : 'side'), [model.selectTab, inSessionColumn]);
+    // Info is presented only while its pane is actually on screen: open, and not covered by Details.
+    const rightPaneHiddenByDetails = usePaneActionRailRightPaneHiddenByDetails();
     // Presented inside the session column (Editor first, lab AR1 EFv): a sub-page of the session, with
     // Back to its transcript and the session's own mark and name in the band it covers.
     const presentation = useSessionRightSidebarPresentation();
-    const inSessionColumn = presentation.placement === 'main' && props.presentation !== 'screen';
-    const sessionIdentity = usePaneMainColumn()?.identity;
+    const infoPresented = activeTab === 'info' && (inSessionColumn || scopeState?.right.isOpen !== false && !rightPaneHiddenByDetails);
+    const pageStrip = useSessionPageStrip(inSessionColumn ? model : null);
+    const companionPaneProps = React.useMemo(() => collaborationAddress ? {
+        sessionId: props.sessionId, address: collaborationAddress,
+        onRevealBoardItem: openBoardItemInDetails, onRequestClose: closeNavigationPane,
+    } : null, [closeNavigationPane, collaborationAddress, openBoardItemInDetails, props.sessionId]);
     // A pane can be kept in the Companion as one link row (lab WC3); the header's ⋯ offers it.
     const paneCompanionActions = usePaneCompanionActions({
         sessionId: props.sessionId,
@@ -508,50 +739,100 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps) => {
     const closeButton = (
         <IconButton
             testID={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-rightpanel-close')}
-            onPress={props.onRequestClose ?? pane.closeRight}
+            onPress={closeNavigationPane}
             accessibilityLabel={closeButtonAtStart ? t('common.back') : t('common.close')}
             variant="plain"
             size={36}
-                        minimumInteractiveTargetSize={resolveTouchTargetFloorPx() ?? undefined}
             iconName={closeButtonAtStart ? (Platform.OS === 'ios' ? 'caret-left' : 'arrow-left') : 'x'}
             iconSize={closeButtonAtStart ? 24 : 16}
         />
     );
 
     return (
+        <SessionBodyTabContext.Provider value={props.bodyTabId ?? null}>
         <PaneHeaderSlotProvider>
-        <View ref={paneBoundaryRef} testID="session-right-panel-root" style={styles.container}>
+        <View ref={paneBoundaryRef} testID="session-right-panel-root" style={[styles.container, { backgroundColor: materialColor(theme.colors.surface.base, 'transparent') }]}>
         <PopoverScope boundaryRef={paneBoundaryRef}>
-            {!externalRail ? <View style={[styles.header, { paddingTop: headerPaddingTop + headerSafeAreaTop }]}>
+            {!externalRail ? <View style={[styles.header, { paddingTop: headerPaddingTop + headerSafeAreaTop, backgroundColor: materialColor(theme.colors.surface.inset, 'transparent') }]}>
                 {closeButtonAtStart ? closeButton : null}
                 <View style={styles.tabBarContainer}>
                     <RightSidebarIconTabBar
-                        tabs={rightPanelTabs}
+                        tabs={bodyTabs}
                         activeTabId={activeTab ?? ''}
-                        onSelectTab={setActiveTab}
+                        onSelectTab={selectTab}
                         testIDPrefix={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-rightpanel-tab') ?? undefined}
                     />
                 </View>
                 {closeButtonAtStart ? null : closeButton}
             </View> : null}
             <RightSidebarPaneHeader
-                tabs={rightPanelTabs}
+                scopeId={props.scopeId}
+                tabs={presentableTabs}
                 activeTabId={activeTab}
-                menuActions={paneCompanionActions}
-                onBack={inSessionColumn ? presentation.backToTranscript : undefined}
-                leading={inSessionColumn ? sessionIdentity?.mark : undefined}
-                context={inSessionColumn ? sessionIdentity?.name : undefined}
+                // Info's header is its name and Close only (lab csinfo I2); every other pane keeps its ⋯.
+                menuActions={activeTab === 'info' ? undefined : paneCompanionActions}
+                onClose={activeTab === 'info' ? closeNavigationPane : undefined}
+                // The Session header and its page tabs stay above a page in the column (plan T U1): Chat
+                // is the way back when the strip is drawn; without it, Back returns to the transcript.
+                onBack={inSessionColumn && !pageStrip ? presentation.backToTranscript : undefined}
                 testID="session-rightpanel-header"
             />
             <View style={styles.body}>
                 {/* Pane-states lab 0: every state inside the pane takes the pane's size (phone: its own step). */}
-                <SurfaceStateSizeProvider size={stateSize}>
+                <SurfaceStateSizeProvider size={stateSize}><SidePaneBodyProvider>
                 {rightTabSelection.kind === 'unresolved' ? (
                     <PaneLoadingFallback />
                 ) : rightTabSelection.kind === 'unavailable' ? (
                     <PluginReactNativeUnavailable diagnostics={[rightTabSelection.reason]} />
                 ) : (
                     <View style={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
+                        {availableTabIds.has('info') && collaborationAddress ? (
+                            // One body with the `/info` route (P2 U2). Hidden Info withdraws its reads and
+                            // watches (Activity) and keeps drafts and scroll for its return.
+                            <SessionRetainedPane
+                                key={`info:${sessionAddressKey(collaborationAddress)}`}
+                                tabId="info"
+                                isActive={infoPresented}
+                                hiddenMode="activity"
+                                mode="absolute-overlay"
+                                testID={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-rightpanel-surface-info')}
+                            >
+                                <SessionInfoBody address={collaborationAddress} presentation="pane" onRequestClose={closeNavigationPane}
+                                    onOpenAutomations={availableTabIds.has('automations') ? openAutomations : undefined} />
+                            </SessionRetainedPane>
+                        ) : null}
+                        {availableTabIds.has('automations') && collaborationAddress ? (
+                            <SessionRetainedPane tabId="automations" isActive={activeTab === 'automations'}
+                                hiddenMode="activity" mode="absolute-overlay">
+                                <SessionPaneLazyLoader load={loadSessionAutomationsPane} props={collaborationAddress}
+                                    testID="session-automations-loading" />
+                            </SessionRetainedPane>
+                        ) : null}
+                        {availableTabIds.has('companion') && companionPaneProps ? (
+                            <SessionRetainedPane
+                                tabId="companion"
+                                isActive={activeTab === 'companion'}
+                                hiddenMode="activity"
+                                mode="absolute-overlay"
+                                testID={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-rightpanel-surface-companion')}
+                            >
+                                <SessionPaneLazyLoader load={loadSessionCompanionPane} props={companionPaneProps}
+                                    testID="session-companion-pane-loading" />
+                            </SessionRetainedPane>
+                        ) : null}
+                        {availableTabIds.has('skills') ? (
+                            <SessionRetainedPane
+                                tabId="skills"
+                                isActive={activeTab === 'skills'}
+                                hiddenMode="activity"
+                                mode="absolute-overlay"
+                                testID={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-rightpanel-surface-skills')}
+                            >
+                                <SessionPaneLazyLoader load={loadSessionSkillsPane}
+                                    props={{ sessionId: props.sessionId, serverId: props.paneSurfaceScope?.serverId ?? parseSessionPaneScopeId(props.scopeId)?.address?.serverId }}
+                                    testID="session-skills-loading" />
+                            </SessionRetainedPane>
+                        ) : null}
                         <SessionRetainedPane
                             tabId="git"
                             isActive={activeTab === 'git'}
@@ -599,6 +880,9 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps) => {
                                     sessionId={props.sessionId}
                                     scopeId={props.scopeId}
                                     serverId={props.paneSurfaceScope?.serverId ?? parseSessionPaneScopeId(props.scopeId)?.address?.serverId}
+                                    onOpenAutomations={availableTabIds.has('automations') ? openAutomations : undefined}
+                                    onOpenConnections={availableTabIds.has('connections') ? openConnections : undefined}
+                                    onRevealComposer={inSessionColumn ? model.backToTranscript : undefined}
                                 />
                             </React.Suspense>
                         </SessionRetainedPane>
@@ -615,6 +899,15 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps) => {
                                 testIDPrefix="session-transcript-navigation"
                             />
                         </SessionRetainedPane>
+                        {availableTabIds.has('connections') && collaborationAddress ? (
+                            <SessionRetainedPane tabId="connections" isActive={activeTab === 'connections'}
+                                mode="absolute-overlay" hiddenMode="activity">
+                                <SessionPaneLazyLoader key={sessionAddressKey(collaborationAddress)} load={loadSessionConnectionsPane}
+                                    testID="session-connections-loading"
+                                    props={{ address: collaborationAddress, tabs: rightPanelTabs, runtime: pluginRuntime,
+                                        active: activeTab === 'connections', binding: pluginBinding }} />
+                            </SessionRetainedPane>
+                        ) : null}
                         {availableTabIds.has('collaboration') && collaborationAddress ? (
                             <SessionRetainedPane
                                 tabId="collaboration"
@@ -643,7 +936,6 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps) => {
                                         session={session}
                                         serverId={pluginRuntime.serverId}
                                         host="sidebar"
-                                        resolvePrimaryHost={resolveBoardPrimaryHost}
                                         density="compact"
                                         layout="single"
                                         interaction="navigation"
@@ -703,6 +995,7 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps) => {
                             >
                                 <React.Suspense fallback={<PaneLoadingFallback />}>
                                     <SessionRightPanelServicesView
+                                        outputScopeId={props.scopeId}
                                         sessionId={props.sessionId}
                                         pluginUiProjection={pluginRuntime.pluginUiProjection}
                                         projectionInteractionEnabled={pluginRuntime.phase === 'current'
@@ -716,7 +1009,7 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps) => {
                             </SessionRetainedPane>
                         )}
                         {rightPanelTabs
-                            .filter((tab): tab is RightSidebarPluginTabDefinition => tab.owner === 'plugin')
+                            .filter((tab) => tab.owner === 'plugin')
                             .map((tab) => tab.disabledReason ? null : (
                                 <SessionRetainedPane
                                     key={tab.id}
@@ -752,45 +1045,59 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps) => {
                             ))}
                     </View>
                 )}
-                </SurfaceStateSizeProvider>
+                </SidePaneBodyProvider></SurfaceStateSizeProvider>
             </View>
         </PopoverScope>
         </View>
         </PaneHeaderSlotProvider>
+        </SessionBodyTabContext.Provider>
     );
 });
 
 export const SessionActionRail = React.memo(() => {
     const model = useSessionRightSidebar();
-    usePublishRightSidebarActions({
-        tabs: model.rightPanelTabs.filter(tab => !tab.disabledReason).map(tab => tab.id),
-        activeTab: model.activeTab ?? undefined,
-        selectTab: model.setActiveTab,
-    });
-    const terminal = useSessionTerminalAction({ sessionId: model.sessionId, scopeId: model.scopeId, serverId: model.pluginRuntime.serverId });
-    // The Work tab's badge is the Work projection's outstanding count (D-S4): the same number the
-    // header strip shows, read from the one owner the Session host mounted — never a second count.
-    const workProjection = useSessionWorkSources()?.projection;
-    const outstandingCount = workProjection?.summary.outstanding ?? 0;
+    const sessionTarget = usePluginSessionSurfaceTarget({ sessionId: model.sessionId,
+        serverId: model.pluginRuntime.serverId, authority: model.pluginRuntime.accountLifetime });
+    const rightPaneHiddenByDetails = usePaneActionRailRightPaneHiddenByDetails();
+    const side = model.navigation.readColumn('side');
+    const main = model.navigation.readColumn('main');
+    const sideActions = {
+        tabs: side.tabs ?? [], items: side.items, activeTab: side.activeTab,
+        selectTab: (id: string) => model.selectTab(id, 'side'),
+        main: { tabs: main.tabs ?? [], items: main.items, activeTab: main.activeTab,
+            selectTab: (id: string) => model.selectTab(id, 'main') },
+    };
+    usePublishRightSidebarActions(sideActions);
+    const executeNavigation = model.executeNavigation;
+    const { terminal, computer } = model;
+    const workSources = useSessionWorkSources();
+    const workProjection = workSources?.projection;
+    const runningWorkCount = workSources?.runningWorkCount ?? 0;
     const workStatus = workProjection ? readWorkSummaryPresentation(workProjection.summary) : null;
-    const workLabel = workStatus && workStatus.count > 0 ? t('sessionWork.strip.a11y', { summary:
-        workStatus.bucket === 'needs_you' ? t('sessionWork.strip.needsYou', { count: workStatus.count })
-            : workStatus.bucket === 'working' ? t('sessionWork.strip.stillWorking', { count: workStatus.count })
-                : `${workStatus.count} · ${t('status.offline')}`,
-    }) : t('sessionWork.title');
+    const workAttention = workStatus?.bucket === 'needs_you' || workStatus?.bucket === 'offline' ? workStatus : null;
+    const workBadgeCount = runningWorkCount || workAttention?.count;
+    const workLabel = runningWorkCount > 0
+        ? t('sessionWork.strip.a11y', { summary: t('sessionWork.strip.stillWorking', { count: runningWorkCount }) })
+        : workAttention ? t('sessionWork.strip.a11y', { summary:
+            workAttention.bucket === 'needs_you' ? t('sessionWork.strip.needsYou', { count: workAttention.count })
+                : `${workAttention.count} · ${t('status.offline')}`,
+        }) : t('sessionWork.title');
     // Scripts counts this Session's own finite runs that are still working (the same Work operations).
     const runningScripts = workProjection?.projectCommands.filter((item) => item.status.bucket === 'working').length ?? 0;
-    const rightPaneHiddenByDetails = usePaneActionRailRightPaneHiddenByDetails();
+    const contentFacts = useRightSidebarContentFacts({
+        scopeId: model.scopeId, runningServices: model.hasRunningServices,
+        boardItems: model.boardHasItems, runningScripts: workProjection ? runningScripts > 0 : null,
+    });
     // The rail reads only the one summary bit; the dot itself subscribes in its own leaf.
     const collaborationMentioned = useSessionConversationMentioned(model.collaborationAddress);
     const actions: RightSidebarRailAction[] = [];
     for (const tab of model.rightPanelTabs) {
-        // One terminal action owns all dock locations; the catalog retains its sidebar admission.
-        if (tab.id === 'terminal') continue;
-        const placement = resolveRightSidebarTabPlacement(tab, model.placementContext);
-        const badgeCount = tab.id === 'agents' ? outstandingCount : tab.id === 'scripts' ? runningScripts : undefined;
+        if (tab.navigation?.kind === 'page' || tab.id === 'companion' || tab.hiddenInLauncher || tab.id === model.mainTabId) continue;
+        const badgeCount = tab.id === 'agents' ? workBadgeCount : tab.id === 'scripts' ? runningScripts : undefined;
+        const active = Boolean(model.scopeState?.right.isOpen && !rightPaneHiddenByDetails && model.activeTab === tab.id);
         actions.push({
             id: tab.id,
+            shortcutCommandId: sessionPanelKeyboardCommands.find(command => command.tabId === tab.id)?.id,
             label: tab.id === 'agents' ? workLabel : badgeCount && badgeCount > 0
                 ? t('projects.scripts.tabRunning', { count: String(badgeCount) })
                 : tab.id === 'collaboration' && collaborationMentioned
@@ -799,28 +1106,47 @@ export const SessionActionRail = React.memo(() => {
             icon: tab.icon,
             // Plugin tabs sit after the built-in groups, behind their own hairline.
             group: tab.owner === 'builtin' ? tab.railGroup : 'plugins',
-            active: Boolean(model.scopeState?.right.isOpen && (placement === 'main' || !rightPaneHiddenByDetails) && model.activeTab === tab.id),
+            active: tab.id === 'review' ? model.scopeState?.reviewActive === true
+                : tab.id === 'terminal' ? terminal.active : active,
             disabled: Boolean(tab.disabledReason),
+            disabledReason: tab.disabledReason,
+            ...(tab.id === 'computer' && computer?.machineName && !computer.disabledReason ? { detail: computer.machineName } : {}),
+            defaultPlacement: tab.defaultPlacement ?? (tab.owner === 'plugin' ? 'overflow' : undefined),
+            allowedPlacements: tab.allowedPlacements,
+            pluginCount: tab.owner === 'plugin' ? { tab, runtime: {
+                pluginUiProjection: model.pluginRuntime.pluginUiProjection,
+                machineId: model.pluginRuntime.machineId, serverId: model.pluginRuntime.serverId,
+                accountLifetime: model.pluginRuntime.accountLifetime,
+                interactionEnabled: model.pluginRuntime.phase === 'current' && model.pluginRuntime.interactionEnabled === true,
+            }, sessionId: model.sessionId, ...(tab.placement.binding.targetKind === 'session' && sessionTarget ? { target: sessionTarget } : {}),
+                mountInstanceKey: model.activeTab === tab.id ? model.activeInstanceKey : undefined,
+                launchInput: model.activeTab === tab.id && tab.placement.binding.targetKind !== 'app' ? model.activePaneLaunch?.input : undefined,
+            } : undefined,
+            hasContent: active ? true : tab.owner === 'builtin' ? tab.readContent?.(contentFacts) : null,
             badgeCount,
             badge: tab.id === 'git' ? <SessionGitActionRailBadge sessionId={model.sessionId} serverId={model.pluginRuntime.serverId} />
                 : tab.id === 'collaboration' && model.collaborationAddress ? <SessionCollaborationRailBadge target={model.collaborationAddress} />
-                    : undefined,
-            tooltipContent: tab.id === 'git' ? <SessionGitActionRailTooltip sessionId={model.sessionId} serverId={model.pluginRuntime.serverId} /> : undefined,
-            onPress: () => toggleRightSidebarTab(model.pane, tab.id, model.activeTab, model.setActiveTab, rightPaneHiddenByDetails, placement),
-        });
-        if (tab.id === 'git') actions.push({
-            id: 'review', label: t('files.toolbar.review'), icon: 'file-diff', group: 'code',
-            active: Boolean(model.scopeState?.details.isOpen && model.scopeState.details.activeTabKey === SESSION_DETAILS_SCM_REVIEW_TAB_KEY),
-            onPress: () => toggleSessionReview(model.pane),
+                    : tab.id === 'services' ? <SessionServicesRailBadge sessionId={model.sessionId} serverId={model.countServerId ?? ''} machineId={model.countMachineId} enabled={false} />
+                        : tab.id === 'board' ? <SessionBoardRailBadge sessionId={model.sessionId} serverId={model.countServerId} enabled={model.boardCountEnabled} />
+                            : tab.id === 'terminal' ? <SessionTerminalRailBadge sessionId={model.sessionId} serverId={model.pluginRuntime.serverId} /> : undefined,
+            renderBadgeSignal: tab.id === 'git' ? renderSignal => <SessionGitActionRailBadge sessionId={model.sessionId} serverId={model.pluginRuntime.serverId} renderSignal={renderSignal} />
+                : tab.id === 'collaboration' && model.collaborationAddress ? renderSignal => <SessionCollaborationRailBadge target={model.collaborationAddress!} renderSignal={renderSignal} />
+                    : tab.id === 'services' ? renderSignal => <SessionServicesRailBadge sessionId={model.sessionId} serverId={model.countServerId ?? ''} machineId={model.countMachineId} enabled={false} renderSignal={renderSignal} />
+                        : tab.id === 'board' ? renderSignal => <SessionBoardRailBadge sessionId={model.sessionId} serverId={model.countServerId} enabled={model.boardCountEnabled} renderSignal={renderSignal} /> : undefined,
+            tooltipContent: tab.id === 'git' ? <SessionGitActionRailTooltip sessionId={model.sessionId} serverId={model.pluginRuntime.serverId} shortcutCommandId="session.panel.git.open" /> : undefined,
+            onPress: () => {
+                if (tab.id === 'browser') {
+                    openEmbeddedToolInDockLocation({ pane: model.pane, tool: 'browser' });
+                    return;
+                }
+                const togglesPresenter = tab.id === 'terminal' || tab.id === 'review' || tab.id === 'computer';
+                void executeNavigation('shell.column.set', { column: 'side', visible: !active,
+                    ...(!active || togglesPresenter ? { tab: tab.id } : {}),
+                }, { kind: 'shell.column', column: 'side', read: () => model.navigation.readColumn('side') });
+            },
         });
     }
-    if (terminal.available) {
-        // The terminal closes the machine group, ahead of any plugin tabs.
-        const firstPlugin = actions.findIndex((action) => action.group === 'plugins');
-        actions.splice(firstPlugin === -1 ? actions.length : firstPlugin, 0, {
-            id: 'terminal', label: t('settings.terminal'), icon: 'terminal', group: 'machine', active: terminal.active, onPress: terminal.onPress,
-            badge: terminal.active ? undefined : <SessionTerminalRailBadge sessionId={model.sessionId} serverId={model.pluginRuntime.serverId ?? null} />,
-        });
-    }
-    return <RightSidebarActionRail surfaceId="sessionRail" actions={actions} testID="session-action-rail" testIDPrefix="session-action-rail" />;
+    const openCustomizer = () => { void model.navigation.openNavigationCustomizer(); };
+    return <RightSidebarActionRail surfaceId="sessionRail" actions={actions} testID="session-action-rail" testIDPrefix="session-action-rail"
+        onOpenCustomizer={openCustomizer} />;
 });

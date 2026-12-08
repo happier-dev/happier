@@ -1,6 +1,7 @@
 import type { PluginUiPlatform, PluginUiThemeV1 } from '@happier-dev/plugin-sdk/ui';
 import type { HappierRaisedEdge } from '../presentation/layout/raisedEdge.js';
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
+import type { PluginTranslate } from './translation.js';
 
 /** Semantic theme facts presentation may consume without importing host transport. */
 export type HappierUiTheme = PluginUiThemeV1;
@@ -73,6 +74,8 @@ export type HappierUiTypography = Readonly<Record<HappierTypeRole, HappierTypeRo
    * draw in the host's exact family. Absent, a numeric weight applies.
    */
   weights?: Readonly<Record<'regular' | 'medium' | 'semiBold' | 'bold', HappierFontFace>>;
+  /** The host's mono face, for titles that are identifiers (a host name, a path). Absent, the platform's monospace. */
+  mono?: HappierFontFace;
 }>;
 
 /**
@@ -101,6 +104,11 @@ export type HappierUiPalette = Readonly<{
   /** The hairline between the rows of a sheet, from the rows' text edge to their trailing inset. */
   rowDivider: string;
   /**
+   * The one list-row rule between rows of two or more lines, at one perceived weight in light and dark (the host's
+   * divider ink). Absent, the rule takes `rowDivider`.
+   */
+  listRowRule?: string;
+  /**
    * The separator between groups of a sheet's rows (`HappierPageSheetGroup`): content width and
    * lighter than `rowDivider`, so a group edge reads as a pause inside the section, not an edge.
    */
@@ -120,9 +128,18 @@ export type HappierUiPalette = Readonly<{
   accentGloss?: HappierRaisedEdge;
   /** The ring or fill that marks the chosen tile. */
   selection: string;
+  /**
+   * The lightest selection: the faint ink filling a chosen choice row or cell edge to edge (a flow's
+   * `HappierRadioChoiceList` rows), a third of the page's selection fill. Absent, the hover fill.
+   */
+  choiceSelected?: string;
+  /** A radio mark's unchosen ring. Absent, the muted text ink. */
+  radioInactive?: string;
   switchTrackOn: string;
   switchTrackOff: string;
   switchThumb: string;
+  /** Off-state thumb; absent, existing custom palettes keep their shared thumb. */
+  switchThumbOff?: string;
   /** A segmented control's track and its selected segment. */
   segmentTrack: string;
   segmentThumb: string;
@@ -139,6 +156,12 @@ export type HappierUiPalette = Readonly<{
    */
   navigationSelected: string;
   navigationHover: string;
+  /**
+   * The ink fill under a destination's chosen page tab: the one page-tab presentation built-in and plugin
+   * detail pages share (no track, glyph beside label). In-body Tabs keep their underline. Absent, the
+   * snapshot's control fill.
+   */
+  pageTabSelected?: string;
   /**
    * The host's quiet inset surface, a hair off the page: a dense collection's group band and the
    * retained-content freshness line.
@@ -178,11 +201,7 @@ export type HappierUiLocalization = Readonly<{
    * never to the raw key — so a missing translation degrades to author-supplied
    * text instead of rendering `plugin.some.key` at the user.
    */
-  translate: (
-    key: string,
-    fallback?: string,
-    values?: Readonly<Record<string, string | number>>,
-  ) => string;
+  translate: PluginTranslate;
 }>;
 
 /**

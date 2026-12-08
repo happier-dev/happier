@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { setSessionTitle } from './setSessionTitle';
+
 const { updateSessionMetadataForTargetMock } = vi.hoisted(() => ({
   updateSessionMetadataForTargetMock: vi.fn(),
 }));
@@ -9,6 +11,18 @@ vi.mock('./updateSessionMetadataForTarget', () => ({
 }));
 
 describe('setSessionTitle', () => {
+  it('preserves a manual rename made while the background request was running', async () => {
+    const manualTitle = { summary: { text: 'My title', updatedAt: 20 } };
+    updateSessionMetadataForTargetMock.mockImplementationOnce(async ({ updater }: {
+      updater: (metadata: Record<string, unknown>) => Record<string, unknown>;
+    }) => ({ ok: true, sessionId: 's1', version: 3, metadata: updater(manualTitle) }));
+
+    await expect(setSessionTitle({ credentials: { token: 'token' } as never, idOrPrefix: 's1', title: 'Late automatic title',
+      backgroundTask: { startedAt: 10, expectedTitle: 'Previous automatic title' },
+    })).resolves.toEqual({ ok: false, code: 'conflict' });
+    expect(manualTitle).toEqual({ summary: { text: 'My title', updatedAt: 20 } });
+  });
+
   it('routes display.title writes through the session-state target updater', async () => {
     updateSessionMetadataForTargetMock.mockImplementationOnce(async ({ updater }: {
       updater: (metadata: Record<string, unknown>) => Record<string, unknown>;
@@ -24,7 +38,6 @@ describe('setSessionTitle', () => {
       }),
     }));
 
-    const { setSessionTitle } = await import('./setSessionTitle');
     await expect(setSessionTitle({
       credentials: { token: 'token' } as never,
       idOrPrefix: 's1',
@@ -48,12 +61,10 @@ describe('setSessionTitle', () => {
   });
 
   it('maps target metadata authorization failures through the session-state port contract', async () => {
-    updateSessionMetadataForTargetMock.mockRejectedValueOnce(Object.assign(new Error('not authenticated'), {
-      code: 'not_authenticated',
+    updateSessionMetadataForTargetMock.mockRejectedValueOnce(Object.assign(new Error('access denied'), {
       status: 403,
     }));
 
-    const { setSessionTitle } = await import('./setSessionTitle');
     await expect(setSessionTitle({
       credentials: { token: 'token' } as never,
       idOrPrefix: 's1',
@@ -71,7 +82,6 @@ describe('setSessionTitle', () => {
       metadata: updater({ summary: { text: 'Current', updatedAt: 10 } }),
     }));
 
-    const { setSessionTitle } = await import('./setSessionTitle');
     await expect(setSessionTitle({
       credentials: { token: 'token' } as never,
       idOrPrefix: 's1',
@@ -85,7 +95,6 @@ describe('setSessionTitle', () => {
       { code: 'conflict' },
     ));
 
-    const { setSessionTitle } = await import('./setSessionTitle');
     await expect(setSessionTitle({
       credentials: { token: 'token' } as never,
       idOrPrefix: 's1',
@@ -99,7 +108,6 @@ describe('setSessionTitle', () => {
       code: 'session_lookup_timeout',
     });
 
-    const { setSessionTitle } = await import('./setSessionTitle');
     await expect(setSessionTitle({
       credentials: { token: 'token' } as never,
       idOrPrefix: 'c123456789012345678901234',

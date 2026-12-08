@@ -1,3 +1,8 @@
+mod cookie_store;
+mod cookie_types;
+mod diagnostics;
+mod login_cookies;
+mod keyboard;
 mod platform;
 mod types;
 
@@ -7,14 +12,20 @@ pub(crate) use platform::{
 pub(crate) use types::DesktopBrowserPlatform;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
+use diagnostics::DiagnosticsQueue;
+#[cfg(test)]
+use diagnostics::{
+    DESKTOP_BROWSER_DIAGNOSTICS_BUFFER_CAP, DESKTOP_BROWSER_DIAGNOSTICS_BYTES_CAP,
+    DESKTOP_BROWSER_DIAGNOSTICS_MAX_MESSAGE_BYTES,
+};
 use std::path::{Component, Path, PathBuf};
 #[cfg(test)]
 use std::sync::Arc;
 use std::sync::{Arc as StdArc, Mutex, Weak};
 use tauri::{Emitter, Manager, Runtime, State, Window};
 use types::{
-    DesktopBrowserAvailability, DesktopBrowserBoundsPayload, DesktopBrowserCaptureClipRect,
+    DesktopBrowserAvailability, DesktopBrowserBoundsPayload,
     DesktopBrowserCaptureErrorCode, DesktopBrowserCaptureRecordingFrameRequest,
     DesktopBrowserCaptureRecordingFrameResult, DesktopBrowserCaptureSnapshotRequest,
     DesktopBrowserCaptureSnapshotResult, DesktopBrowserCapturedRecordingFrame,
@@ -27,23 +38,6 @@ use types::{
 };
 use url::Url;
 
-/// Upper bound on buffered diagnostics batch envelopes per view. A chatty page can post
-/// continuously; beyond this many unread entries we drop the oldest so the buffer can never grow
-/// unbounded between drains.
-const DESKTOP_BROWSER_DIAGNOSTICS_BUFFER_CAP: usize = 2000;
-
-/// Upper bound on the total bytes of buffered diagnostics envelopes per view. The entry-count cap
-/// alone cannot bound memory: a page can post a small number of multi-MB envelopes and stay under
-/// the count cap while pinning unbounded heap. Once the running byte total exceeds this we evict the
-/// oldest entries until back under budget (in addition to the count cap).
-const DESKTOP_BROWSER_DIAGNOSTICS_BYTES_CAP: usize = 8 * 1024 * 1024;
-
-/// Upper bound on a single buffered diagnostics envelope. A single post larger than this is dropped
-/// outright rather than buffered — it can never fit under the aggregate budget and would force every
-/// other queued envelope to be evicted. Mirrors the per-line ceiling the canonical bounded JSONL
-/// reader enforces on the daemon side.
-const DESKTOP_BROWSER_DIAGNOSTICS_MAX_MESSAGE_BYTES: usize = 1024 * 1024;
-
 type NativeSnapshotCompletion =
     Box<dyn FnOnce(Result<DesktopBrowserCapturedSnapshot, String>) + Send>;
 type NativeScriptCompletion = Box<dyn FnOnce(String) + Send>;
@@ -55,6 +49,13 @@ type PendingNativeCapture =
     tokio::sync::oneshot::Receiver<Result<NativeCapturedSnapshot, DesktopBrowserCaptureErrorCode>>;
 
 pub(crate) trait DesktopBrowserWebViewHandle {
+    fn login_cookies_available(&self) -> Result<(), login_cookies::LoginImportCode> {
+        Err(login_cookies::LoginImportCode::EngineUnsupported)
+    }
+    fn set_login_cookie(&self, cookie: &login_cookies::LoginCookie, completion: login_cookies::CookieCompletion) -> Result<(), login_cookies::LoginImportCode> {
+        let _ = (cookie, completion);
+        Err(login_cookies::LoginImportCode::EngineUnsupported)
+    }
     fn load_url(&self, url: &str) -> Result<(), String>;
     fn navigation_state(&self) -> Result<(bool, bool), String>;
     fn current_url(&self) -> Result<Option<String>, String> {
@@ -113,6 +114,8 @@ struct DesktopBrowserViewState {
     profile_id: String,
     last_bounds: Option<types::DesktopBrowserBoundsRect>,
     visible: bool,
+    pointer_passthrough: bool,
+    local_preview: bool,
     requested_url: String,
     navigation_generation: u64,
     pending_generation_url: Option<String>,
@@ -130,6 +133,11 @@ struct DesktopBrowserViewState {
     rename_all_fields = "camelCase"
 )]
 enum DesktopBrowserViewEvent {
+    KeyboardShortcut {
+        browser_session_id: String,
+        view_id: String,
+        event: keyboard::BrowserKeyboardEvent,
+    },
     PageInfoChanged {
         browser_session_id: String,
         view_id: String,
@@ -163,7 +171,7 @@ struct DesktopBrowserProfileState {
 /// injected devtools through `window.ipc.postMessage(...)`. The IPC handler closure clones this
 /// `Arc` (mirroring how `DesktopBrowserPageInfoSink` clones the shared state `Arc`) and pushes the
 /// posted strings into it; `desktop_browser_drain_diagnostics` swaps the contents out.
-type DesktopBrowserDiagnosticsBuffer = StdArc<Mutex<VecDeque<String>>>;
+type DesktopBrowserDiagnosticsBuffer = StdArc<Mutex<DiagnosticsQueue>>;
 
 #[derive(Debug, Default)]
 struct DesktopBrowserStateInner {
@@ -390,7 +398,9 @@ impl DesktopBrowserState {
                 DesktopBrowserViewState {
                     profile_id: request.profile_id,
                     last_bounds: None,
-                    visible: true,
+                    visible: false,
+                    pointer_passthrough: false,
+                    local_preview: request.local_preview,
                     requested_url: request.url.clone(),
                     navigation_generation: 0,
                     pending_generation_url: None,
@@ -505,10 +515,15 @@ impl DesktopBrowserState {
         }
         // The source owns this probe, not the capture caller: caller-supplied JavaScript could
         // claim `false` and bypass admission. Annotation and recording share the same policy.
-        let privacy_script: String = serde_json::from_str(include_str!(
+        #[derive(serde::Deserialize)]
+        struct SensitiveFieldsProbe {
+            expression: String,
+        }
+        let privacy_script = serde_json::from_str::<SensitiveFieldsProbe>(include_str!(
             "../../../../../packages/protocol/src/browser/context/sensitiveFieldsExpression.json"
         ))
-        .map_err(|_| DesktopBrowserCaptureErrorCode::CaptureFailed)?;
+        .map_err(|_| DesktopBrowserCaptureErrorCode::CaptureFailed)?
+        .expression;
         let source = native_capture_source(&key)
             .map_err(|_| DesktopBrowserCaptureErrorCode::CaptureFailed)?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -601,23 +616,6 @@ impl DesktopBrowserState {
                 .unavailable_capture_result(DesktopBrowserCaptureErrorCode::ViewUnavailable);
         }
 
-        // ANNO-3: crop the full-frame capture to the union-of-targets clip (device px) when the
-        // annotation editor supplies one, so the persisted media is the crop — not the whole page.
-        // The crop is engine-agnostic (operates on the returned PNG) + clamps to the buffer bounds.
-        if let Some(clip) = request.clip {
-            snapshot = match crop_snapshot_png(snapshot, clip) {
-                Ok(cropped) => cropped,
-                Err(_) => {
-                    return self
-                        .unavailable_capture_result(DesktopBrowserCaptureErrorCode::CaptureFailed);
-                }
-            };
-            if !is_valid_native_snapshot(&snapshot) {
-                return self
-                    .unavailable_capture_result(DesktopBrowserCaptureErrorCode::CaptureFailed);
-            }
-        }
-
         snapshot.browser_session_id = request.browser_session_id;
         snapshot.view_id = request.view_id;
         snapshot.navigation_generation = request.navigation_generation;
@@ -680,13 +678,6 @@ impl DesktopBrowserState {
             );
         }
 
-        if snapshot.size_bytes > request.max_bytes {
-            return DesktopBrowserCaptureRecordingFrameResult::unavailable(
-                self.availability(),
-                DesktopBrowserCaptureErrorCode::CaptureTooLarge,
-            );
-        }
-
         let png_bytes = match decode_snapshot_png_bytes(&snapshot.bytes_base64) {
             Some(bytes) => bytes,
             None => {
@@ -696,15 +687,6 @@ impl DesktopBrowserState {
                 );
             }
         };
-
-        // Defense-in-depth: the decoded length is the authoritative on-disk size; reject if it
-        // somehow exceeds the cap even though the reported size_bytes did not.
-        if png_bytes.len() > request.max_bytes {
-            return DesktopBrowserCaptureRecordingFrameResult::unavailable(
-                self.availability(),
-                DesktopBrowserCaptureErrorCode::CaptureTooLarge,
-            );
-        }
 
         let recording_root = recording_frame_root(
             &self
@@ -764,7 +746,7 @@ impl DesktopBrowserState {
         };
 
         if with_native_handle(&key, |handle| {
-            handle.set_bounds(request.rect, request.visible)
+            handle.set_bounds(request.rect, request.visible && !view.pointer_passthrough)
         })
         .is_err()
         {
@@ -781,18 +763,21 @@ impl DesktopBrowserState {
         request: DesktopBrowserPointerPassthroughPayload,
     ) -> DesktopBrowserCommandResult {
         let key = view_key(&request.browser_session_id, &request.view_id);
-        if !self.view_exists(&key) {
+        let mut inner = self.inner.lock().expect("browser state lock poisoned");
+        let Some(view) = inner.views.get_mut(&key) else {
             return self.unavailable_result();
-        }
+        };
 
         if with_native_handle(&key, |handle| {
-            handle.set_pointer_passthrough(request.ignore)
+            // Wry implements passthrough by hiding. Restoring pointer input must not show a
+            // guest hidden by the presentation owner, nor may bounds undo an active drag.
+            handle.set_pointer_passthrough(request.ignore || !view.visible)
         })
         .is_err()
         {
             return self.unavailable_result();
         }
-
+        view.pointer_passthrough = request.ignore;
         self.success_result()
     }
 
@@ -830,12 +815,16 @@ impl DesktopBrowserState {
             buffer.clone()
         };
 
-        let messages: Vec<String> = {
+        let (messages, dropped_message_count) = {
             let mut entries = buffer.lock().expect("browser diagnostics lock poisoned");
-            entries.drain(..).collect()
+            entries.drain()
         };
 
-        DesktopBrowserDrainDiagnosticsResult::success(self.availability(), messages)
+        DesktopBrowserDrainDiagnosticsResult::success(
+            self.availability(),
+            messages,
+            dropped_message_count,
+        )
     }
 
     fn eval_view_script(
@@ -945,6 +934,24 @@ impl DesktopBrowserState {
             .join("profiles")
             .join(stable_path_segment(profile_id))
     }
+}
+
+pub(crate) fn desktop_browser_availability_init_script() -> String {
+    // The same platform owner serves IPC and document-start admission. A later
+    // component probe must not replace an already selected engine or its history.
+    let payload = serde_json::to_string(&desktop_browser_get_availability())
+        .expect("desktop browser availability is serializable");
+    format!("Object.defineProperty(window, '__HAPPIER_DESKTOP_BROWSER_AVAILABILITY__', {{ value: {payload} }});")
+}
+
+#[tauri::command]
+pub async fn desktop_browser_apply_login_cookies<R: Runtime>(window: Window<R>, request: login_cookies::CookieApplyRequest) -> login_cookies::CookieApplyResult {
+    login_cookies::apply_login_cookies(window, request).await
+}
+
+#[tauri::command]
+pub fn desktop_browser_get_native_passkey_availability(state: State<'_, DesktopBrowserState>, request: login_cookies::NativeLoginDestination) -> login_cookies::NativePasskeyAvailability {
+    login_cookies::get_native_passkey_availability(state, request)
 }
 
 #[tauri::command]
@@ -1261,99 +1268,6 @@ fn is_valid_native_snapshot(snapshot: &DesktopBrowserCapturedSnapshot) -> bool {
         && !snapshot.bytes_base64.is_empty()
 }
 
-/// ANNO-3: crop a full-frame PNG snapshot to the device-pixel clip rect. Engine-agnostic — it
-/// decodes the returned PNG (the producer always emits 8-bit RGBA), clamps the clip to the actual
-/// buffer bounds (an off-screen / oversized marquee can never read outside the surface), crops, and
-/// re-encodes. Returns an error (mapped to `CaptureFailed`) for a non-RGBA8 PNG or an empty/zero-area
-/// clamped clip rather than fabricating a partial image. Not platform-gated: it operates purely on
-/// the PNG bytes so the crop math is identical on every host and unit-testable without a real WebView.
-fn crop_snapshot_png(
-    snapshot: DesktopBrowserCapturedSnapshot,
-    clip: DesktopBrowserCaptureClipRect,
-) -> Result<DesktopBrowserCapturedSnapshot, String> {
-    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-
-    let raw = BASE64_STANDARD
-        .decode(snapshot.bytes_base64.as_bytes())
-        .map_err(|error| format!("snapshot crop base64 decode failed: {error}"))?;
-    let decoder = png::Decoder::new(raw.as_slice());
-    let mut reader = decoder
-        .read_info()
-        .map_err(|error| format!("snapshot crop PNG header read failed: {error}"))?;
-    let mut buffer = vec![0u8; reader.output_buffer_size()];
-    let info = reader
-        .next_frame(&mut buffer)
-        .map_err(|error| format!("snapshot crop PNG decode failed: {error}"))?;
-    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
-        return Err("snapshot crop requires an 8-bit RGBA PNG".to_string());
-    }
-    let source_width = info.width;
-    let source_height = info.height;
-    if source_width == 0 || source_height == 0 {
-        return Err("snapshot crop source has zero dimensions".to_string());
-    }
-
-    // Clamp the clip to the captured buffer bounds.
-    let x = clip.x.min(source_width);
-    let y = clip.y.min(source_height);
-    let width = clip.width.min(source_width - x);
-    let height = clip.height.min(source_height - y);
-    if width == 0 || height == 0 {
-        return Err("snapshot crop clip has zero clamped area".to_string());
-    }
-
-    let source_stride = (source_width as usize)
-        .checked_mul(4)
-        .ok_or_else(|| "snapshot crop source stride overflowed".to_string())?;
-    let crop_stride = (width as usize)
-        .checked_mul(4)
-        .ok_or_else(|| "snapshot crop stride overflowed".to_string())?;
-    let crop_len = crop_stride
-        .checked_mul(height as usize)
-        .ok_or_else(|| "snapshot crop buffer size overflowed".to_string())?;
-    let mut cropped = vec![0u8; crop_len];
-    for row in 0..height as usize {
-        let src_start = (y as usize + row)
-            .checked_mul(source_stride)
-            .and_then(|offset| offset.checked_add(x as usize * 4))
-            .ok_or_else(|| "snapshot crop source offset overflowed".to_string())?;
-        let dst_start = row * crop_stride;
-        cropped[dst_start..dst_start + crop_stride]
-            .copy_from_slice(&buffer[src_start..src_start + crop_stride]);
-    }
-
-    let bytes = encode_rgba8_png(width, height, &cropped)?;
-    let size_bytes = bytes.len();
-    Ok(DesktopBrowserCapturedSnapshot {
-        width,
-        height,
-        size_bytes,
-        bytes_base64: BASE64_STANDARD.encode(&bytes),
-        ..snapshot
-    })
-}
-
-/// Encodes an 8-bit RGBA buffer as PNG bytes. Platform-agnostic (the macOS capture path has its own
-/// `encode_rgba_png` behind `cfg(target_os = "macos")`; this one is used by the host-side crop seam
-/// so cropping works and is testable on every platform).
-fn encode_rgba8_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder
-        .write_header()
-        .map_err(|error| format!("snapshot crop PNG header write failed: {error}"))?;
-    writer
-        .write_image_data(rgba)
-        .map_err(|error| format!("snapshot crop PNG data write failed: {error}"))?;
-    drop(writer);
-    if bytes.is_empty() {
-        return Err("snapshot crop produced empty PNG data".to_string());
-    }
-    Ok(bytes)
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct DesktopBrowserPageInfoSink {
     key: DesktopBrowserViewKey,
@@ -1369,6 +1283,20 @@ enum DesktopBrowserPageLoadEvent {
 impl DesktopBrowserPageInfoSink {
     fn new(key: DesktopBrowserViewKey, inner: StdArc<Mutex<DesktopBrowserStateInner>>) -> Self {
         Self { key, inner }
+    }
+
+    fn allow_navigation_response(&self, status: u16, headers: &[(String, String)]) -> bool {
+        let local_preview = self.inner.lock().expect("browser state lock poisoned")
+            .views.get(&self.key).is_some_and(|view| view.local_preview);
+        if local_preview && status == 503 && headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("x-happier-preview-transport-unavailable") && value == "1"
+        }) {
+            // HTTP refusal is a completed network response, so WK's failure delegate never fires.
+            // Only the proxy sets this marker; the shared response owner strips upstream copies.
+            self.record_load_failure();
+            return false;
+        }
+        true
     }
 
     fn record_requested_navigation(&self, url: String) {
@@ -1416,6 +1344,16 @@ impl DesktopBrowserPageInfoSink {
     fn record_error(&self, url: String, reason: String) {
         self.with_view(|view| {
             view.last_error = Some(DesktopBrowserPageNavigationIssue { url, reason });
+            view.loading_state = DesktopBrowserViewLoadingState::Failed;
+        });
+    }
+
+    fn record_load_failure(&self) {
+        self.with_view(|view| {
+            view.last_error = Some(DesktopBrowserPageNavigationIssue {
+                url: view.requested_url.clone(),
+                reason: "webview_load_failed".to_string(),
+            });
             view.loading_state = DesktopBrowserViewLoadingState::Failed;
         });
     }
@@ -1474,11 +1412,8 @@ impl DesktopBrowserDiagnosticsSink {
     /// the oldest entries once a per-view bound is exceeded. A `Disabled` sink ignores the post.
     /// Shared by the real IPC handler closure and the fake host so both exercise the same cap path.
     ///
-    /// Three independent bounds keep the buffer from growing unbounded between drains:
-    /// - `DESKTOP_BROWSER_DIAGNOSTICS_MAX_MESSAGE_BYTES`: a single oversized envelope is dropped
-    ///   outright (it can never fit under the aggregate budget).
-    /// - `DESKTOP_BROWSER_DIAGNOSTICS_BUFFER_CAP`: entry-count ceiling.
-    /// - `DESKTOP_BROWSER_DIAGNOSTICS_BYTES_CAP`: aggregate byte budget across all buffered entries.
+    /// The queue owns retention and incremental accounting. Loss also notifies the consumer,
+    /// including when an oversized post leaves no envelope to drain.
     fn record_message(&self, message: String) {
         let Self::Enabled {
             buffer, notifier, ..
@@ -1486,21 +1421,8 @@ impl DesktopBrowserDiagnosticsSink {
         else {
             return;
         };
-        if message.len() > DESKTOP_BROWSER_DIAGNOSTICS_MAX_MESSAGE_BYTES {
-            return;
-        }
         let mut entries = buffer.lock().expect("browser diagnostics lock poisoned");
-        entries.push_back(message);
-        while entries.len() > DESKTOP_BROWSER_DIAGNOSTICS_BUFFER_CAP {
-            entries.pop_front();
-        }
-        let mut buffered_bytes: usize = entries.iter().map(String::len).sum();
-        while buffered_bytes > DESKTOP_BROWSER_DIAGNOSTICS_BYTES_CAP {
-            match entries.pop_front() {
-                Some(dropped) => buffered_bytes = buffered_bytes.saturating_sub(dropped.len()),
-                None => break,
-            }
-        }
+        entries.record(message);
         drop(entries);
         if let Some((key, notifier)) = notifier {
             (notifier.0)(DesktopBrowserViewEvent::DiagnosticsAvailable {
@@ -1546,10 +1468,16 @@ fn read_native_page_info(
             current_url: native_url
                 .filter(|url| is_allowed_external_url(url))
                 .or_else(|| {
-                    inner
-                        .published_page_info
-                        .get(key)
-                        .and_then(|(info, _)| info.current_url.clone())
+                    // Only a dead renderer may reuse the last observed native URL.
+                    // Live navigation callbacks must never be shadowed by an older publication.
+                    (view.loading_state == DesktopBrowserViewLoadingState::Crashed)
+                        .then(|| {
+                            inner
+                                .published_page_info
+                                .get(key)
+                                .and_then(|(info, _)| info.current_url.clone())
+                        })
+                        .flatten()
                 })
                 .or_else(|| view.current_url.clone()),
             title: view.title.clone(),
@@ -1803,8 +1731,14 @@ impl WryDesktopBrowserView {
         let title_info = page_info.clone();
         #[cfg(target_os = "macos")]
         let crash_info = page_info.clone();
+        #[cfg(target_os = "macos")]
+        let failed_load_info = page_info.clone();
+        #[cfg(target_os = "macos")]
+        let response_info = page_info.clone();
         let load_info = page_info.clone();
         let history_info = page_info;
+        let keyboard_info = history_info.clone();
+        let host_window = window.clone();
         let mut builder = wry::WebViewBuilder::new_with_web_context(&mut context)
             .with_id(view_id)
             .with_url(url)
@@ -1854,6 +1788,19 @@ impl WryDesktopBrowserView {
                 let message = request.into_body();
                 if message == "happier:history-changed" {
                     publish_native_page_info(&history_info.key, &history_info.inner);
+                } else if let Some(event) = keyboard::parse_keyboard_message(&message) {
+                    // Focusing a DOM field cannot release the child view's native responder.
+                    if let Some(host) = host_window.app_handle().get_webview_window(host_window.label()) {
+                        let _ = host.set_focus();
+                    }
+                    let sender = keyboard_info.inner.lock().expect("browser state lock poisoned")
+                        .event_senders.get(&keyboard_info.key).cloned();
+                    if let Some(sender) = sender {
+                        (sender.0)(DesktopBrowserViewEvent::KeyboardShortcut {
+                            browser_session_id: keyboard_info.key.browser_session_id.clone(),
+                            view_id: keyboard_info.key.view_id.clone(), event,
+                        });
+                    }
                 } else {
                     diagnostics.record_message(message);
                 }
@@ -1871,7 +1818,11 @@ impl WryDesktopBrowserView {
                 .with_data_store_identifier(hash128(profile_dir.to_string_lossy().as_bytes()))
                 .with_on_web_content_process_terminate_handler(move || {
                     crash_info.record_crash();
-                });
+                })
+                .with_on_page_load_failed_handler(move || {
+                    failed_load_info.record_load_failure();
+                })
+                .with_navigation_response_handler(move |status, headers| response_info.allow_navigation_response(status, headers));
         }
 
         let webview = builder
@@ -1886,11 +1837,15 @@ impl WryDesktopBrowserView {
 }
 
 impl DesktopBrowserWebViewHandle for WryDesktopBrowserView {
+    fn login_cookies_available(&self) -> Result<(), login_cookies::LoginImportCode> {
+        cookie_store::available()
+    }
+
+    fn set_login_cookie(&self, cookie: &login_cookies::LoginCookie, completion: login_cookies::CookieCompletion) -> Result<(), login_cookies::LoginImportCode> {
+        cookie_store::set(&self.webview, cookie, completion)
+    }
     fn current_url(&self) -> Result<Option<String>, String> {
-        self.webview
-            .url()
-            .map(Some)
-            .map_err(|error| error.to_string())
+        self.webview.url().map(Some).map_err(|error| error.to_string())
     }
     fn navigation_state(&self) -> Result<(bool, bool), String> {
         Ok((
@@ -2045,6 +2000,7 @@ fn capture_wry_webview_snapshot(
                 mime_type: "image/png".to_string(),
                 width: encoded.width,
                 height: encoded.height,
+                scale_factor: encoded.width as f64 / size.width,
                 size_bytes,
                 bytes_base64: BASE64_STANDARD.encode(encoded.bytes),
             })

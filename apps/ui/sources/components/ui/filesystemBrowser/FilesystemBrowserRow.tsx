@@ -10,8 +10,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { HappierTreeRow, resolveHappierTreeRowIndentPx } from '@happier-dev/plugin-ui/presentation';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { resolveFilesystemErrorReason } from './filesystemErrorReason';
-import { isHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { isFilesystemErrorRetryable, resolveFilesystemErrorReason } from './filesystemErrorReason';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SelectionCheckGlyph, type SelectionCheckState } from '@/components/ui/selection/SelectionCheckGlyph';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -81,8 +81,6 @@ export type FilesystemBrowserRowProps = Readonly<{
     testID?: string;
     density?: ItemProps['density'];
     showDivider?: boolean;
-    basePaddingLeft?: number;
-    depthIndent?: number;
     paddingRight?: number;
     style?: ItemProps['style'] & React.ComponentProps<typeof HappierTreeRow>['style'];
     onRetryError?: (node: FilesystemBrowserNode) => void | Promise<void>;
@@ -98,15 +96,12 @@ export function FilesystemBrowserRow(props: FilesystemBrowserRowProps): React.Re
     const presentationTheme = usePluginUiTheme(theme);
     const phone = useDeviceType() === 'phone';
     const reducedMotion = useReducedMotionPreference();
-    const paddingLeft = resolveHappierTreeRowIndentPx(props.node.depth, {
-        ...(props.basePaddingLeft === undefined ? {} : { basePaddingPx: props.basePaddingLeft }),
-        ...(props.depthIndent === undefined ? {} : { indentStepPx: props.depthIndent }),
-    });
+    const paddingLeft = resolveHappierTreeRowIndentPx(props.node.depth);
     const table = props.rowPresentation === 'table';
     const showDivider = props.showDivider === true;
 
     const errorNode = props.node;
-    const touch = isHappierTouchPrimaryPointer(Platform.OS);
+    const touch = useHappierTouchPrimaryPointer(Platform.OS);
     const treeTouch = touch || phone;
     const selection = props.selection ? (
         <IconButton
@@ -126,7 +121,7 @@ export function FilesystemBrowserRow(props: FilesystemBrowserRowProps): React.Re
         ? (
             // Pane-states lab 0 "N": a folder that could not be listed is one quiet line in the tree — what
             // failed, the cause, and an inline retry of that folder. The raw error stays on the QA channel.
-            <View style={{ paddingLeft: Math.max(0, paddingLeft - (props.basePaddingLeft ?? 12)) }}>
+            <View style={{ paddingLeft: resolveHappierTreeRowIndentPx(props.node.depth, { basePaddingPx: 0 }) }}>
                 <SurfaceStateCard
                     testID={props.testID ? `${props.testID}-folder-error` : undefined}
                     size="line"
@@ -134,8 +129,8 @@ export function FilesystemBrowserRow(props: FilesystemBrowserRowProps): React.Re
                     title={t('files.repositoryFolderLoadFailed')}
                     reason={resolveFilesystemErrorReason(errorNode.errorMessage)}
                     diagnosticCode={errorNode.errorMessage ?? null}
-                    action={props.onRetryError
-                        ? { label: t('surfaceState.tryAgain'), onPress: () => props.onRetryError!(errorNode) }
+                    action={props.onRetryError && isFilesystemErrorRetryable(errorNode.errorMessage)
+                        ? { label: t('common.retry'), onPress: () => props.onRetryError!(errorNode) }
                         : undefined}
                 />
             </View>

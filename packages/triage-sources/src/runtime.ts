@@ -7,7 +7,22 @@
  * this subpath rather than eagerly traversing that UI surface.
  */
 export * from './ui/sourcePanelProtocol.js';
+export {
+  createTriageIssueEventSourceSetupV1,
+  TriageIssueEventSetupInputV1Schema, TriageIssueEventSourceConfigV1Schema, TriageIssueTransitionV1Schema,
+  TriageIssueInvestigationV1Schema,
+  TRIAGE_ISSUE_DEFAULT_CHECK_PERIOD_MS_V1, TRIAGE_ISSUE_EVENT_LOCAL_ID_V1,
+  TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1, TRIAGE_ISSUE_BACKGROUND_LOCAL_ID_V1,
+  TRIAGE_ISSUE_NOTIFICATION_CATEGORY_ID_V1,
+  createTriageIssueEventSetupInputHintsV1, triageIssueWatchOptionIdsV1,
+} from './observations/issueSource.js';
+export { createTriageIssueWatchOptionsV1 } from './observations/issueWatchOptions.js';
+export type { TriageIssueEventSourceConfigV1, TriageIssueTransitionV1 } from './observations/issueSource.js';
+export { createTriageIssueEventSourceAdapterV1, createTriageIssueHistoryGapResetV1 } from './observations/issueObserver.js';
+export { TRIAGE_ISSUE_CHECKPOINT_COLLECTION_V1 } from './observations/issueCheckpoint.js';
+export type { TriageIssueObserverProviderV1 } from './observations/issueObserver.js';
 export { scanTriageSelectedScopeUnitsV1 } from './paging/selectedScopes.js';
+export { listTriageIssueSubjectPageV1 } from './paging/issueSubjects.js';
 export {
   readTriageSourceAccountListingV1,
   type TriageSourceAccountListerV1,
@@ -17,6 +32,7 @@ export {
 export {
   materializeTriageSourceAuthorizationV1,
   readTriageSourceAuthorizationV1,
+  TriageSourceAuthorizationErrorV1,
   type TriageListedAccountMaterializerV1,
   type TriageSourceAuthorizationFailureReasonV1,
   type TriageSourceAuthorizationOutcomeV1,
@@ -28,6 +44,7 @@ export {
   readCurrentTriageConfiguredSourceInstanceV1,
   type CurrentTriageConfiguredSourceInstanceV1,
 } from './authorization/configuredSourceCurrentness.js';
+export { hasExplicitMergeMessage, MERGE_MESSAGE_STRIPPING_UNAVAILABLE, stripAgentCoAuthorTrailers } from './mergeMessage.js';
 export { admitForgeRequestUrl } from './http/forgeRequestUrl.js';
 export {
   createBoundedInvocation,
@@ -51,3 +68,21 @@ export {
 export {
   fitComposerReferenceResolutionPrefixV1,
 } from './projection/composerReferenceResolution.js';
+export {
+  requestTriageSessionHandoffV1,
+  prepareTriageSessionHandoffV1,
+  settleTriageSessionHandoffV1,
+  TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
+  readTriageSessionHandoffChoicesV1,
+  type TriageSessionHandoffHostV1,
+  type TriageSessionHandoffChoicesReadOutcomeV1,
+} from './sessionHandoff.js';
+export { publishTriageAttentionV1 } from './observations/attention.js';
+export { publishTriageIssueTransitionV1 } from './observations/issueTransition.js';
+export { shouldCompleteTriagePostMutation, completeTriagePostMutationIfNeeded } from './invocation/postMutation.js';
+export { executeTriageReviewWorkspaceActionV1 } from './invocation/reviewWorkspace.js';
+export {
+  projectTriageSourceInvocationFailureV1,
+  projectTriageSourceReadFailureV1,
+  type TriageSourceReadFailureV1,
+} from './invocation/failure.js';

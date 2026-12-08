@@ -1,25 +1,34 @@
-import * as zMini from 'zod/mini';
+import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
+import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { WorkflowDestinationsV1Schema } from './workflowDestinationsV1.js';
+import { SessionManagedCreationV1Schema } from '../sessions/creation/sessionCreationCorrespondenceV1.js';
+import { SessionProjectFilesV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import {
   WorkflowTriggerListRequestV1Schema, WorkflowTriggerAddRequestV1Schema,
+  WorkflowSubjectsListRequestV1Schema, WorkflowSubjectsListResultV1Schema,
   WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerRemoveRequestV1Schema,
   WorkflowTriggerRunNowRequestV1Schema,
   WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema, WorkflowTriggerRemoveResultV1Schema,
-  SessionTriggerListRequestV1Schema, SessionTriggerAddRequestV1Schema,
-  SessionTriggerUpdateRequestV1Schema, SessionTriggerRemoveRequestV1Schema, SessionTriggerListResultV1Schema,
   WorkflowTriggerSummaryInputV1Schema,
+  WorkflowIntendedTriggerV1Schema,
 } from './triggers/workflowTriggerActionsV1.js';
 
 import { OPAQUE_CURSOR_SCHEMA } from '../automations/automationActionSpecsV1.js';
-import { AutomationV3RunMutationResponseSchema } from '../automations/automationApiV3.js';
+import { AutomationV3RunMutationResponseSchema, isTerminalAutomationRunStateV3 } from '../automations/automationApiV3.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
+import { AutomationTriggerIdSchema } from '../automations/automationTriggerIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import {
   WORKFLOW_ACTION_IDS_V1,
+  WORKFLOW_DEFINITION_GET_ACTION_ID_V1,
+  WORKFLOW_DEFINITION_LIST_ACTION_ID_V1,
+  WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
+  WORKFLOW_VALIDATE_ACTION_ID_V1,
   type WorkflowActionIdV1,
 } from '../actions/actionIds.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import {
@@ -35,6 +44,9 @@ import {
   WorkflowRunStartedByV1Schema,
   WorkflowReplayAgentOverrideV1Schema,
   WorkflowAcceptedInlineSourceV1Schema,
+  WorkflowAcceptedDirectSourceV1Schema,
+  WorkflowAcceptedSnapshotV1Schema,
+  WorkflowRunMockOutputsV1Schema,
 } from './workflowDefinitionV1.js';
 import { WorkflowAcceptedWorkspaceTargetV1Schema } from './workflowWorkspaceV1.js';
 import {
@@ -43,6 +55,7 @@ import {
   WorkflowValidationIssueV1Schema,
 } from './workflowV1.js';
 export { WorkflowValidationIssueV1Schema } from './workflowV1.js';
+import { WorkflowDefinitionEditabilityV1Schema } from './workflowValidationIssueV1.js';
 import {
   WorkflowCheckpointEnvelopeV1Schema,
   WorkflowDecimalV1Schema,
@@ -51,6 +64,7 @@ import {
   WorkflowInvocationDetailV1Schema,
   WorkflowInvocationLifecycleV1Schema,
   WorkflowInvocationRecordIdSchema,
+  WorkflowInvocationPathV1Schema,
   WorkflowInvocationRetryInputV1Schema,
   WorkflowMachineIdV1Schema,
   WorkflowResumeInputV1Schema,
@@ -59,6 +73,8 @@ import {
   WorkflowRunOriginV1Schema,
   WorkflowRunStateV1Schema,
   WorkflowRunSummaryV1Schema,
+  type WorkflowRunSummaryV1,
+  WorkflowRunLastStartedSummaryV1Schema,
   WorkflowUsageV1Schema,
   WorkflowNotificationConditionV1Schema,
   WorkflowOperationErrorCodeV1Schema,
@@ -66,6 +82,7 @@ import {
 import {
   WorkflowDefinitionIdV1Schema,
   WorkflowDirectRunAdmissionIdV1Schema,
+  WorkflowRunSeedAddressV1Schema,
 } from './workflowIdsV1.js';
 import { WorkflowInputNameSchema } from './workflowReferenceV1.js';
 import { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Schema } from './workflowDefinitionEditV1.js';
@@ -73,13 +90,14 @@ import { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResu
 export { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
 export type { WorkflowDefinitionCaptureRequestV1, WorkflowDefinitionCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
 import { WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
-import { WorkflowDefinitionRefV1StringSchema, parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
+import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema, parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowPluginSourceV1Schema } from './workflowPluginSourceContractV1.js';
+import { ProjectWorkflowTrustValueV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import { DiscussionAddressV1Schema, DiscussionMessageIdSchema } from '../discussions/references.js';
 import { WorkflowDiscussionOriginV1Schema, WorkflowRunOnCompleteV1Schema, WorkflowDiscussionResultDeliveryV1Schema } from './workflowDestinationsV1.js';
 export { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Schema } from './workflowDefinitionEditV1.js';
 
-const CursorSchema = OPAQUE_CURSOR_SCHEMA;
+const CursorSchema = lazyZodSchema(() => (OPAQUE_CURSOR_SCHEMA));
 // Artifact cursors encode a JSON object as base64url (starting `ey`). The
 // reserved phase belongs to the same list, after its Account Artifact pages.
 export const WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V1 = 'plugin-workflows_';
@@ -101,6 +119,8 @@ const WorkflowIngressCarrierV1Schema = lazyZodSchema(() => {
     defaults: z.optional(z.unknown()),
     roles: z.optional(z.unknown()),
     blocks: z.array(z.unknown()).check(z.minLength(1)),
+    onRunFailure: z.optional(z.array(z.unknown())),
+    alwaysAtEnd: z.optional(z.array(z.unknown())),
     finalOutput: z.optional(z.unknown()),
   });
   // Transport remains shallow so the iterative validator owns deep diagnostics.
@@ -124,16 +144,22 @@ const WorkflowInputsV1Schema = lazyZodSchema(() => z.record(z.string(), StrictJs
     }
   })));
 
-export const WorkflowValidateRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  definition: WorkflowIngressCarrierV1Schema,
-  inputs: z.optional(WorkflowInputsV1Schema),
-  target: z.optional(z.strictObject({ machineId: WorkflowMachineIdV1Schema })),
-}));
+const workflowValidationOptionsV1 = () => ({ inputs: z.optional(WorkflowInputsV1Schema),
+  target: z.optional(z.strictObject({ machineId: WorkflowMachineIdV1Schema })) });
+export const WorkflowValidateRequestV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...workflowValidationOptionsV1(), definition: WorkflowIngressCarrierV1Schema }),
+  z.strictObject({ ...workflowValidationOptionsV1(), workflow: WorkflowRepositoryRefV1Schema }),
+]));
 export const WorkflowValidateResultV1Schema = lazyZodSchema(() => z.strictObject({
   valid: z.boolean(), normalizedDefinition: zMini.optional(WorkflowDefinitionV1Schema),
   issues: z.array(WorkflowValidationIssueV1Schema),
   targetValidation: z.enum(['not_requested', 'checked', 'unavailable']),
 }));
+
+const WorkflowCatalogRefV1Schema = lazyZodSchema(() => WorkflowDefinitionRefV1StringSchema.check(zMini.refine(
+  (ref) => { const kind = parseWorkflowDefinitionRefV1(ref)?.kind; return kind === 'builtin' || kind === 'plugin'; },
+  'Catalog sources must name a built-in or plugin workflow',
+)));
 
 export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(WorkflowAcceptedInlineSourceV1Schema, { definition: WorkflowIngressCarrierV1Schema,
@@ -141,14 +167,37 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     /** Replay reopens this Run at the owner; the reviewed carrier cannot replace its frozen graph. */
     replay: z.optional(z.strictObject({ runId: WorkflowRunIdV1Schema,
       /** Explicit new-run continuation; the owner reads prior outcomes into the declared previousRoundContext input. */
-      intent: z.optional(z.literal('another_round')),
+      intent: z.optional(z.enum(['another_round', 'from_occurrence'])),
+      fromOccurrencePath: z.optional(WorkflowInvocationPathV1Schema),
+      sourceAttemptId: z.optional(WorkflowInvocationRecordIdSchema),
+      targetRevision: z.optional(WorkflowArtifactRevisionV1Schema),
+      costConsent: z.optional(z.boolean()),
+      /** Another round of a Review that retries only these reviewers. */
+      reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
       agentOverride: zMini.optional(WorkflowReplayAgentOverrideV1Schema) })),
+    testStep: z.optional(z.strictObject({ fromOccurrencePath: WorkflowInvocationPathV1Schema,
+      seed: z.optional(WorkflowRunSeedAddressV1Schema), mockOutputs: z.optional(WorkflowRunMockOutputsV1Schema) })),
   })).check(zMini.superRefine((source, context) => {
     if (source.visibleTeamId !== undefined && source.sourceArtifactId === undefined) {
       context.addIssue({ code: 'custom', path: ['visibleTeamId'], message: 'Team visibility requires an Artifact source binding' });
     }
-    if (source.replay && (source.sourceArtifactId !== undefined || source.visibleTeamId !== undefined)) {
+    const replay = source.replay;
+    if (replay?.intent === 'from_occurrence') {
+      if (!replay.fromOccurrencePath || replay.fromOccurrencePath.blockId === '$root' || !replay.sourceAttemptId
+        || !source.sourceArtifactId || source.visibleTeamId !== undefined || source.testStep
+        || replay.costConsent !== undefined || replay.reviewerIds !== undefined || replay.agentOverride !== undefined) {
+        context.addIssue({ code: 'custom', path: ['replay'], message: 'A partial replay needs a Workflow and exact source occurrence and attempt' });
+      }
+    } else if (replay && (source.sourceArtifactId !== undefined || source.visibleTeamId !== undefined
+      || replay.fromOccurrencePath !== undefined || replay.sourceAttemptId !== undefined || replay.targetRevision !== undefined)) {
       context.addIssue({ code: 'custom', path: ['replay'], message: 'Replay retains the accepted source and Team visibility' });
+    }
+    if (source.testStep && ((source.testStep.seed && !source.sourceArtifactId) || source.visibleTeamId !== undefined || replay
+      || source.testStep.fromOccurrencePath.blockId === '$root')) {
+      context.addIssue({ code: 'custom', path: ['testStep'], message: 'Test Step needs a private draft and an exact occurrence; using a Run also requires the same Workflow' });
+    }
+    if (source.replay?.reviewerIds !== undefined && source.replay.intent !== 'another_round') {
+      context.addIssue({ code: 'custom', path: ['replay', 'reviewerIds'], message: 'Retrying reviewers starts another round' });
     }
     if (source.replay?.intent === 'another_round' && source.replay.agentOverride !== undefined) {
       context.addIssue({ code: 'custom', path: ['replay', 'agentOverride'], message: 'Another round retains every accepted participant' });
@@ -156,10 +205,22 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
   })),
   z.strictObject({ kind: z.literal('saved'), definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema,
     visibleTeamId: zMini.optional(preservedBoundedNfcString(191, 'Team ids')) }),
-  z.strictObject({ kind: z.literal('catalog'), workflow: WorkflowDefinitionRefV1StringSchema.check(zMini.refine((ref) => parseWorkflowDefinitionRefV1(ref)?.kind !== 'artifact', 'Catalog sources must name a built-in or plugin workflow')), pluginVersion: z.optional(z.string().check(z.minLength(1))) }),
+  z.strictObject({ kind: z.literal('catalog'), workflow: WorkflowCatalogRefV1Schema, pluginVersion: z.optional(z.string().check(z.minLength(1))) }),
+  z.strictObject({ kind: z.literal('repo'), workflow: WorkflowRepositoryRefV1Schema }),
 ]));
 export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
+  /** Exact Triage observation address. The Triage admission owner validates the source-owned locator. */
+  subject: z.optional(z.strictObject({
+    entryRef: asProtocolZod(TriageEntryRefV1Schema),
+    sourceInstanceId: asProtocolZod(TriageSourceInstanceIdV1Schema),
+    sourceInstanceRowId: z.optional(asProtocolZod(TriageIdentifierV1ProtocolSchema)),
+    lastKnownLocator: z.optional(StrictJsonValueSchema),
+  })),
+  /** Immutable, content-free relationship admitted with the durable Run. */
+  managedCreation: z.optional(SessionManagedCreationV1Schema),
+  /** Opened private preset default; admitted only by the verified controller's reviewed continuation. */
+  managedProjectFiles: z.optional(SessionProjectFilesV1Schema),
   source: WorkflowRunSourceV1Schema,
   /** Optional authored display metadata; admission freezes its absence as null. */
   metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
@@ -198,9 +259,10 @@ export function parseWorkflowRunStartActionResultReferenceV1(
 
 export const WorkflowRunAttentionFilterV1Schema = lazyZodSchema(() => z.literal('required'));
 export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   cursor: zMini.optional(CursorSchema), limit: z.optional(PositivePagePreferenceSchema),
-  /** Public attention membership only; private facts are opened when a surface demands them. */
-  projection: z.optional(z.literal('membership')),
+  /** Membership or the content-free control list for an owned Machine. */
+  projection: z.optional(z.enum(['membership', 'activity', 'machine_control'])),
   /**
    * Exact-Run selection for background refresh and transcript initial
    * materialization. The page stays the lean list projection — Run summaries
@@ -215,39 +277,95 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject
     invocationRecordIds: z.array(WorkflowInvocationRecordIdSchema),
   }))),
   sourceArtifactId: zMini.optional(WorkflowDefinitionIdV1Schema),
+  /** Select Runs from these saved sources within the same caller audience and other filters. */
+  sourceArtifactIds: z.optional(z.array(WorkflowDefinitionIdV1Schema)),
+  /** Select the authenticated starter while retaining the server-owned Run audience. */
+  starter: z.optional(z.literal('current_account')),
   origin: z.optional(z.enum(['automation', 'direct'])),
   states: z.optional(z.array(WorkflowRunStateV1Schema).check(z.minLength(1))),
   attention: z.optional(WorkflowRunAttentionFilterV1Schema),
   originSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
-  /** Private accepted-origin filter; the Action owner opens authorized pages before matching. */
+  /** Include opened waits on an exact Session-origin or Triage subject page. */
+  includeActiveWaits: z.optional(z.literal(true)),
+  /** Exact non-content origin selector captured by the Run storage owner at admission. */
   originDiscussionId: z.optional(DiscussionAddressV1Schema.shape.discussionId),
   targetSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
   /** Server-proved root and readable descendants of this managed Session. */
   underSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
   automationId: zMini.optional(asProtocolZod(AutomationIdV1Schema)),
+  triggerId: zMini.optional(AutomationTriggerIdSchema),
   machineId: zMini.optional(WorkflowMachineIdV1Schema),
 }).check(z.superRefine((value, context) => {
-  if (value.projection !== 'membership') return;
-  if (value.attention !== 'required') context.addIssue({ code: 'custom', path: ['attention'], message: 'Membership requires attention selection' });
-  for (const key of ['originDiscussionId', 'targetSessionId', 'underSessionId', 'invocationProvenance'] as const) {
+  if (value.projection === 'machine_control') {
+    if (!value.machineId || Object.keys(value).some(key => key !== 'machineId' && key !== 'projection' && key !== 'cursor' && key !== 'limit')) {
+      context.addIssue({ code: 'custom', message: 'Machine control requires an exact Machine and accepts only paging options' });
+    }
+    return;
+  }
+  if (value.includeActiveWaits && !value.originSessionId && !value.subject) {
+    context.addIssue({ code: 'custom', path: ['includeActiveWaits'], message: 'Active waits require an exact Session origin or Triage subject' });
+  }
+  if (value.projection !== 'membership' && value.projection !== 'activity') return;
+  for (const key of ['originDiscussionId', 'targetSessionId', 'underSessionId', 'invocationProvenance', 'includeActiveWaits', 'subject'] as const) {
     if (value[key] !== undefined) context.addIssue({ code: 'custom', path: [key], message: 'Membership cannot select private facts' });
   }
 })));
+/**
+ * Whether a full list page must carry each Run's frozen program (accepted
+ * snapshot): only requested invocation provenance numbers authored steps.
+ * Attention holds name their step from the display summary's step names.
+ * Every other row reads its sealed display summary when the Run has one;
+ * Runs admitted before summaries existed ship the snapshot.
+ */
+export function workflowRunListRequiresAcceptedProgramV1(request: Readonly<{
+  invocationProvenance?: ReadonlyArray<Readonly<{ invocationRecordIds: readonly unknown[] }>>;
+}>): boolean {
+  return (request.invocationProvenance ?? []).some(ref => ref.invocationRecordIds.length > 0);
+}
 export const WorkflowRunPrivateMetadataV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('available'), value: WorkflowDefinitionMetadataV1Schema }),
   z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowOperationErrorCodeV1Schema }),
 ]));
 export type WorkflowRunPrivateMetadataV1 = z.infer<typeof WorkflowRunPrivateMetadataV1Schema>;
 export const WorkflowRunCallerAccessV1Schema = lazyZodSchema(() => z.strictObject({ canEdit: z.boolean() }));
-export const WorkflowRunListResultV1Schema = lazyZodSchema(() => z.strictObject({
+const workflowRunMembershipPrivateFields = ['where', 'startedBy', 'heldStep', 'stepProgress', 'stepProgressCurrentness', 'startWaitReason', 'usageSummary'] as const satisfies readonly (keyof WorkflowRunSummaryV1)[];
+
+/** Project a trusted, possibly opened Run row to the public membership contract. */
+export function projectWorkflowRunMembershipV1(run: WorkflowRunSummaryV1): Omit<WorkflowRunSummaryV1, typeof workflowRunMembershipPrivateFields[number]> {
+  const membership = { ...run };
+  for (const key of workflowRunMembershipPrivateFields) delete membership[key];
+  return membership;
+}
+
+const WorkflowMachineControlRunV1Schema = lazyZodSchema(() => z.strictObject(
+  z.pick(WorkflowRunSummaryV1Schema, { id: true, ownerAccountId: true, createdAt: true, state: true }).shape,
+));
+export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
+    runs: z.ZodMiniArray<typeof WorkflowRunSummaryV1Schema>;
+    projection: z.ZodMiniOptional<z.ZodMiniEnum<{ "membership": "membership"; "activity": "activity"; "machine_control": "machine_control" }>>;
+    machineRuns: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowMachineControlRunV1Schema>>;
+    supportsAnotherRoundByRunId: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, z.ZodMiniBoolean<boolean>>>;
+    callerAccessByRunId: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, typeof WorkflowRunCallerAccessV1Schema>>;
+    metadataByRunId: z.ZodMiniRecord<z.ZodMiniString<string>, typeof WorkflowRunPrivateMetadataV1Schema>;
+    activeWaits: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowInvocationDetailV1Schema>>;
+    invocationProvenance: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
+        index: typeof WorkflowRunInvocationIndexV1Schema;
+        stepOrdinal: zMini.ZodMiniOptional<typeof WorkflowDecimalV1Schema>;
+        notificationCondition: zMini.ZodMiniOptional<typeof WorkflowNotificationConditionV1Schema>;
+    }, z.core.$strict>>>;
+    nextCursor: zMini.ZodMiniOptional<typeof CursorSchema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   runs: z.array(WorkflowRunSummaryV1Schema),
   /** Absent means the existing complete private list projection, including readable untitled Runs. */
-  projection: z.optional(z.literal('membership')),
+  projection: z.optional(z.enum(['membership', 'activity', 'machine_control'])),
+  machineRuns: z.optional(z.array(WorkflowMachineControlRunV1Schema)),
   /** Private authored support opened with the page; this grants no start/control authority. */
   supportsAnotherRoundByRunId: z.optional(z.record(z.string(), z.boolean())),
   callerAccessByRunId: z.optional(z.record(z.string(), WorkflowRunCallerAccessV1Schema)),
   /** Account-private metadata opened from the accepted snapshots for this page. */
   metadataByRunId: z.record(z.string(), WorkflowRunPrivateMetadataV1Schema),
+  /** Parked human waits whose content opened on this private page. */
+  activeWaits: z.optional(z.array(WorkflowInvocationDetailV1Schema)),
   /** Only requested private display facts; no invocation history, output or recovery content. */
   invocationProvenance: z.optional(z.array(z.strictObject({ index: WorkflowRunInvocationIndexV1Schema,
     stepOrdinal: zMini.optional(WorkflowDecimalV1Schema),
@@ -255,18 +373,34 @@ export const WorkflowRunListResultV1Schema = lazyZodSchema(() => z.strictObject(
   }))),
   nextCursor: zMini.optional(CursorSchema),
 }).check(z.superRefine((value, context) => {
+  if (value.projection === 'machine_control') {
+    if (!value.machineRuns || value.runs.length > 0 || Object.keys(value.metadataByRunId).length > 0
+      || value.supportsAnotherRoundByRunId || value.callerAccessByRunId || value.invocationProvenance) {
+      context.addIssue({ code: 'custom', message: 'Machine control carries only Machine control rows' });
+    }
+  } else if (value.machineRuns !== undefined) {
+    context.addIssue({ code: 'custom', message: 'Machine control rows require their own projection' });
+  }
   if (value.projection === 'membership') {
     if (Object.keys(value.metadataByRunId).length > 0 || Object.keys(value.supportsAnotherRoundByRunId ?? {}).length > 0
       || Object.keys(value.callerAccessByRunId ?? {}).length > 0 || (value.invocationProvenance?.length ?? 0) > 0) {
       context.addIssue({ code: 'custom', message: 'Membership does not carry private sidecars' });
     }
     for (const [index, run] of value.runs.entries()) {
-      for (const key of ['where', 'startedBy', 'heldStep', 'stepProgress', 'stepProgressCurrentness'] as const) {
+      for (const key of workflowRunMembershipPrivateFields) {
         if (run[key] !== undefined) context.addIssue({ code: 'custom', path: ['runs', index, key], message: 'Membership does not carry opened private facts' });
       }
     }
   }
   const pageRunIds = new Set(value.runs.map((run) => run.id));
+  for (const [index, wait] of (value.activeWaits ?? []).entries()) {
+    if (!pageRunIds.has(wait.index.runId) || wait.index.lifecycle !== 'waiting_for_review' || wait.progress.blockKind !== 'wait') {
+      context.addIssue({ code: 'custom', path: ['activeWaits', index], message: 'A parked wait must belong to a Run in the same page' });
+    }
+  }
+  if (value.activeWaits !== undefined && value.projection !== undefined) {
+    context.addIssue({ code: 'custom', path: ['activeWaits'], message: 'Active waits require a private Run page' });
+  }
   for (const [index, fact] of (value.invocationProvenance ?? []).entries()) {
     if (!pageRunIds.has(fact.index.runId)) context.addIssue({ code: "custom",
       path: ['invocationProvenance', index], message: 'Provenance must belong to a Run in the same page' });
@@ -289,54 +423,111 @@ export const WorkflowRunListResultV1Schema = lazyZodSchema(() => z.strictObject(
       message: 'Caller access must belong to a Run in the same page' });
   }
 })));
+/** Canonical trigger kinds whose admitted Runs participate in retained Activity Events. */
+export const WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1 = ['runLifecycle', 'sessionLifecycle'] as const;
+
+/** Only retained Event subjects and their started Runs need names. */
+export function workflowActivityDisplayRunIdsV1(runs: readonly WorkflowRunSummaryV1[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const run of runs) {
+    const cause = run.origin.kind === 'automation' ? run.origin.cause : undefined;
+    if (cause?.kind === 'trigger' && cause.triggerKind === 'runLifecycle') {
+      ids.add(run.id);
+      if (cause.evidence.source.kind === 'workflow_run') ids.add(cause.evidence.source.runId);
+    } else if (cause?.kind === 'trigger' && (WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1 as readonly string[]).includes(cause.triggerKind)
+      || isTerminalAutomationRunStateV3(run.state) && run.finishedAt) {
+      ids.add(run.id);
+    }
+  }
+  return ids;
+}
+
+export const WorkflowActivityListRequestV1Schema = lazyZodSchema(() => z.extend(z.omit(z.strictObject(WorkflowRunListRequestV1Schema.shape), {
+  projection: true, originDiscussionId: true, targetSessionId: true, underSessionId: true, invocationProvenance: true, includeActiveWaits: true, subject: true,
+}), { includeRunDisplay: z.optional(z.boolean()) }));
+export const WorkflowActivityListResultV1Schema: z.ZodMiniObject<{
+    retained: typeof WorkflowRunListResultV1Schema;
+    live: z.ZodMiniObject<{
+        kind: z.ZodMiniLiteral<"unavailable">;
+        reason: z.ZodMiniLiteral<"ui_local_only">;
+    }, z.core.$strict>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
+  retained: WorkflowRunListResultV1Schema.check(z.refine(page => page.projection === 'membership' || page.projection === 'activity', {
+    message: 'Activity requires an activity or membership projection',
+  })),
+  live: z.strictObject({ kind: z.literal('unavailable'), reason: z.literal('ui_local_only') }),
+}));
+
 export const WorkflowRunGetRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema,
   /** Scope readers need the accepted frame, without opening usage history. */
   includeUsage: z.optional(z.boolean()),
 }));
-export const WorkflowRunSourceSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowRunReadStateSetRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  revision: z.number().check(z.int(), z.nonnegative()),
+  failedAt: z.string().check(z.iso.datetime()),
+}));
+export const WorkflowRunReadStateSetResultV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  attentionSeenFailureAt: z.nullable(z.string().check(z.iso.datetime())),
+}));
+const sourceSummariesRequestShape = () => ({
   sourceArtifactIds: z.array(WorkflowDefinitionIdV1Schema).check(z.superRefine((ids, context) => {
     if (new Set(ids).size !== ids.length) context.addIssue({ code: "custom", message: 'Duplicate source artifacts' });
   })),
   recent: PositivePagePreferenceSchema,
-}));
-export const WorkflowRunAutomationSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject({
+});
+const automationSummariesRequestShape = () => ({
   automationIds: z.array(asProtocolZod(AutomationIdV1Schema)).check(z.superRefine((ids, context) => {
     if (new Set(ids).size !== ids.length) context.addIssue({ code: 'custom', message: 'Duplicate Automations' });
   })),
+});
+export const WorkflowRunSourceSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject(sourceSummariesRequestShape()));
+export const WorkflowRunAutomationSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject(automationSummariesRequestShape()));
+export const WorkflowRunCombinedSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...sourceSummariesRequestShape(),
+  ...automationSummariesRequestShape(),
 }));
+export type WorkflowRunCombinedSummariesRequestV1 = z.infer<typeof WorkflowRunCombinedSummariesRequestV1Schema>;
 export const WorkflowRunSummariesRequestV1Schema = lazyZodSchema(() => z.union([
-  WorkflowRunSourceSummariesRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema,
+  WorkflowRunSourceSummariesRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema,
 ]));
 export type WorkflowRunSummariesRequestV1 = z.infer<typeof WorkflowRunSummariesRequestV1Schema>;
-const WorkflowRunRecentSummaryV1Schema = lazyZodSchema(() => z.strictObject({ runId: WorkflowRunIdV1Schema, state: WorkflowRunStateV1Schema }));
-export const WorkflowRunSourceSummariesResultV1Schema = lazyZodSchema(() => z.strictObject({
+const WorkflowRunRecentSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema, state: WorkflowRunStateV1Schema,
+  workflowCustodyState: WorkflowRunSummaryV1Schema.shape.workflowCustodyState,
+  attentionRequired: z.boolean(), failureUnseen: z.boolean(), invocationAttentionRequired: z.boolean(),
+}));
+const sourceSummariesResultShape = () => ({
   summaries: z.array(z.strictObject({
     sourceArtifactId: WorkflowDefinitionIdV1Schema,
-    lastRun: z.nullable((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunRecentSummaryV1Schema, { createdAt: z.string().check(z.iso.datetime()), finishedAt: z.nullable(z.string().check(z.iso.datetime())) }))),
+    lastRun: z.nullable((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunRecentSummaryV1Schema, { createdAt: z.string().check(z.iso.datetime()), startedAt: z.string().check(z.iso.datetime()), finishedAt: z.nullable(z.string().check(z.iso.datetime())) }))),
     recent: z.array(WorkflowRunRecentSummaryV1Schema),
     needsYouCount: z.number().check(z.int(), z.nonnegative(), z.int()),
     needsYouRunId: zMini.nullable(WorkflowRunIdV1Schema),
   })),
   remainingSourceArtifactIds: z.array(WorkflowDefinitionIdV1Schema),
-}));
-export type WorkflowRunSourceSummariesResultV1 = z.infer<typeof WorkflowRunSourceSummariesResultV1Schema>;
-export const WorkflowRunAutomationSummariesResultV1Schema = lazyZodSchema(() => z.strictObject({
+});
+const automationSummariesResultShape = () => ({
   automationSummaries: z.array(z.strictObject({
     automationId: asProtocolZod(AutomationIdV1Schema),
-    lastRun: z.nullable(z.strictObject({
-      id: WorkflowRunIdV1Schema,
-      state: WorkflowRunStateV1Schema,
-      workflowCustodyState: WorkflowRunSummaryV1Schema.shape.workflowCustodyState,
-      attentionRequired: z.boolean(),
-      createdAt: z.string().check(z.iso.datetime()),
-    })),
+    lastRun: z.nullable(WorkflowRunLastStartedSummaryV1Schema),
   })),
   remainingAutomationIds: z.array(asProtocolZod(AutomationIdV1Schema)),
-}));
+});
+export const WorkflowRunSourceSummariesResultV1Schema = lazyZodSchema(() => z.strictObject(sourceSummariesResultShape()));
+export type WorkflowRunSourceSummariesResultV1 = z.infer<typeof WorkflowRunSourceSummariesResultV1Schema>;
+export { WorkflowRunLastStartedSummaryV1Schema, type WorkflowRunLastStartedSummaryV1 } from './workflowProgressV1.js';
+export const WorkflowRunAutomationSummariesResultV1Schema = lazyZodSchema(() => z.strictObject(automationSummariesResultShape()));
 export type WorkflowRunAutomationSummariesResultV1 = z.infer<typeof WorkflowRunAutomationSummariesResultV1Schema>;
+export const WorkflowRunCombinedSummariesResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ...sourceSummariesResultShape(),
+  ...automationSummariesResultShape(),
+}));
+export type WorkflowRunCombinedSummariesResultV1 = z.infer<typeof WorkflowRunCombinedSummariesResultV1Schema>;
 export const WorkflowRunSummariesResultV1Schema = lazyZodSchema(() => z.union([
-  WorkflowRunSourceSummariesResultV1Schema, WorkflowRunAutomationSummariesResultV1Schema,
+  WorkflowRunSourceSummariesResultV1Schema, WorkflowRunAutomationSummariesResultV1Schema, WorkflowRunCombinedSummariesResultV1Schema,
 ]));
 export type WorkflowRunSummariesResultV1 = z.infer<typeof WorkflowRunSummariesResultV1Schema>;
 const WorkflowRunAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -346,7 +537,37 @@ const WorkflowRunAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strict
   revision: zMini.optional(WorkflowArtifactRevisionV1Schema),
   savedBy: zMini.optional(zMini.nullable(WorkflowDefinitionSavedByV1Schema)),
 }));
-export const WorkflowRunAcceptedContextV1Schema = lazyZodSchema(() => z.union([
+export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
+    z.ZodMiniObject<{
+        startedBy: typeof WorkflowRunStartedByV1Schema;
+        source: typeof WorkflowRunAcceptedAutomationSourceV1Schema;
+        metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
+        inputs: typeof WorkflowInputsV1Schema;
+        machineId: typeof WorkflowMachineIdV1Schema;
+        executionTarget: typeof WorkflowRunExecutionTargetV1Schema;
+        roleOverrides: zMini.ZodMiniOptional<typeof WorkflowRoleOverridesV1Schema>;
+        materializedLeaves: z.ZodMiniArray<typeof WorkflowMaterializedLeafV1Schema>;
+        frozenChildren: typeof WorkflowFrozenChildrenV1Schema;
+        workspaceTarget: typeof WorkflowAcceptedWorkspaceTargetV1Schema;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        startedBy: typeof WorkflowRunStartedByV1Schema;
+        source: z.ZodMiniUnion<readonly [typeof WorkflowRunAcceptedAutomationSourceV1Schema, typeof WorkflowAcceptedDirectSourceV1Schema]>;
+        metadata: zMini.ZodMiniOptional<typeof WorkflowDefinitionMetadataV1Schema>;
+        inputs: typeof WorkflowInputsV1Schema;
+        machineId: typeof WorkflowMachineIdV1Schema;
+        executionTarget: typeof WorkflowRunExecutionTargetV1Schema;
+        roleOverrides: zMini.ZodMiniOptional<typeof WorkflowRoleOverridesV1Schema>;
+        materializedLeaves: z.ZodMiniArray<typeof WorkflowMaterializedLeafV1Schema>;
+        frozenChildren: typeof WorkflowFrozenChildrenV1Schema;
+        workspaceTarget: typeof WorkflowAcceptedWorkspaceTargetV1Schema;
+        origin: z.ZodMiniObject<{
+            kind: z.ZodMiniLiteral<"direct">;
+            originSessionId: zMini.ZodMiniOptional<ReturnType<typeof preservedBoundedNfcString>>;
+            discussion: z.ZodMiniOptional<typeof WorkflowDiscussionOriginV1Schema>;
+        }, z.core.$strict>;
+    }, z.core.$strict>,
+]> = lazyZodSchema(() => z.union([
   z.strictObject({
     startedBy: WorkflowRunStartedByV1Schema,
     source: WorkflowRunAcceptedAutomationSourceV1Schema,
@@ -361,13 +582,9 @@ export const WorkflowRunAcceptedContextV1Schema = lazyZodSchema(() => z.union([
   }),
   z.strictObject({
     startedBy: WorkflowRunStartedByV1Schema,
-    source: z.discriminatedUnion('kind', [
+    source: z.union([
       WorkflowRunAcceptedAutomationSourceV1Schema,
-      WorkflowAcceptedInlineSourceV1Schema,
-      z.strictObject({ kind: z.literal('saved'), definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema,
-        savedBy: zMini.nullable(WorkflowDefinitionSavedByV1Schema) }),
-      z.strictObject({ kind: z.literal('catalog'), ref: WorkflowDefinitionRefV1StringSchema,
-        version: z.union([z.number().check(z.int(), z.nonnegative(), z.int()), z.string().check(z.minLength(1))]) }),
+      WorkflowAcceptedDirectSourceV1Schema,
     ]),
     metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
     inputs: WorkflowInputsV1Schema,
@@ -393,7 +610,21 @@ export const WorkflowRunAcceptedContextV1Schema = lazyZodSchema(() => z.union([
   }
 })));
 export type WorkflowRunAcceptedContextV1 = z.infer<typeof WorkflowRunAcceptedContextV1Schema>;
-export const WorkflowRunGetResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
+    run: typeof WorkflowRunSummaryV1Schema;
+    callerAccess: typeof WorkflowRunCallerAccessV1Schema;
+    definition: typeof WorkflowDefinitionV1Schema;
+    acceptedContext: typeof WorkflowRunAcceptedContextV1Schema;
+    authoredDefinition: typeof WorkflowDefinitionV1Schema;
+    checkpoint: zMini.ZodMiniNullable<typeof WorkflowCheckpointEnvelopeV1Schema>;
+    result: zMini.ZodMiniOptional<typeof StrictJsonValueSchema>;
+    usage: zMini.ZodMiniOptional<typeof WorkflowUsageV1Schema>;
+    finalOutputInvocationId: zMini.ZodMiniOptional<typeof WorkflowInvocationRecordIdSchema>;
+    finalOutputSource: z.ZodMiniOptional<z.ZodMiniObject<{
+        runId: typeof WorkflowRunIdV1Schema;
+        recordId: typeof WorkflowInvocationRecordIdSchema;
+    }, z.core.$strict>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
   /** Effective caller capabilities from the server's live Run access owner. */
   callerAccess: WorkflowRunCallerAccessV1Schema,
@@ -403,17 +634,20 @@ export const WorkflowRunGetResultV1Schema = lazyZodSchema(() => z.strictObject({
   authoredDefinition: WorkflowDefinitionV1Schema,
   checkpoint: zMini.nullable(WorkflowCheckpointEnvelopeV1Schema),
   result: zMini.optional(StrictJsonValueSchema), usage: zMini.optional(WorkflowUsageV1Schema),
-  /** Authenticated exact producer record of `result`; neither field exists without the other. */
+  /** Authenticated producer in this Run. */
   finalOutputInvocationId: zMini.optional(WorkflowInvocationRecordIdSchema),
+  /** Authenticated producer in the Run that seeded this result. */
+  finalOutputSource: z.optional(z.strictObject({ runId: WorkflowRunIdV1Schema, recordId: WorkflowInvocationRecordIdSchema })),
 }).check(z.superRefine((value, context) => {
   const hasResult = value.result !== undefined;
-  const hasProducer = value.finalOutputInvocationId !== undefined;
-  if (hasResult === hasProducer) return;
+  const hasLocalProducer = value.finalOutputInvocationId !== undefined;
+  const hasSourceProducer = value.finalOutputSource !== undefined;
+  if (hasResult ? hasLocalProducer !== hasSourceProducer : !hasLocalProducer && !hasSourceProducer) return;
   context.addIssue({
     code: "custom",
-    path: [hasResult ? 'finalOutputInvocationId' : 'result'],
+    path: [hasResult ? (hasSourceProducer ? 'finalOutputSource' : 'finalOutputInvocationId') : 'result'],
     message: hasResult
-      ? 'Workflow Run result requires its exact producer invocation'
+      ? 'Workflow Run result requires exactly one producer invocation'
       : 'Workflow Run producer invocation requires a result',
   });
 })));
@@ -429,7 +663,26 @@ export const WorkflowRunWaitSnapshotV1Schema = lazyZodSchema(() => z.strictObjec
 const WorkflowRunWaitResultBaseV1Schema = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema, result: zMini.optional(StrictJsonValueSchema),
 }));
-export const WorkflowRunWaitResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('observation', [
+export const WorkflowRunWaitResultV1Schema: z.ZodMiniDiscriminatedUnion<[
+    z.ZodMiniObject<(ReturnType<typeof z.extend<typeof WorkflowRunWaitResultBaseV1Schema, {
+        observation: z.ZodMiniLiteral<"terminal">;
+        matchedCondition: z.ZodMiniLiteral<"terminal">;
+    }>>)['shape'], z.core.$strict>,
+    z.ZodMiniObject<(ReturnType<typeof z.extend<typeof WorkflowRunWaitResultBaseV1Schema, {
+        observation: z.ZodMiniLiteral<"paused">;
+        matchedCondition: z.ZodMiniLiteral<"paused">;
+    }>>)['shape'], z.core.$strict>,
+    z.ZodMiniObject<(ReturnType<typeof z.extend<typeof WorkflowRunWaitResultBaseV1Schema, {
+        observation: z.ZodMiniLiteral<"needs_attention">;
+        matchedCondition: z.ZodMiniLiteral<"attention">;
+    }>>)['shape'], z.core.$strict>,
+    z.ZodMiniObject<(ReturnType<typeof z.extend<typeof WorkflowRunWaitResultBaseV1Schema, {
+        observation: z.ZodMiniLiteral<"timeout">;
+    }>>)['shape'], z.core.$strict>,
+    z.ZodMiniObject<(ReturnType<typeof z.extend<typeof WorkflowRunWaitResultBaseV1Schema, {
+        observation: z.ZodMiniLiteral<"not_matched_terminal">;
+    }>>)['shape'], z.core.$strict>,
+], "observation"> = lazyZodSchema(() => z.discriminatedUnion('observation', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunWaitResultBaseV1Schema, { observation: z.literal('terminal'), matchedCondition: z.literal('terminal') })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunWaitResultBaseV1Schema, { observation: z.literal('paused'), matchedCondition: z.literal('paused') })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunWaitResultBaseV1Schema, { observation: z.literal('needs_attention'), matchedCondition: z.literal('attention') })),
@@ -437,11 +690,19 @@ export const WorkflowRunWaitResultV1Schema = lazyZodSchema(() => z.discriminated
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunWaitResultBaseV1Schema, { observation: z.literal('not_matched_terminal') })),
 ]));
 export const WorkflowRunPauseRequestV1Schema = lazyZodSchema(() => z.strictObject({ runId: WorkflowRunIdV1Schema, expectedRevision: RevisionSchema }));
-export const WorkflowRunCancelRequestV1Schema = WorkflowRunPauseRequestV1Schema;
+export const WorkflowRunCancelRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowRunPauseRequestV1Schema.shape,
+  /** Select Stop as the owner of this exact Machine. The receipt is content-free. */
+  machineId: zMini.optional(WorkflowMachineIdV1Schema),
+}));
 export const WorkflowRunControlResultV1Schema = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
   intent: z.enum(['pause_requested', 'paused', 'resumed', 'recovery_required', 'unavailable', 'cancel_requested', 'cancelled']),
 }));
+export const WorkflowRunCancelResultV1Schema = lazyZodSchema(() => z.union([
+  WorkflowRunControlResultV1Schema,
+  z.strictObject({ intent: z.enum(['cancel_requested', 'cancelled']) }),
+]));
 
 export const WorkflowInvocationListRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema, cursor: zMini.optional(CursorSchema), limit: z.optional(PositivePagePreferenceSchema),
@@ -451,12 +712,23 @@ export const WorkflowInvocationListRequestV1Schema = lazyZodSchema(() => z.stric
   parentRecordIds: z.optional(z.array(WorkflowInvocationRecordIdSchema).check(z.minLength(1))),
   /** Exact history record, including a superseded logical attempt. */
   invocationId: z.optional(WorkflowInvocationRecordIdSchema),
+  /** Run history omits records whose content revision the caller already holds. */
+  knownContentRevisions: z.optional(z.record(WorkflowInvocationRecordIdSchema, WorkflowDecimalV1Schema)),
   /** Newest attempt of one direct-member slot. */
   memberOrdinal: z.optional(WorkflowDecimalV1Schema),
   lifecycles: z.optional(z.array(WorkflowInvocationLifecycleV1Schema).check(z.minLength(1))),
+  /** Omit only the already-opened bodies, retaining all selected page indices. */
+  knownProgressRevisions: z.optional(z.record(WorkflowInvocationRecordIdSchema, WorkflowDecimalV1Schema)),
   /** Open private progress beside the selected indices, without recovery-detail reads. */
   includeContent: z.optional(z.boolean()),
 }).check(z.superRefine((value, context) => {
+  if (value.knownProgressRevisions !== undefined && value.includeContent !== true) {
+    context.addIssue({ code: "custom", path: ['knownProgressRevisions'], message: 'Known progress revisions require a content page' });
+  }
+  if (value.knownContentRevisions !== undefined && (value.parentRecordId !== undefined || value.parentRecordIds !== undefined
+    || value.invocationId !== undefined || value.memberOrdinal !== undefined || value.lifecycles !== undefined)) {
+    context.addIssue({ code: "custom", path: ['knownContentRevisions'], message: 'Known revisions select unfiltered Run history' });
+  }
   if (value.memberOrdinal !== undefined && value.parentRecordId === undefined) {
     context.addIssue({ code: "custom", path: ['memberOrdinal'], message: 'A member slot requires its parent' });
   }
@@ -467,13 +739,21 @@ export const WorkflowInvocationListRequestV1Schema = lazyZodSchema(() => z.stric
     context.addIssue({ code: "custom", path: ['invocationId'], message: 'An exact record cannot select a member window or lifecycle' });
   }
 })));
-export const WorkflowInvocationListResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowInvocationListResultV1Schema: z.ZodMiniObject<{
+    invocations: z.ZodMiniArray<typeof WorkflowRunInvocationIndexV1Schema>;
+    nextCursor: zMini.ZodMiniOptional<typeof CursorSchema>;
+    parentRevision: typeof RevisionSchema;
+    invocationDetails: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowInvocationDetailV1Schema>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   invocations: z.array(WorkflowRunInvocationIndexV1Schema), nextCursor: zMini.optional(CursorSchema), parentRevision: RevisionSchema,
-  /** Present only when requested; one opened detail for each index on this page. */
+  /** Present for a content page, with matching known revisions omitted. */
   invocationDetails: z.optional(z.array(WorkflowInvocationDetailV1Schema)),
 }));
 export const WorkflowInvocationGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ runId: WorkflowRunIdV1Schema, invocationId: WorkflowInvocationRecordIdSchema }));
-export const WorkflowInvocationGetResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowInvocationGetResultV1Schema: z.ZodMiniObject<{
+    invocation: typeof WorkflowInvocationDetailV1Schema;
+    discussionResultDelivery: z.ZodMiniOptional<typeof WorkflowDiscussionResultDeliveryV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   invocation: WorkflowInvocationDetailV1Schema,
   /** Opened from this Run's accepted snapshot, never inferred from origin or caller content. */
   discussionResultDelivery: z.optional(WorkflowDiscussionResultDeliveryV1Schema),
@@ -482,20 +762,21 @@ export const WorkflowInvocationRetryResultV1Schema = lazyZodSchema(() => z.stric
   run: WorkflowRunSummaryV1Schema, invocation: WorkflowRunInvocationIndexV1Schema,
   disposition: z.enum(['accepted', 'ineligible', 'conflict']),
 }));
-const WorkflowReviewTargetV1Shape = {
+const workflowReviewTargetV1Shape = () => ({
   runId: WorkflowRunIdV1Schema,
   invocation: WorkflowInvocationRefV1Schema,
   expectedContentRevision: WorkflowDecimalV1Schema,
-};
+});
 export const WorkflowInvocationPublishDraftRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  ...WorkflowReviewTargetV1Shape, value: StrictJsonValueSchema,
+  ...workflowReviewTargetV1Shape(), value: StrictJsonValueSchema,
 }));
-export const WorkflowInvocationPublishDraftResultV1Schema = WorkflowInvocationGetResultV1Schema;
+export const WorkflowInvocationPublishDraftResultV1Schema: typeof WorkflowInvocationGetResultV1Schema = WorkflowInvocationGetResultV1Schema;
 export const WorkflowInvocationCompleteReviewRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
-  z.strictObject({ ...WorkflowReviewTargetV1Shape, mode: z.literal('use_result'),
-    value: zMini.optional(StrictJsonValueSchema), followUp: zMini.optional(WorkflowReviewFollowUpV1Schema) }),
-  z.strictObject({ ...WorkflowReviewTargetV1Shape, mode: z.literal('generate'),
+  z.strictObject({ ...workflowReviewTargetV1Shape(), mode: z.literal('use_result'),
+    value: zMini.optional(StrictJsonValueSchema), followUp: zMini.optional(WorkflowReviewFollowUpV1Schema), note: z.optional(z.string()) }),
+  z.strictObject({ ...workflowReviewTargetV1Shape(), mode: z.literal('generate'),
     acknowledgeUncertainPriorEffects: z.optional(z.literal(true)) }),
+  z.strictObject({ ...workflowReviewTargetV1Shape(), mode: z.literal('withdraw') }),
 ]));
 export const WorkflowInvocationCompleteReviewResultV1Schema = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema, invocation: WorkflowRunInvocationIndexV1Schema,
@@ -504,12 +785,47 @@ export const WorkflowInvocationCompleteReviewResultV1Schema = lazyZodSchema(() =
 export const WorkflowRunDeleteRequestV1Schema = WorkflowRunPauseRequestV1Schema;
 export const WorkflowRunDeleteResultV1Schema = lazyZodSchema(() => z.strictObject({ deleted: z.literal(true), runId: WorkflowRunIdV1Schema }));
 
-export const WorkflowDefinitionListRequestV1Schema = lazyZodSchema(() => z.strictObject({ cursor: zMini.optional(CursorSchema), limit: z.optional(PositivePagePreferenceSchema) }));
+export const WorkflowDefinitionListRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  cursor: zMini.optional(CursorSchema), limit: z.optional(PositivePagePreferenceSchema),
+  /** Resolve the selected checkout only when the caller opens its repository catalog. */
+  includeRepo: z.optional(z.literal(true)),
+  /** Exact saved identity, including retained non-UUID Artifact ids. */
+  definitionId: z.optional(WorkflowDefinitionIdV1Schema),
+  /** Exact saved identities, with the same selection supplied on continuation. */
+  definitionIds: z.optional(z.array(WorkflowDefinitionIdV1Schema)),
+  /** Exact saved/plugin demand does not traverse the saved-definition collection. */
+  workflow: z.optional(WorkflowDefinitionRefV1StringSchema.check(z.refine(value => {
+    const ref = parseWorkflowDefinitionRefV1(value);
+    return ref?.kind === 'artifact' || ref?.kind === 'plugin';
+  }))),
+}).check(z.refine(value => {
+  if (value.definitionIds !== undefined) {
+    return value.workflow === undefined && value.definitionId === undefined && value.includeRepo === undefined;
+  }
+  return (value.workflow === undefined && value.definitionId === undefined)
+    || (value.cursor === undefined && value.limit === undefined && value.includeRepo === undefined
+      && (value.workflow === undefined || value.definitionId === undefined));
+})));
+export const WorkflowRepositoryConsentV1Schema = lazyZodSchema(() => z.enum(['trusted', 'review_required', 'changed_since_approved']));
+const workflowRepositoryIdentityFields = () => ({ workflow: WorkflowRepositoryRefV1Schema, path: WorkflowRepositoryPathV1Schema });
+const workflowRepositoryReceiptFields = () => ({ ...workflowRepositoryIdentityFields(), digest: WorkflowRepositoryDigestV1Schema,
+  consent: WorkflowRepositoryConsentV1Schema });
+export const WorkflowRepositoryDefinitionSummaryV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ ...workflowRepositoryReceiptFields(), status: z.literal('available') }),
+  z.strictObject({ ...workflowRepositoryIdentityFields(), status: z.literal('invalid'), failure: WorkflowDocumentParseFailureV1Schema }),
+  z.strictObject({ ...workflowRepositoryIdentityFields(), status: z.literal('unavailable'), errorCode: z.string() }),
+]));
 const WorkflowDefinitionLibraryHeaderV1Schema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(WorkflowDefinitionArtifactHeaderV1Schema, {
   ownerAccountId: z.optional(z.string().check(z.minLength(1))), access: zMini.optional(ArtifactCallerAccessV1Schema),
+  /** Effective direct Team grants visible to the admitted caller; absent on older readers. */
+  sharedTeamIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   /** Opened owner-private provenance, never attribution from the stored shared header. */
   savedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema),
+  /** Ordering fact from the admitted Artifact page; never requires a detail read. */
+  updatedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   triggers: z.array(WorkflowTriggerSummaryInputV1Schema),
+  /** Summary enrichment failed; empty trigger facts are unknown, not proof of no triggers. */
+  triggerSummaryErrorCode: z.optional(WorkflowOperationErrorCodeV1Schema),
   /** Earliest enabled occurrence supplied by the Automation scheduler, never calculated by a reader. */
   nextRunAt: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),
 })));
@@ -518,35 +834,128 @@ export const WorkflowDefinitionListResultV1Schema = lazyZodSchema(() => z.strict
   (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(WorkflowDefinitionLibraryHeaderV1Schema, { contentStatus: z.literal('unavailable'), stepCount: z.null(),
     revision: zMini.nullable(WorkflowArtifactRevisionV1Schema), metadata: zMini.nullable(WorkflowDefinitionMetadataV1Schema),
     contentUnavailableReason: WorkflowDefinitionContentUnavailableReasonV1Schema })),
-])), pluginWorkflows: z.optional(z.array(WorkflowPluginSourceV1Schema)), nextCursor: zMini.optional(CursorSchema) }));
+])), pluginWorkflows: z.optional(z.array(WorkflowPluginSourceV1Schema)), repoWorkflows: z.optional(z.array(WorkflowRepositoryDefinitionSummaryV1Schema)),
+  repoWorkflowsTruncated: z.optional(z.literal(true)), nextCursor: zMini.optional(CursorSchema) }));
 export const WorkflowDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema }));
-export const WorkflowDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema, definition: WorkflowDefinitionV1Schema, destinations: zMini.optional(WorkflowDestinationsV1Schema), metadata: WorkflowDefinitionMetadataV1Schema, access: ArtifactCallerAccessV1Schema, savedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema) }));
+export const WorkflowDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema, definition: WorkflowDefinitionV1Schema, editability: z.optional(WorkflowDefinitionEditabilityV1Schema), destinations: zMini.optional(WorkflowDestinationsV1Schema), metadata: WorkflowDefinitionMetadataV1Schema, access: ArtifactCallerAccessV1Schema, savedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema), savedAt: z.optional(z.number().check(z.int(), z.nonnegative())) }));
+export const WorkflowRepositoryDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ workflow: WorkflowRepositoryRefV1Schema }));
+export const WorkflowRepositoryDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ ...workflowRepositoryReceiptFields(),
+  document: WorkflowDocumentV1Schema, yaml: z.string(), editability: z.optional(WorkflowDefinitionEditabilityV1Schema) }));
+export const WorkflowDefinitionGetActionRequestV1Schema = lazyZodSchema(() => z.union([WorkflowDefinitionGetRequestV1Schema, WorkflowRepositoryDefinitionGetRequestV1Schema]));
+export const WorkflowDefinitionGetActionResultV1Schema = lazyZodSchema(() => z.union([WorkflowDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionGetResultV1Schema]));
 // New definitions use the Artifact creation identity contract; readers retain the broader stored-id schema.
-export const WorkflowDefinitionCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: z.string().check(z.uuid()), definition: WorkflowIngressCarrierV1Schema, metadata: WorkflowDefinitionMetadataV1Schema }));
+export const WorkflowDefinitionCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: z.string().check(z.uuid()), definition: WorkflowIngressCarrierV1Schema, metadata: WorkflowDefinitionMetadataV1Schema,
+  intendedTriggers: z.optional(z.array(WorkflowIntendedTriggerV1Schema)),
+}));
 export const WorkflowDefinitionCreateResultV1Schema = WorkflowDefinitionGetResultV1Schema;
-export const WorkflowDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, expectedRevision: WorkflowArtifactRevisionV1Schema, definition: WorkflowIngressCarrierV1Schema, metadata: WorkflowDefinitionMetadataV1Schema }));
+export const WorkflowDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, expectedRevision: WorkflowArtifactRevisionV1Schema, definition: WorkflowIngressCarrierV1Schema, metadata: WorkflowDefinitionMetadataV1Schema,
+  intendedTriggers: z.optional(z.array(WorkflowIntendedTriggerV1Schema)),
+}));
 export const WorkflowDefinitionUpdateResultV1Schema = WorkflowDefinitionGetResultV1Schema;
+const workflowRepositoryWriteIdentity = () => ({ workflow: WorkflowRepositoryRefV1Schema, expectedHash: WorkflowRepositoryDigestV1Schema });
+export const WorkflowRepositoryDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...workflowRepositoryWriteIdentity(), definition: WorkflowIngressCarrierV1Schema }),
+  z.strictObject({ ...workflowRepositoryWriteIdentity(), yaml: z.string() }),
+]));
+export const WorkflowRepositoryDefinitionUpdateResultV1Schema = lazyZodSchema(() => z.strictObject(workflowRepositoryReceiptFields()));
+export const WorkflowDefinitionUpdateActionRequestV1Schema = lazyZodSchema(() => z.union([WorkflowDefinitionUpdateRequestV1Schema, WorkflowRepositoryDefinitionUpdateRequestV1Schema]));
+export const WorkflowDefinitionUpdateActionResultV1Schema = lazyZodSchema(() => z.union([WorkflowDefinitionUpdateResultV1Schema, WorkflowRepositoryDefinitionUpdateResultV1Schema]));
+export type WorkflowRepositoryDefinitionGetResultV1 = z.infer<typeof WorkflowRepositoryDefinitionGetResultV1Schema>;
+export const WorkflowRepositoryTrustSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ProjectWorkflowTrustValueV1Schema.shape,
+  expectedRevision: z.union([z.literal('absent'), RevisionSchema]),
+}));
+export type WorkflowRepositoryTrustSnapshotV1 = z.infer<typeof WorkflowRepositoryTrustSnapshotV1Schema>;
+export const WorkflowRepositoryRunReviewV1Schema = lazyZodSchema(() => z.strictObject({
+  files: z.array(WorkflowRepositoryDefinitionGetResultV1Schema).check(z.minLength(1)),
+}));
+export type WorkflowRepositoryRunReviewV1 = z.infer<typeof WorkflowRepositoryRunReviewV1Schema>;
+export const WorkflowRepositoryRunReviewCustodyV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowRepositoryRunReviewV1Schema.shape,
+  accepted: WorkflowAcceptedSnapshotV1Schema,
+  trust: z.optional(WorkflowRepositoryTrustSnapshotV1Schema),
+}));
+export type WorkflowRepositoryRunReviewCustodyV1 = z.infer<typeof WorkflowRepositoryRunReviewCustodyV1Schema>;
+export type WorkflowRepositoryDefinitionSummaryV1 = z.infer<typeof WorkflowRepositoryDefinitionSummaryV1Schema>;
+export type WorkflowRepositoryDefinitionUpdateRequestV1 = z.infer<typeof WorkflowRepositoryDefinitionUpdateRequestV1Schema>;
+export type WorkflowRepositoryDefinitionUpdateResultV1 = z.infer<typeof WorkflowRepositoryDefinitionUpdateResultV1Schema>;
 export const WorkflowDefinitionDeleteRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema }));
 export const WorkflowDefinitionDeleteResultV1Schema = lazyZodSchema(() => z.strictObject({ deleted: z.literal(true), definitionId: WorkflowDefinitionIdV1Schema }));
-export const WorkflowDefinitionImportRequestV1Schema = lazyZodSchema(() => z.strictObject({ json: z.string() }));
+export const WorkflowDefinitionImportRequestV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ json: z.string() }), z.strictObject({ yaml: z.string() }),
+]));
 export const WorkflowDefinitionImportResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
-  z.strictObject({ ok: z.literal(true), classification: z.literal('unsaved_definition'), document: WorkflowDocumentV1Schema }),
+  z.strictObject({ ok: z.literal(true), classification: z.literal('unsaved_definition'), document: WorkflowDocumentV1Schema,
+    editability: z.optional(WorkflowDefinitionEditabilityV1Schema) }),
   WorkflowDocumentParseFailureV1Schema,
 ]));
-export const WorkflowDefinitionExportRequestV1Schema = WorkflowDefinitionGetRequestV1Schema;
-export const WorkflowDefinitionExportResultV1Schema = lazyZodSchema(() => z.strictObject({
-  definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema,
-  metadata: WorkflowDefinitionMetadataV1Schema, document: WorkflowDocumentV1Schema, json: z.string(),
-}));
+export const WorkflowDefinitionExportRequestV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...WorkflowDefinitionGetRequestV1Schema.shape, format: z.optional(z.literal('yaml')) }),
+  z.strictObject({ workflow: WorkflowCatalogRefV1Schema, format: z.optional(z.literal('yaml')) }),
+  z.strictObject({ draft: WorkflowIngressCarrierV1Schema, format: z.optional(z.literal('yaml')) }),
+]));
+export const WorkflowDefinitionExportResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema,
+    metadata: WorkflowDefinitionMetadataV1Schema, document: WorkflowDocumentV1Schema, json: z.string(), yaml: z.optional(z.string()),
+  }),
+  z.strictObject({ document: WorkflowDocumentV1Schema, json: z.string(), yaml: z.optional(z.string()) }),
+]));
 
 export { WORKFLOW_ACTION_IDS_V1, type WorkflowActionIdV1 };
+export function workflowActionAddressesRepositoryV1(actionId: WorkflowActionIdV1, input: unknown): boolean {
+  const operands = readRecord(input);
+  switch (actionId) {
+    case WORKFLOW_DEFINITION_LIST_ACTION_ID_V1: return operands.includeRepo === true;
+    case WORKFLOW_DEFINITION_GET_ACTION_ID_V1:
+    case WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1:
+    case WORKFLOW_VALIDATE_ACTION_ID_V1: return typeof operands.workflow === 'string';
+    case 'workflow.run.start': return readRecord(operands.source).kind === 'repo';
+    default: return false;
+  }
+}
 
-export const WorkflowActionInputSchemasV1 = {
+export const WorkflowActionInputSchemasV1: {
+  readonly 'workflow.validate': typeof WorkflowValidateRequestV1Schema;
+  readonly 'workflow.run.start': typeof WorkflowRunStartRequestV1Schema;
+  readonly 'workflow.activity.list': typeof WorkflowActivityListRequestV1Schema;
+  readonly 'workflow.run.list': typeof WorkflowRunListRequestV1Schema;
+  readonly 'workflow.run.summaries': typeof WorkflowRunSummariesRequestV1Schema;
+  readonly 'workflow.run.get': typeof WorkflowRunGetRequestV1Schema;
+  readonly 'workflow.run.read_state.set': typeof WorkflowRunReadStateSetRequestV1Schema;
+  readonly 'workflow.run.wait': typeof WorkflowRunWaitRequestV1Schema;
+  readonly 'workflow.run.pause': typeof WorkflowRunPauseRequestV1Schema;
+  readonly 'workflow.run.resume': typeof WorkflowResumeInputV1Schema;
+  readonly 'workflow.run.cancel': typeof WorkflowRunCancelRequestV1Schema;
+  readonly 'workflow.run.invocations.list': typeof WorkflowInvocationListRequestV1Schema;
+  readonly 'workflow.run.invocations.get': typeof WorkflowInvocationGetRequestV1Schema;
+  readonly 'workflow.run.invocations.retry': typeof WorkflowInvocationRetryInputV1Schema;
+  readonly 'workflow.run.invocations.publish_draft': typeof WorkflowInvocationPublishDraftRequestV1Schema;
+  readonly 'workflow.run.invocations.complete_review': typeof WorkflowInvocationCompleteReviewRequestV1Schema;
+  readonly 'workflow.run.delete': typeof WorkflowRunDeleteRequestV1Schema;
+  readonly 'workflow.definition.list': typeof WorkflowDefinitionListRequestV1Schema;
+  readonly 'workflow.definition.get': typeof WorkflowDefinitionGetActionRequestV1Schema;
+  readonly 'workflow.definition.create': typeof WorkflowDefinitionCreateRequestV1Schema;
+  readonly 'workflow.definition.update': typeof WorkflowDefinitionUpdateActionRequestV1Schema;
+  readonly 'workflow.definition.edit': typeof WorkflowDefinitionEditRequestV1Schema;
+  readonly 'workflow.definition.delete': typeof WorkflowDefinitionDeleteRequestV1Schema;
+  readonly 'workflow.definition.import': typeof WorkflowDefinitionImportRequestV1Schema;
+  readonly 'workflow.definition.capture': typeof WorkflowDefinitionCaptureRequestV1Schema;
+  readonly 'workflow.definition.export': typeof WorkflowDefinitionExportRequestV1Schema;
+  readonly 'workflow.subjects.list': typeof WorkflowSubjectsListRequestV1Schema;
+  readonly 'workflow.trigger.list': typeof WorkflowTriggerListRequestV1Schema;
+  readonly 'workflow.trigger.add': typeof WorkflowTriggerAddRequestV1Schema;
+  readonly 'workflow.trigger.update': typeof WorkflowTriggerUpdateRequestV1Schema;
+  readonly 'workflow.trigger.remove': typeof WorkflowTriggerRemoveRequestV1Schema;
+  readonly 'workflow.trigger.run_now': typeof WorkflowTriggerRunNowRequestV1Schema;
+} = {
   'workflow.validate': WorkflowValidateRequestV1Schema,
   'workflow.run.start': WorkflowRunStartRequestV1Schema,
+  'workflow.activity.list': WorkflowActivityListRequestV1Schema,
   'workflow.run.list': WorkflowRunListRequestV1Schema,
   'workflow.run.summaries': WorkflowRunSummariesRequestV1Schema,
   'workflow.run.get': WorkflowRunGetRequestV1Schema,
+  'workflow.run.read_state.set': WorkflowRunReadStateSetRequestV1Schema,
   'workflow.run.wait': WorkflowRunWaitRequestV1Schema,
   'workflow.run.pause': WorkflowRunPauseRequestV1Schema,
   'workflow.run.resume': WorkflowResumeInputV1Schema,
@@ -558,35 +967,67 @@ export const WorkflowActionInputSchemasV1 = {
   'workflow.run.invocations.complete_review': WorkflowInvocationCompleteReviewRequestV1Schema,
   'workflow.run.delete': WorkflowRunDeleteRequestV1Schema,
   'workflow.definition.list': WorkflowDefinitionListRequestV1Schema,
-  'workflow.definition.get': WorkflowDefinitionGetRequestV1Schema,
+  'workflow.definition.get': WorkflowDefinitionGetActionRequestV1Schema,
   'workflow.definition.create': WorkflowDefinitionCreateRequestV1Schema,
-  'workflow.definition.update': WorkflowDefinitionUpdateRequestV1Schema,
+  'workflow.definition.update': WorkflowDefinitionUpdateActionRequestV1Schema,
   'workflow.definition.edit': WorkflowDefinitionEditRequestV1Schema,
   'workflow.definition.delete': WorkflowDefinitionDeleteRequestV1Schema,
   'workflow.definition.import': WorkflowDefinitionImportRequestV1Schema,
   'workflow.definition.capture': WorkflowDefinitionCaptureRequestV1Schema,
   'workflow.definition.export': WorkflowDefinitionExportRequestV1Schema,
+  'workflow.subjects.list': WorkflowSubjectsListRequestV1Schema,
   'workflow.trigger.list': WorkflowTriggerListRequestV1Schema,
   'workflow.trigger.add': WorkflowTriggerAddRequestV1Schema,
   'workflow.trigger.update': WorkflowTriggerUpdateRequestV1Schema,
   'workflow.trigger.remove': WorkflowTriggerRemoveRequestV1Schema,
   'workflow.trigger.run_now': WorkflowTriggerRunNowRequestV1Schema,
-  'session.trigger.list': SessionTriggerListRequestV1Schema,
-  'session.trigger.add': SessionTriggerAddRequestV1Schema,
-  'session.trigger.update': SessionTriggerUpdateRequestV1Schema,
-  'session.trigger.remove': SessionTriggerRemoveRequestV1Schema,
-} as const satisfies Record<WorkflowActionIdV1, z.ZodMiniType>;
+};
 
-export const WorkflowActionOutputSchemasV1 = {
+export const WorkflowActionOutputSchemasV1: {
+  readonly 'workflow.validate': typeof WorkflowValidateResultV1Schema;
+  readonly 'workflow.run.start': typeof WorkflowRunStartResultV1Schema;
+  readonly 'workflow.activity.list': typeof WorkflowActivityListResultV1Schema;
+  readonly 'workflow.run.list': typeof WorkflowRunListResultV1Schema;
+  readonly 'workflow.run.summaries': typeof WorkflowRunSummariesResultV1Schema;
+  readonly 'workflow.run.get': typeof WorkflowRunGetResultV1Schema;
+  readonly 'workflow.run.read_state.set': typeof WorkflowRunReadStateSetResultV1Schema;
+  readonly 'workflow.run.wait': typeof WorkflowRunWaitResultV1Schema;
+  readonly 'workflow.run.pause': typeof WorkflowRunControlResultV1Schema;
+  readonly 'workflow.run.resume': typeof WorkflowRunControlResultV1Schema;
+  readonly 'workflow.run.cancel': typeof WorkflowRunCancelResultV1Schema;
+  readonly 'workflow.run.invocations.list': typeof WorkflowInvocationListResultV1Schema;
+  readonly 'workflow.run.invocations.get': typeof WorkflowInvocationGetResultV1Schema;
+  readonly 'workflow.run.invocations.retry': typeof WorkflowInvocationRetryResultV1Schema;
+  readonly 'workflow.run.invocations.publish_draft': typeof WorkflowInvocationPublishDraftResultV1Schema;
+  readonly 'workflow.run.invocations.complete_review': typeof WorkflowInvocationCompleteReviewResultV1Schema;
+  readonly 'workflow.run.delete': typeof WorkflowRunDeleteResultV1Schema;
+  readonly 'workflow.definition.list': typeof WorkflowDefinitionListResultV1Schema;
+  readonly 'workflow.definition.get': typeof WorkflowDefinitionGetActionResultV1Schema;
+  readonly 'workflow.definition.create': typeof WorkflowDefinitionCreateResultV1Schema;
+  readonly 'workflow.definition.update': typeof WorkflowDefinitionUpdateActionResultV1Schema;
+  readonly 'workflow.definition.edit': typeof WorkflowDefinitionEditResultV1Schema;
+  readonly 'workflow.definition.delete': typeof WorkflowDefinitionDeleteResultV1Schema;
+  readonly 'workflow.definition.import': typeof WorkflowDefinitionImportResultV1Schema;
+  readonly 'workflow.definition.capture': typeof WorkflowDefinitionCaptureResultV1Schema;
+  readonly 'workflow.definition.export': typeof WorkflowDefinitionExportResultV1Schema;
+  readonly 'workflow.subjects.list': typeof WorkflowSubjectsListResultV1Schema;
+  readonly 'workflow.trigger.list': typeof WorkflowTriggerListResultV1Schema;
+  readonly 'workflow.trigger.add': typeof WorkflowTriggerWriteResultV1Schema;
+  readonly 'workflow.trigger.update': typeof WorkflowTriggerWriteResultV1Schema;
+  readonly 'workflow.trigger.remove': typeof WorkflowTriggerRemoveResultV1Schema;
+  readonly 'workflow.trigger.run_now': typeof AutomationV3RunMutationResponseSchema;
+} = {
   'workflow.validate': WorkflowValidateResultV1Schema,
   'workflow.run.start': WorkflowRunStartResultV1Schema,
+  'workflow.activity.list': WorkflowActivityListResultV1Schema,
   'workflow.run.list': WorkflowRunListResultV1Schema,
   'workflow.run.summaries': WorkflowRunSummariesResultV1Schema,
   'workflow.run.get': WorkflowRunGetResultV1Schema,
+  'workflow.run.read_state.set': WorkflowRunReadStateSetResultV1Schema,
   'workflow.run.wait': WorkflowRunWaitResultV1Schema,
   'workflow.run.pause': WorkflowRunControlResultV1Schema,
   'workflow.run.resume': WorkflowRunControlResultV1Schema,
-  'workflow.run.cancel': WorkflowRunControlResultV1Schema,
+  'workflow.run.cancel': WorkflowRunCancelResultV1Schema,
   'workflow.run.invocations.list': WorkflowInvocationListResultV1Schema,
   'workflow.run.invocations.get': WorkflowInvocationGetResultV1Schema,
   'workflow.run.invocations.retry': WorkflowInvocationRetryResultV1Schema,
@@ -594,23 +1035,20 @@ export const WorkflowActionOutputSchemasV1 = {
   'workflow.run.invocations.complete_review': WorkflowInvocationCompleteReviewResultV1Schema,
   'workflow.run.delete': WorkflowRunDeleteResultV1Schema,
   'workflow.definition.list': WorkflowDefinitionListResultV1Schema,
-  'workflow.definition.get': WorkflowDefinitionGetResultV1Schema,
+  'workflow.definition.get': WorkflowDefinitionGetActionResultV1Schema,
   'workflow.definition.create': WorkflowDefinitionCreateResultV1Schema,
-  'workflow.definition.update': WorkflowDefinitionUpdateResultV1Schema,
+  'workflow.definition.update': WorkflowDefinitionUpdateActionResultV1Schema,
   'workflow.definition.edit': WorkflowDefinitionEditResultV1Schema,
   'workflow.definition.delete': WorkflowDefinitionDeleteResultV1Schema,
   'workflow.definition.import': WorkflowDefinitionImportResultV1Schema,
   'workflow.definition.capture': WorkflowDefinitionCaptureResultV1Schema,
   'workflow.definition.export': WorkflowDefinitionExportResultV1Schema,
+  'workflow.subjects.list': WorkflowSubjectsListResultV1Schema,
   'workflow.trigger.list': WorkflowTriggerListResultV1Schema,
   'workflow.trigger.add': WorkflowTriggerWriteResultV1Schema,
   'workflow.trigger.update': WorkflowTriggerWriteResultV1Schema,
   'workflow.trigger.remove': WorkflowTriggerRemoveResultV1Schema,
   'workflow.trigger.run_now': AutomationV3RunMutationResponseSchema,
-  'session.trigger.list': SessionTriggerListResultV1Schema,
-  'session.trigger.add': WorkflowTriggerWriteResultV1Schema,
-  'session.trigger.update': WorkflowTriggerWriteResultV1Schema,
-  'session.trigger.remove': WorkflowTriggerWriteResultV1Schema,
 } as const satisfies Record<WorkflowActionIdV1, z.ZodMiniType>;
 
 export type WorkflowValidateRequestV1 = z.infer<typeof WorkflowValidateRequestV1Schema>;
@@ -618,6 +1056,8 @@ export type WorkflowValidateResultV1 = z.infer<typeof WorkflowValidateResultV1Sc
 export type WorkflowRunStartRequestV1 = z.infer<typeof WorkflowRunStartRequestV1Schema>;
 export type WorkflowRunStartResultV1 = z.infer<typeof WorkflowRunStartResultV1Schema>;
 export type WorkflowRunActionResultReferenceV1 = z.infer<typeof WorkflowRunActionResultReferenceV1Schema>;
+export type WorkflowActivityListRequestV1 = z.infer<typeof WorkflowActivityListRequestV1Schema>;
+export type WorkflowActivityListResultV1 = z.infer<typeof WorkflowActivityListResultV1Schema>;
 export type WorkflowRunListRequestV1 = z.infer<typeof WorkflowRunListRequestV1Schema>;
 export type WorkflowRunListResultV1 = z.infer<typeof WorkflowRunListResultV1Schema>;
 export type WorkflowRunGetRequestV1 = z.infer<typeof WorkflowRunGetRequestV1Schema>;

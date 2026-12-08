@@ -1,19 +1,13 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { prepareSessionAccountCursorLocks } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { log } from "@/utils/logging/log";
-import { z } from "zod/mini";
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { SessionOwnerMetadataEnvelopeV1Schema, SessionDisplayProjectionV1Schema, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { SessionInitialAccessMaterializedV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
-import { SessionInitialTriggerAdmissionV1Schema } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
-import { SessionCreateOriginFieldsV1Schema, refineSessionCreateOriginFieldsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreateOriginV1';
-import { SessionManagerV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { parseProjectedSessionRecord, parseProjectedSessionByIdResponse } from './sessionRecordResponse';
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { applySessionTranscriptPublicationCeiling } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { initializeExternalLinkedSessionStorage } from "@/app/session/externalLinkedSessionStorageInitialization";
 import {
@@ -46,62 +40,52 @@ import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverF
 import { isSessionCollaborationEnabled } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { projectSessionManagerForRowsInTx } from "@/app/session/awareness/sessionManagerProjection";
+import {
+    SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1,
+    SessionBirthLaunchWitnessV1Schema,
+    SESSION_BIRTH_PROJECT_HEADER_V1,
+    readSessionBirthProjectHeaderV1,
+} from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
+import { encodeBase64 } from "privacy-kit";
+import { readAcceptedSessionTeamCredentialProviderModelBindingInTx } from '@/app/teams/credentials/sessionBinding';
 import { projectStoredSessionOrigin } from "@/app/session/listing/rows";
 
 import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { auth, ApiTokenOperationError } from "@/app/auth/auth";
-import { verifyCurrentExternalActionPrincipal, verifyExternalActionMachineRpcExecution } from "@/app/auth/externalActionExecutionAuthorization";
+import { verifyCurrentExternalActionPrincipal, verifyExternalActionMachineRpcExecution,
+} from "@/app/auth/externalActionExecutionAuthorization";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { readSessionCreationApiTokenIdInTx, type SessionCreationExecutionAuthorization } from "@/app/session/create/apiTokenSessionCreationAuthorization";
-import { DiscussionModelSessionCreationProofV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { SessionCreateRequestSchema } from '@/app/session/create/sessionCreateRequest';
+import { MANAGED_SESSION_BIRTH_HEADER_V1, readManagedSessionBirthProofHeaderV1, readSessionLaunchHeaderV1, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 export function registerSessionCreateOrLoadRoute(app: Fastify) {
     app.post('/v1/sessions', {
         schema: {
-            body: z.union([z.strictObject({
-                tag: z.string(),
-                metadata: z.string(),
-                agentState: z.nullish(z.string()),
-                dataEncryptionKey: z.nullish(z.string()),
-                encryptionMode: z.optional(z.enum(["e2ee", "plain"])),
-                currentStorageState: z.optional(z.literal("machine_only")),
-            }), z.strictObject({
-                tag: z.string(),
-                metadataLayoutVersion: z.literal(SESSION_METADATA_LAYOUT_VERSION_V1),
-                sharedMetadata: z.strictObject({ ciphertext: z.string().check(z.minLength(1)) }),
-                ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema,
-                displayProjectionV1: z.optional(z.nullable(SessionDisplayProjectionV1Schema)),
-                agentState: z.nullish(z.string()),
-                dataEncryptionKey: z.nullish(z.string()),
-                encryptionMode: z.optional(z.enum(["e2ee", "plain"])),
-                currentStorageState: z.optional(z.literal("machine_only")),
-                organizationPlacement: z.optional(SessionOrganizationPlacementV1Schema),
-                initialAccess: z.optional(SessionInitialAccessMaterializedV1Schema),
-                initialTriggers: z.optional(z.array(SessionInitialTriggerAdmissionV1Schema)),
-                primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
-                teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
-                manager: z.optional(SessionManagerV1Schema),
-                creationAuthorizationProof: z.optional(DiscussionModelSessionCreationProofV1Schema),
-                ...SessionCreateOriginFieldsV1Schema.shape,
-            }).check(z.superRefine(refineSessionCreateOriginFieldsV1))])
+            body: SessionCreateRequestSchema,
         },
-        preHandler: app.authenticate
+        preHandler: app.authenticate,
+        config: { allowApiToken: true, allowScopedApiToken: true },
     }, async (request, reply) => {
         let sessionCreationAuthorization: SessionCreationExecutionAuthorization | undefined;
+        if (request.authTokenKind === 'api_token' && request.externalActionExecutionAuthorized !== true) {
+            return reply.code(403).send({ error: 'present_user_required' });
+        }
         const creationHeader = request.headers[SESSION_CREATION_AUTHORIZATION_HEADER_V1];
         const nativeProof = 'creationAuthorizationProof' in request.body ? request.body.creationAuthorizationProof : undefined;
         if (nativeProof && creationHeader === undefined) return reply.code(401).send({ error: 'invalid_token' });
         if (request.externalActionExecutionAuthorized === true) {
             const binding = request.externalActionExecutionAuthorizationBinding;
-            if (nativeProof || !binding || binding.accountId !== request.userId || binding.actionId !== 'session.spawn_new'
-                || request.externalActionEffectActionId !== 'session.spawn_new'
+            if (nativeProof || !binding || binding.accountId !== request.userId
                 || creationHeader !== undefined && creationHeader !== request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]) {
                 return reply.code(401).send({ error: 'invalid_token' });
             }
-            sessionCreationAuthorization = binding;
+            // Native spawn attribution uses its own root. Other signed Account
+            // purposes create an ordinary Session after their HTTP purpose was admitted.
+            if (request.externalActionEffectActionId === 'session.spawn_new') sessionCreationAuthorization = binding;
         } else if (creationHeader !== undefined) {
             if (typeof creationHeader !== "string") return reply.code(401).send({ error: "invalid_token" });
             const binding = await auth.verifyExternalActionExecutionAuthorization(creationHeader);
@@ -119,6 +103,14 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                     })) return reply.code(401).send({ error: 'invalid_token' });
                 const { creationAuthorizationProof: _proof, ...body } = request.body;
                 sessionCreationAuthorization = { binding, modelBirth: { body, proof: nativeProof, env: await readRequestHomeEnv(request) } };
+            } else if (binding.actionId === 'deployments.prepare' && nativeProof && 'sharedMetadata' in request.body) {
+                const source = nativeProof.sourceExecution;
+                if (source.externalActionExecution.authorization.token !== creationHeader
+                    || !sameStrictJsonValue(source.externalActionExecution.authorization.binding, binding)) {
+                    return reply.code(401).send({ error: 'invalid_token' });
+                }
+                const { creationAuthorizationProof: _proof, ...body } = request.body;
+                sessionCreationAuthorization = { binding, prepareBirth: { body, proof: nativeProof } };
             } else if (binding.actionId === 'session.spawn_new' && !nativeProof) {
                 sessionCreationAuthorization = binding;
             } else return reply.code(401).send({ error: 'invalid_token' });
@@ -157,6 +149,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
         }
         const {
             tag,
+            usageTimingV1,
             agentState,
             dataEncryptionKey,
         } = request.body;
@@ -175,6 +168,10 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                         : rejection.result.error === "manager_cas_conflict" ? 409 : 403).send(rejection.result);
                 case "session-origin-forbidden":
                     return reply.code(403).send({ error: "session-origin-forbidden" });
+                case 'session-managed-target-busy':
+                    return reply.code(409).send({ error: 'session-managed-target-busy' });
+                case 'session-content-root-upgrade-pending':
+                    return reply.code(409).send({ error: 'session-content-root-upgrade-pending' });
                 case "session-initial-trigger-invalid":
                     return reply.code(rejection.code === "invalid_input" ? 400 : 409).send({
                         error: "initial_trigger_admission_failed", code: rejection.code,
@@ -272,23 +269,35 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
         });
 
         let createdFresh = false;
+        let createdOwnerDataEncryptionKey: string | null = null;
         let resolvedSession;
         let resolvedOwnerAccountMode = accountEncryptionMode;
         let resolvedOrganizationPlacement: SessionOrganizationPlacement | undefined;
+        let machineAccessBindingCommittedFor: string | undefined;
         if (isLayoutOneRequest) {
+            const launch = readSessionLaunchHeaderV1(request.headers[SESSION_LAUNCH_HEADER_V1]);
+            const enrolledBirth = layoutOneRequest.managedCreation && !layoutOneRequest.managedCreation.inPlace ? undefined
+                : readManagedSessionBirthProofHeaderV1(request.headers[MANAGED_SESSION_BIRTH_HEADER_V1]);
             const preparation = prepareLayout1SessionCreate({
                 accountId: userId,
                 tag,
                 metadata,
                 ownerMetadata: layoutOneRequest.ownerMetadata,
+                initialProjectKey: readSessionBirthProjectHeaderV1(request.headers[SESSION_BIRTH_PROJECT_HEADER_V1]),
                 displayProjectionV1: layoutOneRequest.displayProjectionV1,
                 agentState: agentState ?? null,
+                usageTimingV1,
                 dataEncryptionKey: dataEncryptionKey ?? null,
                 requestedEncryptionMode,
                 requestedStorageState,
+                ...(layoutOneRequest.externalSourceDates ? { externalSourceDates: layoutOneRequest.externalSourceDates } : {}),
             organizationPlacement: layoutOneRequest.organizationPlacement,
             initialAccess: layoutOneRequest.initialAccess,
             initialTriggers: layoutOneRequest.initialTriggers,
+            preparedFinalSessionId: layoutOneRequest.preparedFinalSessionId,
+                managedCreation: layoutOneRequest.managedCreation,
+                ...(enrolledBirth ? { enrolledManagedBirth: { ...enrolledBirth, body: request.body } } : {}),
+                ...(launch ? { launch } : {}),
             primaryTeamId: layoutOneRequest.primaryTeamId,
             teamCredentialBindings: layoutOneRequest.teamCredentialBindings,
                 manager: layoutOneRequest.manager,
@@ -314,11 +323,15 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return null;
                 throw error;
             });
-            if (outcome === null) return reply.code(401).send({ error: "invalid_token" });
+            if (outcome === null) return reply.code(401).send({ error: 'invalid_token' });
             if (outcome.kind === "rejected") {
                 return sendSessionCreateRejection(outcome.rejection);
             }
             createdFresh = outcome.kind === "created";
+            if (outcome.kind === "created") {
+                machineAccessBindingCommittedFor = outcome.machineAccessBindingCommittedFor;
+                createdOwnerDataEncryptionKey = outcome.ownerDataEncryptionKey;
+            }
             resolvedSession = outcome.session;
             resolvedOwnerAccountMode = outcome.ownerAccountMode;
             resolvedOrganizationPlacement = outcome.organizationPlacement;
@@ -341,26 +354,31 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 resolvedSession = await inTx(async (tx) => {
                     log({ module: "session-create", userId, tag }, `Creating new session for user ${userId} with tag ${tag}`);
 
+                    const legacyDataKeyBytes = dataEncryptionKey
+                        ? new Uint8Array(Buffer.from(dataEncryptionKey, "base64"))
+                        : null;
                     const created = await createLegacyLayout0SessionInTx(tx, {
                         accountId: userId,
                         tag,
                         metadata,
+                        usageTimingV1,
                         agentState: agentState ?? null,
                         encryptionMode: effectiveEncryptionMode,
                         requestedStorageState,
-                        dataEncryptionKey: dataEncryptionKey
-                            ? new Uint8Array(Buffer.from(dataEncryptionKey, "base64"))
-                            : null,
+                        dataEncryptionKey: legacyDataKeyBytes,
                         sessionCreationAuthorization,
                     });
                     createdFresh = true;
+                    createdOwnerDataEncryptionKey = effectiveEncryptionMode === "e2ee" && legacyDataKeyBytes
+                        ? encodeBase64(legacyDataKeyBytes)
+                        : null;
                     return created;
                 }, {
                     isolationLevel: "ReadCommitted", // The creation owner admits Account authority before reading it.
                     transactionClass: "session.legacy-create",
                 });
             } catch (error) {
-                if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return reply.code(401).send({ error: "invalid_token" });
+                if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return reply.code(401).send({ error: 'invalid_token' });
                 if (error instanceof InactiveAccountError) {
                     return sendSessionCreateRejection({ reason: "account-disabled" });
                 }
@@ -377,7 +395,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                             tag,
                         },
                     },
-                });
+                }).then(decodeSessionStoredContent);
                 if (!existing) {
                     throw error;
                 }
@@ -399,7 +417,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 }
                 const restored = await inTx(async (tx) => {
                     await readSessionCreationApiTokenIdInTx(tx, userId, sessionCreationAuthorization);
-                    let current = await tx.session.findUniqueOrThrow({ where: { id: existing.id } });
+                    let current = await tx.session.findUniqueOrThrow({ where: { id: existing.id } }).then(decodeSessionStoredContent);
                     if (requestedStorageState === 'machine_only' && current.currentStorageState !== 'machine_only') {
                         const initialized = await initializeExternalLinkedSessionStorage(tx, current, userId);
                         if (!initialized.ok) return { kind: 'storage-conflict' as const };
@@ -435,15 +453,15 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
             });
         }
 
-        // Always answer with the stored tuple rather than echoing the submitted
-        // bytes. A rejoin or a lost unique-insert race must return the winner's
-        // actual owner envelope; echoing the request would hand this client a key
-        // the Session was never encrypted with.
-        const ownerEnvelopeRow = await db.session.findUniqueOrThrow({
-            where: { id: resolvedSession.id },
-            select: createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: userId }),
-        });
-        const viewerDataEncryptionKey = projectViewerSessionDataKey(ownerEnvelopeRow);
+        // On fresh birth we already projected the persisted owner envelope
+        // inside the commit transaction. Rejoins and lost unique-insert races
+        // must read the stored winner's tuple rather than echoing the request.
+        const viewerDataEncryptionKey = createdFresh
+            ? createdOwnerDataEncryptionKey
+            : projectViewerSessionDataKey(await db.session.findUniqueOrThrow({
+                where: { id: resolvedSession.id },
+                select: withSessionContentSelect(createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: userId })),
+            }).then(decodeSessionStoredContent));
 
         let metadataProjection: ReturnType<
             typeof projectSessionMetadataForRecipient
@@ -470,7 +488,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
         }
 
         const origin = projectStoredSessionOrigin(resolvedSession);
-        const session = V2SessionRecordSchema.parse({
+        const session = parseProjectedSessionRecord({
             id: resolvedSession.id,
             seq: applySessionTranscriptPublicationCeiling(resolvedSession.seq, resolvedSession),
             encryptionMode: resolvedSession.encryptionMode,
@@ -494,19 +512,64 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
             ...(origin ? { origin } : {}),
         });
         // The relation can change independently of creation metadata. Reuse
-        // the authorized current-row projector, including on tag rejoins.
-        const [organization] = await inReadSnapshot((tx) => projectSessionManagerForRowsInTx(tx, {
-            accountId: userId,
-            authentication: readSessionAccessAuthenticationFromRequest(request),
-            sessions: [session],
-            accessMode: "effective_access_v1",
-            nowMs: Date.now(),
-        }), {
-            transactionClass: "session.creation-projection",
-        });
+        // the authorized current-row projector on rejoins and whenever a
+        // manager or team credential binding was attached at birth; a fresh
+        // birth without those relations has no manager, no team binding, and
+        // no queued pending execution-run targets.
+        const includeLaunchWitness = createdFresh && isLayoutOneRequest
+            && request.authTokenKind === 'account' && request.externalActionExecutionAuthorized !== true
+            && request.headers[SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1] === '1';
+        const projectKey = resolvedSession.projectKey;
+        const needsManagerProjection = !createdFresh || layoutOneRequest?.manager !== undefined;
+        const needsTeamCredentialBinding = includeLaunchWitness
+            && (layoutOneRequest?.teamCredentialBindings?.length ?? 0) > 0;
+        let organization: { manager?: { sessionId: string } } | undefined;
+        let launchWitness: ReturnType<typeof SessionBirthLaunchWitnessV1Schema.parse> | undefined;
+        if (needsManagerProjection || needsTeamCredentialBinding) {
+            const projected = await inReadSnapshot(async (tx) => {
+                const projectedOrganization = needsManagerProjection
+                    ? (await projectSessionManagerForRowsInTx(tx, {
+                        accountId: userId,
+                        authentication: readSessionAccessAuthenticationFromRequest(request),
+                        sessions: [session],
+                        accessMode: "effective_access_v1",
+                        nowMs: Date.now(),
+                    }))[0]
+                    : undefined;
+                if (!includeLaunchWitness) return { organization: projectedOrganization };
+
+                // These are the stored launch facts of this newly committed owner
+                // Session, projected by the same owners as the detail route.
+                const acceptedTeamCredentialBinding = needsTeamCredentialBinding
+                    ? await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, session.id)
+                    : null;
+                const witness = SessionBirthLaunchWitnessV1Schema.parse({
+                    v: 1,
+                    accountEncryptionMode: resolvedOwnerAccountMode,
+                    acceptedTeamCredentialBinding,
+                    projectKey,
+                    pendingExecutionRunIds: [],
+                });
+                return { organization: projectedOrganization, launchWitness: witness };
+            }, {
+                transactionClass: "session.creation-projection",
+            });
+            organization = projected.organization;
+            launchWitness = projected.launchWitness;
+        } else if (includeLaunchWitness) {
+            launchWitness = SessionBirthLaunchWitnessV1Schema.parse({
+                v: 1,
+                accountEncryptionMode: resolvedOwnerAccountMode,
+                acceptedTeamCredentialBinding: null,
+                projectKey,
+                pendingExecutionRunIds: [],
+            });
+        }
         log({ module: "session-create", sessionId: resolvedSession.id, userId }, `Session resolved: ${resolvedSession.id}`);
-        return reply.send({
+        return reply.serializer(JSON.stringify).send(parseProjectedSessionByIdResponse({
             created: createdFresh,
+            ...(launchWitness ? { launchWitness } : {}),
+            ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}),
             ...(resolvedOrganizationPlacement
                 ? { organizationPlacement: resolvedOrganizationPlacement }
                 : {}),
@@ -514,6 +577,6 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 ...session,
                 ...(organization?.manager ? { manager: organization.manager } : {}),
             },
-        });
+        }));
     });
 }

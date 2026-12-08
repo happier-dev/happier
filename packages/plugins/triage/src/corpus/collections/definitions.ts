@@ -1,11 +1,15 @@
+import { TriageTaskOriginReviewV1Schema } from '../../actions/taskReviewProtocol.js';
 import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { SessionIndexedIdentifierMaxLengthV1 } from '@happier-dev/plugin-sdk/sessions';
 import { CORPUS_COLLECTION_MIGRATIONS } from './migrations.js';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
     MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
-    MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
     TriageConfiguredSourceInstanceV1JsonSchema,
+    TriageAdmittedReviewV1Schema,
     TriageEntryRefV1JsonSchema,
+    TriageReviewSkipV1Schema,
+    PullRequestReviewResolvedRulesV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
@@ -50,6 +54,10 @@ const IDENTITY_TAG_SCHEMA: PluginJsonSchema = {
 /** Our own clock, in milliseconds. Never a provider clock. */
 const TIMESTAMP_MS_SCHEMA: PluginJsonSchema = { type: 'integer', minimum: 0 };
 
+// Embedded resolved rules use the enclosing Collection's JSON Schema dialect,
+// as in the published v3 declaration.
+const { $schema: _reviewRulesDialect, ...STORED_REVIEW_SKIP_RULES_SCHEMA } = PullRequestReviewResolvedRulesV1Schema.jsonSchema;
+
 const boundedText = (maxLength: number): PluginJsonSchema => ({
     type: 'string',
     minLength: 1,
@@ -57,10 +65,12 @@ const boundedText = (maxLength: number): PluginJsonSchema => ({
 });
 
 const IDENTIFIER_SCHEMA = boundedText(MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1);
+const SESSION_ID_SCHEMA = boundedText(SessionIndexedIdentifierMaxLengthV1);
 // Canonical public Plugin and contribution-local ids are each at most 256
 // ASCII bytes; the slash-qualified projection therefore reaches 513 bytes.
 const SOURCE_QUALIFIED_ID_SCHEMA = boundedText(513);
-const TEXT_SCHEMA = boundedText(MAX_TRIAGE_TEXT_UTF8_BYTES_V1);
+// Durable displays use the Collection's measured private-value envelope.
+const TEXT_SCHEMA: PluginJsonSchema = { type: 'string', minLength: 1 };
 
 const CORPUS_MIGRATION_ARTIFACT = {
     artifactId: 'triage-collection-migrations',
@@ -137,14 +147,14 @@ export const CORPUS_SOURCE_INSTANCES_COLLECTION = defineAccountCollection({
 
 export const CORPUS_SESSION_LINKS_COLLECTION = defineAccountCollection({
     id: CORPUS_SESSION_LINKS_COLLECTION_ID,
-    schemaVersion: 2,
-    readableSchemaVersions: [1, 2],
+    schemaVersion: 3,
+    readableSchemaVersions: [1, 2, 3],
     schema: {
         type: 'object',
         properties: {
             [CORPUS_SESSION_LINKS_FIELD.linkTag]: IDENTITY_TAG_SCHEMA,
             [CORPUS_SESSION_LINKS_FIELD.entryTag]: IDENTITY_TAG_SCHEMA,
-            [CORPUS_SESSION_LINKS_FIELD.sessionId]: IDENTIFIER_SCHEMA,
+            [CORPUS_SESSION_LINKS_FIELD.sessionId]: SESSION_ID_SCHEMA,
             [CORPUS_SESSION_LINKS_FIELD.linkedAtMs]: TIMESTAMP_MS_SCHEMA,
             [CORPUS_SESSION_LINKS_FIELD.entryRef]: TriageEntryRefV1JsonSchema,
             [CORPUS_SESSION_LINKS_FIELD.identityEntryRef]: TriageEntryRefV1JsonSchema,
@@ -194,7 +204,7 @@ export const CORPUS_SESSION_LINKS_COLLECTION = defineAccountCollection({
         parameters: {
             [CORPUS_SESSION_LINKS_FIELD.sessionId]: {
                 kind: 'string',
-                maxUtf8Bytes: MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
+                maxUtf8Bytes: SessionIndexedIdentifierMaxLengthV1,
             },
         },
         prefix: [{ kind: 'parameter', parameterId: CORPUS_SESSION_LINKS_FIELD.sessionId }],
@@ -215,8 +225,8 @@ export const CORPUS_SESSION_LINKS_COLLECTION = defineAccountCollection({
 
 export const CORPUS_USER_MARKS_COLLECTION = defineAccountCollection({
     id: CORPUS_USER_MARKS_COLLECTION_ID,
-    schemaVersion: 2,
-    readableSchemaVersions: [1, 2],
+    schemaVersion: 3,
+    readableSchemaVersions: [1, 2, 3],
     schema: {
         type: 'object',
         properties: {
@@ -225,6 +235,33 @@ export const CORPUS_USER_MARKS_COLLECTION = defineAccountCollection({
             [CORPUS_USER_MARKS_FIELD.markedAtMs]: TIMESTAMP_MS_SCHEMA,
             [CORPUS_USER_MARKS_FIELD.entryRef]: TriageEntryRefV1JsonSchema,
             [CORPUS_USER_MARKS_FIELD.displayAtMark]: MARK_DISPLAY_SCHEMA,
+            // Optional private intent widens the existing contract; no new index
+            // or row migration is needed for retained marks without an origin.
+            [CORPUS_USER_MARKS_FIELD.originReview]: TriageTaskOriginReviewV1Schema.jsonSchema,
+            // The v3 storage contract has no length bound. Review receipts and the mark writer enforce a non-empty ID.
+            [CORPUS_USER_MARKS_FIELD.admittedReview]: {
+                ...TriageAdmittedReviewV1Schema.jsonSchema,
+                properties: {
+                    ...TriageAdmittedReviewV1Schema.jsonSchema.properties,
+                    reviewId: { type: 'string' },
+                },
+            },
+            // Private payload beside the admitted Review: never projected or indexed, sealed on an E2EE Account.
+            // Published v3 marks retain the resolved rules, including inline severity.
+            // The detail reader projects only rules that can decide a skip.
+            [CORPUS_USER_MARKS_FIELD.reviewSkip]: {
+                ...TriageReviewSkipV1Schema.jsonSchema,
+                properties: {
+                    ...TriageReviewSkipV1Schema.jsonSchema.properties,
+                    rules: STORED_REVIEW_SKIP_RULES_SCHEMA,
+                },
+            },
+            [CORPUS_USER_MARKS_FIELD.originError]: {
+                type: 'object',
+                properties: { entryRef: TriageEntryRefV1JsonSchema, display: MARK_DISPLAY_SCHEMA },
+                required: ['entryRef', 'display'],
+                additionalProperties: false,
+            },
             // The reader's fix-PR choice (`design/FIX-LINK.md`). Private payload:
             // never projected, never indexed, sealed on an E2EE Account. Durable
             // intent is retained independently of relationship query page sizes.

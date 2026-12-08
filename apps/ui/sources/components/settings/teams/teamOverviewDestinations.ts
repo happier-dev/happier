@@ -2,6 +2,8 @@ import type { TeamCapabilitiesV1 } from '@happier-dev/protocol/teams';
 
 export type TeamOverviewDestinationId =
     | 'members'
+    | 'seats'
+    | 'usage'
     | 'groups'
     | 'invitations'
     | 'authentication'
@@ -21,12 +23,20 @@ export type TeamOverviewDestinationId =
  *
  * Invitations, Authentication and Settings remain management destinations:
  * unlike the two rosters, their owners refuse a non-manager outright.
+ *
+ * Seats and Usage exist only where the Home sells plans (`plans`): the Home
+ * answers Seats to the billing owner (`manageOwners`) and Usage to Team admins
+ * (`manageMembers`), so only they are offered them.
  */
 export function resolveTeamOverviewDestinationIds(
     capabilities: TeamCapabilitiesV1,
+    options: Readonly<{ plans: boolean }> = { plans: false },
 ): readonly TeamOverviewDestinationId[] {
     const rows: TeamOverviewDestinationId[] = [];
-    if (capabilities.viewRoster) rows.push('members', 'groups');
+    if (capabilities.viewRoster) rows.push('members');
+    if (options.plans && capabilities.manageOwners) rows.push('seats');
+    if (options.plans && capabilities.manageMembers) rows.push('usage');
+    if (capabilities.viewRoster) rows.push('groups');
     if (capabilities.manageInvitations) rows.push('invitations');
     if (capabilities.manageAuthentication) rows.push('authentication');
     if (

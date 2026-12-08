@@ -1,10 +1,10 @@
 import * as React from 'react';
 import { PaneHeaderScrollIsolation } from '@/components/appShell/panes/paneHeaderScroll';
 import { BackHandler, Keyboard, Platform, StyleSheet as RNStyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
-import { usePopoverBoundaryRef } from './PopoverBoundary';
+import { usePopoverBoundary } from './PopoverBoundary';
 import { usePopoverScrollSourceRef } from './PopoverScrollSource';
 import { requireRadixDismissableLayer } from '@/utils/web/radixCjs';
-import { useOverlayPortal } from './OverlayPortal';
+import { useLayerOverlayPortal, useOverlayPortal } from './OverlayPortal';
 import {
     ModalPortalTargetProvider,
     useHasModalPortalTargetProvider,
@@ -19,9 +19,12 @@ import {
     useOverlayPresence,
 } from '@/components/ui/overlays/motion/overlayMotion';
 import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
+import { TriggerTooltipOverlayContext } from '@/components/ui/buttons/ActionTooltip';
 import { useNativeBackLayerDescendant } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useGlassBlurSetting } from '@/components/ui/glass/useGlassBlurSetting';
+import { useLayoutPresentationActive, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useRetainedPlacement, type RetainedPlacement } from '@/modal/components/RetainedModalFrame';
 import type {
     PopoverAnchor,
     PopoverBackdropEffect,
@@ -34,10 +37,11 @@ import type {
     PopoverWindowRect,
     ResolvedPopoverPlacement,
 } from './_types';
-import { getFallbackBoundaryRect, measureInWindow, measureLayoutRelativeTo } from './measure';
+import { getFallbackBoundaryRect, measureDomRectInWindow, measureInWindow, measureLayoutRelativeTo } from './measure';
+import { useWebPopoverContentMeasure } from './useWebPopoverContentMeasure';
 import { resolvePortalRelativeAnchorRect } from './resolvePortalRelativeAnchor';
 import { PopoverBackdrop } from './backdrop';
-import { POPOVER_PORTAL_Z_INDEX, tryRenderWebPortal, useNativeOverlayPortalNode } from './portal';
+import { HOVER_CARD_PORTAL_Z_INDEX, POPOVER_PORTAL_Z_INDEX, tryRenderWebPortal, useNativeOverlayPortalNode } from './portal';
 import { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } from '@/keyboard/escape';
 import {
     readDocumentFocusReturnTarget,
@@ -51,8 +55,13 @@ import { useDeviceType, usePresentationWindowDimensions } from '@/utils/platform
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { BaseModal } from '@/modal/components/BaseModal';
 import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
-import { FloatingOverlaySheetContext } from '@/components/ui/overlays/FloatingOverlay';
+import { SHEET_GRABBER_ZONE_PX } from '@/modal/components/card/sheetDragDismiss';
+import { ModalBackButton } from '@/modal/components/card/ModalBackButton';
+import { AnchoredPhonePushHost, createPhoneSheetPushStack, PhoneSheetPushBody, PhoneSheetPushContext, usePhoneSheetPush, type PhoneSheetPushStack } from './phoneSheetPush';
+import { FloatingOverlayPhonePanelContext, FloatingOverlaySheetContext } from '@/components/ui/overlays/FloatingOverlay';
 import { GlassOpenedLayer } from '@/components/ui/glass/GlassSurface';
+import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
+import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 
 const ViewWithWheel = View as unknown as React.ComponentType<ViewProps & { onWheel?: any }>;
 
@@ -74,6 +83,10 @@ type PopoverLayoutProps = Omit<PopoverRenderProps, 'requestClose'>;
 
 const RECT_UPDATE_TOLERANCE = 1;
 const NATIVE_PORTAL_SHADOW_OUTSET = 16;
+// A popover placed above its anchor hangs its content from the box's bottom edge (a gap above the anchor) through an
+// auto top margin. Unlike end-aligning the box's content, an auto margin takes no negative room: content taller
+// than its box starts at the box's top and never rises past it (QA-B3 r173, web 1280×577).
+const TOP_PLACED_CONTENT_STYLE = { marginTop: 'auto' } as const satisfies ViewStyle;
 
 /**
  * Width bounds of a content-sized popover (`portal.sizeToContent`): wide enough for a row's title
@@ -174,8 +187,16 @@ function areWindowRectsEqual(a: WindowRect | null, b: WindowRect | null): boolea
 
 type PopoverCommonProps = Readonly<{
     open: boolean;
-    /** Reuse the shared bottom-sheet navigation and chrome on phone viewports. */
-    phonePresentation?: 'sheet';
+    /**
+     * A popover is anchored to its trigger on every width (owner R2, 2026-11-09): menus, pickers and
+     * account/Home popovers alike. On a phone this says how it sits there:
+     * - `panel`: a menu, picker or account popover. On a phone it spans the screen less its gutters (the
+     *   sheet's look) right above or below its trigger, which stays visible; opened inside another phone
+     *   panel or sheet (a submenu, a row's picker) it replaces that one's content in place, with a Back.
+     * - `sheet`: a form or reading panel (its own Done or footer, a long document) is the shared bottom
+     *   sheet on a phone, and pushes like `panel` when opened inside one.
+     */
+    phonePresentation?: 'sheet' | 'panel';
     /** A form's completion control replaces the sheet's close button in the shared header. */
     sheetHeaderAction?: React.ReactNode;
     /** A form summary belongs under the title in the sheet's existing header. */
@@ -189,7 +210,8 @@ type PopoverCommonProps = Readonly<{
     sheetMaterial?: 'glass' | 'solid';
     /**
      * `none`: no scrim or blur behind the sheet, for a sheet about something on the screen (the
-     * tapped name in code) that must stay readable above it. A tap outside still closes it.
+     * tapped name in code, Home's look) that must stay readable above it: the sheet stops at half the
+     * screen and its body scrolls. A tap outside still closes it.
      */
     sheetBackdrop?: 'scrim' | 'none';
     /** Controls pinned under the sheet's scrolling body (a filter sheet's Clear and Show results). */
@@ -197,6 +219,13 @@ type PopoverCommonProps = Readonly<{
     accessibilityLabel?: string;
     /** Move focus into the popover after it opens when the content is menu-like. */
     autoFocusOnOpen?: boolean;
+    /** Dismiss a transient reading once its anchor leaves the measured viewport. */
+    dismissWhenAnchorHidden?: boolean;
+    /**
+     * `hoverCard`: a preview the resting pointer opened (`useHoverPreviewPopover`'s `popoverLayer`). It stacks
+     * under every popover or menu someone opened, whichever mounted last, so it never covers their rows.
+     */
+    layer?: 'hoverCard';
     anchorRef?: React.RefObject<any>;
     anchor?: PopoverAnchor;
     focusReturnRef?: React.RefObject<any>;
@@ -231,10 +260,11 @@ type PopoverCommonProps = Readonly<{
     maxHeightCap?: number;
     maxWidthCap?: number;
     /**
-     * The room a side must offer before an `auto*` placement (or a flip) prefers it. Defaults to the
-     * cap on that axis. A menu whose height is bounded only by the window passes the room it usually
+     * The vertical room a side must offer before an `auto*` placement (or a flip) prefers it. Defaults to
+     * the height cap. A menu whose height is bounded only by the window passes the room it usually
      * needs, so it still opens below its trigger when that room exists. A start-aligned side popover
-     * (a submenu) likewise stays at its anchor row while the room below it holds this much.
+     * (a submenu) likewise stays at its anchor row while the room below it holds this much. Sideways
+     * side choice always uses `maxWidthCap`, since the free room there is a width.
      */
     placementMinSpace?: number;
     /**
@@ -275,11 +305,17 @@ type PopoverCommonProps = Readonly<{
      * When closing on an outside pointer-down on web, whether to consume the event by stopping
      * propagation. Defaults to true (safer for nested Radix/Vaul layers), but may be disabled
      * for popovers where outside clicks should still "go through" (for example, switching between
-     * agent-input chips without needing a second click).
+     * agent-input chips without needing a second click). A consumed touch or pen press also drops its
+     * click, so a finger that dismisses the popover never activates what lies under it.
      */
     consumeOutsidePointerDown?: boolean;
     /** In-page controls participating in this popover's interaction, outside its portal. */
     interactionBoundaryRef?: React.RefObject<unknown>;
+    /**
+     * A reading that follows the pointer (a chart's scrub lens): the popover never takes the pointer, so
+     * the surface under it keeps its hover and scrub while the popover floats above every clip.
+     */
+    passive?: boolean;
     /**
      * Native-only bottom viewport occlusion supplied by a canonical keyboard source.
      *
@@ -287,6 +323,11 @@ type PopoverCommonProps = Readonly<{
      * stale placement when the keyboard was already visible before the popover opened.
      */
     keyboardBottomInset?: number;
+    /**
+     * Hears the popover leave the screen once its exit has played (an anchored popover or a phone sheet), so an owner
+     * keeping its record drops it then. A view pushed into another surface has no exit of its own.
+     */
+    onExited?: () => void;
     children: (render: PopoverRenderProps) => React.ReactNode;
 }>;
 
@@ -305,52 +346,251 @@ type OpenWebPopoverEntry = Readonly<{
     getContentElement: () => HTMLElement | null;
     getInteractionBoundaryElement: () => HTMLElement | null;
     getAnchorElement: () => HTMLElement | null;
+    getFocusTriggerElement: () => HTMLElement | null;
 }>;
 const OPEN_WEB_POPOVERS: OpenWebPopoverEntry[] = [];
 
 /**
- * Whether a popover opened from inside `owner` (its anchor sits in owner's content or interaction boundary) is still open. While it is, that
- * nested popover owns dismissal: a press inside it is not outside `owner`, and a press outside both closes only it.
+ * Drops the click that completes a consumed outside press. It ends with that click, or with the next press
+ * when the gesture never produced one (a drag), so it can never eat a later tap.
  */
-function hasOpenNestedWebPopover(owner: OpenWebPopoverEntry): boolean {
-    const content = owner.getContentElement();
-    const interactionBoundary = owner.getInteractionBoundaryElement();
-    return OPEN_WEB_POPOVERS.some(entry => {
-        if (entry === owner) return false;
-        const anchor = entry.getAnchorElement();
-        return anchor !== null && (content?.contains(anchor) === true || interactionBoundary?.contains(anchor) === true);
-    });
+function swallowNextClick(): void {
+    const onClick = (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        stop();
+    };
+    const stop = () => {
+        document.removeEventListener('click', onClick, true);
+        document.removeEventListener('pointerdown', stop, true);
+    };
+    document.addEventListener('click', onClick, true);
+    // Added while this press is dispatching, so (per DOM dispatch) it first hears the next press.
+    document.addEventListener('pointerdown', stop, true);
 }
+
+type WebPopoverEventRole = 'pointer' | 'focus';
+type WebPopoverTargetScope = 'content' | 'trigger' | 'boundary' | 'nested' | 'modal' | 'unresolved' | 'outside';
+
+function matchNestedWebPopover(owner: OpenWebPopoverEntry, role: WebPopoverEventRole) {
+    const content = owner.getContentElement();
+    const boundary = owner.getInteractionBoundaryElement();
+    const contains = (anchor: HTMLElement | null) =>
+        anchor !== null && (content?.contains(anchor) === true || boundary?.contains(anchor) === true);
+    return (child: OpenWebPopoverEntry) => child !== owner && (
+        contains(child.getAnchorElement()) || (role === 'focus' && contains(child.getFocusTriggerElement()))
+    );
+}
+
+/** The portal and in-page boundaries that participate in this popover's interaction. */
+function getWebPopoverTargetScope(
+    entry: OpenWebPopoverEntry,
+    target: Node,
+    role: WebPopoverEventRole,
+    ancestors: readonly OpenWebPopoverEntry[] = [],
+): WebPopoverTargetScope {
+    const content = entry.getContentElement();
+    if (content?.contains(target)) return 'content';
+
+    // A global dialog renders through its provider. A popover inside that dialog still owns its own boundary.
+    const targetElement = target instanceof Element ? target : target.parentElement;
+    const modalLayer = targetElement?.closest('[data-happy-modal-layer]');
+    if (modalLayer && content && !modalLayer.contains(content)) return 'modal';
+
+    // For pointer presses an open submenu owns dismissal, even for a press outside both popovers.
+    if (role === 'pointer' && OPEN_WEB_POPOVERS.some(matchNestedWebPopover(entry, role))) return 'nested';
+
+    const anchor = entry.getAnchorElement();
+    // RN Web may not have resolved either DOM ref yet. Leave the press to its target.
+    if (role === 'pointer' && !content && !anchor) return 'unresolved';
+    if (anchor?.contains(target) || (role === 'focus' && entry.getFocusTriggerElement()?.contains(target))) return 'trigger';
+    if (entry.getInteractionBoundaryElement()?.contains(target)) return 'boundary';
+    if (role === 'pointer') return 'outside';
+
+    // Explicit boundaries may overlap. Visit each branch without following it back into its ancestors.
+    const isNested = matchNestedWebPopover(entry, role);
+    return OPEN_WEB_POPOVERS.some(child => {
+        if (ancestors.includes(child) || !isNested(child)) return false;
+        const childScope = getWebPopoverTargetScope(child, target, role, [...ancestors, entry]);
+        return childScope !== 'outside' && childScope !== 'modal';
+    }) ? 'nested' : 'outside';
+}
+
+/** Where a native popover waits, laid out but out of sight, until its placement is measured. */
+const NATIVE_UNPLACED_STYLE = { transform: [{ translateX: -100000 }] } as const;
+
+/** A phone panel's inset from the screen's sides: the composer's phone picker gutter. */
+const PHONE_PANEL_GUTTER_PX = 12;
 
 /** The room a top/bottom side must offer before it is preferred when the caller sets no cap. */
 const DEFAULT_PREFERRED_ROOM_PX = 400;
 
 type PopoverProps = PopoverWithBackdrop | PopoverWithoutBackdrop;
 
-function resolveFocusReturnRef(props: PopoverProps) {
+function resolveFocusReturnRef(props: Pick<PopoverProps, 'focusReturnRef' | 'anchor' | 'anchorRef'>) {
     return props.focusReturnRef ?? (props.anchor?.kind === 'view' ? props.anchor.ref : props.anchorRef);
 }
 
-export function Popover(props: PopoverProps) {
+/**
+ * `auto` hangs a top/bottom popover from the anchor edge that faces the larger side of its boundary: a trigger
+ * on the left opens rightward (it never spans the sidebar or rail beside it), one on the right opens leftward.
+ */
+function resolvePopoverAnchorEdge(
+    align: NonNullable<PopoverPortalOptions['anchorAlign']>,
+    anchor: Readonly<{ x: number; width: number }>,
+    boundary: Readonly<{ x: number; width: number }>,
+): 'start' | 'center' | 'end' {
+    if (align !== 'auto') return align;
+    const startRoom = boundary.x + boundary.width - anchor.x;
+    const endRoom = anchor.x + anchor.width - boundary.x;
+    return startRoom >= endRoom ? 'start' : 'end';
+}
+
+/**
+ * A popover belongs to the page it was opened from. When that page stops being presented (an Open inside a
+ * sheet shows the detail in place, a retained tab hides), the popover closes instead of staying over what
+ * replaced it, and it does not come back when the page returns.
+ */
+function useCloseWhenPageWithdrawn(open: boolean, onRequestClose: (() => void) | undefined): void {
+    const presentation = useLayoutPresentationSignal();
+    const closeIfOpen = useEventCallback(() => {
+        if (open && !presentation.get()) onRequestClose?.();
+    });
+    React.useEffect(() => presentation.subscribe(closeIfOpen), [closeIfOpen, presentation]);
+}
+
+/**
+ * How far a presented body's events travel: a body is rendered at the Popover, away from its shell, so it stops
+ * what its shell stopped. A portaled anchored popover keeps clicks and scrolls inside it; a sheet (a dialog) keeps
+ * its presses; an inline popover or a view pushed into another surface lets them through as before.
+ */
+type PopoverBodyIsolation = 'portal' | 'dialog' | 'none';
+type PopoverBodyArgs = Readonly<{ renderProps: PopoverRenderProps; isolation: PopoverBodyIsolation }>;
+type PopoverShellProps = (PopoverProps extends infer Variant ? Variant extends unknown ? Omit<Variant, 'children'> : never : never) & Readonly<{
+    /** The one mounted body, presented in this shell. */
+    renderBody: RetainedPlacement<PopoverBodyArgs>['mount'];
+    /** Private notification from the existing shell presence owner. */
+    onPresentationAbsent: () => void;
+}>;
+
+const stopWebPropagation = (event: { stopPropagation?: () => void }) => { event.stopPropagation?.(); };
+const PORTAL_ISOLATION = {
+    onClick: stopWebPropagation, onPointerDown: stopWebPropagation, onTouchStart: stopWebPropagation,
+    onWheel: stopWebPropagation, onTouchMove: stopWebPropagation,
+} as const;
+const DIALOG_ISOLATION = { onClick: stopWebPropagation, onPointerDown: stopWebPropagation, onTouchStart: stopWebPropagation } as const;
+const NO_ISOLATION = {} as const;
+const BODY_HOST_STYLE = { display: 'contents' } as const;
+
+export function Popover(requested: PopoverProps) {
+    const [retained, setRetained] = React.useState(requested.open);
+    // Acquire on the opening render, then retain only until the existing presentation owner reports absence.
+    if (requested.open && !retained) setRetained(true);
+    const onPresentationAbsent = useEventCallback(() => {
+        if (!requested.open) setRetained(false);
+    });
+    return requested.open || retained ? <PopoverPresentation {...requested} onPresentationAbsent={onPresentationAbsent} /> : null;
+}
+
+function PopoverPresentation(requested: PopoverProps & Readonly<{ onPresentationAbsent: () => void }>) {
     const deviceType = useDeviceType();
+    // One mounted body across the anchored popover, the phone sheet and a view pushed into another surface: crossing
+    // the phone breakpoint changes the shell, never the content (typed text, a picked source, an open step).
+    const children = requested.children;
+    const renderRetainedBody = React.useCallback((args: PopoverBodyArgs) => Platform.OS === 'web'
+        ? <div style={BODY_HOST_STYLE} {...(args.isolation === 'portal' ? PORTAL_ISOLATION : args.isolation === 'dialog' ? DIALOG_ISOLATION : NO_ISOLATION)}>
+            {children(args.renderProps)}
+        </div>
+        : children(args.renderProps), [children]);
+    // A closed popover's body retires with its last shell, so it opens fresh next time.
+    const retained = useRetainedPlacement(renderRetainedBody, requested.open ? RETAIN_WITHOUT_SHELL : RETIRE_WITHOUT_SHELL);
+    // On web the outgoing shell can remain in a transition after its opener closes. Its actual slot,
+    // not the open flag or a second animation clock, owns the retained portal body's lifetime.
+    React.useEffect(() => {
+        if (Platform.OS === 'web' && !requested.open && !retained.hasPlacement) requested.onPresentationAbsent();
+    }, [requested.open, requested.onPresentationAbsent, retained.hasPlacement]);
+    const onNativePresentationAbsent = useEventCallback(() => {
+        if (Platform.OS !== 'web') requested.onPresentationAbsent();
+    });
+    useCloseWhenPageWithdrawn(requested.open, requested.onRequestClose);
+    // A withdrawn page presents nothing, whether or not its opener has committed the close yet: a retained
+    // page is frozen behind the content that replaced it, so its close may only land when it is shown again
+    // (TL-C phone glance, READY161).
+    const presented = useLayoutPresentationActive();
+    const props = presented || !requested.open ? requested : { ...requested, open: false };
+    const openTriggerOverlay = React.useContext(TriggerTooltipOverlayContext);
+    const showsInteractiveOverlay = props.open && !props.passive;
+    React.useLayoutEffect(() => {
+        if (showsInteractiveOverlay) return openTriggerOverlay?.();
+    }, [showsInteractiveOverlay, openTriggerOverlay]);
+    // A submenu or form opened from inside a phone popover or sheet pushes into it (with a Back) instead of
+    // opening a second surface over it.
+    const pushStack = React.useContext(PhoneSheetPushContext);
+    const phone = deviceType === 'phone';
+    const { children: _body, onPresentationAbsent: _absent, ...shell } = props;
+    const shellProps: PopoverShellProps = { ...shell, renderBody: retained.mount, onPresentationAbsent: onNativePresentationAbsent };
     // Placement measurements belong to the anchored presentation's mounted tree. A sheet
     // replaces that tree, so returning to desktop measures its new anchor and content afresh.
     // A menu's or picker's own scroll never drives the shade under the pane header it opens from.
     return <PaneHeaderScrollIsolation>
-        {props.phonePresentation === 'sheet' && deviceType === 'phone'
-            ? <PhonePopoverSheet {...props} />
-            : <AnchoredPopover {...props} />}
+        {phone && pushStack && props.phonePresentation
+            ? <PushedPhonePopover {...shellProps} stack={pushStack} />
+            : phone && props.phonePresentation === 'sheet'
+                ? <PhonePopoverSheet {...shellProps} />
+                : <AnchoredPopoverPresence {...shellProps} />}
+        {retained.body}
     </PaneHeaderScrollIsolation>;
 }
 
-function PhonePopoverSheet(props: PopoverProps) {
+const RETIRE_WITHOUT_SHELL = { retireWithoutShell: true } as const;
+const RETAIN_WITHOUT_SHELL = { retireWithoutShell: false } as const;
+
+function PushedPhonePopover(props: PopoverShellProps & Readonly<{ stack: PhoneSheetPushStack }>) {
+    const { renderBody } = props;
+    const render = React.useCallback((renderProps: PopoverRenderProps) => renderBody({ renderProps, isolation: 'none' }), [renderBody]);
+    usePhoneSheetPush({
+        stack: props.stack,
+        open: props.open,
+        title: props.sheetHeader === 'none' ? undefined : props.accessibilityLabel,
+        subtitle: props.sheetSubtitle,
+        onRequestClose: props.onRequestClose,
+        render,
+    });
+    React.useEffect(() => {
+        if (!props.open) props.onPresentationAbsent();
+    }, [props.open, props.onPresentationAbsent]);
+    return null;
+}
+
+function PhonePopoverSheet(props: PopoverShellProps) {
+    const onPresenceChange = useEventCallback((present: boolean) => {
+        if (!present) props.onPresentationAbsent();
+    });
+    // A sheet is a screen surface: hosted above its layer's chrome, never inside a page's popover scope.
+    const layerOverlayPortal = useLayerOverlayPortal();
+    const nearestOverlayPortal = useOverlayPortal();
+    const overlayPortal = layerOverlayPortal ?? nearestOverlayPortal;
+    const portalId = React.useId();
     const { width: windowWidth, height: windowHeight } = usePresentationWindowDimensions();
     const insets = useChromeSafeAreaInsets();
-    const maxHeight = Math.min(props.maxHeightCap ?? windowHeight, Math.max(0, windowHeight - insets.top - insets.bottom));
-    const closeSheet = () => props.onRequestClose?.();
-    return <BaseModal
+    // A sheet about the screen keeps the upper half of that screen in view (the first-open Home look sheet).
+    const aboutScreen = props.sheetBackdrop === 'none';
+    const frameHeight = aboutScreen ? Math.round(windowHeight / 2) : Math.max(0, windowHeight - insets.top);
+    // The room under the sheet's grabber (it draws one: the sheet closes on its scrim), so a body sized to it fits.
+    const maxHeight = Math.max(0, Math.min(props.maxHeightCap ?? windowHeight, frameHeight, Math.max(0, windowHeight - insets.top - insets.bottom))
+        - SHEET_GRABBER_ZONE_PX);
+    // Stable, so the retained body is not republished (and re-rendered) on every render of the sheet.
+    const closeSheet = useEventCallback(() => props.onRequestClose?.());
+    // Views pushed inside this sheet (a row's picker): the band then names the top one and leads with Back.
+    const [pushStack] = React.useState(createPhoneSheetPushStack);
+    const pushed = React.useSyncExternalStore(pushStack.subscribe, pushStack.getChrome, pushStack.getChrome);
+    const content = <BaseModal
         visible={props.open}
+        onExited={props.onExited}
+        onPresenceChange={onPresenceChange}
         onClose={closeSheet}
+        onBack={pushed ? pushStack.back : undefined}
         placement="bottom"
         scrollHost="body"
         showBackdrop={props.sheetBackdrop !== 'none'}
@@ -362,32 +602,70 @@ function PhonePopoverSheet(props: PopoverProps) {
             presentation="sheet"
             scrollHost="bounded"
             bodyScroll="auto"
-            header={props.sheetHeader}
+            header={pushed ? 'band' : props.sheetHeader}
+            // The band stands on the menu text edge, over the menu's group titles and rows (D8).
+            headerInset="menu"
             material={props.sheetMaterial}
             sheetBottomInset={insets.bottom}
-            title={props.accessibilityLabel}
-            subtitle={props.sheetSubtitle}
+            leading={pushed ? <ModalBackButton testID="popover-sheet.back" onPress={pushStack.back} /> : undefined}
+            title={pushed ? pushed.title : props.accessibilityLabel}
+            subtitle={pushed ? pushed.subtitle : props.sheetSubtitle}
             closeButtonTestID="popover-sheet.close"
-            actions={props.sheetHeaderAction}
-            footer={props.sheetFooter}
-            onClose={props.onRequestClose && !props.sheetHeaderAction ? closeSheet : undefined}
-            style={{ maxHeight: Math.max(0, windowHeight - insets.top) }}
+            // Done replaces the close control, so it stays on the title's row (a phone stacks context actions).
+            completion={pushed ? undefined : props.sheetHeaderAction}
+            footer={pushed ? undefined : props.sheetFooter}
+            onClose={props.onRequestClose && (pushed || !props.sheetHeaderAction) ? closeSheet : undefined}
+            style={{ maxHeight: frameHeight }}
             bodyStyle={{ flexGrow: 0, paddingLeft: insets.left, paddingRight: insets.right }}
         >
             <FloatingOverlaySheetContext.Provider value={true}>
-                {props.children({
+                <PhoneSheetPushBody stack={pushStack} renderProps={{
                     placement: 'bottom',
                     maxWidth: Math.max(0, windowWidth - insets.left - insets.right),
                     maxHeight,
                     presentation: 'sheet',
                     requestClose: closeSheet,
-                })}
+                }}>
+                    {props.renderBody({
+                        renderProps: {
+                            placement: 'bottom',
+                            maxWidth: Math.max(0, windowWidth - insets.left - insets.right),
+                            maxHeight,
+                            presentation: 'sheet',
+                            requestClose: closeSheet,
+                        },
+                        isolation: 'dialog',
+                    })}
+                </PhoneSheetPushBody>
             </FloatingOverlaySheetContext.Provider>
         </ModalCardFrame>
     </BaseModal>;
+    // A sheet opened by a composer or row needs the screen's native bounds for both
+    // layout and hit testing, just like the anchored presentation below.
+    useNativeOverlayPortalNode({
+        overlayPortal,
+        portalId,
+        enabled: Platform.OS !== 'web',
+        content,
+    });
+    return Platform.OS !== 'web' && overlayPortal ? null : content;
 }
 
-function AnchoredPopover(props: PopoverProps) {
+function AnchoredPopoverPresence(props: PopoverShellProps) {
+    const reducedMotion = useReducedMotionPreference();
+    const popoverMotionPreset = React.useMemo(
+        () => resolveOverlayMotionPreset({ kind: 'popover' }),
+        [],
+    );
+    const overlayPresence = useOverlayPresence(props.open, reducedMotion ? 0 : popoverMotionPreset.exitMs, props.onExited);
+    React.useEffect(() => {
+        if (!overlayPresence.present) props.onPresentationAbsent();
+    }, [overlayPresence.present, props.onPresentationAbsent]);
+    // Keep the existing exit lifetime, but acquire placement, portals and focus only while present.
+    return overlayPresence.present ? <AnchoredPopover {...props} overlayPresence={overlayPresence} /> : null;
+}
+
+function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: ReturnType<typeof useOverlayPresence> }>) {
     const {
         open: requestedOpen,
         anchorRef: anchorRefLegacy,
@@ -395,18 +673,26 @@ function AnchoredPopover(props: PopoverProps) {
         initialFocusRef: initialFocusRefProp,
         boundaryRef: boundaryRefProp,
         followScrollRef: followScrollRefProp,
-        placement = 'auto',
+        placement: requestedPlacement = 'auto',
         gap = 8,
         maxHeightCap: maxHeightCapProp,
-        maxWidthCap = 520,
+        maxWidthCap: requestedMaxWidthCap = 520,
         minWidth: contentSizedMinWidth = CONTENT_SIZED_POPOVER_WIDTH.minPx,
         onRequestClose,
         edgePadding = 0,
         backdrop,
         containerStyle,
-        children,
+        renderBody,
     } = props;
     const open = requestedOpen;
+    const closeForHiddenAnchor = props.dismissWhenAnchorHidden ? onRequestClose : undefined;
+    const phone = useDeviceType() === 'phone';
+    // A phone panel spans the screen less its gutters, above or below its trigger (`phonePresentation`).
+    const spansPhone = phone && props.phonePresentation === 'panel';
+    // ... whatever side its caller named: a side placement there left a menu narrow beside its trigger, or at the
+    // top of the screen beside a trigger near the bottom (NATIVE-SWEEP L10: a draft's ⋯).
+    const placement = spansPhone && (requestedPlacement === 'left' || requestedPlacement === 'right' || requestedPlacement === 'auto-horizontal')
+        ? 'auto-vertical' : requestedPlacement;
     const keyboardBottomInsetProp = props.keyboardBottomInset;
     const autoFocusOnOpen = props.autoFocusOnOpen === true;
     const resolvedAnchorMode: 'view' | 'rect' = anchorProp ? anchorProp.kind : 'view';
@@ -431,7 +717,11 @@ function AnchoredPopover(props: PopoverProps) {
     }, [resolvedAnchorMode, rectAnchorLeft, rectAnchorTop, rectAnchorWidth, rectAnchorHeight]);
     const resolvedFocusReturnRef = resolveFocusReturnRef(props);
 
-    const boundaryFromContext = usePopoverBoundaryRef();
+    const contextBoundary = usePopoverBoundary();
+    // A width-only boundary (a panel that keeps its menus inside its edges) leaves the vertical room to the window.
+    const boundaryFromContext = contextBoundary?.axis === 'both' ? contextBoundary.ref : null;
+    const horizontalBoundaryRef = props.horizontalBoundaryRef
+        ?? (contextBoundary?.axis === 'horizontal' ? contextBoundary.ref : undefined);
     const scrollSourceFromContext = usePopoverScrollSourceRef();
     // `boundaryRef` can be provided explicitly (including `null`) to override any boundary from context.
     // This is useful when a PopoverBoundaryProvider is present (e.g. inside an Expo Router modal) but a
@@ -439,11 +729,14 @@ function AnchoredPopover(props: PopoverProps) {
     const boundaryRef = boundaryRefProp === undefined ? boundaryFromContext : boundaryRefProp;
     const followScrollRef = followScrollRefProp === undefined ? scrollSourceFromContext : followScrollRefProp;
     const { width: windowWidth, height: windowHeight } = usePresentationWindowDimensions();
+    const maxWidthCap = spansPhone ? windowWidth : requestedMaxWidthCap;
     // Without an explicit cap a popover takes whatever room its side offers (content scrolls inside it);
     // the room a side must offer to be preferred stays the usual menu height.
     const maxHeightCap = maxHeightCapProp ?? windowHeight;
     const preferredRoom = maxHeightCapProp ?? DEFAULT_PREFERRED_ROOM_PX;
     const overlayPortal = useOverlayPortal();
+    // The native portal host renders outside this tree; a live picture under the anchor still sets the coat there.
+    const overLivePicture = React.useContext(GlassLivePictureBackdropContext);
     const modalPortalTarget = useModalPortalTarget();
     const modalLayerZIndex = useModalLayerZIndex();
     const hasModalPortalTargetProvider = useHasModalPortalTargetProvider();
@@ -460,7 +753,7 @@ function AnchoredPopover(props: PopoverProps) {
     const sizesToAnchorExplicitly = props.portal?.matchAnchorWidth === true;
     const anchorAlignOnPortal = props.portal?.anchorAlign ?? 'start';
     const anchorAlignVerticalOnPortal = props.portal?.anchorAlignVertical ?? 'center';
-    const topBottomLayoutOnPortal = props.portal?.topBottomLayout ?? 'anchored';
+    const topBottomLayoutOnPortal = spansPhone ? 'boundary' : props.portal?.topBottomLayout ?? 'anchored';
     const sizeToContentOnPortal = props.portal?.sizeToContent === true && topBottomLayoutOnPortal === 'anchored';
     // A content-sized popover centred on its anchor (a tooltip) is placed from its measured width.
     const centresMeasuredContent = sizeToContentOnPortal && anchorAlignOnPortal === 'center';
@@ -516,17 +809,7 @@ function AnchoredPopover(props: PopoverProps) {
             }
         }
     }, []);
-    const reducedMotion = useReducedMotionPreference();
-    const { blurEnabled: materialBlurEnabled } = useGlassBlurSetting();
-    const popoverMotionPreset = React.useMemo(
-        () => resolveOverlayMotionPreset({ kind: 'popover' }),
-        [],
-    );
-    const overlayPresence = useOverlayPresence(
-        open,
-        reducedMotion ? 0 : popoverMotionPreset.exitMs,
-    );
-    const shouldRender = overlayPresence.present;
+    const overlayPresence = props.overlayPresence;
 
     const getDomElementFromNode = React.useCallback((candidate: any): HTMLElement | null => {
         let node: any = candidate;
@@ -667,8 +950,9 @@ function AnchoredPopover(props: PopoverProps) {
         focusFirstInteractiveDescendant();
         return stopPendingFocus;
         // Rendered options and focus adapters may change while this intent is
-        // pending or cancelled. Only another opening may arm it again.
-    }, [open]);
+        // pending or cancelled. Only another opening, or a press taking over an
+        // open hover preview (`autoFocusOnOpen` turning true), may arm it again.
+    }, [autoFocusOnOpen, open]);
 
     React.useEffect(() => {
         if (Platform.OS === 'web' || !open || !openingFocus.current.autoFocusOnOpen) {
@@ -690,17 +974,61 @@ function AnchoredPopover(props: PopoverProps) {
         };
     }, [open]);
 
+    // Whether this close came through `requestClose`, which already decided where focus goes.
+    const closeRequested = React.useRef(false);
     const requestClose = React.useCallback((reason: PopoverCloseReason) => {
+        closeRequested.current = true;
+        // A tooltip leaves focus on its trigger or another control. Returning it there
+        // would steal focus and can reopen the tooltip through the trigger's focus handler.
+        const ownsFocus = Platform.OS !== 'web' || (
+            typeof document !== 'undefined' && getContentDomElement()?.contains(document.activeElement) === true
+        );
         onRequestClose?.();
-        if (reason !== 'dismiss') {
+        if (reason !== 'dismiss' && ownsFocus) {
             const restored = restoreFocusToBestTarget(resolvedFocusReturnRef, activationFocusReturnRef);
             if (!restored) {
                 restoreFocusToBestTarget(undefined, focusReturnFallbackRef);
             }
         }
-    }, [focusReturnFallbackRef, onRequestClose, resolvedFocusReturnRef]);
+    }, [focusReturnFallbackRef, getContentDomElement, onRequestClose, resolvedFocusReturnRef]);
 
-    const requestAndroidBackClose = React.useCallback(() => {
+    // Its content can close it too (a Done button turning `open` off or unmounting it). Focus then sits in the content
+    // or, once the content left, nowhere; it goes back to the opener exactly as a requested close returns it (L04).
+    // Only a popover that held focus gives it back. A tooltip never takes focus, and its trigger's own blur unmounts it
+    // while the document focuses nothing for a moment: pulling focus back then would stop Tab at that trigger.
+    React.useLayoutEffect(() => {
+        if (Platform.OS !== 'web' || !open || typeof document === 'undefined') return;
+        closeRequested.current = false;
+        let heldFocus = getContentDomElement()?.contains(document.activeElement) === true;
+        const noteFocus = (event: FocusEvent) => {
+            if (!heldFocus && event.target instanceof Node && getContentDomElement()?.contains(event.target) === true) {
+                heldFocus = true;
+            }
+        };
+        document.addEventListener('focusin', noteFocus, true);
+        return () => {
+            document.removeEventListener('focusin', noteFocus, true);
+            if (closeRequested.current || !heldFocus) return;
+            const content = getContentDomElement();
+            const stranded = () => {
+                const focused = document.activeElement;
+                return focused === null || focused === document.body || content?.contains(focused) === true;
+            };
+            const restore = () => {
+                if (!stranded()) return;
+                if (!restoreFocusToBestTarget(resolvedFocusReturnRef, activationFocusReturnRef)) {
+                    restoreFocusToBestTarget(undefined, focusReturnFallbackRef);
+                }
+            };
+            // Let the commit finish first: a retained body moving into a phone sheet restores its field there.
+            // Only focus still stranded in this outgoing content (or nowhere) returns to the opener.
+            queueMicrotask(restore);
+        };
+        // Read at close: the return targets and the content element are refs owned by this popover.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open]);
+
+    const requestBackClose = React.useCallback(() => {
         requestClose('back');
     }, [requestClose]);
 
@@ -716,13 +1044,13 @@ function AnchoredPopover(props: PopoverProps) {
         // with the platform stack therefore preserves nested/topmost ordering
         // without creating a second overlay authority.
         const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-            requestAndroidBackClose();
+            requestBackClose();
             return true;
         });
         return () => {
             subscription.remove();
         };
-    }, [onRequestClose, open, requestAndroidBackClose]);
+    }, [onRequestClose, open, requestBackClose]);
 
     const getBoundaryDomElement = React.useCallback((): HTMLElement | null => {
         const boundaryNode = boundaryRef?.current as any;
@@ -814,16 +1142,45 @@ function AnchoredPopover(props: PopoverProps) {
         maxWidth: maxWidthCap,
         placement: placement === 'auto' || placement === 'auto-vertical' || placement === 'auto-horizontal' ? 'top' : placement,
     }));
-    const popoverMotionDirection = resolveOverlayMotionDirectionFromPlacement(computed.placement);
     const [anchorRectState, setAnchorRectState] = React.useState<WindowRect | null>(null);
     const [boundaryRectState, setBoundaryRectState] = React.useState<WindowRect | null>(null);
     const [contentRectState, setContentRectState] = React.useState<WindowRect | null>(null);
+    // The visible surface's height: a native portal box also carries the shadow outset above and below it, which
+    // may bleed into the edge padding. Placing by the box height lifted a full-height panel over its trigger.
+    const measuredSurfaceHeight = contentRectState
+        ? Math.max(0, contentRectState.height - nativePortalShadowOutset * 2)
+        : null;
+    // Hung below its trigger, a box never stands taller than the cap it was given there (the room below). Content first
+    // renders under the initial cap and is measured a frame after placement already gave it a smaller one: placing by
+    // that older height lifted a field's picker over its field for a few frames before it snapped under (MACH-SANDBOX
+    // r5). Above a trigger, and for a designed panel that keeps its own size (`fit: 'shift'`), the measured height stays
+    // authoritative, so a box still out of date never starts above the window.
+    const belowSurfaceHeight = measuredSurfaceHeight === null ? null : Math.min(measuredSurfaceHeight, computed.maxHeight);
+    // The side the popover is shown on, which its position and its entrance both follow. A designed panel
+    // (`fit: 'shift'`) that placement hung below its trigger is measured at its own height: when it does not fit
+    // below but fits above, it opens above, whole, instead of sliding up over the trigger; it slides only when it
+    // fits on neither side. Likewise a popover that opens below when it can (asked to, or `auto-vertical`) and that
+    // the room heuristic moved above (a short dropdown low in a dialog) opens below after all once its measured
+    // content fits there, so it never covers the field's own label and help line.
+    const shownPlacement: PopoverLayoutProps['placement'] = (() => {
+        if (!anchorRectState || measuredSurfaceHeight === null) return computed.placement;
+        const shiftedPanel = computed.placement === 'bottom' && props.fit === 'shift';
+        const flippedFromBottom = computed.placement === 'top' && (placement === 'bottom' || placement === 'auto-vertical');
+        if (!shiftedPanel && !flippedFromBottom) return computed.placement;
+        const boundary = boundaryRectState ?? getFallbackBoundaryRect({ windowWidth, windowHeight });
+        const fitsBelow = anchorRectState.y + anchorRectState.height + gap + measuredSurfaceHeight <= boundary.y + boundary.height;
+        if (flippedFromBottom) return fitsBelow ? 'bottom' : 'top';
+        const fitsAbove = anchorRectState.y - gap - measuredSurfaceHeight >= boundary.y;
+        return !fitsBelow && fitsAbove ? 'top' : 'bottom';
+    })();
+    const popoverMotionDirection = resolveOverlayMotionDirectionFromPlacement(shownPlacement);
     /**
-     * Where an open side popover first settled, as an offset from its anchor's top. Content that grows
-     * after opening (a field expands, a sub-page pushes) keeps this top and grows downward, rising only
-     * by what no longer fits; re-centring on every height change made it leap toward the window top.
+     * Where an open side popover, or a designed panel (`fit: 'shift'`) shown above its trigger, first settled, as an
+     * offset from its anchor's top. Content that grows after opening (a field expands, a sub-page pushes, a tab with
+     * more fields) keeps this top and grows downward, rising only by what no longer fits; re-centring a side popover,
+     * or pinning a panel's bottom to its trigger, moved the controls under the pointer on every height change.
      */
-    const settledSideTopRef = React.useRef<Readonly<{ placement: 'left' | 'right'; offset: number }> | null>(null);
+    const settledSideTopRef = React.useRef<Readonly<{ placement: 'left' | 'right' | 'top'; offset: number }> | null>(null);
     if (!open) settledSideTopRef.current = null;
     const isMountedRef = React.useRef(true);
     React.useLayoutEffect(() => {
@@ -847,22 +1204,51 @@ function AnchoredPopover(props: PopoverProps) {
         const top = typeof edgePadding === 'number' ? edgePadding : (edgePadding.top ?? vertical);
         const bottom = typeof edgePadding === 'number' ? edgePadding : (edgePadding.bottom ?? vertical);
 
-        return { horizontal, top, bottom };
-    }, [edgePadding]);
+        return { horizontal: spansPhone ? Math.max(horizontal, PHONE_PANEL_GUTTER_PX) : horizontal, top, bottom };
+    }, [edgePadding, spansPhone]);
 
     // The edge padding is a transparent gutter inside the popover's box (see `paddingStyle`): the
     // width a child may fill is the box less that gutter, never the box itself.
     // The edge margin is the gutter the box actually carries: a caller's `containerStyle` padding can
     // narrow it (the composer's pickers zero it), and the clamp then keeps the visible surface the full
     // margin from the window edge itself instead of assuming the gutter is there.
-    const horizontalGutter = React.useMemo(() => {
-        if (computed.placement !== 'top' && computed.placement !== 'bottom') return 0;
+    const verticalPlacementGutter = React.useMemo(() => {
+        // A phone panel's boundary already stands its gutter in from the screen's sides; its box carries none.
+        if (spansPhone) return 0;
         const carried = resolvePaddingEdges([{ paddingHorizontal: edgeInsets.horizontal }, containerStyle]);
         return Math.max(0, Math.min(edgeInsets.horizontal, carried.left, carried.right));
-    }, [computed.placement, containerStyle, edgeInsets.horizontal]);
-    const contentMaxWidth = Math.max(0, computed.maxWidth - horizontalGutter * 2);
+    }, [containerStyle, edgeInsets.horizontal, spansPhone]);
+    const horizontalGutterFor = React.useCallback((placement: PopoverLayoutProps['placement']) =>
+        placement === 'top' || placement === 'bottom' ? verticalPlacementGutter : 0, [verticalPlacementGutter]);
+    const horizontalGutter = horizontalGutterFor(computed.placement);
+    const bodyArgsForLayout = React.useCallback((layout: PopoverLayoutProps): PopoverBodyArgs => {
+        const gutter = horizontalGutterFor(layout.placement);
+        return {
+            renderProps: { ...layout, maxWidth: Math.max(0, layout.maxWidth - gutter * 2), requestClose,
+                ...(phone ? { pushesSubmenus: true } : {}) },
+            isolation: shouldPortalWeb ? 'portal' : 'none',
+        };
+    }, [horizontalGutterFor, requestClose, phone, shouldPortalWeb]);
+    const publishBodyArgsRef = React.useRef<((args: PopoverBodyArgs) => void) | null>(null);
+    const publishPlacedBody = useEventCallback((layout: PopoverLayoutProps) => {
+        publishBodyArgsRef.current?.(bodyArgsForLayout(layout));
+    });
+    // A side popover's box carries the vertical edge padding as a transparent gutter (`paddingStyle`): a submenu
+    // (start-aligned) puts its surface, not that gutter, on its row's top edge.
+    const sideVerticalGutter = React.useMemo(() => {
+        if (computed.placement !== 'left' && computed.placement !== 'right') return 0;
+        const vertical = typeof edgePadding === 'number' ? edgePadding : (edgePadding.vertical ?? 0);
+        const carried = resolvePaddingEdges([{ paddingVertical: vertical }, containerStyle]);
+        return Math.max(0, Math.min(vertical, carried.top));
+    }, [computed.placement, containerStyle, edgePadding]);
+
 
     const keyboardHeightRef = React.useRef(0);
+    // The shell's floating bottom chrome (tab bar, docked band) covers the page and reserves nothing, so the popover
+    // treats it like the keyboard: as the bottom of the usable viewport (NATIVE-SWEEP L12: View options over the bar).
+    const bottomChromeClearance = useSessionCockpitPageBottomClearance();
+    // The status bar above a native screen: no popover runs under it (owner 19:16 item 01).
+    const safeAreaTop = useChromeSafeAreaInsets().top;
 
     const recompute = React.useCallback(async () => {
         if (!open) return;
@@ -1021,10 +1407,11 @@ function AnchoredPopover(props: PopoverProps) {
             }
 
             if (!anchorRect && resolvedAnchorMode === 'view') {
-                anchorRect = await measureInWindow(anchorNode);
+                anchorRect = Platform.OS === 'web' ? measureDomRectInWindow(anchorNode) : null;
+                anchorRect ??= await measureInWindow(anchorNode);
             }
 
-            const boundaryRectRaw = await (async () => {
+            const measureNativePortalBoundary = async () => {
                 // IMPORTANT: Keep anchor + boundary in the same coordinate space.
                 // If we position using portal-root-relative anchor coords (measureLayout), then using
                 // a window-relative boundary (measureInWindow) can clamp the menu off-screen.
@@ -1066,8 +1453,13 @@ function AnchoredPopover(props: PopoverProps) {
                     }
                 }
 
-                return boundaryNode ? measureInWindow(boundaryNode) : Promise.resolve(null);
-            })();
+                return boundaryNode ? measureInWindow(boundaryNode) : null;
+            };
+            const boundaryRectRaw = portalRootNode
+                ? await measureNativePortalBoundary()
+                : boundaryNode
+                    ? ((Platform.OS === 'web' ? measureDomRectInWindow(boundaryNode) : null) ?? await measureInWindow(boundaryNode))
+                    : null;
 
             if (!isMountedRef.current) return false;
             if (!anchorRect) return false;
@@ -1084,16 +1476,54 @@ function AnchoredPopover(props: PopoverProps) {
                     ? { x: 0, y: 0, width: portalTarget.layout.width, height: portalTarget.layout.height }
                     : getFallbackBoundaryRect({ windowWidth, windowHeight }));
 
-            // Treat the on-screen keyboard as reducing the usable bottom viewport. Without this,
-            // `placement="auto"` can flip a menu into the region covered by the keyboard, making it
-            // look like the popover disappeared.
-            const boundaryRect: WindowRect =
-                keyboardHeight > 0
-                    ? {
-                        ...boundaryRectBase,
-                        height: Math.max(0, boundaryRectBase.height - keyboardHeight),
-                    }
-                    : boundaryRectBase;
+            // Treat the on-screen keyboard, or the floating bottom chrome it rises over, as reducing the usable
+            // bottom viewport. Without this, `placement="auto"` can flip a menu into the covered region, making
+            // it look like the popover disappeared, and a tall panel runs under the tab bar.
+            // A popover opened from inside that chrome (the docked composer's chips) is not bounded by it: the
+            // chrome stops at its anchor's own bottom edge, so the box ends where its room was measured to (native QA:
+            // a top-placed engine picker was otherwise pinned 101 pt above its chip, into the status bar). An anchor
+            // the keyboard covers still keeps the keyboard's bound.
+            const boundaryBottom = boundaryRectBase.y + boundaryRectBase.height;
+            const anchorBottom = anchorRect.y + anchorRect.height;
+            const chromeOcclusion = anchorBottom > boundaryBottom - bottomChromeClearance
+                ? Math.max(0, boundaryBottom - anchorBottom)
+                : bottomChromeClearance;
+            const bottomOcclusion = Math.max(keyboardHeight, chromeOcclusion);
+            const unoccludedBoundary: WindowRect = {
+                ...boundaryRectBase,
+                height: Math.max(0, boundaryRectBase.height - bottomOcclusion),
+            };
+            // A native portal root can reach past the screen (a paged pane's row of pages, a pane sliding away) and
+            // under the status bar: the popover stays on the part the screen shows, below the top safe area. A phone
+            // panel spans its boundary from the boundary's edge, so a root edge off the screen placed it out of
+            // sight with its backdrop live (SESSION-PHONE 21:50). A root the screen does not show leaves no room:
+            // the popover stays unplaced (and inert) rather than open where nobody can see it.
+            // A boundary measured in window space (web, or native without a portal root) gets the same rule: a
+            // boundary reaching past a short window gave the docked composer's engine picker its 420 cap as room,
+            // and its option rail started above the window (QA-B3 r173, web 1280×577).
+            const portalRootWindowRect = portalRootNode ? await measureInWindow(portalRootNode) : null;
+            if (!isMountedRef.current) return false;
+            const boundaryRect: WindowRect = (() => {
+                const screenOrigin = portalRootNode ? portalRootWindowRect : { x: 0, y: 0 };
+                if (!screenOrigin) return unoccludedBoundary;
+                const screenTop = safeAreaTop - screenOrigin.y;
+                const screenLeft = -screenOrigin.x;
+                const left = Math.max(unoccludedBoundary.x, screenLeft);
+                const top = Math.max(unoccludedBoundary.y, screenTop);
+                const right = Math.min(unoccludedBoundary.x + unoccludedBoundary.width, screenLeft + windowWidth);
+                const bottom = Math.min(unoccludedBoundary.y + unoccludedBoundary.height, screenTop - safeAreaTop + windowHeight);
+                return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+            })();
+
+            if (closeForHiddenAnchor && (
+                anchorRect.x + anchorRect.width <= boundaryRect.x
+                || anchorRect.x >= boundaryRect.x + boundaryRect.width
+                || anchorRect.y + anchorRect.height <= boundaryRect.y
+                || anchorRect.y >= boundaryRect.y + boundaryRect.height
+            )) {
+                closeForHiddenAnchor();
+                return true;
+            }
 
             // Shrink the usable boundary so the popover doesn't sit flush to the container edges.
             // (This also makes maxHeight/maxWidth clamping respect the margin.)
@@ -1104,7 +1534,7 @@ function AnchoredPopover(props: PopoverProps) {
                 height: Math.max(0, boundaryRect.height - edgeInsets.top - edgeInsets.bottom),
             };
 
-            const horizontalBoundaryNode = props.horizontalBoundaryRef?.current ?? null;
+            const horizontalBoundaryNode = horizontalBoundaryRef?.current ?? null;
             if (horizontalBoundaryNode) {
                 // Same carry as the clearance below: window-space rects, moved into the anchor's space.
                 const [horizontalWindowRect, anchorWindowRect] = await Promise.all([
@@ -1157,11 +1587,9 @@ function AnchoredPopover(props: PopoverProps) {
 
             const resolvedPlacement = resolveHappierPopoverPlacement({
                 placement,
-                preferredMinAvailable: props.placementMinSpace ?? (
-                    placement === 'auto-horizontal' || placement === 'left' || placement === 'right'
-                        ? maxWidthCap
-                        : preferredRoom
-                ),
+                preferredMinAvailable: placement === 'auto-horizontal' || placement === 'left' || placement === 'right'
+                    ? maxWidthCap
+                    : (props.placementMinSpace ?? preferredRoom),
                 flip: props.flip !== false,
                 available: {
                     top: availableTop,
@@ -1172,8 +1600,10 @@ function AnchoredPopover(props: PopoverProps) {
             });
 
             // A designed panel that fits on neither side keeps its size and slides inside the boundary;
-            // the bottom placement's clamp then lifts it until it ends at the boundary's bottom edge.
+            // the bottom placement's clamp then lifts it until it ends at the boundary's bottom edge. A phone
+            // panel never covers its trigger (R2): it takes the side with more room and scrolls inside it.
             const shiftsToFit = props.fit === 'shift'
+                && !spansPhone
                 && (resolvedPlacement === 'top' || resolvedPlacement === 'bottom')
                 && Math.max(availableTop, availableBottom) < preferredRoom;
             const placementUsed = shiftsToFit ? 'bottom' : resolvedPlacement;
@@ -1198,9 +1628,10 @@ function AnchoredPopover(props: PopoverProps) {
                     : resolvedPlacement === 'left'
                         ? availableLeft
                         : (
-                            // A popover that asks to size to its anchor hangs from the anchor's own edges: the boundary (already
-                            // inset by `edgePadding`) is its only margin, so the gap does not narrow it again.
-                            (topBottomLayoutOnPortal === 'boundary' || sizesToAnchorExplicitly)
+                            // Shifted panels use the room inside the boundary's edge padding. Their vertical
+                            // anchor gap must not shrink that width: a shell switching to boundary layout
+                            // when cramped would otherwise gain width, switch back, and repeat forever.
+                            (topBottomLayoutOnPortal === 'boundary' || sizesToAnchorExplicitly || props.fit === 'shift')
                             && (resolvedPlacement === 'top' || resolvedPlacement === 'bottom')
                                 ? effectiveBoundaryRect.width
                                 : effectiveBoundaryRect.width - gap * 2
@@ -1221,6 +1652,9 @@ function AnchoredPopover(props: PopoverProps) {
                 maxHeight: nextMaxHeight,
                 maxWidth: nextMaxWidth,
             };
+            // The retained portal must commit these bounds with the shell so the layout effect measures
+            // the right content on the first pass.
+            if (shouldPortalWeb) publishPlacedBody(nextComputed);
             setComputed((prev) => arePopoverRenderPropsEqual(prev, nextComputed) ? prev : nextComputed);
             setAnchorRectState((prev) => areWindowRectsEqual(prev, anchorRect) ? prev : anchorRect);
             setBoundaryRectState((prev) => areWindowRectsEqual(prev, effectiveBoundaryRect) ? prev : effectiveBoundaryRect);
@@ -1271,10 +1705,12 @@ function AnchoredPopover(props: PopoverProps) {
             });
         };
 
-        scheduleFrame(() => {
+        if (Platform.OS === 'web') {
             void measureWithRetries(0);
-        });
-    }, [anchorAlignVerticalOnPortal, anchorRef, anchorRectFromProp, boundaryRef, edgeInsets.horizontal, edgeInsets.top, edgeInsets.bottom, gap, keyboardBottomInsetProp, maxHeightCap, maxWidthCap, open, preferredRoom, placement, props.clearanceRef, props.horizontalBoundaryRef, props.fit, props.flip, props.placementMinSpace, resolvedAnchorMode, shouldPortalNative, shouldPortalWeb, topBottomLayoutOnPortal, sizesToAnchorExplicitly, windowHeight, windowWidth, portalTarget]);
+        } else {
+            scheduleFrame(() => { void measureWithRetries(0); });
+        }
+    }, [anchorAlignVerticalOnPortal, anchorRef, anchorRectFromProp, bottomChromeClearance, boundaryRef, closeForHiddenAnchor, edgeInsets.horizontal, edgeInsets.top, edgeInsets.bottom, gap, keyboardBottomInsetProp, maxHeightCap, maxWidthCap, open, preferredRoom, placement, props.clearanceRef, horizontalBoundaryRef, props.fit, props.flip, spansPhone, safeAreaTop, props.placementMinSpace, publishPlacedBody, resolvedAnchorMode, shouldPortalNative, shouldPortalWeb, topBottomLayoutOnPortal, sizesToAnchorExplicitly, windowHeight, windowWidth, portalTarget]);
 
     React.useLayoutEffect(() => {
         if (!open) return;
@@ -1283,7 +1719,7 @@ function AnchoredPopover(props: PopoverProps) {
 
     React.useEffect(() => {
         if (!open) return;
-        if (Platform.OS !== 'web') return;
+        if (Platform.OS !== 'web' || typeof window === 'undefined') return;
 
         let timer: number | null = null;
         const debounceMs = 90;
@@ -1311,7 +1747,7 @@ function AnchoredPopover(props: PopoverProps) {
         // The clearance view sets the vertical extent, so its reflow (an ancestor settling after a
         // window resize moves it without resizing it) re-places the popover like the anchor's does.
         const clearanceEl = getDomElementFromNode(props.clearanceRef?.current ?? null);
-        const horizontalBoundaryEl = getDomElementFromNode(props.horizontalBoundaryRef?.current ?? null);
+        const horizontalBoundaryEl = getDomElementFromNode(horizontalBoundaryRef?.current ?? null);
         const anchorLayoutObserver = (anchorEl || clearanceEl || horizontalBoundaryEl) && typeof ResizeObserver === 'function'
             ? new ResizeObserver(schedule)
             : null;
@@ -1321,57 +1757,48 @@ function AnchoredPopover(props: PopoverProps) {
             }
         }
 
-        const scrollSourceEl = shouldPortalWeb ? getScrollSourceDomElement() : null;
-        // A portal escapes the anchor's scrolling ancestor, including the zero-height
-        // modal-aware host used by embedded composers. Element scroll events do not
-        // bubble: capture them when no explicit scroll source owns tracking.
-        const shouldSubscribeToWindowScroll = shouldPortalWeb && portalTargetOnWeb === 'body';
-
-        // Prefer an explicit scroll source over boundary-derived heuristics.
-        // (Boundary refs are primarily for clamping; scroll tracking should be independent.)
-        const legacyBoundaryScrollEl =
-            !scrollSourceEl && shouldSubscribeToWindowScroll
-                ? getBoundaryDomElement()
-                : null;
-
-        const shouldCaptureAncestorScroll = shouldPortalWeb && !scrollSourceEl && !legacyBoundaryScrollEl;
+        // A portal escapes the anchor's scrolling ancestors (a page, a pane, the zero-height modal-aware host of an
+        // embedded composer), so it follows whichever of them scrolls the anchor, whatever its boundary or scroll
+        // source: WF-ACCEPT-1119 item 2, where a body portal bounded by a non-scrolling view stayed at y 488 while the
+        // page scrolled its "…" up 85 px. Element scroll events do not bubble: capture them, and keep the ones that
+        // move the anchor. Each frame of a scroll re-places it once, so it moves with the anchor rather than after it.
+        let scrollFrame: number | null = null;
+        const scheduleScrollFrame = () => {
+            if (scrollFrame !== null) return;
+            scrollFrame = window.requestAnimationFrame(() => {
+                scrollFrame = null;
+                recompute();
+            });
+        };
         const scheduleAncestorScroll = (event: Event) => {
             const anchorEl = getDomElementFromNode(anchorRef.current);
             if (event.target === window || (event.target instanceof Node && anchorEl && event.target.contains(anchorEl))) {
-                schedule();
+                scheduleScrollFrame();
             }
         };
-        if (shouldCaptureAncestorScroll) {
+        if (shouldPortalWeb) {
             window.addEventListener('scroll', scheduleAncestorScroll, { capture: true, passive: true });
-        } else if (shouldSubscribeToWindowScroll) {
-            window.addEventListener('scroll', schedule, { passive: true } as any);
         }
-
+        // An explicit scroll source that does not hold the anchor (an inner list) still re-places the popover.
+        const scrollSourceEl = shouldPortalWeb ? getScrollSourceDomElement() : null;
         if (scrollSourceEl) {
-            scrollSourceEl.addEventListener('scroll', schedule, { passive: true } as any);
-        } else if (legacyBoundaryScrollEl) {
-            // Back-compat: if no explicit scroll source is provided, keep subscribing to the boundary
-            // scroll container for fixed-position portals (RN-web ScrollViews).
-            legacyBoundaryScrollEl.addEventListener('scroll', schedule, { passive: true } as any);
+            scrollSourceEl.addEventListener('scroll', scheduleScrollFrame, { passive: true } as any);
         }
         return () => {
             if (timer !== null) window.clearTimeout(timer);
+            if (scrollFrame !== null) window.cancelAnimationFrame(scrollFrame);
             window.removeEventListener('resize', schedule);
             visualViewport?.removeEventListener('resize', schedule);
             window.removeEventListener('focusin', scheduleFocusLayout);
             anchorLayoutObserver?.disconnect();
-            if (shouldCaptureAncestorScroll) {
+            if (shouldPortalWeb) {
                 window.removeEventListener('scroll', scheduleAncestorScroll, true);
-            } else if (shouldSubscribeToWindowScroll) {
-                window.removeEventListener('scroll', schedule as any);
             }
             if (scrollSourceEl) {
-                scrollSourceEl.removeEventListener('scroll', schedule as any);
-            } else if (legacyBoundaryScrollEl) {
-                legacyBoundaryScrollEl.removeEventListener('scroll', schedule as any);
+                scrollSourceEl.removeEventListener('scroll', scheduleScrollFrame as any);
             }
         };
-    }, [anchorRef, getContentDomElement, getDomElementFromNode, getBoundaryDomElement, getScrollSourceDomElement, open, portalTargetOnWeb, props.clearanceRef, props.horizontalBoundaryRef, recompute, resolvedAnchorMode, shouldPortalWeb]);
+    }, [anchorRef, getContentDomElement, getDomElementFromNode, getScrollSourceDomElement, open, props.clearanceRef, horizontalBoundaryRef, recompute, resolvedAnchorMode, shouldPortalWeb]);
 
     React.useEffect(() => {
         if (!open) return;
@@ -1426,6 +1853,15 @@ function AnchoredPopover(props: PopoverProps) {
         // enough that a fast open->focus sequence misses the show event.)
         const keyboard: any = Keyboard as any;
         if (!keyboard || typeof keyboard.addListener !== 'function') return;
+        // A keyboard already up when this opens sends no event (the docked Search types before its chooser opens):
+        // start from its current frame, and from none when it is down.
+        if (typeof keyboard.isVisible === 'function') {
+            const height = keyboard.isVisible() ? getKeyboardHeightFromEvent({ endCoordinates: keyboard.metrics?.() }) : 0;
+            if (height !== null && height !== keyboardHeightRef.current) {
+                keyboardHeightRef.current = height;
+                schedule();
+            }
+        }
 
         subs = events
             .map((event) => {
@@ -1486,7 +1922,7 @@ function AnchoredPopover(props: PopoverProps) {
                         return Math.min(computed.maxWidth, Math.floor(boundaryRect.width));
                     }
                     return matchAnchorWidthOnPortal
-                        ? Math.min(computed.maxWidth, Math.floor(anchorRectState.width))
+                        ? Math.min(computed.maxWidth, Math.max(Math.floor(anchorRectState.width), props.portal?.anchoredMinWidth ?? 0))
                         : computed.maxWidth;
                 }
                 // For left/right, menus are typically content-sized; use computed maxWidth.
@@ -1506,19 +1942,25 @@ function AnchoredPopover(props: PopoverProps) {
                 }
                 const desiredLeftRaw = (() => {
                     const anchorRight = anchorRectState.x + anchorRectState.width;
+                    // The box carries its horizontal edge padding as a transparent gutter: an edge-hung popover
+                    // places its visible surface, not that gutter, on the anchor's edge (WF-ACCEPT-1118 item 1).
+                    const gutter = horizontalGutter;
+                    const startLeft = anchorRectState.x - gutter;
+                    const endLeft = anchorRight - desiredWidth + gutter;
                     // A popover hangs from its requested edge while that edge leaves it its full width; an
                     // anchor near the other window edge hangs it from that edge instead, so it stays attached
                     // to its trigger rather than sliding away from it to fit.
-                    const startFits = anchorRectState.x + desiredWidth <= boundaryRect.x + boundaryRect.width;
-                    const endFits = anchorRight - desiredWidth >= boundaryRect.x;
-                    switch (anchorAlignOnPortal) {
+                    // Fit is the visible surface's: the gutter may overhang the boundary, as the clamp below allows.
+                    const startFits = startLeft + desiredWidth - gutter <= boundaryRect.x + boundaryRect.width;
+                    const endFits = endLeft + gutter >= boundaryRect.x;
+                    switch (resolvePopoverAnchorEdge(anchorAlignOnPortal, anchorRectState, boundaryRect)) {
                         case 'end':
-                            return endFits || !startFits ? anchorRight - desiredWidth : anchorRectState.x;
+                            return endFits || !startFits ? endLeft : startLeft;
                         case 'center':
                             return anchorRectState.x + (anchorRectState.width - desiredWidth) / 2;
                         case 'start':
                         default:
-                            return startFits || !endFits ? anchorRectState.x : anchorRight - desiredWidth;
+                            return startFits || !endFits ? startLeft : endLeft;
                     }
                 })();
                 return desiredLeftRaw;
@@ -1526,13 +1968,13 @@ function AnchoredPopover(props: PopoverProps) {
 
             const top = (() => {
                 if (computed.placement === 'left' || computed.placement === 'right') {
-                    const contentHeight = contentRectState?.height ?? computed.maxHeight;
+                    const contentHeight = measuredSurfaceHeight ?? computed.maxHeight;
                     const desiredTopRaw = (() => {
                         switch (anchorAlignVerticalOnPortal) {
                             case 'end':
                                 return anchorRectState.y + anchorRectState.height - contentHeight;
                             case 'start':
-                                return anchorRectState.y;
+                                return anchorRectState.y - sideVerticalGutter;
                             case 'center':
                             default:
                                 return anchorRectState.y + (anchorRectState.height - contentHeight) / 2;
@@ -1540,31 +1982,48 @@ function AnchoredPopover(props: PopoverProps) {
                     })();
 
                     const settled = settledSideTopRef.current;
-                    const heldTopRaw = settled !== null && settled.placement === computed.placement
+                    // A submenu (start-aligned) stands at its row whenever its measured content fits below it: a tall
+                    // placeholder that lifted it never keeps it over the page above once the content is short (BC-D5 N2).
+                    // Its transparent bottom gutter may overhang the boundary, as the horizontal clamp lets a side gutter.
+                    const startFitsBelow = anchorAlignVerticalOnPortal === 'start' && measuredSurfaceHeight !== null
+                        && desiredTopRaw + contentHeight - sideVerticalGutter <= boundaryRect.y + boundaryRect.height;
+                    const heldTopRaw = !startFitsBelow && settled !== null && settled.placement === computed.placement
                         ? anchorRectState.y + settled.offset
                         : desiredTopRaw;
-                    const fittedTop = Math.min(
+                    const fittedTop = startFitsBelow ? desiredTopRaw : Math.min(
                         boundaryRect.y + boundaryRect.height - contentHeight,
                         Math.max(boundaryRect.y, heldTopRaw),
                     );
                     // Settle once the content has a measured height (until then the box is hidden).
-                    if ((settled === null || settled.placement !== computed.placement) && contentRectState !== null && contentRectState.height > 0) {
+                    if ((startFitsBelow || settled === null || settled.placement !== computed.placement) && contentRectState !== null && contentRectState.height > 0) {
                         settledSideTopRef.current = { placement: computed.placement, offset: fittedTop - anchorRectState.y };
                     }
                     return fittedTop;
                 }
 
                 // top/bottom
-                const contentHeight = contentRectState?.height ?? computed.maxHeight;
+                const contentHeight = measuredSurfaceHeight ?? computed.maxHeight;
                 const topForBottom = Math.min(
-                    boundaryRect.y + boundaryRect.height - contentHeight,
+                    boundaryRect.y + boundaryRect.height - (props.fit === 'shift' ? contentHeight : belowSurfaceHeight ?? computed.maxHeight),
                     Math.max(boundaryRect.y, anchorRectState.y + anchorRectState.height + gap),
                 );
                 const topForTop = Math.max(
                     boundaryRect.y,
                     Math.min(boundaryRect.y + boundaryRect.height - contentHeight, anchorRectState.y - contentHeight - gap),
                 );
-                return computed.placement === 'top' ? topForTop : topForBottom;
+                if (shownPlacement === 'top' && props.fit === 'shift') {
+                    const settled = settledSideTopRef.current;
+                    const heldTopRaw = settled !== null && settled.placement === 'top' ? anchorRectState.y + settled.offset : topForTop;
+                    const fittedTop = Math.min(
+                        boundaryRect.y + boundaryRect.height - contentHeight,
+                        Math.max(boundaryRect.y, heldTopRaw),
+                    );
+                    if ((settled === null || settled.placement !== 'top') && contentRectState !== null && contentRectState.height > 0) {
+                        settledSideTopRef.current = { placement: 'top', offset: fittedTop - anchorRectState.y };
+                    }
+                    return fittedTop;
+                }
+                return shownPlacement === 'top' ? topForTop : topForBottom;
             })();
 
             // The box carries the edge padding as a transparent gutter, so the box may reach the boundary's
@@ -1579,8 +2038,9 @@ function AnchoredPopover(props: PopoverProps) {
                 // when its content height changes after opening (e.g. async-loaded trees/lists).
                 //
                 // For top-placed portals we can pin the bottom edge to (anchorTop - gap) using `bottom`,
-                // which avoids depending on the measured content height for vertical positioning.
-                if (computed.placement === 'top') {
+                // which avoids depending on the measured content height for vertical positioning. A designed
+                // panel (`fit: 'shift'`) keeps its settled top instead (`settledSideTopRef`).
+                if (shownPlacement === 'top' && props.fit !== 'shift') {
                     const anchorTopInPortalSpace =
                         position === 'absolute'
                             ? (anchorRectState.y - webPortalOffsetY)
@@ -1596,7 +2056,7 @@ function AnchoredPopover(props: PopoverProps) {
                             : boundaryRect.y + boundaryRect.height;
                     // The box never starts above the boundary: a trigger that has scrolled up while the panel
                     // still stands at its last measured size would otherwise carry it out of the window.
-                    const panelHeight = contentRectState?.height ?? computed.maxHeight;
+                    const panelHeight = measuredSurfaceHeight ?? computed.maxHeight;
                     const boundaryTopInPortalSpace =
                         position === 'absolute'
                             ? boundaryRect.y - webPortalOffsetY
@@ -1630,8 +2090,9 @@ function AnchoredPopover(props: PopoverProps) {
                 // being squeezed into the leftover strip.
                 const startRoom = boundaryRect.x + boundaryRect.width - anchorRectState.x;
                 const endRoom = anchorRight - boundaryRect.x;
-                const fullWidth = Math.min(computed.maxWidth, CONTENT_SIZED_POPOVER_WIDTH.maxPx);
-                const requestedEnd = anchorAlignOnPortal === 'end';
+                const contentWidthCap = Math.max(CONTENT_SIZED_POPOVER_WIDTH.maxPx, matchAnchorWidthOnPortal ? Math.floor(anchorRectState.width) : 0);
+                const fullWidth = Math.min(computed.maxWidth, contentWidthCap);
+                const requestedEnd = resolvePopoverAnchorEdge(anchorAlignOnPortal, anchorRectState, boundaryRect) === 'end';
                 const requestedRoom = requestedEnd ? endRoom : startRoom;
                 const otherRoom = requestedEnd ? startRoom : endRoom;
                 const alignEnd = vertical
@@ -1644,7 +2105,7 @@ function AnchoredPopover(props: PopoverProps) {
                         : alignEnd
                             ? endRoom
                             : startRoom;
-                const maxWidth = Math.max(0, Math.min(computed.maxWidth, CONTENT_SIZED_POPOVER_WIDTH.maxPx, Math.floor(room)));
+                const maxWidth = Math.max(0, Math.min(computed.maxWidth, contentWidthCap, Math.floor(room)));
                 // A content-sized popover that matches its anchor keeps the anchor's width as a floor, never as
                 // its width: a narrow trigger does not make a narrow menu, a wide one is not outgrown.
                 const minWidth = Math.min(
@@ -1743,113 +2204,12 @@ function AnchoredPopover(props: PopoverProps) {
     })();
     const motionVisible = open && (!(shouldPortalWeb || shouldPortalNative) || portalOpacity > 0);
 
-    React.useLayoutEffect(() => {
-        if (Platform.OS !== 'web') return;
-        if (!open) return;
-        if (!shouldPortalWeb) return;
-
-        let isCancelled = false;
-        let cancelScheduledMeasure: (() => void) | null = null;
-        let resizeObserver: ResizeObserver | null = null;
-        let observedContentEl: HTMLElement | null = null;
-
-        const observeContent = (contentEl: HTMLElement) => {
-            if (observedContentEl === contentEl) return;
-            resizeObserver?.disconnect();
-            resizeObserver = null;
-            observedContentEl = contentEl;
-            try {
-                resizeObserver = new ResizeObserver(() => {
-                    measure();
-                });
-                resizeObserver.observe(contentEl);
-            } catch {
-                // Best-effort only: ResizeObserver isn't available in every environment.
-            }
-        };
-
-        const measure = () => {
-            if (isCancelled) return false;
-            // A web portal is committed outside the source subtree. The first
-            // layout effect can run before that DOM node is discoverable, so
-            // resolve it on every bounded retry instead of failing permanently.
-            const contentEl = getContentDomElement();
-            if (!contentEl || typeof contentEl.getBoundingClientRect !== 'function') return false;
-            observeContent(contentEl);
-            const rect = contentEl.getBoundingClientRect();
-            const width = rect?.width;
-            const height = rect?.height;
-            if (![width, height].every((n) => Number.isFinite(n)) || width <= 0 || height <= 0) return false;
-
-            const next: WindowRect = { x: 0, y: 0, width, height };
-            // Avoid rerender loops from tiny float changes
-            setContentRectState((prev) => {
-                if (!prev) return next;
-                if (Math.abs(prev.width - next.width) > 1 || Math.abs(prev.height - next.height) > 1) {
-                    return next;
-                }
-                return prev;
-            });
-            return true;
-        };
-
-        const scheduleMeasure = (attempt: number) => {
-            if (isCancelled) return;
-            let didRun = false;
-            let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-            let frameHandle: number | null = null;
-            const runOnce = () => {
-                if (didRun || isCancelled) return;
-                didRun = true;
-                if (fallbackTimer !== null) clearTimeout(fallbackTimer);
-                fallbackTimer = null;
-                if (frameHandle !== null && typeof globalThis.cancelAnimationFrame === 'function') {
-                    globalThis.cancelAnimationFrame(frameHandle);
-                }
-                frameHandle = null;
-                cancelScheduledMeasure = null;
-                if (!measure() && attempt < 5) scheduleMeasure(attempt + 1);
-            };
-            if (typeof globalThis.requestAnimationFrame === 'function') {
-                frameHandle = globalThis.requestAnimationFrame(runOnce);
-                fallbackTimer = setTimeout(runOnce, 50);
-            } else {
-                fallbackTimer = setTimeout(runOnce, 0);
-            }
-            cancelScheduledMeasure = () => {
-                didRun = true;
-                if (fallbackTimer !== null) clearTimeout(fallbackTimer);
-                if (frameHandle !== null && typeof globalThis.cancelAnimationFrame === 'function') {
-                    globalThis.cancelAnimationFrame(frameHandle);
-                }
-            };
-        };
-
-        scheduleMeasure(0);
-
-        return () => {
-            isCancelled = true;
-            cancelScheduledMeasure?.();
-            resizeObserver?.disconnect();
-        };
-    }, [getContentDomElement, open, shouldPortalWeb]);
-
-    // A web portal first renders its content under the window-sized bound, then under its placement's own bound.
-    // Read the content box again as soon as that bound changes, before paint: a frame placed from the earlier,
-    // taller height would show the panel over its trigger for a frame and hover whichever row then lies under a
-    // resting pointer (a long menu's highlight jumping away from the current choice).
-    React.useLayoutEffect(() => {
-        if (Platform.OS !== 'web' || !open || !shouldPortalWeb) return;
-        const contentEl = getContentDomElement();
-        if (!contentEl || typeof contentEl.getBoundingClientRect !== 'function') return;
-        const rect = contentEl.getBoundingClientRect();
-        if (!(rect.width > 0) || !(rect.height > 0)) return;
-        setContentRectState((prev) => (
-            prev && Math.abs(prev.width - rect.width) <= 1 && Math.abs(prev.height - rect.height) <= 1
-                ? prev
-                : { x: 0, y: 0, width: rect.width, height: rect.height }
-        ));
-    }, [computed.maxHeight, computed.maxWidth, computed.placement, getContentDomElement, open, shouldPortalWeb]);
+    useWebPopoverContentMeasure({
+        enabled: Platform.OS === 'web' && open && shouldPortalWeb && anchorRectState !== null,
+        getContentElement: getContentDomElement,
+        layout: computed,
+        publish: setContentRectState,
+    });
 
     const stopScrollEventPropagationOnWeb = React.useCallback((event: any) => {
         // Expo Router (Vaul/Radix) modals on web often install document-level scroll-lock listeners
@@ -1881,13 +2241,13 @@ function AnchoredPopover(props: PopoverProps) {
                 : (edgePadding.vertical ?? 0);
 
         if (computed.placement === 'top' || computed.placement === 'bottom') {
-            return horizontal > 0 ? { paddingHorizontal: horizontal } : {};
+            return horizontal > 0 && !spansPhone ? { paddingHorizontal: horizontal } : {};
         }
         if (computed.placement === 'left' || computed.placement === 'right') {
             return vertical > 0 ? { paddingVertical: vertical } : {};
         }
         return {};
-    }, [computed.placement, edgePadding]);
+    }, [computed.placement, edgePadding, spansPhone]);
 
     const nativePortalShadowPaddingStyle = React.useMemo<ViewStyle>(() => {
         return addPaddingOutset([paddingStyle, containerStyle], nativePortalShadowOutset);
@@ -1896,9 +2256,10 @@ function AnchoredPopover(props: PopoverProps) {
 
     // Body-level floating surfaces sit below dialogs, except one opened from inside a dialog, which
     // stacks just above that dialog's layer; modal-local portals inherit their layer.
+    const layerZ = props.layer === 'hoverCard' ? HOVER_CARD_PORTAL_Z_INDEX : POPOVER_PORTAL_Z_INDEX;
     const portalZ = portalTargetOnWeb === 'body' && modalLayerZIndex !== null
-        ? Math.max(POPOVER_PORTAL_Z_INDEX, modalLayerZIndex + 1)
-        : POPOVER_PORTAL_Z_INDEX;
+        ? Math.max(layerZ, modalLayerZIndex + 1)
+        : layerZ;
 
     const backdropEnabled =
         typeof backdrop === 'boolean'
@@ -1917,11 +2278,6 @@ function AnchoredPopover(props: PopoverProps) {
         typeof backdrop === 'object' && backdrop
             ? (backdrop.effect ?? 'none')
             : 'none';
-    const resolvedBackdropEffect: PopoverBackdropEffect =
-        backdropEffect === 'blur' && !materialBlurEnabled
-            ? 'dim'
-            : backdropEffect;
-    const backdropBlurOnWeb = typeof backdrop === 'object' && backdrop ? backdrop.blurOnWeb : undefined;
     const backdropSpotlight = typeof backdrop === 'object' && backdrop ? (backdrop.spotlight ?? false) : false;
     const backdropAnchorOverlay = typeof backdrop === 'object' && backdrop ? backdrop.anchorOverlay : undefined;
     const backdropStyle = typeof backdrop === 'object' && backdrop ? backdrop.style : undefined;
@@ -1930,22 +2286,28 @@ function AnchoredPopover(props: PopoverProps) {
         !overlayPresence.exiting
         && (!(shouldPortalWeb || shouldPortalNative) || portalOpacity !== 0);
     const contentPointerEvents = resolveOverlayPointerEvents(
-        overlayPresence.exiting || ((shouldPortalWeb || shouldPortalNative) && portalOpacity === 0)
+        props.passive || overlayPresence.exiting || ((shouldPortalWeb || shouldPortalNative) && portalOpacity === 0)
             ? 'none'
-            : 'auto',
+            // On native the container also holds the transparent shadow outset around the surface: it passes touches
+            // through, so a panel opened just under a header never swallows that header's taps (native QA: Session ⋯
+            // on the Companion tab). The surface inside still takes them.
+            : Platform.OS === 'web' ? 'auto' : 'box-none',
     );
 
     const escapeLayer = useEscapeLayer({
         enabled: Platform.OS === 'web' && open && typeof onRequestClose === 'function',
         priority: ESCAPE_LAYER_PRIORITIES.popover,
         allowEditableTarget: true,
+        onBrowserBack: props.passive ? undefined : requestBackClose,
         onEscape: () => {
             requestClose('escape');
             return true;
         },
     });
 
-    React.useEffect(() => {
+    // A retained body can move into a new shell during layout. Release this shell's
+    // dismissal listeners before that move restores focus in the new presentation.
+    React.useLayoutEffect(() => {
         if (Platform.OS !== 'web') return;
         if (!open) return;
         if (!onRequestClose) return;
@@ -1956,38 +2318,27 @@ function AnchoredPopover(props: PopoverProps) {
             getContentElement: getContentDomElement,
             getInteractionBoundaryElement: () => getDomElementFromNode(props.interactionBoundaryRef?.current),
             getAnchorElement: () => getDomElementFromNode(anchorRef.current),
+            getFocusTriggerElement: () => getDomElementFromNode(resolvedFocusReturnRef?.current),
         };
         OPEN_WEB_POPOVERS.push(openEntry);
         const handlePointerDownCapture = (event: Event) => {
             const target = event.target as Node | null;
             if (!target) return;
-            const contentEl = getContentDomElement();
-            if (contentEl && contentEl.contains(target)) return;
-            // Global dialogs render at their provider, outside the opening popover's
-            // React/DOM subtree. Their presses belong to that higher modal layer.
-            // A menu inside this dialog still handles presses outside its own content.
-            const modalLayer = target instanceof Element ? target.closest('[data-happy-modal-layer]') : target.parentElement?.closest('[data-happy-modal-layer]');
-            if (modalLayer && contentEl && !modalLayer.contains(contentEl)) return;
-            // A popover opened from inside this one (a row's menu in a roster) handles this press itself.
-            if (hasOpenNestedWebPopover(openEntry)) return;
-            const anchorEl = getDomElementFromNode(anchorRef.current);
-            // If we cannot resolve the DOM elements (common with RN-web refs in portaled subtrees),
-            // fail open: do not swallow the click. This avoids breaking in-popover interactions.
-            if (!contentEl && !anchorEl) return;
-            if (anchorEl && anchorEl.contains(target)) {
-                if (props.closeOnAnchorPress) {
-                    requestClose('dismiss');
-                }
+            const scope = getWebPopoverTargetScope(openEntry, target, 'pointer');
+            if (scope !== 'outside') {
+                if (scope === 'trigger' && props.closeOnAnchorPress) requestClose('dismiss');
                 return;
             }
 
-            const interactionBoundary = getDomElementFromNode(props.interactionBoundaryRef?.current);
-            if (interactionBoundary?.contains(target)) return;
             const shouldConsumeOutsidePointerDown = props.consumeOutsidePointerDown ?? true;
             if (shouldConsumeOutsidePointerDown) {
                 // Prevent nested Radix/Vaul "outside click" logic from also dismissing the underlying modal.
                 event.stopPropagation();
                 event.stopImmediatePropagation();
+                // A finger that taps beside an open menu only closes it, as on every phone: the row or
+                // link under the tap never receives the click that follows.
+                const pointerType = (event as PointerEvent).pointerType;
+                if (pointerType === 'touch' || pointerType === 'pen') swallowNextClick();
                 requestClose('dismiss');
                 return;
             }
@@ -1997,10 +2348,34 @@ function AnchoredPopover(props: PopoverProps) {
             setTimeout(() => requestClose('dismiss'), 0);
         };
 
+        const dismissIfFocusOutside = (target: Node) => {
+            if (getWebPopoverTargetScope(openEntry, target, 'focus') === 'outside') requestClose('dismiss');
+        };
+        const handleNextFocusIn = ({ target }: FocusEvent) => {
+            if (closeRequested.current || !(target instanceof Element) || target === document.body || target !== document.activeElement) return;
+            dismissIfFocusOutside(target);
+        };
+        const handleFocusOut = (event: FocusEvent) => {
+            document.removeEventListener('focusin', handleNextFocusIn, true);
+            if (closeRequested.current || !(event.target instanceof Node)) return;
+            const origin = getWebPopoverTargetScope(openEntry, event.target, 'focus');
+            // A global dialog can receive this popover's focus without giving it ownership of later dialog focus.
+            if (origin === 'outside' || origin === 'modal') return;
+            if (event.relatedTarget === null) {
+                // Crossing the document end can blur the window before focus returns to its first control.
+                document.addEventListener('focusin', handleNextFocusIn, { capture: true, once: true });
+            } else if (event.relatedTarget instanceof Node) {
+                dismissIfFocusOutside(event.relatedTarget);
+            }
+        };
+
         if (shouldAttachPointerDownCapture) {
             document.addEventListener('pointerdown', handlePointerDownCapture, true);
         }
+        document.addEventListener('focusout', handleFocusOut, true);
         return () => {
+            document.removeEventListener('focusout', handleFocusOut, true);
+            document.removeEventListener('focusin', handleNextFocusIn, true);
             const index = OPEN_WEB_POPOVERS.indexOf(openEntry);
             if (index >= 0) OPEN_WEB_POPOVERS.splice(index, 1);
             if (shouldAttachPointerDownCapture) {
@@ -2017,23 +2392,31 @@ function AnchoredPopover(props: PopoverProps) {
         props.closeOnAnchorPress,
         props.interactionBoundaryRef,
         requestClose,
+        resolvedFocusReturnRef,
     ]);
 
     // A repeated native geometry measurement can revisit this component without changing
     // the public layout. Keep the content render tied to that layout, not the measurement.
     // The popover is a floating layer opened over its anchor's surface, never in that surface's flow.
-    const renderedChildren = React.useMemo(() => shouldRender
-        ? <GlassOpenedLayer>{children({ ...computed, maxWidth: contentMaxWidth, requestClose })}</GlassOpenedLayer>
-        : null, [children, computed, contentMaxWidth, requestClose, shouldRender]);
-    const content = shouldRender ? (
+    // On a phone the popover spans the screen, so a submenu opened inside it pushes in place (`AnchoredPhonePushHost`).
+    const renderedChildren = React.useMemo(() => {
+        const args = bodyArgsForLayout(computed);
+        const { renderProps } = args;
+        const body = renderBody(args, shouldPortalWeb ? publishBodyArgsRef : undefined);
+        return <GlassOpenedLayer>
+            <FloatingOverlayPhonePanelContext.Provider value={spansPhone}>
+                {phone ? <AnchoredPhonePushHost renderProps={renderProps}>{body}</AnchoredPhonePushHost> : body}
+            </FloatingOverlayPhonePanelContext.Provider>
+        </GlassOpenedLayer>;
+    }, [renderBody, computed, bodyArgsForLayout, phone, spansPhone, shouldPortalWeb]);
+    const content = (
         <EscapeLayerProvider layer={escapeLayer}>
             <PopoverBackdrop
                 backdrop={backdropEnabled ? backdrop : false}
                 backdropBlocksOutsidePointerEvents={backdropBlocksOutsidePointerEvents}
                 backdropOutsidePointerEventsMode={backdropOutsidePointerEventsMode}
                 backdropPointerEventsEnabled={backdropPointerEventsEnabled}
-                backdropEffect={resolvedBackdropEffect}
-                backdropBlurOnWeb={backdropBlurOnWeb}
+                backdropEffect={backdropEffect}
                 backdropSpotlight={backdropSpotlight}
                 backdropAnchorOverlay={backdropAnchorOverlay}
                 backdropStyle={backdropStyle}
@@ -2075,7 +2458,10 @@ function AnchoredPopover(props: PopoverProps) {
                     nativePortalShadowPaddingStyle,
                     // A content-sized popover carries its own (narrower) bounds in `placementStyle`.
                     typeof placementStyle.maxWidth === 'number' ? null : { maxWidth: contentContainerMaxWidth },
-                    (shouldPortalWeb || shouldPortalNative) ? { opacity: portalOpacity } : null,
+                    shouldPortalWeb ? { opacity: portalOpacity }
+                        // A native popover waits for its placement offscreen, never by opacity: UIKit renders no
+                        // glass created under an ancestor with alpha below 1 (iOS 26 QA: a root popover stayed clear).
+                        : shouldPortalNative && portalOpacity === 0 ? NATIVE_UNPLACED_STYLE : null,
                     shouldPortal ? { zIndex: portalZ + 1 } : null,
                     // The legacy prop used to take precedence over caller-owned styles.
                     contentPointerEvents.webStyle,
@@ -2087,13 +2473,15 @@ function AnchoredPopover(props: PopoverProps) {
                     if (!layout) return;
                     const next = { x: 0, y: 0, width: layout.width ?? 0, height: layout.height ?? 0 };
                     // Avoid rerender loops from tiny float changes
-                    setContentRectState((prev) => {
-                        if (!prev) return next;
-                        if (Math.abs(prev.width - next.width) > 1 || Math.abs(prev.height - next.height) > 1) {
-                            return next;
-                        }
-                        return prev;
-                    });
+                    if (Platform.OS !== 'web' || !shouldPortalWeb) {
+                        setContentRectState((prev) => {
+                            if (!prev) return next;
+                            if (Math.abs(prev.width - next.width) > 1 || Math.abs(prev.height - next.height) > 1) {
+                                return next;
+                            }
+                            return prev;
+                        });
+                    }
 
                     // Measurement recovery.
                     //
@@ -2131,8 +2519,12 @@ function AnchoredPopover(props: PopoverProps) {
                         <ModalPortalTargetProvider target={popoverModalPortalTargetRef.current}>
                             <OverlayMotionFrame
                                 visible={motionVisible}
+                                disabled={portalOpacity === 0}
                                 kind="popover"
                                 direction={popoverMotionDirection}
+                                // Placed above its anchor, the content hangs from the box's bottom edge (native QA r3n).
+                                style={shownPlacement === 'top' ? TOP_PLACED_CONTENT_STYLE : undefined}
+                                {...(props.passive ? { pointerEvents: 'none' as const } : {})}
                             >
                                 {renderedChildren}
                             </OverlayMotionFrame>
@@ -2141,15 +2533,20 @@ function AnchoredPopover(props: PopoverProps) {
                 ) : (
                     <OverlayMotionFrame
                         visible={motionVisible}
+                        disabled={portalOpacity === 0}
                         kind="popover"
                         direction={popoverMotionDirection}
+                        style={shownPlacement === 'top' ? TOP_PLACED_CONTENT_STYLE : undefined}
+                        // A popover's content stands on floating glass: native moves it by transform alone.
+                        material
+                        {...(props.passive ? { pointerEvents: 'none' as const } : {})}
                     >
                         {renderedChildren}
                     </OverlayMotionFrame>
                 )}
             </ViewWithWheel>
         </EscapeLayerProvider>
-    ) : null;
+    );
 
     const contentWithRadixBranch = (() => {
         if (!content) return null;
@@ -2174,10 +2571,10 @@ function AnchoredPopover(props: PopoverProps) {
         overlayPortal,
         portalId: portalIdRef.current as string,
         enabled: shouldUseOverlayPortalOnNative,
-        content,
+        content: overLivePicture && content
+            ? <GlassLivePictureBackdropContext.Provider value>{content}</GlassLivePictureBackdropContext.Provider>
+            : content,
     });
-
-    if (!shouldRender) return null;
 
     const webPortal = tryRenderWebPortal({
         shouldPortalWeb,

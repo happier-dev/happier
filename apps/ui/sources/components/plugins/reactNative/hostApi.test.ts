@@ -1,13 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { DaemonPluginUiResourceWatchOpenRequestSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { fileURLToPath } from 'node:url';
 import {
     PluginUiArtifactDigestV1Schema,
     PLUGIN_UI_HOST_API_VERSION_V1,
     PLUGIN_UI_HOST_METHODS_V1,
+    PluginUiActionControlRequestV1Schema,
+    PluginUiResourceSubscriptionRequestV1Schema,
+    PluginUiWatchPresenceRequestV1Schema,
+    type PluginUiActionControlEventV1,
     type ComposerContentHandleV1,
     type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiJsonValueV1,
+    type PluginUiPresenceSnapshotV1,
     type PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { isPluginError, PluginError, type PluginReference } from '@happier-dev/plugin-sdk';
@@ -20,7 +26,6 @@ import type {
 } from '@happier-dev/plugin-sdk/ui';
 import { describe, expect, it, vi } from 'vitest';
 
-import { PLUGIN_UI_OUTWARD_EFFECT_HOST_METHODS_V1 } from '@/components/plugins/hostApi/outwardEffectSettlement';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { createPluginSurfaceContext } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -67,11 +72,79 @@ function readProductionSource(relativePath: string): string {
 }
 
 describe('canonical React Native plugin Host API adapter', () => {
+    it('preserves the host request id with a pre-dispatch Action projection refusal', async () => {
+        const { createPluginSurfaceHostApiError } = await import('../surfaces/createPluginSurfaceHostApi');
+        let requestId = '';
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+            surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }), requestSurface: surface,
+            installedMethods: ['executeAction'], handleRequest: request => {
+                requestId = request.requestId;
+                return createPluginSurfaceHostApiError('unavailable', ['plugin_surface_action_projection_unavailable']);
+            },
+        });
+        try {
+            await expect(adapter.api.executeAction({ pluginId: 'happier.channels', localId: 'session-pull-request-binding-v1' }, {}))
+                .rejects.toMatchObject({ code: 'unavailable', details: { requestId: expect.any(String) },
+                    diagnostics: [{ code: 'plugin_surface_action_projection_unavailable', severity: 'error' }] });
+            expect(requestId).not.toBe('');
+        } finally { adapter.dispose(); }
+    });
+    it('carries an authority-only exact-purpose watch without snapshot bytes or a digest', async () => {
+        const resource = { readAuthority: { consumer: { pluginId: 'acme.preview', localId: 'read-ci' }, purpose: 'github', input: {} } };
+        let subscriptionId = '';
+        const events: ResourceSubscriptionEvent[] = [];
+        // The real native caller formerly supplied its complete mount/artifact/
+        // target identity here, which is valid but larger than a wire watch id.
+        const params = {
+            surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }), requestSurface: surface,
+            requestIdPrefix: `rn-v2:${'mount-artifact-target/'.repeat(40)}`, installedMethods: ['watchResource'] as const,
+            handleRequest: async (request: PluginUiHostApiRequestEnvelopeV1): Promise<PluginUiJsonValueV1> => {
+                if (request.method === 'disposeHostResource') return {};
+                expect(request.method).toBe('watchResource');
+                const payload = request.payload as { subscriptionId: string; resource: typeof resource };
+                expect(payload.resource).toEqual(resource);
+                // Exercise the exact next consumer, not a second local id bound.
+                DaemonPluginUiResourceWatchOpenRequestSchema.parse({
+                    machineId: 'machine-1', expectedCallerOccurrenceId: 'occurrence-1',
+                    callerPluginId: 'acme.preview', ...payload,
+                });
+                subscriptionId = payload.subscriptionId;
+                return { subscriptionId };
+            },
+        };
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter(params);
+        try {
+            const subscription = await adapter.api.watchResource(resource, event => events.push(event));
+            expect(subscription).not.toHaveProperty('admittedDigest');
+            expect(adapter.publishResourceSubscriptionEvent({ version: 1, subscriptionId, kind: 'error',
+                code: 'expired_resource', diagnostics: [] })).toBe(true);
+            expect(events).toEqual([{ version: 1, subscriptionId, kind: 'error', code: 'expired_resource', diagnostics: [] }]);
+            await subscription.dispose();
+            expect(adapter.publishResourceSubscriptionEvent({ version: 1, subscriptionId, kind: 'error',
+                code: 'expired_resource', diagnostics: [] })).toBe(false);
+        } finally { adapter.dispose(); }
+    });
+    it('keeps contributed download input and canonical outcomes identical to the hosted client', async () => {
+        const requests: PluginUiHostApiRequestEnvelopeV1[] = [];
+        let result: PluginUiJsonValueV1 = { success: false, status: 'unknown', error: 'ACK unavailable', errorCode: 'indeterminate' };
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }),
+            requestSurface: surface, installedMethods: ['downloadFile'],
+            handleRequest: async request => { requests.push(request); return result; } });
+        try {
+            const download = { action: { pluginId: 'acme.files', localId: 'download' }, input: { artifactId: 'exact' } };
+            await expect(adapter.api.downloadFile(download)).resolves.toEqual(result);
+            expect(requests).toEqual([expect.objectContaining({ method: 'downloadFile', payload: download })]);
+            await expect(adapter.api.downloadFile({ ...download, input: { destination: { destinationId: 'forged' } } }))
+                .rejects.toMatchObject({ code: 'invalid_payload' });
+            result = { success: true, status: 'completed', url: 'https://not-a-receipt.test' };
+            await expect(adapter.api.downloadFile(download)).rejects.toMatchObject({ code: 'invalid_payload' });
+        } finally { adapter.dispose(); }
+    });
     it('routes Discussion Composer reads through the advertised optional operation', async () => {
         const methods: string[] = [];
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }),
-            requestSurface: surface, requestIdPrefix: 'rn-discussion-composer',
+            requestSurface: surface,
             installedMethods: ['readComposer', 'readDiscussionComposer'],
             handleRequest: async request => {
                 methods.push(request.method);
@@ -90,7 +163,7 @@ describe('canonical React Native plugin Host API adapter', () => {
         const methods: string[] = [];
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }),
-            requestSurface: surface, requestIdPrefix: 'rn-old-discussion-composer',
+            requestSurface: surface,
             installedMethods: ['readComposer', 'applyComposer'],
             handleRequest: async request => {
                 methods.push(request.method);
@@ -117,7 +190,7 @@ describe('canonical React Native plugin Host API adapter', () => {
                 : { code: 'denied', diagnostics: [] },
         } });
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }), requestSurface: surface,
-            requestIdPrefix: 'rn-host-read', handleRequest: owner.handleRequest, installedMethods: owner.installedMethods });
+            handleRequest: owner.handleRequest, installedMethods: owner.installedMethods });
         await expect(adapter.api.readResource(reference)).resolves.toMatchObject({ bytes: new Uint8Array([55]) });
         adapter.dispose();
         await expect(adapter.api.readResource(reference)).rejects.toMatchObject({ code: 'stale_surface' });
@@ -127,17 +200,19 @@ describe('canonical React Native plugin Host API adapter', () => {
         const result = { ok: true, result: { ref: { surface: { serverId: 'home', accountId: 'viewer',
             owner: { kind: 'pluginArea', pluginId: surface.pluginId, pageId: surface.contributionId, area: 'pinned' } }, instanceId: 'copy' }, instance: null } };
         const owner = createPluginSurfaceHostApi({ surfaceContext: surface, handlers: { widgetArea: () => { retire(); return result; } } });
+        let current = true;
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }), requestSurface: surface,
-            requestIdPrefix: 'rn-area-edit', handleRequest: owner.handleRequest, installedMethods: owner.installedMethods });
-        retire = adapter.dispose;
+            handleRequest: owner.handleRequest, installedMethods: owner.installedMethods, isCurrent: () => current });
+        retire = () => { current = false; };
         await expect(adapter.api.widgetArea({ area: 'pinned', operation: { actionId: 'widgets.item.remove', instanceId: 'copy' } })).resolves.toEqual(result);
+        adapter.dispose();
     });
     it('transports declared-area operations through the mounted host and refuses author authority', async () => {
         const requests: unknown[] = [];
         const owner = createPluginSurfaceHostApi({ surfaceContext: surface,
             handlers: { widgetArea: request => { requests.push(request.payload); return { ok: false, errorCode: 'unavailable', error: 'area_not_available' }; } } });
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }), requestSurface: surface,
-            requestIdPrefix: 'rn-area', handleRequest: owner.handleRequest, installedMethods: owner.installedMethods });
+            handleRequest: owner.handleRequest, installedMethods: owner.installedMethods });
         const request = { area: 'pinned', operation: { actionId: 'widgets.item.list' as const } };
         await expect(adapter.api.widgetArea(request)).resolves.toMatchObject({ ok: false, errorCode: 'unavailable' });
         await expect(adapter.api.widgetArea({ ...request, accountId: 'other' } as never)).rejects.toMatchObject({ code: 'invalid_payload' });
@@ -149,7 +224,7 @@ describe('canonical React Native plugin Host API adapter', () => {
         const owner = createPluginSurfaceHostApi({ surfaceContext: surface,
             handlers: { readEntityDragItem: () => null, updateEntityDragDrop: () => ({ accepted: true }) } });
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }), requestSurface: surface,
-            requestIdPrefix: 'rn-entity', handleRequest: owner.handleRequest, installedMethods: owner.installedMethods });
+            handleRequest: owner.handleRequest, installedMethods: owner.installedMethods });
         await expect(adapter.api.readEntityDragItem({ kind: 'session' })).resolves.toBeNull();
         await expect(adapter.api.updateEntityDragDrop({ kind: 'cancel' })).resolves.toEqual({ accepted: true });
         await expect(adapter.api.updateEntityDragDrop({ kind: 'cancel', scope: { accountId: 'other' } } as never)).rejects.toMatchObject({ code: 'invalid_payload' });
@@ -174,7 +249,6 @@ describe('canonical React Native plugin Host API adapter', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-stored-image',
             handleRequest: owner.handleRequest,
             installedMethods: owner.installedMethods,
         });
@@ -193,23 +267,25 @@ describe('canonical React Native plugin Host API adapter', () => {
             // Substitute the Action delivery boundary, keeping mounted request
             // parsing, admission and public result normalization real.
             executeAction: request => { requests.push(request); return { plugins: [] }; },
+            openNewSession: request => { requests.push(request); return null; },
         } });
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }),
-            requestSurface: surface,
-            // Artifact digest and destination identity legitimately exceed the
-            // root Action request-id budget; they are authority, not correlation.
-            requestIdPrefix: `rn-v2:${JSON.stringify({ mount: canonicalRightPaneMount,
-                artifactDigest: `sha256:${'e'.repeat(64)}`, occurrenceId: 'inspector-generation-44' })}`,
+            // Mounted identities are authority, not request correlation ids.
+            requestSurface: { ...surface, surfaceId: `mounted:${'target-artifact/'.repeat(40)}` },
             handleRequest: owner.handleRequest,
             installedMethods: owner.installedMethods,
         });
         try {
             await adapter.api.executeAction('plugins.list', {});
             await adapter.api.executeAction('plugins.list', {});
-            expect(requests).toHaveLength(2);
+            await adapter.api.executeAction('plugins.list', {}, { requestId: 'bulk-action-request' });
+            await adapter.api.openNewSession({ prompt: 'Review changes' }, { requestId: 'bulk-composer-request' });
+            expect(requests).toHaveLength(4);
             for (const request of requests) expect(ExternalActionRequestIdV1Schema.safeParse(request.requestId).success).toBe(true);
             expect(requests[0]!.requestId).not.toBe(requests[1]!.requestId);
+            expect(requests[2]!.requestId).toBe('bulk-action-request');
+            expect(requests[3]!.requestId).toBe('bulk-composer-request');
         } finally { adapter.dispose(); }
     });
 
@@ -221,7 +297,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-action-without-input',
             handleRequest: async (request) => {
                 requests.push(request);
                 return { ok: true };
@@ -243,7 +318,6 @@ describe('canonical React Native plugin Host API adapter', () => {
             createCanonicalPluginReactNativeHostApiAdapter({
                 surface: canonicalSurface,
                 requestSurface: surface,
-                requestIdPrefix: `rn-strict-${method}`,
                 handleRequest: async () => result,
                 installedMethods: [method],
             })
@@ -309,19 +383,20 @@ describe('canonical React Native plugin Host API adapter', () => {
         ];
 
         for (const operation of operations) {
-            let adapter: ReturnType<typeof createCanonicalPluginReactNativeHostApiAdapter>;
-            adapter = createCanonicalPluginReactNativeHostApiAdapter({
+            let current = true;
+            const adapter = createCanonicalPluginReactNativeHostApiAdapter({
                 surface: canonicalSurface,
                 requestSurface: surface,
-                requestIdPrefix: 'rn-v2',
+                isCurrent: () => current,
                 handleRequest: async () => {
-                    adapter.dispose();
+                    current = false;
                     return { token: 'known-success' };
                 },
                 installedMethods: PLUGIN_UI_HOST_METHODS_V1,
             });
 
             await expect(operation.invoke(adapter)).resolves.toEqual(operation.expected);
+            adapter.dispose();
         }
     });
 
@@ -333,7 +408,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-open-surface',
             handleRequest: async (request) => {
                 requests.push(request);
                 return {};
@@ -379,7 +453,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-composer-media',
             handleRequest: async (request) => {
                 requests.push(request);
                 if (request.method === 'pickComposerMedia') return handle;
@@ -439,7 +512,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-composer-watch',
             handleRequest: async (request) => {
                 requests.push(request);
                 return null;
@@ -469,6 +541,40 @@ describe('canonical React Native plugin Host API adapter', () => {
         })).toBe(true);
         expect(observed).toHaveBeenCalledWith(expect.objectContaining({ text: 'changed', revision: 4 }));
         subscription.dispose();
+    });
+
+    it('delivers Artifact presence withdrawal through the mounted subscription and releases it on dispose', async () => {
+        const release = vi.fn();
+        let publish: ((snapshot: PluginUiPresenceSnapshotV1) => void) | undefined;
+        const owner = createPluginSurfaceHostApi({ surfaceContext: surface, handlers: {
+            // Substitute only the Home socket watch.
+            watchPresence: (request, options) => {
+                if (!options?.presenceSubscription) throw new Error('Expected the mounted subscription');
+                publish = options.presenceSubscription.publish;
+                options.presenceSubscription.retain(release);
+                return { subscriptionId: PluginUiWatchPresenceRequestV1Schema.parse(request.payload).subscriptionId };
+            },
+        } });
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+            surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }),
+            requestSurface: surface,
+            handleRequest: owner.handleRequest,
+            installedMethods: owner.installedMethods,
+        });
+        try {
+            const location = { kind: 'artifact' as const, artifactId: 'design-a' };
+            const observed = vi.fn();
+            const subscription = await adapter.api.watchPresence(location, observed);
+            const withdrawal: PluginUiPresenceSnapshotV1 = { v: 1, artifactId: location.artifactId, state: 'withdrawn', observedAt: 1, viewers: [] };
+            publish?.(withdrawal);
+            expect(observed).toHaveBeenCalledWith(withdrawal);
+            subscription.dispose();
+            await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+            publish?.(null);
+            expect(observed).toHaveBeenCalledTimes(1);
+        } finally {
+            adapter.dispose();
+        }
     });
 
     it.each([
@@ -509,7 +615,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: `rn-${method}-abort`,
             handleRequest: async (request, options) => {
                 if (request.method === method) {
                     const candidate = (request.payload as Readonly<{ subscriptionId?: unknown }> | undefined)
@@ -574,7 +679,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-composer-lock-retire',
             handleRequest: async (request) => {
                 requests.push(request);
                 return null;
@@ -608,7 +712,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-open-surface-qualified',
             handleRequest: async (request) => {
                 requests.push(request);
                 return {};
@@ -627,21 +730,23 @@ describe('canonical React Native plugin Host API adapter', () => {
 
     it('carries only semantic Connected Accounts identity through the native adapter', async () => {
         const requests: PluginUiHostApiRequestEnvelopeV1[] = [];
+        const result = { kind: 'connected', account: {
+            service: { pluginId: 'acme.provider', localId: 'account' }, accountId: 'work',
+        } } as const;
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: createPluginSurfaceContextFixture({ mount: canonicalRightPaneMount }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-open-connected-accounts',
             handleRequest: async (request) => {
                 requests.push(request);
-                return null;
+                return result;
             },
             installedMethods: ['openConnectedAccounts'],
         });
 
-        await adapter.api.openConnectedAccounts({
+        await expect(adapter.api.openConnectedAccounts({
             service: { pluginId: 'acme.provider', localId: 'account' },
             accountId: 'work',
-        });
+        })).resolves.toEqual(result);
 
         expect(requests).toContainEqual(expect.objectContaining({
             method: 'openConnectedAccounts',
@@ -708,7 +813,6 @@ describe('canonical React Native plugin Host API adapter', () => {
             adapter = createCanonicalPluginReactNativeHostApiAdapter({
                 surface: canonicalSurface,
                 requestSurface: surface,
-                requestIdPrefix: 'rn-v2',
                 handleRequest: async () => {
                     adapter.dispose();
                     return operation.result;
@@ -728,7 +832,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-active-composer-retirement',
             handleRequest: async (request) => {
                 if (request.method !== 'activeComposer') throw new Error('expected_active_composer_request');
                 return await new Promise<PluginUiJsonValueV1>((resolve) => {
@@ -759,7 +862,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn',
             handleRequest: async (request) => {
                 if (request.method === 'watchResource') {
                     await new Promise<void>((resolve) => {
@@ -813,7 +915,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-resource-abort',
             handleRequest: async (request, options) => {
                 if (request.method === 'watchResource') {
                     const subscriptionId = (request.payload as Readonly<{ subscriptionId?: unknown }> | undefined)
@@ -913,31 +1014,31 @@ describe('canonical React Native plugin Host API adapter', () => {
         }
     });
 
-    it('preserves the mounted watch admission digest for the shared Resource owner', async () => {
-        const digest = `sha256:${'a'.repeat(64)}`;
+    it('preserves the mounted watch admission snapshot for the shared Resource owner', async () => {
+        const digest = 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a';
+        const initialContent = { contentType: 'application/json', digest, bytesBase64: 'e30=' };
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: createPluginSurfaceContextFixture({
                 mount: canonicalRightPaneMount,
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-resource-admission',
             handleRequest: async (request) => {
                 if (request.method !== 'watchResource') return null;
                 const subscriptionId = (request.payload as Readonly<{ subscriptionId?: unknown }> | undefined)
                     ?.subscriptionId;
                 if (typeof subscriptionId !== 'string') throw new Error('expected_resource_subscription_id');
-                return { subscriptionId, digest };
+                return { subscriptionId, digest, initialContent };
             },
             installedMethods: ['watchResource'],
         });
 
         const subscription = await adapter.api.watchResource('live-status', () => undefined);
 
-        // `admittedDigest` is host-private structural detail, deliberately not
-        // published through the SDK Disposable type. The Resource store uses it
-        // only to prove its first canonical read already converged.
-        expect(Object.assign({}, subscription)).toMatchObject({ admittedDigest: digest });
+        expect(subscription).toMatchObject({
+            admittedDigest: digest,
+            initialSnapshot: { contentType: 'application/json', digest, bytes: Uint8Array.of(123, 125) },
+        });
         subscription.dispose();
     });
 
@@ -953,7 +1054,6 @@ describe('canonical React Native plugin Host API adapter', () => {
                 target: { kind: 'session', sessionId: 'session-1' },
             }),
             requestSurface: surface,
-            requestIdPrefix: 'rn-resource-establishment',
             handleRequest: async (request) => {
                 if (request.method !== 'watchResource') return null;
                 const subscriptionId = (request.payload as Readonly<{ subscriptionId?: unknown }> | undefined)
@@ -981,6 +1081,39 @@ describe('canonical React Native plugin Host API adapter', () => {
                 expect.objectContaining({ kind: 'invalidated', digest: invalidatedDigest }),
             ]);
         });
+        subscription.dispose();
+    });
+
+    it('delivers watched Resource pages to the author as decoded bytes', async () => {
+        const digest = PluginUiArtifactDigestV1Schema.parse(`sha256:${'c'.repeat(64)}`);
+        const events: unknown[] = [];
+        let subscriptionId: string | undefined;
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+            surface: createPluginSurfaceContextFixture({
+                mount: canonicalRightPaneMount,
+                target: { kind: 'session', sessionId: 'session-1' },
+            }),
+            requestSurface: surface,
+            handleRequest: async (request) => {
+                if (request.method !== 'watchResource') return null;
+                const id = (request.payload as Readonly<{ subscriptionId?: unknown }> | undefined)?.subscriptionId;
+                if (typeof id !== 'string') throw new Error('expected_resource_subscription_id');
+                subscriptionId = id;
+                return { subscriptionId: id };
+            },
+            installedMethods: ['watchResource'],
+        });
+
+        const subscription = await adapter.api.watchResource('live-status', (event) => { events.push(event); });
+        expect(adapter.publishResourceSubscriptionEvent({
+            version: 1, subscriptionId: subscriptionId!, kind: 'pages',
+            pages: [{ contentType: 'text/plain', digest, bytesBase64: 'aGk=' }],
+        })).toBe(true);
+
+        expect(events).toEqual([{
+            version: 1, subscriptionId, kind: 'pages',
+            pages: [{ contentType: 'text/plain', digest, bytes: new Uint8Array([104, 105]) }],
+        }]);
         subscription.dispose();
     });
 });
@@ -1017,11 +1150,42 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         return createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-advertised',
             handleRequest: host.handleRequest,
             installedMethods: host.installedMethods,
         });
     }
+
+    it('settles a stopped admitted Action control once without waiting for its late executor response', async () => {
+        const stop = new AbortController();
+        const settled = vi.fn();
+        let publish: ((event: PluginUiActionControlEventV1) => void) | undefined;
+        let finish: ((value: PluginUiJsonValueV1) => void) | undefined;
+        let executionSignal: AbortSignal | undefined;
+        const adapter = createAdapterOverHost({ actionControl: async (request, options) => {
+            const payload = PluginUiActionControlRequestV1Schema.parse(request.payload);
+            if (payload.kind === 'bind') {
+                publish = options?.actionControlSubscription?.publish;
+                options?.actionControlSubscription?.retain(() => {});
+                return null;
+            }
+            if (payload.kind === 'update') return null;
+            executionSignal = options?.signal;
+            return await new Promise<PluginUiJsonValueV1>(resolve => { finish = resolve; });
+        } });
+        try {
+            const control = await adapter.api.actionControl({ action: 'projects.compute.exec', presentation: { title: 'Run' } },
+                { prepare: () => ({ input: {} }), onSettled: settled }, { signal: stop.signal });
+            publish?.({ kind: 'prepare', requestId: 'physical-run' });
+            await vi.waitFor(() => expect(executionSignal).toBeDefined());
+            stop.abort();
+            expect(executionSignal?.aborted).toBe(true);
+            await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith({ ok: false, errorCode: 'aborted', error: 'aborted' }));
+            finish?.({ ok: true, result: { operationId: 'late' } });
+            await Promise.resolve();
+            expect(settled).toHaveBeenCalledTimes(1);
+            await control.dispose();
+        } finally { finish?.(null); adapter.dispose(); }
+    });
 
     it('forwards every public cancellation signal through the mounted Host API request seam', async () => {
         const controller = new AbortController();
@@ -1078,6 +1242,23 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
             { method: 'writeClipboard', signal: controller.signal },
             { method: 'openExternalLink', signal: controller.signal },
         ]);
+    });
+
+    it.each([[true, true], [true, false], [false, true], [false, false]])('carries a complete or partial strict Event seed through the installed native handler and refuses malformed nested identity: %s/%s', async (knownAccount, knownMachine) => {
+        const seed = { eventRef: { pluginId: 'com.acme.source', localId: 'review' }, ...(knownMachine ? { monitoringMachineId: 'monitor' } : {}), ...(knownAccount ? {
+            connectedAccount: { service: { pluginId: 'com.acme.source', localId: 'account' }, accountId: 'work' },
+        } : {}), setupInput: { repository: 'acme/widgets' } };
+        const opened = vi.fn(async (request: PluginUiHostApiRequestEnvelopeV1) => {
+            expect(request.payload).toEqual(seed);
+            return null;
+        });
+        const adapter = createAdapterOverHost({ openAutomationEvent: opened });
+        await expect(adapter.api.openAutomationEvent({ ...seed, eventRef: { ...seed.eventRef, href: '/wrong' } } as never))
+            .rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(opened).not.toHaveBeenCalled();
+        await expect(adapter.api.openAutomationEvent(seed)).resolves.toBeUndefined();
+        expect(opened).toHaveBeenCalledTimes(1);
+        adapter.dispose();
     });
 
     it('rejects malformed New Session input before the RN transport boundary', async () => {
@@ -1196,10 +1377,8 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
     });
 
     // The withdrawal policy is GENERIC at the request carrier: every probe —
-    // spanning the outward-effect, decision, read and Composer families — gets
-    // the same prompt settlement, with no per-method allowlist. Family
-    // membership is read from the CANONICAL classification owner, never
-    // re-declared here.
+    // spanning effects, decisions, reads and Composer work — gets the same
+    // prompt settlement, with no per-method allowlist.
     describe('caller-withdrawal policy across method families (UI-D02)', () => {
         const composerRef = { kind: 'session', sessionId: 'session-1' } as const;
 
@@ -1219,7 +1398,6 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
             return createCanonicalPluginReactNativeHostApiAdapter({
                 surface: canonicalSurface,
                 requestSurface: surface,
-                requestIdPrefix: `rn-withdrawal-${method}`,
                 handleRequest: host.handleRequest,
                 installedMethods: host.installedMethods,
             });
@@ -1276,14 +1454,6 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
             winning: PluginUiJsonValueV1;
         }[];
 
-        it('draws its probes from the canonical settlement classification', () => {
-            // The retired-success regression (openNewSession) and the families
-            // the policy must serve are owned by the classifier, not this file.
-            expect(PLUGIN_UI_OUTWARD_EFFECT_HOST_METHODS_V1).toContain('openNewSession');
-            expect(PLUGIN_UI_OUTWARD_EFFECT_HOST_METHODS_V1).not.toContain('confirm');
-            expect(PLUGIN_UI_OUTWARD_EFFECT_HOST_METHODS_V1).not.toContain('readResource');
-        });
-
         it.each(withdrawalProbes)(
             'settles caller withdrawal promptly for $method and fences its late response',
             async ({ method, invoke }) => {
@@ -1312,6 +1482,8 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
                         kind: 'error',
                         error: {
                             code: 'unavailable',
+                            retryable: false,
+                            details: { layer: 'transport', phase: 'settlement' },
                             diagnostics: [{ code: 'aborted', severity: 'error' }],
                         },
                     });
@@ -1326,9 +1498,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
             },
         );
 
-        it.each(withdrawalProbes.filter((probe) => (
-            (PLUGIN_UI_OUTWARD_EFFECT_HOST_METHODS_V1 as readonly string[]).includes(probe.method)
-        )))(
+        it.each(withdrawalProbes)(
             'preserves a $method settlement that won before caller withdrawal',
             async ({ method, invoke, winning }) => {
                 const controller = new AbortController();
@@ -1363,7 +1533,6 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: targetedSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-1.0',
             handleRequest: host.handleRequest,
             installedMethods: host.installedMethods,
         });
@@ -1371,7 +1540,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         const version = adapter.api.version();
         expect(version).toMatchObject({
             apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
-            methods: ['context', 'watchContext', 'selectActionInput'],
+            methods: ['presentActionFailure', 'context', 'watchContext', 'selectActionInput'],
         });
         // The RN direct consumer observes the one Protocol-owned semantic version.
         expect(version.apiVersion).toBe(PLUGIN_UI_HOST_API_VERSION_V1);
@@ -1411,6 +1580,20 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
 
         expect(selected).toEqual({ kind: 'serverStartDraft', draft: serverStartDraft });
         expect('action' in selected).toBe(false);
+    });
+
+    it('identifies a malformed draft and correlates the refusal before RN dispatch', async () => {
+        const selectActionInput = vi.fn(() => ({ kind: 'cancelled' as const }));
+        const adapter = createAdapterOverHost({ selectActionInput });
+        const hostAction = { action: 'session.spawn_new', projection: 'serverStartDraft' } as const;
+        await expect(adapter.api.selectActionInput({ hostAction, draft: {} })).resolves.toEqual({ kind: 'cancelled' });
+        selectActionInput.mockClear();
+
+        // Unchecked JavaScript author input can reach the typed host API at runtime.
+        // @ts-expect-error Array drafts are malformed.
+        await expect(adapter.api.selectActionInput({ hostAction, draft: [] }))
+            .rejects.toMatchObject({ code: 'invalid_payload', details: { field: 'draft', requestId: expect.any(String) } });
+        expect(selectActionInput).not.toHaveBeenCalled();
     });
 
     it('terminally carries one active prepared-workspace selection into openNewSession', async () => {
@@ -1469,6 +1652,15 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
             { checkoutIntent: 'preparedReviewWorkspace' },
             { preparedReviewWorkspace: selectedCarrier },
         )).rejects.toMatchObject({ code: 'invalid_payload' });
+    });
+
+    it('serializes an exact Session address separately from strict Action input', async () => {
+        const requests: unknown[] = [];
+        const adapter = createAdapterOverHost({ executeAction: request => { requests.push(request.payload); return null; } });
+        const input = { sessionId: 'reviewed', message: 'Repair', idempotencyKey: 'reviewed-message' };
+        const sessionAddress = { serverId: 'reviewed-home', sessionId: 'reviewed' };
+        await adapter.api.executeAction('session.message.send', input, { sessionAddress });
+        expect(requests).toEqual([{ action: 'session.message.send', input, sessionAddress }]);
     });
 
     it('never carries immediate-execute provenance from a host request', async () => {
@@ -1532,7 +1724,6 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: targetedSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-context-1.0',
             handleRequest: host.handleRequest,
             installedMethods: host.installedMethods,
         });
@@ -1541,7 +1732,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         });
     });
 
-    it('preserves a selected operation only for executeAction with the exact returned Action object', async () => {
+    it('preserves exact selected custody for Action execution and non-consuming Resource watches', async () => {
         const operation = {
             point: { pointId: 'connection', protocol: { id: 'provider', version: 1 } },
             contributor: {
@@ -1564,6 +1755,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         } as const;
         let seenTargetedOperation: unknown;
         let seenSelectedActionInput: unknown;
+        const sourceWatches: unknown[] = [];
         const host = createPluginSurfaceHostApi({
             surfaceContext: surface,
             handlers: {
@@ -1591,12 +1783,15 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
                     seenSelectedActionInput = options?.selectedActionInput;
                     return null;
                 },
+                watchResource: async (request, options) => {
+                    sourceWatches.push(options);
+                    return { subscriptionId: PluginUiResourceSubscriptionRequestV1Schema.parse(request.payload).subscriptionId };
+                },
             },
         });
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: targetedSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-selection-carrier',
             handleRequest: host.handleRequest,
             installedMethods: host.installedMethods,
         });
@@ -1606,6 +1801,18 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
             operation: requestedOperation,
         });
         if (selected.kind !== 'submitted') throw new Error('expected submitted selection');
+        const resource = { pluginId: 'acme.provider', localId: 'changes' } as const;
+        const selectedCarrier = { operation, result: structuredClone(selected) };
+        const sourceWatch = await adapter.api.watchResource(resource, () => undefined, {
+            input: selected.input, selectedActionInput: selectedCarrier,
+        });
+        expect(sourceWatches).toMatchObject([{ targetedOperation: retainedOperation,
+            selectedActionInput: selected }]);
+        await expect(adapter.api.watchResource(resource, () => undefined, {
+            selectedActionInput: { operation, result: { ...selected, input: { repository: 'tampered' } } },
+        })).rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(sourceWatches).toHaveLength(1);
+        sourceWatch.dispose();
         await adapter.api.executeAction(selected.action, selected.input);
         expect(seenTargetedOperation).toEqual(retainedOperation);
         expect(seenSelectedActionInput).toMatchObject({
@@ -1676,7 +1883,6 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: targetedSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-selection-replacement',
             handleRequest: requestHandler,
             installedMethods: ['selectActionInput', 'executeAction'],
         });
@@ -1753,7 +1959,6 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: targetedSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-terminal-selected-settlement',
             handleRequest: executeAction,
             installedMethods: ['selectActionInput', 'executeAction'],
         });
@@ -1859,15 +2064,14 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
     });
 
     it('advertises only what the mounted host installs', () => {
-        // A handlerless mount serves exactly the two methods answered from its
-        // own validated surface snapshot — `context` (the read) and
-        // `watchContext` (the push producer, UI-D03) — and advertises nothing
-        // else. A constant full-vocabulary advertisement, or any hand-written
+        // A handlerless mount serves local failure presentation plus the two
+        // methods answered from its validated snapshot: `context` (the read)
+        // and `watchContext` (the push producer, UI-D03). A constant full-vocabulary advertisement, or any hand-written
         // list, fails here.
         expect(createAdapterOverHost({}).api.version()).toEqual({
             apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
             wireVersion: 1,
-            methods: ['context', 'watchContext'],
+            methods: ['presentActionFailure', 'context', 'watchContext'],
         });
 
         // Negative control against "advertise everything the adapter can call":
@@ -1875,7 +2079,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         // that method, in canonical order.
         expect(createAdapterOverHost({
             executeAction: async () => ({ accepted: true }),
-        }).api.version().methods).toEqual(['context', 'watchContext', 'executeAction']);
+        }).api.version().methods).toEqual(['presentActionFailure', 'context', 'watchContext', 'executeAction']);
     });
 
     it('derives the advertised set from the canonical vocabulary, not a local list', () => {
@@ -1921,7 +2125,8 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         expect(failure).toMatchObject({
             name: 'PluginError',
             code: 'unavailable',
-            retryable: true,
+            retryable: false,
+            details: { layer: 'transport', phase: 'settlement' },
             diagnostics: [{ code: 'aborted', severity: 'error' }],
         });
     });
@@ -1969,7 +2174,6 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         const withoutSurfaceFact = createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-no-context',
             handleRequest: async () => ({ accepted: true }),
             installedMethods: [],
         });
@@ -1995,13 +2199,13 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
             },
             isMethodAvailable: (method) => method === 'context' || daemonReachable,
             resolveUnavailableError: error => targetReadTimedOut
-                ? { code: 'timeout', diagnostics: [...error.diagnostics, 'targeted_contributions_timeout'], message: 'Target read timed out' }
-                : { ...error, message: unavailableMessage },
+                ? { code: 'timeout', diagnostics: [...error.diagnostics, 'targeted_contributions_timeout'], message: 'Target read timed out',
+                    layer: 'target', phase: 'admission', retryable: true }
+                : { ...error, message: unavailableMessage, layer: 'transport', phase: 'admission', retryable: true },
         });
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-narrowed',
             handleRequest: host.handleRequest,
             installedMethods: host.installedMethods,
             getInstalledMethods: () => host.installedMethods,
@@ -2018,6 +2222,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
             name: 'PluginError',
             code: 'unavailable',
             retryable: true,
+            details: { layer: 'transport', phase: 'admission' },
             message: unavailableMessage,
             diagnostics: [{ code: 'host_api_method_unavailable:watchResource', severity: 'error' }],
         });
@@ -2030,6 +2235,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
             () => undefined,
         )).rejects.toMatchObject({
             name: 'PluginError', code: 'timeout', retryable: true,
+            details: { layer: 'target', phase: 'admission' },
             diagnostics: expect.arrayContaining([{ code: 'targeted_contributions_timeout', severity: 'error' }]),
         });
         targetReadTimedOut = false;
@@ -2053,7 +2259,6 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         const withoutAdmissionSource = createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-narrowed-control',
             handleRequest: host.handleRequest,
             installedMethods: host.installedMethods,
             getInstalledMethods: () => host.installedMethods,
@@ -2140,7 +2345,6 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-retired-publication',
             handleRequest: host.handleRequest,
             installedMethods: host.installedMethods,
             isCurrent: () => current,
@@ -2293,7 +2497,6 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-action-schema',
             handleRequest,
             installedMethods: ['executeAction'],
         });
@@ -2333,7 +2536,6 @@ describe('canonical React Native context subscriptions (UI-D03)', () => {
         return createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-context',
             handleRequest: host.handleRequest,
             installedMethods: host.installedMethods,
         });
@@ -2358,7 +2560,7 @@ describe('canonical React Native context subscriptions (UI-D03)', () => {
         });
         const initial = project();
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: initial,
-            requestSurface: surface, requestIdPrefix: 'rn-immutable-theme', installedMethods: ['context', 'watchContext'],
+            requestSurface: surface, installedMethods: ['context', 'watchContext'],
             handleRequest: async () => null,
         });
         const publications: SurfaceContext[] = [];
@@ -2423,7 +2625,7 @@ describe('canonical React Native context subscriptions (UI-D03)', () => {
     });
 
     it('advertises watchContext exactly when the mount owns a surface fact', () => {
-        expect(createAdapter().api.version().methods).toEqual(['context', 'watchContext']);
+        expect(createAdapter().api.version().methods).toEqual(['presentActionFailure', 'context', 'watchContext']);
         // Negative control: an invalid surface snapshot installs nothing at all,
         // so the transport must not advertise a subscription it cannot serve.
         const invalid = createPluginSurfaceHostApi({
@@ -2433,7 +2635,6 @@ describe('canonical React Native context subscriptions (UI-D03)', () => {
         expect(createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surface,
-            requestIdPrefix: 'rn-context-invalid',
             handleRequest: invalid.handleRequest,
             installedMethods: invalid.installedMethods,
         }).api.version().methods).toEqual([]);
@@ -2496,7 +2697,6 @@ describe('canonical React Native context subscriptions (UI-D03)', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: raw,
             requestSurface: surface,
-            requestIdPrefix: 'rn-owned-context',
             installedMethods: ['context', 'watchContext'],
             handleRequest: async () => null,
         });

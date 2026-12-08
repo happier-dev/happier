@@ -1,5 +1,7 @@
 import './utils/env/env.mjs';
-import { emitSourceStartSuperseded } from './runtime/shared/pending_source_start.mjs';
+import { reportStackCommandFailure } from './stack/command_failure.mjs';
+import { emitSourceReloadRefusal, formatSourceReloadRefusal } from './runtime/shared/source_reload_refusal.mjs';
+import { formatSourceRuntimeSourceTimes } from './runtime/shared/source_bundle_record.mjs';
 import { chmod, copyFile, mkdir, readFile, readdir, rename } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
@@ -47,11 +49,11 @@ import {
 import { cmdAuth, cmdRuntime, cmdService, cmdSrv, cmdTailscale, cmdWt } from './stack/delegated_script_commands.mjs';
 import { printDelegatedStackHelpIfAvailable } from './stack/stack_delegated_help.mjs';
 import { resolveRequestedRepoCheckoutDir } from './stack/repo_checkout_resolution.mjs';
+import { formatSharedDatabaseCoWriterLines } from './stack/shared_database_cowriters.mjs';
 import { resolveTransientRepoOverrides } from './stack/transient_repo_overrides.mjs';
 import { hasExplicitStackRuntimeModeArg } from './runtime/shared/runtime_mode.mjs';
 import { DEFAULT_QA_TARGET_NAMES } from './utils/dev_targets/service_placement.mjs';
-import { loadDevTargetsConfig, parseDevTargetsConfig } from './utils/dev_targets/config.mjs';
-import { writeJsonAtomic } from './utils/fs/json.mjs';
+import { loadDevTargetsConfig, parseDevTargetsConfig, writeDevTargetsConfigFile } from './utils/dev_targets/config.mjs';
 import { resolveRepoStackIdentity } from './utils/stack/repo_stack_identity.mjs';
 import { ensureEnvFileMutated, ensureEnvFilePruned, ensureEnvFileUpdated } from './utils/env/env_file.mjs';
 import { listAllStackNames, stackExistsSync } from './utils/stack/stacks.mjs';
@@ -455,7 +457,7 @@ async function cmdNew({ rootDir, argv, emit = true }) {
       // resolves hosts and preserves each consumer's subsequent explicit pins.
       qaPlacementConfig = parseDevTargetsConfig({ version: 3, targets: producerConfig.targets,
         runtimePlacement: {
-          server: { mode: 'prefer-target', target, fallback: 'error' },
+          server: { mode: 'prefer-target', target, fallback: 'error', awaitingData: true },
           daemon: { mode: 'prefer-target', target },
           qa: { mode: 'prefer-target', targets: [target] },
           expo: { mode: 'local' },
@@ -498,7 +500,7 @@ async function cmdNew({ rootDir, argv, emit = true }) {
   if (!created) {
     throw stackAlreadyExistsError(stackName);
   }
-  if (qaPlacementConfig) await writeJsonAtomic(join(baseDir, 'dev-targets.json'), qaPlacementConfig);
+  if (qaPlacementConfig) await writeDevTargetsConfigFile(join(baseDir, 'dev-targets.json'), qaPlacementConfig);
   const res = { ok: true, stackName, envPath, port: port ?? null, serverComponent, portsMode: port == null ? 'ephemeral' : 'pinned' };
   if (emit) {
     printResult({
@@ -1827,6 +1829,7 @@ async function cmdInfo({ rootDir, argv }) {
   console.log(`- env: ${out.envPath}`);
   console.log(`- runtime: ${out.runtimeStatePath}`);
   console.log(`- server: ${out.serverComponent}`);
+  for (const line of formatSharedDatabaseCoWriterLines(out.sharedDatabase)) console.log(line);
   for (const [component, packages] of Object.entries(out.runtime?.sourceWorkspaceStalePackages ?? {})) {
     for (const stale of packages ?? []) {
       console.log(`- source-dev last-green (${component}): ${stale.packageName} built ${stale.lastGreenBuiltAt}\n${stale.diagnosticSummary}`);
@@ -1847,6 +1850,15 @@ async function cmdInfo({ rootDir, argv }) {
       ? ` (ownerPid=${ownerPid})`
       : '';
   console.log(`- running: ${out.runtime?.running ? 'yes' : 'no'}${runningPidSuffix}`);
+  if (out.runtime?.components?.daemon?.status === 'stopped-by-owner') {
+    console.log('- daemon stopped by owner');
+  }
+  if (out.runtime?.components?.daemon?.status === 'reload-required') {
+    console.log(`- daemon: reload-required (${out.runtime.components.daemon.reloadRequired.subtype})`);
+  }
+  if (out.runtime?.components?.daemon?.status === 'sign-in-required') {
+    console.log('- daemon: sign-in required');
+  }
   if (out.runtime?.sourcePreparation) {
     const { phase, component, targets } = out.runtime.sourcePreparation;
     console.log(`- source preparation: ${phase}${component ? ` (${component})` : ''}`);
@@ -1856,9 +1868,12 @@ async function cmdInfo({ rootDir, argv }) {
   }
   if (out.runtime?.sourceReload) {
     const reload = out.runtime.sourceReload;
-    console.log(`- source reload: ${reload.status}${reload.message ? `\n${reload.message}` : ''}`);
+    if (reload.status) console.log(`- source reload: ${reload.status}${reload.sourceTimes ? ` ${formatSourceRuntimeSourceTimes(reload.sourceTimes)}` : ''}${formatSourceReloadRefusal(reload)}${reload.message ? `\n${reload.message}` : ''}`);
     if (reload.logPath) console.log(`- reload log: ${reload.logPath}`);
   }
+  const loadedSourceTimes = Object.fromEntries(Object.entries(out.runtime?.sourceRuntimeIdentities ?? {})
+    .filter(([, identity]) => identity.loaded).map(([component, identity]) => [component, identity.sourceTime ?? null]));
+  if (Object.keys(loadedSourceTimes).length) console.log(`- loaded source: ${formatSourceRuntimeSourceTimes(loadedSourceTimes)}`);
   if (typeof out.runtime?.health?.status === 'string' && out.runtime.health.status) {
     const issues = Array.isArray(out.runtime.health.issues) ? out.runtime.health.issues : [];
     const issueSuffix = issues.length > 0 ? ` (${issues.join(',')})` : '';
@@ -2445,6 +2460,11 @@ async function main() {
     await cmdCreateDevAuthSeed({ rootDir, argv });
     return;
   }
+  if (cmd === 'qa-bed') {
+    const { runQaBedCommand } = await import('./stack/qa_bed.mjs');
+    await runQaBedCommand({ rootDir, argv });
+    return;
+  }
 
   // Commands that need a stack name.
   const stackName = stackNameFromArg(positionals, 1);
@@ -2589,28 +2609,16 @@ async function main() {
     });
     return;
   }
-  if (cmd === 'happier') {
-    const { runStackHappierPassthroughCommand } = await import('./stack/stack_happier_passthrough_command.mjs');
-    await runStackHappierPassthroughCommand({ rootDir, stackName, passthrough });
-    return;
-  }
-  if (cmd === 'bug-report') {
-    const bugReportPassthroughRaw = passthrough[0] === '--' ? passthrough.slice(1) : passthrough;
-    const separatorIndex = bugReportPassthroughRaw.indexOf('--');
-    const bugReportPassthrough =
-      separatorIndex === -1
-        ? ['bug-report', ...bugReportPassthroughRaw]
-        : [
-            ...bugReportPassthroughRaw.slice(0, separatorIndex),
-            '--',
-            'bug-report',
-            ...bugReportPassthroughRaw.slice(separatorIndex + 1),
-          ];
-    const { runStackHappierPassthroughCommand } = await import('./stack/stack_happier_passthrough_command.mjs');
-    await runStackHappierPassthroughCommand({ rootDir, stackName, passthrough: bugReportPassthrough });
-    return;
-  }
   if (STACK_BACKGROUND_SCRIPT_BY_COMMAND.has(cmd)) {
+    if (passthrough.includes('--verify')) {
+      const { runVerifiedStackStart } = await import('./stack/stack_reload_verification.mjs');
+      const verdict = await runVerifiedStackStart({ rootDir, stackName,
+        scriptPath: STACK_BACKGROUND_SCRIPT_BY_COMMAND.get(cmd),
+        args: passthrough.filter(arg => !['--verify', '--background', '--bg'].includes(arg)) });
+      console.log(JSON.stringify(verdict));
+      if (verdict.status !== 'READY') process.exitCode = 1;
+      return;
+    }
     const background = passthrough.includes('--background') || passthrough.includes('--bg');
     const args = background ? passthrough.filter((a) => a !== '--background' && a !== '--bg') : passthrough;
     await cmdRunScript({ rootDir, stackName, scriptPath: STACK_BACKGROUND_SCRIPT_BY_COMMAND.get(cmd), args, background });
@@ -2742,11 +2750,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  emitSourceStartSuperseded(err);
+  emitSourceReloadRefusal(err);
   const message = err instanceof Error ? err.message : String(err);
-  console.error('[stack] failed:', message);
-  if (process.env.DEBUG && err instanceof Error && err.stack) {
-    console.error(err.stack);
-  }
-  process.exit(1);
+  reportStackCommandFailure(err, message.replaceAll('\n', ' ') + formatSourceReloadRefusal(err));
 });

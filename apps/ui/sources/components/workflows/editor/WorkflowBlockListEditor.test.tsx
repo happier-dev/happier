@@ -5,13 +5,14 @@ import { StyleSheet as NativeStyleSheet } from 'react-native';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { flushHookEffects, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { findTestInstanceByTypeContainingText, flushHookEffects, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { createRenderCommitCounter } from '@/dev/testkit/performance/counts';
+import { t } from '@/text';
 
 const promptCosts = vi.hoisted(() => new Map<string, ReturnType<typeof createRenderCommitCounter>>());
 
@@ -138,6 +139,152 @@ async function loadHarness() {
 
 type Harness = Awaited<ReturnType<typeof loadHarness>>;
 
+it('reads frozen Action choices by their saved names through the editor options owner', async () => {
+    const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const definitionId = '00000000-0000-4000-8000-000000000061';
+    await createWorkflowDefinition({ definitionId, definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review release', references: [], attachments: [] } }] }),
+        metadata: { title: 'Release rehearsal' }, context: { serverId: MACHINE_COMPOSER_SCOPE.serverId } });
+    const definition = createWorkflowDefinitionFixture({ blocks: Array.from({ length: 8 }, (_, index) => ({
+        kind: 'action' as const, id: `saved-${index}`, actionId: 'workflow.definition.get',
+        input: { definitionId: { kind: 'literal' as const, value: definitionId } },
+    })) });
+    const requestsBeforeOpen = home.requests.length;
+    const screen = await renderScreen(<WorkflowRunSteps runId="saved-names" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
+        definition={definition} invocations={[]} structure={new Map()} selectedInvocationId={null}
+        onSelectInvocation={() => {}} occurrenceLabel={() => null} testIDPrefix="saved-steps" />);
+    expect(screen.getTextContent()).not.toContain(definitionId);
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent()).toContain('Release rehearsal');
+    });
+    expect(screen.getTextContent()).not.toContain(definitionId);
+    const inventoryReads = home.requests.slice(requestsBeforeOpen).filter(request => request.method === 'GET'
+        && request.path.split('?')[0] === '/v1/artifacts');
+    expect(inventoryReads).toHaveLength(1);
+});
+
+it('keeps missing declared choices distinct from ordinary literal Action values', async () => {
+    const harness = await loadHarness();
+    const missingId = '00000000-0000-4000-8000-000000000062';
+    const draft = buildDraft(harness, [{ kind: 'action', id: 'saved', actionId: 'workflow.definition.get',
+        input: { definitionId: { kind: 'literal', value: missingId } } },
+    { kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Release ready' } } }]);
+    const screen = await renderList(harness, { draft, presentation: { editable: false }, resolveActionFieldOptions: () => [] });
+    expect(screen.getTextContent()).not.toContain(missingId);
+    expect(screen.getTextContent()).toContain('Release ready');
+    expect(screen.getTextContent()).toContain('common.unavailable');
+});
+
+it('reads a goal status by its option name, as other choice fields read (FIN-DESIGN-ACCEPT-4 D)', async () => {
+    const harness = await loadHarness();
+    const draft = buildDraft(harness, [{ kind: 'action', id: 'goal', actionId: 'session.goal.set',
+        input: { status: { kind: 'literal', value: 'complete' } } }]);
+    const screen = await renderList(harness, { draft, presentation: { editable: false } });
+    const text = screen.getTextContent();
+    expect(text).toContain('Complete');
+    expect(text).not.toMatch(/\bcomplete\b/u);
+});
+
+it('reads unconditional Run branches and distinguishes an untaken branch from future work', async () => {
+    const { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { WorkflowProgressEnvelopeV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
+    const { projectWorkflowInvocationStructure, projectWorkflowFlowRunStates } = await import('../run/workflowInvocationStructure');
+    const { projectWorkflowFlow } = await import('../flow/workflowFlowProjection');
+    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
+    const { WORKFLOW_CONDITION_UNSET } = await import('../presentation/workflowConditionRules');
+    const { Text } = await import('@/components/ui/text/Text');
+    const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
+    const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'if', id: 'choice', name: 'Release choice', when: WORKFLOW_CONDITION_UNSET,
+        then: [wait('taken')], otherwise: [wait('untaken')] }, wait('future')] });
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'taken-invocation', lifecycle: 'completed' });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: '0',
+        logicalInvocationRecordId: invocation.id, blockKind: 'wait', invocationPath: { blockId: 'taken', scope: [] } });
+    const progressById = new Map([[invocation.id, progress]]);
+    const structure = projectWorkflowInvocationStructure({ definition, invocations: [invocation], progressByInvocationId: progressById });
+    const flowProjection = projectWorkflowFlow(definition);
+    const flowRunStates = projectWorkflowFlowRunStates({ invocations: [invocation], structure, progressByInvocationId: progressById,
+        projection: flowProjection, formatOccurrence: () => undefined });
+    const screen = await renderScreen(<WorkflowRunSteps runId="choice-run" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
+        definition={definition} invocations={[invocation]} structure={structure} progressById={progressById}
+        flowProjection={flowProjection} flowRunStates={flowRunStates} notStartedLabel="Future work"
+        selectedInvocationId={null} onSelectInvocation={() => {}} occurrenceLabel={() => null} testIDPrefix="choice-steps" />);
+    expect(screen.getTextContent()).toContain('workflows.condition.always');
+    expect(screen.getTextContent()).toContain('workflows.map.notTaken');
+    expect(screen.getTextContent()).toContain('Future work');
+    const untaken = screen.findByTestId('choice-steps-wait-untaken-label-heading-actions')!;
+    const future = screen.findByTestId('choice-steps-wait-future-label-heading-actions')!;
+    expect(findTestInstanceByTypeContainingText(untaken, Text, 'workflows.map.notTaken')).toBeDefined();
+    expect(findTestInstanceByTypeContainingText(future, Text, 'Future work')).toBeDefined();
+    expect(findTestInstanceByTypeContainingText(future, Text, 'workflows.map.notTaken')).toBeUndefined();
+    expect(screen.getTextContent()).not.toContain('workflows.condition.unsetSentence');
+});
+
+it('identifies the exact model participant in a selected frozen occurrence', async () => {
+    const harness = await loadHarness();
+    const { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+    const { WorkflowProgressEnvelopeV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
+    const { projectWorkflowInvocationStructure } = await import('../run/workflowInvocationStructure');
+    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
+    const participants = ['claude', 'codex'].map(agent => ({ kind: 'model' as const, launch: {
+        executionTarget: { serverId: MACHINE_COMPOSER_SCOPE.serverId, machineId: 'machine-1' },
+        directory: { kind: 'path' as const, path: '/repo' },
+        agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.' + agent, localId: agent } },
+        modelSelection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.' + agent + '/' + agent,
+            providerConnectionId: null, modelId: agent + '-frozen-model' } },
+    } }));
+    const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'participants', valueType: 'json', required: true }],
+        blocks: [{ kind: 'loop', id: 'opinions',
+            repetition: { kind: 'items', items: { kind: 'input', name: 'participants' }, execution: 'parallel', failurePolicy: 'collect_outcomes' },
+            body: [{ kind: 'step', id: 'answer', document: { text: 'Answer independently', references: [], attachments: [] },
+                input: [], result: { kind: 'text' }, execution: { participant: { kind: 'item', field: 'value' } } }] }] });
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true },
+        context: { source: { kind: 'inline' }, inputs: { participants }, machineId: 'machine-1', executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
+    if (!admitted.ok) throw new Error('Participant admission refused: ' + JSON.stringify(admitted.error));
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'second-model-answer', lifecycle: 'completed' });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: '0',
+        logicalInvocationRecordId: invocation.id, blockKind: 'step',
+        invocationPath: { blockId: 'answer', scope: [{ kind: 'iteration', blockId: 'opinions', index: 1 }] },
+        execution: { kind: 'session', sessionId: 'spawned-codex-session', localInputId: 'answer-input' } });
+    const progressById = new Map([[invocation.id, progress]]);
+    const structure = projectWorkflowInvocationStructure({ definition, invocations: [invocation], progressByInvocationId: progressById });
+    const screen = await renderScreen(<WorkflowRunSteps runId="model-run" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
+        definition={admitted.snapshot.authoredDefinition} materializedLeaves={admitted.snapshot.materializedLeaves} inputs={admitted.snapshot.inputs}
+        sessionDisplayLabelsById={new Map([['spawned-codex-session', 'Second reviewer']])}
+        invocations={[invocation]} progressById={progressById} structure={structure} selectedInvocationId={invocation.id}
+        onSelectInvocation={() => {}} occurrenceLabel={() => null} testIDPrefix="model-steps" />);
+    const composer = screen.findByTestId('model-steps-step-answer-prompt')!.findByType(harness.AgentInput);
+    expect(composer.props.agentType).toBe('codex');
+    expect(composer.props.modelMode).toBe('codex-frozen-model');
+    // Duplicate roster entries cannot shift the occurrence onto another admitted choice.
+    const duplicated = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true },
+        context: { source: { kind: 'inline' }, inputs: { participants: [participants[0]!, participants[0]!, participants[1]!] },
+            machineId: 'machine-1', executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
+    if (!duplicated.ok) throw new Error('Duplicate participant admission refused');
+    const laterProgress = WorkflowProgressEnvelopeV1Schema.parse({ ...progress,
+        invocationPath: { ...progress.invocationPath, scope: [{ kind: 'iteration', blockId: 'opinions', index: 2 }] } });
+    const laterProgressById = new Map([[invocation.id, laterProgress]]);
+    await screen.update(<WorkflowRunSteps runId="model-run" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
+        definition={duplicated.snapshot.authoredDefinition} materializedLeaves={duplicated.snapshot.materializedLeaves} inputs={duplicated.snapshot.inputs}
+        invocations={[invocation]} progressById={laterProgressById}
+        structure={projectWorkflowInvocationStructure({ definition, invocations: [invocation], progressByInvocationId: laterProgressById })}
+        selectedInvocationId={invocation.id} onSelectInvocation={() => {}} occurrenceLabel={() => null} testIDPrefix="model-steps" />);
+    expect(screen.findByTestId('model-steps-step-answer-prompt')!.findByType(harness.AgentInput).props.agentType).toBe('codex');
+    await screen.update(<WorkflowRunSteps runId="model-run" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
+        definition={admitted.snapshot.authoredDefinition} materializedLeaves={admitted.snapshot.materializedLeaves.filter(leaf => leaf.sourceKey !== '$root')}
+        inputs={admitted.snapshot.inputs} invocations={[invocation]} progressById={progressById} structure={structure}
+        selectedInvocationId={invocation.id} onSelectInvocation={() => {}} occurrenceLabel={() => null} testIDPrefix="model-steps" />);
+    expect(screen.findByTestId('model-steps-step-answer-prompt')!.findByType(harness.AgentInput).props.agentType).not.toBe('codex');
+});
+
 function findComposer(screen: Awaited<ReturnType<typeof renderScreen>>, harness: Harness, blockId: string) {
     const composer = screen.findAllByType(harness.AgentInput).find(node => node.props.composerRef?.blockId === blockId);
     if (!composer) throw new Error(`Missing real composer for ${blockId}`);
@@ -220,19 +367,23 @@ async function renderList(harness: Harness, options: Readonly<{
     onChange?: (next: unknown) => void;
     onSelect?: (id: string | null) => void;
     selectedBlockId?: string | null;
+    composerScope?: React.ComponentProps<Harness['WorkflowBlockListEditor']>['composerScope'];
     highlightedBlockIds?: readonly string[];
     presentation?: Record<string, unknown>;
     resolveActionFieldOptions?: ResolveSessionActionFieldOptions;
     createNodeMock?: NonNullable<Parameters<typeof renderScreen>[1]>['createNodeMock'];
+    /** The one prompt being edited: every other written prompt is its resting summary. */
+    editingBlockId?: string | null;
 }>) {
     const element = React.createElement(harness.WorkflowBlockListEditor, {
         ...(options.presentation === undefined ? {} : { presentation: options.presentation as never }),
+        ...(options.editingBlockId === undefined ? {} : { editingBlockId: options.editingBlockId, onRequestEditBlock: () => {} }),
         ...(options.resolveActionFieldOptions === undefined ? {} : { resolveActionFieldOptions: options.resolveActionFieldOptions }),
         draft: options.draft,
         list: { kind: 'root' },
         blocks: options.draft.blocks,
         depth: 0,
-        composerScope: MACHINE_COMPOSER_SCOPE,
+        composerScope: options.composerScope ?? MACHINE_COMPOSER_SCOPE,
         composerCustody: harness.createWorkflowAuthoringComposerCustody(options.draft.draftId),
         selectedBlockId: options.selectedBlockId ?? null,
         highlightedBlockIds: options.highlightedBlockIds,
@@ -264,10 +415,10 @@ it.each([8, 500])('keeps unaffected prompt content quiet for one keystroke in a 
     for (const counter of promptCosts.values()) counter.reset();
     const prompt = screen.findHostByTestId('workflow-editor-wait-cost-0-prompt');
     const input = prompt?.findAll(node => node.props.testID === 'new-session-composer-input'
-        && typeof node.props.onChange === 'function').at(-1);
+        && typeof node.props.onComposerChange === 'function').at(-1);
     expect(input).toBeDefined();
     await act(async () => {
-        input!.props.onChange({ nativeEvent: {
+        input!.props.onComposerChange({ nativeEvent: {
             text: 'Reviewx', selection: { start: 7, end: 7 }, eventCount: 1, references: [],
         } });
     });
@@ -276,6 +427,7 @@ it.each([8, 500])('keeps unaffected prompt content quiet for one keystroke in a 
     const edited = promptCosts.get('workflow-editor-wait-cost-0')!.read();
     const unaffected = [...promptCosts].filter(([id]) => id !== 'workflow-editor-wait-cost-0')
         .reduce((sum, [, counter]) => sum + counter.read().renders, 0);
+    console.info('Workflow editor key cost', { items: count, edited: edited.renders, unaffected });
     expect(edited.renders).toBeGreaterThan(0);
     expect(unaffected).toBe(0);
 });
@@ -309,7 +461,7 @@ async function renderStepOptions(harness: Harness, options: Readonly<{
         subject: { kind: 'block', blockId: options.blockId }, presentation: 'popover',
         draft: options.draft, onChange: (next) => options.onChange?.(next as ReturnType<typeof buildDraft>),
         ...(options.documentEditable === undefined ? {} : { documentEditable: options.documentEditable }),
-        machineName: null, testIDPrefix: 'workflow-editor-inspector',
+        testIDPrefix: 'workflow-editor-inspector',
     }));
 }
 
@@ -327,24 +479,103 @@ it('keeps the default run-when edge quiet and names only a non-default one in th
     expect(caption?.props.onPress).toBeUndefined();
 });
 
-it('edits run when in Step options and preserves an independent only-when condition', async () => {
+it('authors a step\'s own failure handling and retries in Step options, never a positional run-when edge', async () => {
     const harness = await loadHarness();
     const onlyWhen = { kind: 'exists' as const, value: { kind: 'literal' as const, value: true } };
     const agent = { kind: 'step' as const, id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
     const draft = buildDraft(harness, [agent, { ...agent, id: 'next', onlyWhen }]);
     let updated = draft;
     const options = await renderStepOptions(harness, { draft, blockId: 'next', onChange: (next) => { updated = next; } });
-    await options.pressByTestIdAsync('workflow-editor-inspector-run-when:failure');
-    expect(updated.blocks[1]).toMatchObject({ runWhen: 'failure', onlyWhen });
-    await options.unmount();
-    // Back to the default deletes the field rather than writing the default.
-    const reset = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
-    await reset.pressByTestIdAsync('workflow-editor-inspector-run-when:success');
+    // The retired positional rule is not offered for a step that follows another.
+    expect(options.findByTestId('workflow-editor-inspector-run-when:failure')).toBeNull();
+    await options.pressByTestIdAsync('workflow-editor-inspector-on-failure:continue');
+    expect(updated.blocks[1]).toMatchObject({ onFailure: { then: 'continue' }, onlyWhen });
     expect(updated.blocks[1]).not.toHaveProperty('runWhen');
+    await options.unmount();
+    // Back to the default (stop the run, no handler steps) deletes the field rather than writing the default.
+    const reset = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
+    await reset.pressByTestIdAsync('workflow-editor-inspector-on-failure:stop');
+    expect(updated.blocks[1]).not.toHaveProperty('onFailure');
     await reset.unmount();
-    // The first block has no previous step, so there is no edge to choose.
-    const first = await renderStepOptions(harness, { draft, blockId: 'work' });
-    expect(first.findByTestId('workflow-editor-inspector-run-when:failure')).toBeNull();
+    // More than one attempt is the explicit opt-in to repeat what the step did; clearing it removes the retry.
+    const retry = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
+    await act(async () => retry.changeTextByTestId('workflow-editor-inspector-retry', '3'));
+    expect(updated.blocks[1]).toMatchObject({ retry: { maxAttempts: 3, allowSideEffects: true } });
+    await retry.unmount();
+    const cleared = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
+    await act(async () => cleared.changeTextByTestId('workflow-editor-inspector-retry', ''));
+    expect(updated.blocks[1]).not.toHaveProperty('retry');
+    await cleared.unmount();
+});
+
+it('reads an older positional run-when in Step options and updates it through the canonical migration, not a segment', async () => {
+    const harness = await loadHarness();
+    const agent = { kind: 'step' as const, id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
+    const draft = buildDraft(harness, [agent, { ...agent, id: 'rescue', runWhen: 'failure' as const }]);
+    let updated = draft;
+    const options = await renderStepOptions(harness, { draft, blockId: 'rescue', onChange: (next) => { updated = next; } });
+    expect(options.findByTestId('workflow-editor-inspector-run-when:failure')).toBeNull();
+    expect(options.findByTestId('workflow-editor-inspector-legacy-run-when')).not.toBeNull();
+    await options.pressByTestIdAsync('workflow-editor-inspector-legacy-run-when-update');
+    // The rescue becomes the previous step's own failure handler: one ordered list, no positional field left.
+    expect(JSON.stringify(updated)).not.toContain('runWhen');
+    expect(updated.blocks).toHaveLength(1);
+    expect(updated.blocks[0]).toMatchObject({ id: 'work', onFailure: { steps: [expect.objectContaining({ id: 'rescue' })] } });
+    await options.unmount();
+});
+
+it('reads a step\'s compound Only when line as one sentence with its values as tokens, not as raw arms', async () => {
+    const harness = await loadHarness();
+    const { WorkflowReferenceSentence } = await import('./WorkflowStepDataEditor');
+    const reference = { kind: 'result' as const, producer: { blockId: 'inspect', scope: { kind: 'current' as const } }, path: [] };
+    const draft = buildDraft(harness, [
+        { kind: 'step', id: 'inspect', name: 'Inspect build', document: { text: 'Inspect', references: [], attachments: [] },
+            input: [], result: { kind: 'text' } },
+        { kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: { message: reference },
+            onlyWhen: { kind: 'all', conditions: [{ kind: 'exists', value: { ...reference, path: ['verdict'] } },
+                { kind: 'compare', operator: 'neq', left: reference, right: { kind: 'literal', value: 'skip' } }] } },
+    ]);
+    const custody = harness.createWorkflowAuthoringComposerCustody(draft.draftId);
+    const screen = await renderScreen(<harness.WorkflowBlockListEditor draft={draft} blocks={draft.blocks} list={{ kind: 'root' }} depth={0}
+        composerScope={MACHINE_COMPOSER_SCOPE} composerCustody={custody} selectedBlockId={null}
+        validation={harness.validateWorkflowEditorDraft(draft)} onChange={() => {}} onSelect={() => {}} onCustomize={() => {}} />);
+    const line = screen.findByTestId('workflow-editor-action-notify-only-when')!;
+    expect(line.findAllByType(WorkflowReferenceSentence).length).toBe(1);
+    expect(line.props.accessibilityLabel).not.toContain('workflows.page.inspector.conditionAll');
+    await screen.unmount();
+});
+
+it('updates an unselected Action reference, condition and revealed issue when its producer changes', async () => {
+    const harness = await loadHarness();
+    const reference = { kind: 'result' as const, producer: { blockId: 'inspect', scope: { kind: 'current' as const } }, path: [] };
+    const initial = buildDraft(harness, [
+        { kind: 'step', id: 'inspect', name: 'Inspect build', document: { text: 'Inspect', references: [], attachments: [] },
+            input: [], result: { kind: 'text' } },
+        { kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: { message: reference },
+            onlyWhen: { kind: 'compare', operator: 'neq', left: reference, right: { kind: 'literal', value: '' } } },
+    ]);
+    let change: React.Dispatch<React.SetStateAction<typeof initial>> = () => { throw new Error('Editor not mounted'); };
+    function Controlled() {
+        const [draft, setDraft] = React.useState(initial);
+        change = setDraft;
+        const [custody] = React.useState(() => harness.createWorkflowAuthoringComposerCustody(initial.draftId));
+        return <harness.WorkflowBlockListEditor draft={draft} blocks={draft.blocks} list={{ kind: 'root' }} depth={0}
+            composerScope={MACHINE_COMPOSER_SCOPE} composerCustody={custody} selectedBlockId={null}
+            validation={harness.validateWorkflowEditorDraft(draft)} revealIssues
+            onChange={setDraft} onSelect={() => {}} onCustomize={() => {}} />;
+    }
+    const screen = await renderScreen(<Controlled />);
+    const message = () => screen.findByTestId('workflow-editor-action-notify-field-message')!;
+    // A reference chip keeps its words together with non-breaking spaces; read them as words.
+    const words = () => message().findAll(node => typeof node.props.children === 'string').map(node => node.props.children).join(' ').replace(/\u00A0/g, ' ');
+    expect(words()).toContain('Inspect build');
+    expect(screen.findByTestId('workflow-editor-action-notify-field-message-issue')).toBeNull();
+    await act(async () => change(draft => harness.setWorkflowBlockName(draft, 'inspect', 'Check release')));
+    expect(words()).toContain('Check release');
+    expect(words()).not.toContain('Inspect build');
+    expect(screen.getTextContent()).toContain('Check release');
+    await act(async () => change(draft => ({ ...draft, blocks: draft.blocks.filter(block => block.id !== 'inspect') })));
+    expect(screen.findByTestId('workflow-editor-action-notify-field-message-issue')).not.toBeNull();
 });
 
 it('says a block condition once: the Notify me card carries no options of its own', async () => {
@@ -360,7 +591,6 @@ it('says a block condition once: the Notify me card carries no options of its ow
     expect(screen.getTextContent().split('workflows.page.inspector.onlyWhenSentence').length - 1).toBe(1);
     // Step-level settings live in Step options (owner, 2026-10-11): the card has no inline offer.
     expect(screen.findByTestId('workflow-editor-action-notify-only-reported')).toBeNull();
-    expect(screen.findByTestId('workflow-editor-action-notify-options-label')?.props.children).toBe('workflows.condition.onlyWhen');
 });
 
 it('reads an existing "agent reported" condition as the quiet Notify me offer, and turning it off removes that condition', async () => {
@@ -448,12 +678,14 @@ it('names a continued Session by its title, keeping its id only for a Session th
     const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
     const step = (id: string, sessionId: string) => ({ kind: 'step' as const, id, document: { text: 'Check', references: [], attachments: [] }, input: [],
         result: { kind: 'text' as const }, execution: { conversation: { kind: 'existing_session' as const, sessionId, machineId: 'machine-1' } } });
-    getStorage().setState({ sessions: { 'session-named': createSessionFixture({ id: 'session-named',
+    // fe9de9f1f7 reads the exact Home-qualified Session, even with its chooser closed.
+    getStorage().setState({ sessions: { 'session-named': createSessionFixture({ id: 'session-named', serverId: MACHINE_COMPOSER_SCOPE.serverId,
         metadata: { path: '/repo', host: 'host', machineId: 'machine-1', summary: { text: 'Nightly quiet check', updatedAt: 1 } } as never }) } });
     const screen = await renderList(harness, { draft: buildDraft(harness, [step('named', 'session-named'), step('gone', 'session-gone')]) });
-    expect(screen.findByTestId('workflow-editor-step-named-inheritance')?.props.children).toContain('Nightly quiet check');
-    expect(screen.findByTestId('workflow-editor-step-named-inheritance')?.props.children).not.toContain('session-named');
-    expect(screen.findByTestId('workflow-editor-step-gone-inheritance')?.props.children).toContain('session-gone');
+    const conversation = (stepId: string) => screen.findHostByTestId(`workflow-editor-step-${stepId}-changed-conversation`)?.props.accessibilityLabel;
+    expect(conversation('named')).toContain('Nightly quiet check');
+    expect(conversation('named')).not.toContain('session-named');
+    expect(conversation('gone')).toContain('session-gone');
 });
 
 it('keeps repair hints and source facts available while editing a heading', async () => {
@@ -518,17 +750,186 @@ it('reads a step role by its display name and keeps a read-only step input on it
             { kind: 'step', id: 'gather', document: { text: 'Gather', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
             { kind: 'step', id: 'check', document: { text: 'Check', references: [], attachments: [] },
                 input: [{ kind: 'result', producer: { blockId: 'gather', scope: { kind: 'current' } }, path: [] }],
-                execution: { engine: { role: 'second_opinion' } }, result: { kind: 'text' } },
+                execution: { roleId: 'second_opinion' }, result: { kind: 'text' } },
         ]),
         presentation: { editable: false },
     });
-    const composer = findComposer(screen, harness, 'check');
-    // The built-in role's own name, never its id.
-    expect(composer?.props.agentLabel).toBe('Second opinion');
-    expect(composer?.props.engineLabel).toBe('Second opinion');
+    // The built-in role's own name, never its id, on the card's engine chip (round 1116b).
+    expect(screen.findHostByTestId('workflow-editor-step-check-engine-agentTarget')?.props.accessibilityLabel)
+        .toContain(t('roles.settings.secondOpinionTitle'));
     // The input token sits on the step's one footer line, not a band of its own.
     const footer = screen.findHostByTestId('workflow-editor-step-check-footer');
     expect(footer?.findAll((node) => node.props?.testID === 'workflow-editor-step-check-input-0').length).toBeGreaterThan(0);
+});
+
+it('reads admitted engines from their frozen source in Run Steps, including colliding nested block ids', async () => {
+    const harness = await loadHarness();
+    const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
+    const role = (name: string, modelId: string) => ({ roleId: 'reviewer', name, instructions: 'Review the changes',
+        runsAs: { kind: 'session' as const }, engine: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId } });
+    const child = createWorkflowDefinitionFixture({ defaults: { roleId: 'reviewer' }, roles: [role('Frozen reviewer', 'accepted-child-model')] });
+    const definition = createWorkflowDefinitionFixture({ defaults: { roleId: 'reviewer' }, roles: [role('Root reviewer', 'accepted-root-model')],
+        blocks: [...createWorkflowDefinitionFixture().blocks, { kind: 'workflow', id: 'call', workflowRef: 'builtin:child', input: {} }] });
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true, readWorkflowDefinition: async () => ({ definition: child, sourceKey: 'builtin:child' }) },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
+    if (!admitted.ok) throw new Error(`Run fixture admission refused: ${JSON.stringify(admitted.error)}`);
+    const snapshot = admitted.snapshot;
+    const props = { runId: 'finished-run', machineId: 'machine-1', serverId: MACHINE_COMPOSER_SCOPE.serverId,
+        definition: snapshot.authoredDefinition, frozenChildren: snapshot.frozenChildren, materializedLeaves: snapshot.materializedLeaves,
+        invocations: [], structure: new Map(), selectedInvocationId: null, onSelectInvocation: vi.fn(), occurrenceLabel: () => null,
+        testIDPrefix: 'frozen-steps' };
+    const screen = await renderScreen(<WorkflowRunSteps {...props} />);
+    const rootComposer = () => screen.findByTestId('frozen-steps-step-analyze-prompt')!.findByType(harness.AgentInput);
+    const childComposer = () => screen.findByTestId('frozen-steps-call-step-analyze-prompt')!.findByType(harness.AgentInput);
+    expect(rootComposer().props.agentLabel).toBe('Root reviewer');
+    expect(rootComposer().props.engineLabel).toContain('accepted-root-model');
+    expect(childComposer().props.agentLabel).toBe('Frozen reviewer');
+    expect(childComposer().props.engineLabel).toContain('accepted-child-model');
+    expect(childComposer().props.agentPickerOptions ?? []).toEqual([]);
+    expect(childComposer().props.onAgentPickerSelect).toBeUndefined();
+    expect(screen.getTextContent()).toContain('accepted-root-model');
+    expect(screen.getTextContent()).toContain('accepted-child-model');
+    // A same-id root leaf is not authority for the child when its exact sidecar is absent.
+    await screen.update(<WorkflowRunSteps {...props} materializedLeaves={snapshot.materializedLeaves.filter(leaf => leaf.sourceKey === '$root')} />);
+    expect(childComposer().props.engineLabel).toBeUndefined();
+});
+
+it('uses a binding-only Team model for the editable step prompt', async () => {
+    const harness = await loadHarness();
+    const modelId = 'team-editor-model';
+    const binding = {
+        v: 1, slot: { kind: 'provider_model' }, teamId: 'team-a',
+        resourceId: 'resource-a', expectedResourceRevision: 1, deliveryMode: 'brokered',
+        providerModelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId },
+    } as const;
+    const draft = buildDraft(harness, [{
+        kind: 'step', id: 'analyze', document: { text: 'Analyze', references: [], attachments: [] },
+        input: [], result: { kind: 'text' },
+        execution: {
+            modelSelection: null,
+            teamCredentialBindings: [binding],
+        },
+    }]);
+    const screen = await renderList(harness, { draft, editingBlockId: 'analyze' });
+
+    expect(screen.getTextContent()).toContain(modelId);
+    expect(findComposer(screen, harness, 'analyze').props.modelMode).toBe(modelId);
+
+    const nextModelId = 'another-team-editor-model';
+    const next = harness.setWorkflowStepExecutionField(draft, 'analyze', 'teamCredentialBindings', [{
+        ...binding, providerModelSelection: { ...binding.providerModelSelection, modelId: nextModelId },
+    }]);
+    const editorProps = screen.findByType<typeof harness.WorkflowBlockListEditor>(harness.WorkflowBlockListEditor).props;
+    await screen.update(<harness.WorkflowBlockListEditor {...editorProps} draft={next} blocks={next.blocks}
+        validation={harness.validateWorkflowEditorDraft(next)} />);
+
+    expect(screen.getTextContent()).toContain(nextModelId);
+    expect(findComposer(screen, harness, 'analyze').props.modelMode).toBe(nextModelId);
+});
+
+it('shows the Team model selected by Run again in Run Steps history', async () => {
+    const harness = await loadHarness();
+    const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
+    const modelId = 'team-replay-model';
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const definition = createWorkflowDefinitionFixture({ defaults: { agentTarget } });
+    const materialize = { definition, admission: { kind: 'user' as const },
+        effects: { resolveTargetAvailability: async () => true },
+        context: { source: { kind: 'inline' as const }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'session' as const },
+            workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' as const }, authorization: { principal: { kind: 'host' as const } } } };
+    const original = await materializeWorkflowAcceptedSnapshotV1(materialize);
+    if (!original.ok) throw new Error(original.error.code);
+    const replay = await materializeWorkflowAcceptedSnapshotV1({ ...materialize, replay: {
+        snapshot: original.snapshot,
+        agentOverride: { sourceKey: '$root', blockId: 'analyze', agentTarget, modelSelection: null,
+            teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, teamId: 'team-a',
+                resourceId: 'resource-a', expectedResourceRevision: 1, deliveryMode: 'brokered',
+                providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId } }] },
+    } });
+    if (!replay.ok) throw new Error(replay.error.code);
+    const screen = await renderScreen(<WorkflowRunSteps runId="replayed-run" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
+        definition={replay.snapshot.authoredDefinition} materializedLeaves={replay.snapshot.materializedLeaves}
+        invocations={[]} structure={new Map()} selectedInvocationId={null} onSelectInvocation={() => {}}
+        occurrenceLabel={() => null} testIDPrefix="replayed-steps" />);
+    expect(screen.getTextContent()).toContain(modelId);
+    expect(screen.findByTestId('replayed-steps-step-analyze-prompt')!.findByType(harness.AgentInput).props.modelMode).toBe(modelId);
+});
+
+it('reads admitted engines for participant steps from the exact executed Session rather than an authoring choice', async () => {
+    const harness = await loadHarness();
+    const { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+    const { ActionSessionAddressV1Schema } = await import('@happier-dev/protocol/actions/sessionTargetV1');
+    const { WorkflowProgressEnvelopeV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
+    const { projectWorkflowInvocationStructure } = await import('../run/workflowInvocationStructure');
+    const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
+    const participants = ['first-session', 'second-session'].map(sessionId => ({ kind: 'session' as const, session: { serverId: MACHINE_COMPOSER_SCOPE.serverId, sessionId } }));
+    const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'participants', valueType: 'json', required: true }],
+        blocks: [{ kind: 'loop', id: 'opinions', repetition: { kind: 'items', items: { kind: 'input', name: 'participants' }, execution: 'parallel', failurePolicy: 'collect_outcomes' },
+            body: [{ kind: 'step', id: 'answer', document: { text: 'Answer independently', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+                execution: { participant: { kind: 'item', field: 'value' } } }] },
+            { kind: 'step', id: 'continued', document: { text: 'Keep reviewing', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+                execution: { conversation: { kind: 'existing_session', sessionId: 'continuation', machineId: 'machine-1' } } }] });
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true, resolveSessionTarget: async value => ({ address: ActionSessionAddressV1Schema.parse(value), machineId: 'machine-1' }) },
+        context: { source: { kind: 'inline' }, inputs: { participants }, machineId: 'machine-1', executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
+    if (!admitted.ok) throw new Error(`Participant fixture admission refused: ${JSON.stringify(admitted.error)}`);
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'second-answer', lifecycle: 'completed' });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: '0', logicalInvocationRecordId: invocation.id, blockKind: 'step',
+        invocationPath: { blockId: 'answer', scope: [{ kind: 'iteration', blockId: 'opinions', index: 1 }] },
+        execution: { kind: 'session', sessionId: 'second-session', localInputId: 'second-answer-input' } });
+    const progressById = new Map([[invocation.id, progress]]);
+    const structure = projectWorkflowInvocationStructure({ definition, invocations: [invocation], progressByInvocationId: progressById });
+    const screen = await renderScreen(<WorkflowRunSteps runId="participant-run" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
+        definition={admitted.snapshot.authoredDefinition} materializedLeaves={admitted.snapshot.materializedLeaves} inputs={admitted.snapshot.inputs}
+        sessionDisplayLabelsById={new Map([['first-session', 'First reviewer'], ['second-session', 'Second reviewer']])}
+        invocations={[invocation]} progressById={progressById} structure={structure} selectedInvocationId={invocation.id}
+        onSelectInvocation={() => {}} occurrenceLabel={() => null} testIDPrefix="participant-steps" />);
+    const composer = screen.findByTestId('participant-steps-step-answer-prompt')!.findByType(harness.AgentInput);
+    expect(composer.props.agentLabel).toBe('Second reviewer');
+    expect(composer.props.engineLabel).toBe('Second reviewer');
+    expect(composer.props.agentPickerOptions ?? []).toEqual([]);
+    expect(composer.props.onAgentPickerSelect).toBeUndefined();
+    expect(composer.props.engineLabel).not.toContain('First reviewer');
+    expect(screen.getTextContent()).toContain('Second reviewer');
+    const continuedLeaf = admitted.snapshot.materializedLeaves.find(leaf => leaf.blockId === 'continued');
+    expect(continuedLeaf?.selection.conversation?.kind).toBe('existing_session');
+    expect(continuedLeaf?.selection.agentTarget).toBeUndefined();
+    expect(continuedLeaf?.participant).toBeUndefined();
+    const continuedInvocation = createWorkflowInvocationIndexFixture({ id: 'continued-invocation', lifecycle: 'completed' });
+    const continuedProgress = WorkflowProgressEnvelopeV1Schema.parse({ ...progress, logicalInvocationRecordId: continuedInvocation.id,
+        invocationPath: { blockId: 'continued', scope: [] },
+        execution: { kind: 'session', sessionId: 'continuation', localInputId: 'continued-input' } });
+    const continuedProgressById = new Map([[continuedInvocation.id, continuedProgress]]);
+    await screen.update(<WorkflowRunSteps runId="participant-run" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
+        definition={admitted.snapshot.authoredDefinition} materializedLeaves={admitted.snapshot.materializedLeaves}
+        sessionDisplayLabelsById={new Map([['continuation', 'Release reviewer']])}
+        invocations={[continuedInvocation]} progressById={continuedProgressById}
+        structure={projectWorkflowInvocationStructure({ definition, invocations: [continuedInvocation], progressByInvocationId: continuedProgressById })}
+        selectedInvocationId={continuedInvocation.id} onSelectInvocation={() => {}} occurrenceLabel={() => null} testIDPrefix="participant-steps" />);
+    expect(screen.findByTestId('participant-steps-step-continued-prompt')!.findByType(harness.AgentInput).props.engineLabel).toBe('Release reviewer');
+});
+
+it('keeps an If row options control with the heading actions, so a wrapping sentence cannot orphan it', async () => {
+    const harness = await loadHarness();
+    const screen = await renderList(harness, {
+        draft: buildDraft(harness, [{ kind: 'if', id: 'gate',
+            when: { kind: 'exists', value: { kind: 'input', name: 'goal' } },
+            then: [{ kind: 'step', id: 'go', document: { text: 'Go', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+            otherwise: [] }]),
+    });
+    const actions = screen.findHostByTestId('workflow-editor-if-gate-label-heading-actions');
+    expect(actions?.findAll((node) => node.props.testID === 'workflow-editor-if-gate-summary').length).toBeGreaterThan(0);
 });
 
 it('reads a compound condition as one compact sentence, and leaves an empty Otherwise out of a reading document', async () => {
@@ -595,16 +996,18 @@ it('duplicates a nested block with fresh identities and keeps its internal refer
     expect(selected).toHaveBeenCalledWith(copy.id);
 });
 
-it('puts Step options in the step composer as one chip that names only what differs (07 S7; DESIGN-1 B1)', async () => {
+// Round 1116b step options A: the engine is the card header's Session chip, quiet while inherited and bordered once
+// the step sets it; the foot holds only what the step changes, as bordered chips, then "…" for the rest.
+it('reads a step’s engine and changes as its own chips, and opens the rest from "…"', async () => {
     const harness = await loadHarness();
     const base = buildDraft(harness, [
         { kind: 'step', id: 'engine', document: { text: 'Engine', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
         { kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' }, pauseForReview: true },
     ]);
-    // An engine change is the engine chip's to show, never Step options' words.
     const draft = harness.setWorkflowStepExecutionField(base, 'engine', 'agentTarget', AGENT_TARGET);
     const opened = vi.fn();
-    const element = React.createElement(harness.WorkflowBlockListEditor, {
+    const anchor = { measureInWindow: vi.fn() };
+    const screen = await renderScreen(React.createElement(harness.WorkflowBlockListEditor, {
         draft,
         list: { kind: 'root' },
         blocks: draft.blocks,
@@ -616,20 +1019,21 @@ it('puts Step options in the step composer as one chip that names only what diff
         onChange: () => {},
         onSelect: () => {},
         onCustomize: opened,
-    });
-    const screen = await renderScreen(element);
+    }), { createNodeMock: node => node.props.collapsable === false ? anchor : null });
 
+    const engineChip = (stepId: string) => screen.findHostByTestId(`workflow-editor-step-${stepId}-engine-agentTarget`);
+    // Set for this step: the bordered chip says so; inherited: the quiet chip says nothing more.
+    expect(engineChip('engine')?.props.accessibilityHint).toBe('workflows.page.changedForStep');
+    expect(engineChip('review')?.props.accessibilityHint).toBeUndefined();
+    // The composer no longer carries its own engine chip or Step options.
     const composer = findComposer(screen, harness, 'engine');
-    const chip = composer?.findAll((node) => node.props?.testID === 'workflow-editor-step-engine-customize')[0];
-    expect(chip, 'the Step options chip sits in the composer chip row').toBeDefined();
-    // The native AgentInput engine chip owns that picker; there is no parallel extra chip.
-    expect(composer?.findAll((node) => node.props?.testID === 'workflow-editor-step-engine-engine')).toHaveLength(0);
-    expect(screen.findByTestId('workflow-editor-step-engine-inheritance')?.props.children).toBe('workflows.page.blocks.workflowDefaults');
-    expect(screen.findByTestId('workflow-editor-step-review-inheritance')?.props.children).toBe('workflows.page.inspector.reviewsBeforeContinuing');
-    expect(screen.getTextContent()).not.toContain('workflows.a11y.overridden');
+    expect(composer?.findAll((node) => node.props?.testID === 'workflow-editor-step-engine-customize')).toHaveLength(0);
+    // Only the review step changes an option: one bordered chip at its foot; nothing reads "Workflow defaults".
+    expect(screen.findHostByTestId('workflow-editor-step-review-changed-review')).not.toBeNull();
+    expect(screen.findHostByTestId('workflow-editor-step-engine-changed-review')).toBeNull();
+    expect(screen.getTextContent()).not.toContain('workflows.page.blocks.workflowDefaults');
     await screen.pressByTestIdAsync('workflow-editor-step-engine-customize');
-    // The chip returns focus; the step's card region is what the options sit beside.
-    expect(opened).toHaveBeenCalledWith('engine', expect.anything(), expect.anything());
+    expect(opened).toHaveBeenCalledExactlyOnceWith('engine', { current: anchor });
     // At rest a text step's footer says nothing ("Returns text" is authoring machinery, DESIGN-5 M1).
     expect(screen.findHostByTestId('workflow-editor-step-engine-returns')).toBeNull();
     expect(screen.getTextContent()).not.toContain('workflows.input.label');
@@ -740,12 +1144,16 @@ describe('workflow block list editor', () => {
         const changes: ReturnType<typeof buildDraft>[] = [];
         const screen = await renderList(harness, { draft, onChange: (next) => changes.push(next as ReturnType<typeof buildDraft>) });
 
+        expect(screen.findHostByTestId('new-session-composer-input')?.props.references).toMatchObject([
+            { ref: 'file:src/a.ts', token: '@src/a.ts' },
+            { ref: 'file:src/b.ts', token: '@src/b.ts' },
+        ]);
         // Deliver the actual input event: the native editor reports the text, the caret and the
         // inline references that survive the edit, which the real composer reconciles by token range.
         const text = 'Review @src/b.ts';
         const start = text.indexOf('@src/b.ts');
         await act(async () => {
-            screen.findByTestId('new-session-composer-input')?.props.onChange({ nativeEvent: {
+            screen.findByTestId('new-session-composer-input')?.props.onComposerChange({ nativeEvent: {
                 text, selection: { start: text.length, end: text.length }, eventCount: 1,
                 references: [{ ref: 'file:src/b.ts', token: '@src/b.ts', start, end: start + '@src/b.ts'.length }],
             } });
@@ -754,6 +1162,7 @@ describe('workflow block list editor', () => {
         const step = changes.at(-1)?.blocks[0];
         expect(step?.kind).toBe('step');
         if (step?.kind === 'step') {
+            expect(step.document.text).toBe(text);
             expect(step.document.references).toEqual([
                 { kind: 'happier.file', ref: 'file:src/b.ts', token: '@src/b.ts' },
             ]);
@@ -811,7 +1220,8 @@ describe('workflow block list editor', () => {
             { kind: 'step', id: 'analyze', document: { text: 'Analyze', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
         ]);
         const changes: Array<ReturnType<typeof buildDraft>> = [];
-        const screen = await renderList(harness, { draft, onChange: (next) => changes.push(next as ReturnType<typeof buildDraft>) });
+        const screen = await renderList(harness, { draft, onChange: (next) => changes.push(next as ReturnType<typeof buildDraft>),
+            composerScope: { kind: 'machine', machineId: null, serverId: MACHINE_COMPOSER_SCOPE.serverId } });
 
         await chooseAdd(screen, 'workflow-editor-add-root', [
             'workflow-editor-add-root-action', 'workflow-editor-add-root-action:notifications.notify_me',
@@ -819,7 +1229,8 @@ describe('workflow block list editor', () => {
         expect(changes.at(-1)?.blocks.at(-1)).toMatchObject({ kind: 'action', actionId: 'notifications.notify_me', input: {} });
 
         await chooseAdd(screen, 'workflow-editor-add-root', ['workflow-editor-add-root-wait']);
-        expect(changes.at(-1)?.blocks.at(-1)).toMatchObject({ kind: 'wait', result: { kind: 'text' } });
+        expect(changes.at(-1)?.blocks.at(-1)).toMatchObject({ kind: 'wait' });
+        expect(changes.at(-1)?.blocks.at(-1)).not.toHaveProperty('result');
     });
 
     it('renders every step kind the definition admits, with its fields, never as nothing', async () => {
@@ -831,9 +1242,13 @@ describe('workflow block list editor', () => {
             { kind: 'action', id: 'unknown', actionId: 'acme.plugin.unknown_action', input: { target: { kind: 'literal', value: 'x' } } },
         ] as never);
         const changes: Array<ReturnType<typeof buildDraft>> = [];
-        const screen = await renderList(harness, { draft, onChange: (next) => changes.push(next as ReturnType<typeof buildDraft>) });
+        // The Action step is selected: its "more settings" disclosure belongs to the selected step (round 1116 S6).
+        const screen = await renderList(harness, { draft, selectedBlockId: 'notify',
+            composerScope: { kind: 'machine', machineId: null, serverId: MACHINE_COMPOSER_SCOPE.serverId },
+            onChange: (next) => changes.push(next as ReturnType<typeof buildDraft>) });
 
-        // Action: one row per declared field, bound or not.
+        // Action: one row per declared field, bound or not; options nobody set wait behind one
+        // "more settings" control (lab round 1106 F1), never as nothing.
         // An unnamed typed card's heading carries its card's identity, mark included; a Wait's
         // heading is its number and name (lab .uwe-sh), its kind said by its own footer line.
         for (const id of ['action-notify', 'workflow-review']) {
@@ -842,6 +1257,8 @@ describe('workflow block list editor', () => {
             expect(mark?.props.accessibilityElementsHidden).toBe(true);
         }
         expect(screen.findHostByTestId('workflow-editor-wait-check-label-kind-mark')).toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-action-notify-field-message')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-action-notify-more-settings');
         for (const field of ['message', 'title', 'channels']) {
             expect(screen.findHostByTestId(`workflow-editor-action-notify-field-${field}`), field).not.toBeNull();
         }
@@ -864,12 +1281,38 @@ describe('workflow block list editor', () => {
         });
     });
 
+    it('authors the native Session launch target as one structured Workflow operand', async () => {
+        const harness = await loadHarness();
+        const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const draft = buildDraft(harness, [
+            { kind: 'action', id: 'spawn', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {} },
+        ]);
+        const changes: Array<ReturnType<typeof buildDraft>> = [];
+        const onChange = (next: ReturnType<typeof buildDraft>) => changes.push(next);
+        const screen = await renderList(harness, { draft, selectedBlockId: 'spawn', onChange });
+        const fieldId = 'workflow-editor-action-spawn-field-executionTarget';
+        await screen.pressByTestIdAsync(`${fieldId}-set`);
+        await screen.unmount();
+
+        const executionTarget = { serverId: MACHINE_COMPOSER_SCOPE.serverId, machineId: 'machine-1' };
+        for (const [key, value] of Object.entries(executionTarget)) {
+            const bound = await renderList(harness, { draft: changes.at(-1)!, selectedBlockId: 'spawn', onChange });
+            const editor = bound.findAllByTestId(`${fieldId}-literal:executionTarget.${key}`)
+                .find(node => typeof node.props.onChangeText === 'function');
+            await act(async () => { invokeTestInstanceHandler(editor, 'onChangeText', value, key); });
+            await bound.unmount();
+        }
+        expect(changes.at(-1)?.blocks[0]).toMatchObject({
+            actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+            input: { executionTarget: { kind: 'literal', value: executionTarget } },
+        });
+    });
+
     /**
-     * 04 §5.3 E20: a review Action's engine field offers exactly what the
-     * review-engine inventory returns for this Machine — never a static enum —
-     * and a newly set multi-select starts as an empty selection, not text.
+     * Plan 03's ordered roster replaces engineIds, retaining each participant's
+     * per-selection input through the Action's canonical JSON field.
      */
-    it('binds a review Action engine field through the inventory options source', async () => {
+    it('binds a review Action roster with independent engine and required-person selections', async () => {
         const harness = await loadHarness();
         const draft = buildDraft(harness, [
             { kind: 'action', id: 'review', actionId: 'review.start', input: {} },
@@ -888,18 +1331,18 @@ describe('workflow block list editor', () => {
             },
         });
 
-        await screen.pressByTestIdAsync('workflow-editor-action-review-field-engineIds-set');
-        expect(changes.at(-1)?.blocks[0]).toMatchObject({ input: { engineIds: { kind: 'literal', value: [] } } });
+        await screen.pressByTestIdAsync('workflow-editor-action-review-field-reviewers-set');
+        expect(changes.at(-1)?.blocks[0]).toMatchObject({ input: { reviewers: { kind: 'literal', value: '' } } });
         await screen.unmount();
 
         // The bound field is edited on its selected step (DESIGN-6 N5: values read as values at rest).
         const remainingInventoryOptions = harness.buildSessionActionFieldOptionsResolver({
             'review.engines.available': [{ value: 'acme-reviewer', label: 'Acme reviewer' }],
         });
-        restorePopoverGlobals = withPopoverWebGlobals();
         const bound = await renderList(harness, {
             draft: changes.at(-1)!,
             selectedBlockId: 'review',
+            onChange: (next) => changes.push(next as ReturnType<typeof buildDraft>),
             resolveActionFieldOptions: (field) => {
                 asked.push(field.optionsSourceId);
                 return remainingInventoryOptions(field);
@@ -910,16 +1353,17 @@ describe('workflow block list editor', () => {
                 },
             } : null,
         });
-        expect(asked).toContain('review.engines.available');
-        const { HappierInputField } = await import('@happier-dev/plugin-ui/presentation');
-        const engineChoices = bound.findByTestId('workflow-editor-action-review-field-engineIds')!
-            .findByType(HappierInputField)
-            .find(node => typeof node.type === 'string' && (node.props.role ?? node.props.accessibilityRole) === 'button'
-                && typeof node.props.onPress === 'function');
-        await act(async () => { await invokeTestInstanceHandler(engineChoices, 'onPress'); });
-        await act(async () => { reportPopoverContentLayout(bound, { width: 320, height: 240 }); });
-        await flushHookEffects({ cycles: 2, frames: 1 });
-        expect(bound.getTextContent()).toContain('Acme reviewer');
+        // Authored JSON is a typed selection, not an inventory lookup for one engine.
+        expect(asked).toEqual([]);
+        const { ReviewStartInputFieldsSchema } = await import('@happier-dev/protocol/reviews/reviewStart');
+        const roster = ReviewStartInputFieldsSchema.shape.reviewers.parse([
+            { kind: 'engine', engineId: 'acme-reviewer', modelId: 'chosen-model' },
+            { kind: 'person', principal: { kind: 'account', accountId: 'reviewer-account' }, required: true },
+        ]);
+        const editor = bound.findByTestId('workflow-editor-action-review-field-reviewers')!
+            .find(node => typeof node.type === 'string' && typeof node.props.onChangeText === 'function');
+        await act(async () => { await invokeTestInstanceHandler(editor, 'onChangeText', JSON.stringify(roster)); });
+        expect(changes.at(-1)?.blocks[0]).toMatchObject({ input: { reviewers: { kind: 'literal', value: roster } } });
     });
 
     /**
@@ -1409,20 +1853,22 @@ describe('workflow block list editor', () => {
         const rootScreen = await renderList(harness, { draft: withInput, selectedBlockId: 'root-step' });
         const screen = await renderList(harness, { draft: withInput, selectedBlockId: inside, onChange: (next) => changes.push(next as ReturnType<typeof buildDraft>) });
 
-        // The source select offers exactly the kinds valid where the step sits.
+        // The picker offers exactly the values valid where the step sits.
         const fieldSelect = (root: typeof screen, testID: string) => {
             const select = root.findAll((node) => node.props?.testID === testID && typeof node.props?.onSelect === 'function')[0];
             if (select === undefined) throw new Error(`No field select ${testID}`);
-            return select as unknown as { props: { items: ReadonlyArray<{ id: string }>; selectedId: string | null; onSelect: (id: string) => void } };
+            return select as unknown as { props: { items: ReadonlyArray<{ id: string; category?: string }>; selectedId: string | null; onSelect: (id: string) => void } };
         };
-        const sourceKinds = (root: typeof screen, stepId: string) => fieldSelect(root, `workflow-editor-step-${stepId}-input-0-kind`);
+        const picker = (root: typeof screen, stepId: string) => fieldSelect(root, `workflow-editor-step-${stepId}-input-0-value`);
+        const categories = (root: typeof screen, stepId: string) => picker(root, stepId).props.items.map((item) => item.category);
         // The root step is outside every loop: no item or round facts.
-        expect(sourceKinds(rootScreen, 'root-step').props.items.map((item) => item.id)).not.toContain('item');
-        expect(sourceKinds(rootScreen, 'root-step').props.items.map((item) => item.id)).not.toContain('iteration');
+        expect(categories(rootScreen, 'root-step')).not.toContain('workflows.condition.thisItem');
+        expect(categories(rootScreen, 'root-step')).not.toContain('workflows.condition.thisRound');
         await rootScreen.unmount();
         // The body step of a for-each loop can author both.
-        expect(sourceKinds(screen, inside).props.items.map((item) => item.id)).toEqual(expect.arrayContaining(['item', 'iteration']));
-        await act(async () => { sourceKinds(screen, inside).props.onSelect('item'); });
+        expect(categories(screen, inside)).toEqual(expect.arrayContaining(['workflows.condition.thisItem', 'workflows.condition.thisRound']));
+        const itemValue = picker(screen, inside).props.items.find((item) => item.id === JSON.stringify({ kind: 'item', field: 'value' }))!;
+        await act(async () => { picker(screen, inside).props.onSelect(itemValue.id); });
         const readInput = () => harness.findWorkflowBlock(changes.at(-1)!, inside) as { input: unknown[] };
         expect(readInput().input[0]).toEqual({ kind: 'item', field: 'value' });
 
@@ -1432,11 +1878,12 @@ describe('workflow block list editor', () => {
             block.kind === 'step' ? { ...block, input: [{ kind: 'iteration', field: 'index' }] } : block
         ));
         const fields = await renderList(harness, { draft: authored, selectedBlockId: inside, onChange: (next) => changes.push(next as ReturnType<typeof buildDraft>) });
-        // Which round fact is one field select, like the binding's other parts (07 control table).
-        const roundField = fieldSelect(fields, `workflow-editor-step-${inside}-input-0-iteration-field`);
-        expect(roundField.props.items.map((item) => item.id)).toEqual(['index', 'position', 'count', 'stopReason']);
-        expect(roundField.props.selectedId).toBe('index');
-        await act(async () => { roundField.props.onSelect('stopReason'); });
+        // Each round fact is one value in the same list.
+        const roundField = picker(fields, inside);
+        const rounds = roundField.props.items.filter((item) => item.category === 'workflows.condition.thisRound').map((item) => JSON.parse(item.id).field);
+        expect(rounds).toEqual(['index', 'position', 'count', 'stopReason']);
+        expect(roundField.props.selectedId).toBe(JSON.stringify({ kind: 'iteration', field: 'index' }));
+        await act(async () => { roundField.props.onSelect(JSON.stringify({ kind: 'iteration', field: 'stopReason' })); });
         expect(readInput().input[0]).toEqual({ kind: 'iteration', field: 'stopReason' });
         expect(harness.validateWorkflowEditorDraft(changes.at(-1)!).valid).toBe(true);
     });
@@ -1448,9 +1895,11 @@ describe('workflow block list editor', () => {
         ]);
         // Selected, its editor shows the authored choice even where the validator rejects it.
         const screen = await renderList(harness, { draft, selectedBlockId: 'root-step' });
-        const itemField = screen.findAll((node) => node.props?.testID === 'workflow-editor-step-root-step-input-0-item-field'
+        const itemField = screen.findAll((node) => node.props?.testID === 'workflow-editor-step-root-step-input-0-value'
             && typeof node.props?.onSelect === 'function')[0] as unknown as { props: { selectedId: string | null } } | undefined;
-        expect(itemField?.props.selectedId).toBe('count');
+        expect(itemField?.props.selectedId).toBe(JSON.stringify({ kind: 'item', field: 'count' }));
+        // It isn't offered here, so the trigger is what keeps it readable for repair.
+        expect(screen.findHostByTestId('workflow-editor-step-root-step-input-0-value-trigger')?.props.accessibilityLabel).toContain('workflows.input.itemField.count');
         await screen.unmount();
         // At rest it stays on the page as its token, with the validator's issue beside it.
         const resting = await renderList(harness, { draft });
@@ -1482,23 +1931,23 @@ describe('document anatomy (DESIGN-4)', () => {
         await screen.pressByTestIdAsync('workflow-editor-workflow-review-open');
         expect(routerMock.spies.push).toHaveBeenCalledWith(expect.stringContaining(encodeURIComponent('builtin:review-and-converge')));
         // An unset input is "+ Set" (or its default), never an empty literal editor with a source select.
-        expect(screen.findByTestId('workflow-editor-workflow-review-input-engines-set')).not.toBeNull();
-        expect(screen.findHostByTestId('workflow-editor-workflow-review-input-engines-input-0-kind-trigger')).toBeNull();
-        expect(screen.findHostByTestId('workflow-editor-workflow-review-input-maxRounds-input-0-kind-trigger')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-workflow-review-input-reviewers-set')).not.toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-workflow-review-input-reviewers-input-0-value-trigger')).toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-workflow-review-input-then-input-0-value-trigger')).toBeNull();
         // A declared default reads as the value the child will use, named by the built-in's own label.
-        const rounds = screen.findByTestId('workflow-editor-workflow-review-input-maxRounds');
-        expect(JSON.stringify(rounds?.findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children))).toContain('3');
+        const disposition = screen.findByTestId('workflow-editor-workflow-review-input-then');
+        expect(JSON.stringify(disposition?.findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children))).toContain('Report findings');
         // Pressing the default binds it, ready to edit.
-        await screen.pressByTestIdAsync('workflow-editor-workflow-review-input-maxRounds-set');
-        expect(changes.at(-1)?.blocks[0]).toMatchObject({ input: { maxRounds: { kind: 'literal', value: 3 } } });
+        await screen.pressByTestIdAsync('workflow-editor-workflow-review-input-then-set');
+        expect(changes.at(-1)?.blocks[0]).toMatchObject({ input: { then: { kind: 'literal', value: 'report' } } });
         await screen.unmount();
 
         // Reading, an optional input nobody set and without a default is left out.
         const reading = await renderList(harness, { draft, presentation: { editable: false } });
-        expect(reading.findHostByTestId('workflow-editor-workflow-review-input-diffFingerprint')).toBeNull();
+        expect(reading.findHostByTestId('workflow-editor-workflow-review-input-steps')).toBeNull();
         // A field nobody set reads as nothing, required or not: a read-only built-in never says "Not set".
-        expect(reading.findHostByTestId('workflow-editor-workflow-review-input-engines')).toBeNull();
-        expect(reading.findHostByTestId('workflow-editor-workflow-review-input-maxRounds')).not.toBeNull();
+        expect(reading.findHostByTestId('workflow-editor-workflow-review-input-reviewers')).toBeNull();
+        expect(reading.findHostByTestId('workflow-editor-workflow-review-input-then')).not.toBeNull();
         // A set literal reads as the value itself, without quotes (DESIGN-6 N5).
         expect(reading.getTextContent()).toContain('Read the changelog');
         expect(reading.getTextContent()).not.toContain('“Read the changelog”');
@@ -1620,6 +2069,45 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(text).not.toContain('“converged”');
     });
 
+    it('ends a loop\'s lane with its stop rule and round limit; the heading stays the name (lab round 1106 F1)', async () => {
+        const harness = await loadHarness();
+        const stopWhen = { kind: 'compare', operator: 'eq', left: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['verdict'] },
+            right: { kind: 'literal', value: 'converged' } };
+        const until = (id: string, name: string | undefined, maxIterations: unknown) => ({ kind: 'loop', id, ...(name ? { name } : {}), body: [step(`${id}-check`, 'Check')],
+            repetition: { kind: 'until', maxIterations, stopWhen } });
+        const anyOf = { kind: 'any', conditions: [stopWhen, { kind: 'compare', operator: 'eq',
+            left: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['verdict'] }, right: { kind: 'literal', value: 'stuck' } }] };
+        const draft = {
+            ...buildDraft(harness, [
+                until('rounds', 'Review until it converges', 5),
+                until('byInput', 'Review by input', { kind: 'input', name: 'rounds' }),
+                until('anonymous', undefined, 5),
+                { ...until('compound', 'Keep going', 4), repetition: { kind: 'until', maxIterations: 4, stopWhen: anyOf } },
+            ] as never),
+            inputs: [{ name: 'rounds', valueType: 'number', required: false, default: 4 }],
+        } as never;
+        const screen = await renderList(harness, { draft });
+        type TextNode = string | { children: readonly TextNode[] };
+        const read = (node: TextNode): string => typeof node === 'string' ? node : node.children.map(read).join('');
+        const textOf = (testID: string) => { const host = screen.findHostByTestId(testID); return host ? read(host as never) : ''; };
+
+        expect(screen.findHostByTestId('workflow-editor-loop-rounds-label-meta')).toBeNull();
+        // One sentence where the round ends (owner 2026-11-15): "Repeats until …. At most 5 rounds."
+        expect(textOf('workflow-editor-loop-rounds-turn')).toContain('workflows.loop.repeatsUntil');
+        expect(textOf('workflow-editor-loop-rounds-turn')).toContain('workflows.loop.atMostRounds:{"count":5}');
+        expect(textOf('workflow-editor-loop-rounds-turn')).not.toContain(' · ');
+        // A round limit an input supplies reads as that input's default number.
+        expect(textOf('workflow-editor-loop-byInput-turn')).toContain('workflows.loop.atMostRounds:{"count":4}');
+        // Every arm of a compound stop rule is in the sentence, never "+1 more".
+        expect(textOf('workflow-editor-loop-compound-turn')).toContain('workflows.condition.listOr');
+        expect(textOf('workflow-editor-loop-compound-turn')).toContain('stuck');
+        expect(textOf('workflow-editor-loop-compound-turn')).not.toContain('workflows.page.inspector.conditionMore');
+        expect(screen.getTextContent()).toContain('workflows.loop.eachRound');
+        // An unnamed loop's heading is its kind, so the rule still reads once: at the end of the lane.
+        expect(textOf('workflow-editor-loop-anonymous-label-meta')).not.toContain('workflows.page.inspector.repeatUntil');
+        expect(textOf('workflow-editor-loop-anonymous-turn')).toContain('workflows.loop.repeatsUntil');
+    });
+
     it('keeps a container name whole on a narrow line: sized to its words, meta after it, the consequence wrapping beneath (DESIGN-5 N1)', async () => {
         const harness = await loadHarness();
         const draft = buildDraft(harness, [{ kind: 'parallel', id: 'panel', name: 'Changelog and tests', failurePolicy: 'fail_stop',
@@ -1656,7 +2144,55 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(reading.findByTestId('workflow-editor-parallel-panel-branch-one-label')?.props.children).toBe('Changelog');
     });
 
-    it('keeps a step\'s footer to facts, the same selected or at rest (DESIGN-5 M1, DESIGN-7 N27)', async () => {
+    it('reads an Agent step at rest in the editor\'s one card: what runs it, its prompt, its kind and options (owner 2026-11-15)', async () => {
+        const harness = await loadHarness();
+        const draft = buildDraft(harness, [step('first', 'Find the cause'), step('second', 'Fix it')] as never);
+        const screen = await renderList(harness, { draft, editingBlockId: 'first' });
+        // The resting step is the open card's anatomy (owner 2026-11-17, WF-REDESIGN-1116): its engine chip in the
+        // header, its prompt, and its Session chips at the foot, read-only until the step opens.
+        const card = screen.findByTestId('workflow-editor-step-second-card');
+        expect(card).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-step-second-engine-agentTarget')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-step-second-workspace')).not.toBeNull();
+        expect(card?.findAll((node) => node.props?.testID === 'workflow-editor-step-second-summary-text').length).toBeGreaterThan(0);
+        // No "Workflow defaults" words: the chips say it.
+        expect(card?.findAll((node) => node.props?.testID === 'workflow-editor-step-second-summary-meta')).toHaveLength(0);
+        // The prompt reads two lines at rest; the rest is one press away.
+        expect(screen.findHostByTestId('workflow-editor-step-second-summary-text')?.props.numberOfLines).toBe(2);
+        await screen.unmount();
+        // Editing, the composer sits in the same card, and selection paints no grey plate behind it.
+        const selected = await renderList(harness, { draft, selectedBlockId: 'first', editingBlockId: 'first' });
+        expect(selected.findByTestId('workflow-editor-step-first-card')).not.toBeNull();
+        expect(selected.findByTestId('workflow-editor-first-selected')).toBeNull();
+    });
+
+    it('edits a text Action field as words with values inside, and Insert puts a value in them (owner 2026-11-15)', async () => {
+        const harness = await loadHarness();
+        const { WorkflowValuePicker } = await import('./WorkflowValuePicker');
+        const draft = buildDraft(harness, [
+            step('gather', 'Gather changes'),
+            { kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Done:' } } },
+        ] as never);
+        let changed = draft;
+        const screen = await renderList(harness, { draft, selectedBlockId: 'notify', onChange: (next) => { changed = next as typeof draft; } });
+        // The field is typed into directly; no value-kind select stands before it.
+        const field = screen.findAllByTestId('workflow-editor-action-notify-field-message-text')
+            .find((node) => typeof node.props.onChangeText === 'function');
+        expect(field?.props.value).toBe('Done:');
+        await act(async () => { field!.props.onChangeText('Done: shipped'); });
+        expect((changed.blocks[1] as { input: Record<string, unknown> }).input.message).toEqual({ kind: 'literal', value: 'Done: shipped' });
+        // Insert opens the same value list; the chosen value lands inside the words as a token.
+        const insert = screen.findAllByType(WorkflowValuePicker).find((node) => node.props.testID === 'workflow-editor-action-notify-field-message-insert-list');
+        expect(insert).toBeDefined();
+        const gatherResult = { kind: 'result', producer: { blockId: 'gather', scope: { kind: 'current' } }, path: [] };
+        await act(async () => { insert!.props.onChange(gatherResult, {}); });
+        const message = (changed.blocks[1] as { input: Record<string, { kind: string; document?: { text: string }; input?: unknown[] }> }).input.message;
+        expect(message.kind).toBe('text');
+        expect(message.document?.text.startsWith('Done:')).toBe(true);
+        expect(message.input).toEqual([gatherResult]);
+    });
+
+    it('keeps a step\'s card free of Returns and Add lines, the same selected or at rest (owner 2026-11-15)', async () => {
         const harness = await loadHarness();
         const named = { ...step('gather', 'Gather'), result: { kind: 'json', schema: { type: 'object', properties: { issues: { type: 'array' }, summary: { type: 'string' } } } } };
         const draft = buildDraft(harness, [step('plain', 'Plain'), named] as never);
@@ -1666,8 +2202,8 @@ describe('document anatomy (DESIGN-4)', () => {
             expect(screen.findHostByTestId('workflow-editor-step-plain-returns')).toBeNull();
             expect(screen.findHostByTestId('workflow-editor-step-plain-add-input')).toBeNull();
             expect(screen.findHostByTestId('workflow-editor-step-plain-add-named-results')).toBeNull();
-            // Named results say what they are.
-            expect(screen.findHostByTestId('workflow-editor-step-gather-returns')?.props.children).toContain('workflows.page.blocks.returnsFields');
+            // Named results are Step options' Result row, not a line under the prompt.
+            expect(screen.findHostByTestId('workflow-editor-step-gather-returns')).toBeNull();
             await screen.unmount();
         }
     });
@@ -1768,17 +2304,35 @@ describe('document anatomy (DESIGN-4)', () => {
         const selections: (string | null)[] = [];
         const resting = await renderList(harness, { draft, onSelect: (id) => selections.push(id) });
         // At rest the step reads like the document it is: its input is a token on the footer line, no form controls.
-        expect(resting.findHostByTestId('workflow-editor-step-write-input-0-kind-trigger')).toBeNull();
+        expect(resting.findHostByTestId('workflow-editor-step-write-input-0-value-trigger')).toBeNull();
         expect(resting.findHostByTestId('workflow-editor-step-write-input-0')).not.toBeNull();
         // Pressing the inputs selects the step, as pressing a typed card's value does.
         await resting.pressByTestIdAsync('workflow-editor-step-write-inputs-edit');
         expect(selections).toContain('write');
         await resting.unmount();
         const selected = await renderList(harness, { draft, selectedBlockId: 'write' });
-        expect(selected.findHostByTestId('workflow-editor-step-write-input-0-kind-trigger')).not.toBeNull();
+        expect(selected.findHostByTestId('workflow-editor-step-write-input-0-value-trigger')).not.toBeNull();
         await selected.unmount();
     });
 
+    it('edits only the values a prompt does not mention, and removing one keeps the prompt\'s token on its own value (owner 2026-11-15)', async () => {
+        const harness = await loadHarness();
+        const { WorkflowValueReferenceEditor } = await import('./WorkflowStepDataEditor');
+        const draft = buildDraft(harness, [{ kind: 'step', id: 'write',
+            document: { text: 'Write about @topic', references: [{ kind: 'happier.workflowInput', ref: 'workflowInput:0', token: '@topic', label: '@topic' }], attachments: [] },
+            input: [{ kind: 'literal', value: 'topic' }, { kind: 'literal', value: 'version' }], result: { kind: 'text' },
+        }]);
+        let changed = draft;
+        const screen = await renderList(harness, { draft, selectedBlockId: 'write', onChange: next => { changed = next as typeof draft; } });
+        // The mentioned value is its token in the prompt; only the trailing one has a row.
+        const rows = screen.findAllByType(WorkflowValueReferenceEditor);
+        expect(rows.map((row) => row.props.index)).toEqual([1]);
+        await act(async () => { rows[0]!.props.onRemove!(); });
+        expect(harness.validateWorkflowEditorDraft(changed).valid).toBe(true);
+        expect(changed.blocks[0]).toMatchObject({ input: [{ kind: 'literal', value: 'topic' }],
+            document: { references: [{ ref: 'workflowInput:0' }] } });
+        await screen.unmount();
+    });
     it('reads a typed card\'s set values as values until its step is selected, then edits them (DESIGN-6 N5)', async () => {
         const harness = await loadHarness();
         const draft = buildDraft(harness, [
@@ -1796,23 +2350,24 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(selections).toContain('notify');
         await screen.unmount();
         const selected = await renderList(harness, { draft, selectedBlockId: 'notify' });
-        expect(selected.findHostByTestId('workflow-editor-action-notify-field-message-input-0-kind-trigger')).not.toBeNull();
+        // Selected, a text field is its words, typed into directly (owner 2026-11-15).
+        expect(selected.findHostByTestId('workflow-editor-action-notify-field-message-text')).not.toBeNull();
         await selected.unmount();
         // An empty value well says what goes in it, never a blank grey box (DESIGN-7 N5).
         const nested = buildDraft(harness, [{ kind: 'workflow', id: 'review', name: 'Review', workflowRef: 'builtin:review-and-converge',
-            input: { engines: { kind: 'literal', value: '' } } }] as never);
+            input: { reviewers: { kind: 'literal', value: '' } } }] as never);
         const editing = await renderList(harness, { draft: nested, selectedBlockId: 'review' });
-        expect(editing.findHostByTestId('workflow-editor-workflow-review-input-engines-input-0-literal')?.props.placeholder)
+        expect(editing.findHostByTestId('workflow-editor-workflow-review-input-reviewers-input-0-literal')?.props.placeholder)
             .toBe('workflows.condition.literalPlaceholder');
         await editing.unmount();
         // At rest a blank required value reads as unset and keeps its "Required" marker (DESIGN-7 N24).
         const resting = await renderList(harness, { draft: nested });
-        expect(resting.findHostByTestId('workflow-editor-workflow-review-input-engines-required')).not.toBeNull();
-        expect(resting.findHostByTestId('workflow-editor-workflow-review-input-engines-value')
+        expect(resting.findHostByTestId('workflow-editor-workflow-review-input-reviewers-required')).not.toBeNull();
+        expect(resting.findHostByTestId('workflow-editor-workflow-review-input-reviewers-value')
             ?.findAll((node) => node.props?.children === 'workflows.page.blocks.notSet').length).toBeGreaterThan(0);
     });
 
-    it('marks an offending card row, says a root Wait pauses the workflow, and names result fields as words (DESIGN-6 P3, M4)', async () => {
+    it('marks an offending card row and says a root Wait pauses the workflow (DESIGN-6 P3)', async () => {
         const harness = await loadHarness();
         const named = { ...step('judge', 'Judge'), result: { kind: 'json', schema: { type: 'object', properties: { missingEvidence: { type: 'string' } } } } };
         const draft = buildDraft(harness, [
@@ -1823,7 +2378,6 @@ describe('document anatomy (DESIGN-4)', () => {
         const screen = await renderList(harness, { draft });
         expect(screen.findHostByTestId('workflow-editor-action-notify-field-message-issue')).not.toBeNull();
         expect(screen.getTextContent()).toContain('workflows.page.blocks.waitSubRoot');
-        expect(screen.findHostByTestId('workflow-editor-step-judge-returns')?.props.children).toContain('missing evidence');
     });
 
     it('drops the authoring "waits until you continue" hint once a Run\'s Wait has settled, and keeps it before then', async () => {

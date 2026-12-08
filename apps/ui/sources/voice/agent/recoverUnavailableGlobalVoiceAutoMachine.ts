@@ -5,7 +5,7 @@ import { resolveMachineForActiveServerFromState, resolveVisibleMachinesForActive
 import { t } from '@/text';
 import { listPreferredMachineIds } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { promptDaemonUnavailableRetry } from '@/utils/errors/daemonUnavailableAlert';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { resolvePersistedDaemonConversationSessionId } from '@/voice/binding/voiceConversationBindingPersistence';
@@ -63,6 +63,12 @@ export async function recoverUnavailableGlobalVoiceAutoMachine(): Promise<Recove
     if (!stickyMachineId) return { kind: 'not_applicable' };
     const expectedSettingsScope = state.settingsScope ?? null;
 
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (lifetime) {
+        await sync.prepareAuthoringMemory(lifetime);
+        if (!lifetime.isCurrent()) return { kind: 'not_applicable' };
+        state = storage.getState();
+    }
     let alternateMachineId = resolveAlternateOnlineMachineId(state, stickyMachineId);
     if (!alternateMachineId) {
         await sync.refreshMachinesThrottled({ force: true }).catch(() => {});

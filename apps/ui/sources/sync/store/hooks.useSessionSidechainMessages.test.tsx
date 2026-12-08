@@ -1,83 +1,60 @@
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 
 import { useSessionSidechainMessages } from '@/sync/domains/state/storage';
 import { storage } from '@/sync/domains/state/storageStore';
-import { createReducer } from "@happier-dev/session-core/reducer";
+import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 
 afterEach(() => {
     standardCleanup();
 });
 
-function sidechainRow(input: Readonly<{ id: string; role: 'user' | 'agent'; text: string; createdAt: number }>) {
+function row(id: string, seq: number, sidechainId?: string, text: string = id): NormalizedMessage {
     return {
-        id: input.id,
-        realID: input.id,
-        seq: input.createdAt,
-        localId: null,
-        createdAt: input.createdAt,
-        role: input.role,
-        text: input.text,
-        event: null,
-        tool: null,
-    } as any;
-}
-
-function installSession(reducerState: any, messagesVersion: number) {
-    storage.setState((state) => ({
-        ...state,
-        sessionMessages: {
-            ...state.sessionMessages,
-            's-1': {
-                messageIdsOldestFirst: [],
-                messagesById: {},
-                messagesMap: {},
-                reducerState,
-                latestThinkingMessageId: null,
-                latestThinkingMessageActivityAtMs: null,
-                messagesVersion,
-                reducerVersion: messagesVersion,
-                isLoaded: true,
-            } as any,
-        },
-    }));
+        id, seq, localId: null, createdAt: seq, role: 'agent', isSidechain: sidechainId !== undefined, sidechainId,
+        content: [{ type: 'text', text, uuid: id, parentUUID: null }],
+    };
 }
 
 describe('useSessionSidechainMessages', () => {
-    it('projects the committed rows of one sidechain and follows in-place reducer growth', async () => {
+    it('projects the committed rows of one sidechain without walking them for main transcript updates', async () => {
         const previousState = storage.getState();
+        const sessionId = 'sidechain-locality';
+        const sidechainId = 'sidechain-a';
+        const first = row('row-agent', 1, sidechainId);
+        storage.getState().applyMessages(sessionId, [first, row('other-row', 2, 'sidechain-b')]);
+        const transcript = storage.getState().sessionMessages[sessionId];
+        const sidechainReads = vi.spyOn(transcript.reducerState.sidechains, 'get');
+        const hook = await renderHook(() => useSessionSidechainMessages(sessionId, sidechainId), {
+            flushOptions: { cycles: 1, turns: 4 },
+        });
         try {
-            const reducerState = createReducer();
-            reducerState.sidechains.set('sidechain-a', [
-                sidechainRow({ id: 'row-user', role: 'user', text: 'Start the run', createdAt: 1 }),
-                sidechainRow({ id: 'row-agent', role: 'agent', text: 'Working on it', createdAt: 2 }),
-            ]);
-            reducerState.sidechains.set('sidechain-b', [
-                sidechainRow({ id: 'other-row', role: 'agent', text: 'Another run', createdAt: 1 }),
-            ]);
-            installSession(reducerState, 1);
+            const initial = hook.getCurrent();
+            expect(initial).toMatchObject([{ realID: first.id, kind: 'agent-text', text: first.id }]);
+            sidechainReads.mockClear();
+            for (let seq = 3; seq <= 7; seq += 1) {
+                await act(async () => storage.getState().applyMessages(sessionId, [row(`main-${seq}`, seq)]));
+            }
+            expect(sidechainReads.mock.calls.filter(([id]) => id === sidechainId)).toHaveLength(0);
+            expect(hook.getCurrent()).toBe(initial);
 
-            const hook = await renderHook(() => useSessionSidechainMessages('s-1', 'sidechain-a'), {
-                flushOptions: { cycles: 1, turns: 4 },
-            });
-
-            expect(hook.getCurrent().map((message) => message.id)).toEqual(['row-user', 'row-agent']);
-            expect(hook.getCurrent().map((message) => message.kind)).toEqual(['user-text', 'agent-text']);
-
+            await act(async () => storage.getState().applyMessages(sessionId, [row('sidechain-answer', 9, sidechainId)]));
+            expect(hook.getCurrent()).toMatchObject([{ realID: first.id }, { realID: 'sidechain-answer', text: 'sidechain-answer' }]);
+            expect(hook.getCurrent()[0]).toBe(initial[0]);
+            await act(async () => storage.getState().applyMessages(sessionId, [], {
+                metadataUpdates: [{ id: first.id, localId: null, sourceUpdatedAt: 10 }],
+            }));
+            expect(hook.getCurrent()[0]).toMatchObject({ sourceUpdatedAt: 10 });
             await act(async () => {
-                reducerState.sidechains.get('sidechain-a')!.push(
-                    sidechainRow({ id: 'row-agent-2', role: 'agent', text: 'Done', createdAt: 3 }),
-                );
-                installSession(reducerState, 2);
+                storage.getState().resetSessionMessages(sessionId);
                 await flushHookEffects({ cycles: 1, turns: 4 });
             });
-
-            expect(hook.getCurrent().map((message) => message.id)).toEqual(['row-user', 'row-agent', 'row-agent-2']);
-
-            await hook.unmount();
+            expect(hook.getCurrent()).toEqual([]);
         } finally {
+            await hook.unmount();
+            sidechainReads.mockRestore();
             storage.setState(previousState);
         }
     });
@@ -85,11 +62,7 @@ describe('useSessionSidechainMessages', () => {
     it('returns nothing for an unknown sidechain or an absent id', async () => {
         const previousState = storage.getState();
         try {
-            const reducerState = createReducer();
-            reducerState.sidechains.set('sidechain-a', [
-                sidechainRow({ id: 'row-user', role: 'user', text: 'Start the run', createdAt: 1 }),
-            ]);
-            installSession(reducerState, 1);
+            storage.getState().applyMessages('s-1', [row('row-agent', 1, 'sidechain-a')]);
 
             const unknown = await renderHook(() => useSessionSidechainMessages('s-1', 'sidechain-missing'), {
                 flushOptions: { cycles: 1, turns: 4 },

@@ -1,9 +1,10 @@
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import type { SessionListHomeObservation, SessionListHomeObservationByServerId } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import type {
     SessionListContextualSearchReason,
     SessionListIndexItem,
 } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndexIdentity';
 import { resolveSessionListSecondaryLineMode } from '@/sync/domains/session/listing/deriveSessionListActivity';
 import {
     areSessionListRenderablesEqual,
@@ -11,14 +12,13 @@ import {
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import type { SessionListGuardState } from '@/sync/domains/session/listing/sessionListRenderable';
-import {
-    readSessionRuntimePresentationFreshnessExpirations,
-} from '@/sync/domains/session/attention/runtimePresentation';
+import { readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import {
     buildSessionContextFacts,
     projectSessionContextPresentation,
     readSessionHomeLastUpdatedRefreshAtMs,
+    type SessionAudiencePresentation,
 } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import {
     resolveSessionAttentionStanding,
@@ -27,13 +27,17 @@ import {
     type SessionReminderPresentation,
 } from '@/sync/domains/session/organization/attentionStanding';
 import type { WorkspaceDisplayEllipsizeMode } from '@/sync/domains/workspaces/workspaceDisplayPresentation';
-import { getSessionName, getSessionStatus, isUntitledSessionName, type SessionStatus, type SessionWorkingTextMode } from '@/utils/sessions/sessionUtils';
-import { formatShortRelativeTimeAt, readShortRelativeTimeRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
+import { getSessionName, getSessionStatus, isUntitledSessionName, type SessionStatus } from '@/utils/sessions/sessionUtils';
 import { LruMap } from '@/utils/cache/lruMap';
 import { t } from '@/text';
-import type { ExistingSessionDraftProjection } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import type { SessionListRowDraft } from './useSessionListRowExistingDraft';
 
 import { getTagsForSession, sessionTagKey } from './sessionTagUtils';
+import { resolveSessionListRowContext, type SessionListRowContextFacts, type SessionListRowParentContextFacts } from '@/sync/domains/session/listing/sessionListRowContext';
+import { projectGroupIdentityKey, readSessionListProjectDisplay, type ProjectGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
+import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { SessionRowDetailFields } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
+import type { SessionListIdentityDisplay } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readSessionListShellCacheMaxEntriesFromEnv } from './sessionListShellCacheConfig';
 import {
     readExternalAgentObservationPresentationInput,
@@ -46,6 +50,11 @@ import {
     type ExternalSessionIdentityPresentation,
 } from '../presentation/externalSessionIdentityPresentation';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
+import { resolveEffectiveSessionAppearanceColor, sessionAppearanceColorKey, type SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
+import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
+import { resolveGitPullRequestCardModel } from '../panes/git/pullRequest/gitPullRequestCardModel';
+import { buildSessionScmSummary } from '../sourceControl/status/statusSummary';
+import { normalizeSessionListActiveColorMode } from './row/sessionRowTitleColorRole';
 
 function appendUniqueSearchReason(
     reasons: SessionListContextualSearchReason[],
@@ -85,9 +94,11 @@ export type SessionReachableDisplay = Readonly<{
     machineLabel: string;
     workspaceSubtitle: string;
     workspaceSubtitleEllipsizeMode: WorkspaceDisplayEllipsizeMode;
+    appearanceColor?: SessionAppearanceColor | null;
 }>;
 
 export type SessionListRowViewModel = Readonly<{
+    appearanceColor: SessionAppearanceColor | null;
     groupKey: string;
     sessionKey: string | null;
     session: SessionListRenderableSession | null;
@@ -97,14 +108,12 @@ export type SessionListRowViewModel = Readonly<{
     isIdentityLoading: boolean;
     nextRuntimeFreshnessAtMs: number | null;
     hasUnreadMessages: boolean;
-    activityTimeLabel: string;
-    workingIndicatorMode: 'spinner' | 'pulse';
+    /** Last meaningful activity; the age label is a leaf on the shared clock, so a minute turning never rebuilds the row. */
+    activityAt: number | null;
+    /** Whether the row's clock-driven leaves follow the shared clock (false on frozen, inactive surfaces). */
     identityDisplay: 'avatar' | 'agentLogo' | 'none';
     activeColorMode: 'activityAndAttention' | 'attentionOnly' | 'allActive';
     hideInactiveSessions: boolean;
-    isFirst: boolean;
-    isLast: boolean;
-    isSingle: boolean;
     subtitleOverride: string | null;
     subtitleEllipsizeMode: WorkspaceDisplayEllipsizeMode;
     pinned: boolean;
@@ -135,10 +144,103 @@ export type SessionListRowViewModel = Readonly<{
     reminder: SessionReminderPresentation | null;
     /** Whether the Keep / Remove action means anything at all (attention band on). */
     attentionStandingEnabled: boolean;
-    draft: ExistingSessionDraftProjection | null;
+    draft: SessionListRowDraft | null;
     /** A guard stop is coming ("Stops in 4:52") or the guard stopped this session (plan 50 G3-2). */
     guardState: SessionListGuardState | null;
+    rowContext: SessionListRowContextPresentation | null;
+    latestMessage?: string | null;
 }>;
+
+/** P5 row context (lab `clctx`): what the row says about where it runs, beyond its group. */
+export type SessionListRowContextPresentation = Readonly<{
+    leadingMark: 'agent' | 'project' | 'projectWithAgent' | 'avatar' | 'none';
+    leadingMarkShowsProject: boolean;
+    projectPlacement: 'none' | 'context' | 'trailing';
+    /** Shown Project name; `yieldsToFavicon` when only a missing favicon puts it on screen. */
+    project: Readonly<{ label: string; yieldsToFavicon: boolean }> | null;
+    /** The row Project's fixed accepted baseline; mirrors observe the existing favicon resource. */
+    projectFaviconSource: Readonly<{ serverId: string; machineId: string; workspacePath: string }> | null;
+    checkout: Readonly<{ kind: 'branch' | 'path'; label: string }> | null;
+    machine: string | null;
+    pullRequest: Readonly<Pick<NonNullable<ReturnType<typeof resolveGitPullRequestCardModel>>, 'number' | 'state' | 'checks'>> | null;
+    changes: Readonly<{ changedFiles: number; linesAdded: number; linesRemoved: number }> | null;
+    pluginContext: string | null;
+    pluginMark: string | null;
+    /** Project and checkout for assistive technology, even when visual context is off. */
+    accessibleLabel: string;
+    statusWords: boolean;
+    /** Row details (View › Row details): whether the now line and the count draw (lab ideas-1118-shell scene 7). */
+    currentWork: boolean;
+    progress: boolean;
+}>;
+
+/** Inputs the shared Project display index and the person's View choices supply for every row. */
+export type SessionListRowContextInput = Readonly<{
+    enabled: boolean;
+    identityDisplay: SessionListIdentityDisplay;
+    projectDisplayByKey: ReadonlyMap<string, ProjectGroupDisplay>;
+    groupProjectByGroupKey: ReadonlyMap<string, QualifiedProjectKeyV1>;
+    /** The Account's Words form: a state word beside the status glyph. */
+    statusWords?: boolean;
+    /** The device's favicon preference; off leaves every row Project mark on its fallback. */
+    faviconsEnabled?: boolean;
+    /** The person's Row details, read once by the list (`useSessionRowDisplay`); absent keeps every detail on. */
+    details?: SessionRowDetailFields;
+}>;
+
+/** Only the facts this occurrence consumes may cross its mounted row boundary. */
+export type SessionListSelectedRowContextInput = Readonly<{
+    rowContextEnabled: boolean;
+    rowContextIdentityDisplay: SessionListIdentityDisplay;
+    rowContextGroupServerId: string | null;
+    rowContextGroupProjectKey: string | null;
+    rowContextGroupFallbackKey: string | null;
+    rowContextBaseline: WorkspaceRefV1 | null;
+    rowContextProjectTitle: string | null;
+    rowContextProjectFaviconServerId: string | null;
+    rowContextProjectFaviconMachineId: string | null;
+    rowContextProjectFaviconWorkspacePath: string | null;
+    rowContextStatusWords: boolean;
+    rowDetailCurrentWork: boolean;
+    rowDetailProgress: boolean;
+    rowDetailLatestMessage: boolean;
+    rowDetailProject: boolean;
+    rowDetailBranch: boolean;
+    rowDetailMachine: boolean;
+    rowDetailPullRequest: boolean;
+    rowDetailChanges: boolean;
+}>;
+
+export function selectSessionListRowContextInput(
+    item: Extract<SessionListIndexItem, { type: 'session' }>,
+    context: SessionListRowContextInput,
+): SessionListSelectedRowContextInput {
+    const groupKey = String(item.groupKey ?? '').trim();
+    const groupProject = context.groupProjectByGroupKey.get(groupKey) ?? null;
+    const projectDisplay = readSessionListProjectDisplay(item, context.projectDisplayByKey);
+    const projectBaseline = context.faviconsEnabled === false ? undefined : projectDisplay?.baseline;
+    return {
+        rowContextEnabled: context.enabled,
+        rowContextIdentityDisplay: context.identityDisplay,
+        rowContextGroupServerId: groupProject?.serverId ?? null,
+        rowContextGroupProjectKey: groupProject?.projectKey ?? null,
+        rowContextGroupFallbackKey: item.groupKind === 'project' ? groupKey : null,
+        rowContextBaseline: groupProject ? context.projectDisplayByKey.get(projectGroupIdentityKey(groupProject))?.baseline ?? null : null,
+        rowContextProjectTitle: projectDisplay?.title ?? null,
+        rowContextProjectFaviconServerId: projectBaseline?.serverId ?? null,
+        rowContextProjectFaviconMachineId: projectBaseline?.machineId ?? null,
+        rowContextProjectFaviconWorkspacePath: projectBaseline?.rootPath ?? null,
+        rowContextStatusWords: context.statusWords === true,
+        rowDetailCurrentWork: context.details?.currentWork !== false,
+        rowDetailProgress: context.details?.progress !== false,
+        rowDetailLatestMessage: context.details?.latestMessage === true,
+        rowDetailProject: context.details ? context.details.project : context.enabled,
+        rowDetailBranch: context.details ? context.details.branch : context.enabled,
+        rowDetailMachine: context.details ? context.details.machine : context.enabled,
+        rowDetailPullRequest: context.details?.pullRequest === true,
+        rowDetailChanges: context.details?.changes === true,
+    };
+}
 
 export type SessionListRowViewModelAdjacency = Readonly<{
     isFirst: boolean;
@@ -159,24 +261,22 @@ const SESSION_LIST_ROW_VIEW_MODEL_CACHE = new LruMap<string, RowViewModelCacheEn
 });
 
 export type BuildSessionListRowViewModelInput = Readonly<{
+    appearanceColor?: SessionAppearanceColor | null;
+    appearanceColorsBySessionKey?: ReadonlyMap<string, SessionAppearanceColor>;
     item: Extract<SessionListIndexItem, { type: 'session' }>;
-    adjacency: SessionListRowViewModelAdjacency;
     unscopedSelectionIsUnique: boolean;
     reachableSessionDisplay?: SessionReachableDisplay;
     reachableSessionDisplayById?: ReadonlyMap<string, SessionReachableDisplay>;
     reachableSessionDisplayByKey?: ReadonlyMap<string, SessionReachableDisplay>;
     rowRenderableByKey?: ReadonlyMap<string, SessionListRenderableSession>;
-    audienceScopes?: ReadonlyMap<string, ServerAccountScope>;
+    audiencePresentationsBySessionKey?: ReadonlyMap<string, SessionAudiencePresentation | null>;
     /** Exact-Home list currentness from the canonical per-Home observation owner. */
     homeObservations?: SessionListHomeObservationByServerId;
     relativeNowMs?: number;
     runtimeNowMs?: number;
-    workingIndicatorMode?: 'spinner' | 'pulse';
-    workingTextMode?: SessionWorkingTextMode;
-    identityDisplay?: 'avatar' | 'agentLogo' | 'none';
+    identityDisplay?: SessionListIdentityDisplay;
     activeColorMode?: 'activityAndAttention' | 'attentionOnly' | 'allActive';
     hideInactiveSessions?: boolean;
-    hasMultipleMachines: boolean;
     pinnedSessionKeys: ReadonlySet<string>;
     sessionTags: Record<string, string[]>;
     selectedSessionId: string | null;
@@ -185,8 +285,120 @@ export type BuildSessionListRowViewModelInput = Readonly<{
     showPinnedServerBadge: boolean;
     attentionStandingEnabled?: boolean;
     attentionStandingPolicy?: SessionAttentionStandingPolicy;
-    existingDraft?: ExistingSessionDraftProjection | null;
+    existingDraft?: SessionListRowDraft | null;
+    rowContext?: Omit<SessionListSelectedRowContextInput, 'rowDetailLatestMessage'>;
+    scm?: ReturnType<typeof readSessionListScmFacts>;
+    pluginContext?: string | null;
+    pluginMark?: string | null;
 }>;
+
+/** Select only the values the row can show, so unrelated snapshot changes leave it alone. */
+export function readSessionListScmFacts(
+    snapshot: ScmWorkingSnapshot | null,
+    branch: string | null | undefined,
+    pullRequestEnabled: boolean,
+    changesEnabled: boolean,
+) {
+    if (!branch || !snapshot?.repo.isRepo || snapshot.branch.head !== branch) return null;
+    const pullRequest = pullRequestEnabled && snapshot.pullRequestStatus?.headBranch === branch
+        ? resolveGitPullRequestCardModel(snapshot) : null;
+    const changes = changesEnabled ? buildSessionScmSummary(snapshot) : null;
+    if (!pullRequest && !changes?.hasAnyChanges) return null;
+    return {
+        pullRequestNumber: pullRequest?.number ?? null,
+        pullRequestState: pullRequest?.state ?? null,
+        pullRequestChecks: pullRequest?.checks ?? null,
+        changedFiles: changes?.hasAnyChanges ? changes.changedFiles : 0,
+        linesAdded: changes?.linesAdded ?? 0,
+        linesRemoved: changes?.linesRemoved ?? 0,
+    };
+}
+
+function readRowContextFacts(item: Extract<SessionListIndexItem, { type: 'session' }>,
+    session: SessionListRenderableSession | null): SessionListRowContextFacts {
+    const metadata = session?.metadata;
+    return {
+        serverId: typeof item.serverId === 'string' && item.serverId ? item.serverId : null,
+        project: item.projectKey ?? null,
+        fallbackGroupKey: item.projectKey ? null : item.fallbackGroupDisplay?.groupKey ?? null,
+        machineId: metadata?.machineId ?? null,
+        workspaceId: metadata?.workspaceId ?? null,
+        path: metadata?.path ?? null,
+        ...(metadata && 'branch' in metadata ? { branch: metadata.branch ?? null } : {}),
+    };
+}
+
+function basenameOf(path: string): string {
+    const parts = path.split(/[\\/]/u).filter(Boolean);
+    return parts[parts.length - 1] ?? path;
+}
+
+function buildRowContextPresentation(input: Readonly<{
+    context: Omit<SessionListSelectedRowContextInput, 'rowDetailLatestMessage'>;
+    facts: SessionListRowContextFacts;
+    parent: SessionListRowParentContextFacts | null;
+    reachableDisplay: SessionReachableDisplay | undefined;
+    scm: ReturnType<typeof readSessionListScmFacts>;
+    pluginContext: string | null;
+    pluginMark: string | null;
+}>): SessionListRowContextPresentation {
+    const groupProject = input.context.rowContextGroupServerId && input.context.rowContextGroupProjectKey
+        ? { serverId: input.context.rowContextGroupServerId, projectKey: input.context.rowContextGroupProjectKey } : null;
+    const baseline = input.context.rowContextBaseline;
+    const resolved = resolveSessionListRowContext({ facts: input.facts, groupProject,
+        groupFallbackKey: input.context.rowContextGroupFallbackKey, baseline, parent: input.parent,
+        identityDisplay: input.context.rowContextIdentityDisplay,
+        enabled: input.context.rowDetailProject || input.context.rowDetailBranch });
+    const projectTitle = input.context.rowContextProjectTitle;
+    const branch = input.facts.branch;
+    const inOwnGroup = (groupProject !== null && input.facts.project !== null
+        && projectGroupIdentityKey(groupProject) === projectGroupIdentityKey(input.facts.project))
+        || Boolean(!input.facts.project && input.facts.fallbackGroupKey
+            && input.facts.fallbackGroupKey === input.context.rowContextGroupFallbackKey);
+    // A known branch names the checkout. An unknown one keeps an honest folder suffix only where the
+    // group's admitted baseline proves this row sits in another checkout; detached (null) says nothing.
+    const checkout = typeof branch === 'string' && branch
+        ? { kind: 'branch' as const, label: branch }
+        : branch === undefined && inOwnGroup && baseline && input.facts.workspaceId && input.facts.path
+            && basenameOf(input.facts.path) !== basenameOf(baseline.rootPath)
+            ? { kind: 'path' as const, label: basenameOf(input.facts.path) }
+            : null;
+    const machine = input.context.rowDetailMachine && input.reachableDisplay?.machineId !== baseline?.machineId
+        ? input.reachableDisplay?.machineLabel || null : null;
+    const accessibleLabel = [
+        (input.facts.project || input.facts.fallbackGroupKey) && !inOwnGroup ? projectTitle : null,
+        checkout?.label ?? null,
+        machine,
+    ].filter((part): part is string => Boolean(part)).join(', ');
+    return {
+        leadingMark: resolved.identity.leadingMark,
+        leadingMarkShowsProject: resolved.identity.leadingMarkShowsProject,
+        projectPlacement: resolved.identity.projectPlacement,
+        project: input.context.rowDetailProject && resolved.identity.showProjectName && projectTitle
+            ? { label: projectTitle, yieldsToFavicon: resolved.identity.projectPlacement === 'trailing' }
+            : null,
+        projectFaviconSource: input.context.rowContextProjectFaviconServerId
+            && input.context.rowContextProjectFaviconMachineId && input.context.rowContextProjectFaviconWorkspacePath
+            ? { serverId: input.context.rowContextProjectFaviconServerId,
+                machineId: input.context.rowContextProjectFaviconMachineId,
+                workspacePath: input.context.rowContextProjectFaviconWorkspacePath }
+            : null,
+        checkout: input.context.rowDetailBranch && resolved.showCheckout ? checkout : null,
+        machine,
+        pullRequest: input.context.rowDetailPullRequest && input.scm?.pullRequestState ? {
+            number: input.scm.pullRequestNumber, state: input.scm.pullRequestState, checks: input.scm.pullRequestChecks,
+        } : null,
+        changes: input.context.rowDetailChanges && input.scm && input.scm.changedFiles > 0 ? {
+            changedFiles: input.scm.changedFiles, linesAdded: input.scm.linesAdded, linesRemoved: input.scm.linesRemoved,
+        } : null,
+        pluginContext: input.pluginContext,
+        pluginMark: input.pluginMark,
+        accessibleLabel,
+        statusWords: input.context.rowContextStatusWords,
+        currentWork: input.context.rowDetailCurrentWork,
+        progress: input.context.rowDetailProgress,
+    };
+}
 
 /** Row-local deadline selection on the existing shared clock, not a per-row timer. */
 export function readSessionListRowRefreshAtMs(input: Readonly<{
@@ -195,17 +407,13 @@ export function readSessionListRowRefreshAtMs(input: Readonly<{
     homeObservation?: SessionListHomeObservation | null;
 }>, nowMs: number): number | null {
     const session = input.session;
-    const activityAt = session ? resolveSessionListRenderableMeaningfulActivityAt(session) : null;
     const externalExpiryAtMs = session && readExternalSessionLink(session.metadata)
         ? resolveExternalAgentPresentationState(readExternalAgentObservationPresentationInput(session.metadata), nowMs).nextExpiryAtMs
         : null;
     return resolveEarliestFreshnessAtMs(
         resolveEarliestFreshnessAtMs(session ? resolveNextRuntimeFreshnessAtMs(session, nowMs) : null, externalExpiryAtMs),
         resolveEarliestFreshnessAtMs(
-            resolveEarliestFreshnessAtMs(
-                activityAt !== null && activityAt > 0 ? readShortRelativeTimeRefreshAtMs(activityAt, nowMs) : null,
-                readSessionHomeLastUpdatedRefreshAtMs(input.homeObservation, nowMs),
-            ),
+            readSessionHomeLastUpdatedRefreshAtMs(input.homeObservation, nowMs),
             input.reminderAtMs !== null && input.reminderAtMs > nowMs ? input.reminderAtMs : null,
         ),
     );
@@ -224,21 +432,14 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
         ?? input.reachableSessionDisplayById?.get(sessionId);
     const workspaceSubtitle = reachableDisplay?.workspaceSubtitle ?? '';
     const subtitleEllipsizeMode = reachableDisplay?.workspaceSubtitleEllipsizeMode ?? 'head';
-    const machineLabel = reachableDisplay?.machineLabel ?? '';
-    const workspaceLabel = input.hasMultipleMachines
-        ? (machineLabel && workspaceSubtitle ? `${machineLabel} · ${workspaceSubtitle}` : machineLabel || workspaceSubtitle)
-        : workspaceSubtitle;
+    const workspaceLabel = workspaceSubtitle;
     const session = rowKey ? input.rowRenderableByKey?.get(rowKey) ?? null : null;
     const relativeNowMs = normalizeClockNow(input.relativeNowMs);
     const runtimeNowMs = normalizeClockNow(input.runtimeNowMs);
     const activityAt = session ? resolveSessionListRenderableMeaningfulActivityAt(session) : null;
-    const activityTimeLabel = typeof activityAt === 'number' && activityAt > 0
-        ? formatShortRelativeTimeAt(activityAt, relativeNowMs)
-        : '';
     const sessionStatus = session
         ? getSessionStatus(session, runtimeNowMs, {
             vibingIndex: resolveStableVibingIndex(sessionKey ?? sessionId),
-            workingTextMode: input.workingTextMode ?? 'animated',
         })
         : null;
     const sessionMetadata = session?.metadata;
@@ -269,8 +470,7 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
             address: { serverId, sessionId },
             awareness: sessionStatus?.awareness ?? null,
             viewer: session?.viewer,
-            audienceContext: session?.access?.audienceContext,
-            audienceScope: input.audienceScopes?.get(serverId),
+            audience: rowKey ? input.audiencePresentationsBySessionKey?.get(rowKey) : null,
             workspaceLabel,
             homeObservation: input.homeObservations?.[serverId] ?? null,
             nowMs: relativeNowMs,
@@ -282,6 +482,10 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
     const reminderWakeAtMs = reminder?.state === 'scheduled' ? reminder.remindAt : null;
 
     const rowViewModel: SessionListRowViewModel = {
+        appearanceColor: resolveEffectiveSessionAppearanceColor({
+            sessionColor: input.appearanceColor ?? (sessionKey ? input.appearanceColorsBySessionKey?.get(sessionKey) : null),
+            workspaceColor: reachableDisplay?.appearanceColor,
+        }),
         groupKey,
         sessionKey,
         session,
@@ -303,14 +507,10 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
             reminderWakeAtMs,
         ),
         hasUnreadMessages: session?.hasUnreadMessages === true,
-        activityTimeLabel,
-        workingIndicatorMode: input.workingIndicatorMode === 'pulse' ? 'pulse' : 'spinner',
+        activityAt: typeof activityAt === 'number' && activityAt > 0 ? activityAt : null,
         identityDisplay: input.identityDisplay === 'agentLogo' || input.identityDisplay === 'none' ? input.identityDisplay : 'avatar',
-        activeColorMode: normalizeActiveColorMode(input.activeColorMode),
+        activeColorMode: normalizeSessionListActiveColorMode(input.activeColorMode),
         hideInactiveSessions: input.hideInactiveSessions === true,
-        isFirst: input.adjacency.isFirst,
-        isLast: input.adjacency.isLast,
-        isSingle: input.adjacency.isSingle,
         subtitleOverride: contextualSearchSubtitle
             ?? (item.groupKind === 'project' && item.variant === 'no-path' ? null : (subtitle || null)),
         subtitleEllipsizeMode,
@@ -335,9 +535,18 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
         draft: input.existingDraft ?? null,
         // A stopped session that is working again (it woke on a message) shows its working state instead.
         guardState: session?.guardState?.kind === 'stopped' && session.active ? null : session?.guardState ?? null,
+        rowContext: input.rowContext ? buildRowContextPresentation({
+            context: input.rowContext,
+            facts: readRowContextFacts(item, session),
+            parent: item.reportsParentContext ?? null,
+            reachableDisplay,
+            scm: input.scm ?? null,
+            pluginContext: input.pluginContext ?? null,
+            pluginMark: input.pluginMark ?? null,
+        }) : null,
     };
     const signature = buildRowViewModelSignature(rowViewModel);
-    const cacheKey = sessionKey ?? `session:${sessionId}`;
+    const cacheKey = buildSessionListIndexNodeId(item);
     const cached = SESSION_LIST_ROW_VIEW_MODEL_CACHE.get(cacheKey);
     if (
         cached?.signature === signature
@@ -390,31 +599,32 @@ export function resolveSessionListUnscopedSelectionIsUnique(
     selectedSessionId: string | null,
 ): boolean {
     if (!selectedSessionId) return false;
-    let matches = 0;
+    let matchingServerId: string | undefined;
+    let found = false;
     for (const candidate of listItems) {
         if (candidate.type !== 'session' || candidate.sessionId !== selectedSessionId) continue;
-        matches += 1;
-        if (matches > 1) return false;
+        const serverId = String(candidate.serverId ?? '').trim();
+        if (found && matchingServerId !== serverId) return false;
+        matchingServerId = serverId;
+        found = true;
     }
-    return matches === 1;
+    return found;
 }
 
 export function buildSessionListRowViewModels(input: Readonly<{
+    appearanceColorsBySessionKey?: ReadonlyMap<string, SessionAppearanceColor>;
     listItems: ReadonlyArray<SessionListIndexItem>;
     reachableSessionDisplayById: ReadonlyMap<string, SessionReachableDisplay>;
     reachableSessionDisplayByKey?: ReadonlyMap<string, SessionReachableDisplay>;
     rowRenderableByKey?: ReadonlyMap<string, SessionListRenderableSession>;
-    audienceScopes?: ReadonlyMap<string, ServerAccountScope>;
+    audiencePresentationsBySessionKey?: ReadonlyMap<string, SessionAudiencePresentation | null>;
     /** Exact-Home list currentness from the canonical per-Home observation owner. */
     homeObservations?: SessionListHomeObservationByServerId;
     relativeNowMs?: number;
     runtimeNowMs?: number;
-    workingIndicatorMode?: 'spinner' | 'pulse';
-    workingTextMode?: SessionWorkingTextMode;
     identityDisplay?: 'avatar' | 'agentLogo' | 'none';
     activeColorMode?: 'activityAndAttention' | 'attentionOnly' | 'allActive';
     hideInactiveSessions?: boolean;
-    hasMultipleMachines: boolean;
     pinnedSessionKeys: ReadonlySet<string>;
     sessionTags: Record<string, string[]>;
     selectedSessionId: string | null;
@@ -423,20 +633,19 @@ export function buildSessionListRowViewModels(input: Readonly<{
     showPinnedServerBadge: boolean;
     attentionStandingEnabled?: boolean;
     attentionStandingPolicy?: SessionAttentionStandingPolicy;
+    rowContext?: SessionListRowContextInput;
 }>): ReadonlyArray<SessionListRowViewModel | null> {
     if (input.listItems.length === 0) {
         return EMPTY_SESSION_LIST_ROW_VIEW_MODELS;
     }
 
-    const next = input.listItems.map((item, index) => {
-        if (item.type !== 'session') {
-            return null;
-        }
+    const next = input.listItems.map((item) => {
+        if (item.type !== 'session') return null;
 
         return buildSessionListRowViewModel({
             ...input,
             item,
-            adjacency: resolveSessionListRowViewModelAdjacency(input.listItems, index),
+            rowContext: input.rowContext ? selectSessionListRowContextInput(item, input.rowContext) : undefined,
             unscopedSelectionIsUnique: !String(input.selectedSessionServerId ?? '').trim()
                 && input.selectedSessionId === item.sessionId
                 && resolveSessionListUnscopedSelectionIsUnique(input.listItems, input.selectedSessionId),
@@ -447,6 +656,7 @@ export function buildSessionListRowViewModels(input: Readonly<{
 
 function buildRowViewModelSignature(viewModel: SessionListRowViewModel): string {
     return JSON.stringify([
+        sessionAppearanceColorKey(viewModel.appearanceColor),
         viewModel.groupKey,
         viewModel.sessionKey ?? '',
         viewModel.sessionStatus?.state ?? '',
@@ -462,14 +672,10 @@ function buildRowViewModelSignature(viewModel: SessionListRowViewModel): string 
         viewModel.isIdentityLoading ? '1' : '0',
         viewModel.nextRuntimeFreshnessAtMs ?? '',
         viewModel.hasUnreadMessages ? '1' : '0',
-        viewModel.activityTimeLabel,
-        viewModel.workingIndicatorMode,
+        viewModel.activityAt ?? '',
         viewModel.identityDisplay,
         viewModel.activeColorMode,
         viewModel.hideInactiveSessions ? '1' : '0',
-        viewModel.isFirst ? '1' : '0',
-        viewModel.isLast ? '1' : '0',
-        viewModel.isSingle ? '1' : '0',
         viewModel.subtitleOverride ?? '',
         viewModel.subtitleEllipsizeMode,
         viewModel.pinned ? '1' : '0',
@@ -483,11 +689,11 @@ function buildRowViewModelSignature(viewModel: SessionListRowViewModel): string 
         viewModel.reminder?.state ?? '',
         viewModel.reminder?.remindAt ?? '',
         viewModel.attentionStandingEnabled ? '1' : '0',
-        viewModel.draft?.updatedAt ?? '',
-        viewModel.draft?.preview ?? '',
-        viewModel.draft?.status ?? '',
+        viewModel.draft ? '1' : '0',
+        viewModel.draft?.hasPreview ? '1' : '0',
         viewModel.guardState?.kind ?? '',
         viewModel.guardState?.kind === 'stopping' ? viewModel.guardState.stopAt : '',
+        viewModel.rowContext,
     ]);
 }
 
@@ -502,12 +708,6 @@ function resolveEarliestFreshnessAtMs(
     if (first === null) return second;
     if (second === null) return first;
     return Math.min(first, second);
-}
-
-function normalizeActiveColorMode(
-    value: 'activityAndAttention' | 'attentionOnly' | 'allActive' | null | undefined,
-): 'activityAndAttention' | 'attentionOnly' | 'allActive' {
-    return value === 'attentionOnly' || value === 'allActive' ? value : 'activityAndAttention';
 }
 
 function resolveStableVibingIndex(key: string): number {
@@ -529,9 +729,12 @@ function resolveRowIdentityLoading(input: Readonly<{
 }
 
 function resolveNextRuntimeFreshnessAtMs(session: SessionListRenderableSession, nowMs: number): number | null {
+    session = readSessionRuntimeObservation(session);
     if (session.presence !== 'online') return null;
 
     const expirations = readSessionRuntimePresentationFreshnessExpirations({
+        id: session.id,
+        serverId: session.serverId,
         active: session.active,
         activeAt: session.activeAt,
         presence: session.presence,
@@ -543,6 +746,7 @@ function resolveNextRuntimeFreshnessAtMs(session: SessionListRenderableSession, 
         latestTurnStatusObservedAt: session.latestTurnStatusObservedAt,
         runtimeActivityState: session.runtimeActivityState ?? 'unknown',
         runtimeActivityActiveCount: session.runtimeActivityActiveCount ?? null,
+        runtimeActivityScheduledWake: session.runtimeActivityScheduledWake,
         runtimeActivityObservedAt: session.runtimeActivityObservedAt ?? null,
         runtimeActivityRevision: session.runtimeActivityRevision ?? null,
         hasPendingPermissionRequests: session.hasPendingPermissionRequests === true,

@@ -1,5 +1,5 @@
 import { happierPageTextMetrics, HappierWorkDisclosureLine, HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
+import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import * as React from 'react';
 import { type LayoutChangeEvent, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';

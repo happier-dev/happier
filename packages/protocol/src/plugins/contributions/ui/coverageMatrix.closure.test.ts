@@ -113,31 +113,12 @@ const RECOGNIZED_STATUSES: ReadonlySet<CoverageStatus> = new Set<CoverageStatus>
 // UNSURFACED (statically-unbacked), not an allowlist deferral.
 const DEFERRED_ALLOWLIST: Readonly<Record<string, string>> = Object.freeze({});
 
-// ---------------------------------------------------------------------------
-// Reason-aware deferral guard (HONESTY/H1). A deferral is legitimate ONLY while its backing owner
-// genuinely does NOT exist. This ledger names the owner each remaining deferral waits on and marks
-// whether that owner now EXISTS end-to-end. The guard fails the build if any allowlisted id's owner
-// is marked existing — forcing the stale deferral to be pruned (the plan's "fail if a deferral
-// reason references a now-existing owner"). It is keyed on OWNER existence, NOT on the `surfaces.ui`
-// bit, so it does not re-introduce the inverted invariant DEFER-Z removed (surfacing an id never
-// fails the build; keeping a deferral whose owner has landed does).
-//
-// The owners that landed this wave (recording service, diagnostics store, context attach store,
-// preview daemon routes, observability executor, and finally the live managed-Chromium sidecar CDP
-// interaction transport) had their ids SURFACED + PRUNED from the allowlist together, so they no
-// longer appear here. With the allowlist now EMPTY (DZ-2), this ledger is empty too — every former
-// owner exists, and there are no standing deferrals to guard.
-// ---------------------------------------------------------------------------
-
-const DEFERRAL_OWNER_LEDGER: Readonly<Record<string, Readonly<{ owner: string; exists: boolean }>>> =
-  Object.freeze(
-    Object.fromEntries(
-      Object.keys(DEFERRED_ALLOWLIST).map((key) => [
-        key,
-        { owner: 'liveManagedChromiumSidecarCdpInteractionTransport', exists: false },
-      ]),
-    ),
-  );
+/**
+ * Runtime ids whose Protocol shape is retained while the executable is out of the release,
+ * unavailable on every surface (docs/browser-automation-verb-matrix.md). Like a
+ * statically-unbacked simulator id they make no product promise, so they are UNSURFACED.
+ */
+const RELEASE_DEFERRED_UNSURFACED_RUNTIME_ACTION_IDS: ReadonlySet<string> = new Set(['computer.secret.fill']);
 
 // ---------------------------------------------------------------------------
 // Item shape.
@@ -284,6 +265,27 @@ const DESTINATION_REACHABILITY_PROOF_REFS_BY_SLOT: Readonly<
     launcherOrOpenPath: 'pluginAppPageNavigation',
     productionShell: 'PluginAppPageScreen',
     decidingTest: 'PluginAppPageScreen',
+  },
+  'appPage:project': {
+    declaration: 'ui.views',
+    projection: 'buildPluginProjectionV2',
+    launcherOrOpenPath: 'ProjectPageCatalogProvider',
+    productionShell: 'PluginProjectPageBody',
+    decidingTest: 'ProjectDetailScreenPluginPage',
+  },
+  'appPage:machine': {
+    declaration: 'ui.views',
+    projection: 'buildPluginProjectionV2',
+    launcherOrOpenPath: 'useMachinePagePluginCatalog',
+    productionShell: 'MachinePluginPageTab',
+    decidingTest: 'MachinePageScreenPluginUse',
+  },
+  'appPage:deploymentEnvironment': {
+    declaration: 'ui.views',
+    projection: 'buildPluginProjectionV2',
+    launcherOrOpenPath: 'DeploymentEnvironmentPluginPages',
+    productionShell: 'DeploymentEnvironmentDetail',
+    decidingTest: 'BundledDeploymentEnvironmentPage',
   },
   'settingsPage:app': {
     declaration: 'ui.settingsPages',
@@ -437,9 +439,30 @@ const DESTINATION_REACHABILITY_SOURCE_PROOFS_V1 = [
   {
     stage: 'launcherOrOpenPath',
     ref: 'pluginAppPageNavigation',
-    sourcePath: 'apps/ui/sources/components/appShell/plugins/pluginAppPageNavigation.ts',
-    codeIdentifier: 'export function usePluginAppPageDestinationHandler',
+    sourcePath: 'apps/ui/sources/components/plugins/pages/pluginPageNavigation.ts',
+    codeIdentifier: 'export function usePluginPageDestinationHandler',
     supportedSlotKeys: ['appPage:app'],
+  },
+  {
+    stage: 'launcherOrOpenPath',
+    ref: 'ProjectPageCatalogProvider',
+    sourcePath: 'apps/ui/sources/components/projects/navigation/useProjectPageCatalog.tsx',
+    codeIdentifier: "selectPluginPagePlacements(declarations.projection, { container: 'appPage', targetKind: 'project' })",
+    supportedSlotKeys: ['appPage:project'],
+  },
+  {
+    stage: 'launcherOrOpenPath',
+    ref: 'useMachinePagePluginCatalog',
+    sourcePath: 'apps/ui/sources/components/machines/page/useMachinePagePluginCatalog.ts',
+    codeIdentifier: 'export function useMachinePagePluginCatalog',
+    supportedSlotKeys: ['appPage:machine'],
+  },
+  {
+    stage: 'launcherOrOpenPath',
+    ref: 'DeploymentEnvironmentPluginPages',
+    sourcePath: 'apps/ui/sources/components/projects/deployments/DeploymentEnvironmentPluginPages.tsx',
+    codeIdentifier: 'usePluginPageCatalogActivationHandler()',
+    supportedSlotKeys: ['appPage:deploymentEnvironment'],
   },
   {
     stage: 'launcherOrOpenPath',
@@ -487,8 +510,37 @@ const DESTINATION_REACHABILITY_SOURCE_PROOFS_V1 = [
     stage: 'productionShell',
     ref: 'PluginAppPageScreen',
     sourcePath: 'apps/ui/sources/components/appShell/plugins/PluginAppPageScreen.tsx',
-    codeIdentifier: 'placement={page.placement}',
+    codeIdentifier: '<PluginPageContent {...props} page={page}',
+    additionalSourceChecks: [{
+      sourcePath: 'apps/ui/sources/components/plugins/pages/PluginPageContent.tsx',
+      codeIdentifier: 'placement={page.placement}',
+    }],
     supportedSlotKeys: ['appPage:app'],
+  },
+  {
+    stage: 'productionShell',
+    ref: 'PluginProjectPageBody',
+    sourcePath: 'apps/ui/sources/components/projects/detail/PluginProjectPageBody.tsx',
+    codeIdentifier: 'return <PluginPageContent pluginId={pluginId}',
+    supportedSlotKeys: ['appPage:project'],
+  },
+  {
+    stage: 'productionShell',
+    ref: 'MachinePluginPageTab',
+    sourcePath: 'apps/ui/sources/components/machines/page/MachinePluginPageTab.tsx',
+    codeIdentifier: '<PluginPageContent pluginId={pluginId}',
+    supportedSlotKeys: ['appPage:machine'],
+  },
+  {
+    stage: 'productionShell',
+    ref: 'DeploymentEnvironmentDetail',
+    sourcePath: 'apps/ui/sources/components/projects/deployments/DeploymentEnvironmentDetail.tsx',
+    codeIdentifier: '<DeploymentEnvironmentPluginPages lifetime={props.lifetime} target={pluginTarget}',
+    additionalSourceChecks: [{
+      sourcePath: 'apps/ui/sources/components/projects/deployments/DeploymentEnvironmentPluginPages.tsx',
+      codeIdentifier: '<PluginSurfacePlacementHost',
+    }],
+    supportedSlotKeys: ['appPage:deploymentEnvironment'],
   },
   {
     stage: 'productionShell',
@@ -559,6 +611,27 @@ const DESTINATION_REACHABILITY_SOURCE_PROOFS_V1 = [
     sourcePath: 'apps/ui/sources/components/appShell/plugins/PluginAppPageScreen.test.tsx',
     codeIdentifier: 'expect(context.surface.mount).toEqual({',
     supportedSlotKeys: ['appPage:app'],
+  },
+  {
+    stage: 'decidingTest',
+    ref: 'ProjectDetailScreenPluginPage',
+    sourcePath: 'apps/ui/sources/components/projects/ProjectDetailScreen.activeWorktreeSelection.test.tsx',
+    codeIdentifier: "expect(screen.findHostByTestId('plugin-app-page-unavailable')).not.toBeNull();",
+    supportedSlotKeys: ['appPage:project'],
+  },
+  {
+    stage: 'decidingTest',
+    ref: 'MachinePageScreenPluginUse',
+    sourcePath: 'apps/ui/sources/components/machines/page/MachinePageScreen.pluginUse.composed.test.tsx',
+    codeIdentifier: "opens the addressed owner installed materialization Machine page",
+    supportedSlotKeys: ['appPage:machine'],
+  },
+  {
+    stage: 'decidingTest',
+    ref: 'BundledDeploymentEnvironmentPage',
+    sourcePath: 'apps/ui/sources/sync/domains/plugins/availability/hostBundledAccountPage.composed.test.tsx',
+    codeIdentifier: 'mounts a bundled Environment page only for the exact admitted read and retires it on withdrawal',
+    supportedSlotKeys: ['appPage:deploymentEnvironment'],
   },
   {
     stage: 'decidingTest',
@@ -676,6 +749,21 @@ const MAINTAINED_AUTHORED_DESTINATION_DECLARATIONS_V1 = [
     codeIdentifier: ["                id: 'review-panel',", "                container: 'appPage',"].join('\n'),
   },
   {
+    slotKey: 'appPage:project',
+    sourcePath: 'packages/plugins/scm-github/src/manifest.ts',
+    codeIdentifier: ["      container: 'appPage',", "      target: { kind: 'project' },"].join('\n'),
+  },
+  {
+    slotKey: 'appPage:machine',
+    sourcePath: 'packages/plugin-sdk/examples/public-authoring/definition.ts',
+    codeIdentifier: [
+      'const reviewMachinePageSurface = defineUiSurfaceDefinition({',
+      "    id: 'review-machine-page',",
+      "    placement: 'appPage',",
+      "    target: { kind: 'machine' },",
+    ].join('\n'),
+  },
+  {
     slotKey: 'settingsPage:app',
     sourcePath: 'packages/plugins/channels/src/manifest.ts',
     codeIdentifier: '  settingsPages: [{',
@@ -687,7 +775,7 @@ const MAINTAINED_AUTHORED_DESTINATION_DECLARATIONS_V1 = [
   },
   {
     slotKey: 'rightSidebarTab:session',
-    sourcePath: 'packages/plugins/triage/src/manifest.ts',
+    sourcePath: 'packages/plugins/triage/src/definition.ts',
     codeIdentifier: ["        container: 'rightSidebarTab',", "        target: { kind: 'session' },"].join('\n'),
   },
   {
@@ -772,7 +860,9 @@ const MAINTAINED_AUTHORED_DESTINATION_DECLARATIONS_V1 = [
  * shape, and it could not fail on a gain: a real `detailsPane:session` view
  * added to the public-authoring example left this ceiling green and stale.
  */
-const DESTINATION_SLOTS_WITHOUT_MAINTAINED_AUTHORED_DECLARATION = [] as const satisfies readonly DestinationSlotKey[];
+const DESTINATION_SLOTS_WITHOUT_MAINTAINED_AUTHORED_DECLARATION = [
+  'appPage:deploymentEnvironment', // Exercised by the bundled fixture until the provider page lands.
+] as const satisfies readonly DestinationSlotKey[];
 
 /**
  * The container/target TUPLE an authored view declares. The tuple, not the
@@ -807,8 +897,11 @@ function readAuthoredDestinationSlotKeysFromSource(repoRoot: string): Set<string
   const producerSources: string[] = [];
   const pluginsDir = resolve(repoRoot, 'packages/plugins');
   for (const entry of readdirSync(pluginsDir)) {
-    const manifest = join(pluginsDir, entry, 'src', 'manifest.ts');
-    if (existsSync(manifest)) producerSources.push(manifest);
+    // A `definePlugin` plugin authors its views in definition.ts; manifest.ts then only projects it.
+    for (const file of ['manifest.ts', 'definition.ts']) {
+      const producer = join(pluginsDir, entry, 'src', file);
+      if (existsSync(producer)) producerSources.push(producer);
+    }
   }
   const examplesDir = resolve(repoRoot, 'packages/plugin-sdk/examples');
   for (const entry of readdirSync(examplesDir)) {
@@ -966,7 +1059,7 @@ function buildRuntimeActionItems(): readonly CoverageItem[] {
     let status: CoverageStatus;
     if (surfacedOnUi) {
       status = 'runtime-owned';
-    } else if (simulatorBacking === 'statically-unbacked') {
+    } else if (simulatorBacking === 'statically-unbacked' || RELEASE_DEFERRED_UNSURFACED_RUNTIME_ACTION_IDS.has(id)) {
       // UNSURFACED (DZ-2): no producer in stock tooling (e.g. absolute-orientation input — stock
       // scrcpy `rotate_device` is relative). It is fail-closed at every surface and makes NO
       // product promise, so it is NOT a deferral and is NOT allowlisted. Distinct from
@@ -1080,65 +1173,6 @@ describe('coverage matrix — Stage B (enforcement)', () => {
           + 'either wire it through the canonical owner or add an explicit labeled deferral.',
       ).toBeDefined();
       expect((reason ?? '').length, `'${item.key}' deferral must carry a reason`).toBeGreaterThan(0);
-    }
-  });
-
-  // FORWARD-ONLY RATCHET (DZ-1). The allowlist is a CEILING, not a floor: the
-  // count of unimplemented ids may never EXCEED the allowlist size (that is a new
-  // unlisted gap, caught above too), but it MAY fall below it — that is exactly
-  // what shipping a deferred id looks like. This replaces the old inverted pair
-  // (`every deferred-allowlist entry stays unimplemented` + `=== allowlist.length`)
-  // that turned wiring a deferred id into a build break.
-  it('keeps the deferred allowlist as a forward-only ceiling (unimplemented <= allowlist)', () => {
-    const unimplemented = matrix.filter((i) => i.status === 'unimplemented');
-    expect(unimplemented.length).toBeLessThanOrEqual(Object.keys(DEFERRED_ALLOWLIST).length);
-  });
-
-  // Proves the ratchet is forward-only: simulate shipping an allowlisted id by
-  // pruning its entry. The matrix is unchanged (the test does not re-wire real
-  // specs), so `unimplemented` momentarily exceeds the *pruned* allowlist by one.
-  // Under the OLD equality/`stays-unimplemented` invariant that very state was a
-  // build break — the contradiction that legalized deferral. Under the ratchet it
-  // must instead be the GREEN, recoverable state: pruning is sufficient and the
-  // only remaining work is wiring (which lowers `unimplemented` back under the
-  // ceiling). We assert pruning never makes the *kept* "no NEW unlisted id" guard
-  // fire for an id that was already allowlisted.
-  it('shipping an allowlisted id requires only pruning and never fails the build', () => {
-    const allowlistKeys = Object.keys(DEFERRED_ALLOWLIST);
-    if (allowlistKeys.length === 0) {
-      // DZ-2 target reached: nothing left to prune. The ratchet holds vacuously.
-      const unimplemented = matrix.filter((i) => i.status === 'unimplemented');
-      expect(unimplemented.length).toBe(0);
-      return;
-    }
-    for (const shippedKey of allowlistKeys) {
-      // The id whose deferral we are pruning. After wiring it would be
-      // runtime-owned; here it is still `unimplemented` in the unchanged matrix,
-      // standing in for "shipped, allowlist not yet pruned" — the exact case the
-      // inverted invariant rejected. The ratchet must accept it.
-      const prunedAllowlist = new Set(
-        allowlistKeys.filter((key) => key !== shippedKey),
-      );
-      // 1) Pruning is a strict shrink — forward-only.
-      expect(prunedAllowlist.size).toBe(allowlistKeys.length - 1);
-      // 2) The "no NEW unlisted unimplemented id" guard would still fire for any
-      //    id that is unimplemented AND not in the (now-pruned) allowlist EXCEPT
-      //    the freshly-shipped one — which is allowed to lag because wiring it to
-      //    runtime-owned is the next step and only LOWERS the unimplemented count.
-      const unlistedAfterPrune = matrix
-        .filter((i) => i.status === 'unimplemented')
-        .map((i) => i.key)
-        .filter((key) => key !== shippedKey && !prunedAllowlist.has(key));
-      expect(
-        unlistedAfterPrune,
-        'pruning a shipped allowlist entry must not orphan any OTHER unimplemented id',
-      ).toEqual([]);
-      // 3) The ratchet inequality still holds against the pruned ceiling once the
-      //    shipped id is wired (its status becomes runtime-owned → not counted).
-      const unimplementedAfterWiring = matrix
-        .filter((i) => i.status === 'unimplemented' && i.key !== shippedKey)
-        .length;
-      expect(unimplementedAfterWiring).toBeLessThanOrEqual(prunedAllowlist.size);
     }
   });
 
@@ -1298,7 +1332,16 @@ describe('coverage matrix — Stage B (enforcement)', () => {
         expect(authoredInSource, `${declaration.sourcePath} must author ${declaration.slotKey}`).toContain(declaration.slotKey);
       }
     }
+  });
 
+  it('keeps the maintained producer inventory in sync with the declared destination slots', () => {
+    const repoRoot = resolve(import.meta.dirname, '../../../../../..');
+    const admittedSlotKeys = new Set(PLUGIN_UI_DESTINATION_BINDING_SLOTS_V1.map(
+      (slot) => destinationSlotKey(slot.container, slot.targetKind),
+    ));
+    const authoredSlotKeys = new Set<DestinationSlotKey>(
+      MAINTAINED_AUTHORED_DESTINATION_DECLARATIONS_V1.map((declaration) => declaration.slotKey),
+    );
     // The GAIN half. Everything above can only notice a pinned declaration that
     // disappeared; a producer that STARTS authoring an admitted slot moves no
     // pinned row, so without this the ceiling below stays green while going
@@ -1325,17 +1368,6 @@ describe('coverage matrix — Stage B (enforcement)', () => {
       (i) => i.family === 'contributionFamily' && i.status === 'unimplemented',
     );
     expect(dead.map((i) => i.key)).toEqual([]);
-  });
-
-  it('the deferred set is bounded and runtime-action-scoped (no creeping deferrals)', () => {
-    // Every deferral is a runtime action (the only in-scope family that legitimately
-    // carries labeled support-matrix deferrals). Families/destination slots must
-    // never be deferred — they are structural and must be live or absent.
-    for (const key of Object.keys(DEFERRED_ALLOWLIST)) {
-      expect(key.startsWith('runtimeAction:'), `deferral '${key}' must be a runtime action`).toBe(true);
-    }
-    // Guard against unbounded growth: keep the deferred surface visible + small.
-    expect(Object.keys(DEFERRED_ALLOWLIST).length).toBeLessThanOrEqual(40);
   });
 
   it('reaches the DZ-2 target end-state: the deferred allowlist is EMPTY (no surfaced runtime action is unimplemented)', () => {
@@ -1467,9 +1499,6 @@ describe('coverage matrix — historical UI surface disposition', () => {
 //      ordinary UI callers retain the dangerous default. Every surfaced danger /
 //      mutating-browser / launcher / terminate / recording / eval id stays
 //      floored, and safe reads are NOT over-gated (full features).
-//   3. Reason-aware deferral guard — every remaining allowlist entry waits on an
-//      owner that genuinely does NOT exist; a now-existing owner fails the build.
-//
 // The literal cross-package drive of the cli/ui assembled runtime-action
 // executors (assert no `*_unavailable`/`*_unbacked`) lives in the lane-owned
 // execution-crossing tests (apps/cli browser/actions runtimeActionExecutor +
@@ -1556,16 +1585,6 @@ describe('coverage matrix — Stage C (executor-backed coverage + consent floor)
     }
   });
 
-  it('reason-aware guard: no allowlisted deferral may reference a now-existing owner', () => {
-    for (const key of Object.keys(DEFERRED_ALLOWLIST)) {
-      const ledger = DEFERRAL_OWNER_LEDGER[key];
-      expect(ledger, `allowlist entry '${key}' must declare its blocking owner in the ledger`).toBeDefined();
-      expect(
-        ledger?.exists,
-        `allowlist entry '${key}' waits on owner '${ledger?.owner}' which now EXISTS — prune the stale deferral.`,
-      ).toBe(false);
-    }
-  });
 });
 
 // ===========================================================================
@@ -1590,7 +1609,7 @@ describe('coverage matrix — classification snapshot', () => {
     const staticallyUnbackedSimulatorCount = ACTION_ID_FAMILIES_V1.devices_simulator.filter(
       (id) => classifySimulatorRuntimeActionBackingV1(id as never) === 'statically-unbacked',
     ).length;
-    expect(counts.unsurfaced).toBe(staticallyUnbackedSimulatorCount);
+    expect(counts.unsurfaced).toBe(staticallyUnbackedSimulatorCount + RELEASE_DEFERRED_UNSURFACED_RUNTIME_ACTION_IDS.size);
 
     // The only `unimplemented` items are the labeled runtime-action deferrals. Forward-only
     // ratchet (DZ-1): this is `<=`, never equality — when a deferred id ships, its

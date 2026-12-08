@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
-import { deriveHomeQrBindingKeyV2, sealTerminalProvisioningV3TokenOnlyPayload, type SystemTaskSpec } from '@happier-dev/protocol';
+import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
+import { type SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 
 import { renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -10,8 +10,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { buildHomeQrInviteDeepLink, parseHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { encryptBox } from '@/encryption/libsodium';
+import { encodeBase64 } from '@/encryption/base64';
 import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -33,6 +32,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 }).module);
 vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('react-native-reanimated', async () =>
+    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock({ settleTimingCallbacks: true }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 // Native event transport is the system boundary. Keep host detection, invocation, bridge,
@@ -126,14 +127,7 @@ it('a desktop link joins the enrolled Home as a machine before completing, with 
         if (path === '/v2/auth/account/request') {
             const body = JSON.parse(String(init?.body));
             if (!body.pairId) return json({});
-            const publicKey = decodeBase64(body.publicKey);
-            return json({ state: 'authorized',
-                tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), publicKey)),
-                response: encodeBase64(sealTerminalProvisioningV3TokenOnlyPayload({
-                    terminalEphemeralPublicKey: publicKey, pairingSecret: deriveHomeQrBindingKeyV2(secret),
-                    createdAtMs: issuedAtMs, expiresAtMs, randomBytes: tweetnacl.randomBytes,
-                })),
-            });
+            return json(await makeAuthorizedHomeQrResponseForTests(invite, body.publicKey, token));
         }
         throw new Error(`Unexpected request: ${path}`);
     });
@@ -219,15 +213,7 @@ it('requester-displayed desktop QR also completes the exact Home setup and cance
             // The trusted scanner cannot answer until the requester has displayed its invite.
             await invitePresented;
             if (!invite) throw new Error('Requester invite not presented');
-            const publicKey = decodeBase64(body.publicKey);
-            return json({ state: 'authorized',
-                tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), publicKey)),
-                response: encodeBase64(sealTerminalProvisioningV3TokenOnlyPayload({
-                    terminalEphemeralPublicKey: publicKey,
-                    pairingSecret: deriveHomeQrBindingKeyV2(decodeBase64(invite.invite.qrSecretBase64Url, 'base64url')),
-                    createdAtMs: invite.invite.issuedAtMs, expiresAtMs: invite.invite.expiresAtMs, randomBytes: tweetnacl.randomBytes,
-                })),
-            });
+            return json(await makeAuthorizedHomeQrResponseForTests(invite.invite, body.publicKey, token));
         }
         throw new Error(`Unexpected request: ${path}`);
     });
@@ -247,7 +233,7 @@ it('requester-displayed desktop QR also completes the exact Home setup and cance
     screen = await renderScreen(<InjectedAuthProvider credentials={null}><RestoreQrView embedded entryIntent="add_home" targetProfileId={profile.id} /></InjectedAuthProvider>);
     await vi.waitFor(() => expect(screen?.findByTestId('restore-requester-link-details')).toBeTruthy());
     await act(async () => screen?.pressByTestId('restore-requester-link-details'));
-    invite = parseHomeQrInviteDeepLink(String(screen.findByTestId('restore-requester-link-value')?.props.children));
+    invite = parseHomeQrInviteDeepLink(String(screen.findByTestId('restore-requester-link-value')?.props.value));
     expect(invite?.invite.direction).toBe('requester_displays');
     resolveInvitePresented();
     await act(async () => { releasePairing?.(); });

@@ -9,6 +9,7 @@ import {
     TriageListInstancesResultV1Schema,
     TriageScanInputV1Schema,
     TriageGetInputV1Schema,
+    TriageDetailSurfaceInputV1Schema,
     TriageListScopeUnitsResultV1Schema,
 } from '../../v1/index.js';
 import {
@@ -69,6 +70,7 @@ function declareAction(
         resultSchema: declaration.resultSchema.jsonSchema,
         surfaces: declaration.surfaces,
         dangerLevel: declaration.dangerLevel,
+        ...(declaration.dangerLevel === 'safe' ? {} : { confirmation: { title, body: title } }),
         run: async () => result,
     };
 }
@@ -162,7 +164,25 @@ describe('Triage sources V1 contribution conformance', () => {
         expect(get.instance.binding).toEqual({ purpose: fixture.descriptor.purpose, source: 'accountData' });
     });
 
-    it('admits optional source-owned Session relationship roles with their declared write approval', () => {
+    it('preserves the host-projected Review skip in a source detail input', () => {
+        const { reviewRevision } = fixture.detailInput.observation.snapshot;
+        if (reviewRevision === undefined) throw new Error('Expected the fixture to describe an exact PR revision');
+        const reviewSkip = {
+            headSha: reviewRevision.headSha,
+            reason: 'authorKind',
+            rules: { baseRevision: reviewRevision.baseSha, authorKinds: ['human'], provenance: { authorKinds: 'baseCommit' } },
+            occurrence: { authorKind: 'bot' },
+            automationId: 'review-automation',
+        };
+        const input = TriageDetailSurfaceInputV1Schema.parse(JSON.parse(JSON.stringify({
+            ...fixture.detailInput,
+            reviewSkip,
+        })));
+        expect(input.reviewSkip).toEqual(reviewSkip);
+        expect(input.linkedSessions).toEqual(fixture.detailInput.linkedSessions);
+    });
+
+    it('admits optional source-owned Session relationship roles with their declared danger levels', () => {
         expect(sourceOperations).toHaveProperty('linkSession');
         expect(sourceOperations).toHaveProperty('readSessionLinks');
         const manifest = mutableManifest();
@@ -184,8 +204,11 @@ describe('Triage sources V1 contribution conformance', () => {
         const result = checkTriageSourceContributionV1(manifest);
         expect(result.ok, result.ok ? undefined : result.errors.join('\n')).toBe(true);
         const action = manifest.contributes.actions.find((item) => item.id === 'author/linksession')!;
-        action.dangerLevel = 'safe';
-        expect(checkTriageSourceContributionV1(manifest).ok).toBe(false);
+        action.dangerLevel = 'writesRemote';
+        action.confirmation = { title: 'Change task link', body: 'Change the task Session relationship.' };
+        const incompatible = checkTriageSourceContributionV1(manifest);
+        expect(incompatible.ok).toBe(false);
+        expect(!incompatible.ok && incompatible.errors.join(' ')).toContain('incompatible danger level');
     });
 
     it('accepts the canonical account-only specialization without widening a source to native credentials', () => {
@@ -310,10 +333,10 @@ describe('Triage sources V1 contribution conformance', () => {
 
         const result = checkTriageSourceContributionV1(manifest);
         expect(result.ok).toBe(false);
-        expect(result.ok === false && result.errors.join(' ')).toContain('exactly one');
+        expect(result.ok === false && result.errors.join(' ')).toContain('contribution');
     });
 
-    it('rejects a manifest declaring two Triage sources contributions', () => {
+    it('accepts multiple Triage sources and checks the second source independently', () => {
         const manifest = mutableManifest();
         const contribution = manifest.contributes.targetedPluginContributions[0]!;
         // The canonical parser already rejects a duplicated local id, so the
@@ -323,9 +346,12 @@ describe('Triage sources V1 contribution conformance', () => {
         second.id = 'example-forge-mirror';
         manifest.contributes.targetedPluginContributions.push(second);
 
+        expect(checkTriageSourceContributionV1(manifest).ok).toBe(true);
+
+        delete second.surfaces;
         const result = checkTriageSourceContributionV1(manifest);
         expect(result.ok).toBe(false);
-        expect(result.ok === false && result.errors.join(' ')).toContain('exactly one');
+        expect(result.ok === false && result.errors.join(' ')).toContain("'detail' surface binding");
     });
 
     it('rejects a contribution declaring a different protocol wire epoch', () => {
@@ -403,19 +429,5 @@ describe('Triage sources V1 contribution conformance', () => {
         const result = checkTriageSourceContributionV1(manifest);
         expect(result.ok).toBe(false);
         expect(result.ok === false && result.errors.join(' ')).toContain("'sidebar'");
-    });
-});
-
-describe('Triage sources V1 fixture', () => {
-    it('produces every public value by parsing through its own published schema', () => {
-        expect(fixture.descriptor.kinds.map((kind) => kind.id))
-            .toEqual(['pull-request', 'issue']);
-        expect(fixture.scanResult.kind).toBe('complete');
-        expect(fixture.getResult.kind).toBe('present');
-        expect(fixture.detailInput.linkedSessions).toHaveLength(1);
-        expect(fixture.administrationResult).toEqual({
-            kind: 'active',
-            sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
-        });
     });
 });

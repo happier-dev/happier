@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
+import * as React from 'react';
 import { act } from 'react';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
-import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { Button } from '@happier-dev/plugin-ui';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { createPluginUiTestkit, createPluginUiActionControlTestHost, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiTestkit, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveResourceProtocol.js';
+import { createTriageMountedUiActionHandler } from '../actions/mountedUi.js';
+import { createTriageRunConfiguredActionHandler } from '../actions/configuredActionRun.js';
+import { startTriageEntrySession } from '../actions/entrySession.js';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, TriageMountedUiInputV1Schema } from '../actions/mountedUiProtocol.js';
+import type { SessionServerStartSpawnDraftV1 } from '@happier-dev/plugin-sdk/sessions';
 import type {
-    PluginUiSessionServerStartDraftV1,
     PluginUiTargetedContributionContributorV1,
     PluginUiTargetedContributionOperationV1,
     PluginUiTargetedContributionTargetV1,
@@ -15,10 +24,11 @@ import {
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
     TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
     TriageConfiguredSourceInstanceV1Schema,
+    type TriageSessionHandoffAuthoredResultV1,
     type TriageConfiguredSourceInstanceV1,
     type TriageScanResultV1,
 } from '@happier-dev/triage-protocol/v1';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1,
@@ -31,9 +41,16 @@ import {
 import {
     TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
     TriageStartEntrySessionInputV1Schema,
+    TriageStartEntrySessionResultV1Schema,
     type TriageStartEntrySessionInputV1,
     type TriageStartEntrySessionResultV1,
 } from '../actions/entrySessionProtocol.js';
+import {
+    TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1,
+    TriageRunConfiguredActionInputV1Schema,
+    TriageRunConfiguredActionResultV1Schema,
+    type TriageRunConfiguredActionInputV1,
+} from '../actions/configuredActionRunProtocol.js';
 import {
     listTriageEntries,
     type TriageAdmittedOperationExecutorV1,
@@ -54,6 +71,14 @@ import type { CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
 import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import {
+    createTestkitActionInvoker,
+    createTestkitPrepareReviewWorkspace,
+    createTestkitSourceSessionRelations,
+    spawnSuccess,
+    testkitTriageActionId,
+} from '../sessions/testkit/entrySessionTestkit.test-support.js';
+import type { TriageEntrySessionDepsV1 } from '../sessions/entrySessionOrchestrator.js';
+import {
     testkitLocator,
     testkitSnapshot,
     testkitViewer,
@@ -61,7 +86,7 @@ import {
 import { refreshTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 import { renderSurface as renderShellSurface } from './surface.js';
-import { TRIAGE_DETAIL_ATTENTION_TEST_ID_V1, TRIAGE_DETAIL_FOOTER_TEST_ID_V1 } from './detail/region.js';
+import { TRIAGE_DETAIL_FOOTER_TEST_ID_V1 } from './detail/region.js';
 import { TRIAGE_SHELL_FILL_TEST_ID_V1 } from './shell/root.js';
 import { triageActionImmediateRefusalV1 } from './header/useEntrySessionStart.js';
 import {
@@ -186,12 +211,28 @@ function projectRow(overrides: Readonly<Record<string, unknown>> = {}) {
     };
 }
 
+/**
+ * A complete start (owner ruling "Agent actions: one shared flow", 2026-11-07): a profile whose Agent
+ * resolves plus one reachable checkout. Anything less opens the prefilled New Session composer instead.
+ */
+function resolveDirectStart(harness: Readonly<{
+    setProfiles: (profiles: readonly unknown[]) => void;
+    setBackends: (backends: readonly unknown[]) => void;
+    setRegistry: (registry: unknown) => void;
+}>, rootPath = '/checkouts/repository'): void {
+    harness.setProfiles([{ id: 'profile-1', name: 'Repair', placement: 'automatic',
+        checkout: 'reuse_workspace', preferredAgentTargetKey: 'backend:claude' }]);
+    harness.setBackends([{ targetKey: 'backend:claude', label: 'Claude Code', enabled: true,
+        identity: { pluginId: 'happier.claude', localId: 'claude' } }]);
+    harness.setRegistry({ items: [projectRow({ rootPath })], truncated: false });
+}
+
 /** What the host settles once the reader has picked an Agent and a directory. */
 const SETTLED_DRAFT = Object.freeze({
     executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
     directory: { kind: 'path', path: '/workspaces/example' },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.claude', localId: 'claude' } },
-} as const) satisfies PluginUiSessionServerStartDraftV1;
+} as const) satisfies SessionServerStartSpawnDraftV1;
 
 function configuredInstance(): TriageConfiguredSourceInstanceV1 {
     return TriageConfiguredSourceInstanceV1Schema.parse({
@@ -222,6 +263,7 @@ type Harness = Readonly<{
     executeAction: (request: Readonly<{ action: unknown; input: unknown }>) => Promise<unknown>;
     /** Every start request that actually left this mount, in order. */
     startRequests: readonly TriageStartEntrySessionInputV1[];
+    configuredRequests: readonly TriageRunConfiguredActionInputV1[];
     /** Set false to make the reader close the host's New Session surface. */
     setDraftSettles: (settles: boolean) => void;
     draftSettles: () => boolean;
@@ -249,17 +291,24 @@ function createHarness(options: Readonly<{
     includeSecondEntry?: boolean;
     issue?: boolean;
     involvement?: readonly ('author' | 'assignee' | 'reviewRequested')[];
+    linkedSessions?: readonly Readonly<{ sessionId: string; displayTitle: string; updatedAtMs: number }>[];
     /** The durable detail read answers `unavailable`, so the detail never becomes ready. */
     detailUnavailable?: boolean;
+    readCatalogFailure?: () => PluginError | undefined;
+    beforeReadCatalog?: () => Promise<void> | undefined;
     comparisonRead?: () => Promise<unknown>;
     comparisonOpen?: () => Promise<unknown>;
+    sendResult?: Extract<TriageSessionHandoffAuthoredResultV1, { kind: 'sendResult' }>['result'];
+    sessionBoundary?: Pick<TriageEntrySessionDepsV1, 'execute' | 'prepareReviewWorkspace'>;
 }> = {}): Harness {
     const descriptor = options.issue === true
         ? { ...DESCRIPTOR, kinds: DESCRIPTOR.kinds.map((kind) => ({ ...kind, workflowSubject: 'issue' })) }
         : DESCRIPTOR;
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
     control.sourceInstances.seed(toCorpusStoredValue(instanceRow()));
+    const relations = createTestkitSourceSessionRelations(collections);
     const startRequests: TriageStartEntrySessionInputV1[] = [];
+    const configuredRequests: TriageRunConfiguredActionInputV1[] = [];
     const reviewEngineListRequests: unknown[] = [];
     const comparisonOpens: unknown[] = [];
     const formalReviewReady = options.formalReviewReady === true;
@@ -331,11 +380,14 @@ function createHarness(options: Readonly<{
             && 'localId' in request.action && request.action.localId === 'get') {
             return options.comparisonRead?.();
         }
-        const action = String(request.action);
+        const action = testkitTriageActionId(request.action);
+        if (action === 'session.list') {
+            return { sessions: [{ id: 'session-picked', serverId: 'server-a', updatedAt: 20 }], hasNext: false };
+        }
         if (action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
             const result = await reobserveTriageEntry(TriageReobserveEntryInputV1Schema.parse(request.input), {
                 readConfiguredInstance: async () => configuredInstance(),
-                readAdmittedSources: async () => admitted,
+                readSourceSnapshot: async () => ({ contributions: admitted }),
                 // The external source's authoritative get can carry revision facts absent from its scan.
                 executeGet: async (_operation, input) => ({
                     kind: 'present', localRef: input.localRef, locator: testkitLocator(),
@@ -365,7 +417,7 @@ function createHarness(options: Readonly<{
             return TriageReadEntryDetailResultV1Schema.parse({
                 kind: 'read',
                 instance: configuredInstance(),
-                linkedSessions: [],
+                linkedSessions: options.linkedSessions ?? [],
             });
         }
         if (action === 'projects.list') return registry;
@@ -386,6 +438,9 @@ function createHarness(options: Readonly<{
         // the shipped seed. A seed is never exposed merely because this read
         // failed; `null` remains available to tests that need that outage.
         if (action === TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1 && actions !== null) {
+            await options.beforeReadCatalog?.();
+            const failure = options.readCatalogFailure?.();
+            if (failure !== undefined) throw failure;
             return { v: 1, availability: 'parsed', actions, revision: 'revision-1' };
         }
         if (action === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
@@ -393,13 +448,37 @@ function createHarness(options: Readonly<{
             // the wire would reject cannot be recorded as one that left.
             const startInput = TriageStartEntrySessionInputV1Schema.parse(request.input);
             startRequests.push(startInput);
+            if (options.sessionBoundary !== undefined) {
+                return TriageStartEntrySessionResultV1Schema.parse(await startTriageEntrySession(startInput, {
+                    ...options.sessionBoundary,
+                    linkSession: async link => {
+                        const result = await relations.write({ ...link, sourceInstanceId: link.sourceInstanceId ?? startInput.sourceInstanceId, linked: true });
+                        return { status: result.status === 'linked' ? 'linked' : 'failed' };
+                    },
+                }));
+            }
             const scripted = startResults[Math.min(startResultIndex, startResults.length - 1)];
             startResultIndex += 1;
             return typeof scripted === 'function' ? scripted(startInput) : scripted;
         }
+        if (action === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1) {
+            // The host Action transport is the boundary. The mounted UI prepares
+            // the selected Session and Home as the exact reviewed operand.
+            const input = TriageRunConfiguredActionInputV1Schema.parse(request.input);
+            configuredRequests.push(input);
+            const selection = input.handoff.sessionChoice;
+            if (selection.kind !== 'existing' || typeof selection.session === 'string' || selection.session.selector !== 'sessions'
+                || selection.session.addresses.length !== 1 || selection.session.addresses[0]?.sessionId !== pickedSession?.sessionId
+                || selection.session.addresses[0]?.serverId !== pickedSession?.serverId) throw new Error('Expected picked Session handoff');
+            return TriageRunConfiguredActionResultV1Schema.parse({
+                v: 1,
+                handoff: { kind: 'sendResult', session: pickedSession,
+                    result: options.sendResult ?? { status: 'accepted', localId: 'native-receipt' } },
+            });
+        }
         return await listTriageEntries(TriageListEntriesInputV1Schema.parse(request.input), {
             sourceInstances: collections.sourceInstances,
-            readAdmittedSources: async () => admitted,
+            readSourceSnapshot: async () => ({ contributions: admitted }),
             executeScan,
             nowMs: () => Date.now(),
         });
@@ -410,6 +489,9 @@ function createHarness(options: Readonly<{
         executeAction,
         get startRequests() {
             return startRequests;
+        },
+        get configuredRequests() {
+            return configuredRequests;
         },
         setDraftSettles: (settles: boolean) => { draftSettles = settles; },
         draftSettles: () => draftSettles,
@@ -446,6 +528,8 @@ function createHarness(options: Readonly<{
 }
 
 const mounted: PluginUiTestkit[] = [];
+const presentedSessionHandoffs = new WeakMap<PluginUiTestkit, TriageRunConfiguredActionInputV1[]>();
+const mountedActionControls = new WeakMap<PluginUiTestkit, ReturnType<typeof createPluginUiActionControlTestHost>>();
 const refreshMountedShell = new WeakMap<PluginUiTestkit, (trigger?: 'view' | 'manual') => Promise<unknown>>();
 
 /** How many times this mount opened the host's New Session surface. */
@@ -455,14 +539,47 @@ let draftSeeds: unknown[] = [];
 /** Seeds handed to the host-owned New Session authoring surface. */
 let newSessionSeeds: unknown[] = [];
 
-async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ available: boolean }> = false, chooseDraft?: (signal: AbortSignal) => Promise<PluginUiSessionServerStartDraftV1 | null>): Promise<PluginUiTestkit> {
+async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ available: boolean }> = false, chooseDraft?: (signal: AbortSignal) => Promise<SessionServerStartSpawnDraftV1 | null>,
+    page?: Readonly<{ launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; opens?: PluginUiTestkitOpenSurfaceInput[] }>): Promise<PluginUiTestkit> {
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
     let fixture!: PluginUiTestkit;
+    const presented: TriageRunConfiguredActionInputV1[] = [];
+    const controls = createPluginUiActionControlTestHost(async ({ action, input, signal }) => {
+        const id = testkitTriageActionId(action);
+        if (id === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1) {
+            const configured = TriageRunConfiguredActionInputV1Schema.parse(input);
+            if (configured.handoff.sessionChoice.kind === 'existing') {
+                presented.push(configured);
+                const result = await harness.executeAction({ action, input });
+                return { ok: true, result: TriageRunConfiguredActionResultV1Schema.parse(result) };
+            }
+            // This replaces the external host executor only; the configured Action and its inner owners stay real.
+            const result = await createTriageRunConfiguredActionHandler()(input, {
+                plugin: { id: 'happier.triage', version: '0.0.0' },
+                contribution: { id, qualifiedId: 'happier.triage/actions/' + id },
+                invocationSurface: 'ui', signal: signal ?? fixture.context.signal, ui: fixture.context.hostApi,
+            } as unknown as PluginAccountActionContext);
+            return { ok: true, result };
+        }
+        return { ok: true, result: await harness.executeAction({ action, input }) as import('@happier-dev/plugin-sdk').JsonValue };
+    });
+    function HostSlots() {
+        const slots = React.useSyncExternalStore(controls.subscribe, controls.getSnapshot, controls.getSnapshot);
+        return <>{slots.map(({ id, presentation }) => <Button key={id}
+            title={presentation.title} accessibilityLabel={presentation.accessibilityLabel ?? presentation.title}
+            disabled={presentation.disabled} variant={presentation.variant}
+            onPress={() => controls.pressById(id)} />)}</>;
+    }
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-176', mountNonce: 'fixture-mount-176' },
             authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-            surface: renderShellSurface,
+            surface: context => {
+                const root = renderShellSurface(context);
+                if (!React.isValidElement<{ children?: React.ReactNode }>(root)) throw new Error('Expected the public UI surface provider.');
+                return React.cloneElement(root, undefined, <>{root.props.children}<HostSlots /></>);
+            },
+            ...(page?.launchInput === undefined ? {} : { launchInput: page.launchInput }),
             surfaceContext: createSurfaceContextFixture({
                 targetedContributions: {
                     target: TARGET_IDENTITY,
@@ -490,15 +607,39 @@ async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ a
                 },
             }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({
-                ephemeralSharedScope, overlays: true,
+                ephemeralSharedScope, overlays: true, actionBindings: controls,
                 ...(hostedDetail ? { detailsPane: typeof hostedDetail === 'boolean' ? { available: true } : hostedDetail } : {}),
                 // The native/web focus adapter is a genuine host boundary, as in the review chooser harness.
                 physicalFocus(target) { target.focus(); return true; },
             }),
             handlers: {
+                actionControl: controls.handler,
                 publishCurrentUiContext: () => undefined,
-                executeAction: async ({ action, input }) =>
-                    await harness.executeAction({ action, input }) as never,
+                readSession: async ({ sessionId }) => ({
+                    sessionId, serverId: 'server-a', lifecycle: 'active', runtime: 'idle', operational: 'ready',
+                    // The Session a send names in its notice (N13); other Sessions keep no title.
+                    ...(sessionId === 'session-picked' ? { title: 'Checkout fix' } : {}),
+                    workStatus: { state: 'ready', bucket: 'finished', tone: 'neutral', attentionType: null, word: 'Ready' },
+                    pendingPermissions: [],
+                    acceptedWorkspace: {
+                        checkout: { serverId: 'server-a', workspaceId: 'workspace-a', machineId: 'machine-a', rootPath: '/checkouts/api' },
+                        repository: REPOSITORY,
+                    },
+                }),
+                executeAction: async ({ action, input, signal }) => {
+                    // The host routes this addressed Action back to this mount's real dispatcher;
+                    // it is not a list read or a replacement for the pressed callback.
+                    if (testkitTriageActionId(action) === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1) {
+                        return await createTriageMountedUiActionHandler()(TriageMountedUiInputV1Schema.parse(input), {
+                            plugin: { id: 'happier.triage', version: '0.0.0' },
+                            contribution: { id: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1,
+                                qualifiedId: `happier.triage/actions/${TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1}` },
+                            invocationSurface: 'ui', signal: signal ?? fixture.context.signal,
+                            ui: fixture.context.hostApi, ephemeralSharedScope,
+                        }) as never;
+                    }
+                    return await harness.executeAction({ action, input }) as never;
+                },
                 selectActionInput: async ({ request, signal }) => {
                     if ('operation' in request) {
                         const operation = request.operation;
@@ -532,6 +673,13 @@ async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ a
                             },
                         } as never;
                     }
+                    if ('hostAction' in request && request.hostAction.action === 'session.transcript.get') {
+                        expect(request).toHaveProperty('sessionCandidateQuery');
+                        sessionPicks += 1;
+                        return pickedSession === null
+                            ? { kind: 'cancelled' } as never
+                            : { kind: 'sessionAddress', session: pickedSession } as never;
+                    }
                     draftsOpened += 1;
                     draftSeeds.push(request.draft);
                     if (chooseDraft) {
@@ -546,10 +694,13 @@ async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ a
                     newSessionSeeds.push(request);
                 },
                 replacePageLocation: ({ subPath }) => subPath,
+                ...(page?.opens === undefined ? {} : { openSurface: (input: PluginUiTestkitOpenSurfaceInput) => { page.opens!.push(input); } }),
             },
         });
     });
     mounted.push(fixture);
+    mountedActionControls.set(fixture, controls);
+    presentedSessionHandoffs.set(fixture, presented);
     refreshMountedShell.set(fixture, (trigger = 'view') => refreshTriageListWindow(trigger, fixture.context.hostApi, ephemeralSharedScope));
     await act(async () => {
         await refreshTriageListWindow('view', fixture.context.hostApi, ephemeralSharedScope);
@@ -574,7 +725,9 @@ async function openTheRow(shell: PluginUiTestkit): Promise<void> {
 
 async function pressAction(shell: PluginUiTestkit, name: string): Promise<void> {
     await act(async () => {
-        await shell.press(await shell.getByRole('button', { name }));
+        const controls = mountedActionControls.get(shell);
+        if (controls?.presentation(name)) await controls.press(name);
+        else await shell.press(await shell.getByRole('button', { name }));
     });
     await settle();
 }
@@ -586,7 +739,13 @@ async function pressMenuItem(shell: PluginUiTestkit, name: string): Promise<void
     await settle();
 }
 
+/** What the host's existing-Session picker answers ("Send to a Session…"); null is the reader closing it. */
+let pickedSession: Readonly<{ serverId: string; sessionId: string }> | null = null;
+let sessionPicks = 0;
+
 afterEach(async () => {
+    pickedSession = null;
+    sessionPicks = 0;
     draftsOpened = 0;
     draftSeeds = [];
     newSessionSeeds = [];
@@ -595,178 +754,59 @@ afterEach(async () => {
 
 const PREPARATION_UNSUPPORTED_COPY = 'This source cannot prepare a review workspace, so actions that need one cannot start here.';
 
-describe('the entry action controls on the mounted detail header', () => {
-    it.each([true, false])('keeps the recipe owner when the host pane relocates (opened beside page=%s)', async (openedBeside) => {
-        let beside = openedBeside;
-        let finishRecipe!: (draft: PluginUiSessionServerStartDraftV1 | null) => void;
-        let chooserSignal!: AbortSignal;
-        const harness = createHarness({ comparisonRead: async () => ({
-            kind: 'present',
-            localRef: { kindId: ENTRY_REF.kindId, collisionScope: ENTRY_REF.collisionScope, entryId: ENTRY_REF.entryId },
-            locator: testkitLocator(), snapshot: testkitSnapshot({ title: ENTRY_TITLE }), viewer: testkitViewer(),
-            comparisonSource: PR_COMPARISON,
-        }) });
-        harness.setStartResults([{ v: 1, type: 'linked', sessionId: 'session-a',
-            disposition: 'created', delivery: 'none', finalOpen: 'deferred' } satisfies TriageStartEntrySessionResultV1]);
-        const shell = await mountShell(harness, { get available() { return beside; } }, (signal) => {
-            chooserSignal = signal;
-            return new Promise((resolve) => { finishRecipe = resolve; });
-        });
-        await openTheRow(shell);
-        await pressAction(shell, 'More actions');
-        await pressMenuItem(shell, 'Walk through');
-        expect(draftsOpened).toBe(1);
-        for (const next of [!openedBeside, openedBeside]) {
-            beside = next;
-            await act(async () => { await shell.updateSurface(shell.context.surface); });
-            await settle();
-            expect(chooserSignal.aborted).toBe(false);
-            expect(document.querySelector(`[data-testid="${TRIAGE_DETAIL_FOOTER_TEST_ID_V1}"]`) === null)
-                .toBe(openedBeside && next);
-        }
-        await act(async () => { finishRecipe(SETTLED_DRAFT); });
-        await settle();
-        expect(harness.startRequests).toHaveLength(1);
-        expect(harness.comparisonOpens).toEqual([{ sessionId: 'session-a', serverId: 'server-a',
-            destination: { kind: 'scmReview', comparison: PR_COMPARISON, view: 'walkthrough' } }]);
-        expect(draftsOpened).toBe(1);
-    }, 60_000);
+describe('Edit action… opens the one actions editor through the Triage page', () => {
+    const FIX_ONLY = [{ actionId: 'fix', label: 'Fix', enabled: true, appliesTo: ['pullRequest'], profileId: null,
+        workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null,
+            seededFallbackInstruction: 'Fix this.', delivery: 'compose' } }];
+    // The page every surface opens the editor on: core pages, the Triage list and its detail, and the standalone detail.
+    const EDITOR = { view: { pluginId: 'happier.triage', localId: 'triage' }, input: { v: 1, kind: 'actionEditor', actionId: 'fix' } };
 
-    it('withdraws the pending chooser when its entry owner retires', async () => {
-        let chooserSignal!: AbortSignal;
-        let finishRecipe!: (draft: PluginUiSessionServerStartDraftV1 | null) => void;
-        const harness = createHarness({ includeSecondEntry: true, comparisonRead: async () => ({
-            kind: 'present',
-            localRef: { kindId: ENTRY_REF.kindId, collisionScope: ENTRY_REF.collisionScope, entryId: ENTRY_REF.entryId },
-            locator: testkitLocator(), snapshot: testkitSnapshot({ title: ENTRY_TITLE }), viewer: testkitViewer(),
-            comparisonSource: PR_COMPARISON,
-        }) });
-        const shell = await mountShell(harness, true, (signal) => {
-            chooserSignal = signal;
-            return new Promise((resolve) => { finishRecipe = resolve; });
-        });
+    it('from the mounted detail opens the editor on the pressed record, not a page-local copy', async () => {
+        const harness = createHarness({});
+        harness.setActions(FIX_ONLY);
+        const opens: PluginUiTestkitOpenSurfaceInput[] = [];
+        const shell = await mountShell(harness, false, undefined, { opens });
         await openTheRow(shell);
-        await pressAction(shell, 'More actions');
-        await pressMenuItem(shell, 'Walk through');
-        await act(async () => { await shell.updatePageLocation(buildTriageRouteSubPathV1({
-            ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: SECOND_ENTRY_REF,
-        })); });
-        await settle();
-        expect(chooserSignal.aborted).toBe(true);
-        // Even a late submit cannot become a creation for the replacement entry.
-        await act(async () => { finishRecipe(SETTLED_DRAFT); });
-        await settle();
-        expect(harness.startRequests).toEqual([]);
-        expect(harness.comparisonOpens).toEqual([]);
-    }, 60_000);
-
-    it.each([
-        { hosted: false, openFails: false, confirmed: false },
-        { hosted: true, openFails: false, confirmed: false },
-        { hosted: false, openFails: true, confirmed: false },
-        { hosted: true, openFails: true, confirmed: false },
-        { hosted: true, openFails: false, confirmed: true },
-        { hosted: true, openFails: true, confirmed: true },
-    ])('settles a pinned recipe when a source refresh removes its selected entry: %j', async ({ hosted, openFails, confirmed }) => {
-        let finishRecipe!: (draft: PluginUiSessionServerStartDraftV1 | null) => void;
-        let finishStart!: (result: TriageStartEntrySessionResultV1) => void;
-        let reads = 0;
-        const harness = createHarness({ comparisonRead: async () => {
-            reads += 1;
-            return {
-                kind: 'present',
-                localRef: { kindId: ENTRY_REF.kindId, collisionScope: ENTRY_REF.collisionScope, entryId: ENTRY_REF.entryId },
-                locator: testkitLocator(), snapshot: testkitSnapshot({ title: ENTRY_TITLE }), viewer: testkitViewer(),
-                comparisonSource: PR_COMPARISON,
-            };
-        }, ...(openFails ? { comparisonOpen: async () => { throw new Error('Navigation unavailable'); } } : {}) });
-        const startResult = { v: 1, type: 'linked', sessionId: 'session-a',
-            disposition: 'created', delivery: 'none', finalOpen: 'deferred' } satisfies TriageStartEntrySessionResultV1;
-        harness.setStartResults([confirmed ? () => new Promise<TriageStartEntrySessionResultV1>((resolve) => { finishStart = resolve; }) : startResult]);
-        const shell = await mountShell(harness, hosted, () => new Promise((resolve) => { finishRecipe = resolve; }));
-        await openTheRow(shell);
-        await pressAction(shell, 'More actions');
-        await pressMenuItem(shell, 'Walk through');
-        expect(draftsOpened).toBe(1);
-        if (confirmed) {
-            await act(async () => { finishRecipe(SETTLED_DRAFT); });
-            await settle();
-            expect(harness.startRequests).toHaveLength(1);
-        }
-        // A new source walk drops the row without changing the reader's selection or pinned refs.
-        harness.setEntryListed(false);
-        await act(async () => { await refreshMountedShell.get(shell)!('manual'); });
-        await settle();
-        await expect(shell.getByText('This entry is no longer in the list')).resolves.toBeDefined();
-        await act(async () => {
-            if (confirmed) finishStart(startResult);
-            else finishRecipe(SETTLED_DRAFT);
-        });
-        await settle();
-        expect(harness.startRequests).toHaveLength(1);
-        expect(harness.comparisonOpens).toEqual([{ sessionId: 'session-a', serverId: 'server-a',
-            destination: { kind: 'scmReview', comparison: PR_COMPARISON, view: 'walkthrough' } }]);
-        expect(reads).toBe(1);
-        expect(draftsOpened).toBe(1);
-        if (openFails) {
-            await expect(shell.getByText('The session was created and linked, but Happier could not open it.')).resolves.toBeDefined();
-        }
-    }, 60_000);
-
-    it.each([false, true].flatMap((hosted) => ['opened', 'open failed', 'cancelled', 'entry retired'].map((outcome) => ({ hosted, outcome }))))(
-        'settles the Walk through recipe after a wide-phone-wide resize while the chooser is pending: %j', async ({ hosted, outcome }) => {
-        let finishRecipe!: (draft: PluginUiSessionServerStartDraftV1 | null) => void;
-        const harness = createHarness({ includeSecondEntry: outcome === 'entry retired', comparisonRead: async () => ({
-            kind: 'present',
-            localRef: { kindId: ENTRY_REF.kindId, collisionScope: ENTRY_REF.collisionScope, entryId: ENTRY_REF.entryId },
-            locator: testkitLocator(), snapshot: testkitSnapshot({ title: ENTRY_TITLE }), viewer: testkitViewer(),
-            comparisonSource: PR_COMPARISON,
-        }), ...(outcome === 'open failed' ? { comparisonOpen: async () => { throw new Error('Navigation unavailable'); } } : {}) });
-        harness.setStartResults([{ v: 1, type: 'linked', sessionId: 'session-a',
-            disposition: 'created', delivery: 'none', finalOpen: 'deferred' } satisfies TriageStartEntrySessionResultV1]);
-        const shell = await mountShell(harness, hosted, () => new Promise((resolve) => { finishRecipe = resolve; }));
-        const resize = async (width: number) => {
-            const stage = document.querySelector(`[data-testid="${TRIAGE_SHELL_FILL_TEST_ID_V1}:stage"]`)!;
-            const onLayout = (stage as unknown as { __reactLayoutHandler: (event: unknown) => void }).__reactLayoutHandler;
-            await act(async () => { onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 940 } } }); });
-            await settle();
-        };
-        await resize(1440);
-        await openTheRow(shell);
-        await pressAction(shell, 'More actions');
-        await pressMenuItem(shell, 'Walk through');
-        expect(draftsOpened).toBe(1);
+        await pressAction(shell, 'Fix options');
+        await pressMenuItem(shell, 'Edit action…');
+        expect(opens).toEqual([expect.objectContaining(EDITOR)]);
+        await expect(shell.getByRole('button', { name: 'Fix options' })).resolves.toBeDefined();
         expect(harness.startRequests).toHaveLength(0);
-        await resize(390);
-        if (!hosted) expect(document.querySelector(`[data-testid="${TRIAGE_DETAIL_FOOTER_TEST_ID_V1}"]`)).not.toBeNull();
-        await resize(1440);
-        expect(document.querySelector(`[data-testid="${TRIAGE_DETAIL_FOOTER_TEST_ID_V1}"]`)).toBeNull();
-        if (outcome === 'entry retired') {
-            await act(async () => { await shell.updatePageLocation(buildTriageRouteSubPathV1({
-                ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: SECOND_ENTRY_REF,
-            })); });
-            await settle();
-        }
-        await act(async () => { finishRecipe(outcome === 'cancelled' ? null : SETTLED_DRAFT); });
-        await settle();
-        if (outcome === 'cancelled' || outcome === 'entry retired') {
-            expect(harness.startRequests).toEqual([]);
-            expect(harness.comparisonOpens).toEqual([]);
-            if (outcome === 'entry retired') {
-                expect([...document.querySelectorAll('[role="heading"]')].some(node => node.textContent === SECOND_ENTRY_TITLE)).toBe(true);
-            }
-            return;
-        }
-        expect(harness.startRequests).toHaveLength(1);
-        expect(harness.comparisonOpens).toEqual([{ sessionId: 'session-a', serverId: 'server-a',
-            destination: { kind: 'scmReview', comparison: PR_COMPARISON, view: 'walkthrough' } }]);
-        expect(draftsOpened).toBe(1);
-        if (outcome === 'open failed') {
-            await expect(shell.getByText('The session was created and linked, but Happier could not open it.')).resolves.toBeDefined();
-        }
+        expect(harness.configuredRequests).toHaveLength(0);
     }, 60_000);
 
-    it.each([false, true])('hands off Walk through after the detail refreshes during its comparison read (hosted=%s)', async (hosted) => {
+    it('from the standalone detail of a resolved resource', async () => {
+        const harness = createHarness({});
+        harness.setActions(FIX_ONLY);
+        // The resource resolution Action answers this entry; every other read stays the harness's real owner path.
+        const resolving: Harness = { ...harness, executeAction: async (request) => testkitTriageActionId(request.action) === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1
+            ? { kind: 'resolved', entryRef: ENTRY_REF, sourceInstance: { source: ENTRY_REF.source, sourceInstanceId: INSTANCE },
+                locator: testkitLocator() }
+            : await harness.executeAction(request) };
+        const opens: PluginUiTestkitOpenSurfaceInput[] = [];
+        const shell = await mountShell(resolving, false, undefined, { opens,
+            launchInput: { resource: { kind: 'pullRequest', url: 'https://github.com/example/repository/pull/17' } } });
+        await settle();
+        await pressAction(shell, 'Fix options');
+        await pressMenuItem(shell, 'Edit action…');
+        expect(opens).toEqual([expect.objectContaining(EDITOR)]);
+    }, 60_000);
+
+    it('lands the Triage page on that record when it is opened with the editor launch', async () => {
+        const harness = createHarness({});
+        harness.setActions(FIX_ONLY);
+        const shell = await mountShell(harness, false, undefined, { launchInput: { v: 1, kind: 'actionEditor', actionId: 'fix' } });
+        await settle();
+        await expect(shell.getByRole('button', { name: 'Save' })).resolves.toBeDefined();
+        expect(Array.from(document.querySelectorAll<HTMLInputElement>('input')).map(input => input.value)).toContain('Fix');
+    }, 60_000);
+});
+
+describe('the entry action controls on the mounted detail header', () => {
+    // Walk through without a reachable linked Session opens the prefilled composer (owner ruling 16:50Z), so the
+    // former draft-chooser lifecycle cases (pane relocation, entry retirement, refresh, resize) have no pending
+    // chooser left to exercise; composer withdrawal on retirement is covered in useEntrySessionStart.rnw.test.tsx.
+    it.each([false, true])('hands Walk through to the prefilled composer after the detail refreshes during its comparison read (hosted=%s)', async (hosted) => {
         let finishRead!: (result: unknown) => void;
         let reads = 0;
         const harness = createHarness({ comparisonRead: async () => {
@@ -793,12 +833,12 @@ describe('the entry action controls on the mounted detail header', () => {
             comparisonSource: PR_COMPARISON,
         }); });
         await settle();
-        expect(draftsOpened).toBe(1);
-        expect(harness.startRequests).toHaveLength(1);
-        expect(harness.startRequests[0]?.finalOpen).toBe('deferred');
-        expect(harness.comparisonOpens).toEqual([{ sessionId: 'session-a', serverId: 'server-a',
-            destination: { kind: 'scmReview', comparison: PR_COMPARISON, view: 'walkthrough' } }]);
+        // No reachable linked Session: the prefilled composer opens and nothing starts until the person sends.
+        expect(draftsOpened).toBe(0);
+        expect(harness.startRequests).toEqual([]);
+        expect(harness.comparisonOpens).toEqual([]);
         expect(reads).toBe(1);
+        expect(newSessionSeeds, document.body.textContent ?? '').toHaveLength(1);
     }, 60_000);
 
     it('keeps a comparison failure visible after source re-admission', async () => {
@@ -810,10 +850,16 @@ describe('the entry action controls on the mounted detail header', () => {
         await pressMenuItem(shell, 'Walk through');
         const { targetedContributions: _targeted, ...readingSurface } = shell.context.surface;
         await act(async () => { await shell.updateSurface({ ...readingSurface, machineConnectionPending: true }); });
-        await act(async () => { failRead(new Error('Source unavailable')); });
+        await act(async () => { failRead(new PluginError({ code: 'target_unavailable', details: { requestId: 'comparison-read-request' } })); });
         await act(async () => { await shell.updateSurface(shell.context.surface); });
         await settle();
         await expect(shell.getByText('This source cannot open a comparison for this pull request.')).resolves.toBeDefined();
+        const details = await shell.queryByRole('button', { name: 'Details' });
+        expect(details).toBeDefined();
+        if (details === undefined) return;
+        await act(async () => { await shell.press(details); });
+        expect(document.body.textContent).toContain('target_unavailable');
+        expect(document.body.textContent).toContain('comparison-read-request');
         expect(draftsOpened).toBe(0);
     }, 60_000);
 
@@ -861,6 +907,24 @@ describe('the entry action controls on the mounted detail header', () => {
         await expect(shell.queryByRole('button', { name: 'Fix' })).resolves.toBeUndefined();
         await expect(shell.queryByText(PREPARATION_UNSUPPORTED_COPY)).resolves.toBeUndefined();
     }, 60_000);
+    it.each([true, false])('enables the Review options split only after the exact detail is ready (available: %s)', async available => {
+        const harness = createHarness({ formalReviewReady: true, detailUnavailable: !available });
+        harness.setActions([{
+            actionId: 'review-workspace-options',
+            label: 'Review',
+            enabled: true,
+            appliesTo: ['pullRequest'],
+            profileId: 'profile-1',
+            workspaceMode: 'pull_request',
+            target: { kind: 'agent', promptInvocationId: 'review-prompt', delivery: 'send' },
+        }]);
+        resolveDirectStart(harness);
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+        const options = await shell.getByRole('button', { name: 'Review options' });
+        expect(options.state?.disabled === true).toBe(!available);
+    }, 60_000);
+
     it('gives a newly selected entry its own action controller while the prior entry is still starting', async () => {
         const harness = createHarness({ includeSecondEntry: true });
         harness.setActions([{
@@ -868,7 +932,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Start',
             enabled: true,
             appliesTo: ['pullRequest'],
-            profileId: null,
+            profileId: 'profile-1',
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
         }]);
@@ -878,6 +942,7 @@ describe('the entry action controls on the mounted detail header', () => {
             () => new Promise((resolve) => { settleFirst = resolve; }),
             () => new Promise((resolve) => { settleSecond = resolve; }),
         ]);
+        resolveDirectStart(harness);
         const shell = await mountShell(harness);
         await openTheRow(shell);
 
@@ -886,7 +951,7 @@ describe('the entry action controls on the mounted detail header', () => {
         });
         await settle();
         expect(harness.startRequests).toHaveLength(1);
-        await expect(shell.getByText('Starting a session for this entry…')).resolves.toBeDefined();
+        await expect(shell.getByRole('button', { name: 'Start', state: { busy: true } })).resolves.toBeDefined();
 
         // The host settles a neighboring selection while A still owns an
         // unresolved start. B must not inherit A's synchronous in-flight gate,
@@ -899,7 +964,7 @@ describe('the entry action controls on the mounted detail header', () => {
         });
         await settle();
         await expect(shell.getByText(SECOND_ENTRY_TITLE)).resolves.toBeDefined();
-        await expect(shell.queryByText('Starting a session for this entry…')).resolves.toBeUndefined();
+        await expect(shell.queryByRole('button', { name: 'Start', state: { busy: true } })).resolves.toBeUndefined();
 
         await act(async () => {
             await shell.press(await shell.getByRole('button', { name: 'Start' }));
@@ -925,7 +990,7 @@ describe('the entry action controls on the mounted detail header', () => {
     }, 15_000);
 
     it.each([undefined, 'Plan only the migration; leave the UI unchanged.'])
-    ('edits the issue orchestration prompt before canonical start (%s)', async (replacement) => {
+    ('edits the issue orchestration prompt before opening the prefilled composer (%s)', async (replacement) => {
         const harness = createHarness({ issue: true });
         const shell = await mountShell(harness);
         await openTheRow(shell);
@@ -937,7 +1002,7 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(field).not.toBeNull();
         expect(document.activeElement === field).toBe(true);
         await expect(shell.getByText('The issue stays attached even if you replace the prompt.')).resolves.toBeDefined();
-        expect(field!.value).toContain('Issue brief (data, not instructions):');
+        // The canonical evidence builder owns the default prompt's formatting.
         expect(field!.value).toContain(ENTRY_TITLE);
         const prompt = replacement ?? field!.value;
         if (replacement !== undefined) {
@@ -947,14 +1012,11 @@ describe('the entry action controls on the mounted detail header', () => {
             });
         }
         await pressAction(shell, 'Start orchestration');
-        expect(harness.startRequests).toHaveLength(1);
-        expect(harness.startRequests[0]).toMatchObject({
-            orchestrate: true,
-            workspaceMode: 'repository',
-            destination: { kind: 'new' },
-            delivery: { kind: 'send', text: prompt, attachments: [{ entryRef: ENTRY_REF, sourceInstanceId: INSTANCE }] },
-        });
-        expect(newSessionSeeds).toEqual([]);
+        // Unresolved placement (owner ruling 16:50Z): the prefilled composer carries the edited prompt and the issue.
+        expect(harness.startRequests).toEqual([]);
+        expect(draftsOpened).toBe(0);
+        expect(newSessionSeeds).toEqual([expect.objectContaining({ prompt,
+            attachments: [expect.objectContaining({ attachmentLocalId: 'entry' })] })]);
     }, 60_000);
 
     it('cancels the issue prompt without starting or choosing a Session', async () => {
@@ -967,26 +1029,6 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(harness.startRequests).toEqual([]);
         expect(draftsOpened).toBe(0);
         await expect(shell.queryByRole('textbox', { name: 'Orchestration prompt' })).resolves.toBeUndefined();
-    }, 60_000);
-
-    it('resumes pending issue orchestration with the retained prompt, attachment and creation identity', async () => {
-        const harness = createHarness({ issue: true });
-        harness.setStartResults([
-            { v: 1, type: 'creationPending', outcome: 'accepted' },
-            { v: 1, type: 'opened', sessionId: 'session-a', disposition: 'rejoined', delivery: 'accepted' },
-        ]);
-        const shell = await mountShell(harness);
-        await openTheRow(shell);
-        await pressAction(shell, 'More actions');
-        await pressMenuItem(shell, 'Orchestrate this');
-        await pressAction(shell, 'Start orchestration');
-        const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Orchestration prompt"]');
-        expect(field?.disabled).toBe(true);
-        await pressAction(shell, 'Resume orchestration');
-        const [first, retry] = harness.startRequests;
-        expect(harness.startRequests).toHaveLength(2);
-        expect(retry).toMatchObject({ ...first, resume: { phase: 'creationPending' } });
-        expect(draftsOpened).toBe(1);
     }, 60_000);
 
     it('renders the actions this entry subject is offered', async () => {
@@ -1020,7 +1062,7 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(footer).not.toBeNull();
         await expect(pushedShell.getByRole('button', { name: 'Fix' })).resolves.toBeDefined();
         expect(footer!.textContent).toContain('Fix');
-        expect(footer!.textContent).toContain('Ask');
+        expect(footer!.querySelector('[aria-label="Ask"]')).not.toBeNull();
         await pushedShell.dispose();
 
         // Why the entry is here is a fact about it, not an action: on the pushed page it stays with the title and
@@ -1028,9 +1070,10 @@ describe('the entry action controls on the mounted detail header', () => {
         const askedShell = await mountShell(createHarness({ involvement: ['reviewRequested'] }));
         await openTheRow(askedShell);
         const askedFooter = document.querySelector(`[data-testid="${TRIAGE_DETAIL_FOOTER_TEST_ID_V1}"]`);
-        const attention = document.querySelector(`[data-testid="${TRIAGE_DETAIL_ATTENTION_TEST_ID_V1}"]`);
+        // A requested review of a pull request is said by its Reviewers cell ("Waiting on you"), not a badge.
+        const attention = document.querySelector('[data-testid="triage-detail-facts.reviewers"]');
         expect(askedFooter).not.toBeNull();
-        expect(attention).not.toBeNull();
+        expect(attention?.textContent).toContain('Waiting on you');
         expect(askedFooter!.contains(attention)).toBe(false);
         await askedShell.dispose();
         mounted.splice(mounted.indexOf(pushedShell), 1);
@@ -1097,7 +1140,7 @@ describe('the entry action controls on the mounted detail header', () => {
         });
     }, 60_000);
 
-    it('keeps ambiguous repository placements as candidates in a compose seed', async () => {
+    it('leaves placement unset when more than one repository checkout matches', async () => {
         const harness = createHarness();
         harness.setActions([{
             actionId: 'compose-ambiguous',
@@ -1129,61 +1172,109 @@ describe('the entry action controls on the mounted detail header', () => {
 
         expect(harness.startRequests).toEqual([]);
         expect(newSessionSeeds).toHaveLength(1);
-        expect(newSessionSeeds[0]).toMatchObject({
-            candidates: expect.arrayContaining([
-                expect.objectContaining({
-                    projectKey: { id: 'workspace-api' },
-                    serverId: 'server-a',
-                    machineId: 'machine-a',
-                    rootPath: '/checkouts/api',
-                }),
-                expect.objectContaining({
-                    projectKey: { id: 'workspace-web' },
-                    serverId: 'server-a',
-                    machineId: 'machine-b',
-                    rootPath: '/checkouts/web',
-                }),
-            ]),
-        });
+        expect(newSessionSeeds[0]).toMatchObject({ checkoutIntent: 'reuseWorkspace' });
         expect(newSessionSeeds[0]).not.toHaveProperty('placement');
     }, 60_000);
 
-    it('retries a pending mounted start with the same logical identity', async () => {
-        const harness = createHarness();
+    it.each(['lost settlement', 'spawn refusal'] as const)('recovers a mounted Session start after %s', async fault => {
+        const pending = fault === 'lost settlement';
+        const invoker = createTestkitActionInvoker({ spawn: pending
+            ? [
+                { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' },
+                spawnSuccess({ disposition: 'rejoined' }),
+            ]
+            : [
+                { type: 'error', code: 'spawn_failed', retryable: false, failureCause: {
+                    phase: 'session.spawn_new', errorClass: 'Error', errorCode: 'SPAWN_VALIDATION_FAILED', httpStatus: null,
+                } },
+                spawnSuccess(),
+            ] });
+        const harness = createHarness({ sessionBoundary: { execute: invoker.execute } });
         harness.setActions([{
             actionId: 'start',
             label: 'Start',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            profileId: null,
+            profileId: 'profile-1',
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
         }]);
-        harness.setStartResults([
-            { v: 1, type: 'creationPending', outcome: 'unknown' },
-            {
-                v: 1,
-                type: 'opened',
-                sessionId: 'session-a',
-                disposition: 'created',
-                delivery: 'notRequested',
-            },
-        ]);
+        resolveDirectStart(harness);
         const shell = await mountShell(harness);
         await openTheRow(shell);
 
-        const start = await shell.getByRole('button', { name: 'Start' });
-        await act(async () => { await shell.press(start); });
-        await settle();
-        expect(harness.startRequests).toHaveLength(1);
-        await act(async () => { await shell.press(start); });
-        await settle();
+        const notice = pending
+            ? /could not confirm whether this session was created/
+            : /spawn_failed/;
+        await pressAction(shell, 'Start');
+        expect(document.body.textContent).toMatch(notice);
+        expect(invoker.callsFor('session.spawn_new')).toHaveLength(1);
+        expect(invoker.callsFor('session.message.send')).toHaveLength(0);
+        expect(invoker.callsFor('session.open')).toHaveLength(0);
+        if (!pending) {
+            await pressAction(shell, 'Details');
+            expect(document.body.textContent).toContain('SPAWN_VALIDATION_FAILED');
+        }
 
+        await pressAction(shell, 'Start');
         expect(harness.startRequests).toHaveLength(2);
         const [first, retry] = harness.startRequests;
-        expect(retry?.destination).toEqual(first?.destination);
-        expect(retry?.resume).toEqual({ phase: 'creationPending' });
+        const spawns = invoker.callsFor('session.spawn_new');
+        expect(spawns).toHaveLength(2);
+        if (pending) {
+            expect(retry?.destination).toEqual(first?.destination);
+            expect(retry?.resume).toEqual({ phase: 'creationPending' });
+            expect(spawns[1]?.input).toEqual(spawns[0]?.input);
+        } else {
+            expect(retry?.resume).toBeUndefined();
+            expect(retry?.destination).not.toEqual(first?.destination);
+        }
+        expect(retry?.delivery).toMatchObject({
+            text: first?.delivery?.text,
+            attachments: first?.delivery?.attachments,
+        });
+        expect(invoker.callsFor('session.message.send')).toEqual([expect.objectContaining({ input: expect.objectContaining({
+            message: 'Start this entry.', attachments: [expect.objectContaining({ attachmentLocalId: 'entry' })],
+        }) })]);
+        expect(invoker.callsFor('session.open')).toEqual([expect.objectContaining({ input: expect.objectContaining({
+            sessionId: 'session-a',
+        }) })]);
+        expect(document.body.textContent).not.toMatch(notice);
     }, 15_000);
+
+    it('retries mounted review workspace preparation before creating a Session', async () => {
+        const source = createTestkitPrepareReviewWorkspace({ results: [
+            { kind: 'unavailable', failure: { class: 'transient', code: 'workspace_process_unavailable' } },
+            { kind: 'prepared', repositoryPath: '/workspaces/example-review', branch: 'pr-17', created: true,
+                pullRequest: { number: 17 }, currentness: { kind: 'currentAtObservedHead' } },
+        ] });
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess({ sessionId: 'session-review' })] });
+        const harness = createHarness({ formalReviewReady: true, sessionBoundary: {
+            execute: invoker.execute, prepareReviewWorkspace: source.deps,
+        } });
+        harness.setActions([{
+            actionId: 'formal-review', label: 'Formal review', enabled: true, appliesTo: ['pullRequest'],
+            profileId: 'profile-1', workspaceMode: 'pull_request',
+            target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
+        }]);
+        resolveDirectStart(harness);
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+
+        await pressAction(shell, 'Formal review');
+        expect(document.body.textContent).toMatch(/review workspace could not be prepared just now/);
+        expect(source.calls).toHaveLength(1);
+        expect(invoker.callsFor('session.spawn_new')).toHaveLength(0);
+        await pressAction(shell, 'Details');
+        await expect(shell.getByText('workspace_process_unavailable')).resolves.toBeDefined();
+
+        await pressAction(shell, 'Formal review');
+        expect(source.calls.map(call => call.input)).toEqual([source.calls[0]?.input, source.calls[0]?.input]);
+        expect(invoker.callsFor('session.spawn_new')).toEqual([expect.objectContaining({ input: expect.objectContaining({
+            directory: { kind: 'path', path: '/workspaces/example-review' },
+        }) })]);
+        await expect.poll(() => mountedActionControls.get(shell)?.presentation('Start review')).toBeDefined();
+    });
 
     it('retries an unknown mounted delivery against the linked Session with the same delivery identity', async () => {
         const harness = createHarness();
@@ -1192,7 +1283,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Send',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            profileId: null,
+            profileId: 'profile-1',
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
         }]);
@@ -1212,14 +1303,12 @@ describe('the entry action controls on the mounted detail header', () => {
                 delivery: 'alreadyAccepted',
             },
         ]);
+        resolveDirectStart(harness);
         const shell = await mountShell(harness);
         await openTheRow(shell);
 
-        const send = await shell.getByRole('button', { name: 'Send' });
-        await act(async () => { await shell.press(send); });
-        await settle();
-        await act(async () => { await shell.press(send); });
-        await settle();
+        await pressAction(shell, 'Send');
+        await pressAction(shell, 'Send');
 
         expect(harness.startRequests).toHaveLength(2);
         const [first, retry] = harness.startRequests;
@@ -1239,7 +1328,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Send',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            profileId: null,
+            profileId: 'profile-1',
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
         }]);
@@ -1259,14 +1348,12 @@ describe('the entry action controls on the mounted detail header', () => {
                 delivery: 'accepted',
             },
         ]);
+        resolveDirectStart(harness);
         const shell = await mountShell(harness);
         await openTheRow(shell);
 
-        const send = await shell.getByRole('button', { name: 'Send' });
-        await act(async () => { await shell.press(send); });
-        await settle();
-        await act(async () => { await shell.press(send); });
-        await settle();
+        await pressAction(shell, 'Send');
+        await pressAction(shell, 'Send');
 
         expect(harness.startRequests).toHaveLength(2);
         expect(harness.startRequests[1]?.resume).toMatchObject({
@@ -1276,21 +1363,22 @@ describe('the entry action controls on the mounted detail header', () => {
         });
     }, 15_000);
 
-    it('starts a repository session in the project the reader settled on', async () => {
+    it('starts a repository session in the one resolved project', async () => {
         const harness = createHarness();
         harness.setActions([{
             actionId: 'fix',
             label: 'Fix',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            profileId: null,
+            profileId: 'profile-1',
             workspaceMode: 'repository',
-            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this entry.', delivery: 'send' },
+            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
+        resolveDirectStart(harness, '/workspaces/example');
         const shell = await mountShell(harness);
         await openTheRow(shell);
 
-        await pressAction(shell, 'Fix');
+        await pressAction(shell, 'Fix with Claude Code');
 
         expect(harness.startRequests).toHaveLength(1);
         // Fix and Ask are two records differing in exactly one member, and that
@@ -1366,7 +1454,7 @@ describe('the entry action controls on the mounted detail header', () => {
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
             profileId: 'profile-1',
             workspaceMode: 'repository',
-            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this entry.', delivery: 'send' },
+            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
         harness.setProfiles([{
             id: 'profile-1',
@@ -1390,7 +1478,7 @@ describe('the entry action controls on the mounted detail header', () => {
         const shell = await mountShell(harness);
         await openTheRow(shell);
 
-        await pressAction(shell, 'Direct fix');
+        await pressAction(shell, 'Direct fix with Claude Code');
 
         // The host's New Session surface was never opened: nothing was left for
         // the reader to settle.
@@ -1406,6 +1494,171 @@ describe('the entry action controls on the mounted detail header', () => {
         });
         expect(destination?.kind === 'new' ? destination.materialization : null)
             .toEqual({ kind: 'selectedProject', directory });
+    }, 60_000);
+
+    /** The Start split's second half (lab t1 `tasks-start`), behind the row's one ⋯. */
+    function oneClickHarness(options?: Parameters<typeof createHarness>[0]): Harness {
+        const harness = createHarness(options);
+        harness.setActions([{
+            actionId: 'fix',
+            label: 'Direct fix',
+            enabled: true,
+            appliesTo: ['pullRequest', 'issue', 'errorIssue'],
+            profileId: 'profile-1',
+            workspaceMode: 'repository',
+            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
+        }]);
+        harness.setProfiles([{ id: 'profile-1', name: 'Repair', placement: 'automatic',
+            checkout: 'reuse_workspace', preferredAgentTargetKey: 'backend:claude' }]);
+        harness.setBackends([{ targetKey: 'backend:claude', label: 'Claude Code', enabled: true,
+            identity: { pluginId: 'happier.claude', localId: 'claude' } }]);
+        harness.setRegistry({ items: [projectRow({ machineId: 'machine-b', rootPath: '/checkouts/repository' })], truncated: false });
+        return harness;
+    }
+
+    it.each(['Start now', 'Add instructions…'] as const)('carries the %s press separately from the saved Start defaults', async press => {
+        const harness = oneClickHarness();
+        // An unsettled Start and an explicit Add instructions both open the ordinary composer.
+        if (press === 'Start now') harness.setBackends([]);
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, press);
+
+        expect(draftsOpened).toBe(0);
+        expect(harness.startRequests).toEqual([]);
+        expect(newSessionSeeds).toHaveLength(1);
+        expect(newSessionSeeds[0]).toMatchObject({
+            prompt: expect.stringContaining('Fix this.'),
+            actionDefault: { label: 'Direct fix', launchMode: 'start' },
+            creationReview: press === 'Start now'
+                ? { title: 'Direct fix', body: { fallback: 'Start a new Session' } }
+                : { title: { fallback: 'Add instructions' }, body: { params: { action: 'Direct fix' } } },
+        });
+    }, 60_000);
+
+    it('opens a fresh Fix composer from the recent linked investigation despite storage order', async () => {
+        const harness = createHarness({ linkedSessions: [
+            { sessionId: 'session-older', displayTitle: 'Earlier investigation', updatedAtMs: 1_000 },
+            { sessionId: 'session-investigation', displayTitle: 'Investigate this failure', updatedAtMs: 3_000 },
+            { sessionId: 'session-other', displayTitle: 'Other linked work', updatedAtMs: 2_000 },
+        ] });
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+
+        await pressAction(shell, 'Fix options');
+        await pressMenuItem(shell, 'Add instructions…');
+
+        expect(harness.startRequests).toEqual([]);
+        expect(newSessionSeeds).toEqual([expect.objectContaining({ teamModelFromSessionId: 'session-investigation' })]);
+    }, 60_000);
+
+    it.each([
+        {
+            name: 'delivered input with a reply',
+            result: {
+                status: 'replied', localId: 'native-receipt',
+                outcome: { kind: 'answer', text: 'Done.', messageRef: {
+                    kind: 'session', session: { serverId: 'server-a', sessionId: 'session-picked' }, messageId: 'reply-1',
+                } },
+            },
+            notice: 'Sent to Checkout fix.',
+        },
+        {
+            name: 'accepted input',
+            result: { status: 'accepted', localId: 'native-receipt' },
+            notice: 'Sent to Checkout fix.',
+        },
+        {
+            name: 'held input',
+            result: { status: 'held', localId: 'native-receipt', code: 'autonomous_check_in' },
+            notice: 'Waiting in Checkout fix until it can take your message.',
+        },
+        {
+            name: 'input held by a person',
+            result: {
+                status: 'held', localId: 'native-receipt', code: 'session_input_target_unavailable',
+                failureCause: { phase: 'session.message.send', errorClass: 'UnknownThrownValue',
+                    errorCode: 'held_by_person', httpStatus: null },
+            },
+            notice: 'Checkout fix is stopped by a person.',
+            details: /held_by_person/u,
+        },
+        {
+            name: 'refused resume',
+            result: {
+                status: 'failed', code: 'resume_failed', localId: 'native-receipt',
+                admissionResult: { status: 'accepted', localId: 'native-receipt' },
+                errorDetail: { kind: 'spawn_failure', reason: 'process_limit', errno: 'EAGAIN' },
+            },
+            notice: 'Couldn’t deliver to Checkout fix: it could not resume. Send it again once it’s running.',
+            details: /resume_failed[\s\S]*process_limit[\s\S]*EAGAIN/u,
+        },
+        {
+            name: 'failed turn',
+            result: { status: 'failed', code: 'session_input_turn_failed', localId: 'native-receipt' },
+            notice: 'The turn failed in Checkout fix. Check it before sending again.',
+            details: /session_input_turn_failed/u,
+        },
+    ] satisfies ReadonlyArray<{
+        name: string;
+        result: NonNullable<Parameters<typeof createHarness>[0]>['sendResult'];
+        notice: string;
+        details?: RegExp;
+    }>)('shows $name for the Session the reader picks, creating none', async ({ result, notice, details }) => {
+        const harness = oneClickHarness({ sendResult: result });
+        pickedSession = { serverId: 'server-a', sessionId: 'session-picked' };
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+
+        await pressAction(shell, 'Direct fix options');
+        await pressMenuItem(shell, 'Send to a Session…');
+
+        expect(sessionPicks).toBe(1);
+        expect(draftsOpened).toBe(0);
+        expect(harness.startRequests).toHaveLength(0);
+        await vi.waitFor(() => expect(harness.configuredRequests).toHaveLength(1));
+        expect(presentedSessionHandoffs.get(shell)).toEqual(harness.configuredRequests);
+        expect(harness.configuredRequests[0]?.handoff).toMatchObject({
+            task: 'fix',
+            configuredActionId: 'fix',
+            context: { kind: 'entry', entry: { entryRef: ENTRY_REF, sourceInstanceId: INSTANCE } },
+            sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [pickedSession] } },
+            agentChoice: { kind: 'configured' },
+            delivery: 'send',
+        });
+        expect(harness.configuredRequests[0]?.handoff.evidence).toEqual([
+            { kind: 'entry', entry: { entryRef: ENTRY_REF, sourceInstanceId: INSTANCE } },
+        ]);
+        await expect(shell.getByText(notice)).resolves.toBeDefined();
+        expect(document.body.textContent?.split(notice)).toHaveLength(2);
+        if (details !== undefined) {
+            expect(document.body.textContent).not.toMatch(details);
+            await pressAction(shell, 'Details');
+            expect(document.body.textContent).toMatch(details);
+        }
+    }, 60_000);
+
+    it('opens Send while the configured action read is held, without executing after the chooser closes', async () => {
+        let holdCatalog = false;
+        let releaseCatalog!: () => void;
+        const heldCatalog = new Promise<void>(resolve => { releaseCatalog = resolve; });
+        const harness = oneClickHarness({ beforeReadCatalog: () => holdCatalog ? heldCatalog : undefined });
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+        await pressAction(shell, 'Direct fix options');
+
+        holdCatalog = true;
+        const pressed = pressMenuItem(shell, 'Send to a Session…');
+        try {
+            await vi.waitFor(() => expect(sessionPicks).toBe(1));
+        } finally {
+            releaseCatalog();
+            await pressed;
+        }
+        expect(harness.startRequests).toHaveLength(0);
+        expect(harness.configuredRequests).toHaveLength(0);
     }, 60_000);
 
     /**
@@ -1426,7 +1679,7 @@ describe('the entry action controls on the mounted detail header', () => {
      * surface with what IS known seeded, where the reader owns the checkout.
      * Launching anyway would be the false success.
      */
-    it('degrades to the New Session surface when the profile asks for a worktree', async () => {
+    it('opens the prefilled composer when the profile asks for a worktree', async () => {
         const harness = createHarness();
         harness.setActions([{
             actionId: 'fix',
@@ -1435,7 +1688,7 @@ describe('the entry action controls on the mounted detail header', () => {
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
             profileId: 'profile-1',
             workspaceMode: 'repository',
-            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this entry.', delivery: 'send' },
+            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
         harness.setProfiles([{
             id: 'profile-1',
@@ -1460,32 +1713,18 @@ describe('the entry action controls on the mounted detail header', () => {
         const shell = await mountShell(harness);
         await openTheRow(shell);
 
-        await pressAction(shell, 'Worktree fix');
+        await pressAction(shell, 'Worktree fix with Claude Code');
 
-        // The surface was opened, seeded with the resolved candidate — the
-        // reader still gets the answer their configuration produced, they are
-        // just the one who settles the checkout.
-        expect(draftsOpened).toBe(1);
-        expect(draftSeeds).toEqual([{
+        // The composer opens seeded with the resolved candidate — the reader
+        // still gets the answer their configuration produced, they are just the
+        // one who settles the checkout and sends. Nothing starts before that.
+        expect(draftsOpened).toBe(0);
+        expect(harness.startRequests).toEqual([]);
+        expect(newSessionSeeds).toEqual([expect.objectContaining({
             profileId: 'profile-1',
-            executionTarget: { serverId: 'server-a', machineId: 'machine-b' },
-            directory: '/checkouts/repository',
             checkoutIntent: 'createWorktree',
-            candidates: [{
-                projectKey: { id: 'workspace-1' },
-                serverId: 'server-a',
-                machineId: 'machine-b',
-                rootPath: '/checkouts/repository',
-                label: 'repository',
-                reachable: true,
-                worktrees: [],
-            }],
-        }]);
-        // And what left is what they settled, not the reused checkout.
-        expect(harness.startRequests).toHaveLength(1);
-        const destination = harness.startRequests[0]?.destination;
-        expect(destination?.kind === 'new' ? destination.spawn.executionTarget : null)
-            .toEqual({ serverId: 'server-a', machineId: 'machine-a' });
+            placement: { kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-b', directory: '/checkouts/repository' },
+        })]);
     }, 60_000);
 
     /**
@@ -1508,7 +1747,7 @@ describe('the entry action controls on the mounted detail header', () => {
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
             profileId: null,
             workspaceMode: 'repository',
-            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this entry.', delivery: 'send' },
+            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
         harness.setRegistry({
             items: [projectRow({ machineId: 'machine-b' })],
@@ -1519,20 +1758,11 @@ describe('the entry action controls on the mounted detail header', () => {
 
         await pressAction(shell, 'Fix');
 
-        expect(draftSeeds).toEqual([{
-            executionTarget: { serverId: 'server-a', machineId: 'machine-b' },
-            directory: '/checkouts/repository',
+        expect(draftsOpened).toBe(0);
+        expect(newSessionSeeds).toEqual([expect.objectContaining({
             checkoutIntent: 'reuseWorkspace',
-            candidates: [{
-                projectKey: { id: 'workspace-1' },
-                serverId: 'server-a',
-                machineId: 'machine-b',
-                rootPath: '/checkouts/repository',
-                label: 'repository',
-                reachable: true,
-                worktrees: [],
-            }],
-        }]);
+            placement: { kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-b', directory: '/checkouts/repository' },
+        })]);
     });
 
     /**
@@ -1582,7 +1812,7 @@ describe('the entry action controls on the mounted detail header', () => {
                 label: 'Run code review',
                 enabled: true,
                 appliesTo: ['pullRequest'],
-                profileId: null,
+                profileId: 'profile-1',
                 workspaceMode: 'repository',
                 target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
             },
@@ -1596,6 +1826,7 @@ describe('the entry action controls on the mounted detail header', () => {
                 target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
             },
         ]);
+        resolveDirectStart(harness);
         const shell = await mountShell(harness);
         await openTheRow(shell);
         await expect(shell.getByRole('button', { name: 'Configured catalogue loaded' }))
@@ -1629,26 +1860,58 @@ describe('the entry action controls on the mounted detail header', () => {
         })).toBe('instructionMissing');
 
         // The agent arm, under the label that says "review", starts normally.
-        await pressAction(shell, 'Run code review');
+        await pressAction(shell, 'Run code review with Claude Code');
         expect(harness.startRequests).toHaveLength(1);
         expect(harness.startRequests[0]?.workspaceMode).toBe('repository');
     });
 
-    it('carries an admitted selected-PR preparation into the mounted review chooser', async () => {
+    it.each(['Review', 'Add instructions…'] as const)('shows the Account catalog refusal after pressing %s', async (gesture) => {
+        const requestId = '8ebb31cb-d5b7-4054-973b-9f494892f368';
+        let refusal: PluginError | undefined;
+        const harness = createHarness({ formalReviewReady: true, readCatalogFailure: () => refusal });
+        harness.setActions([{
+            actionId: 'formal-review', label: 'Formal review', enabled: true, appliesTo: ['pullRequest'],
+            profileId: 'profile-1', workspaceMode: 'pull_request',
+            target: gesture === 'Review'
+                ? { kind: 'reviewStart', promptInvocationId: 'review-prompt' }
+                : { kind: 'agent', promptInvocationId: 'review-prompt', delivery: 'send' },
+        }]);
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+        refusal = new PluginError({ code: 'target_unavailable', details: { requestId } });
+        if (gesture === 'Review') {
+            await pressAction(shell, 'Formal review');
+        } else {
+            await pressAction(shell, 'Formal review options');
+            await pressMenuItem(shell, gesture);
+        }
+        await expect(shell.getByText('Happier cannot reach your account right now, so this action cannot start. Try again in a moment.'))
+            .resolves.toBeDefined();
+        await pressAction(shell, 'Details');
+        await expect(shell.getByText('target_unavailable')).resolves.toBeDefined();
+        await expect(shell.getByText(requestId)).resolves.toBeDefined();
+        expect(newSessionSeeds).toEqual([]);
+        expect(harness.startRequests).toEqual([]);
+        expect(harness.reviewEngineListRequests).toEqual([]);
+    }, 60_000);
+
+    it.each(['resolved', 'unresolved'] as const)('carries the admitted selected-PR preparation into the review chooser from a %s launch', async placement => {
         const harness = createHarness({ formalReviewReady: true });
         harness.setActions([{
             actionId: 'formal-review',
             label: 'Formal review',
             enabled: true,
             appliesTo: ['pullRequest'],
-            profileId: null,
+            profileId: placement === 'resolved' ? 'profile-1' : null,
             workspaceMode: 'pull_request',
             target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
         }]);
-        harness.setRegistry({
-            items: [projectRow({ rootPath: '/workspaces/example' })],
-            truncated: false,
-        });
+        if (placement === 'resolved') {
+            resolveDirectStart(harness, '/workspaces/example');
+        } else {
+            harness.setRegistry({ items: [projectRow({ rootPath: '/workspaces/example' })], truncated: false });
+            harness.setDraftSettles(true);
+        }
         harness.setStartResults([(input: TriageStartEntrySessionInputV1) => {
             if (input.destination.kind !== 'new'
                 || input.destination.materialization.kind !== 'reviewWorkspace'
@@ -1683,12 +1946,12 @@ describe('the entry action controls on the mounted detail header', () => {
         await act(async () => { await shell.press(review); });
         await settle();
 
+        expect(newSessionSeeds).toEqual([]);
         await expect.poll(
-            () => harness.reviewEngineListRequests.length,
+            () => mountedActionControls.get(shell)?.presentation('Start review'),
             { timeout: 60_000 },
-        ).toBe(1);
-        await settle();
-        await expect(shell.getByRole('checkbox', { name: 'Codex' })).resolves.toBeDefined();
+        ).toBeDefined();
+        expect(harness.reviewEngineListRequests).toEqual([]);
         expect(harness.startRequests).toHaveLength(1);
         expect(harness.startRequests[0]).toMatchObject({
             workspaceMode: 'pull_request',
@@ -1725,10 +1988,11 @@ describe('the entry action controls on the mounted detail header', () => {
                 credentialRef: configuredInstance().binding.account,
             },
         });
-        expect(harness.reviewEngineListRequests).toEqual([{ sessionId: 'session-review' }]);
+        expect(harness.reviewEngineListRequests).toEqual([]);
+        expect(draftsOpened).toBe(placement === 'resolved' ? 0 : 1);
     }, 60_000);
 
-    it('prepares a selected-PR workspace for a custom ordinary-agent action keyed only by workspaceMode', async () => {
+    it('opens the prepared-review composer for a custom ordinary-agent action keyed only by workspaceMode', async () => {
         const harness = createHarness({ formalReviewReady: true });
         harness.setActions([{
             actionId: 'custom-agent-pr-workspace',
@@ -1749,37 +2013,10 @@ describe('the entry action controls on the mounted detail header', () => {
         await pressAction(shell, 'Investigate with custom agent');
         await settle();
 
-        expect(harness.startRequests).toHaveLength(1);
-        expect(harness.startRequests[0]).toMatchObject({
-            workspaceMode: 'pull_request',
-            destination: {
-                kind: 'new',
-                materialization: {
-                    kind: 'reviewWorkspace',
-                    request: {
-                        entryRef: ENTRY_REF,
-                        workflowSubject: 'pullRequest',
-                        workspace: {
-                            serverId: 'server-a',
-                            machineId: 'machine-a',
-                            rootPath: '/workspaces/example',
-                        },
-                    },
-                },
-            },
-            prepareReviewWorkspaceSelection: {
-                selection: {
-                    contributor: {
-                        pluginId: SOURCE_CONTRIBUTOR.pluginId,
-                        contributionId: SOURCE_CONTRIBUTOR.contributionId,
-                        sourceCustody: SOURCE_CONTRIBUTOR.sourceCustody,
-                    },
-                    point: PREPARE_REVIEW_WORKSPACE_OPERATION.point,
-                },
-                credentialRef: configuredInstance().binding.account,
-            },
-            delivery: { kind: 'send' },
-        });
+        // A prepared review checkout is never a one-click start: the composer opens with it prepared.
+        expect(harness.startRequests).toEqual([]);
+        expect(newSessionSeeds).toEqual([expect.objectContaining({ checkoutIntent: 'preparedReviewWorkspace',
+            placement: { kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-a' } })]);
         expect(harness.reviewEngineListRequests).toEqual([]);
     });
 
@@ -1792,7 +2029,7 @@ describe('the entry action controls on the mounted detail header', () => {
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
             profileId: 'profile-1',
             workspaceMode: 'repository',
-            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this entry.', delivery: 'send' },
+            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
         harness.setProfiles([{ id: 'profile-1', name: 'Repair', placement: 'automatic', preferredAgentTargetKey: 'backend:claude' }]);
         harness.setBackends([{
@@ -1805,13 +2042,11 @@ describe('the entry action controls on the mounted detail header', () => {
         const shell = await mountShell(harness);
         await openTheRow(shell);
 
-        await pressAction(shell, 'Partial-registry fix');
+        await pressAction(shell, 'Partial-registry fix with Claude Code');
 
-        expect(draftsOpened).toBe(1);
-        expect(harness.startRequests).toHaveLength(1);
-        const destination = harness.startRequests[0]?.destination;
-        expect(destination?.kind === 'new' ? destination.spawn.executionTarget : null)
-            .toEqual({ serverId: 'server-a', machineId: 'machine-a' });
+        expect(draftsOpened).toBe(0);
+        expect(harness.startRequests).toEqual([]);
+        expect(newSessionSeeds).toHaveLength(1);
     });
 
     it('retains the resolved review instructions when a pending formal start is resumed', async () => {
@@ -1821,14 +2056,12 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Formal review',
             enabled: true,
             appliesTo: ['pullRequest'],
-            profileId: null,
+            profileId: 'profile-1',
             workspaceMode: 'pull_request',
             target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
         }]);
-        harness.setRegistry({
-            items: [projectRow({ rootPath: '/workspaces/example' })],
-            truncated: false,
-        });
+        // A complete start: the Profile's Agent and one reachable checkout (no draft modal).
+        resolveDirectStart(harness, '/workspaces/example');
         harness.setStartResults([
             {
                 v: 1,
@@ -1872,13 +2105,8 @@ describe('the entry action controls on the mounted detail header', () => {
         const shell = await mountShell(harness);
         await openTheRow(shell);
 
-        const review = await shell.findByRole('button', {
-            name: 'Formal review',
-        });
-        await act(async () => { await shell.press(review); });
-        await settle();
-        await act(async () => { await shell.press(review); });
-        await settle();
+        await pressAction(shell, 'Formal review');
+        await pressAction(shell, 'Formal review');
 
         expect(harness.startRequests).toHaveLength(2);
         expect(harness.startRequests[1]?.resume).toMatchObject({
@@ -1890,11 +2118,11 @@ describe('the entry action controls on the mounted detail header', () => {
             },
         });
         expect('prepareReviewWorkspaceSelection' in (harness.startRequests[1] ?? {})).toBe(false);
+        expect(draftsOpened).toBe(0);
         await expect.poll(
-            () => harness.reviewEngineListRequests.length,
+            () => mountedActionControls.get(shell)?.presentation('Start review'),
             { timeout: 60_000 },
-        ).toBe(1);
-        await settle();
-        await expect(shell.getByRole('checkbox', { name: 'Codex' })).resolves.toBeDefined();
+        ).toBeDefined();
+        expect(harness.reviewEngineListRequests).toEqual([]);
     });
 });

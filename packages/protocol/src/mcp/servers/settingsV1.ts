@@ -1,8 +1,8 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
-import { McpRemoteUrlV1Schema } from '../remoteUrlV1.js';
+import { McpRemoteOAuthAuthV1Schema, McpRemoteUrlV1Schema } from '../remoteUrlV1.js';
 import { ReachPlaceV1Schema } from '../../reach/reachPlaceV1.js';
 import { ReachRuleV1Schema } from '../../reach/reachRuleV1.js';
 import { reachRuleKeyV1 } from '../../reach/reachRulesChangeV1.js';
@@ -11,6 +11,7 @@ import { RegistryProvenanceV1Schema } from '../../registries/registryItemsV1.js'
 import { RegistryUpstreamV1Schema } from '../../registries/registryUpstreamV1.js';
 import type { PluginMcpServerContributionV1 } from '../../plugins/contributions/mcp.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
+import { McpToolVisibilityV1Schema } from './tools/mcpToolVisibilityV1.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '../../plugins/actions/protocolComposableSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 export { ReachPlaceV1Schema } from '../../reach/reachPlaceV1.js';
@@ -44,12 +45,21 @@ export const McpToolSettingsV1Schema: z.ZodMiniType<Readonly<Record<string, McpT
 const McpToolSettingsPatchV1Schema: z.ZodMiniType<Readonly<Record<string, McpToolSettingV1 | 'inherit'>>, Readonly<Record<string, McpToolSettingV1 | 'inherit'>>> = asProtocolZod(defineProtocolObject({}, {
   policy: 'additive-open/preserve', additionalProperties: defineProtocolUnion([McpToolSettingV1Definition, defineProtocolLiteral('inherit')]),
 }));
+export const McpToolLoadingV1Schema = lazyZodSchema(() => z.enum(['every_turn', 'on_demand']));
+export type McpToolLoadingV1 = z.infer<typeof McpToolLoadingV1Schema>;
+
 export const McpServerToolPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   default: z.enum(['ask', 'allow_read_only', 'allow_all']), overrides: McpToolSettingsV1Schema,
+  loading: z.optional(McpToolLoadingV1Schema),
 }));
 export type McpServerToolPolicyV1 = z.infer<typeof McpServerToolPolicyV1Schema>;
+export function resolveMcpToolLoadingV1(policy: McpServerToolPolicyV1 | undefined): McpToolLoadingV1 {
+  return policy?.loading ?? 'every_turn';
+}
+
 export const McpServerToolSettingsPatchV1Schema = lazyZodSchema(() => z.strictObject({
   default: z.optional(McpServerToolPolicyV1Schema.shape.default),
+  loading: McpServerToolPolicyV1Schema.shape.loading,
   tools: zMini.optional(McpToolSettingsPatchV1Schema),
 }));
 export type McpServerToolSettingsPatchV1 = z.infer<typeof McpServerToolSettingsPatchV1Schema>;
@@ -63,7 +73,9 @@ export const McpServerToolsSnapshotV1Schema = lazyZodSchema(() => z.strictObject
   serverInfo: z.optional(z.strictObject({ name: z.string(), version: z.optional(z.string()) })),
   instructions: z.optional(z.string()), tools: z.array(z.strictObject({
     name: z.string(), title: z.optional(z.string()), description: z.optional(z.string()),
-    annotations: z.optional(McpToolAnnotationsV1Schema), tokens: z.number().check(z.nonnegative()),
+    annotations: z.optional(McpToolAnnotationsV1Schema),
+    visibility: z.optional(McpToolVisibilityV1Schema),
+    tokens: z.number().check(z.nonnegative()),
   })),
 }));
 export type McpServerToolsSnapshotV1 = z.infer<typeof McpServerToolsSnapshotV1Schema>;
@@ -101,7 +113,7 @@ export const McpServerCatalogEntryV1Schema = lazyZodSchema(() => z.strictObject(
         url: McpRemoteUrlV1Schema,
         urlTemplate: zMini.optional(ValueRefV1Schema._zod.def.options[2]),
         headers: z.record(McpHeaderKeyV1Schema, ValueRefV1Schema),
-        auth: z.optional(z.strictObject({ kind: z.literal('oauth') })),
+        auth: z.optional(McpRemoteOAuthAuthV1Schema),
       })),
     env: z.record(McpEnvVarKeyV1Schema, ValueRefV1Schema),
     configOverrides: z.optional(z.array(McpServerConfigOverrideV1Schema)),
@@ -109,7 +121,10 @@ export const McpServerCatalogEntryV1Schema = lazyZodSchema(() => z.strictObject(
     toolsSnapshot: z.optional(McpServerToolsSnapshotV1Schema),
     origin: z.optional(z.discriminatedUnion('kind', [
       z.strictObject({ kind: z.literal('registry'), provenance: RegistryProvenanceV1Schema,
-        upstream: zMini.optional(RegistryUpstreamV1Schema) }),
+        upstream: zMini.optional(RegistryUpstreamV1Schema),
+        upstreamObservedAt: z.optional(z.number().check(z.int(), z.gte(0))),
+        iconUrl: z.optional(z.string().check(z.minLength(1))),
+        iconDarkUrl: z.optional(z.string().check(z.minLength(1))) }),
       z.strictObject({ kind: z.literal('machine'), machineId: z.string().check(z.minLength(1)), agentId: z.string().check(z.minLength(1)) }),
     ])),
     createdAt: z.number(),
@@ -150,18 +165,22 @@ export type McpPluginItemV1 = Readonly<{ itemId: string; name: string; title?: s
 export const McpPluginItemMetadataV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.refine(isMcpPluginItemIdV1)), name: z.string().check(z.minLength(1)), title: z.optional(z.string()),
   description: z.optional(z.string()), transport: McpServerCatalogEntryTransportV1Schema,
+  remote: z.optional(z.strictObject({ url: McpRemoteUrlV1Schema, auth: McpRemoteOAuthAuthV1Schema })),
   source: z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)), pluginName: z.string().check(z.minLength(1)) }),
 }));
 export type McpPluginItemMetadataV1 = z.infer<typeof McpPluginItemMetadataV1Schema>;
 /** Declaration-only projection shared by client lists and runtime admission. */
 export function projectMcpPluginItemMetadataV1(input: Readonly<{ pluginId: string; pluginName: string; server: PluginMcpServerContributionV1 }>): McpPluginItemMetadataV1 {
   const { server } = input;
+  const remote = server.kind === 'static' && server.transport.kind === 'http' && server.transport.auth
+    ? { url: server.transport.url, auth: server.transport.auth } : undefined;
   const localName = server.id.replaceAll('/', '_');
   const name = RESERVED_SERVER_NAMES.has(localName) ? `plugin_${localName}` : localName;
   return McpPluginItemMetadataV1Schema.parse({ id: mcpPluginItemIdV1({ pluginId: input.pluginId, localId: server.id }),
     name, title: typeof server.title === 'string' ? server.title : server.title.fallback,
     ...(server.description ? { description: typeof server.description === 'string' ? server.description : server.description.fallback } : {}),
     transport: server.kind === 'static' && server.transport.kind === 'stdio' ? 'stdio' : 'http',
+    ...(remote ? { remote } : {}),
     source: { kind: 'plugin', pluginId: input.pluginId, pluginName: input.pluginName } });
 }
 

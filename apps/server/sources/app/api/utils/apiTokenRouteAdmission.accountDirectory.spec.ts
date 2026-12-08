@@ -32,7 +32,7 @@ const SERVER_SOURCE_ROOT = resolve(
 const DIRECT_BEARER_CONSUMER_DISPOSITIONS = [
     {
         path: "app/api/socket.ts",
-        verifies: ["auth.verifyTokenForRoute", "auth.verifyTokenForRoute"],
+        verifies: ["auth.verifyTokenForRoute"],
         disposition: "Socket.IO rejects Directory provenance and admits restricted PATs only through the canonical Session-viewer scope, origin, capability and final currentness boundary.",
     },
     {
@@ -50,19 +50,14 @@ const DIRECT_BEARER_CONSUMER_DISPOSITIONS = [
         verifies: ["auth.verifyTokenDisposition"],
         disposition: "Canonical optional-public bearer verification; restricted Directory/PAT bearers remain anonymous-compatible while verified Runner bearers are rejected by every consumer.",
     },
-    {
-        path: "app/api/socket/socketCredentialCurrentness.ts",
-        verifies: ["auth.verifyTokenForRoute"],
-        disposition: "Canonical socket-operation credential currentness reuses the route verifier, including the access-key handler's final secret-disclosure check; admitted PAT viewers receive their freshly verified grant before an operation, while Directory and unadmitted restricted credentials remain forbidden.",
-    },
 ] as const satisfies readonly DirectBearerConsumerDisposition[];
 
 function listProductionTypeScriptFiles(directory: string): string[] {
     return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
         const absolutePath = join(directory, entry.name);
-        if (entry.isDirectory()) return listProductionTypeScriptFiles(absolutePath);
+        if (entry.isDirectory()) return entry.name === "testkit" ? [] : listProductionTypeScriptFiles(absolutePath);
         if (!entry.isFile() || !entry.name.endsWith(".ts")) return [];
-        if (/\.(?:spec|test)\.ts$/.test(entry.name)) return [];
+        if (/\.(?:spec|test|testkit)\.ts$/.test(entry.name)) return [];
         return [absolutePath];
     });
 }
@@ -79,7 +74,7 @@ function directVerifierCalls(source: string): ("auth.verifyToken" | "auth.verify
 }
 
 describe("Account Directory central route admission", () => {
-    it("keeps the Directory opt-in inventory closed to exactly the six identity routes", () => {
+    it("keeps the Directory opt-in inventory closed to the Account Directory routes", () => {
         const registrations: RecordedRoute[] = [];
         const record = (method: string) => (
             path: string,
@@ -115,6 +110,7 @@ describe("Account Directory central route admission", () => {
             "GET /v1/account-directory/homes",
             "GET /v1/account-directory/me",
             "PATCH /v1/account-directory/homes/preferred",
+            "POST /v1/account-directory/private-labels/recipient-census",
             "POST /v1/account-directory/homes/:homeServerIdentityId/login-assertion",
             "PUT /v1/account-directory/homes/:homeServerIdentityId",
         ].sort());

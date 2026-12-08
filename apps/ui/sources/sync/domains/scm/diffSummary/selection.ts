@@ -1,13 +1,15 @@
-import type { ScmComparison, ScmComparisonSource, ScmComparisonView, ScmDiffSummaryOutputKind, ScmDiffSummaryOutputs } from '@happier-dev/protocol/scm';
+import type { ScmComparison, ScmComparisonSource, ScmComparisonView, ScmDiffSummaryOutputKind, ScmDiffSummaryOutputs, ScmDiffSummaryResultReadInput } from '@happier-dev/protocol/scm';
 import type { ScmDiffSummaryState } from './state';
-import { scmComparisonSourceMatches } from '@happier-dev/protocol/scm/comparison';
+import { ScmComparisonSourceSchema, scmComparisonSourceMatches, scmComparisonSourceSupportsCommitPlan } from '@happier-dev/protocol/scm/comparison';
+import { ScmDiffSummaryResultReadInputSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { z } from 'zod/mini';
 
 type SourceSelector = (ScmComparisonSource | ScmReviewComparisonSelector) & Readonly<{ comparisonId?: string }>;
 
 /** Shared by semantic navigation and the comparison surface's reading-view fallback. */
 export function scmReviewViewUnavailableReason(view: ScmComparisonView,
-    comparison: Pick<ScmReviewComparisonSelector, 'kind'> | null | undefined): 'commits_require_working_tree' | null {
-    return view === 'commits' && comparison?.kind !== 'workingTree' ? 'commits_require_working_tree' : null;
+    comparison: ScmReviewComparisonSelector | null | undefined): 'commits_require_working_tree' | null {
+    return view === 'commits' && (!comparison || !scmComparisonSourceSupportsCommitPlan(comparison)) ? 'commits_require_working_tree' : null;
 }
 
 /** Only a terminal attempt with no published value needs an older saved output. */
@@ -17,13 +19,28 @@ export function scmDiffSummaryOutputNeedsPublishedFallback(output: ScmDiffSummar
 
 /** The selector a comparison view names, before the Session it belongs to is attached. */
 export type ScmReviewComparisonSelector = (
-    | Readonly<{ kind: 'workingTree' }>
+    | Extract<ScmComparisonSource, { kind: 'workingTree' }>
     | Readonly<{ kind: 'session' }>
     | Readonly<{ kind: 'turnCheckpoint'; turnId?: string; checkpointReceiptId?: string; evidence?: 'agent_reported' | 'checkpoint' }>
     | Readonly<{ kind: 'branch'; head: string; base: string }>
     | Readonly<{ kind: 'commit'; commit: string; parent?: string }>
+    | Extract<ScmComparisonSource, { kind: 'revisionRange' }>
     | Pick<Extract<ScmComparisonSource, { kind: 'pullRequest' }>, 'kind' | 'locator'>
-) & Readonly<{ comparisonId?: string }>;
+) & Readonly<{
+    comparisonId?: string;
+    /** Exact cold-open address; later publications still follow the comparison's normal selection. */
+    savedResult?: ScmDiffSummaryResultReadInput;
+}>;
+
+/** Persisted UI selectors reuse the capture owner's source parser after its normal UI mapping. */
+export const ScmReviewComparisonSelectorSchema = z.custom<ScmReviewComparisonSelector>(value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !('kind' in value) || typeof value.kind !== 'string') return false;
+    if ('comparisonId' in value && value.comparisonId !== undefined && typeof value.comparisonId !== 'string') return false;
+    if ('savedResult' in value && value.savedResult !== undefined && !ScmDiffSummaryResultReadInputSchema.safeParse(value.savedResult).success) return false;
+    // The source parser below validates the mapped fields; the cast only lets the
+    // existing selector mapper carry unknown persisted operands to that boundary.
+    return ScmComparisonSourceSchema.safeParse(scmComparisonSourceOf(value as ScmReviewComparisonSelector, 'retained-selection')).success;
+});
 
 /** The captured-comparison source a comparison view asks the machine for (one mapping for every caller). */
 export function scmComparisonSourceOf(comparison: ScmReviewComparisonSelector, sessionId: string): ScmComparisonSource {
@@ -31,9 +48,10 @@ export function scmComparisonSourceOf(comparison: ScmReviewComparisonSelector, s
         case 'turnCheckpoint': return { kind: 'turnCheckpoint', ...(comparison.turnId ? { turnId: comparison.turnId } : {}),
             ...(comparison.checkpointReceiptId ? { checkpointReceiptId: comparison.checkpointReceiptId } : {}), evidenceMode: comparison.evidence ?? 'reconciled' };
         case 'session': return { kind: 'session', sessionId };
-        case 'workingTree': return { kind: 'workingTree' };
+        case 'workingTree': return { kind: 'workingTree', ...(comparison.area ? { area: comparison.area } : {}) };
         case 'branch': return { kind: 'branch', head: comparison.head, base: comparison.base };
         case 'commit': return { kind: 'commit', commit: comparison.commit, ...(comparison.parent ? { parent: comparison.parent } : {}) };
+        case 'revisionRange': return { kind: 'revisionRange', baseOid: comparison.baseOid, headOid: comparison.headOid };
         case 'pullRequest': return { kind: 'pullRequest', locator: comparison.locator };
     }
 }

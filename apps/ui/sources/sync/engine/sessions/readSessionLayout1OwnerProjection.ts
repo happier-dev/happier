@@ -1,10 +1,21 @@
-import { openSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { projectSessionOwnerCompatibilityViewV1, validateSessionOwnerMetadataEnvelopeForAccountModeV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionLayout1OwnerMetadata, type SessionLayout1OwnerMetadataRead, type SessionLayout1OwnerProjection } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
+export { buildSessionOwnerMetadataUnavailableShell, projectSessionLayout1OwnerMetadata, type SessionLayout1OwnerMetadataRead, type SessionLayout1OwnerProjection } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
+import { openAdmittedSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import {
+    StoredSessionSharedMetadataV1Schema,
+    validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1,
+    validateSessionOwnerMetadataEnvelopeForAccountModeV1,
+    type SessionOwnerMetadataEnvelopeV1,
+    type SessionSharedMetadataV1,
+} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity } from '@happier-dev/sync-client';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 import { isSessionAccessOwner, type NormalizedSessionAccessProjection } from './normalizeSessionAccessProjection';
 import { ComposerOptionsInputV1Schema, projectComposerOptionsInputV1, type ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { isDataKeyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { MetadataSchema, type Metadata } from '@happier-dev/session-core/state';
@@ -29,66 +40,6 @@ export function isSessionAgentStateVisible(params: Readonly<{
         && params.ownerMetadataAvailable
         && isSessionContentReadable(params.contentAvailability);
 }
-
-/** One safe outcome when the layout-1 owner view cannot be opened or projected. */
-export function buildSessionOwnerMetadataUnavailableShell<T extends Readonly<{
-    metadata: unknown;
-    ownerMetadataView?: unknown;
-    composerOptionsInput?: unknown;
-    agentState: unknown;
-    encryptedContentAvailability?: SessionContentAvailability | null;
-    [SESSION_OWNER_METADATA_PROJECTION]?: unknown;
-}>>(session: T): Omit<T, 'metadata' | 'ownerMetadataView' | 'composerOptionsInput' | 'agentState' | 'encryptedContentAvailability' | typeof SESSION_OWNER_METADATA_PROJECTION> & Readonly<{
-    [SESSION_OWNER_METADATA_PROJECTION]: null;
-    metadata: null;
-    ownerMetadataView: null;
-    composerOptionsInput: null;
-    agentState: null;
-    encryptedContentAvailability: 'encrypted_content_unavailable';
-}> {
-    const {
-        metadata: _metadata,
-        ownerMetadataView: _ownerMetadataView,
-        composerOptionsInput: _composerOptionsInput,
-        agentState: _agentState,
-        encryptedContentAvailability: _contentAvailability,
-        [SESSION_OWNER_METADATA_PROJECTION]: _ownerMetadataProjection,
-        ...safeSession
-    } = session;
-    return {
-        ...safeSession,
-        [SESSION_OWNER_METADATA_PROJECTION]: null,
-        metadata: null,
-        ownerMetadataView: null,
-        composerOptionsInput: null,
-        agentState: null,
-        encryptedContentAvailability: 'encrypted_content_unavailable',
-    };
-}
-
-export type SessionLayout1OwnerProjection =
-    | Readonly<{ kind: 'recipient' }>
-    | Readonly<{ kind: 'composer'; ownerMetadataView: null; composerOptionsInput: ComposerOptionsInputV1 | null }>
-    | Readonly<SessionOwnerMetadataProjection & {
-        ownerMetadataView: Metadata;
-        composerOptionsInput: ComposerOptionsInputV1;
-      }>
-    | Readonly<{
-        kind: 'unavailable';
-        reason:
-            | 'access_unavailable'
-            | 'invalid_envelope'
-            | 'account_mode_mismatch'
-            | 'account_currentness_unavailable'
-            | 'material_unavailable'
-            | 'invalid_ciphertext';
-      }>;
-
-export type SessionLayout1OwnerMetadataRead =
-    | Readonly<{ kind: 'recipient' }>
-    | Extract<SessionLayout1OwnerProjection, { kind: 'composer' }>
-    | SessionOwnerMetadataProjection
-    | Extract<SessionLayout1OwnerProjection, { kind: 'unavailable' }>;
 
 /**
  * Owner-private identity/visibility that remains usable when the Session DEK is unavailable.
@@ -115,12 +66,19 @@ export function projectSessionLayout1LockedOwnerVisibility(
 export function readSessionLayout1OwnerMetadata(params: Readonly<{
     access: NormalizedSessionAccessProjection | null;
     accountMode?: AccountEncryptionCurrentnessResponse['mode'];
-    accountCurrentness?: AccountEncryptionCurrentnessResponse;
-    ownerMetadataEnvelope: unknown;
+    accountCurrentness?: AccountEncryptionCurrentnessResponse | AccountEncryptionIdentity;
+    /** The containing finite Account read has already bound this material to its identity. */
+    readAccountMaterial?: () => AccountScopedContentCryptoMaterial | null;
+    /** A finite list read can reuse the same owner-domain key across its validated ciphertexts. */
+    openAccountOwnerMetadata?: (material: AccountScopedContentCryptoMaterial, ciphertext: string) => ReturnType<typeof openSessionOwnerMetadataV1>;
     credentials: AuthCredentials;
     composerOptionsInput?: ComposerOptionsInputV1 | null;
+    composerOptionsGrant?: ApiTokenGrantV1 | null;
     previousProjection?: SessionOwnerMetadataProjection | null;
-}>): SessionLayout1OwnerMetadataRead {
+}> & (
+    | Readonly<{ ownerMetadataAdmission: 'stored'; ownerMetadataEnvelope: SessionOwnerMetadataEnvelopeV1 | null | undefined }>
+    | Readonly<{ ownerMetadataAdmission?: undefined; ownerMetadataEnvelope: unknown }>
+)): SessionLayout1OwnerMetadataRead {
     if (!params.access) return { kind: 'unavailable', reason: 'access_unavailable' };
     if (params.composerOptionsInput !== undefined) {
         if (params.composerOptionsInput !== null) {
@@ -133,9 +91,11 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
         if (params.accountMode !== 'plain' || params.access.role === 'recipient' || params.ownerMetadataEnvelope == null) {
             return { kind: 'composer', ownerMetadataView: null, composerOptionsInput: null };
         }
-        const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'plain', envelope: params.ownerMetadataEnvelope, material: null });
+        const opened = params.ownerMetadataAdmission === 'stored'
+            ? openAdmittedSessionOwnerMetadataEnvelopeV1({ accountMode: 'plain', envelope: params.ownerMetadataEnvelope, material: null })
+            : openSessionOwnerMetadataEnvelopeV1({ accountMode: 'plain', envelope: params.ownerMetadataEnvelope, material: null });
         if (!opened.ok) return { kind: 'unavailable', reason: opened.reason };
-        return { kind: 'composer', ownerMetadataView: null, composerOptionsInput: projectComposerOptionsInputV1(opened.ownerMetadata.runtime) };
+        return { kind: 'composer', ownerMetadataView: null, composerOptionsInput: projectComposerOptionsInputV1(opened.ownerMetadata.runtime, params.composerOptionsGrant ?? null) };
     }
     if (params.access.role === 'recipient') {
         return { kind: 'recipient' };
@@ -152,35 +112,43 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
 
     if (params.previousProjection?.canReuse?.(params)) return params.previousProjection;
 
-    const validated = validateSessionOwnerMetadataEnvelopeForAccountModeV1({
-        accountMode: params.accountMode,
-        envelope: params.ownerMetadataEnvelope,
-    });
+    const validated = params.ownerMetadataAdmission === 'stored'
+        ? validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
+            accountMode: params.accountMode, envelope: params.ownerMetadataEnvelope,
+        })
+        : validateSessionOwnerMetadataEnvelopeForAccountModeV1({
+            accountMode: params.accountMode, envelope: params.ownerMetadataEnvelope,
+        });
     if (!validated.ok) {
         return { kind: 'unavailable', reason: validated.reason };
     }
     const material = validated.envelope.t === 'encrypted'
         ? (() => {
             try {
-                return params.accountCurrentness
-                    ? resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: params.credentials, accountCurrentness: params.accountCurrentness })?.material ?? null
+                if (params.readAccountMaterial) return params.readAccountMaterial();
+                return params.accountCurrentness && !params.accountCurrentness.rotatedContentKeyFingerprint
+                    ? resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: params.credentials, accountCurrentness: params.accountCurrentness,
+                        includeContentRoot: validated.envelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) })?.material ?? null
                     : null;
             } catch {
                 return null;
             }
         })()
         : null;
-    if (validated.envelope.t === 'encrypted' && !material) {
+    if (validated.envelope.t === 'encrypted' && (!material ||
+        validated.envelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) && !material.contentRoot)) {
         return { kind: 'unavailable', reason: 'material_unavailable' };
     }
     // The envelope and persisted mode were admitted above. Use the same canonical
     // ciphertext codec without sending that parsed envelope through the raw-input reader again.
     const ownerMetadata = validated.envelope.t === 'plain'
         ? validated.envelope.v
-        : material ? openSessionOwnerMetadataV1({ material, ciphertext: validated.envelope.c }) : null;
+        : material ? params.openAccountOwnerMetadata
+            ? params.openAccountOwnerMetadata(material, validated.envelope.c)
+            : openSessionOwnerMetadataV1({ material, ciphertext: validated.envelope.c })
+            : null;
     if (!ownerMetadata) return { kind: 'unavailable', reason: 'invalid_ciphertext' };
-    // Plain inputs still pass the strict envelope/owner reader every time. Retain
-    // equal admitted facts afterwards; encrypted ciphertext reuse remains separate.
+    // Reuse equal plain owner facts only under the same captured Account authority.
     if (validated.envelope.t === 'plain' && params.previousProjection?.ownerMetadataEnvelope.t === 'plain'
         && params.previousProjection.isCurrentAuthority?.(params)
         && JSON.stringify(params.previousProjection.ownerMetadata) === JSON.stringify(ownerMetadata)) return params.previousProjection;
@@ -190,7 +158,9 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     const secret = 'secret' in credentials ? credentials.secret : undefined;
     const machineKey = isDataKeyAuthCredentials(credentials) ? credentials.encryption.machineKey : undefined;
     const publicKey = isDataKeyAuthCredentials(credentials) ? credentials.encryption.publicKey : undefined;
-    const accountEncryptionIdentity = params.accountCurrentness ? projectAccountEncryptionIdentity(params.accountCurrentness) : undefined;
+    const accountEncryptionIdentity = params.accountCurrentness
+        ? 'version' in params.accountCurrentness ? projectAccountEncryptionIdentity(params.accountCurrentness) : params.accountCurrentness
+        : undefined;
     const matchesCredentials = (candidate: AuthCredentials) => candidate.token === token
         && ('secret' in candidate ? candidate.secret : undefined) === secret
         && (isDataKeyAuthCredentials(candidate) ? candidate.encryption.machineKey : undefined) === machineKey
@@ -219,39 +189,34 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     };
 }
 
-function hasProjectedOwnerMetadata(read: SessionOwnerMetadataProjection): read is Extract<SessionLayout1OwnerProjection, { kind: 'owner' }> {
-    return read.ownerMetadataView !== undefined && read.composerOptionsInput !== undefined;
-}
-
-export function projectSessionLayout1OwnerMetadata(params: Readonly<{
-    sharedMetadata: SessionSharedMetadataV1;
-    ownerMetadataRead: SessionLayout1OwnerMetadataRead;
-    metadataVersion?: number;
-}>): SessionLayout1OwnerProjection {
-    if (params.ownerMetadataRead.kind !== 'owner') {
-        return params.ownerMetadataRead;
-    }
-    const sharedMetadataSignature = JSON.stringify(params.sharedMetadata);
-    // The existing owner read already admitted this envelope under current access,
-    // mode and credentials. Reuse its full projection only for the same shared
-    // content and tuple, not merely the presence of its Symbol.
-    if (hasProjectedOwnerMetadata(params.ownerMetadataRead)
-        && params.ownerMetadataRead.admittedMetadataVersion === params.metadataVersion
-        && params.ownerMetadataRead.sharedMetadataSignature === sharedMetadataSignature) return params.ownerMetadataRead;
-    const ownerMetadataView = MetadataSchema.safeParse(
-        projectSessionOwnerCompatibilityViewV1({
-            sharedMetadata: params.sharedMetadata,
-            ownerMetadata: params.ownerMetadataRead.ownerMetadata,
-        }),
-    );
-    if (!ownerMetadataView.success) {
-        return { kind: 'unavailable', reason: 'invalid_envelope' };
-    }
-    return {
-        ...params.ownerMetadataRead,
-        sharedMetadataSignature,
-        admittedMetadataVersion: params.metadataVersion,
-        ownerMetadataView: ownerMetadataView.data,
-        composerOptionsInput: projectComposerOptionsInputV1(ownerMetadataView.data),
-    };
+/**
+ * A layout-1 tuple frame leaves out an owner envelope it did not change (docs/protocol.md,
+ * `update-session`). The retained owner read then stays exact for the next shared revision:
+ * re-project it with the frame's shared metadata instead of re-reading the Session.
+ * Only the immediately following revision qualifies; a gap, a present envelope or any
+ * unreadable input returns null and the caller keeps its canonical targeted re-read.
+ */
+export function carrySessionLayout1OwnerProjection(params: Readonly<{
+    previous: Readonly<{
+        metadataLayoutVersion?: unknown;
+        metadataVersion: number;
+        [SESSION_OWNER_METADATA_PROJECTION]?: SessionOwnerMetadataProjection | null;
+    }>;
+    frame: Readonly<{ ownerMetadata?: unknown; metadataLayoutVersion?: unknown; metadataVersion: number }>;
+    sharedMetadata: unknown;
+}>): Extract<SessionLayout1OwnerProjection, { kind: 'owner' }> | null {
+    const retained = params.previous[SESSION_OWNER_METADATA_PROJECTION];
+    if (params.frame.ownerMetadata !== undefined || !retained?.ownerMetadataView
+        || readSessionMetadataLayoutVersion(params.previous.metadataLayoutVersion) !== 1
+        || readSessionMetadataLayoutVersion(params.frame.metadataLayoutVersion) !== 1
+        || retained.admittedMetadataVersion !== params.previous.metadataVersion
+        || params.frame.metadataVersion !== params.previous.metadataVersion + 1) return null;
+    const sharedMetadata = StoredSessionSharedMetadataV1Schema.safeParse(params.sharedMetadata);
+    if (!sharedMetadata.success) return null;
+    const carried = projectSessionLayout1OwnerMetadata({
+        sharedMetadata: sharedMetadata.data,
+        ownerMetadataRead: retained,
+        metadataVersion: params.frame.metadataVersion,
+    });
+    return carried.kind === 'owner' ? carried : null;
 }

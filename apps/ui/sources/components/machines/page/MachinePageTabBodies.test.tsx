@@ -1,14 +1,17 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createStore } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 
+import { HappierSurfaceStateFrame } from '@happier-dev/plugin-ui/presentation';
 import { renderScreen } from '@/dev/testkit';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 
 import { MachinePageTabBodies } from './MachinePageTabBodies';
+import { MachinePagePresenceProvider } from './machinePagePresence';
 import type { MachinePageTabEntry } from './machinePageTabs';
 import type { MachinePageTabBodyProps, MachinePageTabId, MachinePageTabParams } from './machinePageTabQuery';
 
@@ -49,18 +52,20 @@ const tabs: readonly MachinePageTabEntry[] = (['overview', 'processes', 'storage
     parseParams: () => ({ id }) as MachinePageTabParams,
 }));
 
-function page(params: MachinePageTabParams) {
-    const entry = tabs.find(tab => tab.id === params.id)!;
+function page(params: MachinePageTabParams, tabEntries = tabs) {
+    const entry = tabEntries.find(tab => tab.id === params.id)!;
     const root = !('page' in params) || !params.page;
     return (
-        <MachinePageTabBodies
-            tabs={tabs}
-            active={{ entry, params }}
-            body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', online: true, setParams: () => {} }}
-            barAccessoriesInBar={false}
-            footer={<TrackedAsk name="page-ask" />}
-            footerShown={params.id !== 'overview' && root}
-        />
+        <MachinePagePresenceProvider serverId="home-a" machineId="m1">
+            <MachinePageTabBodies
+                tabs={tabEntries}
+                active={{ entry, params }}
+                body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', setParams: () => {} }}
+                barAccessoriesInBar={false}
+                footer={<TrackedAsk name="page-ask" />}
+                footerShown={params.id !== 'overview' && root}
+            />
+        </MachinePagePresenceProvider>
     );
 }
 
@@ -70,6 +75,26 @@ function hostDisplay(tree: Awaited<ReturnType<typeof renderScreen>>, testID: str
 }
 
 describe('MachinePageTabBodies', () => {
+    it('keeps one machine presence deadline subscriber as more tabs are visited', async () => {
+        const activityTabs: readonly MachinePageTabEntry[] = tabs.map(tab => ({
+            ...tab,
+            suspendWhenHidden: undefined,
+            hiddenMode: tab.id === 'overview' ? undefined : 'activity',
+        }));
+        const subscribe = vi.spyOn(sessionListRuntimeClock, 'subscribeWake');
+        const tree = await renderScreen(page({ id: 'overview' }, activityTabs));
+        try {
+            expect(subscribe).toHaveBeenCalledTimes(1);
+            await tree.update(page({ id: 'processes' }, activityTabs));
+            await tree.update(page({ id: 'storage' }, activityTabs));
+            await tree.update(page({ id: 'overview' }, activityTabs));
+            expect(subscribe).toHaveBeenCalledTimes(1);
+        } finally {
+            await tree.unmount();
+            subscribe.mockRestore();
+        }
+    });
+
     it.each([
         { id: 'processes', suspendWhenHidden: false },
         { id: 'overview', suspendWhenHidden: true },
@@ -88,7 +113,7 @@ describe('MachinePageTabBodies', () => {
         const other = tabs.find(tab => tab.id === 'storage')!;
         const render = (active: MachinePageTabEntry) => <MachinePageTabBodies
             tabs={[entry, other]} active={{ entry: active, params: active.parseParams({}) }}
-            body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', online: true, setParams: () => {} }}
+            body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', setParams: () => {} }}
             barAccessoriesInBar={false} footer={null} footerShown={false}
         />;
         const tree = await renderScreen(render(entry));
@@ -98,6 +123,35 @@ describe('MachinePageTabBodies', () => {
         expect(renders).toBe(suspendWhenHidden ? 0 : 1);
         await tree.update(render(entry));
         expect(tree.findByType('DeclaredTabValue').props.value).toBe(1);
+        await tree.unmount();
+    });
+
+    // P03-ANDROID-FIX-2: a frozen (thrown-thenable) hidden body is re-attempted on every store update outside an
+    // Offscreen render, and React 19.2 spawns a retry render each time; with updates landing during each retry
+    // (an Android deep-link resume) that never settles. Tabs with nothing that must run while hidden use Activity.
+    it.each(['processes', 'storage', 'guard'] as const)('commits nothing while the hidden %s tab body store updates', async id => {
+        const { MACHINE_PAGE_TABS } = await import('./machinePageTabs');
+        const store = createStore(() => ({ value: 0 }));
+        function LiveBody() {
+            return React.createElement('DeclaredTabValue', { value: useStore(store, state => state.value) });
+        }
+        const entry: MachinePageTabEntry = { ...MACHINE_PAGE_TABS.find(tab => tab.id === id)!, Body: LiveBody };
+        const other = tabs.find(tab => tab.id === 'overview')!;
+        let commits = 0;
+        const render = (active: MachinePageTabEntry) => <React.Profiler id="tabs" onRender={() => { commits += 1; }}>
+            <MachinePageTabBodies
+                tabs={[entry, other]} active={{ entry: active, params: active.parseParams({}) }}
+                body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', setParams: () => {} }}
+                barAccessoriesInBar={false} footer={null} footerShown={false}
+            />
+        </React.Profiler>;
+        const tree = await renderScreen(render(entry));
+        await tree.update(render(other));
+        commits = 0;
+        for (let value = 1; value <= 3; value++) await act(async () => { store.setState({ value }); });
+        expect(commits).toBe(0);
+        await tree.update(render(entry));
+        expect(tree.findByType('DeclaredTabValue').props.value).toBe(3);
         await tree.unmount();
     });
 
@@ -134,6 +188,24 @@ describe('MachinePageTabBodies', () => {
             expect(style.flexGrow ?? 0).toBe(0);
         }
         await tree.unmount();
+    });
+
+    it.each([false, true])('lifts a sized state only when the body fills its height (scroll owned: %s), so no slack stands above Ask', async (scrollOwned) => {
+        const entry: MachinePageTabEntry = {
+            id: 'processes', titleKey: 'machineDetailPage.tabs.overview', parseParams: () => ({ id: 'processes' }) as MachinePageTabParams,
+            Body: () => <HappierSurfaceStateFrame size="page" testID="tab-state">{null}</HappierSurfaceStateFrame>,
+        };
+        const tree = await renderScreen(<MachinePagePresenceProvider serverId="home-a" machineId="m1">
+            <MachinePageTabBodies tabs={[entry]} active={{ entry, params: { id: 'processes' } }}
+                body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', setParams: () => {} }}
+                barAccessoriesInBar={false} footer={<TrackedAsk name="page-ask" />} footerShown scrollOwned={scrollOwned} />
+        </MachinePagePresenceProvider>);
+        try {
+            const frame = StyleSheet.flatten(tree.findHostByTestId('tab-state')?.props.style) ?? {};
+            // In the page scroll the body is its content's height: the state's room ends where it does, Ask right after.
+            if (scrollOwned) expect(Number(frame.paddingBottom)).toBeGreaterThan(Number(frame.paddingTop));
+            else expect(frame.paddingBottom).toBe(frame.paddingTop);
+        } finally { await tree.unmount(); }
     });
 
     it('hides the page Ask block on a page a tab pushes without rebuilding it, and switching tabs keeps it', async () => {

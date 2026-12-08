@@ -6,24 +6,53 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./testkit": {
+      "happier-source": "./src/triage/testkit/taskWrites.test-support.ts",
+      "types": "./dist/triage/testkit/taskWrites.test-support.d.ts",
+      "default": "./dist/triage/testkit/taskWrites.test-support.js"
+    },
     ".": {
       "happier-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./managed-repository-webhook": {
+      "happier-source": "./src/githubManagedRepositoryWebhook.ts",
+      "types": "./dist/githubManagedRepositoryWebhook.d.ts",
+      "default": "./dist/githubManagedRepositoryWebhook.js"
     },
     "./manifest": {
       "happier-source": "./src/manifest.ts",
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
     },
+    "./repository-directory": {
+      "happier-source": "./src/repositories/contracts.ts",
+      "types": "./dist/repositories/contracts.d.ts",
+      "default": "./dist/repositories/contracts.js"
+    },
+    "./happier-plugin-ui/github-account-runtime": "./src/accountRuntime.ts",
     "./happier-plugin-ui/github-detail-native": "./src/ui/renderSurface.tsx",
+    "./happier-plugin-ui/github-forge-native": "./src/ui/forge/renderForgeSurface.tsx",
+    "./happier-plugin-ui/github-local-act-actions": "./src/ui/actions/local/activate.ts",
     "./happier-plugin-ui/github-triage-sources-native": "./src/ui/settings/renderSettingsSurface.tsx",
-    "./happier-plugin-ui/github-collection-migrations": "./src/collectionMigrationArtifact.ts"
+    "./happier-plugin-ui/github-collection-migrations": "./src/collectionMigrationArtifact.ts",
+    "./connected-account-service": {
+      "happier-source": "./src/connectedAccounts/service.ts",
+      "types": "./dist/connectedAccounts/service.d.ts",
+      "default": "./dist/connectedAccounts/service.js"
+    },
+    "./checks-watcher": {
+      "happier-source": "./src/observations/githubChecksWatcher.ts",
+      "types": "./dist/observations/githubChecksWatcher.d.ts",
+      "default": "./dist/observations/githubChecksWatcher.js"
+    }
   },
   "files": [
+    "src",
     "dist",
     "assets",
-    ".happier-plugin",
+    ".happier-plugin", ".happier-plugin-build",
     "package.json"
   ],
   "scripts": {
@@ -35,12 +64,14 @@
     "test": "../../../apps/stack/bin/hstack-exec --script=test:local",
     "test:local": "vitest run --config vitest.config.ts",
     "typecheck": "../../../apps/stack/bin/hstack-exec --script=typecheck:local",
-    "typecheck:local": "pnpm --dir ../../triage-sources --silent run build && pnpm --silent run typecheck:source && pnpm --silent run typecheck:tests",
+    "typecheck:local": "pnpm --silent run typecheck:source && pnpm --silent run typecheck:tests",
     "typecheck:source": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
     "typecheck:tests": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.tests.json"
   },
   "dependencies": {
+    "yaml": "^2.4.2",
     "@happier-dev/channels-protocol": "0.0.0",
+    "@happier-dev/forge-ci": "0.0.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0",
     "@happier-dev/triage-protocol": "0.0.0",

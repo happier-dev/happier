@@ -1,5 +1,6 @@
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -9,32 +10,50 @@ import {
   useState,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
+import { CollectionRowVisibility } from './collectionRowVisibility.js';
+import { SurfaceState } from './State.js';
+import { PluginUiSurfaceNoticeContext } from '../presentationHost/surfaceNotice.js';
 
 import {
   resolveHappierUiPalette,
   useHappierUiAccessibility,
+  useHappierUiLocalization,
   useHappierUiTheme,
   useOptionalHappierUiAccessibility,
   useOptionalHappierUiPalette,
   useOptionalHappierUiPlatform,
   useOptionalHappierUiTypography,
 } from '../environment/context.js';
-import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
-import { resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
+import { useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '../presentation/layout/Surface.js';
+import { HappierBodyEdgeContext, HappierColumnEdgeContext, useHappierColumnEdgePx, useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
+import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow, readHappierVisibleLayoutWidth } from '../presentation/layout/pageMetrics.js';
+import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { HAPPIER_ROW_TITLE_META_GAP_PX, resolveHappierRowTitleMetaPlacement } from '../presentation/layout/pageRowMetrics.js';
-import { useHappierPageSection } from '../presentation/layout/PageSection.js';
-import { useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
-import { CollectionToolbarCompactContext, CollectionToolbarOverflowContext } from './CollectionToolbar.js';
+import { type HappierPageSheetColors, happierPageRowDividerInset, useHappierPageSection } from '../presentation/layout/PageSection.js';
+import { HappierPageLargeTitleDrawnContext, useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
+import { HappierPageHeader } from '../presentation/layout/PageHeader.js';
+import {
+  CollectionTitleLineLendContext, CollectionToolbarLent, CollectionToolbarCompactContext, CollectionToolbarOverflowContext,
+  CollectionToolbarStatusOutletContext,
+  createCollectionToolbarOutlet, type CollectionToolbarFitReport,
+} from './CollectionToolbar.js';
 import { HAPPIER_RADIUS_V1 } from '../environment/radius.js';
+import { HAPPIER_SPACE_STEPS } from '../environment/spacing.js';
 import { HappierStatusDot } from '../presentation/status/StatusDot.js';
 import { PluginUiIconGlyph, type IconName } from './Icon.js';
+import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
 import type { HappierTypeRole, HappierUiTheme, HappierUiTypography } from '../environment/types.js';
-import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
+import { useOptionalPluginUiPresentationHost, type PluginUiDetailAttentionFact, type PluginUiDetailTitlePresentation, type PluginUiMenuSelection } from '../presentationHost/context.js';
+import { PluginUiScrollActivityProvider } from '../presentationHost/scrollActivity.js';
 import { HappierCollectionDetailWidthContext, HappierCollectionLayoutContext, resolveHappierCollectionLayoutState } from '../presentation/collection/collectionLayout.js';
-import { HAPPIER_COLLECTION_LIST_TEXT, HappierCollectionRestingRowsContext, HappierCollectionTableRowContext, type HappierCollectionRestingRows, HappierCollectionTreeRowContext, type HappierCollectionTableRowFacts, type HappierCollectionTreeRowFacts } from '../presentation/collection/CollectionList.js';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierCollectionRestingRowsContext, HappierCollectionRowActionsAtRestContext, HappierCollectionTableRowContext, resolveHappierCollectionRowRole, type HappierCollectionRowRole, type HappierCollectionRestingRows, HappierCollectionTreeRowContext, type HappierCollectionTableRowFacts, type HappierCollectionTreeRowFacts, HappierListRowOpenContext, HappierListRowPrecedesSelectedContext, HappierListRowRule, resolveHappierCatalogDirectoryRowEdges, resolveHappierListRowRuleShown } from '../presentation/collection/CollectionList.js';
+import { ListItemTrailingValue, useHappierListRowHovered } from '../presentation/collection/ListItemFrame.js';
+import { HAPPIER_COLLECTION_ROW_METRICS } from '../presentation/collection/CollectionRowContent.js';
+import { resolveHappierTypeScale } from '../presentation/text/typeScale.js';
 import {
   HAPPIER_COLLECTION_INSTANT_MOTION,
   HAPPIER_INSTANT_DISCLOSURE_MOTION,
@@ -64,6 +83,7 @@ import {
   type HappierCollectionTransitionPlan,
 } from '../presentation/collection/collectionTable.js';
 import { HappierDisclosure } from '../presentation/collection/Disclosure.js';
+import { CollectionFoldedSearchContext, CollectionToolbarSearchContext, useHappierSearchDisclosure } from '../presentation/collection/searchDisclosure.js';
 import { useResizableListDetailGeometry, type HappierCollectionRailSizingProps } from '../presentation/collection/useResizableListDetailGeometry.js';
 import { HappierResizeHandle } from '../presentation/layout/resize/HappierResizeHandle.js';
 import { useCollectionRailLabels, useCollectionRailSizing } from './collectionRailSizing.js';
@@ -71,23 +91,33 @@ import { useHappierCollectionViewport, type HappierCollectionModel, type Happier
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import type { HappierLayoutChangeEvent, HappierPortableStyle } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
+import { useHappierLayoutTextAlign } from '../presentation/text/layoutTextAlign.js';
 import { CollectionCards, CollectionGroupActionButton, readCollectionLineHeight } from './CollectionCards.js';
 import { Dropdown } from './Overlay.js';
-import { HappierSkeletonRows } from '../presentation/feedback/Skeleton.js';
+import { HappierSkeletonRows, HappierSkeletonTitle } from '../presentation/feedback/Skeleton.js';
+import { HappierListSection } from '../presentation/collection/List.js';
 import { List, ListItemSelectionContext, type ItemProps, type ListMultiSelectionCapabilityProps, type ListSingleChoiceCapabilityProps, type ListSectionData, type ListSelectionProps } from './List.js';
-import { encodeHappierSectionRowCellKey, resolveHappierRovingTabStop } from '../presentation/collection/semantics.js';
-import { HAPPIER_ROW_CONTENT_POINTER_EVENTS, HAPPIER_ROW_CONTROL_POINTER_EVENTS } from '../presentation/collection/List.js';
+import { HappierListRowFocusDelegatedContext } from '../presentation/collection/List.js';
+import { encodeHappierSectionRowCellKey, resolveHappierRovingSelection, resolveHappierRovingTabStop } from '../presentation/collection/semantics.js';
+import { HAPPIER_ITEM_DENSITY_ROW_HEIGHT, HAPPIER_ROW_CONTENT_POINTER_EVENTS, HAPPIER_ROW_CONTROL_POINTER_EVENTS } from '../presentation/collection/List.js';
 import { HappierRadioMark } from '../presentation/form/RadioMark.js';
-import { HAPPIER_DISCLOSURE_CHEVRON_METRICS, HappierChevron, HappierDisclosureChevron } from '../presentation/collection/DisclosureChevron.js';
+import { HAPPIER_DISCLOSURE_CHEVRON_METRICS, HappierDisclosureChevron } from '../presentation/collection/DisclosureChevron.js';
 import { ListCollectionControlContext, type ListCollectionControl } from './listCollectionControl.js';
-import { CollectionKeyCap, ListCollectionHeader, useListCollectionSearch, useListSelectionModeControl, type ListCollectionSearchToken } from './listCollectionHeader.js';
-import { ListMultiSelectionProvider, useListMultiSelectionStoreSnapshot } from './ListMultiSelection.js';
+import { CollectionKeyCap, ListCollectionHeader, useListCollectionSearch, useListSelectionModeControl } from './listCollectionHeader.js';
+import type { CollectionFilter } from './CollectionConditionEditor.js';
+import { CollectionDrawsSelectionBarContext, ListDefaultSelectionBar, ListMultiSelectionProvider, useListMultiSelectionStoreSnapshot } from './ListMultiSelection.js';
+import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame.js';
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
-import { DetailsPane, DetailsPaneBody, PushedDetailHeader, useDetailsPanePlacement, useDetailsPaneHostInstalled } from './DetailsPane.js';
+import { DetailsPane, DetailsPaneBody, PushedDetailHeader, PushedDetailLeadContextInternal, useDetailsPanePlacement, useDetailsPaneHostInstalled, usePushedDetailPageInternal, type PushedDetailHeaderPlacementInternal } from './DetailsPane.js';
+import { CollectionRowNeedsYouHighlightInViewport } from './CollectionRowNeedsYouHighlight.js';
 import { usePluginTranslation } from './PluginUiProvider.js';
 import type { NavigationListDestination } from './NavigationList.js';
 import { CollectionDetailHeadingFocusContext, useCollectionDetailHeadingFocusInternal } from './Focus.js';
 import { CollectionVirtualizerContext, type CollectionVirtualizer } from '../presentation/collection/collectionVirtualizer.js';
+import { createCollectionCellCursor, HappierCollectionCellCursorContext, useHappierCollectionCellCursorColumn } from '../presentation/collection/cellCursor.js';
+import { useResizableSize } from '../presentation/layout/resize/useResizableSize.js';
+import { HAPPIER_FOCUS_RING_V1 } from '../presentation/interaction/focusRingMetrics.js';
+import { useCollectionShownFields, type CollectionColumnsBinding } from './collectionColumnChoice.js';
 import { useOptionalPluginUiScrollActivityTracker } from '../presentationHost/scrollActivity.js';
 
 /**
@@ -107,12 +137,28 @@ import { useOptionalPluginUiScrollActivityTracker } from '../presentationHost/sc
 export type CollectionField<Item> = Readonly<{
   key: string;
   title: string;
+  /** A second header line under the title, quieter (a database column's type under its name). Table only. */
+  subtitle?: string;
   render: (item: Item) => ReactNode;
   /** The narrowest readable width at normal text size; it scales with the reader's text size. */
   minWidth: number;
+  /**
+   * The widest the column grows to, at normal text size, from the room left beyond every admitted column's minimum
+   * (a long name). Omitted: the column stays at `minWidth` (a figure).
+   */
+  maxWidth?: number;
   /** Lower drops first when the table is narrow. */
   priority: number;
   align?: 'start' | 'end';
+  /**
+   * An optional column (a plugin's Requests · 24 h): drawn only when the person shows it from the Columns menu
+   * (`CollectionProps.columns`). The collection's default stays the columns declared without it.
+   */
+  defaultHidden?: boolean;
+  /** What the column shows, for the Columns menu ("Version, time and who"). The header keeps the short `title`. */
+  description?: string;
+  /** Where the column comes from, naming its group among the Columns menu's hidden columns ("Telemetry"); omitted: built in. */
+  source?: string;
   /**
    * The column stands right after the title, before the anatomy's slot columns (a task's status word before its
    * Where). Otherwise field columns follow the slots, and the table's trailing Age (and title meta) stay last.
@@ -120,42 +166,77 @@ export type CollectionField<Item> = Readonly<{
   leading?: boolean;
   /** The column title is a sort button (`CollectionProps.sort`); the caller orders the items. */
   sortable?: boolean;
+  /** The declared Account Collection index used by the plugin UI table connector. */
+  collectionIndex?: string;
   /**
    * The table cell stands across this column and every field column after it for this item, which draws no cells
    * there (a machine that reports nothing says why once, across where its figures would stand). The list ignores it.
    */
   spanRest?: (item: Item) => boolean;
+  /**
+   * The cell is the row's own control (a "Used at" menu, a row's ⋯): like `titleControls` it is drawn beside the
+   * row's press target as its own press and focus target, so pressing it never opens the item and no control nests
+   * inside the row's button. Leave it off for cells that only say something.
+   */
+  control?: boolean;
+  /**
+   * A page-section list (`presentation="list"` scrolling with its page) also draws this field as its own end
+   * column: at `minWidth`, centred on both lines of the row, so its values line up down every sheet, and the first
+   * sheet's bar names the columns (lab `services/list` Ports · Memory · Up). A narrow row (a phone) draws no
+   * columns: `byline` is told so (`fieldColumns: false`) and carries what they said. While the columns are drawn
+   * a row-aligned `titleMeta` (`titleMetaAlign: 'row'`) gives its place to them; declare the same fact as a field.
+   */
+  listColumn?: boolean;
 }>;
+
+type CollectionBylineLayout = Readonly<{ fieldColumns: boolean; shownColumnKeys?: ReadonlySet<string> }>;
 
 /** The one item anatomy every presentation draws from. Renderers are pure. */
 export type CollectionAnatomy<Item> = Readonly<{
-  /** A domain card body inside the shared Board activation/focus/scroll owner. */
-  boardContent?: (item: Item) => ReactNode;
-  /**
-   * A live domain card body for `grid`, drawn inside the card's shared activation/focus owner in place of the
-   * generic head and description (the footer's `reason` and `action` keep their slots). Unlike `preview`, it may
-   * subscribe to live data. Every card in the grid is one height: `height` is the body's exact height at normal
-   * text size (it scales with the reader's text size), and the body fits it rather than growing the card.
-   */
-  cardContent?: Readonly<{
-    height: number;
-    render: (item: Item) => ReactNode;
+  /** Described collections default to catalog rows, including peers with no description. */
+  rowRole?: HappierCollectionRowRole;
+  /** A caller-supplied kind for mixed catalogs; omitted in a single-kind collection. */
+  kindLabel?: (item: Item) => string | null;
+  /** Bounded card content, shared by grid and Board; controls stay outside the open target. */
+  card?: Readonly<{
+    headerRight?: (item: Item) => ReactNode;
+    facts?: (item: Item) => ReactNode;
     /**
-     * The body draws the footer's place itself (its status, its chevron), inside the card's one target. The grid then
-     * reserves no band below it, and the anatomy's `action` stands over that place as its own target, outside the
-     * card's, so an action is never a button inside the card's button.
+     * A live description the domain draws (a Board card's status line), in the description's own place: 2 under
+     * the title, above the facts. It stands in for the string `description`; a body is for content beyond it.
      */
-    ownsFooter?: boolean;
+    description?: (item: Item) => ReactNode;
+    body?: Readonly<{
+      render: (item: Item) => ReactNode;
+      /** A measured domain band, scaled with the reader's text; never a clipping cap. */
+      heightAtNormalText?: number;
+    }>;
+    /**
+     * A grid card whose mark is the item's face (Store › Bots, lab session-orchestration G1): the mark stands on the
+     * title's line, as a board card's does, so the description and facts run from the card's own edge beneath them.
+     */
+    markBesideTitle?: boolean;
+    /**
+     * The card's own control at the end of its facts line ("Make my own"), outside the open target. It replaces the
+     * top-right `action` for a card that offers one labelled verb; the grid reserves its line height.
+     */
+    footer?: Readonly<{
+      render: (item: Item) => ReactNode;
+      /** The control's height at normal text, so the grid's exact geometry reserves its line. */
+      heightAtNormalText: number;
+    }>;
   }>;
   /** Shareable qualified page/location for this item, without transferring selection or navigation ownership. */
   destination?: (item: Item) => NavigationListDestination | null;
   /**
-   * A core destination owner may decorate the shared row/card without replacing its anatomy or activation. A
-   * board's domain card draws its frame here, around both its open target and its `action`.
+   * An interaction/presence decorator; it never draws or replaces card framing.
+   * Destination-only decorators use `destination` instead.
    */
   wrapItem?: (item: Item, content: ReactNode) => ReactNode;
   /** The item's mark; `null` when the kind has none (skills): the list then draws no glyph column for the row. */
   glyph: (item: Item) => ReactNode;
+  /** `false`: this kind's rows draw no glyph column, so its loading rows draw none either (no item exists yet to ask). */
+  loadingGlyph?: boolean;
   /**
    * A small mark pinned to the glyph's lower corner in the list (the agent working on the item), on a plate
    * ringed in its tone. The table says the same in its Agent column, so the table draws no badge.
@@ -163,9 +244,41 @@ export type CollectionAnatomy<Item> = Readonly<{
   glyphBadge?: (item: Item) => CollectionGlyphBadge | null;
   title: (item: Item) => string;
   /**
+   * A list row's title, where it differs from the table's first column: a data grid's table leads with each row's
+   * key, while its list row (a phone) is named by the value that tells rows apart ("INV-2026-04812", lab
+   * dbBrowse/gridp). Omitted, the list row draws `title`. Keep both names in `accessibilityLabel`.
+   */
+  listTitle?: (item: Item) => string;
+  /**
+   * The title is an identifier (a host name, a path): the list row and the table's title cell draw it on one line in
+   * the host's mono face, ending in an ellipsis, instead of wrapping it as a name. Keep the full title in
+   * `accessibilityLabel`. A function decides per item, for a collection whose items are named either way (a check
+   * named by its host or by its name).
+   */
+  titleIdentifier?: boolean | ((item: Item) => boolean);
+  /**
+   * A quiet word that leads the title on its own line, in the title's face (a request's method before its route:
+   * "GET /invoices/:id"). The list row and the table's title cell draw it alike; `title` stays the record's name.
+   */
+  titleLead?: (item: Item) => string | null;
+  /**
+   * The title is a record's name (a file, "checkout-bug-repro.mov") that stays on one line with an end ellipsis in the
+   * body face, even on a resting list where authored names wrap whole. Keep the full name in `accessibilityLabel`. A
+   * function decides per item.
+   */
+  titleTruncates?: boolean | ((item: Item) => boolean);
+  /**
+   * The item's name is still arriving (its record is still decrypting): the title's place holds the loading rows'
+   * title bar instead of a word like "Loading…", in every geometry, while the rest of the row stays live. `title`
+   * and `accessibilityLabel` still name the item for assistive tech.
+   */
+  titlePending?: (item: Item) => boolean;
+  /**
    * The rest of the title line in the table's Entry cell: the item's short designation ("#2481", "!88") as quiet
    * text, or the caller's own inline line (a status word, a command, chips) that gives way before the title does.
-   * The list says it in its `byline` instead.
+   * A two-line list row says it in its `byline` instead. A single-line list row (an anatomy with no `byline`,
+   * `where`, `reason` or `description`, so it has no second line) carries it on the title line too, between the
+   * title and the end-aligned `titleMeta` ("Refactor glass pipeline  Working  4.1 GB").
    */
   titleSuffix?: (item: Item) => ReactNode;
   /**
@@ -181,15 +294,41 @@ export type CollectionAnatomy<Item> = Readonly<{
    * the row still opens the item. It takes the glyph's column; the item's `glyph` is not drawn beside it.
    */
   leadingControl?: (item: Item) => ReactNode;
+  /**
+   * The row needs the person: the person's opt-in needs-you highlight (a bar or a sweep) under its content, only
+   * while `unopened` for the moving forms. Omit it for rows in a Needs you shelf; the row already says so there.
+   */
+  needsYou?: (item: Item) => Readonly<{ unopened: boolean }> | null;
   /** Where the item lives ("payments-api"): the table's Where column. */
   where?: (item: Item) => ReactNode;
   /**
    * The list row's second line, where there is room for who as well as where ("payments-api #2481 · Mara
-   * Oduya"). Defaults to `where`.
+   * Oduya"). Defaults to `where`. `layout.fieldColumns` says whether the row also draws its `listColumn`
+   * fields as columns; when it doesn't (a phone), the byline is where those facts go. The optional
+   * `layout.shownColumnKeys` carries the keys actually drawn after the person's choice and the width fit.
    */
-  byline?: (item: Item) => ReactNode;
+  byline?: (item: Item, layout?: CollectionBylineLayout) => ReactNode;
+  /**
+   * Give focusable byline facts their own target beside the row's primary press target. Custom byline
+   * containers pass pointers through, and their controls opt back in.
+   */
+  bylineHasControls?: boolean;
+  /**
+   * The state word that leads the list row's second line ("• Failed · fix(api) · Ana"), when it speaks: a phone row
+   * has no State column, so its name keeps line 1 whole and the state leads line 2 (DESIGN "Phones recompose").
+   * The anatomy returns null where its State column says it. The Collection draws it before the byline, one line.
+   */
+  bylineLead?: (item: Item, layout?: CollectionBylineLayout) => ReactNode;
   /** The one loud fact. */
   reason?: (item: Item) => ReactNode;
+  /**
+   * The list row's one trailing fact when it has no `reason` ("Overdue", "Codex needs you"): where the table spreads
+   * an item's facts across its field columns, the list row has room for one, chosen by the caller. The table and
+   * cards never draw it.
+   */
+  listFact?: (item: Item) => ReactNode;
+  /** An optional third line beneath the list byline, in ordinary list rows. */
+  listDetail?: (item: Item) => string | null;
   signal?: (item: Item) => ReactNode;
   agent?: (item: Item) => ReactNode;
   /** Tabular age ("18m"). */
@@ -200,8 +339,25 @@ export type CollectionAnatomy<Item> = Readonly<{
    * under the title, end-aligned. The table draws it as an end-aligned column titled `columnTitles.titleMeta`.
    */
   titleMeta?: (item: Item) => ReactNode;
+  /**
+   * Where a two-line list row draws its `titleMeta`: `title` (the default) at the title line's end; `row` as the
+   * row's own end column, centred on both lines, the way the table draws its column (a service's port beside its
+   * name and what it is). Catalog and single-line rows keep it on their one title line.
+   */
+  titleMetaAlign?: 'title' | 'row';
+  /**
+   * Names a row-aligned `titleMeta` column (`titleMetaAlign: 'row'`) at the end of each titled group heading's name
+   * line, over the column, while the list rows draw it (no field columns): a column of figures is never unlabelled
+   * (a phone's machine meters under "CPU  Memory  Disk", the popover's caption anatomy).
+   */
+  titleMetaCaption?: ReactNode;
   fields?: readonly CollectionField<Item>[];
-  /** The table-only peek body. */
+  /**
+   * The row's in-place expansion, drawn beneath it the row's whole width: in the table from Space or More ("Peek"),
+   * and on a resting list (a page list, a phone) when the row's own control opens it through the model
+   * (`model.actions.toggleExpanded`). Its width is the row's, never its content's, so what it holds wraps inside it.
+   * `null` for a row with nothing to expand.
+   */
   peek?: (item: Item) => ReactNode;
   /**
    * The item itself at static props (a document's first lines, a board's columns), drawn as a grid card's preview
@@ -210,15 +366,25 @@ export type CollectionAnatomy<Item> = Readonly<{
    */
   preview?: (item: Item) => ReactNode;
   /**
-   * What the item is for, in a sentence; a grid card reserves exactly two lines for it. A list row draws it as its
-   * second line (one line, truncating first); `byline`/`where` and `reason` then form the third line, where a
-   * present `reason` (a status) takes the line in place of the byline (the facts).
+   * The preview band's width ÷ height, for a preview that is a picture with its own proportions (a theme's window).
+   * Without it the band keeps a default-width card's height and a narrower card shows a shorter band.
    */
-  description?: (item: Item) => string | null;
+  previewAspectRatio?: number;
   /**
-   * A grid card's one footer action (Install, Manage, a switch), right of its status (`reason`); in a board, a
-   * domain card's (`boardContent`) action, on its own line under the body; in a list at rest, the row's trailing
-   * action (beside an open detail the list leaves it to the detail). It is its own press and focus target beside the
+   * What the item is for, in a sentence. Its declaration selects catalog rows unless `rowRole` opts out;
+   * catalog line 2 leads with `reason`, then this description. Narrow catalog rows pass their layout;
+   * other presentations omit it. Facts and the full description remain available to cards and detail.
+   */
+  description?: (item: Item, layout?: Readonly<{ narrow: boolean }>) => string | null;
+  /**
+   * How many lines a list row's description may take where a narrow row lets it wrap (a one-column directory, the
+   * resting phone list): two by default; `1` keeps every row of the catalog one height at every width, where the item's
+   * page holds the rest of what it does (Workflows' Built-in, owner 2026-12-01).
+   */
+  descriptionLines?: 1 | 2;
+  /**
+   * A card's independent header action (Install, Manage, a switch); in a list at rest, the row's trailing
+   * action (catalog rows retain it beside an open detail). It is its own press and focus target beside the
    * card's or row's, never inside it, and never opens the item.
    */
   action?: (item: Item) => ReactNode;
@@ -226,8 +392,25 @@ export type CollectionAnatomy<Item> = Readonly<{
   accessibilityLabel: (item: Item) => string;
   accessibilityHint?: (item: Item) => string | undefined;
   testID?: (item: Item) => string;
+  /**
+   * The title column's narrowest readable width at normal text size, for a table whose titles are short codes
+   * (a size, a version) so its comparison columns are not dropped for room the titles never use. Omitted, a title
+   * keeps the room a sentence needs. A page list's end columns (`listColumn`) also give way before its title
+   * narrows below it.
+   */
+  titleMinWidth?: number;
+  /**
+   * `scroll`: a data grid (a query result). Every column stays at every width the table stands at: the title is a
+   * column like the others, at `titleMinWidth` (its first column's width, never the room left over), the room left
+   * beyond the columns is shared among them, and columns wider than the table scroll sideways together with their
+   * header while the footer stays put. Beside an open detail the rows keep their columns rather than becoming list
+   * rows. Omitted: columns drop by priority as the table narrows and the title takes the rest.
+   */
+  columnsOverflow?: 'scroll';
   /** Column titles for the table header, one per slot the anatomy declares. */
   columnTitles: Readonly<{ title: string; where?: string; reason?: string; signal?: string; agent?: string; age?: string; titleMeta?: string }>;
+  /** The title column's second header line (`CollectionField.subtitle`). */
+  titleSubtitle?: string;
 }>;
 
 /**
@@ -251,6 +434,8 @@ export type CollectionSort = Readonly<{
   direction: 'ascending' | 'descending';
   /** Named orders offered by the title column's menu, only in table geometry. */
   orders?: readonly Readonly<{ key: string; label: string }>[];
+  /** Named orders that a non-title column may expose through the same order owner. */
+  orderColumns?: Readonly<Record<string, readonly string[]>>;
   onChange: (key: string) => void;
 }>;
 
@@ -281,7 +466,7 @@ export type CollectionRowActions = Readonly<{
   | Readonly<{
       secondaryActions: CollectionRowActionItems;
       secondaryActionAccessibilityLabel?: string;
-      onSecondaryAction: (id: string) => void;
+      onSecondaryAction: (id: string, selection?: PluginUiMenuSelection) => void;
     }>
   | Readonly<{
       secondaryActions?: undefined;
@@ -296,9 +481,25 @@ export type CollectionRowActions = Readonly<{
  */
 export type CollectionDetailHeader = Readonly<{
   title: string;
-  subtitle?: string;
+  /**
+   * The line under the title. Separate facts (where it lives, who opened it, its branches) go as segments: the
+   * header joins them and wraps whole facts, never inside one.
+   */
+  subtitle?: string | readonly string[];
+  /**
+   * Where the item lives, outermost first, drawn as a breadcrumb above the title in the details pane's band
+   * (["tidewater/checkout-web", "#2476"]). Its own place: never the page's title, never the item's name.
+   */
+  breadcrumb?: readonly string[];
   leading?: ReactNode;
   subtitleLeading?: ReactNode;
+  /** Why the item asks for the reader: one word with its dot, leading the line before `subtitleLeading`. */
+  subtitleAttention?: PluginUiDetailAttentionFact;
+  /**
+   * `crumb`: the title is the last crumb after `leading` (a draft's "[mark] Happier tasks ▾ › New task"), drawn in the
+   * band at the line's size in secondary ink, so the item's own first field can be the page's title. Default `title`.
+   */
+  titlePresentation?: PluginUiDetailTitlePresentation;
   actions?: ReactNode;
 }>;
 
@@ -312,10 +513,13 @@ export type CollectionHeaderSlots = Readonly<{
    * navigation already shows the page title (a phone's header), so the page never says its name twice.
    */
   title: ReactNode;
-  /** The search field and its tokens at the toolbar's bounded width; `null` without `search`. */
+  /**
+   * The search field at the toolbar's bounded width; `null` without `search`. The narrowings in force are not part
+   * of it: the Collection says them on one line under the header itself, so no header render can leave them out.
+   */
   search: ReactNode;
   /**
-   * The touch-sized control that enters and leaves multi-selection ("Select" / "Done selecting"); `null` when the
+   * The touch-sized control that enters and leaves multi-selection ("Select" / "Done"); `null` when the
    * Collection cannot select. A header render that receives it places it in its row: the Collection then draws no
    * row of its own for it.
    */
@@ -344,6 +548,10 @@ export type CollectionSingleChoice<Item> = Omit<ListSingleChoiceCapabilityProps<
   unavailableReason?: (item: Item) => string | null;
 }>;
 
+/** A visible field in a keyed table row. A null column key identifies the title column. */
+export type CollectionTableCell = Readonly<{ rowKey: HappierCollectionKey; columnKey: string | null }>;
+export type CollectionTableColumnResize = Readonly<{ columnKey: string | null; width: number }>;
+
 export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<{
   labels?: Readonly<{ resize: string; resizeHint?: string; resizeValue?: (px: number) => string }>;
   model: HappierCollectionModel<Item>;
@@ -355,6 +563,11 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    */
   title?: string;
   /**
+   * `section`: `title` names one section of a page (a database Overview's Tables), not the page. A phone's
+   * navigation names the page, so the section keeps its heading there and never becomes the page's large title.
+   */
+  titleKind?: 'page' | 'section';
+  /**
    * How the Collection rests; `table` becomes the list beside a detail and on narrow screens. `board` and `grid`
    * keep their cards and open the detail in the page's details pane (pushed where there is none). The caller owns the
    * choice (and remembers it); switching keeps the model, the open item and its mounted detail.
@@ -363,6 +576,24 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
   /** An explicit domain projection; omitted keeps the responsive column pager. */
   boardLayout?: 'columns' | 'stacked';
   detail?: HappierCollectionDetailContainer;
+  /**
+   * A logical automatic landing previews only beside the list in the page, never as a narrow push and never in the
+   * app's details pane: that pane narrows the page that chose the landing, which would close and reopen it in a loop.
+   * Explicit opens remain open on resize.
+   */
+  detailOpenIntent?: 'explicit' | 'landing';
+  /**
+   * Offer the person the Columns choice for this table kind: the host's Columns menu shows, hides and orders the
+   * anatomy's fields (the title stays first), and the Collection draws that choice. Omitted: the declared default.
+   * Fixed for the mounted Collection.
+   */
+  columns?: CollectionColumnsBinding;
+  /**
+   * The chosen fields the measured width admits, in order, each time that changes: the Columns menu marks a chosen
+   * column that doesn't fit as too narrow. `null` while the rows draw no columns at all (a narrow page list, a
+   * phone), where there is nothing for a Columns menu to arrange.
+   */
+  onColumnsFit?: (fieldKeys: readonly string[] | null) => void;
   /** The one detail component, in every container. */
   renderDetail?: (key: HappierCollectionKey, context: CollectionDetailRenderContext) => ReactNode;
   /**
@@ -373,12 +604,31 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    * states and a `PageHeader` inside keep their own edges. Without it the detail draws its own edge.
    */
   detailHeader?: (key: HappierCollectionKey) => CollectionDetailHeader;
+  /**
+   * Subscribe to the selected header below the Collection container. Supply a stable hook for the mount;
+   * a null key means the pane is closed. Existing detailHeader renderers remain valid without this hook.
+   */
+  useDetailHeader?: (key: HappierCollectionKey | null) => CollectionDetailHeader | undefined;
+  /**
+   * The list a pushed detail returns to, by name, when the Collection carries no `title` ("‹ Traces"): the pushed
+   * band's way back says where it goes instead of a bare Back glyph beside the page's own (lab dbCapture-tracep).
+   */
+  detailBackLabel?: string;
   /** Pane minima (the caller's readable measures at the reader's text size) and the split preference. */
   minListWidth: number;
   minDetailWidth: number;
   preferredListRatio: number;
-  /** The grid's narrowest card at normal text size; its columns follow the measured width. */
+  /**
+   * The narrowest card at normal text size: the grid's columns follow the measured width, and a board's columns keep
+   * at least this card (with its insets), scrolling sideways rather than squeezing it.
+   */
   minCardWidth?: number;
+  /**
+   * A grid whose width holds only one column: `stack` (default) puts each group's cards one under the other;
+   * `page` keeps each group in one row that pages sideways, a card at `minCardWidth` with the next card's edge
+   * showing (a phone shelf, lab store `st-hscroll`). Wider grids are unchanged.
+   */
+  narrowGrid?: 'stack' | 'page';
   /**
    * One action at the end of a group's header ("See all" on a shelf the caller shortened, "All results" on the one
    * it focused), by group key; `null` where the group has none. Drawn on grid shelves and on list and table groups.
@@ -392,14 +642,36 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
   collapsedGroups?: ReadonlySet<string>;
   /** Sortable field titles in the table (`CollectionField.sortable`); the Collection never reorders. */
   sort?: CollectionSort;
+  /** The author holds the selected cell and owns what an edit request does. */
+  tableCells?: Readonly<{
+    selected: CollectionTableCell | null;
+    onSelect: (cell: CollectionTableCell) => void;
+    onEdit?: (cell: CollectionTableCell) => boolean;
+  }>;
+  /** Opt-in widths in unscaled pixels for a horizontally scrolling table. */
+  tableColumnSizing?: Readonly<{
+    widths: ReadonlyMap<string | null, number>;
+    onResizeEnd: (intent: CollectionTableColumnResize) => void;
+    renderHandle?: (input: CollectionTableColumnResize & Readonly<{
+      minWidth: number;
+      resizeEnd(width: number): void;
+    }>) => ReactNode;
+  }>;
   /** Totals rows after the last group, aligned under the field columns (two columns in the list). */
   summaryRows?: readonly CollectionSummaryRow[];
+  /**
+   * What stands right above a page table's sheet, so the pause before it replaces space rather than adding to it: the
+   * page's purpose line (`purpose`: the sheet is the page's first group and keeps the group pause) or a count or filter
+   * line (`line`: the table stays close to it). Omitted, nothing is added: a toolbar keeps its table close, and a header
+   * that ends in a section brings that section's own space.
+   */
+  sheetAfter?: 'purpose' | 'line';
   /**
    * `page`: a page-sized collection scrolls as the page — its `header`, every row and its `footer` in one scroller
    * and one reading and focus order, with no virtualization (for a few dozen items, not an open-ended feed).
    * `collection` (default): the rows scroll inside the Collection, virtualized, under a fixed header.
-   * `page-virtualized`: a table (including its responsive list) windows in a positioned containing page;
-   * otherwise uses collection scrolling.
+   * `page-virtualized`: a table (including its responsive list), a catalog directory (a list of catalog rows, in its
+   * row-major columns) or a sheet-sectioned page list windows in a positioned containing page; otherwise uses collection scrolling.
    */
   scroll?: 'collection' | 'page' | 'page-virtualized';
   /** Platform adapter for collection-scrolling Lists; page modes retain the containing page's scroll owner. */
@@ -410,10 +682,27 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    */
   loading?: boolean;
   /**
+   * How many rows the reading list is known to hold (a folder's child count), so its loading rows reserve that
+   * much; without it a page-scrolling list reserves a short run (lab `rp` ST 1) and a bounded one fills its view.
+   * A grid reads it as rows of cards (a shelf that shows one row reserves one row).
+   */
+  loadingRows?: number;
+  /**
    * A row's controls. Called as a hook inside each row, so it must be one stable module-level hook; it may read
    * the caller's own context.
    */
   useRowActions?: (item: Item) => CollectionRowActions;
+  /**
+   * Show each row's `⋯` at rest, on every pointer, in the row's own trailing cell. By default a row's actions wait for
+   * the pointer, focus or a long press, because a `⋯` on every row of a long list is noise. Set it for a short list of
+   * records people act on from where they stand (a storage view's files): there the hover-only column reads as a gap.
+   */
+  rowActionsAtRest?: boolean;
+  /**
+   * Subscribe to this row's current facts at the row boundary. The stable hook must return the same key;
+   * membership, grouping and order remain the model's responsibility, rather than a second row inventory.
+   */
+  useRowItem?: (item: Item) => Item;
   selection?: Readonly<{
     onFocusedKeyChange?: (key: HappierCollectionKey) => void;
     focusRequest?: Readonly<{ key: string }>;
@@ -426,22 +715,46 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
       retainedSelectionKeys?: readonly string[];
     }> }>
   );
-  /** The List's search field; the model owns what matches. `tokens` are the narrowings in force, removable. */
+  /**
+   * This Collection is the page, under host tabs that already carry its name (a Project's plugin page), so it draws
+   * no title of its own. Its toolbar still opens with the pane header's top space instead of touching the tabs.
+   */
+  pageRoot?: boolean;
+  /**
+   * Optional canonical page-column width role (`HAPPIER_PAGE_METRICS.columnMaxWidthPx`: `reading` 704, `wide` 944,
+   * `dashboard` 1232). Bounds both the Collection header and its list/table stage to that centered measure.
+   */
+  pageColumn?: keyof typeof HAPPIER_PAGE_METRICS.columnMaxWidthPx;
+  /** The List's search field; the model owns what matches. `conditions` is the list's filter, said as tokens under it. */
   search?: Readonly<{
     label: string;
     value: string;
     onValueChange: (value: string) => void;
     onComposingValueChange?: (value: string | null) => void;
     placeholder?: string;
-    tokens?: readonly ListCollectionSearchToken[];
+    conditions?: CollectionFilter;
     /**
      * Placed by a `header` render: `fill` takes the whole width the render gives it (a dialog's tools row, where
-     * the search is the row's last, growing field) instead of the toolbar's bounded width.
+     * the search is the row's last, growing field) instead of the toolbar's bounded width. `fixed` holds the narrowest
+     * readable width on a wide row, so the controls after it stay put when a page swaps lenses whose narrowing
+     * controls differ (Actions: Runs and Workflows).
      */
-    width?: 'bounded' | 'fill';
+    width?: 'bounded' | 'fill' | 'fixed';
     testID?: string;
   }>;
+  /**
+   * The page's add ("New task"): on the web the `C` key runs it while focus is inside the Collection and not in a
+   * field, and a desktop table's key line names it (`hint`, lowercase: "new task"). The visible control stays the
+   * caller's (the toolbar's primary); this is only its key.
+   */
+  create?: Readonly<{ hint: string; onPress: () => unknown }>;
   empty?: ReactNode;
+  /**
+   * What the page says beneath rows it still shows: an empty answer below rows that stand outside the reader's
+   * narrowing (the pins a filter leaves), so a narrowed list never ends in a blank canvas. It scrolls with the rows
+   * and is never a row a reader moves through.
+   */
+  afterRows?: ReactNode;
   /**
    * The page's own chrome above the Collection (a toolbar, notices), across both panes. It sits inside the
    * Collection's layout, so it reads the measured mode (`useHappierCollectionLayout`) like everything else inside.
@@ -450,6 +763,11 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    * search then leaves the list pane and stands where the render puts it, at a bounded width.
    */
   header?: ReactNode | ((slots: CollectionHeaderSlots) => ReactNode);
+  /**
+   * `across` (default): the header spans both panes. `list`: it stands over the list pane only, so the details beside
+   * the list start at the top (a catalog dialog: its search and source lead their own list, lab `m:mcp`).
+   */
+  headerPlacement?: 'across' | 'list';
   /** Content below the rows (a bulk bar): fixed, except in a `grid`, where it scrolls with the cards. */
   footer?: ReactNode;
   /**
@@ -463,21 +781,40 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
 }>;
 
 type CollectionCell<Item> =
-  | Readonly<{ kind: 'item'; key: string; item: Item }>
-  | Readonly<{ kind: 'peek'; key: string; itemKey: string; item: Item }>;
+  | Readonly<{ kind: 'item'; key: string; item: Item; beforeBand: boolean; beforePeek: boolean }>
+  | Readonly<{ kind: 'peek'; key: string; itemKey: string; item: Item }>
+  /** An empty group's one quiet line (`HappierCollectionGroup.emptyStatement`): a row-sized note, never a focus stop. */
+  | Readonly<{ kind: 'statement'; key: string; text: string; item?: undefined }>
+  /** The caller's `afterRows`: one cell after the last group, scrolling with the rows, never a focus stop. */
+  | Readonly<{ kind: 'after'; key: string; content: ReactNode; item?: undefined }>
+  /**
+   * A declared group kept while the first window loads (`retainEmpty`): its loading rows stand under its own heading,
+   * so the rows land where they stood and the heading never arrives with them. Never a focus stop.
+   */
+  | Readonly<{ kind: 'loading'; key: string; rows: number; item?: undefined }>;
 
 /** Table geometry, at normal text size. */
 const TABLE = Object.freeze({
-  insetStart: 20,
-  insetEnd: 8,
-  glyphWidth: 34,
+  /**
+   * A row's leading inset: the row's own padding inside its fill, so with the fill on the column's gutter its glyph,
+   * the group headings and the first header label stand on the column's text edge (owner 2026-12-01, lab polish-1130
+   * D12/D16: fill 8, text 20).
+   */
+  insetStart: HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset,
+  /** Where a row's trailing facts and the table's foot end, from the list's end edge. */
+  insetTrailing: 20,
+  /** The row's trailing content ends as far inside its fill as it starts, so the fill bleeds evenly past both ends. */
+  insetEnd: HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset,
+  /** The row's leading glyph box and its gap to the title: the column rows' own, so every list leads alike. */
+  glyphBox: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox,
+  glyphGap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
   gap: 12,
-  chevronWidth: 28,
   /** One nesting level, and the disclosure's own slot before the glyph: the shared disclosure box. */
   treeIndent: HAPPIER_DISCLOSURE_CHEVRON_METRICS.boxPx,
   titleMinWidth: 240,
-  paddingY: 10,
   headerHeight: 32,
+  /** A second header line shares the bar's padding rather than adding a full line height. */
+  headerSubtitleOverlap: 4,
   footerHeight: 34,
   /** The glyph's corner badge: its plate, how far it hangs past the glyph, and the surface ring cutting it out. */
   glyphBadge: 15,
@@ -487,19 +824,28 @@ const TABLE = Object.freeze({
 });
 
 const SLOT_COLUMNS = Object.freeze({
-  where: { minWidth: 150, priority: 4, maxWidth: 280 },
+  where: { minWidth: 150, priority: 4, maxWidth: 224 },
   reason: { minWidth: 172, priority: 5 },
-  signal: { minWidth: 124, priority: 2 },
-  agent: { minWidth: 150, priority: 3 },
+  // Failing checks are the row's call to act; the agent is also on the row's glyph, so it gives way first.
+  signal: { minWidth: 124, priority: 3 },
+  agent: { minWidth: 150, priority: 2 },
   age: { minWidth: 46, priority: 6, align: 'end' as const },
   titleMeta: { minWidth: 120, priority: 7, align: 'end' as const },
 });
 type SlotKey = keyof typeof SLOT_COLUMNS;
 const SLOT_KEYS: readonly SlotKey[] = ['where', 'reason', 'signal', 'agent', 'titleMeta', 'age'];
-const TRAILING_SLOT_KEYS: ReadonlySet<SlotKey> = new Set(['titleMeta', 'age']);
+const TRAILING_SLOT_KEYS: ReadonlySet<string> = new Set<SlotKey>(['titleMeta', 'age']);
 
 type ResolvedColumn<Item> = HappierCollectionTableColumn & Readonly<{
+  sizing?: Readonly<{ width: number; minWidth: number; committedWidth: number }>;
   title: string;
+  /** The header's second line (`CollectionField.subtitle`). */
+  subtitle?: string;
+  /**
+   * A data grid's column after the first: it opens with a second gap (inside its width), so an end-aligned figure and
+   * the next column's start-aligned text never read as one value ("4,900 EUR").
+   */
+  gutter?: true;
   align: 'start' | 'end';
   render: ((item: Item) => ReactNode) | null;
   /** The field key a sortable column sorts by, and the key its summary cell is read under. */
@@ -507,6 +853,8 @@ type ResolvedColumn<Item> = HappierCollectionTableColumn & Readonly<{
   sortable: boolean;
   /** A field's `spanRest`: the cell takes the width of every following column for that item. */
   spanRest?: (item: Item) => boolean;
+  /** A field's `control`: the cell takes its own presses beside the row's press target. */
+  control?: true;
 }>;
 
 /** A nested table row's leading slot: its indent and disclosure. */
@@ -537,14 +885,14 @@ type CollectionStage<Item> = Readonly<{
   geometry: 'table' | 'list';
   transition: CollectionTransition | null;
   progress: HappierCollectionMotionValue;
-  columns: readonly ResolvedColumn<Item>[];
   metrics: RowMetrics;
   anatomy: CollectionAnatomy<Item>;
+  rowRole: HappierCollectionRowRole;
   /**
    * The two model facts a row reads. Never the model itself: it is a new object on every Collection render
    * (focus, the open item), and every mounted row reads the stage, so carrying it re-rendered them all.
    */
-  expanded: ReadonlySet<HappierCollectionKey>;
+  useExpanded: HappierCollectionModel<Item>['useExpanded'];
   toggleExpanded: (key: HappierCollectionKey) => void;
   /** The tree, while the table presentation nests (`model.tree`); rows lead with its slot in every geometry. */
   tree: CollectionTreeStage | null;
@@ -553,10 +901,35 @@ type CollectionStage<Item> = Readonly<{
    * take two lines and rows size to them. Beside a detail rows keep the exact height the travel plans with.
    */
   wrapTitles: boolean;
-  /** The resting list is ruled (`restingRows` `ruled`/`ruled-page`): the row inset at both ends, else null. */
+  /**
+   * A resting list on a narrow stage (a phone): a row's wrapping accessory (`accessoryWraps`) moves under its title,
+   * on the text column, and its `⋯` keeps the title line's end.
+   */
+  narrowRows: boolean;
+  /** The `listColumn` fields a page-section list row draws as its end columns (none on a narrow stage). */
+  listColumns: readonly CollectionField<Item>[];
+  bylineLayout: CollectionBylineLayout;
+  /** The resting list stands on an inset (`restingRows` `ruled`/`air-page`): the row inset at both ends, else null. */
   ruledInsetPx: number | null;
+  /** The resting list is ruled (`restingRows` `ruled`): its rows draw the hairline. */
+  restingRuled: boolean;
+  restingTextInsetPx: number;
+  restingStyles: ReturnType<typeof restingListContentStyles>;
   pageSections: boolean;
+  /** A page of catalog rows laid out as a directory: one row anatomy at every column count (a resize never remounts). */
+  catalogDirectory: boolean;
+  /** A directory row's facts: its fill reaching the page row's inset past the section's text edges (else null). */
+  directoryRow: HappierCollectionTableRowFacts | null;
   useRowActions: ((item: Item) => CollectionRowActions) | undefined;
+  /** A table row reports its own control's laid-out width, so the header keeps that slot after its last title. */
+  reportAccessoryWidth: (width: number) => void;
+  /** The widest control a table row has laid out (0 until one does); every table row holds that slot after its cells. */
+  tableAccessorySlotPx: number;
+  onColumnFocus: (key: string, focused: boolean) => void;
+  tableRuleStartPx: number;
+  /** The Collection's own test id, which a kept group's loading rows name themselves by (`<id>:skeleton-row`). */
+  collectionTestID: string | undefined;
+  useRowItem: ((item: Item) => Item) | undefined;
   expandable: boolean;
   /** On a page section's sheet: the rows that draw the sheet's hairline below them (every row but a group's last). */
   dividedKeys: ReadonlySet<string> | null;
@@ -575,67 +948,185 @@ type RowMetrics = Readonly<{
 const NO_TRACKS: HappierCollectionMotionTracks = Object.freeze({});
 /** The gap between a list row's lines. */
 const LIST_LINE_GAP = 4;
+/**
+ * The shared row pitches (`HAPPIER_COLLECTION_ROW_METRICS.height`) less the lines they hold at normal text size: a
+ * table row is the one-line pitch, a two-line list row (title, then its facts) the two-line pitch, and each grows
+ * only with the reader's text (lab polish-1130 "Round 2 · rhythm": 32 and 52; UI refinements 2026-12-01 21:55Z).
+ * Both include the row press target's 1 pt border, top and bottom.
+ */
+const TABLE_ROW_AIR = HAPPIER_COLLECTION_ROW_METRICS.height.compact - resolveHappierTypeScale('label', Platform.OS).lineHeight;
+const LIST_ROW_AIR = HAPPIER_COLLECTION_ROW_METRICS.height.comfortable - resolveHappierTypeScale('label', Platform.OS).lineHeight
+  - LIST_LINE_GAP - resolveHappierTypeScale('meta', Platform.OS).lineHeight;
+/** The two-line list row's air above and below its lines, inside its 1 pt press border. */
+const LIST_ROW_PADDING_Y = (LIST_ROW_AIR - 2) / 2;
+/** Air above and below a single-line list row's title, before the tight item floor (36) applies. */
+const LIST_SINGLE_LINE_PADDING_Y = 6;
+const CATALOG_ROW = HAPPIER_COLLECTION_LIST_METRICS.catalogRow;
 /** A list row's title keeps this share of the table's title minimum before its title meta moves beneath it. */
 const LIST_TITLE_MIN_SHARE = 0.5;
+/** The narrowest a list row's title stays beside its meta or its end columns, at the reader's text size. */
+function listTitleMinWidth(textScale: number): number {
+  return TABLE.titleMinWidth * textScale * LIST_TITLE_MIN_SHARE;
+}
 /** The list row's action stands at the row's end inset, mirroring where its text starts. */
-const LIST_ACTION_INSET = TABLE.insetStart - TABLE.insetEnd;
+const LIST_ACTION_INSET = TABLE.insetTrailing - TABLE.insetEnd;
 /**
  * A ruled resting list's row inset, at both ends: where a row action ends (its own margin and the accessory cell's
  * inset), so text, status, action and loading rows share one edge pair, the dialog's tools band above them. `ruled`:
- * the card's 24; `ruled-page`: the page gutter (the action's margin shrinks to keep the action on it).
+ * the card's 24; `air-page`: the page gutter (the action's margin shrinks to keep the action on it).
  */
 function ruledRowInset(theme: HappierUiTheme, restingRows: HappierCollectionRestingRows): number {
-  return restingRows === 'ruled-page' ? theme.spacing.large : LIST_ACTION_INSET + theme.spacing.medium;
+  return restingRows === 'air-page' ? theme.spacing.large : LIST_ACTION_INSET + theme.spacing.medium;
 }
 const listActionStyle: HappierPortableStyle = { marginRight: LIST_ACTION_INSET };
 /** The title meta: end-aligned, whole (it never shrinks; the title gives way). */
 const metaCellStyle: HappierPortableStyle = { flexShrink: 0, alignItems: 'flex-end', marginLeft: HAPPIER_ROW_TITLE_META_GAP_PX };
+/** A two-line row's meta as its own end column, centred on both lines (`titleMetaAlign: 'row'`). */
+const rowMetaColumnStyle: HappierPortableStyle = { flexShrink: 0, alignSelf: 'center' };
 const NO_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
 /** The table's and the side list's rows are ruled; the resting list (a phone, a narrow page) parts its rows by air. */
 const RULED_ROW: HappierCollectionTableRowFacts = Object.freeze({ hairline: true });
+/** A ruled group's last row with another group's band under it: the band parts them. */
+const RULED_ROW_BEFORE_BAND: HappierCollectionTableRowFacts = Object.freeze({ hairline: true, beforeBand: true });
+/** A table row's trailing age and overflow share its content edge. */
+const TABLE_ROW: HappierCollectionTableRowFacts = Object.freeze({ hairline: true, table: true, trailingInsetPx: TABLE.insetEnd + 1, ruleEndPx: TABLE.insetEnd });
+const TABLE_ROW_BEFORE_BAND: HappierCollectionTableRowFacts = Object.freeze({ ...TABLE_ROW, beforeBand: true });
 const RESTING_LIST_ROW: HappierCollectionTableRowFacts = Object.freeze({ hairline: false });
+/** A list row beside the detail: its content draws the one list-row rule from its text column (owner 2026-11-15). */
+const RULED_LIST_ROW: HappierCollectionTableRowFacts = Object.freeze({ hairline: true, listRule: true });
+/** A catalog row beside the detail parts by air with an inset rounded fill (lab m:mcp), never a hairline. */
+const CATALOG_SIDE_ROW: HappierCollectionTableRowFacts = Object.freeze({ hairline: true, insetFill: true });
+/** The catalog side list's mark edge from the list's edge (lab m:mcp), its group headings on it. */
+const CATALOG_SIDE_INSET = 20;
+/** The catalog side row's content inset: its mark on the side list's edge, inside its inset fill. */
+const catalogSideRowContentStyle: HappierPortableStyle = { paddingLeft: CATALOG_SIDE_INSET - 1 - HAPPIER_COLLECTION_LIST_METRICS.rowInset };
+/** A page directory's row content inset, from the one catalog-directory edge rule (`resolveHappierCatalogDirectoryRowEdges`). */
+const DIRECTORY_ROW_INSET = resolveHappierCatalogDirectoryRowEdges(0).contentInsetPx;
+/** The directory row's content from its fill's leading edge (the row's 1 pt press edge is part of it). */
+const catalogDirectoryRowContentStyle: HappierPortableStyle = { paddingLeft: DIRECTORY_ROW_INSET - 1 };
+/** With no trailing control the content itself ends on the section's edge. */
+const catalogDirectoryRowTrailingStyle: HappierPortableStyle = { ...catalogDirectoryRowContentStyle, paddingRight: DIRECTORY_ROW_INSET - 1 };
 const NO_CELLS: readonly never[] = Object.freeze([]);
 const CollectionStageContext = createContext<CollectionStage<unknown> | null>(null);
+/**
+ * The table's fitted columns, apart from the stage: they follow the stage's width, which moves on every frame of an
+ * animating host pane. Only drawn table cells read them (a table row, the travel's fading overlay), so a list beside
+ * an open detail keeps its rows still while the width moves (DBW live profile: 20,335 renders opening a detail).
+ */
+const CollectionColumnsContext = createContext<readonly ResolvedColumn<unknown>[]>(NO_CELLS);
 
-function useRowMetrics(described: boolean): RowMetrics {
+function useRowMetrics(described: boolean, catalog: boolean, singleLine: boolean, hasListDetail: boolean): RowMetrics {
   const theme = useHappierUiTheme();
   const typography = useOptionalHappierUiTypography();
   const { textScale } = useHappierUiAccessibility();
-  return useMemo(() => resolveRowMetrics(described, theme, typography, textScale), [described, textScale, theme, typography]);
+  return useMemo(() => resolveRowMetrics(described, catalog, singleLine, theme, typography, textScale, hasListDetail),
+    [catalog, described, hasListDetail, singleLine, textScale, theme, typography]);
+}
+
+/**
+ * A list row with nothing to say beneath its title. It is one line
+ * (title, `titleSuffix`, `titleMeta`, age) on the dense row step, never a two-line row with an empty second line.
+ */
+function isSingleLineListAnatomy<Item>(anatomy: CollectionAnatomy<Item>): boolean {
+  return anatomy.byline === undefined && anatomy.where === undefined && anatomy.reason === undefined
+    && anatomy.listFact === undefined && anatomy.description === undefined && anatomy.listDetail === undefined;
 }
 
 function resolveRowMetrics(
   described: boolean,
+  catalog: boolean,
+  singleLine: boolean,
   theme: HappierUiTheme,
   typography: HappierUiTypography | null,
   textScale: number,
+  hasListDetail = false,
 ): RowMetrics {
   // The host's row anatomy: the row title role over the row meta role (`label` / `body`).
   const title = readCollectionLineHeight('label', theme, typography, textScale);
   const meta = readCollectionLineHeight('meta', theme, typography, textScale);
-  const label = readCollectionLineHeight('label', theme, typography, textScale);
+  // A group heading's line: the group heading step (`HAPPIER_COLLECTION_LIST_TEXT.groupHeading`, the body role).
+  const heading = readCollectionLineHeight('body', theme, typography, textScale);
   // A described anatomy's list row adds its description line (the row description role) between the two.
   const description = described ? readCollectionLineHeight('body', theme, typography, textScale) + LIST_LINE_GAP : 0;
   return {
     // One exact height per geometry and text-size bucket, never measured per row (COLLECTION.md §7).
-    tableRow: Math.max(40, title + 2 * TABLE.paddingY) + 2,
-    listRow: title + LIST_LINE_GAP + description + meta + 2 * TABLE.paddingY + 2,
-    groupHeader: label + 18,
+    tableRow: title + TABLE_ROW_AIR,
+    // A catalog row draws two lines (name, then status/description) and never a facts line: it keeps the catalog
+    // floor and rhythm (HAPPIER_COLLECTION_LIST_METRICS.catalogRow) instead of reserving a third line.
+    listRow: catalog
+      ? Math.max(CATALOG_ROW.minHeight, title + (described ? CATALOG_ROW.rowGap + description - LIST_LINE_GAP : 0) + 2 * CATALOG_ROW.paddingVertical) + 2
+      : singleLine
+        // The dense one-line row (lab `rw` C): the tight item floor it draws on, growing only with the reader's text.
+        ? Math.max(HAPPIER_ITEM_DENSITY_ROW_HEIGHT.tight, title + 2 * LIST_SINGLE_LINE_PADDING_Y + 2)
+        : title + LIST_LINE_GAP + description + meta + (hasListDetail ? meta + LIST_LINE_GAP : 0) + LIST_ROW_AIR,
+    // A group heading: the shared section-heading rhythm above and below its label line (UISYS c4c068ea970).
+    groupHeader: HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx + heading + HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
     titleRole: 'label',
   };
 }
 
+type ColumnDecision<Item> = Readonly<{
+  facts: ReadonlyMap<string, ColumnFacts<Item>>;
+  hidden: ReadonlySet<string>;
+}>;
+const EMPTY_COLUMN_DECISION = { facts: new Map<never, never>(), hidden: new Set<string>() };
+
+type ColumnFacts<Item> = Readonly<{
+  sections: readonly HappierCollectionSection<Item>[];
+  empty: boolean;
+}>;
+
+/** Resolve which declared columns can speak before fitting them to the viewport. */
 function resolveColumns<Item>(
   anatomy: CollectionAnatomy<Item>,
+  sections: readonly HappierCollectionSection<Item>[],
+  pinned: ReadonlySet<string>,
+  selectedField: string | null | undefined,
+  focusedColumn: string | null,
+  previous: ColumnDecision<Item>,
+): ColumnDecision<Item> {
+  const next = new Map<string, ColumnFacts<Item>>();
+  const hasRows = sections.some(section => section.items.length > 0);
+  function read(key: string, render: (item: Item) => ReactNode, field?: string) {
+    if (field !== undefined && pinned.has(field)) return;
+    const protectedColumn = key === focusedColumn || (field !== undefined && selectedField === field);
+    const held = previous.facts.get(key);
+    if (held !== undefined && (protectedColumn || held.sections === sections)) {
+      next.set(key, held);
+      return;
+    }
+    // A column focused before its first decision starts visible. Read it on release.
+    if (!protectedColumn) {
+      const empty = hasRows && !sections.some(section => section.items.some(item => !isEmptySlot(render(item))));
+      next.set(key, { sections, empty });
+    }
+  }
+  for (const field of anatomy.fields ?? []) read(`field:${field.key}`, field.render, field.key);
+  for (const slot of SLOT_KEYS) {
+    const render = anatomy[slot];
+    if (render !== undefined) read(slot, render);
+  }
+  const hidden = new Set([...next].filter(([, facts]) => facts.empty).map(([key]) => key));
+  // A new result can change facts without moving columns. Keep the layout identity for mounted rows.
+  return { facts: next, hidden: hidden.size === previous.hidden.size && [...hidden].every(key => previous.hidden.has(key))
+    ? previous.hidden : hidden };
+}
+
+function fitColumns<Item>(
+  anatomy: CollectionAnatomy<Item>,
+  hidden: ReadonlySet<string>,
   width: number,
   textScale: number,
   rowAccessoryWidth: number,
   leadingWidth: number,
+  widths?: ReadonlyMap<string | null, number>,
+  draftColumn?: CollectionTableColumnResize | null,
 ): readonly ResolvedColumn<Item>[] {
   const declared: ResolvedColumn<Item>[] = [{
     key: 'title',
     title: anatomy.columnTitles.title,
-    minWidth: TABLE.titleMinWidth * textScale,
+    ...(anatomy.titleSubtitle === undefined ? {} : { subtitle: anatomy.titleSubtitle }),
+    minWidth: (anatomy.titleMinWidth ?? TABLE.titleMinWidth) * textScale,
     priority: Number.POSITIVE_INFINITY,
     flex: true,
     align: 'start',
@@ -646,19 +1137,22 @@ function resolveColumns<Item>(
   const fieldColumn = (field: CollectionField<Item>): ResolvedColumn<Item> => ({
     key: `field:${field.key}`,
     title: field.title,
+    ...(field.subtitle === undefined ? {} : { subtitle: field.subtitle }),
     minWidth: field.minWidth * textScale,
+    ...(field.maxWidth === undefined ? {} : { maxWidth: field.maxWidth * textScale }),
     priority: field.priority,
     align: field.align ?? 'start',
     render: field.render,
     fieldKey: field.key,
     sortable: field.sortable === true,
     ...(field.spanRest === undefined ? {} : { spanRest: field.spanRest }),
+    ...(field.control === true ? { control: true as const } : {}),
   });
   const fields = anatomy.fields ?? [];
-  for (const field of fields) if (field.leading === true) declared.push(fieldColumn(field));
+  for (const field of fields) if (field.leading === true && !hidden.has(`field:${field.key}`)) declared.push(fieldColumn(field));
   const slotColumn = (slot: SlotKey) => {
     const render = anatomy[slot];
-    if (render === undefined) return;
+    if (render === undefined || hidden.has(slot)) return;
     const column = SLOT_COLUMNS[slot];
     declared.push({
       key: slot,
@@ -674,22 +1168,86 @@ function resolveColumns<Item>(
   };
   // The end-aligned trailing slots (title meta, Age) close the row after every field column.
   for (const slot of SLOT_KEYS) if (!TRAILING_SLOT_KEYS.has(slot)) slotColumn(slot);
-  for (const field of fields) if (field.leading !== true) declared.push(fieldColumn(field));
+  for (const field of fields) if (field.leading !== true && !hidden.has(`field:${field.key}`)) declared.push(fieldColumn(field));
   for (const slot of SLOT_KEYS) if (TRAILING_SLOT_KEYS.has(slot)) slotColumn(slot);
-  const available = width - TABLE.insetStart - TABLE.insetEnd - TABLE.glyphWidth - TABLE.gap - rowAccessoryWidth - leadingWidth;
+  const available = width - TABLE.insetStart - TABLE.insetEnd - tableGlyphWidth(anatomy) - rowAccessoryWidth - leadingWidth;
+  if (anatomy.columnsOverflow === 'scroll') {
+    const guttered = declared.map((column, index) => {
+      const minWidth = column.minWidth / textScale;
+      const held = widths?.get(column.fieldKey);
+      const committedWidth = held !== undefined && Number.isFinite(held) ? Math.max(minWidth, held) : minWidth;
+      const sizing = widths !== undefined && (index === 0 || column.fieldKey !== null)
+        ? { minWidth, committedWidth, width: draftColumn?.columnKey === column.fieldKey ? Math.max(minWidth, draftColumn.width) : committedWidth }
+        : undefined;
+      return {
+        ...column,
+        ...(sizing === undefined ? {} : { sizing }),
+        minWidth: (sizing === undefined ? column.minWidth : sizing.width * textScale) + (index === 0 ? 0 : TABLE.gap),
+        ...(index === 0 ? {} : { gutter: true as const }),
+      };
+    });
+    return resolveHappierCollectionTableColumns({ columns: guttered, availableWidth: available, gap: TABLE.gap, overflow: 'scroll' });
+  }
   return resolveHappierCollectionTableColumns({ columns: declared, availableWidth: available, gap: TABLE.gap });
 }
 
-/** Whether the table at this width shows any column beside the title (an anatomy with no columns always does). */
+/**
+ * A table row's width beside its columns: the glyph's box and gap before the title, and the cell gap before the
+ * row's trailing accessory cell. A kind whose rows draw no glyph (`loadingGlyph: false`) reserves no glyph column.
+ */
+function tableGlyphWidth(anatomy: Pick<CollectionAnatomy<unknown>, 'loadingGlyph'>): number {
+  return anatomy.loadingGlyph === false ? 0 : TABLE.glyphBox + TABLE.glyphGap + TABLE.gap;
+}
+
+/** The columns' full width in a row, insets and gaps included: a data grid wider than its room scrolls to it. */
+function tableContentWidth<Item>(anatomy: CollectionAnatomy<Item>, columns: readonly ResolvedColumn<Item>[],
+  rowAccessoryWidth: number, leadingWidth: number): number {
+  return TABLE.insetStart + TABLE.insetEnd + tableGlyphWidth(anatomy) + rowAccessoryWidth + leadingWidth
+    + columns.reduce((sum, column) => sum + column.minWidth, 0) + TABLE.gap * Math.max(0, columns.length - 1);
+}
+
+/** The add's key: a bare `c`, as the lab's key line says it ("C new task"). */
+const CREATE_KEY = 'c';
+
+/** Runs the Collection's add from its key while focus is inside the Collection and not in a field (web only). */
+function useCollectionCreateKey(create: CollectionProps<unknown>['create'], rootRef: RefObject<unknown>): void {
+  const onPress = create?.onPress;
+  const pressRef = useRef(onPress);
+  pressRef.current = onPress;
+  const enabled = onPress !== undefined;
+  useEffect(() => {
+    if (!enabled || Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
+    const listener = (event: KeyboardEvent) => {
+      if (event.key !== CREATE_KEY || event.isComposing || event.defaultPrevented
+        || event.metaKey || event.ctrlKey || event.altKey) return;
+      const root = rootRef.current as { contains?: (node: Node) => boolean } | null;
+      const active = document.activeElement;
+      if (active === null || root?.contains?.(active) !== true) return;
+      const element = event.target;
+      if (element instanceof HTMLElement && (element.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName))) return;
+      event.preventDefault();
+      pressRef.current?.();
+    };
+    document.addEventListener('keydown', listener);
+    return () => { document.removeEventListener('keydown', listener); };
+  }, [enabled, rootRef]);
+}
+
+/** Whether the table at this width shows any admitted column beside the title. */
 function tableShowsBesideTitle<Item>(
   anatomy: CollectionAnatomy<Item>,
+  hidden: ReadonlySet<string>,
   width: number,
   textScale: number,
   rowAccessoryWidth: number,
   leadingWidth: number,
 ): boolean {
-  const declared = SLOT_KEYS.some((slot) => anatomy[slot] !== undefined) || (anatomy.fields?.length ?? 0) > 0;
-  return !declared || resolveColumns(anatomy, width, textScale, rowAccessoryWidth, leadingWidth).length > 1;
+  const hasColumns = SLOT_KEYS.some(slot => anatomy[slot] !== undefined && !hidden.has(slot))
+    || (anatomy.fields ?? []).some(field => !hidden.has(`field:${field.key}`));
+  // A scrolling grid keeps every declared column and scrolls sideways instead of dropping one, so any column it
+  // declares stands beside the title: there is nothing for the drop-to-fit solver to decide.
+  if (!hasColumns || anatomy.columnsOverflow === 'scroll') return true;
+  return fitColumns(anatomy, hidden, width, textScale, rowAccessoryWidth, leadingWidth).length > 1;
 }
 
 /** The first fact never shrinks, the last only once the middle is gone, the middle first. */
@@ -703,8 +1261,8 @@ function windowPartShrink(index: number, count: number): number {
 const COLLECTION_SKELETON_GEOMETRY = Object.freeze({
   insetStart: TABLE.insetStart,
   insetEnd: TABLE.insetEnd,
-  glyphColumn: TABLE.glyphWidth - TABLE.gap,
-  gap: TABLE.gap,
+  glyphColumn: TABLE.glyphBox,
+  gap: TABLE.glyphGap,
 });
 
 /**
@@ -713,40 +1271,70 @@ const COLLECTION_SKELETON_GEOMETRY = Object.freeze({
  * list and the row hairline — as many as fill what is on screen, so nothing moves when the real rows land
  * and "empty" is never said early.
  */
+/** A page-scrolling list that does not know its count reserves this run of loading rows, not the whole page (lab `rp` ST 1). */
+const PAGE_LOADING_RUN_ROWS = 7;
+
 function CollectionSkeletonRows(props: Readonly<{
   theme: HappierUiTheme;
   rowHeight: number;
   twoLines: boolean;
   viewportHeight: number | null;
+  /** Rows known to be coming, else `pageRun` (a page-scrolling list) caps the fill at a short run. */
+  rows?: number;
+  pageRun?: boolean;
   /** The row insets the placeholders stand at; the table's own unless a ruled resting list sets its inset. */
   ruledInsetPx?: number;
+  /** Whether the rows being loaded will draw a glyph column (default: they do). */
+  glyph?: boolean;
+  /** The rows being loaded are catalog rows: their glyph column is the catalog mark box. */
+  catalog?: boolean;
+  /** A catalog directory's rows: no hairlines, row-major in the directory's columns. */
+  directory?: Readonly<{ columns: number; columnGapPx: number }>;
   testID?: string;
   accessibilityLabel?: string;
   reducedMotion?: boolean;
 }>): ReactElement {
   const { theme } = props;
   const palette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(theme);
-  const count = props.viewportHeight === null ? 1 : Math.max(1, Math.ceil(props.viewportHeight / props.rowHeight));
-  return (
+  const fill = props.viewportHeight === null ? 1 : Math.max(1, Math.ceil(props.viewportHeight / props.rowHeight));
+  // A page-scrolling list's own height is only what it draws, so it cannot say how many rows fill the view: it
+  // reserves the short run instead of measuring itself down to one row.
+  const count = props.rows !== undefined ? Math.max(1, props.pageRun === true ? Math.round(props.rows) : Math.min(fill, Math.round(props.rows)))
+    : props.pageRun === true ? PAGE_LOADING_RUN_ROWS : fill;
+  const columns = Math.max(1, props.directory?.columns ?? 1);
+  const rows = (n: number) => (
     <HappierSkeletonRows
-      rows={count}
+      rows={n}
       theme={theme}
       rowHeight={props.rowHeight}
       lines={props.twoLines ? 2 : 1}
-      dividerColor={palette.rowDivider}
-      geometry={props.ruledInsetPx === undefined
-        ? COLLECTION_SKELETON_GEOMETRY
-        : { ...COLLECTION_SKELETON_GEOMETRY, insetStart: props.ruledInsetPx, insetEnd: props.ruledInsetPx }}
+      {...(props.directory === undefined ? { dividerColor: palette.rowDivider } : {})}
+      geometry={{
+        ...(props.glyph === false ? { ...COLLECTION_SKELETON_GEOMETRY, glyphColumn: 0, gap: 0 }
+          : props.catalog === true ? { ...COLLECTION_SKELETON_GEOMETRY, glyphColumn: CATALOG_ROW.markBox } : COLLECTION_SKELETON_GEOMETRY),
+        ...(props.ruledInsetPx === undefined ? {} : { insetStart: props.ruledInsetPx, insetEnd: props.ruledInsetPx }),
+      }}
       {...(props.accessibilityLabel === undefined ? {} : { accessibilityLabel: props.accessibilityLabel })}
       {...(props.reducedMotion === undefined ? {} : { reducedMotion: props.reducedMotion })}
       {...(props.testID === undefined ? {} : { rowTestID: `${props.testID}:skeleton-row` })}
     />
   );
+  if (columns === 1) return rows(count);
+  const perColumn = Math.ceil(count / columns);
+  return (
+    <View style={{ flexDirection: 'row', columnGap: props.directory?.columnGapPx ?? 0, width: '100%' }}>
+      {Array.from({ length: columns }, (_, index) => (
+        <View key={index} style={directorySkeletonColumnStyle}>{rows(perColumn)}</View>
+      ))}
+    </View>
+  );
 }
 
+const directorySkeletonColumnStyle: HappierPortableStyle = { flex: 1, minWidth: 0 };
+
 /**
- * The frame of a Collection page before the page has loaded: the table's ruled column band, its rows
- * (`CollectionSkeletonRows`) at the table's own height and insets filling the view, and the ruled footer band
+ * The frame of a Collection page before the page has loaded: the ruled column band, its rows
+ * (`CollectionSkeletonRows`) at the Collection's own height and insets filling the view, and the ruled footer band
  * the window line will fill. A host stands it under a
  * page's identity toolbar while the plugin bundle loads, so the first frame already has the loaded page's width,
  * insets and row rhythm and nothing changes shape when the Collection arrives. It carries its own theme because
@@ -754,6 +1342,8 @@ function CollectionSkeletonRows(props: Readonly<{
  */
 export type CollectionLoadingRowsProps = Readonly<{
   theme: HappierUiTheme;
+  /** An entry opened beside a table uses the two-line list rows and the same ruled bands. */
+  rowGeometry?: 'table' | 'list';
   /** What is loading; announced once as a busy region. Absent, the placeholder is decoration. */
   accessibilityLabel?: string;
   reducedMotion?: boolean;
@@ -762,9 +1352,10 @@ export type CollectionLoadingRowsProps = Readonly<{
 
 export function CollectionLoadingRows(props: CollectionLoadingRowsProps): ReactElement {
   const { theme } = props;
+  const list = props.rowGeometry === 'list';
   const typography = useOptionalHappierUiTypography();
   const textScale = useOptionalHappierUiAccessibility()?.textScale ?? 1;
-  const metrics = useMemo(() => resolveRowMetrics(false, theme, typography, textScale), [textScale, theme, typography]);
+  const metrics = useMemo(() => resolveRowMetrics(false, false, false, theme, typography, textScale), [textScale, theme, typography]);
   const palette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(theme);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
   const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
@@ -777,8 +1368,8 @@ export function CollectionLoadingRows(props: CollectionLoadingRowsProps): ReactE
       <View style={loadingRowsStyle}>
         <CollectionSkeletonRows
           theme={theme}
-          rowHeight={metrics.tableRow}
-          twoLines={false}
+          rowHeight={list ? metrics.listRow : metrics.tableRow}
+          twoLines={list}
           viewportHeight={viewportHeight}
           {...(props.testID === undefined ? {} : { testID: props.testID })}
           {...(props.accessibilityLabel === undefined ? {} : { accessibilityLabel: props.accessibilityLabel })}
@@ -790,7 +1381,7 @@ export function CollectionLoadingRows(props: CollectionLoadingRowsProps): ReactE
   );
 }
 
-const loadingFrameStyle: HappierPortableStyle = { flex: 1, minHeight: 0, width: '100%' };
+const loadingFrameStyle: HappierPortableStyle = { flex: 1, minHeight: 0, width: '100%', overflow: 'hidden' };
 const loadingRowsStyle: HappierPortableStyle = { flex: 1, minHeight: 0, overflow: 'hidden' };
 
 function useStage<Item>(): CollectionStage<Item> {
@@ -807,9 +1398,33 @@ const tableRowContentStyle: HappierPortableStyle = {
   paddingRight: TABLE.insetEnd,
   minWidth: 0,
 };
-const glyphStyle: HappierPortableStyle = { width: TABLE.glyphWidth - TABLE.gap, alignItems: 'flex-start', justifyContent: 'center' };
+/**
+ * The leading glyph box. The row's cells stand a column gap apart, but the title follows its glyph by the column rows'
+ * own glyph gap, so the box gives the difference back (lab polish-1130 D12: glyph box 20, gap 6).
+ */
+const glyphStyle: HappierPortableStyle = { width: TABLE.glyphBox, marginRight: TABLE.glyphGap - TABLE.gap, alignItems: 'flex-start', justifyContent: 'center' };
+/**
+ * The catalog row anatomy core `Item` draws (`HAPPIER_COLLECTION_LIST_METRICS.catalogRow`): the mark centred in its
+ * box, mark and text block centred on the row's floor (a title-only peer's one line too), the name free to wrap.
+ */
+const catalogMarkStyle: HappierPortableStyle = { width: CATALOG_ROW.markBox, height: CATALOG_ROW.markBox, alignItems: 'center', justifyContent: 'center' };
+const catalogRowContentStyle: HappierPortableStyle = { alignItems: 'center' };
+/** Off a page, a catalog row keeps the catalog rhythm's air above and below its text block, not a list row's. */
+const catalogRowAirStyle: HappierPortableStyle = { paddingVertical: CATALOG_ROW.paddingVertical };
+/** A directory's mark leads its column, so whatever its width it starts on the section title's edge (owner A9). */
+const catalogDirectoryMarkStyle: HappierPortableStyle = { ...catalogMarkStyle, alignItems: 'flex-start' };
+const catalogTitleLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'baseline', gap: 8, minWidth: 0 };
+/** The kind word inside the name's line: the name's baseline, the meta step's size and ink. */
+const catalogKindWordStyle: HappierPortableStyle = { fontWeight: '400' };
+/** The name keeps the width it needs; the count/scope stands at the row's end. */
+const catalogMetaInlineStyle: HappierPortableStyle = { flexGrow: 1, flexShrink: 0, alignItems: 'flex-end', minWidth: 0 };
+/** A count/scope that yields beneath the name stands under it at the row's end; it never takes line 2. */
+const catalogTitleFactsBeneathStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8, minWidth: 0 };
+/** Line 2 leads with the status word whole; the description beside it yields. */
+const catalogStatusStyle: HappierPortableStyle = { flexShrink: 0 };
 const flexCellStyle: HappierPortableStyle = { flex: 1, minWidth: 0 };
-const orderHeaderCellStyle: HappierPortableStyle = { alignItems: 'flex-start' };
+const rowTextColumnStyle: HappierPortableStyle = { justifyContent: 'center' };
+const orderHeaderCellStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 3 };
 const glyphWithBadgeStyle: HappierPortableStyle = { position: 'relative' };
 const glyphBadgeRingStyle: HappierPortableStyle = {
   position: 'absolute',
@@ -832,17 +1447,38 @@ const listRowContentStyle: HappierPortableStyle = {
   gap: TABLE.gap,
   paddingLeft: TABLE.insetStart - 1,
   paddingRight: TABLE.insetEnd,
-  paddingVertical: TABLE.paddingY,
+  paddingVertical: LIST_ROW_PADDING_Y,
   minWidth: 0,
 };
-const lineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 };
+/** The gap between a row's own control and its peek chevron when it carries both. */
+const ROW_ACCESSORY_GAP = 8;
+const lineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: ROW_ACCESSORY_GAP, minWidth: 0 };
+/** A single-line list row: its one line centred on the row's planned height, the mark beside it. */
+const singleLineRowContentStyle: HappierPortableStyle = { paddingTop: 0, paddingBottom: 0, alignItems: 'center' };
+/** A page row whose second line is empty this time keeps the page row's padding and centres its name with its columns. */
+const oneLinePageRowContentStyle: HappierPortableStyle = { alignItems: 'center' };
+const isEmptySlot = (value: ReactNode): boolean => value === null || value === undefined || value === false || value === '';
 /**
  * The resting list (a phone, a narrow page) sits on the page's own edges (DESIGN.md: title, sections and sheets
- * share one edge): its group heading, row marks and trailing facts line up with the toolbar, not a band's inset.
- * The row's 1 pt focus-ring band is the only inset left. A row with an accessory cell after it keeps that cell's.
+ * share one edge): its group heading, row marks and trailing facts stand on the page text edge
+ * (`resolveRestingTextInsetPx`; flat rows: mark on 18, title 54). The row's 1 pt focus-ring band is part of that
+ * inset. A row with an accessory cell after it keeps that cell's. The mark takes the page row's leading column and
+ * gap, so a flat list's titles share a sheet row's mark-to-title step.
  */
-const restingListContentStyle: HappierPortableStyle = { paddingLeft: 0 };
-const restingListTrailingStyle: HappierPortableStyle = { paddingLeft: 0, paddingRight: 0 };
+function restingListContentStyles(textInsetPx: number): Readonly<{ content: HappierPortableStyle; trailing: HappierPortableStyle }> {
+  const content = { paddingLeft: textInsetPx - 1, gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx };
+  return { content, trailing: { ...content, paddingRight: textInsetPx - 1 } };
+}
+
+/**
+ * The resting list's text inset from its own edge. A host column whose edge stops short of the sheet edge (a plugin
+ * page's row-inset gutter, UISYS-RHYTHM: fills 8, text 20) leaves the difference to the list, so its text still lands
+ * on the page text edge; a host that draws no column edge (a widget body, an edgeless phone page) insets it itself.
+ */
+function resolveRestingTextInsetPx(columnEdgePx: number): number {
+  return HAPPIER_PAGE_METRICS.headingOpticalInsetPx
+    + (columnEdgePx > 0 ? Math.max(0, HAPPIER_PAGE_METRICS.sheetInsetPx - columnEdgePx) : 0);
+}
 /**
  * A page section's row: the page row's inset, rhythm and leading column (`HAPPIER_PAGE_METRICS`). The row's
  * press target already draws a 1 pt edge inside the sheet, so the inset gives that point back.
@@ -853,11 +1489,21 @@ const pageRowContentStyle: HappierPortableStyle = {
   gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx,
   minHeight: HAPPIER_PAGE_METRICS.rowMinHeightPx,
 };
-const pageRowGlyphStyle: HappierPortableStyle = { width: HAPPIER_PAGE_METRICS.rowLeadingColumnPx, alignItems: 'center' };
+/** A record row that indexes entities (not a catalog row) keeps the page row's floor on the browse rhythm. */
+const pageBrowseRowStyle: HappierPortableStyle = { paddingVertical: HAPPIER_PAGE_METRICS.browseRowPaddingVerticalPx };
+const pageRowGlyphStyle: HappierPortableStyle = { width: HAPPIER_PAGE_METRICS.rowLeadingColumnPx, marginRight: 0, alignItems: 'center' };
+const pageRowTrailingStyle: HappierPortableStyle = { paddingRight: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx - 1 };
 /** A title that may wrap keeps its age on its first line, like the lab's phone list. */
 const wrappedTitleLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'flex-start', gap: 8, minWidth: 0 };
 const overlayStyle: HappierPortableStyle = { position: 'absolute', left: 0, right: 0, top: 0 };
 const cellTextStyle: HappierPortableStyle = { flexShrink: 1 };
+
+/** The selected cell stands the row's height so its ring does; its ring reaches half a gap past its text (lab dbEdit). */
+const selectedCellStyle: HappierPortableStyle = { alignSelf: 'stretch', justifyContent: 'center', overflow: 'visible' };
+const selectedCellRingStyle: HappierPortableStyle = {
+  position: 'absolute', top: 2, bottom: 2, right: -TABLE.gap / 2,
+  borderWidth: HAPPIER_FOCUS_RING_V1.widthPx, borderRadius: HAPPIER_RADIUS_V1.sm,
+};
 
 function cellStyle(column: ResolvedColumn<unknown>): HappierPortableStyle {
   return column.flex === true
@@ -865,12 +1511,43 @@ function cellStyle(column: ResolvedColumn<unknown>): HappierPortableStyle {
     : {
         width: column.minWidth,
         minWidth: 0,
-        overflow: 'hidden',
+        ...(column.gutter === true ? { paddingLeft: TABLE.gap } : {}),
+        // A control draws its own focus ring past its bounds; only text cells clip.
+        overflow: column.control === true ? 'visible' : 'hidden',
         alignItems: column.align === 'end' ? 'flex-end' : 'flex-start',
       };
 }
 
 /** Plain text a slot returned is drawn as quiet secondary text; an element is the caller's own. */
+/** A row's second line led by its state word ("• Failed · fix(api) · Ana"): see `bylineLead`. */
+function LeadingByline(props: Readonly<{ lead: ReactNode; line: ReactNode; textStyle: HappierPortableStyle; controls?: boolean }>): ReactElement {
+  const line = props.line;
+  const empty = line === null || line === undefined || line === false || line === '';
+  const text = typeof line === 'string' || typeof line === 'number'
+    ? <SlotContent value={`· ${String(line)}`} textStyle={props.textStyle} />
+    : null;
+  return (
+    <View style={leadingBylineStyle} pointerEvents={props.controls ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined}>
+      {/* The state word stays whole; the line after it gives way (an ellipsis at the row's edge). */}
+      <View style={bylineLeadStyle} pointerEvents={props.controls ? 'none' : undefined}>{props.lead}</View>
+      {empty ? null : text ? (props.controls ? <View pointerEvents="none">{text}</View> : text) : (
+        // An element line (a Check's bars) may be wider than what the state word leaves: its frame gives way and
+        // clips at the row's trailing inset, never past the row's edge (r11-f3-checks-390).
+        <><View style={bylineLeadStyle} pointerEvents={props.controls ? 'none' : undefined}><SlotContent value="·" textStyle={props.textStyle} /></View>
+          <View style={bylineElementLineStyle} pointerEvents={props.controls ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined}>{line}</View></>
+      )}
+    </View>
+  );
+}
+
+// The state word and its separator sit on the line's first row: a cause that wraps to a second line continues under
+// itself, not around a word centred between its two rows (R253, a failing Check at the largest text on a phone).
+const bylineLeadStyle: HappierPortableStyle = { flexShrink: 0, alignSelf: 'flex-start' };
+const bylineElementLineStyle: HappierPortableStyle = { flexShrink: 1, minWidth: 0, overflow: 'hidden' };
+const leadingBylineStyle: HappierPortableStyle = {
+  flexDirection: 'row', alignItems: 'center', gap: HAPPIER_SPACE_STEPS.s4, minWidth: 0, maxWidth: '100%', alignSelf: 'stretch',
+};
+
 function SlotContent(props: Readonly<{ value: ReactNode; tone?: 'secondary' | 'muted'; tabular?: boolean; textStyle?: HappierPortableStyle }>): ReactElement | null {
   const value = props.value;
   if (value === null || value === undefined || value === false) return null;
@@ -889,34 +1566,69 @@ function SlotContent(props: Readonly<{ value: ReactNode; tone?: 'secondary' | 'm
 
 function TableCells<Item>(props: Readonly<{
   item: Item | null;
-  columns: readonly ResolvedColumn<Item>[];
   height: number;
   /** Draw the title (the resting table) or leave its place empty (the fading overlay above a list row). */
   withTitle: boolean;
   anatomy: CollectionAnatomy<Item>;
   /** A nested table's indent and disclosure, before the glyph. */
   leading?: TreeLeading | null;
+  itemKey?: HappierCollectionKey;
+  /** The selected cell's column on this row (`cellCursor`): a field key, null for the title, undefined for none. */
+  cursorColumn?: string | null | undefined;
+  onColumnFocus?: (key: string, focused: boolean) => void;
 }>): ReactElement {
   const { item, anatomy } = props;
+  // The one Collection's fitted columns; the context carries them for its own `Item`.
+  const columns = useContext(CollectionColumnsContext) as readonly ResolvedColumn<Item>[];
+  const theme = useHappierUiTheme();
+  const cellCursor = useContext(HappierCollectionCellCursorContext);
+  const itemKey = props.itemKey;
+  // A pressed cell becomes the selected cell; the row's own press (focus, open) carries on underneath.
+  const pressCell = (columnKey: string | null) => cellCursor === null || itemKey === undefined || !props.withTitle || item === null
+    ? undefined : () => { if (cellCursor.selectable()) cellCursor.select({ rowKey: itemKey, columnKey }); };
   const layer = rowLayerPointerEvents(anatomy);
+  // A row's control replaces its glyph only when the row offers one, exactly as the list row decides: a row with no
+  // control (a stale row, a source with no workflow) still says what it is.
+  const leadingControl = item !== null && props.withTitle ? anatomy.leadingControl?.(item) ?? null : null;
   return (
     <View pointerEvents={layer?.content} style={[tableRowContentStyle, { height: props.height }]}>
       {props.leading === undefined || props.leading === null ? null : (
         <View pointerEvents={layer?.control} style={[treeLeadingStyle, { width: props.leading.width }]}>{props.leading.content}</View>
       )}
-      {item !== null && props.withTitle && anatomy.leadingControl !== undefined ? (
-        <View pointerEvents={layer?.control} style={glyphStyle}>{anatomy.leadingControl(item)}</View>
-      ) : (
+      {leadingControl !== null ? (
+        <View pointerEvents={layer?.control} style={glyphStyle}>{leadingControl}</View>
+      ) : anatomy.loadingGlyph === false ? null : (
         <View pointerEvents={layer?.leaf} style={glyphStyle}>{item === null || !props.withTitle ? null : anatomy.glyph(item)}</View>
       )}
-      {renderTableRowCells(item, props.columns, (column, spanWidth) => (
-        <View key={column.key} pointerEvents={column.render === null ? layer?.content : layer?.leaf}
-          style={spanWidth === null ? cellStyle(column as ResolvedColumn<unknown>) : [cellStyle(column as ResolvedColumn<unknown>), { width: spanWidth }]}>
-          {item === null ? null : column.render === null ? (
-            props.withTitle ? <TableTitle item={item} anatomy={anatomy} /> : null
-          ) : <TableCellValue value={column.render(item)} tabular={column.key === 'age'} />}
-        </View>
-      ))}
+      {renderTableRowCells(item, columns, (column, spanWidth) => {
+        const cellKey = column.key === 'title' ? null : column.fieldKey;
+        const isCell = column.key === 'title' || column.fieldKey !== null;
+        const selected = isCell && props.cursorColumn !== undefined && props.cursorColumn === cellKey;
+        const press = isCell ? pressCell(cellKey) : undefined;
+        const value = item === null ? null : column.render === null
+          ? props.withTitle ? <TableTitle item={item} anatomy={anatomy} /> : null
+          : <TableCellValue value={column.render(item)} tabular={column.key === 'age'} />;
+        return (
+          <View key={column.key} pointerEvents={column.render === null ? layer?.content : column.control === true ? layer?.control : layer?.leaf}
+            {...(!props.withTitle || props.onColumnFocus === undefined ? {} : {
+              onFocus: () => props.onColumnFocus?.(column.key, true),
+              onBlur: () => props.onColumnFocus?.(column.key, false),
+            })}
+            {...(press === undefined ? {} : Platform.OS === 'web' ? { onPointerDown: press } : { onTouchStart: press })}
+            style={[
+              spanWidth === null ? cellStyle(column as ResolvedColumn<unknown>) : [cellStyle(column as ResolvedColumn<unknown>), { width: spanWidth }],
+              selected ? selectedCellStyle : null,
+            ]}>
+            {selected ? (
+              <View pointerEvents="none" testID={anatomy.testID === undefined || item === null ? undefined : `${anatomy.testID(item)}:selected-cell`}
+                style={[selectedCellRingStyle, { left: column.gutter === true ? TABLE.gap / 2 : -TABLE.gap / 2,
+                  borderColor: theme.colors.focus, backgroundColor: theme.colors.surface }]} />
+            ) : null}
+            {TRAILING_SLOT_KEYS.has(column.key) && column === columns.at(-1)
+              ? <ListItemTrailingValue>{value}</ListItemTrailingValue> : value}
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -944,25 +1656,58 @@ function renderTableRowCells<Item>(
 }
 
 /**
- * A data cell with nothing to say draws a quiet dash (lab `.td` "—"), so an empty column reads as "none" rather
- * than as a column that failed to load, and every column keeps its place as values arrive. The dash is visual only:
- * the row's announcement already omits what is not there.
+ * An empty cell in an admitted column stays blank (owner 2026-12-01, lab polish-1130 D12): a column of dashes reads as
+ * data. The row's announcement already omits empty facts.
  */
-function TableCellValue(props: Readonly<{ value: ReactNode; tabular: boolean }>): ReactElement {
-  const value = props.value;
-  if (value === null || value === undefined || value === false || value === '') {
-    return <HappierText accessible={false} variant="meta" tone="muted" numberOfLines={1} style={cellTextStyle}>{EMPTY_CELL_MARK}</HappierText>;
-  }
-  return <SlotContent value={value} tabular={props.tabular} />;
+function TableCellValue({ value, tabular, textStyle }: Readonly<{
+  value: ReactNode;
+  tabular: boolean;
+  textStyle?: HappierPortableStyle | undefined;
+}>): ReactElement | null {
+  if (isEmptySlot(value)) return null;
+  return <SlotContent value={value} tabular={tabular} {...(textStyle === undefined ? {} : { textStyle })} />;
 }
 
-const EMPTY_CELL_MARK = '—';
-
 /** The table's Entry cell: the title, then its designation quietly after it (lab `.tt` + `.nb`). */
-function TableTitle<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item> }>): ReactElement {
+/** The title's place while the anatomy says the item's name is still arriving (`titlePending`). */
+function CollectionPendingTitle<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; lineHeight?: number }>): ReactElement {
+  const theme = useHappierUiTheme();
+  return <HappierSkeletonTitle theme={theme} lineHeight={props.lineHeight ?? theme.typography.label.lineHeight}
+    {...(props.anatomy.testID === undefined ? {} : { testID: `${props.anatomy.testID(props.item)}:title-pending` })} />;
+}
+
+/**
+ * The title's words: its quiet lead (`titleLead`), then the title, inheriting the title line's face. A list row reads
+ * the anatomy's `listTitle` where it has one.
+ */
+function CollectionTitleText<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; list?: boolean }>): ReactElement {
+  const lead = props.anatomy.titleLead?.(props.item) ?? null;
+  const title = (props.list ? props.anatomy.listTitle?.(props.item) : undefined) ?? props.anatomy.title(props.item);
+  if (lead === null || lead === '') return <>{title}</>;
+  return <><HappierText tone="secondary">{`${lead} `}</HappierText>{title}</>;
+}
+
+function TableTitle<Item>(props: Readonly<{
+  item: Item;
+  anatomy: CollectionAnatomy<Item>;
+  /** The list row's title step, when a single-line list row draws this line; the table's label otherwise. */
+  titleStyle?: HappierPortableStyle;
+  /** A list row draws this line: it reads the anatomy's `listTitle`. */
+  list?: boolean;
+}>): ReactElement {
   const { item, anatomy } = props;
+  const typography = useOptionalHappierUiTypography();
+  // An identifier title reads in the mono face here as on the list row, so one record is never drawn two ways.
+  const identifier = typeof anatomy.titleIdentifier === 'function' ? anatomy.titleIdentifier(item) : anatomy.titleIdentifier === true;
+  const stepStyle = identifier
+    ? [props.titleStyle ?? null, { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT }]
+    : props.titleStyle ?? null;
+  const titleText = <CollectionTitleText item={item} anatomy={anatomy} list={props.list === true} />;
+  // The title starts beside the row's mark whatever its first word's script (`useHappierLayoutTextAlign`).
+  const align = useHappierLayoutTextAlign();
   const suffix = anatomy.titleSuffix?.(item) ?? null;
   const controls = anatomy.titleControls?.(item) ?? null;
+  const pending = anatomy.titlePending?.(item) === true;
   if (controls !== null && controls !== false) {
     // A row with controls: the title and its line pass presses to the row beneath; the controls take their own.
     const layer = rowLayerPointerEvents(anatomy);
@@ -970,7 +1715,8 @@ function TableTitle<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnato
     return (
       <View pointerEvents={layer?.content} style={titleWithLineStyle}>
         <View pointerEvents={layer?.leaf} style={empty ? titleTextStyle : titleBeforeLineStyle}>
-          <HappierText variant="label" tone="neutral" numberOfLines={1}>{anatomy.title(item)}</HappierText>
+          {pending ? <CollectionPendingTitle item={item} anatomy={anatomy} />
+            : <HappierText variant="label" tone="neutral" numberOfLines={1} style={[stepStyle, align]}>{titleText}</HappierText>}
         </View>
         {empty ? null : (
           <View pointerEvents={layer?.leaf} style={titleLineStyle}>
@@ -984,9 +1730,9 @@ function TableTitle<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnato
     );
   }
   const inline = suffix !== null && suffix !== false && typeof suffix !== 'string' && typeof suffix !== 'number';
-  const title = (
-    <HappierText variant="label" tone="neutral" numberOfLines={1} style={inline ? titleBeforeLineStyle : titleTextStyle}>
-      {anatomy.title(item)}
+  const title = pending ? <CollectionPendingTitle item={item} anatomy={anatomy} /> : (
+    <HappierText variant="label" tone="neutral" numberOfLines={1} style={[inline ? titleBeforeLineStyle : titleTextStyle, stepStyle, align]}>
+      {titleText}
     </HappierText>
   );
   if (suffix === null || suffix === false || suffix === '') return title;
@@ -1032,11 +1778,23 @@ const titleWithLineStyle: HappierPortableStyle = { flexDirection: 'row', alignIt
 const titleBeforeLineStyle: HappierPortableStyle = { flexShrink: 0, maxWidth: '70%' };
 const titleLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flexShrink: 1, overflow: 'hidden' };
 // The row's controls keep their width; the quiet line before them gives way first.
+/** A narrow row's accessory under its title: at the text column's start, at its own width. */
+const beneathStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start' };
 const controlsStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 };
+/** A second line's facts and its end, sized from their natural widths so neither one takes the whole line. */
+const sharedLineFactsStyle: HappierPortableStyle = { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 };
+// The reason chip keeps its words whole; the facts beside it truncate first. A long sentence is held to most of the line.
+const sharedLineEndStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', flexShrink: 0, flexBasis: 'auto', minWidth: 0, maxWidth: '70%' };
+/** An identifier title's face when the host supplies no mono face. */
+const IDENTIFIER_FALLBACK_FONT = Platform.select({ ios: 'Menlo', default: 'monospace' });
 const whereWithControlsStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flexShrink: 1 };
+/** A page row grows with its content: controls that don't fit beside the line move beneath it instead of erasing it. */
+const wrappingControlsLineStyle: HappierPortableStyle = { flexWrap: 'wrap', rowGap: 6 };
+// The frame takes the line's width, so a node line's own track (a share bar under the facts) spans the row, not its text.
+const factsNodeFrameStyle: HappierPortableStyle = { flexGrow: 1, flexShrink: 1, minWidth: 0 };
 
 /**
- * A row with `titleControls` lies over its press target (`contentBesidePressable`): its content lets presses
+ * A row with controls lies over its press target (`contentBesidePressable`): its content lets presses
  * through, its plain cells take none, and its controls (and a tree row's disclosure) take their own. `null` for a
  * row without controls, whose content stays inside its press target.
  */
@@ -1048,7 +1806,8 @@ function rowLayerPointerEvents<Item>(anatomy: CollectionAnatomy<Item>): Readonly
   return hasRowControls(anatomy) ? ROW_LAYER_POINTER_EVENTS : null;
 }
 function hasRowControls<Item>(anatomy: CollectionAnatomy<Item>): boolean {
-  return anatomy.titleControls !== undefined || anatomy.leadingControl !== undefined;
+  return anatomy.titleControls !== undefined || anatomy.leadingControl !== undefined || anatomy.bylineHasControls === true
+    || anatomy.fields?.some((field) => field.control === true) === true;
 }
 const ROW_LAYER_POINTER_EVENTS = {
   content: HAPPIER_ROW_CONTENT_POINTER_EVENTS,
@@ -1059,20 +1818,41 @@ const ROW_LAYER_POINTER_EVENTS = {
 function ListCells<Item>(props: Readonly<{
   item: Item;
   anatomy: CollectionAnatomy<Item>;
+  rowRole: HappierCollectionRowRole;
   height: number;
   secondLine: Readonly<{ value: HappierCollectionMotionValue; tracks: HappierCollectionMotionTracks }>;
+  listDetail: string | null;
   AnimatedView: ReturnType<typeof useMotionDriver>['AnimatedView'];
   /** The resting phone list: a title may take a second line and the row grows to it (no travel to plan). */
   wrapTitle: boolean;
   /** The resting list is ruled: the row inset at both ends (the table's insets instead of the page's edges), else null. */
   ruledInsetPx: number | null;
+  /** The resting list's text inset (`resolveRestingTextInsetPx`) and its row content styles. */
+  restingTextInsetPx: number;
+  restingStyles: ReturnType<typeof restingListContentStyles>;
   pageSection: boolean;
   /** No accessory cell follows the row's content, so the content runs to the row's trailing edge. */
   ownsTrailingInset: boolean;
+  /** The rows are travelling between table and list: they keep the planned exact height until they land. */
+  travelling: boolean;
+  /** The row's own accessory, recomposed under the title on a narrow resting row (`narrowRows`), else null. */
+  beneath: ReactNode;
+  /** The row's trailing cell, when laid out, is its `⋯` (or that cell's reserved place) alone: its rule runs on under it. */
+  /** The `listColumn` fields drawn as the row's end columns (`CollectionStage.listColumns`). */
+  listColumns: readonly CollectionField<Item>[];
+  bylineLayout: CollectionBylineLayout;
+  /**
+   * A page sheet's row that another row of its sheet follows (the sheet's divided rows): its cells draw the same rule,
+   * because only they know whether the row has a second line this time (DESIGN.md one list-row rule, owner 11-15/11-17).
+   */
+  divided: boolean;
+  /** A page directory's row: its mark stands on its section title's edge (`catalogDirectoryRowContentStyle`). */
+  directory: boolean;
 }>): ReactElement {
   const { item, anatomy, AnimatedView } = props;
   const typography = useOptionalHappierUiTypography();
   const uiTheme = useHappierUiTheme();
+  const titleAlign = useHappierLayoutTextAlign();
   // The row's 1 pt press edge is part of its inset. A ruled row with no trailing control ends where its action
   // would, so a status at the title's end and an Add button share one end edge.
   const ruledPaddingPx = (props.ruledInsetPx ?? 0) - 1;
@@ -1080,19 +1860,34 @@ function ListCells<Item>(props: Readonly<{
     ? { paddingLeft: ruledPaddingPx, paddingRight: ruledPaddingPx }
     : { paddingLeft: ruledPaddingPx };
   const age = anatomy.age?.(item) ?? null;
-  const where = anatomy.byline === undefined ? anatomy.where?.(item) : anatomy.byline(item);
+  const byline = anatomy.byline === undefined ? anatomy.where?.(item) : anatomy.byline(item, props.bylineLayout);
+  const bylineLead = anatomy.bylineLead?.(item, props.bylineLayout) ?? null;
   const reason = anatomy.reason?.(item);
-  const description = anatomy.description?.(item) ?? null;
   const described = anatomy.description !== undefined;
-  const titleMeta = anatomy.titleMeta?.(item);
+  // The second line ends with the loud reason, or else the caller's one list fact.
+  const lineEnd = reason === undefined || reason === null || reason === false || reason === '' ? anatomy.listFact?.(item) : reason;
+  const catalog = props.rowRole === 'catalogRow';
+  // Nothing to say beneath the title: one line, with the title suffix and meta on it (see `titleSuffix`).
+  const singleLine = !catalog && isSingleLineListAnatomy(anatomy);
+  // A row-aligned meta gives its place to the field columns while they are drawn (see `listColumn`).
+  const titleMeta = props.bylineLayout.fieldColumns && anatomy.titleMetaAlign === 'row' ? null : anatomy.titleMeta?.(item);
   const meta = titleMeta === undefined || titleMeta === null || titleMeta === false ? null : titleMeta;
   const badge = anatomy.glyphBadge?.(item) ?? null;
   // An item with no mark (a skill) draws no glyph column in the list; its text starts at the row's inset.
   const leadingControl = anatomy.leadingControl?.(item) ?? null;
   const glyph = leadingControl === null ? (anatomy.glyph(item) ?? null) : null;
+  // ST-5: on a narrow row a speaking status and its fix (the row's action) replace the visible description.
+  const [narrow, setNarrow] = useState(false);
+  const onCatalogRowLayout = useCallback((event: HappierLayoutChangeEvent) => {
+    const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
+    if (width === null) return;
+    const next = isHappierPageRowNarrow(width);
+    setNarrow((current) => (current === next ? current : next));
+  }, []);
   const [metaPlacement, setMetaPlacement] = useState<'inline' | 'beneath'>('inline');
   const measured = useRef({ row: 0, meta: 0 });
-  const titleMinWidth = TABLE.titleMinWidth * useHappierUiAccessibility().textScale * LIST_TITLE_MIN_SHARE;
+  const { textScale } = useHappierUiAccessibility();
+  const titleMinWidth = listTitleMinWidth(textScale);
   const placeMeta = useCallback((next: Partial<{ row: number; meta: number }>) => {
     measured.current = { ...measured.current, ...next };
     setMetaPlacement(resolveHappierRowTitleMetaPlacement({
@@ -1106,7 +1901,14 @@ function ListCells<Item>(props: Readonly<{
   // other sheet on the page, so a collection's sheet and an `ItemGroup` below it read as one anatomy. The list
   // never travels there (no table), so its rows size to their text.
   const page = props.pageSection;
+  // A page row's content starts on its section's row inset (a flat phone list: the page text edge).
+  const pageRowInsetPx = useHappierPageSection()?.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
+  // The resting list on the page's canvas (rows parted by air): its marks take the page row's leading column.
+  const restingFlat = props.wrapTitle && !page && props.ruledInsetPx === null;
   const secondLine = page ? { ...resolveHappierPageTextStyle('rowDescription', typography), flexShrink: 1 } : undefined;
+  const where = bylineLead === null || bylineLead === false ? byline
+    : <LeadingByline lead={bylineLead} line={byline} textStyle={secondLine ?? cellTextStyle} controls={anatomy.bylineHasControls} />;
+  const metaOnRow = anatomy.titleMetaAlign === 'row' && !catalog && !singleLine && meta !== null;
   const metaCell = meta === null ? null : (
     <View style={metaCellStyle} onLayout={(event) => { placeMeta({ meta: event.nativeEvent.layout.width }); }}>
       <SlotContent value={meta} textStyle={secondLine} />
@@ -1115,30 +1917,72 @@ function ListCells<Item>(props: Readonly<{
   // A status takes the facts line: with a description, line 3 is the reason when there is one, else the byline.
   const status = reason === undefined || reason === null || reason === false || reason === '' ? null : reason;
   const factsLine = described ? (status ?? where) : null;
-  const layer = rowLayerPointerEvents(anatomy);
+  const lineDescription = anatomy.description?.(item, catalog ? { narrow } : undefined) ?? null;
+  const kindLabel = catalog ? anatomy.kindLabel?.(item) : null;
+  // A mixed list's kind word runs on in the name's own line, right after it on its baseline (S10 catalogRow): it
+  // wraps with the name and never floats to the row's end or squeezes the name.
+  // The list row's title step (a page row's, or the collection list's), shared by the title and its pending bar.
+  const listTitleStep = page ? HAPPIER_PAGE_TEXT.rowTitle : HAPPIER_COLLECTION_LIST_TEXT.listRowTitle;
+  const titleIdentifier = typeof anatomy.titleIdentifier === 'function' ? anatomy.titleIdentifier(item) : anatomy.titleIdentifier === true;
+  const titleTruncates = typeof anatomy.titleTruncates === 'function' ? anatomy.titleTruncates(item) : anatomy.titleTruncates === true;
+  const kindWord = kindLabel === undefined || kindLabel === null || kindLabel === '' ? null : (
+    <HappierText variant="meta" tone="secondary" style={catalogKindWordStyle}>{`\u2002${kindLabel}`}</HappierText>
+  );
+  // A control under the title lies over the press target like the row's other controls.
+  const layer = props.beneath === null ? rowLayerPointerEvents(anatomy) : ROW_LAYER_POINTER_EVENTS;
   const controls = anatomy.titleControls?.(item) ?? null;
+  // A page row with nothing to say under its name this time (an empty byline, no line end, controls or meta beneath)
+  // draws its name alone, on one centre line with its mark and columns, instead of an empty second line that lifts the
+  // name and pads the row's foot (Services → Apps, UI refinements 11-16).
+  const lineEmpty = page && !catalog && !singleLine && !described && isEmptySlot(where) && isEmptySlot(lineEnd)
+    && isEmptySlot(controls) && (metaPlacement !== 'beneath' || metaOnRow);
   // A row's controls end its byline, beside the row's press target (see `titleControls`).
-  const facts = (value: ReactNode) => layer === null ? <SlotContent value={value} textStyle={secondLine} /> : (
+  // An anatomy's own node (a Machine's state line) gets the line's shrinkable frame, so its text truncates on a narrow
+  // row instead of running past the row's edge (a React Native View does not shrink by default).
+  const facts = (value: ReactNode, hasControls = false) => layer === null ? (
+    value === null || value === undefined || value === false || typeof value === 'string' || typeof value === 'number'
+      ? <SlotContent value={value} textStyle={secondLine} />
+      : <View style={factsNodeFrameStyle}><SlotContent value={value} textStyle={secondLine} /></View>
+  ) : (
     <>
-      <View pointerEvents={layer.leaf} style={whereWithControlsStyle}><SlotContent value={value} textStyle={secondLine} /></View>
+      <View pointerEvents={hasControls ? layer.content : layer.leaf} style={whereWithControlsStyle}>
+        <SlotContent value={value} textStyle={secondLine} />
+      </View>
       {controls === null || controls === false || (described && status !== null) ? null : (
         <View pointerEvents={layer.control} style={controlsStyle}>{controls}</View>
       )}
     </>
   );
   return (
-    <View pointerEvents={layer?.content} style={[listRowContentStyle,
-      page ? pageRowContentStyle : props.wrapTitle ? { minHeight: props.height } : { height: props.height },
+    <View pointerEvents={layer?.content} {...(catalog ? { onLayout: onCatalogRowLayout } : {})} style={[listRowContentStyle,
+      page ? (pageRowInsetPx === HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx ? pageRowContentStyle
+        : [pageRowContentStyle, { paddingLeft: pageRowInsetPx - 1 }]) : props.wrapTitle || (catalog && !props.travelling) ? { minHeight: props.height } : { height: props.height },
+      page && !catalog ? pageBrowseRowStyle : null,
+      // A page row with nothing after it ends on the page row's inset, where a sub-heading's action ends.
+      page && props.ownsTrailingInset ? (pageRowInsetPx === HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx ? pageRowTrailingStyle
+        : { paddingRight: pageRowInsetPx - 1 }) : null,
+      catalog ? catalogRowContentStyle : null,
+      catalog && !page ? catalogRowAirStyle : null,
+      catalog && !page && !props.wrapTitle ? catalogSideRowContentStyle : null,
       props.wrapTitle && !page ? (props.ruledInsetPx !== null
         ? ruledStyle
-        : (props.ownsTrailingInset ? restingListTrailingStyle : restingListContentStyle)) : null]}>
+        : (props.ownsTrailingInset ? props.restingStyles.trailing : props.restingStyles.content)) : null,
+      props.directory ? (props.ownsTrailingInset ? catalogDirectoryRowTrailingStyle : catalogDirectoryRowContentStyle) : null,
+      singleLine ? singleLineRowContentStyle : null,
+      lineEmpty ? oneLinePageRowContentStyle : null]}>
       {leadingControl === null ? null : (
-        <View pointerEvents={layer?.control} style={[glyphStyle, { justifyContent: 'flex-start' }, page ? pageRowGlyphStyle : null]}>
-          {leadingControl}
+        <View pointerEvents={layer?.control} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, page || restingFlat ? pageRowGlyphStyle : null]}>
+          {/* A control in the glyph's place wears the glyph's badge; a second leading column would push the title off its edge. */}
+          {badge === null ? leadingControl : (
+            <View style={glyphWithBadgeStyle}>
+              {leadingControl}
+              <GlyphBadgePlate badge={badge} {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:glyph-badge` })} />
+            </View>
+          )}
         </View>
       )}
-      {glyph === null && badge === null ? null : (
-        <View pointerEvents={layer?.leaf} style={[glyphStyle, { justifyContent: 'flex-start' }, page ? pageRowGlyphStyle : null]}>
+      {leadingControl !== null || (glyph === null && badge === null) ? null : (
+        <View pointerEvents={layer?.leaf} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, page || restingFlat ? pageRowGlyphStyle : null]}>
           {badge === null ? glyph : (
             <View style={glyphWithBadgeStyle}>
               {glyph}
@@ -1149,43 +1993,126 @@ function ListCells<Item>(props: Readonly<{
       )}
       <View
         pointerEvents={layer?.content}
-        style={[flexCellStyle, { gap: page ? 2 : LIST_LINE_GAP }]}
+        // The name and its lines stand on the row's centre with its mark and columns: a second line that has nothing to
+        // show this time (a byline fact still without its value) never lifts the name above the cells (DR4 D1).
+        style={[flexCellStyle, rowTextColumnStyle, { gap: page ? 2 : catalog ? CATALOG_ROW.rowGap : LIST_LINE_GAP }]}
         {...(meta === null ? {} : { onLayout: (event: HappierLayoutChangeEvent) => { placeMeta({ row: event.nativeEvent.layout.width }); } })}
       >
-        <View pointerEvents={layer?.leaf} style={props.wrapTitle ? wrappedTitleLineStyle : lineStyle}>
-          <HappierText variant="label" tone="neutral" numberOfLines={props.wrapTitle ? 2 : 1}
-            style={[titleTextStyle, flexCellStyle, page ? resolveHappierPageTextStyle('rowTitle', typography) : resolveHappierTextStepStyle(HAPPIER_COLLECTION_LIST_TEXT.listRowTitle, typography)]}>
-            {anatomy.title(item)}
-          </HappierText>
-          {metaPlacement === 'inline' ? metaCell : null}
+        {singleLine ? (
+          <View pointerEvents={layer?.content} style={lineStyle}>
+            <View pointerEvents={layer?.content} style={flexCellStyle}>
+              {/* The table's own title line (label weight, suffix after it); a page section keeps its row title step. */}
+              <TableTitle item={item} anatomy={anatomy} list {...(page ? { titleStyle: resolveHappierPageTextStyle('rowTitle', typography) } : {})} />
+            </View>
+            {metaCell === null ? null : layer === null ? metaCell : <View pointerEvents={layer.leaf}>{metaCell}</View>}
+            {age === null ? null : (
+              <ListItemTrailingValue><HappierText variant="meta" tone="muted" numberOfLines={1} tabularNumbers>{age}</HappierText></ListItemTrailingValue>
+            )}
+          </View>
+        ) : null}
+        {singleLine ? null : <View pointerEvents={layer?.leaf} style={catalog ? catalogTitleLineStyle : props.wrapTitle ? wrappedTitleLineStyle : lineStyle}>
+          {/* A catalog name, and an authored name on the resting page list, is never ellipsized: it wraps and the
+              row grows above its floor (ST-5; a phone at large text, FIN-QA-LARGETEXT T1). A dense index row keeps one line. */}
+          {anatomy.titlePending?.(item) === true ? <CollectionPendingTitle item={item} anatomy={anatomy} lineHeight={listTitleStep.lineHeight} /> : (
+          <HappierText variant="label" tone="neutral" {...((catalog || props.wrapTitle) && !titleIdentifier && !titleTruncates ? {} : { numberOfLines: 1 })}
+            style={[titleTextStyle, catalog ? null : flexCellStyle, resolveHappierTextStepStyle(listTitleStep, typography), titleAlign,
+              titleIdentifier ? { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT } : null]}>
+            <CollectionTitleText item={item} anatomy={anatomy} list />
+            {kindWord}
+          </HappierText>)}
+          {/* A catalog name keeps its natural width, so its meta grows to stand at the line's end; any other title fills
+              the line and the meta keeps its own width (a growing meta took half of a phone row's title line). */}
+          {metaPlacement === 'inline' && metaCell !== null && !metaOnRow ? (catalog ? <View style={catalogMetaInlineStyle}>{metaCell}</View> : metaCell) : null}
           {age === null ? null : (
             <HappierText variant="meta" tone="muted" numberOfLines={1} tabularNumbers>{age}</HappierText>
           )}
-        </View>
-        {described ? (
+        </View>}
+        {catalog && metaPlacement === 'beneath' && metaCell !== null ? (
+          <View pointerEvents={layer?.leaf} style={catalogTitleFactsBeneathStyle}>{metaCell}</View>
+        ) : null}
+        {catalog ? (status !== null || lineDescription || (controls !== null && controls !== false) ? (
+          <View pointerEvents={layer?.content} style={lineStyle}>
+            {status === null ? null : <View pointerEvents={layer?.leaf} style={lineDescription ? catalogStatusStyle : flexCellStyle}><SlotContent value={status} textStyle={secondLine} /></View>}
+            {lineDescription ? <HappierText variant="body" tone="secondary" numberOfLines={props.wrapTitle ? anatomy.descriptionLines ?? 2 : 1} style={[flexCellStyle, secondLine ?? null]}>{lineDescription}</HappierText> : null}
+            {controls === null || controls === false ? null : <View pointerEvents={layer?.control} style={controlsStyle}>{controls}</View>}
+          </View>
+        ) : null) : described ? (
           <View pointerEvents={layer?.leaf} style={lineStyle}>
-            <HappierText variant="body" tone="muted" numberOfLines={props.wrapTitle ? 2 : 1} style={[flexCellStyle, secondLine ?? null]}>
-              {description ?? ''}
+            <HappierText variant="body" tone="muted" numberOfLines={props.wrapTitle ? anatomy.descriptionLines ?? 2 : 1} style={[flexCellStyle, secondLine ?? null]}>
+              {lineDescription ?? ''}
             </HappierText>
-            {metaPlacement === 'beneath' ? metaCell : null}
+            {metaPlacement === 'beneath' && !metaOnRow ? metaCell : null}
           </View>
         ) : null}
-        <AnimatedView value={props.secondLine.value} tracks={props.secondLine.tracks} style={lineStyle} {...(layer === null ? {} : { pointerEvents: layer.content })}>
+        {catalog && where !== undefined && where !== null && where !== false && where !== '' ? (
+          <View pointerEvents={layer?.content} style={lineStyle}>{facts(where, anatomy.bylineHasControls)}</View>
+        ) : null}
+        {catalog || singleLine || lineEmpty ? null : <AnimatedView value={props.secondLine.value} tracks={props.secondLine.tracks} style={lineStyle} {...(layer === null ? {} : { pointerEvents: layer.content })}>
           {described ? (
-            <View pointerEvents={layer?.content} style={[flexCellStyle, lineStyle]}>{facts(factsLine)}</View>
+            <View pointerEvents={layer?.content} style={[flexCellStyle, lineStyle]}>{facts(factsLine, status === null && anatomy.bylineHasControls)}</View>
           ) : (
             <>
-              <View pointerEvents={layer?.content} style={[flexCellStyle, lineStyle]}>{facts(where)}</View>
-              {layer === null ? <SlotContent value={reason} textStyle={secondLine} /> : (
-                <View pointerEvents={layer.leaf} style={controlsStyle}><SlotContent value={reason} textStyle={secondLine} /></View>
+              {/* The facts and the line's end share the line by their natural widths: a long reason ("Not available with
+                  your other choices · Low memory…") shortens beside the facts instead of erasing them (UI-ACCEPT-1107). */}
+              <View pointerEvents={layer?.content} style={[sharedLineFactsStyle, lineStyle,
+                page && controls !== null && controls !== false ? wrappingControlsLineStyle : null]}>{facts(where, anatomy.bylineHasControls)}</View>
+              {lineEnd === undefined || lineEnd === null || lineEnd === false ? null : (
+                <View pointerEvents={layer?.leaf} style={sharedLineEndStyle}><SlotContent value={lineEnd} textStyle={secondLine} /></View>
               )}
-              {metaPlacement !== 'beneath' ? null : layer === null ? metaCell : <View pointerEvents={layer.leaf}>{metaCell}</View>}
+              {metaPlacement !== 'beneath' || metaOnRow ? null : layer === null ? metaCell : <View pointerEvents={layer.leaf}>{metaCell}</View>}
             </>
           )}
-        </AnimatedView>
+        </AnimatedView>}
+        {props.listDetail ? (
+          <AnimatedView value={props.secondLine.value} tracks={props.secondLine.tracks} style={lineStyle} {...(layer === null ? {} : { pointerEvents: layer.leaf })}>
+            <SlotContent value={props.listDetail} tone="muted" textStyle={secondLine} />
+          </AnimatedView>
+        ) : null}
+        {props.beneath === null ? null : <View pointerEvents={layer?.control} style={beneathStyle}>{props.beneath}</View>}
       </View>
+      {metaOnRow ? <View pointerEvents={layer?.leaf} style={rowMetaColumnStyle}>{metaCell}</View> : null}
+      {props.listColumns.map((field) => (
+        // A control column (a row's next step) is its own press target, and a row without that control leaves the
+        // cell empty: a missing control is not a missing value, so it draws no dash.
+        <View key={field.key} pointerEvents={field.control === true ? layer?.control : layer?.leaf} style={listColumnCellStyle(field, textScale)}
+          {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:column:${field.key}` })}>
+          {field.control === true ? field.render(item) : <TableCellValue value={field.render(item)} tabular textStyle={secondLine} />}
+        </View>
+      ))}
+      {/* A list's rows part by spacing alone, as the sidebar's do (owner 2026-12-01, lab polish-1130 D20: no rules between
+          rows); only a page sheet divides its rows. A directory parts its rows by spacing alone too (S10). */}
+      {props.divided && !props.directory ? (
+        <CollectionListRowRule
+          // The row's text column: its content inset, then its glyph column and gap when it leads with one.
+          startPx={(page ? pageRowInsetPx - 1
+            : props.wrapTitle ? (props.ruledInsetPx !== null ? ruledPaddingPx : props.restingTextInsetPx - 1)
+            : catalog ? CATALOG_SIDE_INSET - 1 - HAPPIER_COLLECTION_LIST_METRICS.rowInset
+            : TABLE.insetStart - 1)
+            + (leadingControl === null && glyph === null && badge === null ? 0
+              : (catalog ? CATALOG_ROW.markBox : page || restingFlat ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : TABLE.glyphBox)
+                + (page || restingFlat ? HAPPIER_PAGE_METRICS.rowLeadingGapPx : catalog ? TABLE.gap : TABLE.glyphGap))}
+          // A one-line list (nothing beneath the title), or a row with nothing beneath its name this time, parts its
+          // rows by spacing alone.
+          multiline={!singleLine && !lineEmpty}
+        />
+      ) : null}
     </View>
   );
+}
+
+/** A page sheet row's rule (its sheet says another row follows it), drawn while neither it nor the next row is filled. */
+function CollectionListRowRule(props: Readonly<{ startPx: number; multiline: boolean }>): ReactElement | null {
+  // The list-row rule's ink every list and column row uses (the palette's `listRowRule`, else its `rowDivider`).
+  const theme = useHappierUiTheme();
+  const palette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(theme);
+  const color = palette.listRowRule ?? palette.rowDivider;
+  const followed = true;
+  const selection = useContext(ListItemSelectionContext);
+  const open = useContext(HappierListRowOpenContext);
+  const precedesSelected = useContext(HappierListRowPrecedesSelectedContext);
+  const hovered = useHappierListRowHovered();
+  return resolveHappierListRowRuleShown({ followed, multiline: props.multiline, selected: selection?.selected === true || open, precedesSelected, hovered })
+    ? <HappierListRowRule startPx={props.startPx} color={color} /> : null;
 }
 
 /**
@@ -1215,53 +2142,59 @@ function useMotionDriver() {
   return useOptionalPluginUiPresentationHost()?.collectionMotion ?? HAPPIER_COLLECTION_INSTANT_MOTION;
 }
 
-function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string }>): ReactElement {
+function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; beforeBand: boolean; beforePeek: boolean }>): ReactElement {
   const host = useOptionalPluginUiPresentationHost();
   const stage = useStage<Item>();
   const translate = usePluginTranslation();
   const { AnimatedView } = useMotionDriver();
-  const { item, itemKey } = props;
+  const { itemKey } = props;
+  const item = stage.useRowItem?.(props.item) ?? props.item;
   const { anatomy, metrics, geometry, transition, progress } = stage;
   const theme = useHappierUiTheme();
   const actions = stage.useRowActions?.(item) ?? NO_ROW_ACTIONS;
   const title = anatomy.title(item);
-  const expanded = stage.expanded.has(itemKey);
+  const catalog = stage.rowRole === 'catalogRow';
+  const listDetail = geometry === 'list' && !catalog ? anatomy.listDetail?.(item) ?? null : null;
+  const description = catalog ? anatomy.description?.(item) : listDetail;
+  const suppliedLabel = anatomy.accessibilityLabel(item);
+  const accessibilityLabel = description && !suppliedLabel.includes(description)
+    ? `${suppliedLabel}, ${description}` : suppliedLabel;
   const toggle = stage.toggleExpanded;
-  // A row with nothing to peek (its `peek` returns null) keeps the chevron's place, so its figures stay in their columns.
-  const peekSlot = stage.expandable && anatomy.peek !== undefined;
-  const peekable = peekSlot && anatomy.peek?.(item) !== null;
+  const peekable = stage.expandable && anatomy.peek?.(item) != null;
+  const rowActionsAtRest = useContext(HappierCollectionRowActionsAtRestContext);
+  // A list row's open peek is part of the row: the hairline moves beneath the peek (`CollectionPeek`).
+  const divided = stage.dividedKeys?.has(itemKey) === true && !props.beforePeek;
   const reducedMotionPeek = useHappierUiAccessibility().reducedMotion;
-  const chevron = !peekSlot ? null : peekable ? (
-    <HappierPressable
-      accessibilityRole="button"
-      accessibilityLabel={translate('happier.plugin-ui.collection.peek', 'Peek {title}').replace('{title}', title)}
-      expanded={expanded}
-      testID={anatomy.testID === undefined ? undefined : `${anatomy.testID(item)}:peek`}
-      tabIndex={-1}
-      onPress={() => { toggle(itemKey); }}
-      style={() => chevronStyle}
-    >
-      <HappierChevron direction={expanded ? 'up' : 'down'} color={theme.colors.mutedText} size={PEEK_CHEVRON_SIZE} reducedMotion={reducedMotionPeek} />
-    </HappierPressable>
-  ) : <View aria-hidden style={chevronStyle} />;
-  // A collection whose rows carry their own controls reserves that place on every row (the header already does):
-  // a row without them keeps its figures under the columns' titles. A resting list has no columns to keep.
-  const rowAccessory = actions.accessory === undefined && stage.useRowActions !== undefined && actions.secondaryActions === undefined
-    && !stage.wrapTitles
-    ? <View aria-hidden style={rowActionPlaceholderStyle} />
-    : actions.accessory;
+  const rowAccessory = actions.accessory;
+  // On a narrow resting row a wrapping accessory goes under the title, on the text column (`ListCells`), so it never
+  // squeezes the name nor wraps with the `⋯` onto a line of its own under the mark. Its cell stays (empty), so the
+  // `⋯` keeps the title line's end and the row its press target.
+  const beneath = actions.accessoryWraps === true && stage.narrowRows && geometry === 'list'
+    && rowAccessory !== undefined && rowAccessory !== null ? rowAccessory : null;
   // One accessory cell in every geometry, even when it is empty beside a detail: a row whose cells come and go
   // would remount its press target, and table and split must keep the same row.
   // The anatomy's action is the list row's trailing action at rest; beside an open detail the list leaves it to the
   // detail (its primary). Its cell stays in every geometry so the row keeps its press target.
-  const listAction = anatomy.action === undefined || geometry !== 'list' || stage.composition === 'split' ? null : anatomy.action(item);
+  const listAction = anatomy.action === undefined || geometry !== 'list' || (!catalog && stage.composition === 'split') ? null : anatomy.action(item);
   // A resting list (a phone, a narrow page) holds no empty cell: its rows run to the page's margin, and the
   // row's actions overlay its end (`HappierListItem`).
-  const accessory = (rowAccessory === undefined && anatomy.peek === undefined && anatomy.action === undefined)
-    || (stage.wrapTitles && rowAccessory === undefined && chevron === null && listAction === null) ? null : (
-    <View style={lineStyle}>
-      {anatomy.action === undefined || geometry !== 'list' || stage.composition === 'split' ? null : <View style={stage.ruledInsetPx === null ? listActionStyle : { marginRight: stage.ruledInsetPx - theme.spacing.medium }}>{listAction}</View>}
-      {rowAccessory}{chevron}
+  const holdsNoCell = rowAccessory == null && listAction === null;
+  // A table row keeps the widest row control's slot whether or not it has a control of its own, so its figures stay
+  // under their titles (Database Activity: only an active session can be cancelled).
+  // A table row that holds its ⋯ at rest ends in a cell the row item lays out (its control, if any, then the ⋯). That
+  // cell reports and holds the table's slot (`restingEndCell`), so this one neither measures nor pads itself.
+  const restingActions = geometry === 'table' && rowActionsAtRest
+    && (peekable || (actions.onSecondaryAction !== undefined && (actions.secondaryActions?.length ?? 0) > 0));
+  const tableSlot = geometry === 'table' && !restingActions && stage.tableAccessorySlotPx > 0 ? { minWidth: stage.tableAccessorySlotPx } : null;
+  const accessory = holdsNoCell ? (tableSlot === null ? null : <View aria-hidden style={[lineStyle, tableSlot]} />) : (
+    <View style={tableSlot === null ? lineStyle : [lineStyle, tableSlot]} {...(geometry === 'table' && !restingActions && actions.accessory !== undefined
+      ? { onLayout: (event: HappierLayoutChangeEvent) => { stage.reportAccessoryWidth(event.nativeEvent.layout.width); } } : {})}>
+      {listAction === null ? null : <View style={stage.directoryRow !== null
+        // A directory's action ends on the row's inset (the page text edge). It does not reach a hit pad further:
+        // a text action ("Start") has none, and its last letter was cut by the column's clip.
+        ? { marginRight: DIRECTORY_ROW_INSET - theme.spacing.medium }
+        : stage.ruledInsetPx === null ? listActionStyle : { marginRight: stage.ruledInsetPx - theme.spacing.medium }}>{listAction}</View>}
+      {beneath === null ? rowAccessory : null}
     </View>
   );
   const travel = transition?.kind === 'travel' ? transition : null;
@@ -1299,25 +2232,37 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string }>): 
     posInSet: node.posInSet,
     setSize: node.setSize,
   }), [branchOpen, node]);
+  const cursorColumn = useHappierCollectionCellCursorColumn(itemKey);
   const rowContents = geometry === 'table' ? (
-    <TableCells item={item} columns={stage.columns} height={height} withTitle anatomy={anatomy} leading={leading} />
+    <TableCells item={item} itemKey={itemKey} height={height} withTitle anatomy={anatomy} leading={leading}
+      cursorColumn={cursorColumn} onColumnFocus={stage.onColumnFocus} />
   ) : (
-    <View>
+    <View pointerEvents={anatomy.bylineHasControls ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined}>
       <ListCells
         item={item}
         anatomy={anatomy}
+        rowRole={stage.rowRole}
         height={height}
         secondLine={{ value: progress, tracks: travel === null ? NO_TRACKS : HAPPIER_COLLECTION_TRANSITION_TRACKS.secondLine }}
+        listDetail={listDetail}
         AnimatedView={AnimatedView}
         wrapTitle={stage.wrapTitles}
         ruledInsetPx={stage.ruledInsetPx}
+        restingTextInsetPx={stage.restingTextInsetPx}
+        restingStyles={stage.restingStyles}
         pageSection={stage.pageSections}
-        ownsTrailingInset={stage.wrapTitles && !stage.pageSections && accessory === null}
+        ownsTrailingInset={(stage.pageSections || stage.wrapTitles) && holdsNoCell}
+        travelling={travel !== null}
+        beneath={beneath}
+        listColumns={stage.listColumns}
+        bylineLayout={stage.bylineLayout}
+        divided={divided}
+        directory={stage.directoryRow !== null}
       />
       {travel === null ? null : (
         // The table's other columns, fading where they stood while the rows travel.
         <AnimatedView value={progress} tracks={HAPPIER_COLLECTION_TRANSITION_TRACKS.columns} style={overlayStyle} pointerEvents="none">
-          <TableCells item={item} columns={stage.columns} height={metrics.tableRow - 2} withTitle={false} anatomy={anatomy} leading={leading} />
+          <TableCells item={item} height={metrics.tableRow - 2} withTitle={false} anatomy={anatomy} leading={leading} />
         </AnimatedView>
       )}
     </View>
@@ -1328,21 +2273,22 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string }>): 
     // The menu is already named for its row ("More actions for …"), so its item is the verb alone.
     ...(peekable ? [{ id: peekActionId, label: translate('happier.plugin-ui.collection.peekAction', 'Peek') }] : []),
   ];
-  const onSecondaryAction = (id: string) => {
+  const onSecondaryAction = (id: string, selection?: PluginUiMenuSelection) => {
     if (id === peekActionId) toggle(itemKey);
-    else actions.onSecondaryAction?.(id);
+    else actions.onSecondaryAction?.(id, selection);
   };
   const rowItem: ReactElement<ItemProps> = secondaryActions.length > 0 ? (
     <List.Item
-      density="compact"
-      showDivider={stage.dividedKeys?.has(itemKey) === true}
-      accessibilityLabel={anatomy.accessibilityLabel(item)}
+      rowRole={geometry === 'list' ? stage.rowRole : 'item'}
+      density={geometry === 'list' && stage.rowRole !== 'catalogRow' && isSingleLineListAnatomy(anatomy) ? 'tight' : 'compact'}
+      showDivider={divided}
+      accessibilityLabel={accessibilityLabel}
       {...(anatomy.accessibilityHint?.(item) === undefined ? {} : { accessibilityHint: anatomy.accessibilityHint(item) })}
       {...(anatomy.testID === undefined ? {} : { testID: anatomy.testID(item) })}
       {...(actions.busy === undefined ? {} : { busy: actions.busy })}
-      {...(actions.accessoryWraps === undefined ? {} : { accessoryWraps: actions.accessoryWraps })}
+      {...(actions.accessoryWraps === undefined || beneath !== null ? {} : { accessoryWraps: actions.accessoryWraps })}
       {...(accessory === null ? {} : { accessory })}
-      {...(hasRowControls(anatomy) ? { contentBesidePressable: true } : {})}
+      {...(hasRowControls(anatomy) || beneath !== null ? { contentBesidePressable: true } : {})}
       secondaryActions={secondaryActions}
       onSecondaryAction={onSecondaryAction}
       {...(actions.secondaryActionAccessibilityLabel === undefined
@@ -1353,23 +2299,35 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string }>): 
     </List.Item>
   ) : (
     <List.Item
-      density="compact"
-      showDivider={stage.dividedKeys?.has(itemKey) === true}
-      accessibilityLabel={anatomy.accessibilityLabel(item)}
+      rowRole={geometry === 'list' ? stage.rowRole : 'item'}
+      density={geometry === 'list' && stage.rowRole !== 'catalogRow' && isSingleLineListAnatomy(anatomy) ? 'tight' : 'compact'}
+      showDivider={divided}
+      accessibilityLabel={accessibilityLabel}
       {...(anatomy.accessibilityHint?.(item) === undefined ? {} : { accessibilityHint: anatomy.accessibilityHint(item) })}
       {...(anatomy.testID === undefined ? {} : { testID: anatomy.testID(item) })}
       {...(actions.busy === undefined ? {} : { busy: actions.busy })}
-      {...(actions.accessoryWraps === undefined ? {} : { accessoryWraps: actions.accessoryWraps })}
+      {...(actions.accessoryWraps === undefined || beneath !== null ? {} : { accessoryWraps: actions.accessoryWraps })}
       {...(accessory === null ? {} : { accessory })}
-      {...(hasRowControls(anatomy) ? { contentBesidePressable: true } : {})}
+      {...(hasRowControls(anatomy) || beneath !== null ? { contentBesidePressable: true } : {})}
     >
       {rowContents}
     </List.Item>
   );
+  // Page rows and virtualizer overscan stay mounted offscreen; the highlight reads physical visibility.
+  const needsYou = anatomy.needsYou?.(item) ?? null;
   const destinationRow = (
-    <HappierCollectionTableRowContext.Provider value={stage.wrapTitles && stage.ruledInsetPx === null ? RESTING_LIST_ROW : RULED_ROW}>
+    <HappierCollectionTableRowContext.Provider value={stage.directoryRow !== null && geometry === 'list' ? stage.directoryRow
+      : stage.wrapTitles && !stage.restingRuled ? RESTING_LIST_ROW
+      : catalog && geometry === 'list' && !stage.wrapTitles ? CATALOG_SIDE_ROW
+      : geometry === 'table' ? { ...(props.beforeBand ? TABLE_ROW_BEFORE_BAND : TABLE_ROW), ruleStartPx: stage.tableRuleStartPx,
+        ...(restingActions ? { restingEndCell: { slotPx: stage.tableAccessorySlotPx, report: stage.reportAccessoryWidth } } : null) }
+      : props.beforeBand ? RULED_ROW_BEFORE_BAND
+      : geometry === 'list' && stage.dividedKeys === null ? RULED_LIST_ROW : RULED_ROW}>
       <HappierCollectionTreeRowContext.Provider value={treeFacts}>
-        {renderCollectionItemDestination(host, anatomy, item, rowItem)}
+        {/* Always this provider, so the row never remounts as the selected cell arrives or leaves. */}
+        <HappierListRowFocusDelegatedContext.Provider value={cursorColumn !== undefined && geometry === 'table'}>
+          {renderCollectionItemDestination(host, anatomy, item, rowItem)}
+        </HappierListRowFocusDelegatedContext.Provider>
       </HappierCollectionTreeRowContext.Provider>
     </HappierCollectionTableRowContext.Provider>
   );
@@ -1379,30 +2337,43 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string }>): 
       tracks={travel === null ? NO_TRACKS : happierCollectionTravelTrack(offset)}
       {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:cell` })}
     >
+      {needsYou === null ? null : <CollectionRowNeedsYouHighlightInViewport unopened={needsYou.unopened}
+        {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:needs-you` })} />}
       {destinationRow}
     </AnimatedView>
   );
 }
 
-/** The peek chevron (the shared drawn chevron) turns with the peek at the base step, pointing down closed and up open. */
-const PEEK_CHEVRON_SIZE = 14;
-
-/** The place a row's own control (its ⋯ menu) takes; the header reserves it with the gap before it. */
-const rowActionPlaceholderStyle: HappierPortableStyle = { width: TABLE.chevronWidth, height: TABLE.chevronWidth };
-const chevronStyle: HappierPortableStyle = {
-  width: TABLE.chevronWidth,
-  height: TABLE.chevronWidth,
-  borderRadius: 7,
-  alignItems: 'center',
-  justifyContent: 'center',
-};
+/** Keeps a selected header's subscription in its own owner, in either existing placement. */
+function CollectionOwnedDetailHeader(props: Readonly<{
+  itemKey: HappierCollectionKey | null;
+  mode: 'pane' | 'pushed';
+  readHeader?: (key: HappierCollectionKey) => CollectionDetailHeader;
+  useHeader?: (key: HappierCollectionKey | null) => CollectionDetailHeader | undefined;
+  onClose: () => void;
+  testID?: string;
+  children?: ReactNode;
+  placement?: PushedDetailHeaderPlacementInternal;
+  backLabel?: string;
+}>): ReactElement {
+  const subscribed = props.useHeader?.(props.itemKey);
+  const header = subscribed ?? (props.itemKey === null ? undefined : props.readHeader?.(props.itemKey));
+  return props.mode === 'pane'
+    ? <DetailsPane open={props.itemKey !== null} {...header} onClose={props.onClose} testID={props.testID}>
+      {props.children}
+    </DetailsPane>
+    : <PushedDetailHeader {...header} onClose={props.onClose} testID={props.testID}
+      {...(props.placement === undefined ? {} : { placement: props.placement })}
+      {...(props.backLabel === undefined ? {} : { backLabel: props.backLabel })} />;
+}
 
 function CollectionPeek<Item>(props: Readonly<{ item: Item; itemKey: string }>): ReactElement {
   const stage = useStage<Item>();
+  const item = stage.useRowItem?.(props.item) ?? props.item;
   const host = useOptionalPluginUiPresentationHost();
   const { reducedMotion } = useHappierUiAccessibility();
   const [open, setOpen] = useState(false);
-  const expanded = stage.expanded.has(props.itemKey);
+  const expanded = stage.useExpanded(props.itemKey);
   // The cell mounts collapsed and opens on its first commit, so the reveal animates; it collapses in place
   // before the Collection releases the cell.
   useEffect(() => { setOpen(expanded); }, [expanded]);
@@ -1412,6 +2383,16 @@ function CollectionPeek<Item>(props: Readonly<{ item: Item; itemKey: string }>):
   const { AnimatedView } = useMotionDriver();
   const peekTheme = useHappierUiTheme();
   const peekPalette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(peekTheme);
+  // A page row's peek starts at the row's text column and ends on its inset, the page row's anatomy; it closes the
+  // row with the hairline the row gave up (none after a sheet's last row).
+  const pageSection = useHappierPageSection();
+  const pageRow = stage.geometry === 'list' && stage.pageSections;
+  const pageRowInsetPx = pageSection?.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
+  const pageRule = pageRow ? happierPageRowDividerInset({ rowInsetPx: pageRowInsetPx,
+    leadingPx: stage.anatomy.leadingControl?.(item) == null && stage.anatomy.glyph(item) == null ? 0
+      : HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+    ...(pageSection?.framed === undefined ? {} : { framed: pageSection.framed }) }) : null;
+  const ruled = !pageRow || stage.dividedKeys?.has(props.itemKey) === true;
   // While the rows travel the peek is a ghost: it takes no room in the list geometry, fades with the other table
   // columns and travels with its row from where the table had it. One structure in both modes, so the disclosure
   // stays mounted (and open) across the travel.
@@ -1428,7 +2409,7 @@ function CollectionPeek<Item>(props: Readonly<{ item: Item; itemKey: string }>):
         tracks={tracks}
         style={ghost ? overlayStyle : null}
         pointerEvents={ghost ? 'none' : 'auto'}
-        {...(stage.anatomy.testID === undefined ? {} : { testID: `${stage.anatomy.testID(props.item)}:peek-cell` })}
+        {...(stage.anatomy.testID === undefined ? {} : { testID: `${stage.anatomy.testID(item)}:peek-cell` })}
       >
         <View
           onLayout={(event: HappierLayoutChangeEvent) => {
@@ -1443,12 +2424,14 @@ function CollectionPeek<Item>(props: Readonly<{ item: Item; itemKey: string }>):
             reducedMotion={reducedMotion || host?.disclosureMotion === undefined}
             motion={motion}
             onSettled={(settled) => { onSettled(props.itemKey, settled); }}
-            {...(stage.anatomy.testID === undefined ? {} : { testID: `${stage.anatomy.testID(props.item)}:peek-body` })}
+            {...(stage.anatomy.testID === undefined ? {} : { testID: `${stage.anatomy.testID(item)}:peek-body` })}
           >
-            <View style={peekStyle}>{stage.anatomy.peek?.(props.item)}</View>
+            <View style={pageRule === null ? peekStyle
+              : [pagePeekStyle, { paddingLeft: pageRule.marginStart, paddingRight: pageRowInsetPx }]}>{stage.anatomy.peek?.(item)}</View>
           </HappierDisclosure>
           {/* The peek closes its row's band with the same hairline a row draws (overlay, never layout). */}
-          <View pointerEvents="none" style={[peekHairlineStyle, { backgroundColor: peekPalette.rowDivider }]} />
+          {ruled ? <View pointerEvents="none" style={[peekHairlineStyle, { backgroundColor: peekPalette.rowDivider },
+            pageRule === null ? null : { left: pageRule.marginStart, right: pageRule.marginEnd }]} /> : null}
         </View>
       </AnimatedView>
     </View>
@@ -1457,23 +2440,80 @@ function CollectionPeek<Item>(props: Readonly<{ item: Item; itemKey: string }>):
 
 const ghostCellStyle: HappierPortableStyle = { height: 0, overflow: 'visible', zIndex: 0 };
 const peekHairlineStyle: HappierPortableStyle = { position: 'absolute', left: 0, right: 0, bottom: 0, height: 1 };
+const groupStatementStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center' };
+const groupStatementGlyphStyle: HappierPortableStyle = { width: TABLE.glyphBox + TABLE.glyphGap, alignItems: 'flex-start', justifyContent: 'center' };
 
 const peekStyle: HappierPortableStyle = {
-  paddingLeft: TABLE.insetStart + TABLE.glyphWidth,
-  paddingRight: TABLE.insetStart,
+  paddingLeft: TABLE.insetStart + TABLE.glyphBox + TABLE.glyphGap,
+  paddingRight: TABLE.insetTrailing,
   paddingTop: 4,
   paddingBottom: 14,
 };
+/** A page row's peek continues the row: no air above (the row's own foot is there), the browse row's foot below. */
+const pagePeekStyle: HappierPortableStyle = { paddingBottom: HAPPIER_PAGE_METRICS.browseRowPaddingVerticalPx };
 
-function CollectionCellView<Item>(props: Readonly<{ cell: CollectionCell<Item> }>): ReactElement {
+// Peek insertion changes the List's row positions. Retained cells keep their content identity;
+// position-only updates must not execute their anatomy or row Actions again.
+const CollectionCellView = memo(function CollectionCellView(props: Readonly<{ cell: CollectionCell<unknown> }>): ReactElement {
   const cell = props.cell;
   return cell.kind === 'item'
-    ? <CollectionRow item={cell.item} itemKey={cell.key} />
-    : <CollectionPeek item={cell.item} itemKey={cell.itemKey} />;
+    ? <CollectionRow item={cell.item} itemKey={cell.key} beforeBand={cell.beforeBand} beforePeek={cell.beforePeek} />
+    : cell.kind === 'statement' ? <CollectionGroupStatement text={cell.text} />
+      : cell.kind === 'loading' ? <CollectionGroupLoadingRows rows={cell.rows} />
+      : cell.kind === 'after' ? <View style={afterRowsStyle}>{cell.content}</View>
+      : <CollectionPeek item={cell.item} itemKey={cell.itemKey} />;
+});
+
+/** An empty group's quiet line, on a row's geometry: the good-news mark in the glyph column, the words where titles start. */
+function CollectionGroupStatement(props: Readonly<{ text: string }>): ReactElement {
+  const stage = useStage<unknown>();
+  const height = stage.geometry === 'table' ? stage.metrics.tableRow : stage.metrics.listRow;
+  const ruled = stage.geometry === 'table' ? null : stage.ruledInsetPx ?? 0;
+  return (
+    <View style={[groupStatementStyle, { minHeight: height, paddingLeft: ruled ?? TABLE.insetStart, paddingRight: ruled ?? TABLE.insetTrailing }]}>
+      <View style={groupStatementGlyphStyle}>
+        <PluginUiIconGlyph name="check" size={resolveHappierIconSize('small')} tone="success" />
+      </View>
+      <HappierText variant="body" tone="secondary" numberOfLines={2} style={flexCellStyle}>{props.text}</HappierText>
+    </View>
+  );
+}
+
+/** A kept group's loading rows (`kind: 'loading'`): the shared loading rows at the stage's own row geometry. */
+function CollectionGroupLoadingRows(props: Readonly<{ rows: number }>): ReactElement {
+  const stage = useStage<unknown>();
+  const theme = useHappierUiTheme();
+  const testID = stage.collectionTestID;
+  return (
+    <CollectionSkeletonRows
+      theme={theme}
+      rowHeight={stage.geometry === 'table' ? stage.metrics.tableRow : stage.metrics.listRow}
+      twoLines={stage.geometry === 'list'}
+      viewportHeight={null}
+      rows={props.rows}
+      pageRun
+      glyph={stage.anatomy.loadingGlyph !== false}
+      catalog={stage.rowRole === 'catalogRow' && stage.geometry === 'list'}
+      {...(stage.ruledInsetPx === null ? {} : { ruledInsetPx: stage.ruledInsetPx })}
+      {...(testID === undefined ? {} : { testID })}
+    />
+  );
 }
 
 function renderCollectionCell(cell: CollectionCell<unknown>): ReactElement {
   return <CollectionCellView cell={cell} />;
+}
+
+const AFTER_ROWS_CELL_KEY = 'collection-after-rows';
+/** The air an answer under the rows stands in, as an empty state stands in the empty pane. */
+const afterRowsStyle: HappierPortableStyle = { paddingVertical: 32 };
+
+function loadingCellKey(groupKey: string): string {
+  return `collection-loading:${groupKey}`;
+}
+
+function statementCellKey(groupKey: string): string {
+  return `collection-statement:${groupKey}`;
 }
 
 function readCellKey(cell: CollectionCell<unknown>): string {
@@ -1494,36 +2534,74 @@ function CollectionChoiceMark(): ReactElement {
   return <HappierRadioMark selected={selection?.selected === true} disabled={selection?.activatable === false} theme={theme} />;
 }
 
-export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
+/** Host-owned interactions may retain their anchored rows outside the visible page window. */
+export type HostCollectionProps<Item> = CollectionProps<Item> & Readonly<{
+  retainedRowKeys?: readonly string[];
+}>;
+
+/** The author component uses the same renderer without the host's interaction-retention input. */
+export const Collection: <Item>(props: CollectionProps<Item>) => ReactElement = HostCollection;
+
+export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactElement {
   const { model } = props;
   const singleChoice = props.selection?.single;
   const theme = useHappierUiTheme();
   // A single choice leads each row with the one choice mark (lab `.fm-table`'s radio column) in the glyph
-  // column; the row itself owns the radio role, its checked state and the keyboard.
-  const anatomy = useMemo<CollectionAnatomy<Item>>(() => singleChoice === undefined ? props.anatomy : {
-    ...props.anatomy,
+  // column; the row itself owns the radio role, its checked state and the keyboard. A grid card already marks
+  // the chosen card with its ring (a visual picker's one mark), so it keeps its own glyph: a radio beside the
+  // ring says the same fact twice.
+  const ringMarksChoice = props.presentation === 'grid';
+  // The person's Columns choice picks and orders the fields once, here; the table, the list's end columns and the
+  // byline then draw the chosen fields unchanged, and the width owner still decides which of them fit.
+  const { fields: shownFields, pinnedKeys } = useCollectionShownFields(props.anatomy.fields, props.columns);
+  const chosenAnatomy = useMemo<CollectionAnatomy<Item>>(() => shownFields === props.anatomy.fields ? props.anatomy
+    : { ...props.anatomy, fields: shownFields }, [props.anatomy, shownFields]);
+  const anatomy = useMemo<CollectionAnatomy<Item>>(() => singleChoice === undefined ? chosenAnatomy : {
+    ...chosenAnatomy,
     destination: undefined,
-    glyph: () => <CollectionChoiceMark />,
-    reason: (item) => singleChoice.unavailableReason?.(item) ?? props.anatomy.reason?.(item),
-  }, [props.anatomy, singleChoice?.unavailableReason, singleChoice === undefined]);
+    ...(ringMarksChoice ? {} : { glyph: () => <CollectionChoiceMark /> }),
+    reason: (item) => singleChoice.unavailableReason?.(item) ?? chosenAnatomy.reason?.(item),
+  }, [chosenAnatomy, ringMarksChoice, singleChoice?.unavailableReason, singleChoice === undefined]);
   const translate = usePluginTranslation();
   const accessibility = useHappierUiAccessibility();
+  const typography = useOptionalHappierUiTypography();
   const platform = useOptionalHappierUiPlatform();
   const driver = useMotionDriver();
-  const metrics = useRowMetrics(anatomy.description !== undefined);
+  const rowRole = resolveHappierCollectionRowRole({ rowRole: anatomy.rowRole, hasDescription: anatomy.description !== undefined });
+  const metrics = useRowMetrics(anatomy.description !== undefined, rowRole === 'catalogRow',
+    isSingleLineListAnatomy(anatomy), anatomy.listDetail !== undefined);
   const presentation = props.presentation ?? 'table';
   const detail = props.detail ?? 'auto';
-  // A page-sized collection scrolls as the page: its header, items and footer in one scroller. A board's columns
-  // scroll on their own, so a board never does.
+  // A page-sized collection scrolls its header, items and footer with the containing page.
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
-  const pageVirtualized = props.scroll === 'page-virtualized' && pageTracker?.scrollToOffset !== undefined
-    && presentation === 'table';
-  const pageScroll = (props.scroll === 'page' && presentation !== 'board') || pageVirtualized;
-  // A page-scrolling list sits among the page's other sections, so its groups take the page section anatomy:
-  // a section title above one sheet of rows, not a dense list's caption band.
   const palette = useOptionalHappierUiPalette();
   const enclosingPageSheet = useHappierPageSection();
-  const pageSections = pageScroll && presentation === 'list' && palette !== null;
+  const containingMaterial = useContainingHappierMaterialRole();
+  const paintColor = useHappierMaterialColorResolver();
+  // A widget's body is the card: its rows stand on the body's edge, parted by hairlines, with no sheet of their own (lab `rw` C, LB).
+  const onBodyEdge = useContext(HappierBodyEdgeContext);
+  const grouped = model.sections.some((section) => section.group !== null && section.group.title !== '');
+  // A table windows in the page, and so does a catalog directory (catalog rows among the page's sections, no totals).
+  // Other lists keep the Collection's own scrolling.
+  const pageWindowed = props.scroll === 'page-virtualized' && pageTracker?.scrollToOffset !== undefined;
+  const windowsDirectory = presentation === 'list' && rowRole === 'catalogRow' && palette !== null && !onBodyEdge
+    && !(grouped && (props.summaryRows?.length ?? 0) > 0);
+  // A sheet-sectioned page list (titled groups, each its own page section) windows on its sheets too.
+  const windowsSheetList = presentation === 'list' && rowRole !== 'catalogRow' && palette !== null && !onBodyEdge && (grouped || model.sections.length === 0)
+    && (props.summaryRows?.length ?? 0) === 0 && !model.sections.some((section) => section.group?.section !== undefined);
+  const pageVirtualized = pageWindowed && (presentation === 'table' || windowsDirectory || windowsSheetList);
+  // Without the page's tracker a directory still scrolls with its page, every row mounted; only a table falls back to scrolling itself.
+  const pageScroll = props.scroll === 'page' || pageVirtualized || (props.scroll === 'page-virtualized' && (windowsDirectory || windowsSheetList));
+  // A page-scrolling list sits among the page's other sections, so its groups take the page section anatomy:
+  // a section title above one sheet of rows, not a dense list's caption band.
+  const pageSections = pageScroll && presentation === 'list' && palette !== null && !onBodyEdge;
+  // Totals sum every group, so a page list that has them is one table: its groups are bands on one sheet under the
+  // sheet's bar, closed by the totals (lab `rp` Hp), never separate page sections with the totals left off a sheet.
+  const pageTable = pageSections && grouped && (props.summaryRows?.length ?? 0) > 0;
+  // A page-scrolled table or list windows its rows in the page's scroller too, whenever List finds that scroller
+  // tracked; a totals table's one sheet and a widget body's rows stay whole.
+  const pageWindows = pageVirtualized
+    || (props.scroll === 'page' && (presentation === 'table' || presentation === 'list') && !onBodyEdge && !pageTable);
 
   // ---- measured geometry: the split owner's pure rule, never a device label ----
   const [size, setSize] = useState<Readonly<{ width: number; height: number }> | null>(null);
@@ -1534,6 +2612,23 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
   const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
     setSize((current) => (current !== null && current.width === width && current.height === height ? current : { width, height }));
+  }, []);
+  // The web layout callback arrives a frame or more after the first paint, so a grid would paint its space empty and its
+  // cards later. The stage reads its own layout box once before that paint (offset sizes, as the callback reports them:
+  // untouched by an opening dialog's scale); the callback then only confirms or corrects it.
+  const stageRef = useRef<View | null>(null);
+  // Rows mount once, in the composition that measurement decides: on web the first pass draws the stage without its
+  // rows, the box read below settles the composition, and the rows arrive before the browser paints. Where no box
+  // can be read before paint (a hidden host), the rows land at once in the unmeasured composition, as on native.
+  const [rowsReleased, setRowsReleased] = useState(Platform.OS !== 'web');
+  const boxUnreadBeforePaint = useRef(false);
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'web' || size !== null) return;
+    const node = stageRef.current as unknown as { offsetWidth?: number; offsetHeight?: number } | null;
+    const width = node?.offsetWidth ?? 0;
+    if (width > 0) setSize({ width, height: node?.offsetHeight ?? 0 });
+    else boxUnreadBeforePaint.current = true;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the first measurement only
   }, []);
   // The page stage grows with its rows. Loading placeholders fill the bounded viewport,
   // never that content height (which would grow the placeholders on every layout).
@@ -1548,20 +2643,55 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
     preferredListRatio: props.preferredListRatio,
     gap: 0,
   });
-  const openKey = model.openKey;
   // Choose the container on open and retain it across resizing. A fresh phone open pushes in-page;
   // an already-open app pane fills the viewport without reparenting the detail's local owners.
   const paneHost = useDetailsPaneHostInstalled() && detail === 'auto' && props.renderDetail !== undefined;
+  const openKey = props.detailOpenIntent === 'landing' && (geometry?.mode !== 'split' || paneHost) ? null : model.openKey;
+  const openRowReveal = useMemo(() => openKey === null ? undefined : { key: openKey }, [openKey]);
   const panePlacement = useDetailsPanePlacement(paneHost && openKey !== null);
   const pane = panePlacement.inPane && paneHost;
   // The table fits where it clears the list minimum AND can still show a column beside the title: a table that
   // is a title column alone is the list with less in it, so there the rows recompose (COLLECTION.md "Phones").
-  const rowAccessoryWidth = (anatomy.peek === undefined ? 0 : TABLE.chevronWidth) + (props.useRowActions !== undefined ? 36 : 0);
+  // Everything a row draws after its cells, the row's own end inset included, so a header and a skeleton keep the rows' columns.
+  // A row's own control can be wider than the ⋯ (Database Activity's "Cancel activity"): the widest one a table row
+  // lays out sets the slot, so every title stays over its figures. It only grows, so a scroll never shifts the columns.
+  const [measuredAccessoryWidth, setMeasuredAccessoryWidth] = useState(0);
+  const reportAccessoryWidth = useCallback((width: number) => {
+    setMeasuredAccessoryWidth((held) => (width > held ? width : held));
+  }, []);
+  const rowAccessoryWidth = measuredAccessoryWidth === 0 ? 0 : measuredAccessoryWidth + LIST_ACTION_INSET;
   // A nested table leads every row with the disclosure slot (an owner's depth); the list draws owners only.
   const tree = presentation === 'table' || presentation === 'list' ? model.tree : null;
   const treeLeadingWidth = tree !== null && presentation === 'table' ? TABLE.treeIndent + TABLE.gap : 0;
-  const tableFits = size === null ? null : size.width >= props.minListWidth
-    && tableShowsBesideTitle(anatomy, size.width, accessibility.textScale, rowAccessoryWidth, treeLeadingWidth);
+  const sectionsForColumns = presentation === 'table' || pageSections ? model.sections : null;
+  const selectedField = props.tableCells?.selected?.columnKey;
+  const [focusedColumn, setFocusedColumn] = useState<string | null>(null);
+  const updateFocusedColumn = useCallback((key: string, focused: boolean) =>
+    setFocusedColumn(previous => focused ? key : previous === key ? null : previous), []);
+  const [columnResult, setColumnResult] = useState(() => ({
+    anatomy, sections: sectionsForColumns, pinnedKeys, selectedField, focusedColumn,
+    decision: sectionsForColumns === null ? EMPTY_COLUMN_DECISION
+      : resolveColumns(anatomy, sectionsForColumns, pinnedKeys, selectedField, focusedColumn, EMPTY_COLUMN_DECISION),
+  }));
+  if (columnResult.anatomy !== anatomy || columnResult.sections !== sectionsForColumns
+    || columnResult.pinnedKeys !== pinnedKeys || columnResult.selectedField !== selectedField
+    || columnResult.focusedColumn !== focusedColumn) {
+    setColumnResult({
+      anatomy, sections: sectionsForColumns, pinnedKeys, selectedField, focusedColumn,
+      decision: sectionsForColumns === null ? EMPTY_COLUMN_DECISION
+        : resolveColumns(anatomy, sectionsForColumns, pinnedKeys, selectedField, focusedColumn, columnResult.decision),
+    });
+  }
+  const hiddenColumns = columnResult.decision.hidden;
+  // Table or list is structural: the width and the declared columns, never which columns the rows loaded so far
+  // happen to fill. A window that streams in (a pinned row first, the rest after) would otherwise recompose the rows
+  // and mount the header under them once a later row fills a narrow column (delta check 41 A5). Empty columns still
+  // give their width to the title inside the table.
+  // Held on its own inputs: a cell move, a selection or a scroll changes none of them.
+  const stageWidth = size?.width ?? null;
+  const tableFits = useMemo(() => stageWidth === null ? null : stageWidth >= props.minListWidth
+    && tableShowsBesideTitle(anatomy, EMPTY_COLUMN_DECISION.hidden, stageWidth, accessibility.textScale, rowAccessoryWidth, treeLeadingWidth),
+  [accessibility.textScale, anatomy, props.minListWidth, rowAccessoryWidth, stageWidth, treeLeadingWidth]);
   const target = resolveHappierCollectionComposition({
     presentation,
     detail,
@@ -1604,7 +2734,8 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
     const closing = target === 'table'
       && (current.composition === 'split' || (current.composition === 'list' && wasBesidePane));
     const anchorKey = opening ? openKey : lastOpenKeyRef.current;
-    if ((!opening && !closing) || anchorKey === null || size === null) {
+    // A data grid keeps its geometry beside the detail, so nothing travels: it lands at once.
+    if ((!opening && !closing) || anchorKey === null || size === null || anatomy.columnsOverflow === 'scroll') {
       // Any other change (a resize across the split minimum, the first measurement, a view switch) lands at once.
       progress.cancel();
       progress.set(besideDetail ? 1 : 0);
@@ -1672,18 +2803,104 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
     // `openKey` and `size` are read at the moment the target changes; they do not re-run a settled transition.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
+  useLayoutEffect(() => {
+    if (rowsReleased || view.composition !== target || view.transition !== null) return;
+    if (size !== null || boxUnreadBeforePaint.current) setRowsReleased(true);
+  });
 
   const composition = view.composition;
   const transition = view.transition;
   const cards = presentation === 'board' || presentation === 'grid';
-  const rowGeometry: 'table' | 'list' = transition?.kind === 'travel' || composition !== 'table' ? 'list' : 'table';
+  // A data grid keeps its columns beside an open detail (lab dbBrowse fk): its rows never become list rows there.
+  const gridScroll = anatomy.columnsOverflow === 'scroll' && presentation === 'table';
+  const gridBesideDetail = gridScroll && (composition === 'split' || (composition === 'list' && pane && openKey !== null));
+  const rowGeometry: 'table' | 'list' = transition?.kind === 'travel' || (composition !== 'table' && !gridBesideDetail) ? 'list' : 'table';
   const layoutMode = resolveHappierCollectionLayoutState(geometry).mode;
   const publishedComposition: HappierCollectionComposition = rowGeometry === 'table' ? 'table' : composition === 'table' ? 'list' : composition;
-  const layoutState = useMemo(() => ({ mode: layoutMode, composition: publishedComposition }), [layoutMode, publishedComposition]);
+  const detailBeside = publishedComposition === 'split';
+  const layoutState = useMemo(() => ({ mode: layoutMode, composition: publishedComposition, detailBeside }), [detailBeside, layoutMode, publishedComposition]);
 
-  const wrapTitles = composition === 'list' && transition === null && !besideDetail;
+  // A page of catalog rows is a directory (S10 Store/Installed): sections on the page itself, two columns where a
+  // column still holds a row, never a sheet or hairlines. Its wide lines keep one-line descriptions.
+  const catalogDirectory = rowRole === 'catalogRow' && rowGeometry === 'list' && pageSections && !pageTable;
+  const directoryColumns = catalogDirectory
+    && (size?.width ?? 0) >= 2 * CATALOG_ROW.directoryColumnMinWidth + CATALOG_ROW.directoryColumnGap ? 2 : 1;
+  const wrapTitles = composition === 'list' && transition === null && !besideDetail && directoryColumns === 1;
+  // A directory's section titles stand on the page text edge, with the page title and the rows' marks.
+  const directoryHeadingInsetPx = HAPPIER_PAGE_METRICS.pageTextInsetPx - useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.sheetInsetPx);
+  // Its rows' content stands on that same edge at both ends, inside a fill that keeps the page row's inset around it.
+  const directoryRow = useMemo<HappierCollectionTableRowFacts | null>(() => (catalogDirectory
+    ? { hairline: true, insetFill: true, fillInsetPx: resolveHappierCatalogDirectoryRowEdges(directoryHeadingInsetPx).fillInsetPx } : null),
+  [catalogDirectory, directoryHeadingInsetPx]);
   const restingRows = useContext(HappierCollectionRestingRowsContext);
   const ruledInsetPx = wrapTitles && restingRows !== 'air' ? ruledRowInset(theme, restingRows) : null;
+  const restingRuled = wrapTitles && restingRows === 'ruled';
+  const columnEdgePx = useHappierColumnEdgePx();
+  // The page sheet edge, less what the page's column already draws (a plugin page's column owns it, so the
+  // toolbar above and the sheets below share one edge instead of the sheets insetting a second time).
+  const pageSheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.sheetInsetPx);
+  const pageGutterInsetPx = useHappierColumnEdgeRemainder(HAPPIER_COLLECTION_LIST_METRICS.rowInset);
+  const narrowRows = wrapTitles && isHappierPageRowNarrow(size?.width ?? null);
+  // Standalone tables lie on the page. A section's sheet, if present, supplies the one outer frame.
+  // Page-section lists still use their own sheet where the section anatomy calls for it. Totals sum every row, so a
+  // page collection that closes on them is one table on one sheet, wide or listed, grouped or not, rather than gaining
+  // and losing its sheet with its data (lab `rp` Hp, machine-surfaces b2).
+  const totalsTable = pageScroll && (props.summaryRows?.length ?? 0) > 0;
+  const sheetTable = palette !== null && enclosingPageSheet === null && !onBodyEdge && !catalogDirectory
+    && (rowGeometry === 'table' ? totalsTable : pageSections && (!narrowRows || totalsTable));
+  // A standalone page table has the page sheet edge even when it recomposes as a list, and so does every table in its
+  // sheet. A section's sheet already owns that edge (the configurator's size table, a Machine's Sandboxes list): the
+  // rows share its content edge with the section's own rows and actions (MACH-UI-GAPS-1120).
+  const stageOnSheetEdge = enclosingPageSheet === null
+    && (pageSections || sheetTable || (pageScroll && presentation === 'table' && palette !== null));
+  // A page table with no sheet of its own lies on the page like any table: its row fills on the column's row gutter and
+  // its text on the page text edge with the title (lab polish-1130 D12/D16: fill 8, text 20), not a sheet inset further
+  // in. A sheet the collection draws (page sections, a totals table) keeps the sheet edge.
+  const stageEdgeInsetPx = pageSections || sheetTable ? pageSheetInsetPx : pageGutterInsetPx;
+  // Resting as the list (a phone), that table's rows stand on the same page text edge from wherever the stage stands.
+  const restingOnPageSheet = wrapTitles && stageOnSheetEdge && !pageSections;
+  const restingTextInsetPx = resolveRestingTextInsetPx(restingOnPageSheet ? columnEdgePx + stageEdgeInsetPx : columnEdgePx);
+  const restingStyles = useMemo(() => restingListContentStyles(restingTextInsetPx), [restingTextInsetPx]);
+  // A page-section list's `listColumn` fields stand as end columns where the row has room (never on a phone, where the
+  // byline carries them); a page table keeps its own bar.
+  const columnsShown = pageSections && !pageTable && !catalogDirectory && rowGeometry === 'list'
+    && !isHappierPageRowNarrow(size?.width ?? null);
+  // Admitted by their total at the reader's text size, through the table's column owner: the lowest priority gives
+  // way first and the title keeps its list minimum, so a page never caps a column's width for large text itself.
+  const rowWidth = size?.width ?? null;
+  const textScale = accessibility.textScale;
+  const listColumns = useMemo((): readonly CollectionField<Item>[] => {
+    const declared = columnsShown ? (anatomy.fields ?? NO_FIELDS).filter((field) => field.listColumn === true && !hiddenColumns.has(`field:${field.key}`)) : NO_FIELDS;
+    if (declared.length === 0) return NO_FIELDS;
+    if (rowWidth === null) return declared;
+    const admitted = resolveHappierCollectionTableColumns({
+      columns: [
+        // The title gives way to its declared floor before a column drops (a Services name, then its reason, ellipsized).
+        { key: '', minWidth: anatomy.titleMinWidth === undefined ? listTitleMinWidth(textScale) : anatomy.titleMinWidth * textScale,
+          priority: Number.POSITIVE_INFINITY, flex: true },
+        ...declared.map((field) => ({ key: field.key, minWidth: field.minWidth * textScale, priority: field.priority,
+          ...(field.maxWidth === undefined ? {} : { maxWidth: field.maxWidth * textScale }) })),
+      ],
+      // Account for the row’s insets, leading mark and any independent accessory.
+      availableWidth: rowWidth - 2 * HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx
+        - HAPPIER_PAGE_METRICS.rowLeadingColumnPx - HAPPIER_PAGE_METRICS.rowLeadingGapPx - rowAccessoryWidth,
+      gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+    });
+    if (admitted.length === declared.length + 1 && declared.every((field) => field.maxWidth === undefined)) return declared;
+    // A column that grew toward its `maxWidth` stands at the width the column owner granted it (cells read `minWidth`).
+    const widths = new Map(admitted.map((column) => [column.key, column.minWidth / textScale]));
+    const shown = declared.flatMap((field) => {
+      const width = widths.get(field.key);
+      return width === undefined ? [] : [width === field.minWidth ? field : { ...field, minWidth: width }];
+    });
+    return shown.length === 0 ? NO_FIELDS : shown;
+  }, [anatomy.fields, anatomy.titleMinWidth, columnsShown, hiddenColumns, rowAccessoryWidth, rowWidth, textScale]);
+  const bylineLayout = useMemo<CollectionBylineLayout>(() => ({
+    fieldColumns: listColumns.length > 0,
+    shownColumnKeys: new Set(listColumns.map((field) => field.key)),
+  }), [listColumns]);
+  const catalogList = rowRole === 'catalogRow' && rowGeometry === 'list' && !pageSections;
+  const catalogSideList = catalogList && !wrapTitles;
   // Peeks exist in the resting table; while the table fades out (reduced motion) they stay and fade with it.
   const expandable = rowGeometry === 'table'
     && (transition === null || transition.kind === 'fade')
@@ -1691,6 +2908,9 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
   // While the rows travel, an open peek stays as a ghost that fades with the other columns and travels with its
   // row, so it never vanishes at the start of an open (or pops back at the end of a close).
   const ghostPeeks = transition?.kind === 'travel' && anatomy.peek !== undefined;
+  // A resting list (a page list, a phone) draws a peek its row's own control opened; beside an open detail the detail
+  // already shows the item. Space and More stay the table's, so a list row's Space still selects.
+  const listPeeks = rowGeometry === 'list' && composition !== 'split' && transition === null && anatomy.peek !== undefined;
 
   // ---- the rows each geometry draws: a nested table its open branches, the list its owners ----
   const openBranches = model.openBranches;
@@ -1705,58 +2925,154 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
         : (tree.get(model.keyOf(item))?.depth ?? 0) === 0)),
     };
   }), [collapsedGroups, model.keyOf, model.sections, nestedTable, openBranches, tree]);
-  const canPeek = useCallback((key: string) => expandable && drawnSections.some(section =>
-    section.items.some(item => model.keyOf(item) === key && anatomy.peek?.(item) != null)),
-  [anatomy.peek, drawnSections, expandable, model.keyOf]);
+  const drawnItemByKey = useMemo(() => {
+    if (!expandable) return null;
+    const byKey = new Map<string, Item>();
+    for (const section of drawnSections) {
+      for (const item of section.items) byKey.set(model.keyOf(item), item);
+    }
+    return byKey;
+  }, [drawnSections, expandable, model.keyOf]);
+  const canPeek = useCallback((key: string) => {
+    if (!expandable || drawnItemByKey === null) return false;
+    const item = drawnItemByKey.get(key);
+    return item !== undefined && anatomy.peek?.(item) != null;
+  }, [anatomy.peek, drawnItemByKey, expandable]);
 
   // ---- the List's cells: rows, and each open peek right below its row (table only) ----
   const expanded = model.expanded;
   const previousCells = useRef<ReadonlyMap<string, CollectionCell<Item>>>(new Map());
+  // A sectioned page list with one declared titled group can use that title above its sheet.
+  // The declared grouping keeps the header in place when a search narrows the result.
+  const onlyGroup = model.declaredGroupCount === 1 && drawnSections.length === 1 ? drawnSections[0]!.group : null;
+  const loneGroup = sheetTable && !cards && onlyGroup !== null && onlyGroup.title !== '' ? onlyGroup : null;
+  // The first window is still arriving: a group the caller keeps (`retainEmpty`) holds its loading rows under its heading.
+  const loadingGroups = props.loading === true && model.keys.length === 0;
+  const loadingGroupRows = Math.max(1, Math.round(props.loadingRows ?? PAGE_LOADING_RUN_ROWS));
+  // The heading names the rows' end column only while the rows draw it (see `titleMetaCaption`).
+  const titleMetaCaption = anatomy.titleMetaAlign === 'row' && rowGeometry === 'list' && rowRole !== 'catalogRow'
+    && !bylineLayout.fieldColumns && !isSingleLineListAnatomy(anatomy) ? anatomy.titleMetaCaption ?? null : null;
   const sections = useMemo(() => {
+    // A declared untitled section spanning the windowed page already is the table's one sheet.
+    // Preserve that row tree on both sides of the responsive transition so a focused row stays mounted.
+    const sharedPageSection = drawnSections[0]?.group?.section;
+    const keepSharedPageSection = pageWindows && pageTracker !== null && sharedPageSection?.title === ''
+      && drawnSections.every((section) => section.group?.section?.key === sharedPageSection.key);
     const nextCells = new Map<string, CollectionCell<Item>>();
     const retainCell = (cell: CollectionCell<Item>): CollectionCell<Item> => {
       const previous = previousCells.current.get(cell.key);
       // The caller owns item identity. Preserve it through this wrapper so the
       // List's existing PureComponent row sees only its own data changes.
-      const retained = previous?.kind === cell.kind && previous.item === cell.item ? previous : cell;
+      const retained = previous?.kind === cell.kind && previous.item === cell.item
+        && (cell.kind !== 'item' || (previous.kind === 'item' && previous.beforeBand === cell.beforeBand
+          && previous.beforePeek === cell.beforePeek))
+        && (cell.kind !== 'statement' || (previous.kind === 'statement' && previous.text === cell.text))
+        && (cell.kind !== 'loading' || (previous.kind === 'loading' && previous.rows === cell.rows)) ? previous : cell;
       nextCells.set(cell.key, retained);
       return retained;
     };
     const nextSections = drawnSections.map((section, index): ListSectionData<CollectionCell<Item>> => {
       const data: CollectionCell<Item>[] = [];
+      const nextGroup = drawnSections[index + 1]?.group;
+      const followedByBand = grouped && nextGroup != null && nextGroup.title !== '';
+      // The table's last row ends its sheet, whose edge closes it: like a row a band follows, it draws no foot.
+      const endsSheet = sheetTable && index === drawnSections.length - 1;
+      const last = section.items[section.items.length - 1];
       for (const item of section.items) {
         const key = model.keyOf(item);
-        data.push(retainCell({ kind: 'item', key, item }));
-        if ((expandable || ghostPeeks) && (expanded.has(key) || closingPeeks.has(key))) {
+        const hasPeek = (expandable || ghostPeeks || listPeeks) && (expanded.has(key) || closingPeeks.has(key));
+        // The band follows the row only after its closing Peek has left the cells.
+        // Carry this fact on that row instead of broadcasting membership through the stage.
+        data.push(retainCell({ kind: 'item', key, item, beforeBand: (followedByBand || endsSheet) && item === last && !hasPeek,
+          beforePeek: hasPeek && listPeeks }));
+        if (hasPeek) {
           data.push(retainCell({ kind: 'peek', key: peekCellKey(key), itemKey: key, item }));
         }
       }
       const group = section.group;
+      if (section.items.length === 0 && group?.emptyStatement !== undefined) {
+        data.push(retainCell({ kind: 'statement', key: statementCellKey(group.key), text: group.emptyStatement }));
+      } else if (section.items.length === 0 && group !== null && loadingGroups) {
+        data.push(retainCell({ kind: 'loading', key: loadingCellKey(group.key), rows: loadingGroupRows }));
+      }
       return {
         key: group?.key ?? `collection-${index}`,
-        title: group?.title ?? '',
-        // A page section names its rows; a dense list's caption band counts them (a nested group every item
-        // it holds, open or not, but not the owners shown only to place a match).
-        // A collapsed group counts the rows it puts away.
-        ...(pageSections ? {} : { count: tree === null ? (model.sections[index]?.items.length ?? section.items.length)
+        title: loneGroup !== null ? '' : group?.title ?? '',
+        // Every titled group says how many rows it holds, a page section's heading as a dense list's band does (one
+        // group-label anatomy, owner 2026-11-17; LABPARITY-ACCEPT-E fix 4: "Your machines 6"): a nested group every item
+        // it holds, open or not, but not the owners shown only to place a match.
+        // A collapsed group counts the rows it puts away. A catalog list's group is a plain heading (lab m:mcp), uncounted.
+        // A group sharing a page section's sheet is that sheet's band, counted like the table's (owner D1).
+        // A group still waiting for its first window holds an unknown count, never zero: it says no number until it loads.
+        ...(catalogList || (group?.count === undefined && loadingGroups && section.items.length === 0) ? {}
+          : { count: group?.count !== undefined ? group.count : tree === null ? (model.sections[index]?.items.length ?? section.items.length)
           : (model.sections[index]?.items ?? []).filter((member) => tree.get(model.keyOf(member))?.context !== true).length }),
         ...(group?.description === undefined ? {} : { description: group.description }),
+        ...(titleMetaCaption === null || titleMetaCaption === undefined || titleMetaCaption === false ? {} : { columnCaption: titleMetaCaption }),
+        // Groups that are parts of one page section share its heading and sheet (page sections only).
+        ...(group?.section === undefined || !pageSections || (sheetTable && !keepSharedPageSection) ? {} : { section: group.section }),
         ...(group !== null && collapsedGroups?.has(group.key) === true ? { collapsed: true } : {}),
         data,
       };
     });
     previousCells.current = nextCells;
+    const last = nextSections[nextSections.length - 1];
+    if (last !== undefined && props.afterRows != null && props.afterRows !== false) {
+      nextSections[nextSections.length - 1] = { ...last, data: [...last.data, { kind: 'after', key: AFTER_ROWS_CELL_KEY, content: props.afterRows }] };
+    }
     return nextSections;
-  }, [closingPeeks, collapsedGroups, drawnSections, expandable, expanded, ghostPeeks, model.keyOf, model.sections, pageSections, tree]);
-  const dividedKeys = useMemo(() => (pageSections
-    ? new Set(drawnSections.flatMap((section) => section.items.slice(0, -1).map(model.keyOf)))
-    : null), [drawnSections, model.keyOf, pageSections]);
-  const grouped = model.sections.some((section) => section.group !== null && section.group.title !== '');
+  }, [props.afterRows, catalogList, closingPeeks, collapsedGroups, drawnSections, expandable, expanded, ghostPeeks, grouped, listPeeks, loadingGroupRows, loadingGroups, loneGroup, model.keyOf, model.sections, pageSections, pageTracker, pageWindows, sheetTable, titleMetaCaption, tree]);
+  // A page section's last row ends its sheet; on a table's sheet only the very last row does (a band follows the rest).
+  const previousDividedKeys = useRef<ReadonlySet<string> | null>(null);
+  // A browse list on a phone lies flat on the page (owner 2026-11-15): its sheet divides its rows in the one list-row
+  // rule's ink, and only rows of two or more lines (owner ~20:40Z); one-line rows part by spacing alone.
+  const flatBrowseSheet = enclosingPageSheet === null && narrowRows;
+  const oneLineRows = rowRole !== 'catalogRow' && isSingleLineListAnatomy(anatomy);
+  const flatBrowseColors = useMemo(() => palette === null || palette.listRowRule === undefined ? palette
+    : { ...palette, rowDivider: palette.listRowRule }, [palette]);
+  const dividedKeys = useMemo(() => {
+    // A page table resting as the list lies flat on its page sheet like a phone's browse list, and rules its rows of two
+    // or more lines alike (owner 2026-11-15); a one-line list parts by spacing alone.
+    if (!(pageSections || (restingOnPageSheet && !oneLineRows)) || catalogDirectory || (flatBrowseSheet && oneLineRows)) {
+      previousDividedKeys.current = null;
+      return null;
+    }
+    const keys = sheetTable
+      ? drawnSections.flatMap((section) => section.items.map(model.keyOf)).slice(0, -1)
+      : drawnSections.flatMap((section) => section.items.slice(0, -1).map(model.keyOf));
+    const previous = previousDividedKeys.current;
+    // Item data can change without changing a sheet boundary. Publish only changed
+    // membership so the shared stage does not wake every unchanged row.
+    if (previous !== null && previous.size === keys.length && keys.every(key => previous.has(key))) return previous;
+    const next = new Set(keys);
+    previousDividedKeys.current = next;
+    return next;
+  }, [catalogDirectory, drawnSections, flatBrowseSheet, model.keyOf, oneLineRows, pageSections, restingOnPageSheet, sheetTable]);
   // An ungrouped page list (a phone, a narrow page) keeps the table's header recomposed on its sheet: what the rows
   // are on the left, the order they are in on the right (lab `rp` Hp "Started by Happier · Memory ↓").
   const sort = props.sort;
   const sortedField = sort === undefined ? undefined : anatomy.fields?.find((field) => field.key === sort.key);
-  const pageSheetHeader = useMemo(() => !pageSections || grouped || sort === undefined || sortedField === undefined ? null : (
+  const listColumnsHeader = useMemo(() => listColumns.length === 0 ? null : (
+    // The list's columns named once, on the first sheet: what the rows are, then each column over its figures.
+    <View
+      testID={props.testID === undefined ? undefined : `${props.testID}:sheet-header`}
+      // Its rule runs the rows' content width, like their own rules; after the last head it keeps the rows' ⋯ slot, so
+      // each head stands over its figures (Services → Apps).
+      style={[pageSheetHeaderStyle, listColumnsHeaderStyle, { borderBottomColor: palette?.rowDivider ?? theme.colors.divider,
+        paddingRight: rowAccessoryWidth },
+        // A flat page list's rows stand on the page edge (`rowInsetPx` below); its bar names their columns from there.
+        enclosingPageSheet === null && !sheetTable ? flatListColumnsHeaderStyle : null]}
+    >
+      <View style={pageRowGlyphStyle} />
+      <HappierText variant="meta" tone="muted" numberOfLines={1} style={flexTextStyle}>{anatomy.columnTitles.title}</HappierText>
+      {listColumns.map((field) => (
+        <View key={field.key} style={listColumnCellStyle(field, accessibility.textScale)}>
+          <HappierText variant="meta" tone="muted" numberOfLines={1}>{field.title}</HappierText>
+        </View>
+      ))}
+    </View>
+  ), [accessibility.textScale, anatomy.columnTitles.title, enclosingPageSheet, listColumns, palette?.rowDivider, props.testID, rowAccessoryWidth, sheetTable, theme.colors.divider]);
+  const pageSheetHeader = useMemo(() => listColumnsHeader ?? (!pageSections || (grouped && !pageTable) || sort === undefined || sortedField === undefined ? null : (
     <View
       testID={props.testID === undefined ? undefined : `${props.testID}:sheet-header`}
       style={[pageSheetHeaderStyle, { borderBottomColor: palette?.rowDivider ?? theme.colors.divider }]}
@@ -1771,7 +3087,7 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${sortedField.key}` })}
       />
     </View>
-  ), [anatomy.columnTitles.title, grouped, pageSections, palette?.rowDivider, props.testID, sort, sortedField, theme.colors.divider]);
+  )), [anatomy.columnTitles.title, grouped, listColumnsHeader, pageSections, pageTable, palette?.rowDivider, props.testID, sort, sortedField, theme.colors.divider]);
   cellsRef.current = useMemo(() => {
     const cells: HappierCollectionTransitionCell[] = [];
     for (const section of sections) {
@@ -1784,7 +3100,9 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
         cells.push(cell.kind === 'item'
           // A nested row stands only in the table: the list beside a detail draws owners only.
           ? { key: cell.key, table: metrics.tableRow, list: (tree?.get(cell.key)?.depth ?? 0) > 0 ? 0 : metrics.listRow }
-          : { key: cell.key, table: peekHeights.current.get(cell.itemKey) ?? 0, list: 0 });
+          : cell.kind === 'statement' || cell.kind === 'after' ? { key: cell.key, table: metrics.tableRow, list: metrics.listRow }
+            : cell.kind === 'loading' ? { key: cell.key, table: cell.rows * metrics.tableRow, list: cell.rows * metrics.listRow }
+            : { key: cell.key, table: peekHeights.current.get(cell.itemKey) ?? 0, list: 0 });
       }
     }
     return cells;
@@ -1811,11 +3129,61 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
   }, [expanded]);
 
   // ---- columns, by measured width ----
-  const tableWidth = size?.width ?? 0;
+  // A data grid shares its spare room by the width its rows actually stand in (the list beside a detail).
+  const [gridViewportWidth, setGridViewportWidth] = useState(0);
+  const tableWidth = gridScroll && gridViewportWidth > 0 ? gridViewportWidth : size?.width ?? 0;
+  const tableColumnSizing = props.tableColumnSizing;
+  // A column being dragged stands at its drag width; the author hears the width once, when the gesture ends.
+  const [draftColumn, setDraftColumn] = useState<CollectionTableColumnResize | null>(null);
+  const heldWidths = tableColumnSizing?.widths;
   const columns = useMemo(
-    () => resolveColumns(anatomy, tableWidth, accessibility.textScale, rowAccessoryWidth, treeLeadingWidth),
-    [accessibility.textScale, anatomy, rowAccessoryWidth, tableWidth, treeLeadingWidth],
+    () => fitColumns(anatomy, hiddenColumns, tableWidth, accessibility.textScale, rowAccessoryWidth, treeLeadingWidth, heldWidths, draftColumn),
+    [accessibility.textScale, anatomy, draftColumn, heldWidths, hiddenColumns, rowAccessoryWidth, tableWidth, treeLeadingWidth],
   );
+  const tableCells = rowGeometry === 'table' ? props.tableCells : undefined;
+  const hasTableCells = tableCells !== undefined;
+  const { direction } = useHappierUiLocalization();
+  const cellColumns = useMemo(() => hasTableCells ? columns.flatMap(column =>
+    column.key === 'title' || column.fieldKey !== null ? [{ key: column.fieldKey, disabled: false }] : []) : [], [columns, hasTableCells]);
+  const tableCellsRef = useRef(tableCells);
+  tableCellsRef.current = tableCells;
+  // The selected cell is drawn on the focused row, in the author's selected column (two rows repaint per move).
+  const [cellCursor] = useState(createCollectionCellCursor);
+  const cursorColumn = tableCells?.selected?.columnKey;
+  const cursorRow = tableCells?.selected === null || tableCells?.selected === undefined
+    ? null : model.focusKey ?? tableCells.selected.rowKey;
+  const selectCell = tableCells?.onSelect;
+  useLayoutEffect(() => {
+    cellCursor.setOnSelect(selectCell ?? null);
+    cellCursor.set(cursorRow === null || cursorColumn === undefined ? null : { rowKey: cursorRow, columnKey: cursorColumn });
+  }, [cellCursor, cursorColumn, cursorRow, selectCell]);
+  const onTableCellKey = useCallback((key: string, rowKey: string, event: unknown) => {
+    const interaction = tableCellsRef.current;
+    if (interaction === undefined || hasKeyModifier(event)) return false;
+    // The selected column carries across rows: the drawn cell stands on the focused row (`cellCursor`).
+    const selected = interaction.selected?.columnKey ?? null;
+    const index = Math.max(0, cellColumns.findIndex(column => column.key === selected));
+    const column = cellColumns[index];
+    if (column === undefined) return false;
+    if (key === 'F2') return interaction.onEdit?.({ rowKey, columnKey: column.key }) ?? false;
+    if (key !== 'ArrowRight' && key !== 'ArrowLeft') return false;
+    const next = resolveHappierRovingSelection({ entries: cellColumns, currentIndex: index, key, rtl: direction === 'rtl' });
+    if (next !== null && next !== index) interaction.onSelect({ rowKey, columnKey: cellColumns[next]!.key });
+    return true;
+  }, [cellColumns, direction]);
+  // A data grid's rows stand at their columns' full width (scrolling sideways past their room), list rows at the room.
+  const gridRowsWidth = !gridScroll ? 0 : rowGeometry === 'table'
+    ? Math.max(tableContentWidth(anatomy, columns, rowAccessoryWidth, treeLeadingWidth), tableWidth)
+    : tableWidth;
+  // Which of the chosen fields the width admits, once per change: the Columns menu marks the rest too narrow.
+  const fittedFieldKeys = size === null ? undefined
+    : rowGeometry === 'table' ? columns.flatMap((column) => (column.fieldKey === null ? [] : [column.fieldKey])).join('\u0000')
+      : columnsShown ? listColumns.map((field) => field.key).join('\u0000') : null;
+  const onColumnsFit = props.onColumnsFit;
+  useEffect(() => {
+    if (fittedFieldKeys === undefined || onColumnsFit === undefined) return;
+    onColumnsFit(fittedFieldKeys === null ? null : fittedFieldKeys === '' ? [] : fittedFieldKeys.split('\u0000'));
+  }, [fittedFieldKeys, onColumnsFit]);
   const setBranchOpen = model.actions.setBranchOpen;
   const treeStage = useMemo<CollectionTreeStage | null>(() => (tree === null || presentation !== 'table' ? null
     : { nodes: tree, openBranches, setBranchOpen }), [openBranches, presentation, setBranchOpen, tree]);
@@ -1825,21 +3193,37 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
     geometry: rowGeometry,
     transition,
     progress,
-    columns,
     metrics,
     anatomy,
-    expanded,
+    rowRole,
+    useExpanded: model.useExpanded,
     toggleExpanded: model.actions.toggleExpanded,
     tree: treeStage,
     wrapTitles,
+    narrowRows,
+    listColumns,
+    bylineLayout,
     ruledInsetPx,
-    pageSections,
+    restingRuled,
+    restingTextInsetPx,
+    restingStyles,
+    // A directory's rows are catalog rows on the page, not rows on a section's sheet.
+    pageSections: pageSections && !catalogDirectory,
+    catalogDirectory,
+    directoryRow,
     useRowActions: props.useRowActions,
+    reportAccessoryWidth,
+    tableAccessorySlotPx: measuredAccessoryWidth,
+    onColumnFocus: updateFocusedColumn,
+    // The rows' inset hairline runs on their content, from the glyph edge (lab polish-1130 r2table).
+    tableRuleStartPx: TABLE.insetStart + treeLeadingWidth,
+    useRowItem: props.useRowItem,
+    collectionTestID: props.testID,
     expandable,
     dividedKeys,
     onPeekHeight,
     onPeekSettled,
-  }), [anatomy, columns, composition, dividedKeys, expandable, expanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, ruledInsetPx, pageSections, onPeekHeight, onPeekSettled, progress, props.useRowActions, rowGeometry, transition]);
+  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, restingTextInsetPx, restingStyles, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
 
   // ---- the List engine's Collection facts ----
   const authorMultiple: NonNullable<CollectionProps<Item>['selection']>['multiple'] = props.selection?.multiple
@@ -1851,8 +3235,11 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
   const multipleSnapshot = useListMultiSelectionStoreSnapshot(multipleStore);
   const navigationKeys = useMemo(() => drawnSections.flatMap(section => section.items)
     .filter(item => props.selection?.isItemActivatable?.(item) !== false && singleChoice?.isItemSelectable?.(item) !== false).map(model.keyOf), [drawnSections, model.keyOf, props.selection?.isItemActivatable, singleChoice?.isItemSelectable]);
-  const selectableKeys = useMemo(() => drawnSections.flatMap(section => section.items)
-    .filter(item => authorMultiple?.isItemSelectable?.(item) !== false).map(model.keyOf), [authorMultiple?.isItemSelectable, drawnSections, model.keyOf]);
+  // The bulk-selection inventory exists only for its consumer, the selection store (and the selection mode it drives):
+  // a Collection without one (Store Discover, DBW Tables) reads no keys for it on a drawn-content recompute.
+  const selectableKeys = useMemo(() => multipleStore === null ? NO_CELLS : drawnSections.flatMap(section => section.items)
+    .filter(item => authorMultiple?.isItemSelectable?.(item) !== false).map(model.keyOf),
+  [authorMultiple?.isItemSelectable, drawnSections, model.keyOf, multipleStore]);
   // Right opens a closed parent or enters an open one; Left closes an open parent or returns to its parent.
   const treeNodes = useMemo<readonly HappierTreeNode[] | null>(() => (!nestedTable || tree === null ? null
     : drawnSections.flatMap(section => section.items).map((item): HappierTreeNode => {
@@ -1869,38 +3256,71 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
         };
       })), [drawnSections, model.keyOf, nestedTable, openBranches, tree]);
   const eligibleKeys = useMemo(() => {
+    if (multipleStore === null) return NO_CELLS;
     const present = new Set(model.sections.flatMap(section => section.items.map(model.keyOf)));
     return [...selectableKeys, ...(authorMultiple?.retainedSelectionKeys ?? []).filter(key => !present.has(key))];
-  }, [authorMultiple?.retainedSelectionKeys, model.keyOf, model.sections, selectableKeys]);
+  }, [authorMultiple?.retainedSelectionKeys, model.keyOf, model.sections, multipleStore, selectableKeys]);
   useEffect(() => {
     // One inventory for author and model stores across all presentations.
     // Retention preserves hidden rows, never overrides a present row's exclusion.
     multipleStore?.setVisibleRows({ visibleOrderedKeys: selectableKeys, eligibleKeys });
   }, [eligibleKeys, multipleStore, selectableKeys]);
-  const selectedKey = singleChoice === undefined ? openKey : singleChoice.value;
+  // The landing detail is only a preview. Leave the row available for explicit activation.
+  const navigationSelectedKey = props.detailOpenIntent === 'landing' ? null : openKey;
+  const selectedKey = singleChoice === undefined ? navigationSelectedKey : singleChoice.value;
+  const navigationKeyIndexByKey = useMemo(() => {
+    const indexByKey = new Map<string, number>();
+    for (let index = 0; index < navigationKeys.length; index += 1) {
+      const key = navigationKeys[index]!;
+      if (!indexByKey.has(key)) indexByKey.set(key, index);
+    }
+    return indexByKey;
+  }, [navigationKeys]);
   const tabStopIndex = resolveHappierRovingTabStop({
-    entries: navigationKeys.map(() => ({ disabled: false })),
-    selectedIndex: model.focusKey !== null && navigationKeys.includes(model.focusKey)
-      ? navigationKeys.indexOf(model.focusKey) : navigationKeys.indexOf(selectedKey ?? ''),
+    entries: { selectableCount: navigationKeys.length },
+    selectedIndex: model.focusKey !== null && navigationKeyIndexByKey.has(model.focusKey)
+      ? navigationKeyIndexByKey.get(model.focusKey)!
+      : (selectedKey !== null && selectedKey !== undefined ? navigationKeyIndexByKey.get(selectedKey) ?? -1 : -1),
   });
   const tabStopKey = tabStopIndex === null ? null : navigationKeys[tabStopIndex] ?? null;
-  const pageCellHeights = useMemo(() => new Map(cellsRef.current.flatMap(cell => [
-    [cell.key, cell[rowGeometry]] as const,
-    [encodeHappierSectionRowCellKey(cell.key), cell[rowGeometry]] as const,
-  ])), [sections, metrics, rowGeometry, grouped]);
+  const defaultPageRowHeight = rowGeometry === 'table' ? metrics.tableRow : metrics.listRow;
+  const pageCellHeights = useMemo(() => {
+    const overrides = new Map<string, number>();
+    for (const cell of cellsRef.current) {
+      const height = cell[rowGeometry];
+      if (height === defaultPageRowHeight) continue;
+      overrides.set(cell.key, height);
+      overrides.set(encodeHappierSectionRowCellKey(cell.key), height);
+    }
+    return overrides;
+  }, [sections, metrics, rowGeometry, grouped, defaultPageRowHeight]);
   const pageGeometry = useMemo(() => ({
-    rowHeight: (key: string) => pageCellHeights.get(key)
-      ?? (rowGeometry === 'table' ? metrics.tableRow : metrics.listRow),
+    rowHeight: (key: string) => pageCellHeights.size === 0
+      ? defaultPageRowHeight
+      : (pageCellHeights.get(key) ?? defaultPageRowHeight),
     headerHeight: metrics.groupHeader,
     width: size?.width ?? null,
-    defaultRowHeight: rowGeometry === 'table' ? metrics.tableRow : metrics.listRow,
-  }), [pageCellHeights, rowGeometry, metrics, size?.width]);
+    defaultRowHeight: defaultPageRowHeight,
+    ...(catalogDirectory ? { directory: {
+      columns: directoryColumns,
+      columnGapPx: CATALOG_ROW.directoryColumnGap,
+      ...(props.testID === undefined ? {} : { lineTestID: `${props.testID}:directory-line` }),
+    } } : {}),
+  }), [pageCellHeights, defaultPageRowHeight, metrics, size?.width, catalogDirectory, directoryColumns, props.testID]);
+  // The sheet stands while there are rows or their skeleton; an empty table's statement stands on the page.
+  const sheetShown = sheetTable && (model.keys.length > 0 || props.loading === true);
+  // A page list's rows start on their sheet's row inset; with no sheet of their own (a flat page list) on the page text
+  // edge, where its headings stand (monitoring-1115 B1). Its totals row starts there too.
+  const pageRowInsetPx = enclosingPageSheet === null && !sheetTable
+    ? HAPPIER_PAGE_METRICS.headingOpticalInsetPx : HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
   const control = useMemo<ListCollectionControl>(() => ({
     ownsSelectionRows: true,
     hideChrome: true,
+    ...(sheetShown && !gridScroll && palette !== null ? { sheet: palette } : {}),
     focus: { key: model.focusKey, tabStopKey, request: model.focusRequest,
       onRequestHandled: model.actions.consumeFocusRequest,
-      ...(singleChoice === undefined ? { onKey: (key: string, from: string, event: unknown) => {
+      ...(singleChoice === undefined ? { onKey: (key: string, from: string, event: unknown, pageTargetKey?: string) => {
+        if (onTableCellKey(key, from, event)) return true;
         if (treeNodes !== null && (key === 'ArrowRight' || key === 'ArrowLeft') && !hasKeyModifier(event)) {
           const intent = resolveHappierTreeKeyIntent(treeNodes, from, key);
           if (intent?.kind === 'focus') model.actions.requestFocus(intent.key);
@@ -1909,43 +3329,59 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
         }
         const peek = (key === ' ' || key === 'Spacebar') && canPeek(from);
         return model.actions.navigate({ key, from, event, presentation, peek,
+          ...(pageTargetKey === undefined ? {} : { pageTargetKey }),
           store: multipleStore, eligibleKeys: navigationKeys });
       } } : {}) },
     scroll: { offsetRef: scrollOffsetRef, request: view.scrollRequest ?? viewportScrollRequest },
     ...(pageSections && palette !== null ? {
-      sectionHeaderTitleRole: 'section' as const,
-      // The page section header's rhythm: one section gap above, the header gap down to its sheet.
+      sectionHeaderTitleRole: sheetTable ? 'group' as const : 'section' as const,
       sectionHeaderStyle: {
-        justifyContent: 'flex-end' as const,
-        paddingTop: HAPPIER_PAGE_METRICS.sectionGapPx,
-        paddingBottom: HAPPIER_PAGE_METRICS.sectionHeaderGapPx,
+        ...pageSectionHeadingRhythm,
         // A page-list's group label shares its rows' leading mark edge. Grid headings
         // retain their own card-column anatomy below.
-        paddingHorizontal: HAPPIER_PAGE_METRICS.headingOpticalInsetPx,
+        paddingHorizontal: catalogDirectory ? directoryHeadingInsetPx : HAPPIER_PAGE_METRICS.headingOpticalInsetPx,
       },
-      pageSheet: { colors: palette, header: pageSheetHeader, flatSheet: enclosingPageSheet === null },
-    } : wrapTitles ? {
+      ...(catalogDirectory ? { catalogDirectory: {
+        columns: directoryColumns,
+        columnGapPx: CATALOG_ROW.directoryColumnGap,
+        ...(props.testID === undefined ? {} : { lineTestID: `${props.testID}:directory-line` }),
+      } } : sheetTable ? { pageSheet: { colors: palette, flatSheet: false } } : { pageSheet: {
+        colors: flatBrowseSheet && flatBrowseColors !== null ? flatBrowseColors : palette,
+        header: pageSheetHeader,
+        // A phone's page list (or one on another section's sheet) lies flat, its rows parted by their text-inset
+        // hairlines (owner 2026-11-15 "browse flat"); wider, the list is a table in its sheet (`sheetTable`).
+        flatSheet: false,
+        // With no card around them, the rows' marks stand on the page's text edge, as the header's title and the
+        // section headings do (monitoring-1115 B1, pfc-redesign flat lists), not a card's content inset in.
+        rowInsetPx: pageRowInsetPx,
+        stackedHeadings: narrowRows,
+      } }),
+    } : wrapTitles || catalogSideList ? {
       // The resting list (a phone, a narrow page) groups on the page canvas: a plain heading over rows parted by
-      // air (lab phone `.grp`), seated on its rows rather than banded off them.
+      // air (lab phone `.grp`), seated on its rows rather than banded off them. A catalog list beside its detail
+      // parts its rows by air too, so its groups take the same plain heading (lab m:mcp "Happier picks").
       sectionHeaderTitleRole: 'group' as const,
       sectionHeaderStyle: {
         height: metrics.groupHeader,
         justifyContent: 'flex-end' as const,
-        paddingBottom: LIST_LINE_GAP,
-        // On the page's edges, with its rows' marks and trailing facts (`restingListContentStyle`); a ruled list
-        // keeps its rows' own inset.
-        paddingHorizontal: ruledInsetPx ?? 0,
+        paddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
+        // On the page's text edge, with its rows' marks and trailing facts (`resolveRestingTextInsetPx`); a ruled list
+        // keeps its rows' own inset; a catalog side list stands on its rows' mark edge.
+        paddingHorizontal: catalogSideList ? CATALOG_SIDE_INSET : ruledInsetPx ?? restingTextInsetPx,
+        // Pinned over scrolling rows, so on an opaque ground it paints that ground (the page role); a translucent
+        // material's plane is its own, and the heading is not pinned there.
+        ...(containingMaterial === undefined ? { backgroundColor: palette?.page ?? theme.colors.surface } : {}),
       },
     } : {
-      sectionHeaderTitleRole: 'micro' as const,
+      sectionHeaderTitleRole: 'group' as const,
       sectionHeaderStyle: {
         height: metrics.groupHeader,
-        justifyContent: 'center' as const,
-        paddingHorizontal: TABLE.insetStart,
-        // A quiet band a hair off the rows (lab `.grp`), closed by the rows' own hairline colour.
-        backgroundColor: palette?.inset ?? theme.colors.elevatedSurface,
-        borderBottomWidth: 1,
-        borderBottomColor: palette?.rowDivider ?? theme.colors.divider,
+        justifyContent: 'flex-end' as const,
+        paddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
+        // On the rows' glyph edge, the column's text edge, in the table and the list beside a detail alike (D12).
+        paddingLeft: TABLE.insetStart,
+        paddingRight: TABLE.insetTrailing,
+        ...(containingMaterial === undefined ? { backgroundColor: palette?.page ?? theme.colors.surface } : {}),
       },
     }),
     ...(props.groupAction === undefined ? {} : {
@@ -1959,7 +3395,7 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
       ),
     }),
     ...(pageScroll ? { pageScroll: true } : {}),
-    ...(pageVirtualized ? { pageVirtualization: pageGeometry } : {}),
+    ...(pageWindows ? { pageVirtualization: pageGeometry, ...(props.retainedRowKeys === undefined ? {} : { retainedRowKeys: props.retainedRowKeys }) } : {}),
     ...(nestedTable ? { collectionRole: 'treegrid' as const } : {}),
     wrapSectionHeader: (sectionKey, header) => (
       <driver.AnimatedView
@@ -1971,47 +3407,107 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
         {header}
       </driver.AnimatedView>
     ),
-  }), [canPeek, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedTable, setBranchOpen, treeNodes, pageScroll, wrapTitles, ruledInsetPx, pageVirtualized, pageGeometry, pageSections, pageSheetHeader, enclosingPageSheet, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest]);
+  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedTable, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, pageScroll, wrapTitles, ruledInsetPx, restingTextInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions]);
 
   // ---- Escape returns to the table from anywhere inside the Collection (web keyboard) ----
   const rootRef = useRef<View | null>(null);
-  const search = useListCollectionSearch(props.search, rootRef);
+  useCollectionCreateKey(props.create, rootRef);
   // A header render places the search in the caller's row, at the toolbar's bounded width; else it stays in the pane.
   const headerPlacesSearch = typeof props.header === 'function';
-  const selectionMode = useListSelectionModeControl(multipleStore, selectableKeys.length > 0);
+  // Keep the touch control's row in place while the first selectable rows are loading.
+  const selectionMode = useListSelectionModeControl(multipleStore, selectableKeys.length > 0 || props.loading === true);
   const pageChrome = useHappierPageChromeInternal();
   // Too narrow for the one toolbar row (a phone, or a list narrowed beside a details pane): the toolbar folds into its
   // two calm rows (`CollectionToolbar`) and the search fills its row, instead of wrapping control by control. Before
   // the first measurement the host's phone header (it shows the title) already says so, so the first frame composes
   // right.
-  // The fold width is at least the shared one, and grows to whatever this page's one row really needed: a caller's
-  // toolbar reports when its trailing controls wrapped, and the Collection folds at that width from then on, so it
-  // never draws two scattered rows and never flips back and forth while the width stays within that need.
+  // The fold width is at least the shared one, and grows to whatever this page's one row really needs: a caller's
+  // toolbar reports when its trailing controls wrapped, and the Collection folds at that width, so it never draws two
+  // scattered rows and never flips back and forth while the width stays within that need. The need belongs to the
+  // controls it was measured with: when the folded toolbar's content shrinks it is forgotten, and the wide row
+  // measures itself again (`CollectionToolbarFitReport`). The need and the room are both the toolbar row's own width,
+  // reported with its layout, never the page's width at that moment: a narrowing window lays the row out before the
+  // page reports its new width, and a need taken from the old one would keep the row folded at the width it fit.
   const [toolbarNeedPx, setToolbarNeedPx] = useState(0);
-  const toolbarWidthRef = useRef<number | null>(null);
-  toolbarWidthRef.current = size?.width ?? null;
-  const reportToolbarOverflow = useCallback(() => {
-    const width = toolbarWidthRef.current;
-    if (width !== null) setToolbarNeedPx((need) => Math.max(need, Math.ceil(width) + 1));
-  }, []);
-  const compactToolbar = size === null ? pageChrome?.showsTitle === true
-    : size.width < Math.max(HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx, toolbarNeedPx);
+  const [toolbarRowPx, setToolbarRowPx] = useState<number | null>(null);
+  const toolbarFit = useMemo<CollectionToolbarFitReport>(() => ({
+    width: setToolbarRowPx,
+    overflow: (width) => {
+      setToolbarRowPx(width);
+      setToolbarNeedPx((need) => Math.max(need, Math.ceil(width) + 1));
+    },
+    shrank: () => setToolbarNeedPx(0),
+  }), []);
+  const compactToolbar = size === null ? pageChrome?.showsTitle === true || pageChrome?.largeTitle === true
+    : size.width < HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx || (toolbarRowPx !== null && toolbarRowPx < toolbarNeedPx);
+  // A phone's top-level collection page leads with its name as the large title, above the toolbar (lab `merged-list`
+  // 390, as core's Inbox, `phone-P4`): the host's navigation row then carries no title of its own.
+  const sectionTitle = props.titleKind === 'section';
+  const largeTitle = props.title !== undefined && !sectionTitle && pageChrome?.largeTitle === true ? props.title : null;
+  // That title's line is a phone main screen's head (core's `MainScreenHeader`, owner 11-15): the route's controls (the
+  // Machine), the host's magnifier with the search folded behind it, and the toolbar's ⋯ and + stand on it.
+  const renderSearchToggle = largeTitle !== null && props.search !== undefined ? pageChrome?.renderSearchToggle : undefined;
+  const [columnSearchFolded, setColumnSearchFolded] = useState(false);
+  const collapsesSearch = columnSearchFolded || renderSearchToggle !== undefined;
+  const dismissSearchRef = useRef<() => void>(() => undefined);
+  const dismissSearch = useCallback(() => dismissSearchRef.current(), []);
+  const openSearchRef = useRef<() => void>(() => undefined);
+  const openSearch = useCallback(() => openSearchRef.current(), []);
+  const escapeEmptySearchRef = useRef<() => boolean>(() => false);
+  const escapeEmptySearch = useCallback(() => escapeEmptySearchRef.current(), []);
+  const search = useListCollectionSearch(props.search, rootRef, collapsesSearch ? dismissSearch : undefined,
+    collapsesSearch ? openSearch : undefined, escapeEmptySearch);
+  const searchDisclosure = useHappierSearchDisclosure(search.query, collapsesSearch ? search.clear : undefined);
+  dismissSearchRef.current = searchDisclosure.close;
+  // The draft belongs to the mounted input until the IME settles it. Compact chrome must not hide that input.
+  const searchOpen = searchDisclosure.open || search.composing;
+  openSearchRef.current = () => { if (!searchOpen) searchDisclosure.toggle(); else search.focus(); };
+  const searchShown = !collapsesSearch || searchOpen;
+  const retainSearchAction = columnSearchFolded || Platform.OS === 'web' && props.search?.conditions !== undefined;
+  const revealSearch = searchDisclosure.reveal;
+  const foldedSearch = useMemo(() => ({ listRef: rootRef, reveal: revealSearch }), [revealSearch]);
+  const focusSearch = search.focus;
+  const focusSearchOnOpen = searchDisclosure.focusOnOpen;
+  useEffect(() => {
+    if (focusSearchOnOpen) focusSearch();
+    // Only an explicit open focuses; the field's focus owner is the same one across renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusSearchOnOpen]);
+  const lendsTitleLine = largeTitle !== null && typeof props.header === 'function';
+  const titleLineLend = useMemo(() => lendsTitleLine ? ({ ...createCollectionToolbarOutlet(), collapsesSearch }) : null,
+    [collapsesSearch, lendsTitleLine]);
   const header = typeof props.header === 'function' ? props.header({
-    title: props.title === undefined || pageChrome?.showsTitle === true ? null : (
+    title: props.title === undefined || (!sectionTitle && (pageChrome?.showsTitle === true || largeTitle !== null)) ? null : (
       <HappierText variant="heading" tone="neutral" accessibilityRole="header" numberOfLines={1}>{props.title}</HappierText>
     ),
-    search: search.control === null ? null : (
+    search: search.control === null || (!searchShown && !retainSearchAction) ? null : (
       <View style={[headerSearchStyle, props.search?.width === 'fill' ? fillSearchStyle
         // Phone-narrow it grows into the row beside the toolbar's round buttons, from the same readable basis, so a
         // caller's own wrapping row still gives it a line of its own.
         : compactToolbar ? { flexGrow: 1, flexBasis: HEADER_SEARCH_WIDTH * accessibility.textScale }
-          : { width: HEADER_SEARCH_WIDTH * accessibility.textScale }]}>{search.control}</View>
+          // Wide, it gives way first: from its readable measure down to the narrowest the row allows, so the
+          // trailing controls keep the one row (lab a2) instead of wrapping under it and folding the toolbar. A
+          // wrapping row breaks its line on each control's own width before anything narrows, so the field's own
+          // width is that narrowest: counted at its input's content width, a 1440 Tasks row wrapped with room to spare.
+          : props.search?.width === 'fixed' ? { width: HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * accessibility.textScale }
+          : { flexGrow: 1, flexBasis: HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * accessibility.textScale,
+            width: HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * accessibility.textScale, maxWidth: HEADER_SEARCH_WIDTH * accessibility.textScale },
+          columnSearchFolded && fillSearchStyle, !searchShown && { display: 'none' }]}>
+        {search.control}
+      </View>
     ),
     selection: selectionMode,
-    pageActions: pageChrome?.renderNavigationActions?.(null) ?? null,
+    // Under a large title the route's controls stand on the title's line instead.
+    pageActions: largeTitle !== null ? null : pageChrome?.renderNavigationActions?.(null) ?? null,
   }) : props.header;
   const close = model.actions.close;
   const hasOpen = openKey !== null;
+  // The emptied search's Escape is this same Escape: it closes the open item.
+  escapeEmptySearchRef.current = () => {
+    if (!hasOpen) return false;
+    close();
+    return true;
+  };
   useEffect(() => {
     if (!hasOpen || Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2078,12 +3574,16 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
   // The first window is still arriving: the table already stands (its column titles, its enclosure) so the rows
   // land exactly where their skeleton rows stood.
   const loadingFirstWindow = props.loading === true && !hasRows;
+  const hostNotice = useContext(PluginUiSurfaceNoticeContext);
+  const loadingNotice = loadingFirstWindow ? hostNotice : null;
   const cardsWide = composition === 'cards';
   // The key line names `open` and `back`, which only a collection with a detail has. One that opens nothing
   // (`detail: 'none'`), or a collection on another section's sheet (a preview among a page's sections), is read
   // rather than driven: no key hints, only the window line.
+  // The key legend belongs to the page's own collection: under one section of a page (a database Overview's
+  // Tables) it would float between that page's sections.
   const showHints = (wide || (cardsWide && detail !== 'none' && geometry?.mode === 'split')) && desktop && hasRows
-    && detail !== 'none' && enclosingPageSheet === null;
+    && detail !== 'none' && enclosingPageSheet === null && props.titleKind !== 'section';
   const transitionTracks = transition?.kind === 'travel' ? HAPPIER_COLLECTION_TRANSITION_TRACKS.columns : NO_TRACKS;
   // The bar above the rows keeps its height in the table and beside a detail, so opening or closing never moves
   // the rows under it: the table's column titles, or an empty rule beside a detail (the lab's list bar). The
@@ -2091,28 +3591,75 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
   const namedOrderHeader = rowGeometry === 'table' && props.sort?.orders !== undefined;
   // A collection resting as a list has no bar at rest, so it draws none beside a detail either: opening an item
   // never moves its rows.
-  const headerBar = (hasRows || loadingFirstWindow || namedOrderHeader) && wide && presentation === 'table';
+  // A data grid that read no rows still names its columns: the result has a shape even when it is empty.
+  const emptyGridHeader = gridScroll && (anatomy.fields?.length ?? 0) > 0;
+  const headerBar = (hasRows || loadingFirstWindow || namedOrderHeader || emptyGridHeader) && wide && presentation === 'table';
   const sortableHeader = props.sort !== undefined && (namedOrderHeader || columns.some((column) => column.sortable));
+  // Columns with a second header line (a type under a name) stand in a taller bar.
+  const headerHeight = columns.some((column) => column.subtitle !== undefined)
+    ? TABLE.headerHeight + readCollectionLineHeight('meta', theme, typography, accessibility.textScale) - TABLE.headerSubtitleOverlap
+    : TABLE.headerHeight;
+  const headerGlyph = anatomy.loadingGlyph === false ? null : <View style={glyphStyle} />;
+  // The table's first label stands on the rows' glyph edge, with the group headings (owner 2026-12-01 21:40Z): its cell
+  // takes the glyph's box and gap, so the columns after it keep their place over their cells.
+  const headerLead = anatomy.loadingGlyph === false ? 0 : TABLE.glyphBox + TABLE.glyphGap;
+  const headerColumns = headerLead === 0 ? columns : columns.map((column, index) => (
+    index !== 0 || column.flex === true ? column : { ...column, minWidth: column.minWidth + headerLead }));
+  const resizeHandle = (column: ResolvedColumn<Item>) => {
+    const sizing = column.sizing;
+    if (sizing === undefined || tableColumnSizing === undefined) return null;
+    const columnKey = column.fieldKey;
+    const { width, minWidth, committedWidth } = sizing;
+    const resizeEnd = (width: number) => {
+      if (!Number.isFinite(width)) return;
+      const acceptedWidth = Math.max(minWidth, width);
+      if (acceptedWidth !== committedWidth) tableColumnSizing.onResizeEnd({ columnKey, width: acceptedWidth });
+    };
+    if (tableColumnSizing.renderHandle !== undefined) return tableColumnSizing.renderHandle({ columnKey, width, minWidth, resizeEnd });
+    return (
+      <CollectionColumnResizeHandle
+        title={column.title}
+        width={width}
+        minWidth={minWidth}
+        // A column never needs to be wider than the table's own room.
+        maxWidth={Math.max(sizing.minWidth, tableWidth)}
+        onDrag={(width) => setDraftColumn(width === null ? null : { columnKey, width })}
+        onResizeEnd={resizeEnd}
+        {...(props.testID === undefined ? {} : { testID: `${props.testID}:resize:${columnKey ?? 'title'}` })}
+      />
+    );
+  };
   const columnHeader = !headerBar ? null : rowGeometry === 'list' && transition === null ? (
-    <View style={[tableRowContentStyle, { height: TABLE.headerHeight, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }]}>
-      <View style={glyphStyle} />
+    <View style={[tableRowContentStyle, { height: headerHeight, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }]}>
+      {headerGlyph}
     </View>
   ) : (
-    <driver.AnimatedView value={progress} tracks={transitionTracks} style={{ height: TABLE.headerHeight, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }}>
+    <driver.AnimatedView value={progress} tracks={transitionTracks} style={{ height: headerHeight, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }}>
       <View
         // Titles are read from the rows' own names; only sort buttons are controls a reader reaches here.
-        {...(sortableHeader ? {} : { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
-        style={[tableRowContentStyle, { height: TABLE.headerHeight - 1, paddingRight: TABLE.insetEnd + rowAccessoryWidth + 1 }]}
+        {...(sortableHeader || tableColumnSizing?.renderHandle !== undefined ? {} : { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
+        // No press border here: the full inset puts the first label on the rows' glyph edge.
+        style={[tableRowContentStyle, { height: headerHeight - 1, paddingLeft: TABLE.insetStart, paddingRight: TABLE.insetEnd + rowAccessoryWidth + 1 }]}
       >
         {treeStage === null ? null : <View style={{ width: TABLE.treeIndent }} />}
-        <View style={glyphStyle} />
-        {columns.map((column) => (
+        {headerColumns.map((column) => (
           column.key === 'title' && namedOrderHeader && props.sort !== undefined ? (
             <CollectionOrderHeader
               key={column.key}
               column={column as ResolvedColumn<unknown>}
               sort={props.sort}
+              resizeHandle={resizeHandle(column)}
               {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:title` })}
+            />
+          ) : props.sort !== undefined
+            && namedOrderHeader
+            && props.sort.orderColumns?.[column.key] !== undefined ? (
+            <CollectionOrderHeader
+              key={column.key}
+              column={column as ResolvedColumn<unknown>}
+              sort={props.sort}
+              resizeHandle={resizeHandle(column)}
+              {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${column.key}` })}
             />
           ) : column.sortable && props.sort !== undefined && column.fieldKey !== null ? (
             <CollectionSortHeader
@@ -2120,14 +3667,17 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
               column={column as ResolvedColumn<unknown>}
               fieldKey={column.fieldKey}
               sort={props.sort}
+              resizeHandle={resizeHandle(column)}
               {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${column.fieldKey}` })}
             />
           ) : (
-            <View key={column.key} style={cellStyle(column as ResolvedColumn<unknown>)}
-              {...(sortableHeader ? { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const } : {})}>
+            <View key={column.key} style={[cellStyle(column as ResolvedColumn<unknown>), headerCellOverflow(column as ResolvedColumn<unknown>)]}
+              {...(sortableHeader && tableColumnSizing?.renderHandle === undefined ? { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const } : {})}>
               <HappierText variant="meta" tone={column.key === 'title' ? 'neutral' : 'muted'} numberOfLines={1}>
                 {column.title}
               </HappierText>
+              <ColumnSubtitle column={column as ResolvedColumn<unknown>} />
+              {resizeHandle(column)}
             </View>
           )
         ))}
@@ -2150,7 +3700,9 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
     ['↵', hint.open],
     ['esc', hint.close],
   ] : (composition === 'split' || composition === 'list') && transition === null
-    ? [['J', 'K', hint.move], ['esc', translate('happier.plugin-ui.collection.hint.table', 'table')]]
+    // Only a table has a table to return to. A list in a dialog leaves Escape to its enclosing close/back owner.
+    ? [['J', 'K', hint.move], ['esc', presentation === 'table'
+      ? translate('happier.plugin-ui.collection.hint.table', 'table') : hint.close]]
     : [
         ['J', 'K', hint.move],
         // Space is named only for what it does here: select, or the peek this anatomy really has.
@@ -2159,12 +3711,15 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
           : focusedPeek ? [['space', translate('happier.plugin-ui.collection.hint.peek', 'peek')]] : []),
         ['↵', hint.open],
         ['esc', translate('happier.plugin-ui.collection.hint.back', 'back')],
+        ...(props.create === undefined ? [] : [[CREATE_KEY.toUpperCase(), props.create.hint]]),
         ['⌘K', translate('happier.plugin-ui.collection.hint.anything', 'anything')],
       ];
   const continuations = model.window.kind === 'partial' ? model.window.continuations : [];
   const statement = props.windowStatement ?? (model.window.kind === 'unavailable' ? model.window.reason : undefined);
   const windowLine = statement === undefined ? undefined : typeof statement === 'string' ? [statement] : statement;
-  const footerLine = hints === null && windowLine === undefined && continuations.length === 0 ? null : (
+  const statusOutlet = useMemo(createCollectionToolbarOutlet, []);
+  const hasFooterFacts = hints !== null || windowLine !== undefined || continuations.length > 0;
+  const renderFooterLine = (status: ReactNode) => !hasFooterFacts && status == null ? null : (
     <View style={[footerStyle, { borderTopColor: theme.colors.divider }]} testID={props.testID === undefined ? undefined : `${props.testID}:footer`}>
       {hints === null ? null : (
         <View
@@ -2195,9 +3750,16 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
           ))}
         </View>
       )}
+      {status}
       {continuations.map((continuation) => (
+        <View key={continuation.key}>
+        {/* Only where this footer scrolls with the rows can reaching it mean "the reader is at the end". */}
+        {continuation.whenVisible === true && pageScroll ? (
+          <CollectionRowVisibility {...(props.testID === undefined ? {} : { testID: `${props.testID}:continuation:${continuation.key}:reach` })}>
+            <CollectionContinuationReach load={continuation.load} busy={continuation.busy === true} rows={model.keys.length} />
+          </CollectionRowVisibility>
+        ) : null}
         <HappierPressable
-          key={continuation.key}
           accessibilityRole="button"
           accessibilityLabel={continuation.label}
           busy={continuation.busy === true}
@@ -2207,9 +3769,12 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
         >
           <HappierText variant="meta" tone="secondary" numberOfLines={1}>{continuation.label}</HappierText>
         </HappierPressable>
+        </View>
       ))}
     </View>
   );
+  const footerLine = props.header === undefined ? renderFooterLine(null)
+    : <CollectionToolbarLent lend={statusOutlet} render={renderFooterLine} />;
 
   const summaryRows = props.summaryRows === undefined || props.summaryRows.length === 0 || !hasRows ? null : (
     <CollectionSummaryRows
@@ -2220,6 +3785,7 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
       paddingEnd={TABLE.insetEnd + rowAccessoryWidth + 1}
       height={metrics.tableRow}
       fields={anatomy.fields ?? NO_FIELDS}
+      pageRowInsetPx={pageSections && rowGeometry === 'list' ? pageRowInsetPx : null}
     />
   );
 
@@ -2231,13 +3797,31 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
   // Where the detail is the page (a phone, no pane beside it) the page's toolbar gives way to it, and it leads with
   // the one way back and, given `detailHeader`, the hosted title band: the same header the app pane draws.
   const pushedPage = !pane && composition === 'detail' && detail !== 'none';
-  const headerHosted = (pane || pushedPage) && props.detailHeader !== undefined;
+  // The host's pane, pushed over the page (a phone), is the page too: the list's own toolbar gives way to it alike.
+  const panePushed = pane && openKey !== null && !panePlacement.beside;
+  const headerHosted = (pane || pushedPage) && (props.detailHeader !== undefined || props.useDetailHeader !== undefined);
   const detailNode = openKey !== null && props.renderDetail !== undefined && detail !== 'none'
     ? <CollectionDetailHeadingFocusContext.Provider value={headerHosted ? null : headingFocus}>
         {props.renderDetail(openKey, { headerHosted, pushed: composition === 'detail' || (pane && !panePlacement.beside) })}
       </CollectionDetailHeadingFocusContext.Provider>
     : transition !== null ? lastDetailRef.current : null;
   lastDetailRef.current = openKey !== null ? detailNode : transition !== null ? lastDetailRef.current : null;
+  const renderPushedHeader = (placement: PushedDetailHeaderPlacementInternal) => openKey === null ? null : (
+    <CollectionDetailHeadingFocusContext.Provider value={headerHosted && placement !== 'backOnly' ? headingFocus : null}>
+      <CollectionOwnedDetailHeader
+        mode="pushed" itemKey={openKey} readHeader={props.detailHeader} useHeader={props.useDetailHeader}
+        onClose={close} placement={placement}
+        // The way back reads as this page's name, the page it returns to (lab merged-detail-pr phone "‹ PRs & Issues").
+        {...((props.title ?? props.detailBackLabel) === undefined ? {} : { backLabel: props.title ?? props.detailBackLabel })}
+        {...(props.detailTestID === undefined ? {} : { testID: props.detailTestID })}
+      />
+    </CollectionDetailHeadingFocusContext.Provider>
+  );
+  // A pushed detail may carry its hosted title in its own scrolling story (`useDetailPageLead`), as the lab's phone
+  // detail does; while it does, the band keeps only the way back. The band keeps one header instance either way.
+  const pushedDetailPage = usePushedDetailPageInternal(renderPushedHeader, pushedPage && headerHosted && openKey !== null);
+  const pushedHeader = pushedPage ? pushedDetailPage.band : null;
+  const pushedLead = pushedDetailPage.lead;
   const detailLeaving = openKey === null && transition !== null;
   const listRatio = geometry?.mode === 'split' ? geometry.listRatio : 1;
   const overlayDetail = transition?.kind === 'travel';
@@ -2249,6 +3833,17 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
     ? { position: 'absolute', top: 0, bottom: 0, right: 0, left: (size?.width ?? 0) * listRatio }
     : composition === 'split' ? { flex: 1 - listRatio } : { flex: 1 };
   const detailTracks = overlayDetail ? HAPPIER_COLLECTION_TRANSITION_TRACKS.detail : NO_TRACKS;
+  // Pushed, the detail is the page and stands on the page column's edge; beside the list (or travelling over it) it
+  // is a column of its own, which draws its whole edge (`DetailsPaneBody`).
+  const pageColumnEdgePx = useHappierColumnEdgePx();
+  const detailColumnEdgePx = pushedPage ? pageColumnEdgePx : 0;
+  // The pause before a page table's sheet replaces space rather than adding to it (LAYOUT-ACCEPT-1120): under the page's
+  // purpose line the sheet is the page's first group and keeps the group pause (DESIGN.md "Shell grid"; UI refinements
+  // "first-group gap 28"); under a count or filter line it stays close. A lone group's title above the sheet brings that
+  // pause itself.
+  const sheetLeadPx = !sheetShown || !stageOnSheetEdge || !pageScroll || pushedPage || loneGroup !== null ? 0
+    : props.sheetAfter === 'purpose' ? HAPPIER_PAGE_METRICS.sectionGapPx
+      : props.sheetAfter === 'line' ? HAPPIER_PAGE_METRICS.collectionLineSheetGapPx : 0;
 
   // The open item stays marked in the list or on its card while its detail is open anywhere: in the split, pushed,
   // in the host details pane, or wherever the caller shows it (`detail: 'none'`).
@@ -2257,7 +3852,7 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
     : NO_TRACKS;
 
   const listSelection: ListSelectionProps<CollectionCell<Item>> = singleChoice === undefined ? {
-    selectedKey: openKey,
+    selectedKey: navigationSelectedKey,
     onSelectedKeyChange,
     onFocusedKeyChange,
     isItemActivatable,
@@ -2284,36 +3879,91 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
     multiple: authorMultiple,
   } : props.selection;
 
+  // Page sections sit in the page's content column; the toolbar above them (and what a page puts in it, a banner)
+  // takes the same column, so a wide page never draws its toolbar wider than the list it controls. An explicit
+  // `pageColumn` role (`reading` | `wide` | `dashboard`) applies the canonical `HAPPIER_PAGE_METRICS.columnMaxWidthPx`
+  // measure directly.
+  const pageColumnMaxWidthPx = props.pageColumn !== undefined
+    ? HAPPIER_PAGE_METRICS.columnMaxWidthPx[props.pageColumn]
+    : pageSections ? pageChrome?.columnMaxWidthPx : undefined;
+  const headerOverList = props.headerPlacement === 'list' && !pageScroll;
+  // A table keeps the gap under its header when it recomposes as a list (a phone, a narrow pane beside its detail).
+  const toolbarTableGapPx = header != null && (rowGeometry === 'table' || presentation === 'table') && !pushedPage && !panePushed
+    && loneGroup === null ? HAPPIER_PAGE_METRICS.collectionHeaderGapPx : 0;
+  const stageLeadPx = sheetLeadPx || (headerOverList ? 0 : toolbarTableGapPx);
+  // The narrowings in force stand on one quiet line under whatever header placed the search (lab `spfield` B).
+  const headerTokenLine = headerPlacesSearch ? search.tokenLine : null;
+  const searchToggle = renderSearchToggle === undefined || props.search === undefined ? null : renderSearchToggle({
+    open: searchOpen,
+    onPress: searchOpen ? searchDisclosure.close : searchDisclosure.toggle,
+    accessibilityLabel: props.search.placeholder ?? props.search.label,
+    ...(props.search.testID === undefined ? {} : { testID: `${props.search.testID}:toggle` }),
+    controlRef: searchDisclosure.toggleRef,
+  });
+  const routeActions = largeTitle === null ? null
+    : pageChrome?.renderNavigationActions?.(titleLineLend === null ? null : <CollectionToolbarLent lend={titleLineLend} />, 'page') ?? null;
+  const largeTitleActions = searchToggle === null && routeActions === null ? undefined : <>{searchToggle}{routeActions}</>;
   const toolbarHeader = header == null ? header : (
-    <CollectionToolbarCompactContext.Provider value={compactToolbar}>
-      <CollectionToolbarOverflowContext.Provider value={reportToolbarOverflow}>{header}</CollectionToolbarOverflowContext.Provider>
-    </CollectionToolbarCompactContext.Provider>
+    <PageColumn maxWidthPx={pageColumnMaxWidthPx}>
+      <CollectionToolbarCompactContext.Provider value={compactToolbar}>
+        <CollectionToolbarOverflowContext.Provider value={toolbarFit}>
+        <CollectionToolbarStatusOutletContext.Provider value={statusOutlet}>
+        <CollectionTitleLineLendContext.Provider value={titleLineLend}>
+          {/* The header's pieces (the toolbar, a banner the page puts under it, a stale-data line) stand apart. A
+              Collection that is the page (it carries the page's name) opens with the pane header's top space, as the
+              host's identity row does while the page loads, so the toolbar never sits on the pane's edge. */}
+          {/* Core's page title owner at its display step; its own top space under the navigation row. The header stays
+              the same element whether or not the large title leads it, so a focused search survives the host handing
+              the page its large title at a phone width (QB80). */}
+          {largeTitle === null ? null : (
+            <HappierPageHeader title={largeTitle} largeTitle actionsLayout="hang"
+              actions={largeTitleActions}
+              testID={props.testID === undefined ? undefined : `${props.testID}:large-title`} />
+          )}
+          <View style={largeTitle !== null || (props.title === undefined && props.pageRoot !== true) ? headerStackStyle : pageHeaderStackStyle}>
+            <CollectionFoldedSearchContext.Provider value={retainSearchAction && !searchShown ? foldedSearch : null}>
+              <CollectionToolbarSearchContext.Provider value={props.search === undefined ? null : {
+                columnFolded: columnSearchFolded, setColumnFolded: setColumnSearchFolded,
+                hostToggle: renderSearchToggle !== undefined, shown: searchShown,
+                label: props.search.placeholder ?? props.search.label,
+                ...(props.search.testID === undefined ? {} : { testID: `${props.search.testID}:toggle` }),
+                disclosure: searchDisclosure,
+              }}>
+                {header}
+              </CollectionToolbarSearchContext.Provider>
+            </CollectionFoldedSearchContext.Provider>
+            {headerTokenLine}
+          </View>
+        </CollectionTitleLineLendContext.Provider>
+        </CollectionToolbarStatusOutletContext.Provider>
+        </CollectionToolbarOverflowContext.Provider>
+      </CollectionToolbarCompactContext.Provider>
+    </PageColumn>
   );
 
   return (
+    <HappierPageLargeTitleDrawnContext.Provider value={largeTitle !== null}>
+    <HappierCollectionRowActionsAtRestContext.Provider value={props.rowActionsAtRest === true}>
     <CollectionVirtualizerContext.Provider value={props.virtualizer}>
     <ListMultiSelectionProvider store={multipleStore}>
+    <CollectionDrawsSelectionBarContext.Provider value={multipleStore}>
     <HappierCollectionLayoutContext.Provider value={layoutState}>
-      <View ref={rootRef} testID={props.testID} style={rootStyle} onLayout={pageScroll ? onPageViewportLayout : undefined}>
+      <View ref={rootRef} testID={props.testID} style={pageScroll && Platform.OS !== 'web' ? nativePageRootStyle : rootStyle}
+        onLayout={pageScroll ? onPageViewportLayout : undefined}
+        {...{ dataSet: { happierSelectionMode: multipleSnapshot.isSelectionMode ? 'true' : undefined } }}>
         {/* A page-sized collection scrolls the page's own header and footer with its items. */}
-        {pageScroll || pushedPage ? null : toolbarHeader}
-        <PageScroller enabled={pageScroll && !pageVirtualized} viewport={viewport} request={viewportScrollRequest}>
-        {pageScroll && !pushedPage ? toolbarHeader : null}
+        {pageScroll || pushedPage || panePushed || headerOverList ? null : toolbarHeader}
+        <PageScroller enabled={pageScroll && !pageVirtualized && !onBodyEdge} viewport={viewport} request={viewportScrollRequest}>
+        {/* Page-sized content scrolls, so its selection bar floats over the enclosing page frame; otherwise the footer and
+            the default bar stand fixed at the collection's bottom and keep their seat. */}
+        <HappierPageBarFrameProvider scope={pageScroll ? 'inherit' : 'none'}>
+        {pageScroll && !pushedPage && !panePushed ? toolbarHeader : null}
         {/* Page sections sit in the page's content column, on the edge of the page header and sections around them. */}
-        <PageColumn maxWidthPx={pageSections ? pageChrome?.columnMaxWidthPx : undefined}>
-        <View testID={props.testID === undefined ? undefined : `${props.testID}:stage`} onLayout={onLayout}
+        <PageColumn maxWidthPx={pageColumnMaxWidthPx} fill={!pageScroll}>
+        <View ref={stageRef} testID={props.testID === undefined ? undefined : `${props.testID}:stage`} onLayout={onLayout}
           style={[pageScroll ? pageStageStyle : rootStyle,
-            // A standalone page table has the page sheet edge even when it recomposes as a list.
-            // A nested sheet already owns that edge (for example the configurator's size table).
-            pageSections || (pageScroll && presentation === 'table' && palette !== null && enclosingPageSheet === null)
-              ? { marginHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx } : null,
-            // A table among a page's sections is a sheet with an edge; a Collection that IS the page's body (it
-            // fills its region under the page header, lab `merged-list`) lies flat and full-bleed.
-            pageScroll && composition === 'table' && (hasRows || loadingFirstWindow) ? {
-              borderWidth: 1,
-              borderColor: theme.colors.divider,
-              borderRadius: HAPPIER_RADIUS_V1.xl,
-            } : null]}>
+            stageOnSheetEdge ? { marginHorizontal: stageEdgeInsetPx } : null,
+            stageLeadPx > 0 ? { paddingTop: stageLeadPx } : null]}>
         <driver.AnimatedView value={progress} tracks={fadeTracks} style={pageScroll ? pageStageRowStyle : stageStyle}>
             <View
               testID={props.listTestID}
@@ -2322,9 +3972,21 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
               importantForAccessibility={listVisible ? 'auto' : 'no-hide-descendants'}
               style={[paneStyle, { flex: listFlex }, listVisible ? null : hiddenStyle]}
             >
+              {headerOverList ? toolbarHeader : null}
+              {headerOverList && toolbarTableGapPx > 0 ? <View style={{ height: toolbarTableGapPx }} /> : null}
               <ListCollectionHeader search={headerPlacesSearch ? null : search.control} selectionMode={headerPlacesSearch ? null : selectionMode}
-                {...(pageSections ? { leadingGapPx: HAPPIER_PAGE_METRICS.sectionHeaderGapPx } : {})} />
-              {cards && presentation === 'board' && loadingFirstWindow ? (
+                {...(pageSections ? { leadingGapPx: HAPPIER_PAGE_METRICS.sectionHeaderGapPx } : {})}>
+                {headerPlacesSearch ? null : search.tokenLine}
+              </ListCollectionHeader>
+              {loneGroup === null ? null : (
+                <HappierListSection title={loneGroup.title} titleRole="section" style={loneGroupHeadingStyle}
+                  {...(sections[0]?.count === undefined ? {} : { count: sections[0].count })}
+                  {...(loneGroup.description === undefined ? {} : { description: loneGroup.description })}
+                  {...(control.sectionHeaderAction === undefined ? {} : { action: control.sectionHeaderAction(loneGroup.key) })} />
+              )}
+              {loadingNotice ? (
+                <SurfaceState kind="unavailable" size="line" title={loadingNotice.sentence} />
+              ) : cards && presentation === 'board' && loadingFirstWindow ? (
                 // A board that is still reading stands in the same skeleton rows as the table: nothing is
                 // known yet about its columns, and "empty" would be a lie.
                 <CollectionSkeletonRows
@@ -2332,6 +3994,7 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
                   rowHeight={metrics.listRow}
                   twoLines
                   viewportHeight={viewportHeight}
+                  glyph={anatomy.loadingGlyph !== false}
                   {...(props.testID === undefined ? {} : { testID: props.testID })}
                 />
               ) : cards ? (
@@ -2352,9 +4015,12 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
                     eligibleKeys={navigationKeys}
                     selection={cardSelection}
                     useRowActions={props.useRowActions}
+                    useRowItem={props.useRowItem}
                     {...(props.minCardWidth === undefined ? {} : { minCardWidth: props.minCardWidth })}
+                    {...(props.narrowGrid === undefined ? {} : { narrowGrid: props.narrowGrid })}
                     {...(props.groupAction === undefined ? {} : { groupAction: props.groupAction })}
                     {...(props.loading === undefined ? {} : { loading: props.loading })}
+                    {...(props.loadingRows === undefined ? {} : { loadingRows: props.loadingRows })}
                     {...(props.empty === undefined ? {} : { empty: props.empty })}
                     {...(pageScroll ? { pageScroll: true } : {})}
                     {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -2363,38 +4029,56 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
                   {footerLine}
                 </>
               ) : (
+              <CollectionGridScroll enabled={gridScroll} width={gridRowsWidth} onViewportWidth={setGridViewportWidth}
+                footer={gridScroll && (props.footer !== undefined || footerLine !== null) ? <>{props.footer}{footerLine}</> : null}>
+              <HappierCollectionCellCursorContext.Provider value={hasTableCells ? cellCursor : null}>
               <CollectionStageContext.Provider value={stage as CollectionStage<unknown>}>
+              <CollectionColumnsContext.Provider value={columns as readonly ResolvedColumn<unknown>[]}>
                 <ListCollectionControlContext.Provider value={control}>
                   <List<CollectionCell<Item>>
                     accessibilityLabel={props.accessibilityLabel}
                     accessibilityPattern="grid"
                     density="compact"
                     contentContainerStyle={gaplessStyle}
-                    {...(grouped ? { sections } : { items: sections[0]?.data ?? NO_CELLS })}
+                    {...(!rowsReleased ? { items: NO_CELLS } : grouped ? { sections } : { items: sections[0]?.data ?? NO_CELLS })}
                     keyForItem={readCellKey}
                     renderItem={renderCollectionCell as (cell: CollectionCell<Item>) => ReactElement}
                     selection={listSelection}
-                    header={columnHeader}
-                    empty={loadingFirstWindow ? (
+                    revealRequest={openRowReveal}
+                    // A page list's bar heads its table's sheet, above the first band.
+                    header={!rowsReleased ? null : columnHeader ?? (pageSections && sheetTable ? pageSheetHeader : null)}
+                    empty={!rowsReleased ? null : loadingFirstWindow ? (
                       <CollectionSkeletonRows
                         theme={theme}
                         rowHeight={rowGeometry === 'table' ? metrics.tableRow : metrics.listRow}
                         twoLines={rowGeometry === 'list'}
                         viewportHeight={viewportHeight}
+                        {...(props.loadingRows === undefined ? {} : { rows: props.loadingRows })}
+                        {...(pageScroll ? { pageRun: true } : {})}
+                        glyph={anatomy.loadingGlyph !== false}
+                        catalog={rowRole === 'catalogRow' && rowGeometry === 'list'}
+                        {...(catalogDirectory ? { directory: { columns: directoryColumns, columnGapPx: CATALOG_ROW.directoryColumnGap } } : {})}
                         {...(ruledInsetPx === null ? {} : { ruledInsetPx })}
                         {...(props.testID === undefined ? {} : { testID: props.testID })}
                       />
+                    ) : stageOnSheetEdge ? (
+                      // The stage already stands on the sheet edge, so a line in the empty slot steps only the rest of
+                      // the way to the page's text edge (WAVE-ACCEPT-1117C: it sat a whole text inset further in).
+                      <HappierColumnEdgeContext.Provider value={pageColumnEdgePx + stageEdgeInsetPx}>{props.empty}</HappierColumnEdgeContext.Provider>
                     ) : props.empty}
-                    footer={(pageSections || props.footer === undefined) && footerLine === null && summaryRows === null ? undefined : (
+                    footer={(pageSections || gridScroll || props.footer === undefined) && (gridScroll || footerLine === null) && summaryRows === null ? undefined : (
                       <>
                         {summaryRows}
-                        {pageSections ? null : props.footer}
-                        {footerLine}
+                        {pageSections || gridScroll ? null : props.footer}
+                        {gridScroll ? null : footerLine}
                       </>
                     )}
                   />
                 </ListCollectionControlContext.Provider>
+              </CollectionColumnsContext.Provider>
               </CollectionStageContext.Provider>
+              </HappierCollectionCellCursorContext.Provider>
+              </CollectionGridScroll>
               )}
             </View>
             {composition === 'split' && !overlayDetail && railResize.canResize ? <HappierResizeHandle
@@ -2414,51 +4098,56 @@ export function Collection<Item>(props: CollectionProps<Item>): ReactElement {
               style={[
                 paneStyle,
                 detailPaneStyle,
-                { backgroundColor: (palette ?? resolveHappierUiPalette(theme)).page },
+                // Settled beside the list, the details stand on the same surface as the list (a glass dialog reads as one
+                // sheet); while they travel over it or stand alone, they carry the page's own paint.
+                composition === 'split' && transition === null
+                  ? null
+                  : { backgroundColor: paintColor((palette ?? resolveHappierUiPalette(theme)).page, 'transparent') },
                 composition === 'split' || overlayDetail ? { borderLeftWidth: 1, borderLeftColor: theme.colors.divider } : null,
                 detailVisible ? null : hiddenStyle,
               ]}
             >
               <HappierCollectionDetailWidthContext.Provider value={composition === 'split' && !overlayDetail && geometry?.mode === 'split' ? geometry.detailWidthPx : null}>
-                {pushedPage && openKey !== null ? (
-                  <CollectionDetailHeadingFocusContext.Provider value={headerHosted ? headingFocus : null}>
-                    <PushedDetailHeader
-                      {...(props.detailHeader !== undefined ? props.detailHeader(openKey) : {})}
-                      onClose={close}
-                      {...(props.detailTestID === undefined ? {} : { testID: props.detailTestID })}
-                    />
-                  </CollectionDetailHeadingFocusContext.Provider>
-                ) : null}
-                {pane ? null : props.detailHeader === undefined ? detailNode
+                {pushedPage && openKey !== null ? pushedHeader : null}
+                <PushedDetailLeadContextInternal.Provider value={pushedLead}>
+                <HappierColumnEdgeContext.Provider value={detailColumnEdgePx}>
+                {pane ? null : (props.detailHeader === undefined && props.useDetailHeader === undefined) ? detailNode
                   // Given its identity, the platform draws the detail's title (pushed) and so owns its body's edge, the
                   // same edge as in the details pane; beside the list the author's own header keeps the text edge in it.
                   : <DetailsPaneBody inset>{detailNode}</DetailsPaneBody>}
+                </HappierColumnEdgeContext.Provider>
+                </PushedDetailLeadContextInternal.Provider>
               </HappierCollectionDetailWidthContext.Provider>
             </driver.AnimatedView>
           </driver.AnimatedView>
         </View>
         </PageColumn>
         {/* Page sections in a caller's footer own their insets, just like its header. */}
-        {pageSections ? props.footer : null}
+        {pageSections && loadingNotice === null ? props.footer : null}
+        {/* A live selection's count and way out, when the author mounted no bar of their own. */}
+        <ListDefaultSelectionBar store={multipleStore} drawnByCollection />
+        </HappierPageBarFrameProvider>
         </PageScroller>
         {pane ? (
           // The page's app details pane: the same detail, beside the page with the pane's own motion, width and
           // Escape; the list narrows beneath it and keeps the open item marked.
-          <CollectionDetailHeadingFocusContext.Provider value={props.detailHeader === undefined ? null : headingFocus}>
-          <DetailsPane
-            open={openKey !== null}
-            {...(openKey !== null && props.detailHeader !== undefined ? props.detailHeader(openKey) : {})}
+          <CollectionDetailHeadingFocusContext.Provider value={(props.detailHeader === undefined && props.useDetailHeader === undefined) ? null : headingFocus}>
+          <CollectionOwnedDetailHeader
+            mode="pane" itemKey={openKey} readHeader={props.detailHeader} useHeader={props.useDetailHeader}
             onClose={close}
             {...(props.detailTestID === undefined ? {} : { testID: props.detailTestID })}
           >
             {detailNode}
-          </DetailsPane>
+          </CollectionOwnedDetailHeader>
           </CollectionDetailHeadingFocusContext.Provider>
         ) : null}
       </View>
     </HappierCollectionLayoutContext.Provider>
+    </CollectionDrawsSelectionBarContext.Provider>
     </ListMultiSelectionProvider>
     </CollectionVirtualizerContext.Provider>
+    </HappierCollectionRowActionsAtRestContext.Provider>
+    </HappierPageLargeTitleDrawnContext.Provider>
   );
 }
 
@@ -2472,30 +4161,83 @@ function hasKeyModifier(event: unknown): boolean {
  * The title column's named-order menu: the column's own title, quiet like its neighbours, naming the active
  * order and opening the shared menu's radio group (checks, focus and dismissal stay the menu owner's).
  */
+/**
+ * A sized column's trailing seam (`tableColumnSizing`): the shared resize handle, standing on the gutter after the
+ * column. The column follows the pointer while it drags; the width is committed once, on release (or per arrow key).
+ */
+function CollectionColumnResizeHandle(props: Readonly<{
+  title: string;
+  width: number;
+  minWidth: number;
+  maxWidth: number;
+  onDrag: (width: number | null) => void;
+  onResizeEnd: (width: number) => void;
+  testID?: string;
+}>): ReactElement {
+  const translate = usePluginTranslation();
+  const resize = useResizableSize({
+    axis: 'x', resizeEdge: 'end', sizePx: props.width, minSizePx: props.minWidth, maxSizePx: props.maxWidth,
+    onCommitSizePx: props.onResizeEnd,
+    onDragSizePx: (width) => props.onDrag(width),
+  });
+  return (
+    <HappierResizeHandle
+      axis="x"
+      labels={{ label: translate('happier.plugin-ui.collection.resizeColumn', 'Resize {title}').replace('{title}', props.title) }}
+      interactionProps={Platform.OS === 'web' ? resize.webHandleProps : resize.panHandlers}
+      accessibilityHandleProps={resize.accessibilityHandleProps}
+      showIndicator={false}
+      active={resize.dragging}
+      {...(props.testID === undefined ? {} : { testID: props.testID })}
+      style={columnResizeHandleStyle}
+    />
+  );
+}
+
+/** A sized column's title cell lets its seam reach the gutter past its edge; its title still ends in an ellipsis. */
+function headerCellOverflow(column: ResolvedColumn<unknown>): HappierPortableStyle | null {
+  return column.sizing === undefined ? null : visibleOverflowStyle;
+}
+const visibleOverflowStyle: HappierPortableStyle = { overflow: 'visible' };
+
+/** The seam stands mid-gutter, past the column's own edge, above the next column's header. */
+const columnResizeHandleStyle: HappierPortableStyle = {
+  position: 'absolute', top: 0, bottom: 0, right: -TABLE.gap / 2 - 5, width: 10, zIndex: 1,
+};
+
 function CollectionOrderHeader(props: Readonly<{
   column: ResolvedColumn<unknown>;
   sort: CollectionSort;
   testID?: string;
+  resizeHandle?: ReactNode;
 }>): ReactElement {
   const [open, setOpen] = useState(false);
-  const orders = props.sort.orders ?? [];
-  const current = orders.find((order) => order.key === props.sort.key);
+  const orderKeys = props.sort.orderColumns?.[props.column.key];
+  const orders = orderKeys === undefined
+    ? (props.sort.orders ?? [])
+    : (props.sort.orders ?? []).filter((order) => orderKeys.includes(order.key));
+  const selected = orders.find((order) => order.key === props.sort.key);
+  const mappedElsewhere = orderKeys === undefined && Object.entries(props.sort.orderColumns ?? {})
+    .some(([column, keys]) => column !== props.column.key && keys.includes(props.sort.key));
+  const current = mappedElsewhere ? undefined : selected;
   const title = props.column.title;
   const radioGroup = 'order';
   return (
     // The title starts where the column's values start (lab "Entry ⌄" over the titles), never centred in a wide cell.
-    <View style={[cellStyle(props.column), orderHeaderCellStyle]} aria-sort={current === undefined ? 'none' : props.sort.direction}>
+    <View style={[cellStyle(props.column), orderHeaderCellStyle, headerCellOverflow(props.column)]} aria-sort={current === undefined ? 'none' : props.sort.direction}>
       <Dropdown
         open={open}
         onOpenChange={setOpen}
-        trigger={current === undefined ? title : `${title} · ${current.label}`}
-        triggerDisclosure
+        trigger={current === undefined || orderKeys !== undefined ? title : `${title} · ${current.label}`}
+        triggerDisclosure={current === undefined}
         triggerAccessibilityLabel={current === undefined ? title : `${title}: ${current.label}`}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
         items={orders.map((order) => ({ id: order.key, label: order.label, kind: 'radio' as const, radioGroupId: radioGroup }))}
-        radioGroups={[{ id: radioGroup, accessibilityLabel: title, selectedId: current?.key ?? null }]}
+        radioGroups={[{ id: radioGroup, accessibilityLabel: title, selectedId: selected?.key ?? null }]}
         onSelect={props.sort.onChange}
       />
+      {current === undefined ? null : <CollectionSortArrow sort={props.sort} testID={props.testID} />}
+      {props.resizeHandle}
     </View>
   );
 }
@@ -2505,6 +4247,7 @@ function CollectionSortHeader(props: Readonly<{
   column: ResolvedColumn<unknown>;
   fieldKey: string;
   sort: CollectionSort;
+  resizeHandle?: ReactNode;
   testID?: string;
   /** Outside the table's columns (a list's sheet bar) the title keeps its own width. */
   cellStyle?: HappierPortableStyle;
@@ -2513,7 +4256,7 @@ function CollectionSortHeader(props: Readonly<{
   const onChange = props.sort.onChange;
   const fieldKey = props.fieldKey;
   return (
-    <View style={props.cellStyle ?? cellStyle(props.column)} aria-sort={active ? props.sort.direction : 'none'}>
+    <View style={[props.cellStyle ?? cellStyle(props.column), headerCellOverflow(props.column)]} aria-sort={active ? props.sort.direction : 'none'}>
       <HappierPressable
         accessibilityRole="button"
         accessibilityLabel={props.column.title}
@@ -2523,21 +4266,90 @@ function CollectionSortHeader(props: Readonly<{
       >
         <HappierText variant="meta" tone={active ? 'neutral' : 'muted'} numberOfLines={1}>{props.column.title}</HappierText>
         {active ? (
-          <HappierText variant="meta" tone="neutral" aria-hidden {...(props.testID === undefined ? {} : { testID: `${props.testID}:arrow` })}>
-            {props.sort.direction === 'descending' ? '↓' : '↑'}
-          </HappierText>
+          <CollectionSortArrow sort={props.sort} testID={props.testID} />
         ) : null}
       </HappierPressable>
+      <ColumnSubtitle column={props.column} />
+      {props.resizeHandle}
     </View>
   );
 }
 
+/**
+ * A data grid's sideways scroll (`CollectionAnatomy.columnsOverflow`): the header and rows move together, the
+ * footer (the window line, paging, key hints) stays under them. Off, it adds nothing around its rows.
+ */
+function CollectionGridScroll(props: Readonly<{
+  enabled: boolean;
+  /** The rows' width; wider than the viewport, they scroll. 0 before the first measurement fills the viewport. */
+  width: number;
+  onViewportWidth: (width: number) => void;
+  footer: ReactNode;
+  children: ReactNode;
+}>): ReactElement {
+  const { onViewportWidth } = props;
+  const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
+    onViewportWidth(Math.round(event.nativeEvent.layout.width));
+  }, [onViewportWidth]);
+  if (!props.enabled) return <>{props.children}</>;
+  return (
+    <>
+      <View style={gridScrollStyle}>
+        <ScrollView horizontal style={gridScrollStyle} contentContainerStyle={gridScrollContentStyle} onLayout={onLayout}
+          showsHorizontalScrollIndicator>
+          <View style={props.width > 0 ? [gridRowsStyle, { width: props.width }] : gridRowsFillStyle}>{props.children}</View>
+        </ScrollView>
+      </View>
+      {props.footer}
+    </>
+  );
+}
+const gridScrollStyle: HappierPortableStyle = { flex: 1, minHeight: 0 };
+const gridScrollContentStyle: HappierPortableStyle = { flexGrow: 1 };
+const gridRowsStyle: HappierPortableStyle = { flexDirection: 'column', alignSelf: 'stretch' };
+const gridRowsFillStyle: HappierPortableStyle = { flex: 1, alignSelf: 'stretch' };
+
+/** A column's second header line: quiet, in the code face (a type is an identifier), on one line. */
+function ColumnSubtitle(props: Readonly<{ column: ResolvedColumn<unknown> }>): ReactElement | null {
+  if (props.column.subtitle === undefined) return null;
+  return <HappierText variant="code" tone="muted" numberOfLines={1}>{props.column.subtitle}</HappierText>;
+}
+
+function CollectionSortArrow(props: Readonly<{ sort: CollectionSort; testID?: string | undefined }>): ReactElement {
+  return (
+    <HappierText variant="meta" tone="neutral" aria-hidden {...(props.testID === undefined ? {} : { testID: `${props.testID}:arrow` })}>
+      {props.sort.direction === 'descending' ? '↓' : '↑'}
+    </HappierText>
+  );
+}
+
 const sortHeaderStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 3, minWidth: 0 };
+/** A page section heading's rhythm: one section gap above, the header gap down to its sheet. */
+const pageSectionHeadingRhythm = {
+  justifyContent: 'flex-end' as const,
+  paddingTop: HAPPIER_PAGE_METRICS.sectionGapPx,
+  paddingBottom: HAPPIER_PAGE_METRICS.sectionHeaderGapPx,
+};
+/** A lone group's title above its table's sheet: a page section heading on the page text edge. */
+const loneGroupHeadingStyle: HappierPortableStyle = {
+  ...pageSectionHeadingRhythm, paddingHorizontal: HAPPIER_PAGE_METRICS.headingOpticalInsetPx,
+};
 const pageSheetHeaderStyle: HappierPortableStyle = {
   flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
   height: TABLE.headerHeight, paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, borderBottomWidth: 1,
 };
 const flexTextStyle: HappierPortableStyle = { flex: 1, minWidth: 0 };
+/** The bar over a list's columns keeps the rows' gaps: mark, title, then each column (`pageRowContentStyle`). */
+const listColumnsHeaderStyle: HappierPortableStyle = {
+  gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx, paddingLeft: 0, marginHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
+};
+/** The same bar over a flat page list: on its rows' page-edge inset, less the row's 1 pt ring. */
+const flatListColumnsHeaderStyle: HappierPortableStyle = { marginHorizontal: HAPPIER_PAGE_METRICS.headingOpticalInsetPx - 1 };
+
+/** A list row's `listColumn` cell and its bar title: one fixed width, so the column lines up down every sheet. */
+function listColumnCellStyle<Item>(field: CollectionField<Item>, textScale: number): HappierPortableStyle {
+  return { width: field.minWidth * textScale, flexShrink: 0, alignSelf: 'center', alignItems: field.align === 'end' ? 'flex-end' : 'flex-start' };
+}
 const sheetSortCellStyle: HappierPortableStyle = { flexShrink: 0, alignItems: 'flex-end' };
 
 /**
@@ -2554,6 +4366,8 @@ function CollectionSummaryRows(props: Readonly<{
   height: number;
   /** Which field's value the list keeps: the highest priority. */
   fields: readonly Readonly<{ key: string; priority: number }>[];
+  /** A page list's row inset: the title then stands where the rows' titles do, after their leading column. */
+  pageRowInsetPx: number | null;
 }>): ReactElement {
   const theme = useHappierUiTheme();
   const palette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(theme);
@@ -2566,7 +4380,12 @@ function CollectionSummaryRows(props: Readonly<{
           key={row.key}
           {...(row.testID === undefined ? {} : { testID: row.testID })}
           style={[tableRowContentStyle, { minHeight: props.height - 2, borderTopWidth: 1, borderTopColor: palette.rowDivider },
-            props.geometry === 'table' ? { paddingRight: props.paddingEnd } : { paddingRight: TABLE.insetStart }]}
+            props.geometry === 'table' ? { paddingRight: props.paddingEnd } : { paddingRight: TABLE.insetTrailing },
+            // A page list's totals start their hairline where its rows' hairlines do, at the title edge after the
+            // leading column, not across the glyph column (one rule edge down the sheet).
+            props.geometry === 'list' && props.pageRowInsetPx !== null
+              ? { marginLeft: props.pageRowInsetPx + HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+                paddingLeft: 0 } : null]}
         >
           {props.geometry === 'table' ? (
             <>
@@ -2608,6 +4427,11 @@ function SummaryTitle(props: Readonly<{ title: ReactNode }>): ReactElement | nul
 const NO_FIELDS: readonly never[] = Object.freeze([]);
 
 const rootStyle: HappierPortableStyle = { flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden' };
+// Web CSS sizes `flex: 1` to its content in a content-sized parent; Yoga gives it a zero basis, so a page collection in
+// a content-sized Stack (DBW Structure's Columns) measured 0 px high on iOS and Android. A content basis keeps both
+// filling a bounded parent and its rows' height in a content-sized one, as on web.
+const nativePageContentStyle: HappierPortableStyle = { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0, minHeight: 0 };
+const nativePageRootStyle: HappierPortableStyle = { ...nativePageContentStyle, overflow: 'hidden' };
 /**
  * The search in a header row (lab `.cmd`): one readable measure at normal text size that scales with the reader's
  * text, narrowing with a tight row and never wider than it, so the page's trailing controls keep their place.
@@ -2618,6 +4442,22 @@ const fillSearchStyle: HappierPortableStyle = { width: '100%' };
 /** Inside the page's scroller the stage sizes to its rows instead of filling a fixed height. */
 const pageStageStyle: HappierPortableStyle = { minWidth: 0 };
 // No `overflow` here: an inline `hidden` would override the scroller's own overflow and stop it scrolling on the web.
+/**
+ * Mounted only while a `whenVisible` continuation's control is in the viewport: reads the next
+ * window on arrival, and again only when rows were appended while it stays visible. A failed or
+ * empty read appends nothing, so it is never retried from here.
+ */
+function CollectionContinuationReach(props: Readonly<{ load: () => void; busy: boolean; rows: number }>): null {
+  const asked = useRef<number | null>(null);
+  const { load, busy, rows } = props;
+  useEffect(() => {
+    if (busy || asked.current === rows) return;
+    asked.current = rows;
+    load();
+  }, [busy, load, rows]);
+  return null;
+}
+
 const pageScrollerStyle: HappierPortableStyle = { flex: 1, minWidth: 0, minHeight: 0 };
 const pageStageRowStyle: HappierPortableStyle = { flexDirection: 'row', minWidth: 0 };
 
@@ -2626,23 +4466,36 @@ const pageStageRowStyle: HappierPortableStyle = { flexDirection: 'row', minWidth
  * take, so switching a Collection's `scroll` is a deliberate remount, never an accidental one.
  */
 /** The page's content column (`HappierPageChrome.columnMaxWidthPx`), centred like a List page section; absent, nothing wraps. */
-function PageColumn(props: Readonly<{ maxWidthPx: number | undefined; children?: ReactNode }>): ReactElement {
+function PageColumn(props: Readonly<{ maxWidthPx: number | undefined; fill?: boolean; children?: ReactNode }>): ReactElement {
   if (props.maxWidthPx === undefined) return <>{props.children}</>;
-  return <View style={{ alignSelf: 'center', width: '100%', maxWidth: props.maxWidthPx }}>{props.children}</View>;
+  return (
+    <View
+      style={props.fill
+        ? { flex: 1, minHeight: 0, alignSelf: 'center', width: '100%', maxWidth: props.maxWidthPx }
+        : { alignSelf: 'center', width: '100%', maxWidth: props.maxWidthPx }}
+    >
+      {props.children}
+    </View>
+  );
 }
 
 function PageScroller(props: Readonly<{ enabled: boolean; viewport: HappierCollectionViewport; request: Readonly<{ offset: number }>; children?: ReactNode }>): ReactElement {
-  const renderPageScroller = useOptionalPluginUiPresentationHost()?.renderPageScroller;
+  const host = useOptionalPluginUiPresentationHost();
+  const renderPageScroller = host?.renderPageScroller;
   const scroll = useRef<ScrollView | null>(null);
+  const tracker = useMemo(() => props.enabled && renderPageScroller === undefined && Platform.OS !== 'web'
+    ? host?.createScrollActivityTracker?.(scroll, false) ?? null : null,
+  [host?.createScrollActivityTracker, props.enabled, renderPageScroller]);
   useLayoutEffect(() => {
     if (props.enabled) scroll.current?.scrollTo({ y: props.request.offset, animated: false });
   }, [props.enabled, props.request]);
   if (!props.enabled) return <>{props.children}</>;
   if (renderPageScroller !== undefined) return <>{renderPageScroller(props.children)}</>;
   return (
-    <ScrollView ref={scroll} style={pageScrollerStyle} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
-      onScroll={event => { props.viewport.offsetRef.current = event.nativeEvent.contentOffset.y; }}>
-      {props.children}
+    <ScrollView ref={scroll} style={Platform.OS === 'web' ? pageScrollerStyle : nativePageContentStyle} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
+      onLayout={tracker?.onLayout} onContentSizeChange={tracker?.onContentSizeChange}
+      onScroll={event => { tracker?.onScroll(event); props.viewport.offsetRef.current = event.nativeEvent.contentOffset.y; }}>
+      {tracker === null ? props.children : <PluginUiScrollActivityProvider tracker={tracker}>{props.children}</PluginUiScrollActivityProvider>}
     </ScrollView>
   );
 }
@@ -2651,6 +4504,11 @@ const stageStyle: HappierPortableStyle = { flex: 1, flexDirection: 'row', minWid
 const paneStyle: HappierPortableStyle = { minWidth: 0, minHeight: 0, overflow: 'hidden' };
 const hiddenStyle: HappierPortableStyle = { display: 'none' };
 const gaplessStyle: HappierPortableStyle = { gap: 0 };
+const headerStackStyle: HappierPortableStyle = { gap: HAPPIER_PAGE_METRICS.collectionHeaderGapPx };
+const pageHeaderStackStyle: HappierPortableStyle = {
+  ...headerStackStyle,
+  paddingTop: HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx,
+};
 const footerStyle: HappierPortableStyle = {
   minHeight: TABLE.footerHeight,
   flexDirection: 'row',
@@ -2658,7 +4516,8 @@ const footerStyle: HappierPortableStyle = {
   // One line, like the table it closes: the keys keep their width and the window statement truncates.
   flexWrap: 'nowrap',
   gap: 14,
-  paddingHorizontal: TABLE.insetStart,
+  paddingLeft: TABLE.insetStart,
+  paddingRight: TABLE.insetTrailing,
   borderTopWidth: 1,
 };
 const hintStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 };

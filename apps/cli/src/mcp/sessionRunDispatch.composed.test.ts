@@ -13,6 +13,8 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
+import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { createRunnerExecutionRunSnapshotResolver } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
 import * as controlServer from '@/daemon/controlServer';
 import * as daemonControlHttp from '@/daemon/controlHttp';
@@ -35,7 +37,7 @@ import type { HappyMcpSessionClient } from './startHappyServer';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'workflow_preflight', 'ordinary_run_authority', 'home_authority'] as const)(
+it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'workflow_preflight', 'ordinary_run_authority', 'home_authority', 'review_inventory'] as const)(
   'dispatches through the production daemon/native composition for an authored Agent (%s)', async scenario => {
   let installed: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
   // The listener and Home HTTP are system boundaries; startup, request admission,
@@ -75,6 +77,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
           module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 } }); }`,
     },
   }, undefined, {
+    ...(scenario === 'review_inventory' ? { additionalPluginIds: ['happier.review.deepsec'] } : {}),
     credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null },
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_run-home', machineId: 'machine' }),
   });
@@ -95,13 +98,17 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const homeWrite = vi.mocked(axios.post).getMockImplementation()!;
   const daemonOutcomes: unknown[] = [];
   let authorizedMachineId = 'machine';
+  const inventoryActionId = scenario === 'review_inventory' ? 'review.engines.list' : 'agents.backends.list';
   vi.mocked(axios.post).mockImplementation(async (...args) => {
-    if (new URL(String(args[0])).pathname === bindExternalActionExecutionAuthorizationVerifyHttpPathV1('agents.backends.list')) {
+    if (new URL(String(args[0])).pathname === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(inventoryActionId)) {
       return { status: h.f.isHomeCurrent() ? 200 : 403, data: h.f.isHomeCurrent() ? { ok: true } : { error: 'access_denied' } };
     }
-    if (new URL(String(args[0])).pathname === bindExternalActionExecutionAuthorizationHttpPathV1('agents.backends.list')) {
+    if (new URL(String(args[0])).pathname === bindExternalActionExecutionAuthorizationHttpPathV1(inventoryActionId)) {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);
       expect(request.sessionActionOrigin?.caller.sessionId).toBe(h.sessionId);
+      if (scenario === 'review_inventory') {
+        expect(args[2]?.headers?.Authorization).toBe(`Bearer ${h.f.bootstrap.credentials.token}`);
+      }
       expect(request.sessionActionSource).toEqual({ machineId: 'machine', installationId: h.f.installation.installationId });
       expect(request.installationProof).toBeDefined();
       return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-authorization', binding: {
@@ -109,7 +116,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
           decodeJwtPayload(String(args[2]?.headers?.Authorization).slice('Bearer '.length)), { allowLegacyHome: true })?.provenance.kind,
           tokenEpoch: 0 }, serverIdentityId: 'srv_run-home',
         machineId: authorizedMachineId, custodianAccountId: 'custodian', installationId: h.f.installation.installationId,
-        actionId: 'agents.backends.list', requestId: request.envelope.requestId, target: { kind: 'machine', machineId: authorizedMachineId },
+        actionId: inventoryActionId, requestId: request.envelope.requestId, target: { kind: 'machine', machineId: authorizedMachineId },
         accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource,
       } }) };
@@ -147,9 +154,15 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const metadata = createTestMetadata({ machineId: 'machine', path: h.cwd });
   const parent = createMutableApiSessionClientFixture({ sessionId: h.sessionId, metadata });
   const readRoleSources = createRoleSourceReader({});
+  let selectionAvailable = true;
+  const nativeTurnId = 'source-turn';
+  const readAppliedChildSelection = () => selectionAvailable ? { status: 'applied' as const,
+    backendTarget: { kind: 'backend' as const, backendId: h.retainedAgent.agentId },
+    modelId: 'fixture-model', connectedServices: null } : { status: 'unavailable' as const };
   const roles = createSessionRoleContext({ readMetadata: () => metadata, readRoleSources,
     readOrganization: async () => ({ manager: null, origin: null }),
     readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
+    readAppliedChildSelection,
   });
   const causalAuthority = () => ({ kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: permission });
   const host: HappyMcpSessionClient = {
@@ -159,9 +172,9 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     getBackendTarget: () => ({ kind: 'backend', backendId: h.retainedAgent.agentId }),
     getCurrentSessionLocation: () => ({ machineId: 'machine', path: h.cwd }),
     getSessionRoleContext: () => roles, readRoleSources, getPermissionMode: () => permission,
-    getWorkDepth: () => 0, getHostTurnWorkDepth: id => id === 'source-turn' ? turnDepth : undefined,
-    getActiveTurnPermissionWitness: () => ({ turnId: 'source-turn', causalPermissionAuthority: causalAuthority() }),
-    getActiveTurnAdmissionWitness: () => ({ turnId: 'source-turn', inputId: 'source-input', userMessageSeq: 1, userMessageSeqs: [1],
+    getWorkDepth: () => 0, getHostTurnWorkDepth: id => id === nativeTurnId ? turnDepth : undefined,
+    getActiveTurnPermissionWitness: () => ({ turnId: nativeTurnId, causalPermissionAuthority: causalAuthority() }),
+    getActiveTurnAdmissionWitness: () => ({ turnId: nativeTurnId, inputId: 'source-input', userMessageSeq: 1, userMessageSeqs: [1],
       agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth },
       callerPermissionMode: permission, causalPermissionAuthority: causalAuthority() }),
   };
@@ -174,8 +187,8 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     resolveAccountSettings: () => ({}), resolveRunReportPolicy: async () => ({ preset: 'important' }),
     sessionInteractionHost: { session: parent, machineId: 'machine',
       permissionHandler: new ProviderEnforcedPermissionHandler(parent, { logPrefix: '[Run dispatch fixture]' }),
-      readAppliedChildSelection: () => ({ status: 'applied', backendTarget: host.getBackendTarget!()!,
-        modelId: 'fixture-model', connectedServices: null }),
+      readAppliedChildSelection,
+      readCurrentTurnId: () => nativeTurnId,
     }, onManagerCreated: created => { manager = created; },
   });
   let failNextPolicyRead = false;
@@ -207,6 +220,38 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   try {
     await runtime.mcp.connect(serverTransport);
     await client.connect(clientTransport);
+    if (scenario === 'review_inventory') {
+      const input = { sessionId: h.sessionId, includeDisabled: true, includeExecutionRunProfiles: true };
+      const witness = host.getActiveTurnAdmissionWitness?.();
+      if (!witness) throw new Error('Missing ordinary turn witness');
+      // Establish the same installed daemon's working inventory through its
+      // production dispatch before testing delivery from the runner's MCP ingress.
+      const controlRead = await h.dispatch({ kind: 'action.execute', requestId: h.operationBase().requestId,
+        actionId: inventoryActionId, surface: 'agent', input,
+        witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness),
+      });
+      expect(controlRead).toMatchObject({ ok: true, result: { kind: 'action.execution', outcome: { ok: true } } });
+      if (!controlRead.ok || controlRead.result.kind !== 'action.execution' || !controlRead.result.outcome.ok) {
+        throw new Error('Installed daemon inventory control failed');
+      }
+      const inventory = ReviewEngineInventorySchema.parse(controlRead.result.outcome.result);
+      expect(inventory.executionRunProfiles).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'happier.review.deepsec/review', optionsSchema: expect.any(Object) }),
+      ]));
+      const readInventory = async () => {
+        const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+          arguments: { actionId: inventoryActionId, input } }));
+        const content = reply.content.find(row => row.type === 'text');
+        if (content?.type !== 'text') throw new Error('Missing Review inventory response');
+        return { ok: reply.isError !== true, payload: JSON.parse(content.text) as unknown };
+      };
+      expect(await readInventory()).toEqual({ ok: true, payload: { ...inventory, sessionId: h.sessionId } });
+      expect(daemonOutcomes).toEqual([{ actionId: inventoryActionId, ok: true }]);
+
+      foreignAccount = true;
+      expect(await readInventory()).toMatchObject({ ok: false, payload: { errorCode: 'target_unavailable' } });
+      return;
+    }
     const request = { intent: 'task', backendTarget: { kind: 'agent', identity }, instructions: 'Reply only.', modelId: 'fixture-model',
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', waitForCompletion: true };
     const start = async (input: Record<string, unknown>) => {
@@ -233,7 +278,8 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
         // The canonical environment guard immediately after policy preparation
         // keeps this regression independent of later launch/default resolution.
         const spawnLeaf = (profileId?: string) => executeSpawnSessionRequest({ options: { directory: h.cwd,
-          environmentVariables: { 'BAD=KEY': 'fixture' }, backendTarget: { kind: 'backend', backendId: 'codex' },
+          environmentVariables: profileId ? { FIXTURE: 'valid' } : { 'BAD=KEY': 'fixture' },
+          agentTarget: { kind: 'agent', identity },
           ...(profileId ? { profileId } : {}),
           requesterSessionBootstrap: workflowRequester.bootstrap },
           requesterSessionRuntimeContext: workflowRequester,
@@ -241,8 +287,8 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
           connectedServicesMaterializationBaseDir: h.cwd,
           connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
           connectedServiceRuntimeRegistry: workflowRequester.connectedServiceRuntimeRegistry,
-          pidToTrackedSession: h.pidToTrackedSession, pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(),
-          pidToSpawnWebhookTimeout: new Map(), spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
+          trackedSessionsByKey: h.trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+          spawnWebhookTimeoutByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
           resolveCanonicalTrackedSessionId: () => { throw new Error('Unexpected leaf launch'); },
           onChildExited: () => { throw new Error('Unexpected leaf launch'); },
         });
@@ -251,7 +297,8 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
         expect.soft(profileReads).toBe(0);
         // An explicitly selected Launch Profile must still use its catalog and
         // refuse when that preparation cannot publish a current observation.
-        expect.soft(await spawnLeaf('unavailable-profile')).toMatchObject({ type: 'error',
+        const profileLeaf = await spawnLeaf('unavailable-profile');
+        expect.soft(profileLeaf, JSON.stringify(profileLeaf)).toMatchObject({ type: 'error',
           errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE });
         expect.soft(profileReads).toBe(1);
       } finally { settingsChangeDuringProfileRead = false; }
@@ -283,7 +330,9 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     if (scenario === 'policy_read_unavailable') {
       await setAccountPolicy({ sessionAgentSpawnPolicyV1: { v: 1, permissionCeiling: 'read-only' } });
       failNextPolicyRead = true;
-      expect.soft(await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' })).toMatchObject({ ok: false });
+      expect.soft(await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' })).toMatchObject({
+        ok: false, errorCode: 'native_agent_privileged_effect_authority_unavailable',
+      });
       expect.soft(manager?.listPublicForRequest({}, h.sessionId) ?? []).toHaveLength(0);
       return;
     }
@@ -307,6 +356,9 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
     };
     if (scenario === 'ordinary_run_authority') {
+      selectionAvailable = false;
+      await refuse(request, 'target_unavailable');
+      selectionAvailable = true;
       await refuse({ ...request, sessionId: 'foreign-session' }, 'unsupported_action');
       await refuse({ ...request, roleId: 'missing-role' }, 'role_target_unavailable');
       turnDepth = 4;

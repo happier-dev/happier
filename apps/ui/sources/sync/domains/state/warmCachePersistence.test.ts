@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const store = new Map<string, string>();
-const getString = vi.fn((key: string) => store.get(key));
-const set = vi.fn((key: string, value: string) => {
-    store.set(key, value);
-});
-const deleteKey = vi.fn((key: string) => {
-    store.delete(key);
+const { store, getString, set, deleteKey } = vi.hoisted(() => {
+    const store = new Map<string, string>();
+    return {
+        store,
+        getString: vi.fn((key: string) => store.get(key)),
+        set: vi.fn((key: string, value: string) => { store.set(key, value); }),
+        deleteKey: vi.fn((key: string) => { store.delete(key); }),
+    };
 });
 
 vi.mock('react-native-mmkv', () => {
@@ -51,15 +52,18 @@ import { SkillFoundListResultV1Schema } from '@happier-dev/protocol/prompts/libr
 import { DaemonMcpServersDetectResponseSchema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { prepareWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
 import * as warmCache from './warmCachePersistence';
-import { suspendServerProfilePersistenceForDemo, resumeServerProfilePersistenceForDemo } from '@/sync/domains/server/serverProfiles';
-import { projectSessionDisplayV1, SessionOwnerMetadataV1Schema, SessionUsageLimitRecoveryV1Schema,
-    sealSessionOwnerDisplayEnvelopeV1, openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol';
+import { projectSessionDisplayV1,
+    sealSessionOwnerDisplayEnvelopeV1, openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions';
+import { SessionOwnerMetadataV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionUsageLimitRecoveryV1Schema} from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { SESSION_LIST_DOCUMENT_ADMISSION, admitOpenedSessionListDisplayProjection,
     hasCurrentSessionListDisplayMetadata } from '@/sync/domains/session/sessionDocumentAdmission';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { buildSessionListCacheEntryFromRenderable, readSessionListWarmCacheDisplay } from './warmCacheAdapters';
+import { buildLinkedExternalSessionMetadataV1, buildLinkedExternalSessionQualifiedIdentityV1 } from '@happier-dev/protocol/sessions/external/linkedSessionMetadata';
+import { areSessionListRenderableExternalSessionIdentitiesEqual } from '@/sync/domains/session/listing/sessionListRenderableMetadataComparison';
 
 describe('warmCachePersistence', () => {
     beforeEach(async () => {
@@ -73,6 +77,7 @@ describe('warmCachePersistence', () => {
     });
 
     it.each(['recovery', 'retained fork'] as const)('reloads proved sidecar %s display without full-document authority', (leaf) => {
+        const retry = { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' } as const;
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: 'Sidecar title', path: '/repo' },
             ...(leaf === 'recovery' ? { runtime: { sessionUsageLimitRecoveryV1: {
                 v: 1, status: 'waiting', issueFingerprint: 'issue', armedAtMs: 2, resetAtMs: 20, nextCheckAtMs: 20,
@@ -81,7 +86,7 @@ describe('warmCachePersistence', () => {
             } } } : { history: { forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 1,
                 createdAtMs: 2, strategy: 'retained-provider-strategy', requestId: 'private-request' } } }),
         });
-        const semantic = projectSessionDisplayV1({ sharedMetadata: { v: 1 }, ownerMetadata });
+        const semantic = projectSessionDisplayV1({ sharedMetadata: { v: 1, sessionTurnProgressV1: retry }, ownerMetadata });
         const sealed = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: semantic.owner! });
         if (!sealed.ok) throw new Error(sealed.reason);
         const opened = openSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', envelope: sealed.envelope });
@@ -105,6 +110,7 @@ describe('warmCachePersistence', () => {
         expect(loaded).toBeDefined();
         const restored = readSessionListWarmCacheDisplay(loaded, descriptor, { id: 'sidecar', metadataVersion: 3 });
         expect(restored?.metadata?.name).toBe('Sidecar title');
+        expect(restored?.metadata?.sessionTurnProgressV1).toEqual(retry);
         expect(restored?.metadata?.sessionUsageLimitRecoveryV1).toEqual(opened.display.sessionUsageLimitRecoveryV1);
         expect(restored?.forkV1).toEqual(opened.display.forkV1);
         expect(restored && hasCurrentSessionListDisplayMetadata(restored)).toBe(true);
@@ -271,6 +277,17 @@ describe('warmCachePersistence', () => {
         expect(loadUsageSummaryWarmCache('server-a', 'account-b')).toBeNull();
     });
 
+    it('retains denomination and uncapped amounts when restoring the scoped usage cache', () => {
+        const usage = { v: 1 as const, entries: [{
+            key: 'service:account', serviceLabel: 'Service', profileLabel: null, planLabel: null, fetchedAt: 1_000,
+            meters: [{ meterId: 'spent', label: 'Today', remainingPct: null, resetsAt: null,
+                reportedAmount: { amount: { kind: 'used' as const, used: 4.2 }, unit: 'usd' as const, currency: 'USD' } }],
+        }] };
+        saveUsageSummaryWarmCache('server-a', 'account-a', usage);
+        expect(loadUsageSummaryWarmCache('server-a', 'account-a')).toEqual(usage);
+        expect(loadUsageSummaryWarmCache('server-b', 'account-a')).toBeNull();
+    });
+
     it('restores nested stored runtime facts with retired fields without deleting the cache', () => {
         // Open the native encrypted cache and finish legacy plaintext retirement before seeding its bytes.
         loadSessionListWarmCacheEntries('server-a', 'account-a');
@@ -323,6 +340,30 @@ describe('warmCachePersistence', () => {
         });
         expect(loadSessionListWarmCacheEntries('server-b', 'account-a')).toEqual({});
         expect(loadSessionListWarmCacheEntries('server-a', 'account-b')).toEqual({});
+    });
+
+    it('restores complete produced external-session identity through the cold stored reader', () => {
+        const metadata = buildLinkedExternalSessionMetadataV1({}, {
+            v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'remote-1',
+            source: { kind: 'codexHome', home: 'user' },
+            qualifiedIdentity: buildLinkedExternalSessionQualifiedIdentityV1({
+                agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, sourceKind: 'codexHome',
+            }),
+            linkedAtMs: 42,
+            runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } },
+            linkData: { conversation: { id: 'remote-1' } },
+        });
+        const row = buildSessionListRenderableFromSession(createSessionFixture({
+            id: 'external-identity', metadata: { ...metadata, path: '/repo', host: 'box' },
+        }));
+        const entry = buildSessionListCacheEntryFromRenderable(row);
+        saveSessionListWarmCacheEntries('identity-home', 'identity-account', { 'external-identity': entry });
+        const key = 'session-list-warm-cache-v1:identity-home:identity-account';
+        // Exercise the cold parser through persisted bytes rather than its unchanged-byte memory shortcut.
+        store.set(key, JSON.stringify(JSON.parse(store.get(key)!), null, 2));
+        const restored = loadSessionListWarmCacheEntries('identity-home', 'identity-account')['external-identity'];
+        expect(restored?.externalSessionV1).toEqual(metadata.externalSessionV1);
+        expect(areSessionListRenderableExternalSessionIdentitiesEqual(restored?.externalSessionV1, entry.externalSessionV1)).toBe(true);
     });
 
     it('persists canonical external-session agent identity without providerId', () => {
@@ -394,6 +435,23 @@ describe('warmCachePersistence', () => {
         });
         expect(loadSessionListWarmCacheEntries('server-a', 'account-a').s1?.externalSessionV1)
             .not.toHaveProperty('codexBackendMode');
+    });
+
+    it('declines persisted external-session affinity rejected by the linked-session owner', () => {
+        store.set('session-list-warm-cache-v1:conflicting-home:conflicting-account', JSON.stringify({
+            s1: {
+                sessionId: 's1', metadataVersion: 2, agentStateVersion: 3,
+                updatedAt: 20, createdAt: 10, active: true, activeAt: 20, archivedAt: null, path: '/repo',
+                externalSessionV1: {
+                    v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'remote-1',
+                    source: { kind: 'codexHome', home: 'user' },
+                    codexBackendMode: 'mcp_resume',
+                    runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } },
+                },
+            },
+        }));
+
+        expect(loadSessionListWarmCacheEntries('conflicting-home', 'conflicting-account')).toEqual({});
     });
 
     it('rehydrates rollback eligibility from persisted session list entries', () => {
@@ -503,34 +561,6 @@ describe('warmCachePersistence', () => {
                 m1: expect.objectContaining({ updatedAt: 2, activeAt: 2 }),
             });
         } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('preserves admitted machine snapshots while declining demo writes and delayed demo captures', async () => {
-        vi.useFakeTimers();
-        const entries = (updatedAt: number) => ({ m1: { machineId: 'm1', metadataVersion: 1,
-            updatedAt, active: true, activeAt: updatedAt, revokedAt: null } });
-        let suspended = false;
-        try {
-            saveMachineDisplayWarmCacheEntries('server-a', 'account-a', entries(1));
-            expect(loadMachineDisplayWarmCacheEntries('server-a', 'account-a')).toEqual(entries(1));
-            scheduleMachineDisplayWarmCacheEntriesSave('server-a', 'account-a', entries(2));
-            suspendServerProfilePersistenceForDemo();
-            suspended = true;
-            saveMachineDisplayWarmCacheEntries('server-a', 'account-a', entries(99));
-            expect(loadMachineDisplayWarmCacheEntries('server-a', 'account-a')).toEqual(entries(1));
-            await vi.runAllTimersAsync();
-            expect(loadMachineDisplayWarmCacheEntries('server-a', 'account-a')).toEqual(entries(2));
-            scheduleMachineDisplayWarmCacheEntriesSave('server-a', 'account-a', entries(99));
-            resumeServerProfilePersistenceForDemo();
-            suspended = false;
-            await vi.runAllTimersAsync();
-            expect(loadMachineDisplayWarmCacheEntries('server-a', 'account-a')).toEqual(entries(2));
-            saveMachineDisplayWarmCacheEntries('server-a', 'account-a', entries(3));
-            expect(loadMachineDisplayWarmCacheEntries('server-a', 'account-a')).toEqual(entries(3));
-        } finally {
-            if (suspended) resumeServerProfilePersistenceForDemo();
             vi.useRealTimers();
         }
     });

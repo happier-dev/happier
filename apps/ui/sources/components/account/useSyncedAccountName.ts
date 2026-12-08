@@ -3,7 +3,7 @@ import {
     areServerAccountScopesEqual,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 
 /**
  * The synced name of exactly this Home's Account (`''` when it has none), or `null` while that
@@ -24,8 +24,8 @@ export function useSyncedAccountName(
             ? (state.profile[key] ?? '')
             : undefined;
     };
-    const name = store((state) => field(state, 'name'));
-    const username = store((state) => field(state, 'username'));
+    const name = useStorage((state) => field(state, 'name'));
+    const username = useStorage((state) => field(state, 'username'));
     return name === undefined
         ? null
         : { name, label: formatAccountDisplayName({ name, username }) };

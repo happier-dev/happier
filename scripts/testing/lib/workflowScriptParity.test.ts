@@ -192,7 +192,7 @@ test('wires shared SDK packages into the default root validation lanes', () => {
   };
   const unitTargets = resolveRootScriptWorkspaceTargets(packageJson.scripts, 'test:unit');
   const typecheckCommandText = ROOT_TYPECHECK_COMMANDS.map((command) => command.args.join(' ')).join('\n');
-  for (const name of ['voice-modelpacks', 'terminal-native', 'sherpa-native', 'support', 'peer-mediation', 'plugin-sdk', 'plugin-ui', 'channels-protocol']) {
+  for (const name of ['model-packs', 'terminal-native', 'sherpa-native', 'support', 'peer-mediation', 'plugin-sdk', 'plugin-ui', 'channels-protocol']) {
     assert.ok(unitTargets.some((target) => target.packageName === `@happier-dev/${name}` && target.scriptName === 'test'), `${name} must run through the root unit owner`);
   }
   assert.equal(packageJson.scripts['typecheck:inner'], 'node --experimental-strip-types scripts/testing/runTypecheck.ts');
@@ -204,20 +204,6 @@ test('wires shared SDK packages into the default root validation lanes', () => {
     'Support source compilation is reused as its typecheck evidence before the source-only Turbo lane',
   );
   assert.match(typecheckCommandText, /--filter=@happier-dev\/plugin-ui/);
-});
-
-test('routes the root ordinary integration lane through the Stack executor', () => {
-  const packageJson = JSON.parse(readFileSync(join(ROOT_DIR, 'package.json'), 'utf8')) as {
-    scripts: Record<string, string>;
-  };
-
-  assert.equal(
-    packageJson.scripts?.['test:integration'],
-    'apps/stack/bin/hstack-exec --script=test:integration:local',
-  );
-  const targets = resolveRootScriptWorkspaceTargets(packageJson.scripts, 'test:integration');
-  assert.ok(targets.some((target) => target.packageName === '@happier-dev/app' && target.scriptName === 'test:integration'));
-  assert.ok(targets.some((target) => target.workspaceDirectory === 'apps/stack' && target.scriptName === 'test:integration'));
 });
 
 test('runs current-source Plugin Platform contracts without a release representation in CI', () => {

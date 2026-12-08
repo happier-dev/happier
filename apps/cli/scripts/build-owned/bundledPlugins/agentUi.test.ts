@@ -9,12 +9,18 @@ import { ModuleKind, transpileModule } from 'typescript';
 import { ScriptKind, ScriptTarget, createSourceFile, isCallExpression, isIdentifier, isObjectLiteralExpression, isPropertyAssignment, isSatisfiesExpression, isVariableStatement } from 'typescript';
 
 import { renderBundledAgentPresentationTs, renderUiBundledPluginEntriesTs } from './agentUi.ts';
+import { renderRetainedUiBundledPluginEntriesTs } from './retainedUi.ts';
+import { renderBundledAgentDeclarationTypeTs, renderBundledAgentDeclarationsTs, renderBundledUiDeclarationImportsTs } from './uiDeclarations.ts';
 import { CLAUDE_UI_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/ui/descriptor';
 import { PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '../../../../../packages/plugins/claude/src/manifest';
+import { MUSE_UI_DESCRIPTOR } from '../../../../../packages/plugins/muse/src/ui/descriptor';
+import { QWEN_UI_DESCRIPTOR } from '../../../../../packages/plugins/qwen/src/ui/descriptor';
+import { PLUGIN_MANIFEST as MUSE_MANIFEST } from '../../../../../packages/plugins/muse/src/manifest';
 import { renderCliBundledPluginEntriesTs, renderCliBundledPluginManifestEntriesTs } from './registry.ts';
 import { renderAgentIdsTs } from './agentFacts.ts';
 import type { BundledPluginPackage } from './projectionFacts.ts';
 import { AGENT_IDS, BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '../../../../../packages/agents/src/generated/agentIds';
+import * as sharedAgents from '@happier-dev/agents';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '../../../src/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { readBundledPluginManifest } from '../../../src/plugins/projection/registry/builtIn/locators';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
@@ -39,6 +45,116 @@ function emittedMapKeys(source: string, name: string): string[] {
 }
 
 describe('bundled Agent exclusion projections', () => {
+    it('publishes shared native sandbox support through fresh and retained UI core projections', () => {
+        const pluginPackages: readonly BundledPluginPackage[] = [
+            { agentId: 'claude', manifest: CLAUDE_MANIFEST, descriptor: CLAUDE_UI_DESCRIPTOR },
+            { agentId: 'muse', manifest: MUSE_MANIFEST, descriptor: MUSE_UI_DESCRIPTOR },
+            { agentId: 'novel-routing-id', manifest: CLAUDE_MANIFEST,
+                descriptor: { ...CLAUDE_UI_DESCRIPTOR, agentId: 'novel-routing-id' } },
+        ].map(({ agentId, manifest, descriptor }) => {
+            // Retained declaration bytes can predate the shared runtime fact.
+            const admitted = ingestPluginManifestV2({ ...manifest, contributes: { ...manifest.contributes,
+                agents: manifest.contributes.agents.map(agent => {
+                    const { nativeSandbox: _previous, ...capabilities } = agent.capabilities;
+                    return { ...agent, capabilities };
+                }),
+            } });
+            if (!admitted.ok) throw new Error(JSON.stringify(admitted.diagnostics));
+            return { pluginPackageId: agentId, pluginId: admitted.manifest.id,
+                packageName: `@happier-dev/plugins-${agentId}`, packageVersion: '0.0.0',
+                agentId, manifest: admitted.manifest, agentUiDescriptor: descriptor };
+        });
+        const nativeSandbox = (source: string, coreName: string): unknown => {
+            const file = createSourceFile('projection.ts', source, ScriptTarget.Latest, true, ScriptKind.TS);
+            for (const statement of file.statements) {
+                if (!isVariableStatement(statement)) continue;
+                for (const declaration of statement.declarationList.declarations) {
+                    if (!isIdentifier(declaration.name) || declaration.name.text !== coreName) continue;
+                    if (!declaration.initializer || !isObjectLiteralExpression(declaration.initializer)) throw new Error(`Missing ${coreName}`);
+                    const property = declaration.initializer.properties.filter(isPropertyAssignment)
+                        .find(entry => entry.name.getText(file) === 'nativeSandbox');
+                    if (!property) return undefined;
+                    const exports: Record<string, unknown> = {};
+                    const imports = file.statements.filter(statement => statement.getText(file).startsWith('import {')
+                        && statement.getText(file).includes("'@happier-dev/agents'"));
+                    // Resolve the emitted binding to the real shared owner; no capability decisions are stubbed.
+                    runInNewContext(transpileModule([
+                        ...imports.map(entry => entry.getText(file)),
+                        `export const nativeSandbox = ${property.initializer.getText(file)};`,
+                    ].join('\n'), { compilerOptions: { module: ModuleKind.CommonJS } }).outputText, {
+                        exports, require: () => sharedAgents,
+                    });
+                    return exports.nativeSandbox;
+                }
+            }
+            throw new Error(`Missing ${coreName}`);
+        };
+        const fresh = renderUiBundledPluginEntriesTs({ packageNames: [], pluginPackages });
+        expect(sharedAgents.getAgentCore('claude').nativeSandbox).toEqual({ off: true });
+        expect(sharedAgents.getAgentCore('novel-routing-id')).toBeNull();
+        const cases = [['claude', 'CLAUDE_CORE'], ['muse', 'MUSE_CORE'], ['novel-routing-id', 'NOVEL_ROUTING_ID_CORE']] as const;
+        for (const [agentId, coreName] of cases) {
+            expect(nativeSandbox(fresh, coreName)).toEqual(sharedAgents.getAgentCore(agentId)?.nativeSandbox);
+        }
+        // Before this projection existed, published CORE constants had neither field nor getter import.
+        const legacy = fresh.replace(/\s+nativeSandbox: [\s\S]*?,(?=\n    displayNameKey:)/gu, '')
+            .replace('getAgentCore as getSharedAgentCore, ', '');
+        const retained = renderRetainedUiBundledPluginEntriesTs(legacy, pluginPackages, 'projection.ts');
+        expect(renderRetainedUiBundledPluginEntriesTs(retained, pluginPackages, 'projection.ts')).toBe(retained);
+        for (const [agentId, coreName] of cases) {
+            expect(nativeSandbox(retained, coreName)).toEqual(sharedAgents.getAgentCore(agentId)?.nativeSandbox);
+        }
+    });
+
+    it('keeps released UI order and appends admitted descriptor routing ids generically', () => {
+        const claude = ingestPluginManifestV2(CLAUDE_MANIFEST);
+        const muse = ingestPluginManifestV2(MUSE_MANIFEST);
+        if (!claude.ok) throw new Error(JSON.stringify(claude.diagnostics));
+        if (!muse.ok) throw new Error(JSON.stringify(muse.diagnostics));
+
+        const novelRoutingId = 'novel-routing-id';
+        const pluginPackages: readonly BundledPluginPackage[] = [{
+            pluginPackageId: 'muse', pluginId: muse.manifest.id, packageName: '@happier-dev/plugins-muse',
+            packageVersion: '0.0.0', agentId: 'muse', manifest: muse.manifest,
+            agentUiDescriptor: MUSE_UI_DESCRIPTOR,
+        }, {
+            // The routing id deliberately differs from the real manifest-local id,
+            // matching the supported qualified-routing projection shape.
+            pluginPackageId: 'novel-order-fixture', pluginId: claude.manifest.id,
+            packageName: '@happier-dev/plugins-claude', packageVersion: '0.0.0',
+            agentId: novelRoutingId, manifest: claude.manifest,
+            agentUiDescriptor: { ...CLAUDE_UI_DESCRIPTOR, agentId: novelRoutingId },
+        }, {
+            pluginPackageId: 'claude', pluginId: claude.manifest.id, packageName: '@happier-dev/plugins-claude',
+            packageVersion: '0.0.0', agentId: 'claude', manifest: claude.manifest,
+            agentUiDescriptor: CLAUDE_UI_DESCRIPTOR,
+        }];
+
+        const ui = renderUiBundledPluginEntriesTs({ packageNames: [], pluginPackages });
+        const expectedOrder = ['claude', 'muse', novelRoutingId];
+        expect(emittedMapKeys(ui, 'BUNDLED_CANONICAL_AGENTS_CORE')).toEqual(expectedOrder);
+        expect(emittedMapKeys(ui, 'BUNDLED_CANONICAL_AGENTS_UI')).toEqual(expectedOrder);
+    });
+
+    it('keeps admitted lifecycle declarations in cold Agent display projections', () => {
+        for (const pluginId of ['happier.agent.claude', 'happier.review.coderabbit']) {
+            const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(entry => entry.pluginId === pluginId);
+            const parsed = ingestPluginManifestV2(locator ? readBundledPluginManifest(locator) : undefined);
+            if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+            const agent = parsed.manifest.contributes.agents?.[0];
+            if (!agent) throw new Error(`Missing Agent in ${pluginId}`);
+            const source = [renderBundledAgentDeclarationTypeTs(), renderBundledAgentDeclarationsTs([{
+                pluginPackageId: agent.id, pluginId, packageName: locator!.packageName,
+                packageVersion: '0.0.0', agentId: agent.id, manifest: parsed.manifest,
+            }])].join('\n');
+            const exports: Record<string, unknown> = {};
+            runInNewContext(transpileModule(source, { compilerOptions: { module: ModuleKind.CommonJS } }).outputText, { exports });
+            // The VM is the emitted module boundary; its declarations must retain the admitted manifest's exact facts.
+            const declarations = exports.BUNDLED_CANONICAL_AGENT_DECLARATIONS as Record<string, { capabilities: unknown }>;
+            expect(declarations[agent.id]?.capabilities).toEqual(agent.capabilities);
+        }
+    });
+
     it('preserves the declared Claude organization usage requirement in the bundled account fallback', () => {
         const parsed = ingestPluginManifestV2(CLAUDE_MANIFEST);
         if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
@@ -60,6 +176,39 @@ describe('bundled Agent exclusion projections', () => {
                 descriptor: { usageIdentity: { requiredContext: 'organization' } },
             },
         });
+    });
+
+    it('compiles bundled Account settings with heterogeneous nested object schemas', () => {
+        const admitted = ingestPluginManifestV2(CLAUDE_MANIFEST);
+        if (!admitted.ok) throw new Error(JSON.stringify(admitted.diagnostics));
+        const pluginPackages: readonly BundledPluginPackage[] = [{
+            pluginPackageId: 'claude', pluginId: admitted.manifest.id, packageName: '@happier-dev/plugins-claude',
+            packageVersion: '0.0.0', agentId: 'claude', manifest: admitted.manifest,
+        }];
+        const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+        const fixtureDir = mkdtempSync(join(tmpdir(), 'bundled-agent-settings-types-'));
+        try {
+            const fixturePath = join(fixtureDir, 'projection.ts');
+            writeFileSync(fixturePath, [
+                "import type { CanonicalAgentId } from '@happier-dev/agents';",
+                renderBundledUiDeclarationImportsTs(),
+                renderBundledAgentDeclarationTypeTs(),
+                renderBundledAgentDeclarationsTs(pluginPackages),
+            ].join('\n'));
+            const configPath = join(fixtureDir, 'tsconfig.json');
+            writeFileSync(configPath, JSON.stringify({
+                compilerOptions: {
+                    strict: true, noEmit: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler',
+                    skipLibCheck: true, types: ['node'], typeRoots: [join(repoRoot, 'node_modules/@types')],
+                },
+                files: [fixturePath],
+            }));
+            const compilation = spawnSync(process.execPath, [
+                'scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', configPath,
+            ], { cwd: repoRoot, encoding: 'utf8', env: process.env });
+            expect(compilation.error).toBeUndefined();
+            expect(compilation.status, compilation.stdout + compilation.stderr).toBe(0);
+        } finally { rmSync(fixtureDir, { recursive: true, force: true }); }
     });
 
     it('publishes exact contributed presentation through the existing no-execute producer', () => {
@@ -131,6 +280,7 @@ describe('bundled Agent exclusion projections', () => {
         const pluginPackages: readonly BundledPluginPackage[] = [{
             pluginPackageId: 'qwen', pluginId: manifest.id, packageName: '@happier-dev/plugins-qwen',
             packageVersion: '0.0.0', agentId: 'qwen', manifest,
+            agentUiDescriptor: QWEN_UI_DESCRIPTOR,
         }];
         const ui = renderUiBundledPluginEntriesTs({ packageNames: pluginPackages.map(entry => entry.packageName), pluginPackages });
         expect(emittedMapKeys(ui, 'BUNDLED_CANONICAL_AGENT_DECLARATIONS')).toEqual(['qwen']);
@@ -224,6 +374,7 @@ describe('bundled Agent exclusion projections', () => {
             pluginPackageId: 'qwen', pluginId: parsed.manifest.id,
             packageName: '@happier-dev/plugins-qwen', packageVersion: '0.0.0',
             agentId: 'qwen', manifest: parsed.manifest,
+            agentUiDescriptor: QWEN_UI_DESCRIPTOR,
         }];
         const recoveredUi = renderUiBundledPluginEntriesTs({ packageNames: recoveredPackages.map((entry) => entry.packageName), pluginPackages: recoveredPackages });
         expect(emittedMapKeys(recoveredUi, 'BUNDLED_CANONICAL_AGENTS_CORE')).toEqual(['qwen']);

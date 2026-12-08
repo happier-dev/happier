@@ -1,9 +1,12 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
-import { buildDaemonControlHttpHeaders } from './controlHttp';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { classifyDaemonLifecycleProcessByPid } from './processInspection';
+import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER, resolveDaemonPingTimeoutMs } from './controlHttp';
 
 export type DaemonControlLivenessProbeResult =
   | 'running'
   | 'control_not_running'
+  | 'foreign_control'
   | 'unauthorized'
   | 'unreachable';
 
@@ -13,20 +16,22 @@ async function pingAuthenticatedControl(input: Readonly<{
   timeoutMs: number;
 }>): Promise<DaemonControlLivenessProbeResult> {
   try {
-    const response = await fetch(`http://127.0.0.1:${input.httpPort}/ping`, {
+    const response = await fetchWithCredentialRedirectRefusal(`http://127.0.0.1:${input.httpPort}/ping`, {
       method: 'POST',
       headers: buildDaemonControlHttpHeaders(input.controlToken),
       body: '{}',
       signal: AbortSignal.timeout(input.timeoutMs),
-    });
+    }, undefined, new Set([DAEMON_CONTROL_TOKEN_HEADER]));
     if (response.status === 401 || response.status === 403) return 'unauthorized';
+    if (response.status === 404 || response.status === 405) return 'foreign_control';
     if (!response.ok) return 'unreachable';
-    const payload = await response.json() as unknown;
+    const payload = await response.json().catch(() => null) as unknown;
     return payload && typeof payload === 'object' && !Array.isArray(payload)
       && (payload as Readonly<{ status?: unknown }>).status === 'ok'
       ? 'running'
-      : 'unreachable';
+      : 'foreign_control';
   } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) throw error;
     const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : error;
     return cause && typeof cause === 'object' && 'code' in cause
       && (cause.code === 'ECONNREFUSED' || cause.code === 'ConnectionRefused')
@@ -64,7 +69,7 @@ export async function probeDaemonAuthenticatedControl(input: Readonly<{
 }
 
 export type DaemonPublicationPresenceInspection = Readonly<
-  | { status: 'running'; hiddenPid: boolean }
+  | { status: 'running'; hiddenPid: boolean; controlVerified: boolean; machineControlReady?: boolean }
   | { status: 'not_running' | 'unverified' }
 >;
 
@@ -73,11 +78,40 @@ export async function inspectDaemonPublicationPresence(input: Readonly<{
   pid: number;
   httpPort: number;
   controlToken?: string;
+  machineControlReady?: boolean;
   timeoutMs: number;
 }>): Promise<DaemonPublicationPresenceInspection> {
-  if (isPidPresent(input.pid)) return { status: 'running', hiddenPid: false };
-  if (!input.controlToken) return { status: 'not_running' };
-  const liveness = await probeDaemonAuthenticatedControl({ ...input, controlToken: input.controlToken });
-  if (liveness === 'running') return { status: 'running', hiddenPid: true };
+  const pidPresent = isPidPresent(input.pid);
+  const liveness = input.controlToken
+    ? await probeDaemonAuthenticatedControl({ ...input, controlToken: input.controlToken })
+    : 'control_not_running';
+  if (liveness === 'running') {
+    return { status: 'running', hiddenPid: !pidPresent, controlVerified: true, machineControlReady: input.machineControlReady };
+  }
+  // An unrelated HTTP responder is not a busy daemon, even if the recycled PID
+  // now names another Happier daemon. A refused listener remains distinct.
+  if (liveness === 'foreign_control') return { status: 'not_running' };
+  if (!pidPresent) return { status: liveness === 'unreachable' ? 'unverified' : 'not_running' };
+
+  // A reused PID is not the published daemon. Keep platform identity discovery
+  // at this owner so status, start and stop consume the same evidence.
+  const owner = await classifyDaemonLifecycleProcessByPid(input.pid).catch(() => ({ kind: 'unknown' as const }));
+  if (owner.kind === 'not_daemon') return { status: 'not_running' };
+  if (owner.kind === 'daemon') {
+    // Process classification can establish presence, but a recycled PID can name
+    // another daemon. Only the publication's own control token can confirm readiness.
+    return {
+      status: 'running',
+      hiddenPid: false,
+      controlVerified: false,
+      machineControlReady: input.machineControlReady === false ? false : undefined,
+    };
+  }
   return { status: liveness === 'unreachable' ? 'unverified' : 'not_running' };
+}
+
+export async function inspectPublishedDaemonPresence(
+  state: Readonly<{ pid: number; httpPort: number; controlToken?: string; machineControlReady?: boolean }>,
+): Promise<DaemonPublicationPresenceInspection> {
+  return await inspectDaemonPublicationPresence({ ...state, timeoutMs: resolveDaemonPingTimeoutMs() });
 }

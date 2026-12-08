@@ -2,40 +2,121 @@
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installBrowserStorageLockBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createRenderCommitCounter, createSessionListRenderableSessionFixture, flattenTestStyle, installBrowserStorageLockBoundary, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import type { HorizontalSafeArea } from '@/components/navigation/safeArea/horizontalSafeAreaGeometry';
+import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import type { CompactAppDestination, DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceState } from './workspaceState';
 import { registerWorkspaceRouteContext } from './workspaceRouteContext';
+import { WorkspaceKeyboardShortcuts } from './useWorkspaceKeyboardShortcuts';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { openWorkspaceHrefOrElse } from './workspaceActionRuntime';
+
+const route = vi.hoisted(() => ({ pathname: '/', fixturePluginBody: false }));
+
+// Observe the React SDK boundary without replacing any shell, selector or title logic.
+// A tab row has exactly one external-store hook, in useDocumentTabItem.
+const tabStoreObserver = vi.hoisted(() => ({
+    enabled: false,
+    render: (_read: () => unknown) => {},
+    commit: (_read: () => unknown) => {},
+    read: (_read: () => unknown) => {},
+    subscribe: (_read: () => unknown, _delta: number) => {},
+}));
+vi.mock('react', async importOriginal => {
+    const actual = await importOriginal<typeof import('react')>();
+    const sdk = actual;
+    const useSyncExternalStore: typeof actual.useSyncExternalStore = (subscribe, read, serverRead) => {
+        const tabRow = tabStoreObserver.enabled && new Error().stack?.includes('useDocumentTabItem') === true;
+        const observed = sdk.useMemo(() => ({
+            subscribe: (listener: () => void) => {
+                if (tabRow) tabStoreObserver.subscribe(read, 1);
+                const stop = subscribe(listener);
+                return () => { stop(); if (tabRow) tabStoreObserver.subscribe(read, -1); };
+            },
+            read: () => { if (tabRow) tabStoreObserver.read(read); return read(); },
+        }), [subscribe, read, tabRow]);
+        if (tabRow) tabStoreObserver.render(read);
+        sdk.useLayoutEffect(() => { if (tabRow) tabStoreObserver.commit(read); });
+        return sdk.useSyncExternalStore(observed.subscribe, observed.read, serverRead);
+    };
+    return { ...actual, default: { ...sdk, useSyncExternalStore }, useSyncExternalStore };
+});
 
 installPanelCommonModuleMocks();
+vi.mock('@/utils/web/reactDomCjs', async () =>
+    (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
+const { HorizontalSafeAreaProvider, ScreenSafeAreaFrame, useHorizontalSafeArea, useScreenSafeAreaBackdrop, useScreenSafeAreaBleed } =
+    await import('@/components/navigation/safeArea/HorizontalSafeArea');
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ pathname: () => '/', params: () => ({}) }).module;
+    return createExpoRouterMock({ pathname: () => route.pathname, params: () => ({}) }).module;
 });
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ confirmResult: true }).module;
 });
-// Expo's module-loader boundary supplies the Sessions-list body used by this shell journey.
-registerWorkspaceRouteContext((key) => {
-    if (key !== './(app)/index.tsx' && key !== './(app)/projects/[workspaceRefId]/index.tsx') throw new Error(`Unexpected shell route: ${key}`);
+// Expo's module-loader boundary supplies stateful page bodies; the shell and sidebar stay real.
+const routeModuleKeys = ['./(app)/index.tsx', './(app)/projects/[workspaceRefId]/index.tsx',
+    './(app)/settings/appearance.tsx', './(app)/settings/connected-services/index.tsx',
+    './(app)/machines/index.tsx', './(app)/settings/machines/index.tsx',
+    './(app)/settings/machines/_layout.tsx', './(app)/settings/machines/presets/new.tsx',
+    './(app)/settings/machines/presets/[presetId].tsx'];
+registerWorkspaceRouteContext(Object.assign((key: string) => {
+    if (!routeModuleKeys.includes(key)) throw new Error(`Unexpected shell route: ${key}`);
+    if (key === './(app)/settings/machines/_layout.tsx') return import('@/app/(app)/settings/machines/_layout');
+    if (key.endsWith('/machines/index.tsx')) return { WorkspaceRouteBody: PresetCollectionEntry };
+    if (key.includes('/machines/presets/')) return { WorkspaceRouteBody: PresetRouteProbe };
     return { WorkspaceRouteBody: StatefulRouteBody };
-});
+}, { keys: () => routeModuleKeys }));
+
+// The route-module boundary supplies fixture data, while the actual collection entries,
+// destination router, workspace owner and Machines layout execute the navigation.
+function PresetCollectionEntry() {
+    const serverId = production[7].storage.getState().profileScope!.serverId;
+    return <MachinePresetsPage grouped={false} activeServerId={serverId}
+        sections={[{ key: 'presets', serverId, title: null, status: 'idle', rows: [{ kind: 'preset',
+            presetId: 'build', serverId, title: 'Build recipe', audience: 'You', preset: createPlainManagedMachinePresetFixture({
+                id: 'build', homeId: serverId, revision: 1, name: 'Build recipe', owner: { kind: 'account', accountId: 'alice' },
+                controller: { machineId: 'builder', installationId: 'builder-installation' },
+                launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Build box', choices: {} },
+            }).opened,
+        }], archivedRows: [] }]} />;
+}
+function PresetRouteProbe() { return React.createElement('PresetRouteProbe', { door: useMachinesDoor() }); }
 
 let nextBodyMount = 0;
-function StatefulRouteBody() {
+let bodyUnmounts = 0;
+const bodyRenders = new Map<string | null, number>();
+function StatefulRouteBody(props: Readonly<{ plugin?: true }> = {}) {
     const tabId = useDestinationInstanceKey();
+    bodyRenders.set(tabId, (bodyRenders.get(tabId) ?? 0) + 1);
+    const focused = useDestinationFocus();
+    const windowEligible = usePluginSurfaceFocusEligibility();
+    React.useEffect(() => () => { bodyUnmounts += 1; }, []);
+    useScreenSafeAreaBackdrop(`tab-${tabId}`);
+    const safeArea = useHorizontalSafeArea();
+    const bleed = useScreenSafeAreaBleed();
     const [mount] = React.useState(() => ++nextBodyMount);
     const [draft, setDraft] = React.useState('');
     const [viewport, setViewport] = React.useState(0);
-    return React.createElement('StatefulRouteBodyProbe', { tabId, mount, draft, viewport, setDraft, setViewport });
+    return React.createElement('StatefulRouteBodyProbe', { tabId, mount, draft, viewport, setDraft, setViewport, safeArea, bleed, focused, windowEligible, plugin: props.plugin === true });
 }
+// The Session body is the shell's lazily loaded page module, the same loader boundary as the route bodies above.
+vi.mock('@/components/sessions/shell/SessionDestinationBody', () => ({ SessionDestinationBody: () => React.createElement(StatefulRouteBody) }));
+// Match the existing route-module loader boundary while keeping the retained shell and instance host real.
+vi.mock('@/components/appShell/plugins/PluginAppPageScreen', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/components/appShell/plugins/PluginAppPageScreen')>();
+    return { ...actual, PluginAppPageScreen: (props: React.ComponentProps<typeof actual.PluginAppPageScreen>) => route.fixturePluginBody
+        ? React.createElement(StatefulRouteBody, { plugin: true }) : React.createElement(actual.PluginAppPageScreen, props) };
+});
 // Recipient-envelope HTTP/process APIs are outside this deterministic workspace owner harness.
 vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
     const unavailable = () => { throw new Error('Unexpected recipient-envelope API in workspace owner test'); };
@@ -52,16 +133,21 @@ vi.mock('@expo/vector-icons', async () => {
     return createExpoVectorIconsMock();
 });
 
-const WINDOW_ID = 'workspace-shell-test';
+const WINDOW_ID = 'main';
 const loadProduction = () => Promise.all([
     import('./WorkspaceProvider'), import('./WorkspaceShell'), import('./DestinationInstanceHost'),
     import('../destinations/compactAppDestinationCatalog'), import('./workspacePersistence'),
     import('@/keyboard/KeyboardShortcutProvider'), import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
     import('@/sync/domains/state/storage'), import('@/modal'),
+    import('@/components/navigation/shell/appRail/useAppShellLocation'),
+    import('@/components/settings/shell/SettingsSidebar'),
 ]);
 let production!: Awaited<ReturnType<typeof loadProduction>>;
+let MachinePresetsPage!: (typeof import('@/components/settings/machines/presets/MachinePresetsIndex'))['MachinePresetsPage'];
+let useMachinesDoor!: (typeof import('@/components/machines/page/machinesDoor'))['useMachinesDoor'];
 let DestinationInstanceHost!: (Awaited<ReturnType<typeof loadProduction>>)[2]['DestinationInstanceHost'];
 let useDestinationInstanceKey!: (Awaited<ReturnType<typeof loadProduction>>)[2]['useDestinationInstanceKey'];
+let useDestinationFocus!: (Awaited<ReturnType<typeof loadProduction>>)[2]['useDestinationFocus'];
 let resolveDestinationRefFromHref!: (Awaited<ReturnType<typeof loadProduction>>)[3]['resolveDestinationRefFromHref'];
 let fixture: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 let disconnect: (() => Promise<unknown>) | undefined;
@@ -76,17 +162,19 @@ let baseline: ReturnType<(Awaited<ReturnType<typeof loadProduction>>)[7]['storag
     fixture = await serveActionHomes({ homes: [{ key: 'import', serverUrl: 'https://workspace-shell-import.test', accountId: 'alice', currentAccount: true }], route: () => undefined });
     disconnect = await fixture.restoreActiveConnection();
     production = await loadProduction();
-    ({ DestinationInstanceHost, useDestinationInstanceKey } = production[2]);
+    ({ MachinePresetsPage } = await import('@/components/settings/machines/presets/MachinePresetsIndex'));
+    ({ useMachinesDoor } = await import('@/components/machines/page/machinesDoor'));
+    ({ DestinationInstanceHost, useDestinationInstanceKey, useDestinationFocus } = production[2]);
     ({ resolveDestinationRefFromHref } = production[3]);
     await disconnect(); disconnect = undefined;
     await fixture.dispose(); fixture = undefined;
     restoreLocks(); restoreLocks = undefined;
 }
 beforeEach(() => {
+    route.pathname = '/';
+    route.fixturePluginBody = false;
     baseline = production[7].storage.getState();
     window.history.replaceState(null, '', '/');
-    // Session storage is the platform boundary read by useWorkspaceState's window owner.
-    window.sessionStorage.setItem('happier.workspace.windowIdV1', WINDOW_ID);
     vi.mocked(production[8].Modal.alertAsync).mockClear();
 });
 afterEach(async () => {
@@ -101,11 +189,23 @@ afterEach(async () => {
 });
 afterAll(async () => { await disconnect?.(); await fixture?.dispose(); restoreLocks?.(); });
 
-function Harness(props: Readonly<{ catalog: readonly CompactAppDestination[] }>) {
+function ShellColumnProbe() {
+    const { location } = production[9].useAppShellLocation();
+    const collapsed = production[7].useLocalSetting('sidebarCollapsed');
+    return React.createElement('ShellColumnProbe', { column: location.column, collapsed });
+}
+
+function Harness(props: Readonly<{ catalog: readonly CompactAppDestination[]; horizontalArea?: HorizontalSafeArea; sidebar?: boolean; presentation?: 'destination' }>) {
     const [{ WorkspaceProvider }, { WorkspaceShell }, , , , { KeyboardShortcutProvider }] = production;
+    const { SettingsSidebar } = production[10];
     return <KeyboardShortcutProvider handlers={{}}><WorkspaceProvider enabled catalog={props.catalog}>{navigation => <>
+        <WorkspaceKeyboardShortcuts />
         {React.createElement('WorkspaceStateProbe', { state: navigation.state, navigation })}
-        <WorkspaceShell catalog={props.catalog} />
+        <ShellColumnProbe />
+        {props.sidebar ? <SettingsSidebar /> : null}
+        <HorizontalSafeAreaProvider value={props.horizontalArea ?? { left: 0, right: 0, padded: false }}>
+            <WorkspaceShell catalog={props.catalog} presentation={props.presentation} />
+        </HorizontalSafeAreaProvider>
     </>}</WorkspaceProvider></KeyboardShortcutProvider>;
 }
 
@@ -134,25 +234,31 @@ async function measureContentSlots(screen: Awaited<ReturnType<typeof renderScree
     });
 }
 
-async function renderWorkspace(initial: WorkspaceState) {
+async function renderWorkspace(initial: WorkspaceState, horizontalArea?: HorizontalSafeArea, scale?: Readonly<{
+    seed: (serverId: string) => void;
+}>, additionalDestinations: readonly CompactAppDestination[] = []) {
     restoreLocks = installBrowserStorageLockBoundary();
     installDisconnectedServerSocketBoundary();
     fixture = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-shell.test', accountId: 'alice', currentAccount: true,
-        settings: { keyboardShortcutsV2Enabled: true } }], route: () => undefined });
+        settings: {} }], route: () => undefined });
     disconnect = await fixture.restoreActiveConnection();
     const { storage } = production[7];
     const scope = storage.getState().profileScope;
     if (!scope) throw new Error('Shell fixture requires the restored Account scope');
+    scale?.seed(scope.serverId);
     const { serializeWorkspaceLayout, workspaceLayoutScopeKey } = production[4];
-    storage.setState({ isDataReady: true, localSettings: { ...storage.getState().localSettings, workspaceLayoutV1: {
-        [workspaceLayoutScopeKey({ ...scope, windowId: WINDOW_ID })]: serializeWorkspaceLayout(initial),
-    } } });
-    const catalog = production[3].resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+    // Seed the current persistence owner.
+    const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+    workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...scope, windowId: WINDOW_ID }), serializeWorkspaceLayout(initial));
+    storage.setState({ isDataReady: true });
+    const catalog = [...production[3].resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } }), ...additionalDestinations];
     const activeTab = initial.tabs[initial.groups[initial.focusedGroupId].activeTabId];
     const href = production[3].hrefForDestinationRef(catalog, activeTab.target);
     if (!href) throw new Error('Shell fixture requires a catalog-admitted initial route');
     window.history.replaceState(null, '', href);
-    const screen = await renderScreen(<Harness catalog={catalog} />);
+    if (scale) route.pathname = new URL(href, window.location.origin).pathname;
+    const element = <Harness catalog={catalog} horizontalArea={horizontalArea} sidebar={Boolean(scale)} />;
+    const screen = await renderScreen(additionalDestinations.length ? <AppPaneProvider>{element}</AppPaneProvider> : element);
     await settle(() => { expect(Object.keys(stateOf(screen).tabs)).toEqual(Object.keys(initial.tabs)); });
     await measureContentSlots(screen);
     return screen;
@@ -190,7 +296,492 @@ function measureCanvas(screen: Awaited<ReturnType<typeof renderScreen>>, width: 
     screen.findByTestId('split-canvas-leaf-interaction-surface-group:1')?.props.onLayout(event);
 }
 
+describe('WorkspaceShell Machines preset entries', () => {
+    it.each(['new', 'edit'] as const)('opens the real preset %s entry beside the Machines column', async operation => {
+        route.pathname = '/machines';
+        const screen = await renderWorkspace(createWorkspaceState({ id: 'machines', target: { kind: 'machines', params: {} }, pinned: false, preview: true }));
+        await act(async () => { await vi.dynamicImportSettled(); });
+        const serverId = production[7].storage.getState().profileScope!.serverId;
+        await settle(() => expect(screen.findByTestId('machine-presets.new:header')).not.toBeNull());
+        await screen.pressByTestIdAsync(operation === 'new'
+            ? 'machine-presets.new:header' : `preset-table.row.preset:${serverId}:build`);
+        await settle(() => expect(screen.root.findAllByType('PresetRouteProbe')).toHaveLength(1));
+        expect(screen.root.findByType('ShellColumnProbe').props.column).toEqual({ kind: 'builtin', id: 'machines' });
+        expect(screen.root.findByType('PresetRouteProbe').props.door).toBe('rail');
+        const { MachineCollectionRail } = await import('@/components/settings/machines/collection/MachineCollectionList');
+        expect(screen.root.findAllByType(MachineCollectionRail)).toHaveLength(0);
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        await act(async () => navigation.back());
+        await settle(() => expect(screen.findByTestId('machine-presets.new:header')).not.toBeNull());
+        expect(screen.root.findByType('ShellColumnProbe').props.column).toEqual({ kind: 'builtin', id: 'machines' });
+    });
+});
+
+describe('WorkspaceShell params-only target write', () => {
+    it('renders only the written tab\'s destination, not the other tabs', async () => {
+        const screen = await renderWorkspace(initialState());
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        await act(async () => { navigation.activateTab('group:1', 'a'); });
+        await act(async () => { navigation.activateTab('group:1', 'b'); });
+        await settle(() => { expect(screen.root.findAllByType('StatefulRouteBodyProbe')).toHaveLength(2); });
+        const focusedId = stateOf(screen).groups['group:1'].activeTabId;
+        const otherId = focusedId === 'a' ? 'b' : 'a';
+        const before = new Map(bodyRenders);
+        await act(async () => { navigation.dispatch({ type: 'setTarget', tabId: focusedId,
+            target: { kind: 'sessions', params: { anchor: focusedId, q: 'x' } } }); });
+        expect(bodyRenders.get(otherId)).toBe(before.get(otherId));
+        expect(stateOf(screen).tabs[focusedId].target.params.q).toBe('x');
+    });
+
+    it('leaves the unwritten tab\'s retained host and frame untouched by a params-only write', async () => {
+        const screen = await renderWorkspace(initialState());
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        await act(async () => { navigation.activateTab('group:1', 'a'); });
+        await act(async () => { navigation.activateTab('group:1', 'b'); });
+        await settle(() => { expect(screen.root.findAllByType('StatefulRouteBodyProbe')).toHaveLength(2); });
+        const focusedId = stateOf(screen).groups['group:1'].activeTabId;
+        const otherId = focusedId === 'a' ? 'b' : 'a';
+        // A host whose parent did not re-render keeps the props object it was committed with.
+        const hostProps = (tabId: string) => screen.root.findAll(node => node.type === DestinationInstanceHost && node.props.tabId === tabId)[0]?.props;
+        const otherBefore = hostProps(otherId);
+        const writtenBefore = hostProps(focusedId);
+
+        await act(async () => { navigation.dispatch({ type: 'setTarget', tabId: focusedId,
+            target: { kind: 'sessions', params: { anchor: focusedId, q: 'x' } } }); });
+
+        expect(hostProps(focusedId)).not.toBe(writtenBefore);
+        expect(hostProps(otherId)).toBe(otherBefore);
+    });
+});
+
+describe('WorkspaceShell retained member layer', () => {
+    it('leaves a hidden tab\'s member layer untouched by another tab\'s write', async () => {
+        const screen = await renderWorkspace(initialState());
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        await act(async () => { navigation.activateTab('group:1', 'a'); });
+        await act(async () => { navigation.activateTab('group:1', 'b'); });
+        await settle(() => { expect(screen.root.findAllByType('StatefulRouteBodyProbe')).toHaveLength(2); });
+        const focusedId = stateOf(screen).groups['group:1'].activeTabId;
+        const otherId = focusedId === 'a' ? 'b' : 'a';
+        // A host element whose parent did not re-render keeps the props object it was committed with.
+        const layerProps = (tabId: string) => screen.findByTestId(`split-canvas-retained-content-${tabId}`)?.props;
+        const otherBefore = layerProps(otherId);
+        expect(otherBefore).toBeTruthy();
+
+        await act(async () => { navigation.dispatch({ type: 'setTarget', tabId: focusedId,
+            target: { kind: 'sessions', params: { anchor: focusedId, q: 'x' } } }); });
+
+        expect(layerProps(otherId)).toBe(otherBefore);
+    });
+
+    it.each([10, 400])('mounts member layers only for presented tabs, independent of %i restored tabs', async (tabCount) => {
+        let initial = createWorkspaceState(restoredTab('restored-0'));
+        for (let index = 1; index < tabCount; index++) {
+            initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: restoredTab(`restored-${index}`) });
+        }
+        const screen = await renderWorkspace(initial);
+        const prefix = 'split-canvas-retained-content-';
+        const layers = () => screen.root.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
+            && node.props.testID.startsWith(prefix)).map(node => String(node.props.testID).slice(prefix.length)).sort();
+        const last = `restored-${tabCount - 1}`;
+        expect(layers()).toEqual([last]);
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        await act(async () => { navigation.activateTab('group:1', 'restored-0'); });
+        await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe('restored-0'); });
+        // The visited tab keeps its layer (its retained state); unvisited tabs still mount nothing.
+        expect(layers()).toEqual(['restored-0', last].sort());
+    });
+
+    // A hidden Session layer protects its transcript from retention eviction for as long as it is mounted, so
+    // hidden Session layers stay within the transcript retention keep count (3 by default); older ones unmount
+    // and a revisit remounts from the persisted draft and viewport.
+    it('keeps only the most recently presented hidden Session layers mounted', async () => {
+        const sessionTab = (id: string) => ({ id, target: { kind: 'session', params: { id } }, pinned: true, preview: false });
+        let initial = createWorkspaceState(restoredTab('list'));
+        for (let index = 0; index < 6; index++) {
+            initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: sessionTab(`s${index}`) });
+        }
+        initial = reduceWorkspaceState(initial, { type: 'activateTab', groupId: 'group:1', tabId: 'list' });
+        const screen = await renderWorkspace(initial);
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        const mountedSessions = () => screen.root.findAllByType('StatefulRouteBodyProbe')
+            .map(node => String(node.props.tabId)).filter(id => id.startsWith('s')).sort();
+        for (let index = 0; index < 6; index++) {
+            await act(async () => { navigation.activateTab('group:1', `s${index}`); });
+            await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe(`s${index}`); });
+        }
+        await settle(() => { expect(mountedSessions()).toEqual(['s2', 's3', 's4', 's5']); });
+        // Non-Session tabs keep their retained layer.
+        expect(screen.root.findAllByType('StatefulRouteBodyProbe').some(node => node.props.tabId === 'list')).toBe(true);
+
+        await act(async () => { navigation.activateTab('group:1', 's0'); });
+        await settle(() => { expect(mountedSessions()).toEqual(['s0', 's3', 's4', 's5']); });
+    });
+
+    it('renders only the two switched tabs per tab switch, leaving a third parked tab quiet', async () => {
+        let initial = createWorkspaceState(restoredTab('a'));
+        for (const id of ['b', 'c']) initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: restoredTab(id) });
+        const screen = await renderWorkspace(initial);
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        for (const id of ['a', 'b', 'c']) await act(async () => { navigation.activateTab('group:1', id); });
+        await settle(() => { expect(screen.root.findAllByType('StatefulRouteBodyProbe')).toHaveLength(3); });
+        const commits = createRenderCommitCounter();
+        const stop = screen.subscribe(commits.commit);
+        // A host whose parent did not re-render keeps the props object it was committed with.
+        const parkedHostProps = () => screen.root.findAll(node => node.type === DestinationInstanceHost && node.props.tabId === 'a')[0]?.props;
+        const perSwitch: { a: number; aHost: number; b: number; c: number; commits: number }[] = [];
+        for (const id of ['b', 'c', 'b', 'c']) {
+            const before = new Map(bodyRenders);
+            const hostBefore = parkedHostProps();
+            commits.reset();
+            await act(async () => { navigation.activateTab('group:1', id); });
+            await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe(id); });
+            const delta = (tabId: string) => (bodyRenders.get(tabId) ?? 0) - (before.get(tabId) ?? 0);
+            perSwitch.push({ a: delta('a'), aHost: parkedHostProps() === hostBefore ? 0 : 1, b: delta('b'), c: delta('c'), commits: commits.read().commits });
+        }
+        stop();
+        // Programmatic activation publishes at transition priority (9389dc83e49). It takes four shell
+        // commits, with one render each for the shown and hidden bodies and zero work for the parked tab.
+        expect(perSwitch).toEqual(Array.from({ length: 4 }, () => ({ a: 0, aHost: 0, b: 1, c: 1, commits: 4 })));
+    });
+
+    it('paints the pressed tab before the revealed body commits, with the owner current at once', async () => {
+        let initial = createWorkspaceState(restoredTab('a'));
+        for (const id of ['b', 'c']) initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: restoredTab(id) });
+        const screen = await renderWorkspace(initial);
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        for (const id of ['a', 'b', 'c']) await act(async () => { navigation.activateTab('group:1', id); });
+        await settle(() => { expect(screen.root.findAllByType('StatefulRouteBodyProbe')).toHaveLength(3); });
+        // One frame per commit: the strip's selected tab, the shown body, and what the workspace owner says.
+        const frames: { strip: string | undefined; shown: string[]; owner: string }[] = [];
+        const stop = screen.subscribe(() => {
+            const strip = screen.root.findAll(node => typeof node.type !== 'string'
+                && node.props?.group?.id === 'group:1' && typeof node.props.group.activeTabId === 'string')[0]?.props.group.activeTabId;
+            const shown = screen.root.findAllByType('StatefulRouteBodyProbe').filter(node => node.props.focused).map(node => node.props.tabId);
+            frames.push({ strip, shown, owner: stateOf(screen).groups['group:1'].activeTabId });
+        });
+        // Exercise the strip's real press and registered Action. Direct activateTab instead enters the
+        // transition-priority programmatic path (9389dc83e49).
+        await screen.pressByTestIdAsync('workspace-tab-b');
+        await settle(() => { expect(screen.root.findAllByType('StatefulRouteBodyProbe').filter(node => node.props.focused)
+            .map(node => node.props.tabId)).toEqual(['b']); });
+        stop();
+        const press = frames.findIndex(frame => frame.strip === 'b');
+        // The press commit carries the strip (and the owner's value, which Save/Send read) but not the heavy reveal.
+        expect(frames[press], JSON.stringify(frames)).toEqual({ strip: 'b', shown: ['c'], owner: 'b' });
+        expect(frames.findIndex(frame => frame.shown.includes('b')), JSON.stringify(frames)).toBeGreaterThan(press);
+    });
+
+    it('re-renders a member layer when its tab changes', async () => {
+        const screen = await renderWorkspace(initialState());
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        await act(async () => { navigation.activateTab('group:1', 'a'); });
+        await settle(() => { expect(screen.root.findAllByType('StatefulRouteBodyProbe').length).toBeGreaterThan(0); });
+        const focusedId = stateOf(screen).groups['group:1'].activeTabId;
+        const layerProps = (tabId: string) => screen.findByTestId(`split-canvas-retained-content-${tabId}`)?.props;
+        const before = layerProps(focusedId);
+        await act(async () => { navigation.dispatch({ type: 'setTarget', tabId: focusedId,
+            target: { kind: 'sessions', params: { anchor: focusedId, q: 'y' } } }); });
+        expect(stateOf(screen).tabs[focusedId].target.params.q).toBe('y');
+        expect(layerProps(focusedId)).not.toBe(before);
+    });
+});
+
+describe('WorkspaceShell desktop presentation', () => {
+    it('presents a destination body without the workspace tab chrome', async () => {
+        const screen = await renderWorkspace(initialState());
+        const { navigation } = screen.root.findByType('WorkspaceStateProbe').props;
+        await act(async () => { navigation.activateTab('group:1', 'a'); });
+        await act(async () => { navigation.activateTab('group:1', 'b'); });
+        await settle(() => { expect(screen.root.findAllByType('StatefulRouteBodyProbe')).toHaveLength(2); });
+        const catalog = navigation.catalog;
+        await screen.update(<Harness catalog={catalog} presentation="destination" />);
+        await settle(() => {
+            expect(screen.root.findAllByType('StatefulRouteBodyProbe').map(node => node.props.tabId)).toEqual(['b']);
+            expect(screen.findAllByTestId('workspace-tab-b')).toHaveLength(0);
+        });
+    });
+    it('unmounts the source body and strip entry while retaining the tab for return', async () => {
+        const screen = await renderWorkspace(initialState());
+        await settle(() => { expect(screen.root.findAllByType('StatefulRouteBodyProbe').some(node => node.props.tabId === 'b')).toBe(true); });
+        const navigation = screen.root.findByType('WorkspaceStateProbe').props.navigation;
+        await act(async () => { navigation.dispatch({ type: 'setPresentation', tabId: 'b', presentation: { windowId: 'destination-window' } }); });
+        await settle(() => {
+            expect(screen.root.findAllByType('StatefulRouteBodyProbe').some(node => node.props.tabId === 'b')).toBe(false);
+            expect(screen.findAllByTestId('workspace-tab-b')).toHaveLength(0);
+            expect(screen.root.findAllByType('StatefulRouteBodyProbe').some(node => node.props.tabId === 'a' && node.props.focused)).toBe(true);
+        });
+        expect(stateOf(screen).groups['group:1'].tabIds).toEqual(['a', 'b']);
+        expect(stateOf(screen).tabs.b.presentation).toEqual({ windowId: 'destination-window' });
+        await act(async () => { navigation.dispatch({ type: 'setPresentation', tabId: 'b', presentation: null }); });
+        await settle(() => { expect(screen.root.findAllByType('StatefulRouteBodyProbe').some(node => node.props.tabId === 'b')).toBe(true); });
+    });
+});
+
+describe('WorkspaceShell tab scale', () => {
+    it.each([39, 389].flatMap(tabCount => (['existing', 'preview'] as const).map(mode => ({ tabCount, mode }))))(
+        'keeps Credentials navigation and idle work independent of $tabCount tabs ($mode)', async ({ tabCount, mode }) => {
+        const sessionUtils = await import('@/utils/sessions/sessionUtils');
+        const { sessionListRuntimeClock } = await import('@/hooks/session/sessionListRuntimeClock');
+        const { SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } = await import('@/sync/domains/session/attention/runtimePresentation');
+        const { useEntityDragDropRuntime } = await import('@/components/ui/treeDragDrop/entityDragDropHooks');
+        const { DOCUMENT_BAR_INITIAL_WINDOW_TABS } = await import('@/components/ui/navigation/DocumentTabStrip');
+        const runtimeHook = await renderHook(useEntityDragDropRuntime);
+        const dragRuntime = runtimeHook.getCurrent();
+        await runtimeHook.unmount();
+        // Observation-only spies call through the real derivations. No internal result is substituted.
+        const statuses = vi.spyOn(sessionUtils, 'getSessionStatus');
+        const deadlines = vi.spyOn(sessionUtils, 'readSessionStatusNextRefreshAtMs');
+        const dragSubscriptions = vi.spyOn(dragRuntime, 'subscribe');
+        const pointerSubscriptions = vi.spyOn(dragRuntime, 'subscribePointer');
+        const counters = new Map<() => unknown, ReturnType<typeof createRenderCommitCounter>>();
+        const counter = (read: () => unknown) => {
+            let value = counters.get(read);
+            if (!value) { value = createRenderCommitCounter(); counters.set(read, value); }
+            return value;
+        };
+        let titleReads = 0;
+        let added = 0;
+        let removed = 0;
+        let activeSubscriptions = 0;
+        const commits = createRenderCommitCounter();
+        tabStoreObserver.render = read => counter(read).render();
+        tabStoreObserver.commit = read => counter(read).commit();
+        tabStoreObserver.read = () => { titleReads += 1; };
+        tabStoreObserver.subscribe = (_read, delta) => {
+            activeSubscriptions += delta;
+            if (delta > 0) added += 1; else removed += 1;
+        };
+        tabStoreObserver.enabled = true;
+        const readCounts = () => {
+            const rows = [...counters.values()].map(value => value.read());
+            return { rootCommits: commits.read().commits,
+                rowRenders: rows.reduce((sum, row) => sum + row.renders, 0),
+                rowCommits: rows.reduce((sum, row) => sum + row.commits, 0),
+                rowsRendered: rows.filter(row => row.renders > 0).length,
+                maxRendersPerRow: Math.max(0, ...rows.map(row => row.renders)),
+                titleSnapshotReads: titleReads, subscriptionsAdded: added, subscriptionsRemoved: removed,
+                activeTitleSubscriptions: activeSubscriptions, statusDerivations: statuses.mock.calls.length,
+                deadlineDerivations: deadlines.mock.calls.length,
+                dragSubscriptionsAdded: dragSubscriptions.mock.calls.length,
+                pointerSubscriptionsAdded: pointerSubscriptions.mock.calls.length };
+        };
+        const reset = () => {
+            for (const value of counters.values()) value.reset();
+            commits.reset(); titleReads = 0; added = 0; removed = 0;
+            statuses.mockClear(); deadlines.mockClear();
+            dragSubscriptions.mockClear(); pointerSubscriptions.mockClear();
+        };
+        const sessionTabs = tabCount - (mode === 'existing' ? 2 : 1);
+        const settingsTab = (id: string, pageId: string, preview = false) => ({ id, target: { kind: 'settings', params: { pageId } }, pinned: false, preview });
+        let initial = createWorkspaceState(settingsTab('appearance', 'appearance', mode === 'preview'));
+        if (mode === 'existing') initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: settingsTab('credentials', 'connected-services') });
+        for (let index = 0; index < sessionTabs; index += 1) {
+            initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: {
+                id: `scale-${index}`, target: { kind: 'session', params: { id: `scale-${index}` } }, pinned: false, preview: false,
+            } });
+        }
+        initial = reduceWorkspaceState(initial, { type: 'activateTab', groupId: 'group:1', tabId: 'appearance' });
+        let home = '';
+        const { storage } = production[7];
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        const wake = {};
+        try {
+            screen = await renderWorkspace(initial, undefined, { seed: serverId => {
+                home = serverId;
+                storage.setState({ sessionListRowsByServerId: { [home]: Object.fromEntries(Array.from({ length: sessionTabs }, (_, index) => {
+                    const id = `scale-${index}`;
+                    return [id, createSessionListRenderableSessionFixture({ id, active: false, activeAt: 1, presence: undefined })];
+                })) } });
+            } });
+            await settle(() => { expect(screen!.root.findAllByType('StatefulRouteBodyProbe')).toHaveLength(1); });
+            expect(screen.root.findAllByType(DestinationInstanceHost)).toHaveLength(1);
+            expect(screen.findAllHostsByTestId('workspace-tab-scale-0').length).toBeGreaterThan(0);
+            // The bar mounts the tabs near its (not yet measured) viewport: the first window of a long restore.
+            const mountedTabs = Math.min(tabCount, DOCUMENT_BAR_INITIAL_WINDOW_TABS + 1);
+            expect(screen.root.findAll(node => typeof node.type === 'function' && node.type.name === 'DocumentBarTabRow')).toHaveLength(mountedTabs);
+            expect(activeSubscriptions).toBe(mountedTabs);
+            // Tab chrome names a Session only while its tab is in the bar's window: the list-display content
+            // demand (and the hydration it drives) follows the mounted tabs, not every restored Session tab.
+            const { isSessionListRowVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+            const tabDemandedSessions = Array.from({ length: sessionTabs }, (_, index) => `scale-${index}`)
+                .filter(id => isSessionListRowVisible(id, home) && !isSessionListRowVisible(id, home, 'session')).length;
+            expect.soft(tabDemandedSessions).toBeGreaterThan(0);
+            expect.soft(tabDemandedSessions).toBeLessThanOrEqual(mountedTabs);
+            const mount = readCounts();
+            const stop = screen.subscribe(commits.commit);
+            reset();
+            if (mode === 'existing') await screen.pressByTestIdAsync('workspace-tab-credentials');
+            else {
+                const credentials = screen.root.findAll(node => node.props.href === '/settings/connected-services'
+                    && typeof node.props.onPress === 'function')[0];
+                expect(credentials).toBeDefined();
+                await act(async () => { credentials!.props.onPress(); });
+            }
+            await settle(() => {
+                const state = stateOf(screen!);
+                expect(state.tabs[state.groups['group:1'].activeTabId].target).toEqual({ kind: 'settings', params: { pageId: 'connected-services' } });
+                expect(Object.keys(state.groups)).toHaveLength(1);
+                expect(Object.keys(state.tabs)).toHaveLength(tabCount);
+                expect(screen!.root.findAllByType('StatefulRouteBodyProbe')).toHaveLength(mode === 'existing' ? 2 : 1);
+            });
+            const navigation = readCounts();
+            reset();
+            vi.useFakeTimers();
+            await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+            const idle = readCounts();
+            reset();
+            // Another live date/status leaf's real deadline must not recompute this strip's statuses.
+            sessionListRuntimeClock.requestWake(wake, Date.now() + 100);
+            await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+            const unrelatedWake = readCounts();
+            reset();
+            await act(async () => {
+                const rows = storage.getState().sessionListRowsByServerId;
+                storage.setState({ sessionListRowsByServerId: { ...rows, [home]: { ...rows[home],
+                    'scale-0': createSessionListRenderableSessionFixture({ id: 'scale-0', active: true,
+                        // Authored turns settle through lifecycle updates (84295765005). Only this
+                        // observed thinking signal should expire and wake the strip on its own.
+                        activeAt: Date.now(), presence: 'online', thinking: true, thinkingAt: Date.now() }),
+                } } });
+            });
+            const changed = readCounts();
+            const working = () => screen!.findAllByTestId('workspace-tab-scale-0')
+                .some(node => String(node.props.accessibilityLabel ?? node.props['aria-label']).endsWith(', status.working'));
+            expect(working()).toBe(true);
+            reset();
+            await act(async () => { await vi.advanceTimersByTimeAsync(SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1); });
+            const ownDeadline = readCounts();
+            expect(working()).toBe(false);
+            stop();
+            console.info('CREDFREEZE_SCALE', JSON.stringify({ tabCount, mode, sessionTabs, mount, navigation, idle, unrelatedWake, changed, ownDeadline }));
+            expect.soft(idle.rowRenders).toBe(0);
+            expect.soft(idle.statusDerivations).toBe(0);
+            expect.soft(navigation.statusDerivations).toBe(0);
+            // Retargeting keeps the preview's position; activating an existing tab updates the old and new rows.
+            // Neither cost grows with the inventory size.
+            const navigationRows = mode === 'preview' ? 1 : 2;
+            expect.soft(navigation.rowRenders).toBe(navigationRows);
+            expect.soft(navigation.rowCommits).toBe(navigationRows);
+            expect.soft(unrelatedWake.statusDerivations).toBe(0);
+            expect.soft(unrelatedWake.rowRenders).toBe(0);
+            expect(changed.rowRenders).toBeGreaterThan(0);
+            expect(ownDeadline.statusDerivations).toBeGreaterThan(0);
+        } finally {
+            sessionListRuntimeClock.clearWake(wake);
+            await screen?.unmount();
+            tabStoreObserver.enabled = false;
+            vi.useRealTimers();
+        }
+    });
+});
+
 describe('WorkspaceShell', () => {
+    it('presents the retained Home body after browser Back from a public plugin open without remounting either scene', async () => {
+        route.fixturePluginBody = true;
+        const plugin: CompactAppDestination = { kind: 'plugin', container: 'appPage', id: 'plugin:happier.triage:triage',
+            destination: { pluginId: 'happier.triage', localId: 'triage' }, title: 'PRs & Issues', icon: 'note',
+            placement: { kind: 'rail', region: 'plugins' }, activation: 'navigate', order: 10,
+            routePath: '/plugins/happier.triage/triage', availability: 'available' };
+        const detailHref = '/plugins/happier.triage/triage/e%2Chappier.triage%2Cinternal%2Ctask%2Cpersonal%2C0749f3d7-3607-4d64-988a-eb78311506d2';
+        const screen = await renderWorkspace(createWorkspaceState({ id: 'home', target: { kind: 'sessions', params: {} }, pinned: false, preview: false }), undefined, undefined, [plugin]);
+        const body = () => screen.root.findAllByType('StatefulRouteBodyProbe').find(node => node.props.tabId === 'home')!;
+        await settle(() => { expect(body()).toBeDefined(); });
+        await act(async () => { body().props.setDraft('Retained Home'); body().props.setViewport(387); });
+        const mount = body().props.mount;
+        const unmounted = bodyUnmounts;
+        await act(async () => {
+            await openWorkspaceHrefOrElse(detailHref, () => { throw new Error('Public open must reach the mounted workspace'); });
+        });
+        await measureContentSlots(screen);
+        await settle(() => { expect(window.location.pathname).toBe(detailHref); });
+        const pluginTabId = stateOf(screen).groups[stateOf(screen).focusedGroupId].activeTabId;
+        const detailBody = () => screen.root.findAllByType('StatefulRouteBodyProbe').find(node => node.props.tabId === pluginTabId)!;
+        await settle(() => { expect(detailBody()).toBeDefined(); });
+        const detailMount = detailBody().props.mount;
+        const layerIsHidden = (tabId: string) => screen.findHostByTestId(`split-canvas-retained-content-${tabId}`)!
+            .findAll(node => node.props.inert === true && node.props['aria-hidden'] === true
+                && flattenTestStyle(node.props.style).display === 'none').length > 0;
+        expect(body().props.focused).toBe(false);
+        expect(layerIsHidden('home')).toBe(true);
+        expect(detailBody().props.plugin).toBe(true);
+        expect(layerIsHidden(pluginTabId)).toBe(false);
+        await act(async () => { window.history.back(); });
+        await settle(() => {
+            expect(window.location.pathname).toBe('/');
+            expect(body().props).toMatchObject({ mount, draft: 'Retained Home', viewport: 387, focused: true, plugin: false });
+            expect(layerIsHidden('home')).toBe(false);
+            expect(layerIsHidden(pluginTabId)).toBe(true);
+        });
+        expect(bodyUnmounts).toBe(unmounted);
+        await act(async () => { window.history.forward(); });
+        await settle(() => { expect(detailBody().props).toMatchObject({ mount: detailMount, focused: true }); });
+        expect(bodyUnmounts).toBe(unmounted);
+    });
+
+    it.each(['sessions', 'project'] as const)('keeps the %s destination and sidebar across New open, picker and close', async kind => {
+        const target: DestinationRef = kind === 'project'
+            ? { kind, params: { workspaceRefId: 'project-fixture' } }
+            : { kind, params: {} };
+        const screen = await renderWorkspace(createWorkspaceState({ id: 'background', target, pinned: false, preview: false }));
+        const body = () => screen.root.findByType('StatefulRouteBodyProbe');
+        await settle(() => { expect(body()).toBeDefined(); });
+        await act(async () => { body().props.setDraft('Keep this draft'); body().props.setViewport(387); });
+        const mounted = nextBodyMount;
+        const unmounted = bodyUnmounts;
+        const before = body().props.mount;
+        const column = screen.root.findByType('ShellColumnProbe').props;
+        const href = window.location.pathname + window.location.search;
+        for (const pathname of ['/new', '/new/pick/machine', href]) {
+            route.pathname = pathname.split('?')[0]!;
+            await act(async () => { window.history.pushState({}, '', pathname); });
+            expect.soft(bodyUnmounts).toBe(unmounted);
+            expect.soft(nextBodyMount).toBe(mounted);
+            expect(screen.root.findAllByType('StatefulRouteBodyProbe')).toHaveLength(1);
+            expect(body().props).toMatchObject({ mount: before, draft: 'Keep this draft', viewport: 387,
+                focused: true, windowEligible: !pathname.startsWith('/new') });
+            expect(screen.root.findByType('ShellColumnProbe').props).toEqual(column);
+        }
+    });
+
+    it.each(['right', 'down'] as const)('keeps retained clips full width and scopes content, headers, and backdrops to window edges when split %s', async direction => {
+        const screen = await renderWorkspace(initialState(), { left: 16, right: 84, padded: false });
+        await act(async () => { measureCanvas(screen, 1200, 1000); });
+        const body = (tabId: string) => screen.root.findAllByType('StatefulRouteBodyProbe').find(node => node.props.tabId === tabId)!;
+        const frame = (tabId: string) => screen.root.findAllByType(ScreenSafeAreaFrame)
+            .find(node => node.findAllByType('StatefulRouteBodyProbe').some(body => body.props.tabId === tabId));
+        const backdrop = (tabId: string) => {
+            const host = frame(tabId)?.findAll(node => typeof node.type === 'string')[0];
+            return flattenTestStyle(host?.props.style).backgroundColor;
+        };
+        expect(body('b').props.safeArea).toEqual({ left: 16, right: 84, padded: true });
+        expect(body('b').props.bleed).toEqual({ left: 16, right: 84 });
+        expect(backdrop('b')).toBe('tab-b');
+        expect(flattenTestStyle(screen.findHostByTestId('split-canvas-retained-content-b')?.props.style)).toMatchObject({ left: 0, right: 0 });
+        expect(flattenTestStyle(screen.findHostByTestId('workspace-group-group_1')?.props.style))
+            .toMatchObject({ paddingLeft: 16, paddingRight: 84 });
+        const mount = body('b').props.mount;
+        await act(async () => {
+            body('b').props.setDraft('Keep edge-owned draft');
+            screen.findByTestId('workspace-tab-a')?.props.onPress();
+        });
+        await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe('a'); });
+        await act(async () => { screen.findByTestId('workspace-tab-b')?.props.onPress(); });
+        await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe('b'); });
+        expect(backdrop('a')).toBe('tab-a');
+        expect(backdrop('b')).toBe('tab-b');
+        await chooseFromTabMenu(screen, 'b', `workspace-tab-menu-split-${direction}`, () => { expect(Object.keys(stateOf(screen).groups)).toHaveLength(2); });
+        expect(body('a').props.bleed).toEqual({ left: 16, right: direction === 'right' ? 0 : 84 });
+        expect(body('b').props.bleed).toEqual({ left: direction === 'right' ? 0 : 16, right: 84 });
+        const groupId = stateOf(screen).focusedGroupId;
+        await act(async () => { screen.root.findByType('WorkspaceStateProbe').props.navigation.dispatch({ type: 'toggleMaximize', groupId }); });
+        expect(body('b').props.bleed).toEqual({ left: 16, right: 84 });
+        expect(flattenTestStyle(screen.findHostByTestId('split-canvas-retained-content-b')?.props.style)).toMatchObject({ left: 0, right: 0 });
+        await action('workspace.tabs.move', { tabId: 'b', targetGroupId: 'group:1' });
+        expect(body('b').props).toMatchObject({ mount, draft: 'Keep edge-owned draft' });
+        expect(body('b').props.bleed).toEqual({ left: 16, right: 84 });
+    });
+
     it('budgets an honouring editor-first project leaf by the editor minimum', async () => {
         const screen = await renderWorkspace(createWorkspaceState({ id: 'project',
             target: { kind: 'project', params: { workspaceRefId: 'project-fixture' } }, pinned: false, preview: false }));
@@ -204,7 +795,10 @@ describe('WorkspaceShell', () => {
         await act(async () => storage.getState().applyLocalSettings({ paneArrangement: 'session' }, { source: 'ui' }));
         expect(minimum().width).toBe(420);
     });
-    it('shows the registered split-down shortcut in the tab menu and withdraws it when shortcuts are disabled', async () => {
+    it('shows the registered split-down shortcut in the tab menu and withdraws it when that command is disabled', async () => {
+        // DropdownMenu shows key hints only on hardware-keyboard surfaces (dc841a167713).
+        vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: fine)' }));
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         const { KeyHint } = await import('@/components/ui/keyboard/KeyHint');
         const screen = await renderWorkspace(initialState());
         const tab = screen.findAllByTestId('workspace-tab-a').find(node => typeof node.props.onLongPress === 'function');
@@ -214,7 +808,7 @@ describe('WorkspaceShell', () => {
         expect(splitHint()?.map(node => node.props.label)).toEqual(['Alt+Shift+\\']);
 
         const { storage } = production[7];
-        await act(async () => { storage.setState({ settings: { ...storage.getState().settings, keyboardShortcutsV2Enabled: false } }); });
+        await act(async () => { storage.setState({ settings: { ...storage.getState().settings, keyboardShortcutDisabledCommandIdsV1: ['workspace.splitDown'] } }); });
         expect(screen.findByTestId('workspace-tab-menu-split-down')).not.toBeNull();
         expect(splitHint()).toEqual([]);
     });
@@ -233,6 +827,133 @@ describe('WorkspaceShell', () => {
         expect(closeKey.defaultPrevented).toBe(true);
         await settle(() => { expect(stateOf(screen).tabs[openedTab]).toBeUndefined(); });
         expect(stateOf(screen).groups['group:1'].tabIds).toEqual(['a', 'b']);
+    });
+
+    it('keeps a signed-in cold detail frame and pending tab titles through an empty first catalog', async () => {
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { Dimensions } = await import('react-native');
+        const { buildTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
+        const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
+        const { createPluginPagePlacementFixture } = await import('@/dev/testkit/fixtures/pluginPageProjectionFixture');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { AppShellPluginUiProjectionValueProvider } = await import('../plugins/AppShellPluginUiProjection');
+        const { AppPaneProvider } = await import('../panes/AppPaneProvider');
+        const { WorkspaceAppShellProvider } = await import('./WorkspaceAppShellProvider');
+        const { useOptionalWorkspaceNavigation } = await import('./WorkspaceNavigationContext');
+        const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+        const [, { WorkspaceShell }, , , { serializeWorkspaceLayout, workspaceLayoutScopeKey }, { KeyboardShortcutProvider }] = production;
+        const { storage } = production[7];
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+
+        const pluginId = 'happier.triage';
+        const localId = 'triage';
+        const placement = createPluginPagePlacementFixture({
+            pluginId, localId, title: 'PRs & Issues', targetKind: 'app',
+            availability: { state: 'resolving', reason: 'plugin_execution_origin_pending', diagnostics: [] },
+        });
+        const page = { ...placement, display: { ...placement.display, headerStyle: 'toolbar' as const } };
+        const detail = buildPluginAppPageRoutePath({ pluginId, localId, subPath: 'sv,assigned/' + buildTriageEntryRouteSegmentV1({
+            source: { pluginId: 'happier.scm.forge.github', localId: 'pull-requests' },
+            kindId: 'pull-request', collisionScope: 'repository', entryId: '4',
+        }) });
+        const savedPluginTarget = resolveDestinationRefFromHref([], buildPluginAppPageRoutePath({ pluginId, localId }))!;
+        const restored = reduceWorkspaceState(createWorkspaceState({
+            id: 'restored-prs', target: savedPluginTarget, pinned: false, preview: false,
+        }), { type: 'openTab', groupId: 'group:1', tab: { id: 'restored-store', target: { kind: 'plugins', params: {} }, pinned: false, preview: false } });
+
+        function Shell() {
+            const navigation = useOptionalWorkspaceNavigation();
+            if (!navigation?.active) return null;
+            return <><WorkspaceShell catalog={navigation.catalog} />
+                {React.createElement('ActiveWorkspace', { state: navigation.state })}</>;
+        }
+        const noop = () => {};
+        const credentials = { token: createServedHomeAccountToken('plugin-sign-in', true) };
+        function app(stage: 'signed-out' | 'pending' | 'empty' | 'filled') {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            return <InjectedAuthProvider credentials={stage === 'signed-out' ? null : credentials}>
+                <KeyboardShortcutProvider handlers={{}}><AppPaneProvider>
+                    <AppShellPluginUiProjectionValueProvider declarationReady={stage !== 'pending'} value={{
+                        pluginUiProjection: stage === 'filled'
+                            ? { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: { [page.id]: page } }
+                            : stage === 'empty' ? EMPTY_PLUGIN_UI_PROJECTION : null,
+                        pluginBrowserProjection: null, accountLifetime, phase: 'establishing', interactionEnabled: false,
+                        machineId: null, serverId: accountLifetime?.scope.serverId ?? null, platform: 'web',
+                        clientExecutableActivation: { status: 'establishing' },
+                        reloadConnectedAccountProjection: noop, reloadClientExecutables: noop,
+                    }}><WorkspaceAppShellProvider><Shell /></WorkspaceAppShellProvider></AppShellPluginUiProjectionValueProvider>
+                </AppPaneProvider></KeyboardShortcutProvider>
+            </InjectedAuthProvider>;
+        }
+
+        const screen = await renderScreen(app('signed-out'));
+        try {
+            expect(screen.root.findAllByType('ActiveWorkspace')).toHaveLength(0);
+            restoreLocks = installBrowserStorageLockBoundary();
+            installDisconnectedServerSocketBoundary();
+            fixture = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://cold-plugin-sign-in.test',
+                accountId: 'plugin-sign-in', credentials, currentAccount: true, settings: { workspaceTabsSyncEnabled: false } }], route: () => undefined });
+            disconnect = await fixture.restoreActiveConnection();
+            const scope = storage.getState().profileScope!;
+            workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...scope, windowId: WINDOW_ID }), serializeWorkspaceLayout(restored));
+            storage.setState({ isDataReady: true });
+            window.history.replaceState(null, '', detail);
+            route.pathname = detail;
+
+            const state = () => screen.root.findByType('ActiveWorkspace').props.state as WorkspaceState;
+            const frame = () => screen.root.findAllByProps({ role: 'tabpanel' })
+                .find(node => node.props.testID?.startsWith('workspace-retained-'));
+            const hasTabTitle = (title: string) => screen.root.findAll(node => node.props.accessibilityRole === 'tab')
+                .some(node => node.findAllByProps({ children: title }).length > 0);
+            const inspect = () => ({
+                hasUnavailableTab: hasTabTitle('common.unavailable'),
+                splitVisible: !!screen.findByTestId('plugin-app-page-loading-detail-skeleton'),
+            });
+
+            // The renderer has no layout engine. Read the painted split's top offset from the
+            // retained slot and the in-flow header band ahead of it, relative to the shell sheet.
+            const splitTop = () => {
+                expect(screen.findHostByTestId('multi-pane-details-docked')).not.toBeNull();
+                const layer = screen.findHostByTestId('split-canvas-retained-content-restored-prs');
+                const bar = screen.findHostByTestId('app-stack-header-actions');
+                return Number(flattenTestStyle(layer?.props.style).top)
+                    + Number(flattenTestStyle(bar?.props.style).paddingTop ?? 0);
+            };
+
+            await screen.update(app('pending'));
+            await settle(() => expect(state()).toBeDefined());
+            await act(async () => {
+                screen.findByTestId('split-canvas-content-slot-group:1')?.props.onLayout({ nativeEvent: {
+                    layout: { x: 0, y: 32, width: 1440, height: 820 },
+                } });
+            });
+            await settle(() => expect(frame()).toBeDefined());
+            await settle(() => expect(inspect().splitVisible).toBe(true));
+            const pendingFrame = frame();
+            const pending = inspect();
+            const pendingTop = splitTop();
+            await screen.update(app('empty'));
+            const empty = inspect();
+            const emptyTop = splitTop();
+            const stayedMountedWhileEmpty = frame() === pendingFrame;
+            await screen.update(app('filled'));
+            await settle(() => expect(hasTabTitle('PRs & Issues')).toBe(true));
+            await settle(() => expect(screen.findHostByTestId('plugin-page-identity-toolbar:happier.triage')).not.toBeNull());
+
+            const mountedTop = splitTop();
+            expect([pendingTop, emptyTop]).toEqual([mountedTop, mountedTop]);
+            expect({
+                pending, empty, stayedMountedWhileEmpty, stayedMountedWhenFilled: frame() === pendingFrame,
+                addressedTab: state().groups[state().focusedGroupId].activeTabId,
+            }).toEqual({
+                pending: { hasUnavailableTab: false, splitVisible: true },
+                empty: { hasUnavailableTab: false, splitVisible: true },
+                stayedMountedWhileEmpty: true, stayedMountedWhenFilled: true, addressedTab: 'restored-prs',
+            });
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('moves a singleton plugin tab into a split and leaves a new-tab target in its empty source', () => {
@@ -284,17 +1005,27 @@ describe('WorkspaceShell', () => {
         await act(async () => {
             body('restored-0').props.setDraft('Keep the newly visited draft');
             body('restored-0').props.setViewport(92);
-            screen.findByTestId('workspace-tab-restored-49')?.props.onPress();
         });
+        // The bar mounts the tabs near its viewport: scroll to the end for the last tab.
+        const scrollBarTo = async (tabIndex: number) => act(async () => {
+            for (const scroller of screen.root.findAll(node => (node.type as unknown) === 'ScrollView' && node.props.horizontal === true && typeof node.props.onScroll === 'function')) {
+                scroller.props.onScroll({ nativeEvent: { contentOffset: { x: tabIndex * 146, y: 0 }, contentSize: { width: 50 * 146, height: 30 }, layoutMeasurement: { width: 600, height: 30 } } });
+            }
+        });
+        await scrollBarTo(49);
+        await act(async () => { screen.findByTestId('workspace-tab-restored-49')?.props.onPress(); });
         await settle(() => { expect(stateOf(screen).groups['group:1'].activeTabId).toBe('restored-49'); });
         expect(screen.root.findAllByType(DestinationInstanceHost).map((node) => [node.props.tabId, node.props.visible, node.props.focused]))
             .toEqual([['restored-0', false, false], ['restored-49', true, true]]);
         expect(body('restored-49').props).toMatchObject({ mount: lastMount, draft: 'Keep the restored draft', viewport: 387 });
         expect(body('restored-0').props).toMatchObject({ mount: firstMount, draft: 'Keep the newly visited draft', viewport: 92 });
+        await scrollBarTo(0);
         await chooseFromTabMenu(screen, 'restored-0', 'workspace-tab-menu-pin', () => { expect(stateOf(screen).tabs['restored-0'].pinned).toBe(true); });
         expect(stateOf(screen).tabs['restored-0']).toMatchObject({ pinned: true, preview: false });
+        await scrollBarTo(49);
         await chooseFromTabMenu(screen, 'restored-49', 'workspace-tab-menu-pin', () => { expect(stateOf(screen).tabs['restored-49'].pinned).toBe(true); });
         expect(stateOf(screen).tabs['restored-49']).toMatchObject({ pinned: true, preview: false });
+        await scrollBarTo(0);
         await chooseFromTabMenu(screen, 'restored-0', 'workspace-tab-menu-close', () => { expect(stateOf(screen).tabs['restored-0']).toBeUndefined(); });
         expect(stateOf(screen).tabs['restored-0']).toBeUndefined();
         expect(stateOf(screen).groups['group:1'].activeTabId).toBe('restored-49');

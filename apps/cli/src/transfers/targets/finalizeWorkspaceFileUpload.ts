@@ -1,7 +1,7 @@
 import { constants } from 'fs';
 import { copyFile, mkdir, rm, stat } from 'node:fs/promises';
 import { dirname } from 'path';
-import { commitGuardedFileReplace } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import {
   CrossDeviceMoveSourceCleanupError,
@@ -45,8 +45,11 @@ export async function finalizeWorkspaceFileUpload(input: Readonly<{
   sizeBytes: number;
   fileOperations?: WorkspaceFileFinalizeOperations | null;
 }>): Promise<UploadTransferFinalizeResult> {
-  if (input.overwrite || input.expectedHash !== undefined) {
-    const result = await commitGuardedFileReplace({ destPath: input.destPath, expectation: input.expectedHash,
+  const source = currentWorkspaceSource();
+  // A target receives host-staged bytes only through its guarded publication (absent = create-new).
+  if (input.overwrite || input.expectedHash !== undefined || source.kind !== 'local') {
+    const result = await source.replaceFile({ destPath: input.destPath,
+      expectation: input.overwrite || input.expectedHash !== undefined ? input.expectedHash : null,
       source: { kind: 'staged', path: input.tempPath, sha256: input.sha256 }, fileOperations: input.fileOperations ?? undefined,
       prepareCommit: input.fileOperations?.prepareCommit });
     if (result.success) return { success: true, path: input.destDisplayPath, sizeBytes: input.sizeBytes };
@@ -68,9 +71,9 @@ export async function finalizeWorkspaceFileUpload(input: Readonly<{
 
   if (destStats) {
     if (destStats.isDirectory()) {
-      return { success: false, error: 'Cannot overwrite a directory with a file', keepSession: true };
+      return { success: false, error: 'Cannot overwrite a directory with a file', errorCode: 'EISDIR', keepSession: true };
     }
-    return { success: false, error: 'Destination already exists', keepSession: true };
+    return { success: false, error: 'Destination already exists', errorCode: 'EEXIST', keepSession: true };
   }
 
   const copyFileOperation = input.fileOperations?.copyFile ?? copyFile;
@@ -80,7 +83,7 @@ export async function finalizeWorkspaceFileUpload(input: Readonly<{
   } catch (error) {
     const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : null;
     if (code === 'EEXIST') {
-      return { success: false, error: 'Destination already exists', keepSession: true };
+      return { success: false, error: 'Destination already exists', errorCode: 'EEXIST', keepSession: true };
     }
     throw error;
   }

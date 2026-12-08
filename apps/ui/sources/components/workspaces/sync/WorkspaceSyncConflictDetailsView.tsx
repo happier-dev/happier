@@ -1,6 +1,7 @@
+import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import * as React from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 import { useUnistyles } from 'react-native-unistyles';
 import type {
     ReadWorkspaceSyncFileResultV1,
@@ -9,7 +10,7 @@ import type {
     WorkspaceSyncConflictResolutionResultV1,
     WorkspaceSyncEntryExpectationV1,
     WorkspaceSyncPathSelectionV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { areWorkspaceSyncEntryExpectationsEqual } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
@@ -18,6 +19,8 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { Text } from '@/components/ui/text/Text';
@@ -32,14 +35,15 @@ import {
     subscribeWorkspaceSyncConflicts,
 } from '@/sync/domains/sessionHandoff/workspaceSyncConflictStore';
 import { projectLoadedWorkspaceSyncConflicts, buildReviewedWorkspaceSyncResolution, isReviewedWorkspaceSyncResolutionCurrent, resolveWorkspaceSyncComparisonText } from '@/sync/domains/sessionHandoff/workspaceSyncConflictReviewModel';
-import { useWorkspaceSyncRelationshipSummaries, resolveWorkspaceSyncStatusScope } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
+import { useWorkspaceSyncRelationshipSummaries, resolveWorkspaceSyncStatusScope, resolveWorkspaceSyncSummaryStateLabel } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
 import { refreshWorkspaceSyncStatuses } from '@/sync/domains/sessionHandoff/workspaceSyncStatusStore';
-import { resolveWorkspaceSyncErrorTranslationKey, resolveWorkspaceSyncModeTranslationKey, resolveWorkspaceSyncRelationshipStateLabel } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
+import { formatWorkspaceSyncRelationshipTitle, presentWorkspaceSyncFailure, readWorkspaceSyncErrorCode, resolveWorkspaceSyncErrorTranslationKey, resolveWorkspaceSyncModeTranslationKey, type WorkspaceSyncFailurePresentation } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
-import { seedAndOpenNewSession } from '@/components/sessions/new/newSessionSeedComposer';
+import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { invokeDesktopHost, isDesktopHost } from '@/utils/platform/desktopHost';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX } from '@/utils/platform/viewportClass';
 
 export function usesWorkspaceSyncSplitComparison(width: number): boolean {
@@ -91,19 +95,35 @@ function previewLabel(preview: ReadWorkspaceSyncFileResultV1 | null): string {
     }
 }
 
+type ConflictFailure = Readonly<{
+    message: string;
+    technicalDetails?: WorkspaceSyncFailurePresentation['technicalDetails'];
+}>;
+
+type SelectedPreview = Readonly<{
+    phase: 'idle' | 'loading' | 'refreshing' | 'ready' | 'error';
+    value: ReadWorkspaceSyncFileResultV1 | null;
+    failure?: ConflictFailure;
+}>;
+
+function ConflictFailureNotice(props: Readonly<{ failure: ConflictFailure; testID: string }>) {
+    return <>
+        <Text accessibilityLiveRegion="polite">{props.failure.message}</Text>
+        {props.failure.technicalDetails?.length ? <ItemGroupRowPositionBoundary>
+            <TechnicalDetailsDisclosure testID={props.testID} title={t('approvals.technicalDetails')}
+                lines={props.failure.technicalDetails} />
+        </ItemGroupRowPositionBoundary> : null}
+    </>;
+}
+
 export function useSelectedPreview(input: Readonly<{
     controllerMachineId: string;
     serverId?: string | null;
     path: string | null;
     workspaceRefId: string | null;
     entry: WorkspaceSyncEntryExpectationV1 | null;
-}>): Readonly<{ phase: 'idle' | 'loading' | 'refreshing' | 'ready' | 'error'; value: ReadWorkspaceSyncFileResultV1 | null }> {
-    const [state, setState] = React.useState<Readonly<{
-        key: string;
-        identity: string;
-        phase: 'loading' | 'refreshing' | 'ready' | 'error';
-        value: ReadWorkspaceSyncFileResultV1 | null;
-    }> | null>(null);
+}>): SelectedPreview {
+    const [state, setState] = React.useState<(SelectedPreview & Readonly<{ key: string; identity: string }>) | null>(null);
     const identity = input.path && input.workspaceRefId
         ? JSON.stringify([input.controllerMachineId, input.serverId, input.path, input.workspaceRefId]) : null;
     const key = input.path && input.workspaceRefId && input.entry?.kind === 'file'
@@ -131,9 +151,13 @@ export function useSelectedPreview(input: Readonly<{
             const preview = result.versions.find((version) => version.preview?.workspaceRefId === input.workspaceRefId)?.preview?.preview ?? null;
             setState((previous) => ({ key, identity, phase: preview ? 'ready' : 'error',
                 value: preview ?? (previous?.identity === identity ? previous.value : null) }));
-        }, () => {
-            if (current) setState((previous) => ({ key, identity, phase: 'error',
-                value: previous?.identity === identity ? previous.value : null }));
+        }, (error: unknown) => {
+            if (!current) return;
+            const failure = presentWorkspaceSyncFailure(error);
+            setState((previous) => ({ key, identity, phase: 'error',
+                value: previous?.identity === identity ? previous.value : null,
+                ...(failure ? { failure } : {}),
+            }));
         });
         return () => { current = false; controller.abort(); };
     }, [input.controllerMachineId, input.path, input.serverId, input.workspaceRefId, identity, key]);
@@ -179,16 +203,18 @@ function selectionLabel(decision: WorkspaceSyncPathSelectionV1): string {
 
 function WorkspaceSyncRecoveryLocation(props: Readonly<{
     path: string;
+    serverId?: string | null;
     machineId: string | null;
     machineLabel: string;
 }>) {
+    const actionExecution = useMountedActionExecution(props.serverId);
     const localMachineId = useLocalDaemonControl().status?.machineId ?? null;
     const canReveal = isDesktopHost() && localMachineId !== null && localMachineId === props.machineId;
     return <View style={{ gap: 8 }}>
         <Item title={t('workspaceSync.review.recoveryNeeded')}
             subtitle={`${props.machineLabel} · ${props.path}`} copy={props.path} subtitleLines={0} showChevron={false} />
         {canReveal ? <RoundButton size="normal" display="inverted" title={t('workspaceSync.legacyRecovery.openFolder')}
-            onPress={() => { void invokeDesktopHost('system_tasks_open_log_path', { path: props.path }); }} /> : null}
+            onPress={() => { void actionExecution.execute('relay.runtime.open_path', { path: props.path }); }} /> : null}
     </View>;
 }
 
@@ -223,7 +249,14 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
         ]),
     ]);
     const [inspection, setInspection] = React.useState<Readonly<{ scopeKey: string; value: WorkspaceSyncConflictInspectRpcResultV1 }> | null>(null);
-    const [inspectionPhase, setInspectionPhase] = React.useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+    const [inspectionState, setInspectionState] = React.useState<
+        | Readonly<{ phase: 'idle' | 'loading' | 'ready' }>
+        | Readonly<{ phase: 'error'; scopeKey: string; path: string; failure: ConflictFailure }>
+    >({ phase: 'idle' });
+    const inspectionPhase = inspectionState.phase;
+    const inspectionFailure = inspectionState.phase === 'error'
+        && inspectionState.scopeKey === inspectionScopeKey && inspectionState.path === selectedPath
+        ? inspectionState.failure : null;
     const [inspectionRevision, refreshInspection] = React.useReducer((value: number) => value + 1, 0);
     const [sourceWorkspaceRefId, setSourceWorkspaceRefId] = React.useState<string | null>(props.approvedRequest?.source.workspaceRefId ?? null);
     const [selectedTargetWorkspaceRefIds, setSelectedTargetWorkspaceRefIds] = React.useState<readonly string[] | null>(
@@ -232,7 +265,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
     const [compareWorkspaceRefId, setCompareWorkspaceRefId] = React.useState<string | null>(null);
     const [outcome, setOutcome] = React.useState<WorkspaceSyncConflictResolutionResultV1 | null>(null);
     const visibleOutcome = props.reportedOutcome ?? outcome;
-    const [resolveError, setResolveError] = React.useState<'changed' | 'failed' | null>(null);
+    const [resolveError, setResolveError] = React.useState<ConflictFailure | null>(null);
     const [resolving, setResolving] = React.useState(false);
     const [actionPhase, setActionPhase] = React.useState<'requesting_approval' | 'applying' | null>(null);
     const [reinspectingTerminal, setReinspectingTerminal] = React.useState(false);
@@ -320,7 +353,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
         if (!selectedPath) return;
         const controller = new AbortController();
         let current = true;
-        setInspectionPhase('loading');
+        setInspectionState({ phase: 'loading' });
         void inspectWorkspaceSyncConflict({
             controllerMachineId: currentControllerMachineId,
             serverId: currentServerId,
@@ -329,20 +362,21 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
         }).then((result) => {
             if (!current) return;
             setInspection({ scopeKey: inspectionScopeKey, value: result });
-            setInspectionPhase('ready');
+            setInspectionState({ phase: 'ready' });
             if (reinspectAfterTerminalRef.current) {
                 reinspectAfterTerminalRef.current = false;
                 setReinspectingTerminal(false);
                 setOutcome(null);
                 setResolveError(null);
             }
-        }, () => {
-            if (current) {
-                setInspectionPhase('error');
-                if (reinspectAfterTerminalRef.current) {
-                    reinspectAfterTerminalRef.current = false;
-                    setReinspectingTerminal(false);
-                }
+        }, (error: unknown) => {
+            if (!current) return;
+            setInspectionState({ phase: 'error', scopeKey: inspectionScopeKey, path: selectedPath,
+                failure: presentWorkspaceSyncFailure(error) ?? { message: t('workspaceSync.review.inspectionUnavailable') },
+            });
+            if (reinspectAfterTerminalRef.current) {
+                reinspectAfterTerminalRef.current = false;
+                setReinspectingTerminal(false);
             }
         });
         return () => { current = false; controller.abort(); };
@@ -410,11 +444,12 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
         if (!selected?.machineId || !selected.rootPath || !selected.serverId) return;
         const versions = currentInspection.versions.map((version) =>
             `${version.endpointWorkspaceRefIds.map(endpointLabel).join(' · ')} — ${entryLabel(version.entry)}`).join('\n');
-        seedAndOpenNewSession({
+        openSessionAuthoringSeed({
             seed: {
                 prompt: t('workspaceSync.review.askAgentPrompt', { path: selectedPath, versions }),
                 placement: { kind: 'exactTarget', serverId: selected.serverId, machineId: selected.machineId, directory: selected.rootPath },
             },
+            accountLifetime: accountBinding,
             scope: accountBinding.scope,
             isCurrent: () => accountBinding.isCurrent(),
             navigateToNewSession: ({ draftId, machineId, directory, spawnServerId, worktree }) => {
@@ -484,8 +519,13 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
             refresh();
         } catch (error: unknown) {
             if (!isCurrentRequest()) return;
-            const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
-            setResolveError(code === 'conflict_changed' ? 'changed' : 'failed');
+            const code = readWorkspaceSyncErrorCode(error);
+            const failure = presentWorkspaceSyncFailure(error);
+            setResolveError({
+                message: code === 'conflict_changed' ? t('workspaceSync.resolve.changedBody')
+                    : failure?.message ?? t('errors.operationFailed'),
+                technicalDetails: failure?.technicalDetails,
+            });
             if (code === 'conflict_changed') refresh();
         } finally {
             if (isCurrentRequest()) {
@@ -502,27 +542,70 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
     const selectedKeepAlternatives = currentInspection && sourceId
         ? buildReviewedWorkspaceSyncResolution({ inspection: currentInspection, sourceWorkspaceRefId: sourceId,
             selectedTargetWorkspaceRefIds: targetIds, relationshipIds, strategy: 'keep_both' }) : null;
+    const backToConflicts = () => {
+        returnToRowRef.current = true;
+        returnedPathRef.current = selectedPath;
+        rowFocusRef.current = null;
+        setSelectedPath(null);
+    };
+    const chooseSource = (id: string) => {
+        setSourceWorkspaceRefId(id);
+        setSelectedTargetWorkspaceRefIds((previous) => previous?.filter((targetId) => targetId !== id) ?? null);
+    };
+    const toggleTarget = (workspaceRefId: string) => {
+        setSelectedTargetWorkspaceRefIds((previous) => {
+            const current = previous ?? targetIds;
+            return current.includes(workspaceRefId) ? current.filter((id) => id !== workspaceRefId) : [...current, workspaceRefId];
+        });
+    };
+    const canAskAgent = Boolean(accountBinding?.isCurrent() && sourceId && endpointFor(sourceId)?.workspaceRef?.rootPath);
+    const draftCommands: CurrentUiContextLocalCommand[] = [];
+    if (selectedPath) {
+        if (!props.approvedRequest) draftCommands.push({ key: 'back', title: t('common.back'), invoke: backToConflicts });
+        if (currentInspection) {
+            for (const version of currentInspection.versions) {
+                const id = sourceId && version.endpointWorkspaceRefIds.includes(sourceId) ? sourceId : version.endpointWorkspaceRefIds[0]!;
+                if (!props.approvedRequest) draftCommands.push({ key: `source:${id}`,
+                    title: `${t('workspaceSync.review.versions')}: ${version.endpointWorkspaceRefIds.map(endpointLabel).join(' · ')}`,
+                    invoke: () => chooseSource(id) });
+            }
+            for (const version of currentInspection.versions) {
+                const id = version.endpointWorkspaceRefIds[0]!;
+                if (currentInspection.versions.length > 2 && !version.endpointWorkspaceRefIds.includes(sourceId ?? '')) {
+                    draftCommands.push({ key: `compare:${id}`, title: t('workspaceSync.review.compareNamedVersion', { name: endpointLabel(id) }),
+                        invoke: () => setCompareWorkspaceRefId(id) });
+                }
+            }
+            if (!props.approvedRequest && currentInspection.endpoints.length > 2) {
+                for (const endpoint of currentInspection.endpoints.filter((endpoint) => endpoint.workspaceRefId !== sourceId)) {
+                    if (eligibleTargetIds.includes(endpoint.workspaceRefId) || targetIds.includes(endpoint.workspaceRefId)) {
+                        draftCommands.push({ key: `target:${endpoint.workspaceRefId}`, title: `${t('workspaceSync.review.chooseTargets')}: ${endpointLabel(endpoint.workspaceRefId)}`,
+                            invoke: () => toggleTarget(endpoint.workspaceRefId) });
+                    }
+                }
+            }
+            if (!props.approvedRequest && sourceId && canAskAgent) draftCommands.push({ key: 'ask-agent', title: t('workspaceSync.review.askAgent'), invoke: askAgent });
+        }
+    }
+    useCurrentUiContextLocalCommands(draftCommands, { contextKey: JSON.stringify([inspectionScopeKey, selectedPath]) });
     const selectedDetail = selectedPath ? (
             <View style={props.embedded ? undefined : { flex: 1 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, padding: theme.space.s12 }}>
-                    {!props.approvedRequest ? <IconButton iconName="arrow-left" accessibilityLabel={t('common.back')} onPress={() => {
-                        returnToRowRef.current = true;
-                        returnedPathRef.current = selectedPath;
-                        rowFocusRef.current = null;
-                        setSelectedPath(null);
-                    }} /> : null}
+                    {!props.approvedRequest ? <IconButton iconName="arrow-left" accessibilityLabel={t('common.back')} onPress={backToConflicts} /> : null}
                     <Text numberOfLines={2} style={{ flex: 1 }}>{selectedPath}</Text>
                     <IconButton iconName="arrow-clockwise" accessibilityLabel={t('workspaceSync.actions.refresh')} onPress={refresh} />
                 </View>
                 <ScrollView scrollEnabled={!props.embedded} style={props.embedded ? undefined : { flex: 1 }} contentContainerStyle={{ paddingBottom: theme.space.s24 }}>
                     {inspectionPhase === 'loading' ? <Text style={{ padding: theme.space.s16 }}>{t('common.loading')}</Text> : null}
-                    {inspectionPhase === 'error' ? <Text accessibilityLiveRegion="polite" style={{ padding: theme.space.s16 }}>{t('workspaceSync.review.inspectionUnavailable')}</Text> : null}
+                    {inspectionFailure ? <View style={{ padding: theme.space.s16 }}>
+                        <ConflictFailureNotice failure={inspectionFailure} testID="workspace-sync-conflict-inspection-technical-details" />
+                    </View> : null}
                     {props.approvedRequest && inspectionPhase === 'ready' && !approvedCurrent ? <Text accessibilityLiveRegion="polite"
-                        style={{ padding: theme.space.s16, color: theme.colors.state.warning.foreground }}>
+                        style={{ padding: theme.space.s16, color: theme.colors.state.warning.textForeground }}>
                         {t('workspaceSync.resolve.changedBody')}
                     </Text> : null}
                     {!selectedRow || invalidated || !projection.coverage.complete || !currentInspection?.coverage.complete ? (
-                        <Text accessibilityLiveRegion="polite" style={{ padding: theme.space.s16, color: theme.colors.state.warning.foreground }}>
+                        <Text accessibilityLiveRegion="polite" style={{ padding: theme.space.s16, color: theme.colors.state.warning.textForeground }}>
                             {t('workspaceSync.review.coverageIncomplete')}
                         </Text>
                     ) : null}
@@ -562,10 +645,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                             accessibilityRole={props.approvedRequest ? undefined : 'radio'}
                                             accessibilityChecked={props.approvedRequest ? undefined : id === sourceId}
                                             mode={props.approvedRequest ? 'info' : undefined}
-                                            onPress={props.approvedRequest ? undefined : () => {
-                                                setSourceWorkspaceRefId(id);
-                                                setSelectedTargetWorkspaceRefIds((previous) => previous?.filter((targetId) => targetId !== id) ?? null);
-                                            }}
+                                            onPress={props.approvedRequest ? undefined : () => chooseSource(id)}
                                         />
                                         {currentInspection.versions.length > 2 && !version.endpointWorkspaceRefIds.includes(sourceId ?? '') ? (
                                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s8 }}>
@@ -589,12 +669,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                         accessibilityRole={editable ? 'checkbox' : undefined}
                                         accessibilityChecked={editable ? selected : undefined}
                                         mode={editable ? 'interactive' : 'info'}
-                                        onPress={editable ? () => setSelectedTargetWorkspaceRefIds((previous) => {
-                                            const current = previous ?? targetIds;
-                                            return current.includes(endpoint.workspaceRefId)
-                                                ? current.filter((id) => id !== endpoint.workspaceRefId)
-                                                : [...current, endpoint.workspaceRefId];
-                                        }) : undefined} />;
+                                        onPress={editable ? () => toggleTarget(endpoint.workspaceRefId) : undefined} />;
                                 })}
                             </ItemGroup> : null}
                             {!props.approvedRequest && currentInspection.endpoints.filter((endpoint) => endpoint.outcome !== 'observed').length > 0 ? <ItemGroup title={t('workspaceSync.review.notReviewed')}>
@@ -606,13 +681,17 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                             </ItemGroup> : null}
                             <ItemGroup title={t('workspaceSync.review.comparison')}>
                                 <Item title={sourceId ? endpointLabel(sourceId) : t('workspaceSync.review.unknown')}
-                                    subtitle={sourceVersion ? entryLabel(sourceVersion.entry) : t('workspaceSync.review.unknown')} mode="info" />
+                                    subtitle={sourceVersion ? entryLabel(sourceVersion.entry) : t('workspaceSync.review.unknown')} mode="info"
+                                    bottomElement={sourcePreview.failure ? <ConflictFailureNotice failure={sourcePreview.failure}
+                                        testID="workspace-sync-conflict-preview-technical-details" /> : null} />
                                 <Item title={compareId ? endpointLabel(compareId) : t('workspaceSync.review.unknown')}
-                                    subtitle={compareVersion ? entryLabel(compareVersion.entry) : t('workspaceSync.review.unknown')} mode="info" />
+                                    subtitle={compareVersion ? entryLabel(compareVersion.entry) : t('workspaceSync.review.unknown')} mode="info"
+                                    bottomElement={comparePreview.failure ? <ConflictFailureNotice failure={comparePreview.failure}
+                                        testID="workspace-sync-conflict-comparison-technical-details" /> : null} />
                                 {sourcePreview.phase === 'refreshing' || comparePreview.phase === 'refreshing'
                                     || (sourcePreview.phase === 'error' && sourcePreview.value)
                                     || (comparePreview.phase === 'error' && comparePreview.value)
-                                    ? <Text accessibilityLiveRegion="polite" style={{ paddingHorizontal: theme.space.s16, color: theme.colors.state.warning.foreground }}>
+                                    ? <Text accessibilityLiveRegion="polite" style={{ paddingHorizontal: theme.space.s16, color: theme.colors.state.warning.textForeground }}>
                                         {t('workspaceSync.previewUnavailable')}
                                     </Text> : null}
                                 {comparisonText ? (
@@ -654,6 +733,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                     subtitle={[resultLabel(endpoint.status), 'errorCode' in endpoint ? endpoint.errorCode : null].filter(Boolean).join(' · ')} mode="info" />)}
                                 {visibleOutcome.endpoints.flatMap((endpoint) => endpoint.status === 'recovery_needed' ? [
                                     <WorkspaceSyncRecoveryLocation key={`recovery:${endpoint.workspaceRefId}`}
+                                        serverId={currentServerId}
                                         path={endpoint.recoveryPath}
                                         machineId={endpointFor(endpoint.workspaceRefId)?.workspaceRef?.machineId ?? null}
                                         machineLabel={endpointLabel(endpoint.workspaceRefId)} />,
@@ -668,6 +748,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                     copy={preserved.path} subtitleLines={0} mode="info" />)}
                                 {visibleOutcome.preserved?.flatMap((preserved) => preserved.outcome.status === 'recovery_needed' ? [
                                     <WorkspaceSyncRecoveryLocation key={`preserved-recovery:${preserved.alternativeIndex}`}
+                                        serverId={currentServerId}
                                         path={preserved.outcome.recoveryPath}
                                         machineId={endpointFor(preserved.destinationWorkspaceRefId)?.workspaceRef?.machineId ?? null}
                                         machineLabel={endpointLabel(preserved.destinationWorkspaceRefId)} />,
@@ -679,9 +760,9 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                             loading={inspectionPhase === 'loading'} disabled={inspectionPhase === 'loading'}
                             onPress={refresh} />
                     </View> : null}
-                    {resolveError ? <Text accessibilityLiveRegion="polite" style={{ padding: theme.space.s16 }}>
-                                {resolveError === 'changed' ? t('workspaceSync.resolve.changedBody') : t('errors.operationFailed')}
-                            </Text> : null}
+                    {resolveError ? <View style={{ padding: theme.space.s16 }}>
+                        <ConflictFailureNotice failure={resolveError} testID="workspace-sync-conflict-resolution-technical-details" />
+                    </View> : null}
                 </ScrollView>
                 {!props.approvedRequest && currentInspection && sourceId ? <View style={{ padding: theme.space.s12, gap: theme.space.s8 }}>
                     <Text numberOfLines={2}>{endpointLabel(sourceId)} · {sourceVersion ? entryLabel(sourceVersion.entry) : t('workspaceSync.review.unknown')}</Text>
@@ -708,7 +789,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                             title={t('workspaceSync.review.keepAlternatives')}
                             disabled={!canResolve || resolving}
                             onPress={() => { void resolve(sourceId, 'keep_both'); }} /> : null}
-                        {accountBinding?.isCurrent() && endpointFor(sourceId)?.workspaceRef?.rootPath
+                        {canAskAgent
                             ? <RoundButton size="normal" display="inverted" title={t('workspaceSync.review.askAgent')}
                                 onPress={askAgent} /> : null}
                     </View>
@@ -737,15 +818,13 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                 {summaries.map((summary) => {
                     const mode = resolveWorkspaceSyncModeTranslationKey(summary.relationship.mode);
                     const error = summary.status?.errorCode ? resolveWorkspaceSyncErrorTranslationKey(summary.status.errorCode) : null;
+                    // Named and stated exactly as its row on the page that opened it.
                     return <Item key={summary.relationshipId}
-                        title={`${summary.alpha.name} · ${summary.beta.name}`}
+                        title={formatWorkspaceSyncRelationshipTitle({ alphaLabel: summary.alpha.name, betaLabel: summary.beta.name,
+                            mode: summary.relationship.mode })} titleLines={2}
                         subtitle={[summary.relationshipId === props.resource.initialRelationshipId ? t('workspaceSync.error.needsAttention') : null,
-                            mode ? t(mode) : t('workspaceSync.unknownMode'), t(resolveWorkspaceSyncRelationshipStateLabel({
-                            enabled: summary.relationship.enabled,
-                            statusState: summary.status?.state,
-                            errorCode: summary.status?.errorCode,
-                            statusPhaseHasError: false,
-                        })), error ? t(error) : null].filter(Boolean).join(' · ')}
+                            mode ? t(mode) : t('workspaceSync.unknownMode'), t(resolveWorkspaceSyncSummaryStateLabel(summary)),
+                            error ? t(error) : null].filter(Boolean).join(' · ')}
                         mode="info" />;
                 })}
             </ItemGroup>
@@ -770,7 +849,8 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                 {scopes.length > 0 && projection.coverage.complete && !invalidated && projection.rows.length === 0
                     ? <Item title={t('workspaceSync.noConflicts')} mode="info" /> : null}
                 {scopes.length === 0 || !projection.coverage.complete || invalidated
-                    ? <Item title={t('workspaceSync.review.coverageIncomplete')} mode="info" /> : null}
+                    // A sentence, not a name: it is read whole, never clipped at the narrow sheet width.
+                    ? <Item title={t('workspaceSync.review.coverageIncomplete')} titleLines={0} mode="info" /> : null}
                 {snapshots.flatMap(({ scope, snapshot }) => snapshot.hasMore ? [<Item key={`more:${scope.relationshipId}`}
                     title={t('workspaceSync.review.moreOnLink', { name: relationshipLabel(scope.relationshipId) })}
                     loading={snapshot.phase === 'loading_more' || snapshot.phase === 'refreshing'}

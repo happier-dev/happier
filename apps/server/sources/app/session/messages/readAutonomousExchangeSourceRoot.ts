@@ -5,18 +5,29 @@ import type { AutonomousExchangeRootV1 } from '@happier-dev/protocol/sessions/me
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
 
+export const AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT = {
+    localId: true,
+    acceptedTurnId: true,
+    targetExecutionRunId: true,
+    inputAdmissionReceipt: true,
+    turnStartWitnessId: true,
+    autonomousExchangeRootSessionId: true,
+    autonomousExchangeRootLocalId: true,
+} as const;
+
 type SourceInput = Readonly<{
     localId: string | null;
     acceptedTurnId: string | null;
     targetExecutionRunId: string | null;
     inputAdmissionReceipt: unknown;
+    turnStartWitnessId: string | null;
     autonomousExchangeRootSessionId: string | null;
     autonomousExchangeRootLocalId: string | null;
 }>;
 
 export type AutonomousExchangeRoot = AutonomousExchangeRootV1;
 
-function readAutonomousExchangeRootReceiptForAccount(value: unknown, accountId: string, sessionId: string): SessionInputAdmissionReceiptV1 | null {
+export function readAutonomousExchangeRootReceiptForAccount(value: unknown, accountId: string, sessionId: string): SessionInputAdmissionReceiptV1 | null {
     const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(value);
     return receipt.success && (receipt.data.issuer === 'authenticatedAccount'
         ? receipt.data.actorAccountId === accountId
@@ -27,6 +38,26 @@ function readAutonomousExchangeRootReceiptForAccount(value: unknown, accountId: 
 /** A receiving Account controls its own admitted root, never a foreign actor. */
 export function isAutonomousExchangeRootReceiptForAccount(value: unknown, accountId: string, sessionId: string): boolean {
     return readAutonomousExchangeRootReceiptForAccount(value, accountId, sessionId) !== null;
+}
+
+export function isDirectAutonomousExchangeRootReceipt(receipt: SessionInputAdmissionReceiptV1 | null): boolean {
+    return receipt !== null && !receipt.followDeliveryV1 && !receipt.followSources && !receipt.followRelations
+        && (receipt.issuer === 'authenticatedAccount' || !receipt.discussionAddressing);
+}
+
+/** A person-message wake can run before the source's provider acceptance arrives. */
+export async function readCommittedPersonFollowRootInTx(tx: Tx, input: Readonly<{
+    accountId: string; sourceSessionId: string; sourceMessage: { localId: string; seq: number };
+}>): Promise<AutonomousExchangeRoot | undefined> {
+    const { accountId, sourceSessionId, sourceMessage } = input;
+    const message = await tx.sessionMessage.findUnique({
+        where: { sessionId_localId: { sessionId: sourceSessionId, localId: sourceMessage.localId },
+            seq: sourceMessage.seq, session: { accountId }, messageRole: 'user',
+            sidechainId: null, targetExecutionRunId: null, autonomousExchangeCause: null },
+        select: { inputAdmissionReceipt: true },
+    });
+    const receipt = readAutonomousExchangeRootReceiptForAccount(message?.inputAdmissionReceipt, accountId, sourceSessionId);
+    if (isDirectAutonomousExchangeRootReceipt(receipt)) return { sessionId: sourceSessionId, localId: sourceMessage.localId };
 }
 
 /** Foreign causes join the receiver's current local input/root, not the sender's private lineage. */
@@ -48,8 +79,7 @@ export async function readReceiverAutonomousExchangeRootInTx(tx: Tx, input: Read
             if (!candidate) return null;
             const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(candidate.inputAdmissionReceipt);
             if (candidate.localId && receipt.success && receipt.data.issuer === 'authenticatedAccount'
-                && receipt.data.actorAccountId === input.accountId && !receipt.data.followDeliveryV1
-                && !receipt.data.followSources && !receipt.data.followRelations) {
+                && receipt.data.actorAccountId === input.accountId && isDirectAutonomousExchangeRootReceipt(receipt.data)) {
                 return { sessionId: input.sessionId, localId: candidate.localId };
             }
             beforeSeq = candidate.seq;
@@ -79,11 +109,20 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
 }>): Promise<Readonly<{ status: 'found'; root: AutonomousExchangeRoot }>
     | Readonly<{ status: 'unavailable' | 'invalid' }>> {
     let root: AutonomousExchangeRoot | null = null;
-    if (input.sourceInputs.length === 0) return { status: 'unavailable' };
+    // An accepted original can share the provider's Turn as represented context.
+    // When present, the start witness identifies which input supplied that Turn's root.
+    const witnessedTurns = new Set<string>();
+    for (const sourceInput of input.sourceInputs) {
+        if (sourceInput.acceptedTurnId && sourceInput.turnStartWitnessId === sourceInput.acceptedTurnId) {
+            witnessedTurns.add(sourceInput.acceptedTurnId);
+        }
+    }
     for (const sourceInput of input.sourceInputs) {
         if (sourceInput.targetExecutionRunId !== null) return { status: 'unavailable' };
         if (!sourceInput.acceptedTurnId || input.expectedTurnId
             && sourceInput.acceptedTurnId !== input.expectedTurnId) return { status: 'invalid' };
+        if (witnessedTurns.has(sourceInput.acceptedTurnId)
+            && sourceInput.turnStartWitnessId !== sourceInput.acceptedTurnId) continue;
         const inheritedSessionId = sourceInput.autonomousExchangeRootSessionId;
         const inheritedLocalId = sourceInput.autonomousExchangeRootLocalId;
         if ((inheritedSessionId === null) !== (inheritedLocalId === null)) return { status: 'invalid' };
@@ -92,8 +131,7 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
         // Protected CLI originals use Machine admission too. Their accepted,
         // exact Account/Session receipt is already an owned root; this does not
         // turn a Follow or Discussion carrier into a new person input.
-        const directOriginal = receipt && (receipt.issuer === 'authenticatedAccount'
-            || !receipt.followDeliveryV1 && !receipt.followSources && !receipt.followRelations && !receipt.discussionAddressing);
+        const directOriginal = isDirectAutonomousExchangeRootReceipt(receipt);
         let candidate = inheritedSessionId && inheritedLocalId
             ? { sessionId: inheritedSessionId, localId: inheritedLocalId }
             : directOriginal && sourceInput.localId

@@ -1,14 +1,19 @@
+// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { access, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
+import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
+import { buildRemoteQaBrowserStopCommand, resolveRemoteStackStatePaths } from '../dev_targets/remote_commands.mjs';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { spawnDetachedInlineNodeTestProcess } from '../../testkit/core/spawn_test_process.mjs';
-import { completeInterruptedStackStopBeforeStart, stopStackWithEnv as stopStackWithEnvImpl } from './stop.mjs';
+import { completeInterruptedStackStopBeforeStart, createStackRuntimeCleanupIncompleteError, stopStackWithEnv as stopStackWithEnvImpl } from './stop.mjs';
 import { captureDevTargetSyncFixture } from '../../testkit/core/dev_target_sync.mjs';
 import { runCaptureResult } from '../proc/proc.mjs';
+import { withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { readStackRuntimeStateFile, recordStackRuntimeStart, recordStackRuntimeUpdate } from './runtime_state.mjs';
 import { resolveMutagenSessionName } from '../dev_targets/mutagen_project.mjs';
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
@@ -16,8 +21,8 @@ import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build
 function stopStackWithEnvOwner(input, dependencies = {}) {
   const capture = dependencies.runCaptureResultImpl;
   if (!capture) return stopStackWithEnvImpl(input, dependencies);
-  // Browser cleanup now admits authored source through the same real mirror
-  // owner as ordinary commands. Only the external Mutagen response is a fixture.
+  // Native service retirement can still need synchronization fixtures; browser
+  // retirement contacts its host directly without source preparation.
   return stopStackWithEnvImpl(input, { ...dependencies, runCaptureResultImpl: (command, args, options) =>
     captureDevTargetSyncFixture(command, args) ?? capture(command, args, options) });
 }
@@ -29,7 +34,7 @@ function stopStackWithEnv(input, dependencies = {}) {
     // These external SSH fixtures own native service state, not a browser.
     // Supply the actual browser inventory wire shape while keeping all Stack
     // decisions, retirement, ownership and persistence logic real.
-    if (command === 'ssh' && String(args.at(-1)).includes('qa_browser.mjs --stop-stack')) {
+    if (command === 'ssh' && String(args.at(-1)).includes('qa_browser_retirement.mjs')) {
       return { ok: true, exitCode: 0, out: JSON.stringify({ stackName: input.stackName, pids: [] }), err: '' };
     }
     return capture(command, args, options);
@@ -41,7 +46,7 @@ async function fixture(t, { inheritedTargets = false, targetName = 'linux1' } = 
   const baseDir = join(root, 'test-remote');
   await mkdir(baseDir);
   const target = { name: targetName, platform: 'posix', ssh: `test-${targetName}`, repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
-  const env = { HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'), HAPPIER_STACK_STORAGE_DIR: root };
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: root }), HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'), HAPPIER_STACK_STORAGE_DIR: root };
   await writeFile(join(baseDir, 'dev-targets.json'), JSON.stringify({ version: 1, targets: inheritedTargets ? [] : [target] }));
   if (inheritedTargets) {
     const authority = resolveRuntimeBuildAuthority({ rootDir: root, consumerStackName: 'test-remote', env, createRepoIdentityIfMissing: false });
@@ -57,6 +62,137 @@ async function fixture(t, { inheritedTargets = false, targetName = 'linux1' } = 
     json: true, noDocker: true, autoSweep: false } };
 }
 
+
+for (const dependencyState of ['failed', 'locked']) test(`browser retirement ignores ${dependencyState} dependencies and reclaims only owned processes`, { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t);
+  await rm(f.statePath);
+  const mirror = join(f.baseDir, 'mirror');
+  // A source mirror with no installed packages and a real failed/held
+  // publication. Only the package-manager callback and SSH are external fixtures.
+  const files = [
+    'apps/stack/bin/localSourceRuntimeBootstrap.mjs',
+    'apps/stack/scripts/utils/dev_targets/qa_browser.mjs',
+    'apps/stack/scripts/utils/dev_targets/qa_browser_retirement.mjs',
+    'apps/stack/scripts/utils/proc/ownership.mjs',
+    'apps/stack/scripts/utils/proc/proc.mjs',
+    'apps/stack/scripts/utils/proc/pids.mjs',
+    'apps/stack/scripts/utils/proc/terminate.mjs',
+    'apps/stack/scripts/utils/proc/boundedLog.mjs',
+    'apps/stack/scripts/utils/process/resolveCommandInvocation.mjs',
+    'packages/cli-common/processInstance.mjs',
+    'packages/cli-common/src/process/processLiveness.ts',
+    'packages/cli-common/windowsCommandInvocation.mjs',
+  ];
+  for (const relative of files) {
+    const destination = join(mirror, relative);
+    await mkdir(dirname(destination), { recursive: true });
+    try { await copyFile(new URL(`../../../../../${relative}`, import.meta.url), destination); }
+    catch (error) { if (error.code !== 'ENOENT' || !relative.endsWith('qa_browser_retirement.mjs')) throw error; }
+  }
+  await writeFile(join(mirror, 'package.json'), JSON.stringify({ private: true }));
+  const dependencyEnv = { ...sanitizeStackTestRunnerEnv(process.env), HAPPIER_STACK_HOME_DIR: join(f.baseDir, 'dependency-home'),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
+  const dependencyOptions = { installDir: mirror, env: dependencyEnv };
+  if (dependencyState === 'failed') {
+    await assert.rejects(withDependencyRefresh({ ...dependencyOptions, force: true }, async () => {
+      throw new Error('fixture package manager failed');
+    }), { code: 'HAPPIER_DEPENDENCY_REFRESH_FAILED' });
+  } else {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const holder = withDependencyRefreshLock(dependencyOptions, async () => {
+      entered.resolve(); await release.promise;
+    });
+    t.after(async () => { release.resolve(); await holder; });
+    await Promise.race([entered.promise, holder.then(() => assert.fail('writer exited before admission'))]);
+  }
+  let admitted = false;
+  await assert.rejects(withDependencyConsumption({ ...dependencyOptions, wait: false }, () => { admitted = true; }));
+  assert.equal(admitted, false, 'the fixture must really refuse dependency consumption');
+  const preload = join(f.baseDir, 'unrelated-dependency-preload.mjs');
+  const publicationEntered = join(f.baseDir, 'publication-entered');
+  const shellStartup = join(f.baseDir, 'shell-startup');
+  // A host's noninteractive startup can replace a shell exit status. The
+  // cleanup command must preserve unavailable-helper status through that OS boundary.
+  await writeFile(shellStartup, "trap 'exit 1' EXIT\n");
+  await writeFile(preload, `import { writeFileSync } from 'node:fs';
+import { withDependencyConsumption } from ${JSON.stringify(new URL('../proc/dependency_refresh.mjs', import.meta.url).href)};
+writeFileSync(${JSON.stringify(publicationEntered)}, 'entered');
+await withDependencyConsumption({ installDir: ${JSON.stringify(mirror)}, env: { ...process.env,
+  HAPPIER_STACK_HOME_DIR: ${JSON.stringify(dependencyEnv.HAPPIER_STACK_HOME_DIR)} }, wait: false }, () => {});
+`);
+  const healthy = { ...f.target, name: 'reachable', ssh: 'test-reachable', repoDir: mirror };
+  const offline = { ...healthy, name: 'offline', ssh: 'test-offline' };
+  await writeFile(join(f.baseDir, 'dev-targets.json'), JSON.stringify({ version: 1, targets: [healthy, offline] }));
+  const paths = resolveRemoteStackStatePaths(healthy, { stackName: f.input.stackName, runtimeMode: 'controlled' });
+  const profile = join(f.baseDir, 'browser-profile');
+  await mkdir(profile);
+  const children = [];
+  async function browser(stackName, envPath, kind) {
+    const child = spawnTestProcess(process.execPath, ['-e', `
+      const fs = require('node:fs');
+      process.on('SIGTERM', () => { fs.rmSync(${JSON.stringify(profile)}, { recursive: true, force: true }); process.exit(0); });
+      setInterval(() => {}, 1000);
+      console.log('ready');
+    `], { env: { ...sanitizeStackTestRunnerEnv(process.env), NODE_OPTIONS: '', HAPPIER_STACK_STACK: stackName,
+      HAPPIER_STACK_ENV_FILE: envPath, HAPPIER_STACK_PROCESS_KIND: kind }, stdio: ['ignore', 'pipe', 'pipe'] });
+    children.push(child);
+    await once(child.stdout, 'data');
+    return child;
+  }
+  t.after(async () => {
+    for (const child of children) {
+      if (child.exitCode != null || child.signalCode != null) continue;
+      const exited = once(child, 'exit'); child.kill('SIGTERM'); await exited;
+    }
+  });
+  const owned = await browser(f.input.stackName, paths.stackEnvPath, 'browser');
+  const neighbor = await browser(`${f.input.stackName}-neighbor`, paths.stackEnvPath, 'browser');
+  const otherKind = await browser(f.input.stackName, paths.stackEnvPath, 'session');
+  const otherEnv = await browser(f.input.stackName, `${paths.stackEnvPath}-neighbor`, 'browser');
+  const remoteEnv = { ...sanitizeStackTestRunnerEnv(process.env), NODE_OPTIONS: `--import=${preload}`, BASH_ENV: shellStartup };
+  const direct = await runCaptureResult('/bin/bash', ['-c', buildRemoteQaBrowserStopCommand(healthy, { stackName: f.input.stackName })], { env: remoteEnv });
+  assert.equal(direct.ok, true, direct.err);
+  assert.deepEqual(JSON.parse(direct.out), { stackName: f.input.stackName, pids: [owned.pid] });
+  await assert.rejects(access(profile), { code: 'ENOENT' });
+  await assert.rejects(access(publicationEntered), { code: 'ENOENT' });
+  const secondOwned = await browser(f.input.stackName, paths.stackEnvPath, 'browser');
+  let preparation = 0;
+  const captureRemote = async (command, args) => {
+    if (command !== 'ssh') { preparation++; return { ok: false, exitCode: 1, out: '', err: `dependency publication ${dependencyState}` }; }
+    if (args.includes('test-offline')) return { ok: false, exitCode: 255, out: '', err: 'host offline' };
+    return runCaptureResult('/bin/bash', ['-c', args.at(-1)], { env: remoteEnv });
+  };
+  const stopped = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: captureRemote });
+  assert.equal(stopped.finalization.finalized, true);
+  assert.deepEqual(stopped.errors, []);
+  assert.equal(preparation, 0, 'retirement must not consume source synchronization or dependency publication');
+  assert.deepEqual(stopped.browsers.remote, [{ target: 'reachable', stackName: f.input.stackName, pids: [secondOwned.pid] }]);
+  assert.equal(stopped.browsers.warnings[0].code, 'browser_cleanup_unreachable:offline');
+  assert.match(stopped.browsers.warnings[0].error, /host offline/);
+  assert.equal(stopped.browsers.warnings.length, 1);
+  await rm(join(mirror, 'apps/stack/scripts/utils/proc/ownership.mjs'));
+  const incomplete = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: captureRemote });
+  assert.equal(incomplete.finalization.finalized, true, 'an incomplete source helper must settle unavailable');
+  assert.match(incomplete.browsers.warnings.find(warning => warning.code.endsWith(':reachable')).error, /source module missing/);
+  await rm(join(mirror, 'apps/stack/scripts/utils/dev_targets/qa_browser_retirement.mjs'));
+  const unavailable = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: captureRemote });
+  assert.equal(unavailable.finalization.finalized, true, 'an unpublished native helper must remain optional');
+  assert.deepEqual(unavailable.browsers.warnings.map(warning => warning.code).sort(), [
+    'browser_cleanup_unreachable:offline', 'browser_cleanup_unreachable:reachable',
+  ]);
+  assert.match(unavailable.browsers.warnings.find(warning => warning.code.endsWith(':reachable')).error, /helper unavailable/);
+  for (const relative of ['apps/stack/scripts/utils/proc/ownership.mjs', 'apps/stack/scripts/utils/dev_targets/qa_browser_retirement.mjs']) {
+    await copyFile(new URL(`../../../../../${relative}`, import.meta.url), join(mirror, relative));
+  }
+  const recoveredOwned = await browser(f.input.stackName, paths.stackEnvPath, 'browser');
+  const recovered = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: captureRemote });
+  assert.equal(recovered.finalization.finalized, true);
+  assert.deepEqual(recovered.browsers.remote, [{ target: 'reachable', stackName: f.input.stackName, pids: [recoveredOwned.pid] }]);
+  assert.deepEqual(recovered.browsers.warnings.map(warning => warning.code), ['browser_cleanup_unreachable:offline']);
+  for (const child of [neighbor, otherKind, otherEnv]) assert.equal(child.exitCode, null, 'foreign process must survive');
+});
+
 test('unreachable browser target warns without preventing stack stop or reachable browser cleanup', async t => {
   const f = await fixture(t, { targetName: 'linux3' });
   await rm(f.statePath);
@@ -69,8 +205,83 @@ test('unreachable browser target warns without preventing stack stop or reachabl
       : { ok: true, exitCode: 0, out: JSON.stringify({ stackName: f.input.stackName, pids: [1234] }), err: '' } });
   assert.equal(stopped.finalization.finalized, true, 'disposable browser confirmation must not block local stop');
   assert.deepEqual(stopped.errors, []);
-  assert.deepEqual(stopped.browsers.warnings.map(warning => warning.code), ['browser_cleanup_unconfirmed:linux3']);
+  assert.deepEqual(stopped.browsers.warnings.map(warning => warning.code), ['browser_cleanup_unreachable:linux3']);
   assert.deepEqual(stopped.browsers.remote, [{ target: 'linux1', stackName: f.input.stackName, pids: [1234] }]);
+});
+
+for (const exitCode of [255, 1]) test(`browser cleanup failure (${exitCode}) warns and joins the next cleanup boundary`, async t => {
+  const f = await fixture(t, { targetName: 'windows1-linux' });
+  await rm(f.statePath);
+  const reachable = { ...f.target, name: 'reachable', ssh: 'test-reachable' };
+  await writeFile(join(f.baseDir, 'dev-targets.json'), JSON.stringify({ version: 1, targets: [f.target, reachable] }));
+  let unavailable = true;
+  const cleaned = [];
+  const capture = async (_command, args) => {
+    if (unavailable && args.includes('test-windows1-linux')) {
+      return { ok: false, exitCode, out: '', err: 'Connection closed by 127.0.0.1 port 22' };
+    }
+    cleaned.push(args.includes('test-windows1-linux') ? 'windows1-linux' : 'reachable');
+    return { ok: true, exitCode: 0, out: JSON.stringify({ stackName: f.input.stackName, pids: [] }), err: '' };
+  };
+  const first = await stopStackWithEnvOwner(f.input, { runCaptureResultImpl: capture });
+  assert.equal(first.finalization.finalized, true);
+  assert.deepEqual(first.errors, []);
+  assert.deepEqual(first.browsers.warnings.map(w => w.code), [exitCode === 255
+    ? 'browser_cleanup_unreachable:windows1-linux' : 'browser_cleanup_incomplete:windows1-linux']);
+  assert.deepEqual(cleaned, ['reachable']);
+  unavailable = false;
+  cleaned.length = 0;
+  const next = await stopStackWithEnvOwner(f.input, { runCaptureResultImpl: capture });
+  assert.equal(next.finalization.finalized, true);
+  assert.deepEqual(next.browsers.warnings, []);
+  assert.deepEqual(cleaned.sort(), ['reachable', 'windows1-linux']);
+});
+
+test('unreachable browser hosts warn while reachable browsers are reaped and recovered hosts join the next sweep', async t => {
+  const f = await fixture(t, { targetName: 'nl1' });
+  await rm(f.statePath);
+  const names = ['nl1', 'nl3', 'windows1-linux', 'windows2-linux'];
+  const targets = names.map(name => ({ ...f.target, name, ssh: `test-${name}` }));
+  await writeFile(join(f.baseDir, 'dev-targets.json'), JSON.stringify({ version: 1, targets }));
+  let recovered = false;
+  const reaped = [];
+  const capture = async (command, args) => {
+    assert.equal(command, 'ssh');
+    const name = names.find(name => args.includes(`test-${name}`));
+    assert.ok(name, 'cleanup must address a configured worker');
+    if (!recovered && ['windows1-linux', 'windows2-linux'].includes(name)) {
+      return { ok: false, exitCode: 255, out: '', err: 'fixture host unreachable' };
+    }
+    reaped.push(name);
+    return { ok: true, exitCode: 0, out: JSON.stringify({ stackName: f.input.stackName, pids: [1234, 5678] }), err: '' };
+  };
+  const stopped = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: capture });
+  assert.equal(stopped.finalization.finalized, true);
+  assert.deepEqual(stopped.errors, []);
+  assert.deepEqual(stopped.browsers.warnings.map(warning => warning.code).sort(), [
+    'browser_cleanup_unreachable:windows1-linux', 'browser_cleanup_unreachable:windows2-linux',
+  ]);
+  assert.deepEqual(reaped.sort(), ['nl1', 'nl3']);
+  assert.ok(stopped.browsers.remote.every(result => result.pids.length === 2), 'each reachable worker confirms the entire marked browser sweep');
+  recovered = true;
+  reaped.length = 0;
+  const retried = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: capture });
+  assert.equal(retried.finalization.finalized, true);
+  assert.deepEqual(retried.browsers.warnings, []);
+  assert.deepEqual(reaped.sort(), [...names].sort(), 'recovery must not leave a worker excluded from later orphan cleanup');
+});
+
+test('invalid browser cleanup confirmation stays visibly incomplete without refusing stack stop', async t => {
+  const f = await fixture(t);
+  await rm(f.statePath);
+  for (const out of ['not-json', JSON.stringify({ stackName: 'other-stack', pids: [] }),
+    JSON.stringify({ stackName: f.input.stackName, pids: [0] })]) {
+    const stopped = await stopStackWithEnvOwner(f.input, { runCaptureResultImpl: async () => ({ ok: true, exitCode: 0, out, err: '' }) });
+    assert.equal(stopped.finalization.finalized, true);
+    assert.deepEqual(stopped.errors, []);
+    assert.equal(stopped.browsers.remote.length, 0, 'invalid confirmation must never claim browser retirement');
+    assert.equal(stopped.browsers.warnings[0].code, 'browser_cleanup_incomplete:linux1');
+  }
 });
 
 for (const platform of ['posix', 'windows']) {
@@ -119,15 +330,16 @@ for (const platform of ['posix', 'windows']) {
   });
 }
 
-test('reachable browser cleanup failure still prevents stack stop finalization', async t => {
+test('reachable browser cleanup failure is a typed warning without refusing stack stop', async t => {
   const f = await fixture(t);
   await rm(f.statePath);
   const stopped = await stopStackWithEnvOwner(f.input, { runCaptureResultImpl: async () => ({
     ok: false, exitCode: 1, out: '', err: '[dev-targets] browser pid 1234 cleanup unconfirmed: permission_denied',
   }) });
-  assert.equal(stopped.finalization.finalized, false);
-  assert.equal(stopped.finalization.reason, 'browser_cleanup_incomplete');
-  assert.equal(stopped.errors[0].step, 'browsers');
+  assert.equal(stopped.finalization.finalized, true);
+  assert.deepEqual(stopped.errors, []);
+  assert.equal(stopped.browsers.warnings[0].code, 'browser_cleanup_incomplete:linux1');
+  assert.equal(stopped.browsers.warnings[0].retryable, true);
 });
 
 test('unreachable remote retirement finalizes local stop and survives a move to a healthy target until settlement', async t => {
@@ -135,7 +347,7 @@ test('unreachable remote retirement finalizes local stop and survives a move to 
   const runner = spawnDetachedInlineNodeTestProcess(`
     const server = require('node:net').createServer();
     server.listen(0, '127.0.0.1', () => console.log(server.address().port));
-  `, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
+  `, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...sanitizeStackTestRunnerEnv(process.env),
     HAPPIER_STACK_STACK: f.input.stackName,
     HAPPIER_STACK_ENV_FILE: f.input.env.HAPPIER_STACK_ENV_FILE,
     HAPPIER_STACK_PROCESS_KIND: 'infra',
@@ -193,19 +405,45 @@ test('unreachable remote retirement finalizes local stop and survives a move to 
   assert.equal(await readStackRuntimeStateFile(f.statePath), null);
 });
 
-test('ambiguous SSH loss and reachable retirement failure do not permit local finalization', async t => {
+test('non-security host cleanup failures warn while authentication refusal stays fatal', async t => {
   const f = await fixture(t);
   for (const result of [
     { exitCode: 255, err: 'remote process exited with code 255' },
-    { exitCode: 255, err: 'Permission denied (publickey).' },
+    { exitCode: 255, err: 'Permission denied (publickey).', security: true },
     { exitCode: null, signal: 'SIGTERM', err: '' },
     { exitCode: 1, err: 'session_cleanup_incomplete' },
   ]) {
     const stopped = await stopStackWithEnv(f.input, { runCaptureResultImpl: async () => ({ ok: false, ...result }) });
-    assert.equal(stopped.finalization.finalized, false);
-    assert.equal(stopped.finalization.reason, 'remote_cleanup_incomplete');
-    assert.ok((await readStackRuntimeStateFile(f.statePath)).stopRequest);
+    assert.equal(stopped.finalization.finalized, !result.security);
+    if (result.security) assert.equal(stopped.finalization.reason, 'remote_cleanup_incomplete');
+    else {
+      assert.deepEqual(stopped.errors, []);
+      assert.equal(stopped.warnings[0].target, 'linux1');
+      assert.equal(stopped.warnings[0].retryable, true);
+      assert.equal((await readStackRuntimeStateFile(f.statePath)).remoteTargets.linux1.status, 'retirement-pending');
+    }
   }
+});
+
+test('remote Session cleanup refusal becomes a warning and retains target retry custody', async t => {
+  const f = await fixture(t);
+  const daemonSessionsStopped = { ok: false, skipped: false, reason: 'session_cleanup_incomplete',
+    stoppedSessionIds: [], sessionResults: [
+      { sessionId: 'remote-session', result: { status: 'incomplete', reason: 'runner_exit_timeout' } },
+    ] };
+  const stopped = await stopStackWithEnv(f.input, { runCaptureResultImpl: async (_command, args) => ({
+    ok: false, exitCode: 1, out: String(args.at(-1)).includes('stack stop') ? JSON.stringify({ ok: false, stopped: {
+      stackName: f.input.stackName, daemonSessionsStopped,
+      errors: [{ step: 'daemon-sessions', sessionId: 'remote-session', reason: 'runner_exit_timeout',
+        error: 'Session remote-session cleanup incomplete: runner_exit_timeout' }],
+      finalization: { finalized: false, reason: 'session_cleanup_incomplete' },
+    } }) : '',
+  }) });
+  assert.equal(stopped.finalization.finalized, true);
+  assert.deepEqual(stopped.errors, []);
+  assert.deepEqual(stopped.warnings, [{ code: 'session_cleanup_incomplete', target: 'linux1',
+    sessionId: 'remote-session', reason: 'runner_exit_timeout', retryable: true }]);
+  assert.equal((await readStackRuntimeStateFile(f.statePath)).remoteTargets.linux1.status, 'retirement-pending');
 });
 
 test('recorded remote runtime already gone after interrupted stop is verified retired despite unknown exit status', async t => {
@@ -254,15 +492,15 @@ test('never-started unreachable target releases local stop but preserves unknown
   assert.deepEqual(stopped.remoteRetirementPending.map(item => item.target), ['linux1']);
 });
 
-test('a retirement transport failure still blocks stop when the fresh probe reaches a surviving remote runtime', async t => {
+test('a surviving remote runtime keeps retry custody without refusing local stop', async t => {
   const f = await fixture(t);
   const stopped = await stopStackWithEnv(f.input, { runCaptureResultImpl: async (_command, args) =>
     String(args.at(-1)).includes('stack stop')
       ? { ok: false, exitCode: 255, err: 'ssh: connect to host 100.104.26.0 port 22: Connection timed out' }
       : { ok: false, exitCode: 1 } });
-  assert.equal(stopped.finalization.finalized, false, 'reachable unretired Sessions retain custody');
-  assert.equal(stopped.finalization.reason, 'remote_cleanup_incomplete');
-  assert.ok((await readStackRuntimeStateFile(f.statePath)).stopRequest);
+  assert.equal(stopped.finalization.finalized, true);
+  assert.equal((await readStackRuntimeStateFile(f.statePath)).remoteTargets.linux1.status, 'retirement-pending');
+  assert.equal(stopped.warnings[0].retryable, true);
 });
 
 test('parent stop retains remote custody on native Session cleanup failure and retries it through the same owner', async t => {
@@ -281,15 +519,21 @@ test('parent stop retains remote custody on native Session cleanup failure and r
     }
     if (remote.includes('stack stop')) {
       if (cleanupAllowed) nativeAlive = false;
-      return { ok: cleanupAllowed, exitCode: cleanupAllowed ? 0 : 1, err: cleanupAllowed ? '' : 'session_cleanup_incomplete' };
+      return { ok: cleanupAllowed, exitCode: cleanupAllowed ? 0 : 1,
+        out: cleanupAllowed ? '' : JSON.stringify({ ok: false, stopped: {
+          daemonSessionsStopped: { ok: false, sessionResults: [
+            { sessionId: 'pending-session', result: { status: 'incomplete', reason: 'terminal_control_serviceability_retirement_failed' } },
+          ] }, finalization: { finalized: false, reason: 'session_cleanup_incomplete' },
+        } }) };
     }
     return { ok: !nativeAlive, exitCode: nativeAlive ? 1 : 0 };
   };
   const failed = await stopStackWithEnv(f.input, { runCaptureResultImpl: capture });
-  assert.equal(failed.finalization.finalized, false, 'a surviving native role must prevent parent stopped success');
+  assert.equal(failed.finalization.finalized, true, 'a pending item must not refuse the local stop');
+  assert.equal(failed.warnings[0].sessionId, 'pending-session');
   const retained = await readStackRuntimeStateFile(f.statePath);
-  assert.equal(retained.placement.daemon, 'linux1');
-  assert.ok(retained.stopRequest, 'a retry must retain stop custody');
+  assert.equal(retained.remoteTargets.linux1.status, 'retirement-pending');
+  assert.equal(retained.stopRequest, null, 'pending target custody survives a completed local stop');
   assert.equal(nativeAlive, true);
   cleanupAllowed = true;
   const stopped = await stopStackWithEnv(f.input, { runCaptureResultImpl: capture });
@@ -299,12 +543,12 @@ test('parent stop retains remote custody on native Session cleanup failure and r
   assert.equal(commands.filter(command => command.includes('stack stop')).length, 2);
 });
 
-test('parent stop refuses to forget a recorded remote target removed from configuration', async t => {
+test('missing target configuration keeps retry custody without refusing local stop', async t => {
   const f = await fixture(t);
   await writeFile(join(f.baseDir, 'dev-targets.json'), JSON.stringify({ version: 1, targets: [] }));
   const result = await stopStackWithEnv(f.input, { runCaptureResultImpl: async () => assert.fail('no target transport is configured') });
-  assert.equal(result.finalization.finalized, false);
-  assert.equal((await readStackRuntimeStateFile(f.statePath)).placement.daemon, 'linux1');
+  assert.equal(result.finalization.finalized, true);
+  assert.equal((await readStackRuntimeStateFile(f.statePath)).remoteTargets.linux1.status, 'retirement-pending');
 });
 
 test('parent stop uses the retained native scope before a controlled target reaches readiness', async t => {
@@ -330,7 +574,7 @@ test('parent stop releases recorded local forwards after remote retirement and p
       const server = require('node:net').createServer();
       server.listen(0, '127.0.0.1', () => console.log(server.address().port));
     `, { stdio: ['ignore', 'pipe', 'pipe'], env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: stackName === f.input.stackName ? f.input.env.HAPPIER_STACK_ENV_FILE : join(f.baseDir, 'other-env'),
       HAPPIER_STACK_PROCESS_KIND: 'infra',
@@ -367,7 +611,7 @@ test('parent stop releases recorded local forwards after remote retirement and p
 test('parent stop retires a native target without a healthy source synchronization', async t => {
   const f = await fixture(t);
   let nativeAlive = true;
-  const result = await stopStackWithEnvImpl(f.input, { runCaptureResultImpl: async (commandName, args) => {
+  const result = await stopStackWithEnv(f.input, { runCaptureResultImpl: async (commandName, args) => {
     if (commandName === 'mutagen' || args.includes('mutagen')) return { ok: false, exitCode: 1, err: 'beta transition problem' };
     const command = String(args.at(-1));
     if (command.includes('stack stop')) {
@@ -378,7 +622,7 @@ test('parent stop retires a native target without a healthy source synchronizati
   } });
   assert.equal(nativeAlive, false);
   assert.equal(result.finalization.finalized, true);
-  assert.match(result.browsers.warnings[0].error, /beta transition problem/);
+  assert.deepEqual(result.browsers.warnings, [], 'browser cleanup does not consume source synchronization');
   assert.equal(await readStackRuntimeStateFile(f.statePath), null);
 });
 
@@ -399,4 +643,27 @@ test('remote stop uses an independent SSH transport when a shared master refuses
   } });
   assert.equal(nativeAlive, false);
   assert.equal(result.finalization.finalized, true);
+});
+
+
+test('one failed remote host does not prevent another recorded host cleanup', async t => {
+  const f = await fixture(t);
+  const healthy = { ...f.target, name: 'healthy', ssh: 'test-healthy' };
+  await writeFile(join(f.baseDir, 'dev-targets.json'), JSON.stringify({ version: 1, targets: [f.target, healthy] }));
+  await recordStackRuntimeUpdate(f.statePath, { remoteTargets: { healthy: {
+    services: { daemon: true }, status: 'running', serviceStatus: { daemon: 'running' },
+  } } });
+  let healthyStopped = false;
+  const stopped = await stopStackWithEnv(f.input, { runCaptureResultImpl: async (_command, args) => {
+    if (args.includes('test-linux1')) return { ok: false, exitCode: 255, err: 'remote transport closed after dispatch' };
+    if (String(args.at(-1)).includes('stack stop')) { healthyStopped = true; return { ok: true, exitCode: 0 }; }
+    return { ok: false, exitCode: 1 };
+  } });
+  assert.equal(stopped.finalization.finalized, true);
+  assert.equal(healthyStopped, true);
+  assert.deepEqual(stopped.errors, []);
+  assert.equal(stopped.warnings[0].target, 'linux1');
+  const retained = await readStackRuntimeStateFile(f.statePath);
+  assert.equal(retained.remoteTargets.linux1.status, 'retirement-pending');
+  assert.equal(retained.remoteTargets.healthy, undefined);
 });

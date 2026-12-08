@@ -3,7 +3,8 @@ import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/scr
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook, renderScreen, flushHookEffects, act } from '@/dev/testkit';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import type { Router } from 'expo-router';
@@ -18,8 +19,8 @@ vi.mock('@/text', async () => {
 const sessionAgentInputTheme = {
     colors: {
         state: {
-            success: { foreground: '#0f0' },
-            danger: { foreground: '#f00' },
+            success: { foreground: '#0f0', textForeground: '#075' },
+            danger: { foreground: '#f00', textForeground: '#800' },
         },
     },
 } as const;
@@ -77,6 +78,7 @@ describe('useNewSessionAgentInputPresentation', () => {
             daemonState: null,
             daemonStateVersion: 0,
         };
+        publishMachineActivityForTest([machine]);
         let readiness: MachineSpawnReadiness = { status: 'unknown', machineId: 'm1' };
         let selectedMachineId: string | null = 'm1';
 
@@ -84,8 +86,8 @@ describe('useNewSessionAgentInputPresentation', () => {
             theme: {
                 colors: {
                     state: {
-                        success: { foreground: 'success' },
-                        danger: { foreground: 'danger' },
+                        success: { foreground: 'success', textForeground: 'success-text' },
+                        danger: { foreground: 'danger', textForeground: 'danger-text' },
                     },
                 },
             },
@@ -158,16 +160,21 @@ describe('useNewSessionAgentInputPresentation', () => {
         expect(canAttemptMachineSpawn({ scope, selectedMachineId, machine, spawnReadiness: readiness })).toBe(true);
         // Conversely, a cached ready result must not override current withdrawal.
         readiness = { status: 'ready', machineId: 'm1' };
-        await act(async () => withdrawMachinePresenceForScope(scope));
+        const recoveredMachine = machine;
+        machine = null;
+        await hook.rerender();
         expect(hook.getCurrent().connectionStatus?.text).toBe('newSession.machineUnavailableStatus');
         expect(canAttemptMachineSpawn({ scope, selectedMachineId, machine, spawnReadiness: readiness })).toBe(false);
-        await act(async () => captureMachinePresenceObservation(scope)([machine!.id]));
+        machine = recoveredMachine;
+        await hook.rerender();
         expect(hook.getCurrent().connectionStatus).toBeUndefined();
         machine = { ...machine!, active: false, activeAt: 0 };
+        publishMachineActivityForTest([machine]);
         await hook.rerender();
         expect(hook.getCurrent().connectionStatus?.text).toBe('newSession.machineOfflineInlineTitle');
         expect(canAttemptMachineSpawn({ scope, selectedMachineId, machine, spawnReadiness: readiness })).toBe(false);
         machine = { ...machine, active: true, activeAt: Date.now() };
+        publishMachineActivityForTest([machine]);
         readiness = resolveMachineSpawnReadiness({ scope, selectedMachineId: 'm1', machine, keyAvailable: false, rpcAvailable: true });
         await hook.rerender();
         expect(hook.getCurrent().connectionStatus).toMatchObject({
@@ -183,9 +190,10 @@ describe('useNewSessionAgentInputPresentation', () => {
         machine = readableMachine;
         readiness = resolveMachineSpawnReadiness({ scope, selectedMachineId: 'm1', machine, keyAvailable: false, rpcAvailable: true });
         machine = { ...machine, active: false, activeAt: 0 };
+        publishMachineActivityForTest([machine]);
         readiness = resolveMachineSpawnReadiness({ scope, selectedMachineId: 'm1', machine, keyAvailable: false, rpcAvailable: true });
         await hook.rerender();
-        expect(hook.getCurrent().connectionStatus).toMatchObject({ text: 'newSession.machineOfflineInlineTitle', dotColor: 'danger' });
+        expect(hook.getCurrent().connectionStatus).toMatchObject({ text: 'newSession.machineOfflineInlineTitle', color: 'danger-text', dotColor: 'danger' });
         expect(canAttemptMachineSpawn({ scope, selectedMachineId, machine, spawnReadiness: readiness })).toBe(false);
         machine = null;
         await hook.rerender();
@@ -211,12 +219,12 @@ describe('useNewSessionAgentInputPresentation', () => {
                 collapsedContentPopover: { title: 'MCP', renderContent: () => capturedLabel } };
         };
         let capabilitiesChip = makeMcpChip();
-        const initialParams: Parameters<typeof useNewSessionAgentInputPresentation>[0] = {
+        let initialParams: Parameters<typeof useNewSessionAgentInputPresentation>[0] = {
             theme: {
                 colors: {
                     state: {
-                        success: { foreground: 'success' },
-                        danger: { foreground: 'danger' },
+                        success: { foreground: 'success', textForeground: 'success-text' },
+                        danger: { foreground: 'danger', textForeground: 'danger-text' },
                     },
                 },
             },
@@ -321,6 +329,25 @@ describe('useNewSessionAgentInputPresentation', () => {
         if (typeof renderContent !== 'function') throw new Error('Expected current MCP popover content');
         expect(renderContent({ requestClose: vi.fn(), maxHeight: 300 })).toBe('Second account');
         expect(hook.getCurrent().agentInputExtraActionChips).not.toBe(firstChips);
+        activeAt = 0;
+        initialParams = { ...initialParams, selectedMachine: { ...initialParams.selectedMachine!, active: false,
+            managedInputRuntime: { nativeReady: false, wakeState: 'asleep', newSessionWake: { kind: 'available' } } } };
+        await hook.rerender();
+        expect(hook.getCurrent().connectionStatus?.text).toBe('managedWake.startsOnSend');
+        expect(hook.getCurrent().connectionStatus?.recovery).toBeUndefined();
+        const startingMachine = { ...initialParams.selectedMachine!, managedInputRuntime: {
+            nativeReady: false, wakeState: null, state: 'starting' as const } };
+        const { projectMachineManagedPresence } = await import('@/utils/sessions/machinePresenceLine');
+        const { t } = await import('@/text');
+        initialParams = { ...initialParams, selectedMachine: startingMachine,
+            selectedMachineManagedPresence: projectMachineManagedPresence(startingMachine) };
+        await hook.rerender();
+        expect(hook.getCurrent().connectionStatus?.text).toBe(t('managedWake.starting', { machine: 'host-1' }));
+        const absent = { state: 'resource_absent', word: 'managedPower.resourceAbsent' };
+        initialParams = { ...initialParams, selectedMachineManagedPresence: { online: absent, offline: absent } };
+        await hook.rerender();
+        expect(hook.getCurrent().connectionStatus).toMatchObject({ text: absent.word, recovery: 'machine' });
+        await hook.unmount();
     });
 
     it('exposes automation controls via an action chip (no inline automation section)', async () => {
@@ -345,8 +372,8 @@ describe('useNewSessionAgentInputPresentation', () => {
             theme: {
                 colors: {
                     state: {
-                        success: { foreground: '#0f0' },
-                        danger: { foreground: '#f00' },
+                        success: { foreground: '#0f0', textForeground: '#075' },
+                        danger: { foreground: '#f00', textForeground: '#800' },
                     },
                 },
             },
@@ -445,8 +472,8 @@ describe('useNewSessionAgentInputPresentation', () => {
             theme: {
                 colors: {
                     state: {
-                        success: { foreground: '#0f0' },
-                        danger: { foreground: '#f00' },
+                        success: { foreground: '#0f0', textForeground: '#075' },
+                        danger: { foreground: '#f00', textForeground: '#800' },
                     },
                 },
             },

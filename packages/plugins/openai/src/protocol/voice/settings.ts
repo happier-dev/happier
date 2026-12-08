@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { ProviderConnectionIdSchema } from '@happier-dev/plugin-sdk/providers';
 
 const ModelSelectionSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('pinned'), id: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)) }),
@@ -52,11 +53,14 @@ export const OPENAI_REALTIME_DEFAULT_SETTINGS = Object.freeze({
 });
 
 const OpenAiRealtimeSettingsV1CanonicalSchema = z.strictObject({
+  billingMode: z.optional(z.enum(['byo', 'happier', 'custom'])),
+  providerConnectionId: z.optional(z.union([ProviderConnectionIdSchema, z.literal('')])),
   model: z._default(ModelSelectionSchema, OPENAI_REALTIME_DEFAULT_SETTINGS.model),
   voice: z._default(z.string().check(z.trim(), z.minLength(1), z.maxLength(128)), OPENAI_REALTIME_DEFAULT_SETTINGS.voice),
   instructions: z._default(z.string().check(z.trim(), z.maxLength(10_000)), ''),
   turnDetection: z._default(z.enum(['server_vad', 'semantic_vad', 'manual']), 'server_vad'),
   inputTranscriptionModel: z._default(z.string().check(z.trim(), z.maxLength(128)), ''),
+  endpointUrl: z.optional(z.string().check(z.trim(), z.minLength(1))),
 });
 
 /**

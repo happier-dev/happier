@@ -1,28 +1,37 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { createConnection, createServer } from 'node:net';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
-import { withDependencyRefresh } from './utils/proc/dependency_refresh.mjs';
 import { prepareCommandRepository, renderNativeExecutionProjection } from './utils/dev_targets/native_execution_projection.mjs';
-import { buildRemoteExecCommand, resolveHeavyweightMemoryFloorKiB } from './utils/dev_targets/remote_commands.mjs';
-import { buildNativeAdmissionFixtureEnv, installCliNativeCustodySourceFixture, installNativeAdmissionFixture } from './testkit/core/native_admission_fixture.mjs';
+import { buildRemoteExecCommand, posixQuote, resolveHeavyweightMemoryFloorKiB, resolvePackageCommandPolicy } from './utils/dev_targets/remote_commands.mjs';
+import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installCliNativeCustodySourceFixture, installNativeAdmissionControllerFixture, installNativeAdmissionFixture } from './testkit/core/native_admission_fixture.mjs';
 import { flushDevTargetSync } from './utils/dev_targets/sync_project.mjs';
 import { syncDevTarget } from './utils/dev_targets/executor.mjs';
 import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runtime.mjs';
+import { resolveControlledQaBrowserTarget } from './utils/dev_targets/service_placement.mjs';
+import { HOST_OBSERVATION_PROGRAMS } from './utils/dev_targets/host_observation.mjs';
 import { renderMutagenProject, resolveMutagenSessionName } from './utils/dev_targets/mutagen_project.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
+import { inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from './utils/proc/dependency_refresh.mjs';
+import { isPidAlive } from './utils/proc/pids.mjs';
+import { brokerAddress, createAdmissionBroker } from './utils/proc/admission_broker.mjs';
+import { killProcessTree } from './utils/proc/proc.mjs';
+import { terminateProcessPid } from './utils/proc/terminate.mjs';
+import { readProcessInstanceFingerprintSync } from '../../../packages/cli-common/processInstance.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '..', '..', '..');
-const launcher = join(repoRoot, 'apps', 'stack', 'bin', 'hstack-exec');
+const launcher = process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || join(repoRoot, 'apps', 'stack', 'bin', 'hstack-exec');
 
 // Bootstrap progress is independent of the admitted command's stdout contract.
 function payloadOutput(stdout) {
-  return stdout.replace(/^pnpm \d+\.\d+\.\d+ ready; root archive integrity verified\r?\n/gm, '');
+  return stdout.replace(/^pnpm \d+\.\d+\.\d+ ready(?:; root archive integrity verified)?\r?\n/gm, '');
 }
 
 // OS boundary: systemd 259 expands command operands by default, including
@@ -53,6 +62,7 @@ const executionNeutralEnv = Object.fromEntries(
     'HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE',
     'HAPPIER_HSTACK_DISPATCH_CONTROL',
     'HAPPIER_HSTACK_EXECUTION',
+    'HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED',
     'HAPPIER_TYPECHECK_DISPATCHED',
     'HAPPIER_STACK_CLI_HOME_DIR',
     'HAPPIER_HOME_DIR',
@@ -64,20 +74,136 @@ const executionNeutralEnv = Object.fromEntries(
   ].includes(key)),
 );
 
-async function executable(path, contents) {
+// hstack-exec sends a payload's remote script as a frame: on SSH stdin ahead
+// of the lifetime pipe, or for --tty in a file uploaded first. Most SSH fakes
+// observe or replay the remote command from argv, so restore the argv form for
+// them: perform the upload, read the frame, quote the script back onto
+// custody's final operand and re-execute. Custody's own stdin framing and
+// the argv limit it avoids are covered with rawTransport fakes.
+const sshScriptFrameDecoder = `hstack_frame_last=; for hstack_frame_argument do hstack_frame_last=$hstack_frame_argument; done
+case "$hstack_frame_last" in
+  "umask 077 && mkdir -p -- "*" && cat > "*) exec /bin/sh -c "$hstack_frame_last" ;;
+esac
+case "$hstack_frame_last" in
+  *HAPPIER_REMOTE_EXEC_SCRIPT_STDIN=1*|*HAPPIER_REMOTE_EXEC_SCRIPT_FILE=*)
+    case "$hstack_frame_last" in
+      *HAPPIER_REMOTE_EXEC_SCRIPT_STDIN=1*) hstack_frame_marker='HAPPIER_REMOTE_EXEC_SCRIPT_STDIN=1 ' ;;
+      *) hstack_frame_file=$(printf '%s' "$hstack_frame_last" | sed -n "s/.*HAPPIER_REMOTE_EXEC_SCRIPT_FILE='\\([^']*\\)' .*/\\1/p")
+         hstack_frame_marker="HAPPIER_REMOTE_EXEC_SCRIPT_FILE='$hstack_frame_file' "
+         exec 7<&0 < "$hstack_frame_file"; rm -f -- "$hstack_frame_file" ;;
+    esac
+    IFS= read -r hstack_frame_bytes || exit 255
+    hstack_frame_script=$(dd bs=1 count="$hstack_frame_bytes" 2>/dev/null; printf x)
+    [ -z "\${hstack_frame_file-}" ] || exec <&7 7<&-
+    hstack_frame_script=$(printf '%s' "\${hstack_frame_script%x}" | sed "s/'/'\\"'\\"'/g"; printf x)
+    hstack_frame_count=$#; hstack_frame_index=0
+    for hstack_frame_argument do
+      hstack_frame_index=$((hstack_frame_index + 1))
+      [ "$hstack_frame_index" -eq "$hstack_frame_count" ] || set -- "$@" "$hstack_frame_argument"
+    done
+    shift "$hstack_frame_count"
+    exec "$0" "$@" "\${hstack_frame_last%%"$hstack_frame_marker"*}\${hstack_frame_last#*"$hstack_frame_marker"} '\${hstack_frame_script%x}'" ;;
+esac
+`;
+
+async function executable(path, contents, { rawTransport = false } = {}) {
+  if (path.endsWith('/ssh') && !rawTransport) {
+    contents = contents.replace(/^(#![^\n]*\n)/, `$1${sshScriptFrameDecoder}`);
+  }
   if (path.endsWith('/node')) {
     // These are internal policy/admission owners, even when their argv contains
     // a compiler or test payload that the external executable fixture handles.
-    contents = contents.replace(/^(#![^\n]*\n)/, `$1case "\${1-}:\${2-}" in\n  *native_execution_projection.mjs:--validate-execution-config) exec ${JSON.stringify(process.execPath)} "$@" ;;\nesac\ncase "\${1-}" in\n  *remote_commands.mjs|*workspace_build_admission.mjs|*worker_disk_budget.mjs|*remote_dependency_bootstrap.mjs|*remote_validation_preparation.mjs) exec ${JSON.stringify(process.execPath)} "$@" ;;\nesac\n`);
+    contents = contents.replace(/^(#![^\n]*\n)/, `$1case "\${1-}:\${2-}" in\n  *native_execution_projection.mjs:--validate-execution-config|*native_execution_projection.mjs:--prepare-protocol-exports) exec ${JSON.stringify(process.execPath)} "$@" ;;\nesac\ncase "\${1-}" in\n  *controller_coalescing.mjs|*remote_commands.mjs|*workspace_build_admission.mjs|*admission_client.mjs|*admission_broker.mjs|*worker_disk_budget.mjs|*remote_dependency_bootstrap.mjs|*remote_validation_preparation.mjs) exec ${JSON.stringify(process.execPath)} "$@" ;;\nesac\n`);
   }
   await writeFile(path, contents, 'utf8');
   await chmod(path, 0o755);
+}
+
+async function installObservedWorkerLoginShell(binDir) {
+  // The remote login shell is an OS boundary. Keep prerequisite, compiler-pin
+  // and component-capability logic real; supply its existing worker sample
+  // only where the remote shell would observe that machine's OS resources.
+  await executable(join(binDir, 'bash'), `#!/bin/sh
+if [ "\${1-}" = -lc ]; then
+  case "\${2-}" in
+    *'cpu=$(getconf'*)
+      /usr/bin/awk 'NR==1 {for(i=1;i<=16;i++) printf "%s%s",(i==1?"":" "),$i; printf "\\n%s %s %s %s\\n",($17==""?$7:$17),($18==""?0:$18),($19==""?$8:$19),($20==""?0:$20)}' "$FIXTURE_PROBE_SAMPLE"
+      exit $? ;;
+  esac
+fi
+exec /bin/bash "$@"
+`);
 }
 
 function nativeFixtureRuntime(stackDir) {
   return resolveDevTargetMutagenRuntime({ stackBaseDir: stackDir, sourceDir: repoRoot,
     env: { HAPPIER_STACK_STORAGE_DIR: dirname(stackDir) } });
 }
+
+test('a local payload keeps the dependency generation it starts on until it exits', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-local-retention-', parentDir: dirname(repoRoot) });
+  const owners = fixture.path('apps/stack/scripts/utils/dev_targets');
+  await mkdir(owners, { recursive: true });
+  await writeFile(fixture.path('package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+  await writeFile(fixture.path('pnpm-lock.yaml'), '# local retention fixture\n');
+  await writeFile(fixture.path('pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+  await writeFile(fixture.path('apps/stack/package.json'), JSON.stringify({ name: '@happier-dev/stack' }));
+  await writeFile(join(owners, 'remote_dependency_bootstrap.mjs'), '');
+  // A generation-managed checkout: its root names the current generation.
+  const generation = 'g000000001-0000abcd';
+  await mkdir(fixture.path(`.happier/deps/node_modules/${generation}/node_modules`), { recursive: true });
+  await mkdir(fixture.path('node_modules'), { recursive: true });
+  await symlink(`../.happier/deps/node_modules/${generation}/node_modules`, fixture.path('node_modules/.happier-dependency-generation'));
+  const env = { ...executionNeutralEnv, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, CI: '1',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1',
+    HAPPIER_STACK_HOME_DIR: fixture.path('home'), HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks') };
+  const result = spawnSync('/bin/sh', [launcher, `--repo=${fixture.root}`, '--cwd=.', '--local', '--', 'node', '-e',
+    'console.log("PAYLOAD " + process.pid)'], { cwd: repoRoot, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const pid = /PAYLOAD (\d+)/.exec(result.stdout)?.[1];
+  assert.ok(pid, result.stdout);
+  const records = [];
+  const walk = async dir => { for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) await walk(path);
+    else if (entry.name.startsWith(`retain-${pid}-`)) records.push(JSON.parse(await readFile(path, 'utf8')));
+  } };
+  await walk(fixture.root);
+  assert.deepEqual(records, [{ pid: Number(pid), generation }], 'the payload process registered the generation it started on');
+});
+
+test('a sibling basis prepares its own dependencies on first dispatch even for an unclassified command', { skip: process.platform === 'win32' }, async t => {
+  // L12-JOURNEY-ACCEPT 2026-11-17: `--repo <sibling> -- pnpm --dir packages/tests exec node
+  // scripts/run-vitest-with-heartbeat.mjs …` reached its runner with no node_modules ("vitest not found").
+  const fixture = await createTempFixture(t, { prefix: 'hstack-sibling-first-dispatch-', parentDir: dirname(repoRoot) });
+  const owners = fixture.path('apps/stack/scripts/utils/dev_targets');
+  await mkdir(owners, { recursive: true });
+  await mkdir(fixture.path('packages/tests/scripts'), { recursive: true });
+  await writeFile(fixture.path('package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+  await writeFile(fixture.path('pnpm-lock.yaml'), '# sibling fixture\n');
+  await writeFile(fixture.path('pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n');
+  await writeFile(fixture.path('apps/stack/package.json'), JSON.stringify({ name: '@happier-dev/stack' }));
+  await writeFile(fixture.path('packages/tests/package.json'), JSON.stringify({ name: '@happier-dev/tests' }));
+  await writeFile(fixture.path('packages/tests/scripts/run-vitest-with-heartbeat.mjs'), '');
+  // The sibling checkout's own bootstrap owner (its process boundary) installs its dependencies.
+  await writeFile(join(owners, 'remote_dependency_bootstrap.mjs'), `import { mkdirSync, writeFileSync } from 'node:fs';
+mkdirSync(new URL('../../../../../node_modules', import.meta.url), { recursive: true });
+writeFileSync(new URL('../../../../../node_modules/.installed', import.meta.url), process.argv.slice(2).join(' '));
+`);
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'pnpm', content: `#!${process.execPath}
+const { existsSync } = require('node:fs');
+if (!existsSync(${JSON.stringify(fixture.path('node_modules/.installed'))})) { console.error('Command "vitest" not found'); process.exit(37); }
+console.log('Vitest reached'); process.exit(17);
+` });
+  const env = { ...executionNeutralEnv, PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`, CI: '1',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1',
+    HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks') };
+  const result = spawnSync('/bin/sh', [launcher, `--repo=${fixture.root}`, '--cwd=.', '--local', '--', 'env', 'A=1', 'pnpm',
+    '--dir', 'packages/tests', 'exec', 'node', 'scripts/run-vitest-with-heartbeat.mjs', 'suites/x.test.ts'],
+  { cwd: repoRoot, env, encoding: 'utf8' });
+  assert.equal(result.status, 17, result.stderr);
+  assert.match(result.stdout, /Vitest reached/);
+});
 
 test('sibling basis bootstrap and preparation use the basis UI tool contract', { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-basis-bootstrap-', parentDir: dirname(repoRoot) });
@@ -117,8 +243,10 @@ console.log('Vitest reached'); process.exit(17);
   await withDependencyRefresh({ installDir: fixture.root, componentDir: fixture.path('apps/stack'), env: { ...env,
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' } },
   async () => mkdir(fixture.path('node_modules')));
+  // This historical UI-tool contract uses the plain source integration suite;
+  // the compiler-containing default suite has a separate worker reservation.
   const args = [launcher, `--repo=${fixture.root}`, '--cwd=.', '--local', '--', 'pnpm', '--dir', 'apps/ui',
-    'exec', 'vitest', 'run', 'sources/historical.test.ts'];
+    'exec', 'vitest', 'run', '--config', 'vitest.integration.config.ts', 'sources/historical.test.ts'];
   const result = spawnSync('/bin/sh', args, { cwd: repoRoot, env, encoding: 'utf8' });
   assert.equal(result.status, 17, result.stderr);
   assert.match(result.stdout, /Vitest reached/);
@@ -165,9 +293,13 @@ test('managed pnpm remains visible during native worker preflight and dispatch',
   // SSH availability and remote execution are the system boundary. A worker
   // exposes pnpm only in the canonical provisioner's private install prefix.
   await executable(join(bin, 'ssh'), `#!/bin/sh
+last_argument=; for argument in "$@"; do last_argument=$argument; done
+[ "$last_argument" != : ] || exit 0
 case "$*" in
   *-MNf*|*-O\\ check*) exit 0 ;;
-  *command\\ -v*) case "$*" in *"'pnpm'"*) case "$*" in *'${managedBin}'*) exit 0 ;; *) exit 1 ;; esac ;; esac; exit 0 ;;
+  *command\\ -v*) case "$*" in *"'pnpm'"*) case "$*" in *'${managedBin}'*) ;; *) exit 1 ;; esac ;; esac ;;
+esac
+case "$*" in
   *getconf*) printf '48 0 0.9 100000000 10 0 100000000 100000000 0 0 0 0 0 0 0 linux\\n' ;;
   *) case "$*" in *'${managedBin}'*) printf '12.14.0\\n'; exit 0 ;; *) exit 42 ;; esac ;;
 esac
@@ -179,6 +311,96 @@ esac
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /12\.14\.0/);
+});
+
+test('AUTO shares one prerequisite and load observation per candidate during a concurrent burst', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-probe-burst-' });
+  const bin = fixture.path('bin');
+  const stack = fixture.path('stack');
+  const config = join(stack, 'dev-targets.json');
+  const probes = fixture.path('probes');
+  const ready = fixture.path('ready');
+  await mkdir(bin);
+  await mkdir(stack);
+  await writeFile(ready, 'ready');
+  await writeFile(config, JSON.stringify({ version: 3,
+    targets: ['first', 'second'].map(name => ({ name, platform: 'posix', ssh: name,
+      repoDir: '/worker/repo', cliHomeDir: '/worker/home' })),
+    commandExecution: { mode: 'auto', includeLocal: false, fallback: 'error' } }));
+  await executable(join(bin, 'node'), `#!/bin/sh\nexec ${process.execPath} "$@"\n`);
+  // Cache reuse is within one observation lifetime. Keep that clock boundary
+  // fixed even when process startup under shared-host load exceeds the TTL.
+  await executable(join(bin, 'date'), '#!/bin/sh\ncase "$*" in +%s) printf "1700000000\\n" ;; *) exec /bin/date "$@" ;; esac\n');
+  await executable(join(bin, 'mutagen'), '#!/bin/sh\n[ "$1" != sync ] || printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"\n');
+  // SSH is the external observation boundary. Keep prerequisite evaluation,
+  // cache freshness, selection and dispatch in the real launcher.
+  await executable(join(bin, 'ssh'), `#!/bin/sh
+case "$*" in
+  *-O\\ check*) exit 1 ;;
+  *getconf*|*command\\ -v*)
+    target=; for argument in "$@"; do case "$argument" in first|second) target=$argument ;; esac; done
+    printf '%s\\n' "$target" >> '${probes}'
+    [ -f '${ready}' ] || exit 1
+    case "$*" in *getconf*) printf '48 0 0.9 100000000 10 0 100000000 100000000 0 0 0 0 0 0 0 linux\\n' ;; esac
+    exit 0 ;;
+  *) printf 'payload-started\\n' ;;
+esac
+`);
+  const invocation = { cwd: repoRoot, env: { ...executionNeutralEnv, HOME: fixture.root,
+    XDG_RUNTIME_DIR: fixture.root, HAPPIER_EXEC_CONFIG_PATH: config,
+    HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), PATH: `${bin}:/usr/bin:/bin`, TMPDIR: fixture.root } };
+  const invoke = args => new Promise((resolve, reject) => {
+    const child = spawn('/bin/sh', [launcher, ...args, '--', 'probe-command', 'status'], invocation);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', value => { stdout += value; });
+    child.stderr.on('data', value => { stderr += value; });
+    child.once('error', reject);
+    child.once('close', status => resolve({ status, stdout, stderr }));
+  });
+  // A5's existing burst contract starts from a completed observation. Its
+  // cached-placement tests deliberately seed the cache before concurrent work;
+  // cold single-flight would require a separate coordination guarantee.
+  const initial = await invoke([]);
+  assert.equal(initial.status, 0, initial.stderr);
+  assert.match(initial.stdout, /payload-started/);
+  const results = await Promise.all(Array.from({ length: 8 }, () => invoke([])));
+  for (const result of results) {
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /payload-started/);
+  }
+  const observations = (await readFile(probes, 'utf8')).trim().split('\n');
+  assert.equal(observations.filter(name => name === 'first').length, 1, 'one candidate observation serves the concurrent AUTO burst');
+  assert.equal(observations.filter(name => name === 'second').length, 1, 'each candidate has one prerequisite/load round trip');
+
+  const firstCache = join(stack, 'dev-target-command-load-native', 'first.cache');
+  for (const retainedFields of [24, 4]) {
+    // Already-parsed launchers write four header fields plus the original
+    // twenty telemetry fields; an older positive may retain only the header.
+    // Derive each old record from the real producer, then reach its reader
+    // through AUTO rather than maintaining a second cache parser in the test.
+    const current = (await readFile(firstCache, 'utf8')).trim().split(/\s+/);
+    await writeFile(firstCache, `${current.slice(0, retainedFields).join(' ')}\n`);
+    const before = (await readFile(probes, 'utf8')).trim().split('\n').length;
+    const refreshed = await invoke([]);
+    assert.equal(refreshed.status, 0, refreshed.stderr);
+    assert.match(refreshed.stdout, /payload-started/);
+    assert.equal((await readFile(probes, 'utf8')).trim().split('\n').length, before + 1,
+      'a metadata-less positive is refreshed without refusing healthy work');
+    const repeated = await invoke([]);
+    assert.equal(repeated.status, 0, repeated.stderr);
+    assert.equal((await readFile(probes, 'utf8')).trim().split('\n').length, before + 1,
+      'the refreshed observation remains reusable');
+  }
+
+  await rm(ready);
+  const unavailable = await invoke(['--target=first']);
+  assert.notEqual(unavailable.status, 0, unavailable.stderr);
+  assert.doesNotMatch(unavailable.stdout, /payload-started/);
+  await writeFile(ready, 'ready');
+  const repaired = await invoke(['--target=first']);
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.match(repaired.stdout, /payload-started/, 'explicit recovery bypasses the burst observation');
 });
 
 test('CLI test preflight rejects missing Go before bootstrap and admits the repaired worker', async t => {
@@ -197,9 +419,13 @@ test('CLI test preflight rejects missing Go before bootstrap and admits the repa
   // SSH/tool availability is the system boundary. The real launcher performs
   // policy classification, prerequisite caching, selection and dispatch.
   await executable(join(bin, 'ssh'), `#!/bin/sh
+last_argument=; for argument in "$@"; do last_argument=$argument; done
+[ "$last_argument" != : ] || exit 0
 case "$*" in
   *-MNf*|*-O\\ check*) exit 0 ;;
-  *command\\ -v*) case "$*" in *"'go'"*) [ -f '${ready}' ] || exit 1 ;; esac; exit 0 ;;
+  *command\\ -v*) case "$*" in *"'go'"*) [ -f '${ready}' ] || exit 1 ;; esac ;;
+esac
+case "$*" in
   *getconf*) printf '48 0 0.9 100000000 10 0 100000000 100000000 0 0 0 0 0 0 0 linux\\n' ;;
   *) printf 'runner-started\\n'; exit 23 ;;
 esac
@@ -235,11 +461,18 @@ test('Stack public tests select the Bun-capable AUTO worker before bootstrap', a
   // Only SSH/tool availability and telemetry are external boundaries. Give the
   // incapable worker the better load so tool preflight, not ranking, decides.
   await executable(join(bin, 'ssh'), `#!/bin/sh
+[ "$1" != -G ] || exit 0
+for argument in "$@"; do remote=$argument; done
+[ "$remote" != : ] || exit 0
 case "$*" in *missing-bun*) worker=missing-bun ;; *) worker=has-bun ;; esac
 case "$*" in
   *-MNf*|*-O\\ check*) exit 0 ;;
-  *command\\ -v*) case "$worker:$*" in missing-bun:*"'bun'"*) exit 1 ;; esac; exit 0 ;;
+  *command\\ -v*) case "$worker:$*" in missing-bun:*"'bun'"*) exit 1 ;; esac ;;
+esac
+# A successful joint prerequisite/load observation must include its sample.
+case "$*" in
   *getconf*) load=1; [ "$worker" != missing-bun ] || load=0; printf '48 %s 0.9 100000000 10 0 100000000 100000000 0 0 0 0 0 0 0 linux\\n' "$load" ;;
+  *command\\ -v*) exit 0 ;;
   *) printf '%s\\n' "$worker" >> '${dispatched}'; printf 'runner-started:%s\\n' "$worker"; exit 23 ;;
 esac
 `);
@@ -268,7 +501,8 @@ async function writeNativeProjectionFixture(path, contents) {
 test('controller explicit local compilation refuses without override and override retains admission', async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-local-compile-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const { launcher: native } = await installNativeAdmissionFixture({ root, prepareDependencies: true });
+  const nativeFixture = await installNativeAdmissionFixture({ root, prepareDependencies: true });
+  const { launcher: native } = nativeFixture;
   const checkout = join(root, 'native-owner');
   const bin = join(root, 'bin');
   await mkdir(bin);
@@ -281,7 +515,7 @@ test('controller explicit local compilation refuses without override and overrid
   const compilerArgs = ['--noEmit', '-p', 'apps/ui/tsconfig.json'];
   await writeFile(join(checkout, 'apps/ui/tsconfig.json'), JSON.stringify({ compilerOptions: { noEmit: true }, files: ['fixture.ts'] }));
   await writeFile(join(checkout, 'apps/ui/fixture.ts'), 'export {};\n');
-  const compilerPath = resolveTypeScriptCliInvocation({ args: compilerArgs, workspaceDir: checkout }).compilerPath;
+  const { compilerPath, admissionClass } = resolveTypeScriptCliInvocation({ args: compilerArgs, workspaceDir: checkout, repoRoot: checkout });
   await writeFile(compiler, `process.stdout.write('compiler-started\\n'); process.exit(7);\n`);
   // The real entry and selector derive repository identity from their location.
   // Keep that identity in this fixture while forwarding installed dependencies.
@@ -318,9 +552,17 @@ import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { installWorkspaceAdmissionProcessAdapter } from ${JSON.stringify(new URL('./testkit/core/native_admission_fixture.mjs', import.meta.url).href)};
 installWorkspaceAdmissionProcessAdapter({ launcher: ${JSON.stringify(native)} });
 const cp = createRequire(import.meta.url)('node:child_process');
+const remapCompiler = args => args?.map(arg => arg === ${JSON.stringify(compilerPath)} ? ${JSON.stringify(compiler)} : arg);
 const spawn = cp.spawn;
-cp.spawn = (command, args, options) => spawn(command,
-  args?.map(arg => arg === ${JSON.stringify(compilerPath)} ? ${JSON.stringify(compiler)} : arg), options);
+const fork = cp.fork;
+cp.spawn = (command, args, options) => spawn(command, remapCompiler(args), options);
+// The process owner carries owned foreground commands through its IPC fork.
+// Adapt the external compiler inside that existing custody boundary too.
+cp.fork = (modulePath, args, options) => fork(modulePath, args?.map((arg, index) => {
+  if (args[index - 1] !== '--happier-foreground-custody') return arg;
+  const invocation = JSON.parse(arg);
+  return JSON.stringify({ ...invocation, args: remapCompiler(invocation.args) });
+}), options);
 syncBuiltinESMExports();
 `);
   await executable(join(bin, 'node'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
@@ -328,31 +570,63 @@ syncBuiltinESMExports();
   await executable(join(bin, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
   await executable(join(bin, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "%s %s\\n" "$MEMORY_KIB" "$MEMORY_KIB" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
   await executable(join(bin, 'systemctl'), '#!/bin/sh\nexit 1\n');
-  const invoke = (memory, options = [], extraEnv = {}, payload = ['pnpm', 'run', '--silent', 'typecheck']) => spawnSync('/bin/sh', [native, '--local', ...options, '--', ...payload], {
-    cwd: checkout, encoding: 'utf8', timeout: 15000,
-    env: { ...executionNeutralEnv, HOME: root, PATH: `${bin}:${process.env.PATH}`, CI: '', MEMORY_KIB: String(memory),
-      NODE_OPTIONS: `${executionNeutralEnv.NODE_OPTIONS ?? ''} --import=${preload}`.trim(), ...extraEnv },
-  });
-  const refused = invoke(40 * 1024 * 1024);
+  const invoke = async (memory, options = [], extraEnv = {}, payload = ['pnpm', 'run', '--silent', 'typecheck']) => {
+    await nativeFixture.setMemoryObservation({ availableMemoryKiB: memory, totalMemoryKiB: memory });
+    return spawnSync('/bin/sh', [native, '--local', ...options, '--', ...payload], {
+      cwd: checkout, encoding: 'utf8', timeout: 15000,
+      env: { ...executionNeutralEnv, HOME: root, PATH: `${bin}:${process.env.PATH}`, CI: '', MEMORY_KIB: String(memory),
+        NODE_OPTIONS: `${executionNeutralEnv.NODE_OPTIONS ?? ''} --import=${preload}`.trim(), ...extraEnv },
+    });
+  };
+  const refused = await invoke(40 * 1024 * 1024);
   assert.equal(refused.status, 1, refused.stderr);
   assert.equal(refused.stdout, '');
   assert.match(refused.stderr, /AUTO.*--allow-local-compilation/);
-  const uiFloorKiB = resolveHeavyweightMemoryFloorKiB('compilation-ui', { machine: 'local' });
-  const insufficient = invoke(uiFloorKiB - 1, ['--allow-local-compilation'], { CI: '1' });
-  assert.equal(insufficient.status, 1, insufficient.stderr);
+  const uiFloorKiB = resolveHeavyweightMemoryFloorKiB(admissionClass, { machine: 'local' });
+  const insufficient = await invoke(uiFloorKiB - 1, ['--allow-local-compilation'], { CI: '1' });
+  assert.equal(insufficient.status, 75, insufficient.stderr);
   assert.equal(insufficient.stdout, '');
-  assert.match(insufficient.stderr, new RegExp(`insufficient memory capacity.*compilation-ui.*requires=${uiFloorKiB}`));
-  const admitted = invoke(40 * 1024 * 1024, ['--allow-local-compilation'], { CI: '1' });
+  assert.match(insufficient.stderr, /HSTACK_MEMORY_CAPACITY/);
+  const admitted = await invoke(40 * 1024 * 1024, ['--allow-local-compilation'], { CI: '1' });
   assert.equal(admitted.status, 7, admitted.stderr);
   assert.equal(admitted.stdout, 'compiler-started\n');
   assert.deepEqual(JSON.parse(await readFile(parentState, 'utf8')), { admitted: false },
     'only the producer and compiler leaf may admit this mixed package lifecycle');
-  const localFloor = invoke(7 * 1024 * 1024, ['--allow-local-compilation'], {}, ['apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=package-dist', '--', 'node', '-e', '']);
-  assert.equal(localFloor.status, 1, localFloor.stderr);
-  assert.match(localFloor.stderr, /insufficient memory capacity.*requires=8388608/);
+  const packageFloorKiB = resolveHeavyweightMemoryFloorKiB('package-dist');
+  const localFloor = await invoke(packageFloorKiB - 1, ['--allow-local-compilation'], {}, ['apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=package-dist', '--', 'node', '-e', '']);
+  assert.equal(localFloor.status, 75, localFloor.stderr);
+  assert.match(localFloor.stderr, /HSTACK_MEMORY_CAPACITY/);
+
+  // Public package scripts enter another launcher before the compiler. Keep
+  // the real dispatch graph; only the package-manager process is adapted.
+  await writeFile(join(checkout, 'package.json'), JSON.stringify({ private: true, packageManager, scripts: {
+    typecheck: 'apps/stack/bin/hstack-exec --script=typecheck:local',
+    'typecheck:local': `node scripts/workspaces/runTypeScriptCli.mjs ${compilerArgs.map(arg => JSON.stringify(arg)).join(' ')}`,
+  } }));
+  await executable(join(bin, 'pnpm'), [
+    '#!/bin/sh',
+    'case "$3" in',
+    `  typecheck) shift 3; exec /bin/sh ${JSON.stringify(native)} --script=typecheck:local -- "$@" ;;`,
+    `  typecheck:local) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(lifecycle)} ;;`,
+    '  *) exit 97 ;;',
+    'esac',
+    '',
+  ].join('\n'));
+  for (const payload of [['--script=typecheck'], ['pnpm', 'run', '--silent', 'typecheck']]) {
+    const nestedRefused = await invoke(uiFloorKiB - 1, ['--allow-local-compilation'], { CI: '1' }, payload);
+    assert.equal(nestedRefused.status, 75, nestedRefused.stderr);
+    assert.equal(nestedRefused.stdout, '');
+    assert.match(nestedRefused.stderr, /HSTACK_MEMORY_CAPACITY/);
+    const nestedAdmitted = await invoke(40 * 1024 * 1024, ['--allow-local-compilation'], {
+      CI: '1', HAPPIER_EXEC_CONFIG_PATH: join(root, 'must-not-consult-remote-placement.json'),
+    }, payload);
+    assert.equal(nestedAdmitted.status, 7, nestedAdmitted.stderr);
+    assert.equal(nestedAdmitted.stdout, 'compiler-started\n');
+    assert.deepEqual(JSON.parse(await readFile(parentState, 'utf8')), { admitted: false });
+  }
 });
 
-test('worker disk admission rejects an exhausted write filesystem before starting payload', async t => {
+test('worker disk admission rejects exhaustion and insufficient measured validation scratch', async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-disk-admission-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const { launcher: native } = await installNativeAdmissionFixture({ root });
@@ -365,19 +639,56 @@ test('worker disk admission rejects an exhausted write filesystem before startin
   await mkdir(bin);
   // df and memory telemetry are the OS boundaries; filesystem measurement,
   // class admission, process identity and retention execute their real owners.
-  await executable(join(bin, 'df'), '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 100000 100000 0 100%% /\\n"\n');
+  const diskObservation = join(root, 'disk-available-kib');
+  await executable(join(bin, 'df'), `#!/bin/sh
+read available < ${posixQuote(diskObservation)}
+printf "Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 10000000 100000 %s 99%% /\\n" "$available"
+`);
   await executable(join(bin, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "28000000 30000000\\n" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
   await executable(join(bin, 'systemctl'), '#!/bin/sh\nexit 1\n');
   const payload = join(root, 'started');
-  const result = spawnSync('/bin/sh', [native, '--heavyweight-admission', '--class=runtime-build', '--machine=worker', '--failure-id=disk-test', '--no-wait', '--', process.execPath, '-e', 'require("node:fs").writeFileSync(process.argv[1], "started")', payload], {
-    cwd: checkout, encoding: 'utf8', env: { ...executionNeutralEnv, PATH: `${bin}:${process.env.PATH}`, TMPDIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: cache },
-  });
-  assert.equal(result.status, 75, result.stderr);
-  assert.match(result.stderr, /HSTACK_ADMISSION_DISK:disk-test/);
-  await assert.rejects(access(payload), { code: 'ENOENT' });
+  for (const [commandClass, freeKiB, admitted] of [['runtime-build', 0, false], ['validation', 0, false], ['native-source-test', 0, false],
+    ['validation', 200 * 1024, false], ['native-source-test', 6688, false],
+    ['validation', 2 * 1024 * 1024, true], ['native-source-test', 2 * 1024 * 1024, true]]) {
+    await writeFile(diskObservation, `${freeKiB}\n`);
+    const result = spawnSync('/bin/sh', [native, '--heavyweight-admission', `--class=${commandClass}`, '--machine=worker', '--failure-id=disk-test', '--no-wait', '--', process.execPath, '-e', 'require("node:fs").writeFileSync(process.argv[1], "started")', payload], {
+      cwd: checkout, encoding: 'utf8', env: { ...executionNeutralEnv, PATH: `${bin}:${process.env.PATH}`, TMPDIR: root,
+        HAPPIER_STACK_PM_CACHE_BASE_DIR: cache, FIXTURE_DISK_AVAILABLE_KIB: String(freeKiB) },
+    });
+    assert.equal(result.status, admitted ? 0 : 75, result.stderr);
+    if (admitted) {
+      assert.equal(await readFile(payload, 'utf8'), 'started');
+      await rm(payload);
+    } else {
+      assert.match(result.stderr, /HSTACK_ADMISSION_DISK:disk-test/);
+      await assert.rejects(access(payload), { code: 'ENOENT' });
+    }
+  }
 });
 
-test('inherited admission rechecks an exhausted write filesystem even for the same class', async t => {
+test('exhausted disk refuses native admission before waiting for memory', async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-disk-before-memory-' });
+  const { launcher: native } = await installNativeAdmissionFixture({ root });
+  const bin = join(root, 'bin');
+  const cache = join(root, 'cache');
+  await mkdir(bin);
+  await mkdir(cache);
+  await executable(join(bin, 'df'), '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 200000 200000 0 100%% /\\n"\n');
+  const floor = resolveHeavyweightMemoryFloorKiB('validation');
+  await executable(join(bin, 'awk'), `#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "${floor - 1} ${floor * 2}\\n" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n`);
+  await executable(join(bin, 'systemctl'), '#!/bin/sh\nexit 1\n');
+  const result = spawnSync('/bin/sh', [native, '--heavyweight-admission', '--class=validation', '--machine=worker',
+    '--failure-id=disk-before-memory', '--no-wait', '--', '/usr/bin/printf', 'payload-started'], {
+    cwd: join(root, 'native-owner'), encoding: 'utf8', env: { ...executionNeutralEnv,
+      PATH: `${bin}:${process.env.PATH}`, TMPDIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: cache },
+  });
+  assert.equal(result.status, 75, result.stderr);
+  assert.match(result.stderr, /HSTACK_ADMISSION_DISK:disk-before-memory/);
+  assert.doesNotMatch(result.stderr, /HSTACK_ADMISSION_CAPACITY|waiting for heavyweight admission/);
+  assert.equal(result.stdout, '');
+});
+
+test('inherited admission preserves the parent admission when disk changes during its payload', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-disk-escalation-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const { launcher: native } = await installNativeAdmissionFixture({ root });
@@ -403,9 +714,9 @@ test('inherited admission rechecks an exhausted write filesystem even for the sa
   });
   assert.equal(result.status, 0, result.stderr);
   const child = JSON.parse(result.stdout.trim());
-  assert.equal(child.status, 75, child.stderr);
-  assert.match(child.stderr, /HSTACK_ADMISSION_DISK:disk-escalation/);
-  await assert.rejects(access(payload), { code: 'ENOENT' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.doesNotMatch(child.stderr, /HSTACK_ADMISSION_DISK/);
+  assert.equal(await readFile(payload, 'utf8'), 'started');
 });
 
 test('runtime control uses the command pool and forwards ACK only after worker READY without replaying a started exit', { timeout: 15000 }, async t => {
@@ -442,15 +753,22 @@ test('runtime control uses the command pool and forwards ACK only after worker R
   assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved','starved','starved']);
 });
 
-async function runtimeAdmissionTransportFixture(t) {
-  const fixture = await memoryRoutingFixture(t, { availableKiB: 9437184, roomyAvailableKiB: 9437184, roomyLoad: 12 });
+async function runtimeAdmissionTransportFixture(t, { availableKiB = resolveHeavyweightMemoryFloorKiB('validation') - 1 } = {}) {
+  const fixture = await memoryRoutingFixture(t, { availableKiB, roomyAvailableKiB: availableKiB, roomyLoad: 12 });
   const workers = {};
   for (const name of ['starved', 'roomy']) {
-    workers[name] = await installNativeAdmissionFixture({ root: join(fixture.root, name), prepareDependencies: true });
+    workers[name] = await installNativeAdmissionFixture({ root: join(fixture.root, name), prepareDependencies: true, totalCpuCores: 8 });
+    workers[name].goRoot = join(fixture.root, name, 'go');
+    await mkdir(workers[name].goRoot, { recursive: true });
+    for (const evidence of ['LICENSE', 'PATENTS']) await writeFile(join(workers[name].goRoot, evidence), 'Go distribution evidence\n');
+    workers[name].pressure = await holdNativeAdmissionFixtureMemory(t, workers[name], { totalKiB: 28311552, availableKiB });
     workers[name].sample = join(fixture.root, `${name}-sample`);
-    await writeFile(workers[name].sample, `8 ${name === 'starved' ? '0.1' : '12'} 0.3 22000000 20 0 9437184 28311552 0 0 0 0 0 0 0 linux\n`);
+    await writeFile(workers[name].sample, `8 ${name === 'starved' ? '0.1' : '12'} ${availableKiB / 28311552} 22000000 20 0 ${availableKiB} 28311552 0 0 0 0 0 0 0 linux\n`);
   }
-  for (const target of fixture.config.targets) target.repoDir = resolve(workers[target.name].launcher, '../../../..');
+  for (const target of fixture.config.targets) {
+    target.repoDir = resolve(workers[target.name].launcher, '../../../..');
+    await mkdir(join(target.repoDir, 'packages/plugins/cliproxyapi/managed-runtime'), { recursive: true });
+  }
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
   const controller = join(fixture.root, 'worker-controller.mjs');
@@ -462,18 +780,30 @@ process.stdin.on('end', () => { console.error('fixture-controller-input-EOF:' + 
 createInterface({input:process.stdin}).once('line', line => { console.log('BODY:' + worker + ':' + line); process.exit(Number(process.env.PAYLOAD_EXIT || 0)); });
 `);
   await executable(join(fixture.binDir, 'node'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
+  await executable(join(fixture.binDir, 'go'), `#!/bin/sh
+[ "$1:$2" = env:GOROOT ] || exit 93
+# Real Go selects its module toolchain from cwd, not the repository root.
+case "$PWD" in */packages/plugins/cliproxyapi/managed-runtime) ;; *) exit 94 ;; esac
+[ -z "\${FIXTURE_GO_READS-}" ] || printf 'observed\\n' >> "$FIXTURE_GO_READS"
+printf '%s\\n' "$FIXTURE_GO_ROOT"
+`);
+  await installObservedWorkerLoginShell(fixture.binDir);
   await executable(join(fixture.binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
   await executable(join(fixture.binDir, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) /usr/bin/awk \'{print $7,$8}\' "$RUNTIME_WORKER_SAMPLE" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
   await executable(join(fixture.binDir, 'ssh'), [
     '#!/bin/bash',
     'printf "ssh:%s\\n" "$*" >> "$FIXTURE_TRACE"',
     'case "$*" in *starved-host*) worker=starved; export RUNTIME_WORKER_SAMPLE="$STARVED_SAMPLE"; native="$STARVED_NATIVE" ;; *) worker=roomy; export RUNTIME_WORKER_SAMPLE="$ROOMY_SAMPLE"; native="$ROOMY_NATIVE" ;; esac',
+    'case "$worker" in starved) export FIXTURE_GO_ROOT="$STARVED_GO_ROOT" ;; *) export FIXTURE_GO_ROOT="$ROOMY_GO_ROOT" ;; esac',
+    'export FIXTURE_PROBE_SAMPLE="$RUNTIME_WORKER_SAMPLE"',
     'for argument in "$@"; do remote=$argument; done',
     'case "$*" in',
-    ' *getconf*) cat "$RUNTIME_WORKER_SAMPLE" ;;',
+    ' *getconf*) eval "$remote" ;;',
     ' *-O\\ check*|*-MNf*) exit 0 ;;',
     ' *remote_execution_custody.sh*)',
     '  case "$remote" in *" cancel "*) eval "$remote"; exit $? ;; esac',
+    // Real SSH does not forward Node's private controller test-run marker.
+    '  unset NODE_TEST_CONTEXT',
     '  printf "%s\\n" "$worker" >> "$DISPATCHES"',
     '  remote=${remote//"$RUNTIME_REAL_LAUNCHER"/"$native"}',
     '  remote=${remote//"apps/stack/scripts/build/remote_runtime_build.mjs"/"$RUNTIME_CONTROLLER"}',
@@ -482,33 +812,385 @@ createInterface({input:process.stdin}).once('line', line => { console.log('BODY:
     'esac', '',
   ].join('\n'));
   fixture.invocation.env = { ...fixture.invocation.env, STARVED_SAMPLE: workers.starved.sample, ROOMY_SAMPLE: workers.roomy.sample,
+    STARVED_GO_ROOT: workers.starved.goRoot, ROOMY_GO_ROOT: workers.roomy.goRoot,
     STARVED_NATIVE: workers.starved.launcher, ROOMY_NATIVE: workers.roomy.launcher,
     RUNTIME_REAL_LAUNCHER: launcher, RUNTIME_CONTROLLER: controller };
   return { ...fixture, workers };
 }
 
-for (const cancel of [false, true]) {
-  test(`AUTO busy-pool sweep retains one native waiter and ${cancel ? 'cancellation removes only that waiter' : 'runs the payload once after capacity recovers'}`, { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+test('remote Linux execution reaches one broker slot and preserves payload failure without replay', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t);
+  const worker = fixture.workers.starved;
+  await worker.pressure.release();
+  await waitForRuntime(async () => (await worker.brokerStatus()).activeCount === 0, () => 'fixture pressure slot was not released');
+  const checkout = resolve(worker.launcher, '../../../..');
+  const observations = join(checkout, 'admitted-observations.jsonl');
+  await writeFile(join(checkout, 'focused.test.mjs'), `import { appendFileSync } from 'node:fs';
+import { requestAdmissionSample } from ${JSON.stringify(pathToFileURL(worker.admissionClientPath).href)};
+appendFileSync(${JSON.stringify(observations)}, JSON.stringify(await requestAdmissionSample(${JSON.stringify(worker.admissionRoot)})) + '\\n');
+process.exitCode = 37;`);
+  const before = await worker.brokerStatus();
+  const result = spawnSync('/bin/sh', [launcher, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.notEqual(result.status, 0, result.stderr + result.stdout);
+  const rows = (await readFile(observations, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(rows.length, 1, 'an authoritative payload failure is never replayed');
+  assert.equal(rows[0].activeCount, 1);
+  assert.equal(rows[0].sampleCount, before.sampleCount + 1, 'the remote payload has one admission');
+  await waitForRuntime(async () => (await worker.brokerStatus()).activeCount === 0, () => result.stderr);
+  assert.equal((await worker.brokerStatus()).sampleCount, before.sampleCount + 2, 'payload exit releases the same slot');
+});
+
+async function isolatedRoutingController(fixture) {
+  // Controller preparation must inspect its owned workspace, never publish
+  // Protocol exports into the test runner's concurrently changing checkout.
+  const controller = await installNativeAdmissionFixture({ root: join(fixture.root, 'controller'), prepareDependencies: true });
+  const controllerRoot = resolve(controller.launcher, '../../../..');
+  fixture.invocation.cwd = controllerRoot;
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot: controllerRoot }));
+  return controller.launcher;
+}
+
+test('private worktree payloads reuse worker dependencies and resolve their own workspace sources', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t);
+  const controller = await isolatedRoutingController(fixture);
+  await Promise.all(Object.values(fixture.workers).map(worker => worker.pressure.release()));
+  // This journey executes the real worker custody, which consumes its own
+  // stdin frame. The default SSH observer decoder is only for argv observers.
+  const ssh = join(fixture.binDir, 'ssh');
+  await executable(ssh, (await readFile(ssh, 'utf8')).replace(sshScriptFrameDecoder, '')
+    .replace('unset NODE_TEST_CONTEXT', 'unset NODE_TEST_CONTEXT NODE_OPTIONS TMPDIR HAPPIER_REMOTE_EXEC_COMMAND_TEMP'), { rawTransport: true });
+  const worker = fixture.workers.starved;
+  const workerRepo = resolve(worker.launcher, '../../../..');
+  const privateRepo = join(dirname(resolve(controller, '../../../..')), 'private-worktree');
+  const replica = join(dirname(workerRepo), 'private-worktree');
+  const tool = join(workerRepo, 'node_modules', 'shared-tool');
+  await mkdir(tool);
+  await writeFile(join(tool, 'index.js'), 'module.exports = 42;\n');
+  await mkdir(join(workerRepo, 'apps/example'));
+  await writeFile(join(workerRepo, 'apps/example/package.json'), JSON.stringify({ name: '@happier-dev/example', main: 'index.cjs' }));
+  await writeFile(join(workerRepo, 'apps/example/index.cjs'), 'module.exports = "worker";\n');
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepo, env: fixture.invocation.env });
+  await publishDependencyRefreshMarker({ installDir: workerRepo, identity: installIdentity });
+  await cp(workerRepo, privateRepo, { recursive: true, filter: path => !path.split(sep).includes('node_modules') });
+  await writeFile(join(privateRepo, 'apps/example/index.cjs'), 'module.exports = "private";\n');
+  const reader = `import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { lstatSync, realpathSync, statSync, utimesSync } from 'node:fs';
+const require = createRequire(process.cwd() + '/package.json');
+assert.equal(require('shared-tool'), 42);
+assert.equal(require('@happier-dev/example'), 'private');
+assert.equal(lstatSync('node_modules').isSymbolicLink(), false);
+assert.equal(statSync(require.resolve('shared-tool')).ino, statSync(${JSON.stringify(join(tool, 'index.js'))}).ino);
+assert.equal(realpathSync('node_modules/@happier-dev/example'), ${JSON.stringify(join(replica, 'apps/example'))});
+console.log('private-source-with-shared-dependencies');
+utimesSync('.happier/command-replica.json', new Date(0), new Date(0));
+process.exitCode = Number(process.env.READER_EXIT || 0);
+`;
+  await writeFile(join(privateRepo, 'reader.test.mjs'), `// @happier-test-preparation source\n${reader}`);
+  await writeFile(join(privateRepo, 'runtime.test.mjs'), reader);
+  await writeFile(join(privateRepo, 'reader.mjs'), reader);
+  await executable(join(fixture.binDir, 'pnpm'), '#!/bin/sh\nif [ "$1" = exec ]; then shift; exec "$@"; fi\nexit 97\n');
+  // The native compiler is an external executable boundary. Its fixture
+  // observes the tools and workspace links that a routed typecheck receives.
+  await executable(join(fixture.binDir, 'tsrs'), `#!${process.execPath}\n${reader}`);
+  await cp(privateRepo, replica, { recursive: true });
+  // Forward the worker entry identity just like the native fixture's other
+  // preparation owners. SSH, Mutagen and pnpm remain the only fake boundaries.
+  const view = join(repoRoot, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs');
+  await writeFile(join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs'),
+    `process.argv[1] = ${JSON.stringify(view)}; await import(${JSON.stringify(pathToFileURL(view).href)});\n`);
+  const prepared = await prepareCommandRepository({ configPath: fixture.configPath, repoRoot: privateRepo,
+    executorRepoRoot: resolve(controller, '../../../..'), synchronize: false, env: fixture.invocation.env });
+  const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: dirname(prepared.path), sourceDir: privateRepo,
+    env: fixture.invocation.env });
+  await mkdir(dirname(runtime.projectFile), { recursive: true });
+  await writeFile(runtime.projectFile, renderMutagenProject({ sourceDir: privateRepo, targets: prepared.config.targets,
+    config: prepared.config, ownerId: 'dev-target-sync-service' }));
+  await writeFile(runtime.syncServiceStateFile, JSON.stringify({ version: 1, state: 'ready', targets: {
+    starved: { state: 'ready' }, roomy: { state: 'ready' },
+  } }));
+  for (const command of [['pnpm', 'exec', 'node', 'reader.mjs'], ['node', '--test', 'runtime.test.mjs'],
+    ['node', '--test', 'reader.test.mjs'], ['tsrs', '--noEmit']]) for (const exit of [0, 7]) {
+    const result = spawnSync('/bin/sh', [controller, `--repo=${privateRepo}`, '--target=starved', `--env=READER_EXIT=${exit}`, '--', ...command], {
+      ...fixture.invocation, cwd: privateRepo,
+    });
+    if (exit === 0) assert.equal(result.status, 0, result.stderr + result.stdout);
+    else assert.equal(result.status, command[0] === 'node' ? 1 : exit, result.stderr + result.stdout);
+    assert.match(result.stdout, /private-source-with-shared-dependencies/);
+    assert.ok((await lstat(join(replica, '.happier/command-replica.json'))).mtimeMs > 0, 'successful and failed readers record their last completed use');
+    await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
+  }
+  assert.equal(await readFile(join(workerRepo, 'apps/example/index.cjs'), 'utf8'), 'module.exports = "worker";\n');
+});
+
+test('native remote dispatch carries its completed duration history into broker overruns', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t);
+  const controller = await isolatedRoutingController(fixture);
+  const worker = fixture.workers.starved;
+  await worker.pressure.release();
+  await waitForRuntime(async () => (await worker.brokerStatus()).activeCount === 0, () => 'fixture pressure slot was not released');
+  const observations = join(resolve(worker.launcher, '../../../..'), 'duration-observations.jsonl');
+  const payload = `import { appendFileSync } from 'node:fs';
+import { requestAdmissionSample } from ${JSON.stringify(pathToFileURL(worker.admissionClientPath).href)};
+// The run's duration reaches the broker, not the payload (P03-BROKER-W2): wait out its overrun deadline.
+const { nextOverrunAt } = await requestAdmissionSample(${JSON.stringify(worker.admissionRoot)});
+if (nextOverrunAt) await new Promise(resolve => setTimeout(resolve, Math.max(0, nextOverrunAt - Date.now()) + 1));
+appendFileSync(${JSON.stringify(observations)}, JSON.stringify(await requestAdmissionSample(${JSON.stringify(worker.admissionRoot)})) + '\\n');
+`;
+  for (const checkout of [fixture.invocation.cwd, resolve(worker.launcher, '../../../..')]) {
+    await writeFile(join(checkout, 'duration.test.mjs'), payload);
+  }
+  const invoke = () => spawnSync('/bin/sh', [controller, '--target=starved', '--', 'node', '--test', 'duration.test.mjs'], fixture.invocation);
+  const withoutHistory = invoke();
+  assert.equal(withoutHistory.status, 0, withoutHistory.stderr);
+  const initial = JSON.parse((await readFile(observations, 'utf8')).trim());
+  assert.equal(initial.activeCount, 1);
+  assert.deepEqual(initial.overruns, []);
+  assert.equal(initial.durationHistoryUnavailableCount, 1);
+  const history = (await readFile(join(fixture.stackDir, 'dev-target-command-load-native/provenance.jsonl'), 'utf8'))
+    .trim().split('\n').map(line => JSON.parse(line));
+  const completed = history.find(record => record.phase === 'completed' && record.exitCode === 0);
+  assert.ok(completed?.durationMs > 0, 'the first real launch must produce duration history');
+  const withHistory = invoke();
+  assert.equal(withHistory.status, 0, withHistory.stderr);
+  const rows = (await readFile(observations, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].activeCount, 1);
+  assert.equal(rows[1].overruns.length, 1, 'the next real launch must retain recorded history through worker admission');
+  assert.equal(rows[1].overruns[0].durationClass, completed.commandClass);
+  assert.ok(completed.runMs > 0 && completed.runMs <= completed.durationMs, 'the worker reports admitted run time within dispatch wall time');
+  assert.equal(rows[1].overruns[0].p99DurationMs, completed.runMs, 'p99 uses admitted run time, not queue-inclusive wall time');
+  assert.equal(rows[1].durationHistoryUnavailableCount, 0);
+  assert.doesNotMatch(withoutHistory.stderr + withHistory.stderr, /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND/);
+  await waitForRuntime(async () => (await worker.brokerStatus()).activeCount === 0, () => 'completed diagnostic payload retained its slot');
+});
+
+test('AUTO publication during preparation waits on its selected worker instead of preparing the pool', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+  const publications = new Map();
+  const releases = [];
+  const connections = new Set();
+  let server, child, exited;
+  // Release publications and the dispatched child before fixture roots retire.
+  t.after(async () => {
+    for (const release of releases) release();
+    if (child?.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await exited;
+    await Promise.all(publications.values());
+    for (const socket of connections) socket.destroy();
+    if (server) await new Promise(done => server.close(done));
+  });
+  const fixture = await runtimeAdmissionTransportFixture(t);
+  const controller = await isolatedRoutingController(fixture);
+  fixture.invocation.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = '0';
+  for (const [name, worker] of Object.entries(fixture.workers)) {
+    await worker.pressure.release();
+    await writeFile(worker.sample, `8 ${name === 'starved' ? '0.1' : '12'} 0.9 22000000 20 0 28311552 28311552 0 0 0 0 0 0 0 linux 28311552\n`);
+  }
+  const sockets = await createTempFixture(t, { parentDir: '/tmp', prefix: 'hp-' });
+  const address = sockets.path('prepared.sock');
+  server = createServer(socket => {
+    connections.add(socket);
+    socket.on('error', () => {});
+    socket.once('close', () => connections.delete(socket));
+    socket.once('data', data => {
+      const name = data.toString();
+      if (publications.has(name)) { socket.end(); return; }
+      const checkout = resolve(fixture.workers[name].launcher, '../../../..');
+      const publication = withDependencyRefresh({ installDir: checkout, force: true,
+        componentDir: join(checkout, 'apps/stack'),
+        env: { ...fixture.invocation.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '' },
+      }, async ({ env }) => {
+        // The real publication owner retains mutation custody while the
+        // external, dependency-free installer is held at its completion edge.
+        const installed = spawnSync(join(checkout, '.fixture-pnpm/bin/pnpm'), ['install', '--frozen-lockfile'],
+          { cwd: checkout, env, encoding: 'utf8' });
+        assert.equal(installed.status, 0, installed.stderr);
+        await new Promise(release => { releases.push(release); socket.end(); });
+      });
+      publications.set(name, publication);
+    });
+  });
+  await new Promise(resolveListen => server.listen(address, resolveListen));
+  for (const [name, worker] of Object.entries(fixture.workers)) {
+    const checkout = resolve(worker.launcher, '../../../..');
+    await writeFile(join(checkout, 'focused.test.mjs'),
+      `import test from 'node:test'; test('selected payload', () => console.log('publication-payload:${name}'));\n`);
+    // Interpose at the bootstrap process boundary before its real readiness
+    // check. Dependency readiness belongs there, not to native admission.
+    const bootstrap = join(checkout, 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs');
+    const original = await readFile(bootstrap, 'utf8');
+    await writeFile(bootstrap, `import { createConnection } from 'node:net';
+await new Promise((done, reject) => {
+  const socket = createConnection(${JSON.stringify(address)});
+  socket.once('connect', () => socket.write(${JSON.stringify(name)}));
+  socket.once('error', reject); socket.once('end', done); socket.resume();
+});
+${original}
+`);
+  }
+  child = spawn('/bin/sh', [controller, '--', 'node', '--test', 'focused.test.mjs'],
+    { ...fixture.invocation, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', value => { stdout += value; });
+  child.stderr.on('data', value => { stderr += value; });
+  exited = new Promise((done, reject) => { child.once('error', reject); child.once('close', done); });
+  await waitForRuntime(() => stderr.includes('waiting for dependency refresh lock') || releases.length === 2, () => stderr);
+  for (const release of releases) release();
+  assert.equal(await exited, 0, stderr);
+  await Promise.all(publications.values());
+  const attempts = (await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n');
+  t.diagnostic(JSON.stringify({ attempts, publications: publications.size,
+    waits: (stderr.match(/waiting for dependency refresh lock/g) ?? []).length }));
+  assert.deepEqual(attempts, ['starved'], 'one selected preparation joins its writer without preparing a peer');
+  assert.equal(publications.size, 1);
+  assert.match(stderr, /waiting for dependency refresh lock/);
+  assert.equal((stdout.match(/publication-payload:starved/g) ?? []).length, 1);
+  assert.doesNotMatch(stdout, /publication-payload:roomy/);
+});
+
+test('queued local heavyweight work performs zero CPU capacity probes before admission', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t);
+  const worker = fixture.workers.starved;
+  const cpuProbes = join(fixture.root, 'cpu-probes');
+  await executable(join(fixture.binDir, 'getconf'), '#!/bin/sh\nprintf "probe\\n" >> "$CPU_PROBES"\nprintf "8\\n"\n');
+  const child = spawn('/bin/sh', [worker.launcher, '--local', '--', 'vitest', 'run', 'fixture.test.ts'], {
+    cwd: resolve(worker.launcher, '../../../..'),
+    env: { ...fixture.invocation.env, RUNTIME_WORKER_SAMPLE: worker.sample,
+      HAPPIER_DEV_TARGET_EXECUTION: '1', CPU_PROBES: cpuProbes },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
+  const done = new Promise(resolve => child.once('close', resolve));
+  await waitForRuntime(async () => (await worker.brokerStatus()).waitingCount === 1, () => 'local payload did not join admission');
+  const probes = await readFile(cpuProbes, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
+  assert.equal(probes, '', 'the broker owns fixed CPU capacity; a queued wrapper must not discover or divide it');
+  child.kill('SIGTERM');
+  await done;
+});
+
+test('Linux local and remote worker allowances use admitted CPU demand and preserve explicit tool budgets', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+  // Retain one admitted owner while leaving capacity for the payload's own slot.
+  const fixture = await runtimeAdmissionTransportFixture(t, { availableKiB: 2 * resolveHeavyweightMemoryFloorKiB('validation') });
+  const worker = fixture.workers.starved;
+  const held = await worker.brokerStatus();
+  assert.deepEqual([held.totalCpuCores, held.reservedCpuCores, held.unreservedCpuCores], [8, 1, 7]);
+  const focused = args => ['apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=focused-validation', '--machine=fixture', '--', ...args];
+  await executable(join(fixture.binDir, 'getconf'), '#!/bin/sh\nprintf "8\\n"\n');
+  await executable(join(fixture.binDir, 'sysctl'), '#!/bin/sh\nprintf "{ 999 999 999 }\\n"\n');
+  await executable(join(fixture.binDir, 'systemctl'), '#!/bin/sh\nexit 1\n');
+  await executable(join(fixture.binDir, 'vitest'), '#!/bin/sh\nprintf "workers:%s go:%s\\n" "${HAPPIER_VITEST_GOVERNOR_MAX_WORKERS-unset}" "${GOMAXPROCS-unset}"\nprintf "args:%s\\n" "$*"\n');
+  await executable(join(fixture.binDir, 'rg'), '#!/bin/sh\nprintf "args:%s\\n" "$*"\n');
+  const local = (args, extra = {}) => spawnSync('/bin/sh', [worker.launcher, '--local', '--', ...args], {
+    ...fixture.invocation,
+    cwd: resolve(worker.launcher, '../../../..'),
+    env: { ...fixture.invocation.env, RUNTIME_WORKER_SAMPLE: worker.sample, HAPPIER_DEV_TARGET_EXECUTION: '1', ...extra },
+  });
+  const remote = (args, extra = {}) => spawnSync('/bin/sh', [launcher, '--target=starved', '--', ...args], {
+    ...fixture.invocation, env: { ...fixture.invocation.env, ...extra },
+  });
+  // One held slot leaves seven declared cores. An explicit worker request
+  // reserves that demand once and supplies the default payload governor.
+  for (const invoke of [local, remote]) {
+    const vitest = invoke(focused(['vitest', 'run', 'fixture.test.ts']), { GOMAXPROCS: '7' });
+    assert.equal(vitest.status, 0, vitest.stderr);
+    assert.match(vitest.stdout, /workers:7 go:7/);
+    const explicit = invoke(focused(['vitest', 'run', 'fixture.test.ts', '--maxWorkers=6']));
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.match(explicit.stdout, /workers:6 go:6/);
+    assert.match(explicit.stdout, /args:run fixture.test.ts --maxWorkers=6/);
+    const explicitEnv = invoke(focused(['vitest', 'run', 'fixture.test.ts']), { VITEST_MAX_THREADS: '3' });
+    assert.equal(explicitEnv.status, 0, explicitEnv.stderr);
+    assert.match(explicitEnv.stdout, /workers:3 go:3/);
+    // Source searches run on the authoritative checkout only; a pinned
+    // worker refuses them instead of flushing its replica.
+    if (invoke === remote) {
+      const refused = invoke(['rg', 'needle', 'sources']);
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /source searches must execute on the authoritative primary checkout/);
+      continue;
+    }
+    // Cold, warm and explicit search all reach the same real worker adapter.
+    for (const args of [['rg', 'needle', 'sources'], ['rg', 'needle', 'sources'], ['rg', '--threads=3', 'needle']]) {
+      const search = invoke(args);
+      assert.equal(search.status, 0, search.stderr);
+      assert.match(search.stdout, args.includes('--threads=3') ? /args:--threads=3 needle/ : /args:--threads=4 needle sources/);
+      if (args.includes('--threads=3')) assert.doesNotMatch(search.stdout, /--threads=4/);
+    }
+  }
+});
+
+for (const { cancel, typecheck } of [{ cancel: false }, { cancel: true }, { cancel: false, typecheck: true }]) {
+  test(`AUTO busy-pool ${typecheck ? 'public typecheck' : 'sweep'} retains one native waiter and ${cancel ? 'cancellation removes only that waiter' : 'runs the payload once after capacity recovers'}`, { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
     const fixture = await runtimeAdmissionTransportFixture(t);
     delete fixture.invocation.env.NODE_TEST_CONTEXT;
+    const belowFloorKiB = resolveHeavyweightMemoryFloorKiB(typecheck ? 'compilation-ui' : 'validation') - 1;
     for (const worker of Object.values(fixture.workers)) {
-      await writeFile(worker.sample, '8 0.1 0.2 22000000 20 0 5242880 28311552 0 0 0 0 0 0 0 linux\n');
+      await worker.setMemoryObservation({ availableMemoryKiB: belowFloorKiB, totalMemoryKiB: 28311552 });
+      await writeFile(worker.sample, `8 0.1 ${belowFloorKiB / 28311552} 22000000 20 0 ${belowFloorKiB} 28311552 0 0 0 0 0 0 0 linux\n`);
     }
     // Equal memory pressure, distinct load: use the existing selection order.
-    await writeFile(fixture.workers.roomy.sample, '8 12 0.2 22000000 20 0 5242880 28311552 0 0 0 0 0 0 0 linux\n');
+    await writeFile(fixture.workers.roomy.sample, `8 12 ${belowFloorKiB / 28311552} 22000000 20 0 ${belowFloorKiB} 28311552 0 0 0 0 0 0 0 linux\n`);
     for (const target of fixture.config.targets) {
       await writeFile(join(target.repoDir, 'focused.test.mjs'), 'import test from "node:test"; import { appendFileSync } from "node:fs"; test("admitted payload", () => appendFileSync("payload-runs", "once\\n"));\n');
     }
-    const child = spawn('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+    if (typecheck) {
+      // The package-manager process is the boundary. Run the real public
+      // compiler runner, selector and nested admission against the worker's
+      // real broker; a small invalid project supplies an actual verdict.
+      for (const target of fixture.config.targets) {
+        const ui = join(target.repoDir, 'apps/ui');
+        await mkdir(ui, { recursive: true });
+        await writeFile(join(ui, 'tsconfig.busy.json'), JSON.stringify({
+          compilerOptions: { noEmit: true, strict: true, types: [] }, files: ['busy.ts'],
+        }));
+        await writeFile(join(ui, 'busy.ts'), 'const invalid: number = "invalid";\n');
+        await writeFile(join(ui, 'typecheck.mjs'), `
+import { installWorkspaceAdmissionProcessAdapter } from ${JSON.stringify(new URL('./testkit/core/native_admission_fixture.mjs', import.meta.url).href)};
+installWorkspaceAdmissionProcessAdapter({ launcher: ${JSON.stringify(fixture.workers[target.name].launcher)} });
+process.argv = [process.execPath, ${JSON.stringify(join(repoRoot, 'scripts/workspaces/runTypeScriptCli.mjs'))}, '--noEmit', '-p', 'tsconfig.busy.json'];
+await import(${JSON.stringify(pathToFileURL(join(repoRoot, 'scripts/workspaces/runTypeScriptCli.mjs')).href)});
+`);
+      }
+      await executable(join(fixture.binDir, 'pnpm'), `#!/bin/sh
+case "$*" in
+  *typecheck:*) exec ${JSON.stringify(process.execPath)} "$PWD/typecheck.mjs" ;;
+  *typecheck*) exec /bin/sh ../stack/bin/hstack-exec --script=typecheck:local ;;
+  *) printf '12.14.0\\n' ;;
+esac
+`);
+    }
+    const command = typecheck ? ['pnpm', 'run', 'typecheck'] : ['node', '--test', 'focused.test.mjs'];
+    const child = spawn('/bin/sh', [launcher, ...(typecheck ? ['--cwd=apps/ui'] : []), '--', ...command], fixture.invocation);
     let stdout = '', stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
     const exited = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
     t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await exited; });
-    const waiters = join(fixture.workers.starved.admissionRoot, 'waiters');
-    await waitForRuntime(async () => stderr.includes('waiting for heavyweight admission')
-      && (await readdir(waiters).catch(() => [])).length === 1, () => `full busy sweep never retained its native queue position:\n${stderr}`);
-    const [waiter] = await readdir(waiters);
+    const waitingWorker = fixture.workers.starved;
+    await waitForRuntime(async () => (await waitingWorker.brokerStatus()).waitingCount === 1,
+      () => `full busy sweep never retained its native queue position:\n${stderr}`);
+    const queued = await waitingWorker.brokerStatus();
+    // Read only owned fixture descendants: no process arguments or environment.
+    const residents = [];
+    async function observeQueuedTree(pid) {
+      const status = await readFile(`/proc/${pid}/status`, 'utf8').catch(() => '');
+      const name = /^Name:\s+(.*)$/m.exec(status)?.[1];
+      if (name === 'node' || name === 'MainThread') residents.push({ pid: Number(pid),
+        rssKiB: Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1] ?? 0) });
+      const tasks = await readdir(`/proc/${pid}/task`).catch(() => []);
+      const children = new Set();
+      for (const task of tasks) {
+        const values = await readFile(`/proc/${pid}/task/${task}/children`, 'utf8').catch(() => '');
+        for (const value of values.trim().split(/\s+/).filter(Boolean)) children.add(value);
+      }
+      for (const childPid of children) await observeQueuedTree(childPid);
+    }
+    await observeQueuedTree(child.pid);
+    t.diagnostic('queued-worker-node-residents=' + JSON.stringify(residents));
+
     const costs = async () => {
       const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
       return {
@@ -518,65 +1200,105 @@ for (const cancel of [false, true]) {
         bootstrap: trace.split('\n').filter(line => line.startsWith('ssh:') && line.includes('remote_dependency_bootstrap.mjs')).length,
       };
     };
+    await waitForRuntime(() => stderr.includes('waiting for admission'), () => stderr);
     const initialCosts = await costs();
-    assert.deepEqual(initialCosts.dispatches, ['starved', 'roomy', 'starved'], 'one full capacity sweep, then the best eligible native queue');
-    assert.equal((stderr.match(/admission busy before dispatch/g) ?? []).length, 2);
+    assert.deepEqual(initialCosts.dispatches, ['starved'], 'zero re-placements when the selected host total capacity fits the floor');
+    assert.doesNotMatch(stderr, /HSTACK_ADMISSION_BUSY:/, 'temporary memory shortage retains the original admission request');
+    assert.equal((stderr.match(/waiting for admission/g) ?? []).length, 1,
+      'the retained queue must be visible exactly once before any verdict');
+    assert.doesNotMatch(stderr, /admitted on /, 'waiting is not admission');
     assert.equal(payloadOutput(stdout), '');
     // Let a real pressure retry elapse. Waiting must not re-sync or bootstrap.
     await new Promise(resolve => setTimeout(resolve, 1200));
     assert.deepEqual(await costs(), initialCosts, 'routing, sync and bootstrap work grew while queued');
-    assert.deepEqual(await readdir(waiters), [waiter], 'native waiter identity changed');
+    const idle = await waitingWorker.brokerStatus();
+    // The broker's existing catch-up clock observes external RAM recovery.
+    // Those observations must preserve demand without repeating placement.
+    for (const key of ['activeCount', 'waitingCount', 'queuedMemoryKiB', 'queuedCpuCores', 'reservedMemoryKiB', 'reservedCpuCores']) {
+      assert.equal(idle[key], queued[key], `idle demand retains ${key} across physical memory observations`);
+    }
     if (cancel) {
-      // An unrelated live incarnation must survive this controller's cancel.
-      const stat = await readFile(`/proc/${process.pid}/stat`, 'utf8');
-      const identity = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-      const neighbor = `${process.pid}-${identity}`;
-      await writeFile(join(waiters, neighbor), `${process.pid} ${identity} 0 runtime-build 0\n`);
+      const neighbor = spawn('/bin/sh', [waitingWorker.launcher, '--heavyweight-admission', '--class=runtime-build',
+        '--machine=worker', '--', '/usr/bin/true'], { ...fixture.invocation, stdio: 'ignore' });
+      const neighborExit = new Promise(resolve => neighbor.once('close', resolve));
+      t.after(async () => { if (neighbor.exitCode === null && neighbor.signalCode === null) neighbor.kill('SIGTERM'); await neighborExit; });
+      await waitForRuntime(async () => (await waitingWorker.brokerStatus()).waitingCount === 2, () => 'unrelated socket waiter did not join');
       child.kill('SIGTERM');
       assert.deepEqual(await exited, { code: 130, signal: null }, stderr);
-      await waitForRuntime(async () => !(await readdir(waiters)).includes(waiter), () => 'cancelled native waiter remained');
-      assert.deepEqual(await readdir(waiters), [neighbor]);
+      await waitForRuntime(async () => (await waitingWorker.brokerStatus()).waitingCount === 1, () => 'cancelled native waiter remained');
+      assert.equal(neighbor.exitCode, null, 'cancelling one caller preserves the unrelated socket waiter');
       await assert.rejects(access(join(fixture.config.targets[0].repoDir, 'payload-runs')), { code: 'ENOENT' });
     } else {
-      await writeFile(fixture.workers.starved.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n');
-      assert.deepEqual(await exited, { code: 0, signal: null }, stderr);
-      assert.equal(await readFile(join(fixture.config.targets[0].repoDir, 'payload-runs'), 'utf8'), 'once\n');
-      assert.deepEqual(await readdir(waiters), []);
+      await waitingWorker.pressure.release(() => writeFile(waitingWorker.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n'));
+      assert.deepEqual(await exited, { code: typecheck ? 2 : 0, signal: null }, stderr);
+      if (typecheck) assert.match(stdout, /TS2322/, 'the queued public typecheck must produce its compiler verdict');
+      else assert.equal(await readFile(join(fixture.config.targets[0].repoDir, 'payload-runs'), 'utf8'), 'once\n');
+      assert.equal((stderr.match(/waiting for admission/g) ?? []).length, 1, 'queue output must not repeat while waiting');
+      assert.equal((stderr.match(/admitted on starved/g) ?? []).length, 1, 'capacity recovery announces admission once');
+      assert.equal((await waitingWorker.brokerStatus()).waitingCount, 0);
       assert.deepEqual(await costs(), initialCosts);
     }
   });
 }
 
-test('AUTO dispatch retains its selected worker through real decision-mutex contention', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
+for (const legacyWithoutFlock of [false, true]) {
+test(`another dispatch never reaps a live controller waiting in worker admission${legacyWithoutFlock ? ' with a legacy unlocked reservation' : ''}`, { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t);
-  // This is a separate worker test runner, not a child of this node:test run.
   delete fixture.invocation.env.NODE_TEST_CONTEXT;
-  for (const target of fixture.config.targets) {
-    await writeFile(join(target.repoDir, 'focused.test.mjs'), 'import test from "node:test"; test("admitted payload", () => {});\n');
+  const belowFloorKiB = resolveHeavyweightMemoryFloorKiB('validation') - 1;
+  for (const worker of Object.values(fixture.workers)) {
+    await writeFile(worker.sample, `8 0.1 0.3 22000000 20 0 ${belowFloorKiB} 28311552 0 0 0 0 0 0 0 linux\n`);
   }
-  const admissionRoot = fixture.workers.starved.admissionRoot;
-  await mkdir(admissionRoot, { recursive: true });
-  const mutex = spawn('/usr/bin/flock', [join(admissionRoot, 'lock'), '/bin/sh', '-c', 'printf ready; read release']);
-  let ready = '';
-  mutex.stdout.on('data', chunk => { ready += chunk; });
-  const mutexExited = new Promise(resolve => mutex.once('exit', resolve));
-  t.after(async () => { mutex.stdin.end('release\n'); await mutexExited; });
-  await waitForRuntime(() => ready === 'ready', () => ready);
-  const child = spawn('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  const target = fixture.config.targets[0];
+  await writeFile(join(target.repoDir, 'focused.test.mjs'), 'import test from "node:test"; test("surviving queued payload", () => {});\n');
+  // OS availability can differ between a retained controller and a new one.
+  // Exercise the real no-flock publication path, then a reader with flock;
+  // do not replace reservation parsing, identity or cancellation logic.
+  let controllerOptions = fixture.invocation;
+  if (legacyWithoutFlock) {
+    const controllerBin = join(fixture.root, 'legacy-controller-bin');
+    await mkdir(controllerBin);
+    const commands = new Set([...await readdir(fixture.binDir),
+      'awk', 'bash', 'cat', 'chmod', 'cksum', 'cut', 'date', 'df', 'dirname', 'du', 'env',
+      'getconf', 'grep', 'head', 'id', 'ls', 'mkdir', 'mkfifo', 'mktemp', 'mv', 'nice',
+      'ps', 'pwd', 'readlink', 'rm', 'rmdir', 'sed', 'setsid', 'sh', 'sleep', 'sort',
+      'stat', 'tail', 'tee', 'test', 'tr', 'uname', 'wc', 'xargs']);
+    for (const command of commands) {
+      if (command === 'flock') continue;
+      const fixtureCommand = join(fixture.binDir, command);
+      const target = await access(fixtureCommand).then(() => fixtureCommand, () => `/usr/bin/${command}`);
+      if (await access(target).then(() => true, () => false)) await symlink(target, join(controllerBin, command));
+    }
+    // A retained legacy dispatch is already beyond controller attachment.
+    // Its missing flock exercises reservation compatibility, not cold bootstrap.
+    controllerOptions = { ...fixture.invocation, env: { ...fixture.invocation.env,
+      PATH: controllerBin, HAPPIER_CONTROLLER_COALESCED: '1' } };
+  }
+  const child = spawn('/bin/sh', [launcher, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], controllerOptions);
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr.on('data', chunk => { stderr += chunk; });
   const exited = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await exited; });
-  await waitForRuntime(async () => (await readdir(join(admissionRoot, 'waiters')).catch(() => [])).length === 1, () => stderr);
-  assert.equal(payloadOutput(stdout), '');
-  mutex.stdin.end('release\n');
-  await mutexExited;
+  await waitForRuntime(async () => (await fixture.workers.starved.brokerStatus()).waitingCount === 1, () => stderr);
+  const cache = join(fixture.stackDir, 'dev-target-command-load-native');
+  const recordPath = join(cache, (await readdir(cache)).find(name => name.startsWith('starved.active.')));
+  const record = (await readFile(recordPath, 'utf8')).split('\n');
+  assert.doesNotThrow(() => process.kill(child.pid, 0));
+  assert.doesNotThrow(() => process.kill(Number(record[0]), 0), 'the recorded controller must itself still be alive');
+  const lock = spawnSync('flock', ['-n', recordPath, '-c', ':'], fixture.invocation);
+  assert.equal(lock.status, legacyWithoutFlock ? 0 : 1,
+    'the producer must publish the intended locked or legacy unlocked reservation before the second dispatch');
+  const second = spawnSync('/bin/sh', [launcher, '--target=starved', '--', '/bin/true'], fixture.invocation);
+  assert.equal(second.status, 0, second.stderr);
+  assert.doesNotMatch(second.stderr, new RegExp(`reaping remote execution ${record[2]}`));
+  assert.doesNotThrow(() => process.kill(child.pid, 0), 'a second dispatch reaped a live queued controller');
+  await access(recordPath);
+  await fixture.workers.starved.pressure.release(() => writeFile(fixture.workers.starved.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n'));
   assert.deepEqual(await exited, { code: 0, signal: null }, stderr);
-  assert.match(stdout, /admitted payload/, stderr);
-  assert.doesNotMatch(stderr, /admission busy before dispatch/);
-  assert.equal(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), 'starved\n');
+  assert.match(stdout, /surviving queued payload/);
 });
+}
 
 function startRuntimeController(t, fixture, extra = {}, { target = 'darwin-arm64', components = 'server', nodeOptions = [] } = {}) {
   const child = spawn('/bin/sh', [launcher, `--runtime-build-target=${target}`, `--runtime-build-components=${components}`, '--control-stdin', '--', 'node', ...nodeOptions, 'apps/stack/scripts/build/remote_runtime_build.mjs', '--worker-request=stdin'], { ...fixture.invocation, env: { ...fixture.invocation.env, ...extra }, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -595,140 +1317,50 @@ async function waitForRuntime(predicate, message) {
   assert.fail(message());
 }
 
-test('all-busy runtime placement preserves the real waiting head and backfill charge until later remote admission', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
-  const fixture = await runtimeAdmissionTransportFixture(t);
-  fixture.config.commandExecution.fallback = 'local';
-  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
-  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
-  const runtime = startRuntimeController(t, fixture);
-  const waiters = join(fixture.workers.starved.admissionRoot, 'waiters');
-  let waiterPath;
-  await waitForRuntime(async () => {
-    const entries = await readdir(waiters).catch(() => []);
-    if (entries.length !== 1) return false;
-    waiterPath = join(waiters, entries[0]);
-    return (await readFile(waiterPath, 'utf8')).includes(' runtime-build ') && runtime.stderr.includes('waiting for heavyweight admission');
-  }, () => runtime.stderr);
-  const original = (await readFile(waiterPath, 'utf8')).trim().split(' ');
-  // Successful backfills join the real kernel queue. Registering a fresh
-  // --no-wait contender would wake the head, then race its observation lock.
-  const small = (check = false) => spawnSync('/bin/sh', [fixture.workers.starved.launcher,
-    check ? '--heavyweight-admission-check' : '--heavyweight-admission', '--class=validation', '--machine=fixture',
-    ...(check ? [] : ['--', '/usr/bin/printf', 'backfill']),
-  ], { ...fixture.invocation, env: { ...fixture.invocation.env, HAPPIER_DEV_TARGET_EXECUTION: '1', RUNTIME_WORKER_SAMPLE: fixture.workers.starved.sample }, encoding: 'utf8' });
-  for (let index = 0; index < 3; index++) { const result = small(); assert.equal(result.status, 0, `backfill ${index}: ${result.stderr}; head=${await readFile(waiterPath, 'utf8')}`); }
-  await waitForRuntime(async () => (await readFile(fixture.invocation.env.DISPATCHES, 'utf8').catch(() => '')).includes('roomy'), () => runtime.stderr);
-  assert.equal(payloadOutput(runtime.stdout), '');
-  const retained = (await readFile(waiterPath, 'utf8')).trim().split(' ');
-  assert.deepEqual(retained.slice(0, 4), original.slice(0, 4), 'failed alternative replaced or re-aged waiting demand');
-  assert.equal(retained[4], '18874368', 'backfill charge was reset');
-  const exhausted = small(true);
-  assert.equal(exhausted.status, 1, 'new validations bypassed exhausted runtime head');
-  assert.match(exhausted.stderr, /head-backfill-envelope-exhausted/);
-  await writeFile(fixture.workers.starved.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n');
-  await waitForRuntime(() => runtime.stdout.includes('HAPPIER_RUNTIME_BUILD_READY='), () => runtime.stderr);
-  assert.doesNotMatch(runtime.stdout, /BODY:/);
-  runtime.child.stdin.write('{"requestPath":"/tmp/runtime-request"}\n');
-  assert.equal((await runtime.completion).code, 0, runtime.stderr);
-  assert.match(runtime.stdout, /BODY:starved:/);
-  assert.doesNotMatch(runtime.stderr, /running locally/);
-});
-
-
-test('runtime placement switches only after an alternative is actually admitted and cancels the original queue', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
-  const fixture = await runtimeAdmissionTransportFixture(t);
-  const runtime = startRuntimeController(t, fixture);
-  const waiters = join(fixture.workers.starved.admissionRoot, 'waiters');
-  await waitForRuntime(async () => (await readdir(waiters).catch(() => [])).length === 1, () => runtime.stderr);
-  await writeFile(fixture.workers.roomy.sample, '8 12 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n');
-  try {
-    await waitForRuntime(() => runtime.stdout.includes('"worker":"roomy"'), () => runtime.stderr);
-  } catch (error) {
-    error.message += `\nstdout:\n${runtime.stdout}\ntransport trace:\n${await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')}`;
-    throw error;
-  }
-  assert.doesNotMatch(runtime.stdout, /BODY:/);
-  await waitForRuntime(async () => (await readdir(waiters).catch(() => [])).length === 0, () => runtime.stderr);
-  runtime.child.stdin.write('{"requestPath":"/tmp/runtime-request"}\n');
-  assert.equal((await runtime.completion).code, 0, runtime.stderr);
-  assert.match(runtime.stdout, /BODY:roomy:/, runtime.stderr);
-  assert.doesNotMatch(runtime.stdout, /BODY:starved:/);
-});
-
-test('runtime alternatives observe a recovered worker on the next cadence despite unavailable caches', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
-  const fixture = await runtimeAdmissionTransportFixture(t);
-  const down = join(fixture.root, 'roomy-down');
-  await writeFile(down, '');
-  const ssh = join(fixture.binDir, 'ssh');
-  const body = await readFile(ssh, 'utf8');
-  await executable(ssh, body.replace('#!/bin/bash\n', '#!/bin/bash\ncase "$*" in *roomy-host*) [ ! -f "$WORKER_DOWN" ] || exit 255 ;; esac\n'));
-  const runtime = startRuntimeController(t, fixture, { WORKER_DOWN: down });
-  const waiters = join(fixture.workers.starved.admissionRoot, 'waiters');
-  await waitForRuntime(async () => (await readdir(waiters).catch(() => [])).length === 1 && runtime.stderr.includes('roomy command preflight failed'), () => runtime.stderr);
-  const [original] = await readdir(waiters);
-  await writeFile(fixture.workers.roomy.sample, '8 12 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n');
-  await rm(down);
-  try {
-    await waitForRuntime(() => runtime.stdout.includes('"worker":"roomy"'), () => runtime.stderr);
-  } catch (error) {
-    error.message += `\nstdout:\n${runtime.stdout}\ntransport trace:\n${await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')}`;
-    throw error;
-  }
-  assert.doesNotMatch(runtime.stdout, /BODY:/);
-  runtime.child.stdin.write('{"requestPath":"/tmp/recovered-runtime-request"}\n');
-  assert.equal((await runtime.completion).code, 0, runtime.stderr);
-  assert.match(runtime.stdout, /BODY:roomy:/);
-  await waitForRuntime(async () => !(await readdir(waiters)).includes(original), () => runtime.stderr);
-});
 
 test('daemon placement prefers a native worker over a less-loaded capable cross builder', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t);
-  for (const worker of Object.values(fixture.workers)) await writeFile(worker.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n');
+  for (const worker of Object.values(fixture.workers)) await worker.pressure.release(() => writeFile(worker.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n'));
   const ssh = join(fixture.binDir, 'ssh');
   const body = await readFile(ssh, 'utf8');
   // The remote OS/capability probe is the boundary: both workers are eligible,
   // but only roomy matches the requested daemon's native support target.
-  await executable(ssh, body.replace(' *getconf*)', ' *componentArtifactTarget.mjs*) case "$worker" in roomy) printf "linux-arm64\\n" ;; *) printf "linux-x64\\n" ;; esac ;;\n *getconf*)'));
+  await executable(ssh, body.replace(' *getconf*)', [
+    ' *componentArtifactTarget.mjs*)',
+    '   /usr/bin/awk \'{print; print $7, 0, $8, 0}\' "$RUNTIME_WORKER_SAMPLE"',
+    '   case "$worker" in roomy) printf "linux-arm64\\n" ;; *) printf "linux-x64\\n" ;; esac ;;',
+    ' *getconf*)',
+  ].join('\n')));
   await writeFile(fixture.workers.roomy.sample, '8 12 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n');
   const runtime = startRuntimeController(t, fixture, {}, { target: 'linux-arm64', components: 'daemon' });
   await waitForRuntime(() => runtime.stdout.includes('HAPPIER_RUNTIME_BUILD_READY='), () => runtime.stderr);
   assert.match(runtime.stdout, /"worker":"roomy"/, runtime.stderr);
   runtime.child.stdin.write('{"requestPath":"/tmp/native-daemon-request"}\n');
   assert.equal((await runtime.completion).code, 0, runtime.stderr);
+  for (const worker of Object.values(fixture.workers)) worker.pressure = await holdNativeAdmissionFixtureMemory(t, worker, { totalKiB: 28311552, availableKiB: 9437184 });
+  await writeFile(fixture.workers.starved.sample, '8 0.1 0.3 22000000 20 0 9437184 28311552 0 0 0 0 0 0 0 linux\n');
   await writeFile(fixture.workers.roomy.sample, '8 12 0.3 22000000 20 0 9437184 28311552 0 0 0 0 0 0 0 linux\n');
-  const cross = startRuntimeController(t, fixture, {}, { target: 'linux-arm64', components: 'daemon' });
-  await waitForRuntime(() => cross.stdout.includes('HAPPIER_RUNTIME_BUILD_READY='), () => cross.stderr);
-  assert.match(cross.stdout, /"worker":"starved"/, 'a busy native worker must not prevent a capable cross builder from admitting');
-  cross.child.stdin.write('{"requestPath":"/tmp/cross-daemon-request"}\n');
-  assert.equal((await cross.completion).code, 0, cross.stderr);
-});
-
-test('runtime alternatives keep evaluating the pool while another alternative is flushing', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
-  const fixture = await runtimeAdmissionTransportFixture(t);
-  fixture.config.targets.push({ ...fixture.config.targets[1], name: 'recovered', ssh: 'recovered-host' });
-  fixture.config.commandExecution.targets.push('recovered');
-  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
-  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
-  const down = join(fixture.root, 'recovered-down');
-  const flushing = join(fixture.root, 'alternative-flushing');
-  await writeFile(down, '');
-  const ssh = join(fixture.binDir, 'ssh');
-  await executable(ssh, (await readFile(ssh, 'utf8')).replace('#!/bin/bash\n', '#!/bin/bash\ncase "$*" in *recovered-host*) [ ! -f "$RECOVERED_DOWN" ] || exit 255 ;; esac\n'));
-  const mutagen = join(fixture.binDir, 'mutagen');
-  await executable(mutagen, (await readFile(mutagen, 'utf8')).replace('#!/bin/sh\n', '#!/bin/sh\ncase "$*" in *"flush happier-roomy"*) : > "$ALTERNATIVE_FLUSHING"; exec /bin/sleep 60 ;; esac\n'));
-  const runtime = startRuntimeController(t, fixture, { RECOVERED_DOWN: down, ALTERNATIVE_FLUSHING: flushing });
-  await waitForRuntime(async () => (await readdir(join(fixture.workers.starved.admissionRoot, 'waiters')).catch(() => [])).length === 1, () => runtime.stderr);
-  await writeFile(fixture.workers.roomy.sample, '8 12 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n');
-  await waitForRuntime(async () => access(flushing).then(() => true, () => false), () => runtime.stderr);
-  await rm(down);
-  await waitForRuntime(() => runtime.stdout.includes('"worker":"recovered"'), () => runtime.stderr);
-  runtime.child.stdin.write('{"requestPath":"/tmp/pool-recovered-request"}\n');
-  assert.equal((await runtime.completion).code, 0, runtime.stderr);
-  assert.match(runtime.stdout, /BODY:recovered:/);
+  const queued = startRuntimeController(t, fixture, {}, { target: 'linux-arm64', components: 'daemon' });
+  await waitForRuntime(async () => (await fixture.workers.roomy.brokerStatus()).waitingCount === 1 || (await fixture.workers.starved.brokerStatus()).waitingCount === 1, () => queued.stderr);
+  assert.doesNotMatch(queued.stdout, /HAPPIER_RUNTIME_BUILD_READY=|BODY:/);
+  const dispatches = (await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n');
+  assert.equal(dispatches.length, 2, 'the queued runtime has one capable worker dispatch');
+  const selected = dispatches[1];
+  assert.ok(selected === 'roomy' || selected === 'starved');
+  const selectedWorker = fixture.workers[selected];
+  assert.equal((await selectedWorker.brokerStatus()).waitingCount, 1);
+  await selectedWorker.pressure.release(() => writeFile(selectedWorker.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n'));
+  await waitForRuntime(() => queued.stdout.includes('HAPPIER_RUNTIME_BUILD_READY='), () => queued.stderr);
+  const ready = queued.stdout.split('\n').find(line => line.startsWith('HAPPIER_RUNTIME_BUILD_READY='));
+  assert.equal(JSON.parse(ready.slice('HAPPIER_RUNTIME_BUILD_READY='.length)).worker, selected);
+  queued.child.stdin.write('{"requestPath":"/tmp/queued-native-daemon-request"}\n');
+  assert.equal((await queued.completion).code, 0, queued.stderr);
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), dispatches, 'admission must not replay the runtime payload');
 });
 
 test('runtime worker eligibility uses the command pool, physical class floor and canonical component capability', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t);
+  for (const worker of Object.values(fixture.workers)) await worker.pressure.release();
   fixture.config.targets[0].name = 'mac2-linux';
   fixture.config.targets.push({ ...fixture.config.targets[1], name: 'linux1', ssh: 'metro-host' });
   fixture.config.commandExecution.targets = ['mac2-linux','roomy'];
@@ -741,7 +1373,7 @@ test('runtime worker eligibility uses the command pool, physical class floor and
   await waitForRuntime(() => runtime.stdout.includes('"worker":"mac2-linux"'), () => runtime.stderr);
   runtime.child.stdin.write('{"requestPath":"/tmp/runtime-request"}\n');
   assert.equal((await runtime.completion).code, 0, runtime.stderr);
-  assert.match(runtime.stderr, /insufficient memory capacity on roomy/);
+  assert.match(runtime.stderr, /HSTACK_PLACEMENT_EXCLUDED target=roomy reason=memory-capacity /);
   assert.doesNotMatch(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), /metro-host/);
   const daemon = spawn('/bin/sh', [launcher, '--runtime-build-target=darwin-arm64', '--runtime-build-components=daemon', '--control-stdin', '--', 'node', 'apps/stack/scripts/build/remote_runtime_build.mjs', '--worker-request=stdin'], { ...fixture.invocation, stdio: ['pipe','pipe','pipe'] });
   let error = '';
@@ -752,8 +1384,161 @@ test('runtime worker eligibility uses the command pool, physical class floor and
   assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved'], 'cached server eligibility bypassed daemon capability filtering');
 });
 
+test('AUTO excludes stale or unavailable pinned Bun before compile payloads and admits a repaired worker', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  const pin = (await readFile(join(repoRoot, 'apps/stack/scripts/provision/.bun-version'), 'utf8')).trim();
+  const probes = join(fixture.root, 'compiler-probes');
+  await writeFile(probes, '');
+  await executable(join(fixture.binDir, 'npm'), '#!/bin/sh\nexit 0\n');
+  await executable(join(fixture.binDir, 'bun'), '#!/bin/sh\nprintf "%s\\n" "$TEST_BUN_VERSION" >> "$TEST_COMPILER_PROBES"\n[ "$TEST_BUN_VERSION" != unavailable ] || exit 127\nprintf "%s\\n" "$TEST_BUN_VERSION"\n');
+  await installObservedWorkerLoginShell(fixture.binDir);
+  const roomySample = join(fixture.root, 'roomy-pin-sample');
+  await writeFile(roomySample, '8 12 0.9 22000000 20 0 25480397 28311552 0 0 0 0 0 0 0 linux\n');
+  const ssh = join(fixture.binDir, 'ssh');
+  // SSH/tool execution is the OS boundary. Execute the actual preflight
+  // program; only each worker's installed compiler executable is simulated.
+  await executable(ssh, (await readFile(ssh, 'utf8')).replace('case "$*" in\n', [
+    'case "$*" in',
+    "  *\"command -v 'bun'\"*|*\"--version 2>/dev/null\"*)",
+    `    case "$*" in *starved-host*) export TEST_BUN_VERSION="$TEST_STALE_BUN" FIXTURE_PROBE_SAMPLE="$STARVED_SAMPLE" ;; *) export TEST_BUN_VERSION="$TEST_PINNED_BUN" FIXTURE_PROBE_SAMPLE='${roomySample}' ;; esac`,
+    '    for argument in "$@"; do remote=$argument; done',
+    '    exec /bin/sh -c "$remote" ;;',
+    '',
+  ].join('\n')));
+  const commands = [['bun', 'build', '--compile', 'entry.ts'],
+    [join(fixture.binDir, 'bun'), 'build', '--compile', 'entry.ts'],
+    ['node', 'apps/stack/scripts/test_ci.mjs']];
+  for (const version of ['1.3.5', 'unavailable', pin]) {
+    const invocation = { ...fixture.invocation, env: { ...fixture.invocation.env,
+      TEST_STALE_BUN: version, TEST_PINNED_BUN: pin, TEST_COMPILER_PROBES: probes } };
+    const before = await readFile(probes, 'utf8');
+    const ordinary = spawnSync('/bin/sh', [launcher, '--', 'bun', '--version'], invocation);
+    assert.equal(ordinary.status, 0, ordinary.stderr);
+    assert.equal(ordinary.stdout, 'remote:starved\n');
+    assert.equal(await readFile(probes, 'utf8'), before, 'ordinary commands require zero compiler preflight reads');
+    for (const command of commands) {
+      const result = spawnSync('/bin/sh', [launcher, '--', ...command], invocation);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, version === pin ? 'remote:starved\n' : 'remote:roomy\n');
+      if (version !== pin) assert.match(result.stderr, /HSTACK_PLACEMENT_EXCLUDED target=starved reason=bun-pin /);
+    }
+    if (version !== pin) {
+      const pinned = spawnSync('/bin/sh', [launcher, '--target=starved', '--', ...commands[0]], invocation);
+      assert.equal(pinned.status, 1, pinned.stderr);
+      assert.match(pinned.stderr, /bun-pin/);
+      assert.doesNotMatch(pinned.stdout, /remote:/);
+    }
+  }
+  const explicitCompiler = join(fixture.root, 'explicit-compiler', 'bun');
+  await mkdir(dirname(explicitCompiler), { recursive: true });
+  await executable(explicitCompiler, await readFile(join(fixture.binDir, 'bun'), 'utf8'));
+  await rm(join(fixture.binDir, 'bun'));
+  const explicit = spawnSync('/bin/sh', [launcher, '--', explicitCompiler, 'build', '--compile', 'entry.ts'], {
+    ...fixture.invocation,
+    env: { ...fixture.invocation.env, TEST_STALE_BUN: pin, TEST_PINNED_BUN: pin, TEST_COMPILER_PROBES: probes },
+  });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(explicit.stdout, 'remote:starved\n', 'an exact matching compiler does not require another Bun on PATH');
+});
+
+test('AUTO Docker demand selects the capable worker rather than the lower-load worker', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  await executable(join(fixture.binDir, 'probe-command'), '#!/bin/sh\nexit 0\n');
+  const ssh = join(fixture.binDir, 'ssh');
+  // SSH is the capability boundary: the lower-load host has no Docker
+  // executable. Preserve the real policy, probe construction and selection.
+  await executable(ssh, (await readFile(ssh, 'utf8')).replace('  *getconf*)',
+    `  *getconf*)\n    case "$*" in *starved-host*"command -v 'docker'"*) exit 127 ;; esac`));
+  const ordinary = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], fixture.invocation);
+  assert.equal(ordinary.status, 0, ordinary.stderr);
+  assert.equal(ordinary.stdout, 'remote:starved\n');
+  const declared = spawnSync('/bin/sh', [launcher, '--', launcher,
+    '--heavyweight-admission', '--class=validation', '--required-tools=docker', '--', 'probe-command'], fixture.invocation);
+  assert.equal(declared.status, 0, declared.stderr);
+  assert.equal(declared.stdout, 'remote:roomy\n');
+});
+
+test('AUTO declared Go test prerequisites do not inspect runtime distribution evidence', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  await executable(join(fixture.binDir, 'probe-command'), '#!/bin/sh\nexit 0\n');
+  await installObservedWorkerLoginShell(fixture.binDir);
+  const goRoots = Object.fromEntries(['starved', 'roomy'].map(name => [name, join(fixture.root, name, 'go')]));
+  for (const root of Object.values(goRoots)) {
+    await mkdir(root, { recursive: true });
+    for (const name of ['LICENSE', 'PATENTS']) await writeFile(join(root, name), 'Go distribution evidence\n');
+  }
+  const goReads = join(fixture.root, 'go-observations');
+  await executable(join(fixture.binDir, 'go'), `#!/bin/sh
+printf 'observed\\n' >> "$FIXTURE_GO_READS"
+[ "$1:$2" = env:GOROOT ] || exit 93
+printf '%s\\n' "$FIXTURE_GO_ROOT"
+`);
+  const roomySample = join(fixture.root, 'roomy-sample');
+  await writeFile(roomySample, '8 12 1 22000000 20 0 28000000 28000000 0 0 0 0 0 0 0 linux 28000000\n');
+  const ssh = join(fixture.binDir, 'ssh');
+  await executable(ssh, (await readFile(ssh, 'utf8')).replace('case "$*" in\n', [
+    'case "$*" in',
+    '  *getconf*)',
+    '    case "$*" in *starved-host*) export FIXTURE_GO_ROOT="$STARVED_GO_ROOT" FIXTURE_PROBE_SAMPLE="$STARVED_SAMPLE" ;; *) export FIXTURE_GO_ROOT="$ROOMY_GO_ROOT" FIXTURE_PROBE_SAMPLE="$ROOMY_SAMPLE" ;; esac',
+    '    for argument in "$@"; do remote=$argument; done',
+    '    exec /bin/sh -c "$remote" ;;',
+    '',
+  ].join('\n')));
+  const invocation = { ...fixture.invocation, env: { ...fixture.invocation.env,
+    STARVED_GO_ROOT: goRoots.starved, ROOMY_GO_ROOT: goRoots.roomy, ROOMY_SAMPLE: roomySample,
+    FIXTURE_GO_READS: goReads } };
+  const args = [launcher, '--heavyweight-admission', '--class=validation', '--required-tools=go', '--', 'probe-command'];
+  const invoke = (selection = [], command = args) => spawnSync('/bin/sh', [launcher, ...selection, '--', ...command], invocation);
+  const ordinary = invoke([], ['probe-command']);
+  assert.equal(ordinary.status, 0, ordinary.stderr);
+  await assert.rejects(access(goReads), { code: 'ENOENT' }, 'commands without Go demand must perform zero Go evidence reads');
+  // Package-level Go prerequisites cover tests which do not build managed
+  // runtime notices. The owner ruling after the fleet refusal keeps these
+  // ordinary commands on the executable check only, even with no evidence.
+  await rm(join(goRoots.starved, 'LICENSE'));
+  const declared = invoke();
+  assert.equal(declared.status, 0, declared.stderr);
+  assert.equal(declared.stdout, 'remote:starved\n');
+  await assert.rejects(access(goReads), { code: 'ENOENT' });
+});
+
+test('runtime daemon placement requires Go evidence while web builds keep their existing prerequisites', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t);
+  for (const worker of Object.values(fixture.workers)) await worker.pressure.release();
+  for (const [name, load] of [['starved', '0.1'], ['roomy', '12']]) {
+    await writeFile(fixture.workers[name].sample, `8 ${load} 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n`);
+  }
+  await rm(join(fixture.workers.starved.goRoot, 'LICENSE'));
+  const reads = join(fixture.root, 'go-observations');
+  for (const [components, worker] of [['web', 'starved'], ['daemon', 'roomy']]) {
+    const runtime = startRuntimeController(t, fixture, { FIXTURE_GO_READS: reads }, {
+      target: `${process.platform}-${process.arch}`, components,
+    });
+    await waitForRuntime(() => runtime.stdout.includes('HAPPIER_RUNTIME_BUILD_READY=') || runtime.child.exitCode !== null, () => runtime.stderr);
+    assert.equal(runtime.child.exitCode, null, runtime.stderr);
+    assert.match(runtime.stdout, new RegExp(`"worker":"${worker}"`));
+    if (components === 'web') await assert.rejects(access(reads), { code: 'ENOENT' });
+    else {
+      assert.match(runtime.stderr, /HSTACK_PLACEMENT_EXCLUDED target=starved reason=go-toolchain /);
+      assert.equal((await readFile(reads, 'utf8')).trim().split('\n').length, 2,
+        'one module Go observation per candidate, joined with the existing prerequisite probe');
+    }
+    runtime.child.stdin.write('{"requestPath":"/tmp/runtime-go-request"}\n');
+    assert.equal((await runtime.completion).code, 0, runtime.stderr);
+    assert.match(runtime.stdout, new RegExp(`BODY:${worker}:`));
+  }
+  await writeFile(join(fixture.workers.starved.goRoot, 'LICENSE'), 'Go distribution evidence\n');
+  const repaired = startRuntimeController(t, fixture, {}, { target: `${process.platform}-${process.arch}`, components: 'daemon' });
+  await waitForRuntime(() => repaired.stdout.includes('HAPPIER_RUNTIME_BUILD_READY=') || repaired.child.exitCode !== null, () => repaired.stderr);
+  assert.equal(repaired.child.exitCode, null, repaired.stderr);
+  assert.match(repaired.stdout, /"worker":"starved"/);
+  repaired.child.stdin.write('{"requestPath":"/tmp/runtime-go-repaired"}\n');
+  assert.equal((await repaired.completion).code, 0, repaired.stderr);
+});
+
 test('native runtime control admits web, mixed web and daemon, and all runtime components', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t);
+  for (const worker of Object.values(fixture.workers)) await worker.pressure.release();
   await writeFile(fixture.workers.starved.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n');
   for (const components of ['web', 'web,daemon', 'web,server,daemon']) {
     const runtime = startRuntimeController(t, fixture, {}, { target: `${process.platform}-${process.arch}`, components });
@@ -769,14 +1554,15 @@ test('native runtime control admits web, mixed web and daemon, and all runtime c
 
 test('native runtime admission preserves Node preload arguments and runs the hook in the admitted controller before READY', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t);
-  const hook = 'console.error("fixture-preload:" + process.pid + ":" + process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN)';
+  for (const worker of Object.values(fixture.workers)) await worker.pressure.release();
+  const hook = 'console.error("fixture-preload:" + process.pid + ":" + process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT)';
   const module = 'data:text/javascript;base64,' + Buffer.from(hook).toString('base64');
   await writeFile(fixture.workers.starved.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n');
   for (const nodeOptions of [[`--import=${module}`], ['--import', module]]) {
     const runtime = startRuntimeController(t, fixture, {}, { nodeOptions });
     await waitForRuntime(() => runtime.stdout.includes('HAPPIER_RUNTIME_BUILD_READY=') || runtime.child.exitCode !== null, () => runtime.stderr);
     assert.equal(runtime.child.exitCode, null, runtime.stderr);
-    const preload = runtime.stderr.match(/fixture-preload:(\d+):(\d+:\d+)/);
+    const preload = runtime.stderr.match(/^fixture-preload:(\d+):(\d+)$/m);
     assert.ok(preload, runtime.stderr);
     const readyLine = runtime.stdout.split('\n').find(line => line.startsWith('HAPPIER_RUNTIME_BUILD_READY='));
     const ready = JSON.parse(readyLine.slice('HAPPIER_RUNTIME_BUILD_READY='.length));
@@ -789,18 +1575,12 @@ test('native runtime admission preserves Node preload arguments and runs the hoo
 
 test('EOF before runtime READY removes only its retained worker demand', { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t);
-  // A repeated group TERM can arrive while the admission shell removes its
-  // demand. Deliver it at that exact OS-process boundary, without a delay.
-  await executable(join(fixture.binDir, 'rm'), `#!/bin/sh
-case "$*" in *"$CANCEL_WAITER_ROOT/"*) kill -TERM "$$" ;; esac
-exec /bin/rm "$@"
-`);
-  const runtime = startRuntimeController(t, fixture, { CANCEL_WAITER_ROOT: join(fixture.workers.starved.admissionRoot, 'waiters') });
-  const waiters = join(fixture.workers.starved.admissionRoot, 'waiters');
-  await waitForRuntime(async () => (await readdir(waiters).catch(() => [])).length === 1, () => runtime.stderr);
+  const runtime = startRuntimeController(t, fixture);
+  const worker = fixture.workers.starved;
+  await waitForRuntime(async () => (await worker.brokerStatus()).waitingCount === 1, () => runtime.stderr);
   runtime.child.stdin.end();
   assert.equal((await runtime.completion).code, 130, runtime.stderr);
-  assert.deepEqual(await readdir(waiters), []);
+  await waitForRuntime(async () => (await worker.brokerStatus()).waitingCount === 0, () => runtime.stderr);
   assert.equal(payloadOutput(runtime.stdout), '');
 });
 
@@ -832,56 +1612,51 @@ test('native launcher hands Mac workspace execution to the configured execution-
   assert.equal(local.stdout, 'unexpected-local\n');
 });
 
-test('runtime skip targets accepts comma and whitespace while retaining configured names outside the pool', async (t) => {
-  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
-  fixture.config.targets.push({ ...fixture.config.targets[0], name: 'configured-only' });
-  fixture.config.targets.push({ name: 'windows-only', platform: 'windows', ssh: 'win-host',
-    repoDir: 'C:/repo', cliHomeDir: 'C:/home' });
+test('payloads retain configured connects and end on the canonical SSH keepalive budget', { skip: process.platform === 'win32' }, async t => {
+  try { await access('/usr/bin/ssh'); } catch { t.skip('OpenSSH configuration parser is unavailable'); return; }
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000 });
+  const sshConfig = join(fixture.root, 'managed-ssh.config');
+  const exactTargetObservation = join(fixture.root, 'exact-target-observation');
+  await writeFile(sshConfig, 'Host *\n  ConnectTimeout 180\n  ServerAliveInterval 30\n  ServerAliveCountMax 6\n');
+  for (const target of fixture.config.targets) target.sshConfigFile = sshConfig;
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
-  for (const skip of ['starved configured-only windows-only', 'starved,configured-only,windows-only', ' \tstarved,,\n configured-only, windows-only, ']) {
-    const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], {
-      ...fixture.invocation,
-      env: { ...fixture.invocation.env, HSTACK_EXEC_RUNTIME_SKIP_TARGETS: skip },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /roomy/);
-    assert.doesNotMatch(result.stdout, /starved/);
-  }
-});
-
-test('runtime skip targets rejects unknown names before automatic or explicit remote work', async (t) => {
-  const fixture = await memoryRoutingFixture(t);
-  for (const selection of [[], ['--target=roomy']]) {
-    const result = spawnSync('/bin/sh', [launcher, ...selection, '--', 'probe-command'], {
-      ...fixture.invocation,
-      env: { ...fixture.invocation.env, HSTACK_EXEC_RUNTIME_SKIP_TARGETS: 'starvd' },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /HSTACK_EXEC_RUNTIME_SKIP_TARGETS/);
-    assert.match(result.stderr, /starvd/);
-    await assert.rejects(access(fixture.invocation.env.FIXTURE_TRACE), { code: 'ENOENT' });
-    await assert.rejects(access(fixture.invocation.env.DISPATCHES), { code: 'ENOENT' });
-  }
-});
-
-test('runtime skip targets refreshes a future-dated legacy projection without trusting an inherited name field', async (t) => {
-  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
-  const projectionPath = join(fixture.stackDir, 'dev-target-exec-v1.sh');
-  const legacy = (await readFile(projectionPath, 'utf8')).replace(/^configured_target_names=.*\n/m, '');
-  await writeFile(projectionPath, legacy);
-  const future = new Date(Date.now() + 60000);
-  await utimes(projectionPath, future, future);
-  const result = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', 'probe-command'], {
-    ...fixture.invocation,
-    env: { ...fixture.invocation.env, HSTACK_EXEC_RUNTIME_SKIP_TARGETS: 'starved', configured_target_names: 'stale-only' },
-  });
+  const transport = join(fixture.binDir, 'fixture-ssh-transport');
+  await executable(transport, await readFile(join(fixture.binDir, 'ssh'), 'utf8'));
+  // The OS/network boundary consumes the real OpenSSH configuration parser;
+  // the existing transport fixture executes no external connection.
+  await executable(join(fixture.binDir, 'ssh'), `#!/bin/sh
+case "$*" in *-O\\ check*) exec ${JSON.stringify(transport)} "$@" ;; esac
+effective=$(/usr/bin/ssh -G "$@" 2>/dev/null) || exit 89
+connect=$(printf '%s\\n' "$effective" | /usr/bin/awk '$1 == "connecttimeout" {print $2}')
+alive=$(printf '%s\\n' "$effective" | /usr/bin/awk '$1 == "serveraliveinterval" {print $2}')
+count=$(printf '%s\\n' "$effective" | /usr/bin/awk '$1 == "serveralivecountmax" {print $2}')
+# Payloads and exact observations both end on the 30 s x 6 keepalive budget.
+expected_alive=30
+if [ -f ${JSON.stringify(exactTargetObservation)} ]; then
+  [ "$connect" = 180 ] && [ "$alive" = "$expected_alive" ] && [ "$count" = 6 ] || exit 87
+else
+case "$*" in
+  *getconf*|*"command -v "*)
+    [ "$connect" -gt 0 ] && [ "$connect" -lt 180 ] || { printf 'placement did not retain fast connection observation\\n' >&2; exit 88; } ;;
+  *)
+    [ "$connect" = 180 ] && [ "$alive" = "$expected_alive" ] && [ "$count" = 6 ] || { printf 'configured dispatch budget was overridden\\n' >&2; exit 87; } ;;
+esac
+fi
+exec ${JSON.stringify(transport)} "$@"
+`);
+  const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], fixture.invocation);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /roomy/);
-  assert.match(await readFile(projectionPath, 'utf8'), /^configured_target_names=/m);
+  assert.match(result.stdout, /remote:/);
+  await writeFile(exactTargetObservation, '');
+  const exact = spawnSync('/bin/sh', [launcher, '--target=starved', '--', 'probe-command'], fixture.invocation);
+  assert.equal(exact.status, 0, exact.stderr);
+  assert.match(exact.stdout, /remote:starved/);
 });
 
-async function memoryRoutingFixture(t, { availableKiB = 5242880, totalKiB = 28311552, roomyLoad = 4, roomyAvailableKiB = 25480397, roomyTotalKiB = 28311552, fallback = 'error' } = {}) {
+// Keep the low-load worker below focused admission while its nonheavy score
+// remains ahead of the roomy worker, including the owner's memory-pressure cost.
+async function memoryRoutingFixture(t, { availableKiB = resolveHeavyweightMemoryFloorKiB('focused-validation') / 2, totalKiB = 28311552, roomyLoad = 12, roomyAvailableKiB = 25480397, roomyTotalKiB = 28311552, fallback = 'error' } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'happier-memory-routing-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const binDir = join(root, 'bin');
@@ -936,6 +1711,8 @@ esac
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
     'printf "ssh:%s\\n" "$*" >> "$FIXTURE_TRACE"',
+    'for argument in "$@"; do remote=$argument; done',
+    '[ "$remote" != : ] || exit 0',
     'case "$*" in',
     '  *getconf*)',
     '    case "$*" in',
@@ -968,6 +1745,427 @@ esac
   };
 }
 
+async function controllerCoalescingFixture(t, { availableKiB = 25480397, totalKiB = 28311552 } = {}) {
+  const fixture = await memoryRoutingFixture(t);
+  await executable(join(fixture.binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
+  const connections = [];
+  const gate = createServer(socket => { connections.push(socket); socket.write('ready'); });
+  await new Promise(resolveListen => gate.listen(join(fixture.root, 'gate.sock'), resolveListen));
+  t.after(() => { for (const socket of connections) socket.destroy(); gate.close(); });
+  const payload = `const net = require('node:net'); const s = net.connect(${JSON.stringify(join(fixture.root, 'gate.sock'))}); s.once('data', () => { process.stdout.write('payload-started\\n'); process.stdout.write(Buffer.from([0,255])); process.stderr.write('payload-stderr\\n'); }); s.on('end', () => process.exit(7));`;
+  await executable(join(fixture.binDir, 'ssh'), `#!/bin/sh
+case "$*" in
+  *remote_execution_custody.sh*" cancel "*) exit 0 ;;
+  *getconf*) printf '8 0 ${availableKiB / totalKiB} 22000000 20 0 ${availableKiB} ${totalKiB} 0 0 0 0 0 0 0 linux ${availableKiB}\\n' ;;
+  *"&& command -v "*|*-O\\ check*|*-MNf*) exit 0 ;;
+  *remote_execution_custody.sh*) exec ${JSON.stringify(process.execPath)} -e '${payload.replaceAll("'", "'\\''")}' ;;
+  *) exit 0 ;;
+esac
+`);
+  const children = [];
+  t.after(() => { for (const child of children) if (child.exitCode === null) child.kill('SIGTERM'); });
+  function start({ args = ['probe-command', 'coalescing'], env = {}, options = [], isolatedController = false } = {}) {
+    const invocation = [launcher, ...options, '--', ...args];
+    const child = spawn(isolatedController ? process.execPath : '/bin/sh', isolatedController ? [
+      join(repoRoot, 'apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs'),
+      fixture.root, repoRoot, '0', '', invocation.map(posixQuote).join(' '),
+    ] : invocation, {
+      ...fixture.invocation, env: { ...fixture.invocation.env, ...env },
+    });
+    children.push(child);
+    let stdout = '', stderr = '';
+    const stdoutChunks = [];
+    t.after(() => {
+      if (!stdout.includes('payload-started\n')) t.diagnostic(stderr.split('\n').filter(line => !/\:\/\/|bearer |token|secret|password|api_?key|credential|database_url|-----begin|private_key/i.test(line)).join('\n'));
+    });
+    let ready, joined, failed;
+    const started = new Promise((resolveStarted, rejectStarted) => { ready = resolveStarted; failed = rejectStarted; });
+    const attached = new Promise(resolveJoined => { joined = resolveJoined; });
+    child.stdout.on('data', chunk => { stdoutChunks.push(chunk); stdout += chunk; if (stdout.includes('payload-started\n')) { ready(); joined(); } });
+    child.stderr.on('data', chunk => { stderr += chunk; if (stderr.includes('[preferred-execution] coalesced queued')) joined(); });
+    const result = new Promise(resolveExit => child.once('close', code => {
+      if (!stdout.includes('payload-started\n')) failed(new Error(`payload did not start: exit=${code}; ${stderr}`));
+      resolveExit({ code, stdout: Buffer.concat(stdoutChunks), stderr });
+    }));
+    return { child, started, attached, result };
+  }
+  return { connections, start, privateControllerRepo: fixture.root };
+}
+
+// review-a-fixes-1104.md A2 supersedes running-result reuse: later callers
+// share the not-yet-started follower, whose dispatch admits current inputs.
+test('controller coalescing shares one fresh AUTO follower with full output replay and exit status', { timeout: 60000, skip: process.platform !== 'linux' }, async t => {
+  const { start, connections } = await controllerCoalescingFixture(t);
+  const first = start(); await first.started;
+  const second = start();
+  const third = start();
+  await Promise.all([second.attached, third.attached]);
+  assert.equal(connections.length, 1, 'later callers wait for a fresh dispatch');
+  connections[0].end();
+  const leaderResult = await first.result;
+  await Promise.all([second.started, third.started]);
+  assert.equal(connections.length, 2, 'identical queued callers must share one outbound follower dispatch');
+  connections[1].end();
+  const results = [leaderResult, ...await Promise.all([second.result, third.result])];
+  for (const result of results) {
+    assert.equal(result.code, 7);
+    assert.deepEqual(result.stdout, Buffer.concat([Buffer.from('payload-started\n'), Buffer.from([0, 255])]));
+    assert.match(result.stderr, /payload-stderr/);
+  }
+  assert.equal(results[1].stderr, results[2].stderr, 'follower callers receive the same stderr replay');
+  const next = start(); await next.started;
+  assert.equal(connections.length, 3, 'a completed result must never serve a new invocation');
+  connections[2].end();
+  assert.equal((await next.result).code, 7);
+});
+
+// The agent socket is not an identity: target SSH configs pin IdentityFile with
+// IdentitiesOnly, so sessions with different agents share (controller_coalescing.test.mjs).
+for (const variant of ['argv', 'env', 'cwd']) test(`controller coalescing keeps different ${variant} in distinct dispatches`, { timeout: 60000, skip: process.platform !== 'linux' }, async t => {
+  const { start, connections } = await controllerCoalescingFixture(t);
+  const first = start(); await first.started;
+  const second = start(variant === 'argv' ? { args: ['probe-command', 'different'] }
+    : variant === 'env' ? { env: { HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' } }
+      : { options: ['--cwd=apps/stack'] });
+  await second.started;
+  assert.equal(connections.length, 2);
+  for (const socket of connections) socket.end();
+  await Promise.all([first.result, second.result]);
+});
+
+test('controller coalescing queues exactly one whole-package typecheck follower for five requesters', { timeout: 60000, skip: process.platform !== 'linux' }, async t => {
+  const compilationFloorKiB = resolveHeavyweightMemoryFloorKiB('compilation');
+  const { start, connections } = await controllerCoalescingFixture(t, { availableKiB: compilationFloorKiB, totalKiB: compilationFloorKiB });
+  const request = { args: ['tsc', '--noEmit', '-p', 'apps/stack/tsconfig.json'] };
+  const first = start(request); await first.started;
+  const followers = Array.from({ length: 5 }, () => start(request));
+  await Promise.all(followers.map(follower => follower.attached));
+  const activeDispatches = connections.length;
+  connections[0].end();
+  await first.result;
+  assert.equal(activeDispatches, 1, 'five later typechecks must wait behind the current run');
+  await Promise.all(followers.map(follower => follower.started));
+  assert.equal(connections.length, 2, 'five requesters must share exactly one follower dispatch');
+  connections[1].end();
+  for (const result of await Promise.all(followers.map(follower => follower.result))) assert.equal(result.code, 7);
+});
+
+test('controller coalescing keeps a shared job after first cancellation and ends it after last cancellation', { timeout: 60000, skip: process.platform !== 'linux' }, async t => {
+  const { start, connections } = await controllerCoalescingFixture(t);
+  const leader = start(); await leader.started;
+  const first = start();
+  const second = start();
+  await Promise.all([first.attached, second.attached]);
+  assert.equal(connections.length, 1);
+  connections[0].end();
+  await leader.result;
+  await Promise.all([first.started, second.started]);
+  assert.equal(connections.length, 2);
+  first.child.kill('SIGTERM');
+  await first.result;
+  assert.equal(connections[1].destroyed, false, 'remaining caller must retain the dispatch');
+  const closed = new Promise(resolveClose => connections[1].once('close', resolveClose));
+  second.child.kill('SIGTERM');
+  await Promise.all([second.result, closed]);
+});
+
+test('controller coalescing ends its real dispatch when its private broker is killed', { timeout: 60000, skip: process.platform !== 'linux' }, async t => {
+  const { start, connections, privateControllerRepo } = await controllerCoalescingFixture(t);
+  const first = start({ isolatedController: true }); await first.started;
+  const observed = spawnSync(process.execPath, [
+    join(repoRoot, 'apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs'), '--status', privateControllerRepo,
+  ], { encoding: 'utf8' });
+  assert.equal(observed.status, 0);
+  const status = JSON.parse(observed.stdout);
+  assert.equal(status.dispatchPids.length, 1);
+  let jobSettled = false;
+  t.after(() => { if (!jobSettled) for (const pid of status.dispatchPids) { try { process.kill(-pid, 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') throw error; } } });
+  const closed = new Promise(resolveClose => connections[0].once('close', resolveClose));
+  // This service belongs only to this fixture's private repo; never terminate
+  // the shared checkout's controller or any other lane's command.
+  process.kill(status.pid, 'SIGKILL');
+  assert.equal((await first.result).code, 1);
+  await closed;
+  jobSettled = true;
+});
+
+for (const heavy of [false, true]) test(`AUTO concurrent cached placements spread in proportion to probed cores (${heavy ? 'zero memory headroom' : 'light commands'})`, { skip: process.platform !== 'linux', timeout: 60000 }, async t => {
+  const completions = [];
+  let release;
+  t.after(async () => { if (release) await writeFile(release, ''); await Promise.all(completions); });
+  const fixture = await memoryRoutingFixture(t);
+  fixture.config.commandExecution.loadProbeTtlMs = 300000;
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
+  const available = heavy ? 0 : 14000000;
+  await executable(join(fixture.binDir, 'ssh'), `#!/bin/sh
+case "$*" in
+  *getconf*)
+    case "$*" in *starved-host*) cores=2 ;; *) cores=6 ;; esac
+    printf '%s 0 0.5 22000000 20 0 ${available} 28000000 0 0 0 0 0 0 0 linux ${available} 0 28000000 0\\n' "$cores" ;;
+  *) exit 0 ;;
+esac
+`);
+  // Create the cached observation through its real producer so the burst
+  // consumes the same prerequisite/cwd identity that selected the first call.
+  const command = heavy ? ['vitest', 'run', 'fixture.test.ts'] : ['probe-command'];
+  const initial = spawnSync('/bin/sh', [launcher, '--', ...command], fixture.invocation);
+  assert.equal(initial.status, 0, initial.stderr);
+  release = join(fixture.root, 'release-placements');
+  await executable(join(fixture.binDir, 'ssh'), `#!/bin/sh
+case "$*" in
+  *"&& command -v "*|*-O\\ check*|*-MNf*) exit 0 ;;
+esac
+while [ ! -f "$PLACEMENT_RELEASE" ]; do sleep 0.02; done
+exit 0
+`);
+  // The incident had 19 simultaneous waiters on an eight-core worker. Keep
+  // every fixture dispatch live so all 24 selections see the same cached probe.
+  // Coordination 2026-10-30 14:41 D5 coalesces identical commands. Placement
+  // distribution still needs 24 distinct payloads, rather than 24 subscribers.
+  const selections = Array.from({ length: 24 }, (_, index) => new Promise((resolveSelection, rejectSelection) => {
+    const child = spawn('/bin/sh', [launcher, '--', ...command, `placement-${index}`], {
+      ...fixture.invocation, env: { ...fixture.invocation.env, PLACEMENT_RELEASE: release },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stdout.resume();
+    child.stderr.on('data', chunk => {
+      stderr += chunk;
+      const selected = stderr.match(/selected (starved|roomy) /);
+      if (selected) resolveSelection(selected[1]);
+    });
+    completions.push(new Promise(resolveExit => child.once('close', code => {
+      if (!/selected (starved|roomy) /.test(stderr)) rejectSelection(new Error(`no placement: exit=${code}\n${stderr}`));
+      resolveExit({ code, stderr });
+    })));
+    child.once('error', rejectSelection);
+  }));
+  const targets = await Promise.all(selections);
+  await writeFile(release, '');
+  const results = await Promise.all(completions);
+  for (const result of results) assert.equal(result.code, 0, result.stderr);
+  const small = targets.filter(name => name === 'starved').length;
+  t.diagnostic(JSON.stringify({ placements: targets.length, small, large: targets.length - small }));
+  assert.ok(small >= 5 && small <= 7, `2:6 cores must share 24 cached placements approximately 6:18; got ${small}:${24 - small}`);
+});
+
+test('AUTO missing controller Mutagen leaves shared worker availability and placements untouched', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  const invoke = env => spawnSync('/bin/sh', [launcher, '--', 'probe-command'], {
+    ...fixture.invocation, env,
+  });
+  const warm = invoke(fixture.invocation.env);
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.match(warm.stdout, /remote:starved/);
+  const cacheDir = join(fixture.stackDir, 'dev-target-command-load-native');
+  const paths = (await readdir(cacheDir)).filter(name => name.endsWith('.cache') || name === 'provenance.jsonl');
+  const before = await Promise.all(paths.map(name => readFile(join(cacheDir, name), 'utf8')));
+  const traceBefore = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+  const mutagenPath = join(fixture.binDir, 'mutagen');
+  const mutagen = await readFile(mutagenPath, 'utf8');
+  await rm(mutagenPath);
+  // Restrict only the external executable search path. Cached worker facts,
+  // command classification, selection and sync-control logic remain real.
+  const missingEnv = { ...fixture.invocation.env, PATH: `${fixture.binDir}:/usr/bin:/bin` };
+  assert.notEqual(spawnSync('/bin/sh', ['-c', 'command -v mutagen'], { env: missingEnv }).status, 0,
+    'the missing-tool control must not find a system Mutagen installation');
+  const missing = invoke(missingEnv);
+  assert.equal(missing.status, 127, missing.stderr);
+  assert.doesNotMatch(missing.stderr, /selected (starved|roomy) /);
+  assert.deepEqual(await Promise.all(paths.map(name => readFile(join(cacheDir, name), 'utf8'))), before,
+    'a controller prerequisite failure must not rewrite healthy worker facts or publish a placement');
+  assert.equal(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), traceBefore,
+    'a missing controller tool must fail before remote observations or synchronization');
+  await executable(mutagenPath, mutagen);
+  const restored = invoke(fixture.invocation.env);
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.match(restored.stdout, /remote:starved/);
+});
+
+test('AUTO cached placement compares load per core before choosing a smaller worker', async t => {
+  const fixture = await memoryRoutingFixture(t, { roomyLoad: 24 });
+  await writeFile(fixture.samplePath, '8 16 0.5 22000000 20 0 14000000 28000000 0 0 0 0 0 0 0 linux 14000000\n');
+  const sshPath = join(fixture.binDir, 'ssh');
+  await writeFile(sshPath, (await readFile(sshPath, 'utf8')).replace('8 24 ', '48 24 '));
+  // k=1 derives from one runnable load unit per probed core, not a new cap.
+  // 16/8 is above that capacity and must lose to 24/48 despite lower raw load.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /remote:roomy/);
+  }
+});
+
+test('AUTO validation reserves measured disk scratch for fresh and reused cached samples', async t => {
+  for (const cached of [false, true]) {
+    for (const { availableBytes, name, selected } of [
+      { availableBytes: 22000000 * 1024, name: 'ample', selected: 'starved' },
+      { availableBytes: 6848512, name: 'positive below measured scratch', selected: 'roomy' },
+      { availableBytes: 0, name: 'exhausted', selected: 'roomy' },
+    ]) {
+      await t.test(`${cached ? 'cached' : 'fresh'} ${name}`, async t => {
+        const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+        // Replay ample space, the observed small positive free-block count,
+        // and exhaustion. Validation now reserves its measured scratch writes.
+        // SSH is the system boundary. Run the real disk owner below it with
+        // df's filesystem observation, rather than replacing its decision.
+        const sshPath = join(fixture.binDir, 'ssh');
+        const sshBoundary = join(fixture.binDir, 'ssh-boundary');
+        await executable(sshBoundary, await readFile(sshPath, 'utf8'));
+        await executable(join(fixture.binDir, 'df'), '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 100000000 1 %s 100%% /\\n" "$DF_FREE_KIB"\n');
+        await executable(sshPath, `#!/bin/sh
+case "$*" in *worker_disk_budget.mjs*--check*getconf*)
+  case "$*" in *starved-host*) free=$(awk '{print $4}' "$STARVED_SAMPLE") ;; *) free=22000000 ;; esac
+  DF_FREE_KIB=$free ${posixQuote(process.execPath)} ${posixQuote(join(repoRoot, 'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs'))} --check --class=validation ${posixQuote(`--repo=${repoRoot}`)} ${posixQuote(`--cache=${fixture.root}`)} >/dev/null || exit $?
+esac
+exec ${posixQuote(sshBoundary)} "$@"
+`);
+        const sample = (await readFile(fixture.samplePath, 'utf8')).trim().split(/\s+/);
+        sample[3] = String(availableBytes / 1024);
+        await writeFile(fixture.samplePath, sample.join(' ') + '\n');
+        const invoke = () => spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+        let probesBefore;
+        if (cached) {
+          const warm = invoke();
+          assert.equal(warm.status, 0, warm.stderr);
+          assert.equal(warm.stdout, `remote:${selected}\n`);
+          probesBefore = (await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')).split('\n')
+            .filter(line => line.includes('getconf')).length;
+        }
+        const result = invoke();
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, `remote:${selected}\n`);
+        assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'),
+          cached ? [selected, selected] : [selected], 'workers below measured validation scratch must be excluded before preparation');
+        if (cached) {
+          assert.equal((await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')).split('\n')
+            .filter(line => line.includes('getconf')).length, probesBefore,
+          'healthy samples remain cached; a rejected worker cannot dispatch');
+        }
+      });
+    }
+  }
+});
+
+test('AUTO chooses a worker without an active dependency writer before bootstrap and preserves explicit pins', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  // SSH telemetry is the external boundary. Both workers have ample memory;
+  // only the low-load worker has an in-flight dependency writer.
+  const sample = (await readFile(fixture.samplePath, 'utf8')).trim();
+  await writeFile(fixture.samplePath, `${sample} 1\n`);
+  const invoke = args => spawnSync('/bin/sh', [launcher, ...args, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  const automatic = invoke([]);
+  assert.equal(automatic.status, 0, automatic.stderr);
+  assert.equal(automatic.stdout, 'remote:roomy\n');
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy'],
+    'AUTO must avoid dispatching dependency preparation to the busy installation');
+  const pinned = invoke(['--target=starved']);
+  assert.equal(pinned.status, 0, pinned.stderr);
+  assert.equal(pinned.stdout, 'remote:starved\n');
+});
+
+test('flagged AUTO reselects stale dependency workers before payload start', async t => {
+  for (const scenario of ['fresh-peer', 'all-stale', 'all-stale-local-fallback', 'pinned', 'pinned-tty']) {
+    await t.test(scenario, async t => {
+      const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+      if (scenario === 'all-stale-local-fallback') {
+        // An additional configured target is outside the command pool. Pool
+        // exhaustion must retain the typed refusal, never fall back locally.
+        fixture.config.targets.push({ ...fixture.config.targets[1], name: 'unused' });
+        fixture.config.commandExecution.fallback = 'local';
+        await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+        await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
+      }
+      const staleRepo = join(fixture.root, 'stale-repo');
+      await mkdir(join(staleRepo, 'apps/stack'), { recursive: true });
+      await writeFile(join(staleRepo, 'package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+      await writeFile(join(staleRepo, 'apps/stack/package.json'), '{}');
+      await writeFile(join(staleRepo, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+      await writeFile(join(staleRepo, 'pnpm-lock.yaml'), '# unadmitted fixture\n');
+      const ssh = join(fixture.binDir, 'ssh');
+      // Only SSH is substituted. The source bootstrap and installed-tree
+      // readiness owner produce the refusal, before the transport runs a payload.
+      await executable(ssh, (await readFile(ssh, 'utf8')).replace('  *)\n    case "$*" in *starved-host*) name=starved', `  *)
+    case "$*" in
+      *starved-host*${scenario.startsWith('all-stale') ? '|*roomy-host*' : ''})
+        failure_id=$(printf '%s' "$*" | grep -oE -- '--pre-dispatch-failure-id=[A-Za-z0-9._-]+' | cut -d= -f2)
+        ${JSON.stringify(process.execPath)} ${JSON.stringify(join(repoRoot, 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs'))} --validation-kind=source-test --repo-dir=${JSON.stringify(staleRepo)} "--pre-dispatch-failure-id=$failure_id"
+        exit $? ;;
+    esac
+    case "$*" in *starved-host*) name=starved`));
+      const result = spawnSync('/bin/sh', [launcher, ...(scenario.startsWith('pinned') ? ['--target=starved'] : []),
+        ...(scenario === 'pinned-tty' ? ['--tty'] : []),
+        '--', 'node', '--test', 'focused.test.mjs'], { ...fixture.invocation,
+        env: { ...fixture.invocation.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1' } });
+      const dispatches = await readFile(fixture.invocation.env.DISPATCHES, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+      });
+      if (scenario === 'fresh-peer') {
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(dispatches.trim().split('\n'), ['roomy'], 'one payload on the fresh worker, none on the stale worker');
+        assert.equal((result.stderr.match(/HAPPIER_DEPENDENCIES_NEED_REFRESH/g) ?? []).length, 0);
+      } else {
+        assert.notEqual(result.status, 0);
+        assert.equal(dispatches, '', 'no payload may start on an unadmitted installation');
+        assert.match(result.stderr, /HAPPIER_DEPENDENCIES_NEED_REFRESH/);
+        assert.match(result.stderr, /owning dependency preparation entry point/);
+      }
+      const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+      assert.equal(trace.split('\n').filter(line => line.startsWith('ssh:')
+        && line.includes('remote_dependency_bootstrap.mjs') && !line.includes('getconf')).length,
+      scenario.startsWith('all-stale') || scenario === 'fresh-peer' ? 2 : 1,
+      'each eligible worker gets at most one preparation attempt');
+      await assert.rejects(access(join(staleRepo, 'node_modules')), { code: 'ENOENT' });
+    });
+  }
+});
+
+test('AUTO load probe reads the real dependency writer', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  await installNativeAdmissionFixture({ root: fixture.root });
+  const workerRepo = join(fixture.root, 'native-owner');
+  // The probe must resolve the simulated worker's real installation, not the
+  // test runner's checkout. These manifests identify its owned monorepo gate.
+  for (const component of ['cli', 'ui', 'server']) {
+    await mkdir(join(workerRepo, 'apps', component), { recursive: true });
+    await writeFile(join(workerRepo, 'apps', component, 'package.json'), JSON.stringify({ private: true }));
+  }
+  fixture.config.targets.find(target => target.name === 'starved').repoDir = workerRepo;
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
+  const workerGate = resolveDependencyRefreshLockPath(workerRepo, fixture.invocation.env);
+  const gateRelativeToFixture = relative(fixture.root, workerGate);
+  assert.ok(gateRelativeToFixture && gateRelativeToFixture !== '..' && !gateRelativeToFixture.startsWith(`..${sep}`) && !isAbsolute(gateRelativeToFixture),
+    'the simulated worker dependency writer must never acquire the shared checkout gate');
+  // Keep one real worker probe, including its dependency owner. SSH is the
+  // boundary; neither the lock identity nor the sampler is substituted.
+  const ssh = join(fixture.binDir, 'ssh');
+  const transport = await readFile(ssh, 'utf8');
+  fixture.invocation.env.PROBE_BIN_DIR = fixture.binDir;
+  await executable(ssh, transport.replace('      *starved-host*) cat "$STARVED_SAMPLE" ;;',
+    '      *starved-host*) for arg in "$@"; do remote=$arg; done; PATH=/usr/bin:/bin; export PATH; remote=$(printf "%s" "$remote" | sed "s|$PROBE_BIN_DIR|/usr/bin|g"); eval "$remote" ;;'));
+  const result = await withDependencyRefreshLock({ installDir: workerRepo, env: fixture.invocation.env },
+    () => spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:roomy\n');
+  assert.match(result.stderr, /starved dependency refresh active/);
+});
+
+test('AUTO keeps dependency-busy workers eligible when the entire pool is busy', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  const sample = (await readFile(fixture.samplePath, 'utf8')).trim();
+  await writeFile(fixture.samplePath, `${sample} 1\n`);
+  const ssh = join(fixture.binDir, 'ssh');
+  await executable(ssh, (await readFile(ssh, 'utf8')).replace(/(linux \d+)\\n/g, '$1 1\\n'));
+  const allBusy = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(allBusy.status, 0, allBusy.stderr);
+  assert.equal(allBusy.stdout, 'remote:starved\n');
+  assert.match(allBusy.stderr, /starved dependency refresh active/);
+  assert.match(allBusy.stderr, /roomy dependency refresh active/);
+});
+
 test('automatic placement excludes mac-host unless it is in the configured command pool', async (t) => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
   fixture.config.targets[0].name = 'mac-host';
@@ -977,6 +2175,8 @@ test('automatic placement excludes mac-host unless it is in the configured comma
   const automatic = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], fixture.invocation);
   assert.equal(automatic.status, 0, automatic.stderr);
   assert.match(automatic.stderr, /selected roomy /);
+  assert.deepEqual(automatic.stderr.match(/^HSTACK_PLACEMENT_EXCLUDED target=mac-host reason=not-in-command-pool class=unclassified$/gm),
+    ['HSTACK_PLACEMENT_EXCLUDED target=mac-host reason=not-in-command-pool class=unclassified']);
   assert.doesNotMatch(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), /starved-host/);
   fixture.config.commandExecution.targets.push('mac-host');
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
@@ -984,6 +2184,556 @@ test('automatic placement excludes mac-host unless it is in the configured comma
   const configured = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], fixture.invocation);
   assert.equal(configured.status, 0, configured.stderr);
   assert.match(configured.stderr, /selected mac-host /);
+  assert.doesNotMatch(configured.stderr, /^HSTACK_PLACEMENT_EXCLUDED /m);
+});
+
+test('AUTO applies each worker resource-class allowlist before probing', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  fixture.config.targets[0].autoResourceClasses = ['validation'];
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot }));
+
+  const run = args => {
+    const result = spawnSync('/bin/sh', [launcher, ...args], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    return result;
+  };
+  const payload = resourceClass => ['--', 'apps/stack/bin/hstack-exec',
+    '--heavyweight-admission', '--class=' + resourceClass, '--', 'node', '-e', 'process.exit(0)'];
+
+  const compilation = run(payload('compilation'));
+  assert.equal(compilation.stdout, 'remote:roomy\n');
+  assert.match(compilation.stderr, /target=starved reason=resource-class class=compilation/u);
+  assert.doesNotMatch(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), /starved-host/u);
+
+  assert.equal(run(payload('validation')).stdout, 'remote:starved\n');
+  assert.equal(run(['--target=starved', ...payload('compilation')]).stdout, 'remote:starved\n');
+
+  const names = resourceClass => run(['--execution-workers=' + resourceClass]).stdout.split('\0')
+    .filter((field, index) => field && index % 5 === 0);
+  assert.deepEqual(names('gate-package-typecheck'), ['roomy']);
+  assert.deepEqual(names('validation'), ['starved', 'roomy']);
+});
+
+test('the worker connection query applies the dispatch pool and exclusions before SSH', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  fixture.config.targets[1].autoHostMemoryFloorKiB = 30 * 1024 * 1024;
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot }));
+  const env = { ...fixture.invocation.env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: 'starved' };
+  const result = spawnSync('/bin/sh', [launcher, '--execution-workers'], { ...fixture.invocation, env });
+  assert.equal(result.status, 0, result.stderr);
+  const fields = result.stdout.split('\0');
+  assert.equal(fields.length, 6);
+  assert.equal(fields[0], 'roomy');
+  assert.equal(fields[1], 'roomy-host');
+  assert.equal(fields[3], fixture.config.targets[1].cliHomeDir);
+  assert.equal(fields[4], fixture.config.targets[1].remotePath.join(':'));
+  const guarded = spawnSync('/bin/sh', [launcher, '--execution-workers-with-memory-floor=compilation'],
+    { ...fixture.invocation, env });
+  assert.equal(guarded.status, 0, guarded.stderr);
+  assert.deepEqual(guarded.stdout.split('\0'), [...fields.slice(0, 5), String(30 * 1024 * 1024), '']);
+  assert.equal(await readFile(env.FIXTURE_TRACE, 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return '';
+  }), '');
+});
+
+test('AUTO emits one typed exclusion per dropped candidate for fresh and retained probe failures', async t => {
+  for (const [failure, expectedReason] of [
+    ['dispatch-ssh', 'unreachable'], ['dispatch-sync', 'sync'], ['admission', 'admission'],
+    ['fresh-unreachable', 'unreachable'], ['fresh-failed-probe', 'prerequisite'],
+    ['memory-capacity', 'memory-capacity'],
+  ]) await t.test(failure, async t => {
+    const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+    const cacheDir = join(fixture.stackDir, 'dev-target-command-load-native');
+    if (failure.startsWith('fresh-')) {
+      // SSH is the genuine system boundary. A successful executable preflight
+      // does not imply that the later load/admission observation can complete.
+      const ssh = join(fixture.binDir, 'ssh');
+      const status = failure === 'fresh-unreachable' ? 255 : 1;
+      await executable(ssh, (await readFile(ssh, 'utf8')).replace('#!/bin/sh\n',
+        `#!/bin/sh\ncase "$*" in *getconf*) case "$*" in *starved-host*) exit ${status} ;; esac ;; esac\n`));
+    } else if (failure === 'memory-capacity') {
+      // Physical capacity owns eligibility; current headroom only affects ranking.
+      await writeFile(fixture.samplePath, '8 0.1 0.9 16000000 20 0 16000000 16777216 0 0 0 0 0 0 0 linux 16000000 0 16777216 0\n');
+    } else {
+      await mkdir(cacheDir, { recursive: true });
+      await writeFile(join(cacheDir, 'starved.cache'), `${Math.floor(Date.now() / 1000)} 0 - 1 ${failure}\n`);
+    }
+    const result = spawnSync('/bin/sh', [launcher, '--', 'node', 'scripts/workspaces/runTypeScriptCli.mjs',
+      '--noEmit', '-p', 'apps/ui/tsconfig.json'], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'remote:roomy\n');
+    assert.deepEqual(result.stderr.match(/^HSTACK_PLACEMENT_EXCLUDED target=starved reason=\S+ class=compilation-ui$/gm),
+      [`HSTACK_PLACEMENT_EXCLUDED target=starved reason=${expectedReason} class=compilation-ui`]);
+    assert.doesNotMatch(result.stderr, /^HSTACK_PLACEMENT_EXCLUDED target=roomy /m);
+    assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy'],
+      'a dropped candidate receives zero bootstrap or payload dispatches');
+  });
+});
+
+
+for (const dispatcher of ['native', 'javascript']) {
+  test(`AUTO ${dispatcher} places the reported saturated fleet by admission headroom`, async t => {
+    const fixture = await memoryRoutingFixture(t);
+    // Hold the external clock within one cache lifetime even on a busy host.
+    await executable(join(fixture.binDir, 'date'), '#!/bin/sh\ncase "$*" in +%s) printf "1700000000\\n" ;; *) exec /bin/date "$@" ;; esac\n');
+    fixture.config.targets[0].name = 'windows2-linux';
+    fixture.config.targets[1].name = 'nl1';
+    fixture.config.targets.push({ ...fixture.config.targets[0], name: 'linux1', ssh: 'linux1-host' });
+    fixture.config.commandExecution.targets = ['windows2-linux', 'nl1', 'linux1'];
+    await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+    await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+      renderNativeExecutionProjection(fixture.config, { repoRoot }));
+    // OS/SSH boundary: reported 12/8/48 cores, 20/24/125 GiB total,
+    // 1.3/1/13 GiB available, and 297/91/448 GiB queued. Achievable
+    // capacity credits admitted residents; it cannot reclaim unrelated jobs.
+    const sample = (cores, load, total, available, achievable, queued) => {
+      const kib = gib => Math.round(gib * 1024 * 1024);
+      return `${cores} ${load} ${available / total} 22000000 20 0 ${kib(available)} ${kib(total)} 0 0 0 0 0 0 0 linux ${kib(available)} 0 ${kib(achievable)} ${kib(queued)}`;
+    };
+    await executable(join(fixture.binDir, 'ssh'), `#!/bin/sh
+printf 'ssh:%s\\n' "$*" >> "$FIXTURE_TRACE"
+case "$*" in
+  *getconf*) case "$*" in
+    *starved-host*) printf '%s\\n' '${sample(12, 2.38, 20, 1.3, 16.9, 297)}' ;;
+    *linux1-host*) printf '%s\\n' '${sample(8, 8, 24, 1, 16, 91)}' ;;
+    *) printf '%s\\n' '${sample(48, 80, 125, 13, 40, 448)}' ;; esac ;;
+  *"&& command -v "*|*-O\\ check*|*-MNf*) exit 0 ;;
+  *) case "$*" in *starved-host*) name=windows2-linux ;; *linux1-host*) name=linux1 ;; *) name=nl1 ;; esac
+     printf '%s\\n' "$name" >> "$DISPATCHES"
+     printf 'remote:%s\\n' "$name" ;;
+esac
+`);
+    const invoke = args => dispatcher === 'native'
+      ? spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation)
+      : spawnSync(process.execPath, [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', '--', ...args], fixture.invocation);
+    for (const args of [
+      ['node', '--test', 'focused.test.mjs'],
+      ['node', 'apps/stack/scripts/build/remote_runtime_build.mjs', '--worker-request=/request.json'],
+    ]) {
+      const before = (await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8').catch(() => '')).split('\n').filter(l => l.includes('getconf')).length;
+      for (const cached of [false, true]) {
+        const result = invoke(args);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, 'remote:nl1\n', `cached=${cached}: nl1 has headroom despite higher CPU load and more queued bytes`);
+      }
+      const after = (await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')).split('\n').filter(l => l.includes('getconf')).length;
+      assert.equal(after - before, 3, 'one fresh probe per candidate; warm selection adds no observation');
+    }
+    assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'),
+      ['nl1', 'nl1', 'nl1', 'nl1'], 'saturated or unachievable workers receive zero preparation/payload dispatches');
+  });
+}
+
+test('AUTO sends small suites to a free peer when the broker head reserves the other host', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 11600000, roomyLoad: 80 });
+  // Unix socket paths must stay short even under a remote custody TMPDIR.
+  const root = await mkdtemp('/tmp/happier-rank-');
+  const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old.lock'),
+    // OS boundary: reproduce nl1's physical sample while retaining real queue policy.
+    sampleResources: async () => ({ availableMemoryKiB: 11600000, totalMemoryKiB: 33554432 }) });
+  await broker.start();
+  const head = createConnection(brokerAddress(root));
+  t.after(async () => { head.destroy(); await broker.close(); await rm(root, { recursive: true, force: true }); });
+  await new Promise((resolve, reject) => { head.once('connect', resolve); head.once('error', reject); });
+  head.write(JSON.stringify({ kind: 'acquire', className: 'compilation-ui', floorKiB: 27262976,
+    pid: process.pid, repoDir: fixture.root, locks: [], env: {} }) + '\n');
+  await waitForRuntime(() => broker.status().waitingCount === 1, () => 'the big head did not enter admission');
+  const budget = broker.status();
+  await writeFile(fixture.samplePath, `8 0.1 0.35 22000000 20 0 11600000 33554432 0 0 0 0 0 0 0 linux ${budget.unreservedMemoryKiB} 0 33554432 ${budget.queuedMemoryKiB}\n`);
+  for (const cached of [false, true]) {
+    const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'remote:roomy\n', `cached=${cached}: a fitting peer must precede the reserved head`);
+  }
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy', 'roomy'],
+    'a small suite must not spend preparation on the head-reserved host');
+});
+
+// P03-ADMISSION-PLACEMENT 2026-11-16. Probe fields 17-27: unreserved, dependency
+// refresh, achievable, queued, total/reserved/unreserved/queued CPU, broker
+// ceiling (its HSTACK_MEMORY_CAPACITY bound), projected start (ms) and the floor
+// the broker would reserve for this command's identity.
+const placementSample = ({ platform = 'linux', cores = 8, load = 0.1, runQueue = 0, availableKiB = 0, totalKiB = 33554432, unreservedKiB = 0,
+  achievableKiB = 'unknown', queuedKiB = 0, ceilingKiB = 'unknown', expectedStartMs = 'unknown', identityFloorKiB = 'unknown' }) =>
+  `${cores} ${load} ${availableKiB / totalKiB} 22000000 20 ${runQueue} ${availableKiB} ${totalKiB} 0 0 0 0 0 0 0 ${platform} ${unreservedKiB} 0 ${achievableKiB} ${queuedKiB} ${cores} 0 ${cores} 0 ${ceilingKiB} ${expectedStartMs} ${identityFloorKiB}`;
+
+async function placementFleet(t, samples, { diskFloors = {}, belowDiskFloor = true, includeLocal = false } = {}) {
+  const fixture = await memoryRoutingFixture(t);
+  await executable(join(fixture.binDir, 'date'), '#!/bin/sh\ncase "$*" in +%s) printf "1700000000\\n" ;; *) exec /bin/date "$@" ;; esac\n');
+  const names = Object.keys(samples);
+  fixture.config.targets = names.map(name => ({
+    ...fixture.config.targets[0],
+    name,
+    ssh: `${name}-host`,
+    hostDiskFloorBytes: diskFloors[name],
+  }));
+  fixture.config.commandExecution.targets = names;
+  fixture.config.commandExecution.includeLocal = includeLocal;
+  const lowDisk = join(fixture.root, 'below-disk-floor');
+  if (belowDiskFloor) await writeFile(lowDisk, '');
+  fixture.invocation.env.LOW_DISK = lowDisk;
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
+  await executable(join(fixture.binDir, 'ssh'), `#!/bin/sh
+case "$*" in
+${Object.entries(diskFloors).map(([name, floor]) => `  *${name}-host*--minimum-free-bytes=${floor}*)\n    [ ! -e "$LOW_DISK" ] || exit 76\n    case "$*" in *getconf*) printf '%s\\n' '${samples[name]}' ;; esac ;;`).join('\n')}
+  *getconf*) case "$*" in
+${names.map(name => `    *${name}-host*) printf '%s\\n' '${samples[name]}' ;;`).join('\n')}
+  esac ;;
+  *"&& command -v "*|*-O\\ check*|*-MNf*) exit 0 ;;
+  *) for name in ${names.join(' ')}; do case "$*" in *"$name-host"*) printf '%s\\n' "$name" >> "$DISPATCHES"; printf 'remote:%s\\n' "$name"; exit 0 ;; esac; done ;;
+esac
+`);
+  return fixture;
+}
+
+const gibKiB = gib => Math.round(gib * 1024 * 1024);
+
+test('AUTO excludes only workers whose broker ceiling cannot hold the floor; low achievable memory queues', { skip: process.platform !== 'linux' }, async t => {
+  // Reported 2026-11-16: nl1's achievable memory dipped below a UI compiler
+  // floor and placement refused it, although its broker would admit it later.
+  const fixture = await placementFleet(t, {
+    // Host totals fit every UI compiler floor; only the admission ceiling differs.
+    'windows2-linux': placementSample({ totalKiB: gibKiB(25.4), availableKiB: gibKiB(8), achievableKiB: gibKiB(8.5), ceilingKiB: gibKiB(9), queuedKiB: gibKiB(10), expectedStartMs: 60_000 }),
+    nl1: placementSample({ totalKiB: gibKiB(125), availableKiB: gibKiB(9), achievableKiB: gibKiB(9.5), ceilingKiB: gibKiB(100.2), queuedKiB: gibKiB(300), expectedStartMs: 3_600_000 }),
+  });
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', 'scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', 'apps/ui/tsconfig.json'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:nl1\n', 'a host that can hold the floor once its memory recovers waits; it is not refused');
+  assert.match(result.stderr, /^HSTACK_PLACEMENT_EXCLUDED target=windows2-linux reason=memory-capacity class=compilation-ui\S*$/m);
+});
+
+test('unclassified AUTO placement records the executable family without command text', async t => {
+  const fixture = await placementFleet(t, {
+    nl1: placementSample({ availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16) }),
+  });
+  const commandText = 'console.log("private-caller-input")';
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '-e', commandText], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  const log = await readFile(join(fixture.stackDir, 'dev-target-command-load-native/provenance.jsonl'), 'utf8');
+  const row = log.trim().split('\n').map(line => JSON.parse(line)).find(entry => entry.phase === 'admitted');
+  assert.equal(row.commandClass, 'unclassified');
+  assert.equal(row.commandFamily, 'node');
+  assert.equal(log.includes('private-caller-input'), false);
+});
+
+test('AUTO routes away when the remote disk check refuses its configured host floor', { skip: process.platform !== 'linux' }, async t => {
+  const room = { availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16),
+    ceilingKiB: gibKiB(24) };
+  const fixture = await placementFleet(t, {
+    nl3: placementSample({ ...room, expectedStartMs: 0 }),
+    nl1: placementSample({ ...room, expectedStartMs: 20_000 }),
+  }, { diskFloors: { nl3: 25_000_000_000 } });
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:nl1\n');
+});
+
+test('an unclassified AUTO cache hit rechecks the disk floor before dispatch', async t => {
+  const fixture = await placementFleet(t, {
+    nl3: placementSample({ availableKiB: gibKiB(16) }),
+  }, { diskFloors: { nl3: 25_000_000_000 }, belowDiskFloor: false });
+  const run = () => spawnSync('/bin/sh', [launcher, '--', 'node', '-e', 'console.log("ready")'], fixture.invocation);
+  const warm = run();
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.equal(warm.stdout, 'remote:nl3\n');
+
+  await writeFile(fixture.invocation.env.LOW_DISK, '');
+  const refused = run();
+  assert.notEqual(refused.status, 0, refused.stderr);
+  assert.match(refused.stderr, /^HSTACK_PLACEMENT_EXCLUDED target=nl3 reason=disk class=unclassified$/m);
+  assert.equal(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), 'nl3\n');
+
+  await unlink(fixture.invocation.env.LOW_DISK);
+  const recovered = run();
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(recovered.stdout, 'remote:nl3\n');
+  assert.match(recovered.stderr, /selected nl3 .* cached\)/);
+});
+
+test('lightweight AUTO announces configured local selection after excluding every worker', async t => {
+  const fixture = await placementFleet(t, {
+    nl3: placementSample({ availableKiB: gibKiB(16) }),
+  }, { diskFloors: { nl3: 25_000_000_000 }, includeLocal: true });
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '-e', 'console.log("local")'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^HSTACK_LOCAL_FALLBACK class=unclassified exclusions=nl3=disk$/m);
+  assert.match(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), /^node:-e console\.log\("local"\)$/m);
+  await assert.rejects(access(fixture.invocation.env.DISPATCHES), { code: 'ENOENT' });
+});
+
+test('AUTO routes away from a CPU-saturated worker even when its broker cache still shows room', { skip: process.platform !== 'linux' }, async t => {
+  const room = { availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16),
+    ceilingKiB: gibKiB(24), expectedStartMs: 0 };
+  const fixture = await placementFleet(t, {
+    linux1: placementSample({ ...room, load: 0.1, runQueue: 12 }),
+    nl1: placementSample({ ...room, load: 70, cores: 48, runQueue: 5 }),
+  });
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:nl1\n');
+  assert.match(result.stderr, /HSTACK_PLACEMENT_EXCLUDED target=linux1 reason=cpu-saturation/);
+});
+
+test('AUTO ranks waiting workers by projected start, not by memory waves', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await placementFleet(t, {
+    // Few waves of long jobs versus more waves of short ones.
+    nl3: placementSample({ achievableKiB: gibKiB(16), ceilingKiB: gibKiB(200), queuedKiB: gibKiB(8), expectedStartMs: 900_000 }),
+    nl1: placementSample({ achievableKiB: gibKiB(16), ceilingKiB: gibKiB(100), queuedKiB: gibKiB(32), expectedStartMs: 60_000 }),
+  });
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:nl1\n', 'the shortest projected start wins');
+});
+
+// P03-QUEUE-2 2026-11-17: linux1 (8 throttled threads) ran targeted validation
+// at p50 178 s vs 51-62 s elsewhere and won placement on a short queue alone.
+test('AUTO ranks waiting workers by projected finish: queue start plus that worker\'s own run time', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await placementFleet(t, {
+    slow: placementSample({ achievableKiB: gibKiB(16), ceilingKiB: gibKiB(100), queuedKiB: gibKiB(4), expectedStartMs: 60_000 }),
+    fast: placementSample({ achievableKiB: gibKiB(16), ceilingKiB: gibKiB(100), queuedKiB: gibKiB(8), expectedStartMs: 120_000 }),
+  });
+  // The fixture's node stub runs only named real modules; add the duration owner.
+  const nodeStub = join(fixture.binDir, 'node');
+  await writeFile(nodeStub, (await readFile(nodeStub, 'utf8')).replace('  */native_execution_projection.mjs)',
+    '  */execution_provenance.mjs|*/native_execution_projection.mjs)'));
+  const own = { 'targeted-validation': [600_000], 'full-validation': [600_000], validation: [600_000] };
+  const quick = { 'targeted-validation': [30_000], 'full-validation': [30_000], validation: [30_000] };
+  await mkdir(join(fixture.stackDir, 'dev-target-command-load-native'), { recursive: true });
+  await writeFile(join(fixture.stackDir, 'dev-target-command-load-native', 'duration-projection.json'),
+    JSON.stringify({ schemaVersion: 1, durations: {}, targets: { slow: own, fast: quick } }));
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:fast\n', 'a short queue on a slow worker finishes later');
+});
+
+// P03-INFRA-SWEEP 2026-11-17: nl1's shared telemetry read "unknown" queue in
+// 33 of 60 one-second samples while its broker held 83 waiters (735 GiB). Light
+// probes rewrote it; heavy placement then read a zero backlog and piled onto nl1.
+test('AUTO light observation keeps the last measured broker queue for heavy placement', { skip: process.platform !== 'linux' }, async t => {
+  const queuedKiB = gibKiB(735);
+  const fixture = await placementFleet(t, {
+    nl1: placementSample({ achievableKiB: gibKiB(86), ceilingKiB: gibKiB(100), queuedKiB, expectedStartMs: 3_600_000 }),
+  });
+  const heavy = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(heavy.status, 0, heavy.stderr);
+  const telemetryPath = join(fixture.stackDir, 'dev-target-command-load-native/nl1.telemetry');
+  // A lightweight remote observation reports host facts only (16 fields).
+  const ssh = join(fixture.binDir, 'ssh');
+  await writeFile(ssh, (await readFile(ssh, 'utf8')).replace(/printf '%s\\n' '8 [^']*'/, `printf '%s\\n' '8 0.1 0.5 22000000 20 0 ${gibKiB(64)} 33554432 0 0 0 0 0 0 0 linux'`));
+  const light = spawnSync('/bin/sh', [launcher, '--', 'cat', 'source'], fixture.invocation);
+  assert.equal(light.status, 0, light.stderr);
+  const fields = (await readFile(telemetryPath, 'utf8')).trim().split(/\s+/);
+  assert.equal(fields[6], String(gibKiB(64)), 'host facts follow the newest observation');
+  assert.equal(fields[19], String(queuedKiB), 'an observation that did not measure the queue keeps the measured one');
+  assert.equal(fields[25], '3600000', 'and its projected start');
+});
+
+test('AUTO sends test overflow to a Mac only while every Linux worker would queue, and keeps compilers on Linux', { skip: process.platform !== 'linux' }, async t => {
+  const busy = placementSample({ achievableKiB: gibKiB(16), ceilingKiB: gibKiB(100), queuedKiB: gibKiB(32), expectedStartMs: 600_000 });
+  const mac = placementSample({ platform: 'darwin', cores: 18, load: 4, totalKiB: gibKiB(128), availableKiB: gibKiB(60), unreservedKiB: gibKiB(60) });
+  const fixture = await placementFleet(t, { nl1: busy, 'mac-host': mac });
+  const test = () => spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  const overflow = test();
+  assert.equal(overflow.status, 0, overflow.stderr);
+  assert.equal(overflow.stdout, 'remote:mac-host\n', 'a queued Linux fleet overflows tests to the Mac');
+  const compiler = spawnSync('/bin/sh', [launcher, '--', 'node', 'scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', 'apps/ui/tsconfig.json'], fixture.invocation);
+  assert.equal(compiler.status, 0, compiler.stderr);
+  assert.equal(compiler.stdout, 'remote:nl1\n', 'compilers are not Mac overflow');
+  // 2026-11-17 live: a test run whose placement needs a package build is a build.
+  const build = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'apps/stack/scripts/utils/dev_targets/config.test.mjs'], fixture.invocation);
+  assert.equal(build.status, 0, build.stderr);
+  assert.equal(build.stdout, 'remote:nl1\n', 'package builds are not Mac overflow');
+  // 2026-11-17 live: with mac-host in the pool, light (unclassified) commands
+  // competed by load and 24 went to the Mac. It takes test overflow only.
+  const lightFleet = await placementFleet(t, { nl1: placementSample({ load: 7, achievableKiB: gibKiB(16), ceilingKiB: gibKiB(100) }), 'mac-host': mac });
+  assert.equal(spawnSync('/bin/sh', [launcher, '--', 'probe-command'], lightFleet.invocation).stdout, 'remote:nl1\n',
+    'light commands never go to the Mac');
+  const fitting = await placementFleet(t, {
+    nl1: placementSample({ achievableKiB: gibKiB(16), ceilingKiB: gibKiB(100), unreservedKiB: gibKiB(8), expectedStartMs: 0 }), 'mac-host': mac });
+  const linux = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fitting.invocation);
+  assert.equal(linux.stdout, 'remote:nl1\n', 'a Linux worker that can start now precedes the Mac');
+  const loaded = await placementFleet(t, { nl1: busy, 'mac-host': placementSample({ platform: 'darwin', cores: 18, load: 244, totalKiB: gibKiB(128), availableKiB: gibKiB(60), unreservedKiB: gibKiB(60) }) });
+  assert.equal(spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], loaded.invocation).stdout, 'remote:nl1\n',
+    'a Mac whose run queue exceeds its cores takes no overflow');
+});
+
+// P03-SPLIT-AUDIT-A P1-5: a Mac that cannot take a heavy command reported no
+// projection, which turned projected-finish placement off for every Linux worker.
+test('AUTO keeps projected-finish placement for heavy commands a Mac in the pool cannot take', { skip: process.platform !== 'linux' }, async t => {
+  const mac = placementSample({ platform: 'darwin', cores: 18, load: 4, totalKiB: gibKiB(128), availableKiB: gibKiB(60), unreservedKiB: gibKiB(60) });
+  const fixture = await placementFleet(t, {
+    nl3: placementSample({ achievableKiB: gibKiB(40), ceilingKiB: gibKiB(200), queuedKiB: gibKiB(8), expectedStartMs: 900_000 }),
+    nl1: placementSample({ achievableKiB: gibKiB(40), ceilingKiB: gibKiB(100), queuedKiB: gibKiB(32), expectedStartMs: 60_000 }),
+    'mac-host': mac,
+  });
+  const compiler = spawnSync('/bin/sh', [launcher, '--', 'node', 'scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', 'apps/ui/tsconfig.json'], fixture.invocation);
+  assert.equal(compiler.status, 0, compiler.stderr);
+  assert.equal(compiler.stdout, 'remote:nl1\n', 'the shortest projected start wins with the Mac in the pool');
+  assert.match(compiler.stderr, /^HSTACK_PLACEMENT_EXCLUDED target=mac-host reason=overflow-only class=compilation-ui\S*$/m);
+});
+
+// P03-SPLIT-AUDIT-A P1-4: placement sized a command by its class floor (compilation-ui-tsrs,
+// 10 GiB) while each broker reserves the identity's recorded peak, so a worker that
+// would admit the command at once was refused or demoted. The probe names the command's
+// identity and each worker's broker answers with the floor it would reserve.
+test('AUTO sizes a heavy command by the floor each worker\'s broker would reserve for its identity', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await placementFleet(t, {
+    small: placementSample({ totalKiB: gibKiB(25), availableKiB: gibKiB(8), unreservedKiB: gibKiB(8), achievableKiB: gibKiB(8.5),
+      ceilingKiB: gibKiB(9), expectedStartMs: 0, identityFloorKiB: gibKiB(4) }),
+    big: placementSample({ totalKiB: gibKiB(125), achievableKiB: gibKiB(40), ceilingKiB: gibKiB(100), queuedKiB: gibKiB(64),
+      expectedStartMs: 3_600_000, identityFloorKiB: gibKiB(4) }),
+  });
+  const ssh = join(fixture.binDir, 'ssh');
+  const trace = join(fixture.root, 'probes.log');
+  await writeFile(`${ssh}.real`, await readFile(ssh, 'utf8'));
+  await executable(`${ssh}.real`, await readFile(ssh, 'utf8'));
+  await executable(ssh, `#!/bin/sh\ncase "$*" in *getconf*) printf '%s\\n' "$*" >> ${JSON.stringify(trace)} ;; esac\nexec ${JSON.stringify(`${ssh}.real`)} "$@"\n`);
+  const args = ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', 'apps/ui/tsconfig.json'];
+  const result = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:small\n', 'a worker whose broker would admit this identity now is not refused by the class floor');
+  const probes = await readFile(trace, 'utf8');
+  assert.match(probes, /--heavyweight-memory-sample/);
+  for (const option of ['--class=compilation-ui-tsrs', ...args.map(arg => `--identity-arg=${arg}`)]) {
+    assert.ok(probes.includes(option), `the broker sample names the routed identity (${option})`);
+  }
+});
+
+test('routed admission carries the authoritative checkout tree across a Git-free mirror', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await placementFleet(t, {
+    nl1: placementSample({ availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16) }),
+  });
+  const tree = 'b'.repeat(40);
+  await executable(join(fixture.binDir, 'git'), `#!/bin/sh
+case "$*" in *rev-parse*HEAD*) printf '%s\\n' '${tree}' ;; *) exec /usr/bin/git "$@" ;; esac
+`);
+  const ssh = join(fixture.binDir, 'ssh');
+  const trace = join(fixture.root, 'admission-payload.log');
+  await executable(`${ssh}.real`, await readFile(ssh, 'utf8'));
+  await executable(ssh, `#!/bin/sh
+case "$*" in *'--heavyweight-admission '*) printf '%s\\n' "$*" >> ${JSON.stringify(trace)} ;; esac
+exec ${JSON.stringify(`${ssh}.real`)} "$@"
+`);
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:nl1\n');
+  const payload = await readFile(trace, 'utf8');
+  assert.ok(payload.includes('HAPPIER_ADMISSION_SOURCE_TREE=') && payload.includes(tree), 'the worker receives the controller tree');
+});
+
+for (const dispatcher of ['native', 'javascript']) {
+  test(`AUTO ${dispatcher} ranks preparation-only demand by broker headroom before dispatch`, async t => {
+    const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 80 });
+    const args = ['sh', '-c', 'node scripts/workspaces/runTypeScriptCli.mjs -p apps/ui/tsconfig.source.json && echo done'];
+    const policy = await resolvePackageCommandPolicy(args, { repoRoot, cwd: repoRoot, env: fixture.invocation.env });
+    const floor = resolveHeavyweightMemoryFloorKiB(policy.placementHeavyClass);
+    await writeFile(fixture.samplePath, `8 0.1 0.99 22000000 20 0 28000000 33554432 0 0 0 0 0 0 0 linux ${floor - 1} 0 33554432 0\n`);
+    for (const cached of [false, true]) {
+      const result = dispatcher === 'native'
+        ? spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation)
+        : spawnSync(process.execPath, [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', '--', ...args], fixture.invocation);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'remote:roomy\n', `cached=${cached}: preparation must reach a fitting worker`);
+    }
+    assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy', 'roomy'],
+      'a worker without room receives zero preparation or payload dispatches');
+  });
+}
+
+test('AUTO uses cached broker CPU headroom without another host observation', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 80 });
+  await writeFile(fixture.samplePath, '8 0.1 0.99 22000000 20 0 28000000 33554432 0 0 0 0 0 0 0 linux 28000000 0 33554432 0 8 8 0 0\n');
+  for (const cached of [false, true]) {
+    const result = spawnSync('/bin/sh', [launcher, '--', 'vitest', 'run', 'fixture.test.ts'], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'remote:roomy\n', `cached=${cached}: available CPU precedes a full CPU reservation`);
+  }
+  const observations = (await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')).split('\n')
+    .filter(line => line.startsWith('ssh:') && line.includes('getconf'));
+  assert.equal(observations.length, 2, 'one existing observation per candidate, then zero fresh observations for cached placement');
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy', 'roomy']);
+});
+
+test('AUTO ranks remote queued class demand behind free capacity for fresh and cached samples', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 80 });
+  const queuedKiB = 85 * resolveHeavyweightMemoryFloorKiB('runtime-build');
+  await writeFile(fixture.samplePath, `8 0.1 0.99 22000000 20 0 28000000 33554432 0 0 0 0 0 0 0 linux 28000000 0 33554432 ${queuedKiB}\n`);
+  for (const admissionClass of ['runtime-build', 'compilation-server', 'compilation-ui', 'package-dist']) {
+    for (const cached of [false, true]) {
+      const result = spawnSync('/bin/sh', [launcher, '--', './apps/stack/bin/hstack-exec', '--heavyweight-admission',
+        `--class=${admissionClass}`, '--machine=worker', '--', 'probe-command'], fixture.invocation);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'remote:roomy\n', `${admissionClass}, cached=${cached}: queued envelopes must participate in placement`);
+    }
+  }
+  const preparationDispatches = (await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')).split('\n')
+    .filter(line => line.startsWith('ssh:') && line.includes('starved-host') && line.includes('remote_execution_custody.sh'));
+  assert.equal(preparationDispatches.length, 0, 'no heavyweight preparation or payload may reach the deeply queued worker');
+  const light = spawnSync('/bin/sh', [launcher, '--', 'cat', 'source'], fixture.invocation);
+  assert.equal(light.status, 0, light.stderr);
+  assert.equal(light.stdout, 'remote:starved\n', 'queued heavyweight demand does not consume lightweight capacity');
+});
+
+test('AUTO queued demand remains authoritative over warm typecheck affinity', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 40000000, totalKiB: 45000000,
+    roomyAvailableKiB: 40000000, roomyTotalKiB: 45000000, roomyLoad: 12 });
+  await writeFile(fixture.samplePath, `8 0.1 0.99 22000000 20 0 40000000 45000000 0 0 0 0 0 0 0 linux 40000000 0 45000000 ${85 * resolveHeavyweightMemoryFloorKiB('runtime-build')}\n`);
+  const args = ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/cli/tsconfig.source.json'];
+  const warm = spawnSync('/bin/sh', [launcher, '--target=starved', '--', ...args], fixture.invocation);
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.equal(warm.stdout, 'remote:starved\n', 'an explicit pin keeps its selected worker');
+  const automatic = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
+  assert.equal(automatic.status, 0, automatic.stderr);
+  assert.equal(automatic.stdout, 'remote:roomy\n', 'compiler warmth must not hide the live queue');
+});
+
+test('AUTO remote probe carries real native waiter demand into its cached sample', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 80 });
+  const native = await installNativeAdmissionFixture({ root: fixture.root });
+  await executable(join(fixture.binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
+  await executable(join(fixture.binDir, 'node'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
+  await holdNativeAdmissionFixtureMemory(t, { ...native, env: fixture.invocation.env }, { totalKiB: 28311552, availableKiB: 0 });
+  const queued = spawn('/bin/sh', [native.launcher, '--heavyweight-admission', '--class=runtime-build', '--machine=worker',
+    '--', '/usr/bin/true'], { ...fixture.invocation, stdio: 'ignore' });
+  const queuedExit = new Promise(resolve => queued.once('close', resolve));
+  t.after(async () => { if (queued.exitCode === null && queued.signalCode === null) queued.kill('SIGTERM'); await queuedExit; });
+  await waitForRuntime(async () => (await native.brokerStatus()).waitingCount === 1, () => 'real socket demand did not reach the broker');
+  const ssh = join(fixture.binDir, 'ssh');
+  const transport = await readFile(ssh, 'utf8');
+  await executable(ssh, transport.replace('      *starved-host*) cat "$STARVED_SAMPLE" ;;',
+    `      *starved-host*) for arg in "$@"; do remote=$arg; done; PATH=/usr/bin:/bin; export PATH; remote=$(printf "%s" "$remote" | sed 's|${repoRoot}/apps/stack/bin/hstack-exec|${native.launcher}|g'); eval "$remote" ;;`));
+  const light = spawnSync('/bin/sh', [launcher, '--', 'cat', 'source'], fixture.invocation);
+  assert.equal(light.status, 0, light.stderr);
+  const lightSample = (await readFile(join(fixture.stackDir, 'dev-target-command-load-native/starved.telemetry'), 'utf8')).trim().split(/\s+/);
+  assert.equal(lightSample[18], 'unknown', 'a lightweight observation must not shift missing achievable capacity into a numeric field');
+  assert.equal(lightSample[19], 'unknown', 'a lightweight observation has not measured the queue');
+  const invoke = () => spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  const fresh = invoke();
+  assert.equal(fresh.status, 0, fresh.stderr);
+  const sample = (await readFile(join(fixture.stackDir, 'dev-target-command-load-native/starved.telemetry'), 'utf8')).trim().split(/\s+/);
+  assert.equal(Number(sample[19]), resolveHeavyweightMemoryFloorKiB('runtime-build'), `the real producer must reach the placement consumer: ${sample.join(' ')}`);
+  const probesBefore = (await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')).split('\n').filter(line => line.includes('getconf')).length;
+  const cached = invoke();
+  assert.equal(cached.status, 0, cached.stderr);
+  assert.equal((await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')).split('\n').filter(line => line.includes('getconf')).length,
+    probesBefore, 'queue telemetry reuses the existing TTL without another load probe');
+});
+
+test('AUTO ranks deeply queued demand behind idle capacity before preparation', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 80 });
+  const queuedKiB = 85 * resolveHeavyweightMemoryFloorKiB('runtime-build');
+  await writeFile(fixture.samplePath, `8 0.1 0.99 22000000 20 0 28000000 33554432 0 0 0 0 0 0 0 linux 28000000 0 16777216 ${queuedKiB}\n`);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = spawnSync('/bin/sh', [launcher, '--', 'node', 'apps/stack/scripts/build/remote_runtime_build.mjs', '--worker-request=/request.json'], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'remote:roomy\n');
+  }
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy', 'roomy']);
 });
 
 test('native launcher ranks reserved memory below the class floor behind a fitting worker', async (t) => {
@@ -996,7 +2746,7 @@ test('native launcher ranks reserved memory below the class floor behind a fitti
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, 'remote:roomy\n', 'CPU-idle worker without room for the class must rank behind a fitting worker, including from cache');
   }
-  const light = spawnSync('/bin/sh', [launcher, '--', 'rg', 'source'], fixture.invocation);
+  const light = spawnSync('/bin/sh', [launcher, '--', 'cat', 'source'], fixture.invocation);
   assert.equal(light.status, 0, light.stderr);
   assert.equal(light.stdout, 'remote:starved\n', 'heavy reservations must not exclude lightweight work');
 });
@@ -1026,38 +2776,70 @@ test('automatic placement flushes an eligible no-watch first-cycle worker before
   assert.equal((trace.match(/mutagen:sync flush/g) ?? []).length, 1);
 });
 
-test('automatic placement recovers and surfaces a transient staged-file collision before selecting the worker', async t => {
+for (const { problem, flushes, selectRoomy = false, projectEvidence = false } of [
+  { problem: 'unable to relocate staged file: file exists', flushes: 1 },
+  { problem: 'unable to swap file: unable to set staged file permissions: unable to set permission bits: chmod /staging/evidence: no such file or directory', flushes: 2, projectEvidence: true },
+  { problem: 'unable to swap file: unable to set staged file permissions: unable to set permission bits: chmod /staging/source: no such file or directory', flushes: 3 },
+  { problem: 'unable to set staged file permissions: chmod /staging/source: no such file or directory', flushes: 3, selectRoomy: true },
+]) test(projectEvidence ? 'automatic placement settles project evidence churn arising during its flush with one rescan'
+  : selectRoomy ? 'automatic placement never flushes an unselected transient mirror'
+  : flushes === 1 ? 'automatic placement recovers a transient staged-file problem in its requested cycle'
+    : 'automatic placement reports a remaining staged-file problem after its requested cycle', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  if (!selectRoomy && flushes > 2) {
+    fixture.config.commandExecution.targets = ['starved'];
+    await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+    await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
+  }
+  if (selectRoomy) {
+    const sample = (await readFile(fixture.samplePath, 'utf8')).trim().split(' ');
+    sample[1] = '200';
+    await writeFile(fixture.samplePath, sample.join(' ') + '\n');
+  }
   const marker = join(fixture.root, 'collision-cleared');
   await executable(join(fixture.binDir, 'mutagen'), [
     '#!/bin/sh',
     'printf "mutagen:%s\\n" "$*" >> "$FIXTURE_TRACE"',
     'case "$2" in',
-    '  flush) : > "$COLLISION_MARKER"; printf "\\rForcing synchronization cycle for session fixture\\r" ;;',
+    '  flush) [ "$3" != happier-starved ] || printf "cycle\\n" >> "$COLLISION_MARKER"; printf "\\rForcing synchronization cycle for session fixture\\r" ;;',
     '  list)',
     '    transition=0/0',
-    '    if [ "$3" = happier-starved ] && [ ! -e "$COLLISION_MARKER" ]; then transition=1/0; fi',
-    '    printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|%s|active|2|ok|0|0\\n" "$3" "$transition"',
-    '    [ "$transition" = 0/0 ] || printf "%s\\n" "unable to relocate staged file: file exists" ;;',
+    `    if [ "$3" = happier-starved ] && [ "$(wc -l < "$COLLISION_MARKER" 2>/dev/null || printf 0)" -lt ${flushes} ]${projectEvidence ? ' && [ -e "$COLLISION_MARKER" ]' : ''}; then transition=1/0; fi`,
+    `    printf "%s|${projectEvidence ? 'Scanning' : 'Watching'}|false|true|1|0/0|0/0|true|1|0/0|%s|active|2|ok|0|0\\n" "$3" "$transition"`,
+    `    [ "$transition" = 0/0 ] || printf '%s\\n' ${posixQuote(`${projectEvidence ? '.project/plans/2026-10-23-calm-shell/lanes/ATMOS-DARK-captures/matrix.json' : 'fixture/source.mjs'}|${problem}`)} ;;`,
     'esac',
   ].join('\n'));
   const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], {
     ...fixture.invocation, env: { ...fixture.invocation.env, COLLISION_MARKER: marker },
   });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), 'remote:starved', 'a recoverable low-load worker must not be excluded');
-  assert.match(result.stderr, /requesting a fresh scan through the dispatch flush barrier/);
-  assert.match(result.stderr, /Forcing synchronization cycle/, 'flush progress must stay observable on the diagnostic stream');
+  const unresolved = !selectRoomy && flushes > 2;
+  assert.equal(result.status, unresolved ? 1 : 0, result.stderr);
+  assert.equal(result.stdout.trim(), unresolved ? '' : selectRoomy ? 'remote:roomy' : 'remote:starved',
+    `an unresolved transfer must settle before dispatch while recovery preserves load-based selection: ${result.stderr}`);
   const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
-  assert.ok(trace.indexOf('mutagen:sync flush') < trace.lastIndexOf('remote_execution_custody.sh'), trace);
+  if (selectRoomy) {
+    assert.equal((trace.match(/mutagen:sync flush happier-starved\b/g) ?? []).length, 0,
+      'an unselected mirror must not hold placement behind its rescan barrier');
+    await assert.rejects(access(marker), { code: 'ENOENT' });
+    return;
+  }
+  assert.match(result.stderr, /needs a fresh scan/);
+  assert.match(result.stderr, /Forcing synchronization cycle/, 'flush progress must stay observable on the diagnostic stream');
+  if (unresolved) {
+    assert.match(result.stderr, /HSTACK_SYNC_PROBLEM:.*fixture\/source\.mjs/);
+    assert.doesNotMatch(trace, /remote_execution_custody\.sh/);
+  } else {
+    assert.ok(trace.indexOf('mutagen:sync flush') < trace.lastIndexOf('remote_execution_custody.sh'), trace);
+  }
+  assert.equal((trace.match(/mutagen:sync flush/g) ?? []).length, Math.min(flushes, 2),
+    'the selected worker crosses its requested cycle and at most one classified rescan');
 });
 
 test('remote admission state failure is typed before payload dispatch', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-admission-io-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const fixture = await installNativeAdmissionFixture({ root });
-  await mkdir(fixture.admissionRoot);
-  await writeFile(join(fixture.admissionRoot, 'waiters'), 'not a directory');
+  await fixture.setMemoryObservation({ availableMemoryKiB: null, totalMemoryKiB: 0 });
   const result = spawnSync('/bin/sh', [fixture.launcher, '--heavyweight-admission', '--failure-id=native-io-test', '--', '/bin/sh', '-c', 'echo unexpected-payload'], {
     cwd: root, encoding: 'utf8', env: executionNeutralEnv,
   });
@@ -1070,6 +2852,8 @@ test('automatic placement reroutes admission I/O failure with unavailable TTL an
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
   await executable(join(fixture.binDir, 'ssh'), [
     '#!/bin/sh',
+    'last_argument=; for argument in "$@"; do last_argument=$argument; done',
+    '[ "$last_argument" != : ] || exit 0',
     'case "$*" in',
     '  *getconf*) case "$*" in *starved-host*) cat "$STARVED_SAMPLE" ;; *) printf "8 12 0.9 22000000 20 0 28000000 30000000 0 0 0 0 0 0 0 linux\\n" ;; esac ;;',
     '  *"&& command -v "*|*-O\\ check*|*-MNf*) exit 0 ;;',
@@ -1095,6 +2879,39 @@ test('automatic placement reroutes admission I/O failure with unavailable TTL an
   assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved', 'roomy', 'roomy']);
 });
 
+test('AUTO disk readiness excludes exhausted workers before sync or queue and recovers after space returns', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  const full = join(fixture.root, 'full');
+  await writeFile(full, '');
+  await executable(join(fixture.binDir, 'ssh'), [
+    '#!/bin/sh',
+    'printf "ssh:%s\\n" "$*" >> "$FIXTURE_TRACE"',
+    'case "$*" in',
+    ' *getconf*)',
+    '  case "$*" in *starved-host*)',
+    '   case "$*" in *worker_disk_budget.mjs*--check*) [ ! -e "$FULL_DISK" ] || exit 76 ;; esac',
+    '   cat "$STARVED_SAMPLE" ;;',
+    '   *) printf "8 12 0.9 22000000 20 0 28000000 30000000 0 0 0 0 0 0 0 linux\\n" ;; esac ;;',
+    ' *remote_execution_custody.sh*)',
+    '  case "$*" in *starved-host*) name=starved ;; *) name=roomy ;; esac',
+    '  printf "%s\\n" "$name" >> "$DISPATCHES"; printf "payload:%s\\n" "$name" ;;',
+    ' *) exit 0 ;;',
+    'esac', '',
+  ].join('\n'));
+  const invocation = { ...fixture.invocation, env: { ...fixture.invocation.env, FULL_DISK: full } };
+  const run = () => spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], invocation);
+  const rejected = run();
+  assert.equal(rejected.status, 0, rejected.stderr);
+  assert.equal(rejected.stdout.trim(), 'payload:roomy');
+  assert.match(rejected.stderr, /target=starved reason=disk/);
+  assert.deepEqual((await readFile(invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy'],
+    'zero sync/preparation/admission dispatches to the exhausted worker');
+  await unlink(full);
+  const recovered = run();
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(recovered.stdout.trim(), 'payload:starved', 'disk refusal must not poison the recovered worker');
+});
+
 test('automatic disk rejection reroutes only this class and cannot replay a started payload', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12, fallback: 'local' });
   await executable(join(fixture.binDir, 'ssh'), [
@@ -1118,7 +2935,7 @@ test('automatic disk rejection reroutes only this class and cannot replay a star
   assert.equal(heavy.status, 0, heavy.stderr);
   assert.match(heavy.stderr, /disk budget rejected/);
   assert.match(heavy.stdout, /payload:roomy/);
-  const search = spawnSync('/bin/sh', [launcher, '--', 'rg', 'source'], fixture.invocation);
+  const search = spawnSync('/bin/sh', [launcher, '--', 'cat', 'source'], fixture.invocation);
   assert.equal(search.status, 0, search.stderr);
   assert.match(search.stdout, /payload:starved/, 'build disk rejection must not exclude a source search');
   const failedPayload = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], {
@@ -1128,33 +2945,135 @@ test('automatic disk rejection reroutes only this class and cannot replay a star
   assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved', 'roomy', 'starved', 'starved', 'roomy']);
 });
 
-test('native nonblocking admission certifies busy without certifying state failure', async (t) => {
+test('automatic capacity rejection reroutes without poisoning another invocation or replaying a started payload', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  await executable(join(fixture.binDir, 'ssh'), [
+    '#!/bin/sh',
+    'case "$*" in',
+    ' *getconf*) case "$*" in *starved-host*) cat "$STARVED_SAMPLE" ;; *) printf "8 12 0.9 22000000 20 0 28000000 30000000 0 0 0 0 0 0 0 linux\\n" ;; esac ;;',
+    ' *"&& command -v "*|*-O\\ check*|*-MNf*) exit 0 ;;',
+    ' *remote_execution_custody.sh*)',
+    '  case "$*" in *starved-host*) name=starved ;; *) name=roomy ;; esac',
+    '  printf "%s\\n" "$name" >> "$DISPATCHES"',
+    '  if [ "$name" = starved ] || [ "${ALL_CAPACITY-0}" = 1 ]; then',
+    '    for argument in "$@"; do remote=$argument; done',
+    '    id=$(printf "%s\\n" "$remote" | sed -n "s/.*--failure-id=\\(native-[A-Za-z0-9_-]*\\).*/\\1/p")',
+    '    printf "HSTACK_ADMISSION_CAPACITY:%s\\n" "$id" >&2; exit 75',
+    '  fi',
+    '  printf "payload:%s\\n" "$name"; exit "${PAYLOAD_EXIT-0}" ;;',
+    ' *) exit 0 ;;',
+    'esac', '',
+  ].join('\n'));
+  for (const payloadExit of [0, 75]) {
+    const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], {
+      ...fixture.invocation, env: { ...fixture.invocation.env, PAYLOAD_EXIT: String(payloadExit) },
+    });
+    assert.equal(result.status, payloadExit, result.stderr);
+    assert.match(result.stderr, /physical memory capacity.*re-evaluating automatic placement/);
+    assert.equal(result.stdout, 'payload:roomy\n');
+  }
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved', 'roomy', 'starved', 'roomy']);
+  const pinned = spawnSync('/bin/sh', [launcher, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(pinned.status, 75, pinned.stderr);
+  assert.equal(pinned.stdout, '');
+  assert.doesNotMatch(pinned.stderr, /re-evaluating automatic placement/);
+  const allRefused = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], {
+    ...fixture.invocation, env: { ...fixture.invocation.env, ALL_CAPACITY: '1' },
+  });
+  assert.equal(allRefused.status, 1, allRefused.stderr);
+  assert.match(allRefused.stderr, /no configured worker has enough physical RAM for this command class/);
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'),
+    ['starved', 'roomy', 'starved', 'roomy', 'starved', 'starved', 'roomy'], 'each incapable worker is tried once, without capacity re-polls');
+});
+
+test('QA host observations bypass sync and heavyweight owners while browser placement keeps native memory ranking', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t);
+  await executable(join(fixture.binDir, 'node'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
+  // The SSH boundary executes the real worker command. Mutagen is deliberately
+  // unavailable, and both workers retain real, live native admission owners.
+  await executable(join(fixture.binDir, 'mutagen'), '#!/bin/sh\nprintf "mutagen:%s\\n" "$*" >> "$FIXTURE_TRACE"\nexit 1\n');
+  const before = {};
+  for (const [name, worker] of Object.entries(fixture.workers)) {
+    before[name] = await worker.brokerStatus();
+  }
+  // Classification is the first gate: a broken classification must fail here
+  // rather than leave the test queued behind its deliberately held owners.
+  for (const command of [
+    ...Object.values(HOST_OBSERVATION_PROGRAMS).map(program => ['node', '-e', program]),
+    [launcher, '--heavyweight-memory-sample'],
+  ]) {
+    const policy = await resolvePackageCommandPolicy(command, { repoRoot, cwd: repoRoot });
+    assert.equal(policy.commandClass, 'host-observation');
+    assert.equal(policy.heavyClass, '');
+    assert.equal(policy.bootstrap, '0');
+    assert.equal(policy.workspaceSync, '0');
+  }
+  for (const command of [
+    ['node', '-e', HOST_OBSERVATION_PROGRAMS.identity + ';console.log("extra")'],
+    [launcher, '--heavyweight-memory-sample', 'extra'],
+    [launcher, '--heavyweight-admission', '--class=compilation', '--', launcher, '--heavyweight-memory-sample'],
+  ]) {
+    const policy = await resolvePackageCommandPolicy(command, { repoRoot, cwd: repoRoot });
+    assert.equal(policy.workspaceSync, '1', 'only exact read-only programs can skip source synchronization');
+  }
+  const producer = join(fixture.root, 'stacks', 'producer');
+  await mkdir(producer, { recursive: true });
+  await writeFile(join(producer, 'dev-targets.json'), JSON.stringify(fixture.config));
+  const observations = [];
+  const result = await resolveControlledQaBrowserTarget({ stackName: 'qa', sourceDir: repoRoot,
+    env: { ...fixture.invocation.env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
+      HAPPIER_STACK_QA_BROWSER_TARGETS: 'starved,roomy' } }, {
+    runCaptureResult: async (command, args, options) => {
+      const observed = spawnSync(command, args, { ...fixture.invocation, ...options, encoding: 'utf8' });
+      assert.equal(observed.status, 0, observed.stderr);
+      const host = JSON.parse(observed.stdout.trim().slice('HSTACK_QA_HOST='.length));
+      observations.push({ target: args.find(arg => arg.startsWith('--target=')).slice(9), ...host });
+      return { ok: observed.status === 0, out: observed.stdout, err: observed.stderr, exitCode: observed.status };
+    }, logger: { warn() {} },
+  });
+  assert.equal(observations.length, 2);
+  assert.ok(observations.every(host => host.remote && Number.isSafeInteger(host.unreservedMemoryKiB)));
+  const best = observations.reduce((left, right) => right.unreservedMemoryKiB > left.unreservedMemoryKiB ? right : left);
+  assert.equal(result.target.name, best.target);
+  for (const args of [[], ['--target=starved']]) {
+    const sampled = spawnSync('/bin/sh', [launcher, ...args, '--', fixture.workers.starved.launcher, '--heavyweight-memory-sample'], fixture.invocation);
+    assert.equal(sampled.status, 0, sampled.stderr);
+    assert.ok(Number.isSafeInteger(JSON.parse(sampled.stdout).unreservedMemoryKiB));
+  }
+  const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+  assert.deepEqual(trace.match(/mutagen:|--heavyweight-admission|remote_dependency_bootstrap|remote_validation_preparation|remote_execution_custody/g) ?? [], [],
+    'host observations perform zero sync, admission, dependency preparation, or command custody operations');
+  for (const [name, worker] of Object.entries(fixture.workers)) {
+    assert.deepEqual(await worker.brokerStatus(), before[name], 'QA observations do not resample or mutate admitted broker work');
+  }
+});
+
+test('native capacity sample exposes the achievable memory computed by admission', async t => {
   const fixture = await memoryRoutingFixture(t);
   const native = await installNativeAdmissionFixture({ root: fixture.root });
   await executable(join(fixture.binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
-  await executable(join(fixture.binDir, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "5242880 28311552\\n" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
+  await executable(join(fixture.binDir, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "5242880 28311552\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
+  const result = spawnSync('/bin/sh', [native.launcher, '--heavyweight-memory-sample'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  const sample = JSON.parse(result.stdout);
+  assert.equal(sample.achievableMemoryKiB, sample.availableMemoryKiB);
+  assert.equal(sample.achievableMemoryKiB, 5242880, 'unmanaged resident memory cannot be credited as reclaimable');
+});
+
+test('native nonblocking admission certifies capacity refusal without certifying state failure', async (t) => {
+  const fixture = await memoryRoutingFixture(t);
+  const native = await installNativeAdmissionFixture({ root: fixture.root });
+  await executable(join(fixture.binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
+  const belowFloorKiB = resolveHeavyweightMemoryFloorKiB('validation') - 1;
+  await executable(join(fixture.binDir, 'awk'), `#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "${belowFloorKiB} ${belowFloorKiB}\\n" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n`);
   const result = spawnSync('/bin/sh', [native.launcher, '--heavyweight-admission', '--no-wait', '--class=validation', '--failure-id=busy-test', '--', '/usr/bin/printf', 'unexpected'], fixture.invocation);
   assert.equal(result.status, 75, result.stderr);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /^HSTACK_ADMISSION_BUSY:busy-test$/m);
-  assert.match(result.stderr, /class=validation.*memory-available=5242880\/28311552.*requires=8388608 KiB.*reserved-memory=0/,
-    'a nonblocking refusal must identify the deciding memory figures');
+  assert.match(result.stderr, /^HSTACK_ADMISSION_CAPACITY:busy-test$/m);
+  const sample = await native.brokerStatus();
+  assert.equal(sample.totalMemoryKiB, belowFloorKiB);
+  assert.equal(sample.availableMemoryKiB, belowFloorKiB);
   assert.doesNotMatch(result.stderr, /HSTACK_ADMISSION_UNAVAILABLE/);
-});
-
-test('nonblocking capacity admission identifies the live queue head', { skip: process.platform !== 'linux' }, async t => {
-  const fixture = await memoryRoutingFixture(t);
-  const native = await installNativeAdmissionFixture({ root: fixture.root });
-  await executable(join(fixture.binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
-  await mkdir(join(native.admissionRoot, 'waiters'), { recursive: true });
-  const stat = await readFile(`/proc/${process.pid}/stat`, 'utf8');
-  const token = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-  await writeFile(join(native.admissionRoot, 'waiters', `${process.pid}-${token}`), `${process.pid} ${token} 0 runtime-build 0\n`);
-  const invoke = () => spawnSync('/bin/sh', [native.launcher, '--heavyweight-admission', '--no-wait',
-    '--class=runtime-build', '--machine=queue-fixture', '--failure-id=queue-test', '--', '/usr/bin/true'], fixture.invocation);
-  const queued = invoke();
-  assert.equal(queued.status, 75, queued.stderr);
-  assert.match(queued.stderr, new RegExp(`class=runtime-build.*queue-ahead.*pid=${process.pid}.*class=runtime-build.*requires=18874368`));
 });
 
 async function installBusyAdmissionTransport(fixture) {
@@ -1176,57 +3095,120 @@ async function installBusyAdmissionTransport(fixture) {
     '    if [ "$name" = starved ] || [ "$attempts" -le "${BUSY_ATTEMPTS-0}" ]; then',
     '     for argument in "$@"; do remote=$argument; done',
     '     id=$(printf "%s\\n" "$remote" | sed -n "s/.*--failure-id=\\([A-Za-z0-9_-]*\\).*/\\1/p")',
+    '     printf "[preferred-execution] heavyweight admission refused (HSTACK_MEMORY_BUSY)\\n" >&2',
     '     printf "HSTACK_ADMISSION_BUSY:%s\\n" "$id" >&2',
     '     exit 75',
     '    fi ;;',
     '   *) printf "[preferred-execution] waiting for heavyweight admission on pinned fixture\\n" >&2 ;;',
     '  esac',
+    '  if [ -n "${FIFO_CENSUS-}" ]; then',
+    '    for entry in "${HAPPIER_EXEC_CONFIG_PATH%/*}/dev-target-command-load-native/"*; do',
+    '      if [ -p "$entry" ]; then printf "%s\\n" "$entry"; fi',
+    '    done > "$FIFO_CENSUS"',
+    '  fi',
+    '  if [ -n "${CUSTODY_EOF_MARKER-}" ]; then',
+    '    : > "$CUSTODY_READ_MARKER"',
+    '    cat >/dev/null || exit 97',
+    '    : > "$CUSTODY_EOF_MARKER"',
+    '    exit 0',
+    '  fi',
     '  printf "payload:%s\\n" "$name"; exit "${PAYLOAD_EXIT-0}" ;;',
     'esac', '',
   ].join('\n'));
 }
 
-test('automatic admission reroutes busy workers without an unavailable TTL while pins keep waiting', async (t) => {
+test('automatic admission waits on the selected worker and preserves payload status', async (t) => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  const controller = await isolatedRoutingController(fixture);
   await installBusyAdmissionTransport(fixture);
   for (const payloadExit of [0, 75]) {
-    const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], {
+    const result = spawnSync('/bin/sh', [controller, '--', 'node', '--test', 'focused.test.mjs'], {
       ...fixture.invocation, env: { ...fixture.invocation.env, PAYLOAD_EXIT: String(payloadExit) }, timeout: 15_000,
     });
     assert.equal(result.status, payloadExit, result.stderr);
-    assert.equal(result.stdout, 'payload:roomy\n');
-    assert.match(result.stderr, /admission busy before dispatch.*re-evaluating/);
+    assert.equal(result.stdout, 'payload:starved\n');
+    assert.doesNotMatch(result.stderr, /HSTACK_ADMISSION_BUSY:/);
   }
-  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved', 'roomy', 'starved', 'roomy']);
-  const pinned = spawnSync('/bin/sh', [launcher, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved', 'starved']);
+  const pinned = spawnSync('/bin/sh', [controller, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
   assert.equal(pinned.status, 0, pinned.stderr);
   assert.equal(pinned.stdout, 'payload:starved\n');
   assert.match(pinned.stderr, /waiting for heavyweight admission on pinned/);
   const commands = (await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')).split('\n').filter(line => line.includes('remote_execution_custody.sh') && line.includes('--heavyweight-admission'));
-  assert.match(commands[0], /--no-wait/);
+  assert.doesNotMatch(commands[0], /--no-wait/);
   assert.doesNotMatch(commands.at(-1), /--no-wait/);
 });
 
-test('AUTO busy-pool queue selection excludes a worker whose final sync flush fails', async t => {
+test('keeps live custody and admission stderr FIFOs out of execution provenance', async (t) => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  const controller = await isolatedRoutingController(fixture);
+  await installBusyAdmissionTransport(fixture);
+  const census = join(fixture.root, 'fifo-census.txt');
+  const result = spawnSync('/bin/sh', [controller, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'], {
+    ...fixture.invocation, env: { ...fixture.invocation.env, FIFO_CENSUS: census }, timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'payload:starved\n');
+  assert.equal(await readFile(census, 'utf8'), '');
+});
+
+test('private custody delivers EOF and reaps FIFOs after controller SIGKILL', async (t) => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  const controller = await isolatedRoutingController(fixture);
+  await installBusyAdmissionTransport(fixture);
+  const ready = join(fixture.root, 'custody-script-read');
+  const eof = join(fixture.root, 'custody-eof');
+  const argv = [controller, '--target=starved', '--', 'node', '--test', 'focused.test.mjs'];
+  const child = spawn('/bin/sh', argv, {
+    ...fixture.invocation,
+    env: { ...fixture.invocation.env, CUSTODY_READ_MARKER: ready, CUSTODY_EOF_MARKER: eof },
+    stdio: ['pipe', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const exited = new Promise(resolve => child.once('exit', (_code, signal) => resolve(signal)));
+  const exists = file => access(file).then(() => true, () => false);
+  await waitForRuntime(async () => await exists(ready) || child.exitCode !== null, () => stderr);
+  assert.equal(child.exitCode, null, stderr);
+  const directories = (await readdir(fixture.stackDir)).filter(name => name.startsWith('controller-custody.tmp.'));
+  assert.equal(directories.length, 1);
+  const directory = join(fixture.stackDir, directories[0]);
+  assert.deepEqual((await readdir(directory)).sort(), ['admission-error.pipe', 'lifetime.pipe']);
+  assert.equal((await lstat(directory)).mode & 0o777, 0o700);
+  assert.equal(await exists(eof), false);
+  child.kill('SIGKILL');
+  assert.equal(await exited, 'SIGKILL');
+  await waitForRuntime(() => exists(eof), () => 'SSH transport never saw custody EOF');
+  const next = spawnSync('/bin/sh', argv, { ...fixture.invocation, timeout: 15_000 });
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(await exists(directory), false);
+});
+
+test('AUTO queue selection excludes a worker whose final sync flush fails', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
   await installBusyAdmissionTransport(fixture);
   await executable(join(fixture.binDir, 'mutagen'), [
     '#!/bin/sh',
     'if [ "$2" = list ]; then printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"; exit 0; fi',
-    'if [ "$2" = flush ] && [ "$3" = happier-starved ]; then',
-    '  if [ -f "$FINAL_SYNC_ATTEMPT" ]; then exit 73; fi',
-    '  : > "$FINAL_SYNC_ATTEMPT"',
+    'if [ "$2" = flush ]; then',
+    '  printf "flush:%s\\n" "$3" >> "$FIXTURE_TRACE"',
+    '  [ "$3" != happier-starved ] || exit 73',
     'fi',
     'exit 0', '',
   ].join('\n'));
   const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], {
-    ...fixture.invocation, timeout: 15_000,
-    env: { ...fixture.invocation.env, BUSY_ATTEMPTS: '2', FINAL_SYNC_ATTEMPT: join(fixture.root, 'first-flush') },
+    ...fixture.invocation,
+    env: fixture.invocation.env,
   });
   assert.equal(result.status, 0, 'a formerly busy worker stayed eligible after its sync failure');
   assert.equal(result.stdout, 'payload:roomy\n');
-  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved', 'roomy', 'roomy']);
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy']);
   assert.match(result.stderr, /selected target sync flush failed: starved/);
+  assert.deepEqual(result.stderr.match(/^HSTACK_PLACEMENT_EXCLUDED target=starved reason=\S+ class=validation$/gm),
+    ['HSTACK_PLACEMENT_EXCLUDED target=starved reason=sync class=validation']);
+  const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+  assert.deepEqual(trace.match(/^flush:.*$/gm), ['flush:happier-starved', 'flush:happier-roomy']);
   assert.doesNotMatch(result.stderr, /running locally/);
 });
 
@@ -1260,37 +3242,78 @@ test('hosted CI public compiler scripts execute locally on a small host and pres
         HAPPIER_STACK_STORAGE_DIR: join(invocation.env.HOME, 'unconfigured-stacks'),
       }),
     };
-    const result = spawnSync('/bin/sh', [launcher, '--script=typecheck:compiler:local'], { ...invocation, env, timeout: 10_000 });
+    const result = spawnSync('/bin/sh', [launcher, '--script=typecheck:compiler:local'], { ...invocation, env });
     assert.equal(result.status, 23, JSON.stringify({ error: result.error?.message, signal: result.signal, stderr: result.stderr, stdout: result.stdout }));
-    assert.deepEqual(result.stdout.trim().split('\n'), [
+    const expectedOutput = [
       'script:typecheck:compiler:local:routed=1:ci=true:argument=',
       'script:typecheck:local:routed=1:ci=true:argument=literal argument',
-    ]);
+    ];
+    assert.deepEqual(result.stdout.trim().split('\n'), expectedOutput);
     assert.doesNotMatch(result.stderr, /heavyweight admission|memory capacity/);
     await assert.rejects(readFile(invocation.env.FIXTURE_TRACE), { code: 'ENOENT' });
     await assert.rejects(readFile(invocation.env.DISPATCHES), { code: 'ENOENT' });
 
     const development = spawnSync('/bin/sh', [launcher, '--local', '--allow-local-compilation', '--script=typecheck:compiler:local'], {
-      ...invocation, env: { ...env, CI: '', GITHUB_ACTIONS: '' }, timeout: 10_000,
+      ...invocation, env: { ...env, CI: '', GITHUB_ACTIONS: '' },
     });
-    assert.equal(development.status, 1, development.stderr);
+    assert.equal(development.status, 75, development.stderr);
     assert.equal(development.stdout, '');
-    assert.match(development.stderr, new RegExp(`memory capacity.*compilation.*${resolveHeavyweightMemoryFloorKiB('compilation')}`));
+    assert.match(development.stderr, /HSTACK_MEMORY_CAPACITY/);
+
+    // GitHub's Ubuntu 22.04 image has a user systemd instance but its
+    // systemd-run does not support --expand-environment.
+    const hostedBin = join(root, 'hosted-bin');
+    await mkdir(hostedBin, { recursive: true });
+    await executable(join(hostedBin, 'systemctl'),
+      '#!/bin/sh\ncase "$*" in *LoadState*) printf "loaded\\n" ;; esac\n');
+    await executable(join(hostedBin, 'systemd-run'),
+      '#!/bin/sh\nprintf "systemd-run: unrecognized option --expand-environment=no\\n" >&2\nexit 1\n');
+    await executable(join(hostedBin, 'sed'),
+      '#!/bin/sh\ncase "$*" in *"/proc/self/cgroup") printf "0::/user.slice/runner.scope\\n" ;; *) exec /usr/bin/sed "$@" ;; esac\n');
+    await writeFile(join(invocation.cwd, 'hosted-focused.test.mjs'),
+      'import test from "node:test"; import { writeFileSync } from "node:fs"; test("hosted focused payload", () => writeFileSync("hosted-focused-marker", "executed"));\n');
+    const hostedEnv = { ...env, PATH: `${hostedBin}:${env.PATH}`, HAPPIER_EXEC_CONFIG_PATH: '',
+      HAPPIER_STACK_STORAGE_DIR: join(root, 'hosted-stacks') };
+    delete hostedEnv.NODE_TEST_CONTEXT;
+    const focused = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'hosted-focused.test.mjs'], {
+      ...invocation, env: hostedEnv,
+    });
+    assert.equal(focused.status, 0, focused.stderr);
+    assert.equal(await readFile(join(invocation.cwd, 'hosted-focused-marker'), 'utf8'), 'executed');
 
     const explicitlyAdmitted = spawnSync('/bin/sh', [launcher, '--heavyweight-admission', '--class=validation', '--machine=fixture', '--', '/bin/sh', launcher, '--script=typecheck:compiler:local'], {
-      ...invocation, env, timeout: 10_000,
+      ...invocation, env,
     });
-    assert.equal(explicitlyAdmitted.status, 1, explicitlyAdmitted.stderr);
-    assert.equal(explicitlyAdmitted.stdout, '');
-    assert.match(explicitlyAdmitted.stderr, new RegExp(`memory capacity.*compilation.*${resolveHeavyweightMemoryFloorKiB('compilation')}`));
+    assert.equal(explicitlyAdmitted.status, 23, explicitlyAdmitted.stderr);
+    assert.deepEqual(explicitlyAdmitted.stdout.trim().split('\n'), expectedOutput);
+    assert.doesNotMatch(explicitlyAdmitted.stderr, /HSTACK_MEMORY_CAPACITY/);
 
     const placedWorker = spawnSync('/bin/sh', [launcher, '--script=typecheck:compiler:local'], {
-      ...invocation, env: { ...env, HAPPIER_DEV_TARGET_EXECUTION: '1' }, timeout: 10_000,
+      ...invocation, env: { ...env, HAPPIER_DEV_TARGET_EXECUTION: '1' },
     });
-    assert.equal(placedWorker.status, 1, placedWorker.stderr);
+    assert.equal(placedWorker.status, 75, placedWorker.stderr);
     assert.equal(placedWorker.stdout, '');
-    assert.match(placedWorker.stderr, new RegExp(`memory capacity.*compilation.*${resolveHeavyweightMemoryFloorKiB('compilation')}`));
+    assert.match(placedWorker.stderr, /HSTACK_MEMORY_CAPACITY/);
   }
+});
+
+test('public script shorthand delegates through its package manager and preserves arguments and failure', async t => {
+  const fixture = await memoryRoutingFixture(t);
+  const { launcher } = await installNativeAdmissionFixture({ root: fixture.root, prepareDependencies: true });
+  const checkout = resolve(launcher, '../../../..');
+  const manifestPath = join(checkout, 'package.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, scripts: {
+    typecheck: 'apps/stack/bin/hstack-exec --script=typecheck:local',
+  } }));
+  const binDir = fixture.invocation.env.PATH.split(':')[0];
+  await executable(join(binDir, 'pnpm'), '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 23\n');
+  const result = spawnSync('/bin/sh', [launcher, '--script=typecheck', '--', 'literal argument'], {
+    ...fixture.invocation, cwd: checkout,
+  });
+  assert.equal(result.status, 23, result.stderr);
+  assert.deepEqual(result.stdout.trim().split('\n'), ['run', '--silent', 'typecheck', 'literal argument']);
+  await assert.rejects(readFile(fixture.invocation.env.DISPATCHES), { code: 'ENOENT' });
 });
 
 test('finite typecheck dispatch is granted by public script owners on remote and explicit local paths', async (t) => {
@@ -1321,8 +3344,13 @@ test('finite typecheck dispatch is granted by public script owners on remote and
 });
 
 test('native dispatch consumes the shared source-test, generator, compiler and admission decisions', async (t) => {
-  const { invocation } = await memoryRoutingFixture(t);
+  const compilationFloorKiB = resolveHeavyweightMemoryFloorKiB('compilation');
+  const { invocation } = await memoryRoutingFixture(t, {
+    totalKiB: compilationFloorKiB, roomyTotalKiB: compilationFloorKiB, roomyAvailableKiB: compilationFloorKiB,
+  });
   for (const { args, kind, component } of [
+    { args: ['node', '--conditions=happier-source', '--import', 'tsx', '--test', 'apps/stack/scripts/utils/dev_targets/qa_browser.test.mjs'], kind: 'source-test', component: 'apps/stack' },
+    { args: ['node', '--conditions=happier-source', '--import', 'tsx', '--test', 'apps/stack/scripts/utils/dev/daemon_watch_resilience.test.mjs'], kind: 'source-test', component: 'apps/stack' },
     { args: ['yarn', 'workspace', '@happier-dev/server', 'build'], kind: 'runtime', component: 'apps/server' },
     { args: ['yarn', 'workspace', '@happier-dev/app', 'test:unit:local'], kind: 'source-test', component: 'apps/ui' },
     { args: ['node', '--conditions=happier-source', '--import', 'tsx', 'apps/stack/scripts/build/remote_runtime_build.mjs', '--worker-request=stdin'], kind: 'source-test', component: 'apps/stack' },
@@ -1341,7 +3369,7 @@ test('native dispatch consumes the shared source-test, generator, compiler and a
     const trace = await readFile(invocation.env.FIXTURE_TRACE, 'utf8');
     assert.match(trace, /remote_dependency_bootstrap\.mjs/);
     assert.match(trace, /--execution-placement=remote/, 'only worker mirrors receive dependency mutation authority');
-    assert.ok(trace.includes('--validation-kind=' + kind), trace);
+    assert.equal(trace.match(/--validation-kind=([a-z-]+)/u)?.[1], kind, args.at(-1));
     assert.ok(trace.includes('--component-relative-dir=' + component), trace);
     assert.equal(trace.includes('--component-relative-dir=' + repoRoot), false, 'preparation transports repository-relative components');
     if (component) assert.match(trace, /remote_validation_preparation\.mjs/);
@@ -1359,6 +3387,7 @@ test('native local fallback prepares dependencies through the local policy owner
   const checkout = resolve(native.launcher, '../../../..');
   await installCliNativeCustodySourceFixture(checkout);
   const cliDir = join(checkout, 'apps/cli');
+  await writeFile(join(cliDir, 'vitest.config.ts'), "import { workspacePackageSourcesPlugin } from './scripts/vitestWorkspacePackageResolution';\nexport default { plugins: [workspacePackageSourcesPlugin] };\n");
   const nativeSource = join(cliDir, 'native/processcustody/main.go');
   const nativeExecutable = join(cliDir, 'tools/unpacked/happier-process-custody');
   await mkdir(dirname(nativeSource), { recursive: true });
@@ -1375,7 +3404,11 @@ test('native local fallback prepares dependencies through the local policy owner
   await executable(join(fixture.binDir, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "73400320 73400320\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
   writeFakeBin({ root: fixture.root, name: 'node', content: `#!/bin/sh\nprintf 'node:%s\\n' "$*" >> "$FIXTURE_TRACE"\nexec ${JSON.stringify(process.execPath)} "$@"\n` });
   await executable(join(fixture.binDir, 'go'), `#!/bin/sh
-${process.platform === 'linux' ? '[ -n "$HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN" ] || exit 91' : ''}
+if [ "\${1-}" = env ] && [ "\${2-}" = -json ]; then
+  printf '%s\\n' '{"GOVERSION":"fixture-go","GOFLAGS":"","GOEXPERIMENT":"","GOAMD64":"v1","GOARM":"","GOARM64":""}'
+  exit 0
+fi
+${process.platform === 'linux' ? '[ -n "$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT" ] || exit 91' : ''}
 while [ "$#" -gt 0 ]; do
   if [ "$1" = '-o' ]; then shift; output=$1; fi
   shift
@@ -1383,7 +3416,6 @@ done
 cat '${nativeSource}' > "$output"
 `);
   await executable(join(fixture.binDir, 'vitest'), `#!/bin/sh
-[ ! -e '${join(checkout, '.project/tmp/cli-dist-build.lock')}' ] || exit 92
 cat '${nativeExecutable}'
 `);
   const emptyStorage = join(fixture.root, 'empty-stacks');
@@ -1395,11 +3427,17 @@ cat '${nativeExecutable}'
   ]) {
     await writeFile(nativeSource, `current-native:${route}\n`);
     await writeFile(nativeExecutable, 'stale native output');
-    const result = spawnSync('/bin/sh', [native.launcher, ...options, '--', 'vitest', 'run', 'fixture.test.ts'], {
+    // The fake Vitest boundary consumes only the preparation result. Request
+    // validation explicitly so this fixture still exercises local fallback;
+    // ordinary compiler-consuming CLI suites must remain on workers.
+    const result = spawnSync('/bin/sh', [native.launcher, ...options, '--', native.launcher,
+      '--heavyweight-admission', '--class=validation', '--', 'vitest', 'run', '--config', 'vitest.config.ts', 'fixture.test.ts'], {
       ...fixture.invocation, env: { ...fixture.invocation.env, ...env },
     });
     assert.equal(result.status, 0, `${route}: ${result.stderr}`);
-    assert.equal(result.stdout, `current-native:${route}\n`);
+    assert.equal(result.stdout, `current-native:${route}\n`, `${route}: ${result.stderr}`);
+    assert.match(result.stderr, /waiting for local validation preparation/,
+      'local preparation must expose its pending phase before payload admission');
   }
   const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
   assert.match(trace, /remote_dependency_bootstrap\.mjs[^\n]*--execution-placement=local/,
@@ -1409,6 +3447,9 @@ cat '${nativeExecutable}'
 for (const discovery of ['token', 'repository']) {
   test(`implicit execution config ${discovery}: an explicit neighbor cannot override default discovery`, async t => {
     const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000 });
+    const controller = await installNativeAdmissionControllerFixture(t, fixture.root, { env: fixture.invocation.env });
+    const launcher = controller.launcher;
+    fixture.invocation.env = controller.env;
     const stackDir = discovery === 'token' ? join(dirname(fixture.stackDir), `repo-${repoToken}-identity`) : fixture.stackDir;
     await mkdir(stackDir, { recursive: true });
     const configPath = join(stackDir, 'dev-targets.json');
@@ -1440,7 +3481,141 @@ for (const discovery of ['token', 'repository']) {
 for (const dispatcher of ['native', 'javascript']) {
   const dispatch = (invocation, args) => dispatcher === 'native'
     ? spawnSync('/bin/sh', [launcher, '--', ...args], invocation)
-    : spawnSync(process.execPath, [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', '--stack=repo-memory', '--', ...args], invocation);
+    : spawnSync(process.execPath, [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', '--', ...args], invocation);
+
+  test(`physical phase capacity ${dispatcher}: unachievable floors receive zero preparation while admitted pressure stays eligible`, async t => {
+    const args = ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/ui/tsconfig.source.json'];
+    const { admissionClass } = resolveTypeScriptCliInvocation({ args: args.slice(2),
+      workspaceDir: repoRoot, repoRoot, admissionClass: 'compilation-ui' });
+    const required = resolveHeavyweightMemoryFloorKiB(admissionClass);
+    const pressured = required - 1;
+    const total = 2 * required;
+    const fixture = await memoryRoutingFixture(t, { availableKiB: pressured, totalKiB: total,
+      roomyLoad: 80, roomyAvailableKiB: pressured, roomyTotalKiB: total });
+    const controller = await installNativeAdmissionControllerFixture(t, fixture.root, { env: fixture.invocation.env });
+    fixture.invocation.env = controller.env;
+    // The 11-07 unachievable-head brief changes placement eligibility, not the
+    // broker's busy/physical-capacity distinction. Consume its achievable fact.
+    await writeFile(fixture.samplePath, `8 0.1 0.5 22000000 20 0 ${pressured} ${total} 0 0 0 0 0 0 0 linux ${pressured} 0 ${pressured} 0\n`);
+    const invoke = (target = 'auto') => dispatcher === 'native'
+      ? spawnSync('/bin/sh', [controller.launcher, ...(target === 'auto' ? [] : [`--target=${target}`]), '--', ...args], fixture.invocation)
+      : spawnSync(process.execPath, [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', target, '--', ...args], fixture.invocation);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = invoke();
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'remote:roomy\n', result.stderr);
+    }
+    assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy', 'roomy']);
+
+    const pinned = invoke('starved');
+    // PLACEMENT-HEADROOM-1111 also refuses an unachievable explicit pin:
+    // the request cannot fit even after this broker's admitted work drains.
+    assert.equal(pinned.status, 75, pinned.stderr);
+    assert.equal(pinned.stdout, '');
+    assert.match(pinned.stderr, /HSTACK_ADMISSION_CAPACITY:placement/);
+    assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'),
+      ['roomy', 'roomy'], 'an unachievable pin receives zero preparation or payload dispatches');
+
+    // Admitted resident pages count toward achievable memory. A capable busy
+    // worker remains eligible even when its current spare memory is too small.
+    const allTargets = fixture.config.targets;
+    fixture.config.targets = allTargets.filter(target => target.name === 'starved');
+    fixture.config.commandExecution.targets = ['starved'];
+    await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+    await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
+    await writeFile(fixture.samplePath, `8 0.1 0.5 22000000 20 0 ${pressured} ${total} 0 0 0 0 0 0 0 linux ${pressured} 0 ${total} 0\n`);
+    await rm(join(fixture.stackDir, 'dev-target-command-load-native/starved.cache'), { force: true });
+    await writeFile(fixture.invocation.env.DISPATCHES, '');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = invoke();
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'remote:starved\n', result.stderr);
+    }
+    const capablePin = invoke('starved');
+    assert.equal(capablePin.status, 0, capablePin.stderr);
+    assert.equal(capablePin.stdout, 'remote:starved\n', 'a pin with achievable capacity remains eligible under admitted pressure');
+    assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved', 'starved', 'starved']);
+
+    // A physically impossible floor, unlike temporary pressure, must cause
+    // zero preparation/payload dispatches to that worker.
+    fixture.config.targets = allTargets;
+    fixture.config.commandExecution.targets = allTargets.map(target => target.name);
+    await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+    await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
+    await writeFile(fixture.samplePath, `8 0.1 1 22000000 20 0 ${pressured} ${pressured} 0 0 0 0 0 0 0 linux ${pressured} 0 ${pressured} 0\n`);
+    await rm(join(fixture.stackDir, 'dev-target-command-load-native/starved.cache'), { force: true });
+    await writeFile(fixture.invocation.env.DISPATCHES, '');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = invoke();
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'remote:roomy\n');
+    }
+    assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy', 'roomy'],
+      'both fresh and cached placement must waste zero preparations on an incapable worker');
+
+    fixture.config.targets = fixture.config.targets.filter(target => target.name === 'starved');
+    fixture.config.commandExecution.targets = ['starved'];
+    await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+    await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
+    await writeFile(fixture.invocation.env.DISPATCHES, '');
+    const refused = invoke();
+    assert.equal(refused.status, 75, refused.stderr);
+    assert.equal(refused.stdout, '');
+    assert.match(refused.stderr, /HSTACK_ADMISSION_CAPACITY:/);
+    assert.equal(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), '', 'no preparation when every target is incapable');
+  });
+
+  test(`physical phase capacity ${dispatcher}: sequential preparation cannot hide a physically impossible compiler leaf`, async t => {
+    const fixture = await memoryRoutingFixture(t, { roomyLoad: 80 });
+    const belowLeaf = resolveHeavyweightMemoryFloorKiB('compilation-cli') - 1;
+    // Earlier publication fits, but the final compiler leaf cannot fit in the
+    // worker's physical RAM. Temporary achievable headroom is not a refusal.
+    await writeFile(fixture.samplePath, `8 0.1 1 22000000 20 0 ${belowLeaf} ${belowLeaf} 0 0 0 0 0 0 0 linux ${belowLeaf} 0 ${belowLeaf} 0\n`);
+    const result = dispatch(fixture.invocation, ['sh', '-c', 'corepack yarn --cwd packages/cli-common -s build && node scripts/workspaces/runTypeScriptCli.mjs -p apps/cli/tsconfig.source.json']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'remote:roomy\n');
+    assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy']);
+  });
+
+  test(`nested package capacity ${dispatcher}: login shell chains rank queued demand behind idle capacity`, async t => {
+    const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 80 });
+    const queuedKiB = 85 * resolveHeavyweightMemoryFloorKiB('runtime-build');
+    await writeFile(fixture.samplePath, `8 0.1 0.99 22000000 20 0 28000000 33554432 0 0 0 0 0 0 0 linux 28000000 0 16777216 ${queuedKiB}\n`);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = dispatch(fixture.invocation, ['/bin/sh', '-lc', 'corepack yarn --cwd packages/cli-common -s build && node --test example.test.mjs']);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'remote:roomy\n', 'fresh and cached placement must see nested package demand');
+    }
+    const payloads = (await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')).split('\n')
+      .filter(line => line.startsWith('ssh:') && line.includes('remote_execution_custody.sh'))
+      .map(line => line.includes('starved-host') ? 'starved' : 'roomy');
+    assert.deepEqual(payloads, ['roomy', 'roomy'],
+      'the queue-heavy worker receives zero preparation or payload dispatches');
+  });
+
+  test(`runtime preparation capacity ${dispatcher}: placement includes producers while the test keeps validation admission`, async t => {
+    const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 80 });
+    fixture.invocation.env.HAPPIER_WORKSPACE_BUILD_MODE = 'strict';
+    const belowPreparation = resolveHeavyweightMemoryFloorKiB('runtime-build') - 1;
+    await writeFile(fixture.samplePath, `8 0.1 1 22000000 20 0 ${belowPreparation} ${belowPreparation} 0 0 0 0 0 0 0 linux ${belowPreparation} 0 ${belowPreparation} 0\n`);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = dispatch(fixture.invocation, ['node', '--test', 'apps/stack/scripts/preferred_execution_launcher.test.mjs']);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'remote:roomy\n', 'placement sees the actual strict runtime preparation before dispatch');
+    }
+    const payloads = (await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8')).split('\n')
+      .filter(line => line.startsWith('ssh:') && line.includes('remote_execution_custody.sh'));
+    assert.equal(payloads.length, 2, 'fresh and cached placement dispatch exactly one payload each');
+    assert.ok(payloads.every(line => line.includes('roomy-host') && line.includes('--class=validation')),
+      'preparation demand must never become the test payload reservation');
+    const strictBuild = dispatch(fixture.invocation, ['corepack', 'yarn', '--cwd', 'packages/cli-common', '-s', 'build']);
+    assert.equal(strictBuild.status, 0, strictBuild.stderr);
+    assert.equal(strictBuild.stdout, 'remote:roomy\n', 'a small publisher still needs its strict transitive preparation envelope');
+    fixture.invocation.env.HAPPIER_WORKSPACE_BUILD_MODE = 'source-dev';
+    const sourceBuild = dispatch(fixture.invocation, ['corepack', 'yarn', '--cwd', 'packages/cli-common', '-s', 'build']);
+    assert.equal(sourceBuild.status, 0, sourceBuild.stderr);
+    assert.equal(sourceBuild.stdout, 'remote:starved\n', 'emit-only preparation does not inherit an earlier strict envelope');
+  });
 
   test(`queue policy ${dispatcher}: all memory-busy targets remain remotely eligible`, async (t) => {
     const { invocation } = await memoryRoutingFixture(t, { availableKiB: 0, roomyAvailableKiB: 5242880, fallback: 'local' });
@@ -1456,21 +3631,21 @@ for (const dispatcher of ['native', 'javascript']) {
     const focused = dispatch(invocation, ['vitest', 'run', 'fixture.test.ts']);
     assert.equal(focused.status, 0, focused.stderr);
     assert.equal(focused.stdout, 'remote:starved\n');
-    for (const { args, selfAdmitting } of [
-      { args: ['corepack', 'yarn', '--cwd', 'apps/ui', '-s', 'typecheck'], selfAdmitting: false },
-      { args: ['corepack', 'yarn', '--cwd', 'apps/cli', '-s', 'build'], selfAdmitting: true },
-      { args: ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/ui/tsconfig.source.json'], selfAdmitting: false },
+    for (const args of [
+      ['corepack', 'yarn', '--cwd', 'apps/ui', '-s', 'typecheck'],
+      ['corepack', 'yarn', '--cwd', 'apps/cli', '-s', 'build'],
+      ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/ui/tsconfig.source.json'],
     ]) {
       await writeFile(invocation.env.FIXTURE_TRACE, '');
       const result = dispatch(invocation, args);
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout, 'remote:roomy\n', args.join(' '));
       const trace = await readFile(invocation.env.FIXTURE_TRACE, 'utf8');
-      // Manifest chains with finite publishers prepare workspace outputs
-      // before leaf admission. Compiler-only commands retain the outer owner
-      // for nonblocking worker selection and reuse it at the compiler leaf.
-      if (selfAdmitting) assert.doesNotMatch(trace, /--heavyweight-admission/);
-      else assert.match(trace, /--class=compilation/);
+      const policy = await resolvePackageCommandPolicy(args, { repoRoot, cwd: repoRoot, env: invocation.env });
+      // Publishers own their reservation; compiler consumers receive the
+      // shared policy's envelope after workspace preparation.
+      if (policy.selfPublisher === '1') assert.doesNotMatch(trace, /--heavyweight-admission/);
+      else assert.match(trace, new RegExp(`--heavyweight-admission.*--class=${policy.heavyClass}`));
     }
     const focusedAgain = dispatch(invocation, ['vitest', 'run', 'fixture.test.ts']);
     assert.equal(focusedAgain.status, 0, focusedAgain.stderr);
@@ -1480,13 +3655,13 @@ for (const dispatcher of ['native', 'javascript']) {
   test(`compilation capacity ${dispatcher}: an undersized fleet fails visibly without local fallback`, async (t) => {
     const { invocation } = await memoryRoutingFixture(t, { availableKiB: 14680064, totalKiB: 15728640, roomyAvailableKiB: 14680064, roomyTotalKiB: 15728640, fallback: 'local' });
     const result = dispatch(invocation, ['corepack', 'yarn', '--cwd', 'apps/ui', '-s', 'typecheck']);
-    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.status, 75, result.stderr);
     assert.match(result.stderr, new RegExp(`memory capacity.*compilation.*${resolveHeavyweightMemoryFloorKiB('compilation-ui')}`));
     assert.doesNotMatch(result.stderr, /running locally/);
     await assert.rejects(readFile(invocation.env.DISPATCHES), { code: 'ENOENT' });
   });
 
-  test(`workload admission ${dispatcher}: source package builds fit a small worker while strict compilers and full runtime builds need a larger worker`, async (t) => {
+  test(`workload admission ${dispatcher}: strict prerequisites determine placement while publishers retain their payload envelope`, async (t) => {
     const { invocation } = await memoryRoutingFixture(t, { availableKiB: 15728640, totalKiB: 16777216, roomyLoad: 80, roomyAvailableKiB: 41943040, roomyTotalKiB: 50331648 });
     invocation.env.HAPPIER_WORKSPACE_BUILD_MODE = 'strict';
     for (const args of [
@@ -1500,13 +3675,18 @@ for (const dispatcher of ['native', 'javascript']) {
       await writeFile(invocation.env.FIXTURE_TRACE, '');
       const result = dispatch(invocation, args);
       assert.equal(result.status, 0, result.stderr);
-      const runtime = args.some(arg => arg.startsWith('--worker-request='));
-      const small = args.join(' ').includes('packages/cli-common');
-      const selfAdmitting = small || args.join(' ').includes('packages/protocol');
-      assert.equal(result.stdout, small ? 'remote:starved\n' : 'remote:roomy\n', args.join(' '));
+      const packagePublisher = args.join(' ').includes('packages/cli-common');
+      const policy = await resolvePackageCommandPolicy(args, { repoRoot, cwd: repoRoot, env: invocation.env });
+      // Placement includes the strict prerequisite graph; preparation leaves
+      // and the publisher still retain their own admission (docs/testing.md).
+      assert.equal(result.stdout, 'remote:roomy\n', args.join(' '));
+      if (packagePublisher) {
+        assert.equal(policy.heavyClass, 'package-dist');
+        assert.equal(policy.placementHeavyClass, 'runtime-build');
+      }
       const trace = await readFile(invocation.env.FIXTURE_TRACE, 'utf8');
-      if (selfAdmitting) assert.doesNotMatch(trace, /--heavyweight-admission/, 'publication and compiler leaves own capacity after workspace preparation');
-      else assert.match(trace, runtime ? /--class=runtime-build/ : /--class=compilation/);
+      if (policy.selfPublisher === '1') assert.doesNotMatch(trace, /--heavyweight-admission/, 'publishers own capacity after workspace preparation');
+      else assert.match(trace, new RegExp(`--heavyweight-admission.*--class=${policy.heavyClass}`));
     }
   });
 
@@ -1562,11 +3742,54 @@ for (const dispatcher of ['native', 'javascript']) {
     const { invocation } = await memoryRoutingFixture(t);
     const result = dispatcher === 'native'
       ? spawnSync('/bin/sh', [launcher, '--', 'vitest', 'run', 'fixture.test.ts'], invocation)
-      : spawnSync(process.execPath, [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', '--stack=repo-memory', '--', 'vitest', 'run', 'fixture.test.ts'], invocation);
+      : spawnSync(process.execPath, [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', '--', 'vitest', 'run', 'fixture.test.ts'], invocation);
     assert.equal(result.status, 0, `${result.stderr}\n${await readFile(invocation.env.FIXTURE_TRACE, 'utf8').catch(() => '')}`);
     assert.equal(result.stdout, 'remote:roomy\n');
   });
 }
+
+test('AUTO gates browser and heavy work while keeping focused validation eligible below the host memory floor', async t => {
+  const gibKiB = 1024 * 1024;
+  const fixture = await memoryRoutingFixture(t, {
+    availableKiB: 14 * gibKiB, totalKiB: 128 * gibKiB,
+    roomyAvailableKiB: 30 * gibKiB, roomyTotalKiB: 128 * gibKiB,
+  });
+  delete fixture.invocation.env.CI;
+  for (const target of fixture.config.targets) target.autoHostMemoryFloorKiB = 25 * gibKiB;
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot }));
+
+  for (const args of [
+    ['vitest', 'run'],
+    ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/cli/tsconfig.source.json'],
+  ]) {
+    const routed = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
+    assert.equal(routed.status, 0, routed.stderr);
+    assert.equal(routed.stdout, 'remote:roomy\n', args.join(' '));
+  }
+
+  const focused = spawnSync('/bin/sh', [launcher, '--', 'node', '--test',
+    'apps/stack/scripts/preferred_execution_launcher.test.mjs'], fixture.invocation);
+  assert.equal(focused.status, 0, focused.stderr);
+  assert.equal(focused.stdout, 'remote:starved\n', focused.stderr);
+
+  const producer = join(fixture.root, 'stacks', 'producer');
+  await mkdir(producer, { recursive: true });
+  await writeFile(join(producer, 'dev-targets.json'), JSON.stringify(fixture.config));
+  const selected = await resolveControlledQaBrowserTarget({
+    stackName: 'qa', sourceDir: repoRoot,
+    env: { ...fixture.invocation.env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
+      HAPPIER_STACK_QA_BROWSER_TARGETS: 'starved,roomy' },
+  }, { runCaptureResult: async (_command, args) => {
+    const starved = args.includes('--target=starved');
+    const host = { platform: 'linux', arch: 'x64', remote: true,
+      hostAvailableMemoryKiB: (starved ? 14 : 30) * gibKiB,
+      unreservedMemoryKiB: (starved ? 14 : 8) * gibKiB };
+    return { ok: true, out: 'HSTACK_QA_HOST=' + JSON.stringify(host) };
+  }, logger: { warn() {} } });
+  assert.equal(selected.target.name, 'roomy');
+});
 
 test('memory-aware cache ranks heavyweight work using a trivial command reachable result', async (t) => {
   const { invocation, stackDir } = await memoryRoutingFixture(t);
@@ -1579,7 +3802,7 @@ test('memory-aware cache ranks heavyweight work using a trivial command reachabl
   assert.match(await readFile(join(stackDir, 'dev-target-command-load-native', 'starved.cache'), 'utf8'), /^\d+ 1 /);
 });
 
-test('typecheck affinity prefers the most recently completed project worker and falls back immediately when busy', async t => {
+test('completed typechecks do not override current worker resources', async t => {
   const fixture = await memoryRoutingFixture(t, {
     availableKiB: 40000000, totalKiB: 45000000,
     roomyAvailableKiB: 40000000, roomyTotalKiB: 45000000, roomyLoad: 12,
@@ -1589,23 +3812,13 @@ test('typecheck affinity prefers the most recently completed project worker and 
   assert.equal(warm.status, 0, warm.stderr);
   const repeat = spawnSync('/bin/sh', [launcher, '--', ...args, '--pretty', 'false'], fixture.invocation);
   assert.equal(repeat.status, 0, repeat.stderr);
-  assert.equal(repeat.stdout, 'remote:roomy\n', 'warm worker should win despite higher load');
+  assert.equal(repeat.stdout, 'remote:starved\n', 'completed worker history must not override current resource ranking');
   const other = spawnSync('/bin/sh', [launcher, '--', ...args.slice(0, -1), 'apps/ui/tsconfig.source.json'], fixture.invocation);
   assert.equal(other.status, 0, other.stderr);
   assert.equal(other.stdout, 'remote:starved\n', 'another project must use normal selection');
-  await installBusyAdmissionTransport(fixture);
-  // The warm target is starved for the UI project. Actual nonblocking admission
-  // rejects it; AUTO must immediately use the other worker, without a TTL.
-  const fallback = spawnSync('/bin/sh', [launcher, '--', ...args.slice(0, -1), 'apps/ui/tsconfig.source.json'], {
-    ...fixture.invocation, timeout: 15000,
-  });
-  assert.equal(fallback.status, 0, fallback.stderr);
-  assert.equal(fallback.stdout, 'payload:roomy\n');
-  assert.match(fallback.stderr, /admission busy before dispatch/);
-  assert.doesNotMatch(fallback.stderr, /waiting for pool|running locally/);
 });
 
-test('warm project preference also applies to other compilation-class checks without coalescing builds', async t => {
+test('completed compilation checks retain normal resource selection without coalescing builds', async t => {
   const fixture = await memoryRoutingFixture(t, {
     availableKiB: 40000000, totalKiB: 45000000,
     roomyAvailableKiB: 40000000, roomyTotalKiB: 45000000, roomyLoad: 12,
@@ -1615,7 +3828,7 @@ test('warm project preference also applies to other compilation-class checks wit
   assert.equal(warm.status, 0, warm.stderr);
   const repeat = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
   assert.equal(repeat.status, 0, repeat.stderr);
-  assert.equal(repeat.stdout, 'remote:roomy\n');
+  assert.equal(repeat.stdout, 'remote:starved\n');
   assert.doesNotMatch(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), /typecheck_dispatch\.mjs/);
 });
 
@@ -1624,6 +3837,16 @@ test('in-flight typecheck demand stays on its leader worker and every follower f
     availableKiB: 40000000, totalKiB: 45000000,
     roomyAvailableKiB: 40000000, roomyTotalKiB: 45000000, roomyLoad: 12,
   });
+  const metadataReads = join(fixture.root, 'dispatch-metadata-readers');
+  fixture.invocation.env.DISPATCH_METADATA_READS = metadataReads;
+  // sed is the OS process boundary. Keep selection, publication, lifetime
+  // locks and affinity real while counting reservation-reader subprocesses.
+  await executable(join(fixture.binDir, 'sed'), `#!/bin/sh
+for input in "$@"; do
+  case "$input" in *.active.*) printf 'metadata-reader\\n' >> "$DISPATCH_METADATA_READS" ;; esac
+done
+exec /usr/bin/sed "$@"
+`);
   const ssh = join(fixture.binDir, 'ssh');
   const original = await readFile(ssh, 'utf8');
   await executable(ssh, original.replace('printf "remote:%s\\n" "$name"', `printf "remote:%s\\n" "$name"
@@ -1666,10 +3889,92 @@ test('in-flight typecheck demand stays on its leader worker and every follower f
   }
   const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
   assert.equal((trace.match(/mutagen:sync flush/g) ?? []).length, 3, 'each caller needs its own causal barrier');
+  const readers = await readFile(metadataReads, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
+  assert.equal(readers, '', 'dispatch reservation metadata must not launch reader subprocesses');
+});
+
+test('dead-controller dispatches do not affect placement and settle after remote absence is confirmed', async t => {
+  // Keep CPU scores outside the owner's existing randomized peer band.
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 25 * 1024 * 1024, roomyLoad: 1.6 });
+  const retired = spawnSync('/bin/true');
+  assert.equal(retired.status, 0);
+  const executionId = 'native-retired-controller-1-0';
+  const cache = join(fixture.stackDir, 'dev-target-command-load-native');
+  await mkdir(cache, { recursive: true });
+  const retained = join(cache, 'starved.active.retired-controller');
+  await writeFile(retained, `${retired.pid}\ntargeted-validation\n${executionId}\n0\n\n`);
+  const remoteRecord = join(fixture.root, 'starved', 'remote-exec', `${executionId}.pid`);
+  await mkdir(dirname(remoteRecord), { recursive: true });
+  await writeFile(remoteRecord, `${retired.pid}\n\n0\n`);
+  const sshPath = join(fixture.binDir, 'ssh');
+  const transport = await readFile(sshPath, 'utf8');
+  // Substitute only SSH. Positive remote absence and both record removals run
+  // through the real custody owner, not a successful canned cancellation.
+  await executable(sshPath, `#!/bin/sh
+for argument in "$@"; do remote=$argument; done
+case "$remote" in *remote_execution_custody.sh*' cancel '*) exec /bin/bash -c "$remote" ;; esac
+${transport.replace(/^#![^\n]*\n/, '')}`);
+  const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:starved\n', 'retired controllers must not add load to the otherwise preferred host');
+  assert.match(result.stderr, /selected starved .*active=0/);
+  assert.equal(await access(retained).then(() => true, () => false), false);
+  assert.equal(await access(remoteRecord).then(() => true, () => false), false);
+});
+
+test('dispatch reservation scans fork only for lifetime locks at the observed queue scale', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const traceTool = spawnSync('strace', ['--version'], { encoding: 'utf8' });
+  assert.equal(traceTool.status, 0, 'Linux fork contract requires strace');
+  const fixture = await createTempFixture(t, { prefix: 'hstack-dispatch-metadata-' });
+  const source = await readFile(launcher, 'utf8');
+  // Load the production shell owners without executing a fleet dispatch.
+  // No test-only production export or replacement of internal logic is needed.
+  const metadataStart = source.indexOf('\nread_dispatch_reservation() {');
+  const scanStart = metadataStart < 0 ? source.indexOf('\ndispatch_reservation_is_active() {') : metadataStart;
+  const scanEnd = source.indexOf('\ncandidates=', scanStart);
+  const classStart = source.indexOf('\nis_heavyweight_dispatch_class() {');
+  const classEnd = source.indexOf('\n}', classStart) + 2;
+  assert.ok(scanStart >= 0 && scanEnd > scanStart && classStart >= 0 && classEnd > classStart);
+  const scan = fixture.path('scan.sh');
+  await writeFile(scan, `${source.slice(classStart, classEnd)}\n${source.slice(scanStart, scanEnd)}
+cache_dir=$1
+command_class=targeted-validation
+count_active_dispatches worker
+`);
+  // Actual controller census on 2026-10-28: nl3 had 382 dispatch records.
+  const reservations = 382;
+  const held = fixture.path('held.sh');
+  await writeFile(held, `set -eu
+for ((i=0; i<${reservations}; i++)); do
+  record="$1/worker.active.$i"
+  if ((i % 2)); then class=targeted-validation; else class=compilation; fi
+  printf '%s\\n' "$$" "$class" "native-$i" 0 affinity > "$record"
+  exec {held_fd}>>"$record"
+  flock -n "$held_fd"
+done
+printf '%s\\n' "$EPOCHREALTIME" > "$1/started"
+exec strace -f -qq -e trace=clone,clone3,fork,vfork -o "$1/forks.trace" /bin/sh "$1/scan.sh" "$1"
+`);
+  const result = spawnSync('/bin/bash', [held, fixture.root], { encoding: 'utf8' });
+  const ended = Date.now() / 1000;
+  assert.equal(result.status, 0, result.stderr);
+  const elapsedSeconds = ended - Number(await readFile(fixture.path('started'), 'utf8'));
+  assert.equal(result.stdout.trim(), `${reservations} ${reservations / 2} ${reservations / 2}`);
+  const trace = await readFile(join(fixture.root, 'forks.trace'), 'utf8');
+  const forks = trace.split('\n').filter(line => /(?:\b(?:clone3?|fork|vfork)\(|<\.\.\. (?:clone3?|fork|vfork) resumed>).*=[ ]+[1-9][0-9]*$/.test(line)).length;
+  t.diagnostic(JSON.stringify({ reservations, forks, metadataForks: forks - reservations,
+    elapsedSeconds, forksPerSecond: forks / elapsedSeconds,
+    metadataForksPerSecond: (forks - reservations) / elapsedSeconds }));
+  assert.equal(forks, reservations, 'one lock probe per live record; metadata reads must add zero forks');
 });
 
 test('memory-aware exit 137 carries target memory evidence without replaying an authoritative command', async (t) => {
-  const { invocation } = await memoryRoutingFixture(t);
+  const { invocation } = await memoryRoutingFixture(t, { availableKiB: 5242880 });
   const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], {
     ...invocation, env: { ...invocation.env, PAYLOAD_EXIT: '137' },
   });
@@ -1681,7 +3986,13 @@ test('memory-aware exit 137 carries target memory evidence without replaying an 
 });
 
 test('memory-aware placement weighs memory pressure above the absolute admission floor', async (t) => {
-  const { invocation } = await memoryRoutingFixture(t, { availableKiB: 8388608 });
+  // Equal CPU load isolates memory pressure. Scale the samples from the
+  // policy-owned envelope so their scores stay outside the 0.1 peer band.
+  const envelope = resolveHeavyweightMemoryFloorKiB('validation');
+  const { invocation } = await memoryRoutingFixture(t, {
+    availableKiB: 4 * envelope, roomyAvailableKiB: 12 * envelope,
+    totalKiB: 16 * envelope, roomyTotalKiB: 16 * envelope, roomyLoad: 0.1,
+  });
   const result = spawnSync('/bin/sh', [launcher, '--', 'vitest', 'run', 'fixture.test.ts'], invocation);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote:roomy\n');
@@ -1704,9 +4015,22 @@ test('heavyweight placement ranks absolute unreserved headroom ahead of free-mem
 test('memory-aware Darwin probe measures absolute headroom through the native dispatch path', async (t) => {
   const { invocation, stackDir } = await memoryRoutingFixture(t);
   const binDir = invocation.env.PATH.split(':')[0];
+  await executable(join(binDir, 'node'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
   await executable(join(binDir, 'getconf'), '#!/bin/sh\nprintf "8\\n"\n');
   await executable(join(binDir, 'sysctl'), '#!/bin/sh\ncase "$*" in *hw.memsize*) printf "28991029248\\n" ;; *) printf "{ 0.1 0.1 0.1 }\\n" ;; esac\n');
-  await executable(join(binDir, 'memory_pressure'), '#!/bin/sh\nif [ "$FIXTURE_REMOTE_TARGET" = starved ]; then ratio=18; else ratio=90; fi\nprintf "System-wide memory free percentage: %s%%\\n" "$ratio"\n');
+  // memorystatus counts compressible anonymous memory as free: on 2026-11-17 it
+  // still reported ~50% while a 96 GiB process had exhausted mac-host. Both
+  // hosts report 90% there; only vm_stat's reclaimable pages tell them apart.
+  await executable(join(binDir, 'memory_pressure'), '#!/bin/sh\nprintf "System-wide memory free percentage: 90%%\\n"\n');
+  await executable(join(binDir, 'vm_stat'), [
+    '#!/bin/sh',
+    'if [ "$FIXTURE_REMOTE_TARGET" = starved ]; then free=100000; cached=100000; else free=1500000; cached=200000; fi',
+    'printf "Mach Virtual Memory Statistics: (page size of 16384 bytes)\\n"',
+    'printf "Pages free:                               %s.\\n" "$free"',
+    'printf "Pages purgeable:                              0.\\n"',
+    'printf "File-backed pages:                        %s.\\n" "$cached"',
+    'printf "Anonymous pages:                          1500000.\\n"', '',
+  ].join('\n'));
   // Mock the remote login-shell boundary while executing its real probe body.
   await executable(join(binDir, 'bash'), '#!/bin/sh\n[ "$1" = -lc ] && shift\nexec /bin/sh -c "$1"\n');
   await executable(join(binDir, 'ssh'), [
@@ -1727,11 +4051,12 @@ test('memory-aware Darwin probe measures absolute headroom through the native di
   const telemetry = (await readFile(join(stackDir, 'dev-target-command-load-native', 'starved.telemetry'), 'utf8')).trim().split(' ');
   assert.equal(telemetry[15], 'darwin');
   assert.equal(Number(telemetry[7]), 28311552);
-  assert.ok(Number(telemetry[6]) > 0 && Number(telemetry[6]) < 6291456);
+  // (free + file-backed + purgeable) pages x 16 KiB.
+  assert.equal(Number(telemetry[6]), 3200000);
 });
 
 test('memory-aware placement admits validation at the measured floor', async (t) => {
-  const { invocation } = await memoryRoutingFixture(t, { availableKiB: 6291456, roomyLoad: 80 });
+  const { invocation } = await memoryRoutingFixture(t, { availableKiB: resolveHeavyweightMemoryFloorKiB('validation'), roomyLoad: 80 });
   const result = spawnSync('/bin/sh', [launcher, '--', 'vitest', 'run', 'fixture.test.ts'], invocation);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote:starved\n');
@@ -1769,7 +4094,7 @@ test('memory-aware cache preserves optional fields in a short probe sample', asy
 });
 
 for (const { admissionClass, belowFloorKiB, floorKiB, nested = false } of [
-  { admissionClass: 'validation', belowFloorKiB: 5242880, floorKiB: 6291456 },
+  { admissionClass: 'validation', belowFloorKiB: resolveHeavyweightMemoryFloorKiB('validation') - 1, floorKiB: resolveHeavyweightMemoryFloorKiB('validation') },
   { admissionClass: 'runtime-build', belowFloorKiB: 15728640, floorKiB: 18874368 },
   { admissionClass: 'compilation', belowFloorKiB: resolveHeavyweightMemoryFloorKiB('compilation') - 1, floorKiB: resolveHeavyweightMemoryFloorKiB('compilation') },
   { admissionClass: 'compilation', belowFloorKiB: resolveHeavyweightMemoryFloorKiB('compilation') - 1, floorKiB: resolveHeavyweightMemoryFloorKiB('compilation'), nested: true },
@@ -1777,7 +4102,9 @@ for (const { admissionClass, belowFloorKiB, floorKiB, nested = false } of [
 test(`memory-aware ${admissionClass} target admission${nested ? ' beneath composed admission' : ''} waits below its measured floor`, { timeout: 30_000 }, async (t) => {
   const totalKiB = 50331648;
   const { invocation, samplePath } = await memoryRoutingFixture(t, { availableKiB: belowFloorKiB, totalKiB });
-  const { launcher } = await installNativeAdmissionFixture({ root: invocation.env.HOME });
+  const native = await installNativeAdmissionFixture({ root: invocation.env.HOME });
+  const { launcher } = native;
+  const pressure = await holdNativeAdmissionFixtureMemory(t, native, { totalKiB, availableKiB: belowFloorKiB });
   const binDir = invocation.env.PATH.split(':')[0];
   // This case runs actual admission; its workspace worker and observer must
   // execute real internal logic rather than the routing fixture's tool stub.
@@ -1792,61 +4119,62 @@ test(`memory-aware ${admissionClass} target admission${nested ? ' beneath compos
     '  *) exec /usr/bin/awk "$@" ;;',
     'esac', '',
   ].join('\n'));
-  await executable(join(binDir, 'probe-command'), '#!/bin/sh\ncount=0; for owner in "$HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT"/owners/*; do [ ! -d "$owner" ] || count=$((count + 1)); done\n[ "$count" = 1 ] || exit 99\nprintf "admitted\\n"\n');
+  await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "admitted\\n"\n');
   const directArgs = [launcher, '--heavyweight-admission', `--class=${admissionClass}`, '--machine=fixture', '--', 'probe-command'];
   const args = nested ? [launcher, '--heavyweight-admission', `--class=${admissionClass}`, '--machine=fixture', '--', '/bin/sh', ...directArgs] : directArgs;
   const child = spawn('/bin/sh', args, { ...invocation, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => { if (child.exitCode == null && child.signalCode == null) child.kill('SIGTERM'); });
   let stderr = '';
   let stdout = '';
-  let recovery;
   child.stdout.on('data', (chunk) => { stdout += chunk; });
-  child.stderr.on('data', (chunk) => {
-    stderr += chunk;
-    if (!recovery && stderr.includes(`memory-available=${belowFloorKiB}/${totalKiB}`)) {
-      assert.equal(stdout, '');
-      const availableKiB = stderr.includes(`requires=${floorKiB} `) ? floorKiB : 41943040;
-      recovery = writeFile(samplePath, `8 0.1 0.5 22000000 20 0 ${availableKiB} ${totalKiB} 0 0 0 0 0 0 0 linux\n`);
-    }
-  });
-  const code = await new Promise((resolveExit, reject) => { child.once('error', reject); child.once('exit', resolveExit); });
-  await recovery;
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const exited = new Promise((resolveExit, reject) => { child.once('error', reject); child.once('exit', resolveExit); });
+  await waitForRuntime(async () => (await native.brokerStatus()).waitingCount === 1, () => stderr);
+  assert.equal(stdout, '');
+  assert.equal((await native.brokerStatus()).queuedMemoryKiB, floorKiB);
+  await pressure.release(() => writeFile(samplePath, `8 0.1 0.5 22000000 20 0 ${floorKiB} ${totalKiB} 0 0 0 0 0 0 0 linux\n`), { availableKiB: floorKiB });
+  const code = await exited;
   assert.equal(code, 0, stderr);
-  assert.match(stderr, new RegExp(`waiting.*memory-available=${belowFloorKiB}/${totalKiB}`));
-  assert.match(stderr, new RegExp(`requires=${floorKiB} KiB`));
   assert.equal(stdout, 'admitted\n');
 });
 }
 
-test('compilation capacity target admission rejects a physically undersized machine directly and beneath focused admission', { timeout: 30_000 }, async (t) => {
+test('compilation capacity rejects an undersized fresh admission while an admitted parent retains its envelope', { timeout: 30_000 }, async (t) => {
   const { invocation } = await memoryRoutingFixture(t, { availableKiB: 14680064, totalKiB: 15728640 });
   const { launcher } = await installNativeAdmissionFixture({ root: invocation.env.HOME, prepareDependencies: true });
   const binDir = invocation.env.PATH.split(':')[0];
   await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
   await executable(join(binDir, 'getconf'), '#!/bin/sh\nprintf "8\\n"\n');
   await executable(join(binDir, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) /usr/bin/awk \'{print $7, $8}\' "$STARVED_SAMPLE" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
-  await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "unexpected-admission\\n"\n');
-  await executable(join(binDir, 'tsc'), '#!/bin/sh\nprintf "unexpected-admission\\n"\n');
+  await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "compiler-payload\\n"\n');
+  await executable(join(binDir, 'tsc'), '#!/bin/sh\nprintf "compiler-payload\\n"\n');
   const directArgs = [launcher, '--heavyweight-admission', '--class=compilation', '--machine=fixture', '--', 'probe-command'];
   for (const ci of ['', 'true']) {
-    for (const args of [directArgs, [launcher, '--heavyweight-admission', '--class=validation', '--machine=fixture', '--', '/bin/sh', ...directArgs], ...(ci === '' ? [[launcher, '--local', '--allow-local-compilation', '--', 'tsc', '--noEmit']] : [])]) {
+    for (const args of [directArgs, ...(ci === '' ? [[launcher, '--local', '--allow-local-compilation', '--', 'tsc', '--noEmit']] : [])]) {
       const result = spawnSync('/bin/sh', args, { ...invocation, env: { ...invocation.env, CI: ci }, timeout: 10_000 });
-      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.status, 75, result.stderr);
       assert.equal(result.stdout, '');
-      assert.match(result.stderr, new RegExp(`memory capacity.*compilation.*${resolveHeavyweightMemoryFloorKiB('compilation')}`));
-      assert.match(result.stderr, /route remotely/);
+      assert.match(result.stderr, /HSTACK_MEMORY_CAPACITY/);
     }
+    const inherited = spawnSync('/bin/sh', [launcher, '--heavyweight-admission', '--class=validation', '--machine=fixture', '--', '/bin/sh', ...directArgs], {
+      ...invocation, env: { ...invocation.env, CI: ci }, timeout: 10_000,
+    });
+    assert.equal(inherited.status, 0, inherited.stderr);
+    assert.equal(inherited.stdout, 'compiler-payload\n');
+    assert.doesNotMatch(inherited.stderr, /HSTACK_MEMORY_CAPACITY/);
   }
 });
 
 for (const { commandArgs, admissionClass, belowFloorKiB, floorKiB } of [
-  { commandArgs: ['corepack', 'yarn', '--cwd', 'packages/cli-common', '-s', 'build'], admissionClass: 'package-dist', belowFloorKiB: 4194304, floorKiB: 8388608 },
-  { commandArgs: ['corepack', 'yarn', '--cwd', 'apps/ui', '-s', 'typecheck'], admissionClass: 'compilation-ui', belowFloorKiB: resolveHeavyweightMemoryFloorKiB('compilation-ui', { machine: 'local' }) - 1, floorKiB: resolveHeavyweightMemoryFloorKiB('compilation-ui', { machine: 'local' }) },
+  { commandArgs: ['corepack', 'yarn', '--cwd', 'packages/cli-common', '-s', 'build'], admissionClass: 'package-dist', belowFloorKiB: 4194304, floorKiB: resolveHeavyweightMemoryFloorKiB('package-dist') },
+  { commandArgs: ['corepack', 'yarn', '--cwd', 'apps/ui', '-s', 'typecheck'], admissionClass: 'compilation', belowFloorKiB: resolveHeavyweightMemoryFloorKiB('compilation', { machine: 'local' }) - 1, floorKiB: resolveHeavyweightMemoryFloorKiB('compilation', { machine: 'local' }) },
   { commandArgs: ['node', 'apps/stack/scripts/build/remote_runtime_build.mjs', '--worker-request=/request.json'], admissionClass: 'runtime-build', belowFloorKiB: 15728640, floorKiB: 18874368 },
 ]) {
 test(`workload admission explicit local ${admissionClass} waits for memory, keeps light commands runnable and recovers at its floor`, { timeout: 30_000 }, async (t) => {
   const { invocation, samplePath } = await memoryRoutingFixture(t, { availableKiB: belowFloorKiB, totalKiB: 50331648 });
-  const { launcher } = await installNativeAdmissionFixture({ root: invocation.env.HOME, prepareDependencies: true });
+  const native = await installNativeAdmissionFixture({ root: invocation.env.HOME, prepareDependencies: true });
+  const { launcher } = native;
+  const pressure = await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 50331648, availableKiB: belowFloorKiB });
   invocation.cwd = resolve(launcher, '../../../..');
   const binDir = invocation.env.PATH.split(':')[0];
   await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
@@ -1857,26 +4185,19 @@ test(`workload admission explicit local ${admissionClass} waits for memory, keep
   await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "light-ran\\n"\n');
   const child = spawn('/bin/sh', [launcher, '--local', '--allow-local-compilation', '--', ...commandArgs], { ...invocation, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => { if (child.exitCode == null && child.signalCode == null) child.kill('SIGTERM'); });
-  let stderr = '', stdout = '', recovery;
+  let stderr = '', stdout = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
-  child.stderr.on('data', chunk => {
-    stderr += chunk;
-    if (!recovery && stderr.includes('waiting for heavyweight admission')) {
-      assert.equal(stdout, '');
-      const light = spawnSync('/bin/sh', [launcher, '--local', '--', 'probe-command'], invocation);
-      assert.equal(light.status, 0, light.stderr);
-      assert.equal(light.stdout, 'light-ran\n');
-      // Release the old class too, so RED reports the wrong admission class
-      // rather than leaving a live waiter until the harness times out.
-      const availableKiB = stderr.includes('class=' + admissionClass) && stderr.includes(`requires=${floorKiB} `) ? floorKiB : 41943040;
-      recovery = writeFile(samplePath, `8 0.1 0.5 22000000 20 0 ${availableKiB} 50331648 0 0 0 0 0 0 0 linux\n`);
-    }
-  });
-  const code = await new Promise((resolveExit, reject) => { child.once('error', reject); child.once('exit', resolveExit); });
-  await recovery;
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const exited = new Promise((resolveExit, reject) => { child.once('error', reject); child.once('exit', resolveExit); });
+  await waitForRuntime(async () => (await native.brokerStatus()).waitingCount === 1, () => stderr);
+  assert.equal(stdout, '');
+  assert.equal((await native.brokerStatus()).queuedMemoryKiB, floorKiB);
+  const light = spawnSync('/bin/sh', [launcher, '--local', '--', 'probe-command'], invocation);
+  assert.equal(light.status, 0, light.stderr);
+  assert.equal(light.stdout, 'light-ran\n');
+  await pressure.release(() => writeFile(samplePath, `8 0.1 0.5 22000000 20 0 ${floorKiB} 50331648 0 0 0 0 0 0 0 linux\n`), { availableKiB: floorKiB });
+  const code = await exited;
   assert.equal(code, 0, stderr);
-  assert.match(stderr, new RegExp(`waiting for heavyweight admission.*class=${admissionClass}.*memory-available=${belowFloorKiB}`));
-  assert.match(stderr, new RegExp(`requires=${floorKiB} KiB`));
   assert.equal(stdout, 'package-built\n');
 });
 }
@@ -1931,47 +4252,106 @@ test(`queue policy native: controller state failure (${failure}) cannot redirect
 });
 }
 
-for (const masterState of ['unavailable', 'contended']) {
-test(`queue policy native: ${masterState} SSH master ${masterState === 'contended' ? 'waits without a fresh connection and remains cancellable' : 'uses the reachable direct command connection'}`, async (t) => {
+for (const phase of ['preflight', 'load']) for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+test(`native launcher early ${phase} cancellation ${signal} retires owned probes without dispatch`, { skip: process.platform === 'win32', timeout: 30_000 }, async t => {
+  const fixture = await memoryRoutingFixture(t, { fallback: 'local' });
+  const started = join(fixture.root, 'probe-started');
+  const probePids = join(fixture.root, 'probe-pids');
+  const gate = join(fixture.root, 'probe-gate');
+  assert.equal(spawnSync('mkfifo', [gate]).status, 0);
+  const sshPath = join(fixture.binDir, 'ssh');
+  const sshSource = await readFile(sshPath, 'utf8');
+  const holdProbe = `printf '%s\\n' "$$" >> "$PROBE_PIDS"; : > "$PROBE_STARTED"; IFS= read -r ignored < "$PROBE_GATE"`;
+  await executable(sshPath, sshSource.replace('case "$*" in',
+    () => `case "$*" in\n  ${phase === 'preflight' ? '*"&& command -v "*' : '*getconf*'}) ${holdProbe} ;;\nesac\ncase "$*" in`));
+  const child = spawn('/bin/sh', [launcher, '--', 'probe-command'], {
+    ...fixture.invocation,
+    env: { ...fixture.invocation.env, PROBE_PIDS: probePids, PROBE_STARTED: started, PROBE_GATE: gate },
+    detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let settled = false;
+  let stderr = '';
+  child.stdout.resume();
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const completion = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => { settled = true; resolve({ code, signal }); });
+  });
+  let probes = [];
+  try {
+    await waitForRuntime(() => {
+      assert.equal(settled, false, `launcher ended before ${phase}: ${stderr}`);
+      return access(started).then(() => true, () => false);
+    }, () => `probe did not reach ${phase}: ${stderr}`);
+    await waitForRuntime(async () => {
+      const pids = await readFile(probePids, 'utf8').then(value => value.trim().split('\n').map(Number));
+      if (pids.length === 0) return false;
+      probes = pids.map(pid => ({ pid, processInstanceFingerprint: readProcessInstanceFingerprintSync(pid) }));
+      return probes.every(probe => probe.processInstanceFingerprint);
+    }, () => `the external ${phase} probe has no process identity: ${stderr}`);
+    child.kill(signal);
+    await waitForRuntime(() => settled, () => `cancellation did not settle during ${phase}: ${stderr}`);
+    const result = await completion;
+    assert.equal(result.signal, null, stderr);
+    assert.equal(result.code, signal === 'SIGHUP' ? 129 : 130, stderr);
+    const pids = (await readFile(probePids, 'utf8')).trim().split('\n').map(Number);
+    assert.ok(pids.length > 0, 'the cancellation must reach a real external probe');
+    assert.deepEqual(pids.filter(isPidAlive), [], 'cancelled probe descendants must not outlive the launcher');
+    await assert.rejects(readFile(fixture.invocation.env.DISPATCHES), { code: 'ENOENT' });
+    const reservations = await readdir(join(fixture.stackDir, 'dev-target-command-load-native'));
+    assert.deepEqual(reservations.filter(name => name.includes('.active.') || name.startsWith('.dispatch-reservation.tmp.')), []);
+    assert.deepEqual((await readdir(fixture.root)).filter(name => name.startsWith('hstack-exec.')), []);
+  } finally {
+    // RED must not leak the newly-created OS-boundary fixture processes.
+    for (const probe of probes) await terminateProcessPid(probe.pid, {
+      signal: 'SIGKILL', processInstanceFingerprint: probe.processInstanceFingerprint,
+    });
+    if (!settled) await killProcessTree(child, 'SIGKILL');
+    await completion;
+  }
+});
+}
+
+test('queue policy native: unavailable SSH master uses the reachable direct command connection', async (t) => {
   const { invocation } = await memoryRoutingFixture(t, { fallback: 'local' });
   const binDir = invocation.env.PATH.split(':')[0];
   const sshPath = join(binDir, 'ssh');
   const sshSource = await readFile(sshPath, 'utf8');
   await executable(sshPath, sshSource.replace('case "$*" in', 'last=; for arg in "$@"; do last=$arg; done\n[ "$last" = : ] && exit 0\ncase "$*" in\n  *-MNf*) exit 255 ;;'));
-  if (masterState === 'contended') {
-    // Filesystem is a real boundary: a different live creator owns the socket.
-    // Waiting must stay cancellable and must not open a direct connection.
-    await executable(join(binDir, 'mkdir'), '#!/bin/sh\nlast=; for arg in "$@"; do last=$arg; done\ncase "$last" in *.lock) /bin/mkdir -p "$last"; printf "%s\\n" "$MASTER_CREATOR_PID" > "$last/pid"; exit 1 ;; esac\nexec /bin/mkdir "$@"\n');
-    invocation.env.MASTER_CREATOR_PID = String(process.pid);
-  }
   await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "unexpected-local\\n"\n');
-  if (masterState === 'contended') {
-    const child = spawn('/bin/sh', [launcher, '--', 'probe-command'], { ...invocation, stdio: ['ignore', 'pipe', 'pipe'] });
-    const completion = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
-    try {
-      await new Promise(resolve => setTimeout(resolve, 200));
-      assert.equal(child.exitCode, null);
-      await assert.rejects(readFile(invocation.env.DISPATCHES), { code: 'ENOENT' });
-    } finally { child.kill('SIGTERM'); await completion; }
-    return;
-  }
   const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], invocation);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, 'remote:starved\n');
-  assert.equal(await readFile(invocation.env.DISPATCHES, 'utf8'), 'starved\n');
+  const dispatched = await readFile(invocation.env.DISPATCHES, 'utf8');
+  assert.match(dispatched, /^(?:starved|roomy)\n$/);
+  assert.equal(result.stdout, `remote:${dispatched}`);
+  assert.doesNotMatch(await readFile(invocation.env.FIXTURE_TRACE, 'utf8'), /-MNf|ControlMaster=yes/);
 });
-}
 
 for (const dispatcher of ['native', 'javascript', 'pinned']) {
   test(`queue policy ${dispatcher}: routed work recovers from real target admission pressure`, { timeout: 30_000 }, async (t) => {
-    const { invocation, samplePath } = await memoryRoutingFixture(t, { roomyAvailableKiB: 5242880, fallback: 'local' });
-    const { launcher: fixtureLauncher } = await installNativeAdmissionFixture({ root: invocation.env.HOME, prepareDependencies: true });
+    const belowFloorKiB = resolveHeavyweightMemoryFloorKiB('validation') - 1;
+    const { invocation, samplePath } = await memoryRoutingFixture(t, { availableKiB: belowFloorKiB, roomyAvailableKiB: belowFloorKiB, fallback: 'local' });
+    const native = await installNativeAdmissionFixture({ root: invocation.env.HOME, prepareDependencies: true });
+    const { launcher: fixtureLauncher } = native;
+    const pressure = await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 28311552, availableKiB: belowFloorKiB });
     const checkout = resolve(fixtureLauncher, '../../../..');
     const config = JSON.parse(await readFile(invocation.env.HAPPIER_EXEC_CONFIG_PATH, 'utf8'));
+    // This queue owns one physical worker; distinct-worker pool recovery has its own case.
+    config.targets = config.targets.filter(target => target.name === 'starved');
+    config.commandExecution.targets = config.targets.map(target => target.name);
     for (const target of config.targets) target.repoDir = checkout;
     await writeFile(invocation.env.HAPPIER_EXEC_CONFIG_PATH, JSON.stringify(config));
-    await writeNativeProjectionFixture(join(invocation.env.HAPPIER_STACK_STORAGE_DIR, 'repo-memory', 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot: dispatcher !== 'javascript' ? checkout : repoRoot }));
-    if (dispatcher !== 'javascript') invocation.cwd = checkout;
+    await writeNativeProjectionFixture(join(invocation.env.HAPPIER_STACK_STORAGE_DIR, 'repo-memory', 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot: checkout }));
+    invocation.cwd = checkout;
+    if (dispatcher === 'javascript') {
+      // The public JS adapter delegates through foreground process custody.
+      // Keep that real path while directing its launcher to the owned worker.
+      const preload = join(invocation.env.HOME, 'javascript-queue-process.mjs');
+      await writeFile(preload, `import { installWorkspaceAdmissionProcessAdapter } from ${JSON.stringify(new URL('./testkit/core/native_admission_fixture.mjs', import.meta.url).href)};
+installWorkspaceAdmissionProcessAdapter({ launcher: ${JSON.stringify(fixtureLauncher)} });
+`);
+      invocation.env.NODE_OPTIONS = `${invocation.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(preload).href}`.trim();
+    }
     const binDir = invocation.env.PATH.split(':')[0];
     await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
     await executable(join(binDir, 'getconf'), '#!/bin/sh\nprintf "8\\n"\n');
@@ -1999,23 +4379,19 @@ for (const dispatcher of ['native', 'javascript', 'pinned']) {
     await executable(join(binDir, 'vitest'), '#!/bin/sh\nprintf "queued-remote-result\\n"\n');
     const args = dispatcher !== 'javascript'
       ? [fixtureLauncher, ...(dispatcher === 'pinned' ? ['--target=starved'] : []), '--', 'vitest', 'run', 'fixture.test.ts']
-      : [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', '--stack=repo-memory', '--', 'vitest', 'run', 'fixture.test.ts'];
+      : [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', `--cwd=${checkout}`, '--', 'vitest', 'run', 'fixture.test.ts'];
     const child = spawn(dispatcher !== 'javascript' ? '/bin/sh' : process.execPath, args, { ...invocation, stdio: ['ignore', 'pipe', 'pipe'] });
     t.after(() => { if (child.exitCode == null && child.signalCode == null) child.kill('SIGTERM'); });
-    let stdout = '', stderr = '', recovery;
+    let stdout = '', stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk;
-      if (!recovery && /memory-available=5242880\/28311552|admission busy before dispatch/.test(stderr)) {
-        assert.equal(payloadOutput(stdout), '');
-        recovery = writeFile(samplePath, '8 0.1 0.9 22000000 20 0 25480397 28311552 0 0 0 0 0 0 0 linux\n');
-      }
-    });
-    const code = await new Promise((resolveExit, reject) => { child.once('error', reject); child.once('exit', resolveExit); });
-    await recovery;
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    const exited = new Promise((resolveExit, reject) => { child.once('error', reject); child.once('exit', resolveExit); });
+    await waitForRuntime(async () => (await native.brokerStatus()).waitingCount === 1, () => stderr);
+    assert.equal(payloadOutput(stdout), '');
+    await pressure.release(() => writeFile(samplePath, '8 0.1 0.9 22000000 20 0 25480397 28311552 0 0 0 0 0 0 0 linux\n'));
+    const code = await exited;
     assert.equal(code, 0, stderr);
-    assert.ok(recovery, stderr);
-    assert.match(stderr, dispatcher === 'pinned' ? /waiting for heavyweight admission on .*memory-available/ : /admission busy before dispatch.*re-evaluating/);
+    assert.equal((await native.brokerStatus()).waitingCount, 0);
     assert.equal(payloadOutput(stdout), 'queued-remote-result\n');
     assert.doesNotMatch(stderr, /running locally/);
     assert.match(await readFile(invocation.env.FIXTURE_TRACE, 'utf8'), /remote_dependency_bootstrap\.mjs/);
@@ -2082,6 +4458,35 @@ test('automatic local execution does not pin descendant commands to the local ho
   assert.equal(result.stdout, 'unset\n');
 });
 
+test('command policy output stays shell data when its process also writes to stdout', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-policy-channel-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const binDir = join(root, 'bin');
+  await mkdir(binDir, { recursive: true });
+  // Node is the external process boundary. Model a policy process whose
+  // dependencies print to stdout (a Prisma client regenerated after a
+  // dependency refresh printed "Generated Prisma Client (v7…)" on nl1).
+  const noise = `✔ Generated Prisma Client (v7.10.1) to './gen dir' in "12ms"`;
+  await writeFile(join(binDir, 'node'), [
+    '#!/bin/sh',
+    `case " $* " in *" --package-policy "*|*" --binary-cwd "*) printf '%s\\n' ${JSON.stringify(noise).replaceAll('$', '\\$')} ;; esac`,
+    `exec ${JSON.stringify(process.execPath)} "$@"`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  await executable(join(binDir, 'npx'), '#!/bin/sh\nprintf "payload:%s\\n" "$*"\n');
+  const result = spawnSync('/bin/sh', [launcher, '--local', '--', 'npx', 'vitest', 'run', 'src/policy (channel) "x".test.ts'], {
+    cwd: join(repoRoot, 'apps/cli'),
+    env: { ...executionNeutralEnv, HOME: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
+      HAPPIER_DEV_TARGET_EXECUTION: '1', PATH: `${binDir}:/usr/bin:/bin` },
+    encoding: 'utf8',
+  });
+  assert.doesNotMatch(result.stderr, /eval|Syntax error|invalid package command policy/u);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'payload:vitest run src/policy (channel) "x".test.ts\n');
+  assert.ok(result.stderr.includes(noise), 'the policy process output stays observable on stderr');
+});
+
+
 test('explicit local execution is selected per invocation without consulting target configuration', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-explicit-local-'));
   const binDir = join(root, 'bin');
@@ -2132,9 +4537,10 @@ test('explicit local execution is selected per invocation without consulting tar
   );
 });
 
-test('explicit local execution preserves placement while applying the adaptive nested-worker budget', async (t) => {
+test('explicit local execution uses admitted heavy CPU demand and retains light adaptive sharing', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-explicit-local-budget-'));
-  const { launcher } = await installNativeAdmissionFixture({ root, prepareDependencies: true });
+  const native = await installNativeAdmissionFixture({ root, prepareDependencies: true, totalCpuCores: 8 });
+  const { launcher } = native;
   const repoRoot = join(root, 'native-owner');
   const binDir = join(root, 'bin');
   const storageDir = join(root, 'stacks');
@@ -2165,7 +4571,17 @@ test('explicit local execution preserves placement while applying the adaptive n
   await executable(join(binDir, 'rg'), '#!/bin/sh\nprintf "rg:%s\\n" "$*"\n');
   await executable(join(binDir, 'node'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
 
-  const result = spawnSync('/bin/sh', [launcher, '--local', '--', 'vitest', 'run', 'fixture.test.ts'], {
+  // Heavy payloads use their declared one-core grant. Light search retains
+  // its existing adaptive share among these three live owners.
+  for (let index = 0; index < 3; index++) {
+    await holdNativeAdmissionFixtureMemory(t, native, {
+      totalKiB: 72000000,
+      availableKiB: 72000000 - resolveHeavyweightMemoryFloorKiB('validation'),
+    });
+  }
+  const held = await native.brokerStatus();
+  assert.deepEqual([held.totalCpuCores, held.reservedCpuCores, held.unreservedCpuCores], [8, 3, 5]);
+  const result = spawnSync('/bin/sh', [launcher, '--local', '--', 'apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=focused-validation', '--machine=fixture', '--', 'vitest', 'run', 'fixture.test.ts'], {
     cwd: repoRoot,
     env: {
       ...executionNeutralEnv,
@@ -2179,7 +4595,7 @@ test('explicit local execution preserves placement while applying the adaptive n
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /explicit --local bypasses automatic load distribution/u);
-  assert.match(result.stdout, /workers:2::::/);
+  assert.match(result.stdout, /workers:1::::/);
   assert.match(result.stdout, /^args:run fixture\.test\.ts$/m);
 
   const search = spawnSync('/bin/sh', [launcher, '--local', '--', 'rg', 'needle', 'sources'], {
@@ -2201,6 +4617,8 @@ test('explicit local execution preserves placement while applying the adaptive n
 
 test('automatic dispatch protects control work while keeping a selected local payload in the jobs slice', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-dispatch-control-'));
+  const controller = await installNativeAdmissionControllerFixture(t, root, { env: executionNeutralEnv });
+  const launcher = controller.launcher;
   const binDir = join(root, 'bin');
   const stackDir = join(root, 'stack');
   const configPath = join(stackDir, 'dev-targets.json');
@@ -2267,7 +4685,7 @@ test('automatic dispatch protects control work while keeping a selected local pa
   const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command', 'ok'], {
     cwd: repoRoot,
     env: {
-      ...executionNeutralEnv,
+      ...controller.env,
       HOME: root,
       HAPPIER_EXEC_CONFIG_PATH: configPath,
       HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
@@ -2288,7 +4706,7 @@ test('automatic dispatch protects control work while keeping a selected local pa
 
   const literal = spawnSync('/bin/sh', [launcher, '--', 'probe-command', '${GOMAXPROCS+x}'], {
     cwd: repoRoot,
-    env: { ...executionNeutralEnv, HOME: root, HAPPIER_EXEC_CONFIG_PATH: configPath,
+    env: { ...controller.env, HOME: root, HAPPIER_EXEC_CONFIG_PATH: configPath,
       HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'), DBUS_SESSION_BUS_ADDRESS: 'test-user-bus',
       PATH: `${binDir}:/usr/bin:/bin`, SCOPE_LOG: scopeLog, TMPDIR: root,
       TEST_LITERAL_SCOPE_PROBE: '1', TEST_SCOPE_EXPANSIONS: join(root, 'scope-expansions') },
@@ -2356,9 +4774,10 @@ test('Yarn workspace validation receives the remote workload governor', async (t
   });
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=.*1/);
+  assert.match(result.stdout, /hstack-exec.*--local --/s,
+    'Linux resolves worker allowances on the executing host, not the controller');
   assert.doesNotMatch(result.stdout, /export VITEST_MAX_THREADS=|export VITEST_MAX_FORKS=/);
-  assert.match(result.stdout, /nice -n 10/);
+  assert.match(result.stdout, /hstack-exec.*--heavyweight-admission/s);
   for (const argument of ['yarn', 'workspace', '@happier-dev/app', 'test:local', 'fixture.test.ts']) {
     assert.match(result.stdout, new RegExp(argument.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
@@ -2424,18 +4843,26 @@ test('native launcher keeps Git commands on the authoritative checkout without p
 
 test('native launcher keeps bundled-plugin publication on the authoritative checkout', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-plugin-writer-authority-'));
+  t.after(async () => await rm(root, { recursive: true, force: true }));
+  const checkout = join(root, 'native-owner');
+  const pluginUi = join(checkout, 'packages/plugin-ui');
+  // Keep the real script graph while the independent fixture owns its tools
+  // and dependency-free prerequisites rather than preparing the runner's tree.
+  const { name, scripts } = JSON.parse(await readFile(join(repoRoot, 'packages/plugin-ui/package.json'), 'utf8'));
+  await mkdir(pluginUi, { recursive: true });
+  await writeFile(join(pluginUi, 'package.json'), JSON.stringify({ name, private: true, scripts }));
+  const { launcher: authorityLauncher } = await installNativeAdmissionFixture({ root, prepareDependencies: true });
   const binDir = join(root, 'bin');
   const stackDir = join(root, 'stack');
   const configPath = join(stackDir, 'dev-targets.json');
   const projectionPath = join(stackDir, 'dev-target-exec-v1.sh');
   const remoteMarker = join(root, 'remote-called');
-  t.after(async () => await rm(root, { recursive: true, force: true }));
   await mkdir(binDir, { recursive: true });
   await mkdir(stackDir, { recursive: true });
   await writeFile(configPath, '{"version":1,"targets":[]}\n', 'utf8');
   await writeNativeProjectionFixture(projectionPath, [
     "HSTACK_EXEC_PROJECTION_VERSION='2'",
-    `projection_repo_root='${repoRoot}'`,
+    `projection_repo_root='${checkout}'`,
     "command_mode='auto'",
     "include_local='0'",
     "fallback_mode='error'",
@@ -2455,8 +4882,10 @@ test('native launcher keeps bundled-plugin publication on the authoritative chec
     "target_1_remote_path='/usr/bin:/bin'",
     '',
   ].join('\n'));
-  await executable(join(binDir, 'node'), '#!/bin/sh\nprintf "local-writer:%s\\n" "$*"\n');
+  await executable(join(binDir, 'node'), `#!/bin/sh\ncase "$1" in */remote_commands.mjs) exec '${process.execPath}' "$@" ;; esac\nprintf "local-writer:%s\\n" "$*"\n`);
+  await executable(join(binDir, 'pnpm'), '#!/bin/sh\nprintf "local-script:%s\\n" "$*"\n');
   await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Darwin\\n"\n');
+  await executable(join(binDir, 'awk'), '#!/bin/sh\ncase "$*" in\n  */proc/meminfo*) printf "73400320 73400320\\n" ;;\n  */proc/pressure/memory*) printf "0\\n" ;;\n  *) exec /usr/bin/awk "$@" ;;\nesac\n');
   await executable(join(binDir, 'mutagen'), `#!/bin/sh\nprintf remote > "${remoteMarker}"\nprintf 'happier-linux|Scanning|7||false|0\\n'\n`);
   await executable(join(binDir, 'ssh'), `#!/bin/sh\nprintf remote > "${remoteMarker}"\ncase "$*" in *getconf*) printf '8 1 0.5 9999999 10\\n' ;; esac\n`);
   const generatorArguments = [
@@ -2467,10 +4896,11 @@ test('native launcher keeps bundled-plugin publication on the authoritative chec
     'write',
   ];
   const invocation = {
-    cwd: repoRoot,
+    cwd: checkout,
     env: {
-      ...executionNeutralEnv,
+      ...buildNativeAdmissionFixtureEnv(executionNeutralEnv),
       HOME: root,
+      HAPPIER_STACK_HOME_DIR: root,
       HAPPIER_EXEC_CONFIG_PATH: configPath,
       HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
       PATH: `${binDir}:/usr/bin:/bin`,
@@ -2479,14 +4909,14 @@ test('native launcher keeps bundled-plugin publication on the authoritative chec
     encoding: 'utf8',
   };
 
-  const result = spawnSync('/bin/sh', [launcher, '--', ...generatorArguments], invocation);
+  const result = spawnSync('/bin/sh', [authorityLauncher, '--', ...generatorArguments], invocation);
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /local-writer:--experimental-strip-types .* --mode write/u);
   await assert.rejects(readFile(remoteMarker), { code: 'ENOENT' });
 
   const canonicalDefaultWriter = spawnSync('/bin/sh', [
-    launcher,
+    authorityLauncher,
     '--',
     'node',
     '--experimental-strip-types',
@@ -2499,7 +4929,18 @@ test('native launcher keeps bundled-plugin publication on the authoritative chec
   );
   await assert.rejects(readFile(remoteMarker), { code: 'ENOENT' });
 
-  const explicitRemote = spawnSync('/bin/sh', [launcher, '--target=linux', '--', ...generatorArguments], invocation);
+  for (const args of [
+    ['node', '--max-old-space-size=6144', 'scripts/api-governance/cli.mjs', '--profile', 'plugin-ui', '--write'],
+    ['node', 'apps/website/scripts/i18n-extract.mjs'],
+    ['pnpm', '--dir', 'packages/plugin-ui', 'run', 'api-governance'],
+  ]) {
+    const writer = spawnSync('/bin/sh', [authorityLauncher, '--', ...args], invocation);
+    assert.equal(writer.status, 0, writer.stderr);
+    assert.match(writer.stdout, /local-(?:writer|script):/u);
+    await assert.rejects(readFile(remoteMarker), { code: 'ENOENT' });
+  }
+
+  const explicitRemote = spawnSync('/bin/sh', [authorityLauncher, '--target=linux', '--', ...generatorArguments], invocation);
   assert.equal(explicitRemote.status, 1);
   assert.match(explicitRemote.stderr, /bundled-plugin projection writer must execute on the authoritative primary checkout/u);
   await assert.rejects(readFile(remoteMarker), { code: 'ENOENT' });
@@ -2630,6 +5071,9 @@ test('native launcher refreshes an explicit stale projection instead of silently
 for (const dispatcher of ['native', 'javascript']) {
   test(`explicit execution config ${dispatcher}: selection is authoritative and invalid overrides never discover defaults`, async t => {
     const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, fallback: 'local' });
+    const controller = await installNativeAdmissionControllerFixture(t, fixture.root, { env: fixture.invocation.env });
+    const launcher = controller.launcher;
+    fixture.invocation.env = controller.env;
     const directory = join(fixture.root, 'explicit policy');
     await mkdir(directory);
     const path = join(directory, 'dev-targets.json');
@@ -2644,7 +5088,7 @@ for (const dispatcher of ['native', 'javascript']) {
       const invocation = { ...fixture.invocation, env: { ...fixture.invocation.env, ...environment, HAPPIER_EXEC_CONFIG_PATH: configPath } };
       return dispatcher === 'native'
         ? spawnSync('/bin/sh', [launcher, '--', ...args], invocation)
-        : spawnSync(process.execPath, [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', '--stack=repo-memory', '--', ...args], invocation);
+        : spawnSync(process.execPath, [join(import.meta.dirname, 'dev_targets.mjs'), 'exec', 'auto', '--', ...args], invocation);
     };
     await t.test('absolute override selects its remote-only pool instead of the discovered pool', async () => {
       const result = invoke(path);
@@ -2824,16 +5268,18 @@ test('remote heavyweight admission starts from the configured repository when SS
   assert.equal(payloadOutput(result.stdout), 'remote-tsc\n');
 });
 
-test('native launcher reuses one SSH master across sequential and concurrent commands for the same target', async (t) => {
+test('native payloads stay independent of a configured master across sequential and concurrent commands', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('native launcher requires a POSIX controller');
+    return;
+  }
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-shared-ssh-'));
   const binDir = join(root, 'bin');
   const stackDir = join(root, 'stack');
   const configPath = join(stackDir, 'dev-targets.json');
   const masterStarts = join(root, 'master-starts');
-  const heldCommandStarted = join(root, 'held-command-started');
   const releaseHeldCommand = join(root, 'release-held-command');
-  const masterCreating = join(root, 'master-creating');
-  const releaseMaster = join(root, 'release-master');
+  const explicitMasterStarts = join(root, 'explicit-master-starts');
   const releaseReservation = join(root, 'release-reservation');
   const configuredControlPath = join(root, 'runtime', 'configured-master');
   const provenancePath = join(stackDir, 'dev-target-command-load-native', 'provenance.jsonl');
@@ -2843,6 +5289,10 @@ test('native launcher reuses one SSH master across sequential and concurrent com
   await mkdir(binDir, { recursive: true });
   await mkdir(join(stackDir, 'mutagen', 'data'), { recursive: true });
   await mkdir(runtimeDir, { recursive: true });
+  // A warm master belongs to other sessions. Native payloads must not join it.
+  await writeFile(configuredControlPath, '');
+  await mkdir(`${configuredControlPath}.fixture-master`);
+  await writeFile(masterStarts, 'start\n');
   const sshConfig = join(root, 'ssh.config');
   await writeFile(sshConfig, `Host linux-host\n  ControlMaster auto\n  ControlPath ${configuredControlPath}\n`);
   await mkdir(join(stackDir, 'dev-target-command-load-native'));
@@ -2870,6 +5320,7 @@ test('native launcher reuses one SSH master across sequential and concurrent com
     // Pause only the genuine OS lock boundary after its file is opened. A
     // concurrent selector must not reap a reservation still being published.
     await executable(join(binDir, 'flock'), `#!/bin/sh
+if [ "$#:$1" = 1:7 ]; then printf 'fixture-placement-wait\\n' >&2; fi
 if [ "$#:$1:$2" = 2:-n:8 ]; then
   printf 'fixture-reservation-open:%s\\n' "$(readlink /proc/$$/fd/8)" >&2
   if [ "\${GATE_RESERVATION-}" = 1 ]; then
@@ -2891,7 +5342,7 @@ exec /usr/bin/flock "$@"
   await executable(join(binDir, 'probe-command'), [
     '#!/bin/sh',
     'if [ "$1" = hold ]; then',
-    '  : > "$HELD_COMMAND_STARTED"',
+    '  printf "held-started\\n"',
     '  while [ ! -e "$RELEASE_HELD_COMMAND" ]; do sleep 0.02; done',
     'fi',
     'printf "remote:%s\\n" "$1"',
@@ -2910,10 +5361,21 @@ exec /usr/bin/flock "$@"
     '  *getconf*) printf "8 0.5 0.8 22000000 20 0 18000000 25000000 0 0 0 0 0 0 0 linux\\n" ;;',
     '  *"&& command -v "*) exit 0 ;;',
     '  *-O\\ check*) [ -S "$control_path" ] || [ -f "$control_path" ] ;;',
-    '  *-MNf*) if [ "${DELAY_MASTER_START-}" = 1 ]; then : > "$MASTER_CREATING"; while [ ! -e "$RELEASE_MASTER" ]; do sleep 0.02; done; fi; mkdir -p "${control_path%/*}"; : > "$control_path"; printf "start\\n" >> "$MASTER_STARTS" ;;',
+    '  *-MNf*)',
+    '    printf "unexpected-create\\n" >> "$EXPLICIT_MASTER_STARTS"; exit 91 ;;',
     '  *)',
+    // The SSH process boundary models configured ControlMaster auto: one
+    // socket wins and competing first connections still execute their command.
+    '    case " $* " in *" ControlMaster=no "*) ;; *)',
+    '      if mkdir "$CONFIGURED_CONTROL_PATH.fixture-master" 2>/dev/null; then',
+    '        : > "$CONFIGURED_CONTROL_PATH"; printf "start\\n" >> "$MASTER_STARTS"',
+    '      fi ;;',
+    '    esac',
     '    remote_command=',
     '    for ssh_argument in "$@"; do remote_command=$ssh_argument; done',
+    '    case "$remote_command" in *HAPPIER_REMOTE_EXEC_LIFELINE=1*)',
+    '      case " $* " in *" ControlPath=none "*) ;; *) printf "payload joined shared master\\n" >&2; exit 255 ;; esac ;;',
+    '    esac',
     '    /bin/sh -c "$remote_command"',
     '    ;;',
     'esac',
@@ -2928,30 +5390,15 @@ exec /usr/bin/flock "$@"
     TMPDIR: root,
     XDG_RUNTIME_DIR: runtimeDir,
     MASTER_STARTS: masterStarts,
-    HELD_COMMAND_STARTED: heldCommandStarted,
+    EXPLICIT_MASTER_STARTS: explicitMasterStarts,
     RELEASE_HELD_COMMAND: releaseHeldCommand,
-    MASTER_CREATING: masterCreating,
-    RELEASE_MASTER: releaseMaster,
     RELEASE_RESERVATION: releaseReservation,
     CONFIGURED_CONTROL_PATH: configuredControlPath,
   };
 
-  const creating = spawn('/bin/sh', [launcher, '--', 'probe-command', 'first-startup'], {
-    cwd: repoRoot, env: { ...env, DELAY_MASTER_START: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let creatingOutput = '', creatingError = '';
-  creating.stdout.on('data', chunk => { creatingOutput += chunk; });
-  creating.stderr.on('data', chunk => { creatingError += chunk; });
-  const creatingCompletion = new Promise(resolve => creating.once('close', resolve));
   const startupCompletions = [];
   try {
-    for (let attempt = 0; attempt < 200; attempt++) {
-      try { await readFile(masterCreating); break; }
-      catch { await new Promise(resolveWait => setTimeout(resolveWait, 20)); }
-    }
-    await readFile(masterCreating);
-    // Five simultaneous starts join the in-progress creator rather than
-    // authenticating five dedicated command connections.
+    // Independent payload connections retain admission publication ordering.
     const startFollower = (index, gateReservation = false) => {
       const child = spawn('/bin/sh', [launcher, '--', 'probe-command', `startup-${index}`], {
         cwd: repoRoot, env: { ...env, GATE_RESERVATION: gateReservation ? '1' : '' }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -2960,15 +5407,18 @@ exec /usr/bin/flock "$@"
       let out = '', err = '';
       let opened;
       const reservationOpened = new Promise(resolve => { opened = resolve; });
+      let waiting;
+      const placementWaiting = new Promise(resolve => { waiting = resolve; });
       child.stdout.on('data', value => { out += value; });
       child.stderr.on('data', value => {
         err += value;
         const marker = err.match(/^fixture-reservation-open:(.+)\n/m);
         if (marker) opened(marker[1]);
+        if (err.includes('fixture-placement-wait\n')) waiting();
       });
       const completion = new Promise(resolve => child.once('close', code => resolve({ code, out, err })));
       startupCompletions.push(completion);
-      return { child, completion, reservationOpened };
+      return { child, completion, reservationOpened, placementWaiting };
     };
     const followers = [];
     if (process.platform === 'linux') {
@@ -2978,16 +5428,13 @@ exec /usr/bin/flock "$@"
       await access(openedPath);
       const scanning = startFollower(1);
       followers.push(scanning);
-      await Promise.race([scanning.reservationOpened, scanning.completion.then(result => assert.fail(JSON.stringify(result)))]);
-      await access(openedPath); // The other selector has completed its active-reservation scan.
+      await Promise.race([scanning.placementWaiting, scanning.completion.then(result => assert.fail(JSON.stringify(result)))]);
+      // Placement now serializes publication. Observe the contender before
+      // releasing the publisher, rather than waiting for an impossible scan.
+      await access(openedPath);
       await writeFile(releaseReservation, '');
     }
     while (followers.length < 5) followers.push(startFollower(followers.length));
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const earlyResults = await Promise.all(followers.filter(({ child }) => child.exitCode != null).map(({ completion }) => completion));
-    assert.deepEqual(earlyResults, [], `followers must await the single master: ${JSON.stringify(earlyResults)}`);
-    await assert.rejects(readFile(masterStarts), { code: 'ENOENT' });
-    await writeFile(releaseMaster, '', 'utf8');
     for (const { completion } of followers) {
       const result = await completion;
       assert.equal(result.code, 0, result.err);
@@ -2995,14 +5442,9 @@ exec /usr/bin/flock "$@"
     }
   } finally {
     await writeFile(releaseReservation, '', 'utf8');
-    await writeFile(releaseMaster, '', 'utf8');
-    // Retire the gated processes before fixture teardown removes their release
-    // file. Otherwise a failed assertion can strand the fake SSH creator.
-    await Promise.all([creatingCompletion, ...startupCompletions]);
+    await Promise.all(startupCompletions);
   }
-  const creatingExit = creating.exitCode;
-  assert.equal(creatingExit, 0, creatingError);
-  assert.equal(creatingOutput, 'remote:first-startup\n');
+  await assert.rejects(readFile(explicitMasterStarts), { code: 'ENOENT' });
   assert.ok((await readFile(provenancePath, 'utf8')).split('\n')[0] === historicalProvenance, 'existing provenance remains in the active log');
 
   for (const value of ['one', 'two']) {
@@ -3016,7 +5458,7 @@ exec /usr/bin/flock "$@"
   }
 
   assert.equal((await readFile(masterStarts, 'utf8')).trim().split('\n').length, 1);
-  assert.equal(await readFile(configuredControlPath, 'utf8'), '', 'native and configured clients must use the same socket');
+  assert.equal(await readFile(configuredControlPath, 'utf8'), '', 'native payloads leave the configured master untouched');
 
   const held = spawn('/bin/sh', [launcher, '--', 'probe-command', 'hold'], {
     cwd: repoRoot,
@@ -3024,19 +5466,23 @@ exec /usr/bin/flock "$@"
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const heldOutput = { stdout: '', stderr: '' };
-  held.stdout.on('data', (chunk) => { heldOutput.stdout += chunk; });
+  const heldStarted = new Promise((resolve) => {
+    held.stdout.on('data', (chunk) => {
+      heldOutput.stdout += chunk;
+      if (heldOutput.stdout.startsWith('held-started\n')) resolve();
+    });
+  });
+  const heldCompleted = new Promise((resolve, reject) => {
+    held.once('error', reject);
+    held.once('close', resolve);
+  });
   held.stderr.on('data', (chunk) => { heldOutput.stderr += chunk; });
   let heldExit;
   try {
-    for (let attempt = 0; attempt < 200; attempt += 1) {
-      try {
-        await readFile(heldCommandStarted);
-        break;
-      } catch {
-        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-      }
-    }
-    await readFile(heldCommandStarted);
+    await Promise.race([
+      heldStarted,
+      heldCompleted.then((code) => assert.fail(`held payload exited before readiness (exit=${code})`)),
+    ]);
     const concurrent = spawnSync('/bin/sh', [launcher, '--', 'probe-command', 'concurrent'], {
       cwd: repoRoot,
       env,
@@ -3047,13 +5493,13 @@ exec /usr/bin/flock "$@"
     assert.equal((await readFile(masterStarts, 'utf8')).trim().split('\n').length, 1);
   } finally {
     await writeFile(releaseHeldCommand, '', 'utf8');
-    heldExit = held.exitCode ?? await new Promise((resolveExit) => held.once('exit', resolveExit));
+    heldExit = await heldCompleted;
   }
   assert.equal(heldExit, 0, heldOutput.stderr);
-  assert.equal(heldOutput.stdout, 'remote:hold\n');
+  assert.equal(heldOutput.stdout, 'held-started\nremote:hold\n');
 });
 
-test('native launcher uses its private temporary SSH control root when XDG_RUNTIME_DIR is read-only', async (t) => {
+test('native payload requires no SSH control directory when XDG_RUNTIME_DIR is read-only', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-readonly-runtime-'));
   const binDir = join(root, 'bin');
   const stackDir = join(root, 'stack');
@@ -3129,7 +5575,84 @@ test('native launcher uses its private temporary SSH control root when XDG_RUNTI
 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote:ok\n');
-  assert.match(await readFile(masterPath, 'utf8'), new RegExp(`^${root}/happier-ssh-${process.getuid()}/`));
+  await assert.rejects(access(join(root, `happier-ssh-${process.getuid()}`)), { code: 'ENOENT' });
+  await assert.rejects(readFile(masterPath), { code: 'ENOENT' });
+});
+
+for (const tty of [false, true]) test(`native ${tty ? '--tty ' : ''}payload delivers a remote script whose shell quoting exceeds the per-argument exec limit`, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-large-script-'));
+  const binDir = join(root, 'bin');
+  const stackDir = join(root, 'stack');
+  const configPath = join(stackDir, 'dev-targets.json');
+  const sshArgumentSizes = join(root, 'ssh-argument-sizes');
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(binDir, { recursive: true });
+  await mkdir(join(stackDir, 'mutagen', 'data'), { recursive: true });
+  await writeFile(configPath, '{"version":1,"targets":[]}\n', 'utf8');
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), [
+    "HSTACK_EXEC_PROJECTION_VERSION='2'",
+    `projection_repo_root='${repoRoot}'`,
+    "command_mode='auto'",
+    "include_local='0'",
+    "fallback_mode='error'",
+    "load_ttl_seconds='300'",
+    "unavailable_ttl_seconds='120'",
+    "target_count='1'",
+    "target_1_name='linux'",
+    "target_1_ssh='linux-host'",
+    "target_1_ssh_config=''",
+    `target_1_repo_dir='${repoRoot}'`,
+    `target_1_cli_home='${join(root, 'machine-home')}'`,
+    `target_1_remote_path='${binDir}:/usr/bin:/bin'`,
+    '',
+  ].join('\n'));
+  await executable(join(binDir, 'node'), '#!/bin/sh\nexit 97\n');
+  await executable(join(binDir, 'mutagen'), [
+    '#!/bin/sh',
+    'if [ "$2" = list ]; then printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"; fi',
+    'exit 0',
+    '',
+  ].join('\n'));
+  await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "remote:%s:%s\\n" "$#" "$(printf "%s" "$*" | wc -c | tr -d " ")"\n');
+  // SSH is the OS boundary. The kernel, not this fake, enforces the per-argument
+  // exec limit (Linux MAX_ARG_STRLEN, 128 KiB) when the launcher executes it.
+  await executable(join(binDir, 'ssh'), [
+    '#!/bin/sh',
+    'case "$*" in',
+    '  *getconf*) printf "8 0.5 0.8 22000000 20 0 18000000 25000000 0 0 0 0 0 0 0 linux\\n" ;;',
+    '  *"&& command -v "*) exit 0 ;;',
+    '  *-O\\ check*) exit 1 ;;',
+    '  *-MNf*) exit 1 ;;',
+    '  *) remote_command=; for ssh_argument in "$@"; do remote_command=$ssh_argument; done',
+    '     printf "%s\\n" "${#remote_command}" >> "$SSH_ARGUMENT_SIZES"',
+    '     /bin/sh -c "$remote_command" ;;',
+    'esac',
+    '',
+  ].join('\n'), { rawTransport: true });
+
+  // Each quoting level rewrites every single quote as five bytes, so a script
+  // well below the limit exceeds it once nested inside one SSH argument.
+  const words = Array.from({ length: 400 }, (_, index) => `file-'${index}'-${"'".repeat(40)}.test.ts`);
+  const result = spawnSync('/bin/sh', [launcher, '--target=linux', ...(tty ? ['--tty'] : []), '--', 'probe-command', ...words], {
+    cwd: repoRoot,
+    env: {
+      ...executionNeutralEnv,
+      HOME: root,
+      HAPPIER_EXEC_CONFIG_PATH: configPath,
+      HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
+      PATH: `${binDir}:/usr/bin:/bin`,
+      TMPDIR: root,
+      SSH_ARGUMENT_SIZES: sshArgumentSizes,
+    },
+    encoding: 'utf8',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `remote:${words.length}:${words.join(' ').length}\n`);
+  const dispatchedSizes = (await readFile(sshArgumentSizes, 'utf8')).trim().split('\n').map(Number);
+  assert.ok(Math.max(...dispatchedSizes) < 4096, `SSH command arguments stay small: ${dispatchedSizes.join(', ')}`);
 });
 
 test('native launcher admits another remote heavyweight command while the worker has healthy pressure', async (t) => {
@@ -3222,7 +5745,7 @@ test('native launcher admits another remote heavyweight command while the worker
     '  *"&& command -v "*) exit 0 ;;',
     '  *-O\\ check*) [ -f "$control_path" ] ;;',
     '  *-MNf*) mkdir -p "${control_path%/*}"; : > "$control_path"; : > "$MASTER_STARTED" ;;',
-    '  *) remote_command=; for ssh_argument in "$@"; do remote_command=$ssh_argument; done; REMOTE_MARKER=1 /bin/sh -c "$remote_command" ;;',
+    '  *) : > "$MASTER_STARTED"; remote_command=; for ssh_argument in "$@"; do remote_command=$ssh_argument; done; REMOTE_MARKER=1 /bin/sh -c "$remote_command" ;;',
     'esac',
     '',
   ].join('\n'));
@@ -3325,8 +5848,76 @@ test('native launcher ignores an inherited local preference and dispatches to th
   assert.match(result.stdout, /remote:.*mac2-host.*probe-command.*ok/);
 });
 
-test('native launcher automatic placement remains compatible with GNU awk local scoring', async () => {
+test('native launcher seals the previous day audit log before its first row of a new UTC day', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-provenance-seal-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const binDir = join(root, 'bin');
+  const storageDir = join(root, 'stacks');
+  const stackDir = join(storageDir, `repo-${repoToken}-native`);
+  const cacheDir = join(stackDir, 'dev-target-command-load-native');
+  await mkdir(binDir, { recursive: true });
+  await mkdir(join(stackDir, 'mutagen', 'data'), { recursive: true });
+  await mkdir(cacheDir, { recursive: true });
+  const yesterday = JSON.stringify({ schemaVersion: 1, phase: 'admitted', executionId: 'yesterday', timestamp: Date.now() - 86_400_000 });
+  await writeFile(join(cacheDir, 'provenance.jsonl'), `${yesterday}\n`);
+  await writeFile(join(stackDir, 'dev-targets.json'), '{"version":1,"targets":[]}\n');
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), [
+    "HSTACK_EXEC_PROJECTION_VERSION='2'",
+    `projection_repo_root='${repoRoot}'`,
+    "command_mode='auto'",
+    "include_local='0'",
+    "fallback_mode='local'",
+    "load_ttl_seconds='15'",
+    "unavailable_ttl_seconds='120'",
+    "target_count='1'",
+    "target_1_name='mac'",
+    "target_1_ssh='mac-host'",
+    "target_1_ssh_config=''",
+    "target_1_repo_dir='/remote/repo'",
+    "target_1_cli_home='/remote/home'",
+    "target_1_remote_path='/usr/bin:/bin'",
+    '',
+  ].join('\n'));
+  await executable(
+    join(binDir, 'mutagen'),
+    '#!/bin/sh\nprintf "%s|Scanning|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"\n',
+  );
+  await executable(join(binDir, 'ssh'), [
+    '#!/bin/sh',
+    'case "$*" in',
+    '  *getconf*) printf "8 1 0.5\\n" ;;',
+    '  *) printf "remote:%s\\n" "$*" ;;',
+    'esac',
+    '',
+  ].join('\n'));
+
+  const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command', 'ok'], {
+    cwd: repoRoot,
+    env: {
+      ...executionNeutralEnv,
+      HOME: root,
+      HAPPIER_STACK_STORAGE_DIR: storageDir,
+      PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      TMPDIR: root,
+    },
+    encoding: 'utf8',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /\[execution-provenance\] sealed provenance\.\d{13}\.\d+\.jsonl/);
+  const sealed = (await readdir(cacheDir)).filter(name => /^provenance\.\d{13}\.\d+\.jsonl$/.test(name));
+  assert.equal(sealed.length, 1);
+  assert.equal(await readFile(join(cacheDir, sealed[0]), 'utf8'), `${yesterday}\n`);
+  const active = (await readFile(join(cacheDir, 'provenance.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(active[0].phase, 'admitted');
+  assert.ok(active.every(row => row.executionId !== 'yesterday'));
+});
+
+test('native launcher automatic placement remains compatible with GNU awk local scoring', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-gawk-score-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const controller = await installNativeAdmissionControllerFixture(t, root, { env: executionNeutralEnv });
+  const launcher = controller.launcher;
   const binDir = join(root, 'bin');
   const storageDir = join(root, 'stacks');
   const stackDir = join(storageDir, `repo-${repoToken}-native`);
@@ -3376,7 +5967,7 @@ test('native launcher automatic placement remains compatible with GNU awk local 
   const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], {
     cwd: repoRoot,
     env: {
-      ...executionNeutralEnv,
+      ...controller.env,
       HOME: root,
       XDG_RUNTIME_DIR: root,
       DBUS_SESSION_BUS_ADDRESS: '',
@@ -3435,24 +6026,22 @@ test('AUTO keeps heavyweight compilation and validation on workers even when the
   assert.equal(light.stdout, 'local\n', 'includeLocal still applies to lightweight commands');
 });
 
-test('native launcher ranks live local admission waiters against idle remote capacity', { skip: process.platform !== 'linux' }, async (t) => {
+test('native launcher ranks live local admission waiters against idle remote capacity', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-placement-queue-' });
-  const { launcher: native, admissionRoot } = await installNativeAdmissionFixture({ root });
+  const authority = await installNativeAdmissionFixture({ root });
+  const native = authority.launcher;
   const checkout = join(root, 'native-owner');
   const bin = join(root, 'bin');
   const stack = join(root, 'stack');
   const config = join(stack, 'dev-targets.json');
   await mkdir(bin);
   await mkdir(stack);
-  await mkdir(join(admissionRoot, 'waiters'), { recursive: true });
   await writeFile(config, '{"version":1,"targets":[]}\n');
   await writeNativeProjectionFixture(join(stack, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection({
     version: 3,
     targets: [{ name: 'worker', platform: 'posix', ssh: 'worker-host', repoDir: '/worker/repo', cliHomeDir: '/worker/home' }],
     commandExecution: { mode: 'auto', targets: ['worker'], includeLocal: true, fallback: 'error' },
   }, { repoRoot: checkout, stackBaseDir: stack }));
-  // Only OS telemetry and remote transport are replaced; ranking and kernel
-  // process identity run through the real native launcher.
   await executable(join(bin, 'node'), '#!/bin/sh\nexit 97\n');
   await executable(join(bin, 'getconf'), '#!/bin/sh\nprintf "1\\n"\n');
   await executable(join(bin, 'sysctl'), '#!/bin/sh\nprintf "{ 0.0 0.0 0.0 }\\n"\n');
@@ -3461,28 +6050,31 @@ test('native launcher ranks live local admission waiters against idle remote cap
   await executable(join(bin, 'mutagen'), '#!/bin/sh\n[ "$2" != list ] || printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"\n');
   await executable(join(bin, 'probe-command'), '#!/bin/sh\nprintf "local\\n"\n');
   await executable(join(bin, 'ssh'), '#!/bin/sh\ncase "$*" in *getconf*) printf "1 0.25 0.9 22000000 10 0 16000000 24000000 0 0 0 0 0 0 0 linux\\n" ;; *command\\ -v*) exit 0 ;; *) printf "remote\\n" ;; esac\n');
-  const invoke = () => spawnSync('/bin/sh', [native, '--', 'probe-command'], {
-    cwd: checkout, encoding: 'utf8', env: { ...executionNeutralEnv, HOME: root,
-      HAPPIER_EXEC_CONFIG_PATH: config, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
-      PATH: `${bin}:/usr/bin:/bin`, TMPDIR: root },
-  });
+  const invocation = { cwd: checkout, encoding: 'utf8', env: { ...executionNeutralEnv, HOME: root,
+    HAPPIER_EXEC_CONFIG_PATH: config, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
+    PATH: bin + ':/usr/bin:/bin', TMPDIR: root } };
+  const invoke = () => spawnSync('/bin/sh', [native, '--', 'probe-command'], invocation);
   const empty = invoke();
   assert.equal(empty.status, 0, empty.stderr);
   assert.equal(empty.stdout, 'local\n');
-  const stat = await readFile(`/proc/${process.pid}/stat`, 'utf8');
-  const token = stat.slice(stat.lastIndexOf(') ') + 2).split(/\s+/)[19];
-  const waiter = join(admissionRoot, 'waiters', `${process.pid}-${token}`);
-  await writeFile(waiter, `${process.pid} ${token} 1 validation 0\n`);
+  await holdNativeAdmissionFixtureMemory(t, { ...authority, env: invocation.env }, { totalKiB: 24000000, availableKiB: 1 });
+  const demand = spawn('/bin/sh', [native, '--heavyweight-admission', '--class=validation', '--machine=worker', '--', '/usr/bin/true'],
+    { ...invocation, stdio: 'ignore' });
+  const demandExit = new Promise(resolve => demand.once('close', resolve));
+  t.after(async () => { if (demand.exitCode === null && demand.signalCode === null) demand.kill('SIGTERM'); await demandExit; });
+  await waitForRuntime(async () => (await authority.brokerStatus()).waitingCount === 1, () => 'local socket demand did not queue');
   const queued = invoke();
   assert.equal(queued.status, 0, queued.stderr);
-  assert.equal(queued.stdout, 'remote\n', 'a live waiter must increase local effective load');
-  await writeFile(waiter, `${process.pid} 0 1 validation 0\n`);
-  const stale = invoke();
-  assert.equal(stale.status, 0, stale.stderr);
-  assert.equal(stale.stdout, 'local\n', 'a stale process incarnation must not penalize local placement');
+  assert.equal(queued.stdout, 'remote\n', 'a real socket waiter increases local effective load');
+  demand.kill('SIGTERM');
+  await demandExit;
+  await waitForRuntime(async () => (await authority.brokerStatus()).waitingCount === 0, () => 'closed local demand did not release');
+  const released = invoke();
+  assert.equal(released.status, 0, released.stderr);
+  assert.equal(released.stdout, 'local\n', 'closed demand no longer penalizes local placement');
 });
 
-test('native launcher governs nested Vitest workers on an explicitly selected pressured local Linux host', async (t) => {
+test('native launcher leaves a pressured local Linux host with no admitted owners its full worker allowance', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-local-governor-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const { launcher } = await installNativeAdmissionFixture({ root, prepareDependencies: true });
@@ -3547,6 +6139,9 @@ test('native launcher governs nested Vitest workers on an explicitly selected pr
     '',
   ].join('\n'));
 
+  // A routing controller refuses --local test runs (P03-LOCAL-GUARD); this
+  // allowance belongs to a local Linux host without an execution config.
+  const localHostStorageDir = join(root, 'local-host-stacks');
   const result = spawnSync('/bin/sh', [launcher, '--local', '--', 'vitest', 'run', 'fixture.test.ts'], {
     cwd: repoRoot,
     env: {
@@ -3554,7 +6149,7 @@ test('native launcher governs nested Vitest workers on an explicitly selected pr
       HOME: root,
       XDG_RUNTIME_DIR: root,
       DBUS_SESSION_BUS_ADDRESS: '',
-      HAPPIER_STACK_STORAGE_DIR: storageDir,
+      HAPPIER_STACK_STORAGE_DIR: localHostStorageDir,
       PATH: `${binDir}:/usr/bin:/bin`,
       TMPDIR: root,
     },
@@ -3562,7 +6157,8 @@ test('native launcher governs nested Vitest workers on an explicitly selected pr
   });
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /workers:1::::/);
+  // SYSTEMIC-CHALLENGE §4 step 6: PSI/load does not consume an admitted share.
+  assert.match(result.stdout, /workers:::::/);
   assert.match(result.stdout, /^args:run fixture\.test\.ts$/m);
   assert.doesNotMatch(result.stdout, /wrong-remote/);
 
@@ -3571,7 +6167,7 @@ test('native launcher governs nested Vitest workers on an explicitly selected pr
     env: {
       ...executionNeutralEnv,
       HOME: root,
-      HAPPIER_STACK_STORAGE_DIR: storageDir,
+      HAPPIER_STACK_STORAGE_DIR: localHostStorageDir,
       PATH: `${binDir}:/usr/bin:/bin`,
       TMPDIR: root,
     },
@@ -3589,7 +6185,7 @@ test('native launcher governs nested Vitest workers on an explicitly selected pr
       env: {
         ...executionNeutralEnv,
         HOME: root,
-        HAPPIER_STACK_STORAGE_DIR: storageDir,
+        HAPPIER_STACK_STORAGE_DIR: localHostStorageDir,
         PATH: `${binDir}:/usr/bin:/bin`,
         TMPDIR: root,
       },
@@ -3597,12 +6193,15 @@ test('native launcher governs nested Vitest workers on an explicitly selected pr
     },
   );
   assert.equal(packageScript.status, 0, packageScript.stderr);
-  assert.match(packageScript.stdout, /workers:1::::/);
+  assert.match(packageScript.stdout, /workers:::::/);
   assert.match(packageScript.stdout, /^args:yarn -s test:migration:bundled-plugin-projections$/m);
 });
 
 test('AUTO resolves repository-relative cwd on the selected target and retains it across admission retries', async t => {
-  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  const compilationFloorKiB = resolveHeavyweightMemoryFloorKiB('compilation');
+  const fixture = await memoryRoutingFixture(t, {
+    availableKiB: 28000000, totalKiB: compilationFloorKiB, roomyTotalKiB: compilationFloorKiB, roomyLoad: 12,
+  });
   const { invocation } = fixture;
   for (const cwdOption of [['--cwd=apps/cli'], ['--cwd', 'apps/cli']]) {
     const result = spawnSync('/bin/sh', [launcher, ...cwdOption, '--', 'probe-command'], invocation);
@@ -3610,11 +6209,23 @@ test('AUTO resolves repository-relative cwd on the selected target and retains i
     assert.equal(result.stdout, 'remote:starved\n');
     assert.ok((await readFile(invocation.env.FIXTURE_TRACE, 'utf8')).includes(`cd -- '${repoRoot}/apps/cli'`));
   }
+  for (const [files, expectedClass] of [
+    [["sources/components/settings/teams/credentials/TeamCredentialExternalApiScreen.test.tsx"], 'focused-validation-ui'],
+    [['sources/utils/path/pathUtils.spec.ts'], 'focused-validation-ui'],
+    [['sources/utils/path/pathUtils.spec.ts', 'sources/text/declarationEmission.test.ts'], 'compilation'],
+  ]) {
+    await writeFile(invocation.env.FIXTURE_TRACE, '');
+    const selected = spawnSync('/bin/sh', [launcher, '--cwd=apps/ui', '--', 'pnpm', 'exec', 'vitest', 'run', ...files], invocation);
+    assert.equal(selected.status, 0, selected.stderr);
+    const selectedTrace = await readFile(invocation.env.FIXTURE_TRACE, 'utf8');
+    assert.ok(selectedTrace.includes(`--class=${expectedClass}`), selectedTrace);
+    assert.ok(selectedTrace.replaceAll("'\"'\"'", "'").includes(`cd -- '${repoRoot}/apps/ui'`), selectedTrace);
+  }
   await installBusyAdmissionTransport(fixture);
   const retried = spawnSync('/bin/sh', [launcher, '--cwd=apps/cli', '--', 'vitest', 'run', 'fixture.test.ts'], invocation);
   assert.equal(retried.status, 0, retried.stderr);
-  assert.equal(retried.stdout, 'payload:roomy\n');
-  assert.match(retried.stderr, /admission busy before dispatch/);
+  assert.equal(retried.stdout, 'payload:starved\n');
+  assert.doesNotMatch(retried.stderr, /HSTACK_ADMISSION_BUSY:/);
   const trace = await readFile(invocation.env.FIXTURE_TRACE, 'utf8');
   assert.ok(trace.includes(`cd -- '${repoRoot}/apps/cli'`), trace);
   const invalid = spawnSync('/bin/sh', [launcher, '--cwd=apps/../../outside', '--', 'probe-command'], invocation);
@@ -3705,7 +6316,7 @@ test('native launcher exact target preserves remote-only cwd, environment, and T
   assert.match(result.stderr, /selected mac-host/);
   assert.match(result.stderr, /remote-error/);
   assert.match(result.stdout, /remote:mac:/);
-  assert.match(result.stdout, /-tt -S/);
+  assert.match(result.stdout, /-tt .*ControlMaster=no.*ControlPath=none/);
   assert.ok(result.stdout.includes(`${remoteRepo}/apps/cli/dist`));
   assert.match(result.stdout, /export PROBE_VALUE=/);
   assert.ok(result.stdout.includes(`value<${environmentValue}>empty<>arg<ok'\n>`), result.stdout);
@@ -3766,12 +6377,12 @@ test('native launcher exact target fails closed when its command connection is r
   await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "wrong-local\\n"\n');
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
+    'debug_log=; previous=; last_argument=',
+    'for argument in "$@"; do [ "$previous" != -E ] || debug_log=$argument; previous=$argument; last_argument=$argument; done',
     'case "$*" in',
     '  *getconf*) case "$*" in *mac-host*) printf "8 0.1 0.9 22000000 10\\n" ;; *) printf "8 0.2 0.8 22000000 10\\n" ;; esac ;;',
     '  *command\\ -v*) exit 0 ;;',
-    '  *-MNf*mac-host*) exit 72 ;;',
-    '  *-MNf*linux-host*|*-O\\ exit*) exit 0 ;;',
-    '  *mac-host*) exit 255 ;;',
+    '  *mac-host*) [ -z "$debug_log" ] || printf "ssh: connect to host mac-host port 22: Connection refused\\n" > "$debug_log"; exit 255 ;;',
     '  *linux-host*) printf "wrong-target:linux\\n" ;;',
     'esac',
     '',
@@ -3812,6 +6423,7 @@ test('native launcher exact target fails closed when its command connection is r
 
 test('native load probe samples heavyweight memory through the configured executor checkout', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000 });
+  await executable(join(fixture.binDir, 'node'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
   const native = await installNativeAdmissionFixture({ root: fixture.root });
   const executorRepo = resolve(native.launcher, '../../../..');
   const commandRepo = join(fixture.root, 'command checkout 0.2');
@@ -3850,7 +6462,7 @@ esac
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote-payload\n');
   const load = (await readFile(join(fixture.stackDir, 'dev-target-command-load-native/roomy.telemetry'), 'utf8')).trim().split(/\s+/);
-  assert.equal(load.at(-1), '48000000', 'the native owner must supply unreserved memory to load admission');
+  assert.equal(load[16], '48000000', 'the native owner must supply unreserved memory to load admission');
 });
 
 test('native launcher preserves a successful remote command when the login shell exit hook fails', async (t) => {
@@ -4148,7 +6760,7 @@ test('native launcher exact target fails closed when no target configuration exi
   assert.doesNotMatch(result.stdout, /wrong-local/);
 });
 
-test('native launcher excludes a target with no free repository filesystem space', async () => {
+test('native launcher excludes a target whose disk owner refuses repository writes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-full-disk-'));
   const binDir = join(root, 'bin');
   const storageDir = join(root, 'stacks');
@@ -4187,7 +6799,8 @@ test('native launcher excludes a target with no free repository filesystem space
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
     'case "$*" in',
-    '  *getconf*) case "$*" in *mac2-host*) printf "8 0.5 0.8 0 99\\n" ;; *) printf "8 4 0.5 22000000 98\\n" ;; esac ;;',
+    // Disk readiness is decided by worker_disk_budget before telemetry sampling.
+    '  *getconf*) case "$*" in *mac2-host*) exit 76 ;; *) printf "8 4 0.5 22000000 98\\n" ;; esac ;;',
     '  *command\\ -v*) exit 0 ;;',
     '  *-MNf*|*-O\\ exit*) exit 0 ;;',
     '  *mac2-host*) printf "wrong-target:mac2\\n" ;;',
@@ -4209,6 +6822,7 @@ test('native launcher excludes a target with no free repository filesystem space
   });
 
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /mac2 command preflight failed \(disk\)/);
   assert.match(result.stderr, /selected mac /);
   assert.match(result.stdout, /remote:mac:/);
   assert.doesNotMatch(result.stdout, /wrong-target:mac2/);
@@ -4465,13 +7079,13 @@ test('native launcher retries another target when the selected host is unreachab
   );
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
+    'debug_log=; previous=',
+    'for argument in "$@"; do [ "$previous" != -E ] || debug_log=$argument; previous=$argument; done',
     'case "$*" in',
     '  *getconf*) case "$*" in *mac2-host*) printf "8 4 0.5\\n" ;; *) printf "8 1 0.5\\n" ;; esac ;;',
     '  *command\\ -v*) exit 0 ;;',
-    '  *-MNf*mac-host*) exit 255 ;;',
-    '  *-MNf*mac2-host*) exit 0 ;;',
     '  *mac2-host*) printf "remote:mac2:%s\\n" "$*" ;;',
-    '  *mac-host*) exit 255 ;;',
+    '  *mac-host*) [ -z "$debug_log" ] || printf "ssh: connect to host mac-host port 22: Connection refused\\n" > "$debug_log"; exit 255 ;;',
     'esac',
     '',
   ].join('\n'));
@@ -4495,106 +7109,21 @@ test('native launcher retries another target when the selected host is unreachab
   assert.match(result.stdout, /remote:mac2:.*probe-command.*ok/);
 });
 
-test('native launcher retries another target when a live control master refuses the authoritative session channel', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-mux-session-refused-'));
-  const binDir = join(root, 'bin');
-  const storageDir = join(root, 'stacks');
-  const stackDir = join(storageDir, `repo-${repoToken}-native`);
-  const warmedMarker = join(root, 'mac-master-warmed');
-  await mkdir(binDir, { recursive: true });
-  await mkdir(join(stackDir, 'mutagen', 'data'), { recursive: true });
-  await writeFile(join(stackDir, 'dev-targets.json'), '{"version":1,"targets":[]}\n');
-  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), [
-    "HSTACK_EXEC_PROJECTION_VERSION='2'",
-    `projection_repo_root='${repoRoot}'`,
-    "command_mode='auto'",
-    "include_local='0'",
-    "fallback_mode='local'",
-    "load_ttl_seconds='15'",
-    "unavailable_ttl_seconds='120'",
-    "target_count='2'",
-    "target_1_name='mac'",
-    "target_1_ssh='mac-host'",
-    "target_1_ssh_config=''",
-    "target_1_repo_dir='/remote/repo'",
-    "target_1_cli_home='/remote/home'",
-    "target_1_remote_path='/usr/bin:/bin'",
-    "target_2_name='mac2'",
-    "target_2_ssh='mac2-host'",
-    "target_2_ssh_config=''",
-    "target_2_repo_dir='/remote/repo'",
-    "target_2_cli_home='/remote/home'",
-    "target_2_remote_path='/usr/bin:/bin'",
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'node'), '#!/bin/sh\nexit 97\n');
-  await executable(join(binDir, 'mutagen'), '#!/bin/sh\nprintf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"\n');
-  await executable(join(binDir, 'probe-command'), '#!/bin/sh\nprintf "wrong-local\\n"\n');
-  await executable(join(binDir, 'ssh'), [
-    '#!/bin/sh',
-    'control_path=',
-    'debug_log=',
-    'previous=',
-    'for argument in "$@"; do',
-    '  if [ "$previous" = -S ]; then control_path=$argument; fi',
-    '  if [ "$previous" = -E ]; then debug_log=$argument; fi',
-    '  previous=$argument',
-    '  last_argument=$argument',
-    'done',
-    'case "$*" in',
-    '  *getconf*) case "$*" in *mac2-host*) printf "8 4 0.5\\n" ;; *) printf "8 1 0.5\\n" ;; esac ;;',
-    '  *command\\ -v*) exit 0 ;;',
-    '  *-O\\ check*) [ -f "$control_path" ] ;;',
-    '  *-MNf*) mkdir -p "${control_path%/*}"; : > "$control_path" ;;',
-    '  *mac-host*)',
-    '    if [ "$last_argument" = : ]; then',
-    '      if [ -e "$WARMED_MARKER" ]; then',
-    '        printf "mux_client_request_session: session request failed: Session open refused by peer\\n" >&2',
-    '        exit 255',
-    '      fi',
-    '      exit 0',
-    '    fi',
-    '    if [ -e "$WARMED_MARKER" ]; then',
-    '      [ -z "$debug_log" ] || printf "mux_client_request_session: session request failed: Session open refused by peer\\n" > "$debug_log"',
-      '      printf "mux_client_request_session: session request failed: Session open refused by peer\\n" >&2',
-    '      exit 255',
-    '    fi',
-    '    : > "$WARMED_MARKER"',
-    '    printf "remote:mac:warm\\n"',
-    '    ;;',
-    '  *mac2-host*) printf "remote:mac2:%s\\n" "$*" ;;',
-    'esac',
-    '',
-  ].join('\n'));
 
-  const invocation = {
-    cwd: repoRoot,
-    env: {
-      ...executionNeutralEnv,
-      HOME: root,
-      XDG_RUNTIME_DIR: root,
-      HAPPIER_STACK_STORAGE_DIR: storageDir,
-      PATH: `${binDir}:/usr/bin:/bin`,
-      TMPDIR: root,
-      WARMED_MARKER: warmedMarker,
-    },
-    encoding: 'utf8',
-  };
+async function liveSshControlFixture(t) {
+  const fixture = await createTempFixture(t, { prefix: 'ssh-control-' });
+  const configPath = fixture.path('config');
+  await writeFile(configPath, '');
+  for (const target of ['mac-host', 'mac2-host']) {
+    const server = createServer();
+    await new Promise(resolveListen => server.listen(fixture.path(`${target}.sock`), resolveListen));
+    t.after(() => new Promise(resolveClose => server.close(resolveClose)));
+  }
+  return { controlPath: fixture.root, configPath };
+}
 
-  const warm = spawnSync('/bin/sh', [launcher, '--target=mac', '--', 'probe-command', 'warm'], invocation);
-  assert.equal(warm.status, 0, warm.stderr);
-  assert.match(warm.stdout, /remote:mac:warm/);
-
-  const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command', 'ok'], invocation);
-
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /selected mac /);
-  assert.match(result.stderr, /selected mac2 /);
-  assert.match(result.stdout, /remote:mac2:.*probe-command.*ok/);
-  assert.doesNotMatch(result.stdout, /wrong-local/);
-});
-
-test('native launcher retries the same target without multiplexing when the authoritative mux session is refused before remote execution starts', async () => {
+test('native launcher uses independent connections for pinned and automatic payloads despite a refused configured master', async t => {
+  const control = await liveSshControlFixture(t);
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-authoritative-mux-refused-'));
   const binDir = join(root, 'bin');
   const storageDir = join(root, 'stacks');
@@ -4613,13 +7142,13 @@ test('native launcher retries the same target without multiplexing when the auth
     "target_count='2'",
     "target_1_name='mac'",
     "target_1_ssh='mac-host'",
-    "target_1_ssh_config=''",
+    `target_1_ssh_config='${control.configPath}'`,
     "target_1_repo_dir='/remote/repo'",
     "target_1_cli_home='/remote/home'",
     "target_1_remote_path='/usr/bin:/bin'",
     "target_2_name='mac2'",
     "target_2_ssh='mac2-host'",
-    "target_2_ssh_config=''",
+    `target_2_ssh_config='${control.configPath}'`,
     "target_2_repo_dir='/remote/repo'",
     "target_2_cli_home='/remote/home'",
     "target_2_remote_path='/usr/bin:/bin'",
@@ -4639,6 +7168,7 @@ test('native launcher retries the same target without multiplexing when the auth
     '  last_argument=$argument',
     'done',
     'case "$*" in',
+    '  "-G "*) printf "controlpath %s/%s.sock\\n" "$SSH_CONTROL_PATH" "$last_argument"; exit 0 ;;',
     '  *getconf*) case "$*" in *mac2-host*) printf "8 4 0.5\\n" ;; *) printf "8 1 0.5\\n" ;; esac ;;',
     '  *command\\ -v*|*-O\\ check*|*-MNf*) exit 0 ;;',
     '  *mac-host*)',
@@ -4662,6 +7192,7 @@ test('native launcher retries the same target without multiplexing when the auth
     env: {
       ...executionNeutralEnv,
       HOME: root,
+      SSH_CONTROL_PATH: control.controlPath,
       XDG_RUNTIME_DIR: root,
       HAPPIER_STACK_STORAGE_DIR: storageDir,
       PATH: `${binDir}:/usr/bin:/bin`,
@@ -4672,7 +7203,7 @@ test('native launcher retries the same target without multiplexing when the auth
 
   const exact = spawnSync('/bin/sh', [launcher, '--target=mac', '--', 'probe-command', 'exact'], invocation);
   assert.equal(exact.status, 0, exact.stderr);
-  assert.match(exact.stderr, /mac.*dedicated SSH connection/i);
+  assert.doesNotMatch(exact.stderr, /retrying.*SSH connection/i);
   assert.match(exact.stdout, /remote:mac:dedicated:.*ControlPath=none.*probe-command.*exact/);
   assert.doesNotMatch(exact.stdout, /remote:mac2|wrong-local/);
 
@@ -4680,10 +7211,168 @@ test('native launcher retries the same target without multiplexing when the auth
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /selected mac /);
-  assert.match(result.stderr, /mac.*dedicated SSH connection/i);
+  assert.doesNotMatch(result.stderr, /retrying.*SSH connection/i);
   assert.match(result.stdout, /remote:mac:dedicated:.*ControlPath=none.*probe-command.*ok/);
   assert.doesNotMatch(result.stderr, /selected mac2 /);
   assert.doesNotMatch(result.stdout, /wrong-local/);
+});
+
+test('native launcher replaces only certified pre-payload dispatch refusals', async t => {
+  for (const scenario of ['kex', 'connect', 'proxy-pin', 'proxy-all', 'pin', 'all', 'sync', 'after-start', 'fallback', 'sync-all']) {
+    await t.test(scenario, async t => {
+      const fixture = await createTempFixture(t, { prefix: 'hstack-dispatch-refusal-' });
+      const root = fixture.root;
+      const control = await liveSshControlFixture(t);
+      const bin = fixture.path('bin');
+      const storage = fixture.path('stacks');
+      const stack = join(storage, 'repo-dispatch');
+      const proxyRefusal = scenario.includes('proxy');
+      let resetPort = '';
+      let realSsh = '';
+      if (proxyRefusal) {
+        realSsh = spawnSync('/bin/sh', ['-c', 'command -v ssh'], { encoding: 'utf8' }).stdout.trim();
+        assert.ok(realSsh, 'the proxy-hop regression requires real OpenSSH');
+        // Real TCP/SSH boundary: the proxy hop resets before accepting a session.
+        // ERROR hides the parent diagnostic while the proxy writes to stderr.
+        const resetServer = createServer(socket => socket.resetAndDestroy());
+        await new Promise(resolve => resetServer.listen(0, '127.0.0.1', resolve));
+        t.after(() => new Promise(resolve => resetServer.close(resolve)));
+        resetPort = String(resetServer.address().port);
+      }
+      await mkdir(bin, { recursive: true });
+      await mkdir(join(stack, 'mutagen/data'), { recursive: true });
+      await writeFile(join(stack, 'dev-targets.json'), '{"version":1,"targets":[]}\n');
+      await writeNativeProjectionFixture(join(stack, 'dev-target-exec-v1.sh'), [
+        "HSTACK_EXEC_PROJECTION_VERSION='2'", `projection_repo_root='${repoRoot}'`,
+        "command_mode='auto'", "include_local='0'", `fallback_mode='${scenario === 'fallback' || scenario === 'sync-all' ? 'local' : 'error'}'`,
+        "load_ttl_seconds='15'", "unavailable_ttl_seconds='120'", "target_count='2'",
+        ...['mac', 'mac2'].flatMap((name, index) => [
+          `target_${index + 1}_name='${name}'`, `target_${index + 1}_ssh='${name}-host'`,
+          `target_${index + 1}_ssh_config='${control.configPath}'`, `target_${index + 1}_repo_dir='/remote/repo'`,
+          `target_${index + 1}_cli_home='/remote/home'`, `target_${index + 1}_remote_path='/usr/bin:/bin'`,
+        ]), '',
+      ].join('\n'));
+      await executable(join(bin, 'node'), '#!/bin/sh\nexit 97\n');
+      await executable(join(bin, 'probe-command'), '#!/bin/sh\nprintf "local-payload\\n"\n');
+      await executable(join(bin, 'mutagen'), `#!/bin/sh
+if [ "$SCENARIO" = sync ] && [ "$2" = flush ]; then
+  case "$3" in *-mac) printf 'read-only filesystem during flush\\n' >&2; exit 1 ;; esac
+fi
+if [ "$SCENARIO" = sync-all ] && [ "$2" = flush ]; then exit 1; fi
+if [ "$2" = flush ]; then printf '%s\\n' "$3" >> "$FLUSHES"; fi
+printf '%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n' "$3"
+`);
+      await executable(join(bin, 'ssh'), `#!/bin/sh
+debug_log=; previous=; target=; last_argument=; log_level=
+for argument in "$@"; do
+  [ "$previous" != -E ] || debug_log=$argument
+  case "$argument" in mac-host|mac2-host) target=$argument ;; esac
+  case "$argument" in LogLevel=*) log_level=\${argument#LogLevel=} ;; esac
+  previous=$argument; last_argument=$argument
+done
+case "$*" in
+  "-G "*) printf 'controlpath %s/%s.sock\\n' "$SSH_CONTROL_PATH" "$target"; exit 0 ;;
+  *getconf*) case "$target" in mac-host) printf '8 1 0.5\\n' ;; *) printf '8 4 0.5\\n' ;; esac; exit 0 ;;
+  *command\\ -v*|*-O\\ check*|*-MNf*) exit 0 ;;
+esac
+[ "$last_argument" != : ] || exit 0
+case "$last_argument" in *' cancel '*) exit 0 ;; esac
+printf '%s\\n' "$target" >> "$ATTEMPTS"
+if [ "$target" = mac2-host ] && [ "$SCENARIO" != all ] && [ "$SCENARIO" != proxy-all ] && [ "$SCENARIO" != fallback ]; then
+  printf '%s\\n' "$target" >> "$PAYLOADS"; printf 'payload:mac2\\n'; exit 0
+fi
+case "$SCENARIO" in
+  *proxy*)
+    grep -Fx "happier-\${target%-host}" "$FLUSHES" >/dev/null || exit 83
+    case "$*" in
+      *ControlPath=none*)
+        exec "$REAL_SSH" -F /dev/null -E "$debug_log" -o "LogLevel=$log_level" \
+          -o IdentityFile=none -o IdentitiesOnly=yes -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
+          -o "ProxyCommand=$REAL_SSH -F /dev/null -o IdentityFile=none -o IdentitiesOnly=yes -p $RESET_PORT 127.0.0.1 -W 127.0.0.1:22" 127.0.0.1 : ;;
+      *) printf 'mux_client_request_session: session request failed: Session open refused by peer\\n' > "$debug_log" ;;
+    esac ;;
+  after-start)
+    printf '%s\\n' "$target" >> "$PAYLOADS"
+    printf 'payload:mac\\n'
+    printf 'kex_exchange_identification: read: Connection reset by peer\\n' >&2
+    printf 'client_loop: read: Connection reset by peer\\n' > "$debug_log" ;;
+  connect) printf 'ssh: connect to host mac-host port 22: Connection refused\\n' > "$debug_log" ;;
+  *) printf 'kex_exchange_identification: read: Connection reset by peer\\n' > "$debug_log" ;;
+esac
+exit 255
+`);
+      const env = { ...executionNeutralEnv, HOME: root, XDG_RUNTIME_DIR: root,
+        HAPPIER_STACK_STORAGE_DIR: storage, HAPPIER_EXEC_CONFIG_PATH: join(stack, 'dev-targets.json'),
+        PATH: `${bin}:/usr/bin:/bin`, TMPDIR: root,
+        SSH_CONTROL_PATH: control.controlPath,
+        SCENARIO: scenario, ATTEMPTS: fixture.path('attempts'), PAYLOADS: fixture.path('payloads'),
+        FLUSHES: fixture.path('flushes'), REAL_SSH: realSsh, RESET_PORT: resetPort };
+      const invoke = () => new Promise((resolve, reject) => {
+        const child = spawn('/bin/sh', [launcher,
+          ...(scenario === 'pin' || scenario === 'proxy-pin' ? ['--target=mac'] : []), '--', 'probe-command'],
+        { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = ''; let stderr = '';
+        child.stdout.on('data', chunk => { stdout += chunk; });
+        child.stderr.on('data', chunk => { stderr += chunk; });
+        child.once('error', reject);
+        child.once('close', status => resolve({ status, stdout, stderr }));
+      });
+      const result = await invoke();
+      const lines = async name => (await readFile(fixture.path(name), 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return ''; throw error;
+      })).trim().split('\n').filter(Boolean);
+      if (scenario === 'after-start') {
+        assert.equal(result.status, 255, result.stderr);
+        assert.deepEqual(await lines('payloads'), ['mac-host']);
+        assert.deepEqual(await lines('attempts'), ['mac-host']);
+      } else if (scenario === 'fallback') {
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /local-payload/);
+        assert.deepEqual(await lines('payloads'), []);
+        const again = await invoke();
+        assert.equal(again.status, 0, again.stderr);
+        assert.match(again.stdout, /local-payload/);
+        assert.deepEqual(await lines('attempts'), ['mac-host', 'mac2-host']);
+      } else if (scenario === 'sync-all') {
+        for (const failed of [result, await invoke()]) {
+          assert.notEqual(failed.status, 0);
+          assert.match(failed.stderr, /HSTACK_EXEC_DISPATCH_REFUSED/);
+          assert.match(failed.stderr, /mac=sync/);
+          assert.match(failed.stderr, /mac2=sync/);
+          assert.doesNotMatch(failed.stdout, /local-payload/);
+        }
+        assert.deepEqual(await lines('attempts'), []);
+      } else if (scenario === 'pin' || scenario === 'all' || scenario === 'proxy-pin' || scenario === 'proxy-all') {
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /HSTACK_EXEC_DISPATCH_REFUSED/);
+        assert.match(result.stderr, /mac=ssh/);
+        if (scenario === 'all' || scenario === 'proxy-all') assert.match(result.stderr, /mac2=ssh/);
+        assert.deepEqual(await lines('payloads'), []);
+        const expectedAttempts = scenario === 'pin' || scenario === 'proxy-pin' ? ['mac-host'] : ['mac-host', 'mac2-host'];
+        assert.deepEqual(await lines('attempts'), expectedAttempts);
+        if (scenario === 'all' || scenario === 'proxy-all') {
+          const again = await invoke();
+          assert.notEqual(again.status, 0);
+          assert.match(again.stderr, /HSTACK_EXEC_DISPATCH_REFUSED/);
+          assert.match(again.stderr, /mac=ssh/);
+          assert.match(again.stderr, /mac2=ssh/);
+          assert.deepEqual(await lines('attempts'), expectedAttempts);
+        }
+      } else {
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(await lines('payloads'), ['mac2-host'], 'payload executes exactly once');
+        assert.deepEqual(await lines('attempts'), scenario === 'sync' ? ['mac2-host'] : ['mac-host', 'mac2-host']);
+        const negative = await readFile(join(stack, 'dev-target-command-load-native/mac.cache'), 'utf8');
+        assert.match(negative, /^\d+ 0 - 1 dispatch-(ssh|sync)\n$/);
+        const again = await invoke();
+        assert.equal(again.status, 0, again.stderr);
+        assert.deepEqual(await lines('payloads'), ['mac2-host', 'mac2-host']);
+        assert.equal((await lines('attempts')).filter(name => name === 'mac-host').length,
+          scenario === 'sync' ? 0 : 1,
+          'unavailable TTL prevents another dispatch to the refusing target');
+      }
+    });
+  }
 });
 
 test('native launcher never replays an authoritative remote command that starts and exits 255', async () => {
@@ -5006,6 +7695,7 @@ test('native launcher cache writes and reservations survive reused sandbox proce
     'last_argument=; for argument in "$@"; do last_argument=$argument; done',
     '[ "$last_argument" = : ] && exit 0',
     'case "$*" in',
+    '  *getconf*) printf "8 1 0.5\\n" ;;',
     '  *-MNf*|*-O\\ check*|*-O\\ exit*) exit 0 ;;',
     '  *) printf "remote:reused-pid\\n" ;;',
     'esac',
@@ -5013,7 +7703,9 @@ test('native launcher cache writes and reservations survive reused sandbox proce
   ].join('\n'));
   await executable(wrapper, [
     '#!/bin/sh',
-    `printf '%s\\nvalidation\\nstale-execution\\n' "$$" > '${staleReservation}'`,
+    // An unlocked record for the current PID without an incarnation is
+    // ambiguous. Supply a positively stale birth witness for this reuse case.
+    `printf '%s\\nvalidation\\nstale-execution\\n0\\n' "$$" > '${staleReservation}'`,
     `mkdir '${cacheDir}/remote.active.'"$$"'.'"$$"'.tmp'`,
     `exec /bin/sh '${launcher}' -- probe-command status`,
     '',
@@ -5048,7 +7740,7 @@ test('native launcher cache writes and reservations survive reused sandbox proce
 });
 
 for (const platform of ['linux', 'darwin']) {
-test(`native launcher keeps ${platform} control commands preferred and adapts recognized worker tools to pressure`, async () => {
+test(`native launcher keeps ${platform} control commands preferred and adapts worker tools at their share owner`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-resource-governor-'));
   const binDir = join(root, 'bin');
   const storageDir = join(root, 'stacks');
@@ -5108,9 +7800,9 @@ test(`native launcher keeps ${platform} control commands preferred and adapts re
     GOVERNOR_PLATFORM: platform,
   };
 
-  // Darwin has no Linux PSI/run-queue sample. Existing live dispatch
-  // reservations still share its CPU capacity between nested workers. Linux
-  // must use observed pressure instead of treating waiting reservations as CPU.
+  // SYSTEMIC-CHALLENGE §4 step 6 retains Darwin's dispatch-reservation share.
+  // Linux resolves actual native owners on the worker, independently of these
+  // controller dispatch records and of PSI/run-queue placement observations.
   const reservations = [];
   const processToken = spawnSync('/bin/sh', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity',
     join(import.meta.dirname, 'utils/proc/native_process_identity.sh'), String(process.pid)], {
@@ -5134,11 +7826,6 @@ test(`native launcher keeps ${platform} control commands preferred and adapts re
     encoding: 'utf8',
   });
   const vitest = spawnSync('/bin/sh', [launcher, '--', 'vitest', 'run', 'fixture.test.ts'], {
-    cwd: repoRoot,
-    env,
-    encoding: 'utf8',
-  });
-  const search = spawnSync('/bin/sh', [launcher, '--', 'rg', 'needle', 'sources'], {
     cwd: repoRoot,
     env,
     encoding: 'utf8',
@@ -5218,7 +7905,6 @@ test(`native launcher keeps ${platform} control commands preferred and adapts re
   for (const [name, result] of Object.entries({
     control,
     vitest,
-    search,
     typecheck,
     sourceExport,
     scriptedVitest,
@@ -5236,27 +7922,36 @@ test(`native launcher keeps ${platform} control commands preferred and adapts re
     assert.equal(result.status, 0, `${name}: ${result.stderr}\n${result.stdout}`);
   }
   assert.doesNotMatch(control.stdout, /nice -n 10|--maxWorkers|--threads|--singleThreaded/);
-  assert.match(vitest.stdout, /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=1.*nice -n 10.*vitest/s);
+  if (platform === 'darwin') {
+    assert.match(vitest.stdout, /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=1.*nice -n 10.*vitest/s);
+    assert.match(typecheck.stdout, /GOMAXPROCS=1.*nice -n 10.*runTypeScriptCli\.mjs/s);
+    assert.match(sourceExport.stdout, /GOMAXPROCS=1.*nice -n 10.*build_source_web_ui\.mjs/s);
+    assert.match(scriptedVitest.stdout, /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=1.*nice -n 10.*pnpm.*run.*--silent.*test:local/s);
+    assert.match(scriptedNonVitestTest.stdout, /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=1.*nice -n 10.*pnpm.*run.*--silent.*test:migration:bundled-plugin-projections/s);
+    assert.match(scriptedTypecheck.stdout, /GOMAXPROCS=1.*nice -n 10.*pnpm.*run.*--silent.*typecheck:local/s);
+  } else {
+    for (const result of [vitest, typecheck, scriptedVitest, scriptedNonVitestTest, scriptedTypecheck]) {
+      assert.match(result.stdout, /hstack-exec.*--local --/s, 'Linux adapts tools through the actual worker owner');
+      assert.doesNotMatch(result.stdout, /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=1|GOMAXPROCS=1|--threads=1/);
+    }
+    assert.doesNotMatch(sourceExport.stdout, /GOMAXPROCS=1/);
+  }
   assert.doesNotMatch(vitest.stdout, /export VITEST_MAX_THREADS=|export VITEST_MAX_FORKS=|--maxWorkers|--minWorkers/);
   assert.doesNotMatch(vitest.stdout, /fi;;/);
-  assert.match(search.stdout, /nice -n 10.*rg.*--threads=1/s);
-  assert.match(typecheck.stdout, /GOMAXPROCS=1.*nice -n 10.*runTypeScriptCli\.mjs/s);
-  assert.match(sourceExport.stdout, /GOMAXPROCS=1.*nice -n 10.*build_source_web_ui\.mjs/s);
   assert.doesNotMatch(typecheck.stdout, /--singleThreaded/);
-  assert.match(scriptedVitest.stdout, /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=1.*nice -n 10.*pnpm.*run.*--silent.*test:local/s);
   assert.doesNotMatch(scriptedVitest.stdout, /--maxWorkers|--minWorkers/);
-  assert.match(
-    scriptedNonVitestTest.stdout,
-    /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=1.*nice -n 10.*pnpm.*run.*--silent.*test:migration:bundled-plugin-projections/s,
-  );
   assert.doesNotMatch(scriptedNonVitestTest.stdout, /--maxWorkers|--minWorkers/);
-  assert.match(
-    directNonVitestTest.stdout,
-    /nice -n 10.*yarn.*-s.*test:migration:bundled-plugin-projections/s,
-  );
+  if (platform === 'darwin') {
+    assert.match(directNonVitestTest.stdout, /nice -n 10.*yarn.*-s.*test:migration:bundled-plugin-projections/s);
+    assert.match(quietVitest.stdout, /nice -n 10.*vitest/s);
+  } else {
+    for (const result of [directNonVitestTest, quietVitest]) {
+      assert.match(result.stdout, /hstack-exec.*--heavyweight-admission/s,
+        'Linux admission owns payload priority without a second relative nice adjustment');
+      assert.doesNotMatch(result.stdout, /nice -n 10/);
+    }
+  }
   assert.doesNotMatch(directNonVitestTest.stdout, /--maxWorkers|--minWorkers/);
-  assert.match(scriptedTypecheck.stdout, /GOMAXPROCS=1.*nice -n 10.*pnpm.*run.*--silent.*typecheck:local/s);
-  assert.match(quietVitest.stdout, /nice -n 10.*vitest/s);
   assert.doesNotMatch(quietVitest.stdout, /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=|VITEST_MAX_THREADS=|--maxWorkers/);
   assert.match(explicitVitestWorkers.stdout, /vitest.*--maxWorkers=6/s);
   assert.doesNotMatch(explicitVitestWorkers.stdout, /VITEST_MAX_THREADS=1|VITEST_MAX_FORKS=1/);
@@ -5273,8 +7968,15 @@ test(`native launcher keeps ${platform} control commands preferred and adapts re
   assert.doesNotMatch(explicitTypeScriptEnvironment.stdout, /GOMAXPROCS=1/);
   assert.match(explicitTypeScriptEnvironment.stdout, /export HAPPIER_TYPESCRIPT_COMPILER=.*microsoft/s);
   if (platform === 'darwin') {
-    for (const result of [vitest, scriptedVitest, typecheck, search]) {
-      assert.doesNotMatch(result.stdout, /--heavyweight-admission|systemd-run|\/proc\//);
+    for (const result of [vitest, scriptedVitest, typecheck]) {
+      // This shared module's directory name is not a Linux procfs operand.
+      const remoteCommand = result.stdout.replaceAll('/apps/stack/scripts/utils/proc/workspace_build_admission.mjs', '/workspace_build_admission.mjs');
+      assert.doesNotMatch(remoteCommand, /--heavyweight-admission|systemd-run|\/proc\//);
+    }
+    for (const result of [vitest, scriptedVitest]) {
+      // The cross-platform workspace owner lives in utils/proc; its path
+      // does not imply Linux admission. Darwin retains standalone leases.
+      assert.match(result.stdout, /workspace_build_admission\.mjs['"]? --standalone/);
     }
   }
 });
@@ -5319,8 +8021,8 @@ test('native launcher excludes a low-load target that cannot launch the requeste
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
     'case "$*" in',
-    '  *getconf*) case "$*" in *mac2-host*) printf "8 1 0.5\\n" ;; *) printf "8 4 0.5\\n" ;; esac ;;',
-    '  *command\\ -v*probe-command*) case "$*" in *mac2-host*) exit 1 ;; *) exit 0 ;; esac ;;',
+    // Tool and telemetry checks share one SSH request at the OS boundary.
+    '  *getconf*) case "$*" in *mac2-host*) exit 73 ;; esac; printf "8 4 1 10000000 1 0 28000000 28000000 0 0 0 0 0 0 0 linux\\n28000000 0 28000000 0\\n-\\n" ;;',
     '  *) printf "remote:%s\\n" "$*" ;;',
     'esac',
     '',
@@ -5383,6 +8085,7 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
     '#!/bin/sh',
     'last_argument=; for argument in "$@"; do last_argument=$argument; done',
     '[ "$last_argument" = : ] && exit 0',
+    'if [ "${REFUSE_DEPENDENCY_DISK:-0}" = 1 ]; then case "$last_argument" in *--cold-dependencies*remote_dependency_bootstrap.mjs*) exit 76 ;; esac; fi',
     'case "$*" in',
     '  *getconf*) printf "8 1 0.5 22000000 20 2 48000000 72000000 1000 8000000 0.1 0.2 0.3 4 5 linux\\n" ;;',
     '  *command\\ -v*) exit 0 ;;',
@@ -5402,8 +8105,7 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
     '  *remote_dependency_bootstrap.mjs*runTypeScriptCli.mjs*) printf "typescript-after-bootstrap:%s\\n" "$*" ;;',
     '  *remote_dependency_bootstrap.mjs*--test*) printf "stack-test-after-bootstrap:%s\\n" "$*" ;;',
     '  *remote_dependency_bootstrap.mjs*) printf "unexpected-bootstrap\\n"; exit 43 ;;',
-    '  *source-only*|*find*) printf "source-only:%s\\n" "$*" ;;',
-    '  *rg*) printf "raw-search:%s\\n" "$*" ;;',
+    '  *source-only*) printf "source-only:%s\\n" "$*" ;;',
     '  *) printf "unexpected:%s\\n" "$*"; exit 44 ;;',
     'esac',
     '',
@@ -5419,7 +8121,7 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
   const sourceOnlyCommands = [
     ['node', '-e', 'console.log("source-only")'],
     ['nodejs', 'source-only.mjs'],
-    ['find', '.', '-name', '*.mjs'],
+    ['cat', 'source-only.txt'],
   ];
   for (const commandArgs of sourceOnlyCommands) {
     const result = spawnSync('/bin/sh', [launcher, '--', ...commandArgs], { cwd: repoRoot, env, encoding: 'utf8' });
@@ -5488,7 +8190,6 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
     assert.match(relativeCompiler.stdout, /typescript-after-bootstrap:/);
     assert.match(relativeCompiler.stdout, /remote_validation_preparation\.mjs/);
     assert.match(relativeCompiler.stdout, /--validation-kind=typecheck/);
-    assert.match(relativeCompiler.stdout, /GOMAXPROCS/);
   }
 
   const composedVitest = spawnSync('/bin/sh', [
@@ -5511,7 +8212,6 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
   assert.match(composedVitest.stdout, /vitest-after-preparation/);
   assert.match(composedVitest.stdout, /remote_validation_preparation\.mjs/);
   assert.match(composedVitest.stdout, /--component-relative-dir=packages\/tests/);
-  assert.match(composedVitest.stdout, /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=[1-9][0-9]*/s);
   assert.doesNotMatch(composedVitest.stdout, /--maxWorkers|--minWorkers/);
 
   const cwdVitest = spawnSync('/bin/sh', [
@@ -5576,14 +8276,6 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
   assert.match(migrationGovernance.stdout, /migration-governance-after-preparation/);
   assert.match(migrationGovernance.stdout, /--component-relative-dir=apps\/cli/);
 
-  const raw = spawnSync('/bin/sh', [launcher, '--', 'rg', '-n', 'needle'], {
-    cwd: repoRoot,
-    env,
-    encoding: 'utf8',
-  });
-  assert.equal(raw.status, 0, raw.stderr);
-  assert.match(raw.stdout, /raw-search/);
-  assert.doesNotMatch(raw.stdout, /remote_dependency_bootstrap\.mjs/);
 
   for (const flag of ['HAPPIER_STACK_SKIP_REFRESH_DEPS', 'HAPPIER_STACK_DISABLE_REFRESH_DEPS']) {
     for (const explicit of [false, true]) {
@@ -5606,7 +8298,7 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
     .filter((entry) => entry.phase === 'admitted')
     .map((entry) => entry.commandClass);
   assert.deepEqual(admittedClasses, [
-    ...sourceOnlyCommands.map((args) => args[0] === 'find' ? 'source-search' : 'unclassified'),
+    ...sourceOnlyCommands.map(() => 'unclassified'),
     ...dependencyCommands.map((args) => args.includes('custom:script') ? 'unclassified'
       : args.some(arg => arg.startsWith('apps/stack/')) ? 'targeted-validation' : 'full-validation'),
     'targeted-validation',
@@ -5620,7 +8312,6 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
     'targeted-validation',
     'targeted-validation',
     'targeted-validation',
-    'source-search',
     ...Array(4).fill('full-validation'),
   ]);
   assert.equal(provenanceLines.filter((entry) => entry.phase === 'completed').length, admittedClasses.length);
@@ -5647,6 +8338,11 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
       platform: 'linux',
     },
   );
+  const diskRefusal = spawnSync('/bin/sh', [launcher, '--', 'yarn', '-s', 'custom:script'], {
+    cwd: repoRoot, env: { ...env, REFUSE_DEPENDENCY_DISK: '1' }, encoding: 'utf8',
+  });
+  assert.equal(diskRefusal.status, 76, diskRefusal.stderr);
+  assert.doesNotMatch(diskRefusal.stdout, /custom-after-bootstrap/);
 });
 
 test('queue policy native launcher delegates dependency refresh waiting to the remote lock owner', async () => {
@@ -5721,8 +8417,8 @@ test('queue policy native launcher delegates dependency refresh waiting to the r
 
 });
 
-for (const [entry, signal] of [['native', 'SIGTERM'], ['native', 'SIGHUP'], ['native', 'SIGKILL'], ['JavaScript entry', 'SIGHUP'], ['JavaScript entry', 'SIGKILL']]) {
-test(`${entry} launcher ${signal} cancellation terminates a remote descendant that ignores SIGTERM`, async (t) => {
+for (const [entry, signal, cancelUnavailable] of [['native', 'SIGTERM'], ['native', 'SIGHUP'], ['native', 'SIGKILL'], ['JavaScript entry', 'SIGHUP'], ['JavaScript entry', 'SIGKILL'], ['native', 'SIGTERM', true]]) {
+test(`${entry} launcher ${signal} cancellation terminates a remote descendant that ignores SIGTERM${cancelUnavailable ? ' and retains custody after failed remote cancellation' : ''}`, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-remote-cancel-'));
   const binDir = join(root, 'bin');
   const stackDir = join(root, 'stacks', 'repo-test');
@@ -5731,6 +8427,7 @@ test(`${entry} launcher ${signal} cancellation terminates a remote descendant th
   const startedMarker = join(root, 'remote-started');
   const childPidPath = join(root, 'remote-child.pid');
   const runtimeDir = join(root, 'runtime');
+  const cancelFailure = join(root, 'cancel-unavailable');
   let remoteChildPid = null;
   t.after(async () => {
     if (remoteChildPid) {
@@ -5741,6 +8438,7 @@ test(`${entry} launcher ${signal} cancellation terminates a remote descendant th
   await mkdir(binDir, { recursive: true });
   await mkdir(join(stackDir, 'mutagen', 'data'), { recursive: true });
   await mkdir(runtimeDir, { recursive: true });
+  if (cancelUnavailable) await writeFile(cancelFailure, 'unavailable\n');
   await writeFile(configPath, JSON.stringify({ version: 1, targets: [{
     name: 'linux', platform: 'posix', ssh: 'linux-host', repoDir: repoRoot,
     cliHomeDir: machineHome, remotePath: [binDir, '/usr/bin', '/bin'],
@@ -5777,6 +8475,7 @@ test(`${entry} launcher ${signal} cancellation terminates a remote descendant th
     "trap '' TERM",
     'printf "%s\\n" "$$" > "$REMOTE_CHILD_PID_PATH"',
     ': > "$REMOTE_STARTED_MARKER"',
+    'printf "remote-fixture-ready\\n"',
     'while :; do sleep 1; done',
     '',
   ].join('\n'));
@@ -5789,6 +8488,7 @@ test(`${entry} launcher ${signal} cancellation terminates a remote descendant th
     '  previous=$argument',
     'done',
     'case "$*" in',
+    '  *" cancel "*) [ ! -f "$REMOTE_CANCEL_FAILURE" ] || exit 1; for argument in "$@"; do remote_command=$argument; done; exec /bin/sh -c "$remote_command" ;;',
     '  *getconf*) printf "8 0.1 0.8 22000000 20 0 18000000 25000000 0 0 0 0 0 0 0 linux\\n" ;;',
     '  *"&& command -v "*) exit 0 ;;',
     '  *-O\\ check*) [ -f "$control_path" ] ;;',
@@ -5804,7 +8504,7 @@ test(`${entry} launcher ${signal} cancellation terminates a remote descendant th
 
   const child = entry === 'native'
     ? spawn('/bin/sh', [launcher, '--', 'remote-ignore-term'], spawnOptions())
-    : spawn(process.execPath, [join(repoRoot, 'apps/stack/scripts/dev_targets.mjs'), 'exec', 'auto', '--stack=repo-test', '--', 'remote-ignore-term'], spawnOptions());
+    : spawn(process.execPath, [join(repoRoot, 'apps/stack/scripts/dev_targets.mjs'), 'exec', 'auto', '--', 'remote-ignore-term'], spawnOptions());
   function spawnOptions() { return {
     cwd: repoRoot,
     env: {
@@ -5819,6 +8519,7 @@ test(`${entry} launcher ${signal} cancellation terminates a remote descendant th
       PATH: `${binDir}:${process.execPath.slice(0, process.execPath.lastIndexOf('/'))}:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin`,
       REMOTE_CHILD_PID_PATH: childPidPath,
       REMOTE_STARTED_MARKER: startedMarker,
+      REMOTE_CANCEL_FAILURE: cancelFailure,
       TMPDIR: root,
       XDG_RUNTIME_DIR: runtimeDir,
     },
@@ -5826,21 +8527,35 @@ test(`${entry} launcher ${signal} cancellation terminates a remote descendant th
   }; }
   let stderr = '';
   child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+  const ready = new Promise((resolveReady, reject) => {
+    let stdout = '';
+    const cleanup = () => {
+      child.stdout.off('data', observe);
+      child.off('error', failed);
+      child.off('exit', ended);
+    };
+    const observe = chunk => {
+      stdout += String(chunk);
+      if (stdout.includes('remote-fixture-ready\n')) { cleanup(); resolveReady(); }
+    };
+    const failed = error => { cleanup(); reject(error); };
+    const ended = (code, signal) => {
+      cleanup();
+      reject(new Error(`remote fixture exited before readiness (code=${code}, signal=${signal}): ${stderr}`));
+    };
+    child.stdout.on('data', observe);
+    child.once('error', failed);
+    child.once('exit', ended);
+  });
   try {
-    for (let attempt = 0; attempt < 250; attempt += 1) {
-      try {
-        await readFile(startedMarker);
-        break;
-      } catch {
-        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-      }
-    }
+    await ready;
     await readFile(startedMarker).catch((error) => assert.fail(`remote fixture did not start: ${stderr}\n${error}`));
     remoteChildPid = Number((await readFile(childPidPath, 'utf8')).trim());
     assert.ok(Number.isInteger(remoteChildPid) && remoteChildPid > 0);
 
     child.kill(signal);
-    const exitCode = child.exitCode ?? await new Promise((resolveExit) => child.once('exit', resolveExit));
+    const { code: exitCode } = await exited;
     assert.equal(exitCode, signal === 'SIGKILL' ? null : signal === 'SIGHUP' ? 129 : 130, stderr);
     for (let attempt = 0; attempt < 250; attempt += 1) {
       try {
@@ -5860,6 +8575,33 @@ test(`${entry} launcher ${signal} cancellation terminates a remote descendant th
       }
     }
     assert.equal(remoteChildPid, null, 'remote descendant survived launcher cancellation');
+    if (entry === 'native' && signal === 'SIGKILL') {
+      // SIGKILL runs no trap. The next dispatch reclaims what the killed
+      // controller created, once its recorded owner is provably retired.
+      const cache = join(stackDir, 'dev-target-command-load-native');
+      const leaked = async () => (await readdir(cache))
+        .filter(name => /^(?:remote-custody|authoritative-ssh|admission-error)\.tmp\./.test(name));
+      assert.ok((await leaked()).length > 0, 'the killed controller left its temporaries');
+      const next = spawnSync('/bin/sh', [launcher, '--', '/bin/true'], { ...spawnOptions(), encoding: 'utf8' });
+      assert.equal(next.status, 0, next.stderr);
+      assert.deepEqual(await leaked(), [], 'a later dispatch reclaims a killed controller\'s temporaries');
+    }
+    if (cancelUnavailable) {
+      // User contract: retain custody until cancellation succeeds or the
+      // remote is proven gone, even when the lifetime pipe also closes.
+      const cache = join(stackDir, 'dev-target-command-load-native');
+      const reservations = (await readdir(cache)).filter(name => name.startsWith('linux.active.'));
+      assert.equal(reservations.length, 1, 'failed cancellation must retain the dispatch reservation');
+      const retained = join(cache, reservations[0]);
+      const failedReap = spawnSync('/bin/sh', [launcher, '--', '/bin/true'], { ...spawnOptions(), encoding: 'utf8' });
+      await access(retained).catch(() => assert.fail(`failed orphan cancellation lost custody: ${failedReap.stderr}`));
+      await unlink(cancelFailure);
+      const reaped = spawnSync('/bin/sh', [launcher, '--', '/bin/true'], { ...spawnOptions(), encoding: 'utf8' });
+      assert.equal(reaped.status, 0, reaped.stderr);
+      assert.match(reaped.stderr, /reaping remote execution/);
+      assert.equal(await access(retained).then(() => true, () => false), false,
+        'successful cancellation or positive remote absence must retire the old reservation');
+    }
   } finally {
     if (child.exitCode == null) child.kill('SIGKILL');
   }
@@ -5927,9 +8669,11 @@ test('native launcher cancels only its remote execution after an authoritative S
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
     'control_path=',
+    'error_log=',
     'previous=',
     'for argument in "$@"; do',
     '  if [ "$previous" = -S ]; then control_path=$argument; fi',
+    '  if [ "$previous" = -E ]; then error_log=$argument; fi',
     '  previous=$argument',
     '  remote_command=$argument',
     'done',
@@ -5944,6 +8688,8 @@ test('native launcher cancels only its remote execution after an authoritative S
     '    attempt=0',
     '    while [ ! -f "$REMOTE_STARTED_MARKER" ] && [ "$attempt" -lt 250 ]; do sleep 0.02; attempt=$((attempt + 1)); done',
     '    [ -f "$REMOTE_STARTED_MARKER" ] || exit 97',
+    // OpenSSH's own keepalive expiry diagnostic (clientloop.c), sent to -E.
+    '    [ -z "$error_log" ] || printf "Timeout, server linux-host not responding.\\r\\n" >> "$error_log"',
     '    exit 255',
     '    ;;',
     '  *) printf "%s\\n" "$*" > "$REMOTE_CANCEL_ARGS_PATH"; /bin/sh -c "$remote_command" ;;',
@@ -5968,6 +8714,11 @@ test('native launcher cancels only its remote execution after an authoritative S
     encoding: 'utf8',
   });
   assert.equal(result.status, 255, result.stderr);
+  // A dead peer is a named terminal failure, never a hang or a silent 255,
+  // and AUTO placement (including re-dispatched coalesced followers) skips it.
+  assert.match(result.stderr, /\[preferred-execution\] linux target unreachable \(keepalive\)/);
+  const unavailable = await readFile(join(stackDir, 'dev-target-command-load-native', 'linux.cache'), 'utf8');
+  assert.match(unavailable, / dispatch-ssh$/m);
   remoteChildPid = Number((await readFile(childPidPath, 'utf8')).trim());
   assert.ok(Number.isInteger(remoteChildPid) && remoteChildPid > 0);
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -5983,11 +8734,16 @@ test('native launcher cancels only its remote execution after an authoritative S
     }
   }
   assert.equal(remoteChildPid, null, 'remote descendant survived the SSH failure');
+  const custodyEvents = result.stderr.split('\n').filter(line => line.startsWith('[preferred-execution] custody_signal '))
+    .map(line => JSON.parse(line.slice('[preferred-execution] custody_signal '.length)));
+  assert.ok(custodyEvents.some(event => event.reason === 'custody_cancel' && event.signal === 'TERM'
+    && event.initiating_execution_id === event.execution_id), 'explicit cancellation must preserve attributed custody stderr on the controller');
   assert.doesNotThrow(() => process.kill(neighbor.pid, 0), 'an unrelated process was terminated');
   const cancelArgs = await readFile(cancelArgsPath, 'utf8');
   assert.match(cancelArgs, /ControlPath=none/);
-  assert.match(cancelArgs, /ServerAliveInterval=15/);
-  assert.match(cancelArgs, /ServerAliveCountMax=3/);
+  // SYSTEMIC-DELETE step 9: dispatch/cancel use the worker's configured
+  // keepalive rather than overriding it with launcher-wide values.
+  assert.doesNotMatch(cancelArgs, /ServerAlive(?:Interval|CountMax)=/);
 });
 
 test('native launcher executes locally when configured command targets are not POSIX', async () => {
@@ -6073,6 +8829,7 @@ test('native launcher exact target blocks dispatch when a clean cached probe is 
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
     'case "$*" in',
+    '  *getconf*) printf "4 0 0.5\\n" ;;',
     '  *"&& command -v "*) exit 0 ;;',
     '  *-MNf*|*-O\\ exit*) exit 0 ;;',
     `  *) : > "${remoteMarker}"; printf 'remote:%s\\n' "$*" ;;`,
@@ -6164,6 +8921,7 @@ test('startup and explicit sync share the command dispatch barrier and preserve 
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
     'case "$*" in',
+    '  *getconf*) printf "8 4 1 10000000 1 0 28000000 28000000 0 0 0 0 0 0 0 linux\\n28000000 0 28000000 0\\n-\\n" ;;',
     '  *"&& command -v "*) exit 0 ;;',
     '  *-MNf*|*-O\\ exit*) exit 0 ;;',
     `  *) printf 'mirror:'; cat "${mirrorBytes}" ;;`,
@@ -6317,6 +9075,9 @@ test('native launcher flushes an automatically selected mirror and retries anoth
   ].join('\n'));
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
+    // The joint probe observes tools and load on the same SSH request. Return
+    // its real telemetry shape rather than relying on legacy keyless caches.
+    'case "$*" in *getconf*) case "$*" in *linux-host*) sample_load=0 ;; *) sample_load=2 ;; esac; printf "4 %s 1 10000000 1 0 28000000 28000000 0 0 0 0 0 0 0 linux\\n28000000 0 28000000 0\\n-\\n" "$sample_load"; exit 0 ;; esac',
     'case "$*" in *"&& command -v "*) exit 0 ;; esac',
     `if [ ! -e "${freshMarker}" ]; then printf '%s\\n' 'remote dispatch attempted before sync flush' >&2; exit 74; fi`,
     'case "$*" in',
@@ -6350,6 +9111,65 @@ test('native launcher flushes an automatically selected mirror and retries anoth
   await readFile(remoteMarker);
   await assert.rejects(readFile(localMarker), { code: 'ENOENT' });
 
+  await t.test('AUTO retains prerequisite exclusions after another host fails synchronization', async () => {
+    const originalSsh = await readFile(join(binDir, 'ssh'), 'utf8');
+    const originalMutagen = await readFile(join(binDir, 'mutagen'), 'utf8');
+    const prerequisiteFailed = join(root, 'prerequisite-failed');
+    const probes = join(root, 'prerequisite-probes');
+    try {
+      // The OS transport fails mac2's prerequisite once. A later selected-host
+      // sync failure expires shared observations without changing this request.
+      await executable(join(binDir, 'ssh'), originalSsh.replace('#!/bin/sh', [
+        '#!/bin/sh',
+        `case "$*" in *mac2-host*getconf*) printf 'probe\\n' >> '${probes}'; if [ ! -e '${prerequisiteFailed}' ]; then : > '${prerequisiteFailed}'; exit 73; fi ;; esac`,
+      ].join('\n')));
+      await executable(join(binDir, 'mutagen'), originalMutagen.replace('#!/bin/sh', [
+        '#!/bin/sh',
+        `if [ "$2" = flush ] && [ "$3" = named-linux-sync ]; then rm -f -- '${join(cacheDir, 'mac2.cache')}'; fi`,
+      ].join('\n')));
+      for (const name of ['linux', 'mac2']) await rm(join(cacheDir, `${name}.cache`), { force: true });
+      const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command', 'request-exhausted'], {
+        cwd: repoRoot, encoding: 'utf8',
+        env: { ...executionNeutralEnv, HOME: root, XDG_RUNTIME_DIR: root,
+          HAPPIER_STACK_STORAGE_DIR: storageDir, PATH: `${binDir}:/usr/bin:/bin`, TMPDIR: root },
+      });
+      assert.notEqual(result.status, 0, 'a failed prerequisite must stay excluded for the entire request');
+      assert.match(result.stderr, /HSTACK_EXEC_DISPATCH_REFUSED/);
+      assert.match(result.stderr, /mac2=prerequisite/);
+      assert.doesNotMatch(result.stdout, /remote:/, 'no payload may start after the pool is exhausted');
+      assert.equal((await readFile(probes, 'utf8')).trim().split('\n').length, 1,
+        'cache expiry must not re-probe a prerequisite already refused for this request');
+    } finally {
+      await executable(join(binDir, 'ssh'), originalSsh);
+      await executable(join(binDir, 'mutagen'), originalMutagen);
+      for (const name of ['linux', 'mac2']) await rm(join(cacheDir, `${name}.cache`), { force: true });
+    }
+  });
+
+  await t.test('AUTO returns a typed prerequisite failure when local fallback is configured', async () => {
+    const projectionPath = join(stackDir, 'dev-target-exec-v1.sh');
+    const originalProjection = await readFile(projectionPath, 'utf8');
+    const originalSsh = await readFile(join(binDir, 'ssh'), 'utf8');
+    try {
+      await writeFile(projectionPath, originalProjection.replace("fallback_mode='error'", "fallback_mode='local'"));
+      await executable(join(binDir, 'ssh'), originalSsh.replace('#!/bin/sh\n',
+        '#!/bin/sh\ncase "$*" in *getconf*) exit 73 ;; esac\n'));
+      for (const name of ['linux', 'mac2']) await rm(join(cacheDir, `${name}.cache`), { force: true });
+      const exhausted = spawnSync('/bin/sh', [launcher, '--', 'probe-command', 'prerequisite-exhausted'], {
+        cwd: repoRoot, encoding: 'utf8',
+        env: { ...executionNeutralEnv, HOME: root, XDG_RUNTIME_DIR: root,
+          HAPPIER_STACK_STORAGE_DIR: storageDir, PATH: `${binDir}:/usr/bin:/bin`, TMPDIR: root },
+      });
+      assert.notEqual(exhausted.status, 0);
+      assert.match(exhausted.stderr, /HSTACK_EXEC_DISPATCH_REFUSED/);
+      assert.doesNotMatch(exhausted.stdout, /remote:|local:/);
+    } finally {
+      await writeFile(projectionPath, originalProjection);
+      await executable(join(binDir, 'ssh'), originalSsh);
+      for (const name of ['linux', 'mac2']) await rm(join(cacheDir, `${name}.cache`), { force: true });
+    }
+  });
+
   // The same public retry must retain an authoritative sibling source, not
   // restart against the executor checkout after the first target fails.
   const sibling = await mkdtemp(join(dirname(repoRoot), 'hstack-sibling-retry-'));
@@ -6366,7 +9186,7 @@ test('native launcher flushes an automatically selected mirror and retries anoth
     HAPPIER_EXEC_CONFIG_PATH: configPath, PATH: `${binDir}:/usr/bin:/bin`, TMPDIR: root };
   const siblingConfig = join(stackDir, `commands-${sibling.split('/').at(-1)}`, 'dev-targets.json');
   await mkdir(dirname(siblingConfig), { recursive: true });
-  await writeFile(siblingConfig, JSON.stringify({ commandExecution: { mode: 'auto', targets: ['linux', 'mac2'], fallback: 'error' } }));
+  await writeFile(siblingConfig, JSON.stringify({ commandExecutionExplicit: true, commandExecution: { mode: 'auto', targets: ['linux', 'mac2'], fallback: 'error' } }));
   const prepared = await prepareCommandRepository({ configPath, repoRoot: sibling, executorRepoRoot: repoRoot, synchronize: false, env });
   const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: dirname(prepared.path), sourceDir: sibling, env });
   await mkdir(dirname(runtime.projectFile), { recursive: true });
@@ -6396,6 +9216,181 @@ test('native launcher flushes an automatically selected mirror and retries anoth
   });
   assert.equal(fromExecutor.status, 0, fromExecutor.stderr);
   assert.match(fromExecutor.stdout, /remote:.*probe-command.*from-executor/);
+  await t.test('a cold selected replica runs a relative executable from the source seeded at its barrier', async () => {
+    const sourceCommand = join(sibling, 'bin/source-relative');
+    const replica = join(root, 'seeded-replica');
+    await mkdir(dirname(sourceCommand), { recursive: true });
+    await executable(sourceCommand, '#!/bin/sh\nprintf "source-current:%s\\n" "$1"\n');
+    const originalSsh = await readFile(join(binDir, 'ssh'), 'utf8');
+    const originalMutagen = await readFile(join(binDir, 'mutagen'), 'utf8');
+    const originalProject = await readFile(runtime.projectFile, 'utf8');
+    const originalPreparation = await readFile(runtime.syncServiceStateFile, 'utf8');
+    await writeFile(runtime.projectFile, renderMutagenProject({ sourceDir: sibling,
+      targets: prepared.config.targets.filter(target => target.name === 'linux'), config: prepared.config,
+      ownerId: 'dev-target-sync-service' }));
+    await writeFile(runtime.syncServiceStateFile, JSON.stringify({ version: 1, state: 'ready', targets: { linux: { state: 'ready' } } }));
+    await executable(join(binDir, 'ssh-base'), originalSsh);
+    await executable(join(binDir, 'mutagen-base'), originalMutagen);
+    // Model only the external transports: Mutagen materializes the relative
+    // executable on flush, and SSH maps its remote cwd onto the fixture root.
+    await executable(join(binDir, 'mutagen'), [
+      '#!/bin/sh',
+      `if [ "$2" = flush ]; then mkdir -p ${posixQuote(join(replica, 'bin'))}; cp ${posixQuote(sourceCommand)} ${posixQuote(join(replica, 'bin/source-relative'))}; fi`,
+      `exec ${posixQuote(join(binDir, 'mutagen-base'))} "$@"`,
+    ].join('\n'));
+    await executable(join(binDir, 'ssh'), [
+      `#!${process.execPath}`,
+      'const { spawnSync } = require("node:child_process");',
+      'const args = process.argv.slice(2); const command = args.at(-1) ?? "";',
+      'let result;',
+      'if (command.includes("remote_execution_custody.sh") && command.includes("./bin/source-relative")) {',
+      `  const decoded = command.replaceAll(${JSON.stringify(`'"'"'`)}, "'");`,
+      `  if (!decoded.includes(${JSON.stringify(`cd -- '/remote/${sibling.split('/').at(-1)}'`)})) process.exit(93);`,
+      `  result = spawnSync('./bin/source-relative', ['after-seed'], { cwd: ${JSON.stringify(replica)}, stdio: 'inherit' });`,
+      '} else {',
+      `  result = spawnSync(${JSON.stringify(join(binDir, 'ssh-base'))}, args, { stdio: 'inherit' });`,
+      '}',
+      'if (result.error) throw result.error; process.exit(result.status ?? 1);',
+    ].join('\n'));
+    try {
+      const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--target=mac2', '--', './bin/source-relative', 'after-seed'], {
+        cwd: sibling, env, encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'source-current:after-seed\n');
+    } finally {
+      await executable(join(binDir, 'ssh'), originalSsh);
+      await executable(join(binDir, 'mutagen'), originalMutagen);
+      await writeFile(runtime.projectFile, originalProject);
+      await writeFile(runtime.syncServiceStateFile, originalPreparation);
+    }
+  });
+  // Bootstrap failures must defeat even a previously healthy command/load
+  // cache. Only SSH and Mutagen are fixtures; the --repo composition is real.
+  const bootstrapLog = join(root, 'replica-bootstrap-targets');
+  await executable(join(binDir, 'ssh'), [
+    '#!/bin/sh',
+    'host=',
+    'for arg; do case "$arg" in linux-host|mac2-host) host=$arg ;; esac; done',
+    'case "$*" in',
+    '  *__HAPPIER_COMMAND_REPLICA_UNMATERIALIZED__*)',
+    `    printf '%s\\n' "$host" >> ${JSON.stringify(bootstrapLog)}`,
+    '    case "$host:$HSTACK_TEST_REPLICA_FAILURE" in',
+    '      linux-host:unreachable) exit 255 ;;',
+    '      linux-host:*) printf "%s\\n" "No space left on device" >&2; exit 1 ;;',
+    '      mac2-host:all) printf "%s\\n" "Input/output error" >&2; exit 1 ;;',
+    '    esac',
+    '    exit 0 ;;',
+    '  *getconf*) sample_load=2; if [ "$host" = linux-host ]; then sample_load=0; [ "${HSTACK_TEST_WARM_SELECTED-}" != 1 ] || sample_load=36; fi; printf "4 %s 1 10000000 1 0 28000000 28000000 0 0 0 0 0 0 0 linux\\n28000000 0 28000000 0\\n-\\n" "$sample_load" ;;',
+    '  *"&& command -v "*) exit 0 ;;',
+    '  *-MNf*|*-O\\ exit*) exit 0 ;;',
+    '  *) [ "$host" != linux-host ] || exit 255; printf "remote:%s\\n" "$*" ;;',
+    'esac',
+  ].join('\n'));
+
+  await t.test('warm AUTO prepares only its selected replica despite an unrelated unreachable peer', async () => {
+    // SYSTEMIC-INTENT step7: the selected source barrier owns root admission;
+    // an unchanged peer is not a root-preparation consumer of this command.
+    const project = await readFile(runtime.projectFile, 'utf8');
+    const preparation = await readFile(runtime.syncServiceStateFile, 'utf8');
+    await writeFile(bootstrapLog, '');
+    for (const [name, score] of [['linux', 9], ['mac2', 0.5]]) {
+      await writeFile(join(siblingCache, `${name}.cache`), `${Math.floor(Date.now() / 1000)} 1 ${score} 4\n`);
+    }
+    try {
+      const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--', 'probe-command', 'warm-selected'], {
+        cwd: sibling, env: { ...env, HSTACK_TEST_REPLICA_FAILURE: 'unreachable', HSTACK_TEST_WARM_SELECTED: '1' }, encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /remote:.*warm-selected/);
+      assert.deepEqual((await readFile(bootstrapLog, 'utf8')).trim().split('\n'), ['mac2-host'],
+        'warm AUTO must perform no root probe against the unrelated worker');
+      assert.equal(await readFile(runtime.projectFile, 'utf8'), project,
+        'an unrelated unreachable peer must retain its existing project membership');
+    } finally {
+      await writeFile(runtime.projectFile, project);
+      await writeFile(runtime.syncServiceStateFile, preparation);
+    }
+  });
+
+  await t.test('explicit pin retains existing peer mirrors without bootstrapping them', async () => {
+    await writeFile(bootstrapLog, '');
+    await writeFile(join(siblingCache, 'mac2.cache'), `${Math.floor(Date.now() / 1000)} 1 0.500000 4\n`);
+    const project = await readFile(runtime.projectFile, 'utf8');
+    const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--target=mac2', '--', 'probe-command', 'retained-peer'], {
+      cwd: sibling, env, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual((await readFile(bootstrapLog, 'utf8')).trim().split('\n'), ['mac2-host']);
+    assert.ok(await readFile(runtime.projectFile, 'utf8') === project, 'pin must retain existing mirror membership');
+  });
+
+  await t.test('new explicit replica preserves and resumes an existing active peer without probing it', async () => {
+    const peer = prepared.config.targets.find(target => target.name === 'linux');
+    await writeFile(runtime.projectFile, renderMutagenProject({ sourceDir: sibling, targets: [peer], config: prepared.config, ownerId: 'dev-target-sync-service' }));
+    await writeFile(runtime.syncServiceStateFile, JSON.stringify({ version: 1, state: 'ready', targets: { linux: { state: 'ready' } } }));
+    await writeFile(bootstrapLog, '');
+    await writeFile(join(siblingCache, 'mac2.cache'), `${Math.floor(Date.now() / 1000)} 1 0.500000 4\n`);
+    const originalMutagen = await readFile(join(binDir, 'mutagen'), 'utf8');
+    const resumed = join(root, 'retained-peer-resumed');
+    const peerName = resolveMutagenSessionName('linux', sibling);
+    const fixturePath = join(root, 'retained-mutagen.mjs');
+    await writeFile(fixturePath, [
+      'import fs from "node:fs";',
+      'const args = process.argv.slice(2);',
+      `if (args[0] === 'sync' && args[1] === 'resume') fs.appendFileSync(${JSON.stringify(resumed)}, args[2] + '\\n');`,
+      `if (args[0] === 'sync' && args[1] === 'list' && args[2] === '--template') console.log(JSON.stringify([{name:${JSON.stringify(peerName)}, identifier:'retained-peer', mode:'one-way-replica', paused:false, alpha:{protocol:'local', path:${JSON.stringify(sibling)}}}]));`,
+      'else if (args[0] === "sync" && args[1] === "list") console.log(args[2] + "|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|2|ok|0|0");',
+    ].join('\n'));
+    await executable(join(binDir, 'mutagen'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixturePath)} "$@"\n`);
+    try {
+      const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--target=mac2', '--', 'probe-command', 'new-pin'], { cwd: sibling, env, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual((await readFile(bootstrapLog, 'utf8')).trim().split('\n'), ['mac2-host']);
+      assert.ok(await readFile(runtime.projectFile, 'utf8') === renderMutagenProject({ sourceDir: sibling, targets: prepared.config.targets, config: prepared.config, ownerId: 'dev-target-sync-service' }), 'new pin must retain the existing peer');
+      assert.ok((await readFile(resumed, 'utf8')).trim().split('\n').includes(peerName));
+    } finally {
+      await executable(join(binDir, 'mutagen'), originalMutagen);
+    }
+  });
+
+  await t.test('AUTO retries a failed selected replica before starting its payload', async () => {
+    for (const [name, score] of [['linux', 0], ['mac2', 0.5]]) {
+      await writeFile(join(siblingCache, `${name}.cache`), `${Math.floor(Date.now() / 1000)} 1 ${score} 4\n`);
+    }
+    const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--', 'probe-command', 'bootstrap-auto'], {
+      cwd: sibling, env, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /selected mac2 /);
+    // SYSTEMIC-INTENT step7 moves replica preparation into the selected
+    // source barrier. A failed selected root is excluded before any payload.
+    assert.match(result.stderr, /selected linux /);
+    assert.match(result.stderr, /linux.*replica directory bootstrap failed/);
+    assert.match(result.stdout, /remote:.*bootstrap-auto/);
+  });
+
+  await t.test('explicit target bootstraps only its own replica', async () => {
+    await writeFile(bootstrapLog, '');
+    await writeFile(join(siblingCache, 'mac2.cache'), `${Math.floor(Date.now() / 1000)} 1 0.500000 4\n`);
+    const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--target=mac2', '--', 'probe-command', 'bootstrap-pin'], {
+      cwd: sibling, env, encoding: 'utf8',
+    });
+    assert.deepEqual((await readFile(bootstrapLog, 'utf8')).trim().split('\n'), ['mac2-host']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /remote:.*bootstrap-pin/);
+  });
+
+  await t.test('all failed replicas settle with a typed error naming every target', () => {
+    const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--', 'probe-command', 'bootstrap-all-failed'], {
+      cwd: sibling, env: { ...env, HSTACK_TEST_REPLICA_FAILURE: 'all' }, encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /DEV_TARGET_REPLICA_BOOTSTRAP_FAILED/);
+    assert.match(result.stderr, /linux/);
+    assert.match(result.stderr, /mac2/);
+    assert.doesNotMatch(result.stdout, /remote:/);
+  });
 });
 
 test('native launcher exact target flushes the selected Mutagen session before remote dispatch and fails closed after a flush failure', async (t) => {
@@ -6455,6 +9450,11 @@ test('native launcher exact target flushes the selected Mutagen session before r
   ].join('\n'));
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
+    // Tool/load observation precedes source consumption; only the payload
+    // needs the selected flush. The joint SSH probe must return telemetry.
+    'case "$*" in *getconf*) printf "4 1 0.5 10000000 1 0 28000000 28000000 0 0 0 0 0 0 0 linux\\n28000000 0 28000000 0\\n-\\n"; exit 0 ;; esac',
+    'last_argument=; for argument in "$@"; do last_argument=$argument; done',
+    '[ "$last_argument" = : ] && exit 0',
     'case "$*" in *"&& command -v "*) exit 0 ;; esac',
     `if [ ! -e "${remoteMarker}.fresh" ]; then printf '%s\\n' 'remote dispatch attempted before sync flush' >&2; exit 74; fi`,
     'case "$*" in',
@@ -6498,17 +9498,21 @@ test('native launcher exact target flushes the selected Mutagen session before r
   await assert.rejects(readFile(remoteMarker), { code: 'ENOENT' });
   assert.deepEqual((await readdir(cacheDir)).filter((entry) => entry.startsWith('linux.active.')), []);
 
-  const waitForFile = async (path, label) => {
+  const waitForState = async (observe, label) => {
     for (let attempt = 0; attempt < 250; attempt += 1) {
       try {
-        await readFile(path);
-        return;
+        if (await observe()) return;
       } catch {
-        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+        // Fixture producers may not have published their state yet.
       }
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
     }
     throw new Error(`timed out waiting for ${label}`);
   };
+  const waitForFile = (path, label) => waitForState(async () => {
+    await readFile(path);
+    return true;
+  }, label);
   const waitForFlushExit = async () => {
     for (let attempt = 0; attempt < 250; attempt += 1) {
       try {
@@ -6543,6 +9547,10 @@ test('native launcher exact target flushes the selected Mutagen session before r
     const exit = await new Promise((resolveExit) => flushing.once('exit', (code, signal) => resolveExit({ code, signal })));
     assert.deepEqual(exit, { code: 130, signal: null });
     await waitForFile(flushWaitTerminated, 'the interrupted sync flush to terminate');
+    // The coalesced client closes its socket before the native owner finishes
+    // cancelling the flush and releasing its dispatch reservation.
+    await waitForState(async () => !(await readdir(cacheDir)).some(entry => entry.startsWith('linux.active.')),
+      'the native owner to release the cancelled flush reservation');
     await assert.rejects(readFile(remoteMarker), { code: 'ENOENT' });
     assert.deepEqual((await readdir(cacheDir)).filter((entry) => entry.startsWith('linux.active.')), []);
   } finally {
@@ -6552,341 +9560,12 @@ test('native launcher exact target flushes the selected Mutagen session before r
   }
 });
 
-test('native launcher admits heavyweight local and remote jobs, reclaims stale owners, and cancels waiters', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-heavyweight-admission-'));
-  const { launcher, admissionRoot } = await installNativeAdmissionFixture({ root, prepareDependencies: true });
-  const repoRoot = resolve(launcher, '../../../..');
-  const binDir = join(root, 'bin');
-  const storageDir = join(root, 'stacks');
-  const stackDir = join(storageDir, 'repo-native-owner-native');
-  const machineHome = join(root, 'machine-home');
-  const holdMarker = join(root, 'first-started');
-  const releaseMarker = join(root, 'release-first');
-  const cancelledMarker = join(root, 'cancelled-command-ran');
-  const runningMarker = join(root, 'running-command-started');
-  const terminatedMarker = join(root, 'running-command-terminated');
-  const collisionMarker = join(root, 'remote-command-ran-before-admission');
-  const scopeMarker = join(root, 'systemd-scope-invocations');
-  const staleOwner = join(admissionRoot, 'owners', '99999999-stale');
-  const staleWaiter = join(admissionRoot, 'waiters', '99999998-stale');
-  t.after(async () => await rm(root, { recursive: true, force: true }));
-
-  await mkdir(binDir, { recursive: true });
-  await mkdir(join(stackDir, 'mutagen', 'data'), { recursive: true });
-  await mkdir(staleOwner, { recursive: true });
-  await writeFile(join(staleOwner, 'process'), '99999999 stale\n', 'utf8');
-  await writeFile(join(stackDir, 'dev-targets.json'), '{"version":1,"targets":[]}\n');
-  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), [
-    "HSTACK_EXEC_PROJECTION_VERSION='2'",
-    "dependency_direct_commands='node npm npx pnpm tsc vitest yarn'",
-    "dependency_corepack_subcommands='npm pnpm yarn'",
-    "validation_direct_commands='tsc vitest'",
-    "validation_script_families='build check lint test typecheck vitest'",
-    `projection_repo_root='${repoRoot}'`,
-    "command_mode='auto'",
-    "include_local='0'",
-    "fallback_mode='error'",
-    "load_ttl_seconds='300'",
-    "unavailable_ttl_seconds='120'",
-    "target_count='1'",
-    "target_1_name='linux'",
-    "target_1_ssh='linux-host'",
-    "target_1_ssh_config=''",
-    `target_1_repo_dir='${repoRoot}'`,
-    `target_1_cli_home='${machineHome}'`,
-    `target_1_remote_path='${binDir}:/usr/bin:/bin'`,
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'node'), [
-    '#!/bin/sh',
-    'case "$*" in',
-    '  *service_memory.mjs*) printf "service 0\\n"; exit 0 ;;',
-    '  *node_modules/vitest/vitest.mjs*) exec vitest "$@" ;;',
-    '  *generateBundledPluginEntries.ts*) exec vitest remote-bundled-plugin-generator ;;',
-    'esac',
-    'exit 0',
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'corepack'), '#!/bin/sh\n[ "${1-}" = yarn ] && shift\nexec vitest "$@"\n');
-  for (const packageManager of ['yarn', 'npm', 'pnpm']) {
-    await executable(join(binDir, packageManager), '#!/bin/sh\nexec vitest "$@"\n');
-  }
-  await executable(join(binDir, 'tsc'), '#!/bin/sh\nexec vitest "$@"\n');
-  await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
-  await executable(join(binDir, 'getconf'), '#!/bin/sh\nprintf "4\\n"\n');
-  await executable(join(binDir, 'awk'), [
-    '#!/bin/sh',
-    'case "$*" in',
-    '  */proc/loadavg*) if [ -e "$HOLD_MARKER" ] && [ ! -e "$RELEASE_MARKER" ]; then printf "5\\n"; else printf "0\\n"; fi ;;',
-    '  */proc/meminfo*) if [ -e "$HOLD_MARKER" ] && [ ! -e "$RELEASE_MARKER" ]; then available=9437184; else available=48000000; fi; case "$1" in *MemAvailable*) printf "%s 72000000\\n" "$available" ;; *) printf "72000000\\n" ;; esac ;;',
-    '  */proc/pressure/memory*) printf "0\\n" ;;',
-    '  *) exec /usr/bin/awk "$@" ;;',
-    'esac',
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'mutagen'), '#!/bin/sh\nprintf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"\n');
-  await executable(join(binDir, 'systemctl'), [
-    '#!/bin/sh',
-    'case "$*" in',
-    '  *show-environment*) exit 0 ;;',
-    '  *LoadState*) printf "loaded\\n"; exit 0 ;;',
-    '  *) exit 1 ;;',
-    'esac',
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'systemd-run'), [
-    '#!/bin/sh',
-    'printf "%s\\n" "$*" >> "$SYSTEMD_SCOPE_MARKER"',
-    'while [ "$#" -gt 0 ]; do',
-    '  case "$1" in --slice=*) export TEST_CURRENT_CGROUP=/user.slice/${1#--slice=}/fixture.scope ;; esac',
-    '  [ "$1" = -- ] && { shift; break; }',
-    '  shift',
-    'done',
-    'exec "$@"',
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'sed'), '#!/bin/sh\ncase "$*" in *"/proc/self/cgroup") printf "%s\\n" "${TEST_CURRENT_CGROUP-/user.slice/unscoped}" ;; *) exec /usr/bin/sed "$@" ;; esac\n');
-  await executable(join(binDir, 'vitest'), [
-    '#!/bin/sh',
-    'case "$*" in',
-    '  *local-first*)',
-    '    : > "$HOLD_MARKER"',
-    '    while [ ! -e "$RELEASE_MARKER" ]; do sleep 0.02; done',
-    '    printf "local-first\\n"',
-    '    ;;',
-    '  *local-cancel*)',
-    '    : > "$CANCELLED_MARKER"',
-    '    printf "local-cancel\\n"',
-    '    ;;',
-    '  *local-running-cancel*)',
-    '    : > "$RUNNING_MARKER"',
-    '    trap \': > "$TERMINATED_MARKER"; exit 0\' TERM',
-    '    while :; do sleep 1; done',
-    '    ;;',
-    '  *remote-node-vitest*|*remote-third*|*remote-bootstrap*|*install*)',
-    '    if [ ! -e "$RELEASE_MARKER" ]; then : > "$COLLISION_MARKER"; fi',
-    '    printf "remote-heavy\\n"',
-    '    ;;',
-    'esac',
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'ssh'), [
-    '#!/bin/sh',
-    'control_path=',
-    'previous=',
-    'for argument in "$@"; do',
-    '  if [ "$previous" = -S ]; then control_path=$argument; fi',
-    '  previous=$argument',
-    'done',
-    'case "$*" in',
-    '  *getconf*) printf "4 0 0.8 22000000 20 0 48000000 72000000 0 0 0 0 0 0 0 linux\\n" ;;',
-    '  *"&& command -v "*) exit 0 ;;',
-    '  *-O\\ check*) [ -f "$control_path" ] ;;',
-    '  *-MNf*) mkdir -p "${control_path%/*}"; : > "$control_path" ;;',
-    '  *-O\\ exit*) rm -f -- "$control_path" ;;',
-    '  *)',
-    '    remote_command=',
-    '    for ssh_argument in "$@"; do remote_command=$ssh_argument; done',
-    '    cd -- "$REMOTE_LOGIN_CWD"',
-    '    /bin/sh -c "$remote_command"',
-    '    ;;',
-    'esac',
-    '',
-  ].join('\n'));
-
-  const env = {
-    ...executionNeutralEnv,
-    HOME: root,
-    HAPPIER_STACK_CLI_HOME_DIR: machineHome,
-    HAPPIER_STACK_STORAGE_DIR: storageDir,
-    HAPPIER_EXEC_CONFIG_PATH: join(stackDir, 'dev-targets.json'),
-    npm_node_execpath: '',
-    npm_execpath: '',
-    PATH: `${binDir}:/usr/bin:/bin`,
-    TMPDIR: root,
-    HOLD_MARKER: holdMarker,
-    RELEASE_MARKER: releaseMarker,
-    CANCELLED_MARKER: cancelledMarker,
-    RUNNING_MARKER: runningMarker,
-    TERMINATED_MARKER: terminatedMarker,
-    COLLISION_MARKER: collisionMarker,
-    SYSTEMD_SCOPE_MARKER: scopeMarker,
-    REMOTE_LOGIN_CWD: root,
-  };
-  const collect = (child) => {
-    const output = { stdout: '', stderr: '' };
-    child.stdout.on('data', (chunk) => { output.stdout += chunk; });
-    child.stderr.on('data', (chunk) => { output.stderr += chunk; });
-    return output;
-  };
-  const waitFor = async (predicate, label) => {
-    for (let attempt = 0; attempt < 500; attempt += 1) {
-      if (await predicate()) return;
-      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-    }
-    throw new Error(`timed out waiting for ${typeof label === 'function' ? label() : label}`);
-  };
-  const waitForExit = async (child) => {
-    if (child.exitCode != null) return child.exitCode;
-    return await new Promise((resolveExit) => child.once('exit', resolveExit));
-  };
-  const remoteSchedulingWait = /waiting for (?:(?:pool )?heavyweight (?:admission|capacity)|dispatch reservation)/;
-  const remoteAdmissionEvidence = /(?:admitted heavyweight command|waiting for (?:(?:pool )?heavyweight (?:admission|capacity)|dispatch reservation))/;
-
-  const first = spawn('/bin/sh', [launcher, '--local', '--script=test:local-first'], {
-    cwd: repoRoot,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const firstOutput = collect(first);
-  let cancelled;
-  let remote;
-  let nodeVitest;
-  let installs = [];
-  let running;
-  try {
-    await waitFor(async () => {
-      try {
-        await readFile(holdMarker);
-        return true;
-      } catch {
-        return false;
-      }
-    }, 'the first heavyweight job');
-    await assert.rejects(readdir(staleOwner), { code: 'ENOENT' });
-    await writeFile(staleWaiter, '99999998 stale\n', 'utf8');
-
-    nodeVitest = spawn('/bin/sh', [launcher, '--target=linux', '--', 'node', 'node_modules/vitest/vitest.mjs', 'remote-node-vitest.test.ts'], {
-      cwd: join(repoRoot, 'apps', 'stack'),
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const nodeVitestOutput = collect(nodeVitest);
-    await waitFor(
-      () => /waiting for heavyweight admission/.test(nodeVitestOutput.stderr) || nodeVitest.exitCode != null,
-      'a Node-launched Vitest admission wait behind the local job',
-    );
-    assert.match(nodeVitestOutput.stderr, /waiting for heavyweight admission/, `Node-launched Vitest output\nstdout: ${nodeVitestOutput.stdout}\nstderr: ${nodeVitestOutput.stderr}`);
-    await assert.rejects(readFile(collisionMarker), { code: 'ENOENT' });
-
-    cancelled = spawn('/bin/sh', [launcher, '--local', '--', 'vitest', 'run', 'local-cancel.test.ts'], {
-      cwd: repoRoot,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const cancelledOutput = collect(cancelled);
-    await waitFor(() => /waiting for heavyweight admission/.test(cancelledOutput.stderr), 'a cancellable local admission wait');
-    cancelled.kill('SIGTERM');
-    assert.equal(await waitForExit(cancelled), 130, cancelledOutput.stderr);
-    await assert.rejects(readFile(cancelledMarker), { code: 'ENOENT' });
-
-    remote = spawn('/bin/sh', [launcher, '--', 'tsc', '--noEmit', 'remote-third.ts'], {
-      cwd: join(repoRoot, 'apps', 'stack'),
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const remoteOutput = collect(remote);
-    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-    await assert.rejects(readFile(collisionMarker), { code: 'ENOENT' });
-    await waitFor(
-      () => remoteSchedulingWait.test(remoteOutput.stderr) || remote.exitCode != null,
-      () => `a remote scheduling wait behind the local job (stdout=${remoteOutput.stdout}; stderr=${remoteOutput.stderr})`,
-    );
-    assert.match(
-      remoteOutput.stderr,
-      remoteSchedulingWait,
-      `Remote TypeScript output\nstdout: ${remoteOutput.stdout}\nstderr: ${remoteOutput.stderr}`,
-    );
-    for (const argumentsForInstall of [
-      ['corepack', 'yarn', 'install', '--immutable'],
-      ['yarn', 'install', '--immutable'],
-      ['npm', 'install', '--ignore-scripts'],
-      ['pnpm', 'install', '--frozen-lockfile'],
-    ]) {
-      const install = spawn('/bin/sh', [launcher, '--', ...argumentsForInstall], {
-        cwd: repoRoot,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      const output = collect(install);
-      await waitFor(
-        () => remoteSchedulingWait.test(output.stderr),
-        `a remote dependency-install admission wait (stdout=${output.stdout}; stderr=${output.stderr})`,
-      );
-      installs.push({ install, output });
-    }
-    await assert.rejects(readFile(collisionMarker), { code: 'ENOENT' });
-    await writeFile(releaseMarker, '', 'utf8');
-
-    assert.equal(await waitForExit(first), 0, firstOutput.stderr);
-    assert.equal(await waitForExit(remote), 0, remoteOutput.stderr);
-    assert.equal(await waitForExit(nodeVitest), 0, nodeVitestOutput.stderr);
-    await assert.rejects(readFile(staleWaiter), { code: 'ENOENT' });
-    for (const { install, output } of installs) {
-      assert.equal(await waitForExit(install), 0, output.stderr);
-      assert.match(
-        output.stderr,
-        remoteAdmissionEvidence,
-      );
-      assert.match(output.stdout, /remote-heavy/);
-    }
-    assert.match(firstOutput.stdout, /local-first/);
-    assert.match(remoteOutput.stdout, /remote-heavy/);
-    assert.match(remoteOutput.stderr, remoteAdmissionEvidence);
-    assert.match(nodeVitestOutput.stdout, /remote-heavy/);
-    assert.match(nodeVitestOutput.stderr, remoteAdmissionEvidence);
-    assert.match(
-      await readFile(scopeMarker, 'utf8'),
-      /--user --scope --quiet --slice=happier-jobs\.slice --nice=1[0-9] -- bash -c .*tsc.*remote-third/s,
-    );
-    assert.match(
-      await readFile(scopeMarker, 'utf8'),
-      /--user --scope --quiet --slice=happier-jobs\.slice --nice=1[0-9] -- bash -c .*'node' 'node_modules\/vitest\/vitest\.mjs' 'remote-node-vitest/s,
-    );
-    assert.deepEqual(await readdir(join(admissionRoot, 'waiters')), []);
-
-    running = spawn('/bin/sh', [launcher, '--local', '--', 'vitest', 'run', 'local-running-cancel.test.ts'], {
-      cwd: repoRoot,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const runningOutput = collect(running);
-    await waitFor(async () => {
-      try {
-        await readFile(runningMarker);
-        return true;
-      } catch {
-        return false;
-      }
-    }, 'a running heavyweight command');
-    running.kill('SIGTERM');
-    assert.equal(await waitForExit(running), 130, runningOutput.stderr);
-    await waitFor(async () => {
-      try {
-        await readFile(terminatedMarker);
-        return true;
-      } catch {
-        return false;
-      }
-    }, 'the running heavyweight child to terminate');
-    assert.deepEqual(await readdir(join(admissionRoot, 'owners')), []);
-  } finally {
-    await writeFile(releaseMarker, '', 'utf8');
-    if (cancelled && cancelled.exitCode == null) cancelled.kill('SIGTERM');
-    if (remote && remote.exitCode == null) remote.kill('SIGTERM');
-    if (nodeVitest && nodeVitest.exitCode == null) nodeVitest.kill('SIGTERM');
-    for (const { install } of installs) {
-      if (install.exitCode == null) install.kill('SIGTERM');
-    }
-    if (running && running.exitCode == null) running.kill('SIGTERM');
-    if (first.exitCode == null) first.kill('SIGTERM');
-  }
-});
-
-test('native admission uses the measured memory envelope without arbitrary pressure denials', async (t) => {
+test('native admission keeps its measured memory envelope and shares CPUs without pressure heuristics', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-cpu-saturation-'));
-  const { launcher } = await installNativeAdmissionFixture({ root });
+  const native = await installNativeAdmissionFixture({ root });
+  const { launcher } = native;
   const binDir = join(root, 'bin');
+  const cpuSamples = join(root, 'cpu-samples');
   t.after(async () => await rm(root, { recursive: true, force: true }));
   await mkdir(binDir, { recursive: true });
   await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "%s\\n" "${FIXTURE_PLATFORM:-Linux}"\n');
@@ -6895,6 +9574,7 @@ test('native admission uses the measured memory envelope without arbitrary press
   await executable(join(binDir, 'flock'), '#!/bin/sh\nexit 0\n');
   await executable(join(binDir, 'awk'), [
     '#!/bin/sh',
+    'case "$*" in */proc/loadavg*|*/proc/pressure/*) printf "sample\\n" >> "$FIXTURE_CPU_SAMPLES" ;; esac',
     'case "$*" in',
     '  */proc/loadavg*) printf "%s\\n" "${FIXTURE_RUN_QUEUE:-0}" ;;',
     '  */proc/meminfo*) printf "9437184 %s\\n" "${FIXTURE_TOTAL_MEMORY:-28311552}" ;;',
@@ -6905,20 +9585,34 @@ test('native admission uses the measured memory envelope without arbitrary press
     '',
   ].join('\n'));
   await executable(join(binDir, 'systemctl'), '#!/bin/sh\nexit 1\n');
+  // SYSTEMIC-CHALLENGE §4 step 6 replaces PSI/run-queue CPU heuristics with
+  // cores/(admitted heavy jobs+1), on Linux and Darwin alike. No owner is
+  // admitted in these fixtures, so pressure alone must not reduce four cores.
   for (const [telemetry, expectedBudget] of [
-    [{ FIXTURE_RUN_QUEUE: '12', FIXTURE_CPU_PSI: '75' }, '1'],
-    [{ FIXTURE_MEMORY_PSI: '11' }, '3'],
+    [{ FIXTURE_RUN_QUEUE: '12', FIXTURE_CPU_PSI: '75' }, '4'],
+    [{ FIXTURE_MEMORY_PSI: '11' }, '4'],
     [{ FIXTURE_TOTAL_MEMORY: '125829120' }, '4'],
     [{ GOMAXPROCS: '2' }, '2'],
-    [{ FIXTURE_PLATFORM: 'Darwin' }, 'unset'],
+    [{ FIXTURE_PLATFORM: 'Darwin' }, '4'],
   ]) {
     const result = spawnSync('/bin/sh', [launcher, '--heavyweight-admission', '--class=validation', '--machine=dedicated-worker', '--no-wait', '--', '/bin/sh', '-c', 'printf "admitted:%s" "${GOMAXPROCS-unset}"'], {
       cwd: repoRoot, encoding: 'utf8',
-      env: { ...executionNeutralEnv, HOME: root, PATH: `${binDir}:/usr/bin:/bin`, TMPDIR: root, ...telemetry },
+      env: { ...executionNeutralEnv, HOME: root, PATH: `${binDir}:/usr/bin:/bin`, TMPDIR: root, FIXTURE_CPU_SAMPLES: cpuSamples, ...telemetry },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, `admitted:${expectedBudget}`);
   }
+  await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 28311552, availableKiB: 9437184 });
+  const shared = spawnSync('/bin/sh', [launcher, '--heavyweight-admission', '--class=validation', '--machine=dedicated-worker', '--no-wait', '--', '/bin/sh', '-c', 'printf "admitted:%s" "${GOMAXPROCS-unset}"'], {
+    cwd: repoRoot, encoding: 'utf8',
+    env: { ...executionNeutralEnv, HOME: root, PATH: `${binDir}:/usr/bin:/bin`, TMPDIR: root, FIXTURE_CPU_SAMPLES: cpuSamples },
+  });
+  assert.equal(shared.status, 0, shared.stderr);
+  assert.equal(shared.stdout, 'admitted:2', 'one existing admitted owner shares four cores with the entering job');
+  assert.equal(await readFile(cpuSamples, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  }), '', 'native CPU allowance performs zero PSI/run-queue samples');
 });
 
 const exportEnvelopeCandidateSources = {
@@ -6928,7 +9622,8 @@ const exportEnvelopeCandidateSources = {
 
 test('source web export admission fits measured memory to its admitted thread count', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-export-envelope-'));
-  const { launcher } = await installNativeAdmissionFixture({ root, ...exportEnvelopeCandidateSources });
+  const native = await installNativeAdmissionFixture({ root, ...exportEnvelopeCandidateSources });
+  const { launcher } = native;
   const { resolveHeavyweightMemoryFloorKiB } = await import(exportEnvelopeCandidateSources.commandPolicySourcePath
     ?? new URL('./utils/dev_targets/remote_commands.mjs', import.meta.url));
   const binDir = join(root, 'bin');
@@ -6942,26 +9637,24 @@ test('source web export admission fits measured memory to its admitted thread co
     '  *) exec /usr/bin/awk "$@" ;;',
     'esac', '',
   ].join('\n'));
-  const payload = [
-    '. "$1"',
-    'for owner in "$HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT"/owners/*; do',
-    '  threads=unknown; if [ -r "$owner/workers" ]; then read -r threads < "$owner/workers" || exit 98; fi',
-    '  printf "%s,%s,%s" "$GOMAXPROCS" "$threads" "$(heavyweight_memory_floor_kib source-web-export worker "$threads")"',
-    'done',
-  ].join('\n');
+  const payload = 'printf "%s,%s" "$GOMAXPROCS" "$HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB"';
   for (const [memoryGiB, cpuBudget, override, expectedThreads, expectedGiB, custody, expectedStatus = 0] of [
-    [26, 47, '', 8, 14, false],
-    [125, 47, '', 8, 14, false],
-    [26, 8, '', 8, 14, false],
-    [26, 47, '8', 8, 14, false],
-    [125, 47, '47', 47, 33, false],
-    [26.7, 47, '', 8, 14, true],
-    [13, 47, '', 6, 13, false],
-    [10, 47, '', 2, 10, false],
-    [10, 1, '', 1, 10, false],
-    [9, 47, '', null, 10, false, 1],
-    [125, 2, '0', null, 33, false],
+    // Owner Q1: measured peaks rounded up without the former blanket margin.
+    [26, 47, '', 8, 13, false],
+    [125, 47, '', 8, 13, false],
+    [26, 8, '', 8, 13, false],
+    [26, 47, '8', 8, 13, false],
+    [125, 47, '47', 47, 32, false],
+    [26.7, 47, '', 8, 13, true],
+    [13, 47, '', 8, 13, false],
+    [10, 47, '', 4, 10, false],
+    [10, 1, '', 1, 8, false],
+    [8, 47, '', 1, 8, false],
+    [7, 47, '', null, 8, false, 75],
+    [125, 2, '0', null, 32, false],
   ]) {
+    await native.setMemoryObservation({ availableMemoryKiB: Math.floor(memoryGiB * 1024 * 1024),
+      totalMemoryKiB: Math.floor(memoryGiB * 1024 * 1024) });
     const result = spawnSync('/bin/sh', [launcher, '--heavyweight-admission', '--class=source-web-export',
       '--machine=dedicated-worker', '--no-wait', ...(custody ? ['--workspace-locks=[]'] : []), '--', '/bin/sh', '-c', payload, 'probe',
       join(root, 'native-owner/apps/stack/scripts/utils/dev_targets/native_command_policy.sh')], {
@@ -6973,11 +9666,11 @@ test('source web export admission fits measured memory to its admitted thread co
     assert.equal(result.status, expectedStatus, result.stderr);
     if (expectedStatus !== 0) {
       assert.equal(result.stdout, '');
-      assert.match(result.stderr, /requires=10485760 KiB/);
+      assert.match(result.stderr, /capacity|CAPACITY/);
       continue;
     }
     const expectedCpuBudget = override ? cpuBudget : expectedThreads;
-    assert.equal(result.stdout, `${expectedCpuBudget},${expectedThreads ?? 'unknown'},${expectedGiB * 1024 * 1024}`);
+    assert.equal(result.stdout, `${expectedCpuBudget},${expectedGiB * 1024 * 1024}`);
     assert.equal(resolveHeavyweightMemoryFloorKiB('source-web-export', { workers: expectedThreads ?? undefined }),
       expectedGiB * 1024 * 1024);
   }
@@ -6985,12 +9678,16 @@ test('source web export admission fits measured memory to its admitted thread co
 
 test('source web export peers account their admitted thread envelopes once', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-export-envelope-peers-'));
-  const { launcher, admissionRoot } = await installNativeAdmissionFixture({ root, ...exportEnvelopeCandidateSources });
+  const native = await installNativeAdmissionFixture({ root, ...exportEnvelopeCandidateSources });
+  const { launcher } = native;
   const binDir = join(root, 'bin');
   const release = join(root, 'release');
+  const { resolveHeavyweightMemoryFloorKiB } = await import(exportEnvelopeCandidateSources.commandPolicySourcePath
+    ?? new URL('./utils/dev_targets/remote_commands.mjs', import.meta.url));
+  const peerReservationKiB = 2 * resolveHeavyweightMemoryFloorKiB('source-web-export', { workers: 8 });
   await mkdir(binDir, { recursive: true });
   await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
-  await executable(join(binDir, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "29360128 29360128\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
+  await executable(join(binDir, 'awk'), `#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "${peerReservationKiB} ${peerReservationKiB}\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n`);
   const env = { ...executionNeutralEnv, HOME: root, PATH: `${binDir}:/usr/bin:/bin`, TMPDIR: root,
     GOMAXPROCS: '8', HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '' };
   const jobs = [];
@@ -7015,12 +9712,13 @@ test('source web export peers account their admitted thread envelopes once', asy
     }
     assert.equal(observed, '8', stderr);
   }
-  assert.equal((await readdir(join(admissionRoot, 'owners'))).length, 2);
+  assert.equal((await native.brokerStatus()).activeCount, 2);
+  assert.equal((await native.brokerStatus()).reservedMemoryKiB, peerReservationKiB);
   const third = spawnSync('/bin/sh', [launcher, '--heavyweight-admission', '--class=validation',
     '--machine=dedicated-worker', '--no-wait', '--', '/bin/sh', '-c', 'exit 99'],
   { cwd: repoRoot, env, encoding: 'utf8' });
   assert.equal(third.status, 75, third.stderr);
-  assert.match(third.stderr, /reserved-memory=29360128/);
+  assert.equal((await native.brokerStatus()).reservedMemoryKiB, peerReservationKiB);
 });
 
 test('native launcher does not derive a fixed heavyweight job count from the worker profile', async (t) => {
@@ -7122,445 +9820,6 @@ test('native launcher does not derive a fixed heavyweight job count from the wor
   }
 });
 
-test('native admission reaps dead waiters and owners on a check even when memory prevents admission', {
-  skip: process.platform !== 'linux',
-}, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-dead-admission-records-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const fixture = await installNativeAdmissionFixture({ root });
-  const bin = join(root, 'bin');
-  await mkdir(bin);
-  await executable(join(bin, 'awk'), '#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "1048576 28311552\\n" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n');
-  const processStat = await readFile(`/proc/${process.pid}/stat`, 'utf8');
-  const token = processStat.slice(processStat.lastIndexOf(') ') + 2).trim().split(/\s+/)[19];
-  const deadWaiter = join(fixture.admissionRoot, 'waiters/99999998-1');
-  const deadOwner = join(fixture.admissionRoot, 'owners/99999999-1');
-  const liveWaiter = join(fixture.admissionRoot, `waiters/${process.pid}-${token}`);
-  const reusedOwner = join(fixture.admissionRoot, `owners/${process.pid}-${Number(token) + 1}`);
-  const reusedWaiter = join(fixture.admissionRoot, `waiters/${process.pid}-${Number(token) + 1}`);
-  await mkdir(join(fixture.admissionRoot, 'waiters'), { recursive: true });
-  await mkdir(deadOwner, { recursive: true });
-  await mkdir(reusedOwner, { recursive: true });
-  await writeFile(join(reusedOwner, 'process'), `${process.pid} ${Number(token) + 1}\n`);
-  await writeFile(join(reusedOwner, 'class'), 'runtime-build\n');
-  await writeFile(reusedWaiter, `${process.pid} ${Number(token) + 1} 1 runtime-build 0\n`);
-  await writeFile(join(deadOwner, 'process'), '99999999 1\n');
-  await writeFile(join(deadOwner, 'class'), 'runtime-build\n');
-  await writeFile(deadWaiter, '99999998 1 1 runtime-build 0\n');
-  await writeFile(liveWaiter, `${process.pid} ${token} 2 runtime-build 0\n`);
-  const result = spawnSync('/bin/sh', [fixture.launcher, '--heavyweight-admission', '--class=validation',
-    '--machine=fixture', '--no-wait', '--', '/usr/bin/printf', 'must not run'], {
-    cwd: repoRoot, encoding: 'utf8', env: { ...executionNeutralEnv, PATH: `${bin}:/usr/bin:/bin` },
-  });
-  assert.equal(result.status, 75, result.stderr);
-  assert.equal(result.stdout, '');
-  await assert.rejects(access(deadOwner), { code: 'ENOENT' });
-  await assert.rejects(access(deadWaiter), { code: 'ENOENT' });
-  await assert.rejects(access(reusedOwner), { code: 'ENOENT' });
-  await assert.rejects(access(reusedWaiter), { code: 'ENOENT' });
-  assert.equal(await readFile(liveWaiter, 'utf8'), `${process.pid} ${token} 2 runtime-build 0\n`, 'live queue age and backfill stay intact');
-  await mkdir(deadOwner, { recursive: true });
-  await writeFile(join(deadOwner, 'process'), '99999999 1\n');
-  await writeFile(deadWaiter, '99999998 1 1 runtime-build 0\n');
-  const checked = spawnSync('/bin/sh', [fixture.launcher, '--heavyweight-admission-check', '--class=validation', '--machine=fixture'], {
-    cwd: repoRoot, encoding: 'utf8', env: { ...executionNeutralEnv, PATH: `${bin}:/usr/bin:/bin` },
-  });
-  assert.equal(checked.status, 1, checked.stderr);
-  await assert.rejects(access(deadOwner), { code: 'ENOENT' });
-  await assert.rejects(access(deadWaiter), { code: 'ENOENT' });
-  assert.equal(await readFile(liveWaiter, 'utf8'), `${process.pid} ${token} 2 runtime-build 0\n`);
-});
-
-test('native launcher does not admit a newer heavyweight waiter ahead of an older fitting live waiter', {
-  skip: process.platform !== 'linux',
-}, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-heavyweight-fairness-'));
-  const { launcher, admissionRoot } = await installNativeAdmissionFixture({ root });
-  const binDir = join(root, 'bin');
-  const marker = join(root, 'admitted');
-  t.after(async () => await rm(root, { recursive: true, force: true }));
-
-  await mkdir(binDir, { recursive: true });
-  await mkdir(join(admissionRoot, 'waiters'), { recursive: true });
-  await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
-  await executable(join(binDir, 'getconf'), '#!/bin/sh\nprintf "4\\n"\n');
-  await executable(join(binDir, 'awk'), [
-    '#!/bin/sh',
-    'case "$*" in',
-    '  */proc/loadavg*) printf "0\\n" ;;',
-    '  */proc/meminfo*) case "$1" in *MemAvailable*) printf "16777216 25165824\\n" ;; *) printf "25165824\\n" ;; esac ;;',
-    '  */proc/pressure/memory*) printf "0\\n" ;;',
-    '  *) exec /usr/bin/awk "$@" ;;',
-    'esac',
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'systemctl'), '#!/bin/sh\nexit 1\n');
-  await executable(join(binDir, 'record'), '#!/bin/sh\n: > "$ADMITTED_MARKER"\n');
-
-  const stat = await readFile(`/proc/${process.pid}/stat`, 'utf8');
-  const processStartToken = stat.slice(stat.lastIndexOf(') ') + 2).trim().split(/\s+/)[19];
-  const olderWaiter = join(admissionRoot, 'waiters', `${process.pid}-${processStartToken}`);
-  await writeFile(olderWaiter, `${process.pid} ${processStartToken} 1 validation 0\n`, 'utf8');
-
-  const child = spawn('/bin/sh', [
-    launcher,
-    '--heavyweight-admission',
-    '--class=validation',
-    '--machine=fair-worker',
-    '--',
-    'record',
-  ], {
-    cwd: repoRoot,
-    env: {
-      ...executionNeutralEnv,
-      HOME: root,
-      PATH: `${binDir}:/usr/bin:/bin`,
-      TMPDIR: root,
-      ADMITTED_MARKER: marker,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let stderr = '';
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
-  try {
-    await new Promise((resolveWait) => setTimeout(resolveWait, 500));
-    assert.equal(child.exitCode, null, stderr);
-    await assert.rejects(readFile(marker), { code: 'ENOENT' });
-
-    await rm(olderWaiter);
-    const exitCode = await new Promise((resolveExit) => child.once('exit', resolveExit));
-    assert.equal(exitCode, 0, stderr);
-    await readFile(marker);
-  } finally {
-    if (child.exitCode == null) child.kill('SIGTERM');
-  }
-});
-
-test('native launcher reuses a validated parent heavyweight reservation only for the canonical host authority', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-heavyweight-reentrant-'));
-  const { launcher, admissionRoot } = await installNativeAdmissionFixture({ root });
-  const binDir = join(root, 'bin');
-  const otherAdmissionRoot = join(root, 'other', '.happier', 'heavyweight-admission-v1');
-  const outerScript = join(root, 'outer.sh');
-  const inheritedMarker = join(root, 'inherited-token');
-  const aliasMarker = join(root, 'alias-token');
-  const nestedSliceMarker = join(root, 'nested-slice');
-  const outerReady = join(root, 'outer-ready');
-  const releaseMarker = join(root, 'release');
-  t.after(async () => await rm(root, { recursive: true, force: true }));
-
-  await mkdir(binDir, { recursive: true });
-  await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
-  await executable(join(binDir, 'getconf'), '#!/bin/sh\nprintf "4\\n"\n');
-  await executable(join(binDir, 'awk'), [
-    '#!/bin/sh',
-    'case "$*" in',
-    '  */proc/loadavg*) printf "0\\n" ;;',
-    '  */proc/meminfo*) case "$1" in *MemAvailable*) printf "16777216 25165824\\n" ;; *) printf "25165824\\n" ;; esac ;;',
-    '  */proc/pressure/memory*) printf "0\\n" ;;',
-    '  *) exec /usr/bin/awk "$@" ;;',
-    'esac',
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'systemctl'), '#!/bin/sh\ncase "$*" in *show-environment*) exit 0 ;; *happier-jobs.slice*) printf "loaded\\n" ;; *) exit 1 ;; esac\n');
-  await executable(join(binDir, 'systemd-run'), [
-    '#!/bin/sh',
-    'while [ "$#" -gt 0 ]; do',
-    '  case "$1" in --slice=*) export HSTACK_TEST_SLICE=${1#--slice=} ;; --) shift; break ;; esac',
-    '  shift',
-    'done',
-    'exec "$@"',
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'vitest'), '#!/bin/sh\nprintf "%s\\n" "$HSTACK_TEST_SLICE" > "$NESTED_SLICE_MARKER"\n');
-  await executable(join(binDir, 'sed'), [
-    '#!/bin/sh',
-    // The systemd adapter above owns the simulated kernel placement. Do not
-    // borrow the enclosing runner's real jobs cgroup for this OS fixture.
-    'case "$*" in *"/proc/self/cgroup") printf "/user.slice/%s/fixture.scope\\n" "${HSTACK_TEST_SLICE-unscoped}" ;; *) exec /usr/bin/sed "$@" ;; esac',
-    '',
-  ].join('\n'));
-  await executable(outerScript, [
-    '#!/bin/sh',
-    'set -eu',
-    'printf "%s|%s|%s\\n" "$HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN" "$HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT" "$HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE" > "$INHERITED_MARKER"',
-    `"${launcher}" --heavyweight-admission --admission-root="${otherAdmissionRoot}" --machine=another-label-for-this-worker -- /bin/sh -c 'printf "%s\\n" "$HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN"' > "$ALIAS_MARKER"`,
-    `HSTACK_TEST_SLICE=happier-critical.slice HAPPIER_HSTACK_DISPATCH_CONTROL=1 HAPPIER_DEV_TARGET_EXECUTION=1 "${launcher}" -- vitest run nested-reentrant.test.ts`,
-    ': > "$OUTER_READY"',
-    'while [ ! -e "$RELEASE_MARKER" ]; do sleep 0.02; done',
-    '',
-  ].join('\n'));
-
-  const env = {
-    ...executionNeutralEnv,
-    HOME: root,
-    PATH: `${binDir}:/usr/bin:/bin`,
-    TMPDIR: root,
-    INHERITED_MARKER: inheritedMarker,
-    ALIAS_MARKER: aliasMarker,
-    NESTED_SLICE_MARKER: nestedSliceMarker,
-    OUTER_READY: outerReady,
-    RELEASE_MARKER: releaseMarker,
-  };
-  const waitForFile = async (path, label) => {
-    for (let attempt = 0; attempt < 250; attempt += 1) {
-      try {
-        await readFile(path);
-        return;
-      } catch {
-        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-      }
-    }
-    throw new Error(`timed out waiting for ${label}`);
-  };
-  const waitForExit = async (child) => {
-    if (child.exitCode != null) return child.exitCode;
-    return await new Promise((resolveExit) => child.once('exit', resolveExit));
-  };
-  const runAdmission = ({ rootPath, machine, token, inheritedRoot = rootPath, inheritedMachine = machine }) => spawn('/bin/sh', [
-    launcher,
-    '--heavyweight-admission',
-    `--admission-root=${rootPath}`,
-    '--class=validation',
-    `--machine=${machine}`,
-    '--',
-    '/bin/sh',
-    '-c',
-    'printf "%s\\n" "$HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN"',
-  ], {
-    cwd: repoRoot,
-    env: {
-      ...env,
-      HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: token,
-      HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: inheritedRoot,
-      HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: inheritedMachine,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  const outer = spawn('/bin/sh', [
-    launcher,
-    '--heavyweight-admission',
-    `--admission-root=${admissionRoot}`,
-    '--class=validation',
-    '--machine=machine-a',
-    '--',
-    outerScript,
-  ], { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let stale;
-  let crossMachine;
-  let crossRoot;
-  try {
-    await waitForFile(outerReady, 'the outer admission after its nested invocation');
-    assert.equal((await readFile(nestedSliceMarker, 'utf8')).trim(), 'happier-jobs.slice');
-    const inherited = (await readFile(inheritedMarker, 'utf8')).trim().split('|');
-    assert.match(inherited[0], /^[0-9]+:[0-9]+$/);
-    assert.equal(inherited[1], admissionRoot);
-    assert.ok(inherited[2]);
-    const [ownerIdentity] = await readdir(join(admissionRoot, 'owners'));
-    const [ownerPid, ownerToken] = (await readFile(join(admissionRoot, 'owners', ownerIdentity, 'process'), 'utf8')).trim().split(' ');
-    assert.equal(inherited[0], `${ownerPid}:${ownerToken}`);
-
-    assert.equal((await readFile(aliasMarker, 'utf8')).trim(), inherited[0], 'caller labels and private root arguments cannot split a validated descendant owner');
-
-    stale = runAdmission({
-      rootPath: admissionRoot,
-      machine: 'machine-a',
-      token: `${ownerPid}:0`,
-      inheritedMachine: inherited[2],
-    });
-    let staleStdout = '';
-    stale.stdout.on('data', (chunk) => { staleStdout += chunk; });
-    assert.equal(await waitForExit(stale), 0);
-    assert.notEqual(staleStdout.trim(), `${ownerPid}:${ownerToken}`);
-    crossMachine = runAdmission({
-      rootPath: admissionRoot,
-      machine: 'machine-b',
-      token: `${ownerPid}:${ownerToken}`,
-      inheritedMachine: 'machine-b',
-    });
-    let crossMachineStdout = '';
-    crossMachine.stdout.on('data', (chunk) => { crossMachineStdout += chunk; });
-    assert.equal(await waitForExit(crossMachine), 0);
-    assert.notEqual(crossMachineStdout.trim(), `${ownerPid}:${ownerToken}`);
-    crossRoot = runAdmission({
-      rootPath: otherAdmissionRoot,
-      machine: 'machine-a',
-      token: `${ownerPid}:${ownerToken}`,
-      inheritedRoot: otherAdmissionRoot,
-      inheritedMachine: inherited[2],
-    });
-    let crossRootStdout = '';
-    crossRoot.stdout.on('data', (chunk) => { crossRootStdout += chunk; });
-    assert.equal(await waitForExit(crossRoot), 0);
-    assert.notEqual(crossRootStdout.trim(), `${ownerPid}:${ownerToken}`);
-    assert.equal(outer.exitCode, null);
-    assert.equal(await readdir(join(admissionRoot, 'owners')).then((entries) => entries.length), 1);
-
-    await writeFile(releaseMarker, '', 'utf8');
-    assert.equal(await waitForExit(outer), 0);
-    assert.equal(await waitForExit(stale), 0);
-    assert.equal(await waitForExit(crossMachine), 0);
-  } finally {
-    await writeFile(releaseMarker, '', 'utf8');
-    for (const child of [outer, stale, crossMachine, crossRoot]) {
-      if (child && child.exitCode == null) child.kill('SIGTERM');
-    }
-  }
-});
-
-test('native launcher never removes a successor heavyweight admission lock while reclaiming stale state', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-heavyweight-lock-successor-'));
-  const { launcher, admissionRoot } = await installNativeAdmissionFixture({ root });
-  const binDir = join(root, 'bin');
-  const lockPath = join(admissionRoot, 'lock');
-  const disappearanceMarker = join(root, 'successor-lock-disappeared');
-  t.after(async () => await rm(root, { recursive: true, force: true }));
-
-  await mkdir(binDir, { recursive: true });
-  await mkdir(join(admissionRoot, 'owners'), { recursive: true });
-  await mkdir(join(admissionRoot, 'waiters'), { recursive: true });
-  await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
-  await executable(join(binDir, 'getconf'), '#!/bin/sh\nprintf "4\\n"\n');
-  await executable(join(binDir, 'awk'), [
-    '#!/bin/sh',
-    'case "$*" in',
-    '  */proc/loadavg*) printf "0\\n" ;;',
-    '  */proc/meminfo*) case "$1" in *MemAvailable*) printf "16777216 25165824\\n" ;; *) printf "25165824\\n" ;; esac ;;',
-    '  */proc/pressure/memory*) printf "1.4\\n" ;;',
-    '  *) exec /usr/bin/awk "$@" ;;',
-    'esac',
-    '',
-  ].join('\n'));
-  await executable(join(binDir, 'rm'), [
-    '#!/bin/sh',
-    'case " $* " in',
-    '  *" $HEAVYWEIGHT_LOCK_PATH "*)',
-    '    if [ ! -e "$DISAPPEARANCE_MARKER" ]; then',
-    '      /bin/rm -f -- "$HEAVYWEIGHT_LOCK_PATH"',
-    '      printf "%s -\\n" "$SUCCESSOR_PID" > "$HEAVYWEIGHT_LOCK_PATH"',
-    '      /bin/rm -f -- "$HEAVYWEIGHT_LOCK_PATH"',
-    '      : > "$DISAPPEARANCE_MARKER"',
-    '      exit 0',
-    '    fi',
-    '    ;;',
-    'esac',
-    'exec /bin/rm "$@"',
-    '',
-  ].join('\n'));
-  await writeFile(lockPath, '999999 stale\n', 'utf8');
-  const successor = spawn('/bin/sh', ['-c', 'sleep 10'], { stdio: 'ignore' });
-  const result = spawnSync('/bin/sh', [
-    launcher,
-    '--heavyweight-admission',
-    '--class=validation',
-    '--machine=successor-race',
-    '--',
-    '/usr/bin/true',
-  ], {
-    cwd: repoRoot,
-    env: {
-      ...executionNeutralEnv,
-      HOME: root,
-      PATH: `${binDir}:/usr/bin:/bin`,
-      TMPDIR: root,
-      HEAVYWEIGHT_LOCK_PATH: lockPath,
-      DISAPPEARANCE_MARKER: disappearanceMarker,
-      SUCCESSOR_PID: String(successor.pid),
-    },
-    encoding: 'utf8',
-    timeout: 10_000,
-  });
-  try {
-    assert.equal(result.status, 0, result.stderr);
-    await assert.rejects(readFile(disappearanceMarker), { code: 'ENOENT' });
-  } finally {
-    if (successor.exitCode == null) successor.kill('SIGTERM');
-  }
-});
-
-test('native launcher waits in the kernel for a contended heavyweight lock and stays cancellable', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-heavyweight-lock-backoff-'));
-  const { launcher, admissionRoot } = await installNativeAdmissionFixture({ root });
-  const binDir = join(root, 'bin');
-  const lockPath = join(admissionRoot, 'lock');
-  const lockAttempts = join(root, 'lock-attempts');
-  const holderReady = join(root, 'holder-ready');
-  t.after(async () => await rm(root, { recursive: true, force: true }));
-
-  await mkdir(binDir, { recursive: true });
-  await mkdir(join(admissionRoot, 'owners'), { recursive: true });
-  await mkdir(join(admissionRoot, 'waiters'), { recursive: true });
-  await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Linux\\n"\n');
-  await executable(join(binDir, 'getconf'), '#!/bin/sh\nprintf "4\\n"\n');
-  await executable(join(binDir, 'flock'), [
-    '#!/bin/sh',
-    'printf "x\\n" >> "$FLOCK_ATTEMPTS"',
-    'exec /usr/bin/flock "$@"',
-    '',
-  ].join('\n'));
-  const holder = spawn('/bin/sh', [
-    '-c',
-    'exec 9>>"$1"; /usr/bin/flock -x 9; : > "$2"; sleep 10',
-    'lock-holder',
-    lockPath,
-    holderReady,
-  ], { stdio: 'ignore' });
-  for (let attempt = 0; attempt < 250; attempt += 1) {
-    try {
-      await readFile(holderReady);
-      break;
-    } catch {
-      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-    }
-  }
-  await readFile(holderReady);
-  const env = {
-    ...executionNeutralEnv,
-    HOME: root,
-    FLOCK_ATTEMPTS: lockAttempts,
-    PATH: `${binDir}:/usr/bin:/bin`,
-    TMPDIR: root,
-  };
-  const waiter = spawn('/bin/sh', [
-    launcher,
-    '--heavyweight-admission',
-    '--class=validation',
-    '--machine=lock-backoff',
-    '--',
-    '/usr/bin/true',
-  ], {
-    cwd: repoRoot,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const waitForExit = async (child) => {
-    if (child.exitCode != null) return child.exitCode;
-    return await new Promise((resolveExit) => child.once('exit', resolveExit));
-  };
-  try {
-    for (let attempt = 0; attempt < 250; attempt += 1) {
-      try {
-        await readFile(lockAttempts);
-        break;
-      } catch {
-        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-      }
-    }
-    await new Promise((resolveWait) => setTimeout(resolveWait, 2_200));
-    const attempts = (await readFile(lockAttempts, 'utf8')).trim().split('\n').filter(Boolean).length;
-    assert.equal(holder.exitCode, null);
-    await readFile(lockPath);
-    assert.equal(attempts, 1, 'the waiter joins the kernel queue once instead of polling the lock');
-    assert.equal(waiter.exitCode, null);
-    waiter.kill('SIGTERM');
-    assert.equal(await waitForExit(waiter), 130);
-  } finally {
-    if (waiter.exitCode == null) waiter.kill('SIGTERM');
-    if (holder.exitCode == null) holder.kill('SIGTERM');
-  }
-});
-
 test('native launcher scopes admitted Linux work only when the systemd user slice is ready', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-heavyweight-scope-'));
   const { launcher } = await installNativeAdmissionFixture({ root });
@@ -7589,7 +9848,17 @@ test('native launcher scopes admitted Linux work only when the systemd user slic
       'esac',
       '',
     ].join('\n'));
-    await executable(join(binDir, 'scoped-command'), '#!/bin/sh\nprintf "%s\\n" "$1" > "$SCOPED_MARKER"\n');
+    await executable(join(binDir, 'scoped-command'), '#!/bin/sh\nprintf "%s\\n" "$1" > "$SCOPED_MARKER"\nprintf "%s\\n" "$TEST_EFFECTIVE_NICE" > "$SCOPED_MARKER.nice"\n');
+    await executable(join(binDir, 'rg'), '#!/bin/sh\nprintf "%s\\n" "$TEST_EFFECTIVE_NICE" > "$SCOPED_MARKER.nice"\n');
+    await executable(join(binDir, 'sed'), [
+      '#!/bin/sh',
+      'case "$*" in *"/proc/self/cgroup") printf "%s\\n" "${TEST_CURRENT_CGROUP-/user.slice/unscoped}" ;; *) exec /usr/bin/sed "$@" ;; esac',
+      '',
+    ].join('\n'));
+    // Scheduling tools and procfs are genuine OS boundaries. Observe the
+    // priority received by the payload, independent of the test runner's nice.
+    await executable(join(binDir, 'ps'), '#!/bin/sh\ncase "$*" in "-o ni= -p "*) printf "%s\\n" "$TEST_EFFECTIVE_NICE" ;; *) exec /usr/bin/ps "$@" ;; esac\n');
+    await executable(join(binDir, 'nice'), '#!/bin/sh\nshift; adjustment=$1; shift; TEST_EFFECTIVE_NICE=$((TEST_EFFECTIVE_NICE + adjustment)); [ "$TEST_EFFECTIVE_NICE" -le 19 ] || TEST_EFFECTIVE_NICE=19; export TEST_EFFECTIVE_NICE; exec "$@"\n');
   }
   await executable(join(readyBin, 'systemctl'), [
     '#!/bin/sh',
@@ -7606,6 +9875,7 @@ test('native launcher scopes admitted Linux work only when the systemd user slic
     'unit=; slice=; literal_arguments=0',
     'while [ "$#" -gt 0 ]; do',
     '  case "$1" in --expand-environment=no) literal_arguments=1 ;; --unit=*) unit=${1#--unit=} ;; --slice=*) slice=${1#--slice=} ;; --nice=*) if [ "${1#--nice=}" -lt "${TEST_INHERITED_NICE:-0}" ]; then printf "Failed to set nice level: Permission denied\\n" >&2; exit 1; fi ;; esac',
+    '  case "$1" in --nice=*) TEST_EFFECTIVE_NICE=${1#--nice=}; export TEST_EFFECTIVE_NICE ;; esac',
     '  [ "$1" = -- ] && { shift; break; }',
     '  shift',
     'done',
@@ -7620,16 +9890,11 @@ test('native launcher scopes admitted Linux work only when the systemd user slic
     'exec "$@"',
     '',
   ].join('\n'));
-  await executable(join(readyBin, 'sed'), [
-    '#!/bin/sh',
-    'case "$*" in *"/proc/self/cgroup") printf "%s\\n" "${TEST_CURRENT_CGROUP-/user.slice/unscoped}" ;; *) exec /usr/bin/sed "$@" ;; esac',
-    '',
-  ].join('\n'));
   // OS boundary: systemd cannot raise an unprivileged child's inherited priority.
   await executable(join(readyBin, 'ps'), [
     '#!/bin/sh',
     'case "$*" in',
-    '  "-o ni= -p "*) printf "%s\\n" "${TEST_INHERITED_NICE:-0}" ;;',
+    '  "-o ni= -p "*) printf "%s\\n" "${TEST_EFFECTIVE_NICE:-0}" ;;',
     '  *) exec /usr/bin/ps "$@" ;;',
     'esac',
     '',
@@ -7642,9 +9907,9 @@ test('native launcher scopes admitted Linux work only when the systemd user slic
     '',
   ].join('\n'));
 
-  const run = (binDir, home, marker, { inheritedNice = 0, protectedLocal = false, command, literalProbe = false } = {}) => spawnSync('/bin/sh', [
+  const run = (binDir, home, marker, { inheritedNice = 0, protectedLocal = false, local = false, command, literalProbe = false } = {}) => spawnSync('/bin/sh', [
     launcher,
-    ...(protectedLocal ? ['--local'] : [
+    ...(protectedLocal || local ? ['--local'] : [
       '--heavyweight-admission',
       '--class=validation',
       '--machine=scope-profile',
@@ -7657,6 +9922,7 @@ test('native launcher scopes admitted Linux work only when the systemd user slic
       ...executionNeutralEnv,
       HOME: home,
       TEST_INHERITED_NICE: String(inheritedNice),
+      TEST_EFFECTIVE_NICE: String(inheritedNice),
       ...(literalProbe ? { TEST_LITERAL_SCOPE_PROBE: '1', TEST_SCOPE_EXPANSIONS: join(root, 'scope-expansions'), GOMAXPROCS: '7' } : {}),
       ...(protectedLocal ? { HAPPIER_HSTACK_DISPATCH_CONTROL: '1' } : {}),
       SCOPED_MARKER: marker,
@@ -7683,6 +9949,19 @@ test('native launcher scopes admitted Linux work only when the systemd user slic
   assert.equal(fallback.status, 0, fallback.stderr);
   assert.equal(await readFile(fallbackMarker, 'utf8'), 'fallback\n');
   await assert.rejects(readFile(fallbackScopeAttempt), { code: 'ENOENT' });
+  assert.equal((await readFile(fallbackMarker + '.nice', 'utf8')).trim(), '10',
+    'admitted work keeps the background priority when the user manager is unavailable');
+
+  for (const binDir of [readyBin, fallbackBin]) {
+    for (const inheritedNice of [0, 5, 19]) {
+      const local = run(binDir, join(root, 'local-priority-home'), scopedMarker, {
+        local: true, inheritedNice, command: ['rg', 'needle'],
+      });
+      assert.equal(local.status, 0, local.stderr);
+      assert.equal((await readFile(scopedMarker + '.nice', 'utf8')).trim(), String(Math.max(10, inheritedNice)),
+        'explicit local source work gets the same priority floor without a dispatch-control marker');
+    }
+  }
 
   const literal = run(readyBin, join(root, 'literal-home'), scopedMarker, {
     literalProbe: true,
@@ -7716,6 +9995,8 @@ test('native launcher scopes admitted Linux work only when the systemd user slic
     const scopes = (await readFile(scopeInvocations, 'utf8')).trim().split('\n');
     assert.equal(scopes.length, throughCriticalScope ? 3 : 1);
     assert.equal(scopes.at(-1).split('|')[1], 'happier-jobs.slice');
+    assert.equal((await readFile(scopedMarker + '.nice', 'utf8')).trim(), '10',
+      'nested admitted launches do not accumulate relative nice adjustments');
   }
 });
 
@@ -7726,4 +10007,85 @@ test('Windows launcher is explicitly local-only and does not start the Node rout
   assert.match(cmd, /powershell/i);
   assert.doesNotMatch(powershell, /HAPPIER_PREFERRED_EXECUTION/);
   assert.match(powershell, /\$invocation\[0\] -eq '--local'/);
+});
+
+
+for (const [kind, args, reusable] of [
+  ['ordinary', ['probe-command'], false],
+  ['search', ['rg', 'needle', 'apps/stack/scripts/utils'], false],
+  ['test', ['vitest', 'run', 'fixture.test.ts'], false],
+  // Identical typechecks share one fresh follower run (2026-11-16: 6 concurrent
+  // apps/ui typecheck:local requests from different lanes, each 15-40 GiB).
+  ['compiler', ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/cli/tsconfig.source.json'], true],
+  ['entry-loads', ['node', 'apps/stack/scripts/perf/entry-load.mjs'], true],
+]) test(`coalescing process cost: ${kind}`, { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await memoryRoutingFixture(t, {
+    availableKiB: 40000000, totalKiB: 45000000,
+    roomyAvailableKiB: 40000000, roomyTotalKiB: 45000000,
+  });
+  await executable(join(fixture.binDir, 'uname'), '#!/bin/sh\nprintf \"Linux\\n\"\n');
+  delete fixture.invocation.env.HAPPIER_CONTROLLER_COALESCED;
+  delete fixture.invocation.env.HSTACK_EXEC_CONTROLLER_LIFELINE;
+  const counter = join(fixture.root, 'coalescing-processes');
+  const preload = join(fixture.root, 'count-coalescing.cjs');
+  await writeFile(preload, `if (process.argv[1]?.endsWith('/controller_coalescing.mjs')) {
+    require('node:fs').appendFileSync(process.env.COALESCING_PROCESS_COUNT,
+      (process.argv[2] === '--serve' ? 'owner' : 'client') + '\\n');
+  }`);
+  Object.assign(fixture.invocation.env, {
+    NODE_OPTIONS: `--require=${preload}`, COALESCING_PROCESS_COUNT: counter,
+  });
+  const counts = async () => (await readFile(counter, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean);
+  const result = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /remote:/);
+  const started = await counts();
+  if (!reusable) assert.deepEqual(started, [], `${kind} must start zero coalescing clients and owners`);
+  else {
+    assert.equal(started.filter(processKind => processKind === 'client').length, 1);
+    // An already resident owner may serve this client; only startup is counted.
+    assert.ok(started.filter(processKind => processKind === 'owner').length <= 1);
+  }
+});
+
+
+test('native cargo dispatch resolves worker CARGO_HOME outside login PATH', async t => {
+  const fixture = await memoryRoutingFixture(t);
+  const native = await installNativeAdmissionFixture({ root: fixture.root });
+  const workerRepo = resolve(native.launcher, '../../../..');
+  await mkdir(join(workerRepo, 'packages/iroh-native/scripts'), { recursive: true });
+  await writeFile(join(workerRepo, 'packages/iroh-native/scripts/ensure-rust-toolchain.mjs'),
+    await readFile(join(repoRoot, 'packages/iroh-native/scripts/ensure-rust-toolchain.mjs')));
+  const projection = join(fixture.stackDir, 'dev-target-exec-v1.sh');
+  await writeNativeProjectionFixture(projection, (await readFile(projection, 'utf8'))
+    .replace(/^target_2_repo_dir=.*$/m, `target_2_repo_dir='${workerRepo}'`)
+    .replace(/^target_2_executor_repo_dir=.*$/m, `target_2_executor_repo_dir='${workerRepo}'`));
+  await executable(join(fixture.binDir, 'node'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
+  const cargoHome = join(fixture.root, 'worker cargo home');
+  await mkdir(join(cargoHome, 'bin'), { recursive: true });
+  await executable(join(cargoHome, 'bin/cargo'), '#!/bin/sh\nprintf "cargo worker-fixture\\n"\n');
+  // SSH is the OS boundary: evaluate the actual generated probe and payload.
+  await executable(join(fixture.binDir, 'ssh'), `#!/bin/sh
+for argument in "$@"; do remote=$argument; done
+case "$*" in *-O\\ check*|*-MNf*) exit 0 ;; esac
+/bin/sh -c "$remote" 2>> "$WORKER_ERRORS"
+exit $?
+`);
+  // A non-interactive worker has its own Cargo home, absent from login PATH.
+  const loginEnv = join(fixture.root, 'worker-login');
+  await writeFile(loginEnv, `export PATH='${fixture.binDir}':/usr/bin:/bin\nexport CARGO_HOME='${cargoHome}'\n`);
+  const invocation = { ...fixture.invocation, env: { ...fixture.invocation.env,
+    CARGO_HOME: cargoHome, BASH_ENV: loginEnv, WORKER_ERRORS: join(fixture.root, 'worker-errors') } };
+  const result = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', 'cargo', '--version'], invocation);
+  assert.equal(result.status, 0, result.stderr + await readFile(join(fixture.root, 'worker-errors'), 'utf8').catch(() => ''));
+  assert.match(result.stdout, /cargo worker-fixture/);
+  const warm = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', 'cargo', '--version'], invocation);
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.match(warm.stdout, /cargo worker-fixture/);
+  await unlink(join(cargoHome, 'bin/cargo'));
+  await rm(join(fixture.stackDir, 'dev-target-command-load-native'), { recursive: true, force: true });
+  const missing = spawnSync('/bin/sh', [launcher, '--target=roomy', '--', 'cargo', '--version'], invocation);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /HSTACK_EXEC_DISPATCH_REFUSED/);
+  assert.doesNotMatch(missing.stdout, /cargo worker-fixture/);
 });

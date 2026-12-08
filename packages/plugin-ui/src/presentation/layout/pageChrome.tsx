@@ -1,4 +1,5 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, type ComponentRef, type ReactNode, type Ref, type RefObject } from 'react';
+import type { View } from 'react-native';
 
 import type { HappierPageHeaderBackRender } from './PageHeader.js';
 
@@ -16,26 +17,100 @@ import type { HappierPageHeaderBackRender } from './PageHeader.js';
  */
 export type HappierPageChrome = Readonly<{
   showsTitle: boolean;
+  /**
+   * Whether the navigation chrome itself shows a Back that leaves this page (a phone's stack header over a pushed
+   * screen). It draws that Back, so `renderBack` stays empty; the page still has its way back.
+   */
+  showsBack?: boolean;
   renderBack?: HappierPageHeaderBackRender | null;
   columnMaxWidthPx?: number;
 }>;
 
+/** Where a page header's actions live under navigation chrome that shows the title. */
+export type HappierPageActionsPlacement = 'navigation' | 'page';
+
+type HappierPageLentItem = Readonly<{ id: string; label: string; icon?: string; disabled?: boolean }>;
+
+/**
+ * A toolbar's `⋯` and primary, handed to the host with its actions: the `⋯` as drawn in the toolbar's row and its
+ * rows, and the primary's label with its press or its menu, so a header above the page that claims the page's
+ * actions (a Project's header) draws them as its own `+` and `⋯` instead.
+ */
+export type HappierPageFoldedAction = Readonly<{
+  item: import('../../components/Overlay.js').MenuItem;
+  onSelect: (anchor?: RefObject<unknown>) => void;
+}>;
+
+export type HappierPageLentMenu = Readonly<{
+  menu: ReactNode;
+  foldedMenu?: (leading?: HappierPageFoldedAction) => ReactNode;
+  items: readonly HappierPageLentItem[];
+  onSelect: (id: string) => void;
+  primary?: Readonly<{ label: string } & (
+    | { onPress: () => unknown; menu?: undefined }
+    | { menu: Readonly<{ items: readonly HappierPageLentItem[]; onSelect: (id: string) => void }>; onPress?: undefined }
+  )>;
+}>;
+
+/** The toolbar can give up a route action’s suffix, using its full rendering’s actual width. */
+type HappierPageRouteActionFit = Readonly<{ compact: boolean; suffixRef: Ref<ComponentRef<typeof View>> }>
+  | Readonly<{ rail: true; publishLeading: (action: HappierPageFoldedAction | undefined) => void }>;
+
 /** Same-realm host binding only; not part of the public page-chrome contract. */
 export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
-  renderNavigationActions?: (actions: ReactNode) => ReactNode;
+  /**
+   * The host's controls for this page's header row (its route controls, its pane's Hide) joined to the page's
+   * own actions. `navigation` (the default) lets the host hoist them into navigation chrome that shows the title;
+   * `page` keeps them in the page header row, as an entity header keeps its actions by its identity.
+   */
+  renderNavigationActions?: (actions: ReactNode, placement?: HappierPageActionsPlacement, more?: HappierPageLentMenu, routeActionFit?: HappierPageRouteActionFit) => ReactNode;
   /**
    * The navigation's own Back is showing and would return the page to a step it declared rather than leave it,
    * so a pushed detail draws no Back of its own beside it.
    */
   navigationBackSpendsStep?: boolean;
   /**
+   * Navigation chrome that shows a band above the page (a phone) draws this press as its Back, beside the route's
+   * own controls, so a pushed detail has one band over it rather than a second row. `null` withdraws it.
+   */
+  publishBack?: (press: (() => void) | null, label?: string) => void;
+  /**
    * Hands the page title to navigation chrome that shows it (a phone's stack header), as Happier's own
    * `PageHeader` does; the page header then omits its title. `undefined` withdraws it.
    */
   publishTitle?: (title: string | undefined) => void;
+  /** The presented detail names its containing tab independently of navigation chrome. */
+  publishPageTitle?: (title: string | undefined) => void;
+  /**
+   * The navigation chrome leaves the page's name to the page, drawn as its large title under the navigation row:
+   * a phone's top-level collection page, as core's Inbox tab (lab `phone-P4`). A `Collection` that is the page
+   * (it carries `title`) leads with it above its toolbar.
+   */
+  largeTitle?: boolean;
+  /**
+   * The host's magnifier, for a page whose large title keeps its search behind it (a phone main screen, as core's
+   * `MainScreenHeader`): the same control every main screen's title line draws. Absent, the search stays open.
+   */
+  renderSearchToggle?: (toggle: HappierPageSearchToggle) => ReactNode;
+}>;
+
+/** What the host's magnifier draws and does (`useHappierSearchDisclosure`). */
+export type HappierPageSearchToggle = Readonly<{
+  open: boolean;
+  onPress: () => void;
+  accessibilityLabel: string;
+  testID?: string;
+  /** Receives the control, so closing the field hands focus back to it. */
+  controlRef?: (instance: Readonly<{ focus?: () => void }> | null) => void;
 }>;
 
 const HappierPageChromeContext = createContext<HappierPageChromeInternal | null>(null);
+
+/**
+ * @internal A Collection that is the page has drawn the page's name as its large title (a phone's top-level page).
+ * A page header inside it keeps only its purpose line, so the name never stands twice (TRIAGE-UI-ACCEPT-1119 F1).
+ */
+export const HappierPageLargeTitleDrawnContext = createContext(false);
 
 /** @internal The surface bridge re-provides this across the host's details pane (`components/surfaceBridge.tsx`). */
 export const HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL = HappierPageChromeContext;

@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { ScmOperationOutcomeSchema } from './operationOutcome.js';
-import { ScmCommitPublicationSchema } from './commitPublication.js';
+import { ScmCommitOidSchema, ScmCommitPublicationSchema } from './commitPublication.js';
 import { ScmRepositoryProvisioningFailureResponseSchema } from './repositoryProvisioning.js';
 
 import {
@@ -19,7 +19,6 @@ import {
 import { ScmRequestBaseSchema } from './requestBase.js';
 import { RepositoryCheckpointCommitEvidenceSchema } from '../sessions/changes/schemas.js';
 import { ScmBranchWorkIdentitySchema } from './branches.js';
-import { defineProtocolLiteral, defineProtocolUnion } from '../plugins/actions/protocolComposableSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 export {
@@ -27,17 +26,8 @@ export {
   type ScmDefaultBranchPushPolicy,
 } from './defaultBranchPushPolicy.js';
 
-/** One hosting-kind grammar for native readers and public feature protocols. */
-export const ScmHostingProviderKindProtocolSchema = defineProtocolUnion([
-  defineProtocolLiteral('github'),
-  defineProtocolLiteral('gitlab'),
-  defineProtocolLiteral('bitbucket'),
-  defineProtocolLiteral('azure-devops'),
-  defineProtocolLiteral('custom'),
-  defineProtocolLiteral('unknown'),
-]);
-export const ScmHostingProviderKindSchema = asProtocolZod(ScmHostingProviderKindProtocolSchema);
-export type ScmHostingProviderKind = z.infer<typeof ScmHostingProviderKindSchema>;
+import { ScmHostingProviderKindSchema } from './hostingProviderKind.js';
+export { ScmHostingProviderKindSchema, ScmHostingProviderKindProtocolSchema, type ScmHostingProviderKind } from './hostingProviderKind.js';
 
 const ScmHostingProviderPullRequestCapabilitiesSchema = lazyZodSchema(() => z._default(z.strictObject({
   list: z._default(z.boolean(), false),
@@ -269,6 +259,8 @@ export const ScmPullRequestSummarySchema = lazyZodSchema(() => z.looseObject({
     isCrossRepository: z.optional(z.boolean()),
     headSha: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     baseSha: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+    /** Published target commit after merge/squash/rebase; never a pre-merge test commit. */
+    mergeCommitSha: z.optional(ScmCommitOidSchema),
     state: ScmPullRequestStateSchema,
     createdAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
     closedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),

@@ -12,7 +12,7 @@ import { beginActivePromptLibraryCatalogRefresh, commitActivePromptLibraryCatalo
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { PromptLibraryCatalogKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createCliPromptLibraryStore } from './promptLibraryStore';
-import { runWithoutRequesterSessionCurrentnessCheckpoint } from '@/daemon/sessionEncryption/requesterCurrentness';
+
 export { readActivePromptLibraryCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 const pending = new Map<string, {
@@ -62,9 +62,6 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
     const reads = operationReads.get(operation) ?? new Map<AbortSignal | undefined, OperationRead>();
     operationReads.set(operation, reads);
     let entry = reads.get(input.signal);
-    // Destination authority is readable before optional source/history cleanup,
-    // just as for the incumbent Account refresh below. The same loader retains
-    // cleanup and its publication fences; it cannot hold admission open.
     // All keys consume one destination inventory in this retained operation.
     // An explicit post-write refresh must issue a new read; older maintenance
     // cannot publish over it. Distinct cancellation custody stays independent.
@@ -72,19 +69,19 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
       const owned: OperationRead = { completion: Promise.resolve(), rowsObserved: false, readers: new Set() };
       entry = owned;
       reads.set(input.signal, owned);
-      const publish = async (catalog: PromptLibraryCatalogSnapshotV1) => runWithoutRequesterSessionCurrentnessCheckpoint(async () => {
+      const launchRead = input.key === 'skill-rules' ? operation.captureLaunchCatalogRead?.('skillRules') : undefined;
+      const publish = async (catalog: PromptLibraryCatalogSnapshotV1) => (async () => {
         if (reads.get(input.signal) !== owned) return;
         const snapshot = operation.readSnapshot();
-        if (!snapshot || !await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog })) {
+        if (!snapshot || !await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchRead })) {
           throw Object.assign(new Error('Captured Prompt library Account retired'), { code: 'scope-retired' });
         }
         owned.rowsObserved = true;
         for (const reader of owned.readers) reader();
-      });
+      })();
       owned.completion = (async () => {
         let catalog: PromptLibraryCatalogSnapshotV1;
-        try { catalog = await createCliPromptLibraryStore(input).readPromptLibraryCatalog(publish,
-          input.refresh ? { maintainSource: false } : undefined); }
+        try { catalog = await createCliPromptLibraryStore(input).readPromptLibraryCatalog(publish, { maintainSource: false }); }
         catch (error) {
           input.signal?.throwIfAborted();
           const current = await operation.isCurrent() && operation.readSnapshot()?.scopeKey === input.scopeKey;
@@ -118,9 +115,7 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
   const currentRead = current.promptLibraryCatalog ? readPromptLibraryCatalogRecordV1({ catalog: current.promptLibraryCatalog,
     key: input.key, rawSettings: current.source === 'none' ? undefined : current.rawSettings }) : undefined;
   if (input.refresh || currentRead?.status !== 'ready') {
-    // A fresh destination read is a consumption demand. Full hydration retains
-    // source and exact-history maintenance.
-    const completion = refresh({ ...input, ...(input.refresh ? { maintainSource: false } : {}) },
+    const completion = refresh({ ...input, maintainSource: false },
       { scopeKey: input.scopeKey, lifetimeToken: input.lifetimeToken });
     const readers = pending.get(`${input.scopeKey}:${input.lifetimeToken}`)?.readers;
     let resolveReadable!: () => void;
@@ -233,6 +228,22 @@ export function refreshActivePromptLibraryCatalog(input: RefreshInput): Promise<
 /** The original lifetime needs a read issued after a durable write or Account wake. */
 export function refreshActivePromptLibraryCatalogAfterChange(input: RefreshInput & CapturedPromptAccount): Promise<PromptLibraryCatalogSnapshotV1> {
   return refresh({ credentials: input.credentials, maintainSource: false }, input, true);
+}
+
+/** Convergence follows the current global or host-private Prompt Library consumer. */
+export function refreshDemandedSessionPromptLibraryCatalogAfterChange(input: RefreshInput & CapturedPromptAccount & Readonly<{
+  readOperationContext?: () => SavedSecretOperationContextV1 | null | undefined;
+}>): Promise<PromptLibraryCatalogSnapshotV1> | undefined {
+  const active = getActiveAccountSettingsSnapshot();
+  if (active?.scopeKey !== input.scopeKey
+    || getActiveAccountSettingsSnapshotLifetimeToken() !== input.lifetimeToken) return;
+  if (active.promptLibraryCatalog === undefined && !pending.has(`${input.scopeKey}:${input.lifetimeToken}`)) {
+    const operation = input.readOperationContext?.();
+    const snapshot = operation?.readSnapshot();
+    if (!operation || operation.credentials.token !== input.credentials.token || snapshot?.scopeKey !== input.scopeKey
+      || (snapshot.promptLibraryCatalog === undefined && !operationReads.get(operation)?.size)) return;
+  }
+  return refreshActivePromptLibraryCatalogAfterChange(input);
 }
 export type MachineSkillInstallCatalogDemand = Readonly<{
   target: MachineAdministrationTargetV1; libraryServerIdentityId: string;

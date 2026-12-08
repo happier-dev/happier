@@ -1,3 +1,4 @@
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { Socket } from 'socket.io-client';
 import { createHappierSocket } from '@happier-dev/sync-client';
 
@@ -9,7 +10,6 @@ import { configuration } from '@/configuration';
 import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
 import { getSocketIoProxyOptions } from '@/utils/proxy/socketIoProxy';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
-import { buildTerminalAuthorityCeiling } from '@/settings/accountSettings/resolveEffectiveTerminalPresentUserPolicy';
 import {
     buildCurrentSessionRunnerCompatibilitySocketAuth,
 } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -31,7 +31,7 @@ export function createSessionSocketTransport(params: Readonly<{
         ? normalizeServerHttpBaseUrl(params.serverUrl)
         : resolveServerHttpBaseUrl();
     const transports = params.transports ?? configuration.socketIoTransports;
-    const env = params.env ?? process.env;
+    const env = params.env ?? sessionProcessEnvironment();
 
     const { socket: sharedSocket, transport: socketTransport } = createHappierSocket({
         endpoint: serverUrl,
@@ -41,7 +41,6 @@ export function createSessionSocketTransport(params: Readonly<{
         ...(params.machineId ? { machineId: params.machineId } : {}),
         authExtras: {
             ...buildCurrentSessionRunnerCompatibilitySocketAuth(),
-            ...buildTerminalAuthorityCeiling({ token: params.token, serverHttpBaseUrl: serverUrl }),
         },
         connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(),
         ...(transports ? { transports } : null),

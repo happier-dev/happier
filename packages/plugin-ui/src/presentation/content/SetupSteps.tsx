@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierSpinner, iconMatchedSpinnerSize } from '../feedback/Spinner.js';
 import type { HappierFontWeight } from '../portableTypes.js';
@@ -23,11 +24,11 @@ export type HappierSetupStepState = HappierStepProgress;
 
 /**
  * How the steps paint. `numbered`: a rail of numbered steps for a setup the reader walks through.
- * `checklist`: one row per step with its state glyph, for progress the system reports (installing,
- * importing, creating). `compact`: one quiet line per step with ink marks, for a popover or a card's
- * corner beside other content.
+ * `compact`: one quiet line per step with ink marks, for a popover or a card's
+ * corner beside other content. `strip`: the steps of a flow the reader walks through, on one line joined by
+ * hairlines (a sheet's Kind · Set up · Preset), the step being worked on in ink.
  */
-export type HappierSetupStepsVariant = 'numbered' | 'checklist' | 'compact';
+export type HappierSetupStepsVariant = 'numbered' | 'compact' | 'strip';
 
 /** The states whose mark is a glyph from the adapter's icon owner. */
 export type HappierSetupStepGlyphState =
@@ -86,9 +87,13 @@ export type HappierSetupStepsProps = Readonly<{
 /** Per paint: each settled state's glyph tone, the glyph size, and the ring an unsettled step draws. */
 const GLYPH_PAINT = {
   numbered: { tone: HAPPIER_STEP_PROGRESS_GLYPH_TONE, size: 12, ring: 0 },
-  checklist: { tone: HAPPIER_STEP_PROGRESS_GLYPH_TONE, size: 16, ring: 12 },
   // The marks stay ink, so the step being worked on reads by weight; only a failure takes colour.
   compact: {
+    tone: { done: 'muted', failed: 'danger', waiting: 'neutral' },
+    size: 14,
+    ring: 10,
+  },
+  strip: {
     tone: { done: 'muted', failed: 'danger', waiting: 'neutral' },
     size: 14,
     ring: 10,
@@ -139,17 +144,14 @@ function resolveTitlePresentation(
   if (working) return title(colors.text, 'medium');
   if (state === 'upcoming' || state === 'cancelled')
     return title(colors.mutedText, 'regular');
-  if (variant === 'compact')
-    return title(
-      state === 'failed' ? colors.danger : colors.secondaryText,
-      'regular',
-    );
-  // A checklist's settled rows keep their words in ink; the glyph says how they settled.
-  return title(colors.text, 'regular');
+  return title(
+    state === 'failed' ? theme.statusText?.danger ?? colors.danger : colors.secondaryText,
+    'regular',
+  );
 }
 
 /**
- * The ordered setup and progress composition; numbering and settled/current/working markers belong to
+ * The ordered setup and flow composition; numbering and settled/current/working markers belong to
  * HappierStep. Settled glyphs come from the adapter's icon owner in the tone this owner chooses.
  */
 export function HappierSetupSteps(props: HappierSetupStepsProps) {
@@ -229,12 +231,11 @@ export function HappierSetupSteps(props: HappierSetupStepsProps) {
     );
   };
 
-  if (variant !== 'numbered') {
-    const checklist = variant === 'checklist';
+  if (variant === 'strip') {
     return (
       <View
         testID={props.testID}
-        style={checklist ? null : { gap: 6 }}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small }}
         accessibilityRole="list"
       >
         {props.steps.map((step, index) => {
@@ -242,27 +243,55 @@ export function HappierSetupSteps(props: HappierSetupStepsProps) {
           return (
             <View
               key={step.key}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small, flexShrink: 1, minWidth: 0 }}
+            >
+              {index > 0 ? (
+                <View
+                  aria-hidden
+                  style={{ width: HAPPIER_SPACE_STEPS.s48, flexShrink: 1, minWidth: HAPPIER_SPACE_STEPS.s12, height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider }}
+                />
+              ) : null}
+              <View
+                testID={step.testID}
+                {...(state === 'current' ? { 'aria-current': 'step' } : {})}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}
+              >
+                <View
+                  aria-hidden
+                  style={{ width: paint.size, height: paint.size, alignItems: 'center', justifyContent: 'center' }}
+                >
+                  {renderMark(state)}
+                </View>
+                {/* A settled fact (when the step happened) sits close under its title, so the strip stays one line of steps. */}
+                {step.meta ? (
+                  <View style={{ minWidth: 0 }}>
+                    {renderTitle(step, state)}
+                    {renderMeta(step.meta)}
+                  </View>
+                ) : renderTitle(step, state)}
+              </View>
+            </View>
+          );
+        })}
+      </View>
+    );
+  }
+
+  if (variant !== 'numbered') {
+    return (
+      <View
+        testID={props.testID}
+        style={{ gap: 6 }}
+        accessibilityRole="list"
+      >
+        {props.steps.map((step) => {
+          const state = step.state ?? 'upcoming';
+          return (
+            <View
+              key={step.key}
               testID={step.testID}
               {...(state === 'running' ? { 'aria-busy': true } : {})}
-              style={
-                checklist
-                  ? [
-                      {
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 10,
-                        minHeight: 38,
-                        paddingVertical: theme.spacing.small,
-                      },
-                      index > 0
-                        ? {
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: theme.colors.divider,
-                          }
-                        : null,
-                    ]
-                  : { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small }
-              }
+              style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small }}
             >
               <View
                 aria-hidden
@@ -278,7 +307,6 @@ export function HappierSetupSteps(props: HappierSetupStepsProps) {
               </View>
               <View style={{ flex: 1, minWidth: 0 }}>
                 {renderTitle(step, state)}
-                {checklist && step.detail ? renderDetail(step.detail) : null}
               </View>
               {step.meta ? renderMeta(step.meta) : null}
             </View>
@@ -308,8 +336,8 @@ export function HappierSetupSteps(props: HappierSetupStepsProps) {
             trailing={step.meta ? renderMeta(step.meta) : undefined}
             titleContent={renderTitle(step, state)}
             action={step.action}
+            description={step.detail ? renderDetail(step.detail) : undefined}
           >
-            {step.detail ? renderDetail(step.detail) : null}
             {step.body ? (
               <View
                 style={{

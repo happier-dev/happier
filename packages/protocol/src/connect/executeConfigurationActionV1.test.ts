@@ -1,39 +1,224 @@
 import { describe, expect, it } from 'vitest';
+import { RpcError } from '../rpc/errors.js';
+import { createActionExecutorBoundaryFixture } from '../../../tests/src/testkit/actionExecutorBoundary.js';
 import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from './executeConfigurationActionV1.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1, CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1, reorderConnectedServicePoolMembersV1 } from './configurationActionsV1.js';
 import { buildAgentDefaultChoices } from './agentDefaultChoices.js';
 import { accountSettingsParse } from '../account/settings/accountSettings.js';
-import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupRefSchema } from './qualifiedConnectedAccountsV4.js';
+import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupRefSchema } from './qualifiedConnectedAccountsV4.js';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from './qualifiedConnectedAccountsV4QueryCodec.js';
-import { ConnectedServiceAuthGroupPolicyV1Schema } from './connectedServiceSchemas.js';
+import { QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountPersistence.js';
+import { ConnectedServiceAuthGroupPolicyV2Schema } from './connectedServiceSchemas.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { ActionIdSchema } from '../actions/actionIds.js';
-import { getActionSpec, PublicActionIdSchema } from '../actions/actionSpecs.js';
-import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
+import { getActionSpec, PublicActionIdSchema, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '../actions/actionSpecs.js';
+import { ActionsSettingsV1Schema, setActionApprovalOverride } from '../actions/actionSettings.js';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from './connectedAccountPurposeBindings.js';
 import { isApprovalRequiredByActionsSettings } from '../actions/actionApprovalPolicy.js';
 import { PluginConnectedAccountAuthenticationModeV2Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import type { ConnectedConfigurationCatalogV1 } from './connectedAccountConfigurationRowsV1.js';
 import type { ConnectedServiceConfigurationCatalogWriteV1 } from './connectedServiceConfigurationCatalogV1.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { openQualifiedConnectedAccountContentEnvelope, resolveQualifiedConnectedAccountCredentialValuesV1, sealQualifiedConnectedAccountContentEnvelope } from './qualifiedConnectedAccountContentEnvelope.js';
+import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from './legacyConnectedServiceCompatibility.js';
 
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const agent = { agentId: 'codex', title: 'Codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, connectedAccounts: [{ purpose: 'model', service }] };
 const target = { kind: 'group' as const, service, groupId: 'work' };
 
-function purposeCatalogBoundary(read: () => Record<string, unknown>, apply: (delta: Record<string, unknown>) => void) {
+function purposeCatalogBoundary() {
     let value: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: [] };
     return { get value() { return value; },
         async mutatePurposeBindings(mutate: Parameters<ConnectedServiceConfigurationActionHostV1['mutatePurposeBindings']>[0]) {
-            const next = mutate(value, read());
+            const next = mutate(value);
             if (!next) return;
             value = next.purposeBindings;
-            apply(next.legacySettingsDelta);
         },
     };
 }
 
 describe('connected-service configuration Action owner', () => {
+    it.each([undefined, 'selected-machine'])('tests the exact selected account through the shared public Action (machine %s)', async machineId => {
+        const account = { service, accountId: 'non-default' };
+        const result = { status: 'networkUnavailable' as const, reason: 'Provider cannot be reached', code: 'provider_unreachable' };
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request() { throw new Error('no_unrelated_account_read'); },
+            async mutatePurposeBindings() { throw new Error('connection_test_must_not_write'); },
+            async resolveAgent() { return null; },
+            async resetQuota() { throw new Error('connection_test_must_not_spend_usage'); },
+            async controlCommand(selectedMachine, command) {
+                expect(selectedMachine).toBe(machineId);
+                expect(command).toEqual({ operation: 'testConnection', account });
+                return { status: 'connectionTested', result };
+            },
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({ connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input) }));
+        const id = 'connectedServices.accounts.testConnection';
+        expect(ActionIdSchema.safeParse(id).success).toBe(true);
+        expect(getActionSpec(id).executionPlacementForInput?.({ account, ...(machineId ? { machineId } : {}) }, undefined, 'ui')).toBe(machineId ? 'machine' : 'account');
+        expect(await executor.execute(id, { account, ...(machineId ? { machineId } : {}) }, { surface: 'cli', authority: 'account_automation' })).toEqual({ ok: true, result });
+    });
+
+    it('reads one selected pool through the public Account Action without inventory, secrets or approval', async () => {
+        const id = 'connectedServices.pools.get';
+        const ref = { service, groupId: 'selected' };
+        const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref, incarnation: 'selected-incarnation',
+            displayName: 'Selected pool', policy: { strategy: 'manual' }, activeConnectedAccountId: 'second',
+            generation: 4, runtimeStateRevision: 2, state: {}, createdAt: 1, updatedAt: 2,
+            members: [{ v: 1, connectedAccountId: 'second', priority: 100, enabled: true, state: {}, createdAt: 1, updatedAt: 1 },
+                { v: 1, connectedAccountId: 'first', priority: 200, enabled: false, state: {}, createdAt: 1, updatedAt: 1 }] });
+        const requests: string[] = [];
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request(request) {
+                expect(request.method).toBe('GET');
+                const url = new URL(request.path, 'https://home.test');
+                expect(url.pathname).toBe('/v4/connect/qualified/group');
+                expect(parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, url.searchParams.get('group'))).toEqual(ref);
+                requests.push(request.path);
+                return { group };
+            },
+            async mutatePurposeBindings() { throw new Error('read_must_not_write'); },
+            async resolveAgent() { throw new Error('read_must_not_probe'); },
+            async resetQuota() { throw new Error('read_must_not_refresh'); },
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({ connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input) }));
+        expect(ActionIdSchema.safeParse(id).success).toBe(true);
+        expect(await executor.execute(id, { group: ref }, { surface: 'agent', authority: 'account_automation' }))
+            .toEqual({ ok: true, result: { group } });
+        expect(requests).toHaveLength(1);
+        expect(getActionSpec(id)).toMatchObject({ safety: 'safe', sideEffectClass: 'read', executionPlacement: 'account',
+            requiredAuthority: 'account_automation', approval: { result: 'none' } });
+        expect(isApprovalRequiredByActionsSettings(id, ActionsSettingsV1Schema.parse({ v: 1 }), { surface: 'agent', authority: 'account_automation' })).toBe(false);
+        expect(getActionSpec(id).inputSchema.safeParse({ group: ref, machineId: 'unrelated-machine' }).success).toBe(false);
+        expect(await executor.execute(id, { group: ref }, { surface: 'mcp', authority: 'account_automation' }))
+            .toEqual({ ok: true, result: { group } });
+    });
+
+    it('preserves selected-pool refusals and rejects a mismatched qualified pool projection', async () => {
+        const ref = { service, groupId: 'selected' };
+        const host: ConnectedServiceConfigurationActionHostV1 = { assertCurrent() {},
+            async request() { throw Object.assign(new Error('connect_group_not_found'), { code: 'connect_group_not_found' }); },
+            async mutatePurposeBindings() {}, async resolveAgent() { return null; }, async resetQuota() {} };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({ connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input) }));
+        expect(await executor.execute('connectedServices.pools.get', { group: ref }, { surface: 'cli', authority: 'present_user' }))
+            .toMatchObject({ ok: false, errorCode: 'connect_group_not_found' });
+        const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { ...ref, service: { ...service, pluginId: 'another.person' } },
+            incarnation: 'foreign', displayName: null, policy: {}, activeConnectedAccountId: null,
+            generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1 });
+        expect(await executeConnectedServiceConfigurationActionV1({ ...host, async request() { return { group }; } },
+            'connectedServices.pools.get', { group: ref })).toMatchObject({ ok: false, errorCode: 'qualified_connected_accounts_inconsistent_peer' });
+    });
+
+    it('admits Account authentication inputs and keeps continuation routing exclusively attempt-addressed', async () => {
+        const commands = [
+            ['beginConnect', { service, modeId: 'device' }],
+            ['beginReconnect', { account: { service, accountId: 'work' } }],
+            ['continueConnect', { attemptId: 'attempt-1', expectedConfigurationRevision: 'revision-2' }],
+            ['submitManual', { attemptId: 'attempt-1', fields: { token: 'private-token' } }],
+            ['completeOAuth', { attemptId: 'attempt-1', completion: { code: 'private-code', state: 'private-state', callbackUrl: 'https://callback.test/' } }],
+            ['pollDevice', { attemptId: 'attempt-1' }],
+            ['resumeDevice', { attemptId: 'attempt-1' }],
+            ['reconcile', { attemptId: 'attempt-1' }],
+            ['cancel', { attemptId: 'attempt-1' }],
+            ['read', { attemptId: 'attempt-1', waitForProviderStart: true }],
+            ['pending.list', { service }],
+        ] as const;
+        const settings = ActionsSettingsV1Schema.parse({ v: 1 });
+        const discovery = createActionExecutor({});
+        for (const [operation, input] of commands) {
+            const id = ActionIdSchema.parse(`connectedServices.authentication.${operation}`);
+            const spec = getActionSpec(id);
+            const discovered = await discovery.execute('action.spec.get', { id }, { surface: 'agent' });
+            if (!discovered.ok) throw new Error(discovered.errorCode);
+            const published = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(discovered.result).actionSpec;
+            expect(published.inputSchema.required, operation).not.toContain('machineId');
+            expect(spec.inputSchema.safeParse(input).success, operation).toBe(true);
+            expect(spec.executionPlacement, operation).toBe('account');
+            const permitsMachine = operation === 'beginConnect' || operation === 'beginReconnect' || operation === 'pending.list';
+            expect(spec.inputSchema.safeParse({ ...input, machineId: 'native-machine' }).success, operation).toBe(permitsMachine);
+            expect(spec.inputHints?.fields.some(field => field.path === 'machineId' && field.required), operation).toBe(false);
+            expect(spec.approval.result, operation).toBe('required');
+            const requiresApproval = operation !== 'read' && operation !== 'pending.list';
+            expect(isApprovalRequiredByActionsSettings(id, settings, { surface: 'agent', authority: 'account_automation' }), operation).toBe(requiresApproval);
+            const explicitPolicy = setActionApprovalOverride({ settings, actionId: id, surface: 'agent', approvalRequired: !requiresApproval });
+            expect(isApprovalRequiredByActionsSettings(id, explicitPolicy, { surface: 'agent', authority: 'account_automation' }), operation).toBe(!requiresApproval);
+        }
+        expect(getActionSpec('connectedServices.authentication.read').inputSchema.safeParse({
+            attemptId: 'attempt-1', restoreKind: 'oauth',
+        }).success).toBe(false);
+    });
+    it('keeps Account-direct key input live-only and secret-free on every public observation surface', () => {
+        const spec = getActionSpec('connectedServices.accounts.credentials.save');
+        const input = spec.inputSchema.parse({ account: { service, accountId: 'direct' }, modeId: 'api-key', fields: { token: 'private-key' } });
+        expect(spec.executionPlacement).toBe('account');
+        expect(spec.approvalInputCustody).toBe('live_only');
+        expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: true });
+        expect(spec.bindings?.mcpToolName).toBe('connected_services_accounts_credentials_save');
+        expect(spec.projectObservationInput?.(input)).not.toHaveProperty('fields');
+        expect(JSON.stringify(spec.projectObservationInput?.(input))).not.toContain('private-key');
+        expect(isApprovalRequiredByActionsSettings(spec.id, ActionsSettingsV1Schema.parse({ v: 1 }), { surface: 'agent', authority: 'account_automation' })).toBe(true);
+        expect(spec.inputSchema.safeParse({ ...input, machineId: 'unrelated-machine' }).success).toBe(false);
+        expect(spec.outputSchema.safeParse({ applied: true, account: { service, accountId: 'direct' }, fields: { token: 'private-key' } }).success).toBe(false);
+    });
+    it.each([
+        [new TypeError('Failed to fetch'), 'connect_group_read_failed'],
+        [Object.assign(new Error('server_unreachable'), { code: 'server_unreachable' }), 'connect_group_read_failed'],
+        [Object.assign(new Error('connect_group_not_found'), { code: 'connect_group_not_found' }), 'connect_group_not_found'],
+        [Object.assign(new Error('Read cancelled'), { name: 'AbortError' }), 'cancelled'],
+    ] as const)('keeps a failed pool source read definite without masking its domain refusal (%s)', async (failure, errorCode) => {
+        const requests: string[] = [];
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request(request) {
+                requests.push(request.method);
+                throw failure;
+            },
+            async mutatePurposeBindings() { throw new Error('reorder_must_not_change_defaults'); },
+            async resolveAgent() { throw new Error('reorder_must_not_probe'); },
+            async resetQuota() { throw new Error('reorder_must_not_refresh_quota'); },
+        };
+        const executor = createActionExecutor({ connectedServiceAction: ({ actionId, input }) =>
+            executeConnectedServiceConfigurationActionV1(host, actionId, input) });
+        expect(await executor.execute('connectedServices.pools.reorder', { group: { service, groupId: 'primary' },
+            move: { accountId: 'second', position: { anchorId: 'first', placement: 'before' } },
+        }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }))
+            .toMatchObject({ ok: false, errorCode });
+        expect(requests).toEqual(['GET']);
+    });
+
+    it('writes the same safe Account label through rename and labels.set on every exposed surface', async () => {
+        let label: string | null = null;
+        const account = { service, accountId: 'work' };
+        const subject = { kind: 'account' as const, account };
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request() { throw new Error('label_must_not_fetch'); },
+            async mutatePurposeBindings() { throw new Error('label_must_not_change_defaults'); },
+            async resolveAgent() { throw new Error('label_must_not_probe'); },
+            async resetQuota() { throw new Error('label_must_not_refresh'); },
+            async setConnectedLabel(input) {
+                expect(input.subject).toEqual(subject);
+                label = input.label;
+            },
+        };
+        const executor = createActionExecutor({ connectedServiceAction: ({ actionId, input }) =>
+            executeConnectedServiceConfigurationActionV1(host, actionId, input) });
+        for (const surface of ['ui', 'cli', 'agent', 'mcp'] as const) {
+            const context = { surface, authority: 'account_automation' as const };
+            const renamed = await executor.execute('connectedServices.accounts.rename', { account, label: surface }, context);
+            expect(renamed, surface).toEqual({ ok: true, result: { applied: true } });
+            expect(label).toBe(surface);
+            if (!renamed.ok) throw new Error('expected_label_receipt');
+            expect(getActionSpec('connectedServices.accounts.rename').outputSchema.parse(renamed.result)).toEqual({ applied: true });
+            const alternateLabel = `Alternate ${surface}`;
+            expect(await executor.execute('connectedServices.labels.set', { subject, label: alternateLabel }, context))
+                .toEqual({ ok: true, result: { applied: true } });
+            expect(label).toBe(alternateLabel);
+        }
+    });
+
     it('lists saved accounts and credential health through the Action dispatcher without a Machine or provider refresh', async () => {
         const id = 'connectedServices.accounts.list';
         expect(ActionIdSchema.safeParse(id).success).toBe(true);
@@ -69,21 +254,25 @@ describe('connected-service configuration Action owner', () => {
     it('lists admitted setup descriptors with unavailable reasons and never starts authentication', async () => {
         const id = 'connectedServices.catalog.list';
         expect(ActionIdSchema.safeParse(id).success).toBe(true);
+        const catalogReads: unknown[] = [];
         const host: ConnectedServiceConfigurationActionHostV1 = {
             assertCurrent() {}, async request() { throw new Error('catalog_must_not_fetch'); },
             async mutatePurposeBindings() { throw new Error('catalog_must_not_write'); },
             async resolveAgent() { throw new Error('catalog_must_not_probe'); }, async resetQuota() {},
-            async readSetupCatalog() { return { status: 'partial', services: [{ service, canAdd: false,
+            async readSetupCatalog(...args: unknown[]) { catalogReads.push(args[0]); return { status: 'partial', services: [{ service, canAdd: false,
                 reason: 'machine-unavailable', descriptor: null }], gateways: [] }; },
         };
         const executor = createActionExecutor({ connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input) });
         const result = await executor.execute(id, {}, { surface: 'agent' });
         expect(result).toMatchObject({ ok: true, result: { status: 'partial', services: [{ service, canAdd: false, reason: 'machine-unavailable' }], gateways: [] } });
         expect(getActionSpec(id).safety).toBe('safe');
+        const refreshed = await executor.execute(id, { refresh: true }, { surface: 'mcp' });
+        expect(refreshed).toMatchObject({ ok: true, result: { status: 'partial' } });
+        expect(catalogReads).toEqual([{}, { refresh: true }]);
     });
 
     it('changes only the selected declared Agent purpose and preserves another purpose on the same service', async () => {
-        const catalog = purposeCatalogBoundary(() => ({}), () => {});
+        const catalog = purposeCatalogBoundary();
         const scopedAgent = { ...agent, connectedAccounts: [{ purpose: 'model', service }, { purpose: 'review', service }] };
         const host: ConnectedServiceConfigurationActionHostV1 = { assertCurrent() {}, async request() { throw new Error('unexpected_http'); },
             mutatePurposeBindings: catalog.mutatePurposeBindings, async resolveAgent() { return scopedAgent; }, async resetQuota() {} };
@@ -101,7 +290,8 @@ describe('connected-service configuration Action owner', () => {
             .toMatchObject({ ok: false });
         expect(catalog.value.bindings).toHaveLength(1);
     });
-    it.each(['account', 'attempt'] as const)('routes %s configuration through the approved exact machine owner', async kind => {
+    it.each([['account', 'machine-1'], ['account', undefined], ['attempt', undefined]] as const)(
+        'routes %s configuration with its admitted Machine scope %s', async (kind, machineId) => {
         const exactTarget = kind === 'account'
             ? { kind, account: { service, accountId: 'work' } }
             : { kind, attemptId: 'attempt-1' };
@@ -127,12 +317,12 @@ describe('connected-service configuration Action owner', () => {
             'connectedServices.configuration.replace': ['cli'],
         } });
         const executor = createActionExecutor({
-            isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, settings, context),
+            readActionsSettings: () => settings,
             connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
         });
-        const input = { machineId: 'machine-1', target: exactTarget, expectedRevision: 'revision-1', values: {}, secretValues: {} };
+        const input = { ...(machineId ? { machineId } : {}), target: exactTarget, expectedRevision: 'revision-1', values: {}, secretValues: {} };
         const unapproved = createActionExecutor({
-            isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, {}, context),
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
             connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
         });
         expect(await unapproved.execute('connectedServices.configuration.replace', input, { surface: 'cli' }))
@@ -140,22 +330,26 @@ describe('connected-service configuration Action owner', () => {
         expect(commands).toEqual([]);
         expect(await executor.execute('connectedServices.configuration.replace', input, { surface: 'cli' }))
             .toEqual({ ok: true, result: { applied: true, revision: 'revision-2' } });
-        expect(commands).toEqual([{ machineId: 'machine-1', command: { operation: 'replaceConfiguration',
+        expect(commands).toEqual([{ machineId, command: { operation: 'replaceConfiguration',
             target: exactTarget, expectedRevision: 'revision-1', values: {}, secretValues: {} } }]);
-        expect(getActionSpec('connectedServices.configuration.replace').executionPlacementForInput?.(input)).toBe('machine');
-        const readInput = { machineId: 'machine-1', target: exactTarget };
+        expect(getActionSpec('connectedServices.configuration.replace').executionPlacementForInput?.(input, undefined, 'ui')).toBe(machineId ? 'machine' : 'account');
+        const readInput = { ...(machineId ? { machineId } : {}), target: exactTarget };
         expect(await executor.execute('connectedServices.configuration.get', readInput, { surface: 'cli' }))
             .toMatchObject({ ok: true, result: { target: exactTarget, configuration: { revision: 'revision-2' } } });
         peerMatches = false;
         expect(await executor.execute('connectedServices.configuration.get', readInput, { surface: 'cli' }))
             .toMatchObject({ ok: false, errorCode: 'qualified_connected_accounts_inconsistent_peer' });
         expect(CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1['connectedServices.configuration.get']
-            .safeParse({ target: exactTarget }).success).toBe(false);
+            .safeParse({ target: exactTarget }).success).toBe(true);
+        if (kind === 'attempt') {
+            expect(CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1['connectedServices.configuration.get']
+                .safeParse({ target: exactTarget, machineId: 'retargeted-machine' }).success).toBe(false);
+        }
         expect(CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1['connectedServices.configuration.replace']
             .safeParse({ ...input, unreviewed: true }).success).toBe(false);
     });
     it('admits an exact Resource purpose choice before its canonical catalog CAS and rejects retired declaration authority', async () => {
-        const catalog = purposeCatalogBoundary(() => ({}), () => {});
+        const catalog = purposeCatalogBoundary();
         const purpose = { consumer: { pluginId: 'example.resource', localId: 'models' }, purpose: 'model' };
         const account = { service, accountId: 'work' };
         let current = true;
@@ -181,7 +375,7 @@ describe('connected-service configuration Action owner', () => {
         expect(catalog.value.bindings).toEqual([{ purpose, target: { kind: 'account', account } }]);
     });
     it('does not overwrite an intervening Agent default when accepting a new-account suggestion', async () => {
-        const catalog = purposeCatalogBoundary(() => ({}), () => {});
+        const catalog = purposeCatalogBoundary();
         const host: ConnectedServiceConfigurationActionHostV1 = { assertCurrent() {}, async request() { throw new Error('unexpected_http'); },
             mutatePurposeBindings: catalog.mutatePurposeBindings, async resolveAgent() { return agent; }, async resetQuota() {} };
         const executor = createActionExecutor({ connectedServiceAction: ({ actionId, input }) =>
@@ -195,7 +389,7 @@ describe('connected-service configuration Action owner', () => {
         expect(catalog.value.bindings[0]?.target).toEqual({ kind: 'account', account: { service, accountId: 'intervening' } });
     });
     it('sets shared-resource and own-login defaults through the exact declared Agent purpose operation', async () => {
-        const catalog = purposeCatalogBoundary(() => ({}), () => {});
+        const catalog = purposeCatalogBoundary();
         const host: ConnectedServiceConfigurationActionHostV1 = {
             assertCurrent() {}, async request() { throw new Error('unexpected_pool_transport'); },
             mutatePurposeBindings: catalog.mutatePurposeBindings,
@@ -218,7 +412,7 @@ describe('connected-service configuration Action owner', () => {
             selection, }, context)).toMatchObject({ ok: false });
         expect(catalog.value.teamResourceSelections ?? []).toEqual([]);
     });
-    it('admits exact authentication Actions through the incumbent machine command boundary and preserves human approval and secret custody', async () => {
+    it('admits exact Account authentication Actions and preserves credential-input approval and secret custody', async () => {
         const commands = [
             { operation: 'beginConnect', service, modeId: 'manual', expectedConfigurationRevision: 'revision-1' },
             { operation: 'beginReconnect', account: { service, accountId: 'work' } },
@@ -229,21 +423,21 @@ describe('connected-service configuration Action owner', () => {
             { operation: 'resumeDevice', attemptId: 'attempt-1' },
             { operation: 'reconcile', attemptId: 'attempt-1' },
             { operation: 'cancel', attemptId: 'attempt-1' },
-            { operation: 'read', attemptId: 'attempt-1', restoreKind: 'oauth' },
+            { operation: 'read', attemptId: 'attempt-1', waitForProviderStart: true },
         ] as const;
         let issued: unknown = null;
         const response = { status: 'awaitingOAuth', attemptId: 'attempt-1', authorizationUrl: 'https://oauth.test/?state=private-state', callbackUrl: 'https://callback.test/' };
         const host = { assertCurrent() {}, async request() { throw new Error('unexpected_http'); },
             async mutatePurposeBindings() {}, async resolveAgent() { return null; }, async resetQuota() {},
-            // Substitutes only the daemon RPC transport; canonical Action admission and command codecs are real.
-            async authenticationCommand(machineId: string, command: unknown) { issued = { machineId, command }; return response; },
+            // The host invocation boundary; canonical Action admission and command codecs are real.
+            async authenticationCommand(machineId: string | undefined, command: unknown) { issued = { machineId, command }; return response; },
         };
         for (const command of commands) {
             const id = ActionIdSchema.parse(`connectedServices.authentication.${command.operation}`);
             const spec = getActionSpec(id);
             const { operation: _operation, ...operands } = command;
-            const input = { machineId: 'controller', ...operands };
-            expect(spec).toMatchObject({ executionPlacement: 'machine', approvalResultCustody: 'live_only' });
+            const input = operands;
+            expect(spec).toMatchObject({ executionPlacement: 'account', approvalResultCustody: 'live_only' });
             expect(spec.projectObservationOutput?.(response)).toEqual({ status: 'awaitingOAuth', attemptId: 'attempt-1' });
             const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [id]: ['ui'] } });
             const observations: unknown[] = [];
@@ -256,18 +450,19 @@ describe('connected-service configuration Action owner', () => {
             const hookBoundary = {
                 interceptActionExecution: async ({ input }) => ({ status: 'continue' as const, input }),
             } satisfies Pick<ActionExecutorDeps, 'interceptActionExecution'>;
-            const executor = createActionExecutor({ isActionApprovalRequired: (action, context, admitted) =>
-                isApprovalRequiredByActionsSettings(action, settings, context, undefined, undefined, admitted),
+            const executor = createActionExecutor({ readActionsSettings: () => settings,
                 ...approvalBoundary,
                 ...hookBoundary,
                 connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
                 observeActionExecution: async observation => { observations.push(observation); },
             } as unknown as ActionExecutorDeps);
             issued = null;
-            if (command.operation !== 'read') {
-                expect(await executor.execute(id, input, { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
-                    serverId: 'home', runtimeAccountId: 'account', actionRequestId: 'request-1' }))
-                    .toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+            if (spec.safety === 'danger') {
+                const approval = await executor.execute(id, input, { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
+                    serverId: 'home', runtimeAccountId: 'account', actionRequestId: 'request-1' });
+                expect(approval, JSON.stringify(approval)).toMatchObject(spec.approvalInputCustody === 'live_only'
+                    ? { ok: false, errorCode: 'approval_rejected' }
+                    : { ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-1' } });
                 expect(issued).toBeNull();
             }
             observations.length = 0;
@@ -275,7 +470,7 @@ describe('connected-service configuration Action owner', () => {
             expect(await executor.execute(id, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 approvalOrigin }))
                 .toEqual({ ok: true, result: response });
-            expect(issued).toEqual({ machineId: 'controller', command });
+            expect(issued).toEqual({ machineId: undefined, command });
             expect(observations).toMatchObject([{ input: spec.projectObservationInput?.(input) ?? input,
                 context: { approvalOrigin: { kind: 'transcript_tool_call', sessionId: 'session-1', toolCallId: 'call-1' } },
                 result: { ok: true, result: { status: 'awaitingOAuth', attemptId: 'attempt-1' } } }]);
@@ -290,7 +485,7 @@ describe('connected-service configuration Action owner', () => {
     });
     it('keeps secret authentication input out of durable approval provenance while retaining the exact target and transcript correlation', async () => {
         const id = ActionIdSchema.parse('connectedServices.authentication.submitManual');
-        const input = { machineId: 'controller', attemptId: 'attempt-1', fields: { token: 'private-token' } };
+        const input = { attemptId: 'attempt-1', fields: { token: 'private-token' } };
         const persisted: unknown[] = [];
         const approvalBoundary = {
             // These substitute only the durable Artifact and human-decision boundaries.
@@ -298,35 +493,41 @@ describe('connected-service configuration Action owner', () => {
             approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject' as const, request }),
             approvalsUpdate: async ({ request }) => { persisted.push(request); return { ok: true as const }; },
         } satisfies Pick<ActionExecutorDeps, 'approvalsCreate' | 'approvalsWaitForDecision' | 'approvalsUpdate'>;
-        const executor = createActionExecutor({ isActionApprovalRequired: () => true,
+        const executor = createActionExecutor({ readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { [id]: { approvalRequiredSurfaces: ['mcp'] } } }),
             ...approvalBoundary } as unknown as ActionExecutorDeps);
         expect(await executor.execute(id, input, { surface: 'mcp', serverId: 'home', runtimeAccountId: 'account',
             authority: 'account_automation', actionCaller: { kind: 'host' }, actionRequestId: 'request-1',
             approvalOrigin: { kind: 'transcript_tool_call', sessionId: 'session-1', toolCallId: 'call-1', toolInput: input } }))
             .toMatchObject({ ok: false, errorCode: 'approval_rejected' });
         expect(persisted).toMatchObject([{ actionId: id,
-            actionArgs: { machineId: 'controller', attemptId: 'attempt-1' },
+            actionArgs: { attemptId: 'attempt-1' },
             origin: { kind: 'transcript_tool_call', sessionId: 'session-1', toolCallId: 'call-1' },
-            executionOriginV1: { serverId: 'home', machineId: 'controller', accountId: 'account' },
+            executionOriginV1: { serverId: 'home', accountId: 'account' },
         }, {}]);
         expect(JSON.stringify(persisted)).not.toContain('private-');
     });
     it('lists pending authentication attempts without beginning or resuming one and preserves typed daemon refusals', async () => {
         const id = ActionIdSchema.parse('connectedServices.authentication.pending.list');
-        let response: unknown = { status: 'pendingAttempts', attempts: [{ attemptId: 'attempt-1', kind: 'device', modeId: 'device',
-            intent: 'connect', phase: 'awaitingDeviceAuthorization', createdAtMs: 1, expiresAtMs: 100 }] };
+        let response: unknown = { status: 'pendingAttempts', attempts: [
+            { attemptId: 'attempt-1', kind: 'device', modeId: 'device',
+                intent: 'connect', phase: 'awaitingDeviceAuthorization', createdAtMs: 1, expiresAtMs: 100 },
+            { attemptId: 'manual-attempt', kind: 'manual', modeId: 'api-key',
+                intent: 'connect', phase: 'awaitingManual', createdAtMs: 2, expiresAtMs: 100 },
+            { attemptId: 'configuration-attempt', kind: 'manual', modeId: 'api-key',
+                intent: 'reconnect', phase: 'configurationRequired', createdAtMs: 3, expiresAtMs: 100 },
+        ] };
         const host = { assertCurrent() {}, async request() { throw new Error('unexpected_http'); },
             async mutatePurposeBindings() {}, async resolveAgent() { return null; }, async resetQuota() {},
-            async controlCommand(machineId: string, command: unknown) {
-                expect({ machineId, command }).toEqual({ machineId: 'controller', command: { operation: 'listPendingAttempts', service } });
+            async listPendingAuthenticationAttempts(input: unknown) {
+                expect(input).toEqual({ service });
                 return response;
             },
         };
         const spec = getActionSpec(id);
-        expect(spec).toMatchObject({ safety: 'safe', executionPlacement: 'machine' });
+        expect(spec).toMatchObject({ safety: 'safe', executionPlacement: 'account' });
         const executor = createActionExecutor({ connectedServiceAction: ({ actionId, input }) =>
             executeConnectedServiceConfigurationActionV1(host, actionId, input) } as unknown as ActionExecutorDeps);
-        const input = { machineId: 'controller', service };
+        const input = { service };
         expect(await executor.execute(id, input, { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } }))
             .toEqual({ ok: true, result: response });
         response = { status: 'unavailable', code: 'connected_account_daemon_runtime_unavailable' };
@@ -343,8 +544,7 @@ describe('connected-service configuration Action owner', () => {
             async setSubscriptionPrice(value: unknown) { applied = value; },
         };
         const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'connectedServices.subscription.price.set': ['ui'] } });
-        const executor = createActionExecutor({ isActionApprovalRequired: (id, context, admittedInput) =>
-            isApprovalRequiredByActionsSettings(id, settings, context, undefined, undefined, admittedInput),
+        const executor = createActionExecutor({ readActionsSettings: () => settings,
             connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
         } as unknown as ActionExecutorDeps);
         const input = { account, price: { amount: 17, currency: 'EUR' } };
@@ -360,6 +560,102 @@ describe('connected-service configuration Action owner', () => {
             .toMatchObject({ ok: false });
         expect(applied).toBeNull();
     });
+    it('chooses, replaces and clears existing configuration references without creating secret material', async () => {
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ id: 'manual', kind: 'manual', fields: [], outcomeReconciliation: 'none',
+            configuration: { scope: 'service', changeBehavior: 'refresh', fields: [
+                { id: 'endpoint', title: 'Endpoint', schema: { type: 'string' } },
+                { id: 'token', title: 'Token', secret: true, schema: { type: 'string' } },
+                { id: 'requiredToken', title: 'Required token', required: true, secret: true, schema: { type: 'string' } },
+            ] } });
+        const first = formatSharedSavedSecretRefV1('first');
+        const second = formatSharedSavedSecretRefV1('second');
+        const required = formatSharedSavedSecretRefV1('required');
+        const sibling = { service: { ...service, localId: 'other' }, modeId: 'manual', revision: 'sibling', values: { endpoint: 'sibling' }, secretRefs: {} };
+        let value: ConnectedConfigurationCatalogV1 = { v: 1, entries: [sibling, { service, modeId: 'manual', revision: 'before',
+            values: { endpoint: 'selected' }, secretRefs: { requiredToken: required } }] };
+        let catalogRevision = 3;
+        const writes: ConnectedServiceConfigurationCatalogWriteV1[] = [];
+        const host: ConnectedServiceConfigurationActionHostV1 = { assertCurrent() {}, async request() { throw new Error('unexpected_transport'); },
+            async mutatePurposeBindings() {}, async resolveAgent() { return null; }, async resetQuota() {}, configurationCatalog: {
+                async read() { return { status: 'ready', revision: catalogRevision, record: { key: 'configurations', value } }; },
+                async resolveMode() { return mode; }, async hasSecret(ref) { return [first, second, required].includes(ref); },
+                createRevision() { return `revision-${catalogRevision + 1}`; },
+                async write(write) {
+                    writes.push(write);
+                    value = write.record.value;
+                    return { status: 'updated', revision: ++catalogRevision, cursor: catalogRevision };
+                },
+            } };
+        const executor = createActionExecutor({ presentUserActionConfirmation: async () => true,
+            connectedServiceAction: ({ actionId, input }) =>
+            executeConnectedServiceConfigurationActionV1(host, actionId, input) });
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const target = { service, modeId: 'manual' };
+        const replace = (selectedSecrets: unknown, expectedRevision = `revision-${catalogRevision}`, secretValues = {}) => executor.execute(
+            'connectedServices.configuration.replace', { ...target, expectedRevision, values: { endpoint: 'selected' }, secretValues, selectedSecrets }, context);
+        expect(await replace({ token: { ref: first, resourceRevision: 7 } }, 'before')).toMatchObject({ ok: true, result: { applied: true } });
+        expect(writes[0]?.newSecrets).toEqual([]);
+        expect(writes[0]?.selectedSecrets).toEqual({ token: { ref: first, resourceRevision: 7 } });
+        expect(await executor.execute('connectedServices.configuration.get', target, context)).toMatchObject({ ok: true,
+            result: { target: { kind: 'service', ...target }, configuration: { secretRefs: { token: first, requiredToken: required } } } });
+        expect(await replace({ token: { ref: second, resourceRevision: 9 } })).toMatchObject({ ok: true });
+        expect(value.entries.find(entry => entry.service.localId === service.localId)?.secretRefs).toEqual({ token: second, requiredToken: required });
+        expect(await replace({ token: null })).toMatchObject({ ok: true });
+        expect(value.entries.find(entry => entry.service.localId === service.localId)?.secretRefs).toEqual({ requiredToken: required });
+        const beforeInvalid = writes.length;
+        expect(await replace({ requiredToken: null })).toMatchObject({ ok: false, errorCode: 'connected_account_configuration_invalid' });
+        expect(await replace({ token: { ref: first, resourceRevision: 7 } }, `revision-${catalogRevision}`, { token: 'entered-secret' }))
+            .toMatchObject({ ok: false, errorCode: 'connected_account_configuration_invalid' });
+        expect(await replace({ endpoint: { ref: first, resourceRevision: 7 } })).toMatchObject({ ok: false, errorCode: 'connected_account_configuration_invalid' });
+        expect(await replace({ token: { ref: formatSharedSavedSecretRefV1('missing'), resourceRevision: 1 } }))
+            .toMatchObject({ ok: false, errorCode: 'connected_account_configuration_invalid' });
+        expect(writes).toHaveLength(beforeInvalid);
+        expect(value.entries.find(entry => entry.service.localId === 'other')).toEqual(sibling);
+        for (const exactTarget of [{ kind: 'account', account: { service, accountId: 'work' } }, { kind: 'attempt', attemptId: 'attempt' }]) {
+            expect(await executor.execute('connectedServices.configuration.replace', { target: exactTarget, expectedRevision: null,
+                values: {}, secretValues: {}, selectedSecrets: { token: { ref: first, resourceRevision: 7 } } }, context)).toMatchObject({ ok: false });
+        }
+    });
+
+    it.each([true, false])('retains live configuration records across native confirmation (approve=%s)', async approve => {
+        const account = { service, accountId: 'configured-account' };
+        const input = { target: { kind: 'account' as const, account }, expectedRevision: 'before',
+            values: { origin: 'https://after.test' }, secretValues: {} };
+        const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ id: 'manual', kind: 'manual',
+            outcomeReconciliation: 'none', fields: [], configuration: { scope: 'account', changeBehavior: 'reconnect',
+                fields: [{ id: 'origin', title: 'Origin', required: true, schema: { type: 'string' } }] } });
+        const writes: unknown[] = [];
+        const reviews: unknown[] = [];
+        const observations: unknown[] = [];
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {}, async request() { throw new Error('unexpected_request'); },
+            async mutatePurposeBindings() {}, async resolveAgent() { return null; },
+            async resetQuota() { throw new Error('unexpected_quota'); },
+            // The physical configuration RPC is the system boundary; Action
+            // admission, review, re-entry and command construction remain real.
+            async controlCommand(_machineId, command) {
+                writes.push(command);
+                return { status: 'configurationCommitted', target: { ...input.target, modeId: mode.id }, mode,
+                    occurrenceId: 'configuration-runtime', sourceCustody: { kind: 'development', registeredRootId: 'configuration-root' },
+                    configuration: { status: 'ready', revision: 'after', values: input.values,
+                        configuredSecretFieldIds: ['clientSecret'], missingFieldIds: [] } };
+            },
+        };
+        const executor = createActionExecutor({
+            presentUserActionConfirmation: async review => { reviews.push(review); return approve; },
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+            observeActionExecution: async observation => { observations.push(observation); },
+        });
+        const result = await executor.execute('connectedServices.configuration.replace', input, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'configuration-request',
+        });
+        expect(result, JSON.stringify(result)).toMatchObject(approve ? { ok: true, result: { applied: true, revision: 'after' } }
+            : { ok: false, errorCode: 'approval_canceled' });
+        expect(reviews).toHaveLength(1);
+        expect(JSON.stringify([reviews, observations])).not.toContain('https://after.test');
+        expect(writes).toEqual(approve ? [{ operation: 'replaceConfiguration', ...input }] : []);
+    });
+
     it('reads and replaces service configuration through Account catalog CAS without a machine', async () => {
         const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ id: 'oauth', kind: 'oauthAuthorizationCode' as const, callbackUrl: 'https://provider.example/oauth/callback', pkce: 'required' as const,
             outcomeReconciliation: 'none' as const, configuration: { scope: 'service' as const, changeBehavior: 'reconnect' as const,
@@ -403,8 +699,8 @@ describe('connected-service configuration Action owner', () => {
         };
         const settings = ActionsSettingsV1Schema.parse({ v: 1,
             approvalWaivedSurfaces: { 'connectedServices.configuration.replace': ['ui'] } });
-        const executor = createActionExecutor({ isActionApprovalRequired: (id, context, admittedInput) =>
-            isApprovalRequiredByActionsSettings(id, settings, context, undefined, undefined, admittedInput),
+        const executor = createActionExecutor({ presentUserActionConfirmation: async () => true,
+            readActionsSettings: () => settings,
             connectedServiceAction: ({ actionId, input }) =>
             executeConnectedServiceConfigurationActionV1(host, actionId, input) } as unknown as ActionExecutorDeps);
         const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
@@ -486,6 +782,28 @@ describe('connected-service configuration Action owner', () => {
             'connectedServices.billing.open', input)).rejects.toThrow('account_changed');
         expect(opened).toEqual(['https://provider.test/billing']);
     });
+    it('keeps recipient quota closed to the exact Team share and preserves the typed refusal', async () => {
+        const selection = { resourceId: 'team-share-42' };
+        const windows = [{ meterId: 'primary', label: 'Weekly', windowDurationMs: null, remainingPct: 47, resetsAt: 6000 }];
+        let hidden = false;
+        const host = { assertCurrent() {}, async request() { throw new Error('share_quota_must_not_read_account_usage'); },
+            async mutatePurposeBindings() {}, async resolveAgent() { return null; }, async resetQuota() {},
+            async readTeamCredentialQuota(input: typeof selection) {
+                expect(input).toEqual(selection);
+                return hidden ? { ok: false as const, reasonCode: 'quota_hidden' as const } : { ok: true as const, windows };
+            },
+        };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+        }));
+        const context = { surface: 'agent', authority: 'account_automation' } as const;
+        expect(await executor.execute('connectedServices.quota.get', { teamCredential: selection }, context))
+            .toEqual({ ok: true, result: { windows } });
+        hidden = true;
+        expect(await executor.execute('connectedServices.quota.get', { teamCredential: selection }, context))
+            .toMatchObject({ ok: false, errorCode: 'quota_hidden' });
+    });
+
     it('reads quota through the captured host and withholds a result after authority changes', async () => {
         let current = true;
         const input = { source: { bindingKind: 'account' as const, ref: { service, accountId: 'default' } } };
@@ -515,7 +833,7 @@ describe('connected-service configuration Action owner', () => {
             .resolves.toMatchObject({ ok: false, errorCode: 'qualified_connected_accounts_inconsistent_peer' });
     });
     it('admits quota and selector reads as safe public reads without account-switch authority', async () => {
-        const executor = createActionExecutor({ isActionApprovalRequired: () => false } as ActionExecutorDeps);
+        const executor = createActionExecutor({  } as ActionExecutorDeps);
         for (const [id, input] of [
             ['connectedServices.quota.get', { source: { bindingKind: 'account', ref: { service, accountId: 'default' } } }],
             ['connectedServices.pools.selection.get', { machineId: 'machine', group: { service, groupId: 'work' } }],
@@ -556,6 +874,72 @@ describe('connected-service configuration Action owner', () => {
                 .resolves.toMatchObject({ ok: false, errorCode: 'connected_account_daemon_response_invalid' });
         }
     });
+    it('removes Account custody without a Machine and preserves the revision and metadata cleanup', async () => {
+        const account = { service, accountId: 'default' };
+        const effects: string[] = [];
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {}, async mutatePurposeBindings() {}, async resolveAgent() { return null; },
+            async resetQuota() { throw new Error('unexpected_reset'); },
+            async request(request) {
+                expect(request.method).toBe('DELETE');
+                const url = new URL(request.path, 'https://home.test');
+                expect(url.pathname).toBe('/v4/connect/qualified/credential');
+                expect(parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema,
+                    url.searchParams.get('ref')!)).toEqual(account);
+                expect(url.searchParams.get('expectedCredentialRevision')).toBe('csr_abcdefghijklmnopqrstuv');
+                expect(url.searchParams.get('cleanupGroupReferences')).toBe('false');
+                effects.push('deleted');
+                return { success: true };
+            },
+            async prepareConnectedMetadataCleanup() { effects.push('prepared'); },
+            async cleanupConnectedMetadata() { effects.push('cleaned'); },
+        };
+        const result = await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.revoke', {
+            account, cleanupGroupReferences: false, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
+        });
+        expect(result).toEqual({ status: 'revoked', account, remoteStatus: 'remoteNotAttempted', metadataCleanup: { status: 'complete' } });
+        expect(effects).toEqual(['prepared', 'deleted', 'cleaned']);
+    });
+    it.each(['Home', 'Machine'] as const)('deletes only connection-created secrets after %s revocation and keeps a reused one', async placement => {
+        const account = { service, accountId: 'default' };
+        const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
+        const secrets = new Set(['created', 'reused', 'independent']);
+        let removed = false;
+        const host = {
+            assertCurrent() {}, async mutatePurposeBindings() {}, async resolveAgent() { return null; },
+            async resetQuota() { throw new Error('unexpected_reset'); },
+            async readAccountCredential() {
+                return { ref: account, revisionSemantics: 'revisioned' as const, credentialRevision,
+                    authenticationModeId: 'api-key', configurationRevision: null,
+                    content: { t: 'encrypted' as const, c: 'opaque' }, metadata: { scopes: [] },
+                    createdSavedSecretResourceIds: ['created', 'reused'] };
+            },
+            async request({ method, path }: Parameters<ConnectedServiceConfigurationActionHostV1['request']>[0]) {
+                expect(placement).toBe('Home');
+                expect(method).toBe('DELETE');
+                expect(new URL(path, 'http://home.test').searchParams.get('expectedCredentialRevision')).toBe(credentialRevision);
+                removed = true;
+                return { success: true };
+            },
+            async controlCommand(machineId: string, command: unknown) {
+                expect(placement).toBe('Machine');
+                expect(machineId).toBe('machine');
+                expect(command).toMatchObject({ operation: 'revokeAccount', account, expectedCredentialRevision: credentialRevision });
+                removed = true;
+                return { status: 'revoked', account, remoteStatus: 'remoteRevoked' };
+            },
+            async deleteCreatedAccountSecrets({ resourceIds }: { resourceIds: readonly string[] }) {
+                if (removed) for (const resourceId of resourceIds) {
+                    if (resourceId !== 'reused') secrets.delete(resourceId);
+                }
+                return 'complete' as const;
+            },
+        };
+        expect(await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.revoke', {
+            account, cleanupGroupReferences: false, ...(placement === 'Machine' ? { machineId: 'machine' } : {}),
+        })).toMatchObject({ status: 'revoked' });
+        expect([...secrets]).toEqual(['reused', 'independent']);
+    });
     it('captures legacy metadata before revocation and keeps the definite effect when metadata cleanup fails', async () => {
         const account = { service, accountId: 'default' };
         const effects: string[] = [];
@@ -576,16 +960,20 @@ describe('connected-service configuration Action owner', () => {
             .toMatchObject({ status: 'revoked', account, metadataCleanup: { status: 'cleanup-pending' } });
         expect(effects).toEqual(['qualified-before-delete', 'revoked', 'cleanup']);
     });
-    it('exposes safe typed acknowledgement and device-disclosure reset Actions without changing credential authority', async () => {
+    it('does not advertise unused device-disclosure Actions', () => {
+        for (const id of ['connectedServices.disclosure.set', 'connectedServices.disclosure.reset']) {
+            expect(ActionIdSchema.safeParse(id).success).toBe(false);
+        }
+    });
+    it('exposes safe typed acknowledgement and label Actions without changing credential authority', async () => {
         for (const id of ['connectedServices.acknowledgements.set', 'connectedServices.acknowledgements.reset',
-            'connectedServices.labels.set', 'connectedServices.labels.reset',
-            'connectedServices.disclosure.set', 'connectedServices.disclosure.reset']) {
+            'connectedServices.labels.set', 'connectedServices.labels.reset']) {
             const parsed = ActionIdSchema.safeParse(id);
             expect(parsed.success).toBe(true);
             if (!parsed.success) continue;
             const spec = getActionSpec(parsed.data);
             expect(spec.safety).toBe('safe');
-            expect(spec.executionPlacement).toBe(id.includes('.disclosure.') ? 'client' : 'account');
+            expect(spec.executionPlacement).toBe('account');
         }
         const writes: unknown[] = [];
         const host: ConnectedServiceConfigurationActionHostV1 = {
@@ -595,22 +983,17 @@ describe('connected-service configuration Action owner', () => {
             async resetQuota() { throw new Error('metadata_must_not_change_quota'); },
             async setConnectedLabel(input) { writes.push(input); },
             async setConnectedAcknowledgement(input) { writes.push(input); },
-            async setConnectedDisclosure(input) { writes.push(input); },
         };
         const group = { kind: 'group' as const, service, groupId: 'work' };
         const warning = { kind: 'warning' as const, warningId: '', scope: { kind: 'machine' as const, machineId: 'exact:machine' } };
-        const disclosure = { kind: 'group-member' as const, group: { service, groupId: 'work' }, accountId: 'default' };
         for (const [id, input] of [
             ['connectedServices.labels.set', { subject: group, label: 'Personal group' }],
             ['connectedServices.labels.reset', { subject: group }],
             ['connectedServices.acknowledgements.set', { subject: warning, acknowledged: false }],
             ['connectedServices.acknowledgements.reset', { subject: warning }],
-            ['connectedServices.disclosure.set', { subject: disclosure, collapsed: false }],
-            ['connectedServices.disclosure.reset', { subject: disclosure }],
         ] as const) expect(await executeConnectedServiceConfigurationActionV1(host, id, input)).toEqual({ applied: true });
         expect(writes).toEqual([{ subject: group, label: 'Personal group' }, { subject: group, label: null },
-            { subject: warning, acknowledged: false }, { subject: warning, acknowledged: null },
-            { subject: disclosure, collapsed: false }, { subject: disclosure, collapsed: null }]);
+            { subject: warning, acknowledged: false }, { subject: warning, acknowledged: null }]);
     });
     it('writes agent defaults through the purpose catalog while preserving Team selections and awaiting acknowledgement', async () => {
         const teamPurpose = { consumer: { pluginId: 'happier.resource.cloud', localId: 'worker' }, purpose: 'api' };
@@ -636,7 +1019,7 @@ describe('connected-service configuration Action owner', () => {
         expect(await pending).toEqual({ applied: true });
         expect(purposeBindings.teamResourceSelections).toEqual([{ purpose: teamPurpose, teamId: 'team-work',
             selection: { source: 'team_resource', resourceId: 'cloud-api', deliveryMode: 'brokered' } }]);
-        expect(buildAgentDefaultChoices({ agents: [agent], settings: {}, purposeBindings, target })[0]?.isDefault).toBe(true);
+        expect(buildAgentDefaultChoices({ agents: [agent], purposeBindings, target })[0]?.isDefault).toBe(true);
     });
     it('renames through Account-owned presentation without rewriting Settings', async () => {
         const raw = { connectedServicesProfileLabelByKey: { 'openai-codex/default': 'Old' },
@@ -666,7 +1049,7 @@ describe('connected-service configuration Action owner', () => {
         if (!parsedId.success) return;
         const actionId = parsedId.data;
         const spec = getActionSpec(actionId);
-        expect(spec.executionPlacement).toBe('machine');
+        expect(spec.executionPlacement).toBe('account');
         expect(spec.surfaces.voice).toBe(true);
         expect(spec.surfaces.api).toBe(true);
         expect(PublicActionIdSchema.safeParse(actionId).success).toBe(true);
@@ -679,7 +1062,7 @@ describe('connected-service configuration Action owner', () => {
         let accountSettings: Record<string, unknown> = { other: 'retained',
             connectedServicesDefaultProfileByServiceId: { 'openai-codex': account.accountId },
             connectedServicesProfileLabelByKey: { [`openai-codex/${account.accountId}`]: 'Work' } };
-        const catalog = purposeCatalogBoundary(() => accountSettings, delta => { accountSettings = { ...accountSettings, ...delta }; });
+        const catalog = purposeCatalogBoundary();
         const commands: Array<{ machineId: string; command: unknown }> = [];
         let response: unknown = { status: 'removalReviewRequired', account, resources: [] };
         // The daemon RPC is the external boundary; Action admission, approval
@@ -692,12 +1075,12 @@ describe('connected-service configuration Action owner', () => {
             async resetQuota() { throw new Error('unexpected_reset'); },
             async controlCommand(machineId, command) { commands.push({ machineId, command }); return response; },
         };
-        const deps: Pick<ActionExecutorDeps, 'connectedServiceAction' | 'isActionApprovalRequired'> = {
+        const deps: Pick<ActionExecutorDeps, 'connectedServiceAction' | 'readActionsSettings'> = {
             connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
-            isActionApprovalRequired: (id, context, admittedInput) =>
-                isApprovalRequiredByActionsSettings(id, settings, context, undefined, undefined, admittedInput),
+            readActionsSettings: () => settings,
         };
         const executor = createActionExecutor(deps as ActionExecutorDeps);
+        const reviewedExecutor = createActionExecutor({ ...deps, presentUserActionConfirmation: async () => true });
         await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.default.set',
             { account, agentId: 'codex', makeDefault: true });
         const beforeReview = accountSettings;
@@ -710,10 +1093,11 @@ describe('connected-service configuration Action owner', () => {
             const context = { surface, authority: surface === 'ui' ? 'present_user' as const : 'account_automation' as const,
                 actionCaller: { kind: 'host' as const }, serverId: 'home-work', actionRequestId: `revoke:${surface}` };
             const before = commands.length;
-            expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+            expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false,
+                errorCode: surface === 'ui' ? 'action_interactive_review_required' : 'approvals_not_supported' });
             expect(commands).toHaveLength(before);
             settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
-            expect(await executor.execute(actionId, input, context)).toEqual({ ok: true, result: response });
+            expect(await reviewedExecutor.execute(actionId, input, context)).toEqual({ ok: true, result: response });
             expect(commands.at(-1)).toEqual({ machineId: 'machine-work', command: { operation: 'revokeAccount', account, expectedCredentialRevision, cleanupGroupReferences: false } });
         }
         response = { status: 'outcomeUnknown', account };
@@ -736,7 +1120,7 @@ describe('connected-service configuration Action owner', () => {
         expect(await executor.execute(actionId, input, context)).toEqual({ ok: true, result: { status: 'revoked', account, remoteStatus: 'remoteRevoked',
             metadataCleanup: { status: 'cleanup-pending', reason: 'connected_metadata_cleanup_pending' } } });
         const currentSettings = accountSettingsParse(accountSettings);
-        expect(buildAgentDefaultChoices({ agents: [agent], settings: currentSettings, purposeBindings: catalog.value, target: { kind: 'account', account } })[0]?.isDefault).toBe(false);
+        expect(buildAgentDefaultChoices({ agents: [agent], purposeBindings: catalog.value, target: { kind: 'account', account } })[0]?.isDefault).toBe(false);
         // A retained profile preference does not make the native Agent default connected.
         expect(currentSettings.connectedServicesDefaultProfileByServiceId['openai-codex']).toBe(account.accountId);
         // Presentation labels are retired Settings source, not current parsed Settings.
@@ -745,11 +1129,11 @@ describe('connected-service configuration Action owner', () => {
         expect(accountSettings.other).toBe('retained');
     });
     it('preserves transport dispositions through the canonical Action executor', async () => {
-        let code = 'outcome_unknown';
+        let failure: Error = new RpcError('transport disposition', 'outcome_unknown');
         // HTTP is the boundary; connected-service parsing and executor settlement remain real.
         const host: ConnectedServiceConfigurationActionHostV1 = {
             assertCurrent() {},
-            async request() { throw Object.assign(new Error('transport disposition'), { code }); },
+            async request() { throw failure; },
             async mutatePurposeBindings() { throw new Error('unexpected_purpose_mutation'); },
             async resolveAgent() { throw new Error('unexpected_catalog'); },
             async resetQuota() { throw new Error('unexpected_reset'); },
@@ -758,22 +1142,23 @@ describe('connected-service configuration Action owner', () => {
             executeConnectedServiceConfigurationActionV1(host, actionId, input);
         const executor = createActionExecutor({ connectedServiceAction } as unknown as ActionExecutorDeps);
         const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
-        for (const [transportCode, errorCode] of [
-            ['outcome_unknown', 'outcome_unknown'],
-            ['cancelled', 'cancelled'],
-            ['ECONNREFUSED', 'server_unreachable'],
-            ['unknown_transport_code', 'action_failed'],
+        for (const [transportFailure, errorCode] of [
+            [new RpcError('transport disposition', 'outcome_unknown'), 'outcome_unknown'],
+            [new RpcError('transport disposition', 'cancelled'), 'cancelled'],
+            [Object.assign(new Error('transport disposition'), { code: 'ECONNREFUSED' }), 'server_unreachable'],
+            [new RpcError('transport disposition', 'unknown_transport_code'), 'unknown_transport_code'],
+            [Object.assign(new Error('transport disposition'), { code: 'unknown_transport_code' }), 'action_failed'],
         ] as const) {
-            code = transportCode;
+            failure = transportFailure;
             expect(await executor.execute('connectedServices.pools.create', { service, group: { groupId: 'work' } }, context))
                 .toMatchObject({ ok: false, errorCode });
         }
     });
     it('sets account defaults and applies pool CRUD and member edits through the existing fenced endpoints', async () => {
         let settings: Record<string, unknown> = { other: 'retained' };
-        const catalog = purposeCatalogBoundary(() => settings, delta => { settings = { ...settings, ...delta }; });
+        const catalog = purposeCatalogBoundary();
         const pool = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'work' }, incarnation: 'pool-life', displayName: 'Team',
-            policy: ConnectedServiceAuthGroupPolicyV1Schema.parse({}), activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 0,
+            policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 0,
             state: {}, createdAt: 0, updatedAt: 0, members: [],
         });
         const requests: Array<{ method: string; path: string; body?: unknown }> = [];
@@ -791,9 +1176,9 @@ describe('connected-service configuration Action owner', () => {
         const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
         const accountTarget = { kind: 'account' as const, account: { service, accountId: 'personal' } };
         expect(await executor.execute('connectedServices.accounts.default.set', { account: accountTarget.account, agentId: 'codex', makeDefault: true }, context)).toEqual({ ok: true, result: { applied: true } });
-        expect(buildAgentDefaultChoices({ agents: [agent], settings: accountSettingsParse(settings), purposeBindings: catalog.value, target: accountTarget })[0]?.isDefault).toBe(true);
+        expect(buildAgentDefaultChoices({ agents: [agent], purposeBindings: catalog.value, target: accountTarget })[0]?.isDefault).toBe(true);
         expect(await executor.execute('connectedServices.accounts.default.set', { account: accountTarget.account, agentId: 'codex', makeDefault: false }, context)).toEqual({ ok: true, result: { applied: true } });
-        expect(buildAgentDefaultChoices({ agents: [agent], settings: accountSettingsParse(settings), purposeBindings: catalog.value, target: accountTarget })[0]?.isDefault).toBe(false);
+        expect(buildAgentDefaultChoices({ agents: [agent], purposeBindings: catalog.value, target: accountTarget })[0]?.isDefault).toBe(false);
         const revision = { expectedGeneration: 1, expectedIncarnation: 'pool-life', expectedRuntimeStateRevision: 0 };
         const cases = [
             ['connectedServices.pools.create', { service, group: { groupId: 'work', displayName: 'Team' } }, 'POST', '/v4/connect/qualified/groups'],
@@ -809,13 +1194,22 @@ describe('connected-service configuration Action owner', () => {
                 const url = new URL(request.path, 'https://home.test');
                 expect({ method: request.method, path: url.pathname, body: request.body }).toEqual({ method, path, body: undefined });
                 expect(parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupMemberDeleteV4Schema, url.searchParams.get('mutation')!)).toEqual(input);
-            } else expect(request).toEqual({ method, path, body: id === 'connectedServices.pools.create' ? { ...input, group: { groupId: 'work', displayName: 'Team', state: {} } } : input });
+            } else {
+                const body = id === 'connectedServices.pools.create'
+                    ? { ...input, group: {
+                        ...input.group,
+                        state: {},
+                        policy: expect.objectContaining({ autoSwitch: true }),
+                    } }
+                    : input;
+                expect(request).toEqual({ method, path, body });
+            }
         }
         await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.pools.default.set', { group: pool.ref, agentId: 'codex', makeDefault: true });
         deletionAcknowledged = false;
         const beforeRejectedDelete = settings;
         expect(await executor.execute('connectedServices.pools.delete', { group: pool.ref, ...revision }, context))
-            .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+            .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
         const confirmedDelete = { ...context, presentUserConfirmation: { actionId: 'connectedServices.pools.delete' as const } };
         expect(await executor.execute('connectedServices.pools.delete', { group: pool.ref, ...revision }, confirmedDelete)).toMatchObject({ ok: false });
         expect(settings).toBe(beforeRejectedDelete);
@@ -827,14 +1221,14 @@ describe('connected-service configuration Action owner', () => {
         expect(deletion.searchParams.get('expectedIncarnation')).toBe('pool-life');
         expect(deletion.searchParams.get('expectedGeneration')).toBe('1');
         expect(deletion.searchParams.get('expectedRuntimeStateRevision')).toBe('0');
-        expect(buildAgentDefaultChoices({ agents: [agent], settings: accountSettingsParse(settings), purposeBindings: catalog.value, target })[0]?.isDefault).toBe(false);
+        expect(buildAgentDefaultChoices({ agents: [agent], purposeBindings: catalog.value, target })[0]?.isDefault).toBe(false);
         expect(settings.other).toBe('retained');
     });
     it('preserves a recreated pool default when the old deletion acknowledgement arrives late', async () => {
         let settings: Record<string, unknown> = {};
-        const catalog = purposeCatalogBoundary(() => settings, delta => { settings = { ...settings, ...delta }; });
+        const catalog = purposeCatalogBoundary();
         const replacement = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'work' }, incarnation: 'replacement-life', displayName: 'Replacement',
-            policy: ConnectedServiceAuthGroupPolicyV1Schema.parse({}), activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 0,
+            policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 0,
             state: {}, createdAt: 1, updatedAt: 1, members: [],
         });
         let acknowledge: (value: unknown) => void = () => { throw new Error('delete_not_started'); };
@@ -854,7 +1248,7 @@ describe('connected-service configuration Action owner', () => {
         await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.pools.default.set', { group: replacement.ref, agentId: 'codex', makeDefault: true });
         acknowledge({ success: true });
         await expect(pending).resolves.toEqual({ applied: true });
-        expect(buildAgentDefaultChoices({ agents: [agent], settings: accountSettingsParse(settings), purposeBindings: catalog.value, target })[0]?.isDefault).toBe(true);
+        expect(buildAgentDefaultChoices({ agents: [agent], purposeBindings: catalog.value, target })[0]?.isDefault).toBe(true);
         const unreadableHost: ConnectedServiceConfigurationActionHostV1 = {
             ...host,
             async request(request) {
@@ -866,7 +1260,7 @@ describe('connected-service configuration Action owner', () => {
             group: replacement.ref, expectedGeneration: 1, expectedIncarnation: replacement.incarnation,
         })).resolves.toEqual({ applied: true,
             metadataCleanup: { status: 'cleanup-pending', reason: 'connected_metadata_cleanup_pending' } });
-        expect(buildAgentDefaultChoices({ agents: [agent], settings: accountSettingsParse(settings), purposeBindings: catalog.value, target })[0]?.isDefault).toBe(true);
+        expect(buildAgentDefaultChoices({ agents: [agent], purposeBindings: catalog.value, target })[0]?.isDefault).toBe(true);
     });
     it('lets an agent refresh the exact qualified account and rejects an unacknowledged refresh', async () => {
         const account = { service, accountId: 'work-account' };
@@ -914,7 +1308,7 @@ describe('connected-service configuration Action owner', () => {
     });
     it('refuses a switch response for another pool rather than reporting success', async () => {
         const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'foreign' }, incarnation: 'life', displayName: null,
-            policy: ConnectedServiceAuthGroupPolicyV1Schema.parse({}), activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 0,
+            policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 0,
             state: {}, createdAt: 0, updatedAt: 0, members: [],
         });
         const host: ConnectedServiceConfigurationActionHostV1 = {
@@ -928,7 +1322,7 @@ describe('connected-service configuration Action owner', () => {
     });
     it('keeps defaults and local privacy usable when the presentation writer is unavailable', async () => {
         let settings: Record<string, unknown> = { other: { retained: true }, connectedServicesProfileLabelByKey: { 'openai-codex/personal': 'Old' } };
-        const catalog = purposeCatalogBoundary(() => settings, delta => { settings = { ...settings, ...delta }; });
+        const catalog = purposeCatalogBoundary();
         let hidden = false;
         const host: ConnectedServiceConfigurationActionHostV1 = {
             assertCurrent() {},
@@ -946,9 +1340,9 @@ describe('connected-service configuration Action owner', () => {
         expect(settings.connectedServicesProfileLabelByKey).toEqual({ 'openai-codex/personal': 'Old' });
         expect(settings.other).toEqual({ retained: true });
         await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.pools.default.set', { group: { service, groupId: 'work' }, agentId: 'codex', makeDefault: true });
-        expect(buildAgentDefaultChoices({ agents: [agent], settings: accountSettingsParse(settings), purposeBindings: catalog.value, target })[0]?.isDefault).toBe(true);
+        expect(buildAgentDefaultChoices({ agents: [agent], purposeBindings: catalog.value, target })[0]?.isDefault).toBe(true);
         await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.pools.default.set', { group: { service, groupId: 'work' }, agentId: 'codex', makeDefault: false });
-        expect(buildAgentDefaultChoices({ agents: [agent], settings: accountSettingsParse(settings), purposeBindings: catalog.value, target })[0]?.isDefault).toBe(false);
+        expect(buildAgentDefaultChoices({ agents: [agent], purposeBindings: catalog.value, target })[0]?.isDefault).toBe(false);
         const beforePrivacy = settings;
         expect(await executor.execute('connectedServices.identityPrivacy.set', { hidden: true }, context)).toEqual({ ok: true, result: { applied: true } });
         expect(hidden).toBe(true);
@@ -975,7 +1369,7 @@ describe('connected-service configuration Action owner', () => {
 
     it('accepts a semantic member move against current pool membership and preserves revision fences', async () => {
         const pool = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'work' },
-            incarnation: 'pool-life', displayName: 'Work', policy: ConnectedServiceAuthGroupPolicyV1Schema.parse({}),
+            incarnation: 'pool-life', displayName: 'Work', policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}),
             activeConnectedAccountId: null, generation: 7, runtimeStateRevision: 2, state: {}, createdAt: 0, updatedAt: 0,
             members: ['a', 'new', 'b'].map((connectedAccountId, index) => ({ v: 1, connectedAccountId, priority: (index + 1) * 100, enabled: true, createdAt: 0, updatedAt: 0 })),
         });
@@ -988,7 +1382,8 @@ describe('connected-service configuration Action owner', () => {
                 writes.push(request.body);
                 const body = QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(request.body);
                 expect(body.expectedGeneration).toBe(current.generation);
-                current = { ...current, generation: current.generation + 1, members: current.members.map(member => member.connectedAccountId === body.connectedAccountId ? { ...member, priority: body.priority! } : member) };
+                current = { ...current, generation: current.generation + 1, members: current.members.map(member => 'connectedAccountId' in member && 'connectedAccountId' in body
+                    && member.connectedAccountId === body.connectedAccountId ? { ...member, priority: body.priority! } : member) };
                 return { group: current };
             },
             async resolveAgent() { return agent; }, async resetQuota() { throw new Error('unexpected_reset'); },
@@ -1003,4 +1398,179 @@ describe('connected-service configuration Action owner', () => {
         expect(writes).toHaveLength(3);
     });
 
+
+    it('reorders owned and shared pool members even when their id strings match', async () => {
+        const memberFields = { v: 1 as const, enabled: true, createdAt: 0, updatedAt: 0 };
+        const teamCredential = { teamId: 'team-one', resourceId: 'shared-one' };
+        let pool = QualifiedConnectedAccountGroupV4Schema.parse({
+            v: 1, ref: { service, groupId: 'mixed' },
+            incarnation: 'pool-life', displayName: 'Mixed', policy: {},
+            activeConnectedAccountId: null, generation: 7, runtimeStateRevision: 2, state: {}, createdAt: 0, updatedAt: 0,
+            members: [
+                { ...memberFields, connectedAccountId: 'same-id', priority: 100 },
+                { ...memberFields, memberKey: 'same-id', teamCredential, priority: 200 },
+            ],
+        });
+        const host: ConnectedServiceConfigurationActionHostV1 = {
+            assertCurrent() {},
+            async request(request) {
+                if (request.method === 'GET') return { group: pool };
+                const mutation = QualifiedConnectedAccountGroupMemberMutationV4Schema.parse(request.body);
+                expect(mutation.expectedGeneration).toBe(pool.generation);
+                pool = { ...pool, generation: pool.generation + 1, members: pool.members.map(member => {
+                    const matches = 'memberKey' in mutation
+                        ? 'memberKey' in member && mutation.memberKey === member.memberKey
+                        : 'connectedAccountId' in member && mutation.connectedAccountId === member.connectedAccountId;
+                    return matches ? { ...member, priority: mutation.priority! } : member;
+                }) };
+                return { group: pool };
+            },
+            async resolveAgent() { return agent; }, async resetQuota() { throw new Error('unexpected_reset'); },
+            async mutatePurposeBindings() { throw new Error('unexpected_purpose_mutation'); },
+        };
+        const executor = createActionExecutor({
+            connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
+        } as unknown as ActionExecutorDeps);
+        const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+        const reordered = await executor.execute('connectedServices.pools.reorder', {
+            group: pool.ref, memberOrder: [{ memberKey: 'same-id' }, { connectedAccountId: 'same-id' }],
+        }, context);
+        expect(reordered).toEqual({ ok: true, result: { applied: true } });
+        expect(pool.members).toMatchObject([
+            { connectedAccountId: 'same-id', priority: 200 },
+            { memberKey: 'same-id', teamCredential, priority: 100 },
+        ]);
+        const moved = await executor.execute('connectedServices.pools.reorder', {
+            group: pool.ref, move: { member: { memberKey: 'same-id' },
+                position: { anchor: { connectedAccountId: 'same-id' }, placement: 'after' } },
+        }, context);
+        expect(moved).toEqual({ ok: true, result: { applied: true } });
+        expect(pool.members).toMatchObject([
+            { connectedAccountId: 'same-id', priority: 100 },
+            { memberKey: 'same-id', teamCredential, priority: 200 },
+        ]);
+    });
+
+    describe('Account-direct key custody (one credential record)', () => {
+        const anthropic = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+        const apiKeyMode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ id: 'api-key', kind: 'manual', outcomeReconciliation: 'none',
+            accountDirectSave: true, credentialOrigin: 'authentication', apiKey: true,
+            fields: [{ id: 'token', title: 'Anthropic API key', secret: true, schema: { type: 'string', minLength: 1 } }] });
+        type Promotion = Parameters<NonNullable<ConnectedServiceConfigurationActionHostV1['promoteAccountCredentialSecrets']>>[0];
+        function directHost(outcome: 'applied' | 'outcome_unknown' | 'conflict', promotions: Promotion[], rawWrites: unknown[]): ConnectedServiceConfigurationActionHostV1 {
+            let id = 0;
+            return {
+                assertCurrent() {},
+                async request(request) { rawWrites.push(request); return { success: true, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null }; },
+                async mutatePurposeBindings() { throw new Error('save_must_not_change_defaults'); },
+                async resolveAgent() { throw new Error('save_must_not_probe'); },
+                async resetQuota() { throw new Error('save_must_not_refresh'); },
+                configurationCatalog: { read: async () => { throw new Error('save_must_not_read_catalog'); }, resolveMode: async () => apiKeyMode,
+                    hasSecret: async () => true, createRevision: () => 'r', write: async () => { throw new Error('save_must_not_write_catalog'); } },
+                sealAccountCredential: async payload => sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload,
+                    randomBytes: length => new Uint8Array(length) }),
+                createSavedSecretResourceId: () => `cred-key-${++id}`,
+                async promoteAccountCredentialSecrets(input) { promotions.push(input); return outcome; },
+                readAccountCredential: async ref => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref,
+                    authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+                    configurationRevision: null, content: { t: 'plain', v: { v: 1, values: { token: 'legacy-key' } } }, metadata: { scopes: [] } }),
+                openAccountCredential: async content => openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope: content }),
+            };
+        }
+
+        it('saves a declared secret field into one Saved Secret resource and stores only its reference', async () => {
+            const promotions: Promotion[] = [];
+            const rawWrites: unknown[] = [];
+            const account = { service: anthropic, accountId: 'direct' };
+            const result = await executeConnectedServiceConfigurationActionV1(directHost('applied', promotions, rawWrites), 'connectedServices.accounts.credentials.save',
+                { account, modeId: 'api-key', fields: { token: 'sk-ant-one-record' } });
+            expect(result).toEqual({ applied: true, account });
+            // No second raw credential write beside the resource transaction.
+            expect(rawWrites).toEqual([]);
+            expect(promotions).toHaveLength(1);
+            const { secrets, credential } = promotions[0]!;
+            expect(secrets).toEqual([{ resourceId: 'cred-key-1', displayName: 'Anthropic API key', kind: 'apiKey', value: 'sk-ant-one-record' }]);
+            expect(credential).toMatchObject({ ref: account, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+                savedSecretResourceIds: ['cred-key-1'], metadata: { accessMode: 'apiKey' } });
+            // Double custody: the credential row holds the reference, never the key bytes.
+            expect(JSON.stringify(credential)).not.toContain('sk-ant-one-record');
+            const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: account, authenticationModeId: 'api-key',
+                plaintext: openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope: credential.content }) });
+            expect(payload).toEqual({ v: 1, values: {}, secretRefs: { token: formatSharedSavedSecretRefV1('cred-key-1') } });
+            // Rotation divergence: rotating the one resource is what the credential's reader sees next.
+            const resources = new Map(secrets.map(secret => [formatSharedSavedSecretRefV1(secret.resourceId), secret.value]));
+            const read = async (ref: string) => resources.get(ref) ?? null;
+            expect((await resolveQualifiedConnectedAccountCredentialValuesV1(payload, read)).values).toEqual({ token: 'sk-ant-one-record' });
+            resources.set(formatSharedSavedSecretRefV1('cred-key-1'), 'sk-ant-rotated');
+            expect((await resolveQualifiedConnectedAccountCredentialValuesV1(payload, read)).values).toEqual({ token: 'sk-ant-rotated' });
+        });
+
+        it('converts an existing key on edit into one record, fenced by its current credential revision', async () => {
+            const promotions: Promotion[] = [];
+            const rawWrites: unknown[] = [];
+            const account = { service: anthropic, accountId: 'released-key' };
+            const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+            expect(await executeConnectedServiceConfigurationActionV1(directHost('applied', promotions, rawWrites), 'connectedServices.accounts.credentials.save',
+                { account, modeId: 'api-key', fields: { token: 'sk-ant-edited' }, expectedCredentialRevision: revision })).toEqual({ applied: true, account });
+            expect(rawWrites).toEqual([]);
+            expect(promotions[0]?.credential).toMatchObject({ ref: account, expectedCredentialRevision: revision, expectedConfigurationRevision: null,
+                savedSecretResourceIds: ['cred-key-1'] });
+            expect(JSON.stringify(promotions[0]?.credential)).not.toContain('sk-ant-edited');
+        });
+
+        it('links a selected key without opening or copying its value, and acquires its next rotation late', async () => {
+            const promotions: Promotion[] = [];
+            const rawWrites: { body?: unknown }[] = [];
+            const account = { service: anthropic, accountId: 'selected' };
+            const selected = { ref: formatSharedSavedSecretRefV1('existing-key'), resourceRevision: 4 };
+            const host = directHost('applied', promotions, rawWrites);
+            const result = await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.credentials.save',
+                { account, modeId: 'api-key', fields: {}, selectedSecrets: { token: selected } });
+            expect(result).toEqual({ applied: true, account });
+            expect(promotions).toEqual([]);
+            expect(rawWrites).toHaveLength(1);
+            const mutation = rawWrites[0]!.body;
+            expect(mutation).toMatchObject({ savedSecretResourceIds: ['existing-key'] });
+            const credential = QualifiedConnectedAccountCredentialMutationV4Schema.parse(mutation);
+            const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: account, authenticationModeId: 'api-key',
+                plaintext: openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope: credential.content }) });
+            expect(payload).toEqual({ v: 1, values: {}, secretRefs: { token: selected.ref } });
+            const material = new Map([[selected.ref, 'rotated-key']]);
+            expect((await resolveQualifiedConnectedAccountCredentialValuesV1(payload, async ref => material.get(ref) ?? null)).values)
+                .toEqual({ token: 'rotated-key' });
+        });
+
+        it('edits a held key through its resource owner without creating a replacement resource', async () => {
+            const promotions: Promotion[] = [];
+            const rawWrites: { body?: unknown }[] = [];
+            const rotations: (readonly Readonly<{ resourceId: string; value: string }>[])[] = [];
+            const account = { service: anthropic, accountId: 'held' };
+            const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+            const host = { ...directHost('applied', promotions, rawWrites),
+                readAccountCredential: async () => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account,
+                    authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision: null,
+                    content: { t: 'plain', v: { v: 1, values: {}, secretRefs: { token: formatSharedSavedSecretRefV1('held-key') } } }, metadata: { scopes: [] } }),
+                rotateAccountCredentialSecrets: async ({ secrets }: Readonly<{ secrets: readonly Readonly<{ resourceId: string; value: string }>[] }>) => {
+                    rotations.push(secrets); return 'applied' as const;
+                },
+            };
+            expect(await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.accounts.credentials.save',
+                { account, modeId: 'api-key', fields: { token: 'rotated-key' }, expectedCredentialRevision: revision })).toEqual({ applied: true, account });
+            expect(promotions).toEqual([]);
+            expect(rotations).toEqual([[{ resourceId: 'held-key', value: 'rotated-key' }]]);
+            expect(rawWrites).toHaveLength(1);
+            expect(rawWrites[0]?.body).toMatchObject({ savedSecretResourceIds: ['held-key'], expectedCredentialRevision: revision });
+            expect(JSON.stringify(rawWrites)).not.toContain('rotated-key');
+        });
+
+        it.each(['outcome_unknown', 'conflict'] as const)('reports %s without a fallback raw credential write', async outcome => {
+            const promotions: Promotion[] = [];
+            const rawWrites: unknown[] = [];
+            const result = await executeConnectedServiceConfigurationActionV1(directHost(outcome, promotions, rawWrites), 'connectedServices.accounts.credentials.save',
+                { account: { service: anthropic, accountId: 'direct' }, modeId: 'api-key', fields: { token: 'sk-ant-one-record' } });
+            expect(result).toMatchObject({ ok: false, errorCode: outcome === 'conflict' ? 'connected_account_credential_changed' : 'outcome_unknown' });
+            expect(promotions).toHaveLength(1);
+            expect(rawWrites).toEqual([]);
+        });
+    });
 });

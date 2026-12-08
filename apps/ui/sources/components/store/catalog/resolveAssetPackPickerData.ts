@@ -1,0 +1,121 @@
+import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import {
+  PackAssetExpressionRefV1Schema,
+  type PackAssetExpressionRefV1,
+} from '@happier-dev/protocol/expressions/expressionRefV1';
+import {
+  RegistryAssetPackPayloadV1Schema,
+  type RegistryAssetPackPayloadV1,
+} from '@happier-dev/protocol/registries';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+
+export type InstalledAssetPack = Readonly<{
+  packId: string;
+  pack: RegistryAssetPackPayloadV1;
+}>;
+/** An installed asset pack with the display title shown in Store and expression pickers. */
+export type InstalledAssetPackEntry = InstalledAssetPack &
+  Readonly<{ title: string }>;
+export type InstalledAssetPackMember =
+  RegistryAssetPackPayloadV1['items'][number];
+type PickerAssetType = Extract<
+  RegistryAssetPackPayloadV1['itemType'],
+  'emoji' | 'sticker'
+>;
+
+export type InstalledAssetPackArtifactLike = Pick<
+  DecryptedArtifact,
+  'id' | 'title' | 'rawHeader' | 'body'
+>;
+
+/**
+ * The single parser from an admitted Account `asset_pack.v1` Artifact into its validated Store pack entry.
+ * Returns null for non-asset artifacts, unloaded bodies, or invalid payloads.
+ */
+export function parseInstalledAssetPackArtifact(
+  artifact: InstalledAssetPackArtifactLike,
+): InstalledAssetPackEntry | null {
+  if (artifact.rawHeader?.kind !== ASSET_PACK_ARTIFACT_KIND_V1) return null;
+  if (typeof artifact.body !== 'string' || artifact.body.trim().length === 0)
+    return null;
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(artifact.body);
+  } catch {
+    return null;
+  }
+  const parsed = RegistryAssetPackPayloadV1Schema.safeParse(parsedJson);
+  if (!parsed.success) return null;
+  const headerTitle =
+    typeof artifact.rawHeader.title === 'string'
+      ? artifact.rawHeader.title.trim()
+      : '';
+  const title = artifact.title?.trim() || headerTitle || artifact.id;
+  return { packId: artifact.id, title, pack: parsed.data };
+}
+
+/** Projects all admitted Account `asset_pack.v1` Artifacts with loaded bodies into installed pack entries. */
+export function readInstalledAssetPacksFromArtifacts(
+  artifacts: Readonly<Record<string, InstalledAssetPackArtifactLike>>,
+): readonly InstalledAssetPackEntry[] {
+  const packs: InstalledAssetPackEntry[] = [];
+  for (const artifact of Object.values(artifacts)) {
+    const entry = parseInstalledAssetPackArtifact(artifact);
+    if (entry) packs.push(entry);
+  }
+  return packs;
+}
+
+/** A pack expression's identity: pack, asset and version. Its label may change without making it another expression. */
+export function packAssetKey({
+  packId,
+  assetId,
+  version,
+}: Pick<PackAssetExpressionRefV1, 'packId' | 'assetId' | 'version'>): string {
+  return JSON.stringify([packId, assetId, version]);
+}
+
+/**
+ * The one installed-member projection: the exact portable reference a picker shows, sends and remembers for a
+ * member of an installed pack, or null when the member cannot be one (its label is blank once trimmed).
+ */
+export function projectInstalledPackMember(
+  packId: string,
+  pack: RegistryAssetPackPayloadV1,
+  member: InstalledAssetPackMember,
+): PackAssetExpressionRefV1 | null {
+  const ref = PackAssetExpressionRefV1Schema.safeParse({
+    kind: 'pack_asset',
+    packId,
+    assetId: member.id,
+    version: pack.version,
+    label: member.label.trim(),
+  });
+  return ref.success ? ref.data : null;
+}
+
+/** Projects the Store payloads already admitted to the Account's installed collection. */
+export function resolveAssetPackPickerData(
+  installed: readonly InstalledAssetPack[],
+  itemType: PickerAssetType,
+  recent: readonly PackAssetExpressionRefV1[],
+): Readonly<{
+  items: readonly PackAssetExpressionRefV1[];
+  recent: readonly PackAssetExpressionRefV1[];
+}> {
+  const items = new Map<string, PackAssetExpressionRefV1>();
+  for (const { packId, pack } of installed) {
+    if (pack.itemType !== itemType) continue;
+    for (const member of pack.items) {
+      const ref = projectInstalledPackMember(packId, pack, member);
+      if (ref) items.set(packAssetKey(ref), ref);
+    }
+  }
+  const recentItems = new Map<string, PackAssetExpressionRefV1>();
+  for (const ref of recent) {
+    const key = packAssetKey(ref);
+    const current = items.get(key);
+    if (current) recentItems.set(key, current);
+  }
+  return { items: [...items.values()], recent: [...recentItems.values()] };
+}

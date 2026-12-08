@@ -1,15 +1,289 @@
 import { describe, expect, it } from 'vitest';
-import { admitActionAgentStartV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { actionStartTargetUnavailableV1, admitActionAgentStartV1, isAgentStartActionInvocationV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
+import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { ExecutionRunStartRequestSchema } from '../../execution/runs/startRequest.js';
 import type { AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
 import { markSessionListQueryResultV1 } from '../../sessions/awareness/action.js';
+import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
+import { WorkflowActionFailureV1Schema } from '../../workflows/workflowProgressV1.js';
+import { V2SessionRecordSchema } from '../../sessions/control/contract.js';
+import type { ActionExecutorDeps } from './types.js';
+import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
+import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
+import { createActionExecutor } from '../actionExecutor.js';
+import { refuseExecutionRunStartOutsideCallerModelsV1 } from './executionRuns.js';
 
 const nativeTarget = { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } };
 const roleTarget = { kind: 'agent' as const, identity: { pluginId: 'role.agent', localId: 'agent' } };
 
 describe('canonical Action agent-start adapter', () => {
+  it.each(['ensure_or_start', 'template'] as const)('admits the nested %s creation through the native start policy', kind => {
+    const actionId = kind === 'template' ? BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 : 'execution.run.ensure_or_start';
+    const input = kind === 'template'
+      ? { source: { kind: 'artifact', artifactId: 'template' }, creation: {
+        executionTarget: { serverId: 'home', machineId: 'other-machine' }, directory: { kind: 'path', path: '/repo' }, agentTarget: nativeTarget,
+      } }
+      : { sessionId: null, start: { backendTarget: nativeTarget, intent: 'task', instructions: 'Work',
+        permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } };
+    const context: AgentStartContextV1 = { caller: { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 },
+      baseline: { machineId: 'machine', directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' };
+    const resolved = resolveActionAgentStartRequestsV1({ actionId, input, context: { executionRunTargetMachineId: 'other-machine' }, baseline: context.baseline });
+    expect(isAgentStartActionInvocationV1(actionId, input)).toBe(true);
+    expect(resolved).toMatchObject({ ok: true, requests: [{ kind: kind === 'template' ? 'spawn_new' : 'execution_run', facts: { machineId: 'other-machine' } }] });
+    if (!resolved.ok || !resolved.requests[0]) throw new Error('Expected nested creation admission');
+    expect(resolved.effectiveInput).toEqual(input);
+    expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 }, resolved.requests[0], context))
+      .toMatchObject({ ok: true });
+    expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      machineReach: { kind: 'own_machine' } } }, resolved.requests[0], context))
+      .toMatchObject({ ok: false, error: { errorCode: 'machine_reach_denied' } });
+    if (kind === 'ensure_or_start') {
+      expect(isAgentStartActionInvocationV1(actionId, { runId: 'existing', start: input.start })).toBe(false);
+      expect(resolveActionAgentStartRequestsV1({ actionId, input: { runId: 'existing', start: input.start }, context: {}, baseline: context.baseline }))
+        .toMatchObject({ ok: true, requests: [] });
+    }
+  });
+  it('admits the engine while inheriting model access from its selected runner', () => {
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {
+      'native.auth/subscription': { source: 'connected' as const, profileId: 'parent-account' },
+    } };
+    const context: AgentStartContextV1 = {
+      caller: { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 },
+      baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget: nativeTarget, connectedServices } },
+      roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default',
+    };
+    const input = { backendTarget: roleTarget, runnerAgentTarget: nativeTarget, modelId: 'runner-model',
+      intent: 'review', instructions: 'Review', permissionMode: 'no_tools', retentionPolicy: 'ephemeral',
+      runClass: 'bounded', ioMode: 'request_response' };
+    expect(refuseExecutionRunStartOutsideCallerModelsV1(input, { callerInputConstraints: {
+      models: [{ agentTargetKey: 'agent:native.agent/agent', providerConnectionId: null, modelId: 'runner-model' }],
+      permissionModes: null,
+    } })).toBeNull();
+    expect(refuseExecutionRunStartOutsideCallerModelsV1(input, { callerInputConstraints: {
+      models: [{ agentTargetKey: 'agent:role.agent/agent', providerConnectionId: null, modelId: 'runner-model' }],
+      permissionModes: null,
+    } })).toMatchObject({ errorCode: 'model_not_granted' });
+    const resolved = resolveActionAgentStartRequestsV1({ actionId: 'execution.run.start', input, context: {}, baseline: context.baseline });
+    if (!resolved.ok || !resolved.requests[0]) throw new Error('Expected selected engine admission');
+    expect(resolved.requests[0]).toMatchObject({ facts: { agentTarget: roleTarget,
+      modelSelection: { agentTargetKey: 'agent:native.agent/agent', modelId: 'runner-model' } } });
+    const admitted = admitActionAgentStartV1({}, resolved.requests[0], context);
+    if (!admitted.ok) throw new Error(admitted.refusal.code);
+    expect(stampAgentStartSelectionV1(resolved.effectiveInput, admitted.stamped, 'execution_run', context))
+      .toMatchObject({ backendTarget: roleTarget, runnerAgentTarget: nativeTarget, connectedServices });
+  });
+
+  it('does not spend an accepted native Review stamp on a separate Session target', async () => {
+    const executor = createActionExecutor({ sessionStatusGet: async () => ({ session: { machineId: 'machine' } }) });
+    expect(await executor.execute('review.start', {
+      scope: 'repository', instructions: 'Review once.', reviewRound: { reviewId: 'review', roundOrdinal: 1 },
+      reviewers: [{ kind: 'engine', engineId: 'agent:native.agent/agent' },
+        { kind: 'session', session: { serverId: 'home', sessionId: 'foreign-session' } }],
+    }, { surface: 'agent', authority: 'account_automation', callerPermissionMode: 'read-only',
+      executionRunWorkflowRunId: 'workflow', agentStartWorkDepth: 1,
+      actionCaller: { kind: 'workflowRun', runId: 'workflow', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      agentStartContext: { caller: { kind: 'originless', runId: 'workflow', runDepth: 1 },
+        baseline: { machineId: 'machine', directory: '/repo' }, ledSubtreeSessionIds: [], roles: {},
+        workDepthLimit: 1, callerPermissionCeiling: 'read-only' },
+    })).toMatchObject({ ok: false, errorCode: 'subtree_denied' });
+  });
+
+  it.each(['session.spawn_new', 'execution.run.start'] as const)(
+    'admits a Workflow native Connected choice through the %s wire shape', actionId => {
+      const resolved = resolveActionAgentStartRequestsV1({ actionId,
+        input: actionId === 'session.spawn_new'
+          ? { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' } }
+          : { intent: 'task', instructions: 'Work', permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+        context: {}, baseline: { machineId: 'machine', directory: '/repo' },
+        effectiveSelection: { selection: { agentTarget: nativeTarget, connectedServices: null }, overrideEngine: true },
+      });
+      expect(resolved, JSON.stringify(resolved)).toMatchObject({ ok: true });
+      if (!resolved.ok) throw new Error(resolved.errorCode);
+      expect(resolved.effectiveInput.connectedServices).toEqual(actionId === 'session.spawn_new'
+        ? { v: 2, bindingsByServiceId: {} } : null);
+    },
+  );
+  it('keeps the retained V1 control on the same Workflow Action projection path', () => {
+    const modelSelection = SessionModelSelectionSchema.parse({ v: 1, updatedAt: 5, ref: {
+      agentTargetKey: 'agent:native.agent/agent', modelId: 'selected-model', providerConnectionId: null,
+    } });
+    const resolved = resolveActionAgentStartRequestsV1({ actionId: 'session.spawn_new',
+      input: { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' } },
+      context: {}, baseline: { machineId: 'machine', directory: '/repo' },
+      effectiveSelection: { selection: { agentTarget: nativeTarget, modelSelection }, overrideEngine: true } });
+    expect(resolved).toMatchObject({ ok: true, effectiveInput: { modelSelection: { v: 1, ref: modelSelection.ref } } });
+  });
+  it.each(['native', 'account_provider_connection', 'team_resource'] as const)(
+    'preserves the %s model source through Workflow Action admission and dispatch projection', source => {
+      const agentTargetKey = 'agent:native.agent/agent';
+      const modelSelection = SessionModelSelectionSchema.parse({ v: 2, updatedAt: 5, ref: {
+        source, agentTargetKey, modelId: 'selected-model',
+        ...(source === 'account_provider_connection' ? { providerConnectionId: 'connection' } : {}),
+        ...(source === 'team_resource' ? { teamId: 'team', resourceId: 'resource', expectedResourceRevision: 2, deliveryMode: 'direct' } : {}),
+      } });
+      const baseline = { machineId: 'machine', directory: '/repo', configuration: { agentTarget: nativeTarget, modelSelection } };
+      for (const actionId of ['session.spawn_new', 'execution.run.start'] as const) {
+        const resolved = resolveActionAgentStartRequestsV1({ actionId, input: actionId === 'session.spawn_new'
+          ? { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' } }
+          : { intent: 'task', instructions: 'Work', permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+          context: {}, baseline, effectiveSelection: { selection: { agentTarget: nativeTarget, modelSelection }, overrideEngine: true } });
+        if (!resolved.ok) throw new Error(resolved.errorCode);
+        const request = resolved.requests[0];
+        if (!request || (request.kind !== 'spawn_new' && request.kind !== 'execution_run')) throw new Error('Expected Agent start');
+        expect(request.facts.modelSelection).toEqual(modelSelection);
+        if (actionId === 'session.spawn_new') {
+          expect(resolved.effectiveInput.modelSelection).toEqual(modelSelection);
+          expect(SessionModelSelectionSchema.safeParse(resolved.effectiveInput.modelSelection).success).toBe(true);
+        } else {
+          expect(ExecutionRunStartRequestSchema.safeParse(resolved.effectiveInput).success).toBe(true);
+          if (source === 'team_resource') {
+            expect(resolved.effectiveInput).not.toHaveProperty('modelSelection');
+            expect(resolved.effectiveInput.teamCredentialModel).toEqual({ kind: 'team_credential_provider_model',
+              teamId: 'team', resourceId: 'resource', expectedResourceRevision: 2, deliveryMode: 'direct', agentTargetKey, modelId: 'selected-model' });
+          } else {
+            expect(resolved.effectiveInput.modelSelection).toEqual({ agentTargetKey, modelId: 'selected-model',
+              providerConnectionId: source === 'native' ? null : 'connection' });
+          }
+        }
+      }
+    },
+  );
+  it('admits an unstamped Workflow Action Session birth through the ordinary Agent-start owner', async () => {
+    let births = 0;
+    const executor = createActionExecutor({ sessionSpawnNew: async () => { births++; return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }; } });
+    expect(await executor.execute('session.spawn_new', {
+      creationKey: 'ordinary-workflow-action', executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/repo' }, organizationPlacement: { sectionId: null, tagIds: [] }, agentTarget: nativeTarget,
+    }, { surface: 'agent', authority: 'account_automation', callerPermissionMode: 'default',
+      serverId: 'home', executionRunWorkflowRunId: 'workflow',
+      actionCaller: { kind: 'workflowRun', runId: 'workflow', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+    })).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'agent_start_context_unavailable' } });
+    expect(births).toBe(0);
+  });
+  it.each(['lead', 'another-manager'])('retains the direct-manager Resume boundary for %s', async managerSessionId => {
+    const response = createSessionMembershipReadFixture(['child']);
+    const detail = response.results[0]?.detail;
+    if (!detail || detail.status !== 200) throw new Error('Expected the owned Session fixture');
+    const session = V2SessionRecordSchema.parse({ ...detail.body.session, manager: { sessionId: managerSessionId } });
+    const failure = await resolveActionCurrentSessionScopeFailure('session.open', { sessionId: 'child', intent: 'resume' },
+      { surface: 'agent', defaultSessionId: 'lead', sessionListAccess: 'led_subtree', agentStartContext: {
+        caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine', directory: '/repo' }, roles: {}, callerPermissionCeiling: 'default',
+        ledSubtreeSessionIds: [], workDepthLimit: 4,
+      } }, { sessionId: 'current_session' }, { sessionList: async () => { throw new Error('Unexpected inventory read'); },
+        sessionRead: async () => ({ results: [{ sessionId: 'child', detail: { status: 200, body: { session } } }] }) });
+    expect(failure).toEqual(managerSessionId === 'lead' ? null : expect.objectContaining({ ok: false,
+      details: { cause: 'action_scope_restricted' } }));
+  });
+  it.each(['missing', 'duplicate', 'mismatched', 'cancelled'] as const)('fails exact membership closed for %s evidence', async scenario => {
+    const controller = new AbortController();
+    const response = createSessionMembershipReadFixture(['child']);
+    const row = response.results[0]!;
+    const read = async () => {
+      if (scenario === 'cancelled') controller.abort();
+      return { results: scenario === 'missing' ? [] : scenario === 'duplicate' ? [row, row]
+        : scenario === 'mismatched' ? [{ ...row, sessionId: 'other' }] : [row] };
+    };
+    expect(await readActionCallerLedSubtreeSessionIds({ sessionRead: read },
+      { defaultSessionId: 'lead', signal: controller.signal }, undefined, ['child'])).toBeNull();
+    expect(await readActionCallerLedSubtreeSessionIds({ sessionRead: async () => response },
+      { defaultSessionId: 'lead' }, undefined, ['child'])).toEqual(new Set(['child']));
+  });
+  it('WF44 proves an exact target without paging unrelated active or archived led Sessions', async () => {
+    const agentStartContext: AgentStartContextV1 = {
+      caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
+      baseline: { machineId: 'machine', directory: '/repo' }, roles: {}, callerPermissionCeiling: 'default',
+      ledSubtreeSessionIds: ['removed'], workDepthLimit: 4,
+    };
+    const context = { agentStartContext, defaultSessionId: 'lead', sessionListAccess: 'led_subtree' as const };
+    const ids = Array.from({ length: 1_000 }, (_, i) => `child-${i}`);
+    const records = new Map(ids.map((id, i) => [id, V2SessionRecordSchema.parse({ id, seq: 0, createdAt: 1, updatedAt: 1,
+      active: false, activeAt: 1, metadata: '{}', metadataVersion: 0, encryptionMode: 'plain', dataEncryptionKey: null,
+      agentState: null, agentStateVersion: 0, archivedAt: i >= 600 ? 1 : null })]));
+    const members = new Set(ids);
+    let pages = 0;
+    const exactReads: string[][] = [];
+    let unavailable = false;
+    const deps = {
+      sessionList: async ({ query }) => {
+        pages++;
+        const partition = ids.slice(query?.storage === 'archived' ? 600 : 0, query?.storage === 'archived' ? 1_000 : 600)
+          .filter(id => members.has(id));
+        const start = Number(query?.cursor ?? 0);
+        const end = start + (query?.limit ?? 200);
+        return markSessionListQueryResultV1({ sessions: partition.slice(start, end).map(id => ({ id, active: false, presence: 'offline', updatedAt: 1 })),
+          hasNext: end < partition.length, nextCursor: end < partition.length ? String(end) : null,
+          attentionNextCursor: null, attentionHasNext: false });
+      },
+      sessionRead: async ({ sessionIds, underSessionId }) => {
+        // The HTTP boundary supplies the Home's exact managed-subtree result.
+        exactReads.push([...sessionIds]);
+        expect(underSessionId).toBe('lead');
+        return { results: sessionIds.map(sessionId => ({ sessionId, detail: unavailable
+          ? { status: 503, body: { error: 'session_read_unavailable' } }
+          : !members.has(sessionId) ? { status: 404, body: { error: 'not_found' } }
+          : { status: 200, body: { session: records.get(sessionId) } } })) };
+      },
+    } satisfies Pick<ActionExecutorDeps, 'sessionList' | 'sessionRead'>;
+    const admit = async (targetSessionId: string) => admitActionAgentStartV1(context,
+      { kind: 'session_target', targetSessionId }, await resolveActionAgentStartContextV1(deps, context, targetSessionId));
+    expect(await admit(ids[0]!)).toMatchObject({ ok: true });
+    expect({ pages, exactReads }).toEqual({ pages: 0, exactReads: [[ids[0]]] });
+    expect(await admit(ids[999]!)).toMatchObject({ ok: true });
+    members.delete(ids[0]!);
+    expect(await admit(ids[0]!)).toMatchObject({ ok: false, refusal: { code: 'subtree_denied' } });
+    members.add(ids[0]!);
+    expect(await admit(ids[0]!)).toMatchObject({ ok: true });
+    unavailable = true;
+    expect(await admit(ids[0]!)).toMatchObject({ ok: false, refusal: { code: 'subtree_denied' } });
+    expect(await admit('lead')).toMatchObject({ ok: true });
+    expect(pages).toBe(0);
+    expect(exactReads).toHaveLength(5);
+    unavailable = false;
+    const both = await resolveActionAgentStartContextV1(deps, context, [ids[0]!, ids[999]!]);
+    expect(both).toMatchObject({ ledSubtreeSessionIds: [ids[0], ids[999]] });
+    expect(exactReads.at(-1)).toEqual([ids[0], ids[999]]);
+  });
+  it.each(['missing_context', 'invalid_policy'] as const)('emits a public-readable refusal for %s', scenario => {
+    const ready: AgentStartContextV1 = {
+      caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
+      baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
+      callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4,
+    };
+    const admitted = admitActionAgentStartV1(scenario === 'invalid_policy'
+      ? { sessionAgentSpawnPolicyV1: { v: 999 } } : {},
+      { kind: 'session_target', targetSessionId: 'lead' }, scenario === 'missing_context' ? null : ready);
+    if (admitted.ok) throw new Error('Expected refusal');
+    expect(WorkflowActionFailureV1Schema.safeParse(admitted.error).success).toBe(true);
+    expect(admitted.error.details).toEqual({ code: 'target_unavailable',
+      reason: scenario === 'missing_context' ? 'agent_start_context_unavailable' : 'spawn_policy_invalid' });
+  });
+
+  it('preserves a context refusal before caller validation and start admission', async () => {
+    const refusal = actionStartTargetUnavailableV1(undefined, 'agent_start_context', 'role_source_incomplete');
+    const context = { actionCaller: { kind: 'session' as const, sessionId: 'lead', starterDepth: 0, turnDepth: 0 } };
+    const resolved = await resolveActionAgentStartContextV1({ resolveAgentStartContext: async () => refusal }, context);
+    expect(resolved).toEqual(refusal);
+    expect(admitActionAgentStartV1(context, { kind: 'session_target', targetSessionId: 'lead' }, resolved))
+      .toMatchObject({ ok: false, error: refusal });
+  });
+
+  it('does not mistake a scope-only context refusal for a caller witness', async () => {
+    let listReads = 0;
+    const refusal = actionStartTargetUnavailableV1(undefined, 'agent_start_context', 'caller_depth_unavailable');
+    const ids = await readActionCallerLedSubtreeSessionIds({
+      resolveAgentStartContext: async () => refusal,
+      sessionList: async () => { listReads += 1; throw new Error('unexpected scope read'); },
+    }, { defaultSessionId: 'lead', sessionListAccess: 'current_session' });
+    expect(ids).toBeNull();
+    expect(listReads).toBe(0);
+  });
+
   it.each([false, true])('inherits Session credentials and Launch Profile with only a model ref: role=%s', role => {
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
       'acme.auth/subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'parent-account' },
@@ -73,13 +347,94 @@ describe('canonical Action agent-start adapter', () => {
       .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
   });
 
+  it('honors an explicit split Team model when stamping native Session spawn', () => {
+    const context: AgentStartContextV1 = {
+      caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
+      baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget: nativeTarget,
+        connectedServices: { v: 2, bindingsByServiceId: { 'acme.auth/subscription': {
+          source: 'team_resource', resourceId: 'parent-resource', deliveryMode: 'direct',
+          disclosedMember: { service: { pluginId: 'acme.auth', localId: 'subscription' }, accountId: 'member' },
+        } } },
+      } }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default',
+    };
+    const input = { agentTarget: nativeTarget, teamCredentialBindings: [{
+      v: 1, slot: { kind: 'provider_model' }, deliveryMode: 'brokered', teamId: 'team',
+      resourceId: 'model-resource', expectedResourceRevision: 1,
+      providerModelSelection: { agentTargetKey: 'agent:native.agent/agent', modelId: 'team-model' },
+    }] };
+    expect(stampAgentStartSelectionV1(input, { workDepth: 1 }, 'spawn_new', context)).toEqual(input);
+  });
+
+  it('keeps an explicit Team source when a host Role selects the same model', () => {
+    const context: AgentStartContextV1 = {
+      caller: { kind: 'host' }, initiator: 'user',
+      baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
+      ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'yolo',
+    };
+    const teamCredentialModel = { kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'model-resource',
+      expectedResourceRevision: 4, deliveryMode: 'brokered', agentTargetKey: 'agent:native.agent/agent', modelId: 'team-model' } as const;
+    const input = { backendTarget: nativeTarget, roleId: 'scout', intent: 'task',
+      instructions: 'Read the supplied file.', teamCredentialModel };
+    const stamped = { workDepth: 0, roleId: 'scout',
+      engine: { agentTargetKey: teamCredentialModel.agentTargetKey, modelId: teamCredentialModel.modelId } };
+    expect(stampAgentStartSelectionV1(input, stamped, 'execution_run', context))
+      .toMatchObject({ teamCredentialModel });
+    const changed = stampAgentStartSelectionV1(input, { ...stamped,
+      engine: { ...stamped.engine, modelId: 'different-native-model' } }, 'execution_run', context);
+    expect(changed).not.toHaveProperty('teamCredentialModel');
+    expect(changed).toMatchObject({ modelSelection: { providerConnectionId: null, modelId: 'different-native-model' } });
+  });
+
+  it.each(['native', 'account_provider_connection', 'team_resource'] as const)(
+    'projects a background Role model onto its selected runner with its %s source', source => {
+      const backendTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.review.deepsec', localId: 'deepsec' } };
+      const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+      const agentTargetKey = 'agent:happier.agent.codex/codex';
+      const modelId = 'gpt-5.6-luna';
+      const context: AgentStartContextV1 = {
+        caller: { kind: 'host' }, initiator: 'user',
+        baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
+        ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'yolo',
+      };
+      const modelSource = source === 'team_resource' ? { teamCredentialModel: {
+        kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'model-resource',
+        expectedResourceRevision: 4, deliveryMode: 'brokered', agentTargetKey, modelId,
+      } } : { modelSelection: { agentTargetKey, modelId,
+        providerConnectionId: source === 'native' ? null : 'connection' } };
+      const projected = stampAgentStartSelectionV1({ backendTarget, runnerAgentTarget,
+        roleId: 'deepsec-review', intent: 'review', permissionMode: 'read_only', ...modelSource,
+        instructions: 'Review the fixture.', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      }, { workDepth: 0, roleId: 'deepsec-review',
+        engine: { agentTargetKey: 'agent:happier.review.deepsec/deepsec', modelId },
+      }, 'execution_run', context);
+
+      expect(projected).toMatchObject({ backendTarget, runnerAgentTarget, modelId, ...modelSource });
+      const startRequest = ExecutionRunStartRequestSchema.safeParse(projected);
+      expect(startRequest.success, JSON.stringify(startRequest.error?.issues)).toBe(true);
+      const wrongTarget = source === 'team_resource'
+        ? { teamCredentialModel: { ...modelSource.teamCredentialModel, agentTargetKey: 'agent:happier.review.deepsec/deepsec' } }
+        : { modelSelection: { ...modelSource.modelSelection, agentTargetKey: 'agent:happier.review.deepsec/deepsec' } };
+      expect(ExecutionRunStartRequestSchema.safeParse({ ...projected, ...wrongTarget }).success).toBe(false);
+      const resolved = resolveActionAgentStartRequestsV1({ actionId: 'execution.run.start',
+        input: projected, context: {}, baseline: context.baseline });
+      expect(resolved).toMatchObject({ ok: true, requests: [{ facts: {
+        agentTarget: backendTarget, modelSelection: source === 'team_resource'
+          ? { agentTargetKey, modelId } : { ref: { agentTargetKey, modelId } },
+      } }] });
+    },
+  );
+
   it('keeps current-Session start authority narrower than a readable led Session', async () => {
     const agentStartContext: AgentStartContextV1 = {
       caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
       baseline: { machineId: 'machine', directory: '/repo' }, roles: {}, callerPermissionCeiling: 'default',
       ledSubtreeSessionIds: ['child'], workDepthLimit: 4,
     };
-    const deps = { sessionList: async () => markSessionListQueryResultV1({
+    const child = V2SessionRecordSchema.parse({ id: 'child', seq: 0, createdAt: 1, updatedAt: 1,
+      active: false, activeAt: 1, metadata: '{}', metadataVersion: 0, encryptionMode: 'plain', dataEncryptionKey: null,
+      agentState: null, agentStateVersion: 0 });
+    const deps = { sessionRead: async () => ({ results: [{ sessionId: 'child', detail: { status: 200, body: { session: child } } }] }),
+      sessionList: async () => markSessionListQueryResultV1({
       sessions: [{ id: 'child', active: false, presence: 'offline', updatedAt: 1 }],
       nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
     }) };
@@ -111,9 +466,9 @@ describe('canonical Action agent-start adapter', () => {
     };
     expect(admitActionAgentStartV1({}, result.requests[0], context)).toMatchObject({ ok: true, stamped: { workDepth: 1 } });
     expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: {
-      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCrossMachine: false,
+      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' },
     } }, result.requests[0], context)).toMatchObject({ ok: false, refusal: {
-      code: 'policy_denied_field', field: 'executionTarget.machineId',
+      code: 'machine_reach_denied',
     } });
     expect(admitActionAgentStartV1({}, result.requests[0], { ...context,
       caller: { kind: 'session', sessionId: 'lead', starterDepth: 4, turnDepth: 0 },
@@ -124,9 +479,9 @@ describe('canonical Action agent-start adapter', () => {
     }, context: {}, baseline });
     if (!actualStart.ok || !actualStart.requests[0]) throw new Error('expected_enrolled_agent_start');
     expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: {
-      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCrossMachine: false,
+      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' },
     } }, actualStart.requests[0], context)).toMatchObject({ ok: false, refusal: {
-      code: 'policy_denied_field', field: 'executionTarget.machineId',
+      code: 'machine_reach_denied',
     } });
     expect(resolve({ agentStart: { directory: { kind: 'path', path: '/repo' }, agentTarget: nativeTarget,
       executionTarget: { serverId: 'home', machineId: 'forged' } } }))
@@ -290,20 +645,28 @@ describe('canonical Action agent-start adapter', () => {
     expect(result).toMatchObject({ ok: true, requests: [{ kind: 'spawn_new', facts: { agentTarget: roleTarget } }] });
   });
 
-  it('uses authored targets for keyed connections even when the Action target is inherited', () => {
-    const request = { backendTarget: nativeTarget, instructions: 'Review the changes', connectedServices: 'openai:profile-root' };
+  it('projects an inherited Review engine through the canonical roster', () => {
+    const request = { instructions: 'Review the changes', connectedServices: 'openai:profile-root' };
     const resolve = (input: Readonly<Record<string, unknown>>) => resolveActionAgentStartRequestsV1({
       actionId: 'review.start', input, context: {}, baseline: { machineId: 'run-machine', directory: '/repo' },
       effectiveSelection: { selection: { agentTarget: roleTarget } },
     });
-    const baseline = resolve(request);
-    const keyed = resolve({ ...request, connectedServicesByBackendTargetKey: { 'agent:role.agent/agent': 'anthropic:profile-keyed' } });
-    expect(baseline.ok).toBe(true);
-    expect(keyed.ok).toBe(true);
-    if (!baseline.ok || !keyed.ok) throw new Error('expected_inherited_review_target');
-    expect(keyed.requests).toEqual(baseline.requests);
-    expect(keyed.effectiveInput).toMatchObject({ engineIds: ['agent:role.agent/agent'] });
-    expect(keyed.effectiveInput).not.toHaveProperty('backendTarget');
+    const result = resolve(request);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected_inherited_review_target');
+    expect(result.effectiveInput).toMatchObject({ reviewers: [{ kind: 'engine', engineId: 'agent:role.agent/agent' }] });
+    expect(result.effectiveInput).not.toHaveProperty('backendTarget');
+  });
+
+  it('projects an accepted Review Role engine over its authored engine', () => {
+    const result = resolveActionAgentStartRequestsV1({ actionId: 'review.start', input: {
+      instructions: 'Review once', reviewers: [{ kind: 'engine', engineId: 'agent:native.agent/agent', connectedServices: null }],
+    }, context: {}, baseline: { machineId: 'run-machine', directory: '/repo' },
+      effectiveSelection: { selection: { agentTarget: roleTarget }, overrideEngine: true } });
+    expect(result).toMatchObject({ ok: true,
+      effectiveInput: { reviewers: [{ kind: 'engine', engineId: 'agent:role.agent/agent', connectedServices: null }] },
+      requests: [{ kind: 'execution_run', facts: { agentTarget: roleTarget, connectedServices: null } }],
+    });
   });
 
   it('admits known spawn policy facts while its nonauthority initial input remains dynamic', () => {
@@ -314,6 +677,26 @@ describe('canonical Action agent-start adapter', () => {
     expect(result).toMatchObject({ ok: true, requests: [{ kind: 'spawn_new', facts: {
       agentTarget: nativeTarget, machineId: 'run-machine', directory: '/repo',
     } }], effectiveInput: { initialInput: { text: { kind: 'input', name: 'task' } } } });
+  });
+
+  it.each([false, true])('inherits effort only for the Workflow Agent and preserves other options: same=%s', same => {
+    const result = resolveActionAgentStartRequestsV1({ actionId: 'execution.run.start',
+      input: { backendTarget: same ? roleTarget : nativeTarget, intent: 'delegate' }, context: {},
+      baseline: { machineId: 'run-machine', directory: '/repo' }, effectiveSelection: { selection: {
+        agentTarget: roleTarget, sessionConfigOptionOverrides: { v: 1, updatedAt: 0, overrides: {
+          reasoning_effort: { value: 'high', updatedAt: 0 }, verbosity: { value: 'brief', updatedAt: 0 },
+        } },
+      } },
+    });
+    if (!result.ok) throw new Error(result.errorCode);
+    const request = result.requests[0];
+    if (!request || request.kind !== 'execution_run') throw new Error('expected_execution_start');
+    expect(request.facts.configOptions).toEqual({ verbosity: { value: 'brief', updatedAtMs: 0 },
+      ...(same ? { reasoning_effort: { value: 'high', updatedAtMs: 0 } } : {}),
+    });
+    expect(result.effectiveInput.sessionConfigOptionOverrides).toEqual({ v: 1, updatedAt: 0, overrides: {
+      verbosity: { value: 'brief', updatedAt: 0 }, ...(same ? { reasoning_effort: { value: 'high', updatedAt: 0 } } : {}),
+    } });
   });
 
   it('does not borrow a Workflow default model from another explicit Action Agent', () => {

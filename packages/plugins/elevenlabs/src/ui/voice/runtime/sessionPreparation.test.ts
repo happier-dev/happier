@@ -5,6 +5,7 @@ import {
   ElevenLabsVoiceProviderSettingsSchema,
 } from '../../../protocol/voice/index.js';
 import { createElevenLabsSessionPreparationService } from './sessionPreparation.js';
+import { ELEVENLABS_AGENT_CLIENT_EVENTS } from '../operations.js';
 
 const mocks = {
   alert: vi.fn(),
@@ -67,7 +68,8 @@ function agentResponse(agentId = 'agent-1') {
     status: 200, finalUrl: `https://api.elevenlabs.io/v1/convai/agents/${agentId}`,
     headers: { 'content-type': 'application/json' },
     body: new TextEncoder().encode(JSON.stringify({
-      agent_id: agentId, tags: ['happier_voice_config_v1'],
+      agent_id: agentId, tags: ['happier_voice_config_v2'],
+      conversation_config: { conversation: { client_events: ELEVENLABS_AGENT_CLIENT_EVENTS } },
       platform_settings: {
         auth: { enable_auth: true },
         overrides: { conversation_config_override: {
@@ -95,15 +97,15 @@ describe('createElevenLabsSessionPreparationService', () => {
 
   it.each([
     { agent_id: 'agent-1', tags: [] },
-    { agent_id: 'agent-1', tags: ['happier_voice_config_v1'], platform_settings: { auth: { enable_auth: false } } },
+    { agent_id: 'agent-1', tags: ['happier_voice_config_v2'], platform_settings: { auth: { enable_auth: false } } },
     // A prior Happier agent can be secure but unable to override its greeting.
-    { agent_id: 'agent-1', tags: ['happier_voice_config_v1'], platform_settings: {
+    { agent_id: 'agent-1', tags: ['happier_voice_config_v2'], platform_settings: {
       auth: { enable_auth: true }, overrides: { conversation_config_override: {
         agent: { language: true, prompt: { prompt: true } }, conversation: { text_only: true },
       } },
     } },
     // The previous configuration tag did not grant per-conversation voice selection.
-    { agent_id: 'agent-1', tags: ['happier_voice_config_v1'], platform_settings: {
+    { agent_id: 'agent-1', tags: ['happier_voice_config_v2'], platform_settings: {
       auth: { enable_auth: true }, overrides: { conversation_config_override: {
         agent: { first_message: true, language: true, prompt: { prompt: true } },
         conversation: { text_only: true },
@@ -118,6 +120,25 @@ describe('createElevenLabsSessionPreparationService', () => {
     }));
     await expect(createService().prepare({
       controlSessionId: 'needs-update', requestedTargetSessionId: null,
+      settings: {}, credentials: credentials(), hostedConversation: null,
+      signal: new AbortController().signal, platform: 'web', textOnly: false,
+    })).resolves.toMatchObject({ kind: 'declined', failure: { reason: 'realtime_agent_update_required' } });
+    expect(mocks.requestAccountOperation.mock.calls.map(([request]) => request.operationId)).toEqual(['agent']);
+  });
+
+  it('requires an Agent update when assistant transcript events are disabled despite current permissions', async () => {
+    const current = JSON.parse(new TextDecoder().decode(agentResponse().body));
+    mocks.requestAccountOperation.mockResolvedValueOnce({
+      ...agentResponse(),
+      body: new TextEncoder().encode(JSON.stringify({
+        ...current,
+        conversation_config: { conversation: {
+          client_events: ELEVENLABS_AGENT_CLIENT_EVENTS.filter(event => event !== 'agent_response'),
+        } },
+      })),
+    });
+    await expect(createService().prepare({
+      controlSessionId: 'transcript-disabled', requestedTargetSessionId: null,
       settings: {}, credentials: credentials(), hostedConversation: null,
       signal: new AbortController().signal, platform: 'web', textOnly: false,
     })).resolves.toMatchObject({ kind: 'declined', failure: { reason: 'realtime_agent_update_required' } });
@@ -369,24 +390,22 @@ describe('createElevenLabsSessionPreparationService', () => {
     expect(mocks.startHostedConversation).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['subscription_required', 'quota_exceeded'] as const)(
-    'returns the host final %s denial as a typed decline without retrying',
-    async (reason) => {
-      mocks.startHostedConversation.mockResolvedValueOnce({ allowed: false, reason });
-      const service = createService(vi.fn(() => settings({ billingMode: 'happier' })));
-      await expect(service.prepare({
-        controlSessionId: 'hosted-denied', requestedTargetSessionId: 'target',
-        settings: {}, credentials: Object.freeze({ phase: 'prepare', mediated: null, raw: null }),
-        hostedConversation: hostedConversation(), signal: new AbortController().signal,
-        platform: 'web', textOnly: false,
-      })).resolves.toEqual({
-        kind: 'declined',
-        failure: { reason: `realtime_${reason}` },
-      });
-      expect(mocks.startHostedConversation).toHaveBeenCalledTimes(1);
-      expect(mocks.abortHostedConversation).toHaveBeenCalledTimes(1);
-    },
-  );
+  it('alerts visibly and returns realtime_quota_exceeded without retrying on host quota_exceeded denial', async () => {
+    mocks.startHostedConversation.mockResolvedValueOnce({ allowed: false, reason: 'quota_exceeded' });
+    const service = createService(vi.fn(() => settings({ billingMode: 'happier' })));
+    await expect(service.prepare({
+      controlSessionId: 'hosted-denied', requestedTargetSessionId: 'target',
+      settings: {}, credentials: Object.freeze({ phase: 'prepare', mediated: null, raw: null }),
+      hostedConversation: hostedConversation(), signal: new AbortController().signal,
+      platform: 'web', textOnly: false,
+    })).resolves.toEqual({
+      kind: 'declined',
+      failure: { reason: 'realtime_quota_exceeded' },
+    });
+    expect(mocks.alert).toHaveBeenCalledWith('common.error', 'errors.voiceSessionLimitExpired');
+    expect(mocks.startHostedConversation).toHaveBeenCalledTimes(1);
+    expect(mocks.abortHostedConversation).toHaveBeenCalledTimes(1);
+  });
 
   it('fails hosted mode closed when bundled hosted authority is unavailable', async () => {
     const service = createService(vi.fn(() => settings({ billingMode: 'happier' })));

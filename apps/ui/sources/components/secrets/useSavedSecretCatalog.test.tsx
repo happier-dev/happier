@@ -1,15 +1,18 @@
+import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { SavedSecretResourceMaterialV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
-import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createRenderCommitCounter, renderHook, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { resetSavedSecretCatalogEngineForTests } from '@/sync/engine/settings/savedSecretCatalogEngine';
-import { beginSavedSecretCatalogLoad, invalidateSavedSecretCatalog, resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { beginSavedSecretCatalogLoad, getSavedSecretCatalogSnapshot, invalidateSavedSecretCatalog, resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { resetTeamActionClientForTests } from '@/sync/ops/teams/teamActionClient';
+import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -32,21 +35,362 @@ afterEach(async () => {
     resetSavedSecretCatalogEngineForTests();
     await home?.dispose();
     home = null;
+    installDisconnectedServerSocketBoundary();
 });
 
 describe('useSavedSecretCatalog resource authority', () => {
-    it('keeps the retained replacement bridge idle across unrelated Settings revisions', async () => {
-        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
-        const { useSavedSecretsMutable } = await import('./useSavedSecretsMutable');
-        let renders = 0;
-        const hook = await renderHook(() => { renders += 1; return useSavedSecretsMutable(); });
-        const before = renders;
-        const settings = home.persistedSettings;
-        for (let version = 2; version <= 21; version += 1) {
-            await act(async () => { home!.replaceSettings(settings, { version }); });
+    it('discloses the answered private mutation refusal instead of only returning false', async () => {
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        let refuse = false;
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path =>
+            refuse && path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']
+                ? Response.json({ error: 'resource_changed' }, { status: 409 }) : null });
+        const { entry } = await home.addOwnerResource();
+        home.resources[0] = SavedSecretResourceMaterialV1Schema.parse({ ...home.resources[0],
+            entry: { ...entry, audience: { accounts: [], teams: [], groups: [] } } });
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
+        await act(async () => hook.getCurrent().reload());
+        await act(async () => expect(await hook.getCurrent().personalMutations.rename(
+            hook.getCurrent().picker.personalSecrets[0]!, 'Control name')).toBe(true));
+        vi.mocked(Modal.alert).mockClear();
+        refuse = true;
+        await act(async () => expect(await hook.getCurrent().personalMutations.rotate(
+            hook.getCurrent().picker.personalSecrets[0]!, 'private-draft-value')).toBe(false));
+        const alert = vi.mocked(Modal.alert).mock.calls.at(-1);
+        const details = alert?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(details).toBeDefined();
+        details?.onPress?.();
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('resource_changed');
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('dispatch');
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).not.toContain('private-draft-value');
+    });
+
+    it('keeps the private creation Home cause when rejecting the promise consumed by editors', async () => {
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path =>
+            path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']
+                ? Response.json({ error: 'resource_changed' }, { status: 409 }) : null });
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
+        await expect(hook.getCurrent().personalMutations.create({ name: 'Kept draft', value: 'private-secret-value' }))
+            .rejects.toMatchObject({ code: 'resource_changed', requestId: expect.any(String),
+                failureCause: expect.objectContaining({ errorCode: 'resource_changed', phase: 'dispatch' }) });
+    });
+
+    it.each(['denied', 'private_error'] as const)('retains only typed currentness failure metadata before personal rename (%s)', async refusal => {
+        // 1b8f0850661b: only a connected observation refreshes after invalidation.
+        installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
+        let refuseCurrentness = false;
+        let refusedReads = 0;
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path => {
+            if (refuseCurrentness && path === '/v1/account/encryption/currentness') {
+                refusedReads++;
+                if (refusal === 'private_error') throw Object.assign(new Error('private-boundary-message'), { code: 'private_boundary_code' });
+                return Response.json({ error: 'forbidden' }, { status: 403 });
+            }
+            return null;
+        } });
+        const { entry } = await home.addOwnerResource();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { parseSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
+        const ref = parseSavedSecretRefV1(entry.ref);
+        if (ref.kind !== 'shared_resource') throw new Error('Expected an owner resource reference');
+        const { invalidateAccountEncryptionModeCacheForChanges } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        refuseCurrentness = true;
+        invalidateAccountEncryptionModeCacheForChanges([{ kind: 'account', entityId: 'self', hint: { encryptionMode: 'plain' } }],
+            { serverId: home.scope.serverId });
+        const result = await createDefaultActionExecutor().execute('secrets.update', {
+            secretId: ref.resourceId, name: 'Retained draft', expectedUpdatedAt: entry.revision,
+        }, { surface: 'ui', authority: 'present_user', serverId: home.scope.serverId, expectedAccountId: home.scope.accountId });
+        expect(refusedReads, result.ok ? 'unexpected_success' : JSON.stringify(result)).toBeGreaterThan(0);
+        if (refusal === 'denied') expect(result).toMatchObject({ ok: false,
+            errorCode: 'account-encryption-currentness-unavailable', details: { httpStatus: 403 } });
+        else {
+            expect(result.ok).toBe(false);
+            expect(JSON.stringify(result)).not.toContain('private-boundary-message');
+            expect(JSON.stringify(result)).not.toContain('private_boundary_code');
         }
-        expect(renders - before).toBe(0);
-        expect(hook.getCurrent()[0]).toEqual([]);
+        expect(home.updates).toEqual([]);
+    });
+
+    it.each([false, true])('carries an answered catalog refusal through the real owner to Retry and recovers (material=%s)', async includeMaterial => {
+        const { SavedSecretResourceActionErrorV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        let refused = true;
+        let networkOffline = false;
+        let refusedReads = 0;
+        const catalogPath = `/v1/account/saved-secrets/resources${includeMaterial ? '/materials' : ''}`;
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path => {
+            if (path.split('?')[0] !== catalogPath) return null;
+            if (networkOffline) throw new TypeError('Failed to fetch');
+            if (!refused) return null;
+            refusedReads++;
+            return Response.json(SavedSecretResourceActionErrorV1Schema.parse({ error: 'forbidden' }), { status: 403 });
+        } });
+        const { entry } = await home.addOwnerResource();
+        const scope = home.scope;
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const { SecretsList } = await import('./SecretsList');
+        const { renderScreen } = await import('@/dev/testkit');
+        const { t } = await import('@/text');
+        function Consumer() {
+            const current = useSavedSecretCatalog({ scope, includeMaterial });
+            return React.createElement(SecretsList, { secrets: [], sharedEntries: current.entries,
+                sharedCatalogError: current.errorCause, sharedCatalogStale: current.error,
+                onRetrySharedCatalog: current.reload });
+        }
+        const screen = await renderScreen(React.createElement(Consumer));
+        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-catalog-failed')).not.toBeNull());
+        expect(refusedReads).toBeGreaterThan(0);
+        expect(getSavedSecretCatalogSnapshot(scope)?.error).toEqual({ kind: 'forbidden', code: 'forbidden', retryable: false });
+        expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        expect(screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'saved-secret-catalog-failed')
+            ?.props.diagnosticDetail).toContain('forbidden');
+        expect(screen.findByTestId(`saved-secret:${entry.ref}`)).toBeNull();
+
+        refused = false;
+        networkOffline = true;
+        await screen.pressByTestIdAsync('saved-secret-catalog-retry');
+        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.error).toEqual({ kind: 'unreachable', code: null, retryable: true }));
+        expect(screen.getTextContent()).toContain(t('errors.networkError'));
+
+        networkOffline = false;
+        await screen.pressByTestIdAsync('saved-secret-catalog-retry');
+        await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${entry.ref}`)).not.toBeNull());
+        expect(getSavedSecretCatalogSnapshot(scope)?.error).toBeNull();
+        expect(screen.findByTestId('saved-secret-catalog-failed')).toBeNull();
+    });
+
+    it('preserves typed causes without rerendering boolean-only readers', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { useSavedSecretCatalog, useSavedSecretCatalogError } = await import('./useSavedSecretCatalog');
+        const { applySavedSecretCatalogFailure, applySavedSecretCatalogPage } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+        const scope = home.scope;
+        const { entry } = await home.addOwnerResource();
+        const catalog = await renderHook(() => useSavedSecretCatalog({ scope }));
+        await act(async () => catalog.getCurrent().reload());
+        await vi.waitFor(() => expect(catalog.getCurrent().entries.some(row => row.ref === entry.ref)).toBe(true));
+        const { renderScreen } = await import('@/dev/testkit');
+        const { SecretsList } = await import('./SecretsList');
+        const { resolveActionExecutionErrorMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        function Consumer() {
+            const current = useSavedSecretCatalog({ scope });
+            return React.createElement(SecretsList, { secrets: [], sharedCatalogError: current.errorCause,
+                sharedCatalogStale: current.error, onRetrySharedCatalog: current.reload });
+        }
+        const screen = await renderScreen(React.createElement(Consumer));
+        let renders = 0;
+        const selectUnavailable = (error: unknown) => Boolean(error);
+        const unavailable = await renderHook(() => { renders++; return useSavedSecretCatalogError({ scope }, selectUnavailable); });
+        await act(async () => { applySavedSecretCatalogFailure({ scope, error: { kind: 'unknown', code: 'credential_unavailable', retryable: true } }); });
+        expect(catalog.getCurrent().errorCause?.code).toBe('credential_unavailable');
+        expect(unavailable.getCurrent()).toBe(true);
+        expect(screen.getTextContent()).toContain(resolveActionExecutionErrorMessage(catalog.getCurrent().errorCause, 'missing cause'));
+        const baseline = renders;
+        await act(async () => { applySavedSecretCatalogFailure({ scope, error: { kind: 'forbidden', code: 'permission_denied', retryable: false } }); });
+        expect(renders).toBe(baseline);
+        await act(async () => { applySavedSecretCatalogPage({ scope, entries: [], observedAt: 123 }); });
+        expect(unavailable.getCurrent()).toBe(false);
+        const settled = renders;
+        await act(async () => { applySavedSecretCatalogPage({ scope, entries: [entry], observedAt: 124 }); });
+        expect(renders).toBe(settled);
+    });
+
+    it('lists recipient grants in Credentials without fetching secret material and follows withdrawal', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        await home.addOwnerResource();
+        const { SavedSecretCatalogEntryV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
+        const resource = home.resources[0];
+        if (!resource || !('resourceId' in resource)) throw new Error('Expected healthy owner resource');
+        const entry = SavedSecretCatalogEntryV1Schema.parse({ ...resource.entry,
+            relationship: 'recipient', ownerAccountId: 'sharing-account',
+            capabilities: { use: true, reveal: true, rename: false, rotate: false, manageAccess: false, delete: false },
+        });
+        home.resources[0] = { ...resource, entry };
+        const { useCredentialsSecrets } = await import('@/components/settings/connectedServices/index/CredentialsSecretsGroup');
+        const hook = await renderHook(() => useCredentialsSecrets());
+        await act(async () => hook.getCurrent().retry());
+        await vi.waitFor(() => expect(hook.getCurrent().entries).toEqual([entry]));
+        expect(hook.getCurrent().state).toBe('ready');
+        expect(home.request.mock.calls.filter(([url]) =>
+            new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials')).toHaveLength(0);
+        home.resources.splice(0);
+        await act(async () => hook.getCurrent().retry());
+        await vi.waitFor(() => expect(hook.getCurrent().state).toBe('empty'));
+        expect(hook.getCurrent().entries).toEqual([]);
+    });
+
+    it('opens the warm Credentials catalog once when an exact Settings wake follows the initial metadata read', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource();
+        const { useCredentialsSecrets } = await import('@/components/settings/connectedServices/index/CredentialsSecretsGroup');
+        const scope = home.scope;
+        const reads = () => home!.request.mock.calls.filter(([url]) =>
+            new URL(String(url)).pathname === '/v1/account/saved-secrets/resources').length;
+        const baseline = reads();
+        // Both mounted surfaces on Connected Services consume the same metadata catalog.
+        const hook = await renderHook(() => ({ rail: useCredentialsSecrets(), overview: useCredentialsSecrets() }));
+        await vi.waitFor(() => expect(hook.getCurrent().overview.entries).toEqual([entry]));
+        expect(hook.getCurrent().rail.entries).toEqual([entry]);
+        await act(async () => {
+            publishHomeAccountChangeWake(scope.serverId, { t: 'account-settings-changed', settingsVersion: 2 }, 'socket');
+        });
+        expect(reads() - baseline).toBe(1);
+
+        home.resources.splice(0);
+        await act(async () => {
+            publishHomeAccountChange(scope.serverId, [entry.ref], { changeKinds: ['savedSecretResource'] });
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().rail.entries).toEqual([]));
+        expect(hook.getCurrent().overview.entries).toEqual([]);
+        expect(reads() - baseline).toBe(2);
+    });
+
+    it('joins credential-held resources with their grants, typed material state and canonical Used by references', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource();
+        const { AccountProfileSchema} = await import('@happier-dev/protocol/account/profile');
+        const { SavedSecretCatalogEntryV1Schema, parseSavedSecretCatalogReferenceV1 } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
+        const { applySavedSecretCatalogPage } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { useConnectedAccountCredentialResources } = await import('@/hooks/server/connectedServices/useConnectedAccountCredentialResources');
+        const { connectedEntitySubjectKeyV1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationSchemasV1');
+        const resource = parseSavedSecretCatalogReferenceV1(entry.ref);
+        if (resource?.kind !== 'shared_resource') throw new Error('Expected a resource fixture');
+        const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+        const account = { service, accountId: 'work' };
+        const profile = (ref: typeof account, savedSecretResourceIds: readonly string[]) => ({
+            ref, displayName: `Credential ${ref.accountId}`, status: 'connected', authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true,
+            configurationRevision: null, savedSecretResourceIds,
+        });
+        storage.getState().applyProfile(AccountProfileSchema.parse({ id: home.scope.accountId, connectedAccountsV4: [
+            profile(account, [resource.id]), profile({ service, accountId: 'backup' }, [resource.id]),
+            profile({ service: { ...service, pluginId: 'other.plugin' }, accountId: 'work' }, ['other-resource']),
+        ] }));
+        const hook = await renderHook(() => useConnectedAccountCredentialResources(account));
+        const projected = SavedSecretCatalogEntryV1Schema.parse({ ...entry, materialStatus: 'update_required',
+            audience: { accounts: [], teams: [{ kind: 'team', teamId: 'team-a', name: 'Team A' }], groups: [] },
+        });
+        await act(async () => applySavedSecretCatalogPage({ scope: home!.scope, entries: [projected], observedAt: 1 }));
+        expect(hook.getCurrent().resources).toHaveLength(1);
+        expect(hook.getCurrent().resources[0]).toMatchObject({ resourceId: resource.id, ref: entry.ref,
+            entry: { materialStatus: 'update_required', audience: projected.audience },
+            usedBy: [{ account, reference: { owner: 'connectedAccountCredential',
+                referrer: { kind: 'connectedAccountCredential', id: connectedEntitySubjectKeyV1({ kind: 'account', account }), displayName: 'Credential work' } } },
+                { account: { service, accountId: 'backup' }, reference: { owner: 'connectedAccountCredential',
+                    referrer: { kind: 'connectedAccountCredential',
+                        id: connectedEntitySubjectKeyV1({ kind: 'account', account: { service, accountId: 'backup' } }), displayName: 'Credential backup' } } }],
+        });
+        const previousPrivacy = storage.getState().localSettings.hideConnectedAccountIdentities;
+        await act(async () => storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: true }, { source: 'ui' }));
+        try {
+            const uses = hook.getCurrent().resources[0]?.usedBy ?? [];
+            expect(uses.map(use => use.account.accountId)).toEqual(['work', 'backup']);
+            expect(uses.map(use => use.reference.referrer?.displayName)).toEqual(['Anthropic account', 'Anthropic account']);
+        } finally {
+            await act(async () => storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: previousPrivacy }, { source: 'ui' }));
+        }
+        expect(home.request.mock.calls.filter(([url]) =>
+            new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials')).toHaveLength(0);
+    });
+
+    it('selects credential metadata by reference and ignores unrelated resource changes without loading material', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource();
+        const { useSavedSecretCatalogEntries } = await import('./useSavedSecretCatalog');
+        const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+        const { applySavedSecretCatalogPage } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+        const counter = createRenderCommitCounter();
+        const hook = await renderHook(() => {
+            useRenderCommitCounter(counter);
+            return useSavedSecretCatalogEntries({ scope: home!.scope, refs: [entry.ref] });
+        });
+        await act(async () => refreshSavedSecretCatalog(home!.scope, { includeMaterial: false }));
+        const other = { ...entry, ref: 'happier:shared-secret:v1:other-resource' };
+        await act(async () => applySavedSecretCatalogPage({ scope: home!.scope, entries: [entry, other], observedAt: 1 }));
+        expect(hook.getCurrent()).toEqual([entry]);
+        counter.reset();
+        await act(async () => applySavedSecretCatalogPage({ scope: home!.scope,
+            entries: [entry, { ...other, name: 'Unrelated rename', revision: 2 }], observedAt: 2 }));
+        expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+        await act(async () => applySavedSecretCatalogPage({ scope: home!.scope,
+            entries: [{ ...entry, materialStatus: 'update_required' }, other], observedAt: 3 }));
+        expect(hook.getCurrent()).toEqual([{ ...entry, materialStatus: 'update_required' }]);
+        expect(counter.read()).toEqual({ renders: 1, commits: 1 });
+        expect(home.request.mock.calls.filter(([url]) =>
+            new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials')).toHaveLength(0);
+    });
+
+    it('keeps a mounted exact name idle across unrelated publications and follows rename and withdrawal', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource();
+        if (entry.materialStatus !== 'ready' || entry.revision === null) {
+            throw new Error('Expected a ready owner-resource fixture with a known revision');
+        }
+        const renamedRevision = entry.revision + 1;
+        const { useSavedSecretCatalogName } = await import('./useSavedSecretCatalog');
+        const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+        const { applySavedSecretCatalogPage, applyAcknowledgedSavedSecretCatalogEntry,
+            removeDeletedSavedSecretCatalogResource } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+        const counter = createRenderCommitCounter();
+        const hook = await renderHook(() => {
+            useRenderCommitCounter(counter);
+            return useSavedSecretCatalogName(entry.ref, home!.scope);
+        });
+        await act(async () => refreshSavedSecretCatalog(home!.scope, { includeMaterial: false }));
+        // Constructed scale; the selected row came through the real Home HTTP/catalog loader.
+        const entries = [...Array.from({ length: 3006 }, (_, index) => ({ ...entry,
+            ref: `happier:shared-secret:v1:unrelated-${index}` })), entry];
+        await act(async () => applySavedSecretCatalogPage({ scope: home!.scope, entries, observedAt: 1 }));
+        counter.reset();
+        await act(async () => {
+            for (let observedAt = 2; observedAt < 12; observedAt += 1) {
+                applySavedSecretCatalogPage({ scope: home!.scope, entries, observedAt });
+            }
+            applySavedSecretCatalogPage({ scope: home!.scope, entries: entries.map((row, index) => index === 0
+                ? { ...row, name: 'Unrelated name', revision: 2 } : row), observedAt: 12 });
+            applySavedSecretCatalogPage({ scope: { ...home!.scope, serverId: 'other-home' }, entries, observedAt: 12 });
+        });
+        expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+        await act(async () => applyAcknowledgedSavedSecretCatalogEntry(home!.scope,
+            { ...entry, name: 'Renamed key', revision: renamedRevision }, true));
+        expect(hook.getCurrent()).toEqual({ status: 'ready', name: 'Renamed key', resolving: false });
+        expect(counter.read()).toEqual({ renders: 1, commits: 1 });
+        await act(async () => removeDeletedSavedSecretCatalogResource(home!.scope,
+            entry.ref.slice('happier:shared-secret:v1:'.length), renamedRevision));
+        expect(hook.getCurrent()).toEqual({ status: 'unavailable', name: null, resolving: false,
+            reason: { kind: 'reference_unavailable', retryable: false } });
+        expect(counter.read()).toEqual({ renders: 2, commits: 2 });
+    });
+
+    it('reads metadata without bodies for reference demand and preserves a material consumer joining the same catalog', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource();
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const metadata = await renderHook(() => useSavedSecretCatalog({ scope: home!.scope }));
+        await act(async () => metadata.getCurrent().reload());
+        const materialReads = () => home!.request.mock.calls.filter(([url]) =>
+            new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials').length;
+        expect(metadata.getCurrent().entries.map(row => row.ref)).toEqual([entry.ref]);
+        expect(metadata.getCurrent().materializedSecrets).toEqual([]);
+        expect(materialReads()).toBe(0);
+
+        const material = await renderHook(() => useSavedSecretCatalog({ scope: home!.scope, includeMaterial: true }));
+        await vi.waitFor(() => expect(material.getCurrent().usableSecrets.map(secret => secret.id)).toEqual([entry.ref]));
+        expect(materialReads()).toBeGreaterThan(0);
+        expect(metadata.getCurrent().materializedSecrets).toEqual([]);
+        expect(metadata.getCurrent().resolveReference(entry.ref)).toMatchObject({ status: 'ready', secret: null });
+        await material.unmount();
+        const before = materialReads();
+        await act(async () => metadata.getCurrent().reload());
+        expect(metadata.getCurrent().entries.map(row => row.ref)).toEqual([entry.ref]);
+        expect(metadata.getCurrent().materializedSecrets).toEqual([]);
+        expect(materialReads() - before).toBe(0);
+        await metadata.unmount();
     });
     it('honors waived private-secret deletion without a caller confirmation', async () => {
         home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [],
@@ -56,7 +400,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.confirm).mockClear();
         const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: home!.scope }));
+        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
         await act(async () => hook.getCurrent().reload());
         const secret = hook.getCurrent().usableSecrets.find(secret => secret.id === entry.ref)!;
         expect(secret).toBeDefined();
@@ -87,7 +431,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         });
         const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
         const scope = home.scope;
-        const hook = await renderHook(({ scope }) => useSavedSecretCatalog({ scope }), { initialProps: { scope } });
+        const hook = await renderHook(({ scope }) => useSavedSecretCatalog({ includeMaterial: true, scope }), { initialProps: { scope } });
         try {
             await firstReadStarted.promise;
             await hook.rerender({ scope: { ...scope } });
@@ -123,7 +467,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         home.resources[0] = SavedSecretResourceMaterialV1Schema.parse({ ...resource,
             entry: { ...entry, audience, capabilities: { ...entry.capabilities, use: canUse } } });
         const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: home!.scope }));
+        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
         await act(async () => hook.getCurrent().reload());
         expect(hook.getCurrent().entries.map(row => row.ref)).toEqual([entry.ref]);
         expect(hook.getCurrent().personalSecrets.map(secret => secret.id)).toEqual(privateRow ? [entry.ref] : []);
@@ -152,22 +496,48 @@ describe('useSavedSecretCatalog resource authority', () => {
             expect(home.updates).toHaveLength(1);
         } else if (_kind === 'shared') {
             const { Modal } = await import('@/modal');
-            vi.mocked(Modal.confirm).mockClear().mockResolvedValue(false);
+            vi.mocked(Modal.confirm).mockClear();
             await act(async () => {
                 const result = await hook.getCurrent().updateResource({ resourceId: resource.resourceId,
                     expectedRevision: entry.revision!, nextName: 'Shared rename', decryptDataKeyEnvelope: async () => null });
-                expect(result.ok).toBe(false);
+                expect(result.ok).toBe(true);
             });
-            expect(Modal.confirm).toHaveBeenCalledTimes(1);
-            expect(home.updates).toHaveLength(0);
+            // A reversible rename uses canonical Action admission; it has no
+            // extra caller confirmation (OWNER-RULINGS 2026-10-16).
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(home.updates).toHaveLength(1);
         }
+        expect(home.settingsWrites).toEqual([]);
+    });
+    it('converts a private resource source through the same catalog update owner and revision', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource('plain');
+        const resource = home.resources[0];
+        if (!resource || !('resourceId' in resource)) throw new Error('Missing owner resource');
+        home.resources[0] = SavedSecretResourceMaterialV1Schema.parse({ ...resource,
+            entry: { ...entry, audience: { accounts: [], teams: [], groups: [] } } });
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const hook = await renderHook(() => useSavedSecretCatalog({ scope: home!.scope }));
+        await act(async () => hook.getCurrent().reload());
+        const source = { kind: 'external' as const, contribution: { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' },
+            account: 'vault-account', reference: 'op://vault/item/password' };
+        await act(async () => {
+            expect(await hook.getCurrent().updateResource({ resourceId: resource.resourceId, expectedRevision: entry.revision!,
+                nextSource: source, decryptDataKeyEnvelope: async () => null })).toEqual({ ok: true });
+        });
+        expect(home.updates).toHaveLength(1);
+        expect(home.updates[0]).toMatchObject({ resourceId: resource.resourceId, expectedRevision: entry.revision });
+        const updated = home.resources[0];
+        if (!updated || !('resourceId' in updated) || !updated.storedContent) throw new Error('Missing updated material');
+        expect(openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', storedContent: updated.storedContent }))
+            .toMatchObject({ v: 2, source });
         expect(home.settingsWrites).toEqual([]);
     });
     it('keeps private resource selection and personal Actions available while Teams sharing is disabled', async () => {
         home = await createSecretSettingsTestHarness({ sharedEnabled: false, settings: settingsParse({ secrets: [] }) });
         const { entry } = await home.addOwnerResource();
         const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: home!.scope, sharedEnabled: false }));
+        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope, sharedEnabled: false }));
         await act(async () => hook.getCurrent().reload());
         expect(hook.getCurrent().sharedEnabled).toBe(false);
         expect(hook.getCurrent().entries.map(row => row.ref)).toEqual([entry.ref]);
@@ -199,7 +569,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         const listed=await executor.execute('secrets.list',{}, {surface:'ui',authority:'present_user',serverId:home.scope.serverId,expectedAccountId:home.scope.accountId});
         if(!listed.ok)throw new Error(listed.error);
         const metadata=PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(listed.result);
-        expect(metadata.secrets).toContainEqual({secretId:resource.resourceId,name:'Registry private',kind:'apiKey',updatedAt:1});
+        expect(metadata.secrets).toContainEqual({secretId:resource.resourceId,secretRef:resource.entry.ref,name:'Registry private',kind:'apiKey',updatedAt:1});
         expect(JSON.stringify(listed)).not.toContain('private-producer-value');
         const update=await executor.execute('secrets.update',{secretId:resource.resourceId,name:'Renamed private',expectedUpdatedAt:1},
             {surface:'ui',authority:'present_user',serverId:home.scope.serverId,expectedAccountId:home.scope.accountId});
@@ -218,7 +588,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         }) });
         const { SharedSavedSecretCreateInputV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
         const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: home!.scope }));
+        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
         await act(async () => hook.getCurrent().reload());
         const revalidation = createDeferred<void>();
         const request = home.request.getMockImplementation()!;
@@ -259,7 +629,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         }) });
         const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
         const { entry } = await home.addOwnerResource();
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: home!.scope }));
+        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
         await act(async () => hook.getCurrent().reload());
         const secret = hook.getCurrent().usableSecrets.find(secret => secret.id === entry.ref);
         expect(secret).toBeDefined();
@@ -309,7 +679,142 @@ describe('useSavedSecretCatalog resource authority', () => {
         expect(hook.getCurrent().resolveReference('happier:shared-secret:v1:resource-a')).toMatchObject({
             kind: 'shared_resource', status: 'access_removed', secret: null, revision: null,
         });
-        expect(home.request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials')).toBe(true);
+        const requestPaths = home.request.mock.calls.map(([url]) => new URL(String(url)).pathname);
+        expect(requestPaths).toContain('/v1/account/saved-secrets/resources');
+        expect(requestPaths).not.toContain('/v1/account/saved-secrets/resources/materials');
+    });
+
+    it('keeps always-mounted reference readers idle across catalog lifecycle and follows a catch-up through the real loader', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource();
+        const resource = home.resources[0];
+        if (!resource || !('resourceId' in resource)) throw new Error('Missing owner resource');
+        home.resources[0] = SavedSecretResourceMaterialV1Schema.parse({ ...resource,
+            entry: { ...entry, audience: { accounts: [], teams: [], groups: [] } } });
+        const { useSavedSecretReferenceResolver, useSavedSecretCatalogPersonalSecrets } = await import('./useSavedSecretCatalog');
+        const { invalidateSavedSecretCatalogProjection } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+        const scope = home.scope;
+        const unused = createRenderCommitCounter();
+        const selected = createRenderCommitCounter();
+        const personal = createRenderCommitCounter();
+        // A runtime with no Saved Secret bound resolves nothing during render.
+        const unusedReader = await renderHook(() => {
+            useRenderCommitCounter(unused);
+            return useSavedSecretReferenceResolver({ scope, refs: [] });
+        });
+        const selectedReader = await renderHook(() => {
+            useRenderCommitCounter(selected);
+            return useSavedSecretReferenceResolver({ includeMaterial: true, scope, refs: [entry.ref] }).resolve(entry.ref);
+        });
+        const personalReader = await renderHook(() => {
+            useRenderCommitCounter(personal);
+            return useSavedSecretCatalogPersonalSecrets({ scope });
+        });
+        await vi.waitFor(() => expect(selectedReader.getCurrent()).toMatchObject({ status: 'ready', secret: { id: entry.ref } }));
+        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport).not.toBeNull());
+        expect(personalReader.getCurrent().map(secret => secret.id)).toEqual([entry.ref]);
+        const idleResolver = unusedReader.getCurrent();
+        const selectedResolution = selectedReader.getCurrent();
+        const personalSecrets = personalReader.getCurrent();
+        for (const counter of [unused, selected, personal]) counter.reset();
+
+        // Lifecycle only: the admitted material stays current while a read is in flight.
+        await act(async () => beginSavedSecretCatalogLoad(scope));
+        expect(getSavedSecretCatalogSnapshot(scope)?.status).toBe('refreshing');
+        for (const counter of [unused, selected, personal]) expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+        expect(selectedReader.getCurrent()).toBe(selectedResolution);
+        expect(personalReader.getCurrent()).toBe(personalSecrets);
+
+        // An Account-change catch-up withdraws then re-admits material through the real HTTP loader.
+        await act(async () => invalidateSavedSecretCatalogProjection(scope));
+        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false }));
+        expect(unused.read()).toEqual({ renders: 0, commits: 0 });
+        expect(unusedReader.getCurrent()).toBe(idleResolver);
+        expect(selectedReader.getCurrent()).toMatchObject({ status: 'ready', secret: { id: entry.ref } });
+        expect(personalReader.getCurrent().map(secret => secret.id)).toEqual([entry.ref]);
+        await act(async () => invalidateSavedSecretCatalog(scope));
+        expect(selectedReader.getCurrent()).toMatchObject({ status: 'temporarily_unavailable', secret: null });
+        expect(personalReader.getCurrent()).toEqual([]);
+        expect(unused.read()).toEqual({ renders: 0, commits: 0 });
+    });
+
+    it('keeps reference census demand separate from credential material demand', async () => {
+        let deploymentReferenceState: 'referenced' | 'unavailable' = 'referenced';
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path => {
+            if (path === '/v1/account/saved-secrets/resources') return Response.json({
+                resources: home!.resources.map(row => ({ ...row.entry, deploymentReferenceState })),
+            });
+            if (!path.startsWith('/v1/account/saved-secrets/resources/materials?includeReferenceCensus=true')) return null;
+            // HTTP boundary models the server's global census, including a foreign deployment or unknown capture.
+            return Response.json({ resources: home!.resources.map(row => ({ ...row, entry: { ...row.entry, deploymentReferenceState } })) });
+        } });
+        const { entry } = await home.addOwnerResource();
+        const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+        const scope = home.scope;
+        const reads = () => home!.request.mock.calls.map(([url]) => new URL(String(url)))
+            .filter(url => url.pathname === '/v1/account/saved-secrets/resources/materials');
+        const { observeSavedSecretUsedBySources } = await import('@/sync/store/settings/savedSecretUsedBy');
+        const release = observeSavedSecretUsedBySources(scope);
+        await act(async () => refreshSavedSecretCatalog(scope, { includeMaterial: false }));
+        expect(reads()).toHaveLength(0);
+        expect(home.request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/account/saved-secrets/resources')).toBe(true);
+        expect(getSavedSecretCatalogSnapshot(scope)?.data?.find(row => row.ref === entry.ref)?.deploymentReferenceState).toBe(deploymentReferenceState);
+        deploymentReferenceState = 'unavailable';
+        await act(async () => refreshSavedSecretCatalog(scope));
+        expect(reads().length).toBeGreaterThan(0);
+        expect(reads().at(-1)?.searchParams.get('includeReferenceCensus')).toBe('true');
+        expect(getSavedSecretCatalogSnapshot(scope)?.data?.find(row => row.ref === entry.ref)?.deploymentReferenceState).toBe(deploymentReferenceState);
+        release();
+        const readsWithCensus = reads().length;
+        await act(async () => refreshSavedSecretCatalog(scope));
+        expect(reads().length).toBeGreaterThan(readsWithCensus);
+        expect(reads().at(-1)?.searchParams.has('includeReferenceCensus')).toBe(false);
+    });
+
+    it('releases current reference material demand on deselection and follows only the replacement', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource();
+        const { entry: other } = await home.addOwnerResource('plain', 'resource-b');
+        const { useSavedSecretReferenceResolver } = await import('./useSavedSecretCatalog');
+        const { invalidateSavedSecretCatalogProjection } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+        const scope = home.scope;
+        const hook = await renderHook(({ refs }: { refs: string[] }) => {
+            const reader = useSavedSecretReferenceResolver({ includeMaterial: true, scope, refs });
+            return refs.map(ref => reader.resolve(ref));
+        }, { initialProps: { refs: [entry.ref] } });
+        await vi.waitFor(() => expect(hook.getCurrent()[0]?.status).toBe('ready'));
+        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport).not.toBeNull());
+        await hook.rerender({ refs: [] });
+        const count = () => home!.request.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/resources/materials')).length;
+        const before = count();
+        for (let wake = 0; wake < 3; wake++) await act(async () => invalidateSavedSecretCatalogProjection(scope));
+        expect(count() - before).toBe(0);
+        await hook.rerender({ refs: [other.ref] });
+        await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({ status: 'ready', secret: { id: other.ref } }));
+        const resource = home.resources.find(row => row.entry.ref === other.ref)!;
+        resource.entry.name = 'Changed selected name';
+        await act(async () => invalidateSavedSecretCatalogProjection(scope));
+        expect(hook.getCurrent()[0]?.entry?.name).toBe('Changed selected name');
+    });
+
+    it('reads the catalog only for a reader that resolves a shared reference, not on every mount of an idle reader', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource();
+        const { useSavedSecretReferenceResolver } = await import('./useSavedSecretCatalog');
+        const scope = home.scope;
+        const catalogReads = () => home!.request.mock.calls.filter(([url]) =>
+            new URL(String(url)).pathname.startsWith('/v1/account/saved-secrets/resources')).length;
+        const before = catalogReads();
+        // A revealed transcript row mounts a readiness reader that binds no Saved Secret; each reveal remounts it.
+        for (let reveal = 0; reveal < 5; reveal++) {
+            const idle = await renderHook(() => useSavedSecretReferenceResolver({ scope, refs: [] }));
+            await idle.unmount();
+        }
+        expect(catalogReads() - before).toBe(0);
+        // A reader that resolves a shared reference still demands and follows it.
+        const reader = await renderHook(() => useSavedSecretReferenceResolver({ includeMaterial: true, scope, refs: [entry.ref] }).resolve(entry.ref));
+        await vi.waitFor(() => expect(reader.getCurrent()).toMatchObject({ status: 'ready', secret: { id: entry.ref } }));
+        expect(catalogReads() - before).toBeGreaterThan(0);
     });
 
     it('keeps healthy material selectable beside a corrupt row and reconciles its owner repair', async () => {
@@ -329,13 +834,17 @@ describe('useSavedSecretCatalog resource authority', () => {
         home.resources.push(corrupt);
         const scope = home.scope;
         let renders = 0;
-        const hook = await renderHook(() => { renders += 1; return useSavedSecretCatalog({ scope }); });
+        const hook = await renderHook(() => { renders += 1; return useSavedSecretCatalog({ includeMaterial: true, scope }); });
         await act(async () => hook.getCurrent().reload());
         await vi.waitFor(() => expect(hook.getCurrent().corruptEntries).toEqual([corruptEntry]));
         expect(hook.getCurrent().entries.map(row => row.ref)).toEqual([entry.ref]);
         expect(hook.getCurrent().usableSecrets.map(secret => secret.id)).toEqual([entry.ref]);
 
         const repair = hook.getCurrent().deleteCorruptResource;
+        // The finite reload resolves its usable foreground before legacy-import
+        // maintenance publishes. Measure unrelated Settings only once that
+        // independently owned catalog publication has settled.
+        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport).not.toBeNull());
         const baseline = renders;
         const currentSettings = home.persistedSettings;
         for (let version = 2; version <= 21; version += 1) {
@@ -347,13 +856,23 @@ describe('useSavedSecretCatalog resource authority', () => {
         expect(await repair(corruptEntry)).toEqual({ ok: false, reason: 'unavailable' });
         expect(home.deletes).toEqual([]);
         await act(async () => { storage.setState({ settingsScope: scope }); });
-        await act(async () => expect(await repair(corruptEntry)).toEqual({ ok: true }));
+        await act(async () => {
+            const result = await repair(corruptEntry);
+            // Keep failures attributable to their real HTTP boundary without
+            // printing bodies, credentials or Saved Secret material.
+            const boundary = !result.ok ? await Promise.all(home!.request.mock.calls.map(async ([url, init], index) => {
+                const response = home!.request.mock.results[index];
+                return { path: new URL(String(url)).pathname, method: init?.method ?? 'GET',
+                    status: response?.type === 'return' ? (await response.value).status : response?.type };
+            })) : [];
+            expect(result, JSON.stringify(boundary)).toEqual({ ok: true });
+        });
         expect(home.deletes).toEqual([expect.objectContaining({
             resourceId: 'opaque-row-id', expectedRevision: -3, expectedSettingsVersion: 21,
             referenceCensus: expect.objectContaining({ notificationChannels: { revision: 'absent', resourceRefs: [] } }),
         })]);
         await vi.waitFor(() => expect(hook.getCurrent().corruptEntries).toEqual([]));
-        expect(hook.getCurrent().usableSecrets.map(secret => secret.id)).toEqual([entry.ref]);
+        await vi.waitFor(() => expect(hook.getCurrent().usableSecrets.map(secret => secret.id)).toEqual([entry.ref]));
     });
 });
 // Native filesystem classes are an OS boundary, not part of this source-driven UI journey.

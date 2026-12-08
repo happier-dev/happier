@@ -526,7 +526,7 @@ describe('compiled Action CLI command dispatch', () => {
       permissionModeOverride: 'plan',
       modelOverride: null,
       timeoutSeconds: 42,
-      wait: true,
+      reply: 'wait',
       localId: 'retry_1',
     });
   });
@@ -537,7 +537,7 @@ describe('compiled Action CLI command dispatch', () => {
       message: 'Go.',
       recipient: { kind: 'execution_run', runId: 'run_9' },
       localId: 'retry_from_json',
-      wait: true,
+      reply: 'wait',
       timeoutSeconds: 19,
     };
     const executions = await run(['session', 'send'], [
@@ -684,20 +684,20 @@ describe('compiled Action CLI command dispatch', () => {
     process.exitCode = 0;
   });
 
-  it('invokes the canonical machines.list Action with the friendly page bound', async () => {
+  it('invokes the canonical machines.list Action without an implicit projection', async () => {
     const { executions, deps } = harness();
     await runCompiledActionCliCommand({
       command: commandFor(['machines', 'list']),
       argv: ['machines', 'list'],
       deps: deps as never,
     });
-    expect(executions).toEqual([{ actionId: 'machines.list', input: { limit: 200 } }]);
+    expect(executions).toEqual([{ actionId: 'machines.list', input: {} }]);
   });
 
   it('refreshes machine inventory through the same canonical list command', async () => {
     const { executions, deps } = harness();
     await runCompiledActionCliCommand({ command: commandFor(['machines', 'list']), argv: ['machines', 'list', '--refresh'], deps: deps as never });
-    expect(executions).toEqual([{ actionId: 'machines.list', input: { limit: 200, refresh: true } }]);
+    expect(executions).toEqual([{ actionId: 'machines.list', input: { refresh: true } }]);
   });
 
   it('keeps --machine-id physical routing out of Action input', async () => {
@@ -716,12 +716,11 @@ describe('compiled Action CLI command dispatch', () => {
   });
 
   it('never lets one spelling mean both physical routing and Action input', () => {
-    // `--machine-id` is the CLI's routing flag. An Action that declares its own
-    // `machineId` field owns the spelling instead; the declaration decides, so
-    // no runtime precedence rule has to.
+    // Workflow queries reserve transport spelling and project their semantic
+    // filter separately. Other Actions may own machineId as caller input.
     for (const command of listCompiledActionCliCommands()) {
-      const declaresMachineId = command.fields.some((field) => field.path === 'machineId');
-      expect(command.routesByTransportMachineId).toBe(!declaresMachineId);
+      const callerFlags = new Set(command.fields.flatMap(field => [field.flag, ...field.aliases]));
+      for (const flag of command.transportMachineIdFlags) expect(callerFlags.has(flag)).toBe(false);
     }
   });
 

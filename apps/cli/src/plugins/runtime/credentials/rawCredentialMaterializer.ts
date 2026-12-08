@@ -3,12 +3,12 @@ import { createHash } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountMaterialization as PluginConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { VoiceRawCredentialAccess } from '@happier-dev/plugin-sdk/voice';
-import { CredentialAccessDeclarationDigestSchema, CredentialAccessSelectedAuthorityDigestSchema, CredentialAccessSelectedRawAccessDigestSchema, PluginCredentialAccessSlotIdSchema, PluginPermissionGrantListActionInputV1Schema, PluginPermissionGrantListActionOutputV1Schema, PluginPermissionSubjectV1Schema, pluginPermissionSubjectsEqualV1 } from '@happier-dev/protocol/plugins/permissions/grants';
+import { CredentialAccessDeclarationDigestSchema, CredentialAccessSelectedAuthorityDigestSchema, CredentialAccessSelectedRawAccessDigestSchema, PluginCredentialAccessSlotIdSchema, PluginPermissionSubjectV1Schema } from '@happier-dev/protocol/plugins/permissions/grants';
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { deriveVoiceCredentialBindingIdentityV1 } from '@happier-dev/protocol/plugins/contributions/voice';
+import { deriveVoiceCredentialBindingIdentityV1, resolveVoiceCredentialMediatedGrantDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/voice';
 import { resolveSavedSecretCatalogVoiceCredentialSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { PluginContributionIdentityV1, ConnectedServiceCredentialRevisionV1, PluginInstallReviewPrincipalDigest, PluginInstallReviewPrincipalPresentationV1, PluginMachineMaterializationRefV1, PluginPermissionGrantAuthoritySourceV1, PluginPermissionSubjectV1, QualifiedConnectedAccountRef, VoiceCredentialAccessPhase, VoiceCredentialSource, VoiceProviderContribution } from '@happier-dev/protocol';
 
@@ -23,11 +23,15 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {
   createSavedSecretMaterializerFromSnapshotV1,
+  type SavedSecretMaterializerV1,
   type SavedSecretResolutionFailureStatusV1,
+  type SavedSecretResolutionV1,
 } from '@/settings/secrets/savedSecretCatalog';
 import { refreshSavedSecretCatalogForOperation, savedSecretOperationAdmissionStatus } from "@/settings/secrets/hydrateSavedSecretCatalog";
-import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
-import { evaluatePluginPermissionGrant } from '@/plugins/runtime/lifecycle/permissions/evaluatePluginPermissionGrant';
+import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
+import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { admitPluginCredentialGrant, savedSecretCredentialGrantRequirement } from './credentialGrantAdmission';
 import type { PluginPermissionGrantListReader } from '@/plugins/runtime/lifecycle/permissions/pluginPermissionGrantListReader';
 
 type VoiceRawCredentialMaterializationRequest = Parameters<
@@ -50,6 +54,11 @@ const DECLARATION_DIGEST_DOMAIN = 'happier.plugin.credential-access-disclosure.v
 const SELECTED_AUTHORITY_DIGEST_DOMAIN = 'happier.plugin.credential-access-selected-authority.v1\0';
 const SELECTED_RAW_ACCESS_DIGEST_DOMAIN = 'happier.plugin.credential-access-selected-raw-access.v1\0';
 const RAW_CREDENTIAL_CALLBACK_REVISION_DOMAIN = 'happier.plugin.raw-credential-callback-revision.v1\0';
+const CONNECTED_ACCOUNT_SELECTION_REFUSALS: ReadonlySet<string> = new Set([
+  'plugin_host_access_resource_not_selected',
+  'plugin_connected_account_binding_out_of_scope',
+  'plugin_connected_account_team_resource_unavailable',
+]);
 
 export type { PluginPermissionGrantListReader } from '@/plugins/runtime/lifecycle/permissions/pluginPermissionGrantListReader';
 
@@ -76,7 +85,11 @@ export type CurrentPluginPermissionGrantAuthoritySourceReader =
 
 export type PluginRawCredentialMaterializerBinding = Readonly<{
   /** Exact installed/admitted G manifest. Desired-H inequality alone does not retire this authority. */
-  manifest: CanonicalPluginManifest;
+  manifest: Readonly<{
+    id: CanonicalPluginManifest['id'];
+    /** Only the voice provider declarations are read for credential disclosure. */
+    contributes: Pick<CanonicalPluginManifest['contributes'], 'voiceProviders'>;
+  }>;
   contribution: PluginContributionIdentityV1;
   realm: 'web' | 'ios' | 'android' | 'daemon';
   phase: VoiceCredentialAccessPhase;
@@ -111,6 +124,8 @@ export type PluginRawCredentialAuthorizationInspection = Readonly<{
   subject: PluginPermissionSubjectV1;
   /** The machine installation this authorization is scoped to. */
   authoritySource: PluginPermissionGrantAuthoritySourceV1;
+  /** `linked`: the person's own selected Saved Secret; the link is the grant. */
+  grantRequirement: 'linked' | 'approval_required';
   disclosures: readonly PluginRawCredentialDisclosureRow[];
 }>;
 
@@ -150,9 +165,13 @@ type SelectedSource = Readonly<{
   qualifiedConnectedAccountService: PluginContributionIdentityV1 | null;
   expectedConnectedAccount: QualifiedConnectedAccountRef | null;
   savedSecretCustody: Readonly<{
+    /** The snapshot the selected reference was inspected in (Home-admitted for materialization). */
     snapshot: ActiveAccountSettingsSnapshot;
+    /** Account lifetime the selection was read in; acquisition stays inside it. */
+    lifetimeToken: number;
     secretRef: string;
     fingerprint: string;
+    ownedByRequester: boolean;
     /** Opaque, source-neutral callback receipt; never carries secret material. */
     callbackCredentialRevision: ConnectedServiceCredentialRevisionV1;
   }> | null;
@@ -172,28 +191,33 @@ type Authorization = Readonly<{
 class SavedSecretMaterializationUnavailable extends Error {
   readonly status: SavedSecretResolutionFailureStatusV1;
   readonly admissionReason?: SavedSecretOperationAdmissionError['reason'];
+  readonly sourceFailure?: Exclude<SavedSecretResolutionV1, { status: 'ready' }>['sourceFailure'];
 
   constructor(
     status: SavedSecretResolutionFailureStatusV1,
     admissionReason?: SavedSecretOperationAdmissionError['reason'],
+    sourceFailure?: Exclude<SavedSecretResolutionV1, { status: 'ready' }>['sourceFailure'],
   ) {
     super(`Saved Secret material is ${status}`);
     this.name = 'SavedSecretMaterializationUnavailable';
     this.status = status;
     this.admissionReason = admissionReason;
+    this.sourceFailure = sourceFailure;
   }
 }
 
 function savedSecretUnavailable(
   status: SavedSecretResolutionFailureStatusV1,
   admissionReason?: SavedSecretOperationAdmissionError['reason'],
+  sourceFailure?: Exclude<SavedSecretResolutionV1, { status: 'ready' }>['sourceFailure'],
 ): never {
-  throw new SavedSecretMaterializationUnavailable(status, admissionReason);
+  throw new SavedSecretMaterializationUnavailable(status, admissionReason, sourceFailure);
 }
 
 function unavailable(
   status?: SavedSecretResolutionFailureStatusV1,
   admissionReason?: SavedSecretOperationAdmissionError['reason'],
+  sourceFailure?: Exclude<SavedSecretResolutionV1, { status: 'ready' }>['sourceFailure'],
 ): PluginError {
   return new PluginError({
     code: 'plugin_voice_credential_access_unavailable',
@@ -203,6 +227,7 @@ function unavailable(
           details: {
             materialStatus: status,
             ...(admissionReason ? { admissionReason } : {}),
+            ...(sourceFailure ? { sourceFailure } : {}),
           },
         }
       : {}),
@@ -211,8 +236,58 @@ function unavailable(
 
 function unavailableFrom(error: unknown): PluginError {
   return error instanceof SavedSecretMaterializationUnavailable
-    ? unavailable(error.status, error.admissionReason)
+    ? unavailable(error.status, error.admissionReason, error.sourceFailure)
     : unavailable();
+}
+
+/**
+ * Reads one selected Saved Secret reference into the snapshot it is inspected
+ * in. A daemon's catalog may not hold a shared row yet (cold) or may hold a
+ * stale one, so the local row alone never refuses a selection.
+ */
+type SavedSecretSelectionAdmission = (
+  snapshot: ActiveAccountSettingsSnapshot,
+  secretRef: string,
+  signal: AbortSignal,
+) => Promise<ActiveAccountSettingsSnapshot>;
+
+/**
+ * Materialization: Home admission of the selected reference through the
+ * canonical operation refresh. A hydrated row is not authorization for a new
+ * operation (`AccountChange` is only a wake-up hint); the refresh returns a
+ * personal reference's snapshot untouched, so personal secrets stay offline.
+ */
+function admitSelectedSavedSecret(
+  refresh: typeof refreshSavedSecretCatalogForOperation,
+): SavedSecretSelectionAdmission {
+  return async (snapshot, secretRef, signal) => {
+    if (!snapshot.scopeKey) return snapshot;
+    try {
+      return await refresh({ expectedScopeKey: snapshot.scopeKey, references: [{ ref: secretRef }], signal });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof SavedSecretOperationAdmissionError) {
+        savedSecretUnavailable(savedSecretOperationAdmissionStatus(error.reason), error.reason);
+      }
+      throw unavailableFrom(error);
+    }
+  };
+}
+
+/**
+ * Review-only inspection: a ready local row (including a snapshot an
+ * operation already admitted) answers without another Home read; any other
+ * local state is asked of the Home once.
+ */
+function admitUnreadySavedSecret(
+  refresh: typeof refreshSavedSecretCatalogForOperation,
+): SavedSecretSelectionAdmission {
+  const admit = admitSelectedSavedSecret(refresh);
+  return async (snapshot, secretRef, signal) => (
+    createSavedSecretMaterializerFromSnapshotV1(snapshot).inspect(secretRef).status === 'ready'
+      ? snapshot
+      : await admit(snapshot, secretRef, signal)
+  );
 }
 
 function invalidRequest(): PluginError {
@@ -247,13 +322,17 @@ export function createInvocationVoiceRawCredentialAccess(input: Readonly<{
   // credential revisions. A rejected call is deliberately absorbed by the tail
   // so later calls can still prove the already-captured basis.
   let materializationTail: Promise<void> = Promise.resolve();
-  const assertInvocationCurrent = () => {
-    if (input.signal.aborted || !input.isCurrent()) throw unavailable();
-  };
   return Object.freeze({
     async materialize(request, options = {}) {
+      // Each acquisition is admitted once, here. A result already in flight is
+      // dropped only by cancellation, not by a later currentness change.
+      const throwIfCancelled = () => {
+        if (input.signal.aborted) throw unavailable();
+        options.signal?.throwIfAborted();
+      };
       const operation = materializationTail.then(async () => {
-        assertInvocationCurrent();
+        throwIfCancelled();
+        if (!input.isCurrent()) throw unavailable();
         const signal = options.signal && options.signal !== input.signal
           ? AbortSignal.any([input.signal, options.signal])
           : input.signal;
@@ -269,8 +348,7 @@ export function createInvocationVoiceRawCredentialAccess(input: Readonly<{
               },
             }),
           });
-          assertInvocationCurrent();
-          options.signal?.throwIfAborted();
+          throwIfCancelled();
           if (capturedCredentialRevision === null) throw unavailable();
           if (
             expectedCredentialRevision !== null
@@ -279,8 +357,7 @@ export function createInvocationVoiceRawCredentialAccess(input: Readonly<{
           expectedCredentialRevision = capturedCredentialRevision;
           return result;
         } catch (error) {
-          assertInvocationCurrent();
-          options.signal?.throwIfAborted();
+          throwIfCancelled();
           throw error;
         }
       });
@@ -411,11 +488,6 @@ function deriveDeclarationAuthorityUnsafe(
     contribution,
   });
   if (!identity) throw invalidRequest();
-  if (!contribution.credentials.sources.some((source) => source.rawGrants?.some((grant) => (
-    grant.realm === binding.realm && grant.phase === binding.phase
-  )))) {
-    throw invalidRequest();
-  }
   return Object.freeze({ contribution, identity });
 }
 
@@ -489,6 +561,7 @@ async function selectedSourceFromSnapshot(
   snapshot: ActiveAccountSettingsSnapshot | null,
   accountSettingsLifetimeToken: number,
   signal: AbortSignal,
+  admitSavedSecret?: SavedSecretSelectionAdmission,
 ): Promise<SelectedSource> {
   if (!snapshot) throw unavailable();
   const purposes = snapshot.connectedPurposeCatalog;
@@ -519,7 +592,14 @@ async function selectedSourceFromSnapshot(
       candidate.kind === 'savedSecret'
     ));
     if (!source || source.kind !== 'savedSecret') throw unavailable();
-    const savedSecret = createSavedSecretMaterializerFromSnapshotV1(snapshot)
+    // Selection is value-free. Admission owns acquiring the selected row,
+    // including a cold daemon's first read; inspect only the snapshot it
+    // returns, which acquisition then reuses rather than admitting again.
+    const materialSnapshot = admitSavedSecret
+      ? await admitSavedSecret(snapshot, resolved.savedSecret.secretId, signal)
+      : snapshot;
+    signal.throwIfAborted();
+    const savedSecret = createSavedSecretMaterializerFromSnapshotV1(materialSnapshot)
       .inspect(resolved.savedSecret.secretId);
     if (
       savedSecret.status !== 'ready'
@@ -540,9 +620,11 @@ async function selectedSourceFromSnapshot(
       qualifiedConnectedAccountService: null,
       expectedConnectedAccount: null,
       savedSecretCustody: Object.freeze({
-        snapshot,
+        snapshot: materialSnapshot,
+        lifetimeToken: accountSettingsLifetimeToken,
         secretRef: resolved.savedSecret.secretId,
         fingerprint: savedSecret.fingerprint,
+        ownedByRequester: savedSecret.relationship === 'owner',
         callbackCredentialRevision: savedSecretCallbackCredentialRevision({
           selectedAuthorityDigest: selectedAuthority,
           fingerprint: savedSecret.fingerprint,
@@ -642,13 +724,6 @@ function assertDeclaredTuple(
   if (!declared) throw new UndeclaredRawCredentialTuple();
 }
 
-function sameAuthorization(left: Authorization, right: Authorization): boolean {
-  return left.selected.fingerprint === right.selected.fingerprint
-    && pluginPermissionSubjectsEqualV1(left.subject, right.subject)
-    && left.authoritySource.machineId === right.authoritySource.machineId
-    && left.authoritySource.installationId === right.authoritySource.installationId;
-}
-
 function exactStringRecord(
   raw: unknown,
   expectedKeys: readonly string[],
@@ -742,6 +817,7 @@ async function materializeCurrentSavedSecret(input: Readonly<{
   getAccountSettingsSnapshotLifetimeToken: () => number;
   connectedAccounts: Pick<StablePluginConnectedAccountsOwner, 'getBinding'> | undefined;
   signal: AbortSignal;
+  materializer: SavedSecretMaterializerV1;
 }>): Promise<VoiceRawCredentialMaterialization> {
   const snapshot = input.getSnapshot();
   const current = await selectedSourceFromSnapshot(
@@ -759,13 +835,11 @@ async function materializeCurrentSavedSecret(input: Readonly<{
   ) {
     throw unavailable();
   }
-  const resolved = createSavedSecretMaterializerFromSnapshotV1(
-    current.savedSecretCustody.snapshot,
-  ).recheck(
+  const resolved = input.materializer.recheck(
     current.savedSecretCustody.secretRef,
     current.savedSecretCustody.fingerprint,
   );
-  if (resolved.status !== 'ready') savedSecretUnavailable(resolved.status);
+  if (resolved.status !== 'ready') savedSecretUnavailable(resolved.status, undefined, resolved.sourceFailure);
   return materializeSavedSecret(input.request, resolved.value);
 }
 
@@ -777,19 +851,19 @@ type RawCredentialAuthorizationDependencies = Readonly<{
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
   getAccountSettingsSnapshotLifetimeToken: () => number;
   ensureAccountSettingsSnapshot?: () => Promise<void>;
+  refreshSavedSecretCatalogForOperation: typeof refreshSavedSecretCatalogForOperation;
 }>;
 
 async function readSelectedSource(
   input: RawCredentialAuthorizationDependencies,
   authority: DeclarationAuthority,
   signal: AbortSignal,
-  allowWarm: boolean,
+  admitSavedSecret: SavedSecretSelectionAdmission,
 ): Promise<SelectedSource> {
   let snapshot = input.getAccountSettingsSnapshot();
-  if ((!snapshot || snapshot.connectedPurposeCatalog?.status !== 'ready') && allowWarm && input.ensureAccountSettingsSnapshot) {
+  if ((!snapshot || snapshot.connectedPurposeCatalog?.status !== 'ready') && input.ensureAccountSettingsSnapshot) {
     await input.ensureAccountSettingsSnapshot();
     signal.throwIfAborted();
-    assertRuntimeCurrent(input.binding);
     snapshot = input.getAccountSettingsSnapshot();
   }
   const accountSettingsLifetimeToken = input.getAccountSettingsSnapshotLifetimeToken();
@@ -800,6 +874,7 @@ async function readSelectedSource(
     snapshot,
     accountSettingsLifetimeToken,
     signal,
+    admitSavedSecret,
   );
 }
 
@@ -843,28 +918,29 @@ async function inspectCurrentAuthorization(
   input: RawCredentialAuthorizationDependencies,
   authority: DeclarationAuthority,
   signal: AbortSignal,
-  allowWarm: boolean,
   request: VoiceRawCredentialMaterializationRequest,
+  admitSavedSecret: SavedSecretSelectionAdmission,
+  allowMediated = false,
 ): Promise<CurrentAuthorizationInspection> {
   signal.throwIfAborted();
-  assertRuntimeCurrent(input.binding);
-  // The selected source and the machine-installation authority come from two
-  // owners, so read the latter inside a selected-source bracket. Code custody,
-  // install review and the process-local occurrence are deliberately not part
-  // of the durable credential permission identity.
-  const firstSelected = await readSelectedSource(input, authority, signal, allowWarm);
-  assertDeclaredTuple(firstSelected, input.binding, request);
+  // One read of the selected source and one of this machine installation admit
+  // the acquisition. Code custody, install review and the process-local
+  // occurrence are deliberately not part of the durable credential permission
+  // identity; the admitted occurrence is checked once, after the reads.
+  const firstSelected = await readSelectedSource(input, authority, signal, admitSavedSecret);
+  if (allowMediated && request.kind === 'httpHeaders' && firstSelected.source.kind === 'savedSecret') {
+    const mediated = resolveVoiceCredentialMediatedGrantDeclarationsV1({
+      pluginId: input.binding.manifest.id, contribution: authority.contribution,
+      realm: input.binding.realm, phase: input.binding.phase,
+    }).some(grant => requestKey(grant.request) === requestKey(request));
+    if (!mediated) assertDeclaredTuple(firstSelected, input.binding, request);
+  } else {
+    assertDeclaredTuple(firstSelected, input.binding, request);
+  }
   signal.throwIfAborted();
-  assertRuntimeCurrent(input.binding);
   const authoritySource = await input.readCurrentGrantAuthoritySource();
   signal.throwIfAborted();
   assertRuntimeCurrent(input.binding);
-  const currentSelected = await readSelectedSource(input, authority, signal, false);
-  signal.throwIfAborted();
-  assertRuntimeCurrent(input.binding);
-  if (currentSelected.fingerprint !== firstSelected.fingerprint) {
-    throw unavailable();
-  }
   if (authoritySource?.kind !== 'machine_installation') throw unavailable();
   const parsedSubject = permissionSubject(
     input.binding,
@@ -890,6 +966,7 @@ async function inspectCurrentAuthorization(
       targetScope: ACCOUNT_TARGET_SCOPE,
       subject,
       authoritySource: authorization.authoritySource,
+      grantRequirement: savedSecretCredentialGrantRequirement(firstSelected.savedSecretCustody?.ownedByRequester === true),
       disclosures: exactDisclosureRows(
         input.binding.manifest.id,
         firstSelected.source,
@@ -904,6 +981,7 @@ function createAuthorizationInspector(
   input: RawCredentialAuthorizationDependencies,
   authority: DeclarationAuthority,
 ): PluginRawCredentialAuthorizationInspector {
+  const admitSavedSecret = admitUnreadySavedSecret(input.refreshSavedSecretCatalogForOperation);
   return Object.freeze({
     async inspectAuthorization(request, options = {}) {
       const signal = options.signal ?? new AbortController().signal;
@@ -912,8 +990,9 @@ function createAuthorizationInspector(
           input,
           authority,
           signal,
-          true,
           canonicalRequest(request),
+          admitSavedSecret,
+          true,
         )).inspection;
       } catch (error) {
         signal.throwIfAborted();
@@ -932,6 +1011,8 @@ export function createPluginRawCredentialAuthorizationInspector(input: Readonly<
   getAccountSettingsSnapshotLifetimeToken?: () => number;
   /** Joins the canonical daemon snapshot warm only before initial source admission. */
   ensureAccountSettingsSnapshot?: () => Promise<void>;
+  /** The canonical operation-admission refresh; injectable for tests only. */
+  refreshSavedSecretCatalogForOperation?: typeof refreshSavedSecretCatalogForOperation;
 }>): PluginRawCredentialAuthorizationInspector {
   return createAuthorizationInspector({
     ...input,
@@ -939,6 +1020,8 @@ export function createPluginRawCredentialAuthorizationInspector(input: Readonly<
     getAccountSettingsSnapshotLifetimeToken:
       input.getAccountSettingsSnapshotLifetimeToken
       ?? getActiveAccountSettingsSnapshotLifetimeToken,
+    refreshSavedSecretCatalogForOperation:
+      input.refreshSavedSecretCatalogForOperation ?? refreshSavedSecretCatalogForOperation,
   }, deriveDeclarationAuthority(input.binding));
 }
 
@@ -948,6 +1031,8 @@ export function createPluginRawCredentialMaterializer(input: Readonly<{
   readCurrentGrantAuthoritySource: CurrentPluginPermissionGrantAuthoritySourceReader;
   grants: PluginPermissionGrantListReader;
   connectedAccounts?: Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'materialize'>;
+  secretSources?: TargetSecretSourcesV1;
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
   getAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
   getAccountSettingsSnapshotLifetimeToken?: () => number;
   /** Joins the canonical daemon snapshot warm only before initial source admission. */
@@ -968,55 +1053,19 @@ export function createPluginRawCredentialMaterializer(input: Readonly<{
     ...(input.connectedAccounts ? { connectedAccounts: input.connectedAccounts } : {}),
     getAccountSettingsSnapshot: getSnapshot,
     getAccountSettingsSnapshotLifetimeToken: getSnapshotLifetimeToken,
+    refreshSavedSecretCatalogForOperation: refreshForOperation,
     ...(input.ensureAccountSettingsSnapshot
       ? { ensureAccountSettingsSnapshot: input.ensureAccountSettingsSnapshot }
       : {}),
   });
   const authorizationInspector = createAuthorizationInspector(authorizationDependencies, authority);
-
-  /**
-   * Admits this materialization against Home-current shared material.
-   *
-   * A hydrated catalog row is not authorization for a *new* operation:
-   * `AccountChange` is only a wake-up hint, so a shared Saved Secret revoked
-   * since hydration would otherwise be handed to the plugin in plaintext. The
-   * batch refresh in `hydrateSavedSecretCatalog` is the single owner of that
-   * decision and returns the cached snapshot untouched for a personal
-   * reference, so a personal-secret materialization still never touches the
-   * network. The refreshed snapshot is read back through the existing
-   * selected-source bracket below, which already refuses a selection that
-   * moved.
-   */
-  const admitSavedSecretOperation = async (
-    custody: NonNullable<SelectedSource['savedSecretCustody']>,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    const expectedScopeKey = custody.snapshot.scopeKey;
-    if (expectedScopeKey === undefined || expectedScopeKey.length === 0) return;
-    try {
-      await refreshForOperation({
-        expectedScopeKey,
-        references: [{ ref: custody.secretRef }],
-        signal,
-      });
-    } catch (error) {
-      signal.throwIfAborted();
-      if (error instanceof SavedSecretOperationAdmissionError) {
-        savedSecretUnavailable(
-          savedSecretOperationAdmissionStatus(error.reason),
-          error.reason,
-        );
-      }
-      throw unavailableFrom(error);
-    }
-  };
+  const admitSavedSecretOperation = admitSelectedSavedSecret(refreshForOperation);
 
   const authorize = async (
     request: VoiceRawCredentialMaterializationRequest,
     signal: AbortSignal,
   ): Promise<Authorization> => {
     signal.throwIfAborted();
-    assertRuntimeCurrent(input.binding);
     const caller = PluginMachineMaterializationRefV1Schema.safeParse(
       input.binding.materialization,
     );
@@ -1034,49 +1083,13 @@ export function createPluginRawCredentialMaterializer(input: Readonly<{
       authorizationDependencies,
       authority,
       signal,
-      true,
       request,
+      admitSavedSecretOperation,
     );
-    const { subject } = inspected.authorization;
-    const currentAuthoritySource = inspected.authorization.authoritySource;
-    if (subject.kind !== 'credential_access_disclosure') throw unavailable();
-    const listInput = PluginPermissionGrantListActionInputV1Schema.parse({
-      pluginId: input.binding.manifest.id,
-      capability: RAW_CREDENTIAL_CAPABILITY,
-      targetScope: ACCOUNT_TARGET_SCOPE,
-      subject,
-      caller: caller.data,
-      includeRevoked: false,
-      includeResolvedRequests: false,
-      limit: 200,
-    });
-    const listed = PluginPermissionGrantListActionOutputV1Schema.parse(
-      await input.grants.list(listInput, { signal }),
-    );
-    signal.throwIfAborted();
-    assertRuntimeCurrent(input.binding);
-    const current = await inspectCurrentAuthorization(
-      authorizationDependencies,
-      authority,
-      signal,
-      false,
-      request,
-    );
-    if (
-      !sameAuthorization(inspected.authorization, current.authorization)
-    ) {
-      throw unavailable();
-    }
-    if (!listed.grants.some((grant) => evaluatePluginPermissionGrant({
-      grant,
-      pluginId: input.binding.manifest.id,
-      capability: RAW_CREDENTIAL_CAPABILITY,
-      targetScope: ACCOUNT_TARGET_SCOPE,
-      subject,
-      currentAuthoritySource,
-    }))) {
-      throw unavailable();
-    }
+    // Owner ruling 2026-10-31: selecting one's own Saved Secret is the approval,
+    // decided by the link read above. Someone else's secret keeps their approval.
+    await admitPluginCredentialGrant({ inspection: inspected.inspection,
+      caller: caller.data, grants: input.grants, signal });
     return inspected.authorization;
   };
 
@@ -1101,7 +1114,14 @@ export function createPluginRawCredentialMaterializer(input: Readonly<{
         try {
           const custody = before.selected.savedSecretCustody;
           if (!custody) throw unavailable();
-          await admitSavedSecretOperation(custody, signal);
+          // The selection already admitted this reference against the Home;
+          // acquisition reuses that snapshot inside the same Account lifetime.
+          const materializer = await acquireSavedSecretMaterializerForOperation({
+            snapshot: custody.snapshot, references: [{ ref: custody.secretRef }],
+            isCurrent: () => !signal.aborted && getSnapshotLifetimeToken() === custody.lifetimeToken,
+            ...(input.machineAdmission ? { machineAdmission: input.machineAdmission } : {}),
+            ...(input.secretSources ? { secretSources: input.secretSources } : {}), signal,
+          });
           callbackCredentialRevision = custody.callbackCredentialRevision;
           if (
             options.credentialRevisionBasis?.expectedCredentialRevision !== null
@@ -1117,6 +1137,7 @@ export function createPluginRawCredentialMaterializer(input: Readonly<{
             getAccountSettingsSnapshotLifetimeToken: getSnapshotLifetimeToken,
             connectedAccounts: input.connectedAccounts,
             signal,
+            materializer,
           });
         } catch (error) {
           signal.throwIfAborted();
@@ -1148,13 +1169,11 @@ export function createPluginRawCredentialMaterializer(input: Readonly<{
             request,
             signal,
           });
-        } catch {
+        } catch (error) {
           signal.throwIfAborted();
-          try {
-            const current = await authorize(request, signal);
-            if (!sameAuthorization(before, current)) throw unavailable();
-          } catch {
-            signal.throwIfAborted();
+          // The Connected Accounts owner refuses a moved or out-of-scope
+          // selection with its own typed error; anything else is the provider's.
+          if (error instanceof PluginError && CONNECTED_ACCOUNT_SELECTION_REFUSALS.has(error.code)) {
             throw unavailable();
           }
           throw providerOperationFailed();
@@ -1168,14 +1187,6 @@ export function createPluginRawCredentialMaterializer(input: Readonly<{
           connectedAccountResultInvalid = true;
         }
       }
-      let after: Authorization;
-      try {
-        after = await authorize(request, signal);
-      } catch (error) {
-        signal.throwIfAborted();
-        throw unavailableFrom(error);
-      }
-      if (!sameAuthorization(before, after)) throw unavailable();
       if (connectedAccountResultInvalid) throw invalidRequest();
       if (!result) throw providerOperationFailed();
       if (options.credentialRevisionBasis) {

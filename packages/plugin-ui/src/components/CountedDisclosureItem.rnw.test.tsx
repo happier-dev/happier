@@ -45,6 +45,8 @@ describe('public CountedDisclosureItem', () => {
       expect(header(), 'authors can render the counted disclosure through the public entry point').not.toBeNull();
       expect(header()?.getAttribute('aria-expanded')).toBe('false');
       expect(header()?.textContent).toContain('77');
+      // The name parts the title from its count ("Where Happier looked1" ran them together for a screen reader).
+      expect(header()?.getAttribute('aria-label')).toBe('Offline, 77');
       expect(detailsMounted).toBe(false);
 
       act(() => header()!.click());
@@ -61,6 +63,7 @@ describe('public CountedDisclosureItem', () => {
       await view.render(surface(undefined, 'Every agent uses the account default'));
       expect(header()?.textContent).toContain('Every agent uses the account default');
       expect(header()?.textContent).not.toContain('78');
+      expect(header()?.getAttribute('aria-label')).toBe('Offline, Every agent uses the account default');
       act(() => header()!.click());
       expect(detailsMounted).toBe(true);
       await view.render(surface(0));

@@ -1,7 +1,8 @@
 import * as React from 'react';
 
-import { useDestinationFocus } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
+import { findFirstWebFocusableElement } from '@/keyboard/webFocusableElements';
 import { paneRegionFocus, type PaneKeyboardRegion } from './paneRegionFocus';
 export { focusPaneRegion } from './paneRegionFocus';
 
@@ -9,9 +10,20 @@ export { PaneRegionProvider, usePaneRegion, type PaneRegion } from './paneRegion
 
 let lastFocusedRegion: PaneKeyboardRegion | null = null;
 
+function findFirstPaneControl(root: unknown) {
+    return typeof HTMLElement !== 'undefined' && root instanceof HTMLElement
+        ? findFirstWebFocusableElement(root) : null;
+}
+
 /** Attach to the existing labelled region View; no wrapper or additional focus listener is needed. */
-export function usePaneRegionFocusBoundary(region: PaneKeyboardRegion, visible: boolean) {
-    const destinationFocused = useDestinationFocus();
+export function usePaneRegionFocusBoundary(
+    region: PaneKeyboardRegion,
+    visible: boolean,
+    additionalRootRef?: React.RefObject<unknown>,
+    entry: 'control' | 'region' = 'control',
+    fallback = false,
+) {
+    const destinationFocusedSignal = useDestinationFocusSignal();
     const node = React.useRef<FocusReturnTarget>(null);
     const lastTarget = React.useRef<FocusReturnTarget>(null);
     const currentVisible = React.useRef(visible);
@@ -24,20 +36,44 @@ export function usePaneRegionFocusBoundary(region: PaneKeyboardRegion, visible: 
         lastFocusedRegion = region;
         const focusEvent = typeof event === 'object' && event !== null
             ? event as Readonly<{ target?: unknown; nativeEvent?: unknown }> : null;
-        lastTarget.current = readPressFocusReturnTarget({ currentTarget: focusEvent?.target, nativeEvent: focusEvent?.nativeEvent });
-    }, [region]);
+        const target = readPressFocusReturnTarget({ currentTarget: focusEvent?.target, nativeEvent: focusEvent?.nativeEvent });
+        if (entry === 'region' || target !== node.current) lastTarget.current = target;
+    }, [entry, region]);
     React.useEffect(() => {
-        if (!destinationFocused) return;
-        return paneRegionFocus.register(region, () => ({
-            visible: currentVisible.current,
-            containsFocus: typeof HTMLElement !== 'undefined' && node.current instanceof HTMLElement
-                ? node.current.contains(document.activeElement) : lastFocusedRegion === region,
-            focus: () => {
-                const restored = restoreFocusToBestTarget(lastTarget, node);
-                if (restored) lastFocusedRegion = region;
-                return restored;
-            },
-        }));
-    }, [destinationFocused, region]);
+        // Focus only starts and stops this registration: a subscription, so a tab switch renders nothing here.
+        const start = (destinationFocused: boolean): (() => void) | void => {
+            if (!destinationFocused || !visible) return;
+            return paneRegionFocus.register(region, () => {
+                const root = node.current;
+                const additionalRoot = additionalRootRef?.current;
+                return {
+                    visible: currentVisible.current,
+                    containsFocus: typeof HTMLElement !== 'undefined'
+                        ? (root instanceof HTMLElement && root.contains(document.activeElement))
+                            || (additionalRoot instanceof HTMLElement && additionalRoot.contains(document.activeElement))
+                        : lastFocusedRegion === region,
+                    focus: (requestedEntry) => {
+                        // Keyboard cycling enters a semantic zone through its root. A return to
+                        // the first control skips previously focused rows and uses the same zone.
+                        const first = requestedEntry === 'first';
+                        const entryTarget = entry === 'region' && !first ? root
+                            : findFirstPaneControl(root) ?? findFirstPaneControl(additionalRoot) ?? root;
+                        const restored = restoreFocusToBestTarget(first ? null : lastTarget, { current: entryTarget });
+                        if (restored) lastFocusedRegion = region;
+                        return restored;
+                    },
+                };
+            }, fallback);
+        };
+        let current = destinationFocusedSignal.get();
+        let stop = start(current);
+        const unsubscribe = destinationFocusedSignal.subscribe(() => {
+            if (destinationFocusedSignal.get() === current) return;
+            current = destinationFocusedSignal.get();
+            stop?.();
+            stop = start(current);
+        });
+        return () => { unsubscribe(); stop?.(); };
+    }, [additionalRootRef, entry, region, visible, destinationFocusedSignal, fallback]);
     return { ref, onFocusCapture, onFocus: onFocusCapture };
 }

@@ -1,18 +1,48 @@
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connected-account-purposes';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import * as React from 'react';
-import type { ProviderBoundModelRef } from '@happier-dev/protocol';
+import { useProviderReadOnOpen } from './useProviderReadOnOpen';
+import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
+import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
+import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
-import { beginProviderModelProjectionRead, getProviderModelProjectionSnapshot, subscribeProviderModelProjectionSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { sessionModelSelectionKey, type SessionModelPickerOptionValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
+import { modelProjectionScopeKey } from './modelProjectionScopeKey';
+import { useProviderModelQueryRetention } from './useProviderModelQueryRetention';
+import { beginProviderModelProjectionRead, getProviderModelProjectionSnapshot, subscribeProviderModelProjectionSnapshot, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
 
 type ProjectionError = Extract<DaemonProviderModelProjectionResponseV1, { status: 'error' }>['error'];
+type ProjectionSuccess = Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
+
+const EMPTY_REFRESH_FAILURES: NonNullable<ProjectionSuccess['refreshFailures']> = Object.freeze([]);
+const selectCatalogContent = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+
+function projectionCarriesSelectionRecovery(data: ProjectionSuccess): boolean {
+    if (data.currentSelectionRecovery !== null) return true;
+    return data.groups.some(group => group.rows.some(row => (
+        row.visibility === 'hidden_current_selection'
+        || (row.catalog.stale && row.catalog.observedAt === undefined && row.catalog.staleAt === undefined)
+    )));
+}
+
+function projectionContainsVisibleSelection(data: ProjectionSuccess, selectionKey: string): boolean {
+    return data.groups.some(group => group.rows.some(row => (
+        row.visibility === 'visible'
+        && !(row.catalog.stale && row.catalog.observedAt === undefined && row.catalog.staleAt === undefined)
+        && sessionModelSelectionKey(row.ref) === selectionKey
+    )));
+}
 
 export type ProviderModelProjectionStatus = 'disabled' | 'pending' | 'error' | 'success';
 
@@ -26,16 +56,32 @@ type ProjectionState = Readonly<{
 export function useProviderModelProjection(input: Readonly<{
     enabled: boolean;
     active?: boolean;
+    /** When a retained panel closes, its next logical open reads again. */
+    open?: boolean;
+    /** A completed upstream revalidation supplies new read demand for the same query. */
+    readOnOpenKey?: object;
     machineId: string | null;
     serverId: string | null;
     agentTargetKey: string | null;
     mode?: 'picker' | 'management';
-    currentSelection?: ProviderBoundModelRef;
+    currentSelection?: Exclude<SessionModelPickerOptionValue, null>;
     /** Browsing a source is local picker state; it never changes the selected model. */
     sourceConnectionId?: string;
+    connectedServices?: ConnectedServiceBindingsV2;
+    connectedAccountSourcePurpose?: QualifiedConnectedAccountPurposeV1;
     favoriteSelections?: readonly ProviderBoundModelRef[];
+    /** One gathered Home catalog; only the exact execution Machine resolves delivery. */
+    teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
+    /** Exact admitted catalog bodies behind a gathered Home projection; progress does not replace them. */
+    teamCredentialCatalogSources?: readonly (readonly TeamCredentialResourceCatalogEntryV1[] | null | undefined)[];
 }>) {
-    const { describeProviderModels, ready, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(input.serverId);
+    const scopeEnabled = Boolean(input.enabled && input.agentTargetKey);
+    // Provider projection accepts Account/native refs. A Team source is already
+    // represented by its resource catalog; it must never become a native tuple.
+    const currentSelection = input.currentSelection;
+    const providerSelection = currentSelection && 'providerConnectionId' in currentSelection
+        ? currentSelection : undefined;
+    const { describeProviderModels, ready, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(scopeEnabled ? input.serverId : []);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const [state, setState] = React.useState<ProjectionState>({
         scopeKey: null,
@@ -45,30 +91,44 @@ export function useProviderModelProjection(input: Readonly<{
     });
     const generation = React.useRef(0);
     const pendingRead = React.useRef<AbortController | null>(null);
-    const activeRef = React.useRef(input.active !== false);
-    activeRef.current = input.active !== false;
-    const selectionKey = input.currentSelection
-        ? sessionModelSelectionKey(input.currentSelection)
-        : '';
-    const scopeKey = JSON.stringify([
-        input.enabled, input.machineId, input.agentTargetKey, input.mode ?? 'picker', selectionKey,
-        input.sourceConnectionId ?? null, input.favoriteSelections?.map(sessionModelSelectionKey) ?? [],
-        resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : input.serverId,
-        binding?.credentialKey ?? null,
-    ]);
-    const scopeEnabled = Boolean(input.enabled && input.agentTargetKey);
+    const active = input.active !== false && input.open !== false;
+    const catalogContent = useProviderCatalogSelection(selectCatalogContent, binding?.scope ?? null, {
+        enabled: scopeEnabled && active && ready,
+    });
+    const readKey = React.useMemo(() => ({ catalogContent, upstream: input.readOnOpenKey }), [catalogContent, input.readOnOpenKey]);
+    const activeRef = React.useRef(active);
+    activeRef.current = active;
+    const selectionKey = providerSelection ? sessionModelSelectionKey(providerSelection) : '';
+    const favoriteKeys = input.favoriteSelections?.map(sessionModelSelectionKey) ?? [];
+    const accountScopeKey = resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : input.serverId;
+    const credentialKey = binding?.credentialKey ?? null;
+    const baseScopeKey = modelProjectionScopeKey({ ...input, selectionKey: '', favoriteKeys, accountScopeKey, credentialKey });
+    const retainedSelectionRef = React.useRef<{ baseScopeKey: string; selectionKey: string; scopeKey: string } | null>(null);
+    let effectiveSelectionKey = selectionKey;
+    if (scopeEnabled && binding?.credentialKey && binding.isCurrent() && (accountLifetime?.isCurrent() ?? true)
+        && retainedSelectionRef.current?.baseScopeKey === baseScopeKey
+        && retainedSelectionRef.current.selectionKey !== selectionKey) {
+        const retainedData = getProviderModelProjectionSnapshot(binding.scope, binding.credentialKey, retainedSelectionRef.current.scopeKey);
+        if (retainedData && !projectionCarriesSelectionRecovery(retainedData)
+            && (selectionKey === '' || projectionContainsVisibleSelection(retainedData, selectionKey))) {
+            effectiveSelectionKey = retainedSelectionRef.current.selectionKey;
+        }
+    }
+    const scopeKey = modelProjectionScopeKey({ ...input, selectionKey: effectiveSelectionKey, favoriteKeys, accountScopeKey, credentialKey });
+    retainedSelectionRef.current = { baseScopeKey, selectionKey: effectiveSelectionKey, scopeKey };
     const stateMatchesScope = state.scopeKey === scopeKey
         && state.accountLifetime === accountLifetime;
     const readSnapshot = React.useCallback(() => scopeEnabled && binding?.credentialKey && binding.isCurrent()
         && (accountLifetime?.isCurrent() ?? true)
         ? getProviderModelProjectionSnapshot(binding.scope, binding.credentialKey, scopeKey) : null,
     [accountLifetime, binding, scopeEnabled, scopeKey]);
-    const subscribeSnapshot = React.useCallback((listener: () => void) => scopeEnabled && input.active !== false && binding?.credentialKey && binding.isCurrent()
+    const subscribeSnapshot = React.useCallback((listener: () => void) => scopeEnabled && active && binding?.credentialKey && binding.isCurrent()
         ? subscribeProviderModelProjectionSnapshot(binding.scope, binding.credentialKey, scopeKey, listener) : () => {},
-    [binding, input.active, scopeEnabled, scopeKey]);
+    [binding, active, scopeEnabled, scopeKey]);
     const data = React.useSyncExternalStore(subscribeSnapshot, readSnapshot, readSnapshot);
+    useProviderModelQueryRetention(scopeEnabled ? binding?.scope ?? null : null, binding?.credentialKey ?? null, scopeKey);
     const error = stateMatchesScope ? state.error : null;
-    const loading = input.active !== false && scopeEnabled
+    const loading = active && scopeEnabled
         && (resolution.kind === 'resolving' || resolution.kind === 'bound')
         && (!ready || !stateMatchesScope || state.loading);
     const status: ProviderModelProjectionStatus = !scopeEnabled
@@ -95,16 +155,16 @@ export function useProviderModelProjection(input: Readonly<{
     const refreshWithResult = React.useCallback(async (forceRefresh: boolean = true) => {
         if (!activeRef.current) return null;
         const requestGeneration = ++generation.current;
+        if (!input.enabled || !input.agentTargetKey) {
+            setState({ scopeKey, accountLifetime, error: null, loading: false });
+            return null;
+        }
         const requestStillCurrent = (): boolean => (
             currentAccountLifetimeRef.current === accountLifetime
             && (accountLifetime?.isCurrent() ?? true)
             && binding?.isCurrent() === true
         );
         if (!requestStillCurrent()) return null;
-        if (!input.enabled || !input.agentTargetKey) {
-            setState({ scopeKey, accountLifetime, error: null, loading: false });
-            return null;
-        }
         if (!ready || !binding?.credentialKey) return null;
         pendingRead.current?.abort();
         const controller = new AbortController();
@@ -123,9 +183,12 @@ export function useProviderModelProjection(input: Readonly<{
                 serverId: input.serverId,
                 agentTargetKey: input.agentTargetKey,
                 ...(input.mode ? { mode: input.mode } : {}),
-                ...(input.currentSelection ? { currentSelection: input.currentSelection } : {}),
+                ...(providerSelection ? { currentSelection: providerSelection } : {}),
                 ...(input.sourceConnectionId ? { sourceConnectionId: input.sourceConnectionId } : {}),
+                ...(input.connectedServices ? { connectedServices: input.connectedServices } : {}),
+                ...(input.connectedAccountSourcePurpose ? { connectedAccountSourcePurpose: input.connectedAccountSourcePurpose } : {}),
                 ...(input.favoriteSelections ? { favoriteSelections: [...input.favoriteSelections] } : {}),
+                ...(input.teamCredentialResources ? { teamCredentialResources: [...input.teamCredentialResources] } : {}),
             }, { signal: controller.signal });
             if (requestGeneration !== generation.current || !requestStillCurrent()) return null;
             if (result.status === 'success') {
@@ -146,10 +209,15 @@ export function useProviderModelProjection(input: Readonly<{
             return result;
         } catch (caught) {
             if (requestGeneration !== generation.current || !requestStillCurrent()) return null;
+            // A rejected or canceled approval is the person's own decision: nothing ran, nothing failed.
+            if (isActionApprovalDeclinedErrorCode((caught as { code?: unknown } | null)?.code)) {
+                setState({ scopeKey, accountLifetime, error: null, loading: true });
+                return null;
+            }
             const providerError = providerErrorFromRpcFailure(caught, {
                 ...(input.machineId ? { machineId: input.machineId } : {}),
-                ...(input.currentSelection?.providerConnectionId
-                    ? { connectionId: input.currentSelection.providerConnectionId }
+                ...(providerSelection?.providerConnectionId
+                    ? { connectionId: providerSelection.providerConnectionId }
                     : {}),
             });
             setState({
@@ -179,25 +247,36 @@ export function useProviderModelProjection(input: Readonly<{
         input.mode,
         input.serverId,
         scopeKey,
-        selectionKey,
+        effectiveSelectionKey,
     ]);
 
     const refresh = React.useCallback(async (): Promise<void> => {
         await refreshWithResult();
     }, [refreshWithResult]);
 
+    const readOnOpen = React.useCallback(async () => (await refreshWithResult(false))?.status === 'success', [refreshWithResult]);
+    const cancelRead = React.useCallback(() => {
+        generation.current += 1;
+        const interrupted = pendingRead.current !== null;
+        pendingRead.current?.abort();
+        pendingRead.current = null;
+        return interrupted;
+    }, []);
+    useProviderReadOnOpen(scopeEnabled && input.open !== false, active, readOnOpen, cancelRead, readKey);
+
+    // Cold reads can reach a Home before its Machine transport reconnects.
+    // Retry the same scoped read when that transport reports recovery.
     React.useEffect(() => {
-        void refreshWithResult(false);
-        return () => {
-            generation.current += 1;
-            pendingRead.current?.abort();
-            pendingRead.current = null;
-        };
-    }, [accountLifetime, input.active, refreshWithResult, scopeKey]);
+        if (!scopeEnabled || !active || !input.machineId || !binding
+            || error?.code !== 'provider_machine_unavailable') return;
+        return subscribeMachineRpcRecovery({
+            machineId: input.machineId, serverId: binding.scope.serverId, expectedAccountId: binding.scope.accountId,
+        }, () => { if (!pendingRead.current) void refreshWithResult(false); });
+    }, [binding, error?.code, active, input.machineId, refreshWithResult, scopeEnabled]);
 
     return {
         data, error,
-        refreshFailures: data?.refreshFailures ?? [],
+        refreshFailures: data?.refreshFailures ?? EMPTY_REFRESH_FAILURES,
         loading, status, refresh, refreshWithResult,
         pendingApproval,
     };

@@ -1,10 +1,11 @@
 import type { AgentPassiveRealtimeSetupResultV1 } from '@happier-dev/plugin-sdk/agents';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type {
   AgentPreflightSessionControlsContributionV1,
   AgentPreflightSessionControlsProbeContextV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { classifyCodexConnectedServiceAuthFailure } from '../../auth/services/runtime/auth/failure.js';
+import { isCodexAuthenticationError } from '../../auth/services/runtime/auth/failure.js';
 import {
   buildCodexAppServerBaseArgs,
   initializeCodexAppServerClient,
@@ -20,6 +21,14 @@ import {
 } from '../../runtime/appServer/state/controls.js';
 import { listCodexAppServerSkills } from '../../runtime/appServer/catalog/index.js';
 import { resolveCodexSessionBackendMode } from '../backendMode.js';
+import { prepareCodexConnectedAccountKeyPreflight } from '../../runtime/connectedAccountKeys.js';
+
+// Codex rust-v0.163.0 / 83086188ae0614bd882818ff1aa23f3194962012:
+// protocol/src/user_input.rs MAX_USER_INPUT_TEXT_CHARS; app-server-protocol
+// protocol/v2/turn.rs text_char_count counts only Text items in scalar values.
+// independently of model context/output tokens. Native refusal remains authoritative.
+// https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/user_input.rs#L10
+const CODEX_MAX_INPUT_UNICODE_CHARACTERS = 1 << 20;
 
 export const CODEX_PREFLIGHT_RUNTIME_DIAGNOSTIC_ENV_KEYS = Object.freeze([
   'HAPPIER_CODEX_APP_SERVER_RPC_LOG_PATH',
@@ -53,19 +62,6 @@ function isSupportedPassiveCodexAccount(value: unknown): boolean {
     && typeof value.planType === 'string';
 }
 
-function isCodexAuthenticationError(error: unknown): boolean {
-  const classification = classifyCodexConnectedServiceAuthFailure({
-    providerErrorPath: true,
-    error,
-    serviceId: 'openai-codex',
-    profileId: null,
-    groupId: null,
-  });
-  return classification?.kind === 'auth_expired'
-    || classification?.kind === 'account_changed'
-    || classification?.kind === 'refresh_failed';
-}
-
 function readPassiveCodexAccountAuthentication(value: unknown): 'authenticated' | 'authentication_required' | 'unavailable' {
   const record = isRecord(value) ? value : null;
   if (!record || typeof record.requiresOpenaiAuth !== 'boolean') return 'unavailable';
@@ -75,11 +71,12 @@ function readPassiveCodexAccountAuthentication(value: unknown): 'authenticated' 
 
 function passiveRealtimeResult(
   status: AgentPassiveRealtimeSetupResultV1['status'],
+  failureCause?: AgentPassiveRealtimeSetupResultV1['failureCause'],
 ): AgentPassiveRealtimeSetupResultV1 {
-  return { v: 1, status };
+  return { v: 1, status, ...(failureCause ? { failureCause } : {}) };
 }
 
-function usesCodexAppServer(context: AgentPreflightSessionControlsProbeContextV1): boolean {
+function usesCodexAppServer(context: Pick<AgentPreflightSessionControlsProbeContextV1, 'accountSettings' | 'runtimeDescriptorV1' | 'runtimeKindOverride'>): boolean {
   const backendMode = resolveCodexSessionBackendMode({
     accountSettings: context.accountSettings,
     runtimeDescriptorV1: context.runtimeDescriptorV1,
@@ -105,6 +102,7 @@ async function readCodexAcpPreflightSessionControls(context: AgentPreflightSessi
 
 async function readCodexPreflightSessionControls(
   context: AgentPreflightSessionControlsProbeContextV1,
+  configuredModelCwd?: string,
 ): Promise<CodexAppServerSessionControlsSnapshot | null> {
   if (!usesCodexAppServer(context)) return null;
   return await context.withDeclaredJsonRpcClient(
@@ -118,6 +116,7 @@ async function readCodexPreflightSessionControls(
       return await readCodexAppServerSessionControls({
         client,
         authMethod: readCodexPreflightAuthMethod(context),
+        configuredModelCwd,
       });
     },
   );
@@ -157,7 +156,7 @@ async function probeCodexPassiveRealtimeSetup(
           case 'feature_missing':
             return passiveRealtimeResult('runtime_incompatible');
           case 'authentication_required':
-            return passiveRealtimeResult('authentication_required');
+            return passiveRealtimeResult('authentication_required', featureInspection.failureCause);
           case 'feature_disabled':
             return passiveRealtimeResult('feature_disabled');
           case 'inspection_aborted':
@@ -168,18 +167,21 @@ async function probeCodexPassiveRealtimeSetup(
           case 'feature_state_ambiguous':
           case 'feature_pagination_invalid':
           case 'feature_pagination_incomplete':
-            return passiveRealtimeResult('unavailable');
+            return passiveRealtimeResult('unavailable', featureInspection.failureCause);
         }
       },
     );
   } catch (error) {
     return passiveRealtimeResult(
       isCodexAuthenticationError(error) ? 'authentication_required' : 'unavailable',
+      projectActionFailureCauseV1(error, 'capabilities.preflight.passive_realtime_setup', { allowUnknownErrorCode: false }),
     );
   }
 }
 
 export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
+  prepareLaunchEnvironment: prepareCodexConnectedAccountKeyPreflight,
+  resolveMaxInputUnicodeCharacters: input => usesCodexAppServer(input) ? CODEX_MAX_INPUT_UNICODE_CHARACTERS : null,
   jsonRpcCommands: Object.freeze([
     CODEX_PREFLIGHT_JSON_RPC_COMMAND,
     CODEX_REALTIME_PREFLIGHT_JSON_RPC_COMMAND,
@@ -189,17 +191,36 @@ export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
     const backendMode = resolveCodexSessionBackendMode({ accountSettings, runtimeDescriptorV1, runtimeKindOverride }) ?? 'appServer';
     return `codex:${backendMode}`;
   },
+  observesConfiguredDefaultModel: true,
   probeModels: async (context) => {
-    if (!usesCodexAppServer(context)) return (await readCodexAcpPreflightSessionControls(context))?.models ?? null;
-    const controls = await readCodexPreflightSessionControls(context);
-    return controls?.modelsObserved ? controls.availableModels : null;
+    if (!usesCodexAppServer(context)) {
+      const controls = await readCodexAcpPreflightSessionControls(context);
+      return controls?.refreshError
+        ? { availableModels: controls.models ?? [], refreshError: true, source: controls.models === null ? 'unavailable' : 'dynamic',
+          ...(controls.observedAt === undefined ? {} : { observedAt: controls.observedAt }),
+          ...(controls.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: controls.refreshErrorMessage }),
+          ...(controls.failureCause ? { failureCause: controls.failureCause } : {}) }
+        : controls?.models ?? null;
+    }
+    const controls = await readCodexPreflightSessionControls(context,
+      context.includeConfiguredDefaultModel ? context.cwd : undefined);
+    if (!controls?.modelsObserved) return controls?.modelFailureCause
+      ? { availableModels: [], source: 'unavailable', refreshError: true, failureCause: controls.modelFailureCause }
+      : null;
+    const availableModels = controls.availableModels.length === 0 ? []
+      : [{ id: 'default', name: 'Default' }, ...controls.availableModels.filter(model => model.id !== 'default')];
+    return controls.configuredModelId
+      ? { availableModels, configuredDefaultModel: { cwd: context.cwd, modelId: controls.configuredModelId } }
+      : availableModels;
   },
   probeModes: async (context) => usesCodexAppServer(context)
     ? (await readCodexPreflightSessionControls(context))?.availableModes ?? null
     : (await readCodexAcpPreflightSessionControls(context))?.modes ?? null,
+  // Codex app-server controls always report an empty configOptions list (state/controls.ts);
+  // avoid spawning a dedicated app-server subprocess and executing model/mode RPCs only to return [].
   probeConfigOptions: async (context) => usesCodexAppServer(context)
-    ? (await readCodexPreflightSessionControls(context))?.configOptions ?? null
-    : (await readCodexAcpPreflightSessionControls(context))?.configOptions ?? null,
+    ? []
+    : await readCodexAcpPreflightSessionControls(context),
   probeCatalogs: async (context) => {
     if (!usesCodexAppServer(context)) {
       const authenticationMethodId = context.nonblankEnvironment?.OPENAI_API_KEY === true

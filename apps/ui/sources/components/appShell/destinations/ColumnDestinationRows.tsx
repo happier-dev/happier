@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useDestinationPathname } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Platform, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -29,7 +30,7 @@ import {
     SESSION_LIST_ROW_SELECTION_RADIUS,
 } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { sessionListStyles } from '@/components/sessions/shell/sessionListStyles';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { useIsTablet } from '@/utils/platform/responsive';
 
@@ -37,7 +38,11 @@ const stylesheet = StyleSheet.create(() => ({
     // Beside the rail the column's own entries keep a small gap under the title strip, on the same
     // plane the column paints (`appShellColumnSurface`), so the column reads as one surface.
     column: {
-        marginTop: -(Platform.select(ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX) ?? 0) + 8,
+        // The column's header gap: the first entry stands one rail step under the title row (r2 item 3).
+        marginTop: -(Platform.select(ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX) ?? 0) + HAPPIER_COLLECTION_LIST_METRICS.headerGap,
+        // The column's own rows are a group: the list's first group label after them keeps its air under the
+        // header and gains this, so it stands the same group pause below them as every other group (owner 11-11).
+        marginBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop - HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop,
     },
 }));
 
@@ -48,8 +53,7 @@ const PHONE_TAB_BAR_DESTINATION_IDS: ReadonlySet<string> = new Set(TAB_TYPES);
 function selectPhoneLauncherDestinations(catalog: readonly CompactAppDestination[]): readonly CompactAppDestination[] {
     return catalog.filter((destination) => isCompactAppDestinationVisible(destination)
         && !isRailControlDestination(destination)
-        && !PHONE_TAB_BAR_DESTINATION_IDS.has(destination.id)
-        && !(destination.placement.kind === 'rail' && destination.placement.region === 'account'));
+        && !PHONE_TAB_BAR_DESTINATION_IDS.has(destination.id));
 }
 
 const NO_LEADING_ROWS: readonly ColumnLeadingRow[] = Object.freeze([]);
@@ -65,8 +69,19 @@ export function useColumnDestinations(column: PlaceableAppShellColumnId | undefi
     currentId: string | null;
     activate: ActivateAppDestination;
 }> {
-    const pathname = useDestinationPathname();
     const activate = useActivateAppDestination();
+    return { ...useColumnDestinationEntries(column), activate };
+}
+
+/**
+ * The column's placed destinations and which one is current, without the activation owner: a memoized column body
+ * reads these and takes `activate` from its route-reading parent, so route publications do not redraw its rows.
+ */
+export function useColumnDestinationEntries(column: PlaceableAppShellColumnId | undefined): Readonly<{
+    destinations: readonly CompactAppDestination[];
+    currentId: string | null;
+}> {
+    const pathname = useDestinationPathname();
     const catalog = useCompactAppDestinations();
     const destinations = React.useMemo(
         () => (column === undefined
@@ -78,7 +93,7 @@ export function useColumnDestinations(column: PlaceableAppShellColumnId | undefi
         () => resolveCurrentAppDestination(catalog, pathname)?.id ?? null,
         [catalog, pathname],
     );
-    return { destinations, currentId, activate };
+    return { destinations, currentId };
 }
 
 export function destinationRowTestId(destination: CompactAppDestination): string {
@@ -118,18 +133,15 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    // These rows are the first entries of the column's list, not a separate control strip, so they
-    // take the session row's height from the same owner the session list reads, on every platform.
-    // A finger reaches past the row through the shared hit area; the row itself stays at the design.
-    const sessionListDensity = useSetting('sessionListDensity');
+    const uiFontScale = useLocalSetting('uiFontScale');
     const isTablet = useIsTablet();
     const { width: windowWidth } = useWindowDimensions();
-    const densityRowHeight = resolveSessionListDensityViewState(sessionListDensity, {
+    const { rowHeight } = resolveSessionListDensityViewState('narrow', {
         isTablet,
         platform: Platform.OS,
         windowWidth,
-    }).rowHeight;
-    const rowHeight = densityRowHeight;
+        uiFontScale,
+    });
     const rowHeightStyle = React.useMemo(
         () => ({ height: rowHeight, minHeight: rowHeight }),
         [rowHeight],
@@ -151,9 +163,11 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                 <WorkspaceDestinationRow key={row.id} href={row.href ?? null}><Item
                     testID={row.testID}
                     title={row.title}
+                    titleLines={1}
+                    quietTitle
                     icon={<Icon name={row.icon} color={theme.colors.text.secondary} />}
                     rightElement={row.rightElement}
-                    density="tight"
+                    density="compact"
                     showChevron={false}
                     showDivider={false}
                     style={rowHeightStyle}
@@ -162,36 +176,40 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                     onPress={row.onPress}
                 /></WorkspaceDestinationRow>
             ))}
-            {destinations.map((destination) => (
-                <WorkspaceDestinationRow key={destination.id}
-                    href={destination.activation === 'navigate' && destination.availability === 'available' ? destination.routePath : null}><Item
-                    testID={destinationRowTestId(destination)}
-                    title={destination.title}
-                    subtitle={destination.kind === 'plugin' && destination.availability === 'unavailable'
-                        ? resolveReasonCopy({
-                            reasonCode: destination.unavailableReason,
-                            kind: 'pluginRuntime',
-                        }).message
-                        : undefined}
-                    // `icon`, not `leftElement`: only `icon` is resized to the density's glyph scale.
-                    icon={<Icon name={destination.icon} color={theme.colors.text.secondary} />}
-                    rightElement={destination.kind === 'plugin' && destination.badge ? (
-                        <CompactAppDestinationBadge destination={destination} />
-                    ) : undefined}
-                    density="tight"
-                    showChevron={false}
-                    showDivider={false}
-                    // `style` lands last on the row CONTAINER, so it beats the density minimum and
-                    // the Pressable hugs it exactly; `pressableStyle` would leave dead space.
-                    style={rowHeightStyle}
-                    pressableStyle={ROW_FILL_SHAPE_STYLE}
-                    disabled={destination.availability !== 'available'}
-                    selected={destination.id === currentId}
-                    onPress={destination.availability === 'available'
-                        ? () => activate(destination, { searchScope: props.universalSearchScope })
-                        : undefined}
-                /></WorkspaceDestinationRow>
-            ))}
+            {destinations.map((destination) => {
+                const subtitle = destination.kind === 'plugin' && destination.availability === 'unavailable'
+                    ? resolveReasonCopy({
+                        reasonCode: destination.unavailableReason,
+                        kind: 'pluginRuntime',
+                    }).message
+                    : undefined;
+                return <WorkspaceDestinationRow key={destination.id}
+                        href={destination.activation === 'navigate' && destination.availability === 'available' ? destination.routePath : null}><Item
+                        testID={destinationRowTestId(destination)}
+                        title={destination.title}
+                        titleLines={1}
+                        quietTitle
+                        subtitle={subtitle}
+                        subtitleLines={1}
+                        // `icon`, not `leftElement`: only `icon` is resized to the density's glyph scale.
+                        icon={<Icon name={destination.icon} color={theme.colors.text.secondary} />}
+                        rightElement={destination.kind === 'plugin' && destination.badge ? (
+                            <CompactAppDestinationBadge destination={destination} />
+                        ) : undefined}
+                        density="compact"
+                        showChevron={false}
+                        showDivider={false}
+                        // `style` lands last on the row CONTAINER, so it beats the density minimum and
+                        // the Pressable hugs it exactly; `pressableStyle` would leave dead space.
+                        style={subtitle ? { minHeight: rowHeight } : rowHeightStyle}
+                        pressableStyle={ROW_FILL_SHAPE_STYLE}
+                        disabled={destination.availability !== 'available'}
+                        selected={destination.id === currentId}
+                        onPress={destination.availability === 'available'
+                            ? () => activate(destination, { searchScope: props.universalSearchScope })
+                            : undefined}
+                    /></WorkspaceDestinationRow>;
+            })}
         </ItemGroup>
     );
 });

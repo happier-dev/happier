@@ -1,25 +1,83 @@
-import { createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Redis } from "ioredis";
+import tweetnacl from "tweetnacl";
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
     normalizePluginReleaseFactsV1,
     readDeclaredPackageAssetsV1,
+    PluginWebhookActionHttpPathsV1,
     PluginWebhookEndpointEnsureInputV1Schema,
+    PluginWebhookEndpointEnsureResultV1Schema,
+    PluginWebhookEndpointCheckCorrespondenceResultV1Schema,
+    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
+    type PluginWebhookEndpointCheckCorrespondenceInputV1,
+    type PluginWebhookEndpointEnsureInputV1,
 } from "@happier-dev/protocol";
+
+import { definePlugin, type PluginInvocationContext } from "@happier-dev/plugin-sdk";
+import { createPluginHttpFixture, createPluginTestkit } from "@happier-dev/plugin-sdk/testing";
+import { openQualifiedConnectedAccountContentEnvelope, QualifiedConnectedAccountCredentialPayloadV1Schema, sealQualifiedConnectedAccountContentEnvelope } from "@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope";
+import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from "@happier-dev/protocol/connect/qualifiedConnectedAccountsV4";
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from "@happier-dev/protocol/connect/connectedServiceUxDiagnostics";
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
+import { GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from "@happier-dev/protocol/automations/event-setup-result";
+import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
+import { AutomationSourceSelectorIdV1Schema } from "@happier-dev/protocol/automations/automationEventDeclarationV1";
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
+import { readGithubManagedRepositoryHookSource, writeGithubManagedRepositoryWebhook } from "../../../../../../packages/plugins/scm-github/src/githubManagedRepositoryWebhook";
+import { createGithubRepositorySourceConfig, GITHUB_CONNECTED_ACCOUNT_SERVICE, GITHUB_WEBHOOK_CONTRIBUTION_ID } from "../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts";
+import { slackConnectedAccountRuntime } from "../../../../../../packages/plugins/channel-slack/src/auth/connectedAccountRuntime";
+import { deliverSlackMessage, setupSlackChannels } from "../../../../../../packages/plugins/channel-slack/src/slackActions";
+import { createSlackChannelEndpointId, SLACK_CONNECTED_ACCOUNT_ID } from "../../../../../../packages/plugins/channel-slack/src/slackPluginConstants";
+import { createConnectedAccountCredentialSettlement } from "../../../../../../packages/cli-common/src/connectedAccounts/credentialSettlement";
+import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
+import { registerManagedPluginWebhookForEndpoint } from "./registerManagedPluginWebhookForEndpoint";
+import { removeUnusedManagedRepositoryWebhook } from "./removeUnusedManagedRepositoryWebhook";
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
+import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { readQualifiedConnectedServiceCredential } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from "@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4";
+import { createSignedPluginInstallationPublisherHeader } from "@/testkit/pluginInstallationPublisherTestkit";
+import { registerPluginWebhookDaemonRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookDaemonRoutes";
+import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
+import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
+import { resolveApiTrustProxy } from "@/app/api/utils/apiRateLimitPolicy";
+import { resolveRedisAdapterValidationRedisUrl } from "../../../../scripts/resolveRedisAdapterValidationRedisUrl";
 
+import { createPluginWebhookRedisAdmissionV1 } from "./admission";
 import {
     createPluginWebhookEndpointActionsV1,
     rotatePluginWebhookEndpointCredentialV1,
 } from "./endpointActions";
 import { ingestPluginWebhookV1 } from "./ingest";
+import { authorizeSharedInstallationV1 } from "./sharedInstallationAuthorization";
+import { slackProviderInstallationIdV1 } from "./routingKind";
+import { registerSlackSharedInstallationOAuthRoutes } from "@/app/api/routes/plugins/webhooks/registerSlackSharedInstallationOAuthRoutes";
 import { readPluginWebhookAccountStatusV1 } from "./statusStore";
+import { registerManagedGitHubAppRoutes } from "@/app/integrations/github/githubManagedAppRoutes";
+import { createHomeGitHubAppRegistration } from "@/app/integrations/github/githubManagedAppLifecycle";
+import { registerOAuthCallbackRoute } from "@/app/api/routes/connect/oauthExternal/registerOAuthCallbackRoute";
+import { registerExternalConnectFinalizeRoute } from "@/app/api/routes/connect/oauthExternal/registerExternalConnectFinalizeRoute";
+import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
+import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID } from "@happier-dev/plugins-channel-telegram/hosted";
+
+const githubRequest = vi.hoisted(() => ({ fetch: null as null | ((url: URL | string, init?: RequestInit) => Promise<Response>) }));
+vi.mock("@/app/net/outboundIdentityFetch", async (load) => {
+    const actual = await load<typeof import("@/app/net/outboundIdentityFetch")>();
+    return { ...actual, createOutboundIdentityFetch: (options: Parameters<typeof actual.createOutboundIdentityFetch>[0]) =>
+        githubRequest.fetch ? { fetch: githubRequest.fetch, async close() {} } : actual.createOutboundIdentityFetch(options) };
+});
 
 /**
  * The end-to-end reachability proof for the durable-push producer the GitHub
@@ -32,15 +90,136 @@ import { readPluginWebhookAccountStatusV1 } from "./statusStore";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../../..");
 const GITHUB_PLUGIN_MANIFEST_PATH = resolve(
     REPO_ROOT,
-    "packages/plugins/scm-github/.happier-plugin/plugin.json",
+    "apps/cli/assets/bundled-plugin-manifests/scm-github.json",
 );
 
+const PREVIEW_LIFECYCLE_EVENT = "automation/pull-request-lifecycle-v1";
 const SERVER_IDENTITY_ID = "srv_githubAccountEndpoint1";
 const PUBLIC_SERVER_URL = "https://happier.example";
 const MACHINE_ID = "github-endpoint-machine";
 const MACHINE_INSTALLATION_ID = "github-endpoint-installation";
 const MATERIALIZATION_ID = "github-endpoint-materialization";
 const ROUTING_SOURCE_INSTANCE_ID = "github:repository:849312001";
+
+async function prepareRedeemedSlackChannel(input: Readonly<{
+    app: ReturnType<typeof createAuthenticatedTestApp>;
+    owner: string;
+    machineKey: Uint8Array;
+    teamId: string;
+    appId: string;
+    botToken: string;
+}>) {
+    const { app, owner, teamId, appId, botToken } = input;
+    const service = { pluginId: SLACK_APP_WEBHOOK_CONTRIBUTION_V1.pluginId, localId: SLACK_CONNECTED_ACCOUNT_ID };
+    const modeId = 'events-api-bot-token';
+    const mode = slackConnectedAccountRuntime.authentication.modes[modeId];
+    if (mode?.kind !== 'manual') throw new Error('Expected the Slack Events API enrollment');
+    const posts: unknown[] = [];
+    const http = createPluginHttpFixture({ async request(request) {
+        expect(request.headers?.Authorization).toBe(`Bearer ${botToken}`);
+        const method = new URL(request.url).pathname;
+        const providerResponse = method === '/api/auth.test' ? { ok: true, team_id: teamId, user_id: 'U1', bot_id: 'B1' }
+            : method === '/api/bots.info' ? { ok: true, bot: { id: 'B1', user_id: 'U1', app_id: appId, name: 'Happier' } }
+            : method === '/api/chat.postMessage' ? { ok: true, channel: 'C1', ts: '1700000000.000002' } : null;
+        if (!providerResponse) throw new Error(`Unexpected Slack API operation ${method}`);
+        if (method === '/api/chat.postMessage') posts.push(JSON.parse(new TextDecoder().decode(request.body)));
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(providerResponse)) };
+    } });
+    const captured: { services?: PluginInvocationContext['services'] } = {};
+    const hostFixture = definePlugin({ id: 'fixture.slack-host', version: '1.0.0', actions: {
+        'capture-services': { title: 'Capture fixture services', surfaces: ['plugin'], run: async (_input, context) => {
+            captured.services = context.services;
+            return null;
+        } },
+    } });
+    const kit = await createPluginTestkit({ manifest: hostFixture.manifest, module: hostFixture, services: { http } });
+    try { await kit.invokeAction('capture-services', null); } finally { await kit.dispose(); }
+    const { services } = captured;
+    if (!services) throw new Error('SDK testkit did not supply invocation services');
+    const staged = new Map<string, string>();
+    const attemptId = 'redeemed-slack-installation';
+    const invocation = {
+        plugin: { id: service.pluginId, version: '0.0.0' }, invokedAtMs: 1,
+        contribution: { id: service.localId, qualifiedId: `${service.pluginId}/connectedAccounts/${service.localId}` },
+        surface: 'plugin' as const, signal: new AbortController().signal,
+    };
+    const configuration = { revision: '1', values: {}, async getSecret() { return null; } };
+    const completion = await mode.complete({ fields: { botToken } }, {
+        ...invocation, service, attempt: { kind: 'connect', attemptId }, services,
+        configuration: { ...configuration, target: { kind: 'attempt', service, attemptId, modeId } },
+        attemptCredentials: {
+            async get(key) { return staged.get(key) ?? null; },
+            async set(key, value) { staged.set(key, value); },
+            async delete(key) { staged.delete(key); },
+        },
+    });
+    if (completion.status !== 'connected' || !completion.accountId) throw new Error('Slack Connected Account enrollment did not verify');
+    const material = { type: 'dataKey' as const, machineKey: input.machineKey };
+    const settlement = createConnectedAccountCredentialSettlement({
+        now: Date.now, resolveAccountMode: async () => 'e2ee', parseConfigurationContent: value => value,
+        seal: (kind, _mode, payload) => sealQualifiedConnectedAccountContentEnvelope({ accountMode: 'e2ee', kind, material, payload,
+            randomBytes: tweetnacl.randomBytes }),
+        open: (kind, _mode, envelope) => openQualifiedConnectedAccountContentEnvelope({ accountMode: 'e2ee', kind, material, envelope }),
+        mutateCredential: async payload => {
+            const response = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers: { 'x-test-user-id': owner }, payload });
+            expect(response.statusCode).toBe(200);
+            return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(response.json());
+        },
+        async mutateCredentialHealth() { throw new Error('Enrollment must not update credential health'); },
+        readCredential: async ref => {
+            const result = await readQualifiedConnectedServiceCredential({ accountId: owner, ref });
+            return result.status === 'resolved' ? { ref, ...result.credential } : null;
+        },
+        readConfiguration: async () => null, readHttpStatus: () => null, readFailureCode: () => null,
+    });
+    const connected = await settlement.settle({ service, intent: 'connect', authenticationModeId: modeId,
+        accountId: completion.accountId, providerIdentity: completion.providerIdentity, displayName: completion.displayName, scopes: completion.scopes,
+        expectedCredentialRevision: null, expectedCredentialConfigurationRevision: null, expectedConfigurationRevision: 'unconfigured',
+        sourceCustody: { kind: 'managed', immutableGenerationId: 'slack-fixture', installSource: 'archive' },
+        stagedCredentials: Object.fromEntries(staged),
+    });
+    if (connected.status !== 'connected') throw new Error(`Slack Connected Account settlement returned ${connected.status}`);
+    const credentialRef = connected.account;
+    staged.clear();
+    const connectedAccounts: Pick<PluginInvocationContext['services']['connectedAccounts'], 'materialize'> = {
+        async materialize(_purpose, request, options) {
+            expect(options?.expectedAccount).toEqual(credentialRef);
+            const stored = await readQualifiedConnectedServiceCredential({ accountId: owner, ref: credentialRef });
+            if (stored.status !== 'resolved') throw new Error('Slack Connected Account credential was not stored');
+            expect(stored.credential.content.t).toBe('encrypted');
+            const { values } = QualifiedConnectedAccountCredentialPayloadV1Schema.parse(openQualifiedConnectedAccountContentEnvelope({
+                kind: 'credential', accountMode: 'e2ee', material, envelope: stored.credential.content,
+            }));
+            return slackConnectedAccountRuntime.materialize(request, {
+                ...invocation, account: credentialRef, services,
+                configuration: { ...configuration, target: { kind: 'account', account: credentialRef, modeId } },
+                credentials: { async get(key) { return values[key] ?? null; } },
+            });
+        },
+    };
+    const context: PluginInvocationContext = {
+        ...invocation,
+        caller: { kind: 'plugin', pluginId: 'happier.channels', occurrenceId: 'core-1',
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'core-1', installSource: 'npm' },
+            contribution: { id: 'fixture', qualifiedId: 'happier.channels/actions/fixture' },
+            materialization: { pluginId: 'happier.channels', machineId: MACHINE_ID, materializationId: 'core-1' } },
+        // The daemon supplies these services in production. The fixture binds its real Slack runtime to the stored credential and Slack HTTP.
+        services: { ...services, connectedAccounts: { ...services.connectedAccounts, ...connectedAccounts } },
+    };
+    const setup = await setupSlackChannels({ credentialRef, transport: 'durablePush' }, context);
+    const binding = setup.webhookEndpointBinding;
+    if (binding?.kind !== 'slackSharedInstallationV1') throw new Error('Slack setup did not produce its shared installation binding');
+    const reply = async () => {
+        const endpoint = { kind: 'shared', audience: 'shared', id: createSlackChannelEndpointId(teamId, 'C1'), label: 'General' };
+        await expect(deliverSlackMessage({ v: 1, connectionId: 'slack-connection', credentialRef,
+            providerConnectionKey: setup.providerConnectionKey, providerConfigVersion: setup.providerConfigVersion,
+            providerConfig: setup.providerConfig, endpoint, content: { text: 'Slack installation is ready' }, deliveryKey: 'slack-installation-reply',
+            linkPreviewPolicy: 'suppress',
+        }, context)).resolves.toEqual({ kind: 'delivered', providerMessageIds: ['1700000000.000002'] });
+        expect(posts).toEqual([expect.objectContaining({ channel: 'C1', text: 'Slack installation is ready' })]);
+    };
+    return { setup, binding, reply };
+}
 
 type GithubPluginManifestFacts = Readonly<{
     pluginId: string;
@@ -51,12 +230,10 @@ type GithubPluginManifestFacts = Readonly<{
 }>;
 
 function readGithubPluginManifestFacts(): GithubPluginManifestFacts {
-    const normalizedManifest = JSON.parse(
-        readFileSync(GITHUB_PLUGIN_MANIFEST_PATH, "utf8"),
-    ) as Record<string, unknown>;
+    const normalizedManifest = readIndexedBundledDeclarationManifest(GITHUB_PLUGIN_MANIFEST_PATH);
     const contributes = normalizedManifest.contributes as Record<string, unknown>;
     const webhooks = contributes.webhooks as ReadonlyArray<Record<string, unknown>>;
-    const webhook = webhooks[0]!;
+    const webhook = webhooks.find(({ id }) => id === GITHUB_WEBHOOK_CONTRIBUTION_ID)!;
     const handlerAction = webhook.handlerAction as Record<string, unknown>;
     return {
         pluginId: String(normalizedManifest.id),
@@ -93,9 +270,12 @@ function manifestWithWebhookRouting(routing: string): Record<string, unknown> {
 
 async function seedAccount(
     normalizedManifest: Record<string, unknown> = MANIFEST.normalizedManifest,
+    machineId = MACHINE_ID,
 ): Promise<string> {
+    const pluginId = String(normalizedManifest.id);
+    const version = String(normalizedManifest.version);
     const release = normalizePluginReleaseFactsV1({
-        ref: { pluginId: MANIFEST.pluginId, version: MANIFEST.version },
+        ref: { pluginId, version },
         archiveDigestSha256: `sha256:${"a".repeat(64)}`,
         packageAssetArchive: {
             archiveDigestSha256: `sha256:${"b".repeat(64)}`,
@@ -115,7 +295,7 @@ async function seedAccount(
     });
     await db.machine.create({
         data: {
-            id: MACHINE_ID,
+            id: machineId,
             accountId: account.id,
             metadata: "{}",
             installationId: MACHINE_INSTALLATION_ID,
@@ -127,8 +307,8 @@ async function seedAccount(
     await db.accountPluginIntent.create({
         data: {
             accountId: account.id,
-            pluginId: MANIFEST.pluginId,
-            desiredVersion: MANIFEST.version,
+            pluginId,
+            desiredVersion: version,
             enabled: true,
             writableCollections: [],
         },
@@ -136,8 +316,8 @@ async function seedAccount(
     await db.accountPluginRelease.create({
         data: {
             accountId: account.id,
-            pluginId: MANIFEST.pluginId,
-            version: MANIFEST.version,
+            pluginId,
+            version,
             archiveDigestSha256: release.archiveDigestSha256,
             normalizedManifest: release.normalizedManifest,
             collectionContracts: [],
@@ -149,10 +329,10 @@ async function seedAccount(
         data: {
             accountId: account.id,
             serverIdentityId: SERVER_IDENTITY_ID,
-            machineId: MACHINE_ID,
+            machineId,
             materializationId: MATERIALIZATION_ID,
-            pluginId: MANIFEST.pluginId,
-            version: MANIFEST.version,
+            pluginId,
+            version,
             sourceClass: "registryPackage",
             portableRelease: true,
             archiveDigestSha256: release.archiveDigestSha256,
@@ -208,6 +388,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-github-account-endpoint-",
+            initAuth: true,
             initEncrypt: true,
             env: {
                 HANDY_MASTER_SECRET: "github-account-endpoint-master-secret",
@@ -220,18 +401,23 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
     afterAll(async () => await harness.close());
 
     afterEach(async () => {
+        githubRequest.fetch = null;
         harness.resetEnv({
             HANDY_MASTER_SECRET: "github-account-endpoint-master-secret",
             HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID,
             HAPPIER_PUBLIC_SERVER_URL: PUBLIC_SERVER_URL,
         });
         await harness.resetDbTables([
+            () => db.savedSecretResource.deleteMany(),
             () => db.accountChange.deleteMany(),
+            () => db.automationTrigger.deleteMany(),
+            () => db.automation.deleteMany(),
             () => db.pluginWebhookEndpointOperation.deleteMany(),
             () => db.pluginWebhookCredential.deleteMany(),
             () => db.pluginWebhookDelivery.deleteMany(),
             () => db.pluginWebhookEndpoint.deleteMany(),
             () => db.pluginWebhookRoute.deleteMany(),
+            () => db.gitHubAppRegistration.deleteMany(),
             () => db.pluginMachineMaterialization.deleteMany(),
             () => db.accountPluginIntent.deleteMany(),
             () => db.accountPluginRelease.deleteMany(),
@@ -240,7 +426,173 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         ]);
     });
 
-    it("mints a usable endpoint from the shipped GitHub manifest and admits a signed delivery for its handler", async () => {
+    it("binds a consented Telegram Saved Secret to the exact bot through present-user endpoint ensure", async () => {
+        const telegramManifest = readIndexedBundledDeclarationManifest(resolve(
+            REPO_ROOT, 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json',
+        ));
+        const accountId = await seedAccount(telegramManifest);
+        const resourceId = 'telegram-status-notice-secret';
+        const secret = '123:fixture-hosted-token';
+        const storeToken = (consent: { allowHostedWorkerUse: true } | {
+            hostedWorkerConsents: [{ service: 'always_on'; purpose: 'channel_status_notice' }];
+        }) => encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+            content: { t: 'plain', v: { v: 1, name: 'Telegram bot token', kind: 'token', value: secret, ...consent } },
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+        });
+        await db.savedSecretResource.create({ data: {
+            id: resourceId, ownerAccountId: accountId, displayName: 'Telegram bot token',
+            kind: 'token', encryptionMode: 'plain', revision: 1,
+            storedContent: storeToken({ allowHostedWorkerUse: true }),
+        } });
+        const getMe = vi.fn(async () => Response.json({
+            ok: true, result: { id: 123, is_bot: true, username: 'testbot', first_name: 'Test' },
+        }));
+        vi.stubGlobal('fetch', getMe);
+        const app = createAuthenticatedTestApp();
+        registerPluginWebhookEndpointRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1' });
+        const routingPolicy = {
+            kind: 'telegramSenderAllowListV1' as const, chatId: '77', messageThreadId: null, allowedSenderIds: ['77'],
+        };
+        const ordinary = {
+            webhookContribution: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_UPDATES_WEBHOOK_ID },
+            targetMaterialization: { ...MATERIALIZATION_REF, pluginId: TELEGRAM_CHANNEL_PLUGIN_ID },
+            sourceInstanceId: 'channels:unconsented', idempotencyKey: 'telegram-unconsented-setup',
+            setup: { kind: 'accountEndpointV1', credential: 'serverGenerated', routingPolicy },
+        } as const;
+        const binding = { resourceId, resourceRevision: 1, botId: '123' };
+        const request = {
+            ...ordinary, sourceInstanceId: 'channels:consented', idempotencyKey: 'telegram-consented-setup',
+            setup: { ...ordinary.setup, telegramStatusNoticeBinding: binding },
+        };
+        const post = (payload: PluginWebhookEndpointEnsureInputV1) => app.inject({
+            method: 'POST', url: PluginWebhookActionHttpPathsV1['plugin.webhook.endpoint.ensure'],
+            headers: { 'x-test-user-id': accountId }, payload,
+        });
+        try {
+            const missingPolicy = await post({ ...ordinary, setup: { kind: 'accountEndpointV1', credential: 'serverGenerated' } });
+            expect(missingPolicy.statusCode).toBe(404);
+            expect(await db.pluginWebhookEndpoint.count()).toBe(0);
+            const unconsented = await post(ordinary);
+            expect(unconsented.statusCode).toBe(200);
+            expect(getMe).not.toHaveBeenCalled();
+            const missingScopedConsent = await post(request);
+            expect(missingScopedConsent.statusCode).toBe(403);
+            expect(missingScopedConsent.json()).toEqual({ error: 'hosted_worker_use_not_allowed' });
+            expect(getMe).not.toHaveBeenCalled();
+            await db.savedSecretResource.update({ where: { id: resourceId }, data: {
+                storedContent: storeToken({ hostedWorkerConsents: [{ service: 'always_on', purpose: 'channel_status_notice' }] }),
+            } });
+            const wrongBot = { ...request, setup: { ...request.setup, telegramStatusNoticeBinding: { ...binding, botId: '456' } } };
+            const refusal = await post(wrongBot);
+            expect(refusal.statusCode).toBe(422);
+            expect(refusal.json()).toEqual({ error: 'bot_mismatch' });
+            expect(await db.pluginWebhookEndpoint.count()).toBe(1);
+
+            const accepted = await post(request);
+            expect(accepted.statusCode).toBe(200);
+            const created = PluginWebhookEndpointEnsureResultV1Schema.parse(accepted.json());
+            expect(accepted.body).not.toContain(secret);
+            expect(await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: created.webhookEndpointId } }))
+                .toMatchObject({ telegramStatusNoticeBinding: binding, routingPolicy });
+            expect(getMe).toHaveBeenCalledTimes(2);
+
+            const actions = createPluginWebhookEndpointActionsV1();
+            const checkCorrespondence = (setup: typeof ordinary.setup | typeof request.setup) => actions.checkCorrespondence({
+                accountId, callerPluginId: TELEGRAM_CHANNEL_PLUGIN_ID,
+                input: {
+                    webhookEndpointId: created.webhookEndpointId, webhookContribution: request.webhookContribution,
+                    targetMaterialization: request.targetMaterialization, sourceInstanceId: request.sourceInstanceId, setup,
+                },
+            });
+            await expect(checkCorrespondence(request.setup)).resolves.toMatchObject({ kind: 'ready' });
+            await expect(checkCorrespondence(ordinary.setup)).resolves.toEqual({ kind: 'unavailable', code: 'endpoint_unavailable' });
+            await expect(checkCorrespondence(wrongBot.setup)).resolves.toEqual({ kind: 'unavailable', code: 'endpoint_unavailable' });
+            await expect(checkCorrespondence({ ...request.setup, routingPolicy: { ...routingPolicy, allowedSenderIds: ['77', '88'] } }))
+                .resolves.toEqual({ kind: 'unavailable', code: 'endpoint_unavailable' });
+
+            const outsiderMachineId = 'telegram-outsider-machine';
+            const outsider = await seedAccount(telegramManifest, outsiderMachineId);
+            const crossAccount = await app.inject({
+                method: 'POST', url: PluginWebhookActionHttpPathsV1['plugin.webhook.endpoint.ensure'],
+                headers: { 'x-test-user-id': outsider },
+                payload: { ...request, targetMaterialization: { ...request.targetMaterialization, machineId: outsiderMachineId } },
+            });
+            expect(crossAccount.statusCode).toBe(404);
+            expect(crossAccount.json()).toEqual({ error: 'resource_not_found' });
+
+            await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 2 } });
+            const replay = await post(request);
+            expect(replay.statusCode).toBe(200);
+            expect(PluginWebhookEndpointEnsureResultV1Schema.parse(replay.json())).toMatchObject({
+                webhookEndpointId: created.webhookEndpointId, readiness: 'credentialDisclosureLost',
+            });
+            expect(replay.json()).not.toHaveProperty('oneTimeGeneratedSecret');
+            const changedReplay = await post(wrongBot);
+            expect(changedReplay.statusCode).toBe(409);
+            expect(changedReplay.json()).toEqual({ error: 'idempotency_conflict' });
+            expect(getMe).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.unstubAllGlobals();
+            await app.close();
+        }
+    });
+
+    it("saves the GitHub Push observer when GitHub cannot reach the Home", async () => {
+        harness.resetEnv({
+            HANDY_MASTER_SECRET: "github-account-endpoint-master-secret",
+            HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID,
+            HAPPIER_PUBLIC_SERVER_URL: "https://127.0.0.1:8443",
+        });
+        const accountId = await seedAccount();
+        const repositoryId = ROUTING_SOURCE_INSTANCE_ID.split(":").at(-1)!;
+        const repository = { id: Number(repositoryId), name: "example", full_name: "fixture/example", owner: { login: "fixture" } };
+        const automationId = randomUUID();
+        const triggerId = randomUUID();
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: "/v3/automations",
+                headers: { "x-test-user-id": accountId },
+                payload: {
+                    automationId, name: "Deploy on push", enabled: true,
+                    assignments: [{ machineId: MACHINE_ID }],
+                    executionRecipe: createAutomationWorkflowRecipeFixture({
+                        templateVersion: 1, directory: "/workspace/app", prompt: "Deploy",
+                    }),
+                    triggers: [{
+                        triggerId, managedGithubRepositoryId: repositoryId,
+                        trigger: {
+                            kind: "pluginEvent", enabled: true, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID,
+                            sourceContractVersion: 1, displayLabel: repository.full_name, filter: null,
+                            maximumObservationAgeMs: null,
+                            eventRef: { pluginId: MANIFEST.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
+                            sourceConfig: { v: 1, repository: createGithubRepositorySourceConfig(repository),
+                                credentialRef: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: "fixture-github" } },
+                            observationTransport: { kind: "checkpointedPull", watcherMaterializationRef: {
+                                machineId: MACHINE_ID, pluginId: MANIFEST.pluginId, materializationId: MATERIALIZATION_ID,
+                            } },
+                        },
+                    }],
+                },
+            });
+            expect(response.json()).toMatchObject({ managedGithubRepositoryHooks: [{
+                triggerId, result: { kind: "polling", code: "github_webhook_home_unreachable" },
+            }] });
+            expect(response.statusCode).toBe(200);
+            expect(await db.automationTrigger.findUnique({ where: { id: triggerId } })).toMatchObject({
+                automationId, observationTransport: "checkpointedPull", watcherMachineId: MACHINE_ID,
+                webhookEndpointId: null,
+            });
+            expect(await db.pluginWebhookEndpoint.count({ where: { accountId } })).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["full", "light"])("admits a signed GitHub delivery through the %s-server public route without Redis", async (flavor) => {
         const accountId = await seedAccount();
 
         const ensured = await ensureGithubEndpoint(accountId, "ensure-github-account-endpoint-1");
@@ -249,12 +601,30 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         const secret = ensured.oneTimeGeneratedSecret;
         expect(typeof secret).toBe("string");
 
-        const ingested = await ingestPluginWebhookV1({
-            opaqueRouteId: readOpaqueRouteId(ensured.publicUrl),
-            rawBody: PUSH_BODY,
-            headers: githubHeaders(secret!, "delivery-github-1"),
+        const app = createAuthenticatedTestApp();
+        registerPluginWebhookIngressRoute(app, {
+            env: {
+                HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+                HAPPIER_SERVER_FLAVOR: flavor,
+            },
         });
-        expect(ingested).toMatchObject({ kind: "accepted", duplicate: false });
+        try {
+            const post = (signatureSecret: string) => app.inject({
+                method: "POST",
+                url: new URL(ensured.publicUrl).pathname,
+                payload: PUSH_BODY,
+                headers: githubHeaders(signatureSecret, "delivery-github-1"),
+            });
+            const accepted = await post(secret!);
+            expect(accepted.statusCode).toBe(202);
+            expect(accepted.body).toBe("");
+            expect((await post(`${secret!}-tampered`)).statusCode).toBe(401);
+            expect(await db.pluginWebhookDelivery.count()).toBe(1);
+            expect((await post(secret!)).statusCode).toBe(202);
+        } finally {
+            await app.close();
+        }
 
         // The admitted delivery is bound to the endpoint whose handler Action is
         // the GitHub plugin's own webhook handler — the Action the daemon invokes
@@ -279,8 +649,322 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         expect(endpoint.deliveries).toHaveLength(1);
     });
 
+    it("rate-limits bogus webhook URLs by client IP while another client durably delivers a signed webhook", async () => {
+        const accountId = await seedAccount();
+        const endpoint = await ensureGithubEndpoint(accountId, "ensure-github-throttling-test");
+        const secret = endpoint.oneTimeGeneratedSecret;
+        if (!secret) throw new Error("Expected a signing secret");
+        const deliveryUrl = new URL(endpoint.publicUrl).pathname;
+        const proxyAddress = "10.0.0.3";
+        const sourceA = "192.0.2.1";
+        const sourceB = "192.0.2.2";
+        const sourceC = "192.0.2.3";
+        const env = {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ROUTE_RATE_PER_MINUTE: "1",
+            HAPPIER_SERVER_TRUST_PROXY: proxyAddress,
+            SERVER_ROLE: "api",
+        };
+        const { redisUrl, redisMemory } = await resolveRedisAdapterValidationRedisUrl({ env: {} });
+        const redis = new Redis(redisUrl);
+        const app = createAuthenticatedTestApp({ trustProxy: resolveApiTrustProxy(env) });
+        try {
+            registerPluginWebhookIngressRoute(app, {
+                env,
+                distributedAdmission: createPluginWebhookRedisAdmissionV1(redis),
+            });
+            const post = (url: string, remoteAddress: string, forwardedFor: string, signingSecret: string) => app.inject({
+                method: "POST",
+                url,
+                remoteAddress,
+                payload: PUSH_BODY,
+                headers: {
+                    ...githubHeaders(signingSecret, "delivery-github-throttling-test"),
+                    "x-forwarded-for": forwardedFor,
+                },
+            });
+
+            await expect(post("/v1/plugins/webhooks/opaque-bogus-one", proxyAddress, sourceA, "wrong-secret"))
+                .resolves.toMatchObject({ statusCode: 404 });
+            // A direct peer cannot evade its budget by claiming a different forwarded address.
+            await expect(post("/v1/plugins/webhooks/opaque-bogus-two", sourceA, sourceB, "wrong-secret"))
+                .resolves.toMatchObject({ statusCode: 429 });
+            await expect(post(deliveryUrl, proxyAddress, sourceB, secret))
+                .resolves.toMatchObject({ statusCode: 202, body: "" });
+            // The opaque URL does not grant a sender control of other senders' pre-verification budget.
+            await expect(post(deliveryUrl, proxyAddress, sourceC, "wrong-secret"))
+                .resolves.toMatchObject({ statusCode: 401 });
+            expect(await db.pluginWebhookDelivery.count({ where: { accountId } })).toBe(1);
+        } finally {
+            try {
+                await app.close();
+            } finally {
+                redis.disconnect();
+                await redisMemory?.stop();
+            }
+        }
+    });
+
+    it("keeps a saved deployment push on polling until GitHub accepts the hook and delivers a signed event", async () => {
+        const accountId = await seedAccount();
+        const repositoryId = ROUTING_SOURCE_INSTANCE_ID.split(":").at(-1)!;
+        const automationId = "managed-push";
+        const triggerId = AutomationTriggerIdSchema.parse("managed-push-trigger");
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+        const eventRef = { pluginId: MANIFEST.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 };
+        const credentialRef = { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: "fixture-github" };
+        const repository = { id: Number(repositoryId), name: "example", full_name: "fixture/example", owner: { login: "fixture" } };
+        const sourceConfig = { v: 1, repository: createGithubRepositorySourceConfig(repository), credentialRef };
+        const definitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: "pluginEvent", eventRef, sourceSelectorId },
+            definition: { v: 1, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID, sourceConfig,
+                displayLabel: repository.full_name, filter: null, maximumObservationAgeMs: null },
+        });
+        await db.automation.create({ data: {
+            id: automationId, accountId, name: "Deploy on push", enabled: true, templateCiphertext: "{}",
+            triggers: { create: { id: triggerId, kind: "pluginEvent", enabled: true, revision: 0,
+                eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceSelectorId, sourceContractVersion: 1,
+                observationTransport: "checkpointedPull", watcherMachineId: MACHINE_ID, watcherPluginId: MANIFEST.pluginId,
+                watcherMachineInstallationId: MACHINE_INSTALLATION_ID, watcherMaterializationId: MATERIALIZATION_ID,
+                definitionEnvelope: JSON.stringify(definitionEnvelope) } },
+        } });
+
+        const hookId = "123";
+        let providerAllowsWrite = false;
+        let registration: { url: string; secret: string } | undefined;
+        const writes: string[] = [];
+        const http = createPluginHttpFixture({ async request(request) {
+            const path = new URL(request.url).pathname;
+            if (request.method === "POST") {
+                expect(path).toBe("/repos/fixture/example/hooks");
+                writes.push(request.method);
+                if (!providerAllowsWrite) return { status: 403, headers: {}, body: new TextEncoder().encode("{}") };
+                const body = JSON.parse(new TextDecoder().decode(request.body));
+                expect(body).toMatchObject({ active: true, events: ["push"], config: { content_type: "json", insecure_ssl: "0" } });
+                registration = { url: body.config.url, secret: body.config.secret };
+                return { status: 201, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: Number(hookId) })) };
+            }
+            if (request.method === "PATCH") {
+                expect(path).toBe(`/repos/fixture/example/hooks/${hookId}`);
+                const body = JSON.parse(new TextDecoder().decode(request.body));
+                if ('add_events' in body) {
+                    expect(body).toEqual({ add_events: ['pull_request'] });
+                    writes.push('PATCH add');
+                    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: Number(hookId), events: ['push', 'pull_request'] })) };
+                }
+                expect(body).toEqual({ remove_events: ['pull_request'] });
+                writes.push('PATCH remove');
+                return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: Number(hookId), events: ['push'] })) };
+            }
+            if (request.method === "DELETE") {
+                expect(path).toBe(`/repos/fixture/example/hooks/${hookId}`);
+                writes.push(request.method);
+                return { status: 204, headers: {}, body: new Uint8Array() };
+            }
+            expect(path).toBe(`/repositories/${repositoryId}`);
+            return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(repository)) };
+        } });
+        const materialize = async () => ({ kind: "httpHeaders" as const, headers: { Authorization: "Bearer fixture" } });
+        const forward: ForwardManagedPluginWebhookOperation = async ({ target, operation }) => {
+            expect(target).toEqual({ accountId, machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID });
+            const source = readGithubManagedRepositoryHookSource(ROUTING_SOURCE_INSTANCE_ID, sourceConfig);
+            if (!source) throw new Error("Expected a bound GitHub repository source");
+            return writeGithubManagedRepositoryWebhook({
+                plugin: { id: MANIFEST.pluginId, version: MANIFEST.version }, invokedAtMs: Date.now(),
+                requestId: operation.operationId, signal: new AbortController().signal,
+                services: { http, connectedAccounts: { getBinding: async () => null, materialize, materializeListedAccount: materialize } },
+            }, operation.kind === "register"
+                ? { kind: "register", ...source, publicUrl: operation.publicUrl, signingSecret: operation.signingSecret }
+                : { kind: operation.kind, ...source, hookId: operation.hookId });
+        };
+        const setup = { accountId, automationId, triggerId, triggerRevision: 0, repositoryId, publicBaseUrl: PUBLIC_SERVER_URL, forward };
+        const readTrigger = () => db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        await expect(registerManagedPluginWebhookForEndpoint({ ...setup, triggerRevision: 1 }))
+            .resolves.toEqual({ kind: "polling", code: "endpoint_unavailable" });
+        expect(writes).toEqual([]);
+        await expect(registerManagedPluginWebhookForEndpoint(setup)).resolves.toEqual({
+            kind: "polling", code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialScopeMissing,
+        });
+        const trigger = await readTrigger();
+        expect(trigger).toMatchObject({ observationTransport: "checkpointedPull", webhookEndpointId: expect.any(String) });
+
+        providerAllowsWrite = true;
+        await expect(registerManagedPluginWebhookForEndpoint(setup)).resolves.toEqual({ kind: "pendingVerification" });
+        expect(await readTrigger()).toMatchObject({ observationTransport: "checkpointedPull" });
+        if (!registration) throw new Error("GitHub did not receive hook registration");
+        const rawBody = Buffer.from(JSON.stringify({ ref: "refs/heads/main", repository }));
+        await expect(ingestPluginWebhookV1({
+            opaqueRouteId: readOpaqueRouteId(registration.url), rawBody,
+            headers: { "x-github-event": "push", "x-github-delivery": "managed-push-proof", "x-github-hook-id": hookId,
+                "x-hub-signature-256": `sha256=${createHmac("sha256", registration.secret).update(rawBody).digest("hex")}` },
+        })).resolves.toMatchObject({ kind: "accepted" });
+        const promoted = await readTrigger();
+        expect(promoted).toMatchObject({ observationTransport: "durablePush", webhookEndpointId: trigger.webhookEndpointId });
+        // The same retained hook serves push and the admitted Preview. Other
+        // Account ids and ordinary PR-event Automations cannot change it.
+        const previewId = 'preview-workflow';
+        const previewTrigger = AutomationTriggerIdSchema.parse('preview-trigger');
+        const previewSelector = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+        const previewEventRef = { ...eventRef, localId: PREVIEW_LIFECYCLE_EVENT };
+        const previewEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: 'plain',
+            binding: { v: 1, automationId: previewId, triggerId: previewTrigger, triggerRevision: 0, triggerKind: 'pluginEvent',
+                eventRef: previewEventRef, sourceSelectorId: previewSelector },
+            definition: { v: 1, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID, sourceConfig, displayLabel: repository.full_name,
+                filter: null, maximumObservationAgeMs: null },
+        });
+        await db.automation.create({ data: {
+            id: previewId, accountId, name: 'Preview PR', enabled: true, templateCiphertext: '{}',
+            triggers: { create: { id: previewTrigger, kind: 'pluginEvent', enabled: true, revision: 0,
+                sourceSelectorId: previewSelector, sourceContractVersion: 1, eventPluginId: previewEventRef.pluginId,
+                eventLocalId: previewEventRef.localId, observationTransport: 'checkpointedPull',
+                watcherMachineId: MACHINE_ID, watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
+                watcherMaterializationId: MATERIALIZATION_ID, watcherPluginId: MANIFEST.pluginId,
+                webhookEndpointId: null, observationStartsAt: null, definitionEnvelope: JSON.stringify(previewEnvelope) } },
+        } });
+        const previewSetup = { ...setup, automationId: previewId, triggerId: previewTrigger };
+        await expect(registerManagedPluginWebhookForEndpoint(previewSetup)).resolves.toMatchObject({ kind: 'polling' });
+        await db.automation.update({ where: { id: previewId }, data: { deploymentPreviewRole: 'preview_admission' } });
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await expect(registerManagedPluginWebhookForEndpoint({ ...previewSetup, accountId: stranger.id }))
+            .resolves.toMatchObject({ kind: 'polling' });
+        await expect(registerManagedPluginWebhookForEndpoint(setup)).resolves.toEqual({ kind: 'webhook' });
+        expect(writes).toEqual(['POST', 'POST']);
+        await expect(registerManagedPluginWebhookForEndpoint(previewSetup)).resolves.toEqual({ kind: 'webhook' });
+        expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: previewTrigger } }))
+            .toMatchObject({ observationTransport: 'durablePush', webhookEndpointId: trigger.webhookEndpointId });
+        const previewConsumer = await db.automationTrigger.delete({ where: { id: previewTrigger } });
+        await expect(removeUnusedManagedRepositoryWebhook({ accountId, consumer: previewConsumer, forward }))
+            .resolves.toEqual({ kind: 'retained' });
+        expect(writes).toEqual(['POST', 'POST', 'PATCH add', 'PATCH remove']);
+        await db.automationTrigger.delete({ where: { id: triggerId } });
+        await expect(removeUnusedManagedRepositoryWebhook({ accountId, consumer: promoted, forward })).resolves.toEqual({ kind: "removed" });
+        expect(writes).toEqual(["POST", "POST", "PATCH add", "PATCH remove", "DELETE"]);
+    });
+
+    it("refuses to report webhook for un-registered manual durablePush endpoints and reports pendingVerification for unconfirmed managed endpoints", async () => {
+        const accountId = await seedAccount();
+        const repositoryId = ROUTING_SOURCE_INSTANCE_ID.split(":").at(-1)!;
+        const eventRef = { pluginId: MANIFEST.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 };
+        const forward: ForwardManagedPluginWebhookOperation = async () => {
+            throw new Error("forward should not be called for existing durablePush triggers");
+        };
+
+        // 1. Manual un-registered durablePush endpoint (non-managed key, no provider hook id)
+        const manualEndpoint = await ensureGithubEndpoint(accountId, "manual-github-webhook-endpoint");
+        const manualAutomationId = "manual-durable-push";
+        const manualTriggerId = AutomationTriggerIdSchema.parse("manual-durable-push-trigger");
+        await db.automation.create({
+            data: {
+                id: manualAutomationId,
+                accountId,
+                name: "Manual push",
+                enabled: true,
+                templateCiphertext: "{}",
+                triggers: {
+                    create: {
+                        id: manualTriggerId,
+                        kind: "pluginEvent",
+                        enabled: true,
+                        revision: 0,
+                        eventPluginId: eventRef.pluginId,
+                        eventLocalId: eventRef.localId,
+                        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(randomUUID()),
+                        sourceContractVersion: 1,
+                        observationTransport: "durablePush",
+                        webhookEndpointId: manualEndpoint.webhookEndpointId,
+                        observationStartsAt: new Date(),
+                        definitionEnvelope: "{}",
+                    },
+                },
+            },
+        });
+        await expect(registerManagedPluginWebhookForEndpoint({
+            accountId,
+            automationId: manualAutomationId,
+            triggerId: manualTriggerId,
+            triggerRevision: 0,
+            repositoryId,
+            publicBaseUrl: PUBLIC_SERVER_URL,
+            forward,
+        })).resolves.toEqual({ kind: "polling", code: "endpoint_unavailable" });
+
+        // Clean up the manual endpoint so we can register a managed endpoint for the same sourceInstanceId
+        await db.automationTrigger.delete({ where: { id: manualTriggerId } });
+        await db.pluginWebhookEndpoint.delete({ where: { id: manualEndpoint.webhookEndpointId } });
+
+        // 2. Managed endpoint with providerRepositoryHookId but providerConfirmedAt === null
+        const managedEndpoint = await ensureGithubEndpoint(accountId, "managed-endpoint-fixture");
+        await db.pluginWebhookEndpoint.update({
+            where: { id: managedEndpoint.webhookEndpointId },
+            data: {
+                ensureIdempotencyKey: `managed-github-repository:${repositoryId}`,
+                providerRepositoryHookId: "hook-999",
+                providerConfirmedAt: null,
+            },
+        });
+        const pendingAutomationId = "pending-managed-push";
+        const pendingTriggerId = AutomationTriggerIdSchema.parse("pending-managed-push-trigger");
+        await db.automation.create({
+            data: {
+                id: pendingAutomationId,
+                accountId,
+                name: "Pending managed push",
+                enabled: true,
+                templateCiphertext: "{}",
+                triggers: {
+                    create: {
+                        id: pendingTriggerId,
+                        kind: "pluginEvent",
+                        enabled: true,
+                        revision: 0,
+                        eventPluginId: eventRef.pluginId,
+                        eventLocalId: eventRef.localId,
+                        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(randomUUID()),
+                        sourceContractVersion: 1,
+                        observationTransport: "durablePush",
+                        webhookEndpointId: managedEndpoint.webhookEndpointId,
+                        observationStartsAt: new Date(),
+                        definitionEnvelope: "{}",
+                    },
+                },
+            },
+        });
+        await expect(registerManagedPluginWebhookForEndpoint({
+            accountId,
+            automationId: pendingAutomationId,
+            triggerId: pendingTriggerId,
+            triggerRevision: 0,
+            repositoryId,
+            publicBaseUrl: PUBLIC_SERVER_URL,
+            forward,
+        })).resolves.toEqual({ kind: "pendingVerification" });
+
+        // 3. Once providerConfirmedAt is set on that active managed endpoint, it reports webhook
+        await db.pluginWebhookEndpoint.update({
+            where: { id: managedEndpoint.webhookEndpointId },
+            data: { providerConfirmedAt: new Date() },
+        });
+        await expect(registerManagedPluginWebhookForEndpoint({
+            accountId,
+            automationId: pendingAutomationId,
+            triggerId: pendingTriggerId,
+            triggerRevision: 0,
+            repositoryId,
+            publicBaseUrl: PUBLIC_SERVER_URL,
+            forward,
+        })).resolves.toEqual({ kind: "webhook" });
+    });
+
     it("keeps every readiness projection unconfirmed until a verified delivery proves the provider was configured", async () => {
         const accountId = await seedAccount();
+        const keyPair = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const app = createAuthenticatedTestApp();
+        registerPluginWebhookDaemonRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
+        try {
         const ensured = await ensureGithubEndpoint(accountId, "ensure-github-account-endpoint-readiness");
         const opaqueRouteId = readOpaqueRouteId(ensured.publicUrl);
         const readReadiness = async () => (await createPluginWebhookEndpointActionsV1().read({
@@ -291,11 +975,31 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             accountId,
             input: { pageSize: 50, deadLetterPageSize: 0 },
         })).endpoints.map((endpoint) => endpoint.readiness);
+        const correspondenceInput = {
+            webhookEndpointId: ensured.webhookEndpointId,
+            webhookContribution: { pluginId: MANIFEST.pluginId, localId: MANIFEST.webhookLocalId },
+            targetMaterialization: MATERIALIZATION_REF,
+            sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID,
+            setup: { kind: "accountEndpointV1", credential: "serverGenerated" },
+        } as const;
+        const readCorrespondence = async (input: PluginWebhookEndpointCheckCorrespondenceInputV1 = correspondenceInput) => {
+            const path = "/v1/plugins/webhooks/endpoints/check-correspondence";
+            const body = { caller: MATERIALIZATION_REF, input };
+            const response = await app.inject({ method: "POST", url: path, payload: body, headers: {
+                "x-test-user-id": accountId,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair, machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID, path, body,
+                }),
+            } });
+            expect(response.statusCode).toBe(200);
+            return PluginWebhookEndpointCheckCorrespondenceResultV1Schema.parse(response.json());
+        };
 
         // An enabled endpoint with a live route is NOT a working delivery path.
         expect(ensured.readiness).toBe("providerConfirmationRequired");
         await expect(readReadiness()).resolves.toBe("providerConfirmationRequired");
         await expect(statusReadiness()).resolves.toEqual(["providerConfirmationRequired"]);
+        await expect(readCorrespondence()).resolves.toMatchObject({ kind: "ready", readiness: "providerConfirmationRequired" });
 
         // A request the verifier rejected is not provider confirmation.
         await expect(ingestPluginWebhookV1({
@@ -314,11 +1018,23 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
 
         await expect(readReadiness()).resolves.toBe("ready");
         await expect(statusReadiness()).resolves.toEqual(["ready"]);
+        await expect(readCorrespondence()).resolves.toMatchObject({ kind: "ready", readiness: "ready" });
+        await expect(readCorrespondence({ ...correspondenceInput, sourceInstanceId: "different-source" }))
+            .resolves.toEqual({ kind: "unavailable", code: "endpoint_unavailable" });
+        await expect(readCorrespondence({ ...correspondenceInput,
+            targetMaterialization: { ...MATERIALIZATION_REF, materializationId: "different-materialization" },
+        })).resolves.toEqual({ kind: "unavailable", code: "endpoint_unavailable" });
+        await expect(readCorrespondence({ ...correspondenceInput,
+            webhookContribution: { pluginId: MANIFEST.pluginId, localId: "different-contribution" },
+        })).resolves.toEqual({ kind: "unavailable", code: "endpoint_unavailable" });
 
         // The same idempotency key rejoins a confirmed endpoint, so the lost
         // one-time disclosure no longer blocks provider setup.
         await expect(ensureGithubEndpoint(accountId, "ensure-github-account-endpoint-readiness"))
             .resolves.toMatchObject({ readiness: "ready" });
+        await db.pluginWebhookEndpoint.update({ where: { id: ensured.webhookEndpointId }, data: { enabled: false } });
+        await expect(readCorrespondence()).resolves.toEqual({ kind: "unavailable", code: "endpoint_unavailable" });
+        } finally { await app.close(); }
     });
 
     it("returns readiness to provider confirmation across a credential rotation until the new secret delivers", async () => {
@@ -393,5 +1109,281 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             .rejects.toThrow("endpoint_unavailable");
         expect(await db.pluginWebhookEndpoint.count()).toBe(0);
         expect(await db.pluginWebhookRoute.count()).toBe(0);
+    });
+
+    it("returns forbidden for a present user claiming a shared installation without an OAuth authorization", async () => {
+        const accountId = await seedAccount(manifestWithWebhookRouting("providerInstallation"));
+        const app = createAuthenticatedTestApp();
+        registerPluginWebhookEndpointRoutes(app, undefined, {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+        });
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.ensure"],
+                headers: { "x-test-user-id": accountId },
+                payload: {
+                    webhookContribution: { pluginId: MANIFEST.pluginId, localId: MANIFEST.webhookLocalId },
+                    targetMaterialization: MATERIALIZATION_REF,
+                    sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID,
+                    setup: { kind: "githubSharedInstallationV1", installationId: "123", installationAuthorizationRef: "unissued-reference" },
+                    idempotencyKey: "ensure-github-unverified-installation",
+                },
+            });
+            expect(response.statusCode).toBe(403);
+            expect(response.json()).toEqual({ error: "installation_conflict" });
+            expect(await db.pluginWebhookEndpoint.count()).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["github", "slack"] as const)("binds a verified %s installation to its Account and frees the binding after a signed uninstall", async (provider) => {
+        const contribution = provider === "github" ? GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 : SLACK_APP_WEBHOOK_CONTRIBUTION_V1;
+        const sharedManifest = provider === "github" ? MANIFEST.normalizedManifest : readIndexedBundledDeclarationManifest(
+            resolve(REPO_ROOT, "apps/cli/assets/bundled-plugin-manifests/channel-slack.json"),
+        );
+        const teamId = "T123ABC456";
+        const appId = "A123ABC456";
+        const slackBotToken = "xoxb-shared-installation-test";
+        const providerInstallationId = provider === "github" ? "123" : slackProviderInstallationIdV1(teamId, appId);
+        const owner = await seedAccount(sharedManifest);
+        const other = await seedAccount(sharedManifest, "another-github-endpoint-machine");
+        const slackMachineKey = tweetnacl.randomBytes(32);
+        if (provider === "slack") {
+            await db.account.update({ where: { id: owner }, data: { encryptionMode: "e2ee",
+                ...createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(slackMachineKey).publicKey) } });
+        }
+        const opaqueRouteId = "wh_route_provider_shared";
+        const secret = "shared-installation-signing-secret";
+        let providerAuthorizes = true;
+        const app = createAuthenticatedTestApp();
+        const env: NodeJS.ProcessEnv = {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_PUBLIC_SERVER_URL: PUBLIC_SERVER_URL,
+            HAPPIER_ALWAYS_ON_SLACK_APP_ID: appId,
+            HAPPIER_ALWAYS_ON_SLACK_CLIENT_ID: "test-slack-client",
+            HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET: "server-only-client-secret",
+            HAPPIER_ALWAYS_ON_SLACK_BOT_SCOPES: "chat:write",
+            HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID: opaqueRouteId,
+            HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET: secret,
+        };
+        if (provider === "github") {
+            const home = await db.account.create({ data: { homeRole: "owner", status: "active", encryptionMode: "plain" } });
+            const { privateKey } = generateKeyPairSync("rsa", {
+                modulusLength: 2048,
+                publicKeyEncoding: { type: "spki", format: "pem" },
+                privateKeyEncoding: { type: "pkcs1", format: "pem" },
+            });
+            const registration = await createHomeGitHubAppRegistration({ actorAccountId: home.id, input: {
+                githubHost: "https://github.com", githubAppId: 456n, githubClientId: "fixture-client",
+                secrets: { v: 1, privateKey, clientSecret: "fixture-client-secret", webhookSecret: secret },
+            } });
+            if (registration.status !== "created") throw new Error(registration.status);
+            env.HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID = registration.registration.id;
+            env.HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID = opaqueRouteId;
+            harness.resetEnv({ ...env, HANDY_MASTER_SECRET: "github-account-endpoint-master-secret", HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID });
+            registerManagedGitHubAppRoutes(app);
+            registerOAuthCallbackRoute(app);
+            githubRequest.fetch = async (target, init) => {
+                const url = new URL(target);
+                switch (url.pathname) {
+                    case "/login/oauth/access_token":
+                        return Response.json({ access_token: "github-user-token" });
+                    case "/user":
+                        return Response.json({ id: 25, login: "fixture-admin" });
+                    case "/app/installations/123":
+                        return Response.json({ id: 123, app_id: 456, account: { type: "Organization", id: 789, login: "fixture-org" },
+                            permissions: { members: "read" }, events: ["push"], repository_selection: "all" });
+                    case "/app/installations/123/access_tokens":
+                        expect(init?.method).toBe("POST");
+                        return Response.json({ token: "github-installation-token" });
+                    case "/orgs/fixture-org/memberships/fixture-admin":
+                        return Response.json({ user: { id: 25 }, state: "active", role: providerAuthorizes ? "admin" : "member" });
+                    default:
+                        throw new Error(`Unexpected GitHub request path ${url.pathname}`);
+                }
+            };
+        }
+        const slackApiRequest = async (input: string, init?: RequestInit): Promise<Response> => {
+            expect(input).toBe("https://slack.com/api/oauth.v2.access");
+            expect(init?.method).toBe("POST");
+            expect(new URLSearchParams(String(init?.body)).get("client_secret")).toBe(env.HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET);
+            return Response.json({ ok: true, app_id: providerAuthorizes ? appId : "AOTHER", team: { id: teamId },
+                token_type: "bot", access_token: slackBotToken, authed_user: { id: "UINSTALLER" } });
+        };
+        if (provider === "slack") {
+            registerSlackSharedInstallationOAuthRoutes(app, { env, request: slackApiRequest });
+            registerQualifiedConnectedAccountCredentialRoutesV4(app);
+            registerExternalConnectFinalizeRoute(app);
+        }
+        const authorize = async (accountId: string) => {
+            const start = await app.inject({
+                method: "POST",
+                url: `/v1/plugins/webhooks/${provider}/install`,
+                headers: { "x-test-user-id": accountId },
+                ...(provider === "github" ? { payload: { installationId: "123", organizationId: "789" } } : {}),
+            });
+            expect(start.statusCode).toBe(200);
+            const authorizeUrl = new URL(start.json().authorizeUrl);
+            const callbackUrl = new URL(authorizeUrl.searchParams.get("redirect_uri")!);
+            callbackUrl.searchParams.set("state", authorizeUrl.searchParams.get("state")!);
+            callbackUrl.searchParams.set("code", "test-provider-code");
+            const callback = await app.inject({ method: "GET", url: callbackUrl.pathname + callbackUrl.search });
+            return { callback, callbackUrl };
+        };
+        const redeemSlackInstallation = (accountId: string, pending: string) => app.inject({
+            method: "POST",
+            url: "/v1/plugins/webhooks/slack/complete",
+            headers: { "x-test-user-id": accountId },
+            payload: { pending },
+        });
+        let slackChannel: Awaited<ReturnType<typeof prepareRedeemedSlackChannel>> | undefined;
+        const issueProof = async (accountId: string): Promise<string> => {
+            const { callback, callbackUrl } = await authorize(accountId);
+            expect(callback.statusCode).toBe(302);
+            const returned = new URL(callback.headers.location!);
+            const replay = await app.inject({ method: "GET", url: callbackUrl.pathname + callbackUrl.search });
+            if (provider === "slack") {
+                expect(replay.statusCode).toBe(403);
+                expect(returned.href).not.toContain(slackBotToken);
+                const pending = returned.searchParams.get("slackInstallation");
+                expect(pending).toBeTruthy();
+                const stored = await db.repeatKey.findUnique({ where: { key: pending! } });
+                expect(stored?.value).toBeDefined();
+                expect(stored?.value).not.toContain(slackBotToken);
+                const unrelatedFinalize = await app.inject({ method: "POST", url: "/v1/connect/external/slack/finalize",
+                    headers: { "x-test-user-id": accountId === owner ? other : owner }, payload: { pending, username: "some-user" } });
+                expect(unrelatedFinalize.statusCode).toBeGreaterThanOrEqual(400);
+                await expect(db.repeatKey.findUnique({ where: { key: pending! } })).resolves.not.toBeNull();
+                const redeem = (requester: string) => redeemSlackInstallation(requester, pending!);
+                const foreign = await redeem(accountId === owner ? other : owner);
+                expect(foreign.statusCode).toBe(403);
+                expect(foreign.json()).toEqual({ error: "installation_conflict" });
+                const settled = await redeem(accountId);
+                expect(settled.statusCode).toBe(200);
+                expect(settled.headers["cache-control"]).toBe("no-store");
+                expect(settled.json()).toEqual({ botToken: slackBotToken, installationAuthorizationRef: expect.any(String) });
+                expect((await redeem(accountId)).statusCode).toBe(403);
+                const { botToken, installationAuthorizationRef } = settled.json<{ botToken: string; installationAuthorizationRef: string }>();
+                if (accountId === owner) {
+                    slackChannel = await prepareRedeemedSlackChannel({ app, owner, machineKey: slackMachineKey, teamId, appId, botToken });
+                    expect(slackChannel.setup.webhookEndpointBinding).toEqual({ kind: "slackSharedInstallationV1", teamId, appId });
+                }
+                return installationAuthorizationRef;
+            }
+            const ref = returned.searchParams.get("installationAuthorizationRef");
+            expect(ref).toBeTruthy();
+            expect(new URL(replay.headers.location!).searchParams.get("installationAuthorizationRef")).toBeNull();
+            return ref!;
+        };
+        registerPluginWebhookEndpointRoutes(app, undefined, {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+        }, { authorizeSharedInstallation: authorizeSharedInstallationV1 });
+        registerPluginWebhookIngressRoute(app, { env: {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+        } });
+        const ensure = (accountId: string, ref: string, slackTeamId?: string) => app.inject({
+            method: "POST",
+            url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.ensure"],
+            headers: { "x-test-user-id": accountId },
+            payload: {
+                webhookContribution: contribution,
+                targetMaterialization: {
+                    ...MATERIALIZATION_REF,
+                    pluginId: contribution.pluginId,
+                    machineId: accountId === owner ? MACHINE_ID : "another-github-endpoint-machine",
+                },
+                sourceInstanceId: slackChannel?.setup.providerConnectionKey ?? ROUTING_SOURCE_INSTANCE_ID,
+                setup: provider === "github"
+                    ? { kind: "githubSharedInstallationV1", installationId: "123", installationAuthorizationRef: ref }
+                    : { ...slackChannel!.binding, ...(slackTeamId ? { teamId: slackTeamId } : {}), installationAuthorizationRef: ref },
+                idempotencyKey: `ensure-shared-${ref}`,
+            },
+        });
+        try {
+            providerAuthorizes = false;
+            const { callback: denied } = await authorize(other);
+            if (provider === "slack") expect(denied.statusCode).toBe(403);
+            else expect(new URL(denied.headers.location!).searchParams.get("installationAuthorizationRef")).toBeNull();
+            expect(await db.pluginWebhookEndpoint.count()).toBe(0);
+            providerAuthorizes = true;
+            const ownerProof = await issueProof(owner);
+            expect((await ensure(other, ownerProof)).statusCode).toBe(403);
+            if (provider === "slack") expect((await ensure(owner, ownerProof, "TOTHER")).statusCode).toBe(403);
+            const first = await ensure(owner, ownerProof);
+            expect(first.statusCode).toBe(200);
+            expect((await ensure(owner, ownerProof)).json()).toEqual(first.json());
+            if (slackChannel) {
+                await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: first.json().webhookEndpointId } }))
+                    .resolves.toMatchObject({ routingPolicy: { kind: "slackSenderAllowListV1", allowedSenderIds: ["UINSTALLER"] } });
+                const actions = createPluginWebhookEndpointActionsV1();
+                await expect(actions.checkCorrespondence({ accountId: owner, callerPluginId: contribution.pluginId, input: {
+                    webhookEndpointId: first.json().webhookEndpointId, webhookContribution: contribution,
+                    targetMaterialization: { ...MATERIALIZATION_REF, pluginId: contribution.pluginId },
+                    sourceInstanceId: slackChannel.setup.providerConnectionKey, setup: slackChannel.binding,
+                } })).resolves.toMatchObject({ kind: "ready" });
+                await slackChannel.reply();
+            }
+            if (provider === "slack") {
+                const { callback } = await authorize(other);
+                expect(callback.statusCode).toBe(302);
+                const pending = new URL(callback.headers.location!).searchParams.get("slackInstallation");
+                expect(pending).toBeTruthy();
+                const contested = await redeemSlackInstallation(other, pending!);
+                expect(contested.statusCode).toBe(403);
+                expect(contested.json()).toEqual({ error: "installation_conflict" });
+            } else {
+                expect((await ensure(other, await issueProof(other))).statusCode).toBe(403);
+            }
+            const timestamp = Math.floor(Date.now() / 1000);
+            if (provider === "slack") {
+                await db.pluginWebhookEndpoint.update({
+                    where: { id: first.json().webhookEndpointId }, data: { createdAt: new Date(timestamp * 1000 + 500) },
+                });
+            }
+            const payload = JSON.stringify(provider === "github"
+                ? { action: "deleted", installation: { id: 123 }, sender: { id: 9 } }
+                : { type: "event_callback", event_id: "EvUninstalled", event_time: timestamp,
+                    team_id: teamId, api_app_id: appId, event: { type: "app_uninstalled" } });
+            const providerHeaders = provider === "github" ? {
+                "x-github-delivery": "github-shared-uninstall",
+                "x-github-event": "installation",
+                "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(payload).digest("hex")}`,
+            } : {
+                "x-slack-request-timestamp": String(timestamp),
+                "x-slack-signature": `v0=${createHmac("sha256", secret).update(`v0:${timestamp}:${payload}`).digest("hex")}`,
+            };
+            const uninstall = () => app.inject({
+                method: "POST",
+                url: `/v1/plugins/webhooks/${opaqueRouteId}`,
+                payload,
+                headers: {
+                    "content-type": "application/json",
+                    ...providerHeaders,
+                },
+            });
+            expect((await uninstall()).statusCode).toBe(202);
+            await expect(db.pluginWebhookEndpoint.findUnique({ where: { id: first.json().webhookEndpointId } }))
+                .resolves.toMatchObject({ providerInstallationId: null, enabled: false });
+            const second = await ensure(other, await issueProof(other));
+            expect(second.statusCode).toBe(200);
+            expect(second.json().webhookEndpointId).not.toBe(first.json().webhookEndpointId);
+            if (provider === "slack") {
+                await db.pluginWebhookEndpoint.update({
+                    where: { id: second.json().webhookEndpointId }, data: { createdAt: new Date((timestamp + 1) * 1000 + 500) },
+                });
+                expect((await uninstall()).statusCode).toBe(202);
+            }
+            await expect(db.pluginWebhookEndpoint.findFirst({ where: { providerInstallationId } }))
+                .resolves.toMatchObject({ accountId: other, enabled: true });
+        } finally {
+            await app.close();
+            await db.repeatKey.deleteMany({ where: { key: { startsWith: "plugin_webhook_installation:" } } });
+        }
     });
 });

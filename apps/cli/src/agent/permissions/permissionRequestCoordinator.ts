@@ -1,10 +1,12 @@
+import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { deepEqual } from '@/utils/deterministicJson';
+import { observedPermissionResultMatches } from './nativePermissionChoice';
 import { logger } from '@/ui/logger';
 import { isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest } from './requestKind';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { SessionQuestionContextV1, SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
-import type { StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import type {
     AgentStateOutstandingRequest,
     AgentStateRequestCompletion,
@@ -19,7 +21,8 @@ import type {
     PermissionResponseClaimRejoin,
     PermissionResponseClaimSettlement,
 } from './agentStateRequestStore';
-import { isSameAgentStateRequestOccurrence } from './agentStateRequestStore';
+import { isSameAgentStateCompletedGrant, isSameAgentStateRequestArguments, isSameAgentStateRequestOccurrence } from './agentStateRequestStore';
+import { bindToTranscriptSecretScope, containsPermissionGrantMask } from '@/api/session/client/transport/transcriptSecretRedaction';
 import {
     isPermissionRequestOwnedByPlugin,
     isPermissionRequestOwnedByPluginTurn,
@@ -29,6 +32,8 @@ import {
 } from './permissionRequestOwner';
 
 export type PermissionRequestCoordinatorRequest = Readonly<{
+    nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
@@ -36,6 +41,7 @@ export type PermissionRequestCoordinatorRequest = Readonly<{
     toolInput: unknown;
     createdAt?: number;
     mcpTool?: ResolvedMcpToolIdentityV1;
+    requesterAccountId?: string;
     /** Host-stamped exact turn identity when this request has mediated source authority. */
     turnId?: string;
     lifetime?: 'turn' | 'occurrence';
@@ -50,6 +56,8 @@ export type PermissionRequestCoordinatorRequest = Readonly<{
 }>;
 
 export type PermissionRequestCoordinatorContext = Readonly<{
+    nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
@@ -73,6 +81,7 @@ export type PermissionRequestCoordinatorContext = Readonly<{
 export type PermissionRequestCoordinatorCompletedRequest = Readonly<{
     answeredBy?: SessionQuestionHandlerV1;
     structuredAnswersV1?: StructuredQuestionAnswersV1;
+    answerDetails?: StructuredQuestionAnswerDetailsV1;
     status: string;
     decision?: string;
     reason?: string;
@@ -82,7 +91,7 @@ export type PermissionRequestCoordinatorCompletedRequest = Readonly<{
     extraCompletedFields?: Readonly<Record<string, unknown>> | null;
     /** Evaluated by the incumbent AgentState writer immediately before terminal persistence. */
     isCurrent?: () => boolean;
-}>;
+}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence' | 'directResponse'>;
 
 export type PermissionRequestCoordinatorCompletion<TResult> = Readonly<{
     result: TResult;
@@ -92,6 +101,8 @@ export type PermissionRequestCoordinatorCompletion<TResult> = Readonly<{
 export type PermissionRequestCoordinatorStore = Readonly<{
     changeQuestionHandler?(params: AgentStateQuestionHandlerChange): Promise<boolean>;
     publishRequest(params: Readonly<{
+        nativeChoices?: NativePermissionChoicesV1 | null;
+        nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
         currentHandler?: SessionQuestionHandlerV1;
         requestId: string;
@@ -99,6 +110,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         toolInput: unknown;
         createdAt: number;
         mcpTool?: ResolvedMcpToolIdentityV1;
+        requesterAccountId?: string;
         turnId?: string;
         lifetime?: 'turn' | 'occurrence';
         kind?: string;
@@ -109,12 +121,13 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         permissionSuggestions?: readonly unknown[] | null;
         owner?: PermissionRequestOwner | null;
     }>): void;
-    captureRequestApplication?(requestId: string): AgentStateRequestApplication | null;
+    captureRequestApplication?(requestId: string, expected?: AgentStateOutstandingRequest): AgentStateRequestApplication | null;
     readAppliedCompletion?(params: AgentStateRequestCompletion): AppliedRequestCompletion | null;
     recoverAppliedCompletions?(): Promise<void>;
     completeRequest(params: Readonly<{
         answeredBy?: SessionQuestionHandlerV1;
         structuredAnswersV1?: StructuredQuestionAnswersV1;
+        answerDetails?: StructuredQuestionAnswerDetailsV1;
         requestId: string;
         status: string;
         decision?: string;
@@ -127,6 +140,8 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         applicationAcknowledged?: AgentStateRequestApplication;
         observedRetirement?: true;
         fallback?: Readonly<{
+            nativeChoices?: NativePermissionChoicesV1 | null;
+            nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
             questionV1?: SessionQuestionContextV1;
             currentHandler?: SessionQuestionHandlerV1;
             toolName: string;
@@ -197,6 +212,8 @@ type PendingPermissionWaiter<TResult> = {
 };
 
 type PendingPermissionRequest<TResult> = {
+    nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
@@ -206,6 +223,7 @@ type PendingPermissionRequest<TResult> = {
     turnId?: string;
     lifetime: 'turn' | 'occurrence';
     mcpTool?: ResolvedMcpToolIdentityV1;
+    requesterAccountId?: string;
     kind?: string;
     source?: string;
     sourceLocalId: string | null;
@@ -215,16 +233,23 @@ type PendingPermissionRequest<TResult> = {
     permissionSuggestions?: readonly unknown[];
     owner?: PermissionRequestOwner;
     status: 'live' | 'detached';
+    /**
+     * Runs work for this occurrence in the secret scope that admitted it (its hosted Session or
+     * detached Run). Its stored projection is redacted with that scope's secrets; an answer or cancellation can arrive on a
+     * callback outside it, so raw-versus-stored comparisons and stored writes run here.
+     */
+    withAdmittingSession: <R>(run: () => R) => R;
     waiters: Map<string, PendingPermissionWaiter<TResult>>;
     cancelReason: string | null;
     completionPersistence: Promise<boolean> | null;
     observedCompletion?: Readonly<{
         completion: PermissionRequestCoordinatorCompletion<TResult>;
-        persistence: Promise<boolean>;
+        persistence?: Promise<boolean>;
     }>;
 };
 
 type CachedPermissionDecision<TResult> = {
+    nativeChoices?: NativePermissionChoicesV1 | null;
     result: TResult;
     toolName: string;
     toolInput: unknown;
@@ -291,6 +316,7 @@ export class PermissionRequestCoordinator<TResult> {
             if (entry.completionPersistence && entry.waiters.size === 0) {
                 return Promise.reject(createPermissionRequestAbortError());
             }
+            this.updateNativeChoices(entry, request);
             entry.status = 'live';
             return this.attachWaiter(entry, options?.signal);
         }
@@ -314,6 +340,7 @@ export class PermissionRequestCoordinator<TResult> {
                 );
             }
             entry = createPendingRequestFromOutstanding<TResult>(outstanding, request.lifetime);
+            this.updateNativeChoices(entry, request);
             this.pendingRequests.set(request.requestId, entry);
             return this.attachWaiter(entry, options?.signal);
         }
@@ -322,11 +349,14 @@ export class PermissionRequestCoordinator<TResult> {
         entry = {
             requestId: request.requestId,
             toolName: request.toolName,
+            ...(typeof request.nativeChoices !== 'undefined' ? { nativeChoices: request.nativeChoices } : {}),
+            ...(request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
             toolInput: request.toolInput,
             createdAt: request.createdAt ?? Date.now(),
             ...(request.questionV1 ? { questionV1: request.questionV1 } : {}),
             ...(request.currentHandler ? { currentHandler: request.currentHandler } : {}),
             ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
+            ...(request.requesterAccountId ? { requesterAccountId: request.requesterAccountId } : {}),
             lifetime: request.lifetime ?? 'turn',
             ...(typeof request.turnId === 'string' ? { turnId: request.turnId } : {}),
             ...(typeof request.kind === 'string' ? { kind: request.kind } : {}),
@@ -340,6 +370,7 @@ export class PermissionRequestCoordinator<TResult> {
                 : {}),
             ...(owner ? { owner } : {}),
             status: 'live',
+            withAdmittingSession: bindToTranscriptSecretScope(runInPlace),
             waiters: new Map(),
             cancelReason: null,
             completionPersistence: null,
@@ -350,13 +381,16 @@ export class PermissionRequestCoordinator<TResult> {
             this.store.publishRequest({
                 requestId: entry.requestId,
                 toolName: entry.toolName,
+                ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
+                ...(entry.nativeChoiceAvailability ? { nativeChoiceAvailability: entry.nativeChoiceAvailability } : {}),
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
                 ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                 ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
+                ...(entry.requesterAccountId ? { requesterAccountId: entry.requesterAccountId } : {}),
                 ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
-                lifetime: entry.lifetime,
+                ...(entry.lifetime === 'occurrence' ? { lifetime: entry.lifetime } : {}),
                 ...(typeof entry.kind === 'string' ? { kind: entry.kind } : {}),
                 ...(typeof entry.source === 'string' ? { source: entry.source } : {}),
                 ...(entry.responseTarget ? { responseTarget: entry.responseTarget } : {}),
@@ -373,6 +407,41 @@ export class PermissionRequestCoordinator<TResult> {
         return this.attachWaiter(entry, options?.signal);
     }
 
+    private updateNativeChoices(entry: PendingPermissionRequest<TResult>, request: PermissionRequestCoordinatorRequest): void {
+        if (request.nativeChoices === undefined || (deepEqual(entry.nativeChoices, request.nativeChoices)
+            && deepEqual(entry.nativeChoiceAvailability, request.nativeChoiceAvailability))) return;
+        this.store.publishRequest({ ...request, createdAt: entry.createdAt });
+        entry.nativeChoices = request.nativeChoices;
+        entry.nativeChoiceAvailability = request.nativeChoiceAvailability;
+    }
+
+    /**
+     * The grant delivered for one answered choice of the stored offer. The stored offer decides which
+     * offer and choices exist; its grants are stored masked when they held a registered secret, so a
+     * masked grant is replaced by the waiting Agent's own raw offer for the same requirement and
+     * choice. A pending request whose masked grant has no raw copy here (the runner restarted and the
+     * Agent has not asked again) has no deliverable grant: `null`, and the person is asked again. A
+     * stored grant without the mask is delivered as stored. A request this coordinator does not
+     * deliver keeps its stored form, which then only identifies the answer: one no longer pending,
+     * or one whose response target (a child Run's own permission owner) delivers from its own offer.
+     */
+    readNativeChoiceGrant(
+        requestId: string,
+        requirementId: string,
+        choice: NativePermissionChoicesV1['choices'][number],
+    ): NativePermissionChoicesV1['choices'][number]['response'] | null {
+        if (!containsPermissionGrantMask(choice.response)) return choice.response;
+        const entry = this.pendingRequests.get(requestId);
+        if (!entry) {
+            const outstanding = this.store.readOutstandingRequest(requestId);
+            if (!outstanding || outstanding.responseTarget) return choice.response;
+        }
+        const live = entry?.nativeChoices?.requirementId === requirementId
+            ? entry.nativeChoices.choices.find(candidate => candidate.id === choice.id)?.response : undefined;
+        // A rejoined entry the Agent has not re-offered still holds the stored copy.
+        return live && !deepEqual(live, choice.response) ? live : null;
+    }
+
     getResponseContext(requestId: string): PermissionRequestCoordinatorContext | null {
         this.pruneDetachedRecords();
 
@@ -384,9 +453,12 @@ export class PermissionRequestCoordinator<TResult> {
             // Preserve an existing first-answer claim, which that persistence cannot cancel.
             if (entry.completionPersistence && entry.waiters.size === 0
                 && this.store.hasPermissionResponseClaim?.(requestId) !== true) return null;
+            const persisted = this.store.readOutstandingRequest(requestId);
+            const nativeChoices = persisted?.nativeChoices !== undefined ? persisted.nativeChoices : entry.nativeChoices;
             return {
                 requestId,
                 toolName: entry.toolName,
+                ...(typeof nativeChoices !== 'undefined' ? { nativeChoices } : {}),
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
@@ -414,6 +486,8 @@ export class PermissionRequestCoordinator<TResult> {
         return {
             requestId,
             toolName: outstanding.toolName,
+            ...(typeof outstanding.nativeChoices !== 'undefined' ? { nativeChoices: outstanding.nativeChoices } : {}),
+            ...(outstanding.nativeChoiceAvailability ? { nativeChoiceAvailability: outstanding.nativeChoiceAvailability } : {}),
             toolInput: outstanding.toolInput,
             createdAt: outstanding.createdAt,
             ...(outstanding.questionV1 ? { questionV1: outstanding.questionV1 } : {}),
@@ -533,10 +607,30 @@ export class PermissionRequestCoordinator<TResult> {
         const { context, completion } = params;
         const entry = this.pendingRequests.get(context.requestId);
         if (!entry || entry.cancelReason || entry.observedCompletion) return false;
+        if (entry.completionPersistence) {
+            // The native notification may precede its command ACK. Retain the
+            // observation while the existing application owner finishes; only
+            // that ACK can establish the submitted choice as actually accepted.
+            entry.observedCompletion = { completion };
+            try {
+                if (await entry.completionPersistence) return true;
+            } catch {
+                // A rejected command does not erase an independently observed native fact.
+            }
+            return await (entry.observedCompletion?.persistence ?? Promise.resolve(false));
+        }
+        return await this.persistObservedResponse(entry, context, completion);
+    }
+
+    private async persistObservedResponse(
+        entry: PendingPermissionRequest<TResult>,
+        context: PermissionRequestCoordinatorContext,
+        completion: PermissionRequestCoordinatorCompletion<TResult>,
+    ): Promise<boolean> {
         const application = this.store.captureRequestApplication?.(context.requestId);
-        if (!application || !isSameAgentStateRequestOccurrence(application.pending, {
+        if (!application || !entry.withAdmittingSession(() => isSameAgentStateRequestOccurrence(application.pending, {
             ...entry, tool: entry.toolName, arguments: entry.toolInput,
-        })) return false;
+        }))) return false;
         const persistence = Promise.resolve(this.store.completeRequest({
             requestId: context.requestId,
             ...completion.completedRequest,
@@ -572,26 +666,39 @@ export class PermissionRequestCoordinator<TResult> {
                     await this.store.recoverAppliedCompletions?.();
                     return await retained.acknowledgement;
                 }
-                if (entry.cancelReason) return false;
+                if (entry.cancelReason || (completion.completedRequest.isCurrent && !completion.completedRequest.isCurrent())) return false;
                 const application = params.acknowledgeDecisionApplication
-                    ? this.store.captureRequestApplication?.(entry.requestId) : null;
+                    ? entry.withAdmittingSession(() => this.store.captureRequestApplication?.(entry.requestId,
+                        completion.completedRequest.expectedQuestionOccurrence)) : null;
                 if (params.acknowledgeDecisionApplication && this.store.captureRequestApplication && !application) return false;
                 if (params.acknowledgeDecisionApplication) {
-                    await params.acknowledgeDecisionApplication(completion.result);
+                    try {
+                        await params.acknowledgeDecisionApplication(completion.result);
+                    } catch (error) {
+                        if (entry.observedCompletion && !entry.observedCompletion.persistence) {
+                            await this.persistObservedResponse(entry, context, entry.observedCompletion.completion);
+                        }
+                        throw error;
+                    }
                 }
-                // The native result can settle during the callback. Never replace its actual
-                // answer with the app's requested answer, even when that callback succeeds.
                 if (entry.observedCompletion) {
                     const observed = entry.observedCompletion;
-                    return await observed.persistence
-                        && deepEqual(observed.completion.result, completion.result);
+                    if (observed.persistence) {
+                        return await observed.persistence && deepEqual(observed.completion.result, completion.result);
+                    }
+                    if (!observedPermissionResultMatches(completion.result, observed.completion.result)) {
+                        await this.persistObservedResponse(entry, context, observed.completion);
+                        return false;
+                    }
                 }
-                const persistence = this.store.completeRequest({
+                const persistence = entry.withAdmittingSession(() => this.store.completeRequest({
                     requestId: entry.requestId,
                     ...completion.completedRequest,
                     ...(application ? { applicationAcknowledged: application } : {}),
                     fallback: {
                         toolName: entry.toolName,
+                        ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
+                        ...(entry.nativeChoiceAvailability ? { nativeChoiceAvailability: entry.nativeChoiceAvailability } : {}),
                         toolInput: entry.toolInput,
                         createdAt: entry.createdAt,
                         ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
@@ -608,7 +715,7 @@ export class PermissionRequestCoordinator<TResult> {
                             : {}),
                         ...(entry.owner ? { owner: entry.owner } : {}),
                     },
-                });
+                }));
                 this.observeAppliedCompletion(entry, completion);
                 const persisted = await persistence;
                 if (application && persisted === false) this.retireAppliedEntry(entry);
@@ -623,7 +730,7 @@ export class PermissionRequestCoordinator<TResult> {
                     && delivered.requestId === entry.requestId
                     && deepEqual(delivered.responseTarget, entry.responseTarget)
                     && completed.tool === entry.toolName
-                    && deepEqual(completed.arguments, entry.toolInput)
+                    && entry.withAdmittingSession(() => isSameAgentStateRequestArguments(completed.arguments, entry.toolInput))
                     && completed.createdAt === entry.createdAt
                     && completed.turnId === entry.turnId
                     && completed.source === entry.source
@@ -631,11 +738,8 @@ export class PermissionRequestCoordinator<TResult> {
                     && completed.status === expected.status
                     && completed.decision === expected.decision
                     && completed.mode === expected.mode
-                    && deepEqual(completed.allowedTools, expected.allowedTools)
-                    && deepEqual(completed.updatedPermissions, expected.updatedPermissions)
-                    && Object.entries(expected.extraCompletedFields ?? {}).every(
-                        ([key, value]) => deepEqual(completed[key], value),
-                    );
+                    // The stored grants are masked; the raw completion takes the same stored form.
+                    && entry.withAdmittingSession(() => isSameAgentStateCompletedGrant(completed, expected));
             });
             entry.completionPersistence = completionPersistence;
             let didComplete = false;
@@ -666,7 +770,7 @@ export class PermissionRequestCoordinator<TResult> {
             return await retained.acknowledgement;
         }
         const application = params.acknowledgeDecisionApplication
-            ? this.store.captureRequestApplication?.(context.requestId) : null;
+            ? this.store.captureRequestApplication?.(context.requestId, completion.completedRequest.expectedQuestionOccurrence) : null;
         if (params.acknowledgeDecisionApplication && this.store.captureRequestApplication && !application) return false;
         if (params.acknowledgeDecisionApplication) {
             await params.acknowledgeDecisionApplication(completion.result);
@@ -712,6 +816,7 @@ export class PermissionRequestCoordinator<TResult> {
             this.cachedDecisions.set(entry.requestId, {
                 result: result,
                 toolName: entry.toolName,
+                ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
                 toolInput: entry.toolInput,
                 lifetime: entry.lifetime,
                 ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
@@ -756,13 +861,15 @@ export class PermissionRequestCoordinator<TResult> {
                 await Promise.all(ids.map(async (requestId) => {
                     const entry = entriesByRequestId.get(requestId);
                     if (!entry) return;
-                    await this.store.completeRequest({
+                    await entry.withAdmittingSession(() => this.store.completeRequest({
                         requestId,
                         status: 'canceled',
                         decision: 'abort',
                         reason,
                         fallback: {
                             toolName: entry.toolName,
+                            ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
+                            ...(entry.nativeChoiceAvailability ? { nativeChoiceAvailability: entry.nativeChoiceAvailability } : {}),
                             toolInput: entry.toolInput,
                             createdAt: entry.createdAt,
                             ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
@@ -779,7 +886,7 @@ export class PermissionRequestCoordinator<TResult> {
                                 : {}),
                             ...(entry.owner ? { owner: entry.owner } : {}),
                         },
-                    });
+                    }));
                 }));
             },
         });
@@ -876,7 +983,9 @@ export class PermissionRequestCoordinator<TResult> {
     }>): Promise<void> {
         const entriesToRetire = new Set(params.entries);
         const markedEntries = params.entries.filter(
-            (entry) => !entry.cancelReason,
+            // Native settlement already establishes the outcome even while its
+            // command ACK is draining. Cleanup must not invalidate that answer.
+            (entry) => !entry.cancelReason && !entry.observedCompletion,
         );
         for (const entry of markedEntries) {
             entry.cancelReason = params.reason;
@@ -896,11 +1005,11 @@ export class PermissionRequestCoordinator<TResult> {
             // selected a request published while an older completion drained.
             for (const subject of canceled ?? []) {
                 const entry = this.pendingRequests.get(subject.requestId);
-                if (entry && isSameAgentStateRequestOccurrence(subject.completedRequest, {
+                if (entry && entry.withAdmittingSession(() => isSameAgentStateRequestOccurrence(subject.completedRequest, {
                     ...entry,
                     tool: entry.toolName,
                     arguments: entry.toolInput,
-                })) entriesToRetire.add(entry);
+                }))) entriesToRetire.add(entry);
             }
         } catch (error) {
             for (const entry of markedEntries) {
@@ -1005,7 +1114,7 @@ export class PermissionRequestCoordinator<TResult> {
         // first-answer claim intact. Do not set a local cancellation marker
         // before that mutation: a remote CAS owner may otherwise observe the
         // marker after its row commits and lose its ordinary projection.
-        const cancellationPersistence = Promise.resolve(this.store.completeRequest({
+        const cancellationPersistence = Promise.resolve(entry.withAdmittingSession(() => this.store.completeRequest({
             requestId: entry.requestId,
             status: 'canceled',
             observedRetirement: true,
@@ -1014,6 +1123,8 @@ export class PermissionRequestCoordinator<TResult> {
             fallback: {
                 toolName: entry.toolName,
                 ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
+                ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
+                ...(entry.nativeChoiceAvailability ? { nativeChoiceAvailability: entry.nativeChoiceAvailability } : {}),
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
@@ -1030,7 +1141,7 @@ export class PermissionRequestCoordinator<TResult> {
                     : {}),
                 owner: entry.owner,
             },
-        })).then((didCancel) => didCancel !== false);
+        }))).then((didCancel) => didCancel !== false);
         entry.completionPersistence = cancellationPersistence;
         void cancellationPersistence.then(
             (didCancel) => {
@@ -1086,6 +1197,7 @@ function isCompatibleCachedDecision<TResult>(
     return cached.toolName === request.toolName
         && cached.lifetime === (request.lifetime ?? 'turn')
         && deepEqual(cached.toolInput, request.toolInput)
+        && deepEqual(cached.nativeChoices, request.nativeChoices)
         && deepEqual(cached.responseTarget ?? null, request.responseTarget ?? null)
         && turnIdsEqual(cached.turnId, request.turnId)
         && permissionSourcesEqual(cached.source, request.source)
@@ -1117,7 +1229,8 @@ function isCompatibleOutstandingRequest(
 ): boolean {
     if (
         outstanding.toolName !== request.toolName
-        || !deepEqual(outstanding.toolInput, request.toolInput)
+        // The stored row holds its input in the masked stored form; the Agent's re-ask is raw.
+        || !isSameAgentStateRequestArguments(outstanding.toolInput, request.toolInput)
         || !deepEqual(outstanding.responseTarget ?? null, request.responseTarget ?? null)
         || !permissionSourcesEqual(outstanding.source, request.source)
         || (outstanding.lifetime !== undefined && outstanding.lifetime !== (request.lifetime ?? 'turn'))
@@ -1150,6 +1263,8 @@ function createPendingRequestFromOutstanding<TResult>(
         requestId: outstanding.requestId,
         toolName: outstanding.toolName,
         ...(outstanding.mcpTool ? { mcpTool: outstanding.mcpTool } : {}),
+        ...(typeof outstanding.nativeChoices !== 'undefined' ? { nativeChoices: outstanding.nativeChoices } : {}),
+        ...(outstanding.nativeChoiceAvailability ? { nativeChoiceAvailability: outstanding.nativeChoiceAvailability } : {}),
         toolInput: outstanding.toolInput,
         createdAt: outstanding.createdAt,
         ...(outstanding.questionV1 ? { questionV1: outstanding.questionV1 } : {}),
@@ -1167,10 +1282,15 @@ function createPendingRequestFromOutstanding<TResult>(
             : {}),
         ...(outstanding.owner ? { owner: outstanding.owner } : {}),
         status: 'live',
+        withAdmittingSession: bindToTranscriptSecretScope(runInPlace),
         waiters: new Map(),
         cancelReason: null,
         completionPersistence: null,
     };
+}
+
+function runInPlace<R>(run: () => R): R {
+    return run();
 }
 
 function turnIdsEqual(left: string | undefined, right: string | undefined): boolean {

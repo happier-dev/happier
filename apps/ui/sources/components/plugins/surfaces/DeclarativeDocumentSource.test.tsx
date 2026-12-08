@@ -7,10 +7,12 @@ import {
 } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import {
-    MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1,
-    PluginDeclarativeProjectedModelV1Schema,
+    MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1} from '@happier-dev/protocol/plugins/contributions/ui/declarativeDocumentContentTypeV1';
+import {
+    PluginDeclarativeProjectedModelV1Schema} from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
+import {
     type PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/ui/declarativeDocument';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -256,15 +258,19 @@ function createDocumentHost(input: Readonly<{
         }),
         context: async () => unexpectedHostApiCall('context'),
         admitAction: async () => unexpectedHostApiCall('admitAction'),
+        actionControl: async () => unexpectedHostApiCall('actionControl'),
         widgetArea: async () => unexpectedHostApiCall('widgetArea'),
+        downloadFile: async () => unexpectedHostApiCall('downloadFile'),
         readEntityDragItem: async () => unexpectedHostApiCall('readEntityDragItem'),
         updateEntityDragDrop: async () => unexpectedHostApiCall('updateEntityDragDrop'),
         watchEntityDragDrop: async () => unexpectedHostApiCall('watchEntityDragDrop'),
         watchContext: async () => unexpectedHostApiCall('watchContext'),
         readSession: async () => unexpectedHostApiCall('readSession'),
+        readMachineDisplayName: async () => ({ status: 'unavailable' }),
         readStoredImage: async () => unexpectedHostApiCall('readStoredImage'),
         watchSession: async () => unexpectedHostApiCall('watchSession'),
         watchLiveStream: async () => unexpectedHostApiCall('watchLiveStream'),
+        watchPresence: async () => unexpectedHostApiCall('watchPresence'),
         respondToSessionPermission: async () => unexpectedHostApiCall('respondToSessionPermission'),
         publishCurrentUiContext: () => unexpectedHostApiCall('publishCurrentUiContext'),
         settleEphemeralInput: async () => unexpectedHostApiCall('settleEphemeralInput'),
@@ -282,12 +288,20 @@ function createDocumentHost(input: Readonly<{
         executeAction: async () => unexpectedHostApiCall('executeAction'),
         selectActionInput: async () => unexpectedHostApiCall('selectActionInput'),
         openNewSession: async () => unexpectedHostApiCall('openNewSession'),
+        openSideChat: async () => unexpectedHostApiCall('openSideChat'),
+        openManagedMachineConfiguration: async () => unexpectedHostApiCall('openManagedMachineConfiguration'),
+        openDeployment: async () => unexpectedHostApiCall('openDeployment'),
+        openAutomationEvent: async () => unexpectedHostApiCall('openAutomationEvent'),
+        revealSessionInput: async () => unexpectedHostApiCall('revealSessionInput'),
+        pickWorkspaceFile: async () => unexpectedHostApiCall('pickWorkspaceFile'),
         openConnectedAccounts: async () => unexpectedHostApiCall('openConnectedAccounts'),
         readResource: input.readResource,
         statOpenableContent: async () => unexpectedHostApiCall('statOpenableContent'),
         readOpenableContent: async () => unexpectedHostApiCall('readOpenableContent'),
         openSurface: async () => unexpectedHostApiCall('openSurface'),
         replacePageLocation: async () => unexpectedHostApiCall('replacePageLocation'),
+        setUnsavedChanges: async () => unexpectedHostApiCall('setUnsavedChanges'),
+        deviceState: async () => unexpectedHostApiCall('deviceState'),
         notify: async () => unexpectedHostApiCall('notify'),
         confirm: async () => unexpectedHostApiCall('confirm'),
         // Both real transports refuse an unadvertised host method locally with
@@ -309,6 +323,8 @@ function createDocumentHost(input: Readonly<{
         readClipboard: async () => unexpectedHostApiCall('readClipboard'),
         writeClipboard: async () => unexpectedHostApiCall('writeClipboard'),
         openExternalLink: async () => unexpectedHostApiCall('openExternalLink'),
+        openResource: async () => unexpectedHostApiCall('openResource'),
+        setPageNavigation: async () => unexpectedHostApiCall('setPageNavigation'),
     };
 }
 

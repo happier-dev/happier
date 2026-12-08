@@ -14,8 +14,10 @@ import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/message
 import { pendingDeliveryStatusV1ToPersistedFields, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
+import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 import { renderScreen, waitForTestEvent } from '@/dev/testkit';
+import { observeStorageSubscriptionDeliveries } from '@/dev/testkit/performance/storageSubscriptionCensus';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -26,6 +28,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { normalizeVoiceSettingsServerDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { CanonicalVoiceTranscriptAttempt } from '@/voice/transcript/canonicalProjector';
 
@@ -64,21 +68,24 @@ const { VoiceComposerPlanet } = await import('@/components/voice/composer/VoiceC
 const { VoiceMarkArt } = await import('@/components/voice/presence/VoiceMark');
 const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
 const { getVoiceSessionPresentedAttemptId, resetVoiceSessionRuntimeStateForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
-const { beginCanonicalVoiceTranscriptAttempt, projectCanonicalVoiceTranscriptEvent, releaseCanonicalVoiceTranscriptConversation } = await import('@/voice/transcript/voiceConversationTranscript');
+const { beginCanonicalVoiceTranscriptAttempt, clearLocalVoiceCapturePartial, projectCanonicalVoiceTranscriptEvent, projectLocalVoiceCapturePartial, releaseCanonicalVoiceTranscriptConversation } = await import('@/voice/transcript/voiceConversationTranscript');
+const { voiceRuntimeLevelStore } = await import('@/voice/runtime/levels/voiceRuntimeLevelStore');
 const { deriveCanonicalVoiceTranscriptEntryId } = await import('@/voice/transcript/canonicalProjector');
 const { sendVoiceSessionComposerText } = await import('@/voice/binding/sendVoiceSessionComposerText');
 const { VoiceSetupFirstSuccessRuntime } = await import('./VoiceSetupFirstSuccessRuntime');
 const { VoiceSetupPanel } = await import('./VoiceSetupPanel');
-const { useVoiceSetupConversationMessages } = await import('./useVoiceSetupItem');
-const { deriveVoiceSetupFacts } = await import('./voiceSetupFacts');
+const { useVoiceSetupBlock } = await import('./VoiceSetupItem');
+const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
 const initialAdapters = getVoiceAdapterRegistry().list();
 const providerId = 'happier.voice.elevenlabs/realtime-elevenlabs';
 let homeSequence = 0;
 const pendingPostSchema = z.strictObject({ localId: PendingLocalIdSchema, content: StrictSessionStoredMessageContentEnvelopeSchema,
     messageRole: z.literal('user'), deliveryMode: z.optional(z.literal('external_handoff')),
-    requestedAction: PendingRequestedActionV1Schema, targetMachineId: z.optional(z.string()) });
+    requestedAction: PendingRequestedActionV1Schema, targetMachineId: z.optional(z.string()),
+    usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)) });
 const messagePostSchema = z.strictObject({ localId: z.string().check(z.minLength(1)),
-    content: StrictSessionStoredMessageContentEnvelopeSchema, messageRole: SessionMessageRoleSchema });
+    content: StrictSessionStoredMessageContentEnvelopeSchema, messageRole: SessionMessageRoleSchema,
+    usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)) });
 
 it.each([
     { source: 'canonical', endBeforeReply: false, restartBeforeInput: false },
@@ -89,6 +96,7 @@ it.each([
     { source: 'canonical', endBeforeReply: true, restartBeforeInput: true },
 ] as const)('publishes one observed $source completion to real setup and composer consumers (reply after End: $endBeforeReply, second Try: $restartBeforeInput, reply persisted first: $replyBeforeInput)', async (scenario) => {
     const { source, endBeforeReply, restartBeforeInput } = scenario;
+    const liveTry = source === 'canonical' && !endBeforeReply;
     const replyBeforeInput = 'replyBeforeInput' in scenario && scenario.replyBeforeInput;
     const initial = storage.getState();
     const locks = installWebLockManagerMock();
@@ -102,7 +110,8 @@ it.each([
     features.features.voice.enabled = true;
     features.features.voice.happierVoice.enabled = true;
     const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'completion-account' });
-    const settings = voiceSettingsParse({ providerId, providers: { [providerId]: { schemaVersion: 1, config: { billingMode: 'happier' } } } });
+    const settings = voiceSettingsParse({ providerId, executionMachine: { mode: 'fixed', machineId: machine.id },
+        providers: { [providerId]: { schemaVersion: 1, config: { billingMode: 'happier' } } } });
     let pending: z.infer<typeof pendingPostSchema> | null = null;
     let deliveryStatus: PendingDeliveryStatusV1 | null = null;
     let messageSequence = 10;
@@ -112,7 +121,8 @@ it.each([
         accountId: 'completion-account', credentialScope: 'restored-home', request: createSessionReadBatchFetchBoundary(async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
-            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: { voice: settings } }, version: 1 });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain',
+                v: normalizeVoiceSettingsServerDelta({ voice: settings }) }, version: 1 });
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` && init?.method === 'POST') return Response.json(createPlainProjectAccountRowListFixture());
             if (path === '/v1/machines') return Response.json([machine]);
             if (path === '/v1/machines/machine-1') return Response.json({ machine });
@@ -154,7 +164,8 @@ it.each([
                     authorAccountId: 'completion-account', accountActor: null }] });
             }
             const response = await artifact.request(input, init);
-            return response.status === 404 ? await metadata.handle(input, init) : response;
+            return response.status === 404 ? await metadata.handle(input, init)
+                ?? createEmptyAccountBootstrapHttpResponse(path, init) : response;
         }) });
     const scope = { serverId: connection.home.id, accountId: 'completion-account' };
     const conversation = { serverId: connection.home.id, sessionId: 'conversation' };
@@ -168,27 +179,30 @@ it.each([
         { kind: 'agent-text', id: 'reply', localId: 'voice-realtime:current:assistant:reply', seq: 12, createdAt: 2, text: 'Hi', meta },
     ];
     let canonicalAttempt: CanonicalVoiceTranscriptAttempt | null = null;
+    let tryCommits = 0;
+    const countTryCommit = () => { tryCommits += 1; };
     const publish = (rows: readonly Message[]) => storage.setState((state) => ({
         sessionMessages: { ...state.sessionMessages, conversation: createSessionMessagesFixture({ isLoaded: true,
             messageIdsOldestFirst: rows.map((row) => row.id), messagesById: Object.fromEntries(rows.map((row) => [row.id, row])) }) },
     }));
     function Scene() {
         const control = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL);
-        const setupControl = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL);
-        const { messages: retained } = useVoiceSetupConversationMessages(conversation);
-        const facts = deriveVoiceSetupFacts({ providerId: 'local_conversation', readiness: null,
-            microphonePermission: 'unknown', messages: retained });
+        const setup = useVoiceSetupBlock({ layout: 'wide', inPlace: true,
+            attemptTarget: { kind: 'session', sessionAddress: conversation } });
+        const panel = setup?.renderPanel?.({ close() {} });
         return <>
             {source === 'durable' ? <VoiceSessionRuntime /> : <VoiceSetupFirstSuccessRuntime />}
-            <VoiceSetupPanel testID="setup" model={{ facts, serviceTitle: null, serviceTiles: [], readiness: null,
-                tryLive: setupControl.live, shortcutLabel: null, firstSuccess: setupControl.firstSuccessEvent }}
-                actions={{ onSelectService() {}, onRecover() {}, onAllowMicrophone() {}, onOpenSystemSettings: null,
-                    onTry() {}, onDone() {}, onOpenSettings() {}, onClose() {} }} />
+            {panel}
+            {liveTry && React.isValidElement<React.ComponentProps<typeof VoiceSetupPanel>>(panel) && (
+                <React.Profiler id="voice-setup-try" onRender={countTryCommit}>{panel.props.renderTry}</React.Profiler>
+            )}
             <VoiceComposerPlanet pose="ready" muted={false} markEvent={control.markEvent}
                 accessibilityLabel="Voice" accessibilityHint="Voice" onPress={() => {}} />
         </>;
     }
     let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+    const carrierDelivery = observeStorageSubscriptionDeliveries((paths, origin) =>
+        origin.includes('/voice/session/VoiceSessionRuntime.tsx') && paths.some(path => path[1] === 'sessions'));
     try {
         const session = createSessionFixture({ id: 'conversation', serverId: scope.serverId, seq: 10 });
         if (!session.metadata) throw new Error('Conversation Session metadata missing');
@@ -200,32 +214,56 @@ it.each([
         else await sync.refreshAccountSettingsFromServer(1, scope);
         setVoiceSessionSnapshot({ adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
         screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}><Scene /></InjectedAuthProvider>);
+        let starting: Promise<void> | undefined;
+        if (source === 'durable') await act(async () => { starting = voiceSessionManager.toggle(conversation); });
         await act(async () => {
             if (source === 'durable') {
+                await starting;
                 const adapter = getVoiceAdapterRegistry().get(providerId);
                 if (!adapter) throw new Error('Expected the actual provider adapter');
-                await adapter.start({ sessionId: conversation.sessionId, requestedTargetSessionAddress: conversation,
-                    initialContext: '', textOnly: true });
                 expect(adapter.getSnapshot()).toMatchObject({ status: 'connected' });
                 expect(getVoiceSessionPresentedAttemptId()).not.toBeNull();
-                await waitForTestEvent(storage.subscribe,
-                    () => readStoredSessionMessages(storage.getState(), conversation.sessionId),
-                    rows => rows.some(row => row.localId === transcriptWrites[0]?.localId
-                        && row.realID === 'completion-message-11' && row.seq === 11));
-                expect(readStoredSessionMessages(storage.getState(), conversation.sessionId))
-                    .toEqual(expect.arrayContaining([expect.objectContaining({
-                        localId: transcriptWrites[0]?.localId, realID: 'completion-message-11', seq: 11,
-                    })]));
-                expect(transcriptWrites).toEqual([expect.objectContaining({ messageRole: 'agent',
-                    content: { t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({
-                        happier: expect.objectContaining({ kind: 'voice_note.v1' }),
-                    }) }) } })]);
             } else {
                 voiceSessionBindingStore.getState().bind(binding);
                 setVoiceSessionSnapshot({ adapterId: binding.adapterId, sessionId: binding.controlSessionId,
                     status: 'connected', mode: 'listening', canStop: true }, binding, { accountScope: scope, conversationScope: { kind: 'voice_home' } });
             }
         });
+        if (source === 'durable') {
+            // The mounted runtime publishes the continuation from an effect.
+            // Let the Start act flush that effect before awaiting its HTTP ACK.
+            await waitForTestEvent(storage.subscribe,
+                () => readStoredSessionMessages(storage.getState(), conversation.sessionId),
+                rows => rows.some(row => row.localId === transcriptWrites[0]?.localId
+                    && row.realID === 'completion-message-11' && row.seq === 11));
+            expect(readStoredSessionMessages(storage.getState(), conversation.sessionId))
+                .toEqual(expect.arrayContaining([expect.objectContaining({
+                    localId: transcriptWrites[0]?.localId, realID: 'completion-message-11', seq: 11,
+                })]));
+            expect(transcriptWrites).toEqual([expect.objectContaining({ messageRole: 'agent',
+                content: { t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({
+                    happier: expect.objectContaining({ kind: 'voice_note.v1' }),
+                }) }) } })]);
+        }
+        if (liveTry) {
+            expect(tryCommits).toBeGreaterThan(0);
+            tryCommits = 0;
+            act(() => projectLocalVoiceCapturePartial(conversation.sessionId, 'Hello Happier'));
+            try {
+                expect(tryCommits).toBe(1);
+                const meter = voiceRuntimeLevelStore.open({ channel: 'input', sourceId: 'setup-try-count' });
+                try {
+                    act(() => meter.write(0.25));
+                    tryCommits = 0;
+                    act(() => meter.write(0.5));
+                    expect(tryCommits).toBe(0);
+                } finally {
+                    act(() => meter.close());
+                }
+            } finally {
+                act(() => clearLocalVoiceCapturePartial());
+            }
+        }
         if (restartBeforeInput) await act(async () => {
             setVoiceSessionSnapshot({ adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
             if (!canonicalAttempt) throw new Error('Expected canonical attempt');
@@ -269,7 +307,17 @@ it.each([
         });
         if (!restartBeforeInput) await act(async () => publish([messages[0]!]));
         const events = () => screen!.findAllByType(VoiceMarkArt).map((mark) => mark.props.event);
+        expect(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID)).toBeNull();
+        expect(screen.findByType(VoiceSetupPanel).props.model.facts.firstTurnComplete).toBe(false);
         expect(events()).toEqual([null, null]);
+        if (liveTry) {
+            await act(async () => {
+                setVoiceSessionSnapshot({ adapterId: binding.adapterId, sessionId: binding.controlSessionId,
+                    status: 'connected', mode: 'thinking', canStop: true }, binding,
+                    { accountScope: scope, conversationScope: { kind: 'voice_home' } });
+            });
+            expect(screen.getTextContent()).toContain('Thinking…');
+        }
         const attemptId = getVoiceSessionPresentedAttemptId();
         if (endBeforeReply) await act(async () => {
             if (source === 'durable') await voiceSessionManager.stop(conversation.sessionId);
@@ -281,11 +329,49 @@ it.each([
                 attemptIdentity: canonicalAttempt.attemptIdentity });
         });
         await act(async () => publish(messages));
+        expect(screen.findByType(VoiceSetupPanel).props.model.facts.firstTurnComplete).toBe(true);
+        if (liveTry) {
+            expect(screen.getTextContent()).toContain('Hi');
+            expect(screen.getTextContent()).toContain('Thinking…');
+        }
         const completed = events();
         expect(completed).toEqual([{ kind: 'gather', id: `${attemptId}:first-success` }, { kind: 'gather', id: `${attemptId}:first-success` }]);
         await act(async () => publish([...messages]));
         expect(events()[0]).toBe(completed[0]);
         expect(events()[1]).toBe(completed[1]);
+        if (source === 'durable' && !endBeforeReply && !replyBeforeInput) {
+            carrierDelivery.reset();
+            for (let index = 0; index < 5; index++) await act(async () => {
+                storage.setState(state => ({ sessions: { ...state.sessions,
+                    unrelated: createSessionFixture({ id: 'unrelated', serverId: scope.serverId, seq: index }),
+                } }));
+            });
+            expect(carrierDelivery.count).toBe(0);
+            const admitted = voiceSessionBindingStore.getState().getByControlSessionId(conversation.sessionId);
+            if (!admitted) throw new Error('Expected the actual mounted runtime binding');
+            const nextConversation = { serverId: scope.serverId, sessionId: 'next-conversation' };
+            await act(async () => {
+                storage.setState(state => ({ sessions: { ...state.sessions,
+                    [nextConversation.sessionId]: createSessionFixture({ id: nextConversation.sessionId, serverId: scope.serverId, seq: 20 }),
+                } }));
+                voiceSessionBindingStore.getState().bind({ ...admitted, conversationSessionId: nextConversation.sessionId,
+                    conversationSessionAddress: nextConversation, updatedAt: admitted.updatedAt + 1 });
+            });
+            const { getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+            expect(getVoiceSessionPresentedBinding()?.conversationSessionAddress).toEqual(nextConversation);
+            await waitForTestEvent(storage.subscribe,
+                () => readStoredSessionMessages(storage.getState(), nextConversation.sessionId),
+                rows => rows.some(row => row.localId === transcriptWrites.at(-1)?.localId && row.realID !== undefined));
+            carrierDelivery.reset();
+            await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions,
+                [conversation.sessionId]: { ...state.sessions[conversation.sessionId]!, seq: 30 },
+            } })); });
+            expect(carrierDelivery.count).toBe(0);
+            await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions,
+                [nextConversation.sessionId]: { ...state.sessions[nextConversation.sessionId]!, seq: 31 },
+            } })); });
+            expect(carrierDelivery.count).toBeGreaterThan(0);
+        }
     } finally {
         const lifecycle = source === 'durable' ? getVoiceSessionLifecycleController() : null;
         await screen?.unmount();
@@ -296,6 +382,8 @@ it.each([
             conversationSessionId: conversation.sessionId, attemptIdentity: canonicalAttempt.attemptIdentity,
         });
         voiceSessionBindingStore.getState().unbind(conversation.sessionId);
+        voiceSessionBindingStore.getState().unbind('next-conversation');
+        carrierDelivery.restore();
         await resetVoiceSessionRuntimeStateForTests();
         await connection.dispose();
         locks.restore();

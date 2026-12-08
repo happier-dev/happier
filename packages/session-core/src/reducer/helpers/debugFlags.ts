@@ -1,3 +1,5 @@
+const localStorageFlagCache = new WeakMap<Storage, Map<string, boolean>>();
+
 function canUseLocalStorage(): boolean {
   return (
     typeof localStorage !== 'undefined' &&
@@ -16,6 +18,16 @@ export function isDebugFlagEnabled(params: Readonly<{
   }
 
   if (!canUseLocalStorage()) return false;
-  return localStorage.getItem(localStorageKey) === '1';
+  const storage = localStorage;
+  let cachedByKey = localStorageFlagCache.get(storage);
+  if (!cachedByKey) {
+    cachedByKey = new Map<string, boolean>();
+    localStorageFlagCache.set(storage, cachedByKey);
+  }
+  const cached = cachedByKey.get(localStorageKey);
+  if (cached !== undefined) return cached;
+  const enabled = storage.getItem(localStorageKey) === '1';
+  cachedByKey.set(localStorageKey, enabled);
+  return enabled;
 }
 

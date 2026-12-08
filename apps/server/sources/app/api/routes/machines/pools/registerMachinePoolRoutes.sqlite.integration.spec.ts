@@ -1,6 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
+import { countScopedTeamMachinePoolsInTx } from "@/app/machines/pools/machinePoolService";
+import { databaseQueryDurationHistogram } from "@/app/monitoring/metrics/databaseDriverMetrics";
+import { MachinePoolListOutputV1Schema } from "@happier-dev/protocol/machines/pools/v1";
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+
+const readLabel = (value: string) => ({ kind: "available", label: { content: { t: "plain", v: value }, recipientEnvelope: null } });
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import { createAuthenticatedTestApp } from "../../../testkit/sqliteFastify";
@@ -68,7 +75,8 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-pool-http-", initAuth: false });
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-pool-http-", initAuth: false,
+            env: { METRICS_ENABLED: '1' } });
     }, 120_000);
 
     afterAll(async () => await harness.close());
@@ -79,9 +87,315 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
             () => db.accountChange.deleteMany(),
             () => db.machinePoolMember.deleteMany(),
             () => db.machinePool.deleteMany(),
+            () => db.teamMembership.deleteMany(),
+            () => db.team.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it('filters selected Team pools and withdraws access without changing the global inventory', async () => {
+        await seedAccounts();
+        const selectedTeam = await db.team.create({ data: { name: 'Selected Team' } });
+        const foreignTeam = await db.team.create({ data: { name: 'Other Team' } });
+        for (const teamId of [selectedTeam.id, foreignTeam.id]) await db.teamMembership.createMany({ data: [
+            { teamId, accountId, role: 'admin' },
+            { teamId, accountId: otherAccountId, role: 'member' },
+        ] });
+        const foreignPoolId = '589396c1-a343-4d42-83e6-27d90bbc2e16';
+        const privatePoolId = 'fe09f4cd-3b5f-43db-a981-963c8bdbe542';
+        await withPoolRoutes(async app => {
+            for (const [id, teamId] of [[poolId, selectedTeam.id], [foreignPoolId, foreignTeam.id]]) {
+                const created = await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers, payload: {
+                    poolId: id, name: plainPrivateLabel('Team builders'), audience: { kind: 'team', teamId },
+                    members: [{ machineId, priorityTier: 0, enabled: true }],
+                } });
+                expect(created.statusCode).toBe(200);
+            }
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers: otherHeaders, payload: {
+                poolId: privatePoolId, name: plainPrivateLabel('Private builders'), audience: { kind: 'private' }, members: [],
+            } })).statusCode).toBe(200);
+            const globalBefore = await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders, payload: {} });
+            expect(globalBefore.statusCode).toBe(200);
+            expect(globalBefore.json().pools.map((view: { pool: { id: string } }) => view.pool.id).sort())
+                .toEqual([poolId, foreignPoolId, privatePoolId].sort());
+            const ownerBefore = await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers, payload: {} });
+            expect(ownerBefore.statusCode).toBe(200);
+
+            const selected = await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders,
+                payload: { sharedWithTeamId: selectedTeam.id } });
+            expect(selected.statusCode).toBe(200);
+            expect(selected.json()).toMatchObject({ pools: [{ pool: { id: poolId, members: [] }, sharedWithTeamScope: 'team',
+                access: { canManage: false, canResolve: false, canViewMembers: false } }] });
+            expect(selected.json().pools).toHaveLength(1);
+            expect(selected.body).not.toContain(machineId);
+            const foreign = await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders,
+                payload: { sharedWithTeamId: foreignTeam.id } });
+            expect(foreign.statusCode).toBe(200);
+            expect(foreign.json()).toMatchObject({ pools: [{ pool: { id: foreignPoolId }, sharedWithTeamScope: 'team' }] });
+            expect(foreign.json().pools).toHaveLength(1);
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders, payload: {} })).json())
+                .toEqual(globalBefore.json());
+
+            await db.teamMembership.delete({ where: { teamId_accountId: { teamId: selectedTeam.id, accountId: otherAccountId } } });
+            const refused = await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders,
+                payload: { sharedWithTeamId: selectedTeam.id } });
+            expect(refused.statusCode).toBe(200);
+            expect(refused.json()).toEqual({ pools: [] });
+            const globalAfter = await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders, payload: {} });
+            expect(globalAfter.statusCode).toBe(200);
+            expect(globalAfter.json().pools.map((view: { pool: { id: string } }) => view.pool.id).sort())
+                .toEqual([foreignPoolId, privatePoolId].sort());
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers, payload: {} })).json())
+                .toEqual(ownerBefore.json());
+            expect(await db.machinePool.count()).toBe(3);
+        });
+    });
+
+    it.each([
+        { policy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+            reason: 'team_authentication_required' },
+        { policy: { v: 99, mode: 'restricted', accepted: [] }, reason: 'team_authentication_unavailable' },
+    ])('retains custodial rows and exposes $reason only to the current Team member', async ({ policy, reason }) => {
+        await seedAccounts();
+        const team = await db.team.create({ data: { name: 'Selected Team' } });
+        await db.teamMembership.createMany({ data: [accountId, otherAccountId].map(id => ({
+            teamId: team.id, accountId: id, role: 'admin',
+        })) });
+        const ownedPoolId = 'fe09f4cd-3b5f-43db-a981-963c8bdbe542';
+        await withPoolRoutes(async app => {
+            for (const [id, actorHeaders] of [[poolId, headers], [ownedPoolId, otherHeaders]] as const) {
+                const created = await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers: actorHeaders,
+                    payload: { poolId: id, name: plainPrivateLabel(id), audience: { kind: 'team', teamId: team.id }, members: [] } });
+                expect(created.statusCode, created.body).toBe(200);
+            }
+            const statementCount = async () => {
+                const metric = await databaseQueryDurationHistogram.get();
+                return metric.values.find(sample => sample.metricName === `${metric.name}_count`)?.value ?? 0;
+            };
+            const list = async () => {
+                const before = await statementCount();
+                const response = await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders,
+                    payload: { sharedWithTeamId: team.id } });
+                expect(response.statusCode, response.body).toBe(200);
+                return { body: MachinePoolListOutputV1Schema.parse(response.json()), statements: (await statementCount()) - before };
+            };
+            const count = () => inReadSnapshot(tx => countScopedTeamMachinePoolsInTx(tx, {
+                actorAccountId: otherAccountId, sharedWithTeamId: team.id,
+            }));
+            const { body: qualified, statements: qualifiedStatements } = await list();
+            expect(qualified.pools.map(view => view.pool.id)).toEqual([poolId, ownedPoolId]);
+            expect(qualified).not.toHaveProperty('teamUnavailable');
+            expect(await count()).toEqual({ ok: true, count: qualified.pools.length });
+
+            const own = qualified.pools.filter(view => view.pool.id === ownedPoolId);
+            await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: policy } });
+            const { body: unqualified, statements: unqualifiedStatements } = await list();
+            expect(unqualified.pools).toEqual(own);
+            expect(await count()).toMatchObject({ ok: true, count: unqualified.pools.length });
+
+            await db.account.update({ where: { id: otherAccountId }, data: { status: 'suspended' } });
+            expect((await list()).body).toEqual({ pools: own });
+            expect(await count()).toEqual({ ok: true, count: own.length });
+            await db.account.update({ where: { id: otherAccountId }, data: { status: 'active' } });
+            await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: otherAccountId } } });
+            expect((await list()).body).toEqual({ pools: own });
+            expect(await count()).toEqual({ ok: true, count: own.length });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: otherAccountId, role: 'admin' } });
+            await db.machinePool.createMany({ data: Array.from({ length: 40 }, () => ({
+                id: crypto.randomUUID(), accountId: otherAccountId, teamId: team.id, name: storedPlainPrivateLabel('Builders'),
+            })) });
+            const bigger = await list();
+            expect(bigger.body.pools).toHaveLength(41);
+            expect(await count()).toMatchObject({ ok: true, count: bigger.body.pools.length });
+            expect(unqualifiedStatements).toBeGreaterThan(0);
+            expect(bigger.statements).toBe(unqualifiedStatements);
+            console.info('Pool list SQL statements', { reason, qualified: qualifiedStatements, unqualified: unqualifiedStatements,
+                unqualifiedWith41Pools: bigger.statements });
+            expect(unqualified).toHaveProperty('teamUnavailable', reason);
+        });
+    });
+
+    it.each(['connected', 'offline', 'unavailable'] as const)('shares aggregate %s availability without Machine identities or controller resolution', async presence => {
+        await seedAccounts();
+        const team = await db.team.create({ data: { name: 'Build team' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId, role: 'admin' },
+            { teamId: team.id, accountId: otherAccountId, role: 'member' },
+        ] });
+        await withPoolRoutes(async app => {
+            const definition = { poolId, name: plainPrivateLabel('Shared builders'), audience: { kind: 'team', teamId: team.id },
+                members: [{ machineId, priorityTier: 0, enabled: true }] };
+            const created = await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers, payload: definition });
+            expect(created.statusCode).toBe(200);
+            expect(created.json()).toMatchObject({ pool: { audience: definition.audience },
+                access: { canManage: true, canResolve: true, canViewMembers: true } });
+            const memberRead = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } });
+            expect(memberRead.statusCode).toBe(200);
+            expect(memberRead.json()).toMatchObject({ pool: { name: { kind: 'available', label: { content: definition.name.content, recipientEnvelope: null } }, audience: definition.audience, members: [] },
+                availability: presence === 'unavailable' ? { state: 'unknown' }
+                    : { state: 'known', enabledCount: 1, connectedCount: presence === 'connected' ? 1 : 0 },
+                access: { canManage: false, canResolve: false, canViewMembers: false } });
+            expect(JSON.stringify(memberRead.json())).not.toContain(machineId);
+            const listed = await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders, payload: {} });
+            expect(listed.json()).toEqual({ pools: [memberRead.json()] });
+            await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: otherAccountId }, data: { role: 'guest' } });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+            const unseated = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } });
+            expect(unseated.statusCode).toBe(403);
+            expect(unseated.json()).toEqual({ code: 'team_seat_required' });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 0 } });
+            const freeGuest = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } });
+            expect(freeGuest.statusCode).toBe(200);
+            await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: otherAccountId }, data: { role: 'member' } });
+            const resolved = await app.inject({ method: 'POST', url: '/v1/machines/pools/resolve', headers: otherHeaders,
+                payload: { poolId, requestKey: 'member-must-not-spawn' } });
+            expect(resolved.statusCode).toBe(404);
+            expect(resolved.json()).toEqual({ code: 'pool_not_found' });
+            const edited = await app.inject({ method: 'POST', url: '/v1/machines/pools/update', headers: otherHeaders,
+                payload: { ...definition, expectedRevision: 0, members: [] } });
+            expect(edited.statusCode).toBe(404);
+            expect(await db.machinePoolMember.count({ where: { poolId } })).toBe(1);
+            await db.teamMembership.deleteMany({ where: { accountId: otherAccountId } });
+            const removed = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } });
+            expect(removed.statusCode).toBe(404);
+            expect(removed.json()).toEqual({ code: 'pool_not_found' });
+            const ownerRead = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers, payload: { poolId } });
+            expect(ownerRead.statusCode).toBe(200);
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: otherAccountId, role: 'member' } });
+            await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 99 } } });
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } })).statusCode).toBe(404);
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders, payload: {} })).json()).toEqual({ pools: [] });
+            await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: 'inherit' }, archivedAt: new Date() } });
+            const archived = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } });
+            expect(archived.statusCode).toBe(404);
+            expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId } })).toBe(0);
+        }, presence === 'unavailable' ? { in: () => ({ fetchSockets: async () => { throw new Error('presence unavailable'); } }) }
+            : presenceOf(presence === 'connected' ? [machineId] : []));
+    });
+
+    it.each(['removed', 'suspended'] as const)('makes a %s custodian publication unavailable to the Team while preserving custodian management', async withdrawal => {
+        await seedAccounts();
+        const team = await db.team.create({ data: { name: 'Former Team' } });
+        const retainedTeam = await db.team.create({ data: { name: 'Current Team' } });
+        for (const teamId of [team.id, retainedTeam.id]) await db.teamMembership.createMany({ data: [
+            { teamId, accountId, role: 'admin' },
+            { teamId, accountId: otherAccountId, role: 'member' },
+        ] });
+        await withPoolRoutes(async app => {
+            const definition = { poolId, name: plainPrivateLabel('Published builders'), audience: { kind: 'team', teamId: team.id },
+                members: [{ machineId, priorityTier: 0, enabled: true }] };
+            const retainedPoolId = '589396c1-a343-4d42-83e6-27d90bbc2e16';
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers, payload: definition })).statusCode).toBe(200);
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers, payload: {
+                ...definition, poolId: retainedPoolId, audience: { kind: 'team', teamId: retainedTeam.id },
+            } })).statusCode).toBe(200);
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } })).statusCode).toBe(200);
+            if (withdrawal === 'removed') await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId } } });
+            else await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId } }, data: { status: 'suspended' } });
+            const unavailable = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } });
+            expect(unavailable.statusCode).toBe(404);
+            expect(unavailable.json()).toEqual({ code: 'pool_not_found' });
+            const listed = await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders, payload: {} });
+            expect(listed.json().pools.map((pool: { pool: { id: string } }) => pool.pool.id)).toEqual([retainedPoolId]);
+            expect(listed.json().pools[0]).toMatchObject({ pool: { members: [] }, access: { canViewMembers: false } });
+            expect(JSON.stringify(listed.json())).not.toContain(machineId);
+            const ownerRead = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers, payload: { poolId } });
+            expect(ownerRead.statusCode).toBe(200);
+            expect(ownerRead.json()).toMatchObject({ pool: { members: [{ machineId }] }, access: { canManage: true, canViewMembers: true } });
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/update', headers, payload: {
+                ...definition, name: plainPrivateLabel('Still owned'), expectedRevision: 0,
+            } })).statusCode).toBe(200);
+        });
+    });
+
+    it('publishes sharing and withdrawal to both audiences and refuses a non-admin Team publication', async () => {
+        await seedAccounts();
+        const team = await db.team.create({ data: { name: 'Build team' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId, role: 'member' },
+            { teamId: team.id, accountId: otherAccountId, role: 'member' },
+        ] });
+        await withPoolRoutes(async app => {
+            const definition = { poolId, name: plainPrivateLabel('Builders'), members: [{ machineId, priorityTier: 0, enabled: true }] };
+            const denied = await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers,
+                payload: { ...definition, audience: { kind: 'team', teamId: team.id } } });
+            expect(denied.statusCode).toBe(404);
+            expect(await db.machinePool.count()).toBe(0);
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers, payload: definition })).statusCode).toBe(200);
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } })).statusCode).toBe(404);
+            await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId } }, data: { role: 'admin' } });
+            const shared = await app.inject({ method: 'POST', url: '/v1/machines/pools/update', headers,
+                payload: { ...definition, expectedRevision: 0, audience: { kind: 'team', teamId: team.id } } });
+            expect(shared.statusCode).toBe(200);
+            expect(await db.accountChange.count({ where: { accountId: otherAccountId, kind: 'machinePool', entityId: poolId } })).toBe(1);
+            await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId } }, data: { role: 'member' } });
+            const explicitUnchangedAudience = await app.inject({ method: 'POST', url: '/v1/machines/pools/update', headers,
+                payload: { ...definition, name: plainPrivateLabel('Renamed builders'), expectedRevision: 1, audience: { kind: 'team', teamId: team.id } } });
+            expect(explicitUnchangedAudience.statusCode).toBe(200);
+            const omittedAudience = await app.inject({ method: 'POST', url: '/v1/machines/pools/update', headers,
+                payload: { ...definition, name: plainPrivateLabel('Renamed again'), expectedRevision: 2 } });
+            expect(omittedAudience.statusCode).toBe(200);
+            expect(omittedAudience.json().pool.audience).toEqual(explicitUnchangedAudience.json().pool.audience);
+            const before = await db.account.findUniqueOrThrow({ where: { id: otherAccountId }, select: { seq: true } });
+            const withdrawn = await app.inject({ method: 'POST', url: '/v1/machines/pools/update', headers,
+                payload: { ...definition, expectedRevision: 3, audience: { kind: 'private' } } });
+            expect(withdrawn.statusCode).toBe(200);
+            const after = await db.account.findUniqueOrThrow({ where: { id: otherAccountId }, select: { seq: true } });
+            expect(after.seq).toBeGreaterThan(before.seq);
+            const hidden = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } });
+            expect(hidden.statusCode).toBe(404);
+            expect(hidden.json()).toEqual({ code: 'pool_not_found' });
+            expect((await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders, payload: {} })).json()).toEqual({ pools: [] });
+        });
+    });
+
+    it('projects exact member eligibility with one lookup and no Pool graph or presence read', async () => {
+        await seedAccounts();
+        let censuses = 0;
+        const presence = presenceOf([machineId]);
+        await withPoolRoutes(async app => {
+            for (let index = 0; index < 4; index++) {
+                const created = await app.inject({ method: 'POST', url: '/v1/machines/pools/create', headers, payload: {
+                    poolId: `72ca3a14-59d7-4aef-bcd3-589a8460554${index}`,
+                    name: plainPrivateLabel('Pool'), members: [{ machineId, priorityTier: 0, enabled: true }],
+                } });
+                expect(created.statusCode, created.body).toBe(200);
+            }
+            const memberMachineIds = [machineId, fallbackMachineId, foreignMachineId];
+            const read = (payload: object) => app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers, payload });
+            const statements = async () => {
+                const metric = await databaseQueryDurationHistogram.get();
+                return metric.values.find(sample => sample.metricName === `${metric.name}_count`)?.value ?? 0;
+            };
+            censuses = 0;
+            const beforeEmpty = await statements();
+            const empty = await read({ memberMachineIds: [], projection: 'eligibility' });
+            expect(empty.statusCode, empty.body).toBe(200);
+            expect(empty.json()).toEqual({ pools: [], memberEligibility: [] });
+            const requestOverhead = (await statements()) - beforeEmpty;
+            expect(censuses).toBe(0);
+
+            const before = await statements();
+            const combined = await read({ memberMachineIds });
+            expect(combined.statusCode, combined.body).toBe(200);
+            expect(MachinePoolListOutputV1Schema.parse(combined.json()).pools).toHaveLength(4);
+            expect((await statements()) - before).toBeGreaterThan(requestOverhead + 1);
+            expect(censuses).toBeGreaterThan(0);
+            censuses = 0;
+            const beforeEligibility = await statements();
+            const only = await read({ memberMachineIds, projection: 'eligibility' });
+            expect(only.statusCode, only.body).toBe(200);
+            expect((await statements()) - beforeEligibility).toBe(requestOverhead + 1);
+            expect(censuses).toBe(0);
+            expect(MachinePoolListOutputV1Schema.parse(only.json())).toEqual({ pools: [], memberEligibility: [
+                { machineId, eligible: true }, { machineId: fallbackMachineId, eligible: true },
+                { machineId: foreignMachineId, eligible: false, reason: 'not_owned_or_missing' },
+            ] });
+        }, { in: room => {
+            const adapter = presence.in(room);
+            return { fetchSockets: async () => { censuses++; return adapter.fetchSockets(); } };
+        } });
     });
 
     it("creates, lists, gets, resolves, updates and deletes one aggregate through the authenticated contract", async () => {
@@ -94,8 +408,8 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 headers,
                 payload: {
                     poolId,
-                    name: "  HTTP pool  ",
-                    description: "   ",
+                    name: plainPrivateLabel("HTTP pool"),
+                    description: null,
                     members: [
                         { machineId: fallbackMachineId, priorityTier: 3, enabled: true },
                         { machineId, priorityTier: 0, enabled: true },
@@ -106,8 +420,9 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
             expect(created.json()).toEqual({
                 pool: {
                     id: poolId,
-                    name: "HTTP pool",
+                    name: readLabel("HTTP pool"),
                     description: null,
+                    audience: { kind: 'private' },
                     revision: 0,
                     createdAt: expect.any(Number),
                     updatedAt: expect.any(Number),
@@ -117,6 +432,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                     ],
                 },
                 availability: { state: "known", enabledCount: 2, connectedCount: 1 },
+                access: { canManage: true, canResolve: true, canViewMembers: true },
             });
             expect(await db.machinePoolMember.count({ where: { poolId } })).toBe(2);
             expect(await countOwnerChanges()).toBe(1);
@@ -124,6 +440,14 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
             const listed = await app.inject({ method: "POST", url: "/v1/machines/pools/list", headers, payload: {} });
             expect(listed.statusCode).toBe(200);
             expect(listed.json()).toEqual({ pools: [created.json()] });
+
+            const eligibility = await app.inject({ method: "POST", url: "/v1/machines/pools/list", headers,
+                payload: { memberMachineIds: [machineId, "not-owned-or-missing"] } });
+            expect(eligibility.statusCode).toBe(200);
+            expect(eligibility.json()).toMatchObject({ memberEligibility: [
+                { machineId, eligible: true },
+                { machineId: "not-owned-or-missing", eligible: false, reason: "not_owned_or_missing" },
+            ] });
 
             const fetched = await app.inject({
                 method: "POST",
@@ -150,8 +474,8 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 payload: {
                     poolId,
                     expectedRevision: 0,
-                    name: "Renamed pool",
-                    description: "Primary then fallback",
+                    name: plainPrivateLabel("Renamed pool"),
+                    description: plainPrivateLabel("Primary then fallback"),
                     members: [{ machineId: fallbackMachineId, priorityTier: 0, enabled: true }],
                 },
             });
@@ -159,8 +483,8 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
             expect(updated.json()).toMatchObject({
                 pool: {
                     revision: 1,
-                    name: "Renamed pool",
-                    description: "Primary then fallback",
+                    name: readLabel("Renamed pool"),
+                    description: readLabel("Primary then fallback"),
                     members: [{ machineId: fallbackMachineId, priorityTier: 0, enabled: true, state: "offline" }],
                 },
                 availability: { state: "known", enabledCount: 1, connectedCount: 0 },
@@ -196,13 +520,13 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
         });
     });
 
-    it("settles a lost-response retry of the same create and delete without duplicating durable effects", async () => {
+    it("retries create and keeps a repeated delete opaque without duplicating durable effects", async () => {
         await seedAccounts();
 
         await withPoolRoutes(async (app) => {
             const payload = {
                 poolId,
-                name: "Retried pool",
+                name: plainPrivateLabel("Retried pool"),
                 members: [{ machineId, priorityTier: 0, enabled: true }],
             };
             const first = await app.inject({ method: "POST", url: "/v1/machines/pools/create", headers, payload });
@@ -219,12 +543,12 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 method: "POST",
                 url: "/v1/machines/pools/create",
                 headers,
-                payload: { ...payload, name: "Different definition" },
+                payload: { ...payload, name: plainPrivateLabel("Different definition") },
             });
             expect(diverged.statusCode).toBe(409);
             expect(diverged.json()).toMatchObject({
                 code: "pool_changed",
-                current: { pool: { name: "Retried pool", revision: 0 } },
+                current: { pool: { name: readLabel("Retried pool"), revision: 0 } },
             });
 
             for (const attempt of [0, 1]) {
@@ -234,8 +558,8 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                     headers,
                     payload: { poolId, expectedRevision: 0 },
                 });
-                expect(deleted.statusCode, `delete attempt ${attempt}`).toBe(200);
-                expect(deleted.json()).toEqual({ poolId, deleted: true });
+                expect(deleted.statusCode, `delete attempt ${attempt}`).toBe(attempt === 0 ? 200 : 404);
+                expect(deleted.json()).toEqual(attempt === 0 ? { poolId, deleted: true } : { code: "pool_not_found" });
             }
             expect(await countOwnerChanges()).toBe(1);
             expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } }))
@@ -251,7 +575,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 method: "POST",
                 url: "/v1/machines/pools/create",
                 headers,
-                payload: { poolId, name: "Guarded", members: [{ machineId, priorityTier: 0, enabled: true }] },
+                payload: { poolId, name: plainPrivateLabel("Guarded"), members: [{ machineId, priorityTier: 0, enabled: true }] },
             });
             await app.inject({
                 method: "POST",
@@ -260,7 +584,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 payload: {
                     poolId,
                     expectedRevision: 0,
-                    name: "Guarded v1",
+                    name: plainPrivateLabel("Guarded v1"),
                     members: [{ machineId, priorityTier: 1, enabled: true }],
                 },
             });
@@ -272,14 +596,14 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 payload: {
                     poolId,
                     expectedRevision: 0,
-                    name: "Stale writer",
+                    name: plainPrivateLabel("Stale writer"),
                     members: [{ machineId, priorityTier: 9, enabled: false }],
                 },
             });
             expect(staleUpdate.statusCode).toBe(409);
             expect(staleUpdate.json()).toMatchObject({
                 code: "pool_changed",
-                current: { pool: { name: "Guarded v1", revision: 1 } },
+                current: { pool: { name: readLabel("Guarded v1"), revision: 1 } },
             });
 
             const staleDelete = await app.inject({
@@ -298,7 +622,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 payload: {
                     poolId,
                     expectedRevision: 1,
-                    name: "Must roll back",
+                    name: plainPrivateLabel("Must roll back"),
                     members: [
                         { machineId: fallbackMachineId, priorityTier: 0, enabled: true },
                         { machineId: foreignMachineId, priorityTier: 1, enabled: true },
@@ -315,7 +639,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 where: { id: poolId },
                 include: { members: true },
             });
-            expect(unchanged).toMatchObject({ name: "Guarded v1", revision: 1 });
+            expect(unchanged).toMatchObject({ name: storedPlainPrivateLabel("Guarded v1"), revision: 1 });
             expect(unchanged.members).toEqual([
                 expect.objectContaining({ machineId, priorityTier: 1, enabled: true }),
             ]);
@@ -340,7 +664,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 method: "POST",
                 url: "/v1/machines/pools/create",
                 headers: otherHeaders,
-                payload: { poolId, name: "Private pool", members: [] },
+                payload: { poolId, name: plainPrivateLabel("Private pool"), members: [] },
             });
             expect(foreign.statusCode).toBe(200);
 
@@ -356,7 +680,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 method: "POST",
                 url: "/v1/machines/pools/create",
                 headers,
-                payload: { poolId, name: "Mine now", members: [] },
+                payload: { poolId, name: plainPrivateLabel("Mine now"), members: [] },
             });
             expect(collision.statusCode).toBe(409);
             // The nondisclosing conflict carries no data owned by the other Account.
@@ -366,7 +690,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 method: "POST",
                 url: "/v1/machines/pools/update",
                 headers,
-                payload: { poolId, expectedRevision: 0, name: "Hijacked", members: [] },
+                payload: { poolId, expectedRevision: 0, name: plainPrivateLabel("Hijacked"), members: [] },
             });
             expect(hijack.statusCode).toBe(404);
             expect(hijack.json()).toEqual({ code: "pool_not_found" });
@@ -386,11 +710,11 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 headers,
                 payload: { poolId, expectedRevision: 0 },
             });
-            expect(destroy.statusCode).toBe(200);
-            expect(destroy.json()).toEqual({ poolId, deleted: true });
+            expect(destroy.statusCode).toBe(404);
+            expect(destroy.json()).toEqual({ code: "pool_not_found" });
 
             expect(await db.machinePool.findUniqueOrThrow({ where: { id: poolId } }))
-                .toMatchObject({ accountId: otherAccountId, name: "Private pool" });
+                .toMatchObject({ accountId: otherAccountId, name: storedPlainPrivateLabel("Private pool") });
             expect(await countOwnerChanges()).toBe(0);
         });
     });
@@ -414,7 +738,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 headers,
                 payload: {
                     poolId,
-                    name: "Unknown field",
+                    name: plainPrivateLabel("Unknown field"),
                     accountId: otherAccountId,
                     members: [{ machineId, priorityTier: 0, enabled: true }],
                 },
@@ -428,7 +752,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 headers,
                 payload: {
                     poolId,
-                    name: "Unknown member field",
+                    name: plainPrivateLabel("Unknown member field"),
                     members: [{ machineId, priorityTier: 0, enabled: true, weight: 5 }],
                 },
             });
@@ -440,7 +764,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 headers,
                 payload: {
                     poolId,
-                    name: "Duplicate member",
+                    name: plainPrivateLabel("Duplicate member"),
                     members: [
                         { machineId, priorityTier: 0, enabled: true },
                         { machineId, priorityTier: 1, enabled: true },
@@ -453,7 +777,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 method: "POST",
                 url: "/v1/machines/pools/create",
                 headers,
-                payload: { poolId, name: "   ", members: [] },
+                payload: { poolId, name: { content: { t: "encrypted", c: "malformed" }, recipients: [] }, members: [] },
             });
             expect(blankName.statusCode).toBe(400);
 
@@ -478,14 +802,14 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 method: "POST",
                 url: "/v1/machines/pools/create",
                 headers,
-                payload: { poolId, name: "Owned", members: [{ machineId, priorityTier: 0, enabled: true }] },
+                payload: { poolId, name: plainPrivateLabel("Owned"), members: [{ machineId, priorityTier: 0, enabled: true }] },
             });
 
             for (const [url, payload] of [
                 ["/v1/machines/pools/list", {}],
                 ["/v1/machines/pools/get", { poolId }],
-                ["/v1/machines/pools/create", { poolId, name: "Anonymous", members: [] }],
-                ["/v1/machines/pools/update", { poolId, expectedRevision: 0, name: "Anonymous", members: [] }],
+                ["/v1/machines/pools/create", { poolId, name: plainPrivateLabel("Anonymous"), members: [] }],
+                ["/v1/machines/pools/update", { poolId, expectedRevision: 0, name: plainPrivateLabel("Anonymous"), members: [] }],
                 ["/v1/machines/pools/delete", { poolId, expectedRevision: 0 }],
                 ["/v1/machines/pools/resolve", { poolId, requestKey: "anonymous" }],
             ] as const) {
@@ -494,7 +818,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
             }
 
             expect(await db.machinePool.findUniqueOrThrow({ where: { id: poolId }, include: { members: true } }))
-                .toMatchObject({ name: "Owned", revision: 0, members: [expect.objectContaining({ machineId })] });
+                .toMatchObject({ name: storedPlainPrivateLabel("Owned"), revision: 0, members: [expect.objectContaining({ machineId })] });
             expect(await countOwnerChanges()).toBe(1);
         });
     });
@@ -507,7 +831,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 method: "POST",
                 url: "/v1/machines/pools/create",
                 headers,
-                payload: { poolId, name: "Existing", members: [{ machineId, priorityTier: 0, enabled: true }] },
+                payload: { poolId, name: plainPrivateLabel("Existing"), members: [{ machineId, priorityTier: 0, enabled: true }] },
             });
 
             process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = "0";
@@ -522,7 +846,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
                 headers,
                 payload: {
                     poolId: "6e8b8e8f-6b1a-4c53-9f0b-6bd47a58f4d2",
-                    name: "Blocked",
+                    name: plainPrivateLabel("Blocked"),
                     members: [],
                 },
             });
@@ -537,7 +861,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
             expect(destroyed.statusCode).toBe(404);
 
             expect(await db.machinePool.count({ where: { accountId } })).toBe(1);
-            expect(await db.machinePool.findUniqueOrThrow({ where: { id: poolId } })).toMatchObject({ name: "Existing" });
+            expect(await db.machinePool.findUniqueOrThrow({ where: { id: poolId } })).toMatchObject({ name: storedPlainPrivateLabel("Existing") });
             expect(await countOwnerChanges()).toBe(1);
         });
     });

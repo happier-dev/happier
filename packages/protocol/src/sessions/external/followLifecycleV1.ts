@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   buildLinkedExternalSessionMetadataV1,
@@ -106,7 +106,7 @@ export type ExternalSessionsAutoLinkSourcePolicyIdentityV1 = Readonly<{
   sourcePolicyId: ExternalSessionsAutoLinkSourcePolicyIdV1;
 }>;
 
-const ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema = lazyZodSchema(() => z.strictObject({
+export const ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: ExternalSessionsMachineIdV1Schema,
   qualifiedIdentity: LinkedExternalSessionQualifiedIdentityV1Schema,
   sourcePolicyId: ExternalSessionsAutoLinkSourcePolicyIdV1Schema,

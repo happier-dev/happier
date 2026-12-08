@@ -49,6 +49,8 @@ export function settleQualifiedConnectedAccountCredentialMetadata(
             | undefined;
         incoming: QualifiedConnectedAccountCredentialMetadataV4;
         allowProviderIdentityChange: boolean;
+        /** Refresh may retain authentication evidence, but never replace or manufacture it. */
+        preserveAuthenticationProvenance?: boolean;
     }>,
 ):
     | Readonly<{
@@ -56,24 +58,27 @@ export function settleQualifiedConnectedAccountCredentialMetadata(
         metadata: QualifiedConnectedAccountCredentialMetadataV4;
     }>
     | Readonly<{ status: "provider_identity_mismatch" }> {
-    if (
-        !params.allowProviderIdentityChange
-        && settlesChangedEstablishedIdentity({
-            current: params.current?.providerIdentity,
-            incoming: params.incoming.providerIdentity,
-        })
-    ) {
+    const changedIdentity = settlesChangedEstablishedIdentity({
+        current: params.current?.providerIdentity,
+        incoming: params.incoming.providerIdentity,
+    });
+    if (!params.allowProviderIdentityChange && changedIdentity) {
         return { status: "provider_identity_mismatch" };
     }
     const providerIdentity = mergeProviderIdentity(
         params.current?.providerIdentity,
         params.incoming.providerIdentity,
     );
+    const { authenticationProvenance: incomingProvenance, ...presentation } = params.incoming;
+    const authenticationProvenance = params.preserveAuthenticationProvenance
+        ? params.current?.authenticationProvenance
+        : incomingProvenance;
     return {
         status: "settled",
         metadata: {
-            ...params.incoming,
+            ...presentation,
             ...(providerIdentity ? { providerIdentity } : {}),
+            ...(authenticationProvenance ? { authenticationProvenance } : {}),
         },
     };
 }

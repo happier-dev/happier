@@ -7,7 +7,7 @@ import {
 } from '@/sync/ops';
 import {
     storage,
-    useSessions,
+    useIsDataReady,
     useSessionProjectScmInFlightOperation,
     useSessionProjectScmSnapshot,
     useSessionRpcAvailabilityState,
@@ -24,7 +24,8 @@ import { evaluateScmOperationPreflight } from '@/scm/core/operationPolicy';
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { runScmOperationWithGitIndexLockRecovery } from '@/scm/operations/gitIndexLockRecovery';
 import { withSessionProjectScmOperationLock } from '@/scm/operations/withOperationLock';
-import { isScmActionNotRun } from '@/sync/ops/scm/scmActionInvocation';
+import { isScmActionNotRun, readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
+import { alertScmOperationFailure } from '@/scm/operations/scmDaemonUnavailableAlert';
 import { reportSessionScmOperation, trackBlockedScmOperation } from '@/scm/operations/reporting';
 import { tracking } from '@/track';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -124,8 +125,7 @@ export function SessionCommitDetailsView(props: SessionCommitDetailsViewProps) {
         resetKey: `${sessionId}:${sha}`,
     });
 
-    const sessions = useSessions();
-    const isStorageReady = sessions !== null;
+    const isStorageReady = useIsDataReady();
     const { sessionExists } = useSessionRpcAvailabilityState(sessionId, props.serverId);
     const sessionPath = useSessionWorkspacePath(sessionId, props.serverId);
 
@@ -254,11 +254,13 @@ export function SessionCommitDetailsView(props: SessionCommitDetailsViewProps) {
 
                     if (!response.success) {
                         const errorMessage = getScmUserFacingError({
+                            ...response,
                             errorCode: response.errorCode,
                             error: response.error,
                             fallback: response.error || t('files.commitDetails.revert.failed'),
                         });
                         reportSessionScmOperation({
+                            failure: readUiScmActionFailure(response) ?? undefined,
                             state: storage.getState(),
                             sessionId,
                             ...(props.serverId ? { serverId: props.serverId } : {}),
@@ -269,7 +271,7 @@ export function SessionCommitDetailsView(props: SessionCommitDetailsViewProps) {
                             surface: 'commit',
                             tracking,
                         });
-                        Modal.alert(t('common.error'), errorMessage);
+                        alertScmOperationFailure({ failure: readUiScmActionFailure(response), message: errorMessage });
                         return;
                     }
 
@@ -288,6 +290,7 @@ export function SessionCommitDetailsView(props: SessionCommitDetailsViewProps) {
                 } catch (err) {
                     const errorMessage = err instanceof Error ? err.message : t('files.commitDetails.revert.failed');
                     reportSessionScmOperation({
+                        failure: readUiScmActionFailure(err) ?? undefined,
                         state: storage.getState(),
                         sessionId,
                         ...(props.serverId ? { serverId: props.serverId } : {}),
@@ -297,7 +300,7 @@ export function SessionCommitDetailsView(props: SessionCommitDetailsViewProps) {
                         surface: 'commit',
                         tracking,
                     });
-                    Modal.alert(t('common.error'), errorMessage);
+                    alertScmOperationFailure({ failure: readUiScmActionFailure(err), message: errorMessage });
                 } finally {
                     setIsReverting(false);
                 }
@@ -337,7 +340,7 @@ export function SessionCommitDetailsView(props: SessionCommitDetailsViewProps) {
     }
 
     return (
-        <View style={[styles.container, { backgroundColor: theme.colors.surface.base, position: 'relative' }]}>
+        <View style={[styles.container, { position: 'relative' }]}>
             <ScmCommitDetailsHeader
                 sha={sha}
                 commit={commitEntry}
@@ -405,6 +408,5 @@ export function SessionCommitDetailsView(props: SessionCommitDetailsViewProps) {
 const styles = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.surface.base,
     },
 }));

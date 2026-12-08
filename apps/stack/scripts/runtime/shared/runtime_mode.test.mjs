@@ -44,6 +44,20 @@ test('resolveStackRuntimeMode lets --runtime override source env mode', () => {
   assert.equal(resolved.source, 'flag');
 });
 
+test('--runtime follows an active source snapshot while --runtime=built still selects a built snapshot', () => {
+  const activeRuntimeState = {
+    runtimeSnapshotId: null,
+    sourceRuntimeIdentities: { daemon: { selected: 'loaded-source', loaded: 'loaded-source' } },
+  };
+  assert.deepEqual(resolveStackRuntimeMode({ argv: ['--runtime'], env: {}, activeRuntimeState }),
+    { mode: 'source-snapshot', source: 'flag' });
+  assert.deepEqual(resolveStackRuntimeMode({ argv: ['--runtime=built'], env: {}, activeRuntimeState }),
+    { mode: 'require', source: 'flag' });
+  assert.deepEqual(resolveStackRuntimeMode({ argv: ['--runtime'], env: {}, activeRuntimeState: {
+    sourceRuntimeIdentities: { server: { selected: 'server-source', loaded: 'server-source' } },
+  } }), { mode: 'require', source: 'flag' });
+});
+
 test('resolveStackRuntimeMode lets --source override prefer env mode', () => {
   const resolved = resolveStackRuntimeMode({
     argv: ['--source'],
@@ -94,4 +108,12 @@ test('hasExplicitStackRuntimeModeArg detects source/runtime flags', () => {
   assert.equal(hasExplicitStackRuntimeModeArg(['status', '--json']), false);
   assert.equal(hasExplicitStackRuntimeModeArg(['status', '--runtime', '--json']), true);
   assert.equal(hasExplicitStackRuntimeModeArg(['status', '--source', '--json']), true);
+});
+
+test('committed mode is live mode on a committed worktree; an explicit runtime flag leaves it', () => {
+  const env = { HAPPIER_STACK_RUNTIME_MODE: 'committed' };
+  assert.deepEqual(resolveStackRuntimeMode({ env }), { mode: 'source', source: 'env', committed: true });
+  assert.deepEqual(resolveStackRuntimeMode({ argv: ['--source'], env }), { mode: 'source', source: 'flag', committed: true });
+  assert.deepEqual(resolveStackRuntimeMode({ argv: ['--runtime=source'], env }), { mode: 'source-snapshot', source: 'flag' });
+  assert.deepEqual(resolveStackRuntimeMode({ argv: ['--runtime=built'], env }), { mode: 'require', source: 'flag' });
 });

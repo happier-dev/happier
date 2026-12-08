@@ -1,18 +1,22 @@
+import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
 import { type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { type AutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/automations/event';
 import { type ParsedPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/v2';
+import { readAutomationEligibleEventContributionV1, type AutomationEligibleEventContributionV1 } from '@happier-dev/protocol/plugins/contributions/events';
 
+import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import { resolveCurrentPluginDeclarationTx } from "@/app/plugins/availability/currentDeclaration";
-import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
 import { readCurrentPluginWebhookEndpointTargetTxV1 } from "@/app/plugins/webhooks/endpointStore";
 import type { Tx } from "@/storage/inTx";
-import { persistentMachineWhere } from "@/app/machines/machineSelection";
 
 export type AutomationEventCallerV1 = Readonly<{
     pluginId: string;
     machineId: string;
     machineInstallationId: string;
     materializationId: string;
+    /** Derived from the verified admitted requester root, never HTTP input. */
+    materializationAccountId?: string;
     /** Durable host-stamped source custody. */
     sourceCustody: PluginSourceCustodyV1;
 }>;
@@ -31,23 +35,16 @@ function fail(code: AutomationEventCurrentnessError["code"]): never {
     throw new AutomationEventCurrentnessError(code);
 }
 
-type ParsedAutomationEventContributionV1 = Extract<
-    ParsedPluginManifestV2["contributes"]["events"][number],
-    { kind: "event" }
->;
-
-export type CurrentAutomationEventContributionV1 = Readonly<
-    Omit<ParsedAutomationEventContributionV1, "automation"> & {
-        automation: NonNullable<ParsedAutomationEventContributionV1["automation"]>;
-    }
->;
+export type CurrentAutomationEventContributionV1 = AutomationEligibleEventContributionV1 & Readonly<{
+    subjectKinds?: readonly PluginSubjectKindContributionV1[];
+}>;
 
 /**
  * The current Event declaration is the one source of truth for whether a
  * durable-push source is declared and which webhook contribution it names.
  */
 export function readCurrentAutomationEventDurablePushWebhookContributionV1(
-    event: ParsedAutomationEventContributionV1,
+    event: CurrentAutomationEventContributionV1,
 ): Readonly<{ pluginId: string; localId: string }> | null {
     const source = event.automation?.source;
     if (
@@ -81,11 +78,13 @@ export async function readCurrentAutomationEventDurablePushEndpointTargetTxV1(pa
     webhookEndpointId: string;
     caller: AutomationEventCallerV1;
     callerVersion: string;
+    purpose?: "delivery" | "observation";
 }>) {
     return await readCurrentPluginWebhookEndpointTargetTxV1({
         tx: params.tx,
         accountId: params.accountId,
         webhookEndpointId: params.webhookEndpointId,
+        ...(params.purpose === undefined ? {} : { purpose: params.purpose }),
         target: {
             pluginId: params.caller.pluginId,
             machineId: params.caller.machineId,
@@ -96,38 +95,15 @@ export async function readCurrentAutomationEventDurablePushEndpointTargetTxV1(pa
     });
 }
 
-export async function isCurrentAutomationEventDurablePushEndpointTargetTxV1(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    webhookEndpointId: string;
-    caller: AutomationEventCallerV1;
-    callerVersion: string;
-}>): Promise<boolean> {
-    return (await readCurrentAutomationEventDurablePushEndpointTargetTxV1(params)) !== null;
-}
-
-function resolveCurrentAutomationEventContributionFromManifest(params: Readonly<{
+export function resolveCurrentAutomationEventContributionFromManifest(params: Readonly<{
     manifest: ParsedPluginManifestV2;
     eventLocalId: string;
     sourceContractVersion?: number;
 }>): CurrentAutomationEventContributionV1 {
-    const event = params.manifest.contributes.events.find(
-        (candidate): candidate is ParsedAutomationEventContributionV1 => (
-            candidate.kind === "event" && candidate.id === params.eventLocalId
-        ),
-    );
-    const automation = event?.automation;
-    if (
-        !event
-        || event.kind !== "event"
-        || !automation
-        || automation.eligible !== true
-        || (
-            params.sourceContractVersion !== undefined
-            && automation.source.sourceContractVersion !== params.sourceContractVersion
-        )
-    ) fail("event_contribution_not_current");
-    return { ...event, automation };
+    const event = readAutomationEligibleEventContributionV1({ events: params.manifest.contributes.events,
+        eventLocalId: params.eventLocalId, sourceContractVersion: params.sourceContractVersion });
+    if (!event) fail("event_contribution_not_current");
+    return { ...event, subjectKinds: params.manifest.contributes.subjectKinds };
 }
 
 /**
@@ -144,40 +120,29 @@ export async function assertCurrentAutomationEventCallerMaterializationTx(params
     tx: Tx;
     accountId: string;
     serverIdentityId: string;
-    caller: AutomationEventCallerV1;
+    caller: Omit<AutomationEventCallerV1, 'sourceCustody'>;
 }>): Promise<Readonly<{
     version: string;
+    pluginMaterializationRevision: bigint | null;
     eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
+    declarationIntent?: DeclarationIntentIdentity;
 }>> {
-    const row = await params.tx.pluginMachineMaterialization.findUnique({
-        where: {
-            machineId_materializationId: {
-                machineId: params.caller.machineId,
-                materializationId: params.caller.materializationId,
-            },
-            machine: persistentMachineWhere,
-        },
-        select: { accountId: true, pluginId: true, version: true },
-    });
-    if (
-        !row
-        || row.accountId !== params.accountId
-        || row.pluginId !== params.caller.pluginId
-    ) fail("caller_materialization_not_current");
-
+    const materializationAccountId = params.caller.materializationAccountId ?? params.accountId;
     const current = await resolveCurrentClaimablePluginMachineMaterializationTx({
         tx: params.tx,
-        accountId: params.accountId,
+        accountId: materializationAccountId,
         serverIdentityId: params.serverIdentityId,
         machineId: params.caller.machineId,
         machineInstallationId: params.caller.machineInstallationId,
         materializationId: params.caller.materializationId,
         pluginId: params.caller.pluginId,
-        version: row.version,
+        requirePersistentMachine: true,
     });
     if (current.kind !== "current") fail("caller_materialization_not_current");
     return {
         version: current.materialization.version,
+        pluginMaterializationRevision: current.pluginMaterializationRevision,
+        ...(current.declarationIntent ? { declarationIntent: current.declarationIntent } : {}),
         eventDeclarationRelease: {
             release: {
                 pluginId: current.materialization.pluginId,
@@ -190,11 +155,45 @@ export async function assertCurrentAutomationEventCallerMaterializationTx(params
     };
 }
 
+/**
+ * AM3/R25: whether this exact installed caller currently declares an Event
+ * that completes the admitted Action. The Event declaration owns that relation;
+ * a caller that is not current or declares no such Event does not qualify.
+ */
+export async function doesCurrentAutomationEventCallerCompleteActionTx(params: Readonly<{
+    tx: Tx;
+    serverIdentityId: string;
+    caller: Omit<AutomationEventCallerV1, 'sourceCustody' | 'materializationAccountId'> & Readonly<{ materializationAccountId: string }>;
+    actionId: string;
+    /** When given, only this Event may be the completing one. */
+    eventLocalId?: string;
+}>): Promise<boolean> {
+    try {
+        const current = await assertCurrentAutomationEventCallerMaterializationTx({ tx: params.tx,
+            accountId: params.caller.materializationAccountId, serverIdentityId: params.serverIdentityId, caller: params.caller });
+        const manifest = await resolveCurrentAutomationEventManifestTx({ tx: params.tx,
+            accountId: params.caller.materializationAccountId, pluginId: params.caller.pluginId, version: current.version,
+            machineId: params.caller.machineId, machineInstallationId: params.caller.machineInstallationId,
+            ...(current.declarationIntent
+                ? { prefetchedIntents: new Map([[params.caller.pluginId, current.declarationIntent]]) }
+                : {}) });
+        return manifest.contributes.events.some(event => event.kind === 'event'
+            && (params.eventLocalId === undefined || event.id === params.eventLocalId) && event.automation?.eligible === true
+            && event.automation.completesActionIds?.some(id => id === params.actionId) === true);
+    } catch (error) {
+        if (error instanceof AutomationEventCurrentnessError) return false;
+        throw error;
+    }
+}
+
 export async function resolveCurrentAutomationEventManifestTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     pluginId: string;
     version: string;
+    machineId: string;
+    machineInstallationId: string;
+    prefetchedIntents?: ReadonlyMap<string, DeclarationIntentIdentity | null>;
 }>): Promise<ParsedPluginManifestV2> {
     const declaration = await resolveCurrentPluginDeclarationTx(params);
     if (!declaration) fail("event_contribution_not_current");
@@ -211,8 +210,11 @@ export async function resolveCurrentAutomationEventContributionTx(params: Readon
     accountId: string;
     pluginId: string;
     version: string;
+    machineId: string;
+    machineInstallationId: string;
     eventLocalId: string;
     sourceContractVersion?: number;
+    prefetchedIntents?: ReadonlyMap<string, DeclarationIntentIdentity | null>;
 }>): Promise<CurrentAutomationEventContributionV1> {
     const manifest = await resolveCurrentAutomationEventManifestTx(params);
     return resolveCurrentAutomationEventContributionFromManifest({
@@ -234,6 +236,9 @@ export async function resolveCurrentAutomationEventContributionsTx(params: Reado
     accountId: string;
     pluginId: string;
     version: string;
+    machineId: string;
+    machineInstallationId: string;
+    prefetchedIntents?: ReadonlyMap<string, DeclarationIntentIdentity | null>;
     definitions: readonly Readonly<{
         eventLocalId: string;
         sourceContractVersion: number;

@@ -13,9 +13,9 @@ export function safeUrl(raw) {
   return (url.origin === 'http://relative.invalid' ? '' : url.origin) + redactPublicShareCapabilityUrl(url.pathname);
 }
 
-export function requestFingerprint(request, salt) {
+export function requestFingerprint(request, salt, semanticHeaders) {
   return createHash('sha256').update(salt).update(JSON.stringify([
-    request.method, request.url, request.postData ?? '', request.hasPostData ?? false,
+    request.method, request.url, request.postData ?? '', request.hasPostData ?? false, semanticHeaders,
   ])).digest('hex');
 }
 
@@ -39,6 +39,8 @@ export function networkRouteClass(endpoint, method = 'GET') {
       'access-context', 'query', 'responsibility', 'read-batch'].includes(segment)) return 'session-fixed-route';
     return method === 'GET' ? 'session-exact' : 'other';
   }
+  if (method === 'GET' && path === '/v1/machines') return 'machine-list';
+  if (method === 'GET' && path === '/v1/artifacts') return 'artifact-list';
   if (method === 'GET' && /^\/v1\/machines\/[^/]+$/.test(path)) return 'machine-exact';
   return 'other';
 }
@@ -93,7 +95,7 @@ export function summarizeNetwork(input, { startMs = -Infinity, endMs = Infinity 
 
 const sumBytes = (left, right) => Number.isFinite(left) && left >= 0 && Number.isFinite(right) && right >= 0 ? left + right : null;
 const socketFamilies = new Set(['update', 'ephemeral', 'rpc-call', 'rpc-request', 'rpc-response', 'rpc-register', 'rpc-registered', 'rpc-error', 'session-alive', 'machine-alive']);
-const socketTypes = new Set(['new-message', 'message-updated', 'transcript-stream-segment', 'transcript-stream-segment-delta', 'session-personal-event', 'new-session', 'update-session', 'delete-session', 'update-machine', 'new-machine', 'delete-machine', 'update-account', 'pending-changed', 'session-organization-changed', 'activity', 'usage', 'machine-activity', 'session-runtime', 'session-list-changed']);
+const socketTypes = new Set(['new-message', 'message-updated', 'transcript-stream-segment', 'transcript-stream-segment-delta', 'session-personal-event', 'new-session', 'update-session', 'delete-session', 'update-machine', 'new-machine', 'delete-machine', 'update-account', 'pending-changed', 'session-organization-changed', 'activity', 'usage', 'machine-activity', 'session-runtime', 'session-list-changed', 'account-change']);
 
 // Socket.IO protocol v5 inside an Engine.IO message. Inspect only the JSON
 // header; never retain args or reconstruct binary attachments as content.
@@ -200,7 +202,7 @@ export const frameKey = frame => JSON.stringify([frame.scriptId, frame.url, fram
 
 const logFields = new Set(['phase', 'module', 'elapsedMs', 'durationMs', 'responseTime', 'requestId', 'reqId', 'spanId',
   'parentSpanId', 'method', 'rpcMethod', 'route', 'statusCode', 'status', 'stage', 'actionId', 'code', 'url',
-  'transactionClass', 'sqlState']);
+  'transactionClass', 'sqlState', 'sqliteStatementAttempts']);
 
 const stripLogPrefix = raw => raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\[server\]\s*\[[^\]]+\]\s*/, '');
 export const isLogRecordStart = raw => {
@@ -211,15 +213,215 @@ export const isLogRecordStart = raw => {
 
 const projectLogField = (key, value) => {
   if (!logFields.has(key) || !['string', 'number', 'boolean'].includes(typeof value)) return undefined;
+  if (key === 'sqliteStatementAttempts') return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
   if (key === 'url' || key === 'route') return typeof value === 'string' ? safeUrl(value) : undefined;
   return value;
 };
 
+function readJourneyModule(prefix) {
+  if (prefix.includes('[Session launch] Phase timing')
+      || prefix.includes('[DAEMON RUN] Spawn preparation phase')) return 'session-launch';
+  if (prefix.includes('] Startup phase ') || prefix.includes('[NativeAgentSession] Open phase')) return 'session-runtime';
+  if (prefix.includes('[NativeAgentSession] Turn phase')) return 'session-turn';
+  if (prefix.includes('[WORKFLOW] Run phase')) return 'workflow-run';
+}
+
+function isHomeInputJourney(record) {
+  return record.module === 'session-input-journey' && record.phase === 'home_pending_input_accepted';
+}
+
+function projectJourneyPhase(module, atMs, event) {
+  if (typeof event.phase !== 'string' || !/^[a-z][a-z0-9_.-]*$/.test(event.phase)) return;
+  const phase = { module, atMs, phase: event.phase };
+  for (const key of ['sessionId', 'operationId', 'localId', 'turnId', 'runId']) {
+    const value = event[key];
+    if (typeof value === 'string' && /^[a-zA-Z0-9:_-]+$/.test(value)) phase[key] = value;
+  }
+  for (const key of ['startedAtMs', 'durationMs', 'elapsedMs']) {
+    if (Number.isFinite(event[key]) && event[key] >= 0) phase[key] = event[key];
+  }
+  if (event.status === 'completed' || event.status === 'failed') phase.status = event.status;
+  return phase;
+}
+
+const JOURNEY_GAP_LIMIT_MS = 100;
+const JOURNEY_FREEZE_LIMIT_MS = 500;
+const JOURNEY_BOUNDARY_PHASES = new Set([
+  'ui_start_to_acceptance', 'mutation_applied', 'runner_wait_for_webhook', 'runner_webhook',
+]);
+const JOURNEY_REQUIRED_BOUNDARIES = {
+  'session-creation': [
+    ['ui_start_to_acceptance', 'action_invoked'],
+    ['first_assistant_text'],
+  ],
+  'session-turn': [['ui_delivery_decision'], ['first_assistant_text']],
+  'workflow-run': [['ui_dispatch'], ['first_assistant_text']],
+  'settings-save': [['mutation_prepared'], ['mutation_applied']],
+  'machine-picker': [['picker_ready']],
+};
+const isFreezeOperation = value => typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(value);
+
+function projectHomeFreeze(atMs, durationMs, httpRoutes, socketEvents) {
+  const routes = Array.isArray(httpRoutes) ? httpRoutes : [];
+  const events = Array.isArray(socketEvents) ? socketEvents : [];
+  // Fastify and Socket.IO provide registered names. Accept templates and event labels only.
+  const operations = [...new Set([
+    ...routes.flatMap(row => typeof row?.route === 'string' && /^\/[a-zA-Z0-9_/:.*-]*$/.test(row.route) ? [`HTTP ${row.route}`] : []),
+    ...events.flatMap(row => isFreezeOperation(row?.event) ? [`socket ${row.event}`] : []),
+  ])];
+  const operation = routes.length && events.length ? 'home_http_and_socket' :
+    routes.length ? 'home_http' : events.length ? 'home_socket' : 'home_request';
+  return { atMs, module: 'event-loop-freeze', processRole: 'home', operation, maxDelayMs: durationMs, sampleStartedAtMs: atMs - durationMs,
+    ...(operations.length ? { operations } : {}) };
+}
+
+function readJourneyInterval(span) {
+  const durationMs = span.durationMs ?? 0;
+  const startMs = span.startedAtMs ?? span.atMs - durationMs;
+  const endMs = span.startedAtMs !== undefined && span.durationMs !== undefined ? startMs + durationMs : span.atMs;
+  return { startMs, endMs, phase: span.phase };
+}
+
+function summarizeJourneyCoverage({ kind, spans }, freezes) {
+  const phases = new Set(spans.map(span => span.phase));
+  const missingBoundaries = JOURNEY_REQUIRED_BOUNDARIES[kind]
+    .filter(boundary => !boundary.some(phase => phases.has(phase)))
+    .map(([preferredPhase]) => preferredPhase);
+  const intervals = spans.flatMap(span => {
+    const { startMs, endMs, phase } = readJourneyInterval(span);
+    // Aggregate waits bracket individual stages and expose holes between them.
+    if (JOURNEY_BOUNDARY_PHASES.has(phase)) {
+      return [
+        { startMs, endMs: startMs, phase: `${phase}_start` },
+        { startMs: endMs, endMs, phase },
+      ];
+    }
+    return [{ startMs, endMs, phase }];
+  }).sort((left, right) => left.startMs - right.startMs);
+  const gaps = [];
+  let previous = intervals[0];
+  for (const interval of intervals.slice(1)) {
+    const durationMs = interval.startMs - previous.endMs;
+    if (durationMs > JOURNEY_GAP_LIMIT_MS) {
+      gaps.push({ startMs: previous.endMs, endMs: interval.startMs, durationMs,
+        before: previous.phase, after: interval.phase });
+    }
+    if (interval.endMs >= previous.endMs) previous = interval;
+  }
+  const startMs = intervals[0].startMs;
+  const endMs = previous.endMs;
+  return {
+    startMs, endMs, gaps, missingBoundaries,
+    status: gaps.length || missingBoundaries.length ? 'INCOMPLETE' : 'NO_GAPS',
+    // These are process observations in the window, not per-request causality.
+    freezes: freezes.filter(record => freezeSampleOverlaps(record, startMs, endMs)),
+  };
+}
+
+// A freeze's report can arrive after the measured action completed. Join only
+// when the producer's actual sampling window overlaps. Earlier logs have
+// point observations because they did not carry a sample start.
+function freezeSampleOverlaps({ atMs, sampleStartedAtMs }, startMs, endMs) {
+  const validStart = Number.isFinite(sampleStartedAtMs) && sampleStartedAtMs <= atMs;
+  return atMs >= startMs && (validStart ? sampleStartedAtMs : atMs) <= endMs;
+}
+
+export function shouldIncludeLogRecord(record, startMs, endMs) {
+  return record.module === 'event-loop-freeze'
+    ? freezeSampleOverlaps(record, startMs, endMs)
+    : record.atMs >= startMs && record.atMs <= endMs;
+}
+
+export function formatJourneyGap(kind, gap) {
+  return `${kind}: unattributed gap ${gap.durationMs} ms between ${gap.before} and ${gap.after}`;
+}
+
+export function summarizeJourneyPhases(records) {
+  const operationBySession = new Map();
+  for (const { module, sessionId, operationId } of records) {
+    if (module !== 'session-launch' || !sessionId || !operationId) continue;
+    if (!operationBySession.has(sessionId)) operationBySession.set(sessionId, operationId);
+    else if (operationBySession.get(sessionId) !== operationId) operationBySession.set(sessionId, null);
+  }
+  const operationByInitialInput = new Map();
+  for (const { module, phase, sessionId, localId } of records) {
+    if (module !== 'session-launch' || phase !== 'spawn_initial_input_admission' || !sessionId || !localId) continue;
+    const operationId = operationBySession.get(sessionId);
+    if (operationId) operationByInitialInput.set(JSON.stringify([sessionId, localId]), operationId);
+  }
+  const runByInput = new Map();
+  for (const { module, phase, sessionId, localId, runId } of records) {
+    if (module !== 'workflow-run' || phase !== 'session_input_accepted' || !sessionId || !localId || !runId) continue;
+    const input = JSON.stringify([sessionId, localId]);
+    if (!runByInput.has(input)) runByInput.set(input, runId);
+    else if (runByInput.get(input) !== runId) runByInput.set(input, null);
+  }
+  const journeys = new Map();
+  for (const span of records) {
+    const { module, sessionId, operationId, localId, runId, actionRequestId, interactionId } = span;
+    let kind, identity;
+    if (module === 'session-turn' && sessionId && localId) {
+      const input = JSON.stringify([sessionId, localId]);
+      const operation = operationByInitialInput.get(input);
+      const workflow = runByInput.get(input);
+      if (workflow && !operation) {
+        kind = 'workflow-run';
+        identity = [workflow];
+      } else if (operation && !workflow) {
+        kind = 'session-creation';
+        identity = [operation];
+      } else {
+        kind = 'session-turn';
+        identity = [sessionId, localId];
+      }
+    } else if (module === 'workflow-run' && runId) {
+      kind = 'workflow-run';
+      identity = [runId];
+    } else if (module === 'settings-save' && actionRequestId) {
+      kind = 'settings-save';
+      identity = [actionRequestId];
+    } else if (module === 'machine-picker' && interactionId) {
+      kind = 'machine-picker';
+      identity = [interactionId];
+    } else if (module === 'session-launch' || module === 'session-runtime') {
+      const operation = operationId ?? operationBySession.get(sessionId);
+      if (!operation) continue;
+      kind = 'session-creation';
+      identity = [operation];
+    } else continue;
+    const key = JSON.stringify([kind, ...identity]);
+    if (!journeys.has(key)) journeys.set(key, { kind, identity, spans: [] });
+    journeys.get(key).spans.push(span);
+  }
+  const freezes = records.filter(record => record.module === 'event-loop-freeze' && record.maxDelayMs > JOURNEY_FREEZE_LIMIT_MS)
+    .map(({ atMs, processRole, operation, operations, maxDelayMs, sampleStartedAtMs }) => ({
+      atMs, processRole, operation, ...(operations?.length ? { operations } : {}), maxDelayMs,
+      ...(Number.isFinite(sampleStartedAtMs) ? { sampleStartedAtMs } : {}),
+    }))
+    .sort((left, right) => left.atMs - right.atMs);
+  return [...journeys.values()].map(journey => {
+    journey.spans.sort((left, right) => readJourneyInterval(left).startMs - readJourneyInterval(right).startMs);
+    return { ...journey, ...summarizeJourneyCoverage(journey, freezes) };
+  }).sort((left, right) => left.startMs - right.startMs);
+}
+
 export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) {
   const records = [];
-  let pretty;
-  const flush = () => { if (pretty) records.push(pretty); pretty = undefined; };
+  let pretty, prettyHomeInput, prettyHomeFreeze;
+  const flush = () => {
+    if (pretty) {
+      if (prettyHomeFreeze && pretty.module === 'runtime-metrics' && Number.isFinite(pretty.durationMs)) {
+        records.push(projectHomeFreeze(pretty.atMs, pretty.durationMs, pretty.httpRoutes, pretty.socketEvents));
+      } else if (prettyHomeInput && isHomeInputJourney(pretty)) {
+        const span = projectJourneyPhase('session-turn', pretty.atMs, pretty);
+        if (span) records.push(span);
+      } else if (!prettyHomeInput) records.push(pretty);
+    }
+    pretty = undefined;
+    prettyHomeInput = false;
+    prettyHomeFreeze = false;
+  };
   const project = record => Object.fromEntries(Object.entries(record).flatMap(([key, value]) => {
     const safe = key === 'atMs' ? value : projectLogField(key, value);
     return safe === undefined ? [] : [[key, safe]];
@@ -231,12 +433,40 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
     const brace = line.indexOf('{');
     if (brace >= 0) {
       try {
-        const event = JSON.parse(line.slice(brace));
+        const prefix = line.slice(0, brace);
+        const isFreeze = prefix.includes('[Event loop] Freeze detected');
+        const journeyModule = readJourneyModule(prefix);
+        const json = line.slice(brace);
+        // The host logger appends the bound Session after structured fields.
+        const hostedSuffix = isFreeze || journeyModule ? json.match(/\s+\[session ([^\]\r\n]+)\]$/) : null;
+        const event = JSON.parse(hostedSuffix ? json.slice(0, hostedSuffix.index) : json);
+        if (journeyModule === 'session-runtime' && event.sessionId === undefined && hostedSuffix) {
+          event.sessionId = hostedSuffix[1];
+        }
         const time = event.time ?? event.timestamp ?? iso ?? (date && clock ? `${date}T${clock}Z` : undefined);
         const atMs = typeof time === 'number' ? time : Date.parse(time) + (event.time === undefined && !event.timestamp && !iso && clock ? timezoneOffsetMinutes * 60000 : 0);
         if (Number.isFinite(atMs)) {
           flush();
           const record = project({ ...event, atMs });
+          if (isFreeze
+              && ['daemon', 'session-host'].includes(event.processRole)
+              && isFreezeOperation(event.operation)
+              && Number.isFinite(event.maxDelayMs)) {
+            const operations = Array.isArray(event.operations) ? event.operations.filter(isFreezeOperation) : [];
+            records.push({ atMs, module: 'event-loop-freeze', processRole: event.processRole,
+              operation: event.operation, ...(operations.length ? { operations } : {}), maxDelayMs: event.maxDelayMs,
+              ...(Number.isFinite(event.sampleStartedAtMs) ? { sampleStartedAtMs: event.sampleStartedAtMs } : {}) });
+            continue;
+          }
+          if (event.module === 'runtime-metrics' && event.msg === 'Long event-loop block' && Number.isFinite(event.durationMs)) {
+            records.push(projectHomeFreeze(atMs, event.durationMs, event.httpRoutes, event.socketEvents));
+            continue;
+          }
+          if (journeyModule || isHomeInputJourney(event)) {
+            const span = projectJourneyPhase(journeyModule ?? 'session-turn', atMs, event);
+            if (span) records.push(span);
+            continue;
+          }
           if (line.includes('[web-latency]')) record.module = 'web-latency';
           if (line.includes('[CONTROL SERVER]')) record.module = 'daemon-control';
           if (line.includes('[external-action-stage]')) record.module = 'external-action-stage';
@@ -253,12 +483,24 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
       const emittedAt = line.match(/\|\s*\[(\d+)\]\s*$/)?.[1];
       pretty = { atMs: emittedAt ? Number(emittedAt) : iso ? Date.parse(iso) : Date.parse(`${date}T${clock}Z`) + timezoneOffsetMinutes * 60000 };
       if (line.includes('[web-latency]')) pretty.module = 'web-latency';
+      prettyHomeInput = line.includes('[Session input] Pending admission');
+      prettyHomeFreeze = line.includes('Long event-loop block');
     } else if (pretty) {
       const match = line.replace(/^\[server\] \[[^\]]+\]\s*/, '').trim().match(/^"?([\w]+)"?:\s*(.*?)(?:,)?$/);
-      if (!match || !logFields.has(match[1])) continue;
+      if (!match) continue;
+      const key = match[1];
+      const isHomeIdentity = prettyHomeInput && (key === 'sessionId' || key === 'localId');
+      const isHomeOperation = prettyHomeFreeze && (key === 'route' || key === 'event');
+      if (!isHomeIdentity && !isHomeOperation && !logFields.has(key)) continue;
       try {
-        const value = projectLogField(match[1], JSON.parse(match[2].replace(/,$/, '')));
-        if (value !== undefined) pretty[match[1]] = value;
+        const field = JSON.parse(match[2].replace(/,$/, ''));
+        if (isHomeOperation) {
+          const operations = key === 'route' ? (pretty.httpRoutes ??= []) : (pretty.socketEvents ??= []);
+          operations.push({ [key]: field });
+          continue;
+        }
+        const value = isHomeIdentity ? field : projectLogField(key, field);
+        if (value !== undefined) pretty[key] = value;
       } catch { continue; }
     }
   }
@@ -268,7 +510,7 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
 
 export function summarizeLogs(input, { startMs, endMs, date } = {}) {
   const records = (typeof input === 'string' ? parseLogRecords(input, { date }) : input)
-    .filter(record => record.atMs >= startMs && record.atMs <= endMs);
+    .filter(record => shouldIncludeLogRecord(record, startMs, endMs));
   const dbPhases = records.filter(record => record.role !== 'daemon' && record.module === 'web-latency' && record.phase?.startsWith('db.'));
   const isTransactionPhase = record => record.phase === 'db.transaction' || record.phase.startsWith('db.transaction.');
   const transactions = dbPhases.filter(isTransactionPhase);
@@ -282,12 +524,17 @@ export function summarizeLogs(input, { startMs, endMs, date } = {}) {
   }
   const http = records.filter(record => record.role !== 'daemon' && record.module === 'web-latency' && record.phase?.startsWith('http.'))
     .map(record => ({ ...record, ...(byRequest.get(record.requestId) ?? { dbAttempts: 0, transactionPhases: 0 }) }));
-  return { records, http, db: { phaseRecords: dbPhases.length, transactionPhaseRecords: transactions.length,
-    attempts: queries.length, correlated: queries.filter(query => Boolean(query.requestId)).length },
-    daemon: records.filter(record => ['daemon-control', 'external-action-stage'].includes(record.module)) };
+  const sqlite = http.filter(request => Number.isSafeInteger(request.sqliteStatementAttempts));
+  const sqliteStatementAttempts = sqlite.length ? sqlite.reduce((total, request) => total + request.sqliteStatementAttempts, 0) : null;
+  const journeyPhases = summarizeJourneyPhases(records);
+  const journeyGaps = journeyPhases.flatMap(journey => journey.gaps.map(gap => formatJourneyGap(journey.kind, gap)));
+  return { records, http, journeyPhases, journeyGaps, db: { phaseRecords: dbPhases.length, transactionPhaseRecords: transactions.length,
+    attempts: queries.length, correlated: queries.filter(query => Boolean(query.requestId)).length,
+    sqliteStatementAttempts, sqliteRequestsWithObservedAttempts: sqlite.length },
+    daemon: records.filter(record => record.processRole !== 'home' && ['daemon-control', 'external-action-stage', 'event-loop-freeze'].includes(record.module)) };
 }
 
-function percentile(values, fraction) {
+export function percentile(values, fraction) {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)];
 }

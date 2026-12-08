@@ -15,15 +15,14 @@ import {
 } from './pendingSessionActivationRecovery';
 
 describe('pending session activation recovery', () => {
-  it('discovers later pages and requester custody while an owned receiver read is pending', async () => {
-    const firstReceiverRead = createDeferred();
+  it('discovers later pages and requester custody while another waiting Session has not settled', async () => {
+    const firstActivation = createDeferred();
     const effects: string[] = [];
     const recovery = createPendingSessionActivationRecovery({
       token: 'token',
-      activate: async input => { effects.push(`activate:${input.sessionId}`); },
-      visitOwnedSession: async sessionId => {
-        effects.push(`visit:${sessionId}`);
-        if (sessionId === 'first') await firstReceiverRead.promise;
+      activate: async input => {
+        if (input.sessionId === 'first') await firstActivation.promise;
+        effects.push(`activate:${input.sessionId}`);
       },
       recoverRequesterSessions: async () => { effects.push('requester'); },
       warn: vi.fn(),
@@ -37,47 +36,15 @@ describe('pending session activation recovery', () => {
     let recovered = false;
     const recovering = recovery.recoverAfterConnect().then(() => { recovered = true; });
     try {
-      await vi.waitFor(() => expect(effects).toEqual(expect.arrayContaining(['visit:first', 'visit:later', 'activate:later', 'requester'])));
+      await vi.waitFor(() => expect(effects).toEqual(expect.arrayContaining(['activate:later', 'requester'])));
       expect(effects).not.toContain('activate:first');
       expect(recovered).toBe(false);
     } finally {
-      firstReceiverRead.resolve();
+      firstActivation.resolve();
       await recovering;
     }
     expect(effects).toContain('activate:first');
     expect(recovered).toBe(true);
-  });
-  it('visits owned followed and running receivers while also exposing one owned inventory', async () => {
-    const visited: string[] = [];
-    const inventories: string[][] = [];
-    const activated: string[] = [];
-    const createRecovery = () => createPendingSessionActivationRecovery({
-      token: 'token',
-      activate: async input => { activated.push(input.sessionId); },
-      visitOwnedSession: async sessionId => { visited.push(sessionId); },
-      visitOwnedSessions: async sessions => { inventories.push(sessions.map(session => session.id)); },
-      warn: vi.fn(),
-      fetchSessionsPage: async () => ({
-        sessions: createSessionListResponseFixture([
-          createSessionRecordFixture({ id: 'held-reset', pendingCount: 1 }),
-          createSessionRecordFixture({ id: 'idle-follow', pendingCount: 0, active: false }),
-          createSessionRecordFixture({ id: 'active-running', pendingCount: 0, active: true }),
-          createSessionRecordFixture({ id: 'shared', pendingCount: 1, share: { accessLevel: 'view', canApprovePermissions: false } }),
-        ]).sessions,
-        hasNext: false, nextCursor: null,
-      }),
-    });
-    await createRecovery().recoverAfterConnect();
-    await createRecovery().recoverAfterConnect();
-    expect(visited).toEqual([
-      'held-reset', 'idle-follow', 'active-running',
-      'held-reset', 'idle-follow', 'active-running',
-    ]);
-    expect(inventories).toEqual([
-      ['held-reset', 'idle-follow', 'active-running'],
-      ['held-reset', 'idle-follow', 'active-running'],
-    ]);
-    expect(activated).toEqual([]);
   });
   it('routes live hints and the reconnect scan through one canonical activator', async () => {
     const activate = vi.fn(async (_input: PendingSessionActivationInput) => undefined);
@@ -142,8 +109,8 @@ describe('pending session activation recovery', () => {
     await recoverPendingSessionActivations({ token: 'token', activate, warn: vi.fn(), fetchSessionsPage });
 
     expect(fetchSessionsPage).toHaveBeenCalledTimes(2);
-    expect(fetchSessionsPage).toHaveBeenNthCalledWith(1, { token: 'token', limit: 200 });
-    expect(fetchSessionsPage).toHaveBeenNthCalledWith(2, { token: 'token', limit: 200, cursor: 'next' });
+    expect(fetchSessionsPage).toHaveBeenNthCalledWith(1, { token: 'token', limit: 200, pendingActivation: 'waiting' });
+    expect(fetchSessionsPage).toHaveBeenNthCalledWith(2, { token: 'token', limit: 200, pendingActivation: 'waiting', cursor: 'next' });
     expect(activate.mock.calls.map(([hint]) => hint)).toEqual([
       { sessionId: 'waiting-1', requestId: 'p1', pendingVersion: 3, source: 'scan' },
       { sessionId: 'waiting-unknown-target', requestId: 'po', pendingVersion: 4, source: 'scan' },

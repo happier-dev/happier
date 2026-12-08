@@ -1,11 +1,14 @@
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { isSessionAccessOwner, normalizeSessionAccessProjection } from './normalizeSessionAccessProjection';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { isSessionEncryptionModeAllowedByClientRequirement, type ClientEncryptionRequirement } from '@happier-dev/protocol/encryption/clientEncryptionRequirement';
-import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, admitReportedSessionMode } from '@happier-dev/sync-client';
 import type { V2SessionByIdResponse } from '@happier-dev/protocol/sessions/control/contract';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import type { SessionReadObservation } from './snapshotMembership';
 import type {
   SessionMetadataTupleMutationSnapshotV1,
 } from '@happier-dev/cli-common/sessionMetadata';
@@ -50,6 +53,7 @@ import {
   type SessionDataKeyHydrationResult,
 } from '@/sync/encryption/sessionDataKeyHydration';
 import type {
+  Encryption,
   EncryptionGenerationScope,
   EncryptionGenerationScopeAuthority,
 } from '@/sync/encryption/encryption';
@@ -60,22 +64,26 @@ import {
 } from '@/sync/domains/session/encryptedContentAvailability';
 import {
   AccountEncryptionCurrentnessReadinessError,
-  fetchAccountEncryptionCurrentness,
+  fetchOperationAccountEncryptionIdentity,
+  fetchAccountEncryptionIdentity,
 } from '@/sync/api/account/apiAccountEncryptionMode';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { SESSION_LIST_DOCUMENT_ADMISSION, type SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { SESSION_LIST_DOCUMENT_ADMISSION, buildSessionListRenderableFromSession, type SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildRenderableFromRowAndCache, createSessionListDocumentAdmission } from './sessionSnapshot';
 import { admitOpenedSessionListDisplayMetadata, admitOpenedSessionListAgentState, mergeSessionListDocumentObservations,
-  areSessionListDocumentAdmissionsEqual, type SessionListDocumentAdmission } from '@/sync/domains/session/sessionDocumentAdmission';
-import type { AgentStateOpenResult } from '@/sync/encryption/sessionEncryption';
+  areSessionListDocumentAdmissionsEqual, resolveSessionListDocumentAdmissionScopes,
+  type SessionListDocumentAdmission } from '@/sync/domains/session/sessionDocumentAdmission';
+import type { AgentStateOpenResult, SessionEncryption as SessionContentEncryption } from '@/sync/encryption/sessionEncryption';
 import { parsePlainSessionAgentStateResult } from './parsePlainSessionPayload';
-import { hasAuthoritativeSessionRouteData } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
-import { SessionDisplayProjectionV1Schema } from '@happier-dev/protocol';
-import { readSessionByIdHttp } from './sessionByIdHttp';
+import { SessionDisplayProjectionV1Schema } from '@happier-dev/protocol/sessions';
+import { readSessionByIdHttp, type SessionByIdHttpRead } from './sessionByIdHttp';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import type { ScopedBatchResolutionContext } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 type SessionEncryption = {
+  readonly historicalReadOnly?: boolean;
+  decryptSessionSnapshotStateResult?: SessionContentEncryption['decryptSessionSnapshotStateResult'];
   decryptAgentStateResult?: (version: number, value: string | null | undefined) => Promise<AgentStateOpenResult>;
   encryptRaw?: (payload: unknown) => Promise<string>;
   decryptRaw?: (ciphertext: string) => Promise<unknown>;
@@ -85,7 +93,8 @@ type SessionEncryption = {
 };
 
 export type SessionByIdEncryption = {
-  decryptEncryptionKey: (value: string) => Promise<Uint8Array | null>;
+  borrowAdmittedRotatedContentRoot?: Encryption['borrowAdmittedRotatedContentRoot'];
+  decryptEncryptionKey: Encryption['decryptEncryptionKey'];
   initializeSessions: (
     sessionKeys: Map<string, Uint8Array | null>,
     options?: import('@/sync/encryption/encryption').EncryptionScopeInput,
@@ -94,7 +103,7 @@ export type SessionByIdEncryption = {
   removeSessionEncryption?: (sessionId: string) => EncryptionGenerationScope | null | void;
 } & Partial<EncryptionGenerationScopeAuthority>;
 
-export type SessionByIdContentDemand = 'session' | 'encryption-context' | 'list-projection';
+export type SessionByIdContentDemand = 'session' | 'encryption-context' | 'list-projection' | 'list-display';
 
 type SessionDataKeyEnvelopeCache = Map<string, string>;
 
@@ -152,12 +161,18 @@ async function applySessionPublications(batch: readonly PendingSessionPublicatio
 }
 
 /** One slot is registered during physical delivery, before any asynchronous opening. */
-function createSessionPublication(destination: object, signal?: AbortSignal) {
+function createSessionPublication(destination: object, signal?: AbortSignal, listDisplay?: Readonly<{
+  serverId: string;
+  applyRows: ApplySessionListRows;
+  getCurrentRow?: (sessionId: string) => SessionListRenderableSession | null | undefined;
+}>) {
   let finish: ((entry: PendingSessionPublication | null) => void) | undefined;
   let publication: Promise<void> | undefined;
+  let publishedListRow: SessionListRenderableSession | undefined;
   const cancel = () => finish?.(null);
   signal?.addEventListener('abort', cancel, { once: true });
   return {
+    readListRow: () => publishedListRow,
     bind(chunk: ScopedBatchResolutionContext) {
       const prepared = new Promise<PendingSessionPublication | null>(resolve => { finish = resolve; });
       publication = chunk.publish(destination, prepared, applySessionPublications);
@@ -166,6 +181,18 @@ function createSessionPublication(destination: object, signal?: AbortSignal) {
     },
     async apply(entry: PendingSessionPublication): Promise<void> {
       if (signal?.aborted) { entry.resolve(false); return; }
+      // Display demand uses the same admitted key/document opener, but the
+      // existing row publication owns its output. It creates no Session carrier
+      // or full-publication receipt and emits no full-Session transition effects.
+      if (listDisplay && entry.kind === 'session') {
+        const session = entry.session;
+        publishedListRow = buildSessionListRenderableFromSession({ ...session,
+          presence: session.presence ?? (session.active ? 'online' : session.activeAt),
+        }, listDisplay.getCurrentRow?.(session.id) ?? undefined);
+        entry = { kind: 'list', projection: { serverId: listDisplay.serverId, row: publishedListRow },
+          applyRows: listDisplay.applyRows, isCurrent: entry.isCurrent, ensureCurrent: entry.ensureCurrent,
+          resolve: entry.resolve, reject: entry.reject };
+      }
       if (publication) { finish!(entry); await publication; }
       else await applySessionPublications([entry]);
     },
@@ -197,6 +224,18 @@ export type SessionByIdPrefetchedRead = Readonly<{
   detail: Readonly<{ status: number; body: unknown }>;
   turns?: Readonly<{ status: number; body: unknown }>;
 }>;
+
+/**
+ * The server's Session detail refusal when this credential does not satisfy a
+ * Team's authentication policy (403) or the Team's accepted method is
+ * unavailable at the Home (503). It concerns this one Session, never Account
+ * sign-in, so callers settle it per Session.
+ */
+export const SESSION_TEAM_AUTHENTICATION_REFUSAL_CODES = ['team_authentication_required', 'team_authentication_unavailable'] as const;
+export type SessionTeamAuthenticationRefusalCode = typeof SESSION_TEAM_AUTHENTICATION_REFUSAL_CODES[number];
+export function isSessionTeamAuthenticationRefusalCode(code: unknown): code is SessionTeamAuthenticationRefusalCode {
+  return (SESSION_TEAM_AUTHENTICATION_REFUSAL_CODES as readonly unknown[]).includes(code);
+}
 
 function isUnknownRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -295,7 +334,8 @@ async function fetchSessionTurnsProjection(params: Readonly<{
   }
 
   if (status < 200 || status >= 300) {
-    if (isAuthenticationResponseStatus(status)) throw createNotAuthenticatedError(status);
+    // A denied Session part is not a rejected Account credential.
+    if (status === 401) throw createNotAuthenticatedError(status);
     if (params.required && status >= 500) throw new RetryableServerResponseError(status, 'Session turns unavailable');
     return null;
   }
@@ -401,14 +441,17 @@ export async function fetchAndApplySessionById(params: Readonly<{
   prefetched?: SessionByIdPrefetchedRead;
   /** Exact access/list reconciliation and draft recovery can omit full Session hydration. */
   contentDemand?: SessionByIdContentDemand;
+  isHistoricalSessionDemandCurrent?: () => boolean;
   serverId?: string | null;
   credentials: AuthCredentials;
   /** Explicit bridge envelope: presence binds this read to a Session recipient. */
   sessionKey?: string | null;
-  accountCurrentness?: AccountEncryptionCurrentnessResponse;
-  accountMode?: AccountEncryptionCurrentnessResponse['mode'];
+  accountCurrentness?: AccountEncryptionIdentity;
+  readAccountMaterial?: Parameters<typeof readSessionLayout1OwnerMetadata>[0]['readAccountMaterial'];
+  accountMode?: AccountEncryptionIdentity['mode'];
   composerOptionsInput?: import('@happier-dev/protocol/embed').ComposerOptionsInputV1 | null;
-  fetchAccountCurrentness?: () => Promise<AccountEncryptionCurrentnessResponse>;
+  composerOptionsGrant?: import('@happier-dev/protocol/auth/apiTokenGrant').ApiTokenGrantV1 | null;
+  fetchAccountCurrentness?: () => Promise<AccountEncryptionIdentity>;
   /** Re-admit a finite witness withdrawn by transport loss before publication. */
   ensureAccountCurrentness?: () => Promise<void>;
   encryption: SessionByIdEncryption;
@@ -420,13 +463,19 @@ export async function fetchAndApplySessionById(params: Readonly<{
   applySessions: (sessions: Array<Omit<Session, 'presence'> & { presence?: 'online' | number }>) => void;
   applySessionListRows?: ApplySessionListRows;
   getExistingSession?: (sessionId: string) => Session | null | undefined;
+  /** Provenance reuse only; a tuple writer's raw CAS baseline stays independent. */
+  ownerMetadataProjectionBaseline?: Session[typeof SESSION_OWNER_METADATA_PROJECTION];
   getCurrentSessionListRenderable?: (sessionId: string) => SessionListRenderableSession | null | undefined;
   log: { log: (message: string) => void };
   timeoutMs?: number;
   includeTurnsProjection?: boolean | 'required';
+  initialTranscript?: 'main';
   includeMetadataTupleMutationSnapshot?: boolean;
   /** Capturing a maintenance tuple must not bypass shared ordinary reads. */
   fresh?: boolean;
+  /** Limit bulk crypto opening without holding a slot while waiting for sibling publication. */
+  scheduleSessionOpening?: <T>(task: () => Promise<T>) => Promise<T>;
+  onSessionObservation?: (observation: SessionReadObservation) => void;
   isCurrent?: () => boolean;
   accessProjectionVersion?: 1;
   clientEncryptionRequirement?: ClientEncryptionRequirement;
@@ -435,6 +484,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
   session: HydratedSessionById | Session | null;
   /** This response's admitted full-publication witness, independent of retained content time. */
   sessionPublicationUpdatedAt?: number;
+  initialMessagesPage?: SessionByIdHttpRead['initialMessagesPage'];
   sessionListRenderable?: SessionListRenderableSession;
   encryptionMode?: 'e2ee' | 'plain';
   sessionDataKeyHydration?: SessionDataKeyHydrationResult;
@@ -446,8 +496,17 @@ export async function fetchAndApplySessionById(params: Readonly<{
 }> {
   const sessionId = String(params.sessionId ?? '').trim();
   if (!sessionId) return { ok: false, session: null, errorCode: 'invalid_session_id' };
-  const publication = createSessionPublication(params.applySessionListRows ?? params.applySessions, params.signal);
-  try { return await hydrate(); }
+  const listDisplay = params.contentDemand === 'list-display';
+  if (listDisplay && (!params.applySessionListRows || !params.serverId?.trim())) {
+    return { ok: false, session: null, errorCode: 'stale_response' };
+  }
+  const publication = createSessionPublication(params.applySessionListRows ?? params.applySessions, params.signal,
+    listDisplay ? { serverId: params.serverId!.trim(), applyRows: params.applySessionListRows!,
+      getCurrentRow: params.getCurrentSessionListRenderable } : undefined);
+  try {
+    const result = await hydrate();
+    return listDisplay ? { ...result, session: null, sessionListRenderable: publication.readListRow() } : result;
+  }
   finally { publication.close(); }
 
   async function hydrate(): Promise<Awaited<ReturnType<typeof fetchAndApplySessionById>>> {
@@ -470,8 +529,9 @@ export async function fetchAndApplySessionById(params: Readonly<{
   let responseStatus = 0;
   let body: unknown = null;
   let acquiredTurns: SessionByIdPrefetchedRead['turns'];
+  let initialMessagesPage: SessionByIdHttpRead['initialMessagesPage'];
   try {
-    const response = params.prefetched ? {
+    const response: SessionByIdHttpRead = params.prefetched ? {
       ok: params.prefetched.detail.status === 200,
       status: params.prefetched.detail.status,
       body: params.prefetched.detail.body,
@@ -484,6 +544,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
       readTransport: params.readTransport,
       projection: params.readTransport && (params.contentDemand === undefined || params.contentDemand === 'session')
         && params.includeTurnsProjection !== false ? 'snapshot' : 'detail',
+      initialTranscript: params.initialTranscript,
       signal: params.signal,
       fresh: params.fresh ?? params.includeMetadataTupleMutationSnapshot === true,
       timeoutMs: params.timeoutMs,
@@ -495,6 +556,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
     responseStatus = response.status;
     body = response.body;
     acquiredTurns = response.turns;
+    initialMessagesPage = response.initialMessagesPage;
   } catch (err) {
     if (isTerminalAuthError(err)) {
       throw err;
@@ -509,9 +571,13 @@ export async function fetchAndApplySessionById(params: Readonly<{
   if (!isCurrent()) return staleResult();
 
   if (!responseOk) {
-    // An explicit frame envelope denotes a restricted Session credential, not
-    // an Account login. A denied Session must not trigger Account auth recovery.
-    if (params.sessionKey !== undefined && responseStatus === 403) {
+    const teamAuthenticationRefusal = isUnknownRecord(body) ? body.error : undefined;
+    if ((responseStatus === 403 || responseStatus === 503) && isSessionTeamAuthenticationRefusalCode(teamAuthenticationRefusal)) {
+      return { ok: false, session: null, errorCode: teamAuthenticationRefusal, httpStatus: responseStatus };
+    }
+    // Detail refusals concern this Session, including parts of a successful
+    // Account read-batch. They do not invalidate the Account connection.
+    if (responseStatus === 403) {
       return { ok: false, session: null, errorCode: 'forbidden', httpStatus: 403 };
     }
     if (isAuthenticationResponseStatus(responseStatus)) {
@@ -569,8 +635,23 @@ export async function fetchAndApplySessionById(params: Readonly<{
   if (String(row.id ?? '').trim() !== sessionId) {
     return { ok: false, session: null, errorCode: 'invalid_response' };
   }
+  const observation = V2SessionByIdResponseSchema.shape.observationCursor.safeParse(
+    isUnknownRecord(body) ? body.observationCursor : undefined,
+  );
+  if (!observation.success) return { ok: false, session: null, errorCode: 'invalid_response' };
+  params.onSessionObservation?.({ session: row, observationCursor: observation.data });
+  if (!isCurrent()) return staleResult();
 
-  const encryptionMode: 'e2ee' | 'plain' = row.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+  let encryptionMode: 'e2ee' | 'plain';
+  try {
+    encryptionMode = admitReportedSessionMode({ reported: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+      dataEncryptionKey: row.dataEncryptionKey,
+      // Only a reported `plain` can be refused; an E2EE row needs no reader lookup.
+      admittedE2ee: row.encryptionMode === 'plain' && (params.getExistingSession?.(sessionId)?.encryptionMode === 'e2ee'
+        || params.encryption.getSessionEncryption(sessionId) !== null) });
+  } catch {
+    return { ok: false, session: null, errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
+  }
   if (!isSessionEncryptionModeAllowedByClientRequirement(
     params.clientEncryptionRequirement ?? 'follow_account',
     encryptionMode,
@@ -579,12 +660,12 @@ export async function fetchAndApplySessionById(params: Readonly<{
   }
 
   if (params.contentDemand === 'list-projection') {
-    let accountCurrentness = params.accountCurrentness;
+    let accountCurrentness: AccountEncryptionIdentity | undefined = params.accountCurrentness;
     if (!accountCurrentness && readSessionMetadataLayoutVersion(row.metadataLayoutVersion) === 1 && access?.role === 'owner') {
       try {
         accountCurrentness = params.fetchAccountCurrentness
           ? await params.fetchAccountCurrentness()
-          : await fetchAccountEncryptionCurrentness(params.credentials, { request: params.request });
+          : await fetchAccountEncryptionIdentity(params.credentials, { request: params.request, usage: 'identity', signal: params.signal });
       } catch (error) {
         if (isTerminalAuthError(error)) throw error;
         return { ok: false, session: null, errorCode: 'account_currentness_unavailable' };
@@ -594,6 +675,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
     const sessionListRenderable = buildRenderableFromRowAndCache(
       row, params.credentials, accountCurrentness, undefined,
       params.getExistingSession?.(sessionId), params.getCurrentSessionListRenderable?.(sessionId),
+      resolveSessionListDocumentAdmissionScopes(params.serverId, params.credentials, accountCurrentness),
     );
     await ensureAccountCurrentness();
     if (!isCurrent()) return staleResult();
@@ -617,6 +699,9 @@ export async function fetchAndApplySessionById(params: Readonly<{
   // Lane 04's strict admission above is the role authority. An unavailable projection fails
   // closed to `recipient`: owner-only Account material is never reached without a proven owner
   // role, and this block never re-infers ownership from `share`.
+  const hasHistoricalSessionDemand = () => isCurrent()
+    && (params.contentDemand === undefined || params.contentDemand === 'session')
+    && params.isHistoricalSessionDemandCurrent?.() === true;
   const viewerRole: SessionDataKeyViewerRole = params.sessionKey !== undefined
     ? 'recipient' : access?.role === 'owner' ? 'owner' : 'recipient';
   const hydrationPlan = createSessionDataKeyHydrationPlan({
@@ -633,32 +718,43 @@ export async function fetchAndApplySessionById(params: Readonly<{
   // Keep this request's cache mutations private until both the crypto owner and
   // the request authority are still current after initialization. A superseded
   // by-ID request must neither publish its opened key nor delete a newer
-  // request's cache entry while unwinding.
-  const requestSessionDataKeys = new Map(params.sessionDataKeys);
+  // request's cache entry while unwinding. Scope the temporary Maps to this
+  // single Session instead of cloning the full account-wide Maps (O(K) -> O(1)).
+  const existingSessionDataKey = params.sessionDataKeys.get(sessionId);
+  const requestSessionDataKeys = new Map<string, Uint8Array>(
+    existingSessionDataKey !== undefined ? [[sessionId, existingSessionDataKey]] : [],
+  );
+  const existingSessionDataKeyEnvelope = params.sessionDataKeyEnvelopes?.get(sessionId);
   const requestSessionDataKeyEnvelopes = params.sessionDataKeyEnvelopes
-    ? new Map(params.sessionDataKeyEnvelopes)
+    ? new Map<string, string>(
+        existingSessionDataKeyEnvelope !== undefined ? [[sessionId, existingSessionDataKeyEnvelope]] : [],
+      )
     : undefined;
   const hydrationScope = typeof params.serverId === 'string' && params.serverId.trim().length > 0
     ? { serverId: params.serverId.trim() }
     : {};
+  // Captured for this Session: another writer replacing or removing its key ends this read.
   let capturedEncryptionGeneration = params.encryption.getCurrentEncryptionGenerationScope?.(
-    hydrationScope,
+    { ...hydrationScope, sessionId },
   ) ?? null;
   const isHydrationCurrent = () => (
     isCurrent()
     && (!capturedEncryptionGeneration
       || params.encryption.isCurrentEncryptionGenerationScope?.(capturedEncryptionGeneration) !== false)
   );
-  const hydration = await hydrateSessionDataKeys({
+  const open = params.scheduleSessionOpening ?? (<T>(task: () => Promise<T>) => task());
+  const hydration = await open(() => hydrateSessionDataKeys({
     plan: hydrationPlan,
     // By-ID resolves exactly one Session, so the batch the shared owner expects is this one
     // envelope. Reusing the existing singular opener keeps one decision owner without
     // duplicating the crypto routing this call site never needed.
     encryption: {
-      decryptEncryptionKeys: async (values) => {
+      decryptEncryptionKeys: async (values, scope) => {
         const opened: Array<Uint8Array | null> = [];
         for (const value of values) {
-          opened.push(await params.encryption.decryptEncryptionKey(value));
+          opened.push(await params.encryption.decryptEncryptionKey(value, {
+            ...scope, workClass: 'interactive', currentDataKeyOnly: !hasHistoricalSessionDemand(),
+          }));
         }
         return opened;
       },
@@ -675,14 +771,15 @@ export async function fetchAndApplySessionById(params: Readonly<{
     ...(requestSessionDataKeyEnvelopes ? { sessionDataKeyEnvelopes: requestSessionDataKeyEnvelopes } : {}),
     scope: hydrationScope,
     shouldContinue: isHydrationCurrent,
-  });
+  }));
   if (hydration.stale || !isHydrationCurrent()) return staleResult();
 
   if (hydration.sessionKeys.size > 0) {
-    const initializedScope = await params.encryption.initializeSessions(hydration.sessionKeys, {
+    const initializedScope = await open(() => params.encryption.initializeSessions(hydration.sessionKeys, {
       ...hydrationScope,
+      sessionId,
       shouldContinue: isHydrationCurrent,
-    });
+    }));
     if (initializedScope) capturedEncryptionGeneration = initializedScope;
     if (!isHydrationCurrent()) return staleResult();
   }
@@ -691,8 +788,8 @@ export async function fetchAndApplySessionById(params: Readonly<{
   if (hydration.sessionEncryptionClears.includes(sessionId)) {
     params.sessionDataKeys.delete(sessionId);
     params.sessionDataKeyEnvelopes?.delete(sessionId);
-    // Clearing a reader this request just found unopenable advances the owning
-    // generation exactly like installing one does, so the post-commit scope is
+    // Clearing a reader this request just found unopenable advances this Session's
+    // reader generation exactly like installing one does, so the post-commit scope is
     // adopted here too. Without it the request rejects its own truthful
     // ready→locked result and the route keeps spinning on a retryable error.
     const clearedScope = params.encryption.removeSessionEncryption?.(sessionId);
@@ -709,13 +806,13 @@ export async function fetchAndApplySessionById(params: Readonly<{
   }
 
   const hydrationState = hydration.states.get(sessionId) ?? 'missing_envelope';
-  let accountCurrentness = params.accountCurrentness;
+  let accountCurrentness: AccountEncryptionIdentity | undefined = params.accountCurrentness;
   let recipientReadiness = accountCurrentness?.recipientEnvelopeReadiness;
   if (params.sessionKey === undefined && hydrationState === 'missing_envelope' && !recipientReadiness) {
     try {
       accountCurrentness = params.fetchAccountCurrentness
         ? await params.fetchAccountCurrentness()
-        : await fetchAccountEncryptionCurrentness(params.credentials, { request: params.request });
+        : await fetchOperationAccountEncryptionIdentity(params.credentials, { request: params.request });
       recipientReadiness = accountCurrentness.recipientEnvelopeReadiness;
     } catch (error) {
       if (error instanceof AccountEncryptionCurrentnessReadinessError) {
@@ -763,15 +860,27 @@ export async function fetchAndApplySessionById(params: Readonly<{
     if (!isHydrationCurrent()) return staleResult();
   }
   const accountMode = params.accountMode ?? accountCurrentness?.mode;
+  const rotatedFingerprint = accountCurrentness?.rotatedContentKeyFingerprint;
+  const rotatedOwnerRoot = rotatedFingerprint && accountMode === 'e2ee' && metadataLayoutVersion === 1
+    && !recipientAuthority && row.ownerMetadata?.t === 'encrypted'
+    && row.ownerMetadata.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+    ? await params.encryption.borrowAdmittedRotatedContentRoot?.(rotatedFingerprint) : undefined;
+  if (!isHydrationCurrent()) return staleResult();
   const ownerMetadataRead = metadataLayoutVersion === 1
     ? readSessionLayout1OwnerMetadata({
         access,
         accountMode,
         accountCurrentness,
+        readAccountMaterial: rotatedFingerprint
+          ? () => rotatedOwnerRoot ? { type: 'contentRoot', contentRoot: rotatedOwnerRoot } : null
+          : params.readAccountMaterial,
+        ownerMetadataAdmission: 'stored',
         ownerMetadataEnvelope: row.ownerMetadata,
         credentials: params.credentials,
         composerOptionsInput: params.composerOptionsInput,
-        previousProjection: params.getExistingSession?.(sessionId)?.[SESSION_OWNER_METADATA_PROJECTION],
+        composerOptionsGrant: params.composerOptionsGrant,
+        previousProjection: params.getExistingSession?.(sessionId)?.[SESSION_OWNER_METADATA_PROJECTION]
+          ?? params.ownerMetadataProjectionBaseline,
       })
     : null;
   const lockedOwnerVisibility = projectSessionLayout1LockedOwnerVisibility(
@@ -851,29 +960,47 @@ export async function fetchAndApplySessionById(params: Readonly<{
   }
   let metadataAuthenticationFailed = false;
   const metadataDecryptOptions = { onAuthenticationFailure: () => { metadataAuthenticationFailed = true; } };
-  const decryptedMetadataPromise = encryptionMode === 'plain'
-    ? Promise.resolve(parsePlainSessionMetadata(row.metadata, row.metadataLayoutVersion))
-    : metadataLayoutVersion === 1
-      ? (
-          sessionEncryption!.decryptMetadataPayload?.(row.metadataVersion, row.metadata, metadataDecryptOptions)
-          ?? Promise.resolve(null)
-        )
-      : sessionEncryption!.decryptMetadata(row.metadataVersion, row.metadata, metadataDecryptOptions);
-  const agentStatePromise: Promise<AgentStateOpenResult> = !isSessionAgentStateVisible({
-    metadataLayoutVersion, access,
-    ownerMetadataAvailable: ownerMetadataRead?.kind === 'owner', contentAvailability,
-  })
-      ? Promise.resolve({ status: 'available', value: null })
-      : encryptionMode === 'plain'
-        ? Promise.resolve(parsePlainSessionAgentStateResult(row.agentState))
-        : sessionEncryption!.decryptAgentStateResult?.(
-            agentStateVersion,
-            row.agentState,
-          ) ?? Promise.resolve({ status: 'unavailable' });
-  const [decryptedMetadata, agentStateOpenResult] = await Promise.all([
-    decryptedMetadataPromise,
-    agentStatePromise,
-  ]);
+  const opened = await open(async () => {
+    if (!isHydrationCurrent()) return null;
+    const agentStateVisible = isSessionAgentStateVisible({
+      metadataLayoutVersion, access,
+      ownerMetadataAvailable: ownerMetadataRead?.kind === 'owner', contentAvailability,
+    });
+    if (encryptionMode === 'e2ee' && metadataLayoutVersion !== 1
+        && hydration.states.get(sessionId) === 'legacy_fallback_ready'
+        && (params.contentDemand === 'session' || params.contentDemand === undefined)
+        && sessionEncryption?.decryptSessionSnapshotStateResult) {
+      const historicalSessionDemand = hasHistoricalSessionDemand();
+      const result = await sessionEncryption.decryptSessionSnapshotStateResult(
+        row.metadataVersion, row.metadata, agentStateVersion, agentStateVisible ? row.agentState : null, {
+          ...metadataDecryptOptions,
+          ...(historicalSessionDemand ? { historicalSessionDemand: true as const } : {}),
+          signal: params.signal,
+        },
+      );
+      if (historicalSessionDemand && !hasHistoricalSessionDemand()) return null;
+      return [result.metadata, result.agentState] as const;
+    }
+    const decryptedMetadataPromise = encryptionMode === 'plain'
+      ? Promise.resolve(parsePlainSessionMetadata(row.metadata, row.metadataLayoutVersion))
+      : metadataLayoutVersion === 1
+        ? (
+            sessionEncryption!.decryptMetadataPayload?.(row.metadataVersion, row.metadata, metadataDecryptOptions)
+            ?? Promise.resolve(null)
+          )
+        : sessionEncryption!.decryptMetadata(row.metadataVersion, row.metadata, metadataDecryptOptions);
+    const agentStatePromise: Promise<AgentStateOpenResult> = !agentStateVisible
+        ? Promise.resolve({ status: 'available', value: null })
+        : encryptionMode === 'plain'
+          ? Promise.resolve(parsePlainSessionAgentStateResult(row.agentState))
+          : sessionEncryption!.decryptAgentStateResult?.(
+              agentStateVersion,
+              row.agentState,
+            ) ?? Promise.resolve({ status: 'unavailable' });
+    return await Promise.all([decryptedMetadataPromise, agentStatePromise]);
+  });
+  if (!opened) return staleResult();
+  const [decryptedMetadata, agentStateOpenResult] = opened;
   await ensureAccountCurrentness();
   if (!isHydrationCurrent()) return staleResult();
   const metadata = encryptionMode === 'plain'
@@ -919,11 +1046,8 @@ export async function fetchAndApplySessionById(params: Readonly<{
   const layout1SharedMetadata = strictSharedMetadata?.success
     ? strictSharedMetadata.data
     : null;
-  if (
-    metadataLayoutVersion === 1
-    && (metadata === null || !layout1SharedMetadata)
-  ) {
-    params.log.log(`[sessionById] Shared metadata unavailable for ${sessionId}`);
+  if (metadata === null || (metadataLayoutVersion === 1 && !layout1SharedMetadata)) {
+    params.log.log(`[sessionById] Metadata unavailable for ${sessionId}`);
     return { ok: false, session: null, errorCode: 'metadata_unavailable' };
   }
   const ownerProjection = metadataLayoutVersion === 1 && layout1SharedMetadata
@@ -951,7 +1075,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
     : params.composerOptionsInput !== undefined && params.composerOptionsInput !== null
       ? params.composerOptionsInput
       : metadataLayoutVersion === 0 && (params.composerOptionsInput === undefined || accountMode === 'plain')
-        ? projectComposerOptionsInputV1(metadata)
+        ? projectComposerOptionsInputV1(metadata, params.composerOptionsInput === undefined ? undefined : params.composerOptionsGrant ?? null)
         : null;
   if (!isHydrationCurrent()) return staleResult();
 
@@ -983,6 +1107,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
   const metadataTupleMutationSnapshot:
     | HydratedSessionMetadataTupleMutationSnapshot
     | null = params.includeMetadataTupleMutationSnapshot !== true
+      || sessionEncryption?.historicalReadOnly === true
       || !metadata
       ? null
       : metadataLayoutVersion === 0
@@ -1109,6 +1234,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
     accessLevel: normalizedAccessLevel,
     canApprovePermissions: access?.capabilities.approveRuntimePermissions,
     encryptedContentAvailability: contentAvailability,
+    historicalContentReadOnly: sessionEncryption?.historicalReadOnly === true ? true as const : undefined,
     ...(sessionTurns
       ? {
         sessionTurns,
@@ -1116,8 +1242,6 @@ export async function fetchAndApplySessionById(params: Readonly<{
       }
       : params.includeTurnsProjection === false && previousSession?.encryptionMode === encryptionMode
         ? {
-          ...(Object.hasOwn(previousSession, 'sessionTurns')
-            ? { sessionTurns: previousSession.sessionTurns } : {}),
           ...(Object.hasOwn(previousSession, 'rollbackEligibleTurnStarts')
             ? { rollbackEligibleTurnStarts: previousSession.rollbackEligibleTurnStarts } : {}),
         }
@@ -1130,8 +1254,6 @@ export async function fetchAndApplySessionById(params: Readonly<{
       admitOpenedSessionListDisplayMetadata(documentAdmission, nextSession), agentStateVersion),
       params.getExistingSession?.(sessionId)?.[SESSION_LIST_DOCUMENT_ADMISSION]);
   }
-
-  if (!hasAuthoritativeSessionRouteData(nextSession)) return staleResult();
 
   await ensureAccountCurrentness();
   if (!isStoredSessionInResponseScope(previousSession, nextSession)) return staleResult();
@@ -1155,6 +1277,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
     // Never borrow a later global witness: this borrower may have been in flight
     // while a newer full publication retained the same content object.
     sessionPublicationUpdatedAt: nextSession.updatedAt,
+    ...(initialMessagesPage ? { initialMessagesPage } : {}),
     ...(params.includeMetadataTupleMutationSnapshot === true
       ? { metadataTupleMutationSnapshot: classifySessionTupleApplyCurrentness(previousSession, nextSession).fullyCurrent
           ? metadataTupleMutationSnapshot : null }

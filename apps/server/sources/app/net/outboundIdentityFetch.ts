@@ -1,11 +1,17 @@
 import { lookup } from "node:dns/promises";
+import { createConnection, type Socket } from "node:net";
+import { connect as connectTls } from "node:tls";
 
-import { Agent, buildConnector, fetch as undiciFetch } from "undici";
+// The declared package's physical entry: Bun (and Bun.build for the light server) maps a
+// bare `undici` to a builtin whose fetch ignores the dispatcher, so the pinned connector
+// below would never run. Undici publishes no `exports` map; Node resolves the same file.
+import { Agent, buildConnector, fetch as undiciFetch } from "undici/index.js";
 
 import { parseIpAddress } from "@/app/net/addressPolicy";
 import {
     evaluateOutboundAddresses,
     evaluateOutboundUrl,
+    evaluateOutboundTcpTarget,
     normalizeOutboundHostname,
     OutboundIdentityEndpointError,
     redactEndpoint,
@@ -34,6 +40,10 @@ export type OutboundIdentityFetch = Readonly<{
 
 export type ResolveAddresses = (hostname: string) => Promise<readonly string[]>;
 
+export const publicMonitorNetworkPolicy = {
+    address: { kind: "publicOnly" }, allowedPorts: "any", allowLoopbackHttp: false, allowPublicHttp: true,
+} as const satisfies OutboundNetworkPolicy;
+
 export type CreateOutboundIdentityFetchInput = Readonly<{
     policy: OutboundIdentityNetworkPolicy;
     /** DNS boundary. Defaults to the server resolver returning every A and AAAA answer. */
@@ -42,7 +52,11 @@ export type CreateOutboundIdentityFetchInput = Readonly<{
     tlsOptions?: Parameters<typeof buildConnector>[0];
 }>;
 
-export type CreateOutboundFetchInput = Omit<CreateOutboundIdentityFetchInput, "policy"> & Readonly<{ policy: OutboundNetworkPolicy }>;
+export type CreateOutboundFetchInput = Omit<CreateOutboundIdentityFetchInput, "policy"> & Readonly<{
+    policy: OutboundNetworkPolicy;
+    /** Return the original response's status without its headers, body or redirects. */
+    statusOnly?: true;
+}>;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -92,8 +106,7 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
                         connectNext(error ?? new OutboundIdentityEndpointError("outbound_transport_failed", originalHostname));
                         return;
                     }
-                    const peer = parseIpAddress(socket.remoteAddress ?? "");
-                    if (!peer || peer.address !== parseIpAddress(pinned)?.address) {
+                    if (!matchesPinnedPeer(socket.remoteAddress, pinned)) {
                         socket.destroy();
                         callback(new OutboundIdentityEndpointError("outbound_peer_mismatch", originalHostname, "connected peer is not the validated address"), null);
                         return;
@@ -121,21 +134,11 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
         const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
 
         try {
-            const literal = parseIpAddress(urlDecision.hostname);
-            const answers = literal
-                ? [literal.address]
-                : await resolveHostnameOrThrow(resolveAddresses, urlDecision.hostname, endpoint, signal);
-
-            const addressDecision = evaluateOutboundAddresses(policy, answers, {
+            const addresses = await resolveOutboundTargetAddresses({
+                policy, hostname: urlDecision.hostname, endpoint, signal, resolveAddresses,
                 requiresLoopbackAddresses: urlDecision.requiresLoopbackAddresses,
             });
-            if (!addressDecision.allowed) {
-                throw new OutboundIdentityEndpointError(addressDecision.code, endpoint, addressDecision.reason);
-            }
-            pinnedAddresses.set(urlDecision.hostname, {
-                addresses: addressDecision.addresses.map((address) => address.address),
-                signal,
-            });
+            pinnedAddresses.set(urlDecision.hostname, { addresses, signal });
 
             const response = await undiciFetch(url, {
                 ...(init as Record<string, unknown> | undefined),
@@ -143,6 +146,11 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
                 redirect: "manual",
                 dispatcher,
             } as Parameters<typeof undiciFetch>[1]);
+
+            if (input.statusOnly) {
+                await response.body?.cancel();
+                return new Response(null, { status: response.status });
+            }
 
             if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
                 await response.body?.cancel();
@@ -174,6 +182,127 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
     });
 }
 
+function matchesPinnedPeer(peer: string | undefined, pinned: string): boolean {
+    const address = peer && parseIpAddress(peer);
+    return !!address && address.address === parseIpAddress(pinned)?.address;
+}
+
+async function resolveOutboundTargetAddresses(input: Readonly<{
+    policy: OutboundNetworkPolicy; hostname: string; endpoint: string; signal: AbortSignal;
+    resolveAddresses?: ResolveAddresses; requiresLoopbackAddresses: boolean;
+}>): Promise<readonly string[]> {
+    input.signal.throwIfAborted();
+    const literal = parseIpAddress(input.hostname);
+    const answers = literal ? [literal.address] : await resolveHostnameOrThrow(
+        input.resolveAddresses ?? defaultResolveAddresses, input.hostname, input.endpoint, input.signal,
+    );
+    const decision = evaluateOutboundAddresses(input.policy, answers, input);
+    if (!decision.allowed) throw new OutboundIdentityEndpointError(decision.code, input.endpoint, decision.reason);
+    return decision.addresses.map(({ address }) => address);
+}
+
+/** Connect a TCP status probe to a literal address admitted by the same policy as HTTP. */
+export async function probeOutboundTcp(input: Readonly<{
+    host: string; port: number; signal: AbortSignal;
+}>): Promise<void> {
+    const hostname = normalizeOutboundHostname(input.host);
+    const endpoint = "<tcp probe>";
+    if (!hostname) throw new OutboundIdentityEndpointError("outbound_host_forbidden", endpoint);
+    const [address] = await resolveOutboundTargetAddresses({
+        hostname, endpoint, signal: input.signal, requiresLoopbackAddresses: false,
+        policy: publicMonitorNetworkPolicy,
+    });
+    input.signal.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+        const socket = createConnection({ host: address, port: input.port, signal: input.signal });
+        socket.once("connect", () => {
+            const pinned = matchesPinnedPeer(socket.remoteAddress, address);
+            socket.destroy();
+            if (pinned) resolve();
+            else reject(new OutboundIdentityEndpointError("outbound_peer_mismatch", endpoint));
+        });
+        socket.once("error", (error) => { socket.destroy(); reject(error); });
+    });
+}
+
+/** Return a peer-pinned socket for a caller-owned TCP protocol, including its cancel socket. */
+export async function openOutboundTcp(input: Readonly<{
+    host: string;
+    port: number;
+    signal: AbortSignal;
+    policy: OutboundNetworkPolicy & Readonly<{ allowedPorts: readonly number[] }>;
+    resolveAddresses?: ResolveAddresses;
+}>): Promise<Socket> {
+    const endpoint = '<tcp connection>';
+    const target = evaluateOutboundTcpTarget(input.policy, input.host, input.port);
+    if (!target.allowed) throw new OutboundIdentityEndpointError(target.code, endpoint, target.reason);
+    const addresses = await resolveOutboundTargetAddresses({
+        policy: input.policy, hostname: target.hostname, endpoint, signal: input.signal,
+        resolveAddresses: input.resolveAddresses, requiresLoopbackAddresses: false,
+    });
+    input.signal.throwIfAborted();
+    const pinned = addresses[0];
+    if (!pinned) throw new OutboundIdentityEndpointError('outbound_dns_unresolved', endpoint);
+    try {
+        return await new Promise<Socket>((resolve, reject) => {
+            const socket = createConnection({ host: pinned, port: input.port, signal: input.signal });
+            socket.once('connect', () => {
+                if (!matchesPinnedPeer(socket.remoteAddress, pinned)) {
+                    socket.destroy();
+                    reject(new OutboundIdentityEndpointError('outbound_peer_mismatch', endpoint));
+                    return;
+                }
+                resolve(socket);
+            });
+            socket.once('error', error => { socket.destroy(); reject(error); });
+        });
+    } catch (error) {
+        if (input.signal.aborted) throw cancellationError(input.signal);
+        if (error instanceof OutboundIdentityEndpointError) throw error;
+        throw new OutboundIdentityEndpointError('outbound_transport_failed', endpoint);
+    }
+}
+
+export function assertPublicMonitorAddresses(addresses: readonly string[], endpoint: string): void {
+    const decision = evaluateOutboundAddresses(publicMonitorNetworkPolicy, addresses, { requiresLoopbackAddresses: false });
+    if (!decision.allowed) throw new OutboundIdentityEndpointError(decision.code, endpoint, decision.reason);
+}
+
+/** Read the peer's certificate on a public, hostname-verified TLS connection. */
+export async function probeOutboundTls(url: URL, signal: AbortSignal) {
+    const endpoint = redactEndpoint(url);
+    const decision = evaluateOutboundUrl(publicMonitorNetworkPolicy, url);
+    if (!decision.allowed) throw new OutboundIdentityEndpointError(decision.code, endpoint, decision.reason);
+    if (url.protocol !== "https:") throw new OutboundIdentityEndpointError("outbound_scheme_forbidden", endpoint);
+    const [address] = await resolveOutboundTargetAddresses({
+        ...decision, policy: publicMonitorNetworkPolicy, endpoint, signal,
+    });
+    signal.throwIfAborted();
+    return await new Promise<{ url: string; fingerprint256: string; notBefore: number; notAfter: number }>((resolve, reject) => {
+        const socket = connectTls({
+            host: address,
+            port: Number(url.port || 443),
+            servername: parseIpAddress(decision.hostname) ? undefined : decision.hostname,
+            rejectUnauthorized: true,
+        });
+        const abort = () => { socket.destroy(); reject(cancellationError(signal)); };
+        signal.addEventListener("abort", abort, { once: true });
+        socket.once("close", () => signal.removeEventListener("abort", abort));
+        socket.once("secureConnect", () => {
+            const pinned = matchesPinnedPeer(socket.remoteAddress, address);
+            const peer = socket.getPeerCertificate();
+            socket.destroy();
+            if (!pinned) {
+                reject(new OutboundIdentityEndpointError("outbound_peer_mismatch", endpoint));
+            } else {
+                resolve({ url: url.href, fingerprint256: peer.fingerprint256,
+                    notBefore: Date.parse(peer.valid_from), notAfter: Date.parse(peer.valid_to) });
+            }
+        });
+        socket.once("error", error => { socket.destroy(); reject(error); });
+    });
+}
+
 function cancellationError(signal: AbortSignal): Error {
     return signal.reason instanceof Error
         ? signal.reason
@@ -199,11 +328,11 @@ async function resolveHostnameOrThrow(
     }
 }
 
-async function settleBeforeAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-    if (signal.aborted) throw signal.reason;
+export async function settleBeforeAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
     return await new Promise<T>((resolve, reject) => {
         const onAbort = () => reject(signal.reason);
-        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
         pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
     });
 }

@@ -22,6 +22,7 @@ import {
 } from "@/app/session/sessionTranscriptWrite";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
 import { loadUsageMessageStatsForQuery } from "@/app/usage/query/loadUsageMessageStatsForQuery";
+import { assertExternalSessionHistoricalImportBatchCost } from "./externalSessionHistoricalImportCost.test-support";
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -226,6 +227,16 @@ async function createCurrentTranscriptPublisher(params: Readonly<{
     };
 }
 
+/**
+ * Usage message counts cover Sessions with usage evidence in range (602b14fd1c).
+ * This row admits the Session so the count proves the publication ceiling, not an empty population.
+ */
+async function seedUsageEvidence(accountId: string, sessionId: string): Promise<void> {
+    await db.usageEvent.create({ data: {
+        accountId, sessionId, observedAt: new Date(), agentId: "codex", source: "runtime", scope: "turn_delta", totalTokens: 1,
+    } });
+}
+
 describe("historical transcript writer database contract", () => {
     const provider = resolveContractProvider();
     let connected = false;
@@ -249,6 +260,10 @@ describe("historical transcript writer database contract", () => {
         }
         if (connected) await db.$disconnect();
     });
+
+    it.skipIf(provider !== "postgres")("keeps external history batch SQL bounded while preserving replay and discard", async () => {
+        await assertExternalSessionHistoricalImportBatchCost("postgres");
+    }, 60_000);
 
     it.skipIf(provider !== 'postgres')('readmits the historical storage mode after a transition wins before Account admission', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -711,6 +726,7 @@ describe("historical transcript writer database contract", () => {
             },
             select: { id: true },
         });
+        await seedUsageEvidence(account.id, session.id);
         const claim = {
             sessionId: session.id,
             operationId: `operation-${randomUUID()}`,

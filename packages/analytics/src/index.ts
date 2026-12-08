@@ -1,0 +1,372 @@
+import {
+  ANALYTICS_CAMPAIGN_KEYS,
+  browserReferrerHost,
+  campaignKeys,
+  campaignLabel,
+  pageviewPath,
+  sanitizeAnalyticsCampaignLabel,
+} from './attribution.js';
+
+export { ANALYTICS_CAMPAIGN_KEYS, campaignKeys, campaignLabel, sanitizeAnalyticsCampaignLabel };
+
+export type AnalyticsScalar = string | number | boolean;
+export type AnalyticsProperties = Readonly<Record<string, unknown>>;
+
+export type AnalyticsEventPayload = Readonly<{
+  id?: string;
+  at?: number;
+  name: string;
+  path?: string;
+  referrer?: string;
+  actorId?: string;
+  serviceName?: string;
+  serviceVersion?: string;
+  properties?: Record<string, AnalyticsScalar>;
+}>;
+
+export type AnalyticsClientOptions = Readonly<{
+  /** Full ingest URL, e.g. `https://t.example.dev/v1/analytics/events`. */
+  url: string;
+  /** Events-only public write key (`pub_…`) or server Bearer token. */
+  key: string;
+  /** Optional surface identifier (`website`, `docs`, `app-ios`, `app-desktop`, `cli`, `server`). */
+  serviceName?: string;
+  /** Optional app or release version. */
+  serviceVersion?: string;
+  /** Optional static metadata attached to every event as scalar properties. */
+  metadata?: Readonly<{ platform?: string; os?: string; appVersion?: string }>;
+  /** Events per HTTP batch (default 50). */
+  batchSize?: number;
+  /** Maximum buffered events while delivery is slow (default 1,000). */
+  maxBufferedEvents?: number;
+  /** Delay before flushing a partial batch (default 1,000 ms). */
+  flushIntervalMs?: number;
+  /** Per-request timeout in ms (default 3,000 ms). */
+  timeoutMs?: number;
+  /** Flush queued events via `navigator.sendBeacon` on browser `pagehide` (default true). */
+  flushOnPageHide?: boolean;
+  /** Capture final browser Web Vitals automatically (default true). */
+  captureWebVitals?: boolean;
+  /** Honor browser Do Not Track and Global Privacy Control (default true). */
+  respectDoNotTrack?: boolean;
+  /** Optional custom `fetch` implementation. */
+  fetch?: typeof globalThis.fetch;
+}>;
+
+export type AnalyticsClient = Readonly<{
+  capture(name: string, properties?: AnalyticsProperties): void;
+  pageview(path?: string, properties?: AnalyticsProperties): void;
+  screen(name: string, properties?: AnalyticsProperties): void;
+  identify(actorId: string, properties?: AnalyticsProperties): void;
+  group(type: string, key: string, properties?: AnalyticsProperties): void;
+  flush(): Promise<void>;
+  optIn(): void;
+  optOut(): void;
+  reset(): void;
+  dispose(): void;
+}>;
+
+const DEFAULT_BATCH_SIZE = 50;
+export const HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS = 20 * DEFAULT_BATCH_SIZE;
+const DEFAULT_FLUSH_DELAY_MS = 1000;
+const DEFAULT_TIMEOUT_MS = 3000;
+
+function extractScalars(input: AnalyticsProperties): Record<string, AnalyticsScalar> | undefined {
+  const scalars: Record<string, AnalyticsScalar> = {};
+  let count = 0;
+  for (const [key, raw] of Object.entries(input)) {
+    const value = campaignKeys.has(key) ? campaignLabel(raw) : raw;
+    if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+      scalars[key] = value;
+      count += 1;
+    }
+  }
+  return count > 0 ? scalars : undefined;
+}
+
+function buildBeaconUrl(url: string, key: string): string {
+  const separator = url.includes('?') ? '&' : '?';
+  return `${url}${separator}key=${encodeURIComponent(key)}`;
+}
+
+const webVitalThresholds = {
+  LCP: [2500, 4000],
+  INP: [200, 500],
+  CLS: [0.1, 0.25],
+  FCP: [1800, 3000],
+  TTFB: [800, 1800],
+} as const;
+
+type WebVitalMetric = keyof typeof webVitalThresholds;
+
+function observeWebVitals(
+  report: (metric: WebVitalMetric, value: number, navigationType: string | undefined) => void,
+) {
+  const timing = globalThis.performance as (Performance & { interactionCount?: number }) | undefined;
+  const observers: Array<{ observer: PerformanceObserver; consume: (entries: PerformanceEntry[]) => void }> = [];
+
+  function observe(type: string, consume: (entries: PerformanceEntry[]) => void, durationThreshold?: number): boolean {
+    if (typeof PerformanceObserver !== 'function') return false;
+    if (PerformanceObserver.supportedEntryTypes?.includes(type) === false) return false;
+    const observer = new PerformanceObserver(list => consume(list.getEntries()));
+    try {
+      const options: PerformanceObserverInit & { durationThreshold?: number } = { type, buffered: true, durationThreshold };
+      observer.observe(options);
+    } catch {
+      observer.disconnect();
+      return false;
+    }
+    observers.push({ observer, consume });
+    return true;
+  }
+
+  let lcp: number | undefined;
+  let cls = 0;
+  let shiftWindow = 0;
+  let firstShift = -Infinity;
+  let lastShift = -Infinity;
+  const interactions = new Map<number, number>();
+
+  observe('largest-contentful-paint', entries => {
+    lcp = entries.at(-1)?.startTime ?? lcp;
+  });
+  const observesCls = observe('layout-shift', entries => {
+    for (const { hadRecentInput, startTime, value } of entries as Array<PerformanceEntry & { value: number; hadRecentInput: boolean }>) {
+      if (hadRecentInput) continue;
+      // A CLS session window spans less than five seconds, with less than a second between shifts.
+      if (startTime - lastShift < 1000 && startTime - firstShift < 5000) {
+        shiftWindow += value;
+      } else {
+        firstShift = startTime;
+        shiftWindow = value;
+      }
+      lastShift = startTime;
+      cls = Math.max(cls, shiftWindow);
+    }
+  });
+  function recordInteractions(entries: PerformanceEntry[]): void {
+    for (const { interactionId, duration } of entries as PerformanceEventTiming[]) {
+      if (interactionId > 0) interactions.set(interactionId, Math.max(interactions.get(interactionId) ?? 0, duration));
+    }
+  }
+  observe('event', recordInteractions, 16);
+  observe('first-input', recordInteractions);
+
+  function dispose(): void {
+    for (const { observer } of observers) observer.disconnect();
+    observers.length = 0;
+    interactions.clear();
+  }
+
+  return {
+    finish() {
+      for (const { observer, consume } of observers) consume(observer.takeRecords());
+      const navigation = timing?.getEntriesByType?.('navigation')[0] as (PerformanceNavigationTiming & { activationStart?: number }) | undefined;
+      const activation = navigation?.activationStart ?? 0;
+      const fcp = timing?.getEntriesByName?.('first-contentful-paint', 'paint')[0]?.startTime;
+      // INP uses the longest event per interaction and excludes one outlier per 50 interactions.
+      const durations = [...interactions.values()].sort((a, b) => b - a);
+      const inp = durations[Math.min(durations.length - 1, Math.floor((timing?.interactionCount ?? durations.length) / 50))];
+      if (lcp !== undefined) report('LCP', Math.max(0, lcp - activation), navigation?.type);
+      if (inp !== undefined) report('INP', inp, navigation?.type);
+      if (observesCls && fcp !== undefined) report('CLS', cls, navigation?.type);
+      if (fcp !== undefined) report('FCP', Math.max(0, fcp - activation), navigation?.type);
+      if (navigation && navigation.responseStart > 0) report('TTFB', Math.max(0, navigation.responseStart - activation), navigation.type);
+    },
+    dispose,
+  };
+}
+
+export function createAnalyticsClient(options: AnalyticsClientOptions): AnalyticsClient {
+  const batchSize = Math.min(100, Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE));
+  const maxBuffered = Math.max(batchSize, options.maxBufferedEvents ?? HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS);
+  const flushDelayMs = Math.max(0, options.flushIntervalMs ?? DEFAULT_FLUSH_DELAY_MS);
+  const timeoutMs = Math.max(100, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const transport = options.fetch ?? globalThis.fetch;
+
+  const queue: (AnalyticsEventPayload & { id: string; at: number })[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let inFlight: Promise<void> | undefined;
+  let optedOut = false;
+  let distinctId: string | undefined;
+  let hasPageview = false;
+  const browserDocument = typeof document === 'undefined' ? undefined : document;
+
+  function trackingDisabled() {
+    const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
+    return optedOut || (options.respectDoNotTrack !== false
+      && (browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true));
+  }
+
+  function clearTimer(): void {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  }
+
+  async function send(events: AnalyticsEventPayload[]): Promise<void> {
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      let signal: AbortSignal;
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        signal = AbortSignal.timeout(timeoutMs);
+      } else {
+        const controller = new AbortController();
+        fallbackTimer = setTimeout(() => controller.abort(), timeoutMs);
+        signal = controller.signal;
+      }
+      await transport(options.url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${options.key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ events }),
+        credentials: 'omit',
+        signal,
+      });
+    } catch {
+      // Analytics must never interrupt or throw into the host application.
+    } finally {
+      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+    }
+  }
+
+  function flush(): Promise<void> {
+    clearTimer();
+    if (inFlight) return inFlight;
+    if (trackingDisabled()) queue.length = 0;
+    if (!queue.length) return Promise.resolve();
+    inFlight = Promise.resolve().then(async () => {
+      try {
+        while (queue.length && !trackingDisabled()) await send(queue.splice(0, batchSize));
+        if (trackingDisabled()) queue.length = 0;
+      } finally {
+        inFlight = undefined;
+      }
+    });
+    return inFlight;
+  }
+
+  function flushWithBeacon(): void {
+    clearTimer();
+    if (trackingDisabled()) queue.length = 0;
+    if (!queue.length) return;
+    const beacon = typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function'
+      ? navigator.sendBeacon.bind(navigator) : null;
+    if (!beacon) {
+      void flush();
+      return;
+    }
+    const beaconUrl = buildBeaconUrl(options.url, options.key);
+    while (queue.length) {
+      const batch = queue.splice(0, batchSize);
+      try {
+        beacon(beaconUrl, JSON.stringify({ events: batch }));
+      } catch {
+        // Best-effort unload delivery.
+      }
+    }
+  }
+
+  function enqueue(
+    name: string,
+    actorId?: string,
+    properties?: AnalyticsProperties,
+    extra?: Readonly<{ path?: string; referrer?: string }>,
+  ): boolean {
+    if (trackingDisabled() || !name || queue.length >= maxBuffered) return false;
+    const scalars = extractScalars({ ...properties, ...options.metadata });
+    const at = Date.now();
+    const id = globalThis.crypto?.randomUUID?.() ?? `${at}-${Math.random()}-${Math.random()}`;
+    queue.push({
+      id, at, name,
+      ...(extra?.path !== undefined ? { path: extra.path } : {}),
+      ...(extra?.referrer !== undefined ? { referrer: extra.referrer } : {}),
+      ...(actorId !== undefined ? { actorId } : {}),
+      ...(options.serviceName ? { serviceName: options.serviceName } : {}),
+      ...(options.serviceVersion ? { serviceVersion: options.serviceVersion } : {}),
+      ...(scalars ? { properties: scalars } : {}),
+    });
+    if (!inFlight) {
+      if (queue.length >= batchSize) void flush();
+      else if (timer === undefined) timer = setTimeout(() => { void flush(); }, flushDelayMs);
+    }
+    return true;
+  }
+
+  const documentPath = browserDocument && typeof location !== 'undefined' ? location.pathname : undefined;
+  let vitals = options.captureWebVitals !== false && browserDocument?.visibilityState === 'visible' && !trackingDisabled()
+    ? observeWebVitals((metric, value, navigationType) => {
+      const [good, poor] = webVitalThresholds[metric];
+      const rating = value <= good ? 'good' : value <= poor ? 'needs-improvement' : 'poor';
+      enqueue('$web_vital', distinctId, { metric, value, rating, navigationType }, { path: documentPath });
+    }) : undefined;
+
+  function stopVitals(): void {
+    if (!vitals) return;
+    vitals.dispose();
+    vitals = undefined;
+    browserDocument?.removeEventListener('visibilitychange', onVisibilityChange);
+  }
+
+  function onPageHide(): void {
+    const hadVitals = vitals !== undefined;
+    if (!trackingDisabled()) vitals?.finish();
+    stopVitals();
+    if (options.flushOnPageHide !== false) flushWithBeacon();
+    else if (hadVitals) void flush();
+  }
+
+  function onVisibilityChange(): void {
+    if (browserDocument?.visibilityState === 'hidden') onPageHide();
+  }
+
+  const attachUnload = (options.flushOnPageHide !== false || vitals !== undefined)
+    && typeof globalThis.addEventListener === 'function'
+    && typeof globalThis.removeEventListener === 'function';
+  if (attachUnload) globalThis.addEventListener('pagehide', onPageHide);
+  if (vitals) browserDocument?.addEventListener('visibilitychange', onVisibilityChange);
+
+  function optOut(): void {
+    optedOut = true;
+    stopVitals();
+    queue.length = 0;
+    clearTimer();
+  }
+
+  return {
+    capture: (name, properties) => void enqueue(name, distinctId, properties),
+    pageview(path, properties) {
+      const resolvedPath = pageviewPath(path, typeof location === 'undefined' ? undefined : location);
+      const referrer = hasPageview ? undefined : browserReferrerHost(browserDocument?.referrer);
+      const attributes = hasPageview ? { ...properties, navigationType: 'spa' } : properties;
+      if (enqueue('$pageview', distinctId, attributes, { path: resolvedPath, referrer }) && browserDocument) {
+        hasPageview = true;
+      }
+    },
+    screen: (name, properties) => void enqueue('$screen', distinctId, { ...properties, $screen_name: name }),
+    identify(id, properties) {
+      if (trackingDisabled() || !id) return;
+      distinctId = id;
+      enqueue('$identify', id, properties);
+    },
+    group: (type, key, properties) =>
+      void enqueue('$group', distinctId, { ...properties, $group_type: type, $group_key: key }),
+    flush,
+    optIn: () => { optedOut = false; },
+    optOut,
+    reset() {
+      distinctId = undefined;
+      stopVitals();
+      queue.length = 0;
+      clearTimer();
+    },
+    dispose() {
+      stopVitals();
+      clearTimer();
+      queue.length = 0;
+      if (attachUnload) {
+        globalThis.removeEventListener('pagehide', onPageHide);
+      }
+    },
+  };
+}
+
+export const createHappierAnalyticsClient = createAnalyticsClient;

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { auth } from "@/app/auth/auth";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { db } from "@/storage/db";
 
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
@@ -34,7 +35,7 @@ async function createAccount(
         data: { publicKey: `pk_home_account_detail_${sequence}`, encryptionMode: "plain", homeRole, username: `person${sequence}` },
         select: { id: true },
     });
-    const token = await auth.createToken(account.id, undefined, {
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
         kind: "account",
         authority: "present_user",
         authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -66,6 +67,30 @@ afterEach(async () => {
 });
 
 describe("Home account detail (home.accounts.get)", () => {
+    it("projects the canonical profile management authority and restriction independently of Account lifecycle", async () => {
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const admin = await createAccount("admin");
+        const person = await createAccount("member", "suspended");
+        await db.accountPublicProfile.create({ data: {
+            accountId: person.accountId, removedAt: new Date(), removalReason: "Reviewed report",
+        } });
+
+        const allowed = await post(app, "/v1/home/accounts/get", admin.token, { accountId: person.accountId });
+        expect(allowed.statusCode, allowed.body).toBe(200);
+        expect(allowed.json().publicProfile).toEqual({
+            managementCapability: { status: "available" }, restricted: true,
+        });
+        const denied = await post(app, "/v1/home/accounts/get", admin.token, { accountId: owner.accountId });
+        expect(denied.json().publicProfile).toEqual({
+            managementCapability: { status: "unavailable", reason: "not_authorized" }, restricted: false,
+        });
+        const ownerView = await post(app, "/v1/home/accounts/get", owner.token, { accountId: owner.accountId });
+        expect(ownerView.json().publicProfile).toEqual({
+            managementCapability: { status: "available" }, restricted: false,
+        });
+    });
+
     it("answers an administrator with Teams, counts, linked providers and events about the person, and refuses a member", async () => {
         const app = createTestApp();
         const owner = await createAccount("owner");
@@ -86,7 +111,7 @@ describe("Home account detail (home.accounts.get)", () => {
         const lastUsedAt = new Date("2026-09-20T10:00:00.000Z");
         await db.accountApiToken.create({ data: {
             id: `tok-${sequence}`, accountId: person.accountId, displayPrefix: "hpat_secretprefix", secretDigest: "digest",
-            label: "private label", lastUsedAt,
+            label: storedPlainPrivateLabel("private label"), lastUsedAt,
         } });
         await db.accountIdentity.create({ data: {
             accountId: person.accountId, provider: "github", providerUserId: "gh-private-user-id-42", providerLogin: "chloe", profile: {},
@@ -167,7 +192,7 @@ describe("Admin sign out everywhere (home.accounts.signOutEverywhere)", () => {
         const admin = await createAccount("admin");
         const person = await createAccount("member");
         await db.accountApiToken.create({ data: {
-            id: `tok-signout-${sequence}`, accountId: person.accountId, displayPrefix: "hpat_x", secretDigest: "digest", label: "ci",
+            id: `tok-signout-${sequence}`, accountId: person.accountId, displayPrefix: "hpat_x", secretDigest: "digest", label: storedPlainPrivateLabel("ci"),
         } });
         const before = await db.account.findUniqueOrThrow({ where: { id: person.accountId }, select: { tokenEpoch: true } });
         expect((await post(app, "/v1/home/accounts/get", person.token, { accountId: person.accountId })).statusCode).toBe(403);

@@ -23,6 +23,30 @@ describe('startSingleFlightIntervalLoop', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('coalesces wakes until startup readiness and respects a pause during startup', async () => {
+    vi.useFakeTimers();
+    const readiness = createDeferred<boolean>();
+    const task = vi.fn(async () => ({ nextAutomaticRunAfterMs: null }));
+    const loop = startSingleFlightIntervalLoop({ intervalMs: 10, task, startWhen: readiness.promise });
+    try {
+      loop.trigger();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(task).toHaveBeenCalledTimes(0);
+      expect(vi.getTimerCount()).toBe(0);
+      loop.pause();
+      readiness.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(task).toHaveBeenCalledTimes(0);
+      loop.resume();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(task).toHaveBeenCalledTimes(1);
+    } finally {
+      readiness.resolve(false);
+      await loop.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('runs at the exact task deadline without waking at the ordinary interval', async () => {
     vi.useFakeTimers();
     try {
@@ -36,6 +60,23 @@ describe('startSingleFlightIntervalLoop', () => {
       expect(task).toHaveBeenCalledTimes(2);
       await loop.stop();
     } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps an earlier scheduled run when a scoped wake proposes a later deadline', async () => {
+    vi.useFakeTimers();
+    const task = vi.fn()
+      .mockResolvedValueOnce({ nextAutomaticRunAfterMs: 125 })
+      .mockResolvedValueOnce({ nextAutomaticRunAfterMs: 200, preserveEarlierAutomaticRun: true })
+      .mockResolvedValue({ nextAutomaticRunAfterMs: null });
+    const loop = startSingleFlightIntervalLoop({ intervalMs: 50, task });
+    try {
+      await vi.advanceTimersByTimeAsync(70);
+      loop.trigger();
+      await vi.advanceTimersByTimeAsync(104);
+      expect(task).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(task).toHaveBeenCalledTimes(3);
+    } finally { await loop.stop(); vi.useRealTimers(); }
   });
 
   it.each([0, -1, Number.NaN])('retains the ordinary interval for an invalid task delay (%s)', async delay => {

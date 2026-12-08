@@ -1,13 +1,19 @@
 import type {
     ComposerAttachmentDraftV1,
-    ComposerRefV1,
+    ComposerAttachmentViewV1} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import type {
+    ComposerRefV1} from '@happier-dev/protocol/plugins/ui/composerRef';
+import type {
     ComposerSnapshotV1,
-    ComposerTransactionResultV1,
-    MentionRefV1,
-    ComposerAttachmentViewV1,
+    ComposerTransactionResultV1} from '@happier-dev/protocol/plugins/ui/composer';
+import type {
+    MentionRefV1} from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import type {
     SessionDirectoryIntentV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import type { NewSessionDraftAgentIntent, NewSessionDraftModelIntent } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { PromptPickerOpenRequest } from '@/components/sessions/agentInput/commandMenu/promptPickerActionPort';
 import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
 import * as React from 'react';
 
@@ -16,6 +22,7 @@ import type {
     AgentInputComposerDecoration,
     AgentInputComposerInputLock,
     AgentInputExtraActionChip,
+    AgentInputStatusRegion,
 } from '@/components/sessions/agentInput/agentInputContracts';
 import {
     isNewSessionComposerAttachmentSeedAdmitted,
@@ -40,6 +47,7 @@ import {
     useStableComposerPresentationTarget,
     type ComposerPresentationDocumentMutation,
     type ComposerPresentationTarget,
+    type ComposerPickedAttachmentsPort,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useComposerPresentationInputEffects } from '@/components/sessions/presentation/useComposerPresentationInputEffects';
 import {
@@ -53,8 +61,11 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ComposerStructuredInputMention } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
+import {
+    patchAgentInputLocalUiState,
+    readAgentInputLocalUiState,
+} from '@/sync/domains/input/draftValues/agentInputLocalUiStateStore';
 import type { NewSessionComposerAttachmentSeedV1 } from '@/sync/domains/state/persistence';
-import { t } from '@/text';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import type { NewSessionPromptStore } from './newSessionPromptStore';
@@ -75,7 +86,8 @@ function projectPendingAttachmentSeed(
         attachment: { pluginId: seed.pluginId, localId: seed.attachmentLocalId },
         key: seed.value.key,
         value: seed.value.value,
-        presentation: { ...seed.value.presentation, typeLabel: t('common.unavailable') },
+        // Not admitted yet, so its type is unknown: no type label rather than "Unavailable", which the chip never shows.
+        presentation: { ...seed.value.presentation, typeLabel: '' },
         availability: { status: 'unavailable' },
     };
 }
@@ -95,6 +107,8 @@ function isUnadmittedPendingAttachmentView(
 
 export type NewSessionComposerDocument = Readonly<{
     ref: Extract<ComposerRefV1, Readonly<{ kind: 'newSession' }>>;
+    /** Account/Home owning this draft, independent of its execution target. */
+    readScope: () => ServerAccountScope | null;
     /** Exact live-scope/account currentness for host adapters; no global focus registry. */
     isCurrent: () => boolean;
     /** Lifetime of this exact mounted composer and its execution target. */
@@ -109,9 +123,11 @@ export type NewSessionComposerDocument = Readonly<{
     /** Bound by the mounted New Session input; never a global focus registry. */
     onComposerFocusChange: (focused: boolean) => void;
     onComposerFocusRequestChange: (request: (() => void) | null) => void;
-    onPromptPickerOpenRequestChange: (request: (() => boolean) | null) => void;
+    onComposerBlurRequestChange: (request: (() => void) | null) => void;
+    onPromptPickerOpenRequestChange: (request: PromptPickerOpenRequest | null) => void;
     /** The existing transfer controller binds its OS picker after this document owner mounts. */
     bindAttachmentPicker?: (request: () => boolean) => () => void;
+    bindPickedAttachments?: (port: ComposerPickedAttachmentsPort) => () => void;
     onComposerInputFlushRequestChange: (request: (() => void) | null) => void;
     flushComposerInput: () => void;
     onComposerActionBarLayoutChange: (layout: ComposerSnapshotV1['layout']) => void;
@@ -122,6 +138,7 @@ export type NewSessionComposerDocument = Readonly<{
      * idea of it; the snapshot below then carries the caret that is on screen.
      */
     inputPersistence: Readonly<{
+        initialSelection?: NonNullable<ComposerSnapshotV1['selection']>;
         restoreToken: string;
         onSelectionChangePersist: (
             selection: NonNullable<ComposerSnapshotV1['selection']>,
@@ -135,6 +152,7 @@ export type NewSessionComposerDocument = Readonly<{
     extraActionChips: readonly AgentInputExtraActionChip[];
     beforeComposer: React.ReactNode;
     afterComposer: React.ReactNode;
+    statusRegions: readonly AgentInputStatusRegion[];
     /** Reads the live target only while this exact projection scope remains current. */
     readCurrentExecutionTarget?: () => Readonly<{ serverId: string; machineId: string }> | null;
     captureSubmissionSnapshot: (inputTextOverride?: string) => ComposerSnapshotV1 | null;
@@ -165,6 +183,18 @@ function sameDocumentState(
  * its Composer document owner is canonical; the prompt store mirrors live input for
  * the mounted control rather than becoming another persistence writer.
  */
+/**
+ * The New Session composer's one authoring rule: a submitted draft and an
+ * edit-and-submit lock both freeze the text and attachments. The snapshot,
+ * the attachment row, and the mounted input all read this.
+ */
+export function isNewSessionComposerEditable(input: Readonly<{
+    isSubmitting: boolean;
+    inputLock: AgentInputComposerInputLock | null | undefined;
+}>): boolean {
+    return !input.isSubmitting && input.inputLock?.mode !== 'editAndSubmit';
+}
+
 export function useNewSessionComposerDocument(params: Readonly<{
     /** Required by the routed New Session owner; optional only for isolated legacy harnesses. */
     draftId?: string;
@@ -196,9 +226,12 @@ export function useNewSessionComposerDocument(params: Readonly<{
     canSubmitRef: React.RefObject<boolean>;
     isSubmitting: boolean;
     setDirectoryIntent?: (intent: SessionDirectoryIntentV1) => void;
+    applyModelIntent?: (intent: NewSessionDraftModelIntent) => Promise<boolean>;
+    applyAgentIntent?: (intent: NewSessionDraftAgentIntent) => Promise<boolean>;
     isPresented?: boolean;
+    documentActive?: boolean;
 }>): NewSessionComposerDocument {
-    const layoutPresented = useLayoutPresentationActive();
+    const layoutPresented = useLayoutPresentationActive() && params.isPresented !== false;
     const [legacyHarnessDraftId] = React.useState(randomUUID);
     const draftId = params.draftId ?? legacyHarnessDraftId;
     const draftScope = params.draftScope ?? null;
@@ -223,17 +256,20 @@ export function useNewSessionComposerDocument(params: Readonly<{
     refRef.current = ref;
     const mountedRef = React.useRef(true);
     const composerInputFocusedRef = React.useRef(false);
-    // The caret belongs to the mounted input and to this exact document
-    // identity. A replaced owner mints a new identity, so a stale caret from
-    // the retired scope can never be reported as this document's.
-    const composerSelectionRef = React.useRef<Readonly<{
-        instanceId: string;
-        selection: NonNullable<ComposerSnapshotV1['selection']>;
-    }> | null>(null);
+    // The existing device-local input owner retains the caret for this exact
+    // Account/draft when responsive presentation replaces the mounted input.
+    const inputStateScope = draftScope ?? composerAccountLifetime?.scope ?? null;
+    const inputStateOwner = React.useMemo(() => ({ kind: 'newSession' as const, flowId: ref.instanceId }), [ref.instanceId]);
     const composerActionBarLayoutRef = React.useRef<ComposerSnapshotV1['layout']>('wrap');
     const composerFocusRequestRef = React.useRef<(() => void) | null>(null);
-    const promptPickerOpenRequestRef = React.useRef<(() => boolean) | null>(null);
+    const composerBlurRequestRef = React.useRef<(() => void) | null>(null);
+    const promptPickerOpenRequestRef = React.useRef<PromptPickerOpenRequest | null>(null);
     const attachmentPickerOpenRequestRef = React.useRef<(() => boolean) | null>(null);
+    const pickedAttachmentsRef = React.useRef<ComposerPickedAttachmentsPort | null>(null);
+    const bindPickedAttachments = React.useCallback((port: ComposerPickedAttachmentsPort) => {
+        pickedAttachmentsRef.current = port;
+        return () => { if (pickedAttachmentsRef.current === port) pickedAttachmentsRef.current = null; };
+    }, []);
     const bindAttachmentPicker = React.useCallback((request: () => boolean) => {
         attachmentPickerOpenRequestRef.current = request;
         return () => {
@@ -277,14 +313,17 @@ export function useNewSessionComposerDocument(params: Readonly<{
     });
     const documentOwnerRef = React.useRef<Readonly<{
         key: string;
+        lifetime: typeof composerAccountLifetime;
         owner: ReturnType<typeof createNewSessionComposerDocumentOwner>;
     }> | null>(null);
-    if (documentOwnerRef.current?.key !== documentOwnerKey) {
+    if (documentOwnerRef.current?.key !== documentOwnerKey || documentOwnerRef.current?.lifetime !== composerAccountLifetime) {
         documentOwnerRef.current = {
             key: documentOwnerKey,
+            lifetime: composerAccountLifetime,
             owner: draftScope
                 ? createNewSessionComposerDocumentOwner({
                     scope: draftScope,
+                    ...(composerAccountLifetime ? { scopeLifetime: composerAccountLifetime } : {}),
                     ref,
                     isCurrent: () => isCurrentCallbackRef.current(),
                 })
@@ -395,7 +434,10 @@ export function useNewSessionComposerDocument(params: Readonly<{
     const onComposerFocusRequestChange = React.useCallback((request: (() => void) | null) => {
         composerFocusRequestRef.current = request;
     }, []);
-    const onPromptPickerOpenRequestChange = React.useCallback((request: (() => boolean) | null) => {
+    const onComposerBlurRequestChange = React.useCallback((request: (() => void) | null) => {
+        composerBlurRequestRef.current = request;
+    }, []);
+    const onPromptPickerOpenRequestChange = React.useCallback((request: PromptPickerOpenRequest | null) => {
         promptPickerOpenRequestRef.current = request;
     }, []);
     const onComposerInputFlushRequestChange = React.useCallback((request: (() => void) | null) => {
@@ -407,14 +449,20 @@ export function useNewSessionComposerDocument(params: Readonly<{
 
     const onSelectionChangePersist = React.useCallback((
         selection: NonNullable<ComposerSnapshotV1['selection']>,
+        textLength: number,
     ) => {
         if (!mountedRef.current || !composerRefsV1Equal(refRef.current, ref)) return;
-        composerSelectionRef.current = { instanceId: ref.instanceId, selection };
-    }, [ref]);
+        patchAgentInputLocalUiState(inputStateScope, inputStateOwner, { selection, textLength });
+    }, [inputStateOwner, inputStateScope, ref]);
+    const readSelection = React.useCallback(() => {
+        const selection = readAgentInputLocalUiState(inputStateScope, inputStateOwner)?.selection;
+        return selection && selection.end <= params.promptStore.getPrompt().length ? selection : undefined;
+    }, [inputStateOwner, inputStateScope, params.promptStore]);
     const inputPersistence = React.useMemo(() => ({
+        get initialSelection() { return readSelection(); },
         restoreToken: ref.instanceId,
         onSelectionChangePersist,
-    }), [onSelectionChangePersist, ref.instanceId]);
+    }), [onSelectionChangePersist, readSelection, ref.instanceId]);
 
     const onComposerActionBarLayoutChange = React.useCallback((layout: ComposerSnapshotV1['layout']) => {
         if (!mountedRef.current || !composerRefsV1Equal(refRef.current, ref)) return;
@@ -501,16 +549,11 @@ export function useNewSessionComposerDocument(params: Readonly<{
         // programmatic write can shorten the document between two input
         // events, and an offset into text that no longer exists would restore
         // a selection over bytes the person never chose.
-        const reported = composerSelectionRef.current;
-        const selection = reported !== null
-            && reported.instanceId === ref.instanceId
-            && reported.selection.end <= text.length
-            ? reported.selection
-            : undefined;
+        const selection = readSelection();
         // Readiness gates submission, not authoring. In particular an
         // unavailable seeded attachment must remain removable so the user can
         // clear the canonical placeholder and its pending seed custody.
-        const editable = !isSubmittingRef.current && inputLock?.mode !== 'editAndSubmit';
+        const editable = isNewSessionComposerEditable({ isSubmitting: isSubmittingRef.current, inputLock });
         const submittable = canSubmit && inputLock === null;
         return {
             revision: documentOwner.read().revision,
@@ -529,7 +572,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
                 submit: true,
             },
             state: {
-                focused: composerInputFocusedRef.current,
+                focused: layoutPresented && composerInputFocusedRef.current,
                 editable,
                 submittable,
                 submitting: isSubmittingRef.current,
@@ -537,7 +580,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
                 ...(inputLock ? { inputLock } : {}),
             },
         };
-    }, [composerInputEffects.readComposerInputLock, documentOwner, params.composerAttachmentEntriesById, params.promptStore, pendingAttachmentSeeds, ref]);
+    }, [composerInputEffects.readComposerInputLock, documentOwner, layoutPresented, params.composerAttachmentEntriesById, params.promptStore, pendingAttachmentSeeds, readSelection, ref]);
 
     const commitDocument = React.useCallback((input: Readonly<{
         expectedRevision: number;
@@ -579,7 +622,10 @@ export function useNewSessionComposerDocument(params: Readonly<{
         }
     }, [documentOwner, params.promptStore, pendingAttachmentSeeds, ref]);
 
+    const readScope = React.useCallback(() => draftScope ?? composerAccountLifetime?.scope ?? null,
+        [draftScope, composerAccountLifetime]);
     const target = useStableComposerPresentationTarget(ref, {
+        readPickedAttachments: () => pickedAttachmentsRef.current,
         readRevision: () => documentOwner.read().revision,
         replace: (text, expectedRevision) => {
             if (documentOwner.read().revision !== expectedRevision) return documentOwner.read().revision;
@@ -591,18 +637,32 @@ export function useNewSessionComposerDocument(params: Readonly<{
             });
         },
         readSnapshot,
-        readScope: () => draftScope ?? composerAccountLifetime?.scope ?? null,
+        readScope,
         readReferenceWorkspace: () => params.referenceWorkspace ?? null,
         readAttachmentComposition: () => !composerPluginPresentation.scopeSignal.aborted && composerPluginPresentation.attachmentEntriesById
             ? { composerAttachmentsById: composerPluginPresentation.attachmentEntriesById, localize: composerPluginPresentation.localizePluginText } : null,
-        isPresented: () => layoutPresented && params.isPresented !== false,
+        isPresented: () => layoutPresented,
         applyNewSessionDirectoryIntent: (intent, expectedScope) => {
             if (!params.setDirectoryIntent || !readSnapshot().state.editable) return false;
-            const ownerScope = draftScope ?? composerAccountLifetime?.scope;
+            const ownerScope = readScope();
             if (expectedScope?.serverId && (!ownerScope || !areServerProfileIdentifiersEquivalent(ownerScope.serverId, expectedScope.serverId))) return false;
             if (expectedScope?.accountId && ownerScope?.accountId !== expectedScope.accountId) return false;
             params.setDirectoryIntent(intent);
             return true;
+        },
+        applyNewSessionModelIntent: async (intent, expectedScope) => {
+            if (!params.applyModelIntent || !readSnapshot().state.editable) return false;
+            const ownerScope = readScope();
+            if (expectedScope?.serverId && (!ownerScope || !areServerProfileIdentifiersEquivalent(ownerScope.serverId, expectedScope.serverId))) return false;
+            if (expectedScope?.accountId && ownerScope?.accountId !== expectedScope.accountId) return false;
+            return await params.applyModelIntent(intent);
+        },
+        applyNewSessionAgentIntent: async (intent, expectedScope) => {
+            if (!params.applyAgentIntent || !readSnapshot().state.editable) return false;
+            const ownerScope = readScope();
+            if (expectedScope?.serverId && (!ownerScope || !areServerProfileIdentifiersEquivalent(ownerScope.serverId, expectedScope.serverId))) return false;
+            if (expectedScope?.accountId && ownerScope?.accountId !== expectedScope.accountId) return false;
+            return await params.applyAgentIntent(intent);
         },
         commitDocument,
         createAttachmentInstanceId: randomUUID,
@@ -615,7 +675,8 @@ export function useNewSessionComposerDocument(params: Readonly<{
         ),
         focusComposer: () => {
             if (
-                !mountedRef.current
+                !layoutPresented
+                || !mountedRef.current
                 || !composerRefsV1Equal(refRef.current, ref)
                 || (composerAccountLifetime !== null && !composerAccountLifetime.isCurrent())
             ) {
@@ -626,11 +687,21 @@ export function useNewSessionComposerDocument(params: Readonly<{
             focus();
             return true;
         },
+        blurComposer: () => {
+            const blur = composerBlurRequestRef.current;
+            if (!blur) return false;
+            blur();
+            return true;
+        },
         openPromptPicker: () => promptPickerOpenRequestRef.current?.() ?? false,
+        readPromptPicker: () => promptPickerOpenRequestRef.current?.read() ?? null,
         openAttachmentPicker: () => attachmentPickerOpenRequestRef.current?.() ?? false,
     } satisfies ComposerPresentationTarget);
 
-    React.useEffect(() => registerComposerPresentationTarget(ref, target), [ref, target]);
+    React.useEffect(() => {
+        if (params.documentActive === false) return;
+        return registerComposerPresentationTarget(ref, target);
+    }, [params.documentActive, ref, target]);
 
     // The other half of a plugin-seeded New Session. The seed could state the
     // attachment REQUEST and nothing more; this mount is the first place the
@@ -711,7 +782,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
 
     React.useEffect(() => {
         notifyComposerPresentationTargetChanged(ref);
-    }, [params.composerAttachmentEntriesById, ref]);
+    }, [layoutPresented, params.composerAttachmentEntriesById, ref]);
 
     React.useEffect(() => params.promptStore.subscribe(() => {
         if (suppressPromptNotificationRef.current) return;
@@ -808,9 +879,10 @@ export function useNewSessionComposerDocument(params: Readonly<{
     ), [readSnapshot]);
 
     const clearAcceptedSnapshot = React.useCallback((snapshot: ComposerSnapshotV1): boolean => {
-        if (!mountedRef.current || !composerRefsV1Equal(refRef.current, snapshot.ref)) return false;
+        if (!composerRefsV1Equal(refRef.current, snapshot.ref)) return false;
         const currentness = submissionCurrentnessRef.current.get(snapshot);
         if (!currentness || !documentOwner.clearAccepted(currentness).changed) return false;
+        if (!mountedRef.current) return true;
         const next = documentOwner.read().document;
         suppressPromptNotificationRef.current = true;
         try {
@@ -890,8 +962,10 @@ export function useNewSessionComposerDocument(params: Readonly<{
         attachments: [...attachmentViews, ...pendingAttachmentViews],
         // Mirrors this scope's `ComposerSnapshotV1.state.editable`: readiness
         // only gates submit, so an unavailable pending seed remains removable.
-        ...(!isSubmittingRef.current
-            && composerInputEffects.composerInputLock?.mode !== 'editAndSubmit'
+        ...(isNewSessionComposerEditable({
+            isSubmitting: isSubmittingRef.current,
+            inputLock: composerInputEffects.composerInputLock,
+        })
             ? { onRemove: removeAttachment }
             : {}),
         entriesById: params.composerAttachmentEntriesById ?? undefined,
@@ -909,6 +983,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
 
     return React.useMemo(() => ({
         ref,
+        readScope,
         isCurrent: isNewSessionComposerCurrent,
         scopeSignal: composerPluginPresentation.scopeSignal,
         isReferenceSearchCurrent: isNewSessionReferenceSearchCurrent,
@@ -918,8 +993,10 @@ export function useNewSessionComposerDocument(params: Readonly<{
         onStructuredInputMentionsChange,
         onComposerFocusChange,
         onComposerFocusRequestChange,
+        onComposerBlurRequestChange,
         onPromptPickerOpenRequestChange,
         bindAttachmentPicker,
+        bindPickedAttachments,
         onComposerInputFlushRequestChange,
         flushComposerInput,
         onComposerActionBarLayoutChange,
@@ -931,6 +1008,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         extraActionChips: composerPluginPresentation.extraActionChips,
         beforeComposer: composerPluginPresentation.beforeComposer,
         afterComposer: composerPluginPresentation.afterComposer,
+        statusRegions: composerPluginPresentation.statusRegions,
         readCurrentExecutionTarget,
         captureSubmissionSnapshot,
         clearAcceptedSnapshot,
@@ -946,14 +1024,17 @@ export function useNewSessionComposerDocument(params: Readonly<{
         composerPluginPresentation.afterComposer,
         composerPluginPresentation.beforeComposer,
         composerPluginPresentation.extraActionChips,
+        composerPluginPresentation.statusRegions,
         composerPluginPresentation.scopeSignal,
         documentState.attachments,
         documentState.mentions,
         onComposerActionBarLayoutChange,
         onComposerFocusChange,
         onComposerFocusRequestChange,
+        onComposerBlurRequestChange,
         onPromptPickerOpenRequestChange,
         bindAttachmentPicker,
+        bindPickedAttachments,
         onComposerInputFlushRequestChange,
         flushComposerInput,
         onStructuredInputMentionsChange,
@@ -962,6 +1043,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         isNewSessionReferenceSearchCurrent,
         readCurrentExecutionTarget,
         ref,
+        readScope,
         documentOwner,
     ]);
 }

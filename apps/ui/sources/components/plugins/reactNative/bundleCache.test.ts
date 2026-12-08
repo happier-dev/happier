@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 
 import {
     computePluginUiArtifactFileSetSha256DigestV1,
@@ -96,7 +98,7 @@ function createMemoryPersistentArtifactStore() {
 }
 
 describe('React Native bundle cache', () => {
-    it.each(['read', 'write'] as const)('does not finish a %s from an Account lifetime retired during hashing', async (mode) => {
+    it('does not finish a write from an Account lifetime retired during ingress hashing', async () => {
         const persistent = createMemoryPersistentArtifactStore();
         const cache = createPluginReactNativeBundleCache({ persistentStore: persistent.store });
         const bytes = new TextEncoder().encode('// async cached bytes');
@@ -114,9 +116,7 @@ describe('React Native bundle cache', () => {
             return realDigest(algorithm, data);
         });
         try {
-            const result = mode === 'read'
-                ? cache.readPersistentArtifact(stableIdentity)
-                : cache.writePersistentArtifact(record);
+            const result = cache.writePersistentArtifact(record);
             await started;
             await cache.retireAccount(stableIdentity.accountScope);
             cache.bindAccountLifetime({
@@ -125,12 +125,34 @@ describe('React Native bundle cache', () => {
                 onRetire: () => ({ dispose: () => {} }),
             });
             releaseDigest();
-            await expect(result).resolves.toBe(mode === 'read' ? null : false);
+            await expect(result).resolves.toBe(false);
             expect(persistent.writes).toEqual([]);
         } finally {
             releaseDigest();
             hashing.mockRestore();
         }
+    });
+
+    it('restores admitted persistent records without hashing and reads a changed digest', async () => {
+        const persistent = createMemoryPersistentArtifactStore();
+        const cache = createPluginReactNativeBundleCache({ persistentStore: persistent.store });
+        const bytes = new TextEncoder().encode('// retained bytes');
+        const stableIdentity = { ...persistentIdentity, artifactDigest: fileSetDigestFor('entry.js', bytes) };
+        const record = singleFileRecord(stableIdentity, 'entry.js', bytes);
+        const changedBytes = new TextEncoder().encode('// updated bytes');
+        const changedIdentity = { ...persistentIdentity, artifactDigest: fileSetDigestFor('entry.js', changedBytes) };
+        const changed = singleFileRecord(changedIdentity, 'entry.js', changedBytes);
+        persistent.records.set(derivePluginReactNativePersistentArtifactKey(stableIdentity), record);
+        persistent.records.set(derivePluginReactNativePersistentArtifactKey(changedIdentity), changed);
+        const hashing = vi.spyOn(platformDigest, 'digest');
+        try {
+            for (const selected of [record, record, changed]) {
+                await expect(cache.readPersistentArtifact(selected.persistentIdentity)).resolves.toMatchObject({
+                    persistentIdentity: selected.persistentIdentity, bytes: selected.bytes,
+                });
+            }
+            expect(hashing).toHaveBeenCalledTimes(0);
+        } finally { hashing.mockRestore(); }
     });
 
     it('does not expose a second Artifact byte-fetch path from the cache owner', async () => {
@@ -621,7 +643,7 @@ describe('React Native bundle cache', () => {
         ]);
     });
 
-    it('writes a valid exact Artifact only after its corrupt predecessor deletion has drained', async () => {
+    it('writes a valid exact Artifact only after its explicit predecessor deletion has drained', async () => {
         const persistent = createMemoryPersistentArtifactStore();
         const validBytes = new TextEncoder().encode('// valid exact Artifact after corrupt cache entry');
         const identity = {
@@ -629,8 +651,8 @@ describe('React Native bundle cache', () => {
             artifactDigest: fileSetDigestFor('index.bundle', validBytes),
         };
         const key = derivePluginReactNativePersistentArtifactKey(identity);
-        // Same identity but invalid content makes the cache reader start its
-        // corrupt-entry exact deletion.
+        // Explicit removal belongs to persistent custody; loading an admitted
+        // record does not hash it to invent another deletion decision.
         persistent.records.set(key, singleFileRecord(
             identity,
             'index.bundle',
@@ -655,7 +677,7 @@ describe('React Native bundle cache', () => {
             },
         });
 
-        const corruptRead = cache.readPersistentArtifact(identity);
+        const removal = cache.removePersistentArtifact(identity);
         await corruptRemovalBegan;
 
         // A later valid A must join the cache owner's pending exact deletion,
@@ -665,7 +687,7 @@ describe('React Native bundle cache', () => {
         );
         allowCorruptRemoval();
 
-        await expect(corruptRead).resolves.toBeNull();
+        await removal;
         await expect(validWrite).resolves.toBe(true);
         await expect(cache.readPersistentArtifact(identity)).resolves.toMatchObject({
             persistentIdentity: identity,
@@ -752,6 +774,31 @@ describe('React Native bundle cache', () => {
 
         cache.reconcileActiveProjectionIdentities([]);
         expect(cache.readInstalledArtifact(identity)).toBeNull();
+    });
+
+    it('does not copy or compare the bytes again when the same verified artifact is installed again', () => {
+        const cache = createPluginReactNativeBundleCache();
+        const bytes = new Uint8Array([47, 47, 32, 98, 117, 110, 100, 108, 101]);
+        const record = singleFileRecord(persistentIdentity, 'index.js', bytes);
+        let fileByteReads = 0;
+        const files = record.files.map((file) => Object.defineProperty({ ...file }, 'bytes', {
+            enumerable: true,
+            get: () => { fileByteReads++; return file.bytes; },
+        }));
+        const install = () => cache.putInstalledArtifact({
+            identity,
+            bytes,
+            format: 'plainJs',
+            accountScope: persistentIdentity.accountScope,
+            entryRelativePath: 'index.js',
+            files,
+        });
+        expect(install()).toEqual({ ok: true, cacheKey: derivePluginReactNativeBundleCacheKey(identity) });
+        const afterFirstInstall = fileByteReads;
+        // Session open/leave re-acquire the same lease; an unchanged install is not a new write.
+        expect(install()).toEqual({ ok: true, cacheKey: derivePluginReactNativeBundleCacheKey(identity) });
+        expect(fileByteReads - afterFirstInstall).toBe(0);
+        expect(cache.readInstalledArtifact(identity)?.bytes).toEqual(bytes);
     });
 
     it('reuses identical digest bytes when non-digest release metadata changes', () => {
@@ -932,4 +979,23 @@ describe('React Native bundle cache', () => {
         expect(cache.readInstalledArtifact(identity)).toBeNull();
     });
 
+
+    it('holds an installed file-set artifact entry once, not once as `bytes` and again as its entry file', () => {
+        setFlagsFromString('--expose-gc');
+        const collect: () => void = runInNewContext('gc');
+        setFlagsFromString('--no-expose-gc');
+        const entry = new Uint8Array(8 * 1024 * 1024).fill(97);
+        const files = [{ relativePath: 'index.bundle', digest: computePluginUiArtifactSha256DigestV1(entry), byteSize: entry.byteLength, bytes: entry }];
+        const cache = createPluginReactNativeBundleCache();
+        collect();
+        const before = process.memoryUsage().arrayBuffers;
+        expect(cache.putInstalledArtifact({ identity, bytes: entry, format: 'plainJs', entryRelativePath: 'index.bundle', files }).ok).toBe(true);
+        collect();
+        const retainedMiB = (process.memoryUsage().arrayBuffers - before) / (1024 * 1024);
+        expect(Math.round(retainedMiB)).toBe(8);
+        // Readers still receive detached copies of both views.
+        const read = cache.readInstalledArtifact(identity);
+        expect(read?.bytes).not.toBe(read?.files?.[0]?.bytes);
+        expect(read?.files?.[0]?.bytes.byteLength).toBe(entry.byteLength);
+    });
 });

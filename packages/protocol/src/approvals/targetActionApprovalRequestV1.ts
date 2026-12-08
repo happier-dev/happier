@@ -1,6 +1,8 @@
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { ApprovalRequestV2StatusSchema } from './approvalRequestStatus.js';
+import { ApprovalInputCustodySchema, readSettledApprovalInputCustodyV1 } from './approvalInputCustody.js';
+import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import {
   ApprovalExecutionOriginV1Schema,
@@ -15,6 +17,9 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import { AgentRuntimeJsonValueV1Schema } from '../runtime/agentSessionV1.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
+import { PluginActionConfirmationInputFieldV2Schema } from '../plugins/actions/v2.js';
+import { ApprovalAutomaticChecksV1Schema, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
+import { AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
 
 export const TARGET_ACTION_APPROVAL_LIMITS_V1 = Object.freeze({
   artifactJsonBytes: 64 * 1024,
@@ -25,10 +30,6 @@ export const TARGET_ACTION_APPROVAL_LIMITS_V1 = Object.freeze({
 });
 
 const boundedId = z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.idUtf16Units));
-
-const TargetActionApprovalStatusV1Schema = lazyZodSchema(() => z.enum([
-  'open', 'approved', 'executing', 'rejected', 'executed', 'failed', 'canceled',
-]));
 
 /**
  * Host-stamped routing evidence for an automated or live-only-input Action approval. It is
@@ -44,7 +45,7 @@ export type TargetActionApprovalReplayPlacementV1 = z.infer<
 >;
 
 export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1), kind: z.literal('plugin_target_action'), status: TargetActionApprovalStatusV1Schema,
+  v: z.literal(1), kind: z.literal('plugin_target_action'), status: ApprovalRequestV2StatusSchema,
   createdAtMs: z.number().check(z.int(), z.minimum(0)), updatedAtMs: z.number().check(z.int(), z.minimum(0)),
   createdBy: ApprovalRequestCreatedBySchema,
   requestedSurface: z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.surfaceUtf16Units)),
@@ -53,22 +54,30 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   /** Absent on older development requests, which remain readable but cannot disclose their input safely. */
   secretInputPaths: z.optional(z.array(InputPathSchema)),
   secretInputLabels: z.optional(z.record(InputPathSchema, z.string())),
+  /** Authored review paths and titles. Operand values come from the projected input. */
+  inputFields: z.optional(z.array(PluginActionConfirmationInputFieldV2Schema)),
   /** Replay requires the original live invocation, including any confidential raw operands. */
-  approvalInputCustody: z.optional(z.literal('live_only')),
+  approvalInputCustody: z.optional(ApprovalInputCustodySchema),
   sourceCustody: PluginSourceCustodyV1Schema,
   policyFingerprint: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
   subjectFingerprint: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
+  /** Private, immutable scope bound into the consent fingerprint. Null means global-only. */
+  environmentApprovalScope: z.optional(z.nullable(z.extend(AdmittedActionEnvironmentApprovalScopeV1Schema, {
+    inheritedEnvironmentId: z.optional(boundedId),
+  }))),
   replayPlacement: z.optional(TargetActionApprovalReplayPlacementV1Schema),
   executionOriginV1: z.optional(ApprovalExecutionOriginV1Schema),
   requesterConfirmation: z.optional(ApprovalRequesterConfirmationV1Schema),
   summary: z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.summaryUtf16Units)),
   detail: z.optional(z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.detailUtf16Units))),
   decision: z.optional(ApprovalDecisionV2Schema), execution: z.optional(ApprovalExecutionV2Schema),
+  automaticChecks: z.optional(ApprovalAutomaticChecksV1Schema),
 }).check(z.superRefine((value, ctx) => {
   if (value.requesterConfirmation) {
     const invocation = projectTargetActionApprovalInvocationV1(value);
+    const settledLiveInput = readSettledApprovalInputCustodyV1(value) === 'live_only' && value.input === null;
     if (!value.executionOriginV1 || !isApprovalRequesterConfirmationBoundToOriginV1(value.requesterConfirmation, value.executionOriginV1)
-      || !invocation || value.requesterConfirmation.inputDigest !== computeActionInputApprovalDigestV1(invocation.actionId, invocation.actionArgs)) {
+      || !invocation || (!settledLiveInput && value.requesterConfirmation.inputDigest !== computeActionInputApprovalDigestV1(invocation.actionId, invocation.actionArgs))) {
       ctx.addIssue({ code: 'custom', path: ['requesterConfirmation'], message: 'Requester confirmation must bind the original target Action and execution origin' });
     }
     if (value.decision && (!ApprovalDecisionV2Schema.safeParse(value.decision).success
@@ -79,10 +88,16 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
     }
   }
   if (value.status === 'open' && (value.decision || value.execution)) ctx.addIssue({ code: 'custom', message: 'open target-action approval cannot contain a decision or execution' });
-  if ((value.status === 'approved' || value.status === 'executing' || value.status === 'executed' || value.status === 'failed') && value.decision?.kind !== 'approve') ctx.addIssue({ code: 'custom', message: `${value.status} target-action approval requires approve` });
+  if (value.status === 'open' && (value.automaticChecks?.phase === 'passed' || value.automaticChecks?.phase === 'refused')) ctx.addIssue({ code: 'custom', path: ['automaticChecks'], message: 'Open target-action approval cannot be settled' });
+  const admitted = isApprovalRequestExecutionApproved(value);
+  const machineRefusal = value.status === 'failed' && value.automaticChecks?.phase === 'refused' && value.execution?.effectAttempted === false;
+  if ((value.status === 'approved' || value.status === 'executing' || value.status === 'executed' || value.status === 'failed' || value.status === 'outcome_unknown') && !admitted && !machineRefusal) ctx.addIssue({ code: 'custom', message: `${value.status} target-action approval requires approval admission` });
   if (value.status === 'rejected' && value.decision?.kind !== 'reject') ctx.addIssue({ code: 'custom', message: 'rejected target-action approval requires reject' });
   if (value.status === 'canceled' && value.decision) ctx.addIssue({ code: 'custom', message: 'canceled target-action approval cannot contain a decision' });
-  if ((value.status === 'executed' || value.status === 'failed') !== Boolean(value.execution)) ctx.addIssue({ code: 'custom', message: 'target-action approval execution/status mismatch' });
+  if ((value.status === 'executed' || value.status === 'failed' || value.status === 'outcome_unknown') !== Boolean(value.execution)) ctx.addIssue({ code: 'custom', message: 'target-action approval execution/status mismatch' });
+  if (value.status === 'outcome_unknown' && (value.execution?.ok !== false || value.execution.effectAttempted !== true)) {
+    ctx.addIssue({ code: 'custom', message: 'Unknown target-action approval outcomes require a possibly attempted execution' });
+  }
   if (value.requestedSurface === 'api' && value.replayPlacement === undefined) {
     ctx.addIssue({
       code: 'custom',
@@ -112,7 +127,7 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   }
 })));
 export type TargetActionApprovalRequestV1 = z.infer<typeof TargetActionApprovalRequestV1Schema>;
-export const StoredTargetActionApprovalRequestV1Schema = createStoredReadSchema(TargetActionApprovalRequestV1Schema);
+export const StoredTargetActionApprovalRequestV1Schema: typeof TargetActionApprovalRequestV1Schema = createStoredReadSchema(TargetActionApprovalRequestV1Schema);
 
 /** One canonical public invocation retained by the target approval subject. */
 export function projectTargetActionApprovalInvocationV1(

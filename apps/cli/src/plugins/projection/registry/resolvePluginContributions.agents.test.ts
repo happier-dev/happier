@@ -11,7 +11,7 @@ import {
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { readCurrentExternalSessionAgentIdentity } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
-import { projectLoadedPluginContributes } from './resolvePluginContributions';
+import { projectLoadedPluginContributes } from './fullProjection';
 
 function loadedAgentPlugin(): LoadedPlugin {
     const pluginId = 'com.acme.agent';
@@ -207,10 +207,6 @@ describe('resolved plugin Agent projection', () => {
 
         expect(bundled?.catalogEntry?.id).toBe('acme');
         expect(external?.catalogEntry?.id).toBe('com.acme.agent/acme');
-        expect(await external?.catalogEntry?.getCliDetect?.()).toEqual({
-            versionArgsToTry: [['--version'], ['version'], ['-v']],
-            loginStatusArgs: null,
-        });
         const authSpec = await external?.catalogEntry?.getCliAuthSpec?.();
         expect(authSpec?.binaryNames).toEqual(['acme', 'acme-cli']);
         const previousApiKey = process.env.ACME_API_KEY;

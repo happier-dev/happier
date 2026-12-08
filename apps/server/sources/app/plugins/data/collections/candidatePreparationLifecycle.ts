@@ -1,5 +1,16 @@
 import type { Tx } from "@/storage/inTx";
 
+export function readStagedCollectionPreparationPluginIdsTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    pluginIds: readonly string[];
+}>) {
+    return input.tx.pluginCollectionCandidatePreparationStage.groupBy({
+        by: ["pluginId"],
+        where: { accountId: input.accountId, pluginId: { in: [...input.pluginIds] } },
+    });
+}
+
 /**
  * The one physical retirement primitive for non-authoritative candidate
  * preparations. Callers supply only their canonical lifecycle scope; stages

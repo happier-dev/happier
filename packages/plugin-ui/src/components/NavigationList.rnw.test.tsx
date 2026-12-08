@@ -1,11 +1,13 @@
 import { act, type ReactNode } from 'react';
 import { View } from 'react-native';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { HappierUiPalette } from '../environment/types.js';
 import type { PluginUiPresentationHost } from '../presentationHost/context.js';
 import { COLLECTION_RAIL_MIN_WIDTH_PX, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, resolveHappierCollectionListRowPadding } from '../presentation/collection/CollectionList.js';
 import { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '../presentation/layout/pageMetrics.js';
+import { HappierListDetailLayout } from '../presentation/collection/ListDetailLayout.js';
+import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { NavigationList } from './NavigationList.js';
@@ -70,6 +72,51 @@ function textWeight(row: HTMLElement, text: string): string {
 }
 
 describe('NavigationList (public plugin column anatomy)', () => {
+  it('lets Tab enter the grouped rows once and arrows focus across disclosures without opening rows', async () => {
+    const open = vi.fn();
+    const disclose = vi.fn();
+    const view = mount(<NavigationList title="Database" rovingFocus>
+      <NavigationList.Row title="Overview" onPress={open} testID="overview" />
+      <NavigationList.Group title="public" expanded onExpandedChange={disclose}>
+        <NavigationList.Row title="Invoices" selected onPress={open} testID="invoices" />
+        <NavigationList.Row title="Orders" onPress={open} testID="orders" />
+      </NavigationList.Group>
+      <NavigationList.Group title="archive" expanded={false} onExpandedChange={disclose} />
+    </NavigationList>);
+    try {
+      await act(async () => {});
+      const invoices = byTestId(view.container, 'invoices');
+      const orders = byTestId(view.container, 'orders');
+      const archive = view.container.querySelector<HTMLElement>('[aria-label="archive"]')!;
+      const tabStops = () => [...view.container.querySelectorAll<HTMLElement>('[role="button"]')]
+        .filter(row => row.tabIndex === 0);
+      expect(tabStops()).toEqual([invoices]);
+      invoices.focus();
+      const down = (row: HTMLElement) => act(() => {
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      });
+      down(invoices);
+      expect(document.activeElement).toBe(orders);
+      expect(tabStops()).toEqual([orders]);
+      down(orders);
+      expect(document.activeElement).toBe(archive);
+      expect(open).not.toHaveBeenCalled();
+      expect(disclose).not.toHaveBeenCalled();
+      act(() => archive.click());
+      expect(disclose).toHaveBeenCalledWith(true);
+    } finally { view.unmount(); }
+  });
+
+  it('tells same-named groups apart by the detail end, which stays whole beside the shortened detail', () => {
+    const view = mount(<NavigationList title="Sessions">
+      <NavigationList.Group title="Payments" detail="Studio Mac" detailEnd="e3b5 · Offline" />
+    </NavigationList>);
+    try {
+      expect(view.container.textContent).toContain('Studio Mac');
+      expect(view.container.textContent).toContain('· e3b5 · Offline');
+    } finally { view.unmount(); }
+  });
+
   it('fits a mark, readable title and trailing glyph below the standard rail default', () => {
     const titleWidth = 16 * HAPPIER_COLLECTION_LIST_TEXT.rowTitle.fontSize * 0.5;
     const rowDemand = 2 * HAPPIER_COLLECTION_LIST_METRICS.contentInset
@@ -157,6 +204,34 @@ describe('NavigationList (public plugin column anatomy)', () => {
     view.unmount();
   });
 
+  it('pushes from a list pane that is the whole page: rows end with the chevron and none stays selected', () => {
+    const view = mount(
+      <HappierListDetailLayout testID="split" stackedPane="list" minListWidth={232} minDetailWidth={360} preferredListRatio={0.24}
+        list={<NavigationList title="Database">
+          <NavigationList.Row testID="row-open" title="Overview" selected onPress={() => undefined} />
+          <NavigationList.Row testID="row-other" title="Console" onPress={() => undefined} />
+        </NavigationList>}
+        detail={<View />} />,
+    );
+    const measure = (width: number) => {
+      const box = view.container.querySelector('[data-testid="split"]') as unknown as
+        { __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void };
+      act(() => box.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } } }));
+    };
+    try {
+      // Beside the page it opens, the open row keeps the chip and no row pushes.
+      measure(1280);
+      expect(byTestId(view.container, 'row-open').getAttribute('aria-current')).toBe('page');
+      expect(view.container.querySelector('[data-testid="row-other-chevron"]')).toBeNull();
+      // A phone: the column is the page, so every row pushes and nothing reads as already open.
+      measure(390);
+      expect(byTestId(view.container, 'row-open').getAttribute('aria-current')).toBeNull();
+      expect(['', 'rgba(0, 0, 0, 0)', 'transparent']).toContain(getComputedStyle(byTestId(view.container, 'row-open')).backgroundColor);
+      expect(view.container.querySelector('[data-testid="row-open-chevron"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-testid="row-other-chevron"]')).not.toBeNull();
+    } finally { view.unmount(); }
+  });
+
   it('lets a row, a group and the column foot speak for a state without restyling the anatomy', () => {
     const onFoot = vi.fn();
     const renderIcon = vi.fn((input: Readonly<{ name: string }>) => <View testID={`icon-${input.name}`} />);
@@ -218,6 +293,7 @@ describe('NavigationList (public plugin column anatomy)', () => {
         <NavigationList.Row testID="row" title="All" onPress={() => undefined} />
       </NavigationList>,
     );
+    onTestFinished(() => view.unmount());
     expect(view.container.querySelector('input')).toBeNull();
     await view.render(
       <PluginUiProviderInternal
@@ -228,7 +304,7 @@ describe('NavigationList (public plugin column anatomy)', () => {
         <NavigationList
           testID="views"
           title="Views"
-          search={{ value: '', onValueChange: onChange, label: 'Search views', testID: 'views-search' }}
+          search={{ value: 'no matching view', onValueChange: onChange, label: 'Search views', testID: 'views-search' }}
         >
           <NavigationList.Row testID="row" title="All" onPress={() => undefined} />
         </NavigationList>
@@ -237,6 +313,13 @@ describe('NavigationList (public plugin column anatomy)', () => {
     const input = view.container.querySelector<HTMLInputElement>('input');
     expect(input).not.toBeNull();
     expect(input?.getAttribute('placeholder')).toBe('Search views');
-    view.unmount();
+    expect(input?.value).toBe('no matching view');
+    expect(byTestId(view.container, 'row').textContent).toContain('All');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'another missing view');
+      input?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('another missing view');
+    expect(byTestId(view.container, 'row').textContent).toContain('All');
   });
 });

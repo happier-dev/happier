@@ -1,22 +1,38 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createPublicRendererProtocolSourcePlugin } from './publicRendererProtocolSource.mjs';
+import { collectBundledArtifactViewers } from '../../../scripts/workspaces/collectBundledArtifactViewers.mjs';
+import { PUBLIC_RENDERER_ASSET_PATHS } from './publicRendererAssetPaths.mjs';
 
 const defaultProjectDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+function assetId(file) {
+    return createHash('sha256').update(file.contents).digest('hex');
+}
+
+function bundleInputPaths(result, repoRoot) {
+    // esbuild uses synthetic keys for the generated registry and disabled browser modules.
+    return Object.keys(result.metafile?.inputs ?? {})
+        .filter(path => !path.startsWith('(disabled):') && !path.startsWith('public-share:'))
+        .map(path => resolve(repoRoot, path));
+}
+
 /** Generate the browser asset consumed in place by source and bundled servers. */
-export async function buildPublicShareViewerBundle({ projectDir = defaultProjectDir, check = false, printPatch = false } = {}) {
+export async function buildPublicShareViewerBundle({ projectDir = defaultProjectDir, check = false, printPatch = false, traceInputs = false } = {}) {
     const requireUi = createRequire(resolve(projectDir, '../ui/package.json'));
-    const sourceDir = resolve(projectDir, 'sources/app/api/routes/share');
-    const target = resolve(sourceDir, 'publicShareViewerBundle.generated.ts');
-    const result = await build({
-        absWorkingDir: projectDir,
-        entryPoints: [resolve(sourceDir, 'publicShareViewerBrowser.ts')],
-        bundle: true, write: false, minify: true, platform: 'browser', format: 'iife', target: ['es2022'],
-        tsconfig: resolve(projectDir, 'tsconfig.json'),
+    const target = resolve(projectDir, PUBLIC_RENDERER_ASSET_PATHS.share);
+    const sourceDir = dirname(target);
+    const repoRoot = resolve(projectDir, '../..');
+    const entry = resolve(sourceDir, 'publicShareViewerBrowser.ts');
+    const options = {
+        absWorkingDir: repoRoot,
+        metafile: traceInputs,
+        outdir: resolve(projectDir, 'dist/public-share-viewer'),
+        bundle: true, write: false, minify: true, platform: 'browser', format: 'esm', target: ['es2022'],
+        tsconfig: resolve(projectDir, 'tsconfig.publicViewer.json'),
         conditions: ['happier-source'],
         // Source builds bind portable presentation to the workspace's existing web host runtime.
         alias: {
@@ -27,20 +43,62 @@ export async function buildPublicShareViewerBundle({ projectDir = defaultProject
         },
         define: { 'process.env.NODE_ENV': '"production"', '__DEV__': 'false' },
         legalComments: 'eof',
-        plugins: [createPublicRendererProtocolSourcePlugin(projectDir)],
+    };
+    const { viewers, inputPaths } = await collectBundledArtifactViewers(repoRoot);
+    const byKind = [...viewers];
+    const declarativeEntry = resolve(sourceDir, 'publicDeclarativeViewer.ts');
+    // esbuild's shared chunks can pull a lazy viewer's additional exports into the shell
+    // when both import the same Protocol module. Give each presentation its own output.
+    const lazyAssets = new Map(await Promise.all([...new Set([declarativeEntry, ...byKind.map(([, path]) => path)])].map(async path => {
+        const built = await build({ ...options, entryPoints: [path] });
+        const file = built.outputFiles[0];
+        return [path, { id: assetId(file), script: file.text, inputs: bundleInputPaths(built, repoRoot) }];
+    })));
+    const entries = byKind.map(([kind, path]) => (
+        `[${JSON.stringify(kind)}, () => import('./${lazyAssets.get(path).id}.js').then(module => module.default)]`
+    ));
+    const result = await build({
+        ...options,
+        entryPoints: [entry],
+        plugins: [{ name: 'public-share-artifact-viewers', setup({ onResolve, onLoad }) {
+            onResolve({ filter: /^happier:public-artifact-viewers$/ }, () => ({ path: 'artifact-viewers', namespace: 'public-share' }));
+            onResolve({ filter: /^\.\/publicDeclarativeViewer$/ }, () => ({ path: `./${lazyAssets.get(declarativeEntry).id}.js`, external: true }));
+            onResolve({ filter: /^\.\/[a-f0-9]{64}\.js$/, namespace: 'public-share' }, ({ path }) => ({ path, external: true }));
+            onLoad({ filter: /^artifact-viewers$/, namespace: 'public-share' }, () => ({
+                contents: `const viewers = new Map([${entries.join(',\n')}]);\nexport const loadArtifactViewer = kind => viewers.get(kind)?.();`,
+            }));
+        } }],
     });
+    const shell = result.outputFiles[0];
+    const entryId = assetId(shell);
+    const assets = [{ id: entryId, script: shell.text }, ...lazyAssets.values()];
+    // Keep payload strings inside functions. Bun evaluates a same-bundle dynamic module at startup.
     const source = '// Generated by scripts/buildPublicShareViewer.mjs; do not edit.\n'
-        + `export const PUBLIC_SHARE_VIEWER_SCRIPT = ${JSON.stringify(result.outputFiles[0].text)};\n`;
+        + `export const publicShareViewerEntryId = ${JSON.stringify(entryId)};\n`
+        + `export const publicShareViewerAssetIds = ${JSON.stringify(assets.map(({ id }) => id))};\n`
+        + 'export function readPublicShareViewerAsset(id: string): string | undefined {\n    switch (id) {\n'
+        + assets.map(({ id, script }) => `        case ${JSON.stringify(id)}: return ${JSON.stringify(script)};`).join('\n')
+        + '\n    }\n}\n';
     if (printPatch) {
         // stdout is a generator transport for remote execution, not runtime code.
         process.stdout.write(`*** Begin Patch\n*** Add File: ${target}\n${source.split('\n').filter(Boolean).map(line => '+' + line).join('\n')}\n*** End Patch\n`);
         return;
     }
-    if (check) {
-        if (await readFile(target, 'utf8') !== source) throw new Error('Public-share browser bundle is stale; run build:public-viewer');
-    } else {
-        await writeFile(target, source);
+    const current = await readFile(target, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    if (check && current !== source) throw new Error('Public-share browser bundle is stale; run build:public-viewer');
+    if (!check && current !== source) {
+        const staged = `${target}.${randomUUID()}.tmp`;
+        try {
+            await writeFile(staged, source);
+            await rename(staged, target);
+        } finally {
+            await rm(staged, { force: true });
+        }
     }
+    return { inputPaths: [...new Set([...inputPaths, ...bundleInputPaths(result, repoRoot), ...[...lazyAssets.values()].flatMap(asset => asset.inputs)])] };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

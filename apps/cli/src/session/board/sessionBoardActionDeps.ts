@@ -1,4 +1,5 @@
-import axios from 'axios';
+import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
+import axios from '@/api/client/credentialAxios';
 import { applySessionBoardItemPlacementV1, applySessionBoardLayoutOperationV1, resolveSessionBoardItemPlacementDestinationV1, removeSessionBoardItemPlacementsV1 } from '@happier-dev/protocol/sessions/board/layoutOperations';
 import { isSessionSurfaceItemSourceCompatible, SessionSurfaceItemV1Schema, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 import { bindSessionBoardMutationRequestV1, classifySessionBoardMutationTransportResultV1, createSessionBoardFailureV1, createSessionBoardOutcomeUnknownFailureV1, projectSessionBoardActionFailureV1, projectSessionBoardAdapterFailureV1, SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1, SessionBoardGetInputV1Schema, SessionBoardItemRemoveInputV1Schema, SessionBoardLayoutUpdateInputV1Schema, SessionBoardItemUpsertInputV1Schema, SessionBoardMutationActionResultV1Schema, SessionBoardActionFailureV1Schema, projectSessionBoardGetResultV1, sessionBoardActionUsesLayoutV1 } from '@happier-dev/protocol/sessions/board/actions';
@@ -60,7 +61,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
    */
   resolveExactSessionEncryptionMaterial?: (sessionId: string) => SessionTransportEncryptionMaterial | null;
   /** Reuses the Artifact publication caller's proven local Session workspace authority. */
-  resolvePublishCaller?: (context: ActionExecutorContext) => Promise<ArtifactWorkspaceCaller | null>;
+  resolvePublishCaller?: (context: ActionExecutorContext, sessionId: string) => Promise<ArtifactWorkspaceCaller | null>;
 }> & ExternalActionHomeBinding & SessionBoardActionFixedHome): Pick<ActionExecutorDeps, 'sessionBoardAction' | 'sessionBoardPrepareItem'> {
   if (
     (options.serverId === undefined) !== (options.serverHttpBaseUrl === undefined)
@@ -82,8 +83,9 @@ export function createSessionBoardActionDeps(options: Readonly<{
     if (!('item' in args)) return createSessionBoardFailureV1('session_board_invalid');
     if (args.item.source.kind !== 'hostedHtml' || !('publicationSource' in args.item.source)) return args;
     try {
-      const caller = await options.resolvePublishCaller?.(context);
-      if (!caller || caller.sessionId !== (args.sessionId ?? context.defaultSessionId)) return createSessionBoardFailureV1('unsupported_action');
+      const sessionId = args.sessionId ?? context.defaultSessionId;
+      const caller = sessionId ? await options.resolvePublishCaller?.(context, sessionId) : null;
+      if (!caller || caller.sessionId !== sessionId) return createSessionBoardFailureV1('unsupported_action');
       const acquired = await readArtifactWorkspaceFile({ caller, ...args.item.source.publicationSource, signal });
       if (!acquired.bundle) return createSessionBoardFailureV1('session_board_invalid');
       return SessionBoardItemUpsertInputV1Schema.parse({ ...args, item: { ...args.item, source: {
@@ -106,7 +108,6 @@ export function createSessionBoardActionDeps(options: Readonly<{
     if (actionId === 'session.board.get') return createSessionBoardFailureV1('unsupported_action');
     const declared = bindSessionBoardMutationRequestV1({ sessionId, mutation: SessionBoardMutationV1Schema.parse(input) });
     const mutation = declared.body;
-    const body = JSON.stringify(mutation);
     const path = declared.path;
     const authorization = resolveExternalActionServerRequestHeaders({ context, effectActionId: actionId,
       method: declared.method, path, body: mutation, daemonToken: options.credentials.token, serverIdentityId: options.serverIdentityId,
@@ -117,7 +118,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
     if (signal?.aborted) return createSessionBoardFailureV1('cancelled');
     let response;
     try { response = await axios.request<unknown>({ url: `${serverUrl}${path}`, method: declared.method,
-      data: body, headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization.headers, 'Content-Type': 'application/json' },
+      data: mutation, headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization.headers, 'Content-Type': 'application/json' },
       timeout: configuration.sessionControlHttpTimeoutMs, validateStatus: () => true, signal,
     }); } catch (error) {
       // This carrier owns only its axios witness; whether an issued mutation may have committed
@@ -130,7 +131,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
         return projectSessionBoardAdapterFailureV1(error, disposition === 'cancelled' ? 'cancelled' : 'offline');
       }
       return createSessionBoardOutcomeUnknownFailureV1({
-        actionId, serverId, sessionId, requestBody: body, mutationRequest: mutation, intent,
+        actionId, serverId, sessionId, requestBody: JSON.stringify(mutation), mutationRequest: mutation, intent,
       });
     }
     const settlement = classifySessionBoardMutationTransportResultV1({
@@ -138,7 +139,8 @@ export function createSessionBoardActionDeps(options: Readonly<{
       serverId,
       sessionId,
       intent,
-      requestBody: body,
+      // Recovery evidence records only the logical Board mutation.
+      get requestBody() { return JSON.stringify(mutation); },
       mutationRequest: mutation,
       status: response.status,
       body: response.data,
@@ -167,7 +169,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
         ...(options.externalActionMachineRequestPrivateKey ? { privateKey: options.externalActionMachineRequestPrivateKey } : {}),
         ...(options.externalActionMachineInstallationId ? { installationId: options.externalActionMachineInstallationId } : {}),
       });
-      return authorization.ok ? authorization.headers : null;
+      return requireExternalActionHeaders(authorization);
     };
     // Exact-Home decision first: only a positive sessions.board decision from the caller's
     // already-owned Home snapshot may widen detail to accessProjectionVersion=1 via the
@@ -183,13 +185,11 @@ export function createSessionBoardActionDeps(options: Readonly<{
       }
       decision = resolveCliFeatureDecision({
         featureId: 'sessions.board',
-        env: process.env,
         ...(serverSnapshot ? { serverSnapshot } : {}),
       });
     } else {
       const resolved = await resolveCliFeatureDecisionForServer({
         featureId: 'sessions.board',
-        env: process.env,
         serverUrl,
         ...(context.externalActionCredential ? { resolveAuthorizationHeaders } : {}),
       });
@@ -199,6 +199,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
     const needsBoard = sessionBoardActionUsesLayoutV1(actionId, common);
     if (needsBoard && decision.state !== 'enabled') return projectSessionBoardFeatureDecisionFailureV1(actionId, decision);
     const rawSession = await fetchSessionById({
+      reason: 'session-action',
       token: options.credentials.token,
       serverUrl,
       sessionId,
@@ -241,7 +242,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
         if (!record) { entries.push({ status: 'unavailable' }); continue; }
         try {
           const item = SessionSurfaceItemV1StoredSchema.parse(openSessionSystemRecord(crypto, record).content);
-          entries.push({ status: 'ready', itemId: record.address.localId, revision: record.revision, item, creator: record.creator });
+          entries.push({ status: 'ready', itemId: record.address.localId, revision: record.revision, item });
         } catch { entries.push({ status: 'unavailable' }); }
       }
       return projectSessionBoardGetResultV1({ serverId, sessionId, layout, entries,
@@ -346,7 +347,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
       // that must carry its operation, so this host adds no second failure table.
       return projectSessionBoardAdapterFailureV1(
         error,
-        args.signal?.aborted === true ? 'cancelled' : 'invalid_response',
+        args.signal?.aborted === true ? 'cancelled' : 'server_error',
         args.actionId,
       );
     }

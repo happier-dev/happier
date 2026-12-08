@@ -1,18 +1,20 @@
+import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import * as React from 'react';
 
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, PluginMachineExecutionOriginV1Schema, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { derivePluginAccountContributionRegistrationRights, derivePluginClientContributionRegistrationRights, type PluginContributionClientPlatform, type PluginContributionRegistrationRight } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { PluginProjectedActionV2, PluginProjectedDragSourceEntryV1, PluginProjectedDropTargetEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginAccountApi, PluginClientApi } from '@happier-dev/plugin-sdk';
+import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
+import type { PluginUiResourceProjection, PluginUiConnectedAccountDescriptorProjection } from '@/sync/domains/plugins/ui/projection';
 import type { PluginDragSourceRuntime, PluginDropTargetRuntime } from '@happier-dev/plugin-sdk';
 import type { PluginProjectedWorkItemsEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { PluginAccountActionHandler, PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
-import {
-    createPluginRegistrationScope,
-    type PluginRuntimeRegistration,
-} from '@happier-dev/plugin-sdk/host/registration';
+import { createPluginRegistrationScope, type PluginRuntimeRegistration } from '@/sync/domains/plugins/registrationScope';
 
 import type { PluginReactNativeBundleCache } from './bundleCache';
 import {
@@ -27,12 +29,14 @@ import {
 import type {
     PluginReactNativeLoaderBackend,
     PluginReactNativeExecutableModuleReference,
+    PluginReactNativeExportLoaderResult,
 } from './loader';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
 import { isPluginProjectedActionExecutable } from '@/sync/domains/plugins/ui/projection';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readPluginUiContributionOrigin, readPluginUiProjectionEntryExecutionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { UiConnectedAccountAuthenticationRuntime } from '@/sync/ops/connectedAccounts/connectedAccountAuthenticationRuntime';
 
 type PluginWorkItemsRuntime = Parameters<PluginClientApi['workItems']['register']>[1];
 
@@ -60,6 +64,8 @@ export type PluginUiClientExecutableRegistrationLifecycle = Readonly<{
 
 /** One client registration from one exact target/origin/plugin occurrence. */
 export type PluginUiClientExecutableRegistration = Readonly<{
+    /** Host-only first-use preparation; declaration reads do not acquire code. */
+    prepare?: (signal?: AbortSignal) => Promise<void>;
     contribution: Readonly<{
         pluginId: string;
         localId: string;
@@ -70,17 +76,88 @@ export type PluginUiClientExecutableRegistration = Readonly<{
     executionOrigin: PluginMachineExecutionOriginV1 | null;
     /** Process-local admitted plugin slot currentness. */
     occurrenceId: string;
+    /** Admitted bytes for UI sharing, never executable currentness or custody. */
+    artifactDigest?: PluginUiArtifactDigestV1;
     /** Exact installed package identity supplied by the activated projection. */
     pluginVersion?: string;
     accountLifetime?: ActiveServerAccountScopeLifetime;
     authority?: PluginUiExecutableAuthority;
     lifecycle: PluginUiClientExecutableRegistrationLifecycle;
+    /** Present only on the connected-account family; retired with this registration. */
+    connectedAccountAuthentication?: Readonly<{
+        acquire(create: () => Promise<UiConnectedAccountAuthenticationRuntime>): Promise<UiConnectedAccountAuthenticationRuntime>;
+    }>;
 }>;
 
 /** Read-only seam shared by the generic index and its installed composition. */
 export type PluginUiClientExecutableRegistrationReader = Readonly<{
     read(address: PluginUiClientExecutableRegistrationAddress): PluginUiClientExecutableRegistration | null;
+    readRefusal?(address: PluginUiClientExecutableRegistrationAddress, authority?: PluginUiExecutableAuthority): PluginUiClientExecutableFailure | null;
 }>;
+
+/** A deciding target failure, without executable bytes or author content. */
+export type PluginUiClientExecutableFailure = Readonly<{
+    ok: false;
+    code: string;
+    requestId?: string;
+    layer: 'artifact' | 'registration';
+    phase: 'preparation' | 'activation';
+    retryable: boolean;
+    diagnostics: readonly string[];
+}>;
+
+/** Exact portable Resource from the same committed Account registration transaction. */
+export function resolvePluginUiAccountResourceRegistration(input: Readonly<{
+    resource: PluginUiResourceProjection;
+    platform: PluginContributionClientPlatform;
+    reader?: PluginUiClientExecutableRegistrationReader;
+}>): Readonly<{ registration: PluginUiClientExecutableRegistration; runtime: PluginDynamicResourceRuntime }> | null {
+    const { resource } = input;
+    if (resource.execution?.target !== 'account') return null;
+    const origin = readPluginUiAccountExecutableOrigin(resource);
+    if (!origin || resource.occurrenceId !== origin.custodyId) return null;
+    const registration = (input.reader ?? getInstalledPluginUiClientExecutableComposition()).read({
+        family: 'resources', pluginId: resource.pluginId, localId: resource.id,
+        target: { realm: 'account', ...resource.execution.account, platform: input.platform },
+        executionOrigin: null, occurrenceId: origin.custodyId,
+    });
+    if (!registration || registration.registration.family !== 'resources' || registration.right.target.realm !== 'account'
+        || !registration.authority || !('kind' in registration.authority)
+        || registration.authority.serverId !== origin.serverId || registration.authority.accountId !== origin.accountId
+        || registration.authority.custodyId !== origin.custodyId) return null;
+    // The SDK registration scope validates the declared Resource runtime ABI.
+    return Object.freeze({ registration, get runtime() { return registration.registration.value as PluginDynamicResourceRuntime; } });
+}
+
+/** The selected Account authentication uses the same committed lazy index as Resources and Actions. */
+export async function resolvePluginUiAccountConnectedAccountRegistration(input: Readonly<{
+    descriptor: PluginUiConnectedAccountDescriptorProjection;
+    platform: PluginContributionClientPlatform;
+    reader?: PluginUiClientExecutableRegistrationReader;
+    signal?: AbortSignal;
+}>): Promise<Readonly<{
+    registration: PluginUiClientExecutableRegistration;
+    runtime: Parameters<PluginAccountApi['connectedAccounts']['register']>[1];
+}> | null> {
+    const { descriptor } = input;
+    const target = descriptor.definition.authentication.account;
+    const origin = readPluginUiAccountExecutableOrigin(descriptor);
+    if (!target || !origin || descriptor.occurrenceId !== origin.custodyId) return null;
+    const registration = (input.reader ?? getInstalledPluginUiClientExecutableComposition()).read({
+        family: 'connectedAccountDescriptors', pluginId: descriptor.pluginId, localId: descriptor.id,
+        target: { realm: 'account', ...target, platform: input.platform },
+        executionOrigin: null, occurrenceId: origin.custodyId,
+    });
+    if (!registration || registration.registration.family !== 'connectedAccountDescriptors'
+        || registration.right.target.realm !== 'account' || !registration.authority || !('kind' in registration.authority)
+        || registration.authority.serverId !== origin.serverId || registration.authority.accountId !== origin.accountId
+        || registration.authority.custodyId !== origin.custodyId) return null;
+    await registration.prepare?.(input.signal);
+    return Object.freeze({ registration, get runtime() {
+        // The SDK scope owns validation of the registered authentication ABI.
+        return registration.registration.value as Parameters<PluginAccountApi['connectedAccounts']['register']>[1];
+    } });
+}
 
 /**
  * One committed client Action registration that is safe for both presentation
@@ -112,9 +189,12 @@ export type PluginUiClientExecutableDerivedScope = Readonly<{
 }>;
 
 type PluginUiClientExecutableRegistrationScopeInput = Readonly<{
+        prepareRegistration?: (registration: PluginRuntimeRegistration) => Promise<PluginRuntimeRegistration>;
         pluginId: string;
         /** Every compatible declaration the shared module must register. */
         contributes: Readonly<Record<string, unknown>>;
+        /** Canonical rights combined once by the shared-module composition. */
+        registrationRights?: readonly PluginContributionRegistrationRight[];
         /**
          * The exact authority-owned declarations this activation may publish.
          * Omitted only when one activation owns the whole declaration set.
@@ -123,6 +203,8 @@ type PluginUiClientExecutableRegistrationScopeInput = Readonly<{
         target: PluginUiClientExecutableTarget;
         executionOrigin: PluginMachineExecutionOriginV1 | null;
         occurrenceId: string;
+        /** Admitted bytes for the existing UI shared-scope identity. */
+        artifactDigest?: PluginUiArtifactDigestV1;
         /** Optional for non-Action client families; Actions fail closed without it. */
         pluginVersion?: string;
         accountLifetime?: ActiveServerAccountScopeLifetime;
@@ -137,6 +219,10 @@ export type PluginUiClientExecutableRegistrationIndex = Readonly<{
     createScope(input: PluginUiClientExecutableRegistrationScopeInput & Readonly<{ target: PluginUiClientExecutableTarget & { realm?: undefined } }>): PluginUiClientExecutableRegistrationScope;
     createScope(input: PluginUiClientExecutableRegistrationScopeInput): PluginUiExecutableRegistrationScope;
     read(address: PluginUiClientExecutableRegistrationAddress): PluginUiClientExecutableRegistration | null;
+    readRefusal(address: PluginUiClientExecutableRegistrationAddress, authority?: PluginUiExecutableAuthority): PluginUiClientExecutableFailure | null;
+    refuse(admission: PluginUiClientExecutableAdmission, failure: PluginUiClientExecutableFailure): void;
+    retainRefusals(isCurrent: (admission: PluginUiClientExecutableAdmission) => boolean): void;
+    batch?<T>(fn: () => T): T;
     revision(): number;
     subscribe(listener: () => void): () => void;
 }>;
@@ -144,9 +230,11 @@ export type PluginUiClientExecutableRegistrationIndex = Readonly<{
 type IndexedRegistration = Readonly<{
     ownerToken: object;
     registration: PluginUiClientExecutableRegistration;
+}> | Readonly<{
+    ownerToken: object;
+    admission: PluginUiClientExecutableAdmission;
+    refusal: PluginUiClientExecutableFailure;
 }>;
-
-type RegistrationSnapshot = Readonly<Record<string, IndexedRegistration>>;
 
 function freezeTarget(target: PluginUiClientExecutableTarget): PluginUiClientExecutableTarget {
     return Object.freeze({
@@ -196,7 +284,25 @@ function isLifecycleCurrent(lifecycle: PluginUiClientExecutableRegistrationLifec
     }
 }
 
-function registrationIndexKey(input: Readonly<{
+function awaitRegistrationPreparation<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+    return new Promise((resolve, reject) => {
+        const abort = () => {
+            signal.removeEventListener('abort', abort);
+            reject(Object.assign(new Error('plugin_action_generation_retired'), { code: 'plugin_action_generation_retired' }));
+        };
+        signal.addEventListener('abort', abort, { once: true });
+        void work.then(value => {
+            signal.removeEventListener('abort', abort);
+            resolve(value);
+        }, error => {
+            signal.removeEventListener('abort', abort);
+            reject(error);
+        });
+        if (signal.aborted) abort();
+    });
+}
+
+function registrationRightKey(input: Readonly<{
     family: string;
     pluginId: string;
     localId: string;
@@ -208,6 +314,15 @@ function registrationIndexKey(input: Readonly<{
             localId: input.localId,
         })),
     ].join('\u0000');
+}
+
+function registrationIndexKey(input: Omit<PluginUiClientExecutableRegistrationAddress, 'family'> & Pick<PluginContributionRegistrationRight, 'family'>): string {
+    return stableJsonStringify([
+        registrationRightKey(input),
+        freezeTarget(input.target),
+        input.executionOrigin,
+        input.occurrenceId,
+    ]);
 }
 
 function validateScopeInput(input: Readonly<{
@@ -252,14 +367,36 @@ function validateScopeInput(input: Readonly<{
  * executable-host cleanup reaches plugin code.
  */
 export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClientExecutableRegistrationIndex {
-    let snapshot: RegistrationSnapshot = Object.freeze({});
+    const entries = new Map<string, IndexedRegistration>();
     let revision = 0;
+    let batchDepth = 0;
+    let batchDirty = false;
     const listeners = new Set<() => void>();
 
-    const publish = (next: RegistrationSnapshot): void => {
-        snapshot = Object.freeze(next);
+    const emitChange = (): void => {
         revision += 1;
         for (const listener of listeners) listener();
+    };
+
+    const notify = (): void => {
+        if (batchDepth > 0) {
+            batchDirty = true;
+            return;
+        }
+        emitChange();
+    };
+
+    const batch = <T>(fn: () => T): T => {
+        batchDepth += 1;
+        try {
+            return fn();
+        } finally {
+            batchDepth -= 1;
+            if (batchDepth === 0 && batchDirty) {
+                batchDirty = false;
+                emitChange();
+            }
+        }
     };
 
     const read = (address: PluginUiClientExecutableRegistrationAddress): PluginUiClientExecutableRegistration | null => {
@@ -269,8 +406,8 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
         } catch {
             return null;
         }
-        const indexed = snapshot[key];
-        if (!indexed) return null;
+        const indexed = entries.get(key);
+        if (!indexed || !('registration' in indexed)) return null;
         const registration = indexed.registration;
         return registration.occurrenceId === address.occurrenceId
             && sameTarget(registration.target, address.target)
@@ -280,13 +417,52 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
             : null;
     };
 
+    const readRefusal = (address: Omit<PluginUiClientExecutableRegistrationAddress, 'family'> & Pick<PluginContributionRegistrationRight, 'family'>, authority?: PluginUiExecutableAuthority): PluginUiClientExecutableFailure | null => {
+        const entry = entries.get(registrationIndexKey(address));
+        return entry && 'refusal' in entry && entry.admission.occurrenceId === address.occurrenceId
+            && (authority === undefined || getPluginUiExecutableAuthorityKey(authority) === getPluginUiExecutableAuthorityKey(entry.admission.authority))
+            && sameTarget(entry.admission.target, address.target)
+            && sameExecutionOrigin(entry.admission.executionOrigin, address.executionOrigin) ? entry.refusal : null;
+    };
+
+    const retainRefusals = (isCurrent: (admission: PluginUiClientExecutableAdmission) => boolean): void => {
+        let changed = false;
+        for (const [key, entry] of entries) {
+            if (!('refusal' in entry) || isCurrent(entry.admission)) continue;
+            entries.delete(key);
+            changed = true;
+        }
+        if (changed) notify();
+    };
+
+    const refuse = (admission: PluginUiClientExecutableAdmission, refusal: PluginUiClientExecutableFailure): void => {
+        const rights = (admission.target.realm === 'account'
+            ? derivePluginAccountContributionRegistrationRights : derivePluginClientContributionRegistrationRights)(admission.contributes, admission.target);
+        let changed = false;
+        for (const right of rights) {
+            const address = { family: right.family, pluginId: admission.pluginId, localId: right.localId,
+                target: admission.target, executionOrigin: admission.executionOrigin, occurrenceId: admission.occurrenceId };
+            const key = registrationIndexKey(address);
+            // A redundant cold acquisition cannot replace an exact committed handler.
+            const prior = entries.get(key);
+            if (prior && 'registration' in prior && isLifecycleCurrent(prior.registration.lifecycle)) continue;
+            const existing = readRefusal(address);
+            if (existing?.code === refusal.code && existing.layer === refusal.layer && existing.phase === refusal.phase
+                && existing.retryable === refusal.retryable && existing.diagnostics.length === refusal.diagnostics.length
+                && existing.diagnostics.every((diagnostic, index) => diagnostic === refusal.diagnostics[index])) continue;
+            entries.set(key, { ownerToken: Object.freeze({}), admission, refusal });
+            changed = true;
+        }
+        if (changed) notify();
+    };
+
     function createScope(input: PluginUiClientExecutableRegistrationScopeInput & Readonly<{ target: PluginUiClientExecutableTarget & { realm: 'account' } }>): PluginUiClientExecutableRegistrationScope<PluginAccountApi>;
     function createScope(input: PluginUiClientExecutableRegistrationScopeInput & Readonly<{ target: PluginUiClientExecutableTarget & { realm?: undefined } }>): PluginUiClientExecutableRegistrationScope;
     function createScope(input: PluginUiClientExecutableRegistrationScopeInput): PluginUiExecutableRegistrationScope;
     function createScope(input: PluginUiClientExecutableRegistrationScopeInput): PluginUiExecutableRegistrationScope {
         const exact = validateScopeInput(input);
         const deriveRights = exact.target.realm === 'account' ? derivePluginAccountContributionRegistrationRights : derivePluginClientContributionRegistrationRights;
-        const rights = deriveRights(input.contributes, exact.target);
+        const rights = input.registrationRights ?? deriveRights(input.contributes, exact.target);
         if (rights.length === 0) {
             throw new Error('client_executable_target_has_no_registration_rights');
         }
@@ -300,12 +476,12 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
             : createPluginRegistrationScope({ pluginId: input.pluginId, rights,
                 target: Object.freeze({ ...exact.target, realm: 'client' as const }) });
         const ownerToken = Object.freeze({});
-        const rightsByKey = new Map(rights.map((right) => [registrationIndexKey({
+        const rightsByKey = new Map(rights.map((right) => [registrationRightKey({
             family: right.family,
             pluginId: input.pluginId,
             localId: right.localId,
         }), right] as const));
-        const publishedRightsByKey = new Map(publishedRights.map((right) => [registrationIndexKey({
+        const publishedRightsByKey = new Map(publishedRights.map((right) => [registrationRightKey({
             family: right.family,
             pluginId: input.pluginId,
             localId: right.localId,
@@ -328,15 +504,14 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
 
         const withdraw = (): void => {
             if (ownedKeys.length === 0) return;
-            const next: Record<string, IndexedRegistration> = { ...snapshot };
             let changed = false;
             for (const key of ownedKeys) {
-                if (next[key]?.ownerToken !== ownerToken) continue;
-                delete next[key];
+                if (entries.get(key)?.ownerToken !== ownerToken) continue;
+                entries.delete(key);
                 changed = true;
             }
             ownedKeys = Object.freeze([]);
-            if (changed) publish(next);
+            if (changed) notify();
         };
 
         return Object.freeze({
@@ -353,12 +528,12 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
                 const committedRegistrations = registrationScope.commit();
                 const nextEntries: Array<readonly [string, IndexedRegistration]> = [];
                 for (const registration of committedRegistrations) {
-                    const key = registrationIndexKey({
+                    const rightKey = registrationRightKey({
                         family: registration.family,
                         pluginId: input.pluginId,
                         localId: registration.localId,
                     });
-                    const right = rightsByKey.get(key);
+                    const right = rightsByKey.get(rightKey);
                     if (!right) {
                         throw new Error('client_executable_registration_right_missing');
                     }
@@ -366,14 +541,20 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
                     // set while this authority owns only a family subset.
                     // Capture every registration for the module lifecycle,
                     // but publish only this activation's exact declarations.
-                    if (!publishedRightsByKey.has(key)) continue;
+                    if (!publishedRightsByKey.has(rightKey)) continue;
+                    const key = registrationIndexKey({ family: registration.family, pluginId: input.pluginId,
+                        localId: registration.localId, target: exact.target, executionOrigin: exact.executionOrigin,
+                        occurrenceId: input.occurrenceId });
                     if (nextEntries.some(([candidateKey]) => candidateKey === key)) {
                         throw new Error('client_executable_registration_duplicate');
                     }
-                    const existing = snapshot[key];
-                    if (existing && existing.ownerToken !== ownerToken) {
+                    const existing = entries.get(key);
+                    if (existing && 'registration' in existing && existing.ownerToken !== ownerToken) {
                         throw new Error('client_executable_registration_conflict');
                     }
+                    let currentRegistration = registration;
+                    const prepareRegistration = input.prepareRegistration;
+                    let authenticationRuntime: Promise<UiConnectedAccountAuthenticationRuntime> | undefined;
                     nextEntries.push(Object.freeze([key, Object.freeze({
                         ownerToken,
                         registration: Object.freeze({
@@ -382,25 +563,45 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
                                 localId: registration.localId,
                             }),
                             right,
-                            registration,
+                            get registration() { return currentRegistration; },
+                            ...(prepareRegistration ? { async prepare(signal?: AbortSignal) {
+                                const cancellation = mergeAbortSignals([signal, lifecycle.signal]);
+                                try {
+                                    if (cancellation.signal.aborted) {
+                                        throw Object.assign(new Error('plugin_action_generation_retired'), { code: 'plugin_action_generation_retired' });
+                                    }
+                                    currentRegistration = await awaitRegistrationPreparation(prepareRegistration(registration), cancellation.signal);
+                                } finally { cancellation.dispose(); }
+                            } } : {}),
                             target: exact.target,
                             executionOrigin: exact.executionOrigin,
                             occurrenceId: input.occurrenceId,
+                            ...(input.artifactDigest === undefined ? {} : { artifactDigest: input.artifactDigest }),
                             ...(exact.pluginVersion === undefined
                                 ? {}
                                 : { pluginVersion: exact.pluginVersion }),
                             ...(input.accountLifetime === undefined ? {} : { accountLifetime: input.accountLifetime }),
                             ...(input.authority === undefined ? {} : { authority: input.authority }),
                             lifecycle,
+                            ...(registration.family === 'connectedAccountDescriptors' ? {
+                                connectedAccountAuthentication: Object.freeze({
+                                    acquire(create: () => Promise<UiConnectedAccountAuthenticationRuntime>) {
+                                        authenticationRuntime ??= create().catch(error => {
+                                            authenticationRuntime = undefined;
+                                            throw error;
+                                        });
+                                        return authenticationRuntime;
+                                    },
+                                }),
+                            } : {}),
                         }),
                     })] as const));
                 }
-                // Publish the complete target transaction in one frozen state.
-                const next: Record<string, IndexedRegistration> = { ...snapshot };
-                for (const [key, entry] of nextEntries) next[key] = entry;
+                // Publish the complete target transaction in one state update.
+                for (const [key, entry] of nextEntries) entries.set(key, entry);
                 registrations = committedRegistrations;
                 ownedKeys = Object.freeze(nextEntries.map(([key]) => key));
-                publish(next);
+                notify();
                 if (!isLifecycleCurrent(input.lifecycle)) {
                     withdraw();
                     throw new Error('client_executable_registration_stale');
@@ -423,6 +624,10 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
     return Object.freeze({
         createScope,
         read,
+        readRefusal,
+        refuse,
+        retainRefusals,
+        batch,
         revision: () => revision,
         subscribe: (listener) => {
             listeners.add(listener);
@@ -447,6 +652,8 @@ export type PluginUiClientExecutableActivation = Readonly<{
     identity: PluginReactNativeBundleCacheIdentity;
     moduleReference: PluginReactNativeExecutableModuleReference;
     backend: PluginReactNativeLoaderBackend;
+    loadExport?: () => Promise<PluginReactNativeExportLoaderResult>;
+    prepareRegistration?: PluginUiClientExecutableRegistrationScopeInput['prepareRegistration'];
     authority: PluginUiExecutableAuthority;
     isCurrent(): boolean;
     /** A derived family may compose runtime state but cannot replace the ABI/index owner. */
@@ -457,7 +664,7 @@ export type PluginUiClientExecutableActivation = Readonly<{
 
 export type PluginUiClientExecutableCompositionAttempt = Readonly<{
     activation: PluginUiClientExecutableActivation;
-    result: PluginUiExecutableModuleActivationResult;
+    result: PluginUiExecutableModuleActivationResult | PluginUiClientExecutableFailure;
     /** The incumbent host scope remained current, so this input did not take ownership. */
     reused: boolean;
 }>;
@@ -469,14 +676,23 @@ export type PluginUiClientExecutableAdmission = Pick<PluginUiClientExecutableAct
 export type PluginUiClientExecutableComposition = Readonly<{
     /** Withdraw obsolete exact targets before successor Artifact preparation awaits. */
     retain(admissions: readonly PluginUiClientExecutableAdmission[]): Promise<void>;
+    /** The latest complete set still admits this exact target, including while bytes prepare. */
+    isAdmitted(admission: PluginUiClientExecutableAdmission): boolean;
     /** A preparing or committed activation still owns its exact controller and index target. */
     isCurrentActivation(activation: PluginUiClientExecutableActivation): boolean;
+    /** Publish ready targets against the complete set already admitted by retain. */
+    adopt(
+        activations: readonly PluginUiClientExecutableActivation[],
+    ): Promise<readonly PluginUiClientExecutableCompositionAttempt[]>;
     reconcile(
         activations: readonly PluginUiClientExecutableActivation[],
     ): Promise<readonly PluginUiClientExecutableCompositionAttempt[]>;
     read(address: PluginUiClientExecutableRegistrationAddress): PluginUiClientExecutableRegistration | null;
+    readRefusal(address: PluginUiClientExecutableRegistrationAddress, authority?: PluginUiExecutableAuthority): PluginUiClientExecutableFailure | null;
+    refuse(admission: PluginUiClientExecutableAdmission, failure: PluginUiClientExecutableFailure): void;
     revision(): number;
     subscribe(listener: () => void): () => void;
+    invalidateActivation(activation: PluginUiClientExecutableActivation, failure: PluginUiClientExecutableFailure): Promise<void>;
     invalidatePlugin(pluginId: string): Promise<void>;
     unload(): Promise<void>;
 }>;
@@ -582,7 +798,7 @@ function clientExecutableActivationFingerprint(
         clientExecutableAuthorityKey(activation.authority),
         (activation.target.realm === 'account' ? derivePluginAccountContributionRegistrationRights : derivePluginClientContributionRegistrationRights)(registrationContributes, activation.target)
             .map((right) => `${right.family}\u0000${right.localId}`)
-            .sort((left, right) => left.localeCompare(right))
+            .sort(compareCodeUnits)
             .join('\u0001'),
     ].join('\u0000');
 }
@@ -621,8 +837,9 @@ function isClientExecutableActivationCoherent(
     return activation.identity.pluginId === activation.pluginId
         && activation.identity.platform === activation.target.platform
         && activation.moduleReference.exportName === activation.target.exportName
-        && (activation.target.realm === 'account' ? 'kind' in activation.authority && activation.executionOrigin === null
-            && activation.occurrenceId === activation.authority.custodyId : !('kind' in activation.authority))
+        && (activation.target.realm !== 'account' || 'kind' in activation.authority)
+        && (!('kind' in activation.authority) || (activation.executionOrigin === null
+            && activation.occurrenceId === activation.authority.custodyId))
         && (activation.executionOrigin === null || (
             !('kind' in activation.authority) &&
             activation.authority.machineId === getPluginMachineExecutionOriginRef(activation.executionOrigin).machineId
@@ -633,19 +850,21 @@ function isClientExecutableActivationCoherent(
         && (activation.pluginVersion === undefined || activation.pluginVersion.trim().length > 0);
 }
 
-function retiredClientExecutableResult(): PluginUiExecutableModuleActivationResult {
+function retiredClientExecutableResult(): PluginUiClientExecutableFailure {
     return Object.freeze({
         ok: false,
         code: 'artifact_replaced',
         diagnostics: Object.freeze(['artifact_replaced']),
+        layer: 'registration', phase: 'activation', retryable: false,
     });
 }
 
-function invalidClientExecutableResult(diagnostic: string): PluginUiExecutableModuleActivationResult {
+function invalidClientExecutableResult(diagnostic: string): PluginUiClientExecutableFailure {
     return Object.freeze({
         ok: false,
         code: 'activation_failed',
         diagnostics: Object.freeze([diagnostic]),
+        layer: 'registration', phase: 'activation', retryable: false,
     });
 }
 
@@ -670,6 +889,10 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
     const registrationIndex = input.registrationIndex
         ?? createPluginUiClientExecutableRegistrationIndex();
     const activeByTargetKey = new Map<string, ActiveClientExecutableTarget>();
+    const admittedByTargetKey = new Map<string, Readonly<{
+        fingerprint: string;
+        registrationContributes: Readonly<Record<string, unknown>>;
+    }>>();
     const authorityLeavesByKey = new Map<string, ExecutableAuthorityLeaf>();
     let firstExecutableHostAvailable = true;
 
@@ -727,31 +950,52 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
         }
         for (const key of duplicates) byKey.delete(key);
         const rights = clientExecutableRegistrationContributesByTarget([...byKey.values()]);
+        admittedByTargetKey.clear();
+        for (const [key, admission] of byKey) {
+            const registrationContributes = rights.get(key) ?? admission.contributes;
+            admittedByTargetKey.set(key, { fingerprint: clientExecutableActivationFingerprint(admission, registrationContributes),
+                registrationContributes });
+        }
         const requestedAuthorities = new Set([...byKey.values()].map(admission => clientExecutableAuthorityKey(admission.authority)));
         const retirements: Promise<void>[] = [];
-        for (const [key, active] of activeByTargetKey) {
-            const replacement = byKey.get(key);
-            if (replacement && active.fingerprint === clientExecutableActivationFingerprint(
-                replacement, rights.get(key),
-            )) continue;
-            activeByTargetKey.delete(key);
-            active.controller.abort();
-            if (requestedAuthorities.has(active.authorityKey)) {
-                retirements.push(active.executableHost.invalidateActivation({ identity: active.identity, moduleReference: active.moduleReference }));
+        const runRetirements = () => {
+            registrationIndex.retainRefusals(admission => {
+                const admitted = admittedByTargetKey.get(getPluginUiClientExecutableTargetAddressKey(admission));
+                return admitted !== undefined && admitted.fingerprint === clientExecutableActivationFingerprint(admission, admitted.registrationContributes);
+            });
+            for (const [key, active] of activeByTargetKey) {
+                const replacement = byKey.get(key);
+                if (replacement && active.fingerprint === clientExecutableActivationFingerprint(
+                    replacement, rights.get(key),
+                )) continue;
+                activeByTargetKey.delete(key);
+                active.controller.abort();
+                if (requestedAuthorities.has(active.authorityKey)) {
+                    retirements.push(active.executableHost.invalidateActivation({ identity: active.identity, moduleReference: active.moduleReference }));
+                }
             }
-        }
-        for (const [authorityKey, leaf] of [...authorityLeavesByKey]) {
-            if (requestedAuthorities.has(authorityKey)) continue;
-            releaseAuthorityLeaf(authorityKey, leaf);
-            retirements.push(leaf.executableHost.unload());
-        }
+            for (const [authorityKey, leaf] of [...authorityLeavesByKey]) {
+                if (requestedAuthorities.has(authorityKey)) continue;
+                releaseAuthorityLeaf(authorityKey, leaf);
+                retirements.push(leaf.executableHost.unload());
+            }
+        };
+        if (registrationIndex.batch) registrationIndex.batch(runRetirements);
+        else runRetirements();
         await Promise.all(retirements);
     };
 
-    const reconcile = async (
+    const isAdmitted = (activation: PluginUiClientExecutableAdmission): boolean => {
+        const admitted = admittedByTargetKey.get(getPluginUiClientExecutableTargetAddressKey(activation));
+        return admitted !== undefined && admitted.fingerprint === clientExecutableActivationFingerprint(
+            activation, admitted.registrationContributes,
+        );
+    };
+
+    const adopt = async (
         activations: readonly PluginUiClientExecutableActivation[],
     ): Promise<readonly PluginUiClientExecutableCompositionAttempt[]> => {
-        const results: Array<PluginUiExecutableModuleActivationResult | null> = activations.map(() => null);
+        const results: Array<PluginUiClientExecutableCompositionAttempt['result'] | null> = activations.map(() => null);
         const reused: boolean[] = activations.map(() => false);
         const grouped = new Map<string, {
             activation: PluginUiClientExecutableActivation;
@@ -791,6 +1035,10 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                 }
                 continue;
             }
+            if (!isAdmitted(group.activation)) {
+                for (const index of group.inputIndexes) results[index] = retiredClientExecutableResult();
+                continue;
+            }
             requestedAuthoritiesByKey.set(
                 clientExecutableAuthorityKey(group.activation.authority),
                 group.activation.authority,
@@ -802,36 +1050,32 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
             }));
         }
 
-        const registrationContributesByTargetKey = clientExecutableRegistrationContributesByTarget(
-            preparedTargets.map(candidate => candidate.activation),
-        );
         const prepared: PreparedClientExecutableTarget[] = preparedTargets.map((preparedTarget) => Object.freeze({
             ...preparedTarget,
-            registrationContributes: registrationContributesByTargetKey.get(preparedTarget.key)
+            registrationContributes: admittedByTargetKey.get(preparedTarget.key)?.registrationContributes
                 ?? preparedTarget.activation.contributes,
         }));
-
-        await retain(prepared.map(candidate => candidate.activation));
 
         const leavesByAuthorityKey = new Map<string, ExecutableAuthorityLeaf>();
         for (const [authorityKey, requestedAuthority] of requestedAuthoritiesByKey.entries()) {
             leavesByAuthorityKey.set(authorityKey, await ensureAuthorityLeaf(requestedAuthority));
         }
 
-        for (const preparedTarget of prepared) {
+        await Promise.all(prepared.map(async (preparedTarget) => {
             const { activation } = preparedTarget;
             const authorityKey = clientExecutableAuthorityKey(activation.authority);
             const leaf = leavesByAuthorityKey.get(authorityKey);
-            if (!leaf) {
+            if (!leaf || !isAdmitted(activation) || !isClientExecutableActivationCurrent(activation)) {
                 for (const index of preparedTarget.inputIndexes) {
                     results[index] = retiredClientExecutableResult();
                 }
-                continue;
+                return;
             }
             const fingerprint = clientExecutableActivationFingerprint(
                 activation,
                 preparedTarget.registrationContributes,
             );
+            const remainsAdmitted = () => admittedByTargetKey.get(preparedTarget.key)?.fingerprint === fingerprint;
             const incumbent = activeByTargetKey.get(preparedTarget.key);
             const incumbentRemainsCurrent = incumbent !== undefined
                 && incumbent.fingerprint === fingerprint
@@ -857,6 +1101,7 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                 identity: activation.identity,
                 moduleReference: activation.moduleReference,
                 backend: activation.backend,
+                ...(activation.loadExport ? { loadExport: activation.loadExport } : {}),
                 hostPlatform: activation.target.platform,
                 authority: activation.authority,
                 createScope: () => {
@@ -873,6 +1118,7 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                         signal: active.controller.signal,
                         isCurrent: () => (
                             !active.controller.signal.aborted
+                            && remainsAdmitted()
                             && isClientExecutableActivationCurrent(activation)
                         ),
                     });
@@ -880,15 +1126,24 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                     const registrationScope = registrationIndex.createScope({
                         pluginId: activation.pluginId,
                         contributes: preparedTarget.registrationContributes,
+                        // Account discovery and a mounted Machine can admit the
+                        // same module. Share identical canonical rights once;
+                        // differing contracts still reach the scope's refusal.
+                        registrationRights: [...new Map((activation.target.realm === 'account'
+                            ? derivePluginAccountContributionRegistrationRights : derivePluginClientContributionRegistrationRights)(
+                            preparedTarget.registrationContributes, activation.target,
+                        ).map(right => [stableJsonStringify(right), right])).values()],
                         publishedContributes: activation.contributes,
                         target: activation.target,
                         executionOrigin: activation.executionOrigin,
                         occurrenceId: activation.occurrenceId,
+                        artifactDigest: activation.identity.artifactDigest,
                         ...(activation.pluginVersion === undefined
                             ? {}
                             : { pluginVersion: activation.pluginVersion }),
                         ...(activation.accountLifetime === undefined ? {} : { accountLifetime: activation.accountLifetime }),
                         authority: activation.authority,
+                        ...(activation.prepareRegistration ? { prepareRegistration: activation.prepareRegistration } : {}),
                         lifecycle,
                     });
                     const derivedScope = activation.createScope?.(registrationScope);
@@ -939,11 +1194,18 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                     });
                 },
             });
-            for (const index of preparedTarget.inputIndexes) results[index] = result;
+            const settled = result.ok
+                ? (!remainsAdmitted() || !isClientExecutableActivationCurrent(activation) ? retiredClientExecutableResult() : result)
+                : { ...result, layer: 'registration' as const, phase: 'activation' as const, retryable: false };
+            // The host confirmed the incumbent without a new scope. If this attempt's own
+            // request retired meanwhile, the incumbent is still the committed activation:
+            // only retain() (a changed admission) or a host refusal may tear it down.
+            const confirmedIncumbent = result.ok && !createdScope && active === incumbent;
+            for (const index of preparedTarget.inputIndexes) results[index] = settled;
             for (const index of preparedTarget.inputIndexes) {
                 reused[index] = result.ok && incumbentRemainsCurrent && !createdScope;
             }
-            if (result.ok) {
+            if (settled.ok) {
                 if (!incumbentRemainsCurrent) {
                     activeByTargetKey.set(preparedTarget.key, Object.freeze({
                         fingerprint,
@@ -956,11 +1218,14 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                         executableHost: leaf.executableHost,
                     }));
                 }
-            } else if (activeByTargetKey.get(preparedTarget.key) === active) {
+            } else if (!confirmedIncumbent && activeByTargetKey.get(preparedTarget.key) === active) {
                 active.controller.abort();
                 activeByTargetKey.delete(preparedTarget.key);
             }
-        }
+            if (!settled.ok && remainsAdmitted()) {
+                registrationIndex.refuse(activation, settled);
+            }
+        }));
 
         return Object.freeze(activations.map((activation, index) => Object.freeze({
             activation,
@@ -971,14 +1236,41 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
 
     return Object.freeze({
         retain,
+        isAdmitted,
         isCurrentActivation: (activation) => {
             const active = activeByTargetKey.get(getPluginUiClientExecutableTargetAddressKey(activation));
             return active?.activation === activation && !active.controller.signal.aborted;
         },
-        reconcile,
+        adopt,
+        reconcile: async (activations) => {
+            const retention = retain(activations);
+            const attempts = adopt(activations);
+            const [result] = await Promise.all([attempts, retention]);
+            return result;
+        },
         read: registrationIndex.read,
+        readRefusal: registrationIndex.readRefusal,
+        refuse: (admission, failure) => {
+            const admitted = admittedByTargetKey.get(getPluginUiClientExecutableTargetAddressKey(admission));
+            if (admitted !== undefined && admitted.fingerprint === clientExecutableActivationFingerprint(admission, admitted.registrationContributes)) {
+                registrationIndex.refuse(admission, failure);
+            }
+        },
         revision: registrationIndex.revision,
         subscribe: registrationIndex.subscribe,
+        invalidateActivation: async (activation, failure) => {
+            const key = getPluginUiClientExecutableTargetAddressKey(activation);
+            const active = activeByTargetKey.get(key);
+            // A retired lease cannot withdraw a successor at the same address.
+            if (active?.activation !== activation) return;
+            activeByTargetKey.delete(key);
+            active.controller.abort();
+            const retirement = active.executableHost.invalidateActivation({
+                identity: active.identity, moduleReference: active.moduleReference,
+            });
+            registrationIndex.refuse(activation, failure);
+            await retirement;
+        },
         invalidatePlugin: async (pluginId) => {
             const leaves = new Set<PluginUiExecutableModuleHost>();
             for (const [key, active] of activeByTargetKey.entries()) {
@@ -987,18 +1279,28 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                 activeByTargetKey.delete(key);
                 leaves.add(active.executableHost);
             }
-            await Promise.all([...leaves].map((executableHost) => executableHost.invalidatePlugin(pluginId)));
+            const retire = () => {
+                registrationIndex.retainRefusals(admission => admission.pluginId !== pluginId);
+                return [...leaves].map((executableHost) => executableHost.invalidatePlugin(pluginId));
+            };
+            const retirements = registrationIndex.batch ? registrationIndex.batch(retire) : retire();
+            await Promise.all(retirements);
         },
         unload: async () => {
+            admittedByTargetKey.clear();
             for (const active of activeByTargetKey.values()) active.controller.abort();
             activeByTargetKey.clear();
             const leaves = [...authorityLeavesByKey.entries()];
-            const retirements = leaves.map(([authorityKey, leaf]) => {
-                // Keep a retiring host out of the reusable authority index
-                // before its asynchronous plugin cleanup settles.
-                releaseAuthorityLeaf(authorityKey, leaf);
-                return leaf.executableHost.unload();
-            });
+            const retire = () => {
+                registrationIndex.retainRefusals(() => false);
+                return leaves.map(([authorityKey, leaf]) => {
+                    // Keep a retiring host out of the reusable authority index
+                    // before its asynchronous plugin cleanup settles.
+                    releaseAuthorityLeaf(authorityKey, leaf);
+                    return leaf.executableHost.unload();
+                });
+            };
+            const retirements = registrationIndex.batch ? registrationIndex.batch(retire) : retire();
             await Promise.all(retirements);
         },
     });
@@ -1045,12 +1347,12 @@ function readProjectedClientRegistrationOrigin(
     return 'serverIdentityId' in entry || 'materializationRef' in entry ? null : { origin: null };
 }
 
-export function resolvePluginUiClientActionRegistration(input: Readonly<{
+function resolvePluginUiClientActionAddress(input: Readonly<{
     action: PluginProjectedActionV2;
     /** The one platform mapper is `resolvePluginUiClientExecutablePlatform`. */
     platform: PluginContributionClientPlatform;
     reader?: PluginUiClientExecutableRegistrationReader;
-}>): PluginUiClientActionRegistration | null {
+}>) {
     const { action, platform } = input;
     if (
         action.execution.target === 'daemon'
@@ -1059,8 +1361,8 @@ export function resolvePluginUiClientActionRegistration(input: Readonly<{
     ) {
         return null;
     }
-    const accountOrigin = action.execution.target === 'account' ? readPluginUiAccountExecutableOrigin(action) : null;
-    const producer = action.execution.target === 'account'
+    const accountOrigin = readPluginUiAccountExecutableOrigin(action);
+    const producer = action.execution.target === 'account' || 'hostAccountOrigin' in action
         ? accountOrigin && action.occurrenceId === accountOrigin.custodyId ? { origin: null } : null
         : readProjectedClientRegistrationOrigin(action);
     if (!producer) return null;
@@ -1071,7 +1373,7 @@ export function resolvePluginUiClientActionRegistration(input: Readonly<{
         pluginId: action.pluginId,
         localId: action.id,
         target: freezeTarget({
-            ...(accountOrigin ? { realm: 'account' as const } : {}),
+            ...(action.execution.target === 'account' ? { realm: 'account' as const } : {}),
             artifactId: executable.artifactId,
             exportName: executable.exportName,
             platform,
@@ -1079,6 +1381,35 @@ export function resolvePluginUiClientActionRegistration(input: Readonly<{
         executionOrigin: producer.origin ? freezeExecutionOrigin(producer.origin) : null,
         occurrenceId: action.occurrenceId,
     }) satisfies PluginUiClientExecutableRegistrationAddress;
+    return { address, accountOrigin, authorization: action.authorization };
+}
+
+export function resolvePluginUiClientActionRefusal(input: Readonly<{
+    action: PluginProjectedActionV2;
+    platform: PluginContributionClientPlatform;
+    reader?: PluginUiClientExecutableRegistrationReader;
+}>): PluginUiClientExecutableFailure | null {
+    const resolved = resolvePluginUiClientActionAddress(input);
+    if (!resolved) return null;
+    const account = resolved.accountOrigin;
+    const stamped = readPluginUiContributionOrigin(input.action);
+    const authority: PluginUiExecutableAuthority | undefined = account
+        ? { kind: 'account', serverId: account.serverId, accountId: account.accountId, custodyId: account.custodyId }
+        : stamped ? { machineId: stamped.machineId, serverId: stamped.serverId } : undefined;
+    if (!authority) return null;
+    return (input.reader ?? getInstalledPluginUiClientExecutableComposition()).readRefusal?.(resolved.address, authority) ?? null;
+}
+
+export function resolvePluginUiClientActionRegistration(input: Readonly<{
+    action: PluginProjectedActionV2;
+    /** The one platform mapper is `resolvePluginUiClientExecutablePlatform`. */
+    platform: PluginContributionClientPlatform;
+    reader?: PluginUiClientExecutableRegistrationReader;
+}>): PluginUiClientActionRegistration | null {
+    const resolved = resolvePluginUiClientActionAddress(input);
+    if (!resolved) return null;
+    const { address, accountOrigin, authorization } = resolved;
+    const { action } = input;
     let registration: PluginUiClientExecutableRegistration | null;
     try {
         registration = (input.reader ?? getInstalledPluginUiClientExecutableComposition()).read(address);
@@ -1109,14 +1440,14 @@ export function resolvePluginUiClientActionRegistration(input: Readonly<{
     return Object.freeze({
         registration,
         pluginVersion,
-        handler: registration.registration.value as unknown as PluginClientActionHandler | PluginAccountActionHandler,
+        get handler() { return registration.registration.value as unknown as PluginClientActionHandler | PluginAccountActionHandler; },
         // The daemon supplies desired occurrence and access facts. Application
         // in the client realm is proven by this exact committed SDK registration,
         // independently of whether the plugin's daemon entrypoint was demanded.
         authorization: Object.freeze({
-            ...action.authorization,
+            ...authorization,
             generation: Object.freeze({
-                ...action.authorization.generation,
+                ...authorization.generation,
                 appliedGeneration: registration.occurrenceId,
                 targetGenerationMode: 'current' as const,
             }),
@@ -1128,14 +1459,22 @@ export function resolvePluginUiClientActionRegistration(input: Readonly<{
  * Presentation consumers re-render when the generic index commits or
  * withdraws. This observes the existing publication stream; it starts no
  * Action-specific reconciliation, polling, or second registry.
+ *
+ * A consumer that is not presenting Actions (a closed row menu, a closed
+ * palette) passes `enabled: false`: it observes nothing and reads a constant,
+ * so an index commit does not redraw it. On enabling it reads the current
+ * revision, which always differs from the disabled constant.
  */
+const subscribeDisabledRegistrationRevision = () => () => {};
+const readDisabledRegistrationRevision = () => -1;
 export function usePluginUiClientExecutableRegistrationRevision(
     composition: PluginUiClientExecutableComposition = getInstalledPluginUiClientExecutableComposition(),
+    enabled = true,
 ): number {
     return React.useSyncExternalStore(
-        composition.subscribe,
-        composition.revision,
-        composition.revision,
+        enabled ? composition.subscribe : subscribeDisabledRegistrationRevision,
+        enabled ? composition.revision : readDisabledRegistrationRevision,
+        enabled ? composition.revision : readDisabledRegistrationRevision,
     );
 }
 
@@ -1173,7 +1512,14 @@ export type PluginUiClientDragSourceRegistration = Readonly<{
 }>;
 
 export type PluginUiClientWorkItemsRegistration = Readonly<{
-    registration: PluginUiClientExecutableRegistration; pluginVersion: string; runtime: PluginWorkItemsRuntime;
+    registration: PluginUiClientExecutableRegistration;
+    pluginVersion: string;
+    read(request: Readonly<{ serverId: string; itemIds: readonly string[]; sessionIds?: readonly string[] }>,
+        context: Parameters<PluginWorkItemsRuntime['resolve']>[1]): Promise<Readonly<{
+            discovery: Awaited<ReturnType<NonNullable<PluginWorkItemsRuntime['findLinked']>>>;
+            resolved: Awaited<ReturnType<PluginWorkItemsRuntime['resolve']>>;
+        }>>;
+    watch?: PluginWorkItemsRuntime['watch'];
 }>;
 
 /** Reads and watches stay inside the exact admitted client activation lifetime. */
@@ -1193,40 +1539,52 @@ export function resolvePluginUiClientWorkItemsRegistration(input: Readonly<{
             throw new Error('Work items read must use its admitted Home');
         }
     };
-    const invoke = async <T>(serverId: string, signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const read: PluginUiClientWorkItemsRegistration['read'] = async ({ serverId, sessionIds, itemIds }, context) => {
         assertCurrent();
         assertHome(serverId);
-        const merged = mergeAbortSignals([signal, registration.lifecycle.signal]);
+        const merged = mergeAbortSignals([context.signal, registration.lifecycle.signal]);
         try {
             throwIfAborted(merged.signal);
-            const result = await run(merged.signal);
+            // Discovery and resolution are one read. Keep their context and lifetime identical.
+            const readContext = { ...context, signal: merged.signal };
+            const discovery = sessionIds?.length && captured.findLinked
+                ? await captured.findLinked({ serverId, sessionIds: [...sessionIds] }, readContext)
+                : { itemIds: [], complete: true };
+            assertCurrent();
+            throwIfAborted(merged.signal);
+            const ids = [...new Set([...itemIds, ...discovery.itemIds])];
+            const resolved = ids.length > 0 ? await captured.resolve({ serverId, itemIds: ids }, readContext) : {};
             throwIfAborted(merged.signal);
             assertCurrent();
-            return result;
+            return { discovery, resolved };
         } finally { merged.dispose(); }
     };
-    const findLinked = captured.findLinked;
     const watch = captured.watch;
-    const runtime = Object.freeze<PluginWorkItemsRuntime>({
-        resolve: (request, context) => invoke(request.serverId, context.signal, signal => captured.resolve(request, { signal })),
-        ...(findLinked ? { findLinked: (request: Parameters<typeof findLinked>[0], context: Parameters<typeof findLinked>[1]) => invoke(request.serverId, context.signal, signal => findLinked(request, { signal })) } : {}),
-        ...(watch ? { watch: (request: Parameters<typeof watch>[0], onChange: () => void) => {
+    return Object.freeze<PluginUiClientWorkItemsRegistration>({
+        registration, pluginVersion: input.source.pluginVersion, read,
+        ...(watch ? { watch: (request: Parameters<typeof watch>[0], onChange: () => void, context: Parameters<typeof watch>[2]) => {
             assertCurrent();
             assertHome(request.serverId);
+            const subscription = new AbortController();
+            const lifetime = mergeAbortSignals([context.signal, registration.lifecycle.signal, subscription.signal]);
             let stopped = false;
-            const cleanup = watch(request, () => { if (!stopped && registration.lifecycle.isCurrent() && !registration.lifecycle.signal.aborted) onChange(); });
+            let cleanup: () => void;
+            try {
+                throwIfAborted(lifetime.signal);
+                cleanup = watch(request, () => { if (!stopped && !lifetime.signal.aborted && registration.lifecycle.isCurrent()) onChange(); }, { ...context, signal: lifetime.signal });
+            } catch (error) { lifetime.dispose(); throw error; }
             const stop = () => {
                 if (stopped) return;
                 stopped = true;
-                registration.lifecycle.signal.removeEventListener('abort', stop);
-                cleanup();
+                lifetime.signal.removeEventListener('abort', stop);
+                subscription.abort();
+                try { cleanup(); } finally { lifetime.dispose(); }
             };
-            registration.lifecycle.signal.addEventListener('abort', stop, { once: true });
-            if (registration.lifecycle.signal.aborted || !registration.lifecycle.isCurrent()) stop();
+            lifetime.signal.addEventListener('abort', stop, { once: true });
+            if (lifetime.signal.aborted || !registration.lifecycle.isCurrent()) stop();
             return stop;
         } } : {}),
     });
-    return Object.freeze({ registration, pluginVersion: input.source.pluginVersion, runtime });
 }
 export function resolvePluginUiClientDragSourceRegistration(input: Readonly<{
     source: PluginProjectedDragSourceEntryV1 & Partial<PluginMachineExecutionOriginV1>;

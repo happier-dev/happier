@@ -1,11 +1,13 @@
 import { ArtifactActionOutputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import { DocReadInputV1Schema, DocReadResultV1Schema, DocCommentReplyInputV1Schema, DocEditProposeInputV1Schema,
+  DocEditProposeResolvedInputV1Schema, type DocEditProposeResolvedInputV1,
   prepareDocDiscussionMutationV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
 import { DocEditAcceptInputV1Schema, DocEditDeclineInputV1Schema, DocEditDecisionResultV1Schema,
   prepareDocEditAcceptanceV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
 import { DocPassageRefV1Schema, type DocPassageRefV1 } from '../../artifacts/artifactCollaborationV1.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema,
-  DiscussionReadResultV1Schema, DiscussionListResultV1Schema, type DiscussionOpenedMessageV1 } from '../../discussions/actions.js';
+  DiscussionReadResultV1Schema, DiscussionListResultV1Schema,
+  type DiscussionOpenedMessageV1 } from '../../discussions/actions.js';
 import type { DiscussionMessageRefV1 } from '../../discussions/references.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
@@ -13,6 +15,7 @@ import { artifactSupportsProseCollaborationV1 } from '../../artifacts/artifactSh
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecutionResult.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
+import { captureDocPassageV1, docPassageEditTargetV1, locateDocPassageThreadV1, selectDocPassageThreadAnchorMessageV1 } from '../../artifacts/artifactPassageV1.js';
 
 type SameHome = (left: string | null | undefined, right: string | null | undefined) => boolean;
 
@@ -31,8 +34,8 @@ export async function executeDocReadV1(input: unknown, context: ActionExecutorCo
   const value = await read({ actionId: 'artifact.get', input: { artifactId: request.ref.artifactId }, readOnly: true, context,
     ...(context.signal ? { signal: context.signal } : {}) });
   context.signal?.throwIfAborted();
-  if (value && typeof value === 'object' && 'ok' in value && value.ok === false
-    && 'errorCode' in value && typeof value.errorCode === 'string') return refuse(value.errorCode);
+  const failure = readActionFailureEnvelope(value);
+  if (failure) return failure;
   const parsed = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(value);
   if (!parsed.success) return refuse('invalid_action_output');
   const artifact = parsed.data.artifact;
@@ -46,7 +49,7 @@ export async function executeDocReadV1(input: unknown, context: ActionExecutorCo
   return { ok: true, result: DocReadResultV1Schema.parse({ ref, artifact, openCommentCount }) };
 }
 
-/** Count active, currently readable Doc-anchored resources using C3's batched root projection. */
+/** Count active, currently readable passage roots using C3's write-time summary and batched admission. */
 export async function countDocPassageThreadsV1(ref: DocPassageRefV1['ref'], context: ActionExecutorContext,
   discussionAction: ActionExecutorDeps['discussionAction'],
   sameHome: SameHome = areServerProfileIdentifiersEquivalent): Promise<number | null> {
@@ -77,7 +80,8 @@ export async function countDocPassageThreadsV1(ref: DocPassageRefV1['ref'], cont
           || !sameHome(root.messageRef.discussion.serverId, context.serverId)) return null;
         const passage = readPassageRootContent(root);
         if (!passage || passage.ref.artifactId !== ref.artifactId) return null;
-        count += 1;
+        if (summary.openCommentCount == null || summary.openCommentCount < 1) return null;
+        count = sumDocPassageOpenCommentCountsV1(count, summary.openCommentCount);
       }
       if (page.data.nextCursor === null) return count;
       if (cursors.has(page.data.nextCursor)) return null;
@@ -90,6 +94,12 @@ export async function countDocPassageThreadsV1(ref: DocPassageRefV1['ref'], cont
   }
 }
 
+/** One arithmetic owner for admitted Discussion summary counts on server and client projections. */
+export function sumDocPassageOpenCommentCountsV1(current: number, next: number | null | undefined): number {
+  if (next == null || !Number.isInteger(next) || next < 1) throw new RangeError('Unavailable Doc passage comment count');
+  return current + next;
+}
+
 function readPassageRootContent(message: DiscussionOpenedMessageV1): DocPassageRefV1 | null {
   if (!message.content || message.replyTarget?.kind !== 'doc_passage') return null;
   const passage = 'kind' in message.content && message.content.kind === 'doc_passage_comment'
@@ -98,6 +108,61 @@ function readPassageRootContent(message: DiscussionOpenedMessageV1): DocPassageR
   return passage && passage.ref.artifactId === message.replyTarget.doc.ref.artifactId
     && passage.revision.headerVersion === message.replyTarget.doc.revision.headerVersion
     && passage.revision.bodyVersion === message.replyTarget.doc.revision.bodyVersion ? passage : null;
+}
+
+/** Bind once before review; replay publishes the reviewed passage rather than reading a new basis. */
+export async function prepareDocEditProposalInputV1(input: unknown, context: ActionExecutorContext,
+  deps: Pick<ActionExecutorDeps, 'discussionAction' | 'artifactAction'>,
+  sameHome: SameHome = areServerProfileIdentifiersEquivalent): Promise<
+    { ok: true; input: DocEditProposeResolvedInputV1 } | ActionExecuteFailure> {
+  const request = DocEditProposeInputV1Schema.parse(input);
+  if ('target' in request) return { ok: true, input: request };
+  const { discussionAction } = deps;
+  if (!discussionAction) return refuse('unsupported_action');
+  if (!context.serverId) return refuse('server_target_required');
+  if (!sameHome(request.discussionRef.serverId, context.serverId)) return refuse('server_target_mismatch');
+  let anchor: DiscussionOpenedMessageV1 | null = null;
+  const messages: DiscussionOpenedMessageV1[] = [];
+  let beforeSeq: number | undefined;
+  while (!anchor) {
+    context.signal?.throwIfAborted();
+    const value = await discussionAction({ actionId: 'discussion.read',
+      input: { discussionId: request.discussionRef.discussionId, ...(beforeSeq === undefined ? {} : { beforeSeq }) }, context,
+      ...(context.signal ? { signal: context.signal } : {}) });
+    context.signal?.throwIfAborted();
+    const failure = readActionFailureEnvelope(value);
+    if (failure) return failure;
+    const opened = DiscussionReadResultV1Schema.safeParse(value);
+    if (!opened.success || !sameHome(opened.data.serverId, context.serverId)
+      || opened.data.discussionId !== request.discussionRef.discussionId) return refuse('invalid_action_output');
+    messages.push(...opened.data.messages);
+    anchor = selectDocPassageThreadAnchorMessageV1(opened.data.messages);
+    if (anchor) break;
+    if (!opened.data.hasMoreOlder) return refuse(opened.data.messages.some(message => message.content !== null)
+      ? 'doc_passage_mismatch' : 'content_unavailable');
+    const oldest = Math.min(...opened.data.messages.map(message => message.seq));
+    if (!Number.isFinite(oldest) || beforeSeq !== undefined && oldest >= beforeSeq) return refuse('invalid_action_output');
+    beforeSeq = oldest;
+  }
+  if (!anchor?.content) return refuse('content_unavailable');
+  if (anchor.discussionId !== request.discussionRef.discussionId || anchor.messageRef.messageId !== anchor.id
+    || anchor.messageRef.discussion.discussionId !== request.discussionRef.discussionId
+    || !sameHome(anchor.messageRef.discussion.serverId, context.serverId)) return refuse('invalid_action_output');
+  const passage = readPassageRootContent(anchor);
+  if (!passage) return refuse('doc_passage_mismatch');
+  // Stored Home labels belong to the creator's device; the opened resource supplies routing identity.
+  const ref = { ...passage.ref, serverId: request.discussionRef.serverId };
+  const read = await executeDocReadV1({ ref }, context, deps, sameHome);
+  if (!read.ok) return read;
+  const { artifact } = DocReadResultV1Schema.parse(read.result);
+  if (typeof artifact.body !== 'string') return refuse('content_unavailable');
+  const { location } = locateDocPassageThreadV1({ target: passage, source: artifact.body,
+    revision: artifact.revision, messages, purpose: 'propose' });
+  if (location.state === 'detached') return refuse('doc_passage_mismatch');
+  const target = docPassageEditTargetV1(captureDocPassageV1({ ref, revision: artifact.revision,
+    source: artifact.body, range: location.range }));
+  return { ok: true, input: { ...request, target,
+    baseRevision: target.revision, before: target.quote, reason: request.reason ?? '' } };
 }
 
 /** Reads one committed message through C3's current access and projection owner. */
@@ -126,11 +191,17 @@ export async function readCommittedDiscussionMessage(parent: DiscussionMessageRe
   return { ok: true, message };
 }
 
-/** Parent refs identify a committed passage root, never a caller-authored substitute anchor. */
+/** Resolve an opened passage basis without changing the exact parent the proposal will reply to. */
 async function readPassageRoot(parent: DiscussionMessageRefV1, context: ActionExecutorContext,
-  discussionAction: NonNullable<ActionExecutorDeps['discussionAction']>, sameHome: SameHome): Promise<
+  discussionAction: NonNullable<ActionExecutorDeps['discussionAction']>, sameHome: SameHome, followReplyParents: boolean): Promise<
     { ok: true; passage: DocPassageRefV1 } | ActionExecuteFailure> {
-  const read = await readCommittedDiscussionMessage(parent, context, discussionAction, undefined, sameHome);
+  let read = await readCommittedDiscussionMessage(parent, context, discussionAction, undefined, sameHome);
+  while (followReplyParents && read.ok && read.message.content && read.message.replyTarget?.kind === 'message') {
+    const { seq, replyTarget } = read.message;
+    if (seq <= 1) return refuse('doc_passage_mismatch');
+    read = await readCommittedDiscussionMessage({ ...parent, messageId: replyTarget.messageId }, context, discussionAction,
+      { throughSeq: seq - 1 }, sameHome);
+  }
   if (!read.ok) return read;
   const { message } = read;
   if (!message.content) return refuse('content_unavailable');
@@ -212,7 +283,7 @@ export async function executeDocDiscussionWriteV1(actionId: 'doc.comment.reply' 
   sameHome: SameHome = areServerProfileIdentifiersEquivalent): Promise<ActionExecuteResult> {
   if (!discussionAction) return refuse('unsupported_action');
   if (!context.serverId) return refuse('server_target_required');
-  const request = actionId === 'doc.comment.reply' ? DocCommentReplyInputV1Schema.parse(input) : DocEditProposeInputV1Schema.parse(input);
+  const request = actionId === 'doc.comment.reply' ? DocCommentReplyInputV1Schema.parse(input) : DocEditProposeResolvedInputV1Schema.parse(input);
   const isComment = 'content' in request;
   const parent = isComment ? request.parentMessageRef : request.replyTo;
   const discussion = request.discussionRef ?? parent?.discussion;
@@ -223,7 +294,7 @@ export async function executeDocDiscussionWriteV1(actionId: 'doc.comment.reply' 
   const target = DocPassageRefV1Schema.parse({ ...request.target, ref: { ...request.target.ref,
     serverId: request.target.ref.serverId ?? context.serverId } });
   if (parent) {
-    const root = await readPassageRoot(parent, context, discussionAction, sameHome);
+    const root = await readPassageRoot(parent, context, discussionAction, sameHome, !isComment);
     if (!root.ok) return root;
     if (root.passage.ref.artifactId !== target.ref.artifactId || !sameHome(root.passage.ref.serverId, target.ref.serverId)
       || (isComment && createCanonicalJsonSigningInput({ ...root.passage, ref: target.ref }) !== createCanonicalJsonSigningInput(target))) {

@@ -1,4 +1,6 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { ScopeActionInputSchemas, ScopeActionOutputSchemas } from '../scopeActionFamily.js';
+import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '../scopeActionIdsV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
 
 const clientView = {
@@ -8,7 +10,7 @@ const clientView = {
   inputHints: { fields: [] },
 } as const;
 
-const libraryView = {
+const workflowView = {
   ...clientView,
   inputHints: { fields: [{ path: 'clientId', title: 'Exact answering client', widget: 'text', required: false }] },
 } as const;
@@ -23,7 +25,7 @@ type ScopeActionSpec = {
     outputSchema: (typeof ScopeActionOutputSchemas)[Id];
   }>;
 }[keyof typeof ScopeActionInputSchemas];
-export const SCOPE_ACTION_SPECS: readonly ScopeActionSpec[] = [
+export const SCOPE_ACTION_SPECS: readonly ScopeActionSpec[] = lazyActionSpecArray(() => [
   { ...clientView, id: 'file.editor.save', safety: 'danger', approval: { result: 'required' }, title: 'Save open file edits',
     examples: { voice: { argsExample: '{}' } }, bindings: { sdkMethod: 'file.editor.save' },
     cli: { acceptsServerId: true, commands: [] },
@@ -64,21 +66,39 @@ export const SCOPE_ACTION_SPECS: readonly ScopeActionSpec[] = [
       { path: 'expectedSettingsVersion', title: 'Reviewed Account settings version', widget: 'number' },
     ] },
     inputSchema: ScopeActionInputSchemas['file.view.preference.set'], outputSchema: ScopeActionOutputSchemas['file.view.preference.set'] },
-  { ...libraryView, id: 'workflow.library.view.get', approval: {result: 'required'}, title: 'Read Workflow Library view',
+  { ...workflowView, id: WORKFLOW_LIBRARY_VIEW_ACTION_IDS.get, approval: {result: 'required'}, title: 'Read Workflow Library view',
     cli: { commands: [{ path: ['workflow', 'library', 'view', 'get'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{}' } }, bindings: { sdkMethod: 'workflow.libraryView.get', voiceClientToolName: 'workflow_library_view_get' },
     description: 'Read the focused mounted Workflow Library view, offered views, search text and visible loaded row keys on the answering client. Returns answeringClientId and eligible answeringClientIds; pass clientId to address an exact connected app. Client ids expire on reconnect.', sideEffectClass: 'read',
-    inputSchema: ScopeActionInputSchemas['workflow.library.view.get'], outputSchema: ScopeActionOutputSchemas['workflow.library.view.get'] },
-  { ...libraryView, id: 'workflow.library.view.set', approval: {result: 'required'}, title: 'Change Workflow Library view',
+    inputSchema: ScopeActionInputSchemas[WORKFLOW_LIBRARY_VIEW_ACTION_IDS.get], outputSchema: ScopeActionOutputSchemas[WORKFLOW_LIBRARY_VIEW_ACTION_IDS.get] },
+  { ...workflowView, id: WORKFLOW_LIBRARY_VIEW_ACTION_IDS.set, approval: {result: 'required'}, title: 'Change Workflow Library view',
     cli: { commands: [{ path: ['workflow', 'library', 'view', 'set'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{"filters":{"view":"triggered"},"searchQuery":"release"}' } }, bindings: { sdkMethod: 'workflow.libraryView.set', voiceClientToolName: 'workflow_library_view_set' },
     description: 'Change typed definition filters or search through the focused mounted Workflow Library controller. Pass clientId from view.get when several apps are connected. Missing source facts retain unavailable coverage.', sideEffectClass: 'write',
-    inputSchema: ScopeActionInputSchemas['workflow.library.view.set'], outputSchema: ScopeActionOutputSchemas['workflow.library.view.set'] },
-  { ...libraryView, id: 'workflow.library.view.reset', approval: {result: 'required'}, title: 'Reset Workflow Library view',
+    inputSchema: ScopeActionInputSchemas[WORKFLOW_LIBRARY_VIEW_ACTION_IDS.set], outputSchema: ScopeActionOutputSchemas[WORKFLOW_LIBRARY_VIEW_ACTION_IDS.set] },
+  { ...workflowView, id: WORKFLOW_LIBRARY_VIEW_ACTION_IDS.reset, approval: {result: 'required'}, title: 'Reset Workflow Library view',
     cli: { commands: [{ path: ['workflow', 'library', 'view', 'reset'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{}' } }, bindings: { sdkMethod: 'workflow.libraryView.reset', voiceClientToolName: 'workflow_library_view_reset' },
     description: 'Restore All and clear search through the focused mounted Workflow Library controller. Pass clientId from view.get when several apps are connected.', sideEffectClass: 'write',
-    inputSchema: ScopeActionInputSchemas['workflow.library.view.reset'], outputSchema: ScopeActionOutputSchemas['workflow.library.view.reset'] },
+    inputSchema: ScopeActionInputSchemas[WORKFLOW_LIBRARY_VIEW_ACTION_IDS.reset], outputSchema: ScopeActionOutputSchemas[WORKFLOW_LIBRARY_VIEW_ACTION_IDS.reset] },
+  { ...workflowView, id: WORKFLOW_RUN_VIEW_ACTION_IDS.get, approval: { result: 'required' }, title: 'Read Workflow Runs view',
+    cli: { commands: [{ path: ['workflow', 'run', 'view', 'get'], visibility: 'canonical' }] },
+    examples: { voice: { argsExample: '{}' } }, bindings: { sdkMethod: 'workflow.runView.get', voiceClientToolName: 'workflow_run_view_get' },
+    description: 'Read search, transient filters and visible loaded rows in the focused Workflow Runs view. Pass clientId to address an exact connected app.',
+    sideEffectClass: 'read',
+    inputSchema: ScopeActionInputSchemas[WORKFLOW_RUN_VIEW_ACTION_IDS.get], outputSchema: ScopeActionOutputSchemas[WORKFLOW_RUN_VIEW_ACTION_IDS.get] },
+  { ...workflowView, id: WORKFLOW_RUN_VIEW_ACTION_IDS.set, approval: { result: 'required' }, title: 'Change Workflow Runs view',
+    cli: { commands: [{ path: ['workflow', 'run', 'view', 'set'], visibility: 'canonical' }] },
+    examples: { voice: { argsExample: '{"filters":{"results":{"include":["running"],"exclude":[]}},"searchQuery":"release"}' } }, bindings: { sdkMethod: 'workflow.runView.set', voiceClientToolName: 'workflow_run_view_set' },
+    description: 'Change search or the supplied condition fields through the focused Workflow Runs view. Pass clientId from the view read when several apps are connected.',
+    sideEffectClass: 'write',
+    inputSchema: ScopeActionInputSchemas[WORKFLOW_RUN_VIEW_ACTION_IDS.set], outputSchema: ScopeActionOutputSchemas[WORKFLOW_RUN_VIEW_ACTION_IDS.set] },
+  { ...workflowView, id: WORKFLOW_RUN_VIEW_ACTION_IDS.reset, approval: { result: 'required' }, title: 'Reset Workflow Runs view',
+    cli: { commands: [{ path: ['workflow', 'run', 'view', 'reset'], visibility: 'canonical' }] },
+    examples: { voice: { argsExample: '{}' } }, bindings: { sdkMethod: 'workflow.runView.reset', voiceClientToolName: 'workflow_run_view_reset' },
+    description: 'Restore the selected Run space filter and clear search through the focused Workflow Runs view.',
+    sideEffectClass: 'write',
+    inputSchema: ScopeActionInputSchemas[WORKFLOW_RUN_VIEW_ACTION_IDS.reset], outputSchema: ScopeActionOutputSchemas[WORKFLOW_RUN_VIEW_ACTION_IDS.reset] },
   { ...clientView, id: 'session.list.view.get', approval: {result: 'required'}, title: 'Read Sessions view',
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'list', 'view', 'get'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{}' } },
@@ -128,11 +148,13 @@ export const SCOPE_ACTION_SPECS: readonly ScopeActionSpec[] = [
     description: 'Clear all conditions from the exact mounted Settings column through the same controller as its filter editor, preserving its search query. This changes only the transient column filter.', sideEffectClass: 'write',
     inputSchema: ScopeActionInputSchemas['settings.column.filter.clear'], outputSchema: ScopeActionOutputSchemas['settings.column.filter.clear'] },
   { ...clientView, id: 'shell.column.get', approval: {result: 'required'}, title: 'Read column state',
+    cli: { commands: [{ path: ['shell', 'column', 'get'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{}' } },
     description: 'Read the navigation (default), main or side column on this client, including its visibility, availability, host label and offered side-panel tabs.', sideEffectClass: 'read',
     inputSchema: ScopeActionInputSchemas['shell.column.get'], outputSchema: ScopeActionOutputSchemas['shell.column.get'] },
   { ...clientView, id: 'shell.column.set', approval: {result: 'required'}, title: 'Show or hide column',
+    cli: { commands: [{ path: ['shell', 'column', 'set'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{"visible":true}' } },
     description: 'Show or hide the navigation (default), main or side column through its mounted owner. On the side column, an offered tab id selects that tab and opens the panel, including plugin tabs. Absent surfaces and unavailable controls fail explicitly.', sideEffectClass: 'write',
     inputSchema: ScopeActionInputSchemas['shell.column.set'], outputSchema: ScopeActionOutputSchemas['shell.column.set'] },
-] as const satisfies readonly PreNormalizedActionSpec[];
+] as const satisfies readonly PreNormalizedActionSpec[]);

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/testkit/async/deferred';
 import axios from 'axios';
 
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
@@ -9,7 +10,11 @@ import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/lis
 import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { readCliSessionListOrganizationAssignmentsV1 } from '@/cli/output/session/sessionListFilterFacts';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
+  accountSettingsParse,
   SessionAwarenessListResultV1Schema,
   encodeV2SessionListCursorV1,
   parseSessionListQueryActionResultV1,
@@ -33,6 +38,11 @@ vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
   fetchAccountEncryptionCurrentness,
 }));
 
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importActual) => ({
+  ...await importActual<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+  fetchAccountEncryptionCurrentnessFromServer: fetchAccountEncryptionCurrentness,
+}));
+
 // Only the two HTTP fetchers are substituted; the module's pure readers stay real so the page
 // shape this service consumes is still interpreted by its canonical owner.
 vi.mock('@/session/transport/http/sessionsHttp', async (importActual) => ({
@@ -47,6 +57,21 @@ vi.mock('./getSessionTranscript', () => ({
 }));
 
 describe('listSessions', () => {
+  it('refuses Account-owned folder and Project query arms for an admitted one-Session corpus', async () => {
+    const { resolveAdmittedSessionListQueryAdmission } = await import('./listSessions');
+    const query = { v: 1 as const, storage: 'active' as const, includeInactive: true,
+      scope: 'all_accessible' as const, attention: 'any' as const, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } };
+    for (const [arm, selection] of [
+      ['folderIds', { folderIds: ['folder'] }],
+      ['projectKeys', { projectKeys: { include: ['project'], exclude: [] } }],
+      ['audiences', { audiences: { include: [], exclude: [{ kind: 'team' as const, teamId: 'team' }] } }],
+      ['tagIds', { tagIds: { include: [], exclude: ['tag'] } }],
+    ] as const) expect(resolveAdmittedSessionListQueryAdmission({ ...query, ...selection }, { active: true }))
+      .toEqual({ kind: 'unsupported', arms: [arm] });
+    expect(resolveAdmittedSessionListQueryAdmission({ ...query, folderIds: [], projectKeys: { include: [], exclude: [] } },
+      { active: true })).toEqual({ kind: 'match' });
+  });
+
   const credentials = {
     token: 'token',
     encryption: {
@@ -72,6 +97,45 @@ describe('listSessions', () => {
     fetchSessionsPage.mockReset();
     fetchSessionsQueryPage.mockReset();
     getSessionTranscript.mockReset();
+  });
+
+  it('keeps a finite list fallback on its own Home and stops its Settings read on cancellation', async () => {
+    const actual = await vi.importActual<typeof import('@/settings/accountSettings/bootstrapAccountSettingsContext')>(
+      '@/settings/accountSettings/bootstrapAccountSettingsContext',
+    );
+    bootstrapAccountSettingsContext.mockImplementationOnce(actual.bootstrapAccountSettingsContext);
+    fetchSessionsPage.mockResolvedValue({ sessions: [], nextCursor: null, hasNext: false });
+    const requesting = { token: 'list-requester', encryption: null };
+    const focused = { token: 'foreground-list-settings', encryption: null };
+    const cancellation = new AbortController();
+    const readStarted = createDeferred<{ url: string; signal?: Pick<AbortSignal, 'aborted'> }>();
+    const response = createDeferred<{ status: number; data: unknown }>();
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      readStarted.resolve({ url: String(url), signal: config?.signal });
+      return response.promise;
+    });
+    const { listSessions } = await import('./listSessions');
+    await runWithServerHttpBaseUrl('https://list-home.test', async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(focused) });
+      const incumbent = getActiveAccountSettingsSnapshot();
+      const outcome = listSessions({ credentials: requesting, signal: cancellation.signal, includeSystem: false,
+        resumableOnly: false }).catch((error: unknown) => error);
+      try {
+        const read = await readStarted.promise;
+        expect(read.url).toBe('https://list-home.test/v2/account/settings');
+        cancellation.abort();
+        response.resolve({ status: 200, data: { version: 2, content: null } });
+        expect(await outcome).toMatchObject({ name: 'AbortError' });
+        expect(read.signal?.aborted).toBe(true);
+        expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
+      } finally {
+        response.resolve({ status: 200, data: { version: 2, content: null } });
+        await outcome;
+        get.mockRestore();
+        resetActiveAccountSettingsSnapshotForTests();
+      }
+    });
   });
 
   it('opens no metadata for proven provenance misses while previewing a thousand encrypted Sessions', async () => {
@@ -138,7 +202,7 @@ describe('listSessions', () => {
       ownerAccountId: 'owner', origin: { kind: 'none' }, metadata: encryptedMetadata({}) })), nextCursor: null, hasNext: false });
     const candidates: FollowRulePreviewCandidateV1[] = [];
     const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], startedBy: ['you', 'agents', 'triggers'],
-      tagIds: [{ serverId: 'home', tagId: 'current-tag' }] });
+      tagIds: { include: [{ serverId: 'home', tagId: 'current-tag' }], exclude: [] } });
     // Only HTTP is substituted; scoped request construction, assignment decoding
     // and canonical preview matching remain real.
     const get = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {
@@ -170,7 +234,7 @@ describe('listSessions', () => {
     } } } as never).mockResolvedValueOnce({ status: 403, data: { error: 'forbidden' } } as never);
     try {
       const assignments = await readCliSessionListOrganizationAssignmentsV1({ credentials, serverId: 'home', sessionIds,
-        filters: [normalizeSessionListFilterV1({ tagIds: [{ serverId: 'home', tagId: 'tag-1' }] })],
+        filters: [normalizeSessionListFilterV1({ tagIds: { include: [{ serverId: 'home', tagId: 'tag-1' }], exclude: [] } })],
         resolveAuthorizationHeaders: () => ({ 'signed-assignment': 'requester' }),
       });
       expect(assignments?.get('session-0')).toEqual({ folderId: null, tagIds: [] });
@@ -188,11 +252,13 @@ describe('listSessions', () => {
       createSessionRecordFixture({ id: 'checkout', metadata: encryptedMetadata({ path: '/repo', workspaceId: 'accepted' }) }),
       createSessionRecordFixture({ id: 'recipient', share: { accessLevel: 'view', canApprovePermissions: false },
         metadata: encryptedMetadata({ path: '/repo', projectId: 'anchor' }) }),
+      // Stamped with checkout `accepted`'s own key before it joined the Project.
+      createSessionRecordFixture({ id: 'joined', projectKey: 'accepted', metadata: encryptedMetadata({ path: '/repo' }) }),
     ], nextCursor: 'next', hasNext: true });
     const { listSessions } = await import('./listSessions');
     const result = await listSessions({ credentials, project, view, includeSystem: true, resumableOnly: false,
       workspaceRefs: [{ id: 'accepted', serverId: 'home-a', projectKey: 'anchor', machineId: 'machine', rootPath: '/repo', createdAtMs: 1 }] });
-    expect(result.sessions.map(row => 'sessionId' in row ? row.sessionId : row.id)).toEqual(['own', 'checkout']);
+    expect(result.sessions.map(row => 'sessionId' in row ? row.sessionId : row.id)).toEqual(['own', 'checkout', 'joined']);
     expect(result).toMatchObject({ project, projectFilterUnavailableCount: 1, hasNext: true, nextCursor: 'next' });
   });
 
@@ -203,7 +269,7 @@ describe('listSessions', () => {
   ])('advances empty Project pages to a match or exhaustion ($strict, $match, $attention)', async ({ strict, match, attention }) => {
     const project = { serverId: 'home-a', projectKey: 'anchor' };
     const query: SessionListQueryV1 = {
-      v: 1, storage: 'active', includeInactive: true, scope: 'my_work', attention: 'any', audiences: [], tagIds: [],
+      v: 1, storage: 'active', includeInactive: true, scope: 'my_work', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
     };
     const fetchPage = strict ? fetchSessionsQueryPage : fetchSessionsPage;
     const nextCursor = encodeV2SessionListCursorV1('other');
@@ -231,7 +297,7 @@ describe('listSessions', () => {
   it.each(['summary', 'awareness'] as const)('filters %s using authorized Bot metadata and preserves incomplete page coverage', async (view) => {
     const query: SessionListQueryV1 = {
       v: 1, storage: 'active', includeInactive: true, scope: 'my_work', attention: 'any',
-      audiences: [], tagIds: [], bot: 'bot',
+      audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, bot: 'bot',
     };
     fetchSessionsQueryPage.mockResolvedValue({
       sessions: [
@@ -263,8 +329,8 @@ describe('listSessions', () => {
       includeInactive: false,
       scope: 'assigned_to_me' as const,
       attention: 'needs_my_attention' as const,
-      audiences: [{ kind: 'team' as const, teamId: 'team-1' }],
-      tagIds: ['tag-1'],
+      audiences: { include: [{ kind: 'team' as const, teamId: 'team-1' }], exclude: [] },
+      tagIds: { include: ['tag-1'], exclude: [] },
       limit: 10,
     };
     const signal = new AbortController().signal;
@@ -330,6 +396,7 @@ describe('listSessions', () => {
     expect(fetchSessionsQueryPage).not.toHaveBeenCalled();
     expect(fetchSessionById).toHaveBeenCalledTimes(1);
     expect(fetchSessionById).toHaveBeenCalledWith({
+      reason: 'session-query',
       token: credentials.token,
       sessionId: 'admitted-session',
     });
@@ -353,8 +420,8 @@ describe('listSessions', () => {
       includeInactive: true,
       scope: 'all_accessible',
       attention: 'any',
-      audiences: [],
-      tagIds: [],
+      audiences: { include: [], exclude: [] },
+      tagIds: { include: [], exclude: [] },
     };
     const { listSessions, SessionListAdmittedQueryUnsupportedError } = await import('./listSessions');
     const list = (query: SessionListQueryV1 & Record<string, unknown>) => listSessions({
@@ -394,7 +461,7 @@ describe('listSessions', () => {
     // cannot re-derive them, and a silently empty page would be a wrong answer.
     await expect(list({ ...baseQuery, scope: 'my_work' })).rejects.toBeInstanceOf(SessionListAdmittedQueryUnsupportedError);
     await expect(list({ ...baseQuery, attention: 'needs_my_attention' })).rejects.toMatchObject({ arms: ['attention'] });
-    await expect(list({ ...baseQuery, tagIds: ['tag'] })).rejects.toMatchObject({ arms: ['tagIds'] });
+    await expect(list({ ...baseQuery, tagIds: { include: ['tag'], exclude: [] } })).rejects.toMatchObject({ arms: ['tagIds'] });
     await expect(list({ ...baseQuery, coordinator: 'coordinator' })).rejects.toMatchObject({ arms: ['coordinator'] });
 
     // `includeInactive:false` keeps an inactive row only when it needs attention,
@@ -415,8 +482,8 @@ describe('listSessions', () => {
       scope: 'all_accessible' as const,
       attention: 'any' as const,
       includeAttention: true,
-      audiences: [],
-      tagIds: [],
+      audiences: { include: [], exclude: [] },
+      tagIds: { include: [], exclude: [] },
     };
     fetchSessionById.mockResolvedValue(createSessionRecordFixture({
       id: 'admitted-session',
@@ -450,8 +517,8 @@ describe('listSessions', () => {
       scope: 'my_work' as const,
       attention: 'needs_my_attention' as const,
       includeAttention: true,
-      audiences: [],
-      tagIds: [],
+      audiences: { include: [], exclude: [] },
+      tagIds: { include: [], exclude: [] },
     };
     fetchSessionsQueryPage.mockResolvedValue({
       ...createSessionListResponseFixture([
@@ -752,5 +819,70 @@ describe('listSessions', () => {
     expect(result.rows?.map((row) => row.id)).toEqual(['fresh-page-row', 'pinned-older']);
     expect(result.nextCursor).toBe('cursor-after-fresh-page');
     expect(result.hasNext).toBe(true);
+  });
+
+  it('keeps fresh ordinary page rows ahead of older pinned expansion rows before applying the limit and opts out of pinned expansion', async () => {
+    const titled = (title: string) => encryptedMetadata({ summary: { text: title }, path: '/repo' });
+    fetchSessionsPage.mockResolvedValue(createSessionListResponseFixture([
+      createSessionRecordFixture({
+        id: 'pinned-oldest',
+        active: false,
+        encryptionMode: 'e2ee',
+        updatedAt: 100,
+        meaningfulActivityAt: 100,
+        metadata: titled('Pinned oldest'),
+      }),
+      createSessionRecordFixture({
+        id: 'pinned-older',
+        active: false,
+        encryptionMode: 'e2ee',
+        updatedAt: 200,
+        meaningfulActivityAt: 200,
+        metadata: titled('Pinned older'),
+      }),
+      createSessionRecordFixture({
+        id: 'fresh-newest',
+        active: true,
+        encryptionMode: 'e2ee',
+        updatedAt: 400,
+        meaningfulActivityAt: 400,
+        metadata: titled('Fresh newest'),
+      }),
+      createSessionRecordFixture({
+        id: 'fresh-second',
+        active: true,
+        encryptionMode: 'e2ee',
+        updatedAt: 300,
+        meaningfulActivityAt: 300,
+        metadata: titled('Fresh second'),
+      }),
+    ], { nextCursor: 'cursor-after-fresh-second', hasNext: true }));
+
+    const currentnessGet = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      if (String(url).includes('/v1/account/encryption/currentness')) {
+        return { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      }
+      throw new Error(`Unexpected GET ${String(url)}`);
+    });
+    const { listSessions } = await import('./listSessions');
+    try {
+      const result = await listSessions({
+        credentials,
+        activeOnly: false,
+        archivedOnly: false,
+        includeSystem: false,
+        resumableOnly: false,
+        includeRows: true,
+        limit: 2,
+      });
+
+      expect(fetchSessionsPage).toHaveBeenCalledWith(expect.objectContaining({ limit: 2, includePinned: false }));
+      expect(result.sessions.map((session) => session.id)).toEqual(['fresh-newest', 'fresh-second']);
+      expect(result.rows?.map((row) => row.id)).toEqual(['fresh-newest', 'fresh-second']);
+      expect(result.nextCursor).toBe('cursor-after-fresh-second');
+      expect(result.hasNext).toBe(true);
+    } finally {
+      currentnessGet.mockRestore();
+    }
   });
 });

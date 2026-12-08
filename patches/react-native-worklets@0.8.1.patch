@@ -217,3 +217,214 @@ index f270194343dc394cdfe0f7dc892fe73ad0a56efd..464caacc579bad4acfaeef979783e0b1
 +      : cached;
 +  },
  };
+diff --git a/android/src/networking/com/swmansion/worklets/WorkletsModule.java b/android/src/networking/com/swmansion/worklets/WorkletsModule.java
+index 6294cde..1f45ab5 100644
+--- a/android/src/networking/com/swmansion/worklets/WorkletsModule.java
++++ b/android/src/networking/com/swmansion/worklets/WorkletsModule.java
+@@ -63,6 +63,8 @@ public class WorkletsModule extends NativeWorkletsModuleSpec implements Lifecycl
+ 
+     mAndroidUIScheduler = new AndroidUIScheduler(reactContext);
+     mAnimationFrameQueue = new AnimationFrameQueue(reactContext);
++    // Pause the UI-runtime frame loop while the host is paused (upstream registers it in later releases, e.g. 0.13.1).
++    reactContext.addLifecycleEventListener(this);
+     mWorkletsNetworking = new WorkletsNetworking();
+   }
+ 
+@@ -148,6 +150,7 @@ public class WorkletsModule extends NativeWorkletsModuleSpec implements Lifecycl
+     if (mInvalidated.getAndSet(true)) {
+       return;
+     }
++    getReactApplicationContext().removeLifecycleEventListener(this);
+     if (mHybridData != null && mHybridData.isValid()) {
+       // We have to destroy extra runtimes when invalidate is called. If we clean
+       // it up later instead there's a chance the runtime will retain references
+diff --git a/android/src/no-networking/com/swmansion/worklets/WorkletsModule.java b/android/src/no-networking/com/swmansion/worklets/WorkletsModule.java
+index b9a5df4..74dc5dc 100644
+--- a/android/src/no-networking/com/swmansion/worklets/WorkletsModule.java
++++ b/android/src/no-networking/com/swmansion/worklets/WorkletsModule.java
+@@ -59,6 +59,8 @@ public class WorkletsModule extends NativeWorkletsModuleSpec implements Lifecycl
+ 
+     mAndroidUIScheduler = new AndroidUIScheduler(reactContext);
+     mAnimationFrameQueue = new AnimationFrameQueue(reactContext);
++    // Pause the UI-runtime frame loop while the host is paused (upstream registers it in later releases, e.g. 0.13.1).
++    reactContext.addLifecycleEventListener(this);
+   }
+ 
+   @OptIn(markerClass = FrameworkAPI.class)
+@@ -111,6 +113,7 @@ public class WorkletsModule extends NativeWorkletsModuleSpec implements Lifecycl
+     if (mInvalidated.getAndSet(true)) {
+       return;
+     }
++    getReactApplicationContext().removeLifecycleEventListener(this);
+     if (mHybridData != null && mHybridData.isValid()) {
+       // We have to destroy extra runtimes when invalidate is called. If we clean
+       // it up later instead there's a chance the runtime will retain references
+diff --git a/lib/module/runLoop/uiRuntime/requestAnimationFrame.js b/lib/module/runLoop/uiRuntime/requestAnimationFrame.js
+index 1780368..ed424d3 100644
+--- a/lib/module/runLoop/uiRuntime/requestAnimationFrame.js
++++ b/lib/module/runLoop/uiRuntime/requestAnimationFrame.js
+@@ -5,12 +5,28 @@
+ 
+   const nativeRequestAnimationFrame = globalThis.requestAnimationFrame;
+   const callMicrotasks = globalThis.__callMicrotasks;
++  const enqueueMicrotask = globalThis.queueMicrotask;
+   let queuedCallbacks = [];
+   let queuedCallbacksBegin = 0;
+   let queuedCallbacksEnd = 0;
+   let flushedCallbacks = queuedCallbacks;
+   let flushedCallbacksBegin = 0;
+   let flushedCallbacksEnd = 0;
++  // A native frame is requested only while work is queued, so an idle UI runtime does not wake the
++  // main thread on every vsync. Work is a queued callback, or a microtask queued outside a flush:
++  // shared-value side effects run as microtasks, so a write that arrives over JSI with no animation
++  // running (or a microtask left by a synchronous call) still gets the next frame, as it did with the
++  // always-on loop (software-mansion/react-native-reanimated#8900). Backport of the on-demand frames
++  // in #11372 / #11410 for 0.8.1; drop it when an upstream release ships them.
++  let frameRequested = false;
++  let isFlushing = false;
++  function requestFrame() {
++    if (frameRequested || isFlushing) {
++      return;
++    }
++    frameRequested = true;
++    nativeRequestAnimationFrame(nativeFlushQueue);
++  }
+   function executeQueue(timestamp) {
+     flushedCallbacks = queuedCallbacks;
+     queuedCallbacks = [];
+@@ -26,6 +42,7 @@
+   function requestAnimationFrame(callback) {
+     const handle = queuedCallbacksEnd++;
+     queuedCallbacks.push(callback);
++    requestFrame();
+     return handle;
+   }
+   function cancelAnimationFrame(handle) {
+@@ -39,25 +56,32 @@
+     }
+   }
+   function nativeFlushQueue(timestamp) {
++    frameRequested = false;
+     flushQueue(timestamp);
+-
+-    /* Schedule next frame */
+-    nativeRequestAnimationFrame(nativeFlushQueue);
+   }
+   function flushQueue(timestamp) {
++    isFlushing = true;
+     globalThis.__frameTimestamp = timestamp;
+-    executeQueue(timestamp);
+-    globalThis.__frameTimestamp = undefined;
++    try {
++      executeQueue(timestamp);
++    } finally {
++      globalThis.__frameTimestamp = undefined;
++      isFlushing = false;
++      if (queuedCallbacks.length > 0) {
++        requestFrame();
++      }
++    }
+   }
+   globalThis.requestAnimationFrame = requestAnimationFrame;
++  globalThis.queueMicrotask = callback => {
++    enqueueMicrotask(callback);
++    requestFrame();
++  };
+   globalThis.cancelAnimationFrame = cancelAnimationFrame;
+   globalThis.__flushAnimationFrame = eventTimestamp => {
+     // TODO: Remove this in the future.
+     // Reanimated uses this method to trigger event synchronously.
+     flushQueue(eventTimestamp);
+   };
+-
+-  /* Start the loop */
+-  nativeRequestAnimationFrame(nativeFlushQueue);
+ }
+ //# sourceMappingURL=requestAnimationFrame.js.map
+\ No newline at end of file
+diff --git a/src/runLoop/uiRuntime/requestAnimationFrame.ts b/src/runLoop/uiRuntime/requestAnimationFrame.ts
+index 405e034..1923678 100644
+--- a/src/runLoop/uiRuntime/requestAnimationFrame.ts
++++ b/src/runLoop/uiRuntime/requestAnimationFrame.ts
+@@ -4,6 +4,7 @@
+   'worklet';
+   const nativeRequestAnimationFrame = globalThis.requestAnimationFrame;
+   const callMicrotasks = globalThis.__callMicrotasks;
++  const enqueueMicrotask = globalThis.queueMicrotask;
+ 
+   let queuedCallbacks: ((timestamp: number) => void)[] = [];
+   let queuedCallbacksBegin = 0;
+@@ -13,6 +14,22 @@
+   let flushedCallbacksBegin = 0;
+   let flushedCallbacksEnd = 0;
+ 
++  // A native frame is requested only while work is queued, so an idle UI runtime does not wake the
++  // main thread on every vsync. Work is a queued callback, or a microtask queued outside a flush:
++  // shared-value side effects run as microtasks, so a write that arrives over JSI with no animation
++  // running (or a microtask left by a synchronous call) still gets the next frame, as it did with the
++  // always-on loop (software-mansion/react-native-reanimated#8900). Backport of the on-demand frames
++  // in #11372 / #11410 for 0.8.1; drop it when an upstream release ships them.
++  let frameRequested = false;
++  let isFlushing = false;
++  function requestFrame() {
++    if (frameRequested || isFlushing) {
++      return;
++    }
++    frameRequested = true;
++    nativeRequestAnimationFrame(nativeFlushQueue);
++  }
++
+   function executeQueue(timestamp: number) {
+     flushedCallbacks = queuedCallbacks;
+     queuedCallbacks = [];
+@@ -35,6 +52,7 @@
+   ): number {
+     const handle = queuedCallbacksEnd++;
+     queuedCallbacks.push(callback);
++    requestFrame();
+     return handle;
+   }
+ 
+@@ -51,19 +69,29 @@
+   }
+ 
+   function nativeFlushQueue(timestamp: number) {
++    frameRequested = false;
+     flushQueue(timestamp);
+-
+-    /* Schedule next frame */
+-    nativeRequestAnimationFrame(nativeFlushQueue);
+   }
+ 
+   function flushQueue(timestamp: number) {
++    isFlushing = true;
+     globalThis.__frameTimestamp = timestamp;
+-    executeQueue(timestamp);
+-    globalThis.__frameTimestamp = undefined;
++    try {
++      executeQueue(timestamp);
++    } finally {
++      globalThis.__frameTimestamp = undefined;
++      isFlushing = false;
++      if (queuedCallbacks.length > 0) {
++        requestFrame();
++      }
++    }
+   }
+ 
+   globalThis.requestAnimationFrame = requestAnimationFrame;
++  globalThis.queueMicrotask = (callback: () => void) => {
++    enqueueMicrotask(callback);
++    requestFrame();
++  };
+   globalThis.cancelAnimationFrame =
+     cancelAnimationFrame as typeof globalThis.cancelAnimationFrame;
+   globalThis.__flushAnimationFrame = (eventTimestamp: number) => {
+@@ -71,7 +99,4 @@
+     // Reanimated uses this method to trigger event synchronously.
+     flushQueue(eventTimestamp);
+   };
+-
+-  /* Start the loop */
+-  nativeRequestAnimationFrame(nativeFlushQueue);
+ }

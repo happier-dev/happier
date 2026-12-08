@@ -3,9 +3,12 @@ import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SessionIdSchema, TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { SpawnSessionErrorCodeSchema, normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { SPAWN_SESSION_ERROR_CODES, SpawnSessionErrorCodeSchema, normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
+import { SessionRuntimeFailureCauseV1Schema, type SessionWorkspaceFailureCodeV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionWorkspaceLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { SessionTurnProviderCheckpointV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import type { AcpConfigOptionOverridesV1, AgentExecutionTargetV1, AgentSessionStartupInstructionsV1, BackendTargetRefV2, CallerInputConstraintsV1, MachinePoolSelectionOriginV1, ConnectedServiceMaterializationIdentityV1, RuntimeDescriptorV1, SessionAttachMetadataIdentityPolicy, SessionCapabilitySelectionV1, SessionInitialAccessDraftV1, SessionManagerV1, SessionRolesV1, SessionInitialGoalRequestV1, SessionCreateOriginFieldsV1, SessionModelSelectionV1, SessionProviderBindingMetadataV1, SessionProviderBindingSecurityChangeConfirmationV1, SecretReferenceOverlayV1, SpawnSessionExecutionAuthorization, SpawnSessionErrorCode, SpawnSessionErrorDetail } from '@happier-dev/protocol';
+import type { AcpConfigOptionOverridesV1, AgentExecutionTargetV1, AgentSessionStartupInstructionsV1, BackendTargetRefV2, CallerInputConstraintsV1, MachinePoolSelectionOriginV1, ConnectedServiceMaterializationIdentityV1, RuntimeDescriptorV1, SessionAttachMetadataIdentityPolicy, SessionCapabilitySelectionV1, SessionInitialAccessDraftV1, SessionManagerV1, SessionRolesV1, SessionInitialGoalRequestV1, SessionCreateOriginFieldsV1, SessionProviderBindingMetadataV1, SessionProviderBindingSecurityChangeConfirmationV1, SecretReferenceOverlayV1, SpawnSessionExecutionAuthorization, SpawnSessionErrorCode, SpawnSessionErrorDetail } from '@happier-dev/protocol';
 
 import type { PermissionMode, SessionCreationOutcome } from '@/api/types';
 import type {
@@ -16,7 +19,9 @@ import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapte
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { AdmittedRequesterSessionBootstrap, RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
-export { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import type { RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
+
+export { SPAWN_SESSION_ERROR_CODES };
 export type { SpawnSessionErrorCode, SpawnSessionErrorDetail } from '@happier-dev/protocol';
 
 export const AGENT_SESSION_CONTINUATION_UNREACHABLE_ERROR_NAME =
@@ -31,6 +36,27 @@ export const SESSION_RUNNER_EXIT_CODES = Object.freeze({
   CONTINUATION_UNREACHABLE: 78,
   TERMINAL_FOLLOW_ADMISSION_FAILED: 79,
 });
+
+const SESSION_RUNNER_FAILURE_CAUSE_PREFIX = 'happier-session-runner-failure-cause:';
+
+/** Content-free terminal diagnostic on the runner's existing stderr transport. */
+export function formatSessionRunnerFailureCause(
+  cause: NonNullable<SessionSpawnLaunchErrorV1['failureCause']>,
+): string {
+  return `\n${SESSION_RUNNER_FAILURE_CAUSE_PREFIX}${JSON.stringify(cause)}`;
+}
+
+/** The daemon validates the process-boundary payload with the canonical cause schema. */
+export function readSessionRunnerFailureCause(stderr: string): SessionSpawnLaunchErrorV1['failureCause'] {
+  for (const line of stderr.split(/\r?\n/u)) {
+    if (!line.startsWith(SESSION_RUNNER_FAILURE_CAUSE_PREFIX)) continue;
+    try {
+      const parsed = SessionRuntimeFailureCauseV1Schema.safeParse(JSON.parse(line.slice(SESSION_RUNNER_FAILURE_CAUSE_PREFIX.length)) as unknown);
+      if (parsed.success) return parsed.data;
+    } catch { /* Incomplete stream records remain ordinary stderr evidence. */ }
+  }
+  return undefined;
+}
 
 const NativeForkProviderSessionIdSchema = z.string().check(z.minLength(1), z.maxLength(2_000), z.refine((value) => value === value.trim(), 'Provider session id must not contain leading or trailing whitespace'));
 const NativeForkCwdSchema = z.string().check(z.minLength(1), z.maxLength(10_000), z.refine((value) => value.trim().length > 0, 'Native fork cwd must not be blank'));
@@ -92,10 +118,13 @@ export function deserializeNativeForkSourceV1(value: string): NativeForkSource {
  * depends on the high-level handler graph merely to describe a spawn request or response.
  */
 export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
+  /** Admitted managed creation identity carried to native Project files custody. */
+  managedCreation?: import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionManagedCreationV1;
   /** Birth-only private provenance; never an existing Session mutation. */
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
   /** Authored Session ceiling, committed before the native runner opens. */
   workspaceWrites?: 'allow' | 'deny';
+  nativeSandbox?: 'on' | 'off';
   /** Original cold-start operation, retained only until native Session open. Never serialized. */
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
   allowedTools?: readonly string[];
@@ -110,16 +139,20 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   /** Launch-time Home access recheck. Never persisted or retained as runtime authority. */
   verifyRequesterMachineAdmissionCurrent?: () => Promise<boolean>;
-  /** Host-owned handoff acceptance immediately before physical launch; never persisted. */
-  beforeSessionRunnerLaunch?: () => Promise<boolean>;
+  /** Host-owned launch admission; a typed refusal is presentation, never launch authority. Never persisted. */
+  beforeSessionRunnerLaunch?: () => Promise<boolean | SessionSpawnLaunchErrorV1>;
   /** Invocation-only admitted Resume caller; raw spawn requests cannot supply this. */
   resumeActionContext?: ActionExecutorContext;
+  /** Verified spawn invocation and its reviewed native children. Never serialized or reused for release. */
+  spawnActionContext?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext;
   machineId?: string;
   directory: string;
   /** Daemon-owned directory routing fact; filesystem authority comes from the allocation record. */
   directoryKind?: 'path' | 'managed';
   /** Trusted creator evidence for a fresh replay row committed before runner launch. */
   freshSessionCreation?: boolean;
+  /** Authored checkout intent retained until the selected Machine realizes its first launch. */
+  checkoutCreationDraft?: import('@happier-dev/protocol/sessions/authoring/creationFieldsV1').SessionAuthoringCheckoutCreationDraftV1;
   /** Host-private fork seed; the daemon must prove source allocation ownership before reading. */
   managedDirectorySeed?: Readonly<{
     sourceSessionId: string;
@@ -152,13 +185,19 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   /** Ordinary Session birth facts; never reapplied on attach or resume. */
   identity?: import('@happier-dev/protocol/sessions/identity/sessionBotV1').SessionIdentityAdditions;
   memoryEnabled?: boolean;
+  approvalProfileId?: string | null;
+  approvalProfileTeamOrGroupDerived?: boolean;
   promptStack?: import('@happier-dev/protocol/sessions/context/sessionContextV1').SessionPromptStackV1;
   initialAccess?: SessionInitialAccessDraftV1;
   /** Canonical host-sealed trigger intents committed with fresh Session birth. */
   initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[];
+  preparedFinalSessionId?: string;
   manager?: SessionManagerV1;
   /** Host-resolved role selection and complete lead snapshot, seeded in fresh owner metadata only. */
   initialSessionRolesV1?: SessionRolesV1;
+  /** Requester-admitted, secret-free definition written to protected owner metadata at birth. */
+  /** Target-local pool decision captured before the first committed Session launch. */
+  multiProviderPoolLaunchAdmission?: import('@/session/creation/admitMultiProviderPoolLaunchRoute').MultiProviderPoolLaunchAdmission;
   primaryTeamId?: string | null;
   teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
   /** Ephemeral producer custody promoted by the child after the real session exists. */
@@ -180,6 +219,18 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   sessionId?: string;
   /** Resume an existing provider session by its provider-owned id. */
   resume?: string;
+  /**
+   * Respawn after a runner crash only: the crashed runner's held primary Agent,
+   * which the new runner adopts instead of starting one (single use; never persisted).
+   */
+  adoptSessionHolder?: Readonly<{ socketPath: string; holderPid: number; agentPid: number; turnId?: string }>;
+  /**
+   * Placement "target": run this Session's Agents in a managed target this daemon
+   * controls (a container/sandbox with no daemon inside). Its custody stays here;
+   * only the row's custodian may place a Session on it (managed driver `openSessionTarget`).
+   */
+  /** `workspaceRoot` is the Session workspace root inside the target; the spawn directory maps onto it. */
+  managedTargetPlacement?: Readonly<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1>;
   /** Additional deny-only native-state verification for a no-copy handoff launch. */
   handoffStateTransfer?: 'transfer' | 'existing';
   /** Secret-free source consumed once by the child native Agent session opener. */
@@ -206,7 +257,7 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   permissionModeUpdatedAt?: number;
   agentModeId?: string;
   agentModeUpdatedAt?: number;
-  modelSelection?: SessionModelSelectionV1;
+  modelSelection?: import('@happier-dev/protocol/providers/selection/v2').SessionModelSelection;
   /** Daemon-owned continuity metadata; transport callers cannot author this value. */
   providerBindingMetadataV1?: SessionProviderBindingMetadataV1;
   providerBindingSecurityChangeConfirmationV1?: SessionProviderBindingSecurityChangeConfirmationV1;
@@ -215,6 +266,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   approvedNewDirectoryCreation?: boolean;
   /** Canonical plugin-qualified Agent execution identity. */
   agentTarget?: AgentExecutionTargetV1;
+  /** Launch-only opaque native Agent arguments, retained in their original order. */
+  agentArgs?: string[];
   /** Released backend routing ingress and configured-ACP target only. */
   backendTarget?: BackendTargetRefV2;
   terminal?: TerminalSpawnOptions;
@@ -255,9 +308,68 @@ export type SpawnSessionResult =
     errorMessage: string;
     agentId?: string;
     errorDetail?: SpawnSessionErrorDetail;
+    /** Session committed by this launch before it failed. */
+    sessionId?: string;
     /** Host-private probe fact; public spawn transport continues to project its established error shape. */
     runtimeFailureReason?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationFailureDetailsV1['runtimeReason'];
   };
+
+export function projectWorkspaceSpawnFailure(
+  errorCode: SpawnSessionErrorCode,
+  code: SessionWorkspaceFailureCodeV1,
+): Extract<SpawnSessionResult, { type: 'error' }> {
+  const errorDetail = projectSessionWorkspaceLaunchErrorV1(code);
+  return { type: 'error', errorCode, errorMessage: errorDetail.message, errorDetail };
+}
+
+export function projectSpawnValidationFailure(
+  code: SessionSpawnLaunchErrorV1['code'],
+  message = code,
+): { type: 'error'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED; errorMessage: string; errorDetail: SessionSpawnLaunchErrorV1 } {
+  return {
+    type: 'error',
+    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+    errorMessage: message,
+    errorDetail: { kind: 'launch_error', code, message },
+  };
+}
+
+export function projectDaemonSpawnUnavailable(
+  code: SessionSpawnLaunchErrorV1['code'],
+  message: string,
+): Extract<SpawnSessionResult, { type: 'error' }> {
+  return {
+    type: 'error',
+    errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
+    errorMessage: message,
+    errorDetail: { kind: 'launch_error', code, message },
+  };
+}
+
+export function projectRequesterSessionCustodyLaunchError(
+  message: string,
+  reason?: RequesterSessionCustodyRefusalCode,
+): SessionSpawnLaunchErrorV1 {
+  return { kind: 'launch_error', code: 'requester_session_custody_unavailable', message,
+    ...(reason ? { failureCause: { phase: 'client_start', failureReason: 'unknown', code: reason } } : {}) };
+}
+
+/** One projection for private launch checks; the detail is presentation, never authority. */
+export function projectSessionRunnerLaunchAdmissionFailure(
+  admission: boolean | SessionSpawnLaunchErrorV1,
+): Extract<SpawnSessionResult, { type: 'error' }> | null {
+  if (admission === true) return null;
+  return !admission
+    ? projectDaemonSpawnUnavailable('session_handoff_launch_custody_unavailable', 'Session handoff launch custody unavailable')
+    : {
+        type: 'error',
+        errorCode: admission.code === 'intent_changed'
+          ? SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE
+          : SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorMessage: admission.message,
+        errorDetail: admission,
+      };
+}
 
 export const SessionCreationOutcomeSchema = z.strictObject({
   disposition: z.enum(['created', 'rejoined']),
@@ -281,6 +393,7 @@ export const SpawnSessionControlBadRequestSchema = z.object({
 });
 
 export const SpawnSessionControlErrorResponseSchema = z.object({
+  sessionId: z.optional(asHostProtocolZod(SessionIdSchema)),
   success: z.boolean(),
   error: z.optional(z.string()),
   errorCode: z.optional(z.string()),
@@ -300,13 +413,14 @@ export const SpawnSessionNonceControlResponseSchema = z.object({
 });
 
 export function projectSpawnSessionControlErrorResponse(
-  error: Pick<Extract<SpawnSessionResult, { type: 'error' }>, 'errorCode' | 'errorMessage' | 'agentId' | 'errorDetail'>,
+  error: Pick<Extract<SpawnSessionResult, { type: 'error' }>, 'errorCode' | 'errorMessage' | 'agentId' | 'errorDetail' | 'sessionId'>,
 ) {
   const errorDetail = normalizeSpawnSessionErrorDetail(error.errorDetail);
   return {
     success: false as const,
     error: error.errorMessage,
     errorCode: error.errorCode,
+    ...(error.sessionId !== undefined ? { sessionId: error.sessionId } : {}),
     ...(error.agentId !== undefined ? { agentId: error.agentId } : {}),
     ...(errorDetail ? { errorDetail } : {}),
   };

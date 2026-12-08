@@ -64,20 +64,21 @@ export async function observeBitbucketEntryWithFacts(
     description: null,
   });
 
-  const viewer = await getBitbucketViewer({
-    client: input.client,
-    ...(input.signal === undefined ? {} : { signal: input.signal }),
-  });
+  const [viewer, outcome] = await Promise.all([
+    getBitbucketViewer({
+      client: input.client,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    }),
+    getBitbucketPullRequest({
+      client: input.client,
+      workspaceUuid: input.route.workspaceUuid,
+      repositorySlug: input.route.repositorySlug,
+      expectedRepositoryUuid: input.route.expectedRepositoryUuid,
+      entryId: input.route.entryId,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    }),
+  ]);
   if (!viewer.ok) return unresolved(viewer.failure);
-
-  const outcome = await getBitbucketPullRequest({
-    client: input.client,
-    workspaceUuid: input.route.workspaceUuid,
-    repositorySlug: input.route.repositorySlug,
-    expectedRepositoryUuid: input.route.expectedRepositoryUuid,
-    entryId: input.route.entryId,
-    ...(input.signal === undefined ? {} : { signal: input.signal }),
-  });
   if (outcome.kind === 'unresolved') return unresolved(outcome.failure);
 
   const observation = toBitbucketPresentObservation(outcome.entry, {

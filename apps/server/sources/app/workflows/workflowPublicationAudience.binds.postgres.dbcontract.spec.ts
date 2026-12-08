@@ -1,20 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { PrismaClient, type Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import { AutomationTriggerIdSchema, deriveAutomationOccurrenceKeyV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
-import { encodeAutomationSessionLifecycleConfiguration } from '@/app/automations/automationSessionLifecycleConfigurationCodec';
-import { readAutomationSessionReviewProjectionIdsInTx } from '@/app/automations/sessionReviewProjectionInvalidation';
+import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { readManagedWakePublicationAccountIdsInTx } from '@/app/machines/managed/managedWake';
 import { readCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
-import { getSessionLifecycleAutomationPublicationAudienceInTx } from './workflowPublicationAudience';
+import { getSessionLifecycleAutomationPublicationAudienceInTx, getWorkflowPublicationAudienceInTx } from './workflowPublicationAudience';
+import { createDbMaintenanceClient, onDbClientQuery, type PrismaClientType } from '@/storage/prisma';
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('Lifecycle publication inventory bind bounds (PostgreSQL)', () => {
     const queries: Prisma.QueryEvent[] = [];
-    let client: PrismaClient<Prisma.PrismaClientOptions, 'query'> | undefined;
+    let client: PrismaClientType | undefined;
     let originalTransaction: typeof db.$transaction;
     let fixture: Awaited<ReturnType<typeof createFixture>>;
 
@@ -46,12 +46,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
             id, accountId: ownerFor(index).id, name: id, enabled: true, templateCiphertext: '{}', templateVersion: 1,
             scopeSessionId: projectionFor(index).id,
         })) });
-        await db.automationTrigger.createMany({ data: automationIds.map((automationId, index) => ({
-            id: randomUUID(), automationId, kind: 'sessionLifecycle', enabled: true,
-            ...encodeAutomationSessionLifecycleConfiguration({ kind: 'sessionLifecycle',
+        await db.automationTrigger.createMany({ data: await Promise.all(automationIds.map(async (automationId, index) => ({
+            automationId, kind: 'sessionLifecycle', enabled: true,
+            ...await createAutomationSessionLifecycleFixtureFields({ automationId, kind: 'sessionLifecycle',
                 sourceSessionId: sessions[index === 0 ? 0 : index === 1000 ? 2 : 1].id,
                 events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } }),
-        })) });
+        }))) });
         await db.automationAssignment.createMany({ data: automationIds.map((automationId, index) => ({
             automationId, machineId: machines[index === 1000 ? 1 : 0].id, enabled: true,
         })) });
@@ -82,8 +82,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
         await db.$connect();
         fixture = await createFixture();
         originalTransaction = db.$transaction;
-        client = new PrismaClient({ log: [{ emit: 'event', level: 'query' }] });
-        client.$on('query', event => queries.push(event));
+        client = await createDbMaintenanceClient('postgres', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        onDbClientQuery(client, event => queries.push(event));
         await client.$connect();
         const traced = client;
         // Observe the actual persistent boundary; every domain reader and SQL result stays real.
@@ -102,6 +102,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
     function assertBindBudget(name: string) {
         const binds = queries.map(query => (JSON.parse(query.params) as unknown[]).length);
         expect(binds.length).toBeGreaterThan(0);
+        console.info('LIFECYCLE_AUDIENCE_SQL_BINDS', JSON.stringify({ name, statements: queries.length, maxBinds: Math.max(...binds) }));
         expect(Math.max(...binds)).toBeLessThanOrEqual(999);
     }
 
@@ -112,20 +113,42 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
         expect(await inReadSnapshot(tx => getSessionLifecycleAutomationPublicationAudienceInTx(tx, [fixture.sessions[0].id])))
             .toEqual({ accountIds: [fixture.owners[0].id], sessionIds: [fixture.sessions[0].id] });
         const inventoryIds = new Set([...fixture.automationIds, ...fixture.sessions.map(session => session.id), ...fixture.machines.map(machine => machine.id)]);
+        console.info('LIFECYCLE_AUDIENCE_NATIVE_QUERY_SHAPES', JSON.stringify(queries.map(query => {
+            const parameters = JSON.parse(query.params) as unknown[];
+            return { table: /FROM\s+"public"\."([^"]+)"/.exec(query.query)?.[1] ?? query.query,
+                binds: parameters.length, fixedBindings: parameters.filter(value => typeof value !== 'string' || !inventoryIds.has(value)).length };
+        })));
         queries.length = 0;
         const audience = await inReadSnapshot(tx => getSessionLifecycleAutomationPublicationAudienceInTx(tx, sourceIds));
         expect(audience).toEqual({ accountIds: fixture.owners.map(owner => owner.id).sort(),
-            sessionIds: [fixture.sessions[0].id, fixture.sessions[1].id, fixture.sessions[3].id].sort() });
+            sessionIds: fixture.sessions.map(session => session.id).sort() });
         assertBindBudget('lifecycle-source-and-automation-fanout');
     });
 
-    it('deduplicates retained review origins across Automation inventory chunks', async () => {
+    it('does not read retained Run review origins for an Automation definition audience', async () => {
         const automationIds = [...fixture.automationIds.slice(0, -1),
             ...Array.from({ length: 34000 }, (_, index) => `missing-automation-${index}`), fixture.automationIds[1000]];
         queries.length = 0;
-        const sessionIds = await inReadSnapshot(tx => readAutomationSessionReviewProjectionIdsInTx(tx, automationIds));
-        expect(sessionIds).toEqual([fixture.sessions[0].id, fixture.sessions[1].id, fixture.sessions[3].id].sort());
-        assertBindBudget('retained-review');
+        const audience = await inReadSnapshot(tx => getWorkflowPublicationAudienceInTx(tx, {
+            accountId: fixture.owners[0].id, automationIds,
+        }));
+        expect(audience.sessionIds).toEqual([fixture.sessions[0].id, fixture.sessions[1].id, fixture.sessions[3].id].sort());
+        expect(queries.some(query => /FROM\s+"public"\."AutomationRun"/.test(query.query))).toBe(false);
+        assertBindBudget('definition-without-retained-review');
+    });
+
+    it('unions portable Run selector batches without losing or duplicating actual review sources', async () => {
+        const selected = await db.automationRun.findFirstOrThrow({ where: { automationId: fixture.automationIds[0] }, select: { id: true } });
+        const other = await db.automationRun.findFirstOrThrow({ where: { automationId: fixture.automationIds[1] }, select: { id: true } });
+        queries.length = 0;
+        const audience = await inReadSnapshot(tx => getWorkflowPublicationAudienceInTx(tx, {
+            accountId: fixture.owners[0].id,
+            runIds: [selected.id, ...Array.from({ length: 35_000 }, (_, index) => `missing-run-${index}`)],
+            runWhere: [{ id: selected.id }, { id: other.id }],
+        }));
+        expect(audience.runIds).toEqual([selected.id, other.id].sort());
+        expect(audience.sessionIds).toEqual([fixture.sessions[0].id, fixture.sessions[1].id].sort());
+        assertBindBudget('run-selector-union');
     });
 
     it('retains wake custodians across Session and Machine inventory chunks', async () => {

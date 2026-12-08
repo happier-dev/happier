@@ -1,14 +1,17 @@
 import React from 'react';
-import { Alert } from 'react-native';
+import { Alert, Linking } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { createServerAccountConnectionProbeHttpResponse, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { ModalProvider } from '@/modal';
 import { t, tLoose, setPreferredLanguageFromSettings } from '@/text';
-import { WebPromptModal } from '@/modal/components/WebPromptModal';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { voiceSettingsParse, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
@@ -20,19 +23,93 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { getSavedSecretCatalogSnapshot, resolveSavedSecretReference, subscribeSavedSecretCatalogSnapshots } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
-import { createRecipientContractDigestV1, deriveVoiceCredentialBindingIdentityV1, openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { deriveVoiceCredentialBindingIdentityV1} from '@happier-dev/protocol/plugins/contributions/voice';
+import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { resolveAccountVoiceCredential, resolveAccountVoiceCredentialSourceSelection } from '@/voice/credentials/accountVoiceCredential';
-import { createBundledVoiceRecipientContract } from '@/voice/credentials/voiceRecipientContract';
 import { VoiceCredentialItem } from '@/voice/credentials/CredentialItem';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { OverlayPortalHost } from '@/components/ui/popover';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
-import { getExternalVoiceProviderRegistration, removeExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
+import { getExternalVoiceProviderRegistration, removeExternalVoiceProviderRegistration, subscribeExternalVoiceProviderRegistrations } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { getCurrentBundledConversationRuntimeHost } from '@/voice/registry/bundledConversationRuntimeHost';
 import { BundledConversationSettingsSection } from './BundledConversationSettingsSection';
 import { createElevenLabsSettingsRuntimeTestHarness, createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } from './voiceSettingsAccountTestHarness';
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
+
+const packagedVoice = vi.hoisted(() => ({ bytes: new Uint8Array() as Uint8Array, projection: null as PluginProjectionV2 | null,
+  snapshots: [] as unknown[], intentReads: [] as unknown[] }));
+// test-policy-boundary: packaged asset IO; the current provider is compiled by
+// its production compiler while declaration admission and activation stay real.
+vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts')>();
+  const { resolve } = await import('node:path');
+  const { compileUniversalPluginUiCommonJs } = await import('../../../../../../packages/plugin-sdk/src/ui/build/universalCommonJsCompiler');
+  const { readWorkspacePackages, packageNameOfSpecifier, resolveWorkspaceSource } = await import('../../../../../../packages/cli-common/sourceRuntimeEntries.mjs');
+  const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/elevenlabs/src/manifest');
+  const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+  const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+  const { createSourcePluginProjection } = await import('../../../../../../packages/tests/src/testkit/pluginPlatform/sourcePluginProjection');
+  const { resolvePluginUiClientExecutablePlatform } = await import('@/sync/domains/plugins/ui/projection');
+  const platform = resolvePluginUiClientExecutablePlatform();
+  const { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1,
+    PLUGIN_UI_HOST_API_VERSION_V1, PluginUiArtifactsManifestEntryV2Schema } = await import('@happier-dev/protocol/plugins/ui');
+  const root = resolve(import.meta.dirname, '../../../../../..');
+  const packages = await readWorkspacePackages(root);
+  const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+  const definition = manifest.contributes.voiceProviders[0]!;
+  if (definition.kind !== 'conversation') throw new Error('Expected the ElevenLabs conversation provider');
+  const target = definition.client;
+  const compiled = await compileUniversalPluginUiCommonJs({ projectRoot: resolve(root, 'packages/plugins/elevenlabs'),
+    entryPath: resolve(root, 'packages/plugins/elevenlabs/src/ui/voice/index.ts'),
+    artifactId: target.artifactId, requestedExports: [target.exportName], exportConditions: ['happier-source'],
+    resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
+      ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
+  });
+  packagedVoice.bytes = compiled.bytes;
+  const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: compiled.artifactId, tier: 'reactNative',
+    entry: compiled.relativePath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: compiled.relativePath, bytes: compiled.bytes }]),
+    files: [{ relativePath: compiled.relativePath, digest: computePluginUiArtifactSha256DigestV1(compiled.bytes), byteSize: compiled.bytes.length }],
+    builtWith: { bundler: 'esbuild', version: compiled.esbuildVersion }, executable: { exports: compiled.exports }, hostUiApiRange: `^${PLUGIN_UI_HOST_API_VERSION_V1}` });
+  const executionOrigin = { serverIdentityId: 'srv_voice_cold_settings', sourceRef: { machineId: 'voice-cold-machine', pluginId: manifest.id,
+    sourceCustody: { kind: 'development' as const, registeredRootId: resolve(root, 'packages/plugins/elevenlabs') } } };
+  packagedVoice.projection = await createSourcePluginProjection({ manifest, artifact: graph,
+    pluginRoot: resolve(root, 'packages/plugins/elevenlabs'), executionOrigin, platform,
+  });
+  const occurrenceId = packagedVoice.projection.installedPackagesById[manifest.id]?.occurrenceId;
+  if (!occurrenceId) throw new Error('Current CLI producer omitted the provider occurrence');
+  const materialization = { serverIdentityId: executionOrigin.serverIdentityId, machineId: executionOrigin.sourceRef.machineId,
+    materializationId: occurrenceId, pluginId: manifest.id, version: manifest.version, sourceClass: 'localPath', portableRelease: false,
+    declaredManifest: manifest, declaredUiEntries: projectPluginPortableUiDeclarationsV1(manifest, [graph]),
+    uiArtifacts: [{ contributionId: definition.id, artifactId: graph.artifactId, tier: 'reactNative', platform,
+      artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange }], enabled: true, trustState: 'trusted', observedAt: 1 };
+  packagedVoice.snapshots = [{ serverIdentityId: executionOrigin.serverIdentityId, machineId: executionOrigin.sourceRef.machineId,
+    materializations: [materialization] }];
+  packagedVoice.intentReads = [{ pluginId: manifest.id, response: { availabilityCursor: 1, packageAssets: [], hostingCapability: { enabled: false },
+    intent: { pluginId: manifest.id, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [], revision: '1' },
+    release: null, uiArtifacts: [] } }];
+  return { ...original,
+    BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [...original.BUNDLED_PLUGIN_UI_APP_ARTIFACTS.filter(current => current.pluginId !== manifest.id),
+      { pluginId: manifest.id, releaseVersion: manifest.version, artifactId: graph.artifactId, tier: graph.tier,
+        digest: graph.digest, artifactGraph: graph, files: [{ relativePath: graph.entry, asset: { uri: 'file:///voice-settings-cold.bundle' } }] }],
+  };
+});
+// test-policy-boundary: the daemon's network response; current provider-authored
+// declaration and compiler output feed the production strict consumer/activation.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+  const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+  const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+  return createServerScopedMachineRpcBoundaryMock(async ({ method }) => {
+    if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection: packagedVoice.projection };
+    throw new Error(`Unexpected Settings fixture RPC: ${method}`);
+  });
+});
+// test-policy-boundary: Expo's native packaged-asset download; File bytes below
+// remain the current compiler output and real Artifact admission stays active.
+vi.mock('expo-asset', () => ({ Asset: { fromModule: (asset: string | Readonly<{ uri: string }>) => {
+  const uri = typeof asset === 'string' ? asset : asset.uri;
+  return { uri, localUri: uri, downloadAsync: async () => {} };
+} } }));
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -89,11 +166,15 @@ describe('BundledConversationSettingsSection', () => {
   let provider: ReturnType<typeof createElevenLabsSettingsRuntimeTestHarness>;
   const disposals: Array<() => void | Promise<void>> = [];
   const initialStorage = storage.getState();
-  beforeEach(async () => {
+  beforeEach(async ({ task }) => {
     vi.clearAllMocks();
-    account = await createVoiceSettingsAccountTestHarness(settingsParse({ experiments: true, featureToggles: { voice: true }, voiceSettingsV1: voiceWith() }));
-    provider = createElevenLabsSettingsRuntimeTestHarness();
-    await provider.register();
+    const cold = task.name.startsWith('finishes cold');
+    account = await createVoiceSettingsAccountTestHarness(settingsParse({ experiments: true, featureToggles: { voice: true }, voiceSettingsV1: voiceWith() }),
+      cold ? { serverIdentityId: 'srv_voice_cold_settings', features: createRootLayoutFeaturesResponse({ features: {
+        plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
+      } }) } : {});
+    provider = createElevenLabsSettingsRuntimeTestHarness({ cold });
+    if (!cold) await provider.register();
     nativeAlert.mockReset();
     nativeAlert.mockImplementation(() => { for (const notify of alertListeners) notify(); });
     setPreferredLanguageFromSettings('en');
@@ -106,12 +187,9 @@ describe('BundledConversationSettingsSection', () => {
     storage.setState(initialStorage, true);
   });
   async function saveCredential() {
-    const recipient = createBundledVoiceRecipientContract({ pluginId: provider.entry.pluginId,
-      declaration: provider.entry.declaration });
-    if (!recipient) throw new Error('Expected ElevenLabs recipient contract');
     account.replaceSettings(await withVoiceSettingsCredentialResource(account, {
       settings: account.settings, declaration: provider.entry.declaration, pluginId: provider.entry.pluginId,
-      resourceId: 'voice-test-secret', recipientContractDigest: createRecipientContractDigestV1(recipient),
+      resourceId: 'voice-test-secret',
     }));
     await refreshSavedSecretCatalog(account.scope);
     // Capture action authority from the real current material catalog.
@@ -126,18 +204,34 @@ describe('BundledConversationSettingsSection', () => {
     expect(resolveSavedSecretReference(account.scope, account.settings.secrets, reference?.secretId ?? ''))
       .toMatchObject({ status: 'ready', ref: reference?.secretId });
   }
-  async function render(voice = account.settings.voice) {
-    return await renderScreen(<BundledConversationSettingsSection voice={voice} />, {
+  async function render(voice = account.settings.voice, content?: React.ReactElement) {
+    return await renderScreen(content ?? <BundledConversationSettingsSection voice={voice} />, {
       wrapper: ConversationProviders,
-      // The native SDK supplies physical view geometry; Popover measures and
-      // chooses placement, portal ownership, and its render frame for real.
+      // Test Renderer has no native layout or scrolling. Keep the real measured
+      // Popover and modal card mounted through their native host interfaces.
       createNodeMock: element => typeof element.type === 'string' ? ({
         measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(100, 120, 280, 48),
         focus: () => {},
+        scrollTo: () => {},
       }) : null,
     });
   }
   function config() { return account.settings.voice.providers[providerId]?.config; }
+  it('refuses a resource link before its OS effect when external-link Actions are disabled', async () => {
+    const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    const canOpen = vi.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
+    try {
+      account.replaceSettings(settingsParse({ ...account.settings,
+        actionsSettingsV1: { v: 1, actions: { 'links.openExternal': { enabled: false } } },
+      }));
+      const screen = await render();
+      const resource = screen.tree.findAll(node => node.props.title === t('settingsVoice.realtimeProviders.elevenLabs.openAccount')
+        && typeof node.props.onPress === 'function')[0];
+      expect(resource).toBeDefined();
+      await act(async () => { resource!.props.onPress(); await flushHookEffects(); });
+      expect(open).not.toHaveBeenCalled();
+    } finally { open.mockRestore(); canOpen.mockRestore(); }
+  });
   function configField(provider: unknown, key: string): unknown {
     if (!provider || typeof provider !== 'object' || !('config' in provider)) return undefined;
     const value = provider.config;
@@ -219,6 +313,91 @@ describe('BundledConversationSettingsSection', () => {
     await screen.pressByTestIdAsync('app-shell-confirmation-confirm');
   }
 
+  it('keeps Create discoverable before the selected provider runtime has activated', async () => {
+    removeExternalVoiceProviderRegistration(provider.registration.token);
+    expect(getExternalVoiceProviderRegistration(providerId)).toBeNull();
+    const screen = await render();
+    expect(screen.findHostByTestId('voice-settings-action-create-agent')).not.toBeNull();
+    await act(async () => provider.register());
+    expect(screen.findHostByTestId('voice-settings-action-create-agent')).not.toBeNull();
+  });
+
+  it('finishes cold empty-agent setup through runtime-host activation and one confirmed creation', async () => {
+    const { resolveVoiceSettingsRecoveryTarget } = await import('@/voice/settings/voiceSettingsRouteFocus');
+    expect(resolveVoiceSettingsRecoveryTarget('open_provider_settings', providerId)).toEqual({
+      pathname: '/settings/voice/conversations',
+      params: { setting: 'voiceConversations.provider.happier.voice.elevenlabs/realtime-elevenlabs.action.create-agent' },
+    });
+    await saveCredential();
+    expect(getExternalVoiceProviderRegistration(providerId)).toBeNull();
+    const { VoiceConversationsSettingsScreen } = await import('@/voice/settings/screens/VoiceConversationsSettingsScreen');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { VoiceSessionRuntimeHost } = await import('@/voice/session/VoiceSessionRuntimeHost');
+    const { getVoiceSessionPresentedAttemptId } = await import('@/voice/session/voiceSessionStore');
+    const { File } = await import('expo-file-system');
+    new File('file:///voice-settings-cold.bundle').write(packagedVoice.bytes);
+    const { loadVitestModuleForNodeRequire } = await import('@/dev/vitestRnShim');
+    const runtimeBridge = await loadVitestModuleForNodeRequire(new URL('../../session/VoiceSessionRuntime.tsx', import.meta.url),
+      () => import('@/voice/session/VoiceSessionRuntime'));
+    disposals.push(runtimeBridge.dispose);
+    const { unloadAppShellProjectedClientExecutables } = await import('@/components/appShell/plugins/appShellClientExecutableActivation');
+    disposals.push(unloadAppShellProjectedClientExecutables);
+    const request = account.request.getMockImplementation()!;
+    account.request.mockImplementation((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.endsWith('/plugins/availability/materializations/read')) return Promise.resolve(Response.json({ availabilityCursor: 1, snapshots: packagedVoice.snapshots }));
+      if (url.pathname.endsWith('/plugins/availability/intents/list')) return Promise.resolve(Response.json({ availabilityCursor: 1,
+        pluginIds: [provider.entry.pluginId], intentReads: packagedVoice.intentReads, failedPluginIds: [] }));
+      return request(input, init);
+    });
+    // The restored Account's HTTP fixture is Home-only. Production plugin HTTP
+    // uses this same transport adapter, so add the vendor at that real boundary.
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    setRuntimeFetch((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin === 'https://api.elevenlabs.io') return provider.fetch(input, init);
+      return Promise.resolve(createServerAccountConnectionProbeHttpResponse(url.pathname) ?? account.request(input, init));
+    });
+    account.replaceVoice(voiceSettingsParse({ ...account.settings.voice, executionMachine: { kind: 'machine', machineId: 'voice-cold-machine' } }));
+    await publishMachineInventoryForTest(account.scope, [createMachineFixture({ id: 'voice-cold-machine', active: true, activeAt: Date.now() })]);
+    const { sync } = await import('@/sync/sync');
+    await sync.refreshPluginAccountAvailability();
+    const screen = await render(account.settings.voice,
+      <InjectedAuthProvider credentials={account.credentials}><AppShellPluginUiProjectionProvider>
+        <VoiceSessionRuntimeHost /><VoiceConversationsSettingsScreen />
+      </AppShellPluginUiProjectionProvider></InjectedAuthProvider>);
+    expect(getExternalVoiceProviderRegistration(providerId)).toBeNull();
+    expect(getVoiceSessionPresentedAttemptId()).toBeNull();
+    expect(config()).toMatchObject({ agentId: '' });
+    await waitForTestEvent(screen.subscribe, () => screen.tree.findAll(node => typeof node.props.testID === 'string'
+      && node.props.testID.startsWith('settings.voice.conversations.pipeline') && node.props.testID.endsWith('.recover')
+      && typeof node.props.onPress === 'function')[0], control => Boolean(control));
+    const recovery = screen.tree.findAll(node => typeof node.props.testID === 'string'
+      && node.props.testID.startsWith('settings.voice.conversations.pipeline') && node.props.testID.endsWith('.recover')
+      && typeof node.props.onPress === 'function')[0];
+    await act(async () => { recovery!.props.onPress(); });
+    await flushHookEffects();
+    expect(provider.fetch.mock.calls.filter(([input, init]) => matchesVendorRequest(input, init, 'POST', '/v1/convai/agents/create'))).toHaveLength(0);
+    const { getVoiceProviderSettingsRuntimeDemand, subscribeVoiceProviderSettingsRuntimeDemand } = await import('@/voice/session/voiceProviderRuntimeDemand');
+    await waitForTestEvent(subscribeVoiceProviderSettingsRuntimeDemand, getVoiceProviderSettingsRuntimeDemand,
+      demand => demand.has(providerId));
+    await waitForTestEvent(subscribeExternalVoiceProviderRegistrations, () => getExternalVoiceProviderRegistration(providerId),
+      registration => Boolean(registration?.settingsActions));
+    await waitForTestEvent(screen.subscribe, () => expect(screen.findHostByTestId('app-shell-confirmation-confirm')).not.toBeNull());
+    expect(getExternalVoiceProviderRegistration(providerId)?.settingsActions).toBeDefined();
+    expect(getVoiceSessionPresentedAttemptId()).toBeNull();
+    expect(provider.fetch.mock.calls.filter(([input, init]) => matchesVendorRequest(input, init, 'POST', '/v1/convai/agents/create'))).toHaveLength(0);
+    await screen.pressByTestIdAsync('app-shell-confirmation-confirm');
+    await waitForTestEvent(account.subscribe, () => configField(account.persistedSettings.voice.providers[providerId], 'agentId'),
+      value => value === 'agent_created');
+    await waitForTestEvent(storage.subscribe, () => configField(account.settings.voice.providers[providerId], 'agentId'),
+      value => value === 'agent_created');
+    expect(account.persistedSettings.voice.providers[providerId]?.config).toMatchObject({ agentId: 'agent_created' });
+    expect(provider.fetch.mock.calls.filter(([input, init]) => matchesVendorRequest(input, init, 'POST', '/v1/convai/agents/create'))).toHaveLength(1);
+    expect(createDefaultVoiceProviderRegistry().get(providerId)?.projectSettings?.(account.settings.voice.providers[providerId] ?? null)).toMatchObject({ status: 'ready' });
+  });
+
   it('places credentials and provisioning, output voice, and greeting in their contributed groups', async () => {
     const screen = await render();
     const groups = screen.tree.findAllByType(GroupComponent);
@@ -251,13 +430,6 @@ describe('BundledConversationSettingsSection', () => {
       expect(screen.tree.findAllByType(GroupComponent)).toHaveLength(0);
     }
   });
-  it('reveals same-provider public settings actions when runtime registration arrives after render', async () => {
-    removeExternalVoiceProviderRegistration(provider.registration.token);
-    const screen = await render();
-    expect(screen.tree.findAllByProps({ testID: 'voice-settings-action-create-agent' })).toHaveLength(0);
-    await act(async () => provider.register());
-    expect(screen.findByTestId('voice-settings-action-create-agent')).toBeTruthy();
-  });
   it('allows opening the voice dropdown even when API key is not set', async () => {
     const screen = await render();
     const dropdown = screen.tree.findAllByType(DropdownMenu).find((node) => node.props.testID === 'voice-realtime-field-tts-voiceId');
@@ -271,7 +443,7 @@ describe('BundledConversationSettingsSection', () => {
     await waitForTestEvent(screen.subscribe, () => expect(screen.tree.findAllByType(OverlayPortalHost).some(host =>
       host.findAll(node => typeof node.type === 'string' && node.props.testID === 'dropdown-option-__status__').length > 0,
     )).toBe(true));
-    expect(provider.fetch.mock.calls.some(([input, init]) => matchesVendorRequest(input, init, 'GET', '/v1/voices'))).toBe(false);
+    expect(provider.fetch.mock.calls.some(([input, init]) => matchesVendorRequest(input, init, 'GET', '/v2/voices'))).toBe(false);
   });
   it('keeps credential deletion in the canonical credential item instead of rendering a competing disconnect action', async () => {
     await saveCredential();
@@ -280,46 +452,65 @@ describe('BundledConversationSettingsSection', () => {
     expect(screen.tree.findAllByType(CredentialComponent)).toHaveLength(1);
   });
   it('binds client BYOK to account SavedSecrets and requires plaintext-mode disclosure', async () => {
-    const screen = await render();
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const screen = await render(account.settings.voice,
+      <InjectedAuthProvider credentials={account.credentials}>
+        <BundledConversationSettingsSection voice={account.settings.voice} />
+      </InjectedAuthProvider>);
     const credential = screen.tree.findByType(CredentialComponent);
     expect(credential.props).toMatchObject({ credentialSlotId: 'api_key', credentialSourcePurpose: 'voice.client-auth.elevenlabs', disclosePlainStorage: true });
     expect(credential.props).not.toHaveProperty('machineId');
     expect(credential.props).not.toHaveProperty('operations');
-    const enterNew = () => credential.findAll((node) => node.props.title === tLoose('settingsVoice.byo.apiKeyTitle')
-      && typeof node.props.onPress === 'function')[0]!.props.onPress();
-    await act(async () => enterNew());
-    await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('web-prompt-input')).not.toBeNull());
-    act(() => screen.changeTextByTestId('web-prompt-input', 'test-only-entered-key'));
-    await screen.pressByTestIdAsync('web-prompt-confirm');
-    await waitForAlert(t('settingsVoice.local.voiceCredential.plainStorageTitle'));
-    expect(nativeAlert.mock.calls.at(-1)?.slice(0, 2)).toEqual([
-      t('settingsVoice.local.voiceCredential.plainStorageTitle'), t('settingsVoice.local.voiceCredential.plainStorageBody'),
-    ]);
+    const enterNew = async () => {
+      const control = credential.findAll(node => node.props.title === tLoose('settingsVoice.byo.apiKeyTitle')
+        && typeof node.props.onPress === 'function')[0];
+      if (!control) throw new Error('Expected the ElevenLabs credential control');
+      await act(async () => control.props.onPress());
+      await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('saved-secret-create-value')).not.toBeNull());
+      act(() => screen.changeTextByTestId('saved-secret-create-value', 'test-only-entered-key'));
+    };
+    const submitForPlainStorageDecision = async () => {
+      nativeAlert.mockClear();
+      await screen.pressByTestIdAsync('saved-secret-create-submit');
+      const decision = await waitForTestEvent(notify => {
+        const stopAccount = account.subscribe(notify);
+        const stopScreen = screen.subscribe(notify);
+        alertListeners.add(notify);
+        return () => { stopAccount(); stopScreen(); alertListeners.delete(notify); };
+      }, () => {
+        if (account.resources.length > 0) return 'resource-written';
+        if (screen.findByTestId('saved-secret-create-failure')) return 'save-failed';
+        return nativeAlert.mock.calls.at(-1)?.[0];
+      }, value => value !== undefined);
+      expect(decision).toBe(t('settingsVoice.local.voiceCredential.plainStorageTitle'));
+      expect(nativeAlert.mock.calls.at(-1)?.[1]).toBe(t('settingsVoice.local.voiceCredential.plainStorageBody'));
+      expect(account.resources).toHaveLength(0);
+      expect(account.writes).toHaveLength(0);
+    };
+    const boundReference = () => resolveAccountVoiceCredential(account.persistedSettings, contribution, 'api_key', null)?.secretId;
+    await enterNew();
+    await submitForPlainStorageDecision();
     await act(async () => nativeAlert.mock.calls.at(-1)?.[2]?.find(button => button.style === 'cancel')?.onPress?.());
     await flushHookEffects();
-    expect(screen.tree.findAllByType(WebPromptModal).filter(node => node.props.visible !== false)).toHaveLength(0);
-    expect(account.settings.secrets).toHaveLength(0);
-    expect(account.writes).toHaveLength(0);
-    await act(async () => enterNew());
-    await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('web-prompt-input')).not.toBeNull());
-    act(() => screen.changeTextByTestId('web-prompt-input', 'test-only-entered-key'));
-    nativeAlert.mockClear();
-    await screen.pressByTestIdAsync('web-prompt-confirm');
-    await waitForAlert(t('settingsVoice.local.voiceCredential.plainStorageTitle'));
-    await act(async () => nativeAlert.mock.calls.at(-1)?.[2]?.find(button => button.style !== 'cancel')?.onPress?.());
-    await waitForAlert(t('settingsVoice.externalCredentials.recipientApprovalTitle'));
-    // The present user's reversible Action is direct by default. The real
-    // recipient-consent tap is the final prerequisite for this credential.
     expect(account.resources).toHaveLength(0);
-    expect(account.promotions).toHaveLength(0);
+    expect(boundReference()).toBeUndefined();
+    expect(account.writes).toHaveLength(0);
+
+    if (screen.findByTestId('saved-secret-create-cancel')) await screen.pressByTestIdAsync('saved-secret-create-cancel');
+    await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('connect-key-sheet')).toBeNull());
+    await enterNew();
+    await submitForPlainStorageDecision();
     await act(async () => nativeAlert.mock.calls.at(-1)?.[2]?.find(button => button.style !== 'cancel')?.onPress?.());
-    await waitForTestEvent(account.subscribe, () => account.resources.length, count => count === 1);
+    await waitForTestEvent(account.subscribe, boundReference, reference => Boolean(reference));
     expect(account.resources).toHaveLength(1);
-    expect(account.promotions).toHaveLength(1);
     expect(account.persistedSettings.secrets).toHaveLength(0);
     const resource = account.resources[0]!;
-    expect('resourceId' in resource && openSavedSecretResourceStoredContentV1({ mode: 'plain',
-      resourceId: resource.resourceId, storedContent: resource.storedContent })?.value).toBe('test-only-entered-key');
+    if (!('resourceId' in resource)) throw new Error('Expected a SavedSecret resource');
+    expect(boundReference()).toBe(resource.entry.ref);
+    expect(resource).toMatchObject({ encryptionMode: 'plain', entry: { relationship: 'owner' } });
+    const content = openSavedSecretResourceStoredContentV1({ mode: 'plain',
+      resourceId: resource.resourceId, storedContent: resource.storedContent });
+    expect(content && 'value' in content ? content.value : undefined).toBe('test-only-entered-key');
     expect(account.settings.voice.providers[providerId]?.config).not.toHaveProperty('apiKey');
     expect(account.persistedSettings.voice.providers[providerId]?.config).not.toHaveProperty('apiKey');
   });
@@ -349,8 +540,9 @@ describe('BundledConversationSettingsSection', () => {
     const screen = await render();
     await requestAgentCreation(screen);
     await waitForAlert(t('common.error'));
-    expect(nativeAlert.mock.calls.at(-1)?.slice(0, 2)).toEqual([t('common.error'),
-      `${tLoose('settingsVoice.realtimeProviders.operationFailedUnsaved')}\n\n${t('settingsVoice.realtimeProviders.operationFailedStage', { stage: 'create_tool' })}\n${t('settingsVoice.realtimeProviders.operationFailedStatus', { status: 400 })}`]);
+    expect(nativeAlert.mock.calls.at(-1)?.[0]).toBe(t('common.error'));
+    expect(nativeAlert.mock.calls.at(-1)?.[1]).toContain('voice.settings.create_tool');
+    expect(nativeAlert.mock.calls.at(-1)?.[1]).toContain('400');
     expect(config()).toMatchObject({ agentId: '' });
     expect(account.writes).toHaveLength(0);
     expect(JSON.stringify(nativeAlert.mock.calls)).not.toContain('must-not-reach-alert');

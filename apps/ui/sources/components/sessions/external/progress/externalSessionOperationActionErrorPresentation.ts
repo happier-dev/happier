@@ -1,4 +1,7 @@
-import type { ExternalSessionOperationActionErrorCodeV1 } from '@happier-dev/protocol';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ExternalSessionOperationActionErrorCodeV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export type ExternalSessionOperationActionErrorTranslationKey =
     | 'externalSessions.operationActionErrorUpgradeRequired'
@@ -9,6 +12,9 @@ export type ExternalSessionOperationActionErrorTranslationKey =
     | 'externalSessions.operationActionErrorNotAllowed'
     | 'externalSessions.operationStatusNeedsReview'
     | 'externalSessions.operationErrorSourceUnavailable'
+    | 'externalSessions.operationErrorSourceChanged'
+    | 'externalSessions.transcriptLoadFailed'
+    | 'externalSessions.operationErrorRequiredItems'
     | 'externalSessions.operationErrorInternal';
 
 const ERROR_TRANSLATION_KEYS: Readonly<
@@ -25,6 +31,10 @@ const ERROR_TRANSLATION_KEYS: Readonly<
     not_allowed: 'externalSessions.operationActionErrorNotAllowed',
     reconciliation_required: 'externalSessions.operationStatusNeedsReview',
     source_unavailable: 'externalSessions.operationErrorSourceUnavailable',
+    source_changed: 'externalSessions.operationErrorSourceChanged',
+    read_failed: 'externalSessions.transcriptLoadFailed',
+    JSONL_RECORD_TOO_LARGE: 'externalSessions.operationErrorRequiredItems',
+    required_items_failed: 'externalSessions.operationErrorRequiredItems',
     internal_error: 'externalSessions.operationErrorInternal',
 };
 
@@ -32,4 +42,11 @@ export function presentExternalSessionOperationActionError(
     code: ExternalSessionOperationActionErrorCodeV1,
 ): ExternalSessionOperationActionErrorTranslationKey {
     return ERROR_TRANSLATION_KEYS[code];
+}
+
+export function tryAlertExternalSessionOperationActionFailure(error: unknown): boolean {
+    const failure = parseActionExecuteFailure(error);
+    if (!failure) return false;
+    alertActionExecutionFailure(failure);
+    return true;
 }

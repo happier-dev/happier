@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiskScanStateV1, HappierStorageSummaryV1, MachineStorageCategoryListResultV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
+import type { LocalHistorySessionRowV1, LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -26,11 +28,13 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { MachinePageListHostContext, type MachinePageListHost } from '@/components/machines/page/machinePageContext';
 
+vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: routerPush }) }));
@@ -38,11 +42,14 @@ const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
 // The platform clipboard boundary; Copy path's own owner runs above it.
 const clipboard = vi.hoisted(() => ({ setStringAsync: vi.fn(async (_text: string) => true) }));
 vi.mock('expo-clipboard', () => clipboard);
+// The folder chooser is a modal presentation boundary; the scan Action that follows its answer runs for real.
+const folderChooser = vi.hoisted(() => ({ open: vi.fn(async (_input: unknown): Promise<string | null> => null) }));
+vi.mock('@/components/ui/pathBrowser/openMachinePathBrowserModal', () => ({ openMachinePathBrowserModal: folderChooser.open }));
 // The modal presentation boundary: the review sheet's own component is rendered by the test from what the tab hands it.
 const modal = vi.hoisted(() => ({ current: null as null | Awaited<ReturnType<typeof import('@/dev/testkit/mocks/modal')['createModalModuleMock']>> }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    modal.current = createModalModuleMock();
+    modal.current = createModalModuleMock({ renderCustomModals: true });
     return modal.current.module;
 });
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -138,7 +145,7 @@ const CACHES: MachineStorageCategoryListResultV1 = {
 };
 
 function machine(overrides: Partial<Machine> = {}): Machine {
-    return createMachineFixture({ id: 'machine', activeAt: Date.now(), storageMode: 'plain', isShared: false,
+    return createMachineFixture({ id: 'machine', activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain', isShared: false,
         metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy' },
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
         daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
@@ -160,7 +167,7 @@ function ControlledStorageTab(props: Readonly<{ serverId: string; initial: React
 }
 async function mount(params: React.ComponentProps<typeof MachineStorageTab>['params'], overrides: Partial<Machine> = {},
     answer?: (rpc: Rpc) => unknown, controlled = false, listHost: MachinePageListHost | null = null,
-    frame: (page: React.ReactElement) => React.ReactElement = (page) => page) {
+    frame: (page: React.ReactElement) => React.ReactElement = (page) => page, presence: 'answered' | 'pending' = 'answered') {
     const serverId = await home.addHome({ name: 'Storage Home', serverUrl: `https://storage-tab-${Math.random().toString(36).slice(2)}.test`,
         serverIdentityId: 'srv_storage_tab', accountId: 'owner' });
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
@@ -176,7 +183,13 @@ async function mount(params: React.ComponentProps<typeof MachineStorageTab>['par
     storage.getState().activateProfileScope(resolution.scope);
     await storage.getState().activateSettingsScope(resolution.scope);
     storage.getState().applySettings(settings, 1);
-    storage.setState({ machines: {}, machineListByServerId: { [serverId]: [machine(overrides)] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    storage.setState({ machines: {}, machineDisplayById: {}, machineListByServerId: {}, machineRecordsByServerId: {},
+        machinePresenceById: {}, machinePresenceByServerId: {}, machineListStatusByServerId: {} });
+    if (presence === 'pending') {
+        storage.getState().replaceMachineDisplays([machine(overrides)], { sourceServerId: serverId, sourceAccountId: 'owner' });
+    } else {
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(overrides)]);
+    }
     transport.rpc.mockImplementation(async (rpc: Rpc) => {
         const { method } = rpc;
         const answered = answer?.(rpc);
@@ -212,10 +225,336 @@ async function holdingSession(serverId: string) {
 }
 
 const before = storage.getState();
-beforeEach(async () => { viewport.start = 0; viewport.listeners.clear(); await home.reset(); installHomeGovernanceBoundaries(httpBoundary); machineStorageStore.reset(); transport.rpc.mockReset(); routerPush.mockReset(); });
+beforeEach(async () => { viewport.start = 0; viewport.listeners.clear(); await home.reset(); installHomeGovernanceBoundaries(httpBoundary); machineStorageStore.reset(); transport.rpc.mockReset(); routerPush.mockReset(); folderChooser.open.mockReset(); });
 afterEach(async () => { standardCleanup(); setPreferredLanguageFromSettings('en'); machineStorageStore.reset(); storage.setState(before); await home.reset(); });
 
 describe('MachineStorageTab', () => {
+    it('opens Agent sessions from the Storage overview and keeps the Storage back link', async () => {
+        const source = { agentId: 'codex', sourceKey: 'default' };
+        const status: LocalHistoryStatusResultV1 = {
+            sources: [{ source, label: 'Codex', storage: 'files', canKeep: false, retention: null,
+                olderThanDays: null, count: 2, sizeBytes: 2 * GB }],
+            keptDueAtMs: null,
+        };
+        const row: LocalHistorySessionRowV1 = {
+            source, remoteSessionId: 'first', title: 'Bring session logs home', project: 'happier',
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 2, linkedSessionId: null,
+            leavesAtMs: null, kept: false, ref: null, item: null,
+        };
+        const { screen } = await mount({ id: 'storage' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) {
+                return rpc.payload?.cursor === 'second'
+                    ? { rows: [{ ...row, remoteSessionId: 'second', title: 'Follow-up changes' }], nextCursor: null, totalCount: 2 }
+                    : { rows: [row], nextCursor: 'second', totalCount: 2 };
+            }
+        }, true);
+        const historyWatches = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH
+            && rpc.payload?.agentSessions === true);
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-agent-sessions-entry')).not.toBeNull());
+        await vi.waitFor(() => expect(historyWatches()).toHaveLength(1));
+        expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list)).toBe(false);
+        await screen.pressByTestIdAsync('machine-storage-agent-sessions-entry');
+        expect(screen.findByTestId('machine-storage-agent-sessions')).not.toBeNull();
+        expect(screen.findByTestId('machine-storage-page-back')).not.toBeNull();
+        await act(async () => {
+            screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width: 390 } } });
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Bring session logs home'));
+        expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.subagents', { count: 2 }));
+        await screen.pressByTestIdAsync('local-history-next');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Follow-up changes'));
+        expect(screen.getTextContent()).not.toContain('Bring session logs home');
+        expect(historyWatches()).toHaveLength(1);
+    });
+
+    it('keeps native history browsable while hiding unsafe controls even with an older daemon', async () => {
+        const claude = { agentId: 'claude', sourceKey: 'native' };
+        const opencode = { agentId: 'opencode', sourceKey: 'native' };
+        const status: LocalHistoryStatusResultV1 = {
+            sources: [
+                { source: { agentId: 'codex', sourceKey: 'default' }, label: 'Codex', storage: 'files',
+                    canKeep: true, retention: null, olderThanDays: 90, count: 0, sizeBytes: 0 },
+                { source: claude, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: 0, sizeBytes: 0,
+                    retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true } },
+                { source: opencode, label: 'OpenCode', storage: 'database', canKeep: false,
+                    retention: null, olderThanDays: null, count: 1, sizeBytes: null },
+            ],
+            keptDueAtMs: null,
+        };
+        const row: LocalHistorySessionRowV1 = {
+            source: opencode, remoteSessionId: 'database-log', title: 'Native OpenCode log', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: null, subagentTranscripts: null, linkedSessionId: null,
+            leavesAtMs: null, kept: false, ref: null, item: null, externalSource: { kind: 'opencodeServer' },
+        };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [row], nextCursor: null, totalCount: 1 };
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Native OpenCode log'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude Code'));
+        expect(screen.findByTestId('local-history-retention-codex-default-switch')).toBeNull();
+        expect(screen.findByTestId('local-history-retention-claude-native-period')).toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.databaseDelete'));
+    });
+
+    it('reads the native transcript only in a visible Keep card and snoozes its log', async () => {
+        const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
+        const row: LocalHistorySessionRowV1 = {
+            source, remoteSessionId: 'kept-local', title: 'Kept on this machine', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null,
+            externalSource: { kind: 'claudeConfig' },
+        };
+        const status: LocalHistoryStatusResultV1 = {
+            sources: [{ source, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: 1, sizeBytes: GB,
+                retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true } }],
+            keptDueAtMs: Date.now() - 1,
+        };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {
+            daemonState: { ...machine().daemonState, keptDueAtMs: status.keptDueAtMs },
+        }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [row], nextCursor: null, totalCount: 1 };
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows: [row] };
+            if (rpc.method === LOCAL_HISTORY_ACTION.keep) return { changed: 1 };
+            if (rpc.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE) return { ok: true, hasMore: false, items: [
+                { id: 'reply', createdAtMs: 1000, messageRole: 'agent', raw: { role: 'agent', content: { type: 'acp', agentId: 'claude',
+                    data: { type: 'message', message: 'The last native reply' } } } },
+            ] };
+        });
+        const transcriptReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE);
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).not.toBeNull());
+        expect(transcriptReads()).toHaveLength(0);
+        await screen.pressByTestIdAsync('local-history-due-review');
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+        const Sheet = shown.component;
+        const sheet = await renderScreen(<Sheet {...shown.props} onClose={() => {}} />);
+        await vi.waitFor(() => expect(sheet.getTextContent()).toContain('The last native reply'));
+        expect(transcriptReads()).toHaveLength(1);
+        await sheet.pressByTestIdAsync('keep-stack-keep');
+        await vi.waitFor(() => expect(sheet.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
+        expect(transcriptReads()).toHaveLength(1);
+        expect(transport.rpc.mock.calls.find(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.keep)?.[0].payload?.items)
+            .toEqual([{ source, remoteSessionId: row.remoteSessionId }]);
+    });
+
+    it('starts the storage summary when a pending Machine receives its online census answer', async () => {
+        const { screen, serverId } = await mount({ id: 'storage' }, {}, undefined, false, null, undefined, 'pending');
+        const summaryReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET);
+        expect(summaryReads()).toHaveLength(0);
+        expect(screen.findByTestId('machine-storage-loading')).toBeNull();
+        expect(screen.findByTestId('machine-storage-waiting')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('projects.checkouts.waiting', { machine: 'leeroy-mbp' }));
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.states.sizingOn', { machine: 'leeroy-mbp' }));
+
+        await act(async () => {
+            await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine()]);
+        });
+        await act(async () => { await vi.waitFor(() => expect(summaryReads()).toHaveLength(1)); });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-loading')).toBeNull()); });
+        expect(screen.getTextContent()).toContain(formatMachineBytes(17.6 * GB, 'storage'));
+    });
+    it.each(['0.2.10', '0.0.9', 'custom-build'])('shows an old daemon untyped Storage reason for %s with only existing minimum-version update guidance, then recovers on retry', async version => {
+        // Actual 0.2.10 direct daemon reply: browser-r77-pressure-storage-transport-correct.json.
+        const reason = "EACCES: permission denied, lstat '/boot/efi/.happier-trash-1000'";
+        let failed = true;
+        const { screen } = await mount({ id: 'storage' }, { metadata: { ...machine().metadata!, happyCliVersion: version } }, ({ method }) => {
+            if (failed && method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { error: reason };
+            return undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-error')).not.toBeNull()); });
+        expect(screen.getTextContent()).toContain(reason);
+        if (version === '0.0.9') expect(screen.getTextContent()).toContain(t('sessionInfo.updateCliInstructions'));
+        else expect(screen.getTextContent()).not.toContain(t('sessionInfo.updateCliInstructions'));
+        failed = false;
+        await act(async () => { screen.pressByTestId('machine-storage-retry'); });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage')).not.toBeNull()); });
+        expect(screen.getTextContent()).not.toContain(reason);
+    });
+
+    it.each([
+        ['summary', { id: 'storage' }, RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, 'caches'],
+        ['category', { id: 'storage', page: 'category', categoryId: 'caches' }, RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, 'caches'],
+        ['worktrees', { id: 'storage', page: 'worktrees' }, RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST, 'worktrees'],
+        ['suggestions', { id: 'storage', page: 'suggestions' }, RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST, 'caches'],
+    ] as const)('keeps readable Storage data and explains an incomplete %s read', async (_label, params, method, categoryId) => {
+        const readable = { ...item('readable', 'Readable storage', GB, 'safe', 'downloads_again'), categoryId };
+        let partial = true;
+        const issues = [{ categoryId, reason: 'permission_denied', remedy: 'grant_admin_access_or_run_as_machine_owner' }];
+        const { screen, setParams } = await mount(params, {}, rpc => {
+            if (rpc.method !== method) return undefined;
+            const incomplete = partial ? issues : [];
+            if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, incomplete };
+            if (method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return { ...CACHES, items: [readable], incomplete };
+            return { revision: 1, items: [readable], incomplete };
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-incomplete')).not.toBeNull()); });
+        expect(screen.getTextContent()).toContain(t(`machineStorage.categories.${categoryId}.title`));
+        expect(screen.getTextContent()).toMatch(/permission/i);
+        expect(screen.getTextContent()).toMatch(/administrator|admin access/i);
+        expect(screen.getTextContent()).toMatch(/Machine owner/i);
+        expect(screen.findByTestId('machine-storage-error')).toBeNull();
+        if (_label === 'summary') expect(screen.getTextContent()).toContain(formatMachineBytes(17.6 * GB, 'storage'));
+        else expect(screen.getTextContent()).toContain('Readable storage');
+        // The remedy is a way there, not a loop: admin access opens in the Security tab.
+        await act(async () => { screen.pressByTestId('machine-storage-incomplete-remedy'); });
+        expect(setParams).toHaveBeenCalledWith({ id: 'security' });
+        partial = false;
+        await act(async () => { screen.pressByTestId('machine-storage-incomplete-retry'); });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-incomplete')).toBeNull()); });
+    });
+
+    it('keeps readable scan rows with the typed incomplete Trash reason and recovers on retry', async () => {
+        const scan: DiskScanStateV1 = { scanId: 'partial-scan', target: { folderPath: '/Users/leeroy' }, status: 'complete',
+            startedAt: 1, finishedAt: 2, progress: { sizedBytes: GB, items: 1 },
+            unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'happier-support', path: '/x' } } };
+        let partial = true;
+        const { screen } = await mount({ id: 'storage', view: 'disk' }, { metadata: { ...machine().metadata!,
+            resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } };
+            if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: scan, coverage: [], nodes: [{
+                nodeId: '/Users/leeroy/readable', parentId: '/Users/leeroy', name: 'Readable scanned folder', kind: 'folder',
+                size: size(GB), logicalBytes: GB, items: 1, changedAt: 1, childCount: 0,
+                verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false },
+            }], incomplete: partial ? [{ categoryId: 'trash', reason: 'permission_denied', remedy: 'grant_admin_access_or_run_as_machine_owner' }] : [] };
+            return undefined;
+        });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain('Readable scanned folder'); });
+        expect(screen.findByTestId('machine-storage-disk-list-unreadable')).toBeNull();
+        expect(screen.findByTestId('machine-storage-incomplete')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('machineStorage.categories.trash.title'));
+        expect(screen.getTextContent()).toMatch(/permission/i);
+        expect(screen.getTextContent()).toMatch(/administrator|admin access/i);
+        expect(screen.getTextContent()).toMatch(/Machine owner/i);
+        partial = false;
+        await act(async () => { screen.pressByTestId('machine-storage-incomplete-retry'); });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-incomplete')).toBeNull(); });
+        expect(screen.getTextContent()).toContain('Readable scanned folder');
+    });
+
+    it.each([
+        ['read_only_filesystem', /read.only/i],
+        ['pseudo_or_cloud_filesystem', /system/i],
+    ] as const)('explains a native root refusal %s and recovers when choosing another folder is denied', async (reason, explanation) => {
+        const path = '/boot/efi';
+        const scan: DiskScanStateV1 = { scanId: 'excluded-root', target: { folderPath: path }, status: 'failed',
+            startedAt: 1, finishedAt: 2, progress: { sizedBytes: 0, items: 0 },
+            unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [{ path, reason }] },
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'happier-support', path: '/x' } } };
+        let currentScan = scan;
+        let denied = true;
+        const { screen } = await mount({ id: 'storage', view: 'disk' }, { metadata: { ...machine().metadata!,
+            resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [currentScan] } };
+            if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: currentScan, coverage: [{ path, scannedAt: 2, complete: false }], nodes: [] };
+            if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_START) {
+                if (denied) throw new RpcError('Permission denied', 'storage_permission_denied', { phase: 'storage.owner', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null });
+                currentScan = { scanId: 'writable-root', target: { folderPath: '/writable' }, status: 'running', startedAt: 3,
+                    progress: scan.progress, unreadable: { ...scan.unreadable, examples: [] }, fullDiskAccess: scan.fullDiskAccess };
+                return currentScan;
+            }
+            return undefined;
+        });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-disk-root-unavailable')).not.toBeNull(); });
+        expect(screen.findByTestId('machine-storage-disk-root-unavailable')).not.toBeNull();
+        expect(screen.getTextContent()).toMatch(explanation);
+        expect(screen.getTextContent()).toMatch(/writable folder or disk/i);
+        expect(screen.findByTestId('machine-storage-disk-folder')).not.toBeNull();
+        expect(screen.findByTestId('machine-storage-disk-resume')).toBeNull();
+        folderChooser.open.mockResolvedValueOnce('/writable');
+        await act(async () => { screen.pressByTestId('machine-storage-disk-folder'); });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-disk-start-failed')).not.toBeNull(); });
+        expect(screen.getTextContent()).toMatch(/permission/i);
+        expect(screen.getTextContent()).toMatch(/permissions.*try again/i);
+        denied = false;
+        await act(async () => { screen.pressByTestId('machine-storage-disk-start-retry'); });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findByTestId('machine-storage-disk-root-unavailable')).toBeNull();
+            expect(screen.findByTestId('machine-storage-disk-start-failed')).toBeNull();
+        });
+    });
+
+    it.each([
+        ['typed', 'storage_permission_denied', 'storage.trash.read', 'EACCES'],
+        ['0.2 EACCES', 'action_failed', 'dispatch', 'EACCES'],
+        ['0.2 EPERM', 'action_failed', 'dispatch', 'EPERM'],
+    ] as const)('explains a %s Storage permission failure through the real Action and recovers on retry', async (_label, errorCode, phase, nativeCode) => {
+        let denied = true;
+        const { screen } = await mount({ id: 'storage' }, {}, ({ method }) => {
+            if (denied && (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET || method === RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH)) {
+                throw new RpcError("Permission denied, lstat '/private/storage/.happier-trash-1000'", errorCode, {
+                    phase, errorClass: 'Error', errorCode: nativeCode, httpStatus: null,
+                });
+            }
+            return undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-error')).not.toBeNull()); });
+        expect(screen.findByTestId('machine-storage-error-details-toggle')).not.toBeNull();
+        expect(screen.getTextContent()).toMatch(/permission/i);
+        expect(screen.getTextContent()).toMatch(/check.*permissions.*try again/i);
+        expect(screen.getTextContent()).not.toContain('storage_permission_denied');
+        expect(screen.getTextContent()).not.toContain('/private/storage');
+
+        await act(async () => { screen.pressByTestId('machine-storage-error-details-toggle'); });
+        expect(screen.getTextContent()).toContain(errorCode);
+        expect(screen.getTextContent()).toContain(phase);
+        expect(screen.getTextContent()).toContain(nativeCode);
+
+        denied = false;
+        await act(async () => { screen.pressByTestId('machine-storage-retry'); });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage')).not.toBeNull()); });
+        expect(screen.findByTestId('machine-storage-error')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('storage_permission_denied');
+
+        denied = true;
+        await act(async () => { screen.pressByTestId('machine-storage-size-again'); });
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toMatch(/check.*permissions.*try again/i)); });
+        expect(screen.findByTestId('machine-storage')).not.toBeNull();
+        denied = false;
+        await act(async () => { screen.pressByTestId('machine-storage-size-again'); });
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).not.toMatch(/folder permissions/i)); });
+    });
+
+    it.each([
+        ['Trash', { id: 'storage', page: 'category', categoryId: 'trash' }, RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, 'machine-storage-page-error', 'machine-storage-page-retry'],
+        ['Caches', { id: 'storage', page: 'category', categoryId: 'caches' }, RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, 'machine-storage-page-error', 'machine-storage-page-retry'],
+        ['Worktrees', { id: 'storage', page: 'worktrees' }, RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST, 'machine-storage-worktrees-state', 'machine-storage-worktrees-retry'],
+        ['Suggestions', { id: 'storage', page: 'suggestions' }, RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST, 'machine-storage-suggestions-can-be-rebuilt-error', 'machine-storage-suggestions-can-be-rebuilt-retry'],
+    ] as const)('explains a permission failure on the %s read page and retries through the real Action', async (_label, params, method, cardId, retryId) => {
+        let denied = true;
+        const { screen } = await mount(params, {}, rpc => {
+            if (rpc.method !== method) return undefined;
+            if (denied && (method !== RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST || rpc.payload?.group === 'can-be-rebuilt')) {
+                throw new RpcError('EACCES: denied /private/storage', 'storage_permission_denied', {
+                    phase: 'storage.owner', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null,
+                });
+            }
+            return method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST
+                ? { revision: 1, sizedAt: SUMMARY.sizedAt, categoryId: rpc.payload?.categoryId, items: [] }
+                : { revision: 1, items: [] };
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.page.error'))); });
+        expect(screen.getTextContent()).toContain(t('machineStorage.states.permissionDeniedReason'));
+        expect(screen.getTextContent()).toContain(t('machineStorage.states.permissionDeniedRemedy'));
+        expect(screen.getTextContent()).not.toContain('/private/storage');
+        expect(screen.getTextContent()).not.toContain('storage_permission_denied');
+        await act(async () => { screen.pressByTestId(`${cardId}-details-toggle`); });
+        expect(screen.getTextContent()).toContain('storage_permission_denied');
+        expect(screen.getTextContent()).toContain('storage.owner');
+        expect(screen.getTextContent()).toContain('EACCES');
+        denied = false;
+        await act(async () => { screen.pressByTestId(retryId); });
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).not.toContain(t('machineStorage.page.error'))); });
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.states.permissionDeniedRemedy'));
+        expect(screen.getTextContent()).not.toContain('storage_permission_denied');
+    });
+
     it('shows unavailable policy instead of an empty protected-folder list', async () => {
         const { screen } = await mount({ id: 'storage', page: 'protected' }, { metadata: null });
         await act(async () => {});
@@ -265,6 +604,193 @@ describe('MachineStorageTab', () => {
         expect(screen.getTextContent()).toContain(frenchEvidence);
         await act(async () => { setPreferredLanguageFromSettings('en'); });
         expect(screen.findByTestId('machine-storage-worktree-locale')).toBeNull();
+    });
+
+    describe('Docker Free space', () => {
+        const sha = (c: string) => `sha256:${c.repeat(64)}`;
+        const candidates = [
+            { nativeId: sha('a'), configDigest: sha('b'), platform: 'linux/amd64', sizeBytes: 400_000_000, reclaimableBytes: 300_000_000 },
+            { nativeId: sha('c'), configDigest: sha('d'), platform: 'linux/amd64', sizeBytes: 200_000_000, reclaimableBytes: 150_000_000 },
+        ];
+        const ready = (custody: unknown = { kind: 'complete', candidates }) => ({ kind: 'ready', engineId: 'engine-1',
+            images: { count: 7, sizeBytes: 2 * GB, reclaimableBytes: 450_000_000, custody },
+            volumes: { count: 2, sizeBytes: 800_000_000, alwaysKept: true },
+            buildCache: { count: 4, sizeBytes: 600_000_000, reclaimableBytes: 0, reason: 'build_cache_custody_unavailable' },
+            releases: { kind: 'ready', environments: [{ environmentId: 'env-1', keptReleaseCount: 2 }, { environmentId: 'env-2', keptReleaseCount: 1 }] } });
+
+        it('reviews the owner\'s exact unused images in place and removes them through the one prune Action', async () => {
+            const prunes: Rpc[] = [];
+            const { screen } = await mount({ id: 'storage' }, {}, (rpc) => {
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET || rpc.method === RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH) return { ...SUMMARY, docker: ready() };
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_DOCKER_PRUNE) {
+                    prunes.push(rpc);
+                    return { kind: 'completed', buildCache: 'unsupported', removed: [sha('a'), sha('c')], kept: [sha('e')] };
+                }
+                return undefined;
+            });
+            await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-docker')).not.toBeNull(); });
+            const facts = screen.getTextContent();
+            expect(facts).toContain(t('machineStorage.verdicts.alwaysKept'));
+            expect(facts).toContain(t('machineStorage.docker.releasesKept', { count: 3 }));
+            expect(facts).not.toContain(sha('a'));
+            await act(async () => { screen.pressByTestId('machine-storage-docker-free-space'); });
+            expect(screen.getTextContent()).toContain(t('machineStorage.docker.reviewLead', { count: 2 }));
+            expect(screen.getTextContent()).toContain(formatMachineBytes(450_000_000, 'storage'));
+            expect(prunes).toHaveLength(0);
+            await act(async () => { screen.pressByTestId('machine-storage-docker-remove'); });
+            await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain(t('machineStorage.docker.removed', { removed: 2, kept: 1 })); });
+            expect(prunes).toHaveLength(1);
+            expect(prunes[0]!.payload).toMatchObject({ expectedEngineId: 'engine-1', selection: { kind: 'explicit',
+                images: candidates.map(({ nativeId, configDigest, platform }) => ({ nativeId, configDigest, platform })), buildCacheIds: [] } });
+        });
+
+        it('opens the review full height on a phone with Remove pinned in its footer', async () => {
+            const prunes: Rpc[] = [];
+            const { screen } = await mount({ id: 'storage' }, {}, (rpc) => {
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET || rpc.method === RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH) return { ...SUMMARY, docker: ready() };
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_DOCKER_PRUNE) {
+                    prunes.push(rpc);
+                    return { kind: 'completed', buildCache: 'unsupported', removed: [sha('a'), sha('c')], kept: [] };
+                }
+                return undefined;
+            });
+            await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-docker')).not.toBeNull(); });
+            const tab = screen.root.find((entry) => entry.props.testID === 'machine-storage' && typeof entry.type === 'string');
+            await act(async () => { tab.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height: 800 } } }); });
+            modal.current!.spies.show.mockClear();
+            await act(async () => { screen.pressByTestId('machine-storage-docker-free-space'); });
+            const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>;
+                props: Record<string, unknown>; chrome?: { phonePresentation?: string } };
+            expect(shown.chrome?.phonePresentation).toBe('fullscreen');
+            // The page itself stays on its facts; the review lives in the full-height sheet.
+            expect(screen.findAllHostsByTestId('machine-storage-docker-review')).toHaveLength(0);
+            const chrome = vi.fn();
+            const close = vi.fn();
+            const Sheet = shown.component;
+            const sheet = await renderScreen(<Sheet {...shown.props} onClose={close} setChrome={chrome} />);
+            expect(sheet.getTextContent()).toContain(t('machineStorage.docker.reviewLead', { count: 2 }));
+            const footer = chrome.mock.calls.map((call) => call[0]).filter(Boolean).at(-1)?.footer as React.ReactElement;
+            const pinned = await renderScreen(footer);
+            await act(async () => { pinned.pressByTestId('machine-storage-docker-remove'); });
+            await vi.waitFor(async () => { await act(async () => {}); expect(prunes).toHaveLength(1); });
+            await vi.waitFor(() => expect(close).toHaveBeenCalled());
+        });
+
+        it('shows the Machine permission refusal when the owner refuses Docker cleanup', async () => {
+            const { screen } = await mount({ id: 'storage' }, {}, ({ method }) => {
+                if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET || method === RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH) {
+                    return { ...SUMMARY, docker: ready() };
+                }
+                if (method === RPC_METHODS.DAEMON_STORAGE_DOCKER_PRUNE) {
+                    throw new RpcError('Private path from the Machine', 'storage_permission_denied');
+                }
+                return undefined;
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage-docker-free-space')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('machine-storage-docker-free-space'); });
+            await act(async () => { screen.pressByTestId('machine-storage-docker-remove'); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.states.permissionDeniedReason')));
+            expect(screen.getTextContent()).not.toContain('Private path from the Machine');
+        });
+
+        it('offers nothing to remove when custody is unproven, and hides Docker where it does not run', async () => {
+            let docker: unknown = ready({ kind: 'unavailable', reason: 'image_custody_unavailable' });
+            const { screen } = await mount({ id: 'storage' }, {}, (rpc) => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET
+                || rpc.method === RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH ? { ...SUMMARY, docker } : undefined);
+            await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-docker')).not.toBeNull(); });
+            expect(screen.getTextContent()).toContain(t('machineStorage.docker.custodyUnavailable'));
+            expect(screen.findAllHostsByTestId('machine-storage-docker-free-space')).toHaveLength(0);
+            docker = { kind: 'unavailable', reason: 'native_runtime_unavailable' };
+            await act(async () => { screen.pressByTestId('machine-storage-size-again'); });
+            await vi.waitFor(async () => { await act(async () => {}); expect(screen.findAllHostsByTestId('machine-storage-docker')).toHaveLength(0); });
+        });
+    });
+
+    it('boxes every row the owner offers and names what an in-use row loses before it joins the pile', async () => {
+        const inUse = { ...item('pw', 'Playwright 1.56', 0.6 * GB, 'keep', 'in_use'), loses: [{ code: 'in_use' as const }] };
+        const { screen } = await mount({ id: 'storage', page: 'category', categoryId: 'caches' }, {}, ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return { ...CACHES, items: [inUse, ...CACHES.items.slice(1)] };
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [] };
+            return undefined;
+        });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-item-pnpm')).not.toBeNull(); });
+        expect(screen.findAllHostsByTestId('machine-storage-item-pnpm-collect')).not.toHaveLength(0);
+        expect(screen.findAllHostsByTestId('machine-storage-item-pw-collect')).not.toHaveLength(0);
+        expect(screen.findAllHostsByTestId('machine-storage-item-sys-collect')).toHaveLength(0);
+        modal.current!.spies.confirm.mockClear();
+        await act(async () => { screen.pressByTestId('machine-storage-item-pw-collect'); });
+        await act(async () => { await vi.waitFor(() => expect(modal.current!.spies.confirm).toHaveBeenCalled()); });
+        expect(modal.current!.spies.confirm.mock.calls.at(-1)?.[1]).toContain(t('machineStorage.loses.in_use', { count: 0 }));
+        expect(modal.current!.spies.confirm.mock.calls.at(-1)?.[2]).toMatchObject({ confirmText: t('machineStorage.keep.confirmInUse') });
+    });
+
+    it.each(['collect', 'clear'] as const)('shows the owner permission refusal when trying to %s the Storage pile', async operation => {
+        const ref = resolved({ itemId: 'pnpm', path: CACHES.items[1]!.path });
+        const clearing = operation === 'clear';
+        const pile = { count: clearing ? 1 : 0, freesBytes: clearing ? GB : 0, droppedSinceLastView: [] };
+        const { screen } = await mount({ id: 'storage', page: 'category', categoryId: 'caches' }, {}, ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, pile };
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: clearing ? [ref] : [], summary: pile };
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_SET) throw new RpcError('Private path from the Machine', 'storage_permission_denied');
+            return undefined;
+        });
+        const button = clearing ? 'machine-storage-pile-clear' : 'machine-storage-item-pnpm-collect';
+        await vi.waitFor(() => expect(screen.findByTestId(button)).not.toBeNull());
+        modal.current!.spies.alert.mockClear();
+        await act(async () => { screen.pressByTestId(button); });
+        await vi.waitFor(() => expect(modal.current!.spies.alert.mock.calls.at(-1)?.[1])
+            .toContain(t('machineStorage.states.permissionDeniedReason')));
+        expect(modal.current!.spies.alert.mock.calls.at(-1)?.[1]).not.toContain('Private path from the Machine');
+    });
+
+    it('says in words that a first sizing is still running, and on a swapping machine offers its processes', async () => {
+        // A busy machine can take minutes to answer its first sizing (the daemon joins its running measurement);
+        // the tab says so instead of a wordless skeleton, and offers the one step that helps: the machine's processes.
+        const pressure = { key: 'memory', level: 'needs_you', since: 1, metric: 'memory', nextStep: 'review_processes',
+            kind: 'memory_pressure', pressure: 'critical', swapping: true } as const;
+        const { screen, setParams } = await mount({ id: 'storage' }, { daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'needs_you', reasons: [pressure] } } } },
+            (rpc) => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET ? new Promise(() => {}) : undefined);
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-sizing')).not.toBeNull(); });
+        expect(screen.getTextContent()).toContain(t('machineStorage.states.sizingOn', { machine: 'leeroy-mbp' }));
+        await act(async () => { screen.pressByTestId('machine-storage-sizing-action'); });
+        expect(setParams).toHaveBeenCalledWith({ id: 'processes', sort: 'memory' });
+    });
+
+    it('offers no control that cannot speed up a first sizing on a calm machine', async () => {
+        const { screen } = await mount({ id: 'storage' }, {}, (rpc) => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET ? new Promise(() => {}) : undefined);
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-sizing')).not.toBeNull(); });
+        expect(screen.findAllHostsByTestId('machine-storage-sizing-action')).toHaveLength(0);
+    });
+
+    it('says a nearly full disk in amber with one callout that opens the prepared low-disk view', async () => {
+        const reason = { key: 'disk:mac', level: 'needs_you', since: 1, metric: 'disk', nextStep: 'free_up_space',
+            kind: 'disk_nearly_full', volumeId: 'mac', volumeLabel: 'Macintosh HD' } as const;
+        const { screen, setParams } = await mount({ id: 'storage' }, { daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'needs_you', reasons: [reason] } } } });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-disk-attention')).not.toBeNull(); });
+        expect(screen.getTextContent()).toContain(t('machineAttention.words.diskNearlyFull', { volume: 'Macintosh HD' }));
+        await act(async () => { screen.pressByTestId('machine-storage-disk-attention-action'); });
+        expect(setParams).toHaveBeenCalledWith({ id: 'storage', prepare: 'lowDisk', volumeId: 'mac' });
+    });
+
+    it('names why a nearly full disk cannot be cleaned and offers no clean action there', async () => {
+        const reason = { key: 'disk:mac', level: 'needs_you', since: 1, metric: 'disk', nextStep: 'free_up_space',
+            kind: 'disk_nearly_full', volumeId: 'mac', volumeLabel: 'Macintosh HD' } as const;
+        const volumes = SUMMARY.volumes.map((volume) => volume.volume.volumeId === 'mac'
+            ? { ...volume, cleanup: { kind: 'unavailable', reason: 'read_only' } } : volume);
+        const { screen } = await mount({ id: 'storage' }, { daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'needs_you', reasons: [reason] } } } },
+            ({ method }) => method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET ? { ...SUMMARY, volumes } : undefined);
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-disk-attention')).not.toBeNull(); });
+        expect(screen.findAllHostsByTestId('machine-storage-disk-attention-action')).toHaveLength(0);
+        expect(screen.getTextContent()).toContain(t('machineStorage.volumes.cleanupUnavailable.read_only'));
+    });
+
+    it('keeps a calm disk free of the low-disk callout', async () => {
+        const { screen } = await mount({ id: 'storage' });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-sentence')).not.toBeNull(); });
+        expect(screen.findByTestId('machine-storage-disk-attention')).toBeNull();
     });
 
     it.each([
@@ -323,6 +849,35 @@ describe('MachineStorageTab', () => {
         expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['the last item', 0, 0],
+        ['one of several', 1, 64],
+    ] as const)('explains a newer scan dropping %s from the pile, and the pile bar stays until Done when nothing is left', async (_case, count, freesBytes) => {
+        const dropped = [{ itemId: 'vanished', path: '/logs/vanished.txt', reason: { code: 'old' as const } }];
+        const pile = { count, freesBytes, droppedSinceLastView: dropped };
+        const acknowledgements: unknown[] = [];
+        const { screen } = await mount({ id: 'storage' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, pile };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 2,
+                items: count ? [resolved({ itemId: 'kept', path: '/logs/kept' })] : [], summary: pile };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET) {
+                acknowledgements.push(rpc.payload);
+                pile.droppedSinceLastView = [];
+                return { revision: 3, items: [], summary: pile };
+            }
+            return undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-pile')).not.toBeNull()); });
+        expect(screen.getTextContent()).toContain(t('machineStorage.pile.dropped', { count: 1 }));
+        if (count) {
+            expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull();
+            return;
+        }
+        expect(screen.findByTestId('machine-storage-pile-review')).toBeNull();
+        await act(async () => { screen.pressByTestId('machine-storage-pile-done'); });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-pile')).toBeNull()); });
+        expect(acknowledgements).toEqual([expect.objectContaining({ acknowledgeDropped: ['vanished'] })]);
+    });
     it('asks nothing more once the person has reviewed a permanent delete in the sheet', async () => {
         const ref = resolved({ itemId: 'old-log', path: '/logs/old' });
         const calls: Rpc[] = [];
@@ -455,7 +1010,7 @@ describe('MachineStorageTab', () => {
             if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } };
             if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: scan, nodes: (payload?.view as { olderThanDays?: number } | undefined)?.olderThanDays === 45 ? [{
                 nodeId: '/Users/leeroy/notes', parentId: '/Users/leeroy', name: 'notes', kind: 'file', size: size(20), logicalBytes: 20, items: 1,
-                changedAt: Date.now() - 60 * 86_400_000, childCount: 0, flags: { happier: false, protection: 'none', atLeast: false, inUse: false },
+                changedAt: Date.now() - 60 * 86_400_000, childCount: 0, verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false },
             }] : [], coverage: [] };
             if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
             return undefined;
@@ -519,7 +1074,7 @@ describe('MachineStorageTab', () => {
         const watches: ReturnType<typeof createDeferred<unknown>>[] = [];
         const pages: ReturnType<typeof createDeferred<unknown>>[] = [];
         const node = { nodeId: `${folder}/file`, parentId: folder, name: 'file', kind: 'file', size: size(131072), logicalBytes: 131072,
-            items: 1, changedAt: 1, flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0 };
+            items: 1, changedAt: 1, verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0 };
         const scanMachine = machine();
         const { screen, serverId } = await mount({ id: 'storage', view: 'disk' }, { metadata: { ...scanMachine.metadata!,
             resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, ({ method }) => {
@@ -594,7 +1149,7 @@ describe('MachineStorageTab', () => {
         });
         await vi.waitFor(async () => { await act(async () => {}); expect(pages.length).toBeGreaterThan(0); });
         const root = { nodeId: folder, name: '.cache', kind: 'folder', size: size(4096), logicalBytes: 4096, items: 0, changedAt: 1,
-            flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0 };
+            verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0 };
         await act(async () => { pages[0]!.resolve({ state: running, nodes: [], root, coverage: [], indexedAt: 4 }); });
         expect(screen.findByTestId('machine-storage-disk-progress')).not.toBeNull();
         expect(screen.findByTestId('machine-storage-disk-list-scanning')).not.toBeNull();
@@ -609,7 +1164,7 @@ describe('MachineStorageTab', () => {
         expect(route.pathname).toBe('/workflows/new');
         const seed = peekTempData<{ seed: WorkflowDefinitionDraftSeed }>(route.params.definitionDraftSeedId)?.seed;
         expect(seed?.trigger?.kind).toBe('schedule');
-        expect(seed?.definition.blocks[0]).toMatchObject({ document: { text: expect.stringContaining('Move items to Trash') } });
+        expect(seed?.definition?.blocks[0]).toMatchObject({ document: { text: expect.stringContaining('Move items to Trash') } });
     });
     it('says what Happier holds, draws each disk with its share and lists kinds biggest first with what can go', async () => {
         const { screen, setParams } = await mount({ id: 'storage' });
@@ -647,16 +1202,46 @@ describe('MachineStorageTab', () => {
         expect(setParams).toHaveBeenCalledWith({ id: 'storage' });
     });
 
+    it.each([{ id: 'storage' }, { id: 'storage', page: 'agentSessions' }] as const)(
+        'shows the retained Kept review date on the offline Machine’s Storage $page',
+        async params => {
+            const keptDueAtMs = Date.UTC(2026, 11, 12, 12);
+            const { screen } = await mount(params, {
+                active: false, activeAt: Date.now(),
+                daemonState: { ...machine().daemonState, keptDueAtMs },
+            });
+            const { formatStorageDay } = await import('./storageCategoryText');
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage-kept-review-date')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(formatStorageDay(keptDueAtMs));
+            expect(screen.findByTestId('local-history-due-review')).toBeNull();
+            expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.due)).toBe(false);
+        },
+    );
+
     it('says a pushed page’s machine is offline once it goes away after a failed read, without a Retry that cannot send', async () => {
         const { screen, serverId } = await mount({ id: 'storage', page: 'category', categoryId: 'caches' }, {}, (rpc) =>
             rpc.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST ? Promise.reject(new Error('no answer')) : undefined);
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-page-error')).not.toBeNull()); });
         await act(async () => {
-            storage.setState({ machineListByServerId: { [serverId]: [machine({ active: false, activeAt: Date.now() - 60 * 60_000 })] } });
+            await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine({ active: false, activeAt: Date.now() })]);
         });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-page-offline')).not.toBeNull()); });
         expect(screen.findByTestId('machine-storage-page-error')).toBeNull();
         expect(screen.getTextContent()).not.toContain('Try again');
+    });
+
+    it('says what an offline machine means for its storage in the page\'s one offline notice, never "<machine> is offline" again', async () => {
+        const { screen, serverId } = await mount({ id: 'storage' }, {}, (rpc) =>
+            rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET ? Promise.reject(new Error('no answer')) : undefined);
+        await act(async () => {
+            await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine({ active: false, activeAt: Date.now() })]);
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-offline_empty')).not.toBeNull()); });
+        const { MachineOfflineNotice } = await import('@/components/machines/page/MachineOfflineNotice');
+        expect(screen.findAllByType(MachineOfflineNotice)).toHaveLength(1);
+        // The page header already says it is offline; the tab says only what that means here.
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.states.offlineTitle', { machine: 'leeroy-mbp' }));
+        expect(screen.getTextContent()).toContain(t('machineStorage.states.offlineReason'));
     });
 
     it('groups a kind’s page the way the machine groups it: stopped long ago first, then recent or running', async () => {
@@ -681,8 +1266,14 @@ describe('MachineStorageTab', () => {
         expect(at('New session')).toBeLessThan(at('Live session'));
     });
 
-    it('shows a person who only uses the machine its totals, never what is inside or its settings', async () => {
+    it('lets a Manage grantee review Machine storage', async () => {
         const { screen } = await mount({ id: 'storage' }, { isShared: true });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-breakdown')).not.toBeNull()); });
+        expect(screen.findByTestId('machine-storage-recipient')).toBeNull();
+    });
+
+    it('shows a person who only uses the machine its totals, never what is inside or its settings', async () => {
+        const { screen } = await mount({ id: 'storage' }, { isShared: true, access: { role: 'use', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-recipient')).not.toBeNull()); });
         const text = screen.getTextContent();
         expect(text).toContain('412 GB free. Happier uses 96 GB of Macintosh HD.');
@@ -692,7 +1283,7 @@ describe('MachineStorageTab', () => {
     });
 
     it('gives a person who only uses the machine their own Session folders and Trash, and their own pile on those pages', async () => {
-        const { screen, setParams } = await mount({ id: 'storage' }, { isShared: true });
+        const { screen, setParams } = await mount({ id: 'storage' }, { isShared: true, access: { role: 'use', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-category-sessionFolders')).not.toBeNull()); });
         expect(screen.findByTestId('machine-storage-category-trash')).not.toBeNull();
         // Everything else stays with the people who manage the machine.
@@ -700,7 +1291,8 @@ describe('MachineStorageTab', () => {
         await act(async () => { screen.pressByTestId('machine-storage-category-trash'); });
         expect(setParams).toHaveBeenCalledWith({ id: 'storage', page: 'category', categoryId: 'trash' });
 
-        const page = await mount({ id: 'storage', page: 'category', categoryId: 'trash' }, { isShared: true }, (rpc) => {
+        const page = await mount({ id: 'storage', page: 'category', categoryId: 'trash' }, { isShared: true,
+            access: { role: 'use', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } }, (rpc) => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, categories: [], pile: { count: 1, freesBytes: 64, droppedSinceLastView: [] } };
             return undefined;
         });
@@ -813,6 +1405,76 @@ describe('MachineStorageTab', () => {
         expect(screen.findByTestId('machine-storage-pile-undo')).toBeNull();
         expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull();
         expect(screen.findByTestId('machine-storage-trash-undo')).not.toBeNull();
+    });
+
+    it('says why Undo was refused when the original place is occupied, offers Put back beside it, and shows where it went', async () => {
+        const entry = { entryId: 'e-old', batchId: 'batch-1', volumeId: 'mac', originalPath: '/Users/leeroy/logs/old.log', title: 'old.log', categoryId: 'logs',
+            size: size(64), movedAt: 1, movedBy: { accountId: 'owner', kind: 'person' }, emptiesAt: null, restorable: true };
+        const restores: Rpc[] = [];
+        const { screen, serverId } = await mount({ id: 'storage' }, {}, (rpc) => {
+            switch (rpc.method) {
+                case RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST: return { revision: 1, sizedAt: SUMMARY.sizedAt, categoryId: 'trash', items: [], trashEntries: [entry] };
+                case RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE: return { batchId: 'batch-1', mode: 'trash', inTrashBytes: 64, freedBytes: 0, trashEntryIds: ['e-old'],
+                    outcomes: [{ itemId: 'log-1', status: 'moved' }] };
+                case RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE: {
+                    restores.push(rpc);
+                    return rpc.payload?.beside
+                        ? { outcomes: [{ entryId: 'e-old', status: 'restored', path: '/Users/leeroy/logs/old (restored).log' }] }
+                        : { outcomes: [{ entryId: 'e-old', status: 'refused', reason: { code: 'destination_occupied' } }] };
+                }
+                default: return undefined;
+            }
+        });
+        const resolution = await resolveServerCredentialAccountScope(serverId);
+        if (resolution.kind !== 'bound') throw new Error('Storage Home must be bound');
+        const scope = { serverId: resolution.scope.serverId, expectedAccountId: resolution.scope.accountId, machineId: 'machine' };
+        await act(async () => { await machineStorageStore.applyPile({ ...scope, mode: 'trash',
+            items: [{ ref: resolved({ itemId: 'log-1', path: '/Users/leeroy/logs/old.log' }) as never, expect: 'expect-log-1', claimedVerdict: 'safe' }] }); });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull()); });
+        expect(screen.findByTestId('machine-storage-restore-recovery')).toBeNull();
+
+        await act(async () => { screen.pressByTestId('machine-storage-pile-undo'); });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-restore-recovery-e-old-beside')).not.toBeNull()); });
+        // The refused item is named, with the reason; the receipt still holds it in Trash.
+        const refused = screen.getTextContent();
+        expect(refused).toContain('old.log');
+        expect(refused).toContain(t('machineStorage.page.putBackOccupied'));
+        expect(refused).toContain('1 item in Trash');
+        expect(restores).toHaveLength(1);
+        expect(restores[0]!.payload).not.toHaveProperty('beside');
+
+        await act(async () => { screen.pressByTestId('machine-storage-restore-recovery-e-old-beside'); });
+        await act(async () => { await vi.waitFor(() => expect(restores).toHaveLength(2)); });
+        expect(restores[1]!.payload).toMatchObject({ entryIds: ['e-old'], beside: true });
+        // Everything is back, so the bar's line is gone; the success says where it went and waits for Done.
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.page.putBackAs', { path: '~/logs/old (restored).log' }))); });
+        expect(screen.findByTestId('machine-storage-restore-recovery-e-old-beside')).toBeNull();
+        expect(screen.findByTestId('machine-storage-pile-undo')).toBeNull();
+        expect(screen.getTextContent()).toContain('old.log');
+        await act(async () => { screen.pressByTestId('machine-storage-restore-recovery-done'); });
+        expect(screen.findByTestId('machine-storage-restore-recovery')).toBeNull();
+    });
+
+    it('names a refused Put back at the top of the Trash page and offers it beside the occupant', async () => {
+        const entry = { entryId: 'e-page', batchId: 'batch-9', volumeId: 'mac', originalPath: '/Users/leeroy/logs/page.log', title: 'page.log', categoryId: 'logs',
+            size: size(64), movedAt: 1, movedBy: { accountId: 'owner', kind: 'person' }, emptiesAt: null, restorable: true };
+        const restores: Rpc[] = [];
+        const { screen } = await mount({ id: 'storage', page: 'category', categoryId: 'trash' }, {}, (rpc) => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return { revision: 1, sizedAt: SUMMARY.sizedAt, categoryId: 'trash', items: [], trashEntries: [entry] };
+            if (rpc.method !== RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE) return undefined;
+            restores.push(rpc);
+            return rpc.payload?.beside
+                ? { outcomes: [{ entryId: 'e-page', status: 'restored', path: '/Users/leeroy/logs/page (restored).log' }] }
+                : { outcomes: [{ entryId: 'e-page', status: 'refused', reason: { code: 'destination_occupied' } }] };
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-trash-e-page-put-back')).not.toBeNull()); });
+        expect(screen.findByTestId('machine-storage-restore-recovery')).toBeNull();
+        await act(async () => { screen.pressByTestId('machine-storage-trash-e-page-put-back'); });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-restore-recovery-e-page-beside')).not.toBeNull()); });
+        expect(screen.getTextContent()).toContain(t('machineStorage.page.putBackOccupied'));
+        await act(async () => { screen.pressByTestId('machine-storage-restore-recovery-e-page-beside'); });
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.page.putBackAs', { path: '~/logs/page (restored).log' }))); });
+        expect(restores.map(call => Boolean(call.payload?.beside))).toEqual([false, true]);
     });
 
     it('tells one count story when the check keeps an item where it is: title, sections and action agree', async () => {
@@ -977,16 +1639,56 @@ describe('MachineStorageTab', () => {
         await act(async () => { sheet.pressByTestId('machine-storage-review-row-wt-live'); });
         await act(async () => { sheet.pressByTestId('machine-storage-review-confirm'); });
         await vi.waitFor(async () => { await act(async () => {}); expect(sheet.getTextContent()).toContain('The session didn’t stop'); });
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        expect(sheet.root.findAllByType(SurfaceStateCard).map(card => card.props.diagnosticCode)).toContain('session_stop_failed');
         expect(holderMetadata.writes).toEqual([]);
         expect(calls.filter(call => call.method === RPC_METHODS.STOP_SESSION)).toHaveLength(1);
         expect(calls.some(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toBe(false);
         expect(close).not.toHaveBeenCalled();
     });
 
+    it.each(['check', 'apply'] as const)('carries the typed pile %s refusal to the review sheet', async (stage) => {
+        const ref = resolved({ itemId: 'pnpm', path: CACHES.items[1]!.path });
+        const pile = { count: 1, freesBytes: 2 * GB, droppedSinceLastView: [] };
+        const { screen } = await mount({ id: 'storage' }, {}, (rpc) => {
+            switch (rpc.method) {
+                case RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET:
+                    return { ...SUMMARY, pile };
+                case RPC_METHODS.DAEMON_STORAGE_PILE_GET:
+                    return { revision: 2, items: [ref], summary: pile };
+                case RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK:
+                    if (stage === 'check') throw new RpcError('Storage policy is unavailable', 'policy_unavailable');
+                    return { items: [{ ref, expect: 'expect-pnpm', verdict: 'safe', reason: { code: 'downloads_again' },
+                        size: size(2 * GB), absorbs: [] }], staying: [], countedOnceBytes: 0, totalFreesBytes: 2 * GB,
+                        trashVolumes: [{ volumeId: 'mac', trashAvailable: true }] };
+                case RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE:
+                    return { ok: false, errorCode: 'project_setup_step_failed', error: 'Cleanup failed',
+                        details: { kind: 'finiteCommand', phase: 'teardown', step: 0, exitCode: 7, signal: null } };
+                default:
+                    return undefined;
+            }
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull());
+        await act(async () => { screen.pressByTestId('machine-storage-pile-review'); });
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as {
+            component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown>;
+        };
+        const close = vi.fn();
+        const sheet = await renderScreen(<shown.component {...shown.props} onClose={close} />);
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        if (stage === 'apply') {
+            await vi.waitFor(() => expect(sheet.findByTestId('machine-storage-review-confirm')).not.toBeNull());
+            await act(async () => { sheet.pressByTestId('machine-storage-review-confirm'); });
+        }
+        expect(close).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(sheet.root.findAllByType(SurfaceStateCard)
+            .map(card => card.props.diagnosticCode)).toContain(stage === 'check' ? 'policy_unavailable' : 'project_setup_step_failed'));
+    });
+
     it('lists a scanned folder in the whole-disk table with its honest marks and draws the same level as a Map', async () => {
         const node = (nodeId: string, parentId: string, bytes: number, extra: Record<string, unknown> = {}) => ({ nodeId, parentId, name: nodeId.split('/').pop(),
             kind: 'folder', size: size(bytes), logicalBytes: bytes, items: 12, changedAt: 1, deltaSincePrevious: 0,
-            flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0, ...extra });
+            verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0, ...extra });
         const scan = { scanId: 'scan-1', target: { volumeId: 'mac' }, status: 'complete', progress: { sizedBytes: 582 * GB, usedBytes: 582 * GB, items: 10 },
             startedAt: 1, finishedAt: 2, previousScanAt: Date.UTC(2026, 9, 7), unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
             fullDiskAccess: { state: 'granted', binary: { name: 'happier-support', path: '/x' } } };
@@ -996,7 +1698,7 @@ describe('MachineStorageTab', () => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: scan, coverage: [], nodes: [
                 node('/Users', '/', 318 * GB), node('/Applications', '/', 86 * GB),
-                node('/System', '/', 62 * GB, { flags: { happier: false, protection: 'forbidden', atLeast: false, inUse: false } }),
+                node('/System', '/', 62 * GB, { verdict: 'forbidden', collectable: false, flags: { happier: false, protection: 'forbidden', atLeast: false, inUse: false } }),
                 node('/Volumes/Work', '/', 0, { kind: 'mount' }),
             ] };
             return undefined;
@@ -1049,7 +1751,7 @@ describe('MachineStorageTab', () => {
     it('says a lower bound once on a phone row and gives an unsized folded row no figure', async () => {
         const node = (nodeId: string, bytes: number, extra: Record<string, unknown> = {}) => ({ nodeId, parentId: '/', name: nodeId.split('/').pop(),
             kind: 'folder', size: size(bytes), logicalBytes: bytes, items: 12, changedAt: 1,
-            flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0, ...extra });
+            verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0, ...extra });
         const scan = { scanId: 'scan-2', target: { volumeId: 'mac' }, status: 'complete', progress: { sizedBytes: 5 * GB, usedBytes: 5 * GB, items: 10 },
             startedAt: 1, finishedAt: 2, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
             fullDiskAccess: { state: 'granted', binary: { name: 'happier-support', path: '/x' } } };
@@ -1057,8 +1759,8 @@ describe('MachineStorageTab', () => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } };
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: scan, coverage: [], nodes: [
-                node('/yarn', 4 * GB, { flags: { happier: false, protection: 'none', atLeast: true, inUse: false } }),
-                node('/small', 0, { kind: 'small-items', items: 3, flags: { happier: false, protection: 'none', atLeast: true, inUse: false } }),
+                node('/yarn', 4 * GB, { verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: true, inUse: false } }),
+                node('/small', 0, { kind: 'small-items', items: 3, verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: true, inUse: false } }),
             ] };
             return undefined;
         };
@@ -1074,25 +1776,6 @@ describe('MachineStorageTab', () => {
         // The table keeps the words beside its figure.
         const table = await mount({ id: 'storage', view: 'disk' }, {}, answer);
         await act(async () => { await vi.waitFor(() => expect(table.screen.getTextContent()).toContain('at least this much')); });
-    });
-
-    it('says "in use" once on a Keep row whose reason is already that it is in use', async () => {
-        const node = { nodeId: '/yarn', parentId: '/', name: 'yarn', kind: 'folder', size: size(4 * GB), logicalBytes: 4 * GB, items: 12, changedAt: 1,
-            flags: { happier: false, protection: 'keep', atLeast: false, inUse: true }, reason: { code: 'in_use' }, childCount: 0 };
-        const scan = { scanId: 'scan-3', target: { volumeId: 'mac' }, status: 'complete', progress: { sizedBytes: 5 * GB, usedBytes: 5 * GB, items: 10 },
-            startedAt: 1, finishedAt: 2, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
-            fullDiskAccess: { state: 'granted', binary: { name: 'happier-support', path: '/x' } } };
-        const { screen } = await mount({ id: 'storage', view: 'disk' }, {}, (rpc) => {
-            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } };
-            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
-            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: scan, coverage: [], nodes: [node] };
-            return undefined;
-        });
-        await vi.waitFor(async () => {
-            await act(async () => {});
-            expect(screen.getTextContent()).toContain('Keep · in use');
-        }, { timeout: 5000 });
-        expect(screen.getTextContent().match(/in use/giu)).toHaveLength(1);
     });
 
     it('names a folder scan’s target in the path before its first page arrives, with no whole-disk figure', async () => {
@@ -1119,6 +1802,42 @@ describe('MachineStorageTab', () => {
         expect(screen.getTextContent()).not.toContain(t('machineStorage.disk.volumeMeta', {
             used: formatMachineBytes(994 * GB - 412 * GB, 'storage'), total: formatMachineBytes(994 * GB, 'storage') }));
     });
+    it('says which scan stopped and offers only Resume, never a "Scanned" age for a scan that didn’t finish', async () => {
+        const stopped: DiskScanStateV1 = { scanId: 'folder-scan', target: { folderPath: '/Users/leeroy/.cache' }, status: 'interrupted', startedAt: 3, finishedAt: 4,
+            progress: { sizedBytes: 2 * GB, usedBytes: 0, items: 9 },
+            unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'happier-support', path: '/x' } } };
+        const { screen } = await mount({ id: 'storage', view: 'disk' }, { metadata: { ...machine().metadata!,
+            resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [stopped] } };
+            if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: stopped, coverage: [], nodes: [] };
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
+            return undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-stopped')).not.toBeNull()); });
+        const text = screen.getTextContent();
+        expect(text).toContain('.cache didn’t finish.');
+        expect(text).not.toContain('whole-disk');
+        expect(screen.findByTestId('machine-storage-scan-freshness')).toBeNull();
+    });
+    it('says a scanned folder could not be read, with Try again, instead of calling it empty', async () => {
+        const scan: DiskScanStateV1 = { scanId: 'folder-scan', target: { folderPath: '/Users/leeroy/.cache' }, status: 'complete', startedAt: 3, finishedAt: 4,
+            progress: { sizedBytes: 2 * GB, usedBytes: 0, items: 9 },
+            unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'happier-support', path: '/x' } } };
+        // A failed read, and a read the Machine answers without the scan the summary lists (it no longer knows it).
+        for (const read of [() => Promise.reject(new Error('no answer')), () => ({ state: null, nodes: [], coverage: [] })]) {
+            const { screen } = await mount({ id: 'storage', view: 'disk' }, { metadata: { ...machine().metadata!,
+                resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, ({ method }) => {
+                if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } };
+                if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return read();
+                if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
+                return undefined;
+            });
+            await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-disk-list-unreadable')).not.toBeNull(); });
+            expect(screen.getTextContent()).not.toContain(t('machineStorage.disk.emptyLevel'));
+        }
+    });
     it('identifies the selected scan folder and its own allocation in List, Map and Rings', async () => {
         const folder = '/Users/leeroy/Development/archive';
         const scan = { scanId: 'folder-scan', target: { folderPath: folder }, status: 'complete',
@@ -1128,7 +1847,7 @@ describe('MachineStorageTab', () => {
         const previousVolumeScan = { ...scan, scanId: 'previous-volume-scan', target: { volumeId: 'mac' }, startedAt: 1 };
         const diskNode = (nodeId: string, parentId: string, bytes: number) => ({ nodeId, parentId,
             name: nodeId.split('/').pop()!, kind: 'folder', size: size(bytes), logicalBytes: bytes,
-            items: 2, changedAt: 1, flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 1 });
+            items: 2, changedAt: 1, verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 1 });
         const { screen } = await mount({ id: 'storage', view: 'disk' }, {}, ({ method, payload }) => {
             if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [
                 previousVolumeScan, scan,
@@ -1156,7 +1875,7 @@ describe('MachineStorageTab', () => {
             startedAt: 1, finishedAt: 2, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
             fullDiskAccess: { state: 'granted', binary: { name: 'happier-support', path: '/x' } } };
         const projects = { nodeId: '/Users/leeroy/projects', parentId: '/', name: 'projects', kind: 'folder', size: size(40 * GB), logicalBytes: 40 * GB,
-            items: 12, changedAt: 1, flags: { happier: false, protection: 'keep', atLeast: false, inUse: false }, childCount: 0,
+            items: 12, changedAt: 1, verdict: 'keep', collectable: true, flags: { happier: false, protection: 'keep', atLeast: false, inUse: false }, childCount: 0,
             reason: { code: 'contains', detail: { what: 'main_checkout' } }, loses: [{ code: 'changed_files', detail: { count: 3 } }] };
         const sets: Rpc[] = [];
         const { screen } = await mount({ id: 'storage', view: 'disk' }, {}, (rpc) => {
@@ -1214,7 +1933,164 @@ describe('MachineStorageTab', () => {
         expect(calls.find(call => call.method === RPC_METHODS.DAEMON_STORAGE_SCAN_START)?.payload).toMatchObject({ target: { folderPath: '/Users/leeroy' } });
     });
 
-    it('says why a scan did not start and clears the line when Try again starts it', async () => {
+    it.each(['complete', 'cancelled'] as const)('keeps Choose a folder and the shortcuts reachable on a %s scan, and starts the new target', async status => {
+        const scan = DiskScanStateV1Schema.parse({ scanId: 'retained', target: { folderPath: '/Users/leeroy/old' }, status, startedAt: 1, finishedAt: 2,
+            progress: { sizedBytes: 4096, items: 3 }, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'fixture', path: '/fixture' } } });
+        const starts: Rpc[] = [];
+        folderChooser.open.mockResolvedValueOnce('/Users/leeroy/other');
+        const base = machine();
+        const { screen } = await mount({ id: 'storage', view: 'disk' }, { metadata: { ...base.metadata!,
+            resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, (rpc) => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: scan, coverage: [], nodes: [] };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_START) { starts.push(rpc); return { ...scan, scanId: 'next', target: rpc.payload?.target }; }
+            return undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-folder')).not.toBeNull()); });
+        // The first-scan invitation is gone; the entry points stay because the page can still start a scan.
+        expect(screen.findByTestId('machine-storage-disk-invite')).toBeNull();
+        await act(async () => { screen.pressByTestId('machine-storage-disk-folder'); });
+        await act(async () => { await vi.waitFor(() => expect(starts).toHaveLength(1)); });
+        expect(starts[0]!.payload).toMatchObject({ target: { folderPath: '/Users/leeroy/other' } });
+        await act(async () => { screen.pressByTestId('machine-storage-disk-shortcut-0'); });
+        await act(async () => { await vi.waitFor(() => expect(starts).toHaveLength(2)); });
+        expect(starts[1]!.payload).toMatchObject({ target: { folderPath: '/Users/leeroy' } });
+    });
+
+    describe('Scan another folder follows the new scan (RV-A2-F1)', () => {
+        const scanState = (extra: Record<string, unknown>) => DiskScanStateV1Schema.parse({ status: 'complete', startedAt: 1, finishedAt: 2,
+            progress: { sizedBytes: 4096, items: 3 }, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'fixture', path: '/fixture' } }, ...extra });
+        const folder = (nodeId: string, parentId: string) => ({ nodeId, parentId, name: nodeId.split('/').pop(), kind: 'folder', size: size(4096), logicalBytes: 4096,
+            items: 1, changedAt: 1, deltaSincePrevious: 0, verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0 });
+        /** A daemon holding the scans it started: a read of a node answers only for the scan that has it. */
+        function daemon(retained: DiskScanStateV1, nodesByScan: Readonly<Record<string, ReadonlyArray<ReturnType<typeof folder>>>>, refuse = false) {
+            const scans = [retained];
+            const reads: Array<{ scanId?: string; nodeId?: string }> = [];
+            const starts: Rpc[] = [];
+            const answer = (rpc: Rpc) => {
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans } };
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_START) {
+                    starts.push(rpc);
+                    if (refuse) return { ok: false, errorCode: 'storage_scan_unavailable', error: 'Scan unavailable' };
+                    if (rpc.payload?.resume === true) {
+                        const resumed = scanState({ ...retained, status: 'running', finishedAt: undefined });
+                        scans[0] = resumed;
+                        return resumed;
+                    }
+                    const started = scanState({ scanId: 'next', target: rpc.payload?.target, startedAt: 5, finishedAt: 6 });
+                    scans.push(started);
+                    return started;
+                }
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) {
+                    const payload = rpc.payload as { scanId?: string; view?: { nodeId?: string } };
+                    const scanId = payload.scanId ?? '';
+                    reads.push({ scanId, nodeId: payload.view?.nodeId });
+                    const all = nodesByScan[scanId] ?? [];
+                    const level = payload.view?.nodeId ? all.filter(node => node.parentId === payload.view?.nodeId) : all.filter(node => node.parentId === '/');
+                    return { state: scans.find(scan => scan.scanId === scanId) ?? scans[0], coverage: [], nodes: level };
+                }
+                return undefined;
+            };
+            return { answer, reads, starts };
+        }
+        const enabled = () => ({ metadata: { ...machine().metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } });
+        const retainedFolder = scanState({ scanId: 'retained', target: { folderPath: '/Users/leeroy/old' } });
+
+        it.each([
+            ['the folder picker', 'machine-storage-disk-folder'],
+            ['a shortcut', 'machine-storage-disk-shortcut-0'],
+        ])('shows the new scan\'s folders after %s starts it from a drilled folder', async (_label, control) => {
+            const d = daemon(retainedFolder, {
+                retained: [folder('/Users/leeroy/old/sub', '/')],
+                next: [folder('/Users/leeroy/other/docs', '/')],
+            });
+            folderChooser.open.mockResolvedValueOnce('/Users/leeroy/other');
+            const { screen } = await mount({ id: 'storage', view: 'disk', nodeId: '/Users/leeroy/old/sub' }, enabled(), d.answer, true);
+            await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(control)).not.toBeNull()); });
+            await act(async () => { screen.pressByTestId(control); });
+            await act(async () => { await vi.waitFor(() => expect(d.reads.some(read => read.scanId === 'next')).toBe(true)); });
+            // The new scan is read from its own root, never from the folder the old scan was opened at.
+            expect(d.reads.filter(read => read.scanId === 'next').every(read => read.nodeId === undefined)).toBe(true);
+            await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-row-/Users/leeroy/other/docs')).not.toBeNull()); });
+        });
+
+        it('shows the new scan\'s folders after a folder is chosen from an explicitly selected volume', async () => {
+            const volumeScan = scanState({ scanId: 'retained', target: { volumeId: 'work' } });
+            const d = daemon(volumeScan, { retained: [folder('/Volumes/Work/media', '/')], next: [folder('/Users/leeroy/other/docs', '/')] });
+            folderChooser.open.mockResolvedValueOnce('/Users/leeroy/other');
+            const { screen } = await mount({ id: 'storage', view: 'disk', volumeId: 'work' }, enabled(), d.answer, true);
+            await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-folder')).not.toBeNull()); });
+            await act(async () => { screen.pressByTestId('machine-storage-disk-folder'); });
+            await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-row-/Users/leeroy/other/docs')).not.toBeNull()); });
+        });
+
+        it('keeps the current address when the start is refused, and when the same scan is resumed', async () => {
+            const refused = daemon(retainedFolder, { retained: [folder('/Users/leeroy/old/sub', '/')] }, true);
+            folderChooser.open.mockResolvedValueOnce('/Users/leeroy/other');
+            const first = await mount({ id: 'storage', view: 'disk', nodeId: '/Users/leeroy/old/sub' }, enabled(), refused.answer);
+            await act(async () => { await vi.waitFor(() => expect(first.screen.findByTestId('machine-storage-disk-folder')).not.toBeNull()); });
+            await act(async () => { first.screen.pressByTestId('machine-storage-disk-folder'); });
+            await act(async () => { await vi.waitFor(() => expect(first.screen.findByTestId('machine-storage-disk-start-failed')).not.toBeNull()); });
+            expect(first.setParams).not.toHaveBeenCalled();
+            // Resume continues the scan being looked at, so it stays where the person was.
+            const stopped = scanState({ scanId: 'retained', target: { folderPath: '/Users/leeroy/old' }, status: 'cancelled' });
+            const resumable = daemon(stopped, { retained: [folder('/Users/leeroy/old/sub', '/')] });
+            const second = await mount({ id: 'storage', view: 'disk', nodeId: '/Users/leeroy/old/sub' }, enabled(), resumable.answer);
+            await act(async () => { await vi.waitFor(() => expect(second.screen.findByTestId('machine-storage-disk-resume')).not.toBeNull()); });
+            await act(async () => { second.screen.pressByTestId('machine-storage-disk-resume'); });
+            await act(async () => { await vi.waitFor(() => expect(resumable.starts).toHaveLength(1)); });
+            expect(resumable.starts[0]!.payload).toMatchObject({ target: stopped.target, resume: true });
+            await act(async () => { await vi.waitFor(() => expect(resumable.reads.some(read => read.scanId === 'retained'
+                && read.nodeId === '/Users/leeroy/old/sub')).toBe(true)); });
+            expect(second.setParams).not.toHaveBeenCalled();
+        });
+    });
+
+    it.each([[0, 'stoppedBodyNone'], [4096, 'stoppedBody']] as const)('says only that resuming continues when %i bytes were sized on a stopped scan (%s)', async (sizedBytes, key) => {
+        const scan = DiskScanStateV1Schema.parse({ scanId: 'stopped', target: { folderPath: '/Users/leeroy/old' }, status: 'cancelled', startedAt: 1, finishedAt: 2,
+            progress: { sizedBytes, items: 0 }, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'fixture', path: '/fixture' } } });
+        const base = machine();
+        const { screen } = await mount({ id: 'storage', view: 'disk' }, { metadata: { ...base.metadata!,
+            resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, (rpc) => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: scan, coverage: [], nodes: [] };
+            return undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-stopped')).not.toBeNull()); });
+        const text = screen.getTextContent();
+        expect(text).toContain(key === 'stoppedBody' ? t('machineStorage.disk.stoppedBody', { sized: formatMachineBytes(sizedBytes, 'storage') }) : t('machineStorage.disk.stoppedBodyNone'));
+        // Nothing sized is no figure at all, never "The 0 B already sized".
+        if (sizedBytes === 0) expect(text).not.toContain(formatMachineBytes(0, 'storage'));
+    });
+
+    it('keeps the entry points on a running scan but off: the machine scans one folder at a time', async () => {
+        const scan = DiskScanStateV1Schema.parse({ scanId: 'retained', target: { folderPath: '/Users/leeroy/old' }, status: 'running', startedAt: 1,
+            progress: { sizedBytes: 4096, items: 3 }, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'fixture', path: '/fixture' } } });
+        const starts: Rpc[] = [];
+        const base = machine();
+        const { screen } = await mount({ id: 'storage', view: 'disk' }, { metadata: { ...base.metadata!,
+            resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, (rpc) => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: scan, coverage: [], nodes: [] };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_START) { starts.push(rpc); return scan; }
+            return undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-folder')).not.toBeNull()); });
+        expect(screen.getTextContent()).toContain(t('machineStorage.disk.scanAnotherWaiting'));
+        for (const id of ['machine-storage-disk-folder', 'machine-storage-disk-shortcut-0']) {
+            expect(screen.findByTestId(id)!.props.accessibilityState).toMatchObject({ disabled: true });
+        }
+        expect(starts).toEqual([]);
+    });
+
+    it.each(['unavailable', 'permission'] as const)('says why a scan did not start (%s) and clears the line when Try again starts it', async failure => {
         const starts: Rpc[] = [];
         const running = DiskScanStateV1Schema.parse({ scanId: 'scan', target: { folderPath: '/Users/leeroy' }, status: 'running', startedAt: 100,
             progress: { sizedBytes: 0, items: 0 }, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
@@ -1224,6 +2100,9 @@ describe('MachineStorageTab', () => {
             resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } }, (rpc) => {
             if (rpc.method !== RPC_METHODS.DAEMON_STORAGE_SCAN_START) return undefined;
             starts.push(rpc);
+            if (starts.length === 1 && failure === 'permission') throw new RpcError('EACCES: denied /private/storage', 'storage_permission_denied', {
+                phase: 'storage.owner', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null,
+            });
             return starts.length === 1 ? { ok: false, errorCode: 'storage_scan_unavailable', error: 'Scan unavailable' } : running;
         });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-shortcut-0')).not.toBeNull()); });
@@ -1233,7 +2112,15 @@ describe('MachineStorageTab', () => {
         // The invitation stays: the page is still the one that can start a scan.
         expect(screen.findByTestId('machine-storage-disk-invite')).not.toBeNull();
         expect(screen.getTextContent()).toContain(t('machineStorage.disk.startFailed.title'));
-        expect(screen.getTextContent()).toContain(t('machineStorage.disk.startFailed.generic'));
+        if (failure === 'permission') {
+            expect(screen.getTextContent()).toContain(t('machineStorage.states.permissionDeniedReason'));
+            expect(screen.getTextContent()).toContain(t('machineStorage.states.permissionDeniedRemedy'));
+            expect(screen.getTextContent()).not.toContain('/private/storage');
+            await act(async () => { screen.pressByTestId('machine-storage-disk-start-failed-details-toggle'); });
+            expect(screen.getTextContent()).toContain('storage_permission_denied');
+            expect(screen.getTextContent()).toContain('storage.owner');
+            expect(screen.getTextContent()).toContain('EACCES');
+        } else expect(screen.getTextContent()).toContain(t('machineStorage.disk.startFailed.generic'));
         expect(screen.findByTestId('machine-storage-disk-start-turn-on')).toBeNull();
         await act(async () => { screen.pressByTestId('machine-storage-disk-start-retry'); });
         await act(async () => { await vi.waitFor(() => expect(starts).toHaveLength(2)); });
@@ -1318,7 +2205,7 @@ describe('MachineStorageTab', () => {
             fullDiskAccess: { state: 'not_applicable', binary: { name: 'happier-support', path: '/x' } } };
         const diskNode = (nodeId: string, parentId: string, bytes: number) => ({ nodeId, parentId, name: nodeId.split('/').pop(),
             kind: 'folder', size: size(bytes), logicalBytes: bytes, items: 1, changedAt: 1,
-            flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 1 });
+            verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 1 });
         const { screen } = await mount({ id: 'storage', view: 'disk' }, {}, ({ method }) => {
             if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return HappierStorageSummaryV1Schema.parse({ ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } });
             if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
@@ -1343,7 +2230,7 @@ describe('MachineStorageTab', () => {
     it('copies a scanned item’s exact machine path from its row actions, and offers none for folded space', async () => {
         const node = (nodeId: string, parentId: string, bytes: number, extra: Record<string, unknown> = {}) => ({ nodeId, parentId, name: nodeId.split('/').pop(),
             kind: 'folder', size: size(bytes), logicalBytes: bytes, items: 12, changedAt: 1, deltaSincePrevious: 0,
-            flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0, ...extra });
+            verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false }, childCount: 0, ...extra });
         const scan = { scanId: 'scan-1', target: { volumeId: 'mac' }, status: 'complete', progress: { sizedBytes: 582 * GB, usedBytes: 582 * GB, items: 10 },
             startedAt: 1, finishedAt: 2, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
             fullDiskAccess: { state: 'granted', binary: { name: 'happier-support', path: '/x' } } };
@@ -1369,7 +2256,7 @@ describe('MachineStorageTab', () => {
         const { screen, serverId } = await mount({ id: 'storage', view: 'disk' });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-invite')).not.toBeNull()); });
         await act(async () => {
-            storage.setState({ machineListByServerId: { [serverId]: [machine({ active: false, activeAt: Date.now() - 60 * 60_000 })] } });
+            await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine({ active: false, activeAt: Date.now() })]);
         });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-offline')).not.toBeNull()); });
         expect(screen.findByTestId('machine-storage-disk-invite')).toBeNull();
@@ -1381,18 +2268,22 @@ describe('MachineStorageTab', () => {
             { categoryId: 'trash' as const, size: size(34.5 * GB), canGoBytes: 0, count: 6, detailFacts: {} }],
             trash: { count: 6, allocatedBytes: 34.5 * GB, emptiesNextAt: Date.UTC(2026, 9, 17) } };
         const calls: Rpc[] = [];
+        const { ModalProvider } = modal.current!.module;
         const { screen } = await mount({ id: 'storage' }, {}, (rpc) => {
             calls.push(rpc);
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return withTrash;
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY) return { outcomes: [], freedBytes: 34.5 * GB };
             return undefined;
-        });
+        }, false, null, page => <ModalProvider>{page}</ModalProvider>);
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-category-trash-empty')).not.toBeNull(); });
         await act(async () => { screen.pressByTestId('machine-storage-category-trash-empty'); });
-        await act(async () => { await vi.waitFor(() => expect(modal.current!.spies.confirm).toHaveBeenCalled()); });
+        await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-reject')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('approvals.irreversibleNote'));
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-reject');
         expect(calls.some(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY)).toBe(false);
-        modal.current!.spies.confirm.mockResolvedValueOnce(true);
         await act(async () => { screen.pressByTestId('machine-storage-category-trash-empty'); });
+        await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
         await act(async () => { await vi.waitFor(() => expect(calls.some(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY)).toBe(true)); });
     });
 

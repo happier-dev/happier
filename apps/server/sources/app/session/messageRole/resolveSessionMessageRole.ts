@@ -1,4 +1,4 @@
-import { SessionMessageRoleSchema, type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { SESSION_MESSAGE_ROLES, type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { sessionMessageRoleMismatchCounter } from "@/app/monitoring/metrics/sessionWriteMetrics";
 import { warn } from "@/utils/logging/log";
 
@@ -18,9 +18,12 @@ export type ResolveSessionMessageRoleResult = Readonly<{
     mismatch: SessionMessageRoleMismatch | null;
 }>;
 
+const SESSION_MESSAGE_ROLE_SET: ReadonlySet<unknown> = new Set(SESSION_MESSAGE_ROLES);
+
 export function parseSessionMessageRole(value: unknown): SessionMessageRole | null {
-    const parsed = SessionMessageRoleSchema.safeParse(value);
-    return parsed.success ? parsed.data : null;
+    return typeof value === 'string' && SESSION_MESSAGE_ROLE_SET.has(value)
+        ? (value as SessionMessageRole)
+        : null;
 }
 
 function derivePlainMessageRole(content: SessionMessageRoleContent): SessionMessageRole | null {

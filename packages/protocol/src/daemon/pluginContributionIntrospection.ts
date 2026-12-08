@@ -1,6 +1,6 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { PluginJsonValueV2Schema } from '../plugins/contributions/publicTypes.js';
 import {
@@ -102,6 +102,15 @@ export const PluginDiagnosticRecordV1Schema = lazyZodSchema(() => z.strictObject
   ]),
 }));
 export type PluginDiagnosticRecordV1 = z.infer<typeof PluginDiagnosticRecordV1Schema>;
+
+export function mapPluginSourceToDiagnosticSource(
+  source: Readonly<{ kind: string; devWatch?: boolean }>,
+): PluginDiagnosticRecordV1['plugin']['source'] {
+  if (source.kind === 'bundled') return 'bundled';
+  if (source.kind === 'archive') return 'archive';
+  if (source.kind === 'package' || source.kind === 'marketplace') return 'npm';
+  return source.devWatch === true ? 'development' : 'localPath';
+}
 
 /**
  * Static presentation is projection evidence, not a UI catalog. It is present

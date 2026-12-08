@@ -1,11 +1,16 @@
-import { reconcileSessionRequestProjection } from '../sessionTupleApplyCurrentness';
-import { reconcileSessionLifecycleProjection } from '../sessionLifecycleProjection';
+import { sessionRuntimeScheduledWakesEqual } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import type { MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { classifySessionTupleApplyCurrentness, reconcileSessionRequestProjection, reconcileSessionTupleProjection, sessionTupleProjectionFields } from '../sessionTupleApplyCurrentness';
+import { reconcileSessionLifecycleProjection, sessionLifecycleProjectionFields } from '../sessionLifecycleProjection';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import type { SessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
-import type { SessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { areSessionBotFacesEqual, type SessionBotV1, type SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import {
     hasUnreadActivityForSessionViewer,
     isSessionPersonallyTrackedForViewer,
@@ -14,30 +19,35 @@ import {
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { AgentState, Metadata } from '@happier-dev/session-core/state';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { projectSessionDisplayV1, SessionSharedMetadataV1Schema,
-    type SessionSemanticDisplayV1, type SessionUsageLimitRecoveryDisplayV1 } from '@happier-dev/protocol';
+import { projectSessionDisplayV1,
+    type SessionSemanticDisplayV1} from '@happier-dev/protocol/sessions';
+import { SessionSharedMetadataV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { type SessionUsageLimitRecoveryDisplayV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { projectSessionWorkDisplayV1, type SessionWorkDisplayV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { parseSessionAgentActivityHeadlineV1, type SessionAgentActivityHeadlineV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionWorkflowActivityHeadlineV1Schema, type SessionWorkflowActivityHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
-import { SessionGuardStateV1StoredSchema } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import {
+    SessionGuardStateV1StoredSchema,
+    type SessionGuardNoticeStateV1,
+    type SessionGuardStateV1,
+} from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import type { ExternalAgentObservationSnapshotV1 } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
-import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { compareSessionMetadataRevisions, readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
+import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isSessionListRenderableOwnerProjection } from './sessionListRenderableSessionProjection';
 import { computeHasUnreadActivity } from "@happier-dev/session-core/messages";
 import type { Message } from "@happier-dev/session-core/messages";
-import { deriveExternalSessionAttentionHasUnread } from '@/sync/domains/session/external/readExternalSessionAttention';
-import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
+import { deriveExternalSessionAttentionHasUnread, type ExternalSessionAttention } from '@/sync/domains/session/external/readExternalSessionAttention';
+import { readExternalSessionLink, type ExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import {
     deriveLatestPendingRequestObservedAtFromSession,
-    derivePendingRequestFlagsFromAgentState,
     derivePendingRequestFlagsFromSession,
-    readPendingRequestFactsFromSession,
     type TranscriptRequestStatesCache,
 } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import {
@@ -57,10 +67,12 @@ import { resolveSessionProjectGroupingKeyParts } from './sessionListProjectGroup
 import { readSessionPresentationCompletedRequests } from '../presentation/readSessionPresentationCompletedRequests';
 import { readSessionPresentationAgentId } from '../presentation/readSessionPresentationAgentId';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { readSessionRequestCoverage } from '../pending/readSessionRequestCoverage';
 import { buildBackendTargetKeyV2, type BackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import {
     areSessionListRenderableExternalSessionIdentitiesEqual,
     areSessionListRenderableMetadataComparisonsEqual,
+    areSessionListTurnProgressValuesEqual,
     areSessionListWorkspaceLocationsEqual,
     readSessionListRenderableMetadataComparison,
     readSessionListRenderableMetadataComparisonFromRenderable,
@@ -73,8 +85,14 @@ import {
     resolveSessionRuntimePresenceFields,
 } from '../attention/runtimePresentation';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '../readSessionOwnerMetadataView';
+import { decideSessionImageInputAvailability, type SessionImageInputAvailability } from '../media/sessionImageInputAvailability';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
-import { SESSION_LIST_DOCUMENT_ADMISSION, areSessionListDocumentAdmissionsEqual,
+import { selectOldestPendingRequest } from '@happier-dev/session-core/pending';
+import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import { createCollectionSessionRequestIdentity, areCollectionSessionRequestIdentitiesEqual,
+    type CollectionSessionRequestIdentity } from '@/components/ui/lists/collection/collectionRequestRef';
+import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { SESSION_LIST_DOCUMENT_ADMISSION, areSessionListDocumentAdmissionsEqual, hasNewerObservedSessionMetadata,
     type SessionListDocumentAdmission } from '../sessionDocumentAdmission';
 export { SESSION_LIST_DOCUMENT_ADMISSION, areSessionListDocumentAdmissionsEqual,
     type SessionListDocumentAdmission } from '../sessionDocumentAdmission';
@@ -82,15 +100,19 @@ export { SESSION_LIST_DOCUMENT_ADMISSION, areSessionListDocumentAdmissionsEqual,
 export { derivePendingRequestFlagsFromAgentState } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
 export interface SessionListRenderableMetadata {
+    work?: import('@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1').SessionOwnerDisplayV1['work'];
+    sessionTurnProgressV1?: SessionSemanticDisplayV1['shared']['sessionTurnProgressV1'];
     sessionUsageLimitRecoveryV1?: SessionUsageLimitRecoveryV1 | SessionUsageLimitRecoveryDisplayV1 | null;
     /** Process lifecycle fact, retained for the shared status presenter. */
     lifecycleState?: string;
+    lifecycleStateReason?: SessionLifecycleStateReason;
     projectId?: string | null;
     workspaceId?: string | null;
     sessionWorkspaceLocationV1?: SessionWorkspaceLocationV1 | null;
     /** Owner-private last observed branch: missing is unavailable, null is detached. */
     branch?: string | null;
     bot?: SessionBotV1;
+    botFace?: SessionBotFaceV1;
     name?: string;
     summaryText?: string | null;
     path: string;
@@ -100,6 +122,8 @@ export interface SessionListRenderableMetadata {
     flavor?: string | null;
     externalSessionV1?: SessionListRenderableExternalSessionIdentity | null;
     externalAgentObservationV1?: ExternalAgentObservationSnapshotV1 | null;
+    /** Legacy linked-session unread inputs needed after lifecycle reconciliation. */
+    externalSessionAttentionV1?: (Readonly<{ v: 1 }> & ExternalSessionAttention) | null;
     readStateV1?: {
         v: 1;
         sessionSeq: number;
@@ -107,6 +131,7 @@ export interface SessionListRenderableMetadata {
         updatedAt: number;
     } | null;
     hiddenSystemSession?: boolean;
+    systemSessionKind?: 'voice_custody';
     /** The no-folder marker, carried so the one classifier (`readSessionDirectoryKind`) reads rows too. */
     sessionDirectoryV1?: Readonly<{ v: 1; kind: 'managed' }> | null;
     terminalControlServiceabilityV1?: {
@@ -129,12 +154,17 @@ export type SessionListGuardState =
 export function readSessionListGuardState(raw: unknown): SessionListGuardState | null {
     if (raw === undefined || raw === null) return null;
     const parsed = SessionGuardStateV1StoredSchema.safeParse(raw);
-    if (!parsed.success) return null;
-    if (parsed.data.kind === 'stopping') return { kind: 'stopping', stopAt: parsed.data.stopAt, rule: parsed.data.rule };
-    if (parsed.data.kind === 'stopped') {
-        return { kind: 'stopped', at: parsed.data.at, rule: parsed.data.rule,
-            ...(parsed.data.idleMs === undefined ? {} : { idleMs: parsed.data.idleMs }),
-            ...(parsed.data.freedBytes === undefined ? {} : { freedBytes: parsed.data.freedBytes }) };
+    return parsed.success ? projectSessionListGuardState(parsed.data) : null;
+}
+
+export function projectSessionListGuardState(
+    state: SessionGuardStateV1 | SessionGuardNoticeStateV1 | null | undefined,
+): SessionListGuardState | null {
+    if (state?.kind === 'stopping') return { kind: 'stopping', stopAt: state.stopAt, rule: state.rule };
+    if (state?.kind === 'stopped') {
+        return { kind: 'stopped', at: state.at, rule: state.rule,
+            ...(state.idleMs === undefined ? {} : { idleMs: state.idleMs }),
+            ...(state.freedBytes === undefined ? {} : { freedBytes: state.freedBytes }) };
     }
     return null;
 }
@@ -145,6 +175,8 @@ export interface SessionListRenderableSession {
     forkV1?: NonNullable<SessionSemanticDisplayV1['owner']>['forkV1'];
     /** Admitted canonical Agent target; memory only, never a wire or warm-cache field. */
     agentTargetKey?: BackendTargetKeyV2 | null;
+    /** Owner-projected image admission for demand-only choosers across Homes. */
+    imageInputAvailability?: SessionImageInputAvailability;
     /**
      * Owner-readable compact Agent roster. This is deliberately a parsed
      * projection rather than raw owner metadata so the concurrently cached,
@@ -165,6 +197,9 @@ export interface SessionListRenderableSession {
     id: string;
     /** Qualified memory-only source; never serialized by wire or warm-cache mappers. */
     serverId?: string;
+    /** Accepted relationship remains available independently of private metadata. */
+    projectKey?: string | null;
+    botPausedAt?: number | null;
     seq: number;
     createdAt: number;
     updatedAt: number;
@@ -176,17 +211,20 @@ export interface SessionListRenderableSession {
     pendingCount?: number;
     pendingBlockedCount?: number;
     pendingActivationAuthorization?: PendingActivationAuthorizationV1 | null;
+    pendingActivationFailureDetails?: PendingActivationFailureDetailsV1 | null;
     lastViewedSessionSeq?: number | null;
     unreadSince?: number | null;
     viewer?: SessionViewerProjectionV1;
     latestTurnId?: string | null;
     latestTurnStatus?: PrimaryTurnStatusV1 | null;
     latestTurnStatusObservedAt?: number | null;
+    lifecycleStateReason?: MachineDeletedSessionLifecycleReason;
     rollbackEligibleTurnStarts?: readonly number[] | null;
     latestReadyEventSeq?: number | null;
     latestReadyEventAt?: number | null;
     lastRuntimeIssue?: SessionRuntimeIssueV1 | null;
     runtimeActivityActiveCount?: number | null;
+    runtimeActivityScheduledWake?: SessionRuntimeScheduledWake;
     runtimeActivityState?: 'active' | 'idle' | 'unknown' | null;
     runtimeActivityObservedAt?: number | null;
     runtimeActivityRevision?: number | null;
@@ -209,7 +247,6 @@ export interface SessionListRenderableSession {
     presence?: 'online' | number;
     optimisticThinkingAt?: number | null;
     resumingAt?: number | null;
-    thinkingGraceUntil?: number | null;
     owner?: string;
     access?: Session['access'];
     responsibleAccountId?: Session['responsibleAccountId'];
@@ -221,6 +258,10 @@ export interface SessionListRenderableSession {
     hasPendingPermissionRequests?: boolean;
     hasPendingUserActionRequests?: boolean;
     pendingRequestObservedAt?: number | null;
+    /** Memory-only address of the current request; no arguments, transcript or Session body. */
+    currentRequestRef?: CollectionSessionRequestIdentity | null;
+    /** Opened, memory-only presentation from the same request projection as the address. */
+    asksTopic?: string;
     hasUnreadMessages?: boolean;
     /** Derived client operation presentation; never persisted as runtime authority. */
     archiving?: boolean;
@@ -354,10 +395,17 @@ export function areResponsibleAccountSummariesEqual(
         && previous.avatarUrl === next.avatarUrl;
 }
 
+type SessionUnreadMetadata = Readonly<{
+    readStateV1?: SessionListRenderableMetadata['readStateV1'];
+    externalSessionV1?: unknown;
+    externalSessionAttentionV1?: unknown;
+}>;
+
 function deriveSessionListRenderableExternalSessionUnread(
-    metadata: Metadata | null | undefined,
+    metadata: SessionUnreadMetadata | null | undefined,
+    admittedLinkedSession?: ExternalSessionLink | null,
 ): boolean | null {
-    if (!readExternalSessionLink(metadata)) {
+    if (!(admittedLinkedSession === undefined ? readExternalSessionLink(metadata) : admittedLinkedSession)) {
         return null;
     }
     return deriveExternalSessionAttentionHasUnread(metadata);
@@ -368,12 +416,13 @@ export function readSessionListRenderableSourceMetadata(
         Session,
         'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'accessLevel' | 'access'
     >,
+    admittedLinkedSession?: ExternalSessionLink | null,
 ): Metadata | null {
     const metadataLayoutVersion = readSessionMetadataLayoutVersion(session.metadataLayoutVersion);
     if (metadataLayoutVersion === 0) {
         const metadata = session.metadata;
         if (!metadata) return metadata;
-        const agentId = readSessionPresentationAgentId(session);
+        const agentId = readSessionPresentationAgentId(session, admittedLinkedSession);
         return metadata.flavor === agentId ? metadata : { ...metadata, flavor: agentId };
     }
     if (metadataLayoutVersion !== 1) {
@@ -404,18 +453,20 @@ export function deriveSessionListRenderableHasUnreadMessagesFromSession(
             | 'viewer'
         >>,
     readableActivity?: SessionListReadableActivitySummary,
+    admittedMetadata?: Metadata | null,
+    admittedLinkedSession?: ExternalSessionLink | null,
 ): boolean {
     const viewer = normalizeSessionViewerCompatibility(session);
     if (viewer.kind === 'current') return hasUnreadActivityForSessionViewer(viewer.viewer);
     if (viewer.kind === 'untracked') return false;
-    const metadata = readSessionListRenderableSourceMetadata({
+    const metadata = admittedMetadata === undefined ? readSessionListRenderableSourceMetadata({
         metadata: session.metadata,
         metadataLayoutVersion: session.metadataLayoutVersion,
         ownerMetadataView: session.ownerMetadataView,
         access: session.access,
         accessLevel: session.accessLevel,
-    });
-    const externalSessionHasUnread = deriveSessionListRenderableExternalSessionUnread(metadata);
+    }, admittedLinkedSession) : admittedMetadata;
+    const externalSessionHasUnread = deriveSessionListRenderableExternalSessionUnread(metadata, admittedLinkedSession);
     if (externalSessionHasUnread !== null) {
         return externalSessionHasUnread;
     }
@@ -433,13 +484,14 @@ export function deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch(pa
     owner?: string;
     access?: SessionListRenderableSession['access'];
     accessLevel?: SessionListRenderableSession['accessLevel'];
-    metadata: Metadata | null | undefined;
+    metadata: SessionUnreadMetadata | null | undefined;
     nextSessionSeq: number;
     nextLastViewedSessionSeq?: number | null;
     nextLatestTurnStatus?: PrimaryTurnStatusV1 | null;
     nextLatestReadyEventSeq?: number | null;
     readableActivity?: SessionListReadableActivitySummary;
     previousHasUnreadMessages?: boolean;
+    previousLastViewedSessionSeq?: number | null;
     recomputeUnread?: boolean;
 }>): boolean {
     const viewer = normalizeSessionViewerCompatibility(params);
@@ -456,17 +508,23 @@ export function deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch(pa
         params.recomputeUnread === true
         || params.metadata !== undefined
     ) {
+        const readableSeq = resolveSessionListReadableSeq({
+            seq: params.nextSessionSeq,
+            latestTurnStatus: params.nextLatestTurnStatus,
+            latestReadyEventSeq: params.nextLatestReadyEventSeq,
+        }, params.readableActivity);
+        const lastViewedSessionSeq = resolveLastViewedSessionSeq({
+            lastViewedSessionSeq: params.nextLastViewedSessionSeq, metadata: params.metadata,
+        });
+        // A compact row can lack the transcript activity that proved it unread. Without
+        // that evidence, keep the known unread state until the accepted read cursor advances.
+        if (params.readableActivity === undefined && params.previousHasUnreadMessages === true
+            && (lastViewedSessionSeq ?? 0) < params.nextSessionSeq
+            && (lastViewedSessionSeq ?? 0) <= (params.previousLastViewedSessionSeq ?? 0)) return true;
         return computeHasUnreadActivity({
-            sessionSeq: resolveSessionListReadableSeq({
-                seq: params.nextSessionSeq,
-                latestTurnStatus: params.nextLatestTurnStatus,
-                latestReadyEventSeq: params.nextLatestReadyEventSeq,
-            }, params.readableActivity),
+            sessionSeq: readableSeq,
             pendingActivityAt: 0,
-            lastViewedSessionSeq: resolveLastViewedSessionSeq({
-                lastViewedSessionSeq: params.nextLastViewedSessionSeq,
-                metadata: params.metadata,
-            }),
+            lastViewedSessionSeq,
             lastViewedPendingActivityAt: params.metadata?.readStateV1?.pendingActivityAt,
         });
     }
@@ -512,6 +570,23 @@ export type SessionListRenderableSource = Session & Readonly<{
     [SESSION_LIST_DOCUMENT_ADMISSION]?: SessionListDocumentAdmission;
 }>;
 
+const sharedMetadataParseCache = new WeakMap<object, ReturnType<typeof SessionSharedMetadataV1Schema.safeParse>>();
+
+function parseSessionSharedMetadataCached(metadata: unknown): ReturnType<typeof SessionSharedMetadataV1Schema.safeParse> | null {
+    if (!metadata || typeof metadata !== 'object') return null;
+    const cached = sharedMetadataParseCache.get(metadata);
+    if (cached) return cached;
+    const parsed = SessionSharedMetadataV1Schema.safeParse(metadata);
+    sharedMetadataParseCache.set(metadata, parsed);
+    return parsed;
+}
+
+function sameNullableJsonValue(left: unknown, right: unknown): boolean {
+    const a = left ?? null;
+    const b = right ?? null;
+    return a === b || sameStrictJsonValue(a, b);
+}
+
 export function buildSessionListRenderableFromSession(
     session: SessionListRenderableSource,
     previous?: SessionListRenderableSession,
@@ -523,20 +598,26 @@ export function buildSessionListRenderableFromSession(
     // Hot callers (store streaming refresh) pass an incrementally-maintained
     // aggregate; cold callers pass messages and pay one full walk here.
     const completedRequests = readSessionPresentationCompletedRequests(session);
+    const requestCoverage = readSessionRequestCoverage(session);
     const aggregate = (() => {
-        if (transcriptAggregate && canReuseTranscriptRenderableAggregateRequestStates(transcriptAggregate, completedRequests)) {
+        if (transcriptAggregate && canReuseTranscriptRenderableAggregateRequestStates(transcriptAggregate, completedRequests, requestCoverage)) {
             return transcriptAggregate;
         }
         if (messages) {
-            return buildTranscriptRenderableAggregate({ messages, completedRequests });
+            return buildTranscriptRenderableAggregate({ messages, completedRequests, requestCoverage });
         }
         return null;
     })();
     const statesCache: TranscriptRequestStatesCache = aggregate ? { states: aggregate.requestStates } : {};
-    const renderableSourceMetadata = readSessionListRenderableSourceMetadata(session);
+    // Reuse the same admitted link as Activity and row readers. A normalized flavor can
+    // clone metadata; that projection must not reopen the original link envelope.
+    const identityMetadata = readSessionMetadataLayoutVersion(session.metadataLayoutVersion) === 0
+        ? session.metadata : readSessionOwnerMetadataView(session);
+    const admittedLinkedSession = identityMetadata ? readExternalSessionLink(identityMetadata) : null;
+    const renderableSourceMetadata = readSessionListRenderableSourceMetadata(session, admittedLinkedSession);
     const ownerProjection = isSessionListRenderableOwnerProjection(session);
     const strictShared = readSessionMetadataLayoutVersion(session.metadataLayoutVersion) === 1
-        ? SessionSharedMetadataV1Schema.safeParse(session.metadata) : null;
+        ? parseSessionSharedMetadataCached(session.metadata) : null;
     const ownerWitness = session[SESSION_OWNER_METADATA_PROJECTION];
     const display = openedDisplay ?? (strictShared?.success && (!ownerProjection
         || ownerWitness?.admittedMetadataVersion === session.metadataVersion)
@@ -566,34 +647,53 @@ export function buildSessionListRenderableFromSession(
         )
         || session.agentState !== null
         || aggregate !== null;
-    const suppressPendingAttention = session.active !== true;
-    const pending = (() => {
-        if (suppressPendingAttention) return derivePendingRequestFlagsFromAgentState(
-            readPendingRequestFactsFromSession(session).actionConfirmations,
-        );
-        if (preservePendingFlags && previous) {
-            return {
-                hasPendingPermissionRequests: previous.hasPendingPermissionRequests,
-                hasPendingUserActionRequests: previous.hasPendingUserActionRequests,
-            };
-        }
-        return derivePendingRequestFlagsFromSession(session, messages, statesCache);
-    })();
-    const pendingRequestObservedAt = (() => {
-        if (suppressPendingAttention) return null;
-        if (preservePendingFlags && previous) return previous.pendingRequestObservedAt ?? null;
-        return deriveLatestPendingRequestObservedAtFromSession(session, messages, statesCache);
+    const pendingSession = preservePendingFlags && previous ? {
+        ...session,
+        pendingPermissionRequestCount: previous.hasPendingPermissionRequests ? 1 : 0,
+        pendingUserActionRequestCount: previous.hasPendingUserActionRequests ? 1 : 0,
+        pendingRequestObservedAt: previous.pendingRequestObservedAt ?? null,
+    } : session;
+    const pending = derivePendingRequestFlagsFromSession(pendingSession, messages, statesCache);
+    const pendingRequestObservedAt = deriveLatestPendingRequestObservedAtFromSession(pendingSession, messages, statesCache);
+    const { currentRequestRef, asksTopic } = (() => {
+        // An opened display omits both request ledgers. Even a retained, current Agent-state
+        // witness cannot prove that newer shared metadata has no Action confirmation.
+        if (openedDisplay && metadataUndecided) return {};
+        if (preservePendingFlags) return {
+            currentRequestRef: pending.hasPendingPermissionRequests || pending.hasPendingUserActionRequests
+                ? previous?.currentRequestRef ?? null : null,
+            asksTopic: pending.hasPendingUserActionRequests ? previous?.asksTopic : undefined,
+        };
+        const reason = pending.hasPendingPermissionRequests ? 'permission_required'
+            : pending.hasPendingUserActionRequests ? 'user_action_required' : null;
+        // Reuse this derivation's held Agent/shared-action facts and transcript aggregate. Never
+        // consult storage or hydrate a Session just to acquire a row's request identity.
+        const requests = reason ? listPendingSessionRequests(session, messages ?? [], statesCache) : [];
+        const request = selectOldestPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === reason));
+        const question = reason === 'user_action_required' ? request : pending.hasPendingUserActionRequests
+            ? selectOldestPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === 'user_action_required'))
+            : null;
+        const topic = question ? buildAgentRequestSemanticSummary({
+            kind: question.kind, toolName: question.tool, toolInput: question.arguments, questionV1: question.questionV1,
+        }).firstQuestionText : null;
+        const identity = request ? createCollectionSessionRequestIdentity(request) : null;
+        return {
+            currentRequestRef: areCollectionSessionRequestIdentitiesEqual(previous?.currentRequestRef, identity)
+                ? previous?.currentRequestRef ?? null : identity,
+            asksTopic: topic ?? undefined,
+        };
     })();
     const previousMetadata: ReturnType<typeof readSessionListRenderableMetadataComparisonFromRenderable> = previous?.metadata
         ? readSessionListRenderableMetadataComparisonFromRenderable(previous.metadata)
         : null;
     const currentMetadata = display ? readSessionListRenderableMetadataComparisonFromDisplay(display, previousMetadata)
-        : readSessionListRenderableMetadataComparison(renderableSourceMetadata, previousMetadata);
+        : readSessionListRenderableMetadataComparison(renderableSourceMetadata, previousMetadata, admittedLinkedSession);
     // An undecided Session can still carry proved owner visibility. Preserve readable
     // row details until shared content is demanded, while applying current owner identity/visibility.
     const nextMetadata: ReturnType<typeof readSessionListRenderableMetadataComparisonFromRenderable> = preserveMetadata
         ? ownerProjection && metadataUndecided && currentMetadata && previousMetadata
-            ? { ...previousMetadata, name: currentMetadata.name, hiddenSystemSession: currentMetadata.hiddenSystemSession }
+            ? { ...previousMetadata, name: currentMetadata.name, hiddenSystemSession: currentMetadata.hiddenSystemSession,
+                systemSessionKind: currentMetadata.systemSessionKind }
             : previousMetadata
         : currentMetadata;
     const titleFallbackMessages = aggregate
@@ -643,15 +743,19 @@ export function buildSessionListRenderableFromSession(
     // Use the Agent activity reader rather than a whole-headline schema parse:
     // it is the protocol's forward-compatible entry filter, so one newer entry
     // cannot erase every otherwise readable row from a concurrent Home list.
-    const agentActivityHeadline = parseSessionAgentActivityHeadlineV1(
-        display ? display.owner?.sessionAgentActivityHeadlineV1 : renderableSourceMetadata?.sessionAgentActivityHeadlineV1,
-    );
-    const parsedWorkflow = SessionWorkflowActivityHeadlineV1Schema.safeParse(display
-        ? display.owner?.sessionWorkflowActivityHeadlineV1 : renderableSourceMetadata?.sessionWorkflowActivityHeadlineV1);
+    const rawAgentActivityHeadline = display ? display.owner?.sessionAgentActivityHeadlineV1 : renderableSourceMetadata?.sessionAgentActivityHeadlineV1;
+    const agentActivityHeadline = rawAgentActivityHeadline == null
+        ? null
+        : parseSessionAgentActivityHeadlineV1(rawAgentActivityHeadline);
+    const rawWorkflowHeadline = display
+        ? display.owner?.sessionWorkflowActivityHeadlineV1 : renderableSourceMetadata?.sessionWorkflowActivityHeadlineV1;
+    const parsedWorkflow = rawWorkflowHeadline == null
+        ? null
+        : SessionWorkflowActivityHeadlineV1Schema.safeParse(rawWorkflowHeadline);
     const workDisplay = display ? display.owner?.workDisplay ?? null : projectSessionWorkDisplayV1(renderableSourceMetadata
         ? session.workDisplay !== undefined ? session.workDisplay : readSessionWorkStateV1FromMetadata(renderableSourceMetadata)
         : null);
-    const workflowHeadline = parsedWorkflow.success ? parsedWorkflow.data : null;
+    const workflowHeadline = parsedWorkflow?.success ? parsedWorkflow.data : null;
     const guardState = readSessionListGuardState(display ? display.shared.sessionGuardStateV1 : renderableSourceMetadata?.sessionGuardStateV1);
     const workerQuestionHandling = readSessionMetadataLayoutVersion(session.metadataLayoutVersion) === 0 || ownerProjection
         ? metadataUndecided || preserveMetadata
@@ -660,13 +764,13 @@ export function buildSessionListRenderableFromSession(
         : null;
     const agentTarget = !preserveMetadata && renderableSourceMetadata
         ? resolveAgentExecutionTargetFromSessionMetadata(renderableSourceMetadata,
-            typeof renderableSourceMetadata.flavor === 'string' ? renderableSourceMetadata.flavor : null)
+            typeof renderableSourceMetadata.flavor === 'string' ? renderableSourceMetadata.flavor : null, admittedLinkedSession)
         : null;
     // A display does not contain the private recipe that can override public Agent identity.
     const previousTargetCurrent = previous?.metadataVersion === session.metadataVersion
         && areSessionListDocumentAdmissionsEqual(previous?.[SESSION_LIST_DOCUMENT_ADMISSION], session[SESSION_LIST_DOCUMENT_ADMISSION])
-        && (session[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion ?? session.metadataVersion) <= session.metadataVersion;
-    const agentTargetKey = (session[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion ?? session.metadataVersion) > session.metadataVersion
+        && !hasNewerObservedSessionMetadata(session);
+    const agentTargetKey = hasNewerObservedSessionMetadata(session)
         ? undefined
         : metadataUndecided || preserveMetadata
             ? previousTargetCurrent ? previous?.agentTargetKey : undefined
@@ -676,18 +780,25 @@ export function buildSessionListRenderableFromSession(
             ? { [SESSION_LIST_DOCUMENT_ADMISSION]: session[SESSION_LIST_DOCUMENT_ADMISSION] } : {}),
         forkV1: display ? display.owner?.forkV1 : renderableSourceMetadata?.forkV1,
         agentTargetKey,
-        agentActivityHeadline: JSON.stringify(previous?.agentActivityHeadline ?? null) === JSON.stringify(agentActivityHeadline)
+        imageInputAvailability: display
+            ? decideSessionImageInputAvailability(display.owner)
+            : metadataUndecided || preserveMetadata
+                ? previous?.imageInputAvailability
+                : decideSessionImageInputAvailability(readSessionOwnerMetadataView(session)),
+        agentActivityHeadline: sameNullableJsonValue(previous?.agentActivityHeadline, agentActivityHeadline)
             ? previous?.agentActivityHeadline ?? null
             : agentActivityHeadline,
-        workDisplay: JSON.stringify(previous?.workDisplay ?? null) === JSON.stringify(workDisplay) ? previous?.workDisplay ?? null : workDisplay,
-        workflowHeadline: JSON.stringify(previous?.workflowHeadline ?? null) === JSON.stringify(workflowHeadline) ? previous?.workflowHeadline ?? null : workflowHeadline,
-        guardState: JSON.stringify(previous?.guardState ?? null) === JSON.stringify(guardState) ? previous?.guardState ?? null : guardState,
+        workDisplay: sameNullableJsonValue(previous?.workDisplay, workDisplay) ? previous?.workDisplay ?? null : workDisplay,
+        workflowHeadline: sameNullableJsonValue(previous?.workflowHeadline, workflowHeadline) ? previous?.workflowHeadline ?? null : workflowHeadline,
+        guardState: sameNullableJsonValue(previous?.guardState, guardState) ? previous?.guardState ?? null : guardState,
         workerQuestionHandling:
             previous?.workerQuestionHandling?.answersWorkerQuestions === workerQuestionHandling?.answersWorkerQuestions
             && previous?.workerQuestionHandling?.explicitlyStopped === workerQuestionHandling?.explicitlyStopped
                 ? previous?.workerQuestionHandling ?? null : workerQuestionHandling,
         id: session.id,
         serverId: session.serverId ?? previous?.serverId,
+        projectKey: session.projectKey,
+        botPausedAt: session.botPausedAt,
         seq: session.seq,
         encryptionMode: session.encryptionMode,
         encryptedContentAvailability: session.encryptedContentAvailability,
@@ -708,17 +819,20 @@ export function buildSessionListRenderableFromSession(
         pendingCount: session.pendingCount,
         pendingBlockedCount: session.pendingBlockedCount,
         pendingActivationAuthorization: session.pendingActivationAuthorization ?? null,
+        pendingActivationFailureDetails: session.pendingActivationFailureDetails ?? null,
         lastViewedSessionSeq: normalizeLastViewedSessionSeq(session.lastViewedSessionSeq),
         viewer: session.viewer,
         latestTurnId: readSessionLatestTurnId(session),
         latestTurnStatus,
         latestTurnStatusObservedAt,
+        lifecycleStateReason: session.lifecycleStateReason,
         rollbackEligibleTurnStarts: normalizeRollbackEligibleTurnStarts(session.rollbackEligibleTurnStarts),
         latestReadyEventSeq,
         latestReadyEventAt,
         lastRuntimeIssue: session.lastRuntimeIssue ?? null,
         runtimeActivityState: session.runtimeActivityState ?? 'unknown',
         runtimeActivityActiveCount: session.runtimeActivityActiveCount ?? null,
+        runtimeActivityScheduledWake: session.runtimeActivityScheduledWake,
         runtimeActivityObservedAt: session.runtimeActivityObservedAt ?? null,
         runtimeActivityRevision: session.runtimeActivityRevision ?? null,
         lastTurnCompletedAt: session.lastTurnCompletedAt ?? null,
@@ -730,7 +844,7 @@ export function buildSessionListRenderableFromSession(
         manager: readSessionManagerSessionIdV1(session) === readSessionManagerSessionIdV1(previous)
             ? previous?.manager ?? session.manager ?? null
             : session.manager ?? null,
-        managedSessions: JSON.stringify(previous?.managedSessions ?? null) === JSON.stringify(session.managedSessions ?? null)
+        managedSessions: sameNullableJsonValue(previous?.managedSessions, session.managedSessions)
             ? previous?.managedSessions ?? null
             : session.managedSessions ?? null,
         metadataLayoutVersion: preserveMetadata && previous
@@ -750,7 +864,6 @@ export function buildSessionListRenderableFromSession(
         ...(Object.prototype.hasOwnProperty.call(session, 'presence') ? { presence: session.presence } : {}),
         optimisticThinkingAt: session.optimisticThinkingAt ?? null,
         resumingAt: session.resumingAt ?? null,
-        thinkingGraceUntil: session.thinkingGraceUntil ?? null,
         owner: session.owner,
         access: session.access,
         ...(Object.prototype.hasOwnProperty.call(session, 'responsibleAccountId')
@@ -771,10 +884,12 @@ export function buildSessionListRenderableFromSession(
             }
             : {}),
         pendingRequestObservedAt,
+        currentRequestRef,
+        asksTopic,
         hasUnreadMessages: deriveSessionListRenderableHasUnreadMessagesFromSession({
             ...session,
             latestReadyEventSeq,
-        }, readableActivity),
+        }, readableActivity, renderableSourceMetadata, admittedLinkedSession),
         // An undecided Session can carry a readable owner-only visibility view even
         // before its Session key or shared metadata is demanded.
         metadataUnavailable: ownerProjection
@@ -861,6 +976,8 @@ function preserveSessionListRenderablePendingFlags(
         hasPendingPermissionRequests: previous.hasPendingPermissionRequests,
         hasPendingUserActionRequests: previous.hasPendingUserActionRequests,
         pendingRequestObservedAt: preserveMissingFlags ? previous.pendingRequestObservedAt ?? null : next.pendingRequestObservedAt,
+        currentRequestRef: preserveMissingFlags ? previous.currentRequestRef ?? null : next.currentRequestRef,
+        asksTopic: preserveMissingFlags ? previous.asksTopic : next.asksTopic,
     };
     if (preserveMissingFlags) return retainedPendingProjection;
     // An unopened inactive replay can omit proved-empty flags. Retain them only
@@ -869,6 +986,39 @@ function preserveSessionListRenderablePendingFlags(
     return areSessionListRenderablesEqual(previous, retainedPendingProjection)
         ? previous
         : next;
+}
+
+type SessionListRenderablePatchOptions = Readonly<{
+    preserveUnversionedFields?: boolean;
+    readableActivity?: SessionListReadableActivitySummary;
+}>;
+
+function reconcileSessionListRenderableUnread(
+    previous: SessionListRenderableSession | undefined,
+    incoming: SessionListRenderableSession,
+    next: SessionListRenderableSession,
+    options?: SessionListRenderablePatchOptions,
+): SessionListRenderableSession {
+    if (!previous) return next;
+    const unreadInputsChanged = (left: SessionListRenderableSession, right: SessionListRenderableSession) =>
+        left.metadata !== right.metadata || left.seq !== right.seq
+        || (left.latestReadyEventSeq ?? null) !== (right.latestReadyEventSeq ?? null)
+        || (left.latestTurnStatus ?? null) !== (right.latestTurnStatus ?? null)
+        || (left.lastViewedSessionSeq ?? null) !== (right.lastViewedSessionSeq ?? null)
+        || left.viewer !== right.viewer || left.owner !== right.owner
+        || left.access !== right.access || left.accessLevel !== right.accessLevel;
+    if (!unreadInputsChanged(incoming, next)
+        && !(options?.preserveUnversionedFields && unreadInputsChanged(previous, next))) return next;
+    return { ...next, hasUnreadMessages: deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch({
+        viewer: next.viewer, owner: next.owner, access: next.access, accessLevel: next.accessLevel,
+        metadata: next.metadata, nextSessionSeq: next.seq,
+        nextLastViewedSessionSeq: next.lastViewedSessionSeq,
+        nextLatestTurnStatus: next.latestTurnStatus,
+        nextLatestReadyEventSeq: next.latestReadyEventSeq,
+        readableActivity: options?.readableActivity,
+        previousHasUnreadMessages: previous.hasUnreadMessages,
+        previousLastViewedSessionSeq: resolveLastViewedSessionSeq(previous), recomputeUnread: true,
+    }) };
 }
 
 export function preserveSessionListRenderableStaleFields(
@@ -881,6 +1031,7 @@ export function preserveSessionListRenderableStaleFields(
         && !areSessionListDocumentAdmissionsEqual(previous?.[SESSION_LIST_DOCUMENT_ADMISSION], next[SESSION_LIST_DOCUMENT_ADMISSION])) {
         previous = undefined;
     }
+    const incoming = next;
     next = preserveSessionListRenderablePendingFlags(previous, reconcileSessionLifecycleProjection(previous, next));
     // A projection pass re-derives every renderable, so an unchanged session still arrives as a
     // fresh object. Handing that object on defeats identity all the way up the session list: the row
@@ -896,12 +1047,7 @@ export function preserveSessionListRenderableStaleFields(
         && previous?.metadata != null
         && readSessionMetadataLayoutVersion(next.metadataLayoutVersion)
             === readSessionMetadataLayoutVersion(previous.metadataLayoutVersion)
-        && (next.metadata == null || compareSessionMetadataRevisions({
-            incomingLayoutVersion: next.metadataLayoutVersion,
-            incomingMetadataVersion: next.metadataVersion,
-            storedLayoutVersion: previous.metadataLayoutVersion,
-            storedMetadataVersion: previous.metadataVersion,
-        }) < 0);
+        && (next.metadata == null || !classifySessionTupleApplyCurrentness(previous, next).metadataCurrent);
     const preserveMetadataUnavailable =
         !preserveMetadata
         && next.metadata == null
@@ -930,7 +1076,7 @@ export function preserveSessionListRenderableStaleFields(
             && !preserveUnread
         )
     ) {
-        return next;
+        return reconcileSessionListRenderableUnread(previous, incoming, next);
     }
 
     const nextMetadata = preserveMetadata
@@ -944,11 +1090,6 @@ export function preserveSessionListRenderableStaleFields(
 
     const latestReadyEventSeq = next.latestReadyEventSeq ?? null;
     const latestReadyEventAt = next.latestReadyEventAt ?? null;
-    const nextReadableSeq = resolveSessionListReadableSeq({
-        seq: next.seq,
-        latestTurnStatus: next.latestTurnStatus,
-        latestReadyEventSeq,
-    }, undefined);
     let hasUnreadMessages = next.hasUnreadMessages;
     if (
         isSessionPersonallyTrackedForViewer(next)
@@ -956,24 +1097,23 @@ export function preserveSessionListRenderableStaleFields(
         && previous.hasUnreadMessages === true
         && next.hasUnreadMessages !== true
     ) {
-        hasUnreadMessages = nextReadableSeq > 0
-            ? computeHasUnreadActivity({
-                sessionSeq: nextReadableSeq,
-                pendingActivityAt: 0,
-                lastViewedSessionSeq: resolveLastViewedSessionSeq({
-                    lastViewedSessionSeq: next.lastViewedSessionSeq,
-                    metadata: nextMetadata,
-                }),
-                lastViewedPendingActivityAt: nextMetadata?.readStateV1?.pendingActivityAt,
-            })
-            : resolveSessionListReadableSeq(next, undefined) <= 0;
+        hasUnreadMessages = deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch({
+            viewer: next.viewer, owner: next.owner, access: next.access, accessLevel: next.accessLevel,
+            metadata: nextMetadata, nextSessionSeq: next.seq,
+            nextLastViewedSessionSeq: next.lastViewedSessionSeq,
+            nextLatestTurnStatus: next.latestTurnStatus, nextLatestReadyEventSeq: latestReadyEventSeq,
+            previousHasUnreadMessages: previous.hasUnreadMessages,
+            previousLastViewedSessionSeq: resolveLastViewedSessionSeq(previous), recomputeUnread: true,
+        });
     }
 
-    return {
+    return reconcileSessionListRenderableUnread(previous, incoming, {
         ...next,
+        imageInputAvailability: preserveMetadata ? previous.imageInputAvailability : next.imageInputAvailability,
         agentTargetKey: preserveMetadata && previous.metadataVersion >= next.metadataVersion
             && areSessionListDocumentAdmissionsEqual(previous[SESSION_LIST_DOCUMENT_ADMISSION], next[SESSION_LIST_DOCUMENT_ADMISSION])
-            && (next[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion ?? next.metadataVersion) <= previous.metadataVersion
+            && !hasNewerObservedSessionMetadata({ ...next, metadataVersion: previous.metadataVersion,
+                metadataLayoutVersion: previous.metadataLayoutVersion })
             ? previous.agentTargetKey : next.agentTargetKey,
         // This compact roster is derived from the same owner-metadata read as
         // the display projection. A transient unavailable read must not erase
@@ -1002,7 +1142,7 @@ export function preserveSessionListRenderableStaleFields(
                 ? true
                 : next.metadataUnavailable,
         hasUnreadMessages,
-    };
+    });
 }
 
 export function areSessionListRenderablesEqual(
@@ -1014,17 +1154,19 @@ export function areSessionListRenderablesEqual(
     if (previous[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion !== next[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion) return false;
     if (previous[SESSION_LIST_DOCUMENT_ADMISSION]?.openedAgentStateVersion !== next[SESSION_LIST_DOCUMENT_ADMISSION]?.openedAgentStateVersion) return false;
     if (previous[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion !== next[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion) return false;
+    if (previous[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataLayoutVersion !== next[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataLayoutVersion) return false;
     if (previous[SESSION_LIST_DOCUMENT_ADMISSION]?.observedAgentStateVersion !== next[SESSION_LIST_DOCUMENT_ADMISSION]?.observedAgentStateVersion) return false;
     if ((previous[SESSION_OWNER_METADATA_PROJECTION] ?? null) !== (next[SESSION_OWNER_METADATA_PROJECTION] ?? null)) return false;
-    if (previous.viewer !== next.viewer && JSON.stringify(previous.viewer ?? null) !== JSON.stringify(next.viewer ?? null)) return false;
+    if (!sameNullableJsonValue(previous.viewer, next.viewer)) return false;
     if (previous.encryptionMode !== next.encryptionMode) return false;
     if (previous.encryptedContentAvailability !== next.encryptedContentAvailability) return false;
     if ((previous.lockedDisplayTitle ?? null) !== (next.lockedDisplayTitle ?? null)) return false;
     if (previous.agentTargetKey !== next.agentTargetKey) return false;
-    if (JSON.stringify(previous.forkV1 ?? null) !== JSON.stringify(next.forkV1 ?? null)) return false;
-    if (previous.workDisplay !== next.workDisplay && JSON.stringify(previous.workDisplay ?? null) !== JSON.stringify(next.workDisplay ?? null)) return false;
-    if (previous.workflowHeadline !== next.workflowHeadline && JSON.stringify(previous.workflowHeadline ?? null) !== JSON.stringify(next.workflowHeadline ?? null)) return false;
-    if (JSON.stringify(previous.guardState ?? null) !== JSON.stringify(next.guardState ?? null)) return false;
+    if (previous.imageInputAvailability !== next.imageInputAvailability) return false;
+    if (!sameNullableJsonValue(previous.forkV1, next.forkV1)) return false;
+    if (!sameNullableJsonValue(previous.workDisplay, next.workDisplay)) return false;
+    if (!sameNullableJsonValue(previous.workflowHeadline, next.workflowHeadline)) return false;
+    if (!sameNullableJsonValue(previous.guardState, next.guardState)) return false;
     if (previous.workerQuestionHandling?.answersWorkerQuestions !== next.workerQuestionHandling?.answersWorkerQuestions
         || previous.workerQuestionHandling?.explicitlyStopped !== next.workerQuestionHandling?.explicitlyStopped) return false;
     const previousMetadata = readSessionListRenderableMetadataComparisonFromRenderable(previous.metadata);
@@ -1032,7 +1174,9 @@ export function areSessionListRenderablesEqual(
 
     return previous.id === next.id
         && previous.serverId === next.serverId
-        && JSON.stringify(previous.agentActivityHeadline ?? null) === JSON.stringify(next.agentActivityHeadline ?? null)
+        && (previous.projectKey ?? null) === (next.projectKey ?? null)
+        && (previous.botPausedAt ?? null) === (next.botPausedAt ?? null)
+        && sameNullableJsonValue(previous.agentActivityHeadline, next.agentActivityHeadline)
         && previous.seq === next.seq
         && previous.createdAt === next.createdAt
         && previous.updatedAt === next.updatedAt
@@ -1043,17 +1187,20 @@ export function areSessionListRenderablesEqual(
         && (previous.pendingVersion ?? null) === (next.pendingVersion ?? null)
         && (previous.pendingCount ?? null) === (next.pendingCount ?? null)
         && (previous.pendingBlockedCount ?? null) === (next.pendingBlockedCount ?? null)
-        && JSON.stringify(previous.pendingActivationAuthorization ?? null) === JSON.stringify(next.pendingActivationAuthorization ?? null)
+        && sameNullableJsonValue(previous.pendingActivationAuthorization, next.pendingActivationAuthorization)
+        && sameNullableJsonValue(previous.pendingActivationFailureDetails, next.pendingActivationFailureDetails)
         && (previous.lastViewedSessionSeq ?? null) === (next.lastViewedSessionSeq ?? null)
         && (previous.latestTurnId ?? null) === (next.latestTurnId ?? null)
         && (previous.latestTurnStatus ?? null) === (next.latestTurnStatus ?? null)
         && (previous.latestTurnStatusObservedAt ?? null) === (next.latestTurnStatusObservedAt ?? null)
+        && previous.lifecycleStateReason === next.lifecycleStateReason
         && areRollbackEligibleTurnStartsEqual(previous.rollbackEligibleTurnStarts, next.rollbackEligibleTurnStarts)
         && (previous.latestReadyEventSeq ?? null) === (next.latestReadyEventSeq ?? null)
         && (previous.latestReadyEventAt ?? null) === (next.latestReadyEventAt ?? null)
-        && JSON.stringify(previous.lastRuntimeIssue ?? null) === JSON.stringify(next.lastRuntimeIssue ?? null)
+        && sameNullableJsonValue(previous.lastRuntimeIssue, next.lastRuntimeIssue)
         && (previous.runtimeActivityState ?? null) === (next.runtimeActivityState ?? null)
         && (previous.runtimeActivityActiveCount ?? null) === (next.runtimeActivityActiveCount ?? null)
+        && sessionRuntimeScheduledWakesEqual(previous.runtimeActivityScheduledWake, next.runtimeActivityScheduledWake)
         && (previous.runtimeActivityObservedAt ?? null) === (next.runtimeActivityObservedAt ?? null)
         && (previous.runtimeActivityRevision ?? null) === (next.runtimeActivityRevision ?? null)
         && (previous.lastTurnCompletedAt ?? null) === (next.lastTurnCompletedAt ?? null)
@@ -1063,7 +1210,7 @@ export function areSessionListRenderablesEqual(
         && previous.workDepth === next.workDepth
         && previous.ownerAccountId === next.ownerAccountId
         && previous.receivedRuleCount === next.receivedRuleCount
-        && JSON.stringify(previous.managedSessions ?? null) === JSON.stringify(next.managedSessions ?? null)
+        && sameNullableJsonValue(previous.managedSessions, next.managedSessions)
         && readSessionMetadataLayoutVersion(previous.metadataLayoutVersion)
             === readSessionMetadataLayoutVersion(next.metadataLayoutVersion)
         && previous.metadataVersion === next.metadataVersion
@@ -1073,9 +1220,8 @@ export function areSessionListRenderablesEqual(
         && previous.presence === next.presence
         && (previous.optimisticThinkingAt ?? null) === (next.optimisticThinkingAt ?? null)
         && (previous.resumingAt ?? null) === (next.resumingAt ?? null)
-        && (previous.thinkingGraceUntil ?? null) === (next.thinkingGraceUntil ?? null)
         && (previous.owner ?? null) === (next.owner ?? null)
-        && JSON.stringify(previous.access ?? null) === JSON.stringify(next.access ?? null)
+        && sameNullableJsonValue(previous.access, next.access)
         && previous.responsibleAccountId === next.responsibleAccountId
         && areResponsibleAccountSummariesEqual(previous.responsibleAccount, next.responsibleAccount)
         && previous.hasOtherNamedCollaborator === next.hasOtherNamedCollaborator
@@ -1084,29 +1230,53 @@ export function areSessionListRenderablesEqual(
         && (previous.hasPendingPermissionRequests ?? null) === (next.hasPendingPermissionRequests ?? null)
         && (previous.hasPendingUserActionRequests ?? null) === (next.hasPendingUserActionRequests ?? null)
         && (previous.pendingRequestObservedAt ?? null) === (next.pendingRequestObservedAt ?? null)
+        && areCollectionSessionRequestIdentitiesEqual(previous.currentRequestRef, next.currentRequestRef)
+        && previous.asksTopic === next.asksTopic
         && (previous.hasUnreadMessages === true) === (next.hasUnreadMessages === true)
         && (previous.keepVisibleWhenInactive === true) === (next.keepVisibleWhenInactive === true)
         && (previous.metadataUnavailable === true) === (next.metadataUnavailable === true)
         && areSessionListRenderableMetadataComparisonsEqual(previousMetadata, nextMetadata);
 }
 
+// Versioned facts reach their canonical merge owners even when the envelope is stale.
+// Viewer/access and other ordinary fields continue to follow envelope ordering.
+const metadataProjectionFields = ['agentActivityHeadline', 'encryptedContentAvailability', 'imageInputAvailability'] as const;
+const independentlyOrderedSessionListFields = new Set<PropertyKey>([
+    ...sessionLifecycleProjectionFields, ...sessionTupleProjectionFields, SESSION_LIST_DOCUMENT_ADMISSION,
+]);
+
 export function applySessionListRenderablePatch(
     renderable: SessionListRenderableSession,
     patch: SessionListRenderablePatchFields,
+    options?: SessionListRenderablePatchOptions,
 ): SessionListRenderableSession {
-    const next = preserveSessionListRenderablePendingFlags(renderable, reconcileSessionLifecycleProjection(renderable, {
-        ...renderable,
-        ...patch,
-        id: renderable.id,
-    }));
-    return {
+    const incoming = { ...renderable, ...patch, id: renderable.id };
+    const metadataCurrent = classifySessionTupleApplyCurrentness(renderable, incoming).metadataCurrent;
+    // These compact facts come from the same opened metadata as the display. Their acceptance
+    // follows that tuple, rather than the unrelated enclosing update's timestamp.
+    if (!metadataCurrent) {
+        for (const key of metadataProjectionFields) incoming[key] = renderable[key] as never;
+    }
+    if (options?.preserveUnversionedFields) {
+        for (const key of Reflect.ownKeys(incoming) as Array<keyof SessionListRenderableSession>) {
+            if (!independentlyOrderedSessionListFields.has(key)
+                && !(metadataCurrent && patch.metadata !== undefined
+                    && metadataProjectionFields.some(field => field === key))) {
+                incoming[key] = renderable[key] as never;
+            }
+        }
+    }
+    const next = preserveSessionListRenderablePendingFlags(renderable, reconcileSessionLifecycleProjection(
+        renderable, reconcileSessionTupleProjection(renderable, incoming),
+    ));
+    return reconcileSessionListRenderableUnread(renderable, incoming, {
         ...next,
         lockedDisplayTitle: readSessionMetadataLayoutVersion(next.metadataLayoutVersion) === 1
             && next.metadata === null
             && isSessionAccessRecipient(next.access, next.accessLevel)
             ? readSessionDisplayTitleField({ lockedDisplayTitle: next.lockedDisplayTitle }).value
             : null,
-    };
+    }, options);
 }
 
 export function isSessionListRenderablePatchNoop(
@@ -1124,6 +1294,8 @@ export function didSessionListRenderableStructuralFieldsChange(
     next: SessionListRenderableSession,
 ): boolean {
     if (!previous) return true;
+    if ((previous.projectKey ?? null) !== (next.projectKey ?? null)) return true;
+    if ((previous.botPausedAt ?? null) !== (next.botPausedAt ?? null)) return true;
     if (previous.active !== next.active) return true;
     if (previous.createdAt !== next.createdAt) return true;
     if ((previous.archivedAt ?? null) !== (next.archivedAt ?? null)) return true;
@@ -1150,6 +1322,8 @@ export function didSessionListRenderableProjectGroupingFieldsChange(
     next: SessionListRenderableSession,
 ): boolean {
     if (!previous) return true;
+    if ((previous.projectKey ?? null) !== (next.projectKey ?? null)) return true;
+    if ((previous.botPausedAt ?? null) !== (next.botPausedAt ?? null)) return true;
     if ((previous.metadata?.workspaceId ?? null) !== (next.metadata?.workspaceId ?? null)
         || (previous.metadata?.projectId ?? null) !== (next.metadata?.projectId ?? null)) return true;
     if (!areSessionListWorkspaceLocationsEqual(previous.metadata?.sessionWorkspaceLocationV1, next.metadata?.sessionWorkspaceLocationV1)) return true;
@@ -1165,9 +1339,8 @@ export function didSessionListRenderableProjectGroupingFieldsChange(
     return false;
 }
 
-function hasExplicitActiveReachabilityTarget(session: SessionListRenderableSession): boolean {
-    return session.active === true
-        && String(session.metadata?.machineId ?? '').trim().length > 0
+function hasExplicitReachabilityTarget(session: SessionListRenderableSession): boolean {
+    return String(session.metadata?.machineId ?? '').trim().length > 0
         && String(session.metadata?.path ?? '').trim().length > 0;
 }
 
@@ -1179,7 +1352,7 @@ export function didSessionListRenderableReachabilityPeerFieldsChange(
     if (previous.active !== next.active) return true;
     if (
         previous.metadataVersion !== next.metadataVersion
-        && (!hasExplicitActiveReachabilityTarget(previous) || !hasExplicitActiveReachabilityTarget(next))
+        && (!hasExplicitReachabilityTarget(previous) || !hasExplicitReachabilityTarget(next))
     ) {
         return true;
     }
@@ -1200,25 +1373,30 @@ export function didSessionListRenderableWarmCacheFieldsChange(
     next: SessionListRenderableSession,
 ): boolean {
     if (!previous) return true;
+    if ((previous.projectKey ?? null) !== (next.projectKey ?? null)) return true;
+    if ((previous.botPausedAt ?? null) !== (next.botPausedAt ?? null)) return true;
     if (previous.updatedAt !== next.updatedAt) return true;
     if ((previous.meaningfulActivityAt ?? null) !== (next.meaningfulActivityAt ?? null)) return true;
     if (previous.createdAt !== next.createdAt) return true;
     if (previous.active !== next.active) return true;
-    if (previous.activeAt !== next.activeAt) return true;
+    // Heartbeat freshness stays live without invalidating the persisted content projection.
+    // The next content/state change still saves the latest activeAt with the row.
     if ((previous.archivedAt ?? null) !== (next.archivedAt ?? null)) return true;
     if ((previous.pendingCount ?? null) !== (next.pendingCount ?? null)) return true;
     if ((previous.pendingBlockedCount ?? null) !== (next.pendingBlockedCount ?? null)) return true;
     if ((previous.pendingVersion ?? null) !== (next.pendingVersion ?? null)) return true;
-    if (JSON.stringify(previous.pendingActivationAuthorization ?? null) !== JSON.stringify(next.pendingActivationAuthorization ?? null)) return true;
+    if (!sameNullableJsonValue(previous.pendingActivationAuthorization, next.pendingActivationAuthorization)) return true;
+    if (!sameNullableJsonValue(previous.pendingActivationFailureDetails, next.pendingActivationFailureDetails)) return true;
     if ((previous.latestTurnId ?? null) !== (next.latestTurnId ?? null)) return true;
     if ((previous.runtimeActivityState ?? null) !== (next.runtimeActivityState ?? null)) return true;
     if ((previous.runtimeActivityActiveCount ?? null) !== (next.runtimeActivityActiveCount ?? null)) return true;
+    if (!sessionRuntimeScheduledWakesEqual(previous.runtimeActivityScheduledWake, next.runtimeActivityScheduledWake)) return true;
     if ((previous.runtimeActivityObservedAt ?? null) !== (next.runtimeActivityObservedAt ?? null)) return true;
     if ((previous.runtimeActivityRevision ?? null) !== (next.runtimeActivityRevision ?? null)) return true;
     if ((previous.latestReadyEventSeq ?? null) !== (next.latestReadyEventSeq ?? null)) return true;
     if ((previous.latestReadyEventAt ?? null) !== (next.latestReadyEventAt ?? null)) return true;
     if (!areRollbackEligibleTurnStartsEqual(previous.rollbackEligibleTurnStarts, next.rollbackEligibleTurnStarts)) return true;
-    if (JSON.stringify(previous.access ?? null) !== JSON.stringify(next.access ?? null)) return true;
+    if (!sameNullableJsonValue(previous.access, next.access)) return true;
     if (previous.responsibleAccountId !== next.responsibleAccountId) return true;
     if (!areResponsibleAccountSummariesEqual(previous.responsibleAccount, next.responsibleAccount)) return true;
     if (previous.hasOtherNamedCollaborator !== next.hasOtherNamedCollaborator) return true;
@@ -1233,7 +1411,9 @@ export function didSessionListRenderableWarmCacheFieldsChange(
     const nextMeta = next.metadata;
     if ((prevMeta?.name ?? null) !== (nextMeta?.name ?? null)) return true;
     if ((prevMeta?.summaryText ?? null) !== (nextMeta?.summaryText ?? null)) return true;
+    if (!areSessionListTurnProgressValuesEqual(prevMeta?.sessionTurnProgressV1, nextMeta?.sessionTurnProgressV1)) return true;
     if ((prevMeta?.bot?.kind ?? null) !== (nextMeta?.bot?.kind ?? null)) return true;
+    if (!areSessionBotFacesEqual(prevMeta?.botFace, nextMeta?.botFace)) return true;
     if (String(prevMeta?.path ?? '') !== String(nextMeta?.path ?? '')) return true;
     if ((prevMeta?.homeDir ?? null) !== (nextMeta?.homeDir ?? null)) return true;
     if ((prevMeta?.host ?? null) !== (nextMeta?.host ?? null)) return true;
@@ -1258,7 +1438,9 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
     next: SessionListRenderableSession,
 ): boolean {
     if (!previous) return false;
-    if (previous.viewer !== next.viewer && JSON.stringify(previous.viewer ?? null) !== JSON.stringify(next.viewer ?? null)) return false;
+    if ((previous.projectKey ?? null) !== (next.projectKey ?? null)) return false;
+    if ((previous.botPausedAt ?? null) !== (next.botPausedAt ?? null)) return false;
+    if (!sameNullableJsonValue(previous.viewer, next.viewer)) return false;
     if (previous.active !== true || next.active !== true) return false;
     if (previous.active !== next.active) return false;
     if (previous.createdAt !== next.createdAt) return false;
@@ -1268,14 +1450,17 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
     if ((previous.pendingCount ?? null) !== (next.pendingCount ?? null)) return false;
     if ((previous.pendingBlockedCount ?? null) !== (next.pendingBlockedCount ?? null)) return false;
     if ((previous.pendingVersion ?? null) !== (next.pendingVersion ?? null)) return false;
-    if (JSON.stringify(previous.pendingActivationAuthorization ?? null) !== JSON.stringify(next.pendingActivationAuthorization ?? null)) return false;
+    if (!sameNullableJsonValue(previous.pendingActivationAuthorization, next.pendingActivationAuthorization)) return false;
+    if (!sameNullableJsonValue(previous.pendingActivationFailureDetails, next.pendingActivationFailureDetails)) return false;
     if ((previous.lastViewedSessionSeq ?? null) !== (next.lastViewedSessionSeq ?? null)) return false;
     if ((previous.latestTurnId ?? null) !== (next.latestTurnId ?? null)) return false;
     if ((previous.latestTurnStatus ?? null) !== (next.latestTurnStatus ?? null)) return false;
     if ((previous.latestTurnStatusObservedAt ?? null) !== (next.latestTurnStatusObservedAt ?? null)) return false;
+    if (previous.lifecycleStateReason !== next.lifecycleStateReason) return false;
     if ((previous.lastRuntimeIssue ?? null) !== (next.lastRuntimeIssue ?? null)) return false;
     if ((previous.runtimeActivityState ?? null) !== (next.runtimeActivityState ?? null)) return false;
     if ((previous.runtimeActivityActiveCount ?? null) !== (next.runtimeActivityActiveCount ?? null)) return false;
+    if (!sessionRuntimeScheduledWakesEqual(previous.runtimeActivityScheduledWake, next.runtimeActivityScheduledWake)) return false;
     if ((previous.runtimeActivityObservedAt ?? null) !== (next.runtimeActivityObservedAt ?? null)) return false;
     if ((previous.runtimeActivityRevision ?? null) !== (next.runtimeActivityRevision ?? null)) return false;
     if (!areRollbackEligibleTurnStartsEqual(previous.rollbackEligibleTurnStarts, next.rollbackEligibleTurnStarts)) return false;
@@ -1285,7 +1470,7 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
         !== readSessionMetadataLayoutVersion(next.metadataLayoutVersion)) return false;
     if (previous.metadataVersion !== next.metadataVersion) return false;
     if (previous.agentStateVersion !== next.agentStateVersion) return false;
-    if (JSON.stringify(previous.access ?? null) !== JSON.stringify(next.access ?? null)) return false;
+    if (!sameNullableJsonValue(previous.access, next.access)) return false;
     if (previous.responsibleAccountId !== next.responsibleAccountId) return false;
     if (!areResponsibleAccountSummariesEqual(previous.responsibleAccount, next.responsibleAccount)) return false;
     if (previous.hasOtherNamedCollaborator !== next.hasOtherNamedCollaborator) return false;
@@ -1300,11 +1485,12 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
     if (previous.encryptionMode !== next.encryptionMode) return false;
     if (previous.encryptedContentAvailability !== next.encryptedContentAvailability) return false;
     if ((previous.lockedDisplayTitle ?? null) !== (next.lockedDisplayTitle ?? null)) return false;
-    if (JSON.stringify(previous.agentActivityHeadline ?? null) !== JSON.stringify(next.agentActivityHeadline ?? null)) return false;
-    if (JSON.stringify(previous.forkV1 ?? null) !== JSON.stringify(next.forkV1 ?? null)) return false;
+    if (!sameNullableJsonValue(previous.agentActivityHeadline, next.agentActivityHeadline)) return false;
+    if (!sameNullableJsonValue(previous.forkV1, next.forkV1)) return false;
     if (previous.workDisplay !== next.workDisplay) return false;
+    if (previous.asksTopic !== next.asksTopic) return false;
     if (previous.workflowHeadline !== next.workflowHeadline) return false;
-    if (JSON.stringify(previous.guardState ?? null) !== JSON.stringify(next.guardState ?? null)) return false;
+    if (!sameNullableJsonValue(previous.guardState, next.guardState)) return false;
     if (!areSessionListRenderableMetadataComparisonsEqual(
         readSessionListRenderableMetadataComparisonFromRenderable(previous.metadata),
         readSessionListRenderableMetadataComparisonFromRenderable(next.metadata),

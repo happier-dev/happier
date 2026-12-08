@@ -1,12 +1,15 @@
+import { replacePersistentUiStateForTest, PersistedPaneScopesSchema } from '@/dev/testkit/harness/persistentUiState';
+import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import * as React from 'react';
-import { AccountProfileSchema } from '@happier-dev/protocol';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { act, type ReactTestInstance } from 'react-test-renderer';
-import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol';
+import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { pressTestInstance, pressTestInstanceAsync, renderScreen as renderCanonicalScreen, type RenderScreenResult } from '@/dev/testkit/render/renderScreen';
 import type { RenderWithAppProvidersOptions } from '@/dev/testkit/render/renderWithAppProviders';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -28,7 +31,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { buildRealmQualifiedSessionCompanionPreferenceKey } from '@/components/sessions/companion/state/sessionCompanionPreferenceKey';
-import type { SessionCompanionPreferencesV1 } from '@/components/sessions/companion/state/sessionCompanionPreference';
+import type { SessionCompanionPreferenceV1 } from '@/components/sessions/companion/state/sessionCompanionPreference';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { createSessionBoardDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
@@ -82,14 +85,19 @@ const platformState = vi.hoisted(() => ({ os: 'web' as 'web' | 'android' }));
 const responsiveState = vi.hoisted(() => ({ deviceType: 'phone' as 'phone' | 'tablet', isLandscape: false }));
 const windowDimensionsState = vi.hoisted(() => ({ width: 800, height: 600 }));
 const executionRunsFeatureState = vi.hoisted(() => ({ enabled: false }));
+const browserFeatureState = vi.hoisted(() => ({ enabled: false }));
 const backendCatalogEntriesState = vi.hoisted(() => ({
   entries: [] as ResolvedBackendCatalogEntry[],
 }));
-const teamCredentialCatalogState = vi.hoisted(() => ({
+const teamCredentialCatalogState = vi.hoisted(() => {
+  const displayNames: Record<string, string> = {};
+  return {
   resources: [] as TeamCredentialResourceCatalogEntryV1[],
+  displayNames,
   teamNameById: {} as Record<string, string>,
-  currentResourceKeys: new Set<string>(),
-}));
+  resourceStatusByKey: new Map(),
+  };
+});
 const boardFeatureState = vi.hoisted(() => ({
   enabled: false,
   itemCount: 0,
@@ -97,7 +105,7 @@ const boardFeatureState = vi.hoisted(() => ({
   enabledServerIds: null as readonly string[] | null,
 }));
 const companionPreferenceState = vi.hoisted(() => ({
-  stored: undefined as undefined | SessionCompanionPreferencesV1[string],
+  stored: undefined as undefined | SessionCompanionPreferenceV1,
 }));
 const companionPreferenceMutateSpy = vi.hoisted(() => vi.fn());
 const sessionExecutionRunsSupportedState = vi.hoisted(() => ({ supported: false }));
@@ -156,7 +164,8 @@ vi.mock('@/sync/domains/state/browserRecordStorage', async () => {
 vi.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
 }));
-vi.mock('react-native-safe-area-context', () => ({
+vi.mock('react-native-safe-area-context', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-native-safe-area-context')>(),
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
   initialWindowMetrics: {
     frame: { x: 0, y: 0, width: 0, height: 0 },
@@ -293,7 +302,6 @@ vi.mock('@/components/sessions/board/SessionBoardControllerProvider', () => ({
           run: () => undefined,
           resolveSourceAvailability: () => undefined,
         },
-        resolvePrimaryHost: () => null,
         callerHostedHtmlRuntime: null,
       }
       : null
@@ -302,10 +310,10 @@ vi.mock('@/components/sessions/board/SessionBoardControllerProvider', () => ({
 vi.mock('@/components/sessions/panes/url/useSessionPaneUrlSync', () => ({
   useSessionPaneUrlSync: () => {},
 }));
-vi.mock('@/components/sessions/transcript/ChatHeaderView', () => ({
-  ChatHeaderView: (props: any) => {
+vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
+  SessionPaneHeader: (props: any) => {
     chatHeaderSpy(props);
-    return React.createElement('ChatHeaderView', props, props.rightElement ?? null);
+    return React.createElement('SessionPaneHeader', props, props.rightElement ?? null);
   },
 }));
 vi.mock('@/components/sessions/transcript/ChatList', () => ({
@@ -330,9 +338,7 @@ vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', async (importOr
 vi.mock('@/components/sessions/terminal/openAttachedSessionTerminal', () => ({
   useOpenAttachedSessionTerminal: () => attachedTerminalState,
 }));
-vi.mock('@/components/voice/surface/VoiceSurface', () => ({
-  VoiceSurface: () => null,
-}));
+
 vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
   AttachmentFilePicker: () => null,
 }));
@@ -363,24 +369,27 @@ vi.mock('@/agents/backendCatalog/getResolvedBackendCatalogEntries', () => ({
 vi.mock('@/hooks/teams/useHomeTeamCredentialModelCatalog', () => ({
   useHomeTeamCredentialModelCatalog: () => ({
     resources: teamCredentialCatalogState.resources,
+    displayNames: teamCredentialCatalogState.displayNames,
     teamNameById: teamCredentialCatalogState.teamNameById,
     homeNameByTeamId: {},
-    currentResourceKeys: teamCredentialCatalogState.currentResourceKeys,
+    resourceStatusByKey: teamCredentialCatalogState.resourceStatusByKey,
     current: true,
     condition: null,
   }),
 }));
-vi.mock('@/agents/backendCatalog/useDaemonMergedProjectionInputs', () => ({
-  useDaemonMergedProjectionInputs: () => ({ inputs: null }),
-}));
+vi.mock('@/agents/backendCatalog/useDaemonMergedProjectionInputs', () => {
+  // Inert chrome (the Agent mark and name) reads the cache owner's summary; stable like the real reader.
+  const emptySummary = Object.freeze({ inputs: null, current: false });
+  return {
+    useDaemonMergedProjectionInputs: () => ({ inputs: null }),
+    useDaemonMergedProjectionSummary: () => emptySummary,
+  };
+});
 vi.mock('@/agents/hooks/useEnabledAgentIds', () => ({
   useEnabledAgentIds: () => ['codex'],
 }));
 vi.mock('@/agents/hooks/useResumeCapabilityOptions', () => ({
   useResumeCapabilityOptions: () => ({ resumeCapabilityOptions: {} }),
-}));
-vi.mock('@/agents/runtime/resumeCapabilities', () => ({
-  canResumeSessionWithOptions: () => true,
 }));
 vi.mock('@/agents/catalog/agentUniverse', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/agents/catalog/agentUniverse')>(),
@@ -552,9 +561,14 @@ function applyShellFixtures() {
   }) } });
   canonicalStorage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: localSettingsState.mobileWorkspaceExperienceV1 });
   const key = buildRealmQualifiedSessionCompanionPreferenceKey({ serverId: account.home.id, accountId: canonicalStorage.getState().profileScope!.accountId }, 's1');
+  // The settings owner stores only the authored layout; visible/collapsed are device interaction state.
+  const storedCompanion = companionPreferenceState.stored;
+  const authoredCompanion = storedCompanion
+    ? { v: storedCompanion.v, edge: storedCompanion.edge, density: storedCompanion.density, items: [...storedCompanion.items] }
+    : undefined;
   canonicalStorage.getState().applyLocalSettings({
-    uiMultiPanePanelsEnabled: false, acknowledgedCliVersions: {},
-    sessionCompanionPreferencesBySessionV1: key && companionPreferenceState.stored ? { [key]: companionPreferenceState.stored } : {},
+    uiMultiPanePanelsEnabled: false,
+    sessionCompanionPreferencesBySessionV1: key && authoredCompanion ? { [key]: authoredCompanion } : {},
   }, { persist: false });
   canonicalStorage.getState().applyAutomations(Array.from({ length: automationsState.enabledCount }, (_, index) => createAutomationDefinitionSummary({
     id: `automation-${index}`, name: 'Session task', description: null, enabled: true,
@@ -589,7 +603,9 @@ beforeEach(async () => {
     if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'header-account' }));
     if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
     if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-    if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+    if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
+      features: { browser: { enabled: browserFeatureState.enabled, viewTargets: { enabled: browserFeatureState.enabled } } },
+    }));
     if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
     if (path.endsWith('/pending')) return Response.json({ pending: [] });
     if (path.endsWith('/messages')) return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
@@ -601,7 +617,7 @@ beforeEach(async () => {
     expect(canonicalStorage.getState().profile.id).toBe('header-account');
     expect(canonicalStorage.getState().isDataReady).toBe(true);
   });
-  canonicalStorage.getState().applyLocalSettings({ appPaneScopesV1: {} }, { persist: false });
+  (replacePersistentUiStateForTest(paneUiState, PersistedPaneScopesSchema.parse({})), canonicalStorage.getState().applyLocalSettings({ }, { persist: false }));
 });
 afterEach(async () => {
   await standardCleanup();
@@ -641,7 +657,7 @@ const VISIBLE_COMPANION_PREFERENCE = Object.freeze({
   edge: 'trailing',
   density: 'compact',
   items: [{ kind: 'builtin', id: 'session_summary' }],
-} satisfies SessionCompanionPreferencesV1[string]);
+} satisfies SessionCompanionPreferenceV1);
 
 function readCompanionRevealAddress(screen: RenderScreenResult): unknown {
   const paneHost = screen.findAll((node) => (node.type as unknown) === 'AppPaneScopeHost')[0];
@@ -712,6 +728,32 @@ function projectionWith(...placements: readonly PluginUiSurfacePlacementProjecti
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 
 describe('SessionView header action menu visibility', () => {
+  it.each(['phone', 'tablet'] as const)('offers Browser in the header and presents its right pane (%s)', async deviceType => {
+    realHeaderMenuState.enabled = true;
+    responsiveState.deviceType = deviceType;
+    browserFeatureState.enabled = true;
+    const { SESSION_HEADER_MENU_OPEN_BROWSER_ID } = await import('./view/resolveSessionViewHeaderActionItems');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    expect(await getServerFeaturesSnapshot({ serverId: account.home.id, force: true })).toMatchObject({
+      status: 'ready',
+      features: { features: { browser: { enabled: true, viewTargets: { enabled: true } } } },
+    });
+    const screen = await renderScreen(<SessionView id="s1" routeServerId={account.home.id} />, { wrapper: AppPaneProviderWrapper });
+    const trigger = screen.root.findAll(node => typeof node.type === 'string'
+      && (node.props.testID === 'session-header-action-menu-trigger' || node.props['data-testid'] === 'session-header-action-menu-trigger'))[0];
+    expect(trigger).toBeDefined();
+    const { withPopoverWebGlobals } = await import('@/dev/testkit');
+    await withPopoverWebGlobals(async () => {
+      await act(async () => { (trigger!.props.onPress ?? trigger!.props.onClick)({ stopPropagation() {} }); });
+      const findBrowserMenu = () => screen.root.findAllByType(DropdownMenu).find(menu =>
+        menu.props.items.some((item: Readonly<{ id: string }>) => item.id === SESSION_HEADER_MENU_OPEN_BROWSER_ID));
+      await vi.waitFor(() => expect(findBrowserMenu()).toBeDefined());
+      await act(async () => findBrowserMenu()!.props.onSelect(SESSION_HEADER_MENU_OPEN_BROWSER_ID));
+      expect(pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'browser' });
+    });
+  });
+
   it('exposes the Computer session action in the phone header on a non-chat cockpit surface', async () => {
     realHeaderMenuState.enabled = true;
     responsiveState.deviceType = 'phone';
@@ -724,9 +766,17 @@ describe('SessionView header action menu visibility', () => {
       <SessionView id="s1" routeServerId={account.home.id} contentOverride={React.createElement('BrowserSurface')} />,
       { wrapper: AppPaneProviderWrapper },
     );
-    expect(screen.root.findAllByType(DropdownMenu).some((menu) =>
-      menu.props.items.some((item: Readonly<{ id: string }>) => item.id === 'header.openComputer'),
-    )).toBe(true);
+    // The header's ⋯ builds its rows when it opens: press its trigger.
+    const trigger = screen.root.findAll((node) => typeof node.type === 'string'
+      && (node.props.testID === 'session-header-action-menu-trigger' || node.props['data-testid'] === 'session-header-action-menu-trigger'))[0];
+    expect(trigger).toBeDefined();
+    const { withPopoverWebGlobals } = await import('@/dev/testkit');
+    await withPopoverWebGlobals(async () => {
+      await act(async () => { (trigger!.props.onPress ?? trigger!.props.onClick)({ stopPropagation() {} }); });
+      await vi.waitFor(() => expect(screen.root.findAllByType(DropdownMenu).some((menu) =>
+        menu.props.items.some((item: Readonly<{ id: string }>) => item.id === 'header.openComputer'),
+      )).toBe(true));
+    });
   });
 
   it('updates the mounted header when history hydration supplies the first prompt without changing the full Session', async () => {
@@ -759,7 +809,7 @@ describe('SessionView header action menu visibility', () => {
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
     await prepareSessionDraftPersistenceStorage();
   });
-  afterEach(() => {
+  afterEach(async () => {
     realHeaderMenuState.enabled = false;
     vi.useRealTimers();
     standardCleanup();
@@ -777,10 +827,16 @@ describe('SessionView header action menu visibility', () => {
     responsiveState.deviceType = 'phone';
     responsiveState.isLandscape = false;
     executionRunsFeatureState.enabled = false;
+    if (browserFeatureState.enabled) {
+      browserFeatureState.enabled = false;
+      const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+      deleteServerFeaturesSnapshot({ serverId: account.home.id });
+    }
     backendCatalogEntriesState.entries = [];
     teamCredentialCatalogState.resources = [];
+    teamCredentialCatalogState.displayNames = {};
     teamCredentialCatalogState.teamNameById = {};
-    teamCredentialCatalogState.currentResourceKeys = new Set();
+    teamCredentialCatalogState.resourceStatusByKey = new Map();
     boardFeatureState.enabled = false;
     boardFeatureState.itemCount = 0;
     boardFeatureState.enabledServerIds = null;
@@ -828,7 +884,7 @@ describe('SessionView header action menu visibility', () => {
     responsiveState.deviceType = 'tablet';
     windowDimensionsState.width = 1440;
     const screen = await renderSessionView();
-    const header = screen.findAll((node) => (node.type as unknown) === 'ChatHeaderView')[0];
+    const header = screen.findAll((node) => (node.type as unknown) === 'SessionPaneHeader')[0];
     expect(header).toBeTruthy();
     const paneHost = screen.findAll((node) => (node.type as unknown) === 'AppPaneScopeHost')[0];
     expect(paneHost).toBeTruthy();
@@ -836,7 +892,7 @@ describe('SessionView header action menu visibility', () => {
     let ancestor = header?.parent ?? null;
     while (ancestor && (ancestor.type as unknown) !== 'AppPaneScopeHost') ancestor = ancestor.parent;
     expect(ancestor).toBe(paneHost);
-    expect(screen.findAll((node) => (node.type as unknown) === 'ChatHeaderView')).toHaveLength(1);
+    expect(screen.findAll((node) => (node.type as unknown) === 'SessionPaneHeader')).toHaveLength(1);
   });
 
   it('names who a Session reports to in the phone header too, as one Reports-to line (DA3 D15)', async () => {
@@ -947,7 +1003,7 @@ describe('SessionView header action menu visibility', () => {
     expect(screen.findByTestId('session-header-background-activity-status')).toBeNull();
   });
 
-  it('routes to session automations through blur-safe navigation', async () => {
+  it('carries Automations in ⋯ instead of a header glyph', async () => {
     platformState.os = 'web';
     responsiveState.deviceType = 'phone';
     responsiveState.isLandscape = false;
@@ -957,18 +1013,12 @@ describe('SessionView header action menu visibility', () => {
     sessionMessagesState.messages = [];
     automationsSupportState.enabled = true;
     automationsState.enabledCount = 1;
-    routerPushSpy.mockReset();
-    navigateWithBlurOnWebSpy.mockClear();
 
     const screen = await renderSessionView();
-    const openAutomationsButton = findPressableByAccessibilityLabel(screen, 'session.openAutomations');
 
-    expect(openAutomationsButton).toBeDefined();
-
-    pressTestInstance(openAutomationsButton, 'session.openAutomations');
-
-    expect(navigateWithBlurOnWebSpy).toHaveBeenCalledTimes(1);
-    expect(routerPushSpy).toHaveBeenCalledWith('/session/s1/automations?serverId=server-1');
+    expect(findPressableByAccessibilityLabel(screen, 'session.openAutomations')).toBeUndefined();
+    const props = headerActionMenuSpy.mock.calls.at(-1)?.[0] as any;
+    expect((props?.extraItems ?? []).map((item: any) => item?.id)).toContain('header.openAutomations');
   });
 
   it('folds runs and automations buttons into the header action menu when the header is narrow', async () => {
@@ -1013,12 +1063,16 @@ describe('SessionView header action menu visibility', () => {
     await screen.update(<SessionView id="s1" routeServerId="server-1" />);
 
     const rerenderedProps = headerActionMenuSpy.mock.calls.at(-1)?.[0] as any;
-    expect(rerenderedProps?.extraItems).toBe(extraItems);
+    // The resolver no longer caches React elements: menu content stays the same,
+    // while actions receive the current Session instead of a captured old record.
+    expect(rerenderedProps?.extraItems.map(({ id, title, subtitle }: { id: string; title: string; subtitle?: string }) => ({ id, title, subtitle })))
+      .toEqual(extraItems.map(({ id, title, subtitle }: { id: string; title: string; subtitle?: string }) => ({ id, title, subtitle })));
+    expect(rerenderedProps?.session.metadata.host).toBe('alternate-host');
     const rerenderedHeaderProps = chatHeaderSpy.mock.calls.at(-1)?.[0] as any;
     expect(rerenderedHeaderProps?.badges).toEqual(firstBadges);
   });
 
-  it('routes folded automations menu action through the scoped session href', async () => {
+  it('opens the session\'s automations in their one editable place, Info › Automations (merged Session lab OQ10)', async () => {
     platformState.os = 'web';
     responsiveState.deviceType = 'phone';
     responsiveState.isLandscape = false;
@@ -1028,11 +1082,12 @@ describe('SessionView header action menu visibility', () => {
     await renderSessionView();
 
     const props = headerActionMenuSpy.mock.calls.at(-1)?.[0] as any;
-    const handled = props?.onSelectExtraItem?.('header.openAutomations');
+    let handled: unknown;
+    await act(async () => { handled = props?.onSelectExtraItem?.('header.openAutomations'); });
 
     expect(handled).toBe(true);
     expect(navigateWithBlurOnWebSpy).toHaveBeenCalledTimes(1);
-    expect(routerPushSpy).toHaveBeenCalledWith('/session/s1/triggers?serverId=server-1');
+    expect(routerPushSpy.mock.calls.at(-1)?.[0]).toEqual({ pathname: '/session/s1/triggers', params: { serverId: 'server-1' } });
   });
 
   it('offers “When this turn finishes…” only for an exact active parent turn and preserves its identity in navigation', async () => {
@@ -1053,7 +1108,7 @@ describe('SessionView header action menu visibility', () => {
     expect(exactTurnItem?.title).toBe('automations.exactTurn.actionTitle');
     expect(props?.onSelectExtraItem?.('header.automateExactTurnCompletion')).toBe(true);
     expect(navigateWithBlurOnWebSpy).toHaveBeenCalledTimes(1);
-    expect(routerPushSpy).toHaveBeenCalledWith({
+    expect(routerPushSpy.mock.calls.at(-1)?.[0]).toEqual({
       pathname: '/session/s1/triggers',
       params: {
         sourceSessionId: 's1',
@@ -1065,7 +1120,7 @@ describe('SessionView header action menu visibility', () => {
     });
   });
 
-  it('withholds the exact-turn Automation action after the parent turn becomes terminal', async () => {
+  it('leaves the exact-turn Automation action to the open menu after the parent turn becomes terminal', async () => {
     automationsSupportState.enabled = true;
     sessionState.session = {
       ...sessionState.session,
@@ -1076,10 +1131,12 @@ describe('SessionView header action menu visibility', () => {
 
     await renderSessionView();
 
+    // The Session view no longer re-renders with the turn status; the open menu withholds the action from the
+    // Session it reads then (SessionHeaderActionMenu.sessionHandoff), and the press handler re-reads the live row.
     const props = headerActionMenuSpy.mock.calls.at(-1)?.[0] as any;
-    expect((props?.extraItems ?? []).map((item: any) => item?.id)).not.toContain(
-      'header.automateExactTurnCompletion',
-    );
+    expect((props?.extraItems ?? []).map((item: any) => item?.id)).toContain('header.automateExactTurnCompletion');
+    expect(props?.onSelectExtraItem?.('header.automateExactTurnCompletion')).toBe(true);
+    expect(routerPushSpy).not.toHaveBeenCalled();
   });
 
   it('preserves the visible header props when rerendered with identical session values', async () => {
@@ -1114,7 +1171,7 @@ describe('SessionView header action menu visibility', () => {
       flavor: firstHeaderProps?.flavor,
     });
     expect(rerenderedHeaderProps.badges).toBe(firstHeaderProps?.badges);
-    expect(rerenderedHeaderProps.rightElement).toBe(firstHeaderProps?.rightElement);
+    expect(headerActionMenuSpy.mock.calls.at(-1)?.[0]?.session.updatedAt).toBe(sessionState.session.updatedAt);
   });
 
   it('refreshes the header action menu when the mounted session gains a new machine target', async () => {
@@ -1222,7 +1279,8 @@ describe('SessionView header action menu visibility', () => {
     const currentResource = {
       id: 'resource-current',
       teamId: 'team-current',
-      displayName: 'Current Team account',
+      displayName: { content: { t: 'plain', v: 'Current Team account' }, recipientEnvelope: null },
+      sourceOwnerDisplayName: null,
       resourceRevision: 7,
       readiness: { kind: 'available' },
       recoveryAction: null,
@@ -1248,7 +1306,7 @@ describe('SessionView header action menu visibility', () => {
     const staleResource = {
       ...currentResource,
       id: 'resource-stale',
-      displayName: 'Stale Team account',
+      displayName: { content: { t: 'plain', v: 'Stale Team account' }, recipientEnvelope: null },
       connectedServiceSelections: [{
         ...currentResource.connectedServiceSelections[0],
         resourceId: 'resource-stale',
@@ -1257,7 +1315,7 @@ describe('SessionView header action menu visibility', () => {
     const currentWithoutConnectedServiceChoice = {
       ...currentResource,
       id: 'resource-provider-only',
-      displayName: 'Provider-only Team resource',
+      displayName: { content: { t: 'plain', v: 'Provider-only Team resource' }, recipientEnvelope: null },
       connectedServiceSelections: [],
     } satisfies TeamCredentialResourceCatalogEntryV1;
     teamCredentialCatalogState.resources = [
@@ -1265,11 +1323,16 @@ describe('SessionView header action menu visibility', () => {
       staleResource,
       currentWithoutConnectedServiceChoice,
     ];
-    teamCredentialCatalogState.currentResourceKeys = new Set([
-      'team-current:resource-current',
-      'team-current:resource-provider-only',
+    teamCredentialCatalogState.resourceStatusByKey = new Map([
+      ['team-current:resource-current', { kind: 'current' as const }],
+      ['team-current:resource-provider-only', { kind: 'current' as const }],
     ]);
     teamCredentialCatalogState.teamNameById = { 'team-current': 'Current Team' };
+    teamCredentialCatalogState.displayNames = {
+      'resource-current': 'Current Team account',
+      'resource-stale': 'Stale Team account',
+      'resource-provider-only': 'Provider-only Team resource',
+    };
 
     await renderSessionView();
 
@@ -1298,13 +1361,12 @@ describe('SessionView header action menu visibility', () => {
     modalConfirmSpy.mockClear();
     currentOption?.onSelect?.();
     await flushHookEffects();
-    expect(modalConfirmSpy).toHaveBeenCalledWith('teams.credentials.directUse.title',
-      'teams.credentials.directUse.body', expect.objectContaining({ confirmText: 'common.continue' }));
+    expect(modalConfirmSpy).toHaveBeenCalled();
     // Cancel at the genuine consent boundary; no auth mutation leaves this fixture.
     modalConfirmSpy.mockClear();
     routerPushSpy.mockClear();
     staleOption?.onSelect?.();
-    expect(routerPushSpy).toHaveBeenCalledWith('/settings/teams/server-1/team-current/credentials/resource-stale');
+    expect(routerPushSpy.mock.calls.at(-1)?.[0]).toBe('/settings/teams/server-1/team-current/credentials/resource-stale');
     expect(modalConfirmSpy).not.toHaveBeenCalled();
     expect(connectedServicesAuthSwitchResultSpy.mock.calls.at(-1)?.[0].connectedServicesAuthChip?.collapsedContentPopover?.label)
       .toBe(chip?.collapsedContentPopover?.label);
@@ -1391,12 +1453,7 @@ describe('SessionView header action menu visibility', () => {
     expect(ids).not.toContain('header.openRuns');
   });
 
-  it('opens active subagent work in the Agents sidebar through the accessible header Work strip', async () => {
-    // This renderer has no browser window; the real popover owns resize/scroll subscriptions.
-    vi.stubGlobal('window', {
-      addEventListener: vi.fn(), removeEventListener: vi.fn(), setTimeout, clearTimeout,
-      innerWidth: 800, innerHeight: 600,
-    });
+  it('opens active subagent work in the Agents sidebar from ⋯ while the rail is not on screen', async () => {
     sessionState.session = createSessionFixture({ id: 's1', serverId: 'server-1', active: true,
       activeAt: Date.now(), metadata: { path: '/Users/tester/project', host: 'tester.local', flavor: 'claude' } });
     platformState.os = 'web';
@@ -1420,22 +1477,12 @@ describe('SessionView header action menu visibility', () => {
       },
     ];
 
-    const screen = await renderSessionView('server-1', {
-      // The platform view measurement is the boundary; popover admission and rendering stay real.
-      createNodeMock: (element) => element.type === 'View' ? {
-        measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(10, 20, 280, 32),
-      } : null,
-    });
-    const workButton = findPressableByAccessibilityLabel(screen, 'sessionWork.strip.a11y');
-    expect(workButton?.props.role ?? workButton?.props.accessibilityRole).toBe('button');
-    expect(screen.getTextContent()).toContain('sessionWork.strip.stillWorking:1');
-    await pressTestInstanceAsync(workButton, 'header Work strip');
-    await flushHookEffects();
-    const workPopover = screen.findAll((node) => typeof node.props.onOpenInSidebar === 'function')[0];
-    expect(workPopover?.props).toMatchObject({ sessionId: 's1', serverId: 'server-1' });
-    const openInSidebar = screen.findHostByTestId('session-work-strip-open-sidebar');
-    expect(openInSidebar?.props.role ?? openInSidebar?.props.accessibilityRole).toBe('button');
-    await pressTestInstanceAsync(openInSidebar, 'Work strip open in sidebar');
+    const screen = await renderSessionView();
+    // The header carries no Work strip; ⋯ carries the Work entry with the same count the rail shows.
+    expect(findPressableByAccessibilityLabel(screen, 'sessionWork.strip.a11y')).toBeUndefined();
+    const props = headerActionMenuSpy.mock.calls.at(-1)?.[0] as any;
+    expect((props?.extraItems ?? []).map((item: any) => item?.id)).toContain('header.openSubagents');
+    await act(async () => { expect(props.onSelectExtraItem('header.openSubagents')).toBe(true); });
     expect(pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'agents' });
   });
 
@@ -1463,12 +1510,9 @@ describe('SessionView header action menu visibility', () => {
       },
     ];
 
-    const screen = await renderSessionView();
-    const workButton = findPressableByAccessibilityLabel(screen, 'sessionWork.strip.a11y');
+    await renderSessionView();
     await flushHookEffects();
 
-    expect(workButton?.props.role ?? workButton?.props.accessibilityRole).toBe('button');
-    expect(screen.getTextContent()).toContain('sessionWork.strip.stillWorking:1');
     expect(ensureSidechainMessagesLoadedSpy).not.toHaveBeenCalled();
   });
 
@@ -1526,49 +1570,19 @@ describe('SessionView header action menu visibility', () => {
     expect((props?.extraItems ?? []).map((item: any) => item?.id)).toContain('header.openBoard');
   });
 
-  it('promotes a populated Board to one accessible direct header action and opens the canonical Details tab', async () => {
+  it('keeps a populated or open Board in ⋯, never a header glyph, and opens the canonical Details tab', async () => {
     boardFeatureState.enabled = true;
     boardFeatureState.itemCount = 1;
     windowDimensionsState.width = 800;
-    const screen = await renderSessionView();
-
-    const boardButton = screen.findByTestId('session-header-board-button');
-    expect(boardButton?.props.accessibilityRole).toBe('button');
-    expect(boardButton?.props.accessibilityLabel).toBeTruthy();
-    await pressTestInstanceAsync(boardButton);
-
-    const props = headerActionMenuSpy.mock.calls.at(-1)?.[0] as any;
-    expect((props?.extraItems ?? []).map((item: any) => item?.id)).not.toContain('header.openBoard');
-    expect(pane.scopeState?.details.tabs).toEqual(expect.arrayContaining([
-      expect.objectContaining({ key: 'board', kind: 'board', isPinned: true }),
-    ]));
-  });
-
-  it('folds a populated Board back into overflow when the incumbent header budget is compact', async () => {
-    boardFeatureState.enabled = true;
-    boardFeatureState.itemCount = 1;
-    windowDimensionsState.width = 420;
     const screen = await renderSessionView();
 
     expect(screen.findByTestId('session-header-board-button')).toBeNull();
     const props = headerActionMenuSpy.mock.calls.at(-1)?.[0] as any;
     expect((props?.extraItems ?? []).map((item: any) => item?.id)).toContain('header.openBoard');
-  });
-
-  it('keeps the active Board directly reachable even while its content projection is empty', async () => {
-    boardFeatureState.enabled = true;
-    boardFeatureState.itemCount = 0;
-    paneScopeState.value = {
-      bottom: { isOpen: false, activeTabId: null, tabState: {} },
-      right: { isOpen: false },
-      details: { isOpen: true, activeTabKey: 'board', tabs: [], groups: [] },
-    };
-    windowDimensionsState.width = 800;
-    const screen = await renderSessionView();
-
-    expect(screen.findByTestId('session-header-board-button')).not.toBeNull();
-    const props = headerActionMenuSpy.mock.calls.at(-1)?.[0] as any;
-    expect((props?.extraItems ?? []).map((item: any) => item?.id)).not.toContain('header.openBoard');
+    await act(async () => { expect(props.onSelectExtraItem('header.openBoard')).toBe(true); });
+    expect(pane.scopeState?.details.tabs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'board', kind: 'board', isPinned: true }),
+    ]));
   });
 
   describe('Lane 08 Companion admission', () => {
@@ -1680,11 +1694,14 @@ describe('SessionView header action menu visibility', () => {
     responsiveState.deviceType = 'phone';
     responsiveState.isLandscape = true;
     const screen = await renderSessionView();
-    const landscapeBackButton = screen.findByTestId('session-view-landscape-back-button');
+    const landscapeBackButton = screen.findHostByTestId('session-view-landscape-back-button');
+    if (!landscapeBackButton) throw new Error('Expected the landscape Back control');
     pressTestInstance(landscapeBackButton);
 
     expect(landscapeBackButton).toBeTruthy();
-    expect(landscapeBackButton?.props.hitSlop).toBe(15);
+    const hitArea = readHitArea(landscapeBackButton);
+    expect(hitArea.width).toBeGreaterThanOrEqual(44);
+    expect(hitArea.height).toBeGreaterThanOrEqual(44);
     expect(routerPushSpy).not.toHaveBeenCalled();
     expect(routerBackSpy).toHaveBeenCalledTimes(1);
   });

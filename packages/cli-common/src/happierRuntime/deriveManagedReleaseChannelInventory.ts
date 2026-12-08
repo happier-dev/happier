@@ -1,23 +1,19 @@
 import {
+    PUBLIC_RELEASE_RING_IDS,
     resolveCliInvokerNameForPublicRing,
     resolvePublicReleaseRingIdForLabel,
     resolvePublicReleaseRingLabelForId,
     type PublicReleaseRingId,
+    type PublicReleaseRingLabel,
 } from '@happier-dev/release-runtime/releaseRings';
 
 import { readDefaultManagedReleaseChannel } from '../firstPartyRuntime/defaultReleaseChannelState.js';
 
 import type { HappierInstallationInventory } from './types.js';
 
-const RELEASE_CHANNEL_SORT_ORDER: Record<PublicReleaseRingId, number> = {
-    stable: 0,
-    preview: 1,
-    publicdev: 2,
-};
-
 export type ManagedReleaseChannelInventoryEntry = Readonly<{
     releaseChannel: PublicReleaseRingId;
-    label: 'stable' | 'preview' | 'dev';
+    label: PublicReleaseRingLabel;
     version: string | null;
     installationId: string;
     installationPath: string;
@@ -59,7 +55,7 @@ export async function deriveManagedReleaseChannelInventory(params: Readonly<{
                 onPath: installation.onPath,
             } satisfies ManagedReleaseChannelInventoryEntry];
         })
-        .sort((left, right) => RELEASE_CHANNEL_SORT_ORDER[left.releaseChannel] - RELEASE_CHANNEL_SORT_ORDER[right.releaseChannel]);
+        .sort((left, right) => PUBLIC_RELEASE_RING_IDS.indexOf(left.releaseChannel) - PUBLIC_RELEASE_RING_IDS.indexOf(right.releaseChannel));
 
     return {
         defaultReleaseChannel,

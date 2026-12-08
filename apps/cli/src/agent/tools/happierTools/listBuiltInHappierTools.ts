@@ -6,13 +6,15 @@ import {
 } from './actionToolCatalog';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
-import { isActionEnabledByEnv, readActionsSettingsFromEnv } from '@/settings/actionsSettings';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionRequiredServerFeatureId } from '@happier-dev/protocol/actions/actionRequiredServerFeature';
 import { SESSION_RUN_PROMPT_READ_ACTION_IDS_V1, SessionRunPromptReadActionIdV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { ActionId, ActionsSettingsV1, FeatureId, SessionRunPromptReadActionIdV1 } from '@happier-dev/protocol';
 import type { HappierBuiltInToolDefinition } from './types';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
-export type BuiltInHappierToolsSurface = 'mcp' | 'cli' | 'agent';
+export type BuiltInHappierToolsSurface = import('./actionToolCatalog').HappierBuiltInToolSurface;
 
 export type HappierToolInventory = Readonly<{
   tools: readonly HappierBuiltInToolDefinition[];
@@ -55,8 +57,9 @@ export function listAdmittedSessionRunReadActionIds(
   return Object.freeze(SESSION_RUN_PROMPT_READ_ACTION_IDS_V1.filter((actionId) => admitted.has(actionId)));
 }
 
-export function listBuiltInHappierTools(params?: Readonly<{
+type HappierToolAdmissionParams = Readonly<{
   surface?: BuiltInHappierToolsSurface;
+  happierToolsEnabled?: boolean;
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
   isActionEnabled?: (id: ActionId) => boolean;
@@ -66,30 +69,54 @@ export function listBuiltInHappierTools(params?: Readonly<{
   /** Undefined preserves Account-host exposure; Session hosts provide their choice. */
   sessionMemoryEnabled?: boolean;
   requiredDirectActionIds?: readonly ActionId[];
-}>) {
+}>;
+
+export function listBuiltInHappierTools(params?: HappierToolAdmissionParams) {
+  const admitted = admitHappierTools(params);
+  if (params?.surface !== 'voice') return admitted;
+  return admitted.map(tool => {
+    if (!tool.actionId || tool.toolId) return tool;
+    const inputSchema = getActionSpec(tool.actionId as ActionId).surfaceBindings?.voice?.inputSchema;
+    return inputSchema ? { ...tool, inputSchema } : tool;
+  });
+}
+
+/** Same decision as membership in the full list, for a caller that needs one name. */
+export function isBuiltInHappierToolAdmitted(toolName: string, params?: HappierToolAdmissionParams): boolean {
+  return admitHappierTools(params, toolName).length > 0;
+}
+
+function admitHappierTools(params: HappierToolAdmissionParams | undefined, onlyToolName?: string) {
+  if (params?.happierToolsEnabled === false) return [];
   const surface = params?.surface ?? 'agent';
-  const shouldReadEnvSettings = !params?.isActionEnabled && !Object.prototype.hasOwnProperty.call(params ?? {}, 'actionsSettings');
-  const actionsSettings = params?.actionsSettings ?? (shouldReadEnvSettings ? readActionsSettingsFromEnv() as ActionsSettingsV1 : null);
-  const isEnabledByPolicy = params?.isActionEnabled ?? ((id: ActionId) => isActionEnabledByEnv(id, { surface }));
-  const isActionEnabled = (id: ActionId): boolean => {
+  const hasSettings = Object.prototype.hasOwnProperty.call(params ?? {}, 'actionsSettings');
+  const actionsSettings = hasSettings ? params?.actionsSettings ?? null
+    : params?.isActionEnabled ? null : createActionSettingsProvider().getActionsSettings();
+  const policy = actionsSettings ?? normalizeActionsSettingsV1(undefined);
+  const isEnabledByPolicy = params?.isActionEnabled ?? ((id: ActionId) => isActionEnabledByActionsSettings(id, policy, { surface }));
+  const isServerFeatureEnabled = params?.isServerFeatureEnabled;
+  const isActionEnabled = isServerFeatureEnabled === undefined ? isEnabledByPolicy : (id: ActionId): boolean => {
     if (!isEnabledByPolicy(id)) return false;
-    if (params?.isServerFeatureEnabled === undefined) return true;
     const requiredFeatureId = getActionRequiredServerFeatureId(id);
     if (requiredFeatureId === null) return true;
     try {
-      return params.isServerFeatureEnabled(requiredFeatureId) === true;
+      return isServerFeatureEnabled(requiredFeatureId) === true;
     } catch {
       return false;
     }
   };
   const catalog = createActionToolCatalog(params);
-  return dedupeToolsByName(filterBuiltInToolsForSurface([
+  const candidates = [
     ...HAPPIER_BUILT_IN_TOOLS,
     ...listPluginActionBackedTools({
       registry: params?.registry,
       pluginToolCatalog: params?.pluginToolCatalog,
     }, catalog),
-  ], {
+  ];
+  // Admission is decided per tool, so a named query needs only that name's candidates.
+  return dedupeToolsByName(filterBuiltInToolsForSurface(onlyToolName === undefined
+    ? candidates
+    : candidates.filter(tool => tool.name === onlyToolName), {
     surface,
     isActionEnabled,
     actionsSettings,

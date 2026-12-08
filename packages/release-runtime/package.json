@@ -11,6 +11,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./httpRedirects": {
+      "happier-source": "./src/httpRedirects.ts",
+      "types": "./dist/httpRedirects.d.ts",
+      "default": "./dist/httpRedirects.js"
+    },
     "./minisign": {
       "happier-source": "./src/minisign.ts",
       "types": "./dist/minisign.d.ts",
@@ -47,6 +52,16 @@
       "default": "./dist/verifiedDownload.js"
     },
     "./github": {
+      "browser": {
+        "happier-source": "./src/github.browser.ts",
+        "types": "./dist/github.browser.d.ts",
+        "default": "./dist/github.browser.js"
+      },
+      "react-native": {
+        "happier-source": "./src/github.browser.ts",
+        "types": "./dist/github.browser.d.ts",
+        "default": "./dist/github.browser.js"
+      },
       "happier-source": "./src/github.ts",
       "types": "./dist/github.d.ts",
       "default": "./dist/github.js"
@@ -88,6 +103,7 @@
   "dependencies": {
     "@noble/curves": "^1.9.0",
     "@noble/hashes": "^1.8.0",
+    "@openpgp/unbzip2-stream": "2.1.0",
     "base64-js": "^1.5.1",
     "tar": "7.5.22",
     "xz-decompress": "^0.2.3",

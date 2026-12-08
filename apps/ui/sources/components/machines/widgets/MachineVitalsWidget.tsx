@@ -64,6 +64,7 @@ import {
 } from './machineWidgetKit';
 import { useMachineAttentionStatedAbove } from './machineAttentionStatedAbove';
 import { useMachineWidgetVitalsView } from './machineWidgetVitalsView';
+import { machineDiskName } from '@/components/machines/storage/storageViewModel';
 
 const RING_METRICS: readonly MachineSummaryMetric[] = ['cpu', 'memory', 'disk'];
 const LARGE_METRICS: readonly MachineSummaryMetric[] = [
@@ -105,9 +106,10 @@ function VitalsBody(
     () => [{ ...props.target, daemonStateVersion: facts.daemonStateVersion }],
     [facts.daemonStateVersion, props.target],
   );
-  // A mounted widget is demand on the summary transport; offscreen or unmounted, it releases it.
+  // A mounted widget is demand on the vitals transport; sizes that mount VitalsDetail demand overview
+  // up front so the store never issues summary -> overview back-to-back on open.
   useMachineResourceLiveDemand(demand, {
-    detail: 'summary',
+    detail: size === 'full' || size === 'tall' || size === 'large' ? 'overview' : 'summary',
     enabled: facts.online === true,
   });
   const availability = useMachineResourceSummary(props.target);
@@ -126,6 +128,9 @@ function VitalsBody(
         testID={props.testID}
       />
     );
+  if (availability?.kind === 'monitoring_off' && facts.online !== false)
+    return <MachineWidgetState kind="empty" title={t('machineVitals.monitoring.offTitle', { machine: facts.name })}
+      testID={props.testID} />;
   if (availability?.kind === 'not_reported')
     return (
       <MachineWidgetState
@@ -455,24 +460,28 @@ function VitalsRingRow(
         size={36}
         strokeWidth={3}
       />
+      {/* The figure shares the name's line; the detail takes the whole line under both, so a narrow
+          phone never cuts it to "133 of 251 GB i…" beside the figure (phone row rule, PHONE-ROWS-HUNT). */}
       <View style={styles.ringText}>
-        <Text numberOfLines={1} style={styles.ringLabel}>
-          {t(METRIC_TITLE_KEYS[metric])}
-        </Text>
+        <View style={styles.ringHead}>
+          <Text numberOfLines={1} style={styles.ringLabel}>
+            {t(METRIC_TITLE_KEYS[metric])}
+          </Text>
+          <View style={styles.ringValue}>
+            {value ? (
+              <VitalsValue
+                value={value.value}
+                {...(value.unit ? { unit: value.unit } : {})}
+                {...(instrument.tone !== 'calm' ? { color: tone } : {})}
+              />
+            ) : (
+              <VitalsValue value={t('machineVitals.unmeasured')} />
+            )}
+          </View>
+        </View>
         <VitalsSubLine>
           {describeRowDetail(metric, summary, props.published) ?? ' '}
         </VitalsSubLine>
-      </View>
-      <View style={styles.ringValue}>
-        {value ? (
-          <VitalsValue
-            value={value.value}
-            {...(value.unit ? { unit: value.unit } : {})}
-            {...(instrument.tone !== 'calm' ? { color: tone } : {})}
-          />
-        ) : (
-          <VitalsValue value={t('machineVitals.unmeasured')} />
-        )}
       </View>
     </HappierPressable>
   );
@@ -485,7 +494,7 @@ const METRIC_TITLE_KEYS = {
   network: 'machineVitals.network.title',
 } as const;
 
-/** The figure in the convention of the strip (CPU in use; memory and disk free; the pressure word in tone). */
+/** The figure in the convention of the strip (CPU in use; memory and disk free; memory under pressure in use, in tone). */
 function describeRowValue(
   metric: MachineSummaryMetric,
   summary: MachineResourceSummaryV1,
@@ -545,7 +554,7 @@ function describeRowDetail(
     const { totalBytes, volumeLabel } = summary.disk;
     return (
       [
-        volumeLabel,
+        volumeLabel === null ? null : machineDiskName({ label: volumeLabel }),
         totalBytes !== null ? machineBytesFigure(totalBytes, 'storage') : null,
       ]
         .filter(Boolean)
@@ -589,6 +598,9 @@ function VitalsDetail(
         testID={`${props.testID}.detail`}
       />
     );
+  if (vitals.view.kind === 'monitoring_off')
+    return <MachineWidgetState kind="empty" title={t('machineVitals.monitoring.offTitle', { machine: props.facts.name })}
+      reason={t('machineVitals.monitoring.offReason')} testID={`${props.testID}.detail`} />;
   if (!sample || vitals.view.kind !== 'ready') return null;
   const openProcesses = () => props.open({ id: 'processes', sort: 'memory' });
   const using = props.facts.online ? (
@@ -693,13 +705,22 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
   },
+  ringHead: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: theme.space.s12,
+    minWidth: 0,
+  },
   ringLabel: {
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
+    flexShrink: 1,
   },
   ringValue: {
     flexDirection: 'row',
     alignItems: 'baseline',
     gap: 3,
+    marginLeft: 'auto',
+    flexShrink: 0,
   },
 }));

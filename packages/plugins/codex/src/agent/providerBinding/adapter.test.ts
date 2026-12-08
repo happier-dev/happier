@@ -6,6 +6,8 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { PLUGIN_MANIFEST } from '../../manifest.js';
+import { CLIPROXYAPI_STATIC_MODELS } from '../../../../cliproxyapi/src/provider/staticModels.generated.js';
+import { CODEX_NATIVE_UPSTREAM_CONFIG_ENV, CodexProviderBindingEngineConfigV1Schema, codexNativeUpstreamConfigOverrides } from './runtimeConfig.js';
 import {
   CODEX_PROVIDER_BINDING_ADAPTER_V1,
   CODEX_PROVIDER_BINDING_ENGINE_CONFIG_FIELDS_V1,
@@ -65,6 +67,23 @@ function materializeInput(
 }
 
 describe('Codex provider-binding adapter V1', () => {
+  it('carries the declared Muse window through materialization, decoding and native overrides', async () => {
+    const model = CLIPROXYAPI_STATIC_MODELS.meta.find((entry) => entry.id === 'muse-spark-1.3');
+    if (!model) throw new Error('Missing declared Muse Spark model');
+    const input = materializeInput();
+    const result = await CODEX_PROVIDER_BINDING_ADAPTER_V1.materialize({ ...input,
+      binding: { ...input.binding, selection: { ...input.binding.selection, model } },
+    });
+    if (result.kind !== 'engineConfig') throw new Error('Expected engine config');
+    expect(result.engineConfig).toMatchObject({ config: { model_context_window: 1_048_576 } });
+    const config = CodexProviderBindingEngineConfigV1Schema.parse(result.engineConfig);
+    expect(codexNativeUpstreamConfigOverrides({ [CODEX_NATIVE_UPSTREAM_CONFIG_ENV]: JSON.stringify(config) }, model.id))
+      .toContain('model_context_window=1048576');
+    const undeclared = await CODEX_PROVIDER_BINDING_ADAPTER_V1.materialize(materializeInput());
+    if (undeclared.kind !== 'engineConfig') throw new Error('Expected engine config');
+    expect(undeclared.engineConfig).toMatchObject({ config: expect.not.objectContaining({ model_context_window: expect.anything() }) });
+  });
+
   it('declares exact Responses support that agrees with the executable adapter', () => {
     const requirements = PLUGIN_MANIFEST.contributes.agents[0]?.providerRequirements;
 
@@ -79,7 +98,11 @@ describe('Codex provider-binding adapter V1', () => {
         }],
       },
       authIsolation: {
-        suppressConnectedServiceIds: ['openai-codex', 'openai'],
+        suppressConnectedServiceIds: [
+          'happier.agent.codex/openai-codex',
+          'happier.agent.kimi/kimi-code',
+          'happier.voice.openai/openai',
+        ],
         ownedEnvKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY'],
       },
       materialization: 'engineConfig',
@@ -133,7 +156,6 @@ describe('Codex provider-binding adapter V1', () => {
   it('uses reserved Codex ids only for exact audited built-in candidates', () => {
     for (const contributionKey of [
       'happier.provider.ollama/ollama',
-      'happier.provider.ollama/ollama',
     ]) {
       expect(CODEX_PROVIDER_BINDING_ADAPTER_V1.prepare(prepareInput({
         reservedBindingCandidate: {
@@ -145,7 +167,6 @@ describe('Codex provider-binding adapter V1', () => {
       })).adapterBindingKey).toBe('ollama');
     }
     for (const contributionKey of [
-      'happier.provider.lmstudio/lmstudio',
       'happier.provider.lmstudio/lmstudio',
     ]) {
       expect(CODEX_PROVIDER_BINDING_ADAPTER_V1.prepare(prepareInput({
@@ -395,6 +416,32 @@ describe('Codex provider-binding adapter V1', () => {
         credential: { kind: 'apiKey', transport, value: 'secret' },
       } as Partial<AgentProviderBindingMaterializeInput>))).rejects.toThrow();
     }
+  });
+
+  it('selects only the admitted origin and key when the user environment names another origin and key', async () => {
+    const input = materializeInput();
+    const admittedUrl = 'http://127.0.0.1:18701/v1';
+    const userUrl = 'http://127.0.0.1:18702/v1';
+    const output = await CODEX_PROVIDER_BINDING_ADAPTER_V1.materialize({ ...input,
+      binding: { ...input.binding, endpoint: { ...input.binding.endpoint, normalizedUrl: admittedUrl },
+        runtimeCredentialTransport: bearerTransport },
+      credential: { kind: 'apiKey', transport: bearerTransport, value: 'admitted-dummy-key' },
+    });
+    if (output.kind !== 'engineConfig') throw new Error('Expected engine config');
+    const userEnv: Record<string, string> = { OPENAI_API_KEY: 'user-dummy-key', CODEX_API_KEY: 'user-dummy-key',
+      OPENAI_BASE_URL: userUrl };
+    for (const row of output.env) {
+      if (row.value === null) delete userEnv[row.name]; else userEnv[row.name] = row.value;
+    }
+    userEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV] = JSON.stringify(output.engineConfig);
+    // Native -c overrides sit above the user's config.toml, so the argv is the whole route.
+    const overrides = codexNativeUpstreamConfigOverrides(userEnv).join('\n');
+    expect(overrides).toContain(`base_url=${JSON.stringify(admittedUrl)}`);
+    expect(overrides).toContain(`model_provider="${output.engineConfig.modelProvider}"`);
+    expect(overrides).not.toContain(userUrl);
+    expect(userEnv.HAPPIER_CODEX_PROVIDER_API_KEY).toBe('admitted-dummy-key');
+    expect(userEnv.OPENAI_API_KEY).toBeUndefined();
+    expect(userEnv.CODEX_API_KEY).toBeUndefined();
   });
 
   it('keeps caller-controlled OpenAI-auth and WebSocket fields unrepresentable', async () => {

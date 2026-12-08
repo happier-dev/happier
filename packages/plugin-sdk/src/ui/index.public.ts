@@ -1,3 +1,23 @@
+export { classifyAccountActorLabelV1 } from './accountDisplay.js';
+export {
+    compositeThemeColor,
+    parseThemeColorValue,
+    themeContrastRatio,
+    themeRelativeLuminance,
+} from './themeColor.js';
+
+export { FailureAgentActionV1Schema, FailureActionOutcomeV1Schema, FailureActionPlacementV1Schema, FailureActionPlacementReasonV1Schema } from './publicContract.js';
+export type { FailureActionOutcome, FailureActionPlacement, FailureAgentAction } from './publicContract.js';
+export { THEME_SURFACE_REGISTRY, themeSurfaceDataSet, isThemeSurfaceAddress, getThemeSurfacePaintMap, getThemeSurfaceReference } from './themeSurfaceRegistry.js';
+export type { SurfaceId, SurfacePart, ThemeSurfaceState, SurfaceAddress, ThemeSurfacePaintSource, ThemeSurfacePaintRole, ThemeSurfacePaintDescriptor, ThemeSurfaceReference } from './themeSurfaceRegistry.js';
+export type { PluginUiActionBinding } from './actionBinding.js';
+export { decodePluginUiManagedMachineInventory, type PluginUiManagedMachineInventory } from './managedMachineInventory.js';
+export { readSessionRecipeModelId } from './publicContract.js';
+export { presentActionFailure } from './actionFailurePresentation.js';
+export type { PluginUiActionFailureV1, PluginUiActionFailurePresentationV1 } from './hostApi.js';
+export type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from './hostApi.js';
+export { formatUsageDurationCompact } from '../usage.js';
+export type { PluginUiPageNavigationV1, PluginUiPageNavigationItemV1, PluginUiPageNavigationProjectionV1 } from './publicContract.js';
 export {
     compileEntityListFilterV1,
     combineEntityFilterMatchesV1,
@@ -12,6 +32,8 @@ export {
     admitPluginListFilterFieldValueV1,
     createPluginListFilterFieldRegistryV1,
     validatePluginListFilterSelectionsV1,
+    PluginServiceListFieldResourceInputV1Schema,
+    PluginServiceListFieldResourceResultV1Schema,
 } from './collectionFilters.js';
 export type {
     SetSelectionV1,
@@ -32,18 +54,33 @@ export type {
     AdmittedPluginListFilterFieldV1,
     PluginListFilterSelectionV1,
     PluginListFilterFactsV1,
+    PluginServiceListFieldResourceInputV1,
+    PluginServiceListFieldResourceResultV1,
 } from './collectionFilters.js';
 export { getWidgetSizeFootprintV1, WIDGET_SIZE_POLICY_V1 } from './widgetSizes.js';
 export type { WidgetGroupWidthV1, WidgetSurfaceRefV1 } from './widgetSizes.js';
 export { PluginDeclarativeNodeV2Schema, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from './declarativeData.js';
+export type { PluginDeclarativeDataFieldV1 } from './declarativeData.js';
+export type { PluginCollectionListExtensionInputV1 } from './contributions.js';
+export type {
+    PluginUiDownloadFileRequestV1,
+    PluginUiOpenManagedMachineConfigurationRequestV1,
+    PluginUiRevealSessionInputRequestV1,
+    PluginUiReadMachineDisplayNameRequestV1,
+    PluginUiReadMachineDisplayNameResultV1,
+    PluginUiReadAuthorityReferenceV1,
+} from './hostApi.js';
 export type { HostedWebBridgeEnvelopeV1 } from '../ui.js';
 export { PluginUiLaunchInputV1Schema } from './hostApi.js';
 export type { PluginRightSidebarDefaultPlacement } from '../ui.js';
+export type { PluginCollectionListExtensionV1 } from './contributions.js';
 export type { PluginDefaultPlacement } from '../ui.js';
+export type { ProtocolPluginSurfaceTargetV1 } from '../ui.js';
 export { PluginRightSidebarCountV1Schema } from '../ui.js';
 export type { PluginRightSidebarCountV1 } from '../ui.js';
 export { artifactHtmlBundleFromBodyV1 } from './hostedWeb.js';
 export type { ArtifactHtmlBundleV1 } from './hostedWeb.js';
+export type { ArtifactReadOnlyViewerV1, ArtifactReadOnlyViewerInputV1 } from './artifactReadOnlyViewerV1.js';
 export { buildArtifactHtmlDocumentV1, ARTIFACT_HTML_SANDBOX_V1, ARTIFACT_HTML_CONTENT_CSP_V1 } from './hostedWeb.js';
 export type { WidgetSizeV1, WidgetSizeFootprintV1 } from './hostApi.js';
 export type { PluginUiWidgetAreaDeclarationV1 } from '../ui.js';
@@ -97,6 +134,8 @@ export type {
 } from './hostApi.js';
 export {
     definePluginDeclarativeDocumentV1,
+    MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1,
+    MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1,
     PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
 } from './declarativeDocument.js';
 export type {
@@ -104,17 +143,25 @@ export type {
     PluginDeclarativeDocumentV1,
 } from './declarativeDocument.js';
 export type { OpenSurfaceOptions } from './hostApi.js';
-export type { OpenConnectedAccountsRequest } from './hostApi.js';
+export type { OpenAutomationEventRequest } from './hostApi.js';
+export type { UiAuthoringInput } from './surface.js';
+export type { OpenConnectedAccountsRequest, OpenConnectedAccountsResult } from './hostApi.js';
+export type { PickWorkspaceFileResult } from './hostApi.js';
+export type { OpenManagedMachineConfigurationRequest } from './hostApi.js';
+export type { OpenDeploymentRequest } from './hostApi.js';
 export type { OpenableContentBody } from './hostApi.js';
 export type { OpenableContentReadRequest } from './hostApi.js';
 export type { OpenableContentReadResult } from './hostApi.js';
 export type { OpenableContentRef } from './hostApi.js';
 export type { OpenableContentStatResult } from './hostApi.js';
+export { HARD_OPENABLE_CONTENT_MAX_BYTES_V1 } from './hostApi.js';
 export type { PluginHostedWebAccountDataBridgeChangeV1 } from './hostedWeb.js';
 export type { PluginHostedWebAccountDataBridgeOperationV1 } from './hostedWeb.js';
 export { PluginHostedWebAccountDataBridgeOperationV1Schema } from './hostedWeb.js';
 export type { PluginHostedWebAccountDataBridgeResponseV1 } from './hostedWeb.js';
 export { PluginHostedWebAccountDataBridgeResponseV1Schema } from './hostedWeb.js';
+export { createHostedWebArtifactBinaryClient, readHostedWebArtifactBinaryClient } from './hostedWeb.js';
+export type { HostedWebArtifactBinaryClient, PluginHostedWebArtifactBinaryOperationV1 } from './hostedWeb.js';
 export type { PluginSurfaceTarget } from './hostApi.js';
 export type { PluginUiTargetedContributionsV1 } from './hostApi.js';
 export type { PluginUiChannel } from '../ui.js';
@@ -129,7 +176,7 @@ export type {
 } from '../ui.js';
 export type { PluginUiSessionCheckoutIntentV1 } from '../ui.js';
 export type { PluginUiSessionPlacementCandidateV1 } from '../ui.js';
-export { PLUGIN_UI_ICON_TOKENS_V1 } from '../ui.js';
+export { PLUGIN_UI_ICON_TOKENS_V1 } from './iconTokens.js';
 export {
     PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1,
     normalizePluginUiSubPathV1,
@@ -141,12 +188,29 @@ export {
     selectTargetedContributionSurface,
 } from './hostApi.js';
 export type { PluginUiTargetedContributionSelectorV1 } from './hostApi.js';
-export type { PluginUiIconTokenV1 } from '../ui.js';
+export type { PluginUiIconTokenV1 } from './publicContract.js';
 export type { InboxItemAttentionTypeV1 } from '../ui.js';
 export type { PluginUiToneV1 } from '../ui.js';
 export type { PluginUiAttachmentToneV1 } from '../ui.js';
 export type { PluginUiHostApi } from './hostApi.js';
+export type {
+    PluginUiActionControlEventV1,
+    PluginUiActionControlRequestV1,
+    PluginUiActionControlExecutionV1,
+    PluginUiActionControlPreparationV1,
+    PluginUiActionControlPresentationV1,
+} from './publicContract.js';
+export type {
+    PluginUiActionControl,
+    PluginUiActionControlController,
+    PluginUiActionControlExecution,
+    PluginUiActionControlPreparation,
+    PluginUiActionControlPresentation,
+} from './hostApi.js';
+export type { ReadMachineDisplayNameRequest, ReadMachineDisplayNameResult } from './hostApi.js';
+export type { DownloadFileRequest } from './hostApi.js';
 export type { PluginUiResourceReference } from './hostApi.js';
+export type { PluginUiReadAuthorityReference, PluginUiResourceWatchReference } from './hostApi.js';
 export type { PluginUiHostReadReference } from './hostApi.js';
 export type { StoredImageRefV1, PluginUiReadStoredImageResultV1, PluginLiveStreamReferenceV1 } from './hostApi.js';
 export type { WorkBoardPreviewLayoutV1 } from './publicContract.js';
@@ -198,6 +262,8 @@ export type { PluginUiActionResultFor } from './hostApi.js';
 export type { SelectActionInputRequest } from './hostApi.js';
 export type { SelectActionInputResult } from './hostApi.js';
 export type { OpenNewSessionRequest } from './hostApi.js';
+export type { OpenSideChatRequest } from './hostApi.js';
+export type { RevealSessionInputRequest } from './hostApi.js';
 export type { PreparedReviewWorkspaceResult } from './hostApi.js';
 export { PreparedReviewWorkspaceResultSchema } from './hostApi.js';
 export type { OpenNewSessionOptions } from './hostApi.js';
@@ -230,3 +296,7 @@ export type { UiTranslationBundle } from '../ui.js';
 export type { UiView } from '../ui.js';
 export { defineHostedWebBridgeMessage } from './hostedWeb.js';
 export type { PluginUiWatchEntityDragDropRequestV1, PluginUiEntityDragDropStateV1 } from './hostApi.js';
+
+export { PluginSettingsAdministrationActionOutputV1Schema } from '../ui.js';
+export { PluginAgentSettingsLaunchInputV1Schema } from '../ui.js';
+export type { PluginAgentSettingsLaunchInputV1 } from '../ui.js';

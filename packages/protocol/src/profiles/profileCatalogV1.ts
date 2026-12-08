@@ -7,6 +7,7 @@ import { convertStackSkillEntriesV1, readStackSkillIdsV1 } from '../prompts/libr
 
 type ProfileSkillMigrationV1 = Readonly<{
   readArtifact: Parameters<typeof readStackSkillIdsV1>[1]['readArtifact'];
+  beforeWrite?(catalog: Extract<ProfileCatalogSnapshotV1, { status: 'partial' }>): Promise<boolean>;
   writeRecord(record: ProfileRecordV1, expectedRevision: number): Promise<
     Readonly<{ status: 'updated'; revision: number }> | Readonly<{ status: 'unavailable' | 'conflict' }>>;
 }>;
@@ -111,15 +112,25 @@ export async function loadProfileCatalogV1(input: Readonly<{
     cursors.add(page.nextCursor);
     cursor = page.nextCursor;
   } while (true);
-  const guard = await input.readReferenceGuard();
-  if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-  if (guard.status !== 'ready') return { status: 'unavailable', reason: guard.status };
-  if (guard.revision !== referenceGuardRevision) {
-    return { status: 'unavailable', reason: 'reference-conflict' };
+  // The census pages carry the guard revision and transfer control from their own read
+  // snapshot. Fence that cut once: now, or after the legacy source read when one follows.
+  if (!transfer || referenceGuardRevision === undefined) return { status: 'unavailable', reason: 'incomplete-pages' };
+  let guard: Readonly<{ status: 'ready'; revision: number | 'absent' }> = { status: 'ready', revision: referenceGuardRevision };
+  let currentTransfer: ProfileTransferRowReadResponseV1 = transfer;
+  const pageControl = transfer.status === 'present'
+    ? openProfileTransferContentV1({ mode: input.mode, material: input.material, content: transfer.content }) : null;
+  const pageControlActive = pageControl?.status === 'opened' && pageControl.record.phase === 'active';
+  if (!input.readSource || pageControlActive) {
+    const [read, checkedTransfer] = await Promise.all([input.readReferenceGuard(), input.readTransfer()]);
+    if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+    if (read.status !== 'ready') return { status: 'unavailable', reason: read.status };
+    if (read.revision !== referenceGuardRevision) {
+      return { status: 'unavailable', reason: 'reference-conflict' };
+    }
+    guard = read;
+    currentTransfer = checkedTransfer;
+    if (JSON.stringify(currentTransfer) !== JSON.stringify(transfer)) return { status: 'unavailable', reason: 'reference-conflict' };
   }
-  const currentTransfer = await input.readTransfer();
-  if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-  if (JSON.stringify(currentTransfer) !== JSON.stringify(transfer)) return { status: 'unavailable', reason: 'reference-conflict' };
   let control: ProfileCatalogInventoryV1['control'] = null;
   let controlRevision: number | 'absent' = 'absent';
   if (currentTransfer.status === 'present') {
@@ -148,6 +159,9 @@ export async function loadProfileCatalogV1(input: Readonly<{
     }
     source = resolveProfileCatalogAuthorityV1({ rawSettings, control: control?.record ?? null });
   }
+  const inventory = { records, tombstones, diagnostics, referenceGuardRevision: guard.revision,
+    authority: control?.record.phase === 'active' ? 'active' as const : 'inactive' as const, control, controlRevision,
+    ...(source ? { source } : {}) };
   if (complete && diagnostics.length === 0 && input.skillMigration
     && (source === 'destination' || control?.record.phase === 'active')) {
     const updates: ProfileCatalogRecordV1[] = [];
@@ -162,6 +176,10 @@ export async function loadProfileCatalogV1(input: Readonly<{
       // Retained entry ids are the start/attach authority for old Session exclusions.
       updates.push({ revision: row.revision, record: { ...row.record, skillSeeds, promptStack: converted.remainingEntries } });
     }
+    if (updates.length > 0 && input.skillMigration.beforeWrite) {
+      const projection = { ...inventory, status: 'partial' as const };
+      if (!await input.skillMigration.beforeWrite(projection)) return projection;
+    }
     for (const row of updates) {
       if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
       const written = await input.skillMigration.writeRecord(row.record, row.revision);
@@ -171,10 +189,5 @@ export async function loadProfileCatalogV1(input: Readonly<{
     // pairing new records with the pre-write reference/transfer capture.
     if (updates.length > 0) return loadProfileCatalogV1(input);
   }
-  return {
-    status: complete && diagnostics.length === 0 ? 'ready' : 'partial', records, tombstones, diagnostics,
-    referenceGuardRevision: guard.revision,
-    authority: control?.record.phase === 'active' ? 'active' : 'inactive', control, controlRevision,
-    ...(source ? { source } : {}),
-  };
+  return { ...inventory, status: complete && diagnostics.length === 0 ? 'ready' : 'partial' };
 }

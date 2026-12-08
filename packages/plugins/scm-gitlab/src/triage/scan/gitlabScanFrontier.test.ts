@@ -86,6 +86,27 @@ describe('createGitlabScanFrontier', () => {
     expect(urls.every((url) => url.startsWith('https://gitlab.com/api/v4/merge_requests?'))).toBe(true);
     expect(urls.every((url) => url.includes('per_page=100'))).toBe(true);
   });
+
+  it('maps source updated and created ordering before provider pagination', () => {
+    const { requests } = buildGitlabScanLanes({
+      kindId: 'merge-request', viewerUserId: 42,
+      sort: { field: 'created', direction: 'asc' },
+    });
+    const frontier = createGitlabScanFrontier({ scanLimit: 100, origin: GITLAB_COM, lanes: requests });
+    expect(new URL(frontier.lanes[0]!.nextUrl).searchParams.get('order_by')).toBe('created_at');
+    expect(new URL(frontier.lanes[0]!.nextUrl).searchParams.get('sort')).toBe('asc');
+  });
+
+  it('omits provider ordering for unsupported source fields', () => {
+    const { requests } = buildGitlabScanLanes({
+      kindId: 'merge-request', viewerUserId: 42,
+      sort: { field: 'status', direction: 'asc' },
+    });
+    const frontier = createGitlabScanFrontier({ scanLimit: 100, origin: GITLAB_COM, lanes: requests });
+    const url = new URL(frontier.lanes[0]!.nextUrl);
+    expect(url.searchParams.has('order_by')).toBe(false);
+    expect(url.searchParams.has('sort')).toBe(false);
+  });
 });
 
 describe('runGitlabScan', () => {
@@ -239,7 +260,7 @@ describe('runGitlabScan', () => {
 
   it('spends the budget on raw response cardinality, not on rows that decoded cleanly', async () => {
     const frontier = createGitlabScanFrontier({
-      scanLimit: 2,
+      scanLimit: 4,
       origin: GITLAB_COM,
       lanes: [{
         laneId: 'authored',
@@ -253,7 +274,8 @@ describe('runGitlabScan', () => {
     if (!authored) throw new Error('expected one lane');
 
     const fetcher = scriptedFetcher({
-      [authored]: { rows: [mergeRequestRow(1), { id: 9, project_id: 3 }] },
+      [authored]: { rows: [mergeRequestRow(1), { id: 9, project_id: 3 },
+        mergeRequestRow(2), { ...mergeRequestRow(3), iid: null }] },
     });
     const result = await runGitlabScan({
       invocation: AUTHORIZED,
@@ -265,11 +287,11 @@ describe('runGitlabScan', () => {
     });
     if (result.kind !== 'settled') throw new Error('expected a settled scan');
 
-    expect(result.entries).toHaveLength(1);
-    expect(result.undecodableCount).toBe(1);
-    // Two raw rows were consumed even though one was skipped: counting decoded rows
+    expect(result.entries.map(row => row.identity.entryId)).toEqual(['1', '2']);
+    expect(result.undecodableCount).toBe(2);
+    // Four raw rows were consumed even though two were skipped: counting decoded rows
     // would let a page of malformed items walk past the submitted limit.
-    expect(result.consumedItemCount).toBe(2);
+    expect(result.consumedItemCount).toBe(4);
     expect(result.health).toEqual({ kind: 'partial', reason: 'undecodable-items' });
   });
 
@@ -574,5 +596,81 @@ describe('runGitlabScan', () => {
     expect(restarted.lanes.map((lane) => lane.nextUrl)).toEqual(initialUrls);
     expect(JSON.stringify(restarted)).not.toContain('Bearer');
     expect(JSON.stringify(restarted).toLowerCase()).not.toContain('authorization');
+  });
+
+  it('batches empty open lanes concurrently in sorted scan while preserving deterministic order', async () => {
+    const { requests, unavailable } = buildGitlabScanLanes({
+      kindId: 'merge-request',
+      viewerUserId: 42,
+      sort: { field: 'updated', direction: 'desc' },
+    });
+    const frontier = createGitlabScanFrontier({ scanLimit: 10, origin: GITLAB_COM, lanes: requests });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const rowsByUrl = new Map<string, readonly unknown[]>(
+      frontier.lanes.map((lane, index) => [
+        lane.nextUrl,
+        [{ ...mergeRequestRow(index + 1), updated_at: new Date((index + 1) * 1000).toISOString() }],
+      ]),
+    );
+    const fetcher = vi.fn<GitlabHttpFetcher>(async (url) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return {
+        status: 200,
+        statusText: '',
+        headers: createGitlabResponseHeaders({}),
+        text: async () => JSON.stringify(rowsByUrl.get(url) ?? []),
+      };
+    });
+
+    const result = await runGitlabScan({
+      invocation: AUTHORIZED,
+      frontier,
+      unavailableLanes: unavailable,
+      fetcher,
+      signal: new AbortController().signal,
+      nowMs: NOW_MS,
+    });
+    if (result.kind !== 'settled') throw new Error('expected a settled sorted scan');
+    expect(maxInFlight).toBe(frontier.lanes.length);
+    expect(result.entries.map((entry) => entry.identity.entryId)).toEqual(['4', '3', '2', '1']);
+  });
+
+  it('batches ready lanes concurrently in unsorted scan while preserving lane order and continuation determinism', async () => {
+    const { requests, unavailable } = mergeRequestLanes();
+    const frontier = createGitlabScanFrontier({ scanLimit: 400, origin: GITLAB_COM, lanes: requests });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const rowsByUrl = new Map<string, readonly unknown[]>(
+      frontier.lanes.map((lane, index) => [lane.nextUrl, [mergeRequestRow(index + 1)]]),
+    );
+    const fetcher = vi.fn<GitlabHttpFetcher>(async (url) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return {
+        status: 200,
+        statusText: '',
+        headers: createGitlabResponseHeaders({}),
+        text: async () => JSON.stringify(rowsByUrl.get(url) ?? []),
+      };
+    });
+
+    const result = await runGitlabScan({
+      invocation: AUTHORIZED,
+      frontier,
+      unavailableLanes: unavailable,
+      fetcher,
+      signal: new AbortController().signal,
+      nowMs: NOW_MS,
+    });
+    if (result.kind !== 'settled') throw new Error('expected a settled unsorted scan');
+    expect(maxInFlight).toBe(frontier.lanes.length);
+    expect(result.entries.map((entry) => entry.identity.entryId)).toEqual(['1', '2', '3', '4']);
+    expect(hasOpenGitlabLane(frontier)).toBe(false);
   });
 });

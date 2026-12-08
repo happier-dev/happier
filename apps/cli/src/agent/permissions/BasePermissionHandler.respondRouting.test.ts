@@ -1,13 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol';
-import { ActionsSettingsV1Schema, createActionExecutor, isApprovalRequiredByActionsSettings, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { ActionsSettingsV1Schema, createActionExecutor,  type ActionExecutorDeps } from '@happier-dev/protocol/actions';
 
 import { AgentStateRequestStore, AgentStateResponseTargetDispatcher, type PermissionResponseClaim } from './agentStateRequestStore';
 import { createSessionActionConfirmationAdapter } from '@/session/actions/approvals/sessionActionConfirmation';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { ServerBoundPermissionRpcHandlerManager } from './testkit/serverBoundPermissionRpcHandlerManager';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { PermissionResult } from './BasePermissionHandler';
 import { abortPendingAcpPermissionRequests } from '@/agent/acp/permissions/permissionFinalization';
+import { SessionActionConfirmationsV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
+import { listPendingPermissionRequests, readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
+import { createDeferred } from '@/testkit/async/deferred';
+import { registerSessionPermissionRpcHandlers } from '@/rpc/handlers/sessionPermissions';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { resolveNativePermissionChoice } from './nativePermissionChoice';
+import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
+import { readExecutionRunPermissionResponseFromDispatch } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
 
 beforeEach(() => {
   resetActiveAccountSettingsSnapshotForTests();
@@ -23,6 +36,7 @@ class FakeSession {
   agentState: any = { requests: {}, completedRequests: {} };
   metadata: any = null;
   permissionResponseClaimWriteCount = 0;
+  agentStateWriteCount = 0;
   private readonly responseTargetDispatcher = new AgentStateResponseTargetDispatcher();
 
   getAgentStateResponseTargetDispatcher() {
@@ -45,6 +59,7 @@ class FakeSession {
 
   updateAgentState(updater: any) {
     const nextState = updater(this.agentState);
+    if (nextState !== this.agentState) this.agentStateWriteCount += 1;
     if (Object.values(nextState.requests ?? {}).some((request: any) => (
       request
       && typeof request === 'object'
@@ -62,6 +77,116 @@ class FakeSession {
 }
 
 describe('BasePermissionHandler permission-response routing (gap 28/29)', () => {
+  it('retires an aborted Run waiter without dispatching another native answer', async () => {
+    const session = new FakeSession();
+    new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Run withdrawal]' });
+    const store = session.getAgentStateRequestStore()!;
+    let applications = 0;
+    store.registerResponseTargetHandler('execution_run_host_bridge', async () => {
+      applications++;
+      return false;
+    }, { application: 'beforeCompletion' });
+    try {
+      await store.publishRequestAndWait({ requestId: 'withdrawn-run-waiter', toolName: 'Bash',
+        toolInput: { command: 'echo harmless' }, createdAt: 1,
+        responseTarget: { kind: 'execution_run_host_bridge' } });
+      await expect(store.completeRequest({ requestId: 'withdrawn-run-waiter', status: 'canceled', decision: 'abort',
+        reason: 'The local waiter was detached', extraCompletedFields: { responseTarget: undefined } })).resolves.toBe(true);
+      expect(session.agentState.requests['withdrawn-run-waiter']).toBeUndefined();
+      expect(session.agentState.completedRequests['withdrawn-run-waiter']).toMatchObject({ status: 'canceled', decision: 'abort' });
+      expect(applications).toBe(0);
+    } finally { store.dispose(); }
+  });
+
+  it.each(['refused', 'notHandled', 'pending', 'replaced'] as const)('keeps a Run question answer pending until native application is acknowledged: %s', async state => {
+    const session = new FakeSession();
+    new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Run question application]' });
+    const store = session.getAgentStateRequestStore()!;
+    const entered = createDeferred<void>();
+    const nativeAck = createDeferred<void>();
+    let refuse = state === 'refused';
+    let notHandled = state === 'notHandled';
+    let applications = 0;
+    // Only the native application boundary is replaced; question RPC admission,
+    // answer validation, request coordination and persistence remain real.
+    store.registerResponseTargetHandler('execution_run_host_bridge', async dispatch => {
+      applications++;
+      expect(dispatch.completedRequest).toMatchObject({ structuredAnswersV1: { color: ['Blue'] },
+        answerDetails: { color: { note: 'Native note' } } });
+      if (refuse) throw new Error('Native answer refused');
+      if (notHandled) return false;
+      entered.resolve();
+      await nativeAck.promise;
+      return true;
+    }, { application: 'beforeCompletion' });
+    await store.publishRequestAndWait({ requestId: 'run-native-question', toolName: 'AskUserQuestion',
+      toolInput: { questions: [{ id: 'color', question: 'Color?', selection: 'single',
+        options: [{ id: 'Blue', label: 'Blue' }], allowCustom: true, allowNote: true }] },
+      createdAt: 1, lifetime: 'occurrence', kind: 'user_action', source: 'native-question',
+      questionV1: { mode: 'wait', lasting: false, type: 'decision' }, currentHandler: { kind: 'person' },
+      responseTarget: { kind: 'execution_run_host_bridge' } });
+    const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+    const answer = { id: 'run-native-question', approved: true, answers: { color: ['Blue'] },
+      answerDetails: { color: { note: 'Native note' } } };
+    let acknowledged = false;
+    try {
+      if (refuse) {
+        await expect(rpc(answer)).rejects.toThrow('Native answer refused');
+        expect(session.agentState.requests['run-native-question']).toBeDefined();
+        expect(session.agentState.completedRequests['run-native-question']).toBeUndefined();
+        refuse = false;
+      }
+      if (notHandled) {
+        await expect(rpc(answer)).resolves.toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+        expect(session.agentState.requests['run-native-question']).toBeDefined();
+        expect(session.agentState.completedRequests['run-native-question']).toBeUndefined();
+        notHandled = false;
+      }
+      const answering = Promise.resolve(rpc(answer)).then(value => { acknowledged = true; return value; });
+      await entered.promise;
+      expect(acknowledged).toBe(false);
+      expect(session.agentState.requests['run-native-question']).toBeDefined();
+      expect(session.agentState.completedRequests['run-native-question']).toBeUndefined();
+      if (state === 'replaced') {
+        session.updateAgentState((current: import('@/api/types').AgentState) => ({ ...current, requests: { ...current.requests,
+          'run-native-question': { ...current.requests?.['run-native-question'], createdAt: 2 } } }));
+      }
+      nativeAck.resolve();
+      if (state === 'replaced') {
+        await expect(answering).resolves.toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+        expect(session.agentState.requests['run-native-question'].createdAt).toBe(2);
+        expect(session.agentState.completedRequests['run-native-question']).toBeUndefined();
+      } else {
+        await expect(answering).resolves.toBeUndefined();
+        expect(session.agentState.requests['run-native-question']).toBeUndefined();
+        expect(session.agentState.completedRequests['run-native-question']).toMatchObject({ status: 'approved',
+          structuredAnswersV1: answer.answers, answerDetails: answer.answerDetails });
+        expect(session.agentState.completedRequests['run-native-question'].responseTarget).toBeFalsy();
+      }
+      expect(applications).toBe(state === 'refused' || state === 'notHandled' ? 2 : 1);
+    } finally { nativeAck.resolve(); store.dispose(); }
+  });
+
+  it('preserves selected answers, custom text and notes through RPC application and completed state', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Question details]' });
+    let applied: PermissionResult | undefined;
+    const pending = handler.handleToolCall('detailed-question', 'AskUserQuestion', {
+      questions: [{ question: 'Choose?', options: [{ label: 'Yes', description: 'Continue' }], multiSelect: true,
+        allowCustom: true, allowNote: true }],
+    }, { acknowledgeDecisionApplication: async result => { applied = result; } });
+    const answers = { 'Choose?': ['Yes'] };
+    const answerDetails = { 'Choose?': { freeText: 'A custom alternative', note: 'Keep the selected answer too' } };
+    await vi.waitFor(() => expect(session.agentState.requests['detailed-question']).toBeDefined());
+    const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+    await expect(rpc({ id: 'detailed-question', approved: true, answers, answerDetails })).resolves.toBeUndefined();
+    await expect(pending).resolves.toMatchObject({ decision: 'approved', answers, answerDetails });
+    expect(applied).toMatchObject({ decision: 'approved', answers, answerDetails });
+    expect(session.agentState.completedRequests['detailed-question']).toMatchObject({
+      status: 'approved', structuredAnswersV1: answers, answerDetails,
+    });
+  });
+
   it('withdraws an open native question on explicit foreground Stop', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Stop]' });
@@ -123,11 +248,11 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     // Only the Session RPC transport is replaced; admission, policy, codecs,
     // request currentness and offered-answer validation are the real owners.
     const deps = {
-      isActionApprovalRequired: (actionId, context) => isApprovalRequiredByActionsSettings(actionId, settings, context),
+      readActionsSettings: () => settings,
       sessionPermissionRespond: async ({ requestId: id, turnId: turn, decision: answer }) => rpc(
         buildSessionPermissionRespondRpcParamsV1({ id: id ?? '', turnId: turn ?? undefined, decision: answer }),
       ),
-    } satisfies Pick<ActionExecutorDeps, 'isActionApprovalRequired' | 'sessionPermissionRespond'>;
+    } satisfies Pick<ActionExecutorDeps, 'readActionsSettings' | 'sessionPermissionRespond'>;
     const executor = createActionExecutor(deps as ActionExecutorDeps);
     const result = await executor.execute('session.permission.respond', { sessionId: session.sessionId, requestId, turnId, decision }, {
       surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' }, defaultSessionId: session.sessionId,
@@ -181,6 +306,13 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
       .then((result) => { resolvedDecision = result?.decision; });
     await vi.waitFor(() => expect(initialStore.listOutstandingRequests()).toHaveLength(1));
     const requestId = initialStore.listOutstandingRequests()[0]!.requestId;
+    // Retained metadata preserves its presentation kind across handler replacement.
+    const retained = SessionActionConfirmationsV1Schema.parse({
+      v: 1, requests: session.agentState.requests, completedRequests: {},
+    });
+    expect(retained.requests[requestId]?.kind).toBe('user_action');
+    session.agentState = readSharedMetadataActionConfirmationState({ actionConfirmationsV1: retained }, 1);
+    expect(session.agentState.requests[requestId]).toBeDefined();
     const currentHandler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Current]' });
     const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
     if (completion === 'approve') {
@@ -273,17 +405,125 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     expect((await promise).decision).toBe('approved');
   });
 
-  it('durably claims an authenticated present-user answer before settling the request', async () => {
+  it.each(['approved', 'denied'] as const)('settles a two-device permission race in one write (%s first)', async firstDecision => {
     const session = new FakeSession();
-    const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Test]' });
     handler.setPermissionMode('safe-yolo');
+    const id = 'direct-permission-race';
+    const provider = handler.handleToolCall(id, 'Write', { path: '/tmp/x', content: 'hi' });
+    await vi.waitFor(() => expect(session.agentState.requests[id]).toBeDefined());
+    const writesAtPublication = session.agentStateWriteCount;
+    const first = { id, approved: firstDecision === 'approved', decision: firstDecision };
+    const second = { id, approved: !first.approved, decision: first.approved ? 'denied' : 'approved' };
+    const respond = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
 
-    const promise = handler.handleToolCall('preactivation-request', 'Write', { path: '/tmp/x', content: 'hi' });
-    const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond');
+    const started = performance.now();
+    const providerResume = provider.then(() => performance.now() - started);
+    const [winner, loser] = await Promise.all([respond(first), respond(second)]);
+    expect(winner).toBeUndefined();
+    expect(loser).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+    await expect(provider).resolves.toMatchObject({ decision: firstDecision });
+    expect(session.agentState.requests[id]).toBeUndefined();
+    expect(session.agentState.completedRequests[id]).toMatchObject({ decision: firstDecision });
+    const writes = session.agentStateWriteCount - writesAtPublication;
+    expect(writes, `AgentState writes, provider resumed in ${await providerResume} ms`).toBe(1);
 
-    await expect(rpc!({ id: 'preactivation-request', approved: true, decision: 'approved' })).resolves.toBeUndefined();
-    await expect(promise).resolves.toEqual(expect.objectContaining({ decision: 'approved' }));
-    expect(session.permissionResponseClaimWriteCount).toBe(1);
+    // Replay through a fresh handler backed by the same persisted state.
+    new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Reload]' });
+    const replay = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+    await expect(replay(first)).resolves.toBeUndefined();
+    await expect(replay(second)).resolves.toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+
+  });
+
+  it('binds a provided question answer turn to the published request while preserving ordinary turnless answers', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[QuestionTurn]' });
+    const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+    const input = { questions: [{ id: 'branch', question: 'Which branch?', options: [{ id: 'main', label: 'Main' }, { id: 'release', label: 'Release' }] }] };
+    const turnA = handler.handleToolCall('reused-question', 'AskUserQuestion', input, { turnId: 'turn-a' });
+    await vi.waitFor(() => expect(session.agentState.requests['reused-question']).toMatchObject({ turnId: 'turn-a' }));
+    await expect(rpc({ id: 'reused-question', turnId: 'turn-a', approved: true, answers: { branch: ['main'] } })).resolves.toBeUndefined();
+    await expect(turnA).resolves.toMatchObject({ decision: 'approved', answers: { branch: ['main'] } });
+
+    const turnB = handler.handleToolCall('reused-question', 'AskUserQuestion', input, { turnId: 'turn-b' });
+    let turnBSettled = false;
+    void turnB.then(() => { turnBSettled = true; }, () => { turnBSettled = true; });
+    await vi.waitFor(() => expect(session.agentState.requests['reused-question']).toMatchObject({ turnId: 'turn-b' }));
+    await expect(rpc({ id: 'reused-question', turnId: 'turn-a', approved: true, answers: { branch: ['main'] } }))
+      .resolves.toEqual({ ok: false, errorCode: 'permission_request_not_found', requestId: 'reused-question' });
+    expect(turnBSettled).toBe(false);
+    expect(session.agentState.requests['reused-question']).toMatchObject({ turnId: 'turn-b' });
+    await expect(rpc({ id: 'reused-question', turnId: 'turn-b', approved: true, answers: { branch: ['release'] } })).resolves.toBeUndefined();
+    await expect(turnB).resolves.toMatchObject({ decision: 'approved', answers: { branch: ['release'] } });
+
+    const ordinary = handler.handleToolCall('ordinary-question', 'AskUserQuestion', input, { turnId: 'turn-c' });
+    await vi.waitFor(() => expect(session.agentState.requests['ordinary-question']).toMatchObject({ turnId: 'turn-c' }));
+    await expect(rpc({ id: 'ordinary-question', approved: true, answers: { branch: ['main'] } })).resolves.toBeUndefined();
+    await expect(ordinary).resolves.toMatchObject({ decision: 'approved', answers: { branch: ['main'] } });
+    await handler.reset();
+  });
+
+  it('does not write a turn-bound question answer over a replacement published during settlement', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[QuestionTurnWrite]' });
+    const pending = handler.handleToolCall('inflight-question', 'AskUserQuestion', {
+      questions: [{ id: 'branch', question: 'Which branch?', options: [{ id: 'main', label: 'Main' }] }],
+    }, { turnId: 'turn-a' });
+    void pending.catch(() => undefined);
+    await vi.waitFor(() => expect(session.agentState.requests['inflight-question']).toMatchObject({ turnId: 'turn-a' }));
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => { release = resolve; });
+    let reached!: () => void;
+    const writing = new Promise<void>((resolve) => { reached = resolve; });
+    const update = session.updateAgentState.bind(session);
+    session.updateAgentState = async (updater) => {
+      reached();
+      await paused;
+      return update(updater);
+    };
+    const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+    const answering = rpc({ id: 'inflight-question', turnId: 'turn-a', approved: true, answers: { branch: ['main'] } });
+    await writing;
+    session.agentState.requests['inflight-question'] = { ...session.agentState.requests['inflight-question'], turnId: 'turn-b' };
+    release();
+    await expect(answering).resolves.toEqual({ ok: false, errorCode: 'permission_request_not_found', requestId: 'inflight-question' });
+    expect(session.agentState.requests['inflight-question']).toMatchObject({ turnId: 'turn-b' });
+    expect(session.agentState.completedRequests['inflight-question']).toBeUndefined();
+    session.updateAgentState = update;
+    await handler.reset({ scope: 'foreground' });
+  });
+
+  it('refuses a stale answer when the provider republishes the same question id in the same turn', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Question occurrence]' });
+    const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+    const input = { questions: [{ id: 'branch', question: 'Which branch?', options: [{ id: 'main', label: 'Main' }, { id: 'release', label: 'Release' }] }] };
+    const requestId = 'reused-within-turn';
+    const turnId = 'turn-a';
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
+    try {
+      const first = handler.handleToolCall(requestId, 'AskUserQuestion', input, { turnId });
+      await vi.waitFor(() => expect(session.agentState.requests[requestId]).toMatchObject({ turnId, createdAt: 100 }));
+      const firstCreatedAt = session.agentState.requests[requestId].createdAt;
+      await expect(rpc({ id: requestId, turnId, approved: true, answers: { branch: ['main'] } })).resolves.toBeUndefined();
+      await expect(first).resolves.toMatchObject({ decision: 'approved', answers: { branch: ['main'] } });
+
+      clock.mockReturnValue(200);
+      const replacement = handler.handleToolCall(requestId, 'AskUserQuestion', input, { turnId });
+      void replacement.catch(() => undefined);
+      await vi.waitFor(() => expect(session.agentState.requests[requestId]).toMatchObject({ turnId, createdAt: 200 }));
+      const replacementCreatedAt = session.agentState.requests[requestId].createdAt;
+      expect(await rpc({ id: requestId, turnId, requestCreatedAt: firstCreatedAt, approved: true, answers: { branch: ['main'] } }))
+        .toEqual({ ok: false, errorCode: 'permission_request_not_found', requestId });
+      expect(session.agentState.requests[requestId]).toMatchObject({ turnId, createdAt: replacementCreatedAt });
+      expect(await rpc({ id: requestId, turnId, requestCreatedAt: replacementCreatedAt, approved: true, answers: { branch: ['release'] } }))
+        .toBeUndefined();
+      await expect(replacement).resolves.toMatchObject({ decision: 'approved', answers: { branch: ['release'] } });
+    } finally {
+      clock.mockRestore();
+      await handler.reset({ scope: 'foreground' });
+    }
   });
 
   it('does not let a delayed answer from turn A settle a reused request id in turn B', async () => {
@@ -421,4 +661,596 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     await replacement.reset();
   });
 
+});
+
+const nativeChoicesFixture = {
+  requirementId: 'native-requirement', source: 'native-test',
+  origin: { sessionId: 'native-parent', subagentId: 'child' },
+  choices: [
+    { id: 'opaque-once', label: 'Run this operation', decision: 'approved', scope: 'once', allowsFeedback: true, response: { approved: true, decision: 'approved' } },
+    { id: 'opaque-session', label: 'Allow this Session', decision: 'approved_for_session', scope: 'session', response: { approved: true, decision: 'approved_for_session' } },
+    { id: 'opaque-save', label: 'Save local rule', decision: 'approved', scope: 'localPersistent', response: { approved: true, decision: 'approved' } },
+    { id: 'opaque-stop', label: 'Stop native work', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
+  ],
+} as const satisfies NativePermissionChoicesV1;
+
+class NativeChoicesHandler extends ProviderEnforcedPermissionHandler {
+  requestNative(acknowledgeDecisionApplication?: (result: PermissionResult) => Promise<void>, nativeChoices: NativePermissionChoicesV1 = nativeChoicesFixture) {
+    return this.handleToolCall('native-pending', 'NativeTool', {}, {
+      nativeChoices, acknowledgeDecisionApplication,
+    });
+  }
+}
+
+function sharedApproverContext(sessionId: string) {
+  return { signal: new AbortController().signal, authorization: {
+    kind: 'session.permission.respond', sessionId,
+    actor: { kind: 'accountUser', accountId: 'shared-user', relationship: 'sharedApprover' },
+  } };
+}
+
+describe('native offered permission ingress', () => {
+  describe('Machine permission ceiling on a mode-changing choice', () => {
+    // Claude's ExitPlanMode offer: each plan approval switches Claude's live mode.
+    const planChoices = {
+      requirementId: 'plan-requirement', source: 'claude',
+      choices: [
+        ...(['default', 'acceptEdits', 'bypassPermissions'] as const).map(mode => ({
+          id: `approve:${mode}`, label: `Approve plan (${mode})`, decision: 'approved' as const, scope: 'session' as const,
+          response: { approved: true, decision: 'approved' as const, mode,
+            updatedPermissions: [{ type: 'setMode', mode, destination: 'session' }] },
+        })),
+        { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+      ],
+    } as const satisfies NativePermissionChoicesV1;
+    const originalPolicy = configuration.organizationPolicy;
+    afterEach(() => { Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy }); });
+
+    async function startPlanApproval(ceiling: string | null) {
+      if (ceiling) {
+        Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+          schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: ceiling },
+        })) });
+      }
+      const session = new FakeSession();
+      const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Plan ceiling]' });
+      const pending = handler.requestNative(undefined, planChoices);
+      void pending.catch(() => undefined);
+      await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+      const answer = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+      const choose = (choiceId: string) => answer(buildSessionPermissionRespondRpcParamsV1({ id: 'native-pending',
+        nativeChoice: { requirementId: planChoices.requirementId, choiceId } }));
+      return { session, handler, pending, choose };
+    }
+
+    it('refuses the owner a plan approval that switches above the ceiling and keeps the request pending', async () => {
+      const { session, handler, pending, choose } = await startPlanApproval('default');
+      try {
+        expect(session.agentState.requests['native-pending']?.nativeChoiceAvailability).toEqual([
+          { choiceId: 'approve:default', allowed: true },
+          { choiceId: 'approve:acceptEdits', allowed: false, reason: 'permission_exceeds_ceiling' },
+          { choiceId: 'approve:bypassPermissions', allowed: false, reason: 'permission_exceeds_ceiling' },
+          { choiceId: 'deny', allowed: true },
+        ]);
+        const facts = { sessionId: 'session', active: true, agentState: AgentStateSchema.parse(session.agentState),
+          actionConfirmations: null, presentationCompletedRequests: null, projected: null };
+        expect(listPendingPermissionRequests({ ...facts, permissionRelationship: 'owner' }, [])[0]?.nativeChoiceAvailability)
+          .toEqual(session.agentState.requests['native-pending']?.nativeChoiceAvailability);
+        expect(listPendingPermissionRequests({ ...facts, permissionRelationship: 'sharedApprover' }, [])[0]?.nativeChoiceAvailability)
+          .toContainEqual({ choiceId: 'approve:default', allowed: false, reason: 'owner_required' });
+        for (const choiceId of ['approve:bypassPermissions', 'approve:acceptEdits']) {
+          await expect(choose(choiceId)).resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid',
+            requestId: 'native-pending', failureCause: { errorCode: 'permission_exceeds_ceiling' } });
+          expect(session.agentState.requests['native-pending']).toBeDefined();
+        }
+        await expect(choose('approve:default')).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ decision: 'approved',
+          nativeChoice: { requirementId: planChoices.requirementId, choiceId: 'approve:default' } });
+      } finally { await handler.reset(); }
+    });
+
+    it('keeps every plan approval available without a ceiling', async () => {
+      const { session, handler, pending, choose } = await startPlanApproval(null);
+      try {
+        expect(session.agentState.requests['native-pending']?.nativeChoiceAvailability)
+          .toEqual(planChoices.choices.map(choice => ({ choiceId: choice.id, allowed: true })));
+        await expect(choose('approve:bypassPermissions')).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ decision: 'approved',
+          nativeChoice: { choiceId: 'approve:bypassPermissions' } });
+      } finally { await handler.reset(); }
+    });
+  });
+
+  it('settles Allow once after the Session RPC routes are registered again', async () => {
+    const session = new FakeSession();
+    const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Native rebound]' });
+    const pending = handler.requestNative();
+    void pending.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+      registerSessionPermissionRpcHandlers({
+        rpcHandlerManager: session.rpcHandlerManager,
+        actionExecutor: createActionExecutor({} as ActionExecutorDeps),
+      });
+      const choice = { requirementId: 'native-requirement', choiceId: 'opaque-once' };
+      const answer = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+      await expect(answer(buildSessionPermissionRespondRpcParamsV1({ id: 'native-pending', nativeChoice: choice })))
+        .resolves.toBeUndefined();
+      await expect(pending).resolves.toMatchObject({ decision: 'approved', nativeChoice: choice });
+    } finally { await handler.reset(); }
+  });
+
+  it.each([
+    { name: 'bash persistent', sessionId: 'cmwcukh1p008omcjqre7ahinv',
+      requestId: 'call_01a1cd4c44ec7686b40259ad68a30416', approvalId: '01a1cd4c-483f-70f3-bc29-714e650316a2',
+      turnId: 'native-turn-8381f964-b71e-4e72-9064-b7ebd2e04fee-1', tool: 'bash', mode: 'default',
+      choiceId: 'allow_local_prefix', decision: 'approved_execpolicy_amendment', scope: 'localPersistent' },
+    { name: 'Happier MCP Session', sessionId: 'cmwcupz7u00dvmcjqkn0r7wir',
+      requestId: 'call_01a1cd4f877f765db523ac357e6446d8', approvalId: '01a1cd4f-8a1e-7fc0-8c39-c1dff893e381',
+      turnId: 'native-turn-bdf1eb38-c2fc-4220-8d4a-e49bb19bf7de-1', tool: 'mcp__happier__action_spec_get', mode: 'safe-yolo',
+      choiceId: 'allow_session', decision: 'approved_for_session', scope: 'session' },
+  ] as const)('answers the R1112A $name Action without a turn override and rejoins its exact retry', async (sample) => {
+    const session = new FakeSession();
+    session.sessionId = sample.sessionId;
+    session.rpcHandlerManager = new ServerBoundPermissionRpcHandlerManager(session.sessionId);
+    const handler = new NativeChoicesHandler(session as never, { logPrefix: '[R1112A]' });
+    handler.setPermissionMode(sample.mode);
+    // QA exposes the native requirement object as an opaque JSON string at
+    // the Action boundary. Keep it opaque through the real ingress owners.
+    const nativeChoice = { requirementId: JSON.stringify({ approvalId: sample.approvalId, sourceIndex: 0 }),
+      choiceId: sample.choiceId };
+    const pending = handler.handleToolCall(sample.requestId, sample.tool, {}, {
+      turnId: sample.turnId,
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      nativeChoices: { requirementId: nativeChoice.requirementId, source: 'muse', choices: [{
+        id: sample.choiceId, label: sample.name, decision: sample.decision, scope: sample.scope,
+        response: { approved: true, decision: sample.decision },
+      }] },
+    });
+    void pending.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests[sample.requestId]).toMatchObject({ turnId: sample.turnId }));
+      const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+      const settings = ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.permission.respond': ['agent'] } });
+      // Replace the authenticated Session network boundary only. Admission,
+      // Action dispatch, RPC codec, pending/claim owners and policy stay real.
+      const deps = {
+        readActionsSettings: () => settings,
+        sessionPermissionRespond: async ({ requestId, turnId, nativeChoice: choice }) => {
+          const result = await rpc(buildSessionPermissionRespondRpcParamsV1({ id: requestId ?? '',
+            ...(turnId == null ? {} : { turnId }), ...(choice ? { nativeChoice: choice } : {}),
+          }));
+          return result ?? { ok: true };
+        },
+      } satisfies Pick<ActionExecutorDeps, 'readActionsSettings' | 'sessionPermissionRespond'>;
+      const executor = createActionExecutor(deps as ActionExecutorDeps);
+      const answer = (overrides = {}) => executor.execute('session.permission.respond', {
+        sessionId: sample.sessionId, requestId: sample.requestId, nativeChoice, ...overrides,
+      }, { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+        defaultSessionId: sample.sessionId });
+      await expect(answer({ turnId: 'another-turn' })).resolves.toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+      await expect(answer({ nativeChoice: { ...nativeChoice,
+        requirementId: JSON.stringify({ approvalId: sample.approvalId, sourceIndex: 1 }) } }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+      expect(session.agentState.requests[sample.requestId]).toBeDefined();
+      await expect(answer()).resolves.toMatchObject({ ok: true });
+      await expect(pending).resolves.toMatchObject({ decision: sample.decision, nativeChoice });
+      expect(session.agentState.requests[sample.requestId]).toBeUndefined();
+      expect(session.agentState.completedRequests[sample.requestId]).toMatchObject({ turnId: sample.turnId,
+        decision: sample.decision, nativeChoice });
+      await expect(answer()).resolves.toMatchObject({ ok: true });
+      expect(session.permissionResponseClaimWriteCount).toBe(1);
+    } finally { await handler.reset(); }
+  });
+
+  it('keeps the native offer pending when another request grants the same tool for the Session', async () => {
+    const session = new FakeSession();
+    const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Native allowlist]' });
+    const native = handler.requestNative();
+    void native.catch(() => undefined);
+    const legacy = handler.handleToolCall('legacy-grant', 'NativeTool', {});
+    void legacy.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['legacy-grant']).toBeDefined());
+      const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+      await expect(rpc({ id: 'legacy-grant', approved: true, decision: 'approved_for_session', allowedTools: ['NativeTool'] }))
+        .resolves.toBeUndefined();
+      await expect(legacy).resolves.toMatchObject({ decision: 'approved_for_session' });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(session.agentState.requests['native-pending']).toMatchObject({ nativeChoices: nativeChoicesFixture });
+      expect(session.agentState.completedRequests['native-pending']).toBeUndefined();
+      await expect(rpc({ id: 'native-pending', nativeChoice: { requirementId: 'native-requirement', choiceId: 'opaque-once' } }))
+        .resolves.toBeUndefined();
+      await expect(native).resolves.toMatchObject({ nativeChoice: { choiceId: 'opaque-once' } });
+    } finally { await handler.reset(); }
+  });
+  it.each([
+    { answer: { approved: true }, choiceId: 'opaque-once' },
+    { answer: { approved: true, decision: 'approved_for_session' }, choiceId: 'opaque-session' },
+    { answer: { approved: false, decision: 'denied' }, choiceId: 'opaque-stop' },
+    { answer: { approved: false, decision: 'abort' }, choiceId: 'opaque-stop' },
+  ] as const)('answers a native offer with the plain Action decision $answer through its one matching offered choice', async ({ answer, choiceId }) => {
+    // `session.permission.respond` advertises Allow/Deny to CLI, Agent, MCP and voice callers.
+    const session = new FakeSession();
+    const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Native plain]' });
+    const native = handler.requestNative();
+    void native.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+      await expect(session.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'native-pending', ...answer }))
+        .resolves.toBeUndefined();
+      await expect(native).resolves.toMatchObject({ nativeChoice: { requirementId: 'native-requirement', choiceId } });
+      expect(Object.keys(session.agentState.completedRequests)).toEqual(['native-pending']);
+    } finally { await handler.reset(); }
+  });
+
+  it('refuses a plain Action decision that matches more than one offered native choice', async () => {
+    const session = new FakeSession();
+    const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Native plain]' });
+    const native = handler.requestNative(undefined, { ...nativeChoicesFixture, choices: [...nativeChoicesFixture.choices,
+      { id: 'opaque-once-2', label: 'Run with sandbox', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } }] });
+    void native.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+      await expect(session.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'native-pending', approved: true }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+      expect(Object.keys(session.agentState.completedRequests)).toEqual([]);
+    } finally { await handler.reset(); }
+  });
+
+  it.each(['permission', 'session.permission.respond'])('requires a current offered answer on %s and keeps refusals pending', async (route) => {
+    const session = new FakeSession();
+    session.agentState.requests.pending = { tool: 'NativeTool', arguments: {}, createdAt: 1, nativeChoices: nativeChoicesFixture };
+    new NativeChoicesHandler(session as never, { logPrefix: '[Native]' });
+    const rpc = session.rpcHandlerManager.handlers.get(route)!;
+    for (const nativeChoice of [undefined,
+      { requirementId: 'old-requirement', choiceId: 'opaque-once' },
+      { requirementId: 'native-requirement', choiceId: 'unoffered' }]) {
+      // A plain grant that native choices cannot carry (a tool rule) is unoffered.
+      await expect(rpc({ id: 'pending', ...(nativeChoice ? { nativeChoice } : { approved: true, allowedTools: ['NativeTool'] }) }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+      expect(session.agentState.requests.pending).toBeDefined();
+      expect(session.agentState.completedRequests.pending).toBeUndefined();
+    }
+  });
+
+  it('does not downgrade malformed native metadata to legacy approval', async () => {
+    const session = new FakeSession();
+    session.agentState.requests.pending = { tool: 'NativeTool', arguments: {}, createdAt: 1,
+      nativeChoices: { requirementId: 'broken' } };
+    new NativeChoicesHandler(session as never, { logPrefix: '[Native]' });
+    await expect(session.rpcHandlerManager.handlers.get('permission')!({ id: 'pending', approved: true }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+    expect(session.agentState.requests.pending).toBeDefined();
+  });
+
+  it('uses the stored offered outcome for an opaque native answer', async () => {
+    const session = new FakeSession();
+    session.agentState.requests.pending = { tool: 'NativeTool', arguments: {}, createdAt: 1, nativeChoices: nativeChoicesFixture };
+    new NativeChoicesHandler(session as never, { logPrefix: '[Native]' });
+    await expect(session.rpcHandlerManager.handlers.get('permission')!({ id: 'pending',
+      nativeChoice: { requirementId: 'native-requirement', choiceId: 'opaque-stop' },
+      approved: true, decision: 'approved_for_session', mode: 'bypassPermissions', allowedTools: ['NativeTool'] })).resolves.toBeUndefined();
+    expect(session.agentState.completedRequests.pending).toMatchObject({ status: 'denied', decision: 'abort' });
+  });
+
+  it.each(['opaque-once', 'opaque-session', 'opaque-save'])('enforces owner-only durable native scope for %s', async (choiceId) => {
+    const session = new FakeSession();
+    session.agentState.requests.pending = { tool: 'NativeTool', arguments: {}, createdAt: 1, nativeChoices: nativeChoicesFixture };
+    new NativeChoicesHandler(session as never, { logPrefix: '[Native]' });
+    const result = await session.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'pending',
+      nativeChoice: { requirementId: 'native-requirement', choiceId } }, sharedApproverContext(session.sessionId));
+    if (choiceId === 'opaque-save') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+      expect(session.agentState.requests.pending).toBeDefined();
+    } else {
+      expect(result).toBeUndefined();
+      expect(session.agentState.requests.pending).toBeUndefined();
+    }
+  });
+
+  it.each([
+    { mode: 'acceptEdits' },
+    { allowedTools: ['NativeTool'] },
+    { updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits' }] },
+    { execPolicyAmendment: { command: ['echo', 'hi'] } },
+  ] as const)('requires the owner for a durable offered payload even at once scope: %j', async response => {
+    const session = new FakeSession();
+    const choices = { ...nativeChoicesFixture, choices: [{ id: 'durable', label: 'Grant',
+      scope: 'once', decision: 'approved', response: { approved: true, decision: 'approved', ...response } }] };
+    session.agentState.requests.pending = { tool: 'NativeTool', arguments: {}, createdAt: 1, nativeChoices: choices };
+    new NativeChoicesHandler(session as never, { logPrefix: '[Native]' });
+    const result = await session.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'pending',
+      nativeChoice: { requirementId: 'native-requirement', choiceId: 'durable' } }, sharedApproverContext(session.sessionId));
+    expect(result).toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+    expect(session.agentState.requests.pending).toBeDefined();
+    const ownerSession = new FakeSession();
+    ownerSession.agentState.requests.pending = { tool: 'NativeTool', arguments: {}, createdAt: 1, nativeChoices: choices };
+    new NativeChoicesHandler(ownerSession as never, { logPrefix: '[NativeOwner]' });
+    await expect(ownerSession.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'pending',
+      nativeChoice: { requirementId: 'native-requirement', choiceId: 'durable' } })).resolves.toBeUndefined();
+    expect(ownerSession.agentState.completedRequests.pending).toMatchObject({ decision: 'approved' });
+  });
+
+  it('publishes a replacement native offer on the existing pending request', async () => {
+    const session = new FakeSession();
+    const handler = new NativeChoicesHandler(session as never, { logPrefix: '[NativeReplacement]' });
+    const original = handler.requestNative();
+    void original.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['native-pending']?.nativeChoices?.requirementId).toBe('native-requirement'));
+      const replacement = handler.requestNative(undefined, { ...nativeChoicesFixture, requirementId: 'new-offer' });
+      void replacement.catch(() => undefined);
+      await vi.waitFor(() => expect(session.agentState.requests['native-pending']?.nativeChoices?.requirementId).toBe('new-offer'));
+      const rpc = session.rpcHandlerManager.handlers.get('permission')!;
+      await expect(rpc({ id: 'native-pending', nativeChoice: { requirementId: 'native-requirement', choiceId: 'opaque-once' } }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+      await expect(rpc({ id: 'native-pending', nativeChoice: { requirementId: 'new-offer', choiceId: 'opaque-once' } }))
+        .resolves.toBeUndefined();
+      await expect(replacement).resolves.toMatchObject({ nativeChoice: { requirementId: 'new-offer' } });
+    } finally { await handler.reset(); }
+  });
+
+  it('uses the replaced requirement after reconstruction and refuses feedback unless offered', async () => {
+    const session = new FakeSession();
+    const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Native]' });
+    let applications = 0;
+    const pending = handler.requestNative(async () => { applications += 1; });
+    await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+    session.agentState.requests['native-pending'] = { ...session.agentState.requests['native-pending'],
+      nativeChoices: { ...nativeChoicesFixture, requirementId: 'replacement' } };
+    const rpc = session.rpcHandlerManager.handlers.get('permission')!;
+    for (const nativeChoice of [
+      { requirementId: 'native-requirement', choiceId: 'opaque-once' },
+      { requirementId: 'replacement', choiceId: 'opaque-session', feedback: 'unoffered feedback' },
+    ]) {
+      await expect(rpc({ id: 'native-pending', nativeChoice })).resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+    }
+    expect(applications).toBe(0);
+    expect(session.agentState.requests['native-pending']).toBeDefined();
+    await expect(rpc({ id: 'native-pending', nativeChoice: { requirementId: 'replacement', choiceId: 'opaque-once' } }))
+      .resolves.toBeUndefined();
+    await expect(pending).resolves.toMatchObject({ nativeChoice: { requirementId: 'replacement' } });
+    expect(applications).toBe(1);
+    await handler.reset();
+  });
+
+  it('preserves the choice through publication and awaits native application, leaving native rejection pending', async () => {
+    const session = new FakeSession();
+    const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Native]' });
+    handler.setPermissionMode('yolo');
+    let release!: () => void;
+    let rejectApplication = true;
+    const applied: PermissionResult[] = [];
+    const pending = handler.requestNative(async result => {
+      applied.push(result);
+      if (rejectApplication) throw new Error('native refused');
+      await new Promise<void>(resolve => { release = resolve; });
+    });
+    await vi.waitFor(() => expect(session.agentState.requests['native-pending']?.nativeChoices).toEqual(nativeChoicesFixture));
+    const answer = { id: 'native-pending',
+      nativeChoice: { requirementId: 'native-requirement', choiceId: 'opaque-once', feedback: 'apply this operation' } };
+    const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+    await expect(rpc(answer)).rejects.toThrow('native refused');
+    expect(session.agentState.requests['native-pending']).toBeDefined();
+    rejectApplication = false;
+    let returned = false;
+    const response = Promise.resolve(rpc(answer)).then(result => { returned = true; return result; });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(returned).toBe(false);
+    expect(session.agentState.completedRequests['native-pending']).toBeUndefined();
+    release();
+    await expect(response).resolves.toBeUndefined();
+    await expect(pending).resolves.toMatchObject({ decision: 'approved', nativeChoice: answer.nativeChoice });
+    expect(applied).toHaveLength(2);
+    await handler.reset();
+  });
+});
+
+describe('native offer grants: stored masked, delivered raw from the waiting Agent', () => {
+  const SECRET = 'pg-secret-9f2';
+  const command = ['psql', `postgresql://app:${SECRET}@db/app`];
+  const toolInput = { command: command.join(' ') };
+  // Offer shapes as each Agent plugin's own builder produces them:
+  // codex core/permissionChoices.ts, claude permissions/permissionChoices.ts, opencode server/permissionBridge.ts,
+  // pi rpc/operations.ts, muse interactions.ts (Muse offers no grant fields).
+  const codexOffer = (requirementId = 'codex-approval-1'): NativePermissionChoicesV1 => ({ requirementId, source: 'codex', choices: [
+    { id: 'accept', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+    { id: 'acceptForSession', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session', response: { approved: true, decision: 'approved_for_session' } },
+    { id: 'execpolicy:2', label: 'Allow this command rule', decision: 'approved_execpolicy_amendment', scope: 'localPersistent',
+      rulePreview: command.join(' '), response: { approved: true, decision: 'approved_execpolicy_amendment', execPolicyAmendment: { command } } },
+    { id: 'decline', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+    { id: 'cancel', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
+  ] });
+  const claudeOffer = (cmd: string): NativePermissionChoicesV1 => ({ requirementId: 'toolu_claude_1', source: 'claude', choices: [
+    { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+    { id: 'always_allow', label: 'Allow Bash for this session', decision: 'approved', scope: 'session', rulePreview: 'Bash',
+      response: { approved: true, decision: 'approved', allowedTools: ['Bash'], updatedPermissions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Bash' }] }] } },
+    { id: 'allow_command', label: `Allow ${cmd} for this session`, decision: 'approved', scope: 'session', rulePreview: `Bash(${cmd}:*)`,
+      response: { approved: true, decision: 'approved', allowedTools: [`Bash(${cmd}:*)`],
+        updatedPermissions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Bash', ruleContent: `${cmd}:*` }] }] } },
+    { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+    { id: 'stop', label: 'Stop', decision: 'abort', scope: 'session', response: { approved: false, decision: 'abort', mode: 'read-only' } },
+  ] });
+  const sessionToolOffer = (source: 'opencode' | 'pi', toolName: string): NativePermissionChoicesV1 => ({ requirementId: `${source}-ask-1`, source, choices: [
+    { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+    { id: 'allow_session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
+      response: { approved: true, decision: 'approved_for_session', allowedTools: [toolName] } },
+    { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+    { id: 'stop', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
+  ] });
+  const museOffer: NativePermissionChoicesV1 = { requirementId: JSON.stringify({ approvalId: 'a-1', sourceIndex: 1 }), source: 'muse', choices: [
+    { id: 'allow_once', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+    { id: 'allow_session', label: 'Allow bash for this session', decision: 'approved_for_session', scope: 'session', response: { approved: true, decision: 'approved_for_session' } },
+    { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', allowsFeedback: true, response: { approved: false, decision: 'denied' } },
+  ] };
+  const masked = (text: string) => text.split(SECRET).join(TRANSCRIPT_SECRET_REDACTED);
+  const exactFacts = (offer: NativePermissionChoicesV1) => ({ requirementId: offer.requirementId, source: offer.source,
+    choices: offer.choices.map(({ id, decision, scope, response }) => ({ id, decision, scope,
+      response: { approved: response.approved, decision: response.decision, mode: response.mode } })) });
+
+  // The Agent harness boundary: its native request waits here, and `applied` is what it receives.
+  const askAgent = (handler: ProviderEnforcedPermissionHandler, requestId: string, tool: string, input: unknown, nativeChoices: NativePermissionChoicesV1) => {
+    const applied: PermissionResult[] = [];
+    const decision = handler.handleToolCall(requestId, tool, input, {
+      nativeChoices, acknowledgeDecisionApplication: async result => { applied.push(result); } });
+    void decision.catch(() => undefined);
+    return { applied, decision };
+  };
+  const delivered = (offer: NativePermissionChoicesV1, choiceId: string) =>
+    resolveNativePermissionChoice(offer, { requirementId: offer.requirementId, choiceId })!.result;
+
+  it('stores a Codex execpolicy offer masked, delivers its exact raw command rule once, and stores the completion masked', async () => {
+    const release = registerTranscriptSecret(SECRET);
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Codex grant]' });
+    const offer = codexOffer();
+    try {
+      const agent = askAgent(handler, 'codex-call', 'bash', toolInput, offer);
+      await vi.waitFor(() => expect(session.agentState.requests['codex-call']).toBeDefined());
+      const pending = session.agentState.requests['codex-call'];
+      expect(JSON.stringify(pending)).not.toContain(SECRET);
+      expect(pending.nativeChoices.choices[2]).toEqual({ ...offer.choices[2], rulePreview: masked(command.join(' ')),
+        response: { ...offer.choices[2]!.response, execPolicyAmendment: { command: command.map(masked) } } });
+      expect(exactFacts(pending.nativeChoices)).toEqual(exactFacts(offer));
+
+      await expect(session.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'codex-call',
+        nativeChoice: { requirementId: offer.requirementId, choiceId: 'execpolicy:2' } })).resolves.toBeUndefined();
+      await expect(agent.decision).resolves.toEqual(delivered(offer, 'execpolicy:2'));
+      expect(agent.applied).toEqual([delivered(offer, 'execpolicy:2')]);
+      expect(agent.applied[0]!.execPolicyAmendment).toEqual({ command });
+
+      const completed = session.agentState.completedRequests['codex-call'];
+      expect(JSON.stringify(completed)).not.toContain(SECRET);
+      expect(completed).toMatchObject({ decision: 'approved_execpolicy_amendment' });
+      expect(completed.nativeChoices.choices[2].response.execPolicyAmendment).toEqual({ command: command.map(masked) });
+    } finally { release(); await handler.reset(); }
+  });
+
+  const reloadedRunner = (stored: import('@/api/types').AgentState) => {
+    // A new runner process reads the Session's committed Agent state; the Agent's native request
+    // died with the old process, so only the stored (masked) offer remains until the Agent asks again.
+    const session = new FakeSession();
+    session.agentState = structuredClone(stored);
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Reloaded runner]' });
+    return { session, handler };
+  };
+  const storedPendingCodexRequest = async () => {
+    const first = new FakeSession();
+    const original = new ProviderEnforcedPermissionHandler(first as never, { logPrefix: '[Original runner]' });
+    askAgent(original, 'codex-call', 'bash', toolInput, codexOffer());
+    await vi.waitFor(() => expect(first.agentState.requests['codex-call']).toBeDefined());
+    const stored = structuredClone(first.agentState);
+    await original.reset();
+    return stored;
+  };
+
+  it('delivers the raw rule to an answer resolved through the stored occurrence once the Agent asks again after a reload', async () => {
+    const release = registerTranscriptSecret(SECRET);
+    try {
+      const { session, handler } = reloadedRunner(await storedPendingCodexRequest());
+      try {
+        const offer = codexOffer();
+        const agent = askAgent(handler, 'codex-call', 'bash', toolInput, offer);
+        await new Promise(resolve => setImmediate(resolve));
+        // Another device answers on the predecessor route, resolved against the stored occurrence.
+        await expect(session.rpcHandlerManager.handlers.get('permission')!({ id: 'codex-call',
+          nativeChoice: { requirementId: offer.requirementId, choiceId: 'execpolicy:2' } })).resolves.toBeUndefined();
+        await expect(agent.decision).resolves.toEqual(delivered(offer, 'execpolicy:2'));
+        expect(agent.applied).toEqual([delivered(offer, 'execpolicy:2')]);
+        expect(JSON.stringify(session.agentState.completedRequests['codex-call'])).not.toContain(SECRET);
+      } finally { await handler.reset(); }
+    } finally { release(); }
+  });
+
+  it('refuses a masked stored rule with no waiting Agent, keeps the request pending, and delivers the raw rule after the Agent asks again', async () => {
+    const release = registerTranscriptSecret(SECRET);
+    try {
+      const { session, handler } = reloadedRunner(await storedPendingCodexRequest());
+      const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+      const answer = { id: 'codex-call', nativeChoice: { requirementId: 'codex-approval-1', choiceId: 'execpolicy:2' } };
+      try {
+        await expect(rpc(answer)).resolves.toEqual({ ok: false, errorCode: 'permission_response_invalid', requestId: 'codex-call',
+          failureCause: { phase: 'rpc.handler.permission.native_choice', errorCode: 'native_choice_grant_unavailable', errorClass: 'RpcError', httpStatus: null } });
+        expect(session.agentState.requests['codex-call']).toBeDefined();
+        expect(session.agentState.completedRequests['codex-call']).toBeUndefined();
+
+        const offer = codexOffer();
+        const agent = askAgent(handler, 'codex-call', 'bash', toolInput, offer);
+        await new Promise(resolve => setImmediate(resolve));
+        await expect(rpc(answer)).resolves.toBeUndefined();
+        await expect(agent.decision).resolves.toEqual(delivered(offer, 'execpolicy:2'));
+        expect(agent.applied).toEqual([delivered(offer, 'execpolicy:2')]);
+      } finally { await handler.reset(); }
+    } finally { release(); }
+  });
+
+  it('lets a child Run answered in its parent Session deliver its own raw grant through the response target', async () => {
+    const release = registerTranscriptSecret(SECRET);
+    const session = new FakeSession();
+    new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Parent Session]' });
+    const store = session.getAgentStateRequestStore()!;
+    // The child Run's own permission owner holds the live raw offer; the parent holds no waiter.
+    const run = createExecutionRunPermissionHandler({ permissionMode: 'default', backendId: 'codex',
+      getPermissionRequestStore: () => store,
+      publishPendingRequest: async request => { await store.publishRequestAndWait({ ...request, createdAt: 1,
+        responseTarget: { kind: 'execution_run_host_bridge' } }); } });
+    store.registerResponseTargetHandler('execution_run_host_bridge', async dispatch => {
+      const response = readExecutionRunPermissionResponseFromDispatch(dispatch);
+      const outcome = response === null ? null : await run.respondToPermissionRequest(dispatch.requestId, response);
+      return outcome !== null && outcome !== false;
+    }, { application: 'beforeCompletion' });
+    const offer = codexOffer();
+    try {
+      const decision = run.handleToolCall('child-call', 'bash', toolInput, { nativeChoices: offer, source: 'codex' });
+      await vi.waitFor(() => expect(session.agentState.requests['child-call']).toBeDefined());
+      expect(JSON.stringify(session.agentState.requests['child-call'])).not.toContain(SECRET);
+      await expect(session.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'child-call',
+        nativeChoice: { requirementId: offer.requirementId, choiceId: 'execpolicy:2' } })).resolves.toBeUndefined();
+      await expect(decision).resolves.toEqual(delivered(offer, 'execpolicy:2'));
+      expect(JSON.stringify(session.agentState.completedRequests['child-call'])).not.toContain(SECRET);
+    } finally { release(); store.dispose(); }
+  });
+
+  it.each([
+    { agent: 'codex', tool: 'bash', input: toolInput, offer: codexOffer(), choiceId: 'execpolicy:2' },
+    { agent: 'claude', tool: 'Bash', input: toolInput, offer: claudeOffer('psql'), choiceId: 'allow_command' },
+    { agent: 'opencode', tool: 'bash', input: { patterns: ['psql *'] }, offer: sessionToolOffer('opencode', 'bash'), choiceId: 'allow_session' },
+    { agent: 'pi', tool: 'mcp__db__query', input: { sql: 'select 1' }, offer: sessionToolOffer('pi', 'mcp__db__query'), choiceId: 'allow_session' },
+    { agent: 'muse', tool: 'bash', input: toolInput, offer: museOffer, choiceId: 'allow_session' },
+  ])('stores and delivers the $agent offer byte-identically when no secret is registered', async ({ tool, input, offer, choiceId }) => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[No secret]' });
+    try {
+      const agent = askAgent(handler, 'plain-call', tool, input, offer);
+      await vi.waitFor(() => expect(session.agentState.requests['plain-call']).toBeDefined());
+      expect(session.agentState.requests['plain-call'].nativeChoices).toEqual(offer);
+      await expect(session.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'plain-call',
+        nativeChoice: { requirementId: offer.requirementId, choiceId } })).resolves.toBeUndefined();
+      await expect(agent.decision).resolves.toEqual(delivered(offer, choiceId));
+      expect(session.agentState.completedRequests['plain-call'].nativeChoices).toEqual(offer);
+    } finally { await handler.reset(); }
+  });
+
+  it.each([
+    { agent: 'muse', tool: 'bash', offer: museOffer, choiceId: 'allow_session' },
+    { agent: 'claude', tool: 'Bash', offer: claudeOffer('main'), choiceId: 'allow_command' },
+    { agent: 'codex', tool: 'bash', offer: codexOffer('native-1'), choiceId: 'acceptForSession' },
+    { agent: 'codex', tool: 'bash', offer: codexOffer('native-1'), choiceId: 'execpolicy:2' },
+  ])('resolves a $agent approval ($choiceId) with control words and a tool name registered as secret values', async ({ tool, offer, choiceId }) => {
+    const releases = ['native', 'main', 'true', '1', 'Bash'].map(registerTranscriptSecret);
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Over-mask]' });
+    try {
+      const agent = askAgent(handler, 'overmask-call', tool, { command: 'git main' }, offer);
+      await vi.waitFor(() => expect(session.agentState.requests['overmask-call']).toBeDefined());
+      expect(exactFacts(session.agentState.requests['overmask-call'].nativeChoices)).toEqual(exactFacts(offer));
+      await expect(session.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'overmask-call',
+        nativeChoice: { requirementId: offer.requirementId, choiceId } })).resolves.toBeUndefined();
+      await expect(agent.decision).resolves.toEqual(delivered(offer, choiceId));
+      expect(agent.applied).toEqual([delivered(offer, choiceId)]);
+      expect(session.agentState.completedRequests['overmask-call']).toMatchObject({ decision: offer.choices.find(choice => choice.id === choiceId)!.decision });
+    } finally { for (const release of releases) release(); await handler.reset(); }
+  });
 });

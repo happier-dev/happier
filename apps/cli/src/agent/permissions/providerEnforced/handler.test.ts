@@ -9,10 +9,13 @@ import { join } from 'node:path';
 import { CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE } from '@happier-dev/protocol/agents/claude';
 
 import { ProviderEnforcedPermissionHandler } from './handler';
-import { createPluginSessionHandleCapabilitiesFactory } from '@/session/services/pluginSessionHandleCapabilities';
+import { createPluginSessionHandleCapabilitiesFactory, requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { DeferredApiSessionClient } from '@/agent/runtime/startup/DeferredApiSessionClient';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { __resetToolTraceForTests } from '@/agent/tools/trace/toolTrace';
+import { createMcpPermissionChoices } from '@/mcp/runtime/mcpPermissionChoices';
+import { createDeferred } from '@/testkit/async/deferred';
 import { ServerBoundPermissionRpcHandlerManager } from '../testkit/serverBoundPermissionRpcHandlerManager';
 import type { AgentState } from '@/api/types';
 import { createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
@@ -340,7 +343,7 @@ describe('native Agent tool approval policy', () => {
     } } as const;
     try {
       await expect(handler.handleToolCall('listed-write-readonly', 'Write', { file_path: '/tmp/example', content: 'not authorized' }, context))
-        .resolves.toMatchObject({ decision: 'denied' });
+        .resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
       await expect(handler.handleToolCall('listed-mcp-readonly', 'mcp__wilson-intake__intake_lead', {}, context))
         .resolves.toMatchObject({ decision: 'approved_for_session' });
       expect(session.agentState.requests).toEqual({});
@@ -360,6 +363,8 @@ describe('native Agent tool approval policy', () => {
       sessionId: session.sessionId, occurrenceId: 'confined-occurrence',
       signal: new AbortController().signal, isCurrent: () => true,
     });
+    expect(handler.getImmediateDecision('unlisted-read', 'Read', {}))
+      .toEqual({ decision: 'denied', reasonCode: 'unlisted_tool_denied', rationale: 'unlisted_tool_denied' });
     for (const name of ['Read', 'Bash', 'WebFetch', 'AskUserQuestion']) {
       await expect(services.interactions.requestApproval({
         kind: 'approval', title: 'Tool request', subject: { kind: 'tool', name, input: {} },
@@ -419,6 +424,25 @@ describe('native Agent tool approval policy', () => {
 
     await expect(services.interactions.requestApproval(request)).resolves.toMatchObject({ status: 'approved', persistence: 'once' });
     expect(Object.keys(session.agentState.requests)).toEqual([]);
+
+    const required = requestNativePermissionDecision({
+      permissionHandler: handler,
+      owner: { kind: 'plugin', pluginId: 'happier.agent.claude', runtimeId: 'claude' },
+      request: {
+        requestId: 'provider-requires-answer', source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+        toolName: request.subject.name, input: request.subject.input, requireExplicitApproval: true,
+      },
+    });
+    void required.catch(() => {});
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['provider-requires-answer']).toBeDefined());
+      handler.setPermissionMode('yolo');
+      expect(await settledState(required)).toBe('pending');
+      await session.rpcHandlerManager.handlers.get('permission')?.({
+        id: 'provider-requires-answer', approved: false, decision: 'denied',
+      });
+      await expect(required).resolves.toMatchObject({ decision: 'denied' });
+    } finally { await handler.reset(); }
   });
 
   it('rejects reusable grants before settling a once-only native tool approval', async () => {
@@ -495,24 +519,22 @@ describe('native Agent tool approval policy', () => {
 });
 
 describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () => {
-  it('keeps source-owned terminal-dialog trace redaction on the canonical Protocol policy seam', () => {
-    const baseHandlerSource = readFileSync(
-      new URL('../BasePermissionHandler.ts', import.meta.url),
-      'utf8',
-    );
-
-    expect(baseHandlerSource.includes(
-      "import { CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE } from '@happier-dev/protocol/agents/claude/permissionRequestSource';",
-    )).toBe(true);
-    expect(baseHandlerSource.includes(
-      "import { CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE } from '@happier-dev/plugin-sdk/agents';",
-    )).toBe(false);
-  });
-
   afterEach(() => {
     delete process.env.HAPPIER_STACK_TOOL_TRACE;
     delete process.env.HAPPIER_STACK_TOOL_TRACE_FILE;
     __resetToolTraceForTests();
+  });
+
+  it('returns the workspace refusal code without including tool input', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0], {
+      logPrefix: '[Test]', getWorkspaceWrites: () => 'deny',
+    });
+    handler.setPermissionMode('yolo');
+    try {
+      await expect(handler.handleToolCall('workspace-write', 'Write', { file_path: '/tmp/example', content: 'private' }))
+        .resolves.toEqual({ decision: 'denied', reasonCode: 'workspace_write_denied', rationale: 'workspace_write_denied' });
+    } finally { await handler.reset(); }
   });
 
   it('hard-denies an explicitly malformed causal permission authority', async () => {
@@ -530,7 +552,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
           admittedPermissionCeiling: 'not-a-real-mode',
         },
       } as never,
-    )).resolves.toEqual({ decision: 'denied' });
+    )).resolves.toEqual({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid', rationale: 'causal_permission_authority_invalid' });
     expect(session.agentState.requests['malformed-causal-authority-provider']).toBeUndefined();
     expect(session.agentState.completedRequests['malformed-causal-authority-provider']).toEqual(expect.objectContaining({
       status: 'denied',
@@ -566,7 +588,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     handler.setPermissionMode('read-only');
     session.releaseNextUpdate();
 
-    await expect(result).resolves.toEqual({ decision: 'denied' });
+    await expect(result).resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
     expect(session.agentState.requests['direct-provider-auto-mode-currentness']).toBeUndefined();
     expect(session.agentState.completedRequests['direct-provider-auto-mode-currentness']).toEqual(expect.objectContaining({
       status: 'denied',
@@ -731,7 +753,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
 
       await expect(handler.handleToolCall(`remove-${permissionMode}`, 'happier_action_execute', {
         actionId: 'session.board.item.remove',
-      })).resolves.toEqual({ decision: 'denied' });
+      })).resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: `permission_exceeds_ceiling: This Action is unavailable in ${permissionMode} mode.` });
       expect(session.agentState.requests[`remove-${permissionMode}`]).toBeFalsy();
 
       await expect(handler.handleToolCall(`read-${permissionMode}`, 'happier_action_execute', {
@@ -740,6 +762,33 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
       expect(session.agentState.requests[`read-${permissionMode}`]).toBeFalsy();
     },
   );
+
+  it('sends the read-only Action refusal with the exact offered native abort', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(
+      session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
+      { logPrefix: '[Test]' },
+    );
+    handler.setPermissionMode('read-only');
+    const acknowledge = vi.fn(async () => {});
+    const result = await handler.handleToolCall('workflow-create', 'mcp__happier__action_execute', {
+      actionId: 'workflow.definition.create',
+    }, {
+      nativeChoices: { requirementId: 'native-workflow', source: 'native_mcp', choices: [
+        { id: 'allow_once', label: 'Allow once', scope: 'once', decision: 'approved', response: { approved: true } },
+        { id: 'abort', label: 'Reject', scope: 'once', decision: 'abort', allowsFeedback: true, response: { approved: false } },
+      ] },
+      acknowledgeDecisionApplication: acknowledge,
+    });
+    expect(session.agentState.requests['workflow-create']).toBeUndefined();
+    expect(session.agentState.completedRequests['workflow-create']).toMatchObject({ status: 'denied', decision: 'abort' });
+    expect(result).toMatchObject({ decision: 'abort', nativeChoice: {
+      requirementId: 'native-workflow', choiceId: 'abort',
+      feedback: expect.stringMatching(/^permission_exceeds_ceiling: .*read-only/),
+    } });
+    expect(session.agentState.completedRequests['workflow-create'].reason).toBe(result.nativeChoice?.feedback);
+    expect(acknowledge).toHaveBeenCalledWith(result);
+  });
 
   it('auto-approves the policy-gated meta tool without publishing a native prompt', async () => {
     const session = new FakeSession();
@@ -783,7 +832,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
         const toolCallId = `custom-safe-write-${permissionMode}-${index}`;
         await expect(
           handler.handleToolCall(toolCallId, toolName, {}, { origin: 'host_acp_fs_write' }),
-        ).resolves.toEqual({ decision: 'denied' });
+        ).resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
         expect(session.agentState.requests[toolCallId]).toBeFalsy();
       }
     }
@@ -849,10 +898,10 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     });
 
     await expect(handler.handleToolCall('title-1', 'mcp__happier__change_title', { title: 'Renamed' })).resolves.toEqual({
-      decision: 'denied',
+      decision: 'denied', reasonCode: 'session_title_updates_disabled', rationale: 'session_title_updates_disabled',
     });
     await expect(handler.handleToolCall('title-2', 'happier_action_execute', { actionId: 'session.title.set' })).resolves.toEqual({
-      decision: 'denied',
+      decision: 'denied', reasonCode: 'session_title_updates_disabled', rationale: 'session_title_updates_disabled',
     });
     expect(session.agentState.requests['title-1']).toBeFalsy();
     expect(session.agentState.requests['title-2']).toBeFalsy();
@@ -875,6 +924,31 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     expect(handler.getImmediateDecision('execution-run-1', 'mcp__happier__execution_run_start', {})).toEqual({ decision: 'approved' });
     expect(handler.getImmediateDecision('execution-run-2', 'mcp__happier__subagents_delegate_start', {})).toEqual({ decision: 'approved' });
     expect(handler.getImmediateDecision('perm-1', 'bash', { command: 'pwd' })).toBeNull();
+    const nativeChoices = createMcpPermissionChoices('first-party-discovery', null);
+    expect(handler.getImmediateDecision('native-discovery', 'mcp__happier__action_spec_search', {}, { nativeChoices }))
+      .toEqual({ decision: 'approved', nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'approved' } });
+    expect(handler.getImmediateDecision('native-shell', 'bash', { command: 'pwd' }, { nativeChoices })).toBeNull();
+  });
+
+  it('applies the native Happier Action choice before completing the Session permission request', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[native Action]' });
+    const nativeChoices = createMcpPermissionChoices('native-action-application', null);
+    const expected = { decision: 'approved', nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'approved' } };
+    const started = createDeferred<void>();
+    const application = createDeferred<void>();
+    const pending = handler.handleToolCall('native-action', 'mcp__happier__action_spec_search', { query: 'scm' }, {
+      nativeChoices, acknowledgeDecisionApplication: async decision => {
+        expect(decision).toEqual(expected);
+        started.resolve();
+        await application.promise;
+      },
+    });
+    try {
+      await started.promise;
+      expect(await settledState(pending)).toBe('pending');
+    } finally { application.resolve(); }
+    await expect(pending).resolves.toEqual(expected);
   });
 
   it('keeps the immediate-decision probe side-effect free until handleToolCall records the approval', async () => {
@@ -1240,9 +1314,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
       const session = new FakeSession();
       const handler = new ProviderEnforcedPermissionHandler(session as any, {
         logPrefix: '[Test]',
-        // Type-level support for toolTrace is intentionally part of the implementation task.
-        // For the RED test, cast to avoid production changes before the failing assertion.
-        toolTrace: { protocol: 'acp', provider: 'opencode' },
+        toolTrace: () => ({ protocol: 'acp', agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }),
       } as any);
 
       const pending = handler.handleToolCall('perm-1', 'Bash', { command: 'echo hello' });
@@ -1253,8 +1325,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
       expect(JSON.parse(lines[0] as string)).toMatchObject({
         direction: 'outbound',
         sessionId: 'test-session-id',
-        protocol: 'acp',
-        provider: 'opencode',
+        source: { protocol: 'acp', agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
         kind: 'permission-request',
         payload: expect.objectContaining({
           type: 'permission-request',
@@ -1282,7 +1353,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
       const session = new FakeSession();
       const handler = new ProviderEnforcedPermissionHandler(session as any, {
         logPrefix: '[Test]',
-        toolTrace: { protocol: 'claude', provider: 'claude' },
+        toolTrace: () => ({ protocol: 'native', agent: { pluginId: 'happier.agent.claude', localId: 'claude' } }),
       });
       const pending = handler.handleToolCall('dialog-1', 'AskUserQuestion', {
         happierDialog: {
@@ -1315,13 +1386,6 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
           options: {
             input: {
               redacted: true,
-              dialog: {
-                kind: 'unrecognized',
-                mode: 'generic',
-                dialogId: 'unrecognized_confirmation',
-              },
-              questionCount: 1,
-              optionCount: 2,
             },
           },
         },
@@ -1434,8 +1498,9 @@ describe('observed native occurrence question settlement', () => {
       const appOutcome = Promise.resolve(answer).then(result => ({ ok: true as const, result }), error => ({ ok: false as const, error }));
       await started;
       const answers = decision === 'approved' ? { 'Continue?': [matches ? 'Yes' : 'No'] } : undefined;
-      await expect(handler.settleObservedDecision({ requestId: 'native-ACK', source, owner, decision, ...(answers ? { answers } : {}) })).resolves.toBe(true);
+      const observation = handler.settleObservedDecision({ requestId: 'native-ACK', source, owner, decision, ...(answers ? { answers } : {}) });
       release();
+      await expect(observation).resolves.toBe(true);
       const outcome = await appOutcome;
       if (rejectAck) expect(outcome).toMatchObject({ ok: false, error: { message: 'native answer differs' } });
       else if (matches) expect(outcome).toEqual({ ok: true, result: undefined });

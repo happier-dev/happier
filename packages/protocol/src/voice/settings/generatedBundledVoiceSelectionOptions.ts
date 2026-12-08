@@ -16,16 +16,6 @@ export const BUNDLED_FIRST_PARTY_VOICE_SELECTION_OPTIONS: Readonly<Record<string
   "happier.voice.elevenlabs/realtime-elevenlabs": [
     {
       "configPatch": {
-        "billingMode": "happier"
-      },
-      "id": "happier",
-      "modeId": "happier",
-      "order": 10,
-      "subtitleKey": "settingsVoice.mode.happierSubtitle",
-      "titleKey": "settingsVoice.mode.happier"
-    },
-    {
-      "configPatch": {
         "billingMode": "byo"
       },
       "id": "byo",
@@ -37,11 +27,24 @@ export const BUNDLED_FIRST_PARTY_VOICE_SELECTION_OPTIONS: Readonly<Record<string
   ],
   "happier.voice.openai/realtime-openai": [
     {
+      "configPatch": {
+        "billingMode": "byo"
+      },
       "id": "byo",
       "modeId": "byo",
       "order": 21,
       "subtitleKey": "settingsVoice.mode.openaiRealtimeSubtitle",
       "titleKey": "settingsVoice.mode.openaiRealtime"
+    },
+    {
+      "configPatch": {
+        "billingMode": "custom"
+      },
+      "id": "custom",
+      "modeId": "custom",
+      "order": 23,
+      "subtitleKey": "settingsVoice.mode.openaiRealtimeCustomSubtitle",
+      "titleKey": "settingsVoice.mode.openaiRealtimeCustom"
     }
   ],
   "happier.voice.xai/realtime-grok": [

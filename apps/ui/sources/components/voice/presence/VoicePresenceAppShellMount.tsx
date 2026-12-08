@@ -8,7 +8,9 @@ import {
     useSessionCockpitBottomChromeHeight,
     useSessionCockpitComposerChromeHeight,
     useSessionCockpitComposerChromeTop,
+    useSessionCockpitComposerChromeRightInset,
     useReportSessionCockpitFloatingBottomChromeHeight,
+    useReportSessionCockpitTranscriptBottomClearance,
     useSessionCockpitPetRect,
     useSessionCockpitActionRailRect,
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
@@ -26,16 +28,24 @@ import { VoiceGlancePopover } from './VoiceGlancePopover';
 import { VoiceIsland, VOICE_ISLAND_DESKTOP, VOICE_ISLAND_PHONE } from './VoiceIsland';
 import { VoiceOrb, VOICE_ORB_BODY_SIZE } from './VoiceOrb';
 import { VoicePresenceFloat } from './VoicePresenceFloat';
-import { registerVoiceGlancePresentation, revealVoiceCompanionSection } from './voiceCompanionSectionReveal';
+import { useVoiceReadAloud, type VoiceReadAloud } from './VoiceReadAloud';
+import {
+    isVoiceCompanionSectionOnScreen,
+    registerVoiceGlancePresentation,
+    revealVoiceCompanionSection,
+    subscribeVoiceCompanionSectionOnScreen,
+} from './voiceCompanionSectionReveal';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useVoicePresenceContainer } from './useVoicePresenceContainer';
+import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
 import { resolveVoiceOrbInteractionPadding } from './voicePresenceAnatomy';
 import {
     VOICE_ORB_PET_GAP,
     VOICE_ORB_Z_INDEX,
     resolveVoiceOrbRestingBottomInset,
+    resolveVoicePresenceContentBottom,
 } from './voicePresenceGeometry';
 
 const WEB_FIXED = ('fixed' as unknown) as ViewStyle['position'];
@@ -55,19 +65,72 @@ const FLOAT_MIN_TOP = 56;
 export function VoicePresenceAppShellMount(): React.ReactElement | null {
     const voiceEnabled = useFeatureEnabled('voice');
     const container = useVoicePresenceContainer();
-    if (voiceEnabled !== true || container === 'top_bar') return null;
+    const readAloud = useVoiceReadAloud();
+    if ((voiceEnabled !== true && readAloud.phase === 'idle') || container === 'top_bar') return null;
     // Measurement custody follows the container; admitted Voice state outlives its presentation.
-    return <VoiceFloatingPresenceRuntime key={container} container={container} />;
+    return <VoiceFloatingPresenceRuntime key={container} container={container} readAloud={readAloud} />;
 }
 
-function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'orb' }>): React.ReactElement | null {
+function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'orb'; readAloud: VoiceReadAloud }>): React.ReactElement | null {
     // Idle starts honor the shared scope preference; a running attempt retains its admitted binding.
     const voice = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_DEFAULT);
+    const readAloud = props.readAloud;
     const phone = useDeviceType() === 'phone';
+    // Keep glance intent when the Companion temporarily suppresses this float.
+    const [open, setOpen] = React.useState(false);
+    const orb = props.container === 'orb';
+    // While the Companion's Voice section is on screen it is the call's one glance: the floating
+    // presence steps back instead of resting over the Companion column (on a phone the Orb stays).
+    const sectionOnScreen = React.useSyncExternalStore(
+        subscribeVoiceCompanionSectionOnScreen, isVoiceCompanionSectionOnScreen, isVoiceCompanionSectionOnScreen);
+    const yieldsToSection = sectionOnScreen && !(phone && orb);
+    // One visibility fact governs both the container and its measured composer clearance.
+    // Keyboard-open moves the same presence above measured keyboard chrome; transport stays reachable.
+    // A reading stays presented with its Stop whatever the call can do next.
+    const visible = !yieldsToSection && (resolveVoicePresenceReadAloud(voice, readAloud) !== null
+        || (voice.availability !== 'unavailable' && (orb || voice.live || Boolean(voice.ended))));
+    React.useLayoutEffect(() => visible ? registerVoiceGlancePresentation((expanded) => {
+        if (!expanded || !revealVoiceCompanionSection()) setOpen(expanded);
+    }) : undefined, [visible]);
+    if (!visible) return null;
+    return <VoiceVisibleFloatingPresence {...props} voice={voice} phone={phone} open={open} />;
+}
+
+type VoiceVisibleFloatingPresenceProps = Readonly<{
+    container: 'island' | 'orb';
+    readAloud: VoiceReadAloud;
+    voice: ReturnType<typeof useVoiceAttemptControl>;
+    phone: boolean;
+    open: boolean;
+}>;
+
+/** Only a desktop Orb shares the companion window's resting band. */
+function VoiceVisibleFloatingPresence(props: VoiceVisibleFloatingPresenceProps): React.ReactElement {
+    return props.container === 'orb' && isDesktopHost()
+        ? <VoiceDesktopPetFloatingPresence {...props} />
+        : <VoiceFloatingPresenceLayout {...props} petOffset={0} />;
+}
+
+function VoiceDesktopPetFloatingPresence(props: VoiceVisibleFloatingPresenceProps): React.ReactElement {
+    const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
+    const selectedPetPackage = useSelectedPetPackage();
+    const petOffset = selectedPetPackage.enabled
+        ? resolvePetCompanionOverlayMetrics(petsCompanionSizeScale).spriteHeight + VOICE_ORB_PET_GAP
+        : 0;
+    return <VoiceFloatingPresenceLayout {...props} petOffset={petOffset} />;
+}
+
+/** Geometry readers exist only for a presented float. */
+function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & Readonly<{ petOffset: number }>): React.ReactElement {
+    const { voice, readAloud, phone, open } = props;
+    const orb = props.container === 'orb';
     const insets = useChromeSafeAreaInsets();
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const composerChromeHeight = useSessionCockpitComposerChromeHeight();
     const composerChromeTop = useSessionCockpitComposerChromeTop();
+    // The float belongs to the session column: it rests where the composer ends, so a pane docked
+    // beside the column (Info, Files) moves it instead of being covered by it.
+    const columnRightInset = useSessionCockpitComposerChromeRightInset();
     const keyboardHeight = useKeyboardHeight();
     const viewport = useWindowDimensions();
     const petRect = useSessionCockpitPetRect();
@@ -77,10 +140,7 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
         const rects = [petRect, actionRailRect].filter((rect): rect is NonNullable<typeof rect> => rect !== null);
         return rects.length > 0 ? rects : undefined;
     }, [actionRailRect, petRect]);
-    const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
-    const selectedPetPackage = useSelectedPetPackage();
     const anchorRef = React.useRef<View | null>(null);
-    const [open, setOpen] = React.useState(false);
     const close = React.useCallback(() => {
         fireAndForget(executePresentationAction('ui.voice_global.glance.close', {}), { tag: 'VoicePresence.glance.close' });
     }, []);
@@ -91,38 +151,34 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
             { tag: 'VoicePresence.glance' });
     }, [open]);
 
-    const orb = props.container === 'orb';
-    // One visibility fact governs both the container and its measured composer clearance.
-    // Keyboard-open moves the same presence above measured keyboard chrome; transport stays reachable.
-    const visible = voice.availability !== 'unavailable'
-        && (orb || voice.live || Boolean(voice.ended));
     // The keyboard scaffold already lifts the composer. In that state the float clears the
     // measured composer instead of reporting the keyboard height back as composer reservation.
-    const reservesComposerSpace = visible && phone && !orb && keyboardHeight === 0;
+    const reservesComposerSpace = phone && !orb && keyboardHeight === 0;
     const reportBottomReservation = useReportSessionCockpitFloatingBottomChromeHeight(reservesComposerSpace);
-    React.useLayoutEffect(() => visible ? registerVoiceGlancePresentation((expanded) => {
-        if (!expanded || !revealVoiceCompanionSection()) setOpen(expanded);
-    }) : undefined, [visible]);
-    if (!visible) return null;
+    // Resting above the composer instead, it covers the transcript's last rows: the transcript keeps
+    // that much space after its last row (the composer stays where it is).
+    const reportTranscriptClearance = useReportSessionCockpitTranscriptBottomClearance(!reservesComposerSpace);
 
     // Desktop mascot windows retain their incumbent band. In-app pets publish their actual
     // moved rectangle instead of reserving a second, assumed corner alongside that measurement.
-    const petOffset = orb && isDesktopHost() && selectedPetPackage.enabled
-        ? resolvePetCompanionOverlayMetrics(petsCompanionSizeScale).spriteHeight + VOICE_ORB_PET_GAP
-        : 0;
-    const restingBottomInset = resolveVoiceOrbRestingBottomInset({
+    const restingChrome = {
         safeAreaBottom: insets.bottom,
         bottomChromeHeight,
         // A phone Island docked under the composer lifts it by its own reservation instead.
         composerChromeHeight: reservesComposerSpace ? 0 : composerChromeHeight,
         composerTopFromBottom: reservesComposerSpace ? 0 : composerChromeTop,
         keyboardHeight,
-        petOffset,
-    });
+        petOffset: props.petOffset,
+    };
+    const restingBottomInset = resolveVoiceOrbRestingBottomInset(restingChrome);
     const width = orb
         ? VOICE_ORB_BODY_SIZE
         : phone ? Math.max(0, viewport.width - ISLAND_EDGE * 2) : VOICE_ISLAND_DESKTOP.width;
     const height = orb ? VOICE_ORB_BODY_SIZE : phone ? VOICE_ISLAND_PHONE.height : VOICE_ISLAND_DESKTOP.height;
+    // The open glance takes the container's place (lab: the glance replaces the capsule), so the call's
+    // state and any request show once. The container stays mounted: the glance anchors to it and
+    // returns focus there when it closes.
+    const glanceShown = open && (voice.live || Boolean(voice.ended));
     return (
         <View
             pointerEvents="box-none"
@@ -135,17 +191,30 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
                 height={height}
                 restingBottomInset={restingBottomInset}
                 edgeInset={orb ? ORB_EDGE : ISLAND_EDGE}
+                columnRightInset={columnRightInset}
                 minimumTop={FLOAT_MIN_TOP + insets.top}
-                interactionPaddingHorizontal={orb ? resolveVoiceOrbInteractionPadding(Platform.OS, voice.live || Boolean(voice.ended)) : 0}
+                interactionPaddingHorizontal={orb ? resolveVoiceOrbInteractionPadding(Platform.OS, voice.live || Boolean(voice.ended) || readAloud.phase !== 'idle') : 0}
                 restCentred={!orb && phone}
                 anchors={orb ? 'orb' : 'island'}
-                bottomChromeInset={insets.bottom + bottomChromeHeight}
-                onBottomReservationChange={reservesComposerSpace ? reportBottomReservation : undefined}
+                // Docked under the composer, what the float adds above the bar lifts the composer; resting
+                // above it, what the float covers above the content's bottom edge clears the transcript.
+                bottomChromeInset={reservesComposerSpace
+                    ? insets.bottom + bottomChromeHeight
+                    : resolveVoicePresenceContentBottom(restingChrome)}
+                onBottomReservationChange={reservesComposerSpace ? reportBottomReservation : reportTranscriptClearance}
                 avoidRects={avoidRects}
             >
-                {(render) => orb ? (
+                {(render) => (
+                    <View
+                        testID="voice-presence-capsule"
+                        pointerEvents={glanceShown ? 'none' : 'box-none'}
+                        aria-hidden={glanceShown}
+                        style={glanceShown ? styles.yielded : undefined}
+                    >
+                    {orb ? (
                     <VoiceOrb
                         voice={voice}
+                        readAloud={readAloud}
                         anchorRef={anchorRef}
                         sectionOpen={open}
                         onOpenSection={toggleSection}
@@ -156,6 +225,7 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
                 ) : (
                     <VoiceIsland
                         voice={voice}
+                        readAloud={readAloud}
                         phone={phone}
                         width={width}
                         anchorRef={anchorRef}
@@ -163,9 +233,12 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
                         onOpenSection={toggleSection}
                         shouldSuppressPress={render.shouldSuppressPress}
                     />
+                    )}
+                    </View>
                 )}
             </VoicePresenceFloat>
-            <VoiceGlancePopover open={open && (voice.live || Boolean(voice.ended))} anchorRef={anchorRef} placement="top" onRequestClose={close} />
+            {/* Pinned to the container's bottom edge: the glance stands where the container was. */}
+            <VoiceGlancePopover open={glanceShown} anchorRef={anchorRef} placement="top" gap={-height} onRequestClose={close} />
         </View>
     );
 }
@@ -184,4 +257,5 @@ const styles = StyleSheet.create({
         ...StyleSheet.absoluteFillObject,
         zIndex: VOICE_ORB_Z_INDEX,
     },
+    yielded: { opacity: 0 },
 });

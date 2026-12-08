@@ -1,9 +1,25 @@
-import { DirectHomeQrCompletionError, type DirectHomeQrCompletionAdapters } from '@happier-dev/cli-common/homeEnrollment';
+import {
+    AccountCompletionError,
+    DirectHomeQrCompletionError,
+    InvalidAccountCompletionTargetError,
+    type DirectHomeQrCompletionAdapters,
+} from '@happier-dev/cli-common/homeEnrollment';
 
-import { AccountCompletionError } from '@/auth/flows/accountCompletion';
 import { completeTrustedHomeQrPairingRequest, InvalidTrustedHomeQrRequestError } from '@/auth/pairing/completeTrustedHomeQrPairingRequest';
 import { pairingConsume, pairingStatus, type PairingCallTarget, type PairingStatus } from '@/sync/api/account/apiPairingAuth';
 import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+
+async function withPairingRequestDeadline<T>(signal: AbortSignal, timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const deadline = new AbortController();
+    const cancellation = mergeAbortSignals([signal, deadline.signal]);
+    const timer = setTimeout(() => deadline.abort(Object.assign(new Error('Pairing request timed out'), { name: 'TimeoutError' })), timeoutMs);
+    try { return await run(cancellation.signal); }
+    finally {
+        clearTimeout(timer);
+        cancellation.dispose();
+    }
+}
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return Promise.reject(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
@@ -34,18 +50,16 @@ export function createTrustedHomeQrCompletionAdapters(params: Readonly<{
         now: Date.now,
         poll: async ({ pairId, signal, timeoutMs }) => {
             if (!isRuntimeActive()) return { ok: false, reason: 'transient', status: 0 };
-            const result = await pairingStatus({ pairId }, target, { signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
+            const result = await withPairingRequestDeadline(signal, timeoutMs,
+                requestSignal => pairingStatus({ pairId }, target, { signal: requestSignal }));
             if (result.ok) { params.onStatus?.(result.data); return { ok: true, status: result.data }; }
             if (result.reason === 'not_found') return { ok: false, reason: 'not_found', status: result.status };
             if (result.reason === 'http_error' && (result.status === 0 || result.status === 408 || result.status === 429 || result.status >= 500)) return { ok: false, reason: 'transient', status: result.status };
             return { ok: false, reason: 'invalid', status: result.status };
         },
         consume: async ({ pairId, intent, signal, timeoutMs }) => {
-            const result = await pairingConsume(
-                { pairId, intent },
-                target,
-                { signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) },
-            );
+            const result = await withPairingRequestDeadline(signal, timeoutMs,
+                requestSignal => pairingConsume({ pairId, intent }, target, { signal: requestSignal }));
             if (result.ok) return { ok: true, outcome: 'cancelled' };
             return result.reason === 'already_decided'
                 ? { ok: true, outcome: 'completion_won' }
@@ -60,7 +74,9 @@ export function createTrustedHomeQrCompletionAdapters(params: Readonly<{
                     signal,
                 });
             } catch (error) {
-                if (error instanceof InvalidTrustedHomeQrRequestError) throw new DirectHomeQrCompletionError('invalid');
+                if (error instanceof InvalidTrustedHomeQrRequestError || error instanceof InvalidAccountCompletionTargetError) {
+                    throw new DirectHomeQrCompletionError('invalid');
+                }
                 if (error instanceof AccountCompletionError && error.retryable) {
                     params.onRetrying?.();
                     throw new DirectHomeQrCompletionError('retryable');

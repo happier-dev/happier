@@ -1,38 +1,13 @@
 import type { Message } from "@happier-dev/session-core/messages";
 import { isSessionFollowWakeEventLocalId } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { indexFollowWorkerCardsByInputLocalId } from './followWorkerCardDelivery';
 
-export type TranscriptEventEmphasis = 'normal' | 'deemphasized';
-export type TranscriptEventEmphasisByMessageId = Readonly<Record<string, TranscriptEventEmphasis>>;
-
-const EMPTY_TRANSCRIPT_EVENT_EMPHASIS_BY_MESSAGE_ID: TranscriptEventEmphasisByMessageId = Object.freeze({});
-
-export function resolveTranscriptEventEmphasisByMessageId(input: Readonly<{
-    messageIdsOldestFirst: readonly string[];
-    messagesById: Readonly<Record<string, Message>>;
-    sessionActive: boolean;
-}>): TranscriptEventEmphasisByMessageId {
-    if (!input.sessionActive) return EMPTY_TRANSCRIPT_EVENT_EMPHASIS_BY_MESSAGE_ID;
-
-    let latestReadyIndex = -1;
-    input.messageIdsOldestFirst.forEach((messageId, index) => {
-        const message = input.messagesById[messageId];
-        if (message?.kind === 'agent-event' && message.event.type === 'ready') {
-            latestReadyIndex = index;
-        }
-    });
-    if (latestReadyIndex < 0) return EMPTY_TRANSCRIPT_EVENT_EMPHASIS_BY_MESSAGE_ID;
-
-    const emphasisByMessageId: Record<string, TranscriptEventEmphasis> = {};
-    for (let index = 0; index < latestReadyIndex; index += 1) {
-        const messageId = input.messageIdsOldestFirst[index]!;
-        const message = input.messagesById[messageId];
-        if (message?.kind === 'agent-event' && message.event.type !== 'ready') {
-            emphasisByMessageId[messageId] = 'deemphasized';
-        }
-    }
-    return emphasisByMessageId;
-}
+export {
+    resolveTranscriptEventEmphasisByMessageId,
+    type TranscriptEventEmphasis,
+    type TranscriptEventEmphasisByMessageId,
+} from '@/sync/domains/session/input/transcriptEventEmphasis';
 
 export type TranscriptHostWakeCountByMessageId = Readonly<Record<string, number>>;
 
@@ -48,7 +23,7 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
     messagesById: Readonly<Record<string, Message>>;
 }>): TranscriptHostWakeCountByMessageId {
     const acceptedBatches = new Set<string>();
-    const cardByInputId = new Map<string, string>();
+    const cardByInputId = indexFollowWorkerCardsByInputLocalId(input.messagesById, input.messageIdsOldestFirst);
     for (const messageId of input.messageIdsOldestFirst) {
         const message = input.messagesById[messageId];
         if (message?.kind === 'agent-event'
@@ -56,10 +31,6 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
             && 'followDeliveryProjection' in message
             && message.followDeliveryProjection?.status === 'woke') {
             acceptedBatches.add(message.localId);
-        }
-        if (message?.kind === 'agent-event' && message.event.type === 'worker-update'
-            && message.event.followInputLocalId && !cardByInputId.has(message.event.followInputLocalId)) {
-            cardByInputId.set(message.event.followInputLocalId, messageId);
         }
     }
     let counts: Record<string, number> | null = null;

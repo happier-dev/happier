@@ -1,27 +1,36 @@
 import { createPersonalSavedSecretActionExecuteV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
+import { PluginSecretSourceVerifyResultV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { readSavedSecretCatalogInContext } from '@/sync/api/account/apiSavedSecretCatalog';
-import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import { readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext, readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { createSavedSecretResource, updateSavedSecretResource, deleteSavedSecretResource,
     type SavedSecretAdmittedMutationExecute } from './savedSecretResourceOperations';
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { readProfileTransferSourceInContext } from '@/sync/api/account/apiProfileCatalog';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { readSavedSecretUsedBy } from '@/sync/store/settings/savedSecretUsedBy';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { listSavedSecretVaultFieldsInContext, linkSavedSecretVaultItemsInContext, exportSavedSecretsToVaultInContext,
+    storeSavedSecretValueInVaultInContext, verifySavedSecretSourceInContext } from './savedSecretVaultOperations';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { installedSecretSourceDeclarations, listSavedSecretSources } from '@/sync/api/account/savedSecretCatalogPresentation';
+import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 function refusal(reason: string, details?: unknown): never {
-    throw Object.assign(new Error(reason === 'changed' ? 'revision_conflict' : reason), {
-        code: reason === 'changed' ? 'revision_conflict' : reason, ...(details === undefined ? {} : { details }),
-    });
+    const code = reason === 'changed' ? 'revision_conflict' : reason;
+    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code,
+        ...(details === undefined ? {} : { details }) });
 }
 /** Captured Account resources remain the sole personal secret storage authority. */
 export function createUiPersonalSavedSecretActionExecute(account: LazyActionAccountContext,
-    home: NonNullable<ActionExecutorDeps['homeDomainAction']>): NonNullable<ActionExecutorDeps['personalSavedSecretActionExecute']> {
+    home: NonNullable<ActionExecutorDeps['homeDomainAction']>,
+    readDeploymentAction?: () => ActionExecutorDeps['deploymentAction']): NonNullable<ActionExecutorDeps['personalSavedSecretActionExecute']> {
     return async ({ actionId, input, context }) => {
         const scope = { serverId: account.serverId, accountId: account.accountId };
         const executeAdmittedMutation: SavedSecretAdmittedMutationExecute = async mutation => {
             account.assertCurrent(); context.signal?.throwIfAborted();
-            if(mutation.actionId!=='secrets.shared.create'&&mutation.actionId!=='secrets.shared.update'&&mutation.actionId!=='secrets.shared.delete')refusal('unsupported_action');
+            if(mutation.actionId!=='secrets.shared.create'&&mutation.actionId!=='secrets.shared.update'&&mutation.actionId!=='secrets.shared.delete'&&mutation.actionId!=='secrets.shared.promote')refusal('unsupported_action');
             const output = await home({ actionId: mutation.actionId, input: mutation.input, context, signal: context.signal });
             const failed=ActionExecuteFailureSchema.safeParse(output);
             if (failed.success) {
@@ -29,41 +38,114 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
             }
             return { kind: 'succeeded', value: mutation.parse(output) };
         };
-        const read = async () => {
-            const catalog = await readSavedSecretCatalogInContext(account, context.signal);
+        const read = async (secretId?: string) => {
+            const catalog = secretId === undefined
+                ? await readSavedSecretCatalogMetadataInContext(account, context.signal)
+                : await readSavedSecretCatalogInContext(account, context.signal, { resourceId: secretId });
             account.assertCurrent();
-            if (!catalog.ok) refusal(catalog.failure.code ?? 'unavailable');
-            return catalog.resources.filter(resource => 'resourceId' in resource && resource.entry.relationship === 'owner');
+            if (!catalog.ok) throw createActionExecuteFailureError(homeDomainActionFailureFromDomainFailure(actionId, catalog.failure));
+            return catalog.resources.map(resource => 'entry' in resource ? resource.entry : resource)
+                .filter((entry): entry is Extract<typeof entry, { ref: string }> =>
+                'ref' in entry && entry.relationship === 'owner');
         };
         const execute = createPersonalSavedSecretActionExecuteV1({
-            list: async () => (await read()).flatMap(resource => 'resourceId' in resource && resource.entry.name && resource.entry.kind && resource.entry.revision !== null
-                ? [{ secretId: resource.resourceId, name: resource.entry.name, kind: resource.entry.kind, revision: resource.entry.revision }] : []),
+            usedBy: async secretId => {
+                const ref = formatSharedSavedSecretRefV1(secretId);
+                const references = readSavedSecretUsedBy(scope, ref);
+                if (!references?.some(row => row.owner === 'deploymentEnvironment') || context.externalActionCredential
+                    || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization) return references;
+                const list = readDeploymentAction?.();
+                if (!list) return references;
+                const { resolveSavedSecretEnvironmentLabelsV1 } = await import('@happier-dev/deployments');
+                try {
+                    return await resolveSavedSecretEnvironmentLabelsV1(ref, references, {
+                        listEnvironments: cursor => list(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
+                            { serverId: account.serverId, cursor }, { ...context, onTransportIssued: undefined }),
+                        readArtifacts: ids => account.readArtifactContents(ids, { signal: context.signal, fresh: true }),
+                    });
+                } catch {
+                    return references;
+                } finally {
+                    account.assertCurrent();
+                    context.signal?.throwIfAborted();
+                }
+            },
+            list: async secretId => {
+                const secrets = await Promise.all((await read(secretId)).map(async entry => {
+                    const ref = parseSavedSecretRefV1(entry.ref);
+                    if (ref.kind !== 'shared_resource' || !entry.name || !entry.kind || entry.revision === null) return null;
+                    const opened = entry.storage?.kind === 'external'
+                        ? await readSavedSecretContentsInContext(account, [entry.ref], context.signal, { expectedRevision: entry.revision }) : null;
+                    const content = opened?.ok ? opened.contents.get(entry.ref)?.content : undefined;
+                    return { secretId: ref.resourceId, name: entry.name, kind: entry.kind, revision: entry.revision,
+                        ...(content?.v === 2 && content.source.kind === 'external' ? { source: content.source } : {}) };
+                }));
+                return secrets.filter(secret => secret !== null);
+            },
+            sources: () => listSavedSecretSources(installedSecretSourceDeclarations(readPluginAccountAvailability(scope).readInstalledPlugins()))
+                .map(({ contribution, title, capabilities }) => ({ contribution, title,
+                    ...(capabilities ? { capabilities } : {}) })),
+            browse: query => listSavedSecretVaultFieldsInContext(account, query, context.signal),
+            verify: async args => {
+                if (!context.actionRequestId || context.externalActionCredential || context.externalActionExecutionAuthorization
+                    || context.rpcSessionAuthorization) refusal('admission_unavailable');
+                const remote = await executeOriginalAccountMachineAction({
+                    account, actionId: VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1, requestId: context.actionRequestId,
+                    machineId: args.machineId, input: args, foreignTargetOnly: true,
+                    authority: context.authority, actionCaller: context.actionCaller, signal: context.signal,
+                });
+                if (!remote) return verifySavedSecretSourceInContext(account, args, context.signal);
+                account.assertResultCurrent('read');
+                if (!remote.ok) throw createActionExecuteFailureError(remote);
+                return PluginSecretSourceVerifyResultV1Schema.parse(remote.result);
+            },
+            link: args => linkSavedSecretVaultItemsInContext(account, args, executeAdmittedMutation, context.signal),
+            export: args => exportSavedSecretsToVaultInContext(account, args, executeAdmittedMutation, context.signal),
             create: async args => {
-                const result = await createSavedSecretResource({ scope, name: args.name, kind: args.kind ?? 'apiKey', value: args.value,
+                const source = args.storeIn && args.value !== undefined
+                    ? await storeSavedSecretValueInVaultInContext(account, args.storeIn, args.name, args.value, context.signal) : args.source;
+                const result = await createSavedSecretResource({ scope, name: args.name, kind: source?.kind === 'passkey' ? 'other' : args.kind ?? 'apiKey',
+                    ...(source ? { source } : { value: args.value }), signal: context.signal,
                     accountGrants: [], teamGrants: [], groupGrants: [], executeAdmittedMutation });
-                if (!result.ok) refusal(result.reason);
+                if (!result.ok) refusal(result.failure?.code ?? result.reason, result.failure?.context);
                 const ref = parseSavedSecretRefV1(result.resourceRef);
                 if (ref.kind !== 'shared_resource') refusal('invalid_resource_reference');
                 return { secretId: ref.resourceId, secretRef: result.resourceRef };
             },
             update: async args => {
-                const resource = (await read()).find(resource => 'resourceId' in resource && resource.resourceId === args.secretId);
-                if (!resource || !('resourceId' in resource)) refusal('not_found');
-                if (resource.entry.revision !== args.expectedUpdatedAt) refusal('changed');
+                const resource = (await read(args.secretId)).find(resource => {
+                    const ref = parseSavedSecretRefV1(resource.ref);
+                    return ref.kind === 'shared_resource' && ref.resourceId === args.secretId;
+                });
+                if (!resource) refusal('not_found');
+                if (resource.revision !== args.expectedUpdatedAt) refusal('changed');
                 const result = await updateSavedSecretResource({ scope, resourceId: args.secretId, expectedRevision: args.expectedUpdatedAt,
-                    ...(args.name === undefined ? {} : { nextName: args.name }), ...(args.value === undefined ? {} : { nextValue: args.value }), executeAdmittedMutation,
+                    ...(args.name === undefined ? {} : { nextName: args.name }), ...(args.value === undefined ? {} : { nextValue: args.value }),
+                    ...(args.source === undefined ? {} : { nextSource: args.source }), executeAdmittedMutation,
                     decryptDataKeyEnvelope: async encryptedDataKey => {
                         const { encryption } = await account.resolveAccountEncryption(); account.assertCurrent();
                         return encryption ? encryption.decryptEncryptionKey(encryptedDataKey, scope) : null;
                     } });
-                if (!result.ok) refusal(result.reason);
+                if (!result.ok) {
+                    // Carry the validated Home refusal through the Action owner's public failure channel.
+                    if ('details' in result) throw Object.assign(new Error(result.reason, { cause: {
+                        ok: false, errorCode: result.reason, error: result.reason, details: result.details,
+                    } }), { code: result.reason });
+                    if (result.failure) refusal(result.failure.code, result.failure.context);
+                    refusal(result.reason);
+                }
                 return { revision: args.expectedUpdatedAt + 1 };
             },
             delete: async args => {
-                const baseline = await readProfileTransferSourceInContext(account);
                 const result = await deleteSavedSecretResource({ scope, resourceId: args.secretId, expectedRevision: args.expectedUpdatedAt,
-                    expectedSettingsVersion: baseline.source.version, executeAdmittedMutation });
-                if (!result.ok) refusal(result.reason, 'references' in result ? { references: result.references } : undefined);
+                    executeAdmittedMutation,
+                    ...(args.confirmedUnreadableReferences === undefined ? {} : { confirmedUnreadableReferences: args.confirmedUnreadableReferences }) });
+                if (!result.ok) {
+                    refusal(result.failure?.code ?? result.reason,
+                        'references' in result && result.references.length > 0
+                            ? { ...result.failure?.context, references: result.references }
+                            : result.failure?.context);
+                }
             },
         });
         return execute(actionId, input);

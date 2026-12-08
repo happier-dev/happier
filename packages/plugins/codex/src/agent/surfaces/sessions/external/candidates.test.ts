@@ -12,7 +12,6 @@ import {
   decodeCodexExternalSessionIndexCursor,
   encodeCodexExternalSessionCandidateCursor,
   encodeCodexExternalSessionIndexCursor,
-  resolveCodexExternalSessionAppServerListBudgetMs,
 } from './candidates.js';
 
 function jsonl(value: unknown): string {
@@ -21,23 +20,22 @@ function jsonl(value: unknown): string {
 
 // `fast` must select the bounded rollout path without invoking app-server I/O.
 const fastModeExec = {} as ExecService;
+const unicodeTitleWithEscapedText = `${'界'.repeat(5_000)}${'"'.repeat(4_990)} 尾`;
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe('Codex external-session candidate helpers', () => {
-  it('round-trips generation-fenced candidate scan cursors', () => {
-    const boundary = {
-      sourceGeneration: 'source-generation',
-      containerKey: '000000:2:2026/07/23',
-      fileName: 'rollout-2026-07-23T10-00-00-session.jsonl',
-      scanned: 1_250,
+  it('round-trips activity-position candidate cursors', () => {
+    const position = {
+      updatedAtMs: 1_753_257_600_123,
+      remoteSessionId: '11111111-1111-1111-1111-111111111111',
     };
 
     expect(
-      decodeCodexExternalSessionCandidateCursor(encodeCodexExternalSessionCandidateCursor(boundary)),
-    ).toEqual(boundary);
+      decodeCodexExternalSessionCandidateCursor(encodeCodexExternalSessionCandidateCursor(position)),
+    ).toEqual(position);
     expect(decodeCodexExternalSessionCandidateCursor('not-a-cursor')).toBeNull();
   });
 
@@ -49,6 +47,14 @@ describe('Codex external-session candidate helpers', () => {
       containerKey: '000000:2:2026/07/23',
       fileName: 'rollout-2026-07-23T10-00-00-session.jsonl',
     }],
+    ['v4 bounded traversal scan', {
+      v: 4,
+      kind: 'codexRolloutCandidateScan',
+      sourceGeneration: 'source-generation',
+      containerKey: '000000:2:2026/07/23',
+      fileName: 'rollout-2026-07-23T10-00-00-session.jsonl',
+      scanned: 1_250,
+    }],
     ['v3 last-activity ordering key', {
       v: 3,
       kind: 'codexRolloutCandidatePage',
@@ -57,8 +63,8 @@ describe('Codex external-session candidate helpers', () => {
       remoteSessionId: '11111111-1111-1111-1111-111111111111',
     }],
   ])('rejects the superseded %s cursor', (_label, cursor) => {
-    // Neither superseded cursor names a position in the bounded scan the host
-    // candidate index drives. Rejecting them routes the surface through its
+    // No superseded cursor names a position in today's activity-ordered page.
+    // Rejecting them routes the surface through its
     // existing source-changed refresh instead of silently resuming from a
     // meaningless position.
     expect(decodeCodexExternalSessionCandidateCursor(
@@ -146,20 +152,14 @@ describe('Codex external-session candidate helpers', () => {
     }))).toBeNull();
   });
 
-  it('resolves app-server listing budget from Codex external-session env', () => {
-    expect(resolveCodexExternalSessionAppServerListBudgetMs({})).toBe(3_000);
-    expect(resolveCodexExternalSessionAppServerListBudgetMs({
-      HAPPIER_CODEX_EXTERNAL_SESSIONS_APP_SERVER_LIST_TIMEOUT_MS: '1250',
-    })).toBe(1250);
-    expect(resolveCodexExternalSessionAppServerListBudgetMs({
-      HAPPIER_CODEX_EXTERNAL_SESSIONS_APP_SERVER_LIST_TIMEOUT_MS: '-1',
-    })).toBe(3_000);
-  });
-
   it.each([
-    ['session_title_set', 'Plain Alias Codex Title'],
-    ['mcp__happy__session_title_set', 'MCP Alias Codex Title'],
-  ])('hydrates rollout-backed titles directly from the %s alias', async (toolName, expectedTitle) => {
+    ['session_title_set', 'Plain Alias Codex Title', 'Plain Alias Codex Title'],
+    ['mcp__happy__session_title_set', 'MCP Alias Codex Title', 'MCP Alias Codex Title'],
+    ['session_title_set', `${'Long candidate title '.repeat(8)}searchable title suffix`, `${'Long candidate title '.repeat(8)}searchable title suffix`],
+    ['session_title_set', 'x '.repeat(5_001), `${'x '.repeat(4_998)}x...`],
+    ['session_title_set', `${'x '.repeat(4_998)}😀suffix`, `${'x '.repeat(4_998)}...`],
+    ['session_title_set', unicodeTitleWithEscapedText, unicodeTitleWithEscapedText],
+  ])('hydrates rollout-backed titles directly from the %s alias', async (toolName, sourceTitle, expectedTitle) => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-24T00:00:00.000Z'));
     const root = await mkdtemp(join(tmpdir(), 'happier-codex-external-title-'));
     try {
@@ -170,14 +170,13 @@ describe('Codex external-session candidate helpers', () => {
         ? '33333333-3333-3333-3333-333333333333'
         : '22222222-2222-2222-2222-222222222222';
       await writeFile(
-        join(sessionsDir, `rollout-2026-07-23T08-28-05-${remoteSessionId}.jsonl`),
+        join(sessionsDir, `rollout-${remoteSessionId}.jsonl`),
         [
           jsonl({
             type: 'session_meta',
             timestamp: '2026-07-23T08:28:05.000Z',
             payload: {
               id: remoteSessionId,
-              timestamp: '2026-07-23T08:28:05.000Z',
               cwd: '/repo/codex',
             },
           }),
@@ -188,7 +187,7 @@ describe('Codex external-session candidate helpers', () => {
               type: 'function_call',
               call_id: `title-call-${remoteSessionId}`,
               name: toolName,
-              arguments: JSON.stringify({ title: expectedTitle }),
+              arguments: JSON.stringify({ title: sourceTitle }),
             },
           }),
         ].join(''),
@@ -204,17 +203,16 @@ describe('Codex external-session candidate helpers', () => {
         searchMode: 'fast',
       } as const;
 
-      // Unsearched browse is the host candidate index's bounded build. Its rows
-      // carry preparation progress AND the title, because the chunk head-reads
-      // only the rows it returns — the whole-corpus work the chunked build
-      // exists to avoid is reading every SCANNED rollout, not every served one.
+      // Unsearched browse is one activity page; it head-reads only the rows it
+      // shows, so each shown row carries its title.
       const browse = await listCodexSessionCandidates(request);
-      expect(browse.preparation).toEqual({ kind: 'building_candidate_index', scanned: 1 });
+      expect(browse.preparation).toBeUndefined();
       expect(browse.candidates).toHaveLength(1);
       expect(browse.candidates[0]).toMatchObject({
         remoteSessionId,
         activity: 'unknown',
         title: expectedTitle,
+        createdAtMs: Date.parse('2026-07-23T08:28:05.000Z'),
       });
 
       // The exact-id search route hydrates the same row through the same title
@@ -227,11 +225,18 @@ describe('Codex external-session candidate helpers', () => {
       expect(page.candidates[0]).toMatchObject({
         remoteSessionId,
         title: expectedTitle,
+        createdAtMs: Date.parse('2026-07-23T08:28:05.000Z'),
         activity: 'unknown',
         details: {
           cwd: '/repo/codex',
         },
       });
+
+      const titleSearch = await listCodexSessionCandidates({
+        ...request,
+        searchTerm: expectedTitle.replace(/\.{3}$/, '').slice(-22),
+      });
+      expect(titleSearch.candidates.map((candidate) => candidate.remoteSessionId)).toContain(remoteSessionId);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

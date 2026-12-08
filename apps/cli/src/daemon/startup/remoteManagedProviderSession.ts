@@ -9,6 +9,7 @@ import type { AccountConnectionProviderBrokerAccess, OpenAccountConnectionProvid
 import type { TrackedSession } from '@/daemon/types';
 import { isRemoteProviderGatewayPlacement } from '@/providers/managed/gatewayPlacement';
 import { materializeRunnerManagedProviderAgentBinding } from '../agentRuntime/materializeRunnerManagedProviderAgentBinding';
+import { createManagedProviderAuthorityError } from '../agentRuntime/managedProviderAuthorityError';
 
 /** The existing runner bridge consumes one projection for either placement.
  * Remote placement attests the source locally, but never acquires a worker
@@ -23,6 +24,7 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
   retainedScope?: RetainedManagedProviderRuntimeInvocationScope;
   signal: AbortSignal;
   isBootstrapCurrent(): boolean;
+  revalidateAdmission(scope: RunnerManagedProviderCustodyScopeV1): Promise<boolean>;
   isCurrent(scope: RunnerManagedProviderCustodyScopeV1): Promise<boolean>;
   openBroker?: OpenAccountConnectionProviderBrokerAccess;
   installConsumerCleanup(cleanup: () => Promise<void>): void;
@@ -46,7 +48,10 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
     ...(input.retainedScope ? { retainedScope: input.retainedScope } : {}),
     signal, isCurrent: input.isBootstrapCurrent,
   });
-  if (!bootstrap) throw unavailable('Remote managed gateway source attestation is unavailable');
+  if (!bootstrap) {
+    throw input.retainedScope ? createManagedProviderAuthorityError('retained_reauthorization')
+      : unavailable('Remote managed gateway source attestation is unavailable');
+  }
   const scope: RunnerManagedProviderCustodyScopeV1 = Object.freeze({
     v: 1, sessionId: input.sessionId, runtimeBindingBasis: basis,
     pluginId: bootstrap.identity.pluginId, providerLocalId: bootstrap.identity.localId,
@@ -59,7 +64,10 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
   input.installConsumerCleanup(async () => { await opened?.cleanup(); });
   const start = () => {
     startPromise ??= (async () => {
-      if (!await isCurrent()) throw unavailable('Remote managed gateway selection is not current');
+      if (!await input.revalidateAdmission(scope)) {
+        throw input.retainedScope ? createManagedProviderAuthorityError('retained_reauthorization')
+          : unavailable('Remote managed gateway selection is not current');
+      }
       opened = await input.openBroker!({ connectionId: basis.connectionId, targetMachineId,
         expectedConnectionSecurityFingerprint: basis.credentialAuthorization.connectionSecurityFingerprint,
         expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({
@@ -68,10 +76,6 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
         consumer: { kind: 'session', sessionId: input.sessionId },
         application: { implementationIdentity: deployment.implementationIdentity, agentTargetKey: basis.agentTargetKey,
           endpointTemplateId: basis.endpoint.endpointTemplateId, protocol: basis.endpoint.protocol }, signal });
-      if (!await isCurrent()) {
-        await opened.cleanup();
-        throw unavailable('Remote managed gateway selection changed before publication');
-      }
     })();
     return startPromise;
   };
@@ -114,10 +118,9 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
         capturedAgentBinding: input.capturedAgentProviderBinding,
         isCapturedAgentRegistrationCurrent: input.isCapturedAgentRegistrationCurrent,
         isManagedProviderCurrent: isCurrent, cleanup: input.cleanup,
-        binding: { v: 1, agentTargetKey: basis.agentTargetKey, selection: { connectionId: basis.connectionId, model: input.metadata.model },
-          contributionKey: basis.contributionKey, endpoint: { ...basis.endpoint, normalizedUrl: endpoint.normalizedUrl },
-          runtimeCredentialTransport: basis.runtimeCredentialTransport, compatibilityFingerprint: input.metadata.compatibilityFingerprint },
-        prepared: basis.prepared, credential: { kind: 'apiKey', transport: basis.runtimeCredentialTransport, value: credentialPlaceholder },
+        runtimeBindingBasis: basis, model: input.metadata.model, endpointUrl: endpoint.normalizedUrl,
+        compatibilityFingerprint: input.metadata.compatibilityFingerprint,
+        credential: { kind: 'apiKey', transport: basis.runtimeCredentialTransport, value: credentialPlaceholder },
       });
     },
     isCurrent,

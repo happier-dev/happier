@@ -1,13 +1,15 @@
-import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax } from '@happier-dev/protocol/providers/safety/url';
-import { createProviderAccountGrantFingerprintV1, createProviderConnectionSecurityFingerprintV1, createProviderEndpointSetFingerprintV1, createProviderMachineGrantFingerprintV1, PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
-import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
+import { assessProviderEndpoint, classifyProviderEndpointSyntaxScope } from '@happier-dev/protocol/providers/safety/url';
+import { createProviderAccountGrantFingerprintV1, createProviderConnectionSecurityFingerprintV1, createProviderConnectionSecurityFingerprintV2, createProviderEndpointSetFingerprintV1, createProviderEndpointSetFingerprintV2, createProviderMachineGrantFingerprintV1, PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { resolveProviderGrantV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from '@happier-dev/protocol/providers/ids';
-import { resolveProviderManagedRuntimeDeclarationV1, resolveManagedPurposeBindingIntentsV1 as resolveManagedPurposeBindingIntents } from '@happier-dev/protocol/providers/contributions';
+import { resolveProviderManagedRuntimeFromContributionV1, resolveManagedPurposeBindingIntentsV1 as resolveManagedPurposeBindingIntents } from '@happier-dev/protocol/providers/contributions';
 import type { ProviderConnectionId, ProviderConnectionV1, ProviderEndpointTemplateV1, ProviderManagedSecurityEndpointV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 import type { ProviderConnectionSecurityFingerprintV1 } from '@happier-dev/protocol/providers';
-import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
+import { ProviderConnectionSecurityFingerprintV1Schema, isProviderDestinationGrantFingerprintV2,
+  selectProviderSecurityFingerprintProjectionV1, type ProviderSecurityFingerprintValuesV1 } from '@happier-dev/protocol/providers/fingerprints';
 import { readProviderConnectionSourceFactsV1, type ProviderConnectionSourceFactsV1 } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
+import { resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
+import { providerEndpointPolicySecurityFactsV1 } from '@happier-dev/protocol/providers/contributions';
 
 import type { ProviderSettingsReadResultV1 } from '@happier-dev/protocol';
 import { getProviderContribution } from './lookup';
@@ -31,12 +33,6 @@ class ProviderEndpointRealizationError extends Error {
   }
 }
 
-function readOverrideMap(
-  overrides: ProviderConnectionV1['endpointOverrides'],
-): ReadonlyMap<string, string> {
-  return new Map((overrides ?? []).map((override) => [override.endpointTemplateId, override.baseUrl]));
-}
-
 function validateOverrideIds(
   connection: ProviderConnectionV1,
   endpointTemplateIds: ReadonlySet<string>,
@@ -47,43 +43,6 @@ function validateOverrideIds(
     .every((override) => endpointTemplateIds.has(override.endpointTemplateId));
 }
 
-function defaultEndpointUrl(template: ProviderEndpointTemplateV1): Readonly<{
-  url: string;
-  source: 'contribution' | 'contribution_local_candidate';
-}> {
-  if (template.baseUrl) {
-    return {
-      url: template.baseUrl,
-      source: 'contribution',
-    };
-  }
-  const candidates = template.localUrlCandidates ?? [];
-  const candidate = candidates.length === 1 ? candidates[0] : null;
-  if (!candidate && candidates.length > 1) {
-    throw new ProviderEndpointRealizationError(
-      'local_candidate_required',
-      'A local provider endpoint candidate must be selected for this machine',
-    );
-  }
-  if (!candidate) throw new TypeError('Provider endpoint template has no usable URL');
-  return { url: candidate, source: 'contribution_local_candidate' };
-}
-
-function selectedLocalCandidateUrl(
-  template: ProviderEndpointTemplateV1,
-  selectedCandidate: string | undefined,
-): Readonly<{ url: string; source: 'contribution' | 'contribution_local_candidate' }> {
-  if (selectedCandidate === undefined) return defaultEndpointUrl(template);
-  const normalizedCandidate = normalizeProviderEndpointUrlSyntax(selectedCandidate).normalizedUrl;
-  if (!template.localUrlCandidates?.includes(normalizedCandidate)) {
-    throw new ProviderEndpointRealizationError(
-      'unknown_local_candidate',
-      'Selected local provider endpoint is not declared by the contribution',
-    );
-  }
-  return { url: normalizedCandidate, source: 'contribution_local_candidate' };
-}
-
 function resolveEndpoints(input: Readonly<{
   connection: ProviderConnectionV1;
   machineId: string;
@@ -91,49 +50,71 @@ function resolveEndpoints(input: Readonly<{
   custom: boolean;
   dnsEvidenceByEndpointUrl: ResolveProviderConnectionForMachineInput['dnsEvidenceByEndpointUrl'];
   localCandidateUrlsByEndpointTemplateId: ReadonlyMap<string, string> | undefined;
+  configurationMachineConsent: boolean;
 }>): readonly ResolvedProviderConnectionEndpoint[] {
-  const accountOverrides = readOverrideMap(input.connection.endpointOverrides);
-  const machineOverridesRaw = readOwnRecordValue(input.connection.endpointOverridesByMachineId, input.machineId) ?? [];
-  const machineOverrides = readOverrideMap(machineOverridesRaw);
-  return input.endpointTemplates.map((template) => {
-    const machineOverride = machineOverrides.get(template.id);
-    const accountOverride = accountOverrides.get(template.id);
-    const fallback = machineOverride === undefined && accountOverride === undefined
-      ? selectedLocalCandidateUrl(
-        template,
-        input.localCandidateUrlsByEndpointTemplateId?.get(template.id),
-      )
-      : null;
-    const rawUrl = machineOverride ?? accountOverride ?? fallback?.url;
-    if (!rawUrl) throw new TypeError('Provider endpoint template has no usable URL');
-    const normalizedUrl = normalizeProviderEndpointUrlSyntax(rawUrl).normalizedUrl;
+  return input.endpointTemplates.flatMap((template) => {
+    const effective = resolveEffectiveProviderEndpointV1({ connection: input.connection, template, machineId: input.machineId,
+      selectedLocalCandidateUrl: input.localCandidateUrlsByEndpointTemplateId?.get(template.id) });
+    if (!effective.ready || !effective.baseUrl) {
+      if (effective.reason === 'local_candidate_required') throw new ProviderEndpointRealizationError('local_candidate_required', 'A local provider endpoint must be selected');
+      return [];
+    }
+    const normalizedUrl = effective.baseUrl;
     const resolvedAddresses = input.dnsEvidenceByEndpointUrl.get(normalizedUrl);
     const assessed = assessProviderEndpoint(normalizedUrl, {
+      purpose: 'configuration',
       ...(resolvedAddresses ? { resolvedAddresses } : {}),
       // This call classifies the endpoint and computes grant identity. Authorization is
       // decided separately below; setting this flag never authorizes provider use.
       privateNetworkConfirmed: true,
+      ...(input.configurationMachineConsent ? { configurationScope: 'machine' as const } : {}),
     });
-    const source = machineOverride
+    const source = effective.effectiveSource === 'machineOverride'
       ? 'machine_override'
-      : accountOverride
+      : effective.effectiveSource === 'accountOverride'
         ? 'account_override'
         : input.custom
           ? 'custom'
-          : fallback?.source ?? 'contribution';
-    return {
+          : template.localUrlCandidates ? 'contribution_local_candidate' : 'contribution';
+    return [{
       endpointTemplateId: template.id,
       protocol: template.protocol,
-      publicHeaders: template.publicHeaders ?? {},
+      publicHeaders: effective.publicHeaders,
       source,
-      machineOverrideApplied: machineOverride !== undefined,
+      machineOverrideApplied: effective.machineOverrideBaseUrl !== null || effective.machineOverridePublicHeaders !== null,
       normalizedUrl: assessed.normalizedUrl,
       locality: assessed.locality,
       endpointScope: assessed.scope,
       resolvedAddresses: assessed.resolvedAddresses,
       nonPublicAddresses: assessed.nonPublicAddresses,
-    };
+    }];
   });
+}
+
+/** New grants use destination identity; only existing opaque grants need the historical projection. */
+function fingerprintsForRecord(
+  securityFacts: Parameters<typeof createProviderConnectionSecurityFingerprintV1>[0],
+  endpointFacts: Parameters<typeof createProviderEndpointSetFingerprintV1>[0],
+) {
+  return {
+    connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse(createProviderConnectionSecurityFingerprintV2(securityFacts)),
+    endpointSetFingerprint: createProviderEndpointSetFingerprintV2(endpointFacts),
+    // Captured facts serve old grants AND persisted source pins after re-consent.
+    // New-only admission does no historical hashing or inventory work.
+    legacyGrantFingerprints: {
+      get connectionSecurityFingerprint() { return createProviderConnectionSecurityFingerprintV1(securityFacts); },
+      get endpointSetFingerprint() { return createProviderEndpointSetFingerprintV1(endpointFacts); },
+    },
+  };
+}
+
+/** Grant and source readers share the Protocol tag-selected historical/current projection. */
+export function resolveProviderConnectionSecurityFingerprintMatch(
+  record: Pick<ResolvedProviderConnectionRecord, 'connectionSecurityFingerprint' | 'endpointSetFingerprint' | 'legacyGrantFingerprints'>,
+  expectedConnectionSecurityFingerprint: string,
+): Readonly<{ matches: boolean; fingerprints: ProviderSecurityFingerprintValuesV1 }> {
+  const fingerprints = selectProviderSecurityFingerprintProjectionV1(expectedConnectionSecurityFingerprint, record);
+  return { matches: fingerprints.connectionSecurityFingerprint === expectedConnectionSecurityFingerprint, fingerprints };
 }
 
 function authorizationForRecord(
@@ -144,6 +125,7 @@ function authorizationForRecord(
     machineId: string;
     connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1;
     endpointSetFingerprint: string;
+    legacyGrantFingerprints?: Readonly<{ connectionSecurityFingerprint: string; endpointSetFingerprint: string }>;
   }>,
 ): ResolvedProviderConnectionAuthorization {
   const resolution = resolveProviderGrantV1(settings, {
@@ -152,6 +134,7 @@ function authorizationForRecord(
     machineId: record.machineId,
     connectionSecurityFingerprint: record.connectionSecurityFingerprint,
     endpointSetFingerprint: record.endpointSetFingerprint,
+    ...(record.legacyGrantFingerprints ? { legacyGrantFingerprints: record.legacyGrantFingerprints } : {}),
   });
   if (!resolution.authorized) {
     switch (resolution.errorCode) {
@@ -256,9 +239,10 @@ function resolveProviderConnectionFromSettings(
           'managed_deployment_unavailable',
         );
       }
-      const managedRuntime = resolveProviderManagedRuntimeDeclarationV1({
+      const managedRuntime = resolveProviderManagedRuntimeFromContributionV1({
         implementationIdentity: resolvedContribution.identity,
-        managedRuntime: declaredManagedRuntime,
+        definition: { ...resolvedContribution.definition, managedRuntime: declaredManagedRuntime },
+        connectedAccountDeclarations: resolvedContribution.connectedAccountDeclarations,
       });
       managedDeployment = {
         kind: 'managedLocal',
@@ -317,26 +301,24 @@ function resolveProviderConnectionFromSettings(
         ...(template.publicHeaders ? { publicHeaders: template.publicHeaders } : {}),
       });
     }
-    const connectionSecurityFingerprint = ProviderConnectionSecurityFingerprintV1Schema.parse(
-      createProviderConnectionSecurityFingerprintV1({
+    const securityFacts = {
       securityContractVersion: PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1,
       endpoints: [],
       catalogProbes: facts.catalogProbes,
       ...(facts.availabilityProbe ? { availabilityProbe: facts.availabilityProbe } : {}),
       ...(facts.catalogFallback ? { catalogFallback: facts.catalogFallback } : {}),
       credentialTransports: facts.credentialTransports,
+      ...(facts.usageSources ? { usageSources: facts.usageSources } : {}),
       ...(facts.modelLoad ? { modelLoad: facts.modelLoad } : {}),
+      ...(facts.inlineCompletion ? { inlineCompletion: facts.inlineCompletion } : {}),
       managedDeployment: {
         gatewayPlacement: connection.gatewayPlacement,
         implementationIdentity: resolvedManagedDeployment.implementationIdentity,
         managedRuntime: resolvedManagedDeployment.managedRuntime,
         logicalEndpoints: managedLogicalEndpoints,
       },
-      }),
-    );
-    const endpointSetFingerprint = createProviderEndpointSetFingerprintV1({
-      endpoints: [],
-    });
+    } satisfies Parameters<typeof createProviderConnectionSecurityFingerprintV1>[0];
+    const fingerprints = fingerprintsForRecord(securityFacts, { endpoints: [] });
     const recordWithoutAuthorization = {
       v: 1 as const,
       connectionId,
@@ -347,8 +329,7 @@ function resolveProviderConnectionFromSettings(
       deployment: resolvedManagedDeployment,
       endpoints: [] as const,
       scope: 'machine' as const,
-      connectionSecurityFingerprint,
-      endpointSetFingerprint,
+      ...fingerprints,
     };
     return {
       status: 'resolved',
@@ -367,6 +348,8 @@ function resolveProviderConnectionFromSettings(
   }
 
   let endpoints: readonly ResolvedProviderConnectionEndpoint[];
+  const hasMachineConsent = settings.machineGrants.some(grant => grant.connectionId === connectionId
+    && grant.machineId === machineId && isProviderDestinationGrantFingerprintV2(grant.connectionSecurityFingerprint));
   try {
     endpoints = resolveEndpoints({
       connection,
@@ -375,6 +358,7 @@ function resolveProviderConnectionFromSettings(
       custom: source.kind === 'custom',
       dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
       localCandidateUrlsByEndpointTemplateId: input.localCandidateUrlsByConnectionId?.get(connectionId),
+      configurationMachineConsent: hasMachineConsent,
     });
   } catch (error) {
     const code = error instanceof Error && 'code' in error ? error.code : null;
@@ -386,38 +370,45 @@ function resolveProviderConnectionFromSettings(
     return endpointUnresolved(connectionId, diagnostics, reason);
   }
 
-  const scope: ResolvedProviderConnectionRecord['scope'] = endpoints.some(
-    (endpoint) => endpoint.machineOverrideApplied || endpoint.endpointScope === 'machine',
-  )
+  // A V2 grant captures the deliberate consent scope, independently of DNS.
+  // Machine consent takes precedence on its Machine; opaque grants preserve
+  // the historical observed-locality selection until explicit re-consent.
+  const hasAccountConsent = settings.accountGrants.some(grant => grant.connectionId === connectionId
+    && isProviderDestinationGrantFingerprintV2(grant.connectionSecurityFingerprint));
+  const syntaxRequiresMachine = endpoints.some(endpoint => endpoint.machineOverrideApplied
+    || classifyProviderEndpointSyntaxScope(endpoint.normalizedUrl) === 'machine');
+  const scope: ResolvedProviderConnectionRecord['scope'] = syntaxRequiresMachine || hasMachineConsent
     ? 'machine'
-    : 'account';
-  const connectionSecurityFingerprint = ProviderConnectionSecurityFingerprintV1Schema.parse(
-    createProviderConnectionSecurityFingerprintV1({
+    : hasAccountConsent ? 'account' : endpoints.some(endpoint => endpoint.endpointScope === 'machine') ? 'machine' : 'account';
+  const securityFacts = {
     securityContractVersion: PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1,
-    endpoints: endpoints.map((endpoint) => ({
-      endpointTemplateId: endpoint.endpointTemplateId,
-      protocol: endpoint.protocol,
-      url: endpoint.normalizedUrl,
-      publicHeaders: endpoint.publicHeaders,
-    })),
+    endpoints: facts.endpointTemplates.map(template => {
+      const effective = resolveEffectiveProviderEndpointV1({ connection, template, machineId,
+        selectedLocalCandidateUrl: input.localCandidateUrlsByConnectionId?.get(connectionId)?.get(template.id) });
+      return { endpointTemplateId: template.id, protocol: template.protocol, url: effective.baseUrl,
+        publicHeaders: effective.publicHeaders, ...providerEndpointPolicySecurityFactsV1(template) };
+    }),
     catalogProbes: facts.catalogProbes,
     ...(facts.availabilityProbe ? { availabilityProbe: facts.availabilityProbe } : {}),
     ...(facts.catalogFallback ? { catalogFallback: facts.catalogFallback } : {}),
     credentialTransports: facts.credentialTransports,
+    ...(facts.usageSources ? { usageSources: facts.usageSources } : {}),
     ...(facts.modelLoad ? { modelLoad: facts.modelLoad } : {}),
-    }),
-  );
+    ...(facts.inlineCompletion ? { inlineCompletion: facts.inlineCompletion } : {}),
+  } satisfies Parameters<typeof createProviderConnectionSecurityFingerprintV1>[0];
   const assessedByTemplateId = new Map(endpoints.map((endpoint) => [
     endpoint.endpointTemplateId,
     assessProviderEndpoint(endpoint.normalizedUrl, {
+      purpose: 'configuration',
       ...(endpoint.resolvedAddresses.length > 0 ? { resolvedAddresses: endpoint.resolvedAddresses } : {}),
       privateNetworkConfirmed: true,
+      ...(hasMachineConsent ? { configurationScope: 'machine' as const } : {}),
     }),
   ]));
-  const endpointSetFingerprint = createProviderEndpointSetFingerprintV1({
-    endpoints: facts.endpointTemplates.map((template) => ({
-      endpointTemplateId: template.id,
-      endpoint: assessedByTemplateId.get(template.id)!,
+  const fingerprints = fingerprintsForRecord(securityFacts, {
+    endpoints: endpoints.map((endpoint) => ({
+      endpointTemplateId: endpoint.endpointTemplateId,
+      endpoint: assessedByTemplateId.get(endpoint.endpointTemplateId)!,
     })),
   });
   const recordWithoutAuthorization = {
@@ -430,8 +421,7 @@ function resolveProviderConnectionFromSettings(
     deployment: { kind: 'external' as const },
     endpoints,
     scope,
-    connectionSecurityFingerprint,
-    endpointSetFingerprint,
+    ...fingerprints,
   };
   return {
     status: 'resolved',

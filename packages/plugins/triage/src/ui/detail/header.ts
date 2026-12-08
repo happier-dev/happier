@@ -1,15 +1,21 @@
 import {
   formatTriageTimestampV1,
+  isReviewTriageEntryRefV1,
+  type TriageEntryRefV1,
   type TriageLinkedSessionProjectionV1,
+  type TriagePullRequestStatusV1,
+  type TriageSourceKindGlyphV1,
   type TriageSourceDescriptorV1,
   type TriageSourceEntrySnapshotV1,
   type TriageSourceWorkflowSubjectV1,
 } from '@happier-dev/triage-protocol/v1';
-import { readTriageAttentionReasonIconV1 } from '../../corpus/attention/deriveAttention.js';
+import type { TriageDetailSourceStatusV1 } from '@happier-dev/triage-sources/ui';
+import { isTriageReviewRequestedReasonV1, readTriageAttentionReasonDangerV1, readTriageAttentionReasonIconV1, readTriageAttentionReasonSlotV1, type TriageAttentionReasonSlotV1 } from '../../corpus/attention/deriveAttention.js';
+import { projectPullRequestStatusFactsV1, type PullRequestStatusFactsV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
 
 import type { ProjectedObservationV1 } from '../../corpus/fold/projectedObservation.js';
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
-import { readTriageLaneFailure } from '../../projection/sourceHealth.js';
+import { readTriageSourceStatusSignalV1, type TriageListRowSignalV1 } from '../list/sections.js';
 import { projectTriageEntryDisplay, type TriageEntryDisplayTextV1, type TriageEntryDisplayV1 } from '../window/entryDisplay.js';
 
 /**
@@ -60,6 +66,8 @@ export type TriageDetailHeaderV1 = Readonly<{
    * nobody has declared.
    */
   workflowSubject: TriageSourceWorkflowSubjectV1 | null;
+  /** The mark the source declares for this kind, replacing its subject's while it is active (a security alert's shield). */
+  kindGlyph: TriageSourceKindGlyphV1 | null;
   scopeLabel: string | null;
   /** The provider's own state word when it sent one. */
   stateLabel: string | null;
@@ -71,6 +79,17 @@ export type TriageDetailHeaderV1 = Readonly<{
   sourcePluginId: string;
   /** Where the entry lives, in the source's own address for it ("owner/repo #2476"). */
   addressLabel: string | null;
+  /**
+   * The breadcrumb above the title, outermost first: the entry's scope, then its own designation
+   * (["tidewater/checkout-web", "#2476"]). Read from the source's own two facts, never by splitting the
+   * address. `null` with no present answer.
+   */
+  breadcrumb: readonly string[] | null;
+  /**
+   * A pull/merge request's branch pair as the source names it: the entry's snapshot, else the live status read;
+   * `null` when unknown or not a branch-based kind.
+   */
+  branches: Readonly<{ head: string; base: string }> | null;
   /** Who opened it: "You" when the reader did, else the source's author name (the row display's rule). */
   authorLabel: string | null;
   /** When the source says it was opened, on the source's clock. */
@@ -81,25 +100,47 @@ export type TriageDetailHeaderV1 = Readonly<{
    */
   sourceConnections: number;
   /** The facts the row's kind glyph and its tone are read from, so the header wears the row's own mark. */
-  markFacts: Pick<TriageEntryDisplayV1, 'lifecyclePresentation' | 'detailKind' | 'tone'>;
+  markFacts: Pick<TriageEntryDisplayV1, 'lifecyclePresentation' | 'detailKind' | 'tone' | 'detailDanger'>;
   /** Why this entry is asking for the reader, in the source's own words. */
-  attention: Readonly<{ level: 'required' | 'suggested'; reasonLabel: string; icon: string | null }> | null;
+  attention: Readonly<{
+    level: 'required' | 'suggested'; reasonLabel: string; icon: string | null; danger: boolean;
+    /** The reader's own review is requested: the facts' Reviewers cell names "you" among its people. */
+    reviewRequested: boolean;
+    /** Which header fact already says it, from the attention owner; the meta line leads with it only when `none`. */
+    slot: TriageAttentionReasonSlotV1;
+  }> | null;
+  /** When the selected connection last answered for this entry; what a failed read says it still holds. */
+  lastReadAtMs: number | null;
   /** How the aggregate's own knowledge of this entry stands right now. */
   presence: 'present' | 'absent' | 'unresolved';
-  /**
-   * The connection this detail is read through answered the last pass with a
-   * typed failure.
-   *
-   * A connection the pass never asked is not one of these and never will be:
-   * `projection/sourceHealth.ts` owns that distinction, and collapsing it here
-   * is how the header came to tell a reader that a connection nothing asked
-   * "did not answer".
-   */
-  sourceReadFailed: boolean;
   webUrl: string | null;
   linkedSessions: readonly TriageLinkedSessionProjectionV1[];
   linkedSessionsHasMore: boolean;
+  /**
+   * A change request's glance facts (status, checks, review) from the one PR facts owner every PR presentation shares,
+   * read from the source's live status. Present for every pull/merge request from its first paint, its facts unknown
+   * until that read lands, so the header's cells hold their place; `null` for any other kind (an issue, an error group).
+   */
+  pullRequestFacts: PullRequestStatusFactsV1 | null;
+  sourceStatus?: TriageDetailSourceStatusV1;
+  /** The source's own primary status fact, the list's Signal ("Regressed"). */
+  sourceSignal: TriageListRowSignalV1 | null;
+  /** The entry is a Review: its body is the shared Review summary, whose verdict sentence says what waits on the reader. */
+  review: boolean;
 }>;
+
+function readStatusBranches(status: TriagePullRequestStatusV1 | null | undefined): TriageDetailHeaderV1['branches'] {
+  const head = status?.branch?.head;
+  const base = status?.branch?.base;
+  return head === undefined || base === undefined ? null : Object.freeze({ head, base });
+}
+
+/** A pull request's lifecycle in the PR facts owner's words: the source-neutral presentation of its state. */
+function readPullRequestLinkState(
+  presentation: TriageSourceEntrySnapshotV1['state']['presentation'] | undefined,
+): Parameters<typeof projectPullRequestStatusFactsV1>[1] {
+  return presentation === 'resolved' ? 'merged' : presentation === 'closed' ? 'closed' : undefined;
+}
 
 function selectedObservation(row: TriageListRowV1): ProjectedObservationV1 | null {
   const selectedInstanceId = row.selected.kind === 'selected' ? row.selected.sourceInstanceId : null;
@@ -135,9 +176,50 @@ export type TriageDetailHeaderInputV1 = Readonly<{
   sourceDescriptor: TriageSourceDescriptorV1 | null;
   linkedSessions: readonly TriageLinkedSessionProjectionV1[];
   linkedSessionsHasMore: boolean;
+  /**
+   * The source's own live read of a change request's status, when it offers one (the same value merge readiness
+   * reads). Absent for every entry whose source reads no such status.
+   */
+  pullRequestStatus?: TriagePullRequestStatusV1 | null;
+  /** That status has not arrived yet because the source is still reading it: the cells say "Reading…". */
+  pullRequestStatusReading?: boolean;
+  sourceStatus?: TriageDetailSourceStatusV1;
+  /** The terminal detail outcome owns the status line. */
+  pullRequestDetailFailed?: boolean;
   /** The reader's words, for the author line ("You"); English fallbacks when absent. */
   text?: TriageEntryDisplayTextV1;
 }>;
+
+type DetailText = (key: string, fallback: string, values?: Record<string, string>) => string;
+const fallbackText: DetailText = (_key, fallback) => fallback;
+
+export function readTriageDetailRouteIdentityV1(
+  entryRef: TriageEntryRefV1,
+  descriptor: TriageSourceDescriptorV1 | null | undefined,
+  text: DetailText = fallbackText,
+) {
+  const kind = descriptor?.kinds.find(candidate => candidate.id === entryRef.kindId);
+  const label = kind?.displayName ?? text('plugins.triage.surface.detail.entryIdentity', 'Entry details');
+  // Only issue/change subjects use number designations. Other identifiers
+  // (including a numeric monitoring id) are source routing operands.
+  const numbered = (kind?.workflowSubject === 'pullRequest' || kind?.workflowSubject === 'issue')
+    && /^[0-9]+$/u.test(entryRef.entryId);
+  return {
+    kind,
+    title: numbered ? text('plugins.triage.surface.detail.numberedIdentity', '{kind} #{number}',
+      { kind: label, number: entryRef.entryId }).replace('{kind}', label).replace('{number}', entryRef.entryId) : label,
+    sourceLabel: descriptor?.displayName ?? null,
+  };
+}
+
+export function readTriageDetailReadingLineV1(text: DetailText, kindLabel: string | null, sourceLabel: string | null): string {
+  const reading = kindLabel === null
+    ? text('plugins.triage.surface.detail.reading', 'Reading this entry')
+    : text('plugins.triage.surface.detail.readingKind', 'Reading this {kind}', { kind: kindLabel.toLowerCase() })
+      .replace('{kind}', kindLabel.toLowerCase());
+  return sourceLabel === null ? reading : text('plugins.triage.surface.detail.readingFromSource',
+    '{reading} from {source}', { reading, source: sourceLabel }).replace('{reading}', reading).replace('{source}', sourceLabel);
+}
 
 export function projectTriageDetailHeaderV1(
   input: TriageDetailHeaderInputV1,
@@ -145,36 +227,39 @@ export function projectTriageDetailHeaderV1(
   const { row } = input;
   const observation = selectedObservation(row);
   const present = observation?.outcome.kind === 'present' ? observation.outcome : null;
-  const selectedInstanceId = row.selected.kind === 'selected' ? row.selected.sourceInstanceId : null;
-  const lane = selectedInstanceId === null
-    ? undefined
-    : input.lanes.find((candidate) => candidate.sourceInstanceId === selectedInstanceId);
 
-  const descriptor = input.sourceDescriptor;
-  const kind = descriptor?.kinds.find((candidate) => candidate.id === row.entryRef.kindId);
+  const identity = readTriageDetailRouteIdentityV1(row.entryRef, input.sourceDescriptor, input.text);
+  const { kind } = identity;
   // The row's own display owner: the "You" rule and the mark's facts are read there, never re-derived here.
   const display = projectTriageEntryDisplay(row, input.text);
 
   return Object.freeze({
-    // An entry with no present answer anywhere still has an identity, and its
-    // own provider id is the only truthful thing left to name it by.
-    title: present?.snapshot.title ?? row.entryRef.entryId,
-    sourceLabel: descriptor?.displayName ?? null,
+    title: present?.snapshot.title ?? identity.title,
+    sourceLabel: identity.sourceLabel,
     kindLabel: kind?.displayName ?? null,
     workflowSubject: kind?.workflowSubject ?? null,
-    scopeLabel: present?.snapshot.scopeLabel ?? null,
+    kindGlyph: kind?.glyph ?? null,
+    lastReadAtMs: observation?.observedAtMs ?? null,
+    scopeLabel: present?.snapshot.scopeLabel ?? identity.sourceLabel,
     stateLabel: present?.snapshot.state.nativeLabel ?? null,
     lifecyclePresentation: present?.snapshot.state.presentation ?? null,
     connectionLabel: input.connectionLabel,
     sourcePluginId: row.entryRef.source.pluginId,
     // A source may address an entry by its own title (a personal task): saying it twice is not an address.
     addressLabel: (present?.locator.displayPath !== undefined && present.locator.displayPath !== present.snapshot.title
-      ? present.locator.displayPath : undefined) ?? present?.snapshot.scopeLabel ?? null,
+      ? present.locator.displayPath : undefined) ?? present?.snapshot.scopeLabel ?? identity.sourceLabel,
+    breadcrumb: present === null ? null : Object.freeze([
+      present.snapshot.scopeLabel,
+      ...(present.snapshot.designation === undefined ? [] : [present.snapshot.designation]),
+    ]),
+    // A row read may not carry the branch names; the live status read that states the diff size does.
+    branches: present?.snapshot.branches ?? readStatusBranches(input.pullRequestStatus),
     authorLabel: display.authorLabel,
     markFacts: Object.freeze({
       lifecyclePresentation: display.lifecyclePresentation,
       detailKind: display.detailKind,
       tone: display.tone,
+      ...(display.detailDanger === true ? { detailDanger: true as const } : {}),
     }),
     openedAtMs: present?.snapshot.createdAtMs ?? null,
     sourceConnections: input.lanes.filter((candidate) => candidate.source.pluginId === row.entryRef.source.pluginId
@@ -184,30 +269,36 @@ export function projectTriageDetailHeaderV1(
       reasonLabel: row.attention.reasonLabel,
       // The same mark the row's chip leads with, from the one reason-icon owner.
       icon: readTriageAttentionReasonIconV1(row.attention.reasonId),
+      danger: readTriageAttentionReasonDangerV1(row.attention.reasonId),
+      reviewRequested: isTriageReviewRequestedReasonV1(row.attention.reasonId),
+      slot: readTriageAttentionReasonSlotV1(row.attention.reasonId),
     }),
     presence: row.presence.kind,
-    // Only the connection this detail runs under, and only through the one
-    // health owner. Another connection failing is aggregate list health and is
-    // already said beside the list; repeating it here would attribute it to the
-    // entry on screen.
-    sourceReadFailed: readTriageLaneFailure(lane) !== null,
     webUrl: present?.locator.webUrl ?? null,
     linkedSessions: input.linkedSessions,
     linkedSessionsHasMore: input.linkedSessionsHasMore,
+    pullRequestFacts: kind?.workflowSubject !== 'pullRequest' || input.pullRequestDetailFailed === true || row.presence.kind === 'absent' ? null
+      : projectPullRequestStatusFactsV1(input.pullRequestStatus ?? null, readPullRequestLinkState(present?.snapshot.state.presentation),
+        { reading: input.pullRequestStatusReading === true }),
+    ...(input.sourceStatus === undefined ? {} : { sourceStatus: input.sourceStatus }),
+    sourceSignal: readTriageSourceStatusSignalV1(present?.snapshot.facts),
+    review: isReviewTriageEntryRefV1(row.entryRef),
   });
 }
 
 /**
- * The line under the detail title: where the entry lives, then who opened it and when ("example/repository #17 ·
- * You opened 42 minutes ago"). The source's brand mark leads it and the kind glyph sits beside the title, so the
- * source's name and the state word are not repeated in words. The connection is named only when the reader has
- * more than one connection to this source, which is the only time there is one to tell apart.
+ * The line under the detail title: where the entry lives, then who opened it and when
+ * ("example/repository #17 · You opened 42 minutes ago"). The source's brand mark leads it and the kind glyph sits
+ * beside the title, so the source's name and the state word are not repeated in words. A pull request's branch pair
+ * is not here: the story's What changed says it beside the diff, and the cells under the line say its state. The connection is named
+ * only when the reader has more than one connection to this source, which is the only time there is one to tell
+ * apart.
  */
-export function readTriageDetailContextLineV1(
+export function readTriageDetailContextSegmentsV1(
   header: TriageDetailHeaderV1,
   text: (key: string, fallback?: string, values?: Readonly<Record<string, string>>) => string,
   clock: Readonly<{ locale: string; nowMs: number }>,
-): string | null {
+): readonly string[] {
   const age = header.openedAtMs === null
     ? null
     : formatTriageTimestampV1(clock.locale, header.openedAtMs, 'relative', clock.nowMs);
@@ -221,7 +312,52 @@ export function readTriageDetailContextLineV1(
     opened,
     header.connectionLabel === null || header.sourceConnections < 2
       ? null
-      : text('plugins.triage.surface.detail.via', 'via {name}', { name: header.connectionLabel }),
+      : text('plugins.triage.surface.detail.via', 'via {name}', { name: readOwnConnectionName(header) }),
   ].filter((part): part is string => part !== null && part.length > 0);
+  return parts;
+}
+
+/**
+ * The reason that leads the detail's meta line as one attention word with its dot, if any: exactly the reason no other
+ * header fact says (its slot is `none`, decided by the attention owner). The header adds no rule of its own.
+ */
+export function readTriageDetailAttentionReasonV1(header: TriageDetailHeaderV1): TriageDetailHeaderV1['attention'] {
+  return header.attention?.slot === 'none' ? header.attention : null;
+}
+
+/**
+ * The one word with its dot that leads the meta line: a reason that adds information, else the source's own status
+ * when it speaks (lab p7Issues/issue "Regressed"). A quiet status stays with the entry's facts.
+ *
+ * The detail meta-line reason slot stays amber (`attention`) for speaking source signals (such as PR check status
+ * "2 failing"), per the polish-1130 lab ruling; check/failure status keeps its own tone in the Checks fact and Signal column.
+ */
+export function readTriageDetailLeadV1(
+  header: TriageDetailHeaderV1,
+): Readonly<{ text: string; tone: 'danger' | 'attention' }> | null {
+  const reason = readTriageDetailAttentionReasonV1(header);
+  if (reason !== null) return { text: reason.reasonLabel, tone: reason.danger ? 'danger' : 'attention' };
+  const signal = header.sourceSignal;
+  if (signal === null || (signal.tone !== 'danger' && signal.tone !== 'warning')) return null;
+  return { text: signal.label, tone: 'attention' };
+}
+
+/**
+ * The connection's own name: the window labels a connection "{source} · {name}", and the source is already the
+ * mark leading this line, so it is not said again in words.
+ */
+function readOwnConnectionName(header: TriageDetailHeaderV1): string {
+  const label = header.connectionLabel ?? '';
+  const prefix = header.sourceLabel === null ? null : `${header.sourceLabel} · `;
+  return prefix !== null && label.startsWith(prefix) && label.length > prefix.length ? label.slice(prefix.length) : label;
+}
+
+/** The same facts as one line, for a single-line text (the inline header); a host header takes the segments. */
+export function readTriageDetailContextLineV1(
+  header: TriageDetailHeaderV1,
+  text: (key: string, fallback?: string, values?: Readonly<Record<string, string>>) => string,
+  clock: Readonly<{ locale: string; nowMs: number }>,
+): string | null {
+  const parts = readTriageDetailContextSegmentsV1(header, text, clock);
   return parts.length === 0 ? null : parts.join(' · ');
 }

@@ -1,0 +1,72 @@
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
+
+import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
+import type { VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { getVoiceSessionSpokenActionConfirmation } from '@/voice/session/voiceSessionStore';
+
+export type SpokenActionTurnOrigin = 'person' | 'synthetic' | 'before_person_input';
+
+/** The Action owner supplies guidance while the tool still owes its settled result. */
+export function announceVoiceApprovalTap(
+  guidance: VoiceApprovalGuidance | undefined,
+  playHostText: VoiceHostTextPlayback | undefined,
+  signal?: AbortSignal,
+): void {
+  if (guidance !== 'tap_required' || !playHostText || signal?.aborted) return;
+  fireAndForget(playHostText({ text: t('voiceSurface.approvalTapRequired'), signal: signal ?? new AbortController().signal }),
+    { tag: 'voice.approvalTapPlayback', logError: false });
+}
+
+/** Consume shared admission facts; the live carrier owns only read-back completion. */
+export async function executeSpokenAction(
+  execute: FrontDoorActionExecute,
+  actionId: ActionId,
+  input: unknown,
+  context: UiActionExecutorContext,
+  turnOrigin?: SpokenActionTurnOrigin,
+  playHostText?: VoiceHostTextPlayback,
+): Promise<ActionExecuteResult> {
+  if (turnOrigin === 'before_person_input' && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input' };
+  }
+  const carrier = getVoiceSessionSpokenActionConfirmation();
+  if (!carrier) return execute(actionId, input, context);
+
+  const prepared = await execute.prepare(actionId, input, context, { reviewOnly: true });
+  if (prepared.kind === 'settled') return prepared.result;
+  if (carrier !== getVoiceSessionSpokenActionConfirmation()) {
+    return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+  }
+  const operation = prepared.operation;
+  if (turnOrigin !== 'person' || !operation?.canConfirmInFlow || !context.actionRequestId) return prepared.invocation.run();
+  if (operation.irreversible || operation.safety === 'danger') {
+    if (!playHostText) return prepared.invocation.run();
+    carrier.prepare();
+    const readBack = carrier.readPending();
+    let playback: Awaited<ReturnType<VoiceHostTextPlayback>>;
+    try {
+      playback = await playHostText({ text: operation.summary, signal: context.signal ?? new AbortController().signal });
+    } catch (error) {
+      if (carrier.readPending() === readBack) carrier.clear();
+      throw error;
+    }
+    if (context.signal?.aborted || carrier !== getVoiceSessionSpokenActionConfirmation()
+      || carrier.readPending() !== readBack || playback.status === 'cancelled') {
+      if (carrier.readPending() === readBack) carrier.clear();
+      return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+    }
+    if (playback.status === 'unavailable') { carrier.clear(); return prepared.invocation.run(); }
+    if (!carrier.completeReadBack(readBack)) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+    return execute.confirmed(actionId, operation.normalizedInput, {
+      ...context, sessionTargetsV1: operation.sessionTargetsV1,
+    });
+  }
+  return execute.confirmed(actionId, operation.normalizedInput, {
+    ...context, sessionTargetsV1: operation.sessionTargetsV1,
+  });
+}

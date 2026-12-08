@@ -10,9 +10,15 @@ export function getAccountRevocationSocketRoom(userId: string): string {
     return `account-revocation:${userId}`;
 }
 
-export function getAccountTerminalSocketRoom(accountId: string): string {
-    if (!accountId) throw new Error("getAccountTerminalSocketRoom: accountId is required");
-    return `account-terminal:${accountId}`;
+/** Credential withdrawal only; joining this room grants no resource delivery. */
+export function getSignInRevocationSocketRoom(userId: string, signInId: string): string {
+    if (!userId || !signInId) throw new Error('getSignInRevocationSocketRoom: Account and selector are required');
+    return `sign-in-revocation:${userId}:${signInId}`;
+}
+
+/** All pre-record device sign-ins for one Account share withdrawal. */
+export function getLegacySignInRevocationSocketRoom(accountId: string): string {
+    return `legacy-sign-in-revocation:${accountId}`;
 }
 
 export function getMachineSocketRoom(userId: string, machineId: string): string {
@@ -51,6 +57,14 @@ export function getAccountStoredContentV3SocketRoom(userId: string): string {
         throw new Error("getAccountStoredContentV3SocketRoom: userId is required");
     }
     return `account-stored-content-v3:${userId}`;
+}
+
+/** Machine sockets that declared Account change-row demand: they receive their own authorized page, not the bare wake. */
+export function getAccountChangeRowsSocketRoom(userId: string): string {
+    if (!userId) {
+        throw new Error("getAccountChangeRowsSocketRoom: userId is required");
+    }
+    return `account-change-rows:${userId}`;
 }
 
 export function getSocketRooms(params: {

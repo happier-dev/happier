@@ -1,4 +1,4 @@
-import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { FileTargetAnchor } from '@/utils/url/sessionFileDeepLink';
 import type { ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import type { ChatFindSeed, FileFindSeed as FindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
@@ -36,14 +36,11 @@ export type UniversalSearchTarget =
         sourceItemId: string; query: string }>
     | (Readonly<{ kind: 'memoryDocument'; serverId: string; accountId: string }>
         & Pick<MemoryDocumentSearchHitV1, 'ref' | 'location' | 'factId'>)
-    | Readonly<{
+    | (WorkspaceScopeBase & Readonly<{
         kind: 'project';
         workspaceRefId: string;
-        serverId: string;
         accountId: string;
-        machineId: string;
-        rootPath: string;
-    }>
+    }>)
     | Readonly<{ kind: 'settingsPage'; route: string }>
     /**
      * Workspace rows carry the whole `{ serverId, machineId, rootPath }` tuple
@@ -123,6 +120,8 @@ export type UniversalSearchResult = Readonly<{
      * that lives in an Agent's own history; its row then carries that Agent's mark.
      */
     conversation?: Readonly<{ snippet: string; query: string; agentId?: string; machineLabel?: string; atMs?: number }>;
+    /** The Agent a Session result runs (the Session row's own presentation Agent); its mark leads the row. */
+    agentId?: string;
     /** A changed workspace file's lines, drawn at the row's end so the session's work reads in results (lab FB2). */
     fileChange?: Readonly<{ added: number; removed: number }>;
     target: UniversalSearchTarget;
@@ -158,6 +157,18 @@ export function buildUniversalSearchScopeKey(
         .map((part) => (part === null || part === undefined ? '' : String(part)))
         .map((part) => `${part.length}:${part}`)
         .join('');
+}
+
+/** Existing workspace identity distinguishes guests sharing a controller and path. */
+export function buildUniversalSearchWorkspaceScopeKey(
+    accountId: string,
+    scope: WorkspaceScopeBase,
+    parts: ReadonlyArray<string | number | null | undefined> = [],
+): string {
+    return buildUniversalSearchScopeKey([
+        accountId, scope.serverId, scope.machineId, scope.rootPath, ...parts,
+        ...(scope.workspace ? [tryBuildWorkspaceCacheKey(scope)] : []),
+    ]);
 }
 
 /** Key session display metadata by the same exact Home/session scope as its result. */

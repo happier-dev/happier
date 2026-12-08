@@ -3,6 +3,8 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
   Button,
+  BrandMark,
+  Image,
   InlineCode,
   Collection,
   type ComposerDecorationSetV1,
@@ -15,6 +17,8 @@ import {
   ItemGroup,
   List,
   ListDetailLayout,
+  NavigationList,
+  Row,
   Select,
   Stack,
   Status,
@@ -33,13 +37,73 @@ import {
 import { useHappierUiAccessibility, useHappierUiLocalization } from '@happier-dev/plugin-ui/environment';
 import {
   CountedDisclosureItem, ItemAddRow, FloatingFrame as AuthorFloatingFrame, TechnicalDetailsDisclosure, HAPPIER_BALANCED_TEXT_WRAP,
-  type TechnicalDetailsLine,
+  CollectionFilterMenu, CollectionConditionTokens, useCollectionConditionEditorLabels, conditionModelFromFilter,
+  applyCollectionConditionEdit, compileEntityListFilterV1, type TechnicalDetailsLine, type CollectionFilter,
+  CodeEditor, type CodeEditorCompletionItem, type CodeEditorCompletionPosition,
+  type CodeEditorCompletionSource, type CodeEditorSelectionRange, type CollectionColumnsBinding,
 } from '@happier-dev/plugin-ui/components';
 import {
   HappierFloatingFrame as FloatingFrame, HappierStack, HappierText, resolveFloatingFrameRect, resolveHappierTreeFocusKey,
+  HappierBrandMark, type HappierBrandMarkProps,
   useHappierCollection, type FrameRect, type HappierTreeNode,
 } from '@happier-dev/plugin-ui/components';
-import { compileExternalReleaseStageFilter, externalReleaseReviews, externalReleaseStageSelection } from './releaseStage.js';
+// @ts-expect-error Catalog URL inputs are host-private, never an author entrypoint.
+import type { HostCatalogMark } from '@happier-dev/plugin-ui/components';
+import { externalReleaseReviews, externalReleaseStageSelection, externalReleaseStageField,
+  externalReleaseStageRegistry, readExternalReleaseFilterLocation } from './releaseStage.js';
+import { DocEditProposalExample } from './docEditProposalSurface.js';
+import { ThreadExample } from './threadSurface.js';
+import { AccountBylineExample } from './accountBylineSurface.js';
+import { FollowPolicyEditorExample } from './followPolicyEditorSurface.js';
+import { WorkUpdateCardExample } from './workUpdateCardSurface.js';
+import { ReviewReadyNoticeExample } from './reviewReadyNoticeSurface.js';
+import { MemoryFactsExample } from './memoryFactsSurface.js';
+import { MemoryDuplicateChoiceExample } from './memoryDuplicateChoiceSurface.js';
+import { TicketAutomationExample } from './ticketAutomationSurface.js';
+import { EXTERNAL_TICKET_PLUGIN_ID } from './ticketAutomationPlugin.js';
+import { WorkflowPatternExample } from './workflowPatternSurface.js';
+import { externalWorkflowStartInput } from './workflowPattern.js';
+
+export type ExternalForbiddenCatalogMark = HostCatalogMark;
+
+export function ExternalAuthorQueryEditor(props: Readonly<{
+  value: string;
+  onChange(value: string): void;
+  onSelection(range: CodeEditorSelectionRange | null): void;
+}>) {
+  return <CodeEditor resetKey="external-query" language="sql" completionSource={externalQueryCompletion} {...props} />;
+}
+
+const externalQueryCompletion: CodeEditorCompletionSource = {
+  async complete(position: CodeEditorCompletionPosition, signal: AbortSignal): Promise<readonly CodeEditorCompletionItem[]> {
+    return !signal.aborted && position.explicit ? [{ label: 'SELECT' }] : [];
+  },
+};
+const externalReviewColumns = { collectionId: 'external.example.reviews' } satisfies CollectionColumnsBinding;
+
+/** Row callbacks may use the optional trigger context or keep accepting only the action id. */
+export function ExternalAuthorRowActions(props: Readonly<{
+  onAction(id: string, anchorRef?: Readonly<{ current: unknown }>): void;
+}>) {
+  return <Item title="Review" secondaryActions={[{ id: 'inspect', label: 'Inspect' }]}
+    onSecondaryAction={(id, selection) => props.onAction(id, selection?.anchorRef)} />;
+}
+
+/** Compile the public image boundary without giving authors catalog URL authority. */
+export function ExternalAuthorBrandBoundary(props: Pick<HappierBrandMarkProps, 'theme'>) {
+  return <>
+    <BrandMark />
+    {/* @ts-expect-error Manifest-owned BrandMark has no author URL input. */}
+    <BrandMark uri="https://example.test/logo.png" />
+    <HappierBrandMark displayName="Author" bytes={new Uint8Array()} theme={props.theme} />
+    {/* @ts-expect-error Public marks accept admitted bytes, never remote URI props. */}
+    <HappierBrandMark displayName="Author" theme={props.theme} uri="https://example.test/logo.png" />
+    {/* @ts-expect-error Host catalog descriptors are not public mark props. */}
+    <HappierBrandMark displayName="Author" theme={props.theme} source={{ uri: 'https://example.test/logo.png' }} />
+    {/* @ts-expect-error Public media uses a packaged PNG Resource, never a URI. */}
+    <Image resource={{ pluginId: 'external.example', localId: 'logo' }} uri="https://example.test/logo.png" />
+  </>;
+}
 
 const externalReviews = externalReleaseReviews;
 const externalReviewReferences: readonly TechnicalDetailsLine[] = externalReviews.map((review) => ({
@@ -138,7 +202,7 @@ function ExternalAuthoringAdvancedPanel() {
  * semantic proof. Its local state belongs to the author; mounting, semantics,
  * querying, and actions remain owned by the SDK Testkit and RNW environment.
  */
-function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInput'>) {
+function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInput' | 'subPath'>) {
   const { locale } = useSurfaceContext();
   const composers = useComposer();
   const [composerHandle, setComposerHandle] = useState<ComposerHandle | null>(null);
@@ -154,13 +218,39 @@ function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInpu
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>('current');
   const [reviewChoice, setReviewChoice] = useState<string | null>('current');
   const [widgetExpanded, setWidgetExpanded] = useState(true);
+  const [widgetFrameStyle, setWidgetFrameStyle] = useState<'card' | 'plain'>('card');
   const [reviewTreeExpanded, setReviewTreeExpanded] = useState(false);
   const [openedReviewKey, setOpenedReviewKey] = useState<string | null>(null);
   const releaseStage = isRecord(props.launchInput) && typeof props.launchInput.releaseStage === 'string'
     ? props.launchInput.releaseStage : undefined;
-  const releaseFieldCurrent = !isRecord(props.launchInput) || props.launchInput.releaseFieldCurrent !== false;
-  const matchReleaseStage = useMemo(() => compileExternalReleaseStageFilter(externalReleaseStageSelection(releaseStage), releaseFieldCurrent),
-    [releaseFieldCurrent, releaseStage]);
+  const initialReleaseFilter = useMemo(() => readExternalReleaseFilterLocation(props.subPath) ?? externalReleaseStageSelection(releaseStage),
+    [props.subPath, releaseStage]);
+  const [releaseFilter, setReleaseFilter] = useState(initialReleaseFilter);
+  useEffect(() => setReleaseFilter(initialReleaseFilter), [initialReleaseFilter]);
+  const externalReleaseFieldCurrent = !isRecord(props.launchInput) || props.launchInput.releaseFieldCurrent !== false;
+  const [releaseFieldWithdrawn, setReleaseFieldWithdrawn] = useState(false);
+  const releaseFieldCurrent = externalReleaseFieldCurrent && !releaseFieldWithdrawn;
+  const [releaseSaveError, setReleaseSaveError] = useState(false);
+  const releaseRegistry = useMemo(() => externalReleaseStageRegistry(releaseFieldCurrent), [releaseFieldCurrent]);
+  const releaseConditions = useMemo(() => conditionModelFromFilter(releaseRegistry, releaseFilter, { fields: {
+    [externalReleaseStageField.id]: { label: 'Release stage', valueOptions: [
+      { value: 'ready', label: 'Ready' }, { value: 'blocked', label: 'Blocked' }, { value: 'reviewing', label: 'Reviewing' },
+    ] },
+  } }), [releaseRegistry, releaseFilter]);
+  const filterWords = useCollectionConditionEditorLabels();
+  // The one filter menu and token line over the release stage; saving keeps the selection in this device's location.
+  const releaseFilterMenu = useMemo((): CollectionFilter => ({
+    model: releaseConditions, labels: filterWords,
+    onChange: edit => setReleaseFilter(current => applyCollectionConditionEdit(releaseRegistry, current, edit)),
+    views: { items: [], radioGroups: [], selectItem: () => false, onSave: () => { void (async () => {
+      setReleaseSaveError(false);
+      try {
+        const settled = await hostApi.replacePageLocation(`release-filter/${encodeURIComponent(JSON.stringify(releaseFilter))}`);
+        setReleaseFilter(readExternalReleaseFilterLocation(settled.subPath) ?? {});
+      } catch { setReleaseSaveError(true); }
+    })(); } },
+  }), [filterWords, hostApi, releaseConditions, releaseFilter, releaseRegistry]);
+  const matchReleaseStage = useMemo(() => compileEntityListFilterV1(releaseRegistry, releaseFilter), [releaseRegistry, releaseFilter]);
   const filterReview = useCallback((review: (typeof externalReviews)[number]) => matchReleaseStage(review) === 'match', [matchReleaseStage]);
   const reviewModel = useHappierCollection({
     items: externalReviews, keyOf: (review) => review.id,
@@ -192,6 +282,16 @@ function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInpu
   return (
     <>
       <ExternalAuthoringAdvancedPanel />
+      <DocEditProposalExample />
+      <ThreadExample />
+      <AccountBylineExample />
+      <FollowPolicyEditorExample />
+      <WorkUpdateCardExample />
+      <ReviewReadyNoticeExample />
+      <MemoryFactsExample />
+      <MemoryDuplicateChoiceExample />
+      <TicketAutomationExample pluginId={EXTERNAL_TICKET_PLUGIN_ID} />
+      <WorkflowPatternExample input={externalWorkflowStartInput} />
       <Button
         title="Open an editable authoring draft"
         onPress={async () => {
@@ -286,7 +386,7 @@ function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInpu
           selectedKey: selectedReviewId,
           onSelectedKeyChange: setSelectedReviewId,
         }}
-        renderItem={(review) => <List.Item title={review.title} />}
+        renderItem={(review) => <List.Item rowRole="item" title={review.title} />}
       />
       <CountedDisclosureItem title="Older reviews" count={externalReviews.length - 1} testID="external-older-reviews">
         {externalReviews.slice(1).map((review) => <Item key={review.id} title={review.title} />)}
@@ -294,26 +394,64 @@ function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInpu
       <TechnicalDetailsDisclosure title="Technical details" lines={externalReviewReferences} testID="external-review-technical" />
       <HappierText style={[{ textAlign: 'center' }, HAPPIER_BALANCED_TEXT_WRAP]}>Opening the review on the reviewer's Machine</HappierText>
       <WidgetFrame
-        frameStyle="card"
+        frameStyle={widgetFrameStyle}
         placement="board"
         title="Review choices"
+        accessory={<Row>
+          <Button size="small" title="Clear review choice" onPress={() => setReviewChoice(null)} />
+          <Button size="small" title={widgetFrameStyle === 'card' ? 'Hide frame' : 'Show frame'}
+            onPress={() => setWidgetFrameStyle(current => current === 'card' ? 'plain' : 'card')} />
+        </Row>}
+        facts={<Text value="Release reviews" variant="meta" />}
         disclosure={{ collapsed: !widgetExpanded, onCollapsedChange: (collapsed) => setWidgetExpanded(!collapsed),
           expandLabel: 'Expand review choices', collapseLabel: 'Collapse review choices' }}
       >
+        {props.subPath === undefined ? null : <ItemGroup title="Release filter"
+          description="Filter the held reviews and keep this selection on this device.">
+          <Item title="Review selection" accessory={<CollectionFilterMenu filter={releaseFilterMenu} trigger="funnel" />} />
+          <CollectionConditionTokens filter={releaseFilterMenu} testIDPrefix="external-release-filter" />
+          <Item title="Release stage field" accessory={<Button variant="plain"
+            title={releaseFieldWithdrawn ? 'Restore release field' : 'Withdraw release field'}
+            disabled={!externalReleaseFieldCurrent}
+            onPress={() => setReleaseFieldWithdrawn(current => !current)} />} />
+          {releaseConditions.rows.some(row => !row.available) ? <Status tone="warning" label="Release stage unavailable" /> : null}
+          {releaseSaveError ? <Status tone="warning" label="Couldn’t save the release filter. Try again." /> : null}
+        </ItemGroup>}
         <Collection
           model={reviewModel}
+          columns={externalReviewColumns}
           accessibilityLabel="External review choice"
-          presentation="list"
+          presentation={isRecord(props.launchInput) && props.launchInput.reviewCards === true ? 'grid' : 'list'}
           detail="none"
           scroll="page"
           minListWidth={240}
           minDetailWidth={240}
           preferredListRatio={0.5}
-          anatomy={{ glyph: () => null, title: (review) => review.title,
+          anatomy={{ glyph: () => <BrandMark externallyLabelled />, title: (review) => review.title,
+            rowRole: 'catalogRow',
+            description: (review) => review.id === 'current' ? 'Review the current release before choosing it.' : null,
+            fields: [{ key: 'review-id', title: 'Review ID', minWidth: 96, priority: 0, defaultHidden: true,
+              render: (review) => <Text value={review.id} variant="meta" /> }],
+            card: {
+              // A group can show exact package marks beside its independent control;
+              // the host owns package identity, artwork and fallback admission.
+              headerRight: (review) => <Row>
+                <BrandMark pluginId="fixture.external-authoring" size="small" />
+                <BrandMark pluginId="fixture.physical-copy-target" size="small" />
+                <Button size="small" title={`Choose ${review.title}`}
+                  testID={`external-review-choose:${review.id}`} onPress={() => setReviewChoice(review.id)} />
+              </Row>,
+              facts: (review) => <Text value={reviewChoice === review.id ? 'Selected review' : 'Available review'} variant="meta" />,
+              body: { render: (review) => <Text value={`Review context for ${review.title}`} /> },
+            },
             accessibilityLabel: (review) => `Choose ${review.title}`, columnTitles: { title: 'Review' } }}
           selection={{ single: { value: reviewChoice, onValueChange: setReviewChoice } }}
         />
       </WidgetFrame>
+      <NavigationList title="Host settings">
+        <NavigationList.Row title="Plugins" destination={{ href: '/settings/plugins' }}
+          onPress={() => hostApi.executeAction('workspace.tabs.open', { href: '/settings/plugins' })} />
+      </NavigationList>
       <Tree
         items={externalReviewTree(reviewTreeExpanded)}
         accessibilityLabel="External review tree"
@@ -414,7 +552,7 @@ function ExternalProjectSurface({ launchInput }: RenderContext) {
   const source = isRecord(launchInput) && isRecord(launchInput.source) ? launchInput.source : null;
   return (
     <Stack gap="small">
-      <Text value={`Project ${target.kind === 'project' ? target.projectId : checkout.projectKey}`} />
+      <Text value={`Project ${target.kind === 'project' ? target.projectKey : checkout.projectKey}`} />
       <Text value={`${checkout.serverId} · ${checkout.machineId} · ${checkout.rootPath}`} tone="secondary" />
       {source && typeof source.sourceId === 'string' ? <Text value={`Source ${source.sourceId}`} /> : null}
     </Stack>
@@ -426,7 +564,7 @@ function ExternalAuthoringSurface(context: RenderContext) {
   return target.kind === 'project' || (target.kind === 'app'
     && isRecord(context.launchInput) && isRecord(context.launchInput.checkout))
     ? <ExternalProjectSurface {...context} />
-    : <ExternalAuthoringSemanticSurface launchInput={context.launchInput} />;
+    : <ExternalAuthoringSemanticSurface launchInput={context.launchInput} subPath={context.subPath} />;
 }
 
 export const renderExternalAuthoringSemanticSurface = defineUiSurface(

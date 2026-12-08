@@ -6,18 +6,31 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { adoptHomeProfile, getActiveServerId, getActiveServerSnapshot, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { SecretKeyLoginEmbedded } from '@/components/onboarding/restore/SecretKeyLoginEmbedded';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { SecretKeyLoginForm } from './SecretKeyLoginForm';
 import { t } from '@/text';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+
 
 installTokenStorageWebPlatformMocks();
 // The network boundary: every request the real HTTP client issues, keyed by observed origin and path.
 const boundary = { request: vi.fn() };
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const router = vi.hoisted(() => ({ dismissTo: vi.fn() }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -26,6 +39,7 @@ let restore: () => void;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 beforeEach(() => {
     restore = installLocalStorageMock().restore;
+    router.dismissTo.mockClear();
     boundary.request.mockReset();
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
@@ -126,6 +140,7 @@ it.each(['plain', 'e2ee'] as const)('commits exact Home B %s credentials before 
             serverIdentity: { serverIdentityId: 'srv_home_b' }, server: { canonicalServerUrl: homeB.serverUrl } },
     }));
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (endpoint === homeA.serverUrl && path === '/v1/auth/ping') return Response.json({});
         if (endpoint !== homeB.serverUrl) throw new Error(`Wrong authentication destination: ${endpoint}`);
         if (path === '/v1/features') return new Response(JSON.stringify(features), { headers: { 'Content-Type': 'application/json' } });
         if (path === '/v1/auth/challenge') {
@@ -156,12 +171,81 @@ it.each(['plain', 'e2ee'] as const)('commits exact Home B %s credentials before 
         expect(getActiveServerId()).toBe(activeHomeA);
         expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: 'srv_home_b' })).toBeNull();
     } finally { await act(async () => { release(); await submission; }); }
-    await vi.waitFor(() => expect(completed).toEqual(mode === 'plain' ? { token: fixture.token } : { token: fixture.token, secret: 'A'.repeat(43) }));
+    await vi.waitFor(() => expect(completed).toEqual({ token: fixture.token, secret: 'A'.repeat(43),
+        ...(mode === 'plain' ? { custody: 'historical' } : {}) }));
     expect(getActiveServerId()).toBe(activeHomeA);
+    // The key just entered here is evidence the person holds it: Home B's reminder is done, Home A's untouched.
+    await vi.waitFor(async () => expect(await TokenStorage.getRecoveryKeyReminderDismissed({ serverUrl: homeB.serverUrl, serverId: 'srv_home_b' })).toBe(true));
+    expect(await TokenStorage.getRecoveryKeyReminderDismissed({ serverUrl: homeA.serverUrl, serverId: 'srv_home_a' })).toBe(false);
     expect(getCurrentAuth()?.credentials).toEqual(credentialsA);
     expect(await TokenStorage.getCredentialsForServerUrl(homeA.serverUrl, { serverId: 'srv_home_a' })).toEqual(credentialsA);
-    expect(boundary.request.mock.calls.length).toBeGreaterThan(0);
-    expect(boundary.request.mock.calls.every(([origin]) => origin === new URL(homeB.serverUrl).origin)).toBe(true);
+    const homeBPaths: string[] = [];
+    for (const [origin, path, init] of boundary.request.mock.calls) {
+        if (origin === homeB.serverUrl) {
+            homeBPaths.push(path);
+        } else {
+            // Mount refresh can reuse a probe or retry it. Only Home A's authenticated ping is allowed off target.
+            expect([origin, path, new Headers(init?.headers).get('Authorization')]).toEqual([
+                homeA.serverUrl, '/v1/auth/ping', `Bearer ${credentialsA.token}`,
+            ]);
+        }
+    }
+    expect(homeBPaths).toEqual(expect.arrayContaining(['/v1/auth/challenge', '/v1/auth']));
+});
+
+it('reopens the original content key after redeeming a tagged backup on the selected Home', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    const homeId = fixture.home.homeServerIdentityId;
+    const accountId = 'account-home';
+    const previous = fixture.homeRecoverySecret;
+    const current = new Uint8Array(32).fill(17);
+    const locator = deriveAccountSigningPublicKey(previous);
+    const legacyContentKey = deriveAccountMachineKeyFromRecoverySecret(previous);
+    const signingSeed = deriveAccountSigningSeedV2(current);
+    const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+    const encode = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(current)));
+    const capsule = sealAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator }, recoverySecret: current,
+        legacyContentKey, legacySecretboxKey: previous, predecessorContentRoots: [deriveAccountContentRootV2(previous)], randomBytes });
+    const binding = { v: 2 as const, homeId, accountId, ed25519Pk: encode(locator),
+        mlDsa65Pk: encode(await deriveAccountMlDsa65PublicKey(signingSeed)), xWingDraft11Pk: encode(recipient.publicKey),
+        previousBindingDigest: encode(new Uint8Array(32).fill(8)), historyDigest: computeAccountRecoveryHistoryDigestV1(capsule),
+        expectedPasswordRevision: 1, passwordEnvelopeDigest: encode(new Uint8Array(32).fill(9)) };
+    const possessionSignature = encode(await signAccountMlDsa65(
+        createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, randomBytes));
+    const features = createRootLayoutFeaturesResponse({ capabilities: { auth: { keyChallenge: { v2: true } },
+        serverIdentity: { serverIdentityId: homeId }, server: { canonicalServerUrl: home.serverUrl } } });
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/ping') return Response.json({});
+        expect(endpoint).toBe(home.serverUrl);
+        if (path === '/v1/features') return Response.json(features);
+        if (path === '/v1/auth/challenge') return Response.json({ challengeId: 'rotated-challenge', nonce: 'rotated-nonce',
+            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            audience: { origin: home.serverUrl, serverIdentityId: homeId } });
+        if (path === '/v1/auth') {
+            expect(JSON.parse(String(init?.body))).toMatchObject({ challengeId: 'rotated-challenge', requireExistingAccount: true });
+            return Response.json({ token: fixture.token });
+        }
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
+        if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
+            expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${fixture.token}`);
+            expect(JSON.parse(String(init?.body))).toEqual({ homeId, accountId, locator: binding.ed25519Pk });
+            return Response.json({ binding, possessionSignature, historyCapsule: encode(capsule) });
+        }
+        throw new Error(`Unexpected request: ${path}`);
+    });
+    const onAuthenticated = vi.fn();
+    screen = await renderScreen(<AuthProvider initialCredentials={null}>
+        <SecretKeyLoginForm target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl,
+            serverId: home.id, serverIdentityId: homeId, requireKeyChallengeV2: true }} onAuthenticated={onAuthenticated} />
+    </AuthProvider>);
+    await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(current, locator)); });
+    await screen.pressByTestIdAsync('restore-manual-submit');
+    await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith({ token: fixture.token, secret: encode(current),
+        recoveryLocator: binding.ed25519Pk, legacyContentKey: encode(legacyContentKey) }));
+    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(onAuthenticated.mock.calls[0]?.[0]);
 });
 
 it.each([
@@ -205,4 +289,54 @@ it.each([
     expect(screen.findByTestId('restore-manual-secret-input')?.props.value).toBe('A'.repeat(43));
     expect(onAuthenticated).not.toHaveBeenCalled();
     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: fixture.home.homeServerIdentityId })).toEqual(previous);
+});
+
+it.each([
+    { label: 'standalone', wizard: false },
+    { label: 'root-owned onboarding', wizard: true },
+])('hands off $label recovery-key sign-in to the navigation owner', async ({ wizard }) => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({
+        descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory',
+        descriptorAuthority: 'current_connection_observation',
+    });
+    await setActiveServerId(home.id, { scope: 'device' });
+    boundary.request.mockImplementation(async (_endpoint: string, path: string) => {
+        if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: fixture.home.homeServerIdentityId },
+            server: { canonicalServerUrl: home.serverUrl },
+        } }));
+        if (path === '/v1/auth') return Response.json({ token: fixture.token });
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+        throw new Error(`Unexpected request: ${path}`);
+    });
+    const form = wizard ? (
+        <WizardAuthReturnRouteContext.Provider value={{
+            returnTo: '/?onboardingDestination=admitted-at-root',
+            abandon: vi.fn(),
+        }}>
+            <SecretKeyLoginEmbedded />
+        </WizardAuthReturnRouteContext.Provider>
+    ) : <SecretKeyLoginForm returnTo="/settings/account" />;
+    screen = await renderScreen(<AuthProvider initialCredentials={null}>{form}</AuthProvider>);
+    await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', 'A'.repeat(43)); });
+    await screen.pressByTestIdAsync('restore-manual-submit');
+    await vi.waitFor(() => expect(getCurrentAuth()?.credentials?.token).toBe(fixture.token));
+    if (wizard) expect(router.dismissTo).not.toHaveBeenCalled();
+    else expect(router.dismissTo).toHaveBeenCalledWith('/settings/account');
+});
+
+it('says a Home is needed before the recovery key can be used on a fresh device', async () => {
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', '{}');
+    vi.stubEnv('EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS', '');
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_SERVER_URL', '');
+    vi.stubEnv('EXPO_PUBLIC_HAPPY_SERVER_URL', '');
+    vi.stubEnv('EXPO_PUBLIC_SERVER_URL', '');
+    expect(getActiveServerSnapshot().serverUrl).toBe('');
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><SecretKeyLoginForm /></AuthProvider>);
+    await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', 'A'.repeat(43)); });
+    await screen.pressByTestIdAsync('restore-manual-submit');
+    expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe(t('connect.recoveryKeyHomeRequired'));
+    expect(boundary.request.mock.calls.filter(([, path]) => path.startsWith('/v1/auth'))).toHaveLength(0);
 });

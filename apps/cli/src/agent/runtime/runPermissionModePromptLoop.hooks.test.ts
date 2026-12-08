@@ -1,5 +1,11 @@
+import { once } from 'node:events';
+import { createServer, type RequestListener } from 'node:http';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { AgentSessionRuntimeEventSchema, type WorkerUpdateV1 } from '@happier-dev/protocol';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 import type { Metadata } from '@/api/types';
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -16,6 +22,17 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createWorkflowStepWithdrawal } from '@/agent/runtime/session/contextOnly/workflowStepWithdrawal';
 import { fitWorkerUpdateWithinHostContextAllowance } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import { createDeferred } from '@/testkit/async/deferred';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { createRepositoryCheckpointPromptLifecycle } from './checkpoints/repositoryCheckpointPromptLifecycle';
+import { logger } from '@/ui/logger';
+import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { createSessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
+import { createAgentRuntimeDaemonServiceAuthorityFixture } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
+import { resolveCurrentAgentRuntimeDaemonTurnContributions } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { configuration } from '@/configuration';
+import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
 
 const { loggerDebugMock } = vi.hoisted(() => ({
   loggerDebugMock: vi.fn(),
@@ -89,14 +106,103 @@ function createSelectedToolBindings() {
   }] as const;
 }
 
+it('sends an interceptable turn before checkpoint completion and holds only write-like tools', async () => {
+  const checkpointEntered = createDeferred<void>();
+  const releaseCheckpoint = createDeferred<void>();
+  let beforeTool: ((name: string) => Promise<void>) | null = null;
+  let reads = 0;
+  let writes = 0;
+  const runtime = {
+    ...createRuntime(),
+    setBeforeToolExecution(handler: typeof beforeTool) { beforeTool = handler; },
+  };
+  runtime.sendTurnPrompt.mockImplementation(async () => {
+    if (!beforeTool) throw new Error('Missing pre-effect checkpoint binding');
+    await beforeTool('Read');
+    reads += 1;
+    await beforeTool('Edit');
+    writes += 1;
+  });
+  const loop = runSingleSpecialCommand({
+    text: 'edit after reading', localId: 'checkpoint-interception', runtime,
+    checkpointLifecycle: { onBeforePromptDispatch: async () => {
+      checkpointEntered.resolve();
+      await releaseCheckpoint.promise;
+    } },
+  });
+  try {
+    await checkpointEntered.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(runtime.sendTurnPrompt).toHaveBeenCalledTimes(1);
+    expect(reads).toBe(1);
+    expect(writes).toBe(0);
+  } finally {
+    releaseCheckpoint.resolve();
+    await loop;
+  }
+  expect(writes).toBe(1);
+  expect(beforeTool).toBeNull();
+});
+
+it('collects observable runtime input while initial checkpoint retention is pending and preserves exact turn endpoints', async () => {
+  await withTempDir('checkpoint-send-', async directory => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    await writeFile(join(directory, 'tracked.txt'), 'committed\n');
+    git('add', 'tracked.txt');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial');
+    await writeFile(join(directory, 'tracked.txt'), 'pre-existing dirt\n');
+    const cwd = git('rev-parse', '--show-toplevel');
+    const retentionEntered = createDeferred<void>();
+    const releaseRetention = createDeferred<void>();
+    const session = createMutableApiSessionClientFixture({ overrides: {
+      sessionId: 'session-local-special-command',
+      fetchEarliestCommittedUserMessageLocalId: async () => {
+        retentionEntered.resolve();
+        await releaseRetention.promise;
+        return 'checkpoint-send';
+      },
+    } });
+    const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: cwd, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+    // An observable runtime has no before-tool callback: capture must still
+    // precede send, but Home's optional evidence retention must not hold input.
+    const runtime = createRuntime();
+    runtime.sendTurnPrompt.mockImplementation(async () => {
+      await writeFile(join(cwd, 'tracked.txt'), 'pre-existing dirt\nagent edit\n');
+    });
+    const loop = runSingleSpecialCommand({ text: 'edit', localId: 'checkpoint-send', runtime, checkpointLifecycle: lifecycle });
+    try {
+      await retentionEntered.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(runtime.sendTurnPrompt).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseRetention.resolve();
+      await loop;
+    }
+    const refs = git('for-each-ref', '--format=%(refname)', 'refs/happier/checkpoints/').split('\n');
+    const start = refs.find(ref => ref.endsWith('/message-start/checkpoint-send'));
+    const final = refs.find(ref => ref.endsWith('/turn-final/checkpoint-send'));
+    expect(start).toBeDefined();
+    expect(final).toBeDefined();
+    expect(git('show', `${start}:tracked.txt`)).toBe('pre-existing dirt');
+    expect(git('diff', '--unified=0', start!, final!, '--', 'tracked.txt')).toContain('+agent edit');
+    expect(git('diff', '--unified=0', start!, final!, '--', 'tracked.txt')).not.toContain('+pre-existing dirt');
+  });
+});
+
 async function runSingleSpecialCommand(params: Readonly<{
   text: string;
   localId: string;
+  nextOnReady?: () => Pick<PermissionModeQueuedPrompt, 'text' | 'localId'> | undefined;
+  promptContext?: Pick<PermissionModeQueuedPrompt, 'structuredInput' | 'attachments' | 'inputContextBlock'>;
+  metadata?: Partial<Metadata>;
   runtime?: ReturnType<typeof createRuntime>;
   registerProviderAcceptedEffect?: (localId: string, onAccepted: ((pendingSettlement?: Promise<void>) => void) | null) => void;
   hostContextOnly?: PreparedHostContextOnly;
   onHostEventCommitted?: (localId: string) => void;
-  onPromptFailure?: (error: unknown) => void | Promise<void>;
+  onPromptFailure?: Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure'];
+  onAfterStart?: Parameters<typeof runPermissionModePromptLoop>[0]['onAfterStart'];
+  resolveComposerAttachmentForDispatch?: Parameters<typeof runPermissionModePromptLoop>[0]['resolveComposerAttachmentForDispatch'];
   checkpointLifecycle?: Parameters<typeof runPermissionModePromptLoop>[0]['checkpointLifecycle'];
   exitWhen?: () => boolean;
   resolveFreshSessionSystemPrompt?: Parameters<typeof runPermissionModePromptLoop>[0]['resolveFreshSessionSystemPrompt'];
@@ -112,10 +218,10 @@ async function runSingleSpecialCommand(params: Readonly<{
       enqueueAgentMessageCommitted,
     },
   });
-  session.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
+  session.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0, ...params.metadata }));
   const queue = createModeQueue();
   const hostEvents: string[] = [];
-  if (!params.hostContextOnly) queue.push({ text: params.text, localId: params.localId }, { permissionMode: 'default' });
+  if (!params.hostContextOnly) queue.push({ text: params.text, localId: params.localId, ...params.promptContext }, { permissionMode: 'default' });
   let contextAvailable = params.hostContextOnly !== undefined;
   const inputConsumer = params.hostContextOnly ? createSessionProviderInputConsumer({
     messageQueue: queue,
@@ -163,13 +269,20 @@ async function runSingleSpecialCommand(params: Readonly<{
     getAbortSignal: () => new AbortController().signal,
     keepAlive: () => undefined,
     setThinking: () => undefined,
-    sendReady: () => { shouldExit = true; sendReadyCount += 1; },
+    sendReady: () => {
+      sendReadyCount += 1;
+      const next = params.nextOnReady?.();
+      if (next) queue.push(next, { permissionMode: 'default' });
+      else shouldExit = true;
+    },
     currentPermissionModeUpdatedAt: 0,
     setCurrentPermissionMode: () => undefined,
     setCurrentPermissionModeUpdatedAt: () => undefined,
     formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
     registerProviderAcceptedEffect: params.registerProviderAcceptedEffect ?? (() => undefined),
     ...(params.onPromptFailure ? { onPromptFailure: params.onPromptFailure } : {}),
+    ...(params.onAfterStart ? { onAfterStart: params.onAfterStart } : {}),
+    ...(params.resolveComposerAttachmentForDispatch ? { resolveComposerAttachmentForDispatch: params.resolveComposerAttachmentForDispatch } : {}),
     ...(params.resolveFreshSessionSystemPrompt ? { resolveFreshSessionSystemPrompt: params.resolveFreshSessionSystemPrompt } : {}),
     ...(params.checkpointLifecycle ? { checkpointLifecycle: params.checkpointLifecycle } : {}),
   } as Parameters<typeof runPermissionModePromptLoop>[0]);
@@ -311,8 +424,9 @@ describe('context allowance deferral', () => {
 function createRealWakeFollowContext() {
   let authorized = true;
   const delivered = { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null };
+  // Stalled Turns may wake without an original; terminal outcomes use admitted originals.
   const observed = { transcriptSeq: 1, readyEventSeq: 0, agentStateVersion: 0,
-    turn: { id: 'source-turn', status: 'failed' as const } };
+    turn: { id: 'source-turn', status: 'stalled' as const } };
   const observation = {
     sourceSessionId: 'source',
     destinationSessionId: 'session-local-special-command',
@@ -347,7 +461,7 @@ function createRealWakeFollowContext() {
         ok: true as const,
         sessionId: 'source',
         rawSession: createSessionRecordFixture({ id: 'source', encryptionMode: 'plain', metadata: '{}', seq: 1,
-          active: true, latestTurnId: 'source-turn', latestTurnStatus: 'failed' }),
+          active: false, latestTurnId: 'source-turn', latestTurnStatus: 'in_progress' }),
         accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture(),
         ctx: null,
         mode: 'plain' as const,
@@ -383,6 +497,348 @@ function createRealWakeFollowContext() {
 describe('runPermissionModePromptLoop hook dispatch', () => {
   beforeEach(() => {
     loggerDebugMock.mockClear();
+  });
+
+  it('holds the retained prompt for a replacement daemon and projects settled prompt-plan refusals', async () => {
+    await withTempDir('retained-prompt-daemon-', async directory => {
+      const authority = await createAgentRuntimeDaemonServiceAuthorityFixture({ happyHomeDir: directory,
+        runner: { pid: process.pid, processStartTimeMs: 1_717_171_717_000,
+          processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:retained-prompt' },
+      });
+      const servePrompt: RequestListener = (_request, response) => {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ ok: true, result: { kind: 'turn_contributions', status: 'resolved',
+          contributions: { kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] },
+        } }));
+      };
+      let serve: RequestListener = servePrompt;
+      const endpoint = createServer((request, response) => {
+        request.once('end', () => serve(request, response));
+        request.resume();
+      });
+      endpoint.listen(0, '127.0.0.1');
+      await once(endpoint, 'listening');
+      const address = endpoint.address();
+      if (!address || typeof address === 'string') throw new Error('Missing test daemon HTTP address');
+      const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
+      const runtime = createRuntime();
+      const runnerLifetime = new AbortController();
+      const replacementStarted = createDeferred<void>();
+      const replacement = createServer(servePrompt);
+      const originalStateFile = configuration.daemonStateFile;
+      const daemonStateFile = join(directory, 'daemon.state.json');
+      Object.assign(configuration, { daemonStateFile });
+      const publishDaemonReady = (httpPort: number) => writeJsonAtomicSync(daemonStateFile, {
+        pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture',
+      });
+      let replacementInputQueued = false;
+      const unused = async (): Promise<never> => { throw new Error('Unexpected daemon operation'); };
+      const prepare = createSessionPromptPlanResolver({
+        opts: { credentials: { token: 'fixture', encryption: null } },
+        session: { sessionId: authority.sessionId, getMetadataSnapshot: () => createTestMetadata({ path: '' }),
+          enqueueSessionEventCommitted: vi.fn() },
+        agentId: 'codex', machineId: 'test-machine', directory: '', memoryRecallGuidanceEnabled: false,
+        readNativeSessionId: () => 'provider-session-1',
+        daemonBridge: {
+          resolvePrompt: async ({ signal }) => {
+            if (replacementInputQueued) replacementStarted.resolve();
+            const result = await resolveCurrentAgentRuntimeDaemonTurnContributions({
+              authority, requestId: 'retained-prompt', request: { kind: 'prompt' },
+              signal: replacementInputQueued ? runnerLifetime.signal : signal,
+            });
+            if (result.kind !== 'prompt') throw new Error('Wrong daemon contribution kind');
+            return result;
+          },
+          resolveAgentComposition: unused, resolveComposerReference: unused, resolveComposerAttachment: unused,
+          afterComposerAttachmentMessageAccepted: unused, transformAgentContext: unused,
+          transformSessionInput: unused, transformAgentRequest: unused,
+        },
+      });
+      type PromptFailureContext = Parameters<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>[1];
+      const closeEndpoint = async () => await new Promise<void>((resolve, reject) => {
+        endpoint.close(error => error ? reject(error) : resolve());
+      });
+      try {
+        await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port, capability: 'A'.repeat(43) });
+        publishDaemonReady(address.port);
+        const cases = [
+          { localId: 'authority-refusal', status: 403, responseCode: 'native_agent_privileged_effect_authority_unavailable',
+            errorCode: 'native_agent_privileged_effect_authority_unavailable', actionPhase: 'agent_runtime.daemon_response',
+            actionCause: { httpStatus: 403 } },
+          { localId: 'generation-refusal', status: 200, responseCode: 'agent_runtime_daemon_service_generation_not_current',
+            errorCode: 'agent_runtime_daemon_service_generation_not_current', actionPhase: 'agent_runtime.daemon_result' },
+          { localId: 'broker-refusal', status: 200, responseCode: 'broker_unavailable',
+            errorCode: 'broker_unavailable', actionPhase: 'agent_runtime.daemon_result' },
+          { localId: 'lost-reply', errorCode: 'native_agent_privileged_effect_outcome_unknown', actionPhase: 'agent_runtime.daemon_response' },
+        ] as const;
+        // Keep one runner and one loop. Advance the fixture only once the actual
+        // Provider dispatch or the pre-turn failure completes.
+        let next = 0;
+        const configureNextEndpoint = async () => {
+          const failure = cases[next];
+          if (!failure) return await closeEndpoint();
+          if (failure.localId === 'lost-reply') serve = (_request, response) => response.destroy();
+          else serve = (_request, response) => {
+            response.writeHead(failure.status, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ ok: false, error: {
+              code: failure.responseCode, message: 'Private fixture diagnostic',
+            } }));
+          };
+        };
+        runtime.sendTurnPrompt.mockImplementationOnce(configureNextEndpoint);
+        const issues: ReturnType<typeof classifyPrimarySessionRuntimeIssue>[] = [];
+        const onPromptFailure = vi.fn(async (error: unknown, context: PromptFailureContext) => {
+          issues.push(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, ...context }));
+          await configureNextEndpoint();
+        });
+        const running = runSingleSpecialCommand({
+          text: 'control', localId: 'prompt-control', runtime, resolveFreshSessionSystemPrompt: prepare, onPromptFailure,
+          nextOnReady: () => {
+            const failure = cases[next];
+            if (failure) {
+              next += 1;
+              return { text: 'continue', localId: failure.localId };
+            }
+            if (replacementInputQueued) return undefined;
+            replacementInputQueued = true;
+            return { text: 'continue after replacement', localId: 'during-replacement' };
+          },
+        });
+        await Promise.race([replacementStarted.promise, running]);
+        // Let the stopped listener refuse the connection with publication still withheld.
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(runtime.sendTurnPrompt).toHaveBeenCalledTimes(1);
+        expect(onPromptFailure).toHaveBeenCalledTimes(cases.length);
+        replacement.listen(0, '127.0.0.1');
+        await once(replacement, 'listening');
+        const replacementAddress = replacement.address();
+        if (!replacementAddress || typeof replacementAddress === 'string') throw new Error('Missing replacement HTTP address');
+        await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: replacementAddress.port, capability: 'B'.repeat(43) });
+        publishDaemonReady(replacementAddress.port);
+        const settlements = await running;
+        expect(runtime.sendTurnPrompt).toHaveBeenCalledTimes(2);
+        expect(runtime.sendTurnPrompt).toHaveBeenLastCalledWith(expect.stringMatching(/\n\ncontinue after replacement$/u), {
+          localId: 'during-replacement', localIds: ['during-replacement'],
+        });
+        expect(onPromptFailure).toHaveBeenCalledTimes(cases.length);
+        for (const [index, expected] of cases.entries()) {
+          expect(settlements.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'rejected_before_effect', localId: expected.localId,
+            reason: expected.localId === 'broker-refusal' ? 'runtime_config_blocked' : 'provider_unavailable_before_acceptance',
+            retryable: true,
+          }));
+          const failure = log.mock.calls.find(([label, payload]) => label === '[PermissionModePromptLoop] Prompt failed'
+            && payload && Reflect.get(payload, 'localId') === expected.localId)?.[1];
+          expect.soft(failure).toMatchObject({
+            phase: 'agent_composition', errorCode: expected.errorCode, actionPhase: expected.actionPhase,
+            sourceLocations: expect.arrayContaining([expect.stringMatching(/^agentRuntimeDaemonServiceAuthorityClient\.ts:\d+:\d+$/u),
+              expect.stringMatching(/^sessionPromptPlan\.ts:\d+:\d+$/u)]),
+          });
+          expect(JSON.stringify(failure ?? null)).not.toContain('Private fixture diagnostic');
+          expect.soft(issues[index]).toMatchObject({
+            failureCause: { actionCause: { phase: expected.actionPhase,
+              ...('responseCode' in expected && expected.status === 200 ? { errorCode: expected.responseCode } : {}),
+              ...('actionCause' in expected ? expected.actionCause : {}) } },
+          });
+        }
+      } finally {
+        runnerLifetime.abort();
+        if (replacement.listening) await new Promise<void>(resolve => replacement.close(() => resolve()));
+        Object.assign(configuration, { daemonStateFile: originalStateFile });
+        log.mockRestore();
+        if (endpoint.listening) await closeEndpoint();
+      }
+    });
+  });
+
+  it('settles a native configuration refusal with the same sanitized cause as the runtime issue', async () => {
+    const runtime = createRuntime();
+    const onPromptFailure = vi.fn((error: unknown, context: NonNullable<Parameters<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>[1]>) =>
+      classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, ...context }));
+    const diagnostic = { code: 'opencode_configuration_rejected', severity: 'error' as const,
+      message: 'Model is not selectable; Bearer synthetic-private-token' };
+    const error = Object.assign(new Error('role_policy_unenforceable'), {
+      code: 'role_policy_unenforceable', diagnostic,
+    });
+    const result = await runSingleSpecialCommand({
+      text: 'continue', localId: 'native-configuration-refusal', runtime, onPromptFailure,
+      resolveFreshSessionSystemPrompt: async () => { throw error; },
+    });
+    expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+    expect(result.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
+      diagnostic: expect.objectContaining({ code: onPromptFailure.mock.results[0]?.value.code,
+        message: onPromptFailure.mock.results[0]?.value.sanitizedPreview }),
+    }));
+    expect(onPromptFailure.mock.results[0]?.value).toMatchObject({ code: diagnostic.code, source: 'agent_session_error' });
+    expect(JSON.stringify(result.observeProviderInputSettlement.mock.calls)).not.toContain('synthetic-private-token');
+    expect(onPromptFailure).toHaveBeenCalledWith(error, { preparingPrompt: true, startupPhase: 'turn_start' });
+  });
+
+  it('retains a native runtime configuration failure as a turn-start failure rather than a prompt dependency', async () => {
+    const runtime = createRuntime();
+    // Native runtime operations cross the external Agent process boundary.
+    runtime.updateSessionRuntimeConfig.mockRejectedValue(new Error('PRIVATE_NATIVE_CONFIGURATION'));
+    const onPromptFailure = vi.fn((error: unknown, context: NonNullable<Parameters<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>[1]>) =>
+      classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, ...context }));
+    const result = await runSingleSpecialCommand({
+      text: 'continue after model selection', localId: 'model-recovery', runtime, onPromptFailure,
+    });
+    expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+    expect(onPromptFailure.mock.results[0]?.value).toMatchObject({
+      code: 'agent_session_error', source: 'agent_session_error',
+      failureCause: { phase: 'turn_start', failureReason: 'unclassified_provider_error' },
+    });
+    expect(JSON.stringify(onPromptFailure.mock.results[0]?.value)).not.toContain('PRIVATE_');
+    expect(result.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'rejected_before_effect', diagnostic: expect.objectContaining({
+        details: expect.objectContaining({
+          failureCause: { phase: 'turn_start', failureReason: 'unclassified_provider_error' },
+        }),
+      }),
+    }));
+  });
+
+  it('surfaces a native completion failure through the same typed turn issue owner', async () => {
+    const runtime = createRuntime();
+    runtime.waitForTurnCompletion.mockRejectedValue(new Error('PRIVATE_NATIVE_COMPLETION'));
+    const onPromptFailure = vi.fn((error: unknown, context: NonNullable<Parameters<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>[1]>) =>
+      classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, ...context }));
+    const result = await runSingleSpecialCommand({ text: 'continue', localId: 'completion', runtime, onPromptFailure });
+    expect(onPromptFailure.mock.results[0]?.value).toMatchObject({
+      code: 'agent_session_error', failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error' },
+    });
+    expect(JSON.stringify(result.enqueueAgentMessageCommitted.mock.calls)).not.toContain('PRIVATE_NATIVE_COMPLETION');
+  });
+
+  it('settles a typed Team publication refusal during startup as a pre-dispatch rejection', async () => {
+    const { SessionTurnPublicationRejectedError } = await import('@/api/session/client/transport/mutations/deliverSessionTurnMutation');
+    const error = new SessionTurnPublicationRejectedError({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+    const { runtime, observeProviderInputSettlement } = await runSingleSpecialCommand({
+      text: 'original input', localId: 'startup-team-refusal', onAfterStart: async () => { throw error; },
+    });
+    expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+    expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'rejected_before_effect', reason: 'session_team_credential_binding_rejected', retryable: false,
+      diagnostic: expect.objectContaining({ code: 'session_team_credential_binding_rejected' }),
+    }));
+  });
+
+  it('retains safe source coordinates when runtime startup fails without exposing private error text or paths', async () => {
+    const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
+    const privateText = 'PRIVATE_RUNTIME_PROMPT_AND_CREDENTIAL';
+    const message = `${privateText}\n    at forged (/private/${privateText}/${privateText}.ts:11:2)`;
+    const error = new Error(message);
+    error.stack = `Error: ${message}\n    at nativeBoundary (/private/${privateText}/nativeStartup.ts:41:7)\n    at pluginBoundary (C:\\private\\${privateText}\\pluginStart.mjs:11:9)\n    at fileBoundary (file:///private/${privateText}/fileStartup.js:23:4)`;
+    const onPromptFailure = vi.fn();
+    try {
+      const { runtime } = await runSingleSpecialCommand({
+        text: privateText, localId: 'runtime-start-failure', onPromptFailure,
+        onAfterStart: async () => { throw error; },
+      });
+      const failures = log.mock.calls.filter(([label]) => label === '[PermissionModePromptLoop] Prompt failed');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.[1]).toEqual({
+        sessionId: 'session-local-special-command', localId: 'runtime-start-failure',
+        phase: 'runtime_start', errorClass: 'Error', errorCode: null,
+        sourceLocations: ['nativeStartup.ts:41:7', 'pluginStart.mjs:11:9', 'fileStartup.js:23:4'],
+      });
+      expect(JSON.stringify(failures)).not.toContain(privateText);
+      expect(JSON.stringify(failures)).not.toContain('/private/');
+      expect(JSON.stringify(failures)).not.toContain('C:\\private');
+      expect(onPromptFailure).toHaveBeenCalledWith(error, { preparingPrompt: false, startupPhase: 'turn_start' });
+      expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(['structured input', 'daemon refusal', 'bridge refusal', 'native send'] as const)('logs only class, code, phase and safe coordinates for a %s failure', async (boundary) => {
+    // File logging and native process delivery are real system boundaries.
+    const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
+    const runtime = createRuntime();
+    const privateText = 'PRIVATE_PROMPT_AND_CREDENTIAL_SENTINEL';
+    const onPromptFailure = vi.fn();
+    if (boundary === 'native send') {
+      runtime.sendTurnPrompt.mockRejectedValue(Object.assign(new TypeError(privateText), {
+        code: 'ECONNRESET', credential: privateText,
+      }));
+    }
+    try {
+      const result = await runSingleSpecialCommand({
+        text: privateText, localId: 'diagnostic-input', runtime, onPromptFailure,
+        ...(boundary === 'daemon refusal' || boundary === 'bridge refusal' ? { resolveComposerAttachmentForDispatch: async () => {
+          if (boundary === 'bridge refusal') throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
+          throw new PluginError({ code: 'triage_account_storage_unavailable', message: privateText, retryable: true });
+        } } : {}),
+        ...(boundary !== 'native send' ? { promptContext: { structuredInput: {
+          // Match the retained mounted Ask envelope; identifiers/locator are synthetic.
+          v: 1, composerAttachments: [{ v: 1, instanceId: 'entry-1',
+            attachment: { pluginId: 'happier.triage', localId: 'entry' }, key: 'entry-1',
+            value: { v: 1,
+              entryRef: { source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' },
+                kindId: 'issue', collisionScope: 'fixture/repo', entryId: '42' },
+              sourceInstance: { source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' },
+                sourceInstanceId: 'fixture-source' },
+              lastKnownLocator: { v: 1, webUrl: 'https://github.example.test/fixture/repo/issues/42',
+                displayPath: 'fixture/repo#42', routingToken: 'fixture-route' },
+            }, presentation: { label: privateText, description: privateText, typeLabel: 'Issue' } }],
+        } } } : {}),
+      });
+      const failures = log.mock.calls.filter(([label]) => label === '[PermissionModePromptLoop] Prompt failed');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.[1]).toEqual({
+        sessionId: 'session-local-special-command', localId: 'diagnostic-input',
+        phase: boundary !== 'native send' ? 'structured_input_resolution' : 'native_send_entered',
+        errorClass: boundary !== 'native send' ? 'Error' : 'TypeError',
+        errorCode: boundary === 'structured input' ? 'composer_attachment_resolution_unavailable'
+          : boundary !== 'native send' ? 'composer_attachment_resolution_failed' : 'ECONNRESET',
+        sourceLocations: expect.any(Array),
+        ...(boundary === 'daemon refusal' || boundary === 'bridge refusal' ? { preparationCause: {
+          code: boundary === 'bridge refusal' ? 'native_agent_privileged_effect_authority_unavailable'
+            : 'triage_account_storage_unavailable', stage: 'dispatch',
+        } } : {}),
+      });
+      expect(JSON.stringify(failures)).not.toContain(privateText);
+      expect(onPromptFailure).toHaveBeenCalledOnce();
+      expect(onPromptFailure).toHaveBeenCalledWith(expect.any(Error), {
+        preparingPrompt: boundary !== 'native send',
+        startupPhase: boundary !== 'native send' ? 'turn_start' : 'turn',
+      });
+      if (boundary === 'structured input') {
+        expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+        expect(result.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+          kind: 'rejected_before_effect', reason: 'runtime_config_blocked',
+          diagnostic: expect.objectContaining({ code: 'composer_attachment_resolution_unavailable' }),
+        }));
+      }
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(['CLI text', 'mounted Action context', 'mounted Action with replay'] as const)('dispatches a %s first input through real preparation', async (shape) => {
+    const mounted = shape !== 'CLI text';
+    const onPromptFailure = vi.fn();
+    const { runtime } = await runSingleSpecialCommand({
+      text: 'Reply with the entry receipt.', localId: 'mounted-action-input', onPromptFailure,
+      metadata: {
+        profileId: mounted ? 'qa-profile' : undefined,
+        ...(shape === 'mounted Action with replay' ? { replaySeedV1: { v: 1,
+          seedText: 'Earlier context', sourceSessionId: 'source', sourceCutoffSeqInclusive: 1, createdAtMs: 1 } } : {}),
+      },
+      ...(mounted ? { promptContext: {
+        structuredInput: { v: 1, mentions: [] },
+        attachments: [{ name: 'entry.txt', path: '/tmp/entry.txt', sizeBytes: 12, mimeType: 'text/plain' }],
+        inputContextBlock: 'Mounted Action source context',
+      } } : {}),
+    });
+    expect(onPromptFailure).not.toHaveBeenCalled();
+    expect(runtime.sendTurnPrompt).toHaveBeenCalledOnce();
+    const prompt = runtime.sendTurnPrompt.mock.calls[0]?.[0];
+    expect(prompt).toContain('Reply with the entry receipt.');
+    if (mounted) expect(prompt).toContain('entry.txt');
+    if (shape === 'mounted Action with replay') expect(prompt).toContain('Earlier context');
   });
 
   it('delivers the composed session plan through the ordinary fresh-session prompt owner', async () => {
@@ -769,7 +1225,9 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(result.hostEvents).toEqual([localInputId]);
     // The Session lifecycle owns the single failed-turn publication through onPromptFailure.
     expect(onPromptFailure).toHaveBeenCalledOnce();
-    expect(onPromptFailure).toHaveBeenCalledWith(expect.objectContaining({ message: 'provider_input_size_refused' }));
+    expect(onPromptFailure).toHaveBeenCalledWith(expect.objectContaining({ message: 'provider_input_size_refused' }), {
+      preparingPrompt: false, startupPhase: 'turn',
+    });
     expect(result.enqueueAgentMessageCommitted).not.toHaveBeenCalled();
     expect(withdrawal.withdrawWorkflowStepInput({ localInputId })).toBe('dispatched');
     expect(result.readSendReadyCount()).toBe(1);

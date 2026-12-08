@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { publishablePlugins } from './component-registry.mjs';
 import { validateReleaseDispatch } from './validate-release-dispatch.mjs';
 
 const sha = 'a'.repeat(40);
@@ -16,9 +17,9 @@ function valid(overrides = {}) {
     attemptId: 'attempt_1',
     releaseNotesId: '2026.08.11-preview',
     bump: 'none',
-    confirm: 'release dev to preview',
+    confirm: 'release dev to main',
     deployTargets: 'ui,server,cli',
-    environment: 'preview',
+    environment: 'production',
     dryRun: false,
     eventName: 'workflow_dispatch',
     refName: 'dev',
@@ -31,12 +32,12 @@ function valid(overrides = {}) {
   };
 }
 
-test('validates a materialized preview release and resolves planning facts', () => {
+test('validates a materialized stable release and resolves planning facts', () => {
   assert.deepEqual(validateReleaseDispatch(valid()), {
-    mode: 'preview_release',
-    sourceRef: 'dev',
-    baseRef: 'preview',
-    compareLabel: 'preview..dev',
+    mode: 'promote_main_from_dev_fast_forward',
+    sourceRef: 'v0.3',
+    baseRef: 'main',
+    compareLabel: 'main..v0.3',
     deployTargets: ['ui', 'server', 'cli'],
     overrides: { waiveCi: false, includeValidationSuiteIds: [], waiveValidationSuiteIds: [], reason: '' },
     publicSdkReleaseApproval: {
@@ -44,6 +45,11 @@ test('validates a materialized preview release and resolves planning facts', () 
       sdk: { authReadiness: 'not_ready', authWaiver: '', apiClassification: 'unreviewed', migrationNotes: 'not_required' },
     },
   });
+});
+
+test('dispatch admission accepts an independently selected publishable plugin', { skip: publishablePlugins.length === 0 && 'checkout has no opted-in plugins' }, () => {
+  const target = `plugin:${publishablePlugins[0].id}`;
+  assert.deepEqual(validateReleaseDispatch(valid({ deployTargets: target })).deployTargets, [target]);
 });
 
 test('normalizes the grouped public SDK approval with fail-closed structured input validation', () => {
@@ -70,6 +76,14 @@ test('normalizes the grouped public SDK approval with fail-closed structured inp
       () => validateReleaseDispatch(valid({ publicSdkReleaseApproval })),
       /public_sdk_release_approval/u,
     );
+  }
+});
+
+test('grouped release approval carries exact plugin versions without weakening strict SDK fields', () => {
+  const result = validateReleaseDispatch(valid({ publicSdkReleaseApproval: JSON.stringify({ pluginVersions: { asciinema: '0.3.1' } }) }));
+  assert.deepEqual(result.publicSdkReleaseApproval.pluginVersions, { asciinema: '0.3.1' });
+  for (const pluginVersions of [[], null, { asciinema: 31 }]) {
+    assert.throws(() => validateReleaseDispatch(valid({ publicSdkReleaseApproval: JSON.stringify({ pluginVersions }) })), /plugin_versions/u);
   }
 });
 
@@ -117,4 +131,79 @@ test('rejects partial candidate identity, resume conflicts, and untrusted dispat
     candidateRunId: '42', candidateVersion: '1.2.3', candidateSourceSha: sha, resumeRunId: '77',
   })), /cannot combine/);
   assert.throws(() => validateReleaseDispatch(valid({ refName: 'feature/release' })), /untrusted ref/);
+});
+
+test('v0.3 control admits the named source while historical dev confirmation wording remains supported', () => {
+  assert.equal(validateReleaseDispatch(valid({ refName: 'v0.3' })).sourceRef, 'v0.3');
+  assert.equal(validateReleaseDispatch(valid({ refName: 'v0.3', environment: 'production', confirm: 'reset main from preview' })).sourceRef, 'preview');
+});
+
+
+test('hotfix dispatch consumes the stable analysis base through the canonical release workflow', () => {
+  const result = validateReleaseDispatch(valid({ validationProfile: 'hotfix', hotfixBaseRef: 'server-v0.3.0' }));
+  assert.equal(result.baseRef, 'server-v0.3.0');
+  assert.throws(() => validateReleaseDispatch(valid({ validationProfile: 'hotfix', hotfixBaseRef: 'server-v0.3.0-alpha.1' })), /immutable stable/);
+});
+
+
+test('hotfix pins its prepared candidate independently of the unreleased development branch', () => {
+  const input = valid({ validationProfile: 'hotfix', hotfixBaseRef: 'server-v0.2.0' });
+  const result = validateReleaseDispatch(input);
+  assert.equal(result.sourceRef, sha);
+  assert.equal(result.sourceBranch, 'v0.3');
+  assert.throws(() => validateReleaseDispatch({ ...input, authorizedPromotionSourceSha: '', dryRun: true }), /hotfix.*exact.*SHA/i);
+});
+
+
+test('hosted admission exports its effective source and artifact scope to workflow consumers', async () => {
+  const { mkdtemp, readFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const root = await mkdtemp(join(tmpdir(), 'hotfix-hosted-output-'));
+  try {
+    const output = join(root, 'outputs');
+    const result = spawnSync(process.execPath, [new URL('./validate-release-dispatch.mjs', import.meta.url).pathname], {
+      encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: output, RELEASE_DISPATCH_ADMITTED: 'true',
+        AUTHORIZED_PROMOTION_SOURCE_SHA: sha, VALIDATION_PROFILE: 'hotfix', HOTFIX_BASE_REF: 'server-v0.2.0',
+        PUBLIC_SDK_RELEASE_APPROVAL: '{}', RELEASE_NOTES_ID: 'hotfix-fixture', CONFIRM: 'release dev to main',
+        ENVIRONMENT: 'production', DEPLOY_TARGETS: 'server', UI_EXPO_ACTION: 'none', DESKTOP_MODE: 'none',
+        PUBLISH_UI_WEB: 'false', GITHUB_EVENT_NAME: 'workflow_call', DRY_RUN: 'false' },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const outputs = Object.fromEntries((await readFile(output, 'utf8')).trim().split('\n').map(line => {
+      const separator = line.indexOf('='); return [line.slice(0, separator), line.slice(separator + 1)];
+    }));
+    assert.equal(outputs.source_ref, sha);
+    assert.equal(outputs.source_branch, 'v0.3');
+    assert.equal(outputs.deploy_targets, 'server');
+    assert.equal(outputs.ui_expo_action, 'none');
+    assert.equal(outputs.desktop_mode, 'none');
+    assert.equal(outputs.publish_ui_web, 'false');
+  } finally { await rm(root, {recursive: true, force: true}); }
+});
+
+
+test('hosted preflight imports and admits server scope without installed workspace dependencies', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const root = await mkdtemp(join(tmpdir(), 'hotfix-no-dependencies-'));
+  try {
+    const loader = join(root, 'resolver.mjs');
+    await writeFile(loader, `export function resolve(specifier, context, next) {
+      if (!/^(node:|file:|\\.|\\/)/u.test(specifier)) throw new Error('Workspace dependencies unavailable: ' + specifier);
+      return next(specifier, context);
+    }`);
+    const result = spawnSync(process.execPath, ['--loader', loader, new URL('./validate-release-dispatch.mjs', import.meta.url).pathname], {
+      encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: '', RELEASE_DISPATCH_ADMITTED: 'true',
+        AUTHORIZED_PROMOTION_SOURCE_SHA: sha, VALIDATION_PROFILE: 'hotfix', HOTFIX_BASE_REF: 'server-v0.2.0',
+        RELEASE_NOTES_ID: 'hotfix-fixture', CONFIRM: 'release dev to main', ENVIRONMENT: 'production',
+        DEPLOY_TARGETS: 'server', UI_EXPO_ACTION: 'none', DESKTOP_MODE: 'none', PUBLIC_SDK_RELEASE_APPROVAL: '{}',
+        GITHUB_EVENT_NAME: 'workflow_call', DRY_RUN: 'false' },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).deployTargets, ['server']);
+  } finally { await rm(root, {recursive: true, force: true}); }
 });

@@ -1,0 +1,72 @@
+import type { ActionExecutorDeps, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
+
+import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
+import { projectAgentProviderBrokerApplications } from '@/providers/broker/applicationProjection';
+import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCredentialModelCatalog';
+import { readSessionTeamCredentialResourceCatalog } from './sessionTeamCredentialCatalog';
+import { SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
+import { projectTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
+
+/** Discover the worker's applications once; exact revalidation reads only its selected application. */
+export async function readSessionTeamCredentialProviderModels(input: Readonly<{
+  homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
+  lease: PluginRuntimeRegistryLease;
+  agentId: string;
+  agentTargetKey: string;
+  resourceId: string;
+  executionMachineId?: string;
+  teamId: string;
+  deliveryMode: TeamCredentialRouteV1;
+  application?: ProviderBrokerApplicationBindingV1;
+  brokerModelId?: string;
+  signal: AbortSignal;
+}>): Promise<TeamCredentialResourceCatalogEntryV1['providerModels']> {
+  const requirements = readLeasedAgentProviderRequirements(input);
+  if (!requirements) {
+    const code = input.lease.registry.contributes.agentDefinitionsById.has(input.agentId)
+      ? 'provider_incompatible_with_agent'
+      : 'agent_unavailable';
+    throw new SessionTeamCredentialLaunchUnavailableError(code, 'agent_requirements');
+  }
+  const supported = readSessionTeamCredentialApplications(input, requirements);
+  const application = input.application;
+  const applications = application ? supported.filter(candidate => isSameTeamCredentialBrokerApplication(candidate, application)) : supported;
+  if (application && applications.length === 0) {
+    throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
+  }
+  const resources = await readSessionTeamCredentialResourceCatalog({
+    homeDomainAction: input.homeDomainAction, applications, teamIds: [input.teamId], resourceId: input.resourceId, signal: input.signal,
+    ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
+    ...(input.brokerModelId ? { brokerModelId: input.brokerModelId } : {}),
+  });
+  const resource = resources.find(candidate => candidate.id === input.resourceId);
+  if (resource) {
+    const refusal = projectTeamCredentialLaunchReadinessRefusal(resource, input.deliveryMode, 'readiness');
+    if (refusal) {
+      throw new SessionTeamCredentialLaunchUnavailableError(refusal.code, 'readiness', refusal.failureCause ? refusal : undefined);
+    }
+  }
+  return resource?.providerModels ?? [];
+}
+
+export function readSessionTeamCredentialApplications(input: Readonly<{
+    lease: PluginRuntimeRegistryLease;
+    agentId: string;
+    agentTargetKey: string;
+}>, requirements = readLeasedAgentProviderRequirements(input)) {
+    return projectAgentProviderBrokerApplications({
+        registry: input.lease.registry.contributes,
+        agentTargetKey: input.agentTargetKey,
+        acceptedProtocols: requirements?.acceptsProtocols ?? [],
+    });
+}
+
+export async function readQualifiedSessionTeamCredentialResources(input: Parameters<typeof readSessionTeamCredentialResourceCatalog>[0]
+    & Readonly<{ lease: PluginRuntimeRegistryLease; agentId: string }>) {
+    const resources = await readSessionTeamCredentialResourceCatalog(input);
+    if (!resources.length) return resources;
+    const { qualifySessionTeamCredentialProviderModels } = await import('@/providers/broker/sessionTeamCredentialProviderBinding');
+    return Promise.all(resources.map(resource => qualifySessionTeamCredentialProviderModels({ ...input, resource })));
+}

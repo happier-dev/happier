@@ -140,7 +140,8 @@ vi.mock('@/components/sessions/pendingBadge', () => ({
 vi.mock('@/hooks/session/useNavigateToSession', () => ({
     useNavigateToSession: () => navigateSpy,
 }));
-vi.mock('@/utils/platform/responsive', () => ({
+vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+    ...await importOriginal<Record<string, unknown>>(),
     useIsTablet: () => false,
 }));
 vi.mock('@/hooks/ui/useHappyAction', () => ({
@@ -204,10 +205,6 @@ describe('SessionItem navigation', () => {
             serverName: 'Server A',
             showServerBadge: true,
             selected: false,
-            isFirst: true,
-            isLast: true,
-            isSingle: true,
-            variant: 'default',
             compact: false,
         });
 
@@ -226,10 +223,6 @@ describe('SessionItem navigation', () => {
             serverName: 'Server A',
             showServerBadge: true,
             selected: false,
-            isFirst: true,
-            isLast: true,
-            isSingle: true,
-            variant: 'default',
             compact: true,
             compactMinimal: true,
         });

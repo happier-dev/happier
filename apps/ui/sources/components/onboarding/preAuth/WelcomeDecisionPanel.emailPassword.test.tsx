@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
+import { t } from '@/text';
 
 import { WelcomeDecisionPanel } from './WelcomeDecisionPanel';
 
@@ -54,17 +55,19 @@ const baseOptions: AuthEntryOptions = {
     retryServerCheck: () => {},
 };
 
-function renderPanel(overrides: Partial<AuthEntryOptions> = {}) {
+function renderPanel(overrides: Partial<AuthEntryOptions> = {}, restoreWays = false) {
     const callbacks = {
         onContinueWithHomeAuthentication: vi.fn(),
         onOpenRestore: vi.fn(),
         onChangeRelay: vi.fn(),
+        onConnectHomeDirectly: vi.fn(),
     };
     return {
         callbacks,
         screenPromise: renderScreen(
             <WelcomeDecisionPanel
                 authEntryOptions={{ ...baseOptions, ...overrides }}
+                restoreWays={restoreWays}
                 {...callbacks}
             />,
         ),
@@ -72,23 +75,24 @@ function renderPanel(overrides: Partial<AuthEntryOptions> = {}) {
 }
 
 describe('WelcomeDecisionPanel native email/password entry', () => {
-    it('labels each native action by its own journey instead of an OAuth provider badge', async () => {
-        const { callbacks, screenPromise } = renderPanel();
+    it('offers one native Email way with the exact admitted account-creation alternative', async () => {
+        const { callbacks, screenPromise } = renderPanel({}, true);
         const screen = await screenPromise;
 
         // The login action must reach its own controller with sign-in wording.
-        expect(screen.findByTestId('welcome-email-password-login-title')?.props.children)
+        expect(screen.findByTestId('welcome-email-password-login')?.props.accessibilityLabel)
             .toBe('Email and password');
-        // The extra provision action must not repeat the generic "New here?" card.
-        expect(screen.findByTestId('welcome-email-password-provision-title')?.props.children)
-            .toBe('Create account');
-        expect(screen.findAllHostsByTestId('welcome-primary-start')).toHaveLength(1);
+        expect(screen.findByTestId('welcome-email-password-provision')).toBeNull();
+        expect(screen.findAllHostsByTestId('restore-new-account')).toHaveLength(1);
 
         await screen.pressByTestIdAsync('welcome-email-password-login');
         expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledWith(expect.objectContaining({
             action: { id: 'login', mode: 'either' },
             execution: { kind: 'email_password', action: 'login', mode: 'either' },
             method: expect.objectContaining({ id: 'email_password' }),
+        }), expect.objectContaining({
+            action: { id: 'provision', mode: 'either' },
+            execution: { kind: 'email_password', action: 'provision', mode: 'either' },
         }));
     });
 
@@ -102,7 +106,7 @@ describe('WelcomeDecisionPanel native email/password entry', () => {
         });
         const screen = await screenPromise;
 
-        expect(screen.findByTestId('welcome-primary-start-title')?.props.children).toBe('New here?');
+        expect(screen.findByTestId('welcome-primary-start-title')?.props.children).toBe(t('welcome.welcomePrimaryButton'));
         expect(screen.findAllByTestId('welcome-email-password-provision')).toHaveLength(0);
         expect(screen.findAllByTestId('welcome-signup-disabled')).toHaveLength(0);
     });

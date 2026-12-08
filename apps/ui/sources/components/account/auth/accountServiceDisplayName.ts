@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -42,13 +43,26 @@ function profileServesUrl(profile: ServerProfile, url: string): boolean {
  * service's address as its name; callers without a name use a generic phrase.
  */
 export function resolveAccountServiceDisplayName(input: AccountServiceNameInput): string | null {
+    const name = resolveAccountServiceName(input);
+    return name === null ? null : name.kind === 'named' ? name.name : t('settingsAccount.thisHomeTitle');
+}
+
+/**
+ * The same decision as a typed answer: a name, or `this_home` when the service is the unnamed Home in focus, so a
+ * sentence can say "this Home" ("Sign in with this Home") where a title says "This Home".
+ */
+export type AccountServiceName = Readonly<{ kind: 'named'; name: string }> | Readonly<{ kind: 'this_home' }>;
+
+export function resolveAccountServiceName(input: AccountServiceNameInput): AccountServiceName | null {
+    const named = (name: string): AccountServiceName => ({ kind: 'named', name });
     const advertised = input.advertisedName?.trim();
-    if (advertised) return advertised;
+    if (advertised) return named(advertised);
     const saved = input.savedName?.trim();
-    if (saved && !isAddressOnlyName(saved)) return saved;
+    if (saved && !isAddressOnlyName(saved)) return named(saved);
+    if (isHappierCloudServerUrl(input.url)) return named(t('setupOnboarding.relayCloudTitle'));
     const defaultUrl = normalizeAccountDirectoryEndpoint(DEFAULT_ACCOUNT_SERVICE_ENDPOINT.url);
-    if (defaultUrl && normalizeAccountDirectoryEndpoint(input.url) === defaultUrl) {
-        return DEFAULT_ACCOUNT_SERVICE_ENDPOINT.displayName ?? null;
+    if (defaultUrl && normalizeAccountDirectoryEndpoint(input.url) === defaultUrl && DEFAULT_ACCOUNT_SERVICE_ENDPOINT.displayName) {
+        return named(DEFAULT_ACCOUNT_SERVICE_ENDPOINT.displayName);
     }
     const identity = input.serverIdentityId?.trim();
     const home = input.profiles.find((profile) => (
@@ -56,9 +70,9 @@ export function resolveAccountServiceDisplayName(input: AccountServiceNameInput)
     ));
     if (!home) return null;
     const homeName = resolveHomeDisplayName(home);
-    if (homeName) return homeName;
+    if (homeName) return named(homeName);
     return input.activeServerId && areServerProfileIdentifiersEquivalent(resolveServerProfileScopeId(home), input.activeServerId)
-        ? t('settingsAccount.thisHomeTitle')
+        ? { kind: 'this_home' }
         : null;
 }
 
@@ -75,6 +89,17 @@ export function useAccountServiceDisplayName(
     const profiles = React.useMemo(() => listServerProfiles(), [profileGeneration]);
     if (!service) return null;
     return resolveAccountServiceDisplayName({ ...service, profiles, activeServerId: activeServer.serverId });
+}
+
+/** The typed answer read once from this device's current Homes, for render helpers without hooks. */
+export function readAccountServiceName(
+    service: Omit<AccountServiceNameInput, 'profiles' | 'activeServerId'>,
+): AccountServiceName | null {
+    return resolveAccountServiceName({
+        ...service,
+        profiles: listServerProfiles(),
+        activeServerId: getActiveServerSnapshot().serverId,
+    });
 }
 
 /** The same answer read once from this device's current Homes, for render helpers without hooks. */

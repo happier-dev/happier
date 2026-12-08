@@ -154,6 +154,7 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
     },
   });
   const ciphertext = sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'connected_service_credential',
     material: machineKey ? { type: 'dataKey', machineKey } : { type: 'legacy', secret },
     payload: record,

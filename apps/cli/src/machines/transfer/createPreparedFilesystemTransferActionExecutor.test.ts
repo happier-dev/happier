@@ -15,6 +15,44 @@ import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { startDirectPeerTransferServer } from './directPeerTransport';
 
 describe('prepared filesystem Actions', () => {
+  it('reports the refused prepared-copy destination binding to the Action caller before accepting custody', async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), 'happier-copy-target-refusal-'));
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const owner = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: rootPath,
+        accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } });
+      const result = projectPreparedFilesystemActionResult(await owner({ actionId: 'daemon.filesystem.copy',
+        context: { runtimeAccountId: 'account', serverId: 'held-home', externalActionTarget: { kind: 'machine', machineId: 'receiver' },
+          operationAcceptance: { operationId: 'copy', actionId: 'daemon.filesystem.copy',
+            accept: () => { throw new Error('A foreign destination must not acquire custody'); } } },
+        input: { kind: 'prepared_transfer', source: { kind: 'file', serverId: 'held-home', machineId: 'source', rootPath,
+          path: 'archive.tar', sourceId: 'entry', sizeBytes: 1, sha256: '0'.repeat(64) },
+          destination: { serverId: 'foreign-home', machineId: 'receiver', rootPath, path: 'archive.tar' }, overwrite: false, recursive: false } }));
+      expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+        failureCause: { errorCode: 'target_unavailable', nativeErrorReason: 'prepared_copy_destination_binding_mismatch' } });
+      expect(lifecycle.getState().status).toBe('stopped');
+    } finally { await lifecycle.stop(); await rm(rootPath, { recursive: true, force: true }); }
+  });
+
+  it('withdraws download authority before disclosing a descriptor', async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), 'happier-download-withdrawal-'));
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      await writeFile(join(rootPath, 'archive.tar'), 'private archive bytes');
+      const execute = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: rootPath,
+        accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } });
+      let descriptors = 0;
+      const controller = new AbortController();
+      const result = await execute({ actionId: 'daemon.filesystem.download',
+        input: { rootPath, path: 'archive.tar', asZip: false, format: 'entry_tree', destination: { destinationId: 'receiver' } },
+        context: { runtimeAccountId: 'holder', signal: controller.signal, operationAcceptance: { operationId: 'export', actionId: 'daemon.filesystem.download',
+          accept: () => { descriptors += 1; controller.abort(); } } },
+        assertCurrentAuthority: async () => { throw Object.assign(new Error('withdrawn'), { code: 'action_forbidden' }); } });
+      expect(result).toMatchObject({ success: false, errorCode: 'action_forbidden' });
+      expect(descriptors).toBe(0);
+      expect(lifecycle.getState().publishedTransferCount).toBe(0);
+    } finally { await lifecycle.stop(); await rm(rootPath, { recursive: true, force: true }); }
+  });
   it('refuses a download without host operation custody before publishing bytes', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-unowned-download-'));
     const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
@@ -51,6 +89,21 @@ describe('prepared filesystem Actions', () => {
       expect(result).toMatchObject({ ok: false, errorCode: 'daemon_draining' });
       expect(listenerStarts).toBe(0);
       expect(lifecycle.getState().publishedTransferCount).toBe(0);
+    } finally { await lifecycle.stop(); await rm(rootPath, { recursive: true, force: true }); }
+  });
+  it('retains the deepest native listener cause for deployment receipt investigation', async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), 'happier-transfer-native-cause-'));
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'],
+      startServer: async () => { throw new TypeError('private-native-listener-message'); } });
+    try {
+      const owner = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: rootPath,
+        accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } });
+      const result = projectPreparedFilesystemActionResult(await owner({ actionId: 'daemon.filesystem.upload',
+        input: { rootPath, path: 'file', overwrite: false, source: { sourceId: 'source', sizeBytes: 0 } },
+        context: { runtimeAccountId: 'account', operationAcceptance: {
+          operationId: 'native-cause', actionId: 'daemon.filesystem.upload', accept: () => {} } } }));
+      expect(result).toMatchObject({ ok: false, errorCode: 'filesystem_transfer_failed',
+        failureCause: { errorClass: 'TypeError' } });
     } finally { await lifecycle.stop(); await rm(rootPath, { recursive: true, force: true }); }
   });
   it('does not label an unconfirmed transfer owner outcome as failed', async () => {

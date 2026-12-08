@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { LaunchProfilePlacementPreferenceV1Schema, LaunchProfileCheckoutPreferenceV1Schema } from './launchPreferencesV1.js';
 
 import { BackendTargetKeyV2InputSchema } from '../backends/targets/backendTargetRefV2.js';
 import { SecretStringV1Schema } from '../crypto/settingsSecretStringSchemasV1.js';
@@ -21,7 +22,7 @@ const RequiresMachineLoginSchema = lazyZodSchema(() => z.string().check(z.minLen
 const RequiresMachineLoginTargetKeySchema = BackendTargetKeyV2InputSchema;
 
 const ProfileCompatibilitySchema = lazyZodSchema(() => z._default(z.record(z.string(), z.boolean()), {}));
-const ProfileCompatibilityByTargetKeySchema = lazyZodSchema(() => z._default(z.record(BackendTargetKeyV2InputSchema, z.boolean()), {}));
+const ProfileCompatibilityByTargetKeySchema = lazyZodSchema(() => z._default(z.record(z.union([BackendTargetKeyV2InputSchema, z.literal('agent:custom-acp'), z.literal('agent:customAcp')]), z.boolean()), {}));
 const SessionTranscriptStorageModeSchema = lazyZodSchema(() => z.enum(['persisted', 'direct']));
 
 export const AIBackendProfileSchema = lazyZodSchema(() => z.object({
@@ -30,6 +31,8 @@ export const AIBackendProfileSchema = lazyZodSchema(() => z.object({
   id: z.string().check(z.minLength(1)),
   name: z.string().check(z.minLength(1), z.maxLength(100)),
   description: z.optional(z.string().check(z.maxLength(500))),
+  placement: z.optional(LaunchProfilePlacementPreferenceV1Schema),
+  checkout: z.optional(LaunchProfileCheckoutPreferenceV1Schema),
 
   // Environment variables (validated).
   environmentVariables: z._default(z.array(EnvironmentVariableSchema), []),
@@ -51,6 +54,9 @@ export const AIBackendProfileSchema = lazyZodSchema(() => z.object({
 
   // Default model mode for this profile.
   defaultModelMode: z.optional(z.string()),
+
+  // Retained 0.2 preference; current logical Profiles write preferredAgentTargetKey.
+  defaultBackendTargetKey: z.optional(BackendTargetKeyV2InputSchema),
 
   // Canonical compatibility metadata.
   compatibilityByTargetKey: z._default(ProfileCompatibilityByTargetKeySchema, {}),
@@ -100,9 +106,10 @@ export const AIBackendProfileSchema = lazyZodSchema(() => z.object({
 
 export type AIBackendProfile = z.infer<typeof AIBackendProfileSchema>;
 
+export const SAVED_SECRET_NAME_MAX_LENGTH = 100;
 export const SavedSecretSchema = lazyZodSchema(() => z.object({
   id: z.string().check(z.minLength(1)),
-  name: z.string().check(z.minLength(1), z.maxLength(100)),
+  name: z.string().check(z.minLength(1), z.maxLength(SAVED_SECRET_NAME_MAX_LENGTH)),
   kind: z._default(z.enum(['apiKey', 'token', 'password', 'other']), 'apiKey'),
   // Secret-at-rest container:
   // - plaintext is set via `encryptedValue.value` (input only; must not be persisted)

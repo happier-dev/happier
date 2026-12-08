@@ -1,10 +1,13 @@
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { isAbsolute } from 'node:path';
+import { resolveAgentNativeTranscriptPathFromSessionMetadata } from '@happier-dev/agents';
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { isSessionResumeSupported } from '@/session/runtime/resumeSupport';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { logger } from '@/ui/logger';
+import type { TeamCredentialLaunchFailureCode, TeamCredentialLaunchFailurePhase } from '@/session/services/sessionTeamCredentialLaunchError';
 
 import type {
     SpawnSessionOptions,
@@ -13,6 +16,7 @@ import type {
 import { readCanonicalSpawnRuntimeSelection } from '@/rpc/handlers/spawnRuntimeSelection';
 import {
     SPAWN_SESSION_ERROR_CODES,
+    projectSpawnValidationFailure,
 } from '@/session/shared/spawnSessionContract';
 import {
     PersistedProviderResumeBindingError,
@@ -27,16 +31,17 @@ import { buildProviderSpawnErrorResult } from '../spawn/buildProviderSpawnErrorR
 import { AcpCatalogUnavailableError, resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolvePreparedSessionDirectory } from './resolvePreparedSessionDirectory';
-import { resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
 import { resolveSessionRuntimeSnapshot } from '../sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { readAgentDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import {
     ConnectedServicesDefaultUnavailableError,
     createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver,
-    mergeSessionTeamCredentialBindingIntents,
     resolveSessionSpawnConnectedServicesDefaultsPayload,
 } from '@/session/services/spawnConnectedServicesDefaults';
+import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 /**
@@ -61,9 +66,12 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
     memoryHighBytes: number | null;
     normalizedExistingSessionId: string;
     effectiveResume: string;
+    candidatePersistedSessionFile?: string | null;
     effectiveBackendTargetV2: BackendIdentitySuccess['effectiveBackendTargetV2'];
     sessionAttachPayload: BackendIdentitySuccess['sessionAttachPayload'];
+    readExistingSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
     catalogAgentId: CatalogAgentId | null;
+    sessionModeDescriptor?: import('@happier-dev/agents').AgentSessionModeDescriptor | null;
     daemonSpawnHooks: DaemonSpawnHooks | null;
     environmentVariablesValidation: Readonly<{
         ok: true;
@@ -74,9 +82,11 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
     SpawnSessionOptions,
     | 'directory'
     | 'directoryKind'
+    | 'managedTargetPlacement'
     | 'sessionCreationTag'
     | 'sessionId'
     | 'existingSessionId'
+    | 'profileId'
     | 'permissionMode'
     | 'permissionModeUpdatedAt'
     | 'agentModeId'
@@ -104,6 +114,9 @@ export type PrepareExecuteSpawnSessionRequestInput = Readonly<{
 export async function prepareExecuteSpawnSessionRequest(
     params: Readonly<{
         request: PrepareExecuteSpawnSessionRequestInput;
+        onTeamCredentialRefusal?: (refusal: Readonly<{
+            code: TeamCredentialLaunchFailureCode; phase: TeamCredentialLaunchFailurePhase;
+        }>) => void;
         validateEnvVarRecordStrict: (value: unknown) => Readonly<
             | {
                 ok: true;
@@ -117,8 +130,6 @@ export async function prepareExecuteSpawnSessionRequest(
     }>,
 ): Promise<PreparedExecuteSpawnSessionRequest | SpawnSessionResult> {
     const { options } = params.request;
-    const requesterAdmissionFailure = await resolveRequesterLaunchAdmissionFailure(options);
-    if (requesterAdmissionFailure) return requesterAdmissionFailure;
     const environmentVariableCount = options.environmentVariables && typeof options.environmentVariables === 'object'
         ? Object.keys(options.environmentVariables as Record<string, unknown>).length
         : 0;
@@ -181,6 +192,7 @@ export async function prepareExecuteSpawnSessionRequest(
     const { directory, directoryKind, sessionCreationTag } = resolvePreparedSessionDirectory({
         options, normalizedExistingSessionId, ownerMetadata, existingSessionWorkspacePath,
     });
+    const retainedWorkspace = ownerMetadata?.system?.sessionCreationCorrespondenceV1?.recipe.inPlaceWorkspace;
     let persistedProviderResumeState: ReturnType<typeof readPersistedProviderResumeState>;
     const attachSnapshot = sessionAttachPayload?.snapshot;
     const persistedMetadata = ownerMetadata && attachSnapshot
@@ -234,8 +246,8 @@ export async function prepareExecuteSpawnSessionRequest(
         };
     }
 
-    const contributionIdentity = catalogAgentId
-        ? readAgentCatalogSnapshot().agentDefinitionsById.get(catalogAgentId)?.identity : undefined;
+    const selectedAgent = catalogAgentId ? readAgentCatalogSnapshot().agentDefinitionsById.get(catalogAgentId) : undefined;
+    const contributionIdentity = selectedAgent?.identity;
     const descriptorDefinitionId = runtimeSelection.runtimeDescriptorV1?.agent.definitionId;
     const configuredBackendId = effectiveAgentTarget?.definitionId
         ?? (contributionIdentity && isCustomAcpAgentContributionIdentityV1(contributionIdentity)
@@ -255,17 +267,18 @@ export async function prepareExecuteSpawnSessionRequest(
             configuredBackend = resolveConfiguredAcpBackendFromAccountSettings(
                 params.request.accountSettings ?? {}, configuredBackendId, catalog,
             );
+            if (!configuredBackend) throw new AcpCatalogUnavailableError('definition-not-found');
         } catch (error) {
             if (!(error instanceof AcpCatalogUnavailableError)) throw error;
-            return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: error.message };
+            return projectSpawnValidationFailure(error.code, 'The selected Custom ACP definition is unavailable.');
         }
-        if (!configuredBackend) return {
-            type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-            errorMessage: `Configured ACP backend '${configuredBackendId}' is unavailable.`,
-        };
     }
+    // A crash respawn that adopts the held Agent re-enters its live Session: the adopt
+    // contract answers the load from the held handshake, so the provider is never asked
+    // to resume and its resume support is not a precondition.
+    const requiresProviderResume = !options.adoptSessionHolder;
     if (effectiveResume) {
-        if (configuredBackendId !== null) {
+        if (requiresProviderResume && configuredBackendId !== null) {
             // The declared contribution's selected Account definition owns
             // load-session support, not a per-definition Agent identity.
             // The resume token is the provider Session id, and attach metadata
@@ -286,7 +299,7 @@ export async function prepareExecuteSpawnSessionRequest(
                 errorMessage: 'Unknown backend target',
             };
         }
-        if (configuredBackendId === null) {
+        if (requiresProviderResume && configuredBackendId === null) {
             const ok = await isSessionResumeSupported({
                 agentId: catalogAgentId,
                 ...(runtimeSelection.runtimeDescriptorV1
@@ -315,11 +328,7 @@ export async function prepareExecuteSpawnSessionRequest(
         env: process.env,
     });
     if (darwinBackgroundServiceDirectoryFailure) {
-        return {
-            type: 'error',
-            errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-            errorMessage: darwinBackgroundServiceDirectoryFailure,
-        };
+        return projectSpawnValidationFailure('macos_background_service_directory_unavailable', darwinBackgroundServiceDirectoryFailure);
     }
 
     // Resume RPCs need not carry private launch identity. Read it from the
@@ -331,6 +340,13 @@ export async function prepareExecuteSpawnSessionRequest(
             acceptedTeamCredentialBinding: attachSnapshot?.acceptedTeamCredentialBinding,
         }).spawnOptions
         : options;
+    const accountDefaultModelSelection = !normalizedExistingSessionId && !effectiveResume
+        && readSessionSpawnModelChoice(runtimeOptions, effectiveBackendTargetV2) === undefined
+        ? readAgentDefaultModelSelectionV1(
+            params.request.accountSettings?.providerDefaultModelSelectionsByAgentTargetKeyV1,
+            effectiveBackendTargetV2,
+        ) ?? undefined
+        : undefined;
     // Omitted fresh-launch intent consumes the same Account default owner as
     // CLI/Workflow creators. An explicit native/empty object is still a choice;
     // resumed Sessions retain their admitted identity rather than today's default.
@@ -347,8 +363,11 @@ export async function prepareExecuteSpawnSessionRequest(
             });
         } catch (error) {
             if (!(error instanceof ConnectedServicesDefaultUnavailableError)) throw error;
+            if (error.code !== 'connected_services_default_unavailable') params.onTeamCredentialRefusal?.({ code: error.code, phase: error.phase });
             return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                errorMessage: error.reason };
+                errorMessage: error.code === 'connected_services_default_unavailable' ? error.reason : error.code,
+                errorDetail: { kind: 'launch_error', code: error.failureCause.code,
+                    message: error.message, failureCause: error.failureCause } };
         }
     }
     const connectedServices = runtimeOptions.connectedServices ?? connectedServicesDefaults?.connectedServices;
@@ -363,20 +382,29 @@ export async function prepareExecuteSpawnSessionRequest(
         memoryHighBytes: resolveSessionMemoryCeilingBytes(effectiveSessionAttachPayload?.snapshot?.metadata,
             resources?.status === 'ready' ? resources.policy.guard : undefined),
         directory,
-        directoryKind,
+        directoryKind: retainedWorkspace ? 'managed' : directoryKind,
+        ...(retainedWorkspace ? { managedTargetPlacement: {
+            managedId: retainedWorkspace.managedId, workspaceRoot: retainedWorkspace.rootPath,
+        } } : {}),
         ...(sessionCreationTag ? { sessionCreationTag } : {}),
         sessionId,
         existingSessionId,
+        profileId: runtimeOptions.profileId,
         permissionMode: runtimeOptions.permissionMode,
         permissionModeUpdatedAt: runtimeOptions.permissionModeUpdatedAt,
         agentModeId: runtimeOptions.agentModeId,
         agentModeUpdatedAt: runtimeOptions.agentModeUpdatedAt,
-        modelSelection: runtimeOptions.modelSelection,
+        modelSelection: runtimeOptions.modelSelection ?? accountDefaultModelSelection,
         normalizedExistingSessionId,
         effectiveResume,
         effectiveBackendTargetV2,
         sessionAttachPayload: effectiveSessionAttachPayload,
+        ...(normalizedExistingSessionId ? { readExistingSessionMetadata: () => persistedMetadata } : {}),
+        candidatePersistedSessionFile: isAbsolute(effectiveResume)
+            ? effectiveResume
+            : catalogAgentId ? resolveAgentNativeTranscriptPathFromSessionMetadata(catalogAgentId, persistedMetadata) : null,
         catalogAgentId,
+        ...(selectedAgent ? { sessionModeDescriptor: selectedAgent.richDefinition?.definition.sessionModeDescriptor ?? null } : {}),
         daemonSpawnHooks,
         environmentVariablesValidation,
         persistedProviderResumeState,

@@ -1,11 +1,12 @@
-import type { ActionExecutorDeps, SystemTaskResult } from '@happier-dev/protocol';
-import { LOCAL_DAEMON_SERVICE_INPUT_SCHEMAS, LocalDaemonServiceAutostartInputSchema } from '@happier-dev/protocol/actions/specs/localDaemonService';
+import type { ActionExecutorDeps} from '@happier-dev/protocol/actions/executor/types';
+import type { SystemTaskResult } from '@happier-dev/protocol/system/tasks/spec';
+import { LOCAL_CLI_PATH_EXPOSURE_SET_ACTION_ID_V1, LOCAL_DAEMON_SERVICE_CANCEL_ACTION_ID_V1, LOCAL_DAEMON_SERVICE_INPUT_SCHEMAS, LocalCliPathExposureSetInputSchema, LocalDaemonServiceAutostartInputSchema, LocalDaemonServiceCancelInputSchema } from '@happier-dev/protocol/actions/specs/localDaemonService';
 import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { waitForSystemTaskResult } from '@/components/systemTasks/createSystemTaskRunner';
 import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import { refreshLocalDaemonStatus, readLocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
-import { isLocalCliUpdateRunning, publishLocalDaemonStatus, startLocalCliUpdate } from '@/components/settings/machines/localControl/localDaemonSharedState';
+import { cancelLocalDaemonServiceProgress, isLocalCliUpdateRunning, publishLocalDaemonStatus, publishLocalDaemonServiceStartTask, startLocalCliUpdate } from '@/components/settings/machines/localControl/localDaemonSharedState';
 import { setDesktopLoginStartMode } from '@/components/settings/desktop/desktopLoginStart';
 import { disconnectThisComputerFromHome } from '@/components/serverProfiles/disconnectThisComputerFromHome';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -42,6 +43,12 @@ export function createLocalDaemonServiceAction(options: Readonly<{ runner?: Syst
                 const result = await setDesktopLoginStartMode(runner, autostart, { scope, signal, isCurrent, statusIsCurrent: canPublish });
                 return result ? settled(result) : fail('action_account_scope_changed');
             }
+            if (actionId === LOCAL_DAEMON_SERVICE_CANCEL_ACTION_ID_V1) {
+                const { taskId } = LocalDaemonServiceCancelInputSchema.parse(input);
+                const canceled = await cancelLocalDaemonServiceProgress(runner,
+                    { serverId: account.serverId, accountId: account.accountId }, taskId);
+                return canceled ? { taskId: canceled } : fail('target_unavailable');
+            }
             if (actionId === 'machines.local.service.update') {
                 const result = await startLocalCliUpdate(runner, readLocalDaemonStatusData, {
                     scope: { serverId: account.serverId, accountId: account.accountId },
@@ -63,12 +70,18 @@ export function createLocalDaemonServiceAction(options: Readonly<{ runner?: Syst
             const kinds = { 'machines.local.service.status': 'daemon.service.status.v1',
                 'machines.local.service.start': 'daemon.service.start.v1', 'machines.local.service.stop': 'daemon.service.stop.v1',
                 'machines.local.service.restart': 'daemon.service.restart.v1' } as const;
-            const taskId = await runner.start(buildLocalDaemonServiceSystemTaskSpec(kinds[actionId], scope));
+            const isPathExposure = actionId === LOCAL_CLI_PATH_EXPOSURE_SET_ACTION_ID_V1;
+            const kind = isPathExposure
+                ? LocalCliPathExposureSetInputSchema.parse(input).enabled ? 'cli.pathExposure.ensure.v1' : 'cli.pathExposure.remove.v1'
+                : kinds[actionId];
+            const taskId = await runner.start(buildLocalDaemonServiceSystemTaskSpec(kind, scope));
+            if (actionId === 'machines.local.service.start') publishLocalDaemonServiceStartTask(runner, taskId,
+                { serverId: account.serverId, accountId: account.accountId });
             let result: SystemTaskResult;
             try { result = await waitForSystemTaskResult(runner, taskId, { signal }); }
             catch (error) { if (signal?.aborted) await runner.cancel(taskId); throw error; }
             throwIfAborted(signal);
-            if (!result.ok) return settled(result);
+            if (!result.ok || isPathExposure) return settled(result);
             if (actionId === 'machines.local.service.status') {
                 const status = readLocalDaemonStatusData(result);
                 if (status && canPublish()) publishLocalDaemonStatus(runner, status);

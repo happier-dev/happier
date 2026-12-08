@@ -1,25 +1,51 @@
+import { resolveRetainedMachineProvisioner } from '@happier-dev/cli-common/machines/managed/provisioners';
+import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+import { fingerprintPluginAccountActionConfirmation } from '@happier-dev/protocol/plugins/actions/invocation';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { admitAccountActionInvokeConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import { readPluginActionApprovalScopeSubjectKindV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
+import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { ActionDefinitionV1, WorkflowAcceptedAuthorizationV1 } from '@happier-dev/protocol';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { ActionDefinitionV1 } from '@happier-dev/protocol';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { projectActionAutomationChoices } from '@happier-dev/protocol/actions/actionCatalog';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostReviewedChildRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { inputTypeResourceReference } from '@happier-dev/protocol/inputs/runtime';
-import { PluginActionExecutionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
+import { PluginActionExecutionV2Schema, resolvePluginActionExecutionPlacementV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
+import { toActionDefinition } from '@/plugins/projection/registry/normalize/registry';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { PluginInvocationCaller } from '@happier-dev/plugin-sdk';
+import { ManagedServiceNativeLogResultV1Schema } from '@happier-dev/protocol/local/services/nativeLogsV1';
 
 import type { ResolvedActionContribution, ResolvedActionDefinition } from '@/plugins/projection/registry/types';
+import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import type { TargetActionCurrentIntentRequest, TargetActionCurrentIntentResult } from '../actionExecutor';
 import {
   acquireAuthoritativePluginRuntimeRegistryLease,
+  acquireExecutableAuthoritativePluginRuntimeRegistryLease,
   tryAcquireAuthoritativePluginRuntimeRegistryLease,
 } from '@/plugins/runtime/reload/runtimeLease';
 import type { PluginActionSurface } from '@/plugins/runtime/types';
 import type { PluginExternalActionContext } from '../services/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '../../resolveExecutablePluginRuntimeRegistry';
+import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { captureConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
+import { logExternalActionCurrentIntentMismatch } from '@/daemon/externalActions/externalActionPhase';
+import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import type { ManagedProviderOperationAuthority, ManagedProviderOperationAuthorityActivation } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
+import type { AdmittedManagedProviderOperationExecutionRequest } from './managedProviderCustody';
+import { projectContributedActionFailure } from './contributedActionFailure';
+import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-function projectDefinition(definition: ResolvedActionDefinition, identity: NonNullable<ResolvedActionContribution['identity']>): ActionDefinitionV1 {
+function projectDefinition(definition: ResolvedActionDefinition, identity: NonNullable<ResolvedActionContribution['identity']>,
+  subjectKinds: readonly PluginAutomationSubjectKindDeclarationV1[]): ActionDefinitionV1 {
+  const kind = readPluginActionApprovalScopeSubjectKindV1({ declaration: definition.approvalScope, pluginId: identity.pluginId, subjectKinds });
   const execution = PluginActionExecutionV2Schema.safeParse(definition.execution);
-  return Object.freeze({
+  const projected = {
     kindVersion: definition.kindVersion,
     id: formatQualifiedPluginActionId(identity),
     title: definition.title,
@@ -37,17 +63,33 @@ function projectDefinition(definition: ResolvedActionDefinition, identity: NonNu
     ...(definition.contextualDefaults === undefined ? {} : { contextualDefaults: definition.contextualDefaults }),
     ...(definition.sessionTarget === undefined ? {} : { sessionTarget: definition.sessionTarget }),
     ...(definition.approval === undefined ? {} : { approval: definition.approval }),
+    ...(definition.approvalScope === undefined ? {} : { approvalScope: definition.approvalScope }),
+    ...(kind.ok && kind.subjectKind?.kind === 'plugin' ? { subjectKindDefinition: kind.subjectKind.definition } : {}),
     ...(definition.toolExposure === undefined ? {} : { toolExposure: definition.toolExposure }),
     ...(definition.outputSchema === undefined ? {} : { outputSchema: definition.outputSchema }),
     ...(definition.execution === undefined ? {} : { execution: definition.execution }),
-    ...(execution.success ? { executionPlacement: execution.data.target === 'daemon' ? 'machine' as const : execution.data.target } : {}),
+    ...(execution.success ? { executionPlacement: resolvePluginActionExecutionPlacementV2(execution.data) } : {}),
     ...(definition.sideEffectClass === undefined ? {} : { sideEffectClass: definition.sideEffectClass }),
     ...(definition.operation === undefined ? {} : { operation: definition.operation }),
-  });
+  } satisfies ActionDefinitionV1;
+  return Object.freeze({ ...projected, automation: projectActionAutomationChoices(projected) });
+}
+
+/** Projects an exact daemon declaration from the effective Account catalog without mounting a handler. */
+export function projectDaemonContributedActionDefinition(
+  manifest: PluginPortableReleaseManifestV1,
+  declaration: PluginPortableReleaseManifestV1['contributes']['actions'][number],
+): ActionDefinitionV1 {
+  const identity = { pluginId: manifest.id, localId: declaration.id };
+  return projectDefinition(toActionDefinition(declaration), identity,
+    manifest.contributes.subjectKinds.map(definition => ({ pluginId: manifest.id, definition })));
 }
 
 function readSurface(surface: string | null | undefined): PluginActionSurface | null {
   switch (surface) {
+    // RPC is the host transport for native Actions (including Files reads),
+    // not a plugin invocation surface. Preserve its API origin at this boundary.
+    case 'rpc': return 'api';
     case 'api': case 'cli': case 'mcp': case 'agent': case 'ui': case 'voice': case 'plugin': return surface;
     default: return null;
   }
@@ -59,7 +101,6 @@ function projectExternalActionContext(
 ): PluginExternalActionContext | null {
   const authorization = context.externalActionExecutionAuthorization;
   const credential = context.externalActionCredential;
-  const target = context.externalActionTarget;
   const signer = context.signExternalActionApprovalInput;
   const serverId = context.serverId;
   const serverIdentityId = context.serverIdentityId;
@@ -70,11 +111,12 @@ function projectExternalActionContext(
   // requests and deferred replay. Only an actual execution authorization opts
   // into that context and therefore requires the complete bound tuple below.
   if (!authorization) return null;
+  // Session placement can clear the inherited routing target. The signed
+  // approval still belongs to the target in its admitted Home binding.
+  const target = context.externalActionTarget ?? authorization.binding.target;
   if (
-    context.authority !== 'account_automation'
-    || !authorization
+    (context.authority !== 'account_automation' && context.authority !== 'present_user')
     || ('grant' in authorization.binding && !credential)
-    || !target
     || (!signer && !allowMissingApprovalSigner)
     || typeof serverId !== 'string'
     || typeof serverIdentityId !== 'string'
@@ -83,7 +125,7 @@ function projectExternalActionContext(
     return null;
   }
   return Object.freeze({
-    authority: 'account_automation',
+    authority: context.authority,
     serverId,
     serverIdentityId,
     actionRequestId,
@@ -95,33 +137,45 @@ function projectExternalActionContext(
 }
 
 export function createCommittedContributedActionInvoker(input: Readonly<{
+  /** Private host fact; standalone invocation custody never implies daemon custody. */
+  daemonHoldsApprovalWaiter?: true;
+  /** Constraints already admitted by a containing SDK call, across execution realms. */
+  inheritedInvocation?: Pick<Parameters<typeof import('./executeContributedAction').executeContributedAction>[0],
+    'requiredDangerLevel' | 'requiredReadOnly' | 'resourceSessionId' | 'readObservation' | 'inheritedTargetedOperation'> & Readonly<{
+      /** Existing originating request identity, diagnostic only. */
+      operationRequestId?: string;
+      /** Immediate host-stamped caller retained across an Account execution hop. */
+      caller?: PluginInvocationCaller;
+    }>;
+  managedProviderOperationAuthority?: ManagedProviderOperationAuthority;
+  observePluginExecution?: HostActionOperationRuntime['observePluginExecution'];
   acquireRuntimeRegistryLease?: typeof acquireAuthoritativePluginRuntimeRegistryLease;
   requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
   /** Transport-only callers may supply a default without replacing a bound host surface. */
   defaultInvocationSurface?: PluginActionSurface;
-  /** Bound only by the accepted Workflow host; author input cannot supply this proof. */
-  isWorkflowRunAuthorizationCurrent?: (params: Readonly<{
-    authorization: WorkflowAcceptedAuthorizationV1;
-    signal?: AbortSignal;
-  }>) => boolean | Promise<boolean>;
 }> = {}): NonNullable<ActionExecutorDeps['invokeContributedAction']> {
-  const acquire = input.acquireRuntimeRegistryLease ?? acquireAuthoritativePluginRuntimeRegistryLease;
-  return async ({ action, input: actionInput, clientId, messageActionReference, context, approvalExecutionOrigin, requiredDangerLevel, signal }) => {
-    const invocationSignal = signal ?? context.signal ?? new AbortController().signal;
+  const acquire = input.acquireRuntimeRegistryLease ?? acquireExecutableAuthoritativePluginRuntimeRegistryLease;
+  return async ({ action, input: actionInput, clientId, messageActionReference, context, approvalExecutionOrigin, requiredDangerLevel, resolveEnvironmentApprovalScope, signal }) => {
+    const { mountedSelectedActionInput, ...approvalContext } = context;
+    const initiatingCaller = context.actionCaller;
+    const automationCaller = initiatingCaller?.kind === 'workflowRun' ? initiatingCaller.automation : undefined;
+    // Keep Workflow authorization on the host. The plugin receives the Automation occurrence in its existing SDK shape.
+    const caller = input.inheritedInvocation?.caller
+      ?? (initiatingCaller?.kind === 'automationRun' ? initiatingCaller
+        : initiatingCaller?.kind === 'workflowRun' && automationCaller
+          ? { kind: 'automationRun' as const, runId: initiatingCaller.runId, ...automationCaller }
+          : undefined);
+    const expectedContributorOccurrenceId = context.expectedContributedActionOccurrenceId;
+    // Default-only markers select native confirmation policy; only a bound
+    // digest carries Account relay consent for this exact invocation.
+    const hasCarriedConsent = context.presentUserConfirmation?.actionId === ACTION_INVOKE_ACTION_ID_V1
+      && context.presentUserConfirmation.inputDigest !== undefined;
+    const requestedSignal = signal ?? context.signal ?? new AbortController().signal;
+    const observation = context.machineServiceLogsResource?.observation;
+    const invocationSignal = observation ? AbortSignal.any([requestedSignal, observation.signal]) : requestedSignal;
     invocationSignal.throwIfAborted();
     const surface = readSurface(context.surface) ?? input.defaultInvocationSurface;
     if (!surface) return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
-    const workflowCaller = context.actionCaller?.kind === 'workflowRun' && input.isWorkflowRunAuthorizationCurrent
-      ? context.actionCaller : null;
-    const isWorkflowCurrent = async () => {
-      if (!workflowCaller) return true;
-      return await input.isWorkflowRunAuthorizationCurrent!({
-        authorization: workflowCaller.authorization, signal: invocationSignal,
-      });
-    };
-    if (!await isWorkflowCurrent()) return {
-      ok: false, errorCode: 'workflow_authorization_not_current', error: 'workflow_authorization_not_current',
-    };
     const externalActionContext = projectExternalActionContext(
       context,
       approvalExecutionOrigin !== undefined,
@@ -130,31 +184,124 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
       context.externalActionExecutionAuthorization !== undefined
       && externalActionContext === null
     ) {
-      return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
+      return projectContributedActionFailure({ errorCode: 'approval_context_unavailable',
+        error: 'The machine did not receive the complete signed approval context for this action.',
+        actionHandlerInvocation: 'notStarted' });
     }
-    const lease = await acquire();
+    if (hasCarriedConsent) {
+      const wrapper = { action,
+        ...(actionInput === undefined ? {} : { input: actionInput }),
+        ...(clientId === undefined ? {} : { clientId }),
+        ...(expectedContributorOccurrenceId === undefined ? {} : { expectedContributorOccurrenceId }),
+        ...(messageActionReference ? { messageActionReference } : {}) };
+      const admission = admitAccountActionInvokeConfirmationV1(wrapper, context,
+        fingerprintPluginAccountActionConfirmation({ input: wrapper, pluginId: action.pluginId }));
+      if (!admission.admitted) {
+        logExternalActionCurrentIntentMismatch(admission.mismatch.field, {
+          lookupBranch: 'account_confirmation',
+          hasConfirmation: context.presentUserConfirmation !== undefined,
+          hasApproval: context.presentUserApproval !== undefined,
+        });
+        return projectContributedActionFailure({ errorCode: 'plugin_action_current_intent_mismatch',
+          error: 'plugin_action_current_intent_mismatch', actionHandlerInvocation: 'notStarted',
+          data: { details: { currentIntentMismatch: admission.mismatch } } });
+      }
+      approvalContext.hostReviewedChild = createHostReviewedChildPortV1({
+        actionId: ACTION_INVOKE_ACTION_ID_V1, input: wrapper, context: approvalContext, reviewAdmitted: true,
+      });
+    }
+    const lease = await acquire({ signal: invocationSignal });
+    let purposeActivation: ManagedProviderOperationAuthorityActivation | undefined;
     try {
       const { executeContributedAction } = await import('./executeContributedAction');
       invocationSignal.throwIfAborted();
+      // The relay's Account custody belongs to the reviewed wrapper. Bind it
+      // to this executor's occurrence only after admitting the exact wrapper.
+      const accountSelection = expectedContributorOccurrenceId !== undefined && lease.registry.executionRealm === 'account'
+        ? lease.registry.readAccountExecutionSelection?.(action.pluginId) : undefined;
+      const admittedOccurrenceId = accountSelection?.kind === 'available' && accountSelection.custodyId === expectedContributorOccurrenceId
+        ? lease.registry.readPluginOccurrenceId?.(action.pluginId) ?? expectedContributorOccurrenceId
+        : expectedContributorOccurrenceId;
+      const machine = context.invocationServices?.managedMachine;
+      const launch = machine?.launch;
+      const seed = context.invocationServices?.connectedAccountPurposeBinding;
+      const contribution = launch && resolveRetainedMachineProvisioner(lease.registry.contributes.machineProvisioners, launch);
+      const role = contribution?.identity.pluginId === action.pluginId
+        ? readMachineProvisionerActionRolesV1(contribution.definition).find(candidate => candidate.action === action.localId)?.role : undefined;
+      if (launch?.provider.pluginId === action.pluginId && seed?.managedOperation && !role) {
+        return { ok: false, errorCode: 'provider_unavailable', error: 'provider_unavailable' };
+      }
+      let admittedManagedProviderOperation: AdmittedManagedProviderOperationExecutionRequest | undefined;
+      const binding = seed ? captureConnectedAccountInvocationPurposeBinding(seed, action) : undefined;
+      if (binding) {
+        const authority = input.managedProviderOperationAuthority;
+        if (!authority) return { ok: false, errorCode: 'plugin_connected_account_binding_unavailable', error: 'plugin_connected_account_binding_unavailable' };
+        const declaration = readResolvedActionContribution(lease.registry.contributes, action);
+        const admittedBinding = { ...binding, ...(declaration?.pluginVersion ? { actionOperation: {
+          pluginVersion: declaration.pluginVersion, signal: invocationSignal,
+          resolveRequestHeaders: createExternalActionRequesterServerRequestHeaders(context),
+        } } : {}) };
+        purposeActivation = await authority.activate({ ...admittedBinding, requestAuthUses: [],
+          ...(context.recordOperationCredentialUse ? { recordOperationCredentialUse: context.recordOperationCredentialUse } : {}),
+        });
+      }
+      if (machine && role && contribution) {
+        admittedManagedProviderOperation = { managedId: machine.id, homeId: machine.homeId, intentRevision: machine.intentRevision,
+          accountMachine: machine, ...(binding ? { purposeBinding: binding } : {}), role,
+          contribution: { ...contribution.identity, occurrenceId: lease.registry.readPluginOccurrenceId?.(action.pluginId) ?? '' },
+          ...(purposeActivation?.exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId: purposeActivation.exactPurposeBindingSubjectId } : {}),
+          ...(purposeActivation?.executeBrokeredAction ? { executeBrokeredAction: purposeActivation.executeBrokeredAction } : {}),
+          isCurrent: () => !invocationSignal.aborted && (!binding || binding.isCurrent()) && (!purposeActivation || purposeActivation.isCurrent()),
+        };
+      }
       const attempt = await executeContributedAction({
         runtimeRegistry: lease.registry,
+        ...input.inheritedInvocation,
         actionId: buildQualifiedPluginContributionKey(action),
         input: actionInput,
+        ...(observation ? { readObservation: {
+          invalidate() { observation.retire(new PluginError({ code: 'plugin_action_read_observation_unavailable' })); },
+          emit: async (value: unknown) => { await observation.emit(ManagedServiceNativeLogResultV1Schema.parse(value), 'pages'); },
+          retire: (error?: import('@happier-dev/protocol/plugins/errors').PluginErrorContract) => observation.retire(error),
+          accept: (subscription: import('@happier-dev/plugin-sdk').Disposable) => observation.accept(subscription),
+        } } : {}),
+        ...(admittedOccurrenceId === undefined ? {} : { expectedContributorOccurrenceId: admittedOccurrenceId }),
         ...(clientId === undefined ? {} : { clientId }),
         ...(messageActionReference ? { messageActionReference } : {}),
         ...(requiredDangerLevel ? { requiredDangerLevel } : {}),
-        approvalContext: context,
+        ...(resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope } : {}),
+        approvalContext,
+        ...(context.contributedActionExecutionOrigin ? {
+          captureExecutionOrigin: true as const,
+          ...(context.contributedActionExecutionOrigin.expectedExecutionOrigin === undefined ? {} : {
+            expectedExecutionOrigin: context.contributedActionExecutionOrigin.expectedExecutionOrigin }),
+          ...(context.contributedActionExecutionOrigin.expectedExecutionRouting === undefined ? {} : {
+            expectedExecutionRouting: context.contributedActionExecutionOrigin.expectedExecutionRouting }),
+        } : {}),
+        ...(context.actionsSettings ? { actionsSettings: context.actionsSettings } : {}),
+        ...(admittedManagedProviderOperation ? { admittedManagedProviderOperation } : {}),
+        ...(!admittedManagedProviderOperation && purposeActivation && (purposeActivation.exactPurposeBindingSubjectId || purposeActivation.executeBrokeredAction) ? { admittedConnectedAccountPurposeBinding: {
+          ...(purposeActivation.exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId: purposeActivation.exactPurposeBindingSubjectId } : {}),
+          ...(purposeActivation.executeBrokeredAction ? { executeBrokeredAction: purposeActivation.executeBrokeredAction } : {}),
+          isCurrent: () => !invocationSignal.aborted && purposeActivation!.isCurrent(),
+        } } : {}),
         ...(approvalExecutionOrigin ? { approvalExecutionOrigin } : {}),
+        ...(input.daemonHoldsApprovalWaiter ? { daemonHoldsApprovalWaiter: true as const } : {}),
         ...(input.requestCurrentIntent ? { requestCurrentIntent: input.requestCurrentIntent } : {}),
         context: {
+          ...(input.inheritedInvocation?.operationRequestId === undefined ? {}
+            : { operationRequestId: input.inheritedInvocation.operationRequestId }),
+          ...(input.observePluginExecution ? { observePluginExecution: input.observePluginExecution } : {}),
           surface,
           invocationSurface: surface,
-          initiatingActionCaller: context.actionCaller ?? { kind: 'host' },
-          ...(workflowCaller ? { beforeHandlerInvocation: async () => {
-            if (!await isWorkflowCurrent()) throw new PluginError({
-              code: 'workflow_authorization_not_current', message: 'workflow_authorization_not_current',
-            });
-          } } : {}),
+          ...(readHostReviewedChildRootV1(approvalContext, formatQualifiedPluginActionId(action), actionInput)
+            ? { admittedPluginActionSurface: 'plugin' as const } : {}),
+          ...(mountedSelectedActionInput ? {
+            selectedActionInputCarrier: mountedSelectedActionInput.carrier,
+            isMountedCallerCurrent: mountedSelectedActionInput.isMountedCallerCurrent,
+          } : {}),
+          initiatingActionCaller: initiatingCaller ?? { kind: 'host' },
+          ...(caller ? { caller } : {}),
           ...(externalActionContext ? { externalActionContext } : {}),
           ...(typeof context.defaultSessionId === 'string' ? { defaultSessionId: context.defaultSessionId } : {}),
           signal: invocationSignal,
@@ -162,15 +309,23 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
       });
       if (!attempt.matched) return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
       if (attempt.result.ok) {
-        const { executionOrigin: _executionOrigin, deferredApprovalArtifactId: _deferredApprovalArtifactId, ...result } = attempt.result;
+        if (attempt.result.executionOrigin) context.contributedActionExecutionOrigin?.onExecuted(attempt.result.executionOrigin);
+        const { executionOrigin: _executionOrigin, executionMaterialization: _executionMaterialization,
+          deferredApprovalArtifactId: _deferredApprovalArtifactId, ...result } = attempt.result;
         return result;
       }
       if (attempt.result.errorCode === 'client_ambiguous' && attempt.result.actionHandlerInvocation === 'notStarted') {
         return { ok: false, errorCode: attempt.result.errorCode, error: attempt.result.error,
           details: attempt.result.data };
       }
-      return attempt.result;
+      // The target already owns classification and redaction. Match the host
+      // contribution bridge's published PluginError envelope inside Action's
+      // existing details field; private top-level transport data is stripped
+      // by ordinary Action normalization.
+      if (attempt.result.details !== undefined) return attempt.result;
+      return withActionAutomationNoticesV1(projectContributedActionFailure(attempt.result), attempt.result.automationNotices);
     } finally {
+      await purposeActivation?.cleanup();
       await lease.release();
     }
   };
@@ -181,11 +336,11 @@ export function createCommittedContributedActionDefinitionLister(input: Readonly
   onLeaseReleaseError?: () => void;
 }> = {}): NonNullable<ActionExecutorDeps['listContributedActionDefinitions']> {
   const tryAcquire = input.tryAcquireRuntimeRegistryLease ?? tryAcquireAuthoritativePluginRuntimeRegistryLease;
-  return () => {
+  return (selection) => {
     const lease = tryAcquire();
     if (!lease) return [];
     try {
-      return listRuntimeContributedActionDefinitions(lease.registry);
+      return listRuntimeContributedActionDefinitions(lease.registry, selection);
     } finally {
       void lease.release().catch(() => input.onLeaseReleaseError?.());
     }
@@ -195,14 +350,18 @@ export function createCommittedContributedActionDefinitionLister(input: Readonly
 /** The committed lease and in-runtime SDK dispatcher share the same declaration projection. */
 export function listRuntimeContributedActionDefinitions(
   registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'targetActionInvocations'> | null | undefined,
+  selection?: Parameters<NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>>[0],
 ): readonly ActionDefinitionV1[] {
   const targetActionInvocations = registry?.targetActionInvocations;
   if (!registry || !targetActionInvocations) return [];
-  return Object.freeze(registry.contributes.actions.flatMap(action => {
+  const identity = selection ? parseQualifiedPluginActionId(selection.id) : null;
+  const selected = identity ? readResolvedActionContribution(registry.contributes, identity) : null;
+  const actions = selection ? selected ? [selected] : [] : registry.contributes.actions;
+  return Object.freeze(actions.flatMap(action => {
     const identity = action.identity;
     if (!identity || identity.localId !== action.definition.id
       || targetActionInvocations.evaluateCatalogPolicy(identity.pluginId, identity.localId).outcome !== 'visible') return [];
-    return [projectDefinition(action.definition, identity)];
+    return [projectDefinition(action.definition, identity, registry.contributes.subjectKinds ?? [])];
   }));
 }
 
@@ -212,7 +371,11 @@ export function createCommittedContributedActionSchemaReader(
 ): NonNullable<ActionExecutorDeps['readContributedActionSchemas']> {
   return async (actionId, signal) => {
     signal?.throwIfAborted();
-    const definition = ActionDefinitionV1Schema.safeParse(listDefinitions().find(action => action.id === actionId));
+    const identity = parseQualifiedPluginActionId(actionId);
+    if (!identity) return null;
+    const selected = listDefinitions({ id: formatQualifiedPluginActionId(identity) })
+      .find(candidate => candidate.id === actionId);
+    const definition = ActionDefinitionV1Schema.safeParse(selected);
     if (!definition.success) return null;
     return { inputSchema: definition.data.inputSchema,
       ...(definition.data.outputSchema === undefined ? {} : { outputSchema: definition.data.outputSchema }) };
@@ -232,7 +395,7 @@ export function createRegistryInputTypeDeps(runtime: Pick<ResolvedExecutablePlug
         return occurrenceId && candidates.length === 1
           ? { identity: candidates[0]!.identity, occurrenceId, definition: candidates[0]!.definition } : null;
     },
-    readInputTypeResource: async ({ type, resource, context, sessionId }) => {
+    readInputTypeResource: async ({ type, resource, context, sessionId, query }) => {
         const registry = runtime.contributes;
         if (registry.occurrenceIdsByPluginId?.[type.identity.pluginId] !== type.occurrenceId) {
           return { ok: false, errorCode: 'input_type_retired', error: 'input_type_retired' };
@@ -255,11 +418,30 @@ export function createRegistryInputTypeDeps(runtime: Pick<ResolvedExecutablePlug
         if (definition.source === 'dynamic' && definition.scope === 'surface') {
           return { ok: false, errorCode: 'input_type_options_unavailable', error: 'input_type_options_unavailable' };
         }
-        const result = await read({ callerPluginId: resource.pluginId, resourceId: resource.localId,
-          expectedCallerOccurrenceId: occurrenceId,
-          ...(definition.source === 'dynamic' && definition.scope === 'session' && sessionId
-            ? { context: { kind: 'session' as const, sessionId } } : {}),
-          ...(context.signal ? { signal: context.signal } : {}) });
+        const requesterAccountId = context.externalActionExecutionAuthorization?.binding.accountId
+          ?? (typeof context.runtimeAccountId === 'string' && context.runtimeAccountId.trim().length > 0
+            ? context.runtimeAccountId.trim() : undefined);
+        const requesterContext = Object.freeze({
+          agentCaller: context.surface === 'agent' || context.surface === 'mcp',
+          ...(context.authority ? { authority: context.authority } : {}),
+          approvalContext: context,
+        });
+        let result: Awaited<ReturnType<typeof read>>;
+        try {
+          result = await read({
+            ...(requesterAccountId ? { requesterAccountId } : {}),
+            requesterContext,
+            callerPluginId: resource.pluginId, resourceId: resource.localId,
+            expectedCallerOccurrenceId: occurrenceId,
+            ...(query ? { query } : {}),
+            ...(definition.source === 'dynamic' && definition.scope === 'session' && sessionId
+              ? { context: { kind: 'session' as const, sessionId } } : {}),
+            ...(context.signal ? { signal: context.signal } : {}) });
+        } catch (error) {
+          if (!isPluginError(error)) throw error;
+          return { ok: false, errorCode: error.code, error: error.message,
+            ...(error.details === undefined ? {} : { details: error.details }) };
+        }
         if (result.contentType !== 'application/json') {
           return { ok: false, errorCode: 'input_type_options_invalid', error: 'input_type_options_invalid' };
         }

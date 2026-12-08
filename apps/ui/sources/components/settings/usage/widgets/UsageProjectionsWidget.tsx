@@ -4,7 +4,12 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import {
   BurnUpChart,
+  ChartDatum,
+  describeHappierSeriesBucket,
+  formatHappierDataExactShare,
   formatHappierDataValue,
+  HAPPIER_DATA_METRICS,
+  HAPPIER_PAGE_METRICS,
   HAPPIER_PRESS_FEEDBACK_V1,
   HappierDataMetric,
   HappierPressable,
@@ -18,49 +23,55 @@ import {
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
+import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
+import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { Typography } from '@/constants/Typography';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useUsageChartDetails } from './usageMountedControls';
 import { usageSignatureAccent } from '../usageAccent';
 import {
   leadingUsageRows,
-  useSettledBodyHeightFloor,
-  useUsageMeterListFirstReadReserve,
   UsageBodyInsufficient,
+  UsageBodyReading,
   UsageShowAllRows,
   useUsagePluginTheme,
   type UsageBodyProps,
 } from './usageBodyKit';
 import {
+  expireUsagePlanAccount,
+  readUsagePlanReadingExpiry,
   projectUsageEarlierCurves,
   projectUsagePastCycles,
+  projectUsageProjectionReading,
   selectUsagePacedWindows,
   type UsagePlanAccount,
   type UsagePlanPastCycle,
   type UsagePlanWindow,
 } from './plans/usagePlansModel';
+import { useUsagePlans } from './plans/useUsagePlans';
 import {
-  useUsagePlans,
-  type UsagePlanAccountName,
-} from './plans/useUsagePlans';
-import {
-  formatPlanMoment,
   formatPlanPercent,
+  formatPlanResetPhrase,
   planPaceReasonText,
   planWindowStatement,
   UsagePlanDisclosure,
   UsagePlanLegend,
   UsagePlanAccountStates,
   UsagePlansNothingRead,
-  readPendingPlanAccountCount,
-  readUsageKnownQuotaAccountCount,
+  isUsagePlanAccountSettledUnread,
   usePlanText,
 } from './plans/UsagePlanParts';
 import { readUsagePersonalPaceTarget, selectUsageWindowsAboveTarget } from './plans/usagePacingTarget';
+import { UsageDailyQuotaHistory } from './plans/UsageDailyQuotaHistory';
+import { formatMoment } from '@/utils/datetime/formatMoment';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { isQuotaReadingExpired } from '@/sync/domains/connectedServices/accountUsage/quotaReadingExpiry';
 
 /** Below this width a meter stacks its name over the bar and the projection beneath it. */
 const STACKED_BELOW_PX = 460;
@@ -80,20 +91,20 @@ function pickDefaultFocus(paced: readonly Focus[], tightest: Focus | null): Focu
  * slowest and fastest pace the owner saw are drawn to the reset too: an observed spread, not a forecast.
  */
 function buildBurnUp(
-  focus: Focus,
+  window: UsagePlanWindow,
   nowMs: number,
   labels: ChartLabels | Pick<ChartLabels, 'observed' | 'projected'>,
   colors: Readonly<{ line: string; range: string }>,
   earlier?: Readonly<{ curves: EarlierCurves; color: string }>,
 ): HappierSeries[] {
-  const pace = focus.window.pace!;
-  const point = (x: number, y: number) => ({ id: `t${x}`, x, y, label: formatPlanMoment(x, nowMs) });
+  const pace = window.pace!;
+  const point = (x: number, y: number) => ({ id: `t${x}`, x, y, label: formatMoment(x, nowMs) });
   const observedPoints = pace.observedCurve.map((sample) => point(sample.observedAtMs, sample.usedFraction * 100));
   const last = observedPoints.at(-1);
   const series: HappierSeries[] = [
     { id: 'observed', label: labels.observed, color: colors.line, points: observedPoints },
   ];
-  const resetAtMs = focus.window.resetAtMs;
+  const resetAtMs = window.resetAtMs;
   if (!last || resetAtMs === null) return series;
   // A line that would pass the limit flattens at it from the moment it gets there (lab p2burn "runs
   // out"), so the scale stays 0–100% instead of stretching to "578%". Every line shares the same moments
@@ -114,7 +125,7 @@ function buildBurnUp(
   }
   // Earlier comparable windows, laid on this window's own span by their elapsed share (lab `p2burn` B6).
   for (const curve of earlier?.curves ?? []) {
-    const ended = formatPlanMoment(curve.window.resetAtMs, nowMs);
+    const ended = formatMoment(curve.window.resetAtMs, nowMs);
     series.push({
       id: `earlier:${curve.window.resetAtMs}`,
       // One look, one key: the legend shows "Earlier windows" once; each point still names its window.
@@ -123,11 +134,29 @@ function buildBurnUp(
       points: curve.points.map((sample, index) => {
         const x = Math.round(pace.windowStartAtMs + sample.elapsedFraction * curve.window.windowDurationMs);
         return { id: `earlier:${curve.window.resetAtMs}:${index}`, x, y: sample.usedFraction * 100,
-          label: `${formatPlanMoment(x, nowMs)} · ${t('usage.board.plans.earlierCurve', { time: ended })}` };
+          label: `${formatMoment(x, nowMs)} · ${t('usage.board.plans.earlierCurve', { time: ended })}` };
       }),
     });
   }
   return series;
+}
+
+/**
+ * The burn-up's own marks (lab p2burn B1/B2): "30% now" on the last reading, and where this pace lands at the end of
+ * its line, "~60% at reset", or where it reaches the limit, "runs out Wed 4:40 PM".
+ */
+function readBurnUpMarks(series: readonly HappierSeries[], nowMs: number) {
+  const now = series.find(entry => entry.id === 'observed')?.points.at(-1);
+  const projected = series.find(entry => entry.id === 'projected')?.points ?? [];
+  const runOut = projected.find((point, index) => index > 0 && index < projected.length - 1 && point.y !== null && point.y >= 100);
+  const end = runOut ?? projected.at(-1);
+  const percent = (value: number) => `${Math.round(value)}%`;
+  return [
+    ...(now && now.y !== null ? [{ seriesId: 'observed', bucketId: now.id, label: t('usage.board.plans.burnNowMark', { percent: percent(now.y) }) }] : []),
+    ...(end && end !== projected[0] && end.y !== null ? [{ seriesId: 'projected', bucketId: end.id, hollow: true,
+      label: runOut ? t('usage.board.plans.projectionRunsOut', { time: formatMoment(Number(runOut.x), nowMs) })
+        : t('usage.board.plans.burnAtResetMark', { percent: percent(end.y) }) }] : []),
+  ];
 }
 
 type EarlierCurves = Extract<ReturnType<typeof projectUsageEarlierCurves>, { status: 'available' }>['curves'];
@@ -146,41 +175,98 @@ function earlierCurvesText(earlier: ReturnType<typeof projectUsageEarlierCurves>
 }
 
 export function UsageProjectionsWidget(props: UsageBodyProps) {
-  const { theme } = useUnistyles();
-  const chartTheme = useUsagePluginTheme();
-  const text = usePlanText();
   const presentation = useWidgetPresentation();
   const width = presentation?.geometry?.width ?? null;
   const tile = presentation?.size === 'small';
-  // Beside other widgets (Medium, Wide) Projections is the lab's Limits list (`wgusage-CD`): one meter
-  // per reported window with its projection, no burn-up, no disclosures. Its own view keeps the chart.
-  const list = presentation?.size === 'medium' || presentation?.size === 'wide';
-  const { projection, nameOf, nowMs } = useUsagePlans(props.slice, props.model);
+  // Beside other widgets (Medium, Wide, a Full band such as Overview's) Projections is the lab's Limits list
+  // (`wgusage-CD`, d2views-OV): one meter per reported window with its projection, no burn-up, no disclosures. As a
+  // band its burn-up, quota history and past cycles ran ~880 px of near-empty charts (acceptance 11-13 #1), and its
+  // focus headline disagreed with Limits; a view of its own (Large, Tall) keeps the chart.
+  const list = presentation?.size === 'medium' || presentation?.size === 'wide' || presentation?.size === 'full';
+  const { projection, nameOf, projectionNowMs } = useUsagePlans(props.slice, props.model.refresh);
   useWidgetFrameBodyCaption(t('usage.board.plans.projectionsCaption'));
-  const settled = projection.accounts.length > 0 && readPendingPlanAccountCount(projection.accounts) === 0;
-  const paced = React.useMemo(() => settled ? [...selectUsagePacedWindows(projection.accounts)]
-    .sort((left, right) => left.window.key.localeCompare(right.window.key)) : [], [projection.accounts, settled]);
   // The viewer's pick, kept by window identity; a window that stops having a pace falls back to the default.
   const [pickedKey, setPickedKey] = React.useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const [expanded, setExpanded] = React.useState(false);
+  return <ProjectionsBody {...props} plans={{ projection, nameOf, projectionNowMs }}
+    width={width} tile={tile} list={list} pickedKey={pickedKey} setPickedKey={setPickedKey}
+    pickerOpen={pickerOpen} setPickerOpen={setPickerOpen} expanded={expanded} setExpanded={setExpanded} />;
+}
+
+function ProjectionsBody(props: UsageBodyProps & Readonly<{
+  plans: Pick<ReturnType<typeof useUsagePlans>, 'projection' | 'nameOf' | 'projectionNowMs'>;
+  width: number | null;
+  tile: boolean;
+  list: boolean;
+  pickedKey: string | null;
+  setPickedKey: (key: string) => void;
+  pickerOpen: boolean;
+  setPickerOpen: (open: boolean) => void;
+  expanded: boolean;
+  setExpanded: React.Dispatch<React.SetStateAction<boolean>>;
+}>) {
+  const { theme } = useUnistyles();
+  const chartTheme = useUsagePluginTheme();
+  const text = usePlanText();
+  const { width, tile, list, pickedKey, setPickedKey, pickerOpen, setPickerOpen, expanded, setExpanded } = props;
+  const { projection, nameOf, projectionNowMs } = props.plans;
+  const presented = useLayoutPresentationActive();
+  const viewed = useHostActivelyViewed();
+
+  // Derive deadlines from the accounts this body presents. A reading that only
+  // contributes to the folded used-up tally still has a visible expiry.
+  const agingReaders = React.useMemo(() => projection.accounts.flatMap(account => {
+    const at = readUsagePlanReadingExpiry(account.read?.current);
+    if (at === null || !account.windows.some(window => window.paceUnavailable !== 'stale'
+      && (!list || window.remainingFraction !== null))) return [];
+    return [{ account, at, expired: expireUsagePlanAccount(account) }];
+  }), [projection.accounts, list]);
+  const readNextExpiry = React.useCallback((now: number) => {
+    let next: number | null = null;
+    for (const { at } of agingReaders) {
+      if (!isQuotaReadingExpired(at, now) && (next === null || at < next)) next = at;
+    }
+    return next;
+  }, [agingReaders]);
+  const expiryNowMs = useSessionListRuntimeDeadlineNowMs(readNextExpiry, presented && viewed && agingReaders.length > 0);
+  const freshnessNowMs = Math.max(projectionNowMs, expiryNowMs);
+  const accounts = React.useMemo(() => {
+    const expired = new Map(agingReaders
+      .filter(({ at }) => isQuotaReadingExpired(at, freshnessNowMs))
+      .map(({ account, expired }) => [account, expired]));
+    return expired.size > 0 ? projection.accounts.map(account => expired.get(account) ?? account) : projection.accounts;
+  }, [agingReaders, projection.accounts, freshnessNowMs]);
+  // The tightest headline can only be the chart's default while it still has a pace.
+  const tightest = projection.tightest && accounts.includes(projection.tightest.account) ? projection.tightest : null;
+  // Settled once every first read has answered; a re-read keeps the last reading (and its pace) in place, so a refresh
+  // never swaps a drawn chart for "no pace yet" and back (R6 #4: 534 → 184 → 590 on a cold Overview).
+  const projectionReading = React.useMemo(() => accounts === projection.accounts ? projection.projectionReading
+    : projectUsageProjectionReading(accounts), [accounts, projection.accounts, projection.projectionReading]);
+  const settled = accounts.length > 0 && projectionReading.status !== 'reading';
+  const paced = React.useMemo(() => settled ? [...selectUsagePacedWindows(accounts)]
+    .sort((left, right) => left.window.key.localeCompare(right.window.key)) : [], [accounts, settled]);
+  // No focus until every first read has answered: charting whichever paced account answered first moved the chart
+  // from window to window as the others landed.
   const focus = React.useMemo(
-    () => paced.find((entry) => entry.window.key === pickedKey) ?? pickDefaultFocus(paced, projection.tightest),
-    [paced, pickedKey, projection.tightest],
+    () => settled ? paced.find((entry) => entry.window.key === pickedKey) ?? pickDefaultFocus(paced, tightest) : null,
+    [settled, paced, pickedKey, tightest],
   );
   const accent = usageSignatureAccent(theme);
   const rangeColor = theme.colors.text.tertiary;
   const ghostColor = theme.colors.border.default;
+  const focusAccount = focus?.account;
+  const focusWindow = focus?.window;
   const earlier = React.useMemo(
-    () => (focus && !list ? projectUsageEarlierCurves(focus.account, focus.window.meterId) : null),
-    [focus, list],
+    () => (focusAccount && focusWindow && !list && !tile ? projectUsageEarlierCurves(focusAccount, focusWindow.meterId) : null),
+    [focusAccount, focusWindow, list, tile],
   );
   const series = React.useMemo(
     () =>
-      focus && !list
+      focusWindow && !list
         ? buildBurnUp(
-            focus,
-            nowMs,
+            focusWindow,
+            projectionNowMs,
             {
               observed: t('usage.board.plans.burnObserved'),
               projected: t('usage.board.plans.burnProjected'),
@@ -191,77 +277,74 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
             earlier?.status === 'available' && !tile ? { curves: earlier.curves, color: ghostColor } : undefined,
           )
         : [],
-    [focus, nowMs, accent, rangeColor, earlier, tile, ghostColor, list],
+    [focusWindow, projectionNowMs, accent, rangeColor, earlier, tile, ghostColor, list],
   );
   // Ghost points join the plot after the current ones, so the axis names the plot's real first and last moment.
   const axisTicks = React.useMemo(() => {
     if (!series.some((entry) => entry.id.startsWith('earlier:'))) return null;
     const xs = series.flatMap((entry) => entry.points.map((point) => Number(point.x)));
-    return [formatPlanMoment(Math.min(...xs), nowMs), formatPlanMoment(Math.max(...xs), nowMs)];
-  }, [series, nowMs]);
+    return [formatMoment(Math.min(...xs), projectionNowMs), formatMoment(Math.max(...xs), projectionNowMs)];
+  }, [series, projectionNowMs]);
   const pickerItems = React.useMemo(
     () =>
       paced.map((entry) => ({
         id: entry.window.key,
         title: `${nameOf(entry.account).title} · ${entry.window.label}`,
-        subtitle: planWindowStatement(entry.window, nowMs).text,
+        subtitle: planWindowStatement(entry.window, projectionNowMs).text,
       })),
-    [paced, nameOf, nowMs],
+    [paced, nameOf, projectionNowMs],
   );
   const selectWindow = React.useCallback((key: string): boolean => {
     if (!paced.some(entry => entry.window.key === key)) return false;
     setPickerOpen(false);
     setPickedKey(key);
     return true;
-  }, [paced]);
-  useCurrentUiContextLocalCommands(!list && paced.length > 1 ? pickerItems.map(item => ({
-    key: item.id, title: `${t(`usage.widgets.${props.id}`)}: ${t('usage.board.plans.windowPicker')}: ${item.title}`,
-    invoke: () => selectWindow(item.id),
-  })) : []);
-  const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), !list && Boolean(focus?.window.pace));
-  // Beside other widgets the body is a list of meters. Until every account has answered once it holds the
-  // list's room (the rows its accounts are expected to report, the pace alert and the notes under them), so
-  // reads fill the room instead of growing the page under the reader; a re-read after that never reserves.
-  const firstReadReserve = useUsageMeterListFirstReadReserve(props.slice, readUsageKnownQuotaAccountCount(props.slice),
-    settled, width !== null && width < STACKED_BELOW_PX);
-  const reserve = list ? firstReadReserve : undefined;
-  const readingShape = reserve?.shape;
-  // After that settle, every re-read swaps the pace alert / shared reason / legend: they do so inside the
-  // height the list has already shown, so the cards beside and below it never move.
-  const floor = useSettledBodyHeightFloor(list && settled, `${expanded}:${width !== null && width < STACKED_BELOW_PX}`);
-  const bodyStyle = reserve ? [styles.body, { minHeight: reserve.minHeight }]
-    : floor.minHeight !== undefined ? [styles.body, { minHeight: floor.minHeight }] : styles.body;
-  if (projection.accounts.length === 0) {
+  }, [paced, setPickedKey, setPickerOpen]);
+  const windowCommands = useCurrentUiContextLocalCommands(!list && paced.length > 1 ? [
+    { key: 'menuOpen', title: `${t('usage.board.plans.windowPicker')}: ${t('common.open')}`, invoke: () => setPickerOpen(true) },
+    { key: 'menuClose', title: `${t('usage.board.plans.windowPicker')}: ${t('common.close')}`, invoke: () => setPickerOpen(false) },
+    ...pickerItems.map(item => ({
+      key: item.id, title: `${t(`usage.widgets.${props.id}`)}: ${t('usage.board.plans.windowPicker')}: ${item.title}`,
+      invoke: () => selectWindow(item.id),
+    })),
+  ] : []);
+  const chooseWindow = React.useCallback((key: string) => { void windowCommands.invoke(key); }, [windowCommands.invoke]);
+  const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), !list && Boolean(focus?.window.pace), true);
+  if (accounts.length === 0) {
     return (
-      <View style={bodyStyle}>
+      <View style={styles.body}>
         <UsagePlansNothingRead
           testID={`${props.testID}.none`}
           slice={props.slice}
-          {...(readingShape ? { readingShape } : {})}
+          noPlansConnected={projection.noPlansConnected}
           onRetry={props.model.refresh}
         />
       </View>
     );
   }
   const stacked = width !== null && width < STACKED_BELOW_PX;
+  // A window's row stacks where the shared meter has no room for its projection beside the bar (a half column).
+  const rowsStacked = width !== null && width < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
   // The viewer's own advice target, as echoed by the same allowance read (lab `p2budget`).
   const target = readUsagePersonalPaceTarget(props.slice.quota?.[0]?.targets ?? []);
   const above = target === null ? [] : selectUsageWindowsAboveTarget(
-    projection.accounts.map((account) => ({ title: nameOf(account).title, windows: account.windows })),
+    accounts.map((account) => ({ title: nameOf(account).title, windows: account.windows })),
     target,
   );
   const targetNote = target === null ? null
     : above.length > 0
       ? t('usage.board.plans.targetAbove', { percent: Math.round(target * 100), windows: above.join(', ') })
       : t('usage.board.plans.targetWithin', { percent: Math.round(target * 100) });
-  const windows = projection.accounts.flatMap(account => account.windows
+  const windows = accounts.flatMap(account => account.windows
     .map(window => ({ account, window, name: nameOf(account) })));
   const rows = windows.filter(row => row.window.remainingFraction !== null);
   const unreported = windows.filter(row => row.window.remainingFraction === null);
+  const onlyUnread = accounts.every(isUsagePlanAccountSettledUnread);
   const focusName = focus ? nameOf(focus.account) : null;
   const focusTitle = focus && focusName ? `${focusName.title} · ${focus.window.label}` : '';
   const pace = focus?.window.pace ?? null;
-  const depleting = settled ? rows.filter(row => row.window.pace?.depletesAtMs != null)
+  // A window already used up has nothing left to run out of: its return is the reset, said by Limits and Resets.
+  const depleting = settled ? rows.filter(row => row.window.pace?.depletesAtMs != null && row.window.remainingFraction! > 0)
     .sort((left, right) => left.window.pace!.depletesAtMs! - right.window.pace!.depletesAtMs!
       || left.window.key.localeCompare(right.window.key))[0] : undefined;
   const range = pace?.empiricalRange
@@ -271,26 +354,44 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
         count: pace.sampleCount,
       })
     : null;
-  const depletingNote = depleting ? (
-    <View style={styles.paceNote} testID={`${props.testID}.ahead`}>
-      <Icon name="warning" size={13} color={theme.colors.state.danger.foreground} />
-      <Text style={[styles.paceNoteText, text.detail]}>
-        {[
-          `${depleting.name.title} · ${depleting.window.label}`,
-          t('usage.board.plans.projectionRunsOut', {
-            time: formatPlanMoment(depleting.window.pace!.depletesAtMs!, nowMs),
-          }),
-          t('usage.board.plans.projectionBeforeReset'),
-        ].join(' · ')}
-      </Text>
-    </View>
+  const exactRange = pace?.empiricalRange ? t('usage.board.plans.rangeAtReset', {
+    min: formatHappierDataExactShare(pace.empiricalRange.min, getPreferredLanguage()),
+    max: formatHappierDataExactShare(pace.empiricalRange.max, getPreferredLanguage()), count: pace.sampleCount,
+  }) : null;
+  // The chart says where this window stands and where this pace lands at the point it draws them (lab p2burn B1).
+  const burnMarks = focus?.window.pace ? readBurnUpMarks(series, projectionNowMs) : undefined;
+  const depletingStatement = depleting ? planWindowStatement(depleting.window, projectionNowMs) : null;
+  const depletingNote = depleting && depletingStatement ? (
+    <NoticeLine
+      testID={`${props.testID}.ahead`}
+      iconName="warning"
+      iconColor={theme.colors.state.danger.foreground}
+      subject={`${depleting.name.title} · ${depleting.window.label}`}
+      // One clause ("runs out Tue 3:34 AM · 3d 0h before reset"), wrapped on a phone, never cut (D308-6).
+      title={depletingStatement.text}
+      wrap
+    />
   ) : null;
+  // The earliest run-out is said once: by its own row's verdict in the list, by the headline when it is the window the
+  // chart shows. The line is for a run-out neither shows (a row behind Show all, another window than the chart's).
+  const depletingKey = depleting?.window.key ?? null;
+  // Rows that share one old reading say its age once, under the list (82B B3); a row read apart from the others says
+  // its own (`staleByWindow`).
+  const sharedStale = projectionReading.sharedObservedAtMs !== null && rows.some(row => row.window.paceUnavailable === 'stale')
+    ? t('usage.board.plans.cellStale', { time: formatMoment(projectionReading.sharedObservedAtMs, projectionNowMs) }) : null;
   if (list) {
-    const lead = leadingUsageRows(rows, expanded);
+    // The list is where each live window lands. A used-up window has no projection left to make: its meter and its
+    // return are Limits' and Resets', so here it is one count (acceptance 11-18 #7).
+    // An older reading that is used up keeps its row, so the freshness owner's age stays beside it (J-B57); only
+    // current used-up windows fold into the count.
+    const live = rows.map(row => ({ ...row, statement: planWindowStatement(row.window, projectionNowMs) }))
+      .filter(row => row.statement.kind !== 'used_up' || row.window.paceUnavailable === 'stale');
+    const spent = rows.length - live.length;
+    const lead = leadingUsageRows(live, expanded);
     // One cause, said once: when every listed window lacks a projection for the same reason ("reading is
     // old"), the rows show their reset instead and the reason is one quiet line under the list.
     // A paced window behind Show all still disproves a whole-list missing-pace statement.
-    const reasons = rows.map((row) => (row.window.pace ? null : planWindowStatement(row.window, nowMs).text));
+    const reasons = live.map(({ statement }) => statement.kind === 'unavailable' ? statement.text : null);
     const sharedReason = reasons.length > 1 && reasons[0] && reasons.every((reason) => reason === reasons[0]) ? reasons[0] : null;
     // When only some windows lack a projection and two or more share the cause, that cause is said once too:
     // under one line for the widget, never beneath every row.
@@ -300,41 +401,51 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
       : [...repeatedReasons].sort((left, right) => right[1] - left[1]).find(([, count]) => count > 1) ?? [null, 0];
     const quietReason = sharedReason ?? repeatedReason;
     return (
-      <View style={bodyStyle} onLayout={floor.onLayout} testID={`${props.testID}.projections`}>
-        {rows.length ? (
+      <View style={styles.body} testID={`${props.testID}.projections`}>
+        {live.length ? (
           <UsageMeterStack testID={`${props.testID}.windows`}>
             {lead.rows.map((row) => (
               <ProjectionRow
                 key={row.window.key}
-                name={row.name}
+                accountName={row.name.title}
                 window={row.window}
-                nowMs={nowMs}
-                stacked={stacked}
-                {...(quietReason && !row.window.pace && planWindowStatement(row.window, nowMs).text === quietReason ? { resetOnly: true } : {})}
+                staleAtMs={projectionReading.staleByWindow[row.window.key] ?? null}
+                renderedAtMs={projectionNowMs}
+                stacked={rowsStacked}
+                resetOnly={!!quietReason && row.statement.kind === 'unavailable' && row.statement.text === quietReason}
                 testID={`${props.testID}.window.${row.account.accountId}.${row.window.meterId}`}
               />
             ))}
           </UsageMeterStack>
         ) : null}
-        {quietReason ? (
-          <Text style={[styles.quiet, text.detail]} testID={`${props.testID}.sharedReason`}>
-            {sharedReason
-              ? t('usage.board.plans.paceSharedReason', { reason: sharedReason })
-              : t('usage.board.plans.paceSharedReasonSome', { count: repeatedCount, reason: quietReason })}
-          </Text>
-        ) : null}
-        <UsageShowAllRows label={t(`usage.widgets.${props.id}`)} testID={`${props.testID}.showAll`} total={rows.length}
+        <UsageShowAllRows label={t(`usage.widgets.${props.id}`)} testID={`${props.testID}.showAll`} total={live.length}
           hidden={lead.hidden} expanded={expanded} onToggle={() => setExpanded((value) => !value)}
           unlisted={unreported.length ? t('usage.board.plans.unreportedWindows', { count: unreported.length }) : null} />
-        {/* A window still without a pace may gain one and run out while reads arrive: the alert's line is held
-            until they settle, then let go, so a list that never gets an alert keeps no blank line. */}
-        {depletingNote ?? (!settled && rows.some(row => !row.window.pace)
-          ? <View style={{ minHeight: text.detail.lineHeight * (stacked ? 2 : 1) }} testID={`${props.testID}.aheadRoom`} /> : null)}
+        {/* Why windows have no projection and how many are used up are one footnote line, not a pile (r223 #51). */}
+        {quietReason || spent > 0 || sharedStale ? (
+          <Text style={[styles.quiet, text.detail]} testID={`${props.testID}.footnote`}>
+            {quietReason ? (
+              <Text testID={`${props.testID}.sharedReason`}>
+                {sharedReason
+                  ? t('usage.board.plans.paceSharedReason', { reason: sharedReason })
+                  : t('usage.board.plans.paceSharedReasonSome', { count: repeatedCount, reason: quietReason })}
+              </Text>
+            ) : null}
+            {quietReason && spent > 0 ? ' · ' : null}
+            {spent > 0 ? (
+              <Text testID={`${props.testID}.usedUp`}>{t('usage.board.plans.projectionsUsedUp', { count: spent })}</Text>
+            ) : null}
+            {(quietReason || spent > 0) && sharedStale ? ' · ' : null}
+            {sharedStale ? <Text testID={`${props.testID}.sharedStale`}>{sharedStale}</Text> : null}
+          </Text>
+        ) : null}
+        {/* The run-out alert lands inside the body's remembered height; no line is held for one that may come. */}
+        {lead.rows.some(row => row.window.key === depletingKey) ? null : depletingNote}
         {/* The legend explains pace marks; without any pace it explains nothing. */}
-        {rows.some(row => row.window.pace) ? <UsagePlanLegend testID={`${props.testID}.legend`} parts={[t('usage.board.plans.legendEvenPace'), t('usage.board.plans.legendHatched')]} /> : null}
-        <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice} onRetry={props.model.refresh}
+        {lead.rows.some(row => row.statement.kind === 'at_reset' || row.statement.kind === 'depletes') ? <UsagePlanLegend testID={`${props.testID}.legend`} parts={[t('usage.board.plans.legendEvenPace'), t('usage.board.plans.legendHatched')]} /> : null}
+        <UsagePlanAccountStates accounts={accounts} nameOf={nameOf} slice={props.slice} onRetry={props.model.refresh}
           replacesContent={!rows.length && !unreported.length && !depletingNote}
-          {...(readingShape ? { readingShape } : {})}
+          promise={t('usage.board.plans.projectionsNoneConnected')}
           testID={`${props.testID}.state`} />
       </View>
     );
@@ -347,11 +458,11 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
             <DropdownMenu
               testID={`${props.testID}.windowPicker`}
               open={pickerOpen}
-              onOpenChange={setPickerOpen}
+              onOpenChange={open => { if (open !== pickerOpen) void windowCommands.invoke(open ? 'menuOpen' : 'menuClose'); }}
               selectedId={focus.window.key}
               matchTriggerWidth={false}
               items={pickerItems}
-              onSelect={selectWindow}
+              onSelect={chooseWindow}
               trigger={({ toggle, open }) => (
                 <HappierPressable
                   testID={`${props.testID}.windowPicker.trigger`}
@@ -359,7 +470,6 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
                   accessibilityRole="button"
                   accessibilityLabel={`${t('usage.board.plans.windowPicker')}: ${focusTitle}`}
                   expanded={open}
-                  hitSlop={10}
                   style={(state) => [
                     styles.picker,
                     state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
@@ -380,7 +490,9 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
           )}
           <ProjectionHeadline
             window={focus.window}
-            nowMs={nowMs}
+            nowMs={projectionNowMs}
+            range={range}
+            exactRange={exactRange}
             testID={`${props.testID}.headline`}
           />
           <BurnUpChart
@@ -391,26 +503,35 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
             {...(tile ? {} : { viewportHeight: stacked ? 120 : 150 })}
             label={focusTitle}
             series={series}
+            marks={tile ? undefined : burnMarks}
             bands={pace.empiricalRange ? EMPIRICAL_BAND : undefined}
             minimumMaximum={100}
             reference={{ value: 100, label: t('usage.board.plans.burnLimit') }}
             valueFormatter={(value) => `${Math.round(value)}%`}
-            unknownLabel="—"
-            valuesLabel={t('usage.showAll')}
-            valuesCollapseLabel={t('usage.showLess')}
-            summary={[planWindowStatement(focus.window, nowMs).text, range].filter(Boolean).join(' · ')}
+            unknownLabel={t('usage.board.plans.cellUnknown')}
+            valuesLabel={`${focusTitle}: ${t('usage.board.charts.showValues')}`}
+            valuesCollapseLabel={t('usage.board.charts.hideValues')}
+            coordinateFormatter={value => new Date(value).toISOString()}
+            renderBucket={(bucket, visual, _select, renderControl) => {
+              const value = describeHappierSeriesBucket(bucket, t('usage.board.plans.cellUnknown'), {
+                formatCoordinate: value => new Date(value).toISOString(),
+                formatValue: value => `${formatHappierDataValue(value, getPreferredLanguage())}%`,
+              });
+              return <ChartDatum datum={{ label: focusTitle, value }} renderTrigger={interaction =>
+                renderControl({ interaction, accessibilityLabel: `${focusTitle} · ${value}` })}>{visual}</ChartDatum>;
+            }}
+            // The readings are marks on the lines ("30% now", "~60% at reset") and the range is the headline's caption:
+            // no key or summary line under the plot says them again (82E N1, lab p2burn B1).
             showAxis={!tile}
             showScaleValues={!tile}
-            showLegend={!tile}
+            // Scale and limit labels stand beside the plot, so the marks at its trailing end never sit on them.
+            {...(tile ? {} : { scaleGutter: HAPPIER_DATA_METRICS.scaleGutterPx })}
+            showLegend={false}
             {...(axisTicks ? { axisTicks } : {})}
             showReadout={false}
           />
-          {range ? (
-            <Text testID={`${props.testID}.range`} accessibilityLabel={range} style={[styles.quiet, text.detail]}>
-              {range}
-            </Text>
-          ) : null}
-          {earlier && !tile ? (
+          {/* The grey earlier windows need their key; when none is drawn, why is Past cycles' to say. */}
+          {earlier?.status === 'available' && earlier.curves.length > 0 && !tile ? (
             <Text
               testID={`${props.testID}.earlier`}
               accessibilityLabel={earlierCurvesText(earlier)}
@@ -420,29 +541,35 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
             </Text>
           ) : null}
         </View>
-      ) : (
+      ) : !settled ? (
+        // Which window leads is not known until every first read answers: the chart's room, not a "no pace" claim.
+        <UsageBodyReading testID={`${props.testID}.reading`} shape={{ kind: 'chart', plotPx: stacked ? 120 : 150 }}
+          waitingOn={{ slice: props.slice, sources: ['quota'] }} />
+      ) : !onlyUnread ? (
         <UsageBodyInsufficient
           testID={`${props.testID}.noPace`}
           replacesContent={rows.length === 0}
           title={t('usage.board.plans.noPaceAnywhere')}
           reason={t('usage.board.plans.noPaceAnywhereReason')}
         />
-      )}
+      ) : null}
+      {!tile && props.query.granularity !== 'hour' ? <UsageDailyQuotaHistory accounts={projection.accounts} nameOf={nameOf}
+        testID={`${props.testID}.dailyHistory`} /> : null}
       {rows.length ? <UsagePlanDisclosure testID={`${props.testID}.reported`}
         title={t('usage.board.plans.reportedWindows', { count: rows.length })}>
       {!tile && focus && paced.length > 1 ? (
         <View style={styles.multiples} testID={`${props.testID}.multiples`} accessibilityRole="list">
           {paced.map((entry) => (
-            <SmallMultiple
+            <SmallMultipleControl
               key={entry.window.key}
-              entry={entry}
-              name={nameOf(entry.account)}
+              window={entry.window}
+              accountName={nameOf(entry.account).title}
               selected={entry.window.key === focus.window.key}
-              nowMs={nowMs}
+              renderedAtMs={projectionNowMs}
               color={accent}
               basis={stacked ? '47%' : '31%'}
-              onPick={selectWindow}
-              testID={`${props.testID}.multiple.${entry.account.accountId}.${entry.window.meterId}`}
+              onPick={chooseWindow}
+              controlId={`${props.testID}.multiple.${entry.account.accountId}.${entry.window.meterId}`}
             />
           ))}
         </View>
@@ -452,37 +579,18 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
           {rows.map((row) => (
             <ProjectionRow
               key={row.window.key}
-              name={row.name}
+              accountName={row.name.title}
               window={row.window}
-              nowMs={nowMs}
-              stacked={stacked}
+              staleAtMs={projectionReading.staleByWindow[row.window.key] ?? null}
+              renderedAtMs={projectionNowMs}
+              stacked={rowsStacked}
               testID={`${props.testID}.window.${row.account.accountId}.${row.window.meterId}`}
             />
           ))}
         </UsageMeterStack>
       )}
-      </UsagePlanDisclosure> : null}
-      {unreported.length ? <UsagePlanDisclosure testID={`${props.testID}.unreported`}
-        title={t('usage.board.plans.unreportedWindows', { count: unreported.length })}>
-        <UsageMeterStack testID={`${props.testID}.unreported.windows`}>
-          {unreported.map(row => <ProjectionRow key={row.window.key} name={row.name}
-            window={row.window} nowMs={nowMs} stacked={stacked}
-            testID={`${props.testID}.window.${row.account.accountId}.${row.window.meterId}`} />)}
-        </UsageMeterStack>
-      </UsagePlanDisclosure> : null}
-      {!tile && focus && focusName ? (
-        <UsagePlanDisclosure
-          testID={`${props.testID}.pastCycles`}
-          title={t('usage.board.plans.pastCyclesTitle')}
-          meta={focusTitle}
-        >
-          <PastCycles account={focus.account} window={focus.window} nowMs={nowMs} testID={`${props.testID}.pastCycles`} />
-        </UsagePlanDisclosure>
-      ) : null}
-      {depletingNote}
-      {targetNote ? (
-        <Text style={[styles.targetNote, text.detail]} testID={`${props.testID}.target`}>{targetNote}</Text>
-      ) : null}
+      {sharedStale ? <Text testID={`${props.testID}.sharedStale`} style={[styles.quiet, text.detail]}>{sharedStale}</Text> : null}
+      {/* The key explains the rows' pace marks, so it opens with them. */}
       {tile || !rows.some(row => row.window.pace) ? null : (
         <UsagePlanLegend
           testID={`${props.testID}.legend`}
@@ -492,8 +600,31 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
           ]}
         />
       )}
-      <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
-        onRetry={props.model.refresh} testID={`${props.testID}.state`} />
+      </UsagePlanDisclosure> : null}
+      {unreported.length ? <UsagePlanDisclosure testID={`${props.testID}.unreported`}
+        title={t('usage.board.plans.unreportedWindows', { count: unreported.length })}>
+        <UsageMeterStack testID={`${props.testID}.unreported.windows`}>
+          {unreported.map(row => <ProjectionRow key={row.window.key} accountName={row.name.title}
+            window={row.window} staleAtMs={projectionReading.staleByWindow[row.window.key] ?? null} renderedAtMs={projectionNowMs} stacked={rowsStacked}
+            testID={`${props.testID}.window.${row.account.accountId}.${row.window.meterId}`} />)}
+        </UsageMeterStack>
+      </UsagePlanDisclosure> : null}
+      {!tile && focus && focusName ? (
+        <UsagePlanDisclosure loadExactHistory
+          testID={`${props.testID}.pastCycles`}
+          title={t('usage.board.plans.pastCyclesTitle')}
+          meta={focusTitle}
+        >
+          <PastCycles account={focus.account} window={focus.window} nowMs={projectionNowMs} testID={`${props.testID}.pastCycles`} />
+        </UsagePlanDisclosure>
+      ) : null}
+      {focus && pace && focus.window.key === depletingKey ? null : depletingNote}
+      {targetNote ? (
+        <Text style={[styles.targetNote, text.detail]} testID={`${props.testID}.target`}>{targetNote}</Text>
+      ) : null}
+      <UsagePlanAccountStates accounts={accounts} nameOf={nameOf} slice={props.slice}
+        onRetry={props.model.refresh} testID={`${props.testID}.state`} replacesContent={onlyUnread}
+        promise={t('usage.board.plans.projectionsNoneConnected')} />
     </View>
   );
 }
@@ -502,71 +633,76 @@ export function UsageProjectionsWidget(props: UsageBodyProps) {
  * Where this pace lands, said once: the share used at the reset, or the time it runs out. It is always
  * an estimate and says how many readings it stands on; only "runs out before the reset" is red.
  */
-function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: number; testID: string }>) {
-  const { theme } = useUnistyles();
+function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: number; range: string | null; exactRange: string | null; testID: string }>) {
   const chartTheme = useUsagePluginTheme();
   const text = usePlanText();
+  const statement = planWindowStatement(props.window, props.nowMs);
+  if (statement.kind === 'used_up') {
+    return <HappierDataMetric testID={props.testID} theme={chartTheme} size="stat"
+      label={t('usage.board.plans.cellUsedUp')} showLabel
+      value={props.window.resetAtMs === null ? t('usage.board.plans.cellUsedUp')
+        : t('usage.board.plans.excludedBack', { time: formatMoment(props.window.resetAtMs, props.nowMs) })} />;
+  }
   const pace = props.window.pace!;
-  const basis = [
-    t('usage.board.plans.estimatedFrom', { count: pace.sampleCount }),
+  // One caption under the figure: the spread of the paces seen (which already counts its readings) or the reading
+  // count, then the reset. The range used to be a line of its own under the chart (82E N1).
+  const basisOf = (range: string | null) => [
+    range ?? t('usage.board.plans.estimatedFrom', { count: pace.sampleCount }),
     pace.qualification === 'estimated' ? t('usage.board.plans.projectionProviderEstimate') : null,
     props.window.resetAtMs !== null
-      ? t('usage.board.plans.capacityResets', { time: formatPlanMoment(props.window.resetAtMs, props.nowMs) })
+      ? t('usage.board.plans.capacityResets', { time: formatMoment(props.window.resetAtMs, props.nowMs) })
       : null,
   ].filter(Boolean).join(' · ');
+  const basis = basisOf(props.range);
+  const exactBasis = basisOf(props.exactRange ?? props.range);
   const runsOut = pace.depletesAtMs !== null;
+  const projectedPercent = Math.round(pace.projectedUsedFraction * 100);
+  const value = runsOut ? formatMoment(pace.depletesAtMs!, props.nowMs) : `~${projectedPercent}%`;
+  const label = t(runsOut ? 'usage.board.plans.projectionRunsOutLabel' : 'usage.board.plans.projectionUsedAtReset');
+  const exact = runsOut ? new Intl.DateTimeFormat(getPreferredLanguage(), { dateStyle: 'full', timeStyle: 'long' }).format(pace.depletesAtMs!)
+    : formatHappierDataExactShare(pace.projectedUsedFraction, getPreferredLanguage());
+  const hasExactTooltip = runsOut || exact !== `${projectedPercent}%` || exactBasis !== basis;
+  // "~60% at reset" reads as one phrase beside the figure (lab p2burn B1); a run-out time keeps its label above it.
+  const figure = <HappierDataMetric testID={props.testID} theme={chartTheme} size="stat"
+    label={label} value={runsOut ? value : projectedPercent}
+    // When this pace runs out the time is the headline, in the failed ink (lab p2burn B2); its caption says the reset.
+    {...(runsOut ? { showLabel: true, tone: 'danger' as const } : { valueFormatter: () => value, unit: t('usage.board.plans.burnAtReset') })}
+    caption={basis} decorative={hasExactTooltip} />;
   return (
     <View style={styles.headline}>
-      <HappierDataMetric
-        testID={props.testID}
-        theme={chartTheme}
-        size="stat"
-        label={runsOut ? t('usage.board.plans.projectionRunsOutLabel') : t('usage.board.plans.projectionUsedAtReset')}
-        value={runsOut ? formatPlanMoment(pace.depletesAtMs!, props.nowMs) : Math.round(pace.projectedUsedFraction * 100)}
-        {...(runsOut ? {} : { valueFormatter: (value: number) => `~${value}%` })}
-        showLabel
-        caption={basis}
-      />
-      {runsOut ? (
-        <View style={styles.paceNote}>
-          <Icon name="warning" size={13} color={theme.colors.state.danger.foreground} />
-          <Text style={[styles.paceNoteText, text.detail]}>{t('usage.board.plans.projectionBeforeReset')}</Text>
-        </View>
-      ) : null}
+      {hasExactTooltip ? <>
+        <Text style={visuallyHiddenStyle}>{[value, label, basis].filter(Boolean).join(' · ')}</Text>
+        <ChartDatum testID={`${props.testID}.detail`} datum={{ keyboard: false, label: props.window.label, value: exact, subtitle: exactBasis }}>{figure}</ChartDatum>
+      </> : figure}
     </View>
   );
 }
 
 /** One window's own burn-up at tile size; pressing it makes it the charted window. */
-function SmallMultiple(
+const SmallMultipleControl = React.memo(function SmallMultipleControl(
   props: Readonly<{
-    entry: Focus;
-    name: UsagePlanAccountName;
+    window: UsagePlanWindow;
+    accountName: string;
     selected: boolean;
-    nowMs: number;
+    renderedAtMs: number;
     color: string;
     basis: `${number}%`;
     onPick: (key: string) => void;
-    testID: string;
+    controlId: string;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const chartTheme = useUsagePluginTheme();
   const text = usePlanText();
-  const { entry, nowMs, color } = props;
-  const title = `${props.name.title} · ${entry.window.label}`;
-  const statement = planWindowStatement(entry.window, nowMs);
-  const series = React.useMemo(
-    () => buildBurnUp(entry, nowMs, { observed: t('usage.board.plans.burnObserved'), projected: t('usage.board.plans.burnProjected') },
-      { line: color, range: color }),
-    [entry, nowMs, color],
-  );
-  const key = entry.window.key;
+  const { window } = props;
+  const nowMs = Date.now();
+  const title = `${props.accountName} · ${window.label}`;
+  const statement = planWindowStatement(window, nowMs);
+  const key = window.key;
   const onPick = props.onPick;
   const pick = React.useCallback(() => onPick(key), [onPick, key]);
   return (
     <HappierPressable
-      testID={props.testID}
+      testID={props.controlId}
       onPress={pick}
       accessibilityRole="button"
       accessibilityLabel={[title, statement.text].join(', ')}
@@ -581,19 +717,7 @@ function SmallMultiple(
       <Text style={[props.selected ? styles.chartTitle : styles.multipleTitle, text.detail]} numberOfLines={1}>
         {title}
       </Text>
-      <BurnUpChart
-        theme={chartTheme}
-        size="tile"
-        label={title}
-        series={series}
-        minimumMaximum={100}
-        valueFormatter={(value) => `${Math.round(value)}%`}
-        unknownLabel="—"
-        summary={statement.text}
-        showAxis={false}
-        showLegend={false}
-        showReadout={false}
-      />
+      <SmallMultiple window={window} title={title} renderedAtMs={props.renderedAtMs} color={props.color} testID={props.controlId} />
       <Text
         style={[styles.quiet, text.detail, statement.tone === 'warning' ? styles.danger : null]}
         numberOfLines={1}
@@ -602,7 +726,37 @@ function SmallMultiple(
       </Text>
     </HappierPressable>
   );
-}
+});
+
+// Selection updates the control without resampling the time of an unchanged series.
+const SmallMultiple = React.memo(function SmallMultiple(
+  props: Readonly<{ window: UsagePlanWindow; title: string; renderedAtMs: number; color: string; testID: string }>,
+) {
+  const chartTheme = useUsagePluginTheme();
+  const { window, title, renderedAtMs, color } = props;
+  const series = React.useMemo(
+    () => buildBurnUp(window, renderedAtMs, { observed: t('usage.board.plans.burnObserved'), projected: t('usage.board.plans.burnProjected') },
+      { line: color, range: color }),
+    [window, renderedAtMs, color],
+  );
+  return (
+    <BurnUpChart
+      decorative
+      testID={`${props.testID}.chart`}
+      theme={chartTheme}
+      size="tile"
+      label={title}
+      series={series}
+      minimumMaximum={100}
+      valueFormatter={(value) => `${Math.round(value)}%`}
+      unknownLabel={t('usage.board.plans.cellUnknown')}
+      summary={planWindowStatement(window, renderedAtMs).text}
+      showAxis={false}
+      showLegend={false}
+      showReadout={false}
+    />
+  );
+});
 
 /** The charted window's ended cycles, each row as the B owner recorded it. Mounted only while disclosed. */
 function PastCycles(props: Readonly<{ account: UsagePlanAccount; window: UsagePlanWindow; nowMs: number; testID: string }>) {
@@ -652,8 +806,8 @@ function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number
           t('usage.board.plans.estimatedFrom', { count: value.sampleCount }),
         ].join(' · ')
       : t('usage.board.plans.pastCycleNotMeasured', { reason: planPaceReasonText(value.reason) });
-  return (
-    <View testID={props.testID} style={styles.cycle} accessibilityLabel={`${ended}, ${detail}`}>
+  const visual = (
+    <View testID={props.testID} style={styles.cycle} accessible accessibilityLabel={`${ended}, ${detail}${value.status === 'available' ? ` · ${formatHappierDataExactShare(value.usedFraction, getPreferredLanguage())}` : ''}`}>
       <Text style={[styles.cycleWhen, text.detail]} numberOfLines={1}>
         {ended}
       </Text>
@@ -668,13 +822,18 @@ function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number
       </View>
     </View>
   );
+  const exact = value.status === 'available' ? formatHappierDataExactShare(value.usedFraction, getPreferredLanguage()) : null;
+  return exact !== null && value.status === 'available' && formatPlanPercent(value.usedFraction) !== exact
+    ? <ChartDatum testID={`${props.testID}.detail`} datum={{ keyboard: false, label: ended, value: exact, subtitle: detail }}>{visual}</ChartDatum> : visual;
 }
 
-function ProjectionRow(
+const ProjectionRow = React.memo(function ProjectionRow(
   props: Readonly<{
-    name: UsagePlanAccountName;
+    accountName: string;
     window: UsagePlanWindow;
-    nowMs: number;
+    /** The plans owner's exception: this row's reading is older than the others' (`projectionReading.staleByWindow`). */
+    staleAtMs: number | null;
+    renderedAtMs: number;
     stacked: boolean;
     /** The list says the missing projection once; this row then shows its reset countdown. */
     resetOnly?: boolean;
@@ -682,35 +841,64 @@ function ProjectionRow(
   }>,
 ) {
   const { window } = props;
-  const statement = planWindowStatement(window, props.nowMs);
-  return (
+  // The parent passes its render instant so an ordinary render refreshes this
+  // caption even when the window is unchanged. Expiry renders only this row.
+  const nowMs = Date.now();
+  const statement = planWindowStatement(window, nowMs);
+  const label = `${props.accountName} · ${window.label}`;
+  const text = usePlanText();
+  const expired = window.paceUnavailable === 'stale';
+  const statusText = !props.resetOnly && statement.kind === 'unavailable' || statement.kind === 'used_up' ? statement.text : null;
+  // One kind of fact per row (acceptance 11-22 #40): the column says where this pace lands and nothing else; when the
+  // window resets, and why it has no projection, are its caption.
+  // Used up already says when it comes back; its reset is not said twice.
+  // Freshness is said once for the card; only a row whose reading is older says so, as its meta (82B B3).
+  const caption = [statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs), statusText,
+    props.staleAtMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(props.staleAtMs, nowMs) }) : null]
+    .filter(Boolean).join(' · ');
+  const projection = !expired && statement.kind === 'at_reset' ? statement.text : '';
+  const pace = window.pace;
+  const detail = pace && statement.kind === 'at_reset'
+    ? t('usage.board.plans.projectionAtReset', {
+        percent: formatHappierDataExactShare(pace.projectedRemainingFraction, getPreferredLanguage()),
+      })
+    : statement.text;
+  const visual = (
     <UsageMeterRow
       testID={props.testID}
-      label={`${props.name.title} · ${window.label}`}
+      label={label}
       remainingPct={
         window.remainingFraction === null
           ? null
           : window.remainingFraction * 100
       }
       resetsAt={window.resetAtMs}
-      tone={window.tone}
-      now={props.nowMs}
-      estimated={window.estimated}
+      tone={expired ? 'neutral' : window.tone}
+      now={nowMs}
+      hideRemaining
       size={props.stacked ? 'default' : 'wide'}
       layout={props.stacked ? 'stacked' : 'inline'}
-      {...(props.resetOnly ? {} : { resetText: statement.text })}
-      {...(window.pace
-        ? {
-            pace: {
-              evenPaceRemainingFraction: window.pace.evenPaceRemainingFraction,
-              projectedRemainingFraction:
-                window.pace.projectedRemainingFraction,
-            },
-          }
-        : {})}
+      resetText={projection}
+      depletion="column"
+      pace={window.pace ?? undefined}
     />
   );
-}
+  const row = pace && (statement.kind === 'at_reset' || statement.kind === 'depletes')
+    ? <ChartDatum testID={`${props.testID}.datum`} datum={{ keyboard: false, label, value: detail,
+      subtitle: [t('usage.board.plans.estimatedFrom', { count: pace.sampleCount }),
+        window.resetAtMs === null ? null : formatMoment(window.resetAtMs, nowMs)].filter(Boolean).join(' · ') }}>
+      <View>{visual}</View>
+    </ChartDatum>
+    : visual;
+  // The exact tooltip is pointer-only. Expose one reading for the meter and its caption in either row shape.
+  return <View accessible role="group" accessibilityLabel={[label, statement.kind === 'depletes' ? statement.text : projection, caption].filter(Boolean).join(' · ')}>
+    <View style={styles.windowRow} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      {row}
+      {caption ? <Text testID={props.staleAtMs !== null ? `${props.testID}.freshness` : `${props.testID}.caption`}
+        style={[styles.quiet, text.detail]} numberOfLines={1}>{caption}</Text> : null}
+    </View>
+  </View>;
+});
 
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.space.s16 },
@@ -729,12 +917,13 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
   headline: { gap: theme.space.s4 },
+  windowRow: { gap: theme.space.s2 },
   quiet: {
     ...Typography.default(),
     color: theme.colors.text.tertiary,
     fontVariant: ['tabular-nums'],
   },
-  danger: { color: theme.colors.state.danger.foreground },
+  danger: { color: theme.colors.state.danger.textForeground },
   multiples: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16, rowGap: 14 },
   multiple: { flexGrow: 1, minWidth: 0, gap: theme.space.s6, borderRadius: theme.borderRadius.sm },
   multipleTitle: { ...Typography.default('medium'), color: theme.colors.text.secondary },
@@ -747,11 +936,5 @@ const styles = StyleSheet.create((theme) => ({
     width: 96,
   },
   cycleBody: { flex: 1, minWidth: 0, gap: theme.space.s4 },
-  paceNote: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
-  paceNoteText: {
-    ...Typography.default('medium'),
-    color: theme.colors.state.danger.foreground,
-    flexShrink: 1,
-  },
   targetNote: { ...Typography.default(), color: theme.colors.text.secondary },
 }));

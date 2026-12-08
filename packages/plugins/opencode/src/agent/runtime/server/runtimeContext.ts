@@ -6,6 +6,7 @@ import type {
   AgentSessionOpenRequest,
   AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentNativeLaunchQualifier, ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
   InteractionTransientApprovalAuthorRequestV1,
@@ -43,7 +44,7 @@ type OpenCodeWorkStateSnapshot = Readonly<{
 export type { OpenCodeSystemToolResolver } from './managedServerDialect.js';
 
 export type OpenCodeRuntimeContext = Readonly<{
-  exec: Readonly<{ systemTools: OpenCodeSystemToolResolver }>;
+  exec: Readonly<{ systemTools: OpenCodeSystemToolResolver; run?: ExecService['run'] }>;
   logger: Readonly<{
     debug(message: string, fields?: Readonly<Record<string, unknown>>): void;
     info(message: string, fields?: Readonly<Record<string, unknown>>): void;
@@ -57,6 +58,7 @@ export type OpenCodeRuntimeContext = Readonly<{
   config: Readonly<{ values: Readonly<Record<string, unknown>> }>;
   env: Readonly<{ list(): Readonly<Record<string, string>> }>;
   managedServices: ManagedServices;
+  nativeLaunch?: AgentNativeLaunchQualifier;
   ui: Pick<AgentRuntimeContext['services']['interactions'], 'askQuestions'>;
   sessions: Readonly<{
     current: Readonly<{
@@ -174,11 +176,12 @@ export function createOpenCodeRuntimeContext(
   workStateService?: AgentSessionRuntimeContext['workState'],
   subagentsService?: AgentSessionRuntimeContext['session']['services']['subagents'],
   transcriptsService?: AgentSessionRuntimeContext['session']['services']['transcripts'],
+  nativeLaunch?: AgentNativeLaunchQualifier,
 ): OpenCodeRuntimeContext {
   const environment = request.launchEnvironment?.values ?? {};
   const workState = workStateService?.publisher('opencode-todos') ?? null;
   return {
-    exec: { systemTools: context.services.exec.systemTools },
+    exec: context.services.exec,
     logger: {
       debug: (message, fields) => context.services.logger.debug(
         message,
@@ -204,6 +207,7 @@ export function createOpenCodeRuntimeContext(
     config: { values: environment },
     env: { list: () => environment },
     managedServices: context.services.managedServices,
+    ...(nativeLaunch ? { nativeLaunch } : {}),
     ui: {
       askQuestions: (questions, options) =>
         context.services.interactions.askQuestions(questions, options),

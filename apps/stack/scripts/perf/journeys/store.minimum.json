@@ -1,0 +1,68 @@
+{
+  "basis": "Cut 91 small Store Discover after its first Account activation, with on-page Provider, MCP, Skill and Agent rows. One READ per displayed unit. Byte limits are the larger legitimate paired request plus decoded response for that unit; no count margin.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "installation-presentation",
+      "consumer": "Plugin Availability materialization reader",
+      "reason": "feature",
+      "why": "Read the retained Account\u2019s plugin status for visible rows once when absent.",
+      "http": [
+        {
+          "endpoint": "POST /v1/plugins/availability/materializations/read",
+          "count": 1,
+          "bytes": 896
+        }
+      ]
+    },
+    {
+      "id": "discover-sources",
+      "consumer": "Store Discover registry source readiness",
+      "reason": "feature",
+      "why": "Read the retained source descriptors once for the catalog shown on Discover.",
+      "http": [
+        {
+          "endpoint": "GET /v1/account/entity-rows/prompt-library/registry-sources",
+          "count": 1,
+          "bytes": 228
+        }
+      ]
+    },
+    {
+      "id": "visible-added-status",
+      "consumer": "StoreDirectory useProviderAdded, useMcpAdded and useSkillAdded",
+      "reason": "feature",
+      "why": "Read each actually displayed kind\u2019s Account state once for its Add or Added affordance.",
+      "http": [
+        {
+          "endpoint": "GET /v1/account/entity-rows/provider-connections",
+          "count": 1,
+          "bytes": 416
+        },
+        {
+          "endpoint": "GET /v1/account/entity-rows/prompt-library",
+          "count": 1,
+          "bytes": 2061
+        },
+        {
+          "endpoint": "GET /v1/account/entity-rows/mcp",
+          "count": 1,
+          "bytes": 172
+        }
+      ]
+    },
+    {
+      "id": "installed-skill-membership",
+      "consumer": "StoreDirectory useSkillAdded via the skills.list Action",
+      "reason": "feature",
+      "why": "Read installed Skill Artifact membership once to distinguish Add from Added. Prompt Library organization rows do not hold those installed Skill identities.",
+      "http": [
+        {
+          "endpoint": "GET /v1/artifacts",
+          "count": 1,
+          "bytes": 36
+        }
+      ]
+    }
+  ]
+}

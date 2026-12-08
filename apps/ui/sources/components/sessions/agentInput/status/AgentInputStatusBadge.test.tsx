@@ -60,12 +60,30 @@ describe('AgentInputStatusBadge', () => {
                 backgroundColor: expect.anything(),
                 borderColor: expect.anything(),
             }));
-            expect(screen.find((node) => node.props.chrome === 'plain')).toBeTruthy();
+            const painted = screen.findAllByType('View').map(node => flattenStyle(node.props.style).backgroundColor)
+                .filter(color => typeof color === 'string' && color !== 'transparent');
+            expect(painted).toEqual([]);
 
             badge?.props.onPress?.();
             expect(onPress).toHaveBeenCalledTimes(1);
         } finally {
             consoleError.mockRestore();
+        }
+    });
+    it('shows the popover caret only on a prominent badge that opens one', async () => {
+        const { AgentInputStatusBadge } = await import('./AgentInputStatusBadge');
+        const renderPopover = () => null;
+        const cases = [
+            { emphasis: 'prominent' as const, renderPopover, caret: true },
+            { emphasis: 'quiet' as const, renderPopover, caret: false },
+            { emphasis: 'prominent' as const, renderPopover: undefined, caret: false },
+        ];
+        for (const entry of cases) {
+            const screen = await renderScreen(
+                <AgentInputStatusBadge key="usage" label="Usage limit reached" testID="usage-badge" tone="warning"
+                    emphasis={entry.emphasis} renderPopover={entry.renderPopover} onPress={() => {}} />,
+            );
+            expect(Boolean(screen.findByTestId('usage-badge:caret')), `${entry.emphasis} ${entry.renderPopover ? 'popover' : 'plain'}`).toBe(entry.caret);
         }
     });
     it('keeps a warning badge amber on a glass composer, as it is on an opaque one', async () => {
@@ -85,5 +103,20 @@ describe('AgentInputStatusBadge', () => {
         // The state tint is the badge's meaning, not a surface fill: a glass plane must not repaint it as
         // its neutral inner coat (the light amber turned grey on the glass New Session composer).
         expect(fills).toEqual([theme.colors.state.warning.background, theme.colors.state.warning.background]);
+    });
+    it('draws the fact that needs the person in the attention ink and the rest in the badge ink', async () => {
+        const { AgentInputStatusBadge } = await import('./AgentInputStatusBadge');
+        const { useUnistyles } = await import('react-native-unistyles');
+        const { theme } = useUnistyles();
+        const screen = await renderScreen(
+            <AgentInputStatusBadge key="work" label="2 need you · 2 still working" emphasis="quiet"
+                labelSegments={[{ text: '2 need you', attention: true }, '2 still working']} />,
+        );
+        // The host text node that draws the fact (the plain facts follow their separator in the label's own text).
+        const inkOf = (text: string) => flattenStyle(screen.find(node => typeof node.type === 'string'
+            && React.Children.toArray(node.props.children).some(child => typeof child === 'string' && child.endsWith(text)))
+            ?.props.style).color;
+        expect(inkOf('2 need you')).toBe(theme.colors.state.attention.textForeground);
+        expect(inkOf('2 still working')).not.toBe(theme.colors.state.attention.textForeground);
     });
 });

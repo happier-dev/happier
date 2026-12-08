@@ -1,0 +1,137 @@
+import { randomUUID } from 'node:crypto';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import type { Finding } from './checks.js';
+import type { Page } from './crawler.js';
+import { httpUrl, integer, readSite, saveSiteKeywordAttachment, text, type Site } from './sites.js';
+
+const closed = { policy: 'closed' } as const;
+const source = defineProtocolUnion([defineProtocolLiteral('manual'), defineProtocolLiteral('gsc'), defineProtocolLiteral('bing'),
+    defineProtocolLiteral('dataforseo'), defineProtocolLiteral('agent')]);
+const term = defineProtocolObject({
+    id: text, keyword: text, cluster: text.optional(), priority: integer, notes: text.optional(), source,
+}, closed);
+const fields = { name: text, terms: defineProtocolArray(term) };
+export const keywordLists = defineAccountCollection({
+    id: 'keyword-lists', schemaVersion: 1, rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
+    schema: defineProtocolObject({ id: text, ...fields }, closed),
+});
+const mapping = defineProtocolObject({ termId: text, targetUrl: text }, closed);
+export const listKeywordsInput = defineProtocolObject({ siteId: text.optional(), cursor: text.optional() }, closed);
+export const saveKeywordsInput = defineProtocolObject({ ...fields, listId: text.optional(), siteId: text.optional(),
+    targets: defineProtocolArray(mapping).optional() }, closed);
+export const removeKeywordsInput = defineProtocolObject({ listId: text }, closed);
+
+function collection(context: PluginInvocationContext) {
+    return requireAccountStorage(context, { code: 'seo_account_storage_unavailable', message: 'Account storage is unavailable.' }).collection(keywordLists);
+}
+
+export async function listKeywords(input: ReturnType<typeof listKeywordsInput.parse>, context: PluginInvocationContext) {
+    if (!input.siteId) {
+        const store = collection(context);
+        const { signal } = context;
+        const { rows, nextCursor } = await store.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: input.cursor }, { signal });
+        return { items: rows.map(row => row.value), nextCursor: nextCursor ?? null };
+    }
+    const { value: site } = await readSite(input.siteId, context);
+    return { items: await readAttachedKeywordLists(site, context), nextCursor: null };
+}
+
+export async function readAttachedKeywordLists(site: Site, context: PluginInvocationContext) {
+    const store = collection(context);
+    const { signal } = context;
+    const items = await Promise.all((site.keywordAttachments ?? []).map(async attachment => {
+        const row = await store.get(attachment.listId, { signal });
+        if (!row) return null;
+        const targets = new Map(attachment.targets.map(target => [target.termId, target.targetUrl]));
+        return { ...row.value, terms: row.value.terms.map(item => ({ ...item, targetUrl: targets.get(item.id) ?? null })) };
+    }));
+    return items.filter(item => item !== null);
+}
+
+export async function saveKeywords(input: ReturnType<typeof saveKeywordsInput.parse>, context: PluginInvocationContext) {
+    const store = collection(context);
+    const { signal } = context;
+    const before = input.listId ? await store.get(input.listId, { signal }) : null;
+    if (input.listId && !before) throw new PluginError({ code: 'seo_keyword_list_not_found' });
+    const id = before?.rowId ?? randomUUID();
+    const termIds = new Set(input.terms.map(item => item.id));
+    if (termIds.size !== input.terms.length) throw new PluginError({ code: 'seo_duplicate_keyword_term' });
+    if (input.targets && !input.siteId) throw new PluginError({ code: 'seo_keyword_site_required' });
+    const site = input.siteId ? (await readSite(input.siteId, context)).value : undefined;
+    const seen = new Set<string>();
+    const targets = site && input.targets?.map(({ termId, targetUrl }) => {
+        const url = httpUrl(targetUrl, site.baseUrl);
+        if (!termIds.has(termId) || seen.has(termId) || !url || url.origin !== new URL(site.baseUrl).origin) {
+            throw new PluginError({ code: 'seo_invalid_keyword_target' });
+        }
+        seen.add(termId);
+        return { termId, targetUrl: url.href };
+    });
+    const row = await store.put({ id, name: input.name, terms: input.terms },
+        { expectedRevision: before?.revision ?? 'absent', signal });
+    if (site) await saveSiteKeywordAttachment(site.id, id, targets, context);
+    return { list: row.value };
+}
+
+export async function removeKeywords({ listId }: ReturnType<typeof removeKeywordsInput.parse>, context: PluginInvocationContext) {
+    const store = collection(context);
+    const { signal } = context;
+    const row = await store.get(listId, { signal });
+    if (row) await store.delete(listId, { expectedRevision: row.revision, signal });
+    return { removed: Boolean(row) };
+}
+
+const normalizePhrase = (phrase: string) => phrase.trim().replace(/\s+/gu, ' ')
+    .replace(/[\u2018\u2019]/gu, "'").replace(/[\u201C\u201D]/gu, '"').toLowerCase();
+export async function auditKeywordTargets(siteId: string, pages: readonly Page[], context: PluginInvocationContext) {
+    const result = await listKeywords({ siteId }, context);
+    const byUrl = new Map(pages.map(page => [page.url, page]));
+    const targets = new Map<string, { keyword: string; priority: number }>();
+    for (const list of result.items) for (const term of list.terms) {
+        if (!('targetUrl' in term) || typeof term.targetUrl !== 'string') continue;
+        const previous = targets.get(term.targetUrl);
+        if (!previous || term.priority > previous.priority || term.priority === previous.priority && term.keyword < previous.keyword) {
+            targets.set(term.targetUrl, term);
+        }
+    }
+    const findings: Finding[] = [];
+    for (const [url, { keyword }] of targets) {
+        const page = byUrl.get(url);
+        if (!page?.analysis) {
+            findings.push({ kind: 'review', severity: 'Info', code: 'target_keyword_unobserved',
+                message: 'The pinned target has no observed HTML in this crawl.', urls: [url] });
+            continue;
+        }
+        const phrase = normalizePhrase(keyword);
+        const missing = (['title', 'h1', 'metaDescription'] as const).filter(field => !normalizePhrase(page[field] ?? '').includes(phrase));
+        if (missing.length) findings.push({ kind: 'review', severity: 'Warning', code: 'target_keyword_missing',
+            message: 'The target keyword is missing from: ' + missing.join(', '), urls: [url] });
+    }
+    return findings;
+}
+
+export function keywordCannibalization(rows: readonly { keyword: string; url: string; impressions: number }[], tracked: ReadonlySet<string>) {
+    const queries = new Map<string, Map<string, number>>();
+    for (const { keyword, url, impressions } of rows) {
+        if (impressions <= 0) continue;
+        const key = normalizePhrase(keyword);
+        const group = queries.get(key) ?? new Map<string, number>();
+        group.set(url, Math.max(group.get(url) ?? 0, impressions));
+        queries.set(key, group);
+    }
+    return [...queries].flatMap(([keyword, group]) => {
+        const sum = [...group.values()].reduce((total, impressions) => total + impressions, 0);
+        const urls = [...group].filter(([, impressions]) => tracked.has(keyword) || impressions * 10 >= sum).map(([url]) => url);
+        if (urls.length < 2 || !tracked.has(keyword) && [...group.values()].some(impressions => impressions * 5 > sum * 4)) return [];
+        return [{ kind: 'review' as const, severity: 'Info' as const, code: 'gsc_keyword_cannibalization',
+            message: 'Multiple pages share search impressions for "' + keyword.slice(0, 200) + '".', urls }];
+    });
+}
+
+export async function trackedKeywords(siteId: string, context: PluginInvocationContext) {
+    const { items } = await listKeywords({ siteId }, context);
+    return new Set(items.flatMap(list => list.terms.map(item => normalizePhrase(item.keyword))));
+}

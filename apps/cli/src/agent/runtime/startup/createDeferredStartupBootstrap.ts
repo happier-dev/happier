@@ -30,10 +30,12 @@ type DeferredStartupBootstrapDeps = Readonly<{
 
 export type DeferredStartupSessionClientOptions = Pick<
     ApiSessionClientOptions,
+    | 'workingDirectory'
     | 'initialRegisteredSessionStateFieldMutations'
     | 'durableMutationDeliveryInitiallyActive'
     | 'transformSessionInputBeforeCommit'
     | 'afterComposerAttachmentMessageAccepted'
+    | 'pendingMessageComposerAdmissionControls'
     | 'machineAdmissionTransport'
 >;
 
@@ -41,7 +43,7 @@ export type DeferredStartupBackendApi = Omit<Pick<ApiClient, 'getOrCreateSession
     sessionSyncClient: (
         session: Parameters<ApiClient['sessionSyncClient']>[0],
         options?: DeferredStartupSessionClientOptions,
-    ) => ApiSessionClient;
+    ) => ApiSessionClient | Promise<ApiSessionClient>;
 }>;
 
 export type DeferredStartupBackendApiContextInitializer = (
@@ -50,6 +52,7 @@ export type DeferredStartupBackendApiContextInitializer = (
         machineMetadata: MachineMetadata;
         missingMachineIdMessage?: string;
         skipMachineRegistration?: boolean;
+        admittedMachineId?: string;
     }>,
 ) => Promise<Readonly<{
     api: DeferredStartupBackendApi;
@@ -110,6 +113,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
     credentials: StoredCredentials;
     startedBy: 'terminal' | 'daemon';
     initialMachineId: string;
+    admittedMachineId?: string;
     machineMetadata: MachineMetadata;
     missingMachineIdMessage?: string;
     sessionTag: string;
@@ -136,6 +140,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
     createInitialRegisteredSessionStateFieldMutations?: DeferredStartupRegisteredStateMutationFactory;
     transformSessionInputBeforeCommit?: ApiSessionClientOptions['transformSessionInputBeforeCommit'];
     afterComposerAttachmentMessageAccepted?: ApiSessionClientOptions['afterComposerAttachmentMessageAccepted'];
+    createPendingMessageComposerAdmissionControls?: (sessionId: string) => ApiSessionClientOptions['pendingMessageComposerAdmissionControls'];
     machineAdmissionTransport?: ApiSessionClientOptions['machineAdmissionTransport'];
     /**
      * Alternate admitted API context for a runtime that must not initialize an
@@ -210,6 +215,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
                     machineMetadata: params.machineMetadata,
                     missingMachineIdMessage: params.missingMachineIdMessage,
                     skipMachineRegistration: params.startedBy === 'daemon',
+                    admittedMachineId: params.admittedMachineId,
                 }),
                 backgroundController.signal,
             );
@@ -219,12 +225,13 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
             pushSenderRef.current = initializedApiContext.api.push();
             const runtimeSessionApi: Pick<
                 ApiClient,
-                'getOrCreateSession' | 'sessionSyncClient'
-            > = {
+                'getOrCreateSession'
+            > & Pick<DeferredStartupBackendApi, 'sessionSyncClient'> = {
                 getOrCreateSession: (options) =>
                     initializedApiContext.api.getOrCreateSession(options),
-                sessionSyncClient: (sessionRow) =>
+                sessionSyncClient: (sessionRow, options) =>
                     initializedApiContext.api.sessionSyncClient(sessionRow, {
+                        ...options,
                         initialRegisteredSessionStateFieldMutations:
                             params.createInitialRegisteredSessionStateFieldMutations?.(
                                 sessionRow.id,
@@ -234,6 +241,8 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
                             params.transformSessionInputBeforeCommit,
                         afterComposerAttachmentMessageAccepted:
                             params.afterComposerAttachmentMessageAccepted,
+                        pendingMessageComposerAdmissionControls:
+                            params.createPendingMessageComposerAdmissionControls?.(sessionRow.id),
                         machineAdmissionTransport:
                             params.machineAdmissionTransport,
                     }),

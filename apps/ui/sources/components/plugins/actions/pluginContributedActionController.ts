@@ -1,15 +1,19 @@
 import { DaemonPluginHostPresentedComposerCurrentIntentV1Schema, type DaemonPluginHostPresentedComposerCurrentIntentV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
-import { PluginActionPlacementV2Schema, PluginActionScopeV2Schema, resolveDeclaredInputLeaves, type PluginActionPlacementV2, type PluginActionScopeV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { PluginActionPlacementV2Schema, PluginActionScopeV2Schema, type PluginActionExecutionV2, type PluginActionPlacementV2, type PluginActionScopeV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginContributionIdentityV1Schema, buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import type { DaemonPluginActionFormConnectedAccountOption } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import { InputHintsSchema as ActionInputHintsSchema, type InputHints as ActionInputHints } from '@happier-dev/protocol/inputs/inputFields';
+import { InputHintsSchema as ActionInputHintsSchema, isSameInputOptionValue, type InputHints as ActionInputHints } from '@happier-dev/protocol/inputs/inputFields';
+import { seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { readActionSessionTargetOperands, replaceActionSessionTargetField, validateActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import {
     PluginUiJsonValueV1Schema,
+    reconstructPluginUiSelectedActionInput,
     type CurrentUiContextSnapshotV1,
     type PluginUiSelectedActionInputForReconstructionV1,
     type PluginUiTargetedContributionOperationV1,
@@ -26,6 +30,7 @@ import type {
 import {
     resolvePluginUiClientActionRegistration,
 } from '@/components/plugins/reactNative/clientExecutableContributions';
+import { readPluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import {
     type DispatchPluginSurfaceActionInput,
     type PluginSurfaceActionDispatchOutcome,
@@ -33,6 +38,11 @@ import {
     type PluginSurfaceHostPresentedActionInvocation,
 } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
+import { projectPluginActionFailure } from '@/components/plugins/surfaces/actionFailure';
+import { storage } from '@/sync/domains/state/storageStore';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import type { PopoverAnchor } from '@/components/ui/popover';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import {
     machinePluginActionFormConnectedAccountOptionsResolve,
@@ -50,12 +60,47 @@ import {
 } from '@/sync/domains/plugins/ui/projection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { getPreferredLanguage } from '@/text';
+import { createPluginLocalizedTextResolver, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 
 import {
     createActionInputForm,
     type ActionInputForm,
     type ActionInputFormSubmitOutcome,
 } from './actionInputForm';
+import { comparePluginContributedActionDescriptors } from './pluginContributedActionPresentation';
+import { declaredHostInputFieldAdmitsValue, draftMatchesDeclaredNonSecretFields } from './actionInputDraftValidation';
+export { comparePluginContributedActionDescriptors } from './pluginContributedActionPresentation';
+
+const executeRowAction = createFrontDoorActionExecute();
+
+function isSessionRowPlacement(snapshot: PluginContributedActionCurrentSnapshot,
+    placement: PluginActionPlacementV2 | undefined, scope: PluginActionScopeV2 | undefined): boolean {
+    return snapshot.host.sessionRow === true && scope === 'session' && (placement === 'rowAction' || placement === 'contextMenu');
+}
+
+function readSessionRowAddress(snapshot: PluginContributedActionCurrentSnapshot) {
+    const { serverId, sessionId, accountLifetime } = snapshot.host;
+    return serverId && sessionId && accountLifetime?.isCurrent()
+        && areServerProfileIdentifiersEquivalent(serverId, accountLifetime.scope.serverId)
+        ? { serverId: accountLifetime.scope.serverId, sessionId } : null;
+}
+
+/** Only initial intent is seeded; an edited operand must still match the row at dispatch. */
+function seedSessionRowInput(snapshot: PluginContributedActionCurrentSnapshot,
+    identity: PluginContributedActionDescriptor['identity'], input: Readonly<Record<string, unknown>>) {
+    const address = readSessionRowAddress(snapshot);
+    const declaration = snapshot.resolveContributedAction?.(identity)?.sessionTarget;
+    if (!address || !declaration) return input;
+    const operands = readActionSessionTargetOperands(input, declaration.field);
+    if (operands.length === 1) return replaceActionSessionTargetField(input, operands[0]!.field, address.sessionId);
+    // A wildcard names existing array slots, not a new array grammar. Forms
+    // retain their declared defaults; final admission requires one exact slot.
+    return declaration.field.includes('*') ? input : writeInputPath(input, declaration.field, address.sessionId);
+}
 
 /**
  * This controller adds only its local action identity around Protocol's
@@ -85,6 +130,52 @@ function projectResolvedConnectedAccountOptions(
     };
 }
 
+type NativeCredentialFormChoice = Readonly<{
+    fieldPath: string;
+    nativeServicePath: string;
+    service: Readonly<{ pluginId: string; localId: string }>;
+}>;
+type ResolvedCredentialFormHints = Readonly<{
+    inputHints: ActionInputHints;
+    nativeChoices: readonly NativeCredentialFormChoice[];
+    /** One field's choices came from the person's Connected Accounts. */
+    choosesConnectedAccount?: true;
+}>;
+
+function presentResolvedCredentialFormHints(hints: ResolvedCredentialFormHints) {
+    return {
+        inputHints: hints.inputHints,
+        ...(hints.choosesConnectedAccount ? { choosesConnectedAccount: true as const } : {}),
+    };
+}
+
+function readExactConnectedAccountSelection(value: unknown, fieldPath: string, hints: ResolvedCredentialFormHints) {
+    const ref = ConnectedAccountActionFormSelectionV1Schema.safeParse(value);
+    if (!ref.success) return null;
+    const option = hints.inputHints.fields.find((field) => field.path === fieldPath)?.options?.find((candidate) => (
+        isSameInputOptionValue(candidate.value, ref.data)
+    ));
+    return { ref: ref.data, option };
+}
+
+function resolveNativeCredentialFormInput(candidate: Readonly<Record<string, unknown>>, choices: readonly NativeCredentialFormChoice[]) {
+    let input = candidate;
+    for (const fieldPath of new Set(choices.map(choice => choice.fieldPath))) {
+        const selected = PluginContributionIdentityV1Schema.safeParse(readPath(candidate, fieldPath));
+        if (!selected.success) continue;
+        const choice = choices.find(option => option.fieldPath === fieldPath
+            && option.service.pluginId === selected.data.pluginId && option.service.localId === selected.data.localId);
+        if (!choice) return null;
+        input = writeInputPath(deletePath(input, fieldPath), choice.nativeServicePath, choice.service);
+    }
+    return input;
+}
+
+function readNativeCredentialFormChoices(fieldPath: string, options: readonly DaemonPluginActionFormConnectedAccountOption[]): readonly NativeCredentialFormChoice[] {
+    return options.flatMap(option => 'nativeServicePath' in option
+        ? [{ fieldPath, nativeServicePath: option.nativeServicePath, service: option.value }] : []);
+}
+
 /**
  * The host facts a concrete UI placement already owns. Action currentness is
  * carried by each projected Action's exact contributor occurrence.
@@ -97,6 +188,8 @@ export type PluginContributedActionHostFacts = Readonly<{
     /** Exact mounted targeted-contribution target; never derived from a contributor. */
     targetPluginId?: string | null;
     sessionId?: string | null;
+    /** Concrete list-row intent; reference forms may borrow the same placement without it. */
+    sessionRow?: true;
     messageActionReference?: MessageActionReferenceV1;
     /**
      * The present-user Composer owner supplies one fresh snapshot only at
@@ -138,6 +231,7 @@ export type PluginContributedActionCurrentSnapshot = Readonly<{
      * never uses it to derive currentness, availability, or execution.
      */
     pluginUiProjection?: PluginUiProjectionModel | null;
+    localize?: PluginLocalizedTextResolver;
     /**
      * Exact current raw V2 Action descriptor lookup. This controller carries
      * it unchanged to the canonical dispatcher; it never derives a target
@@ -150,7 +244,20 @@ export type PluginContributedActionCurrentSnapshot = Readonly<{
      * to the generic projection when this fact is missing.
      */
     targetedContributions?: PluginUiTargetedContributionsV1 | null;
+    /**
+     * A Session reads plugin slices of its Machine's catalogue. A plugin
+     * outside them is not loaded, never retired: lookups report it as
+     * `action_not_loaded` and `load` reads that plugin's slice. Absent when
+     * the snapshot holds the complete catalogue.
+     */
+    pluginSlices?: PluginContributedActionPluginSlices | null;
     host: PluginContributedActionHostFacts;
+}>;
+
+export type PluginContributedActionPluginSlices = Readonly<{
+    isLoaded(pluginId: string): boolean;
+    /** Reads the plugin's slice and settles once the holder's current snapshot carries it. */
+    load(pluginId: string, signal?: AbortSignal): Promise<void>;
 }>;
 
 export type PluginContributedActionSelector = Readonly<{
@@ -167,6 +274,8 @@ type PluginContributedActionDescriptorBase = Readonly<{
     qualifiedActionId: string;
     title: string;
     description: string | null;
+    /** The contributing plugin's display name (its projection entry title), for grouping; never its id. */
+    pluginTitle?: string | null;
     /** Manifest Action icon slug; renderer boundaries accept only known local icons. */
     icon: string | null;
     /** Lower values appear first within one semantic placement. */
@@ -177,6 +286,11 @@ type PluginContributedActionDescriptorBase = Readonly<{
     /** The semantic scope that selected this presentation instance. */
     scope: PluginActionScopeV2;
     scopes: readonly PluginActionScopeV2[];
+    /**
+     * The current Action's typed execution realm (Machine, Account or this app), from the same resolver dispatch
+     * reads; refusal copy names the place from it. Absent while the Action has no resolved execution descriptor.
+     */
+    executionTarget?: PluginActionExecutionV2['target'];
 }>;
 
 export type PluginContributedActionDescriptor =
@@ -191,6 +305,7 @@ export type PluginContributedActionDescriptor =
 
 export type PluginContributedActionUnavailableOutcome = Readonly<{
     kind: 'unavailable';
+    failure?: Extract<PluginSurfaceActionDispatchOutcome, Readonly<{ ok: false }>>;
     reason:
         | 'host_unavailable'
         | 'invalid_input'
@@ -199,7 +314,9 @@ export type PluginContributedActionUnavailableOutcome = Readonly<{
         | 'action_ambiguous'
         | 'secret_input_unsupported'
         | 'connected_account_ambiguous'
-        | 'invalid_draft';
+        | 'invalid_draft'
+        /** The Action's plugin is outside the snapshot's loaded slices; never a retirement. */
+        | 'action_not_loaded';
 }>;
 
 export type PluginContributedActionStaleOutcome = Readonly<{
@@ -323,10 +440,13 @@ export type PluginContributedActionDispatch = (
 export type PluginContributedActionConnectedAccountOptionsTransport = typeof machinePluginActionFormConnectedAccountOptionsResolve;
 
 export type PluginContributedActionController = Readonly<{
-    list(selector: PluginContributedActionSelector): readonly PluginContributedActionDescriptor[];
+    /** Hidden inventories can retain authored copy without demanding Resources; admission is unchanged. */
+    list(selector: PluginContributedActionSelector, presentation?: Readonly<{
+        localize: PluginLocalizedTextResolver;
+    }>): readonly PluginContributedActionDescriptor[];
     /** Current session-scoped slash Actions for the incumbent composer picker. */
     listSlashCommands(): readonly PluginContributedActionDescriptor[];
-    open(action: PluginContributedActionDescriptor): Promise<PluginContributedActionOpenOutcome>;
+    open(action: PluginContributedActionDescriptor, anchor?: PopoverAnchor): Promise<PluginContributedActionOpenOutcome>;
     /**
      * Checks a live capability reference embedded in an immutable host
      * presentation. It deliberately does not reinterpret any historical
@@ -356,6 +476,7 @@ export type PluginContributedActionController = Readonly<{
     openSessionReference(
         action: Readonly<{ pluginId: string; localId: string }>,
         input?: unknown,
+        anchor?: PopoverAnchor,
     ): Promise<PluginContributedActionOpenOutcome>;
 }>;
 
@@ -378,6 +499,12 @@ export type PluginExactBoundActionInputRequest = Readonly<{
     /** Host-stamped caller surface; targeted and Automation selection retain their plugin default. */
     invocationSurface?: 'ui' | 'plugin';
     draft?: Readonly<Record<string, unknown>>;
+    /** Authoring intent, re-admitted against the declared dynamic account choices on submit. */
+    connectedAccount?: import('@happier-dev/protocol/connect/qualified-connected-account-persistence').QualifiedConnectedAccountRef;
+    /** Event authoring may carry schema-declared, non-presented setup operands. */
+    allowSchemaDeclaredDraftFields?: true;
+    /** A contributed setup renderer consumes launch-only fields before producing complete Action input. */
+    allowRendererOnlyDraftFields?: true;
 }>;
 
 export type PluginExactBoundActionInputController = Readonly<{
@@ -484,31 +611,45 @@ function actionPresentationForResolver(
     };
 }
 
+/**
+ * Whether the Action's own declaration admits this UI selector. It reads only
+ * the declaration, so listing checks it before any per-Action host admission.
+ */
+function actionMatchesSelector(action: PluginProjectionAction, selector: PluginContributedActionSelector): boolean {
+    return isPluginProjectedActionExecutable(action)
+        && action.surfaces.includes('ui')
+        && actionPlacementBindings(action).includes(selector.placement)
+        && actionScopes(action).includes(selector.scope);
+}
+
+function withExecutionTarget(target: PluginActionExecutionV2['target'] | undefined) {
+    return target === undefined ? {} : { executionTarget: target };
+}
+
+const COMPOSER_SLASH_SELECTOR: PluginContributedActionSelector = Object.freeze({ placement: 'composer.slash', scope: 'session' });
+
 function descriptorForAction(params: Readonly<{
     pluginId: string;
+    /** The plugin's projection entry title (its display name). */
+    pluginTitle?: string | null;
     action: PluginProjectionAction;
     pluginUiProjection?: PluginUiProjectionModel | null;
+    localize?: PluginLocalizedTextResolver;
     selector: PluginContributedActionSelector;
+    resolveContributedAction?: PluginContributedActionCurrentSnapshot['resolveContributedAction'];
 }>): PluginContributedActionDescriptor | null {
     const identity = PluginContributionIdentityV1Schema.safeParse({
         pluginId: params.pluginId,
         localId: params.action.id,
     });
     if (!identity.success) return null;
-    const placementBindings = actionPlacementBindings(params.action);
+    if (!actionMatchesSelector(params.action, params.selector)) return null;
     const scopes = actionScopes(params.action);
-    if (
-        !isPluginProjectedActionExecutable(params.action)
-        || !params.action.surfaces.includes('ui')
-        || !placementBindings.includes(params.selector.placement)
-        || !scopes.includes(params.selector.scope)
-    ) {
-        return null;
-    }
     const presentation = resolvePluginProjectedActionPresentation({
         pluginId: params.pluginId,
         presentation: actionPresentationForResolver(params.action),
         projection: params.pluginUiProjection,
+        localize: params.localize,
         locale: getPreferredLanguage(),
     });
     const base = {
@@ -516,12 +657,14 @@ function descriptorForAction(params: Readonly<{
         qualifiedActionId: buildQualifiedPluginContributionKey(identity.data),
         title: presentation.title,
         description: presentation.description,
+        pluginTitle: params.pluginTitle?.trim() || null,
         icon: params.action.icon,
         priority: params.action.priority ?? 0,
         placement: params.selector.placement,
         slash: params.action.slash ?? null,
         scope: params.selector.scope,
         scopes,
+        ...withExecutionTarget(params.resolveContributedAction?.(identity.data)?.execution.target),
     };
     const inputHints = presentation.inputHints;
     return inputHints?.fields.length
@@ -529,33 +672,28 @@ function descriptorForAction(params: Readonly<{
         : { ...base, inputHints, kind: 'direct' };
 }
 
-function presentationForExactBoundAction(
-    action: ExactBoundAction,
-) {
-    return resolvePluginProjectedActionPresentation({
-        pluginId: action.identity.pluginId,
-        presentation: actionPresentationForResolver(action.action),
-        projection: action.snapshot.pluginUiProjection,
-        locale: getPreferredLanguage(),
-    });
-}
-
-/**
- * The one presentation order for every Action consumer. Metadata does not join
- * currentness identity, so an icon or priority refresh cannot invalidate an
- * already opened Action form.
- */
-export function comparePluginContributedActionDescriptors(
-    left: PluginContributedActionDescriptor,
-    right: PluginContributedActionDescriptor,
-): number {
-    const priorityDifference = left.priority - right.priority;
-    if (priorityDifference !== 0) return priorityDifference;
-    return left.qualifiedActionId < right.qualifiedActionId
-        ? -1
-        : left.qualifiedActionId > right.qualifiedActionId
-            ? 1
-            : 0;
+async function prepareActionPresentation(snapshot: PluginContributedActionCurrentSnapshot, pluginId: string, action: PluginProjectionAction) {
+    const projection = snapshot.pluginUiProjection;
+    const locale = getPreferredLanguage();
+    const presentation = actionPresentationForResolver(action);
+    const initialLocalize = snapshot.localize ?? createPluginLocalizedTextResolver({ projection, locale });
+    let hasKeyedCopy = false;
+    const fallback = resolvePluginProjectedActionPresentation({ pluginId, presentation, projection, locale,
+        localize: (id, value) => {
+            if (value && typeof value === 'object' && 'key' in value && typeof value.key === 'string') hasKeyedCopy = true;
+            return initialLocalize(id, value);
+        } });
+    if (!hasKeyedCopy || !projection?.translationsByPluginId[pluginId]?.resourceIdsByLocale) return fallback;
+    const owner = readCurrentAppShellPluginUiTranslationRuntime(projection);
+    if (!owner) return fallback;
+    const runtime = owner.matchesSource(projection, pluginId) ? owner : owner.createScopedRuntime(projection);
+    try {
+        await runtime.demand(pluginId, locale);
+        return resolvePluginProjectedActionPresentation({ pluginId, presentation, projection, locale,
+            localize: createPluginLocalizedTextResolver({ projection, runtime, locale }) });
+    } finally {
+        if (runtime !== owner) runtime.dispose();
+    }
 }
 
 function sameDescriptor(
@@ -648,53 +786,14 @@ function deletePath(input: Readonly<Record<string, unknown>>, path: string): Rea
     return remove(input, 0) as Readonly<Record<string, unknown>>;
 }
 
-function draftMatchesDeclaredNonSecretFields(params: Readonly<{
-    draft: Readonly<Record<string, unknown>>;
-    action: PluginProjectionAction;
-    inputSchema: PluginJsonSchemaV2 | undefined;
-}>): boolean {
-    const schema = params.inputSchema;
-    const fields = params.action.inputHints?.fields ?? [];
-    if (schema === undefined) return fields.length === 0;
-    if (fields.length === 0) {
-        try {
-            return isValidPluginJsonSchemaValue(compilePluginJsonSchema(schema), params.draft);
-        } catch {
-            return false;
-        }
-    }
-    const fieldsByPath = new Map(fields.map((field) => [field.path, field]));
-
-    const visit = (value: unknown, path: string): boolean => {
-        const field = fieldsByPath.get(path);
-        if (field) {
-            if (field.widget === 'secret' || field.connectedAccountOptions === true) return false;
-            // Conditional hints may live in only one union arm. Reuse the
-            // declaration owner's traversal, just as manifest admission does.
-            const leaves = resolveDeclaredInputLeaves(schema, path, 'conditional-field');
-            if (!leaves) return false;
-            try {
-                return leaves.some(leaf => isValidPluginJsonSchemaValue(compilePluginJsonSchema(leaf), value));
-            } catch {
-                return false;
-            }
-        }
-        if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-        const entries = Object.entries(value as Readonly<Record<string, unknown>>);
-        if (entries.length === 0) return false;
-        return entries.every(([key, child]) => visit(child, path ? `${path}.${key}` : key));
-    };
-
-    return Object.entries(params.draft).every(([key, value]) => visit(value, key));
-}
-
 /**
  * One host-owned action catalog/form/currentness seam. It consumes the
  * normalized projection and delegates all execution to the canonical surface
  * dispatcher, which stamps `executionSurface: 'ui'` and invokes daemon policy.
  */
 export function createPluginContributedActionController(params: Readonly<{
-    resolveCurrent: () => PluginContributedActionCurrentSnapshot | null;
+    /** An app catalog can span Machines; a selected Action borrows its own already-admitted host. */
+    resolveCurrent: (identity?: Readonly<{ pluginId: string; localId: string }>) => PluginContributedActionCurrentSnapshot | null;
     dispatch?: PluginContributedActionDispatch;
     resolveConnectedAccountOptions?: PluginContributedActionConnectedAccountOptionsTransport;
 }>): PluginContributedActionController
@@ -704,12 +803,41 @@ export function createPluginContributedActionController(params: Readonly<{
     const resolveConnectedAccountOptions = params.resolveConnectedAccountOptions
         ?? machinePluginActionFormConnectedAccountOptionsResolve;
 
-    function currentSnapshot(): PluginContributedActionCurrentSnapshot | null {
+    function currentSnapshot(identity?: Readonly<{ pluginId: string; localId: string }>): PluginContributedActionCurrentSnapshot | null {
         try {
-            return params.resolveCurrent();
+            return params.resolveCurrent(identity);
         } catch {
             return null;
         }
+    }
+
+    /** A missing plugin or Action of an unloaded slice is unknown, not retired. */
+    function notLoaded(snapshot: PluginContributedActionCurrentSnapshot, pluginId: string) {
+        return snapshot.pluginSlices?.isLoaded(pluginId) === false
+            ? { kind: 'unavailable' as const, reason: 'action_not_loaded' as const } : null;
+    }
+
+    function isNotLoadedOutcome(outcome: Readonly<{ kind: string; reason?: string }>): boolean {
+        return outcome.kind === 'unavailable' && outcome.reason === 'action_not_loaded';
+    }
+
+    /** Reads the missing plugin slice once, then answers from the snapshot that carries it. */
+    async function resolveLoaded<T extends Readonly<{ kind: string; reason?: string }>>(
+        identity: Readonly<{ pluginId: string; localId: string }>,
+        resolve: () => T,
+        signal?: AbortSignal,
+    ): Promise<T> {
+        const first = resolve();
+        if (!isNotLoadedOutcome(first)) return first;
+        const slices = currentSnapshot(identity)?.pluginSlices;
+        if (!slices) return first;
+        await slices.load(identity.pluginId, signal);
+        return resolve();
+    }
+
+    /** Synchronous availability starts the slice read; the holder re-renders when it lands. */
+    function demandIfNotLoaded(identity: Readonly<{ pluginId: string; localId: string }>, outcome: Readonly<{ kind: string; reason?: string }>) {
+        if (isNotLoadedOutcome(outcome)) void currentSnapshot(identity)?.pluginSlices?.load(identity.pluginId).catch(() => {});
     }
 
     function hostStatus(snapshot: PluginContributedActionCurrentSnapshot):
@@ -746,6 +874,12 @@ export function createPluginContributedActionController(params: Readonly<{
         } catch {
             return false;
         }
+    }
+
+    function hasSessionRowTarget(snapshot: PluginContributedActionCurrentSnapshot,
+        identity: PluginContributedActionDescriptor['identity'], placement: PluginActionPlacementV2, scope: PluginActionScopeV2): boolean {
+        return !isSessionRowPlacement(snapshot, placement, scope)
+            || (readSessionRowAddress(snapshot) !== null && !!snapshot.resolveContributedAction?.(identity)?.sessionTarget);
     }
 
     /**
@@ -794,6 +928,7 @@ export function createPluginContributedActionController(params: Readonly<{
         );
         return originalHost.kind === 'ready'
             && currentHost.kind === 'ready'
+            && isActionCurrent(original, identity)
             && originalHost.machineId === currentHost.machineId
             && originalHost.serverId === currentHost.serverId
             && originalOccurrenceId !== null
@@ -809,11 +944,16 @@ export function createPluginContributedActionController(params: Readonly<{
     function resolveAction(
         requested: PluginContributedActionDescriptor,
     ): ResolveActionResult {
-        const snapshot = currentSnapshot();
+        const snapshot = currentSnapshot(requested.identity);
         if (!snapshot) return { kind: 'unavailable', reason: 'host_unavailable' };
         const host = hostStatus(snapshot);
         if (host.kind !== 'ready') return host;
         const plugin = snapshot.pluginProjectionById[requested.identity.pluginId];
+        const action = plugin?.actions.find((candidate) => candidate.id === requested.identity.localId);
+        if (!action) {
+            const unloaded = notLoaded(snapshot, requested.identity.pluginId);
+            if (unloaded) return unloaded;
+        }
         if (
             !plugin
             || plugin.pluginId !== requested.identity.pluginId
@@ -821,24 +961,27 @@ export function createPluginContributedActionController(params: Readonly<{
         ) {
             return { kind: 'stale', reason: 'action_retired' };
         }
-        const action = plugin.actions.find((candidate) => candidate.id === requested.identity.localId);
         const expectedOccurrenceId = readRequiredString(action?.occurrenceId);
         if (
             !action
             || !expectedOccurrenceId
             || !isActionCurrent(snapshot, requested.identity)
             || !hasCurrentClientActionRegistration(snapshot, requested.identity)
+            || !hasSessionRowTarget(snapshot, requested.identity, requested.placement, requested.scope)
         ) {
             return { kind: 'stale', reason: 'action_retired' };
         }
         const descriptor = descriptorForAction({
             pluginId: plugin.pluginId,
+            pluginTitle: plugin.title,
             action,
             pluginUiProjection: snapshot.pluginUiProjection,
+            localize: snapshot.localize,
             selector: {
                 placement: requested.placement,
                 scope: requested.scope,
             },
+            resolveContributedAction: snapshot.resolveContributedAction,
         });
         if (!descriptor || !sameDescriptor(requested, descriptor)) {
             return { kind: 'stale', reason: 'action_retired' };
@@ -870,11 +1013,16 @@ export function createPluginContributedActionController(params: Readonly<{
     ): ResolveActionResult<ResolvedCurrentAction> {
         const identity = PluginContributionIdentityV1Schema.safeParse(requested);
         if (!identity.success) return { kind: 'unavailable', reason: 'invalid_input' };
-        const snapshot = currentSnapshot();
+        const snapshot = currentSnapshot(identity.data);
         if (!snapshot) return { kind: 'unavailable', reason: 'host_unavailable' };
         const host = hostStatus(snapshot);
         if (host.kind !== 'ready') return host;
         const plugin = snapshot.pluginProjectionById[identity.data.pluginId];
+        const action = plugin?.actions.find((candidate) => candidate.id === identity.data.localId);
+        if (!action) {
+            const unloaded = notLoaded(snapshot, identity.data.pluginId);
+            if (unloaded) return unloaded;
+        }
         if (
             !plugin
             || plugin.pluginId !== identity.data.pluginId
@@ -882,7 +1030,6 @@ export function createPluginContributedActionController(params: Readonly<{
         ) {
             return { kind: 'stale', reason: 'action_retired' };
         }
-        const action = plugin.actions.find((candidate) => candidate.id === identity.data.localId);
         // Snapshot placement is immutable presentation, while this narrow
         // current check admits only an actually UI-available target. It never
         // replaces the snapshot's action reference with another declaration.
@@ -917,8 +1064,11 @@ export function createPluginContributedActionController(params: Readonly<{
         }
         const descriptor = descriptorForAction({
             pluginId: plugin.pluginId,
+            pluginTitle: plugin.title,
             action,
             pluginUiProjection: reference.value.snapshot.pluginUiProjection,
+            localize: reference.value.snapshot.localize,
+            resolveContributedAction: reference.value.snapshot.resolveContributedAction,
             // Retain only the first non-semantic placement to reuse the
             // descriptor, form, and currentness owner. A semantic
             // Composer/Message binding must never acquire this generic
@@ -1018,12 +1168,23 @@ export function createPluginContributedActionController(params: Readonly<{
         return { kind: 'resolved' };
     }
 
+    function canPresentAction(resolved: ResolvedCurrentAction, placement?: PluginActionPlacementV2): boolean {
+        const { machineId, serverId } = resolved.snapshot.host;
+        if (!machineId || canManageMachine(resolveServerScopedMachine(storage.getState(), serverId, machineId))) return true;
+        // Session identity alone does not change client Action admission. Reuse
+        // the exact host-presented invocation that execution will carry.
+        const invocation = resolveHostInvocation({ resolved, placement });
+        return invocation.kind === 'resolved' && invocation.invocation !== undefined;
+    }
+
     async function dispatchResolvedAction(
         resolved: ResolvedCurrentAction,
         input: unknown,
         isCurrent: () => boolean,
         signal?: AbortSignal,
         placement?: PluginActionPlacementV2,
+        scope?: PluginActionScopeV2,
+        anchor?: PopoverAnchor,
     ): Promise<PluginContributedActionInvocationOutcome> {
         const host = hostStatus(resolved.snapshot);
         if (host.kind !== 'ready') return host;
@@ -1039,11 +1200,21 @@ export function createPluginContributedActionController(params: Readonly<{
             // performs final field validation at canonical dispatch.
             return { kind: 'unavailable', reason: 'invalid_input' };
         }
+        const rowAddress = isSessionRowPlacement(resolved.snapshot, placement, scope) ? readSessionRowAddress(resolved.snapshot) : null;
+        if (isSessionRowPlacement(resolved.snapshot, placement, scope) && (!rowAddress || !validateActionSessionAddressV1({
+            sessionTarget: projectedAction.sessionTarget,
+            input: transportInput?.data,
+            sessionAddress: rowAddress,
+        }).ok)) return { kind: 'unavailable', reason: 'invalid_input' };
         const invocation = resolveHostInvocation({ resolved, placement });
         if (invocation.kind !== 'resolved') return invocation;
         const dispatchSignal = signal ?? resolved.snapshot.host.signal;
         try {
             const dispatchInput: DispatchPluginSurfaceActionInput = {
+                actionInputAnchor: anchor,
+                ...(resolved.snapshot.host.accountLifetime
+                    ? { actionAccountLifetime: resolved.snapshot.host.accountLifetime }
+                    : {}),
                 // Catalog, Composer, and transcript host presentation never
                 // fabricate a mounted plugin caller. The canonical dispatcher
                 // receives only the current host intent carrier, if required.
@@ -1052,7 +1223,12 @@ export function createPluginContributedActionController(params: Readonly<{
                 ...(resolved.snapshot.resolveContributedAction
                     ? { resolveContributedAction: resolved.snapshot.resolveContributedAction }
                     : {}),
-                ...(executionTarget === 'client'
+                ...(rowAddress ? { hostAction: { execute: executeRowAction, context: {
+                    surface: 'ui' as const, serverId: rowAddress.serverId,
+                    expectedAccountId: resolved.snapshot.host.accountLifetime!.scope.accountId,
+                    defaultSessionId: rowAddress.sessionId,
+                } } } : {}),
+                ...(executionTarget !== 'daemon'
                     ? {
                         clientAction: {
                             ...(placement === 'message.menu' && invocation.invocation?.kind === 'hostPresentedMessage'
@@ -1073,6 +1249,8 @@ export function createPluginContributedActionController(params: Readonly<{
                         contributedAction: {
                             machineId: host.machineId!,
                             serverId: readRequiredString(resolved.snapshot.host.serverId) ?? null,
+                            ...(rowAddress && resolved.snapshot.host.accountLifetime
+                                ? { accountLifetime: resolved.snapshot.host.accountLifetime } : {}),
                             ...(readRequiredString(resolved.snapshot.host.sessionId)
                                 ? { sessionId: readRequiredString(resolved.snapshot.host.sessionId)! }
                                 : {}),
@@ -1083,7 +1261,7 @@ export function createPluginContributedActionController(params: Readonly<{
                         },
                     }),
                 ...(invocation.invocation ? { invocation: invocation.invocation } : {}),
-                pluginUiProjection: resolved.snapshot.pluginUiProjection,
+                fieldCreationProjection: resolved.snapshot.pluginUiProjection,
                 ...(dispatchSignal ? { signal: dispatchSignal } : {}),
                 isCurrent,
             };
@@ -1106,8 +1284,10 @@ export function createPluginContributedActionController(params: Readonly<{
 
     function createForm(
         resolved: ResolvedAction,
-        inputHints: ActionInputHints,
+        hints: ResolvedCredentialFormHints,
+        anchor?: PopoverAnchor,
     ): PluginContributedActionForm {
+        const { inputHints, nativeChoices } = hints;
         const form = createActionInputForm<
             PluginSurfaceActionDispatchOutcome,
             PluginContributedActionUnavailableOutcome['reason'],
@@ -1116,8 +1296,12 @@ export function createPluginContributedActionController(params: Readonly<{
             presentation: {
                 title: resolved.descriptor.title,
                 description: resolved.descriptor.description,
-                inputHints,
+                ...presentResolvedCredentialFormHints(hints),
+                ...withExecutionTarget(resolved.descriptor.executionTarget),
             },
+            ...(isSessionRowPlacement(resolved.snapshot, resolved.descriptor.placement, resolved.descriptor.scope) ? { initialInput: seedSessionRowInput(
+                resolved.snapshot, resolved.identity, seedInputByFieldHints({ inputHints }, {}),
+            ) } : {}),
             accountLifetime: resolved.snapshot.host.accountLifetime,
             ...(resolved.snapshot.host.signal ? { signal: resolved.snapshot.host.signal } : {}),
             isCurrent: () => resolveFormAction(
@@ -1132,15 +1316,19 @@ export function createPluginContributedActionController(params: Readonly<{
                 }
                 const current = resolveFormAction(resolved.descriptor, resolved.snapshot);
                 if (current.kind !== 'resolved') return current;
+                const input = resolveNativeCredentialFormInput(candidate, nativeChoices);
+                if (!input) return { kind: 'unavailable', reason: 'invalid_input' };
                 const outcome = await dispatchResolvedAction(
                     current.value,
-                    candidate,
+                    input,
                     () => resolveFormAction(
                         resolved.descriptor,
                         resolved.snapshot,
                     ).kind === 'resolved',
                     context.signal,
                     current.value.descriptor.placement,
+                    current.value.descriptor.scope,
+                    anchor,
                 );
                 // Dispatch owns settlement ordering. A presentation signal can
                 // prevent admission before dispatch, but cannot relabel a
@@ -1153,20 +1341,35 @@ export function createPluginContributedActionController(params: Readonly<{
             serverId: resolved.snapshot.host.serverId,
             sessionId: resolved.snapshot.host.sessionId,
             contextKey: resolved.descriptor.qualifiedActionId,
+            accountLifetime: resolved.snapshot.host.accountLifetime ?? undefined,
+            fieldCreationProjection: resolved.snapshot.pluginUiProjection,
         } };
+    }
+
+    async function prepareFormAction(resolved: ResolvedFormAction): Promise<ResolveActionResult<ResolvedFormAction>> {
+        const action = resolved.snapshot.pluginProjectionById[resolved.identity.pluginId]?.actions
+            .find(candidate => candidate.id === resolved.identity.localId);
+        if (!action) return { kind: 'stale', reason: 'action_retired' };
+        const presentation = await prepareActionPresentation(resolved.snapshot, resolved.identity.pluginId, action);
+        const current = resolveFormAction(resolved.descriptor, resolved.snapshot);
+        if (current.kind !== 'resolved') return current;
+        if (!isResolvedFormAction(current.value) || !presentation.inputHints) return { kind: 'stale', reason: 'action_retired' };
+        return { kind: 'resolved', value: { ...current.value, descriptor: { ...current.value.descriptor,
+            title: presentation.title, description: presentation.description, inputHints: presentation.inputHints } } };
     }
 
     async function resolveFormConnectedAccountOptions(
         resolved: ResolvedFormAction,
-    ): Promise<ActionInputHints | PluginContributedActionUnavailableOutcome | PluginContributedActionStaleOutcome> {
+    ): Promise<ResolvedCredentialFormHints | PluginContributedActionUnavailableOutcome | PluginContributedActionStaleOutcome> {
         const dynamicFields = resolved.descriptor.inputHints.fields.filter((field) => (
             field.connectedAccountOptions === true
         ));
-        if (dynamicFields.length === 0) return resolved.descriptor.inputHints;
+        if (dynamicFields.length === 0) return { inputHints: resolved.descriptor.inputHints, nativeChoices: [] };
         const host = hostStatus(resolved.snapshot);
         if (host.kind !== 'ready') return host;
         if (!host.machineId) return { kind: 'unavailable', reason: 'host_unavailable' };
         const optionsByPath = new Map<string, ActionInputHints['fields'][number]['options']>();
+        const nativeChoices: NativeCredentialFormChoice[] = [];
         for (const field of dynamicFields) {
             const result: MachinePluginActionFormConnectedAccountOptionsResult = await resolveConnectedAccountOptions(
                 host.machineId,
@@ -1186,15 +1389,16 @@ export function createPluginContributedActionController(params: Readonly<{
             if (!result.result.ok) {
                 return result.result.code === 'plugin_occurrence_stale'
                     ? { kind: 'stale', reason: 'action_retired' }
-                    : { kind: 'unavailable', reason: 'host_unavailable' };
+                    : { kind: 'unavailable', reason: 'host_unavailable', failure: projectPluginActionFailure(result.result) };
             }
-            optionsByPath.set(field.path, result.result.options);
+            optionsByPath.set(field.path, result.result.options.map(({ value, label }) => ({ value, label })));
+            nativeChoices.push(...readNativeCredentialFormChoices(field.path, result.result.options));
         }
         try {
             // This transient view is the exact host-produced option result for
             // this one form lifetime. It removes the dynamic marker so the
             // renderer cannot re-resolve, cache, or re-authorize accounts.
-            return ActionInputHintsSchema.parse({
+            return { nativeChoices, choosesConnectedAccount: true, inputHints: ActionInputHintsSchema.parse({
                 ...resolved.descriptor.inputHints,
                 fields: resolved.descriptor.inputHints.fields.map((field) => {
                     if (field.connectedAccountOptions !== true) return field;
@@ -1203,7 +1407,7 @@ export function createPluginContributedActionController(params: Readonly<{
                         optionsByPath.get(field.path) ?? [],
                     );
                 }),
-            });
+            }) };
         } catch {
             return { kind: 'unavailable', reason: 'host_unavailable' };
         }
@@ -1306,11 +1510,16 @@ export function createPluginContributedActionController(params: Readonly<{
         if (!identity.success || !expectedOccurrenceId) {
             return { kind: 'unavailable', reason: 'invalid_input' };
         }
-        const snapshot = currentSnapshot();
+        const snapshot = currentSnapshot(identity.data);
         if (!snapshot) return { kind: 'unavailable', reason: 'host_unavailable' };
         const host = hostStatus(snapshot);
         if (host.kind !== 'ready') return host;
         const plugin = snapshot.pluginProjectionById[identity.data.pluginId];
+        const action = plugin?.actions.find((candidate) => candidate.id === identity.data.localId);
+        if (!action) {
+            const unloaded = notLoaded(snapshot, identity.data.pluginId);
+            if (unloaded) return unloaded;
+        }
         if (
             !plugin
             || plugin.pluginId !== identity.data.pluginId
@@ -1318,7 +1527,6 @@ export function createPluginContributedActionController(params: Readonly<{
         ) {
             return { kind: 'stale', reason: 'action_retired' };
         }
-        const action = plugin.actions.find((candidate) => candidate.id === identity.data.localId);
         if (
             !action
             || readRequiredString(action.occurrenceId) !== expectedOccurrenceId
@@ -1364,7 +1572,7 @@ export function createPluginContributedActionController(params: Readonly<{
         inputHints: ActionInputHints,
         field: ActionInputHints['fields'][number],
         resolveCurrent: () => ExactBoundAction | PluginContributedActionUnavailableOutcome | PluginContributedActionStaleOutcome,
-    ): Promise<ActionInputHints | PluginContributedActionUnavailableOutcome | PluginContributedActionStaleOutcome> {
+    ): Promise<ResolvedCredentialFormHints | PluginContributedActionUnavailableOutcome | PluginContributedActionStaleOutcome> {
         const host = hostStatus(resolved.snapshot);
         if (host.kind !== 'ready') return host;
         if (!host.machineId) return { kind: 'unavailable', reason: 'host_unavailable' };
@@ -1380,19 +1588,53 @@ export function createPluginContributedActionController(params: Readonly<{
         if (!result.supported) return { kind: 'unavailable', reason: 'host_unavailable' };
         if (!result.result.ok) return result.result.code === 'plugin_occurrence_stale'
             ? { kind: 'stale', reason: 'action_retired' }
-            : { kind: 'unavailable', reason: 'host_unavailable' };
-        const options = result.result.options;
+            : { kind: 'unavailable', reason: 'host_unavailable', failure: projectPluginActionFailure(result.result) };
+        const options = result.result.options.map(({ value, label }) => ({ value, label }));
         try {
-            return ActionInputHintsSchema.parse({
+            return { nativeChoices: readNativeCredentialFormChoices(field.path, result.result.options), choosesConnectedAccount: true, inputHints: ActionInputHintsSchema.parse({
                 ...inputHints,
                 fields: inputHints.fields.map((candidate) => {
                     if (candidate.path !== field.path) return candidate;
                     return projectResolvedConnectedAccountOptions(candidate, options);
                 }),
-            });
+            }) };
         } catch {
             return { kind: 'unavailable', reason: 'host_unavailable' };
         }
+    }
+
+    /**
+     * The form's own settlement for a schema-complete draft that already fills its one account field: the account
+     * must be one of the person's Connected Accounts the field offers (else refused), or a native service the field
+     * offers. `null` when the draft names neither, so the form remains the way to choose.
+     */
+    function settleCompleteAccountDraft(
+        identity: ExactBoundAction['identity'],
+        draft: Readonly<Record<string, unknown>>,
+        fieldPath: string,
+        resolvedHints: ResolvedCredentialFormHints,
+    ): PluginContributedActionExactInputSelectionPrimitiveOutcome | null {
+        const refused = { kind: 'unavailable', reason: 'invalid_draft' } as const;
+        const named = readPath(draft, fieldPath);
+        let input = draft;
+        let connectedAccount: PluginContributedActionExactSubmittedInputResult['connectedAccount'] = { kind: 'none' };
+        let connectedAccountLabel: string | null = null;
+        if (named !== undefined) {
+            const selected = readExactConnectedAccountSelection(named, fieldPath, resolvedHints);
+            if (!selected?.option) return refused;
+            input = deletePath(draft, fieldPath);
+            connectedAccount = { kind: 'selected', fieldPath, ref: selected.ref };
+            connectedAccountLabel = selected.option.label.trim() || null;
+        } else if (!resolvedHints.nativeChoices.some((choice) => {
+            const service = PluginContributionIdentityV1Schema.safeParse(readPath(draft, choice.nativeServicePath));
+            return choice.fieldPath === fieldPath && service.success
+                && service.data.pluginId === choice.service.pluginId && service.data.localId === choice.service.localId;
+        })) return null;
+        const parsedInput = PluginUiJsonValueV1Schema.safeParse(input);
+        if (!parsedInput.success || !parsedInput.data || Array.isArray(parsedInput.data) || typeof parsedInput.data !== 'object') return refused;
+        return { kind: 'direct', result: { kind: 'submitted', action: identity,
+            input: parsedInput.data as PluginContributedActionExactSubmittedInputResult['input'],
+            connectedAccount, presentation: { connectedAccountLabel } } };
     }
 
     /**
@@ -1404,14 +1646,23 @@ export function createPluginContributedActionController(params: Readonly<{
         request: PluginExactBoundActionInputRequest,
         isAdditionallyCurrent: () => boolean = () => true,
     ): Promise<PluginContributedActionExactInputSelectionPrimitiveOutcome> {
-        const resolved = resolveExactBoundAction(request);
+        let resolved = resolveExactBoundAction(request);
+        if ('kind' in resolved && isNotLoadedOutcome(resolved)) {
+            const slices = currentSnapshot(request.action)?.pluginSlices;
+            if (slices) {
+                await slices.load(request.action.pluginId);
+                resolved = resolveExactBoundAction(request);
+            }
+        }
         if ('kind' in resolved) return resolved;
         const resolveCurrent = () => resolveCurrentExactBoundAction(
             request,
             resolved,
             isAdditionallyCurrent,
         );
-        const presentation = presentationForExactBoundAction(resolved);
+        const presentation = await prepareActionPresentation(resolved.snapshot, resolved.identity.pluginId, resolved.action);
+        const afterCopyRead = resolveCurrent();
+        if ('kind' in afterCopyRead) return afterCopyRead;
         const inputHints = presentation.inputHints;
         const fields = inputHints?.fields ?? [];
         if (fields.some((field) => field.widget === 'secret')) {
@@ -1421,26 +1672,60 @@ export function createPluginContributedActionController(params: Readonly<{
         if (accountFields.length > 1) {
             return { kind: 'unavailable', reason: 'connected_account_ambiguous' };
         }
-        // The Action's declared input schema is not projected; read it for
-        // this exact occurrence from the Action's machine.
-        const machineId = readRequiredString(resolved.snapshot.host.machineId);
-        if (!machineId) return { kind: 'unavailable', reason: 'host_unavailable' };
-        const schemas = await machinePluginActionSchemasRead(machineId, {
-            serverId: readRequiredString(resolved.snapshot.host.serverId) ?? null,
-            expectedOccurrenceId: resolved.expectedOccurrenceId,
-            qualifiedActionId: buildQualifiedPluginContributionKey(resolved.identity),
-            ...(resolved.snapshot.host.signal ? { signal: resolved.snapshot.host.signal } : {}),
-        });
-        if (!schemas.supported || !schemas.result.ok) {
-            return schemas.supported && !schemas.result.ok && schemas.result.code === 'plugin_occurrence_stale'
-                ? { kind: 'stale', reason: 'action_retired' }
-                : { kind: 'unavailable', reason: 'host_unavailable' };
+        const projectedAction = resolved.snapshot.resolveContributedAction?.(resolved.identity);
+        let inputSchema: PluginJsonSchemaV2 | undefined;
+        if (projectedAction && (projectedAction.execution.target === 'account' || 'hostAccountOrigin' in projectedAction)) {
+            const lifetime = resolved.snapshot.host.accountLifetime;
+            const selected = !projectedAction.accountActionDeclaration && lifetime ? await readPluginAccountAvailability(lifetime.scope)
+                .ensureCurrentAccountExecution(resolved.identity.pluginId) : null;
+            const declaration = projectedAction.accountActionDeclaration ?? (selected?.kind === 'available' && selected.custodyId === projectedAction.occurrenceId
+                ? selected.manifest.contributes.actions.find(action => action.id === resolved.identity.localId) : undefined);
+            if (!declaration || !readPluginUiAccountExecutableOrigin(projectedAction)) {
+                return { kind: 'unavailable', reason: 'host_unavailable' };
+            }
+            inputSchema = declaration.inputSchema ?? {};
+        } else {
+            // Machine-projected Actions retain their exact occurrence schema read;
+            // Account declarations already carry the admitted schema locally.
+            const machineId = readRequiredString(resolved.snapshot.host.machineId);
+            if (!machineId) return { kind: 'unavailable', reason: 'host_unavailable' };
+            const schemas = await machinePluginActionSchemasRead(machineId, {
+                serverId: readRequiredString(resolved.snapshot.host.serverId) ?? null,
+                expectedOccurrenceId: resolved.expectedOccurrenceId,
+                qualifiedActionId: buildQualifiedPluginContributionKey(resolved.identity),
+                ...(resolved.snapshot.host.signal ? { signal: resolved.snapshot.host.signal } : {}),
+            });
+            if (!schemas.supported) return { kind: 'unavailable', reason: 'host_unavailable' };
+            if (!schemas.result.ok) {
+                return schemas.result.code === 'plugin_occurrence_stale'
+                    ? { kind: 'stale', reason: 'action_retired' }
+                    : { kind: 'unavailable', reason: 'host_unavailable', failure: projectPluginActionFailure(schemas.result) };
+            }
+            inputSchema = schemas.result.inputSchema;
         }
-        const inputSchema = schemas.result.inputSchema;
         const afterSchemaRead = resolveCurrent();
         if ('kind' in afterSchemaRead) return afterSchemaRead;
-        const draft = request.draft ?? {};
-        if (!draftMatchesDeclaredNonSecretFields({ draft, action: resolved.action, inputSchema })) {
+        let draft = request.draft ?? {};
+        if (request.connectedAccount) {
+            const accountField = accountFields[0];
+            const parsedDraft = PluginUiJsonValueV1Schema.safeParse(draft);
+            if (!accountField || !parsedDraft.success) return { kind: 'unavailable', reason: 'invalid_draft' };
+            const seeded = reconstructPluginUiSelectedActionInput({ input: parsedDraft.data,
+                connectedAccount: { kind: 'selected', fieldPath: accountField.path, ref: request.connectedAccount } },
+                { allowMatchingConnectedAccount: true });
+            if (!seeded) return { kind: 'unavailable', reason: 'invalid_draft' };
+            draft = seeded;
+        }
+        const nonAccountDraft = request.connectedAccount && accountFields[0] ? deletePath(draft, accountFields[0].path) : draft;
+        const draftMatchesFields = draftMatchesDeclaredNonSecretFields({ draft: nonAccountDraft, action: resolved.action, inputSchema,
+            allowDeclaredUnhintedFields: request.connectedAccount !== undefined || request.allowSchemaDeclaredDraftFields === true,
+            allowUndeclaredFields: request.allowRendererOnlyDraftFields });
+        // A draft that is already the Action's complete input, including its one account field (the source's bound
+        // account or a native service that field offers), settles below exactly as the form would, without it.
+        const completeAccountDraft = request.draft !== undefined && request.connectedAccount === undefined
+            && accountFields.length === 1 && inputSchema !== undefined
+            && isValidPluginJsonSchemaValue(compilePluginJsonSchema(inputSchema), draft);
+        if (!draftMatchesFields && !completeAccountDraft) {
             return { kind: 'unavailable', reason: 'invalid_draft' };
         }
         if (!inputHints || fields.length === 0) {
@@ -1471,8 +1756,13 @@ export function createPluginContributedActionController(params: Readonly<{
         }
         const resolvedHints = accountFields[0]
             ? await resolveExactBoundConnectedAccountOptions(resolved, inputHints, accountFields[0], resolveCurrent)
-            : inputHints;
+            : { inputHints, nativeChoices: [] };
         if ('kind' in resolvedHints) return resolvedHints;
+        if (completeAccountDraft) {
+            const settled = settleCompleteAccountDraft(resolved.identity, draft, accountFields[0]!.path, resolvedHints);
+            if (settled !== null) return settled;
+            if (!draftMatchesFields) return { kind: 'unavailable', reason: 'invalid_draft' };
+        }
 
         type SelectionSettlement = PluginContributedActionExactInputSelectionSettlement;
         let settleResult: (result: SelectionSettlement) => void = () => undefined;
@@ -1493,7 +1783,7 @@ export function createPluginContributedActionController(params: Readonly<{
             presentation: {
                 title: presentation.title,
                 description: presentation.description,
-                inputHints: resolvedHints,
+                ...presentResolvedCredentialFormHints(resolvedHints),
             },
             initialInput: draft,
             accountLifetime: resolved.snapshot.host.accountLifetime,
@@ -1509,36 +1799,40 @@ export function createPluginContributedActionController(params: Readonly<{
                     settle(current);
                     return current;
                 }
+                const normalizedCandidate = resolveNativeCredentialFormInput(candidate, resolvedHints.nativeChoices);
+                if (!normalizedCandidate) return { kind: 'unavailable', reason: 'invalid_input' };
+                for (const field of resolvedHints.inputHints.fields) {
+                    if (!field.inputType || !('hostType' in field.inputType)) continue;
+                    const value = readPath(normalizedCandidate, field.path);
+                    if (value !== undefined && !declaredHostInputFieldAdmitsValue(field, value)) {
+                        return { kind: 'unavailable', reason: 'invalid_input' };
+                    }
+                }
                 // `resolveCurrent` pins the same Action occurrence the schema
                 // was read for.
                 if (inputSchema !== undefined && !isValidPluginJsonSchemaValue(
                     compilePluginJsonSchema(inputSchema),
-                    candidate,
+                    normalizedCandidate,
                 )) return { kind: 'unavailable', reason: 'invalid_input' };
 
                 const accountField = accountFields[0];
-                let input = candidate;
+                let input = normalizedCandidate;
                 type SubmittedSelection = PluginContributedActionExactSubmittedInputResult;
                 let connectedAccount: SubmittedSelection['connectedAccount'] = { kind: 'none' };
                 let connectedAccountLabel: string | null = null;
-                if (accountField) {
-                    const parsedRef = QualifiedConnectedAccountRefSchema.safeParse(
-                        readPath(candidate, accountField.path),
-                    );
-                    if (!parsedRef.success) return { kind: 'unavailable', reason: 'invalid_input' };
-                    input = deletePath(candidate, accountField.path);
+                const nativeSelected = accountField && resolvedHints.nativeChoices.some(choice => choice.fieldPath === accountField.path
+                    && readPath(candidate, accountField.path) !== undefined
+                    && PluginContributionIdentityV1Schema.safeParse(readPath(candidate, accountField.path)).success);
+                if (accountField && !nativeSelected) {
+                    const selected = readExactConnectedAccountSelection(readPath(normalizedCandidate, accountField.path), accountField.path, resolvedHints);
+                    if (!selected) return { kind: 'unavailable', reason: 'invalid_input' };
+                    input = deletePath(normalizedCandidate, accountField.path);
                     connectedAccount = {
                         kind: 'selected',
                         fieldPath: accountField.path,
-                        ref: parsedRef.data,
+                        ref: selected.ref,
                     };
-                    const resolvedAccountField = resolvedHints.fields.find((field) => field.path === accountField.path);
-                    connectedAccountLabel = resolvedAccountField?.options?.flatMap((option) => {
-                        const optionRef = QualifiedConnectedAccountRefSchema.safeParse(option.value);
-                        return optionRef.success && sameQualifiedConnectedAccountRef(optionRef.data, parsedRef.data)
-                            ? [option.label.trim()]
-                            : [];
-                    }).find(Boolean) ?? null;
+                    connectedAccountLabel = selected.option?.label.trim() || null;
                 }
                 const parsedInput = PluginUiJsonValueV1Schema.safeParse(input);
                 if (!parsedInput.success || !parsedInput.data || Array.isArray(parsedInput.data) || typeof parsedInput.data !== 'object') {
@@ -1628,23 +1922,31 @@ export function createPluginContributedActionController(params: Readonly<{
     }
 
     return {
-        list(selector) {
+        list(selector, presentation) {
             const snapshot = currentSnapshot();
             if (!snapshot || hostStatus(snapshot).kind !== 'ready') return [];
             const actions: PluginContributedActionDescriptor[] = [];
             for (const plugin of Object.values(snapshot.pluginProjectionById)) {
                 if (plugin.enabled !== true) continue;
                 for (const action of plugin.actions) {
+                    if (!actionMatchesSelector(action, selector)) continue;
                     const identity = { pluginId: plugin.pluginId, localId: action.id };
+                    const actionSnapshot = currentSnapshot(identity);
+                    if (!actionSnapshot || hostStatus(actionSnapshot).kind !== 'ready'
+                        || !canPresentAction({ snapshot: actionSnapshot, identity }, selector.placement)) continue;
                     if (
                         !isActionCurrent(snapshot, identity)
                         || !hasCurrentClientActionRegistration(snapshot, identity)
+                        || !hasSessionRowTarget(snapshot, identity, selector.placement, selector.scope)
                     ) continue;
                     const descriptor = descriptorForAction({
                         pluginId: plugin.pluginId,
+                        pluginTitle: plugin.title,
                         action,
                         pluginUiProjection: snapshot.pluginUiProjection,
+                        localize: presentation?.localize ?? snapshot.localize,
                         selector,
+                        resolveContributedAction: snapshot.resolveContributedAction,
                     });
                     if (descriptor) actions.push(descriptor);
                 }
@@ -1658,16 +1960,20 @@ export function createPluginContributedActionController(params: Readonly<{
             for (const plugin of Object.values(snapshot.pluginProjectionById)) {
                 if (plugin.enabled !== true) continue;
                 for (const action of plugin.actions) {
+                    if (!actionMatchesSelector(action, COMPOSER_SLASH_SELECTOR)) continue;
                     const identity = { pluginId: plugin.pluginId, localId: action.id };
+                    if (!canPresentAction({ snapshot, identity }, 'composer.slash')) continue;
                     if (
                         !isActionCurrent(snapshot, identity)
                         || !hasCurrentClientActionRegistration(snapshot, identity)
                     ) continue;
                     const descriptor = descriptorForAction({
                         pluginId: plugin.pluginId,
+                        pluginTitle: plugin.title,
                         action,
                         pluginUiProjection: snapshot.pluginUiProjection,
-                        selector: { placement: 'composer.slash', scope: 'session' },
+                        localize: snapshot.localize,
+                        selector: COMPOSER_SLASH_SELECTOR,
                     });
                     if (!descriptor || !hasComposerSlashTokens(descriptor.slash)) continue;
                     actions.push(descriptor);
@@ -1675,27 +1981,32 @@ export function createPluginContributedActionController(params: Readonly<{
             }
             return actions.sort(comparePluginContributedActionDescriptors);
         },
-        async open(requested) {
+        async open(requested, anchor) {
             const current = resolveAction(requested);
             if (current.kind !== 'resolved') return current;
             if (isResolvedFormAction(current.value)) {
                 if (!current.value.snapshot.host.accountLifetime) {
                     return { kind: 'unavailable', reason: 'host_unavailable' };
                 }
-                const inputHints = await resolveFormConnectedAccountOptions(current.value);
+                const prepared = await prepareFormAction(current.value);
+                if (prepared.kind !== 'resolved') return prepared;
+                const inputHints = await resolveFormConnectedAccountOptions(prepared.value);
                 if ('kind' in inputHints) return inputHints;
                 return {
                     kind: 'form',
-                    action: current.value.descriptor,
-                    form: createForm(current.value, inputHints),
+                    action: prepared.value.descriptor,
+                    form: createForm(prepared.value, inputHints, anchor),
                 };
             }
             const submitted = await dispatchResolvedAction(
                 current.value,
-                {},
+                isSessionRowPlacement(current.value.snapshot, current.value.descriptor.placement, current.value.descriptor.scope)
+                    ? seedSessionRowInput(current.value.snapshot, current.value.identity, {}) : {},
                 () => resolveAction(requested).kind === 'resolved',
                 undefined,
                 current.value.descriptor.placement,
+                current.value.descriptor.scope,
+                anchor,
             );
             return submitted.kind === 'settled'
                 ? {
@@ -1745,13 +2056,18 @@ export function createPluginContributedActionController(params: Readonly<{
             );
         },
         isReferenceAvailable(requested) {
-            return resolveReference(requested).kind === 'resolved';
+            const current = resolveReference(requested);
+            demandIfNotLoaded(requested, current);
+            return current.kind === 'resolved'
+                && canPresentAction(current.value, resolveMessageReferenceInvocationPlacement(current.value));
         },
         isSessionReferenceAvailable(requested) {
-            return resolveSessionReference(requested).kind === 'resolved';
+            const current = resolveSessionReference(requested);
+            demandIfNotLoaded(requested, current);
+            return current.kind === 'resolved' && canPresentAction(current.value, current.value.descriptor.placement);
         },
         async invokeReference(requested, input) {
-            const current = resolveReference(requested);
+            const current = await resolveLoaded(requested, () => resolveReference(requested));
             if (current.kind !== 'resolved') return current;
             return await dispatchResolvedAction(
                 current.value,
@@ -1761,19 +2077,21 @@ export function createPluginContributedActionController(params: Readonly<{
                 resolveMessageReferenceInvocationPlacement(current.value),
             );
         },
-        async openSessionReference(requested, input) {
-            const current = resolveSessionReference(requested);
+        async openSessionReference(requested, input, anchor) {
+            const current = await resolveLoaded(requested, () => resolveSessionReference(requested));
             if (current.kind !== 'resolved') return current;
             if (input === undefined && isResolvedFormAction(current.value)) {
                 if (!current.value.snapshot.host.accountLifetime) {
                     return { kind: 'unavailable', reason: 'host_unavailable' };
                 }
-                const inputHints = await resolveFormConnectedAccountOptions(current.value);
+                const prepared = await prepareFormAction(current.value);
+                if (prepared.kind !== 'resolved') return prepared;
+                const inputHints = await resolveFormConnectedAccountOptions(prepared.value);
                 if ('kind' in inputHints) return inputHints;
                 return {
                     kind: 'form',
-                    action: current.value.descriptor,
-                    form: createForm(current.value, inputHints),
+                    action: prepared.value.descriptor,
+                    form: createForm(prepared.value, inputHints, anchor),
                 };
             }
             const submitted = await dispatchResolvedAction(
@@ -1782,6 +2100,8 @@ export function createPluginContributedActionController(params: Readonly<{
                 () => resolveSessionReference(requested).kind === 'resolved',
                 undefined,
                 current.value.descriptor.placement,
+                undefined,
+                anchor,
             );
             return submitted.kind === 'settled'
                 ? {

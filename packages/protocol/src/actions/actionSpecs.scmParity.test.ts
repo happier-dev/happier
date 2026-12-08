@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import { ActionIdSchema } from './actionIds.js';
-import { SCM_GIT_ACTION_SPECS } from './scmGitActionSpecs.js';
+import { isScmLocalRepositoryReadRpcMethod, requiresExplicitScmMachineTarget, SCM_GIT_ACTION_SPECS } from './scmGitActionSpecs.js';
+import { isExecutionRunStartRpcPurpose } from './executionRunStartRpcPurpose.js';
+import { SESSION_RPC_METHODS } from '../rpc/methods.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 
 // Load the real Action graph during collection, outside observable dispatch budgets.
 await import('./actionSpecs.js');
 const { createActionExecutor } = await import('./actionExecutor.js');
-const { isApprovalRequiredByActionsSettings } = await import('./actionApprovalPolicy.js');
 import { getActionSpec } from './actionSpecs.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
@@ -20,6 +21,7 @@ const reads = [
   'scm.file.read', 'scm.diff.file', 'scm.diff.commit', 'scm.log.list', 'scm.history.entries', 'scm.branch.list',
   'scm.stash.list', 'scm.stash.show', 'scm.pullRequest.list', 'scm.pullRequest.get',
   'scm.pullRequest.openCompose', 'scm.hostingRepository.describePublishTargets', 'scm.hostingRepository.get',
+  'scm.repository.discover',
 ] as const;
 const mutations = [
   'scm.change.include', 'scm.change.exclude', 'scm.change.discard',
@@ -38,15 +40,38 @@ const mutations = [
 ] as const;
 
 describe('SCM Action parity', () => {
-  it.each(['scm.status.snapshot', 'scm.remote.pull', 'scm.pullRequest.get'] as const)('routes %s to its admitted Session without borrowing another Machine or default Session', async actionId => {
+  it('admits clone discovery as a local repository read on the explicitly selected Machine', () => {
+    const spec = getActionSpec('scm.repository.discover');
+    expect(isScmLocalRepositoryReadRpcMethod(spec.bindings!.rpcMethod!)).toBe(true);
+    expect(requiresExplicitScmMachineTarget(spec.id)).toBe(true);
+    expect(spec.inputSchema.parse({ cwd: '/selected', repositories: [] })).toEqual({ cwd: '/selected', repositories: [] });
+    expect(spec.outputSchema?.safeParse({ success: false, errorCode: 'ENOENT', error: 'Missing folder' }).success).toBe(true);
+  });
+  it.each(['scm.diffSummary.generate', 'scm.diffSummary.draftPullRequest', 'scm.diffSummary.refine',
+    'scm.diffSummary.addOutputs', 'scm.diffSummary.discuss'])('binds the nested Run Start purpose for %s', actionId => {
+    const method = `session:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
+    expect(isExecutionRunStartRpcPurpose(actionId, 'execution.run.start', method)).toBe(true);
+    expect(isExecutionRunStartRpcPurpose(actionId, 'execution.run.send', method)).toBe(false);
+    expect(isExecutionRunStartRpcPurpose(actionId, 'execution.run.start', `session:${SESSION_RPC_METHODS.EXECUTION_RUN_SEND}`)).toBe(false);
+    expect(isExecutionRunStartRpcPurpose(actionId, 'execution.run.start', SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(false);
+    expect(isExecutionRunStartRpcPurpose('scm.diffSummary.result.read', 'execution.run.start', method)).toBe(false);
+  });
+
+  it('binds direct Review Start without promoting narration or follow-up roots to Start', () => {
+    const method = `session:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
+    expect(isExecutionRunStartRpcPurpose('review.start', 'execution.run.start', method)).toBe(true);
+    expect(isExecutionRunStartRpcPurpose('review.walkthrough', 'execution.run.start', method)).toBe(false);
+    expect(isExecutionRunStartRpcPurpose('review.follow_up', 'execution.run.start', method)).toBe(false);
+  });
+
+  it.each(['scm.status.snapshot', 'scm.remote.pull', 'scm.pullRequest.get', 'scm.suggestion.apply', 'scm.diffSummary.capture'] as const)('routes %s to its admitted Session without borrowing another Machine or default Session', async actionId => {
     type Deps = import('./executor/types.js').ActionExecutorDeps;
     const calls: unknown[] = [];
-    const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'scm.remote.pull': ['cli'] } });
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'scm.remote.pull': ['cli'], 'scm.suggestion.apply': ['cli'] } });
     const executor = createActionExecutor({
       // Session resolution and SCM dispatch are authenticated transport boundaries.
       resolveSessionReference: async () => ({ kind: 'unique', address: { serverId: 'target-home', sessionId: 'bound-session' } }),
-      isActionApprovalRequired: (...[id, context, input]: Parameters<NonNullable<Deps['isActionApprovalRequired']>>) =>
-        isApprovalRequiredByActionsSettings(id, settings, context, undefined, undefined, input),
+      readActionsSettings: () => settings,
       scmActionExecute: async ({ input, context }: Parameters<NonNullable<Deps['scmActionExecute']>>[0]) => {
         calls.push({ input, serverId: context.serverId, sessionId: context.defaultSessionId,
           machineId: context.defaultSessionMachineId, machine: context.externalActionTarget,
@@ -55,7 +80,10 @@ describe('SCM Action parity', () => {
       },
     } as unknown as Deps);
     const input = { sessionId: { selector: 'self' as const, of: 'bound-reference' }, cwd: '/authored/path',
-      ...(actionId === 'scm.remote.pull' ? { remote: 'origin', branch: 'topic' }
+      ...(actionId === 'scm.diffSummary.capture' ? { source: { kind: 'workingTree' as const } }
+        : actionId === 'scm.remote.pull' ? { remote: 'origin', branch: 'topic' }
+        : actionId === 'scm.suggestion.apply' ? { suggestions: [{ path: 'file.ts', commitOid: 'a'.repeat(40),
+          startLine: 1, endLine: 1, originalLines: ['old'], replacement: 'new', outdated: false }] }
         : actionId === 'scm.pullRequest.get' ? { prReference: { url: 'https://github.com/acme/widgets/pull/12' } } : {}) };
     const spec = getActionSpec(actionId);
     expect(await executor.execute(actionId, input, {
@@ -69,6 +97,18 @@ describe('SCM Action parity', () => {
     expect(spec.inputSchema.safeParse(input).success).toBe(true);
   });
 
+  it('asks agents before a suggestion edit while admitting the person’s direct UI click', () => {
+    const actionId = 'scm.suggestion.apply';
+    const spec = getActionSpec(actionId);
+    expect(resolveActionApprovalRouting({ actionId, spec,
+      context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    expect(resolveActionApprovalRouting({ actionId, spec, context }).required).toBe(false);
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+    expect(resolveActionApprovalRouting({ actionId, spec, context, settings }))
+      .toMatchObject({ required: false, uiConfirmationRequired: true });
+  });
+
   it('rejects a multi-Session pull before SCM effects and preserves an omitted Session operand', async () => {
     type Deps = import('./executor/types.js').ActionExecutorDeps;
     const calls: unknown[] = [];
@@ -78,8 +118,7 @@ describe('SCM Action parity', () => {
       sessionList: async () => markSessionListQueryResultV1({ sessions: ['child-a', 'child-b'].map(id => ({
         id, manager: { sessionId: 'manager' }, active: false, presence: 'offline', updatedAt: 1,
       })), nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }),
-      isActionApprovalRequired: (...[id, context, input]: Parameters<NonNullable<Deps['isActionApprovalRequired']>>) =>
-        isApprovalRequiredByActionsSettings(id, settings, context, undefined, undefined, input),
+      readActionsSettings: () => settings,
       scmActionExecute: async ({ input, context }: Parameters<NonNullable<Deps['scmActionExecute']>>[0]) => {
         calls.push({ input, sessionId: context.defaultSessionId, machine: context.externalActionTarget });
         return { ok: false, errorCode: 'fixture_transport', error: 'fixture_transport' };
@@ -134,9 +173,7 @@ describe('SCM Action parity', () => {
     });
     const executor = createActionExecutor({
       // Match the UI host adapter: execute real policy against the admitted settings.
-      isActionApprovalRequired: (...[actionId, context, input]: Parameters<NonNullable<Deps['isActionApprovalRequired']>>) => isApprovalRequiredByActionsSettings(
-        actionId, context.actionsSettings ?? settings, context, undefined, undefined, input,
-      ),
+      readActionsSettings: context => context.actionsSettings ?? settings,
       scmActionExecute: async ({ input, context }: Parameters<NonNullable<Deps['scmActionExecute']>>[0]) => {
         calls.push({ input, target: context.externalActionTarget, sessionId: context.defaultSessionId });
         return { success: true };

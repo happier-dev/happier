@@ -1,16 +1,17 @@
+import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
-import { DaemonPluginUiArtifactByteIdentityV1Schema, type PluginProjectedDragSourceEntryV1, type PluginProjectedDropTargetEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { PluginProjectedDragSourceEntryV1, PluginProjectedDropTargetEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginContributionClientPlatform } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { PluginProjectedWorkItemsEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
-import {
-    PluginUiArtifactsManifestEntryV2Schema,
-    type PluginUiArtifactsManifestEntryV2,
-    type PluginUiArtifactDigestV1,
+import type {
+    PluginUiArtifactsManifestEntryV2,
+    PluginUiArtifactDigestV1,
 } from '@happier-dev/protocol/plugins/ui';
 
 import type { PluginReactNativeExecutableModuleReference } from './loader';
+import { readDaemonPluginUiArtifactByteIdentity, readPluginUiArtifactGraph } from '@/sync/domains/plugins/ui/artifactIdentityRead';
 import { arePluginUiExecutableAuthoritiesEqual, readPluginUiAccountExecutableOrigin } from './executableModuleHost';
 import {
     getPluginUiClientExecutableTargetAddressKey,
@@ -23,9 +24,9 @@ import {
 } from '@/sync/domains/plugins/ui/projection';
 import {
     readPluginUiContributionOrigin,
-    readPluginUiProjectionEntryExecutionOrigin,
     type PluginUiContributionOriginV1,
 } from '@/sync/domains/plugins/ui/projectionUnion';
+import { readPluginUiProjectionEntryOrPackageExecutionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
@@ -44,6 +45,29 @@ export type PluginUiClientExecutableProjectionSource = Readonly<{
     }>;
 }>;
 
+type ClientExecutableProjectionFacts = Pick<PluginUiProjectionModel,
+    'generation' | 'installedPackagesById' | 'reactNativeBundlesById' | 'actionsById' | 'resourcesById'
+    | 'connectedAccountDescriptorsById' | 'dragSourcesById' | 'dropTargetsById' | 'workItemsById' | 'voiceProvidersById'>;
+type ExecutableProjectionSource = Omit<PluginUiClientExecutableProjectionSource, 'projection'> & Readonly<{
+    projection: ClientExecutableProjectionFacts;
+}>;
+
+/** Presentation changes do not replace the inputs which admit executable targets. */
+export function readPluginUiClientExecutableProjectionFacts(projection: PluginUiProjectionModel): ClientExecutableProjectionFacts {
+    return {
+        generation: projection.generation,
+        installedPackagesById: projection.installedPackagesById,
+        reactNativeBundlesById: projection.reactNativeBundlesById,
+        actionsById: projection.actionsById,
+        resourcesById: projection.resourcesById,
+        connectedAccountDescriptorsById: projection.connectedAccountDescriptorsById,
+        dragSourcesById: projection.dragSourcesById,
+        dropTargetsById: projection.dropTargetsById,
+        workItemsById: projection.workItemsById,
+        voiceProvidersById: projection.voiceProvidersById,
+    };
+}
+
 export type PluginUiClientExecutableArtifactAnchor =
     | Readonly<{
         artifactOwnerKind: 'clientContribution';
@@ -57,7 +81,7 @@ export type PluginUiClientExecutableArtifactAnchor =
     }>
     | Readonly<{
         artifactOwnerKind: 'clientContribution';
-        clientContribution: Readonly<{ family: 'dragSources' | 'dropTargets' | 'workItems'; contribution: Readonly<{ pluginId: string; localId: string }> }>;
+        clientContribution: Readonly<{ family: 'resources' | 'connectedAccountDescriptors' | 'dragSources' | 'dropTargets' | 'workItems'; contribution: Readonly<{ pluginId: string; localId: string }> }>;
     }>
     | Readonly<{
         artifactOwnerKind: 'voiceProvider';
@@ -104,7 +128,7 @@ type ProjectedExecutableOrigin = Readonly<{
 }>;
 
 type ResolvedProjectedClientExecutableContribution = Readonly<{
-    family: 'actions' | 'voiceProviders' | 'dragSources' | 'dropTargets' | 'workItems';
+    family: 'actions' | 'resources' | 'connectedAccountDescriptors' | 'voiceProviders' | 'dragSources' | 'dropTargets' | 'workItems';
     localId: string;
     pluginId: string;
     occurrenceId: string;
@@ -124,6 +148,8 @@ type ResolvedProjectedClientExecutableContribution = Readonly<{
     artifactAnchor: PluginUiClientExecutableArtifactAnchor;
     artifactSelectionOwner?: 'accountRelease' | 'daemonProjection';
     action?: PluginUiProjectionModel['actionsById'][string];
+    resource?: PluginUiProjectionModel['resourcesById'][string];
+    connectedAccountDescriptor?: NonNullable<PluginUiProjectionModel['connectedAccountDescriptorsById']>[string];
     entityDeclaration?: PluginProjectedDragSourceEntryV1['definition'] | PluginProjectedDropTargetEntryV1['definition'] | PluginProjectedWorkItemsEntryV1['definition'];
     voiceProvider?: PluginUiProjectedClientExecutableVoiceProvider;
 }>;
@@ -161,7 +187,7 @@ function originServesPlugin(origin: ProjectedExecutableOrigin, pluginId: string)
 
 function readCurrentProjectedExecutableOrigin(input: Readonly<{
     entry: unknown;
-    source: PluginUiClientExecutableProjectionSource;
+    source: ExecutableProjectionSource;
 }>): ProjectedExecutableOrigin | null {
     if (asRecord(input.entry)?.hostAccountOrigin !== undefined) {
         const account = readPluginUiAccountExecutableOrigin(input.entry);
@@ -182,7 +208,7 @@ function readCurrentProjectedExecutableOrigin(input: Readonly<{
         });
     }
 
-    const executionOrigin = readPluginUiProjectionEntryExecutionOrigin(input.entry) ?? null;
+    const executionOrigin = readPluginUiProjectionEntryOrPackageExecutionOrigin(input.source.projection, input.entry);
     if (
         input.source.projection.generation === null
         || (executionOrigin !== null
@@ -217,11 +243,11 @@ function readRuntimeFacts(bundle: UnknownRecord): Readonly<{
     const runtime = asRecord(bundle.runtime);
     const decision = asRecord(runtime?.decision);
     const loadPolicy = asRecord(runtime?.loadPolicy);
-    const identity = DaemonPluginUiArtifactByteIdentityV1Schema.safeParse(runtime?.cacheIdentity);
+    const identity = readDaemonPluginUiArtifactByteIdentity(runtime?.cacheIdentity);
     return Object.freeze({
         state: typeof decision?.state === 'string' ? decision.state : null,
         source: typeof loadPolicy?.source === 'string' ? loadPolicy.source : null,
-        artifactDigest: identity.success ? identity.data.artifactDigest : null,
+        artifactDigest: identity === null ? null : identity.artifactDigest,
     });
 }
 
@@ -238,11 +264,13 @@ function readModuleReference(input: Readonly<{
         : null;
 }
 
-function readInstalledPluginVersion(
-    projection: PluginUiProjectionModel,
-    pluginId: string,
+function readExecutablePluginVersion(
+    projection: ClientExecutableProjectionFacts,
+    bundle: PluginUiProjectionModel['reactNativeBundlesById'][string],
 ): string | undefined {
-    const version = projection.installedPackagesById[pluginId]?.version;
+    // The admitted bundle carries its producer's version. The merged catalog
+    // can show a different installation of the same plugin on a Machine.
+    const version = bundle.pluginVersion ?? projection.installedPackagesById[bundle.pluginId]?.version;
     return typeof version === 'string' && version.trim().length > 0 ? version : undefined;
 }
 
@@ -262,7 +290,7 @@ function targetTechnicalKey(candidate: ResolvedProjectedClientExecutableContribu
 
 function readActionCandidate(input: Readonly<{
     action: PluginUiProjectionModel['actionsById'][string];
-    source: PluginUiClientExecutableProjectionSource;
+    source: ExecutableProjectionSource;
     platform: PluginContributionClientPlatform;
 }>): ResolvedProjectedClientExecutableContribution | null {
     const { action } = input;
@@ -272,25 +300,44 @@ function readActionCandidate(input: Readonly<{
         contributionId: action.id, client: action.execution.target === 'account' ? action.execution.account : action.execution.client, action });
 }
 
+/** Pending admission applies only to the exact target this complete set will activate. */
+export function isProjectedPluginUiClientActionTarget(input: Readonly<{
+    action: PluginUiProjectionModel['actionsById'][string];
+    source: ExecutableProjectionSource;
+    platform: PluginContributionClientPlatform;
+}>): boolean {
+    const expected = readActionCandidate(input);
+    if (!expected) return false;
+    const address = getPluginUiClientExecutableTargetAddressKey(expected);
+    return resolveProjectedPluginUiClientExecutables({ actionProjection: input.source, platform: input.platform })
+        .some(target => target.occurrenceId === expected.occurrenceId
+            && getPluginUiClientExecutableTargetAddressKey(target) === address
+            && target.cacheIdentity.artifactDigest === expected.cacheIdentity.artifactDigest
+            && target.actions.some(action => action.pluginId === input.action.pluginId && action.id === input.action.id));
+}
+
 /** The same artifact/currentness admission serves every client callback family. */
 function readClientContributionCandidate(input: Readonly<{
-    family: 'actions' | 'dragSources' | 'dropTargets' | 'workItems';
+    family: 'actions' | 'resources' | 'connectedAccountDescriptors' | 'dragSources' | 'dropTargets' | 'workItems';
     entry: UnknownRecord & Readonly<{ pluginId: string; occurrenceId?: string }>;
     localId: string;
     contributionId: string;
     client: Readonly<{ artifactId: string; exportName: string }>;
-    source: PluginUiClientExecutableProjectionSource;
+    source: ExecutableProjectionSource;
     platform: PluginContributionClientPlatform;
     action?: PluginUiProjectionModel['actionsById'][string];
+    resource?: PluginUiProjectionModel['resourcesById'][string];
+    connectedAccountDescriptor?: NonNullable<PluginUiProjectionModel['connectedAccountDescriptorsById']>[string];
     entityDeclaration?: PluginProjectedDragSourceEntryV1['definition'] | PluginProjectedDropTargetEntryV1['definition'] | PluginProjectedWorkItemsEntryV1['definition'];
 }>): ResolvedProjectedClientExecutableContribution | null {
     const { entry, localId, contributionId, client } = input;
     if (!entry.occurrenceId) return null;
     const origin = readCurrentProjectedExecutableOrigin({ entry, source: input.source });
     if (!origin || !originServesPlugin(origin, entry.pluginId)) return null;
-    const account = input.action?.execution.target === 'account';
-    if (account !== ('kind' in origin.authority)
-        || (account && 'kind' in origin.authority && entry.occurrenceId !== origin.authority.custodyId)) return null;
+    const accountRealm = input.action?.execution.target === 'account' || input.resource?.execution?.target === 'account'
+        || input.connectedAccountDescriptor !== undefined;
+    if ((accountRealm && !('kind' in origin.authority))
+        || ('kind' in origin.authority && entry.occurrenceId !== origin.authority.custodyId)) return null;
     const bundle = input.source.projection.reactNativeBundlesById[
         `reactNativeBundle:${entry.pluginId}:${contributionId}`
     ];
@@ -305,7 +352,7 @@ function readClientContributionCandidate(input: Readonly<{
     const bundleOrigin = readCurrentProjectedExecutableOrigin({ entry: bundle, source: input.source });
     if (!bundleOrigin || !areProjectedExecutableOriginsEqual(origin, bundleOrigin)) return null;
 
-    const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.safeParse(bundle.artifactGraph);
+    const artifactGraph = readPluginUiArtifactGraph(bundle.artifactGraph);
     const runtime = readRuntimeFacts(bundle);
     const cacheIdentity: PluginReactNativeBundleCacheIdentity | null = runtime.artifactDigest
         ? Object.freeze({
@@ -317,15 +364,15 @@ function readClientContributionCandidate(input: Readonly<{
         })
         : null;
     if (
-        !artifactGraph.success
+        artifactGraph === null
         || runtime.state !== 'load'
         || runtime.source !== 'installedArtifact'
         || cacheIdentity === null
-        || artifactGraph.data.tier !== 'reactNative'
-        || artifactGraph.data.artifactId !== client.artifactId
+        || artifactGraph.tier !== 'reactNative'
+        || artifactGraph.artifactId !== client.artifactId
         || cacheIdentity.pluginId !== entry.pluginId
         || cacheIdentity.contributionId !== contributionId
-        || cacheIdentity.artifactDigest !== artifactGraph.data.digest
+        || cacheIdentity.artifactDigest !== artifactGraph.digest
         || cacheIdentity.platform !== input.platform
         || (bundle.artifactSelectionOwner !== undefined
             && bundle.artifactSelectionOwner !== 'accountRelease'
@@ -334,7 +381,7 @@ function readClientContributionCandidate(input: Readonly<{
         return null;
     }
     const target = Object.freeze({
-        ...(account ? { realm: 'account' as const } : {}),
+        ...(accountRealm ? { realm: 'account' as const } : {}),
         artifactId: client.artifactId,
         exportName: client.exportName,
         platform: input.platform,
@@ -343,7 +390,7 @@ function readClientContributionCandidate(input: Readonly<{
         pluginId: entry.pluginId,
         artifactId: client.artifactId,
         target,
-        artifactGraph: artifactGraph.data,
+        artifactGraph,
     });
     if (!moduleReference) return null;
 
@@ -356,6 +403,7 @@ function readClientContributionCandidate(input: Readonly<{
             artifactOwnerKind: 'clientContribution',
             clientContribution: Object.freeze({ family: input.family, contribution: Object.freeze({ pluginId: entry.pluginId, localId }) }),
         });
+    const pluginVersion = readExecutablePluginVersion(input.source.projection, bundle);
 
     return Object.freeze({
         family: input.family,
@@ -363,13 +411,11 @@ function readClientContributionCandidate(input: Readonly<{
         pluginId: entry.pluginId,
         occurrenceId: entry.occurrenceId,
         immutableGenerationId: input.source.projection.installedPackagesById[entry.pluginId]?.immutableGenerationId,
-        ...(readInstalledPluginVersion(input.source.projection, entry.pluginId) === undefined
-            ? {}
-            : { pluginVersion: readInstalledPluginVersion(input.source.projection, entry.pluginId) }),
+        ...(pluginVersion === undefined ? {} : { pluginVersion }),
         target,
         executionOrigin: origin.executionOrigin,
         authority: origin.authority,
-        artifactGraph: artifactGraph.data,
+        artifactGraph,
         cacheIdentity,
         moduleReference,
         artifactAnchor,
@@ -377,13 +423,15 @@ function readClientContributionCandidate(input: Readonly<{
             ? { artifactSelectionOwner: bundle.artifactSelectionOwner }
             : {}),
         ...(input.action ? { action: input.action } : {}),
+        ...(input.resource ? { resource: input.resource } : {}),
+        ...(input.connectedAccountDescriptor ? { connectedAccountDescriptor: input.connectedAccountDescriptor } : {}),
         ...(input.entityDeclaration ? { entityDeclaration: input.entityDeclaration } : {}),
     });
 }
 
 function readVoiceCandidate(input: Readonly<{
     entry: PluginUiProjectionModel['voiceProvidersById'][string];
-    source: PluginUiClientExecutableProjectionSource;
+    source: ExecutableProjectionSource;
     platform: PluginContributionClientPlatform;
 }>): ResolvedProjectedClientExecutableContribution | null {
     const { entry } = input;
@@ -418,7 +466,7 @@ function readVoiceCandidate(input: Readonly<{
     const bundleOrigin = readCurrentProjectedExecutableOrigin({ entry: bundle, source: input.source });
     if (!bundleOrigin || !areProjectedExecutableOriginsEqual(origin, bundleOrigin)) return null;
 
-    const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.safeParse(bundle.artifactGraph);
+    const artifactGraph = readPluginUiArtifactGraph(bundle.artifactGraph);
     const runtime = readRuntimeFacts(bundle);
     const cacheIdentity: PluginReactNativeBundleCacheIdentity | null = runtime.artifactDigest
         ? Object.freeze({
@@ -430,15 +478,15 @@ function readVoiceCandidate(input: Readonly<{
         })
         : null;
     if (
-        !artifactGraph.success
+        artifactGraph === null
         || runtime.state !== 'load'
         || runtime.source !== 'installedArtifact'
         || cacheIdentity === null
-        || artifactGraph.data.tier !== 'reactNative'
-        || artifactGraph.data.artifactId !== declaration.client.artifactId
+        || artifactGraph.tier !== 'reactNative'
+        || artifactGraph.artifactId !== declaration.client.artifactId
         || cacheIdentity.pluginId !== entry.pluginId
         || cacheIdentity.contributionId !== declaration.id
-        || cacheIdentity.artifactDigest !== artifactGraph.data.digest
+        || cacheIdentity.artifactDigest !== artifactGraph.digest
         || cacheIdentity.platform !== input.platform
         || (bundle.artifactSelectionOwner !== undefined
             && bundle.artifactSelectionOwner !== 'accountRelease'
@@ -455,9 +503,10 @@ function readVoiceCandidate(input: Readonly<{
         pluginId: entry.pluginId,
         artifactId: declaration.client.artifactId,
         target,
-        artifactGraph: artifactGraph.data,
+        artifactGraph,
     });
     if (!moduleReference) return null;
+    const pluginVersion = readExecutablePluginVersion(input.source.projection, bundle);
 
     return Object.freeze({
         family: 'voiceProviders',
@@ -465,13 +514,11 @@ function readVoiceCandidate(input: Readonly<{
         pluginId: entry.pluginId,
         occurrenceId,
         immutableGenerationId: input.source.projection.installedPackagesById[entry.pluginId]?.immutableGenerationId,
-        ...(readInstalledPluginVersion(input.source.projection, entry.pluginId) === undefined
-            ? {}
-            : { pluginVersion: readInstalledPluginVersion(input.source.projection, entry.pluginId) }),
+        ...(pluginVersion === undefined ? {} : { pluginVersion }),
         target,
         executionOrigin: origin.executionOrigin,
         authority: origin.authority,
-        artifactGraph: artifactGraph.data,
+        artifactGraph,
         cacheIdentity,
         moduleReference,
         artifactAnchor: Object.freeze({ artifactOwnerKind: 'voiceProvider' as const }),
@@ -492,12 +539,32 @@ function candidateSortKey(candidate: ResolvedProjectedClientExecutableContributi
  * app-bundled origin-less Voice keeps its separate approved bridge.
  */
 export function resolveProjectedPluginUiClientExecutables(input: Readonly<{
-    actionProjection?: PluginUiClientExecutableProjectionSource | null;
-    voiceProjection?: PluginUiClientExecutableProjectionSource | null;
+    actionProjection?: ExecutableProjectionSource | null;
+    /** Exact admitted Actions of live mounts, not ambient discovery. */
+    mountedActionProjections?: readonly ExecutableProjectionSource[];
+    voiceProjection?: ExecutableProjectionSource | null;
+    voiceProviderIds?: ReadonlySet<string>;
+    consumerDemand?: ReadonlySet<string>;
     platform: PluginContributionClientPlatform;
 }>): readonly PluginUiProjectedClientExecutableTarget[] {
     const candidates: ResolvedProjectedClientExecutableContribution[] = [];
+    const consumerCandidates: ResolvedProjectedClientExecutableContribution[] = [];
     if (input.actionProjection) {
+        for (const descriptor of Object.values(input.actionProjection.projection.connectedAccountDescriptorsById ?? {})) {
+            const client = descriptor.definition.authentication.account;
+            if (!client) continue;
+            const candidate = readClientContributionCandidate({ family: 'connectedAccountDescriptors', entry: descriptor,
+                localId: descriptor.id, contributionId: `connectedAccountDescriptors/${descriptor.id}`, client,
+                connectedAccountDescriptor: descriptor, source: input.actionProjection, platform: input.platform });
+            if (candidate) candidates.push(candidate);
+        }
+        for (const resource of Object.values(input.actionProjection.projection.resourcesById)) {
+            if (resource.execution?.target !== 'account') continue;
+            const candidate = readClientContributionCandidate({ family: 'resources', entry: resource,
+                localId: resource.id, contributionId: `resources/${resource.id}`, client: resource.execution.account,
+                resource, source: input.actionProjection, platform: input.platform });
+            if (candidate) candidates.push(candidate);
+        }
         for (const family of ['dragSources', 'dropTargets', 'workItems'] as const) {
             const entries = family === 'dragSources' ? input.actionProjection.projection.dragSourcesById
                 : family === 'workItems' ? input.actionProjection.projection.workItemsById : input.actionProjection.projection.dropTargetsById;
@@ -506,32 +573,52 @@ export function resolveProjectedPluginUiClientExecutables(input: Readonly<{
                 const candidate = readClientContributionCandidate({ family, entry, localId: entry.definition.id,
                     contributionId: `${family}/${entry.definition.id}`, client: entry.definition.client,
                     entityDeclaration: entry.definition, source: input.actionProjection, platform: input.platform });
-                if (candidate) candidates.push(candidate);
+                if (candidate) consumerCandidates.push(candidate);
             }
         }
-        for (const action of Object.values(input.actionProjection.projection.actionsById)) {
+    }
+    for (const source of [...(input.actionProjection ? [input.actionProjection] : []), ...(input.mountedActionProjections ?? [])]) {
+        for (const action of Object.values(source.projection.actionsById)) {
             const candidate = readActionCandidate({
                 action,
-                source: input.actionProjection,
+                source,
                 platform: input.platform,
             });
             if (candidate) candidates.push(candidate);
         }
     }
+    const demandedConsumers = consumerCandidates.filter(candidate => input.consumerDemand?.has(
+        `${candidate.family}/${candidate.pluginId}/${candidate.localId}`,
+    ));
     if (input.voiceProjection) {
-        for (const entry of Object.values(input.voiceProjection.projection.voiceProvidersById)) {
-            const candidate = readVoiceCandidate({
-                entry,
-                source: input.voiceProjection,
-                platform: input.platform,
-            });
-            if (candidate) candidates.push(candidate);
-        }
+        const source = input.voiceProjection;
+        const voiceCandidates = Object.values(source.projection.voiceProvidersById).flatMap(entry => {
+            const candidate = readVoiceCandidate({ entry, source, platform: input.platform });
+            return candidate ? [candidate] : [];
+        });
+        // Demand is for an executable target. Its public activate(api) registers
+        // every co-declared leaf, including Voice alongside an already demanded
+        // Action. Keep that one transaction's complete rights without demanding
+        // any additional Voice-only module.
+        const demandedTargets = new Set([
+            ...candidates,
+            ...demandedConsumers,
+            ...voiceCandidates.filter(candidate => candidate.voiceProvider && input.voiceProviderIds?.has(candidate.voiceProvider.entry.id)),
+        ].map(getPluginUiClientExecutableTargetAddressKey));
+        candidates.push(...voiceCandidates.filter(candidate => demandedTargets.has(
+            getPluginUiClientExecutableTargetAddressKey(candidate),
+        )));
     }
+
+    const demandedTargets = new Set([
+        ...candidates,
+        ...demandedConsumers,
+    ].map(getPluginUiClientExecutableTargetAddressKey));
+    candidates.push(...consumerCandidates.filter(candidate => demandedTargets.has(getPluginUiClientExecutableTargetAddressKey(candidate))));
 
     const grouped = new Map<string, ProjectedClientExecutableTargetGroup>();
     for (const candidate of candidates.sort((left, right) => (
-        candidateSortKey(left).localeCompare(candidateSortKey(right))
+        compareCodeUnits(candidateSortKey(left), candidateSortKey(right))
     ))) {
         const groupKey = getPluginUiClientExecutableTargetAddressKey(candidate);
         const technicalKey = targetTechnicalKey(candidate);
@@ -559,7 +646,11 @@ export function resolveProjectedPluginUiClientExecutables(input: Readonly<{
     return Object.freeze([...grouped.values()]
         .filter((group) => !group.conflict)
         .map((group) => {
-            const contributions = group.contributions;
+            // Overlapping ambient/mounted sources grant one right, while the
+            // target/bytes/occurrence conflict check above still fails closed.
+            const contributions = [...new Map(group.contributions.map(candidate => [
+                `${candidate.family}\u0000${candidate.localId}`, candidate,
+            ])).values()];
             const actions = Object.freeze(contributions.flatMap((candidate) => (
                 candidate.action ? [candidate.action] : []
             )));
@@ -567,6 +658,12 @@ export function resolveProjectedPluginUiClientExecutables(input: Readonly<{
                 candidate.voiceProvider ? [candidate.voiceProvider] : []
             )));
             const contributes = Object.freeze({
+                connectedAccountDescriptors: Object.freeze(contributions.flatMap(candidate => candidate.connectedAccountDescriptor
+                    ? [candidate.connectedAccountDescriptor.definition] : [])),
+                resources: Object.freeze(contributions.flatMap(candidate => candidate.resource ? [{
+                    id: candidate.resource.id, source: 'dynamic' as const, kind: candidate.resource.resourceKind,
+                    contentType: candidate.resource.contentType, scope: candidate.resource.scope, execution: candidate.resource.execution,
+                }] : [])),
                 ...Object.fromEntries((['dragSources', 'dropTargets', 'workItems'] as const).map(family => [family,
                     Object.freeze(contributions.flatMap(candidate => candidate.family === family && candidate.entityDeclaration ? [candidate.entityDeclaration] : []))])),
                 ...(actions.length > 0 ? { actions } : {}),
@@ -597,7 +694,8 @@ export function resolveProjectedPluginUiClientExecutables(input: Readonly<{
             });
         })
         .sort((left, right) => (
-            getPluginUiClientExecutableTargetAddressKey(left).localeCompare(
+            compareCodeUnits(
+                getPluginUiClientExecutableTargetAddressKey(left),
                 getPluginUiClientExecutableTargetAddressKey(right),
             )
         )));

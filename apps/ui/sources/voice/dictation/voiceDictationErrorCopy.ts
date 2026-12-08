@@ -1,14 +1,13 @@
 import type { VoiceDictationFailureReason } from './VoiceDictationController';
 
 const FAILURE_TRANSLATION_KEYS = {
+    voice_balance_depleted: 'settingsVoice.pages.conversations.balanceDepleted',
+    voice_lease_expired: 'errors.voiceSessionLimitExpired',
     capture_failed: 'voiceAssistant.dictationErrors.captureFailed',
     provider_unavailable: 'voiceAssistant.dictationErrors.providerUnavailable',
-    capture_start_deadline_exceeded: 'voiceAssistant.dictationErrors.captureStartDeadlineExceeded',
-    capture_duration_exceeded: 'voiceAssistant.dictationErrors.captureDurationExceeded',
-    transcription_deadline_exceeded: 'voiceAssistant.dictationErrors.transcriptionDeadlineExceeded',
-    transcript_character_limit_exceeded: 'voiceAssistant.dictationErrors.transcriptLimitExceeded',
     transcription_credentials_required: 'voiceAssistant.dictationErrors.transcriptionCredentialsRequired',
     transcription_machine_unavailable: 'voiceAssistant.dictationErrors.transcriptionMachineUnavailable',
+    transcription_model_not_installed: 'voice.readiness.model_missing',
     transcription_transfer_failed: 'voiceAssistant.dictationErrors.transcriptionTransferFailed',
     transcription_failed: 'voiceAssistant.dictationErrors.transcriptionFailed',
     recorded_audio_size_unavailable: 'voiceAssistant.dictationErrors.recordedAudioSizeUnavailable',
@@ -19,6 +18,19 @@ export type VoiceDictationErrorTranslationKey =
     (typeof FAILURE_TRANSLATION_KEYS)[VoiceDictationFailureReason]
     | 'voiceAssistant.dictationErrors.microphoneOwnedByVoice'
     | 'voiceAssistant.dictationErrors.microphoneOwnedByDictation';
+
+/** Failures whose fix is in Dictation's setup (its copy says to review it): their recovery offers Set up. */
+const SETUP_FAILURES: ReadonlySet<VoiceDictationFailureReason> = new Set<VoiceDictationFailureReason>([
+    'provider_unavailable',
+    'transcription_credentials_required',
+    'transcription_machine_unavailable',
+    'transcription_model_not_installed',
+    'transcription_failed',
+]);
+
+export function voiceDictationFailureNeedsSetup(reason: VoiceDictationFailureReason): boolean {
+    return SETUP_FAILURES.has(reason);
+}
 
 export function resolveVoiceDictationFailureTranslationKey(
     reason: VoiceDictationFailureReason,

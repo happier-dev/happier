@@ -1,8 +1,7 @@
 import { vi } from 'vitest';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { createPlainAccountEncryptionCurrentnessFixture } from '../fixtures/accountEncryptionCurrentness';
-import { createSessionReadBatchFetchBoundary } from './sessionReadBatchHttpBoundary';
+import { createCompactSessionListFetchBoundary } from './sessionReadBatchHttpBoundary';
 import { waitForTestEvent } from '../hooks/waitForTestEvent';
 
 export type SessionOpsRpcRequest = Readonly<{
@@ -35,8 +34,14 @@ type SessionOpsSocketBoundary = ReturnType<typeof import('../mocks/socketIo').cr
 }>;
 type SessionOpsSocketFactory = (serverUrl: string, options: SessionOpsSocketOptions) => SessionOpsSocketBoundary['socket'];
 
-// Runtime consumers retain the SDK import between fixture installations.
-const installedSocketBoundary = vi.hoisted(() => ({ current: null as SessionOpsSocketFactory | null }));
+/**
+ * The UI Vitest setup already registers the shared Socket.IO boundary before every import;
+ * a suite that hoists its own registration gets that same boundary.
+ */
+export async function createSessionOpsSocketIoClientBoundary(importOriginal: <T>() => Promise<T>) {
+    const { createDormantSocketIoClientBoundary } = await import('./serverAccountConnectionHarness');
+    return await createDormantSocketIoClientBoundary(importOriginal);
+}
 
 export type SessionOpsNetworkBoundary = Awaited<ReturnType<typeof installSessionOpsNetworkBoundary>>;
 
@@ -62,6 +67,7 @@ export async function installSessionOpsNetworkBoundary() {
         const recordedBoundary = { ...boundary, serverUrl, token: options.auth?.token, options };
         socketBoundaries.push(recordedBoundary);
         let timeoutMs: number | null = null;
+        const defaultEmitWithAck = socket.emitWithAck;
         // Pooled sockets retain this transport across a test's spy restoration.
         socket.timeout = vi.fn((value: number) => {
             timeoutMs = value ?? null;
@@ -72,7 +78,7 @@ export async function installSessionOpsNetworkBoundary() {
                 const response = socketAckResponder ? await socketAckResponder({
                     serverUrl, token: options.auth?.token, event, payload, timeoutMs,
                 }) : null;
-                return response !== null ? response : { v: 1, ok: true, admittedSessionIds: [] };
+                return response !== null ? response : defaultEmitWithAck(event, payload);
             }
             if (!payload || typeof payload !== 'object' || !('method' in payload)
                 || typeof payload.method !== 'string' || !('params' in payload)) {
@@ -94,18 +100,10 @@ export async function installSessionOpsNetworkBoundary() {
         socketConfigurator?.(recordedBoundary);
         return socket;
     };
-    installedSocketBoundary.current = createSocket;
-    vi.doMock('socket.io-client', async (importOriginal) => {
-        const actual = await importOriginal<typeof import('socket.io-client')>();
-        return {
-            ...actual,
-            io: (serverUrl: string, options: SessionOpsSocketOptions) => {
-                const current = installedSocketBoundary.current;
-                if (!current) throw new Error('Session operations Socket boundary is not installed');
-                return current(serverUrl, options);
-            },
-        };
-    });
+    const { installSocketIoClientFactoryBoundary } = await import('./serverAccountConnectionHarness');
+    // The stub is this fixture's whole external transport; the SDK's Socket type is not reconstructed.
+    const socketFactoryBoundary = installSocketIoClientFactoryBoundary((uri, options) =>
+        createSocket(String(uri), (options ?? {}) as SessionOpsSocketOptions) as unknown as import('socket.io-client').Socket);
 
     // This harness serves scoped saved Homes. It does not fabricate a focused Sync Account.
     const { upsertServerProfile, adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
@@ -126,6 +124,7 @@ export async function installSessionOpsNetworkBoundary() {
         serverId: string;
         accountId: string;
         encryptionMode: 'plain' | 'e2ee';
+        credentials: AuthCredentials;
         settings: ReturnType<typeof createAccountSettingsHttpBoundary>;
     }>();
     const credentialWrites: Array<NonNullable<Awaited<ReturnType<typeof TokenStorage.setCredentialsForServerUrlWithRollback>>>> = [];
@@ -137,14 +136,15 @@ export async function installSessionOpsNetworkBoundary() {
     };
     // Observation only: the real credential owner admits every served and unserved Home.
     let credentialObserver = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(observeCredentialRead);
-    const httpRequests: Array<{ url: string; token: string | null }> = [];
-    const runtimeFetchBoundary: RuntimeFetch = createSessionReadBatchFetchBoundary(async (input, init) => {
+    const httpRequests: Array<{ url: string; token: string | null; method: string }> = [];
+    const runtimeFetchBoundary: RuntimeFetch = createCompactSessionListFetchBoundary(async (input, init) => {
         const url = new URL(String(input));
         const token = new Headers(init?.headers).get('authorization');
-        httpRequests.push({ url: url.href, token });
-        if (!homes.has(url.origin)) throw new Error(`Unexpected test Home: ${url.origin}`);
+        httpRequests.push({ url: url.href, token, method: (init?.method ?? 'GET').toUpperCase() });
         const response = httpResponder ? await httpResponder(input, init) : null;
         if (response !== null) return response;
+        if (!homes.has(url.origin)) throw new Error(`Unexpected test Home: ${url.origin}`);
+        if (url.pathname === '/v2/sessions/read-batch') return undefined;
         const settingsResponse = homes.get(url.origin)!.settings.handle(input, init);
         if (settingsResponse) return settingsResponse;
         // Public saved-Home discovery uses a tokenless readiness probe whose
@@ -152,8 +152,15 @@ export async function installSessionOpsNetworkBoundary() {
         if (url.pathname === '/health') return new Response(null, { status: 200 });
         if (url.pathname === '/v1/auth/ping') return Response.json({});
         if (url.pathname === '/v1/account/encryption') return Response.json({ mode: homes.get(url.origin)!.encryptionMode, updatedAt: 1 });
-        if (url.pathname === '/v1/account/encryption/currentness' && homes.get(url.origin)!.encryptionMode === 'plain') {
-            return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        if (url.pathname === '/v1/account/encryption/currentness') {
+            // The socket mock imports this harness before TokenStorage can finish loading.
+            const { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } =
+                await import('../fixtures/accountEncryptionCurrentness');
+            const home = homes.get(url.origin)!;
+            if (home.encryptionMode === 'plain') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            // An E2EE Home reports the persisted identity of the material it issued to this Account.
+            const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(home.credentials);
+            if (currentness.mode === 'e2ee') return Response.json(currentness);
         }
         if (url.pathname === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
         const accountId = homes.get(url.origin)?.accountId;
@@ -164,8 +171,9 @@ export async function installSessionOpsNetworkBoundary() {
         if (url.pathname.startsWith('/v1/machines/')) return Response.json({ machine: createPlainMachineRowFixture({
             id: decodeURIComponent(url.pathname.slice('/v1/machines/'.length)), accountId,
         }) });
+        if (/^\/v2\/sessions\/[^/]+$/.test(url.pathname)) return undefined;
         return Response.json({ error: 'not_found' }, { status: 404 });
-    });
+    }, { preferExactSnapshot: true });
     setRuntimeFetch(runtimeFetchBoundary);
     return {
         requests,
@@ -254,7 +262,7 @@ export async function installSessionOpsNetworkBoundary() {
             settings.replaceAccountSettings(accountId, encryptionMode === 'plain'
                 ? { content: { t: 'plain', v: {} }, version: 1 }
                 : { content: null, version: 0 });
-            homes.set(profile.serverUrl, { serverId: profile.id, accountId, encryptionMode, settings });
+            homes.set(profile.serverUrl, { serverId: profile.id, accountId, encryptionMode, credentials, settings });
             const token = credentials.token;
             return { ...profile, accountId, token };
         },
@@ -274,10 +282,7 @@ export async function installSessionOpsNetworkBoundary() {
                 for (const socket of sockets) socket.disconnect();
                 resetRuntimeFetch();
                 credentialObserver.mockRestore();
-                if (installedSocketBoundary.current === createSocket) {
-                    installedSocketBoundary.current = null;
-                    vi.doUnmock('socket.io-client');
-                }
+                socketFactoryBoundary.dispose();
                 try { for (const write of credentialWrites.splice(0).reverse()) await write.rollback(); }
                 finally { locks?.restore(); localStorage?.restore(); }
             }

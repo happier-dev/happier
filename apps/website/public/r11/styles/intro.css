@@ -1,0 +1,32 @@
+/* First-visit intro (engines/intro.js) and the step morphs (engines/stepmorph.js). Owned by the hero intro lane.
+   Whether the intro plays is decided before first paint by the inline script in index.html's head: html[data-intro]. */
+
+/* The intro paints over the planet and under the words, inside the hero frame. */
+.frame > canvas.intro { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+/* Pending (before the module takes over): the words wait unseen but stay in the DOM, focusable and clickable. If the
+   module never arrives, they appear on their own at 1.6 s; any focus inside shows them at once. */
+html[data-intro="pending"] #heroCopy > * { opacity: 0; animation: intro-failsafe .2s ease-out 8.2s forwards; /* just after home.js's 8 s lateness deadline */ }
+@keyframes intro-failsafe { to { opacity: 1; } }
+html[data-intro] #heroCopy > *:focus-within { opacity: 1 !important; transform: none !important; }
+@media (prefers-reduced-motion: reduce) { html[data-intro] #heroCopy > * { opacity: 1 !important; animation: none; } }
+
+/* Style "overlay": the glass and its line cover the whole viewport, nav included, above everything. They never take
+   pointer events and are hidden from assistive technology, so the page under them stays clickable, focusable and read. */
+.intro-glass, .intro-wash, .intro-digits { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 2147483000; pointer-events: none; }
+.intro-digits { z-index: 2147483001; }
+.intro-carry { position: fixed; z-index: 2147483002; pointer-events: none; will-change: transform, opacity; }
+
+/* Style "type": the intro line over the first line's box, in the headline's own font and colour. Bottom-aligned, so when
+   it needs two lines on a phone the extra line rises into the eyebrow's (still hidden) place and line 2 never moves. */
+.hl__intro { position: absolute; left: 50%; bottom: 0; transform: translate3d(-50%, 0, 0); white-space: nowrap; text-align: center; pointer-events: none; will-change: opacity, transform; }
+.hl__intro[data-wrap] .hl__il { display: block; }
+.hl__il { white-space: nowrap; }
+
+/* Home "Up and running": the counter gives way to a slot where the numeral becomes the step's dot icon. */
+.steps[data-stepmorph] li { padding-left: 52px; }
+.steps[data-stepmorph] li::before { content: none; }
+.steps[data-stepmorph] .stepslot { left: 0; top: 21px; }
+@media (max-width: 680px) {
+  .steps[data-stepmorph] li { padding-left: 40px; }
+  .steps[data-stepmorph] .stepslot { top: 22px; }
+}

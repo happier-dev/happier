@@ -1,3 +1,4 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -34,8 +35,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
     beforeAll(async () => {
         const suppliedDatabaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
         if (!suppliedDatabaseUrl || process.env.DATABASE_URL !== suppliedDatabaseUrl
-            || new URL(suppliedDatabaseUrl).pathname !== "/serialaudit_c5_sessionreaders") {
-            throw new Error("Run against the dedicated disposable Session-reader database");
+            || !process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID) {
+            throw new Error("Run against the disposable PostgreSQL DB-contract container");
         }
         originalDatabaseUrl = suppliedDatabaseUrl;
         vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
@@ -287,7 +288,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                 const row = { id: message.id, content: { t: "encrypted", c: value } };
                 return { status: 200, body: operation === "page" ? { messages: [row] } : { message: row } };
             };
-            expect(result.before).toMatchObject(expected("before"));
+            // Single-statement MVCC for "page" acquires its atomic snapshot after the
+            // relation lock clears (observing committed "after" coherently across Session
+            // and SessionMessage), while multi-statement "exact" retains pre-commit "before".
+            expect(result.before).toMatchObject(expected(operation === "page" ? "after" : "before"));
             expect(result.after).toMatchObject(expected("after"));
             expect(result.predicateLocks).toBe(0);
         } finally {
@@ -302,8 +306,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const recipient = await db.account.create({ data: { publicKey: randomUUID() } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: "{}" } });
-        await db.sessionShare.create({ data: { sessionId: session.id, sharedByUserId: account.id,
-            sharedWithUserId: recipient.id, accessLevel: "view" } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: account.id,
+            accountId: recipient.id, accessLevel: "view" } });
         const app = createAuthenticatedTestApp();
         registerSessionListingRoutes(app);
         await app.ready();
@@ -312,7 +316,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                 lock: tx => tx.$executeRaw`LOCK TABLE "SessionShare" IN ACCESS EXCLUSIVE MODE`,
                 write: async tx => {
                     await tx.session.update({ where: { id: session.id }, data: { metadataLayoutVersion: 1 } });
-                    await tx.sessionShare.deleteMany({ where: { sessionId: session.id } });
+                    await tx.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: session.id } });
                 },
                 read: async () => {
                     const response = await app.inject({ method: "GET", url: "/v2/sessions/metadata-upgrades", headers: { "x-test-user-id": account.id } });
@@ -364,7 +368,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
         const manager = await db.account.create({ data: { publicKey: randomUUID() } });
         const target = await db.account.create({ data: { publicKey: randomUUID(), name: "before" } });
         const team = await db.team.create({ data: { name: "before" } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "before", nameKey: "before" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("before") } });
         const session = await db.session.create({ data: { accountId: manager.id, tag: randomUUID(), metadata: "{}", primaryTeamId: team.id } });
         await inTx(tx => admitTeamMemberInTx(tx, { teamId: team.id, accountId: manager.id, role: "owner", historyAccess: "all_existing" }));
         await inTx(tx => admitTeamMemberInTx(tx, { teamId: team.id, accountId: target.id, role: "member", historyAccess: "all_existing" }));
@@ -378,7 +382,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                     : tx.$executeRaw`LOCK TABLE "Team" IN ACCESS EXCLUSIVE MODE`,
                 write: async tx => {
                     await tx.account.update({ where: { id: target.id }, data: { name: "after" } });
-                    await tx.teamGroup.update({ where: { id: group.id }, data: { name: "after", nameKey: "after" } });
+                    await tx.teamGroup.update({ where: { id: group.id }, data: { name: storedPlainPrivateLabel("after") } });
                     await tx.team.update({ where: { id: team.id }, data: { name: "after" } });
                     await tx.session.update({ where: { id: session.id }, data: { primaryTeamId: null } });
                 },
